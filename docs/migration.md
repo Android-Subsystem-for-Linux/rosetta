@@ -6,6 +6,7 @@
 - gVisor fork 的 `rosetta` 分支从上游 `go` 分支提交 `501da953ee3803d88004cba68c7cc85098c75dfb` 切出；该提交对应最新正式版 `release-20260921.0`。`mmap_min_addr`、`xattr` 和 `binfmt` 接缝各自独立提交。
 - `core` 只导入 systrap 的 arm64 构建闭包。常规 Go 构建使用上述固定的 `go` 分支起点及生成件；baseline 测试二进制仍按其固定的上游源码和 Bazel 构建。
 - Android 产物最终只有一个 `libgojni.so`。Gradle、Go、Rust 与 C 使用常规工具链构建。
+- Android 构建固定 AGP 9.4.1 与 Gradle 9.6.0；[AGP 官方 API 目录](https://developer.android.com/reference/tools/gradle-api)将 9.4.1 列为当前稳定版。
 - 注册、发现、编排者更替和容器状态按[注册与发现](registration-discovery.md)接线；控制 RPC 与 systrap 映射 FD 按[文件描述符传递](fd-transfer.md)接线。
 - Android worker 的出生与一次性会合按[worker 出生与会合](spawn.md)接线；槽位只在 Kotlin 中存在。
 - 原版 systrap 与 Android 的剩余差异见[平台兼容边界](platform-compatibility.md)。

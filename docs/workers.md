@@ -10,4 +10,4 @@
 
 回收某个容器时，先读取内容文件筛选槽位，再取得认领锁并复核内容和所有权，最后发送终止信号。这样回收与新进程占槽不会交错使用同一份旧内容。交接超时或绑定到已认领的 Service 时，创建请求继续寻找其他槽位。
 
-当前 Service 依赖的 Go `gobind` 门面尚未生成，因此模块整体还不能编译；现阶段只验证了 AIDL、KSP 和 protobuf 生成环节。
+临时 FGS APK 已验证两个独立 Service PID 的 Rust 执行端、Kratos 会合和 arm64 guest `svc`，包括 Go executor 角色循环。主工程依赖的 Go `gobind` 门面尚未完成，Kotlin 槽位认领、正式 APK 整包构建和 baseline 尚未验收。
