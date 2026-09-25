@@ -1,19 +1,6 @@
-use core::ffi::c_void;
+//! 直接 C 导入只来自固定版本的 Frida Gum 头文件。
 
-use crate::binding::{RosettaSyscallFrame, RosettaSyscallHandler};
-
-#[repr(C)]
-pub struct NativeStalker {
-    _private: [u8; 0],
+#[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code)]
+pub mod gum {
+    include!(concat!(env!("OUT_DIR"), "/ffi_gum.rs"));
 }
-
-unsafe extern "C" {
-    pub fn rs_stalker_new(handler: RosettaSyscallHandler, user: *mut c_void) -> *mut NativeStalker;
-    pub fn rs_stalker_follow_current(stalker: *mut NativeStalker) -> i32;
-    pub fn rs_stalker_unfollow_current(stalker: *mut NativeStalker);
-    pub fn rs_stalker_free(stalker: *mut NativeStalker);
-}
-
-const _: () = {
-    assert!(core::mem::size_of::<RosettaSyscallFrame>() == 272);
-};

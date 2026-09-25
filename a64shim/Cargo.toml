@@ -8,5 +8,22 @@ publish = false
 name = "a64shim"
 crate-type = ["staticlib", "rlib"]
 
+[[bin]]
+name = "gen_native_headers"
+path = "src/bin/gen_native_headers.rs"
+required-features = ["host-tools"]
+
+[[bin]]
+name = "stalker_probe"
+path = "src/bin/stalker_probe.rs"
+required-features = ["device-probes"]
+
+[features]
+host-tools = ["dep:cbindgen"]
+device-probes = []
+
+[dependencies]
+cbindgen = { version = "0.29", optional = true }
+
 [build-dependencies]
-cc = "1"
+bindgen = "0.72"
