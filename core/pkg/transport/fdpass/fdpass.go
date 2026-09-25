@@ -154,21 +154,20 @@ func Recv(conn *net.UnixConn, maxPayload, maxFDs int) ([]byte, []int, error) {
 		}
 	}
 	msgs, parseErr := unix.ParseSocketControlMessage(oob[:oobn])
-	if parseErr != nil {
-		return nil, nil, parseErr
-	}
-	validControl := true
+	// ParseSocketControlMessage 可同时返回已经解析的前缀和错误。
+	// 内核已安装的这些 FD 必须收集后关闭，不能在错误处直接返回。
+	validControl := parseErr == nil
 	for _, msg := range msgs {
 		if msg.Header.Level != unix.SOL_SOCKET || msg.Header.Type != unix.SCM_RIGHTS {
 			validControl = false
 			continue
 		}
 		fds, rightsErr := unix.ParseUnixRights(&msg)
+		received = append(received, fds...)
 		if rightsErr != nil {
 			validControl = false
 			continue
 		}
-		received = append(received, fds...)
 	}
 	if n <= 0 || !validControl || flags&(unix.MSG_CTRUNC|unix.MSG_TRUNC) != 0 || len(received) == 0 || len(received) > maxFDs {
 		closeReceived()
