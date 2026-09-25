@@ -2,7 +2,7 @@
 
 use a64shim::{
     RosettaSyscallFrame, guest_memory, rosetta_guest_window, rosetta_stalker_follow_current,
-    rosetta_stalker_new, rosetta_stalker_register_code,
+    rosetta_stalker_init, rosetta_stalker_register_code,
 };
 
 #[unsafe(naked)]
@@ -22,7 +22,7 @@ fn main() {
     assert_eq!(unsafe { rosetta_guest_window(&mut lo, &mut hi) }, 0);
     println!("guest_window={lo:#x}..{hi:#x}");
     if std::env::args().any(|arg| arg == "--gum") {
-        let stalker = rosetta_stalker_new(Some(ignored_syscall), core::ptr::null_mut());
+        let stalker = rosetta_stalker_init(Some(ignored_syscall), core::ptr::null_mut());
         assert!(!stalker.is_null());
         assert_eq!(
             unsafe { rosetta_stalker_register_code(stalker, lo, 4096) },

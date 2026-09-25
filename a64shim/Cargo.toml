@@ -28,6 +28,11 @@ name = "guest_memory_probe"
 path = "src/bin/guest_memory_probe.rs"
 required-features = ["device-probes"]
 
+[[bin]]
+name = "stalker_multithread_probe"
+path = "src/bin/stalker_multithread_probe.rs"
+required-features = ["device-probes"]
+
 [features]
 host-tools = ["dep:cbindgen"]
 device-probes = []

@@ -14,6 +14,10 @@ fn main() {
     config.language = cbindgen::Language::C;
     config.include_guard = Some("ROSETTA_SHIM_GENERATED_H".to_owned());
     config.documentation = false;
+    config.export.exclude = vec![
+        "rosetta_stalker_new_probe".to_owned(),
+        "rosetta_stalker_free_probe".to_owned(),
+    ];
 
     cbindgen::Builder::new()
         .with_crate(env!("CARGO_MANIFEST_DIR"))

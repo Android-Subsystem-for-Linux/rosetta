@@ -1,5 +1,6 @@
 mod binding;
 mod cbinding;
+use std::sync::{Mutex, OnceLock};
 #[cfg(all(
     target_arch = "aarch64",
     target_os = "android",
@@ -33,14 +34,61 @@ mod systrap;
 
 pub use binding::{RosettaSyscallFrame, RosettaSyscallHandler};
 
-/// Opaque C ABI handle for one native thread's Stalker instance.
+/// Opaque C ABI handle for the worker process's single Stalker.
 #[repr(C)]
 pub struct RosettaStalker {
     _private: u8,
 }
 
+struct GlobalStalker {
+    stalker: binding::Stalker,
+    handler: usize,
+    user: usize,
+}
+
+static GLOBAL_STALKER: OnceLock<GlobalStalker> = OnceLock::new();
+static GLOBAL_STALKER_INIT: Mutex<()> = Mutex::new(());
+
 #[unsafe(no_mangle)]
-pub extern "C" fn rosetta_stalker_new(
+pub extern "C" fn rosetta_stalker_init(
+    handler: RosettaSyscallHandler,
+    user: *mut core::ffi::c_void,
+) -> *mut RosettaStalker {
+    let Some(callback) = handler else {
+        return core::ptr::null_mut();
+    };
+    let Ok(_guard) = GLOBAL_STALKER_INIT.lock() else {
+        return core::ptr::null_mut();
+    };
+    if let Some(global) = GLOBAL_STALKER.get() {
+        if global.handler != callback as usize || global.user != user as usize {
+            return core::ptr::null_mut();
+        }
+        return (&global.stalker as *const binding::Stalker)
+            .cast_mut()
+            .cast();
+    }
+    let Some(stalker) = binding::Stalker::new(Some(callback), user) else {
+        return core::ptr::null_mut();
+    };
+    if GLOBAL_STALKER
+        .set(GlobalStalker {
+            stalker,
+            handler: callback as usize,
+            user: user as usize,
+        })
+        .is_err()
+    {
+        return core::ptr::null_mut();
+    }
+    (&GLOBAL_STALKER.get().expect("singleton published").stalker as *const binding::Stalker)
+        .cast_mut()
+        .cast()
+}
+
+#[cfg(feature = "device-probes")]
+#[unsafe(no_mangle)]
+pub extern "C" fn rosetta_stalker_new_probe(
     handler: RosettaSyscallHandler,
     user: *mut core::ffi::c_void,
 ) -> *mut RosettaStalker {
@@ -56,8 +104,7 @@ pub unsafe extern "C" fn rosetta_stalker_follow_current(stalker: *mut RosettaSta
     let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
         return -1;
     };
-    stalker.follow_current();
-    0
+    if stalker.follow_current() { 0 } else { -1 }
 }
 
 #[unsafe(no_mangle)]
@@ -70,6 +117,54 @@ pub unsafe extern "C" fn rosetta_stalker_register_code(
         return -1;
     };
     if stalker.register_code(start, len) {
+        0
+    } else {
+        -1
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_unregister_code(
+    stalker: *mut RosettaStalker,
+    start: u64,
+    len: u64,
+) -> i32 {
+    let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
+        return -1;
+    };
+    if stalker.unregister_code(start, len) {
+        0
+    } else {
+        -1
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_invalidate_code(
+    stalker: *mut RosettaStalker,
+    start: u64,
+    len: u64,
+) -> i32 {
+    let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
+        return -1;
+    };
+    if stalker.invalidate_code(start, len) {
+        0
+    } else {
+        -1
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_set_guest_domain(
+    stalker: *mut RosettaStalker,
+    lo: u64,
+    hi: u64,
+) -> i32 {
+    let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
+        return -1;
+    };
+    if stalker.set_guest_domain(lo, hi) {
         0
     } else {
         -1
@@ -179,10 +274,10 @@ pub unsafe extern "C" fn rosetta_stalker_get_guest_tls(
     0
 }
 
+#[cfg(feature = "device-probes")]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rosetta_stalker_free(stalker: *mut RosettaStalker) {
+pub unsafe extern "C" fn rosetta_stalker_free_probe(stalker: *mut RosettaStalker) {
     if !stalker.is_null() {
-        // SAFETY: The caller transfers its unique handle back to Rust exactly once.
         drop(unsafe { Box::from_raw(stalker.cast::<binding::Stalker>()) });
     }
 }

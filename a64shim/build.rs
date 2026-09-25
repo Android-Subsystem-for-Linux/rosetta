@@ -79,6 +79,7 @@ fn main() {
         .allowlist_function("gum_stalker_activate")
         .allowlist_function("gum_stalker_deactivate")
         .allowlist_function("gum_stalker_recompile")
+        .allowlist_function("gum_stalker_invalidate_for_thread")
         .allowlist_function("gum_stalker_transformer_make_from_callback")
         .allowlist_function("gum_stalker_iterator_next")
         .allowlist_function("gum_stalker_iterator_keep")

@@ -7,8 +7,8 @@ use std::{
 
 use a64shim::{
     RosettaStalker, RosettaSyscallFrame, rosetta_stalker_activate_current,
-    rosetta_stalker_deactivate_current, rosetta_stalker_follow_current, rosetta_stalker_free,
-    rosetta_stalker_get_guest_tls, rosetta_stalker_new, rosetta_stalker_prepare_resume,
+    rosetta_stalker_deactivate_current, rosetta_stalker_follow_current, rosetta_stalker_free_probe,
+    rosetta_stalker_get_guest_tls, rosetta_stalker_new_probe, rosetta_stalker_prepare_resume,
     rosetta_stalker_register_code, rosetta_stalker_set_exit_stack, rosetta_stalker_set_exit_target,
     rosetta_stalker_set_guest_tls, rosetta_stalker_unfollow_current,
 };
@@ -210,7 +210,7 @@ unsafe extern "C" fn on_syscall(frame: *mut RosettaSyscallFrame, _user: *mut cor
 }
 
 fn main() {
-    let first = rosetta_stalker_new(Some(on_syscall), core::ptr::null_mut());
+    let first = rosetta_stalker_new_probe(Some(on_syscall), core::ptr::null_mut());
     assert!(!first.is_null());
     let start = guest_svc as *const () as usize as u64;
     assert_eq!(
@@ -220,9 +220,9 @@ fn main() {
     assert_eq!(unsafe { rosetta_stalker_follow_current(first) }, 0);
     let result = unsafe { guest_svc() };
     unsafe { rosetta_stalker_unfollow_current(first) };
-    unsafe { rosetta_stalker_free(first) };
+    unsafe { rosetta_stalker_free_probe(first) };
 
-    let second = rosetta_stalker_new(Some(on_syscall), core::ptr::null_mut());
+    let second = rosetta_stalker_new_probe(Some(on_syscall), core::ptr::null_mut());
     assert!(!second.is_null());
     let branch_start = guest_branch_svc as *const () as usize as u64;
     let target_start = guest_target as *const () as usize as u64;
@@ -244,13 +244,13 @@ fn main() {
     unsafe { rosetta_stalker_unfollow_current(second) };
     let pc = SEEN_PC.load(Ordering::Relaxed);
     let count = SEEN_COUNT.load(Ordering::Relaxed);
-    unsafe { rosetta_stalker_free(second) };
+    unsafe { rosetta_stalker_free_probe(second) };
     println!("result={result} branch={branch_result} count={count} pc={pc:x}");
     assert_eq!((result, count), (123, 2));
     assert_eq!(branch_result, 456);
 
     TARGET_PC.store(0, Ordering::Relaxed);
-    let third = rosetta_stalker_new(Some(on_syscall), core::ptr::null_mut());
+    let third = rosetta_stalker_new_probe(Some(on_syscall), core::ptr::null_mut());
     assert!(!third.is_null());
     let target_svc = guest_target_svc as *const () as usize as u64;
     let target_x17 = guest_target_x17 as *const () as usize as u64;
@@ -294,9 +294,9 @@ fn main() {
     assert_eq!(RESTORED_X17_OBSERVED.load(Ordering::Relaxed), 0x66);
     assert_eq!(RESTORED_X19_OBSERVED.load(Ordering::Relaxed), 0xaa);
     ACTIVE_STALKER.store(core::ptr::null_mut(), Ordering::Release);
-    unsafe { rosetta_stalker_free(third) };
+    unsafe { rosetta_stalker_free_probe(third) };
 
-    let fourth = rosetta_stalker_new(Some(on_syscall), core::ptr::null_mut());
+    let fourth = rosetta_stalker_new_probe(Some(on_syscall), core::ptr::null_mut());
     assert!(!fourth.is_null());
     let reg_start = guest_reg_svc as *const () as u64;
     REG_SVC_PC.store(reg_start + 16, Ordering::Relaxed);
@@ -309,9 +309,9 @@ fn main() {
     unsafe { rosetta_stalker_unfollow_current(fourth) };
     println!("reg_writeback={reg_result:#x}");
     assert_eq!(reg_result, 0x33, "当前 Gum callout 写回 x17，但不写回 x19");
-    unsafe { rosetta_stalker_free(fourth) };
+    unsafe { rosetta_stalker_free_probe(fourth) };
 
-    let fifth = rosetta_stalker_new(Some(on_syscall), core::ptr::null_mut());
+    let fifth = rosetta_stalker_new_probe(Some(on_syscall), core::ptr::null_mut());
     assert!(!fifth.is_null());
     for (start, len) in [
         (guest_tls_read as *const () as u64, 20),
@@ -338,7 +338,7 @@ fn main() {
         unsafe { rosetta_stalker_get_guest_tls(fifth, &mut virtual_tls) },
         0
     );
-    unsafe { rosetta_stalker_free(fifth) };
+    unsafe { rosetta_stalker_free_probe(fifth) };
     println!(
         "tls={tls_read:#x},{tls_written:#x},{tls_zeroed:#x}; host_tls_unchanged={}",
         host_tls_before == host_tls_after
