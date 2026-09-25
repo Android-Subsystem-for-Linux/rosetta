@@ -26,6 +26,7 @@ type Server struct {
 	containerID string
 	nonce       string
 	attached    atomic.Bool
+	ready       chan struct{}
 }
 
 func (s *Server) Ping(_ context.Context, req *workerpb.PingRequest) (*workerpb.PingReply, error) {
@@ -70,13 +71,17 @@ func (s *Server) AttachAddressSpace(ctx context.Context, req *workerpb.AttachAdd
 		s.attached.Store(false)
 		return nil, err
 	}
+	if s.ready != nil {
+		close(s.ready)
+	}
 	return &workerpb.AttachAddressSpaceReply{GuestLo: window.Lo, GuestHi: window.Hi}, nil
 }
 
 // Runtime 在具体 worker 实例上同时启动 Kratos RPC 和同 UID FD 侧通道。
 type Runtime struct {
-	grpc *kg.Server
-	side *fdmux.SideServer
+	grpc  *kg.Server
+	side  *fdmux.SideServer
+	ready chan struct{}
 }
 
 func NewRuntime(memberID, containerID, nonce string) (*Runtime, error) {
@@ -106,13 +111,23 @@ func NewRuntime(memberID, containerID, nonce string) (*Runtime, error) {
 		kg.Middleware(metadata.Server(), fdmux.Server(rendezvous)),
 		kg.Timeout(0),
 	)
+	ready := make(chan struct{})
 	workerpb.RegisterWorkerServer(grpcServer, &Server{
-		memberID: memberID, containerID: containerID, nonce: nonce,
+		memberID: memberID, containerID: containerID, nonce: nonce, ready: ready,
 	})
-	return &Runtime{grpc: grpcServer, side: side}, nil
+	return &Runtime{grpc: grpcServer, side: side, ready: ready}, nil
 }
 
 func (r *Runtime) Start(ctx context.Context) error { return r.grpc.Start(ctx) }
+
+func (r *Runtime) WaitAttached(ctx context.Context) error {
+	select {
+	case <-r.ready:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 
 func (r *Runtime) Stop(ctx context.Context) error {
 	err := r.grpc.Stop(ctx)
