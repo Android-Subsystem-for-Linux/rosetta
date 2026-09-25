@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc"
 
 	spawnpb "github.com/LukeXeon/rosetta/core/api/rosetta/spawn/v1"
+	_ "github.com/LukeXeon/rosetta/core/internal/kratosinit"
 )
 
 // Client owns one gRPC connection to the companion Service in this process.
@@ -33,14 +34,9 @@ func New(ctx context.Context, workerID string) (*Client, error) {
 	name := "rosetta.spawn." + workerID
 	conn, err := kratosgrpc.NewClient(ctx,
 		kratosgrpc.WithEndpoint("passthrough:///"+name),
-		kratosgrpc.WithOptions(
-			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-				return dialSameUID(ctx, name)
-			}),
-			// A companion has one endpoint; use gRPC's built-in picker so this
-			// connection does not depend on Kratos's process-global selector.
-			grpc.WithDefaultServiceConfig(`{"loadBalancingConfig":[{"pick_first":{}}]}`),
-		),
+		kratosgrpc.WithOptions(grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return dialSameUID(ctx, name)
+		})),
 		kratosgrpc.WithTimeout(150*time.Second),
 	)
 	if err != nil {
