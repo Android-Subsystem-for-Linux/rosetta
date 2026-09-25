@@ -3,8 +3,8 @@
 ## 源码和构建
 
 - 根仓库从新的本地 Git 历史开始。box64 与 musl 在选定 release 节点建立本地 `rosetta` 分支；gVisor 按下一条的 `go` 分支起点处理。
-- gVisor fork 的 `rosetta` 分支从上游合成 `go` 分支提交 `501da953ee3803d88004cba68c7cc85098c75dfb` 切出；该提交对应 `release-20260921.0`。`mmap_min_addr`、`binfmt`、`xattr` 改动分别提交。
-- `core` 只导入 systrap 的 arm64 构建闭包。常规 Go 构建使用上述固定的 `go` 分支起点及生成件；baseline 测试二进制仍按其固定的上游源码和 Bazel 构建。
+- gVisor fork 的 `rosetta` 分支从上游 `go` 分支提交 `288d9a174338fdac20cc82a6172485991cb52f48` 切出（2026-09-25 所见 HEAD，包含 `release-20260921.0` 后的主线提交）。`mmap_min_addr` 与 `xattr` 已各自提交；`binfmt` 扩展另行提交。
+- `core` 只导入 systrap 的 arm64 构建闭包。常规 Go 构建使用上述固定的 `go` 分支起点及生成件；该次换基未改变 systrap 源文件。baseline 测试二进制仍按其固定的上游源码和 Bazel 构建。
 - Android 产物最终只有一个 `libgojni.so`。Gradle、Go、Rust 与 C 使用常规工具链构建。
 
 ## 功能验收
