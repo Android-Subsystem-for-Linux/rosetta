@@ -5,8 +5,8 @@
  * core/jni/android_net_LocalSocketImpl.cpp,main 与 oreo-mr1 一致):
  *
  * 未实现(直接 throw UnsupportedOperationException)→ 自实现:
- *  - LocalSocket.connect(addr, timeout):带超时 connect 改由守护线程 +
- *    超时 close 解除阻塞。
+ *  - LocalSocket.connect(addr, timeout):由 Dispatchers.IO 承载阻塞
+ *    connect，超时后关闭 socket。
  *  - LocalSocket.getRemoteSocketAddress()/isClosed()/isInputShutdown()/
  *    isOutputShutdown():状态全部自维护。
  *
@@ -49,7 +49,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.concurrent.thread
 import kotlin.coroutines.EmptyCoroutineContext
 
 class UnixSocket private constructor() : Socket() {
@@ -151,8 +150,7 @@ class UnixSocket private constructor() : Socket() {
             val c = conn ?: LocalSocket().also { conn = it }
             if (timeout > 0) {
                 // 边界:LocalSocket.connect(addr, timeout) 未实现(直接 throw)。
-                // 守护线程执行阻塞 connect,超时 close 之;线程为 daemon,
-                // 极端(backlog 满)下最多残留至对端 accept,不阻塞进程退出。
+                // IO 调度器执行阻塞 connect；到期关闭 socket。
                 val failure = AtomicReference<IOException>()
                 val done = CountDownLatch(1)
                 Dispatchers.IO.dispatch(EmptyCoroutineContext) {
@@ -500,9 +498,10 @@ class UnixSocket private constructor() : Socket() {
         if (!closed.compareAndSet(false, true)) return
         val c = conn ?: return
         if (connected) {
-            // 先双半关:唤醒本端阻塞中的 read/write,再走真 close。
-            c.runCatching { shutdownInput() }
-            c.runCatching { shutdownOutput() }
+            // 直接关闭底层半通道；公开 shutdown 方法在 closed=true
+            // 后会拒绝执行，不能用于这里的收口。
+            runCatching { c.shutdownInput() }
+            runCatching { c.shutdownOutput() }
         }
         c.close()
     }

@@ -11,9 +11,8 @@
  *    close 无效果);fd 由 LocalSocket.bind 创建并持有 → close 只关
  *    LocalSocket 即可。又:LocalSocketImpl.getSockAddress() 从未实现
  *    (返回 null),故本地地址只能在 bind 时自存。
- *  - Os.accept 不感知 SO_RCVTIMEO:accept 超时的正确做法是 accept 前
- *    Os.poll(POLLIN, timeout);poll 对已被 close 的 fd 返回 POLLNVAL,
- *    close 由此可解除 accept 阻塞。
+ *  - Os.accept 不感知 SO_RCVTIMEO:accept 前用 Os.poll(POLLIN)。
+ *    有界轮询还保证跨线程 close 后及时退出。
  *  - accept 串行化(acceptLock):避免多线程并发 accept 时 poll→accept
  *    之间的竞态(另一个线程抢走连接后本线程在 accept 上无限阻塞)。
  *
@@ -159,8 +158,8 @@ class UnixServerSocket private constructor() : ServerSocket() {
             val waitMs = if (timeout > 0) {
                 val remain = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
                 if (remain <= 0) throw SocketTimeoutException("Accept timed out")
-                remain.coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
-            } else -1 // 无限
+                remain.coerceIn(1, 100).toInt()
+            } else 100 // close() 跨线程关闭 fd 不保证立即唤醒 poll。
             val n = try {
                 Os.poll(fds, waitMs)
             } catch (e: ErrnoException) {
@@ -170,7 +169,12 @@ class UnixServerSocket private constructor() : ServerSocket() {
                 }
                 e.rethrowAsIOExceptionCompat()
             }
-            if (n == 0) throw SocketTimeoutException("Accept timed out")
+            if (n == 0) {
+                if (timeout > 0 && System.nanoTime() >= deadline) {
+                    throw SocketTimeoutException("Accept timed out")
+                }
+                continue
+            }
             if (pollFd.revents.toInt() and OsConstants.POLLNVAL != 0) {
                 throw SocketException("Socket is closed")
             }
