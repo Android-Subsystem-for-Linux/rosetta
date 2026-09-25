@@ -213,6 +213,119 @@ func (x *PingReply) GetExitCode() int32 {
 	return 0
 }
 
+// systrap 原版共享页与有序映射 FD 通道在该 RPC 的侧通道一次性交付。
+type AttachAddressSpaceRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
+	Nonce         string                 `protobuf:"bytes,2,opt,name=nonce,proto3" json:"nonce,omitempty"`
+	NativeThreads uint32                 `protobuf:"varint,3,opt,name=native_threads,json=nativeThreads,proto3" json:"native_threads,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AttachAddressSpaceRequest) Reset() {
+	*x = AttachAddressSpaceRequest{}
+	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AttachAddressSpaceRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AttachAddressSpaceRequest) ProtoMessage() {}
+
+func (x *AttachAddressSpaceRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AttachAddressSpaceRequest.ProtoReflect.Descriptor instead.
+func (*AttachAddressSpaceRequest) Descriptor() ([]byte, []int) {
+	return file_rosetta_worker_v1_worker_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *AttachAddressSpaceRequest) GetContainerId() string {
+	if x != nil {
+		return x.ContainerId
+	}
+	return ""
+}
+
+func (x *AttachAddressSpaceRequest) GetNonce() string {
+	if x != nil {
+		return x.Nonce
+	}
+	return ""
+}
+
+func (x *AttachAddressSpaceRequest) GetNativeThreads() uint32 {
+	if x != nil {
+		return x.NativeThreads
+	}
+	return 0
+}
+
+type AttachAddressSpaceReply struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	GuestLo       uint64                 `protobuf:"varint,1,opt,name=guest_lo,json=guestLo,proto3" json:"guest_lo,omitempty"`
+	GuestHi       uint64                 `protobuf:"varint,2,opt,name=guest_hi,json=guestHi,proto3" json:"guest_hi,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AttachAddressSpaceReply) Reset() {
+	*x = AttachAddressSpaceReply{}
+	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AttachAddressSpaceReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AttachAddressSpaceReply) ProtoMessage() {}
+
+func (x *AttachAddressSpaceReply) ProtoReflect() protoreflect.Message {
+	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AttachAddressSpaceReply.ProtoReflect.Descriptor instead.
+func (*AttachAddressSpaceReply) Descriptor() ([]byte, []int) {
+	return file_rosetta_worker_v1_worker_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *AttachAddressSpaceReply) GetGuestLo() uint64 {
+	if x != nil {
+		return x.GuestLo
+	}
+	return 0
+}
+
+func (x *AttachAddressSpaceReply) GetGuestHi() uint64 {
+	if x != nil {
+		return x.GuestHi
+	}
+	return 0
+}
+
 type StageContainerRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -223,7 +336,7 @@ type StageContainerRequest struct {
 
 func (x *StageContainerRequest) Reset() {
 	*x = StageContainerRequest{}
-	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[4]
+	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -235,7 +348,7 @@ func (x *StageContainerRequest) String() string {
 func (*StageContainerRequest) ProtoMessage() {}
 
 func (x *StageContainerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[4]
+	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -248,7 +361,7 @@ func (x *StageContainerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StageContainerRequest.ProtoReflect.Descriptor instead.
 func (*StageContainerRequest) Descriptor() ([]byte, []int) {
-	return file_rosetta_worker_v1_worker_proto_rawDescGZIP(), []int{4}
+	return file_rosetta_worker_v1_worker_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *StageContainerRequest) GetId() string {
@@ -274,7 +387,7 @@ type StartContainerReply struct {
 
 func (x *StartContainerReply) Reset() {
 	*x = StartContainerReply{}
-	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[5]
+	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -286,7 +399,7 @@ func (x *StartContainerReply) String() string {
 func (*StartContainerReply) ProtoMessage() {}
 
 func (x *StartContainerReply) ProtoReflect() protoreflect.Message {
-	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[5]
+	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -299,7 +412,7 @@ func (x *StartContainerReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartContainerReply.ProtoReflect.Descriptor instead.
 func (*StartContainerReply) Descriptor() ([]byte, []int) {
-	return file_rosetta_worker_v1_worker_proto_rawDescGZIP(), []int{5}
+	return file_rosetta_worker_v1_worker_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *StartContainerReply) GetHostPid() int32 {
@@ -318,7 +431,7 @@ type WaitContainerReply struct {
 
 func (x *WaitContainerReply) Reset() {
 	*x = WaitContainerReply{}
-	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[6]
+	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -330,7 +443,7 @@ func (x *WaitContainerReply) String() string {
 func (*WaitContainerReply) ProtoMessage() {}
 
 func (x *WaitContainerReply) ProtoReflect() protoreflect.Message {
-	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[6]
+	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -343,7 +456,7 @@ func (x *WaitContainerReply) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WaitContainerReply.ProtoReflect.Descriptor instead.
 func (*WaitContainerReply) Descriptor() ([]byte, []int) {
-	return file_rosetta_worker_v1_worker_proto_rawDescGZIP(), []int{6}
+	return file_rosetta_worker_v1_worker_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *WaitContainerReply) GetExitCode() int32 {
@@ -364,7 +477,7 @@ type SignalContainerRequest struct {
 
 func (x *SignalContainerRequest) Reset() {
 	*x = SignalContainerRequest{}
-	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[7]
+	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -376,7 +489,7 @@ func (x *SignalContainerRequest) String() string {
 func (*SignalContainerRequest) ProtoMessage() {}
 
 func (x *SignalContainerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[7]
+	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -389,7 +502,7 @@ func (x *SignalContainerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignalContainerRequest.ProtoReflect.Descriptor instead.
 func (*SignalContainerRequest) Descriptor() ([]byte, []int) {
-	return file_rosetta_worker_v1_worker_proto_rawDescGZIP(), []int{7}
+	return file_rosetta_worker_v1_worker_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *SignalContainerRequest) GetId() string {
@@ -423,7 +536,7 @@ type ExecContainerRequest struct {
 
 func (x *ExecContainerRequest) Reset() {
 	*x = ExecContainerRequest{}
-	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[8]
+	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -435,7 +548,7 @@ func (x *ExecContainerRequest) String() string {
 func (*ExecContainerRequest) ProtoMessage() {}
 
 func (x *ExecContainerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[8]
+	mi := &file_rosetta_worker_v1_worker_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -448,7 +561,7 @@ func (x *ExecContainerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecContainerRequest.ProtoReflect.Descriptor instead.
 func (*ExecContainerRequest) Descriptor() ([]byte, []int) {
-	return file_rosetta_worker_v1_worker_proto_rawDescGZIP(), []int{8}
+	return file_rosetta_worker_v1_worker_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ExecContainerRequest) GetId() string {
@@ -479,7 +592,14 @@ const file_rosetta_worker_v1_worker_proto_rawDesc = "" +
 	"\tmember_id\x18\x01 \x01(\tR\bmemberId\x12!\n" +
 	"\fcontainer_id\x18\x02 \x01(\tR\vcontainerId\x12\x1b\n" +
 	"\toci_state\x18\x03 \x01(\tR\bociState\x12\x1b\n" +
-	"\texit_code\x18\x04 \x01(\x05R\bexitCode\"D\n" +
+	"\texit_code\x18\x04 \x01(\x05R\bexitCode\"{\n" +
+	"\x19AttachAddressSpaceRequest\x12!\n" +
+	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x14\n" +
+	"\x05nonce\x18\x02 \x01(\tR\x05nonce\x12%\n" +
+	"\x0enative_threads\x18\x03 \x01(\rR\rnativeThreads\"O\n" +
+	"\x17AttachAddressSpaceReply\x12\x19\n" +
+	"\bguest_lo\x18\x01 \x01(\x04R\aguestLo\x12\x19\n" +
+	"\bguest_hi\x18\x02 \x01(\x04R\aguestHi\"D\n" +
 	"\x15StageContainerRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
 	"\tspec_json\x18\x02 \x01(\tR\bspecJson\"0\n" +
@@ -493,9 +613,10 @@ const file_rosetta_worker_v1_worker_proto_rawDesc = "" +
 	"\x03all\x18\x03 \x01(\bR\x03all\"I\n" +
 	"\x14ExecContainerRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12!\n" +
-	"\fprocess_json\x18\x02 \x01(\tR\vprocessJson2\xbc\x05\n" +
+	"\fprocess_json\x18\x02 \x01(\tR\vprocessJson2\xac\x06\n" +
 	"\x06Worker\x12D\n" +
-	"\x04Ping\x12\x1e.rosetta.worker.v1.PingRequest\x1a\x1c.rosetta.worker.v1.PingReply\x12T\n" +
+	"\x04Ping\x12\x1e.rosetta.worker.v1.PingRequest\x1a\x1c.rosetta.worker.v1.PingReply\x12n\n" +
+	"\x12AttachAddressSpace\x12,.rosetta.worker.v1.AttachAddressSpaceRequest\x1a*.rosetta.worker.v1.AttachAddressSpaceReply\x12T\n" +
 	"\x0eStageContainer\x12(.rosetta.worker.v1.StageContainerRequest\x1a\x18.rosetta.worker.v1.Empty\x12]\n" +
 	"\x0eStartContainer\x12#.rosetta.worker.v1.ContainerRequest\x1a&.rosetta.worker.v1.StartContainerReply\x12[\n" +
 	"\rWaitContainer\x12#.rosetta.worker.v1.ContainerRequest\x1a%.rosetta.worker.v1.WaitContainerReply\x12V\n" +
@@ -516,40 +637,44 @@ func file_rosetta_worker_v1_worker_proto_rawDescGZIP() []byte {
 	return file_rosetta_worker_v1_worker_proto_rawDescData
 }
 
-var file_rosetta_worker_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_rosetta_worker_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_rosetta_worker_v1_worker_proto_goTypes = []any{
-	(*Empty)(nil),                  // 0: rosetta.worker.v1.Empty
-	(*ContainerRequest)(nil),       // 1: rosetta.worker.v1.ContainerRequest
-	(*PingRequest)(nil),            // 2: rosetta.worker.v1.PingRequest
-	(*PingReply)(nil),              // 3: rosetta.worker.v1.PingReply
-	(*StageContainerRequest)(nil),  // 4: rosetta.worker.v1.StageContainerRequest
-	(*StartContainerReply)(nil),    // 5: rosetta.worker.v1.StartContainerReply
-	(*WaitContainerReply)(nil),     // 6: rosetta.worker.v1.WaitContainerReply
-	(*SignalContainerRequest)(nil), // 7: rosetta.worker.v1.SignalContainerRequest
-	(*ExecContainerRequest)(nil),   // 8: rosetta.worker.v1.ExecContainerRequest
+	(*Empty)(nil),                     // 0: rosetta.worker.v1.Empty
+	(*ContainerRequest)(nil),          // 1: rosetta.worker.v1.ContainerRequest
+	(*PingRequest)(nil),               // 2: rosetta.worker.v1.PingRequest
+	(*PingReply)(nil),                 // 3: rosetta.worker.v1.PingReply
+	(*AttachAddressSpaceRequest)(nil), // 4: rosetta.worker.v1.AttachAddressSpaceRequest
+	(*AttachAddressSpaceReply)(nil),   // 5: rosetta.worker.v1.AttachAddressSpaceReply
+	(*StageContainerRequest)(nil),     // 6: rosetta.worker.v1.StageContainerRequest
+	(*StartContainerReply)(nil),       // 7: rosetta.worker.v1.StartContainerReply
+	(*WaitContainerReply)(nil),        // 8: rosetta.worker.v1.WaitContainerReply
+	(*SignalContainerRequest)(nil),    // 9: rosetta.worker.v1.SignalContainerRequest
+	(*ExecContainerRequest)(nil),      // 10: rosetta.worker.v1.ExecContainerRequest
 }
 var file_rosetta_worker_v1_worker_proto_depIdxs = []int32{
-	2, // 0: rosetta.worker.v1.Worker.Ping:input_type -> rosetta.worker.v1.PingRequest
-	4, // 1: rosetta.worker.v1.Worker.StageContainer:input_type -> rosetta.worker.v1.StageContainerRequest
-	1, // 2: rosetta.worker.v1.Worker.StartContainer:input_type -> rosetta.worker.v1.ContainerRequest
-	1, // 3: rosetta.worker.v1.Worker.WaitContainer:input_type -> rosetta.worker.v1.ContainerRequest
-	7, // 4: rosetta.worker.v1.Worker.SignalContainer:input_type -> rosetta.worker.v1.SignalContainerRequest
-	8, // 5: rosetta.worker.v1.Worker.ExecContainer:input_type -> rosetta.worker.v1.ExecContainerRequest
-	1, // 6: rosetta.worker.v1.Worker.PauseContainer:input_type -> rosetta.worker.v1.ContainerRequest
-	1, // 7: rosetta.worker.v1.Worker.ResumeContainer:input_type -> rosetta.worker.v1.ContainerRequest
-	3, // 8: rosetta.worker.v1.Worker.Ping:output_type -> rosetta.worker.v1.PingReply
-	0, // 9: rosetta.worker.v1.Worker.StageContainer:output_type -> rosetta.worker.v1.Empty
-	5, // 10: rosetta.worker.v1.Worker.StartContainer:output_type -> rosetta.worker.v1.StartContainerReply
-	6, // 11: rosetta.worker.v1.Worker.WaitContainer:output_type -> rosetta.worker.v1.WaitContainerReply
-	0, // 12: rosetta.worker.v1.Worker.SignalContainer:output_type -> rosetta.worker.v1.Empty
-	6, // 13: rosetta.worker.v1.Worker.ExecContainer:output_type -> rosetta.worker.v1.WaitContainerReply
-	0, // 14: rosetta.worker.v1.Worker.PauseContainer:output_type -> rosetta.worker.v1.Empty
-	0, // 15: rosetta.worker.v1.Worker.ResumeContainer:output_type -> rosetta.worker.v1.Empty
-	8, // [8:16] is the sub-list for method output_type
-	0, // [0:8] is the sub-list for method input_type
-	0, // [0:0] is the sub-list for extension type_name
-	0, // [0:0] is the sub-list for extension extendee
-	0, // [0:0] is the sub-list for field type_name
+	2,  // 0: rosetta.worker.v1.Worker.Ping:input_type -> rosetta.worker.v1.PingRequest
+	4,  // 1: rosetta.worker.v1.Worker.AttachAddressSpace:input_type -> rosetta.worker.v1.AttachAddressSpaceRequest
+	6,  // 2: rosetta.worker.v1.Worker.StageContainer:input_type -> rosetta.worker.v1.StageContainerRequest
+	1,  // 3: rosetta.worker.v1.Worker.StartContainer:input_type -> rosetta.worker.v1.ContainerRequest
+	1,  // 4: rosetta.worker.v1.Worker.WaitContainer:input_type -> rosetta.worker.v1.ContainerRequest
+	9,  // 5: rosetta.worker.v1.Worker.SignalContainer:input_type -> rosetta.worker.v1.SignalContainerRequest
+	10, // 6: rosetta.worker.v1.Worker.ExecContainer:input_type -> rosetta.worker.v1.ExecContainerRequest
+	1,  // 7: rosetta.worker.v1.Worker.PauseContainer:input_type -> rosetta.worker.v1.ContainerRequest
+	1,  // 8: rosetta.worker.v1.Worker.ResumeContainer:input_type -> rosetta.worker.v1.ContainerRequest
+	3,  // 9: rosetta.worker.v1.Worker.Ping:output_type -> rosetta.worker.v1.PingReply
+	5,  // 10: rosetta.worker.v1.Worker.AttachAddressSpace:output_type -> rosetta.worker.v1.AttachAddressSpaceReply
+	0,  // 11: rosetta.worker.v1.Worker.StageContainer:output_type -> rosetta.worker.v1.Empty
+	7,  // 12: rosetta.worker.v1.Worker.StartContainer:output_type -> rosetta.worker.v1.StartContainerReply
+	8,  // 13: rosetta.worker.v1.Worker.WaitContainer:output_type -> rosetta.worker.v1.WaitContainerReply
+	0,  // 14: rosetta.worker.v1.Worker.SignalContainer:output_type -> rosetta.worker.v1.Empty
+	8,  // 15: rosetta.worker.v1.Worker.ExecContainer:output_type -> rosetta.worker.v1.WaitContainerReply
+	0,  // 16: rosetta.worker.v1.Worker.PauseContainer:output_type -> rosetta.worker.v1.Empty
+	0,  // 17: rosetta.worker.v1.Worker.ResumeContainer:output_type -> rosetta.worker.v1.Empty
+	9,  // [9:18] is the sub-list for method output_type
+	0,  // [0:9] is the sub-list for method input_type
+	0,  // [0:0] is the sub-list for extension type_name
+	0,  // [0:0] is the sub-list for extension extendee
+	0,  // [0:0] is the sub-list for field type_name
 }
 
 func init() { file_rosetta_worker_v1_worker_proto_init() }
@@ -563,7 +688,7 @@ func file_rosetta_worker_v1_worker_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_rosetta_worker_v1_worker_proto_rawDesc), len(file_rosetta_worker_v1_worker_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   9,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

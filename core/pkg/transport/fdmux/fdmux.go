@@ -39,6 +39,13 @@ func WithFds(ctx context.Context, fds ...int) context.Context {
 	return context.WithValue(ctx, outgoingKey{}, &outgoing{fds: append([]int(nil), fds...)})
 }
 
+// CloseUnsent 在 RPC 未进入客户端中间件时回收附件；已发送时可重复调用。
+func CloseUnsent(ctx context.Context) {
+	if box, ok := ctx.Value(outgoingKey{}).(*outgoing); ok {
+		box.close()
+	}
+}
+
 type outgoing struct {
 	mu   sync.Mutex
 	fds  []int

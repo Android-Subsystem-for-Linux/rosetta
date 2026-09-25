@@ -486,7 +486,7 @@ pub unsafe fn start_from_fds(
         )
     }
     .ok_or("worker syscallThread 共享页非法")?;
-    if unsafe {
+    if let Err(reason) = unsafe {
         start(
             queue.as_ptr(),
             queue_bytes,
@@ -494,9 +494,8 @@ pub unsafe fn start_from_fds(
             context_bytes,
             native_threads,
         )
-    }
-    .is_err()
-    {
+    } {
+        eprintln!("worker 启动失败: {reason}");
         // start 可能已发布单例并创建原生线程；映射此时不能回收。
         fatal();
     }

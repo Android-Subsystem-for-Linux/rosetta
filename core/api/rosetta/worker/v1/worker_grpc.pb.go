@@ -19,14 +19,15 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Worker_Ping_FullMethodName            = "/rosetta.worker.v1.Worker/Ping"
-	Worker_StageContainer_FullMethodName  = "/rosetta.worker.v1.Worker/StageContainer"
-	Worker_StartContainer_FullMethodName  = "/rosetta.worker.v1.Worker/StartContainer"
-	Worker_WaitContainer_FullMethodName   = "/rosetta.worker.v1.Worker/WaitContainer"
-	Worker_SignalContainer_FullMethodName = "/rosetta.worker.v1.Worker/SignalContainer"
-	Worker_ExecContainer_FullMethodName   = "/rosetta.worker.v1.Worker/ExecContainer"
-	Worker_PauseContainer_FullMethodName  = "/rosetta.worker.v1.Worker/PauseContainer"
-	Worker_ResumeContainer_FullMethodName = "/rosetta.worker.v1.Worker/ResumeContainer"
+	Worker_Ping_FullMethodName               = "/rosetta.worker.v1.Worker/Ping"
+	Worker_AttachAddressSpace_FullMethodName = "/rosetta.worker.v1.Worker/AttachAddressSpace"
+	Worker_StageContainer_FullMethodName     = "/rosetta.worker.v1.Worker/StageContainer"
+	Worker_StartContainer_FullMethodName     = "/rosetta.worker.v1.Worker/StartContainer"
+	Worker_WaitContainer_FullMethodName      = "/rosetta.worker.v1.Worker/WaitContainer"
+	Worker_SignalContainer_FullMethodName    = "/rosetta.worker.v1.Worker/SignalContainer"
+	Worker_ExecContainer_FullMethodName      = "/rosetta.worker.v1.Worker/ExecContainer"
+	Worker_PauseContainer_FullMethodName     = "/rosetta.worker.v1.Worker/PauseContainer"
+	Worker_ResumeContainer_FullMethodName    = "/rosetta.worker.v1.Worker/ResumeContainer"
 )
 
 // WorkerClient is the client API for Worker service.
@@ -36,6 +37,7 @@ const (
 // 具体 sentry worker 实例的执行面；需要 FD 的调用一律直拨实例。
 type WorkerClient interface {
 	Ping(ctx context.Context, in *PingRequest, opts ...grpc.CallOption) (*PingReply, error)
+	AttachAddressSpace(ctx context.Context, in *AttachAddressSpaceRequest, opts ...grpc.CallOption) (*AttachAddressSpaceReply, error)
 	StageContainer(ctx context.Context, in *StageContainerRequest, opts ...grpc.CallOption) (*Empty, error)
 	StartContainer(ctx context.Context, in *ContainerRequest, opts ...grpc.CallOption) (*StartContainerReply, error)
 	WaitContainer(ctx context.Context, in *ContainerRequest, opts ...grpc.CallOption) (*WaitContainerReply, error)
@@ -57,6 +59,16 @@ func (c *workerClient) Ping(ctx context.Context, in *PingRequest, opts ...grpc.C
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PingReply)
 	err := c.cc.Invoke(ctx, Worker_Ping_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *workerClient) AttachAddressSpace(ctx context.Context, in *AttachAddressSpaceRequest, opts ...grpc.CallOption) (*AttachAddressSpaceReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AttachAddressSpaceReply)
+	err := c.cc.Invoke(ctx, Worker_AttachAddressSpace_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -140,6 +152,7 @@ func (c *workerClient) ResumeContainer(ctx context.Context, in *ContainerRequest
 // 具体 sentry worker 实例的执行面；需要 FD 的调用一律直拨实例。
 type WorkerServer interface {
 	Ping(context.Context, *PingRequest) (*PingReply, error)
+	AttachAddressSpace(context.Context, *AttachAddressSpaceRequest) (*AttachAddressSpaceReply, error)
 	StageContainer(context.Context, *StageContainerRequest) (*Empty, error)
 	StartContainer(context.Context, *ContainerRequest) (*StartContainerReply, error)
 	WaitContainer(context.Context, *ContainerRequest) (*WaitContainerReply, error)
@@ -159,6 +172,9 @@ type UnimplementedWorkerServer struct{}
 
 func (UnimplementedWorkerServer) Ping(context.Context, *PingRequest) (*PingReply, error) {
 	return nil, status.Error(codes.Unimplemented, "method Ping not implemented")
+}
+func (UnimplementedWorkerServer) AttachAddressSpace(context.Context, *AttachAddressSpaceRequest) (*AttachAddressSpaceReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method AttachAddressSpace not implemented")
 }
 func (UnimplementedWorkerServer) StageContainer(context.Context, *StageContainerRequest) (*Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method StageContainer not implemented")
@@ -216,6 +232,24 @@ func _Worker_Ping_Handler(srv interface{}, ctx context.Context, dec func(interfa
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(WorkerServer).Ping(ctx, req.(*PingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Worker_AttachAddressSpace_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AttachAddressSpaceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkerServer).AttachAddressSpace(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Worker_AttachAddressSpace_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkerServer).AttachAddressSpace(ctx, req.(*AttachAddressSpaceRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -356,6 +390,10 @@ var Worker_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Ping",
 			Handler:    _Worker_Ping_Handler,
+		},
+		{
+			MethodName: "AttachAddressSpace",
+			Handler:    _Worker_AttachAddressSpace_Handler,
 		},
 		{
 			MethodName: "StageContainer",

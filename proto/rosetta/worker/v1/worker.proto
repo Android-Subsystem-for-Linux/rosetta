@@ -6,6 +6,7 @@ option go_package = "github.com/LukeXeon/rosetta/core/api/rosetta/worker/v1;work
 // 具体 sentry worker 实例的执行面；需要 FD 的调用一律直拨实例。
 service Worker {
   rpc Ping(PingRequest) returns (PingReply);
+  rpc AttachAddressSpace(AttachAddressSpaceRequest) returns (AttachAddressSpaceReply);
   rpc StageContainer(StageContainerRequest) returns (Empty);
   rpc StartContainer(ContainerRequest) returns (StartContainerReply);
   rpc WaitContainer(ContainerRequest) returns (WaitContainerReply);
@@ -23,6 +24,16 @@ message PingReply {
   string container_id = 2;
   string oci_state = 3;
   int32 exit_code = 4;
+}
+// systrap 原版共享页与有序映射 FD 通道在该 RPC 的侧通道一次性交付。
+message AttachAddressSpaceRequest {
+  string container_id = 1;
+  string nonce = 2;
+  uint32 native_threads = 3;
+}
+message AttachAddressSpaceReply {
+  uint64 guest_lo = 1;
+  uint64 guest_hi = 2;
 }
 message StageContainerRequest {
   string id = 1;
