@@ -133,4 +133,14 @@ func TestStageGoferThroughKratosFD(t *testing.T) {
 			t.Fatalf("读取 %s: %q %d %v", path, content, n, err)
 		}
 	}
+	xattrPath := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/hello")}
+	if err := runtime.Kernel.VFS().SetXattrAt(kctx, runtime.SetupCreds, xattrPath,
+		&vfs.SetXattrOptions{Name: "user.rosetta", Value: "through-gofer"}); err != nil {
+		t.Fatalf("树外 xattr 写入失败: %v", err)
+	}
+	value, err := runtime.Kernel.VFS().GetXattrAt(kctx, runtime.SetupCreds, xattrPath,
+		&vfs.GetXattrOptions{Name: "user.rosetta", Size: 128})
+	if err != nil || value != "through-gofer" {
+		t.Fatalf("树外 xattr 读回失败: %q %v", value, err)
+	}
 }

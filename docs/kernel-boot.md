@@ -10,6 +10,6 @@
 
 `Start` 使用 gVisor `Kernel.CreateProcess` 与 `Kernel.Start`；`Wait` 缓存 init 退出码；`Signal`、`Exec`、`Pause`、`Resume` 调用 gVisor 内核对象的现有操作。容器状态真值由注册中心持久化，sentry 成员流负责上报。worker 进程死亡时，AMS 和 Kotlin 所有权锁提供宿主寿命信号，编排者再做容器状态收口。
 
-当前 Android 设备测试以不执行 guest 的探针平台初始化了内核、虚拟用户身份和 VFS。测试还经 nonce 会合、Kratos RPC 和 `SCM_RIGHTS` 把根目录与一个普通文件 bind 的 LISAFS socket 交给 gofer 角色，再从挂载后的两个路径读回文件。Stage/Start/Wait 等代码已编译，但独立 FGS gofer 进程、正式 systrap 平台与 OCI init 启动尚未验证。
+当前 Android 设备测试以不执行 guest 的探针平台初始化了内核、虚拟用户身份和 VFS。测试还经 nonce 会合、Kratos RPC 和 `SCM_RIGHTS` 把根目录与一个普通文件 bind 的 LISAFS socket 交给 gofer 角色，从挂载后的两个路径读回文件，并通过同一 Gofer 路径写入、读回树外 `user.rosetta` xattr。Stage/Start/Wait 等代码已编译，但独立 FGS gofer 进程、正式 systrap 平台与 OCI init 启动尚未验证。
 
 直接调用上游 `runsc/boot.Loader` 会把 URPC 控制器、宿主 seccomp、进程级信号转发、固定 FD 重排和 runsc 沙箱启动假设一起带进 Android Service。这里复用上游的内核装配顺序与底层包，在 `core/pkg/sentry/boot` 建立针对单 `libgojni.so` 的薄装配层。平台 `Switch` 的异步中断、guard SP 和低地址固定 ELF 的接缝尚待决议；这些未验证前，内核装配成功不能计为 baseline 通过。
