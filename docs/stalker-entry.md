@@ -1,0 +1,35 @@
+# Stalker 执行入口与上下文交接
+
+## 已验证的快路径
+
+普通 `svc` 由 Gum callout 截获。worker 将原始寄存器写入 systrap 的 `ThreadContext`，PC 写为 `svc` 地址加 4，状态写为原版 `CONTEXT_STATE_SYSCALL_TRAP`。sentry 回答后，如果继续的是同一客体上下文，且只需写回 Gum callout 能正确恢复的寄存器，callout 直接返回，Gum 继续执行该块。正式构建不插入每块 `restore_x17`，也不在 syscall 后跳 `exit_trampoline`。
+
+arm64 模拟器探针连续三次完成共享现场交接，结果为 `101,102,103`；第二次到第三次的 guest 块变换计数为 `1→1`，确认缓存命中仍走直返。另一个探针用同一个进程级 Stalker 同时跟踪两个线程，虚拟 TPIDR 值各自保存在 bionic TLS，真实 TPIDR 不变。
+
+## 已验证的完整入口候选
+
+对于首次进入，设备探针在当前线程建立 Gum 跟踪后，先调用公开的 `deactivate`，再调用 `prefetch` 编译目标块，最后调用 `activate`。transformer 记录目标块变换体的地址。Linux 信号帧一次恢复 x0–x30、SP、PSTATE、FPSIMD，并把 PC 指向该变换体；客体 TPIDR 值预先写入本线程的 bionic TLS。冷入口与已缓存块入口均通过了寄存器检查和跨到第二个 guest 块的执行检查。另一个探针把 guest `x18` 设为不同于宿主的值，也通过了两次 `svc`。直接在仍被跟踪的执行段调用 `prefetch` 会卡住，探针只在停用跟踪后调用它。
+
+这条候选使用了 Gum transformer 可见的输出地址，但“从外部直接进入变换体”不是 Gum 文档承诺的上下文切换接口。固定版本设备探针现已覆盖单块、缓存命中、跨块、跨线程失效后的显式重编译。正式采用前仍须验证真实代码内容变化后完整入口、同时运行的多线程切换、异常与信号，以及 Android FGS Service 进程。`x18` 的一次设备通过不能覆盖所有启用 ShadowCallStack 的系统组件。
+
+## 不同上下文的切换点
+
+Gum callout 写入 `CpuContext.pc` 后，执行仍回到原块；设备探针得到原块结果 `1`，没有跳到目标块结果 `2`。Gum callout 对 x19 的写回也未生效。Gum 在调用用户回调前后维护 `pending_calls`，因此在回调尚未返回时用信号帧直接改入另一个上下文会跳过收尾。
+
+A 已获确认：只在 sentry 决定切换上下文、或必须改写 callout 无法恢复的现场时，在 **SVC 块尾**加入条件控制转移。普通 syscall 直返不经过它。Gum 完成回调收尾后，控制进入本线程的原生调度代码，再按上述完整入口进入新上下文。这不是按每个基本块补救寄存器；只有发生上下文切换时才走冷路径。
+
+Rust worker 执行端已经接入原版 `contextQueue` 和 `ThreadContext`。设备探针让同一上下文只更新 `x0` 后直返；随后把 PC、`x19` 与虚拟 TLS 改为另一现场，验证 SVC 块尾进入原生调度栈、完整信号帧恢复并在第二个 guest 块继续执行。等待 sentry 的 Rust 回调先换到独立原生栈，返回前恢复 guest SP。普通 syscall 增加一次内联切换判定，非 syscall 块没有恢复回调；切换增加一次控制转移、信号帧恢复，缓存未命中时还需编译。实际耗时仍须在真实 Service 上测量。
+
+候选方案 B 是每个客体上下文长期占用一个原生线程，使其始终在原 callout 内等待自身被恢复。这增加线程和栈的数量，也偏离 systrap 的线程池与共享上下文队列方式；首次进入、信号和 `exec` 仍需完整现场入口。Gum 公开 API 的核查见下文；修改 Frida Gum 已被排除。正式构建没有每块 `restore_x17`，也不使用旧的 `exit_trampoline` 或 `br x17` 入口。
+
+## 公开 API 核查进度
+
+已按固定版本 [Stalker 头文件](https://github.com/frida/frida-gum/blob/17.17.0/gum/gumstalker.h)逐项归类公开方法。`follow_me` 从调用点的返回地址开始，`activate(target)` 的参数是结束强制跟踪的边界，`prefetch` 只把块编入本线程缓存；这三者都不接收完整客体现场。`run_on_thread` 的回调参数是 `const GumCpuContext*`，用于在目标线程运行回调，不能作为写入现场的契约。[ARM64 实现](https://github.com/frida/frida-gum/blob/17.17.0/gum/backend-arm64/gumstalker-arm64.c)还会在这条路径使用 `x17` 作长跳转暂存。`Observer.switch_callback` 能在块切换点修改生成代码的目标地址，但没有通用寄存器或浮点现场参数。缓存、探针、信任阈值和生命周期方法也没有完整现场入口。
+
+`GumArm64CpuContext` 包含通用寄存器、SP、PC、NZCV 和向量寄存器，却没有 FPCR、FPSR 或虚拟 TPIDR 的字段；所以即使某个 API 允许写回该结构，单靠它仍达不到我们的完整现场要求。`gum_process_modify_thread` 在 Android/Linux 内部临时创建辅助进程、以 ptrace 修改**原 worker 线程**，最后 `waitpid` 回收辅助进程。用户允许这种短时控制操作；guest 指令必须始终在 AMS 管理的 worker Service PID 内执行。此路径需要在目标 release APK 中验证 SELinux 与辅助进程意外退出的收口。[Frida 17.17.0 Linux 实现](https://github.com/frida/frida-gum/blob/17.17.0/gum/backend-linux/gumprocess-linux.c)
+
+在已跟踪线程内失效自身缓存的探针卡在失效调用；正式 Rust API 已拒绝这个调用位置。改为控制线程调用后，公开的 `gum_stalker_invalidate_for_thread` 按**精确基本块起点**失效成功；执行线程的 `prepare_entry` 用公开 `recompile` 重编译该块，再进入新变换体。设备探针把 JIT 源字节的 `mov x9,#1` 改为 `mov x9,#2`，两次 guest `svc` 都见到新值，排除了仅对原字节重编译的假阳性。代码变更必须从控制线程调用；失效 API 无返回值，release Service 的 SELinux 和失败收口还要单独验收。
+
+## 尚未消除的兼容差异
+
+guest SP 在可写页起点、下方为保护页时，不经 Stalker 的原生 `svc` 设备探针退出码为 0；同一现场经过 Gum callout 时在 Rust handler 前 SIGSEGV，退出码 139。Gum 的回调序言要在 guest SP 下方保存现场；原版 systrap 的信号处理器使用独立 altstack。普通路径仍保留 callout，异常路径是待确认的架构接缝。还须在真实 FGS Service、信号/故障、并发客体线程以及启用 ShadowCallStack 的环境中验证。

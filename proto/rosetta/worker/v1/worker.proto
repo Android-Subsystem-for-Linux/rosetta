@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package rosetta.worker.v1;
+option go_package = "github.com/LukeXeon/rosetta/core/api/rosetta/worker/v1;workerpb";
+
+// 具体 sentry worker 实例的执行面；需要 FD 的调用一律直拨实例。
+service Worker {
+  rpc Ping(PingRequest) returns (PingReply);
+  rpc StageContainer(StageContainerRequest) returns (Empty);
+  rpc StartContainer(ContainerRequest) returns (StartContainerReply);
+  rpc WaitContainer(ContainerRequest) returns (WaitContainerReply);
+  rpc SignalContainer(SignalContainerRequest) returns (Empty);
+  rpc ExecContainer(ExecContainerRequest) returns (WaitContainerReply);
+  rpc PauseContainer(ContainerRequest) returns (Empty);
+  rpc ResumeContainer(ContainerRequest) returns (Empty);
+}
+
+message Empty {}
+message ContainerRequest { string id = 1; }
+message PingRequest { string member_id = 1; }
+message PingReply {
+  string member_id = 1;
+  string container_id = 2;
+  string oci_state = 3;
+  int32 exit_code = 4;
+}
+message StageContainerRequest {
+  string id = 1;
+  string spec_json = 2; // stdio FD 随 RPC 侧通道传递。
+}
+message StartContainerReply { int32 host_pid = 1; }
+message WaitContainerReply { int32 exit_code = 1; }
+message SignalContainerRequest {
+  string id = 1;
+  int32 signo = 2;
+  bool all = 3;
+}
+message ExecContainerRequest {
+  string id = 1;
+  string process_json = 2; // stdio FD 随 RPC 侧通道传递。
+}

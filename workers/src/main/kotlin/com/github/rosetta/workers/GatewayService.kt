@@ -2,8 +2,8 @@
  * GatewayService.kt —— 接入层服务(:gateway 进程;worker-lifecycle.md §1)
  *
  * 唯一 manifest 手写实名条目(非 KSP 槽位条目):exported + 自定义
- * dangerous 权限。gateway = 纯接入层(CLI/AIDL 入口 + raft 首启
- * bootstrap 节点),不担任何业务状态;它也会死——其死亡只暂停
+ * dangerous 权限。gateway 提供 CLI/AIDL 入口及编排者发现，
+ * 不担任何业务状态；它也会死——其死亡只暂停
  * CLI/AIDL 接入,发现(锚文件)、spawn、编排、运行中容器均不受
  * 影响。职责:
  *   - JVM:伴生 spawn 服务(rosetta.spawn.gateway;Go 侧
