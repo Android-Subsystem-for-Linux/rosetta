@@ -1,7 +1,6 @@
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.ksp) // 为每个 worker 生成独立 Service
-    alias(libs.plugins.protobuf) // JVM protobuf 与 gRPC 生成件
 }
 
 /* KSP 直接写出 Service manifest 贡献文件。 */
@@ -19,16 +18,6 @@ android {
         minSdk = 26
     }
 
-    sourceSets {
-        /* JVM 仅生成 spawn 与 runsc 消息；worker 控制协议由 Go 使用。 */
-        named("main") {
-            (this as ExtensionAware).extensions
-                .configure<SourceDirectorySet>("proto") {
-                    srcDir("../proto")
-                    setIncludes(listOf("rosetta/spawn/v1/**", "rosetta/runsc/v1/**"))
-                }
-        }
-    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -50,37 +39,11 @@ tasks.matching { it.name == "processDebugManifest" || it.name == "processRelease
         dependsOn(if (name.contains("Debug")) "kspDebugKotlin" else "kspReleaseKotlin")
     }
 
-/* protoc、gRPC Java 和 gRPC Kotlin 的版本来自统一版本目录。 */
-protobuf {
-    protoc {
-        artifact = "com.google.protobuf:protoc:${libs.versions.protobufJava.get()}"
-    }
-    plugins {
-        create("grpc") {
-            artifact = "io.grpc:protoc-gen-grpc-java:${libs.versions.grpc.get()}"
-        }
-        create("grpckt") {
-            artifact = "io.grpc:protoc-gen-grpc-kotlin:${libs.versions.grpcKotlin.get()}:jdk8@jar"
-        }
-    }
-    generateProtoTasks {
-        all().forEach {
-            it.plugins {
-                create("grpc")
-                create("grpckt")
-            }
-            /* Android 变体显式生成 Java 消息类。 */
-            it.builtins {
-                create("java")
-            }
-        }
-    }
-}
-
 dependencies {
     /* core 提供 gomobile 生成的 Java 类和唯一 libgojni.so。 */
 
     implementation(project(":core"))
+    implementation(project(":proto")) // JVM 专用消息与协程存根
     implementation(project(":uds"))
     implementation(project(":annotations")) // @RosettaProcess 注解(独立模块)
     ksp(project(":ksp"))                    // 处理器(子类 + manifest 生成)
