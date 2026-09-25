@@ -19,6 +19,7 @@ import (
 	"os"
 	"sync/atomic"
 
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/hostarch"
@@ -27,7 +28,6 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"gvisor.dev/gvisor/pkg/sentry/usage"
 )
 
@@ -199,7 +199,9 @@ func (t *syscallThread) attach() error {
 const maxErrno = 4095
 
 func (t *syscallThread) syscall(sysno uintptr, args ...arch.SyscallArgument) (uintptr, error) {
-	if t.subproc.dead.Load() {
+	// Android workers use the same request and reply pages without a ptrace
+	// subprocess. Their lifetime is owned by the Service and the FD channel.
+	if t.subproc != nil && t.subproc.dead.Load() {
 		return 0, errDeadSubprocess
 	}
 	sentryMsg := t.sentryMessage

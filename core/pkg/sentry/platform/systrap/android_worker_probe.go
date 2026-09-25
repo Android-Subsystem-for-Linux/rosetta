@@ -50,9 +50,9 @@ func ProbeAndroidWorkerRemote(ctx context.Context, memberID, containerID, nonce 
 	if hi-lo < 32*4096 {
 		return fmt.Errorf("worker 客体地址窗过小")
 	}
-	// syscallThread 的请求与回复字段仍由上游实现读写；这里仅装配
-	// 一个无需 ptrace 的本地宿主句柄。
-	shared.syscall.subproc = &subprocess{}
+	if err := shared.bindWindow(lo, hi); err != nil {
+		return err
+	}
 	codeFD, err := unix.MemfdCreate("rosetta-fgs-code", unix.MFD_CLOEXEC)
 	if err != nil {
 		return err
@@ -61,12 +61,27 @@ func ProbeAndroidWorkerRemote(ctx context.Context, memberID, containerID, nonce 
 	if err := unix.Ftruncate(codeFD, 4096); err != nil {
 		return err
 	}
+	dataFD, err := unix.MemfdCreate("rosetta-fgs-data", unix.MFD_CLOEXEC)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(dataFD)
+	if err := unix.Ftruncate(dataFD, 4096); err != nil {
+		return err
+	}
+	const dataValue uint64 = 0x1122334455667788
+	var data [8]byte
+	binary.LittleEndian.PutUint64(data[:], dataValue)
+	if _, err := unix.Pwrite(dataFD, data[:], 0); err != nil {
+		return err
+	}
 	var code [48]byte
-	binary.LittleEndian.PutUint32(code[0:4], 0xd2801588)   // mov x8, #172
-	binary.LittleEndian.PutUint32(code[4:8], 0xd4000001)   // svc #0
-	binary.LittleEndian.PutUint32(code[8:12], 0xd2801588)  // mov x8, #172
-	binary.LittleEndian.PutUint32(code[12:16], 0xd4000001) // svc #0
-	binary.LittleEndian.PutUint32(code[16:20], 0x14000000) // b .
+	binary.LittleEndian.PutUint32(code[0:4], 0xf940016a)   // ldr x10, [x11]
+	binary.LittleEndian.PutUint32(code[4:8], 0xd2801588)   // mov x8, #172
+	binary.LittleEndian.PutUint32(code[8:12], 0xd4000001)  // svc #0
+	binary.LittleEndian.PutUint32(code[12:16], 0xd2801588) // mov x8, #172
+	binary.LittleEndian.PutUint32(code[16:20], 0xd4000001) // svc #0
+	binary.LittleEndian.PutUint32(code[20:24], 0x14000000) // b .
 	binary.LittleEndian.PutUint32(code[32:36], 0xd53bd049) // mrs x9, tpidr_el0
 	binary.LittleEndian.PutUint32(code[36:40], 0xd2801588) // mov x8, #172
 	binary.LittleEndian.PutUint32(code[40:44], 0xd4000001) // svc #0
@@ -74,18 +89,12 @@ func ProbeAndroidWorkerRemote(ctx context.Context, memberID, containerID, nonce 
 	if _, err := unix.Pwrite(codeFD, code[:], 0); err != nil {
 		return err
 	}
-	if err := shared.courier.Send(codeFD); err != nil {
-		return err
-	}
-	_, err = shared.syscall.syscall(unix.SYS_MMAP,
-		arch.SyscallArgument{Value: uintptr(lo)},
-		arch.SyscallArgument{Value: 4096},
-		arch.SyscallArgument{Value: unix.PROT_READ | unix.PROT_EXEC},
-		arch.SyscallArgument{Value: unix.MAP_SHARED | unix.MAP_FIXED},
-		arch.SyscallArgument{Value: uintptr(codeFD)},
-		arch.SyscallArgument{Value: 0})
-	if err != nil {
+	if err := shared.mapFileFD(lo, 4096, codeFD, 0, unix.PROT_READ|unix.PROT_EXEC, false); err != nil {
 		return fmt.Errorf("worker 映射客体代码: %w", err)
+	}
+	dataAddr := lo + 4*4096
+	if err := shared.mapFileFD(dataAddr, 4096, dataFD, 0, unix.PROT_READ, false); err != nil {
+		return fmt.Errorf("worker 映射客体数据: %w", err)
 	}
 	stackBase := lo + 8*4096
 	const stackBytes = 16 * 4096
@@ -105,6 +114,7 @@ func ProbeAndroidWorkerRemote(ctx context.Context, memberID, containerID, nonce 
 	for index := range slot.Regs.Regs {
 		slot.Regs.Regs[index] = 0x100 + uint64(index)
 	}
+	slot.Regs.Regs[11] = dataAddr
 	slot.Regs.Pc = lo
 	slot.Regs.Sp = stackBase + stackBytes
 	slot.Regs.Pstate = 0x40000000
@@ -140,7 +150,8 @@ func ProbeAndroidWorkerRemote(ctx context.Context, memberID, containerID, nonce 
 	if err := resume(); err != nil {
 		return err
 	}
-	if slot.Regs.Pc != lo+8 || slot.Regs.Regs[8] != 172 ||
+	if slot.Regs.Pc != lo+12 || slot.Regs.Regs[8] != 172 ||
+		slot.Regs.Regs[10] != dataValue ||
 		slot.Regs.Regs[16] != 0x110 || slot.Regs.Regs[17] != 0x111 ||
 		slot.Regs.Regs[18] != 0x112 || slot.Regs.Regs[19] != 0x113 ||
 		slot.Regs.Sp != stackBase+stackBytes || slot.Regs.Pstate&0xf0000000 != 0x40000000 ||
@@ -155,7 +166,7 @@ func ProbeAndroidWorkerRemote(ctx context.Context, memberID, containerID, nonce 
 	if err := resume(); err != nil {
 		return err
 	}
-	if slot.Regs.Pc != lo+16 || slot.Regs.Regs[0] != 101 {
+	if slot.Regs.Pc != lo+20 || slot.Regs.Regs[0] != 101 || slot.Regs.Regs[10] != dataValue {
 		return fmt.Errorf("FGS 同上下文直返失败: pc=%#x x0=%d", slot.Regs.Pc, slot.Regs.Regs[0])
 	}
 	slot.Regs.Pc = lo + 32
@@ -168,9 +179,13 @@ func ProbeAndroidWorkerRemote(ctx context.Context, memberID, containerID, nonce 
 	if slot.Regs.Pc != lo+44 || slot.Regs.Regs[0] != 202 ||
 		slot.Regs.Regs[9] != 0xcafe || slot.Regs.Regs[18] != 0x112 ||
 		slot.Regs.Regs[19] != 0x313 ||
+		slot.Regs.Regs[10] != dataValue ||
 		slot.FPState[8] != 0x44 || slot.FPState[8+31*16] != 0x55 {
 		return fmt.Errorf("FGS 上下文切换失败: pc=%#x x0=%d x9=%#x x19=%#x",
 			slot.Regs.Pc, slot.Regs.Regs[0], slot.Regs.Regs[9], slot.Regs.Regs[19])
+	}
+	if err := shared.unmap(dataAddr, 4096); err != nil {
+		return fmt.Errorf("worker 解除客体数据映射: %w", err)
 	}
 	return nil
 }

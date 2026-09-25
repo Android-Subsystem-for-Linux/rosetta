@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/hostarch"
+	"gvisor.dev/gvisor/pkg/sentry/arch"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"github.com/LukeXeon/rosetta/core/pkg/workers/fdcourier"
@@ -17,6 +20,9 @@ import (
 // androidShared 只改变 systrap 三块共享内存的宿主装配方式。
 // queue、ThreadContext 和 syscallThread 消息的字节布局仍来自上游。
 type androidShared struct {
+	mapMu      sync.Mutex // FD 投递与原版 syscallThread 请求必须保持同序。
+	guestLo    uint64
+	guestHi    uint64
 	queueFD    int
 	contextsFD int
 	syscallFD  int
@@ -30,6 +36,67 @@ type androidShared struct {
 	syscall     *syscallThread
 	courierConn *net.UnixConn
 	courier     *fdcourier.Sender
+}
+
+// bindWindow 只在 AttachAddressSpace 成功后、发布该地址空间前调用。
+func (s *androidShared) bindWindow(lo, hi uint64) error {
+	s.mapMu.Lock()
+	defer s.mapMu.Unlock()
+	if s.guestHi != 0 || lo >= hi || lo%hostarch.PageSize != 0 || hi%hostarch.PageSize != 0 {
+		return fmt.Errorf("systrap: worker 客体地址窗非法或重复绑定")
+	}
+	s.guestLo, s.guestHi = lo, hi
+	return nil
+}
+
+func (s *androidShared) validRange(addr, length uint64) bool {
+	end, overflow := addr+length, addr+length < addr
+	return !overflow && length != 0 && addr%hostarch.PageSize == 0 &&
+		length%hostarch.PageSize == 0 && addr >= s.guestLo && end <= s.guestHi
+}
+
+// mapFileFD 保留原版 syscallThread 请求/回复页和 MapFile 的 MAP_SHARED
+// 语义；只有跨 Service 的 FD 表接缝换成同 UID 有序 SCM_RIGHTS。
+func (s *androidShared) mapFileFD(addr, length uint64, fd int, offset uint64, prot int, precommit bool) error {
+	s.mapMu.Lock()
+	defer s.mapMu.Unlock()
+	if s.guestHi == 0 || !s.validRange(addr, length) || fd < 0 ||
+		offset%hostarch.PageSize != 0 || s.courier == nil {
+		return fmt.Errorf("systrap: 文件映射参数非法")
+	}
+	flags := unix.MAP_SHARED | unix.MAP_FIXED
+	if precommit {
+		flags |= unix.MAP_POPULATE
+	}
+	if err := s.courier.Send(fd); err != nil {
+		return fmt.Errorf("systrap: 发送映射 FD: %w", err)
+	}
+	mapped, err := s.syscall.syscall(unix.SYS_MMAP,
+		arch.SyscallArgument{Value: uintptr(addr)},
+		arch.SyscallArgument{Value: uintptr(length)},
+		arch.SyscallArgument{Value: uintptr(prot)},
+		arch.SyscallArgument{Value: uintptr(flags)},
+		arch.SyscallArgument{Value: uintptr(fd)},
+		arch.SyscallArgument{Value: uintptr(offset)})
+	if err != nil {
+		return fmt.Errorf("systrap: worker 文件映射: %w", err)
+	}
+	if mapped != uintptr(addr) {
+		return fmt.Errorf("systrap: worker 文件映射返回地址 %#x，期望 %#x", mapped, addr)
+	}
+	return nil
+}
+
+func (s *androidShared) unmap(addr, length uint64) error {
+	s.mapMu.Lock()
+	defer s.mapMu.Unlock()
+	if s.guestHi == 0 || !s.validRange(addr, length) {
+		return fmt.Errorf("systrap: 解除映射范围非法")
+	}
+	_, err := s.syscall.syscall(unix.SYS_MUNMAP,
+		arch.SyscallArgument{Value: uintptr(addr)},
+		arch.SyscallArgument{Value: uintptr(length)})
+	return err
 }
 
 func newSharedMemfd(name string, size int) (int, []byte, error) {

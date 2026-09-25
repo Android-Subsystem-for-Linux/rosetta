@@ -10,6 +10,8 @@ Go 的 FD 传递层统一负责抽象 UDS、`SO_PEERCRED` 同 UID 验证、`SCM_
 
 **systrap `MapFile`：**原版共享内存请求和回复保持不变。sentry 在每个已串行化的 syscall 通道上，按请求顺序发送映射 FD 的引用；worker 的 Rust 执行器依次接收本地 FD，完成 `mmap` 后关闭接收件。这里用请求顺序会合，无须为每次映射新增 gRPC 调用或 cookie。发送方在原版请求完成前保留源 FD；回复与关闭通道承担完成或失败信号。通道启动时双方验证 UID，断开时清理尚未消费的消息和 FD。
 
+Android 共享请求层已把发送 FD 与原版 `syscallThread` 的 `mmap` 请求放进同一把锁，并在发送前核对 worker 回报的地址窗；`munmap` 也走同一个请求页。原版请求页可在没有 ptrace `subprocess` 的 Service worker 模式下使用，正常的 systrap 子进程模式仍执行原有存活检查。gVisor 的 `AddressSpace.MapFile` 尚未接到这个请求层。
+
 **LISAFS gofer：**根目录与每个 bind 源各有一条连接，每次 Kratos 控制 RPC 用 cookie 会合一个 socket FD。发送方只关闭本地描述符，不能在已捐出的 socket 上调用会触发 `shutdown` 的包装对象 `Close`；否则 `SCM_RIGHTS` 副本也会断开。gofer 收到全部连接后开始服务，源路径与文件/目录类型随 RPC 核验。
 
 控制面 ACK 表示“接收端已持有 FD 引用”，不表示 handler 已成功使用。RPC 的业务应答仍决定业务结果。所有 FD 都采用明确的“借用、移交、领取、关闭”状态，不把原始整数藏在可被下行 RPC 继承的 context 中。
@@ -20,8 +22,8 @@ Go 的 FD 传递层统一负责抽象 UDS、`SO_PEERCRED` 同 UID 验证、`SCM_
 
 同一 `c-shared` 探针随后装入临时 Android FGS APK。在应用 UID 和 SELinux 域下，Kratos/FD 装配通过；AMS 的 Service 记录显示 `isForeground=true`，`rosetta-guest-0` 与 `rosetta-syscall` 两条原生线程都属于该 Service PID。进一步的设备探针用原版 systrap syscall 请求页映射 guest 代码和栈，实际执行 arm64 `svc` 并从 `contextQueue` 收到原始 PC、x8 与虚拟 TLS。
 
-还在**两个不同 FGS Service PID** 复验了同一链路：sentry Service 建立共享页，通过具体 worker 的 Kratos RPC 和 `SCM_RIGHTS` 将四个 FD 交给 executor Service；executor PID 中的原生线程执行 guest `svc`，sentry PID 收到现场。AMS 同时记录两个 Service 为前台；`rosetta-guest-0` 和 `rosetta-syscall` 仅出现在 executor PID。Kotlin 真实 spawn 认领及容器生命周期仍未覆盖。
+还在**两个不同 FGS Service PID** 复验了同一链路：sentry Service 建立共享页，通过具体 worker 的 Kratos RPC 和 `SCM_RIGHTS` 将四个 FD 交给 executor Service；随后连续发送代码和只读数据两个映射 FD。guest 从第二张映射读到指定 64 位值，三次 `svc` 的现场均保留该值，最后通过原版请求页解除数据映射。AMS 同时记录两个 Service 为前台；`rosetta-guest-0` 和 `rosetta-syscall` 仅出现在 executor PID。Kotlin 真实 spawn 认领及容器生命周期仍未覆盖。
 
 1. 真实跨进程传三个 stdio FD：先发侧通道或先发 RPC 都能会合；发送端在 ACK 前保持原件打开，ACK 后关闭原件不影响接收件。
 2. handler 领取、拒绝领取、提前返回、取消、超时、重试、重复 cookie、服务关闭的路径均检查 FD 数回到基线；异 UID 和畸形控制消息被拒绝。
-3. 连续两个 `MapFile` 请求在同一 systrap syscall 通道上收到对应顺序的 FD；断线和映射失败不泄漏，并验证文件内容与映射权限。
+3. 连续两个 `MapFile` 请求在同一 systrap syscall 通道上收到对应顺序的 FD，并验证文件内容与映射权限：模拟器双 FGS Service 已覆盖。断线和映射失败的 FD 收口仍待验收。
