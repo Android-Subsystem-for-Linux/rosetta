@@ -1,8 +1,8 @@
-# Repository notes
+# 仓库协作约定
 
-- Build and test arm64 first. Treat `rose` and `x64loader` as reserved directories.
-- `core` owns Go and gVisor integration; `workers` owns Android service processes; `a64shim` owns direct native interaction.
-- Go may call only the `a64shim` C ABI. Rust/C FFI goes through `a64shim/src/cbinding.rs` and `a64shim/src/binding.rs`.
-- Keep gVisor integration patches narrow and separately committed. Implement binfmt and xattr outside the gVisor tree.
-- Use upstream systrap message and register layouts. Avoid private replacement protocols.
-- Do not publish or push third-party branches without an explicit request.
+- 优先构建和验证 arm64；`rose` 与 `x64loader` 是预留目录。
+- `core` 负责 Go 与 gVisor 接入，`workers` 负责 Android Service 进程，`a64shim` 负责直接原生交互。
+- Go 只能调用 `a64shim` 的 C ABI。Rust/C FFI 收敛在 `a64shim/src/cbinding.rs` 和 `a64shim/src/binding.rs`。
+- gVisor 接入补丁保持最小，并分别提交；`binfmt` 与 `xattr` 的具体实现放在 gVisor 树外。
+- 沿用上游 systrap 的消息与寄存器布局，不自建替代协议。
+- 未经明确要求，不发布或推送第三方分支。

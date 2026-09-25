@@ -1,24 +1,24 @@
-# Architecture
+# 架构说明
 
-## Process layout
+## 进程与模块
 
-The Android app binds to a gateway service. Each guest execution worker is a separate Android service process. `workers` owns service lifetime, slot assignment, and Android APIs. `core` owns the gVisor sentry and process control. Kratos carries process control messages. An Android worker receives shared memory and mapping file descriptors through a Unix domain socket with `SCM_RIGHTS`.
+Android 应用连接 gateway 服务。每个执行工作单元由独立的 Android Service 进程承载。`workers` 管理 Service 生命周期、槽位和 Android API；`core` 管理 gVisor sentry 与进程控制。Kratos 承载进程间控制消息。共享内存与映射文件描述符通过 Unix 域套接字传递，文件描述符使用 `SCM_RIGHTS`。
 
-The system ships one Go shared library, `libgojni.so`. Go calls native code only through the stable `a64shim` ABI. `a64shim` owns Frida Gum, native guest execution, and any direct host C calls. Rust calls C through `cbinding` and exposes the safe wrapper from `binding`.
+最终只构建一个 Go 共享库 `libgojni.so`。Go 仅通过 `a64shim` 的稳定 C ABI 调用原生能力。Frida Gum、客体原生执行和直接 C 调用均归 `a64shim`。Rust 与 C 的 FFI 分别收敛到 `cbinding` 和 `binding`。
 
-## Backend boundary
+## systrap 对接边界
 
-`core/pkg/sentry/platform/systrap` contains the upstream arm64 build closure as the starting point. It is being adapted to `core/pkg/sentry/platform/rosetta`. The target keeps gVisor's syscall message, queue, shared context, and register protocols. Android service workers replace systrap's clone-created stub processes. Stalker replaces seccomp/SIGSYS as the guest syscall interception mechanism.
+`core/pkg/sentry/platform/systrap` 保存上游 arm64 构建闭包，作为改造起点。跑通 baseline 后，平台目录改名为 `core/pkg/sentry/platform/rosetta`。改造保留 gVisor 的 syscall message、队列、共享上下文和寄存器协议。Android Service 工作进程代替原版通过 `clone` 创建的 stub 进程；Stalker 代替 seccomp/SIGSYS 拦截客体系统调用。
 
-These substitutions affect two paths:
+这项替换包含两条通道：
 
-1. Guest `svc` traps carry arm64 registers to the sentry and return the emulated result.
-2. Sentry requests host memory operations in the worker, including `mmap`, `munmap`, and `mprotect`.
+1. 客体执行 `svc` 时，工作进程将 arm64 寄存器状态送到 sentry，并恢复模拟后的结果。
+2. sentry 请求工作进程执行宿主内存操作，例如 `mmap`、`munmap` 和 `mprotect`。
 
-Stalker provides instruction interception. It does not provide systrap's address-space setup, stub syscall executor, page-fault delivery, thread scheduling, or security isolation. The worker and shim must implement the required behavior explicitly. Compatibility and baseline results have priority over matching systrap's isolation properties.
+Stalker 只负责指令拦截。原版 systrap 的地址空间初始化、stub 宿主调用执行器、缺页与故障传递、线程调度以及隔离机制，都需要在工作进程和 shim 中逐项落实。当前优先级是兼容性与 baseline 通过数。
 
-## Extension ownership
+## 代码归属
 
-The gVisor fork carries only integration interfaces and narrowly scoped platform changes. The `binfmt` and `xattr` implementations live in `core` outside `third_party/gvisor`. Third-party repositories remain pinned to upstream release points and are not pushed from this migration.
+gVisor fork 只保存必要的接入接口和独立平台补丁。`binfmt` 与 `xattr` 的具体实现位于 `third_party/gvisor` 之外。第三方仓库固定在选定的上游 release 节点；本次迁移不向远端推送。
 
-The x64 directories are placeholders; this migration builds arm64 only.
+`rose` 和 `x64loader` 暂作保留目录。本阶段只构建 arm64。
