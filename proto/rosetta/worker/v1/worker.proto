@@ -7,6 +7,7 @@ option go_package = "github.com/LukeXeon/rosetta/core/api/rosetta/worker/v1;work
 service Worker {
   rpc Ping(PingRequest) returns (PingReply);
   rpc AttachAddressSpace(AttachAddressSpaceRequest) returns (AttachAddressSpaceReply);
+  rpc AttachGoferMount(AttachGoferMountRequest) returns (AttachGoferMountReply);
   rpc StageContainer(StageContainerRequest) returns (Empty);
   rpc StartContainer(ContainerRequest) returns (StartContainerReply);
   rpc WaitContainer(ContainerRequest) returns (WaitContainerReply);
@@ -35,6 +36,16 @@ message AttachAddressSpaceReply {
   uint64 guest_lo = 1;
   uint64 guest_hi = 2;
 }
+// 一次 RPC 交付一个 LISAFS socket；根连接 index=0，其后按 OCI bind 顺序。
+message AttachGoferMountRequest {
+  string container_id = 1;
+  string nonce = 2;
+  uint32 index = 3;
+  uint32 total = 4;
+  string source_path = 5;
+  bool readonly = 6;
+}
+message AttachGoferMountReply { bool is_file = 1; }
 message StageContainerRequest {
   string id = 1;
   string spec_json = 2; // stdio FD 随 RPC 侧通道传递。

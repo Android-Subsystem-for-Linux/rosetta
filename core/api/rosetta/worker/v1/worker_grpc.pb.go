@@ -21,6 +21,7 @@ const _ = grpc.SupportPackageIsVersion9
 const (
 	Worker_Ping_FullMethodName               = "/rosetta.worker.v1.Worker/Ping"
 	Worker_AttachAddressSpace_FullMethodName = "/rosetta.worker.v1.Worker/AttachAddressSpace"
+	Worker_AttachGoferMount_FullMethodName   = "/rosetta.worker.v1.Worker/AttachGoferMount"
 	Worker_StageContainer_FullMethodName     = "/rosetta.worker.v1.Worker/StageContainer"
 	Worker_StartContainer_FullMethodName     = "/rosetta.worker.v1.Worker/StartContainer"
 	Worker_WaitContainer_FullMethodName      = "/rosetta.worker.v1.Worker/WaitContainer"
@@ -38,6 +39,7 @@ const (
 type WorkerClient interface {
 	Ping(ctx context.Context, in *PingRequest, opts ...grpc.CallOption) (*PingReply, error)
 	AttachAddressSpace(ctx context.Context, in *AttachAddressSpaceRequest, opts ...grpc.CallOption) (*AttachAddressSpaceReply, error)
+	AttachGoferMount(ctx context.Context, in *AttachGoferMountRequest, opts ...grpc.CallOption) (*AttachGoferMountReply, error)
 	StageContainer(ctx context.Context, in *StageContainerRequest, opts ...grpc.CallOption) (*Empty, error)
 	StartContainer(ctx context.Context, in *ContainerRequest, opts ...grpc.CallOption) (*StartContainerReply, error)
 	WaitContainer(ctx context.Context, in *ContainerRequest, opts ...grpc.CallOption) (*WaitContainerReply, error)
@@ -69,6 +71,16 @@ func (c *workerClient) AttachAddressSpace(ctx context.Context, in *AttachAddress
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(AttachAddressSpaceReply)
 	err := c.cc.Invoke(ctx, Worker_AttachAddressSpace_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *workerClient) AttachGoferMount(ctx context.Context, in *AttachGoferMountRequest, opts ...grpc.CallOption) (*AttachGoferMountReply, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AttachGoferMountReply)
+	err := c.cc.Invoke(ctx, Worker_AttachGoferMount_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +165,7 @@ func (c *workerClient) ResumeContainer(ctx context.Context, in *ContainerRequest
 type WorkerServer interface {
 	Ping(context.Context, *PingRequest) (*PingReply, error)
 	AttachAddressSpace(context.Context, *AttachAddressSpaceRequest) (*AttachAddressSpaceReply, error)
+	AttachGoferMount(context.Context, *AttachGoferMountRequest) (*AttachGoferMountReply, error)
 	StageContainer(context.Context, *StageContainerRequest) (*Empty, error)
 	StartContainer(context.Context, *ContainerRequest) (*StartContainerReply, error)
 	WaitContainer(context.Context, *ContainerRequest) (*WaitContainerReply, error)
@@ -175,6 +188,9 @@ func (UnimplementedWorkerServer) Ping(context.Context, *PingRequest) (*PingReply
 }
 func (UnimplementedWorkerServer) AttachAddressSpace(context.Context, *AttachAddressSpaceRequest) (*AttachAddressSpaceReply, error) {
 	return nil, status.Error(codes.Unimplemented, "method AttachAddressSpace not implemented")
+}
+func (UnimplementedWorkerServer) AttachGoferMount(context.Context, *AttachGoferMountRequest) (*AttachGoferMountReply, error) {
+	return nil, status.Error(codes.Unimplemented, "method AttachGoferMount not implemented")
 }
 func (UnimplementedWorkerServer) StageContainer(context.Context, *StageContainerRequest) (*Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method StageContainer not implemented")
@@ -250,6 +266,24 @@ func _Worker_AttachAddressSpace_Handler(srv interface{}, ctx context.Context, de
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(WorkerServer).AttachAddressSpace(ctx, req.(*AttachAddressSpaceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Worker_AttachGoferMount_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AttachGoferMountRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(WorkerServer).AttachGoferMount(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Worker_AttachGoferMount_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(WorkerServer).AttachGoferMount(ctx, req.(*AttachGoferMountRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -394,6 +428,10 @@ var Worker_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "AttachAddressSpace",
 			Handler:    _Worker_AttachAddressSpace_Handler,
+		},
+		{
+			MethodName: "AttachGoferMount",
+			Handler:    _Worker_AttachGoferMount_Handler,
 		},
 		{
 			MethodName: "StageContainer",

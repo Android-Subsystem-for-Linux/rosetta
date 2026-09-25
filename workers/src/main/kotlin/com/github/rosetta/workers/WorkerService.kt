@@ -85,8 +85,10 @@ abstract class WorkerService : RosettaService() {
             try {
                 w.serve()
             } catch (e: Exception) {
-                /* 角色服务失败时退出，释放本进程持有的所有权锁。 */
-                Log.w(TAG, "serve 不遂,安静自收: ${e.message}")
+                Log.w(TAG, "角色服务终止: ${e.message}")
+            } finally {
+                // gofer 的全部连接正常关闭也会让 Serve 返回；所有
+                // 返回路径都结束本 Service PID 并释放所有权锁。
                 android.os.Process.killProcess(android.os.Process.myPid())
             }
             } catch (t: Throwable) {

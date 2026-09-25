@@ -10,6 +10,8 @@ Go 的 FD 传递层统一负责抽象 UDS、`SO_PEERCRED` 同 UID 验证、`SCM_
 
 **systrap `MapFile`：**原版共享内存请求和回复保持不变。sentry 在每个已串行化的 syscall 通道上，按请求顺序发送映射 FD 的引用；worker 的 Rust 执行器依次接收本地 FD，完成 `mmap` 后关闭接收件。这里用请求顺序会合，无须为每次映射新增 gRPC 调用或 cookie。发送方在原版请求完成前保留源 FD；回复与关闭通道承担完成或失败信号。通道启动时双方验证 UID，断开时清理尚未消费的消息和 FD。
 
+**LISAFS gofer：**根目录与每个 bind 源各有一条连接，每次 Kratos 控制 RPC 用 cookie 会合一个 socket FD。发送方只关闭本地描述符，不能在已捐出的 socket 上调用会触发 `shutdown` 的包装对象 `Close`；否则 `SCM_RIGHTS` 副本也会断开。gofer 收到全部连接后开始服务，源路径与文件/目录类型随 RPC 核验。
+
 控制面 ACK 表示“接收端已持有 FD 引用”，不表示 handler 已成功使用。RPC 的业务应答仍决定业务结果。所有 FD 都采用明确的“借用、移交、领取、关闭”状态，不把原始整数藏在可被下行 RPC 继承的 context 中。
 
 ## 验收
