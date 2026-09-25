@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"unsafe"
 
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/hostsyscall"
@@ -32,7 +33,6 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 )
 
 //go:linkname beforeFork syscall.runtime_BeforeFork
@@ -105,6 +105,9 @@ func restoreFPState(ctx *sharedContext, c *platformContext, ac *arch.Context64) 
 func (s *subprocess) alive() bool {
 	if s.dead.Load() {
 		return false
+	}
+	if s.android != nil {
+		return true
 	}
 
 	// Wait4 doesn't support WNOWAIT, but here is no other way to find out

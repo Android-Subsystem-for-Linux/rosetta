@@ -7,8 +7,10 @@ import (
 	"io"
 	"sync"
 
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/usertrap"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/log"
+	"gvisor.dev/gvisor/pkg/pool"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 )
@@ -18,9 +20,11 @@ import (
 // 每个实例独占一组共享页和一个 worker Service 进程。
 type androidAddressSpace struct {
 	platform.NoAddressSpaceIO
-	shared  *androidShared
-	worker  io.Closer
-	release sync.Once
+	shared    *androidShared
+	worker    io.Closer
+	release   sync.Once
+	closeOnce sync.Once
+	subproc   *subprocess
 }
 
 func newAndroidAddressSpace(shared *androidShared, lo, hi uint64, worker io.Closer) (*androidAddressSpace, error) {
@@ -30,7 +34,21 @@ func newAndroidAddressSpace(shared *androidShared, lo, hi uint64, worker io.Clos
 	if err := shared.bindWindow(lo, hi); err != nil {
 		return nil, err
 	}
-	return &androidAddressSpace{shared: shared, worker: worker}, nil
+	a := &androidAddressSpace{shared: shared, worker: worker}
+	s := &subprocess{
+		android:             a,
+		contextQueue:        shared.queue,
+		threadContextRegion: shared.contexts,
+		threadContextPool:   pool.Pool{Start: 0, Limit: maxGuestContexts},
+		syscallThread:       shared.syscall,
+		usertrap:            usertrap.New(),
+		sysmsgThreads:       make(map[uint32]*sysmsgThread),
+		faultedContexts:     make(map[*platformContext]struct{}),
+	}
+	s.subprocessRefs.InitRefs()
+	shared.syscall.subproc = s
+	a.subproc = s
+	return a, nil
 }
 
 // MapFile implements platform.AddressSpace.MapFile.
@@ -56,6 +74,12 @@ func (a *androidAddressSpace) Unmap(addr hostarch.Addr, length uint64) {
 // The worker's own mappings remain valid until Kotlin terminates its PID.
 func (a *androidAddressSpace) Release() {
 	a.release.Do(func() {
+		a.subproc.DecRef(a.subproc.release)
+	})
+}
+
+func (a *androidAddressSpace) closeResources() {
+	a.closeOnce.Do(func() {
 		if err := a.worker.Close(); err != nil {
 			log.Warningf("systrap: 释放 Android worker 地址空间: %v", err)
 		}

@@ -26,6 +26,59 @@ type probeMappedFile struct {
 
 func (f probeMappedFile) DataFD(memmap.FileRange) (int, error) { return f.fd, nil }
 
+func probeOriginalSwitch(as *androidAddressSpace, codeAddr, dataAddr, stackTop uint64) error {
+	archState.Init()
+	ac := arch.New(arch.ARM64)
+	regs := &ac.StateData().Regs
+	for index := range regs.Regs {
+		regs.Regs[index] = 0x100 + uint64(index)
+	}
+	regs.Regs[11] = dataAddr
+	regs.Pc = codeAddr
+	regs.Sp = stackTop
+	regs.Pstate = 0x40000000
+	if !ac.SetTLS(0xbeef) {
+		return fmt.Errorf("systrap 原版 Switch: 初始 TLS 非法")
+	}
+	c := &platformContext{needRestoreFPState: true}
+	if err := as.subproc.activateContext(c); err != nil {
+		return err
+	}
+	defer c.Release()
+	for round := 0; round < 3; round++ {
+		isSyscall, patched, _, err := as.subproc.switchToApp(c, ac)
+		if err != nil {
+			return fmt.Errorf("systrap 原版 Switch 第 %d 次: %w", round+1, err)
+		}
+		if !isSyscall || patched || regs.Regs[10] != 0x1122334455667788 {
+			return fmt.Errorf("systrap 原版 Switch 第 %d 次没有取得预期现场", round+1)
+		}
+		switch round {
+		case 0:
+			if regs.Pc != codeAddr+12 || regs.Regs[19] != 0x113 || ac.TLS() != 0xbeef {
+				return fmt.Errorf("systrap 原版 Switch 首次现场错误")
+			}
+			regs.Regs[0] = 101
+		case 1:
+			if regs.Pc != codeAddr+20 || regs.Regs[0] != 101 {
+				return fmt.Errorf("systrap 原版 Switch 同上下文直返失败")
+			}
+			regs.Pc = codeAddr + 32
+			regs.Regs[0] = 202
+			regs.Regs[19] = 0x313
+			if !ac.SetTLS(0xcafe) {
+				return fmt.Errorf("systrap 原版 Switch 切换 TLS 非法")
+			}
+		case 2:
+			if regs.Pc != codeAddr+44 || regs.Regs[0] != 202 ||
+				regs.Regs[9] != 0xcafe || regs.Regs[19] != 0x313 || ac.TLS() != 0xcafe {
+				return fmt.Errorf("systrap 原版 Switch 切换现场失败")
+			}
+		}
+	}
+	return nil
+}
+
 // ProbeAndroidWorker 在 FGS Service PID 内沿原版共享协议执行一次 arm64 svc。
 // 该入口只随 rosetta_probe 构建标签编入设备探针，产品包不包含。
 func ProbeAndroidWorker(ctx context.Context) error {
@@ -197,6 +250,9 @@ func ProbeAndroidWorkerRemote(ctx context.Context, memberID, containerID, nonce 
 		slot.FPState[8] != 0x44 || slot.FPState[8+31*16] != 0x55 {
 		return fmt.Errorf("FGS 上下文切换失败: pc=%#x x0=%d x9=%#x x19=%#x",
 			slot.Regs.Pc, slot.Regs.Regs[0], slot.Regs.Regs[9], slot.Regs.Regs[19])
+	}
+	if err := probeOriginalSwitch(addressSpace, lo, dataAddr, stackBase+stackBytes); err != nil {
+		return err
 	}
 	addressSpace.Unmap(hostarch.Addr(dataAddr), 4096)
 	if err := client.Detach(ctx, containerID, nonce); err != nil {

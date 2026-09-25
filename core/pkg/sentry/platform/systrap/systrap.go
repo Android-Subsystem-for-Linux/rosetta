@@ -131,6 +131,7 @@ var (
 // platformContext is an implementation of the platform context.
 type platformContext struct {
 	platform.NoCPUNumbers
+	android bool
 
 	// signalInfo is the signal info, if and when a signal is received.
 	signalInfo linux.SignalInfo
@@ -158,7 +159,12 @@ func (c *platformContext) PullFullState(as platform.AddressSpace, ac *arch.Conte
 	if !c.needToPullFullState {
 		return nil
 	}
-	s := as.(*subprocess)
+	var s *subprocess
+	if c.android {
+		s = androidSubprocess(as)
+	} else {
+		s = as.(*subprocess)
+	}
 	if err := s.PullFullState(c, ac); err != nil {
 		return err
 	}
@@ -174,6 +180,9 @@ func (c *platformContext) FullStateChanged() {
 
 // Switch runs the provided platformContext in the given address space.
 func (c *platformContext) Switch(ctx pkgcontext.Context, mm platform.MemoryManager, ac *arch.Context64, cpu int32) (*linux.SignalInfo, hostarch.AccessType, error) {
+	if c.android {
+		return c.switchAndroid(ctx, mm, ac, cpu)
+	}
 	as := mm.AddressSpace()
 	s := as.(*subprocess)
 	if s.dead.Load() {
@@ -270,7 +279,12 @@ type Systrap struct {
 	// the Sentry. Since memoryFile is platform-private, it is never restored,
 	// so it is safe to call memoryFile.FD() rather than memoryFile.DataFD().
 	memoryFile *pgalloc.MemoryFile
+	android    *androidPlatformConfig
 }
+
+// 每个 Android worker 的早期预留窗口至少覆盖此上界；所有 gVisor
+// 地址空间共享一个确定的上界，避免不同 Service 的 ASLR 改变 MM 布局。
+const androidGuestCeiling uint64 = 16 * 1024 * 1024 * 1024 * 1024
 
 // MinUserAddress implements platform.MinUserAddress.
 func (*Systrap) MinUserAddress() hostarch.Addr {
@@ -368,25 +382,35 @@ func (*Systrap) MapUnit() uint64 {
 
 // MaxUserAddress returns the first address that may not be used by user
 // applications.
-func (*Systrap) MaxUserAddress() hostarch.Addr {
+func (p *Systrap) MaxUserAddress() hostarch.Addr {
+	if p.android != nil {
+		return hostarch.Addr(androidGuestCeiling)
+	}
 	return hostarch.Addr(maxStubUserAddress)
 }
 
 // NewAddressSpace returns a new subprocess.
 func (p *Systrap) NewAddressSpace() (platform.AddressSpace, error) {
+	if p.android != nil {
+		return p.newAndroidAddressSpace()
+	}
 	return newSubprocess(globalPool.source.createStub, p.memoryFile, true)
 }
 
 // NewContext returns an interruptible platformContext.
-func (*Systrap) NewContext(ctx pkgcontext.Context) platform.Context {
+func (p *Systrap) NewContext(ctx pkgcontext.Context) platform.Context {
 	return &platformContext{
+		android:             p.android != nil,
 		needRestoreFPState:  true,
 		needToPullFullState: false,
 	}
 }
 
 // ConcurrencyCount implements platform.Platform.ConcurrencyCount.
-func (*Systrap) ConcurrencyCount() int {
+func (p *Systrap) ConcurrencyCount() int {
+	if p.android != nil {
+		return p.android.nativeThreads
+	}
 	return maxSysmsgThreads
 }
 

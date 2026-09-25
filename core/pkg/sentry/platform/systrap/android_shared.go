@@ -47,6 +47,12 @@ func (s *androidShared) bindWindow(lo, hi uint64) error {
 		return fmt.Errorf("systrap: worker 客体地址窗非法或重复绑定")
 	}
 	s.guestLo, s.guestHi = lo, hi
+	// AttachAddressSpace 已确认 worker 持有独立引用。关闭 sentry 的
+	// 对端副本后，worker 退出能正确让有序发送端看到断线。
+	if s.courierFD >= 0 {
+		_ = unix.Close(s.courierFD)
+		s.courierFD = -1
+	}
 	return nil
 }
 

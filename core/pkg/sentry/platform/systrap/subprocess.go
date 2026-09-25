@@ -21,6 +21,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/usertrap"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/atomicbitops"
@@ -33,8 +35,6 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/usertrap"
 	"gvisor.dev/gvisor/pkg/sentry/usage"
 	"gvisor.dev/gvisor/pkg/sighandling"
 )
@@ -128,6 +128,7 @@ const (
 type subprocess struct {
 	platform.NoAddressSpaceIO
 	subprocessRefs
+	android *androidAddressSpace
 
 	// requests is used to signal creation of new threads.
 	requests chan any
@@ -513,6 +514,10 @@ func (s *subprocess) Release() {
 }
 
 func (s *subprocess) release() {
+	if s.android != nil {
+		s.android.closeResources()
+		return
+	}
 	if s.alive() {
 		globalPool.markAvailable(s)
 		return
@@ -560,6 +565,9 @@ func (s *subprocess) kill() {
 
 	if s.syscallThread != nil && s.syscallThread.thread != nil {
 		s.syscallThread.thread.kill()
+	}
+	if s.android != nil {
+		s.android.closeResources()
 	}
 }
 
@@ -874,6 +882,11 @@ func (s *subprocess) switchToApp(c *platformContext, ac *arch.Context64) (isSysc
 		s.incAwakeContexts()
 	}
 	ctx.setState(sysmsg.ContextStateNone)
+	if s.android != nil {
+		// Android workers use the original queue and futex handshake, but no
+		// sentry busy-poll dispatcher. The worker must wake this state word.
+		ctx.disableSentryFastPath()
+	}
 	if err := s.contextQueue.add(ctx); err != nil {
 		return false, false, hostarch.NoAccess, err
 	}
@@ -934,6 +947,9 @@ func (s *subprocess) switchToApp(c *platformContext, ac *arch.Context64) (isSysc
 }
 
 func (s *subprocess) waitOnState(ctx *sharedContext) error {
+	if s.android != nil {
+		return s.waitAndroidState(ctx)
+	}
 	if s.dead.Load() {
 		return errDeadSubprocess
 	}
@@ -1013,6 +1029,9 @@ func (s *subprocess) canKickSysmsgThread() (bool, uint32) {
 // kickSysmsgThread returns true if it was able to wake up or create a new sysmsg
 // stub thread.
 func (s *subprocess) kickSysmsgThread() bool {
+	if s.android != nil {
+		return s.kickAndroidWorker()
+	}
 	kick, _ := s.canKickSysmsgThread()
 	if !kick {
 		return false
