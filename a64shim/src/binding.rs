@@ -26,6 +26,10 @@ struct CallbackState {
     user: *mut c_void,
     code: RwLock<Vec<CodeRange>>,
     exit_target: AtomicU64,
+    exit_stack: AtomicU64,
+    pending_pc: AtomicU64,
+    pending_x17: AtomicU64,
+    pending_restore: AtomicBool,
 }
 
 #[derive(Clone, Copy)]
@@ -43,6 +47,11 @@ impl CallbackState {
 }
 
 struct SyscallSite {
+    state: *const CallbackState,
+    source_pc: u64,
+}
+
+struct RestoreSite {
     state: *const CallbackState,
     source_pc: u64,
 }
@@ -68,6 +77,22 @@ unsafe extern "C" fn destroy_site(data: *mut c_void) {
     if !data.is_null() {
         // SAFETY: The transformer allocates this site once and transfers it to Gum.
         drop(unsafe { Box::from_raw(data.cast::<SyscallSite>()) });
+    }
+}
+
+unsafe extern "C" fn destroy_restore_site(data: *mut c_void) {
+    if !data.is_null() {
+        drop(unsafe { Box::from_raw(data.cast::<RestoreSite>()) });
+    }
+}
+
+unsafe extern "C" fn restore_x17(context: *mut gum::GumCpuContext, data: *mut c_void) {
+    let site = unsafe { &*data.cast::<RestoreSite>() };
+    let state = unsafe { &*site.state };
+    if state.pending_pc.load(Ordering::Acquire) == site.source_pc
+        && state.pending_restore.swap(false, Ordering::AcqRel)
+    {
+        unsafe { (*context).x[17] = state.pending_x17.load(Ordering::Acquire) };
     }
 }
 
@@ -109,10 +134,26 @@ unsafe extern "C" fn transform(
 ) {
     let state = unsafe { &*data.cast::<CallbackState>() };
     let mut insn: *const gum::cs_insn = core::ptr::null();
+    let mut first = true;
     while unsafe { gum::gum_stalker_iterator_next(iterator, &mut insn) } != 0 {
         // AArch64 SVC: fixed bits 0xd4000001, immediate in bits 5..20.
         let instruction = unsafe { &*insn };
         let word = u32::from_le_bytes(instruction.bytes[..4].try_into().expect("A64 instruction"));
+        if first && state.is_guest_code(instruction.address) {
+            let site = Box::new(RestoreSite {
+                state: data.cast(),
+                source_pc: instruction.address,
+            });
+            unsafe {
+                gum::gum_stalker_iterator_put_callout(
+                    iterator,
+                    Some(restore_x17),
+                    Box::into_raw(site).cast(),
+                    Some(destroy_restore_site),
+                )
+            };
+        }
+        first = false;
         if state.is_guest_code(instruction.address)
             && instruction.size == 4
             && (word & !0x001f_ffe0) == 0xd400_0001
@@ -133,6 +174,17 @@ unsafe extern "C" fn transform(
             if target != 0 {
                 // SAFETY: output is Gum's arm64 writer for this transformer callback.
                 let writer = unsafe { (*output).writer.arm64 };
+                let stack_top = state.exit_stack.load(Ordering::Acquire);
+                if stack_top != 0 {
+                    let written = unsafe {
+                        gum::gum_arm64_writer_put_ldr_reg_u64(
+                            writer,
+                            gum::arm64_reg_ARM64_REG_X19,
+                            stack_top,
+                        )
+                    };
+                    assert_ne!(written, 0, "Gum 未能写入 worker 原生栈地址");
+                }
                 unsafe { gum::gum_arm64_writer_put_branch_address(writer, target) };
             }
         } else {
@@ -153,6 +205,10 @@ impl Stalker {
             user,
             code: RwLock::new(Vec::new()),
             exit_target: AtomicU64::new(0),
+            exit_stack: AtomicU64::new(0),
+            pending_pc: AtomicU64::new(0),
+            pending_x17: AtomicU64::new(0),
+            pending_restore: AtomicBool::new(false),
         });
         let data = (&*state as *const CallbackState)
             .cast_mut()
@@ -188,6 +244,24 @@ impl Stalker {
         unsafe { gum::gum_stalker_unfollow_me(self.gum.as_ptr()) };
     }
 
+    pub fn deactivate_current(&self) {
+        unsafe { gum::gum_stalker_deactivate(self.gum.as_ptr()) };
+    }
+
+    pub fn activate_current(&self, target: u64) {
+        unsafe { gum::gum_stalker_activate(self.gum.as_ptr(), target as *const c_void) };
+    }
+
+    pub fn prepare_resume(&self, target: u64, x17: u64) -> bool {
+        if target & 3 != 0 {
+            return false;
+        }
+        self._state.pending_x17.store(x17, Ordering::Release);
+        self._state.pending_pc.store(target, Ordering::Release);
+        self._state.pending_restore.store(true, Ordering::Release);
+        true
+    }
+
     pub fn register_code(&self, start: u64, len: u64) -> bool {
         let Some(end) = start.checked_add(len) else {
             return false;
@@ -221,6 +295,14 @@ impl Stalker {
             return false;
         }
         self._state.exit_target.store(target, Ordering::Release);
+        true
+    }
+
+    pub fn set_exit_stack(&self, stack_top: u64) -> bool {
+        if stack_top & 15 != 0 || self.started.load(Ordering::Acquire) {
+            return false;
+        }
+        self._state.exit_stack.store(stack_top, Ordering::Release);
         true
     }
 }

@@ -1,16 +1,39 @@
 //! 在 arm64 设备上验证 Rust/Gum 对原始 SVC 的拦截和寄存器写回。
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    cell::UnsafeCell,
+    sync::atomic::{AtomicPtr, AtomicU64, Ordering},
+};
 
 use a64shim::{
-    RosettaSyscallFrame, rosetta_stalker_follow_current, rosetta_stalker_free, rosetta_stalker_new,
-    rosetta_stalker_register_code, rosetta_stalker_set_exit_target,
+    RosettaStalker, RosettaSyscallFrame, rosetta_stalker_activate_current,
+    rosetta_stalker_deactivate_current, rosetta_stalker_follow_current, rosetta_stalker_free,
+    rosetta_stalker_new, rosetta_stalker_prepare_resume, rosetta_stalker_register_code,
+    rosetta_stalker_set_exit_stack, rosetta_stalker_set_exit_target,
     rosetta_stalker_unfollow_current,
 };
 
 static SEEN_PC: AtomicU64 = AtomicU64::new(0);
 static SEEN_COUNT: AtomicU64 = AtomicU64::new(0);
 static TARGET_PC: AtomicU64 = AtomicU64::new(0);
+static DISPATCH_COUNT: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_STALKER: AtomicPtr<RosettaStalker> = AtomicPtr::new(core::ptr::null_mut());
+static GUEST_SP: AtomicU64 = AtomicU64::new(0);
+static GUEST_LR: AtomicU64 = AtomicU64::new(0);
+static REG_SVC_PC: AtomicU64 = AtomicU64::new(0);
+static TARGET_SVC_PC: AtomicU64 = AtomicU64::new(0);
+static RESTORED_X17_OBSERVED: AtomicU64 = AtomicU64::new(0);
+
+#[repr(C)]
+struct Resume {
+    pc: u64,
+    sp: u64,
+    lr: u64,
+}
+
+thread_local! {
+    static RESUME: UnsafeCell<Resume> = const { UnsafeCell::new(Resume { pc: 0, sp: 0, lr: 0 }) };
+}
 
 #[unsafe(naked)]
 unsafe extern "C" fn guest_svc() -> u64 {
@@ -27,12 +50,91 @@ unsafe extern "C" fn guest_target() -> u64 {
     core::arch::naked_asm!("mov x0, #456", "ret");
 }
 
+#[unsafe(naked)]
+unsafe extern "C" fn guest_target_svc() -> u64 {
+    core::arch::naked_asm!("mov x8, #172", "svc #0", "ret");
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_target_x17() -> u64 {
+    core::arch::naked_asm!("mov x0, x17", "ret");
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_reg_svc() -> u64 {
+    core::arch::naked_asm!(
+        "str x19, [sp, #-16]!",
+        "mov x19, #0x11",
+        "mov x17, #0x10",
+        "mov x8, #172",
+        "svc #0",
+        "add x0, x17, x19",
+        "ldr x19, [sp], #16",
+        "ret",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn exit_trampoline() -> u64 {
+    core::arch::naked_asm!(
+        "mov sp, x19",
+        "bl {dispatch}",
+        "mov x16, x0",
+        "ldr x17, [x16]",
+        "ldr x19, [x16, #8]",
+        "ldr x30, [x16, #16]",
+        "mov sp, x19",
+        "br x17",
+        dispatch = sym native_dispatch_frame,
+    );
+}
+
+#[inline(never)]
+extern "C" fn native_dispatch_frame() -> *const Resume {
+    let first = DISPATCH_COUNT.fetch_add(1, Ordering::Relaxed) == 0;
+    let target = if first {
+        guest_target_svc as *const () as usize as u64
+    } else {
+        guest_target_x17 as *const () as usize as u64
+    };
+    let restored_x17 = if first { 0x66 } else { 0x77 };
+    let stalker = ACTIVE_STALKER.load(Ordering::Acquire);
+    unsafe { rosetta_stalker_deactivate_current(stalker) };
+    assert_eq!(
+        unsafe { rosetta_stalker_prepare_resume(stalker, target, restored_x17) },
+        0
+    );
+    assert_eq!(
+        unsafe { rosetta_stalker_activate_current(stalker, target) },
+        0
+    );
+    RESUME.with(|cell| {
+        let resume = unsafe { &mut *cell.get() };
+        *resume = Resume {
+            pc: target,
+            sp: GUEST_SP.load(Ordering::Relaxed),
+            lr: GUEST_LR.load(Ordering::Relaxed),
+        };
+        cell.get()
+    })
+}
+
 unsafe extern "C" fn on_syscall(frame: *mut RosettaSyscallFrame, _user: *mut core::ffi::c_void) {
     let frame = unsafe { &mut *frame };
     if frame.x[8] == 172 {
         SEEN_PC.store(frame.pc, Ordering::Relaxed);
         SEEN_COUNT.fetch_add(1, Ordering::Relaxed);
-        frame.x[0] = 123;
+        GUEST_SP.store(frame.sp, Ordering::Relaxed);
+        GUEST_LR.store(frame.x[30], Ordering::Relaxed);
+        if frame.pc == TARGET_SVC_PC.load(Ordering::Relaxed) {
+            RESTORED_X17_OBSERVED.store(frame.x[17], Ordering::Relaxed);
+        }
+        if frame.pc == REG_SVC_PC.load(Ordering::Relaxed) {
+            frame.x[17] = 0x22;
+            frame.x[19] = 0x33;
+        } else {
+            frame.x[0] = 123;
+        }
         let target = TARGET_PC.load(Ordering::Relaxed);
         if target != 0 {
             frame.pc = target;
@@ -79,4 +181,64 @@ fn main() {
     println!("result={result} branch={branch_result} count={count} pc={pc:x}");
     assert_eq!((result, count), (123, 2));
     assert_eq!(branch_result, 456);
+
+    TARGET_PC.store(0, Ordering::Relaxed);
+    let third = rosetta_stalker_new(Some(on_syscall), core::ptr::null_mut());
+    assert!(!third.is_null());
+    let target_svc = guest_target_svc as *const () as usize as u64;
+    let target_x17 = guest_target_x17 as *const () as usize as u64;
+    TARGET_SVC_PC.store(target_svc + 4, Ordering::Relaxed);
+    assert_eq!(
+        unsafe { rosetta_stalker_register_code(third, branch_start, 16) },
+        0
+    );
+    assert_eq!(
+        unsafe { rosetta_stalker_register_code(third, target_svc, 12) },
+        0
+    );
+    assert_eq!(
+        unsafe { rosetta_stalker_register_code(third, target_x17, 8) },
+        0
+    );
+    let mut native_stack = vec![0u8; 64 * 1024].into_boxed_slice();
+    let stack_top = ((native_stack.as_mut_ptr() as usize + native_stack.len()) & !15) as u64;
+    assert_eq!(
+        unsafe { rosetta_stalker_set_exit_stack(third, stack_top) },
+        0
+    );
+    assert_eq!(
+        unsafe { rosetta_stalker_set_exit_target(third, exit_trampoline as *const () as u64) },
+        0
+    );
+    ACTIVE_STALKER.store(third, Ordering::Release);
+    assert_eq!(unsafe { rosetta_stalker_follow_current(third) }, 0);
+    let _ = unsafe { guest_target_x17() }; // 缓存目标块后再请求新 x17。
+    let resumed = unsafe { guest_branch_svc() };
+    unsafe { rosetta_stalker_unfollow_current(third) };
+    println!(
+        "resumed={resumed} dispatch={} seen={}",
+        DISPATCH_COUNT.load(Ordering::Relaxed),
+        SEEN_COUNT.load(Ordering::Relaxed)
+    );
+    assert_eq!(resumed, 0x77);
+    assert_eq!(DISPATCH_COUNT.load(Ordering::Relaxed), 2);
+    assert_eq!(SEEN_COUNT.load(Ordering::Relaxed), 4);
+    assert_eq!(RESTORED_X17_OBSERVED.load(Ordering::Relaxed), 0x66);
+    ACTIVE_STALKER.store(core::ptr::null_mut(), Ordering::Release);
+    unsafe { rosetta_stalker_free(third) };
+
+    let fourth = rosetta_stalker_new(Some(on_syscall), core::ptr::null_mut());
+    assert!(!fourth.is_null());
+    let reg_start = guest_reg_svc as *const () as u64;
+    REG_SVC_PC.store(reg_start + 16, Ordering::Relaxed);
+    assert_eq!(
+        unsafe { rosetta_stalker_register_code(fourth, reg_start, 32) },
+        0
+    );
+    assert_eq!(unsafe { rosetta_stalker_follow_current(fourth) }, 0);
+    let reg_result = unsafe { guest_reg_svc() };
+    unsafe { rosetta_stalker_unfollow_current(fourth) };
+    println!("reg_writeback={reg_result:#x}");
+    assert_eq!(reg_result, 0x33, "当前 Gum callout 写回 x17，但不写回 x19");
+    unsafe { rosetta_stalker_free(fourth) };
 }

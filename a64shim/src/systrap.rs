@@ -188,7 +188,7 @@ impl QueueView {
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
-                futex_wait(wakeups.as_ptr(), 0);
+                let _ = futex_wait(wakeups.as_ptr(), 0);
             }
             self.active_threads().fetch_add(1, Ordering::AcqRel);
         }
@@ -220,7 +220,7 @@ impl QueueView {
             .store(INVALID_THREAD, Ordering::Release);
         let fast = unsafe { AtomicU32::from_ptr(core::ptr::addr_of_mut!((*ptr).sentry_fast_path)) };
         if fast.load(Ordering::Acquire) == 0 {
-            futex_wake(state_word.as_ptr());
+            let _ = futex_wake(state_word.as_ptr());
         }
         Ok(())
     }
@@ -233,7 +233,7 @@ fn cputicks() -> u64 {
     value
 }
 
-fn futex_wait(addr: *mut u32, expected: u32) {
+pub(crate) fn futex_wait(addr: *mut u32, expected: u32) -> i64 {
     let timeout = libc::timespec {
         tv_sec: 0,
         tv_nsec: 100_000_000,
@@ -247,11 +247,11 @@ fn futex_wait(addr: *mut u32, expected: u32) {
             &timeout as *const libc::timespec,
             core::ptr::null::<u32>(),
             0,
-        );
+        )
     }
 }
 
-fn futex_wake(addr: *mut u32) {
+pub(crate) fn futex_wake(addr: *mut u32) -> i64 {
     unsafe {
         libc::syscall(
             libc::SYS_futex,
@@ -261,7 +261,7 @@ fn futex_wake(addr: *mut u32) {
             core::ptr::null::<libc::timespec>(),
             core::ptr::null::<u32>(),
             0,
-        );
+        )
     }
 }
 
@@ -306,7 +306,7 @@ mod tests {
         view.word(unsafe { core::ptr::addr_of_mut!((*q).end) })
             .store(1, Ordering::Release);
         view.wakeups().fetch_add(1, Ordering::AcqRel);
-        futex_wake(view.wakeups().as_ptr());
+        let _ = futex_wake(view.wakeups().as_ptr());
         worker.join().unwrap();
         let ctx = unsafe {
             contexts

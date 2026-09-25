@@ -1,5 +1,31 @@
 mod binding;
 mod cbinding;
+#[cfg(all(
+    target_arch = "aarch64",
+    target_os = "android",
+    feature = "device-probes"
+))]
+pub mod context_restore;
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+mod guest_memory;
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+mod syscall_thread;
+
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_guest_window(lo: *mut u64, hi: *mut u64) -> i32 {
+    if lo.is_null() || hi.is_null() {
+        return -1;
+    }
+    let Some((start, end)) = guest_memory::bounds() else {
+        return -1;
+    };
+    unsafe {
+        *lo = start;
+        *hi = end
+    };
+    0
+}
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 mod systrap;
 
@@ -64,10 +90,63 @@ pub unsafe extern "C" fn rosetta_stalker_set_exit_target(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_set_exit_stack(
+    stalker: *mut RosettaStalker,
+    stack_top: u64,
+) -> i32 {
+    let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
+        return -1;
+    };
+    if stalker.set_exit_stack(stack_top) {
+        0
+    } else {
+        -1
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rosetta_stalker_unfollow_current(stalker: *mut RosettaStalker) {
     // SAFETY: A null handle is a no-op; callers own all other pointers.
     if let Some(stalker) = unsafe { stalker.cast::<binding::Stalker>().as_ref() } {
         stalker.unfollow_current();
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_deactivate_current(stalker: *mut RosettaStalker) {
+    if let Some(stalker) = unsafe { stalker.cast::<binding::Stalker>().as_ref() } {
+        stalker.deactivate_current();
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_activate_current(
+    stalker: *mut RosettaStalker,
+    target: u64,
+) -> i32 {
+    let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
+        return -1;
+    };
+    if target & 3 != 0 {
+        return -1;
+    }
+    stalker.activate_current(target);
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_prepare_resume(
+    stalker: *mut RosettaStalker,
+    target: u64,
+    x17: u64,
+) -> i32 {
+    let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
+        return -1;
+    };
+    if stalker.prepare_resume(target, x17) {
+        0
+    } else {
+        -1
     }
 }
 

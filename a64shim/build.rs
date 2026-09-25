@@ -14,6 +14,10 @@ fn main() {
         "cargo:rerun-if-changed={}",
         sysmsg_include.join("context_queue.h").display()
     );
+    println!(
+        "cargo:rerun-if-changed={}",
+        sysmsg_include.join("syscall_message.h").display()
+    );
     let target_android = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android");
     let ndk = env::var_os("ANDROID_NDK").map(PathBuf::from).or_else(|| {
         env::var_os("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER")
@@ -72,11 +76,16 @@ fn main() {
         .allowlist_function("gum_stalker_new")
         .allowlist_function("gum_stalker_follow_me")
         .allowlist_function("gum_stalker_unfollow_me")
+        .allowlist_function("gum_stalker_activate")
+        .allowlist_function("gum_stalker_deactivate")
+        .allowlist_function("gum_stalker_recompile")
         .allowlist_function("gum_stalker_transformer_make_from_callback")
         .allowlist_function("gum_stalker_iterator_next")
         .allowlist_function("gum_stalker_iterator_keep")
         .allowlist_function("gum_stalker_iterator_put_callout")
         .allowlist_function("gum_arm64_writer_put_branch_address")
+        .allowlist_function("gum_arm64_writer_put_ldr_reg_u64")
+        .allowlist_var("ARM64_REG_X19")
         .allowlist_function("_frida_g_object_unref")
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
         .generate()
@@ -85,11 +94,11 @@ fn main() {
         .expect("写入 Gum FFI 生成件");
 
     let mut sysmsg_args = vec![format!("-I{}", sysmsg_include.display())];
-    sysmsg_args.extend(clang_args);
+    sysmsg_args.extend(clang_args.clone());
     bindgen::Builder::default()
         .header_contents(
             "rosetta_sysmsg_bindings.h",
-            "#include \"sysmsg_abi.h\"\n#include \"context_queue.h\"\n",
+            "#include \"sysmsg_abi.h\"\n#include \"context_queue.h\"\n#include \"syscall_message.h\"\n",
         )
         .clang_args(sysmsg_args)
         .allowlist_type("sysmsg")
@@ -98,6 +107,8 @@ fn main() {
         .allowlist_type("context_state")
         .allowlist_type("thread_state")
         .allowlist_type("context_queue")
+        .allowlist_type("syscall_sentry_message")
+        .allowlist_type("syscall_stub_message")
         .allowlist_var("ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT")
         .allowlist_var("MAX_GUEST_CONTEXTS")
         .allowlist_var("MAX_CONTEXT_QUEUE_ENTRIES")
@@ -107,4 +118,24 @@ fn main() {
         .expect("从上游 systrap 头文件生成协议 FFI")
         .write_to_file(out.join("ffi_sysmsg.rs"))
         .expect("写入 systrap FFI 生成件");
+
+    bindgen::Builder::default()
+        .header_contents(
+            "rosetta_ndk_signals.h",
+            "#include <signal.h>\n#include <ucontext.h>\n#include <asm/sigcontext.h>\n#include <asm-generic/mman-common.h>\n",
+        )
+        .clang_args(clang_args)
+        .allowlist_type("ucontext_t")
+        .allowlist_type("mcontext_t")
+        .allowlist_type("sigaction")
+        .allowlist_type("stack_t")
+        .allowlist_type("fpsimd_context")
+        .allowlist_function("sigaction")
+        .allowlist_function("sigaltstack")
+        .allowlist_var("FPSIMD_MAGIC")
+        .allowlist_var("MAP_FIXED_NOREPLACE")
+        .generate()
+        .expect("从 NDK 头文件生成信号帧 FFI")
+        .write_to_file(out.join("ffi_ndk_signals.rs"))
+        .expect("写入 NDK 信号 FFI 生成件");
 }
