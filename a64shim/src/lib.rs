@@ -111,11 +111,31 @@ pub use binding::{RosettaSyscallFrame, RosettaSyscallHandler};
 
 #[cfg(feature = "direct-probes")]
 pub mod probe_abi {
+    pub use crate::cbinding::gum::{GumExceptionDetails, GumExceptionHandler};
+    pub use crate::cbinding::ndk_signals::ucontext_t;
     pub use crate::cbinding::sysmsg::{
         ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT, MAX_GUEST_CONTEXTS, context_queue,
         context_state_CONTEXT_STATE_NONE, context_state_CONTEXT_STATE_SYSCALL_TRAP,
         syscall_sentry_message, syscall_stub_message, thread_context,
     };
+}
+
+#[cfg(feature = "direct-probes")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_exceptor_add_probe(
+    handler: cbinding::gum::GumExceptionHandler,
+    user: *mut core::ffi::c_void,
+) -> i32 {
+    if handler.is_none() {
+        return -1;
+    }
+    let exceptor = unsafe { cbinding::gum::gum_exceptor_obtain() };
+    if exceptor.is_null() {
+        return -1;
+    }
+    unsafe { cbinding::gum::gum_exceptor_add(exceptor, handler, user) };
+    // 设备探针跟进程同寿命，保留此引用直到退出。
+    0
 }
 
 /// Opaque C ABI handle for the worker process's single Stalker.

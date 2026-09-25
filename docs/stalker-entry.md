@@ -24,6 +24,8 @@ FD 装配入口现在直接接收队列、现场、syscall 请求页和有序 FD
 
 候选方案 B 是每个客体上下文长期占用一个原生线程，使其始终在原 callout 内等待自身被恢复。这增加线程和栈的数量，也偏离 systrap 的线程池与共享上下文队列方式；首次进入、信号和 `exec` 仍需完整现场入口。Gum 公开 API 的核查见下文；修改 Frida Gum 已被排除。正式构建没有每块 `restore_x17`，也不使用旧的 `exit_trampoline` 或 `br x17` 入口。
 
+完整入口的信号处理器须与 Go/ART 共存。设备上普通 `go test` 可执行文件已占用候选的 40–63 号实时信号，导致该探针拒绝启动；同设备上的 Go `c-shared` 库由 ART `app_process` 加载后，这 24 个信号均未被占用，Kratos/FD 装配和 Rust 入口启动成功。Go 的[信号文档](https://pkg.go.dev/os/signal)区分了普通可执行文件与 `c-shared` 的处理器安装规则。此结果仍未覆盖真正的 FGS Service 与厂商系统运行时，正式入口继续检查是否有空闲信号，绝不覆盖已有宿主处理器。
+
 ## 公开 API 核查进度
 
 已按固定版本 [Stalker 头文件](https://github.com/frida/frida-gum/blob/17.17.0/gum/gumstalker.h)逐项归类公开方法。`follow_me` 从调用点的返回地址开始，`activate(target)` 的参数是结束强制跟踪的边界，`prefetch` 只把块编入本线程缓存；这三者都不接收完整客体现场。`run_on_thread` 的回调参数是 `const GumCpuContext*`，用于在目标线程运行回调，不能作为写入现场的契约。[ARM64 实现](https://github.com/frida/frida-gum/blob/17.17.0/gum/backend-arm64/gumstalker-arm64.c)还会在这条路径使用 `x17` 作长跳转暂存。`Observer.switch_callback` 能在块切换点修改生成代码的目标地址，但没有通用寄存器或浮点现场参数。缓存、探针、信任阈值和生命周期方法也没有完整现场入口。
@@ -35,3 +37,5 @@ FD 装配入口现在直接接收队列、现场、syscall 请求页和有序 FD
 ## 尚未消除的兼容差异
 
 guest SP 在可写页起点、下方为保护页时，不经 Stalker 的原生 `svc` 设备探针退出码为 0；同一现场经过 Gum callout 时在 Rust handler 前 SIGSEGV，退出码 139。Gum 的回调序言要在 guest SP 下方保存现场；原版 systrap 的信号处理器使用独立 altstack。普通路径仍保留 callout，异常路径是待确认的架构接缝。还须在真实 FGS Service、信号/故障、并发客体线程以及启用 ShadowCallStack 的环境中验证。
+
+继续验证后，冷入口和缓存入口的首次异常均定位到固定版本 Gum 的 `stp x19, lr, [sp, #-144]!`；原生信号帧中的 SP、x16、x17、x19、LR 仍等于客体原值。通过[公开的 GumExceptor 接口](https://github.com/frida/frida-gum/blob/17.17.0/gum/gumexceptor.h)注册的设备回调同时收到 Gum 现场与原生信号帧，避免另装 SIGSEGV 处理器覆盖 Go/ART。该探针仅记录异常并退出；尚未把异常交回 systrap 或验证处理后的续跑。因此异常回退仍是待确认设计，不能计为已修复。

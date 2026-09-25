@@ -8,12 +8,13 @@ use std::{
 
 use a64shim::{
     RosettaStalker, RosettaSyscallFrame, context_restore, probe_abi as abi,
-    rosetta_stalker_clear_cache_probe, rosetta_stalker_clear_switch_probe,
-    rosetta_stalker_follow_current, rosetta_stalker_get_guest_tls, rosetta_stalker_init,
-    rosetta_stalker_invalidate_code, rosetta_stalker_prepare_entry_probe,
-    rosetta_stalker_register_code, rosetta_stalker_request_switch_probe,
-    rosetta_stalker_set_dispatch_probe, rosetta_stalker_set_guest_tls,
-    rosetta_stalker_set_native_stack_probe, rosetta_stalker_transform_count_probe,
+    rosetta_exceptor_add_probe, rosetta_stalker_clear_cache_probe,
+    rosetta_stalker_clear_switch_probe, rosetta_stalker_follow_current,
+    rosetta_stalker_get_guest_tls, rosetta_stalker_init, rosetta_stalker_invalidate_code,
+    rosetta_stalker_prepare_entry_probe, rosetta_stalker_register_code,
+    rosetta_stalker_request_switch_probe, rosetta_stalker_set_dispatch_probe,
+    rosetta_stalker_set_guest_tls, rosetta_stalker_set_native_stack_probe,
+    rosetta_stalker_transform_count_probe,
 };
 
 static STALKER: AtomicPtr<RosettaStalker> = AtomicPtr::new(core::ptr::null_mut());
@@ -29,6 +30,60 @@ static EXPECT_GUEST_X18: AtomicBool = AtomicBool::new(false);
 static EXPECT_JIT_X9: AtomicU64 = AtomicU64::new(0);
 static SWITCH_MODE: AtomicBool = AtomicBool::new(false);
 static REGION_BASE: AtomicU64 = AtomicU64::new(0);
+fn append_hex(buffer: &mut [u8], used: &mut usize, label: &[u8], value: u64) {
+    buffer[*used..*used + label.len()].copy_from_slice(label);
+    *used += label.len();
+    for shift in (0..16).rev() {
+        buffer[*used] = b"0123456789abcdef"[((value >> (shift * 4)) & 15) as usize];
+        *used += 1;
+    }
+    buffer[*used] = b' ';
+    *used += 1;
+}
+
+unsafe extern "C" fn bad_sp_fault(
+    details: *mut abi::GumExceptionDetails,
+    _user: *mut c_void,
+) -> i32 {
+    if details.is_null() {
+        unsafe { libc::_exit(126) };
+    }
+    let details = unsafe { &*details };
+    let context = &details.context;
+    let native = unsafe { &*details.native_context.cast::<abi::ucontext_t>() };
+    let mut buffer = [0u8; 224];
+    let mut used = 0;
+    append_hex(&mut buffer, &mut used, b"pc=", context.pc);
+    append_hex(
+        &mut buffer,
+        &mut used,
+        b"insn=",
+        unsafe { (context.pc as *const u32).read() } as u64,
+    );
+    append_hex(&mut buffer, &mut used, b"sp=", context.sp);
+    append_hex(&mut buffer, &mut used, b"x16=", context.x[16]);
+    append_hex(&mut buffer, &mut used, b"x17=", context.x[17]);
+    append_hex(&mut buffer, &mut used, b"x19=", context.x[19]);
+    append_hex(&mut buffer, &mut used, b"lr=", context.lr);
+    append_hex(&mut buffer, &mut used, b"native_pc=", native.uc_mcontext.pc);
+    append_hex(
+        &mut buffer,
+        &mut used,
+        b"expected_sp=",
+        STACK_TOP.load(Ordering::Relaxed),
+    );
+    buffer[used] = b'\n';
+    used += 1;
+    unsafe { libc::write(2, buffer.as_ptr().cast(), used) };
+    unsafe { libc::_exit(0) };
+}
+
+fn install_bad_sp_inspector() {
+    assert_eq!(
+        unsafe { rosetta_exceptor_add_probe(Some(bad_sp_fault), core::ptr::null_mut()) },
+        0
+    );
+}
 
 #[unsafe(naked)]
 unsafe extern "C" fn guest_svc() -> u64 {
@@ -282,6 +337,9 @@ fn main() {
     eprintln!("entry: install signal");
     context_restore::install(44, region.cast(), context_bytes).unwrap();
     let _alt = context_restore::AltStack::new().unwrap();
+    if std::env::args().any(|arg| arg == "--inspect-bad-sp") {
+        install_bad_sp_inspector();
+    }
     assert_eq!(unsafe { rosetta_stalker_set_guest_tls(stalker, 0xbeef) }, 0);
     eprintln!("entry: follow");
     assert_eq!(unsafe { rosetta_stalker_follow_current(stalker) }, 0);
