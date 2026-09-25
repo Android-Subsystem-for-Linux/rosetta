@@ -1,7 +1,5 @@
 /*
- * RunscEdgeService.kt —— 接入边门铃服务(:gateway;oci.md §8;
- * **debug 构建限定**;exported 无权限守护——shell
- * `am start-foreground-service` 豁免实证在案)。
+ * RunscEdgeService.kt —— 仅在 debug 构建启用的接入边门铃服务。
  *
  * onStartCommand(收端口)= 门铃:bindService GatewayService(同 uid
  * 免权限)+ runEdgeAttach 边缘 worker(协程,纯管道)。无 attach 的
@@ -18,6 +16,7 @@ import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 
 class RunscEdgeService : RosettaService() {
 
@@ -26,9 +25,7 @@ class RunscEdgeService : RosettaService() {
     @Volatile
     private var gateway: IRosettaGateway? = null
 
-    /* 门铃早于 bind 完成 = 挂起(onStartCommand 与 onServiceConnected
-     * 的时序无序);bind 完成即 flush。挂起只留最新(cli 每次调用
-     * 一个端口,旧门铃无意义)。 */
+    /* 门铃早于 bind 完成时只保留最新端口，连接后再启动会话。 */
     @Volatile
     private var pendingPort: Int = -1
 
@@ -67,6 +64,11 @@ class RunscEdgeService : RosettaService() {
         }
         scope.runEdgeAttach(port, a)
         return START_STICKY
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
     }
 
     companion object {

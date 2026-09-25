@@ -1,17 +1,13 @@
 /*
- * GatewayService.kt —— 接入层服务(:gateway 进程;worker-lifecycle.md §1)
+ * GatewayService.kt —— 接入层服务。
  *
  * 唯一 manifest 手写实名条目(非 KSP 槽位条目):exported + 自定义
  * dangerous 权限。gateway 提供 CLI/AIDL 入口及编排者发现，
  * 不担任何业务状态；它也会死——其死亡只暂停
  * CLI/AIDL 接入,发现(锚文件)、spawn、编排、运行中容器均不受
  * 影响。职责:
- *   - JVM:伴生 spawn 服务(rosetta.spawn.gateway;Go 侧
- *     CompanionSpawner 同源);
- *   - Go(gomobile 句柄):gateway(发现 = 锚文件;bootstrap/加入
- *     + 集群门面 + runsc 引擎);
- *   - AIDL:IRosettaGateway(OCI 容器 API + runsc 入口;
- *     docs/spec/oci.md §3)。
+ *   - JVM:伴生 spawn 服务和 AIDL 入口；
+ *   - Go:注册发现、容器编排与 runsc 命令处理。
  * 主进程 bindService 拉起本服务即得接入面;主进程自身零集群认知。
  */
 package com.github.rosetta.workers
@@ -26,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancel
 
 class GatewayService : RosettaService() {
 
@@ -37,17 +34,12 @@ class GatewayService : RosettaService() {
     override fun onCreate() {
         super.onCreate()
         startFgs("gateway", ID)
-        /* Go 全链离主线程(与 WorkerService 同拍板:主线程零 Go 触点;
-         * libgojni 类初始化 + 阻塞 Start 全在 IO 协程)。主线程只做
-         * FGS 事务。 */
+        /* Go 初始化和阻塞服务循环都在 IO 协程。 */
         scope.launch {
-            startSpawnServer("rosetta.spawn.gateway").start()
-            val g = Bind.newGateway(dataDir.absolutePath) /* [R9] dataDir 根:code_cache/box64(dynacache)同源;日志/锚文件随根 */
+            startSpawnServer("rosetta.spawn.gateway")
+            val g = Bind.newGateway(dataDir.absolutePath)
             gateway = g
-            /* Start:发现 = 锚文件(有活 leader = 加入;无 = Bootstrap
-             * 自举)→ kratos App.Run(不返回 = 进程寿命体;
-             * Signal(SIGKILL) 灭活臂)。gomobile 语义:Go error →
-             * Java 异常;阻塞调用在 Dispatchers.IO 协程 = 合法形态。 */
+            /* Start 运行注册发现和接入服务，直到进程结束。 */
             try {
                 g.start()
             } catch (e: Exception) {
@@ -118,6 +110,12 @@ class GatewayService : RosettaService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int =
         START_NOT_STICKY
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }
 
     companion object {
         private const val TAG = "GatewayService"

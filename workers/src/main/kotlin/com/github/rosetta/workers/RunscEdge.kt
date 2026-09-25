@@ -1,5 +1,5 @@
 /*
- * RunscEdge.kt —— 接入边(oci.md §8):JVM 边缘 worker(纯管道)。
+ * RunscEdge.kt —— JVM 接入边，转发 runsc 的 stdio 和退出码。
  *
  * cli(cmd/runsc,纯 Go)= gRPC 服务端(127.0.0.1 临时端口);本 worker
  * = grpc-kotlin CoroutineStub 回连:Attach bidi(Down{Start.argv,
@@ -7,13 +7,11 @@
  * Start.argv 原样 \u0000 拼接喂 AIDL runsc 入口;stdio 帧 ↔
  * ParcelFileDescriptor 管道桥。
  *
- * 协程化(用户拍板 2026-09-12):零裸线程——阻塞调用(AIDL runsc、
- * 管道读写)一律 Dispatchers.IO 协程;字节组帧走 Ktor IO(ktor-io)。
- * **终帧序**:Exit 必须等两个 reader 协程排空再发(否则 Exit 抢跑,
- * 队列中的 stdio 帧全被丢弃 = 引擎诊断静默吞,实测 2026-09-12)。
+ * 阻塞的 AIDL 与管道读写运行在 Dispatchers.IO；发送 Exit 前有界
+ * 等待 stdout/stderr 读泵排空。
  *
  * 断连 = kill 语义:Attach 流断(cli 死)→ stdio 管道全关 →
- * guest init stdin EOF / stdout EPIPE → 容器随之停(oci.md §8)。
+ * guest init stdin EOF / stdout EPIPE。
  */
 package com.github.rosetta.workers
 
@@ -92,13 +90,8 @@ private suspend fun pipeAttach(port: Int, admin: IRosettaGateway) {
                         } catch (e: Exception) {
                             Log.w(TAG, "runsc 异常: $e"); -111
                         }
-                        /* 引擎返回/抛错后先关写端(本侧副本),再有界
-                         * 排空发终帧——**终帧不得等全 EOF**:create 形
-                         * 态下容器(sentry)持有 stdio dup 副本,写端
-                         * 恒存 = reader 永不 EOF → join 死锁(CLI 永
-                         * 挂,实测)。引擎输出在 AIDL 返回前已同步写
-                         * 毕,有界排空即足;超时只截断"非引擎"流量
-                         * (容器存活期的后续输出,本就不属本命令)。 */
+                        /* 关闭本侧写端后有界排空输出；运行中的容器可能
+                         * 仍持有写端，不能无限等待 EOF。 */
                         runCatching { stdoutPipe[1].close() }
                         runCatching { stderrPipe[1].close() }
                         kotlinx.coroutines.withTimeoutOrNull(1_000L) {
@@ -144,10 +137,7 @@ private suspend fun pipeAttach(port: Int, admin: IRosettaGateway) {
     }
 }
 
-/** 管道读泵(阻塞;IO 协程承载):读块 → Ktor IO packet 组帧 → Up 帧。
- * (io.ktor.utils.io.core = Ktor 3 对 kotlinx-io 的兼容层,弃用标记
- * 在案——3.0.3 上限受项目 Kotlin 2.0.21 工具链约束,升 3.5.x 时
- * 随之换 flat kotlinx.io API。) */
+/** 管道读泵：读块后经 Ktor IO packet 组装上行帧。 */
 private fun pipePump(readEnd: ParcelFileDescriptor, isErr: Boolean, upCh: Channel<RunscEdgeProto.UpFrame>) {
     val r = ParcelFileDescriptor.AutoCloseInputStream(readEnd)
     val buf = ByteArray(16384)

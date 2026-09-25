@@ -21,10 +21,7 @@ autoService = "1.1.1"
 # codegen 与 runtime 同一版本引用,漂移结构性不可能
 grpc = "1.83.1"
 protobufJava = "4.28.3"
-# grpc-kotlin 1.4.3:编于 kotlin 1.8(元数据被项目 kotlin 2.0.21
-# 编译器正常读取;1.5.0 编于 kotlin 2.2 与本项目冲突);其编译面钉
-# grpc-java 1.62.2 vs 运行时 1.83.1(grpc-java API 向后兼容,
-# 首冒烟即验——风险在案,oci.md §8 申报同)。
+# grpc-kotlin 版本与 grpc-java 运行时分别固定；构建时验证生成件。
 grpcKotlin = "1.4.3"
 kotlinxCoroutines = "1.8.0"
 ktorIo = "3.0.3"

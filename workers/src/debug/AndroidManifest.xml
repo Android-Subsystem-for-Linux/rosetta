@@ -1,8 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- services debug overlay(oci.md §8 接入边;仅 debug 构建装配)：
-     RunscEdgeService = 接入边门铃(:admin;exported 无权限守护;
-     FGS specialUse)。shell `am start-foreground-service` 豁免实证
-     在案;release 构建无此条目(收敛面)。 -->
+<!-- 仅 debug 构建暴露 runsc 接入边门铃。 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
         <service

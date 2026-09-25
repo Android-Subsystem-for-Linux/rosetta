@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancel
 
 @RosettaProcess(count = 512, name = "worker")
 abstract class WorkerService : RosettaService() {
@@ -71,10 +72,8 @@ abstract class WorkerService : RosettaService() {
                 .build())
             Log.i(TAG, "槽 $slot 已接管，装配 role=${attrs.role}")
             val workerId = Bind.newWorkerID()
-            startSpawnServer("rosetta.spawn.$workerId").start()
-            /* 角色参数 = 胜者 extras 直传(spawn oneof 投影;
-             * dataDir 本体 = 锚文件/日志/xattr 旁挂同根 [R9]:
-             * code_cache/box64(dynacache)由此拼出)。 */
+            startSpawnServer("rosetta.spawn.$workerId")
+            /* 角色参数由首次 bind 的 extras 传入 Go；槽号只在本层使用。 */
             val w = Bind.newWorker(
                 dataDir.absolutePath, workerId,
                 attrs.role, attrs.containerId,
@@ -82,16 +81,11 @@ abstract class WorkerService : RosettaService() {
             )
             worker = w
             bootDone.complete(Unit)
-            /* 不返回(角色主循环:sentry = Membership + OCI 服役;
-             * gofer/stub = Pair 会合 + 数据面;进程寿命 = 角色寿命) */
+            /* 角色服务循环与该 Service 进程同寿命。 */
             try {
                 w.serve()
             } catch (e: Exception) {
-                /* serve 不遂 = 角色引导失败(典型 = 会合僵尸:点火放弃
-                 * 件的迟到 boot,nonce 单销拒 Pair——拒止是设计行为)。
-                 * 自知孤儿/失败即**安静自收**:未捕获异常 = 崩溃弹窗 +
-                 * crash-loop 看门狗整包 force-stop(实测 baseline 长跑
-                 * 中段整包被屠,18 目标殉葬在案)。 */
+                /* 角色服务失败时退出，释放本进程持有的所有权锁。 */
                 Log.w(TAG, "serve 不遂,安静自收: ${e.message}")
                 android.os.Process.killProcess(android.os.Process.myPid())
             }
@@ -106,6 +100,13 @@ abstract class WorkerService : RosettaService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int =
         START_NOT_STICKY // 唯一来源 = onCreate 自起;禁 redelivery
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+        // FGS 已失效时停止客体执行，进程退出会释放本槽所有权锁。
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }
 
     /** 本实例槽号 = KSP 子类序号(ProcessN → N;实例自证,无 /proc)。 */
     private fun ownSlot(): Int =

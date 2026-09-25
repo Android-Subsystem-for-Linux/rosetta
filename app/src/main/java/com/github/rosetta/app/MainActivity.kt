@@ -1,9 +1,7 @@
 /*
  * MainActivity.kt —— rosetta 演示与控制台(Compose)
  *
- * 两段:会话卡(busybox applet 快捷运行)、输出卡(guest stdio +
- * 退出码)。Shizuku 卡已随借壳模型删除(ADR-0019 决策 5:service
- * 组件壳天然免疫幻影进程杀手;ADR-0020 清尾)。
+ * 提供会话快捷入口、输出和退出码。
  */
 package com.github.rosetta.app
 
@@ -31,7 +29,7 @@ class MainActivity : ComponentActivity() {
 
     private val permReq = registerForActivityResult(
         ActivityResultContracts.RequestPermission()) { granted ->
-        /* dangerous 权限(拍板 1):授予即绑 :gateway;拒绝 = UI 空转 */
+        /* 获得管理权限后连接 gateway。 */
         if (granted) vm.bindAdmin()
     }
 

@@ -23,6 +23,10 @@ import kotlinx.coroutines.withContext
 
 abstract class RosettaService : Service() {
 
+    @Volatile
+    private var spawnServer: io.grpc.Server? = null
+    private var destroyed = false
+
     /* —— 首 bind 胜出 = 唯一角色来源(v3 裁决面;角色参数只此一处
      * 消费——其后 onBind 只答观测面,不重复装配)—— */
     private val onBindCount = java.util.concurrent.atomic.AtomicInteger(0)
@@ -175,7 +179,10 @@ abstract class RosettaService : Service() {
      * suspend handler)。服务面 = buf 生成件(proto 单一事实源,
      * gradle 构建期 `buf generate`——wire 编解码一律生成件,禁手写)。
      */
-    protected fun startSpawnServer(name: String): io.grpc.Server {
+    @Synchronized
+    protected fun startSpawnServer(name: String) {
+        check(!destroyed) { "Service 已销毁" }
+        check(spawnServer == null) { "伴生 spawn 服务已启动" }
         val impl = object : SpawnGrpcKt.SpawnCoroutineImplBase() {
             override suspend fun spawn(request: SpawnProto.SpawnReq): SpawnProto.SpawnResp {
                 val attrs = attrsOf(request) // oneof 缺 = IllegalState(调用方装配错)
@@ -195,11 +202,21 @@ abstract class RosettaService : Service() {
                 return SpawnProto.ReapResp.newBuilder().setReaped(n).build()
             }
         }
-        return OkHttpServerBuilder
+        val server = OkHttpServerBuilder
             .forPort(UnixAddress.ofAbstract(name), InsecureServerCredentials.create())
             .socketFactory(UnixServerSocketFactory())
             .addService(impl)
             .build()
+        server.start()
+        spawnServer = server
+    }
+
+    @Synchronized
+    override fun onDestroy() {
+        destroyed = true
+        spawnServer?.shutdownNow()
+        spawnServer = null
+        super.onDestroy()
     }
 
     /** SpawnReq oneof → extras 投影(member = sentry 角色)。 */
