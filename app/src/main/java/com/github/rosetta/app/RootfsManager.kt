@@ -1,37 +1,45 @@
-/*
- * RootfsManager.kt —— rootfs 资产展开(ADR-0011:assets 内置最小语料)
- *
- * assets/rootfs/busybox-aarch64 → filesDir/rootfs/bin/busybox
- * 另铺 etc/hostname 与 tmp/。幂等(版本戳文件)。不 execve(红线 2),
- * busybox 只被 core 的 loader read+mmap。
- */
 package com.github.rosetta.app
 
 import android.content.Context
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 
+/** 把随 APK 分发的 arm64 测试根文件系统装入应用私有目录。 */
 object RootfsManager {
-    private const val STAMP = ".v2" // 版本戳 bump = 强制重建(v2:x 位修复)
-
     data class Rootfs(val dir: File, val busybox: File)
 
+    @Synchronized
     fun ensure(context: Context): Rootfs {
         val root = File(context.filesDir, "rootfs")
-        val stamp = File(root, STAMP)
-        val bb = File(root, "bin/busybox")
-        if (!stamp.exists() || !bb.exists()) {
-            File(root, "bin").mkdirs()
-            File(root, "etc").mkdirs()
-            File(root, "tmp").mkdirs()
-            context.assets.open("rootfs/busybox-aarch64").use { input ->
-                bb.writeBytes(input.readBytes())
+        val bin = File(root, "bin")
+        val busybox = File(bin, "busybox")
+        val bytes = context.assets.open("rootfs/busybox-aarch64").use { it.readBytes() }
+        val expected = digest(bytes)
+        val valid = busybox.isFile && busybox.canExecute() && runCatching {
+            digest(busybox.readBytes()).contentEquals(expected)
+        }.getOrDefault(false)
+        if (!valid) {
+            check(bin.mkdirs() || bin.isDirectory) { "无法创建 rootfs/bin" }
+            val staged = Files.createTempFile(bin.toPath(), ".busybox-", ".tmp")
+            try {
+                Files.write(staged, bytes)
+                check(staged.toFile().setReadable(true)) { "无法设置 busybox 读取权限" }
+                check(staged.toFile().setExecutable(true)) { "无法设置 busybox 执行权限" }
+                Files.move(staged, busybox.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                Files.deleteIfExists(staged)
             }
-            bb.setReadable(true)
-            bb.setExecutable(true) // guest 装载检查执行位(gVisor loader;EACCES 实证)
-            File(root, "etc/hostname").writeText("shim\n")
-            File(root, "etc/motd").writeText("welcome to shim rootfs\n")
-            stamp.writeText("ok")
         }
-        return Rootfs(root, bb)
+        check(File(root, "etc").mkdirs() || File(root, "etc").isDirectory)
+        check(File(root, "tmp").mkdirs() || File(root, "tmp").isDirectory)
+        File(root, "etc/hostname").writeText("rosetta\n")
+        File(root, "etc/motd").writeText("欢迎使用 Rosetta\n")
+        return Rootfs(root, busybox)
     }
+
+    private fun digest(bytes: ByteArray): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest(bytes)
 }

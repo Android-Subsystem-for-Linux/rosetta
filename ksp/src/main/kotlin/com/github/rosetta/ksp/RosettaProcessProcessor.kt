@@ -1,24 +1,4 @@
-/*
- * RosettaProcessProcessor.kt —— @RosettaProcess 的 KSP 处理器
- * (ADR-0020;红线 10:manifest 占位 service 条目只由此生成)。
- *
- * 生成纪律(禁手拼源码/手拼 XML):
- *   - provider 注册 = @AutoService(kapt 跑 auto-service 处理器生成
- *     META-INF/services,禁手写注册文件);
- *   - Kotlin 生成 = KotlinPoet(ksp 互操作);
- *   - manifest 生成 = kotlin-xml-builder。
- *
- * 对每个被注解的抽象基类 X(如 WorkerService)生成**一个文件**:
- * object `<X>Group`(名字 = 基类简单名无脑拼 Group 后缀,零识别逻辑),
- * 其内嵌全部占位子类与查找面,标识符全部派生自被注解类与注解参数:
- *   1. 嵌套子类 `Process0…Process{count-1}`(公开空类 extends X;
- *      Service 实例化要默认构造 + 非 abstract);
- *   2. of(i)= 每子类一行的 when 全量分支(编译期绑定,零反射)+
- *      Count 常量;
- *   3. manifest 注册块(进程名 `:<name>0…`,name = 注解参数;条目名
- *      = 二进制名 `<X>Group$ProcessN`;ksp arg "manifest.out" 指定
- *      输出路径,缺省不生成)。
- */
+/* 根据 @RosettaProcess 生成 Service 子类、索引表与 manifest 条目。 */
 package com.github.rosetta.ksp
 
 import com.github.rosetta.annotations.RosettaProcess
@@ -111,22 +91,22 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
     ) {
         val obj = TypeSpec.objectBuilder(group)
             .addKdoc(
-                "KSP 生成(@RosettaProcess($count, \"$name\") on $base;ADR-0020 红线 10)\n" +
-                    "——统一空壳池占位子类组:槽号 ↔ 类 ↔ 进程名映射;进程名 = " +
-                    ":${name}0…${count - 1}。禁手改;manifest 条目同名同生成\n(二进制名 " +
+                "由 @RosettaProcess($count, \"$name\") 在 $base 上生成。\n" +
+                    "槽号 ↔ Service 类 ↔ 进程名映射；进程名 = " +
+                    ":${name}0…${count - 1}。manifest 条目同名生成\n(二进制名 " +
                     "$group\$ProcessN)。",
             )
             .addProperty(
                 PropertySpec.builder("Count", Int::class)
                     .addModifiers(KModifier.CONST)
-                    .addKdoc("占位子类总数(统一空壳池容量)")
+                    .addKdoc("worker 进程组件数量")
                     .initializer("%L", count)
                     .build(),
             )
         for (i in 0 until count) {
             obj.addType(
                 TypeSpec.classBuilder("Process$i")
-                    .addKdoc("KSP 生成——空壳池占位子类槽 $i;进程名 = :$name$i。禁手改。")
+                    .addKdoc("生成的 worker 组件槽 $i；进程名 = :$name$i。")
                     .superclass(baseClass)
                     .build(),
             )
@@ -139,7 +119,7 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
     private fun ofFun(pkg: String, group: String, baseClass: ClassName, count: Int): FunSpec {
         val funBuilder = FunSpec.builder("of")
             .addAnnotation(JvmStatic::class)
-            .addKdoc("占位子类(索引 0 until Count;越界 = IllegalArgumentException)")
+            .addKdoc("按槽号取得 Service 组件类；越界抛出异常。")
             .addParameter("index", Int::class)
             .returns(
                 ClassName("java.lang", "Class")
