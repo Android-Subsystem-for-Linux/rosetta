@@ -10,7 +10,7 @@ arm64 模拟器探针连续三次完成共享现场交接，结果为 `101,102,1
 
 对于首次进入，设备探针在当前线程建立 Gum 跟踪后，先调用公开的 `deactivate`，再调用 `prefetch` 编译目标块，最后调用 `activate`。transformer 记录目标块变换体的地址。Linux 信号帧一次恢复 x0–x30、SP、PSTATE、FPSIMD，并把 PC 指向该变换体；客体 TPIDR 值预先写入本线程的 bionic TLS。冷入口与已缓存块入口均通过了寄存器检查和跨到第二个 guest 块的执行检查。另一个探针把 guest `x18` 设为不同于宿主的值，也通过了两次 `svc`。直接在仍被跟踪的执行段调用 `prefetch` 会卡住，探针只在停用跟踪后调用它。
 
-这条候选使用了 Gum transformer 可见的输出地址，但“从外部直接进入变换体”不是 Gum 文档承诺的上下文切换接口。固定版本设备探针现已覆盖单块、缓存命中、跨块、跨线程失效后的显式重编译。正式采用前仍须验证真实代码内容变化后完整入口、同时运行的多线程切换、异常与信号，以及 Android FGS Service 进程。`x18` 的一次设备通过不能覆盖所有启用 ShadowCallStack 的系统组件。
+这条候选使用了 Gum transformer 可见的输出地址，但“从外部直接进入变换体”不是 Gum 文档承诺的上下文切换接口。固定版本设备探针现已覆盖单块、缓存命中、跨块、跨线程失效后的显式重编译，以及模拟器双 FGS Service 进程。正式采用前仍须验证真实代码内容变化后完整入口、同时运行的多线程切换、异常与信号，以及真实 Android 设备。`x18` 的一次设备通过不能覆盖所有启用 ShadowCallStack 的系统组件。
 
 ## 不同上下文的切换点
 
@@ -20,7 +20,9 @@ A 已获确认：只在 sentry 决定切换上下文、或必须改写 callout �
 
 Rust worker 执行端已经接入原版 `contextQueue` 和 `ThreadContext`。设备探针让同一上下文只更新 `x0` 后直返；随后把 PC、`x19` 与虚拟 TLS 改为另一现场，验证 SVC 块尾进入原生调度栈、完整信号帧恢复并在第二个 guest 块继续执行。等待 sentry 的 Rust 回调先换到独立原生栈，返回前恢复 guest SP。普通 syscall 增加一次内联切换判定，非 syscall 块没有恢复回调；切换增加一次控制转移、信号帧恢复，缓存未命中时还需编译。实际耗时仍须在真实 Service 上测量。
 
-FD 装配入口现在直接接收队列、现场、syscall 请求页和有序 FD 通道。Rust 在 worker Service PID 内建立共享映射，FD 本身仍归调用方。设备探针从 memfd 映射两个原版共享结构，经 `SCM_RIGHTS` 送入一张可执行映射，再按原版 syscallThread 请求序号执行 `mmap`、`munmap`；三个客体 `svc` 依次验证同上下文续跑和跨上下文完整入口。第二次请求可在第一次回复后立即发布；执行端先推进预期序号再唤醒 sentry，避免该竞争被误报为请求跳跃。正式服务间的 FD 会合与进程存活仍须验收。
+FD 装配入口现在直接接收队列、现场、syscall 请求页和有序 FD 通道。Rust 在 worker Service PID 内建立共享映射，FD 本身仍归调用方。设备探针从 memfd 映射两个原版共享结构，经 `SCM_RIGHTS` 送入一张可执行映射，再按原版 syscallThread 请求序号执行 `mmap`、`munmap`；三个客体 `svc` 依次验证同上下文续跑和跨上下文完整入口。第二次请求可在第一次回复后立即发布；执行端先推进预期序号再唤醒 sentry，避免该竞争被误报为请求跳跃。
+
+双 FGS Service 探针现已在 ART 宿主下重复这组三次 `svc`：sentry 与 executor 分属两个被 AMS 标记为 `isForeground=true` 的进程，客体线程只在 executor PID。首个 `svc` 核对 x16–x19、SP、PSTATE、FPSR、FPCR、FPSIMD 与虚拟 TPIDR；第二次只修改 x0 后沿同一上下文直返；第三次由 sentry 改写 PC、x19、x0 与虚拟 TPIDR，再经完整入口进入另一客体块。测试结果通过，并在清空前次结果文件后重装运行复核。它证明这条入口与交接路径在模拟器 FGS 中可用；真实设备上的信号冲突、异常和中断仍须另验。
 
 候选方案 B 是每个客体上下文长期占用一个原生线程，使其始终在原 callout 内等待自身被恢复。这增加线程和栈的数量，也偏离 systrap 的线程池与共享上下文队列方式；首次进入、信号和 `exec` 仍需完整现场入口。Gum 公开 API 的核查见下文；修改 Frida Gum 已被排除。正式构建没有每块 `restore_x17`，也不使用旧的 `exit_trampoline` 或 `br x17` 入口。
 
@@ -40,7 +42,7 @@ FD 装配入口现在直接接收队列、现场、syscall 请求页和有序 FD
 
 ## 尚未消除的兼容差异
 
-guest SP 在可写页起点、下方为保护页时，不经 Stalker 的原生 `svc` 设备探针退出码为 0；同一现场经过 Gum callout 时在 Rust handler 前 SIGSEGV，退出码 139。Gum 的回调序言要在 guest SP 下方保存现场；原版 systrap 的信号处理器使用独立 altstack。普通路径仍保留 callout，异常路径是待确认的架构接缝。还须在真实 FGS Service、信号/故障、并发客体线程以及启用 ShadowCallStack 的环境中验证。
+guest SP 在可写页起点、下方为保护页时，不经 Stalker 的原生 `svc` 设备探针退出码为 0；同一现场经过 Gum callout 时在 Rust handler 前 SIGSEGV，退出码 139。Gum 的回调序言要在 guest SP 下方保存现场；原版 systrap 的信号处理器使用独立 altstack。普通路径仍保留 callout，异常路径是待确认的架构接缝。还须在真实设备上的 FGS Service、信号/故障、并发客体线程以及启用 ShadowCallStack 的环境中验证。
 
 继续验证后，冷入口和缓存入口的首次异常均定位到固定版本 Gum 的 `stp x19, lr, [sp, #-144]!`；原生信号帧中的 SP、x16、x17、x19、LR 仍等于客体原值。通过[公开的 GumExceptor 接口](https://github.com/frida/frida-gum/blob/17.17.0/gum/gumexceptor.h)注册的设备回调同时收到 Gum 现场与原生信号帧，避免另装 SIGSEGV 处理器覆盖 Go/ART。该探针仅记录异常并退出；尚未把异常交回 systrap 或验证处理后的续跑。因此异常回退仍是待确认设计，不能计为已修复。
 

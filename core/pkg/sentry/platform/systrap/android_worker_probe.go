@@ -61,10 +61,16 @@ func ProbeAndroidWorkerRemote(ctx context.Context, memberID, containerID, nonce 
 	if err := unix.Ftruncate(codeFD, 4096); err != nil {
 		return err
 	}
-	var code [12]byte
-	binary.LittleEndian.PutUint32(code[0:4], 0xd2801588)  // mov x8, #172
-	binary.LittleEndian.PutUint32(code[4:8], 0xd4000001)  // svc #0
-	binary.LittleEndian.PutUint32(code[8:12], 0x14000000) // b .
+	var code [48]byte
+	binary.LittleEndian.PutUint32(code[0:4], 0xd2801588)   // mov x8, #172
+	binary.LittleEndian.PutUint32(code[4:8], 0xd4000001)   // svc #0
+	binary.LittleEndian.PutUint32(code[8:12], 0xd2801588)  // mov x8, #172
+	binary.LittleEndian.PutUint32(code[12:16], 0xd4000001) // svc #0
+	binary.LittleEndian.PutUint32(code[16:20], 0x14000000) // b .
+	binary.LittleEndian.PutUint32(code[32:36], 0xd53bd049) // mrs x9, tpidr_el0
+	binary.LittleEndian.PutUint32(code[36:40], 0xd2801588) // mov x8, #172
+	binary.LittleEndian.PutUint32(code[40:44], 0xd4000001) // svc #0
+	binary.LittleEndian.PutUint32(code[44:48], 0x14000000) // b .
 	if _, err := unix.Pwrite(codeFD, code[:], 0); err != nil {
 		return err
 	}
@@ -96,30 +102,75 @@ func ProbeAndroidWorkerRemote(ctx context.Context, memberID, containerID, nonce 
 	const contextID = 7
 	slot := shared.threadContext(contextID)
 	slot.Init(invalidThreadID)
+	for index := range slot.Regs.Regs {
+		slot.Regs.Regs[index] = 0x100 + uint64(index)
+	}
 	slot.Regs.Pc = lo
 	slot.Regs.Sp = stackBase + stackBytes
+	slot.Regs.Pstate = 0x40000000
+	binary.LittleEndian.PutUint32(slot.FPState[:4], 1<<27)
+	binary.LittleEndian.PutUint32(slot.FPState[4:8], 1<<22)
+	slot.FPState[8] = 0x44
+	slot.FPState[8+31*16] = 0x55
 	slot.TLS = 0xbeef
 	sc := &sharedContext{contextID: contextID, shared: slot}
-	if err := shared.queue.add(sc); err != nil {
+	resume := func() error {
+		slot.State.Set(sysmsg.ContextStateNone)
+		if err := shared.queue.add(sc); err != nil {
+			return err
+		}
+		atomic.AddUint32(&shared.queue.numThreadsToWakeup, 1)
+		shared.queue.wakeupSysmsgThread()
+		deadline := time.Now().Add(8 * time.Second)
+		for slot.State.Get() == sysmsg.ContextStateNone {
+			if time.Now().After(deadline) {
+				return fmt.Errorf("FGS 客体 svc 没有交回 systrap")
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Millisecond):
+			}
+		}
+		if slot.State.Get() != sysmsg.ContextStateSyscallTrap {
+			return fmt.Errorf("FGS 客体交回状态错误: %d", slot.State.Get())
+		}
+		return nil
+	}
+	if err := resume(); err != nil {
 		return err
 	}
-	atomic.AddUint32(&shared.queue.numThreadsToWakeup, 1)
-	shared.queue.wakeupSysmsgThread()
-	deadline := time.Now().Add(8 * time.Second)
-	for slot.State.Get() == sysmsg.ContextStateNone {
-		if time.Now().After(deadline) {
-			return fmt.Errorf("FGS 客体 svc 没有交回 systrap")
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(time.Millisecond):
-		}
+	if slot.Regs.Pc != lo+8 || slot.Regs.Regs[8] != 172 ||
+		slot.Regs.Regs[16] != 0x110 || slot.Regs.Regs[17] != 0x111 ||
+		slot.Regs.Regs[18] != 0x112 || slot.Regs.Regs[19] != 0x113 ||
+		slot.Regs.Sp != stackBase+stackBytes || slot.Regs.Pstate&0xf0000000 != 0x40000000 ||
+		binary.LittleEndian.Uint32(slot.FPState[:4]) != 1<<27 ||
+		binary.LittleEndian.Uint32(slot.FPState[4:8]) != 1<<22 ||
+		slot.FPState[8] != 0x44 || slot.FPState[8+31*16] != 0x55 || slot.TLS != 0xbeef {
+		return fmt.Errorf("FGS 首次现场错误: pc=%#x sp=%#x x16=%#x x17=%#x x18=%#x x19=%#x tls=%#x",
+			slot.Regs.Pc, slot.Regs.Sp, slot.Regs.Regs[16], slot.Regs.Regs[17],
+			slot.Regs.Regs[18], slot.Regs.Regs[19], slot.TLS)
 	}
-	if slot.State.Get() != sysmsg.ContextStateSyscallTrap || slot.Regs.Pc != lo+8 ||
-		slot.Regs.Regs[8] != 172 || slot.TLS != 0xbeef {
-		return fmt.Errorf("FGS 客体现场错误: state=%d pc=%#x x8=%d tls=%#x",
-			slot.State.Get(), slot.Regs.Pc, slot.Regs.Regs[8], slot.TLS)
+	slot.Regs.Regs[0] = 101
+	if err := resume(); err != nil {
+		return err
+	}
+	if slot.Regs.Pc != lo+16 || slot.Regs.Regs[0] != 101 {
+		return fmt.Errorf("FGS 同上下文直返失败: pc=%#x x0=%d", slot.Regs.Pc, slot.Regs.Regs[0])
+	}
+	slot.Regs.Pc = lo + 32
+	slot.Regs.Regs[0] = 202
+	slot.Regs.Regs[19] = 0x313
+	slot.TLS = 0xcafe
+	if err := resume(); err != nil {
+		return err
+	}
+	if slot.Regs.Pc != lo+44 || slot.Regs.Regs[0] != 202 ||
+		slot.Regs.Regs[9] != 0xcafe || slot.Regs.Regs[18] != 0x112 ||
+		slot.Regs.Regs[19] != 0x313 ||
+		slot.FPState[8] != 0x44 || slot.FPState[8+31*16] != 0x55 {
+		return fmt.Errorf("FGS 上下文切换失败: pc=%#x x0=%d x9=%#x x19=%#x",
+			slot.Regs.Pc, slot.Regs.Regs[0], slot.Regs.Regs[9], slot.Regs.Regs[19])
 	}
 	return nil
 }
