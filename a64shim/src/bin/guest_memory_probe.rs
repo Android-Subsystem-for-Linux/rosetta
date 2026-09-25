@@ -45,7 +45,7 @@ fn main() {
         };
         assert_eq!(mapped as u64, lo);
         unsafe { core::ptr::write_volatile(lo as *mut u8, 0xa5) };
-        assert_eq!(guest_memory::restore_unmapped(lo, 4096), 0);
+        assert_eq!(guest_memory::unmap_guest(lo, 4096), 0);
         println!("restored_empty_memfd=1");
     }
     let rc = unsafe { libc::mprotect(lo as *mut core::ffi::c_void, 4096, libc::PROT_READ) };

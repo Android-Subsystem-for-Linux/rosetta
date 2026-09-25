@@ -105,3 +105,28 @@ pub fn restore_unmapped(addr: u64, len: u64) -> i64 {
     );
     if mapped == addr as i64 { 0 } else { mapped }
 }
+
+/// 低地址不在空 memfd 底板内，仍按 Linux munmap 处理；高地址用
+/// 底板替换，保持 Gum 在未映射客体页取指时的 SIGBUS 边界。
+pub fn unmap_guest(addr: u64, len: u64) -> i64 {
+    let Some((lo, hi)) = bounds() else {
+        return -(libc::ENODEV as i64);
+    };
+    let Some(end) = addr.checked_add(len) else {
+        return -(libc::EINVAL as i64);
+    };
+    if len == 0 || end > hi {
+        return -(libc::EINVAL as i64);
+    }
+    if end <= lo {
+        return raw_syscall(libc::SYS_munmap as u64, [addr, len, 0, 0, 0, 0]);
+    }
+    if addr >= lo {
+        return restore_unmapped(addr, len);
+    }
+    let low = raw_syscall(libc::SYS_munmap as u64, [addr, lo - addr, 0, 0, 0, 0]);
+    if low < 0 {
+        return low;
+    }
+    restore_unmapped(lo, end - lo)
+}

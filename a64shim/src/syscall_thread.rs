@@ -76,7 +76,7 @@ impl SyscallExecutor {
                 if !self.in_window(args[0], args[1]) {
                     return -(libc::EPERM as i64);
                 }
-                return guest_memory::restore_unmapped(args[0], args[1]);
+                return guest_memory::unmap_guest(args[0], args[1]);
             }
             libc::SYS_mprotect => {
                 if !self.in_window(args[0], args[1]) {
