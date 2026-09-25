@@ -24,6 +24,7 @@ package com.github.rosetta.uds
 
 import android.net.LocalServerSocket
 import android.net.LocalSocket
+import android.os.Process
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
@@ -112,18 +113,30 @@ class UnixServerSocket private constructor() : ServerSocket() {
         if (closed.get()) throw SocketException("Socket is closed")
         synchronized(acceptLock) {
             val fd = s.first.fileDescriptor ?: throw SocketException("Socket is closed")
-            awaitReadable(fd)
-            val c = try {
-                s.second.accept()
-            } catch (e: IOException) {
-                if (closed.get()) throw SocketException("Socket is closed").also { it.initCause(e) }
-                throw e
+            while (true) {
+                awaitReadable(fd)
+                val c = try {
+                    s.second.accept()
+                } catch (e: IOException) {
+                    if (closed.get()) throw SocketException("Socket is closed").also { it.initCause(e) }
+                    throw e
+                }
+                // 抽象 UDS 名字可被其他应用猜到；只接受本应用 UID。
+                val trusted = try {
+                    c.peerCredentials.uid == Process.myUid()
+                } catch (_: IOException) {
+                    false
+                }
+                if (!trusted) {
+                    runCatching { c.close() }
+                    continue
+                }
+                val accepted = UnixSocket.accepted(
+                    c, local ?: throw SocketException("Socket is not bound")
+                )
+                receiveBufferSize?.let { runCatching { accepted.receiveBufferSize = it } }
+                return accepted
             }
-            val accepted = UnixSocket.accepted(
-                c, local ?: throw SocketException("Socket is not bound")
-            )
-            receiveBufferSize?.let { runCatching { accepted.receiveBufferSize = it } }
-            return accepted
         }
     }
 
