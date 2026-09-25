@@ -1,0 +1,329 @@
+//! systrap 共享队列的 worker 侧。字段和状态值由上游头文件生成。
+
+use core::{
+    arch::asm,
+    ffi::c_void,
+    ptr::NonNull,
+    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+};
+
+use crate::cbinding::sysmsg as abi;
+
+const QUEUE_SIZE: u32 = abi::MAX_CONTEXT_QUEUE_ENTRIES;
+const INVALID_CONTEXT: u64 = abi::INVALID_CONTEXT_ID as u64;
+const INVALID_THREAD: u32 = abi::INVALID_THREAD_ID;
+const CONTEXT_STRIDE: usize = abi::ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as usize;
+const FUTEX_WAIT: i32 = 0;
+const FUTEX_WAKE: i32 = 1;
+
+const _: () = {
+    assert!(core::mem::size_of::<abi::context_queue>() == 33152);
+    assert!(core::mem::align_of::<abi::context_queue>() == 64);
+    assert!(core::mem::size_of::<abi::thread_context>() <= CONTEXT_STRIDE);
+};
+
+/// 两个共享映射在本进程中的地址。地址可与 sentry 侧不同。
+///
+/// # Safety
+/// 调用方须保持映射和 FD 在所有 worker 线程退出前有效；queue 至少
+/// 33152 字节，contexts 至少 4096 * 4096 字节，且按页对齐。
+pub struct QueueView {
+    queue: NonNull<abi::context_queue>,
+    contexts: NonNull<u8>,
+}
+
+// SAFETY: all shared mutable words accessed here are atomic. Context payload
+// ownership is transferred via the queue's atomic claim operation.
+unsafe impl Send for QueueView {}
+unsafe impl Sync for QueueView {}
+
+pub struct ContextSlot {
+    ptr: NonNull<abi::thread_context>,
+    pub id: u32,
+}
+
+impl QueueView {
+    /// # Safety
+    /// `queue` and `contexts` satisfy the mapping and alignment contract above.
+    pub unsafe fn new(queue: *mut c_void, contexts: *mut c_void) -> Option<Self> {
+        if (queue as usize) & 63 != 0 || (contexts as usize) & (CONTEXT_STRIDE - 1) != 0 {
+            return None;
+        }
+        Some(Self {
+            queue: NonNull::new(queue.cast())?,
+            contexts: NonNull::new(contexts.cast())?,
+        })
+    }
+
+    #[inline]
+    fn word(&self, field: *mut u32) -> &AtomicU32 {
+        // SAFETY: gVisor aligns every queue control word to at least 4 bytes.
+        unsafe { AtomicU32::from_ptr(field) }
+    }
+
+    fn active_threads(&self) -> &AtomicU32 {
+        self.word(unsafe { core::ptr::addr_of_mut!((*self.queue.as_ptr()).num_active_threads) })
+    }
+
+    fn spinning_threads(&self) -> &AtomicU32 {
+        self.word(unsafe { core::ptr::addr_of_mut!((*self.queue.as_ptr()).num_spinning_threads) })
+    }
+
+    fn wakeups(&self) -> &AtomicU32 {
+        self.word(unsafe { core::ptr::addr_of_mut!((*self.queue.as_ptr()).num_threads_to_wakeup) })
+    }
+
+    fn active_contexts(&self) -> &AtomicU32 {
+        self.word(unsafe { core::ptr::addr_of_mut!((*self.queue.as_ptr()).num_active_contexts) })
+    }
+
+    /// 每个 bionic worker 线程出生后调用一次，对齐上游 init_new_thread。
+    pub fn register_thread(&self) {
+        self.active_threads().fetch_add(1, Ordering::AcqRel);
+        let wakeups = self.wakeups();
+        loop {
+            let pending = wakeups.load(Ordering::Acquire);
+            if pending == 0
+                || wakeups
+                    .compare_exchange(pending, pending - 1, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                return;
+            }
+        }
+    }
+
+    /// 在已取走一个上下文后终止该线程时调用。
+    pub fn unregister_thread(&self) {
+        self.active_threads().fetch_sub(1, Ordering::AcqRel);
+    }
+
+    fn try_take(&self, thread_id: u32) -> Result<Option<ContextSlot>, &'static str> {
+        let start = self.word(unsafe { core::ptr::addr_of_mut!((*self.queue.as_ptr()).start) });
+        let end = self.word(unsafe { core::ptr::addr_of_mut!((*self.queue.as_ptr()).end) });
+        while start.load(Ordering::Acquire) != end.load(Ordering::Acquire) {
+            let idx = start.load(Ordering::Acquire);
+            let ring = unsafe { core::ptr::addr_of_mut!((*self.queue.as_ptr()).ringbuffer) };
+            let slot = unsafe { ring.cast::<u64>().add((idx % QUEUE_SIZE) as usize) };
+            let entry = unsafe { AtomicU64::from_ptr(slot) };
+            let value = entry.load(Ordering::Acquire);
+            if (value >> 32) != u64::from(idx) {
+                core::hint::spin_loop();
+                continue;
+            }
+            if entry
+                .compare_exchange(value, INVALID_CONTEXT, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                continue;
+            }
+            let id = value as u32;
+            if id == abi::INVALID_CONTEXT_ID {
+                continue;
+            }
+            start.fetch_add(1, Ordering::AcqRel);
+            if id > abi::MAX_GUEST_CONTEXTS {
+                return Err("systrap context ID 越界");
+            }
+            let ptr = unsafe {
+                self.contexts
+                    .as_ptr()
+                    .add(id as usize * CONTEXT_STRIDE)
+                    .cast::<abi::thread_context>()
+            };
+            let ctx = NonNull::new(ptr).ok_or("systrap context 指针为空")?;
+            unsafe { AtomicU32::from_ptr(core::ptr::addr_of_mut!((*ptr).thread_id)) }
+                .store(thread_id, Ordering::Release);
+            unsafe { AtomicU64::from_ptr(core::ptr::addr_of_mut!((*ptr).acked_time)) }
+                .store(cputicks(), Ordering::Release);
+            return Ok(Some(ContextSlot { ptr: ctx, id }));
+        }
+        Ok(None)
+    }
+
+    /// 等待 systrap 原版 sentry 发布的下一个上下文。
+    pub fn wait_next(
+        &self,
+        thread_id: u32,
+        stop: &AtomicBool,
+    ) -> Result<Option<ContextSlot>, &'static str> {
+        // register_thread has already counted this thread as active. The count
+        // remains active across complete() and the next call to wait_next().
+        while !stop.load(Ordering::Acquire) {
+            self.spinning_threads().fetch_add(1, Ordering::AcqRel);
+            match self.try_take(thread_id) {
+                Ok(Some(ctx)) => {
+                    self.spinning_threads().fetch_sub(1, Ordering::AcqRel);
+                    return Ok(Some(ctx));
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    self.spinning_threads().fetch_sub(1, Ordering::AcqRel);
+                    self.active_threads().fetch_sub(1, Ordering::AcqRel);
+                    return Err(err);
+                }
+            }
+            self.spinning_threads().fetch_sub(1, Ordering::AcqRel);
+            self.active_threads().fetch_sub(1, Ordering::AcqRel);
+            // Recheck after becoming inactive. This closes the race with a
+            // sentry add that observed an active worker and did not kick us.
+            match self.try_take(thread_id) {
+                Ok(Some(ctx)) => {
+                    self.active_threads().fetch_add(1, Ordering::AcqRel);
+                    return Ok(Some(ctx));
+                }
+                Ok(None) => {}
+                Err(err) => return Err(err),
+            }
+            let wakeups = self.wakeups();
+            loop {
+                let pending = wakeups.load(Ordering::Acquire);
+                if pending != 0
+                    && wakeups
+                        .compare_exchange(pending, pending - 1, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                {
+                    break;
+                }
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                futex_wait(wakeups.as_ptr(), 0);
+            }
+            self.active_threads().fetch_add(1, Ordering::AcqRel);
+        }
+        self.active_threads().fetch_sub(1, Ordering::AcqRel);
+        Ok(None)
+    }
+
+    /// 把 syscall/fault 现场交回 sentry，字段发布次序对齐上游。
+    pub fn complete(
+        &self,
+        slot: &ContextSlot,
+        thread_id: u32,
+        state: u32,
+    ) -> Result<(), &'static str> {
+        if state != abi::context_state_CONTEXT_STATE_SYSCALL
+            && state != abi::context_state_CONTEXT_STATE_FAULT
+        {
+            return Err("不支持的 systrap 上行状态");
+        }
+        let ptr = slot.ptr.as_ptr();
+        self.active_contexts().fetch_sub(1, Ordering::AcqRel);
+        unsafe { AtomicU32::from_ptr(core::ptr::addr_of_mut!((*ptr).last_thread_id)) }
+            .store(thread_id, Ordering::Release);
+        unsafe { AtomicU64::from_ptr(core::ptr::addr_of_mut!((*ptr).state_changed_time)) }
+            .store(cputicks(), Ordering::Release);
+        let state_word = unsafe { AtomicU32::from_ptr(core::ptr::addr_of_mut!((*ptr).state)) };
+        state_word.store(state, Ordering::Release);
+        unsafe { AtomicU32::from_ptr(core::ptr::addr_of_mut!((*ptr).thread_id)) }
+            .store(INVALID_THREAD, Ordering::Release);
+        let fast = unsafe { AtomicU32::from_ptr(core::ptr::addr_of_mut!((*ptr).sentry_fast_path)) };
+        if fast.load(Ordering::Acquire) == 0 {
+            futex_wake(state_word.as_ptr());
+        }
+        Ok(())
+    }
+}
+
+#[inline]
+fn cputicks() -> u64 {
+    let value: u64;
+    unsafe { asm!("mrs {value}, cntvct_el0", value = out(reg) value, options(nomem, nostack)) };
+    value
+}
+
+fn futex_wait(addr: *mut u32, expected: u32) {
+    let timeout = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 100_000_000,
+    };
+    unsafe {
+        libc::syscall(
+            libc::SYS_futex,
+            addr,
+            FUTEX_WAIT,
+            expected,
+            &timeout as *const libc::timespec,
+            core::ptr::null::<u32>(),
+            0,
+        );
+    }
+}
+
+fn futex_wake(addr: *mut u32) {
+    unsafe {
+        libc::syscall(
+            libc::SYS_futex,
+            addr,
+            FUTEX_WAKE,
+            1,
+            core::ptr::null::<libc::timespec>(),
+            core::ptr::null::<u32>(),
+            0,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        alloc::{Layout, alloc_zeroed, dealloc},
+        sync::Arc,
+        thread,
+        time::Duration,
+    };
+
+    #[test]
+    fn shared_queue_handoff() {
+        let queue_layout =
+            Layout::from_size_align(core::mem::size_of::<abi::context_queue>(), 64).unwrap();
+        let context_layout =
+            Layout::from_size_align(CONTEXT_STRIDE * QUEUE_SIZE as usize, CONTEXT_STRIDE).unwrap();
+        let queue = unsafe { alloc_zeroed(queue_layout) };
+        let contexts = unsafe { alloc_zeroed(context_layout) };
+        assert!(!queue.is_null() && !contexts.is_null());
+        let view = Arc::new(unsafe { QueueView::new(queue.cast(), contexts.cast()).unwrap() });
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let view = Arc::clone(&view);
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                view.register_thread();
+                let slot = view.wait_next(17, &stop).unwrap().unwrap();
+                assert_eq!(slot.id, 7);
+                view.complete(&slot, 17, abi::context_state_CONTEXT_STATE_SYSCALL)
+                    .unwrap();
+                view.unregister_thread();
+            })
+        };
+        thread::sleep(Duration::from_millis(10));
+        let q = queue.cast::<abi::context_queue>();
+        let ring = unsafe { core::ptr::addr_of_mut!((*q).ringbuffer).cast::<u64>() };
+        unsafe { AtomicU64::from_ptr(ring) }.store(7, Ordering::Release);
+        view.active_contexts().store(1, Ordering::Release);
+        view.word(unsafe { core::ptr::addr_of_mut!((*q).end) })
+            .store(1, Ordering::Release);
+        view.wakeups().fetch_add(1, Ordering::AcqRel);
+        futex_wake(view.wakeups().as_ptr());
+        worker.join().unwrap();
+        let ctx = unsafe {
+            contexts
+                .add(7 * CONTEXT_STRIDE)
+                .cast::<abi::thread_context>()
+        };
+        assert_eq!(
+            unsafe { AtomicU32::from_ptr(core::ptr::addr_of_mut!((*ctx).state)) }
+                .load(Ordering::Acquire),
+            abi::context_state_CONTEXT_STATE_SYSCALL
+        );
+        assert_eq!(view.active_contexts().load(Ordering::Acquire), 0);
+        assert_eq!(view.active_threads().load(Ordering::Acquire), 0);
+        drop(view);
+        unsafe {
+            dealloc(queue, queue_layout);
+            dealloc(contexts, context_layout)
+        };
+    }
+}

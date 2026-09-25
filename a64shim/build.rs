@@ -4,11 +4,27 @@ fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let gum = root.join("../third_party/frida-gum/android-arm64");
     let header = gum.join("frida-gum.h");
+    let sysmsg_header = root.join("abi/gvisor/sysmsg_abi.h");
+    let sysmsg_include = root.join("abi/gvisor");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
 
     println!("cargo:rerun-if-changed={}", header.display());
+    println!("cargo:rerun-if-changed={}", sysmsg_header.display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        sysmsg_include.join("context_queue.h").display()
+    );
     let target_android = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android");
-    let ndk = env::var_os("ANDROID_NDK").map(PathBuf::from);
+    let ndk = env::var_os("ANDROID_NDK").map(PathBuf::from).or_else(|| {
+        env::var_os("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER")
+            .map(PathBuf::from)
+            .and_then(|linker| {
+                linker
+                    .ancestors()
+                    .find(|path| path.join("build/cmake/android.toolchain.cmake").exists())
+                    .map(PathBuf::from)
+            })
+    });
     let prebuilt = ndk.as_ref().map(|ndk| {
         std::fs::read_dir(ndk.join("toolchains/llvm/prebuilt"))
             .expect("NDK prebuilt 目录")
@@ -18,7 +34,9 @@ fn main() {
             .expect("NDK 主机工具链")
     });
     if target_android {
-        let prebuilt = prebuilt.as_ref().expect("Android 构建须显式设置 ANDROID_NDK");
+        let prebuilt = prebuilt
+            .as_ref()
+            .expect("Android 构建须显式设置 ANDROID_NDK");
         println!("cargo:rustc-link-search=native={}", gum.display());
         println!("cargo:rustc-link-lib=static=frida-gum");
         let clang_root = prebuilt.join("lib/clang");
@@ -42,11 +60,12 @@ fn main() {
 
     bindgen::Builder::default()
         .header(header.to_string_lossy())
-        .clang_args(clang_args)
+        .clang_args(clang_args.clone())
         .allowlist_type("GumArm64CpuContext")
         .allowlist_type("GumCpuContext")
         .allowlist_type("GumStalker.*")
         .allowlist_type("GumArm64VectorReg")
+        .allowlist_type("GumArm64Writer")
         .allowlist_type("cs_insn")
         .allowlist_function("gum_init_embedded")
         .allowlist_function("gum_stalker_is_supported")
@@ -57,10 +76,35 @@ fn main() {
         .allowlist_function("gum_stalker_iterator_next")
         .allowlist_function("gum_stalker_iterator_keep")
         .allowlist_function("gum_stalker_iterator_put_callout")
+        .allowlist_function("gum_arm64_writer_put_branch_address")
         .allowlist_function("_frida_g_object_unref")
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
         .generate()
         .expect("从固定版本的 Gum 头文件生成 Rust FFI")
         .write_to_file(out.join("ffi_gum.rs"))
         .expect("写入 Gum FFI 生成件");
+
+    let mut sysmsg_args = vec![format!("-I{}", sysmsg_include.display())];
+    sysmsg_args.extend(clang_args);
+    bindgen::Builder::default()
+        .header_contents(
+            "rosetta_sysmsg_bindings.h",
+            "#include \"sysmsg_abi.h\"\n#include \"context_queue.h\"\n",
+        )
+        .clang_args(sysmsg_args)
+        .allowlist_type("sysmsg")
+        .allowlist_type("thread_context")
+        .allowlist_type("arch_state")
+        .allowlist_type("context_state")
+        .allowlist_type("thread_state")
+        .allowlist_type("context_queue")
+        .allowlist_var("ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT")
+        .allowlist_var("MAX_GUEST_CONTEXTS")
+        .allowlist_var("MAX_CONTEXT_QUEUE_ENTRIES")
+        .allowlist_var("INVALID_CONTEXT_ID")
+        .allowlist_var("INVALID_THREAD_ID")
+        .generate()
+        .expect("从上游 systrap 头文件生成协议 FFI")
+        .write_to_file(out.join("ffi_sysmsg.rs"))
+        .expect("写入 systrap FFI 生成件");
 }

@@ -3,7 +3,11 @@
 use std::{env, path::PathBuf};
 
 fn main() {
-    let out = PathBuf::from(env::args_os().nth(1).expect("用法: gen_native_headers <输出目录>"));
+    let out = PathBuf::from(
+        env::args_os()
+            .nth(1)
+            .expect("用法: gen_native_headers <输出目录>"),
+    );
     std::fs::create_dir_all(&out).expect("创建生成目录");
 
     let mut config = cbindgen::Config::default();

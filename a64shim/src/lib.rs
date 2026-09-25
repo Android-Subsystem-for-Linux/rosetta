@@ -1,5 +1,7 @@
 mod binding;
 mod cbinding;
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+mod systrap;
 
 pub use binding::{RosettaSyscallFrame, RosettaSyscallHandler};
 
@@ -39,7 +41,26 @@ pub unsafe extern "C" fn rosetta_stalker_register_code(
     let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
         return -1;
     };
-    if stalker.register_code(start, len) { 0 } else { -1 }
+    if stalker.register_code(start, len) {
+        0
+    } else {
+        -1
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_set_exit_target(
+    stalker: *mut RosettaStalker,
+    target: u64,
+) -> i32 {
+    let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
+        return -1;
+    };
+    if stalker.set_exit_target(target) {
+        0
+    } else {
+        -1
+    }
 }
 
 #[unsafe(no_mangle)]
