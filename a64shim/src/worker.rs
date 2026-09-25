@@ -11,6 +11,7 @@ use core::{
 };
 use std::{
     cell::Cell,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     sync::{Mutex, OnceLock},
     thread::{self, JoinHandle},
 };
@@ -41,6 +42,11 @@ pub fn invalidate_code(start: u64, len: u64) -> bool {
 }
 
 pub fn unregister_code(start: u64, len: u64) -> bool {
+    #[cfg(test)]
+    if WORKER.get().is_none() {
+        // syscall_thread 的单元探针只验证原版请求页握手。
+        return true;
+    }
     WORKER
         .get()
         .is_some_and(|worker| worker.stalker().unregister_code(start, len))
@@ -67,6 +73,50 @@ struct NativeStack {
     base: NonNull<c_void>,
     bytes: usize,
     top: u64,
+}
+
+struct SharedMapping {
+    base: NonNull<c_void>,
+    bytes: usize,
+}
+
+impl SharedMapping {
+    fn from_fd(fd: i32, bytes: usize) -> Result<Self, &'static str> {
+        if fd < 0 || bytes == 0 {
+            return Err("worker 共享 FD 或映射大小非法");
+        }
+        let mut stat: libc::stat = unsafe { core::mem::zeroed() };
+        if unsafe { libc::fstat(fd, &mut stat) } != 0 || stat.st_size < bytes as i64 {
+            return Err("worker 共享 FD 容量不足");
+        }
+        let base = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                bytes,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd,
+                0,
+            )
+        };
+        if base == libc::MAP_FAILED {
+            return Err("worker 共享 FD 映射失败");
+        }
+        Ok(Self {
+            base: NonNull::new(base).ok_or("worker 共享 FD 映射为空")?,
+            bytes,
+        })
+    }
+
+    fn as_ptr(&self) -> *mut c_void {
+        self.base.as_ptr()
+    }
+}
+
+impl Drop for SharedMapping {
+    fn drop(&mut self) {
+        unsafe { libc::munmap(self.base.as_ptr(), self.bytes) };
+    }
 }
 
 impl NativeStack {
@@ -362,6 +412,13 @@ pub unsafe fn start(
     if !stalker.configure_dispatch(dispatch as *const () as usize as u64) {
         return Err("worker 原生调度入口设置失败");
     }
+    #[cfg(not(feature = "direct-probes"))]
+    {
+        let (lo, hi) = crate::guest_memory::bounds().ok_or("worker 客体地址窗未预留")?;
+        if !stalker.set_guest_domain(lo, hi) {
+            return Err("worker 客体地址域设置失败");
+        }
+    }
     let mut signal_ready = false;
     for signo in 40..=63 {
         if context_restore::install(signo, entry, entry_bytes).is_ok() {
@@ -380,6 +437,85 @@ pub unsafe fn start(
             .spawn(move || run_thread(runtime, index))
             .map_err(|_| "worker 原生线程创建失败")?;
         handles.push(handle);
+    }
+    Ok(())
+}
+
+/// 把 sentry 传来的三个 memfd 映射到本 Service PID，随后启动原版
+/// systrap 队列执行端。所有传入 FD 都由调用方继续持有；仅映射和
+/// 复制后的 courier socket 随 Service 进程存活。
+///
+/// # Safety
+/// FD 必须来自已经通过同 UID 会合的当前 sentry；该进程终身只调用一次。
+pub unsafe fn start_from_fds(
+    queue_fd: i32,
+    contexts_fd: i32,
+    syscall_fd: i32,
+    courier_fd: i32,
+    native_threads: usize,
+) -> Result<(), &'static str> {
+    if WORKER.get().is_some() || native_threads == 0 || native_threads > 128 {
+        return Err("worker 已启动或线程数非法");
+    }
+    let queue_bytes = core::mem::size_of::<abi::context_queue>();
+    let context_bytes = CONTEXT_STRIDE
+        .checked_mul(abi::MAX_GUEST_CONTEXTS as usize + 1)
+        .ok_or("worker 上下文区大小溢出")?;
+    let syscall_bytes = 8192;
+    let queue = SharedMapping::from_fd(queue_fd, queue_bytes)?;
+    let contexts = SharedMapping::from_fd(contexts_fd, context_bytes)?;
+    let syscall = SharedMapping::from_fd(syscall_fd, syscall_bytes)?;
+    let (guest_lo, guest_hi) = crate::guest_memory::bounds().ok_or("worker 客体地址窗未预留")?;
+    let copied_courier = if courier_fd >= 0 {
+        unsafe { libc::fcntl(courier_fd, libc::F_DUPFD_CLOEXEC, 0) }
+    } else {
+        -1
+    };
+    if copied_courier < 0 {
+        return Err("worker FD 通道复制失败");
+    }
+    let courier = unsafe { OwnedFd::from_raw_fd(copied_courier) };
+    let response = unsafe { syscall.as_ptr().byte_add(4096) };
+    let executor = unsafe {
+        crate::syscall_thread::SyscallExecutor::new(
+            syscall.as_ptr(),
+            response,
+            guest_lo,
+            guest_hi,
+            courier.as_raw_fd(),
+        )
+    }
+    .ok_or("worker syscallThread 共享页非法")?;
+    if unsafe {
+        start(
+            queue.as_ptr(),
+            queue_bytes,
+            contexts.as_ptr(),
+            context_bytes,
+            native_threads,
+        )
+    }
+    .is_err()
+    {
+        // start 可能已发布单例并创建原生线程；映射此时不能回收。
+        fatal();
+    }
+    // WorkerRuntime 已在进程内发布。此后共享页必须存活到进程退出。
+    core::mem::forget(queue);
+    core::mem::forget(contexts);
+    core::mem::forget(syscall);
+    let stop = &WORKER.get().ok_or("worker 执行端未发布")?.stop;
+    if std::thread::Builder::new()
+        .name("rosetta-syscall".into())
+        .spawn(move || {
+            if executor.serve(stop).is_err() {
+                fatal();
+            }
+            drop(courier);
+        })
+        .is_err()
+    {
+        fatal();
     }
     Ok(())
 }

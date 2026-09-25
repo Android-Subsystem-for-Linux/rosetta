@@ -7,7 +7,10 @@ use core::{
 };
 use std::time::{Duration, Instant};
 
-use a64shim::{probe_abi as abi, rosetta_worker_register_code, rosetta_worker_start};
+use a64shim::{
+    probe_abi as abi, rosetta_guest_window, rosetta_worker_register_code, rosetta_worker_start,
+    rosetta_worker_start_from_fds,
+};
 
 #[unsafe(naked)]
 unsafe extern "C" fn guest_a() -> ! {
@@ -32,6 +35,26 @@ fn map(bytes: usize) -> *mut c_void {
     };
     assert_ne!(ptr, libc::MAP_FAILED);
     ptr
+}
+
+fn map_shared(bytes: usize) -> (i32, *mut c_void) {
+    let name = b"rosetta-worker-probe\0";
+    let fd =
+        unsafe { libc::syscall(libc::SYS_memfd_create, name.as_ptr(), libc::MFD_CLOEXEC) as i32 };
+    assert!(fd >= 0);
+    assert_eq!(unsafe { libc::ftruncate(fd, bytes as libc::off_t) }, 0);
+    let mapping = unsafe {
+        libc::mmap(
+            ptr::null_mut(),
+            bytes,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            fd,
+            0,
+        )
+    };
+    assert_ne!(mapping, libc::MAP_FAILED);
+    (fd, mapping)
 }
 
 fn word(ptr: *mut u32) -> &'static AtomicU32 {
@@ -59,12 +82,90 @@ fn wait_trap(ctx: *mut abi::thread_context) {
     }
 }
 
+#[repr(align(8))]
+struct Control([u8; 24]);
+
+fn send_map_fd(socket: i32, fd: i32) {
+    let mut payload = 1u8;
+    let mut iov = libc::iovec {
+        iov_base: (&mut payload as *mut u8).cast(),
+        iov_len: 1,
+    };
+    let mut control = Control([0; 24]);
+    let header = unsafe { &mut *control.0.as_mut_ptr().cast::<libc::cmsghdr>() };
+    header.cmsg_len = 20;
+    header.cmsg_level = libc::SOL_SOCKET;
+    header.cmsg_type = libc::SCM_RIGHTS;
+    unsafe { control.0.as_mut_ptr().add(16).cast::<i32>().write(fd) };
+    let mut message: libc::msghdr = unsafe { core::mem::zeroed() };
+    message.msg_iov = &mut iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control.0.as_mut_ptr().cast();
+    message.msg_controllen = 24;
+    assert_eq!(unsafe { libc::sendmsg(socket, &message, 0) }, 1);
+}
+
+fn syscall_round_trip(
+    request: *mut abi::syscall_sentry_message,
+    response: *mut abi::syscall_stub_message,
+    sequence: u32,
+    sysno: u64,
+    args: [u64; 6],
+) -> i64 {
+    let reply = unsafe { AtomicU64::from_ptr(ptr::addr_of_mut!((*response).ret)) };
+    reply.store(u64::MAX, Ordering::Release);
+    unsafe {
+        (*request).sysno = sysno;
+        (*request).args = args;
+    }
+    let state = word(unsafe { ptr::addr_of_mut!((*request).state) });
+    state.store(sequence, Ordering::Release);
+    unsafe {
+        libc::syscall(libc::SYS_futex, state.as_ptr(), libc::FUTEX_WAKE, 1);
+    }
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "等待 systrap syscallThread 回复超时"
+        );
+        let timeout = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 100_000_000,
+        };
+        unsafe {
+            libc::syscall(
+                libc::SYS_futex,
+                state.as_ptr(),
+                libc::FUTEX_WAIT,
+                sequence,
+                &timeout,
+            );
+        }
+        if reply.load(Ordering::Acquire) != u64::MAX {
+            break;
+        }
+    }
+    reply.load(Ordering::Acquire) as i64
+}
+
 fn main() {
+    let by_fd = std::env::args().any(|arg| arg == "--fds");
     let stride = abi::ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as usize;
     let queue_bytes = core::mem::size_of::<abi::context_queue>();
     let context_bytes = stride * (abi::MAX_GUEST_CONTEXTS as usize + 1);
-    let queue = map(queue_bytes).cast::<abi::context_queue>();
-    let contexts = map(context_bytes).cast::<u8>();
+    let (queue_fd, queue_ptr) = if by_fd {
+        map_shared(queue_bytes)
+    } else {
+        (-1, map(queue_bytes))
+    };
+    let (contexts_fd, contexts_ptr) = if by_fd {
+        map_shared(context_bytes)
+    } else {
+        (-1, map(context_bytes))
+    };
+    let queue = queue_ptr.cast::<abi::context_queue>();
+    let contexts = contexts_ptr.cast::<u8>();
     let id = 7u32;
     let ctx = unsafe {
         contexts
@@ -87,12 +188,76 @@ fn main() {
         (*ctx).fpstate[8 + 31 * 16] = 0x55;
         (*ctx).tls = 0xbeef;
     }
-    assert_eq!(
-        unsafe {
-            rosetta_worker_start(queue.cast(), queue_bytes, contexts.cast(), context_bytes, 1)
-        },
-        0
-    );
+    if by_fd {
+        let (syscall_fd, syscall_ptr) = map_shared(8192);
+        let mut sockets = [-1i32; 2];
+        assert_eq!(
+            unsafe {
+                libc::socketpair(
+                    libc::AF_UNIX,
+                    libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC,
+                    0,
+                    sockets.as_mut_ptr(),
+                )
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                rosetta_worker_start_from_fds(queue_fd, contexts_fd, syscall_fd, sockets[1], 1)
+            },
+            0
+        );
+        let mut guest_lo = 0;
+        let mut guest_hi = 0;
+        assert_eq!(
+            unsafe { rosetta_guest_window(&mut guest_lo, &mut guest_hi) },
+            0
+        );
+        assert!(guest_hi > guest_lo + 4096);
+        let (map_fd, map_src) = map_shared(4096);
+        unsafe { map_src.cast::<u32>().write(0xd65f_03c0) };
+        send_map_fd(sockets[0], map_fd);
+        let request = syscall_ptr.cast::<abi::syscall_sentry_message>();
+        let response = unsafe {
+            syscall_ptr
+                .byte_add(4096)
+                .cast::<abi::syscall_stub_message>()
+        };
+        let mapped = syscall_round_trip(
+            request,
+            response,
+            1,
+            libc::SYS_mmap as u64,
+            [
+                guest_lo,
+                4096,
+                (libc::PROT_READ | libc::PROT_EXEC) as u64,
+                (libc::MAP_SHARED | libc::MAP_FIXED) as u64,
+                map_fd as u64,
+                0,
+            ],
+        );
+        assert_eq!(mapped, guest_lo as i64);
+        assert_eq!(unsafe { (guest_lo as *const u32).read() }, 0xd65f_03c0);
+        assert_eq!(
+            syscall_round_trip(
+                request,
+                response,
+                2,
+                libc::SYS_munmap as u64,
+                [guest_lo, 4096, 0, 0, 0, 0],
+            ),
+            0
+        );
+    } else {
+        assert_eq!(
+            unsafe {
+                rosetta_worker_start(queue.cast(), queue_bytes, contexts.cast(), context_bytes, 1)
+            },
+            0
+        );
+    }
     assert_eq!(
         rosetta_worker_register_code(guest_a as *const () as u64, 20),
         0
@@ -134,6 +299,6 @@ fn main() {
     assert_eq!(unsafe { (*ctx).ptregs.regs[19] }, 0x313);
     assert_eq!(unsafe { (*ctx).fpstate[8] }, 0x44);
     assert_eq!(unsafe { (*ctx).fpstate[8 + 31 * 16] }, 0x55);
-    println!("systrap queue: direct syscall, context switch, TLS and FPSIMD passed");
+    println!("systrap queue: direct syscall, context switch, TLS and FPSIMD passed (fds={by_fd})");
     std::process::exit(0);
 }

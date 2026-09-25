@@ -32,6 +32,33 @@ pub unsafe extern "C" fn rosetta_worker_start(
     }
 }
 
+/// FD 参数保持调用方所有权；shim 在当前 Service PID 内建立共享映射。
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_worker_start_from_fds(
+    queue_fd: i32,
+    contexts_fd: i32,
+    syscall_fd: i32,
+    courier_fd: i32,
+    native_threads: usize,
+) -> i32 {
+    if unsafe {
+        worker::start_from_fds(
+            queue_fd,
+            contexts_fd,
+            syscall_fd,
+            courier_fd,
+            native_threads,
+        )
+    }
+    .is_ok()
+    {
+        0
+    } else {
+        -1
+    }
+}
+
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn rosetta_worker_register_code(start: u64, len: u64) -> i32 {
@@ -86,7 +113,8 @@ pub use binding::{RosettaSyscallFrame, RosettaSyscallHandler};
 pub mod probe_abi {
     pub use crate::cbinding::sysmsg::{
         ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT, MAX_GUEST_CONTEXTS, context_queue,
-        context_state_CONTEXT_STATE_NONE, context_state_CONTEXT_STATE_SYSCALL_TRAP, thread_context,
+        context_state_CONTEXT_STATE_NONE, context_state_CONTEXT_STATE_SYSCALL_TRAP,
+        syscall_sentry_message, syscall_stub_message, thread_context,
     };
 }
 

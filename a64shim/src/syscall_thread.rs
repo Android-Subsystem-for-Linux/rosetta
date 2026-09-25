@@ -11,6 +11,7 @@ use crate::{
     fd_courier, guest_memory,
     sys::raw_syscall,
     systrap::{futex_wait, futex_wake},
+    worker,
 };
 
 pub struct SyscallExecutor {
@@ -68,6 +69,18 @@ impl SyscallExecutor {
                 .is_some_and(|end| end <= self.guest_hi)
     }
 
+    fn sync_code_range(&self, addr: u64, len: u64, prot: u64) {
+        // mmap(MAP_FIXED), mprotect and munmap are serialized by the single
+        // syscallThread. Gum invalidation runs here, never on a followed
+        // guest thread. A failed update leaves address and code views out of
+        // sync, so this worker must exit instead of reporting syscall success.
+        if !worker::unregister_code(addr, len)
+            || (prot & libc::PROT_EXEC as u64 != 0 && !worker::register_code(addr, len))
+        {
+            unsafe { libc::_exit(125) };
+        }
+    }
+
     fn execute(&self, sysno: u64, mut args: [u64; 6]) -> i64 {
         match sysno as i64 {
             libc::SYS_mmap => {
@@ -85,6 +98,9 @@ impl SyscallExecutor {
                     args[4] = fd as u64;
                     let result = raw_syscall(sysno, args);
                     let _ = raw_syscall(libc::SYS_close as u64, [fd as u64, 0, 0, 0, 0, 0]);
+                    if result == args[0] as i64 {
+                        self.sync_code_range(args[0], args[1], args[2]);
+                    }
                     return result;
                 }
             }
@@ -92,7 +108,11 @@ impl SyscallExecutor {
                 if !self.in_window(args[0], args[1]) {
                     return -(libc::EPERM as i64);
                 }
-                return guest_memory::unmap_guest(args[0], args[1]);
+                let result = guest_memory::unmap_guest(args[0], args[1]);
+                if result == 0 {
+                    self.sync_code_range(args[0], args[1], 0);
+                }
+                return result;
             }
             libc::SYS_mprotect => {
                 if !self.in_window(args[0], args[1]) {
@@ -101,7 +121,13 @@ impl SyscallExecutor {
             }
             _ => return -(libc::ENOSYS as i64),
         }
-        raw_syscall(sysno, args)
+        let result = raw_syscall(sysno, args);
+        if result == 0 && sysno as i64 == libc::SYS_mprotect {
+            self.sync_code_range(args[0], args[1], args[2]);
+        } else if result == args[0] as i64 && sysno as i64 == libc::SYS_mmap {
+            self.sync_code_range(args[0], args[1], args[2]);
+        }
+        result
     }
 
     /// 执行原版 syscallThread 的锁步请求，直到收到停止标志。
@@ -127,6 +153,9 @@ impl SyscallExecutor {
                 ))
             }
             .store(ret as u64, Ordering::Release);
+            // Publish the next expected sequence before waking sentry. Once
+            // FUTEX_WAKE succeeds, sentry may immediately post another call.
+            expected = expected.wrapping_add(1);
             // The original systrap protocol does not change state for the
             // response. Wake until the sentry has entered FUTEX_WAIT.
             while !stop.load(Ordering::Acquire) {
@@ -139,7 +168,6 @@ impl SyscallExecutor {
                 }
                 std::thread::yield_now();
             }
-            expected = expected.wrapping_add(1);
         }
         Ok(())
     }

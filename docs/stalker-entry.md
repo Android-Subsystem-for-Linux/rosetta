@@ -20,6 +20,8 @@ A 已获确认：只在 sentry 决定切换上下文、或必须改写 callout �
 
 Rust worker 执行端已经接入原版 `contextQueue` 和 `ThreadContext`。设备探针让同一上下文只更新 `x0` 后直返；随后把 PC、`x19` 与虚拟 TLS 改为另一现场，验证 SVC 块尾进入原生调度栈、完整信号帧恢复并在第二个 guest 块继续执行。等待 sentry 的 Rust 回调先换到独立原生栈，返回前恢复 guest SP。普通 syscall 增加一次内联切换判定，非 syscall 块没有恢复回调；切换增加一次控制转移、信号帧恢复，缓存未命中时还需编译。实际耗时仍须在真实 Service 上测量。
 
+FD 装配入口现在直接接收队列、现场、syscall 请求页和有序 FD 通道。Rust 在 worker Service PID 内建立共享映射，FD 本身仍归调用方。设备探针从 memfd 映射两个原版共享结构，经 `SCM_RIGHTS` 送入一张可执行映射，再按原版 syscallThread 请求序号执行 `mmap`、`munmap`；三个客体 `svc` 依次验证同上下文续跑和跨上下文完整入口。第二次请求可在第一次回复后立即发布；执行端先推进预期序号再唤醒 sentry，避免该竞争被误报为请求跳跃。正式服务间的 FD 会合与进程存活仍须验收。
+
 候选方案 B 是每个客体上下文长期占用一个原生线程，使其始终在原 callout 内等待自身被恢复。这增加线程和栈的数量，也偏离 systrap 的线程池与共享上下文队列方式；首次进入、信号和 `exec` 仍需完整现场入口。Gum 公开 API 的核查见下文；修改 Frida Gum 已被排除。正式构建没有每块 `restore_x17`，也不使用旧的 `exit_trampoline` 或 `br x17` 入口。
 
 ## 公开 API 核查进度

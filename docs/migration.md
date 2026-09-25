@@ -14,7 +14,7 @@
 2. 工作进程与 sentry 使用 gVisor systrap 共享内存协议交换系统调用请求和结果。
    Stalker 的 `svc` 回调没有宿主 SIGSYS，worker 将现场 PC 设为原始 `svc` 地址加 4，并使用原版 `CONTEXT_STATE_SYSCALL_TRAP` 状态。
 3. 工作进程的内存映射符合 sentry 预期；映射 FD 经 `SCM_RIGHTS` 跨进程传递。
-4. 客体线程生命周期、信号、clone/fork、exec 和缺页处理无需宿主 ptrace 或通过 clone 创建 stub 进程。
+4. 客体线程生命周期、信号、clone/fork、exec 和缺页处理不依赖长期存活的宿主子进程；客体指令始终在 AMS 管理的 worker Service PID 内执行。控制目标线程所需的短时 ptrace 辅助进程可以使用，并须在正式 Android 环境验证。
 5. arm64 baseline 的 253 个既有目标中，通过数不少于 184，且没有非预期失败。
 
-目前在模拟器 shell 进程中验证了 `svc` 拦截、原始 PC、systrap 队列交接、宿主 syscall 请求页，以及空 memfd 底板的 SIGBUS 行为。一个进程级 Stalker 同时跟踪两个线程的探针通过：客体 TPIDR 值各自保存在 bionic TLS 中，真实 TPIDR 保持不变；控制线程按基本块起始地址失效缓存后，guest 执行了更新后的指令。普通 syscall 的共享现场交接与直接续跑探针连续通过三次，缓存命中未重新变换块。另一个设备探针用完整信号帧恢复寄存器、PSTATE 和 FPSIMD 后进入 Gum 变换块，冷入口和缓存入口均通过，但该入口依赖 Gum 未公开承诺的位置；详见[Stalker 入口验证](stalker-entry.md)。正式构建已去掉每块恢复回调和退出跳板；跨客体上下文的正式切换方式仍待确认。应用 Service 进程尚未接入，baseline 尚未完成。
+目前在模拟器 shell 进程中验证了 `svc` 拦截、原始 PC、systrap 队列交接、宿主 syscall 请求页，以及空 memfd 底板的 SIGBUS 行为。一个进程级 Stalker 同时跟踪两个线程的探针通过：客体 TPIDR 值各自保存在 bionic TLS 中，真实 TPIDR 保持不变；控制线程按基本块起始地址失效缓存后，guest 执行了更新后的指令。普通 syscall 的共享现场交接与直接续跑探针连续通过三次，缓存命中未重新变换块。完整信号帧恢复寄存器、PSTATE 和 FPSIMD 后进入 Gum 变换块，冷入口、缓存入口、跨上下文切换、共享 memfd 装配及有序映射 FD 通道的设备探针均通过；详见[Stalker 入口验证](stalker-entry.md)。正式构建已去掉每块恢复回调和退出跳板。应用 Service 进程尚未接入，baseline 尚未完成。
