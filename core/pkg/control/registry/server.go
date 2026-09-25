@@ -25,6 +25,10 @@ type Reaper interface {
 	ReapContainer(context.Context, string) (int, error)
 }
 
+type Spawner interface {
+	SpawnSentry(context.Context, string, string) (bool, error)
+}
+
 type Server struct {
 	registrypb.UnimplementedRegistryServer
 	store     *cluster.Store
@@ -32,6 +36,7 @@ type Server struct {
 	self      cluster.Member
 	reaper    Reaper
 	mu        sync.RWMutex
+	spawner   Spawner
 	publisher *anchorfile.Publisher
 	term      uint64
 	closing   atomic.Bool
@@ -42,6 +47,19 @@ type Server struct {
 
 func NewServer(store *cluster.Store, dataDir string, self cluster.Member, reaper Reaper) *Server {
 	return &Server{store: store, dataDir: dataDir, self: self, reaper: reaper, stop: make(chan struct{})}
+}
+
+// SetSpawner 在 Registry 开始接收创建请求前接入本进程的伴生 spawn RPC。
+func (s *Server) SetSpawner(spawner Spawner) {
+	s.mu.Lock()
+	s.spawner = spawner
+	s.mu.Unlock()
+}
+
+func (s *Server) getSpawner() Spawner {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.spawner
 }
 
 func (s *Server) leaderTerm() uint64 {
