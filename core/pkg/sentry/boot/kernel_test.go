@@ -98,6 +98,12 @@ func TestStageGoferRoot(t *testing.T) {
 			Cwd:  "/", Args: []string{"/hello"},
 		},
 		Root: &specs.Root{Path: root},
+		Mounts: []specs.Mount{
+			{Type: "proc", Source: "proc", Destination: "/proc"},
+			{Type: "devtmpfs", Source: "devtmpfs", Destination: "/dev"},
+			{Type: "devpts", Source: "devpts", Destination: "/dev/pts"},
+			{Type: "tmpfs", Source: "tmpfs", Destination: "/tmp"},
+		},
 	}
 	runtime, err = New(bootProbePlatform{}, spec, 1)
 	if err != nil {
@@ -133,5 +139,18 @@ func TestStageGoferRoot(t *testing.T) {
 	n, err := file.PRead(ctx, usermem.BytesIOSequence(contents[:]), 0, vfs.ReadOptions{})
 	if err != nil || n != int64(len(contents)) || string(contents[:]) != "rosetta" {
 		t.Fatalf("gofer 根文件读取失败: %q n=%d err=%v", contents, n, err)
+	}
+	statusPath := &vfs.PathOperation{Root: rootDentry, Start: rootDentry,
+		Path: fspath.Parse("/proc/sys/fs/binfmt_misc/status")}
+	status, err := runtime.Kernel.VFS().OpenAt(ctx, runtime.SetupCreds, statusPath,
+		&vfs.OpenOptions{Flags: linux.O_RDONLY})
+	if err != nil {
+		t.Fatalf("binfmt_misc 管理文件未挂载: %v", err)
+	}
+	defer status.DecRef(ctx)
+	var statusText [8]byte
+	n, err = status.PRead(ctx, usermem.BytesIOSequence(statusText[:]), 0, vfs.ReadOptions{})
+	if err != nil || n != 8 || string(statusText[:]) != "enabled\n" {
+		t.Fatalf("binfmt_misc 状态错误: %q n=%d err=%v", statusText, n, err)
 	}
 }

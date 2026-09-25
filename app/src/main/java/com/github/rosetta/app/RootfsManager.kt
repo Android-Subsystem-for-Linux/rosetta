@@ -34,6 +34,8 @@ object RootfsManager {
             }
         }
         check(File(root, "etc").mkdirs() || File(root, "etc").isDirectory)
+        check(File(root, "proc").mkdirs() || File(root, "proc").isDirectory)
+        check(File(root, "dev/pts").mkdirs() || File(root, "dev/pts").isDirectory)
         check(File(root, "tmp").mkdirs() || File(root, "tmp").isDirectory)
         File(root, "etc/hostname").writeText("rosetta\n")
         File(root, "etc/motd").writeText("欢迎使用 Rosetta\n")

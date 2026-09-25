@@ -81,6 +81,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 listOf("pid", "mount", "uts", "ipc", "network").forEach { kind ->
                     namespaces.put(JSONObject().put("type", kind))
                 }
+                val mounts = JSONArray()
+                listOf(
+                    Triple("/proc", "proc", "proc"),
+                    Triple("/dev", "devtmpfs", "devtmpfs"),
+                    Triple("/dev/pts", "devpts", "devpts"),
+                    Triple("/tmp", "tmpfs", "tmpfs"),
+                ).forEach { (destination, type, source) ->
+                    mounts.put(JSONObject()
+                        .put("destination", destination)
+                        .put("type", type)
+                        .put("source", source))
+                }
                 val specJson = JSONObject()
                     .put("ociVersion", "1.0.2")
                     .put("root", JSONObject()
@@ -92,6 +104,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         .put("args", JSONArray(listOf("/bin/busybox") + appletArgs))
                         .put("env", JSONArray(listOf("PATH=/bin")))
                         .put("cwd", "/"))
+                    .put("mounts", mounts)
                     .put("linux", JSONObject().put("namespaces", namespaces))
                     .toString()
                 val rc = api.create(id, specJson, null, outPipe[1], errPipe[1])
