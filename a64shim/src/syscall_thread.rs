@@ -8,7 +8,7 @@ use core::{
 
 use crate::{
     cbinding::sysmsg as abi,
-    guest_memory,
+    fd_courier, guest_memory,
     sys::raw_syscall,
     systrap::{futex_wait, futex_wake},
 };
@@ -18,6 +18,7 @@ pub struct SyscallExecutor {
     response: NonNull<abi::syscall_stub_message>,
     guest_lo: u64,
     guest_hi: u64,
+    courier_fd: i32,
 }
 
 // SAFETY: the sentry owns request writes; this executor is the only response
@@ -38,6 +39,7 @@ impl SyscallExecutor {
         response: *mut c_void,
         guest_lo: u64,
         guest_hi: u64,
+        courier_fd: i32,
     ) -> Option<Self> {
         if guest_lo >= guest_hi || guest_lo & 4095 != 0 || guest_hi & 4095 != 0 {
             return None;
@@ -54,6 +56,7 @@ impl SyscallExecutor {
             response,
             guest_lo,
             guest_hi,
+            courier_fd,
         })
     }
 
@@ -65,11 +68,24 @@ impl SyscallExecutor {
                 .is_some_and(|end| end <= self.guest_hi)
     }
 
-    fn execute(&self, sysno: u64, args: [u64; 6]) -> i64 {
+    fn execute(&self, sysno: u64, mut args: [u64; 6]) -> i64 {
         match sysno as i64 {
             libc::SYS_mmap => {
                 if !self.in_window(args[0], args[1]) || args[3] & libc::MAP_FIXED as u64 == 0 {
                     return -(libc::EPERM as i64);
+                }
+                if args[3] & libc::MAP_ANONYMOUS as u64 == 0 {
+                    if self.courier_fd < 0 {
+                        return -(libc::ENOTCONN as i64);
+                    }
+                    let fd = match fd_courier::recv_one_fd(self.courier_fd) {
+                        Ok(fd) => fd,
+                        Err(errno) => return -(errno as i64),
+                    };
+                    args[4] = fd as u64;
+                    let result = raw_syscall(sysno, args);
+                    let _ = raw_syscall(libc::SYS_close as u64, [fd as u64, 0, 0, 0, 0, 0]);
+                    return result;
                 }
             }
             libc::SYS_munmap => {
@@ -156,6 +172,7 @@ mod tests {
                 (&mut *resp as *mut abi::syscall_stub_message).cast(),
                 page as u64,
                 page as u64 + 4096,
+                -1,
             )
             .unwrap()
         };

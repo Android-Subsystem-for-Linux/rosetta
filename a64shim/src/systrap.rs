@@ -40,9 +40,16 @@ pub struct QueueView {
 unsafe impl Send for QueueView {}
 unsafe impl Sync for QueueView {}
 
+#[derive(Clone, Copy)]
 pub struct ContextSlot {
     ptr: NonNull<abi::thread_context>,
     pub id: u32,
+}
+
+impl ContextSlot {
+    pub fn as_ptr(&self) -> *mut abi::thread_context {
+        self.ptr.as_ptr()
+    }
 }
 
 impl QueueView {

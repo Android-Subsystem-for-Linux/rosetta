@@ -17,6 +17,21 @@ fn main() {
     config.export.exclude = vec![
         "rosetta_stalker_new_probe".to_owned(),
         "rosetta_stalker_free_probe".to_owned(),
+        "rosetta_stalker_set_exit_target".to_owned(),
+        "rosetta_stalker_set_exit_stack".to_owned(),
+        "rosetta_stalker_deactivate_current".to_owned(),
+        "rosetta_stalker_activate_current".to_owned(),
+        "rosetta_stalker_prepare_resume".to_owned(),
+        "rosetta_stalker_transform_count_probe".to_owned(),
+        "rosetta_stalker_prefetch_probe".to_owned(),
+        "rosetta_stalker_body_probe".to_owned(),
+        "rosetta_stalker_recompile_probe".to_owned(),
+        "rosetta_stalker_clear_cache_probe".to_owned(),
+        "rosetta_stalker_prepare_entry_probe".to_owned(),
+        "rosetta_stalker_set_dispatch_probe".to_owned(),
+        "rosetta_stalker_set_native_stack_probe".to_owned(),
+        "rosetta_stalker_request_switch_probe".to_owned(),
+        "rosetta_stalker_clear_switch_probe".to_owned(),
     ];
 
     cbindgen::Builder::new()

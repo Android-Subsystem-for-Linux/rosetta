@@ -1,18 +1,66 @@
 mod binding;
 mod cbinding;
 use std::sync::{Mutex, OnceLock};
-#[cfg(all(
-    target_arch = "aarch64",
-    target_os = "android",
-    feature = "device-probes"
-))]
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
 pub mod context_restore;
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+mod fd_courier;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 pub mod guest_memory;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 mod sys;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 mod syscall_thread;
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+mod worker;
+
+/// Go 只经本 ABI 装配 Rust 原生执行端；传入的是已完成 FD 会合的映射。
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_worker_start(
+    queue: *mut core::ffi::c_void,
+    queue_bytes: usize,
+    contexts: *mut core::ffi::c_void,
+    context_bytes: usize,
+    native_threads: usize,
+) -> i32 {
+    if unsafe { worker::start(queue, queue_bytes, contexts, context_bytes, native_threads) }.is_ok()
+    {
+        0
+    } else {
+        -1
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn rosetta_worker_register_code(start: u64, len: u64) -> i32 {
+    if worker::register_code(start, len) {
+        0
+    } else {
+        -1
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn rosetta_worker_invalidate_code(start: u64, len: u64) -> i32 {
+    if worker::invalidate_code(start, len) {
+        0
+    } else {
+        -1
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+#[unsafe(no_mangle)]
+pub extern "C" fn rosetta_worker_unregister_code(start: u64, len: u64) -> i32 {
+    if worker::unregister_code(start, len) {
+        0
+    } else {
+        -1
+    }
+}
 
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 #[unsafe(no_mangle)]
@@ -33,6 +81,14 @@ pub unsafe extern "C" fn rosetta_guest_window(lo: *mut u64, hi: *mut u64) -> i32
 mod systrap;
 
 pub use binding::{RosettaSyscallFrame, RosettaSyscallHandler};
+
+#[cfg(feature = "direct-probes")]
+pub mod probe_abi {
+    pub use crate::cbinding::sysmsg::{
+        ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT, MAX_GUEST_CONTEXTS, context_queue,
+        context_state_CONTEXT_STATE_NONE, context_state_CONTEXT_STATE_SYSCALL_TRAP, thread_context,
+    };
+}
 
 /// Opaque C ABI handle for the worker process's single Stalker.
 #[repr(C)]
@@ -171,6 +227,7 @@ pub unsafe extern "C" fn rosetta_stalker_set_guest_domain(
     }
 }
 
+#[cfg(feature = "device-probes")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rosetta_stalker_set_exit_target(
     stalker: *mut RosettaStalker,
@@ -186,6 +243,7 @@ pub unsafe extern "C" fn rosetta_stalker_set_exit_target(
     }
 }
 
+#[cfg(feature = "device-probes")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rosetta_stalker_set_exit_stack(
     stalker: *mut RosettaStalker,
@@ -209,6 +267,7 @@ pub unsafe extern "C" fn rosetta_stalker_unfollow_current(stalker: *mut RosettaS
     }
 }
 
+#[cfg(any(feature = "device-probes", feature = "direct-probes"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rosetta_stalker_deactivate_current(stalker: *mut RosettaStalker) {
     if let Some(stalker) = unsafe { stalker.cast::<binding::Stalker>().as_ref() } {
@@ -216,6 +275,7 @@ pub unsafe extern "C" fn rosetta_stalker_deactivate_current(stalker: *mut Rosett
     }
 }
 
+#[cfg(any(feature = "device-probes", feature = "direct-probes"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rosetta_stalker_activate_current(
     stalker: *mut RosettaStalker,
@@ -231,6 +291,7 @@ pub unsafe extern "C" fn rosetta_stalker_activate_current(
     0
 }
 
+#[cfg(feature = "device-probes")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rosetta_stalker_prepare_resume(
     stalker: *mut RosettaStalker,
@@ -272,6 +333,124 @@ pub unsafe extern "C" fn rosetta_stalker_get_guest_tls(
     };
     *out = stalker.guest_tls();
     0
+}
+
+#[cfg(feature = "direct-probes")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_transform_count_probe(
+    stalker: *mut RosettaStalker,
+) -> u64 {
+    let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
+        return 0;
+    };
+    stalker.guest_transform_count()
+}
+
+#[cfg(feature = "direct-probes")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_prefetch_probe(
+    stalker: *mut RosettaStalker,
+    source: u64,
+) -> i32 {
+    let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
+        return -1;
+    };
+    if stalker.prefetch_probe(source) {
+        0
+    } else {
+        -1
+    }
+}
+
+#[cfg(feature = "direct-probes")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_body_probe(
+    stalker: *mut RosettaStalker,
+    source: u64,
+) -> u64 {
+    let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
+        return 0;
+    };
+    stalker.body_probe(source)
+}
+
+#[cfg(feature = "direct-probes")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_recompile_probe(
+    stalker: *mut RosettaStalker,
+    source: u64,
+) -> i32 {
+    let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
+        return -1;
+    };
+    if stalker.recompile_probe(source) {
+        0
+    } else {
+        -1
+    }
+}
+
+#[cfg(feature = "direct-probes")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_prepare_entry_probe(
+    stalker: *mut RosettaStalker,
+    source: u64,
+) -> u64 {
+    let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
+        return 0;
+    };
+    stalker.prepare_entry(source).unwrap_or(0)
+}
+
+#[cfg(feature = "direct-probes")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_set_dispatch_probe(
+    stalker: *mut RosettaStalker,
+    target: u64,
+) -> i32 {
+    let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
+        return -1;
+    };
+    if stalker.configure_dispatch(target) {
+        0
+    } else {
+        -1
+    }
+}
+
+#[cfg(feature = "direct-probes")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_set_native_stack_probe(
+    stalker: *mut RosettaStalker,
+    top: u64,
+) -> i32 {
+    let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
+        return -1;
+    };
+    if stalker.set_native_stack(top) { 0 } else { -1 }
+}
+
+#[cfg(feature = "direct-probes")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_request_switch_probe(stalker: *mut RosettaStalker) -> i32 {
+    let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
+        return -1;
+    };
+    if stalker.request_switch() { 0 } else { -1 }
+}
+
+#[cfg(feature = "direct-probes")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_clear_switch_probe(stalker: *mut RosettaStalker) {
+    if let Some(stalker) = unsafe { stalker.cast::<binding::Stalker>().as_ref() } {
+        stalker.clear_switch();
+    }
+}
+
+#[cfg(feature = "direct-probes")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_clear_cache_probe(start: u64, len: u64) {
+    unsafe { cbinding::gum::gum_clear_cache(start as *mut core::ffi::c_void, len) };
 }
 
 #[cfg(feature = "device-probes")]

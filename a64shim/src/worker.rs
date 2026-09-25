@@ -1,0 +1,385 @@
+//! Android Service 进程内的 systrap 上下文执行端。
+//!
+//! Go/sentry 仍发布原版 contextQueue 和 ThreadContext。Rust 原生线程
+//! 在本 Service PID 内取上下文；Frida Gum 只拦截客体指令和 SVC。
+
+use core::{
+    arch::asm,
+    ffi::c_void,
+    ptr::{self, NonNull},
+    sync::atomic::AtomicBool,
+};
+use std::{
+    cell::Cell,
+    sync::{Mutex, OnceLock},
+    thread::{self, JoinHandle},
+};
+
+use crate::{
+    binding::{RosettaSyscallFrame, Stalker},
+    cbinding::sysmsg as abi,
+    context_restore::{self, AltStack},
+    systrap::{ContextSlot, QueueView},
+};
+
+const CONTEXT_STRIDE: usize = abi::ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as usize;
+const NATIVE_STACK_BYTES: usize = 256 * 1024;
+const NZCV_MASK: u64 = 0xf000_0000;
+
+static WORKER: OnceLock<&'static WorkerRuntime> = OnceLock::new();
+
+pub fn register_code(start: u64, len: u64) -> bool {
+    WORKER
+        .get()
+        .is_some_and(|worker| worker.stalker().register_code(start, len))
+}
+
+pub fn invalidate_code(start: u64, len: u64) -> bool {
+    WORKER
+        .get()
+        .is_some_and(|worker| worker.stalker().invalidate_code(start, len))
+}
+
+pub fn unregister_code(start: u64, len: u64) -> bool {
+    WORKER
+        .get()
+        .is_some_and(|worker| worker.stalker().unregister_code(start, len))
+}
+
+thread_local! {
+    static THREAD: Cell<*mut ThreadState> = const { Cell::new(ptr::null_mut()) };
+}
+
+struct WorkerRuntime {
+    queue: QueueView,
+    stop: AtomicBool,
+    entry_frames: NonNull<u8>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+    stalker: OnceLock<&'static Stalker>,
+}
+
+// SAFETY: each native executor owns a distinct entry frame. QueueView uses
+// atomic shared-memory words; the mapping outlives every executor thread.
+unsafe impl Send for WorkerRuntime {}
+unsafe impl Sync for WorkerRuntime {}
+
+struct NativeStack {
+    base: NonNull<c_void>,
+    bytes: usize,
+    top: u64,
+}
+
+impl NativeStack {
+    fn new() -> Option<Self> {
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        let guard = usize::try_from(page).ok()?;
+        let bytes = guard.checked_add(NATIVE_STACK_BYTES)?;
+        let base = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                bytes,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if base == libc::MAP_FAILED {
+            return None;
+        }
+        if unsafe { libc::mprotect(base, guard, libc::PROT_NONE) } != 0 {
+            unsafe { libc::munmap(base, bytes) };
+            return None;
+        }
+        let top = (base as usize + bytes) as u64;
+        Some(Self {
+            base: NonNull::new(base)?,
+            bytes,
+            top,
+        })
+    }
+}
+
+impl Drop for NativeStack {
+    fn drop(&mut self) {
+        unsafe { libc::munmap(self.base.as_ptr(), self.bytes) };
+    }
+}
+
+struct ThreadState {
+    worker: &'static WorkerRuntime,
+    systrap_thread_id: u32,
+    entry_frame: *mut abi::thread_context,
+    current: Cell<Option<ContextSlot>>,
+    pending: Cell<Option<ContextSlot>>,
+    _native_stack: NativeStack,
+    _alt_stack: AltStack,
+}
+
+fn current_thread() -> &'static ThreadState {
+    let ptr = THREAD.with(Cell::get);
+    if ptr.is_null() {
+        fatal();
+    }
+    // SAFETY: the thread owns this leaked Box until the process exits.
+    unsafe { &*ptr }
+}
+
+fn fatal() -> ! {
+    // A broken guest executor cannot continue safely. The Service shell sees
+    // process death and releases its owner lock; no guest child survives.
+    unsafe { libc::_exit(125) }
+}
+
+impl WorkerRuntime {
+    fn stalker(&self) -> &'static Stalker {
+        self.stalker.get().copied().unwrap_or_else(|| fatal())
+    }
+
+    fn enter(&self, thread: &ThreadState, slot: ContextSlot) -> ! {
+        thread.current.set(Some(slot));
+        thread.pending.set(None);
+        let stalker = self.stalker();
+        stalker.clear_switch();
+        let shared = slot.as_ptr();
+        // Queue claim transferred ownership from sentry to this native thread.
+        unsafe { ptr::copy_nonoverlapping(shared, thread.entry_frame, 1) };
+        let frame = unsafe { &mut *thread.entry_frame };
+        let guest_pc = frame.ptregs.pc;
+        stalker.set_guest_tls(frame.tls);
+        let Some(body) = stalker.prepare_entry(guest_pc) else {
+            fatal();
+        };
+        frame.ptregs.pc = body;
+        // A distinct, registered scratch frame keeps the shared protocol's PC
+        // as the original guest address; only the local signal frame sees Gum.
+        unsafe { context_restore::enter(thread.entry_frame.cast()) }.unwrap_or_else(|_| fatal());
+        fatal()
+    }
+}
+
+extern "C" fn dispatch() -> ! {
+    let thread = current_thread();
+    let stalker = thread.worker.stalker();
+    stalker.clear_switch();
+    let Some(next) = thread.pending.take() else {
+        fatal();
+    };
+    thread.worker.enter(thread, next)
+}
+
+unsafe extern "C" fn on_syscall(frame: *mut RosettaSyscallFrame, user: *mut c_void) {
+    let frame = unsafe { &mut *frame };
+    let worker = unsafe { &*user.cast::<WorkerRuntime>() };
+    let thread = current_thread();
+    if !ptr::eq(worker, thread.worker) {
+        fatal();
+    }
+    let Some(current) = thread.current.get() else {
+        fatal();
+    };
+    let shared = unsafe { &mut *current.as_ptr() };
+    let fpsr: u64;
+    let fpcr: u64;
+    unsafe {
+        asm!("mrs {value}, fpsr", value = out(reg) fpsr);
+        asm!("mrs {value}, fpcr", value = out(reg) fpcr);
+    }
+    let guest_tls = worker.stalker().guest_tls();
+    let old_pstate = shared.ptregs.pstate;
+    shared.ptregs.regs = frame.x;
+    shared.ptregs.sp = frame.sp;
+    shared.ptregs.pc = frame.pc.wrapping_add(4);
+    shared.ptregs.pstate = (old_pstate & !NZCV_MASK) | (frame.nzcv & NZCV_MASK);
+    let submitted_pstate = shared.ptregs.pstate;
+    shared.fpstate[..4].copy_from_slice(&(fpsr as u32).to_le_bytes());
+    shared.fpstate[4..8].copy_from_slice(&(fpcr as u32).to_le_bytes());
+    for (index, vector) in frame.v.iter().enumerate() {
+        shared.fpstate[8 + index * 16..8 + (index + 1) * 16].copy_from_slice(vector);
+    }
+    shared.fpstate_changed = 1;
+    shared.tls = guest_tls;
+    if worker
+        .queue
+        .complete(
+            &current,
+            thread.systrap_thread_id,
+            abi::context_state_CONTEXT_STATE_SYSCALL_TRAP,
+        )
+        .is_err()
+    {
+        fatal();
+    }
+    let next = match worker
+        .queue
+        .wait_next(thread.systrap_thread_id, &worker.stop)
+    {
+        Ok(Some(next)) => next,
+        _ => fatal(),
+    };
+    if next.id == current.id
+        && can_resume_same(
+            unsafe { &*next.as_ptr() },
+            frame,
+            submitted_pstate,
+            fpsr as u32,
+            fpcr as u32,
+            guest_tls,
+        )
+    {
+        frame.x[0] = unsafe { (*next.as_ptr()).ptregs.regs[0] };
+        return;
+    }
+    thread.pending.set(Some(next));
+    if !worker.stalker().request_switch() {
+        fatal();
+    }
+}
+
+fn can_resume_same(
+    shared: &abi::thread_context,
+    before: &RosettaSyscallFrame,
+    pstate: u64,
+    fpsr: u32,
+    fpcr: u32,
+    tls: u64,
+) -> bool {
+    if shared.ptregs.pc != before.pc.wrapping_add(4)
+        || shared.ptregs.sp != before.sp
+        || shared.ptregs.pstate != pstate
+        || shared.ptregs.regs[1..] != before.x[1..]
+        || shared.tls != tls
+        || shared.signo != 0
+        || shared.interrupt != 0
+        || shared.fpstate[..4] != fpsr.to_le_bytes()
+        || shared.fpstate[4..8] != fpcr.to_le_bytes()
+    {
+        return false;
+    }
+    before
+        .v
+        .iter()
+        .enumerate()
+        .all(|(index, vector)| shared.fpstate[8 + index * 16..8 + (index + 1) * 16] == *vector)
+}
+
+fn run_thread(worker: &'static WorkerRuntime, index: usize) {
+    let Some(native_stack) = NativeStack::new() else {
+        fatal();
+    };
+    let Ok(alt_stack) = AltStack::new() else {
+        fatal();
+    };
+    let entry_frame = unsafe {
+        worker
+            .entry_frames
+            .as_ptr()
+            .add(index * CONTEXT_STRIDE)
+            .cast::<abi::thread_context>()
+    };
+    let stalker = worker.stalker();
+    if !stalker.set_native_stack(native_stack.top) {
+        fatal();
+    }
+    let state = Box::leak(Box::new(ThreadState {
+        worker,
+        systrap_thread_id: index as u32,
+        entry_frame,
+        current: Cell::new(None),
+        pending: Cell::new(None),
+        _native_stack: native_stack,
+        _alt_stack: alt_stack,
+    }));
+    THREAD.with(|slot| slot.set(state));
+    if !stalker.follow_current() {
+        fatal();
+    }
+    worker.queue.register_thread();
+    let first = match worker.queue.wait_next(index as u32, &worker.stop) {
+        Ok(Some(next)) => next,
+        _ => fatal(),
+    };
+    worker.enter(state, first)
+}
+
+/// 启动本 Android Service PID 内的原生执行线程。
+///
+/// # Safety
+/// 调用方须确保两个共享映射在进程退出前有效且大小满足原版 systrap
+/// 布局；`queue` 与 `contexts` 来自同一 gVisor 地址空间的会合。
+pub unsafe fn start(
+    queue: *mut c_void,
+    queue_bytes: usize,
+    contexts: *mut c_void,
+    context_bytes: usize,
+    native_threads: usize,
+) -> Result<(), &'static str> {
+    if WORKER.get().is_some()
+        || native_threads == 0
+        || native_threads > 128
+        || queue_bytes < core::mem::size_of::<abi::context_queue>()
+        || context_bytes < CONTEXT_STRIDE * (abi::MAX_GUEST_CONTEXTS as usize + 1)
+    {
+        return Err("worker 共享映射或线程数非法");
+    }
+    let view = unsafe { QueueView::new(queue, contexts) }.ok_or("worker 映射未对齐")?;
+    let entry_bytes = CONTEXT_STRIDE * native_threads;
+    let entry = unsafe {
+        libc::mmap(
+            ptr::null_mut(),
+            entry_bytes,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+    };
+    if entry == libc::MAP_FAILED {
+        return Err("worker 入口现场区映射失败");
+    }
+    let runtime = Box::new(WorkerRuntime {
+        queue: view,
+        stop: AtomicBool::new(false),
+        entry_frames: NonNull::new(entry.cast()).ok_or("worker 入口区为空")?,
+        threads: Mutex::new(Vec::new()),
+        stalker: OnceLock::new(),
+    });
+    let user = (&*runtime as *const WorkerRuntime)
+        .cast_mut()
+        .cast::<c_void>();
+    let handle = crate::rosetta_stalker_init(Some(on_syscall), user);
+    if handle.is_null() {
+        unsafe { libc::munmap(entry, entry_bytes) };
+        return Err("worker Gum Stalker 初始化失败");
+    }
+    // SAFETY: the process-global Stalker is published once and lives until exit.
+    let stalker = unsafe { &*handle.cast::<Stalker>() };
+    let runtime: &'static WorkerRuntime = Box::leak(runtime);
+    runtime
+        .stalker
+        .set(stalker)
+        .map_err(|_| "worker Gum Stalker 重复设置")?;
+    if !stalker.configure_dispatch(dispatch as *const () as usize as u64) {
+        return Err("worker 原生调度入口设置失败");
+    }
+    let mut signal_ready = false;
+    for signo in 40..=63 {
+        if context_restore::install(signo, entry, entry_bytes).is_ok() {
+            signal_ready = true;
+            break;
+        }
+    }
+    if !signal_ready {
+        return Err("worker 没有可用的实时信号");
+    }
+    WORKER.set(runtime).map_err(|_| "worker 重复启动")?;
+    let mut handles = runtime.threads.lock().expect("worker 线程表损坏");
+    for index in 0..native_threads {
+        let handle = thread::Builder::new()
+            .name(format!("rosetta-guest-{index}"))
+            .spawn(move || run_thread(runtime, index))
+            .map_err(|_| "worker 原生线程创建失败")?;
+        handles.push(handle);
+    }
+    Ok(())
+}

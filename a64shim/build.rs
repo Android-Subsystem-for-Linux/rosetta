@@ -80,15 +80,28 @@ fn main() {
         .allowlist_function("gum_stalker_deactivate")
         .allowlist_function("gum_stalker_recompile")
         .allowlist_function("gum_stalker_invalidate_for_thread")
+        .allowlist_function("gum_stalker_prefetch")
+        .allowlist_function("gum_clear_cache")
         .allowlist_function("gum_stalker_transformer_make_from_callback")
         .allowlist_function("gum_stalker_iterator_next")
         .allowlist_function("gum_stalker_iterator_keep")
         .allowlist_function("gum_stalker_iterator_put_callout")
         .allowlist_function("gum_arm64_writer_put_branch_address")
         .allowlist_function("gum_arm64_writer_put_ldr_reg_u64")
+        .allowlist_function("gum_arm64_writer_put_ldr_reg_reg_offset")
+        .allowlist_function("gum_arm64_writer_put_push_reg_reg")
+        .allowlist_function("gum_arm64_writer_put_pop_reg_reg")
+        .allowlist_function("gum_arm64_writer_put_cbz_reg_label")
+        .allowlist_function("gum_arm64_writer_put_label")
+        .allowlist_function("gum_arm64_writer_put_add_reg_reg_imm")
+        .allowlist_function("gum_arm64_writer_put_br_reg_no_auth")
         .allowlist_function("gum_arm64_writer_put_instruction")
         .allowlist_var("ARM64_REG_X0")
         .allowlist_var("ARM64_REG_X19")
+        .allowlist_var("ARM64_REG_X16")
+        .allowlist_var("ARM64_REG_X17")
+        .allowlist_var("ARM64_REG_X18")
+        .allowlist_var("ARM64_REG_SP")
         .allowlist_var("ARM64_REG_FP")
         .allowlist_var("ARM64_REG_LR")
         .allowlist_function("_frida_g_object_unref")
@@ -129,7 +142,7 @@ fn main() {
             "rosetta_ndk_signals.h",
             "#include <signal.h>\n#include <ucontext.h>\n#include <asm/sigcontext.h>\n#include <asm-generic/mman-common.h>\n",
         )
-        .clang_args(clang_args)
+        .clang_args(clang_args.clone())
         .allowlist_type("ucontext_t")
         .allowlist_type("mcontext_t")
         .allowlist_type("sigaction")
@@ -144,4 +157,22 @@ fn main() {
         .expect("从 NDK 头文件生成信号帧 FFI")
         .write_to_file(out.join("ffi_ndk_signals.rs"))
         .expect("写入 NDK 信号 FFI 生成件");
+
+    bindgen::Builder::default()
+        .header_contents(
+            "rosetta_ndk_sockets.h",
+            "#include <sys/socket.h>\n#include <sys/uio.h>\n",
+        )
+        .clang_args(clang_args)
+        .allowlist_type("msghdr")
+        .allowlist_type("cmsghdr")
+        .allowlist_type("iovec")
+        .allowlist_var("SOL_SOCKET")
+        .allowlist_var("SCM_RIGHTS")
+        .allowlist_var("MSG_CMSG_CLOEXEC")
+        .allowlist_var("MSG_CTRUNC")
+        .generate()
+        .expect("从 NDK socket 头文件生成 Rust FFI")
+        .write_to_file(out.join("ffi_ndk_sockets.rs"))
+        .expect("写入 NDK socket FFI 生成件");
 }

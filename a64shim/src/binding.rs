@@ -16,10 +16,16 @@ thread_local! {
     // Rust's thread-local storage uses the host bionic TLS. Guest TPIDR_EL0
     // is never installed into the real hardware register.
     static GUEST_TLS: Cell<u64> = const { Cell::new(0) };
+    static SWITCH_PENDING: Cell<u64> = const { Cell::new(0) };
+    static NATIVE_STACK_TOP: Cell<u64> = const { Cell::new(0) };
+    static HOST_X18: Cell<u64> = const { Cell::new(0) };
+    #[cfg(feature = "device-probes")]
     static EXIT_STACK: Cell<u64> = const { Cell::new(0) };
+    #[cfg(feature = "device-probes")]
     static PENDING_RESUME: Cell<ResumePending> = const { Cell::new(ResumePending { pc: 0, x17: 0, active: false }) };
 }
 
+#[cfg(feature = "device-probes")]
 #[derive(Clone, Copy)]
 struct ResumePending {
     pc: u64,
@@ -44,10 +50,14 @@ struct CallbackState {
     handler: unsafe extern "C" fn(*mut RosettaSyscallFrame, *mut c_void),
     user: *mut c_void,
     code: RwLock<Vec<CodeRange>>,
-    compiled: Mutex<BTreeMap<u64, BTreeMap<u64, u64>>>,
+    compiled: Mutex<BTreeMap<u64, BTreeMap<u64, CompiledBlock>>>,
+    #[cfg(feature = "device-probes")]
     exit_target: AtomicU64,
     guest_lo: AtomicU64,
     guest_hi: AtomicU64,
+    dispatch_target: AtomicU64,
+    #[cfg(feature = "direct-probes")]
+    guest_transforms: AtomicU64,
 }
 
 #[derive(Clone, Copy)]
@@ -56,7 +66,26 @@ struct CodeRange {
     end: u64,
 }
 
+#[derive(Clone, Copy)]
+struct CompiledBlock {
+    end: u64,
+    body: u64,
+    valid: bool,
+}
+
 impl CallbackState {
+    #[cfg(feature = "direct-probes")]
+    fn record_guest_transform(&self) {
+        self.guest_transforms.fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[cfg(not(feature = "direct-probes"))]
+    fn record_guest_transform(&self) {}
+
+    fn initial_body_pc(output: *mut gum::GumStalkerOutput) -> u64 {
+        unsafe { (*(*output).writer.arm64).pc }
+    }
+
     fn is_guest_code(&self, pc: u64) -> bool {
         let ranges = self.code.read().expect("guest code registry poisoned");
         Self::contains(&ranges, pc)
@@ -73,6 +102,7 @@ struct SyscallSite {
     source_pc: u64,
 }
 
+#[cfg(feature = "device-probes")]
 struct RestoreSite {
     source_pc: u64,
 }
@@ -86,7 +116,6 @@ const MRS_TPIDR_EL0: u32 = 0xd53b_d040;
 const MSR_TPIDR_EL0: u32 = 0xd51b_d040;
 const MRS_TPIDRRO_EL0: u32 = 0xd53b_d060;
 const ARM64_NOP: u32 = 0xd503_201f;
-const LDAR_XR_FROM_XR: u32 = 0xc8df_fc00;
 
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 fn current_tid() -> u64 {
@@ -139,6 +168,7 @@ unsafe extern "C" fn destroy_site(data: *mut c_void) {
     }
 }
 
+#[cfg(feature = "device-probes")]
 unsafe extern "C" fn destroy_restore_site(data: *mut c_void) {
     if !data.is_null() {
         drop(unsafe { Box::from_raw(data.cast::<RestoreSite>()) });
@@ -164,6 +194,7 @@ unsafe extern "C" fn write_guest_tls(context: *mut gum::GumCpuContext, data: *mu
     GUEST_TLS.with(|slot| slot.set(value));
 }
 
+#[cfg(feature = "device-probes")]
 unsafe extern "C" fn restore_x17(context: *mut gum::GumCpuContext, data: *mut c_void) {
     let site = unsafe { &*data.cast::<RestoreSite>() };
     PENDING_RESUME.with(|pending| {
@@ -199,6 +230,10 @@ unsafe extern "C" fn on_syscall(context: *mut gum::GumCpuContext, data: *mut c_v
     }
     // SAFETY: The caller owns the handler and user pointer for the session lifetime.
     unsafe { (state.handler)(&mut frame, state.user) };
+    #[cfg(feature = "direct-probes")]
+    {
+        cpu.pc = frame.pc;
+    }
     cpu.sp = frame.sp;
     cpu.nzcv = frame.nzcv;
     cpu.x.copy_from_slice(&frame.x[..29]);
@@ -209,12 +244,112 @@ unsafe extern "C" fn on_syscall(context: *mut gum::GumCpuContext, data: *mut c_v
     }
 }
 
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+#[inline(never)]
+extern "C" fn native_stack_top() -> u64 {
+    NATIVE_STACK_TOP.with(Cell::get)
+}
+
+/// Gum 已保存 guest 寄存器；回调仅借 guest 栈 32 字节保存调用参数，
+/// 随即换到本线程原生栈。等待 sentry 的过程不消耗 guest 栈。
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+#[unsafe(naked)]
+unsafe extern "C" fn on_syscall_native(_context: *mut gum::GumCpuContext, _data: *mut c_void) {
+    core::arch::naked_asm!(
+        "stp x0, x1, [sp, #-32]!",
+        "str x30, [sp, #16]",
+        "bl {stack}",
+        "mov x3, sp",
+        "ldp x1, x2, [sp]",
+        "ldr x30, [sp, #16]",
+        "mov sp, x0",
+        "stp x3, x30, [sp, #-16]!",
+        "mov x0, x1",
+        "mov x1, x2",
+        "bl {handler}",
+        "ldp x3, x30, [sp], #16",
+        "mov sp, x3",
+        "add sp, sp, #32",
+        "ret",
+        stack = sym native_stack_top,
+        handler = sym on_syscall,
+    );
+}
+
+/// syscall callout 正常返回后才判断是否切换，避免跳过 Gum 的收尾。
+/// 快路径只借用已压栈的 x16/x17；切换路径的客体现场已经交给 sentry。
+unsafe fn emit_switch_tail(
+    writer: *mut gum::GumArm64Writer,
+    state: &CallbackState,
+    label: *const c_void,
+) {
+    let dispatch = state.dispatch_target.load(Ordering::Acquire);
+    if dispatch == 0 {
+        return;
+    }
+    let x16 = gum::arm64_reg_ARM64_REG_X16;
+    let x17 = gum::arm64_reg_ARM64_REG_X17;
+    let x18 = gum::arm64_reg_ARM64_REG_X18;
+    let sp = gum::arm64_reg_ARM64_REG_SP;
+    let pending = SWITCH_PENDING.with(|slot| slot.as_ptr() as u64);
+    let native_stack = NATIVE_STACK_TOP.with(|slot| slot.as_ptr() as u64);
+    let host_x18 = HOST_X18.with(|slot| slot.as_ptr() as u64);
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_push_reg_reg(writer, x16, x17) },
+        0
+    );
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_ldr_reg_u64(writer, x16, pending) },
+        0
+    );
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_ldr_reg_reg_offset(writer, x17, x16, 0) },
+        0
+    );
+    unsafe { gum::gum_arm64_writer_put_cbz_reg_label(writer, x17, label) };
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_ldr_reg_u64(writer, x16, host_x18) },
+        0
+    );
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_ldr_reg_reg_offset(writer, x18, x16, 0) },
+        0
+    );
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_ldr_reg_u64(writer, x16, native_stack) },
+        0
+    );
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_ldr_reg_reg_offset(writer, x16, x16, 0) },
+        0
+    );
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_add_reg_reg_imm(writer, sp, x16, 0) },
+        0
+    );
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_ldr_reg_u64(writer, x16, dispatch) },
+        0
+    );
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_br_reg_no_auth(writer, x16) },
+        0
+    );
+    assert_ne!(unsafe { gum::gum_arm64_writer_put_label(writer, label) }, 0);
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_pop_reg_reg(writer, x16, x17) },
+        0
+    );
+}
+
+#[allow(unused_variables, unused_assignments)] // `first` is consumed only by device probes.
 unsafe extern "C" fn transform(
     iterator: *mut gum::GumStalkerIterator,
     output: *mut gum::GumStalkerOutput,
     data: *mut c_void,
 ) {
     let state = unsafe { &*data.cast::<CallbackState>() };
+    let body_pc = CallbackState::initial_body_pc(output);
     let code = state.code.read().expect("guest code registry poisoned");
     let guest_lo = state.guest_lo.load(Ordering::Acquire);
     let guest_hi = state.guest_hi.load(Ordering::Acquire);
@@ -237,10 +372,11 @@ unsafe extern "C" fn transform(
         let word = u32::from_le_bytes(instruction.bytes[..4].try_into().expect("A64 instruction"));
         let guest = CallbackState::contains(&code, instruction.address);
         previous_guest = guest;
-        if first {
+        if block_start.is_none() {
             block_start = Some(instruction.address);
         }
         block_end = instruction.address + u64::from(instruction.size);
+        #[cfg(feature = "device-probes")]
         if first && guest {
             let site = Box::new(RestoreSite {
                 source_pc: instruction.address,
@@ -260,15 +396,33 @@ unsafe extern "C" fn transform(
                 state: data.cast::<CallbackState>(),
                 source_pc: instruction.address,
             });
+            let site = Box::into_raw(site);
+            let callback: gum::GumStalkerCallout = {
+                #[cfg(all(target_arch = "aarch64", target_os = "android"))]
+                {
+                    if state.dispatch_target.load(Ordering::Acquire) != 0 {
+                        Some(on_syscall_native)
+                    } else {
+                        Some(on_syscall)
+                    }
+                }
+                #[cfg(not(all(target_arch = "aarch64", target_os = "android")))]
+                {
+                    Some(on_syscall)
+                }
+            };
             unsafe {
                 gum::gum_stalker_iterator_put_callout(
                     iterator,
-                    Some(on_syscall),
-                    Box::into_raw(site).cast(),
+                    callback,
+                    site.cast(),
                     Some(destroy_site),
                 );
+                emit_switch_tail((*output).writer.arm64, state, site.cast());
             }
+            #[cfg(feature = "device-probes")]
             let target = state.exit_target.load(Ordering::Acquire);
+            #[cfg(feature = "device-probes")]
             if target != 0 {
                 // SAFETY: output is Gum's arm64 writer for this transformer callback.
                 let writer = unsafe { (*output).writer.arm64 };
@@ -299,14 +453,12 @@ unsafe extern "C" fn transform(
                     unsafe { gum::gum_arm64_writer_put_ldr_reg_u64(writer, reg, address) },
                     0
                 );
-                // LDAR xRt, [xRt] reads the Rust AtomicU64 with acquire
-                // ordering and writes only the guest destination register.
-                unsafe {
-                    gum::gum_arm64_writer_put_instruction(
-                        writer,
-                        LDAR_XR_FROM_XR | (target << 5) | target,
-                    )
-                };
+                // The source is this native thread's bionic TLS cell; both
+                // instructions write only the guest destination register.
+                assert_ne!(
+                    unsafe { gum::gum_arm64_writer_put_ldr_reg_reg_offset(writer, reg, reg, 0) },
+                    0
+                );
             }
         } else if guest && (word & MASK_TPIDR) == MSR_TPIDR_EL0 {
             let site = Box::new(TlsWriteSite {
@@ -331,18 +483,34 @@ unsafe extern "C" fn transform(
     }
     if let Some(start) = block_start {
         if CallbackState::contains(&code, start) {
+            state.record_guest_transform();
             state
                 .compiled
                 .lock()
                 .expect("guest block registry poisoned")
                 .entry(current_tid())
                 .or_default()
-                .insert(start, block_end);
+                .insert(
+                    start,
+                    CompiledBlock {
+                        end: block_end,
+                        body: body_pc,
+                        valid: true,
+                    },
+                );
         }
     }
 }
 
 impl Stalker {
+    fn invalidation_from_control_thread(&self) -> bool {
+        !self
+            .followed
+            .lock()
+            .expect("followed thread registry poisoned")
+            .contains(&current_tid())
+    }
+
     fn invalidation_targets(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
         let mut compiled = self
             ._state
@@ -351,23 +519,27 @@ impl Stalker {
             .expect("guest block registry poisoned");
         let mut targets = Vec::new();
         for (tid, blocks) in compiled.iter_mut() {
-            blocks.retain(|pc, block_end| {
-                if *pc < end && *block_end > start {
+            for (pc, block) in blocks.iter_mut() {
+                if *pc < end && block.end > start {
                     targets.push((*tid, *pc));
-                    false
-                } else {
-                    true
+                    block.valid = false;
                 }
-            });
+            }
         }
         targets
     }
 
     fn invalidate_targets(&self, targets: Vec<(u64, u64)>) {
+        #[cfg(feature = "direct-probes")]
+        eprintln!("invalidate: targets={}", targets.len());
         for (tid, pc) in targets {
+            #[cfg(feature = "direct-probes")]
+            eprintln!("invalidate: gum tid={tid} pc={pc:#x}");
             unsafe {
                 gum::gum_stalker_invalidate_for_thread(self.gum.as_ptr(), tid, pc as *const c_void)
             };
+            #[cfg(feature = "direct-probes")]
+            eprintln!("invalidate: gum returned");
         }
     }
 
@@ -382,9 +554,13 @@ impl Stalker {
             user,
             code: RwLock::new(Vec::new()),
             compiled: Mutex::new(BTreeMap::new()),
+            #[cfg(feature = "device-probes")]
             exit_target: AtomicU64::new(0),
             guest_lo: AtomicU64::new(0),
             guest_hi: AtomicU64::new(0),
+            dispatch_target: AtomicU64::new(0),
+            #[cfg(feature = "direct-probes")]
+            guest_transforms: AtomicU64::new(0),
         });
         let data = (&*state as *const CallbackState)
             .cast_mut()
@@ -406,9 +582,70 @@ impl Stalker {
         })
     }
 
+    /// 仅设置原生调度慢路径；所有客体线程开始 follow 前调用。
+    pub fn configure_dispatch(&self, target: u64) -> bool {
+        if target == 0 || target & 3 != 0 || self.started.load(Ordering::Acquire) {
+            return false;
+        }
+        self._state.dispatch_target.store(target, Ordering::Release);
+        true
+    }
+
+    /// 当前原生线程的调度栈；只在切换客体上下文时使用。
+    pub fn set_native_stack(&self, top: u64) -> bool {
+        if top == 0
+            || top & 15 != 0
+            || self
+                .followed
+                .lock()
+                .expect("followed thread registry poisoned")
+                .contains(&current_tid())
+        {
+            return false;
+        }
+        #[cfg(all(target_arch = "aarch64", target_os = "android"))]
+        let host_x18: u64 = {
+            let value: u64;
+            unsafe { core::arch::asm!("mov {value}, x18", value = out(reg) value) };
+            value
+        };
+        #[cfg(not(all(target_arch = "aarch64", target_os = "android")))]
+        let host_x18 = 0;
+        NATIVE_STACK_TOP.with(|slot| slot.set(top));
+        HOST_X18.with(|slot| slot.set(host_x18));
+        true
+    }
+
+    pub fn request_switch(&self) -> bool {
+        if self._state.dispatch_target.load(Ordering::Acquire) == 0
+            || !self
+                .followed
+                .lock()
+                .expect("followed thread registry poisoned")
+                .contains(&current_tid())
+        {
+            return false;
+        }
+        SWITCH_PENDING.with(|slot| slot.set(1));
+        true
+    }
+
+    pub fn clear_switch(&self) {
+        SWITCH_PENDING.with(|slot| slot.set(0));
+    }
+
     pub fn follow_current(&self) -> bool {
         let tid = current_tid();
-        if tid == 0 || EXIT_STACK.with(Cell::get) & 15 != 0 {
+        if tid == 0 {
+            return false;
+        }
+        if self._state.dispatch_target.load(Ordering::Acquire) != 0
+            && NATIVE_STACK_TOP.with(Cell::get) == 0
+        {
+            return false;
+        }
+        #[cfg(feature = "device-probes")]
+        if EXIT_STACK.with(Cell::get) & 15 != 0 {
             return false;
         }
         let mut followed = self
@@ -456,6 +693,7 @@ impl Stalker {
         unsafe { gum::gum_stalker_activate(self.gum.as_ptr(), target as *const c_void) };
     }
 
+    #[cfg(feature = "device-probes")]
     pub fn prepare_resume(&self, target: u64, x17: u64) -> bool {
         if target & 3 != 0
             || !self._state.is_guest_code(target)
@@ -483,6 +721,97 @@ impl Stalker {
 
     pub fn guest_tls(&self) -> u64 {
         GUEST_TLS.with(Cell::get)
+    }
+
+    #[cfg(feature = "direct-probes")]
+    pub fn guest_transform_count(&self) -> u64 {
+        self._state.guest_transforms.load(Ordering::Acquire)
+    }
+
+    #[cfg(feature = "direct-probes")]
+    pub fn prefetch_probe(&self, source: u64) -> bool {
+        if !self._state.is_guest_code(source)
+            || !self
+                .followed
+                .lock()
+                .expect("followed thread registry poisoned")
+                .contains(&current_tid())
+        {
+            return false;
+        }
+        unsafe { gum::gum_stalker_prefetch(self.gum.as_ptr(), source as *const c_void, 1) };
+        true
+    }
+
+    #[cfg(feature = "direct-probes")]
+    pub fn body_probe(&self, source: u64) -> u64 {
+        self._state
+            .compiled
+            .lock()
+            .expect("guest block registry poisoned")
+            .get(&current_tid())
+            .and_then(|blocks| blocks.get(&source))
+            .filter(|block| block.valid)
+            .map(|block| block.body)
+            .unwrap_or(0)
+    }
+
+    /// 在当前已跟踪线程的原生调度段准备完整现场入口。
+    /// 失效过的块先重编译；尚未编译的块只在 Stalker 停用期间预取。
+    pub fn prepare_entry(&self, source: u64) -> Option<u64> {
+        let tid = current_tid();
+        if source & 3 != 0
+            || !self._state.is_guest_code(source)
+            || !self
+                .followed
+                .lock()
+                .expect("followed thread registry poisoned")
+                .contains(&tid)
+        {
+            return None;
+        }
+        let status = self
+            ._state
+            .compiled
+            .lock()
+            .expect("guest block registry poisoned")
+            .get(&tid)
+            .and_then(|blocks| blocks.get(&source))
+            .copied();
+        self.deactivate_current();
+        match status {
+            None => unsafe {
+                gum::gum_stalker_prefetch(self.gum.as_ptr(), source as *const c_void, 1)
+            },
+            Some(CompiledBlock { valid: false, .. }) => unsafe {
+                gum::gum_stalker_recompile(self.gum.as_ptr(), source as *const c_void)
+            },
+            Some(_) => {}
+        }
+        self.activate_current(source);
+        self._state
+            .compiled
+            .lock()
+            .expect("guest block registry poisoned")
+            .get(&tid)
+            .and_then(|blocks| blocks.get(&source))
+            .filter(|block| block.valid)
+            .map(|block| block.body)
+    }
+
+    #[cfg(feature = "direct-probes")]
+    pub fn recompile_probe(&self, source: u64) -> bool {
+        if !self._state.is_guest_code(source)
+            || !self
+                .followed
+                .lock()
+                .expect("followed thread registry poisoned")
+                .contains(&current_tid())
+        {
+            return false;
+        }
+        unsafe { gum::gum_stalker_recompile(self.gum.as_ptr(), source as *const c_void) };
+        true
     }
 
     pub fn register_code(&self, start: u64, len: u64) -> bool {
@@ -518,6 +847,9 @@ impl Stalker {
     }
 
     pub fn unregister_code(&self, start: u64, len: u64) -> bool {
+        if !self.invalidation_from_control_thread() {
+            return false;
+        }
         let Some(end) = start.checked_add(len) else {
             return false;
         };
@@ -556,6 +888,9 @@ impl Stalker {
     }
 
     pub fn invalidate_code(&self, start: u64, len: u64) -> bool {
+        if !self.invalidation_from_control_thread() {
+            return false;
+        }
         let Some(end) = start.checked_add(len) else {
             return false;
         };
@@ -563,12 +898,18 @@ impl Stalker {
             return false;
         }
         // Exclude an in-flight transform until its block extent is recorded.
+        #[cfg(feature = "direct-probes")]
+        eprintln!("invalidate: acquire code write");
         let code = self
             ._state
             .code
             .write()
             .expect("guest code registry poisoned");
+        #[cfg(feature = "direct-probes")]
+        eprintln!("invalidate: got code write");
         let targets = self.invalidation_targets(start, end);
+        #[cfg(feature = "direct-probes")]
+        eprintln!("invalidate: got target list");
         drop(code);
         self.invalidate_targets(targets);
         true
@@ -592,6 +933,7 @@ impl Stalker {
         true
     }
 
+    #[cfg(feature = "device-probes")]
     pub fn set_exit_target(&self, target: u64) -> bool {
         if target & 3 != 0 || self.started.load(Ordering::Acquire) {
             return false;
@@ -600,6 +942,7 @@ impl Stalker {
         true
     }
 
+    #[cfg(feature = "device-probes")]
     pub fn set_exit_stack(&self, stack_top: u64) -> bool {
         if stack_top & 15 != 0
             || self
