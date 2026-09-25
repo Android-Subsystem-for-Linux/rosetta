@@ -7,3 +7,4 @@
 - [文件描述符传递](fd-transfer.md)：控制 RPC 与有序映射通道。
 - [注册与发现](registration-discovery.md)：成员流、编排者更替和容器状态。
 - [OCI 容器接入](oci.md)：标准配置与 gateway 控制面。
+- [sentry 内核装配](kernel-boot.md)：gVisor Kernel、gofer 和 OCI 生命周期。
