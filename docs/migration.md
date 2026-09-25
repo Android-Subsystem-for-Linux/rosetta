@@ -11,6 +11,7 @@
 
 1. Android 工作进程中的 Stalker 拦截 arm64 `svc`，宿主不执行被拦截的系统调用，原始 PC 与寄存器状态正确。
 2. 工作进程与 sentry 使用 gVisor systrap 共享内存协议交换系统调用请求和结果。
+   Stalker 的 `svc` 回调没有宿主 SIGSYS，worker 将现场 PC 设为原始 `svc` 地址加 4，并使用原版 `CONTEXT_STATE_SYSCALL_TRAP` 状态。
 3. 工作进程的内存映射符合 sentry 预期；映射 FD 经 `SCM_RIGHTS` 跨进程传递。
 4. 客体线程生命周期、信号、clone/fork、exec 和缺页处理无需宿主 ptrace 或通过 clone 创建 stub 进程。
 5. arm64 baseline 的 253 个既有目标中，通过数不少于 184，且没有非预期失败。

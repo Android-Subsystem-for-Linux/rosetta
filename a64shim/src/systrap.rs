@@ -207,6 +207,7 @@ impl QueueView {
         state: u32,
     ) -> Result<(), &'static str> {
         if state != abi::context_state_CONTEXT_STATE_SYSCALL
+            && state != abi::context_state_CONTEXT_STATE_SYSCALL_TRAP
             && state != abi::context_state_CONTEXT_STATE_FAULT
         {
             return Err("不支持的 systrap 上行状态");
@@ -289,7 +290,7 @@ mod tests {
                 view.register_thread();
                 let slot = view.wait_next(17, &stop).unwrap().unwrap();
                 assert_eq!(slot.id, 7);
-                view.complete(&slot, 17, abi::context_state_CONTEXT_STATE_SYSCALL)
+                view.complete(&slot, 17, abi::context_state_CONTEXT_STATE_SYSCALL_TRAP)
                     .unwrap();
                 view.unregister_thread();
             })
@@ -312,7 +313,7 @@ mod tests {
         assert_eq!(
             unsafe { AtomicU32::from_ptr(core::ptr::addr_of_mut!((*ctx).state)) }
                 .load(Ordering::Acquire),
-            abi::context_state_CONTEXT_STATE_SYSCALL
+            abi::context_state_CONTEXT_STATE_SYSCALL_TRAP
         );
         assert_eq!(view.active_contexts().load(Ordering::Acquire), 0);
         assert_eq!(view.active_threads().load(Ordering::Acquire), 0);
