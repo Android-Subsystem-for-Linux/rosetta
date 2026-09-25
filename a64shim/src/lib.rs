@@ -396,6 +396,23 @@ pub unsafe extern "C" fn rosetta_stalker_transform_count_probe(
 
 #[cfg(feature = "direct-probes")]
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_arm_interrupt_probe(
+    stalker: *mut RosettaStalker,
+    start: u64,
+    len: u64,
+) -> i32 {
+    let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
+        return -1;
+    };
+    if stalker.arm_interrupt_probe(start, len) {
+        0
+    } else {
+        -1
+    }
+}
+
+#[cfg(feature = "direct-probes")]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rosetta_stalker_prefetch_probe(
     stalker: *mut RosettaStalker,
     source: u64,

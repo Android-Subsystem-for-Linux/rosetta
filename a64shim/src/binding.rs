@@ -58,6 +58,8 @@ struct CallbackState {
     dispatch_target: AtomicU64,
     #[cfg(feature = "direct-probes")]
     guest_transforms: AtomicU64,
+    #[cfg(feature = "direct-probes")]
+    interrupt_probe: AtomicBool,
 }
 
 #[derive(Clone, Copy)]
@@ -192,6 +194,13 @@ unsafe extern "C" fn write_guest_tls(context: *mut gum::GumCpuContext, data: *mu
         _ => unreachable!(),
     };
     GUEST_TLS.with(|slot| slot.set(value));
+}
+
+#[cfg(feature = "direct-probes")]
+unsafe extern "C" fn interrupt_probe_hit(_context: *mut gum::GumCpuContext, _data: *mut c_void) {
+    let marker = b"unexpected: live-loop invalidation reached callout\n";
+    unsafe { libc::write(2, marker.as_ptr().cast(), marker.len()) };
+    unsafe { libc::_exit(2) };
 }
 
 #[cfg(feature = "device-probes")]
@@ -390,6 +399,17 @@ unsafe extern "C" fn transform(
                 )
             };
         }
+        #[cfg(feature = "direct-probes")]
+        if first && guest && state.interrupt_probe.load(Ordering::Acquire) {
+            unsafe {
+                gum::gum_stalker_iterator_put_callout(
+                    iterator,
+                    Some(interrupt_probe_hit),
+                    core::ptr::null_mut(),
+                    None,
+                )
+            };
+        }
         first = false;
         if guest && instruction.size == 4 && (word & !0x001f_ffe0) == 0xd400_0001 {
             let site = Box::new(SyscallSite {
@@ -561,6 +581,8 @@ impl Stalker {
             dispatch_target: AtomicU64::new(0),
             #[cfg(feature = "direct-probes")]
             guest_transforms: AtomicU64::new(0),
+            #[cfg(feature = "direct-probes")]
+            interrupt_probe: AtomicBool::new(false),
         });
         let data = (&*state as *const CallbackState)
             .cast_mut()
@@ -913,6 +935,17 @@ impl Stalker {
         drop(code);
         self.invalidate_targets(targets);
         true
+    }
+
+    #[cfg(feature = "direct-probes")]
+    pub fn arm_interrupt_probe(&self, start: u64, len: u64) -> bool {
+        self._state.interrupt_probe.store(true, Ordering::Release);
+        if self.invalidate_code(start, len) {
+            true
+        } else {
+            self._state.interrupt_probe.store(false, Ordering::Release);
+            false
+        }
     }
 
     pub fn set_guest_domain(&self, lo: u64, hi: u64) -> bool {

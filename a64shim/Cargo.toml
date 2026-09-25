@@ -58,6 +58,11 @@ name = "bad_sp_native_probe"
 path = "src/bin/bad_sp_native_probe.rs"
 required-features = ["direct-probes"]
 
+[[bin]]
+name = "stalker_interrupt_probe"
+path = "src/bin/stalker_interrupt_probe.rs"
+required-features = ["direct-probes"]
+
 [features]
 host-tools = ["dep:cbindgen"]
 device-probes = []
