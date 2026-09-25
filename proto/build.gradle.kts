@@ -3,6 +3,9 @@ plugins {
     alias(libs.plugins.protobuf)
 }
 
+// Buf 的模块根目录也是本项目目录；Gradle 生成件放到源码树外。
+layout.buildDirectory = rootProject.layout.buildDirectory.dir("proto")
+
 android {
     namespace = "com.github.rosetta.proto"
     compileSdk = 36
