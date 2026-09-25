@@ -19,3 +19,9 @@
 当前上游 arm64 gVisor 的 `hostarch.PageShift` 只有编译期 4 KB 与 64 KB 形态；导入的 systrap 和 Rust 映射路径按 4 KB `MAP_FIXED` 地址、长度及文件偏移运行。Android 15 起存在 16 KB 宿主页设备，[Android 官方要求](https://developer.android.com/guide/practices/page-sizes)原生应用检查这类 `mmap` 对齐。升级 AGP、NDK 与 ELF 对齐只解决装载 `.so` 的一部分，不能让内核接受 4 KB 粒度的固定映射。
 
 可选方向是先以 4 KB Android 环境完成现有 arm64 baseline，再为 16 KB 宿主页设计与验证 gVisor 页大小适配；或立即投入 4 KB guest 子页在 16 KB 宿主页上的内存/权限模拟。前者需要处理“单 Go 二进制”与编译期 `PageShift` 的冲突，后者会增加每次映射、保护和缺页的复杂度。此处未擅自选定实现，16 KB 设备兼容尚未宣称达成。
+
+## 低地址固定 ELF 与 ART 映射
+
+当前 worker 的可映射 guest 窗口从 4 GiB 开始，`SyscallExecutor` 和 Stalker 代码登记都拒绝更低地址。仓内 arm64 BusyBox 是固定地址 `ET_EXEC`，入口 `0x404400`，两段 LOAD 约在 4–5.2 MiB，按现状无法启动。临时 FGS APK 中用 `MAP_FIXED_NOREPLACE` 实测空 memfd 可预留 64 KiB–16 MiB 和 64 KiB–32 MiB；扩至 64 MiB 会与 ART 已占用的低地址映射冲突。该设备的 ART 主空间从 32 MiB 开始。
+
+可在高地址窗之外增加独立的 64 KiB–32 MiB 客体区，沿用空 memfd 的 SIGBUS 边界，让固定地址的小型 ELF 运行；中间的 ART 区域仍不能映射，必须让地址空间接线显式拒绝。若要让 guest 任意使用整个低 4 GiB，就必须另做地址翻译或页访问虚拟化，代价远高于增加低地址区。低地址区尚未写入产品映射策略，正在等待选择。
