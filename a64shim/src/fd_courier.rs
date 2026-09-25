@@ -16,6 +16,27 @@ const _: () = {
     assert!(align_of::<abi::cmsghdr>() <= 8);
 };
 
+pub fn check_same_uid(socket: i32) -> bool {
+    if socket < 0 {
+        return false;
+    }
+    let mut credentials: abi::ucred = unsafe { core::mem::zeroed() };
+    let mut length = size_of::<abi::ucred>() as libc::socklen_t;
+    if unsafe {
+        abi::getsockopt(
+            socket,
+            abi::SOL_SOCKET as i32,
+            abi::SO_PEERCRED as i32,
+            (&mut credentials as *mut abi::ucred).cast::<c_void>(),
+            &mut length,
+        )
+    } != 0
+    {
+        return false;
+    }
+    length as usize == size_of::<abi::ucred>() && credentials.uid == unsafe { libc::getuid() }
+}
+
 fn close_fd(fd: i32) {
     if fd >= 0 {
         let _ = raw_syscall(libc::SYS_close as u64, [fd as u64, 0, 0, 0, 0, 0]);
@@ -138,6 +159,8 @@ mod tests {
             ),
             0
         );
+        assert!(check_same_uid(sockets[0]));
+        assert!(check_same_uid(sockets[1]));
         let name = b"rosetta-fd-probe\0";
         let source = raw_syscall(
             libc::SYS_memfd_create as u64,

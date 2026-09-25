@@ -4,6 +4,8 @@
 
 Go 的 FD 传递层统一负责抽象 UDS、`SO_PEERCRED` 同 UID 验证、`SCM_RIGHTS` 编解码、消息长度检查和异常时关闭已接收的 FD。Rust 侧的接收结构由系统头经 bindgen 生成，并由 `a64shim` 接管原生 FD 的使用和关闭。控制 RPC 与 systrap 文件映射使用不同会合方式，但共享这些传递和身份检查规则。
 
+地址空间会合时，sentry 将三个 memfd 和有序 FD socket 一次性交给具体 worker。Rust 启动前再次用 NDK 生成的 `SO_PEERCRED` 绑定核验该 socket 的对端 UID；传入的四个 FD 保持调用方所有权，Rust 仅复制 socket 并持有共享映射。其后每次 `MapFile` 只传一个映射 FD。
+
 **控制 RPC：**需要附带 FD 时，客户端生成至少 128 位随机 cookie，把它写入该次 Kratos 请求的 metadata，并向目标实例的 FD 侧通道发送 `cookie + SCM_RIGHTS`。服务端先验证 UID 和帧，再将 FD 放入有界会合表，回写接收 ACK。客户端确认 ACK 后才移交本次调用持有的 FD；发送失败或 ACK 不明确时保留原件，以新 cookie 重试。中间件按 cookie 等待会合；handler 显式领取后取得所有权，未领取的 FD 在请求结束时关闭。取消、超时、重复 cookie、连接断开和服务关闭都主动关闭相应 FD；过期回收有独立定时器，不依赖下一条消息到来。没有 FD 的 RPC 不建立侧通道。
 
 **systrap `MapFile`：**原版共享内存请求和回复保持不变。sentry 在每个已串行化的 syscall 通道上，按请求顺序发送映射 FD 的引用；worker 的 Rust 执行器依次接收本地 FD，完成 `mmap` 后关闭接收件。这里用请求顺序会合，无须为每次映射新增 gRPC 调用或 cookie。发送方在原版请求完成前保留源 FD；回复与关闭通道承担完成或失败信号。通道启动时双方验证 UID，断开时清理尚未消费的消息和 FD。

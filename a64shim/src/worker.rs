@@ -20,6 +20,7 @@ use crate::{
     binding::{RosettaSyscallFrame, Stalker},
     cbinding::sysmsg as abi,
     context_restore::{self, AltStack},
+    fd_courier,
     systrap::{ContextSlot, QueueView},
 };
 
@@ -466,6 +467,9 @@ pub unsafe fn start_from_fds(
     let contexts = SharedMapping::from_fd(contexts_fd, context_bytes)?;
     let syscall = SharedMapping::from_fd(syscall_fd, syscall_bytes)?;
     let (guest_lo, guest_hi) = crate::guest_memory::bounds().ok_or("worker 客体地址窗未预留")?;
+    if !fd_courier::check_same_uid(courier_fd) {
+        return Err("worker 有序 FD 通道 UID 不匹配");
+    }
     let copied_courier = if courier_fd >= 0 {
         unsafe { libc::fcntl(courier_fd, libc::F_DUPFD_CLOEXEC, 0) }
     } else {
