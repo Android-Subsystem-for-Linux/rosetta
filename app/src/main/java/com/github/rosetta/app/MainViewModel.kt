@@ -77,11 +77,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         thread {
             val code = try {
+                val namespaces = JSONArray()
+                listOf("pid", "mount", "uts", "ipc", "network").forEach { kind ->
+                    namespaces.put(JSONObject().put("type", kind))
+                }
                 val specJson = JSONObject()
-                    .put("rootPath", rootfs.dir.absolutePath)
-                    .put("args", JSONArray(listOf("/bin/busybox") + appletArgs))
-                    .put("env", JSONArray(listOf("PATH=/bin")))
-                    .put("cwd", "/")
+                    .put("ociVersion", "1.0.2")
+                    .put("root", JSONObject()
+                        .put("path", rootfs.dir.absolutePath)
+                        .put("readonly", false))
+                    .put("process", JSONObject()
+                        .put("terminal", false)
+                        .put("user", JSONObject().put("uid", 0).put("gid", 0))
+                        .put("args", JSONArray(listOf("/bin/busybox") + appletArgs))
+                        .put("env", JSONArray(listOf("PATH=/bin")))
+                        .put("cwd", "/"))
+                    .put("linux", JSONObject().put("namespaces", namespaces))
                     .toString()
                 val rc = api.create(id, specJson, null, outPipe[1], errPipe[1])
                 if (rc != 0) {

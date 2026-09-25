@@ -7,6 +7,7 @@
 - `core` 只导入 systrap 的 arm64 构建闭包。常规 Go 构建使用上述固定的 `go` 分支起点及生成件；baseline 测试二进制仍按其固定的上游源码和 Bazel 构建。
 - Android 产物最终只有一个 `libgojni.so`。Gradle、Go、Rust 与 C 使用常规工具链构建。
 - 注册、发现、编排者更替和容器状态按[注册与发现](registration-discovery.md)接线；控制 RPC 与 systrap 映射 FD 按[文件描述符传递](fd-transfer.md)接线。
+- Android 演示页和 gateway 使用 [OCI 容器接入](oci.md)约定的标准 `config.json`。
 
 ## 功能验收
 
