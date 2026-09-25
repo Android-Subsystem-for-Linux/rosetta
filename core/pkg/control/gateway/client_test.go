@@ -88,7 +88,7 @@ func TestWaitAcrossOrchestratorHandoff(t *testing.T) {
 	select {
 	case got := <-ready:
 		if got.err != nil || got.exit != 7 {
-			t.Fatalf("更替后的 Wait 结果错误: %+v", got)
+			t.Fatalf("更替后的 Wait 结果错误: exit=%d err=%v", got.exit, got.err)
 		}
 	case <-ctx.Done():
 		t.Fatal("更替后的 Wait 未返回")

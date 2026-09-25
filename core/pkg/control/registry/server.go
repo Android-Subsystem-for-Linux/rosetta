@@ -19,6 +19,8 @@ import (
 	"github.com/LukeXeon/rosetta/core/pkg/control/cluster"
 	"github.com/LukeXeon/rosetta/core/pkg/transport/uds"
 	krerrors "github.com/go-kratos/kratos/v3/errors"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type Reaper interface {
@@ -404,10 +406,10 @@ func (s *Server) WaitContainer(ctx context.Context, req *registrypb.ContainerReq
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-s.stop:
-			return nil, errors.New("registry: 编排者关停")
+			return nil, status.Error(codes.Unavailable, "registry: 编排者关停")
 		case <-ticker.C:
 			if s.leaderTerm() == 0 {
-				return nil, errors.New("registry: 编排者更替")
+				return nil, status.Error(codes.Unavailable, "registry: 编排者更替")
 			}
 		}
 	}

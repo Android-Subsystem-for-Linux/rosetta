@@ -12,6 +12,8 @@ import (
 
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	registrypb "github.com/LukeXeon/rosetta/core/api/rosetta/registry/v1"
 	"github.com/LukeXeon/rosetta/core/pkg/control/anchorfile"
@@ -151,12 +153,23 @@ func (c *Client) Wait(ctx context.Context, id string) (int32, error) {
 		if err == nil {
 			return reply.GetExitCode(), nil
 		}
-		current, readErr := anchorfile.Read(c.dataDir)
-		if readErr == nil && current.Term <= anchor.Term {
-			return 0, err
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
 		}
-		if readErr != nil && !errors.Is(readErr, anchorfile.ErrNoLeader) {
-			return 0, errors.Join(err, readErr)
+		current, readErr := anchorfile.Read(c.dataDir)
+		retry := readErr == nil && current.Term > anchor.Term
+		if errors.Is(readErr, anchorfile.ErrNoLeader) {
+			retry = true // 新编排者尚未发布的短暂窗口。
+		}
+		switch status.Code(err) {
+		case codes.Unavailable, codes.Canceled, codes.DeadlineExceeded:
+			retry = true // 旧 gRPC 服务停机先于锚文件更替。
+		}
+		if !retry {
+			if readErr != nil {
+				return 0, errors.Join(err, readErr)
+			}
+			return 0, err
 		}
 		select {
 		case <-ctx.Done():
