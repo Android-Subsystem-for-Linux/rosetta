@@ -23,16 +23,22 @@ static GUEST_LR: AtomicU64 = AtomicU64::new(0);
 static REG_SVC_PC: AtomicU64 = AtomicU64::new(0);
 static TARGET_SVC_PC: AtomicU64 = AtomicU64::new(0);
 static RESTORED_X17_OBSERVED: AtomicU64 = AtomicU64::new(0);
+static RESTORED_X19_OBSERVED: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C)]
 struct Resume {
     pc: u64,
     sp: u64,
     lr: u64,
+    x19: u64,
+    nzcv: u64,
+    q0: [u8; 16],
+    fpsr: u64,
+    fpcr: u64,
 }
 
 thread_local! {
-    static RESUME: UnsafeCell<Resume> = const { UnsafeCell::new(Resume { pc: 0, sp: 0, lr: 0 }) };
+    static RESUME: UnsafeCell<Resume> = const { UnsafeCell::new(Resume { pc: 0, sp: 0, lr: 0, x19: 0, nzcv: 0, q0: [0; 16], fpsr: 0, fpcr: 0 }) };
 }
 
 #[unsafe(naked)]
@@ -57,7 +63,19 @@ unsafe extern "C" fn guest_target_svc() -> u64 {
 
 #[unsafe(naked)]
 unsafe extern "C" fn guest_target_x17() -> u64 {
-    core::arch::naked_asm!("mov x0, x17", "ret");
+    core::arch::naked_asm!(
+        "cset x0, eq",
+        "add x0, x0, x17",
+        "add x0, x0, x19",
+        "fmov x11, d0",
+        "add x0, x0, x11",
+        "mrs x11, fpcr",
+        "add x0, x0, x11",
+        "mrs x11, fpsr",
+        "ubfx x11, x11, #27, #1",
+        "add x0, x0, x11",
+        "ret",
+    );
 }
 
 #[unsafe(naked)]
@@ -81,9 +99,17 @@ unsafe extern "C" fn exit_trampoline() -> u64 {
         "bl {dispatch}",
         "mov x16, x0",
         "ldr x17, [x16]",
-        "ldr x19, [x16, #8]",
+        "ldr x9, [x16, #8]",
         "ldr x30, [x16, #16]",
-        "mov sp, x19",
+        "ldr x19, [x16, #24]",
+        "ldur q0, [x16, #40]",
+        "ldr x10, [x16, #56]",
+        "msr fpsr, x10",
+        "ldr x10, [x16, #64]",
+        "msr fpcr, x10",
+        "ldr x10, [x16, #32]",
+        "msr nzcv, x10",
+        "mov sp, x9",
         "br x17",
         dispatch = sym native_dispatch_frame,
     );
@@ -114,6 +140,15 @@ extern "C" fn native_dispatch_frame() -> *const Resume {
             pc: target,
             sp: GUEST_SP.load(Ordering::Relaxed),
             lr: GUEST_LR.load(Ordering::Relaxed),
+            x19: 0xaa,
+            nzcv: 0x4000_0000,
+            q0: {
+                let mut q = [0u8; 16];
+                q[0] = 0x55;
+                q
+            },
+            fpsr: 1 << 27,
+            fpcr: 1 << 22,
         };
         cell.get()
     })
@@ -128,6 +163,7 @@ unsafe extern "C" fn on_syscall(frame: *mut RosettaSyscallFrame, _user: *mut cor
         GUEST_LR.store(frame.x[30], Ordering::Relaxed);
         if frame.pc == TARGET_SVC_PC.load(Ordering::Relaxed) {
             RESTORED_X17_OBSERVED.store(frame.x[17], Ordering::Relaxed);
+            RESTORED_X19_OBSERVED.store(frame.x[19], Ordering::Relaxed);
         }
         if frame.pc == REG_SVC_PC.load(Ordering::Relaxed) {
             frame.x[17] = 0x22;
@@ -214,16 +250,18 @@ fn main() {
     assert_eq!(unsafe { rosetta_stalker_follow_current(third) }, 0);
     let _ = unsafe { guest_target_x17() }; // 缓存目标块后再请求新 x17。
     let resumed = unsafe { guest_branch_svc() };
+    unsafe { core::arch::asm!("msr fpcr, xzr", "msr fpsr, xzr") };
     unsafe { rosetta_stalker_unfollow_current(third) };
     println!(
         "resumed={resumed} dispatch={} seen={}",
         DISPATCH_COUNT.load(Ordering::Relaxed),
         SEEN_COUNT.load(Ordering::Relaxed)
     );
-    assert_eq!(resumed, 0x77);
+    assert_eq!(resumed, 0x77 + 0xaa + 1 + 0x55 + (1 << 22) + 1);
     assert_eq!(DISPATCH_COUNT.load(Ordering::Relaxed), 2);
     assert_eq!(SEEN_COUNT.load(Ordering::Relaxed), 4);
     assert_eq!(RESTORED_X17_OBSERVED.load(Ordering::Relaxed), 0x66);
+    assert_eq!(RESTORED_X19_OBSERVED.load(Ordering::Relaxed), 0xaa);
     ACTIVE_STALKER.store(core::ptr::null_mut(), Ordering::Release);
     unsafe { rosetta_stalker_free(third) };
 
