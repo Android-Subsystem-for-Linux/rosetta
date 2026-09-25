@@ -36,6 +36,8 @@ FD 装配入口现在直接接收队列、现场、syscall 请求页和有序 FD
 
 这条 API 不能充当运行中线程的异步中断。设备上的单指令自环块持续运行时，控制线程对其块起点调用 `invalidate_for_thread` 一秒仍未返回；固定版本 Gum [实现](https://github.com/frida/frida-gum/blob/17.17.0/gum/backend-arm64/gumstalker-arm64.c)在目标 PC 落于块入口失效跳板范围内时反复重试。它适合在 syscall 交接处已停稳的线程上失效缓存；并发执行中的代码改写、`mprotect` 和 sentry 异步中断还需要独立的安全点或先停稳机制。不能把这一负面探针计为中断已实现。
 
+另一项公开设置是 `trust_threshold=-1`，使 Stalker 每次到达缓存块都比较源字节；`0` 的含义恰好相反，是立即信任且不再检查。[固定版本说明](https://github.com/frida/frida-gum/blob/17.17.0/gum/gumstalker.c)也说明 `-1` 的逐次比较代价；ARM64 实现会减少静态回填机会，不能在未测量性能、guard SP 和热缓存命中前将它设为全局默认。它解决的是代码内容变化发现，不代替异步中断。
+
 ## 尚未消除的兼容差异
 
 guest SP 在可写页起点、下方为保护页时，不经 Stalker 的原生 `svc` 设备探针退出码为 0；同一现场经过 Gum callout 时在 Rust handler 前 SIGSEGV，退出码 139。Gum 的回调序言要在 guest SP 下方保存现场；原版 systrap 的信号处理器使用独立 altstack。普通路径仍保留 callout，异常路径是待确认的架构接缝。还须在真实 FGS Service、信号/故障、并发客体线程以及启用 ShadowCallStack 的环境中验证。
