@@ -1,15 +1,4 @@
-/*
- * SlotStore.kt —— spawn 认领协议 v3 的槽位文件原语(worker-
- * lifecycle.md §2.2;唯一不变式:一槽一锁,锁在谁手谁是 owner;
- * 归因 = 内容文件 request_id 比对)。
- *
- * 槽位对:<filesDir>/rosetta/slots/<N>.lock(锁身份;持久)与
- * <N>.pb(内容 = spawn/v1 SlotContent proto 二进制;每 boot 覆写,
- * write-tmp+rename 原子替换,0600;禁手写 JSON 模型)。
- * 锁 = FileChannel.tryLock(fcntl 跨进程;进程死 = 内核释放)。
- * 并发正确性全由系统特性仲裁(flock/进程内 CAS/原子 rename),
- * 算法面只剩顺序执行。
- */
+/* 每个槽位有短期认领锁和进程终身持有的所有权锁；内容文件只用于归因。 */
 package com.github.rosetta.workers
 
 import android.util.Log
@@ -20,6 +9,7 @@ import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
 import java.nio.channels.OverlappingFileLockException
 import java.nio.file.StandardOpenOption
+import java.util.concurrent.atomic.AtomicBoolean
 
 typealias SlotContent = SlotProto.SlotContent
 
@@ -30,6 +20,8 @@ object SlotStore {
 
     @Volatile
     private var dir: File? = null
+    private val localClaims = mutableSetOf<Int>()
+    private val localOwners = mutableSetOf<Int>()
 
     /** 初始化(filesDir 根;每进程幂等)。 */
     @Synchronized
@@ -43,73 +35,90 @@ object SlotStore {
 
     private fun dir(): File = dir ?: error("SlotStore 未 init")
 
-    private fun lockFile(n: Int) = File(dir(), "$n.lock")
+    private fun claimFile(n: Int) = File(dir(), "$n.claim.lock")
+    private fun ownerFile(n: Int) = File(dir(), "$n.owner.lock")
     private fun contentFile(n: Int) = File(dir(), "$n.pb")
 
-    /** 槽锁句柄(channel + lock;释放 = close 两连)。 */
+    /** 持有期间不能关闭同一锁文件的其他描述符。 */
     class SlotLock(
         private val channel: FileChannel,
         private val lock: FileLock,
+        private val onRelease: () -> Unit = {},
     ) {
+        private val released = AtomicBoolean(false)
+
         fun release() {
+            if (!released.compareAndSet(false, true)) return
             runCatching { lock.release() }
             runCatching { channel.close() }
+            onRelease()
         }
     }
 
-    /** 非阻塞抢槽锁(得手 = 本进程 owner;未得 = null——他者持锁)。 */
-    fun tryLock(n: Int): SlotLock? {
-        val ch = FileChannel.open(lockFile(n).toPath(),
+    private fun tryLock(file: File, onRelease: () -> Unit = {}): SlotLock? {
+        val ch = FileChannel.open(file.toPath(),
             StandardOpenOption.READ, StandardOpenOption.WRITE,
             StandardOpenOption.CREATE)
         return try {
             val l = ch.tryLock() ?: run {
                 ch.close(); return null
             }
-            SlotLock(ch, l)
+            SlotLock(ch, l, onRelease)
         } catch (e: OverlappingFileLockException) {
-            // 同进程已持 = 自槽跳过(伴随 spawn 的进程恒自锁本槽,顺扫
-            // 必撞——常态,非异常);按占用论(null)。
             ch.close(); null
         } catch (e: Exception) {
-            Log.w(TAG, "tryLock($n): $e")
+            Log.w(TAG, "tryLock(${file.name}): $e")
             runCatching { ch.close() }
-            null
+            throw e
         }
     }
 
-    /** 重试抢槽(worker 自锁用;点火者释放即得)。协程挂起,
-     * 不占线程。 */
-    suspend fun lockRetry(n: Int, budgetMs: Long, stepMs: Long = 25): SlotLock? {
+    /** 认领者持有，直到 worker 持有所有权锁并写下匹配内容。 */
+    @Synchronized
+    fun tryClaimLock(n: Int): SlotLock? {
+        if (n in localClaims) return null
+        val lock = tryLock(claimFile(n)) {
+            synchronized(this) { localClaims.remove(n) }
+        } ?: return null
+        localClaims.add(n)
+        return lock
+    }
+
+    /** 回收路径要与点火路径串行，避免把新进程误认为旧内容的所有者。 */
+    suspend fun awaitClaimLock(n: Int, budgetMs: Long): SlotLock? {
         val deadline = System.nanoTime() + budgetMs * 1_000_000
         while (System.nanoTime() < deadline) {
-            tryLock(n)?.let { return it }
-            delay(stepMs)
+            tryClaimLock(n)?.let { return it }
+            delay(20)
         }
         return null
     }
 
-    /** 锁空判定(收割用:NB 得手 = 无活 owner;顺带即释)。 */
-    fun isFree(n: Int): Boolean {
-        val l = tryLock(n) ?: return false
+    /** 每个 worker 进程持有到退出；本进程禁止再次打开自己的锁文件。 */
+    @Synchronized
+    fun tryOwnerLock(n: Int): SlotLock? {
+        if (n in localOwners) return null
+        val lock = tryLock(ownerFile(n)) {
+            synchronized(this) { localOwners.remove(n) }
+        } ?: return null
+        localOwners.add(n)
+        return lock
+    }
+
+    /** 只有所有权锁空闲时，内容文件才可视为陈旧。 */
+    fun isOwnerFree(n: Int): Boolean {
+        val l = tryOwnerLock(n) ?: return false
         l.release()
         return true
     }
 
-    /** 写内容文件(proto 二进制;write-tmp + rename 原子替换,
-     * 0600)。 */
+    /** 写入者已持有所有权锁；同目录 rename 使读者看见完整的 proto。 */
     fun writeContent(n: Int, c: SlotContent) {
         val f = contentFile(n)
         val tmp = File(dir(), "$n.pb.tmp")
         tmp.writeBytes(c.toByteArray())
-        tmp.setReadable(false, false)
-        tmp.setWritable(false, false)
-        tmp.setReadable(true, true)
-        tmp.setWritable(true, true)
         if (!tmp.renameTo(f)) {
-            // renameTo 失败 = fail-loud(内容缺席会让点火者超时换槽,
-            // 本进程成孤儿——显式日志)
-            Log.e(TAG, "writeContent($n): rename 失败")
+            throw java.io.IOException("槽 $n 内容文件无法提交")
         }
     }
 
@@ -122,15 +131,7 @@ object SlotStore {
         }.getOrNull()
     }
 
-    /** 等内容文件出现**且 request_id 匹配**(点火者比对臂;rename
-     * 原子性 = 读者恒见完整帧;协程挂起,不占线程)。
-     * **异邦帧即时败**:点火前已有异邦内容预检(跳槽不绑),故等待
-     * 期出现的异邦帧只可能是**活僵尸迟到 boot 抢占本 service 实例**
-     * (其 bind 先到,roleAssigned CAS 被它消费——本 claim 的 bind
-     * 已恒为无操作,再等 15s 也是空持;即时败 = 点火者立即换槽,
-     * 毒化槽零时间成本,实测两路认领撞槽双输在案)。僵尸自锁在 =
-     * 锁占用,预检 tryLock 已拒。
-     * 返回:true=匹配;false=异邦帧或预算尽。 */
+    /** 匹配请求才算完成交接；其他请求先绑定同一服务时立即失败。 */
     suspend fun awaitContent(n: Int, requestId: String, budgetMs: Long, stepMs: Long = 20): Boolean {
         val deadline = System.nanoTime() + budgetMs * 1_000_000
         while (System.nanoTime() < deadline) {

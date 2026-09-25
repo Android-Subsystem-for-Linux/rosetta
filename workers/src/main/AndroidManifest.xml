@@ -1,11 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- services 模块 manifest(rosetta-ng M4)。
-     worker 槽位条目(:worker0..511)只由 KSP 生成(红线 10);
-     GatewayService = 唯一手写实名条目(:gateway,exported + dangerous
-     权限,拍板 1);FGS specialUse 白名单属性同旧世界。 -->
+<!-- worker 槽位服务由 KSP 生成；gateway 是对外接入点。 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 会话入口权限(拍板 1:dangerous——第三方可获授权) -->
+    <!-- 获得用户授权的客户端可连接会话入口。 -->
     <permission
         android:name="com.github.rosetta.permission.ADMIN"
         android:protectionLevel="dangerous"
@@ -15,7 +12,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- NAT 外出口(W5)的宿主 socket 依赖 inet gid;缺省 EPERM(实测) -->
+    <!-- 容器网络出口使用应用的 INTERNET 权限。 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application>

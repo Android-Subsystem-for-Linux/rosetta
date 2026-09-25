@@ -1,21 +1,4 @@
-/*
- * WorkerService.kt —— 槽位进程 service(红线 10;worker-lifecycle.md §2)
- *
- * KSP 生成的 WorkerServiceGroup.Process0…511(进程名 :worker0…511)
- * 是全部并发槽位;N=512:<service> 硬顶 1000/应用,余量留给应用自身。
- *
- * 出生即身份(认领协议 v3):首个 onBind 的胜者 extras = 唯一角色
- * 来源(首 bind 胜出裁决,无空壳、无池、无演化)。存活流:读
- * extras → **写内容文件**(原子 rename;锁外——rename 即正确性)
- * → **自锁本槽终身**(重试窗,点火者释放即得;终不得 = 自知孤儿
- * 即退)→ 装配角色 boot。锁在 = 本进程是该槽 owner(F_GETLK 等价
- * 真相,收割流据此)。
- *
- * onCreate 只起 FGS + 自起保寿命(主线程唯一事务);Go 全链
- * (libgojni 类初始化 + 句柄 + 阻塞 Serve)在 Dispatchers.IO 协程
- * ——主线程零 Go 触点(拍板 2026-09-12:191MB 级 .so 的加载/重
- * 定位卡主线程 = 后台 ANR 屠壳,实测 spawn 风暴根因)。
- */
+/* KSP 为每个槽位生成独立 Service；Go 的阻塞入口在 IO 线程运行。 */
 package com.github.rosetta.workers
 
 import android.content.Intent
@@ -59,11 +42,7 @@ abstract class WorkerService : RosettaService() {
             return
         }
         scope.launch {
-            /* boot 楔死看门狗:自锁后 30s 未达 serve() = 楔死自收。
-             * 楔死壳持锁 = 槽位毒化(点火扫到锁 = 撞活,超时放弃件
-             * 又源源不断——实测长跑后段槽位成片毒化,spawn 点火
-             * DeadlineExceeded 在案);楔因未定(戒断点在 gomobile
-             * 句柄创建段),有界自收是构造性闭合。 */
+            /* 引导卡住时退出，内核会释放所有权锁。 */
             val bootDone = kotlinx.coroutines.CompletableDeferred<Unit>()
             scope.launch {
                 val ok = kotlinx.coroutines.withTimeoutOrNull(30_000L) {
@@ -75,26 +54,22 @@ abstract class WorkerService : RosettaService() {
                 }
             }
             try {
-            // 写内容文件:锁外,原子 rename 即正确性——点火者正等此
-            // 帧;写毕自锁,自锁在 = 本槽 owner 终身(F_GETLK 等价
-            // 真相)。挂起等锁,不占线程。
             SlotStore.init(filesDir)
+            val lock = SlotStore.tryOwnerLock(slot)
+            if (lock == null) {
+                Log.w(TAG, "槽 $slot 已有所有者，当前进程退出")
+                android.os.Process.killProcess(android.os.Process.myPid())
+                return@launch
+            }
+            slotLock = lock
+            // 所有权锁先于内容文件：认领者只会读到已接管的进程。
             SlotStore.writeContent(slot, SlotContent.newBuilder()
                 .setRequestId(attrs.requestId)
                 .setRole(attrs.role)
                 .setContainerId(attrs.containerId)
                 .setPid(android.os.Process.myPid())
                 .build())
-            val lock = SlotStore.lockRetry(slot, 5_000L)
-            if (lock == null) {
-                /* 自锁终不得 = 点火者已弃(超时换槽/死亡)或他者已在
-                 * 槽——自知孤儿即退(会合无门,不驻留) */
-                Log.w(TAG, "自锁槽 $slot 终不得——孤儿即退")
-                android.os.Process.killProcess(android.os.Process.myPid())
-                return@launch
-            }
-            slotLock = lock
-            Log.i(TAG, "槽 $slot 自锁 owner,装配 role=${attrs.role}")
+            Log.i(TAG, "槽 $slot 已接管，装配 role=${attrs.role}")
             val workerId = Bind.newWorkerID()
             startSpawnServer("rosetta.spawn.$workerId").start()
             /* 角色参数 = 胜者 extras 直传(spawn oneof 投影;

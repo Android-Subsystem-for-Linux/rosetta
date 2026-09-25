@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    ndkVersion = providers.gradleProperty("ndkVersion").get() /* AGP 内建定位:sdk/ndk/<版本>;钉版单一定义 = gradle.properties */
+    ndkVersion = providers.gradleProperty("ndkVersion").get()
     namespace = "com.github.rosetta.app"
     compileSdk {
         version = release(36)
@@ -39,7 +39,7 @@ android {
 }
 
 dependencies {
-    implementation(project(":workers")) // M4:AIDL 客户端面(零兼容层本体;gomobile 产物经 services 内敛传递——见彼侧 extractGobind)
+    implementation(project(":workers"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.material)
     /* Compose(ADR-0011) */
