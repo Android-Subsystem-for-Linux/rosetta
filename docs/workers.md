@@ -10,4 +10,4 @@
 
 回收某个容器时，先读取内容文件筛选槽位，再取得认领锁并复核内容和所有权，最后发送终止信号。这样回收与新进程占槽不会交错使用同一份旧内容。交接超时或绑定到已认领的 Service 时，创建请求继续寻找其他槽位。
 
-临时 FGS APK 已验证两个独立 Service PID 的 Rust 执行端、Kratos 会合和 arm64 guest `svc`，包括 Go executor 角色循环。主工程依赖的 Go `gobind` 门面尚未完成，Kotlin 槽位认领、正式 APK 整包构建和 baseline 尚未验收。
+地址空间释放时，sentry 通过带容器 ID 与一次性 nonce 的 `DetachAddressSpace` 通知具体 executor；RPC 重复调用可安全返回。Go executor 角色循环结束后，Kotlin Service 负责终止本 PID 并释放所有权锁。临时双 FGS APK 已验证 Rust 执行端、Kratos 会合、arm64 guest `svc`，以及释放 RPC 使 Go 角色正常返回。主工程依赖的 Go `gobind` 门面尚未完成，Kotlin 槽位认领、正式 APK 整包构建和 baseline 尚未验收。

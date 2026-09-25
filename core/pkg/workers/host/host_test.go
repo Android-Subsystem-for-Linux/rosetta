@@ -21,6 +21,7 @@ import (
 
 type probeWorker struct {
 	workerpb.UnimplementedWorkerServer
+	detached chan struct{}
 }
 
 func (*probeWorker) AttachAddressSpace(ctx context.Context, _ *workerpb.AttachAddressSpaceRequest) (*workerpb.AttachAddressSpaceReply, error) {
@@ -35,6 +36,14 @@ func (*probeWorker) AttachAddressSpace(ctx context.Context, _ *workerpb.AttachAd
 		return nil, fmt.Errorf("worker 会合 FD 数量 %d", len(fds))
 	}
 	return &workerpb.AttachAddressSpaceReply{GuestLo: 0x100000000, GuestHi: 0x400000000}, nil
+}
+
+func (p *probeWorker) DetachAddressSpace(_ context.Context, req *workerpb.DetachAddressSpaceRequest) (*workerpb.Empty, error) {
+	if req.GetContainerId() != "container-probe" || len(req.GetNonce()) != 32 {
+		return nil, fmt.Errorf("worker 释放身份非法")
+	}
+	close(p.detached)
+	return &workerpb.Empty{}, nil
 }
 
 type probeSpawn struct{ workerID string }
@@ -80,7 +89,8 @@ func TestAttachViaSpawnRendezvous(t *testing.T) {
 	endpoint, _ := url.Parse(uds.DirectTarget(workerName))
 	server := kg.NewServer(kg.Listener(listener), kg.Endpoint(endpoint),
 		kg.Middleware(metadata.Server(), fdmux.Server(rendezvousFDs)), kg.Timeout(0))
-	workerpb.RegisterWorkerServer(server, &probeWorker{})
+	probe := &probeWorker{detached: make(chan struct{})}
+	workerpb.RegisterWorkerServer(server, probe)
 	go server.Start(ctx)
 	defer func() {
 		stop, end := context.WithTimeout(context.Background(), 2*time.Second)
@@ -109,7 +119,6 @@ func TestAttachViaSpawnRendezvous(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer attachment.Close()
 	if attachment.WorkerID != workerID || attachment.GuestLo != 0x100000000 {
 		t.Fatalf("地址空间会合结果错误: %+v", attachment)
 	}
@@ -117,5 +126,16 @@ func TestAttachViaSpawnRendezvous(t *testing.T) {
 		if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err != nil {
 			t.Fatalf("原 FD 所有权被错误移交: %v", err)
 		}
+	}
+	if err := attachment.Close(); err != nil {
+		t.Fatalf("释放 worker 地址空间: %v", err)
+	}
+	select {
+	case <-probe.detached:
+	case <-ctx.Done():
+		t.Fatal("worker 未收到释放通知")
+	}
+	if err := attachment.Close(); err != nil {
+		t.Fatalf("重复释放应幂等: %v", err)
 	}
 }

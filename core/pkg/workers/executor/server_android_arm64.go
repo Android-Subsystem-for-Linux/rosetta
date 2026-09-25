@@ -26,7 +26,22 @@ type Server struct {
 	containerID string
 	nonce       string
 	attached    atomic.Bool
+	detached    atomic.Bool
 	ready       chan struct{}
+	done        chan struct{}
+}
+
+func (s *Server) DetachAddressSpace(_ context.Context, req *workerpb.DetachAddressSpaceRequest) (*workerpb.Empty, error) {
+	if req.GetContainerId() != s.containerID ||
+		len(req.GetNonce()) != len(s.nonce) ||
+		subtle.ConstantTimeCompare([]byte(req.GetNonce()), []byte(s.nonce)) != 1 ||
+		!s.attached.Load() {
+		return nil, fmt.Errorf("executor: 释放地址空间身份或状态非法")
+	}
+	if s.detached.CompareAndSwap(false, true) {
+		close(s.done)
+	}
+	return &workerpb.Empty{}, nil
 }
 
 func (s *Server) Ping(_ context.Context, req *workerpb.PingRequest) (*workerpb.PingReply, error) {
@@ -82,6 +97,7 @@ type Runtime struct {
 	grpc  *kg.Server
 	side  *fdmux.SideServer
 	ready chan struct{}
+	done  chan struct{}
 }
 
 func NewRuntime(memberID, containerID, nonce string) (*Runtime, error) {
@@ -112,13 +128,15 @@ func NewRuntime(memberID, containerID, nonce string) (*Runtime, error) {
 		kg.Timeout(0),
 	)
 	ready := make(chan struct{})
+	done := make(chan struct{})
 	workerpb.RegisterWorkerServer(grpcServer, &Server{
-		memberID: memberID, containerID: containerID, nonce: nonce, ready: ready,
+		memberID: memberID, containerID: containerID, nonce: nonce, ready: ready, done: done,
 	})
-	return &Runtime{grpc: grpcServer, side: side, ready: ready}, nil
+	return &Runtime{grpc: grpcServer, side: side, ready: ready, done: done}, nil
 }
 
 func (r *Runtime) Start(ctx context.Context) error { return r.grpc.Start(ctx) }
+func (r *Runtime) Done() <-chan struct{}           { return r.done }
 
 func (r *Runtime) WaitAttached(ctx context.Context) error {
 	select {

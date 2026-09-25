@@ -7,6 +7,7 @@ option go_package = "github.com/LukeXeon/rosetta/core/api/rosetta/worker/v1;work
 service Worker {
   rpc Ping(PingRequest) returns (PingReply);
   rpc AttachAddressSpace(AttachAddressSpaceRequest) returns (AttachAddressSpaceReply);
+  rpc DetachAddressSpace(DetachAddressSpaceRequest) returns (Empty);
   rpc AttachGoferMount(AttachGoferMountRequest) returns (AttachGoferMountReply);
   rpc StageContainer(StageContainerRequest) returns (Empty);
   rpc StartContainer(ContainerRequest) returns (StartContainerReply);
@@ -35,6 +36,11 @@ message AttachAddressSpaceRequest {
 message AttachAddressSpaceReply {
   uint64 guest_lo = 1;
   uint64 guest_hi = 2;
+}
+// sentry 释放地址空间后，具体 executor 结束其 Service 角色。
+message DetachAddressSpaceRequest {
+  string container_id = 1;
+  string nonce = 2;
 }
 // 一次 RPC 交付一个 LISAFS socket；根连接 index=0，其后按 OCI bind 顺序。
 message AttachGoferMountRequest {

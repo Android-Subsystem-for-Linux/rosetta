@@ -7,7 +7,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/LukeXeon/rosetta/core/pkg/workers/executor"
@@ -48,13 +50,27 @@ func randomToken() (string, error) {
 }
 
 type Attachment struct {
-	WorkerID string
-	GuestLo  uint64
-	GuestHi  uint64
-	client   *executor.Client
+	WorkerID    string
+	GuestLo     uint64
+	GuestHi     uint64
+	client      *executor.Client
+	containerID string
+	nonce       string
+	closeOnce   sync.Once
+	closeErr    error
 }
 
-func (a *Attachment) Close() error { return a.client.Close() }
+func (a *Attachment) Close() error {
+	a.closeOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		a.closeErr = errors.Join(
+			a.client.Detach(ctx, a.containerID, a.nonce),
+			a.client.Close(),
+		)
+	})
+	return a.closeErr
+}
 
 // Attach 在申请 Kotlin 进程前登记一次性 nonce；新进程主动报到后
 // 才向具体实例交付 systrap 共享页和有序 FD 通道。
@@ -97,8 +113,12 @@ func (h *Host) Attach(ctx context.Context, queueFD, contextsFD, syscallFD, couri
 		return nil, err
 	}
 	if lo != announcement.GuestLo || hi != announcement.GuestHi {
+		_ = client.Detach(bounded, h.containerID, nonce)
 		_ = client.Close()
 		return nil, fmt.Errorf("host: worker 地址窗在报到与装配间变化")
 	}
-	return &Attachment{WorkerID: announcement.WorkerID, GuestLo: lo, GuestHi: hi, client: client}, nil
+	return &Attachment{
+		WorkerID: announcement.WorkerID, GuestLo: lo, GuestHi: hi,
+		client: client, containerID: h.containerID, nonce: nonce,
+	}, nil
 }

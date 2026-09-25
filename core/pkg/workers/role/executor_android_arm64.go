@@ -49,6 +49,8 @@ func ServeExecutor(ctx context.Context, workerID, containerID, sentryEndpoint, n
 		return fmt.Errorf("executor 等待 systrap 地址空间装配: %w", err)
 	}
 	select {
+	case <-runtime.Done():
+		return nil
 	case err := <-serveDone:
 		return err
 	case <-ctx.Done():

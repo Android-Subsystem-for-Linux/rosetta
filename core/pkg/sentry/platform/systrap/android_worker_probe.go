@@ -187,5 +187,8 @@ func ProbeAndroidWorkerRemote(ctx context.Context, memberID, containerID, nonce 
 	if err := shared.unmap(dataAddr, 4096); err != nil {
 		return fmt.Errorf("worker 解除客体数据映射: %w", err)
 	}
+	if err := client.Detach(ctx, containerID, nonce); err != nil {
+		return fmt.Errorf("worker 释放地址空间: %w", err)
+	}
 	return nil
 }
