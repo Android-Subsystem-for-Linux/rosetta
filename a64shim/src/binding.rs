@@ -778,6 +778,19 @@ impl Stalker {
             .unwrap_or(0)
     }
 
+    #[cfg(feature = "direct-probes")]
+    pub fn body_for_thread_probe(&self, tid: u64, source: u64) -> u64 {
+        self._state
+            .compiled
+            .lock()
+            .expect("guest block registry poisoned")
+            .get(&tid)
+            .and_then(|blocks| blocks.get(&source))
+            .filter(|block| block.valid)
+            .map(|block| block.body)
+            .unwrap_or(0)
+    }
+
     /// 在当前已跟踪线程的原生调度段准备完整现场入口。
     /// 失效过的块先重编译；尚未编译的块只在 Stalker 停用期间预取。
     pub fn prepare_entry(&self, source: u64) -> Option<u64> {

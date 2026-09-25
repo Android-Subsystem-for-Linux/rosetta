@@ -441,6 +441,19 @@ pub unsafe extern "C" fn rosetta_stalker_body_probe(
 
 #[cfg(feature = "direct-probes")]
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_body_for_thread_probe(
+    stalker: *mut RosettaStalker,
+    tid: u64,
+    source: u64,
+) -> u64 {
+    let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
+        return 0;
+    };
+    stalker.body_for_thread_probe(tid, source)
+}
+
+#[cfg(feature = "direct-probes")]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rosetta_stalker_recompile_probe(
     stalker: *mut RosettaStalker,
     source: u64,

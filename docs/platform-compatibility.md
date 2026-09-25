@@ -10,9 +10,9 @@
 
 ## 仍需决策的两项执行语义
 
-**guard SP。** guest SP 落在可写页起点、下方是保护页时，原生 `svc` 可执行；Gum callout 的第一条 `stp x19, lr, [sp, #-144]!` 会先触发 SIGSEGV。固定版本的公开 `GumExceptor` 回调已在冷/热入口设备探针捕获该异常，原始 SP 与已检查寄存器仍完整。异常回退尚未向 systrap 上报并续跑。普通 syscall 应继续用 callout 直返，避免把每次系统调用都变成信号陷入。
+**guard SP。** guest SP 落在可写页起点、下方是保护页时，原生 `svc` 可执行；Gum callout 的第一条 `stp x19, lr, [sp, #-144]!` 会先触发 SIGSEGV。间接分支的 Gum 辅助代码也会在 `stp x16, x17, [sp, #-144]!` 触发相同边界，即使此前没有 syscall。固定版本的公开 `GumExceptor` 回调已捕获这两种异常，原始 SP 与已检查寄存器仍完整。异常回退尚未向 systrap 上报并续跑。普通 syscall 应继续用 callout 直返，避免把每次系统调用都变成信号陷入。
 
-**异步中断与并发代码改写。** 上游 systrap 暂停 stub 时直接得到原始 PC；Gum 信号帧中的 PC 是变换块地址。旧工程使用实时信号、slab→源地址映射和在 Gum 内部区间延期上报，这个方向可参考，但须核验信号打在生成的辅助指令期间时 x16/x17、SP、FP 是否仍代表 guest。公开的 `invalidate_for_thread` 对已停稳线程有效；运行中的单指令自环会使它在块入口持续重试，不能把它当异步中断原语。[Frida Gum 17.17.0 的实现](https://github.com/frida/frida-gum/blob/17.17.0/gum/backend-arm64/gumstalker-arm64.c)显示此行为。可研究“信号只在已标定的安全点取全帧，其他点延期”，或短时 ptrace 单步至安全点；两者都要验证真实性能与完整寄存器。`trust_threshold=-1` 只解决源字节改写检测，并会增加每次块进入的检查，不代替中断。
+**异步中断与并发代码改写。** 上游 systrap 暂停 stub 时直接得到原始 PC；Gum 信号帧中的 PC 是变换块地址。旧工程使用实时信号、slab→源地址映射和在 Gum 内部区间延期上报。新设备探针已证明仅回译 PC 不够：间接分支循环的 64 次采样中，23 次位于辅助代码且 x16/x17 被临时改写；只接受已标定的原样客体指令区间、其余点延期后，91 次投递取得 64 个寄存器完整的样本。此结果尚非通用实现，FP、所有变换指令和饥饿边界仍需验证。公开的 `invalidate_for_thread` 对已停稳线程有效；运行中的单指令自环会使它在块入口持续重试，不能把它当异步中断原语。[Frida Gum 17.17.0 的实现](https://github.com/frida/frida-gum/blob/17.17.0/gum/backend-arm64/gumstalker-arm64.c)显示此行为。`trust_threshold=-1` 只解决源字节改写检测，并会增加每次块进入的检查，不代替中断。
 
 ## 16 KB 宿主页风险
 

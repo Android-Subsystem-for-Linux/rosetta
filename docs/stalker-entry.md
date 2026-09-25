@@ -43,3 +43,7 @@ FD 装配入口现在直接接收队列、现场、syscall 请求页和有序 FD
 guest SP 在可写页起点、下方为保护页时，不经 Stalker 的原生 `svc` 设备探针退出码为 0；同一现场经过 Gum callout 时在 Rust handler 前 SIGSEGV，退出码 139。Gum 的回调序言要在 guest SP 下方保存现场；原版 systrap 的信号处理器使用独立 altstack。普通路径仍保留 callout，异常路径是待确认的架构接缝。还须在真实 FGS Service、信号/故障、并发客体线程以及启用 ShadowCallStack 的环境中验证。
 
 继续验证后，冷入口和缓存入口的首次异常均定位到固定版本 Gum 的 `stp x19, lr, [sp, #-144]!`；原生信号帧中的 SP、x16、x17、x19、LR 仍等于客体原值。通过[公开的 GumExceptor 接口](https://github.com/frida/frida-gum/blob/17.17.0/gum/gumexceptor.h)注册的设备回调同时收到 Gum 现场与原生信号帧，避免另装 SIGSEGV 处理器覆盖 Go/ART。该探针仅记录异常并退出；尚未把异常交回 systrap 或验证处理后的续跑。因此异常回退仍是待确认设计，不能计为已修复。
+
+后续的间接分支循环探针把 guest SP 放在可写页起点，**没有执行 syscall** 也会在 Gum 的 `stp x16, x17, [sp, #-144]!` 处触发 SIGSEGV；GumExceptor 收到的 x16/x17/x19 和 SP 仍是指令执行前的客体值。因此 guard SP 回退范围必须覆盖 Gum 的分支辅助代码，不能只修 `svc` callout。定位与现场捕获已验证，续跑仍未验证。
+
+对正常栈上的同一间接分支循环进行 64 次异步信号采样，23 次落在 Gum 辅助代码，x16/x17 已不是 guest 值；旧工程仅凭 slab→源 PC 映射上报全帧会失真。设备探针只接受可证明为原样 guest 指令的输出区间，其他位置返回并重试：91 次投递收集到 64 个安全点，全数保留 x16/x17/x19。这个结果只覆盖一段由 128 条 `add` 和间接分支组成的循环；生产中还需对每类变换代码建立准确的安全点映射和超时收口。
