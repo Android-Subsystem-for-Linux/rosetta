@@ -8,6 +8,7 @@
 - Android 产物最终只有一个 `libgojni.so`。Gradle、Go、Rust 与 C 使用常规工具链构建。
 - 注册、发现、编排者更替和容器状态按[注册与发现](registration-discovery.md)接线；控制 RPC 与 systrap 映射 FD 按[文件描述符传递](fd-transfer.md)接线。
 - Android worker 的出生与一次性会合按[worker 出生与会合](spawn.md)接线；槽位只在 Kotlin 中存在。
+- 原版 systrap 与 Android 的剩余差异见[平台兼容边界](platform-compatibility.md)。
 - Android 演示页和 gateway 使用 [OCI 容器接入](oci.md)约定的标准 `config.json`。
 
 ## 功能验收
