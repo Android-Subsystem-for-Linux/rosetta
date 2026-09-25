@@ -16,7 +16,9 @@ Go 的 FD 传递层统一负责抽象 UDS、`SO_PEERCRED` 同 UID 验证、`SCM_
 
 当前已在 Android arm64 模拟器验证两段链路。原生探针从三个 memfd 建立 systrap 队列、现场和 syscall 请求页，经有序 `SCM_RIGHTS` 传入可执行映射 FD，连续执行 `mmap`、`munmap` 与三次客体 `svc`。另把 Go 编成 `c-shared`，由 ART `app_process` 加载，实际走通 Kratos RPC、metadata cookie、接收 ACK、四个 FD 的侧通道会合和 Rust 执行端装配；重复装配被拒绝。普通 `go test` 可执行文件占用了候选实时信号，不能代替 `libgojni.so` 测试该入口。
 
-同一 `c-shared` 探针随后装入临时 Android FGS APK。在应用 UID 和 SELinux 域下，Kratos/FD 装配通过；AMS 的 Service 记录显示 `isForeground=true`，`rosetta-guest-0` 与 `rosetta-syscall` 两条原生线程都属于该 Service PID。进一步的设备探针用原版 systrap syscall 请求页映射 guest 代码和栈，实际执行 arm64 `svc` 并从 `contextQueue` 收到原始 PC、x8 与虚拟 TLS。两个**不同 Service PID** 间的会合仍待验收。
+同一 `c-shared` 探针随后装入临时 Android FGS APK。在应用 UID 和 SELinux 域下，Kratos/FD 装配通过；AMS 的 Service 记录显示 `isForeground=true`，`rosetta-guest-0` 与 `rosetta-syscall` 两条原生线程都属于该 Service PID。进一步的设备探针用原版 systrap syscall 请求页映射 guest 代码和栈，实际执行 arm64 `svc` 并从 `contextQueue` 收到原始 PC、x8 与虚拟 TLS。
+
+还在**两个不同 FGS Service PID** 复验了同一链路：sentry Service 建立共享页，通过具体 worker 的 Kratos RPC 和 `SCM_RIGHTS` 将四个 FD 交给 executor Service；executor PID 中的原生线程执行 guest `svc`，sentry PID 收到现场。AMS 同时记录两个 Service 为前台；`rosetta-guest-0` 和 `rosetta-syscall` 仅出现在 executor PID。Kotlin 真实 spawn 认领及容器生命周期仍未覆盖。
 
 1. 真实跨进程传三个 stdio FD：先发侧通道或先发 RPC 都能会合；发送端在 ACK 前保持原件打开，ACK 后关闭原件不影响接收件。
 2. handler 领取、拒绝领取、提前返回、取消、超时、重试、重复 cookie、服务关闭的路径均检查 FD 数回到基线；异 UID 和畸形控制消息被拒绝。

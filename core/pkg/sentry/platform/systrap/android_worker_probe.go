@@ -20,11 +20,6 @@ import (
 // ProbeAndroidWorker 在 FGS Service PID 内沿原版共享协议执行一次 arm64 svc。
 // 该入口只随 rosetta_probe 构建标签编入设备探针，产品包不包含。
 func ProbeAndroidWorker(ctx context.Context) error {
-	shared, err := newAndroidShared()
-	if err != nil {
-		return err
-	}
-	defer shared.close()
 	memberID := fmt.Sprintf("fgs-exec-%d", os.Getpid())
 	runtime, err := executor.NewRuntime(memberID, "fgs-probe", "fgs-probe-nonce")
 	if err != nil {
@@ -32,12 +27,22 @@ func ProbeAndroidWorker(ctx context.Context) error {
 	}
 	go runtime.Start(ctx)
 	defer runtime.Stop(context.Background())
+	return ProbeAndroidWorkerRemote(ctx, memberID, "fgs-probe", "fgs-probe-nonce")
+}
+
+// ProbeAndroidWorkerRemote 用于验证两个独立 FGS Service PID 的共享协议。
+func ProbeAndroidWorkerRemote(ctx context.Context, memberID, containerID, nonce string) error {
+	shared, err := newAndroidShared()
+	if err != nil {
+		return err
+	}
+	defer shared.close()
 	client, err := executor.NewClient(ctx, memberID)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-	lo, hi, err := client.Attach(ctx, "fgs-probe", "fgs-probe-nonce", 1,
+	lo, hi, err := client.Attach(ctx, containerID, nonce, 1,
 		shared.queueFD, shared.contextsFD, shared.syscallFD, shared.courierFD)
 	if err != nil {
 		return err
