@@ -1,0 +1,12 @@
+[package]
+name = "a64shim"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "a64shim"
+crate-type = ["staticlib", "rlib"]
+
+[build-dependencies]
+cc = "1"

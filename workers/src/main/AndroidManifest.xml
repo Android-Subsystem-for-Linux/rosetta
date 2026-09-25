@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- services 模块 manifest(rosetta-ng M4)。
+     worker 槽位条目(:worker0..511)只由 KSP 生成(红线 10);
+     GatewayService = 唯一手写实名条目(:gateway,exported + dangerous
+     权限,拍板 1);FGS specialUse 白名单属性同旧世界。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 会话入口权限(拍板 1:dangerous——第三方可获授权) -->
+    <permission
+        android:name="com.github.rosetta.permission.ADMIN"
+        android:protectionLevel="dangerous"
+        android:label="@string/rosetta_admin_perm_label"
+        android:description="@string/rosetta_admin_perm_desc" />
+
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- NAT 外出口(W5)的宿主 socket 依赖 inet gid;缺省 EPERM(实测) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application>
+        <property
+            android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+            android:value="Linux 兼容层槽位进程:gVisor sentry 内核或 guest 翻译执行载体或 gofer 文件服务(spawn 出生即定角色),长驻至容器结束" />
+
+        <service
+            android:name=".GatewayService"
+            android:process=":gateway"
+            android:exported="true"
+            android:foregroundServiceType="specialUse"
+            android:permission="com.github.rosetta.permission.ADMIN">
+            <intent-filter>
+                <action android:name="com.github.rosetta.ADMIN" />
+            </intent-filter>
+        </service>
+    </application>
+
+</manifest>

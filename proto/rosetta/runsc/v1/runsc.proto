@@ -1,0 +1,25 @@
+syntax = "proto3";
+package rosetta.runsc.v1;
+option go_package = "github.com/LukeXeon/rosetta/core/api/rosetta/runsc/v1;runscpb";
+option java_package = "com.github.rosetta.workers.runsc.v1";
+option java_outer_classname = "RunscEdgeProto";
+
+message Start { repeated string argv = 1; repeated string env = 2; }
+message Exit { int32 code = 1; }
+message EdgeError { string message = 1; }
+message DownFrame {
+  oneof kind {
+    Start start = 1;
+    bytes stdin = 2;
+    bool stdin_eof = 3;
+  }
+}
+message UpFrame {
+  oneof kind {
+    bytes stdout = 1;
+    bytes stderr = 2;
+    Exit exit = 3;
+    EdgeError error = 4;
+  }
+}
+service RunscEdge { rpc Attach(stream UpFrame) returns (stream DownFrame); }

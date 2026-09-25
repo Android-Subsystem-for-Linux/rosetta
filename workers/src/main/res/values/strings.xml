@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 权限文案(AAPT:permission label/description 须字符串资源,内联字面
+     量被当 attr 引用解析——实测) -->
+<resources>
+    <string name="rosetta_admin_perm_label">rosetta 会话提交</string>
+    <string name="rosetta_admin_perm_desc">提交 Linux 会话至 rosetta 兼容层</string>
+</resources>

@@ -1,0 +1,12 @@
+syntax = "proto3";
+package rosetta.spawn.v1;
+option go_package = "github.com/LukeXeon/rosetta/core/api/rosetta/spawn/v1;spawnpb";
+option java_package = "com.github.rosetta.workers.spawn.v1";
+option java_outer_classname = "SlotProto";
+
+message SlotContent {
+  string request_id = 1;
+  string role = 2;
+  string container_id = 3;
+  int32 pid = 4;
+}
