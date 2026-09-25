@@ -10,7 +10,7 @@ Go 的 FD 传递层统一负责抽象 UDS、`SO_PEERCRED` 同 UID 验证、`SCM_
 
 **systrap `MapFile`：**原版共享内存请求和回复保持不变。sentry 在每个已串行化的 syscall 通道上，按请求顺序发送映射 FD 的引用；worker 的 Rust 执行器依次接收本地 FD，完成 `mmap` 后关闭接收件。这里用请求顺序会合，无须为每次映射新增 gRPC 调用或 cookie。发送方在原版请求完成前保留源 FD；回复与关闭通道承担完成或失败信号。通道启动时双方验证 UID，断开时清理尚未消费的消息和 FD。
 
-Android 共享请求层已把发送 FD 与原版 `syscallThread` 的 `mmap` 请求放进同一把锁，并在发送前核对 worker 回报的地址窗；`munmap` 也走同一个请求页。原版请求页可在没有 ptrace `subprocess` 的 Service worker 模式下使用，正常的 systrap 子进程模式仍执行原有存活检查。gVisor 的 `AddressSpace.MapFile` 尚未接到这个请求层。
+Android `AddressSpace.MapFile` 已把发送 FD 与原版 `syscallThread` 的 `mmap` 请求放进同一把锁，并在发送前核对 worker 回报的地址窗；`Unmap` 也走同一个请求页。原版请求页可在没有 ptrace `subprocess` 的 Service worker 模式下使用，正常的 systrap 子进程模式仍执行原有存活检查。`Platform.NewAddressSpace` 与 `Context.Switch` 尚未接入该地址空间。
 
 **LISAFS gofer：**根目录与每个 bind 源各有一条连接，每次 Kratos 控制 RPC 用 cookie 会合一个 socket FD。发送方只关闭本地描述符，不能在已捐出的 socket 上调用会触发 `shutdown` 的包装对象 `Close`；否则 `SCM_RIGHTS` 副本也会断开。gofer 收到全部连接后开始服务，源路径与文件/目录类型随 RPC 核验。
 

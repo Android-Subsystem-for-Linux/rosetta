@@ -21,6 +21,7 @@ import (
 // queue、ThreadContext 和 syscallThread 消息的字节布局仍来自上游。
 type androidShared struct {
 	mapMu      sync.Mutex // FD 投递与原版 syscallThread 请求必须保持同序。
+	closed     bool
 	guestLo    uint64
 	guestHi    uint64
 	queueFD    int
@@ -42,7 +43,7 @@ type androidShared struct {
 func (s *androidShared) bindWindow(lo, hi uint64) error {
 	s.mapMu.Lock()
 	defer s.mapMu.Unlock()
-	if s.guestHi != 0 || lo >= hi || lo%hostarch.PageSize != 0 || hi%hostarch.PageSize != 0 {
+	if s.closed || s.guestHi != 0 || lo >= hi || lo%hostarch.PageSize != 0 || hi%hostarch.PageSize != 0 {
 		return fmt.Errorf("systrap: worker 客体地址窗非法或重复绑定")
 	}
 	s.guestLo, s.guestHi = lo, hi
@@ -60,7 +61,7 @@ func (s *androidShared) validRange(addr, length uint64) bool {
 func (s *androidShared) mapFileFD(addr, length uint64, fd int, offset uint64, prot int, precommit bool) error {
 	s.mapMu.Lock()
 	defer s.mapMu.Unlock()
-	if s.guestHi == 0 || !s.validRange(addr, length) || fd < 0 ||
+	if s.closed || s.guestHi == 0 || !s.validRange(addr, length) || fd < 0 ||
 		offset%hostarch.PageSize != 0 || s.courier == nil {
 		return fmt.Errorf("systrap: 文件映射参数非法")
 	}
@@ -90,7 +91,7 @@ func (s *androidShared) mapFileFD(addr, length uint64, fd int, offset uint64, pr
 func (s *androidShared) unmap(addr, length uint64) error {
 	s.mapMu.Lock()
 	defer s.mapMu.Unlock()
-	if s.guestHi == 0 || !s.validRange(addr, length) {
+	if s.closed || s.guestHi == 0 || !s.validRange(addr, length) {
 		return fmt.Errorf("systrap: 解除映射范围非法")
 	}
 	_, err := s.syscall.syscall(unix.SYS_MUNMAP,
@@ -172,6 +173,12 @@ func (s *androidShared) threadContext(id uint64) *sysmsg.ThreadContext {
 }
 
 func (s *androidShared) close() {
+	s.mapMu.Lock()
+	defer s.mapMu.Unlock()
+	if s.closed {
+		return
+	}
+	s.closed = true
 	if s.courierConn != nil {
 		_ = s.courierConn.Close()
 		s.courierConn = nil

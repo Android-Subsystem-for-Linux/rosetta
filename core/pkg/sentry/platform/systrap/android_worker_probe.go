@@ -11,11 +11,20 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
+	"gvisor.dev/gvisor/pkg/sentry/memmap"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"github.com/LukeXeon/rosetta/core/pkg/workers/executor"
 )
+
+type probeMappedFile struct {
+	memmap.File
+	fd int
+}
+
+func (f probeMappedFile) DataFD(memmap.FileRange) (int, error) { return f.fd, nil }
 
 // ProbeAndroidWorker 在 FGS Service PID 内沿原版共享协议执行一次 arm64 svc。
 // 该入口只随 rosetta_probe 构建标签编入设备探针，产品包不包含。
@@ -50,9 +59,11 @@ func ProbeAndroidWorkerRemote(ctx context.Context, memberID, containerID, nonce 
 	if hi-lo < 32*4096 {
 		return fmt.Errorf("worker 客体地址窗过小")
 	}
-	if err := shared.bindWindow(lo, hi); err != nil {
+	addressSpace, err := newAndroidAddressSpace(shared, lo, hi, client)
+	if err != nil {
 		return err
 	}
+	defer addressSpace.Release()
 	codeFD, err := unix.MemfdCreate("rosetta-fgs-code", unix.MFD_CLOEXEC)
 	if err != nil {
 		return err
@@ -89,11 +100,14 @@ func ProbeAndroidWorkerRemote(ctx context.Context, memberID, containerID, nonce 
 	if _, err := unix.Pwrite(codeFD, code[:], 0); err != nil {
 		return err
 	}
-	if err := shared.mapFileFD(lo, 4096, codeFD, 0, unix.PROT_READ|unix.PROT_EXEC, false); err != nil {
+	fr := memmap.FileRange{Start: 0, End: 4096}
+	if err := addressSpace.MapFile(hostarch.Addr(lo), probeMappedFile{fd: codeFD},
+		fr, hostarch.ReadExecute, false); err != nil {
 		return fmt.Errorf("worker 映射客体代码: %w", err)
 	}
 	dataAddr := lo + 4*4096
-	if err := shared.mapFileFD(dataAddr, 4096, dataFD, 0, unix.PROT_READ, false); err != nil {
+	if err := addressSpace.MapFile(hostarch.Addr(dataAddr), probeMappedFile{fd: dataFD},
+		fr, hostarch.Read, false); err != nil {
 		return fmt.Errorf("worker 映射客体数据: %w", err)
 	}
 	stackBase := lo + 8*4096
@@ -184,9 +198,7 @@ func ProbeAndroidWorkerRemote(ctx context.Context, memberID, containerID, nonce 
 		return fmt.Errorf("FGS 上下文切换失败: pc=%#x x0=%d x9=%#x x19=%#x",
 			slot.Regs.Pc, slot.Regs.Regs[0], slot.Regs.Regs[9], slot.Regs.Regs[19])
 	}
-	if err := shared.unmap(dataAddr, 4096); err != nil {
-		return fmt.Errorf("worker 解除客体数据映射: %w", err)
-	}
+	addressSpace.Unmap(hostarch.Addr(dataAddr), 4096)
 	if err := client.Detach(ctx, containerID, nonce); err != nil {
 		return fmt.Errorf("worker 释放地址空间: %w", err)
 	}
