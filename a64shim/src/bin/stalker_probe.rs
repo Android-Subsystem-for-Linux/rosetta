@@ -8,9 +8,9 @@ use std::{
 use a64shim::{
     RosettaStalker, RosettaSyscallFrame, rosetta_stalker_activate_current,
     rosetta_stalker_deactivate_current, rosetta_stalker_follow_current, rosetta_stalker_free,
-    rosetta_stalker_new, rosetta_stalker_prepare_resume, rosetta_stalker_register_code,
-    rosetta_stalker_set_exit_stack, rosetta_stalker_set_exit_target,
-    rosetta_stalker_unfollow_current,
+    rosetta_stalker_get_guest_tls, rosetta_stalker_new, rosetta_stalker_prepare_resume,
+    rosetta_stalker_register_code, rosetta_stalker_set_exit_stack, rosetta_stalker_set_exit_target,
+    rosetta_stalker_set_guest_tls, rosetta_stalker_unfollow_current,
 };
 
 static SEEN_PC: AtomicU64 = AtomicU64::new(0);
@@ -88,6 +88,37 @@ unsafe extern "C" fn guest_reg_svc() -> u64 {
         "svc #0",
         "add x0, x17, x19",
         "ldr x19, [sp], #16",
+        "ret",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_tls_read() -> u64 {
+    core::arch::naked_asm!(
+        "stp x19, x30, [sp, #-16]!",
+        "mrs x19, tpidr_el0",
+        "mov x0, x19",
+        "ldp x19, x30, [sp], #16",
+        "ret",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_tls_write() -> u64 {
+    core::arch::naked_asm!(
+        "mov x5, #0x456",
+        "msr tpidr_el0, x5",
+        "mrs x0, tpidr_el0",
+        "ret",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_tls_zero() -> u64 {
+    core::arch::naked_asm!(
+        "msr tpidr_el0, xzr",
+        "mrs xzr, tpidr_el0",
+        "mrs x0, tpidr_el0",
         "ret",
     );
 }
@@ -279,4 +310,42 @@ fn main() {
     println!("reg_writeback={reg_result:#x}");
     assert_eq!(reg_result, 0x33, "当前 Gum callout 写回 x17，但不写回 x19");
     unsafe { rosetta_stalker_free(fourth) };
+
+    let fifth = rosetta_stalker_new(Some(on_syscall), core::ptr::null_mut());
+    assert!(!fifth.is_null());
+    for (start, len) in [
+        (guest_tls_read as *const () as u64, 20),
+        (guest_tls_write as *const () as u64, 16),
+        (guest_tls_zero as *const () as u64, 16),
+    ] {
+        assert_eq!(
+            unsafe { rosetta_stalker_register_code(fifth, start, len) },
+            0
+        );
+    }
+    assert_eq!(unsafe { rosetta_stalker_set_guest_tls(fifth, 0x123) }, 0);
+    let host_tls_before: u64;
+    unsafe { core::arch::asm!("mrs {}, tpidr_el0", out(reg) host_tls_before) };
+    assert_eq!(unsafe { rosetta_stalker_follow_current(fifth) }, 0);
+    let tls_read = unsafe { guest_tls_read() };
+    let tls_written = unsafe { guest_tls_write() };
+    let tls_zeroed = unsafe { guest_tls_zero() };
+    unsafe { rosetta_stalker_unfollow_current(fifth) };
+    let host_tls_after: u64;
+    unsafe { core::arch::asm!("mrs {}, tpidr_el0", out(reg) host_tls_after) };
+    let mut virtual_tls = u64::MAX;
+    assert_eq!(
+        unsafe { rosetta_stalker_get_guest_tls(fifth, &mut virtual_tls) },
+        0
+    );
+    unsafe { rosetta_stalker_free(fifth) };
+    println!(
+        "tls={tls_read:#x},{tls_written:#x},{tls_zeroed:#x}; host_tls_unchanged={}",
+        host_tls_before == host_tls_after
+    );
+    assert_eq!(
+        (tls_read, tls_written, tls_zeroed, virtual_tls),
+        (0x123, 0x456, 0, 0)
+    );
+    assert_eq!(host_tls_before, host_tls_after);
 }

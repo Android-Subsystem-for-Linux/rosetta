@@ -153,6 +153,33 @@ pub unsafe extern "C" fn rosetta_stalker_prepare_resume(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_set_guest_tls(
+    stalker: *mut RosettaStalker,
+    value: u64,
+) -> i32 {
+    let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
+        return -1;
+    };
+    stalker.set_guest_tls(value);
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rosetta_stalker_get_guest_tls(
+    stalker: *mut RosettaStalker,
+    out: *mut u64,
+) -> i32 {
+    let Some(stalker) = (unsafe { stalker.cast::<binding::Stalker>().as_ref() }) else {
+        return -1;
+    };
+    let Some(out) = (unsafe { out.as_mut() }) else {
+        return -1;
+    };
+    *out = stalker.guest_tls();
+    0
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn rosetta_stalker_free(stalker: *mut RosettaStalker) {
     if !stalker.is_null() {
         // SAFETY: The caller transfers its unique handle back to Rust exactly once.

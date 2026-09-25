@@ -30,6 +30,7 @@ struct CallbackState {
     pending_pc: AtomicU64,
     pending_x17: AtomicU64,
     pending_restore: AtomicBool,
+    virtual_tls: AtomicU64,
 }
 
 #[derive(Clone, Copy)]
@@ -54,6 +55,27 @@ struct SyscallSite {
 struct RestoreSite {
     state: *const CallbackState,
     source_pc: u64,
+}
+
+struct TlsWriteSite {
+    state: *const CallbackState,
+    source_register: u32,
+}
+
+const MASK_TPIDR: u32 = 0xffff_ffe0;
+const MRS_TPIDR_EL0: u32 = 0xd53b_d040;
+const MSR_TPIDR_EL0: u32 = 0xd51b_d040;
+const MRS_TPIDRRO_EL0: u32 = 0xd53b_d060;
+const ARM64_NOP: u32 = 0xd503_201f;
+const LDAR_XR_FROM_XR: u32 = 0xc8df_fc00;
+
+fn gum_register(index: u32) -> gum::arm64_reg {
+    match index {
+        0..=28 => gum::arm64_reg_ARM64_REG_X0 + index,
+        29 => gum::arm64_reg_ARM64_REG_FP,
+        30 => gum::arm64_reg_ARM64_REG_LR,
+        _ => unreachable!("A64 XZR has no Gum register"),
+    }
 }
 
 pub struct Stalker {
@@ -84,6 +106,26 @@ unsafe extern "C" fn destroy_restore_site(data: *mut c_void) {
     if !data.is_null() {
         drop(unsafe { Box::from_raw(data.cast::<RestoreSite>()) });
     }
+}
+
+unsafe extern "C" fn destroy_tls_write_site(data: *mut c_void) {
+    if !data.is_null() {
+        drop(unsafe { Box::from_raw(data.cast::<TlsWriteSite>()) });
+    }
+}
+
+unsafe extern "C" fn write_guest_tls(context: *mut gum::GumCpuContext, data: *mut c_void) {
+    let site = unsafe { &*data.cast::<TlsWriteSite>() };
+    let state = unsafe { &*site.state };
+    let cpu = unsafe { &*context };
+    let value = match site.source_register {
+        0..=28 => cpu.x[site.source_register as usize],
+        29 => cpu.fp,
+        30 => cpu.lr,
+        31 => 0,
+        _ => unreachable!(),
+    };
+    state.virtual_tls.store(value, Ordering::Release);
 }
 
 unsafe extern "C" fn restore_x17(context: *mut gum::GumCpuContext, data: *mut c_void) {
@@ -187,6 +229,42 @@ unsafe extern "C" fn transform(
                 }
                 unsafe { gum::gum_arm64_writer_put_branch_address(writer, target) };
             }
+        } else if state.is_guest_code(instruction.address)
+            && ((word & MASK_TPIDR) == MRS_TPIDR_EL0 || (word & MASK_TPIDR) == MRS_TPIDRRO_EL0)
+        {
+            let target = word & 31;
+            let writer = unsafe { (*output).writer.arm64 };
+            if target == 31 {
+                unsafe { gum::gum_arm64_writer_put_instruction(writer, ARM64_NOP) };
+            } else {
+                let reg = gum_register(target);
+                let address = core::ptr::addr_of!(state.virtual_tls) as u64;
+                assert_ne!(
+                    unsafe { gum::gum_arm64_writer_put_ldr_reg_u64(writer, reg, address) },
+                    0
+                );
+                // LDAR xRt, [xRt] reads the Rust AtomicU64 with acquire
+                // ordering and writes only the guest destination register.
+                unsafe {
+                    gum::gum_arm64_writer_put_instruction(
+                        writer,
+                        LDAR_XR_FROM_XR | (target << 5) | target,
+                    )
+                };
+            }
+        } else if state.is_guest_code(instruction.address) && (word & MASK_TPIDR) == MSR_TPIDR_EL0 {
+            let site = Box::new(TlsWriteSite {
+                state: data.cast(),
+                source_register: word & 31,
+            });
+            unsafe {
+                gum::gum_stalker_iterator_put_callout(
+                    iterator,
+                    Some(write_guest_tls),
+                    Box::into_raw(site).cast(),
+                    Some(destroy_tls_write_site),
+                )
+            };
         } else {
             unsafe { gum::gum_stalker_iterator_keep(iterator) };
         }
@@ -209,6 +287,7 @@ impl Stalker {
             pending_pc: AtomicU64::new(0),
             pending_x17: AtomicU64::new(0),
             pending_restore: AtomicBool::new(false),
+            virtual_tls: AtomicU64::new(0),
         });
         let data = (&*state as *const CallbackState)
             .cast_mut()
@@ -260,6 +339,14 @@ impl Stalker {
         self._state.pending_pc.store(target, Ordering::Release);
         self._state.pending_restore.store(true, Ordering::Release);
         true
+    }
+
+    pub fn set_guest_tls(&self, value: u64) {
+        self._state.virtual_tls.store(value, Ordering::Release);
+    }
+
+    pub fn guest_tls(&self) -> u64 {
+        self._state.virtual_tls.load(Ordering::Acquire)
     }
 
     pub fn register_code(&self, start: u64, len: u64) -> bool {
