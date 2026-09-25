@@ -22,7 +22,7 @@ Kratos Discovery 从集群库投影两类服务：所有在册进程的 Registry
 
 ## 验收
 
-当前 Android 设备测试已经覆盖成员流入册、状态持久化、编排者更替后的自动重连，以及 gateway→具体 worker 的 OCI 控制 RPC 转发。模拟 worker 验证了 create/start/pause/resume/signal/exec/wait/delete 顺序、两层 Kratos RPC 的 stdio FD 顺序和不确定 spawn 回答后的回收清账。真实 sentry worker 的容器内核启动、跨进程成员流和 baseline 仍须完成。
+当前 Android 设备测试已经覆盖成员流入册、状态持久化、编排者更替后的自动重连，以及 gateway→具体 worker 的 OCI 控制 RPC 转发。gateway 的 `Wait` 在编排者交接前阻塞、交接后重新发现并读到持久退出码。模拟 worker 验证了 create/start/pause/resume/signal/exec/wait/delete 顺序、两层 Kratos RPC 的 stdio FD 顺序和不确定 spawn 回答后的回收清账。真实 sentry worker 的容器内核启动、跨进程成员流和 baseline 仍须完成。
 
 1. 在同一 Android 应用 UID 的两个独立进程中，Join、State、LeaveAck、流断摘册及容器退出码持久化均通过真实 Kratos/UDS/SQLite 链路。
 2. gateway 经容器 ID 找到正确 worker；另一个同 UID 进程提交注册后，已有 Discovery watcher 在轮询上限内收到更新；取消 watcher 后不再占用回调或 goroutine。

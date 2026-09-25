@@ -46,6 +46,25 @@ func CloseUnsent(ctx context.Context) {
 	}
 }
 
+// WithBorrowedFds 为一次 RPC 复制 FD 引用；源 FD 由调用方继续持有。
+// 调用方须在 RPC 返回后执行 release，即使 RPC 未进入客户端中间件。
+func WithBorrowedFds(ctx context.Context, sources ...int) (attached context.Context, release func(), err error) {
+	if len(sources) == 0 {
+		return ctx, func() {}, nil
+	}
+	dups := make([]int, 0, len(sources))
+	for _, source := range sources {
+		dup, dupErr := unix.Dup(source)
+		if dupErr != nil {
+			closeFDs(dups)
+			return nil, nil, dupErr
+		}
+		dups = append(dups, dup)
+	}
+	attached = WithFds(ctx, dups...)
+	return attached, func() { CloseUnsent(attached) }, nil
+}
+
 type outgoing struct {
 	mu   sync.Mutex
 	fds  []int

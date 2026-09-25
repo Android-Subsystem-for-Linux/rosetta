@@ -10,7 +10,6 @@ import (
 	workerpb "github.com/LukeXeon/rosetta/core/api/rosetta/worker/v1"
 	"github.com/LukeXeon/rosetta/core/pkg/control/registry"
 	"github.com/LukeXeon/rosetta/core/pkg/transport/fdmux"
-	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 )
 
@@ -37,21 +36,12 @@ func (c *Client) Attach(ctx context.Context, containerID, nonce string, nativeTh
 	if containerID == "" || nonce == "" || nativeThreads <= 0 || nativeThreads > 128 {
 		return 0, 0, fmt.Errorf("executor: 地址空间会合参数非法")
 	}
-	sources := [...]int{queueFD, contextsFD, syscallFD, courierFD}
-	fds := make([]int, 0, len(sources))
-	for _, fd := range sources {
-		copyFD, err := unix.Dup(fd)
-		if err != nil {
-			for _, owned := range fds {
-				_ = unix.Close(owned)
-			}
-			return 0, 0, err
-		}
-		fds = append(fds, copyFD)
+	attached, release, err := fdmux.WithBorrowedFds(ctx, queueFD, contextsFD, syscallFD, courierFD)
+	if err != nil {
+		return 0, 0, err
 	}
-	ctx = fdmux.WithFds(ctx, fds...)
-	defer fdmux.CloseUnsent(ctx)
-	reply, err := c.rpc.AttachAddressSpace(ctx, &workerpb.AttachAddressSpaceRequest{
+	defer release()
+	reply, err := c.rpc.AttachAddressSpace(attached, &workerpb.AttachAddressSpaceRequest{
 		ContainerId: containerID, Nonce: nonce, NativeThreads: uint32(nativeThreads),
 	})
 	if err != nil {

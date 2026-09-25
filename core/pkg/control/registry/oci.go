@@ -56,23 +56,6 @@ func closeFDs(fds []int) {
 	}
 }
 
-func rpcFDs(ctx context.Context, sources []int) (context.Context, func(), error) {
-	if len(sources) == 0 {
-		return ctx, func() {}, nil
-	}
-	dups := make([]int, 0, len(sources))
-	for _, source := range sources {
-		dup, err := unix.Dup(source)
-		if err != nil {
-			closeFDs(dups)
-			return nil, nil, err
-		}
-		dups = append(dups, dup)
-	}
-	attached := fdmux.WithFds(ctx, dups...)
-	return attached, func() { fdmux.CloseUnsent(attached) }, nil
-}
-
 func (s *Server) workerFor(ctx context.Context, id string) (*cluster.Container, *cluster.Member, error) {
 	container, err := s.store.Container(ctx, id)
 	if err != nil {
@@ -205,7 +188,7 @@ func (s *Server) CreateContainer(ctx context.Context, req *registrypb.CreateCont
 		return rollback(err, true)
 	}
 	defer closeConn()
-	stageCtx, release, err := rpcFDs(ctx, fds)
+	stageCtx, release, err := fdmux.WithBorrowedFds(ctx, fds...)
 	if err != nil {
 		return rollback(err, true)
 	}
@@ -296,7 +279,7 @@ func (s *Server) ExecContainer(ctx context.Context, req *registrypb.ExecContaine
 		return nil, err
 	}
 	defer closeConn()
-	execCtx, release, err := rpcFDs(ctx, fds)
+	execCtx, release, err := fdmux.WithBorrowedFds(ctx, fds...)
 	if err != nil {
 		return nil, err
 	}
