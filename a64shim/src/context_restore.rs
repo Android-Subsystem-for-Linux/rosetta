@@ -12,7 +12,7 @@ use core::{
 
 use crate::{
     cbinding::{ndk_signals as ndk, sysmsg as abi},
-    syscall_thread::raw_syscall,
+    sys::raw_syscall,
 };
 
 static SIGNAL: AtomicI32 = AtomicI32::new(0);

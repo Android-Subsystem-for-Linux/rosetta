@@ -7,7 +7,10 @@ use core::{
     sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
 
-use crate::cbinding::sysmsg as abi;
+use crate::{
+    cbinding::{ndk_signals as ndk, sysmsg as abi},
+    sys::raw_syscall,
+};
 
 const QUEUE_SIZE: u32 = abi::MAX_CONTEXT_QUEUE_ENTRIES;
 const INVALID_CONTEXT: u64 = abi::INVALID_CONTEXT_ID as u64;
@@ -234,35 +237,28 @@ fn cputicks() -> u64 {
 }
 
 pub(crate) fn futex_wait(addr: *mut u32, expected: u32) -> i64 {
-    let timeout = libc::timespec {
+    let timeout = ndk::timespec {
         tv_sec: 0,
         tv_nsec: 100_000_000,
     };
-    unsafe {
-        libc::syscall(
-            libc::SYS_futex,
-            addr,
-            FUTEX_WAIT,
-            expected,
-            &timeout as *const libc::timespec,
-            core::ptr::null::<u32>(),
+    raw_syscall(
+        libc::SYS_futex as u64,
+        [
+            addr as u64,
+            FUTEX_WAIT as u64,
+            expected as u64,
+            (&timeout as *const ndk::timespec) as u64,
             0,
-        )
-    }
+            0,
+        ],
+    )
 }
 
 pub(crate) fn futex_wake(addr: *mut u32) -> i64 {
-    unsafe {
-        libc::syscall(
-            libc::SYS_futex,
-            addr,
-            FUTEX_WAKE,
-            1,
-            core::ptr::null::<libc::timespec>(),
-            core::ptr::null::<u32>(),
-            0,
-        )
-    }
+    raw_syscall(
+        libc::SYS_futex as u64,
+        [addr as u64, FUTEX_WAKE as u64, 1, 0, 0, 0],
+    )
 }
 
 #[cfg(test)]

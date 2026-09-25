@@ -1,7 +1,6 @@
 //! systrap 宿主 syscall 请求页的 Rust 执行端。
 
 use core::{
-    arch::asm,
     ffi::c_void,
     ptr::NonNull,
     sync::atomic::{AtomicBool, AtomicU32, Ordering},
@@ -10,6 +9,7 @@ use core::{
 use crate::{
     cbinding::sysmsg as abi,
     guest_memory,
+    sys::raw_syscall,
     systrap::{futex_wait, futex_wake},
 };
 
@@ -127,19 +127,6 @@ impl SyscallExecutor {
         }
         Ok(())
     }
-}
-
-#[inline]
-pub(crate) fn raw_syscall(sysno: u64, args: [u64; 6]) -> i64 {
-    let mut x0 = args[0];
-    unsafe {
-        asm!("svc #0", in("x8") sysno,
-            inlateout("x0") x0,
-            in("x1") args[1], in("x2") args[2], in("x3") args[3],
-            in("x4") args[4], in("x5") args[5],
-            options(nostack));
-    }
-    x0 as i64
 }
 
 #[cfg(test)]

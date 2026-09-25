@@ -5,7 +5,7 @@
 
 use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
-use crate::syscall_thread::raw_syscall;
+use crate::sys::raw_syscall;
 
 const GUEST_LO: u64 = 4 * 1024 * 1024 * 1024;
 const CANDIDATE_HI: [u64; 5] = [

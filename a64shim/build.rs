@@ -130,6 +130,7 @@ fn main() {
         .allowlist_type("sigaction")
         .allowlist_type("stack_t")
         .allowlist_type("fpsimd_context")
+        .allowlist_type("timespec")
         .allowlist_function("sigaction")
         .allowlist_function("sigaltstack")
         .allowlist_var("FPSIMD_MAGIC")

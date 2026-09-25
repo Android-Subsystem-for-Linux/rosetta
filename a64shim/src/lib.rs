@@ -9,6 +9,8 @@ pub mod context_restore;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 pub mod guest_memory;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
+mod sys;
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
 mod syscall_thread;
 
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
