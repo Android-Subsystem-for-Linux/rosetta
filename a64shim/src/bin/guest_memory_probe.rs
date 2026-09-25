@@ -1,8 +1,8 @@
 //! 验证空 memfd 底板在获得 READ 权限后仍产生内核 SIGBUS。
 
 use a64shim::{
-    RosettaSyscallFrame, rosetta_guest_window, rosetta_stalker_follow_current, rosetta_stalker_new,
-    rosetta_stalker_register_code,
+    RosettaSyscallFrame, guest_memory, rosetta_guest_window, rosetta_stalker_follow_current,
+    rosetta_stalker_new, rosetta_stalker_register_code,
 };
 
 #[unsafe(naked)]
@@ -31,6 +31,22 @@ fn main() {
         assert_eq!(unsafe { rosetta_stalker_follow_current(stalker) }, 0);
         println!("gum_attempt=1; next block fetch must SIGBUS");
         unsafe { branch_to(lo) };
+    }
+    if std::env::args().any(|arg| arg == "--remap") {
+        let mapped = unsafe {
+            libc::mmap(
+                lo as *mut core::ffi::c_void,
+                4096,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED,
+                -1,
+                0,
+            )
+        };
+        assert_eq!(mapped as u64, lo);
+        unsafe { core::ptr::write_volatile(lo as *mut u8, 0xa5) };
+        assert_eq!(guest_memory::restore_unmapped(lo, 4096), 0);
+        println!("restored_empty_memfd=1");
     }
     let rc = unsafe { libc::mprotect(lo as *mut core::ffi::c_void, 4096, libc::PROT_READ) };
     assert_eq!(rc, 0);

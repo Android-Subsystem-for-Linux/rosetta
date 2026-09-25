@@ -3,7 +3,7 @@
 //! 底板是未扩容的 memfd 共享映射。读取越过文件末尾由 Linux 产生
 //! SIGBUS；Gum 即使把不可读页设为可读，也不会把未提交页变成零页。
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
 use crate::syscall_thread::raw_syscall;
 
@@ -18,6 +18,7 @@ const CANDIDATE_HI: [u64; 5] = [
 
 static WINDOW_LO: AtomicU64 = AtomicU64::new(0);
 static WINDOW_HI: AtomicU64 = AtomicU64::new(0);
+static BACKING_FD: AtomicI32 = AtomicI32::new(-1);
 
 extern "C" fn reserve_early() {
     let name = b"rosetta-guest-window\0";
@@ -42,6 +43,7 @@ extern "C" fn reserve_early() {
             ],
         );
         if mapped == GUEST_LO as i64 {
+            BACKING_FD.store(fd as i32, Ordering::Release);
             WINDOW_LO.store(GUEST_LO, Ordering::Release);
             WINDOW_HI.store(hi, Ordering::Release);
             break;
@@ -53,7 +55,9 @@ extern "C" fn reserve_early() {
             );
         }
     }
-    let _ = raw_syscall(libc::SYS_close as u64, [fd as u64, 0, 0, 0, 0, 0]);
+    if BACKING_FD.load(Ordering::Acquire) < 0 {
+        let _ = raw_syscall(libc::SYS_close as u64, [fd as u64, 0, 0, 0, 0, 0]);
+    }
 }
 
 #[used]
@@ -70,4 +74,34 @@ pub fn bounds() -> Option<(u64, u64)> {
         return None;
     }
     Some((WINDOW_LO.load(Ordering::Acquire), hi))
+}
+
+/// 用同一空 memfd 恢复解除映射后的底板。MAP_FIXED 一步替换旧映射，
+/// 不在两个系统调用之间留下可被其他线程观察到的地址空洞。
+pub fn restore_unmapped(addr: u64, len: u64) -> i64 {
+    let Some((lo, hi)) = bounds() else {
+        return -(libc::ENODEV as i64);
+    };
+    let Some(end) = addr.checked_add(len) else {
+        return -(libc::EINVAL as i64);
+    };
+    if len == 0 || addr & 4095 != 0 || addr < lo || end > hi {
+        return -(libc::EINVAL as i64);
+    }
+    let fd = BACKING_FD.load(Ordering::Acquire);
+    if fd < 0 {
+        return -(libc::ENODEV as i64);
+    }
+    let mapped = raw_syscall(
+        libc::SYS_mmap as u64,
+        [
+            addr,
+            len,
+            libc::PROT_NONE as u64,
+            (libc::MAP_SHARED | libc::MAP_FIXED) as u64,
+            fd as u64,
+            0,
+        ],
+    );
+    if mapped == addr as i64 { 0 } else { mapped }
 }

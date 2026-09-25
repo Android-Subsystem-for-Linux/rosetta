@@ -7,7 +7,7 @@ mod cbinding;
 ))]
 pub mod context_restore;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
-mod guest_memory;
+pub mod guest_memory;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 mod syscall_thread;
 

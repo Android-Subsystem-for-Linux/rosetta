@@ -9,6 +9,7 @@ use core::{
 
 use crate::{
     cbinding::sysmsg as abi,
+    guest_memory,
     systrap::{futex_wait, futex_wake},
 };
 
@@ -71,7 +72,13 @@ impl SyscallExecutor {
                     return -(libc::EPERM as i64);
                 }
             }
-            libc::SYS_munmap | libc::SYS_mprotect => {
+            libc::SYS_munmap => {
+                if !self.in_window(args[0], args[1]) {
+                    return -(libc::EPERM as i64);
+                }
+                return guest_memory::restore_unmapped(args[0], args[1]);
+            }
+            libc::SYS_mprotect => {
                 if !self.in_window(args[0], args[1]) {
                     return -(libc::EPERM as i64);
                 }
