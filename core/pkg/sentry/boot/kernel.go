@@ -1,0 +1,243 @@
+//go:build linux || android
+
+// Package boot 装配单个 Android sentry worker 的 gVisor 内核。
+package boot
+
+import (
+	"fmt"
+	"os"
+	"runtime"
+	"sync"
+	"sync/atomic"
+
+	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/context"
+	"gvisor.dev/gvisor/pkg/cpuid"
+	"gvisor.dev/gvisor/pkg/memutil"
+	"gvisor.dev/gvisor/pkg/rand"
+	cgroup2fs "gvisor.dev/gvisor/pkg/sentry/fsimpl/cgroup2fs"
+	"gvisor.dev/gvisor/pkg/sentry/kernel"
+	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
+	"gvisor.dev/gvisor/pkg/sentry/limits"
+	"gvisor.dev/gvisor/pkg/sentry/loader"
+	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
+	"gvisor.dev/gvisor/pkg/sentry/platform"
+	sentrytime "gvisor.dev/gvisor/pkg/sentry/time"
+	"gvisor.dev/gvisor/pkg/sentry/usage"
+	"gvisor.dev/gvisor/pkg/sentry/vfs"
+	"gvisor.dev/gvisor/runsc/specutils"
+
+	_ "gvisor.dev/gvisor/pkg/sentry/socket/netlink"
+	_ "gvisor.dev/gvisor/pkg/sentry/socket/netlink/route"
+	_ "gvisor.dev/gvisor/pkg/sentry/socket/netlink/uevent"
+	_ "gvisor.dev/gvisor/pkg/sentry/socket/unix"
+	_ "gvisor.dev/gvisor/pkg/sentry/syscalls/linux"
+)
+
+var initGlobal struct {
+	once sync.Once
+	err  error
+}
+
+func initProcessGlobals() error {
+	initGlobal.once.Do(func() {
+		if err := rand.Init(); err != nil {
+			initGlobal.err = fmt.Errorf("boot: 随机源: %w", err)
+			return
+		}
+		if err := usage.Init(); err != nil {
+			initGlobal.err = fmt.Errorf("boot: 内存记账: %w", err)
+		}
+	})
+	return initGlobal.err
+}
+
+type Runtime struct {
+	ID         string
+	Kernel     *kernel.Kernel
+	Spec       *specs.Spec
+	RootCreds  *auth.Credentials
+	SetupCreds *auth.Credentials
+	TaskCreds  *auth.Credentials
+	UserNS     *auth.UserNamespace
+	closed     atomic.Bool
+	mu         sync.Mutex
+	staged     bool
+	started    bool
+	paused     bool
+	exited     bool
+	exitCode   int32
+	rootMount  *vfs.MountNamespace
+	fdTable    *kernel.FDTable
+	limits     *limits.LimitSet
+	goferFDs   []int
+	initTG     *kernel.ThreadGroup
+}
+
+func newMemoryFile() (*pgalloc.MemoryFile, error) {
+	fd, err := memutil.CreateMemFD("rosetta-sentry-memory", 0)
+	if err != nil {
+		return nil, err
+	}
+	file := os.NewFile(uintptr(fd), "rosetta-sentry-memory")
+	memory, err := pgalloc.NewMemoryFile(file, pgalloc.MemoryFileOpts{})
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return memory, nil
+}
+
+func mapEntries(entries []specs.LinuxIDMapping, fallback []auth.IDMapEntry) []auth.IDMapEntry {
+	if len(entries) == 0 {
+		return fallback
+	}
+	result := make([]auth.IDMapEntry, 0, len(entries))
+	for _, entry := range entries {
+		result = append(result, auth.IDMapEntry{
+			FirstID: entry.ContainerID, FirstParentID: entry.HostID, Length: entry.Size,
+		})
+	}
+	return result
+}
+
+func containerCredentials(spec *specs.Spec) (*auth.UserNamespace, *auth.Credentials, *auth.Credentials, *auth.Credentials, error) {
+	rootNS := auth.NewRootUserNamespace()
+	rootCreds := auth.NewRootCredentials(rootNS)
+	child, err := rootCreds.NewChildUserNamespace()
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	owner := uint32(os.Getuid())
+	group := uint32(os.Getgid())
+	uidMap := []auth.IDMapEntry{
+		{FirstID: 0, FirstParentID: owner, Length: 1},
+		{FirstID: 1, FirstParentID: 100000, Length: 65535},
+		{FirstID: 65536, FirstParentID: 0, Length: 1},
+	}
+	gidMap := []auth.IDMapEntry{
+		{FirstID: 0, FirstParentID: group, Length: 1},
+		{FirstID: 1, FirstParentID: 100000, Length: 65535},
+		{FirstID: 65536, FirstParentID: 0, Length: 1},
+	}
+	if spec.Linux != nil {
+		uidMap = mapEntries(spec.Linux.UIDMappings, uidMap)
+		gidMap = mapEntries(spec.Linux.GIDMappings, gidMap)
+	}
+	ctx := auth.ContextWithCredentials(context.Background(), rootCreds)
+	if err := child.SetUIDMap(ctx, uidMap); err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("boot: UID 映射: %w", err)
+	}
+	if err := child.SetGIDMap(ctx, gidMap); err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("boot: GID 映射: %w", err)
+	}
+	user := spec.Process.User
+	kuid := child.MapToKUID(auth.UID(user.UID))
+	kgid := child.MapToKGID(auth.GID(user.GID))
+	if !kuid.Ok() || !kgid.Ok() {
+		return nil, nil, nil, nil, fmt.Errorf("boot: OCI 用户未在容器映射内")
+	}
+	extra := make([]auth.KGID, 0, len(user.AdditionalGids))
+	for _, id := range user.AdditionalGids {
+		mapped := child.MapToKGID(auth.GID(id))
+		if !mapped.Ok() {
+			return nil, nil, nil, nil, fmt.Errorf("boot: OCI 附加组未映射: %d", id)
+		}
+		extra = append(extra, mapped)
+	}
+	caps, err := specutils.Capabilities(true, spec.Process.Capabilities)
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("boot: OCI 能力: %w", err)
+	}
+	rootKUID := child.MapToKUID(0)
+	rootKGID := child.MapToKGID(0)
+	if !rootKUID.Ok() || !rootKGID.Ok() {
+		return nil, nil, nil, nil, fmt.Errorf("boot: 容器 UID/GID 0 未映射")
+	}
+	setupCaps := &auth.TaskCapabilities{
+		EffectiveCaps: auth.AllCapabilities, PermittedCaps: auth.AllCapabilities,
+		BoundingCaps: auth.AllCapabilities,
+	}
+	setup := auth.NewUserCredentials(rootKUID, rootKGID, nil, setupCaps, child)
+	task := auth.NewUserCredentials(kuid, kgid, extra, caps, child)
+	return child, rootCreds, setup, task, nil
+}
+
+// New 只装配内核对象；Stage 与 Start 使用同一 Runtime 完成 OCI 生命周期。
+func New(plat platform.Platform, spec *specs.Spec, numCPU int) (*Runtime, error) {
+	if plat == nil || spec == nil || spec.Process == nil || spec.Root == nil {
+		return nil, fmt.Errorf("boot: 缺少平台或 OCI 配置")
+	}
+	if err := initProcessGlobals(); err != nil {
+		return nil, err
+	}
+	if numCPU <= 0 {
+		numCPU = runtime.NumCPU()
+	}
+	userNS, rootCreds, setupCreds, taskCreds, err := containerCredentials(spec)
+	if err != nil {
+		return nil, err
+	}
+	stack, err := newRootNetworkNamespace(userNS)
+	if err != nil {
+		return nil, fmt.Errorf("boot: 网络命名空间: %w", err)
+	}
+	k := &kernel.Kernel{Platform: plat}
+	memory, err := newMemoryFile()
+	if err != nil {
+		return nil, fmt.Errorf("boot: 内存文件: %w", err)
+	}
+	k.SetMemoryFile(memory)
+	vdso, err := loader.PrepareVDSO(memory)
+	if err != nil {
+		memory.Destroy()
+		return nil, fmt.Errorf("boot: vDSO: %w", err)
+	}
+	timekeeper := kernel.NewTimekeeper()
+	params := kernel.NewVDSOParamPage(memory, vdso.ParamPage.FileRange())
+	timekeeper.SetClocks(sentrytime.NewCalibratedClocks(false), params)
+	if err := k.Init(kernel.InitKernelArgs{
+		FeatureSet:           cpuid.HostFeatureSet().Fixed(),
+		Timekeeper:           timekeeper,
+		RootUserNamespace:    rootCreds.UserNamespace,
+		RootNetworkNamespace: stack,
+		ApplicationCores:     uint(numCPU),
+		Vdso:                 vdso,
+		VdsoParams:           params,
+		RootUTSNamespace:     kernel.NewUTSNamespace(spec.Hostname, spec.Domainname, userNS),
+		RootIPCNamespace:     kernel.NewIPCNamespace(userNS),
+		RootPIDNamespace:     kernel.NewRootPIDNamespace(userNS),
+		MaxFDLimit:           kernel.MaxFdLimit,
+		Cgroup2FSInit:        cgroup2fs.NewFilesystem,
+	}); err != nil {
+		memory.Destroy()
+		return nil, fmt.Errorf("boot: Kernel.Init: %w", err)
+	}
+	if err := registerFilesystems(k, taskCreds); err != nil {
+		// Kernel.Release 要求所有断开挂载均已建立；部分装配状态
+		// 不能安全调用它。角色引导失败时 Service 进程负责退出。
+		return nil, err
+	}
+	return &Runtime{
+		Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: setupCreds, TaskCreds: taskCreds,
+		UserNS: userNS,
+	}, nil
+}
+
+// Close 只在所有容器任务退出后调用。
+func (r *Runtime) Close() {
+	if r != nil && r.closed.CompareAndSwap(false, true) {
+		ctx := r.Kernel.SupervisorContext()
+		if r.fdTable != nil {
+			r.fdTable.DecRef(ctx)
+		}
+		if r.rootMount != nil {
+			r.rootMount.DecRef(ctx)
+		}
+		r.Kernel.Release()
+		for _, fd := range r.goferFDs {
+			_ = unix.Close(fd)
+		}
+	}
+}

@@ -1,0 +1,318 @@
+//go:build linux || android
+
+package boot
+
+import (
+	"fmt"
+	"os"
+
+	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/host"
+	"gvisor.dev/gvisor/pkg/sentry/kernel"
+	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
+	"gvisor.dev/gvisor/pkg/sentry/limits"
+	"gvisor.dev/gvisor/runsc/specutils"
+)
+
+func defaultLimits() (*limits.LimitSet, error) {
+	set, err := limits.NewLinuxLimitSet()
+	if err != nil {
+		return nil, err
+	}
+	unlimited := limits.Limit{Cur: limits.Infinity, Max: limits.Infinity}
+	for _, kind := range []limits.LimitType{
+		limits.AS, limits.Core, limits.CPU, limits.Data, limits.FileSize,
+		limits.Locks, limits.ProcessCount, limits.Rss, limits.Rttime,
+	} {
+		set.SetUnchecked(kind, unlimited)
+	}
+	set.SetUnchecked(limits.MemoryLocked, limits.Limit{Cur: 65536, Max: 65536})
+	set.SetUnchecked(limits.MessageQueueBytes, limits.Limit{Cur: 819200, Max: 819200})
+	set.SetUnchecked(limits.Nice, limits.Limit{Cur: 0, Max: 0})
+	set.SetUnchecked(limits.NumberOfFiles, limits.Limit{Cur: 1048576, Max: 1048576})
+	set.SetUnchecked(limits.RealTimePriority, limits.Limit{Cur: 0, Max: 0})
+	set.SetUnchecked(limits.SignalsPending, limits.Limit{Cur: 0, Max: 0})
+	set.SetUnchecked(limits.Stack, limits.Limit{Cur: 8 << 20, Max: limits.Infinity})
+	return set, nil
+}
+
+func (r *Runtime) processLimits() (*limits.LimitSet, error) {
+	set, err := defaultLimits()
+	if err != nil {
+		return nil, err
+	}
+	for _, requested := range r.Spec.Process.Rlimits {
+		kind, ok := limits.FromLinuxResourceName[requested.Type]
+		if !ok || requested.Soft > requested.Hard {
+			return nil, fmt.Errorf("boot: OCI rlimit %q 非法", requested.Type)
+		}
+		set.SetUnchecked(kind, limits.Limit{Cur: requested.Soft, Max: requested.Hard})
+	}
+	return set, nil
+}
+
+func (r *Runtime) importStdio(stdio [3]int) (*kernel.FDTable, error) {
+	ctx := r.Kernel.SupervisorContext()
+	table := r.Kernel.NewFDTable()
+	for guest, source := range stdio {
+		if source < 0 {
+			table.DecRef(ctx)
+			return nil, fmt.Errorf("boot: stdio %d 描述符缺失", guest)
+		}
+		owned, err := unix.Dup(source)
+		if err != nil {
+			table.DecRef(ctx)
+			return nil, err
+		}
+		file, err := host.NewFD(ctx, r.Kernel.HostMount(), owned, &host.NewFDOptions{})
+		if err != nil {
+			_ = unix.Close(owned)
+			table.DecRef(ctx)
+			return nil, fmt.Errorf("boot: 导入 stdio %d: %w", guest, err)
+		}
+		_, err = table.NewFDAt(ctx, int32(guest), file, kernel.FDFlags{})
+		file.DecRef(ctx)
+		if err != nil {
+			table.DecRef(ctx)
+			return nil, fmt.Errorf("boot: 安装 stdio %d: %w", guest, err)
+		}
+	}
+	return table, nil
+}
+
+func processUmask(process *specs.Process) uint {
+	if process.User.Umask != nil {
+		return uint(*process.User.Umask)
+	}
+	return 0o022
+}
+
+func (r *Runtime) credentialsFor(process *specs.Process) (*auth.Credentials, error) {
+	user := process.User
+	kuid := r.UserNS.MapToKUID(auth.UID(user.UID))
+	kgid := r.UserNS.MapToKGID(auth.GID(user.GID))
+	if !kuid.Ok() || !kgid.Ok() {
+		return nil, fmt.Errorf("boot: exec 用户未映射")
+	}
+	extra := make([]auth.KGID, 0, len(user.AdditionalGids))
+	for _, id := range user.AdditionalGids {
+		mapped := r.UserNS.MapToKGID(auth.GID(id))
+		if !mapped.Ok() {
+			return nil, fmt.Errorf("boot: exec 附加组未映射: %d", id)
+		}
+		extra = append(extra, mapped)
+	}
+	caps, err := specutils.Capabilities(true, process.Capabilities)
+	if err != nil {
+		return nil, err
+	}
+	return auth.NewUserCredentials(kuid, kgid, extra, caps, r.UserNS), nil
+}
+
+// Stage 接收根与各 bind 挂载的 LISAFS 连接以及三路 stdio。
+// GoferMount 的顺序是根连接在前，之后按 OCI mounts 中 bind 项的顺序。
+func (r *Runtime) Stage(id string, gofers []GoferMount, stdio [3]int) error {
+	if id == "" || r == nil || r.Kernel == nil {
+		return fmt.Errorf("boot: 容器未装配")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.staged || r.closed.Load() {
+		return fmt.Errorf("boot: 容器已经 Stage 或已关闭")
+	}
+	if len(r.Spec.Process.Args) == 0 || r.Spec.Root.Path == "" {
+		return fmt.Errorf("boot: OCI 根或启动命令缺失")
+	}
+	mns, held, err := r.mountRoot(gofers)
+	if err != nil {
+		return err
+	}
+	ctx := r.Kernel.SupervisorContext()
+	cleanupMount := func() {
+		mns.DecRef(ctx)
+		for _, source := range held {
+			_ = unix.Close(source.FD)
+		}
+	}
+	limitSet, err := r.processLimits()
+	if err != nil {
+		cleanupMount()
+		return err
+	}
+	table, err := r.importStdio(stdio)
+	if err != nil {
+		cleanupMount()
+		return err
+	}
+	r.ID = id
+	r.rootMount = mns
+	r.fdTable = table
+	r.limits = limitSet
+	r.goferFDs = make([]int, 0, len(held))
+	for _, source := range held {
+		r.goferFDs = append(r.goferFDs, source.FD)
+	}
+	r.staged = true
+	return nil
+}
+
+// Start 创建 OCI init task 后启动 gVisor Kernel，返回 Service PID。
+func (r *Runtime) Start() (int32, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.staged || r.started || r.closed.Load() {
+		return 0, fmt.Errorf("boot: 容器未 Stage、已启动或已关闭")
+	}
+	ctx := r.Kernel.SupervisorContext()
+	r.rootMount.IncRef() // CreateProcess 成功后持有自己的引用。
+	process := r.Spec.Process
+	group, _, err := r.Kernel.CreateProcess(kernel.CreateProcessArgs{
+		Filename:         process.Args[0],
+		Argv:             process.Args,
+		Envv:             process.Env,
+		WorkingDirectory: process.Cwd,
+		Credentials:      r.TaskCreds,
+		FDTable:          r.fdTable,
+		Umask:            processUmask(process),
+		Limits:           r.limits,
+		UTSNamespace:     r.Kernel.RootUTSNamespace(),
+		IPCNamespace:     r.Kernel.RootIPCNamespace(),
+		PIDNamespace:     r.Kernel.RootPIDNamespace(),
+		MountNamespace:   r.rootMount,
+		ContainerID:      r.ID,
+		Origin:           kernel.OriginExec,
+	})
+	if err != nil {
+		r.rootMount.DecRef(ctx)
+		return 0, fmt.Errorf("boot: 创建 init task: %w", err)
+	}
+	if err := r.Kernel.Start(); err != nil {
+		return 0, fmt.Errorf("boot: 启动 Kernel: %w", err)
+	}
+	r.initTG = group
+	r.started = true
+	return int32(os.Getpid()), nil
+}
+
+func exitCode(status linux.WaitStatus) int32 {
+	if status.Signaled() {
+		return 128 + int32(status.TerminationSignal())
+	}
+	return int32(status.ExitStatus())
+}
+
+// Wait 可在 init 退出后重复调用，得到相同的退出码。
+func (r *Runtime) Wait() (int32, error) {
+	r.mu.Lock()
+	group := r.initTG
+	if r.exited {
+		code := r.exitCode
+		r.mu.Unlock()
+		return code, nil
+	}
+	r.mu.Unlock()
+	if group == nil {
+		return 0, fmt.Errorf("boot: init 尚未启动")
+	}
+	group.WaitExited()
+	code := exitCode(group.ExitStatus())
+	r.mu.Lock()
+	r.exited, r.exitCode = true, code
+	r.mu.Unlock()
+	return code, nil
+}
+
+func (r *Runtime) Signal(signo int32, all bool) error {
+	r.mu.Lock()
+	group, id := r.initTG, r.ID
+	r.mu.Unlock()
+	if group == nil {
+		return fmt.Errorf("boot: init 尚未启动")
+	}
+	info := &linux.SignalInfo{Signo: signo}
+	if !all {
+		return r.Kernel.SendExternalSignalThreadGroup(group, info)
+	}
+	r.Kernel.Pause()
+	defer r.Kernel.Unpause()
+	return r.Kernel.SendContainerSignal(id, info)
+}
+
+// Exec 在同一个 Kernel 和 mount namespace 中启动第二个 OCI 进程。
+func (r *Runtime) Exec(process *specs.Process, stdio [3]int) (int32, error) {
+	if process == nil || len(process.Args) == 0 {
+		return 0, fmt.Errorf("boot: exec 缺启动命令")
+	}
+	r.mu.Lock()
+	if !r.started || r.exited || r.closed.Load() {
+		r.mu.Unlock()
+		return 0, fmt.Errorf("boot: 容器未运行")
+	}
+	mns, id, initial, limitSet := r.rootMount, r.ID, r.Spec.Process, r.limits
+	r.mu.Unlock()
+	credentials, err := r.credentialsFor(process)
+	if err != nil {
+		return 0, err
+	}
+	fdTable, err := r.importStdio(stdio)
+	if err != nil {
+		return 0, err
+	}
+	ctx := r.Kernel.SupervisorContext()
+	defer fdTable.DecRef(ctx)
+	workingDirectory := process.Cwd
+	if workingDirectory == "" {
+		workingDirectory = initial.Cwd
+	}
+	environment := process.Env
+	if environment == nil {
+		environment = initial.Env
+	}
+	mns.IncRef()
+	group, _, err := r.Kernel.CreateProcess(kernel.CreateProcessArgs{
+		Filename:         process.Args[0],
+		Argv:             process.Args,
+		Envv:             environment,
+		WorkingDirectory: workingDirectory,
+		Credentials:      credentials,
+		FDTable:          fdTable,
+		Umask:            processUmask(process),
+		Limits:           limitSet,
+		UTSNamespace:     r.Kernel.RootUTSNamespace(),
+		IPCNamespace:     r.Kernel.RootIPCNamespace(),
+		PIDNamespace:     r.Kernel.RootPIDNamespace(),
+		MountNamespace:   mns,
+		ContainerID:      id,
+		Origin:           kernel.OriginExec,
+	})
+	if err != nil {
+		mns.DecRef(ctx)
+		return 0, fmt.Errorf("boot: 创建 exec task: %w", err)
+	}
+	group.WaitExited()
+	return exitCode(group.ExitStatus()), nil
+}
+
+func (r *Runtime) Pause() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.started || r.paused || r.exited {
+		return fmt.Errorf("boot: 容器状态不允许暂停")
+	}
+	r.Kernel.Pause()
+	r.paused = true
+	return nil
+}
+
+func (r *Runtime) Resume() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.paused || r.exited {
+		return fmt.Errorf("boot: 容器状态不允许恢复")
+	}
+	r.Kernel.Unpause()
+	r.paused = false
+	return nil
+}
