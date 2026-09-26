@@ -74,8 +74,8 @@ flowchart LR
 | 探针 | 结果 | 证明范围 |
 | --- | --- | --- |
 | `stalker_entry_probe --cold` | 退出 0；首块及第二块现场检查均 `true` | 已缓存体入口在这个固定构建中可跑；仍不是公开产品接口。 |
-| 新增负面对照 `stalker_entry_probe --cold --source-entry` | 退出 133；没有进入 syscall 回调 | 信号帧直接恢复到原始 guest 源 PC 会绕过已经启用的 Stalker。 |
-| `stalker_entry_probe --cold --bad-sp --inspect-bad-sp` | GumExceptor 报 `stp x19,lr,[sp,#-144]!` 所在地址，SP 在保护页边界 | guest 本身尚未访存，Gum 辅助代码已触发保护页；当前路径不能接受。 |
+| 新增负面对照 `stalker_entry_probe --cold --source-entry` | 连续 3 次退出 133；没有进入 syscall 回调 | 信号帧直接恢复到原始 guest 源 PC 会绕过已经启用的 Stalker。 |
+| `stalker_entry_probe --cold --bad-sp --inspect-bad-sp` | 连续 3 次 GumExceptor 报 `stp x19,lr,[sp,#-144]!` 所在地址，SP 在保护页边界 | guest 本身尚未访存，Gum 辅助代码已触发保护页；当前路径不能接受。 |
 | `stalker_interrupt_snapshot_probe` | 64 次合格现场需 88 次投递，24 次不在严格安全区；合格样本的 x16/x17 保持预设值 | 任意信号落点不能直接按 guest 现场上报。它只覆盖一个间接分支循环，未核对全 31 个通用寄存器和 FP。 |
 | `stalker_interrupt_probe` | 运行中单指令自环，失效调用 1 秒未返回，随后探针按预期退出 0 | 失效 API 不可充当立即暂停。 |
 
