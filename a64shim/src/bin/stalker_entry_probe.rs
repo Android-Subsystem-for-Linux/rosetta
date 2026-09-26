@@ -395,7 +395,14 @@ fn main() {
     println!("entry source={source:#x} body={body:#x} warm_transforms={before}");
 
     let ctx = region.cast::<abi::thread_context>();
-    fill_context(ctx, body, if guest_x18 { 0x118 } else { x18 });
+    // 负面对照：信号返回到源地址是否会自动进入已启用的 Stalker。
+    // 该选项只在设备探针中使用；正式入口仍取预编译体地址。
+    let entry_pc = if std::env::args().any(|arg| arg == "--source-entry") {
+        source
+    } else {
+        body
+    };
+    fill_context(ctx, entry_pc, if guest_x18 { 0x118 } else { x18 });
     unsafe { context_restore::enter(ctx.cast()).unwrap() };
     panic!("signal entry returned");
 }
