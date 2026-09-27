@@ -12,6 +12,7 @@ use std::{
 
 use crate::cbinding::gum;
 
+pub(crate) mod fault_sites;
 mod memory;
 
 #[cfg(feature = "direct-probes")]
@@ -50,6 +51,14 @@ thread_local! {
     static EXIT_STACK: Cell<u64> = const { Cell::new(0) };
     #[cfg(feature = "device-probes")]
     static PENDING_RESUME: Cell<ResumePending> = const { Cell::new(ResumePending { pc: 0, x17: 0, active: false }) };
+}
+
+pub(crate) fn guest_tls_slot() -> *const u64 {
+    GUEST_TLS.with(|slot| slot.as_ptr().cast_const())
+}
+
+pub(crate) fn logical_sp_slot() -> *const u64 {
+    LOGICAL_SP.with(|slot| slot.as_ptr().cast_const())
 }
 
 #[cfg(feature = "device-probes")]

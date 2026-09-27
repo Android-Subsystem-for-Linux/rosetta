@@ -28,13 +28,24 @@ use crate::{
 #[cfg(not(feature = "direct-probes"))]
 use crate::guest_memory;
 #[cfg(not(feature = "direct-probes"))]
-use core::sync::atomic::{AtomicU64, Ordering};
+use crate::{
+    binding::fault_sites,
+    cbinding::{gum, ndk_signals as ndk},
+    guest_memory::logical_address,
+};
+#[cfg(not(feature = "direct-probes"))]
+use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 const CONTEXT_STRIDE: usize = abi::ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as usize;
 const NATIVE_STACK_BYTES: usize = 256 * 1024;
 const NZCV_MASK: u64 = 0xf000_0000;
+#[cfg(not(feature = "direct-probes"))]
+const SEGV_MAPERR: i32 = 1; // Linux UAPI 的 siginfo.si_code。
 
 static WORKER: OnceLock<&'static WorkerRuntime> = OnceLock::new();
+#[cfg(not(feature = "direct-probes"))]
+static NATIVE_THREADS: [AtomicPtr<ThreadState>; 128] =
+    [const { AtomicPtr::new(ptr::null_mut()) }; 128];
 
 pub fn register_code(start: u64, len: u64) -> bool {
     WORKER
@@ -166,6 +177,14 @@ impl Drop for NativeStack {
 struct ThreadState {
     worker: &'static WorkerRuntime,
     systrap_thread_id: u32,
+    #[cfg(not(feature = "direct-probes"))]
+    native_tid: i32,
+    #[cfg(not(feature = "direct-probes"))]
+    host_x18: u64,
+    #[cfg(not(feature = "direct-probes"))]
+    logical_sp_slot: *const u64,
+    #[cfg(not(feature = "direct-probes"))]
+    guest_tls_slot: *const u64,
     entry: UnsafeCell<EntryFrame>,
     current: Cell<Option<ContextSlot>>,
     pending: Cell<Option<ContextSlot>>,
@@ -184,6 +203,129 @@ fn current_thread() -> &'static ThreadState {
     }
     // SAFETY: the thread owns this leaked Box until the process exits.
     unsafe { &*ptr }
+}
+
+#[cfg(not(feature = "direct-probes"))]
+fn registered_thread(tid: i32) -> Option<&'static ThreadState> {
+    for slot in &NATIVE_THREADS {
+        let current = slot.load(Ordering::Acquire);
+        if !current.is_null() && unsafe { (*current).native_tid } == tid {
+            return Some(unsafe { &*current });
+        }
+    }
+    None
+}
+
+#[cfg(not(feature = "direct-probes"))]
+extern "C" fn fault_resume() -> ! {
+    let thread = current_thread();
+    let stalker = thread.worker.stalker();
+    stalker.unfollow_current();
+    let next = match thread
+        .worker
+        .queue
+        .wait_next(thread.systrap_thread_id, &thread.worker.stop)
+    {
+        Ok(Some(next)) => next,
+        _ => fatal(),
+    };
+    if !stalker.follow_current() {
+        fatal();
+    }
+    thread.worker.enter(thread, next)
+}
+
+#[cfg(not(feature = "direct-probes"))]
+unsafe extern "C" fn on_guest_exception(
+    details: *mut gum::GumExceptionDetails,
+    user: *mut c_void,
+) -> i32 {
+    if details.is_null() || user.is_null() {
+        return 0;
+    }
+    let details = unsafe { &mut *details };
+    let tid = crate::sys::raw_syscall(libc::SYS_gettid as u64, [0; 6]) as i32;
+    let Some(thread) = registered_thread(tid) else {
+        return 0;
+    };
+    if !ptr::eq(thread.worker, unsafe { &*user.cast::<WorkerRuntime>() }) {
+        return 0;
+    }
+    let Some(site) = fault_sites::lookup(details.context.pc) else {
+        return 0;
+    };
+    let Some(fault_addr) = logical_address(details.memory.address as u64) else {
+        return 0;
+    };
+    let Some(current) = thread.current.get() else {
+        return 0;
+    };
+    if details.native_context.is_null()
+        || thread.logical_sp_slot.is_null()
+        || thread.guest_tls_slot.is_null()
+    {
+        return 0;
+    }
+    let uc = unsafe { &*details.native_context.cast::<ndk::ucontext_t>() };
+    let fp = uc
+        .uc_mcontext
+        .__reserved
+        .as_ptr()
+        .cast::<ndk::fpsimd_context>();
+    if unsafe { (*fp).head.magic } != ndk::FPSIMD_MAGIC
+        || unsafe { (*fp).head.size } as usize != core::mem::size_of::<ndk::fpsimd_context>()
+    {
+        return 0;
+    }
+    let shared = unsafe { &mut *current.as_ptr() };
+    for index in 0..29 {
+        shared.ptregs.regs[index] = details.context.x[index];
+    }
+    shared.ptregs.regs[29] = details.context.fp;
+    shared.ptregs.regs[30] = details.context.lr;
+    let saved = details.context.sp as *const u64;
+    shared.ptregs.regs[site.scratch_a] = unsafe { ptr::read_volatile(saved) };
+    shared.ptregs.regs[site.scratch_b] = unsafe { ptr::read_volatile(saved.add(1)) };
+    shared.ptregs.sp = unsafe { ptr::read_volatile(thread.logical_sp_slot) };
+    shared.ptregs.pc = site.source_pc;
+    // Gum 的 Linux ARM64 ucontext 解析目前把 context.nzcv 固定为零。
+    // 同步故障时以内核信号帧中的 PSTATE 为准，保留客体故障点的条件码。
+    shared.ptregs.pstate =
+        (shared.ptregs.pstate & !NZCV_MASK) | (uc.uc_mcontext.pstate & NZCV_MASK);
+    shared.fpstate_changed = 1;
+    unsafe {
+        ptr::copy_nonoverlapping(
+            ptr::addr_of!((*fp).fpsr).cast::<u8>(),
+            shared.fpstate.as_mut_ptr(),
+            8 + 32 * 16,
+        );
+    }
+    shared.tls = unsafe { ptr::read_volatile(thread.guest_tls_slot) };
+    shared.siginfo = unsafe { core::mem::zeroed() };
+    unsafe {
+        let common = &mut shared.siginfo.__bindgen_anon_1.__bindgen_anon_1;
+        common.si_signo = libc::SIGSEGV;
+        common.si_code = SEGV_MAPERR;
+        common._sifields._sigfault._addr = fault_addr as *mut c_void;
+    }
+    shared.signo = i64::from(libc::SIGSEGV);
+    shared.err = 0x9200_0007 | if site.write { 1 << 6 } else { 0 };
+    if thread
+        .worker
+        .queue
+        .complete(
+            &current,
+            thread.systrap_thread_id,
+            abi::context_state_CONTEXT_STATE_FAULT,
+        )
+        .is_err()
+    {
+        return 0;
+    }
+    details.context.pc = fault_resume as *const () as u64;
+    details.context.sp = thread._native_stack.top;
+    details.context.x[18] = thread.host_x18;
+    1
 }
 
 #[cfg(not(feature = "direct-probes"))]
@@ -360,12 +502,28 @@ fn run_thread(worker: &'static WorkerRuntime, index: usize) {
         fatal();
     };
     let stalker = worker.stalker();
+    #[cfg(not(feature = "direct-probes"))]
+    let native_tid = crate::sys::raw_syscall(libc::SYS_gettid as u64, [0; 6]) as i32;
+    #[cfg(not(feature = "direct-probes"))]
+    let host_x18 = {
+        let value: u64;
+        unsafe { asm!("mov {value}, x18", value = out(reg) value, options(nomem, nostack)) };
+        value
+    };
     if !stalker.set_native_stack(native_stack.top) {
         fatal();
     }
     let state = Box::leak(Box::new(ThreadState {
         worker,
         systrap_thread_id: index as u32,
+        #[cfg(not(feature = "direct-probes"))]
+        native_tid,
+        #[cfg(not(feature = "direct-probes"))]
+        host_x18,
+        #[cfg(not(feature = "direct-probes"))]
+        logical_sp_slot: crate::binding::logical_sp_slot(),
+        #[cfg(not(feature = "direct-probes"))]
+        guest_tls_slot: crate::binding::guest_tls_slot(),
         entry: UnsafeCell::new(EntryFrame {
             x: [0; 31],
             sp: 0,
@@ -385,6 +543,8 @@ fn run_thread(worker: &'static WorkerRuntime, index: usize) {
         _alt_stack: alt_stack,
     }));
     THREAD.with(|slot| slot.set(state));
+    #[cfg(not(feature = "direct-probes"))]
+    NATIVE_THREADS[index].store(state, Ordering::Release);
     if !stalker.follow_current() {
         fatal();
     }
@@ -465,6 +625,11 @@ pub unsafe fn start(
         if !stalker.configure_code_mapping(0, lo, hi - lo, Some(on_code_mapping_fault), user) {
             return Err("worker Gum 代码地址映射设置失败");
         }
+        let exceptor = unsafe { gum::gum_exceptor_obtain() };
+        if exceptor.is_null() {
+            return Err("worker Gum 故障入口不可用");
+        }
+        unsafe { gum::gum_exceptor_add(exceptor, Some(on_guest_exception), user) };
     }
     let mut signal_ready = false;
     for signo in 40..=63 {

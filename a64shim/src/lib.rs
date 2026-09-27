@@ -139,8 +139,9 @@ pub mod probe_abi {
     pub use crate::cbinding::ndk_signals::ucontext_t;
     pub use crate::cbinding::sysmsg::{
         ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT, MAX_GUEST_CONTEXTS, context_queue,
-        context_state_CONTEXT_STATE_NONE, context_state_CONTEXT_STATE_SYSCALL_TRAP,
-        syscall_sentry_message, syscall_stub_message, thread_context,
+        context_state_CONTEXT_STATE_FAULT, context_state_CONTEXT_STATE_NONE,
+        context_state_CONTEXT_STATE_SYSCALL_TRAP, syscall_sentry_message, syscall_stub_message,
+        thread_context,
     };
 }
 

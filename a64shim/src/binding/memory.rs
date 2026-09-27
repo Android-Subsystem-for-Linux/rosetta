@@ -2,6 +2,7 @@
 
 use core::{ffi::c_void, ptr, sync::atomic::Ordering};
 
+use super::fault_sites::{self, FaultSite};
 use super::{CallbackState, EntryLabels, LOGICAL_SP};
 use crate::cbinding::gum;
 
@@ -13,6 +14,7 @@ struct MemoryPlan {
     writeback_offset: Option<i64>,
     post_index: bool,
     access_bytes: u64,
+    write: bool,
 }
 
 fn unsigned_integer_plan(word: u32) -> MemoryPlan {
@@ -28,6 +30,7 @@ fn unsigned_integer_plan(word: u32) -> MemoryPlan {
         writeback_offset: None,
         post_index: false,
         access_bytes,
+        write: (word >> 22) & 3 == 0,
     }
 }
 
@@ -54,6 +57,7 @@ fn signed_integer_plan(word: u32) -> Option<MemoryPlan> {
         writeback_offset: writeback.then_some(displacement),
         post_index: mode == 1,
         access_bytes,
+        write: (word >> 22) & 3 == 0,
     })
 }
 
@@ -109,6 +113,89 @@ fn pair_plan(word: u32, id: u32) -> Option<MemoryPlan> {
         writeback_offset: writeback.then_some(displacement),
         post_index: mode == 1,
         access_bytes: element_bytes * 2,
+        write: (word >> 22) & 1 == 0,
+    })
+}
+
+fn gpr_bit(reg: gum::arm64_reg) -> u32 {
+    let x0 = gum::arm64_reg_ARM64_REG_X0;
+    let w0 = gum::arm64_reg_ARM64_REG_W0;
+    if (x0..=x0 + 28).contains(&reg) {
+        1u32 << (reg - x0)
+    } else if (w0..=w0 + 28).contains(&reg) {
+        1u32 << (reg - w0)
+    } else {
+        0
+    }
+}
+
+fn atomic_plan(instruction: &gum::cs_insn, word: u32) -> Option<MemoryPlan> {
+    let exclusive = (word & 0x3f00_0000) == 0x0800_0000;
+    let lse = (word & 0x3b20_0000) == 0x3820_0000;
+    if !exclusive && !lse || instruction.detail.is_null() {
+        return None;
+    }
+    let arm64 = unsafe { &(*instruction.detail).__bindgen_anon_1.arm64 };
+    if arm64.writeback {
+        return None;
+    }
+    let rn = (word >> 5) & 31;
+    let expected_base = if rn == 31 {
+        gum::arm64_reg_ARM64_REG_SP
+    } else {
+        gum::arm64_reg_ARM64_REG_X0 + rn
+    };
+    let mut used_gprs = 1u32 << rn;
+    let mut found_mem = false;
+    for operand in &arm64.operands[..usize::from(arm64.op_count).min(arm64.operands.len())] {
+        if operand.type_ == gum::arm64_op_type_ARM64_OP_REG {
+            used_gprs |= gpr_bit(unsafe { operand.__bindgen_anon_1.reg });
+        } else if operand.type_ == gum::arm64_op_type_ARM64_OP_MEM {
+            let mem = unsafe { operand.__bindgen_anon_1.mem };
+            if found_mem
+                || mem.base != expected_base
+                || mem.index != gum::arm64_reg_ARM64_REG_INVALID
+                || mem.disp != 0
+            {
+                return None;
+            }
+            found_mem = true;
+        }
+    }
+    if !found_mem {
+        return None;
+    }
+    let detail = unsafe { &*instruction.detail };
+    for reg in &detail.regs_read[..usize::from(detail.regs_read_count).min(detail.regs_read.len())]
+    {
+        used_gprs |= gpr_bit(u32::from(*reg));
+    }
+    for reg in
+        &detail.regs_write[..usize::from(detail.regs_write_count).min(detail.regs_write.len())]
+    {
+        used_gprs |= gpr_bit(u32::from(*reg));
+    }
+    let pair = matches!(
+        instruction.id,
+        gum::arm64_insn_ARM64_INS_LDXP
+            | gum::arm64_insn_ARM64_INS_LDAXP
+            | gum::arm64_insn_ARM64_INS_STXP
+            | gum::arm64_insn_ARM64_INS_STLXP
+            | gum::arm64_insn_ARM64_INS_CASP
+            | gum::arm64_insn_ARM64_INS_CASPA
+            | gum::arm64_insn_ARM64_INS_CASPL
+            | gum::arm64_insn_ARM64_INS_CASPAL
+    );
+    let access_bytes = (1u64 << ((word >> 30) & 3)) * if pair { 2 } else { 1 };
+    Some(MemoryPlan {
+        word,
+        rn,
+        used_gprs,
+        access_offset: 0,
+        writeback_offset: None,
+        post_index: false,
+        access_bytes,
+        write: lse || (word & (1 << 22)) == 0,
     })
 }
 
@@ -116,6 +203,7 @@ unsafe fn emit_memory_plan(
     writer: *mut gum::GumArm64Writer,
     state: &CallbackState,
     plan: MemoryPlan,
+    source_pc: u64,
 ) {
     let mut available = [16u32, 17, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6]
         .into_iter()
@@ -240,6 +328,16 @@ unsafe fn emit_memory_plan(
             gum::gum_arm64_writer_put_add_reg_reg_reg(writer, first_reg, first_reg, second_reg),
             0
         );
+        fault_sites::record(
+            (*writer).pc,
+            FaultSite {
+                source_pc,
+                scratch_a: first as usize,
+                scratch_b: second as usize,
+                access_bytes: plan.access_bytes,
+                write: plan.write,
+            },
+        );
         gum::gum_arm64_writer_put_instruction(writer, (plan.word & !(31 << 5)) | (first << 5));
     }
     if let Some(writeback_offset) = plan.writeback_offset {
@@ -349,9 +447,12 @@ pub(super) unsafe fn rewrite(
     instruction: &gum::cs_insn,
     word: u32,
 ) -> bool {
-    if state.code_native_base.load(Ordering::Acquire) == 0 {
+    let native_base = state.code_native_base.load(Ordering::Acquire);
+    if native_base == 0 {
         return false;
     }
+    let source_pc =
+        state.code_logical_base.load(Ordering::Acquire) + (instruction.address - native_base);
     if (word & 0x1f00_0000) == 0x1000_0000 {
         unsafe { emit_logical_pc_relative(writer, state, word, instruction.address) };
     } else if (word & 0x3f00_0000) == 0x3900_0000 {
@@ -359,20 +460,22 @@ pub(super) unsafe fn rewrite(
             // PRFM 是可忽略的提示；不把越界逻辑地址预取到宿主。
             unsafe { gum::gum_arm64_writer_put_instruction(writer, 0xd503_201f) };
         } else {
-            unsafe { emit_memory_plan(writer, state, unsigned_integer_plan(word)) };
+            unsafe { emit_memory_plan(writer, state, unsigned_integer_plan(word), source_pc) };
         }
     } else if is_pair_instruction(instruction.id) {
         if let Some(plan) = pair_plan(word, instruction.id) {
-            unsafe { emit_memory_plan(writer, state, plan) };
+            unsafe { emit_memory_plan(writer, state, plan, source_pc) };
         } else {
             unsafe { gum::gum_arm64_writer_put_brk_imm(writer, 0x437) };
         }
     } else if (word & 0x3b20_0000) == 0x3800_0000 {
         if let Some(plan) = signed_integer_plan(word) {
-            unsafe { emit_memory_plan(writer, state, plan) };
+            unsafe { emit_memory_plan(writer, state, plan, source_pc) };
         } else {
             unsafe { gum::gum_arm64_writer_put_brk_imm(writer, 0x437) };
         }
+    } else if let Some(plan) = atomic_plan(instruction, word) {
+        unsafe { emit_memory_plan(writer, state, plan, source_pc) };
     } else if (word & 0xff00_0000) == 0xd800_0000 {
         unsafe { gum::gum_arm64_writer_put_instruction(writer, 0xd503_201f) };
     } else if has_unhandled_memory_operand(instruction, word) {
