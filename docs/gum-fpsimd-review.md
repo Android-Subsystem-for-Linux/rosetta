@@ -4,6 +4,8 @@
 
 ## 实证
 
+新增独立最小探针 `stalker_vector_minimal_probe`：普通 Rust 调用进入含回边的原生 arm64 函数；Gum 仅用 `iterator_keep` 跟踪，既没有客体完整现场入口，也没有地址重写、信号或 syscall。原生执行与普通 Gum 跟踪均得到 `gum_mask=0x0`。仅在**首次编译跳转目标块**的 Transformer 回调中，依照宿主调用约定主动改写由调用方负责保存的 q16–q18，Gum 跟踪后得到 `gum_mask=0xe`，目标块的 callout 同时记录 `callout_bad=0x70000`。这把缺口限定在 Gum 从客体执行进入变换回调时的向量保存边界；不能再归咎于我们的地址重写或信号处理。
+
 同一 guest 入口用信号帧/变换前缀恢复 32 个互不相同的 Q 寄存器；执行纯用户态回边，再在安全点比较全部 32 个值。
 
 | 路径 | 结果 |
@@ -16,6 +18,8 @@
 含 ART＋Go 的 FGS PID `29359` 在原版分支路径得到同样 `bad_mask=0x70000`；PID `29402` 的块内直分支通过，PID `29435` 的逐分支保存通过。原始日志见 [4 KiB 设备日志](../tests/gum_fgs_probe/results/2026-09-27-4k-logcat.txt)。
 
 固定 tag 的 [`gumstalker-arm64.c`](https://github.com/frida/frida-gum/blob/17.17.0/gum/backend-arm64/gumstalker-arm64.c) 中，`gum_exec_block_write_prolog_helper` 的 **MINIMAL** 分支只存 q0–q7，对 `GumCpuContext.v[8:32]` 仅留空位；对应 `gum_exec_ctx_write_epilog_helper` 也只恢复 q0–q7。`gum_exec_block_write_jmp_transfer_code` 的分支慢路径使用该 MINIMAL 序言调用 C helper。AArch64 guest 的普通分支不是一次 ABI 函数调用；q16–q31 仍属于 guest 现场，不得由宿主 helper 随意改写。以上代码事实与上述 A/B 探针吻合。
+
+最小探针复现命令（4 KiB arm64 Android 设备）：构建 `a64shim` 的 `stalker_vector_minimal_probe`，推送到 `/data/local/tmp/rosetta_vector_minimal_probe`；直接运行输出 `clobber=false ... gum_mask=0x0 ... callout_bad=0x0`，加 `--clobber-in-transform` 输出 `clobber=true ... gum_mask=0xe ... callout_bad=0x70000` 并以断言失败退出。故意改写 q16–q18 只发生在宿主 Transformer 回调里，不会写入生成的 guest 代码。该回调按 AArch64 调用约定可以使用这些寄存器；跨越回调前的 guest 值应由 Stalker 保护。
 
 ## 可选处理及代价
 

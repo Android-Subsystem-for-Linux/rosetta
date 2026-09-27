@@ -83,6 +83,11 @@ name = "stalker_safe_point_probe"
 path = "src/bin/stalker_safe_point_probe.rs"
 required-features = ["direct-probes"]
 
+[[bin]]
+name = "stalker_vector_minimal_probe"
+path = "src/bin/stalker_vector_minimal_probe.rs"
+required-features = ["direct-probes"]
+
 [features]
 host-tools = ["dep:cbindgen"]
 device-probes = []

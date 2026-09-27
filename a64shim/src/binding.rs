@@ -18,6 +18,9 @@ pub mod entry_public_probe;
 #[cfg(feature = "direct-probes")]
 pub mod interrupt_safe_probe;
 
+#[cfg(feature = "direct-probes")]
+pub mod vector_minimal_probe;
+
 thread_local! {
     // Rust's thread-local storage uses the host bionic TLS. Guest TPIDR_EL0
     // is never installed into the real hardware register.

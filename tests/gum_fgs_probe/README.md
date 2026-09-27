@@ -8,7 +8,7 @@
 
 ```sh
 GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC=/Users/luke/Library/Android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android26-clang go build -buildmode=c-shared -o .tools/target/aarch64-linux-android/debug/libgoprobe.so tests/gum_fgs_probe/go_runtime/main.go
-ANDROID_NDK=/Users/luke/Library/Android/sdk/ndk/30.0.16248370 CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=/Users/luke/Library/Android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android26-clang CARGO_TARGET_DIR=.tools/target cargo build --manifest-path a64shim/Cargo.toml --locked --target aarch64-linux-android --features direct-probes --lib --bin stalker_public_entry_probe --bin stalker_safe_point_probe
+ANDROID_NDK=/Users/luke/Library/Android/sdk/ndk/30.0.16248370 CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=/Users/luke/Library/Android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android26-clang CARGO_TARGET_DIR=.tools/target cargo build --manifest-path a64shim/Cargo.toml --locked --target aarch64-linux-android --features direct-probes --lib --bin stalker_public_entry_probe --bin stalker_safe_point_probe --bin stalker_vector_minimal_probe
 ./gradlew :tests:gum_fgs_probe:assembleDebug --offline --no-daemon
 adb install -r tests/gum_fgs_probe/build/outputs/apk/debug/gum_fgs_probe-debug.apk
 ```
@@ -30,3 +30,5 @@ adb logcat -d -s GumOffsetProbe:I RosettaGumNative:I
 **预期负面对照：**`interrupt_go` 在全 32 个 Q 寄存器检查下输出 `SAFE_POINT_FAIL bad_mask=0x70000`；`interrupt_direct_go` 和 `interrupt_preserve_go` 输出 `SAFE_POINT_PASS bad_mask=0x0`。这三种模式用于区分 Gum 原版分支慢路径与公开 API 补救，不应把前者当成偶发测试失败。后者的热路径代价见 [向量状态评审](../../docs/gum-fpsimd-review.md)。
 
 Shell 原生探针可直接运行 `/data/local/tmp/rosetta_stalker_public_entry_probe --offset`、`--guard`、`--fault`、`--bench`、`--bench-pair`，以及 `/data/local/tmp/rosetta_stalker_safe_point_probe --jit`、`--two-threads`、`--poll-bench`；其执行环境没有 ART/Go，不能替代上面的 FGS 测试。
+
+向量边界最小复现另用 `stalker_vector_minimal_probe`：推送到设备后，普通运行输出 `gum_mask=0x0 callout_bad=0x0`；传 `--clobber-in-transform` 时预期输出 `gum_mask=0xe callout_bad=0x70000`，并因检查失败退出。它故意让宿主 Transformer 回调改写按 C ABI 可随意使用的 q16–q18，以检验 Gum 是否为 guest 保存这些寄存器；不需要 ART、地址重写、信号或特殊 guest 入口。源码和判断见 [向量状态评审](../../docs/gum-fpsimd-review.md)。
