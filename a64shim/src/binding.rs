@@ -5,7 +5,7 @@ use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
     sync::{
-        Mutex, RwLock,
+        Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
@@ -48,6 +48,7 @@ thread_local! {
     static ENTRY_PENDING: Cell<u64> = const { Cell::new(0) };
     static LOGICAL_SP: Cell<u64> = const { Cell::new(0) };
     static BAD_GUEST_ADDRESS: Cell<u64> = const { Cell::new(0) };
+    static INTERRUPT_FLAG_PTR: Cell<*const u32> = const { Cell::new(core::ptr::null()) };
     #[cfg(feature = "device-probes")]
     static EXIT_STACK: Cell<u64> = const { Cell::new(0) };
     #[cfg(feature = "device-probes")]
@@ -64,6 +65,10 @@ pub(crate) fn logical_sp_slot() -> *const u64 {
 
 pub(crate) fn bad_guest_address_slot() -> *const u64 {
     BAD_GUEST_ADDRESS.with(|slot| slot.as_ptr().cast_const())
+}
+
+pub(crate) fn set_interrupt_flag_ptr(flag: *const u32) {
+    INTERRUPT_FLAG_PTR.with(|slot| slot.set(flag));
 }
 
 #[cfg(feature = "device-probes")]
@@ -99,6 +104,7 @@ pub(crate) struct EntryFrame {
 struct EntryLabels {
     skip: u8,
     done: u8,
+    after: u8,
 }
 
 pub type RosettaSyscallHandler =
@@ -110,6 +116,7 @@ struct CallbackState {
     code: RwLock<Vec<CodeRange>>,
     compiled: Mutex<BTreeMap<u64, BTreeMap<u64, CompiledBlock>>>,
     entry_labels: Mutex<Vec<Box<EntryLabels>>>,
+    safe_point_handler: OnceLock<unsafe extern "C" fn(*mut gum::GumCpuContext, *mut c_void)>,
     #[cfg(feature = "device-probes")]
     exit_target: AtomicU64,
     guest_lo: AtomicU64,
@@ -281,7 +288,11 @@ unsafe fn emit_full_entry(writer: *mut gum::GumArm64Writer, frame: *const EntryF
 unsafe fn emit_conditional_entry(writer: *mut gum::GumArm64Writer, state: &CallbackState) {
     let x16 = gum::arm64_reg_ARM64_REG_X16;
     let x17 = gum::arm64_reg_ARM64_REG_X17;
-    let labels = Box::new(EntryLabels { skip: 0, done: 0 });
+    let labels = Box::new(EntryLabels {
+        skip: 0,
+        done: 0,
+        after: 0,
+    });
     let skip = core::ptr::addr_of!(labels.skip).cast::<c_void>();
     let done = core::ptr::addr_of!(labels.done).cast::<c_void>();
     state
@@ -517,6 +528,75 @@ unsafe fn emit_switch_tail(
     );
 }
 
+unsafe extern "C" fn on_safe_point(cpu: *mut gum::GumCpuContext, data: *mut c_void) {
+    let state = unsafe { &*data.cast::<CallbackState>() };
+    if let Some(handler) = state.safe_point_handler.get() {
+        unsafe { handler(cpu, state.user) };
+    }
+}
+
+unsafe fn emit_safe_point(
+    iterator: *mut gum::GumStalkerIterator,
+    writer: *mut gum::GumArm64Writer,
+    state: &CallbackState,
+) {
+    let labels = Box::new(EntryLabels {
+        skip: 0,
+        done: 0,
+        after: 0,
+    });
+    let skip = core::ptr::addr_of!(labels.skip).cast::<c_void>();
+    let done = core::ptr::addr_of!(labels.done).cast::<c_void>();
+    let after = core::ptr::addr_of!(labels.after).cast::<c_void>();
+    state
+        .entry_labels
+        .lock()
+        .expect("安全点标签表损坏")
+        .push(labels);
+    let flag_slot = INTERRUPT_FLAG_PTR.with(|slot| slot.as_ptr() as u64);
+    let x16 = gum::arm64_reg_ARM64_REG_X16;
+    let x17 = gum::arm64_reg_ARM64_REG_X17;
+    let w17 = gum::arm64_reg_ARM64_REG_W17;
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_push_reg_reg(writer, x16, x17) },
+        0
+    );
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_ldr_reg_u64(writer, x16, flag_slot) },
+        0
+    );
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_ldr_reg_reg_offset(writer, x16, x16, 0) },
+        0
+    );
+    unsafe { gum::gum_arm64_writer_put_cbz_reg_label(writer, x16, skip) };
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_ldr_reg_reg_offset(writer, w17, x16, 0) },
+        0
+    );
+    unsafe { gum::gum_arm64_writer_put_cbz_reg_label(writer, w17, skip) };
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_pop_reg_reg(writer, x16, x17) },
+        0
+    );
+    unsafe {
+        gum::gum_stalker_iterator_put_callout(
+            iterator,
+            Some(on_safe_point),
+            state as *const _ as *mut c_void,
+            None,
+        )
+    };
+    unsafe { emit_switch_tail(writer, state, after) };
+    unsafe { gum::gum_arm64_writer_put_b_label(writer, done) };
+    assert_ne!(unsafe { gum::gum_arm64_writer_put_label(writer, skip) }, 0);
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_pop_reg_reg(writer, x16, x17) },
+        0
+    );
+    assert_ne!(unsafe { gum::gum_arm64_writer_put_label(writer, done) }, 0);
+}
+
 #[allow(unused_variables, unused_assignments)] // `first` is consumed only by device probes.
 unsafe extern "C" fn transform(
     iterator: *mut gum::GumStalkerIterator,
@@ -559,6 +639,9 @@ unsafe extern "C" fn transform(
         if first && guest && ENTRY_SOURCE.with(Cell::get) == instruction.address {
             unsafe { emit_conditional_entry((*output).writer.arm64, state) };
             entry_capable = true;
+        }
+        if first && guest && state.safe_point_handler.get().is_some() {
+            unsafe { emit_safe_point(iterator, (*output).writer.arm64, state) };
         }
         #[cfg(feature = "device-probes")]
         if first && guest {
@@ -689,6 +772,13 @@ unsafe extern "C" fn transform(
 }
 
 impl Stalker {
+    pub fn configure_safe_point_handler(
+        &self,
+        handler: unsafe extern "C" fn(*mut gum::GumCpuContext, *mut c_void),
+    ) -> bool {
+        !self.started.load(Ordering::Acquire) && self._state.safe_point_handler.set(handler).is_ok()
+    }
+
     fn invalidation_from_control_thread(&self) -> bool {
         !self
             .followed
@@ -741,6 +831,7 @@ impl Stalker {
             code: RwLock::new(Vec::new()),
             compiled: Mutex::new(BTreeMap::new()),
             entry_labels: Mutex::new(Vec::new()),
+            safe_point_handler: OnceLock::new(),
             #[cfg(feature = "device-probes")]
             exit_target: AtomicU64::new(0),
             guest_lo: AtomicU64::new(0),

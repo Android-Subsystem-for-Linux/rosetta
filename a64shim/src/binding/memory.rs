@@ -221,7 +221,11 @@ unsafe fn emit_memory_plan(
         return;
     }
     let maximum = logical_base + size - plan.access_bytes;
-    let labels = Box::new(EntryLabels { skip: 0, done: 0 });
+    let labels = Box::new(EntryLabels {
+        skip: 0,
+        done: 0,
+        after: 0,
+    });
     let invalid = ptr::addr_of!(labels.skip).cast::<c_void>();
     let valid = ptr::addr_of!(labels.done).cast::<c_void>();
     state

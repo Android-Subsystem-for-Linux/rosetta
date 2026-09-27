@@ -54,6 +54,11 @@ unsafe extern "C" fn guest_a_mem_register_offset() -> ! {
 }
 
 #[unsafe(naked)]
+unsafe extern "C" fn guest_spin() -> ! {
+    core::arch::naked_asm!("1: add x0, x0, #1", "b 1b");
+}
+
+#[unsafe(naked)]
 unsafe extern "C" fn guest_a_mem_dest_x16() -> ! {
     core::arch::naked_asm!(
         "ldr x16, [x13]",
@@ -536,6 +541,7 @@ pub fn run() {
     let branch_code_fault = std::env::args().any(|arg| arg == "--branch-code-fault");
     let mem_bounds = std::env::args().any(|arg| arg == "--memory-bounds");
     let mem_unsupported = std::env::args().any(|arg| arg == "--memory-unsupported");
+    let spin_interrupt = std::env::args().any(|arg| arg == "--spin-interrupt");
     let pair =
         mem_pair || mem_pair_pre || mem_pair_post || mem_pair_sp || mem_pair_store || mem_pair_q;
     let store = mem_store || mem_store_x16 || mem_postindex;
@@ -564,6 +570,7 @@ pub fn run() {
             + usize::from(branch_code_fault)
             + usize::from(mem_bounds)
             + usize::from(mem_unsupported)
+            + usize::from(spin_interrupt)
             <= 1
     );
     let memory = std::env::args().any(|arg| arg == "--memory")
@@ -632,9 +639,15 @@ pub fn run() {
     } else {
         0
     };
-    let guest_a_words = (if tail_branch { 7 } else { 6 }) + prefix_words;
+    let guest_a_words = if spin_interrupt {
+        2
+    } else {
+        (if tail_branch { 7 } else { 6 }) + prefix_words
+    };
     let guest_b_words = if tail_branch { 5 } else { 4 };
-    let guest_a_source = if mem_adr {
+    let guest_a_source = if spin_interrupt {
+        guest_spin as *const u32
+    } else if mem_adr {
         guest_a_mem_adr as *const u32
     } else if mem_unsupported {
         guest_a_mem_register_offset as *const u32
@@ -865,6 +878,50 @@ pub fn run() {
 
     let sequence_shift = u32::from(mem_fault || code_fault);
     enqueue(queue, ctx, id, 0);
+    if spin_interrupt {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while unsafe { ptr::read_volatile(ptr::addr_of!((*ctx).acked_time)) } == 0 {
+            assert!(Instant::now() < deadline, "worker 未领取自旋上下文");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        word(unsafe { ptr::addr_of_mut!((*ctx).interrupt) }).store(1, Ordering::Release);
+        wait_state(ctx, abi::context_state_CONTEXT_STATE_FAULT);
+        unsafe {
+            assert_eq!((*ctx).ptregs.pc, guest_a_logical);
+            assert_eq!((*ctx).ptregs.sp, stack_top);
+            assert!((*ctx).ptregs.regs[0] > 0x100);
+            for index in 1..31usize {
+                let expected = if index == 11 {
+                    guest_a_logical + 12
+                } else if index == 18 {
+                    0x118
+                } else {
+                    0x100 + index as u64
+                };
+                assert_eq!((*ctx).ptregs.regs[index], expected, "自旋中断现场 x{index}");
+            }
+            assert_eq!((*ctx).ptregs.pstate & 0xf000_0000, 0x4000_0000);
+            assert_eq!(&(&(*ctx).fpstate)[..expected_fp.len()], &expected_fp);
+            assert_eq!((*ctx).tls, 0xbeef);
+            assert_eq!((*ctx).signo, i64::from(libc::SIGCHLD));
+            assert_eq!(
+                (*ctx).siginfo.__bindgen_anon_1.__bindgen_anon_1.si_signo,
+                libc::SIGCHLD
+            );
+            (*ctx).interrupt = 0;
+            (*ctx).signo = 0;
+            (*ctx).siginfo = core::mem::zeroed();
+            (*ctx).ptregs.pc = guest_b_logical;
+        }
+        enqueue(queue, ctx, id, 1);
+        wait_trap(ctx);
+        assert_eq!(unsafe { (*ctx).ptregs.pc }, guest_b_logical + 12);
+        println!(
+            "systrap queue: zero-syscall spin interrupted and resumed on another guest context"
+        );
+        std::process::exit(0);
+    }
     if mem_bounds || mem_unsupported {
         wait_state(ctx, abi::context_state_CONTEXT_STATE_FAULT);
         unsafe {
