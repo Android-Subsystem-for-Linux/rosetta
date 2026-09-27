@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <application android:label="Gum 地址探针" android:hasCode="true">
+        <property
+            android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+            android:value="测试两个 Android worker 进程的虚拟地址预留与逻辑页映射" />
+        <service
+            android:name=".OffsetProbeService$A"
+            android:process=":worker_a"
+            android:exported="true"
+            android:foregroundServiceType="specialUse" />
+        <service
+            android:name=".OffsetProbeService$B"
+            android:process=":worker_b"
+            android:exported="true"
+            android:foregroundServiceType="specialUse" />
+    </application>
+</manifest>

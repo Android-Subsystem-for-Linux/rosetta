@@ -1,0 +1,32 @@
+# 4 KiB Android FGS 专项探针
+
+该诊断 APK 有两个独立的前台 Service 进程。两者先在 ART 中各预留 256 GiB 空 memfd 虚拟窗口；测试命令可再加载仅供诊断的 Go `c-shared` 运行时及 Gum/Rust。guest 指令仍在 Service PID 的原生线程执行。探针成功后主动结束该 PID，因此这不是产品生命周期验收。
+
+## 构建
+
+从仓库根目录执行：
+
+```sh
+GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC=/Users/luke/Library/Android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android26-clang go build -buildmode=c-shared -o .tools/target/aarch64-linux-android/debug/libgoprobe.so tests/gum_fgs_probe/go_runtime/main.go
+ANDROID_NDK=/Users/luke/Library/Android/sdk/ndk/30.0.16248370 CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=/Users/luke/Library/Android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android26-clang CARGO_TARGET_DIR=.tools/target cargo build --manifest-path a64shim/Cargo.toml --locked --target aarch64-linux-android --features direct-probes --lib --bin stalker_public_entry_probe --bin stalker_safe_point_probe
+./gradlew :tests:gum_fgs_probe:assembleDebug --offline --no-daemon
+adb install -r tests/gum_fgs_probe/build/outputs/apk/debug/gum_fgs_probe-debug.apk
+```
+
+设备须是 Android ARM64、4 KiB 页；本次设备为 API 36 模拟器 `emulator-5554`。先以 `adb shell getconf PAGESIZE` 核对为 `4096`。这里的 Java `Os.memfd_create` 只在 API 30+ 可调用；**该诊断包尚未验证 API 26–29**，产品 Rust 实现不能依赖 Java 此 API。
+
+## 运行
+
+将下列命令中的 `MODE` 换成 `offset_go`、`guard_go`、`fault_go`、`entry_go`、`interrupt_go`、`interrupt_direct_go`、`interrupt_preserve_go`、`interrupt_threads_go`、`interrupt_jit_go`、`bench_raw_go`、`bench_go`、`bench_pair_go`、`poll_bench_raw_go` 或 `poll_bench_go`：
+
+```sh
+adb shell am start-foreground-service -n 'com.github.rosetta.gumprobe/.OffsetProbeService\$A' --es probe_mode MODE
+adb shell am start-foreground-service -n 'com.github.rosetta.gumprobe/.OffsetProbeService\$B' --es probe_mode MODE
+adb logcat -d -s GumOffsetProbe:I RosettaGumNative:I
+```
+
+`GumOffsetProbe` 的 `role`、`pid`、`base`、`capacity_gib` 证明进程与窗口；`RosettaGumNative` 的 `*_PASS` 是该模式的机器检查结果。Service 在记录预留结果后等待 5 秒再进入 native 探针，此时可用 `adb shell dumpsys activity services com.github.rosetta.gumprobe` 核对两者为 `isForeground=true`；本次快照在 [FGS 状态](results/2026-09-27-fgs-state.txt)。原始过滤日志在 [4 KiB 日志](results/2026-09-27-4k-logcat.txt)；包含开发期间修正前的失败记录，按时间与 PID 对照最终结果。
+
+**预期负面对照：**`interrupt_go` 在全 32 个 Q 寄存器检查下输出 `SAFE_POINT_FAIL bad_mask=0x70000`；`interrupt_direct_go` 和 `interrupt_preserve_go` 输出 `SAFE_POINT_PASS bad_mask=0x0`。这三种模式用于区分 Gum 原版分支慢路径与公开 API 补救，不应把前者当成偶发测试失败。后者的热路径代价见 [向量状态评审](../../docs/gum-fpsimd-review.md)。
+
+Shell 原生探针可直接运行 `/data/local/tmp/rosetta_stalker_public_entry_probe --offset`、`--guard`、`--fault`、`--bench`、`--bench-pair`，以及 `/data/local/tmp/rosetta_stalker_safe_point_probe --jit`、`--two-threads`、`--poll-bench`；其执行环境没有 ART/Go，不能替代上面的 FGS 测试。

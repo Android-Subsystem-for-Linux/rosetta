@@ -6,7 +6,7 @@ publish = false
 
 [lib]
 name = "a64shim"
-crate-type = ["staticlib", "rlib"]
+crate-type = ["staticlib", "rlib", "cdylib"]
 
 [[bin]]
 name = "gen_native_headers"
@@ -71,6 +71,16 @@ required-features = ["direct-probes"]
 [[bin]]
 name = "low_window_probe"
 path = "src/bin/low_window_probe.rs"
+required-features = ["direct-probes"]
+
+[[bin]]
+name = "stalker_public_entry_probe"
+path = "src/bin/stalker_public_entry_probe.rs"
+required-features = ["direct-probes"]
+
+[[bin]]
+name = "stalker_safe_point_probe"
+path = "src/bin/stalker_safe_point_probe.rs"
 required-features = ["direct-probes"]
 
 [features]

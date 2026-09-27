@@ -110,6 +110,15 @@ mod systrap;
 pub use binding::{RosettaSyscallFrame, RosettaSyscallHandler};
 
 #[cfg(feature = "direct-probes")]
+pub use binding::entry_public_probe::run_public_entry_probe;
+
+#[cfg(feature = "direct-probes")]
+pub use binding::interrupt_safe_probe::run_interrupt_safe_probe;
+
+#[cfg(feature = "direct-probes")]
+pub use binding::interrupt_safe_probe::run_poll_bench;
+
+#[cfg(feature = "direct-probes")]
 pub mod probe_abi {
     pub use crate::cbinding::gum::{GumExceptionDetails, GumExceptionHandler};
     pub use crate::cbinding::ndk_signals::ucontext_t;

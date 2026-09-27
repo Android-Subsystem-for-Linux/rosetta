@@ -39,3 +39,9 @@ pub mod ndk_signals {
 pub mod ndk_sockets {
     include!(concat!(env!("OUT_DIR"), "/ffi_ndk_sockets.rs"));
 }
+
+#[cfg(feature = "direct-probes")]
+#[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code)]
+pub mod ndk_log {
+    include!(concat!(env!("OUT_DIR"), "/ffi_ndk_log.rs"));
+}

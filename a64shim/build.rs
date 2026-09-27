@@ -76,6 +76,7 @@ fn main() {
         .allowlist_function("gum_init_embedded")
         .allowlist_function("gum_stalker_is_supported")
         .allowlist_function("gum_stalker_new")
+        .allowlist_function("gum_stalker_set_trust_threshold")
         .allowlist_function("gum_stalker_follow_me")
         .allowlist_function("gum_stalker_unfollow_me")
         .allowlist_function("gum_stalker_activate")
@@ -93,11 +94,19 @@ fn main() {
         .allowlist_function("gum_arm64_writer_put_branch_address")
         .allowlist_function("gum_arm64_writer_put_ldr_reg_u64")
         .allowlist_function("gum_arm64_writer_put_ldr_reg_reg_offset")
+        .allowlist_function("gum_arm64_writer_put_ldp_reg_reg_reg_offset")
+        .allowlist_function("gum_arm64_writer_put_stp_reg_reg_reg_offset")
+        .allowlist_function("gum_arm64_writer_put_str_reg_reg_offset")
+        .allowlist_function("gum_arm64_writer_put_mov_nzcv_reg")
+        .allowlist_function("gum_arm64_writer_put_b_label")
         .allowlist_function("gum_arm64_writer_put_push_reg_reg")
         .allowlist_function("gum_arm64_writer_put_pop_reg_reg")
         .allowlist_function("gum_arm64_writer_put_cbz_reg_label")
         .allowlist_function("gum_arm64_writer_put_label")
         .allowlist_function("gum_arm64_writer_put_add_reg_reg_imm")
+        .allowlist_function("gum_arm64_writer_put_add_reg_reg_reg")
+        .allowlist_function("gum_arm64_writer_put_sub_reg_reg_imm")
+        .allowlist_function("gum_arm64_writer_put_sub_reg_reg_reg")
         .allowlist_function("gum_arm64_writer_put_br_reg_no_auth")
         .allowlist_function("gum_arm64_writer_put_instruction")
         .allowlist_var("ARM64_REG_X0")
@@ -167,7 +176,7 @@ fn main() {
             "rosetta_ndk_sockets.h",
             "#include <sys/socket.h>\n#include <sys/uio.h>\n",
         )
-        .clang_args(clang_args)
+        .clang_args(clang_args.clone())
         .allowlist_type("msghdr")
         .allowlist_type("cmsghdr")
         .allowlist_type("iovec")
@@ -182,4 +191,17 @@ fn main() {
         .expect("从 NDK socket 头文件生成 Rust FFI")
         .write_to_file(out.join("ffi_ndk_sockets.rs"))
         .expect("写入 NDK socket FFI 生成件");
+
+    if env::var_os("CARGO_FEATURE_DIRECT_PROBES").is_some() {
+        bindgen::Builder::default()
+            .header_contents("rosetta_ndk_log.h", "#include <android/log.h>\n")
+            .clang_args(clang_args)
+            .allowlist_function("__android_log_write")
+            .allowlist_type("android_LogPriority")
+            .allowlist_var("ANDROID_LOG_INFO")
+            .generate()
+            .expect("从 NDK 头文件生成设备探针日志 FFI")
+            .write_to_file(out.join("ffi_ndk_log.rs"))
+            .expect("写入 NDK 日志 FFI 生成件");
+    }
 }
