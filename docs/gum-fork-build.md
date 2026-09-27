@@ -11,7 +11,7 @@
 | 检查 | 结果 |
 | --- | --- |
 | 最小向量探针 | 原版 Gum 的宿主回调改写 q16–q18 后，guest 检查失败；补丁库下 `gum_mask=0x0`、`callout_bad=0x0`。 |
-| 原先失败的完整现场路径 | 两个不同基址、含 ART＋Go 的 FGS worker 均为 `SAFE_POINT_PASS bad_mask=0x0`，见[设备日志](../tests/gum_fgs_probe/results/2026-09-27-fork-logcat.txt)中 PID `29835`、`29853`。 |
+| 双 FGS 目标回归 | 不同基址、含 ART＋Go 的两个 worker 均通过完整入口、栈保护页、缺页续跑、JIT 改写与地址偏移；JIT 现场的全 Q 检查 `bad_mask=0x0`。见[设备日志](../tests/gum_fgs_probe/results/2026-09-27-fork-logcat.txt)中 14:08–14:09 的结果。先前失败的普通中断路径也在两个 worker 中输出 `SAFE_POINT_PASS bad_mask=0x0`。 |
 | 构建目标 | `frida_gum_devkit`、`a64shim_archive`、`a64shim_headers` 均通过；重新构建的 devkit 头与原版头字节一致。 |
 | 完整 AAR | 本可行性分支尚无 `core/bind` 的 Go 导出入口；`rosetta_aar` 在 `gobind` 阶段报告 `no exported names`。该接线仍需在正式迁移时完成。 |
 

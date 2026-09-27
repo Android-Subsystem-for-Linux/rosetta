@@ -13,7 +13,7 @@
 | guest TPIDR | 探针将 guest `MSR TPIDR_EL0` 改写为 bionic TLS 中的虚拟值写入，将 `MRS TPIDR_EL0` 改写为虚拟值读取。两个含 ART＋Go 的 FGS 中，guest 读回正确，硬件 TPIDR 保持宿主值。 |
 | 零 syscall 中断 | 定向信号处理器只通过裸 `gettid` 查预登记原子线程槽并置标记；缓存块内联安全点在正常上下文接管现场。两个 guest 线程共用进程级 Stalker 的探针连续 11 次通过；两个含 ART＋Go 的 FGS 也通过。所测投递到安全点约 0.1–1.5 ms。**当时仅核对 q0/q31；扩展到全部向量寄存器后，原版分支路径失败，见下文。** |
 | 缺页与代码失效 | 空 memfd 的首次代码取指、数据读取分别触发真实故障；公开 GumExceptor 探针映射后从原指令续跑。两个含 ART＋Go 的异基址 FGS 均输出 `FAULT_PASS`。另在安全点停稳后改写 JIT 源码，控制线程调用公开 `invalidate_for_thread`，两 FGS 续跑均看到新指令。 |
-| 向量现场补丁 | fork 从 17.17.0 节点仅增加 Gum 最小序言/尾声对 q8–q31 的保存恢复。无地址改写的最小反例由失败变为通过；两个含 ART＋Go 的 FGS 完整 32 个 Q 检查均通过。详见[修复证据](gum-fpsimd-review.md)。 |
+| 向量现场补丁 | fork 从 17.17.0 节点仅增加 Gum 最小序言/尾声对 q8–q31 的保存恢复。无地址改写的最小反例由失败变为通过；两个含 ART＋Go 的 FGS 完整 32 个 Q 检查均通过。用 fork 构建出的 APK 再次通过双 FGS 的入口、栈边界、故障、JIT 与地址偏移回归。详见[修复证据](gum-fpsimd-review.md)。 |
 
 诊断 APK 位于 `tests/gum_fgs_probe`，其 Go `c-shared` 库只用于让 Go 运行时与 ART、Gum 同进程共处；正式构建目标仍是单 `libgojni`。测试服务在输出结果后主动结束进程，故其生命周期不是产品验收。
 
