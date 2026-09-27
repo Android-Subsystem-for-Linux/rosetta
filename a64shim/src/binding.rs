@@ -12,6 +12,8 @@ use std::{
 
 use crate::cbinding::gum;
 
+mod memory;
+
 #[cfg(feature = "direct-probes")]
 pub mod entry_public_probe;
 
@@ -98,6 +100,9 @@ struct CallbackState {
     exit_target: AtomicU64,
     guest_lo: AtomicU64,
     guest_hi: AtomicU64,
+    code_native_base: AtomicU64,
+    code_logical_base: AtomicU64,
+    code_mapping_size: AtomicU64,
     dispatch_target: AtomicU64,
     #[cfg(feature = "direct-probes")]
     guest_transforms: AtomicU64,
@@ -638,6 +643,9 @@ unsafe extern "C" fn transform(
                     Some(destroy_tls_write_site),
                 )
             };
+        } else if guest
+            && unsafe { memory::rewrite((*output).writer.arm64, state, instruction, word) }
+        {
         } else if !guest && guest_lo <= instruction.address && instruction.address < guest_hi {
             // An unregistered address in guest VA must not execute raw SVC or
             // write bionic TPIDR_EL0. The fault path will classify this trap.
@@ -727,6 +735,9 @@ impl Stalker {
             exit_target: AtomicU64::new(0),
             guest_lo: AtomicU64::new(0),
             guest_hi: AtomicU64::new(0),
+            code_native_base: AtomicU64::new(0),
+            code_logical_base: AtomicU64::new(0),
+            code_mapping_size: AtomicU64::new(0),
             dispatch_target: AtomicU64::new(0),
             #[cfg(feature = "direct-probes")]
             guest_transforms: AtomicU64::new(0),
@@ -1211,6 +1222,16 @@ impl Stalker {
                     on_fault,
                     user_data,
                 ) != 0
+            }
+            && {
+                self._state
+                    .code_logical_base
+                    .store(logical_base, Ordering::Release);
+                self._state.code_mapping_size.store(size, Ordering::Release);
+                self._state
+                    .code_native_base
+                    .store(native_base, Ordering::Release);
+                true
             }
     }
 

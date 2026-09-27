@@ -26,6 +26,259 @@ unsafe extern "C" fn guest_a() -> ! {
 }
 
 #[unsafe(naked)]
+unsafe extern "C" fn guest_a_mem() -> ! {
+    core::arch::naked_asm!(
+        "ldr x12, [x13]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_mem_dest_x16() -> ! {
+    core::arch::naked_asm!(
+        "ldr x16, [x13]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_mem_base_x16() -> ! {
+    core::arch::naked_asm!(
+        "ldr x12, [x16]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_mem_sp() -> ! {
+    core::arch::naked_asm!(
+        "ldr x12, [sp]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_mem_store() -> ! {
+    core::arch::naked_asm!(
+        "str x12, [x13]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_mem_store_x16() -> ! {
+    core::arch::naked_asm!(
+        "str x16, [x13]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_mem_adr() -> ! {
+    core::arch::naked_asm!(
+        "adr x14, 1f",
+        "1: ldr x12, [x13]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "2: b 2b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_mem_load_w() -> ! {
+    core::arch::naked_asm!(
+        "ldr w12, [x13]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_mem_load_b() -> ! {
+    core::arch::naked_asm!(
+        "ldrb w12, [x13]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_pair() -> ! {
+    core::arch::naked_asm!(
+        "ldp x12, x13, [x14]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_pair_pre() -> ! {
+    core::arch::naked_asm!(
+        "ldp x12, x13, [x14, #16]!",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_pair_post() -> ! {
+    core::arch::naked_asm!(
+        "ldp x12, x13, [x14], #16",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_pair_sp() -> ! {
+    core::arch::naked_asm!(
+        "ldp x12, x13, [sp, #-16]!",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_pair_store() -> ! {
+    core::arch::naked_asm!(
+        "stp x12, x13, [x14, #16]!",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_pair_q() -> ! {
+    core::arch::naked_asm!(
+        "ldp q0, q1, [x14]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_unscaled() -> ! {
+    core::arch::naked_asm!(
+        "ldur x12, [x13, #-8]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_preindex() -> ! {
+    core::arch::naked_asm!(
+        "ldr x12, [x13, #8]!",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_postindex() -> ! {
+    core::arch::naked_asm!(
+        "str x12, [x13], #8",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
 unsafe extern "C" fn guest_b() -> ! {
     core::arch::naked_asm!(
         "mrs x9, tpidr_el0",
@@ -70,6 +323,22 @@ fn map_guest_code(logical: u64, source: *const u32, words: usize) -> u64 {
         0
     );
     host
+}
+
+fn map_guest_data(logical: u64, value: u64) {
+    let host = guest_memory::host_address(logical, 4096).unwrap();
+    let page = unsafe {
+        libc::mmap(
+            host as *mut c_void,
+            4096,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED,
+            -1,
+            0,
+        )
+    };
+    assert_eq!(page as u64, host);
+    unsafe { page.cast::<u64>().write(value) };
 }
 
 fn map_shared(bytes: usize) -> (i32, *mut c_void) {
@@ -193,16 +462,139 @@ pub fn run() {
     let (_, logical_limit) = guest_memory::bounds().unwrap();
     println!("worker window base={host_base:#x} logical_limit={logical_limit:#x}");
     let mapped = cfg!(feature = "queue-probes");
+    let mem_dest_x16 = std::env::args().any(|arg| arg == "--memory-dest-x16");
+    let mem_base_x16 = std::env::args().any(|arg| arg == "--memory-base-x16");
+    let mem_sp = std::env::args().any(|arg| arg == "--memory-sp");
+    let mem_store = std::env::args().any(|arg| arg == "--memory-store");
+    let mem_store_x16 = std::env::args().any(|arg| arg == "--memory-store-x16");
+    let mem_adr = std::env::args().any(|arg| arg == "--memory-adr");
+    let mem_load_w = std::env::args().any(|arg| arg == "--memory-load-w");
+    let mem_load_b = std::env::args().any(|arg| arg == "--memory-load-b");
+    let mem_pair = std::env::args().any(|arg| arg == "--memory-pair");
+    let mem_pair_pre = std::env::args().any(|arg| arg == "--memory-pair-pre");
+    let mem_pair_post = std::env::args().any(|arg| arg == "--memory-pair-post");
+    let mem_pair_sp = std::env::args().any(|arg| arg == "--memory-pair-sp");
+    let mem_pair_store = std::env::args().any(|arg| arg == "--memory-pair-store");
+    let mem_pair_q = std::env::args().any(|arg| arg == "--memory-pair-q");
+    let mem_unscaled = std::env::args().any(|arg| arg == "--memory-unscaled");
+    let mem_preindex = std::env::args().any(|arg| arg == "--memory-preindex");
+    let mem_postindex = std::env::args().any(|arg| arg == "--memory-postindex");
+    let pair =
+        mem_pair || mem_pair_pre || mem_pair_post || mem_pair_sp || mem_pair_store || mem_pair_q;
+    let store = mem_store || mem_store_x16 || mem_postindex;
+    assert!(
+        usize::from(mem_dest_x16)
+            + usize::from(mem_base_x16)
+            + usize::from(mem_sp)
+            + usize::from(mem_store)
+            + usize::from(mem_store_x16)
+            + usize::from(mem_adr)
+            + usize::from(mem_load_w)
+            + usize::from(mem_load_b)
+            + usize::from(mem_pair)
+            + usize::from(mem_pair_pre)
+            + usize::from(mem_pair_post)
+            + usize::from(mem_pair_sp)
+            + usize::from(mem_pair_store)
+            + usize::from(mem_pair_q)
+            + usize::from(mem_unscaled)
+            + usize::from(mem_preindex)
+            + usize::from(mem_postindex)
+            <= 1
+    );
+    let memory = std::env::args().any(|arg| arg == "--memory")
+        || mem_dest_x16
+        || mem_base_x16
+        || mem_sp
+        || store
+        || mem_adr;
+    let memory = memory || mem_load_w || mem_load_b || pair || mem_unscaled || mem_preindex;
+    assert!(!memory || mapped);
+    const DATA_VALUE: u64 = 0x1234_5678_9abc_def0;
+    const DATA_VALUE2: u64 = 0x0fed_cba9_8765_4321;
+    let expected_value = if mem_load_b {
+        DATA_VALUE & 0xff
+    } else if mem_load_w {
+        DATA_VALUE & 0xffff_ffff
+    } else {
+        DATA_VALUE
+    };
+    let data_logical = if mem_pair_sp {
+        0x40ff0
+    } else if mem_sp {
+        0x41000
+    } else {
+        0x30000
+    };
+    if memory {
+        map_guest_data(
+            data_logical & !4095,
+            if store || pair { 0 } else { DATA_VALUE },
+        );
+        if pair && !mem_pair_store && !mem_pair_q {
+            let host = guest_memory::host_address(data_logical, 4096).unwrap();
+            let offset = if mem_pair_pre { 16 } else { 0 };
+            unsafe {
+                ((host + offset) as *mut u64).write(DATA_VALUE);
+                ((host + offset + 8) as *mut u64).write(DATA_VALUE2);
+            }
+        } else if mem_pair_q {
+            let host = guest_memory::host_address(data_logical, 32).unwrap();
+            for index in 0..32u8 {
+                unsafe { ((host + u64::from(index)) as *mut u8).write(index.wrapping_add(1)) };
+            }
+        }
+    }
     let tail_branch = !std::env::args().any(|arg| arg == "--no-tail-branch");
-    let guest_a_words = if tail_branch { 7 } else { 6 };
+    let guest_a_words =
+        (if tail_branch { 7 } else { 6 }) + usize::from(memory) + usize::from(mem_adr);
     let guest_b_words = if tail_branch { 5 } else { 4 };
+    let guest_a_source = if mem_adr {
+        guest_a_mem_adr as *const u32
+    } else if mem_unscaled {
+        guest_a_unscaled as *const u32
+    } else if mem_preindex {
+        guest_a_preindex as *const u32
+    } else if mem_postindex {
+        guest_a_postindex as *const u32
+    } else if mem_pair_store {
+        guest_a_pair_store as *const u32
+    } else if mem_pair_q {
+        guest_a_pair_q as *const u32
+    } else if mem_pair_pre {
+        guest_a_pair_pre as *const u32
+    } else if mem_pair_post {
+        guest_a_pair_post as *const u32
+    } else if mem_pair_sp {
+        guest_a_pair_sp as *const u32
+    } else if mem_pair {
+        guest_a_pair as *const u32
+    } else if mem_load_w {
+        guest_a_mem_load_w as *const u32
+    } else if mem_load_b {
+        guest_a_mem_load_b as *const u32
+    } else if mem_dest_x16 {
+        guest_a_mem_dest_x16 as *const u32
+    } else if mem_base_x16 {
+        guest_a_mem_base_x16 as *const u32
+    } else if mem_sp {
+        guest_a_mem_sp as *const u32
+    } else if mem_store_x16 {
+        guest_a_mem_store_x16 as *const u32
+    } else if mem_store {
+        guest_a_mem_store as *const u32
+    } else if memory {
+        guest_a_mem as *const u32
+    } else {
+        guest_a as *const u32
+    };
     let (guest_a_pc, guest_b_pc) = if mapped {
         (
-            map_guest_code(0x10000, guest_a as *const u32, guest_a_words),
+            map_guest_code(0x10000, guest_a_source, guest_a_words),
             map_guest_code(0x20000, guest_b as *const u32, guest_b_words),
         )
     } else {
-        (guest_a as *const () as u64, guest_b as *const () as u64)
+        (guest_a_source as u64, guest_b as *const () as u64)
     };
     let (guest_a_logical, guest_b_logical) = if mapped {
         (0x10000u64, 0x20000u64)
@@ -244,7 +636,37 @@ pub fn run() {
         (*ctx).ptregs.regs[18] = 0x118;
         (*ctx).ptregs.sp = stack_top;
         (*ctx).ptregs.pc = guest_a_logical;
-        (*ctx).ptregs.regs[11] = guest_a_logical + 12;
+        (*ctx).ptregs.regs[11] = guest_a_logical
+            + if mem_adr {
+                20
+            } else if memory {
+                16
+            } else {
+                12
+            };
+        if memory {
+            (*ctx).ptregs.regs[13] = if mem_unscaled {
+                data_logical + 8
+            } else if mem_preindex {
+                data_logical - 8
+            } else {
+                data_logical
+            };
+            if pair {
+                (*ctx).ptregs.regs[14] = data_logical;
+                if mem_pair_store {
+                    (*ctx).ptregs.regs[12] = DATA_VALUE;
+                    (*ctx).ptregs.regs[13] = DATA_VALUE2;
+                }
+            }
+            if mem_base_x16 {
+                (*ctx).ptregs.regs[16] = data_logical;
+            } else if mem_store_x16 {
+                (*ctx).ptregs.regs[16] = DATA_VALUE;
+            } else if mem_store || mem_postindex {
+                (*ctx).ptregs.regs[12] = DATA_VALUE;
+            }
+        }
         (*ctx).ptregs.pstate = 0x4000_0000;
         (&mut (*ctx).fpstate)[..4].copy_from_slice(&(1u32 << 27).to_le_bytes());
         (&mut (*ctx).fpstate)[4..8].copy_from_slice(&(1u32 << 22).to_le_bytes());
@@ -334,13 +756,91 @@ pub fn run() {
 
     enqueue(queue, ctx, id, 0);
     wait_trap(ctx);
-    assert_eq!(unsafe { (*ctx).ptregs.pc }, guest_a_logical + 8);
+    assert_eq!(
+        unsafe { (*ctx).ptregs.pc },
+        guest_a_logical
+            + if mem_adr {
+                16
+            } else if memory {
+                12
+            } else {
+                8
+            }
+    );
+    if memory {
+        if mem_pair_q {
+            for index in 0..32usize {
+                assert_eq!(unsafe { (*ctx).fpstate[8 + index] }, (index + 1) as u8);
+            }
+        } else {
+            assert_eq!(
+                unsafe {
+                    (*ctx).ptregs.regs[if mem_dest_x16 || mem_store_x16 {
+                        16
+                    } else {
+                        12
+                    }]
+                },
+                expected_value
+            );
+        }
+        if mem_base_x16 {
+            assert_eq!(unsafe { (*ctx).ptregs.regs[16] }, data_logical);
+        }
+        if mem_unscaled || mem_preindex || mem_postindex {
+            let expected = if mem_unscaled || mem_postindex {
+                data_logical + 8
+            } else {
+                data_logical
+            };
+            assert_eq!(unsafe { (*ctx).ptregs.regs[13] }, expected);
+        }
+        if mem_adr {
+            assert_eq!(unsafe { (*ctx).ptregs.regs[14] }, guest_a_logical + 4);
+        }
+        if store {
+            let host = guest_memory::host_address(data_logical, 8).unwrap();
+            assert_eq!(unsafe { (host as *const u64).read() }, DATA_VALUE);
+        }
+        if pair {
+            if !mem_pair_q {
+                assert_eq!(unsafe { (*ctx).ptregs.regs[13] }, DATA_VALUE2);
+            }
+            assert_eq!(
+                unsafe { (*ctx).ptregs.regs[14] },
+                data_logical
+                    + if mem_pair_pre || mem_pair_post || mem_pair_store {
+                        16
+                    } else {
+                        0
+                    }
+            );
+            if mem_pair_store {
+                let host = guest_memory::host_address(data_logical + 16, 16).unwrap();
+                assert_eq!(unsafe { (host as *const u64).read() }, DATA_VALUE);
+                assert_eq!(unsafe { ((host + 8) as *const u64).read() }, DATA_VALUE2);
+            }
+            if mem_pair_sp {
+                assert_eq!(unsafe { (*ctx).ptregs.sp }, data_logical);
+            }
+        }
+    }
     assert_eq!(unsafe { (*ctx).tls }, 0xbeef);
     unsafe { (*ctx).ptregs.regs[0] = 101 };
 
     enqueue(queue, ctx, id, 1);
     wait_trap(ctx);
-    assert_eq!(unsafe { (*ctx).ptregs.pc }, guest_a_logical + 20);
+    assert_eq!(
+        unsafe { (*ctx).ptregs.pc },
+        guest_a_logical
+            + if mem_adr {
+                28
+            } else if memory {
+                24
+            } else {
+                20
+            }
+    );
     assert_eq!(unsafe { (*ctx).ptregs.regs[0] }, 101);
     unsafe {
         (*ctx).ptregs.regs[0] = 202;
@@ -356,22 +856,108 @@ pub fn run() {
     assert_eq!(unsafe { (*ctx).ptregs.regs[9] }, 0xcafe);
     assert_eq!(unsafe { (*ctx).ptregs.regs[18] }, 0x118);
     assert_eq!(unsafe { (*ctx).ptregs.regs[19] }, 0x313);
-    assert_eq!(unsafe { (*ctx).fpstate[8] }, 0x44);
+    assert_eq!(
+        unsafe { (*ctx).fpstate[8] },
+        if mem_pair_q { 1 } else { 0x44 }
+    );
     assert_eq!(unsafe { (*ctx).fpstate[8 + 31 * 16] }, 0x55);
     unsafe {
         (*ctx).ptregs.regs[0] = 303;
         (*ctx).ptregs.regs[19] = 0x414;
         (*ctx).ptregs.pc = guest_a_logical;
         (*ctx).tls = 0xdead;
+        if pair {
+            (*ctx).ptregs.regs[14] = data_logical;
+            if mem_pair_sp {
+                (*ctx).ptregs.sp = 0x41000;
+            }
+        }
+        if mem_unscaled || mem_preindex || mem_postindex {
+            (*ctx).ptregs.regs[13] = if mem_unscaled {
+                data_logical + 8
+            } else if mem_preindex {
+                data_logical - 8
+            } else {
+                data_logical
+            };
+        }
     }
     enqueue(queue, ctx, id, 3);
     wait_trap(ctx);
-    assert_eq!(unsafe { (*ctx).ptregs.pc }, guest_a_logical + 8);
+    assert_eq!(
+        unsafe { (*ctx).ptregs.pc },
+        guest_a_logical
+            + if mem_adr {
+                16
+            } else if memory {
+                12
+            } else {
+                8
+            }
+    );
+    if memory {
+        if mem_pair_q {
+            for index in 0..32usize {
+                assert_eq!(unsafe { (*ctx).fpstate[8 + index] }, (index + 1) as u8);
+            }
+        } else {
+            assert_eq!(
+                unsafe {
+                    (*ctx).ptregs.regs[if mem_dest_x16 || mem_store_x16 {
+                        16
+                    } else {
+                        12
+                    }]
+                },
+                expected_value
+            );
+        }
+        if mem_base_x16 {
+            assert_eq!(unsafe { (*ctx).ptregs.regs[16] }, data_logical);
+        }
+        if mem_unscaled || mem_preindex || mem_postindex {
+            let expected = if mem_unscaled || mem_postindex {
+                data_logical + 8
+            } else {
+                data_logical
+            };
+            assert_eq!(unsafe { (*ctx).ptregs.regs[13] }, expected);
+        }
+        if mem_adr {
+            assert_eq!(unsafe { (*ctx).ptregs.regs[14] }, guest_a_logical + 4);
+        }
+        if store {
+            let host = guest_memory::host_address(data_logical, 8).unwrap();
+            assert_eq!(unsafe { (host as *const u64).read() }, DATA_VALUE);
+        }
+        if pair {
+            if !mem_pair_q {
+                assert_eq!(unsafe { (*ctx).ptregs.regs[13] }, DATA_VALUE2);
+            }
+            assert_eq!(
+                unsafe { (*ctx).ptregs.regs[14] },
+                data_logical
+                    + if mem_pair_pre || mem_pair_post || mem_pair_store {
+                        16
+                    } else {
+                        0
+                    }
+            );
+            if mem_pair_store {
+                let host = guest_memory::host_address(data_logical + 16, 16).unwrap();
+                assert_eq!(unsafe { (host as *const u64).read() }, DATA_VALUE);
+                assert_eq!(unsafe { ((host + 8) as *const u64).read() }, DATA_VALUE2);
+            }
+            if mem_pair_sp {
+                assert_eq!(unsafe { (*ctx).ptregs.sp }, data_logical);
+            }
+        }
+    }
     assert_eq!(unsafe { (*ctx).ptregs.regs[0] }, 303);
     assert_eq!(unsafe { (*ctx).ptregs.regs[19] }, 0x414);
     assert_eq!(unsafe { (*ctx).tls }, 0xdead);
     println!(
-        "systrap queue: direct syscall, mapped branch, context switch, TLS and FPSIMD passed (fds={by_fd}, mapped={mapped})"
+        "systrap queue: direct syscall, mapped branch, context switch, TLS and FPSIMD passed (fds={by_fd}, mapped={mapped}, memory={memory})"
     );
     std::process::exit(0);
 }
