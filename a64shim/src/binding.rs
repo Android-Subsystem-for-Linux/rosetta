@@ -531,13 +531,9 @@ unsafe extern "C" fn transform(
     let mut previous_guest_domain = false;
     let mut entry_capable = false;
     loop {
-        if previous_guest_domain
-            && (block_end & 4095) == 0
-            && block_end <= guest_hi
-            && !CallbackState::contains(&code, block_end)
-        {
-            // Gum reads the next source instruction in iterator_next(). End
-            // this block before it speculatively touches an unregistered page.
+        if previous_guest_domain && (block_end & 4095) == 0 && block_end <= guest_hi {
+            // Gum 会在 iterator_next() 里读下一条源指令。先结束当前页，
+            // 让冷路径校验下一页，再交给解码器。
             unsafe {
                 gum::gum_stalker_iterator_set_continuation(iterator, block_end as *const c_void)
             };
@@ -1242,6 +1238,30 @@ impl Stalker {
                     .store(native_base, Ordering::Release);
                 true
             }
+    }
+
+    #[cfg(not(feature = "direct-probes"))]
+    pub fn configure_code_validator(
+        &self,
+        validate: gum::GumStalkerCodeAddressValidate,
+        user_data: *mut c_void,
+    ) -> bool {
+        if self.started.load(Ordering::Acquire) {
+            return false;
+        }
+        unsafe {
+            gum::gum_stalker_set_code_address_validator(self.gum.as_ptr(), validate, user_data) != 0
+        }
+    }
+
+    #[cfg(not(feature = "direct-probes"))]
+    pub fn is_registered_code(&self, native_pc: u64) -> bool {
+        let code = self
+            ._state
+            .code
+            .read()
+            .expect("guest code registry poisoned");
+        CallbackState::contains(&code, native_pc)
     }
 
     #[cfg(feature = "device-probes")]

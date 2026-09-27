@@ -518,6 +518,8 @@ pub fn run() {
     let mem_atomic = std::env::args().any(|arg| arg == "--memory-atomic");
     let mem_swp = std::env::args().any(|arg| arg == "--memory-swp");
     let mem_fault = std::env::args().any(|arg| arg == "--memory-fault");
+    let code_fault = std::env::args().any(|arg| arg == "--code-fault");
+    let branch_code_fault = std::env::args().any(|arg| arg == "--branch-code-fault");
     let pair =
         mem_pair || mem_pair_pre || mem_pair_post || mem_pair_sp || mem_pair_store || mem_pair_q;
     let store = mem_store || mem_store_x16 || mem_postindex;
@@ -542,6 +544,8 @@ pub fn run() {
             + usize::from(mem_atomic)
             + usize::from(mem_swp)
             + usize::from(mem_fault)
+            + usize::from(code_fault)
+            + usize::from(branch_code_fault)
             <= 1
     );
     let memory = std::env::args().any(|arg| arg == "--memory")
@@ -656,8 +660,16 @@ pub fn run() {
     };
     let (guest_a_pc, guest_b_pc) = if mapped {
         (
-            map_guest_code(0x10000, guest_a_source, guest_a_words),
-            map_guest_code(0x20000, guest_b as *const u32, guest_b_words),
+            if code_fault {
+                guest_memory::host_address(0x10000, 4).unwrap()
+            } else {
+                map_guest_code(0x10000, guest_a_source, guest_a_words)
+            },
+            if branch_code_fault {
+                guest_memory::host_address(0x20000, 4).unwrap()
+            } else {
+                map_guest_code(0x20000, guest_b as *const u32, guest_b_words)
+            },
         )
     } else {
         (guest_a_source as u64, guest_b as *const () as u64)
@@ -703,7 +715,11 @@ pub fn run() {
         (*ctx).ptregs.regs[18] = 0x118;
         (*ctx).ptregs.sp = stack_top;
         (*ctx).ptregs.pc = guest_a_logical;
-        (*ctx).ptregs.regs[11] = guest_a_logical + 12 + (prefix_words as u64 * 4);
+        (*ctx).ptregs.regs[11] = if branch_code_fault {
+            guest_b_logical
+        } else {
+            guest_a_logical + 12 + (prefix_words as u64 * 4)
+        };
         if memory {
             (*ctx).ptregs.regs[13] = if mem_unscaled {
                 data_logical + 8
@@ -824,8 +840,28 @@ pub fn run() {
         0
     );
 
-    let sequence_shift = u32::from(mem_fault);
+    let sequence_shift = u32::from(mem_fault || code_fault);
     enqueue(queue, ctx, id, 0);
+    if code_fault {
+        wait_state(ctx, abi::context_state_CONTEXT_STATE_FAULT);
+        unsafe {
+            assert_eq!((*ctx).ptregs.pc, guest_a_logical);
+            assert_eq!((*ctx).ptregs.sp, stack_top);
+            assert_eq!((*ctx).ptregs.pstate & 0xf000_0000, 0x4000_0000);
+            assert_eq!((*ctx).tls, 0xbeef);
+            assert_eq!((*ctx).signo, i64::from(libc::SIGSEGV));
+            let common = &(*ctx).siginfo.__bindgen_anon_1.__bindgen_anon_1;
+            assert_eq!(common._sifields._sigfault._addr as u64, guest_a_logical);
+            assert_eq!((*ctx).err & (0x3f << 26), 0x20 << 26);
+        }
+        map_guest_code(0x10000, guest_a_source, guest_a_words);
+        unsafe {
+            (*ctx).signo = 0;
+            (*ctx).siginfo = core::mem::zeroed();
+            (*ctx).err = 0;
+        }
+        enqueue(queue, ctx, id, 1);
+    }
     if mem_fault {
         wait_state(ctx, abi::context_state_CONTEXT_STATE_FAULT);
         unsafe {
@@ -938,6 +974,45 @@ pub fn run() {
     unsafe { (*ctx).ptregs.regs[0] = 101 };
 
     enqueue(queue, ctx, id, 1 + sequence_shift);
+    if branch_code_fault {
+        wait_state(ctx, abi::context_state_CONTEXT_STATE_FAULT);
+        unsafe {
+            assert_eq!((*ctx).ptregs.pc, guest_b_logical);
+            assert_eq!((*ctx).ptregs.sp, stack_top);
+            for index in 0..31usize {
+                let expected = if index == 0 {
+                    101
+                } else if index == 8 {
+                    172
+                } else if index == 11 {
+                    guest_b_logical
+                } else if index == 18 {
+                    0x118
+                } else {
+                    0x100 + index as u64
+                };
+                assert_eq!((*ctx).ptregs.regs[index], expected, "取指故障现场 x{index}");
+            }
+            assert_eq!((*ctx).ptregs.pstate & 0xf000_0000, 0x4000_0000);
+            assert_eq!(&(&(*ctx).fpstate)[..expected_fp.len()], &expected_fp);
+            assert_eq!((*ctx).tls, 0xbeef);
+            let common = &(*ctx).siginfo.__bindgen_anon_1.__bindgen_anon_1;
+            assert_eq!(common._sifields._sigfault._addr as u64, guest_b_logical);
+            assert_eq!((*ctx).err & (0x3f << 26), 0x20 << 26);
+        }
+        map_guest_code(0x20000, guest_b as *const u32, guest_b_words);
+        unsafe {
+            (*ctx).signo = 0;
+            (*ctx).siginfo = core::mem::zeroed();
+            (*ctx).err = 0;
+        }
+        enqueue(queue, ctx, id, 2 + sequence_shift);
+        wait_trap(ctx);
+        assert_eq!(unsafe { (*ctx).ptregs.pc }, guest_b_logical + 12);
+        assert_eq!(unsafe { (*ctx).ptregs.regs[9] }, 0xbeef);
+        println!("systrap queue: branch code fault, page repair and retry passed");
+        std::process::exit(0);
+    }
     wait_trap(ctx);
     assert_eq!(
         unsafe { (*ctx).ptregs.pc },

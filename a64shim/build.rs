@@ -14,7 +14,10 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
 
     println!("cargo:rerun-if-changed={}", header.display());
-    println!("cargo:rerun-if-changed={}", gum.join("libfrida-gum.a").display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        gum.join("libfrida-gum.a").display()
+    );
     println!("cargo:rerun-if-changed={}", sysmsg_header.display());
     println!(
         "cargo:rerun-if-changed={}",
@@ -85,6 +88,7 @@ fn main() {
         .allowlist_function("gum_stalker_new")
         .allowlist_function("gum_stalker_set_code_address_mapping")
         .allowlist_function("gum_stalker_set_code_address_fault_observer")
+        .allowlist_function("gum_stalker_set_code_address_validator")
         .allowlist_function("gum_stalker_set_trust_threshold")
         .allowlist_function("gum_stalker_follow_me")
         .allowlist_function("gum_stalker_unfollow_me")

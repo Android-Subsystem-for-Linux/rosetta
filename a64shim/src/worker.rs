@@ -41,6 +41,8 @@ const NATIVE_STACK_BYTES: usize = 256 * 1024;
 const NZCV_MASK: u64 = 0xf000_0000;
 #[cfg(not(feature = "direct-probes"))]
 const SEGV_MAPERR: i32 = 1; // Linux UAPI 的 siginfo.si_code。
+#[cfg(not(feature = "direct-probes"))]
+const GUM_EXCEPTION_BREAKPOINT: u32 = 7; // GumExceptionType 的公开枚举值。
 
 static WORKER: OnceLock<&'static WorkerRuntime> = OnceLock::new();
 #[cfg(not(feature = "direct-probes"))]
@@ -217,6 +219,33 @@ fn registered_thread(tid: i32) -> Option<&'static ThreadState> {
 }
 
 #[cfg(not(feature = "direct-probes"))]
+fn can_fetch_first_instruction(host_pc: u64) -> bool {
+    // 只在完整现场入口探测首条指令。跨进程读接口在页面不可读或空
+    // memfd 越界时返回错误，不让 Gum 的解码器先触发无法回译的信号。
+    let mut instruction = 0u32;
+    let local = libc::iovec {
+        iov_base: ptr::addr_of_mut!(instruction).cast(),
+        iov_len: 4,
+    };
+    let remote = libc::iovec {
+        iov_base: host_pc as usize as *mut c_void,
+        iov_len: 4,
+    };
+    let pid = crate::sys::raw_syscall(libc::SYS_getpid as u64, [0; 6]);
+    crate::sys::raw_syscall(
+        libc::SYS_process_vm_readv as u64,
+        [
+            pid as u64,
+            ptr::addr_of!(local) as u64,
+            1,
+            ptr::addr_of!(remote) as u64,
+            1,
+            0,
+        ],
+    ) == 4
+}
+
+#[cfg(not(feature = "direct-probes"))]
 extern "C" fn fault_resume() -> ! {
     let thread = current_thread();
     let stalker = thread.worker.stalker();
@@ -251,11 +280,26 @@ unsafe extern "C" fn on_guest_exception(
     if !ptr::eq(thread.worker, unsafe { &*user.cast::<WorkerRuntime>() }) {
         return 0;
     }
-    let Some(site) = fault_sites::lookup(details.context.pc) else {
-        return 0;
+    let code_target = if details.type_ == GUM_EXCEPTION_BREAKPOINT {
+        thread.code_fault_target.swap(u64::MAX, Ordering::AcqRel)
+    } else {
+        u64::MAX
     };
-    let Some(fault_addr) = logical_address(details.memory.address as u64) else {
-        return 0;
+    let site = if code_target == u64::MAX {
+        match fault_sites::lookup(details.context.pc) {
+            Some(site) => Some(site),
+            None => return 0,
+        }
+    } else {
+        None
+    };
+    let fault_addr = if code_target == u64::MAX {
+        match logical_address(details.memory.address as u64) {
+            Some(address) => address,
+            None => return 0,
+        }
+    } else {
+        code_target
     };
     let Some(current) = thread.current.get() else {
         return 0;
@@ -283,11 +327,13 @@ unsafe extern "C" fn on_guest_exception(
     }
     shared.ptregs.regs[29] = details.context.fp;
     shared.ptregs.regs[30] = details.context.lr;
-    let saved = details.context.sp as *const u64;
-    shared.ptregs.regs[site.scratch_a] = unsafe { ptr::read_volatile(saved) };
-    shared.ptregs.regs[site.scratch_b] = unsafe { ptr::read_volatile(saved.add(1)) };
+    if let Some(site) = site {
+        let saved = details.context.sp as *const u64;
+        shared.ptregs.regs[site.scratch_a] = unsafe { ptr::read_volatile(saved) };
+        shared.ptregs.regs[site.scratch_b] = unsafe { ptr::read_volatile(saved.add(1)) };
+    }
     shared.ptregs.sp = unsafe { ptr::read_volatile(thread.logical_sp_slot) };
-    shared.ptregs.pc = site.source_pc;
+    shared.ptregs.pc = site.map_or(code_target, |site| site.source_pc);
     // Gum 的 Linux ARM64 ucontext 解析目前把 context.nzcv 固定为零。
     // 同步故障时以内核信号帧中的 PSTATE 为准，保留客体故障点的条件码。
     shared.ptregs.pstate =
@@ -309,7 +355,11 @@ unsafe extern "C" fn on_guest_exception(
         common._sifields._sigfault._addr = fault_addr as *mut c_void;
     }
     shared.signo = i64::from(libc::SIGSEGV);
-    shared.err = 0x9200_0007 | if site.write { 1 << 6 } else { 0 };
+    shared.err = if let Some(site) = site {
+        0x9200_0007 | if site.write { 1 << 6 } else { 0 }
+    } else {
+        0x8200_0007
+    };
     if thread
         .worker
         .queue
@@ -335,6 +385,18 @@ unsafe extern "C" fn on_code_mapping_fault(source: u64, target: u64, _data: *mut
     thread.code_fault_target.store(target, Ordering::Release);
 }
 
+#[cfg(not(feature = "direct-probes"))]
+unsafe extern "C" fn validate_guest_code(native_target: u64, user: *mut c_void) -> i32 {
+    if user.is_null() || guest_memory::logical_address(native_target).is_none() {
+        return 0;
+    }
+    let worker = unsafe { &*user.cast::<WorkerRuntime>() };
+    i32::from(
+        worker.stalker().is_registered_code(native_target)
+            && can_fetch_first_instruction(native_target),
+    )
+}
+
 fn fatal() -> ! {
     // A broken guest executor cannot continue safely. The Service shell sees
     // process death and releases its owner lock; no guest child survives.
@@ -346,7 +408,43 @@ impl WorkerRuntime {
         self.stalker.get().copied().unwrap_or_else(|| fatal())
     }
 
-    fn enter(&self, thread: &ThreadState, slot: ContextSlot) -> ! {
+    fn enter(&self, thread: &ThreadState, mut slot: ContextSlot) -> ! {
+        loop {
+            #[cfg(not(feature = "direct-probes"))]
+            {
+                let shared = unsafe { &mut *slot.as_ptr() };
+                let pc = shared.ptregs.pc;
+                let host = guest_memory::host_address(pc, 4);
+                if host.is_none_or(|address| !can_fetch_first_instruction(address)) {
+                    shared.signo = i64::from(libc::SIGSEGV);
+                    shared.siginfo = unsafe { core::mem::zeroed() };
+                    unsafe {
+                        let common = &mut shared.siginfo.__bindgen_anon_1.__bindgen_anon_1;
+                        common.si_signo = libc::SIGSEGV;
+                        common.si_code = SEGV_MAPERR;
+                        common._sifields._sigfault._addr = pc as *mut c_void;
+                    }
+                    shared.err = 0x8200_0007;
+                    if self
+                        .queue
+                        .complete(
+                            &slot,
+                            thread.systrap_thread_id,
+                            abi::context_state_CONTEXT_STATE_FAULT,
+                        )
+                        .is_err()
+                    {
+                        fatal();
+                    }
+                    slot = match self.queue.wait_next(thread.systrap_thread_id, &self.stop) {
+                        Ok(Some(next)) => next,
+                        _ => fatal(),
+                    };
+                    continue;
+                }
+            }
+            break;
+        }
         thread.current.set(Some(slot));
         thread.pending.set(None);
         let stalker = self.stalker();
@@ -538,7 +636,7 @@ fn run_thread(worker: &'static WorkerRuntime, index: usize) {
         #[cfg(not(feature = "direct-probes"))]
         code_fault_source: AtomicU64::new(0),
         #[cfg(not(feature = "direct-probes"))]
-        code_fault_target: AtomicU64::new(0),
+        code_fault_target: AtomicU64::new(u64::MAX),
         _native_stack: native_stack,
         _alt_stack: alt_stack,
     }));
@@ -624,6 +722,9 @@ pub unsafe fn start(
         }
         if !stalker.configure_code_mapping(0, lo, hi - lo, Some(on_code_mapping_fault), user) {
             return Err("worker Gum 代码地址映射设置失败");
+        }
+        if !stalker.configure_code_validator(Some(validate_guest_code), user) {
+            return Err("worker Gum 代码页校验设置失败");
         }
         let exceptor = unsafe { gum::gum_exceptor_obtain() };
         if exceptor.is_null() {
