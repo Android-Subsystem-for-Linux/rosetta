@@ -2,13 +2,19 @@ use std::{env, path::PathBuf};
 
 fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let gum = root.join("../third_party/frida-gum/android-arm64");
+    println!("cargo:rerun-if-env-changed=ROSETTA_GUM_DEVKIT");
+    let gum = env::var_os("ROSETTA_GUM_DEVKIT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            root.join("../third_party/frida-gum/build/rosetta-android-arm64/gum/devkit")
+        });
     let header = gum.join("frida-gum.h");
     let sysmsg_header = root.join("abi/gvisor/sysmsg_abi.h");
     let sysmsg_include = root.join("abi/gvisor");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
 
     println!("cargo:rerun-if-changed={}", header.display());
+    println!("cargo:rerun-if-changed={}", gum.join("libfrida-gum.a").display());
     println!("cargo:rerun-if-changed={}", sysmsg_header.display());
     println!(
         "cargo:rerun-if-changed={}",

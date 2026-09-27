@@ -34,8 +34,13 @@ fn main() {
         "rosetta_stalker_clear_switch_probe".to_owned(),
     ];
 
+    let shim = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("定位 a64shim 源码");
+
     cbindgen::Builder::new()
-        .with_crate(env!("CARGO_MANIFEST_DIR"))
+        .with_crate(shim)
         .with_config(config)
         .generate()
         .expect("根据 Rust 导出生成 C ABI")

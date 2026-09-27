@@ -7,13 +7,16 @@
 从仓库根目录执行：
 
 ```sh
+git submodule update --init --recursive third_party/frida-gum
+cmake -S core -B .tools/cmake-gum-probe -G Ninja -DCMAKE_TOOLCHAIN_FILE=/Users/luke/Library/Android/sdk/ndk/30.0.16248370/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26
+cmake --build .tools/cmake-gum-probe --target frida_gum_devkit
 GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC=/Users/luke/Library/Android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android26-clang go build -buildmode=c-shared -o .tools/target/aarch64-linux-android/debug/libgoprobe.so tests/gum_fgs_probe/go_runtime/main.go
 ANDROID_NDK=/Users/luke/Library/Android/sdk/ndk/30.0.16248370 CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=/Users/luke/Library/Android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android26-clang CARGO_TARGET_DIR=.tools/target cargo build --manifest-path a64shim/Cargo.toml --locked --target aarch64-linux-android --features direct-probes --lib --bin stalker_public_entry_probe --bin stalker_safe_point_probe --bin stalker_vector_minimal_probe
 ./gradlew :tests:gum_fgs_probe:assembleDebug --offline --no-daemon
 adb install -r tests/gum_fgs_probe/build/outputs/apk/debug/gum_fgs_probe-debug.apk
 ```
 
-设备须是 Android ARM64、4 KiB 页；本次设备为 API 36 模拟器 `emulator-5554`。先以 `adb shell getconf PAGESIZE` 核对为 `4096`。这里的 Java `Os.memfd_create` 只在 API 30+ 可调用；**该诊断包尚未验证 API 26–29**，产品 Rust 实现不能依赖 Java 此 API。
+构建机还需安装 Android NDK r29，供固定 fork 使用的 Frida 官方构建链调用；应用及 Rust 仍使用上面指定的 NDK r30。Frida 的版本锁定依赖缓存放在其源码树的忽略目录 `deps/`，生成件放在 `build/rosetta-android-arm64/`，均不提交。设备须是 Android ARM64、4 KiB 页；本次设备为 API 36 模拟器 `emulator-5554`。先以 `adb shell getconf PAGESIZE` 核对为 `4096`。这里的 Java `Os.memfd_create` 只在 API 30+ 可调用；**该诊断包尚未验证 API 26–29**，产品 Rust 实现不能依赖 Java 此 API。
 
 ## 运行
 
@@ -27,8 +30,8 @@ adb logcat -d -s GumOffsetProbe:I RosettaGumNative:I
 
 `GumOffsetProbe` 的 `role`、`pid`、`base`、`capacity_gib` 证明进程与窗口；`RosettaGumNative` 的 `*_PASS` 是该模式的机器检查结果。Service 在记录预留结果后等待 5 秒再进入 native 探针，此时可用 `adb shell dumpsys activity services com.github.rosetta.gumprobe` 核对两者为 `isForeground=true`；本次快照在 [FGS 状态](results/2026-09-27-fgs-state.txt)。原始过滤日志在 [4 KiB 日志](results/2026-09-27-4k-logcat.txt)；包含开发期间修正前的失败记录，按时间与 PID 对照最终结果。
 
-**预期负面对照：**`interrupt_go` 在全 32 个 Q 寄存器检查下输出 `SAFE_POINT_FAIL bad_mask=0x70000`；`interrupt_direct_go` 和 `interrupt_preserve_go` 输出 `SAFE_POINT_PASS bad_mask=0x0`。这三种模式用于区分 Gum 原版分支慢路径与公开 API 补救，不应把前者当成偶发测试失败。后者的热路径代价见 [向量状态评审](../../docs/gum-fpsimd-review.md)。
+固定 fork 下，`interrupt_go` 在全 32 个 Q 寄存器检查后应输出 `SAFE_POINT_PASS bad_mask=0x0`；原版 Gum 的失败对照保存在 [旧日志](results/2026-09-27-4k-logcat.txt)。`interrupt_direct_go` 和 `interrupt_preserve_go` 仍是诊断路径，不进入正式热路径。依据见 [向量状态修复](../../docs/gum-fpsimd-review.md)。
 
 Shell 原生探针可直接运行 `/data/local/tmp/rosetta_stalker_public_entry_probe --offset`、`--guard`、`--fault`、`--bench`、`--bench-pair`，以及 `/data/local/tmp/rosetta_stalker_safe_point_probe --jit`、`--two-threads`、`--poll-bench`；其执行环境没有 ART/Go，不能替代上面的 FGS 测试。
 
-向量边界最小复现另用 `stalker_vector_minimal_probe`：推送到设备后，普通运行输出 `gum_mask=0x0 callout_bad=0x0`；传 `--clobber-in-transform` 时预期输出 `gum_mask=0xe callout_bad=0x70000`，并因检查失败退出。它故意让宿主 Transformer 回调改写按 C ABI 可随意使用的 q16–q18，以检验 Gum 是否为 guest 保存这些寄存器；不需要 ART、地址重写、信号或特殊 guest 入口。源码和判断见 [向量状态评审](../../docs/gum-fpsimd-review.md)。
+向量边界最小复现另用 `stalker_vector_minimal_probe`：固定 fork 下，普通运行和 `--clobber-in-transform` 均应输出 `gum_mask=0x0 callout_bad=0x0`。它故意让宿主 Transformer 回调改写按 C ABI 可随意使用的 q16–q18，以检验 Gum 是否为 guest 保存这些寄存器；原版 Gum 的失败值为 `gum_mask=0xe callout_bad=0x70000`。源码和判断见 [向量状态修复](../../docs/gum-fpsimd-review.md)。

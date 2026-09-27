@@ -60,7 +60,7 @@ set(AAR "${GO_ROOT}/build/aar/core.aar")
 set(SOURCES_JAR "${GO_ROOT}/build/aar/core-sources.jar")
 set(SHIM_A "${CMAKE_BINARY_DIR}/a64shim/staged/liba64shim.a")
 set(SHIM_INCLUDE "${CMAKE_BINARY_DIR}/a64shim/generated")
-set(FRIDA_A "${REPO_ROOT}/third_party/frida-gum/android-arm64/libfrida-gum.a")
+set(FRIDA_A "${FRIDA_GUM_DEVKIT}/libfrida-gum.a")
 
 add_custom_target(rosetta_aar
   COMMAND "${CMAKE_COMMAND}"

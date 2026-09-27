@@ -9,11 +9,6 @@ name = "a64shim"
 crate-type = ["staticlib", "rlib", "cdylib"]
 
 [[bin]]
-name = "gen_native_headers"
-path = "src/bin/gen_native_headers.rs"
-required-features = ["host-tools"]
-
-[[bin]]
 name = "stalker_probe"
 path = "src/bin/stalker_probe.rs"
 required-features = ["device-probes"]
@@ -89,12 +84,10 @@ path = "src/bin/stalker_vector_minimal_probe.rs"
 required-features = ["direct-probes"]
 
 [features]
-host-tools = ["dep:cbindgen"]
 device-probes = []
 direct-probes = []
 
 [dependencies]
-cbindgen = { version = "0.29", optional = true }
 libc = "0.2"
 
 [build-dependencies]

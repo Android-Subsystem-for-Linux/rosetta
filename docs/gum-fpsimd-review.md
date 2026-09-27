@@ -1,6 +1,6 @@
-# Gum ARM64 向量现场：需要评审的接缝
+# Gum ARM64 向量现场修复
 
-**结论范围：Frida Gum 17.17.0、Android ARM64 4 KiB 模拟器。** 这是具体正确性缺陷，不是“Frida 路线逻辑上不可行”的证明。未修改 `third_party/frida-gum`，未建立 Gum fork。
+**结论范围：Frida Gum 17.17.0、Android ARM64 4 KiB 模拟器。** 原版 Gum 的具体保存缺口已由 [固定 fork 补丁](https://github.com/LukeXeon/frida-gum/commit/cce0cf883bfaa68a4134380d882f64723485091a) 修复，并通过下面的目标探针。这不等于完整地址平移或 baseline 已验收。
 
 ## 实证
 
@@ -26,9 +26,7 @@
 | 选项 | 收益 | 代价和仍需验证 |
 | --- | --- | --- |
 | **A：只用公开 API，在所有可能进入 Gum helper 的分支前后自行保存 q8–q31** | 不维护 Gum 改动；具体探针已证明可恢复正确性 | 每个相关分支移动 384 字节向量状态，还需给所有动态目标添加安全的条件恢复。相同约 50 ms 紧循环里，完成轮数约为块内直分支方案的 **1/5–1/6**。这对 Wine/DXVK 是重大性能风险，但整体负载尚未测。 |
-| **B：在固定 Gum release 上给 MINIMAL 序言/尾声补齐 q8–q31 保存恢复** | 只在 Gum 进入慢 helper 时保存；回填后的热分支有机会保持原速。上游代码已为 32 个向量寄存器留出上下文布局 | 需要维护、构建和升级一个明确的 Gum 补丁；还须审计 FPCR/FPSR、PSTATE 与所有慢路径，并在 FGS/Box64 JIT 上量化成本。此处只提出方案，尚未实施或验证。 |
+| **B：在固定 Gum release 上给 MINIMAL 序言/尾声补齐 q8–q31 保存恢复** | 已实施；最小探针与两个含 ART＋Go 的 FGS worker 均通过完整 Q 检查 | 需维护固定 fork；其他寄存器状态、故障路径与真实程序性能仍须验证。 |
 | **C：公开 writer 自行降低全部 guest 分支** | 已知同块回边可正确且快速 | 间接目标、条件分支、跨块缓存与失效会逐步变成自己的 DBT 后端；偏离复用 Stalker 的初衷。 |
 
-**建议评审 B 作为下一项针对性验证**，条件是仅从固定 Gum tag 起做可复核的小补丁，先验证全 FPSIMD 和热路径成本，再决定是否长期维护。若不接受 Gum 补丁，A 仍可继续，但应先在 Wine/Box64 代表负载上验证其成本。systrap 备份继续保留。
-
-若选择 B，首个可复核补丁的范围很窄：MINIMAL 序言把目前“存 q0–q7、为 q8–q31 留空”的循环改为存满 q0–q31；配对尾声把“只恢复 q0–q7”改为恢复全部 32 个 Q。`GumCpuContext` 已经为 32 个 Q 分配了空间，故不需改公开结构体或 systrap 协议。随后单独检查 FPCR/FPSR 与其他 PSTATE 位，并复跑本报告的双 FGS 负/正对照、JIT、栈边界和缓存命中基准。Gum 后端本身是 C 实现，这一处修复无法通过在 Rust 侧多写 FFI 来替代；正式产品的其余 shim 抽象仍由 Rust 承担。
+已采用 B：fork 的 `rosetta` 分支只修改 `gumstalker-arm64.c` 的最小序言和尾声，将原来为 q8–q31 留空的区域改为真实保存和恢复。公开结构体、systrap 协议与 syscall callout 均未改变。原版最小探针在宿主回调改写 q16–q18 时输出 `gum_mask=0xe`，补丁版输出 `gum_mask=0x0`；原来失败的完整现场探针在两个不同基址、含 ART＋Go 的 FGS worker 中均输出 `SAFE_POINT_PASS bad_mask=0x0`。同一 50 ms 自旋探针的迭代数为约 2,400 万和 2,800 万，明显高于逐分支公开 API 保存方案的约 470 万；这是探针结果，不代表 Wine/DXVK 性能。后续仍须审计 FPCR/FPSR、其余 PSTATE、故障续跑及完整指令覆盖。systrap 备份继续保留。

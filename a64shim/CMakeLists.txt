@@ -6,6 +6,39 @@ if(NOT ANDROID OR NOT CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
 endif()
 
 get_filename_component(ROSETTA_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+set(FRIDA_GUM_SOURCE "${ROSETTA_ROOT}/third_party/frida-gum")
+set(FRIDA_GUM_BUILD "${FRIDA_GUM_SOURCE}/build/rosetta-android-arm64")
+set(FRIDA_GUM_DEVKIT "${FRIDA_GUM_BUILD}/gum/devkit")
+if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  set(FRIDA_GUM_DEVKIT "${FRIDA_GUM_DEVKIT}" PARENT_SCOPE)
+endif()
+set(FRIDA_GUM_DEPS "${FRIDA_GUM_SOURCE}/deps")
+if(DEFINED ENV{ANDROID_NDK_ROOT} AND NOT "$ENV{ANDROID_NDK_ROOT}" STREQUAL "")
+  set(FRIDA_GUM_NDK "$ENV{ANDROID_NDK_ROOT}")
+else()
+  get_filename_component(ROSETTA_NDK_DIR "${CMAKE_ANDROID_NDK}" DIRECTORY)
+  set(FRIDA_GUM_NDK "${ROSETTA_NDK_DIR}/29.0.14033849")
+endif()
+if(NOT EXISTS "${FRIDA_GUM_NDK}/source.properties")
+  message(FATAL_ERROR "Frida Gum 17.17.0 需要 Android NDK r29；请安装或设置 ANDROID_NDK_ROOT")
+endif()
+file(STRINGS "${FRIDA_GUM_NDK}/source.properties" FRIDA_GUM_NDK_VERSION
+     REGEX "^Pkg.Revision[ \t]*=[ \t]*29\\.")
+if(NOT FRIDA_GUM_NDK_VERSION)
+  message(FATAL_ERROR "Frida Gum 17.17.0 需要 Android NDK r29：${FRIDA_GUM_NDK}")
+endif()
+find_program(FRIDA_GUM_NINJA ninja REQUIRED)
+add_custom_target(frida_gum_devkit
+  COMMAND "${CMAKE_COMMAND}"
+          "-DFRIDA_SOURCE=${FRIDA_GUM_SOURCE}"
+          "-DFRIDA_BUILD=${FRIDA_GUM_BUILD}"
+          "-DFRIDA_DEPS=${FRIDA_GUM_DEPS}"
+          "-DFRIDA_NDK=${FRIDA_GUM_NDK}"
+          "-DFRIDA_NINJA=${FRIDA_GUM_NINJA}"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildFridaGum.cmake"
+  BYPRODUCTS "${FRIDA_GUM_DEVKIT}/frida-gum.h"
+             "${FRIDA_GUM_DEVKIT}/libfrida-gum.a"
+  VERBATIM)
 add_subdirectory("${ROSETTA_ROOT}/third_party/corrosion"
                  "${CMAKE_CURRENT_BINARY_DIR}/corrosion")
 
@@ -14,6 +47,8 @@ corrosion_import_crate(
   CRATES a64shim
   CRATE_TYPES staticlib
   LOCKED)
+corrosion_set_env_vars(a64shim "ROSETTA_GUM_DEVKIT=${FRIDA_GUM_DEVKIT}")
+add_dependencies(_cargo-build_a64shim frida_gum_devkit)
 
 set(SHIM_ARCHIVE "${CMAKE_CURRENT_BINARY_DIR}/staged/liba64shim.a")
 add_custom_command(
@@ -34,13 +69,13 @@ add_custom_command(
   COMMAND "${CMAKE_COMMAND}" -E make_directory
           "${CMAKE_CURRENT_BINARY_DIR}/generated"
   COMMAND "${CMAKE_COMMAND}" -E env
-          "ANDROID_NDK=${CMAKE_ANDROID_NDK}"
           "CARGO_TARGET_DIR=${CMAKE_CURRENT_BINARY_DIR}/cargo-host"
           cargo run --quiet --locked
-          --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml"
-          --features host-tools --bin gen_native_headers --
+          --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/tools/headergen/Cargo.toml" --
           "${CMAKE_CURRENT_BINARY_DIR}/generated"
-  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml"
-          "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.lock" ${SHIM_RUST_SOURCES}
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/headergen/Cargo.toml"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tools/headergen/Cargo.lock"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tools/headergen/src/main.rs"
+          "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml" ${SHIM_RUST_SOURCES}
   VERBATIM)
 add_custom_target(a64shim_headers DEPENDS "${SHIM_HEADER}")
