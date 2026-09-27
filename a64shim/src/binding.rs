@@ -1,6 +1,6 @@
 //! Gum 的类型和函数来自 bindgen；本层只处理所有权与回调时序。
 
-use core::{ffi::c_void, ptr::NonNull};
+use core::{ffi::c_void, mem::offset_of, ptr::NonNull};
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
@@ -28,6 +28,10 @@ thread_local! {
     static SWITCH_PENDING: Cell<u64> = const { Cell::new(0) };
     static NATIVE_STACK_TOP: Cell<u64> = const { Cell::new(0) };
     static HOST_X18: Cell<u64> = const { Cell::new(0) };
+    static ENTRY_SOURCE: Cell<u64> = const { Cell::new(0) };
+    static ENTRY_FRAME: Cell<*const EntryFrame> = const { Cell::new(core::ptr::null()) };
+    static ENTRY_PENDING: Cell<u64> = const { Cell::new(0) };
+    static LOGICAL_SP: Cell<u64> = const { Cell::new(0) };
     #[cfg(feature = "device-probes")]
     static EXIT_STACK: Cell<u64> = const { Cell::new(0) };
     #[cfg(feature = "device-probes")]
@@ -52,6 +56,23 @@ pub struct RosettaSyscallFrame {
     pub v: [[u8; 16]; 32],
 }
 
+/// 只在原生调度线程与目标客体块之间使用；SP 保留为逻辑值。
+#[repr(C, align(16))]
+pub(crate) struct EntryFrame {
+    pub x: [u64; 31],
+    pub sp: u64,
+    pub pc: u64,
+    pub nzcv: u64,
+    pub fpsr: u64,
+    pub fpcr: u64,
+    pub v: [[u8; 16]; 32],
+}
+
+struct EntryLabels {
+    skip: u8,
+    done: u8,
+}
+
 pub type RosettaSyscallHandler =
     Option<unsafe extern "C" fn(*mut RosettaSyscallFrame, *mut c_void)>;
 
@@ -60,6 +81,7 @@ struct CallbackState {
     user: *mut c_void,
     code: RwLock<Vec<CodeRange>>,
     compiled: Mutex<BTreeMap<u64, BTreeMap<u64, CompiledBlock>>>,
+    entry_labels: Mutex<Vec<Box<EntryLabels>>>,
     #[cfg(feature = "device-probes")]
     exit_target: AtomicU64,
     guest_lo: AtomicU64,
@@ -80,8 +102,10 @@ struct CodeRange {
 #[derive(Clone, Copy)]
 struct CompiledBlock {
     end: u64,
+    #[cfg(feature = "direct-probes")]
     body: u64,
     valid: bool,
+    entry_capable: bool,
 }
 
 impl CallbackState {
@@ -93,6 +117,7 @@ impl CallbackState {
     #[cfg(not(feature = "direct-probes"))]
     fn record_guest_transform(&self) {}
 
+    #[cfg(feature = "direct-probes")]
     fn initial_body_pc(output: *mut gum::GumStalkerOutput) -> u64 {
         unsafe { (*(*output).writer.arm64).pc }
     }
@@ -147,6 +172,133 @@ fn gum_register(index: u32) -> gum::arm64_reg {
     }
 }
 
+/// 在 Stalker 已跟踪的目标块入口恢复客体寄存器。硬件 SP 始终保留原生栈。
+unsafe fn emit_full_entry(writer: *mut gum::GumArm64Writer, frame: *const EntryFrame) {
+    let x16 = gum::arm64_reg_ARM64_REG_X16;
+    let x9 = gum_register(9);
+    // 固定 Gum 17.17.0 公开 GumArm64IndexMode 的 signed-offset 值。
+    let signed_offset: gum::GumArm64IndexMode = 2;
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_ldr_reg_u64(writer, x16, frame as u64) },
+        0
+    );
+    for (offset, msr) in [
+        (offset_of!(EntryFrame, nzcv), 0u32),
+        (offset_of!(EntryFrame, fpsr), 0xd51b_4429u32),
+        (offset_of!(EntryFrame, fpcr), 0xd51b_4409u32),
+    ] {
+        assert_ne!(
+            unsafe { gum::gum_arm64_writer_put_ldr_reg_reg_offset(writer, x9, x16, offset as u64) },
+            0,
+        );
+        if msr == 0 {
+            unsafe { gum::gum_arm64_writer_put_mov_nzcv_reg(writer, x9) };
+        } else {
+            unsafe { gum::gum_arm64_writer_put_instruction(writer, msr) };
+        }
+    }
+    for index in 0..16u32 {
+        assert_ne!(
+            unsafe {
+                gum::gum_arm64_writer_put_ldp_reg_reg_reg_offset(
+                    writer,
+                    gum::arm64_reg_ARM64_REG_Q0 + 2 * index,
+                    gum::arm64_reg_ARM64_REG_Q0 + 2 * index + 1,
+                    x16,
+                    (offset_of!(EntryFrame, v) + 32 * index as usize) as i64,
+                    signed_offset,
+                )
+            },
+            0,
+        );
+    }
+    for index in [0u32, 2, 4, 6, 8, 10, 12, 14, 18, 20, 22, 24, 26, 28] {
+        assert_ne!(
+            unsafe {
+                gum::gum_arm64_writer_put_ldp_reg_reg_reg_offset(
+                    writer,
+                    gum_register(index),
+                    gum_register(index + 1),
+                    x16,
+                    (8 * index) as i64,
+                    signed_offset,
+                )
+            },
+            0,
+        );
+    }
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_ldr_reg_reg_offset(writer, gum_register(30), x16, 240) },
+        0,
+    );
+    // 最后才恢复 x16；无 writeback，读取基址和写回 x16/x17 同指令完成。
+    assert_ne!(
+        unsafe {
+            gum::gum_arm64_writer_put_ldp_reg_reg_reg_offset(
+                writer,
+                x16,
+                gum_register(17),
+                x16,
+                128,
+                signed_offset,
+            )
+        },
+        0,
+    );
+}
+
+unsafe fn emit_conditional_entry(writer: *mut gum::GumArm64Writer, state: &CallbackState) {
+    let x16 = gum::arm64_reg_ARM64_REG_X16;
+    let x17 = gum::arm64_reg_ARM64_REG_X17;
+    let labels = Box::new(EntryLabels { skip: 0, done: 0 });
+    let skip = core::ptr::addr_of!(labels.skip).cast::<c_void>();
+    let done = core::ptr::addr_of!(labels.done).cast::<c_void>();
+    state
+        .entry_labels
+        .lock()
+        .expect("entry label registry poisoned")
+        .push(labels);
+    let pending = ENTRY_PENDING.with(|slot| slot.as_ptr() as u64);
+    let frame = ENTRY_FRAME.with(Cell::get);
+    assert!(!frame.is_null());
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_push_reg_reg(writer, x16, x17) },
+        0
+    );
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_ldr_reg_u64(writer, x16, pending) },
+        0
+    );
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_ldr_reg_reg_offset(writer, x17, x16, 0) },
+        0
+    );
+    unsafe { gum::gum_arm64_writer_put_cbz_reg_label(writer, x17, skip) };
+    assert_ne!(
+        unsafe {
+            gum::gum_arm64_writer_put_str_reg_reg_offset(
+                writer,
+                gum::arm64_reg_ARM64_REG_XZR,
+                x16,
+                0,
+            )
+        },
+        0,
+    );
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_pop_reg_reg(writer, x16, x17) },
+        0
+    );
+    unsafe { emit_full_entry(writer, frame) };
+    unsafe { gum::gum_arm64_writer_put_b_label(writer, done) };
+    assert_ne!(unsafe { gum::gum_arm64_writer_put_label(writer, skip) }, 0);
+    assert_ne!(
+        unsafe { gum::gum_arm64_writer_put_pop_reg_reg(writer, x16, x17) },
+        0
+    );
+    assert_ne!(unsafe { gum::gum_arm64_writer_put_label(writer, done) }, 0);
+}
+
 pub struct Stalker {
     gum: NonNull<gum::GumStalker>,
     transformer: NonNull<gum::GumStalkerTransformer>,
@@ -164,6 +316,7 @@ unsafe impl Send for Stalker {}
 unsafe impl Sync for Stalker {}
 
 const _: () = {
+    assert!(core::mem::size_of::<EntryFrame>() == 800);
     assert!(core::mem::size_of::<RosettaSyscallFrame>() == 784);
     assert!(core::mem::size_of::<gum::GumCpuContext>() == 784);
     assert!(core::mem::offset_of!(gum::GumCpuContext, x) == 24);
@@ -232,9 +385,10 @@ unsafe extern "C" fn on_syscall(context: *mut gum::GumCpuContext, data: *mut c_v
     let site = unsafe { &*data.cast::<SyscallSite>() };
     let state = unsafe { &*site.state };
     let cpu = unsafe { &mut *context };
+    let logical_sp = LOGICAL_SP.with(Cell::get);
     let mut frame = RosettaSyscallFrame {
         pc: site.source_pc,
-        sp: cpu.sp,
+        sp: if logical_sp == 0 { cpu.sp } else { logical_sp },
         nzcv: cpu.nzcv,
         x: [0; 31],
         v: [[0; 16]; 32],
@@ -252,7 +406,11 @@ unsafe extern "C" fn on_syscall(context: *mut gum::GumCpuContext, data: *mut c_v
     {
         cpu.pc = frame.pc;
     }
-    cpu.sp = frame.sp;
+    if logical_sp == 0 {
+        cpu.sp = frame.sp;
+    } else {
+        LOGICAL_SP.with(|slot| slot.set(frame.sp));
+    }
     cpu.nzcv = frame.nzcv;
     cpu.x.copy_from_slice(&frame.x[..29]);
     cpu.fp = frame.x[29];
@@ -260,38 +418,6 @@ unsafe extern "C" fn on_syscall(context: *mut gum::GumCpuContext, data: *mut c_v
     for (dst, src) in cpu.v.iter_mut().zip(frame.v.iter()) {
         dst.q = *src;
     }
-}
-
-#[cfg(all(target_arch = "aarch64", target_os = "android"))]
-#[inline(never)]
-extern "C" fn native_stack_top() -> u64 {
-    NATIVE_STACK_TOP.with(Cell::get)
-}
-
-/// Gum 已保存 guest 寄存器；回调仅借 guest 栈 32 字节保存调用参数，
-/// 随即换到本线程原生栈。等待 sentry 的过程不消耗 guest 栈。
-#[cfg(all(target_arch = "aarch64", target_os = "android"))]
-#[unsafe(naked)]
-unsafe extern "C" fn on_syscall_native(_context: *mut gum::GumCpuContext, _data: *mut c_void) {
-    core::arch::naked_asm!(
-        "stp x0, x1, [sp, #-32]!",
-        "str x30, [sp, #16]",
-        "bl {stack}",
-        "mov x3, sp",
-        "ldp x1, x2, [sp]",
-        "ldr x30, [sp, #16]",
-        "mov sp, x0",
-        "stp x3, x30, [sp, #-16]!",
-        "mov x0, x1",
-        "mov x1, x2",
-        "bl {handler}",
-        "ldp x3, x30, [sp], #16",
-        "mov sp, x3",
-        "add sp, sp, #32",
-        "ret",
-        stack = sym native_stack_top,
-        handler = sym on_syscall,
-    );
 }
 
 /// syscall callout 正常返回后才判断是否切换，避免跳过 Gum 的收尾。
@@ -367,6 +493,7 @@ unsafe extern "C" fn transform(
     data: *mut c_void,
 ) {
     let state = unsafe { &*data.cast::<CallbackState>() };
+    #[cfg(feature = "direct-probes")]
     let body_pc = CallbackState::initial_body_pc(output);
     let code = state.code.read().expect("guest code registry poisoned");
     let guest_lo = state.guest_lo.load(Ordering::Acquire);
@@ -376,6 +503,7 @@ unsafe extern "C" fn transform(
     let mut block_start = None;
     let mut block_end = 0;
     let mut previous_guest = false;
+    let mut entry_capable = false;
     loop {
         if previous_guest && (block_end & 4095) == 0 && !CallbackState::contains(&code, block_end) {
             // Gum reads the next source instruction in iterator_next(). End
@@ -394,6 +522,10 @@ unsafe extern "C" fn transform(
             block_start = Some(instruction.address);
         }
         block_end = instruction.address + u64::from(instruction.size);
+        if first && guest && ENTRY_SOURCE.with(Cell::get) == instruction.address {
+            unsafe { emit_conditional_entry((*output).writer.arm64, state) };
+            entry_capable = true;
+        }
         #[cfg(feature = "device-probes")]
         if first && guest {
             let site = Box::new(RestoreSite {
@@ -426,24 +558,10 @@ unsafe extern "C" fn transform(
                 source_pc: instruction.address,
             });
             let site = Box::into_raw(site);
-            let callback: gum::GumStalkerCallout = {
-                #[cfg(all(target_arch = "aarch64", target_os = "android"))]
-                {
-                    if state.dispatch_target.load(Ordering::Acquire) != 0 {
-                        Some(on_syscall_native)
-                    } else {
-                        Some(on_syscall)
-                    }
-                }
-                #[cfg(not(all(target_arch = "aarch64", target_os = "android")))]
-                {
-                    Some(on_syscall)
-                }
-            };
             unsafe {
                 gum::gum_stalker_iterator_put_callout(
                     iterator,
-                    callback,
+                    Some(on_syscall),
                     site.cast(),
                     Some(destroy_site),
                 );
@@ -523,8 +641,10 @@ unsafe extern "C" fn transform(
                     start,
                     CompiledBlock {
                         end: block_end,
+                        #[cfg(feature = "direct-probes")]
                         body: body_pc,
                         valid: true,
+                        entry_capable,
                     },
                 );
         }
@@ -583,6 +703,7 @@ impl Stalker {
             user,
             code: RwLock::new(Vec::new()),
             compiled: Mutex::new(BTreeMap::new()),
+            entry_labels: Mutex::new(Vec::new()),
             #[cfg(feature = "device-probes")]
             exit_target: AtomicU64::new(0),
             guest_lo: AtomicU64::new(0),
@@ -754,6 +875,62 @@ impl Stalker {
         GUEST_TLS.with(Cell::get)
     }
 
+    pub fn set_logical_sp(&self, value: u64) -> bool {
+        if value == 0 {
+            return false;
+        }
+        LOGICAL_SP.with(|slot| slot.set(value));
+        true
+    }
+
+    /// 在已跟踪的原生线程上，让公开的普通调用进入目标客体块。
+    /// 已编译但缺少入口前缀的块只在当前线程停稳后重编译。
+    pub fn prepare_public_entry(&self, source: u64, frame: *const EntryFrame) -> bool {
+        let tid = current_tid();
+        if source & 3 != 0
+            || frame.is_null()
+            || !self._state.is_guest_code(source)
+            || !self
+                .followed
+                .lock()
+                .expect("followed thread registry poisoned")
+                .contains(&tid)
+        {
+            return false;
+        }
+        ENTRY_SOURCE.with(|slot| slot.set(source));
+        ENTRY_FRAME.with(|slot| slot.set(frame));
+        ENTRY_PENDING.with(|slot| slot.set(1));
+        let status = self
+            ._state
+            .compiled
+            .lock()
+            .expect("guest block registry poisoned")
+            .get(&tid)
+            .and_then(|blocks| blocks.get(&source))
+            .copied();
+        self.deactivate_current();
+        match status {
+            None => unsafe {
+                gum::gum_stalker_prefetch(self.gum.as_ptr(), source as *const c_void, 1)
+            },
+            Some(block) if !block.valid || !block.entry_capable => unsafe {
+                gum::gum_stalker_recompile(self.gum.as_ptr(), source as *const c_void)
+            },
+            Some(_) => {}
+        }
+        self.activate_current(source);
+        let ready = self
+            ._state
+            .compiled
+            .lock()
+            .expect("guest block registry poisoned")
+            .get(&tid)
+            .and_then(|blocks| blocks.get(&source))
+            .is_some_and(|block| block.valid && block.entry_capable);
+        ready
+    }
+
     #[cfg(feature = "direct-probes")]
     pub fn guest_transform_count(&self) -> u64 {
         self._state.guest_transforms.load(Ordering::Acquire)
@@ -802,6 +979,7 @@ impl Stalker {
 
     /// 在当前已跟踪线程的原生调度段准备完整现场入口。
     /// 失效过的块先重编译；尚未编译的块只在 Stalker 停用期间预取。
+    #[cfg(feature = "direct-probes")]
     pub fn prepare_entry(&self, source: u64) -> Option<u64> {
         let tid = current_tid();
         if source & 3 != 0

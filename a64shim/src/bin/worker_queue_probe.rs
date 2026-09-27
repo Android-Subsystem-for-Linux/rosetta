@@ -299,6 +299,18 @@ fn main() {
     assert_eq!(unsafe { (*ctx).ptregs.regs[19] }, 0x313);
     assert_eq!(unsafe { (*ctx).fpstate[8] }, 0x44);
     assert_eq!(unsafe { (*ctx).fpstate[8 + 31 * 16] }, 0x55);
+    unsafe {
+        (*ctx).ptregs.regs[0] = 303;
+        (*ctx).ptregs.regs[19] = 0x414;
+        (*ctx).ptregs.pc = guest_a as *const () as u64;
+        (*ctx).tls = 0xdead;
+    }
+    enqueue(queue, ctx, id, 3);
+    wait_trap(ctx);
+    assert_eq!(unsafe { (*ctx).ptregs.pc }, guest_a as *const () as u64 + 8);
+    assert_eq!(unsafe { (*ctx).ptregs.regs[0] }, 303);
+    assert_eq!(unsafe { (*ctx).ptregs.regs[19] }, 0x414);
+    assert_eq!(unsafe { (*ctx).tls }, 0xdead);
     println!("systrap queue: direct syscall, context switch, TLS and FPSIMD passed (fds={by_fd})");
     std::process::exit(0);
 }

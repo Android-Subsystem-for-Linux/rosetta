@@ -33,6 +33,8 @@ public abstract class OffsetProbeService extends Service {
     private static native void runInterruptNative(long base, int kind);
     private static native void runFaultNative(long base);
     private static native void runEntryNative();
+    private static native void runCallEntryNative();
+    private static native void runCallOffsetEntryNative(long base);
     private static native void runGuardNative(long base);
     private static native void runPollBenchNative(long base, boolean raw);
 
@@ -124,6 +126,10 @@ public abstract class OffsetProbeService extends Service {
                     runGuardNative(base);
                 } else if ("entry".equals(mode)) {
                     runEntryNative();
+                } else if ("entry_call".equals(mode)) {
+                    runCallEntryNative();
+                } else if ("entry_call_offset".equals(mode)) {
+                    runCallOffsetEntryNative(base);
                 } else if ("fault".equals(mode)) {
                     runFaultNative(base);
                 } else if ("interrupt".equals(mode) || "interrupt_jit".equals(mode)

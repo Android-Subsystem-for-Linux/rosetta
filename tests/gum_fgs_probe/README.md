@@ -20,7 +20,7 @@ adb install -r tests/gum_fgs_probe/build/outputs/apk/debug/gum_fgs_probe-debug.a
 
 ## 运行
 
-将下列命令中的 `MODE` 换成 `offset_go`、`guard_go`、`fault_go`、`entry_go`、`interrupt_go`、`interrupt_direct_go`、`interrupt_preserve_go`、`interrupt_threads_go`、`interrupt_jit_go`、`bench_raw_go`、`bench_go`、`bench_pair_go`、`poll_bench_raw_go` 或 `poll_bench_go`：
+将下列命令中的 `MODE` 换成 `offset_go`、`guard_go`、`fault_go`、`entry_go`、`entry_call_go`、`entry_call_offset_go`、`interrupt_go`、`interrupt_direct_go`、`interrupt_preserve_go`、`interrupt_threads_go`、`interrupt_jit_go`、`bench_raw_go`、`bench_go`、`bench_pair_go`、`poll_bench_raw_go` 或 `poll_bench_go`：
 
 ```sh
 adb shell am start-foreground-service -n 'com.github.rosetta.gumprobe/.OffsetProbeService\$A' --es probe_mode MODE
@@ -31,6 +31,8 @@ adb logcat -d -s GumOffsetProbe:I RosettaGumNative:I
 `GumOffsetProbe` 的 `role`、`pid`、`base`、`capacity_gib` 证明进程与窗口；`RosettaGumNative` 的 `*_PASS` 是该模式的机器检查结果。Service 在记录预留结果后等待 5 秒再进入 native 探针，此时可用 `adb shell dumpsys activity services com.github.rosetta.gumprobe` 核对两者为 `isForeground=true`；本次快照在 [FGS 状态](results/2026-09-27-fgs-state.txt)。原始过滤日志在 [4 KiB 日志](results/2026-09-27-4k-logcat.txt)；包含开发期间修正前的失败记录，按时间与 PID 对照最终结果。
 
 固定 fork 下，`interrupt_go` 在全 32 个 Q 寄存器检查后应输出 `SAFE_POINT_PASS bad_mask=0x0`；原版 Gum 的失败对照保存在 [旧日志](results/2026-09-27-4k-logcat.txt)。`interrupt_direct_go` 和 `interrupt_preserve_go` 仍是诊断路径，不进入正式热路径。依据见 [向量状态修复](../../docs/gum-fpsimd-review.md)。
+
+`entry_call_go` 使用 Stalker 跟踪下的普通原生调用进入 guest，`entry_call_offset_go` 再将该入口接到两个不同基址的低逻辑地址客体；两者不读取 Gum 缓存体地址。双 FGS 结果在[补丁库日志](results/2026-09-27-fork-logcat.txt)。
 
 Shell 原生探针可直接运行 `/data/local/tmp/rosetta_stalker_public_entry_probe --offset`、`--guard`、`--fault`、`--bench`、`--bench-pair`，以及 `/data/local/tmp/rosetta_stalker_safe_point_probe --jit`、`--two-threads`、`--poll-bench`；其执行环境没有 ART/Go，不能替代上面的 FGS 测试。
 

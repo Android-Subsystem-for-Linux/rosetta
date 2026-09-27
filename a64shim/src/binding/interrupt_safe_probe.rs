@@ -12,7 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::entry_public_probe::{EntryFrame, emit_full_restore, entry_stub};
+use super::entry_public_probe::entry_stub;
+use super::{EntryFrame, emit_full_entry as emit_full_restore};
 use crate::cbinding::{gum, ndk_log};
 
 const INTERRUPT_SIGNAL: i32 = 45;

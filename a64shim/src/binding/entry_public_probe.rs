@@ -3,27 +3,16 @@
 
 use core::{
     ffi::c_void,
-    mem::offset_of,
     ptr,
     sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 use std::{ffi::CString, sync::Mutex, time::Instant};
 
+use super::{EntryFrame, emit_full_entry as emit_full_restore};
 use crate::cbinding::{gum, ndk_log};
 
 thread_local! {
     static GUEST_TPIDR: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-}
-
-#[repr(C, align(16))]
-pub(super) struct EntryFrame {
-    pub(super) x: [u64; 31],
-    pub(super) sp: u64,
-    pub(super) pc: u64,
-    pub(super) nzcv: u64,
-    pub(super) fpsr: u64,
-    pub(super) fpcr: u64,
-    pub(super) v: [[u8; 16]; 32],
 }
 
 struct State {
@@ -86,74 +75,6 @@ fn xreg(n: u32) -> gum::arm64_reg {
         30 => gum::arm64_reg_ARM64_REG_LR,
         _ => unreachable!(),
     }
-}
-
-pub(super) unsafe fn emit_full_restore(writer: *mut gum::GumArm64Writer, frame: *const EntryFrame) {
-    let x16 = gum::arm64_reg_ARM64_REG_X16;
-    let x9 = xreg(9);
-    // Frida 17.17.0 gumarm64writer.h 的公开 GumArm64IndexMode 枚举值。
-    let mode: gum::GumArm64IndexMode = 2;
-    assert_ne!(
-        unsafe { gum::gum_arm64_writer_put_ldr_reg_u64(writer, x16, frame as u64) },
-        0
-    );
-    for (off, msr) in [
-        (offset_of!(EntryFrame, nzcv), 0u32),
-        (offset_of!(EntryFrame, fpsr), 0xd51b_4429u32),
-        (offset_of!(EntryFrame, fpcr), 0xd51b_4409u32),
-    ] {
-        assert_ne!(
-            unsafe { gum::gum_arm64_writer_put_ldr_reg_reg_offset(writer, x9, x16, off as u64) },
-            0
-        );
-        if msr == 0 {
-            unsafe { gum::gum_arm64_writer_put_mov_nzcv_reg(writer, x9) };
-        } else {
-            unsafe { gum::gum_arm64_writer_put_instruction(writer, msr) };
-        }
-    }
-    let q0 = gum::arm64_reg_ARM64_REG_Q0;
-    for i in 0..16u32 {
-        assert_ne!(
-            unsafe {
-                gum::gum_arm64_writer_put_ldp_reg_reg_reg_offset(
-                    writer,
-                    q0 + 2 * i,
-                    q0 + 2 * i + 1,
-                    x16,
-                    (offset_of!(EntryFrame, v) + 32 * i as usize) as i64,
-                    mode,
-                )
-            },
-            0
-        );
-    }
-    for i in [0u32, 2, 4, 6, 8, 10, 12, 14, 18, 20, 22, 24, 26, 28] {
-        assert_ne!(
-            unsafe {
-                gum::gum_arm64_writer_put_ldp_reg_reg_reg_offset(
-                    writer,
-                    xreg(i),
-                    xreg(i + 1),
-                    x16,
-                    (8 * i) as i64,
-                    mode,
-                )
-            },
-            0
-        );
-    }
-    assert_ne!(
-        unsafe { gum::gum_arm64_writer_put_ldr_reg_reg_offset(writer, xreg(30), x16, 240) },
-        0
-    );
-    // 无 writeback：先读取 x16 基址，再写回 guest x16/x17。
-    assert_ne!(
-        unsafe {
-            gum::gum_arm64_writer_put_ldp_reg_reg_reg_offset(writer, x16, xreg(17), x16, 128, mode)
-        },
-        0
-    );
 }
 
 unsafe fn emit_conditional_restore(writer: *mut gum::GumArm64Writer, state: &State) {
@@ -960,6 +881,7 @@ unsafe extern "C" fn transform(
 /// 在本线程以原生栈起跑。x30 被设置为源入口，符合 AAPCS64 的返回地址语义；
 /// Gum 的公开 follow_me 会从调用点返回地址开始建立跟踪。
 pub fn run_public_entry_probe() -> ! {
+    let call_entry = std::env::args().any(|arg| arg == "--call-entry");
     let fault_mode = std::env::args().any(|arg| arg == "--fault");
     let guard_mode = std::env::args().any(|arg| arg == "--guard");
     let bench_raw = std::env::args().any(|arg| arg == "--bench-raw");
@@ -975,6 +897,7 @@ pub fn run_public_entry_probe() -> ! {
         bench_raw,
         bench_pair,
         None,
+        call_entry,
     )
 }
 
@@ -987,7 +910,16 @@ pub unsafe extern "system" fn Java_com_github_rosetta_gumprobe_OffsetProbeServic
     base: i64,
 ) {
     assert!(base > 0 && (base as u64) & 4095 == 0);
-    run_probe(true, false, false, false, false, false, Some(base as u64))
+    run_probe(
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(base as u64),
+        false,
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -1007,6 +939,7 @@ pub unsafe extern "system" fn Java_com_github_rosetta_gumprobe_OffsetProbeServic
         kind == 1,
         kind == 2,
         Some(base as u64),
+        false,
     )
 }
 
@@ -1017,7 +950,16 @@ pub unsafe extern "system" fn Java_com_github_rosetta_gumprobe_OffsetProbeServic
     base: i64,
 ) {
     assert!(base > 0 && (base as u64) & 4095 == 0);
-    run_probe(true, true, false, false, false, false, Some(base as u64))
+    run_probe(
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+        Some(base as u64),
+        false,
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -1027,7 +969,16 @@ pub unsafe extern "system" fn Java_com_github_rosetta_gumprobe_OffsetProbeServic
     base: i64,
 ) {
     assert!(base > 0 && (base as u64) & 4095 == 0);
-    run_probe(true, false, true, false, false, false, Some(base as u64))
+    run_probe(
+        true,
+        false,
+        true,
+        false,
+        false,
+        false,
+        Some(base as u64),
+        false,
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -1035,7 +986,34 @@ pub unsafe extern "system" fn Java_com_github_rosetta_gumprobe_OffsetProbeServic
     _env: *mut c_void,
     _klass: *mut c_void,
 ) {
-    run_probe(false, false, false, false, false, false, None)
+    run_probe(false, false, false, false, false, false, None, false)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_github_rosetta_gumprobe_OffsetProbeService_runCallEntryNative(
+    _env: *mut c_void,
+    _klass: *mut c_void,
+) {
+    run_probe(false, false, false, false, false, false, None, true)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_github_rosetta_gumprobe_OffsetProbeService_runCallOffsetEntryNative(
+    _env: *mut c_void,
+    _klass: *mut c_void,
+    base: i64,
+) {
+    assert!(base > 0 && (base as u64) & 4095 == 0);
+    run_probe(
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        Some(base as u64),
+        true,
+    )
 }
 
 fn run_probe(
@@ -1046,6 +1024,7 @@ fn run_probe(
     bench_raw: bool,
     bench_pair: bool,
     external_base: Option<u64>,
+    call_entry: bool,
 ) -> ! {
     unsafe { gum::gum_init_embedded() };
     assert_ne!(unsafe { gum::gum_stalker_is_supported() }, 0);
@@ -1235,6 +1214,11 @@ fn run_probe(
         unsafe { gum::gum_exceptor_add(exceptor, Some(resolve_probe_fault), state.cast()) };
     }
     GUEST_TPIDR.with(|slot| slot.set(0xbeef));
+    if call_entry {
+        unsafe { gum::gum_stalker_follow_me(stalker, transformer, ptr::null_mut()) };
+        let guest: unsafe extern "C" fn() -> ! = unsafe { core::mem::transmute(target as usize) };
+        unsafe { guest() }
+    }
     let follow = gum::gum_stalker_follow_me as *const () as u64;
     let stub = entry_stub as *const () as u64;
     unsafe {

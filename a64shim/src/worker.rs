@@ -5,6 +5,7 @@
 
 use core::{
     arch::asm,
+    cell::UnsafeCell,
     ffi::c_void,
     ptr::{self, NonNull},
     sync::atomic::AtomicBool,
@@ -17,7 +18,7 @@ use std::{
 };
 
 use crate::{
-    binding::{RosettaSyscallFrame, Stalker},
+    binding::{EntryFrame, RosettaSyscallFrame, Stalker},
     cbinding::sysmsg as abi,
     context_restore::{self, AltStack},
     fd_courier,
@@ -60,7 +61,7 @@ thread_local! {
 struct WorkerRuntime {
     queue: QueueView,
     stop: AtomicBool,
-    entry_frames: NonNull<u8>,
+    _signal_frames: NonNull<u8>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     stalker: OnceLock<&'static Stalker>,
 }
@@ -160,7 +161,7 @@ impl Drop for NativeStack {
 struct ThreadState {
     worker: &'static WorkerRuntime,
     systrap_thread_id: u32,
-    entry_frame: *mut abi::thread_context,
+    entry: UnsafeCell<EntryFrame>,
     current: Cell<Option<ContextSlot>>,
     pending: Cell<Option<ContextSlot>>,
     _native_stack: NativeStack,
@@ -192,19 +193,29 @@ impl WorkerRuntime {
         thread.pending.set(None);
         let stalker = self.stalker();
         stalker.clear_switch();
-        let shared = slot.as_ptr();
-        // Queue claim transferred ownership from sentry to this native thread.
-        unsafe { ptr::copy_nonoverlapping(shared, thread.entry_frame, 1) };
-        let frame = unsafe { &mut *thread.entry_frame };
-        let guest_pc = frame.ptregs.pc;
-        stalker.set_guest_tls(frame.tls);
-        let Some(body) = stalker.prepare_entry(guest_pc) else {
+        let shared = unsafe { &*slot.as_ptr() };
+        let frame = unsafe { &mut *thread.entry.get() };
+        frame.x = shared.ptregs.regs;
+        frame.sp = shared.ptregs.sp;
+        frame.pc = shared.ptregs.pc;
+        frame.nzcv = shared.ptregs.pstate & NZCV_MASK;
+        frame.fpsr = u32::from_le_bytes(shared.fpstate[..4].try_into().unwrap()) as u64;
+        frame.fpcr = u32::from_le_bytes(shared.fpstate[4..8].try_into().unwrap()) as u64;
+        for (index, vector) in frame.v.iter_mut().enumerate() {
+            vector.copy_from_slice(&shared.fpstate[8 + index * 16..8 + (index + 1) * 16]);
+        }
+        stalker.set_guest_tls(shared.tls);
+        if !stalker.set_logical_sp(frame.sp) {
             fatal();
-        };
-        frame.ptregs.pc = body;
-        // A distinct, registered scratch frame keeps the shared protocol's PC
-        // as the original guest address; only the local signal frame sees Gum.
-        unsafe { context_restore::enter(thread.entry_frame.cast()) }.unwrap_or_else(|_| fatal());
+        }
+        let guest_pc = frame.pc;
+        if !stalker.prepare_public_entry(guest_pc, frame) {
+            fatal();
+        }
+        // Gum 跟踪当前原生线程的普通间接调用；目标块前缀恢复全部客体
+        // 通用与向量寄存器，硬件 SP 始终属于原生线程。
+        let guest: unsafe extern "C" fn() = unsafe { core::mem::transmute(guest_pc as usize) };
+        unsafe { guest() };
         fatal()
     }
 }
@@ -321,13 +332,6 @@ fn run_thread(worker: &'static WorkerRuntime, index: usize) {
     let Ok(alt_stack) = AltStack::new() else {
         fatal();
     };
-    let entry_frame = unsafe {
-        worker
-            .entry_frames
-            .as_ptr()
-            .add(index * CONTEXT_STRIDE)
-            .cast::<abi::thread_context>()
-    };
     let stalker = worker.stalker();
     if !stalker.set_native_stack(native_stack.top) {
         fatal();
@@ -335,7 +339,15 @@ fn run_thread(worker: &'static WorkerRuntime, index: usize) {
     let state = Box::leak(Box::new(ThreadState {
         worker,
         systrap_thread_id: index as u32,
-        entry_frame,
+        entry: UnsafeCell::new(EntryFrame {
+            x: [0; 31],
+            sp: 0,
+            pc: 0,
+            nzcv: 0,
+            fpsr: 0,
+            fpcr: 0,
+            v: [[0; 16]; 32],
+        }),
         current: Cell::new(None),
         pending: Cell::new(None),
         _native_stack: native_stack,
@@ -391,7 +403,7 @@ pub unsafe fn start(
     let runtime = Box::new(WorkerRuntime {
         queue: view,
         stop: AtomicBool::new(false),
-        entry_frames: NonNull::new(entry.cast()).ok_or("worker 入口区为空")?,
+        _signal_frames: NonNull::new(entry.cast()).ok_or("worker 信号区为空")?,
         threads: Mutex::new(Vec::new()),
         stalker: OnceLock::new(),
     });

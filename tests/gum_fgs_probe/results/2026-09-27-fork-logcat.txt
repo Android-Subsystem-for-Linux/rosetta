@@ -296,3 +296,22 @@
 09-27 14:09:59.032 30493 30513 I GumOffsetProbe: native_start role=B pid=30493 base=85899345920
 09-27 14:09:59.063 30478 30511 I RosettaGumNative: OFFSET_PASS
 09-27 14:09:59.065 30493 30513 I RosettaGumNative: OFFSET_PASS
+09-27 14:23:26.127 30596 30596 I RosettaGumNative: PUBLIC_ENTRY_PASS
+09-27 14:24:47.920 30665 30697 I GumOffsetProbe: result=PASS role=A pid=30665 base=68719476736 capacity_gib=256 logical_page=2147483648 mapped_and_restored=1
+09-27 14:24:47.967 30683 30699 I GumOffsetProbe: result=PASS role=B pid=30683 base=85899345920 capacity_gib=256 logical_page=2147483648 mapped_and_restored=1
+09-27 14:24:52.932 30665 30697 I GumOffsetProbe: go_runtime_loaded pid=30665
+09-27 14:24:52.937 30665 30697 I GumOffsetProbe: native_start role=A pid=30665 base=68719476736
+09-27 14:24:52.972 30665 30697 I RosettaGumNative: PUBLIC_ENTRY_PASS
+09-27 14:24:52.973 30683 30699 I GumOffsetProbe: go_runtime_loaded pid=30683
+09-27 14:24:52.976 30683 30699 I GumOffsetProbe: native_start role=B pid=30683 base=85899345920
+09-27 14:24:53.014 30683 30699 I RosettaGumNative: PUBLIC_ENTRY_PASS
+09-27 14:25:46.429 30723 30723 I RosettaGumNative: OFFSET_PASS
+09-27 14:26:18.243 30862 30908 I GumOffsetProbe: result=PASS role=A pid=30862 base=68719476736 capacity_gib=256 logical_page=2147483648 mapped_and_restored=1
+09-27 14:26:18.302 30894 30910 I GumOffsetProbe: result=PASS role=B pid=30894 base=85899345920 capacity_gib=256 logical_page=2147483648 mapped_and_restored=1
+09-27 14:26:23.257 30862 30908 I GumOffsetProbe: go_runtime_loaded pid=30862
+09-27 14:26:23.264 30862 30908 I GumOffsetProbe: native_start role=A pid=30862 base=68719476736
+09-27 14:26:23.298 30862 30908 I RosettaGumNative: OFFSET_PASS
+09-27 14:26:23.310 30894 30910 I GumOffsetProbe: go_runtime_loaded pid=30894
+09-27 14:26:23.312 30894 30910 I GumOffsetProbe: native_start role=B pid=30894 base=85899345920
+09-27 14:26:23.353 30894 30910 I RosettaGumNative: OFFSET_PASS
+09-27 14:40:54.199 31054 31054 I RosettaGumNative: OFFSET_PASS
