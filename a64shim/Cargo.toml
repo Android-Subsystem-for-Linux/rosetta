@@ -83,6 +83,16 @@ name = "stalker_vector_minimal_probe"
 path = "src/bin/stalker_vector_minimal_probe.rs"
 required-features = ["direct-probes"]
 
+[[bin]]
+name = "stalker_branch_offset_probe"
+path = "src/bin/stalker_branch_offset_probe.rs"
+required-features = ["direct-probes"]
+
+[[bin]]
+name = "stalker_call_return_probe"
+path = "src/bin/stalker_call_return_probe.rs"
+required-features = ["direct-probes"]
+
 [features]
 device-probes = []
 direct-probes = []

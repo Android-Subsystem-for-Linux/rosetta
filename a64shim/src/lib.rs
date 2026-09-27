@@ -122,6 +122,12 @@ pub use binding::interrupt_safe_probe::run_poll_bench;
 pub use binding::vector_minimal_probe::run_vector_minimal_probe;
 
 #[cfg(feature = "direct-probes")]
+pub use binding::branch_offset_probe::run_branch_offset_probe;
+
+#[cfg(feature = "direct-probes")]
+pub use binding::call_return_probe::run_call_return_probe;
+
+#[cfg(feature = "direct-probes")]
 pub mod probe_abi {
     pub use crate::cbinding::gum::{GumExceptionDetails, GumExceptionHandler};
     pub use crate::cbinding::ndk_signals::ucontext_t;
