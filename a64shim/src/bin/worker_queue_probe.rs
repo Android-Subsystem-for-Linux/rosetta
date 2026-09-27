@@ -40,6 +40,20 @@ unsafe extern "C" fn guest_a_mem() -> ! {
 }
 
 #[unsafe(naked)]
+unsafe extern "C" fn guest_a_mem_register_offset() -> ! {
+    core::arch::naked_asm!(
+        "ldr x12, [x13, x14]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
 unsafe extern "C" fn guest_a_mem_dest_x16() -> ! {
     core::arch::naked_asm!(
         "ldr x16, [x13]",
@@ -520,6 +534,8 @@ pub fn run() {
     let mem_fault = std::env::args().any(|arg| arg == "--memory-fault");
     let code_fault = std::env::args().any(|arg| arg == "--code-fault");
     let branch_code_fault = std::env::args().any(|arg| arg == "--branch-code-fault");
+    let mem_bounds = std::env::args().any(|arg| arg == "--memory-bounds");
+    let mem_unsupported = std::env::args().any(|arg| arg == "--memory-unsupported");
     let pair =
         mem_pair || mem_pair_pre || mem_pair_post || mem_pair_sp || mem_pair_store || mem_pair_q;
     let store = mem_store || mem_store_x16 || mem_postindex;
@@ -546,6 +562,8 @@ pub fn run() {
             + usize::from(mem_fault)
             + usize::from(code_fault)
             + usize::from(branch_code_fault)
+            + usize::from(mem_bounds)
+            + usize::from(mem_unsupported)
             <= 1
     );
     let memory = std::env::args().any(|arg| arg == "--memory")
@@ -563,6 +581,7 @@ pub fn run() {
         || mem_atomic
         || mem_swp
         || mem_fault;
+    let memory = memory || mem_bounds || mem_unsupported;
     assert!(!memory || mapped);
     const DATA_VALUE: u64 = 0x1234_5678_9abc_def0;
     const DATA_VALUE2: u64 = 0x0fed_cba9_8765_4321;
@@ -584,7 +603,7 @@ pub fn run() {
     } else {
         0x30000
     };
-    if memory && !mem_fault {
+    if memory && !mem_fault && !mem_bounds && !mem_unsupported {
         map_guest_data(
             data_logical & !4095,
             if store || pair { 0 } else { DATA_VALUE },
@@ -617,6 +636,8 @@ pub fn run() {
     let guest_b_words = if tail_branch { 5 } else { 4 };
     let guest_a_source = if mem_adr {
         guest_a_mem_adr as *const u32
+    } else if mem_unsupported {
+        guest_a_mem_register_offset as *const u32
     } else if mem_swp {
         guest_a_swp as *const u32
     } else if mem_atomic {
@@ -721,7 +742,9 @@ pub fn run() {
             guest_a_logical + 12 + (prefix_words as u64 * 4)
         };
         if memory {
-            (*ctx).ptregs.regs[13] = if mem_unscaled {
+            (*ctx).ptregs.regs[13] = if mem_bounds {
+                logical_limit + 8
+            } else if mem_unscaled {
                 data_logical + 8
             } else if mem_preindex {
                 data_logical - 8
@@ -842,6 +865,51 @@ pub fn run() {
 
     let sequence_shift = u32::from(mem_fault || code_fault);
     enqueue(queue, ctx, id, 0);
+    if mem_bounds || mem_unsupported {
+        wait_state(ctx, abi::context_state_CONTEXT_STATE_FAULT);
+        unsafe {
+            assert_eq!((*ctx).ptregs.pc, guest_a_logical);
+            assert_eq!((*ctx).ptregs.sp, stack_top);
+            for index in 0..31usize {
+                let expected = if index == 11 {
+                    guest_a_logical + 16
+                } else if index == 13 {
+                    if mem_bounds {
+                        logical_limit + 8
+                    } else {
+                        data_logical
+                    }
+                } else if index == 18 {
+                    0x118
+                } else {
+                    0x100 + index as u64
+                };
+                assert_eq!((*ctx).ptregs.regs[index], expected, "陷入现场 x{index}");
+            }
+            assert_eq!((*ctx).ptregs.pstate & 0xf000_0000, 0x4000_0000);
+            assert_eq!(&(&(*ctx).fpstate)[..expected_fp.len()], &expected_fp);
+            assert_eq!((*ctx).tls, 0xbeef);
+            assert_eq!(
+                (*ctx).signo,
+                i64::from(if mem_bounds {
+                    libc::SIGSEGV
+                } else {
+                    libc::SIGILL
+                })
+            );
+            let common = &(*ctx).siginfo.__bindgen_anon_1.__bindgen_anon_1;
+            assert_eq!(
+                common._sifields._sigfault._addr as u64,
+                if mem_bounds {
+                    logical_limit + 8
+                } else {
+                    guest_a_logical
+                }
+            );
+        }
+        println!("systrap queue: transformed fault trap passed (bounds={mem_bounds})");
+        std::process::exit(0);
+    }
     if code_fault {
         wait_state(ctx, abi::context_state_CONTEXT_STATE_FAULT);
         unsafe {

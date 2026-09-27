@@ -29,7 +29,7 @@ use crate::{
 use crate::guest_memory;
 #[cfg(not(feature = "direct-probes"))]
 use crate::{
-    binding::fault_sites,
+    binding::fault_sites::{self, FaultKind},
     cbinding::{gum, ndk_signals as ndk},
     guest_memory::logical_address,
 };
@@ -187,6 +187,8 @@ struct ThreadState {
     logical_sp_slot: *const u64,
     #[cfg(not(feature = "direct-probes"))]
     guest_tls_slot: *const u64,
+    #[cfg(not(feature = "direct-probes"))]
+    bad_guest_address_slot: *const u64,
     entry: UnsafeCell<EntryFrame>,
     current: Cell<Option<ContextSlot>>,
     pending: Cell<Option<ContextSlot>>,
@@ -293,23 +295,30 @@ unsafe extern "C" fn on_guest_exception(
     } else {
         None
     };
-    let fault_addr = if code_target == u64::MAX {
-        match logical_address(details.memory.address as u64) {
-            Some(address) => address,
-            None => return 0,
-        }
-    } else {
-        code_target
-    };
     let Some(current) = thread.current.get() else {
         return 0;
     };
     if details.native_context.is_null()
         || thread.logical_sp_slot.is_null()
         || thread.guest_tls_slot.is_null()
+        || thread.bad_guest_address_slot.is_null()
     {
         return 0;
     }
+    let fault_addr = if code_target != u64::MAX {
+        code_target
+    } else {
+        match site.unwrap().kind {
+            FaultKind::Memory { .. } => match logical_address(details.memory.address as u64) {
+                Some(address) => address,
+                None => return 0,
+            },
+            FaultKind::Bounds { .. } => unsafe {
+                ptr::read_volatile(thread.bad_guest_address_slot)
+            },
+            FaultKind::Unsupported => site.unwrap().source_pc,
+        }
+    };
     let uc = unsafe { &*details.native_context.cast::<ndk::ucontext_t>() };
     let fp = uc
         .uc_mcontext
@@ -327,10 +336,19 @@ unsafe extern "C" fn on_guest_exception(
     }
     shared.ptregs.regs[29] = details.context.fp;
     shared.ptregs.regs[30] = details.context.lr;
-    if let Some(site) = site {
+    if let Some(fault_sites::FaultSite {
+        kind:
+            FaultKind::Memory {
+                scratch_a,
+                scratch_b,
+                ..
+            },
+        ..
+    }) = site
+    {
         let saved = details.context.sp as *const u64;
-        shared.ptregs.regs[site.scratch_a] = unsafe { ptr::read_volatile(saved) };
-        shared.ptregs.regs[site.scratch_b] = unsafe { ptr::read_volatile(saved.add(1)) };
+        shared.ptregs.regs[scratch_a] = unsafe { ptr::read_volatile(saved) };
+        shared.ptregs.regs[scratch_b] = unsafe { ptr::read_volatile(saved.add(1)) };
     }
     shared.ptregs.sp = unsafe { ptr::read_volatile(thread.logical_sp_slot) };
     shared.ptregs.pc = site.map_or(code_target, |site| site.source_pc);
@@ -347,16 +365,27 @@ unsafe extern "C" fn on_guest_exception(
         );
     }
     shared.tls = unsafe { ptr::read_volatile(thread.guest_tls_slot) };
+    let unsupported = site.is_some_and(|site| matches!(site.kind, FaultKind::Unsupported));
+    let signal = if unsupported {
+        libc::SIGILL
+    } else {
+        libc::SIGSEGV
+    };
     shared.siginfo = unsafe { core::mem::zeroed() };
     unsafe {
         let common = &mut shared.siginfo.__bindgen_anon_1.__bindgen_anon_1;
-        common.si_signo = libc::SIGSEGV;
+        common.si_signo = signal;
         common.si_code = SEGV_MAPERR;
         common._sifields._sigfault._addr = fault_addr as *mut c_void;
     }
-    shared.signo = i64::from(libc::SIGSEGV);
+    shared.signo = i64::from(signal);
     shared.err = if let Some(site) = site {
-        0x9200_0007 | if site.write { 1 << 6 } else { 0 }
+        match site.kind {
+            FaultKind::Memory { write, .. } | FaultKind::Bounds { write } => {
+                0x9200_0007 | if write { 1 << 6 } else { 0 }
+            }
+            FaultKind::Unsupported => 0,
+        }
     } else {
         0x8200_0007
     };
@@ -622,6 +651,8 @@ fn run_thread(worker: &'static WorkerRuntime, index: usize) {
         logical_sp_slot: crate::binding::logical_sp_slot(),
         #[cfg(not(feature = "direct-probes"))]
         guest_tls_slot: crate::binding::guest_tls_slot(),
+        #[cfg(not(feature = "direct-probes"))]
+        bad_guest_address_slot: crate::binding::bad_guest_address_slot(),
         entry: UnsafeCell::new(EntryFrame {
             x: [0; 31],
             sp: 0,

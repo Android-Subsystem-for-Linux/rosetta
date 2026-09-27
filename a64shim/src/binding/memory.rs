@@ -2,8 +2,8 @@
 
 use core::{ffi::c_void, ptr, sync::atomic::Ordering};
 
-use super::fault_sites::{self, FaultSite};
-use super::{CallbackState, EntryLabels, LOGICAL_SP};
+use super::fault_sites::{self, FaultKind, FaultSite};
+use super::{BAD_GUEST_ADDRESS, CallbackState, EntryLabels, LOGICAL_SP};
 use crate::cbinding::gum;
 
 struct MemoryPlan {
@@ -217,7 +217,7 @@ unsafe fn emit_memory_plan(
     let native_base = state.code_native_base.load(Ordering::Acquire);
     let size = state.code_mapping_size.load(Ordering::Acquire);
     if size < plan.access_bytes {
-        unsafe { gum::gum_arm64_writer_put_brk_imm(writer, 0x436) };
+        emit_unsupported(writer, source_pc);
         return;
     }
     let maximum = logical_base + size - plan.access_bytes;
@@ -305,9 +305,25 @@ unsafe fn emit_memory_plan(
             0
         );
         gum::gum_arm64_writer_put_mov_nzcv_reg(writer, second_reg);
+        let bad_address = BAD_GUEST_ADDRESS.with(|slot| slot.as_ptr() as u64);
+        assert_ne!(
+            gum::gum_arm64_writer_put_ldr_reg_u64(writer, second_reg, bad_address),
+            0
+        );
+        assert_ne!(
+            gum::gum_arm64_writer_put_str_reg_reg_offset(writer, first_reg, second_reg, 0),
+            0
+        );
         assert_ne!(
             gum::gum_arm64_writer_put_pop_reg_reg(writer, first_reg, second_reg),
             0
+        );
+        fault_sites::record(
+            (*writer).pc,
+            FaultSite {
+                source_pc,
+                kind: FaultKind::Bounds { write: plan.write },
+            },
         );
         gum::gum_arm64_writer_put_brk_imm(writer, 0x436);
         assert_ne!(gum::gum_arm64_writer_put_label(writer, valid), 0);
@@ -332,10 +348,12 @@ unsafe fn emit_memory_plan(
             (*writer).pc,
             FaultSite {
                 source_pc,
-                scratch_a: first as usize,
-                scratch_b: second as usize,
-                access_bytes: plan.access_bytes,
-                write: plan.write,
+                kind: FaultKind::Memory {
+                    scratch_a: first as usize,
+                    scratch_b: second as usize,
+                    access_bytes: plan.access_bytes,
+                    write: plan.write,
+                },
             },
         );
         gum::gum_arm64_writer_put_instruction(writer, (plan.word & !(31 << 5)) | (first << 5));
@@ -390,6 +408,19 @@ unsafe fn emit_memory_plan(
             0
         )
     };
+}
+
+fn emit_unsupported(writer: *mut gum::GumArm64Writer, source_pc: u64) {
+    unsafe {
+        fault_sites::record(
+            (*writer).pc,
+            FaultSite {
+                source_pc,
+                kind: FaultKind::Unsupported,
+            },
+        );
+        gum::gum_arm64_writer_put_brk_imm(writer, 0x437);
+    }
 }
 
 unsafe fn emit_logical_pc_relative(
@@ -466,20 +497,20 @@ pub(super) unsafe fn rewrite(
         if let Some(plan) = pair_plan(word, instruction.id) {
             unsafe { emit_memory_plan(writer, state, plan, source_pc) };
         } else {
-            unsafe { gum::gum_arm64_writer_put_brk_imm(writer, 0x437) };
+            emit_unsupported(writer, source_pc);
         }
     } else if (word & 0x3b20_0000) == 0x3800_0000 {
         if let Some(plan) = signed_integer_plan(word) {
             unsafe { emit_memory_plan(writer, state, plan, source_pc) };
         } else {
-            unsafe { gum::gum_arm64_writer_put_brk_imm(writer, 0x437) };
+            emit_unsupported(writer, source_pc);
         }
     } else if let Some(plan) = atomic_plan(instruction, word) {
         unsafe { emit_memory_plan(writer, state, plan, source_pc) };
     } else if (word & 0xff00_0000) == 0xd800_0000 {
         unsafe { gum::gum_arm64_writer_put_instruction(writer, 0xd503_201f) };
     } else if has_unhandled_memory_operand(instruction, word) {
-        unsafe { gum::gum_arm64_writer_put_brk_imm(writer, 0x437) };
+        emit_unsupported(writer, source_pc);
     } else {
         return false;
     }

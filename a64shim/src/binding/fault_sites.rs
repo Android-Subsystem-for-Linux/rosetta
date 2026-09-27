@@ -40,10 +40,21 @@ static HEAD: AtomicPtr<Page> = AtomicPtr::new(ptr::null_mut());
 #[derive(Clone, Copy)]
 pub(crate) struct FaultSite {
     pub source_pc: u64,
-    pub scratch_a: usize,
-    pub scratch_b: usize,
-    pub access_bytes: u64,
-    pub write: bool,
+    pub kind: FaultKind,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum FaultKind {
+    Memory {
+        scratch_a: usize,
+        scratch_b: usize,
+        access_bytes: u64,
+        write: bool,
+    },
+    Bounds {
+        write: bool,
+    },
+    Unsupported,
 }
 
 fn reserve(base: u64) -> &'static Site {
@@ -85,12 +96,23 @@ fn reserve(base: u64) -> &'static Site {
 
 pub(super) fn record(code_pc: u64, site: FaultSite) {
     assert_eq!(code_pc & 3, 0);
-    assert!(site.scratch_a < 31 && site.scratch_b < 31 && site.access_bytes <= 64);
+    let metadata = match site.kind {
+        FaultKind::Memory {
+            scratch_a,
+            scratch_b,
+            access_bytes,
+            write,
+        } => {
+            assert!(scratch_a < 31 && scratch_b < 31 && access_bytes <= 64);
+            ((scratch_a as u64) << 2)
+                | ((scratch_b as u64) << 7)
+                | (access_bytes << 12)
+                | (u64::from(write) << 19)
+        }
+        FaultKind::Bounds { write } => 1 | (u64::from(write) << 19),
+        FaultKind::Unsupported => 2,
+    };
     let slot = reserve(code_pc & !(PAGE_BYTES - 1));
-    let metadata = (site.scratch_a as u64)
-        | ((site.scratch_b as u64) << 5)
-        | (site.access_bytes << 10)
-        | (u64::from(site.write) << 17);
     slot.source_pc.store(site.source_pc, Ordering::Relaxed);
     slot.metadata.store(metadata, Ordering::Relaxed);
     slot.code_pc.store(code_pc, Ordering::Release);
@@ -106,12 +128,22 @@ pub(crate) fn lookup(code_pc: u64) -> Option<FaultSite> {
             for slot in page.sites[..len].iter().rev() {
                 if slot.code_pc.load(Ordering::Acquire) == code_pc {
                     let metadata = slot.metadata.load(Ordering::Relaxed);
+                    let kind = match metadata & 3 {
+                        0 => FaultKind::Memory {
+                            scratch_a: ((metadata >> 2) & 31) as usize,
+                            scratch_b: ((metadata >> 7) & 31) as usize,
+                            access_bytes: (metadata >> 12) & 127,
+                            write: metadata & (1 << 19) != 0,
+                        },
+                        1 => FaultKind::Bounds {
+                            write: metadata & (1 << 19) != 0,
+                        },
+                        2 => FaultKind::Unsupported,
+                        _ => return None,
+                    };
                     return Some(FaultSite {
                         source_pc: slot.source_pc.load(Ordering::Relaxed),
-                        scratch_a: (metadata & 31) as usize,
-                        scratch_b: ((metadata >> 5) & 31) as usize,
-                        access_bytes: (metadata >> 10) & 127,
-                        write: metadata & (1 << 17) != 0,
+                        kind,
                     });
                 }
             }

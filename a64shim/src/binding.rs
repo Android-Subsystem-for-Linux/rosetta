@@ -47,6 +47,7 @@ thread_local! {
     static ENTRY_FRAME: Cell<*const EntryFrame> = const { Cell::new(core::ptr::null()) };
     static ENTRY_PENDING: Cell<u64> = const { Cell::new(0) };
     static LOGICAL_SP: Cell<u64> = const { Cell::new(0) };
+    static BAD_GUEST_ADDRESS: Cell<u64> = const { Cell::new(0) };
     #[cfg(feature = "device-probes")]
     static EXIT_STACK: Cell<u64> = const { Cell::new(0) };
     #[cfg(feature = "device-probes")]
@@ -59,6 +60,10 @@ pub(crate) fn guest_tls_slot() -> *const u64 {
 
 pub(crate) fn logical_sp_slot() -> *const u64 {
     LOGICAL_SP.with(|slot| slot.as_ptr().cast_const())
+}
+
+pub(crate) fn bad_guest_address_slot() -> *const u64 {
+    BAD_GUEST_ADDRESS.with(|slot| slot.as_ptr().cast_const())
 }
 
 #[cfg(feature = "device-probes")]
