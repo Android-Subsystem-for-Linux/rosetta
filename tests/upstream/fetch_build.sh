@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# 固定 gVisor release，分别原生构建 arm64/x86_64 syscall baseline。Bazel 只服务测试件。
+set -euo pipefail
+
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+source_repo="$repo/third_party/gvisor"
+tag=release-20260921.0
+commit=26f3455a4cb9a377354c33aeac049080a077c79c
+arch=${1:-arm64}
+case "$arch" in
+    arm64) docker_platform=linux/arm64; triplet=aarch64-linux-gnu; bazel_arch=arm64; bazel_config= ;;
+    x86_64) docker_platform=linux/arm64; triplet=x86_64-linux-gnu; bazel_arch=arm64; bazel_config=--config=x86_64 ;;
+    *) echo "用法: $0 [arm64|x86_64]" >&2; exit 2 ;;
+esac
+out="$repo/tests/build/upstream/$arch"
+cache="$repo/tests/build/upstream/cache"
+mkdir -p "$out/bin" "$out/lib" "$cache"
+
+actual=$(git -C "$source_repo" rev-parse "$tag^{}")
+if [[ "$actual" != "$commit" ]]; then
+    echo "gVisor release 节点不符: $actual" >&2
+    exit 1
+fi
+version=$(git -C "$source_repo" show "$commit:images/default/bazelversion")
+if [[ "$version" != 8.3.1 ]]; then
+    echo "Bazel 版本不符: $version" >&2
+    exit 1
+fi
+
+archive="$cache/gvisor-$commit.tar"
+if [[ ! -f "$archive" ]]; then
+    git -C "$source_repo" archive "$commit" -o "$archive"
+fi
+
+bazel="$cache/bazel-$version-linux-$bazel_arch"
+checksum="$bazel.sha256"
+base="https://github.com/bazelbuild/bazel/releases/download/$version"
+if [[ ! -f "$bazel" ]]; then
+    curl -fL --retry 3 -o "$bazel" "$base/$(basename "$bazel")"
+fi
+if [[ ! -f "$checksum" ]]; then
+    curl -fL --retry 3 -o "$checksum" "$base/$(basename "$checksum")"
+fi
+expected=$(awk 'NR==1 {print $1}' "$checksum")
+actual=$(shasum -a 256 "$bazel" | awk '{print $1}')
+if [[ "$actual" != "$expected" ]]; then
+    echo "Bazel 校验失败" >&2
+    exit 1
+fi
+chmod 755 "$bazel"
+
+image="rosetta-upstream-baseline:$bazel_arch"
+if ! docker image inspect "$image" >/dev/null 2>&1; then
+    docker build --platform "$docker_platform" -t "$image" -f "$repo/tests/upstream/Dockerfile" "$repo/tests/upstream"
+fi
+
+docker run --rm --platform "$docker_platform" \
+    -v "$archive:/source.tar:ro" \
+    -v "$bazel:/usr/local/bin/bazel:ro" \
+    -v "$cache:/cache" \
+    -v "$out:/out" \
+    -e "TEST_TRIPLET=$triplet" \
+    -e "TEST_BAZEL_CONFIG=$bazel_config" \
+    "$image" bash -euo pipefail -c '
+        mkdir /source
+        tar -xf /source.tar -C /source
+        cd /source
+        bazel --output_user_root=/tmp/bazel-root build \
+            $TEST_BAZEL_CONFIG --jobs=4 --noshow_progress --repository_cache=/cache/repositories \
+            --repo_env=GOPROXY=https://proxy.golang.org \
+            //test/syscalls/linux/... //test/cmd/test_app:test_app
+        find -L bazel-bin/test/syscalls/linux -maxdepth 1 -type f \
+            -name "*_test" -executable -exec cp -L {} /out/bin/ \;
+        bazel --output_user_root=/tmp/bazel-root query \
+            "kind(cc_binary, //test/syscalls/linux/...)" \
+            | sed "s|//test/syscalls/linux:||" | sort > /out/targets.txt
+        mkdir -p /out/aux
+        while IFS= read -r name; do
+            case "$name" in
+                *_test) ;;
+                *) cp -L "bazel-bin/test/syscalls/linux/$name" "/out/aux/$name" ;;
+            esac
+        done < /out/targets.txt
+        cp -L bazel-bin/test/syscalls/linux/exit_script /out/aux/exit_script
+        cp -L bazel-bin/test/cmd/test_app/test_app_/test_app /out/aux/test_app
+        triplet="$TEST_TRIPLET"
+        if [[ "$triplet" == aarch64-linux-gnu ]]; then
+            cp -L /bin/bash /out/aux/bash
+        fi
+        mkdir -p /out/lib/$triplet
+        if [[ "$triplet" == aarch64-linux-gnu ]]; then
+            cp -L /lib/ld-linux-aarch64.so.1 /out/lib/
+            for lib in libc.so.6 libm.so.6 libstdc++.so.6 libgcc_s.so.1 libtinfo.so.6 \
+                       libnss_files.so.2 libnss_dns.so.2 libresolv.so.2; do
+                cp -L "/lib/$triplet/$lib" "/out/lib/$triplet/"
+            done
+        fi
+        echo "$triplet 测试件: $(find /out/bin -maxdepth 1 -name "*_test" | wc -l)"
+    '
+
+if [[ "$arch" == x86_64 ]]; then
+    runtime_image=rosetta-upstream-baseline:x86_64
+    if ! docker image inspect "$runtime_image" >/dev/null 2>&1; then
+        docker build --platform linux/amd64 -t "$runtime_image" \
+            -f "$repo/tests/upstream/Dockerfile" "$repo/tests/upstream"
+    fi
+    docker run --rm --platform linux/amd64 \
+        -v "$out:/out" "$runtime_image" bash -euo pipefail -c '
+            triplet=x86_64-linux-gnu
+            mkdir -p /out/lib64 /out/lib/$triplet
+            cp -L /lib64/ld-linux-x86-64.so.2 /out/lib64/
+            cp -L /bin/bash /out/aux/bash
+            for lib in libc.so.6 libm.so.6 libstdc++.so.6 libgcc_s.so.1 libtinfo.so.6 \
+                       libnss_files.so.2 libnss_dns.so.2 libresolv.so.2; do
+                cp -L "/lib/$triplet/$lib" "/out/lib/$triplet/"
+            done
+        '
+fi
