@@ -198,7 +198,9 @@ fn main() {
         .write_to_file(out.join("ffi_ndk_sockets.rs"))
         .expect("写入 NDK socket FFI 生成件");
 
-    if env::var_os("CARGO_FEATURE_DIRECT_PROBES").is_some() {
+    if env::var_os("CARGO_FEATURE_DIRECT_PROBES").is_some()
+        || env::var_os("CARGO_FEATURE_WINDOW_PROBES").is_some()
+    {
         bindgen::Builder::default()
             .header_contents("rosetta_ndk_log.h", "#include <android/log.h>\n")
             .clang_args(clang_args)

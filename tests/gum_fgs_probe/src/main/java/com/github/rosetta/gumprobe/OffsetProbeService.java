@@ -35,6 +35,7 @@ public abstract class OffsetProbeService extends Service {
     private static native void runEntryNative();
     private static native void runCallEntryNative();
     private static native void runCallOffsetEntryNative(long base);
+    private static native void runProductWindowNative();
     private static native void runGuardNative(long base);
     private static native void runPollBenchNative(long base, boolean raw);
 
@@ -55,6 +56,17 @@ public abstract class OffsetProbeService extends Service {
     }
 
     private void runProbe(String mode) {
+        if ("product_window_go".equals(mode)) {
+            try {
+                Thread.sleep(5000);
+                System.loadLibrary("goprobe");
+                System.loadLibrary("a64shim");
+                runProductWindowNative();
+            } catch (InterruptedException | UnsatisfiedLinkError e) {
+                Log.e(TAG, "result=PRODUCT_WINDOW_SETUP_FAIL", e);
+            }
+            return;
+        }
         final long[] candidates = {256L << 30, 128L << 30, 64L << 30, 32L << 30, 16L << 30};
         final long[] hints = this instanceof A
             ? new long[] {64L << 30, 48L << 30, 32L << 30}

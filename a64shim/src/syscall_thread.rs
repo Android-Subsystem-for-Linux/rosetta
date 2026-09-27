@@ -69,13 +69,13 @@ impl SyscallExecutor {
                 .is_some_and(|end| end <= self.guest_hi)
     }
 
-    fn sync_code_range(&self, addr: u64, len: u64, prot: u64) {
+    fn sync_code_range(&self, host_addr: u64, len: u64, prot: u64) {
         // mmap(MAP_FIXED), mprotect and munmap are serialized by the single
         // syscallThread. Gum invalidation runs here, never on a followed
         // guest thread. A failed update leaves address and code views out of
         // sync, so this worker must exit instead of reporting syscall success.
-        if !worker::unregister_code(addr, len)
-            || (prot & libc::PROT_EXEC as u64 != 0 && !worker::register_code(addr, len))
+        if !worker::unregister_code(host_addr, len)
+            || (prot & libc::PROT_EXEC as u64 != 0 && !worker::register_code(host_addr, len))
         {
             unsafe { libc::_exit(125) };
         }
@@ -87,6 +87,11 @@ impl SyscallExecutor {
                 if !self.in_window(args[0], args[1]) || args[3] & libc::MAP_FIXED as u64 == 0 {
                     return -(libc::EPERM as i64);
                 }
+                let logical = args[0];
+                let Some(host) = guest_memory::host_address(logical, args[1]) else {
+                    return -(libc::EPERM as i64);
+                };
+                args[0] = host;
                 if args[3] & libc::MAP_ANONYMOUS as u64 == 0 {
                     if self.courier_fd < 0 {
                         return -(libc::ENOTCONN as i64);
@@ -98,36 +103,48 @@ impl SyscallExecutor {
                     args[4] = fd as u64;
                     let result = raw_syscall(sysno, args);
                     let _ = raw_syscall(libc::SYS_close as u64, [fd as u64, 0, 0, 0, 0, 0]);
-                    if result == args[0] as i64 {
-                        self.sync_code_range(args[0], args[1], args[2]);
+                    if result == host as i64 {
+                        self.sync_code_range(host, args[1], args[2]);
+                        return logical as i64;
                     }
                     return result;
                 }
+                let result = raw_syscall(sysno, args);
+                if result == host as i64 {
+                    self.sync_code_range(host, args[1], args[2]);
+                    return logical as i64;
+                }
+                result
             }
             libc::SYS_munmap => {
                 if !self.in_window(args[0], args[1]) {
                     return -(libc::EPERM as i64);
                 }
+                let Some(host) = guest_memory::host_address(args[0], args[1]) else {
+                    return -(libc::EPERM as i64);
+                };
                 let result = guest_memory::unmap_guest(args[0], args[1]);
                 if result == 0 {
-                    self.sync_code_range(args[0], args[1], 0);
+                    self.sync_code_range(host, args[1], 0);
                 }
-                return result;
+                result
             }
             libc::SYS_mprotect => {
                 if !self.in_window(args[0], args[1]) {
                     return -(libc::EPERM as i64);
                 }
+                let Some(host) = guest_memory::host_address(args[0], args[1]) else {
+                    return -(libc::EPERM as i64);
+                };
+                args[0] = host;
+                let result = raw_syscall(sysno, args);
+                if result == 0 {
+                    self.sync_code_range(host, args[1], args[2]);
+                }
+                result
             }
-            _ => return -(libc::ENOSYS as i64),
+            _ => -(libc::ENOSYS as i64),
         }
-        let result = raw_syscall(sysno, args);
-        if result == 0 && sysno as i64 == libc::SYS_mprotect {
-            self.sync_code_range(args[0], args[1], args[2]);
-        } else if result == args[0] as i64 && sysno as i64 == libc::SYS_mmap {
-            self.sync_code_range(args[0], args[1], args[2]);
-        }
-        result
     }
 
     /// 执行原版 syscallThread 的锁步请求，直到收到停止标志。
@@ -180,17 +197,22 @@ mod tests {
 
     #[test]
     fn syscall_message_handoff() {
+        #[cfg(feature = "direct-probes")]
+        guest_memory::reserve_for_probe();
+        let (_, limit) = guest_memory::bounds().unwrap();
+        let logical = 0x10000;
+        let host = guest_memory::host_address(logical, 4096).unwrap();
         let page = unsafe {
             libc::mmap(
-                core::ptr::null_mut(),
+                host as *mut c_void,
                 4096,
                 libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED,
                 -1,
                 0,
             )
         };
-        assert_ne!(page, libc::MAP_FAILED);
+        assert_eq!(page as u64, host);
         let mut req: Box<abi::syscall_sentry_message> = Box::new(unsafe { core::mem::zeroed() });
         let mut resp: Box<abi::syscall_stub_message> = Box::new(unsafe { core::mem::zeroed() });
         resp.ret = u64::MAX;
@@ -198,8 +220,8 @@ mod tests {
             SyscallExecutor::new(
                 (&mut *req as *mut abi::syscall_sentry_message).cast(),
                 (&mut *resp as *mut abi::syscall_stub_message).cast(),
-                page as u64,
-                page as u64 + 4096,
+                0,
+                limit,
                 -1,
             )
             .unwrap()
@@ -211,7 +233,7 @@ mod tests {
         };
         req.sysno = libc::SYS_mprotect as u64;
         req.args = [
-            page as u64,
+            logical,
             4096,
             (libc::PROT_READ | libc::PROT_WRITE) as u64,
             0,
@@ -231,6 +253,6 @@ mod tests {
         );
         stop.store(true, Ordering::Release);
         worker.join().unwrap();
-        unsafe { libc::munmap(page, 4096) };
+        assert_eq!(guest_memory::unmap_guest(logical, 4096), 0);
     }
 }

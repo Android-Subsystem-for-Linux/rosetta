@@ -1,4 +1,4 @@
-//! 在 Go 运行时初始化前预留 Android worker 的客体地址空间。
+//! 每个执行进程独立预留客体窗口；sentry 只看到逻辑容量。
 //!
 //! 底板是未扩容的 memfd 共享映射。读取越过文件末尾由 Linux 产生
 //! SIGBUS；Gum 即使把不可读页设为可读，也不会把未提交页变成零页。
@@ -7,20 +7,24 @@ use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
 use crate::sys::raw_syscall;
 
-const GUEST_LO: u64 = 4 * 1024 * 1024 * 1024;
-const CANDIDATE_HI: [u64; 5] = [
-    256 * 1024 * 1024 * 1024,
-    128 * 1024 * 1024 * 1024,
-    64 * 1024 * 1024 * 1024,
-    32 * 1024 * 1024 * 1024,
-    16 * 1024 * 1024 * 1024,
+const CAPACITIES: [u64; 7] = [
+    16 << 40,
+    8 << 40,
+    4 << 40,
+    2 << 40,
+    1 << 40,
+    512 << 30,
+    256 << 30,
 ];
 
-static WINDOW_LO: AtomicU64 = AtomicU64::new(0);
-static WINDOW_HI: AtomicU64 = AtomicU64::new(0);
+static HOST_BASE: AtomicU64 = AtomicU64::new(0);
+static LOGICAL_LIMIT: AtomicU64 = AtomicU64::new(0);
 static BACKING_FD: AtomicI32 = AtomicI32::new(-1);
 
 extern "C" fn reserve_early() {
+    if LOGICAL_LIMIT.load(Ordering::Acquire) != 0 {
+        return;
+    }
     let name = b"rosetta-guest-window\0";
     let fd = raw_syscall(
         libc::SYS_memfd_create as u64,
@@ -29,29 +33,28 @@ extern "C" fn reserve_early() {
     if fd < 0 {
         return;
     }
-    for hi in CANDIDATE_HI {
+    for capacity in CAPACITIES {
         let mapped = raw_syscall(
             libc::SYS_mmap as u64,
             [
-                GUEST_LO,
-                hi - GUEST_LO,
+                0,
+                capacity,
                 libc::PROT_NONE as u64,
-                (libc::MAP_SHARED | crate::cbinding::ndk_signals::MAP_FIXED_NOREPLACE as i32)
-                    as u64,
+                (libc::MAP_SHARED | libc::MAP_NORESERVE) as u64,
                 fd as u64,
                 0,
             ],
         );
-        if mapped == GUEST_LO as i64 {
+        if mapped > 0 && (mapped as u64).checked_add(capacity).is_some() {
             BACKING_FD.store(fd as i32, Ordering::Release);
-            WINDOW_LO.store(GUEST_LO, Ordering::Release);
-            WINDOW_HI.store(hi, Ordering::Release);
+            HOST_BASE.store(mapped as u64, Ordering::Release);
+            LOGICAL_LIMIT.store(capacity, Ordering::Release);
             break;
         }
         if mapped >= 0 {
             let _ = raw_syscall(
                 libc::SYS_munmap as u64,
-                [mapped as u64, hi - GUEST_LO, 0, 0, 0, 0],
+                [mapped as u64, capacity, 0, 0, 0, 0],
             );
         }
     }
@@ -60,34 +63,67 @@ extern "C" fn reserve_early() {
     }
 }
 
+#[cfg(not(feature = "direct-probes"))]
 #[used]
 #[unsafe(link_section = ".init_array.00101")]
 static EARLY_RESERVE: extern "C" fn() = reserve_early;
+
+#[cfg(feature = "direct-probes")]
+pub fn reserve_for_probe() {
+    reserve_early();
+}
 
 /// 使静态链接器拉入包含预留构造器的对象文件。
 #[unsafe(no_mangle)]
 pub extern "C" fn rosetta_early_reserve() {}
 
 pub fn bounds() -> Option<(u64, u64)> {
-    let hi = WINDOW_HI.load(Ordering::Acquire);
-    if hi == 0 {
+    let limit = LOGICAL_LIMIT.load(Ordering::Acquire);
+    if limit == 0 {
         return None;
     }
-    Some((WINDOW_LO.load(Ordering::Acquire), hi))
+    Some((0, limit))
+}
+
+pub fn host_bounds() -> Option<(u64, u64)> {
+    let (_, limit) = bounds()?;
+    let base = HOST_BASE.load(Ordering::Acquire);
+    Some((base, base.checked_add(limit)?))
+}
+
+pub fn host_address(logical: u64, len: u64) -> Option<u64> {
+    let (_, limit) = bounds()?;
+    let end = logical.checked_add(len)?;
+    if len == 0 || end > limit {
+        return None;
+    }
+    HOST_BASE.load(Ordering::Acquire).checked_add(logical)
+}
+
+pub fn logical_address(host: u64) -> Option<u64> {
+    let (base, end) = host_bounds()?;
+    if host < base || host >= end {
+        return None;
+    }
+    Some(host - base)
 }
 
 /// 用同一空 memfd 恢复解除映射后的底板。MAP_FIXED 一步替换旧映射，
 /// 不在两个系统调用之间留下可被其他线程观察到的地址空洞。
-pub fn restore_unmapped(addr: u64, len: u64) -> i64 {
-    let Some((lo, hi)) = bounds() else {
+pub fn restore_unmapped(logical: u64, len: u64) -> i64 {
+    let Some((_, limit)) = bounds() else {
         return -(libc::ENODEV as i64);
     };
-    let Some(end) = addr.checked_add(len) else {
-        return -(libc::EINVAL as i64);
-    };
-    if len == 0 || addr & 4095 != 0 || addr < lo || end > hi {
+    if logical & 4095 != 0
+        || len & 4095 != 0
+        || len == 0
+        || logical.checked_add(len).is_none_or(|end| end > limit)
+    {
         return -(libc::EINVAL as i64);
     }
+    let Some(host) = host_address(logical, len) else {
+        return -(libc::ENODEV as i64);
+    };
     let fd = BACKING_FD.load(Ordering::Acquire);
     if fd < 0 {
         return -(libc::ENODEV as i64);
@@ -95,7 +131,7 @@ pub fn restore_unmapped(addr: u64, len: u64) -> i64 {
     let mapped = raw_syscall(
         libc::SYS_mmap as u64,
         [
-            addr,
+            host,
             len,
             libc::PROT_NONE as u64,
             (libc::MAP_SHARED | libc::MAP_FIXED) as u64,
@@ -103,30 +139,10 @@ pub fn restore_unmapped(addr: u64, len: u64) -> i64 {
             0,
         ],
     );
-    if mapped == addr as i64 { 0 } else { mapped }
+    if mapped == host as i64 { 0 } else { mapped }
 }
 
-/// 低地址不在空 memfd 底板内，仍按 Linux munmap 处理；高地址用
-/// 底板替换，保持 Gum 在未映射客体页取指时的 SIGBUS 边界。
-pub fn unmap_guest(addr: u64, len: u64) -> i64 {
-    let Some((lo, hi)) = bounds() else {
-        return -(libc::ENODEV as i64);
-    };
-    let Some(end) = addr.checked_add(len) else {
-        return -(libc::EINVAL as i64);
-    };
-    if len == 0 || end > hi {
-        return -(libc::EINVAL as i64);
-    }
-    if end <= lo {
-        return raw_syscall(libc::SYS_munmap as u64, [addr, len, 0, 0, 0, 0]);
-    }
-    if addr >= lo {
-        return restore_unmapped(addr, len);
-    }
-    let low = raw_syscall(libc::SYS_munmap as u64, [addr, lo - addr, 0, 0, 0, 0]);
-    if low < 0 {
-        return low;
-    }
-    restore_unmapped(lo, end - lo)
+/// MAP_FIXED 一步恢复未扩容 memfd，guest 解除映射不把虚拟窗口还给宿主。
+pub fn unmap_guest(logical: u64, len: u64) -> i64 {
+    restore_unmapped(logical, len)
 }

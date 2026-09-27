@@ -25,6 +25,9 @@ use crate::{
     systrap::{ContextSlot, QueueView},
 };
 
+#[cfg(not(feature = "direct-probes"))]
+use crate::guest_memory;
+
 const CONTEXT_STRIDE: usize = abi::ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as usize;
 const NATIVE_STACK_BYTES: usize = 256 * 1024;
 const NZCV_MASK: u64 = 0xf000_0000;
@@ -208,13 +211,16 @@ impl WorkerRuntime {
         if !stalker.set_logical_sp(frame.sp) {
             fatal();
         }
-        let guest_pc = frame.pc;
-        if !stalker.prepare_public_entry(guest_pc, frame) {
+        #[cfg(feature = "direct-probes")]
+        let host_pc = frame.pc;
+        #[cfg(not(feature = "direct-probes"))]
+        let host_pc = guest_memory::host_address(frame.pc, 4).unwrap_or_else(|| fatal());
+        if !stalker.prepare_public_entry(host_pc, frame) {
             fatal();
         }
         // Gum 跟踪当前原生线程的普通间接调用；目标块前缀恢复全部客体
         // 通用与向量寄存器，硬件 SP 始终属于原生线程。
-        let guest: unsafe extern "C" fn() = unsafe { core::mem::transmute(guest_pc as usize) };
+        let guest: unsafe extern "C" fn() = unsafe { core::mem::transmute(host_pc as usize) };
         unsafe { guest() };
         fatal()
     }
@@ -248,10 +254,16 @@ unsafe extern "C" fn on_syscall(frame: *mut RosettaSyscallFrame, user: *mut c_vo
         asm!("mrs {value}, fpcr", value = out(reg) fpcr);
     }
     let guest_tls = worker.stalker().guest_tls();
+    #[cfg(feature = "direct-probes")]
+    let next_pc = frame.pc.wrapping_add(4);
+    #[cfg(not(feature = "direct-probes"))]
+    let next_pc = guest_memory::logical_address(frame.pc)
+        .and_then(|pc| pc.checked_add(4))
+        .unwrap_or_else(|| fatal());
     let old_pstate = shared.ptregs.pstate;
     shared.ptregs.regs = frame.x;
     shared.ptregs.sp = frame.sp;
-    shared.ptregs.pc = frame.pc.wrapping_add(4);
+    shared.ptregs.pc = next_pc;
     shared.ptregs.pstate = (old_pstate & !NZCV_MASK) | (frame.nzcv & NZCV_MASK);
     let submitted_pstate = shared.ptregs.pstate;
     shared.fpstate[..4].copy_from_slice(&(fpsr as u32).to_le_bytes());
@@ -283,6 +295,7 @@ unsafe extern "C" fn on_syscall(frame: *mut RosettaSyscallFrame, user: *mut c_vo
         && can_resume_same(
             unsafe { &*next.as_ptr() },
             frame,
+            next_pc,
             submitted_pstate,
             fpsr as u32,
             fpcr as u32,
@@ -301,12 +314,13 @@ unsafe extern "C" fn on_syscall(frame: *mut RosettaSyscallFrame, user: *mut c_vo
 fn can_resume_same(
     shared: &abi::thread_context,
     before: &RosettaSyscallFrame,
+    next_pc: u64,
     pstate: u64,
     fpsr: u32,
     fpcr: u32,
     tls: u64,
 ) -> bool {
-    if shared.ptregs.pc != before.pc.wrapping_add(4)
+    if shared.ptregs.pc != next_pc
         || shared.ptregs.sp != before.sp
         || shared.ptregs.pstate != pstate
         || shared.ptregs.regs[1..] != before.x[1..]
@@ -427,7 +441,7 @@ pub unsafe fn start(
     }
     #[cfg(not(feature = "direct-probes"))]
     {
-        let (lo, hi) = crate::guest_memory::bounds().ok_or("worker 客体地址窗未预留")?;
+        let (lo, hi) = guest_memory::host_bounds().ok_or("worker 客体地址窗未预留")?;
         if !stalker.set_guest_domain(lo, hi) {
             return Err("worker 客体地址域设置失败");
         }

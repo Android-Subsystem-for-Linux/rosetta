@@ -8,8 +8,8 @@ use core::{
 use std::time::{Duration, Instant};
 
 use a64shim::{
-    probe_abi as abi, rosetta_guest_window, rosetta_worker_register_code, rosetta_worker_start,
-    rosetta_worker_start_from_fds,
+    guest_memory, probe_abi as abi, rosetta_guest_window, rosetta_worker_register_code,
+    rosetta_worker_start, rosetta_worker_start_from_fds,
 };
 
 #[unsafe(naked)]
@@ -150,6 +150,10 @@ fn syscall_round_trip(
 }
 
 fn main() {
+    guest_memory::reserve_for_probe();
+    let (host_base, _) = guest_memory::host_bounds().unwrap();
+    let (_, logical_limit) = guest_memory::bounds().unwrap();
+    println!("worker window base={host_base:#x} logical_limit={logical_limit:#x}");
     let by_fd = std::env::args().any(|arg| arg == "--fds");
     let stride = abi::ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as usize;
     let queue_bytes = core::mem::size_of::<abi::context_queue>();
@@ -239,7 +243,8 @@ fn main() {
             ],
         );
         assert_eq!(mapped, guest_lo as i64);
-        assert_eq!(unsafe { (guest_lo as *const u32).read() }, 0xd65f_03c0);
+        let host = guest_memory::host_address(guest_lo, 4096).unwrap();
+        assert_eq!(unsafe { (host as *const u32).read() }, 0xd65f_03c0);
         assert_eq!(
             syscall_round_trip(
                 request,

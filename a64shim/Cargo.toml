@@ -86,6 +86,7 @@ required-features = ["direct-probes"]
 [features]
 device-probes = []
 direct-probes = []
+window-probes = []
 
 [dependencies]
 libc = "0.2"

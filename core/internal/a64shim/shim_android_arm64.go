@@ -11,6 +11,7 @@ import "C"
 import "fmt"
 
 type GuestWindow struct {
+	// Lo 与 Hi 是 guest 逻辑边界；worker 的宿主基址只存于 Rust。
 	Lo uint64
 	Hi uint64
 }
