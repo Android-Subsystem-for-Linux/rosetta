@@ -103,13 +103,13 @@ pub(super) fn record(code_pc: u64, site: FaultSite) {
             access_bytes,
             write,
         } => {
-            assert!(scratch_a < 31 && scratch_b < 31 && access_bytes <= 64);
+            assert!(scratch_a < 31 && scratch_b < 31 && access_bytes <= 1 << 20);
             ((scratch_a as u64) << 2)
                 | ((scratch_b as u64) << 7)
                 | (access_bytes << 12)
-                | (u64::from(write) << 19)
+                | (u64::from(write) << 32)
         }
-        FaultKind::Bounds { write } => 1 | (u64::from(write) << 19),
+        FaultKind::Bounds { write } => 1 | (u64::from(write) << 32),
         FaultKind::Unsupported => 2,
     };
     let slot = reserve(code_pc & !(PAGE_BYTES - 1));
@@ -132,11 +132,11 @@ pub(crate) fn lookup(code_pc: u64) -> Option<FaultSite> {
                         0 => FaultKind::Memory {
                             scratch_a: ((metadata >> 2) & 31) as usize,
                             scratch_b: ((metadata >> 7) & 31) as usize,
-                            access_bytes: (metadata >> 12) & 127,
-                            write: metadata & (1 << 19) != 0,
+                            access_bytes: (metadata >> 12) & ((1 << 20) - 1),
+                            write: metadata & (1 << 32) != 0,
                         },
                         1 => FaultKind::Bounds {
-                            write: metadata & (1 << 19) != 0,
+                            write: metadata & (1 << 32) != 0,
                         },
                         2 => FaultKind::Unsupported,
                         _ => return None,

@@ -12,6 +12,7 @@ use std::{
 
 use crate::cbinding::gum;
 
+mod exclusive;
 pub(crate) mod fault_sites;
 mod memory;
 
@@ -669,6 +670,17 @@ unsafe extern "C" fn transform(
             };
         }
         first = false;
+        if guest {
+            if let Some(plan) = exclusive::plan(state, &code, instruction, word) {
+                let end =
+                    unsafe { exclusive::emit(iterator, (*output).writer.arm64, state, &plan) };
+                block_end = end;
+                if end != instruction.address + 16 {
+                    break;
+                }
+                continue;
+            }
+        }
         if guest && instruction.size == 4 && (word & !0x001f_ffe0) == 0xd400_0001 {
             let site = Box::new(SyscallSite {
                 state: data.cast::<CallbackState>(),
