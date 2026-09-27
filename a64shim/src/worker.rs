@@ -8,7 +8,7 @@ use core::{
     cell::UnsafeCell,
     ffi::c_void,
     ptr::{self, NonNull},
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, Ordering},
 };
 use std::{
     cell::Cell,
@@ -27,6 +27,8 @@ use crate::{
 
 #[cfg(not(feature = "direct-probes"))]
 use crate::guest_memory;
+#[cfg(not(feature = "direct-probes"))]
+use core::sync::atomic::AtomicU64;
 
 const CONTEXT_STRIDE: usize = abi::ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as usize;
 const NATIVE_STACK_BYTES: usize = 256 * 1024;
@@ -167,6 +169,10 @@ struct ThreadState {
     entry: UnsafeCell<EntryFrame>,
     current: Cell<Option<ContextSlot>>,
     pending: Cell<Option<ContextSlot>>,
+    #[cfg(not(feature = "direct-probes"))]
+    code_fault_source: AtomicU64,
+    #[cfg(not(feature = "direct-probes"))]
+    code_fault_target: AtomicU64,
     _native_stack: NativeStack,
     _alt_stack: AltStack,
 }
@@ -178,6 +184,13 @@ fn current_thread() -> &'static ThreadState {
     }
     // SAFETY: the thread owns this leaked Box until the process exits.
     unsafe { &*ptr }
+}
+
+#[cfg(not(feature = "direct-probes"))]
+unsafe extern "C" fn on_code_mapping_fault(source: u64, target: u64, _data: *mut c_void) {
+    let thread = current_thread();
+    thread.code_fault_source.store(source, Ordering::Release);
+    thread.code_fault_target.store(target, Ordering::Release);
 }
 
 fn fatal() -> ! {
@@ -364,6 +377,10 @@ fn run_thread(worker: &'static WorkerRuntime, index: usize) {
         }),
         current: Cell::new(None),
         pending: Cell::new(None),
+        #[cfg(not(feature = "direct-probes"))]
+        code_fault_source: AtomicU64::new(0),
+        #[cfg(not(feature = "direct-probes"))]
+        code_fault_target: AtomicU64::new(0),
         _native_stack: native_stack,
         _alt_stack: alt_stack,
     }));
@@ -444,6 +461,9 @@ pub unsafe fn start(
         let (lo, hi) = guest_memory::host_bounds().ok_or("worker 客体地址窗未预留")?;
         if !stalker.set_guest_domain(lo, hi) {
             return Err("worker 客体地址域设置失败");
+        }
+        if !stalker.configure_code_mapping(0, lo, hi - lo, Some(on_code_mapping_fault), user) {
+            return Err("worker Gum 代码地址映射设置失败");
         }
     }
     let mut signal_ready = false;

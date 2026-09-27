@@ -128,6 +128,12 @@ pub use binding::branch_offset_probe::run_branch_offset_probe;
 pub use binding::call_return_probe::run_call_return_probe;
 
 #[cfg(feature = "direct-probes")]
+pub use binding::invalid_code_probe::run_invalid_code_probe;
+
+#[cfg(feature = "direct-probes")]
+pub use binding::direct_call_probe::run_direct_call_probe;
+
+#[cfg(feature = "direct-probes")]
 pub mod probe_abi {
     pub use crate::cbinding::gum::{GumExceptionDetails, GumExceptionHandler};
     pub use crate::cbinding::ndk_signals::ucontext_t;

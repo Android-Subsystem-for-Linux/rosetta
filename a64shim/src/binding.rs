@@ -27,6 +27,12 @@ pub mod branch_offset_probe;
 #[cfg(feature = "direct-probes")]
 pub mod call_return_probe;
 
+#[cfg(feature = "direct-probes")]
+pub mod invalid_code_probe;
+
+#[cfg(feature = "direct-probes")]
+pub mod direct_call_probe;
+
 thread_local! {
     // Rust's thread-local storage uses the host bionic TLS. Guest TPIDR_EL0
     // is never installed into the real hardware register.
@@ -1170,6 +1176,35 @@ impl Stalker {
         self._state.guest_lo.store(lo, Ordering::Release);
         self._state.guest_hi.store(hi, Ordering::Release);
         true
+    }
+
+    #[cfg(not(feature = "direct-probes"))]
+    pub fn configure_code_mapping(
+        &self,
+        logical_base: u64,
+        native_base: u64,
+        size: u64,
+        on_fault: gum::GumStalkerCodeAddressFaultNotify,
+        user_data: *mut c_void,
+    ) -> bool {
+        if self.started.load(Ordering::Acquire) {
+            return false;
+        }
+        let mapping = gum::GumStalkerCodeAddressMapping {
+            logical_base,
+            native_base,
+            size,
+        };
+        let configured =
+            unsafe { gum::gum_stalker_set_code_address_mapping(self.gum.as_ptr(), &mapping) != 0 };
+        configured
+            && unsafe {
+                gum::gum_stalker_set_code_address_fault_observer(
+                    self.gum.as_ptr(),
+                    on_fault,
+                    user_data,
+                ) != 0
+            }
     }
 
     #[cfg(feature = "device-probes")]

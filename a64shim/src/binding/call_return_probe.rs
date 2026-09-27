@@ -7,7 +7,7 @@ use core::{
 };
 use std::time::Instant;
 
-use crate::cbinding::gum;
+use crate::cbinding::{gum, ndk_log};
 
 const ITERATIONS: u64 = 5_000_000;
 const MAIN_G: u64 = 0x10000;
@@ -18,6 +18,7 @@ struct State {
     main: u64,
     callee: u64,
     translated: bool,
+    gum_mapped: bool,
     saved_x3: AtomicU64,
     saved_lr: AtomicU64,
     pending: AtomicU64,
@@ -162,12 +163,12 @@ unsafe fn after_branch(
 unsafe extern "C" fn finish(cpu: *mut gum::GumCpuContext, data: *mut c_void) {
     let state = unsafe { &*data.cast::<State>() };
     let cpu = unsafe { &*cpu };
-    let x3 = if state.translated {
+    let x3 = if state.translated || state.gum_mapped {
         CALLEE_G
     } else {
         state.callee
     };
-    let lr = if state.translated {
+    let lr = if state.translated || state.gum_mapped {
         MAIN_G + 4
     } else {
         state.main + 4
@@ -178,9 +179,10 @@ unsafe extern "C" fn finish(cpu: *mut gum::GumCpuContext, data: *mut c_void) {
         && cpu.lr == lr
         && state.pending.load(Ordering::Acquire) == 0;
     let output = format!(
-        "CALL_RETURN_BENCH_{} translated={} iterations={} elapsed_ns={} x3={:#x} lr={:#x} x5={} transforms={}\n",
+        "CALL_RETURN_BENCH_{} translated={} gum_mapped={} iterations={} elapsed_ns={} x3={:#x} lr={:#x} x5={} transforms={}\n",
         if valid { "PASS" } else { "FAIL" },
         state.translated,
+        state.gum_mapped,
         ITERATIONS,
         state.start.elapsed().as_nanos(),
         cpu.x[3],
@@ -189,6 +191,11 @@ unsafe extern "C" fn finish(cpu: *mut gum::GumCpuContext, data: *mut c_void) {
         state.transforms.load(Ordering::Acquire),
     );
     unsafe { libc::write(1, output.as_ptr().cast(), output.len()) };
+    if let Ok(message) = std::ffi::CString::new(output) {
+        unsafe {
+            ndk_log::__android_log_write(4, c"RosettaGumNative".as_ptr(), message.as_ptr());
+        }
+    }
     unsafe { libc::_exit(if valid { 0 } else { 2 }) };
 }
 
@@ -258,25 +265,11 @@ unsafe extern "C" fn transform(
     }
 }
 
-pub fn run_call_return_probe(translated: bool) -> ! {
+fn run_at(base: u64, size: usize, translated: bool, gum_mapped: bool) -> ! {
+    assert!(!(translated && gum_mapped));
+    assert!(base != 0 && size >= CALLEE_G as usize + 4096);
     unsafe { gum::gum_init_embedded() };
     assert_ne!(unsafe { gum::gum_stalker_is_supported() }, 0);
-    let name = b"call-return-offset-floor\0";
-    let fd =
-        unsafe { libc::syscall(libc::SYS_memfd_create, name.as_ptr(), libc::MFD_CLOEXEC) as i32 };
-    assert!(fd >= 0);
-    let floor = unsafe {
-        libc::mmap(
-            ptr::null_mut(),
-            16usize << 30,
-            libc::PROT_NONE,
-            libc::MAP_SHARED,
-            fd,
-            0,
-        )
-    };
-    assert_ne!(floor, libc::MAP_FAILED);
-    let base = floor as u64;
     let main = base + MAIN_G;
     let callee = base + CALLEE_G;
     for (at, source, count) in [
@@ -302,11 +295,23 @@ pub fn run_call_return_probe(translated: bool) -> ! {
     }
     let stalker = unsafe { gum::gum_stalker_new() };
     assert!(!stalker.is_null());
+    if gum_mapped {
+        let mapping = gum::GumStalkerCodeAddressMapping {
+            logical_base: 0,
+            native_base: base,
+            size: size as u64,
+        };
+        assert_ne!(
+            unsafe { gum::gum_stalker_set_code_address_mapping(stalker, &mapping) },
+            0
+        );
+    }
     let state = Box::into_raw(Box::new(State {
         base,
         main,
         callee,
         translated,
+        gum_mapped,
         saved_x3: AtomicU64::new(0),
         saved_lr: AtomicU64::new(0),
         pending: AtomicU64::new(0),
@@ -325,10 +330,49 @@ pub fn run_call_return_probe(translated: bool) -> ! {
             ITERATIONS,
             0,
             0,
-            if translated { CALLEE_G } else { callee },
+            if translated || gum_mapped {
+                CALLEE_G
+            } else {
+                callee
+            },
             0,
             0,
         )
     };
     panic!("guest 调用返回探针意外返回")
+}
+
+pub fn run_call_return_probe(translated: bool, gum_mapped: bool) -> ! {
+    let name = b"call-return-offset-floor\0";
+    let fd =
+        unsafe { libc::syscall(libc::SYS_memfd_create, name.as_ptr(), libc::MFD_CLOEXEC) as i32 };
+    assert!(fd >= 0);
+    let size = 16usize << 30;
+    let floor = unsafe {
+        libc::mmap(
+            ptr::null_mut(),
+            size,
+            libc::PROT_NONE,
+            libc::MAP_SHARED,
+            fd,
+            0,
+        )
+    };
+    assert_ne!(floor, libc::MAP_FAILED);
+    run_at(floor as u64, size, translated, gum_mapped)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_github_rosetta_gumprobe_OffsetProbeService_runCodeMapNative(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    base: i64,
+) {
+    assert!(base > 0);
+    let worker = std::thread::Builder::new()
+        .name("gum-code-map".into())
+        .spawn(move || run_at(base as u64, 256usize << 30, false, true))
+        .expect("Gum 地址映射探针原生线程启动失败");
+    let _ = worker.join();
+    panic!("Gum 地址映射探针原生线程意外返回")
 }

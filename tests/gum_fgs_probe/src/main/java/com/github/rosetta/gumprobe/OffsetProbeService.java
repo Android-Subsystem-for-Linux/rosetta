@@ -38,6 +38,8 @@ public abstract class OffsetProbeService extends Service {
     private static native void runProductWindowNative();
     private static native void runGuardNative(long base);
     private static native void runPollBenchNative(long base, boolean raw);
+    private static native void runCodeMapNative(long base);
+    private static native void runCodeMapFaultNative(long base);
 
     public static final class A extends OffsetProbeService {}
     public static final class B extends OffsetProbeService {}
@@ -142,6 +144,10 @@ public abstract class OffsetProbeService extends Service {
                     runCallEntryNative();
                 } else if ("entry_call_offset".equals(mode)) {
                     runCallOffsetEntryNative(base);
+                } else if ("code_map".equals(mode)) {
+                    runCodeMapNative(base);
+                } else if ("code_map_fault".equals(mode)) {
+                    runCodeMapFaultNative(base);
                 } else if ("fault".equals(mode)) {
                     runFaultNative(base);
                 } else if ("interrupt".equals(mode) || "interrupt_jit".equals(mode)

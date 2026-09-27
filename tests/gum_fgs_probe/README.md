@@ -20,7 +20,7 @@ adb install -r tests/gum_fgs_probe/build/outputs/apk/debug/gum_fgs_probe-debug.a
 
 ## 运行
 
-将下列命令中的 `MODE` 换成 `product_window_go`、`offset_go`、`guard_go`、`fault_go`、`entry_go`、`entry_call_go`、`entry_call_offset_go`、`interrupt_go`、`interrupt_direct_go`、`interrupt_preserve_go`、`interrupt_threads_go`、`interrupt_jit_go`、`bench_raw_go`、`bench_go`、`bench_pair_go`、`poll_bench_raw_go` 或 `poll_bench_go`：
+将下列命令中的 `MODE` 换成 `product_window_go`、`code_map_go`、`code_map_fault_go`、`offset_go`、`guard_go`、`fault_go`、`entry_go`、`entry_call_go`、`entry_call_offset_go`、`interrupt_go`、`interrupt_direct_go`、`interrupt_preserve_go`、`interrupt_threads_go`、`interrupt_jit_go`、`bench_raw_go`、`bench_go`、`bench_pair_go`、`poll_bench_raw_go` 或 `poll_bench_go`：
 
 ```sh
 adb shell am start-foreground-service -n 'com.github.rosetta.gumprobe/.OffsetProbeService\$A' --es probe_mode MODE
@@ -35,6 +35,8 @@ adb logcat -d -s GumOffsetProbe:I RosettaGumNative:I
 `entry_call_go` 使用 Stalker 跟踪下的普通原生调用进入 guest，`entry_call_offset_go` 再将该入口接到两个不同基址的低逻辑地址客体；两者不读取 Gum 缓存体地址。双 FGS 结果在[补丁库日志](results/2026-09-27-fork-logcat.txt)。
 
 `product_window_go` 不使用 Java 的固定地址预留；先加载诊断 Go 运行时，再加载带早期 Rust 预留逻辑的 `a64shim`，在两个 FGS 进程验证逻辑低页 `G` 映射到各自窗口、恢复空底板，并记录实际宿主基址。该模式需以 `window-probes` 功能构建 native 库。4 KiB 模拟器中两个进程均取得 256 GiB 容量；这次 ASLR 恰好给出了相同基址，独立基址能力另由多次原生进程探针验证。
+
+`code_map_go` 与 `code_map_fault_go` 使用不同基址的两个 256 GiB 窗口，先加载 ART＋诊断 Go 运行时，再让各自的 Rust 原生线程执行 Gum 内部地址映射。前者验证缓存命中的调用返回及逻辑寄存器，后者验证越界目标和故障时 x16/x17。结果分别见[调用日志](results/2026-09-27-code-map-logcat.txt)与[故障日志](results/2026-09-27-code-map-fault-logcat.txt)。这两项仍是探针，不代表正式 guest 或 baseline。
 
 Shell 原生探针可直接运行 `/data/local/tmp/rosetta_stalker_public_entry_probe --offset`、`--guard`、`--fault`、`--bench`、`--bench-pair`，以及 `/data/local/tmp/rosetta_stalker_safe_point_probe --jit`、`--two-threads`、`--poll-bench`；其执行环境没有 ART/Go，不能替代上面的 FGS 测试。
 

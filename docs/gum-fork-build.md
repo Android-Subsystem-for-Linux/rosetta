@@ -1,7 +1,7 @@
 # Gum fork 与构建
 
 - 上游固定节点：`frida/frida-gum` 的 `17.17.0`，提交 `ddc10c5559cbb41a3dd72866bfba6ff3945ffa5c`。
-- 本项目 fork：[`LukeXeon/frida-gum` 的 `rosetta` 分支](https://github.com/LukeXeon/frida-gum/tree/rosetta)，当前固定提交 `cce0cf883bfaa68a4134380d882f64723485091a`。只修改 ARM64 Stalker 最小序言与尾声，保存和恢复全部 32 个 Q 寄存器。
+- 本项目 fork：[`LukeXeon/frida-gum` 的 `rosetta` 分支](https://github.com/LukeXeon/frida-gum/tree/rosetta)。已发布的 `cce0cf883bfaa68a4134380d882f64723485091a` 只修复 ARM64 Stalker 的 32 个 Q 寄存器保存；当前工作树另有本地提交 `af3bb81`，增加可选代码地址映射，**尚未推送**。
 - `third_party/frida-gum` 是源码子模块；原预编译静态库不再保存在主仓库。构建产物在子模块忽略目录 `build/rosetta-android-arm64/`，Frida 的版本锁定依赖在 `deps/`。
 
 从干净检出构建时，先初始化递归子模块并安装 Android NDK r29。应用构建仍使用项目指定的 NDK r30。`a64shim/CMakeLists.txt` 调用 Frida 官方 `configure` 与 Ninja，生成单文件头和静态库；Corrosion 随后将同一 devkit 交给 Rust，Go 绑定脚本也使用该静态库并把内容哈希纳入缓存键。`a64shim/tools/headergen` 是独立宿主工具，只生成 C ABI 头，不链接宿主版 Gum。
