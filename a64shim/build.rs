@@ -96,6 +96,7 @@ fn main() {
         .allowlist_function("gum_stalker_transformer_make_from_callback")
         .allowlist_function("gum_stalker_iterator_next")
         .allowlist_function("gum_stalker_iterator_keep")
+        .allowlist_function("gum_stalker_iterator_set_continuation")
         .allowlist_function("gum_stalker_iterator_put_callout")
         .allowlist_function("gum_exceptor_obtain")
         .allowlist_function("gum_exceptor_add")

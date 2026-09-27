@@ -514,12 +514,19 @@ unsafe extern "C" fn transform(
     let mut first = true;
     let mut block_start = None;
     let mut block_end = 0;
-    let mut previous_guest = false;
+    let mut previous_guest_domain = false;
     let mut entry_capable = false;
     loop {
-        if previous_guest && (block_end & 4095) == 0 && !CallbackState::contains(&code, block_end) {
+        if previous_guest_domain
+            && (block_end & 4095) == 0
+            && block_end <= guest_hi
+            && !CallbackState::contains(&code, block_end)
+        {
             // Gum reads the next source instruction in iterator_next(). End
             // this block before it speculatively touches an unregistered page.
+            unsafe {
+                gum::gum_stalker_iterator_set_continuation(iterator, block_end as *const c_void)
+            };
             break;
         }
         if unsafe { gum::gum_stalker_iterator_next(iterator, &mut insn) } == 0 {
@@ -529,7 +536,7 @@ unsafe extern "C" fn transform(
         let instruction = unsafe { &*insn };
         let word = u32::from_le_bytes(instruction.bytes[..4].try_into().expect("A64 instruction"));
         let guest = CallbackState::contains(&code, instruction.address);
-        previous_guest = guest;
+        previous_guest_domain = guest_lo <= instruction.address && instruction.address < guest_hi;
         if block_start.is_none() {
             block_start = Some(instruction.address);
         }

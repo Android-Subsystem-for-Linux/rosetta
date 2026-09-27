@@ -49,6 +49,11 @@ path = "src/bin/worker_queue_probe.rs"
 required-features = ["direct-probes"]
 
 [[bin]]
+name = "worker_queue_mapped_probe"
+path = "src/bin/worker_queue_mapped_probe.rs"
+required-features = ["queue-probes"]
+
+[[bin]]
 name = "bad_sp_native_probe"
 path = "src/bin/bad_sp_native_probe.rs"
 required-features = ["direct-probes"]
@@ -106,6 +111,7 @@ required-features = ["direct-probes"]
 [features]
 device-probes = []
 direct-probes = []
+queue-probes = []
 window-probes = []
 
 [dependencies]

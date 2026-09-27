@@ -14,11 +14,12 @@
 | 零 syscall 中断 | 定向信号处理器只通过裸 `gettid` 查预登记原子线程槽并置标记；缓存块内联安全点在正常上下文接管现场。两个 guest 线程共用进程级 Stalker 的探针连续 11 次通过；两个含 ART＋Go 的 FGS 也通过。所测投递到安全点约 0.1–1.5 ms。**当时仅核对 q0/q31；扩展到全部向量寄存器后，原版分支路径失败，见下文。** |
 | 缺页与代码失效 | 空 memfd 的首次代码取指、数据读取分别触发真实故障；公开 GumExceptor 探针映射后从原指令续跑。两个含 ART＋Go 的异基址 FGS 均输出 `FAULT_PASS`。另在安全点停稳后改写 JIT 源码，控制线程调用公开 `invalidate_for_thread`，两 FGS 续跑均看到新指令。 |
 | 向量现场补丁 | fork 从 17.17.0 节点仅增加 Gum 最小序言/尾声对 q8–q31 的保存恢复。无地址改写的最小反例由失败变为通过；两个含 ART＋Go 的 FGS 完整 32 个 Q 检查均通过。用 fork 构建出的 APK 再次通过双 FGS 的入口、栈边界、故障、JIT 与地址偏移回归。详见[修复证据](gum-fpsimd-review.md)。 |
-| 公开入口与共享队列 | 双 FGS 的普通原生调用入口及其低地址偏移组合通过。正式 Rust worker 已改为普通调用与目标块全现场前缀；原版 systrap 队列探针通过同上下文 syscall 直返、跨 task 及回到缓存目标块，含 `SCM_RIGHTS` FD 模式。产品不再读取 Gum 私有缓存体地址。 |
+| 公开入口与共享队列 | 双 FGS 的普通原生调用入口及其低地址偏移组合通过。正式 Rust worker 使用普通调用与目标块全现场前缀；原版 systrap 队列探针已在 `Bᵢ＋G` 代码页通过同上下文 syscall 直返、逻辑地址间接跳转、跨 task、虚拟 TPIDR 和 FPSIMD，含 `SCM_RIGHTS` FD 模式。产品不读取 Gum 私有缓存体地址。 |
 | worker 自有地址窗口 | Rust 不再固定占用宿主的 guest 地址；每个执行进程独立选择 `Bᵢ`，Go 只读取 `0..L` 的逻辑容量。`mmap/mprotect/munmap` 的共享页执行端按 `Bᵢ＋G` 操作并恢复空 memfd 底板。三次独立原生进程得到不同基址；两个含 ART＋Go 的 FGS 进程在产品预留模式下均得到 256 GiB 并通过低逻辑页映射。完整 Transformer 指令覆盖尚未完成。 |
 | 容量协商与取消 | sentry 先经 Kratos 会合取得首个 executor 的实际逻辑容量，随后才交付共享页；新 executor 容量不足时拒绝加入。未认领的 worker 可通过控制 RPC 取消并结束等待。Android arm64 设备上的 Go 控制面测试已通过。 |
 | 公开接口改写动态控制流 | 设备原生探针把逻辑目标先转为 `Bᵢ＋G`，Gum 再执行间接跳转、调用及返回；目标块恢复 guest 寄存器。`BR` 自环及 500 万次 `BLR`/`RET` 往返通过，后者只编译 3 次。**这证明公开 Transformer 路径可行，不代表正式实现已覆盖任意目标、并发或异步现场。** |
 | Gum 内部代码地址映射 | 本地 fork 的独立提交 `af3bb81` 增加进程无关的可选连续窗口映射。设备原生探针通过 `BR`、`BLR/RET`、直接 `BL/RET`、x16/x17 目标寄存器、非零及反向偏移基址；三种越界目标均走确定故障出口并保留所测 guest 寄存器。双 FGS 在不同基址、ART＋Go 共存条件下通过 500 万次调用返回与越界故障，见[调用日志](../tests/gum_fgs_probe/results/2026-09-27-code-map-logcat.txt)和[故障日志](../tests/gum_fgs_probe/results/2026-09-27-code-map-fault-logcat.txt)。**正式访存转换、故障续跑及真实 guest 尚未验收。** |
+| 代码页边界 | 本地 fork 独立提交 `bdf527b` 提供通用迭代器续行接口。正式 Rust Transformer 在未登记的下一代码页前结束当前块，由 Gum 在真正续行时再进入该页。之前队列探针会预读空 memfd 页并 SIGBUS；修正后移除探针尾部跳转，含 FD 模式与同址对照均通过。实际缺页的 sentry 交接仍待完成。 |
 
 诊断 APK 位于 `tests/gum_fgs_probe`，其 Go `c-shared` 库只用于让 Go 运行时与 ART、Gum 同进程共处；正式构建目标仍是单 `libgojni`。测试服务在输出结果后主动结束进程，故其生命周期不是产品验收。
 

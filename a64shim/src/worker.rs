@@ -8,7 +8,7 @@ use core::{
     cell::UnsafeCell,
     ffi::c_void,
     ptr::{self, NonNull},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::AtomicBool,
 };
 use std::{
     cell::Cell,
@@ -28,7 +28,7 @@ use crate::{
 #[cfg(not(feature = "direct-probes"))]
 use crate::guest_memory;
 #[cfg(not(feature = "direct-probes"))]
-use core::sync::atomic::AtomicU64;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 const CONTEXT_STRIDE: usize = abi::ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as usize;
 const NATIVE_STACK_BYTES: usize = 256 * 1024;

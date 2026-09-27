@@ -14,12 +14,26 @@ use a64shim::{
 
 #[unsafe(naked)]
 unsafe extern "C" fn guest_a() -> ! {
-    core::arch::naked_asm!("mov x8, #172", "svc #0", "mov x8, #172", "svc #0", "brk #0",);
+    core::arch::naked_asm!(
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
 }
 
 #[unsafe(naked)]
 unsafe extern "C" fn guest_b() -> ! {
-    core::arch::naked_asm!("mrs x9, tpidr_el0", "mov x8, #172", "svc #0", "brk #0",);
+    core::arch::naked_asm!(
+        "mrs x9, tpidr_el0",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
 }
 
 fn map(bytes: usize) -> *mut c_void {
@@ -35,6 +49,27 @@ fn map(bytes: usize) -> *mut c_void {
     };
     assert_ne!(ptr, libc::MAP_FAILED);
     ptr
+}
+
+fn map_guest_code(logical: u64, source: *const u32, words: usize) -> u64 {
+    let host = guest_memory::host_address(logical, 4096).unwrap();
+    let page = unsafe {
+        libc::mmap(
+            host as *mut c_void,
+            4096,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED,
+            -1,
+            0,
+        )
+    };
+    assert_eq!(page as u64, host);
+    unsafe { ptr::copy_nonoverlapping(source, page.cast::<u32>(), words) };
+    assert_eq!(
+        unsafe { libc::mprotect(page, 4096, libc::PROT_READ | libc::PROT_EXEC) },
+        0
+    );
+    host
 }
 
 fn map_shared(bytes: usize) -> (i32, *mut c_void) {
@@ -149,11 +184,31 @@ fn syscall_round_trip(
     reply.load(Ordering::Acquire) as i64
 }
 
-fn main() {
+pub fn run() {
+    #[cfg(all(feature = "queue-probes", feature = "direct-probes"))]
+    compile_error!("队列映射探针与同址探针不能同时启用");
+    #[cfg(feature = "direct-probes")]
     guest_memory::reserve_for_probe();
     let (host_base, _) = guest_memory::host_bounds().unwrap();
     let (_, logical_limit) = guest_memory::bounds().unwrap();
     println!("worker window base={host_base:#x} logical_limit={logical_limit:#x}");
+    let mapped = cfg!(feature = "queue-probes");
+    let tail_branch = !std::env::args().any(|arg| arg == "--no-tail-branch");
+    let guest_a_words = if tail_branch { 7 } else { 6 };
+    let guest_b_words = if tail_branch { 5 } else { 4 };
+    let (guest_a_pc, guest_b_pc) = if mapped {
+        (
+            map_guest_code(0x10000, guest_a as *const u32, guest_a_words),
+            map_guest_code(0x20000, guest_b as *const u32, guest_b_words),
+        )
+    } else {
+        (guest_a as *const () as u64, guest_b as *const () as u64)
+    };
+    let (guest_a_logical, guest_b_logical) = if mapped {
+        (0x10000u64, 0x20000u64)
+    } else {
+        (guest_a_pc, guest_b_pc)
+    };
     let by_fd = std::env::args().any(|arg| arg == "--fds");
     let stride = abi::ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as usize;
     let queue_bytes = core::mem::size_of::<abi::context_queue>();
@@ -177,14 +232,19 @@ fn main() {
             .cast::<abi::thread_context>()
     };
     let mut guest_stack = vec![0u8; 128 * 1024].into_boxed_slice();
-    let stack_top = ((guest_stack.as_mut_ptr() as usize + guest_stack.len()) & !15) as u64;
+    let stack_top = if mapped {
+        0x41000
+    } else {
+        ((guest_stack.as_mut_ptr() as usize + guest_stack.len()) & !15) as u64
+    };
     unsafe {
         for index in 0..31 {
             (*ctx).ptregs.regs[index] = 0x100 + index as u64;
         }
         (*ctx).ptregs.regs[18] = 0x118;
         (*ctx).ptregs.sp = stack_top;
-        (*ctx).ptregs.pc = guest_a as *const () as u64;
+        (*ctx).ptregs.pc = guest_a_logical;
+        (*ctx).ptregs.regs[11] = guest_a_logical + 12;
         (*ctx).ptregs.pstate = 0x4000_0000;
         (&mut (*ctx).fpstate)[..4].copy_from_slice(&(1u32 << 27).to_le_bytes());
         (&mut (*ctx).fpstate)[4..8].copy_from_slice(&(1u32 << 22).to_le_bytes());
@@ -264,40 +324,34 @@ fn main() {
         );
     }
     assert_eq!(
-        rosetta_worker_register_code(guest_a as *const () as u64, 20),
+        rosetta_worker_register_code(guest_a_pc, guest_a_words as u64 * 4),
         0
     );
     assert_eq!(
-        rosetta_worker_register_code(guest_b as *const () as u64, 16),
+        rosetta_worker_register_code(guest_b_pc, guest_b_words as u64 * 4),
         0
     );
 
     enqueue(queue, ctx, id, 0);
     wait_trap(ctx);
-    assert_eq!(unsafe { (*ctx).ptregs.pc }, guest_a as *const () as u64 + 8);
+    assert_eq!(unsafe { (*ctx).ptregs.pc }, guest_a_logical + 8);
     assert_eq!(unsafe { (*ctx).tls }, 0xbeef);
     unsafe { (*ctx).ptregs.regs[0] = 101 };
 
     enqueue(queue, ctx, id, 1);
     wait_trap(ctx);
-    assert_eq!(
-        unsafe { (*ctx).ptregs.pc },
-        guest_a as *const () as u64 + 16
-    );
+    assert_eq!(unsafe { (*ctx).ptregs.pc }, guest_a_logical + 20);
     assert_eq!(unsafe { (*ctx).ptregs.regs[0] }, 101);
     unsafe {
         (*ctx).ptregs.regs[0] = 202;
         (*ctx).ptregs.regs[19] = 0x313;
-        (*ctx).ptregs.pc = guest_b as *const () as u64;
+        (*ctx).ptregs.pc = guest_b_logical;
         (*ctx).tls = 0xcafe;
     }
 
     enqueue(queue, ctx, id, 2);
     wait_trap(ctx);
-    assert_eq!(
-        unsafe { (*ctx).ptregs.pc },
-        guest_b as *const () as u64 + 12
-    );
+    assert_eq!(unsafe { (*ctx).ptregs.pc }, guest_b_logical + 12);
     assert_eq!(unsafe { (*ctx).ptregs.regs[0] }, 202);
     assert_eq!(unsafe { (*ctx).ptregs.regs[9] }, 0xcafe);
     assert_eq!(unsafe { (*ctx).ptregs.regs[18] }, 0x118);
@@ -307,15 +361,22 @@ fn main() {
     unsafe {
         (*ctx).ptregs.regs[0] = 303;
         (*ctx).ptregs.regs[19] = 0x414;
-        (*ctx).ptregs.pc = guest_a as *const () as u64;
+        (*ctx).ptregs.pc = guest_a_logical;
         (*ctx).tls = 0xdead;
     }
     enqueue(queue, ctx, id, 3);
     wait_trap(ctx);
-    assert_eq!(unsafe { (*ctx).ptregs.pc }, guest_a as *const () as u64 + 8);
+    assert_eq!(unsafe { (*ctx).ptregs.pc }, guest_a_logical + 8);
     assert_eq!(unsafe { (*ctx).ptregs.regs[0] }, 303);
     assert_eq!(unsafe { (*ctx).ptregs.regs[19] }, 0x414);
     assert_eq!(unsafe { (*ctx).tls }, 0xdead);
-    println!("systrap queue: direct syscall, context switch, TLS and FPSIMD passed (fds={by_fd})");
+    println!(
+        "systrap queue: direct syscall, mapped branch, context switch, TLS and FPSIMD passed (fds={by_fd}, mapped={mapped})"
+    );
     std::process::exit(0);
+}
+
+#[cfg(feature = "direct-probes")]
+fn main() {
+    run();
 }
