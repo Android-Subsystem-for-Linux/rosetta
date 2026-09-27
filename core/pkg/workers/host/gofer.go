@@ -42,7 +42,7 @@ func (a *GoferAttachment) Close() error {
 	return a.client.Close()
 }
 
-// AttachGofer 请求 Kotlin 创建 gofer Service；每个 OCI 挂载经一次
+// AttachGofer 请求宿主创建 gofer worker；每个 OCI 挂载经一次
 // Kratos FD 会合交付一个 LISAFS socket，避开控制 RPC 的 FD 数量上限。
 func (h *Host) AttachGofer(ctx context.Context, sources []GoferSource) (*GoferAttachment, error) {
 	if len(sources) == 0 || len(sources) > 256 || !filepath.IsAbs(sources[0].Path) {

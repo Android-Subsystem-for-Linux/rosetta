@@ -1,6 +1,6 @@
 //go:build linux || android
 
-// Package rendezvous 会合 sentry 与新生 executor，隐藏 Kotlin 的槽位选择。
+// Package rendezvous 会合 sentry 与新生 executor，不感知宿主的进程分配方式。
 package rendezvous
 
 import (

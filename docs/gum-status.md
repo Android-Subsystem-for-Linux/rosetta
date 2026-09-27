@@ -16,6 +16,7 @@
 | 向量现场补丁 | fork 从 17.17.0 节点仅增加 Gum 最小序言/尾声对 q8–q31 的保存恢复。无地址改写的最小反例由失败变为通过；两个含 ART＋Go 的 FGS 完整 32 个 Q 检查均通过。用 fork 构建出的 APK 再次通过双 FGS 的入口、栈边界、故障、JIT 与地址偏移回归。详见[修复证据](gum-fpsimd-review.md)。 |
 | 公开入口与共享队列 | 双 FGS 的普通原生调用入口及其低地址偏移组合通过。正式 Rust worker 已改为普通调用与目标块全现场前缀；原版 systrap 队列探针通过同上下文 syscall 直返、跨 task 及回到缓存目标块，含 `SCM_RIGHTS` FD 模式。产品不再读取 Gum 私有缓存体地址。 |
 | worker 自有地址窗口 | Rust 不再固定占用宿主的 guest 地址；每个执行进程独立选择 `Bᵢ`，Go 只读取 `0..L` 的逻辑容量。`mmap/mprotect/munmap` 的共享页执行端按 `Bᵢ＋G` 操作并恢复空 memfd 底板。三次独立原生进程得到不同基址；两个含 ART＋Go 的 FGS 进程在产品预留模式下均得到 256 GiB 并通过低逻辑页映射。完整 Transformer 指令覆盖尚未完成。 |
+| 容量协商与取消 | sentry 先经 Kratos 会合取得首个 executor 的实际逻辑容量，随后才交付共享页；新 executor 容量不足时拒绝加入。未认领的 worker 可通过控制 RPC 取消并结束等待。Android arm64 设备上的 Go 控制面测试已通过。 |
 
 诊断 APK 位于 `tests/gum_fgs_probe`，其 Go `c-shared` 库只用于让 Go 运行时与 ART、Gum 同进程共处；正式构建目标仍是单 `libgojni`。测试服务在输出结果后主动结束进程，故其生命周期不是产品验收。
 

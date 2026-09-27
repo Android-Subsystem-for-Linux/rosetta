@@ -1,6 +1,6 @@
 //go:build android && arm64 && cgo
 
-// Package executor 把 Android worker Service 进程接到 systrap 共享执行面。
+// Package executor 把宿主启动的 worker 进程接到共享执行面。
 package executor
 
 import (
@@ -34,9 +34,8 @@ type Server struct {
 func (s *Server) DetachAddressSpace(_ context.Context, req *workerpb.DetachAddressSpaceRequest) (*workerpb.Empty, error) {
 	if req.GetContainerId() != s.containerID ||
 		len(req.GetNonce()) != len(s.nonce) ||
-		subtle.ConstantTimeCompare([]byte(req.GetNonce()), []byte(s.nonce)) != 1 ||
-		!s.attached.Load() {
-		return nil, fmt.Errorf("executor: 释放地址空间身份或状态非法")
+		subtle.ConstantTimeCompare([]byte(req.GetNonce()), []byte(s.nonce)) != 1 {
+		return nil, fmt.Errorf("executor: 释放地址空间身份非法")
 	}
 	if s.detached.CompareAndSwap(false, true) {
 		close(s.done)
@@ -55,11 +54,16 @@ func (s *Server) AttachAddressSpace(ctx context.Context, req *workerpb.AttachAdd
 	if req.GetContainerId() != s.containerID ||
 		len(req.GetNonce()) != len(s.nonce) ||
 		subtle.ConstantTimeCompare([]byte(req.GetNonce()), []byte(s.nonce)) != 1 ||
+		s.detached.Load() ||
 		req.GetNativeThreads() == 0 || req.GetNativeThreads() > 128 {
 		return nil, fmt.Errorf("executor: 地址空间会合参数非法")
 	}
 	if !s.attached.CompareAndSwap(false, true) {
 		return nil, fmt.Errorf("executor: 地址空间已经装配")
+	}
+	if s.detached.Load() {
+		s.attached.Store(false)
+		return nil, fmt.Errorf("executor: worker 已取消")
 	}
 	fds, err := fdmux.Claim(ctx)
 	if err != nil {
@@ -142,6 +146,8 @@ func (r *Runtime) WaitAttached(ctx context.Context) error {
 	select {
 	case <-r.ready:
 		return nil
+	case <-r.done:
+		return fmt.Errorf("executor: 地址空间在装配前已取消")
 	case <-ctx.Done():
 		return ctx.Err()
 	}

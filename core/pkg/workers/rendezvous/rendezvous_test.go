@@ -39,7 +39,7 @@ func TestSingleUseAnnounce(t *testing.T) {
 	message := Announcement{
 		ContainerID: "container-a", WorkerID: "worker-a",
 		Endpoint: uds.DirectTarget("rosetta.worker.worker-a"),
-		GuestLo:  0x100000000, GuestHi: 0x400000000,
+		GuestLo:  0, GuestHi: 0x400000000,
 	}
 	if err := Announce(ctx, runtime.Endpoint(), Announcement{
 		ContainerID: "container-b", WorkerID: message.WorkerID,

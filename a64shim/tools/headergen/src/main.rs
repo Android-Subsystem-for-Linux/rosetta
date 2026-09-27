@@ -15,6 +15,7 @@ fn main() {
     config.include_guard = Some("ROSETTA_SHIM_GENERATED_H".to_owned());
     config.documentation = false;
     config.export.exclude = vec![
+        "rosetta_exceptor_add_probe".to_owned(),
         "rosetta_stalker_new_probe".to_owned(),
         "rosetta_stalker_free_probe".to_owned(),
         "rosetta_stalker_set_exit_target".to_owned(),

@@ -1,7 +1,6 @@
 //go:build linux || android
 
-// Package spawn connects a Go process to the Android Service beside it.
-// Slot selection and process lifetime remain on the Android side.
+// Package spawn 通过 gRPC 请求宿主创建进程；具体进程模型由宿主决定。
 package spawn
 
 import (
@@ -19,7 +18,7 @@ import (
 	_ "github.com/LukeXeon/rosetta/core/internal/kratosinit"
 )
 
-// Client owns one gRPC connection to the companion Service in this process.
+// Client 持有通往本进程宿主伴生端点的一条 gRPC 连接。
 type Client struct {
 	conn *grpc.ClientConn
 	rpc  spawnpb.SpawnClient
