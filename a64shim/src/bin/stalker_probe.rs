@@ -348,4 +348,12 @@ fn main() {
         (0x123, 0x456, 0, 0)
     );
     assert_eq!(host_tls_before, host_tls_after);
+    // 本探针的 resume 测试刻意把客体 x19 置成 0xaa 并带回主线程:
+    // Rust main 的被调用者保存寄存器自此持有客体值,main 收尾阶段
+    // 再用到该槽位(如 native_stack 的 Box 指针)就会拿到客体污染值,
+    // bionic free() 检出标签错误而 abort。断言此刻已全部完成;
+    // 生产路径不经由这条探针级 resume 机制(执行线程走 EntryFrame
+    // 进出,不携带客体寄存器回 Rust),这里直接收尾,不做无谓析构。
+    println!("STALKER_PROBE_PASS");
+    std::process::exit(0);
 }

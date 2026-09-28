@@ -2,10 +2,10 @@
 
 use core::{ffi::c_void, mem::offset_of, ptr::NonNull};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     sync::{
-        Mutex, OnceLock, RwLock,
+        Arc, Mutex, OnceLock, RwLock, RwLockReadGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
@@ -18,6 +18,9 @@ mod memory;
 
 #[cfg(feature = "direct-probes")]
 pub mod entry_public_probe;
+
+#[cfg(feature = "direct-probes")]
+pub mod transform_dump_probe;
 
 #[cfg(feature = "direct-probes")]
 pub mod interrupt_safe_probe;
@@ -50,6 +53,7 @@ thread_local! {
     static LOGICAL_SP: Cell<u64> = const { Cell::new(0) };
     static BAD_GUEST_ADDRESS: Cell<u64> = const { Cell::new(0) };
     static INTERRUPT_FLAG_PTR: Cell<*const u32> = const { Cell::new(core::ptr::null()) };
+    static ACTIVE_TRANSFORMS: RefCell<Vec<*const CallbackState>> = const { RefCell::new(Vec::new()) };
     #[cfg(feature = "device-probes")]
     static EXIT_STACK: Cell<u64> = const { Cell::new(0) };
     #[cfg(feature = "device-probes")]
@@ -114,7 +118,12 @@ pub type RosettaSyscallHandler =
 struct CallbackState {
     handler: unsafe extern "C" fn(*mut RosettaSyscallFrame, *mut c_void),
     user: *mut c_void,
-    code: RwLock<Vec<CodeRange>>,
+    code: RwLock<Arc<Vec<CodeRange>>>,
+    // Mapping changes wait for in-flight transforms before collecting blocks
+    // to invalidate. Transforms use immutable code-range snapshots and allow
+    // same-thread re-entry while a writer is pending.
+    transform_gate: RwLock<()>,
+    update_serial: Mutex<()>,
     compiled: Mutex<BTreeMap<u64, BTreeMap<u64, CompiledBlock>>>,
     entry_labels: Mutex<Vec<Box<EntryLabels>>>,
     safe_point_handler: OnceLock<unsafe extern "C" fn(*mut gum::GumCpuContext, *mut c_void)>,
@@ -130,6 +139,37 @@ struct CallbackState {
     guest_transforms: AtomicU64,
     #[cfg(feature = "direct-probes")]
     interrupt_probe: AtomicBool,
+}
+
+struct TransformReadGuard<'a> {
+    state: *const CallbackState,
+    _guard: Option<RwLockReadGuard<'a, ()>>,
+}
+
+impl<'a> TransformReadGuard<'a> {
+    fn new(state: &'a CallbackState) -> Self {
+        let pointer = state as *const CallbackState;
+        let nested = ACTIVE_TRANSFORMS.with(|active| active.borrow().contains(&pointer));
+        let guard = (!nested).then(|| {
+            state
+                .transform_gate
+                .read()
+                .expect("guest transform gate poisoned")
+        });
+        ACTIVE_TRANSFORMS.with(|active| active.borrow_mut().push(pointer));
+        Self {
+            state: pointer,
+            _guard: guard,
+        }
+    }
+}
+
+impl Drop for TransformReadGuard<'_> {
+    fn drop(&mut self) {
+        ACTIVE_TRANSFORMS.with(|active| {
+            assert_eq!(active.borrow_mut().pop(), Some(self.state));
+        });
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -607,7 +647,11 @@ unsafe extern "C" fn transform(
     let state = unsafe { &*data.cast::<CallbackState>() };
     #[cfg(feature = "direct-probes")]
     let body_pc = CallbackState::initial_body_pc(output);
-    let code = state.code.read().expect("guest code registry poisoned");
+    let _transform_gate = TransformReadGuard::new(state);
+    let code = {
+        let snapshot = state.code.read().expect("guest code registry poisoned");
+        Arc::clone(&snapshot)
+    };
     let guest_lo = state.guest_lo.load(Ordering::Acquire);
     let guest_hi = state.guest_hi.load(Ordering::Acquire);
     let mut insn: *const gum::cs_insn = core::ptr::null();
@@ -616,6 +660,8 @@ unsafe extern "C" fn transform(
     let mut block_end = 0;
     let mut previous_guest_domain = false;
     let mut entry_capable = false;
+    // 块内访存 run 摊销状态;块翻译结束(或任何非 run 路径)前必须 flush。
+    let mut run = memory::RunState::default();
     loop {
         if previous_guest_domain && (block_end & 4095) == 0 && block_end <= guest_hi {
             // Gum 会在 iterator_next() 里读下一条源指令。先结束当前页，
@@ -672,6 +718,7 @@ unsafe extern "C" fn transform(
         first = false;
         if guest {
             if let Some(plan) = exclusive::plan(state, &code, instruction, word) {
+                run.flush(unsafe { (*output).writer.arm64 });
                 let end =
                     unsafe { exclusive::emit(iterator, (*output).writer.arm64, state, &plan) };
                 block_end = end;
@@ -682,6 +729,7 @@ unsafe extern "C" fn transform(
             }
         }
         if guest && instruction.size == 4 && (word & !0x001f_ffe0) == 0xd400_0001 {
+            run.flush(unsafe { (*output).writer.arm64 });
             let site = Box::new(SyscallSite {
                 state: data.cast::<CallbackState>(),
                 source_pc: instruction.address,
@@ -718,6 +766,7 @@ unsafe extern "C" fn transform(
         } else if guest
             && ((word & MASK_TPIDR) == MRS_TPIDR_EL0 || (word & MASK_TPIDR) == MRS_TPIDRRO_EL0)
         {
+            run.flush(unsafe { (*output).writer.arm64 });
             let target = word & 31;
             let writer = unsafe { (*output).writer.arm64 };
             if target == 31 {
@@ -737,6 +786,7 @@ unsafe extern "C" fn transform(
                 );
             }
         } else if guest && (word & MASK_TPIDR) == MSR_TPIDR_EL0 {
+            run.flush(unsafe { (*output).writer.arm64 });
             let site = Box::new(TlsWriteSite {
                 source_register: word & 31,
             });
@@ -749,17 +799,50 @@ unsafe extern "C" fn transform(
                 )
             };
         } else if guest
-            && unsafe { memory::rewrite((*output).writer.arm64, state, instruction, word) }
+            && (instruction.id == gum::arm64_insn_ARM64_INS_HLT
+                || instruction.id == gum::arm64_insn_ARM64_INS_INVALID
+                || word == 0)
+        {
+            let writer = unsafe { (*output).writer.arm64 };
+            run.flush(writer);
+            let source_pc = state.code_logical_base.load(Ordering::Acquire)
+                + (instruction.address - state.code_native_base.load(Ordering::Acquire));
+            fault_sites::record(
+                unsafe { (*writer).pc },
+                fault_sites::FaultSite {
+                    source_pc,
+                    kind: fault_sites::FaultKind::Unsupported,
+                },
+            );
+            unsafe { gum::gum_arm64_writer_put_brk_imm(writer, 0x437) };
+        } else if guest
+            && unsafe {
+                memory::rewrite((*output).writer.arm64, state, instruction, word, &mut run)
+            }
         {
         } else if !guest && guest_lo <= instruction.address && instruction.address < guest_hi {
-            // An unregistered address in guest VA must not execute raw SVC or
-            // write bionic TPIDR_EL0. The fault path will classify this trap.
+            // Guest code outside the executable registry faults at its logical PC.
             let writer = unsafe { (*output).writer.arm64 };
-            unsafe { gum::gum_arm64_writer_put_instruction(writer, 0) };
+            run.flush(writer);
+            let source_pc = state.code_logical_base.load(Ordering::Acquire)
+                + (instruction.address - state.code_native_base.load(Ordering::Acquire));
+            fault_sites::record(
+                unsafe { (*writer).pc },
+                fault_sites::FaultSite {
+                    source_pc,
+                    kind: fault_sites::FaultKind::Code,
+                },
+            );
+            unsafe { gum::gum_arm64_writer_put_brk_imm(writer, 0x436) };
         } else {
+            // 原样保留的指令:run 激活时只允许白名单穿过,其余先 flush。
+            if run.is_active() && !memory::verbatim_run_safe(word, run.base()) {
+                run.flush(unsafe { (*output).writer.arm64 });
+            }
             unsafe { gum::gum_stalker_iterator_keep(iterator) };
         }
     }
+    run.flush(unsafe { (*output).writer.arm64 });
     if let Some(start) = block_start {
         if CallbackState::contains(&code, start) {
             state.record_guest_transform();
@@ -840,7 +923,9 @@ impl Stalker {
         let state = Box::new(CallbackState {
             handler,
             user,
-            code: RwLock::new(Vec::new()),
+            code: RwLock::new(Arc::new(Vec::new())),
+            transform_gate: RwLock::new(()),
+            update_serial: Mutex::new(()),
             compiled: Mutex::new(BTreeMap::new()),
             entry_labels: Mutex::new(Vec::new()),
             safe_point_handler: OnceLock::new(),
@@ -1190,11 +1275,22 @@ impl Stalker {
         if hi != 0 && (start < self._state.guest_lo.load(Ordering::Acquire) || end > hi) {
             return false;
         }
-        let mut ranges = self
+        let _update_serial = self
+            ._state
+            .update_serial
+            .lock()
+            .expect("guest code update lock poisoned");
+        let _transform_gate = self
+            ._state
+            .transform_gate
+            .write()
+            .expect("guest transform gate poisoned");
+        let mut guard = self
             ._state
             .code
             .write()
             .expect("guest code registry poisoned");
+        let mut ranges = (**guard).clone();
         ranges.push(CodeRange { start, end });
         ranges.sort_unstable_by_key(|r| r.start);
         let mut merged: Vec<CodeRange> = Vec::with_capacity(ranges.len());
@@ -1207,7 +1303,7 @@ impl Stalker {
             }
             merged.push(range);
         }
-        *ranges = merged;
+        *guard = Arc::new(merged);
         true
     }
 
@@ -1221,11 +1317,35 @@ impl Stalker {
         if len == 0 || start & 3 != 0 || end & 3 != 0 {
             return false;
         }
-        let mut ranges = self
+        let _update_serial = self
+            ._state
+            .update_serial
+            .lock()
+            .expect("guest code update lock poisoned");
+        {
+            let ranges = self
+                ._state
+                .code
+                .read()
+                .expect("guest code registry poisoned");
+            if !ranges
+                .iter()
+                .any(|range| range.start < end && start < range.end)
+            {
+                return true;
+            }
+        }
+        let transform_gate = self
+            ._state
+            .transform_gate
+            .write()
+            .expect("guest transform gate poisoned");
+        let mut guard = self
             ._state
             .code
             .write()
             .expect("guest code registry poisoned");
+        let mut ranges = (**guard).clone();
         let mut remaining = Vec::with_capacity(ranges.len() + 1);
         for range in ranges.drain(..) {
             if range.end <= start || range.start >= end {
@@ -1245,9 +1365,10 @@ impl Stalker {
                 }
             }
         }
-        *ranges = remaining;
+        *guard = Arc::new(remaining);
         let targets = self.invalidation_targets(start, end);
-        drop(ranges);
+        drop(guard);
+        drop(transform_gate);
         self.invalidate_targets(targets);
         true
     }
@@ -1262,6 +1383,16 @@ impl Stalker {
         if len == 0 || start & 3 != 0 || end & 3 != 0 {
             return false;
         }
+        let _update_serial = self
+            ._state
+            .update_serial
+            .lock()
+            .expect("guest code update lock poisoned");
+        let transform_gate = self
+            ._state
+            .transform_gate
+            .write()
+            .expect("guest transform gate poisoned");
         // Exclude an in-flight transform until its block extent is recorded.
         #[cfg(feature = "direct-probes")]
         eprintln!("invalidate: acquire code write");
@@ -1276,6 +1407,7 @@ impl Stalker {
         #[cfg(feature = "direct-probes")]
         eprintln!("invalidate: got target list");
         drop(code);
+        drop(transform_gate);
         self.invalidate_targets(targets);
         true
     }

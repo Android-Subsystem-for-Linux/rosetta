@@ -1,4 +1,4 @@
-//! Android arm64 宿主系统调用的单一入口；不经过 C 函数边界。
+//! arm64 Linux 宿主系统调用的单一入口；不经过 C 函数边界。
 
 use core::arch::asm;
 

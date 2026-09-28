@@ -33,6 +33,11 @@ fn main() {
         "rosetta_stalker_set_native_stack_probe".to_owned(),
         "rosetta_stalker_request_switch_probe".to_owned(),
         "rosetta_stalker_clear_switch_probe".to_owned(),
+        "cs_open".to_owned(),
+        "cs_option".to_owned(),
+        "cs_disasm".to_owned(),
+        "cs_free".to_owned(),
+        "cs_close".to_owned(),
     ];
 
     let shim = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

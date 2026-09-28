@@ -216,6 +216,15 @@ pub(super) unsafe fn emit(
             0
         );
         assert_ne!(
+            gum::gum_arm64_writer_put_and_reg_reg_imm(
+                writer,
+                address,
+                address,
+                0x00ff_ffff_ffff_ffff,
+            ),
+            0
+        );
+        assert_ne!(
             gum::gum_arm64_writer_put_ldr_reg_u64(writer, temporary, logical_base),
             0
         );
@@ -289,6 +298,7 @@ pub(super) unsafe fn emit(
                 kind: FaultKind::Memory {
                     scratch_a: plan.temporary_reg as usize,
                     scratch_b: plan.address_reg as usize,
+                    scratch_c: 31,
                     access_bytes: plan.access_bytes,
                     write: false,
                 },
@@ -354,6 +364,7 @@ pub(super) unsafe fn emit(
                 kind: FaultKind::Memory {
                     scratch_a: plan.temporary_reg as usize,
                     scratch_b: plan.address_reg as usize,
+                    scratch_c: 31,
                     access_bytes: plan.access_bytes,
                     write: true,
                 },

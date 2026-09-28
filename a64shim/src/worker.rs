@@ -1,14 +1,14 @@
-//! Android Service 进程内的 systrap 上下文执行端。
+//! 宿主 worker 进程内的 systrap 上下文执行端。
 //!
 //! Go/sentry 仍发布原版 contextQueue 和 ThreadContext。Rust 原生线程
-//! 在本 Service PID 内取上下文；Frida Gum 只拦截客体指令和 SVC。
+//! 在本进程中取上下文；Frida Gum 只拦截客体指令和 SVC。
 
 use core::{
     arch::asm,
     cell::UnsafeCell,
     ffi::c_void,
     ptr::{self, NonNull},
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, Ordering},
 };
 use std::{
     cell::Cell,
@@ -34,7 +34,7 @@ use crate::{
     guest_memory::logical_address,
 };
 #[cfg(not(feature = "direct-probes"))]
-use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU64};
 
 const CONTEXT_STRIDE: usize = abi::ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as usize;
 const NATIVE_STACK_BYTES: usize = 256 * 1024;
@@ -317,6 +317,7 @@ unsafe extern "C" fn on_guest_exception(
                 ptr::read_volatile(thread.bad_guest_address_slot)
             },
             FaultKind::Unsupported => site.unwrap().source_pc,
+            FaultKind::Code => site.unwrap().source_pc,
         }
     };
     let uc = unsafe { &*details.native_context.cast::<ndk::ucontext_t>() };
@@ -341,6 +342,7 @@ unsafe extern "C" fn on_guest_exception(
             FaultKind::Memory {
                 scratch_a,
                 scratch_b,
+                scratch_c,
                 ..
             },
         ..
@@ -349,6 +351,9 @@ unsafe extern "C" fn on_guest_exception(
         let saved = details.context.sp as *const u64;
         shared.ptregs.regs[scratch_a] = unsafe { ptr::read_volatile(saved) };
         shared.ptregs.regs[scratch_b] = unsafe { ptr::read_volatile(saved.add(1)) };
+        if scratch_c != 31 {
+            shared.ptregs.regs[scratch_c] = unsafe { ptr::read_volatile(saved.add(2)) };
+        }
     }
     shared.ptregs.sp = unsafe { ptr::read_volatile(thread.logical_sp_slot) };
     shared.ptregs.pc = site.map_or(code_target, |site| site.source_pc);
@@ -385,6 +390,7 @@ unsafe extern "C" fn on_guest_exception(
                 0x9200_0007 | if write { 1 << 6 } else { 0 }
             }
             FaultKind::Unsupported => 0,
+            FaultKind::Code => 0x8200_0007,
         }
     } else {
         0x8200_0007
@@ -427,8 +433,7 @@ unsafe extern "C" fn validate_guest_code(native_target: u64, user: *mut c_void) 
 }
 
 fn fatal() -> ! {
-    // A broken guest executor cannot continue safely. The Service shell sees
-    // process death and releases its owner lock; no guest child survives.
+    // 故障的执行端不能安全续跑。宿主进程的监督者负责发现进程退出。
     unsafe { libc::_exit(125) }
 }
 
@@ -740,15 +745,46 @@ fn run_thread(worker: &'static WorkerRuntime, index: usize) {
     if !stalker.follow_current() {
         fatal();
     }
+    if index == 0 {
+        bootlog("worker.followed");
+    }
     worker.queue.register_thread();
     let first = match worker.queue.wait_next(index as u32, &worker.stop) {
         Ok(Some(next)) => next,
         _ => fatal(),
     };
+    // 进程级一次性:任何线程拿到本进程第一个上下文即记;thread0 的另行
+    // 保留作参照。区分"队列拾取延迟"与"首段客体执行耗时"。
+    static FIRST_PICKUP: AtomicBool = AtomicBool::new(false);
+    if !FIRST_PICKUP.swap(true, Ordering::Relaxed) {
+        bootlog("worker.first-pickup");
+    }
+    if index == 0 {
+        bootlog("worker.first-context");
+    }
     worker.enter(state, first)
 }
 
-/// 启动本 Android Service PID 内的原生执行线程。
+fn bootlog(stage: &str) {
+    // 启动阶段计时,常驻且极少量:每次 worker 进程引导仅数条。
+    // logcat 侧用 `adb logcat -s rosetta` 观察,时间戳为 CLOCK_MONOTONIC 毫秒。
+    unsafe extern "C" {
+        fn __android_log_write(prio: i32, tag: *const u8, text: *const u8) -> i32;
+    }
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    let ms = ts.tv_sec * 1000 + ts.tv_nsec / 1_000_000;
+    let text = std::ffi::CString::new(format!("{} {} pid={}", ms, stage, std::process::id()))
+        .expect("bootlog 文本");
+    unsafe {
+        __android_log_write(4, c"rosetta".as_ptr().cast(), text.as_ptr().cast());
+    }
+}
+
+/// 启动本 worker 进程内的原生执行线程。
 ///
 /// # Safety
 /// 调用方须确保两个共享映射在进程退出前有效且大小满足原版 systrap
@@ -760,6 +796,7 @@ pub unsafe fn start(
     context_bytes: usize,
     native_threads: usize,
 ) -> Result<(), &'static str> {
+    bootlog("worker.start");
     if WORKER.get().is_some()
         || native_threads == 0
         || native_threads > 128
@@ -801,6 +838,7 @@ pub unsafe fn start(
     // SAFETY: the process-global Stalker is published once and lives until exit.
     let stalker = unsafe { &*handle.cast::<Stalker>() };
     let runtime: &'static WorkerRuntime = Box::leak(runtime);
+    bootlog("worker.stalker");
     runtime
         .stalker
         .set(stalker)
@@ -849,12 +887,13 @@ pub unsafe fn start(
             .map_err(|_| "worker 原生线程创建失败")?;
         handles.push(handle);
     }
+    bootlog("worker.threads");
     Ok(())
 }
 
-/// 把 sentry 传来的三个 memfd 映射到本 Service PID，随后启动原版
+/// 把 sentry 传来的三个 memfd 映射到本 worker PID，随后启动原版
 /// systrap 队列执行端。所有传入 FD 都由调用方继续持有；仅映射和
-/// 复制后的 courier socket 随 Service 进程存活。
+/// 复制后的 courier socket 随 worker 进程存活。
 ///
 /// # Safety
 /// FD 必须来自已经通过同 UID 会合的当前 sentry；该进程终身只调用一次。

@@ -113,6 +113,15 @@ pub use binding::{RosettaSyscallFrame, RosettaSyscallHandler};
 pub use binding::entry_public_probe::run_public_entry_probe;
 
 #[cfg(feature = "direct-probes")]
+pub use binding::transform_dump_probe::run as run_transform_dump_probe;
+
+#[cfg(feature = "direct-probes")]
+pub use binding::transform_dump_probe::run_block as run_transform_dump_block_probe;
+
+#[cfg(feature = "direct-probes")]
+pub use binding::transform_dump_probe::run_exec as run_transform_dump_exec_probe;
+
+#[cfg(feature = "direct-probes")]
 pub use binding::interrupt_safe_probe::run_interrupt_safe_probe;
 
 #[cfg(feature = "direct-probes")]

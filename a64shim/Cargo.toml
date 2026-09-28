@@ -34,6 +34,11 @@ path = "src/bin/stalker_direct_probe.rs"
 required-features = ["direct-probes"]
 
 [[bin]]
+name = "transform_dump_probe"
+path = "src/bin/transform_dump_probe.rs"
+required-features = ["direct-probes"]
+
+[[bin]]
 name = "stalker_entry_probe"
 path = "src/bin/stalker_entry_probe.rs"
 required-features = ["direct-probes"]

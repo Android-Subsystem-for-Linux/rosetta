@@ -8,7 +8,7 @@ use core::{
 };
 
 use crate::{
-    cbinding::{ndk_signals as ndk, sysmsg as abi},
+    cbinding::sysmsg as abi,
     sys::raw_syscall,
 };
 
@@ -245,20 +245,12 @@ fn cputicks() -> u64 {
 }
 
 pub(crate) fn futex_wait(addr: *mut u32, expected: u32) -> i64 {
-    let timeout = ndk::timespec {
-        tv_sec: 0,
-        tv_nsec: 100_000_000,
-    };
+    // 对齐上游 stub 的无限期等待：唤醒只依赖对方先写共享字再 FUTEX_WAKE，
+    // 两侧在入睡前都会重查共享字，不会错过唤醒。空闲执行线程不应周期性
+    // 轮询；将来若要置 stop，必须在置位后对同一 futex 字 FUTEX_WAKE。
     raw_syscall(
         libc::SYS_futex as u64,
-        [
-            addr as u64,
-            FUTEX_WAIT as u64,
-            expected as u64,
-            (&timeout as *const ndk::timespec) as u64,
-            0,
-            0,
-        ],
+        [addr as u64, FUTEX_WAIT as u64, expected as u64, 0, 0, 0],
     )
 }
 

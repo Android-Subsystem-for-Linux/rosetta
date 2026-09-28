@@ -54,8 +54,158 @@ unsafe extern "C" fn guest_a_mem_register_offset() -> ! {
 }
 
 #[unsafe(naked)]
+unsafe extern "C" fn guest_a_mem_ld1() -> ! {
+    core::arch::naked_asm!(
+        "ld1 {{v0.16b}}, [x13]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_mem_ld1_post() -> ! {
+    core::arch::naked_asm!(
+        "ld1 {{v0.16b}}, [x13], #16",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_mem_ld1_post_register() -> ! {
+    core::arch::naked_asm!(
+        "ld1 {{v0.16b}}, [x13], x14",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_mem_ld2() -> ! {
+    core::arch::naked_asm!(
+        "ld2 {{v0.16b, v1.16b}}, [x13]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_mem_ld1_two() -> ! {
+    core::arch::naked_asm!(
+        "ld1 {{v0.16b, v1.16b}}, [x13]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_mem_lane() -> ! {
+    core::arch::naked_asm!(
+        "ld1 {{v0.b}}[0], [x13]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
 unsafe extern "C" fn guest_spin() -> ! {
     core::arch::naked_asm!("1: add x0, x0, #1", "b 1b");
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_sp_arith() -> ! {
+    core::arch::naked_asm!(
+        "mov x12, sp",
+        "and sp, x12, #0xfffffffffffffff0",
+        "mov x13, sp",
+        "mov x8, #172",
+        "svc #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_sp_extended() -> ! {
+    core::arch::naked_asm!(
+        "mov x1, #8",
+        "sub x12, sp, x1",
+        "cmp sp, x12",
+        "mov x8, #172",
+        "svc #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_vector_store() -> ! {
+    core::arch::naked_asm!(
+        "str q0, [x13]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_vector_unscaled() -> ! {
+    core::arch::naked_asm!(
+        "stur q0, [x13, #-16]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_dc_zva() -> ! {
+    core::arch::naked_asm!(
+        "dc zva, x13",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
 }
 
 #[unsafe(naked)]
@@ -76,6 +226,34 @@ unsafe extern "C" fn guest_a_mem_dest_x16() -> ! {
 unsafe extern "C" fn guest_a_mem_base_x16() -> ! {
     core::arch::naked_asm!(
         "ldr x12, [x16]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_mem_base_fp() -> ! {
+    core::arch::naked_asm!(
+        "ldr x12, [x29]",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "1: b 1b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_mem_base_lr() -> ! {
+    core::arch::naked_asm!(
+        "ldr x12, [x30]",
         "mov x8, #172",
         "svc #0",
         "br x11",
@@ -315,6 +493,63 @@ unsafe extern "C" fn guest_a_atomic() -> ! {
 }
 
 #[unsafe(naked)]
+unsafe extern "C" fn guest_a_atomic_branch() -> ! {
+    core::arch::naked_asm!(
+        "1: ldaxr x12, [x13]",
+        "cmp x12, x14",
+        "b.ne 1b",
+        "add x12, x12, #1",
+        "stxr w15, x12, [x13]",
+        "cbnz w15, 1b",
+        "mov x8, #172",
+        "svc #0",
+        "br x11",
+        "mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "2: b 2b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_atomic_glibc() -> ! {
+    core::arch::naked_asm!(
+        "mov w16, #0",
+        "mov w1, #1",
+        "1: ldaxr w0, [x2]",
+        "cmp w0, w16",
+        "b.ne 2f",
+        "stxr w17, w1, [x2]",
+        "cbnz w17, 1b",
+        "2: mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "3: b 3b",
+    );
+}
+
+#[unsafe(naked)]
+unsafe extern "C" fn guest_a_atomic_retry() -> ! {
+    core::arch::naked_asm!(
+        "mov x15, #0",
+        "mov w16, #0",
+        "mov w1, #1",
+        "1: ldaxr w0, [x2]",
+        "cmp w0, w16",
+        "b.ne 3f",
+        "cbnz x15, 2f",
+        "clrex",
+        "mov x15, #1",
+        "2: stxr w17, w1, [x2]",
+        "cbnz w17, 1b",
+        "3: mov x8, #172",
+        "svc #0",
+        "brk #0",
+        "4: b 4b",
+    );
+}
+
+#[unsafe(naked)]
 unsafe extern "C" fn guest_a_swp() -> ! {
     core::arch::naked_asm!(
         ".arch armv8.2-a+lse",
@@ -392,6 +627,22 @@ fn map_guest_data(logical: u64, value: u64) {
     unsafe { page.cast::<u64>().write(value) };
 }
 
+fn map_guest_data_shared(logical: u64, value: u64) {
+    let host = guest_memory::host_address(logical, 4096).unwrap();
+    let (fd, first) = map_shared(4096);
+    let page = unsafe {
+        libc::mmap(host as *mut c_void, 4096,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED | libc::MAP_FIXED, fd, 0)
+    };
+    assert_eq!(page as u64, host);
+    unsafe {
+        page.cast::<u64>().write(value);
+        assert_eq!(libc::munmap(first, 4096), 0);
+        assert_eq!(libc::close(fd), 0);
+    }
+}
+
 fn map_shared(bytes: usize) -> (i32, *mut c_void) {
     let name = b"rosetta-worker-probe\0";
     let fd =
@@ -426,6 +677,19 @@ fn enqueue(queue: *mut abi::context_queue, ctx: *mut abi::thread_context, id: u3
     word(unsafe { ptr::addr_of_mut!((*queue).end) }).store(seq + 1, Ordering::Release);
     word(unsafe { ptr::addr_of_mut!((*queue).num_threads_to_wakeup) })
         .fetch_add(1, Ordering::AcqRel);
+    // 对齐上游 wakeupSysmsgThread:递增后必须 FUTEX_WAKE;
+    // worker 侧自 A1 起是无限期等待,不唤就不会醒。
+    unsafe {
+        libc::syscall(
+            libc::SYS_futex,
+            ptr::addr_of_mut!((*queue).num_threads_to_wakeup),
+            1, // FUTEX_WAKE
+            1,
+            0,
+            0,
+            0,
+        );
+    }
 }
 
 fn wait_state(ctx: *mut abi::thread_context, expected: u32) {
@@ -519,6 +783,8 @@ pub fn run() {
     let mapped = cfg!(feature = "queue-probes");
     let mem_dest_x16 = std::env::args().any(|arg| arg == "--memory-dest-x16");
     let mem_base_x16 = std::env::args().any(|arg| arg == "--memory-base-x16");
+    let mem_base_fp = std::env::args().any(|arg| arg == "--memory-base-fp");
+    let mem_base_lr = std::env::args().any(|arg| arg == "--memory-base-lr");
     let mem_sp = std::env::args().any(|arg| arg == "--memory-sp");
     let mem_store = std::env::args().any(|arg| arg == "--memory-store");
     let mem_store_x16 = std::env::args().any(|arg| arg == "--memory-store-x16");
@@ -535,19 +801,38 @@ pub fn run() {
     let mem_preindex = std::env::args().any(|arg| arg == "--memory-preindex");
     let mem_postindex = std::env::args().any(|arg| arg == "--memory-postindex");
     let mem_atomic = std::env::args().any(|arg| arg == "--memory-atomic");
+    let mem_atomic_branch = std::env::args().any(|arg| arg == "--memory-atomic-branch");
+    let mem_atomic_glibc = std::env::args().any(|arg| arg == "--memory-atomic-glibc");
+    let mem_atomic_retry = std::env::args().any(|arg| arg == "--memory-atomic-retry");
+    let shared_data = std::env::args().any(|arg| arg == "--shared-data");
+    let high_data = std::env::args().any(|arg| arg == "--high-data");
+    assert!(!shared_data && !high_data || mem_atomic_glibc || mem_atomic_retry);
     let mem_swp = std::env::args().any(|arg| arg == "--memory-swp");
     let mem_fault = std::env::args().any(|arg| arg == "--memory-fault");
     let code_fault = std::env::args().any(|arg| arg == "--code-fault");
     let branch_code_fault = std::env::args().any(|arg| arg == "--branch-code-fault");
     let mem_bounds = std::env::args().any(|arg| arg == "--memory-bounds");
     let mem_unsupported = std::env::args().any(|arg| arg == "--memory-unsupported");
+    let mem_struct_ld1 = std::env::args().any(|arg| arg == "--memory-struct-ld1");
+    let mem_struct_two = std::env::args().any(|arg| arg == "--memory-struct-two");
+    let mem_struct_ld2 = std::env::args().any(|arg| arg == "--memory-struct-ld2");
+    let mem_struct_post = std::env::args().any(|arg| arg == "--memory-struct-post");
+    let mem_struct_post_reg = std::env::args().any(|arg| arg == "--memory-struct-post-reg");
+    let mem_reg_offset = std::env::args().any(|arg| arg == "--memory-reg-offset");
     let spin_interrupt = std::env::args().any(|arg| arg == "--spin-interrupt");
+    let sp_arith = std::env::args().any(|arg| arg == "--sp-arith");
+    let sp_extended = std::env::args().any(|arg| arg == "--sp-extended");
+    let mem_vector_store = std::env::args().any(|arg| arg == "--memory-vector-store");
+    let mem_vector_unscaled = std::env::args().any(|arg| arg == "--memory-vector-unscaled");
+    let mem_dc_zva = std::env::args().any(|arg| arg == "--memory-dc-zva");
     let pair =
         mem_pair || mem_pair_pre || mem_pair_post || mem_pair_sp || mem_pair_store || mem_pair_q;
     let store = mem_store || mem_store_x16 || mem_postindex;
     assert!(
         usize::from(mem_dest_x16)
             + usize::from(mem_base_x16)
+            + usize::from(mem_base_fp)
+            + usize::from(mem_base_lr)
             + usize::from(mem_sp)
             + usize::from(mem_store)
             + usize::from(mem_store_x16)
@@ -564,18 +849,34 @@ pub fn run() {
             + usize::from(mem_preindex)
             + usize::from(mem_postindex)
             + usize::from(mem_atomic)
+            + usize::from(mem_atomic_branch)
+            + usize::from(mem_atomic_glibc)
+            + usize::from(mem_atomic_retry)
             + usize::from(mem_swp)
             + usize::from(mem_fault)
             + usize::from(code_fault)
             + usize::from(branch_code_fault)
             + usize::from(mem_bounds)
             + usize::from(mem_unsupported)
+            + usize::from(mem_struct_ld1)
+            + usize::from(mem_struct_two)
+            + usize::from(mem_struct_ld2)
+            + usize::from(mem_struct_post)
+            + usize::from(mem_struct_post_reg)
+            + usize::from(mem_reg_offset)
             + usize::from(spin_interrupt)
+            + usize::from(sp_arith)
+            + usize::from(sp_extended)
+            + usize::from(mem_vector_store)
+            + usize::from(mem_vector_unscaled)
+            + usize::from(mem_dc_zva)
             <= 1
     );
     let memory = std::env::args().any(|arg| arg == "--memory")
         || mem_dest_x16
         || mem_base_x16
+        || mem_base_fp
+        || mem_base_lr
         || mem_sp
         || store
         || mem_adr;
@@ -586,9 +887,23 @@ pub fn run() {
         || mem_unscaled
         || mem_preindex
         || mem_atomic
+        || mem_atomic_branch
+        || mem_atomic_glibc
+        || mem_atomic_retry
         || mem_swp
         || mem_fault;
-    let memory = memory || mem_bounds || mem_unsupported;
+    let memory = memory
+        || mem_bounds
+        || mem_unsupported
+        || mem_reg_offset
+        || mem_struct_ld1
+        || mem_struct_two
+        || mem_struct_ld2
+        || mem_struct_post
+        || mem_struct_post_reg
+        || mem_vector_store
+        || mem_vector_unscaled
+        || mem_dc_zva;
     assert!(!memory || mapped);
     const DATA_VALUE: u64 = 0x1234_5678_9abc_def0;
     const DATA_VALUE2: u64 = 0x0fed_cba9_8765_4321;
@@ -603,7 +918,9 @@ pub fn run() {
     } else {
         DATA_VALUE
     };
-    let data_logical = if mem_pair_sp {
+    let data_logical = if high_data {
+        logical_limit - 0x30000
+    } else if mem_pair_sp {
         0x40ff0
     } else if mem_sp {
         0x41000
@@ -611,10 +928,26 @@ pub fn run() {
         0x30000
     };
     if memory && !mem_fault && !mem_bounds && !mem_unsupported {
-        map_guest_data(
-            data_logical & !4095,
-            if store || pair { 0 } else { DATA_VALUE },
-        );
+        let initial = if store || pair || mem_atomic_glibc || mem_atomic_retry { 0 } else { DATA_VALUE };
+        if shared_data {
+            map_guest_data_shared(data_logical & !4095, initial);
+        } else {
+            map_guest_data(data_logical & !4095, initial);
+        }
+        if mem_struct_two || mem_struct_ld2 {
+            let host = guest_memory::host_address(data_logical, 32).unwrap();
+            for index in 0..32usize {
+                unsafe { *((host as *mut u8).add(index)) = (index + 1) as u8 };
+            }
+        }
+        if mem_dc_zva {
+            let dczid: u64;
+            unsafe { core::arch::asm!("mrs {value}, dczid_el0", value = out(reg) dczid) };
+            let line = 4u64 << (dczid & 15);
+            assert!(line < 4096 && dczid & (1 << 4) == 0);
+            let host = guest_memory::host_address(data_logical + line, 8).unwrap();
+            unsafe { (host as *mut u64).write(DATA_VALUE2) };
+        }
         if pair && !mem_pair_store && !mem_pair_q {
             let host = guest_memory::host_address(data_logical, 4096).unwrap();
             let offset = if mem_pair_pre { 16 } else { 0 };
@@ -639,18 +972,54 @@ pub fn run() {
     } else {
         0
     };
-    let guest_a_words = if spin_interrupt {
+    let guest_a_words = if mem_atomic_retry {
+        15
+    } else if mem_atomic_branch {
+        13
+    } else if mem_atomic_glibc {
+        11
+    } else if spin_interrupt {
         2
+    } else if sp_arith || sp_extended {
+        6
     } else {
         (if tail_branch { 7 } else { 6 }) + prefix_words
     };
     let guest_b_words = if tail_branch { 5 } else { 4 };
-    let guest_a_source = if spin_interrupt {
+    let guest_a_source = if mem_atomic_retry {
+        guest_a_atomic_retry as *const u32
+    } else if mem_atomic_glibc {
+        guest_a_atomic_glibc as *const u32
+    } else if mem_atomic_branch {
+        guest_a_atomic_branch as *const u32
+    } else if mem_struct_two {
+        guest_a_mem_ld1_two as *const u32
+    } else if mem_struct_ld2 {
+        guest_a_mem_ld2 as *const u32
+    } else if mem_struct_post_reg {
+        guest_a_mem_ld1_post_register as *const u32
+    } else if mem_struct_post {
+        guest_a_mem_ld1_post as *const u32
+    } else if mem_dc_zva {
+        guest_a_dc_zva as *const u32
+    } else if mem_vector_unscaled {
+        guest_a_vector_unscaled as *const u32
+    } else if mem_vector_store {
+        guest_a_vector_store as *const u32
+    } else if sp_extended {
+        guest_sp_extended as *const u32
+    } else if sp_arith {
+        guest_sp_arith as *const u32
+    } else if spin_interrupt {
         guest_spin as *const u32
     } else if mem_adr {
         guest_a_mem_adr as *const u32
-    } else if mem_unsupported {
+    } else if mem_struct_ld1 {
+        guest_a_mem_ld1 as *const u32
+    } else if mem_reg_offset {
         guest_a_mem_register_offset as *const u32
+    } else if mem_unsupported {
+        guest_a_mem_lane as *const u32
     } else if mem_swp {
         guest_a_swp as *const u32
     } else if mem_atomic {
@@ -679,6 +1048,10 @@ pub fn run() {
         guest_a_mem_load_b as *const u32
     } else if mem_dest_x16 {
         guest_a_mem_dest_x16 as *const u32
+    } else if mem_base_fp {
+        guest_a_mem_base_fp as *const u32
+    } else if mem_base_lr {
+        guest_a_mem_base_lr as *const u32
     } else if mem_base_x16 {
         guest_a_mem_base_x16 as *const u32
     } else if mem_sp {
@@ -737,7 +1110,7 @@ pub fn run() {
     };
     let mut guest_stack = vec![0u8; 128 * 1024].into_boxed_slice();
     let stack_top = if mapped {
-        0x41000
+        0x41000 + if sp_arith { 8 } else { 0 }
     } else {
         ((guest_stack.as_mut_ptr() as usize + guest_stack.len()) & !15) as u64
     };
@@ -771,8 +1144,27 @@ pub fn run() {
                     (*ctx).ptregs.regs[13] = DATA_VALUE2;
                 }
             }
+            if mem_reg_offset {
+                (*ctx).ptregs.regs[14] = 0;
+            }
+            if mem_atomic_branch {
+                (*ctx).ptregs.regs[14] = DATA_VALUE;
+            }
+            if mem_atomic_glibc || mem_atomic_retry {
+                (*ctx).ptregs.regs[2] = data_logical;
+            }
+            if mem_struct_post_reg {
+                (*ctx).ptregs.regs[14] = 16;
+            }
+            if mem_vector_unscaled {
+                (*ctx).ptregs.regs[13] = data_logical + 16;
+            }
             if mem_base_x16 {
                 (*ctx).ptregs.regs[16] = data_logical;
+            } else if mem_base_fp {
+                (*ctx).ptregs.regs[29] = data_logical;
+            } else if mem_base_lr {
+                (*ctx).ptregs.regs[30] = data_logical;
             } else if mem_store_x16 {
                 (*ctx).ptregs.regs[16] = DATA_VALUE;
             } else if mem_store || mem_postindex {
@@ -878,6 +1270,121 @@ pub fn run() {
 
     let sequence_shift = u32::from(mem_fault || code_fault);
     enqueue(queue, ctx, id, 0);
+    if mem_atomic_glibc || mem_atomic_retry {
+        wait_trap(ctx);
+        let host = guest_memory::host_address(data_logical, 4).unwrap();
+        assert_eq!(unsafe { (host as *const u32).read() }, 1);
+        assert_eq!(unsafe { (*ctx).ptregs.regs[17] }, 0);
+        if mem_atomic_retry {
+            assert_eq!(unsafe { (*ctx).ptregs.regs[15] }, 1);
+        }
+        println!("systrap queue: glibc-style exclusive sequence made progress");
+        std::process::exit(0);
+    }
+    if mem_atomic_branch {
+        wait_trap(ctx);
+        let host = guest_memory::host_address(data_logical, 8).unwrap();
+        assert_eq!(unsafe { (host as *const u64).read() }, DATA_VALUE + 1);
+        assert_eq!(unsafe { (*ctx).ptregs.regs[15] }, 0);
+        println!("systrap queue: cross-block exclusive sequence made progress");
+        std::process::exit(0);
+    }
+    if mem_struct_two || mem_struct_ld2 {
+        wait_trap(ctx);
+        for index in 0..16usize {
+            let first = if mem_struct_two {
+                index + 1
+            } else {
+                2 * index + 1
+            };
+            let second = if mem_struct_two {
+                index + 17
+            } else {
+                2 * index + 2
+            };
+            assert_eq!(unsafe { (*ctx).fpstate[8 + index] }, first as u8);
+            assert_eq!(unsafe { (*ctx).fpstate[8 + 16 + index] }, second as u8);
+        }
+        println!("systrap queue: multi-vector structure load used the worker address offset");
+        std::process::exit(0);
+    }
+    if mem_vector_unscaled {
+        wait_trap(ctx);
+        let host = guest_memory::host_address(data_logical, 16).unwrap();
+        for index in 0..16usize {
+            assert_eq!(
+                unsafe { *((host as *const u8).add(index)) },
+                expected_fp[8 + index]
+            );
+        }
+        assert_eq!(unsafe { (*ctx).ptregs.regs[13] }, data_logical + 16);
+        println!("systrap queue: unscaled SIMD Q store used the worker address offset");
+        std::process::exit(0);
+    }
+    if sp_extended {
+        wait_trap(ctx);
+        unsafe {
+            assert_eq!((*ctx).ptregs.pc, guest_a_logical + 20);
+            assert_eq!((*ctx).ptregs.regs[12], stack_top - 8);
+            assert_eq!((*ctx).ptregs.sp, stack_top);
+            assert_eq!((*ctx).ptregs.pstate & 0xf000_0000, 0x2000_0000);
+        }
+        println!("systrap queue: extended SP arithmetic stayed logical");
+        std::process::exit(0);
+    }
+    if mem_struct_ld1 || mem_struct_post || mem_struct_post_reg {
+        wait_trap(ctx);
+        assert_eq!(unsafe { (*ctx).fpstate[8] }, DATA_VALUE as u8);
+        assert_eq!(unsafe { (*ctx).ptregs.sp }, stack_top);
+        assert_eq!(
+            unsafe { (*ctx).ptregs.regs[13] },
+            data_logical
+                + if mem_struct_post || mem_struct_post_reg {
+                    16
+                } else {
+                    0
+                }
+        );
+        println!("systrap queue: single-structure SIMD load used the worker address offset");
+        std::process::exit(0);
+    }
+    if mem_dc_zva {
+        wait_trap(ctx);
+        let dczid: u64;
+        unsafe { core::arch::asm!("mrs {value}, dczid_el0", value = out(reg) dczid) };
+        let line = 4u64 << (dczid & 15);
+        let host = guest_memory::host_address(data_logical, line + 8).unwrap();
+        for index in 0..line as usize {
+            assert_eq!(unsafe { *((host as *const u8).add(index)) }, 0);
+        }
+        assert_eq!(unsafe { *((host + line) as *const u64) }, DATA_VALUE2);
+        println!("systrap queue: DC ZVA used the worker address offset");
+        std::process::exit(0);
+    }
+    if mem_vector_store {
+        wait_trap(ctx);
+        let host = guest_memory::host_address(data_logical, 16).unwrap();
+        for index in 0..16usize {
+            assert_eq!(
+                unsafe { *((host as *const u8).add(index)) },
+                expected_fp[8 + index]
+            );
+        }
+        assert_eq!(unsafe { (*ctx).ptregs.sp }, stack_top);
+        println!("systrap queue: SIMD Q store used the worker address offset");
+        std::process::exit(0);
+    }
+    if sp_arith {
+        wait_trap(ctx);
+        unsafe {
+            assert_eq!((*ctx).ptregs.pc, guest_a_logical + 20);
+            assert_eq!((*ctx).ptregs.regs[12], stack_top);
+            assert_eq!((*ctx).ptregs.regs[13], stack_top & !15);
+            assert_eq!((*ctx).ptregs.sp, stack_top & !15);
+        }
+        println!("systrap queue: guest SP read and write stayed logical");
+        std::process::exit(0);
+    }
     if spin_interrupt {
         let deadline = Instant::now() + Duration::from_secs(8);
         while unsafe { ptr::read_volatile(ptr::addr_of!((*ctx).acked_time)) } == 0 {
