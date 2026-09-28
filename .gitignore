@@ -18,3 +18,4 @@
 **/target/
 local.properties
 captures/
+/core/pkg/sentry/extensions/systemruntime/assets/

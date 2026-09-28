@@ -16,6 +16,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/systemruntime"
 	"github.com/LukeXeon/rosetta/core/pkg/transport/uds"
 	"github.com/LukeXeon/rosetta/core/pkg/workers/gofer"
 	workerhost "github.com/LukeXeon/rosetta/core/pkg/workers/host"
@@ -133,7 +134,7 @@ func TestStageGoferThroughKratosFD(t *testing.T) {
 			t.Fatalf("读取 %s: %q %d %v", path, content, n, err)
 		}
 	}
-	xattrPath := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/hello")}
+	xattrPath := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/bound-hello")}
 	if err := runtime.Kernel.VFS().SetXattrAt(kctx, runtime.SetupCreds, xattrPath,
 		&vfs.SetXattrOptions{Name: "user.rosetta", Value: "through-gofer"}); err != nil {
 		t.Fatalf("树外 xattr 写入失败: %v", err)
@@ -142,5 +143,28 @@ func TestStageGoferThroughKratosFD(t *testing.T) {
 		&vfs.GetXattrOptions{Name: "user.rosetta", Size: 128})
 	if err != nil || value != "through-gofer" {
 		t.Fatalf("树外 xattr 读回失败: %q %v", value, err)
+	}
+	guestOnly := &vfs.PathOperation{Root: rootDentry, Start: rootDentry,
+		Path: fspath.Parse("/overlay-only")}
+	created, err := runtime.Kernel.VFS().OpenAt(kctx, runtime.SetupCreds, guestOnly,
+		&vfs.OpenOptions{Flags: linux.O_CREAT | linux.O_EXCL | linux.O_WRONLY, Mode: 0o644})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = created.Write(kctx, usermem.BytesIOSequence([]byte("guest")), vfs.WriteOptions{})
+	created.DecRef(kctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box64 := &vfs.PathOperation{Root: rootDentry, Start: rootDentry,
+		Path: fspath.Parse(systemruntime.Box64Path)}
+	if stat, err := runtime.Kernel.VFS().StatAt(kctx, runtime.SetupCreds, box64,
+		&vfs.StatOptions{Mask: linux.STATX_TYPE | linux.STATX_SIZE}); err != nil || stat.Size == 0 {
+		t.Fatalf("内嵌 Box64 未在 guest 可见: %+v, %v", stat, err)
+	}
+	for _, hostPath := range []string{root + "/overlay-only", root + systemruntime.Box64Path} {
+		if _, err := os.Stat(hostPath); !os.IsNotExist(err) {
+			t.Fatalf("guest 内存文件写入了宿主 rootfs %q: %v", hostPath, err)
+		}
 	}
 }

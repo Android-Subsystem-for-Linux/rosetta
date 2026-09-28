@@ -1,6 +1,6 @@
 //go:build linux || android
 
-// Package boot 装配单个 Android sentry worker 的 gVisor 内核。
+// Package boot 在宿主 worker 中装配单个 gVisor 内核。
 package boot
 
 import (
@@ -197,6 +197,11 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int) (*Runtime, error)
 	timekeeper := kernel.NewTimekeeper()
 	params := kernel.NewVDSOParamPage(memory, vdso.ParamPage.FileRange())
 	timekeeper.SetClocks(sentrytime.NewCalibratedClocks(false), params)
+	domainname := spec.Domainname
+	if domainname == "" {
+		// OCI 未指定时沿用 Linux 初始 UTS 域名，避免 uname 返回空值。
+		domainname = "(none)"
+	}
 	if err := k.Init(kernel.InitKernelArgs{
 		FeatureSet:           cpuid.HostFeatureSet().Fixed(),
 		Timekeeper:           timekeeper,
@@ -205,7 +210,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int) (*Runtime, error)
 		ApplicationCores:     uint(numCPU),
 		Vdso:                 vdso,
 		VdsoParams:           params,
-		RootUTSNamespace:     kernel.NewUTSNamespace(spec.Hostname, spec.Domainname, userNS),
+		RootUTSNamespace:     kernel.NewUTSNamespace(spec.Hostname, domainname, userNS),
 		RootIPCNamespace:     kernel.NewIPCNamespace(userNS),
 		RootPIDNamespace:     kernel.NewRootPIDNamespace(userNS),
 		MaxFDLimit:           kernel.MaxFdLimit,
@@ -214,10 +219,14 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int) (*Runtime, error)
 		memory.Destroy()
 		return nil, fmt.Errorf("boot: Kernel.Init: %w", err)
 	}
-	if err := registerFilesystems(k, taskCreds); err != nil {
+	formats, err := registerFilesystems(k, taskCreds)
+	if err != nil {
 		// Kernel.Release 要求所有断开挂载均已建立；部分装配状态
-		// 不能安全调用它。角色引导失败时 Service 进程负责退出。
+		// 不能安全调用它。角色引导失败时宿主进程监督者负责退出。
 		return nil, err
+	}
+	if err := installSystemFormats(formats); err != nil {
+		return nil, fmt.Errorf("boot: 系统二进制格式: %w", err)
 	}
 	return &Runtime{
 		Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: setupCreds, TaskCreds: taskCreds,
