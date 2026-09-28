@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"time"
 
@@ -18,6 +19,19 @@ import (
 
 type SpawnRPC interface {
 	SpawnWorker(context.Context, string, string, string, string, string, string) (bool, error)
+}
+
+// NativeThreadPoolSize 为每个执行进程准备独立的原生线程池。至少两个
+// 线程可使一个客体线程在纯用户态自旋时，另一个线程仍能继续执行。
+func NativeThreadPoolSize() int {
+	count := runtime.NumCPU()
+	if count < 2 {
+		return 2
+	}
+	if count > 16 {
+		return 16
+	}
+	return count
 }
 
 type Host struct {
@@ -95,6 +109,10 @@ func (a *Attachment) Close() error {
 		)
 	})
 	return a.closeErr
+}
+
+func (a *Attachment) Check(ctx context.Context) error {
+	return a.client.Check(ctx)
 }
 
 func (h *Host) prepareExecutor(ctx context.Context) (*preparedExecutor, error) {

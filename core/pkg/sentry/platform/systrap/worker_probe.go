@@ -26,7 +26,7 @@ type probeMappedFile struct {
 
 func (f probeMappedFile) DataFD(memmap.FileRange) (int, error) { return f.fd, nil }
 
-func probeOriginalSwitch(as *androidAddressSpace, codeAddr, dataAddr, stackTop uint64) error {
+func probeOriginalSwitch(as *workerAddressSpace, codeAddr, dataAddr, stackTop uint64) error {
 	archState.Init()
 	ac := arch.New(arch.ARM64)
 	regs := &ac.StateData().Regs
@@ -94,7 +94,7 @@ func ProbeAndroidWorker(ctx context.Context) error {
 
 // ProbeAndroidWorkerRemote 用于验证两个独立 FGS Service PID 的共享协议。
 func ProbeAndroidWorkerRemote(ctx context.Context, memberID, containerID, nonce string) error {
-	shared, err := newAndroidShared()
+	shared, err := newWorkerShared()
 	if err != nil {
 		return err
 	}
@@ -112,7 +112,7 @@ func ProbeAndroidWorkerRemote(ctx context.Context, memberID, containerID, nonce 
 	if hi-lo < 32*4096 {
 		return fmt.Errorf("worker 客体地址窗过小")
 	}
-	addressSpace, err := newAndroidAddressSpace(shared, lo, hi, client)
+	addressSpace, err := newWorkerAddressSpace(shared, lo, hi, client, 1)
 	if err != nil {
 		return err
 	}

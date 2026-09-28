@@ -75,7 +75,7 @@ abstract class WorkerService : RosettaService() {
             startSpawnServer("rosetta.spawn.$workerId")
             /* 角色参数由首次 bind 的 extras 传入 Go；槽号只在本层使用。 */
             val w = Bind.newWorker(
-                dataDir.absolutePath, workerId,
+                dataDir.absolutePath, cacheDir.absolutePath, workerId,
                 attrs.role, attrs.containerId,
                 attrs.sentryEndpoint, attrs.nonce, attrs.rootPath,
             )

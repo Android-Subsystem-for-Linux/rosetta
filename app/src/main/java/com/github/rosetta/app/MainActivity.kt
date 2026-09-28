@@ -70,7 +70,7 @@ private fun ShimScreen(vm: MainViewModel) {
 private fun SessionCard(ui: MainViewModel.UiState, vm: MainViewModel) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("会话(busybox 静态 musl,fake root)", style = MaterialTheme.typography.titleMedium)
+            Text("会话", style = MaterialTheme.typography.titleMedium)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val applets = listOf(
                     "uname" to listOf("uname", "-m"),

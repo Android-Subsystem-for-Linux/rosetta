@@ -30,6 +30,7 @@ const (
 )
 
 var ErrClosed = errors.New("fdmux: 会合表已关闭")
+var ErrSideChannel = errors.New("fdmux: FD 侧通道不可用")
 
 type outgoingKey struct{}
 type incomingKey struct{}
@@ -188,7 +189,7 @@ func Client(instanceName string) middleware.Middleware {
 					lastErr = err
 				}
 			}
-			return nil, fmt.Errorf("fdmux: FD 侧通道失败: %w", lastErr)
+			return nil, fmt.Errorf("%w: %w", ErrSideChannel, lastErr)
 		}
 	}
 }

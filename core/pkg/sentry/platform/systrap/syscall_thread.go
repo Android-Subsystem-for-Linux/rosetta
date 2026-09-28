@@ -199,8 +199,7 @@ func (t *syscallThread) attach() error {
 const maxErrno = 4095
 
 func (t *syscallThread) syscall(sysno uintptr, args ...arch.SyscallArgument) (uintptr, error) {
-	// Android workers use the same request and reply pages without a ptrace
-	// subprocess. Their lifetime is owned by the Service and the FD channel.
+	// 宿主 worker 沿用相同的请求和回复页，由进程监督者管理其生命周期。
 	if t.subproc != nil && t.subproc.dead.Load() {
 		return 0, errDeadSubprocess
 	}

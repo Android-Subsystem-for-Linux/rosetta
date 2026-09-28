@@ -106,7 +106,7 @@ func (s *subprocess) alive() bool {
 	if s.dead.Load() {
 		return false
 	}
-	if s.android != nil {
+	if s.worker != nil {
 		return true
 	}
 

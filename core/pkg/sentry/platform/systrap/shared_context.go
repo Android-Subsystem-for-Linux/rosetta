@@ -21,11 +21,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/hostsyscall"
 	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"gvisor.dev/gvisor/pkg/syncevent"
 )
 
@@ -131,6 +131,11 @@ func (sc *sharedContext) interruptStub() (*thread, error) {
 	// If this context is not being worked on right now we need to mark it as
 	// interrupted so the next executor does not start working on it.
 	atomic.StoreUint32(&sc.shared.Interrupt, 1)
+	if sc.subprocess.worker != nil {
+		// 执行端在每个客体基本块入口检查共享标记。信号不需要穿过
+		// 宿主进程，也不会打断同进程的 Go 或其他运行时线程。
+		return nil, nil
+	}
 	// Read ThreadID exactly once to avoid TOCTOU — the guest can modify
 	// shared memory between reads.
 	threadID := atomic.LoadUint32(&sc.shared.ThreadID)

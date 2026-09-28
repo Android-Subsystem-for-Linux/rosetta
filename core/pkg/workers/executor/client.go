@@ -14,8 +14,9 @@ import (
 )
 
 type Client struct {
-	conn *grpc.ClientConn
-	rpc  workerpb.WorkerClient
+	conn     *grpc.ClientConn
+	rpc      workerpb.WorkerClient
+	memberID string
 }
 
 func NewClient(ctx context.Context, memberID string) (*Client, error) {
@@ -26,10 +27,21 @@ func NewClient(ctx context.Context, memberID string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{conn: conn, rpc: workerpb.NewWorkerClient(conn)}, nil
+	return &Client{conn: conn, rpc: workerpb.NewWorkerClient(conn), memberID: memberID}, nil
 }
 
 func (c *Client) Close() error { return c.conn.Close() }
+
+func (c *Client) Check(ctx context.Context) error {
+	reply, err := c.rpc.Ping(ctx, &workerpb.PingRequest{MemberId: c.memberID})
+	if err != nil {
+		return err
+	}
+	if reply.GetMemberId() != c.memberID {
+		return fmt.Errorf("executor: 心跳身份不匹配")
+	}
+	return nil
+}
 
 func (c *Client) Detach(ctx context.Context, containerID, nonce string) error {
 	if containerID == "" || nonce == "" {

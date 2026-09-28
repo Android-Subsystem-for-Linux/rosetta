@@ -74,7 +74,7 @@ func (h *Host) AttachGofer(ctx context.Context, sources []GoferSource) (*GoferAt
 		return nil, err
 	}
 	if exhausted {
-		return nil, fmt.Errorf("host: Android gofer worker 名额已满")
+		return nil, fmt.Errorf("host: gofer worker 进程容量已满")
 	}
 	announcement, err := waiter.Wait()
 	if err != nil {

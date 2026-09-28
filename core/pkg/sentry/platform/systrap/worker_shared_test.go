@@ -12,7 +12,7 @@ import (
 )
 
 func TestAndroidSharedSystrapLayout(t *testing.T) {
-	shared, err := newAndroidShared()
+	shared, err := newWorkerShared()
 	if err != nil {
 		t.Fatal(err)
 	}

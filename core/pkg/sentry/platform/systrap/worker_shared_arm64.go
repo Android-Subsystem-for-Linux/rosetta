@@ -1,4 +1,4 @@
-//go:build android && arm64
+//go:build (android || linux) && arm64
 
 package systrap
 
@@ -17,9 +17,9 @@ import (
 	"github.com/LukeXeon/rosetta/core/pkg/workers/fdcourier"
 )
 
-// androidShared 只改变 systrap 三块共享内存的宿主装配方式。
+// workerShared 只改变 systrap 三块共享内存的宿主装配方式。
 // queue、ThreadContext 和 syscallThread 消息的字节布局仍来自上游。
-type androidShared struct {
+type workerShared struct {
 	mapMu      sync.Mutex // FD 投递与原版 syscallThread 请求必须保持同序。
 	closed     bool
 	guestLo    uint64
@@ -40,7 +40,7 @@ type androidShared struct {
 }
 
 // bindWindow 只在 AttachAddressSpace 成功后、发布该地址空间前调用。
-func (s *androidShared) bindWindow(lo, hi uint64) error {
+func (s *workerShared) bindWindow(lo, hi uint64) error {
 	s.mapMu.Lock()
 	defer s.mapMu.Unlock()
 	if s.closed || s.guestHi != 0 || lo >= hi || lo%hostarch.PageSize != 0 || hi%hostarch.PageSize != 0 {
@@ -56,15 +56,15 @@ func (s *androidShared) bindWindow(lo, hi uint64) error {
 	return nil
 }
 
-func (s *androidShared) validRange(addr, length uint64) bool {
+func (s *workerShared) validRange(addr, length uint64) bool {
 	end, overflow := addr+length, addr+length < addr
 	return !overflow && length != 0 && addr%hostarch.PageSize == 0 &&
 		length%hostarch.PageSize == 0 && addr >= s.guestLo && end <= s.guestHi
 }
 
 // mapFileFD 保留原版 syscallThread 请求/回复页和 MapFile 的 MAP_SHARED
-// 语义；只有跨 Service 的 FD 表接缝换成同 UID 有序 SCM_RIGHTS。
-func (s *androidShared) mapFileFD(addr, length uint64, fd int, offset uint64, prot int, precommit bool) error {
+// 语义；只有跨进程的 FD 表接缝换成同 UID 有序 SCM_RIGHTS。
+func (s *workerShared) mapFileFD(addr, length uint64, fd int, offset uint64, prot int, precommit bool) error {
 	s.mapMu.Lock()
 	defer s.mapMu.Unlock()
 	if s.closed || s.guestHi == 0 || !s.validRange(addr, length) || fd < 0 ||
@@ -94,7 +94,7 @@ func (s *androidShared) mapFileFD(addr, length uint64, fd int, offset uint64, pr
 	return nil
 }
 
-func (s *androidShared) unmap(addr, length uint64) error {
+func (s *workerShared) unmap(addr, length uint64) error {
 	s.mapMu.Lock()
 	defer s.mapMu.Unlock()
 	if s.closed || s.guestHi == 0 || !s.validRange(addr, length) {
@@ -123,8 +123,8 @@ func newSharedMemfd(name string, size int) (int, []byte, error) {
 	return fd, mapping, nil
 }
 
-func newAndroidShared() (shared *androidShared, result error) {
-	shared = &androidShared{queueFD: -1, contextsFD: -1, syscallFD: -1, courierFD: -1}
+func newWorkerShared() (shared *workerShared, result error) {
+	shared = &workerShared{queueFD: -1, contextsFD: -1, syscallFD: -1, courierFD: -1}
 	owner := shared
 	defer func() {
 		if result != nil {
@@ -174,11 +174,11 @@ func newAndroidShared() (shared *androidShared, result error) {
 	return shared, nil
 }
 
-func (s *androidShared) threadContext(id uint64) *sysmsg.ThreadContext {
+func (s *workerShared) threadContext(id uint64) *sysmsg.ThreadContext {
 	return (*sysmsg.ThreadContext)(unsafe.Pointer(s.contexts + uintptr(id)*sysmsg.AllocatedSizeofThreadContextStruct))
 }
 
-func (s *androidShared) close() {
+func (s *workerShared) close() {
 	s.mapMu.Lock()
 	defer s.mapMu.Unlock()
 	if s.closed {

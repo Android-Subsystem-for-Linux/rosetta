@@ -128,7 +128,10 @@ const (
 type subprocess struct {
 	platform.NoAddressSpaceIO
 	subprocessRefs
-	android *androidAddressSpace
+	worker *workerAddressSpace
+
+	// firstAddLogged 标记首个上下文已发布(仅 worker 路线打点用)。
+	firstAddLogged atomicbitops.Bool
 
 	// requests is used to signal creation of new threads.
 	requests chan any
@@ -514,8 +517,8 @@ func (s *subprocess) Release() {
 }
 
 func (s *subprocess) release() {
-	if s.android != nil {
-		s.android.closeResources()
+	if s.worker != nil {
+		s.worker.closeResources()
 		return
 	}
 	if s.alive() {
@@ -566,8 +569,8 @@ func (s *subprocess) kill() {
 	if s.syscallThread != nil && s.syscallThread.thread != nil {
 		s.syscallThread.thread.kill()
 	}
-	if s.android != nil {
-		s.android.closeResources()
+	if s.worker != nil {
+		s.worker.closeResources()
 	}
 }
 
@@ -882,15 +885,16 @@ func (s *subprocess) switchToApp(c *platformContext, ac *arch.Context64) (isSysc
 		s.incAwakeContexts()
 	}
 	ctx.setState(sysmsg.ContextStateNone)
-	if s.android != nil {
-		// Android workers use the original queue and futex handshake, but no
-		// sentry busy-poll dispatcher. The worker must wake this state word.
+	if s.worker != nil {
+		// 宿主 worker 沿用共享队列和 futex 握手，由执行端唤醒状态字。
 		ctx.disableSentryFastPath()
 	}
 	if err := s.contextQueue.add(ctx); err != nil {
 		return false, false, hostarch.NoAccess, err
 	}
-
+	if s.worker != nil && s.firstAddLogged.CompareAndSwap(false, true) {
+		rzvLog("first-context-queued")
+	}
 	if err := s.waitOnState(ctx); err != nil {
 		if errors.Is(err, errDeadSubprocess) {
 			return false, false, hostarch.NoAccess, errDeadSubprocessContext
@@ -947,8 +951,8 @@ func (s *subprocess) switchToApp(c *platformContext, ac *arch.Context64) (isSysc
 }
 
 func (s *subprocess) waitOnState(ctx *sharedContext) error {
-	if s.android != nil {
-		return s.waitAndroidState(ctx)
+	if s.worker != nil {
+		return s.waitWorkerState(ctx)
 	}
 	if s.dead.Load() {
 		return errDeadSubprocess
@@ -1029,8 +1033,8 @@ func (s *subprocess) canKickSysmsgThread() (bool, uint32) {
 // kickSysmsgThread returns true if it was able to wake up or create a new sysmsg
 // stub thread.
 func (s *subprocess) kickSysmsgThread() bool {
-	if s.android != nil {
-		return s.kickAndroidWorker()
+	if s.worker != nil {
+		return s.kickWorker()
 	}
 	kick, _ := s.canKickSysmsgThread()
 	if !kick {

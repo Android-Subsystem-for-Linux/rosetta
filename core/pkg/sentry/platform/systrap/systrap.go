@@ -59,6 +59,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/usertrap"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	pkgcontext "gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/fd"
@@ -69,8 +71,6 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 	"gvisor.dev/gvisor/pkg/sentry/platform/interrupt"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/usertrap"
 )
 
 var (
@@ -131,7 +131,7 @@ var (
 // platformContext is an implementation of the platform context.
 type platformContext struct {
 	platform.NoCPUNumbers
-	android bool
+	worker bool
 
 	// signalInfo is the signal info, if and when a signal is received.
 	signalInfo linux.SignalInfo
@@ -160,8 +160,8 @@ func (c *platformContext) PullFullState(as platform.AddressSpace, ac *arch.Conte
 		return nil
 	}
 	var s *subprocess
-	if c.android {
-		s = androidSubprocess(as)
+	if c.worker {
+		s = workerSubprocess(as)
 	} else {
 		s = as.(*subprocess)
 	}
@@ -180,11 +180,13 @@ func (c *platformContext) FullStateChanged() {
 
 // Switch runs the provided platformContext in the given address space.
 func (c *platformContext) Switch(ctx pkgcontext.Context, mm platform.MemoryManager, ac *arch.Context64, cpu int32) (*linux.SignalInfo, hostarch.AccessType, error) {
-	if c.android {
-		return c.switchAndroid(ctx, mm, ac, cpu)
-	}
 	as := mm.AddressSpace()
-	s := as.(*subprocess)
+	var s *subprocess
+	if c.worker {
+		s = workerSubprocess(as)
+	} else {
+		s = as.(*subprocess)
+	}
 	if s.dead.Load() {
 		return nil, hostarch.NoAccess, errDeadSubprocessContext
 	}
@@ -279,12 +281,8 @@ type Systrap struct {
 	// the Sentry. Since memoryFile is platform-private, it is never restored,
 	// so it is safe to call memoryFile.FD() rather than memoryFile.DataFD().
 	memoryFile *pgalloc.MemoryFile
-	android    *androidPlatformConfig
+	worker     *workerPlatformConfig
 }
-
-// 每个 Android worker 的早期预留窗口至少覆盖此上界；所有 gVisor
-// 地址空间共享一个确定的上界，避免不同 Service 的 ASLR 改变 MM 布局。
-const androidGuestCeiling uint64 = 16 * 1024 * 1024 * 1024 * 1024
 
 // MinUserAddress implements platform.MinUserAddress.
 func (*Systrap) MinUserAddress() hostarch.Addr {
@@ -383,16 +381,16 @@ func (*Systrap) MapUnit() uint64 {
 // MaxUserAddress returns the first address that may not be used by user
 // applications.
 func (p *Systrap) MaxUserAddress() hostarch.Addr {
-	if p.android != nil {
-		return hostarch.Addr(androidGuestCeiling)
+	if p.worker != nil {
+		return p.worker.maxUserAddress
 	}
 	return hostarch.Addr(maxStubUserAddress)
 }
 
 // NewAddressSpace returns a new subprocess.
 func (p *Systrap) NewAddressSpace() (platform.AddressSpace, error) {
-	if p.android != nil {
-		return p.newAndroidAddressSpace()
+	if p.worker != nil {
+		return p.newWorkerAddressSpace()
 	}
 	return newSubprocess(globalPool.source.createStub, p.memoryFile, true)
 }
@@ -400,7 +398,7 @@ func (p *Systrap) NewAddressSpace() (platform.AddressSpace, error) {
 // NewContext returns an interruptible platformContext.
 func (p *Systrap) NewContext(ctx pkgcontext.Context) platform.Context {
 	return &platformContext{
-		android:             p.android != nil,
+		worker:              p.worker != nil,
 		needRestoreFPState:  true,
 		needToPullFullState: false,
 	}
@@ -408,8 +406,8 @@ func (p *Systrap) NewContext(ctx pkgcontext.Context) platform.Context {
 
 // ConcurrencyCount implements platform.Platform.ConcurrencyCount.
 func (p *Systrap) ConcurrencyCount() int {
-	if p.android != nil {
-		return p.android.nativeThreads
+	if p.worker != nil {
+		return p.worker.nativeThreads
 	}
 	return maxSysmsgThreads
 }

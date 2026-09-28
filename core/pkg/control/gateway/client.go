@@ -49,7 +49,7 @@ func (c *Client) dial(ctx context.Context) (*anchorfile.Content, *grpc.ClientCon
 	}
 }
 
-// Stdio 接管 Android AIDL detachFd 交付的 FD；缺失的流接到 /dev/null。
+// Stdio 接管宿主交付的 FD；缺失的流接到 /dev/null。
 type Stdio struct{ fds [3]int }
 
 func TakeStdio(stdin, stdout, stderr int) (*Stdio, error) {
@@ -87,22 +87,43 @@ func (s *Stdio) attach(ctx context.Context) (context.Context, func(), error) {
 	return fdmux.WithBorrowedFds(ctx, s.fds[:]...)
 }
 
+// 侧通道失败发生在控制 RPC 发出之前。编排者换届时锚文件可能短暂
+// 指向旧实例；每轮重新发现并重新复制 FD，避免复用已消费的 cookie。
+func (c *Client) withFDLeaderRetry(ctx context.Context, stdio *Stdio,
+	call func(context.Context, registrypb.RegistryClient) (int32, error)) (int32, error) {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, conn, rpc, err := c.dial(ctx)
+		if err != nil {
+			return 0, err
+		}
+		attached, release, err := stdio.attach(ctx)
+		if err != nil {
+			_ = conn.Close()
+			return 0, err
+		}
+		result, err := call(attached, rpc)
+		release()
+		_ = conn.Close()
+		if err == nil || !errors.Is(err, fdmux.ErrSideChannel) || time.Now().After(deadline) {
+			return result, err
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 func (c *Client) Create(ctx context.Context, id, specJSON string, stdio *Stdio) (int32, error) {
-	_, conn, rpc, err := c.dial(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer conn.Close()
-	attached, release, err := stdio.attach(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer release()
-	reply, err := rpc.CreateContainer(attached, &registrypb.CreateContainerRequest{Id: id, SpecJson: specJSON})
-	if err != nil {
-		return 0, err
-	}
-	return reply.GetHostPid(), nil
+	return c.withFDLeaderRetry(ctx, stdio, func(attached context.Context, rpc registrypb.RegistryClient) (int32, error) {
+		reply, err := rpc.CreateContainer(attached, &registrypb.CreateContainerRequest{Id: id, SpecJson: specJSON})
+		if err != nil {
+			return 0, err
+		}
+		return reply.GetHostPid(), nil
+	})
 }
 
 func (c *Client) Start(ctx context.Context, id string) (int32, error) {
@@ -169,21 +190,13 @@ func (c *Client) Signal(ctx context.Context, id string, signo int32, all bool) e
 }
 
 func (c *Client) Exec(ctx context.Context, id, processJSON string, stdio *Stdio) (int32, error) {
-	_, conn, rpc, err := c.dial(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer conn.Close()
-	attached, release, err := stdio.attach(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer release()
-	reply, err := rpc.ExecContainer(attached, &registrypb.ExecContainerRequest{Id: id, ProcessJson: processJSON})
-	if err != nil {
-		return 0, err
-	}
-	return reply.GetExitCode(), nil
+	return c.withFDLeaderRetry(ctx, stdio, func(attached context.Context, rpc registrypb.RegistryClient) (int32, error) {
+		reply, err := rpc.ExecContainer(attached, &registrypb.ExecContainerRequest{Id: id, ProcessJson: processJSON})
+		if err != nil {
+			return 0, err
+		}
+		return reply.GetExitCode(), nil
+	})
 }
 
 func (c *Client) Pause(ctx context.Context, id string) error {

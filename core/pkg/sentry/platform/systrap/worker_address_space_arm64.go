@@ -1,8 +1,9 @@
-//go:build android && arm64
+//go:build (android || linux) && arm64
 
 package systrap
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"sync"
@@ -15,28 +16,35 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 )
 
-// androidAddressSpace 保留 systrap AddressSpace 的文件映射语义，映射
-// 操作由原版 syscallThread 共享消息页驱动当前 Android Service worker。
-// 每个实例独占一组共享页和一个 worker Service 进程。
-type androidAddressSpace struct {
+// workerAddressSpace 保留 systrap AddressSpace 的文件映射语义，映射
+// 操作由原版 syscallThread 共享消息页驱动宿主 worker。
+// 每个实例独占一组共享页和一个 worker 进程。
+type workerAddressSpace struct {
 	platform.NoAddressSpaceIO
-	shared    *androidShared
-	worker    io.Closer
+	shared *workerShared
+	worker interface {
+		io.Closer
+		Check(context.Context) error
+	}
 	release   sync.Once
 	closeOnce sync.Once
 	subproc   *subprocess
 }
 
-func newAndroidAddressSpace(shared *androidShared, lo, hi uint64, worker io.Closer) (*androidAddressSpace, error) {
+func newWorkerAddressSpace(shared *workerShared, lo, hi uint64,
+	worker interface {
+		io.Closer
+		Check(context.Context) error
+	}, nativeThreads int) (*workerAddressSpace, error) {
 	if shared == nil || worker == nil {
-		return nil, fmt.Errorf("systrap: Android 地址空间缺少共享页或 worker")
+		return nil, fmt.Errorf("systrap: 地址空间缺少共享页或 worker")
 	}
 	if err := shared.bindWindow(lo, hi); err != nil {
 		return nil, err
 	}
-	a := &androidAddressSpace{shared: shared, worker: worker}
+	a := &workerAddressSpace{shared: shared, worker: worker}
 	s := &subprocess{
-		android:             a,
+		worker:              a,
 		contextQueue:        shared.queue,
 		threadContextRegion: shared.contexts,
 		threadContextPool:   pool.Pool{Start: 0, Limit: maxGuestContexts},
@@ -44,6 +52,7 @@ func newAndroidAddressSpace(shared *androidShared, lo, hi uint64, worker io.Clos
 		usertrap:            usertrap.New(),
 		sysmsgThreads:       make(map[uint32]*sysmsgThread),
 		faultedContexts:     make(map[*platformContext]struct{}),
+		numSysmsgThreads:    nativeThreads,
 	}
 	s.subprocessRefs.InitRefs()
 	shared.syscall.subproc = s
@@ -52,7 +61,7 @@ func newAndroidAddressSpace(shared *androidShared, lo, hi uint64, worker io.Clos
 }
 
 // MapFile implements platform.AddressSpace.MapFile.
-func (a *androidAddressSpace) MapFile(addr hostarch.Addr, f memmap.File, fr memmap.FileRange, at hostarch.AccessType, precommit bool) error {
+func (a *workerAddressSpace) MapFile(addr hostarch.Addr, f memmap.File, fr memmap.FileRange, at hostarch.AccessType, precommit bool) error {
 	if f == nil || fr.Length() == 0 || !at.Any() {
 		return fmt.Errorf("systrap: MapFile 参数非法")
 	}
@@ -64,30 +73,30 @@ func (a *androidAddressSpace) MapFile(addr hostarch.Addr, f memmap.File, fr memm
 }
 
 // Unmap implements platform.AddressSpace.Unmap.
-func (a *androidAddressSpace) Unmap(addr hostarch.Addr, length uint64) {
+func (a *workerAddressSpace) Unmap(addr hostarch.Addr, length uint64) {
 	if err := a.shared.unmap(uint64(addr), length); err != nil {
-		panic(fmt.Sprintf("systrap: Android Unmap(%#x, %#x): %v", addr, length, err))
+		panic(fmt.Sprintf("systrap: worker Unmap(%#x, %#x): %v", addr, length, err))
 	}
 }
 
-// Release first ends the Service role, then drops the sentry's memfd mappings.
-// The worker's own mappings remain valid until Kotlin terminates its PID.
-func (a *androidAddressSpace) Release() {
+// Release 结束宿主 worker 后，释放 sentry 一侧的 memfd 映射。
+// worker 自身的映射由其进程生命周期管理。
+func (a *workerAddressSpace) Release() {
 	a.release.Do(func() {
 		a.subproc.DecRef(a.subproc.release)
 	})
 }
 
-func (a *androidAddressSpace) closeResources() {
+func (a *workerAddressSpace) closeResources() {
 	a.closeOnce.Do(func() {
 		if err := a.worker.Close(); err != nil {
-			log.Warningf("systrap: 释放 Android worker 地址空间: %v", err)
+			log.Warningf("systrap: 释放 worker 地址空间: %v", err)
 		}
 		a.shared.close()
 	})
 }
 
-func (*androidAddressSpace) PreFork()  {}
-func (*androidAddressSpace) PostFork() {}
+func (*workerAddressSpace) PreFork()  {}
+func (*workerAddressSpace) PostFork() {}
 
-var _ platform.AddressSpace = (*androidAddressSpace)(nil)
+var _ platform.AddressSpace = (*workerAddressSpace)(nil)
