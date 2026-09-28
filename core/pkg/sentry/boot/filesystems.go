@@ -5,7 +5,6 @@ package boot
 import (
 	"fmt"
 
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
 	"gvisor.dev/gvisor/pkg/sentry/devices/memdev"
 	"gvisor.dev/gvisor/pkg/sentry/devices/ttydev"
 	cgroup2fs "gvisor.dev/gvisor/pkg/sentry/fsimpl/cgroup2fs"
@@ -25,7 +24,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
-func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials) (*binfmt.Registry, error) {
+func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials) error {
 	vfsObj := k.VFS()
 	userMount := &vfs.RegisterFilesystemTypeOptions{AllowUserMount: true, AllowUserList: true}
 	vfsObj.MustRegisterFilesystemType(cgroupfs.Name, &cgroupfs.FilesystemType{}, userMount)
@@ -40,20 +39,16 @@ func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials) (*binfmt.Reg
 	vfsObj.MustRegisterFilesystemType(sys.Name, &sys.FilesystemType{}, userMount)
 	vfsObj.MustRegisterFilesystemType(tmpfs.Name, &tmpfs.FilesystemType{}, userMount)
 	if err := memdev.Register(vfsObj); err != nil {
-		return nil, fmt.Errorf("boot: 注册内存设备: %w", err)
+		return fmt.Errorf("boot: 注册内存设备: %w", err)
 	}
 	if err := ttydev.Register(vfsObj); err != nil {
-		return nil, fmt.Errorf("boot: 注册终端设备: %w", err)
-	}
-	formats, err := binfmt.Install(k, vfsObj, owner)
-	if err != nil {
-		return nil, fmt.Errorf("boot: 注册 binfmt_misc: %w", err)
+		return fmt.Errorf("boot: 注册终端设备: %w", err)
 	}
 	hostFS, err := host.NewFilesystem(vfsObj)
 	if err != nil {
-		return nil, fmt.Errorf("boot: 创建 host FD 文件系统: %w", err)
+		return fmt.Errorf("boot: 创建 host FD 文件系统: %w", err)
 	}
 	defer hostFS.DecRef(k.SupervisorContext())
 	k.SetHostMount(vfsObj.NewDisconnectedMount(hostFS, nil, &vfs.MountOptions{}))
-	return formats, nil
+	return nil
 }

@@ -130,9 +130,6 @@ type subprocess struct {
 	subprocessRefs
 	worker *workerAddressSpace
 
-	// firstAddLogged 标记首个上下文已发布(仅 worker 路线打点用)。
-	firstAddLogged atomicbitops.Bool
-
 	// requests is used to signal creation of new threads.
 	requests chan any
 
@@ -891,9 +888,6 @@ func (s *subprocess) switchToApp(c *platformContext, ac *arch.Context64) (isSysc
 	}
 	if err := s.contextQueue.add(ctx); err != nil {
 		return false, false, hostarch.NoAccess, err
-	}
-	if s.worker != nil && s.firstAddLogged.CompareAndSwap(false, true) {
-		rzvLog("first-context-queued")
 	}
 	if err := s.waitOnState(ctx); err != nil {
 		if errors.Is(err, errDeadSubprocess) {

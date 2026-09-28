@@ -2,10 +2,6 @@
 	path = third_party/gvisor
 	url = https://github.com/LukeXeon/gvisor.git
 	branch = rosetta
-[submodule "third_party/box64"]
-	path = third_party/box64
-	url = https://github.com/ptitSeb/box64.git
-	branch = main
 [submodule "third_party/corrosion"]
 	path = third_party/corrosion
 	url = https://github.com/corrosion-rs/corrosion.git

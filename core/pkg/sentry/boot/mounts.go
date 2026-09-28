@@ -20,16 +20,13 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
-
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
 )
 
 // GoferMount 是与根和每个 OCI bind 项一一对应的连接。
 // IsFile 决定目标挂载点应创建为目录还是普通文件。
 type GoferMount struct {
-	FD                  int
-	IsFile              bool
-	InternalDestination string // 非 OCI 项；仅由 sentry 追加。
+	FD     int
+	IsFile bool
 }
 
 func goferData(fd int) string { return fmt.Sprintf("trans=fd,rfdno=%d,wfdno=%d", fd, fd) }
@@ -57,12 +54,6 @@ func (r *Runtime) duplicateGoferMounts(sources []GoferMount) ([]GoferMount, erro
 	if len(sources) < needed || sources[0].IsFile {
 		return nil, fmt.Errorf("boot: 根与 bind gofer 连接数不符")
 	}
-	for index, source := range sources {
-		if index < needed && source.InternalDestination != "" ||
-			index >= needed && (source.IsFile || !path.IsAbs(source.InternalDestination) || source.InternalDestination == "/") {
-			return nil, fmt.Errorf("boot: 内部 gofer 挂载顺序或目标非法")
-		}
-	}
 	result := make([]GoferMount, 0, len(sources))
 	for _, source := range sources {
 		fd, err := unix.Dup(source.FD)
@@ -72,8 +63,7 @@ func (r *Runtime) duplicateGoferMounts(sources []GoferMount) ([]GoferMount, erro
 			}
 			return nil, err
 		}
-		result = append(result, GoferMount{FD: fd, IsFile: source.IsFile,
-			InternalDestination: source.InternalDestination})
+		result = append(result, GoferMount{FD: fd, IsFile: source.IsFile})
 	}
 	return result, nil
 }
@@ -169,13 +159,6 @@ func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *G
 		return fmt.Errorf("boot: 挂载 %s 到 %s: %w", mount.Type, mount.Destination, err)
 	}
 	if mount.Type == "proc" {
-		binfmtTarget := &vfs.PathOperation{
-			Root: root, Start: root, Path: fspath.Parse("/proc/sys/fs/binfmt_misc"),
-		}
-		if _, err := r.Kernel.VFS().MountAt(ctx, r.SetupCreds, "", binfmtTarget, binfmt.Name,
-			&vfs.MountOptions{}); err != nil {
-			return fmt.Errorf("boot: 挂载 binfmt_misc: %w", err)
-		}
 	}
 	return nil
 }
@@ -196,16 +179,6 @@ func (r *Runtime) mountRoot(sources []GoferMount) (*vfs.MountNamespace, []GoferM
 		closeHeld()
 		return nil, nil, fmt.Errorf("boot: 根文件系统: %w", err)
 	}
-	if err := r.checkSystemRuntimeMounts(); err != nil {
-		mns.DecRef(ctx)
-		closeHeld()
-		return nil, nil, err
-	}
-	if err := r.installSystemRuntime(mns); err != nil {
-		mns.DecRef(ctx)
-		closeHeld()
-		return nil, nil, fmt.Errorf("boot: 系统运行时: %w", err)
-	}
 	bindIndex := 1
 	for _, mount := range r.Spec.Mounts {
 		var source *GoferMount
@@ -214,14 +187,6 @@ func (r *Runtime) mountRoot(sources []GoferMount) (*vfs.MountNamespace, []GoferM
 			bindIndex++
 		}
 		if err := r.mountOne(mns, mount, source); err != nil {
-			mns.DecRef(ctx)
-			closeHeld()
-			return nil, nil, err
-		}
-	}
-	for _, internal := range held[bindIndex:] {
-		mount := specs.Mount{Type: "bind", Destination: internal.InternalDestination, Source: "system-runtime-cache"}
-		if err := r.mountOne(mns, mount, &internal); err != nil {
 			mns.DecRef(ctx)
 			closeHeld()
 			return nil, nil, err

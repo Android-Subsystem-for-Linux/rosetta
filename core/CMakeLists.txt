@@ -16,10 +16,6 @@ set(GO_ENV
   "TMPDIR=${REPO_ROOT}/.tools/tmp")
 add_subdirectory("${REPO_ROOT}/a64shim" "${CMAKE_BINARY_DIR}/a64shim")
 
-add_custom_target(box64_guest_runtime
-  COMMAND "${REPO_ROOT}/core/cmake/build_box64.sh"
-  BYPRODUCTS "${REPO_ROOT}/core/pkg/sentry/extensions/systemruntime/assets/box64"
-  VERBATIM)
 
 set(TOOLS_BIN "${CMAKE_BINARY_DIR}/go-tools")
 set(GOMOBILE "${TOOLS_BIN}/gomobile")
@@ -81,6 +77,6 @@ add_custom_target(rosetta_aar
           -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GomobileBind.cmake"
   WORKING_DIRECTORY "${GO_ROOT}"
   BYPRODUCTS "${AAR}" "${SOURCES_JAR}"
-  DEPENDS a64shim_archive a64shim_headers core_go_tools core_proto_gen box64_guest_runtime
+  DEPENDS a64shim_archive a64shim_headers core_go_tools core_proto_gen
   USES_TERMINAL
   VERBATIM)
