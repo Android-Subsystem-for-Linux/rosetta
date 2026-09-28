@@ -27,7 +27,6 @@ import (
 	kg "github.com/go-kratos/kratos/v3/transport/grpc"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/cpuid"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 )
@@ -379,9 +378,6 @@ func Serve(ctx context.Context, dataDir, cacheRoot, workerID, containerID string
 	}()
 	go registryRuntime.Start(ctx)
 	go host.Start(ctx)
-	// 上游在 runsc 的 sentry 引导里做这件事;我们的 gobind 路径必须自己来,
-	// 否则客体 AT_HWCAP 全零,新版 glibc 的 ld.so 会因特性探测拿到零而崩。
-	cpuid.Initialize()
 	limit, err := host.PrepareInitial(ctx)
 	if err != nil {
 		return err
