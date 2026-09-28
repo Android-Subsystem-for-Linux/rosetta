@@ -29,6 +29,8 @@ set(ENV{CGO_CFLAGS} "-I${SHIM_INCLUDE}")
 set(ENV{CGO_LDFLAGS}
     "-L${shim_dir} -la64shim -L${frida_dir} -lfrida-gum -llog -lunwind -lm -ldl -Wl,--no-undefined -Wl,-u,rosetta_early_reserve")
 
+set(ENV{GOFLAGS} "-buildvcs=false")
+
 execute_process(
   COMMAND "${GOMOBILE}" bind
           -target android/arm64 -androidapi 26
