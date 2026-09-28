@@ -1,6 +1,20 @@
 # Gum 专项当前结论
 
-2026-09-27，4 KiB 页 Android ARM64 模拟器。**地址偏移、公开入口与零 syscall 停稳均有正面探针；原版 Gum 的 q16–q18 保存缺口已由固定 fork 的单独补丁修复，并通过双 FGS 目标探针。** 这仍不是完整产品后端或 baseline 验收。Gum 改动在 `codex/frida-feasibility-20260927` 工作树；原 `main` 的 systrap 改动和 `codex/systrap-backup-20260927` 未改写。
+**2026-09-29，Gum(Stalker)路线已成为主线 rosetta 后端。** 完整上游基线 **229/255**(对比 main 的 seccomp 路线 224):我们失败而 main 通过的 = 0(零回退);main 失败而我们通过 = clock_nanosleep、concurrency、membarrier、pidfd、mmap_eternal。其余 26 个失败均为两路线一致的环境/权限类(外网、cgroup、dev、setns、uidgid)。基线窗口零新增 tombstone。原 seccomp 路线的完整工作保存在 `codex/systrap-backup-20260927/29`。
+
+## 块内访存 run 摊销(O4)
+
+socket 中位子项 21ms → 13ms(main=11ms);原 6 个限速超时测试全部转 PASS(itimer、pipe、socket_inet_loopback、socket_ip_tcp_generic_loopback、socket_ipv4_udp_unbound_loopback_nogotsan、socket_unix_dgram_local);fork 子项与 main 的差距从 ~+63% 压到 ~+36%。机制:块内相邻访存把 x16/x17 钉住为宿主/客体基址,成员访存单条指令,区间记账免重复边界检查,写回成员随写回同步;verbatim 白名单纯指令字解码,任何全量翻译/callout/块尾前强制 flush。`ROSETTA_DISABLE_RUN=1` 可整体回退全量路径。
+
+## fork 路径实测分解(bootlog/rzvLog 打点)
+
+fork 子进程 start→首上下文 218ms(Stalker 初始化 39ms、线程拉起 6ms、首发上下文队列拾取 ~31ms、sentry 侧 ~10ms);fork 系统调用→子进程 start ≈ 605ms(AMS/zygote/ART 进程引导,模型硬约束)。冷翻译在执行段,不在引导段。sentry 会合不是瓶颈。
+
+## x64(box64)状态
+
+官方成品 box64(固定镜像基址 EXEC)在窗口模型下启动即崩:启动早期把 x64 arena 铺到窗口外而死亡。自构建 `NOLOADADDR=ON + PIE` 版可运行。根因调查在 main 单独推进;x64 机制已随本提交从主线剥离,不在本次验收范围。注:暴露真实 HWCAP(LSE/ASIMD/NEON/SHA)会把客体热点切到翻译税最重的指令族,暴露 HWCAP 的哨兵 `cpuid.Initialize` 因此已从主线移除。
+
+以下为该结论形成过程(2026-09-27 的探针阶段记录):
 
 ## 已经在设备上证实
 
