@@ -103,7 +103,7 @@ run_one() {
     "env": ["TEST_ON_GVISOR=systrap", "GVISOR_NETWORK=none", "GVISOR_RUNTIME=runsc",
             "IOURING_ENABLED=FALSE", "GVISOR_SAVE_TEST=FALSE", "TEST_TMPDIR=/tmp",
             "RUNFILES_DIR=/", "TEST_SRCDIR=/", "TEST_WORKSPACE=_main",
-            "GVISOR_PLATFORM_SUPPORT=32BIT:FALSE,ALIGNMENT_CHECK:FALSE"$extra_env],
+            "GVISOR_PLATFORM_SUPPORT=32BIT:FALSE,ALIGNMENT_CHECK:FALSE,MULTIPROCESS:TRUE,INT3:FALSE,VSYSCALL:FALSE"$extra_env],
     "cwd": "/"
   },
   "root": {"path": "$root"},

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 用已安装的标准 NDK 构建无 libc 的独占指令客体探针。
+# 用已安装的标准 NDK 构建无 libc 的客体指令探针。
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -15,8 +15,8 @@ for candidate in "$ndk"/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android26-c
 done
 [[ -n "$clang" ]] || { echo "缺少 Android NDK arm64 编译器" >&2; exit 2; }
 
-for name in exclusive_linear exclusive_branch; do
+for name in exclusive_linear exclusive_branch x18_guest x18_memory_guest ld2_post_guest cache_maintenance_guest literal_guest; do
     "$clang" -nostdlib -static -Wl,-e,_start -Wl,--no-dynamic-linker \
         -o "$out/${name}_test" "$repo/tests/upstream/${name}.S"
 done
-echo "独占指令探针: $out"
+echo "客体指令探针: $out"

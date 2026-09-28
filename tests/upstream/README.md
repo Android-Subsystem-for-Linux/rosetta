@@ -14,12 +14,12 @@ JOBS=4 TEST_TIMEOUT=600 tests/upstream/runner.sh
 
 `RUNSC_DEVICE` 可指定设备。定点复验可设置 `TARGETS='uname_test fork_test'`，也可设置 `GTEST_FILTER` 只运行某个目标内的用例。runner 使用 debug 应用的 `run-as` 把 glibc、测试件和上游辅助程序放在应用私有根文件系统中。每个测试有独立 OCI bundle，原始 stdout/stderr 和目标结果写在忽略的 `tests/build/upstream/arm64/` 下。
 
-独占指令探针单独构建，不计入上游 255 个目标：
+独占指令、x18、向量访存、字面量和缓存维护探针单独构建，不计入上游 255 个目标：
 
 ```sh
-tests/upstream/build_exclusive_probes.sh
+tests/upstream/build_guest_probes.sh
 TEST_BIN_DIR="$PWD/tests/build/probes/arm64/bin" \
-  TARGETS='exclusive_linear_test exclusive_branch_test' \
+  TARGETS='exclusive_linear_test exclusive_branch_test x18_guest_test x18_memory_guest_test ld2_post_guest_test cache_maintenance_guest_test literal_guest_test' \
   tests/upstream/runner.sh
 ```
 
