@@ -5,7 +5,8 @@ foreach(required FRIDA_SOURCE FRIDA_BUILD FRIDA_DEPS FRIDA_NDK FRIDA_NINJA)
 endforeach()
 
 if(NOT EXISTS "${FRIDA_SOURCE}/configure" OR
-   NOT EXISTS "${FRIDA_SOURCE}/releng/meson/meson.py")
+   NOT EXISTS "${FRIDA_SOURCE}/releng/meson/meson.py" OR
+   NOT EXISTS "${FRIDA_SOURCE}/cpu_features/include/cpuinfo_aarch64.h")
   message(FATAL_ERROR "请先运行 git submodule update --init --recursive third_party/frida-gum")
 endif()
 
