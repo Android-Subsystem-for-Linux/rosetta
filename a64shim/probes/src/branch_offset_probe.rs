@@ -7,7 +7,7 @@ use core::{
 };
 use std::time::Instant;
 
-use crate::cbinding::gum;
+use a64shim::cbinding::gum;
 
 const ITERATIONS: u64 = 5_000_000;
 const CODE_G: u64 = 0x10000;

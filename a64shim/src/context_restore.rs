@@ -190,7 +190,7 @@ pub unsafe fn enter(ctx: *mut c_void) -> Result<(), &'static str> {
     Err("恢复信号已投递但没有切换现场")
 }
 
-#[cfg(feature = "device-probes")]
+#[cfg(feature = "probe")]
 pub unsafe fn probe_set_regs(ctx: *mut c_void, pc: u64, sp: u64, lr: u64, pstate: u64) {
     let ctx = ctx.cast::<abi::thread_context>();
     unsafe {

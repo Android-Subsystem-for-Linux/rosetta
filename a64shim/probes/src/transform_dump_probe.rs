@@ -1,9 +1,13 @@
 //! 变换产物 dump 探针(direct-probes):把固定客体指令序列经 memory::rewrite
 //! 翻译出的宿主机器码按十六进制逐条打印,供宿主侧反汇编核对。
 
-use super::*;
-use crate::cbinding::{capstone_api as cs, gum};
-use core::{ffi::c_void, ptr, sync::atomic::Ordering};
+use a64shim::binding::{BAD_GUEST_ADDRESS, LOGICAL_SP, RosettaSyscallFrame, Stalker, memory};
+use a64shim::cbinding::{capstone_api as cs, gum};
+use core::{
+    ffi::c_void,
+    ptr,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 unsafe extern "C" fn dummy_handler(_frame: *mut RosettaSyscallFrame, _user: *mut c_void) {}
 

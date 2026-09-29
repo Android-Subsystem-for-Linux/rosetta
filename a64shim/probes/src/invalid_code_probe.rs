@@ -6,7 +6,8 @@ use core::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use crate::cbinding::{gum, ndk_log};
+use a64shim::cbinding::gum;
+use crate::ndk_log;
 
 const CODE_G: u64 = 0x10000;
 static FAULT_SOURCE: AtomicU64 = AtomicU64::new(0);

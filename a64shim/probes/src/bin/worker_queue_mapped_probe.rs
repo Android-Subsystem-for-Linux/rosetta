@@ -4,5 +4,5 @@
 mod implementation;
 
 fn main() {
-    implementation::run();
+    implementation::run(true);
 }

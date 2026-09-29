@@ -17,5 +17,5 @@ fn main() {
     } else {
         0
     };
-    a64shim::run_branch_offset_probe(translated, gum_mapped, target_reg, logical_start);
+    a64shim_probes::run_branch_offset_probe(translated, gum_mapped, target_reg, logical_start);
 }

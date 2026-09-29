@@ -24,25 +24,20 @@ use crate::{
     systrap::{ContextSlot, QueueView},
 };
 
-#[cfg(not(feature = "direct-probes"))]
 use crate::guest_memory;
-#[cfg(not(feature = "direct-probes"))]
 use crate::{
     binding::fault_sites::{self, FaultKind},
     cbinding::{gum, ndk_signals as ndk},
     guest_memory::logical_address,
 };
-#[cfg(not(feature = "direct-probes"))]
 use core::sync::atomic::{AtomicPtr, AtomicU64};
 
 const CONTEXT_STRIDE: usize = abi::ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as usize;
 const NATIVE_STACK_BYTES: usize = 256 * 1024;
 const NZCV_MASK: u64 = 0xf000_0000;
-#[cfg(not(feature = "direct-probes"))]
 const GUM_EXCEPTION_BREAKPOINT: u32 = 7; // GumExceptionType 公开枚举值(钉 Frida 17.17.0)。
 
 static WORKER: OnceLock<&'static WorkerRuntime> = OnceLock::new();
-#[cfg(not(feature = "direct-probes"))]
 static NATIVE_THREADS: [AtomicPtr<ThreadState>; 128] =
     [const { AtomicPtr::new(ptr::null_mut()) }; 128];
 
@@ -176,22 +171,15 @@ impl Drop for NativeStack {
 struct ThreadState {
     worker: &'static WorkerRuntime,
     systrap_thread_id: u32,
-    #[cfg(not(feature = "direct-probes"))]
     native_tid: i32,
-    #[cfg(not(feature = "direct-probes"))]
     host_x18: u64,
-    #[cfg(not(feature = "direct-probes"))]
     logical_sp_slot: *const u64,
-    #[cfg(not(feature = "direct-probes"))]
     guest_tls_slot: *const u64,
-    #[cfg(not(feature = "direct-probes"))]
     bad_guest_address_slot: *const u64,
     entry: UnsafeCell<EntryFrame>,
     current: Cell<Option<ContextSlot>>,
     pending: Cell<Option<ContextSlot>>,
-    #[cfg(not(feature = "direct-probes"))]
     code_fault_source: AtomicU64,
-    #[cfg(not(feature = "direct-probes"))]
     code_fault_target: AtomicU64,
     _native_stack: NativeStack,
     _alt_stack: AltStack,
@@ -206,7 +194,6 @@ fn current_thread() -> &'static ThreadState {
     unsafe { &*ptr }
 }
 
-#[cfg(not(feature = "direct-probes"))]
 fn registered_thread(tid: i32) -> Option<&'static ThreadState> {
     for slot in &NATIVE_THREADS {
         let current = slot.load(Ordering::Acquire);
@@ -217,7 +204,6 @@ fn registered_thread(tid: i32) -> Option<&'static ThreadState> {
     None
 }
 
-#[cfg(not(feature = "direct-probes"))]
 fn can_fetch_first_instruction(host_pc: u64) -> bool {
     // 只在完整现场入口探测首条指令。跨进程读接口在页面不可读或空
     // memfd 越界时返回错误，不让 Gum 的解码器先触发无法回译的信号。
@@ -244,7 +230,6 @@ fn can_fetch_first_instruction(host_pc: u64) -> bool {
     ) == 4
 }
 
-#[cfg(not(feature = "direct-probes"))]
 extern "C" fn fault_resume() -> ! {
     let thread = current_thread();
     let stalker = thread.worker.stalker();
@@ -263,7 +248,6 @@ extern "C" fn fault_resume() -> ! {
     thread.worker.enter(thread, next)
 }
 
-#[cfg(not(feature = "direct-probes"))]
 unsafe extern "C" fn on_guest_exception(
     details: *mut gum::GumExceptionDetails,
     user: *mut c_void,
@@ -410,14 +394,12 @@ unsafe extern "C" fn on_guest_exception(
     1
 }
 
-#[cfg(not(feature = "direct-probes"))]
 unsafe extern "C" fn on_code_mapping_fault(source: u64, target: u64, _data: *mut c_void) {
     let thread = current_thread();
     thread.code_fault_source.store(source, Ordering::Release);
     thread.code_fault_target.store(target, Ordering::Release);
 }
 
-#[cfg(not(feature = "direct-probes"))]
 unsafe extern "C" fn validate_guest_code(native_target: u64, user: *mut c_void) -> i32 {
     if user.is_null() || guest_memory::logical_address(native_target).is_none() {
         return 0;
@@ -441,7 +423,6 @@ impl WorkerRuntime {
 
     fn enter(&self, thread: &ThreadState, mut slot: ContextSlot) -> ! {
         loop {
-            #[cfg(not(feature = "direct-probes"))]
             {
                 let shared = unsafe { &mut *slot.as_ptr() };
                 let pc = shared.ptregs.pc;
@@ -496,9 +477,6 @@ impl WorkerRuntime {
         if !stalker.set_logical_sp(frame.sp) {
             fatal();
         }
-        #[cfg(feature = "direct-probes")]
-        let host_pc = frame.pc;
-        #[cfg(not(feature = "direct-probes"))]
         let host_pc = guest_memory::host_address(frame.pc, 4).unwrap_or_else(|| fatal());
         if !stalker.prepare_public_entry(host_pc, frame) {
             fatal();
@@ -511,7 +489,6 @@ impl WorkerRuntime {
     }
 }
 
-#[cfg(not(feature = "direct-probes"))]
 unsafe extern "C" fn on_safe_point_interrupt(cpu: *mut gum::GumCpuContext, user: *mut c_void) {
     if cpu.is_null() || user.is_null() {
         fatal();
@@ -593,9 +570,6 @@ unsafe extern "C" fn on_syscall(frame: *mut RosettaSyscallFrame, user: *mut c_vo
     let fpsr = crate::arch::read_fpsr();
     let fpcr = crate::arch::read_fpcr();
     let guest_tls = worker.stalker().guest_tls();
-    #[cfg(feature = "direct-probes")]
-    let next_pc = frame.pc.wrapping_add(4);
-    #[cfg(not(feature = "direct-probes"))]
     let next_pc = guest_memory::logical_address(frame.pc)
         .and_then(|pc| pc.checked_add(4))
         .unwrap_or_else(|| fatal());
@@ -686,9 +660,7 @@ fn run_thread(worker: &'static WorkerRuntime, index: usize) {
         fatal();
     };
     let stalker = worker.stalker();
-    #[cfg(not(feature = "direct-probes"))]
     let native_tid = crate::sys::raw_syscall(libc::SYS_gettid as u64, [0; 6]) as i32;
-    #[cfg(not(feature = "direct-probes"))]
     let host_x18 = crate::arch::read_x18();
     if !stalker.set_native_stack(native_stack.top) {
         fatal();
@@ -696,15 +668,10 @@ fn run_thread(worker: &'static WorkerRuntime, index: usize) {
     let state = Box::leak(Box::new(ThreadState {
         worker,
         systrap_thread_id: index as u32,
-        #[cfg(not(feature = "direct-probes"))]
         native_tid,
-        #[cfg(not(feature = "direct-probes"))]
         host_x18,
-        #[cfg(not(feature = "direct-probes"))]
         logical_sp_slot: crate::binding::logical_sp_slot(),
-        #[cfg(not(feature = "direct-probes"))]
         guest_tls_slot: crate::binding::guest_tls_slot(),
-        #[cfg(not(feature = "direct-probes"))]
         bad_guest_address_slot: crate::binding::bad_guest_address_slot(),
         entry: UnsafeCell::new(EntryFrame {
             x: [0; 31],
@@ -717,15 +684,12 @@ fn run_thread(worker: &'static WorkerRuntime, index: usize) {
         }),
         current: Cell::new(None),
         pending: Cell::new(None),
-        #[cfg(not(feature = "direct-probes"))]
         code_fault_source: AtomicU64::new(0),
-        #[cfg(not(feature = "direct-probes"))]
         code_fault_target: AtomicU64::new(u64::MAX),
         _native_stack: native_stack,
         _alt_stack: alt_stack,
     }));
     THREAD.with(|slot| slot.set(state));
-    #[cfg(not(feature = "direct-probes"))]
     NATIVE_THREADS[index].store(state, Ordering::Release);
     if !stalker.follow_current() {
         fatal();
@@ -836,11 +800,9 @@ pub unsafe fn start(
     if !stalker.configure_dispatch(dispatch as *const () as usize as u64) {
         return Err("worker 原生调度入口设置失败");
     }
-    #[cfg(not(feature = "direct-probes"))]
     if !stalker.configure_safe_point_handler(on_safe_point_interrupt) {
         return Err("worker Gum 安全点设置失败");
     }
-    #[cfg(not(feature = "direct-probes"))]
     {
         let (lo, hi) = guest_memory::host_bounds().ok_or("worker 客体地址窗未预留")?;
         if !stalker.set_guest_domain(lo, hi) {

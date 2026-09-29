@@ -7,7 +7,8 @@ use core::{
 };
 use std::time::Instant;
 
-use crate::cbinding::{gum, ndk_log};
+use a64shim::cbinding::gum;
+use crate::ndk_log;
 
 const ITERATIONS: u64 = 5_000_000;
 const MAIN_G: u64 = 0x10000;

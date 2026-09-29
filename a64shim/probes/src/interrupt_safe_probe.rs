@@ -12,9 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::entry_public_probe::entry_stub;
-use super::{EntryFrame, emit_full_entry as emit_full_restore};
-use crate::cbinding::{gum, ndk_log};
+use crate::entry_public_probe::entry_stub;
+use a64shim::binding::{EntryFrame, emit_full_entry as emit_full_restore};
+use a64shim::cbinding::gum;
+use crate::ndk_log;
 
 const INTERRUPT_SIGNAL: i32 = 45;
 const CODE_G: u64 = 0x10000;
@@ -46,7 +47,7 @@ thread_local! {
 }
 
 fn register_current() -> i32 {
-    let tid = crate::sys::raw_syscall(libc::SYS_gettid as u64, [0; 6]) as i32;
+    let tid = a64shim::sys::raw_syscall(libc::SYS_gettid as u64, [0; 6]) as i32;
     assert!(tid > 0);
     for slot in &THREADS {
         if slot
@@ -90,7 +91,7 @@ fn monotonic_ns() -> u64 {
 
 unsafe extern "C" fn signal_mark(_signo: i32, _info: *mut libc::siginfo_t, _ctx: *mut c_void) {
     // 只用裸 gettid 与静态原子表；不访问动态 TLS/Gum/Go/ART。
-    let tid = crate::sys::raw_syscall(libc::SYS_gettid as u64, [0; 6]) as i32;
+    let tid = a64shim::sys::raw_syscall(libc::SYS_gettid as u64, [0; 6]) as i32;
     for slot in &THREADS {
         if slot.tid.load(Ordering::Acquire) == tid {
             slot.pending.store(1, Ordering::Release);
@@ -170,7 +171,7 @@ unsafe extern "C" fn on_safe(cpu: *mut gum::GumCpuContext, data: *mut c_void) {
     let state = unsafe { &*data.cast::<State>() };
     let frame = unsafe { &*state.frame };
     let cpu = unsafe { &*cpu };
-    let tid = crate::sys::raw_syscall(libc::SYS_gettid as u64, [0; 6]) as i32;
+    let tid = a64shim::sys::raw_syscall(libc::SYS_gettid as u64, [0; 6]) as i32;
     let mut ok = tid == state.target_tid
         && cpu.pc == state.target + 12
         && cpu.pc - state.base == CODE_G + 12;
@@ -628,7 +629,7 @@ pub fn run_interrupt_safe_probe(
         gum::gum_stalker_transformer_make_from_callback(Some(transform), state.cast(), None)
     };
     assert!(!transformer.is_null());
-    let _alt = crate::context_restore::AltStack::new().unwrap();
+    let _alt = a64shim::context_restore::AltStack::new().unwrap();
     install_signal();
     let pid = unsafe { libc::getpid() };
     let tid = target_tid;
@@ -636,7 +637,7 @@ pub fn run_interrupt_safe_probe(
         let stalker_addr = stalker as usize;
         let transformer_addr = transformer as usize;
         std::thread::spawn(move || {
-            let _alt = crate::context_restore::AltStack::new().unwrap();
+            let _alt = a64shim::context_restore::AltStack::new().unwrap();
             VIRTUAL_TPIDR.with(|v| v.set(0));
             let second = register_current();
             THREAD_B_TID.store(second, Ordering::Release);

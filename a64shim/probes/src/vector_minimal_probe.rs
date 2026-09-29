@@ -2,7 +2,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crate::cbinding::gum;
+use a64shim::cbinding::gum;
 
 static CALLOUT_COUNT: AtomicU32 = AtomicU32::new(0);
 static CALLOUT_BAD_MASK: AtomicU32 = AtomicU32::new(0);

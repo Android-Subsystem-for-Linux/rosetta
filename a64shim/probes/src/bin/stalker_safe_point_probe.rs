@@ -2,12 +2,12 @@
 
 fn main() {
     if std::env::args().any(|arg| arg == "--poll-bench-raw") {
-        a64shim::run_poll_bench(None, true)
+        a64shim_probes::run_poll_bench(None, true)
     }
     if std::env::args().any(|arg| arg == "--poll-bench") {
-        a64shim::run_poll_bench(None, false)
+        a64shim_probes::run_poll_bench(None, false)
     }
     let jit = std::env::args().any(|arg| arg == "--jit");
     let two_threads = std::env::args().any(|arg| arg == "--two-threads");
-    a64shim::run_interrupt_safe_probe(None, jit, two_threads, false, false)
+    a64shim_probes::run_interrupt_safe_probe(None, jit, two_threads, false, false)
 }

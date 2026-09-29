@@ -8,8 +8,9 @@ use core::{
 };
 use std::{ffi::CString, sync::Mutex, time::Instant};
 
-use super::{EntryFrame, emit_full_entry as emit_full_restore};
-use crate::cbinding::{gum, ndk_log};
+use a64shim::binding::{EntryFrame, emit_full_entry as emit_full_restore};
+use a64shim::cbinding::gum;
+use crate::ndk_log;
 
 thread_local! {
     static GUEST_TPIDR: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
@@ -59,7 +60,7 @@ const OFFSET_CODE: [u32; 14] = [
 ];
 
 #[unsafe(naked)]
-pub(super) unsafe extern "C" fn entry_stub() -> ! {
+pub(crate) unsafe extern "C" fn entry_stub() -> ! {
     core::arch::naked_asm!("br x17");
 }
 
@@ -514,7 +515,7 @@ unsafe extern "C" fn resolve_probe_fault(
     } else {
         return 0;
     };
-    let mapped = crate::sys::raw_syscall(
+    let mapped = a64shim::sys::raw_syscall(
         libc::SYS_mmap as u64,
         [
             page,
@@ -532,7 +533,7 @@ unsafe extern "C" fn resolve_probe_fault(
         unsafe {
             ptr::copy_nonoverlapping(OFFSET_CODE.as_ptr(), page as *mut u32, OFFSET_CODE.len())
         };
-        let rc = crate::sys::raw_syscall(
+        let rc = a64shim::sys::raw_syscall(
             libc::SYS_mprotect as u64,
             [
                 page,

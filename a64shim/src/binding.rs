@@ -14,31 +14,7 @@ use crate::cbinding::gum;
 
 mod exclusive;
 pub(crate) mod fault_sites;
-mod memory;
-
-#[cfg(feature = "direct-probes")]
-pub mod entry_public_probe;
-
-#[cfg(feature = "direct-probes")]
-pub mod transform_dump_probe;
-
-#[cfg(feature = "direct-probes")]
-pub mod interrupt_safe_probe;
-
-#[cfg(feature = "direct-probes")]
-pub mod vector_minimal_probe;
-
-#[cfg(feature = "direct-probes")]
-pub mod branch_offset_probe;
-
-#[cfg(feature = "direct-probes")]
-pub mod call_return_probe;
-
-#[cfg(feature = "direct-probes")]
-pub mod invalid_code_probe;
-
-#[cfg(feature = "direct-probes")]
-pub mod direct_call_probe;
+pub mod memory;
 
 thread_local! {
     // Rust's thread-local storage uses the host bionic TLS. Guest TPIDR_EL0
@@ -50,13 +26,14 @@ thread_local! {
     static ENTRY_SOURCE: Cell<u64> = const { Cell::new(0) };
     static ENTRY_FRAME: Cell<*const EntryFrame> = const { Cell::new(core::ptr::null()) };
     static ENTRY_PENDING: Cell<u64> = const { Cell::new(0) };
-    static LOGICAL_SP: Cell<u64> = const { Cell::new(0) };
-    static BAD_GUEST_ADDRESS: Cell<u64> = const { Cell::new(0) };
+    // 探针直写槽位;默认构建经私有 binding 模块保持 crate 内可见性。
+    pub static LOGICAL_SP: Cell<u64> = const { Cell::new(0) };
+    pub static BAD_GUEST_ADDRESS: Cell<u64> = const { Cell::new(0) };
     static INTERRUPT_FLAG_PTR: Cell<*const u32> = const { Cell::new(core::ptr::null()) };
     static ACTIVE_TRANSFORMS: RefCell<Vec<*const CallbackState>> = const { RefCell::new(Vec::new()) };
-    #[cfg(feature = "device-probes")]
+    #[cfg(feature = "probe")]
     static EXIT_STACK: Cell<u64> = const { Cell::new(0) };
-    #[cfg(feature = "device-probes")]
+    #[cfg(feature = "probe")]
     static PENDING_RESUME: Cell<ResumePending> = const { Cell::new(ResumePending { pc: 0, x17: 0, active: false }) };
 }
 
@@ -76,7 +53,7 @@ pub(crate) fn set_interrupt_flag_ptr(flag: *const u32) {
     INTERRUPT_FLAG_PTR.with(|slot| slot.set(flag));
 }
 
-#[cfg(feature = "device-probes")]
+#[cfg(feature = "probe")]
 #[derive(Clone, Copy)]
 struct ResumePending {
     pc: u64,
@@ -96,7 +73,7 @@ pub struct RosettaSyscallFrame {
 
 /// 只在原生调度线程与目标客体块之间使用；SP 保留为逻辑值。
 #[repr(C, align(16))]
-pub(crate) struct EntryFrame {
+pub struct EntryFrame {
     pub x: [u64; 31],
     pub sp: u64,
     pub pc: u64,
@@ -115,7 +92,8 @@ struct EntryLabels {
 pub type RosettaSyscallHandler =
     Option<unsafe extern "C" fn(*mut RosettaSyscallFrame, *mut c_void)>;
 
-struct CallbackState {
+/// 探针可经 `_state` 直访公开的域/映射基址原子槽;其余字段保持 crate 内。
+pub struct CallbackState {
     handler: unsafe extern "C" fn(*mut RosettaSyscallFrame, *mut c_void),
     user: *mut c_void,
     code: RwLock<Arc<Vec<CodeRange>>>,
@@ -127,17 +105,17 @@ struct CallbackState {
     compiled: Mutex<BTreeMap<u64, BTreeMap<u64, CompiledBlock>>>,
     entry_labels: Mutex<Vec<Box<EntryLabels>>>,
     safe_point_handler: OnceLock<unsafe extern "C" fn(*mut gum::GumCpuContext, *mut c_void)>,
-    #[cfg(feature = "device-probes")]
+    #[cfg(feature = "probe")]
     exit_target: AtomicU64,
-    guest_lo: AtomicU64,
-    guest_hi: AtomicU64,
-    code_native_base: AtomicU64,
-    code_logical_base: AtomicU64,
-    code_mapping_size: AtomicU64,
+    pub guest_lo: AtomicU64,
+    pub guest_hi: AtomicU64,
+    pub code_native_base: AtomicU64,
+    pub code_logical_base: AtomicU64,
+    pub code_mapping_size: AtomicU64,
     dispatch_target: AtomicU64,
-    #[cfg(feature = "direct-probes")]
+    #[cfg(feature = "probe")]
     guest_transforms: AtomicU64,
-    #[cfg(feature = "direct-probes")]
+    #[cfg(feature = "probe")]
     interrupt_probe: AtomicBool,
 }
 
@@ -181,22 +159,22 @@ struct CodeRange {
 #[derive(Clone, Copy)]
 struct CompiledBlock {
     end: u64,
-    #[cfg(feature = "direct-probes")]
+    #[cfg(feature = "probe")]
     body: u64,
     valid: bool,
     entry_capable: bool,
 }
 
 impl CallbackState {
-    #[cfg(feature = "direct-probes")]
+    #[cfg(feature = "probe")]
     fn record_guest_transform(&self) {
         self.guest_transforms.fetch_add(1, Ordering::Relaxed);
     }
 
-    #[cfg(not(feature = "direct-probes"))]
+    #[cfg(not(feature = "probe"))]
     fn record_guest_transform(&self) {}
 
-    #[cfg(feature = "direct-probes")]
+    #[cfg(feature = "probe")]
     fn initial_body_pc(output: *mut gum::GumStalkerOutput) -> u64 {
         unsafe { (*(*output).writer.arm64).pc }
     }
@@ -217,7 +195,7 @@ struct SyscallSite {
     source_pc: u64,
 }
 
-#[cfg(feature = "device-probes")]
+#[cfg(feature = "probe")]
 struct RestoreSite {
     source_pc: u64,
 }
@@ -252,7 +230,7 @@ fn gum_register(index: u32) -> gum::arm64_reg {
 }
 
 /// 在 Stalker 已跟踪的目标块入口恢复客体寄存器。硬件 SP 始终保留原生栈。
-unsafe fn emit_full_entry(writer: *mut gum::GumArm64Writer, frame: *const EntryFrame) {
+pub unsafe fn emit_full_entry(writer: *mut gum::GumArm64Writer, frame: *const EntryFrame) {
     let x16 = gum::arm64_reg_ARM64_REG_X16;
     let x9 = gum_register(9);
     // 固定 Gum 17.17.0 公开 GumArm64IndexMode 的 signed-offset 值。
@@ -386,7 +364,8 @@ pub struct Stalker {
     gum: NonNull<gum::GumStalker>,
     transformer: NonNull<gum::GumStalkerTransformer>,
     // Gum callouts retain pointers into this allocation until unfollow and GC.
-    _state: Box<CallbackState>,
+    // 探针构建下 a64shim-probes 直读公开的原子域字段。
+    pub _state: Box<CallbackState>,
     started: AtomicBool,
     followed: Mutex<BTreeSet<u64>>,
 }
@@ -415,7 +394,7 @@ unsafe extern "C" fn destroy_site(data: *mut c_void) {
     }
 }
 
-#[cfg(feature = "device-probes")]
+#[cfg(feature = "probe")]
 unsafe extern "C" fn destroy_restore_site(data: *mut c_void) {
     if !data.is_null() {
         drop(unsafe { Box::from_raw(data.cast::<RestoreSite>()) });
@@ -441,14 +420,14 @@ unsafe extern "C" fn write_guest_tls(context: *mut gum::GumCpuContext, data: *mu
     GUEST_TLS.with(|slot| slot.set(value));
 }
 
-#[cfg(feature = "direct-probes")]
+#[cfg(feature = "probe")]
 unsafe extern "C" fn interrupt_probe_hit(_context: *mut gum::GumCpuContext, _data: *mut c_void) {
     let marker = b"unexpected: live-loop invalidation reached callout\n";
     unsafe { libc::write(2, marker.as_ptr().cast(), marker.len()) };
     unsafe { libc::_exit(2) };
 }
 
-#[cfg(feature = "device-probes")]
+#[cfg(feature = "probe")]
 unsafe extern "C" fn restore_x17(context: *mut gum::GumCpuContext, data: *mut c_void) {
     let site = unsafe { &*data.cast::<RestoreSite>() };
     PENDING_RESUME.with(|pending| {
@@ -485,7 +464,7 @@ unsafe extern "C" fn on_syscall(context: *mut gum::GumCpuContext, data: *mut c_v
     }
     // SAFETY: The caller owns the handler and user pointer for the session lifetime.
     unsafe { (state.handler)(&mut frame, state.user) };
-    #[cfg(feature = "direct-probes")]
+    #[cfg(feature = "probe")]
     {
         cpu.pc = frame.pc;
     }
@@ -645,7 +624,7 @@ unsafe extern "C" fn transform(
     data: *mut c_void,
 ) {
     let state = unsafe { &*data.cast::<CallbackState>() };
-    #[cfg(feature = "direct-probes")]
+    #[cfg(feature = "probe")]
     let body_pc = CallbackState::initial_body_pc(output);
     let _transform_gate = TransformReadGuard::new(state);
     let code = {
@@ -690,7 +669,7 @@ unsafe extern "C" fn transform(
         if first && guest && state.safe_point_handler.get().is_some() {
             unsafe { emit_safe_point(iterator, (*output).writer.arm64, state) };
         }
-        #[cfg(feature = "device-probes")]
+        #[cfg(feature = "probe")]
         if first && guest {
             let site = Box::new(RestoreSite {
                 source_pc: instruction.address,
@@ -704,7 +683,7 @@ unsafe extern "C" fn transform(
                 )
             };
         }
-        #[cfg(feature = "direct-probes")]
+        #[cfg(feature = "probe")]
         if first && guest && state.interrupt_probe.load(Ordering::Acquire) {
             unsafe {
                 gum::gum_stalker_iterator_put_callout(
@@ -744,9 +723,9 @@ unsafe extern "C" fn transform(
                 );
                 emit_switch_tail((*output).writer.arm64, state, site.cast());
             }
-            #[cfg(feature = "device-probes")]
+            #[cfg(feature = "probe")]
             let target = state.exit_target.load(Ordering::Acquire);
-            #[cfg(feature = "device-probes")]
+            #[cfg(feature = "probe")]
             if target != 0 {
                 // SAFETY: output is Gum's arm64 writer for this transformer callback.
                 let writer = unsafe { (*output).writer.arm64 };
@@ -856,7 +835,7 @@ unsafe extern "C" fn transform(
                     start,
                     CompiledBlock {
                         end: block_end,
-                        #[cfg(feature = "direct-probes")]
+                        #[cfg(feature = "probe")]
                         body: body_pc,
                         valid: true,
                         entry_capable,
@@ -901,15 +880,15 @@ impl Stalker {
     }
 
     fn invalidate_targets(&self, targets: Vec<(u64, u64)>) {
-        #[cfg(feature = "direct-probes")]
+        #[cfg(feature = "probe")]
         eprintln!("invalidate: targets={}", targets.len());
         for (tid, pc) in targets {
-            #[cfg(feature = "direct-probes")]
+            #[cfg(feature = "probe")]
             eprintln!("invalidate: gum tid={tid} pc={pc:#x}");
             unsafe {
                 gum::gum_stalker_invalidate_for_thread(self.gum.as_ptr(), tid, pc as *const c_void)
             };
-            #[cfg(feature = "direct-probes")]
+            #[cfg(feature = "probe")]
             eprintln!("invalidate: gum returned");
         }
     }
@@ -929,7 +908,7 @@ impl Stalker {
             compiled: Mutex::new(BTreeMap::new()),
             entry_labels: Mutex::new(Vec::new()),
             safe_point_handler: OnceLock::new(),
-            #[cfg(feature = "device-probes")]
+            #[cfg(feature = "probe")]
             exit_target: AtomicU64::new(0),
             guest_lo: AtomicU64::new(0),
             guest_hi: AtomicU64::new(0),
@@ -937,9 +916,9 @@ impl Stalker {
             code_logical_base: AtomicU64::new(0),
             code_mapping_size: AtomicU64::new(0),
             dispatch_target: AtomicU64::new(0),
-            #[cfg(feature = "direct-probes")]
+            #[cfg(feature = "probe")]
             guest_transforms: AtomicU64::new(0),
-            #[cfg(feature = "direct-probes")]
+            #[cfg(feature = "probe")]
             interrupt_probe: AtomicBool::new(false),
         });
         let data = (&*state as *const CallbackState)
@@ -1020,7 +999,7 @@ impl Stalker {
         {
             return false;
         }
-        #[cfg(feature = "device-probes")]
+        #[cfg(feature = "probe")]
         if EXIT_STACK.with(Cell::get) & 15 != 0 {
             return false;
         }
@@ -1069,7 +1048,7 @@ impl Stalker {
         unsafe { gum::gum_stalker_activate(self.gum.as_ptr(), target as *const c_void) };
     }
 
-    #[cfg(feature = "device-probes")]
+    #[cfg(feature = "probe")]
     pub fn prepare_resume(&self, target: u64, x17: u64) -> bool {
         if target & 3 != 0
             || !self._state.is_guest_code(target)
@@ -1155,12 +1134,12 @@ impl Stalker {
         ready
     }
 
-    #[cfg(feature = "direct-probes")]
+    #[cfg(feature = "probe")]
     pub fn guest_transform_count(&self) -> u64 {
         self._state.guest_transforms.load(Ordering::Acquire)
     }
 
-    #[cfg(feature = "direct-probes")]
+    #[cfg(feature = "probe")]
     pub fn prefetch_probe(&self, source: u64) -> bool {
         if !self._state.is_guest_code(source)
             || !self
@@ -1175,7 +1154,7 @@ impl Stalker {
         true
     }
 
-    #[cfg(feature = "direct-probes")]
+    #[cfg(feature = "probe")]
     pub fn body_probe(&self, source: u64) -> u64 {
         self._state
             .compiled
@@ -1188,7 +1167,7 @@ impl Stalker {
             .unwrap_or(0)
     }
 
-    #[cfg(feature = "direct-probes")]
+    #[cfg(feature = "probe")]
     pub fn body_for_thread_probe(&self, tid: u64, source: u64) -> u64 {
         self._state
             .compiled
@@ -1203,7 +1182,7 @@ impl Stalker {
 
     /// 在当前已跟踪线程的原生调度段准备完整现场入口。
     /// 失效过的块先重编译；尚未编译的块只在 Stalker 停用期间预取。
-    #[cfg(feature = "direct-probes")]
+    #[cfg(feature = "probe")]
     pub fn prepare_entry(&self, source: u64) -> Option<u64> {
         let tid = current_tid();
         if source & 3 != 0
@@ -1245,7 +1224,7 @@ impl Stalker {
             .map(|block| block.body)
     }
 
-    #[cfg(feature = "direct-probes")]
+    #[cfg(feature = "probe")]
     pub fn recompile_probe(&self, source: u64) -> bool {
         if !self._state.is_guest_code(source)
             || !self
@@ -1390,17 +1369,17 @@ impl Stalker {
             .write()
             .expect("guest transform gate poisoned");
         // Exclude an in-flight transform until its block extent is recorded.
-        #[cfg(feature = "direct-probes")]
+        #[cfg(feature = "probe")]
         eprintln!("invalidate: acquire code write");
         let code = self
             ._state
             .code
             .write()
             .expect("guest code registry poisoned");
-        #[cfg(feature = "direct-probes")]
+        #[cfg(feature = "probe")]
         eprintln!("invalidate: got code write");
         let targets = self.invalidation_targets(start, end);
-        #[cfg(feature = "direct-probes")]
+        #[cfg(feature = "probe")]
         eprintln!("invalidate: got target list");
         drop(code);
         drop(transform_gate);
@@ -1408,7 +1387,7 @@ impl Stalker {
         true
     }
 
-    #[cfg(feature = "direct-probes")]
+    #[cfg(feature = "probe")]
     pub fn arm_interrupt_probe(&self, start: u64, len: u64) -> bool {
         self._state.interrupt_probe.store(true, Ordering::Release);
         if self.invalidate_code(start, len) {
@@ -1437,7 +1416,6 @@ impl Stalker {
         true
     }
 
-    #[cfg(not(feature = "direct-probes"))]
     pub fn configure_code_mapping(
         &self,
         logical_base: u64,
@@ -1476,7 +1454,6 @@ impl Stalker {
             }
     }
 
-    #[cfg(not(feature = "direct-probes"))]
     pub fn configure_code_validator(
         &self,
         validate: gum::GumStalkerCodeAddressValidate,
@@ -1490,7 +1467,6 @@ impl Stalker {
         }
     }
 
-    #[cfg(not(feature = "direct-probes"))]
     pub fn is_registered_code(&self, native_pc: u64) -> bool {
         let code = self
             ._state
@@ -1500,7 +1476,7 @@ impl Stalker {
         CallbackState::contains(&code, native_pc)
     }
 
-    #[cfg(feature = "device-probes")]
+    #[cfg(feature = "probe")]
     pub fn set_exit_target(&self, target: u64) -> bool {
         if target & 3 != 0 || self.started.load(Ordering::Acquire) {
             return false;
@@ -1509,7 +1485,7 @@ impl Stalker {
         true
     }
 
-    #[cfg(feature = "device-probes")]
+    #[cfg(feature = "probe")]
     pub fn set_exit_stack(&self, stack_top: u64) -> bool {
         if stack_top & 15 != 0
             || self
@@ -1533,65 +1509,4 @@ impl Drop for Stalker {
             gum::_frida_g_object_unref(self.gum.as_ptr().cast());
         }
     }
-}
-
-#[cfg(feature = "window-probes")]
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn Java_com_github_rosetta_gumprobe_OffsetProbeService_runProductWindowNative(
-    _env: *mut c_void,
-    _klass: *mut c_void,
-) {
-    use crate::{cbinding::ndk_log, guest_memory, sys::raw_syscall};
-    use std::ffi::CString;
-
-    const LOGICAL_PAGE: u64 = 2 << 30;
-    let bounds = guest_memory::bounds();
-    let host = guest_memory::host_address(LOGICAL_PAGE, 4096);
-    let base = guest_memory::host_bounds()
-        .map(|(base, _)| base)
-        .unwrap_or(0);
-    let mut ok = false;
-    if let (Some((0, limit)), Some(host)) = (bounds, host) {
-        let name = b"rosetta-window-fgs-probe\0";
-        let fd = raw_syscall(
-            libc::SYS_memfd_create as u64,
-            [name.as_ptr() as u64, libc::MFD_CLOEXEC as u64, 0, 0, 0, 0],
-        );
-        if fd >= 0 {
-            if unsafe { libc::ftruncate(fd as i32, 4096) } == 0 {
-                let mapped = raw_syscall(
-                    libc::SYS_mmap as u64,
-                    [
-                        host,
-                        4096,
-                        (libc::PROT_READ | libc::PROT_WRITE) as u64,
-                        (libc::MAP_SHARED | libc::MAP_FIXED) as u64,
-                        fd as u64,
-                        0,
-                    ],
-                );
-                if mapped == host as i64 {
-                    unsafe { core::ptr::write_volatile(host as *mut u64, 0x1234_5678) };
-                    ok = unsafe { core::ptr::read_volatile(host as *const u64) } == 0x1234_5678
-                        && guest_memory::unmap_guest(LOGICAL_PAGE, 4096) == 0;
-                }
-            }
-            let _ = raw_syscall(libc::SYS_close as u64, [fd as u64, 0, 0, 0, 0, 0]);
-        }
-        let message = format!(
-            "PRODUCT_WINDOW_{} base={base:#x} logical_limit={limit:#x}",
-            if ok { "PASS" } else { "FAIL" }
-        );
-        let c = CString::new(message).unwrap();
-        unsafe { ndk_log::__android_log_write(4, c"RosettaGumNative".as_ptr(), c.as_ptr()) };
-    } else {
-        unsafe {
-            ndk_log::__android_log_write(
-                6,
-                c"RosettaGumNative".as_ptr(),
-                c"PRODUCT_WINDOW_FAIL reservation".as_ptr(),
-            )
-        };
-    }
-    unsafe { libc::_exit(if ok { 0 } else { 2 }) };
 }

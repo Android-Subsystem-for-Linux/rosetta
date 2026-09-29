@@ -218,19 +218,4 @@ fn main() {
         .expect("从 NDK socket 头文件生成 Rust FFI")
         .write_to_file(out.join("ffi_ndk_sockets.rs"))
         .expect("写入 NDK socket FFI 生成件");
-
-    if env::var_os("CARGO_FEATURE_DIRECT_PROBES").is_some()
-        || env::var_os("CARGO_FEATURE_WINDOW_PROBES").is_some()
-    {
-        bindgen::Builder::default()
-            .header_contents("rosetta_ndk_log.h", "#include <android/log.h>\n")
-            .clang_args(clang_args)
-            .allowlist_function("__android_log_write")
-            .allowlist_type("android_LogPriority")
-            .allowlist_var("ANDROID_LOG_INFO")
-            .generate()
-            .expect("从 NDK 头文件生成设备探针日志 FFI")
-            .write_to_file(out.join("ffi_ndk_log.rs"))
-            .expect("写入 NDK 日志 FFI 生成件");
-    }
 }

@@ -3,7 +3,7 @@
 use core::arch::asm;
 
 #[inline]
-pub(crate) fn raw_syscall(sysno: u64, args: [u64; 6]) -> i64 {
+pub fn raw_syscall(sysno: u64, args: [u64; 6]) -> i64 {
     let mut x0 = args[0];
     unsafe {
         asm!("svc #0", in("x8") sysno,

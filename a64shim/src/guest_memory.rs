@@ -63,13 +63,13 @@ extern "C" fn reserve_early() {
     }
 }
 
-#[cfg(not(feature = "direct-probes"))]
 #[used]
 #[unsafe(link_section = ".init_array.00101")]
 static EARLY_RESERVE: extern "C" fn() = reserve_early;
 
-#[cfg(feature = "direct-probes")]
-pub fn reserve_for_probe() {
+/// 探针侧显式预留入口:与 .init_array 构造器共享同一幂等预留。
+#[cfg(feature = "probe")]
+pub fn reserve() {
     reserve_early();
 }
 

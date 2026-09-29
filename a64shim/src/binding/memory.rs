@@ -1140,7 +1140,7 @@ unsafe fn emit_memory_plan(
 const TBI_MASK: u64 = 0x00ff_ffff_ffff_ffff;
 
 #[derive(Default)]
-pub(crate) struct RunState {
+pub struct RunState {
     active: bool,
     base_is_sp: bool,
     rn: u32,
@@ -1149,7 +1149,7 @@ pub(crate) struct RunState {
 }
 
 impl RunState {
-    pub(crate) fn flush(&mut self, writer: *mut gum::GumArm64Writer) {
+    pub fn flush(&mut self, writer: *mut gum::GumArm64Writer) {
         if self.active {
             assert_ne!(
                 unsafe {
@@ -1169,7 +1169,7 @@ impl RunState {
         self.active && self.rn == plan.rn && self.base_is_sp == plan.base_is_sp
     }
 
-    pub(crate) fn is_active(&self) -> bool {
+    pub fn is_active(&self) -> bool {
         self.active
     }
 
@@ -1178,7 +1178,7 @@ impl RunState {
     /// 仅当 rn==31 && base_is_sp。sp 基址的 run 没有会被白名单指令写到的
     /// 真实寄存器(sp 改写只经 rewrite 路径,那里总是先 flush),用不存在
     /// 的寄存器号表示。
-    pub(crate) fn base(&self) -> u32 {
+    pub fn base(&self) -> u32 {
         if self.rn == 31 && self.base_is_sp {
             u32::MAX
         } else {
@@ -1522,7 +1522,7 @@ unsafe fn emit_maybe_run(
 /// run 激活期间允许原样穿过的指令白名单:仅从指令字解码,
 /// 证明不读写 x16/x17/基址寄存器的常见整数指令。不在名单内的一律
 /// flush,绝不猜测。
-pub(crate) fn verbatim_run_safe(word: u32, base: u32) -> bool {
+pub fn verbatim_run_safe(word: u32, base: u32) -> bool {
     let pinned = |r: u32| r == 16 || r == 17 || r == base;
     let rd = word & 31;
     let rn = (word >> 5) & 31;
@@ -1848,7 +1848,7 @@ unsafe fn emit_sp_arithmetic(
     );
 }
 
-pub(super) unsafe fn rewrite(
+pub unsafe fn rewrite(
     writer: *mut gum::GumArm64Writer,
     state: &CallbackState,
     instruction: &gum::cs_insn,

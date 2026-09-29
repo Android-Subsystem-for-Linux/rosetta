@@ -772,15 +772,11 @@ fn syscall_round_trip(
     reply.load(Ordering::Acquire) as i64
 }
 
-pub fn run() {
-    #[cfg(all(feature = "queue-probes", feature = "direct-probes"))]
-    compile_error!("队列映射探针与同址探针不能同时启用");
-    #[cfg(feature = "direct-probes")]
-    guest_memory::reserve_for_probe();
+pub fn run(mapped: bool) {
+    a64shim_probes::reserve_for_probe();
     let (host_base, _) = guest_memory::host_bounds().unwrap();
     let (_, logical_limit) = guest_memory::bounds().unwrap();
     println!("worker window base={host_base:#x} logical_limit={logical_limit:#x}");
-    let mapped = cfg!(feature = "queue-probes");
     let mem_dest_x16 = std::env::args().any(|arg| arg == "--memory-dest-x16");
     let mem_base_x16 = std::env::args().any(|arg| arg == "--memory-base-x16");
     let mem_base_fp = std::env::args().any(|arg| arg == "--memory-base-fp");
@@ -1778,7 +1774,8 @@ pub fn run() {
     std::process::exit(0);
 }
 
-#[cfg(feature = "direct-probes")]
+// worker_queue_mapped_probe 经 #[path] 复用本文件,main 在该模块语境下不被调用。
+#[allow(dead_code)]
 fn main() {
-    run();
+    run(false);
 }

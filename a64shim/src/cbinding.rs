@@ -40,7 +40,7 @@ pub mod ndk_sockets {
     include!(concat!(env!("OUT_DIR"), "/ffi_ndk_sockets.rs"));
 }
 
-#[cfg(feature = "direct-probes")]
+#[cfg(feature = "probe")]
 pub mod capstone_api {
     //! 复用 Gum devkit 静态库里的 capstone(符号经 frida 重命名)。
     use super::gum;
@@ -67,10 +67,4 @@ pub mod capstone_api {
         #[link_name = "_frida_cs_close"]
         pub fn cs_close(handle: *mut usize) -> u32;
     }
-}
-
-#[cfg(any(feature = "direct-probes", feature = "window-probes"))]
-#[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code)]
-pub mod ndk_log {
-    include!(concat!(env!("OUT_DIR"), "/ffi_ndk_log.rs"));
 }

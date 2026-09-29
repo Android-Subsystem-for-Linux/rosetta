@@ -197,8 +197,6 @@ mod tests {
 
     #[test]
     fn syscall_message_handoff() {
-        #[cfg(feature = "direct-probes")]
-        guest_memory::reserve_for_probe();
         let (_, limit) = guest_memory::bounds().unwrap();
         let logical = 0x10000;
         let host = guest_memory::host_address(logical, 4096).unwrap();

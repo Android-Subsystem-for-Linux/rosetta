@@ -10,5 +10,5 @@ fn main() {
     } else {
         0
     };
-    a64shim::run_invalid_code_probe(direct, fallthrough, logical_start);
+    a64shim_probes::run_invalid_code_probe(direct, fallthrough, logical_start);
 }
