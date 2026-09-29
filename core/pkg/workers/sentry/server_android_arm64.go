@@ -5,6 +5,8 @@ package sentry
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -18,6 +20,7 @@ import (
 	"github.com/LukeXeon/rosetta/core/pkg/control/cluster"
 	"github.com/LukeXeon/rosetta/core/pkg/control/registry"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/boot"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/systemruntime"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap"
 	"github.com/LukeXeon/rosetta/core/pkg/transport/fdmux"
 	"github.com/LukeXeon/rosetta/core/pkg/transport/uds"
@@ -100,6 +103,25 @@ func sources(spec *specs.Spec) ([]workerhost.GoferSource, error) {
 	return result, nil
 }
 
+func cacheDirectory(root, guestRoot string) (string, error) {
+	if !filepath.IsAbs(root) || !filepath.IsAbs(guestRoot) {
+		return "", fmt.Errorf("sentry: 系统缓存根须为绝对路径")
+	}
+	revision, err := systemruntime.ReadFile("REVISION")
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.Sum256([]byte(string(revision) + "\x00" + guestRoot))
+	directory := filepath.Join(root, "x64loader", hex.EncodeToString(hash[:16]))
+	if err := os.MkdirAll(directory, 0o1777); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(directory, 0o1777); err != nil {
+		return "", err
+	}
+	return directory, nil
+}
+
 func (s *Server) StageContainer(ctx context.Context, req *workerpb.StageContainerRequest) (*workerpb.Empty, error) {
 	if err := s.checkID(req.GetId()); err != nil {
 		return nil, err
@@ -112,6 +134,11 @@ func (s *Server) StageContainer(ctx context.Context, req *workerpb.StageContaine
 	if err != nil {
 		return nil, err
 	}
+	cache, err := cacheDirectory(s.cacheRoot, spec.Root.Path)
+	if err != nil {
+		return nil, err
+	}
+	sources = append(sources, workerhost.GoferSource{Path: cache})
 	s.mu.Lock()
 	if s.runtime != nil {
 		s.mu.Unlock()
@@ -140,8 +167,12 @@ func (s *Server) StageContainer(ctx context.Context, req *workerpb.StageContaine
 		runtime.Close()
 		return nil, fmt.Errorf("sentry: gofer 挂载数量改变")
 	}
-	for _, mount := range gofer.Mounts {
-		mounts = append(mounts, boot.GoferMount{FD: mount.FD, IsFile: mount.IsFile})
+	for index, mount := range gofer.Mounts {
+		item := boot.GoferMount{FD: mount.FD, IsFile: mount.IsFile}
+		if index == len(gofer.Mounts)-1 {
+			item.InternalDestination = systemruntime.CachePath
+		}
+		mounts = append(mounts, item)
 	}
 	if err := runtime.Stage(req.GetId(), mounts, [3]int{fds[0], fds[1], fds[2]}); err != nil {
 		runtime.Close()

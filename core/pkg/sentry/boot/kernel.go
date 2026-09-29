@@ -219,10 +219,14 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int) (*Runtime, error)
 		memory.Destroy()
 		return nil, fmt.Errorf("boot: Kernel.Init: %w", err)
 	}
-	if err := registerFilesystems(k, taskCreds); err != nil {
+	formats, err := registerFilesystems(k, taskCreds)
+	if err != nil {
 		// Kernel.Release 要求所有断开挂载均已建立；部分装配状态
 		// 不能安全调用它。角色引导失败时宿主进程监督者负责退出。
 		return nil, err
+	}
+	if err := installSystemFormats(formats); err != nil {
+		return nil, fmt.Errorf("boot: 系统二进制格式: %w", err)
 	}
 	return &Runtime{
 		Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: setupCreds, TaskCreds: taskCreds,
