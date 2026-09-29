@@ -984,11 +984,7 @@ impl Stalker {
             return false;
         }
         #[cfg(all(target_arch = "aarch64", target_os = "android"))]
-        let host_x18: u64 = {
-            let value: u64;
-            unsafe { core::arch::asm!("mov {value}, x18", value = out(reg) value) };
-            value
-        };
+        let host_x18: u64 = crate::arch::read_x18();
         #[cfg(not(all(target_arch = "aarch64", target_os = "android")))]
         let host_x18 = 0;
         NATIVE_STACK_TOP.with(|slot| slot.set(top));

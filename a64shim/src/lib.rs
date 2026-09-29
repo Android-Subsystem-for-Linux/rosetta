@@ -1,3 +1,4 @@
+mod arch;
 mod binding;
 mod cbinding;
 mod consts;

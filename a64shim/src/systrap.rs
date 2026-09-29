@@ -247,9 +247,7 @@ impl QueueView {
 
 #[inline]
 fn cputicks() -> u64 {
-    let value: u64;
-    unsafe { asm!("mrs {value}, cntvct_el0", value = out(reg) value, options(nomem, nostack)) };
-    value
+    crate::arch::cntvct()
 }
 
 pub(crate) fn futex_wait(addr: *mut u32, expected: u32) -> i64 {

@@ -4,7 +4,6 @@
 //! 在本进程中取上下文；Frida Gum 只拦截客体指令和 SVC。
 
 use core::{
-    arch::asm,
     cell::UnsafeCell,
     ffi::c_void,
     ptr::{self, NonNull},
@@ -533,12 +532,8 @@ unsafe extern "C" fn on_safe_point_interrupt(cpu: *mut gum::GumCpuContext, user:
     shared.ptregs.sp = unsafe { ptr::read_volatile(thread.logical_sp_slot) };
     shared.ptregs.pc = guest_memory::logical_address(cpu.pc).unwrap_or_else(|| fatal());
     shared.ptregs.pstate = (shared.ptregs.pstate & !NZCV_MASK) | (cpu.nzcv & NZCV_MASK);
-    let fpsr: u64;
-    let fpcr: u64;
-    unsafe {
-        asm!("mrs {value}, fpsr", value = out(reg) fpsr);
-        asm!("mrs {value}, fpcr", value = out(reg) fpcr);
-    }
+    let fpsr = crate::arch::read_fpsr();
+    let fpcr = crate::arch::read_fpcr();
     shared.fpstate[..4].copy_from_slice(&(fpsr as u32).to_le_bytes());
     shared.fpstate[4..8].copy_from_slice(&(fpcr as u32).to_le_bytes());
     for (index, vector) in cpu.v.iter().enumerate() {
@@ -595,12 +590,8 @@ unsafe extern "C" fn on_syscall(frame: *mut RosettaSyscallFrame, user: *mut c_vo
         fatal();
     };
     let shared = unsafe { &mut *current.as_ptr() };
-    let fpsr: u64;
-    let fpcr: u64;
-    unsafe {
-        asm!("mrs {value}, fpsr", value = out(reg) fpsr);
-        asm!("mrs {value}, fpcr", value = out(reg) fpcr);
-    }
+    let fpsr = crate::arch::read_fpsr();
+    let fpcr = crate::arch::read_fpcr();
     let guest_tls = worker.stalker().guest_tls();
     #[cfg(feature = "direct-probes")]
     let next_pc = frame.pc.wrapping_add(4);
@@ -698,11 +689,7 @@ fn run_thread(worker: &'static WorkerRuntime, index: usize) {
     #[cfg(not(feature = "direct-probes"))]
     let native_tid = crate::sys::raw_syscall(libc::SYS_gettid as u64, [0; 6]) as i32;
     #[cfg(not(feature = "direct-probes"))]
-    let host_x18 = {
-        let value: u64;
-        unsafe { asm!("mov {value}, x18", value = out(reg) value, options(nomem, nostack)) };
-        value
-    };
+    let host_x18 = crate::arch::read_x18();
     if !stalker.set_native_stack(native_stack.top) {
         fatal();
     }
@@ -766,20 +753,24 @@ fn run_thread(worker: &'static WorkerRuntime, index: usize) {
 fn bootlog(stage: &str) {
     // 启动阶段计时,常驻且极少量:每次 worker 进程引导仅数条。
     // logcat 侧用 `adb logcat -s rosetta` 观察,时间戳为 CLOCK_MONOTONIC 毫秒。
-    unsafe extern "C" {
-        fn __android_log_write(prio: i32, tag: *const u8, text: *const u8) -> i32;
-    }
+    log::info!("{} {} pid={}", monotonic_ms(), stage, std::process::id());
+}
+
+fn monotonic_ms() -> i64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
-    let ms = ts.tv_sec * 1000 + ts.tv_nsec / 1_000_000;
-    let text = std::ffi::CString::new(format!("{} {} pid={}", ms, stage, std::process::id()))
-        .expect("bootlog 文本");
-    unsafe {
-        __android_log_write(4, c"rosetta".as_ptr().cast(), text.as_ptr().cast());
-    }
+    ts.tv_sec * 1000 + ts.tv_nsec / 1_000_000
+}
+
+fn init_log() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // android_log 0.1.3 无 init_once;重复初始化返回 Err 时静默(幂等)。
+        let _ = android_log::init("rosetta");
+    });
 }
 
 /// 启动本 worker 进程内的原生执行线程。
@@ -794,6 +785,7 @@ pub unsafe fn start(
     context_bytes: usize,
     native_threads: usize,
 ) -> Result<(), &'static str> {
+    init_log();
     bootlog("worker.start");
     if WORKER.get().is_some()
         || native_threads == 0
@@ -944,7 +936,7 @@ pub unsafe fn start_from_fds(
             native_threads,
         )
     } {
-        eprintln!("worker 启动失败: {reason}");
+        log::error!("worker 启动失败: {reason}");
         // start 可能已发布单例并创建原生线程；映射此时不能回收。
         fatal();
     }
