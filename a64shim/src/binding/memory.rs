@@ -1590,15 +1590,6 @@ pub(crate) fn verbatim_run_safe(word: u32, base: u32) -> bool {
 fn emit_unsupported(writer: *mut gum::GumArm64Writer, source_pc: u64, word: u32) {
     #[cfg(debug_assertions)]
     eprintln!("rosetta: 暂不支持 A64 指令 pc={source_pc:#x} word={word:#010x}");
-    // TODO(诊断,定位后回收):x64(box64)SIGILL 定位——记录拒译指令字。
-    {
-        static UNSUP_SEQ: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-        if UNSUP_SEQ.fetch_add(1, Ordering::Relaxed) < 8 {
-            crate::worker::bootlog(&format!(
-                "unsup pc={source_pc:#x} word={word:#010x}"
-            ));
-        }
-    }
     unsafe {
         fault_sites::record(
             (*writer).pc,
