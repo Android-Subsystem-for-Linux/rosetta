@@ -62,7 +62,7 @@ public abstract class OffsetProbeService extends Service {
             try {
                 Thread.sleep(5000);
                 System.loadLibrary("goprobe");
-                System.loadLibrary("a64shim");
+                System.loadLibrary("a64shim_probes");
                 runProductWindowNative();
             } catch (InterruptedException | UnsatisfiedLinkError e) {
                 Log.e(TAG, "result=PRODUCT_WINDOW_SETUP_FAIL", e);
@@ -131,7 +131,7 @@ public abstract class OffsetProbeService extends Service {
                     mode = mode.substring(0, mode.length() - 3);
                     Log.i(TAG, "go_runtime_loaded pid=" + android.os.Process.myPid());
                 }
-                System.loadLibrary("a64shim");
+                System.loadLibrary("a64shim_probes");
                 Log.i(TAG, "native_start role=" + getClass().getSimpleName()
                     + " pid=" + android.os.Process.myPid() + " base=" + base);
                 if ("poll_bench".equals(mode) || "poll_bench_raw".equals(mode)) {

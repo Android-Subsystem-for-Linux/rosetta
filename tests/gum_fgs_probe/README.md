@@ -11,7 +11,10 @@ git submodule update --init --recursive third_party/frida-gum
 cmake -S core -B .tools/cmake-gum-probe -G Ninja -DCMAKE_TOOLCHAIN_FILE=/Users/luke/Library/Android/sdk/ndk/30.0.16248370/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26
 cmake --build .tools/cmake-gum-probe --target frida_gum_devkit
 GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC=/Users/luke/Library/Android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android26-clang go build -buildmode=c-shared -o .tools/target/aarch64-linux-android/debug/libgoprobe.so tests/gum_fgs_probe/go_runtime/main.go
-ANDROID_NDK=/Users/luke/Library/Android/sdk/ndk/30.0.16248370 CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=/Users/luke/Library/Android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android26-clang CARGO_TARGET_DIR=.tools/target cargo build --manifest-path a64shim/Cargo.toml --locked --target aarch64-linux-android --features direct-probes --lib --bin stalker_public_entry_probe --bin stalker_safe_point_probe --bin stalker_vector_minimal_probe
+# 探针已剥离到 a64shim/probes 独立 crate(生产 a64shim 无探针特性)。
+# liba64shim.so 由 :a64shim gradle 模块产出;liba64shim_probes.so 用下式手工构建;
+# libgoprobe.so 的构建见下文。
+ANDROID_NDK=/Users/luke/Library/Android/sdk/ndk/29.0.14033849 ROSETTA_GUM_DEVKIT=$PWD/third_party/frida-gum/build/rosetta-android-arm64/gum/devkit CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=/Users/luke/Library/Android/sdk/ndk/29.0.14033849/toolchains/llvm/prebuilt/darwin-x86_64/bin/clang RUSTFLAGS="-Clink-args=--sysroot=/Users/luke/Library/Android/sdk/ndk/29.0.14033849/toolchains/llvm/prebuilt/darwin-x86_64/sysroot -Cdefault-linker-libraries=yes -Clink-args=--target=aarch64-none-linux-android26" cargo build --manifest-path a64shim/probes/Cargo.toml --locked --target aarch64-linux-android
 ./gradlew :tests:gum_fgs_probe:assembleDebug --offline --no-daemon
 adb install -r tests/gum_fgs_probe/build/outputs/apk/debug/gum_fgs_probe-debug.apk
 ```
