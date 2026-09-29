@@ -202,7 +202,34 @@ pub(super) fn record(code_pc: u64, site: FaultSite) {
         FaultKind::Unsupported => 2,
         FaultKind::Code => 3,
     };
-    let slot = claim_site(code_pc & !(PAGE_BYTES - 1));
+    let base = code_pc & !(PAGE_BYTES - 1);
+    // 先去重:同一代码地址重译时复用旧槽。JIT/dynarec 场景热点页被反复
+    // 重译,若只追加,页链无界增长、认领与查找随之退化;去重后页链上界
+    // 为页内指令数,认领与查找都有界。
+    for bucket in bucket_of(base).iter().chain(TABLE.iter()) {
+        let current = bucket.base.load(Ordering::Acquire);
+        if current == 0 {
+            break;
+        }
+        if current != base {
+            continue;
+        }
+        let mut page = bucket.pages.load(Ordering::Acquire);
+        while !page.is_null() {
+            let node = unsafe { &*page };
+            let len = node.len.load(Ordering::Acquire).min(SITES_PER_PAGE);
+            for slot in &node.sites[..len] {
+                if slot.code_pc.load(Ordering::Acquire) == code_pc {
+                    slot.source_pc.store(site.source_pc, Ordering::Relaxed);
+                    slot.metadata.store(metadata, Ordering::Relaxed);
+                    return;
+                }
+            }
+            page = node.next;
+        }
+        break;
+    }
+    let slot = claim_site(base);
     slot.source_pc.store(site.source_pc, Ordering::Relaxed);
     slot.metadata.store(metadata, Ordering::Relaxed);
     slot.code_pc.store(code_pc, Ordering::Release);
