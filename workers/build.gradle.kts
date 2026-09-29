@@ -1,6 +1,8 @@
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.ksp) // 为每个 worker 生成独立 Service
+    /* AGP 内置 Kotlin 已在 classpath,parcelize 插件按裸 id 应用(不带版本)。 */
+    id("org.jetbrains.kotlin.plugin.parcelize")
 }
 
 /* KSP 直接写出 Service manifest 贡献文件。 */

@@ -1,0 +1,32 @@
+/* 容器对象(supervisor 宿主):状态转换必须过 SQLite 保证恢复一致性,
+ * 且能对死容器快速拒绝(显式 container-gone 错误,不是 DeadObject)。 */
+package com.github.rosetta.workers;
+
+import android.os.ParcelFileDescriptor;
+import com.github.rosetta.workers.IContainerListener;
+import com.github.rosetta.workers.IExecSession;
+import com.github.rosetta.workers.parcel.ContainerInfo;
+
+interface IContainer {
+    /* 启动容器 init;stdio 随调用(runsc run 的语义落点);转发 ISentry.start。 */
+    void start(in ParcelFileDescriptor[] stdio);
+
+    void pause();
+    void resume();
+
+    /* 给容器 init 发信号(runsc kill 语义);转发。 */
+    void signal(int signo);
+
+    /* supervisor 本地真相直接答(快、不穿透 worker);含退出码。 */
+    ContainerInfo state();
+
+    /* 容器内起新进程;返回会话对象(exec 有自己的事件/信号生命周期)。 */
+    IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);
+
+    /* 销毁:停 runtime、释放 slot、删行;此后调用返回 container-gone 错误。 */
+    void delete();
+
+    /* onExit 订阅;runsc 的阻塞 wait 由桥用监听+本地条件变量组合。 */
+    void addListener(IContainerListener l);
+    void removeListener(IContainerListener l);
+}
