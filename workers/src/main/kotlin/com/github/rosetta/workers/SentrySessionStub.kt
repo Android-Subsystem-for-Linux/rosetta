@@ -16,16 +16,20 @@ class SentrySessionStub(
 
     override fun spawnAddressSpace(systrapFds: Array<ParcelFileDescriptor>): AddressSpaceInfo {
         require(systrapFds.size == 4) { "需要队列、现场、syscall 页和 FD 通道四个描述符" }
+        android.util.Log.i("SentrySessionStub", "spawnAddressSpace: begin+bind+attach")
         val fds = LongArray(4) { systrapFds[it].detachFd().toLong() }
         val ticket = session.beginSpawnAddressSpace()
         val params = paramsOf(ticket.paramsJson)
         val binding = host.bindWorkerLocal(ticket.slot.toInt(), params)
+        android.util.Log.i("SentrySessionStub", "spawnAddressSpace: 已绑定,调 attach")
         val capacity = try {
             host.attachAddressSpace(binding.proxy as IAddressSpace, fds)
         } catch (t: Throwable) {
+            android.util.Log.w("SentrySessionStub", "spawnAddressSpace: attach 失败 $t")
             host.killSlot(ticket.slot.toInt())
             throw t
         }
+        android.util.Log.i("SentrySessionStub", "spawnAddressSpace: attach 返回 capacity=$capacity")
         try {
             session.commitCapacity(capacity)
         } catch (t: Throwable) {

@@ -63,7 +63,7 @@ add_custom_target(a64shim_archive DEPENDS "${SHIM_ARCHIVE}")
 
 # ---- :a64shim gradle 模块交付面:cdylib 进 jniLibs + uniffi Kotlin 生成 ----
 set(A64SHIM_JNI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/generated/jni")
-set(A64SHIM_UNIFFI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/generated/uniffi/kotlin")
+set(A64SHIM_UNIFFI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/main/kotlin")
 add_custom_target(a64shim_jni
   COMMAND "${CMAKE_COMMAND}" -E make_directory
           "${A64SHIM_JNI_DIR}/${CMAKE_ANDROID_ARCH_ABI}"

@@ -87,6 +87,16 @@ impl QueueView {
         self.word(unsafe { core::ptr::addr_of_mut!((*self.queue.as_ptr()).num_active_contexts) })
     }
 
+    /// 置 stop 后唤醒全部等待线程（置位者补 FUTEX_WAKE 的约定;
+    /// 128 次唤醒覆盖线程上限,detach 低频不计成本）。
+    pub(crate) fn wake_all(&self) {
+        let wakeups = self.wakeups();
+        wakeups.fetch_add(1, Ordering::AcqRel);
+        for _ in 0..128 {
+            let _ = futex_wake(wakeups.as_ptr());
+        }
+    }
+
     /// 每个 bionic worker 线程出生后调用一次，对齐上游 init_new_thread。
     pub fn register_thread(&self) {
         self.active_threads().fetch_add(1, Ordering::AcqRel);

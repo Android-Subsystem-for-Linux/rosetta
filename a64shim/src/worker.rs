@@ -892,6 +892,14 @@ pub unsafe fn start(
 }
 
 /// 把 sentry 传来的三个 memfd 映射到本 worker PID，随后启动原版
+/// 履行 detach:置 stop 并唤醒全部等待线程(置位者补 FUTEX_WAKE)。
+pub fn request_stop() {
+    if let Some(worker) = WORKER.get() {
+        worker.stop.store(true, core::sync::atomic::Ordering::Release);
+        worker.queue.wake_all();
+    }
+}
+
 /// systrap 队列执行端。所有传入 FD 都由调用方继续持有；仅映射和
 /// 复制后的 courier socket 随 worker 进程存活。
 ///

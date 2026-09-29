@@ -29,13 +29,16 @@ android {
 
     sourceSets {
         getByName("main") {
-            /* uniffi-bindgen 产物(构建期由 a64shim_jni 生成)。 */
-            java.srcDir("build/generated/uniffi/kotlin")
             /* cdylib 落点(build/generated/jni/<abi>/liba64shim.so)。 */
             jniLibs.srcDir("build/generated/jni")
         }
     }
 }
+
+/* uniffi 绑定由 externalNativeBuild 在构建期生成——Kotlin 编译必须排在其后,
+ * 否则生成目录在编译时为空,AAR 的 classes.jar 永远缺 uniffi 类。 */
+tasks.matching { it.name == "compileDebugKotlin" || it.name == "compileReleaseKotlin" }
+    .configureEach { dependsOn("externalNativeBuildDebug") }
 
 dependencies {
     /* uniffi Kotlin 后端走 JNA;Android 需 @aar 产物(内含 per-ABI libjnidispatch)。 */

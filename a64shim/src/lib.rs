@@ -9,6 +9,51 @@ uniffi::setup_scaffolding!();
 pub fn rosetta_ffi_version() -> u32 {
     1
 }
+
+/// executor 角色对象(IAddressSpace 的 rust 端)的 uniffi 错误。
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
+pub enum ShimError {
+    #[error("a64shim: {0}")]
+    Message(String),
+}
+
+/// IAddressSpace.attach 的 rust 端:接收 systrap 四 fd、起 worker 运行时,
+/// 返回 guest 窗口容量。入向 fd 所有权随调用移交(映射/dup 完成后本端关闭)。
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+#[uniffi::export]
+pub fn attach(fds: Vec<i32>, native_threads: u32) -> Result<u64, ShimError> {
+    if fds.len() != 4 {
+        return Err(ShimError::Message(format!(
+            "需要 4 个 systrap fd,实收 {}",
+            fds.len()
+        )));
+    }
+    if native_threads == 0 || native_threads > 128 {
+        return Err(ShimError::Message("nativeThreads 非法(1..=128)".into()));
+    }
+    eprintln!("a64shim attach: 启动 worker(native_threads={native_threads})");
+    let result = unsafe {
+        worker::start_from_fds(fds[0], fds[1], fds[2], fds[3], native_threads as usize)
+    };
+    eprintln!("a64shim attach: start_from_fds => {:?}", result.is_ok());
+    for fd in fds {
+        unsafe { libc::close(fd) };
+    }
+    result.map_err(|reason| ShimError::Message(reason.into()))?;
+    let (_lo, hi) = guest_memory::bounds()
+        .ok_or_else(|| ShimError::Message("worker 客体地址窗未预留".into()))?;
+    Ok(hi)
+}
+
+/// IAddressSpace.detach 的 rust 端:置 stop 并唤醒执行线程;
+/// 进程随后经自终结合同退出。
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+#[uniffi::export]
+pub fn detach() -> Result<(), ShimError> {
+    worker::request_stop();
+    Ok(())
+}
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 pub mod context_restore;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]

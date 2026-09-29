@@ -42,7 +42,7 @@ abstract class WorkerService : RosettaService() {
             }
         val binder: IBinder = when (params.role) {
             SpawnParams.ROLE_SENTRY -> SentryStub(params, cacheDir.absolutePath, ::selfTerminate)
-            SpawnParams.ROLE_EXECUTOR -> AddressSpaceStub(::selfTerminate)
+            SpawnParams.ROLE_EXECUTOR -> AddressSpaceStub(params, ::selfTerminate)
             SpawnParams.ROLE_GOFER -> GoferStub(params, dataDir.absolutePath, ::selfTerminate)
             else -> {
                 Log.e(TAG, "未知角色 ${params.role}")
@@ -79,6 +79,10 @@ abstract class WorkerService : RosettaService() {
     override fun onDestroy() {
         scope.cancel()
         super.onDestroy()
+        /* 自终结合同的兜底:worker 是纯被绑服务,最后一个 binding 消失
+         * (supervisor 收割/slot 复用)即与进程同灭——否则陈旧角色 stub
+         * 会污染槽位复用。 */
+        android.os.Process.killProcess(android.os.Process.myPid())
     }
 
     companion object {
@@ -233,15 +237,24 @@ private class GoferStub(
         File(dataRoot, "databases/rosetta.db").absolutePath
 }
 
-/* —— executor 角色(阶段 4 经 uniffi 接入)—— */
+/* —— executor 角色:IAddressSpace 的 Kotlin 面,直调 uniffi 生成的 rust 绑定 —— */
 
-private class AddressSpaceStub(private val terminate: () -> Unit) : IAddressSpace.Stub() {
+private class AddressSpaceStub(
+    private val params: SpawnParams,
+    private val terminate: () -> Unit,
+) : IAddressSpace.Stub() {
     override fun attach(systrapFds: Array<ParcelFileDescriptor>): Long {
-        // TODO(阶段4): uniffi 直起 worker 运行时并回报真实容量。
-        return 1L shl 40
+        require(systrapFds.size == 4) { "需要队列、现场、syscall 页和 FD 通道四个描述符" }
+        /* fd 所有权随 uniffi 调用移交 rust(映射/dup 完成后由 rust 关闭)。 */
+        val fds = systrapFds.map { it.detachFd() }
+        Log.i("WorkerService", "AddressSpaceStub.attach: uniffi 调用 nativeThreads=${params.nativeThreads}")
+        val capacity = com.github.rosetta.a64shim.attach(fds, params.nativeThreads.toUInt()).toLong()
+        Log.i("WorkerService", "AddressSpaceStub.attach: uniffi 返回 $capacity")
+        return capacity
     }
 
     override fun detach() {
+        runCatching { com.github.rosetta.a64shim.detach() }
         terminate()
     }
 }

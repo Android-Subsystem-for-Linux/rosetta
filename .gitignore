@@ -18,3 +18,7 @@
 **/target/
 local.properties
 captures/
+
+# uniffi 生成的 Kotlin 绑定(构建期产物;该模块 Kotlin 面全部生成,无手写)
+/a64shim/src/main/kotlin/
+gradle/gradle-daemon-jvm.properties

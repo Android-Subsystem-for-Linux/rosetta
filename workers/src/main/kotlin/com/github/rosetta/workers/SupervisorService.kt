@@ -274,6 +274,17 @@ class SupervisorService : RosettaService() {
 
         override fun delete() {
             runCatching { (binding.proxy as ISentry).stop() }
+            /* 收割同容器全部 worker:gofer 随 sentry 连接断开自终,
+             * executor 解绑后由 AMS 与自终结合同收场。 */
+            val s = requireSupervisor()
+            val arr = JSONArray(s.listWorkers())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                if (o.optString("containerId") == container.id()) {
+                    host.killSlot(o.getInt("slot"))
+                    s.markWorkerDead(o.getString("workerId"))
+                }
+            }
             host.killSlot(binding.slot)
             container.delete()
         }
