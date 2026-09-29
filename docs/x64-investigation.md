@@ -39,7 +39,7 @@
 - **O4 run 摊销**:硬关(FORCE=1)后 box64 照样崩 — 无关。
 - **glibc 版本**:box64 在 2.39/2.44 下都崩 — 不是 glibc 特有(但 glibc 2.44 的 ld.so 单独也崩,是同一 PAC 根因)。
 - **`/proc/self/maps` 伪造 `[vsyscall]` 行**(arm64 不该有,x86_64 惯例):已修(独立 gVisor 补丁),但修后 box64 仍崩 — 必要非充分。
-- **HWCAP=0**:`cpuid.Initialize` 补上并不能救;且它会引发别的回退(下)。
+- **HWCAP=0**:`cpuid.Initialize` 补上并不能救——后查明该调用在 android 构建下本就是空操作,从来没生效过(见末节);崩溃根因是 PAC。
 
 ## 附带发现(x64 后续要处理的坑)
 
@@ -49,4 +49,4 @@
 
 ## 现状与下一步
 
-x64 机制已按本调查结论重建于 main(2026-09-29):官方成品 box64 0.4.3-3+dfsg-1 + glibc 2.44-2 闭包,go:embed → tmpfs → binfmt 系统后备规则转发,设备端到端验证通过(x86_64 hello 直接执行 exit=42)。落地中新增的教训:**patchelf 改长 interpreter/rpath 会做页移重排,产生 vaddr 交叠的 PT_LOAD,gVisor 按 vaddr+memsz 顺序校验拒载(Linux 容忍);解法是 interpreter 原地改为短别名 `/usr/lib/x64loader/ld`(缩短替换不动段布局),别名由 boot 建符号链接,glibc 搜索路径经 binfmt 环境项注入。** 后续:动态链接 x64 负载与 dynarec 缓存压测;HWCAP 20x 回退的逐位二分。
+x64 机制已按本调查结论重建于 main(2026-09-29):官方成品 box64 0.4.3-3+dfsg-1 + glibc 2.44-2 闭包,go:embed → tmpfs → binfmt 系统后备规则转发,设备端到端验证通过(x86_64 hello 直接执行 exit=42)。落地中新增的教训:**patchelf 改长 interpreter/rpath 会做页移重排,产生 vaddr 交叠的 PT_LOAD,gVisor 按 vaddr+memsz 顺序校验拒载(Linux 容忍);解法是 interpreter 原地改为短别名 `/usr/lib/x64loader/ld`(缩短替换不动段布局),别名由 boot 建符号链接,glibc 搜索路径经 binfmt 环境项注入。** 后续:动态链接 x64 负载与 dynarec 缓存压测;HWCAP 暴露(cpuid auxv 初始化移植到 android)作为独立产品决定。
