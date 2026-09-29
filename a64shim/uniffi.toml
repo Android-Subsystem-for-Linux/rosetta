@@ -1,0 +1,4 @@
+[bindings.kotlin]
+package_name = "com.github.rosetta.a64shim"
+android = true
+android_cleaner = true

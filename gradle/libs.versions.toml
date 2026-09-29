@@ -25,6 +25,7 @@ protobufJava = "4.28.3"
 grpcKotlin = "1.4.3"
 kotlinxCoroutines = "1.8.0"
 ktorIo = "3.0.3"
+jna = "5.18.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }

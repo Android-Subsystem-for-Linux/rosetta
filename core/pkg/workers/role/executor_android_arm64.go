@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/LukeXeon/rosetta/core/internal/a64shim"
 	"github.com/LukeXeon/rosetta/core/pkg/workers/executor"
 	"github.com/LukeXeon/rosetta/core/pkg/workers/rendezvous"
 )
@@ -32,16 +31,13 @@ func ServeExecutor(ctx context.Context, workerID, containerID, sentryEndpoint, n
 		defer cancel()
 		_ = runtime.Stop(stopCtx)
 	}()
-	window, err := a64shim.Window()
-	if err != nil {
-		return err
-	}
+	// TODO(阶段3): rendezvous 报到与窗口回报随对象协议整体下线;过渡置零。
 	attachCtx, cancelAttach := context.WithTimeout(serveCtx, 30*time.Second)
 	defer cancelAttach()
 	if err := rendezvous.Announce(attachCtx, sentryEndpoint, rendezvous.Announcement{
 		ContainerID: containerID, WorkerID: workerID,
 		Endpoint: "passthrough:///rosetta.worker." + workerID,
-		GuestLo:  window.Lo, GuestHi: window.Hi,
+		GuestLo:  0, GuestHi: 0,
 	}, nonce); err != nil {
 		return fmt.Errorf("executor 向 sentry 报到: %w", err)
 	}

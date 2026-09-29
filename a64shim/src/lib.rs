@@ -1,6 +1,14 @@
 mod binding;
 mod cbinding;
 use std::sync::{Mutex, OnceLock};
+
+uniffi::setup_scaffolding!();
+
+/// uniffi 绑定生成管道的占位导出;阶段 4 换成真正的 worker 控制面。
+#[uniffi::export]
+pub fn rosetta_ffi_version() -> u32 {
+    1
+}
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 pub mod context_restore;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]

@@ -43,6 +43,7 @@ dependencies {
     /* core 提供 gomobile 生成的 Java 类和唯一 libgojni.so。 */
 
     implementation(project(":core"))
+    implementation(project(":a64shim")) // executor 角色的 rust cdylib 与 uniffi 绑定
     implementation(project(":proto")) // JVM 专用消息与协程存根
     implementation(project(":uds"))
     implementation(project(":annotations")) // @RosettaProcess 注解(独立模块)

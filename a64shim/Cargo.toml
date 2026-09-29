@@ -121,6 +121,7 @@ window-probes = []
 
 [dependencies]
 libc = "0.2"
+uniffi = "=0.32.2"
 
 [build-dependencies]
 bindgen = "0.72"

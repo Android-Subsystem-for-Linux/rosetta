@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 
 	workerpb "github.com/LukeXeon/rosetta/core/api/rosetta/worker/v1"
-	"github.com/LukeXeon/rosetta/core/internal/a64shim"
 	_ "github.com/LukeXeon/rosetta/core/internal/kratosinit"
 	"github.com/LukeXeon/rosetta/core/pkg/transport/fdmux"
 	"github.com/LukeXeon/rosetta/core/pkg/transport/uds"
@@ -82,18 +81,9 @@ func (s *Server) AttachAddressSpace(ctx context.Context, req *workerpb.AttachAdd
 			_ = unix.Close(fd)
 		}
 	}()
-	window, err := a64shim.Window()
-	if err == nil {
-		err = a64shim.StartWorker(fds[0], fds[1], fds[2], fds[3], int(req.GetNativeThreads()))
-	}
-	if err != nil {
-		s.attached.Store(false)
-		return nil, err
-	}
-	if s.ready != nil {
-		close(s.ready)
-	}
-	return &workerpb.AttachAddressSpaceReply{GuestLo: window.Lo, GuestHi: window.Hi}, nil
+	// TODO(阶段3): executor 原生执行端改由 :a64shim 模块直起(attach 握手回报容量),
+	// 本 Go 装配路径整体下线;过渡返回未实现。
+	return nil, fmt.Errorf("executor: 原生装配已下线,等待阶段 3 对象协议")
 }
 
 // Runtime 在具体 worker 实例上同时启动 Kratos RPC 和同 UID FD 侧通道。

@@ -21,8 +21,6 @@ import (
 	"github.com/LukeXeon/rosetta/core/pkg/workers/spawn"
 )
 
-var nativeHash string
-
 func NewWorkerID() string {
 	var bytes [16]byte
 	if _, err := rand.Read(bytes[:]); err != nil {

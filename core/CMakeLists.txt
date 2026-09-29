@@ -14,8 +14,6 @@ set(GO_ENV
   "GOPATH=${REPO_ROOT}/.tools/gopath"
   "GOTMPDIR=${REPO_ROOT}/.tools/tmp"
   "TMPDIR=${REPO_ROOT}/.tools/tmp")
-add_subdirectory("${REPO_ROOT}/a64shim" "${CMAKE_BINARY_DIR}/a64shim")
-
 
 set(TOOLS_BIN "${CMAKE_BINARY_DIR}/go-tools")
 set(GOMOBILE "${TOOLS_BIN}/gomobile")
@@ -59,9 +57,6 @@ add_custom_target(core_proto_gen
 
 set(AAR "${GO_ROOT}/build/aar/core.aar")
 set(SOURCES_JAR "${GO_ROOT}/build/aar/core-sources.jar")
-set(SHIM_A "${CMAKE_BINARY_DIR}/a64shim/staged/liba64shim.a")
-set(SHIM_INCLUDE "${CMAKE_BINARY_DIR}/a64shim/generated")
-set(FRIDA_A "${FRIDA_GUM_DEVKIT}/libfrida-gum.a")
 
 add_custom_target(rosetta_aar
   COMMAND "${CMAKE_COMMAND}"
@@ -70,13 +65,10 @@ add_custom_target(rosetta_aar
           "-DNDK_HOME=${CMAKE_ANDROID_NDK}"
           "-DREPO_ROOT=${REPO_ROOT}"
           "-DGO_ROOT=${GO_ROOT}"
-          "-DSHIM_A=${SHIM_A}"
-          "-DSHIM_INCLUDE=${SHIM_INCLUDE}"
-          "-DFRIDA_A=${FRIDA_A}"
           "-DOUTPUT=${AAR}"
           -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GomobileBind.cmake"
   WORKING_DIRECTORY "${GO_ROOT}"
   BYPRODUCTS "${AAR}" "${SOURCES_JAR}"
-  DEPENDS a64shim_archive a64shim_headers core_go_tools core_proto_gen
+  DEPENDS core_go_tools core_proto_gen
   USES_TERMINAL
   VERBATIM)
