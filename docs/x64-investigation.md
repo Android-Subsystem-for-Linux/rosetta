@@ -49,4 +49,4 @@
 
 ## 现状与下一步
 
-x64 机制已按本调查结论重建于 main(2026-09-29):官方成品 box64 0.4.3-3+dfsg-1 + glibc 2.44-2 闭包,go:embed → tmpfs → binfmt 系统后备规则转发,设备端到端验证通过(x86_64 hello 直接执行 exit=42)。落地中新增的教训:**patchelf 改长 interpreter/rpath 会做页移重排,产生 vaddr 交叠的 PT_LOAD,gVisor 按 vaddr+memsz 顺序校验拒载(Linux 容忍);解法是 interpreter 原地改为短别名 `/usr/lib/x64loader/ld`(缩短替换不动段布局),别名由 boot 建符号链接,glibc 搜索路径经 binfmt 环境项注入。** 后续:动态链接 x64 负载与 dynarec 缓存压测;HWCAP 暴露(cpuid auxv 初始化移植到 android)作为独立产品决定。
+x64 机制已按本调查结论重建于 main(2026-09-29):官方成品 box64 0.4.3-3+dfsg-1 + glibc 2.44-2 闭包,go:embed → tmpfs → binfmt 系统后备规则转发,设备端到端验证通过(x86_64 hello 直接执行 exit=42)。落地中新增的教训:**patchelf 改长 interpreter/rpath 会做页移重排,产生 vaddr 交叠的 PT_LOAD,gVisor 按 vaddr+memsz 顺序校验拒载(Linux 容忍);解法是 interpreter 原地改为短别名 `/usr/lib/x64loader/ld`(缩短替换不动段布局),别名由 boot 建符号链接,glibc 搜索路径经 binfmt 环境项注入。** 后续:动态链接 x64 负载与 dynarec 缓存压测。**HWCAP 暴露已于 2026-09-29 完成**(gVisor cpuid 移植 android `1e17139` + sentry 恢复 `cpuid.Initialize` `4ca9368`),客体 Features 位呈现,arm64 基线冒烟与 x64 链路均无回退。
