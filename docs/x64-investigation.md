@@ -43,7 +43,7 @@
 
 ## 附带发现(x64 后续要处理的坑)
 
-- **暴露真实 HWCAP 的代价**:`cpuid.Initialize` 让客体拿到真实 HWCAP(LSE 原子/ASIMD/NEON/SHA),客体热点从标量回退切到这些指令族——它们恰是我们 Gum 逐块翻译税最重的部分,TCP 超时类测试被拖慢 20 倍(已从主线移除)。**x64 要用新 glibc(2.39+)时,HWCAP 暴露与翻译税的关系需要解决**(选项:翻译侧给 LSE/NEON 更快路径,或限制 HWCAP 暴露的位)。
+- **暴露真实 HWCAP 的代价**:`cpuid.Initialize` 让客体拿到真实 HWCAP 后,TCP 超时类测试被拖慢 20 倍(已从主线移除)。**但 20x 的确切机制未确认,此前"LSE/NEON 翻译税最重"的归因不成立**:LSE 单条原子对我们并不比 LL/SC 重试循环贵;立即数偏移的向量访存(含 NEON memcpy 核心)已能进 O4 run 快档;HWCAP=0 下 glibc generic memcpy 本来就是 NEON。已确认的只有 A/B 事实(cpuid 开关翻转现象)。**x64 要用新 glibc(2.39+)时,需要先做逐位二分定位元凶特性位**(gVisor FeatureSet 逐位屏蔽 + 对比客体 ifunc 实际选中的例程),再决定暴露策略。
 - box64 仍要求 glibc≥2.39(Debian 版);glibc 2.39/2.44 在 PAC 修复后均可工作。
 - box64 的 dynarec 生成代码页与我们代码注册/失效路径的兼容性,尚未单独压力验证。
 
