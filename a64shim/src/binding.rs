@@ -814,7 +814,7 @@ unsafe extern "C" fn transform(
                     kind: fault_sites::FaultKind::Unsupported,
                 },
             );
-            unsafe { gum::gum_arm64_writer_put_brk_imm(writer, 0x437) };
+            unsafe { gum::gum_arm64_writer_put_brk_imm(writer, crate::consts::BRK_TAG_UNSUPPORTED) };
         } else if guest
             && unsafe {
                 memory::rewrite((*output).writer.arm64, state, instruction, word, &mut run)
@@ -833,7 +833,7 @@ unsafe extern "C" fn transform(
                     kind: fault_sites::FaultKind::Code,
                 },
             );
-            unsafe { gum::gum_arm64_writer_put_brk_imm(writer, 0x436) };
+            unsafe { gum::gum_arm64_writer_put_brk_imm(writer, crate::consts::BRK_TAG_BOUNDS) };
         } else {
             // 原样保留的指令:run 激活时只允许白名单穿过,其余先 flush。
             if run.is_active() && !memory::verbatim_run_safe(word, run.base()) {

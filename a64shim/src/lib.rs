@@ -1,5 +1,6 @@
 mod binding;
 mod cbinding;
+mod consts;
 use std::sync::{Mutex, OnceLock};
 
 uniffi::setup_scaffolding!();

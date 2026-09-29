@@ -16,8 +16,6 @@ const QUEUE_SIZE: u32 = abi::MAX_CONTEXT_QUEUE_ENTRIES;
 const INVALID_CONTEXT: u64 = abi::INVALID_CONTEXT_ID as u64;
 const INVALID_THREAD: u32 = abi::INVALID_THREAD_ID;
 const CONTEXT_STRIDE: usize = abi::ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as usize;
-const FUTEX_WAIT: i32 = 0;
-const FUTEX_WAKE: i32 = 1;
 
 const _: () = {
     assert!(core::mem::size_of::<abi::context_queue>() == 33152);
@@ -260,14 +258,14 @@ pub(crate) fn futex_wait(addr: *mut u32, expected: u32) -> i64 {
     // 轮询；将来若要置 stop，必须在置位后对同一 futex 字 FUTEX_WAKE。
     raw_syscall(
         libc::SYS_futex as u64,
-        [addr as u64, FUTEX_WAIT as u64, expected as u64, 0, 0, 0],
+        [addr as u64, libc::FUTEX_WAIT as u64, expected as u64, 0, 0, 0],
     )
 }
 
 pub(crate) fn futex_wake(addr: *mut u32) -> i64 {
     raw_syscall(
         libc::SYS_futex as u64,
-        [addr as u64, FUTEX_WAKE as u64, 1, 0, 0, 0],
+        [addr as u64, libc::FUTEX_WAKE as u64, 1, 0, 0, 0],
     )
 }
 

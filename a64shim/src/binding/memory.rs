@@ -1187,19 +1187,10 @@ impl RunState {
     }
 }
 
-/// 诊断开关:ROSETTA_DISABLE_RUN=1 时 run 摊销整体停用(全量路径)。
-fn run_disabled() -> bool {
-    static DISABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *DISABLE.get_or_init(|| std::env::var_os("ROSETTA_DISABLE_RUN").is_some())
-}
-
 /// run 资格:无寄存器偏移、无对齐操作、不占用 x16/x17、偏移量能用
 /// 单条 add/sub 立即数覆盖的访存;写回形式只允许立即数写回且基址为
 /// 普通寄存器。窗口必须是 [0, 2^k)。
 fn run_eligible(state: &CallbackState, plan: &MemoryPlan) -> bool {
-    if run_disabled() {
-        return false;
-    }
     if plan.register_offset.is_some()
         || plan.writeback_register.is_some()
         || plan.align_mask.is_some()

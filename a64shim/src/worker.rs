@@ -40,9 +40,7 @@ const CONTEXT_STRIDE: usize = abi::ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as usi
 const NATIVE_STACK_BYTES: usize = 256 * 1024;
 const NZCV_MASK: u64 = 0xf000_0000;
 #[cfg(not(feature = "direct-probes"))]
-const SEGV_MAPERR: i32 = 1; // Linux UAPI 的 siginfo.si_code。
-#[cfg(not(feature = "direct-probes"))]
-const GUM_EXCEPTION_BREAKPOINT: u32 = 7; // GumExceptionType 的公开枚举值。
+const GUM_EXCEPTION_BREAKPOINT: u32 = 7; // GumExceptionType 公开枚举值(钉 Frida 17.17.0)。
 
 static WORKER: OnceLock<&'static WorkerRuntime> = OnceLock::new();
 #[cfg(not(feature = "direct-probes"))]
@@ -380,20 +378,20 @@ unsafe extern "C" fn on_guest_exception(
     unsafe {
         let common = &mut shared.siginfo.__bindgen_anon_1.__bindgen_anon_1;
         common.si_signo = signal;
-        common.si_code = SEGV_MAPERR;
+        common.si_code = crate::consts::SEGV_MAPERR;
         common._sifields._sigfault._addr = fault_addr as *mut c_void;
     }
     shared.signo = i64::from(signal);
     shared.err = if let Some(site) = site {
         match site.kind {
             FaultKind::Memory { write, .. } | FaultKind::Bounds { write } => {
-                0x9200_0007 | if write { 1 << 6 } else { 0 }
+                crate::consts::ESR_DATA_ABORT | if write { crate::consts::ESR_WRITE } else { 0 }
             }
             FaultKind::Unsupported => 0,
-            FaultKind::Code => 0x8200_0007,
+            FaultKind::Code => crate::consts::ESR_INSN_ABORT,
         }
     } else {
-        0x8200_0007
+        crate::consts::ESR_INSN_ABORT
     };
     if thread
         .worker
@@ -434,7 +432,7 @@ unsafe extern "C" fn validate_guest_code(native_target: u64, user: *mut c_void) 
 
 fn fatal() -> ! {
     // 故障的执行端不能安全续跑。宿主进程的监督者负责发现进程退出。
-    unsafe { libc::_exit(125) }
+    unsafe { libc::_exit(crate::consts::FATAL_EXIT_CODE) }
 }
 
 impl WorkerRuntime {
@@ -455,10 +453,10 @@ impl WorkerRuntime {
                     unsafe {
                         let common = &mut shared.siginfo.__bindgen_anon_1.__bindgen_anon_1;
                         common.si_signo = libc::SIGSEGV;
-                        common.si_code = SEGV_MAPERR;
+                        common.si_code = crate::consts::SEGV_MAPERR;
                         common._sifields._sigfault._addr = pc as *mut c_void;
                     }
-                    shared.err = 0x8200_0007;
+                    shared.err = crate::consts::ESR_INSN_ABORT;
                     if self
                         .queue
                         .complete(
@@ -867,16 +865,6 @@ pub unsafe fn start(
             return Err("worker Gum 故障入口不可用");
         }
         unsafe { gum::gum_exceptor_add(exceptor, Some(on_guest_exception), user) };
-    }
-    let mut signal_ready = false;
-    for signo in 40..=63 {
-        if context_restore::install(signo, entry, entry_bytes).is_ok() {
-            signal_ready = true;
-            break;
-        }
-    }
-    if !signal_ready {
-        return Err("worker 没有可用的实时信号");
     }
     WORKER.set(runtime).map_err(|_| "worker 重复启动")?;
     let mut handles = runtime.threads.lock().expect("worker 线程表损坏");

@@ -167,7 +167,7 @@ unsafe fn unsupported(writer: *mut gum::GumArm64Writer, source_pc: u64) {
                 kind: FaultKind::Unsupported,
             },
         );
-        gum::gum_arm64_writer_put_brk_imm(writer, 0x437);
+        gum::gum_arm64_writer_put_brk_imm(writer, crate::consts::BRK_TAG_UNSUPPORTED);
     }
 }
 
@@ -268,7 +268,7 @@ pub(super) unsafe fn emit(
                 kind: FaultKind::Bounds { write: false },
             },
         );
-        gum::gum_arm64_writer_put_brk_imm(writer, 0x436);
+        gum::gum_arm64_writer_put_brk_imm(writer, crate::consts::BRK_TAG_BOUNDS);
         assert_ne!(gum::gum_arm64_writer_put_label(writer, valid), 0);
         assert_ne!(
             gum::gum_arm64_writer_put_pop_reg_reg(writer, temporary, xzr),
