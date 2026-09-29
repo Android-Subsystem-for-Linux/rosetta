@@ -9,6 +9,7 @@ mod cbinding;
 #[cfg(feature = "probe")]
 pub mod cbinding;
 mod consts;
+pub mod error;
 use std::sync::{Mutex, OnceLock};
 
 uniffi::setup_scaffolding!();
@@ -43,13 +44,13 @@ pub fn attach(fds: Vec<i32>, native_threads: u32) -> Result<u64, ShimError> {
     }
     eprintln!("a64shim attach: 启动 worker(native_threads={native_threads})");
     let result = unsafe {
-        worker::start_from_fds(fds[0], fds[1], fds[2], fds[3], native_threads as usize)
+        rt::start_from_fds(fds[0], fds[1], fds[2], fds[3], native_threads as usize)
     };
     eprintln!("a64shim attach: start_from_fds => {:?}", result.is_ok());
     for fd in fds {
         unsafe { libc::close(fd) };
     }
-    result.map_err(|reason| ShimError::Message(reason.into()))?;
+    result.map_err(|reason| ShimError::Message(reason.to_string()))?;
     let (_lo, hi) = guest_memory::bounds()
         .ok_or_else(|| ShimError::Message("worker 客体地址窗未预留".into()))?;
     Ok(hi)
@@ -60,7 +61,7 @@ pub fn attach(fds: Vec<i32>, native_threads: u32) -> Result<u64, ShimError> {
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 #[uniffi::export]
 pub fn detach() -> Result<(), ShimError> {
-    worker::request_stop();
+    rt::request_stop();
     Ok(())
 }
 // 生产 worker 与 a64shim-probes 共用;保持 pub(probe_set_regs 属探针面)。
@@ -77,7 +78,7 @@ pub mod sys;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 mod syscall_thread;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
-mod worker;
+mod rt;
 
 /// Go 只经本 ABI 装配 Rust 原生执行端；传入的是已完成 FD 会合的映射。
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
@@ -89,7 +90,7 @@ pub unsafe extern "C" fn rosetta_worker_start(
     context_bytes: usize,
     native_threads: usize,
 ) -> i32 {
-    if unsafe { worker::start(queue, queue_bytes, contexts, context_bytes, native_threads) }.is_ok()
+    if unsafe { rt::start(queue, queue_bytes, contexts, context_bytes, native_threads) }.is_ok()
     {
         0
     } else {
@@ -108,7 +109,7 @@ pub unsafe extern "C" fn rosetta_worker_start_from_fds(
     native_threads: usize,
 ) -> i32 {
     if unsafe {
-        worker::start_from_fds(
+        rt::start_from_fds(
             queue_fd,
             contexts_fd,
             syscall_fd,
@@ -127,7 +128,7 @@ pub unsafe extern "C" fn rosetta_worker_start_from_fds(
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn rosetta_worker_register_code(start: u64, len: u64) -> i32 {
-    if worker::register_code(start, len) {
+    if rt::register_code(start, len) {
         0
     } else {
         -1
@@ -137,7 +138,7 @@ pub extern "C" fn rosetta_worker_register_code(start: u64, len: u64) -> i32 {
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn rosetta_worker_invalidate_code(start: u64, len: u64) -> i32 {
-    if worker::invalidate_code(start, len) {
+    if rt::invalidate_code(start, len) {
         0
     } else {
         -1
@@ -147,7 +148,7 @@ pub extern "C" fn rosetta_worker_invalidate_code(start: u64, len: u64) -> i32 {
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn rosetta_worker_unregister_code(start: u64, len: u64) -> i32 {
-    if worker::unregister_code(start, len) {
+    if rt::unregister_code(start, len) {
         0
     } else {
         -1

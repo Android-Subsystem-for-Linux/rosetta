@@ -12,6 +12,7 @@ use core::{
 
 use crate::{
     cbinding::{ndk_signals as ndk, sysmsg as abi},
+    error::Error,
     sys::raw_syscall,
 };
 
@@ -36,24 +37,24 @@ pub fn install(
     signo: i32,
     context_base: *mut c_void,
     context_bytes: usize,
-) -> Result<(), &'static str> {
+) -> Result<(), Error> {
     if !(40..=63).contains(&signo) || SIGNAL.load(Ordering::Acquire) != 0 {
-        return Err("信号编号非法或已安装");
+        return Err(Error::Signal("信号编号非法或已安装"));
     }
     let lo = context_base as usize;
     let Some(hi) = lo.checked_add(context_bytes) else {
-        return Err("上下文区溢出");
+        return Err(Error::Signal("上下文区溢出"));
     };
     if lo == 0
         || lo & (CONTEXT_STRIDE - 1) != 0
         || context_bytes == 0
         || context_bytes % CONTEXT_STRIDE != 0
     {
-        return Err("上下文区未按 systrap 槽对齐");
+        return Err(Error::Signal("上下文区未按 systrap 槽对齐"));
     }
     let mut previous: ndk::sigaction = unsafe { core::mem::zeroed() };
     if unsafe { ndk::sigaction(signo, ptr::null(), &mut previous) } != 0 {
-        return Err("查询信号处理器失败");
+        return Err(Error::Signal("查询信号处理器失败"));
     }
     // SIG_IGN is the non-function sentinel address 1. Read the union as an
     // integer so Rust never constructs an invalid function pointer value.
@@ -63,7 +64,7 @@ pub fn install(
             .read()
     };
     if previous_handler != 0 {
-        return Err("信号已有宿主处理器");
+        return Err(Error::Signal("信号已有宿主处理器"));
     }
     let mut action: ndk::sigaction = unsafe { core::mem::zeroed() };
     action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
@@ -74,7 +75,7 @@ pub fn install(
     if unsafe { ndk::sigaction(signo, &action, ptr::null_mut()) } != 0 {
         CONTEXT_LO.store(0, Ordering::Release);
         CONTEXT_HI.store(0, Ordering::Release);
-        return Err("安装信号处理器失败");
+        return Err(Error::Signal("安装信号处理器失败"));
     }
     SIGNAL.store(signo, Ordering::Release);
     Ok(())
@@ -88,10 +89,10 @@ pub struct AltStack {
 }
 
 impl AltStack {
-    pub fn new() -> Result<Self, &'static str> {
+    pub fn new() -> Result<Self, Error> {
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         if page <= 0 {
-            return Err("无法读取宿主页大小");
+            return Err(Error::Signal("无法读取宿主页大小"));
         }
         let guard = page as usize;
         let bytes = guard + 128 * 1024;
@@ -106,11 +107,11 @@ impl AltStack {
             )
         };
         if base == libc::MAP_FAILED {
-            return Err("无法建立信号栈");
+            return Err(Error::Signal("无法建立信号栈"));
         }
         if unsafe { libc::mprotect(base, guard, libc::PROT_NONE) } != 0 {
             unsafe { libc::munmap(base, bytes) };
-            return Err("无法保护信号栈");
+            return Err(Error::Signal("无法保护信号栈"));
         }
         let stack = ndk::stack_t {
             ss_sp: unsafe { base.byte_add(guard) },
@@ -119,11 +120,11 @@ impl AltStack {
         };
         if unsafe { ndk::sigaltstack(&stack, ptr::null_mut()) } != 0 {
             unsafe { libc::munmap(base, bytes) };
-            return Err("无法安装信号栈");
+            return Err(Error::Signal("无法安装信号栈"));
         }
         let Some(base) = NonNull::new(base) else {
             unsafe { libc::munmap(base, bytes) };
-            return Err("信号栈地址为空");
+            return Err(Error::Signal("信号栈地址为空"));
         };
         Ok(Self {
             base,
@@ -152,15 +153,15 @@ impl Drop for AltStack {
 ///
 /// # Safety
 /// ctx 必须是 install 登记区内由 worker 独占的有效 systrap 槽。
-pub unsafe fn enter(ctx: *mut c_void) -> Result<(), &'static str> {
+pub unsafe fn enter(ctx: *mut c_void) -> Result<(), Error> {
     let signo = SIGNAL.load(Ordering::Acquire);
     if signo == 0 {
-        return Err("尚未安装恢复信号");
+        return Err(Error::Signal("尚未安装恢复信号"));
     }
     let pid = HOST_PID.load(Ordering::Acquire);
     let tid = raw_syscall(libc::SYS_gettid as u64, [0; 6]);
     if tid <= 0 {
-        return Err("无法取得宿主 TID");
+        return Err(Error::Signal("无法取得宿主 TID"));
     }
     let mut info: abi::siginfo_t = unsafe { core::mem::zeroed() };
     unsafe {
@@ -185,9 +186,12 @@ pub unsafe fn enter(ctx: *mut c_void) -> Result<(), &'static str> {
         ],
     );
     if result < 0 {
-        return Err("投递恢复信号失败");
+        return Err(Error::Io {
+            reason: "投递恢复信号失败",
+            errno: (-result) as i32,
+        });
     }
-    Err("恢复信号已投递但没有切换现场")
+    Err(Error::Signal("恢复信号已投递但没有切换现场"))
 }
 
 #[cfg(feature = "probe")]

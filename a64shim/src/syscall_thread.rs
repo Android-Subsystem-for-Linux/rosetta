@@ -8,10 +8,10 @@ use core::{
 
 use crate::{
     cbinding::sysmsg as abi,
-    fd_courier, guest_memory,
+    error::Error,
+    fd_courier, guest_memory, rt,
     sys::raw_syscall,
     systrap::{futex_wait, futex_wake},
-    worker,
 };
 
 pub struct SyscallExecutor {
@@ -74,8 +74,8 @@ impl SyscallExecutor {
         // syscallThread. Gum invalidation runs here, never on a followed
         // guest thread. A failed update leaves address and code views out of
         // sync, so this worker must exit instead of reporting syscall success.
-        if !worker::unregister_code(host_addr, len)
-            || (prot & libc::PROT_EXEC as u64 != 0 && !worker::register_code(host_addr, len))
+        if !rt::unregister_code(host_addr, len)
+            || (prot & libc::PROT_EXEC as u64 != 0 && !rt::register_code(host_addr, len))
         {
             unsafe { libc::_exit(125) };
         }
@@ -148,7 +148,7 @@ impl SyscallExecutor {
     }
 
     /// 执行原版 syscallThread 的锁步请求，直到收到停止标志。
-    pub fn serve(&self, stop: &AtomicBool) -> Result<(), &'static str> {
+    pub fn serve(&self, stop: &AtomicBool) -> Result<(), Error> {
         let req = self.request.as_ptr();
         let state = unsafe { AtomicU32::from_ptr(core::ptr::addr_of_mut!((*req).state)) };
         let mut expected = 1u32;
@@ -156,7 +156,7 @@ impl SyscallExecutor {
             let current = state.load(Ordering::Acquire);
             if current != expected {
                 if current > expected {
-                    return Err("systrap syscall 请求序号跳跃");
+                    return Err(Error::Queue("systrap syscall 请求序号跳跃"));
                 }
                 let _ = futex_wait(state.as_ptr(), current);
                 continue;
@@ -181,7 +181,10 @@ impl SyscallExecutor {
                     break;
                 }
                 if woke < 0 {
-                    return Err("systrap syscall FUTEX_WAKE 失败");
+                    return Err(Error::Io {
+                        reason: "systrap syscall FUTEX_WAKE 失败",
+                        errno: (-woke) as i32,
+                    });
                 }
                 std::thread::yield_now();
             }

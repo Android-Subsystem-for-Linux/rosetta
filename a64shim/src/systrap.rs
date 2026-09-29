@@ -9,6 +9,7 @@ use core::{
 
 use crate::{
     cbinding::sysmsg as abi,
+    error::Error,
     sys::raw_syscall,
 };
 
@@ -116,7 +117,7 @@ impl QueueView {
         self.active_threads().fetch_sub(1, Ordering::AcqRel);
     }
 
-    fn try_take(&self, thread_id: u32) -> Result<Option<ContextSlot>, &'static str> {
+    fn try_take(&self, thread_id: u32) -> Result<Option<ContextSlot>, Error> {
         let start = self.word(unsafe { core::ptr::addr_of_mut!((*self.queue.as_ptr()).start) });
         let end = self.word(unsafe { core::ptr::addr_of_mut!((*self.queue.as_ptr()).end) });
         while start.load(Ordering::Acquire) != end.load(Ordering::Acquire) {
@@ -141,7 +142,7 @@ impl QueueView {
             }
             start.fetch_add(1, Ordering::AcqRel);
             if id > abi::MAX_GUEST_CONTEXTS {
-                return Err("systrap context ID 越界");
+                return Err(Error::Queue("systrap context ID 越界"));
             }
             let ptr = unsafe {
                 self.contexts
@@ -149,7 +150,7 @@ impl QueueView {
                     .add(id as usize * CONTEXT_STRIDE)
                     .cast::<abi::thread_context>()
             };
-            let ctx = NonNull::new(ptr).ok_or("systrap context 指针为空")?;
+            let ctx = NonNull::new(ptr).ok_or(Error::Queue("systrap context 指针为空"))?;
             unsafe { AtomicU32::from_ptr(core::ptr::addr_of_mut!((*ptr).thread_id)) }
                 .store(thread_id, Ordering::Release);
             unsafe { AtomicU64::from_ptr(core::ptr::addr_of_mut!((*ptr).acked_time)) }
@@ -164,7 +165,7 @@ impl QueueView {
         &self,
         thread_id: u32,
         stop: &AtomicBool,
-    ) -> Result<Option<ContextSlot>, &'static str> {
+    ) -> Result<Option<ContextSlot>, Error> {
         // register_thread has already counted this thread as active. The count
         // remains active across complete() and the next call to wait_next().
         while !stop.load(Ordering::Acquire) {
@@ -220,12 +221,12 @@ impl QueueView {
         slot: &ContextSlot,
         thread_id: u32,
         state: u32,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Error> {
         if state != abi::context_state_CONTEXT_STATE_SYSCALL
             && state != abi::context_state_CONTEXT_STATE_SYSCALL_TRAP
             && state != abi::context_state_CONTEXT_STATE_FAULT
         {
-            return Err("不支持的 systrap 上行状态");
+            return Err(Error::Queue("不支持的 systrap 上行状态"));
         }
         let ptr = slot.ptr.as_ptr();
         self.active_contexts().fetch_sub(1, Ordering::AcqRel);
