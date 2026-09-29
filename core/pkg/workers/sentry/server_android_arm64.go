@@ -30,6 +30,7 @@ import (
 	kg "github.com/go-kratos/kratos/v3/transport/grpc"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/cpuid"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 )
@@ -409,6 +410,10 @@ func Serve(ctx context.Context, dataDir, cacheRoot, workerID, containerID string
 	}()
 	go registryRuntime.Start(ctx)
 	go host.Start(ctx)
+	// 向客体暴露宿主 HWCAP(白名单见 cpuid.AllowedHWCap1/2);cpuid 的
+	// auxv/cpuinfo 初始化已移植到 android。此前以"20 倍回退源"为由
+	// 移除本调用,后查明该归因系误判(此处初始化当时是空操作)。
+	cpuid.Initialize()
 	limit, err := host.PrepareInitial(ctx)
 	if err != nil {
 		return err
