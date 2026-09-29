@@ -12,7 +12,7 @@ fork 子进程 start→首上下文 218ms(Stalker 初始化 39ms、线程拉起 
 
 ## x64(box64)状态
 
-官方成品 box64(固定镜像基址 EXEC)在窗口模型下启动即崩:启动早期把 x64 arena 铺到窗口外而死亡。自构建 `NOLOADADDR=ON + PIE` 版可运行。根因调查在 main 单独推进;x64 机制已随本提交从主线剥离,不在本次验收范围。注:暴露真实 HWCAP(LSE/ASIMD/NEON/SHA)会把客体热点切到翻译税最重的指令族,暴露 HWCAP 的哨兵 `cpuid.Initialize` 因此已从主线移除。
+x64 机制已落地 main:官方 Debian box64 0.4.3 成品 + glibc 2.44 闭包经 go:embed 嵌入(LFS),引导时写入客体 tmpfs(`/usr/libexec/x64loader`、`/usr/lib/x64loader`、`/var/cache/x64loader` 宿主后端缓存),x86_64 ELF 经内核 binfmt 后备规则(魔数取自 box64 官方配置)直接转发执行并注入打包 glibc 的 `LD_LIBRARY_PATH`。启动崩溃根因已修复(frida-gum arm64-linux 缺 PAC 探测,见 docs/x64-investigation.md);设备验证:`/bin/hello_x64` 直接输出 hello exit=42、`box64 --version` 正常、arm64 冒烟无回退。已知待办:box64 dynarec 缓存目录已接线但未经动态链接 x64 负载压测;暴露真实 HWCAP 曾致 TCP 类 20 倍回退(A/B 确认,机制未确认,逐位二分待做),`cpuid.Initialize` 因此仍在主线之外。
 
 以下为该结论形成过程(2026-09-27 的探针阶段记录):
 

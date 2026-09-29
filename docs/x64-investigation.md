@@ -49,4 +49,4 @@
 
 ## 现状与下一步
 
-x64 机制(embed→tmpfs→binfmt 转发)已随主线剥离(main 不含 x64 产品)。本调查给的结论:**官方成品 box64 在我们栈里可跑,前提是 frida-gum 的 arm64-linux PAC 修复(c8fad96,已并入 main 的 frida-gum 指针)。** 重新引入 x64 机制时,按 systemruntime 既有布局用官方成品即可,无需自构建 box64。
+x64 机制已按本调查结论重建于 main(2026-09-29):官方成品 box64 0.4.3-3+dfsg-1 + glibc 2.44-2 闭包,go:embed → tmpfs → binfmt 系统后备规则转发,设备端到端验证通过(x86_64 hello 直接执行 exit=42)。落地中新增的教训:**patchelf 改长 interpreter/rpath 会做页移重排,产生 vaddr 交叠的 PT_LOAD,gVisor 按 vaddr+memsz 顺序校验拒载(Linux 容忍);解法是 interpreter 原地改为短别名 `/usr/lib/x64loader/ld`(缩短替换不动段布局),别名由 boot 建符号链接,glibc 搜索路径经 binfmt 环境项注入。** 后续:动态链接 x64 负载与 dynarec 缓存压测;HWCAP 20x 回退的逐位二分。
