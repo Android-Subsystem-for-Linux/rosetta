@@ -76,10 +76,12 @@ class SupervisorHost(private val context: Context) {
         }
         val binding = Binding(conn, proxy, params.workerId, slot)
         bindings[slot] = binding
-        /* 角色对象死亡:清索引并上报 Go 台账(容器死亡传播在 Go 侧)。 */
+        /* 角色对象死亡:清索引、解绑(否则 AMS 会按崩溃服务策略重启出
+         * 无 extras 的僵尸进程)并上报 Go 台账。 */
         runCatching {
             binder.linkToDeath({
                 bindings.remove(slot)
+                runCatching { context.unbindService(conn) }
                 supervisor.markWorkerDead(params.workerId)
             }, 0)
         }.onFailure { Log.w(TAG, "linkToDeath 装配失败: $it") }
