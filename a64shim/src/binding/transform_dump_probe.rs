@@ -449,6 +449,25 @@ const EXEC_CASES: &[ExecCase] = &[
         expect_regs: &[(0, 0x1122), (2, 0x510), (3, 0x1122)],
         expect_mem: &[(0x510, 0x1122), (0x518, 0x1122)],
     },
+    ExecCase {
+        // HWCAP 暴露后客体经 libgcc outline atomics 走 LSE:cas/ldadd 翻译验证。
+        name: "LSE 原子(casal/ldaddal)",
+        words: &[
+            0xd280_6001, // mov x1,#0x300
+            0xd280_0c82, // mov x2,#100
+            0xf900_0022, // str x2,[x1]         ; mem=100
+            0xf940_0020, // ldr x0,[x1]         ; cur
+            0x9100_0403, // add x3,x0,#1        ; cur+1
+            0xc8e0_fc23, // casal x0,x3,[x1]    ; x0=old(100), mem=101
+            0xf940_0024, // ldr x4,[x1]         ; 101
+            0xd280_00e5, // mov x5,#7
+            0xf8e5_0026, // ldaddal x5,x6,[x1]  ; x6=old(101), mem=108
+            0xf940_0027, // ldr x7,[x1]         ; 108
+            0xd65f_03c0, // ret
+        ],
+        expect_regs: &[(0, 100), (4, 101), (6, 101), (7, 108)],
+        expect_mem: &[(0x300, 108)],
+    },
 ];
 
 pub fn run_exec() -> i32 {
