@@ -1,25 +1,19 @@
-//go:build linux || android
+//go:build android && arm64
 
-// Package host 把 gVisor 地址空间请求接到宿主启动的 worker 进程。
+// Package host 把 gVisor 地址空间请求经 ISentrySession 接到 supervisor。
+// 容量延迟学习:首个 attach 的实际容量成为本 sentry 的逻辑上限,
+// 后续实例的容量不得低于它(拒绝并拆除)。
 package host
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"runtime"
 	"sync"
-	"time"
 
-	"github.com/LukeXeon/rosetta/core/pkg/workers/executor"
-	"github.com/LukeXeon/rosetta/core/pkg/workers/rendezvous"
+	"github.com/LukeXeon/rosetta/core/pkg/workers/proxy"
 )
-
-type SpawnRPC interface {
-	SpawnWorker(context.Context, string, string, string, string, string, string) (bool, error)
-}
 
 // NativeThreadPoolSize 为每个执行进程准备独立的原生线程池。至少两个
 // 线程可使一个客体线程在纯用户态自旋时，另一个线程仍能继续执行。
@@ -36,200 +30,73 @@ func NativeThreadPoolSize() int {
 
 type Host struct {
 	containerID string
-	spawner     SpawnRPC
-	runtime     *rendezvous.Runtime
-	prepareMu   sync.Mutex
-	mu          sync.Mutex
-	prepared    *preparedExecutor
-	limit       uint64
+	session     proxy.SentrySessionProxy
+
+	prepareMu sync.Mutex
+	mu        sync.Mutex
+	limit     uint64
 }
 
-type preparedExecutor struct {
-	announcement rendezvous.Announcement
-	client       *executor.Client
-	nonce        string
+// GoferSource 是一个文件服务挂载源(根或 bind;对齐 AIDL MountSpec)。
+type GoferSource struct {
+	Path     string `json:"path"`
+	ReadOnly bool   `json:"readOnly"`
 }
 
-func New(sentryID, containerID string, spawner SpawnRPC) (*Host, error) {
-	if sentryID == "" || containerID == "" || spawner == nil {
-		return nil, fmt.Errorf("host: sentry、容器或 spawn 服务缺失")
+func New(containerID string, session proxy.SentrySessionProxy) (*Host, error) {
+	if containerID == "" || session == nil {
+		return nil, fmt.Errorf("host: 容器或 session 缺失")
 	}
-	runtime, err := rendezvous.NewRuntime(sentryID)
-	if err != nil {
-		return nil, err
-	}
-	return &Host{containerID: containerID, spawner: spawner, runtime: runtime}, nil
+	return &Host{containerID: containerID, session: session}, nil
 }
 
-func (h *Host) Endpoint() string                { return h.runtime.Endpoint() }
-func (h *Host) Start(ctx context.Context) error { return h.runtime.Start(ctx) }
-
-func (h *Host) Stop(ctx context.Context) error {
-	h.prepareMu.Lock()
-	h.mu.Lock()
-	prepared := h.prepared
-	h.prepared = nil
-	h.mu.Unlock()
-	h.prepareMu.Unlock()
-	if prepared != nil {
-		cancel, done := context.WithTimeout(context.Background(), 3*time.Second)
-		_ = prepared.client.Detach(cancel, h.containerID, prepared.nonce)
-		done()
-		_ = prepared.client.Close()
-	}
-	return h.runtime.Stop(ctx)
-}
-
-func randomToken() (string, error) {
-	var bytes [16]byte
-	if _, err := rand.Read(bytes[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(bytes[:]), nil
-}
+func (h *Host) Stop(ctx context.Context) error { return nil }
 
 type Attachment struct {
-	WorkerID    string
-	GuestLo     uint64
-	GuestHi     uint64
-	client      *executor.Client
-	containerID string
-	nonce       string
-	closeOnce   sync.Once
-	closeErr    error
+	proxy   proxy.AddressSpaceProxy
+	GuestLo uint64
+	GuestHi uint64
+
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func (a *Attachment) Close() error {
 	a.closeOnce.Do(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		a.closeErr = errors.Join(
-			a.client.Detach(ctx, a.containerID, a.nonce),
-			a.client.Close(),
-		)
+		a.closeErr = a.proxy.Detach()
 	})
 	return a.closeErr
 }
 
-func (a *Attachment) Check(ctx context.Context) error {
-	return a.client.Check(ctx)
-}
+// Check 兼容旧接口;executor 死亡经 linkToDeath 由 Kotlin 传导,
+// 平台不需要主动探活。
+func (a *Attachment) Check(ctx context.Context) error { return nil }
 
-func (h *Host) prepareExecutor(ctx context.Context) (*preparedExecutor, error) {
-	nonce, err := randomToken()
-	if err != nil {
-		return nil, err
-	}
-	requestID, err := randomToken()
-	if err != nil {
-		return nil, err
-	}
-	waiter, err := h.runtime.Broker().Expect(ctx, h.containerID, nonce)
-	if err != nil {
-		return nil, err
-	}
-	defer waiter.Cancel()
-	exhausted, err := h.spawner.SpawnWorker(ctx, "executor", h.containerID,
-		h.runtime.Endpoint(), nonce, "", requestID)
-	if err != nil {
-		return nil, err
-	}
-	if exhausted {
-		return nil, fmt.Errorf("host: worker 进程容量已满")
-	}
-	announcement, err := waiter.Wait()
-	if err != nil {
-		return nil, err
-	}
-	if announcement.GuestLo != 0 || announcement.GuestHi == 0 {
-		return nil, fmt.Errorf("host: executor 未报告从零开始的逻辑地址容量")
-	}
-	client, err := executor.NewClient(ctx, announcement.WorkerID)
-	if err != nil {
-		return nil, err
-	}
-	return &preparedExecutor{announcement: announcement, client: client, nonce: nonce}, nil
-}
-
-// PrepareInitial 先让首个 executor 在自己的 PID 内实际预留地址窗。
-// sentry 仅承诺其逻辑上限，不接收或保存 executor 的宿主基址。
-func (h *Host) PrepareInitial(ctx context.Context) (uint64, error) {
+// Attach 交付 systrap 共享页和有序 FD 通道。首个实例的实际容量成为
+// 逻辑上限(延迟学习,不再有 PrepareInitial 预拉);后续实例容量
+// 须覆盖同一上限。
+func (h *Host) Attach(ctx context.Context, queueFD, contextsFD, syscallFD, courierFD, nativeThreads int) (*Attachment, error) {
 	h.prepareMu.Lock()
 	defer h.prepareMu.Unlock()
-	h.mu.Lock()
-	if h.limit != 0 {
-		limit := h.limit
-		h.mu.Unlock()
-		return limit, nil
-	}
-	h.mu.Unlock()
-	bounded, cancel := context.WithTimeout(ctx, 150*time.Second)
-	defer cancel()
-	prepared, err := h.prepareExecutor(bounded)
+	// 超时由 supervisor 侧看门狗承担(session 同步调用)。
+	space, err := h.session.SpawnAddressSpace(int64(queueFD), int64(contextsFD), int64(syscallFD), int64(courierFD))
 	if err != nil {
-		return 0, err
-	}
-	h.mu.Lock()
-	h.prepared = prepared
-	h.limit = prepared.announcement.GuestHi
-	limit := h.limit
-	h.mu.Unlock()
-	return limit, nil
-}
-
-// Attach 交付 systrap 共享页和有序 FD 通道。首个实例复用已预留的
-// worker；后续实例的实际容量须覆盖同一逻辑上限。
-func (h *Host) Attach(ctx context.Context, queueFD, contextsFD, syscallFD, courierFD, nativeThreads int) (*Attachment, error) {
-	bounded, cancel := context.WithTimeout(ctx, 150*time.Second)
-	defer cancel()
-	h.prepareMu.Lock()
-	h.mu.Lock()
-	prepared := h.prepared
-	h.prepared = nil
-	limit := h.limit
-	h.mu.Unlock()
-	var err error
-	if prepared == nil {
-		prepared, err = h.prepareExecutor(bounded)
-	}
-	if err != nil {
-		h.prepareMu.Unlock()
 		return nil, err
 	}
-	client := prepared.client
-	announcement := prepared.announcement
-	nonce := prepared.nonce
-	if limit == 0 {
-		limit = announcement.GuestHi
-		h.mu.Lock()
-		if h.limit == 0 {
-			h.limit = limit
-		} else {
-			limit = h.limit
-		}
-		h.mu.Unlock()
+	capacity := uint64(space.Capacity())
+	if capacity == 0 {
+		_ = space.Detach()
+		return nil, errors.New("host: executor 未报告逻辑地址容量")
 	}
-	if announcement.GuestHi < limit {
-		h.prepareMu.Unlock()
-		_ = client.Detach(bounded, h.containerID, nonce)
-		_ = client.Close()
-		return nil, fmt.Errorf("host: 新 executor 的逻辑容量小于已承诺上限")
+	h.mu.Lock()
+	if h.limit == 0 {
+		h.limit = capacity
 	}
-	h.prepareMu.Unlock()
-	lo, hi, err := client.Attach(bounded, h.containerID, nonce, nativeThreads,
-		queueFD, contextsFD, syscallFD, courierFD)
-	if err != nil {
-		_ = client.Detach(bounded, h.containerID, nonce)
-		_ = client.Close()
-		return nil, err
+	limit := h.limit
+	h.mu.Unlock()
+	if capacity < limit {
+		_ = space.Detach()
+		return nil, fmt.Errorf("host: 新 executor 的逻辑容量 %d 小于已承诺上限 %d", capacity, limit)
 	}
-	if lo != announcement.GuestLo || hi != announcement.GuestHi || hi < limit {
-		_ = client.Detach(bounded, h.containerID, nonce)
-		_ = client.Close()
-		return nil, fmt.Errorf("host: worker 地址窗在报到与装配间变化")
-	}
-	return &Attachment{
-		WorkerID: announcement.WorkerID, GuestLo: 0, GuestHi: limit,
-		client: client, containerID: h.containerID, nonce: nonce,
-	}, nil
+	return &Attachment{proxy: space, GuestLo: 0, GuestHi: limit}, nil
 }

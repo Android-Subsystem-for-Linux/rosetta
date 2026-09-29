@@ -38,6 +38,13 @@ class SupervisorService : RosettaService() {
     @Volatile
     private var supervisor: Supervisor_? = null
 
+    /* 就绪门(门铃/桥在 supervisor 初始化完成前等待)。 */
+    private val readyGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+    internal suspend fun awaitReady() {
+        readyGate.await()
+    }
+
     private lateinit var host: SupervisorHost
 
     override fun onCreate() {
@@ -50,17 +57,28 @@ class SupervisorService : RosettaService() {
                 host.supervisor = s
                 supervisor = s
                 recover(s)
+                readyGate.complete(Unit)
                 Log.i(TAG, "supervisor 就绪(恢复完成)")
             } catch (t: Throwable) {
+                readyGate.completeExceptionally(t)
                 Log.e(TAG, "supervisor 启动失败: $t")
             }
         }
     }
 
     /** 认养:按台账逐个重绑;sentry 注入新 session 并 state() 对账,
-     * 空状态(新进程冒充)标记死亡;其余角色仅重绑挂 linkToDeath。 */
+     * 空状态(新进程冒充)标记死亡;其余角色仅重绑挂 linkToDeath。
+     * 同时重建未终止容器的 Go 对象(否则重启后一切容器操作报"不存在")。 */
     private fun recover(s: Supervisor_) {
         val entries = JSONArray(s.recoverList())
+        val containers = JSONArray(s.listContainers())
+        val liveContainers = mutableMapOf<String, JSONObject>()
+        for (i in 0 until containers.length()) {
+            val o = containers.getJSONObject(i)
+            if (o.getInt("state") != ContainerInfo.STATE_STOPPED) {
+                liveContainers[o.getString("containerId")] = o
+            }
+        }
         for (i in 0 until entries.length()) {
             val e = entries.getJSONObject(i)
             val workerId = e.getString("workerId")
@@ -80,6 +98,11 @@ class SupervisorService : RosettaService() {
                     if (state.state == ContainerInfo.STATE_CREATING) {
                         error("sentry $workerId 对账为空(新进程冒充)")
                     }
+                    /* 重建该 sentry 容器的 Go 对象(state() 对账迁移)。 */
+                    liveContainers[params.containerId]?.let {
+                        s.rebuildContainer(params.containerId, workerId,
+                            state.state.toLong(), state.exitCode.toLong())
+                    }
                 }
                 s.markWorkerRecovered(workerId)
             }.onFailure {
@@ -89,47 +112,65 @@ class SupervisorService : RosettaService() {
         }
     }
 
+    /* —— 内部对象协议入口(onBind stub 与 runsc 桥共用)—— */
+
+    private fun requireSupervisor(): Supervisor_ =
+        supervisor ?: throw IllegalStateException("supervisor 未就绪")
+
+    internal fun createContainerLocal(params: ContainerParams): IContainer {
+        val s = requireSupervisor()
+        val ticket = s.beginCreateContainer(params.containerId, params.specJson)
+        val spawn = paramsOf(ticket.paramsJson)
+        try {
+            val binding = host.bindWorkerLocal(ticket.slot.toInt(), spawn)
+            val session = s.newSentrySession(params.containerId)
+            (binding.proxy as ISentry).attach(SentrySessionStub(session, host))
+            val container = s.finishCreateContainer(params.containerId, spawn.workerId)
+            return ContainerStub(container, binding)
+        } catch (t: Throwable) {
+            host.killSlot(ticket.slot.toInt())
+            s.abortCreateContainer(params.containerId)
+            throw t
+        }
+    }
+
+    internal fun getContainerLocal(containerId: String): IContainer? {
+        val s = supervisor ?: return null
+        android.util.Log.i("SupervisorService", "getContainerLocal: gomobile 调用")
+        val container = s.getContainer(containerId) ?: return null
+        android.util.Log.i("SupervisorService", "getContainerLocal: 已取对象")
+        android.util.Log.i("SupervisorService", "getContainerLocal: 取 state JSON")
+        val state = JSONObject(container.state())
+        android.util.Log.i("SupervisorService", "getContainerLocal: 查 binding")
+        val binding = host.bindingByWorkerId(state.optString("sentryWorkerId"))
+            ?: return null
+        return ContainerStub(container, binding)
+    }
+
+    internal fun listContainersLocal(): List<ContainerInfo> {
+        val arr = JSONArray(requireSupervisor().listContainers())
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            ContainerInfo(
+                containerId = o.getString("containerId"),
+                state = o.getInt("state"),
+                exitCode = o.getInt("exitCode"),
+                sentryWorkerId = o.optString("sentryWorkerId").takeIf { it.isNotEmpty() },
+            )
+        }
+    }
+
     /** UI/runsc 桥的对象入口(ISupervisor 对象协议)。 */
     override fun onBind(intent: Intent?): IBinder = object : ISupervisor.Stub() {
 
-        override fun createContainer(params: ContainerParams): IContainer {
-            val s = requireSupervisor()
-            val ticket = s.beginCreateContainer(params.containerId, params.specJson)
-            val spawn = paramsOf(ticket.paramsJson)
-            try {
-                val binding = host.bindWorkerLocal(ticket.slot.toInt(), spawn)
-                val session = s.newSentrySession(params.containerId)
-                (binding.proxy as ISentry).attach(SentrySessionStub(session, host))
-                val container = s.finishCreateContainer(params.containerId, spawn.workerId)
-                return ContainerStub(container, binding)
-            } catch (t: Throwable) {
-                host.killSlot(ticket.slot.toInt())
-                s.abortCreateContainer(params.containerId)
-                throw t
-            }
-        }
+        override fun createContainer(params: ContainerParams): IContainer =
+            createContainerLocal(params)
 
-        override fun getContainer(containerId: String): IContainer? {
-            val s = supervisor ?: return null
-            val container = s.getContainer(containerId) ?: return null
-            val state = JSONObject(container.state())
-            val binding = host.bindingByWorkerId(state.optString("sentryWorkerId"))
-                ?: return null
-            return ContainerStub(container, binding)
-        }
+        override fun getContainer(containerId: String): IContainer? =
+            getContainerLocal(containerId)
 
-        override fun listContainers(): MutableList<ContainerInfo> {
-            val arr = JSONArray(requireSupervisor().listContainers())
-            return (0 until arr.length()).mapTo(mutableListOf()) { i ->
-                val o = arr.getJSONObject(i)
-                ContainerInfo(
-                    containerId = o.getString("containerId"),
-                    state = o.getInt("state"),
-                    exitCode = o.getInt("exitCode"),
-                    sentryWorkerId = o.optString("sentryWorkerId").takeIf { it.isNotEmpty() },
-                )
-            }
-        }
+        override fun listContainers(): MutableList<ContainerInfo> =
+            listContainersLocal().toMutableList()
 
         override fun listWorkers(): MutableList<WorkerInfo> {
             val arr = JSONArray(requireSupervisor().listWorkers())
@@ -160,19 +201,16 @@ class SupervisorService : RosettaService() {
         }
 
         override fun version(): Int = requireSupervisor().version().toInt()
-
-        private fun requireSupervisor(): Supervisor_ =
-            supervisor ?: throw IllegalStateException("supervisor 未就绪")
     }
 
     /** runsc 门铃:`am start-foreground-service` 的 extras 落点;
-     * 帧桥在阶段 3 接入,这里先把 port+token 记下来。 */
+     * 回拨 runsc 的 127.0.0.1:port,轻量帧握手(token 校验)。 */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val port = intent?.getIntExtra(EXTRA_EDGE_PORT, 0) ?: 0
         val token = intent?.getStringExtra(EXTRA_EDGE_TOKEN)
         if (port > 0 && !token.isNullOrEmpty()) {
-            Log.i(TAG, "runsc 门铃: port=$port(帧桥阶段 3 接入)")
-            // TODO(阶段3): 回拨 runsc 的 127.0.0.1:port,轻量帧握手(token 校验)。
+            Log.i(TAG, "runsc 门铃: port=$port")
+            RunscBridge(this, port, token).attach(scope)
         }
         return START_NOT_STICKY
     }
@@ -180,7 +218,8 @@ class SupervisorService : RosettaService() {
     override fun onDestroy() {
         scope.cancel()
         super.onDestroy()
-        android.os.Process.killProcess(android.os.Process.myPid())
+        /* 不杀进程:supervisor 可被 AMS 销毁重建(doorbell/拉起再开),
+         * 自杀只会放大在途会话的死亡面。状态在 SQLite,重启即恢复。 */
     }
 
     /** IContainer 的 Kotlin stub:Go 容器对象(台账/监听)+
@@ -217,7 +256,9 @@ class SupervisorService : RosettaService() {
         }
 
         override fun state(): ContainerInfo {
+            Log.i("ContainerStub", "state: 调 Go")
             val o = JSONObject(container.state())
+            Log.i("ContainerStub", "state: 已返回")
             return ContainerInfo(
                 containerId = o.getString("containerId"),
                 state = o.getInt("state"),

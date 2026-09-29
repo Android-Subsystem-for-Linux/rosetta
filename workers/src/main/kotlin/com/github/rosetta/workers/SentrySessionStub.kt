@@ -36,9 +36,11 @@ class SentrySessionStub(
     }
 
     override fun spawnGofer(): IGofer {
+        android.util.Log.i("SentrySessionStub", "spawnGofer: begin+bind")
         val ticket = session.beginSpawnGofer()
         val params = paramsOf(ticket.paramsJson)
         val binding = host.bindWorkerLocal(ticket.slot.toInt(), params)
+        android.util.Log.i("SentrySessionStub", "spawnGofer: 已绑定")
         return binding.proxy as IGofer
     }
 

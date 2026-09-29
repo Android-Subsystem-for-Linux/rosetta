@@ -3,11 +3,11 @@
 package boot
 
 import (
-	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
-	"time"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
@@ -17,79 +17,40 @@ import (
 	"gvisor.dev/gvisor/pkg/usermem"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/systemruntime"
-	"github.com/LukeXeon/rosetta/core/pkg/transport/uds"
 	"github.com/LukeXeon/rosetta/core/pkg/workers/gofer"
-	workerhost "github.com/LukeXeon/rosetta/core/pkg/workers/host"
-	"github.com/LukeXeon/rosetta/core/pkg/workers/rendezvous"
 )
 
-type probeGoferSpawner struct {
-	workerID string
-	stateDir string
-	runtime  *gofer.Runtime
-}
-
-func (p *probeGoferSpawner) SpawnWorker(ctx context.Context, role, containerID, sentryEndpoint,
-	nonce, rootPath, requestID string) (bool, error) {
-	if role != "gofer" || containerID != "boot-c" || rootPath == "" || requestID == "" {
-		return false, fmt.Errorf("gofer spawn 参数非法")
-	}
-	var err error
-	p.runtime, err = gofer.NewRuntime(p.workerID, containerID, nonce, rootPath, p.stateDir)
-	if err != nil {
-		return false, err
-	}
-	go p.runtime.Start(ctx)
-	return false, rendezvous.Announce(ctx, sentryEndpoint, rendezvous.Announcement{
-		ContainerID: containerID, WorkerID: p.workerID,
-		Endpoint: uds.DirectTarget("rosetta.worker." + p.workerID),
-		GuestLo:  0x100000000, GuestHi: 0x400000000,
-	}, nonce)
-}
-
-func TestStageGoferThroughKratosFD(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-	defer cancel()
+// TestStageGoferThroughAttachMounts 验证新 gofer 的 attachMounts 全链:
+// 挂载类型、树外 xattr、内嵌 box64 可见、宿主 rootfs 零写入。
+func TestStageGoferThroughAttachMounts(t *testing.T) {
 	root := t.TempDir()
 	filePath := root + "/hello"
 	if err := os.WriteFile(filePath, []byte("rosetta"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	memberID := fmt.Sprintf("boot-gofer-%d", os.Getpid())
-	spawner := &probeGoferSpawner{workerID: memberID, stateDir: t.TempDir()}
-	defer func() {
-		if spawner.runtime == nil {
-			return
-		}
-		stop, end := context.WithTimeout(context.Background(), 2*time.Second)
-		defer end()
-		if err := spawner.runtime.Stop(stop); err != nil {
-			t.Errorf("停止 gofer: %v", err)
-		}
-	}()
-	sentryHost, err := workerhost.New(fmt.Sprintf("boot-sentry-%d", os.Getpid()), "boot-c",
-		spawner)
+	dbFile := filepath.Join(t.TempDir(), "rosetta.db")
+	worker, err := gofer.Boot("boot-c", dbFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	go sentryHost.Start(ctx)
-	defer func() {
-		stop, end := context.WithTimeout(context.Background(), 2*time.Second)
-		defer end()
-		_ = sentryHost.Stop(stop)
-	}()
-	attachment, err := sentryHost.AttachGofer(ctx, []workerhost.GoferSource{
-		{Path: root}, {Path: filePath},
+	defer worker.Stop()
+	sources, _ := json.Marshal([]map[string]any{
+		{"path": root, "readOnly": false},
+		{"path": filePath, "readOnly": false},
 	})
+	reply, err := worker.AttachMounts(string(sources))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer attachment.Close()
-	if len(attachment.Mounts) != 2 || attachment.Mounts[0].IsFile || !attachment.Mounts[1].IsFile {
-		t.Fatalf("gofer 挂载类型错误: %+v", attachment.Mounts)
+	var items []struct {
+		FD     int  `json:"fd"`
+		IsFile bool `json:"isFile"`
 	}
-	if err := spawner.runtime.WaitAttached(ctx); err != nil {
+	if err := json.Unmarshal([]byte(reply), &items); err != nil {
 		t.Fatal(err)
+	}
+	if len(items) != 2 || items[0].IsFile || !items[1].IsFile {
+		t.Fatalf("gofer 挂载类型错误: %+v", items)
 	}
 	spec := &specs.Spec{
 		Version: "1.0.2",
@@ -111,8 +72,8 @@ func TestStageGoferThroughKratosFD(t *testing.T) {
 		defer unix.Close(stdio[i])
 	}
 	mounts := []GoferMount{
-		{FD: attachment.Mounts[0].FD, IsFile: false},
-		{FD: attachment.Mounts[1].FD, IsFile: true},
+		{FD: items[0].FD, IsFile: false},
+		{FD: items[1].FD, IsFile: true},
 	}
 	if err := runtime.Stage("boot-c", mounts, stdio); err != nil {
 		t.Fatal(err)

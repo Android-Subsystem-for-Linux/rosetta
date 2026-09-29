@@ -81,6 +81,30 @@ func (c *Container) Delete() error {
 	return c.sup.store.deleteContainer(context.Background(), c.id)
 }
 
+// RebuildContainer 在恢复认养后重建容器对象(重启不丢容器操作面):
+// 以存活 sentry 回报的 state() 为真相同步台账。
+func (s *Supervisor) RebuildContainer(containerID, workerID string, state, exitCode int64) error {
+	ctx := context.Background()
+	row, err := s.store.container(ctx, containerID)
+	if err != nil {
+		return err
+	}
+	if row == nil {
+		return ErrNotFound
+	}
+	c := &Container{sup: s, id: containerID}
+	s.mu.Lock()
+	s.containers[containerID] = c
+	s.mu.Unlock()
+	if err := s.store.bindSentry(ctx, containerID, workerID); err != nil {
+		return err
+	}
+	if int(state) != row.Status {
+		return s.store.forceContainerState(ctx, containerID, int(state), int32(exitCode))
+	}
+	return nil
+}
+
 // BeginCreateContainer 是 createContainer 的 Go 决策段:登记容器并
 // 产出 sentry 的 SpawnTicket;随后 Kotlin bind+attach,最后
 // FinishCreateContainer 落 created。containerId 由客户端选定。

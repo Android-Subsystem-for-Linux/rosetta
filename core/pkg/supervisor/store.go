@@ -272,6 +272,21 @@ func (s *store) bindSentry(ctx context.Context, id, workerID string) error {
 	return err
 }
 
+// forceContainerState 无条件写入状态(仅恢复重建路径使用:
+// 以存活 sentry 回报的 state() 为真相覆盖台账)。
+func (s *store) forceContainerState(ctx context.Context, id string, status int, exitCode int32) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE containers SET status = ?,
+		exit_code = CASE WHEN ? = 4 THEN ? ELSE exit_code END WHERE id = ?`,
+		status, status, exitCode, id)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *store) deleteContainer(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM containers WHERE id = ?`, id)
 	return err

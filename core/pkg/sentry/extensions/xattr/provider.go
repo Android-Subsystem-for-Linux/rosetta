@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"log"
 	"net/url"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -24,7 +23,6 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const databaseName = "rosetta-xattr.db"
 
 // Provider is scoped to one rootfs and can be shared by its gofer connections.
 // All writes use SQLite's cross-process transaction lock.
@@ -36,7 +34,10 @@ type Provider struct {
 
 var _ fsgofer.XattrProvider = (*Provider)(nil)
 
-func Open(stateDir, rootPath string) (*Provider, error) {
+// Open 打开共享库(supervisor/xattr 同库不同表,
+// <dataDir>/databases/rosetta.db)中的 xattr_overlay 表。
+// dbFile 是共享库的完整路径;Provider 按 rootfs 划分 root_key。
+func Open(dbFile, rootPath string) (*Provider, error) {
 	root, err := filepath.EvalSymlinks(rootPath)
 	if err != nil {
 		return nil, fmt.Errorf("解析 rootfs: %w", err)
@@ -52,10 +53,7 @@ func Open(stateDir, rootPath string) (*Provider, error) {
 	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
 		return nil, unix.ENOTDIR
 	}
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return nil, fmt.Errorf("创建 xattr 状态目录: %w", err)
-	}
-	u := url.URL{Scheme: "file", Path: filepath.Join(stateDir, databaseName)}
+	u := url.URL{Scheme: "file", Path: dbFile}
 	q := url.Values{}
 	q.Add("_pragma", "journal_mode(WAL)")
 	q.Add("_pragma", "busy_timeout(5000)")

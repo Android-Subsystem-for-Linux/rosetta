@@ -38,6 +38,11 @@ tasks.matching { it.name == "processDebugManifest" || it.name == "processRelease
         dependsOn(if (name.contains("Debug")) "kspDebugKotlin" else "kspReleaseKotlin")
     }
 
+/* KSP 增量状态在构建失败后可能丢失输出目录仍自认最新——本处理器输出
+ * 便宜(单文件+512 子类),一律强制重跑,杜绝陈旧状态。 */
+tasks.matching { it.name == "kspDebugKotlin" || it.name == "kspReleaseKotlin" }
+    .configureEach { outputs.upToDateWhen { false } }
+
 dependencies {
     /* core 提供 gomobile 生成的 Java 类和唯一 libgojni.so。 */
     implementation(project(":core"))
