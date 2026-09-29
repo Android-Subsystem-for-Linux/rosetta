@@ -509,6 +509,139 @@ fn replicate_vector_plan(instruction: &gum::cs_insn, word: u32) -> Option<Memory
 }
 
 
+/// 单元素结构到单通道(ld1/st1..4 {v.T}[lane],[xn]):0x0d 空间且非 *R
+/// (replicate 由 replicate_vector_plan 认领)。访存足迹 = 元素宽 × 结构寄存器数,
+/// 通道索引/元素形态全部原样穿过。
+fn single_lane_structure_plan(instruction: &gum::cs_insn, word: u32) -> Option<MemoryPlan> {
+    if word & 0x3f00_0000 != 0x0d00_0000
+        || !matches!(
+            instruction.id,
+            gum::arm64_insn_ARM64_INS_LD1
+                | gum::arm64_insn_ARM64_INS_ST1
+                | gum::arm64_insn_ARM64_INS_LD2
+                | gum::arm64_insn_ARM64_INS_ST2
+                | gum::arm64_insn_ARM64_INS_LD3
+                | gum::arm64_insn_ARM64_INS_ST3
+                | gum::arm64_insn_ARM64_INS_LD4
+                | gum::arm64_insn_ARM64_INS_ST4
+        )
+        || instruction.detail.is_null()
+    {
+        return None;
+    }
+    let arm64 = unsafe { &(*instruction.detail).__bindgen_anon_1.arm64 };
+    let post_index = word & (1 << 23) != 0;
+    let op_count = usize::from(arm64.op_count);
+    if op_count > arm64.operands.len() {
+        return None;
+    }
+    let vector_count = arm64.operands[..op_count]
+        .iter()
+        .position(|operand| operand.type_ == gum::arm64_op_type_ARM64_OP_MEM)?;
+    if arm64.writeback != post_index
+        || !(1..=4).contains(&vector_count)
+        || op_count < vector_count + 1
+        || op_count > vector_count + 2
+        || !post_index && op_count != vector_count + 1
+        || arm64.operands[..vector_count]
+            .iter()
+            .any(|operand| operand.type_ != gum::arm64_op_type_ARM64_OP_REG)
+        || arm64.operands[vector_count].type_ != gum::arm64_op_type_ARM64_OP_MEM
+    {
+        return None;
+    }
+    let expected_vectors = match instruction.id {
+        gum::arm64_insn_ARM64_INS_LD2 | gum::arm64_insn_ARM64_INS_ST2 => 2,
+        gum::arm64_insn_ARM64_INS_LD3 | gum::arm64_insn_ARM64_INS_ST3 => 3,
+        gum::arm64_insn_ARM64_INS_LD4 | gum::arm64_insn_ARM64_INS_ST4 => 4,
+        _ => vector_count,
+    };
+    if vector_count != expected_vectors {
+        return None;
+    }
+    let element_bytes = |vas: u32| -> Option<u64> {
+        Some(match vas {
+            gum::arm64_vas_ARM64_VAS_16B
+            | gum::arm64_vas_ARM64_VAS_8B
+            | gum::arm64_vas_ARM64_VAS_4B
+            | gum::arm64_vas_ARM64_VAS_1B => 1,
+            gum::arm64_vas_ARM64_VAS_8H
+            | gum::arm64_vas_ARM64_VAS_4H
+            | gum::arm64_vas_ARM64_VAS_2H
+            | gum::arm64_vas_ARM64_VAS_1H => 2,
+            gum::arm64_vas_ARM64_VAS_4S
+            | gum::arm64_vas_ARM64_VAS_2S
+            | gum::arm64_vas_ARM64_VAS_1S => 4,
+            gum::arm64_vas_ARM64_VAS_2D | gum::arm64_vas_ARM64_VAS_1D => 8,
+            _ => return None,
+        })
+    };
+    let first_vas = unsafe { arm64.operands[0].vas };
+    let element_bytes = element_bytes(first_vas)?;
+    if arm64.operands[..vector_count]
+        .iter()
+        .any(|operand| unsafe { operand.vas } != first_vas)
+    {
+        return None;
+    }
+    let rn = (word >> 5) & 31;
+    let mem = unsafe { arm64.operands[vector_count].__bindgen_anon_1.mem };
+    let expected = if rn == 31 {
+        gum::arm64_reg_ARM64_REG_SP
+    } else {
+        gpr_register(rn)
+    };
+    if mem.base != expected || mem.index != gum::arm64_reg_ARM64_REG_INVALID || mem.disp != 0 {
+        return None;
+    }
+    let access_bytes = element_bytes * vector_count as u64;
+    let rm = (word >> 16) & 31;
+    if post_index && op_count == vector_count + 2 {
+        let trailing = &arm64.operands[vector_count + 1];
+        if rm == 31 {
+            if trailing.type_ != gum::arm64_op_type_ARM64_OP_IMM
+                || unsafe { trailing.__bindgen_anon_1.imm } != access_bytes as i64
+            {
+                return None;
+            }
+        } else if trailing.type_ != gum::arm64_op_type_ARM64_OP_REG
+            || unsafe { trailing.__bindgen_anon_1.reg } != gpr_register(rm)
+        {
+            return None;
+        }
+    }
+    Some(MemoryPlan {
+        word: if post_index {
+            word & !((1 << 23) | (31 << 16))
+        } else {
+            word
+        },
+        rn,
+        base_operand_shift: 5,
+        base_is_sp: true,
+        used_gprs: (1u32 << rn) | if post_index { 1u32 << rm } else { 0 },
+        access_offset: 0,
+        register_offset: None,
+        align_mask: None,
+        writeback_offset: if post_index && rm == 31 {
+            Some(access_bytes as i64)
+        } else {
+            None
+        },
+        writeback_register: if post_index && rm != 31 {
+            Some(rm)
+        } else {
+            None
+        },
+        post_index,
+        access_bytes,
+        write: word & (1 << 22) == 0,
+        kills_base: false,
+        run_word: word,
+    })
+}
+
+
 fn structure_vector_plan(instruction: &gum::cs_insn, word: u32) -> Option<MemoryPlan> {
     if word & 0x3f00_0000 != 0x0c00_0000
         || !matches!(
@@ -1457,6 +1590,15 @@ pub(crate) fn verbatim_run_safe(word: u32, base: u32) -> bool {
 fn emit_unsupported(writer: *mut gum::GumArm64Writer, source_pc: u64, word: u32) {
     #[cfg(debug_assertions)]
     eprintln!("rosetta: 暂不支持 A64 指令 pc={source_pc:#x} word={word:#010x}");
+    // TODO(诊断,定位后回收):x64(box64)SIGILL 定位——记录拒译指令字。
+    {
+        static UNSUP_SEQ: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        if UNSUP_SEQ.fetch_add(1, Ordering::Relaxed) < 8 {
+            crate::worker::bootlog(&format!(
+                "unsup pc={source_pc:#x} word={word:#010x}"
+            ));
+        }
+    }
     unsafe {
         fault_sites::record(
             (*writer).pc,
@@ -1790,6 +1932,9 @@ pub(super) unsafe fn rewrite(
         run.flush(writer);
         unsafe { emit_memory_plan(writer, state, plan, source_pc) };
     } else if let Some(plan) = replicate_vector_plan(instruction, word) {
+        run.flush(writer);
+        unsafe { emit_memory_plan(writer, state, plan, source_pc) };
+    } else if let Some(plan) = single_lane_structure_plan(instruction, word) {
         run.flush(writer);
         unsafe { emit_memory_plan(writer, state, plan, source_pc) };
     } else if let Some(plan) = atomic_plan(instruction, word) {
