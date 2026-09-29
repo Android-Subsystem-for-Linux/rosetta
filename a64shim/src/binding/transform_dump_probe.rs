@@ -468,6 +468,28 @@ const EXEC_CASES: &[ExecCase] = &[
         expect_regs: &[(0, 100), (4, 101), (6, 101), (7, 108)],
         expect_mem: &[(0x300, 108)],
     },
+    ExecCase {
+        // box64 dynarec 为 SSE 高位搬移发出 ld1/st1 单通道结构:元素到单通道的
+        // 读写与通道索引必须原样正确。
+        name: "单元素结构到单通道(ld1/st1 lane)",
+        words: &[
+            0xd280_8001, // mov x1,#0x400
+            0xd282_4682, // mov x2,#0x1234
+            0xf900_0022, // str x2,[x1]
+            0xf900_0422, // str x2,[x1,#8]
+            0x4d40_8422, // ld1 {v2.d}[1],[x1]  ; v2.d[1]=0x1234
+            0x4e18_3c43, // mov x3,v2.d[1]      ; x3=0x1234
+            0x4d40_8423, // ld1 {v3.d}[1],[x1]  ; v3.d[1]=0x1234
+            0x4e18_3c64, // mov x4,v3.d[1]      ; x4=0x1234
+            0x9100_4027, // add x7,x1,#16
+            0x4d00_00e2, // st1 {v2.b}[8],[x7]  ; mem[0x410]=v2.b[8]=0x34
+            0x0d40_0ce5, // ld1 {v5.b}[3],[x7]  ; v5.b[3]=0x34
+            0x0e07_3ca6, // umov w6,v5.b[3]     ; w6=0x34
+            0xd65f_03c0, // ret
+        ],
+        expect_regs: &[(3, 0x1234), (4, 0x1234), (6, 0x34)],
+        expect_mem: &[(0x410, 0x34)],
+    },
 ];
 
 pub fn run_exec() -> i32 {
