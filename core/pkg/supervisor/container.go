@@ -1,0 +1,130 @@
+package supervisor
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sync"
+)
+
+// ExitListener 由 Kotlin 侧的 IContainer.Stub 实现(gomobile 反向接口);
+// Go 容器触发 onExit 时回调,Kotlin 再扇出到 binder 监听者(oneway)。
+type ExitListener interface {
+	NotifyExit(code int64)
+}
+
+var ErrContainerGone = fmt.Errorf("supervisor: 容器已销毁")
+
+// Container 是 IContainer 的 Go 端:只做台账状态与监听;
+// 容器操作转发由 Kotlin stub 用其持有的 binding 直接完成。
+type Container struct {
+	sup *Supervisor
+	id  string
+
+	mu        sync.Mutex
+	gone      bool
+	listeners []ExitListener
+}
+
+func (c *Container) ID() string { return c.id }
+
+func (c *Container) AddExitListener(l ExitListener) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.listeners = append(c.listeners, l)
+}
+
+func (c *Container) fireExit(code int32) {
+	c.mu.Lock()
+	listeners := c.listeners
+	c.mu.Unlock()
+	for _, l := range listeners {
+		l.NotifyExit(int64(code))
+	}
+}
+
+func (c *Container) markGone() {
+	c.mu.Lock()
+	c.gone = true
+	c.mu.Unlock()
+}
+
+// MarkRunning 在 Kotlin stub 完成 ISentry.start 后落 running。
+func (c *Container) MarkRunning() error {
+	return c.sup.store.setContainerState(context.Background(), c.id,
+		[]int{ContainerCreated, ContainerPaused, ContainerStopped}, ContainerRunning, 0)
+}
+
+func (c *Container) MarkPaused() error {
+	return c.sup.store.setContainerState(context.Background(), c.id,
+		[]int{ContainerRunning}, ContainerPaused, 0)
+}
+
+func (c *Container) State() (string, error) {
+	row, err := c.sup.store.container(context.Background(), c.id)
+	if err != nil {
+		return "", err
+	}
+	if row == nil {
+		return "", ErrNotFound
+	}
+	out, _ := json.Marshal(map[string]any{
+		"containerId": row.ID, "state": row.Status, "exitCode": row.ExitCode,
+		"sentryWorkerId": row.SentryWork,
+	})
+	return string(out), nil
+}
+
+// Delete 由 Kotlin stub 在完成 stop/kill binding 后调用:只删行。
+func (c *Container) Delete() error {
+	c.markGone()
+	return c.sup.store.deleteContainer(context.Background(), c.id)
+}
+
+// BeginCreateContainer 是 createContainer 的 Go 决策段:登记容器并
+// 产出 sentry 的 SpawnTicket;随后 Kotlin bind+attach,最后
+// FinishCreateContainer 落 created。containerId 由客户端选定。
+func (s *Supervisor) BeginCreateContainer(containerID, specJSON string) (*SpawnTicket, error) {
+	ctx := context.Background()
+	if err := s.store.createContainer(ctx, ContainerRow{ID: containerID, SpecJSON: specJSON}); err != nil {
+		return nil, err
+	}
+	ticket, err := s.spawnTicket(RoleSentry, containerID, specJSON, 0)
+	if err != nil {
+		_ = s.store.deleteContainer(ctx, containerID)
+		return nil, err
+	}
+	c := &Container{sup: s, id: containerID}
+	s.mu.Lock()
+	s.containers[containerID] = c
+	s.mu.Unlock()
+	return ticket, nil
+}
+
+// FinishCreateContainer 在 Kotlin 完成 bind+attach 后调用:
+// 绑定 sentry worker、迁移 created、回滚注册(attach 失败时调用方走
+// AbortCreateContainer)。
+func (s *Supervisor) FinishCreateContainer(containerID, sentryWorkerID string) (*Container, error) {
+	ctx := context.Background()
+	c := s.GetContainer(containerID)
+	if c == nil {
+		return nil, ErrNotFound
+	}
+	if err := s.store.bindSentry(ctx, containerID, sentryWorkerID); err != nil {
+		return nil, err
+	}
+	if err := s.store.setContainerState(ctx, containerID,
+		[]int{ContainerCreating}, ContainerCreated, 0); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// AbortCreateContainer 回滚失败的 create(Kotlin bind/attach 失败路径)。
+func (s *Supervisor) AbortCreateContainer(containerID string) {
+	ctx := context.Background()
+	_ = s.store.deleteContainer(ctx, containerID)
+	s.mu.Lock()
+	delete(s.containers, containerID)
+	s.mu.Unlock()
+}

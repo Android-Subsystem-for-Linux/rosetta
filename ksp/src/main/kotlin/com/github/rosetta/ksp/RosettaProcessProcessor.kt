@@ -150,8 +150,9 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
             val service = doc.createElement("service")
             service.setAttribute("android:name", "$pkg.$group\$Process$i")
             service.setAttribute("android:process", ":$name$i")
+            /* worker 不再做 FGS(仅 supervisor 是 FGS),不声明前台类型;
+             * 跨 app 连接由 exported=false 在 manifest 层拒绝。 */
             service.setAttribute("android:exported", "false")
-            service.setAttribute("android:foregroundServiceType", "specialUse")
             application.appendChild(service)
         }
         val f = File(manifestOut)

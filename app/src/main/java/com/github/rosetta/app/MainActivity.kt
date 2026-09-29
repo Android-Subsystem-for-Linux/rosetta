@@ -5,14 +5,10 @@
  */
 package com.github.rosetta.app
 
-import android.Manifest
-import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -27,20 +23,10 @@ class MainActivity : ComponentActivity() {
 
     private val vm: MainViewModel by viewModels()
 
-    private val permReq = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()) { granted ->
-        /* 获得管理权限后连接 gateway。 */
-        if (granted) vm.bindAdmin()
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val perm = "com.github.rosetta.permission.ADMIN"
-        if (ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED) {
-            vm.bindAdmin()
-        } else {
-            permReq.launch(perm)
-        }
+        /* 类直 bind supervisor(同 app 内,无需任何权限)。 */
+        vm.bindSupervisor()
         setContent {
             MaterialTheme {
                 Surface(Modifier.fillMaxSize()) { ShimScreen(vm) }

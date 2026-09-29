@@ -1,4 +1,4 @@
-/* UI 通过 gateway 的 AIDL 接口管理容器；耗时工作在后台执行。 */
+/* UI 经 ISupervisor/IContainer 对象协议管理容器;耗时工作在后台执行。 */
 package com.github.rosetta.app
 
 import android.app.Application
@@ -9,12 +9,17 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import androidx.lifecycle.AndroidViewModel
-import com.github.rosetta.workers.IRosettaGateway
+import com.github.rosetta.workers.IContainer
+import com.github.rosetta.workers.IContainerListener
+import com.github.rosetta.workers.ISupervisor
+import com.github.rosetta.workers.SupervisorService
+import com.github.rosetta.workers.parcel.ContainerParams
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -32,37 +37,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val rootfs by lazy { RootfsManager.ensure(app) }
 
     @Volatile
-    private var gateway: IRosettaGateway? = null
+    private var supervisor: ISupervisor? = null
 
     private var seq = 0
     private var bindingRequested = false
 
     private val conn = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
-            gateway = IRosettaGateway.Stub.asInterface(service)
+            supervisor = ISupervisor.Stub.asInterface(service)
             _ui.update { it.copy(bound = true) }
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
-            gateway = null
+            supervisor = null
             _ui.update { it.copy(bound = false) }
         }
     }
 
-    fun bindAdmin() {
+    /** 类直 bind SupervisorService(不用 action,不用权限)。 */
+    fun bindSupervisor() {
         if (bindingRequested) return
         val ctx = getApplication<Application>()
-        val intent = Intent("com.github.rosetta.ADMIN")
-            .setPackage(ctx.packageName)
+        val intent = Intent(ctx, SupervisorService::class.java)
         bindingRequested = ctx.bindService(intent, conn, Context.BIND_AUTO_CREATE)
     }
 
-    /** 跑一个 busybox applet(容器三段:create+start+waitExit;
+    /** 跑一个 busybox applet(容器三段:create+start+onExit 监听;
      * 输出经管道回收;终结即 delete) */
     fun runApplet(appletArgs: List<String>) {
         if (_ui.value.running) return
-        val api = gateway ?: run {
-            append("[未绑定 :gateway]\n"); return
+        val api = supervisor ?: run {
+            append("[未绑定 supervisor]\n"); return
         }
         _ui.update { it.copy(running = true, lastExit = null,
             output = it.output + "\n$ busybox ${appletArgs.joinToString(" ")}\n") }
@@ -76,55 +81,66 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val id = "ui-${android.os.Process.myPid()}-$seq"
 
         thread {
+            var container: IContainer? = null
             val code = try {
-                val namespaces = JSONArray()
-                listOf("pid", "mount", "uts", "ipc", "network").forEach { kind ->
-                    namespaces.put(JSONObject().put("type", kind))
-                }
-                val mounts = JSONArray()
-                listOf(
-                    Triple("/proc", "proc", "proc"),
-                    Triple("/dev", "devtmpfs", "devtmpfs"),
-                    Triple("/dev/pts", "devpts", "devpts"),
-                    Triple("/tmp", "tmpfs", "tmpfs"),
-                ).forEach { (destination, type, source) ->
-                    mounts.put(JSONObject()
-                        .put("destination", destination)
-                        .put("type", type)
-                        .put("source", source))
-                }
-                val specJson = JSONObject()
-                    .put("ociVersion", "1.0.2")
-                    .put("root", JSONObject()
-                        .put("path", rootfs.dir.absolutePath)
-                        .put("readonly", false))
-                    .put("process", JSONObject()
-                        .put("terminal", false)
-                        .put("user", JSONObject().put("uid", 0).put("gid", 0))
-                        .put("args", JSONArray(listOf("/bin/busybox") + appletArgs))
-                        .put("env", JSONArray(listOf("PATH=/bin")))
-                        .put("cwd", "/"))
-                    .put("mounts", mounts)
-                    .put("linux", JSONObject().put("namespaces", namespaces))
-                    .toString()
-                val rc = api.create(id, specJson, null, outPipe[1], errPipe[1])
-                if (rc != 0) {
-                    rc
-                } else if (api.start(id) != 0) {
-                    -22
-                } else {
-                    api.waitExit(id)
-                }
+                val specJson = buildSpecJson(appletArgs)
+                container = api.createContainer(ContainerParams(id, specJson))
+                val c = container!!
+                c.start(arrayOf(null, outPipe[1], errPipe[1]))
+                /* 阻塞 wait 由监听+本地 latch 组合(binder 不加超长阻塞调用)。 */
+                val exitLatch = CountDownLatch(1)
+                val exitCode = java.util.concurrent.atomic.AtomicInteger(-1)
+                c.addListener(object : IContainerListener.Stub() {
+                    override fun onExit(code: Int) {
+                        exitCode.set(code)
+                        exitLatch.countDown()
+                    }
+                })
+                exitLatch.await()
+                exitCode.get()
             } catch (e: Exception) {
-                append("[AIDL 异常: ${e.message}]\n"); -111
+                append("[调用异常: ${e.message}]\n"); -111
             } finally {
                 runCatching { outPipe[1].close() }
                 runCatching { errPipe[1].close() }
-                runCatching { api.delete(id) }
+                runCatching { container?.delete() }
             }
             _ui.update { it.copy(running = false, lastExit = code,
                 output = it.output + "[退出码 $code]\n") }
         }
+    }
+
+    private fun buildSpecJson(appletArgs: List<String>): String {
+        val namespaces = JSONArray()
+        listOf("pid", "mount", "uts", "ipc", "network").forEach { kind ->
+            namespaces.put(JSONObject().put("type", kind))
+        }
+        val mounts = JSONArray()
+        listOf(
+            Triple("/proc", "proc", "proc"),
+            Triple("/dev", "devtmpfs", "devtmpfs"),
+            Triple("/dev/pts", "devpts", "devpts"),
+            Triple("/tmp", "tmpfs", "tmpfs"),
+        ).forEach { (destination, type, source) ->
+            mounts.put(JSONObject()
+                .put("destination", destination)
+                .put("type", type)
+                .put("source", source))
+        }
+        return JSONObject()
+            .put("ociVersion", "1.0.2")
+            .put("root", JSONObject()
+                .put("path", rootfs.dir.absolutePath)
+                .put("readonly", false))
+            .put("process", JSONObject()
+                .put("terminal", false)
+                .put("user", JSONObject().put("uid", 0).put("gid", 0))
+                .put("args", JSONArray(listOf("/bin/busybox") + appletArgs))
+                .put("env", JSONArray(listOf("PATH=/bin")))
+                .put("cwd", "/"))
+            .put("mounts", mounts)
+            .put("linux", JSONObject().put("namespaces", namespaces))
+            .toString()
     }
 
     private fun append(line: String) {

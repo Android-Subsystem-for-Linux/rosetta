@@ -1,13 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- worker 槽位服务由 KSP 生成；gateway 是对外接入点。 -->
+<!-- worker 槽位服务由 KSP 生成(exported=false);supervisor 是唯一 FGS 与
+     唯一导出入口(shell runsc 门铃需要 exported=true)。 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
-    <!-- 获得用户授权的客户端可连接会话入口。 -->
-    <permission
-        android:name="com.github.rosetta.permission.ADMIN"
-        android:protectionLevel="dangerous"
-        android:label="@string/rosetta_admin_perm_label"
-        android:description="@string/rosetta_admin_perm_desc" />
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
@@ -18,18 +12,13 @@
     <application>
         <property
             android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-            android:value="运行用户启动的 Linux 容器工作进程，承载 gVisor 内核、文件服务和 arm64 客体执行，直到容器结束" />
+            android:value="运行用户启动的 Linux 容器工作进程,承载 gVisor 内核、文件服务和 arm64 客体执行,直到容器结束" />
 
         <service
-            android:name=".GatewayService"
-            android:process=":gateway"
+            android:name=".SupervisorService"
+            android:process=":supervisor"
             android:exported="true"
-            android:foregroundServiceType="specialUse"
-            android:permission="com.github.rosetta.permission.ADMIN">
-            <intent-filter>
-                <action android:name="com.github.rosetta.ADMIN" />
-            </intent-filter>
-        </service>
+            android:foregroundServiceType="specialUse" />
     </application>
 
 </manifest>

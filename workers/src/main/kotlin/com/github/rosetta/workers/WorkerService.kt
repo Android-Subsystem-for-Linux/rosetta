@@ -1,16 +1,24 @@
-/* KSP 为每个槽位生成独立 Service；Go 的阻塞入口在 IO 线程运行。 */
+/* KSP 为每个槽位生成独立 Service。worker 不 FGS、不自持:
+ * 全部启动输入经 bind Intent extras(SpawnParams)一次交付;
+ * onBind 立即返回角色 stub,native init 在 Dispatchers.IO(init-latch);
+ * 自终结合同:角色终结路径 stopSelf + killProcess。 */
 package com.github.rosetta.workers
 
 import android.content.Intent
+import android.os.IBinder
 import android.util.Log
 import com.github.rosetta.annotations.RosettaProcess
-import com.github.rosetta.gobind.bind.Bind
-import com.github.rosetta.gobind.bind.Worker
+import com.github.rosetta.workers.parcel.ContainerInfo
+import com.github.rosetta.workers.parcel.MountResult
+import com.github.rosetta.workers.parcel.MountSpec
+import com.github.rosetta.workers.parcel.SentryState
+import com.github.rosetta.workers.parcel.SpawnParams
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 @RosettaProcess(count = 512, name = "worker")
 abstract class WorkerService : RosettaService() {
@@ -18,104 +26,109 @@ abstract class WorkerService : RosettaService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
-    private var worker: Worker? = null
+    private var roleBinder: IBinder? = null
 
-    /** 本槽终身锁(owner 标记;进程寿命 = 锁寿命,内核释放即死讯)。 */
-    @Volatile
-    private var slotLock: SlotStore.SlotLock? = null
-
-    override fun onCreate() {
-        super.onCreate()
-        /* 寿命自持(认领承重件):bind 创建的服务随认领者解绑/死亡
-         * 被系统销毁——自起转 started 态,寿命与一切 binder 解耦。
-         * 主线程只做 FGS 事务。 */
-        startService(Intent(this, javaClass))
-        startFgs("worker", ID)
-    }
-
-    /** 胜者回调(首个 onBind,唯一一次):写内容文件 → 自锁本槽
-     * → boot 角色。Go 全链离主线程(IO 协程)。 */
-    override fun onCreatorAssigned(attrs: RoleAttrs) {
-        val slot = ownSlot()
-        if (slot < 0) {
-            Log.e(TAG, "槽号自证失败(类名 ${javaClass.simpleName})——孤儿即退")
-            android.os.Process.killProcess(android.os.Process.myPid())
-            return
+    override fun onBind(intent: Intent?): IBinder? {
+        roleBinder?.let { return it }
+        @Suppress("DEPRECATION")
+        val params = intent?.getParcelableExtra<SpawnParams>(SupervisorHost.EXTRA_SPAWN_PARAMS)
+            ?: run {
+                Log.w(TAG, "onBind 缺 SpawnParams——非 supervisor 来源,拒绝")
+                return null
+            }
+        val binder: IBinder = when (params.role) {
+            SpawnParams.ROLE_SENTRY -> SentryStub(::selfTerminate)
+            SpawnParams.ROLE_EXECUTOR -> AddressSpaceStub(::selfTerminate)
+            SpawnParams.ROLE_GOFER -> GoferStub()
+            else -> {
+                Log.e(TAG, "未知角色 ${params.role}")
+                return null
+            }
         }
+        roleBinder = binder
+        Log.i(TAG, "槽 ${ownSlot()} 装配 role=${params.role} worker=${params.workerId}")
         scope.launch {
-            /* 引导卡住时退出，内核会释放所有权锁。 */
-            val bootDone = kotlinx.coroutines.CompletableDeferred<Unit>()
-            scope.launch {
-                val ok = kotlinx.coroutines.withTimeoutOrNull(30_000L) {
-                    bootDone.await(); true
-                } ?: false
-                if (!ok) {
-                    Log.w(TAG, "boot 30s 未成(槽 $slot role=${attrs.role})——楔死自收")
-                    android.os.Process.killProcess(android.os.Process.myPid())
-                }
-            }
-            try {
-            SlotStore.init(filesDir)
-            val lock = SlotStore.tryOwnerLock(slot)
-            if (lock == null) {
-                Log.w(TAG, "槽 $slot 已有所有者，当前进程退出")
-                android.os.Process.killProcess(android.os.Process.myPid())
-                return@launch
-            }
-            slotLock = lock
-            // 所有权锁先于内容文件：认领者只会读到已接管的进程。
-            SlotStore.writeContent(slot, SlotContent.newBuilder()
-                .setRequestId(attrs.requestId)
-                .setRole(attrs.role)
-                .setContainerId(attrs.containerId)
-                .setPid(android.os.Process.myPid())
-                .build())
-            Log.i(TAG, "槽 $slot 已接管，装配 role=${attrs.role}")
-            val workerId = Bind.newWorkerID()
-            startSpawnServer("rosetta.spawn.$workerId")
-            /* 角色参数由首次 bind 的 extras 传入 Go；槽号只在本层使用。 */
-            val w = Bind.newWorker(
-                dataDir.absolutePath, cacheDir.absolutePath, workerId,
-                attrs.role, attrs.containerId,
-                attrs.sentryEndpoint, attrs.nonce, attrs.rootPath,
-            )
-            worker = w
-            bootDone.complete(Unit)
-            /* 角色服务循环与该 Service 进程同寿命。 */
-            try {
-                w.serve()
-            } catch (e: Exception) {
-                Log.w(TAG, "角色服务终止: ${e.message}")
-            } finally {
-                // gofer 的全部连接正常关闭也会让 Serve 返回；所有
-                // 返回路径都结束本 Service PID 并释放所有权锁。
-                android.os.Process.killProcess(android.os.Process.myPid())
-            }
-            } catch (t: Throwable) {
-                /* boot 段(写内容/自锁/gomobile 句柄)异常同律:安静
-                 * 自收(见 serve 段注)。 */
-                Log.w(TAG, "boot 不遂,安静自收: $t")
-                android.os.Process.killProcess(android.os.Process.myPid())
+            /* native init 永不在主线程(线程纪律)。阶段 2 骨架:
+             * 只完成 .so 加载;角色真逻辑阶段 3(sentry/gofer)/阶段 4(executor)。 */
+            runCatching {
+                System.loadLibrary(
+                    if (params.role == SpawnParams.ROLE_EXECUTOR) "a64shim" else "gojni"
+                )
+            }.onFailure {
+                Log.e(TAG, "加载 native 库失败: $it——安静自收")
+                selfTerminate()
             }
         }
+        return binder
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int =
-        START_NOT_STICKY // 唯一来源 = onCreate 自起;禁 redelivery
+    /** 自终结合同:角色终结(detach/stop/失败)即安静收场。 */
+    internal fun selfTerminate() {
+        Log.i(TAG, "槽 ${ownSlot()} 自终结合同履行")
+        stopSelf()
+        scope.cancel()
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }
+
+    /** 本实例槽号 = KSP 子类序号(ProcessN → N)。 */
+    private fun ownSlot(): Int =
+        javaClass.simpleName.removePrefix("Process").toIntOrNull() ?: -1
 
     override fun onDestroy() {
         scope.cancel()
         super.onDestroy()
-        // FGS 已失效时停止客体执行，进程退出会释放本槽所有权锁。
-        android.os.Process.killProcess(android.os.Process.myPid())
     }
-
-    /** 本实例槽号 = KSP 子类序号(ProcessN → N;实例自证,无 /proc)。 */
-    private fun ownSlot(): Int =
-        javaClass.simpleName.removePrefix("Process").toIntOrNull() ?: -1
 
     companion object {
         private const val TAG = "WorkerService"
-        private const val ID = 0x7200
+    }
+}
+
+/* —— 角色 stub(阶段 2 骨架:接口形状就位,真逻辑阶段 3/4 接入)—— */
+
+private class SentryStub(private val terminate: () -> Unit) : ISentry.Stub() {
+    @Volatile
+    private var session: ISentrySession? = null
+
+    override fun attach(session: ISentrySession): SentryState {
+        this.session = session
+        // TODO(阶段3): 按 SpawnParams.specJson 建内核运行时(stage)。
+        return SentryState(ContainerInfo.STATE_CREATED, 0)
+    }
+
+    override fun start(stdio: Array<android.os.ParcelFileDescriptor?>) {
+        // TODO(阶段3): 启动容器 init,stdio 落位。
+    }
+
+    override fun pause() {}
+    override fun resume() {}
+    override fun signal(signo: Int) {}
+
+    override fun stop() {
+        terminate()
+    }
+
+    override fun state(): SentryState = SentryState(ContainerInfo.STATE_CREATED, 0)
+
+    override fun exec(argv: Array<String>, stdio: Array<android.os.ParcelFileDescriptor?>): IExecSession {
+        throw UnsupportedOperationException("exec 阶段 3 接入")
+    }
+}
+
+private class AddressSpaceStub(private val terminate: () -> Unit) : IAddressSpace.Stub() {
+    override fun attach(systrapFds: Array<android.os.ParcelFileDescriptor>): Long {
+        // TODO(阶段4): uniffi 直起 worker 运行时并回报真实容量。
+        return 1L shl 40
+    }
+
+    override fun detach() {
+        terminate()
+    }
+}
+
+private class GoferStub : IGofer.Stub() {
+    override fun attachMounts(sources: MutableList<MountSpec>): Array<MountResult> {
+        // TODO(阶段3): LISAFS 服务与 socketpair 端点。
+        return emptyArray()
     }
 }
