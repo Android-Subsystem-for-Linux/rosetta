@@ -96,6 +96,9 @@ func (s *Supervisor) RecoverList() (string, error) {
 		}
 		out = append(out, e)
 	}
+	if out == nil {
+		out = []entry{}
+	}
 	buf, err := json.Marshal(out)
 	return string(buf), err
 }
