@@ -129,6 +129,12 @@ func (s *Supervisor) MarkWorkerPid(workerID string, pid int64) error {
 	return s.store.setWorkerPid(context.Background(), workerID, int(pid))
 }
 
+// PidAliveOwned 报告 pid 是否被存活 worker 行持有(pid 复用第二层防护)。
+func (s *Supervisor) PidAliveOwned(pid int64) bool {
+	owned, err := s.store.pidOwnedByLiveWorker(context.Background(), int(pid))
+	return err == nil && owned
+}
+
 // PidOfSlot/PidOfWorker 供 Kotlin 在 killSlot/killWorker 前取台账 pid。
 func (s *Supervisor) PidOfSlot(slot int64) int64 {
 	pid, err := s.store.pidOfSlot(context.Background(), int(slot))

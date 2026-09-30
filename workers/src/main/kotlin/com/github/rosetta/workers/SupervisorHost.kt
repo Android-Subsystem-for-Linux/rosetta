@@ -125,6 +125,11 @@ class SupervisorHost(private val context: Context) {
             Log.w(TAG, "pid $pid 进程名 $name 非本包,拒绝强杀(pid 复用防护)")
             return
         }
+        /* pid 可能已被 OS 复用给本包另一世代的存活 worker:台账说了算。 */
+        if (supervisor.pidAliveOwned(pid.toLong())) {
+            Log.i(TAG, "pid $pid ($name) 属存活 worker,跳过(pid 复用)")
+            return
+        }
         Log.i(TAG, "处死台账 pid=$pid ($name)")
         runCatching { Process.killProcess(pid) }
     }

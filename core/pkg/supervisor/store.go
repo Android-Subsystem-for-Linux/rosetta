@@ -353,6 +353,16 @@ func (s *store) forceContainerState(ctx context.Context, id string, status int, 
 	return nil
 }
 
+// pidOwnedByLiveWorker 报告该 pid 当前是否由某个存活 worker 行持有
+// (pid 复用防护的第二层:/proc 校名只能认出"是本包",认不出"是本包
+// 另一世代的 worker"——并发容器高频轮换时 OS 会复用 pid)。
+func (s *store) pidOwnedByLiveWorker(ctx context.Context, pid int) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(1) FROM workers WHERE pid = ? AND state <> 2`, pid).Scan(&n)
+	return n > 0, err
+}
+
 func (s *store) deleteContainer(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM containers WHERE id = ?`, id)
 	return err
