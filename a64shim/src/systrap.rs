@@ -183,21 +183,32 @@ impl QueueView {
         // register_thread has already counted this thread as active. The count
         // remains active across complete() and the next call to wait_next().
         while !stop.load(Ordering::Acquire) {
+            /* 短自旋窗:ping-pong 场景 sentry 处理 syscall 的 ~µs 级时延内
+             * 线程保持旋转,省下 futex 睡眠/唤醒的调度往返(约百 µs 级,
+             * 是 getpid 206µs 的主要构成)。上限后仍睡,空闲不烧 CPU。 */
+            let spin_deadline = cputicks() + spin_ticks();
             self.spinning_threads().fetch_add(1, Ordering::AcqRel);
-            match self.try_take(thread_id) {
-                Ok(Some(ctx)) => {
-                    self.spinning_threads().fetch_sub(1, Ordering::AcqRel);
-                    self.drain_wakeup_if_pending();
-                    return Ok(Some(ctx));
+            loop {
+                match self.try_take(thread_id) {
+                    Ok(Some(ctx)) => {
+                        self.spinning_threads().fetch_sub(1, Ordering::AcqRel);
+                        self.drain_wakeup_if_pending();
+                        return Ok(Some(ctx));
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        self.spinning_threads().fetch_sub(1, Ordering::AcqRel);
+                        self.active_threads().fetch_sub(1, Ordering::AcqRel);
+                        return Err(err);
+                    }
                 }
-                Ok(None) => {}
-                Err(err) => {
-                    self.spinning_threads().fetch_sub(1, Ordering::AcqRel);
-                    self.active_threads().fetch_sub(1, Ordering::AcqRel);
-                    return Err(err);
+                if cputicks() >= spin_deadline || stop.load(Ordering::Acquire) {
+                    break;
                 }
+                core::hint::spin_loop();
             }
             self.spinning_threads().fetch_sub(1, Ordering::AcqRel);
+            // 保留原有的失活复查/睡眠路径(对齐上游:睡眠前复查一次)。
             self.active_threads().fetch_sub(1, Ordering::AcqRel);
             // Recheck after becoming inactive. This closes the race with a
             // sentry add that observed an active worker and did not kick us.
@@ -265,6 +276,12 @@ impl QueueView {
 #[inline]
 fn cputicks() -> u64 {
     crate::arch::cntvct()
+}
+
+/// 自旋窗时长:100µs(以 cntfrq 折算);OnceLock 只读一次寄存器。
+fn spin_ticks() -> u64 {
+    static TICKS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *TICKS.get_or_init(|| crate::arch::cntfrq() / 10_000)
 }
 
 pub(crate) fn futex_wait(addr: *mut u32, expected: u32) -> i64 {

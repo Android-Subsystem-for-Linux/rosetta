@@ -31,6 +31,15 @@ pub(crate) fn read_x18() -> u64 {
     value
 }
 
+/// 读 cntfrq_el0(计数器频率,Hz)。
+#[inline(always)]
+pub(crate) fn cntfrq() -> u64 {
+    let value: u64;
+    // SAFETY: mrs 只读本线程可见的计数器频率寄存器。
+    unsafe { core::arch::asm!("mrs {value}, cntfrq_el0", value = out(reg) value, options(nomem, nostack)) };
+    value
+}
+
 /// 读 cntvct_el0(虚拟计数器;故障路径计时)。
 #[inline(always)]
 pub(crate) fn cntvct() -> u64 {

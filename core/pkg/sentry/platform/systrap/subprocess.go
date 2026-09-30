@@ -882,6 +882,10 @@ func (s *subprocess) switchToApp(c *platformContext, ac *arch.Context64) (isSysc
 		s.incAwakeContexts()
 	}
 	ctx.setState(sysmsg.ContextStateNone)
+	/* Signo 是 stub→sentry 的单向请求通道,上行被读取后即为已消费;
+	 * 重发前清零,否则一次故障后该字段粘住,worker 侧的快路径
+	 * 判定(can_resume_same 的 signo==0)永久失效。 */
+	ctx.shared.Signo = 0
 	if s.worker != nil {
 		// 宿主 worker 沿用共享队列和 futex 握手，由执行端唤醒状态字。
 		ctx.disableSentryFastPath()

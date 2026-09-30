@@ -1,6 +1,6 @@
 //! 客体 SVC callout:现场上行 sentry,同上下文可直返。
 
-use core::{ffi::c_void, ptr};
+use core::{ffi::c_void, ptr, sync::atomic::{AtomicU64, Ordering}};
 
 use super::{NZCV_MASK, WorkerRuntime, fatal};
 use super::thread::current_thread;
@@ -81,6 +81,32 @@ pub(super) unsafe extern "C" fn on_syscall(
     }
 }
 
+// 常驻低开销计数器(优化验收口径):快路径命中与逐字段未命中,
+// 每 65536 次判定吐一次 logcat。
+static RESUME_HITS: AtomicU64 = AtomicU64::new(0);
+static RESUME_MISS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+
+fn resume_stats(hit: bool, miss_index: usize) {
+    if hit {
+        RESUME_HITS.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    RESUME_MISS[miss_index].fetch_add(1, Ordering::Relaxed);
+    let total = RESUME_HITS.load(Ordering::Relaxed)
+        + RESUME_MISS.iter().map(|c| c.load(Ordering::Relaxed)).sum::<u64>();
+    if total % 65536 == 0 {
+        let names = ["pc", "sp", "pstate", "regs", "tls", "signo", "interrupt", "fpsr", "fpcr", "vec"];
+        let mut detail = std::string::String::new();
+        for (i, c) in RESUME_MISS.iter().enumerate() {
+            let n = c.load(Ordering::Relaxed);
+            if n != 0 {
+                detail.push_str(&format!(" {}={}", names[i], n));
+            }
+        }
+        log::info!("resume_same: hits={} miss:{}", RESUME_HITS.load(Ordering::Relaxed), detail);
+    }
+}
+
 fn can_resume_same(
     shared: &abi::thread_context,
     before: &RosettaSyscallFrame,
@@ -90,21 +116,30 @@ fn can_resume_same(
     fpcr: u32,
     tls: u64,
 ) -> bool {
-    if shared.ptregs.pc != next_pc
-        || shared.ptregs.sp != before.sp
-        || shared.ptregs.pstate != pstate
-        || shared.ptregs.regs[1..] != before.x[1..]
-        || shared.tls != tls
-        || shared.signo != 0
-        || shared.interrupt != 0
-        || shared.fpstate[..4] != fpsr.to_le_bytes()
-        || shared.fpstate[4..8] != fpcr.to_le_bytes()
-    {
-        return false;
-    }
-    before
-        .v
-        .iter()
-        .enumerate()
-        .all(|(index, vector)| shared.fpstate[8 + index * 16..8 + (index + 1) * 16] == *vector)
+    let miss = if shared.ptregs.pc != next_pc {
+        0
+    } else if shared.ptregs.sp != before.sp {
+        1
+    } else if shared.ptregs.pstate != pstate {
+        2
+    } else if shared.ptregs.regs[1..] != before.x[1..] {
+        3
+    } else if shared.tls != tls {
+        4
+    } else if shared.signo != 0 {
+        5
+    } else if shared.interrupt != 0 {
+        6
+    } else if shared.fpstate[..4] != fpsr.to_le_bytes() {
+        7
+    } else if shared.fpstate[4..8] != fpcr.to_le_bytes() {
+        8
+    } else if !before.v.iter().enumerate().all(|(index, vector)| shared.fpstate[8 + index * 16..8 + (index + 1) * 16] == *vector) {
+        9
+    } else {
+        resume_stats(true, 0);
+        return true;
+    };
+    resume_stats(false, miss);
+    false
 }

@@ -100,6 +100,7 @@ unsafe fn rmw_sizes() {
         ("rmw_64k", 64usize << 10, 200u64),
         ("rmw_256k", 256usize << 10, 50),
         ("rmw_1m", 1usize << 20, 12),
+        ("rmw_16m", 16usize << 20, 2),
     ] {
         let el = rmw(bytes, passes);
         println!("{} {}", name, el);
@@ -165,6 +166,12 @@ fn main() {
             println!("fork_loop {}", t.elapsed().as_nanos());
             return;
         }
+        /* rmw16:只跑 16MB 足迹 RMW(P1 病理复现) */
+        Some("rmw16") => unsafe {
+            let el = rmw(16 << 20, 2);
+            println!("rmw_16m {el}");
+            return;
+        },
         /* forkraw:单次 clone+wait4 即退出(最小复现) */
         Some("forkraw") => unsafe {
             eprintln!("forkraw: clone…");
