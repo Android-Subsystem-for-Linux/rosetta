@@ -12,6 +12,70 @@ use std::{
 
 use crate::cbinding::gum;
 
+/// 本模块(liba64shim)的可执行映射区间,dl_iterate_phdr 实测取 PT_LOAD
+/// 最小地址到最大端点。失败返回 None——排除不了时系统照旧可用,但失去
+/// 对 Gum 内部再入递归的防护(见 Stalker::new 的注释)。
+fn own_module_range() -> Option<gum::GumMemoryRange> {
+    use std::sync::atomic::AtomicU64;
+
+    static LO: AtomicU64 = AtomicU64::new(0);
+    static HI: AtomicU64 = AtomicU64::new(0);
+    extern "C" fn on_phdr(
+        info: *mut libc::dl_phdr_info,
+        _size: libc::size_t,
+        _data: *mut c_void,
+    ) -> libc::c_int {
+        let info = unsafe { &*info };
+        if info.dlpi_addr == 0 {
+            return 0; // 主映像跳过;本 so 必有非零基址
+        }
+        #[allow(function_casts_as_integer)]
+        let marker = own_module_range as usize as u64;
+        let base = info.dlpi_addr as u64;
+        // 先判定该模块是否包含本函数(任一 PT_LOAD 覆盖 marker),
+        // 是则取该模块全部 PT_LOAD 的总跨度。
+        let mut mine = false;
+        for i in 0..info.dlpi_phnum {
+            let ph = unsafe { &*info.dlpi_phdr.add(i as usize) };
+            if ph.p_type == libc::PT_LOAD {
+                let lo = base + ph.p_vaddr as u64;
+                let hi = lo + ph.p_memsz as u64;
+                if lo <= marker && marker < hi {
+                    mine = true;
+                    break;
+                }
+            }
+        }
+        if !mine {
+            return 0;
+        }
+        let mut lo_min = u64::MAX;
+        let mut hi_max = 0u64;
+        for i in 0..info.dlpi_phnum {
+            let ph = unsafe { &*info.dlpi_phdr.add(i as usize) };
+            if ph.p_type == libc::PT_LOAD {
+                let lo = base + ph.p_vaddr as u64;
+                let hi = lo + ph.p_memsz as u64;
+                lo_min = lo_min.min(lo);
+                hi_max = hi_max.max(hi);
+            }
+        }
+        LO.store(lo_min, Ordering::Relaxed);
+        HI.store(hi_max, Ordering::Relaxed);
+        1
+    }
+    unsafe { libc::dl_iterate_phdr(Some(on_phdr), core::ptr::null_mut()) };
+    let lo = LO.load(Ordering::Relaxed);
+    let hi = HI.load(Ordering::Relaxed);
+    if lo == 0 || hi <= lo {
+        return None;
+    }
+    Some(gum::GumMemoryRange {
+        base_address: lo,
+        size: hi - lo,
+    })
+}
+
 mod exclusive;
 pub(crate) mod fault_sites;
 pub mod memory;
@@ -281,6 +345,17 @@ impl Stalker {
             .cast_mut()
             .cast::<c_void>();
         let gum = NonNull::new(unsafe { gum::gum_stalker_new() })?;
+        /* 把本模块(Gum 运行时+rust 执行端,静态同链一个 so)从 follow
+         * 中排除:follow 的线程进入该域时回原生执行。不排除的话,
+         * invalidate→recompile 路径上的 Gum 内部调用(write_prolog 助手、
+         * 拦截器懒初始化、模块枚举)会再次进入 stalker 记账,形成
+         * write_prolog↔enumerate_modules 四帧无限递归——fork 风暴的
+         * invalidation 下实测发生,持有者线程栈 FP 链周期循环、ctx 永不
+         * 归还(2026-10-01 ptrace 活体取证)。翻译码在独立分配区、客体
+         * 入口在 guest 窗口,均不在本域内,不受影响。 */
+        if let Some(range) = own_module_range() {
+            unsafe { gum::gum_stalker_exclude(gum.as_ptr(), &range) };
+        }
         let transformer = NonNull::new(unsafe {
             gum::gum_stalker_transformer_make_from_callback(Some(stalker::transform), data, None)
         });

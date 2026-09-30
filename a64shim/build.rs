@@ -86,6 +86,8 @@ fn main() {
         .allowlist_function("gum_init_embedded")
         .allowlist_function("gum_stalker_is_supported")
         .allowlist_function("gum_stalker_new")
+        .allowlist_function("gum_stalker_exclude")
+        .allowlist_type("GumMemoryRange")
         .allowlist_function("gum_stalker_set_code_address_mapping")
         .allowlist_function("gum_stalker_set_code_address_fault_observer")
         .allowlist_function("gum_stalker_set_code_address_validator")
