@@ -208,6 +208,89 @@ pub fn run_block() -> i32 {
     0
 }
 
+/// 临时复现(P0):真实 fault 块 adrp+ldr q0[base,#0x330] 的翻译产物。
+const F128_WORDS: &[u32] = &[
+    0xd0ff_fcc8, // adrp x8, 0x201000(相对自身 pc)
+    0x3dc0_cd00, // ldr q0, [x8, #0x330]
+    0x9101_c3ff, // add sp, sp, #0x70
+    0xd65f_03c0, // ret
+];
+
+pub fn run_f128_repro() -> i32 {
+    let Some(stalker) = Stalker::new(Some(dummy_handler), ptr::null_mut()) else {
+        return -1;
+    };
+    let state = &*stalker._state;
+    let native_base: u64 = 0x1000_0000_0000;
+    state.code_logical_base.store(0, Ordering::Release);
+    state.code_native_base.store(native_base, Ordering::Release);
+    state.code_mapping_size.store(1u64 << 44, Ordering::Release);
+    state.guest_lo.store(0, Ordering::Release);
+    state.guest_hi.store(1u64 << 44, Ordering::Release);
+    static BAD: AtomicU64 = AtomicU64::new(0);
+    BAD_GUEST_ADDRESS.with(|slot| slot.set(ptr::addr_of!(BAD) as u64));
+    LOGICAL_SP.with(|slot| slot.set(0x3fff_fff0));
+    let mut handle = 0usize;
+    if unsafe { cs::cs_open(cs::CS_ARCH_ARM64, cs::CS_MODE_ARM, &mut handle) } != 0 {
+        return -2;
+    }
+    unsafe { cs::cs_option(handle, cs::CS_OPT_DETAIL, cs::CS_OPT_ON) };
+    #[repr(align(16))]
+    struct Buf([u8; 65536]);
+    let mut buffer = Box::new(Buf([0u8; 65536]));
+    let writer = unsafe { gum::gum_arm64_writer_new(buffer.0.as_mut_ptr().cast()) };
+    if writer.is_null() {
+        return -3;
+    }
+    let mut run = memory::RunState::default();
+    for (i, word) in F128_WORDS.iter().enumerate() {
+        let bytes = word.to_le_bytes();
+        let mut insn: *mut gum::cs_insn = ptr::null_mut();
+        let count = unsafe {
+            cs::cs_disasm(handle, bytes.as_ptr(), 4, native_base + (i * 4) as u64, 1, &mut insn)
+        };
+        if count != 1 || insn.is_null() {
+            println!("f128块[{i}] word={word:#010x}: 解码失败");
+            continue;
+        }
+        let instruction = unsafe { &*insn };
+        let translated = unsafe { memory::rewrite(writer, state, instruction, *word, &mut run) };
+        if !translated {
+            if run.is_active() && !memory::verbatim_run_safe(*word, run.base()) {
+                run.flush(writer);
+            }
+            unsafe { gum::gum_arm64_writer_put_instruction(writer, *word) };
+            println!("f128块[{i}] word={word:#010x} 原样");
+        } else {
+            println!("f128块[{i}] word={word:#010x} 已变换");
+        }
+        unsafe { cs::cs_free(insn, 1) };
+    }
+    run.flush(writer);
+    unsafe {
+        gum::gum_arm64_writer_flush(writer);
+        let len = gum::gum_arm64_writer_offset(writer);
+        println!("f128块产物 {len} 字节:");
+        for off in (0..len).step_by(4) {
+            let w = u32::from_le_bytes(buffer.0[off as usize..off as usize + 4].try_into().unwrap());
+            let mut insn: *mut gum::cs_insn = ptr::null_mut();
+            let n = cs::cs_disasm(handle, buffer.0[off as usize..off as usize + 4].as_ptr(), 4, off as u64, 1, &mut insn);
+            if n == 1 && !insn.is_null() {
+                let oi = &*insn;
+                let mnemonic = core::ffi::CStr::from_ptr(oi.mnemonic.as_ptr()).to_string_lossy();
+                let ops = core::ffi::CStr::from_ptr(oi.op_str.as_ptr()).to_string_lossy();
+                println!("  {off:04x}: {w:#010x}  {mnemonic} {ops}");
+                cs::cs_free(insn, 1);
+            } else {
+                println!("  {off:04x}: {w:#010x}  (数据)");
+            }
+        }
+        gum::gum_arm64_writer_unref(writer);
+        cs::cs_close(&mut handle);
+    }
+    0
+}
+
 // ---------------- 执行级验证 ----------------
 //
 // dump 只证明产物"长得像";执行级验证把翻译产物拷进可执行页,以受控

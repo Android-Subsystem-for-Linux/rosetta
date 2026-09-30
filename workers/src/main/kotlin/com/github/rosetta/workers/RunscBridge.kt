@@ -187,6 +187,7 @@ class RunscBridge(
         val relay = stdioRelay(input, output)
         return try {
             container.start(relay.stdio)
+            relay.peerGone = { runCatching { container.delete() } }
             val exitLatch = CountDownLatch(1)
             val code = AtomicInteger(-1)
             container.addListener(object : IContainerListener.Stub() {
@@ -222,16 +223,22 @@ class RunscBridge(
 
     private class StdioRelay(
         val stdio: Array<ParcelFileDescriptor?>,
-        val pumps: List<Thread>,
-    )
+        val pumps: MutableList<Thread>,
+    ) {
+        /* runsc 客户端消失(TCP 断开)时的兜底:杀死容器,解开 exitLatch
+         * 等待——否则容器随挂死的桥永久泄漏。 */
+        @Volatile
+        var peerGone: () -> Unit = {}
+    }
 
     private fun stdioRelay(input: DataInputStream, output: DataOutputStream): StdioRelay {
         val stdin = ParcelFileDescriptor.createPipe()
         val stdout = ParcelFileDescriptor.createPipe()
         val stderr = ParcelFileDescriptor.createPipe()
+        val relay = StdioRelay(arrayOf(stdin[0], stdout[1], stderr[1]), mutableListOf())
         /* guest stdin:帧 → 管道写端。 */
-        Thread({
-            runCatching {
+        val stdinPump = Thread({
+            val alive = runCatching {
                 while (true) {
                     val (kind, payload) = readFrame(input)
                     when (kind) {
@@ -241,12 +248,16 @@ class RunscBridge(
                         else -> return@Thread
                     }
                 }
-            }.also { runCatching { stdin[1].close() } }
+                @Suppress("UNREACHABLE_CODE")
+                true
+            }.getOrDefault(false)
+            runCatching { stdin[1].close() }
+            /* 读到 EOF/错误且非主动 StdinEof:客户端已死。 */
+            if (!alive) relay.peerGone()
         }, "runsc-stdin").apply { isDaemon = true; start() }
         /* guest stdout/stderr:管道读端 → 帧;句柄留给调用方 join。 */
-        val pumps = mutableListOf<Thread>()
         fun pump(pipe: ParcelFileDescriptor, kind: Int) {
-            pumps += Thread({
+            relay.pumps.add(Thread({
                 runCatching {
                     val reader = ParcelFileDescriptor.AutoCloseInputStream(pipe)
                     val buf = ByteArray(16 * 1024)
@@ -256,11 +267,11 @@ class RunscBridge(
                         writeFrame(output, kind, buf.copyOf(n))
                     }
                 }
-            }, "runsc-out-$kind").apply { isDaemon = true; start() }
+            }, "runsc-out-$kind").apply { isDaemon = true; start() })
         }
         pump(stdout[0], FRAME_STDOUT)
         pump(stderr[0], FRAME_STDERR)
-        return StdioRelay(arrayOf(stdin[0], stdout[1], stderr[1]), pumps)
+        return relay
     }
 
     private fun closeStdio(stdio: Array<ParcelFileDescriptor?>) {

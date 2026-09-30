@@ -15,6 +15,8 @@ import com.github.rosetta.workers.parcel.MountSpec
 import org.json.JSONArray
 import org.json.JSONObject
 
+private const val TAG = "WorkerHost"
+
 class WorkerHost(
     private val session: ISentrySession,
     onSupervisorLost: () -> Unit,
@@ -41,9 +43,7 @@ class WorkerHost(
         } finally {
             fds.forEach { runCatching { it.close() } }
         }
-        runCatching { info.space().asBinder().linkToDeath({ onPeerDead() }, 0) }
-            .onFailure { Log.w(TAG, "地址空间 linkToDeath 装配失败: $it") }
-        return AddressSpaceProxyImpl(info)
+        return AddressSpaceProxyImpl(info, onPeerDead)
     }
 
     override fun spawnGofer(): GoferProxy {
@@ -57,15 +57,28 @@ class WorkerHost(
         session.containerExited(code.toInt())
     }
 
-    companion object {
-        private const val TAG = "WorkerHost"
-    }
 }
 
 private class AddressSpaceProxyImpl(
     private val info: AddressSpaceInfo,
+    private val onPeerDead: () -> Unit,
 ) : AddressSpaceProxy {
+    /* 正常拆除由本侧发起(detach);此后的对端死亡是预期内的。
+     * 只有"未 detach 先死"(崩溃/fatal)才上报停容器——否则 guest
+     * fork 子进程的正常退出会被误判成地址空间崩塌。 */
+    @Volatile
+    private var detached = false
+
+    init {
+        runCatching {
+            info.space().asBinder().linkToDeath({
+                if (!detached) onPeerDead()
+            }, 0)
+        }.onFailure { Log.w(TAG, "地址空间 linkToDeath 装配失败: $it") }
+    }
+
     override fun detach() {
+        detached = true
         info.space().detach()
     }
 

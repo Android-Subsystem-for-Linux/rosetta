@@ -15,7 +15,7 @@ interface IAddressSpace {
      * linkToDeath,不会二次 attach。fd 所有权随 transact 移交。 */
     AttachResult attach(in ParcelFileDescriptor[] systrapFds);
 
-    /* 拆除地址空间(停线程、释上下文),随后进入自终结合同;
-     * linkToDeath 做崩溃兜底。 */
-    void detach();
+    /* 拆除地址空间(停线程、释上下文),随后进程即自杀——oneway:
+     * 回复可能永远写不出(进程先死),调用方不得等待。 */
+    oneway void detach();
 }

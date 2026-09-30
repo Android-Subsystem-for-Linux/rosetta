@@ -139,6 +139,7 @@ impl QueueView {
             if id > abi::MAX_GUEST_CONTEXTS {
                 return Err(Error::Queue("systrap context ID 越界"));
             }
+            crate::rt::diag_take(thread_id, id);
             let ptr = unsafe {
                 self.contexts
                     .as_ptr()
@@ -224,6 +225,7 @@ impl QueueView {
             return Err(Error::Queue("不支持的 systrap 上行状态"));
         }
         let ptr = slot.ptr.as_ptr();
+        crate::rt::diag_complete(thread_id, state, ptr);
         self.active_contexts().fetch_sub(1, Ordering::AcqRel);
         unsafe { AtomicU32::from_ptr(core::ptr::addr_of_mut!((*ptr).last_thread_id)) }
             .store(thread_id, Ordering::Release);

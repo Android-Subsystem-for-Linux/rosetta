@@ -30,3 +30,30 @@
 - ContainerState 中 created→running 迁移偶见 state 查询仍回 created(不影响执行,属台账对齐)。
 - 探针 JNI 随迁:tests/gum_fgs_probe 的 stageGumProbeNative 与 README 要改到 a64shim-probes crate 的 cdylib(探针剥离完成后)。
 - core/pkg/sentry/platform/systrap/worker_probe.go(rosetta_probe tag)已删,阶段 5 探针治理时在 probes crate 里重建。
+
+## P0 调查中途证据链(2026-09-30,fork_loop 挂起,未结案)
+
+**复现**:`/bin/a64bench fork_loop`(先跑完各维度再 fork ×5)。现象:x64 直通(busybox id)正常;fork_loop 卡死(父进程 clone 后不前进,或首个 println 卡死)。
+
+**已排除/已修复(审查批次附带)**:
+- 我引入的 B3b 误杀(linkToDeath 不区分正常 detach 与崩溃,fork 子进程正常退出 → 误停容器)——已修(detached 门 + oneway detach),非 P0 本体。
+- runsc 桥客户端消失不收割容器(超时杀 runsc 后容器泄漏)——已修(peerGone→delete)。
+
+**现场证据**(全链路打点:rust diag.take/complete/fault + sentry mapFileFD/FAULT 接收 + SIGUSR2 goroutine 转储):
+1. fork 的子进程侧完整正常:executor 拉起→first-pickup→子任务 _exit→AS 释放→自终结,槽位复用轮转正常(worker3/4 交替)。
+2. 父进程侧:clone 返回后首个 println 永久卡住。executor 8 线程轮转重复 take 同一 ctx(~131/s),guest pc 冻结在 println/machinery 段(0x266468 stur、0x267a9c ldr q0 等),全部以 SIGSEGV data-abort(WnR=1)complete 回 sentry。
+3. **映射不覆盖故障**:sentry 反复 mapFileFD [0x289000,0x28b000) RO(prot=0x1),而故障页(该轮 0x28a330/另一轮 0x28d000)在其外;executor /proc/maps 实证故障页保持 PROT_NONE 底板。
+4. **指令意图与运行时不符**:故障指令 `adrp x8,0x201000; ldr q0,[x8,#0x330]`(a64bench 0x267a98 块,编译器 builtins f128)意图访问 0x201330(已映射 rodata 页);运行时实际访问 logical 0x28a330 —— x8 运行时值为 0x28a000,比正确值高 **0x89000**。
+5. **隔离探针翻译正确**:transform_dump_probe 对同四指令块的产物逐条核对无误(adrp 字面量、边界检查、base 相加、写回全套正确)。生产环境才偏 → 嫌疑集中在 run 摊销跨块状态 / 代码失效重译路径(sync_code_range)的基址串扰,而非单条发射。
+6. 单侧对话验证:executor 报 host=base+0x28a330,sentry 收到 addr=0x28a330 —— 两侧一致;问题在"翻译产物的访存地址 ≠ 客体意图"。
+7. 既有线索复核:sentry goroutine 栈显示父任务在 switchToApp→waitWorkerState 永等(旧一轮曾见);waitWorkerState 的 5s 超时探活因 Attachment.Check 是 no-op 而永远空转(上游语义是探活杀进程)。
+
+**临时诊断桩(待回收)**:a64shim diag_take/diag_complete/diag.fault/diag.mmap/munmap;systrap waitWorkerState 超时台账日志 + subprocess FAULT 接收日志 + mapFileFD 落点日志;sentry SIGUSR2 goroutine 转储钩子(server_android_arm64.go dumpStacksOnSIGUSR2);bench 的 fork_loop eprintln 打点与 forkonly 子命令。
+
+**下一步**(按嫌疑排序):
+- a) 对父 executor 在 fork 前后的代码失效/重译事件打点(sync_code_range 的范围与基址),确认 0x89000 偏斜是否随重译产生;
+- b) 用执行级探针复现"先 stp/ldr [sp] 再 adrp+ldr [x8]"的跨块 run 序列,看 pinned 基址是否串到 x8;
+- c) waitWorkerState 的 Check 接上真实探活(executor 死亡即 errDeadSubprocess),至少把永等变成可诊断的失败;
+- d) 结案后回收全部 diag.* 打点。
+
+## P0b(附带新发现):误杀与泄漏已在审查批次修复,见上 1/2。

@@ -198,6 +198,22 @@ impl WorkerRuntime {
     }
 }
 
+/// 临时诊断(P0 fork 挂起):上下文拾取轨迹。用完回收。
+pub(crate) fn diag_take(thread_id: u32, ctx_id: u32) {
+    log::info!("{} diag.take tid={} ctx={} pid={}",
+        monotonic_ms(), thread_id, ctx_id, std::process::id());
+}
+
+/// 临时诊断(P0):complete 的循环内容——state/pc/x8(syscall 号)/signo/err。
+pub(crate) fn diag_complete(thread_id: u32, state: u32, ctx: *const crate::cbinding::sysmsg::thread_context) {
+    let shared = unsafe { &*ctx };
+    let fault_addr = unsafe { shared.siginfo.__bindgen_anon_1.__bindgen_anon_1._sifields._sigfault._addr as u64 };
+    log::info!(
+        "{} diag.complete tid={} state={} pc={:#x} x8={} signo={} err={:#x} addr={:#x} pid={}",
+        monotonic_ms(), thread_id, state, shared.ptregs.pc,
+        shared.ptregs.regs[8], shared.signo, shared.err, fault_addr, std::process::id());
+}
+
 fn bootlog(stage: &str) {
     // 启动阶段计时,常驻且极少量:每次 worker 进程引导仅数条。
     // logcat 侧用 `adb logcat -s rosetta` 观察,时间戳为 CLOCK_MONOTONIC 毫秒。

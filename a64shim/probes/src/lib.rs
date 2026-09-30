@@ -43,7 +43,7 @@ pub use invalid_code_probe::run_invalid_code_probe;
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 pub use transform_dump_probe::{
     run as run_transform_dump_probe, run_block as run_transform_dump_block_probe,
-    run_exec as run_transform_dump_exec_probe,
+    run_exec as run_transform_dump_exec_probe, run_f128_repro,
 };
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 pub use vector_minimal_probe::run_vector_minimal_probe;

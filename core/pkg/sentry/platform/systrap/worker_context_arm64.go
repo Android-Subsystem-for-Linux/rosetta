@@ -10,6 +10,7 @@ import (
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/log"
 )
 
 // 宿主进程预先创建原生执行线程。这里沿用原版队列的唤醒计数，
@@ -48,6 +49,12 @@ func (s *subprocess) waitWorkerState(ctx *sharedContext) error {
 			return fmt.Errorf("systrap: worker 状态等待失败: %w", errno)
 		}
 		if errno == unix.ETIMEDOUT && ctx.state() == sysmsg.ContextStateNone {
+			// 临时诊断(P0):吐队列台账,定位是丢唤醒还是丢上下文。
+			log.Warningf("systrap: waitWorkerState 超时 ctx=%d acked=%v active=%d toWakeup=%d activeCtx=%d",
+				ctx.contextID, ctx.isAcked(),
+				atomic.LoadUint32(&s.contextQueue.numActiveThreads),
+				atomic.LoadUint32(&s.contextQueue.numThreadsToWakeup),
+				atomic.LoadUint32(&s.contextQueue.numActiveContexts))
 			probe, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			err := s.worker.worker.Check(probe)
 			cancel()
