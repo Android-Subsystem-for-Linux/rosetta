@@ -158,3 +158,22 @@
 - 该根因统一解释了此前所有"active=2 持续不减/acked 不变/interrupt 不被消费/同 pc 假象(ptregs.pc 是最后完成点,陈旧值)"的观察。
 
 **下一刀(明确)**:① ptrace_dump 加 x29 FP 链回溯,拿卡死线程完整原生栈(区分 spinlock 自旋/callout 链死走/分配等待);② 按栈修:嫌疑集中在我们 transformer 的 callout 记账(entry_labels 的 Box 生命周期、clear_scratch_callouts 遍历的链表)或 invalidate_for_thread 的风暴收敛;③ 修后重跑五项+全量基线。
+
+## 挂起族修复收官(2026-10-01 清晨,五项终态)
+
+**FP 链回溯+队列直读把最后两个真缺陷钉死并修复:**
+
+1. **Gum 自身域未排除**(121b37e):thread-0 卡在 `gum_exec_ctx_recompile_block`,FP 链为 write_prolog↔vdso↔enumerate_modules↔interceptor_attach 四帧无限递归——follow 的线程在 Gum 内部调用里再次进入 stalker 记账。修:`Stalker::new` 以 dl_iterate_phdr 取本模块全跨度 `gum_stalker_exclude`。**实证:itimer_test 全套转绿(此前 RoughlyFairlyActive 挂)。**
+2. **丢唤醒/丢令牌无自愈**(9287a58):ptrace 直读队列控制字——ctx 在环内、全员停泊、toWakeup=1 令牌挂着,且有 expected=0 停泊者;上游无限期等待的前提是"踢不动可新生 stub 线程",固定池没有。修:令牌循环 50ms 有界轮询,该族上限 50ms 自愈。**实证:socket_stress Reset/0 由永久楔死转 406s 通过。**
+3. fork 路径韧性(7eab067):attach 失败不再 panic 掀翻容器(EAGAIN);syscall 线程应答 30s 有界。
+
+**五项终态**:
+| 测试 | 修复前 | 修复后 | 剩余定性 |
+|---|---|---|---|
+| itimer | 挂 2/4 | **全绿 PASS** | 无 |
+| socket_stress | 第一子测楔死 | 子测逐个通过(406s/个) | 吞吐:12 子测×~400s≈80min>超时;单 socket 操作延迟是下一性能战场 |
+| sigstop | 挂 | 挂 | 1000 fork×~1s,测试设计 vs AMS 地板 |
+| wait | 挂 9/10 | 挂 9/10 | 最后子测 1024 fork+clone,同上 |
+| proc | 挂 | 推进至 46/133 | 133 子测×fork,吞吐 |
+
+**教训(已入记忆)**:①"楔住"必须先证死再谈机制——四轮里三轮是慢速推进被当成死锁;②ptrace 活体寄存器+共享字直读是终局手段,日志/台账看到的都是二手状态;③上游每个"无限期等待"都隐含其逃生口(新生线程/进程死亡可见性),移植时必须逐一核对我方有没有对等逃生口,没有就加有界。
