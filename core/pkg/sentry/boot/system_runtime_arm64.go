@@ -57,16 +57,13 @@ func (r *Runtime) installSystemRuntime(namespace *vfs.MountNamespace) error {
 	if err != nil {
 		return err
 	}
-	for _, file := range libraries {
-		if file.IsDir() {
-			return fmt.Errorf("boot: 系统运行库清单含目录 %q", file.Name())
-		}
+	for _, name := range libraries {
 		mode := uint16(0o555)
-		if file.Name() == "box64rc" {
+		if name == "box64rc" {
 			mode = 0o444
 		}
 		if err := r.installSystemFile(root,
-			path.Join(libraryDir, file.Name()), "lib/"+file.Name(), mode); err != nil {
+			path.Join(libraryDir, name), "lib/"+name, mode); err != nil {
 			return err
 		}
 	}
@@ -74,13 +71,10 @@ func (r *Runtime) installSystemRuntime(namespace *vfs.MountNamespace) error {
 	if err != nil {
 		return err
 	}
-	for _, license := range licenses {
-		if license.IsDir() {
-			return fmt.Errorf("boot: 许可证清单含目录 %q", license.Name())
-		}
+	for _, name := range licenses {
 		if err := r.installSystemFile(root,
-			path.Join(systemruntime.LicensesPath, license.Name()),
-			"licenses/"+license.Name(), 0o444); err != nil {
+			path.Join(systemruntime.LicensesPath, name),
+			"licenses/"+name, 0o444); err != nil {
 			return err
 		}
 	}
