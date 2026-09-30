@@ -234,7 +234,16 @@ impl QueueView {
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
-                let _ = futex_wait(wakeups.as_ptr(), 0);
+                /* 50ms 有界等待(非上游的无限期):固定线程池没有上游
+                 * "踢不动就新生 stub"的兜底,一旦令牌/唤醒在竞争中丢失
+                 * (实测:token=1 挂起且有 expected=0 停泊者,socket_stress
+                 * 楔住形态),无限等=永久楔住。有界轮询让该族缺陷上限
+                 * 50ms 自愈;空闲时代价=每线程 20 次/秒的 try_take。 */
+                let ts = libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: 50_000_000,
+                };
+                let _ = futex_wait_timeout(wakeups.as_ptr(), 0, &ts);
             }
             self.active_threads().fetch_add(1, Ordering::AcqRel);
         }
@@ -291,6 +300,21 @@ pub(crate) fn futex_wait(addr: *mut u32, expected: u32) -> i64 {
     raw_syscall(
         libc::SYS_futex as u64,
         [addr as u64, libc::FUTEX_WAIT as u64, expected as u64, 0, 0, 0],
+    )
+}
+
+/// 带超时的 futex 等待(相对时限);仅用于令牌循环的有界轮询。
+pub(crate) fn futex_wait_timeout(addr: *mut u32, expected: u32, ts: &libc::timespec) -> i64 {
+    raw_syscall(
+        libc::SYS_futex as u64,
+        [
+            addr as u64,
+            libc::FUTEX_WAIT as u64,
+            expected as u64,
+            ts as *const _ as u64,
+            0,
+            0,
+        ],
     )
 }
 
