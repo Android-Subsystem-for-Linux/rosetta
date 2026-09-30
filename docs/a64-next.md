@@ -50,10 +50,12 @@
 
 **临时诊断桩(待回收)**:a64shim diag_take/diag_complete/diag.fault/diag.mmap/munmap;systrap waitWorkerState 超时台账日志 + subprocess FAULT 接收日志 + mapFileFD 落点日志;sentry SIGUSR2 goroutine 转储钩子(server_android_arm64.go dumpStacksOnSIGUSR2);bench 的 fork_loop eprintln 打点与 forkonly 子命令。
 
+**主嫌疑修正(2026-09-30 深夜迭代)**:故障块的"指令意图≠运行时地址"并非翻译错误——`adrp x8,0x201000; ldr q0,[x8,#0x330]` 的运行时 x8=0x28a000(早期某刻的合法堆址),即 **phantom 是一份带着陈旧寄存器的上下文,从 ldr 处恢复而没有重跑 adrp**。每轮:fault → sentry 映射幻影页(0x289000-0x28b000,覆盖了 0x28a330!)→ 恢复 → 仍卡同一 pc。映射已覆盖故障址(executor maps 实证 RO 在册)仍循环 → resume 从未真正前进。指向 safepoint/中断与 syscall 完成竞态:子进程 _exit 的 SIGCHLD 到达时父进程 clone 的 ctx 正在完成/重入窗口,停车与完成的写序冲突产出陈旧现场。对照旧 P0 的"executor fatal(125) after first-pickup(入口 pc 未映射)":同一族——入口/恢复现场与队列写序竞态。
+
 **下一步**(按嫌疑排序):
-- a) 对父 executor 在 fork 前后的代码失效/重译事件打点(sync_code_range 的范围与基址),确认 0x89000 偏斜是否随重译产生;
-- b) 用执行级探针复现"先 stp/ldr [sp] 再 adrp+ldr [x8]"的跨块 run 序列,看 pinned 基址是否串到 x8;
-- c) waitWorkerState 的 Check 接上真实探活(executor 死亡即 errDeadSubprocess),至少把永等变成可诊断的失败;
-- d) 结案后回收全部 diag.* 打点。
+- a) 在 safepoint dispatch(rt/safepoint.rs)与 enter() 的 current/pending 交接处打点:phantom ctx 的 pc 与 ptregs 来源(是否中断停车后被错误重入);
+- b) 查 clone 完成(父)与 SIGCHLD 中断投递的同窗口写序:queue.complete 与 interrupt flag 的顺序;
+- c) waitWorkerState 的 Check 接真实探活(executor 死亡即 errDeadSubprocess),把永等变成可诊断失败;
+- d) 结案后回收全部 diag.* 打点与 SIGUSR2 钩子。
 
 ## P0b(附带新发现):误杀与泄漏已在审查批次修复,见上 1/2。
