@@ -31,10 +31,9 @@ func NativeThreadPoolSize() int {
 type Host struct {
 	containerID string
 
-	prepareMu sync.Mutex
-	mu        sync.Mutex
-	session   proxy.SentrySessionProxy
-	limit     uint64
+	mu      sync.Mutex
+	session proxy.SentrySessionProxy
+	limit   uint64
 }
 
 // GoferSource 是一个文件服务挂载源(根或 bind;对齐 AIDL MountSpec)。
@@ -89,9 +88,12 @@ func (a *Attachment) Check(ctx context.Context) error { return nil }
 // Attach 交付 systrap 共享页和有序 FD 通道。首个实例的实际容量成为
 // 逻辑上限(延迟学习,不再有 PrepareInitial 预拉);后续实例容量
 // 须覆盖同一上限。
+//
+// 并发说明:AMS 进程创建是 fork 的主成本,prepareMu 曾把整段
+// SpawnAddressSpace(=binder 往返 ~600ms)串行化——fork 风暴测试
+// (100 线程并发 fork)因此超时。锚只读/只写一次且确定性同值(同一
+// 设备的窗口阶梯),收敛为只锁锚校验段;并发首启双写同值无害。
 func (h *Host) Attach(ctx context.Context, queueFD, contextsFD, syscallFD, courierFD int) (*Attachment, error) {
-	h.prepareMu.Lock()
-	defer h.prepareMu.Unlock()
 	// 超时由 supervisor 侧看门狗承担(session 同步调用)。
 	space, err := h.sessionSnapshot().SpawnAddressSpace(int64(queueFD), int64(contextsFD), int64(syscallFD), int64(courierFD))
 	if err != nil {

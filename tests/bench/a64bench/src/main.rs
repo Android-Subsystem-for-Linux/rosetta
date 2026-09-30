@@ -166,6 +166,29 @@ fn main() {
             println!("fork_loop {}", t.elapsed().as_nanos());
             return;
         }
+        /* forkstorm:N 线程 × M fork,测 fork 吞吐(sigstop 测试同形) */
+        Some("forkstorm") => {
+            let t = Instant::now();
+            let mut handles = Vec::new();
+            for _ in 0..4 {
+                handles.push(std::thread::spawn(|| unsafe {
+                    for _ in 0..3 {
+                        let pid = sys4(220, 17, 0, 0, 0);
+                        if pid == 0 {
+                            sys4(93, 0, 0, 0, 0);
+                            std::hint::unreachable_unchecked();
+                        }
+                        let mut st: i64 = 0;
+                        sys4(260, u64::MAX, &mut st as *mut i64 as u64, 0, 0);
+                    }
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+            println!("forkstorm {}", t.elapsed().as_nanos());
+            return;
+        }
         /* pipefork:pipe+fork+子写父读(测试 Subprocess 握手的同形复现),
          * alarm 兜底防挂死。 */
         Some("pipefork") => {

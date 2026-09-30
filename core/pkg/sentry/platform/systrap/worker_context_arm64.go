@@ -10,6 +10,7 @@ import (
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/log"
 )
 
 // 宿主进程预先创建原生执行线程。这里沿用原版队列的唤醒计数，
@@ -58,6 +59,17 @@ func (s *subprocess) waitWorkerState(ctx *sharedContext) error {
 		}
 		if ctx.state() == sysmsg.ContextStateNone && !ctx.isAcked() && !s.contextQueue.isEmpty() {
 			ctx.kicked = s.kickSysmsgThread() || ctx.kicked
+			/* 看门狗(常驻,仅在反复踢不动时说话):队列台账是丢唤醒
+			 * 类挂起的唯一现场。 */
+			if !ctx.kicked {
+				log.Warningf("systrap: waitWorkerState 踢不动 ctx=%d acked=%v active=%d toWakeup=%d activeCtx=%d start=%d end=%d",
+					ctx.contextID, ctx.isAcked(),
+					atomic.LoadUint32(&s.contextQueue.numActiveThreads),
+					atomic.LoadUint32(&s.contextQueue.numThreadsToWakeup),
+					atomic.LoadUint32(&s.contextQueue.numActiveContexts),
+					atomic.LoadUint32(&s.contextQueue.start),
+					atomic.LoadUint32(&s.contextQueue.end))
+			}
 		}
 	}
 	ctx.recordLatency()
