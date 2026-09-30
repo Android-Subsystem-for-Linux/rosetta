@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/usertrap"
@@ -187,6 +188,12 @@ type subprocess struct {
 
 	// dead indicates whether the subprocess is alive or not.
 	dead atomicbitops.Bool
+
+	/* numSwitching 记录正在 switchToApp 中访问共享区的任务 goroutine
+	 * 数(worker 模式专用)。release 拆共享区前等它归零,保证 munmap
+	 * 不与在飞 Switch 竞争——漏等一个,等待者要么永睡(挂起族)要么
+	 * 读已释放区(Go fatal fault)。 */
+	numSwitching uint32
 }
 
 var seccompNotifyIsSupported = false
@@ -515,6 +522,26 @@ func (s *subprocess) Release() {
 
 func (s *subprocess) release() {
 	if s.worker != nil {
+		/* 引用归零时的拆除次序(挂起族收口):此刻可能仍有任务
+		 * goroutine 停在 waitWorkerState 等状态字——该 futex 只有
+		 * 执行端会写,而 closeResources 即将 detach 执行端并 munmap
+		 * 共享区。先与 kill() 同款驱赶:置 dead + 把全部 None 槽
+		 * CAS 成 UnexpectedDeath 并 futex 唤醒,等待者立即走意外
+		 * 死亡/errDeadSubprocess 路径退出;等在飞 Switch 归零后才
+		 * 动内存。漏掉这一步 = 等待者永睡(挂起)或读已释放区。 */
+		if s.dead.CompareAndSwap(false, true) {
+			s.wakeAllContexts()
+		}
+		/* 置 dead 后等待者最迟在其 5 秒状态字超时后退出;有界排空,
+		 * 不做无限等——若真有退不出的(非拆除次序成因的挂起),把
+		 * 现场喊出来后按原次序拆,别让释放路径整体冻结。 */
+		for wait := 0; atomic.LoadUint32(&s.numSwitching) != 0; wait++ {
+			if wait == 11000 {
+				log.Warningf("systrap: worker 地址空间拆除等待在飞 Switch 超时(numSwitching=%d),继续释放;疑似非次序成因的挂起", atomic.LoadUint32(&s.numSwitching))
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
 		s.worker.closeResources()
 		return
 	}
@@ -855,6 +882,16 @@ func (s *subprocess) decAwakeContexts() {
 // The second return value is true if a syscall instruction can be replaced on
 // a function call.
 func (s *subprocess) switchToApp(c *platformContext, ac *arch.Context64) (isSyscall bool, shouldPatchSyscall bool, at hostarch.AccessType, err *platform.ContextError) {
+	if s.worker != nil {
+		/* 先记账再验死:release 侧置 dead 后要等 numSwitching 归零才
+		 * 允许 munmap;若先验死后记账,会漏掉"检查瞬间还活着"的
+		 * 进入者,拆除与在飞访问重新竞争。 */
+		atomic.AddUint32(&s.numSwitching, 1)
+		defer atomic.AddUint32(&s.numSwitching, ^uint32(0))
+		if s.dead.Load() {
+			return false, false, hostarch.NoAccess, errDeadSubprocessContext
+		}
+	}
 	// Reset necessary registers.
 	regs := &ac.StateData().Regs
 	s.resetSysemuRegs(regs)

@@ -108,3 +108,41 @@
 3. DumpQueues+SIGUSR2 常驻通道;fork 并发(prepareMu 收敛)。
 
 **残余(下一刀)**：挂起时队列台账 start==end/activeCtx=0/wake=0 但任务仍等——**恢复 ctx 凭空消失**:teardown 把在飞 ctx 的内存随 release 走了,waitWorkerState 的 ctx.state() 读已释放区 → 哨兵崩。差的那层是 platformContext 释放与任务 goroutine 退出之间的顺序(kernel teardown 不等 in-flight Switch)。修法方向:release 前先把任务 goroutine 从 Switch/waitWorkerState 里赶出来(dead+wake 已有),引用归零再动内存。
+
+## 挂起族第四层:hog+饿死(2026-10-01,带活体现场)
+
+**单跑五项的挂点收窄**(中断投递修复后):sigstop 挂第 4 子测(SIGCONTAbortsSIGSTOP)、itimer 挂第 3/4 子测(RoughlyFairlyActive/Idle——Active 变体本轮已过,130s,2412/2422 公平采样)、wait 挂最后一个(NonConsumingWait)、proc 挂僵尸握手(SubprocessZombie/Zombied)、socket_stress 第一个(Reset/0)。
+
+**活体现场三重证据**:
+1. sigstop 楔住时看门狗:`ctx=0 acked=false active=2 toWakeup=0 activeCtx=1 start=init end=init+1`——**ctx 在环内从未被取走**(acked=false),2 个执行线程"活跃"却不来取。
+2. proc 楔住时执行端线程采样:`rosetta-guest-3 state=R 持续烧 CPU(2s 内 +77 tick),其余 7 线程 futex 深睡`;sentry 侧 goroutine 92 停在 waitWorkerState。
+3. itimer-idle 楔住时 SIGUSR2 栈:init 阻塞 wait4(8);task8 阻塞客体 futex(PROF 本应周期打断);task10 的 ctx 已发布、goroutine 在 waitWorkerState 循环却**一行诊断不吐**。
+
+**机制定性(两层)**:
+- **根病:翻译发散循环**——正常 gtest 代码不可能分钟级无 syscall 归还;唯一解释是某个翻译特性把客体用户态循环变成了不终止的本地循环(sp 变换缺陷同族)。guest-3 烧的就是它。
+- **放大器:固定线程池无抢占**——上游踢不动时会**新生 stub 线程**(上限 GOMAXPROCS);我们的池启动即焊死,canKick 拒踢(active+toWakeup+1>activeContexts,把"正在跑的"当"会回来取的")后没有任何逃生口,发散者饿死所有等待者。
+- **诊断盲区(已补)**:waitWorkerState 的超时诊断只认 ETIMEDOUT;EINTR/EAGAIN 连续命中时 5 秒窗口永远走不满(futex 无 SA_RESTART,Go 运行时 SIGURG 等信号流量下窗口常被打破),挂起完全静默——第 2、3 轮 sigstop/wait 无日志即此。
+
+**已落的修复**(待验证):
+1. worker release() 拆序:置 dead+wakeAllContexts 驱赶在飞 Switch(numSwitching 记账,switchToApp 先记账再验死),有界排空后才 closeResources(munmap)。上节"残余"的次序洞就此关上。
+2. 饥饿看门狗:waitWorkerState 超时扫描全部 ctx 槽,State=None 且 AckedTime 距今>2s 的即"长跑不归还"→ 置其 Interrupt(上游 interruptStub 同根),执行端下个块入口安全点捕获活体寄存器、SIGCHLD 归还,线程回环拾取饿死者——**楔住自愈**,且捕获的 ptregs.pc 就是发散块的定位现场(日志报出)。
+3. 台账盲区补全:环空∧activeCtx=0(幽灵)/环空∧activeCtx>0(被取走未归还)两个形态都说话;EINTR/EAGAIN 连击 1000 次视同超时进诊断。
+
+**下一刀**:抢占日志吐出的活体 pc → 反汇编客体二进制定位发散循环所属翻译特性 → transform_dump_probe 造用例 → 修 decode.rs。
+
+## 挂起族终审:fork 吞吐地板(2026-10-01 凌晨,定性收口)
+
+**上游源码揭底**(test/syscalls/linux/sigstop.cc):`SIGCONTAbortsSIGSTOP` = **100 线程 × 10 次 fork**(**共 1000 次**),每个子进程 `while(true) pause()` 后被 STOP/CONT/TERM 三连击。itimer/wait/proc/socket_stress 同族(gtest 框架+多进程用例,fork 数百到上千)。
+
+**fork 速率实测**(logcat worker.start 计数 = 每次 fork 一个执行端进程):
+- itimer 窗口:369 次/分钟 ≈ **6.2 fork/s**(低并发);
+- sigstop 窗口(100 并发线程):234 次/300s ≈ **0.8 fork/s**——**并发争用使吞吐塌 8 倍**(数百进程挤兑宿主 CPU+binder/AMS/slot 争用;执行线程拿了 ctx 也排不到 CPU,连块入口安全点都跑不到——这正是"interrupt 置位不被消费、state 恒 None"的成因,与翻译发散无关)。
+- 算术:1000 fork ÷ (0.8~6.2)/s = **2.7~21 分钟**,测试超时 300~600s 必然爆。229 时代 ptrace fork 是进程内毫秒级,同一测试秒过——**这是 supervisor 化(每地址空间一进程,经 AMS)的架构地板,不是挂起**。
+
+**结论**:五个失败项(sigstop/itimer/wait/socket_stress/proc)定性为 **fork 吞吐族**。当日三轮修复(拆除次序/诊断盲区/饥饿自愈)修掉的是该族暴露出的真实次生缺陷(teardown UAF、静默挂起、无抢占饥饿),系统在"楔住"期间实际活着且在推进(300s 完成 234 fork)。
+
+**可行方向(需拍板)**:
+1. **压 contended fork 路径**(延迟 perf 任务 6 的杠杆):低并发 6.2/s 证明管线本身有吞吐,塌方在并发争用——AMS ~400ms 不可动,但 supervisor 侧(槽位分配/SQLite 写/binder 往返/recover 扫描)有 1.5-2x 空间;即便达成,1000 fork 仍需 ~3 分钟量级,单测超时仍紧张。
+2. **重测超时策略**:对已知重 fork 用例按目标放超时(runner 支持 TEST_TIMEOUT,可加 per-target 覆盖表)。
+3. **接受为架构成本**:按"非回退、架构地板"记账,基线口径注明。
+- 预热/池化方向是禁区,不列入。
