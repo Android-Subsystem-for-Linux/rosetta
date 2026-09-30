@@ -292,7 +292,22 @@ pub(super) fn atomic_plan(instruction: &gum::cs_insn, word: u32) -> Option<Memor
         writeback_register: None,
         post_index: false,
         access_bytes,
-        write: lse || (word & (1 << 22)) == 0,
+        /* 原子族的 write 标志决定故障上报的 WnR,进而决定 sentry 的
+         * COW/权限处理——casa/swp/ldadd 等 RMW 必须报写,否则写故障被
+         * 当成读故障:页被映射成只读,原子指令永循环(P0 实证)。
+         * 位 22 的载荷/存储约定只对 ldxr/stxr 族成立,casa 的位 22 恰为 1,
+         * 位运算不可信——按 capstone 指令 ID 判定:仅 load-exclusive 为读。 */
+        write: !matches!(
+            instruction.id,
+            gum::arm64_insn_ARM64_INS_LDAXR
+                | gum::arm64_insn_ARM64_INS_LDAXRB
+                | gum::arm64_insn_ARM64_INS_LDAXRH
+                | gum::arm64_insn_ARM64_INS_LDAXP
+                | gum::arm64_insn_ARM64_INS_LDXR
+                | gum::arm64_insn_ARM64_INS_LDXRB
+                | gum::arm64_insn_ARM64_INS_LDXRH
+                | gum::arm64_insn_ARM64_INS_LDXP
+        ),
         kills_base: false,
         run_word: word,
     })

@@ -31,7 +31,7 @@
 - 探针 JNI 随迁:tests/gum_fgs_probe 的 stageGumProbeNative 与 README 要改到 a64shim-probes crate 的 cdylib(探针剥离完成后)。
 - core/pkg/sentry/platform/systrap/worker_probe.go(rosetta_probe tag)已删,阶段 5 探针治理时在 probes crate 里重建。
 
-## P0 调查中途证据链(2026-09-30,fork_loop 挂起,未结案)
+## P0 结案(2026-09-30):fork_loop 挂起根因与修复
 
 **复现**:`/bin/a64bench fork_loop`(先跑完各维度再 fork ×5)。现象:x64 直通(busybox id)正常;fork_loop 卡死(父进程 clone 后不前进,或首个 println 卡死)。
 
@@ -59,3 +59,13 @@
 - d) 结案后回收全部 diag.* 打点与 SIGUSR2 钩子。
 
 ## P0b(附带新发现):误杀与泄漏已在审查批次修复,见上 1/2。
+
+### P0 根因(结案)
+
+**`atomic_plan` 把 `casa` 等 LSE 原子指令的 MemoryPlan.write 算成 false**(`write: lse || (word & (1<<22)) == 0` 的位 22 约定只对 ldxr/stxr 族成立,casa 位 22 恰为 1)。运行时 casa 故障的 ESR 由处理端按站点静态标志合成,WnR=0 → sentry 当读故障处理 → 页映射为只读且不 COW → casa 永远再故障 → fork 后首个写共享页的 COW 路径永循环(musl malloc/println 的自旋锁)→ 容器级挂起。forkraw(单 clone+wait4)100% 复现;修复按 capstone 指令 ID 判定(仅 load-exclusive 族为读)。验证:fork_loop ×5 稳定 3/3,x64 box64 hello 恢复(此前 x64 非确定性 139 同根因——box64 大量使用原子指令)。
+
+**同批修复(预防性)**:systrap 唤醒计数漏收——sentry 的 kick(wakeups++)若无人在 futex 睡眠则无人收账,泄漏后 canKick 算术(active+toWakeup+1>activeContexts)永假,全体睡眠后的下一次发布永久唤不醒(上游靠"踢不动就新建 stub 线程"收账,我们的固定线程池没有这条退路)。修复:wait_next 取走成功时顺带收账(drain_wakeup_if_pending)。
+
+**探针沉淀**:transform_dump_probe 增 f128 复现块(adrp+ldr q0 跨 run 边界);a64bench 增 forkonly/forkraw 常驻子命令。诊断打点(diag.*/SIGUSR2 钩子/sentry 侧台账日志)已全部回收。
+
+**遗留观察项**:waitWorkerState 的 5s 超时探活因 Attachment.Check 是 no-op 而空转(不致命,因为真实死亡经 linkToDeath 传导);若要彻底,补 worker 探活或删超时分支。

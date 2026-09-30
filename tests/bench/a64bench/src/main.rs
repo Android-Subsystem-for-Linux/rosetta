@@ -116,18 +116,15 @@ fn syscall_null() {
 
 fn fork_loop() {
     let t = Instant::now();
-    for i in 0..5 {
+    for _ in 0..5 {
         unsafe {
-            eprintln!("fork_loop[{i}] fork…");
             let pid = sys4(220, 17, 0, 0, 0);
             if pid == 0 {
                 sys4(93, 0, 0, 0, 0);
                 std::hint::unreachable_unchecked();
             }
-            eprintln!("fork_loop[{i}] forked pid={pid}, wait4…");
             let mut st: i64 = 0;
-            let r = sys4(260, u64::MAX, &mut st as *mut i64 as u64, 0, 0);
-            eprintln!("fork_loop[{i}] wait4 => {r} status={st:#x}");
+            sys4(260, u64::MAX, &mut st as *mut i64 as u64, 0, 0);
         }
     }
     println!("fork_loop {}", t.elapsed().as_nanos());
@@ -150,9 +147,39 @@ fn page_touch() {
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("forkonly") {
-        fork_loop();
-        return;
+    match std::env::args().nth(1).as_deref() {
+        /* forkonly:fork×5 纯克隆+等待,迭代间零输出(隔离 println 变量) */
+        Some("forkonly") => {
+            let t = Instant::now();
+            for _ in 0..5 {
+                unsafe {
+                    let pid = sys4(220, 17, 0, 0, 0);
+                    if pid == 0 {
+                        sys4(93, 0, 0, 0, 0);
+                        std::hint::unreachable_unchecked();
+                    }
+                    let mut st: i64 = 0;
+                    sys4(260, u64::MAX, &mut st as *mut i64 as u64, 0, 0);
+                }
+            }
+            println!("fork_loop {}", t.elapsed().as_nanos());
+            return;
+        }
+        /* forkraw:单次 clone+wait4 即退出(最小复现) */
+        Some("forkraw") => unsafe {
+            eprintln!("forkraw: clone…");
+            let pid = sys4(220, 17, 0, 0, 0);
+            if pid == 0 {
+                sys4(93, 0, 0, 0, 0);
+                std::hint::unreachable_unchecked();
+            }
+            eprintln!("forkraw: forked pid={pid}, wait4…");
+            let mut st: i64 = 0;
+            sys4(260, u64::MAX, &mut st as *mut i64 as u64, 0, 0);
+            eprintln!("forkraw: reaped st={st:#x}");
+            return;
+        },
+        _ => {}
     }
     cpu_int();
     unsafe {

@@ -102,7 +102,6 @@ impl SyscallExecutor {
                     };
                     args[4] = fd as u64;
                     let result = raw_syscall(sysno, args);
-                    log::info!("diag.mmap logical={:#x} host={:#x} len={:#x} => {:#x}", logical, host, args[1], result);
                     let _ = raw_syscall(libc::SYS_close as u64, [fd as u64, 0, 0, 0, 0, 0]);
                     if result == host as i64 {
                         self.sync_code_range(host, args[1], args[2]);
@@ -124,7 +123,6 @@ impl SyscallExecutor {
                 let Some(host) = guest_memory::host_address(args[0], args[1]) else {
                     return -(libc::EPERM as i64);
                 };
-                log::info!("diag.munmap logical={:#x} len={:#x}", args[0], args[1]);
                 let result = guest_memory::unmap_guest(args[0], args[1]);
                 if result == 0 {
                     self.sync_code_range(host, args[1], 0);

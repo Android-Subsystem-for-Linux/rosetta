@@ -11,7 +11,6 @@ import (
 
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/hostarch"
-	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
@@ -92,8 +91,6 @@ func (s *workerShared) mapFileFD(addr, length uint64, fd int, offset uint64, pro
 	if mapped != uintptr(addr) {
 		return fmt.Errorf("systrap: worker 文件映射返回地址 %#x，期望 %#x", mapped, addr)
 	}
-	// 临时诊断(P0):映射落点轨迹。
-	log.Warningf("systrap: mapFileFD addr=%#x len=%#x prot=%#x off=%#x precommit=%v", addr, length, prot, offset, precommit)
 	return nil
 }
 

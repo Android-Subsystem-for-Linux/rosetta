@@ -10,11 +10,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"log"
 	"os"
-	"os/signal"
 	"path/filepath"
-	goruntime "runtime"
 	"sync"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/boot"
@@ -50,20 +47,6 @@ func closeFDs(fds []int) {
 			_ = unix.Close(fd)
 		}
 	}
-}
-
-// dumpStacksOnSIGUSR2 给挂起排查一个现场通道:SIGUSR2 → 全部 goroutine
-// 栈写入 logcat(GoLog)。ART 占用 SIGQUIT(ANR)与 SIGUSR1(GC)。
-func dumpStacksOnSIGUSR2() {
-	ch := make(chan os.Signal, 1)
-	signal.Notify(ch, unix.SIGUSR2)
-	go func() {
-		for range ch {
-			buf := make([]byte, 4<<20)
-			n := goruntime.Stack(buf, true)
-			log.Printf("SIGUSR2 goroutine 栈转储(%d 字节):\n%s", n, buf[:n])
-		}
-	}()
 }
 
 func sources(spec *specs.Spec) ([]workerhost.GoferSource, error) {
@@ -131,7 +114,6 @@ func Boot(workerID, containerID, cacheRoot, specJSON string, session proxy.Sentr
 		return nil, err
 	}
 	srcs = append(srcs, workerhost.GoferSource{Path: cache})
-	dumpStacksOnSIGUSR2()
 	host, err := workerhost.New(containerID, session)
 	if err != nil {
 		return nil, err

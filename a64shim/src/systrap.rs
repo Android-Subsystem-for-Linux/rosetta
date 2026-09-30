@@ -139,7 +139,6 @@ impl QueueView {
             if id > abi::MAX_GUEST_CONTEXTS {
                 return Err(Error::Queue("systrap context ID 越界"));
             }
-            crate::rt::diag_take(thread_id, id);
             let ptr = unsafe {
                 self.contexts
                     .as_ptr()
@@ -156,6 +155,25 @@ impl QueueView {
         Ok(None)
     }
 
+    /// 收一笔漏账的唤醒计数:sentry 的 kick(wakeups++)以"有线程因而醒来
+    /// 取走上下文"为配对;若线程在旋转期直接取走(未经 futex 睡眠),kick 的
+    /// 计数会永久泄漏,泄漏后 canKick 的(active+toWakeup+1>activeContexts)
+    /// 判定永假 → 全体睡眠后的下一次发布再也唤不醒人(死锁,P0 根因)。
+    /// 固定线程池没有上游"踢不动就新建 stub 线程"的兜底(新生会吸走计数),
+    /// 故取走成功时顺带收账。
+    fn drain_wakeup_if_pending(&self) {
+        let wakeups = self.wakeups();
+        let pending = wakeups.load(Ordering::Acquire);
+        if pending != 0 {
+            let _ = wakeups.compare_exchange(
+                pending,
+                pending - 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+    }
+
     /// 等待 systrap 原版 sentry 发布的下一个上下文。
     pub fn wait_next(
         &self,
@@ -169,6 +187,7 @@ impl QueueView {
             match self.try_take(thread_id) {
                 Ok(Some(ctx)) => {
                     self.spinning_threads().fetch_sub(1, Ordering::AcqRel);
+                    self.drain_wakeup_if_pending();
                     return Ok(Some(ctx));
                 }
                 Ok(None) => {}
@@ -185,6 +204,7 @@ impl QueueView {
             match self.try_take(thread_id) {
                 Ok(Some(ctx)) => {
                     self.active_threads().fetch_add(1, Ordering::AcqRel);
+                    self.drain_wakeup_if_pending();
                     return Ok(Some(ctx));
                 }
                 Ok(None) => {}
@@ -225,7 +245,6 @@ impl QueueView {
             return Err(Error::Queue("不支持的 systrap 上行状态"));
         }
         let ptr = slot.ptr.as_ptr();
-        crate::rt::diag_complete(thread_id, state, ptr);
         self.active_contexts().fetch_sub(1, Ordering::AcqRel);
         unsafe { AtomicU32::from_ptr(core::ptr::addr_of_mut!((*ptr).last_thread_id)) }
             .store(thread_id, Ordering::Release);

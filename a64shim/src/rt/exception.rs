@@ -104,15 +104,9 @@ pub(super) unsafe extern "C" fn on_guest_exception(
         code_target
     } else {
         match site.unwrap().kind {
-            FaultKind::Memory { .. } => {
-                // 临时诊断(P0):宿主故障地址与基址原值。
-                let host = details.memory.address as u64;
-                log::info!("diag.fault host={:#x} hpc={:#x} base={:#x}",
-                    host, details.context.pc, crate::guest_memory::host_bounds().map(|b| b.0).unwrap_or(0));
-                match logical_address(host) {
-                    Some(address) => address,
-                    None => return 0,
-                }
+            FaultKind::Memory { .. } => match logical_address(details.memory.address as u64) {
+                Some(address) => address,
+                None => return 0,
             }
             FaultKind::Bounds { .. } => unsafe {
                 ptr::read_volatile(thread.bad_guest_address_slot)

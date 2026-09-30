@@ -898,13 +898,6 @@ func (s *subprocess) switchToApp(c *platformContext, ac *arch.Context64) (isSysc
 
 	ctxState := ctx.state()
 
-	// 临时诊断(P0):sentry 视角的故障现场(与 executor 上报对照)。
-	if ctxState == sysmsg.ContextStateFault {
-		log.Warningf("systrap: sentry 收到 FAULT addr=%#x pc=%#x sigErr=%#x signo=%d",
-			uint64(ctx.shared.SignalInfo.Addr()), ctx.shared.Regs.Pc,
-			ctx.shared.SigError, ctx.shared.SignalInfo.Signo)
-	}
-
 	// Check if there's been an error.
 	if ctxState == sysmsg.ContextStateUnexpectedDeath {
 		threadID := ctx.threadID()
