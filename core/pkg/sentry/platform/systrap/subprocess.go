@@ -566,9 +566,9 @@ func (s *subprocess) kill() {
 	if s.syscallThread != nil && s.syscallThread.thread != nil {
 		s.syscallThread.thread.kill()
 	}
-	if s.worker != nil {
-		s.worker.closeResources()
-	}
+	/* worker 的共享区拆除交给 release(引用计数归零时)——此处抢先
+	 * munmap 会与"刚被唤醒、还在读上下文的 goroutine"撞上
+	 * (拆容器时 sentry Go fatal: fault 实证)。 */
 }
 
 // attach attaches to the thread.

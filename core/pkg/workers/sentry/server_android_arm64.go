@@ -51,6 +51,7 @@ func dumpStacksOnSIGUSR2() {
 	signal.Notify(ch, unix.SIGUSR2)
 	go func() {
 		for range ch {
+			systrap.DumpQueues()
 			buf := make([]byte, 4<<20)
 			n := goruntime.Stack(buf, true)
 			log.Printf("SIGUSR2 goroutine 栈转储(%d 字节):\n%s", n, buf[:n])

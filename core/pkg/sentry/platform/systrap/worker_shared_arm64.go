@@ -3,6 +3,8 @@
 package systrap
 
 import (
+	"slices"
+	"gvisor.dev/gvisor/pkg/log"
 	"sync/atomic"
 	"fmt"
 	"net"
@@ -138,6 +140,26 @@ func newSharedMemfd(name string, size int) (int, []byte, error) {
 	return fd, mapping, nil
 }
 
+// 存活队列注册表(挂起排查用;条目随 shared.close 摘除)。
+var liveQueues struct {
+	mu sync.Mutex
+	qs []*contextQueue
+}
+
+// DumpQueues 把每个存活队列的台账写进 log(SIGUSR2 转储通道调用)。
+func DumpQueues() {
+	liveQueues.mu.Lock()
+	defer liveQueues.mu.Unlock()
+	for i, q := range liveQueues.qs {
+		log.Warningf("systrap: 队列[%d] start=%d end=%d active=%d spinning=%d toWakeup=%d activeCtx=%d awakeCtx=%d",
+			i,
+			atomic.LoadUint32(&q.start), atomic.LoadUint32(&q.end),
+			atomic.LoadUint32(&q.numActiveThreads), atomic.LoadUint32(&q.numSpinningThreads),
+			atomic.LoadUint32(&q.numThreadsToWakeup), atomic.LoadUint32(&q.numActiveContexts),
+			atomic.LoadUint32(&q.numAwakeContexts))
+	}
+}
+
 func newWorkerShared() (shared *workerShared, result error) {
 	shared = &workerShared{queueFD: -1, contextsFD: -1, syscallFD: -1, courierFD: -1}
 	owner := shared
@@ -186,6 +208,9 @@ func newWorkerShared() (shared *workerShared, result error) {
 	}
 	shared.courierConn = unixConn
 	shared.courier = fdcourier.NewSender(unixConn)
+	liveQueues.mu.Lock()
+	liveQueues.qs = append(liveQueues.qs, shared.queue)
+	liveQueues.mu.Unlock()
 	return shared, nil
 }
 
@@ -226,4 +251,7 @@ func (s *workerShared) close() {
 		}
 	}
 	s.queueFD, s.contextsFD, s.syscallFD = -1, -1, -1
+	liveQueues.mu.Lock()
+	liveQueues.qs = slices.DeleteFunc(liveQueues.qs, func(q *contextQueue) bool { return q == s.queue })
+	liveQueues.mu.Unlock()
 }

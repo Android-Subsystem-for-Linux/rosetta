@@ -166,6 +166,88 @@ fn main() {
             println!("fork_loop {}", t.elapsed().as_nanos());
             return;
         }
+        /* stoptest:sigstop 测试同形——fork+pause 子进程 +STOP/CONT/TERM
+         * +waitpid(WSTOPPED);alarm 兜底。 */
+        Some("stoptest") => unsafe {
+            let pid = libc::fork();
+            if pid == 0 {
+                /* 与 SigstopTest.Correctness 的子进程同形:第二个线程睡眠,
+                 * 主线程 pause——两个客体线程都需到达停止点。 */
+                std::thread::spawn(|| loop {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                });
+                loop { libc::pause(); }
+            }
+            libc::kill(pid, 19); // SIGSTOP
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            /* 读 /proc/<pid>/stat 的 state 字段看子进程是否真停了 */
+            /* 读子进程全部线程的 state */
+            let tp = std::ffi::CString::new(std::format!("/proc/{pid}/task")).unwrap();
+            let dir = libc::opendir(tp.as_ptr());
+            if !dir.is_null() {
+                loop {
+                    let ent = libc::readdir(dir);
+                    if ent.is_null() { break; }
+                    let name = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) }.to_string_lossy().into_owned();
+                    if !name.chars().next().is_some_and(|c| c.is_ascii_digit()) { continue; }
+                    let sp = std::ffi::CString::new(std::format!("/proc/{pid}/task/{name}/stat")).unwrap();
+                    let fd = libc::open(sp.as_ptr(), libc::O_RDONLY);
+                    if fd < 0 { continue; }
+                    let mut sb = [0u8; 256];
+                    let rn = libc::read(fd, sb.as_mut_ptr().cast(), 255);
+                    libc::close(fd);
+                    if rn > 0 {
+                        let stat = String::from_utf8_lossy(&sb[..rn as usize]).into_owned();
+                        let state = stat.rsplit(") ").next().unwrap_or("").chars().next().unwrap_or('?');
+                        eprintln!("stoptest: task {name} state={state}");
+                    }
+                }
+                libc::closedir(dir);
+            }
+            let mut status = 0i32;
+            libc::alarm(10);
+            let r = libc::waitpid(pid, &mut status, 2 /* WUNTRACED */);
+            eprintln!("stoptest: waitpid(WUNTRACED) => {r} status={status:#x} WIFSTOPPED={}",
+                (status & 0xff) == 0x7f);
+            libc::kill(pid, 18); // SIGCONT
+            libc::alarm(0);
+            libc::kill(pid, 9);
+            let mut st2 = 0i32;
+            libc::waitpid(pid, &mut st2, 0);
+            eprintln!("stoptest: 收尾={st2:#x}");
+            return;
+        }
+        /* stopstorm:sigstop 同形但多线程——N 线程各自 fork+STOP/CONT/TERM+wait */
+        Some("stopstorm") => {
+            let n: usize = std::env::args().nth(2).and_then(|v| v.parse().ok()).unwrap_or(8);
+            let iters: usize = std::env::args().nth(3).and_then(|v| v.parse().ok()).unwrap_or(3);
+            let t = Instant::now();
+            let mut handles = Vec::new();
+            for _ in 0..n {
+                handles.push(std::thread::spawn(move || unsafe {
+                    for _ in 0..iters {
+                        let pid = libc::fork();
+                        if pid == 0 {
+                            loop { libc::pause(); }
+                        }
+                        libc::kill(pid, 19);
+                        libc::kill(pid, 18);
+                        libc::kill(pid, 15);
+                        let mut status = 0i32;
+                        let r = libc::waitpid(pid, &mut status, 2);
+                        if r < 0 {
+                            eprintln!("stopstorm: waitpid 失败 errno={}", *libc::__errno_location());
+                        }
+                        libc::kill(pid, 9);
+                        let mut st2 = 0i32;
+                        libc::waitpid(pid, &mut st2, 0);
+                    }
+                }));
+            }
+            for h in handles { h.join().unwrap(); }
+            println!("stopstorm {}", t.elapsed().as_nanos());
+            return;
+        }
         /* forkstorm:N 线程 × M fork,测 fork 吞吐(sigstop 测试同形) */
         Some("forkstorm") => {
             let t = Instant::now();

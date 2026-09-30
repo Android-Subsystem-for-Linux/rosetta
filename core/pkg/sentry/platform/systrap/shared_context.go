@@ -170,7 +170,17 @@ func (sc *sharedContext) killSubprocess() {
 }
 
 // NotifyInterrupt implements interrupt.Receiver.NotifyInterrupt.
+//
+// worker 模式没有可 tgkill 的桩线程(中断永远到不了执行端是
+// itimer/sigstop 族挂起的根因):改为直接置共享上下文的 interrupt
+// 标志——执行端翻译块的边界安全点自带检查;再踢醒可能在 wait_next
+// 睡着的执行线程,保证下一次块边界尽快发生。
 func (sc *sharedContext) NotifyInterrupt() {
+	if sc.subprocess.worker != nil {
+		atomic.StoreUint32(&sc.shared.Interrupt, 1)
+		sc.subprocess.kickWorker()
+		return
+	}
 	t, err := sc.interruptStub()
 	if err == errStubThreadGone {
 		sc.subprocess.syscallThread.thread.Warningf("Cannot interrupt stub thread %sas it no longer exists; killing syscall thread.", *t.loadLogPrefix())
