@@ -83,7 +83,6 @@ class RunscBridge(
     /* —— runsc CLI 语义(与 cmd/runsc 的全局旗标兼容)—— */
 
     private fun dispatch(argv: List<String>, input: DataInputStream, output: DataOutputStream): Int {
-        Log.i(TAG, "dispatch: 进入")
         var bundle = ""
         var i = 1
         while (i < argv.size && argv[i].startsWith("-")) {
@@ -110,9 +109,7 @@ class RunscBridge(
                 "run" -> cmdRun(bundle, args, input, output)
                 "state" -> {
                     requireId(args)
-                    Log.i(TAG, "dispatch: state 分支,取容器")
                     val c = containerOf(args[0])
-                    Log.i(TAG, "dispatch: state 分支,取状态")
                     writeFrame(output, FRAME_STDOUT, (c.state().let {
                         "${it.containerId} ${it.state} ${it.exitCode}\n"
                     }.toByteArray()))
@@ -128,9 +125,7 @@ class RunscBridge(
                         rest.removeAt(0)
                     }
                     rest.firstOrNull()?.toIntOrNull()?.let { signo = it }
-                    // ISentry.signal 目前固定 all=true;runsc kill(无 --all)
-                    // 语义留给阶段 3 后续(SIG 到 init)。
-                    containerOf(args[0]).signal(signo)
+                    containerOf(args[0]).signal(signo, all)
                     0
                 }
                 "delete" -> {
@@ -139,7 +134,6 @@ class RunscBridge(
                     0
                 }
                 "list" -> {
-                    Log.i(TAG, "dispatch: list 分支")
                     val text = service.listContainersLocal()
                         .joinToString("\n") { "${it.containerId} ${it.state} ${it.exitCode}" } + "\n"
                     writeFrame(output, FRAME_STDOUT, text.toByteArray())
@@ -189,12 +183,9 @@ class RunscBridge(
         if (!config.isFile) return errorOut(output, "runsc run: bundle 无 config.json")
         val specJson = config.readText()
         val container = service.createContainerLocal(ContainerParams(rest[0], specJson))
-        Log.i(TAG, "cmdRun: 容器已创建,装配 stdio")
         val stdio = stdioRelay(input, output)
         return try {
-            Log.i(TAG, "cmdRun: 调 container.start")
             container.start(stdio)
-            Log.i(TAG, "cmdRun: start 已返回,等待退出")
             val exitLatch = CountDownLatch(1)
             val code = AtomicInteger(-1)
             container.addListener(object : IContainerListener.Stub() {

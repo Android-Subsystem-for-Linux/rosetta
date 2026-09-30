@@ -18,6 +18,7 @@ import com.github.rosetta.workers.parcel.SpawnParams
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.ConcurrentHashMap
 
 class SupervisorHost(private val context: Context) {
 
@@ -33,7 +34,7 @@ class SupervisorHost(private val context: Context) {
         val slot: Int,
     )
 
-    private val bindings = java.util.concurrent.ConcurrentHashMap<Int, Binding>()
+    private val bindings = ConcurrentHashMap<Int, Binding>()
 
     /* ServiceConnection 回调专用线程(线程纪律:永不沾主线程)。 */
     private val connThread = HandlerThread("supervisor-host").apply { start() }

@@ -283,10 +283,15 @@ func (s *Worker) Exec(processJSON string, stdinFD, stdoutFD, stderrFD int64) (*E
 		return nil, err
 	}
 	stdio := []int{int(stdinFD), int(stdoutFD), int(stderrFD)}
-	session := &ExecSession{done: make(chan int32, 1)}
+	handle, err := runtime.ExecStart(&process, [3]int{stdio[0], stdio[1], stdio[2]})
+	if err != nil {
+		closeFDs(stdio)
+		return nil, err
+	}
+	session := &ExecSession{done: make(chan int32, 1), handle: handle}
 	go func() {
 		defer closeFDs(stdio)
-		code, err := runtime.Exec(&process, [3]int{stdio[0], stdio[1], stdio[2]})
+		code, err := handle.Wait()
 		if err != nil {
 			code = -1
 		}
@@ -299,10 +304,17 @@ func (s *Worker) Exec(processJSON string, stdinFD, stdoutFD, stderrFD int64) (*E
 // ExecSession 是 IExecSession 的 Go 端。
 type ExecSession struct {
 	done      chan int32
+	handle    *boot.ExecHandle
 	mu        sync.Mutex
 	listeners []ExitListener
 	fired    bool
 	lastCode int32
+}
+
+// Signal 向 exec 进程组投递信号(Ctrl-C 转发);进程已退出时报错,
+// 调用方按弱保证忽略。
+func (s *ExecSession) Signal(signo int64) error {
+	return s.handle.Signal(int32(signo))
 }
 
 // ExitListener 由 Kotlin 的 IExecSession.Stub 实现。

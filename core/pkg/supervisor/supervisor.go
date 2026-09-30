@@ -125,7 +125,6 @@ func (s *Supervisor) MarkWorkerDead(workerID string) {
 		if c := s.GetContainer(w.ContainerID); c != nil {
 			c.fireExit(137)
 		}
-		// TODO(阶段3): reap 关联 gofer/executor worker。
 	}
 }
 

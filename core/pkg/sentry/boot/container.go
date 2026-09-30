@@ -240,25 +240,26 @@ func (r *Runtime) Signal(signo int32, all bool) error {
 	return r.Kernel.SendContainerSignal(id, info)
 }
 
-// Exec 在同一个 Kernel 和 mount namespace 中启动第二个 OCI 进程。
-func (r *Runtime) Exec(process *specs.Process, stdio [3]int) (int32, error) {
+// ExecStart 在同一个 Kernel 和 mount namespace 中创建第二个 OCI 进程,
+// 返回句柄;退出等待与定向信号都经句柄完成。
+func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, error) {
 	if process == nil || len(process.Args) == 0 {
-		return 0, fmt.Errorf("boot: exec 缺启动命令")
+		return nil, fmt.Errorf("boot: exec 缺启动命令")
 	}
 	r.mu.Lock()
 	if !r.started || r.exited || r.closed.Load() {
 		r.mu.Unlock()
-		return 0, fmt.Errorf("boot: 容器未运行")
+		return nil, fmt.Errorf("boot: 容器未运行")
 	}
 	mns, id, initial, limitSet := r.rootMount, r.ID, r.Spec.Process, r.limits
 	r.mu.Unlock()
 	credentials, err := r.credentialsFor(process)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	fdTable, err := r.importStdio(stdio)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	ctx := r.Kernel.SupervisorContext()
 	defer fdTable.DecRef(ctx)
@@ -289,10 +290,26 @@ func (r *Runtime) Exec(process *specs.Process, stdio [3]int) (int32, error) {
 	})
 	if err != nil {
 		mns.DecRef(ctx)
-		return 0, fmt.Errorf("boot: 创建 exec task: %w", err)
+		return nil, fmt.Errorf("boot: 创建 exec task: %w", err)
 	}
-	group.WaitExited()
-	return exitCode(group.ExitStatus()), nil
+	return &ExecHandle{k: r.Kernel, group: group}, nil
+}
+
+// ExecHandle 是一个 exec 进程的句柄:等待退出与定向信号都经它。
+type ExecHandle struct {
+	k     *kernel.Kernel
+	group *kernel.ThreadGroup
+}
+
+// Wait 阻塞至进程退出并返回退出码。
+func (h *ExecHandle) Wait() (int32, error) {
+	h.group.WaitExited()
+	return exitCode(h.group.ExitStatus()), nil
+}
+
+// Signal 向该 exec 进程组投递外部信号;进程已退出时由内核返回错误。
+func (h *ExecHandle) Signal(signo int32) error {
+	return h.k.SendExternalSignalThreadGroup(h.group, &linux.SignalInfo{Signo: signo})
 }
 
 func (r *Runtime) Pause() error {

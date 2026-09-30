@@ -12,26 +12,33 @@
  */
 package com.github.rosetta.workers
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
 import android.content.Intent
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.github.rosetta.gobind.bind.Bind
+import com.github.rosetta.gobind.supervisor.Container
 import com.github.rosetta.gobind.supervisor.Supervisor_
 import com.github.rosetta.workers.SentrySessionStub.Companion.paramsOf
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ContainerParams
 import com.github.rosetta.workers.parcel.SpawnParams
 import com.github.rosetta.workers.parcel.WorkerInfo
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CompletableDeferred
 import org.json.JSONArray
 import org.json.JSONObject
 
-class SupervisorService : RosettaService() {
+class SupervisorService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -39,7 +46,7 @@ class SupervisorService : RosettaService() {
     private var supervisor: Supervisor_? = null
 
     /* 就绪门(门铃/桥在 supervisor 初始化完成前等待)。 */
-    private val readyGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    private val readyGate = CompletableDeferred<Unit>()
 
     internal suspend fun awaitReady() {
         readyGate.await()
@@ -49,7 +56,7 @@ class SupervisorService : RosettaService() {
 
     override fun onCreate() {
         super.onCreate()
-        startFgs("supervisor", ID)
+        startFgs()
         host = SupervisorHost(this)
         scope.launch {
             try {
@@ -64,6 +71,20 @@ class SupervisorService : RosettaService() {
                 Log.e(TAG, "supervisor 启动失败: $t")
             }
         }
+    }
+
+    /** 唯一 FGS 的前台事务(通知合并同组)。 */
+    private fun startFgs() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, "rosetta 会话",
+                NotificationManager.IMPORTANCE_LOW))
+        startForeground(ID, Notification.Builder(this, CHANNEL)
+            .setContentTitle("rosetta 会话运行中")
+            .setContentText("supervisor")
+            .setGroup(GROUP)
+            .setSmallIcon(android.R.drawable.stat_notify_more)
+            .build())
     }
 
     /** 认养:按台账逐个重绑;sentry 注入新 session 并 state() 对账,
@@ -136,12 +157,8 @@ class SupervisorService : RosettaService() {
 
     internal fun getContainerLocal(containerId: String): IContainer? {
         val s = supervisor ?: return null
-        android.util.Log.i("SupervisorService", "getContainerLocal: gomobile 调用")
         val container = s.getContainer(containerId) ?: return null
-        android.util.Log.i("SupervisorService", "getContainerLocal: 已取对象")
-        android.util.Log.i("SupervisorService", "getContainerLocal: 取 state JSON")
         val state = JSONObject(container.state())
-        android.util.Log.i("SupervisorService", "getContainerLocal: 查 binding")
         val binding = host.bindingByWorkerId(state.optString("sentryWorkerId"))
             ?: return null
         return ContainerStub(container, binding)
@@ -225,10 +242,10 @@ class SupervisorService : RosettaService() {
     /** IContainer 的 Kotlin stub:Go 容器对象(台账/监听)+
      * worker binding(操作转发),事件经 Go 回调扇出到 binder 监听者。 */
     private inner class ContainerStub(
-        private val container: com.github.rosetta.gobind.supervisor.Container,
+        private val container: Container,
         private val binding: SupervisorHost.Binding,
     ) : IContainer.Stub() {
-        private val listeners = java.util.concurrent.CopyOnWriteArrayList<IContainerListener>()
+        private val listeners = CopyOnWriteArrayList<IContainerListener>()
 
         init {
             container.addExitListener { code ->
@@ -251,14 +268,12 @@ class SupervisorService : RosettaService() {
             container.markRunning()
         }
 
-        override fun signal(signo: Int) {
-            (binding.proxy as ISentry).signal(signo)
+        override fun signal(signo: Int, all: Boolean) {
+            (binding.proxy as ISentry).signal(signo, all)
         }
 
         override fun state(): ContainerInfo {
-            Log.i("ContainerStub", "state: 调 Go")
             val o = JSONObject(container.state())
-            Log.i("ContainerStub", "state: 已返回")
             return ContainerInfo(
                 containerId = o.getString("containerId"),
                 state = o.getInt("state"),
@@ -267,10 +282,9 @@ class SupervisorService : RosettaService() {
             )
         }
 
-        override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession {
-            // TODO(阶段3): exec 会话接入后返回真实对象。
-            throw UnsupportedOperationException("exec 阶段 3 接入")
-        }
+        /* exec 会话宿主在 sentry——binder 对象直接透传(对象协议)。 */
+        override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =
+            (binding.proxy as ISentry).exec(argv, stdio)
 
         override fun delete() {
             runCatching { (binding.proxy as ISentry).stop() }
@@ -301,6 +315,8 @@ class SupervisorService : RosettaService() {
     companion object {
         private const val TAG = "SupervisorService"
         private const val ID = 0x7201
+        private const val CHANNEL = "rosetta.session"
+        private const val GROUP = "rosetta.session.group"
         const val EXTRA_EDGE_PORT = "rosetta.edge.port"
         const val EXTRA_EDGE_TOKEN = "rosetta.edge.token"
     }

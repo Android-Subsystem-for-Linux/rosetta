@@ -72,5 +72,4 @@ func (s *SentrySession) ContainerExited(code int64) {
 	if c := sup.GetContainer(s.containerID); c != nil {
 		c.fireExit(int32(code))
 	}
-	// TODO(阶段3): reap 关联 gofer/executor worker 并释放槽位。
 }

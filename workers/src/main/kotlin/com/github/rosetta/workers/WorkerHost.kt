@@ -4,16 +4,19 @@
 package com.github.rosetta.workers
 
 import android.os.ParcelFileDescriptor
+import com.github.rosetta.gobind.proxy.AddressSpaceProxy
+import com.github.rosetta.gobind.proxy.GoferProxy
+import com.github.rosetta.gobind.proxy.SentrySessionProxy
 import com.github.rosetta.workers.parcel.AddressSpaceInfo
 import com.github.rosetta.workers.parcel.MountSpec
 import org.json.JSONArray
 import org.json.JSONObject
 
-class WorkerHost(private val session: ISentrySession) : com.github.rosetta.gobind.proxy.SentrySessionProxy {
+class WorkerHost(private val session: ISentrySession) : SentrySessionProxy {
 
     override fun spawnAddressSpace(
         queueFD: Long, contextsFD: Long, syscallFD: Long, courierFD: Long,
-    ): com.github.rosetta.gobind.proxy.AddressSpaceProxy {
+    ): AddressSpaceProxy {
         /* systrap 原 fd 归 Go 的数据面所有——必须 dup 而非 adopt:
          * adopt 会把 Kotlin PFD 与 Go shared.close 置成双主(fdsan 崩进程)。 */
         val fds = arrayOf(queueFD, contextsFD, syscallFD, courierFD)
@@ -23,11 +26,8 @@ class WorkerHost(private val session: ISentrySession) : com.github.rosetta.gobin
         return AddressSpaceProxyImpl(info)
     }
 
-    override fun spawnGofer(): com.github.rosetta.gobind.proxy.GoferProxy {
-        android.util.Log.i("WorkerHost", "spawnGofer: 向 supervisor 请求拉起 gofer")
-        val proxy = session.spawnGofer()
-        android.util.Log.i("WorkerHost", "spawnGofer: 已获代理")
-        return GoferProxyImpl(proxy)
+    override fun spawnGofer(): GoferProxy {
+        return GoferProxyImpl(session.spawnGofer())
     }
 
     override fun containerExited(code: Long) {
@@ -37,7 +37,7 @@ class WorkerHost(private val session: ISentrySession) : com.github.rosetta.gobin
 
 private class AddressSpaceProxyImpl(
     private val info: AddressSpaceInfo,
-) : com.github.rosetta.gobind.proxy.AddressSpaceProxy {
+) : AddressSpaceProxy {
     override fun detach() {
         info.space().detach()
     }
@@ -47,7 +47,7 @@ private class AddressSpaceProxyImpl(
 
 private class GoferProxyImpl(
     private val gofer: IGofer,
-) : com.github.rosetta.gobind.proxy.GoferProxy {
+) : GoferProxy {
     override fun attachMounts(sourcesJson: String): String {
         val arr = JSONArray(sourcesJson)
         val specs = (0 until arr.length()).map { i ->

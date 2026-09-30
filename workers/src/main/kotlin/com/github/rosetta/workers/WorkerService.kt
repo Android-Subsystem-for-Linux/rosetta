@@ -4,28 +4,34 @@
  * 自终结合同:角色终结(detach/stop/连接尽断)即安静收场。 */
 package com.github.rosetta.workers
 
+import android.app.Service
 import android.content.Intent
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.util.Log
+import com.github.rosetta.a64shim.attach as shimAttach
+import com.github.rosetta.a64shim.detach as shimDetach
 import com.github.rosetta.annotations.RosettaProcess
 import com.github.rosetta.gobind.bind.Bind
+import com.github.rosetta.gobind.gofer.Worker as GoferWorker
+import com.github.rosetta.gobind.sentry.Worker as SentryWorker
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.MountResult
 import com.github.rosetta.workers.parcel.MountSpec
 import com.github.rosetta.workers.parcel.SentryState
 import com.github.rosetta.workers.parcel.SpawnParams
-import kotlinx.coroutines.CompletableDeferred
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 
 @RosettaProcess(count = 512, name = "worker")
-abstract class WorkerService : RosettaService() {
+abstract class WorkerService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -60,6 +66,10 @@ abstract class WorkerService : RosettaService() {
                         selfTerminate()
                     }
             }
+        } else {
+            /* go 角色(sentry/gofer):gomobile 上下文就绪后 Go 才能经
+             * asset.Open 读 APK 资产(x64loader 载荷;每次进程一次)。 */
+            go.Seq.setContext(this)
         }
         return binder
     }
@@ -69,7 +79,7 @@ abstract class WorkerService : RosettaService() {
         Log.i(TAG, "槽 ${ownSlot()} 自终结合同履行")
         stopSelf()
         scope.cancel()
-        android.os.Process.killProcess(android.os.Process.myPid())
+        Process.killProcess(Process.myPid())
     }
 
     /** 本实例槽号 = KSP 子类序号(ProcessN → N)。 */
@@ -82,7 +92,7 @@ abstract class WorkerService : RosettaService() {
         /* 自终结合同的兜底:worker 是纯被绑服务,最后一个 binding 消失
          * (supervisor 收割/slot 复用)即与进程同灭——否则陈旧角色 stub
          * 会污染槽位复用。 */
-        android.os.Process.killProcess(android.os.Process.myPid())
+        Process.killProcess(Process.myPid())
     }
 
     companion object {
@@ -97,11 +107,11 @@ private class SentryStub(
     private val cacheRoot: String,
     private val terminate: () -> Unit,
 ) : ISentry.Stub() {
-    private val scope = kotlinx.coroutines.CoroutineScope(
-        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO)
 
     @Volatile
-    private var worker: com.github.rosetta.gobind.sentry.Worker? = null
+    private var worker: SentryWorker? = null
 
     override fun attach(session: ISentrySession): SentryState {
         val paramsJson = JSONObject()
@@ -121,9 +131,7 @@ private class SentryStub(
     }
 
     override fun start(stdio: Array<ParcelFileDescriptor?>) {
-        Log.i("WorkerService", "SentryStub.start: 交付 stdio 启动容器 init")
         requireWorker().start(fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))
-        Log.i("WorkerService", "SentryStub.start: Go Start 已返回")
     }
 
     override fun pause() {
@@ -134,8 +142,8 @@ private class SentryStub(
         requireWorker().resume()
     }
 
-    override fun signal(signo: Int) {
-        requireWorker().signal(signo.toLong(), true)
+    override fun signal(signo: Int, all: Boolean) {
+        requireWorker().signal(signo.toLong(), all)
     }
 
     override fun stop() {
@@ -163,14 +171,15 @@ private class SentryStub(
     ): IExecSession {
         val processJson = JSONObject()
             .put("user", JSONObject().put("uid", 0).put("gid", 0))
-            .put("args", org.json.JSONArray(argv.toList()))
-            .put("env", org.json.JSONArray(listOf("PATH=/bin")))
+            .put("args", JSONArray(argv.toList()))
+            .put("env", JSONArray(listOf("PATH=/bin")))
             .put("cwd", "/")
             .toString()
         val session = requireWorker().exec(processJson, fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))
         return object : IExecSession.Stub() {
             override fun signal(signo: Int) {
-                // TODO(阶段3): exec 进程级信号(经会话 kill)。
+                /* 弱保证:进程已退出时 Go 侧报错,直接忽略。 */
+                runCatching { session.signal(signo.toLong()) }
             }
 
             override fun addListener(l: IExecSessionListener) {
@@ -179,7 +188,7 @@ private class SentryStub(
         }
     }
 
-    private fun requireWorker(): com.github.rosetta.gobind.sentry.Worker =
+    private fun requireWorker(): SentryWorker =
         worker ?: throw IllegalStateException("sentry 尚未 attach")
 
     private fun fdOf(stdio: Array<ParcelFileDescriptor?>, index: Int): Long =
@@ -193,20 +202,20 @@ private class GoferStub(
     private val dataRoot: String,
     private val terminate: () -> Unit,
 ) : IGofer.Stub() {
-    private val scope = kotlinx.coroutines.CoroutineScope(
-        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO)
 
     @Volatile
-    private var worker: com.github.rosetta.gobind.gofer.Worker? = null
+    private var worker: GoferWorker? = null
 
     override fun attachMounts(sources: MutableList<MountSpec>): Array<MountResult> {
         val w = worker ?: bootLocked()
-        val specsJson = org.json.JSONArray().also { arr ->
+        val specsJson = JSONArray().also { arr ->
             sources.forEach { s ->
                 arr.put(JSONObject().put("path", s.path).put("readOnly", s.readOnly))
             }
         }.toString()
-        val reply = org.json.JSONArray(w.attachMounts(specsJson))
+        val reply = JSONArray(w.attachMounts(specsJson))
         return Array(reply.length()) { i ->
             val o = reply.getJSONObject(i)
             MountResult(
@@ -217,7 +226,7 @@ private class GoferStub(
     }
 
     @Synchronized
-    private fun bootLocked(): com.github.rosetta.gobind.gofer.Worker {
+    private fun bootLocked(): GoferWorker {
         worker?.let { return it }
         val paramsJson = JSONObject()
             .put("containerId", params.containerId)
@@ -247,14 +256,11 @@ private class AddressSpaceStub(
         require(systrapFds.size == 4) { "需要队列、现场、syscall 页和 FD 通道四个描述符" }
         /* fd 所有权随 uniffi 调用移交 rust(映射/dup 完成后由 rust 关闭)。 */
         val fds = systrapFds.map { it.detachFd() }
-        Log.i("WorkerService", "AddressSpaceStub.attach: uniffi 调用 nativeThreads=${params.nativeThreads}")
-        val capacity = com.github.rosetta.a64shim.attach(fds, params.nativeThreads.toUInt()).toLong()
-        Log.i("WorkerService", "AddressSpaceStub.attach: uniffi 返回 $capacity")
-        return capacity
+        return shimAttach(fds, params.nativeThreads.toUInt()).toLong()
     }
 
     override fun detach() {
-        runCatching { com.github.rosetta.a64shim.detach() }
+        runCatching { shimDetach() }
         terminate()
     }
 }

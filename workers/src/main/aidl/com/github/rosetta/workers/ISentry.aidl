@@ -18,7 +18,7 @@ interface ISentry {
     /* 内核容器操作直通。 */
     void pause();
     void resume();
-    void signal(int signo);
+    void signal(int signo, boolean all);
     void stop();
 
     /* 内核侧真相;supervisor 恢复对账/reconcile 用。 */

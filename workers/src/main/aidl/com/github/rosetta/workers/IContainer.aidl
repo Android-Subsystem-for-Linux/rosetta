@@ -14,8 +14,8 @@ interface IContainer {
     void pause();
     void resume();
 
-    /* 给容器 init 发信号(runsc kill 语义);转发。 */
-    void signal(int signo);
+    /* 发信号(runsc kill 语义:all=false 只到 init,true 全容器);转发。 */
+    void signal(int signo, boolean all);
 
     /* supervisor 本地真相直接答(快、不穿透 worker);含退出码。 */
     ContainerInfo state();
