@@ -88,3 +88,14 @@
 **任务 4 备忘**:块入口安全点压到 2 条的 x18 方案结论为不做——x18 目前是客体寄存器,改成宿主 TLS 锚需要把客体 x18 访问整体虚拟化(新翻译面),代价与收益失衡;trust_threshold 上游默认即 1,回填机制实测正常,4(c) 无需动作。run 覆盖扩到寄存器偏移(4b)未做:bench 全二进制仅 91 条寄存器偏移访存(1083 条立即数),收益面窄;要做须先补探针。
 
 **任务 6 备忘**:fork 地板分解——AMS 进程创建主导(~350-450ms),Gum follow+首译 ~160ms(start→followed 60-70ms,pickup→first-context ~106ms);线程池 16×256KB 预拉约 ~1ms、槽位 SQLite 约 0.05% 占比、VMA 重放 ~5ms——在 AMS 地板下均属噪声级,不投。31ms 首发拾取异常(旧 gum-status 记录)在新架构的形态已变,当前无此特征。
+
+## 基线对账(2026-09-30,feature/supervisor-rework 全修复后)
+
+**222/255**(目标 229)。失效簇分解:
+- ~24 个环境/权限类(外网/cgroup/dev/setns/uidgid)——与 229 时代共有集一致,非回退。
+- exit/fork 等 rc=137 负载敏感簇:单跑即过;主嫌疑=槽位复用时误杀他容器在役 worker(pid 复用),已加"存活行持有"二层防护(d36efdd)。
+- **信号投递时延族(真回退,待修)**:itimer_test 挂于 SIGPROF 多线程公平分发;DeliversSIGALRMToMainThread 过但耗时 22s(应 ~1s);sigstop_test 挂于 SIGCONTAbortsSIGSTOP。机制定位:safepoint 中断合成 SIGCHLD=上游 SignalInterrupt 约定(无误);疑点在投递链路的唤醒/恢复时延(块边界检查频率、中断后恢复路径)。
+- proc_test:ns/user ENOENT 已修(gVisor fork 83dac9df 导出 SetUserNamespaceInode + boot 接线;Symlink 系列转绿);残余为子进程握手的非确定性挂起,与信号族同查。
+- 第二轮(29/255)与第三轮(145/255)为**设备中途重启**废跑,不计入对账。
+
+**benchmark 新增常驻子命令**:forkonly/forkraw/forkprint/forkloop 类(pipefork 管道握手复现、procexe 的 /proc 四件套+12 文件全读)——全部在沙箱内验证通过。

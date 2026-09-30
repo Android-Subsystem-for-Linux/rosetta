@@ -219,6 +219,9 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int) (*Runtime, error)
 		memory.Destroy()
 		return nil, fmt.Errorf("boot: Kernel.Init: %w", err)
 	}
+	/* 容器子 userns 的 nsfs inode:/proc/<pid>/ns/user 的解析前提
+	 * (内核 Init 只给根命名空间建)。 */
+	k.SetUserNamespaceInode(k.SupervisorContext(), userNS)
 	formats, err := registerFilesystems(k, taskCreds)
 	if err != nil {
 		// Kernel.Release 要求所有断开挂载均已建立；部分装配状态

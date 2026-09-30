@@ -166,6 +166,157 @@ fn main() {
             println!("fork_loop {}", t.elapsed().as_nanos());
             return;
         }
+        /* pipefork:pipe+fork+子写父读(测试 Subprocess 握手的同形复现),
+         * alarm 兜底防挂死。 */
+        Some("pipefork") => {
+            let mut fds = [0i32; 2];
+            unsafe { libc::pipe(fds.as_mut_ptr()) };
+            let pid = unsafe { libc::fork() };
+            if pid == 0 {
+                unsafe { libc::close(fds[0]) };
+                let b = b'a';
+                let w = unsafe { libc::write(fds[1], (&b) as *const u8 as *const _, 1) };
+                eprintln!("pipefork: 子写 => {w}");
+                std::process::exit(0);
+            }
+            unsafe {
+                libc::close(fds[1]);
+                libc::alarm(10);
+            }
+            let mut b = 0u8;
+            let n = unsafe { libc::read(fds[0], (&raw mut b).cast(), 1) };
+            eprintln!("pipefork: 父读 => {n} byte={}", b);
+            unsafe {
+                libc::alarm(0);
+                libc::waitpid(pid, core::ptr::null_mut(), 0);
+            }
+            eprintln!("pipefork: 完成");
+            return;
+        }
+        /* sleep30:供 procexe 的子进程 exec 目标 */
+        Some("sleep30") => {
+            unsafe { libc::sleep(30) };
+            return;
+        }
+        /* procexe:fork+exec 后读 /proc/<pid>/exe(proc_test 卡点最小复现) */
+        Some("procexe") => {
+            let pid = unsafe { libc::fork() };
+            if pid == 0 {
+                let c0 = std::ffi::CString::new("/bin/a64bench").unwrap();
+                let c1 = std::ffi::CString::new("sleep30").unwrap();
+                unsafe {
+                    libc::execl(c0.as_ptr(), c0.as_ptr(), c1.as_ptr(), core::ptr::null::<u8>());
+                }
+                std::process::exit(127);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let path = std::format!("/proc/{pid}/exe");
+            let cpath = std::ffi::CString::new(path.clone()).unwrap();
+            let mut buf = [0u8; 256];
+            let n = unsafe {
+                libc::readlink(cpath.as_ptr(), buf.as_mut_ptr().cast(), 255)
+            };
+            let errno = unsafe { *libc::__errno_location() };
+            let target = std::ffi::CStr::from_bytes_until_nul(&buf[..255.min(buf.len())])
+                .map(|c| c.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            eprintln!("procexe: readlink {path} => {n} errno={errno} target={target}");
+            /* stat 与 cwd 一并验证 */
+            let statp = std::format!("/proc/{pid}/stat");
+            let cstat = std::ffi::CString::new(statp.clone()).unwrap();
+            let fd = unsafe { libc::open(cstat.as_ptr(), libc::O_RDONLY) };
+            let mut sb = [0u8; 512];
+            let rn = if fd >= 0 {
+                let r = unsafe { libc::read(fd, sb.as_mut_ptr().cast(), 511) };
+                unsafe { libc::close(fd) };
+                r
+            } else {
+                -1
+            };
+            let st = if rn > 0 {
+                std::ffi::CStr::from_bytes_until_nul(&sb[..rn as usize])
+                    .map(|c| c.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| String::from_utf8_lossy(&sb[..rn as usize]).into_owned())
+            } else {
+                String::new()
+            };
+            /* 与测试完全同形:O_DIRECTORY 开 /proc/<pid>,readlinkat 四个名 */
+            let dirp = std::ffi::CString::new(std::format!("/proc/{pid}")).unwrap();
+            let dfd = unsafe { libc::open(dirp.as_ptr(), libc::O_DIRECTORY) };
+            for name in ["exe", "ns/net", "ns/pid", "ns/user", "cwd"] {
+                let cn = std::ffi::CString::new(name).unwrap();
+                let rn = unsafe { libc::readlinkat(dfd, cn.as_ptr(), buf.as_mut_ptr().cast(), 255) };
+                let e = unsafe { *libc::__errno_location() };
+                let t = if rn > 0 {
+                    std::ffi::CStr::from_bytes_until_nul(&buf[..rn as usize])
+                        .map(|c| c.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                eprintln!("procexe: readlinkat {name} => {rn} errno={e} [{t}]");
+            }
+            unsafe { libc::close(dfd) };
+            /* 自身 exe(测试的子进程是 exec /proc/self/exe 的产物) */
+            let selfpath = std::ffi::CString::new("/proc/self/exe").unwrap();
+            let sn = unsafe { libc::readlink(selfpath.as_ptr(), buf.as_mut_ptr().cast(), 255) };
+            let serrno = unsafe { *libc::__errno_location() };
+            let starget = std::ffi::CStr::from_bytes_until_nul(&buf[..255.min(buf.len())])
+                .map(|c| c.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            eprintln!("procexe: self/exe => {sn} errno={serrno} target={starget}");
+            let cwdp = std::format!("/proc/{pid}/cwd");
+            let ccwd = std::ffi::CString::new(cwdp.clone()).unwrap();
+            let cn = unsafe { libc::readlink(ccwd.as_ptr(), buf.as_mut_ptr().cast(), 255) };
+            eprintln!("procexe: stat fd={fd} read={rn} [{st}]");
+            eprintln!("procexe: cwd => {cn}");
+            /* ProcPidFile 全量 12 文件各读 1 字节(测试同形) */
+            for name in ["auxv", "cmdline", "comm", "gid_map", "io", "maps",
+                         "stat", "status", "uid_map", "oom_score", "oom_score_adj",
+                         "coredump_filter"] {
+                let fp = std::ffi::CString::new(std::format!("/proc/{pid}/{name}")).unwrap();
+                let t0 = std::time::Instant::now();
+                let fd = unsafe { libc::open(fp.as_ptr(), libc::O_RDONLY) };
+                let rn = if fd >= 0 {
+                    let r = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), 1) };
+                    unsafe { libc::close(fd) };
+                    r
+                } else {
+                    -1
+                };
+                eprintln!("procexe: read {name} => {rn} ({}ms)", t0.elapsed().as_millis());
+            }
+            /* 僵尸态:子退出后不 wait,读 /proc/pid/stat 的 state 字段 */
+            let pid2 = unsafe { libc::fork() };
+            if pid2 == 0 {
+                std::process::exit(42);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let statp2 = std::format!("/proc/{pid2}/stat");
+            let cstat2 = std::ffi::CString::new(statp2).unwrap();
+            let fd2 = unsafe { libc::open(cstat2.as_ptr(), libc::O_RDONLY) };
+            let rn2 = if fd2 >= 0 {
+                let r = unsafe { libc::read(fd2, sb.as_mut_ptr().cast(), 511) };
+                unsafe { libc::close(fd2) };
+                r
+            } else {
+                -1
+            };
+            let st2 = if rn2 > 0 {
+                String::from_utf8_lossy(&sb[..rn2 as usize]).into_owned()
+            } else {
+                String::new()
+            };
+            eprintln!("procexe: zombie stat fd={fd2} read={rn2} [{st2}]");
+            unsafe {
+                libc::waitpid(pid2, core::ptr::null_mut(), 0);
+            }
+            unsafe {
+                libc::kill(pid, 9);
+                libc::waitpid(pid, core::ptr::null_mut(), 0);
+            }
+            return;
+        }
         /* rmw16:只跑 16MB 足迹 RMW(P1 病理复现) */
         Some("rmw16") => unsafe {
             let el = rmw(16 << 20, 2);
