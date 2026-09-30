@@ -26,7 +26,7 @@
 
 ## P3 遗留小项
 
-- `runsc kill`(不带 --all)信号语义:ISentry.signal 现固定 all=true。
+- ~~`runsc kill`(不带 --all)信号语义~~ 已修:IContainer/ISentry.signal(signo, all) 全链路透传(2026-09-30 审查修复)。
 - ContainerState 中 created→running 迁移偶见 state 查询仍回 created(不影响执行,属台账对齐)。
 - 探针 JNI 随迁:tests/gum_fgs_probe 的 stageGumProbeNative 与 README 要改到 a64shim-probes crate 的 cdylib(探针剥离完成后)。
 - core/pkg/sentry/platform/systrap/worker_probe.go(rosetta_probe tag)已删,阶段 5 探针治理时在 probes crate 里重建。

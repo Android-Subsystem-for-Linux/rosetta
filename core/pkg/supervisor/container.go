@@ -24,19 +24,38 @@ type Container struct {
 	mu        sync.Mutex
 	gone      bool
 	listeners []ExitListener
+	fired     bool
+	lastCode  int32
 }
 
 func (c *Container) ID() string { return c.id }
 
+// AddExitListener 订阅 onExit;已退出的容器立即回放终态
+// (start→addListener 窗口内的退出不丢事件,调用方无需补 state 校验)。
 func (c *Container) AddExitListener(l ExitListener) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	if c.fired {
+		code := c.lastCode
+		c.mu.Unlock()
+		go l.NotifyExit(int64(code))
+		return
+	}
 	c.listeners = append(c.listeners, l)
+	c.mu.Unlock()
 }
 
+// fireExit 有 once 语义:MarkWorkerDead(137)与 ContainerExited(真实码)
+// 可能先后到达,先到的生效,容器只广播一次。
 func (c *Container) fireExit(code int32) {
 	c.mu.Lock()
+	if c.fired {
+		c.mu.Unlock()
+		return
+	}
+	c.fired = true
+	c.lastCode = code
 	listeners := c.listeners
+	c.listeners = nil
 	c.mu.Unlock()
 	for _, l := range listeners {
 		l.NotifyExit(int64(code))
@@ -93,6 +112,11 @@ func (s *Supervisor) RebuildContainer(containerID, workerID string, state, exitC
 		return ErrNotFound
 	}
 	c := &Container{sup: s, id: containerID}
+	/* 恢复时容器已终止:补终态,后来者的 AddExitListener 立即回放。 */
+	if int(state) == ContainerStopped {
+		c.fired = true
+		c.lastCode = int32(exitCode)
+	}
 	s.mu.Lock()
 	s.containers[containerID] = c
 	s.mu.Unlock()

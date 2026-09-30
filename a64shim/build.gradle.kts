@@ -38,7 +38,10 @@ android {
 /* uniffi 绑定由 externalNativeBuild 在构建期生成——Kotlin 编译必须排在其后,
  * 否则生成目录在编译时为空,AAR 的 classes.jar 永远缺 uniffi 类。 */
 tasks.matching { it.name == "compileDebugKotlin" || it.name == "compileReleaseKotlin" }
-    .configureEach { dependsOn("externalNativeBuildDebug") }
+    .configureEach {
+        dependsOn(if (name.contains("Debug")) "externalNativeBuildDebug"
+                  else "externalNativeBuildRelease")
+    }
 
 dependencies {
     /* uniffi Kotlin 后端走 JNA;Android 需 @aar 产物(内含 per-ABI libjnidispatch)。 */

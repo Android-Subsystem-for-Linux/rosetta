@@ -52,7 +52,7 @@ func (p *Systrap) newWorkerAddressSpace() (platform.AddressSpace, error) {
 		return nil, err
 	}
 	attachment, err := p.worker.host.Attach(context.Background(), shared.queueFD,
-		shared.contextsFD, shared.syscallFD, shared.courierFD, p.worker.nativeThreads)
+		shared.contextsFD, shared.syscallFD, shared.courierFD)
 	if err != nil {
 		shared.close()
 		return nil, err

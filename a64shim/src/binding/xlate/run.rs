@@ -379,12 +379,11 @@ unsafe fn emit_run_member(
     }
 }
 
-/// 按 run 规则分发射访存计划;word 是原始指令字。
+/// 按 run 规则分发射访存计划。
 pub(super) unsafe fn emit_maybe_run(
     writer: *mut gum::GumArm64Writer,
     state: &CallbackState,
     plan: MemoryPlan,
-    word: u32,
     source_pc: u64,
     run: &mut RunState,
 ) {

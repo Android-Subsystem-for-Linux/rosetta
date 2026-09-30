@@ -30,10 +30,10 @@ func NativeThreadPoolSize() int {
 
 type Host struct {
 	containerID string
-	session     proxy.SentrySessionProxy
 
 	prepareMu sync.Mutex
 	mu        sync.Mutex
+	session   proxy.SentrySessionProxy
 	limit     uint64
 }
 
@@ -48,6 +48,20 @@ func New(containerID string, session proxy.SentrySessionProxy) (*Host, error) {
 		return nil, fmt.Errorf("host: 容器或 session 缺失")
 	}
 	return &Host{containerID: containerID, session: session}, nil
+}
+
+// SwapSession 换入新 session(supervisor 重启后的认养路径);
+// 在途 Attach 取会话时快照,新旧会话不混用。
+func (h *Host) SwapSession(session proxy.SentrySessionProxy) {
+	h.mu.Lock()
+	h.session = session
+	h.mu.Unlock()
+}
+
+func (h *Host) sessionSnapshot() proxy.SentrySessionProxy {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.session
 }
 
 func (h *Host) Stop(ctx context.Context) error { return nil }
@@ -75,11 +89,11 @@ func (a *Attachment) Check(ctx context.Context) error { return nil }
 // Attach 交付 systrap 共享页和有序 FD 通道。首个实例的实际容量成为
 // 逻辑上限(延迟学习,不再有 PrepareInitial 预拉);后续实例容量
 // 须覆盖同一上限。
-func (h *Host) Attach(ctx context.Context, queueFD, contextsFD, syscallFD, courierFD, nativeThreads int) (*Attachment, error) {
+func (h *Host) Attach(ctx context.Context, queueFD, contextsFD, syscallFD, courierFD int) (*Attachment, error) {
 	h.prepareMu.Lock()
 	defer h.prepareMu.Unlock()
 	// 超时由 supervisor 侧看门狗承担(session 同步调用)。
-	space, err := h.session.SpawnAddressSpace(int64(queueFD), int64(contextsFD), int64(syscallFD), int64(courierFD))
+	space, err := h.sessionSnapshot().SpawnAddressSpace(int64(queueFD), int64(contextsFD), int64(syscallFD), int64(courierFD))
 	if err != nil {
 		return nil, err
 	}

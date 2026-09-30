@@ -64,21 +64,21 @@ pub unsafe fn rewrite(
             unsafe { gum::gum_arm64_writer_put_instruction(writer, 0xd503_201f) };
         } else {
             unsafe {
-                emit_maybe_run(writer, state, unsigned_integer_plan(word), word, source_pc, run)
+                emit_maybe_run(writer, state, unsigned_integer_plan(word), source_pc, run)
             };
         }
     } else if (word & 0x3f00_0000) == 0x3d00_0000 {
-        unsafe { emit_maybe_run(writer, state, unsigned_vector_plan(word), word, source_pc, run) };
+        unsafe { emit_maybe_run(writer, state, unsigned_vector_plan(word), source_pc, run) };
     } else if is_pair_instruction(instruction.id) {
         if let Some(plan) = pair_plan(word, instruction.id) {
-            unsafe { emit_maybe_run(writer, state, plan, word, source_pc, run) };
+            unsafe { emit_maybe_run(writer, state, plan, source_pc, run) };
         } else {
             run.flush(writer);
             emit_unsupported(writer, source_pc, word);
         }
     } else if (word & 0x3b20_0000) == 0x3800_0000 {
         if let Some(plan) = signed_integer_plan(word) {
-            unsafe { emit_maybe_run(writer, state, plan, word, source_pc, run) };
+            unsafe { emit_maybe_run(writer, state, plan, source_pc, run) };
         } else {
             run.flush(writer);
             emit_unsupported(writer, source_pc, word);

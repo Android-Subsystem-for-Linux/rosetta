@@ -30,6 +30,7 @@ type Worker struct {
 	session                          proxy.SentrySessionProxy
 	spec                             specs.Spec
 	sources                          []workerhost.GoferSource
+	host                             *workerhost.Host
 	platform                         *systrap.Systrap
 
 	mu       sync.Mutex
@@ -126,9 +127,30 @@ func Boot(workerID, containerID, cacheRoot, specJSON string, session proxy.Sentr
 	}
 	return &Worker{
 		workerID: workerID, containerID: containerID, cacheRoot: cacheRoot,
-		session: session, spec: spec, sources: srcs, platform: platformImpl,
+		session: session, spec: spec, sources: srcs, host: host, platform: platformImpl,
 		status: "created", done: make(chan struct{}),
 	}, nil
+}
+
+// SwapSession 是 attach 握手的重认养语义:supervisor 重启后换回新
+// 会话(自身与 host 数据面),已运行的内核不动;调用方(Kotlin
+// SentryStub)先行校验本进程身份与台账一致。
+func (s *Worker) SwapSession(session proxy.SentrySessionProxy) error {
+	if session == nil {
+		return fmt.Errorf("sentry: 认养会话为空")
+	}
+	s.mu.Lock()
+	s.session = session
+	s.mu.Unlock()
+	s.host.SwapSession(session)
+	return nil
+}
+
+// sessionSnapshot 取当前会话;SwapSession 与在途调用不混用同一会话。
+func (s *Worker) sessionSnapshot() proxy.SentrySessionProxy {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.session
 }
 
 // Start 启动容器 init:gofer 挂载 + 内核引导 + stdio 落位。
@@ -141,7 +163,7 @@ func (s *Worker) Start(stdinFD, stdoutFD, stderrFD int64) error {
 	s.mu.Unlock()
 	stdio := []int{int(stdinFD), int(stdoutFD), int(stderrFD)}
 	defer closeFDs(stdio)
-	goferProxy, err := s.session.SpawnGofer()
+	goferProxy, err := s.sessionSnapshot().SpawnGofer()
 	if err != nil {
 		return err
 	}
@@ -173,12 +195,16 @@ func (s *Worker) Start(stdinFD, stdoutFD, stderrFD int64) error {
 	s.mu.Unlock()
 	go func() {
 		code, err := runtime.Wait()
-		if err == nil {
-			s.mu.Lock()
-			s.status, s.exitCode = "stopped", code
-			s.mu.Unlock()
-			s.session.ContainerExited(int64(code))
+		if err != nil {
+			/* Wait 失败(如 runtime 被 Stop 关闭)也必须收尾:
+			 * 不上报会让容器台账永挂 running。 */
+			code = -1
 		}
+		s.mu.Lock()
+		s.status, s.exitCode = "stopped", code
+		session := s.session
+		s.mu.Unlock()
+		session.ContainerExited(int64(code))
 		s.doneOnce.Do(func() { close(s.done) })
 	}()
 	return nil
@@ -264,11 +290,16 @@ func (s *Worker) Signal(signo int64, all bool) error {
 	return runtime.Signal(int32(signo), all)
 }
 
+// State 回报内核侧真相;workerId/containerId 用于 supervisor 恢复对账
+// (认养时校验回报身份与台账一致,识破占用槽位的陈旧进程)。
 func (s *Worker) State() (string, error) {
 	s.mu.Lock()
 	status, code := s.status, s.exitCode
 	s.mu.Unlock()
-	out, _ := json.Marshal(map[string]any{"status": status, "exitCode": code})
+	out, _ := json.Marshal(map[string]any{
+		"status": status, "exitCode": code,
+		"workerId": s.workerID, "containerId": s.containerID,
+	})
 	return string(out), nil
 }
 

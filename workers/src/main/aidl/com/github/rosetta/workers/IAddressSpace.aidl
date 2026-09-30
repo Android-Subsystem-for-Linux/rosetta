@@ -5,12 +5,15 @@
 package com.github.rosetta.workers;
 
 import android.os.ParcelFileDescriptor;
+import com.github.rosetta.workers.parcel.AttachResult;
 
 interface IAddressSpace {
     /* 唯一握手:接收 systrap 四件套 fd、以 SpawnParams.nativeThreads
-     * 起 worker 运行时,返回 guest 窗口容量(运行时输出,只能此处回传);
-     * 重认养幂等返回容量。返回值即就绪。fd 所有权随 transact 移交。 */
-    long attach(in ParcelFileDescriptor[] systrapFds);
+     * 起 worker 运行时;回执 = guest 窗口容量(运行时输出,只能此处
+     * 回传)+ worker 进程 pid(落 supervisor 台账)。一次性调用——
+     * supervisor 重启后旧 executor 随 binding 消亡,恢复只重绑挂
+     * linkToDeath,不会二次 attach。fd 所有权随 transact 移交。 */
+    AttachResult attach(in ParcelFileDescriptor[] systrapFds);
 
     /* 拆除地址空间(停线程、释上下文),随后进入自终结合同;
      * linkToDeath 做崩溃兜底。 */

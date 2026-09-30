@@ -1,7 +1,6 @@
 //! systrap 共享队列的 worker 侧。字段和状态值由上游头文件生成。
 
 use core::{
-    arch::asm,
     ffi::c_void,
     ptr::NonNull,
     sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
@@ -112,10 +111,6 @@ impl QueueView {
         }
     }
 
-    /// 在已取走一个上下文后终止该线程时调用。
-    pub fn unregister_thread(&self) {
-        self.active_threads().fetch_sub(1, Ordering::AcqRel);
-    }
 
     fn try_take(&self, thread_id: u32) -> Result<Option<ContextSlot>, Error> {
         let start = self.word(unsafe { core::ptr::addr_of_mut!((*self.queue.as_ptr()).start) });

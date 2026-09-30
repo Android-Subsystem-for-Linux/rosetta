@@ -14,12 +14,6 @@ use std::sync::{Mutex, OnceLock};
 
 uniffi::setup_scaffolding!();
 
-/// uniffi 绑定生成管道的占位导出;阶段 4 换成真正的 worker 控制面。
-#[uniffi::export]
-pub fn rosetta_ffi_version() -> u32 {
-    1
-}
-
 /// executor 角色对象(IAddressSpace 的 rust 端)的 uniffi 错误。
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]
@@ -29,10 +23,20 @@ pub enum ShimError {
 }
 
 /// IAddressSpace.attach 的 rust 端:接收 systrap 四 fd、起 worker 运行时,
-/// 返回 guest 窗口容量。入向 fd 所有权随调用移交(映射/dup 完成后本端关闭)。
+/// 返回 guest 窗口容量。入向 fd 所有权随调用移交——无论成败,本端都在
+/// 返回前关闭(调用方 detachFd 后不再持有)。
 #[cfg(all(target_arch = "aarch64", target_os = "android"))]
 #[uniffi::export]
 pub fn attach(fds: Vec<i32>, native_threads: u32) -> Result<u64, ShimError> {
+    let result = attach_inner(&fds, native_threads);
+    for fd in fds {
+        unsafe { libc::close(fd) };
+    }
+    result
+}
+
+#[cfg(all(target_arch = "aarch64", target_os = "android"))]
+fn attach_inner(fds: &[i32], native_threads: u32) -> Result<u64, ShimError> {
     if fds.len() != 4 {
         return Err(ShimError::Message(format!(
             "需要 4 个 systrap fd,实收 {}",
@@ -42,14 +46,9 @@ pub fn attach(fds: Vec<i32>, native_threads: u32) -> Result<u64, ShimError> {
     if native_threads == 0 || native_threads > 128 {
         return Err(ShimError::Message("nativeThreads 非法(1..=128)".into()));
     }
-    eprintln!("a64shim attach: 启动 worker(native_threads={native_threads})");
     let result = unsafe {
         rt::start_from_fds(fds[0], fds[1], fds[2], fds[3], native_threads as usize)
     };
-    eprintln!("a64shim attach: start_from_fds => {:?}", result.is_ok());
-    for fd in fds {
-        unsafe { libc::close(fd) };
-    }
     result.map_err(|reason| ShimError::Message(reason.to_string()))?;
     let (_lo, hi) = guest_memory::bounds()
         .ok_or_else(|| ShimError::Message("worker 客体地址窗未预留".into()))?;

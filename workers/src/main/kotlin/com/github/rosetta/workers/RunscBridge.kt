@@ -75,6 +75,7 @@ class RunscBridge(
     private fun readFrame(input: DataInputStream): Pair<Int, ByteArray> {
         val kind = input.readUnsignedByte()
         val length = input.readInt()
+        require(length in 0..MAX_FRAME) { "帧长度非法: $length" }
         val payload = ByteArray(length)
         input.readFully(payload)
         return kind to payload
@@ -183,9 +184,9 @@ class RunscBridge(
         if (!config.isFile) return errorOut(output, "runsc run: bundle 无 config.json")
         val specJson = config.readText()
         val container = service.createContainerLocal(ContainerParams(rest[0], specJson))
-        val stdio = stdioRelay(input, output)
+        val relay = stdioRelay(input, output)
         return try {
-            container.start(stdio)
+            container.start(relay.stdio)
             val exitLatch = CountDownLatch(1)
             val code = AtomicInteger(-1)
             container.addListener(object : IContainerListener.Stub() {
@@ -197,7 +198,10 @@ class RunscBridge(
             exitLatch.await()
             code.get()
         } finally {
-            closeStdio(stdio)
+            /* 先关 stdio 让泵线程见 EOF,再 join 等尾数据全部写成帧——
+             * 否则 serve() 的 EXIT 帧会抢在输出泵前到达 runsc。 */
+            closeStdio(relay.stdio)
+            relay.pumps.forEach { it.join(2_000) }
             runCatching { container.delete() }
         }
     }
@@ -216,7 +220,12 @@ class RunscBridge(
 
     /* —— stdio 管道泵(container ↔ 帧)—— */
 
-    private fun stdioRelay(input: DataInputStream, output: DataOutputStream): Array<ParcelFileDescriptor?> {
+    private class StdioRelay(
+        val stdio: Array<ParcelFileDescriptor?>,
+        val pumps: List<Thread>,
+    )
+
+    private fun stdioRelay(input: DataInputStream, output: DataOutputStream): StdioRelay {
         val stdin = ParcelFileDescriptor.createPipe()
         val stdout = ParcelFileDescriptor.createPipe()
         val stderr = ParcelFileDescriptor.createPipe()
@@ -234,9 +243,10 @@ class RunscBridge(
                 }
             }.also { runCatching { stdin[1].close() } }
         }, "runsc-stdin").apply { isDaemon = true; start() }
-        /* guest stdout/stderr:管道读端 → 帧。 */
+        /* guest stdout/stderr:管道读端 → 帧;句柄留给调用方 join。 */
+        val pumps = mutableListOf<Thread>()
         fun pump(pipe: ParcelFileDescriptor, kind: Int) {
-            Thread({
+            pumps += Thread({
                 runCatching {
                     val reader = ParcelFileDescriptor.AutoCloseInputStream(pipe)
                     val buf = ByteArray(16 * 1024)
@@ -250,7 +260,7 @@ class RunscBridge(
         }
         pump(stdout[0], FRAME_STDOUT)
         pump(stderr[0], FRAME_STDERR)
-        return arrayOf(stdin[0], stdout[1], stderr[1])
+        return StdioRelay(arrayOf(stdin[0], stdout[1], stderr[1]), pumps)
     }
 
     private fun closeStdio(stdio: Array<ParcelFileDescriptor?>) {
@@ -259,6 +269,7 @@ class RunscBridge(
 
     companion object {
         private const val TAG = "RunscBridge"
+        private const val MAX_FRAME = 16 * 1024 * 1024
         private const val FRAME_TOKEN = 0x01
         private const val FRAME_START = 0x02
         private const val FRAME_STDIN = 0x03

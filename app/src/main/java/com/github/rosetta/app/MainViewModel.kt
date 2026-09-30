@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import androidx.lifecycle.AndroidViewModel
 import com.github.rosetta.workers.IContainer
 import com.github.rosetta.workers.IContainerListener
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -78,7 +80,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         startReader(errPipe[0])
 
         seq++
-        val id = "ui-${android.os.Process.myPid()}-$seq"
+        val id = "ui-${Process.myPid()}-$seq"
 
         thread {
             var container: IContainer? = null
@@ -89,7 +91,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 c.start(arrayOf(null, outPipe[1], errPipe[1]))
                 /* 阻塞 wait 由监听+本地 latch 组合(binder 不加超长阻塞调用)。 */
                 val exitLatch = CountDownLatch(1)
-                val exitCode = java.util.concurrent.atomic.AtomicInteger(-1)
+                val exitCode = AtomicInteger(-1)
                 c.addListener(object : IContainerListener.Stub() {
                     override fun onExit(code: Int) {
                         exitCode.set(code)

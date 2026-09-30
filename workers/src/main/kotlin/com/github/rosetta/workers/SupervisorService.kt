@@ -17,8 +17,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.os.Binder
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.util.Log
 import com.github.rosetta.gobind.bind.Bind
 import com.github.rosetta.gobind.supervisor.Container
@@ -87,51 +89,85 @@ class SupervisorService : Service() {
             .build())
     }
 
-    /** 认养:按台账逐个重绑;sentry 注入新 session 并 state() 对账,
-     * 空状态(新进程冒充)标记死亡;其余角色仅重绑挂 linkToDeath。
-     * 同时重建未终止容器的 Go 对象(否则重启后一切容器操作报"不存在")。 */
+    /** 认养:先 sentry(rebind+attach+对账),再 executor/gofer——其容器
+     * 已被判死的直接收割,不浪费进程拉起。对账规则:身份(回报
+     * workerId/containerId 与台账一致)不符 → 死;状态回退(台账
+     * running/paused 而回报 created——全新进程的空内核冒充)→ 死;
+     * 前向漂移(如台账 created 回报 running)以回报为真相同步。 */
     private fun recover(s: Supervisor_) {
         val entries = JSONArray(s.recoverList())
         val containers = JSONArray(s.listContainers())
-        val liveContainers = mutableMapOf<String, JSONObject>()
+        val ledger = mutableMapOf<String, JSONObject>()
         for (i in 0 until containers.length()) {
             val o = containers.getJSONObject(i)
-            if (o.getInt("state") != ContainerInfo.STATE_STOPPED) {
-                liveContainers[o.getString("containerId")] = o
+            ledger[o.getString("containerId")] = o
+        }
+        val deadContainers = mutableSetOf<String>()
+        for (i in 0 until entries.length()) {
+            val e = entries.getJSONObject(i)
+            if (e.getString("role") != SpawnParams.ROLE_SENTRY) continue
+            val workerId = e.getString("workerId")
+            val slot = e.getInt("slot")
+            runCatching {
+                val params = paramsOfEntry(e)
+                val binding = host.bindWorkerLocal(slot, params)
+                val session = s.newSentrySession(params.containerId)
+                val state = host.withWatchdog(slot) {
+                    (binding.proxy as ISentry).attach(SentrySessionStub(session, host))
+                }
+                val row = ledger[params.containerId]
+                    ?: error("台账无容器 ${params.containerId}")
+                if (state.workerId != params.workerId ||
+                    state.containerId != params.containerId) {
+                    error("身份不符(回报 ${state.workerId}/${state.containerId})")
+                }
+                if (state.state == ContainerInfo.STATE_CREATING ||
+                    (row.getInt("state") in RUNNING_OR_PAUSED &&
+                        state.state == ContainerInfo.STATE_CREATED)) {
+                    error("状态回退(台账 ${row.getInt("state")} 回报 ${state.state})")
+                }
+                s.rebuildContainer(params.containerId, workerId,
+                    state.state.toLong(), state.exitCode.toLong())
+                s.markWorkerPid(workerId, state.pid.toLong())
+                s.markWorkerRecovered(workerId)
+            }.onFailure {
+                Log.w(TAG, "认养失败 worker=$workerId: $it")
+                host.killSlot(slot)
+                s.markWorkerDead(workerId)
+                deadContainers += e.optString("containerId")
             }
         }
         for (i in 0 until entries.length()) {
             val e = entries.getJSONObject(i)
+            if (e.getString("role") == SpawnParams.ROLE_SENTRY) continue
             val workerId = e.getString("workerId")
+            val containerId = e.optString("containerId")
+            val row = ledger[containerId]
+            if (containerId in deadContainers || row == null ||
+                row.getInt("state") == ContainerInfo.STATE_STOPPED) {
+                host.killSlot(e.getInt("slot"))
+                s.markWorkerDead(workerId)
+                continue
+            }
             runCatching {
-                val params = SpawnParams(
-                    workerId = workerId,
-                    role = e.getString("role"),
-                    containerId = e.optString("containerId"),
-                    requestId = e.optString("requestId"),
-                    nativeThreads = e.optInt("nativeThreads"),
-                    specJson = if (e.isNull("specJson")) null else e.getString("specJson"),
-                )
-                val binding = host.bindWorkerLocal(e.getInt("slot"), params)
-                if (params.role == SpawnParams.ROLE_SENTRY) {
-                    val session = s.newSentrySession(params.containerId)
-                    val state = (binding.proxy as ISentry).attach(SentrySessionStub(session, host))
-                    if (state.state == ContainerInfo.STATE_CREATING) {
-                        error("sentry $workerId 对账为空(新进程冒充)")
-                    }
-                    /* 重建该 sentry 容器的 Go 对象(state() 对账迁移)。 */
-                    liveContainers[params.containerId]?.let {
-                        s.rebuildContainer(params.containerId, workerId,
-                            state.state.toLong(), state.exitCode.toLong())
-                    }
-                }
+                host.bindWorkerLocal(e.getInt("slot"), paramsOfEntry(e))
                 s.markWorkerRecovered(workerId)
             }.onFailure {
                 Log.w(TAG, "认养失败 worker=$workerId: $it")
+                host.killSlot(e.getInt("slot"))
                 s.markWorkerDead(workerId)
             }
         }
     }
+
+    private fun paramsOfEntry(e: JSONObject) = SpawnParams(
+        workerId = e.getString("workerId"),
+        role = e.getString("role"),
+        containerId = e.optString("containerId"),
+        requestId = e.optString("requestId"),
+        nativeThreads = e.optInt("nativeThreads"),
+        specJson = if (e.isNull("specJson")) null else e.getString("specJson"),
+    )
 
     /* —— 内部对象协议入口(onBind stub 与 runsc 桥共用)—— */
 
@@ -145,7 +181,10 @@ class SupervisorService : Service() {
         try {
             val binding = host.bindWorkerLocal(ticket.slot.toInt(), spawn)
             val session = s.newSentrySession(params.containerId)
-            (binding.proxy as ISentry).attach(SentrySessionStub(session, host))
+            val state = host.withWatchdog(ticket.slot.toInt()) {
+                (binding.proxy as ISentry).attach(SentrySessionStub(session, host))
+            }
+            s.markWorkerPid(spawn.workerId, state.pid.toLong())
             val container = s.finishCreateContainer(params.containerId, spawn.workerId)
             return ContainerStub(container, binding)
         } catch (t: Throwable) {
@@ -177,19 +216,38 @@ class SupervisorService : Service() {
         }
     }
 
+    /* exported=true 的代价:任意应用都能 bind 本服务。AIDL 入口按 uid
+     * 白名单扎口(self/shell/root);进程内直接调用时 getCallingUid 退
+     * 化为本进程 uid,天然放行。门铃(onStartCommand)无法取调用方
+     * uid,由一次性 token 绑定门铃与 TCP 会话(残余风险:本机应用可
+     * 伪造自备 token 的门铃驱动会话——平台语义下无更紧的口,记录在案)。 */
+    private fun requireAllowedUid() {
+        val uid = Binder.getCallingUid()
+        if (uid != Process.myUid() && uid != Process.SHELL_UID && uid != 0) {
+            throw SecurityException("rosetta: uid $uid 不在允许名单")
+        }
+    }
+
     /** UI/runsc 桥的对象入口(ISupervisor 对象协议)。 */
     override fun onBind(intent: Intent?): IBinder = object : ISupervisor.Stub() {
 
-        override fun createContainer(params: ContainerParams): IContainer =
-            createContainerLocal(params)
+        override fun createContainer(params: ContainerParams): IContainer {
+            requireAllowedUid()
+            return createContainerLocal(params)
+        }
 
-        override fun getContainer(containerId: String): IContainer? =
-            getContainerLocal(containerId)
+        override fun getContainer(containerId: String): IContainer? {
+            requireAllowedUid()
+            return getContainerLocal(containerId)
+        }
 
-        override fun listContainers(): MutableList<ContainerInfo> =
-            listContainersLocal().toMutableList()
+        override fun listContainers(): MutableList<ContainerInfo> {
+            requireAllowedUid()
+            return listContainersLocal().toMutableList()
+        }
 
         override fun listWorkers(): MutableList<WorkerInfo> {
+            requireAllowedUid()
             val arr = JSONArray(requireSupervisor().listWorkers())
             return (0 until arr.length()).mapTo(mutableListOf()) { i ->
                 val o = arr.getJSONObject(i)
@@ -205,7 +263,9 @@ class SupervisorService : Service() {
         }
 
         override fun killWorker(workerId: String) {
+            requireAllowedUid()
             val s = requireSupervisor()
+            host.killProcessByPid(s.pidOfWorker(workerId).toInt())
             val arr = JSONArray(s.listWorkers())
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
@@ -217,7 +277,10 @@ class SupervisorService : Service() {
             s.markWorkerDead(workerId)
         }
 
-        override fun version(): Int = requireSupervisor().version().toInt()
+        override fun version(): Int {
+            requireAllowedUid()
+            return requireSupervisor().version().toInt()
+        }
     }
 
     /** runsc 门铃:`am start-foreground-service` 的 extras 落点;
@@ -254,25 +317,30 @@ class SupervisorService : Service() {
         }
 
         override fun start(stdio: Array<ParcelFileDescriptor?>) {
+            requireAllowedUid()
             (binding.proxy as ISentry).start(stdio)
             container.markRunning()
         }
 
         override fun pause() {
+            requireAllowedUid()
             (binding.proxy as ISentry).pause()
             container.markPaused()
         }
 
         override fun resume() {
+            requireAllowedUid()
             (binding.proxy as ISentry).resume()
             container.markRunning()
         }
 
         override fun signal(signo: Int, all: Boolean) {
+            requireAllowedUid()
             (binding.proxy as ISentry).signal(signo, all)
         }
 
         override fun state(): ContainerInfo {
+            requireAllowedUid()
             val o = JSONObject(container.state())
             return ContainerInfo(
                 containerId = o.getString("containerId"),
@@ -283,10 +351,13 @@ class SupervisorService : Service() {
         }
 
         /* exec 会话宿主在 sentry——binder 对象直接透传(对象协议)。 */
-        override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =
-            (binding.proxy as ISentry).exec(argv, stdio)
+        override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession {
+            requireAllowedUid()
+            return (binding.proxy as ISentry).exec(argv, stdio)
+        }
 
         override fun delete() {
+            requireAllowedUid()
             runCatching { (binding.proxy as ISentry).stop() }
             /* 收割同容器全部 worker:gofer 随 sentry 连接断开自终,
              * executor 解绑后由 AMS 与自终结合同收场。 */
@@ -304,16 +375,20 @@ class SupervisorService : Service() {
         }
 
         override fun addListener(l: IContainerListener) {
+            requireAllowedUid()
             listeners.add(l)
         }
 
         override fun removeListener(l: IContainerListener) {
+            requireAllowedUid()
             listeners.remove(l)
         }
     }
 
     companion object {
         private const val TAG = "SupervisorService"
+        private val RUNNING_OR_PAUSED =
+            setOf(ContainerInfo.STATE_RUNNING, ContainerInfo.STATE_PAUSED)
         private const val ID = 0x7201
         private const val CHANNEL = "rosetta.session"
         private const val GROUP = "rosetta.session.group"

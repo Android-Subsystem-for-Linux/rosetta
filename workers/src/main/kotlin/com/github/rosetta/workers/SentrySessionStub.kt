@@ -17,31 +17,53 @@ class SentrySessionStub(
 
     override fun spawnAddressSpace(systrapFds: Array<ParcelFileDescriptor>): AddressSpaceInfo {
         require(systrapFds.size == 4) { "需要队列、现场、syscall 页和 FD 通道四个描述符" }
+        /* detachFd 后裸 fd 归本段所有;移交给 attachAddressSpace(它 adopt+
+         * 用完即关)之前的失败窗口由本段逐个关闭。 */
         val fds = LongArray(4) { systrapFds[it].detachFd().toLong() }
-        val ticket = session.beginSpawnAddressSpace()
+        val ticket = try {
+            session.beginSpawnAddressSpace()
+        } catch (t: Throwable) {
+            closeAll(fds)
+            throw t
+        }
         val params = paramsOf(ticket.paramsJson)
-        val binding = host.bindWorkerLocal(ticket.slot.toInt(), params)
-        val capacity = try {
-            host.attachAddressSpace(binding.proxy as IAddressSpace, fds)
+        val binding = try {
+            host.bindWorkerLocal(ticket.slot.toInt(), params)
+        } catch (t: Throwable) {
+            closeAll(fds)
+            throw t
+        }
+        /* 此后 fds 归 attachAddressSpace。 */
+        val result = try {
+            host.withWatchdog(ticket.slot.toInt()) {
+                host.attachAddressSpace(binding.proxy as IAddressSpace, fds)
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "spawnAddressSpace: attach 失败 $t")
             host.killSlot(ticket.slot.toInt())
             throw t
         }
         try {
-            session.commitCapacity(capacity)
+            session.commitCapacity(result.capacity)
+            session.markWorkerPid(params.workerId, result.pid.toLong())
         } catch (t: Throwable) {
             host.killSlot(ticket.slot.toInt())
             throw t
         }
-        return AddressSpaceInfo.of(binding.proxy as IAddressSpace, capacity)
+        return AddressSpaceInfo.of(binding.proxy as IAddressSpace, result.capacity)
+    }
+
+    private fun closeAll(fds: LongArray) {
+        fds.forEach { runCatching { ParcelFileDescriptor.adoptFd(it.toInt()).close() } }
     }
 
     override fun spawnGofer(): IGofer {
         val ticket = session.beginSpawnGofer()
         val params = paramsOf(ticket.paramsJson)
         val binding = host.bindWorkerLocal(ticket.slot.toInt(), params)
-        return binding.proxy as IGofer
+        val proxy = binding.proxy as IGofer
+        session.markWorkerPid(params.workerId, proxy.pid().toLong())
+        return proxy
     }
 
     override fun containerExited(code: Int) {

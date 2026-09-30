@@ -577,11 +577,11 @@ pub(super) fn single_lane_structure_plan(
             _ => return None,
         })
     };
-    let first_vas = unsafe { arm64.operands[0].vas };
+    let first_vas = arm64.operands[0].vas;
     let element_bytes = element_bytes(first_vas)?;
     if arm64.operands[..vector_count]
         .iter()
-        .any(|operand| unsafe { operand.vas } != first_vas)
+        .any(|operand| operand.vas != first_vas)
     {
         return None;
     }

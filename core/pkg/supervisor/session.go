@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"strconv"
 )
 
 // nativeThreadPoolSize 与原 host.NativeThreadPoolSize 同式(纯设备推导,
@@ -40,21 +41,33 @@ func (s *SentrySession) BeginSpawnAddressSpace() (*SpawnTicket, error) {
 }
 
 // CommitCapacity 按首个容量锚 commit;更小容量报错(Kotlin 据此杀
-// 刚拉起的 executor 并向 guest fork 报失败)。
+// 刚拉起的 executor 并向 guest fork 报失败)。锚落 meta 表,
+// 跨 supervisor 重启不重锚(在役 executor 的预留承诺不漂移)。
 func (s *SentrySession) CommitCapacity(capacity int64) error {
 	if capacity <= 0 {
 		return fmt.Errorf("supervisor: executor 回报容量非法(%d)", capacity)
 	}
 	s.sup.mu.Lock()
-	defer s.sup.mu.Unlock()
-	if s.sup.capacityAnchor == 0 {
+	first := s.sup.capacityAnchor == 0
+	if first {
 		s.sup.capacityAnchor = capacity
-		return nil
 	}
-	if capacity < s.sup.capacityAnchor {
-		return fmt.Errorf("supervisor: executor 容量 %d 低于锚 %d", capacity, s.sup.capacityAnchor)
+	anchor := s.sup.capacityAnchor
+	s.sup.mu.Unlock()
+	if capacity < anchor {
+		return fmt.Errorf("supervisor: executor 容量 %d 低于锚 %d", capacity, anchor)
+	}
+	if first {
+		/* 落库失败只削弱重启后的锚恢复,不构成拒绝本实例的理由。 */
+		_ = s.sup.store.metaSet(context.Background(), metaCapacityAnchor,
+			strconv.FormatInt(capacity, 10))
 	}
 	return nil
+}
+
+// MarkWorkerPid 落本会话拉起的 worker 的进程 pid(attach 握手回报)。
+func (s *SentrySession) MarkWorkerPid(workerID string, pid int64) error {
+	return s.sup.store.setWorkerPid(context.Background(), workerID, int(pid))
 }
 
 // BeginSpawnGofer 响应 stage 的决策段:分配 gofer 槽位并产出 SpawnTicket。
@@ -62,7 +75,9 @@ func (s *SentrySession) BeginSpawnGofer() (*SpawnTicket, error) {
 	return s.sup.spawnTicket(RoleGofer, s.containerID, "", 0)
 }
 
-// ContainerExited 响应 guest init 死亡:落库、广播、reap。
+// ContainerExited 响应 guest init 死亡:落库并广播 onExit(once,
+// 见 Container.fireExit)。worker 收割由客户端 delete 驱动——runsc
+// 语义要求退出后状态仍可查,此处不自动 reap。
 func (s *SentrySession) ContainerExited(code int64) {
 	ctx := context.Background()
 	sup := s.sup

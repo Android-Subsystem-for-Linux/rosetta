@@ -11,12 +11,6 @@ pub(crate) fn read_fpsr() -> u64 {
     value
 }
 
-/// 写 FPSR。
-#[inline(always)]
-pub(crate) fn write_fpsr(value: u64) {
-    // SAFETY: msr 只写本线程寄存器。
-    unsafe { core::arch::asm!("msr fpsr, {value}", value = in(reg) value, options(nomem, nostack)) };
-}
 
 /// 读 FPCR(浮点控制寄存器)。
 #[inline(always)]
@@ -27,12 +21,6 @@ pub(crate) fn read_fpcr() -> u64 {
     value
 }
 
-/// 写 FPCR。
-#[inline(always)]
-pub(crate) fn write_fpcr(value: u64) {
-    // SAFETY: 同 write_fpsr。
-    unsafe { core::arch::asm!("msr fpcr, {value}", value = in(reg) value, options(nomem, nostack)) };
-}
 
 /// 读 x18(宿主侧 TLS 指针;入口/故障切换前保存)。
 #[inline(always)]

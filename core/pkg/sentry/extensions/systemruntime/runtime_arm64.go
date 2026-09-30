@@ -7,7 +7,9 @@ package systemruntime
 import (
 	"fmt"
 	"io"
+	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -25,7 +27,13 @@ const (
 // glibc 闭包、许可证、REVISION、SHA256SUMS);经 x/mobile/asset 读取。
 
 // Open 打开一个载荷资产。调用进程须已 Seq.setContext(gomobile 上下文)。
+// 无 JVM 的壳内测试(adb shell 里的 go test 二进制,asset.Open 必
+// log.Fatalf)经 ROSETTA_X64LOADER_DIR 指向推送上设备的载荷目录逃生;
+// 生产路径(APK 内)永不设置该变量。
 func Open(name string) (asset.File, error) {
+	if dir := os.Getenv("ROSETTA_X64LOADER_DIR"); dir != "" {
+		return os.Open(filepath.Join(dir, name))
+	}
 	return asset.Open(path.Join("x64loader", name))
 }
 

@@ -1,9 +1,12 @@
 /* worker 进程的反向绑定实现:binder 对象(IAddressSpace/IGofer/
  * ISentrySession)的包装,供 Go 经 gomobile 反向调用。
- * fd 以 Long 穿越(边界 adoptFd/detachFd 交接所有权)。 */
+ * fd 以 Long 穿越(边界 fromFd=dup/detachFd=移交 交接所有权)。
+ * 死亡传导:session 死亡=supervisor 死亡 → 拉起;地址空间/gofer
+ * 代理死亡 → 容器不可继续 → 停内核走正常退出链。 */
 package com.github.rosetta.workers
 
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import com.github.rosetta.gobind.proxy.AddressSpaceProxy
 import com.github.rosetta.gobind.proxy.GoferProxy
 import com.github.rosetta.gobind.proxy.SentrySessionProxy
@@ -12,26 +15,50 @@ import com.github.rosetta.workers.parcel.MountSpec
 import org.json.JSONArray
 import org.json.JSONObject
 
-class WorkerHost(private val session: ISentrySession) : SentrySessionProxy {
+class WorkerHost(
+    private val session: ISentrySession,
+    onSupervisorLost: () -> Unit,
+    private val onPeerDead: () -> Unit,
+) : SentrySessionProxy {
+
+    init {
+        /* session 宿主是 supervisor 进程:它的死亡 = supervisor 死亡。 */
+        runCatching { session.asBinder().linkToDeath({ onSupervisorLost() }, 0) }
+            .onFailure { Log.w(TAG, "session linkToDeath 装配失败: $it") }
+    }
 
     override fun spawnAddressSpace(
         queueFD: Long, contextsFD: Long, syscallFD: Long, courierFD: Long,
     ): AddressSpaceProxy {
         /* systrap 原 fd 归 Go 的数据面所有——必须 dup 而非 adopt:
-         * adopt 会把 Kotlin PFD 与 Go shared.close 置成双主(fdsan 崩进程)。 */
+         * adopt 会把 Kotlin PFD 与 Go shared.close 置成双主(fdsan 崩进程)。
+         * transact 内核再 dup 进 supervisor;本侧的 dup 副本用完即关。 */
         val fds = arrayOf(queueFD, contextsFD, syscallFD, courierFD)
             .map { ParcelFileDescriptor.fromFd(it.toInt()) }
             .toTypedArray()
-        val info = session.spawnAddressSpace(fds)
+        val info = try {
+            session.spawnAddressSpace(fds)
+        } finally {
+            fds.forEach { runCatching { it.close() } }
+        }
+        runCatching { info.space().asBinder().linkToDeath({ onPeerDead() }, 0) }
+            .onFailure { Log.w(TAG, "地址空间 linkToDeath 装配失败: $it") }
         return AddressSpaceProxyImpl(info)
     }
 
     override fun spawnGofer(): GoferProxy {
-        return GoferProxyImpl(session.spawnGofer())
+        val proxy = session.spawnGofer()
+        runCatching { proxy.asBinder().linkToDeath({ onPeerDead() }, 0) }
+            .onFailure { Log.w(TAG, "gofer linkToDeath 装配失败: $it") }
+        return GoferProxyImpl(proxy)
     }
 
     override fun containerExited(code: Long) {
         session.containerExited(code.toInt())
+    }
+
+    companion object {
+        private const val TAG = "WorkerHost"
     }
 }
 

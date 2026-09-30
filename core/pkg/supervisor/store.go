@@ -104,6 +104,9 @@ func openStore(dataDir string) (*store, error) {
 			status INTEGER NOT NULL DEFAULT 0,
 			exit_code INTEGER NOT NULL DEFAULT 0,
 			sentry_worker_id TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE IF NOT EXISTS meta (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL)`,
 	}
 	for _, statement := range statements {
 		if _, err := db.Exec(statement); err != nil {
@@ -193,6 +196,69 @@ func (s *store) markWorker(ctx context.Context, workerID string, state, pid int)
 		return ErrNotFound
 	}
 	return nil
+}
+
+// setWorkerPid 只落 pid(attach 握手回报;state 由认养/死亡路径管)。
+func (s *store) setWorkerPid(ctx context.Context, workerID string, pid int) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE workers SET pid = ? WHERE worker_id = ?`,
+		pid, workerID)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// pidOfSlot 取该槽当前存活行(state<>2)的 pid;killSlot 语义。
+func (s *store) pidOfSlot(ctx context.Context, slot int) (int, error) {
+	var pid int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT pid FROM workers WHERE slot = ? AND state <> 2`, slot).Scan(&pid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return pid, err
+}
+
+// pidOfSlotOthers 取该槽上其他 worker 行最近一次的 pid;slot 复用前的
+// 陈旧进程清理语义(新行已插入、自身排除)。
+func (s *store) pidOfSlotOthers(ctx context.Context, slot int, excludeWorkerID string) (int, error) {
+	var pid int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT pid FROM workers WHERE slot = ? AND worker_id <> ? AND pid > 0
+			ORDER BY rowid DESC LIMIT 1`, slot, excludeWorkerID).Scan(&pid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return pid, err
+}
+
+func (s *store) pidOfWorker(ctx context.Context, workerID string) (int, error) {
+	var pid int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT pid FROM workers WHERE worker_id = ?`, workerID).Scan(&pid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return pid, err
+}
+
+// metaGet/metaSet 是跨进程生命周期的小键值面(容量锚等)。
+func (s *store) metaGet(ctx context.Context, key string) (string, error) {
+	var value string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return value, err
+}
+
+func (s *store) metaSet(ctx context.Context, key, value string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO meta(key, value) VALUES(?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
 }
 
 // createContainer 登记容器;ID 由客户端选定(OCI/runsc 语义)。

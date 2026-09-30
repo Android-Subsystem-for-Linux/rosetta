@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"sync"
 )
 
@@ -32,15 +33,28 @@ type Supervisor struct {
 	containers map[string]*Container
 
 	// guest 窗口容量锚:首个 executor attach 的容量为锚,之后只许相等或更大。
+	// 锚落 meta 表,跨 supervisor 重启有效。
 	capacityAnchor int64
 }
+
+// metaCapacityAnchor 是容量锚在 meta 表的键。
+const metaCapacityAnchor = "capacityAnchor"
 
 func New(dataDir string) (*Supervisor, error) {
 	st, err := openStore(dataDir)
 	if err != nil {
 		return nil, err
 	}
-	return &Supervisor{store: st, containers: make(map[string]*Container)}, nil
+	s := &Supervisor{store: st, containers: make(map[string]*Container)}
+	/* 容量锚跨进程生命周期(meta 表):重启后不重锚,在役 executor
+	 * 的预留承诺不被打破。 */
+	if v, err := st.metaGet(context.Background(), metaCapacityAnchor); err == nil && v != "" {
+		var anchor int64
+		if _, err := fmt.Sscanf(v, "%d", &anchor); err == nil {
+			s.capacityAnchor = anchor
+		}
+	}
+	return s, nil
 }
 
 func (s *Supervisor) Close() error { return s.store.Close() }
@@ -104,9 +118,42 @@ func (s *Supervisor) RecoverList() (string, error) {
 }
 
 // MarkWorkerRecovered 是认养成功落账;sentry 角色由 Kotlin 先经
-// attach+state() 对账,空状态(新进程冒充)应走 MarkWorkerDead。
+// attach+state() 对账,身份不符或状态回退(新进程冒充)应走 MarkWorkerDead。
 func (s *Supervisor) MarkWorkerRecovered(workerID string) error {
 	return s.store.markWorker(context.Background(), workerID, WorkerReady, 0)
+}
+
+// MarkWorkerPid 落 attach 握手回报的 worker 进程 pid;slot 复用与
+// killWorker 前按它强杀(防残留进程冒充新身份)。
+func (s *Supervisor) MarkWorkerPid(workerID string, pid int64) error {
+	return s.store.setWorkerPid(context.Background(), workerID, int(pid))
+}
+
+// PidOfSlot/PidOfWorker 供 Kotlin 在 killSlot/killWorker 前取台账 pid。
+func (s *Supervisor) PidOfSlot(slot int64) int64 {
+	pid, err := s.store.pidOfSlot(context.Background(), int(slot))
+	if err != nil {
+		return 0
+	}
+	return int64(pid)
+}
+
+// PidOfSlotOthers 取该槽上除 excludeWorkerID 外最近一行的 pid
+// (slot 复用前的陈旧进程清理;本世 worker 行排除在外)。
+func (s *Supervisor) PidOfSlotOthers(slot int64, excludeWorkerID string) int64 {
+	pid, err := s.store.pidOfSlotOthers(context.Background(), int(slot), excludeWorkerID)
+	if err != nil {
+		return 0
+	}
+	return int64(pid)
+}
+
+func (s *Supervisor) PidOfWorker(workerID string) int64 {
+	pid, err := s.store.pidOfWorker(context.Background(), workerID)
+	if err != nil {
+		return 0
+	}
+	return int64(pid)
 }
 
 // MarkWorkerDead 处理 worker 死亡(Kotlin 死亡回调/reap/认养失败):
