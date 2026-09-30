@@ -99,3 +99,12 @@
 - 第二轮(29/255)与第三轮(145/255)为**设备中途重启**废跑,不计入对账。
 
 **benchmark 新增常驻子命令**:forkonly/forkraw/forkprint/forkloop 类(pipefork 管道握手复现、procexe 的 /proc 四件套+12 文件全读)——全部在沙箱内验证通过。
+
+## 挂起族收口进展(2026-09-30 深夜)
+
+**已修(实证)**:
+1. worker 模式中断投递为零(NotifyInterrupt 走 tgkill 桩线程,执行端无宿主 tid)——改置 ctx.Interrupt+踢队列;sigstop 的 T 态/WIFSTOPPED 复现验证通过。
+2. subprocess.kill() 抢先 munmap(共享区)→ teardown 撞上在飞的 waitWorkerState → sentry Go fatal: fault。改交 release() 引用归零时点。
+3. DumpQueues+SIGUSR2 常驻通道;fork 并发(prepareMu 收敛)。
+
+**残余(下一刀)**：挂起时队列台账 start==end/activeCtx=0/wake=0 但任务仍等——**恢复 ctx 凭空消失**:teardown 把在飞 ctx 的内存随 release 走了,waitWorkerState 的 ctx.state() 读已释放区 → 哨兵崩。差的那层是 platformContext 释放与任务 goroutine 退出之间的顺序(kernel teardown 不等 in-flight Switch)。修法方向:release 前先把任务 goroutine 从 Switch/waitWorkerState 里赶出来(dead+wake 已有),引用归零再动内存。
