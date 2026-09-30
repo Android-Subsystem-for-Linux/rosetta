@@ -146,3 +146,15 @@
 2. **重测超时策略**:对已知重 fork 用例按目标放超时(runner 支持 TEST_TIMEOUT,可加 per-target 覆盖表)。
 3. **接受为架构成本**:按"非回退、架构地板"记账,基线口径注明。
 - 预热/池化方向是禁区,不列入。
+
+## 补充:fork 路径 panic 韧性 + 执行端楔住的最终根因(2026-10-01 续)
+
+**fork panic 韧性**:实测一次 attach 失败(transact false→AIDL null→Kotlin 空安全 NPE)流到 kernel.ExtractErrno 直接 panic,掀翻整个容器(余下子测全灭)。已修:systrap.NewAddressSpace worker 分支把任何未识别错误包成 ContextError(EAGAIN)——clone 的自然失败语义,单次 fork 失败、容器存活;Kotlin attachAddressSpace 对 transact false 显式抛异常(NPE 噪声归零)。
+
+**执行端"长跑不归还"的最终根因(ptrace 活体取证)**:
+- 8KB 小工具 ptrace_dump(NDK 编译,run-as 同 uid 对 debuggable 应用可用)取执行线程活体寄存器;
+- 楔住现场:holder thread-0 的 PC 落在 **liba64shim r-x 段**(符号化 = `gum_exec_ctx_recompile_block`,gumstalker-arm64.c:2677 的 clear_scratch_callouts/gum_exec_block_new 区段),thread-3 落在 bionic libc(分配器);其余 6 线程规范停在 queue+0x100 唤醒字(协议正确)。
+- **定性:holder 不是在跑客体代码,而是卡死在 Gum 的 invalidate→recompile 运行时内部**——不经过翻译块(安全点前缀不执行→interrupt 永不消费→ctx 永不 complete→"长跑"假象)。触发背景=fork 风暴中代码区间反复 unmap→invalidate_for_thread 风暴→recompile 竞争。第二受害者停在 malloc(疑似 {Gum 块空闲等待}×{堆锁} 的 ABBA,或 callout 链表损坏死走)。
+- 该根因统一解释了此前所有"active=2 持续不减/acked 不变/interrupt 不被消费/同 pc 假象(ptregs.pc 是最后完成点,陈旧值)"的观察。
+
+**下一刀(明确)**:① ptrace_dump 加 x29 FP 链回溯,拿卡死线程完整原生栈(区分 spinlock 自旋/callout 链死走/分配等待);② 按栈修:嫌疑集中在我们 transformer 的 callout 记账(entry_labels 的 Box 生命周期、clear_scratch_callouts 遍历的链表)或 invalidate_for_thread 的风暴收敛;③ 修后重跑五项+全量基线。

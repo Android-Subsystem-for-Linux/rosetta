@@ -154,7 +154,10 @@ class SupervisorHost(private val context: Context) {
         require(fds.size == 4) { "需要队列、现场、syscall 页和 FD 通道四个描述符" }
         val parcels = fds.map { ParcelFileDescriptor.adoptFd(it.toInt()) }.toTypedArray()
         try {
+            /* transact false 时 AIDL 生成代码返回 null(bind 与 attach 之间执行端
+             * 死亡实测发生);不接住会变成空安全 NPE,错误原因全丢。 */
             return proxy.attach(parcels)
+                ?: throw IllegalStateException("IAddressSpace.attach 未回包(binder 已死或事务未处理)")
         } finally {
             parcels.forEach { runCatching { it.close() } }
         }

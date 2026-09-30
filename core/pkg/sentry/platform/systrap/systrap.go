@@ -52,6 +52,7 @@
 package systrap
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -65,6 +66,7 @@ import (
 	pkgcontext "gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/fd"
 	"gvisor.dev/gvisor/pkg/hostarch"
+	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/memutil"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/hostmm"
@@ -390,7 +392,23 @@ func (p *Systrap) MaxUserAddress() hostarch.Addr {
 // NewAddressSpace returns a new subprocess.
 func (p *Systrap) NewAddressSpace() (platform.AddressSpace, error) {
 	if p.worker != nil {
-		return p.newWorkerAddressSpace()
+		space, err := p.newWorkerAddressSpace()
+		if err != nil {
+			/* fork(clone)在此失败时错误会流到 kernel.ExtractErrno,它对
+			 * 未识别的错误类型直接 panic(上游 ptrace fork 不产此类错
+			 * 误)。执行端进程拉起失败是可预期的(binder 死亡/看门狗/
+			 * 宿主过载),必须落成 errno:包成 ContextError(EAGAIN)——
+			 * clone 的自然失败语义,该次 fork 失败、容器存活,后续
+			 * fork 与子测继续。实证:一次 attach 失败 panic 掀翻整个
+			 * 容器,余下子测全灭(2026-10-01 sigstop Correctness)。 */
+			var cerr *platform.ContextError
+			if errors.As(err, &cerr) {
+				return nil, err
+			}
+			log.Warningf("systrap: worker 地址空间创建失败(按 EAGAIN 上报): %v", err)
+			return nil, &platform.ContextError{Err: err, Errno: unix.EAGAIN}
+		}
+		return space, nil
 	}
 	return newSubprocess(globalPool.source.createStub, p.memoryFile, true)
 }
