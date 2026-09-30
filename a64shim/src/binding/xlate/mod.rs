@@ -87,8 +87,9 @@ pub unsafe fn rewrite(
         run.flush(writer);
         unsafe { emit_memory_plan(writer, state, plan, source_pc) };
     } else if let Some(plan) = structure_vector_plan(instruction, word) {
-        run.flush(writer);
-        unsafe { emit_memory_plan(writer, state, plan, source_pc) };
+        /* ld1-4/st1-4 立即数后索引写回纳入 run 摊销(任务 3);
+         * 寄存器偏移形态仍走全量路径(run_eligible 拒绝)。 */
+        unsafe { emit_maybe_run(writer, state, plan, source_pc, run) };
     } else if let Some(plan) = replicate_vector_plan(instruction, word) {
         run.flush(writer);
         unsafe { emit_memory_plan(writer, state, plan, source_pc) };

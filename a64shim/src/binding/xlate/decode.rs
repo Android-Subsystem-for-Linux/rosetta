@@ -490,12 +490,17 @@ pub(super) fn replicate_vector_plan(instruction: &gum::cs_insn, word: u32) -> Op
             return None;
         }
     }
+    /* 写回形态对 run 与全量都必须剥离写回位(写回由两侧各自显式
+     * 补发):word 与 run_word 同取剥离形——run_word 保留原字的约定
+     * 曾被违反,导致 run 成员指令自带写回 + 显式 add 双重计数
+     * (st1 [x],#16 每发一条基址漂移 16B,P0 调查期探针实证)。 */
+    let stripped = if post_index {
+        word & !((1 << 23) | (31 << 16))
+    } else {
+        word
+    };
     Some(MemoryPlan {
-        word: if post_index {
-            word & !((1 << 23) | (31 << 16))
-        } else {
-            word
-        },
+        word: stripped,
         rn,
         base_operand_shift: 5,
         base_is_sp: true,
@@ -517,7 +522,7 @@ pub(super) fn replicate_vector_plan(instruction: &gum::cs_insn, word: u32) -> Op
         access_bytes,
         write: false,
         kills_base: false,
-        run_word: word,
+        run_word: stripped,
     })
 }
 
@@ -731,12 +736,15 @@ pub(super) fn structure_vector_plan(instruction: &gum::cs_insn, word: u32) -> Op
             return None;
         }
     }
+    /* 与 replicate_vector_plan 同约定:run_word/word 同取剥离写回位
+     * 的形态(写回由 run 成员显式补发,指令自带写回会双重计数)。 */
+    let stripped = if post_index {
+        word & !((1 << 23) | (31 << 16))
+    } else {
+        word
+    };
     Some(MemoryPlan {
-        word: if post_index {
-            word & !((1 << 23) | (31 << 16))
-        } else {
-            word
-        },
+        word: stripped,
         rn,
         base_operand_shift: 5,
         base_is_sp: true,
@@ -758,7 +766,7 @@ pub(super) fn structure_vector_plan(instruction: &gum::cs_insn, word: u32) -> Op
         access_bytes,
         write: word & (1 << 22) == 0,
         kills_base: false,
-        run_word: word,
+        run_word: stripped,
     })
 }
 

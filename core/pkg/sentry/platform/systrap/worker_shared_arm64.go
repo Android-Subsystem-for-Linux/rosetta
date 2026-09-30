@@ -3,6 +3,7 @@
 package systrap
 
 import (
+	"sync/atomic"
 	"fmt"
 	"net"
 	"os"
@@ -91,6 +92,8 @@ func (s *workerShared) mapFileFD(addr, length uint64, fd int, offset uint64, pro
 	if mapped != uintptr(addr) {
 		return fmt.Errorf("systrap: worker 文件映射返回地址 %#x，期望 %#x", mapped, addr)
 	}
+	mapCalls.Add(1)
+	mapBytes.Add(int64(length))
 	return nil
 }
 
@@ -104,6 +107,18 @@ func (s *workerShared) unmap(addr, length uint64) error {
 		arch.SyscallArgument{Value: uintptr(addr)},
 		arch.SyscallArgument{Value: uintptr(length)})
 	return err
+}
+
+// mapCalls/mapBytes 是地址空间存活期的映射流量台账,随 closeResources 汇总。
+// 常驻低开销(每次 MapFile 两次原子加);用于缺页处理放大比的口径验证。
+var (
+	mapCalls atomic.Int64
+	mapBytes atomic.Int64
+)
+
+// MapTrafficSnapshot 返回(调用次数, 总字节)并清零(随容器生命周期读一次)。
+func MapTrafficSnapshot() (int64, int64) {
+	return mapCalls.Swap(0), mapBytes.Swap(0)
 }
 
 func newSharedMemfd(name string, size int) (int, []byte, error) {

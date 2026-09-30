@@ -35,6 +35,11 @@ pub fn verbatim_run_safe(word: u32, base: u32) -> bool {
     if (word & 0x1f00_0000) == 0x0a00_0000 {
         return !pinned(rd) && !pinned(rn) && !pinned(rm);
     }
+    // SIMD 三同族(add/sub/mul/cm* 等整数纯计算):操作数全是向量
+    // 寄存器,结构上不可能触碰钉住的 x16/x17/base。
+    if (word & 0x9e20_0000) == 0x0e20_0000 {
+        return true;
+    }
     // 位域(sbfm/ubfm/bfm)
     if (word & 0x1f80_0000) == 0x1300_0000 {
         return !pinned(rd) && !pinned(rn);

@@ -216,7 +216,26 @@ const F128_WORDS: &[u32] = &[
     0xd65f_03c0, // ret
 ];
 
+/// 任务 3 复现块:ld1 4 寄存器 + 两个 st1 立即数写回(考察 run 的
+/// 写回延续)。
+const SIMD_RUN_WORDS: &[u32] = &[
+    0xd288_0009, // movz x9,#0x4000
+    0x4c40_2920, // ld1 {v0.4s-v3.4s},[x9]
+    0x4ea1_8400, // add v0.4s,v0.4s,v1.4s
+    0x4ea3_8442, // add v2.4s,v2.4s,v3.4s
+    0x4c9f_7920, // st1 {v0.4s},[x9],#16
+    0x4c9f_7922, // st1 {v2.4s},[x9],#16
+    0xaa09_03e0, // mov x0,x9
+    0xd65f_03c0, // ret
+];
+
 pub fn run_f128_repro() -> i32 {
+    let rc = dump_block("f128", F128_WORDS);
+    let rc2 = dump_block("simd-run", SIMD_RUN_WORDS);
+    if rc != 0 { rc } else { rc2 }
+}
+
+fn dump_block(tag: &str, words: &[u32]) -> i32 {
     let Some(stalker) = Stalker::new(Some(dummy_handler), ptr::null_mut()) else {
         return -1;
     };
@@ -243,14 +262,14 @@ pub fn run_f128_repro() -> i32 {
         return -3;
     }
     let mut run = memory::RunState::default();
-    for (i, word) in F128_WORDS.iter().enumerate() {
+    for (i, word) in words.iter().enumerate() {
         let bytes = word.to_le_bytes();
         let mut insn: *mut gum::cs_insn = ptr::null_mut();
         let count = unsafe {
             cs::cs_disasm(handle, bytes.as_ptr(), 4, native_base + (i * 4) as u64, 1, &mut insn)
         };
         if count != 1 || insn.is_null() {
-            println!("f128块[{i}] word={word:#010x}: 解码失败");
+            println!("{tag}块[{i}] word={word:#010x}: 解码失败");
             continue;
         }
         let instruction = unsafe { &*insn };
@@ -260,9 +279,9 @@ pub fn run_f128_repro() -> i32 {
                 run.flush(writer);
             }
             unsafe { gum::gum_arm64_writer_put_instruction(writer, *word) };
-            println!("f128块[{i}] word={word:#010x} 原样");
+            println!("{tag}块[{i}] word={word:#010x} 原样");
         } else {
-            println!("f128块[{i}] word={word:#010x} 已变换");
+            println!("{tag}块[{i}] word={word:#010x} 已变换");
         }
         unsafe { cs::cs_free(insn, 1) };
     }
@@ -270,7 +289,7 @@ pub fn run_f128_repro() -> i32 {
     unsafe {
         gum::gum_arm64_writer_flush(writer);
         let len = gum::gum_arm64_writer_offset(writer);
-        println!("f128块产物 {len} 字节:");
+        println!("{tag}块产物 {len} 字节:");
         for off in (0..len).step_by(4) {
             let w = u32::from_le_bytes(buffer.0[off as usize..off as usize + 4].try_into().unwrap());
             let mut insn: *mut gum::cs_insn = ptr::null_mut();
@@ -373,6 +392,8 @@ struct ExecCase {
     expect_regs: &'static [(usize, u64)],
     /// (客体内存偏移, 期望 u64)。
     expect_mem: &'static [(u64, u64)],
+    /// 执行前预置的客体内存(偏移, 值)。
+    preset_mem: &'static [(u64, u64)],
 }
 
 const CASE1_SP: u64 = GUEST_SP_INIT - 64;
@@ -394,6 +415,7 @@ const EXEC_CASES: &[ExecCase] = &[
         ],
         expect_regs: &[(0, 33), (1, 11), (2, 22), (3, 22)],
         expect_mem: &[(CASE1_SP, 11), (CASE1_SP + 8, 22)],
+        preset_mem: &[],
     },
     ExecCase {
         name: "stp/ldp 成对访存",
@@ -410,6 +432,7 @@ const EXEC_CASES: &[ExecCase] = &[
         ],
         expect_regs: &[(0, 11), (2, 5), (3, 6)],
         expect_mem: &[(CASE2_SP + 16, 5), (CASE2_SP + 24, 6)],
+        preset_mem: &[],
     },
     ExecCase {
         name: "寄存器偏移与 32 位访存(含非对齐)",
@@ -426,6 +449,7 @@ const EXEC_CASES: &[ExecCase] = &[
         expect_regs: &[(0, 18), (1, 0x20), (2, 9), (5, 9)],
         // 0x29 处 32 位写入 9,高 4 字节保持 0,按 u64 读回仍是 9。
         expect_mem: &[(0x29, 9)],
+        preset_mem: &[],
     },
     ExecCase {
         // 客体在 run 中途使用 x16:白名单拒绝 → flush → 客体看到原值。
@@ -442,6 +466,7 @@ const EXEC_CASES: &[ExecCase] = &[
         ],
         expect_regs: &[(0, 105), (2, 5), (3, 3)],
         expect_mem: &[(0x80, 5), (0x88, 5)],
+        preset_mem: &[],
     },
     ExecCase {
         name: "基址寄存器改写结束 run",
@@ -456,6 +481,7 @@ const EXEC_CASES: &[ExecCase] = &[
         ],
         expect_regs: &[(0, 7), (1, 0x108)],
         expect_mem: &[(0x100, 7), (0x108, 7)],
+        preset_mem: &[],
     },
     ExecCase {
         name: "负偏移成员(ldur/stur)",
@@ -472,6 +498,7 @@ const EXEC_CASES: &[ExecCase] = &[
         // 0x200 处的 9:0x1fc..0x200 = 7,0x200..0x204 = 9 的低半。
         expect_regs: &[(0, 0x7_0000_0000), (2, 9), (3, 7)],
         expect_mem: &[(0x200, 9), (0x1fc, 0x9_0000_0007)],
+        preset_mem: &[],
     },
     ExecCase {
         // ldr x1,[x1]:加载覆盖基址,run 必须当即结束;x1 新值参与后续。
@@ -489,6 +516,7 @@ const EXEC_CASES: &[ExecCase] = &[
         ],
         expect_regs: &[(0, 0x88), (1, 0x88), (2, 0x88), (3, 0x200)],
         expect_mem: &[(0x100, 0x88), (0x108, 0x200), (0x88, 0x88)],
+        preset_mem: &[],
     },
     ExecCase {
         // 前索引建立 run,后索引做成员:钉住点随写回移动。
@@ -504,6 +532,7 @@ const EXEC_CASES: &[ExecCase] = &[
         ],
         expect_regs: &[(0, 22), (1, 0x300), (2, 22)],
         expect_mem: &[(0x2f8, 22)],
+        preset_mem: &[],
     },
     ExecCase {
         // 函数序言/尾声模式:stp 前索引 + ldp 后索引,同一基址。
@@ -519,6 +548,7 @@ const EXEC_CASES: &[ExecCase] = &[
         ],
         expect_regs: &[(0, 11), (1, 0x400), (4, 5), (5, 6)],
         expect_mem: &[(0x3f0, 5), (0x3f8, 6)],
+        preset_mem: &[],
     },
     ExecCase {
         // memcpy 内层模式:向量成对后索引写回 + 同基址回读。
@@ -535,6 +565,7 @@ const EXEC_CASES: &[ExecCase] = &[
         ],
         expect_regs: &[(0, 0x1122), (2, 0x510), (3, 0x1122)],
         expect_mem: &[(0x510, 0x1122), (0x518, 0x1122)],
+        preset_mem: &[],
     },
     ExecCase {
         // HWCAP 暴露后客体经 libgcc outline atomics 走 LSE:cas/ldadd 翻译验证。
@@ -554,6 +585,7 @@ const EXEC_CASES: &[ExecCase] = &[
         ],
         expect_regs: &[(0, 100), (4, 101), (6, 101), (7, 108)],
         expect_mem: &[(0x300, 108)],
+        preset_mem: &[],
     },
     ExecCase {
         // box64 dynarec 为 SSE 高位搬移发出 ld1/st1 单通道结构:元素到单通道的
@@ -576,7 +608,39 @@ const EXEC_CASES: &[ExecCase] = &[
         ],
         expect_regs: &[(3, 0x1234), (4, 0x1234), (6, 0x34)],
         expect_mem: &[(0x410, 0x34)],
+        preset_mem: &[],
     },
+    ExecCase {
+        name: "ld1/st1 结构化向量的 run 摊销(任务 3)",
+        preset_mem: &[
+            (0x4000, 1 | (2 << 32)),
+            (0x4008, 3 | (4 << 32)),
+            (0x4010, 10 | (20 << 32)),
+            (0x4018, 30 | (40 << 32)),
+            (0x4020, 100 | (200 << 32)),
+            (0x4028, 300 | (400 << 32)),
+            (0x4030, 1000 | (2000 << 32)),
+            (0x4038, 3000 | (4000 << 32)),
+        ],
+        words: &[
+            0xd288_0009, // movz x9,#0x4000(客体缓冲 0x4000)
+            0x4c40_2920, // ld1 {v0.4s-v3.4s},[x9]
+            0x4ea1_8400, // add v0.4s,v0.4s,v1.4s
+            0x4ea3_8442, // add v2.4s,v2.4s,v3.4s
+            0x4c9f_7920, // st1 {v0.4s},[x9],#16
+            0x4c9f_7922, // st1 {v2.4s},[x9],#16
+            0xaa09_03e0, // mov x0,x9(写回结果外带)
+            0xd65f_03c0, // ret
+        ],
+        expect_regs: &[(0, 0x4020)],
+        expect_mem: &[
+            (0x4000, 11 | (22 << 32)),
+            (0x4008, 33 | (44 << 32)),
+            (0x4010, 1100 | (2200 << 32)),
+            (0x4018, 3300 | (4400 << 32)),
+        ],
+    },
+
 ];
 
 pub fn run_exec() -> i32 {
@@ -685,7 +749,32 @@ pub fn run_exec() -> i32 {
                 8192,
             );
             LOGICAL_SP.with(|slot| slot.set(GUEST_SP_INIT));
+            {
+                let mut off = 0usize;
+                println!("  翻译产物(共 {} 字节):", translated_len);
+                while off < translated_len {
+                    let w = u32::from_le_bytes(stage.0[off..off + 4].try_into().unwrap());
+                    let mut insn: *mut gum::cs_insn = ptr::null_mut();
+                    let n = cs::cs_disasm(handle, stage.0[off..off + 4].as_ptr(), 4, off as u64, 1, &mut insn);
+                    if n == 1 && !insn.is_null() {
+                        let oi = &*insn;
+                        println!("    {off:04x}: {w:#010x}  {} {}",
+                            core::ffi::CStr::from_ptr(oi.mnemonic.as_ptr()).to_string_lossy(),
+                            core::ffi::CStr::from_ptr(oi.op_str.as_ptr()).to_string_lossy());
+                        cs::cs_free(insn, 1);
+                    } else {
+                        println!("    {off:04x}: {w:#010x}  (数据)");
+                    }
+                    off += 4;
+                }
+            }
             if !case_failed {
+                for &(off, val) in case.preset_mem {
+                    ptr::write_unaligned(
+                        GUEST_MEM.0.get().cast::<u8>().add(off as usize).cast::<u64>(),
+                        val,
+                    );
+                }
                 let mut results = [u64::MAX; 8];
                 exec_block(page, results.as_mut_ptr());
                 for &(idx, want) in case.expect_regs {

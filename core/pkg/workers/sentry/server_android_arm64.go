@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -204,6 +205,10 @@ func (s *Worker) Start(stdinFD, stdoutFD, stderrFD int64) error {
 		s.status, s.exitCode = "stopped", code
 		session := s.session
 		s.mu.Unlock()
+		// 容器级映射流量台账(缺页放大比的验收口径)。
+		if calls, bytes := systrap.MapTrafficSnapshot(); calls > 0 {
+			log.Printf("systrap: 映射流量 calls=%d bytes=%dMB", calls, bytes>>20)
+		}
 		session.ContainerExited(int64(code))
 		s.doneOnce.Do(func() { close(s.done) })
 	}()
