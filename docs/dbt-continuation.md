@@ -2,6 +2,8 @@
 
 接续日期：2026-10-02。原会话：`01a0d6a4-ac78-7150-a56b-9f55e4f9ee60`。
 
+**2026-10-05 已本地合入并回 main（本段优先于下文旧状态）**：baseline-008 全量 231/255 PASS、24 个历史 FAIL，三组对照零回退，已按用户授权快进合入并切回 `main`。systrap/boot 宿主接入单独提交 `56a5207`，Rust DBT 与 isolated Worker 重构提交 `c9d1e23`；另以 `846983b` 仅删除 SystemService 文件末尾多余空行，已逐字核对其正文与测试快照一致。原工作分支仍保留，原有 `.zcodeignore` 本地配置保持未跟踪；没有推送分支。gVisor 仍为 `83dac9df178d5c0a4f710d184fe064b0433cc3b5` 且干净。最终 main 状态、提交和证据哈希见 baseline-008 的 `main-integration.json`/`collected-sha256.json`。正式性能、全 ISA、权限/缓存治理、API 26 和 72 小时待办没有因本次回 main 被删除或宣告完成。
+
 **2026-10-05 baseline-008 完整验收结果（本段优先于下文旧状态）**：全部 255 项重新执行并收齐，**231 PASS、24 FAIL，≥229/255 且逐项零回退**。历史 229 清单、baseline-001 和 baseline-007 已通过目标的三组对照均零回退；26 个原回退在本轮全量运行中全部通过，历史失败项额外转通过为 setns/proc。剩余 24 个失败均为历史失败项。arm64/4 KiB、两并发、600 秒、无过滤、没有复用子集结果。结束后再次核对冻结 APK/runsc、255 个输入 ELF、实现源码和全部 255 个 OCI 配置；测试 worker 全部回收，仅 Supervisor 存活。gVisor 工作树保持干净。完整结果、逐项表、哈希及校验见 `.tools/handoffs/01a0d6a4-history/baseline-008-full-20261005/`。用户已授权 baseline 没问题后回 main，现按此结果保存已验证改动并在本地集成；不发布或推送分支。正式性能、全 ISA、权限/缓存治理、API 26 和 72 小时待办继续保留，baseline 门槛通过不代表整体 DBT 目标完成。
 
 **2026-10-05 完整 baseline 重跑及回 main 授权（本段优先于旧运行状态）**：用户要求“重跑 baseline，如果没问题了就回 main”。baseline-008 已从当前修复 APK `f2f57e938abfc8b90fbb89947d2c7032f9aa08a98e037b7be9f8a9c9e9e4d477` 重新执行全部 255 个原始目标，不复用 baseline-007 结果；arm64/4 KiB、默认两并发、每项 600 秒、无过滤。冻结源码、APK/runsc、原始 ELF 哈希、工作树及 index 补丁已保存。验收核对历史 229 清单和 baseline-001/007 通过项，要求 ≥229/255 且逐项零回退；通过后保存已验证改动并在本地合入/切回 main。当前 main 是工作分支祖先，未发布或推送任何分支。原始性能/全 ISA/权限/缓存治理/72 小时待办不由 baseline 结果自动关闭。
