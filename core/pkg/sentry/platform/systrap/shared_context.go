@@ -23,7 +23,6 @@ import (
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/hostsyscall"
 	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 	"gvisor.dev/gvisor/pkg/syncevent"
@@ -131,11 +130,6 @@ func (sc *sharedContext) interruptStub() (*thread, error) {
 	// If this context is not being worked on right now we need to mark it as
 	// interrupted so the next executor does not start working on it.
 	atomic.StoreUint32(&sc.shared.Interrupt, 1)
-	if sc.subprocess.worker != nil {
-		// 执行端在每个客体基本块入口检查共享标记。信号不需要穿过
-		// 宿主进程，也不会打断同进程的 Go 或其他运行时线程。
-		return nil, nil
-	}
 	// Read ThreadID exactly once to avoid TOCTOU — the guest can modify
 	// shared memory between reads.
 	threadID := atomic.LoadUint32(&sc.shared.ThreadID)
@@ -153,9 +147,9 @@ func (sc *sharedContext) interruptStub() (*thread, error) {
 	}
 
 	t := sysmsgThread.thread
-	errno := hostsyscall.RawSyscallErrno(unix.SYS_TGKILL, uintptr(t.tgid), uintptr(t.tid), uintptr(platform.SignalInterrupt))
+	errno := t.hostSignal(unix.Signal(platform.SignalInterrupt))
 	switch errno {
-	case 0:
+	case nil:
 		return t, nil
 	case unix.ESRCH:
 		return t, errStubThreadGone
@@ -170,17 +164,7 @@ func (sc *sharedContext) killSubprocess() {
 }
 
 // NotifyInterrupt implements interrupt.Receiver.NotifyInterrupt.
-//
-// worker 模式没有可 tgkill 的桩线程(中断永远到不了执行端是
-// itimer/sigstop 族挂起的根因):改为直接置共享上下文的 interrupt
-// 标志——执行端翻译块的边界安全点自带检查;再踢醒可能在 wait_next
-// 睡着的执行线程,保证下一次块边界尽快发生。
 func (sc *sharedContext) NotifyInterrupt() {
-	if sc.subprocess.worker != nil {
-		atomic.StoreUint32(&sc.shared.Interrupt, 1)
-		sc.subprocess.kickWorker()
-		return
-	}
 	t, err := sc.interruptStub()
 	if err == errStubThreadGone {
 		sc.subprocess.syscallThread.thread.Warningf("Cannot interrupt stub thread %sas it no longer exists; killing syscall thread.", *t.loadLogPrefix())

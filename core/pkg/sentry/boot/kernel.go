@@ -12,6 +12,7 @@ import (
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/cpuid"
 	"gvisor.dev/gvisor/pkg/memutil"
@@ -62,6 +63,7 @@ type Runtime struct {
 	TaskCreds  *auth.Credentials
 	UserNS     *auth.UserNamespace
 	closed     atomic.Bool
+	closeMu    sync.Mutex
 	mu         sync.Mutex
 	staged     bool
 	started    bool
@@ -237,9 +239,34 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int) (*Runtime, error)
 	}, nil
 }
 
-// Close 只在所有容器任务退出后调用。
+// Close 先终止全部 task 并等待退出,再释放内核和导入的文件引用。
+// 同步返回表示清理已完成,并发调用者也等待同一次关闭完成。
 func (r *Runtime) Close() {
-	if r != nil && r.closed.CompareAndSwap(false, true) {
+	if r == nil {
+		return
+	}
+	r.closeMu.Lock()
+	defer r.closeMu.Unlock()
+	if r.closed.CompareAndSwap(false, true) {
+		// 等待在途 Stage/Start/Exec/Signal 完成。closed 阻止后来的
+		// 控制调用访问释放中的 Kernel,但不持 r.mu 等待 task 退出,
+		// 让 Runtime.Wait 可以及时收取终态。
+		r.mu.Lock()
+		started := r.started
+		if started {
+			r.Kernel.Kill(linux.WaitStatusTerminationSignal(linux.SIGKILL))
+			if r.paused {
+				r.Kernel.Unpause()
+				r.paused = false
+			}
+		}
+		r.mu.Unlock()
+		if started {
+			r.Kernel.WaitExited()
+			// Task 的终态和异步 I/O goroutine 的回收是两件事。
+			// 最后一次暂停等待全部 I/O 停止,随后内核不再恢复。
+			r.Kernel.Pause()
+		}
 		ctx := r.Kernel.SupervisorContext()
 		if r.fdTable != nil {
 			r.fdTable.DecRef(ctx)

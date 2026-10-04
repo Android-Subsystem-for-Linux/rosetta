@@ -103,11 +103,11 @@ func restoreFPState(ctx *sharedContext, c *platformContext, ac *arch.Context64) 
 
 // alive returns true if the subprocess is alive.
 func (s *subprocess) alive() bool {
+	if s.host != nil {
+		return s.host.alive()
+	}
 	if s.dead.Load() {
 		return false
-	}
-	if s.worker != nil {
-		return true
 	}
 
 	// Wait4 doesn't support WNOWAIT, but here is no other way to find out

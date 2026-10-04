@@ -15,18 +15,15 @@
 package systrap
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"sync/atomic"
-	"time"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/hostsyscall"
-	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/seccomp"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
@@ -202,9 +199,11 @@ func (t *syscallThread) attach() error {
 const maxErrno = 4095
 
 func (t *syscallThread) syscall(sysno uintptr, args ...arch.SyscallArgument) (uintptr, error) {
-	// 宿主 worker 沿用相同的请求和回复页，由进程监督者管理其生命周期。
-	if t.subproc != nil && t.subproc.dead.Load() {
+	if t.subproc.dead.Load() {
 		return 0, errDeadSubprocess
+	}
+	if t.subproc.host != nil {
+		return t.subproc.host.syscall(t, sysno, args...)
 	}
 	sentryMsg := t.sentryMessage
 	stubMsg := t.stubMessage
@@ -235,25 +234,7 @@ func (t *syscallThread) syscall(sysno uintptr, args ...arch.SyscallArgument) (ui
 		//
 		// futex waits for sentryMsg.state that isn't changed, so it will
 		// returns only only when the other side will call FUTEX_WAKE.
-		//
-		// worker 模式带时限:执行端的 syscall 线程可能已随 stop 退出
-		// (serve 循环对 stop 是正常返回,进程不死)或卡死——上游 ptrace
-		// 依赖 stub 进程死亡可见性,worker 模式没有。超时即按子进程死
-		// 亡处理:置 dead + 唤醒全部上下文,把"持锁者永睡级联挂起"变成
-		// 可拆除的失败(实测 wait_test 楔住即此形态)。
-		if t.subproc != nil {
-			if err := futexWaitWakeTimeout(&sentryMsg.state, atomic.LoadUint32(&sentryMsg.state), 30*time.Second); err != nil {
-				if errors.Is(err, errFutexTimeout) {
-					log.Warningf("systrap: worker syscall 线程 30s 无应答(sysno=%#x),按地址空间死亡处理", sysno)
-					t.subproc.kill()
-					return 0, errDeadSubprocess
-				}
-				t.subproc.kill()
-				return 0, errDeadSubprocess
-			}
-		} else {
-			futexWaitWake(&sentryMsg.state, atomic.LoadUint32(&sentryMsg.state))
-		}
+		futexWaitWake(&sentryMsg.state, atomic.LoadUint32(&sentryMsg.state))
 	}
 
 	errno := -uintptr(stubMsg.ret)

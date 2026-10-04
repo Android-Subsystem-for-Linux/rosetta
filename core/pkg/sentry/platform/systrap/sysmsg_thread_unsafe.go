@@ -18,11 +18,11 @@ import (
 	"fmt"
 	"unsafe"
 
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/hostsyscall"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 )
 
 func (p *sysmsgThread) unmapStackFromSentry() {
@@ -39,6 +39,9 @@ func (p *sysmsgThread) setMsg(addr uintptr) {
 }
 
 func (p *sysmsgThread) init(sentryAddr, guestAddr uintptr) {
+	if p.subproc.host != nil {
+		return
+	}
 	t := p.thread
 	// Set the sysmsg signal stack.
 	//

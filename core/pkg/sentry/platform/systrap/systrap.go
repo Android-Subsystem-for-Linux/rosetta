@@ -52,7 +52,6 @@
 package systrap
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -66,7 +65,6 @@ import (
 	pkgcontext "gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/fd"
 	"gvisor.dev/gvisor/pkg/hostarch"
-	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/memutil"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/hostmm"
@@ -133,7 +131,6 @@ var (
 // platformContext is an implementation of the platform context.
 type platformContext struct {
 	platform.NoCPUNumbers
-	worker bool
 
 	// signalInfo is the signal info, if and when a signal is received.
 	signalInfo linux.SignalInfo
@@ -161,12 +158,7 @@ func (c *platformContext) PullFullState(as platform.AddressSpace, ac *arch.Conte
 	if !c.needToPullFullState {
 		return nil
 	}
-	var s *subprocess
-	if c.worker {
-		s = workerSubprocess(as)
-	} else {
-		s = as.(*subprocess)
-	}
+	s := as.(*subprocess)
 	if err := s.PullFullState(c, ac); err != nil {
 		return err
 	}
@@ -183,12 +175,7 @@ func (c *platformContext) FullStateChanged() {
 // Switch runs the provided platformContext in the given address space.
 func (c *platformContext) Switch(ctx pkgcontext.Context, mm platform.MemoryManager, ac *arch.Context64, cpu int32) (*linux.SignalInfo, hostarch.AccessType, error) {
 	as := mm.AddressSpace()
-	var s *subprocess
-	if c.worker {
-		s = workerSubprocess(as)
-	} else {
-		s = as.(*subprocess)
-	}
+	s := as.(*subprocess)
 	if s.dead.Load() {
 		return nil, hostarch.NoAccess, errDeadSubprocessContext
 	}
@@ -283,7 +270,7 @@ type Systrap struct {
 	// the Sentry. Since memoryFile is platform-private, it is never restored,
 	// so it is safe to call memoryFile.FD() rather than memoryFile.DataFD().
 	memoryFile *pgalloc.MemoryFile
-	worker     *workerPlatformConfig
+	stubHost   *stubHost
 }
 
 // MinUserAddress implements platform.MinUserAddress.
@@ -383,50 +370,30 @@ func (*Systrap) MapUnit() uint64 {
 // MaxUserAddress returns the first address that may not be used by user
 // applications.
 func (p *Systrap) MaxUserAddress() hostarch.Addr {
-	if p.worker != nil {
-		return p.worker.maxUserAddress
+	if p.stubHost != nil {
+		return hostarch.Addr(p.stubHost.capacity())
 	}
 	return hostarch.Addr(maxStubUserAddress)
 }
 
 // NewAddressSpace returns a new subprocess.
 func (p *Systrap) NewAddressSpace() (platform.AddressSpace, error) {
-	if p.worker != nil {
-		space, err := p.newWorkerAddressSpace()
-		if err != nil {
-			/* fork(clone)在此失败时错误会流到 kernel.ExtractErrno,它对
-			 * 未识别的错误类型直接 panic(上游 ptrace fork 不产此类错
-			 * 误)。执行端进程拉起失败是可预期的(binder 死亡/看门狗/
-			 * 宿主过载),必须落成 errno:包成 ContextError(EAGAIN)——
-			 * clone 的自然失败语义,该次 fork 失败、容器存活,后续
-			 * fork 与子测继续。实证:一次 attach 失败 panic 掀翻整个
-			 * 容器,余下子测全灭(2026-10-01 sigstop Correctness)。 */
-			var cerr *platform.ContextError
-			if errors.As(err, &cerr) {
-				return nil, err
-			}
-			log.Warningf("systrap: worker 地址空间创建失败(按 EAGAIN 上报): %v", err)
-			return nil, &platform.ContextError{Err: err, Errno: unix.EAGAIN}
-		}
-		return space, nil
+	if p.stubHost != nil {
+		return p.newHostedSubprocess()
 	}
 	return newSubprocess(globalPool.source.createStub, p.memoryFile, true)
 }
 
 // NewContext returns an interruptible platformContext.
-func (p *Systrap) NewContext(ctx pkgcontext.Context) platform.Context {
+func (*Systrap) NewContext(ctx pkgcontext.Context) platform.Context {
 	return &platformContext{
-		worker:              p.worker != nil,
 		needRestoreFPState:  true,
 		needToPullFullState: false,
 	}
 }
 
 // ConcurrencyCount implements platform.Platform.ConcurrencyCount.
-func (p *Systrap) ConcurrencyCount() int {
-	if p.worker != nil {
-		return p.worker.nativeThreads
-	}
+func (*Systrap) ConcurrencyCount() int {
 	return maxSysmsgThreads
 }
 

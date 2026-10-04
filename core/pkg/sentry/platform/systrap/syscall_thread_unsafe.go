@@ -15,19 +15,14 @@
 package systrap
 
 import (
-	"errors"
 	"fmt"
 	"sync/atomic"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/hostsyscall"
 )
-
-// errFutexTimeout:执行端应答超时(syscall 线程不回话)。
-var errFutexTimeout = errors.New("systrap: worker syscall 线程应答超时")
 
 func (t *syscallThread) initRequestReplyAddresses(sentryStackAddr uintptr) {
 	// These are safe as these addresses are mmapped and never moved/gced.
@@ -94,35 +89,6 @@ func futexWaitWake(futexAddr *uint32, futexValue uint32) error {
 	}
 
 	return nil
-}
-
-// futexWaitWakeTimeout 同 futexWaitWake,但带总时限;超时返回 errFutexTimeout
-// 而不是无限等待(worker 模式:执行端 syscall 线程可能已随 stop 退出或卡死,
-// 无限等会让持锁的请求者永远睡死,级联成整个地址空间挂起——实测 wait_test
-// 楔住即此形态)。
-func futexWaitWakeTimeout(futexAddr *uint32, futexValue uint32, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	for {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return errFutexTimeout
-		}
-		ts := unix.NsecToTimespec(remaining.Nanoseconds())
-		_, _, e := unix.Syscall6(unix.SYS_FUTEX, uintptr(unsafe.Pointer(futexAddr)), linux.FUTEX_WAIT, uintptr(futexValue), uintptr(unsafe.Pointer(&ts)), 0, 0)
-		if e == 0 {
-			return nil
-		}
-		if e == unix.ETIMEDOUT {
-			// 剩余时限由外层 deadline 控制,循环里重算;这里只在真到点时返回。
-			if time.Now().After(deadline) {
-				return errFutexTimeout
-			}
-			continue
-		}
-		if e != unix.EAGAIN && e != unix.EINTR {
-			return fmt.Errorf("failed to FUTEX_WAIT: %v", e)
-		}
-	}
 }
 
 func (t *syscallThread) kickSeccompNotify() unix.Errno {

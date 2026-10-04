@@ -20,7 +20,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
-	"time"
+	"unsafe"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/usertrap"
@@ -92,6 +92,7 @@ type thread struct {
 	initRegs arch.Registers
 
 	logPrefix atomic.Pointer[string]
+	host      *stubSession
 }
 
 // requestThread is used to request a new sysmsg thread. A thread identifier will
@@ -129,7 +130,7 @@ const (
 type subprocess struct {
 	platform.NoAddressSpaceIO
 	subprocessRefs
-	worker *workerAddressSpace
+	host *stubSession
 
 	// requests is used to signal creation of new threads.
 	requests chan any
@@ -188,12 +189,6 @@ type subprocess struct {
 
 	// dead indicates whether the subprocess is alive or not.
 	dead atomicbitops.Bool
-
-	/* numSwitching 记录正在 switchToApp 中访问共享区的任务 goroutine
-	 * 数(worker 模式专用)。release 拆共享区前等它归零,保证 munmap
-	 * 不与在飞 Switch 竞争——漏等一个,等待者要么永睡(挂起族)要么
-	 * 读已释放区(Go fatal fault)。 */
-	numSwitching uint32
 }
 
 var seccompNotifyIsSupported = false
@@ -455,6 +450,7 @@ func (s *subprocess) mapSharedRegions() {
 	}
 
 	s.contextQueue = contextQueue
+	s.trackSharedRegion(contextQueueFR, uintptr(unsafe.Pointer(contextQueue)))
 
 	// Map thread context region into the sentry.
 	threadContextFR, err := s.memoryFile.Allocate(uint64(stubContextRegionLen), opts)
@@ -485,6 +481,7 @@ func (s *subprocess) mapSharedRegions() {
 	}
 
 	s.threadContextRegion = sentryThreadContextRegionAddr
+	s.trackSharedRegion(threadContextFR, sentryThreadContextRegionAddr)
 }
 
 func (s *subprocess) mapPrivateRegions() {
@@ -521,28 +518,8 @@ func (s *subprocess) Release() {
 }
 
 func (s *subprocess) release() {
-	if s.worker != nil {
-		/* 引用归零时的拆除次序(挂起族收口):此刻可能仍有任务
-		 * goroutine 停在 waitWorkerState 等状态字——该 futex 只有
-		 * 执行端会写,而 closeResources 即将 detach 执行端并 munmap
-		 * 共享区。先与 kill() 同款驱赶:置 dead + 把全部 None 槽
-		 * CAS 成 UnexpectedDeath 并 futex 唤醒,等待者立即走意外
-		 * 死亡/errDeadSubprocess 路径退出;等在飞 Switch 归零后才
-		 * 动内存。漏掉这一步 = 等待者永睡(挂起)或读已释放区。 */
-		if s.dead.CompareAndSwap(false, true) {
-			s.wakeAllContexts()
-		}
-		/* 置 dead 后等待者最迟在其 5 秒状态字超时后退出;有界排空,
-		 * 不做无限等——若真有退不出的(非拆除次序成因的挂起),把
-		 * 现场喊出来后按原次序拆,别让释放路径整体冻结。 */
-		for wait := 0; atomic.LoadUint32(&s.numSwitching) != 0; wait++ {
-			if wait == 11000 {
-				log.Warningf("systrap: worker 地址空间拆除等待在飞 Switch 超时(numSwitching=%d),继续释放;疑似非次序成因的挂起", atomic.LoadUint32(&s.numSwitching))
-				break
-			}
-			time.Sleep(time.Millisecond)
-		}
-		s.worker.closeResources()
+	if s.host != nil {
+		s.releaseHosted()
 		return
 	}
 	if s.alive() {
@@ -593,9 +570,6 @@ func (s *subprocess) kill() {
 	if s.syscallThread != nil && s.syscallThread.thread != nil {
 		s.syscallThread.thread.kill()
 	}
-	/* worker 的共享区拆除交给 release(引用计数归零时)——此处抢先
-	 * munmap 会与"刚被唤醒、还在读上下文的 goroutine"撞上
-	 * (拆容器时 sentry Go fatal: fault 实证)。 */
 }
 
 // attach attaches to the thread.
@@ -763,7 +737,7 @@ func (t *thread) wait(outcome waitOutcome) unix.Signal {
 
 // kill kills the thread.
 func (t *thread) kill() {
-	unix.Tgkill(int(t.tgid), int(t.tid), unix.Signal(unix.SIGKILL))
+	_ = t.hostSignal(unix.SIGKILL)
 }
 
 // destroy kills and waits on the thread.
@@ -839,6 +813,9 @@ func (t *thread) syscallIgnoreInterrupt(
 	initRegs *arch.Registers,
 	sysno uintptr,
 	args ...arch.SyscallArgument) (uintptr, error) {
+	if t.host != nil {
+		return t.host.subprocess.syscall(sysno, args...)
+	}
 	for {
 		regs := createSyscallRegs(initRegs, sysno, args...)
 		rval, err := t.syscall(&regs)
@@ -857,7 +834,9 @@ func (t *thread) syscallIgnoreInterrupt(
 
 // NotifyInterrupt implements interrupt.Receiver.NotifyInterrupt.
 func (t *thread) NotifyInterrupt() {
-	unix.Tgkill(int(t.tgid), int(t.tid), unix.Signal(platform.SignalInterrupt))
+	if err := t.hostSignal(unix.Signal(platform.SignalInterrupt)); err != nil {
+		log.Warningf("tgkill(%d,%d) failed: %v", t.tgid, t.tid, err)
+	}
 }
 
 func (s *subprocess) incAwakeContexts() {
@@ -882,16 +861,6 @@ func (s *subprocess) decAwakeContexts() {
 // The second return value is true if a syscall instruction can be replaced on
 // a function call.
 func (s *subprocess) switchToApp(c *platformContext, ac *arch.Context64) (isSyscall bool, shouldPatchSyscall bool, at hostarch.AccessType, err *platform.ContextError) {
-	if s.worker != nil {
-		/* 先记账再验死:release 侧置 dead 后要等 numSwitching 归零才
-		 * 允许 munmap;若先验死后记账,会漏掉"检查瞬间还活着"的
-		 * 进入者,拆除与在飞访问重新竞争。 */
-		atomic.AddUint32(&s.numSwitching, 1)
-		defer atomic.AddUint32(&s.numSwitching, ^uint32(0))
-		if s.dead.Load() {
-			return false, false, hostarch.NoAccess, errDeadSubprocessContext
-		}
-	}
 	// Reset necessary registers.
 	regs := &ac.StateData().Regs
 	s.resetSysemuRegs(regs)
@@ -919,17 +888,10 @@ func (s *subprocess) switchToApp(c *platformContext, ac *arch.Context64) (isSysc
 		s.incAwakeContexts()
 	}
 	ctx.setState(sysmsg.ContextStateNone)
-	/* Signo 是 stub→sentry 的单向请求通道,上行被读取后即为已消费;
-	 * 重发前清零,否则一次故障后该字段粘住,worker 侧的快路径
-	 * 判定(can_resume_same 的 signo==0)永久失效。 */
-	ctx.shared.Signo = 0
-	if s.worker != nil {
-		// 宿主 worker 沿用共享队列和 futex 握手，由执行端唤醒状态字。
-		ctx.disableSentryFastPath()
-	}
 	if err := s.contextQueue.add(ctx); err != nil {
 		return false, false, hostarch.NoAccess, err
 	}
+
 	if err := s.waitOnState(ctx); err != nil {
 		if errors.Is(err, errDeadSubprocess) {
 			return false, false, hostarch.NoAccess, errDeadSubprocessContext
@@ -986,9 +948,6 @@ func (s *subprocess) switchToApp(c *platformContext, ac *arch.Context64) (isSysc
 }
 
 func (s *subprocess) waitOnState(ctx *sharedContext) error {
-	if s.worker != nil {
-		return s.waitWorkerState(ctx)
-	}
 	if s.dead.Load() {
 		return errDeadSubprocess
 	}
@@ -1068,9 +1027,6 @@ func (s *subprocess) canKickSysmsgThread() (bool, uint32) {
 // kickSysmsgThread returns true if it was able to wake up or create a new sysmsg
 // stub thread.
 func (s *subprocess) kickSysmsgThread() bool {
-	if s.worker != nil {
-		return s.kickWorker()
-	}
 	kick, _ := s.canKickSysmsgThread()
 	if !kick {
 		return false
@@ -1181,28 +1137,37 @@ func (s *subprocess) createSysmsgThread() error {
 
 // +checklocksread:s.aliveMu
 func (s *subprocess) createSysmsgThreadLocked() error {
-	// Create a new seccomp process.
-	var r requestThread
-	r.thread = make(chan *thread)
-	s.requests <- r
-	p := <-r.thread
-	if p == nil {
-		return fmt.Errorf("createSysmsgThread: failed to get clone")
-	}
+	var p *thread
+	if s.host != nil {
+		var err error
+		p, err = s.host.createThread()
+		if err != nil {
+			return err
+		}
+	} else {
+		// Create a new seccomp process.
+		var r requestThread
+		r.thread = make(chan *thread)
+		s.requests <- r
+		p = <-r.thread
+		if p == nil {
+			return fmt.Errorf("createSysmsgThread: failed to get clone")
+		}
 
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	if err := p.attach(); err != nil {
-		return err
-	}
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		if err := p.attach(); err != nil {
+			return err
+		}
 
-	// Skip SIGSTOP.
-	if errno := hostsyscall.RawSyscallErrno(unix.SYS_PTRACE, unix.PTRACE_CONT, uintptr(p.tid), 0); errno != 0 {
-		panic(fmt.Sprintf("ptrace cont failed: %v", errno))
-	}
-	sig := p.wait(stopped)
-	if sig != unix.SIGSTOP {
-		panic(fmt.Sprintf("error waiting for new clone: expected SIGSTOP, got %v", sig))
+		// Skip SIGSTOP.
+		if errno := hostsyscall.RawSyscallErrno(unix.SYS_PTRACE, unix.PTRACE_CONT, uintptr(p.tid), 0); errno != 0 {
+			panic(fmt.Sprintf("ptrace cont failed: %v", errno))
+		}
+		sig := p.wait(stopped)
+		if sig != unix.SIGSTOP {
+			panic(fmt.Sprintf("error waiting for new clone: expected SIGSTOP, got %v", sig))
+		}
 	}
 
 	// Allocate a new stack for the BPF process.
@@ -1272,8 +1237,16 @@ func (s *subprocess) createSysmsgThreadLocked() error {
 
 	sysThread.msg.State.Set(sysmsg.ThreadStateInitializing)
 
-	if err := unix.Setpriority(unix.PRIO_PROCESS, int(p.tid), sysmsgThreadPriority); err != nil {
-		log.Warningf("Unable to change priority of a stub thread: %s", err)
+	if s.host == nil {
+		if err := unix.Setpriority(unix.PRIO_PROCESS, int(p.tid), sysmsgThreadPriority); err != nil {
+			log.Warningf("Unable to change priority of a stub thread: %s", err)
+		}
+	}
+	if s.host != nil {
+		s.sysmsgThreadsMu.Lock()
+		s.sysmsgThreads[threadID] = sysThread
+		s.sysmsgThreadsMu.Unlock()
+		return s.host.attachment.StartThread(p.sysmsgStackID)
 	}
 
 	// Install a pre-compiled seccomp rules for the BPF process.

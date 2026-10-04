@@ -226,9 +226,9 @@ func (r *Runtime) Wait() (int32, error) {
 
 func (r *Runtime) Signal(signo int32, all bool) error {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	group, id := r.initTG, r.ID
-	r.mu.Unlock()
-	if group == nil {
+	if group == nil || r.closed.Load() {
 		return fmt.Errorf("boot: init 尚未启动")
 	}
 	info := &linux.SignalInfo{Signo: signo}
@@ -247,12 +247,11 @@ func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, 
 		return nil, fmt.Errorf("boot: exec 缺启动命令")
 	}
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if !r.started || r.exited || r.closed.Load() {
-		r.mu.Unlock()
 		return nil, fmt.Errorf("boot: 容器未运行")
 	}
 	mns, id, initial, limitSet := r.rootMount, r.ID, r.Spec.Process, r.limits
-	r.mu.Unlock()
 	credentials, err := r.credentialsFor(process)
 	if err != nil {
 		return nil, err
@@ -292,13 +291,16 @@ func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, 
 		mns.DecRef(ctx)
 		return nil, fmt.Errorf("boot: 创建 exec task: %w", err)
 	}
-	return &ExecHandle{k: r.Kernel, group: group}, nil
+	// CreateProcess 只建立 task;运行中的 Kernel 不会自动启动新 task。
+	// 与关闭共用 r.mu,保证 Close 不会在创建与启动之间释放内核。
+	r.Kernel.StartProcess(group)
+	return &ExecHandle{runtime: r, group: group}, nil
 }
 
 // ExecHandle 是一个 exec 进程的句柄:等待退出与定向信号都经它。
 type ExecHandle struct {
-	k     *kernel.Kernel
-	group *kernel.ThreadGroup
+	runtime *Runtime
+	group   *kernel.ThreadGroup
 }
 
 // Wait 阻塞至进程退出并返回退出码。
@@ -309,13 +311,18 @@ func (h *ExecHandle) Wait() (int32, error) {
 
 // Signal 向该 exec 进程组投递外部信号;进程已退出时由内核返回错误。
 func (h *ExecHandle) Signal(signo int32) error {
-	return h.k.SendExternalSignalThreadGroup(h.group, &linux.SignalInfo{Signo: signo})
+	h.runtime.mu.Lock()
+	defer h.runtime.mu.Unlock()
+	if h.runtime.closed.Load() {
+		return fmt.Errorf("boot: exec 所属内核已关闭")
+	}
+	return h.runtime.Kernel.SendExternalSignalThreadGroup(h.group, &linux.SignalInfo{Signo: signo})
 }
 
 func (r *Runtime) Pause() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.started || r.paused || r.exited {
+	if !r.started || r.paused || r.exited || r.closed.Load() {
 		return fmt.Errorf("boot: 容器状态不允许暂停")
 	}
 	r.Kernel.Pause()
@@ -326,7 +333,7 @@ func (r *Runtime) Pause() error {
 func (r *Runtime) Resume() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.paused || r.exited {
+	if !r.paused || r.exited || r.closed.Load() {
 		return fmt.Errorf("boot: 容器状态不允许恢复")
 	}
 	r.Kernel.Unpause()

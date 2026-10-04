@@ -1,0 +1,35 @@
+//go:build linux || android
+
+package boot
+
+import (
+	"testing"
+
+	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"gvisor.dev/gvisor/pkg/sentry/kernel"
+)
+
+// 已释放的 Kernel 不能再次被控制面调用。即使关闭前的状态快照
+// 仍是 running/paused,也必须在访问 Kernel/namespace 之前拒绝。
+func TestClosedRuntimeRejectsControlOperations(t *testing.T) {
+	runtime := &Runtime{started: true, paused: true, initTG: &kernel.ThreadGroup{}}
+	runtime.closed.Store(true)
+	for name, operation := range map[string]func() error{
+		"pause":  runtime.Pause,
+		"resume": runtime.Resume,
+		"signal": func() error { return runtime.Signal(9, true) },
+		"exec_signal": func() error {
+			return (&ExecHandle{runtime: runtime, group: &kernel.ThreadGroup{}}).Signal(9)
+		},
+		"exec": func() error {
+			_, err := runtime.ExecStart(&specs.Process{Args: []string{"/bin/true"}}, [3]int{-1, -1, -1})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := operation(); err == nil {
+				t.Fatal("关闭后的控制操作意外成功")
+			}
+		})
+	}
+}
