@@ -344,4 +344,3 @@ private class GoferStub(
     private fun dbFilePath(): String =
         File(appContext.dataDir, "databases/rosetta.db").absolutePath
 }
-
