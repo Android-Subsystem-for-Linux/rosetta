@@ -24,6 +24,7 @@ class RunscBridge(
     private val port: Int,
     private val token: String,
 ) {
+    private var inputPump: Thread? = null
     fun attach(scope: CoroutineScope) {
         scope.launch(Dispatchers.IO) {
             runCatching {
@@ -48,7 +49,9 @@ class RunscBridge(
             /* 带未读数据 close 会触发 RST、丢弃已写帧(runsc 的 StdinEof
              * 在短命令分支里从不被消费)——先半关输出并排干残余输入。 */
             socket.shutdownOutput()
-            runCatching { while (true) readFrame(input) }
+            val reader = inputPump
+            if (reader != null) reader.join(2_000)
+            else runCatching { while (true) readFrame(input) }
         }
     }
 
@@ -108,6 +111,7 @@ class RunscBridge(
         return try {
             when (cmd) {
                 "run" -> cmdRun(bundle, args, input, output)
+                "exec" -> cmdExec(args, input, output)
                 "state" -> {
                     requireId(args)
                     val c = containerOf(args[0])
@@ -117,16 +121,11 @@ class RunscBridge(
                     0
                 }
                 "kill" -> {
-                    requireId(args)
-                    var all = false
-                    var signo = 15
-                    val rest = args.drop(1).toMutableList()
-                    if (rest.firstOrNull() == "--all") {
-                        all = true
-                        rest.removeAt(0)
-                    }
-                    rest.firstOrNull()?.toIntOrNull()?.let { signo = it }
-                    containerOf(args[0]).signal(signo, all)
+                    val all = args.contains("--all")
+                    val positional = args.filter { it != "--all" }
+                    requireId(positional)
+                    val signo = positional.getOrNull(1)?.let { it.toIntOrNull() ?: error("非法信号: $it") } ?: 15
+                    containerOf(positional[0]).signal(signo, all)
                     0
                 }
                 "delete" -> {
@@ -187,7 +186,7 @@ class RunscBridge(
         val relay = stdioRelay(input, output)
         return try {
             container.start(relay.stdio)
-            relay.peerGone = { runCatching { container.delete() } }
+            relay.onPeerGone { runCatching { container.delete() } }
             val exitLatch = CountDownLatch(1)
             val code = AtomicInteger(-1)
             container.addListener(object : IContainerListener.Stub() {
@@ -210,6 +209,31 @@ class RunscBridge(
     private fun containerOf(id: String): IContainer =
         service.getContainerLocal(id) ?: throw IllegalStateException("容器不存在: $id")
 
+    private fun cmdExec(args: List<String>, input: DataInputStream, output: DataOutputStream): Int {
+        require(args.size >= 2) { "exec 需要容器 ID 和命令" }
+        val argv = args.drop(1).let { if (it.firstOrNull() == "--") it.drop(1) else it }
+        require(argv.isNotEmpty()) { "exec 缺命令" }
+        val container = containerOf(args[0])
+        val relay = stdioRelay(input, output)
+        return try {
+            val session = container.exec(argv.toTypedArray(), relay.stdio)
+            relay.onPeerGone { runCatching { session.signal(9) } }
+            val exited = CountDownLatch(1)
+            val code = AtomicInteger(-1)
+            session.addListener(object : IExecSessionListener.Stub() {
+                override fun onExit(c: Int) {
+                    code.set(c)
+                    exited.countDown()
+                }
+            })
+            exited.await()
+            code.get()
+        } finally {
+            closeStdio(relay.stdio)
+            relay.pumps.forEach { it.join(2_000) }
+        }
+    }
+
     private fun requireId(args: List<String>) =
         require(args.isNotEmpty()) { "缺容器 ID" }
 
@@ -227,8 +251,23 @@ class RunscBridge(
     ) {
         /* runsc 客户端消失(TCP 断开)时的兜底:杀死容器,解开 exitLatch
          * 等待——否则容器随挂死的桥永久泄漏。 */
-        @Volatile
-        var peerGone: () -> Unit = {}
+        private var lost = false
+        private var delivered = false
+        private var handler: (() -> Unit)? = null
+        fun onPeerGone(callback: () -> Unit) {
+            val action = synchronized(this) {
+                handler = callback
+                if (lost && !delivered) { delivered = true; callback } else null
+            }
+            action?.invoke()
+        }
+        fun peerGone() {
+            val action = synchronized(this) {
+                lost = true
+                if (!delivered && handler != null) { delivered = true; handler } else null
+            }
+            action?.invoke()
+        }
     }
 
     private fun stdioRelay(input: DataInputStream, output: DataOutputStream): StdioRelay {
@@ -239,13 +278,22 @@ class RunscBridge(
         /* guest stdin:帧 → 管道写端。 */
         val stdinPump = Thread({
             val alive = runCatching {
-                while (true) {
-                    val (kind, payload) = readFrame(input)
-                    when (kind) {
-                        FRAME_STDIN -> ParcelFileDescriptor.AutoCloseOutputStream(stdin[1])
-                            .write(payload)
-                        FRAME_STDIN_EOF -> return@Thread
-                        else -> return@Thread
+                ParcelFileDescriptor.AutoCloseOutputStream(stdin[1]).use { writer ->
+                    var closed = false
+                    while (true) {
+                        val (kind, payload) = readFrame(input)
+                        when (kind) {
+                            FRAME_STDIN -> {
+                                check(!closed) { "stdin EOF 后收到数据" }
+                                writer.write(payload)
+                            }
+                            FRAME_STDIN_EOF -> {
+                                if (!closed) { writer.close(); closed = true }
+                                // EOF 只结束 guest 输入；继续由唯一读者
+                                // 监听客户端死亡，零 syscall init 也可清理。
+                            }
+                            else -> return@runCatching false
+                        }
                     }
                 }
                 @Suppress("UNREACHABLE_CODE")
@@ -255,16 +303,18 @@ class RunscBridge(
             /* 读到 EOF/错误且非主动 StdinEof:客户端已死。 */
             if (!alive) relay.peerGone()
         }, "runsc-stdin").apply { isDaemon = true; start() }
+        inputPump = stdinPump
         /* guest stdout/stderr:管道读端 → 帧;句柄留给调用方 join。 */
         fun pump(pipe: ParcelFileDescriptor, kind: Int) {
             relay.pumps.add(Thread({
                 runCatching {
-                    val reader = ParcelFileDescriptor.AutoCloseInputStream(pipe)
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        val n = reader.read(buf)
-                        if (n <= 0) break
-                        writeFrame(output, kind, buf.copyOf(n))
+                    ParcelFileDescriptor.AutoCloseInputStream(pipe).use { reader ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = reader.read(buf)
+                            if (n <= 0) break
+                            writeFrame(output, kind, buf.copyOf(n))
+                        }
                     }
                 }
             }, "runsc-out-$kind").apply { isDaemon = true; start() })

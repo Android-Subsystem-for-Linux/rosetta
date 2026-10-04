@@ -61,6 +61,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (bindingRequested) return
         val ctx = getApplication<Application>()
         val intent = Intent(ctx, SupervisorService::class.java)
+        ctx.startForegroundService(intent)
         bindingRequested = ctx.bindService(intent, conn, Context.BIND_AUTO_CREATE)
     }
 

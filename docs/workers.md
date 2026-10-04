@@ -1,13 +1,15 @@
-# Android 工作进程
+# Android worker 壳
 
-每个工作进程占用一个由 KSP 生成的 Service 槽位，角色由首次绑定的请求确定。槽位的选择、锁和组件映射完全由 Kotlin 处理；Go 通过 gRPC 请求创建角色或回收容器，Rust 不接收槽号。耗时的 Go 初始化和服务循环运行在 IO 线程。
+Supervisor 是唯一产品 FGS。Kotlin 选择 KSP 生成的 Service 组件,用 AMS 重要绑定维持进程;组件标识在 Go 中仅作为不透明宿主绑定值保存。
 
-每个工作进程只初始化一个 Gum Stalker，共享可执行映射登记，并跟踪该进程的多个客体线程。客体 TPIDR_EL0 值保存在各线程的 bionic TLS 中；真实 TPIDR_EL0 始终属于 bionic。续跑寄存器与原生退出栈也按线程保存。
+IWorker 先回报不可变身份/PID,再交付角色 Binder。查询身份不装配 Go/Rust。真实 PID 与一次性 worker 身份一起验证,恢复时不得把新进程认养为旧内核。身份确认后立即登记 Binder 死亡,不等 native 初始化结束。
 
-伴生 gRPC 服务监听 Android 抽象 UDS。Java 监听端与 Go 客户端都检查内核提供的对端 UID，只允许同一应用 UID 连接。Go 客户端使用 Kratos v3 默认的加权轮询选择器。Kratos 当前版本在传输包初始化时捕获全局选择器，因此独立的初始化包会先安装同一个默认选择器；Go 规范保证按导入路径排序的包初始化顺序。
+sentry 另持到 executor/gofer 的真实重要绑定,与可更替的 Supervisor 会话分离。Go 会话绑定 sentry 唯一身份,子 worker 与容量承诺归同一身份组。Go 决定父 worker 死亡后的回收名单,Kotlin 执行精确组件/进程操作。
 
-每个槽位有两把文件锁：认领锁只覆盖选槽、绑定和交接；所有权锁由工作进程从写入内容文件之前一直持有到进程退出。认领者先拿认领锁，再检查所有权锁；只有后者空闲时才清理旧内容、绑定 Service，并等待内容文件写入相同的请求 ID。工作进程先取得所有权锁，再原子替换内容文件。进程退出时，内核释放其文件锁。
+sentry 在内核存活期持有自身 ServiceConnection,先于 Supervisor 死亡建立引用,避免 AMS 在死亡回调执行前排队销毁其 Service。内核终结时明确解除并回收进程。Supervisor 由 UI/门铃显式启动,返回 START_STICKY;AMS 重启既有 FGS 后认养原 worker,不重新投递已经失联的 runsc 门铃。sentry 不在死亡回调中另发后台 FGS 启动或绑定请求。Android 12 起后台新启动与系统 sticky 重启的资格不同,不可依赖测试门铃的短时豁免。[Service API](https://developer.android.com/reference/android/app/Service#START_STICKY)
 
-回收某个容器时，先读取内容文件筛选槽位，再取得认领锁并复核内容和所有权，最后发送终止信号。这样回收与新进程占槽不会交错使用同一份旧内容。交接超时或绑定到已认领的 Service 时，创建请求继续寻找其他槽位。
+绑定超时但 PID/Binder 尚未确认的请求保留组件。确认死亡后才归还;迟到回执进入回收流程。历史 PID 不能用来终结已复用组件的新拥有者。没有组件保留或活 Binder 时不凭历史 PID 杀进程。
 
-地址空间释放时，sentry 通过带容器 ID 与一次性 nonce 的 `DetachAddressSpace` 通知具体 executor；RPC 重复调用可安全返回。Go executor 角色循环结束后，Kotlin Service 负责终止本 PID 并释放所有权锁。临时双 FGS APK 已验证 Rust 执行端、Kratos 会合、arm64 guest `svc`，以及释放 RPC 使 Go 角色正常返回。主工程依赖的 Go `gobind` 门面尚未完成，Kotlin 槽位认领、正式 APK 整包构建和 baseline 尚未验收。
+executor 通过 UniFFI 装配纯 Rust 引擎,任意原生执行线程从 systrap 共享队列领取 guest task。Go/Rust 不接收组件槽号。Rust 用有序 FD 通道的 HUP 观察 sentry 消失;正常 detach 与意外断开分别处理。
+
+针对性 OCI 验证已覆盖部分进程死亡及 Supervisor 更替;结果按 APK 版本保存。迟到启动、长期运行和最终逐项验收仍需完成,不能以编译或一次恢复成功替代。

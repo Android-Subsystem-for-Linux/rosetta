@@ -11,6 +11,9 @@ data class WorkerInfo(
     val containerId: String?,
     val pid: Int,
     val state: Int,
+    val uid: Int,
+    val instanceId: String,
+    val processKind: String,
 ) : Parcelable {
     companion object {
         const val STATE_STARTING = 0

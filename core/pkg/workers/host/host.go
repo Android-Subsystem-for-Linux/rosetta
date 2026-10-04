@@ -12,7 +12,9 @@ import (
 	"runtime"
 	"sync"
 
+	"github.com/LukeXeon/rosetta/core/pkg/workers/control"
 	"github.com/LukeXeon/rosetta/core/pkg/workers/proxy"
+	"golang.org/x/sys/unix"
 )
 
 // NativeThreadPoolSize 为每个执行进程准备独立的原生线程池。至少两个
@@ -65,10 +67,20 @@ func (h *Host) sessionSnapshot() proxy.SentrySessionProxy {
 
 func (h *Host) Stop(ctx context.Context) error { return nil }
 
+// LogicalCapacity 在首个实际地址空间建立后确定,后续 fork 沿用。
+func (h *Host) LogicalCapacity() uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.limit
+}
+
 type Attachment struct {
-	proxy   proxy.AddressSpaceProxy
-	GuestLo uint64
-	GuestHi uint64
+	proxy      proxy.AddressSpaceProxy
+	control    *control.Client
+	GuestLo    uint64
+	GuestHi    uint64
+	PID        int32
+	SyscallTID int32
 
 	closeOnce sync.Once
 	closeErr  error
@@ -89,13 +101,22 @@ func (a *Attachment) Check(ctx context.Context) error { return nil }
 // 逻辑上限(延迟学习,不再有 PrepareInitial 预拉);后续实例容量
 // 须覆盖同一上限。
 //
-// 并发说明:AMS 进程创建是 fork 的主成本,prepareMu 曾把整段
-// SpawnAddressSpace(=binder 往返 ~600ms)串行化——fork 风暴测试
-// (100 线程并发 fork)因此超时。锚只读/只写一次且确定性同值(同一
-// 设备的窗口阶梯),收敛为只锁锚校验段;并发首启双写同值无害。
-func (h *Host) Attach(ctx context.Context, queueFD, contextsFD, syscallFD, courierFD int) (*Attachment, error) {
+// 宿主回执已使用 supervisor 事务确定的容器容量;物理窗口可以更大。
+// 首次并发创建也必须回报相同的逻辑承诺,这里只锁本地容量发布。
+func (h *Host) Attach(ctx context.Context, config *proxy.ExecutorConfig, memoryFileFD, courierFD int) (*Attachment, error) {
 	// 超时由 supervisor 侧看门狗承担(session 同步调用)。
-	space, err := h.sessionSnapshot().SpawnAddressSpace(int64(queueFD), int64(contextsFD), int64(syscallFD), int64(courierFD))
+	sockets, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	clientFD := sockets[0]
+	defer func() {
+		if clientFD >= 0 {
+			unix.Close(clientFD)
+		}
+	}()
+	space, err := h.sessionSnapshot().SpawnAddressSpace(config, int64(memoryFileFD), int64(courierFD), int64(sockets[1]))
+	unix.Close(sockets[1])
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +124,10 @@ func (h *Host) Attach(ctx context.Context, queueFD, contextsFD, syscallFD, couri
 	if capacity == 0 {
 		_ = space.Detach()
 		return nil, errors.New("host: executor 未报告逻辑地址容量")
+	}
+	if space.PID() <= 0 || space.SyscallTID() <= 0 {
+		_ = space.Detach()
+		return nil, errors.New("host: executor 没有报告有效的原生身份")
 	}
 	h.mu.Lock()
 	if h.limit == 0 {
@@ -114,5 +139,30 @@ func (h *Host) Attach(ctx context.Context, queueFD, contextsFD, syscallFD, couri
 		_ = space.Detach()
 		return nil, fmt.Errorf("host: 新 executor 的逻辑容量 %d 小于已承诺上限 %d", capacity, limit)
 	}
-	return &Attachment{proxy: space, GuestLo: 0, GuestHi: limit}, nil
+	client := new(control.Client)
+	fd := clientFD
+	clientFD = -1 // OpenFD 无论成功失败都接管所有权。
+	if err := client.OpenFD(fd); err != nil {
+		_ = space.Detach()
+		_ = client.Close()
+		return nil, err
+	}
+	return &Attachment{proxy: space, control: client, GuestLo: 0, GuestHi: limit, PID: int32(space.PID()), SyscallTID: int32(space.SyscallTID())}, nil
 }
+
+func (a *Attachment) CreateThread(sysmsgID uint64) (int32, error) {
+	tid, err := a.proxy.CreateThread(int64(sysmsgID))
+	if err == nil && (tid <= 0 || tid > 1<<31-1) {
+		return 0, errors.New("host: 执行端返回了无效的线程 TID")
+	}
+	return int32(tid), err
+}
+func (a *Attachment) StartThread(sysmsgID uint64) error { return a.proxy.StartThread(int64(sysmsgID)) }
+
+// Tgkill 只代办原宿主调用,目标仍由上游 sysmsgThreads 选择。
+func (a *Attachment) Tgkill(tgid, tid, signo int32) error {
+	return a.control.Tgkill(context.Background(), tgid, tid, signo)
+}
+
+// 只有 courier HUP 已确认原进程死亡后才关闭持有的控制端点。
+func (a *Attachment) CloseControl() { _ = a.control.Close() }

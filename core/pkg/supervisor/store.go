@@ -20,7 +20,6 @@ var (
 	ErrExists   = errors.New("supervisor: 容器已存在")
 	ErrNotFound = errors.New("supervisor: 对象不存在")
 	ErrConflict = errors.New("supervisor: 状态冲突")
-	ErrSlotFull = errors.New("supervisor: worker 槽位已满")
 )
 
 // 容器状态(与 workers/.../parcel/ContainerInfo 的常量一致)。
@@ -45,15 +44,16 @@ const (
 	RoleExecutor = "executor"
 )
 
-// SlotCount 是 KSP 生成的 worker 进程类数量,即槽位上限。
-const SlotCount = 512
-
 type Worker struct {
 	ID            string
-	Slot          int
+	HostBinding   string
 	Role          string
 	ContainerID   string
+	ParentID      string
 	PID           int
+	UID           int
+	InstanceID    string
+	Kind          string
 	State         int
 	RequestID     string
 	NativeThreads int
@@ -65,6 +65,7 @@ type ContainerRow struct {
 	Status     int
 	ExitCode   int32
 	SentryWork string
+	Capacity   int64
 }
 
 type store struct{ db *sql.DB }
@@ -89,24 +90,28 @@ func openStore(dataDir string) (*store, error) {
 	statements := []string{
 		`CREATE TABLE IF NOT EXISTS workers (
 			worker_id TEXT PRIMARY KEY,
-			slot INTEGER NOT NULL,
+			host_binding TEXT NOT NULL DEFAULT '',
 			role TEXT NOT NULL,
 			container_id TEXT NOT NULL DEFAULT '',
+			parent_worker_id TEXT NOT NULL DEFAULT '',
 			pid INTEGER NOT NULL DEFAULT 0,
+            uid INTEGER NOT NULL DEFAULT -1,
+            instance_id TEXT NOT NULL DEFAULT '',
+            process_kind TEXT NOT NULL DEFAULT '',
 			state INTEGER NOT NULL DEFAULT 0,
 			request_id TEXT NOT NULL DEFAULT '',
 			native_threads INTEGER NOT NULL DEFAULT 0)`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS one_live_slot
-			ON workers(slot) WHERE state <> 2`,
 		`CREATE TABLE IF NOT EXISTS containers (
 			id TEXT PRIMARY KEY,
 			spec_json TEXT NOT NULL,
 			status INTEGER NOT NULL DEFAULT 0,
 			exit_code INTEGER NOT NULL DEFAULT 0,
-			sentry_worker_id TEXT NOT NULL DEFAULT '')`,
-		`CREATE TABLE IF NOT EXISTS meta (
-			key TEXT PRIMARY KEY,
-			value TEXT NOT NULL)`,
+			sentry_worker_id TEXT NOT NULL DEFAULT '',
+			logical_capacity INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS one_live_host_binding ON workers(host_binding) WHERE state <> 2 AND host_binding <> ''`,
+		// 缓存 FD 每次都核对驱动 UID/PID;历史死亡 worker 不应让入向
+		// 查询退化为整表扫描。仍由可信台账决定权限和作用域。
+		`CREATE INDEX IF NOT EXISTS worker_caller_identity ON workers(uid,pid)`,
 	}
 	for _, statement := range statements {
 		if _, err := db.Exec(statement); err != nil {
@@ -120,48 +125,31 @@ func openStore(dataDir string) (*store, error) {
 
 func (s *store) Close() error { return s.db.Close() }
 
-// allocateSlot 取最小空闲槽并把槽号写回 w.Slot;
-// slot 复用要求调用方先处死台账上的旧 pid。
-func (s *store) allocateSlot(ctx context.Context, w *Worker) error {
+// createWorker 只登记进程身份;宿主组件的选择与复用由宿主实现负责。
+func (s *store) createWorker(ctx context.Context, w *Worker) error {
 	if w.ID == "" || w.Role == "" {
 		return fmt.Errorf("supervisor: worker 身份非法")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	result, err := s.db.ExecContext(ctx, `INSERT INTO workers
+		(worker_id, host_binding, role, container_id, parent_worker_id, pid, state, request_id, native_threads)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+		WHERE ? = '' OR EXISTS (SELECT 1 FROM containers WHERE id = ? AND sentry_worker_id = ? AND status <> ?)`,
+		w.ID, w.HostBinding, w.Role, w.ContainerID, w.ParentID, w.PID, w.State, w.RequestID, w.NativeThreads,
+		w.ContainerID, w.ContainerID, w.ParentID, ContainerStopped)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	// 逐号探测(512 以内的单点查询远快于一次进程启动)。
-	slot := 0
-	for {
-		var used int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(1) FROM workers WHERE slot = ? AND state <> 2`, slot).Scan(&used); err != nil {
-			return err
-		}
-		if used == 0 {
-			break
-		}
-		slot++
-		if slot >= SlotCount {
-			return ErrSlotFull
-		}
+	if count, err := result.RowsAffected(); err != nil || count != 1 {
+		return ErrConflict
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO workers
-		(worker_id, slot, role, container_id, pid, state, request_id, native_threads)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		w.ID, slot, w.Role, w.ContainerID, w.PID, w.State, w.RequestID, w.NativeThreads); err != nil {
-		return err
-	}
-	w.Slot = slot
-	return tx.Commit()
+	return nil
 }
 
 func (s *store) worker(ctx context.Context, workerID string) (*Worker, error) {
 	var w Worker
-	err := s.db.QueryRowContext(ctx, `SELECT worker_id, slot, role, container_id, pid, state, request_id, native_threads
+	err := s.db.QueryRowContext(ctx, `SELECT worker_id, host_binding, role, container_id, parent_worker_id, pid, state, request_id, native_threads, uid, instance_id, process_kind
 		FROM workers WHERE worker_id = ?`, workerID).
-		Scan(&w.ID, &w.Slot, &w.Role, &w.ContainerID, &w.PID, &w.State, &w.RequestID, &w.NativeThreads)
+		Scan(&w.ID, &w.HostBinding, &w.Role, &w.ContainerID, &w.ParentID, &w.PID, &w.State, &w.RequestID, &w.NativeThreads, &w.UID, &w.InstanceID, &w.Kind)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -169,8 +157,8 @@ func (s *store) worker(ctx context.Context, workerID string) (*Worker, error) {
 }
 
 func (s *store) workers(ctx context.Context) ([]Worker, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT worker_id, slot, role, container_id, pid, state, request_id, native_threads
-		FROM workers ORDER BY slot`)
+	rows, err := s.db.QueryContext(ctx, `SELECT worker_id, host_binding, role, container_id, parent_worker_id, pid, state, request_id, native_threads, uid, instance_id, process_kind
+		FROM workers ORDER BY rowid`)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +166,7 @@ func (s *store) workers(ctx context.Context) ([]Worker, error) {
 	var out []Worker
 	for rows.Next() {
 		var w Worker
-		if err := rows.Scan(&w.ID, &w.Slot, &w.Role, &w.ContainerID, &w.PID, &w.State, &w.RequestID, &w.NativeThreads); err != nil {
+		if err := rows.Scan(&w.ID, &w.HostBinding, &w.Role, &w.ContainerID, &w.ParentID, &w.PID, &w.State, &w.RequestID, &w.NativeThreads, &w.UID, &w.InstanceID, &w.Kind); err != nil {
 			return nil, err
 		}
 		out = append(out, w)
@@ -187,8 +175,8 @@ func (s *store) workers(ctx context.Context) ([]Worker, error) {
 }
 
 func (s *store) markWorker(ctx context.Context, workerID string, state, pid int) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE workers SET state = ?, pid = ? WHERE worker_id = ?`,
-		state, pid, workerID)
+	result, err := s.db.ExecContext(ctx, `UPDATE workers SET state = ?, pid = CASE WHEN ? > 0 THEN ? ELSE pid END WHERE worker_id = ? AND (? = 2 OR state <> 2)`,
+		state, pid, pid, workerID, state)
 	if err != nil {
 		return err
 	}
@@ -200,8 +188,11 @@ func (s *store) markWorker(ctx context.Context, workerID string, state, pid int)
 
 // setWorkerPid 只落 pid(attach 握手回报;state 由认养/死亡路径管)。
 func (s *store) setWorkerPid(ctx context.Context, workerID string, pid int) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE workers SET pid = ? WHERE worker_id = ?`,
-		pid, workerID)
+	if pid <= 0 {
+		return fmt.Errorf("supervisor: worker PID 非法")
+	}
+	result, err := s.db.ExecContext(ctx, `UPDATE workers SET pid = ? WHERE worker_id = ? AND state <> ? AND (instance_id = '' OR pid = ?)`,
+		pid, workerID, WorkerDead, pid)
 	if err != nil {
 		return err
 	}
@@ -211,24 +202,26 @@ func (s *store) setWorkerPid(ctx context.Context, workerID string, pid int) erro
 	return nil
 }
 
-// pidOfSlot 取该槽当前存活行(state<>2)的 pid;killSlot 语义。
-func (s *store) pidOfSlot(ctx context.Context, slot int) (int, error) {
-	var pid int
-	err := s.db.QueryRowContext(ctx,
-		`SELECT pid FROM workers WHERE slot = ? AND state <> 2`, slot).Scan(&pid)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
+// 绑定标识是不透明的宿主数据,Go 不解析其内容。
+func (s *store) setHostBinding(ctx context.Context, workerID, binding string) error {
+	if binding == "" {
+		return fmt.Errorf("supervisor: 宿主绑定为空")
 	}
-	return pid, err
+	result, err := s.db.ExecContext(ctx, `UPDATE workers SET host_binding = ? WHERE worker_id = ? AND state <> ?`, binding, workerID, WorkerDead)
+	if err != nil {
+		return err
+	}
+	if count, err := result.RowsAffected(); err != nil || count != 1 {
+		return ErrNotFound
+	}
+	return nil
 }
 
-// pidOfSlotOthers 取该槽上其他 worker 行最近一次的 pid;slot 复用前的
-// 陈旧进程清理语义(新行已插入、自身排除)。
-func (s *store) pidOfSlotOthers(ctx context.Context, slot int, excludeWorkerID string) (int, error) {
+func (s *store) pidOfBindingOthers(ctx context.Context, binding, excludeWorkerID string) (int, error) {
 	var pid int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT pid FROM workers WHERE slot = ? AND worker_id <> ? AND pid > 0
-			ORDER BY rowid DESC LIMIT 1`, slot, excludeWorkerID).Scan(&pid)
+		`SELECT pid FROM workers WHERE host_binding = ? AND worker_id <> ? AND pid > 0
+			ORDER BY rowid DESC LIMIT 1`, binding, excludeWorkerID).Scan(&pid)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -280,9 +273,9 @@ func (s *store) createContainer(ctx context.Context, row ContainerRow) error {
 
 func (s *store) container(ctx context.Context, id string) (*ContainerRow, error) {
 	var c ContainerRow
-	err := s.db.QueryRowContext(ctx, `SELECT id, spec_json, status, exit_code, sentry_worker_id
+	err := s.db.QueryRowContext(ctx, `SELECT id, spec_json, status, exit_code, sentry_worker_id, logical_capacity
 		FROM containers WHERE id = ?`, id).
-		Scan(&c.ID, &c.SpecJSON, &c.Status, &c.ExitCode, &c.SentryWork)
+		Scan(&c.ID, &c.SpecJSON, &c.Status, &c.ExitCode, &c.SentryWork, &c.Capacity)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -290,7 +283,7 @@ func (s *store) container(ctx context.Context, id string) (*ContainerRow, error)
 }
 
 func (s *store) containers(ctx context.Context) ([]ContainerRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, spec_json, status, exit_code, sentry_worker_id
+	rows, err := s.db.QueryContext(ctx, `SELECT id, spec_json, status, exit_code, sentry_worker_id, logical_capacity
 		FROM containers ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -299,7 +292,7 @@ func (s *store) containers(ctx context.Context) ([]ContainerRow, error) {
 	var out []ContainerRow
 	for rows.Next() {
 		var c ContainerRow
-		if err := rows.Scan(&c.ID, &c.SpecJSON, &c.Status, &c.ExitCode, &c.SentryWork); err != nil {
+		if err := rows.Scan(&c.ID, &c.SpecJSON, &c.Status, &c.ExitCode, &c.SentryWork, &c.Capacity); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -334,8 +327,14 @@ func (s *store) setContainerState(ctx context.Context, id string, expected []int
 }
 
 func (s *store) bindSentry(ctx context.Context, id, workerID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE containers SET sentry_worker_id = ? WHERE id = ?`, workerID, id)
-	return err
+	result, err := s.db.ExecContext(ctx, `UPDATE containers SET sentry_worker_id = ? WHERE id = ? AND (sentry_worker_id = '' OR sentry_worker_id = ?)`, workerID, id, workerID)
+	if err != nil {
+		return err
+	}
+	if count, err := result.RowsAffected(); err != nil || count != 1 {
+		return ErrConflict
+	}
+	return nil
 }
 
 // forceContainerState 无条件写入状态(仅恢复重建路径使用:
@@ -366,4 +365,24 @@ func (s *store) pidOwnedByLiveWorker(ctx context.Context, pid int) (bool, error)
 func (s *store) deleteContainer(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM containers WHERE id = ?`, id)
 	return err
+}
+
+// 容量是单个容器的地址空间承诺,不同容器之间没有地址一致性要求。
+func (s *store) commitCapacity(ctx context.Context, id, owner string, capacity int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `UPDATE containers SET logical_capacity = ? WHERE id = ? AND sentry_worker_id = ? AND status <> 4 AND logical_capacity = 0`, capacity, id, owner); err != nil {
+		return err
+	}
+	var anchor int64
+	if err = tx.QueryRowContext(ctx, `SELECT logical_capacity FROM containers WHERE id = ? AND sentry_worker_id = ? AND status <> 4`, id, owner).Scan(&anchor); err != nil {
+		return err
+	}
+	if capacity < anchor {
+		return fmt.Errorf("supervisor: executor 容量 %d 低于锚 %d", capacity, anchor)
+	}
+	return tx.Commit()
 }

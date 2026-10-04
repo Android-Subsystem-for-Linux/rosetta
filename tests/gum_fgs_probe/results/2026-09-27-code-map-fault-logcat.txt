@@ -1,8 +1,0 @@
-09-27 17:15:20.941 32367 32381 I GumOffsetProbe: result=PASS role=A pid=32367 base=68719476736 capacity_gib=256 logical_page=2147483648 mapped_and_restored=1
-09-27 17:15:25.964 32367 32381 I GumOffsetProbe: go_runtime_loaded pid=32367
-09-27 17:15:25.968 32367 32381 I GumOffsetProbe: native_start role=A pid=32367 base=68719476736
-09-27 17:15:26.003 32367 32388 I RosettaGumNative: INVALID_CODE_PASS
-09-27 17:15:26.302 32395 32408 I GumOffsetProbe: result=PASS role=B pid=32395 base=85899345920 capacity_gib=256 logical_page=2147483648 mapped_and_restored=1
-09-27 17:15:31.330 32395 32408 I GumOffsetProbe: go_runtime_loaded pid=32395
-09-27 17:15:31.333 32395 32408 I GumOffsetProbe: native_start role=B pid=32395 base=85899345920
-09-27 17:15:31.381 32395 32415 I RosettaGumNative: INVALID_CODE_PASS

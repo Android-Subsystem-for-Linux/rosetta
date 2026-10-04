@@ -3,11 +3,21 @@
 package com.github.rosetta.workers;
 
 import com.github.rosetta.workers.IContainer;
+import com.github.rosetta.workers.ISystem;
+import com.github.rosetta.workers.ISandbox;
+import com.github.rosetta.workers.parcel.WorkerIdentity;
+import android.os.ParcelFileDescriptor;
+import com.github.rosetta.workers.parcel.CacheKey;
 import com.github.rosetta.workers.parcel.ContainerParams;
 import com.github.rosetta.workers.parcel.ContainerInfo;
 import com.github.rosetta.workers.parcel.WorkerInfo;
 
 interface ISupervisor {
+    /* 入向线程记录驱动 UID/PID;只接受预先保留的组件/请求。 */
+    void registerSystem(in WorkerIdentity identity, in ISystem system);
+    void registerSandbox(in WorkerIdentity identity, in ISandbox sandbox);
+    @nullable ParcelFileDescriptor openCacheRead(in CacheKey key);
+    @nullable ParcelFileDescriptor openCacheWrite(in CacheKey key);
     /* 创建容器:落 SQLite、拉起 sentry(含 specJson 的 SpawnParams)、
      * ISentry.attach 完成 stage、拉起 gofer,返回容器对象。 */
     IContainer createContainer(in ContainerParams params);

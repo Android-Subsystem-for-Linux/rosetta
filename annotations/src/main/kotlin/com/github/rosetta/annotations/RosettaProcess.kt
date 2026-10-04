@@ -10,4 +10,6 @@ annotation class RosettaProcess(
     val count: Int,
     /** 进程名前缀，如 `worker` 对应 `:worker0`、`:worker1`。 */
     val name: String,
+    /** 独立 isolated UID,不继承应用权限。 */
+    val isolated: Boolean = false,
 )

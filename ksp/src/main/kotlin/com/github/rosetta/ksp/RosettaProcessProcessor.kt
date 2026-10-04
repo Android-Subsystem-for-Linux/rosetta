@@ -11,6 +11,7 @@ import com.google.devtools.ksp.processing.SymbolProcessorEnvironment
 import com.google.devtools.ksp.processing.SymbolProcessorProvider
 import com.google.devtools.ksp.symbol.KSAnnotated
 import com.google.devtools.ksp.symbol.KSClassDeclaration
+import com.google.devtools.ksp.symbol.Modifier
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.FileSpec
 import com.squareup.kotlinpoet.FunSpec
@@ -22,6 +23,7 @@ import com.squareup.kotlinpoet.WildcardTypeName
 import com.squareup.kotlinpoet.ksp.toClassName
 import com.squareup.kotlinpoet.ksp.writeTo
 import java.io.File
+import java.io.StringWriter
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import javax.xml.transform.OutputKeys
@@ -29,8 +31,7 @@ import javax.xml.transform.TransformerFactory
 import javax.xml.transform.dom.DOMSource
 import javax.xml.transform.stream.StreamResult
 
-/** Android 进程名前缀合法形(manifest android:process 后缀的组成件)。 */
-private val PROCESS_NAME = Regex("[a-zA-Z][a-zA-Z0-9_]*")
+
 
 @AutoService(SymbolProcessorProvider::class)
 class RosettaProcessProcessorProvider : SymbolProcessorProvider {
@@ -42,17 +43,32 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
     private val cg: CodeGenerator = env.codeGenerator
     private val logger = env.logger
     private val manifestOut: String? = env.options["manifest.out"]
-    private var done = false // 多轮处理只生成一轮(聚合输出,非增量)
+    private val processed = mutableSetOf<String>()
+    private val groups = mutableListOf<ProcessGroup>()
+    private var failed = false
 
     override fun process(resolver: Resolver): List<KSAnnotated> {
-        if (done) return emptyList()
         val syms = resolver
             .getSymbolsWithAnnotation(RosettaProcess::class.java.name)
             .toList()
-        if (syms.isEmpty()) return emptyList()
-        done = true
-        syms.filterIsInstance<KSClassDeclaration>().forEach { generate(it) }
+        syms.forEach { symbol ->
+            if (symbol is KSClassDeclaration) {
+                val identity = symbol.qualifiedName?.asString()
+                if (identity != null && processed.add(identity)) generate(symbol)
+            } else {
+                failed = true
+                logger.error("@RosettaProcess 只接受 Service 类", symbol)
+            }
+        }
         return emptyList()
+    }
+
+    override fun finish() {
+        if (!failed && manifestOut != null) {
+            val file = File(manifestOut)
+            file.parentFile?.mkdirs()
+            file.writeText(processManifest(groups))
+        }
     }
 
     private fun generate(decl: KSClassDeclaration) {
@@ -64,25 +80,41 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
                 RosettaProcess::class.java.name
         }
         if (ann == null) {
+            failed = true
             logger.error("无 @RosettaProcess 注解", decl)
             return
         }
         val args = ann.arguments.associate { it.name?.asString() to it.value }
         val count = args["count"] as? Int
         val name = args["name"] as? String
+        val isolated = args["isolated"] as? Boolean ?: false
         if (count == null || count !in 1..1024) {
+            failed = true
             logger.error("@RosettaProcess count 非法: $count(须 1..1024)", decl)
             return
         }
         if (name == null || !PROCESS_NAME.matches(name)) {
+            failed = true
             logger.error(
                 "@RosettaProcess name 非法: \"$name\"(须 ${PROCESS_NAME.pattern})", decl)
             return
         }
 
         val group = "${base}Group"
+        if (Modifier.ABSTRACT !in decl.modifiers) {
+            failed = true
+            logger.error("@RosettaProcess 基类必须为 abstract", decl)
+            return
+        }
+        val spec = ProcessGroup(pkg, group, count, name, isolated)
+        val conflict = processGroupConflict(groups + spec)
+        if (conflict != null) {
+            failed = true
+            logger.error(conflict, decl)
+            return
+        }
+        groups.add(spec)
         generateGroup(pkg, base, group, baseClass, count, name)
-        if (manifestOut != null) writeManifest(pkg, base, group, count, name)
     }
 
     private fun generateGroup(
@@ -99,14 +131,14 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
             .addProperty(
                 PropertySpec.builder("Count", Int::class)
                     .addModifiers(KModifier.CONST)
-                    .addKdoc("worker 进程组件数量")
+                    .addKdoc("进程组件数量")
                     .initializer("%L", count)
                     .build(),
             )
         for (i in 0 until count) {
             obj.addType(
                 TypeSpec.classBuilder("Process$i")
-                    .addKdoc("生成的 worker 组件槽 $i；进程名 = :$name$i。")
+                    .addKdoc("生成的组件槽 $i；进程名 = :$name$i。")
                     .superclass(baseClass)
                     .build(),
             )
@@ -137,31 +169,59 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
             .build()
     }
 
-    private fun writeManifest(
-        pkg: String, base: String, group: String, count: Int, name: String,
-    ) {
-        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().newDocument()
-        val manifest = doc.createElement("manifest")
-        manifest.setAttribute("xmlns:android", "http://schemas.android.com/apk/res/android")
-        doc.appendChild(manifest)
-        val application = doc.createElement("application")
-        manifest.appendChild(application)
-        for (i in 0 until count) {
-            val service = doc.createElement("service")
-            service.setAttribute("android:name", "$pkg.$group\$Process$i")
-            service.setAttribute("android:process", ":$name$i")
-            /* worker 不再做 FGS(仅 supervisor 是 FGS),不声明前台类型;
-             * 跨 app 连接由 exported=false 在 manifest 层拒绝。 */
-            service.setAttribute("android:exported", "false")
-            application.appendChild(service)
+    internal companion object {
+        private val PROCESS_NAME = Regex("[a-zA-Z][a-zA-Z0-9_]*")
+        internal data class ProcessGroup(
+            val packageName: String,
+            val group: String,
+            val count: Int,
+            val prefix: String,
+            val isolated: Boolean,
+        ) {
+            fun component(index: Int) = "$packageName.$group\$Process$index"
+            fun process(index: Int) = ":$prefix$index"
         }
-        val f = File(manifestOut)
-        f.parentFile?.mkdirs()
-        val factory = TransformerFactory.newInstance()
-        factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
-        factory.newTransformer().apply {
-            setOutputProperty(OutputKeys.INDENT, "yes")
-            transform(DOMSource(doc), StreamResult(f))
+
+        internal fun processGroupConflict(groups: List<ProcessGroup>): String? {
+            val files = mutableSetOf<String>()
+            val components = mutableSetOf<String>()
+            val processes = mutableSetOf<String>()
+            for (group in groups) {
+                if (!files.add("${group.packageName}.${group.group}")) return "生成文件冲突: ${group.group}"
+                for (index in 0 until group.count) {
+                    if (!components.add(group.component(index))) return "组件名冲突: ${group.component(index)}"
+                    if (!processes.add(group.process(index))) return "进程名冲突: ${group.process(index)}"
+                }
+            }
+            return null
+        }
+
+        internal fun processManifest(groups: List<ProcessGroup>): String {
+            require(processGroupConflict(groups) == null)
+            val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().newDocument()
+            val manifest = doc.createElement("manifest")
+            manifest.setAttribute("xmlns:android", "http://schemas.android.com/apk/res/android")
+            doc.appendChild(manifest)
+            val application = doc.createElement("application")
+            manifest.appendChild(application)
+            for (group in groups.sortedBy { "${it.packageName}.${it.group}" }) {
+                for (index in 0 until group.count) {
+                    val service = doc.createElement("service")
+                    service.setAttribute("android:name", group.component(index))
+                    service.setAttribute("android:process", group.process(index))
+                    service.setAttribute("android:exported", "false")
+                    service.setAttribute("android:isolatedProcess", group.isolated.toString())
+                    application.appendChild(service)
+                }
+            }
+            val output = StringWriter()
+            val factory = TransformerFactory.newInstance()
+            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
+            factory.newTransformer().apply {
+                setOutputProperty(OutputKeys.INDENT, "yes")
+                transform(DOMSource(doc), StreamResult(output))
+            }
+            return output.toString()
         }
     }
 }

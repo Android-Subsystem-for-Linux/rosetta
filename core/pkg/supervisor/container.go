@@ -71,7 +71,7 @@ func (c *Container) markGone() {
 // MarkRunning 在 Kotlin stub 完成 ISentry.start 后落 running。
 func (c *Container) MarkRunning() error {
 	return c.sup.store.setContainerState(context.Background(), c.id,
-		[]int{ContainerCreated, ContainerPaused, ContainerStopped}, ContainerRunning, 0)
+		[]int{ContainerCreated, ContainerPaused}, ContainerRunning, 0)
 }
 
 func (c *Container) MarkPaused() error {
@@ -97,7 +97,15 @@ func (c *Container) State() (string, error) {
 // Delete 由 Kotlin stub 在完成 stop/kill binding 后调用:只删行。
 func (c *Container) Delete() error {
 	c.markGone()
-	return c.sup.store.deleteContainer(context.Background(), c.id)
+	if err := c.sup.store.deleteContainer(context.Background(), c.id); err != nil {
+		return err
+	}
+	c.sup.mu.Lock()
+	if c.sup.containers[c.id] == c {
+		delete(c.sup.containers, c.id)
+	}
+	c.sup.mu.Unlock()
+	return nil
 }
 
 // RebuildContainer 在恢复认养后重建容器对象(重启不丢容器操作面):
@@ -117,15 +125,17 @@ func (s *Supervisor) RebuildContainer(containerID, workerID string, state, exitC
 		c.fired = true
 		c.lastCode = int32(exitCode)
 	}
-	s.mu.Lock()
-	s.containers[containerID] = c
-	s.mu.Unlock()
 	if err := s.store.bindSentry(ctx, containerID, workerID); err != nil {
 		return err
 	}
 	if int(state) != row.Status {
-		return s.store.forceContainerState(ctx, containerID, int(state), int32(exitCode))
+		if err := s.store.forceContainerState(ctx, containerID, int(state), int32(exitCode)); err != nil {
+			return err
+		}
 	}
+	s.mu.Lock()
+	s.containers[containerID] = c
+	s.mu.Unlock()
 	return nil
 }
 
@@ -134,10 +144,16 @@ func (s *Supervisor) RebuildContainer(containerID, workerID string, state, exitC
 // FinishCreateContainer 落 created。containerId 由客户端选定。
 func (s *Supervisor) BeginCreateContainer(containerID, specJSON string) (*SpawnTicket, error) {
 	ctx := context.Background()
-	if err := s.store.createContainer(ctx, ContainerRow{ID: containerID, SpecJSON: specJSON}); err != nil {
+	workerID, err := newWorkerID()
+	if err != nil {
 		return nil, err
 	}
-	ticket, err := s.spawnTicket(RoleSentry, containerID, specJSON, 0)
+	// 所有者与容器行同时发布,旧世代的死亡回调不能碰到一个尚未
+	// 绑定 sentry 的新同名容器。
+	if err := s.store.createContainer(ctx, ContainerRow{ID: containerID, SpecJSON: specJSON, SentryWork: workerID}); err != nil {
+		return nil, err
+	}
+	ticket, err := s.ticketForWorkerID(workerID, RoleSentry, containerID, specJSON, 0, workerID)
 	if err != nil {
 		_ = s.store.deleteContainer(ctx, containerID)
 		return nil, err

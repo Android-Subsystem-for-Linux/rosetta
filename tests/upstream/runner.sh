@@ -9,6 +9,7 @@ case "$arch" in arm64|x86_64) ;; *) echo "未知架构: $arch" >&2; exit 2 ;; es
 timeout_sec=${TEST_TIMEOUT:-600}
 jobs_limit=${JOBS:-2}
 out="$repo/tests/build/upstream/$arch"
+result_out=${TEST_RESULT_DIR:-$out}
 bin_dir=${TEST_BIN_DIR:-$out/bin}
 staging="/data/local/tmp/rosetta-upstream/$arch/rootfs"
 root="/data/user/0/com.github.rosetta.app/files/upstream-rootfs-$arch"
@@ -60,7 +61,7 @@ for file in "$out"/lib/* "$out"/lib/aarch64-linux-gnu/* "$out"/lib/x86_64-linux-
 done
 TEST_ARCH="$arch" "$repo/tests/upstream/prepare_rootfs.sh"
 
-mkdir -p "$out/logs" "$out/results" "$out/bundles"
+mkdir -p "$result_out/logs" "$result_out/results" "$result_out/bundles"
 pass=0
 fail=0
 runid=$(date +%s)
@@ -68,7 +69,7 @@ run_one() {
     local target="$1" test_bin id args local_bundle log rc
     test_bin="$bin_dir/$target"
     if [[ ! -f "$test_bin" ]]; then
-        echo "FAIL $target: 缺少测试件" > "$out/results/$target"
+        echo "FAIL $target: 缺少测试件" > "$result_out/results/$target"
         return
     fi
     adb -s "$device" push "$test_bin" "$staging/bin/$target" >/dev/null 2>&1
@@ -93,7 +94,7 @@ run_one() {
     if [[ -n ${TEST_BOX64_DYNAREC_LOG:-} ]]; then
         extra_env+=", \"BOX64_DYNAREC_LOG=$TEST_BOX64_DYNAREC_LOG\""
     fi
-    local_bundle="$out/bundles/$id"
+    local_bundle="$result_out/bundles/$id"
     mkdir -p "$local_bundle"
     cat > "$local_bundle/config.json" <<EOF
 {
@@ -121,10 +122,10 @@ run_one() {
 EOF
     adb -s "$device" shell "mkdir -p $bundle_root/$id"
     adb -s "$device" push "$local_bundle/config.json" "$bundle_root/$id/config.json" >/dev/null 2>&1
-    log="$out/logs/$target.log"
+    log="$result_out/logs/$target.log"
     if adb -s "$device" shell timeout "$timeout_sec" "$remote_bin" \
         -platform rosetta -network none run --bundle "$bundle_root/$id" "$id" >"$log" 2>&1; then
-        echo "PASS $target" > "$out/results/$target"
+        echo "PASS $target" > "$result_out/results/$target"
     else
         rc=$?
         if [[ "$rc" -eq 124 || "$rc" -eq 137 ]]; then
@@ -133,17 +134,17 @@ EOF
             adb -s "$device" shell timeout 30 "$remote_bin" \
                 -platform rosetta delete "$id" >>"$log" 2>&1 || true
         fi
-        echo "FAIL $target rc=$rc" > "$out/results/$target"
+        echo "FAIL $target rc=$rc" > "$result_out/results/$target"
     fi
 }
 for target in "${targets[@]}"; do
     while [[ $(jobs -rp | wc -l) -ge "$jobs_limit" ]]; do sleep 0.1; done
-    rm -f "$out/results/$target"
+    rm -f "$result_out/results/$target"
     run_one "$target" &
 done
 wait
 for target in "${targets[@]}"; do
-    result="$(cat "$out/results/$target" 2>/dev/null || echo "FAIL $target: 未产生结果")"
+    result="$(cat "$result_out/results/$target" 2>/dev/null || echo "FAIL $target: 未产生结果")"
     echo "$result"
     case "$result" in
         PASS*) pass=$((pass+1));;

@@ -16,7 +16,7 @@ set(ENV{GOTMPDIR} "${REPO_ROOT}/.tools/tmp")
 set(ENV{TMPDIR} "${REPO_ROOT}/.tools/tmp")
 set(ENV{PATH} "${TOOLS_BIN}:$ENV{PATH}")
 set(ENV{CGO_ENABLED} "1")
-# rust/gum 静态链接已迁至 :a64shim 独立模块;:core 只产纯 Go 的 libgojni.so。
+# :core 只产 libgojni.so;执行进程由 UniFFI 加载独立 Rust 库。
 set(ENV{CGO_LDFLAGS} "-llog -lm -ldl")
 
 set(ENV{GOFLAGS} "-buildvcs=false")

@@ -28,4 +28,5 @@ dependencies {
     // 注解独立模块双端依赖:消费方(services)与生成方(本模块)共用同一
     // 注解类——处理器直接引用类取 FQN,禁硬编码字符串(拆模块的意义)。
     implementation(project(":annotations"))
+    testImplementation(kotlin("test"))
 }

@@ -1,24 +1,23 @@
-# 迁移与验收
+# 重构与验收
 
-## 源码和构建
+当前权威设计为 [a64shim v2 重构计划](a64shim-v2-dbt-plan.md)。Gum 代码与构建件保存在本地备份,当前产品构建改用纯 Rust DBT。历史 Gum 探针记录不作为新引擎的正确性证明。
 
-- 根仓库从新的本地 Git 历史开始。box64 与 musl 在选定 release 节点建立本地 `rosetta` 分支；gVisor 按下一条的 `go` 分支起点处理。
-- gVisor fork 的 `rosetta` 分支从上游 `go` 分支提交 `501da953ee3803d88004cba68c7cc85098c75dfb` 切出；该提交对应最新正式版 `release-20260921.0`。`mmap_min_addr`、`xattr` 和 `binfmt` 接缝各自独立提交。
-- `core` 只导入 systrap 的 arm64 构建闭包。常规 Go 构建使用上述固定的 `go` 分支起点及生成件；baseline 测试二进制仍按其固定的上游源码和 Bazel 构建。
-- Android 产物最终只有一个 `libgojni.so`。Gradle、Go、Rust 与 C 使用常规工具链构建。
-- Android 构建固定 AGP 9.4.1 与 Gradle 9.6.0；[AGP 官方 API 目录](https://developer.android.com/reference/tools/gradle-api)将 9.4.1 列为当前稳定版。
-- 注册、发现、编排者更替和容器状态按[注册与发现](registration-discovery.md)接线；控制 RPC 与 systrap 映射 FD 按[文件描述符传递](fd-transfer.md)接线。
-- Android worker 的出生与一次性会合按[worker 出生与会合](spawn.md)接线；槽位只在 Kotlin 中存在。
-- 原版 systrap 与 Android 的剩余差异见[平台兼容边界](platform-compatibility.md)。
-- Android 演示页和 gateway 使用 [OCI 容器接入](oci.md)约定的标准 `config.json`。
+## 构建与接线
 
-## 功能验收
+- Android 构建由 Gradle、CMake、Corrosion、UniFFI 与 gomobile 组成;仍只生成一份 Go 共享库 libgojni.so。
+- isa/translate 禁止 unsafe;原生效果集中在 arena::mem、abi::shm、runtime::{asm,signal,sys}。
+- systrap 原版协议不变;宿主接线为 S1–S6。此前 MM/Kernel 写入通知已撤回；代码一致性在执行端及树外宿主边界补齐。
+- gVisor 变动保持最小,分别本地提交;具体 binfmt/xattr 实现留在 core 树外扩展。第三方分支不推送。
+- Supervisor 唯一产品 FGS,组件选择只属于 Kotlin;sentry 真实重要绑定其子 worker。
 
-1. Android 工作进程中的 Stalker 拦截 arm64 `svc`，宿主不执行被拦截的系统调用，原始 PC 与寄存器状态正确。
-2. 工作进程与 sentry 使用 gVisor systrap 共享内存协议交换系统调用请求和结果。
-   Stalker 的 `svc` 回调没有宿主 SIGSYS，worker 将现场 PC 设为原始 `svc` 地址加 4，并使用原版 `CONTEXT_STATE_SYSCALL_TRAP` 状态。
-3. 工作进程的内存映射符合 sentry 预期；映射 FD 经 `SCM_RIGHTS` 跨进程传递。
-4. 客体线程生命周期、信号、clone/fork、exec 和缺页处理不依赖长期存活的宿主子进程；客体指令始终在 AMS 管理的 worker Service PID 内执行。控制目标线程所需的短时 ptrace 辅助进程可以使用，并须在正式 Android 环境验证。
-5. arm64 baseline 的 253 个既有目标中，通过数不少于 184，且没有非预期失败。
+## 验收顺序
 
-目前在模拟器 shell 进程中验证了 `svc` 拦截、原始 PC、systrap 队列交接、宿主 syscall 请求页，以及空 memfd 底板的 SIGBUS 行为。一个进程级 Stalker 同时跟踪两个线程的探针通过：客体 TPIDR 值各自保存在 bionic TLS 中，真实 TPIDR 保持不变；控制线程按基本块起始地址失效缓存后，guest 执行了更新后的指令。普通 syscall 的共享现场交接与直接续跑探针连续通过三次，缓存命中未重新变换块。完整信号帧恢复寄存器、PSTATE 和 FPSIMD 后进入 Gum 变换块，冷入口、缓存入口、跨上下文切换、共享 memfd 装配及有序映射 FD 通道的设备探针均通过；详见[Stalker 入口验证](stalker-entry.md)。正式构建已去掉每块恢复回调和退出跳板。临时 FGS APK 已在两个独立的 AMS 前台 Service PID 间完成 FD 会合及三次 `svc`：arm64 guest 在 executor PID 内执行，sentry PID 验证首次全帧入口、同上下文直返和跨上下文入口。Kotlin spawn 和容器 baseline 尚未完成。
+整体实现完成前只编译。完成后统一检查:
+
+1. safe 模块测试和 Miri、clang 编码核对及 ARM64 执行差分。
+2. 4 KiB Android worker 的完整现场、逻辑地址、栈保护、零 syscall 中断、线程迁移、代码改写/别名/跨 worker 一致性、死亡回收和 ART/Go 信号共存。
+3. 短循环、指针追逐、SIMD、成对/原子/排他、动态分支和 syscall 性能。使用相同负载/设备,区分冷翻译、磁盘缓存和热缓存。
+4. baseline 至少 229/255,留存通过清单逐项零回退。基准清单与测试件哈希在 .tools/backups/a64shim-v2-20261001/baseline-manifest.json。
+5. 两个 worker 长时运行 72h,检查进程退出、tombstone 和缓存/资源增长。
+
+模拟器结果与真实设备结果分别记录;编译成功不等于正式执行路径通过。x64 不纳入本轮,须用户另行授权。

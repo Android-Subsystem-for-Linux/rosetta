@@ -11,90 +11,15 @@ crate-type = ["staticlib", "rlib", "cdylib"]
 [dependencies]
 a64shim = { path = "..", features = ["probe"] }
 libc = "0.2"
-android_log = "0.1.3"
 log = "0.4"
-signal-hook-registry = "1.4"
+jni = "=0.21.1"
+futures-lite = "=2.6.1"
+rustix = {version="1",features=["fs","net"]}
 
 [[bin]]
-name = "stalker_probe"
-path = "src/bin/stalker_probe.rs"
+name = "dbt_probe"
+path = "src/bin/dbt_probe.rs"
 
-[[bin]]
-name = "context_restore_probe"
-path = "src/bin/context_restore_probe.rs"
-
-[[bin]]
-name = "guest_memory_probe"
-path = "src/bin/guest_memory_probe.rs"
-
-[[bin]]
-name = "stalker_multithread_probe"
-path = "src/bin/stalker_multithread_probe.rs"
-
-[[bin]]
-name = "stalker_direct_probe"
-path = "src/bin/stalker_direct_probe.rs"
-
-[[bin]]
-name = "transform_dump_probe"
-path = "src/bin/transform_dump_probe.rs"
-
-[[bin]]
-name = "stalker_entry_probe"
-path = "src/bin/stalker_entry_probe.rs"
-
-[[bin]]
-name = "stalker_pc_redirect_probe"
-path = "src/bin/stalker_pc_redirect_probe.rs"
-
-[[bin]]
-name = "worker_queue_probe"
-path = "src/bin/worker_queue_probe.rs"
-
-[[bin]]
-name = "worker_queue_mapped_probe"
-path = "src/bin/worker_queue_mapped_probe.rs"
-
-[[bin]]
-name = "bad_sp_native_probe"
-path = "src/bin/bad_sp_native_probe.rs"
-
-[[bin]]
-name = "stalker_interrupt_probe"
-path = "src/bin/stalker_interrupt_probe.rs"
-
-[[bin]]
-name = "stalker_interrupt_snapshot_probe"
-path = "src/bin/stalker_interrupt_snapshot_probe.rs"
-
-[[bin]]
-name = "low_window_probe"
-path = "src/bin/low_window_probe.rs"
-
-[[bin]]
-name = "stalker_public_entry_probe"
-path = "src/bin/stalker_public_entry_probe.rs"
-
-[[bin]]
-name = "stalker_safe_point_probe"
-path = "src/bin/stalker_safe_point_probe.rs"
-
-[[bin]]
-name = "stalker_vector_minimal_probe"
-path = "src/bin/stalker_vector_minimal_probe.rs"
-
-[[bin]]
-name = "stalker_branch_offset_probe"
-path = "src/bin/stalker_branch_offset_probe.rs"
-
-[[bin]]
-name = "stalker_call_return_probe"
-path = "src/bin/stalker_call_return_probe.rs"
-
-[[bin]]
-name = "stalker_invalid_code_probe"
-path = "src/bin/stalker_invalid_code_probe.rs"
-
-[[bin]]
-name = "stalker_direct_call_probe"
-path = "src/bin/stalker_direct_call_probe.rs"
+# 诊断 APK 保留 debuggable 与溢出检查,执行端冷路径仍应优化编译。
+[profile.dev]
+opt-level = 2

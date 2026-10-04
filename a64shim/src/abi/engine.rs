@@ -1,0 +1,137 @@
+//! 原生边界的线程私有状态。布局同时提供给纯翻译器和汇编入口。
+#![forbid(unsafe_code)]
+
+use super::{GuestImage, HostAddress, ThreadHandle};
+use core::{
+    cell::UnsafeCell,
+    sync::atomic::{AtomicU32, AtomicU64},
+};
+
+#[repr(C, align(16))]
+pub struct VectorSpills(pub [UnsafeCell<[u8; 16]>; 4]);
+
+/// x28 在翻译代码中常驻此地址,guest x28 有自己的逻辑保存槽。
+/// 不依赖 bionic 私有 TLS 布局;硬件 TPIDR_EL0 始终由宿主拥有。
+#[repr(C, align(16))]
+pub struct EngineTlb {
+    pub image: UnsafeCell<GuestImage>,
+    pub spills: [UnsafeCell<u64>; 31],
+    pub host_sp: UnsafeCell<u64>,
+    pub host_x18: u64,
+    pub interrupt: AtomicU64,
+    pub requested_pc: AtomicU64,
+    pub resume_native: AtomicU64,
+    pub window_base: u64,
+    pub window_capacity: u64,
+    pub jump_root: u64,
+    pub boundary_kind: AtomicU32,
+    pub context_id: AtomicU32,
+    pub handle: ThreadHandle,
+    pub pending: AtomicU32,
+    pub in_guest: AtomicU32,
+    pub current_context: AtomicU64,
+    pub engine: u64,
+    pub pin_value: UnsafeCell<u64>,
+    pub requested_contract: AtomicU32,
+    pub reserved: u32,
+    pub cpu_flags: u64,
+    pub signal_info: UnsafeCell<[u8; 128]>,
+    pub fault_error: AtomicU64,
+    pub fault_signo: AtomicU32,
+    pub fault_padding: u32,
+    pub context_cache: AtomicU64,
+    pub vector_spills: VectorSpills,
+    pub code_sync_request: AtomicU64,
+    pub code_sync_ack: AtomicU64,
+    pub syscall_hook: AtomicU64,
+    pub syscall_data: AtomicU64,
+    pub code_write_fault: AtomicU32,
+}
+
+impl EngineTlb {
+    pub fn new(
+        window_base: u64,
+        window_capacity: u64,
+        jump_root: HostAddress,
+        handle: ThreadHandle,
+        host_x18: u64,
+    ) -> Self {
+        Self {
+            image: UnsafeCell::new(GuestImage::default()),
+            spills: core::array::from_fn(|_| UnsafeCell::new(0)),
+            host_sp: UnsafeCell::new(0),
+            host_x18,
+            interrupt: AtomicU64::new(0),
+            requested_pc: AtomicU64::new(0),
+            resume_native: AtomicU64::new(0),
+            window_base,
+            window_capacity,
+            jump_root: jump_root.0,
+            boundary_kind: AtomicU32::new(0),
+            context_id: AtomicU32::new(u32::MAX),
+            handle,
+            pending: AtomicU32::new(0),
+            in_guest: AtomicU32::new(0),
+            current_context: AtomicU64::new(0),
+            engine: 0,
+            pin_value: UnsafeCell::new(0),
+            requested_contract: AtomicU32::new(0),
+            reserved: 0,
+            cpu_flags: 0,
+            signal_info: UnsafeCell::new([0; 128]),
+            fault_error: AtomicU64::new(0),
+            fault_signo: AtomicU32::new(0),
+            fault_padding: 0,
+            context_cache: AtomicU64::new(0),
+            vector_spills: VectorSpills(core::array::from_fn(|_| UnsafeCell::new([0; 16]))),
+            code_sync_request: AtomicU64::new(0),
+            code_sync_ack: AtomicU64::new(0),
+            syscall_hook: AtomicU64::new(0),
+            syscall_data: AtomicU64::new(0),
+            code_write_fault: AtomicU32::new(0),
+        }
+    }
+    pub fn image_address(&self) -> HostAddress {
+        HostAddress(self.image.get() as u64)
+    }
+}
+
+pub const IMAGE: u32 = core::mem::offset_of!(EngineTlb, image) as u32;
+pub const SPILLS: u32 = core::mem::offset_of!(EngineTlb, spills) as u32;
+pub const HOST_SP: u32 = core::mem::offset_of!(EngineTlb, host_sp) as u32;
+pub const HOST_X18: u32 = core::mem::offset_of!(EngineTlb, host_x18) as u32;
+pub const INTERRUPT: u32 = core::mem::offset_of!(EngineTlb, interrupt) as u32;
+pub const REQUESTED_PC: u32 = core::mem::offset_of!(EngineTlb, requested_pc) as u32;
+pub const RESUME_NATIVE: u32 = core::mem::offset_of!(EngineTlb, resume_native) as u32;
+pub const WINDOW_BASE: u32 = core::mem::offset_of!(EngineTlb, window_base) as u32;
+pub const JUMP_ROOT: u32 = core::mem::offset_of!(EngineTlb, jump_root) as u32;
+pub const BOUNDARY_KIND: u32 = core::mem::offset_of!(EngineTlb, boundary_kind) as u32;
+pub const PENDING: u32 = core::mem::offset_of!(EngineTlb, pending) as u32;
+pub const IN_GUEST: u32 = core::mem::offset_of!(EngineTlb, in_guest) as u32;
+pub const CURRENT: u32 = core::mem::offset_of!(EngineTlb, current_context) as u32;
+pub const ENGINE: u32 = core::mem::offset_of!(EngineTlb, engine) as u32;
+pub const PIN: u32 = core::mem::offset_of!(EngineTlb, pin_value) as u32;
+pub const CONTRACT: u32 = core::mem::offset_of!(EngineTlb, requested_contract) as u32;
+pub const CPU_FLAGS: u32 = core::mem::offset_of!(EngineTlb, cpu_flags) as u32;
+pub const CPU_DIT: u64 = 1;
+pub const SYSCALL_HOOK: u32 = core::mem::offset_of!(EngineTlb, syscall_hook) as u32;
+pub const SYSCALL_DATA: u32 = core::mem::offset_of!(EngineTlb, syscall_data) as u32;
+
+pub const fn home(reg: u8) -> u32 {
+    IMAGE + reg as u32 * 8
+}
+pub const fn spill(reg: u8) -> u32 {
+    SPILLS + reg as u32 * 8
+}
+
+const _: () = {
+    assert!(IMAGE == 0);
+    assert!(SPILLS == 816);
+    assert!(ENGINE < 4096);
+    assert!(HOST_SP == 1064);
+};
+
+pub const CONTEXT_CACHE: u32 = core::mem::offset_of!(EngineTlb, context_cache) as u32;
+
+pub const VECTOR_SPILLS: u32 = core::mem::offset_of!(EngineTlb, vector_spills) as u32;
+const _: () = assert!(VECTOR_SPILLS % 16 == 0);

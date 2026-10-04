@@ -20,6 +20,7 @@ interface ISentry {
     void resume();
     void signal(int signo, boolean all);
     void stop();
+    oneway void releaseChild(String workerId);
 
     /* 内核侧真相;supervisor 恢复对账/reconcile 用。 */
     SentryState state();

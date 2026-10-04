@@ -36,12 +36,15 @@ type Worker struct {
 	host                             *workerhost.Host
 	platform                         *systrap.Systrap
 
-	mu       sync.Mutex
-	runtime  *boot.Runtime
-	status   string
-	exitCode int32
-	done     chan struct{}
-	doneOnce sync.Once
+	mu           sync.Mutex
+	runtime      *boot.Runtime
+	status       string
+	exitCode     int32
+	done         chan struct{}
+	doneOnce     sync.Once
+	peerLostOnce sync.Once
+	stopping     bool
+	starting     bool
 }
 
 // 挂起排查通道(常驻,不触发即惰性):SIGUSR2 → 全 goroutine 栈写 logcat。
@@ -60,8 +63,13 @@ func dumpStacksOnSIGUSR2() {
 }
 
 func closeFDs(fds []int) {
+	closed := make(map[int]struct{}, len(fds))
 	for _, fd := range fds {
 		if fd >= 0 {
+			if _, duplicate := closed[fd]; duplicate {
+				continue
+			}
+			closed[fd] = struct{}{}
 			_ = unix.Close(fd)
 		}
 	}
@@ -139,8 +147,8 @@ func Boot(workerID, containerID, cacheRoot, specJSON string, session proxy.Sentr
 	}
 	// 向客体暴露宿主 HWCAP(白名单见 cpuid.AllowedHWCap1/2)。
 	cpuid.Initialize()
-	platformImpl, err := systrap.NewWorker(platform.Options{DisableFastPath: true,
-		DisableSyscallPatching: true}, host, workerhost.NativeThreadPoolSize(), 0)
+	platformImpl, err := systrap.NewHosted(platform.Options{
+		DisableSyscallPatching: true, DisableFastPath: true}, host, workerhost.NativeThreadPoolSize(), 0)
 	if err != nil {
 		return nil, err
 	}
@@ -174,14 +182,20 @@ func (s *Worker) sessionSnapshot() proxy.SentrySessionProxy {
 
 // Start 启动容器 init:gofer 挂载 + 内核引导 + stdio 落位。
 func (s *Worker) Start(stdinFD, stdoutFD, stderrFD int64) error {
+	stdio := []int{int(stdinFD), int(stdoutFD), int(stderrFD)}
+	defer closeFDs(stdio)
 	s.mu.Lock()
-	if s.runtime != nil {
+	if s.runtime != nil || s.stopping || s.starting {
 		s.mu.Unlock()
 		return fmt.Errorf("sentry: 容器已启动")
 	}
+	s.starting = true
 	s.mu.Unlock()
-	stdio := []int{int(stdinFD), int(stdoutFD), int(stderrFD)}
-	defer closeFDs(stdio)
+	defer func() {
+		s.mu.Lock()
+		s.starting = false
+		s.mu.Unlock()
+	}()
 	goferProxy, err := s.sessionSnapshot().SpawnGofer()
 	if err != nil {
 		return err
@@ -190,6 +204,13 @@ func (s *Worker) Start(stdinFD, stdoutFD, stderrFD int64) error {
 	if err != nil {
 		return err
 	}
+	// Stage 自己复制连接,入向 Binder/gomobile 移交的原件在所有路径
+	// 归还;错误时也让 gofer 及时观察到最后一份连接关闭。
+	mountFDs := make([]int, 0, len(mounts))
+	for _, mount := range mounts {
+		mountFDs = append(mountFDs, mount.FD)
+	}
+	defer closeFDs(mountFDs)
 	runtime, err := boot.New(s.platform, &s.spec, 0)
 	if err != nil {
 		return err
@@ -199,7 +220,7 @@ func (s *Worker) Start(stdinFD, stdoutFD, stderrFD int64) error {
 		return err
 	}
 	s.mu.Lock()
-	if s.runtime != nil {
+	if s.runtime != nil || s.stopping {
 		s.mu.Unlock()
 		runtime.Close()
 		return fmt.Errorf("sentry: 启动竞争")
@@ -207,10 +228,18 @@ func (s *Worker) Start(stdinFD, stdoutFD, stderrFD int64) error {
 	s.runtime, s.status = runtime, "created"
 	s.mu.Unlock()
 	if _, err := runtime.Start(); err != nil {
+		// Stage 已发布的 runtime 不能永远挂在 created。gofer 连接
+		// 和地址空间在当前 sentry 生命周期内清理,由宿主观察终态。
+		s.mu.Lock()
+		s.status, s.exitCode = "stopped", -1
+		s.mu.Unlock()
+		s.Stop()
 		return err
 	}
 	s.mu.Lock()
-	s.status = "running"
+	if !s.stopping {
+		s.status = "running"
+	}
 	s.mu.Unlock()
 	go func() {
 		code, err := runtime.Wait()
@@ -228,6 +257,9 @@ func (s *Worker) Start(stdinFD, stdoutFD, stderrFD int64) error {
 			log.Printf("systrap: 映射流量 calls=%d bytes=%dMB", calls, bytes>>20)
 		}
 		session.ContainerExited(int64(code))
+		// 正常 init 退出也要等执行端停止和死亡哨兵回收,不能先杀
+		// System 进程让 Sandbox 把正常结束误判为控制连接突然死亡。
+		runtime.Close()
 		s.doneOnce.Do(func() { close(s.done) })
 	}()
 	return nil
@@ -241,30 +273,45 @@ func (s *Worker) attachMounts(goferProxy proxy.GoferProxy) ([]boot.GoferMount, e
 		return nil, err
 	}
 	var items []struct {
-		FD     int  `json:"fd"`
+		FD     *int `json:"fd"`
 		IsFile bool `json:"isFile"`
 	}
-	if err := json.Unmarshal([]byte(reply), &items); err != nil {
-		return nil, fmt.Errorf("sentry: gofer 挂载回包: %w", err)
+	decodeErr := json.Unmarshal([]byte(reply), &items)
+	fds := make([]int, 0, len(items))
+	for _, item := range items {
+		if item.FD != nil && *item.FD >= 0 {
+			fds = append(fds, *item.FD)
+		}
+	}
+	delivered := false
+	defer func() {
+		if !delivered {
+			closeFDs(fds)
+		}
+	}()
+	if decodeErr != nil {
+		return nil, fmt.Errorf("sentry: gofer 挂载回包: %w", decodeErr)
 	}
 	if len(items) != len(s.sources) {
 		return nil, fmt.Errorf("sentry: gofer 挂载数量改变")
 	}
 	mounts := make([]boot.GoferMount, 0, len(items))
-	fds := make([]int, 0, len(items))
-	defer func() {
-		if len(mounts) < len(items) {
-			closeFDs(fds)
-		}
-	}()
+	seen := make(map[int]struct{}, len(items))
 	for index, item := range items {
-		mount := boot.GoferMount{FD: item.FD, IsFile: item.IsFile}
+		if item.FD == nil || *item.FD < 0 {
+			return nil, fmt.Errorf("sentry: gofer 挂载缺少有效 FD")
+		}
+		if _, duplicate := seen[*item.FD]; duplicate {
+			return nil, fmt.Errorf("sentry: gofer 挂载重复移交 FD")
+		}
+		seen[*item.FD] = struct{}{}
+		mount := boot.GoferMount{FD: *item.FD, IsFile: item.IsFile}
 		if index == len(items)-1 {
 			mount.InternalDestination = systemruntime.CachePath
 		}
 		mounts = append(mounts, mount)
-		fds = append(fds, item.FD)
 	}
+	delivered = true
 	return mounts, nil
 }
 
@@ -328,6 +375,13 @@ func (s *Worker) State() (string, error) {
 
 // Exec 在容器内起新进程;退出经监听者通知(不阻塞调用方)。
 func (s *Worker) Exec(processJSON string, stdinFD, stdoutFD, stderrFD int64) (*ExecSession, error) {
+	stdio := []int{int(stdinFD), int(stdoutFD), int(stderrFD)}
+	waitOwnsFDs := false
+	defer func() {
+		if !waitOwnsFDs {
+			closeFDs(stdio)
+		}
+	}()
 	runtime, err := s.current()
 	if err != nil {
 		return nil, err
@@ -336,13 +390,12 @@ func (s *Worker) Exec(processJSON string, stdinFD, stdoutFD, stderrFD int64) (*E
 	if err := json.Unmarshal([]byte(processJSON), &process); err != nil {
 		return nil, err
 	}
-	stdio := []int{int(stdinFD), int(stdoutFD), int(stderrFD)}
 	handle, err := runtime.ExecStart(&process, [3]int{stdio[0], stdio[1], stdio[2]})
 	if err != nil {
-		closeFDs(stdio)
 		return nil, err
 	}
 	session := &ExecSession{done: make(chan int32, 1), handle: handle}
+	waitOwnsFDs = true
 	go func() {
 		defer closeFDs(stdio)
 		code, err := handle.Wait()
@@ -361,8 +414,8 @@ type ExecSession struct {
 	handle    *boot.ExecHandle
 	mu        sync.Mutex
 	listeners []ExitListener
-	fired    bool
-	lastCode int32
+	fired     bool
+	lastCode  int32
 }
 
 // Signal 向 exec 进程组投递信号(Ctrl-C 转发);进程已退出时报错,
@@ -401,12 +454,25 @@ func (s *ExecSession) fire(code int32) {
 // Stop 关停内核 runtime;地址空间随进程消亡(self-termination 兜底)。
 func (s *Worker) Stop() {
 	s.mu.Lock()
+	s.stopping = true
 	runtime := s.runtime
+	if runtime == nil {
+		s.status = "stopped"
+		s.exitCode = -1
+	}
 	s.mu.Unlock()
 	if runtime != nil {
 		runtime.Close()
 	}
 	s.doneOnce.Do(func() { close(s.done) })
+}
+
+// PeerLost 只处理业务上不可替代的文件服务故障。执行端故障由 systrap
+// 对应的 subprocess 接收,让 gVisor 决定受影响的客体任务范围。
+func (s *Worker) PeerLost(role string) {
+	if role == "gofer" {
+		s.peerLostOnce.Do(s.Stop)
+	}
 }
 
 // WaitDone 阻塞至容器停止或 Stop(gomobile 同步调用,Kotlin 在 IO 协程等待)。

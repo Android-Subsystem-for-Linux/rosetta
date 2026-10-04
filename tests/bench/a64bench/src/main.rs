@@ -3,6 +3,7 @@
 // 计算类各跑两遍:p1 含冷翻译,p2 为热稳态。
 use std::hint::black_box;
 use std::time::Instant;
+mod dbt_kernels;
 
 #[inline(always)]
 unsafe fn sys4(n: u64, a: u64, b: u64, c: u64, d: u64) -> i64 {
@@ -149,6 +150,23 @@ fn page_touch() {
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
+        Some("dbt-cold") => {
+            let blocks = std::env::args().nth(2).map(|s| s.parse().expect("块数须为整数")).unwrap_or(64);
+            let repeats = std::env::args().nth(3).map(|s| s.parse().expect("重复数须为整数")).unwrap_or(1000);
+            dbt_kernels::run_cold(blocks, repeats);
+            return;
+        }
+        Some("dbt") => {
+            let iterations = std::env::args().nth(2).map(|s| s.parse().expect("迭代数须为整数")).unwrap_or(10_000_000);
+            let blocks = std::env::args().nth(3).map(|s| s.parse().expect("块数须为整数")).unwrap_or(4096);
+            dbt_kernels::run(iterations, blocks);
+            return;
+        }
+        // 生命周期验收的 OCI init:零 syscall 热循环。外部在同一
+        // sentry 中发起 Exec,随后 Pause/Stop,验证新 task 启动与退出闸。
+        Some("spinidle") => loop {
+            std::hint::spin_loop();
+        },
         /* forkonly:fork×5 纯克隆+等待,迭代间零输出(隔离 println 变量) */
         Some("forkonly") => {
             let t = Instant::now();

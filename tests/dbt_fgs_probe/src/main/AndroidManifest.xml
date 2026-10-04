@@ -1,0 +1,12 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <application android:label="DBT 产品路径探针">
+        <service android:name=".DbtProbeService$A" android:process=":worker_a" android:exported="true" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="验证真实客体执行、现场与宿主信号共存" />
+        </service>
+        <service android:name=".DbtProbeService$B" android:process=":worker_b" android:exported="true" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="验证双执行进程和独立地址窗口" />
+        </service>
+    </application>
+</manifest>

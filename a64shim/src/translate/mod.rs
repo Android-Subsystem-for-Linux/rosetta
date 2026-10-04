@@ -1,0 +1,268 @@
+//! 纯翻译层的发射协议。代码、现场回译和链接契约一起产生。
+#![forbid(unsafe_code)]
+
+use crate::{
+    abi::GuestPc,
+    isa::{Base, Reg, RegSet},
+};
+pub mod block;
+mod constants;
+
+impl EntryContract {
+    pub fn canonical(pin: Option<Base>) -> Self {
+        let mut homes = [None; 31];
+        for reg in [16, 17, 28] {
+            homes[reg] = Some(crate::abi::engine::home(reg as u8));
+        }
+        let id = pin.map_or(0, |base| base.bits() + 1);
+        Self {
+            id: ContractId(id),
+            pin: pin.map(|logical_base| Pin {
+                logical_base,
+                native_reg: Reg::X16,
+            }),
+            poll_anchor: Reg::new(28).expect("锚寄存器"),
+            homes,
+        }
+    }
+}
+
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash,
+)]
+pub struct ContractId(pub u32);
+
+/// 钉住值由前驱到后继携带;槽只发布与这一契约匹配的入口。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Pin {
+    pub logical_base: Base,
+    pub native_reg: Reg,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EntryContract {
+    pub id: ContractId,
+    pub pin: Option<Pin>,
+    pub poll_anchor: Reg,
+    pub homes: [Option<u32>; 31],
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueLocation {
+    Hardware(Reg),
+    VectorLane {
+        vector: u8,
+        lane: u8,
+    },
+    HardwareSp,
+    /// 硬件 SP 位于宿主窗口,故障回译时减去该进程的 B。
+    MappedSp,
+    /// 原生访存基址及其硬件写回值,回译时减去窗口 B。
+    Mapped(Reg),
+    /// 相对 GuestImage 的字节偏移,不会包含原生线程的地址。
+    Image(u32),
+    /// 当前原生边界帧的偏移,不是客体逻辑 SP。
+    NativeStack(i32),
+    Biased {
+        reg: Reg,
+        delta: i64,
+    },
+    Constant(u64),
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct FaultRecipe {
+    pub start: u32,
+    pub end: u32,
+    pub guest_pc: GuestPc,
+    pub registers: [ValueLocation; 31],
+    pub sp: ValueLocation,
+    pub tpidr: ValueLocation,
+    pub write: bool,
+    pub instruction_fetch: bool,
+    /// 无 link 的动态出口保留原 guest 目标寄存器，热命中无需写
+    /// requested_pc。取指故障从回译后的 guest 寄存器恢复目标。
+    pub fetch_target: Option<Reg>,
+    /// 临时 Q 寄存器的 guest 原值在引擎私有槽中。
+    pub vector_spills: Vec<(u8, u32)>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum RuntimeSymbol {
+    Dispatch,
+    Syscall,
+    Safepoint,
+    Switch,
+    FaultReenter,
+    Entry,
+    JumpRoot,
+    EngineData,
+    CacheInvalidate,
+    SourceCheck,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Constant {
+    Scalar(u64),
+    GuestRelative(i64),
+    /// 引擎地址按语义解析,持久缓存不保存当前进程的指针。
+    Runtime(RuntimeSymbol),
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelocationKind {
+    Const(Constant),
+    MapAddress(i64),
+    BlockRelative(i64),
+    Cancel,
+    SlotHigh {
+        target: GuestPc,
+        contract: ContractId,
+    },
+    SlotLow {
+        target: GuestPc,
+        contract: ContractId,
+    },
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Relocation {
+    pub offset: u32,
+    pub kind: RelocationKind,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitTarget {
+    Direct(GuestPc),
+    Indirect(Reg),
+    Syscall(GuestPc),
+    Fault(GuestPc),
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Exit {
+    pub offset: u32,
+    pub target: ExitTarget,
+    pub contract: EntryContract,
+    /// 链接经过可替换数据槽;源码失效时直连边也重新派发。
+    pub polls: bool,
+    pub linkable: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct Emission {
+    pub guest_pc: GuestPc,
+    pub source_bytes: u32,
+    /// 展开后不经轮询的保守客体指令预算,不等同于源码长度。
+    pub instruction_budget: u32,
+    pub source_hash: u64,
+    /// 原始指令快照也包含跳过的字节。校验使用精确比较,不以摘要
+    /// 相等替代源码相等;持久缓存只保存字节,不保存原生指针。
+    pub source_words: Vec<u32>,
+    pub code: Vec<u32>,
+    /// 跳过轮询后仍包含寄存器入口准备的首字节,只供受失效管理的直连。
+    pub body_offset: u32,
+    /// 必经源码校验后的入口,只由冷路径确认当前块仍有效后续入。
+    pub source_check_resume: Option<u32>,
+    pub relocations: Vec<Relocation>,
+    pub fault_recipes: Vec<FaultRecipe>,
+    pub exits: Vec<Exit>,
+    pub entry: EntryContract,
+    pub touches: RegSet,
+    pub vector_dirty: bool,
+}
+
+impl Emission {
+    pub fn rebase(&mut self, pc: GuestPc) {
+        let delta = pc.0.wrapping_sub(self.guest_pc.0);
+        self.guest_pc = pc;
+        for recipe in &mut self.fault_recipes {
+            recipe.guest_pc.0 = recipe.guest_pc.0.wrapping_add(delta);
+        }
+        for exit in &mut self.exits {
+            match &mut exit.target {
+                ExitTarget::Direct(target)
+                | ExitTarget::Syscall(target)
+                | ExitTarget::Fault(target) => target.0 = target.0.wrapping_add(delta),
+                ExitTarget::Indirect(_) => {}
+            }
+        }
+        for relocation in &mut self.relocations {
+            match &mut relocation.kind {
+                RelocationKind::SlotHigh { target, .. }
+                | RelocationKind::SlotLow { target, .. } => target.0 = target.0.wrapping_add(delta),
+                _ => {}
+            }
+        }
+    }
+
+    /// 发射期完整性核对,与 guest 执行时的地址语义无关。
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let bytes = self.code.len().checked_mul(4).ok_or("发射物长度溢出")?;
+        if self.source_words.len().checked_mul(4) != Some(self.source_bytes as usize) {
+            return Err("源码快照与范围不一致");
+        }
+        if self.source_bytes % 4 != 0 || self.instruction_budget < self.source_bytes / 4 {
+            return Err("客体指令预算不完整");
+        }
+        if self.body_offset % 4 != 0 || self.body_offset as usize >= bytes {
+            return Err("块体入口无效");
+        }
+        if self.source_check_resume.is_some_and(|offset| offset % 4 != 0 || offset as usize >= bytes) {
+            return Err("源码校验续入位置无效");
+        }
+        let mut previous = 0;
+        for recipe in &self.fault_recipes {
+            if recipe.start < previous || recipe.start >= recipe.end || recipe.end as usize > bytes
+            {
+                return Err("故障回译区间重叠或超出发射物");
+            }
+            if recipe.fetch_target.is_some_and(|reg| !recipe.instruction_fetch || reg.index() >= 32) {
+                return Err("取指目标寄存器元数据无效");
+            }
+            let tlb_bytes = core::mem::size_of::<crate::abi::engine::EngineTlb>() as u32;
+            for location in recipe.registers.iter().chain([&recipe.sp, &recipe.tpidr]) {
+                match location {
+                    ValueLocation::VectorLane { vector, lane } if *vector >= 32 || *lane >= 2 => {
+                        return Err("向量现场槽无效");
+                    }
+                    ValueLocation::Image(offset)
+                        if offset.checked_add(8).is_none_or(|end| end > tlb_bytes) =>
+                    {
+                        return Err("现场槽超出 EngineTlb");
+                    }
+                    ValueLocation::Mapped(reg) | ValueLocation::Biased { reg, .. }
+                        if reg.index() == 31 =>
+                    {
+                        return Err("原生 GPR 现场不能使用 ZR/SP 编号");
+                    }
+                    _ => {}
+                }
+            }
+            let mut seen = 0u32;
+            for (vector, offset) in &recipe.vector_spills {
+                if *vector >= 32
+                    || seen & (1 << vector) != 0
+                    || *offset % 16 != 0
+                    || offset.checked_add(16).is_none_or(|end| end > tlb_bytes)
+                {
+                    return Err("向量原值的回译槽无效或重复");
+                }
+                seen |= 1 << vector;
+            }
+            previous = recipe.end;
+        }
+        for relocation in &self.relocations {
+            if relocation.offset as usize + 8 > bytes || relocation.offset % 8 != 0 {
+                return Err("字面量重定位不完整或未对齐");
+            }
+        }
+        for exit in &self.exits {
+            if exit.offset as usize >= bytes {
+                return Err("出口超出发射物");
+            }
+        }
+        Ok(())
+    }
+}

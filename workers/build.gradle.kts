@@ -44,6 +44,7 @@ tasks.matching { it.name == "kspDebugKotlin" || it.name == "kspReleaseKotlin" }
     .configureEach { outputs.upToDateWhen { false } }
 
 dependencies {
+    implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
     /* core 提供 gomobile 生成的 Java 类和唯一 libgojni.so。 */
     implementation(project(":core"))
     implementation(project(":a64shim")) // executor 角色的 rust cdylib 与 uniffi 绑定

@@ -8,7 +8,10 @@ require (
 	modernc.org/sqlite v1.60.1
 )
 
-require google.golang.org/protobuf v1.36.11 // indirect
+require (
+	github.com/godbus/dbus/v5 v5.2.2 // indirect
+	google.golang.org/protobuf v1.36.11 // indirect
+)
 
 require (
 	github.com/cenkalti/backoff v2.2.1+incompatible // indirect
