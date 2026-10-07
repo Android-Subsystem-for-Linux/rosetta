@@ -32,6 +32,18 @@ flowchart TB
 平台选择与转换都在 gVisor；原 LISAFS 数据布局不变。API≥30 允许调用后，内核返回 ENOSYS 时仍回退 fstat，其他 errno 原样返回。Linux 等其他宿主保持原行为。
 
 ```mermaid
+flowchart LR
+    Interface["统一 APILevel 抽象"] --> Android["Android 实现<br/>本机 SDK level"]
+    Interface --> Native["Linux / native 实现<br/>本机 kernel version"]
+    Android --> Policy["启动时生成 SyscallPolicy"]
+    Native --> Policy
+    Policy --> Cached["StatxAllowed / MembarrierAllowed<br/>热路径只读缓存字段"]
+```
+
+各平台的 API level 由自己的实现解释，不跨平台比较版本值。通用层不暴露 Android API getter；Android 内部只读一次 NDK，native 平台复用缓存的 KernelVersion，并保留原系统调用及能力协商行为。接口分派仅在启动时生成策略，不进入调用热路径。
+
+
+```mermaid
 flowchart TB
     Sync["sentry / 执行端代码同步"] --> Allowed{"宿主 API ≥29？"}
     Allowed -->|"是"| Barrier["探测可用 membarrier 命令"]
