@@ -86,6 +86,7 @@ docker run --rm --platform "$docker_platform" \
         triplet="$TEST_TRIPLET"
         if [[ "$triplet" == aarch64-linux-gnu ]]; then
             cp -L /bin/bash /out/aux/bash
+            cp -L /bin/sleep /out/aux/sleep
         fi
         mkdir -p /out/lib/$triplet
         if [[ "$triplet" == aarch64-linux-gnu ]]; then

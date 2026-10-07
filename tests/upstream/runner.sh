@@ -126,6 +126,7 @@ run_one() {
 }
 EOF
     adb -s "$device" shell "mkdir -p $bundle_root/$id"
+    python3 "$repo/tests/upstream/case_config.py" "$target" "$local_bundle/config.json"
     adb -s "$device" push "$local_bundle/config.json" "$bundle_root/$id/config.json" >/dev/null 2>&1
     log="$result_out/logs/$target.log"
     if adb -s "$device" shell timeout "$timeout_sec" "$remote_bin" \

@@ -61,10 +61,11 @@ if [[ -d "$aux" ]]; then
     for file in "$aux"/*; do
         [[ -f "$file" ]] || continue
         name=$(basename "$file")
-        if [[ "$name" == bash ]]; then
-            adb -s "$device" push "$file" "$staging/bin/bash" >/dev/null 2>&1
-            adb -s "$device" shell run-as "$package" cp "$staging/bin/bash" "$private/bin/bash"
-            adb -s "$device" shell run-as "$package" chmod 755 "$private/bin/bash"
+        if [[ "$name" == bash || "$name" == sleep ]]; then
+            adb -s "$device" push "$file" "$staging/bin/$name" >/dev/null 2>&1
+            adb -s "$device" shell run-as "$package" rm -f "$private/bin/$name"
+            adb -s "$device" shell run-as "$package" cp "$staging/bin/$name" "$private/bin/$name"
+            adb -s "$device" shell run-as "$package" chmod 755 "$private/bin/$name"
             continue
         fi
         if [[ "$name" == test_app ]]; then
