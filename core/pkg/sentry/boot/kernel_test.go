@@ -52,7 +52,7 @@ func TestKernelInitialization(t *testing.T) {
 		},
 		Root: &specs.Root{Path: "/tmp"},
 	}
-	runtime, err := New(bootProbePlatform{}, spec, 1)
+	runtime, err := New(bootProbePlatform{}, spec, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestStageGoferRoot(t *testing.T) {
 			{Type: "tmpfs", Source: "tmpfs", Destination: "/tmp"},
 		},
 	}
-	runtime, err = New(bootProbePlatform{}, spec, 1)
+	runtime, err = New(bootProbePlatform{}, spec, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

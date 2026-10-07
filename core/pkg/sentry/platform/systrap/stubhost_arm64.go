@@ -6,17 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
-	"os"
 	"runtime"
 	"sync"
 	"sync/atomic"
 	"unsafe"
 
+	"github.com/LukeXeon/rosetta/core/pkg/androidapi"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/usertrap"
-	"github.com/LukeXeon/rosetta/core/pkg/transport/fdpass"
-	"github.com/LukeXeon/rosetta/core/pkg/workers/fdcourier"
 	workerhost "github.com/LukeXeon/rosetta/core/pkg/workers/host"
 	"github.com/LukeXeon/rosetta/core/pkg/workers/proxy"
 	"golang.org/x/sys/unix"
@@ -24,7 +21,6 @@ import (
 	"gvisor.dev/gvisor/pkg/cpuid"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/hostsyscall"
-	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/pool"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/hostmm"
@@ -47,9 +43,6 @@ type sharedRegion struct {
 type stubSession struct {
 	subprocess  *subprocess
 	attachment  *workerhost.Attachment
-	courier     *net.UnixConn
-	sender      *fdcourier.Sender
-	watchFD     int
 	done        chan struct{}
 	initialized atomic.Bool
 	deadOnce    sync.Once
@@ -71,14 +64,20 @@ func NewHosted(opts platform.Options, host *workerhost.Host, nativeThreads int, 
 	initSleepTimeouts()
 	initSysmsgThreadPriority()
 	initHostedLayout()
-	memory, err := createMemoryFile()
+	memory, err := host.NewMemoryFile("systrap-memory")
 	if err != nil {
 		return nil, err
 	}
 	if !neverEnableFastPath {
 		latencyMonitoring.Do(func() { go controlFastPath() })
 	}
-	return &Systrap{UseHostGlobalMemoryBarrier: platform.UseHostGlobalMemoryBarrier{MemBarrier: <-hostmm.Probe(false)},
+	// Android 8/9 blocks even the QUERY syscall with SIGSYS. Use the original
+	// platform capability=false path; execution code sync remains in a64shim.
+	var memBarrier hostmm.HostMemBarrier
+	if androidapi.MembarrierAllowed() {
+		memBarrier = <-hostmm.Probe(false)
+	}
+	return &Systrap{UseHostGlobalMemoryBarrier: platform.UseHostGlobalMemoryBarrier{MemBarrier: memBarrier},
 		memoryFile: memory, stubHost: &stubHost{host: host}}, nil
 }
 
@@ -113,7 +112,7 @@ func (p *Systrap) newHostedSubprocess() (result *subprocess, resultErr error) {
 			}
 		}
 	}()
-	h := &stubSession{subprocess: s, watchFD: -1, done: make(chan struct{})}
+	h := &stubSession{subprocess: s, done: make(chan struct{})}
 	s.host = h
 	// syscall 消息仍从上游 memoryFile 分配,布局和 futex 序号不变。
 	id, ok := s.sysmsgStackPool.Get()
@@ -133,15 +132,6 @@ func (p *Systrap) newHostedSubprocess() (result *subprocess, resultErr error) {
 	}
 	t.sentryAddr = sentry
 	t.initRequestReplyAddresses(sentry)
-	peer, err := h.openCourier()
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if peer >= 0 {
-			unix.Close(peer)
-		}
-	}()
 	features := cpuid.HostFeatureSet()
 	config := &proxy.ExecutorConfig{
 		MinimumCapacity: int64(p.stubHost.capacity()), StubStart: int64(stubStart), StubEnd: int64(stubEnd),
@@ -152,16 +142,13 @@ func (p *Systrap) newHostedSubprocess() (result *subprocess, resultErr error) {
 		HWCap1: int64(features.AllowedHWCap1()), HWCap2: int64(features.AllowedHWCap2()),
 		ThreadPriority: int64(sysmsgThreadPriority),
 	}
-	attachment, err := p.stubHost.host.Attach(context.Background(), config, s.memoryFile.FD(), peer)
+	attachment, err := p.stubHost.host.Attach(context.Background(), config, s.memoryFile.FD())
 	if err != nil {
 		return nil, &platform.ContextError{Err: err, Errno: unix.EAGAIN}
 	}
 	h.attachment = attachment
 	t.thread.tgid = attachment.PID
 	t.thread.tid = attachment.SyscallTID
-	// 最后一份 sentry 对端副本必须在观察 HUP 前关闭。
-	unix.Close(peer)
-	peer = -1
 	go h.watch()
 	s.unmap()
 	s.mapSharedRegions()
@@ -170,48 +157,12 @@ func (p *Systrap) newHostedSubprocess() (result *subprocess, resultErr error) {
 	if !h.alive() {
 		return nil, &platform.ContextError{Err: errDeadSubprocess, Errno: unix.EAGAIN}
 	}
-	liveHosted.Store(s, struct{}{})
 	atomic.AddUint32(&s.contextQueue.numThreadsToWakeup, 1)
 	if err := s.createSysmsgThread(); err != nil {
 		return nil, &platform.ContextError{Err: err, Errno: unix.EAGAIN}
 	}
 	s.numSysmsgThreads++
 	return s, nil
-}
-
-func (h *stubSession) openCourier() (int, error) {
-	sockets, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		return -1, err
-	}
-	file := os.NewFile(uintptr(sockets[0]), "systrap-courier")
-	conn, err := net.FileConn(file)
-	file.Close()
-	if err != nil {
-		unix.Close(sockets[1])
-		return -1, err
-	}
-	h.courier = conn.(*net.UnixConn)
-	if err := fdpass.CheckSameUID(h.courier); err != nil {
-		unix.Close(sockets[1])
-		return -1, err
-	}
-	raw, err := h.courier.SyscallConn()
-	if err != nil {
-		unix.Close(sockets[1])
-		return -1, err
-	}
-	var duplicateErr error
-	err = raw.Control(func(fd uintptr) { h.watchFD, duplicateErr = unix.FcntlInt(fd, unix.F_DUPFD_CLOEXEC, 0) })
-	if err == nil {
-		err = duplicateErr
-	}
-	if err != nil {
-		unix.Close(sockets[1])
-		return -1, err
-	}
-	h.sender = fdcourier.NewSender(h.courier)
-	return sockets[1], nil
 }
 
 func (h *stubSession) markDead() {
@@ -228,30 +179,27 @@ func (h *stubSession) markDead() {
 		}
 	})
 }
+
 func (h *stubSession) watch() {
-	defer close(h.done)
-	for {
-		fds := []unix.PollFd{{Fd: int32(h.watchFD), Events: unix.POLLHUP | unix.POLLERR}}
-		_, err := unix.Poll(fds, -1)
-		if err == unix.EINTR {
-			continue
-		}
-		if err != nil || fds[0].Revents&(unix.POLLHUP|unix.POLLERR|unix.POLLNVAL) != 0 {
-			h.markDead()
-			return
-		}
-	}
+	<-h.attachment.Done()
+	h.markDead()
+	close(h.done)
 }
+
 func (h *stubSession) alive() bool {
 	if h.subprocess.dead.Load() {
 		return false
 	}
-	fds := []unix.PollFd{{Fd: int32(h.watchFD), Events: unix.POLLHUP | unix.POLLERR}}
-	_, err := unix.Poll(fds, 0)
-	if err != nil && err != unix.EINTR || fds[0].Revents&(unix.POLLHUP|unix.POLLERR|unix.POLLNVAL) != 0 {
-		h.markDead()
+	if h.attachment == nil {
+		return false
 	}
-	return !h.subprocess.dead.Load()
+	select {
+	case <-h.attachment.Done():
+		h.markDead()
+		return false
+	default:
+		return true
+	}
 }
 
 func (h *stubSession) createThread() (*thread, error) {
@@ -267,17 +215,19 @@ func (h *stubSession) createThread() (*thread, error) {
 	return &thread{tgid: h.attachment.PID, tid: tid, sysmsgStackID: id, host: h}, nil
 }
 
-// S4:调用方已持有上游 syscallThreadMu,FD 与消息严格同序。常驻
-// memoryFile 无须投递;其他 FD 每次请求各移交一份引用。
+// FD 由 native D-Bus 接管后，提交原版 syscallThread 消息。
+// 调用方持有原版 syscallThreadMu，映射请求和 FD 一一对应。
 func (h *stubSession) syscall(t *syscallThread, number uintptr, args ...arch.SyscallArgument) (uintptr, error) {
 	if !h.alive() {
 		return 0, errDeadSubprocess
 	}
 	message := t.sentryMessage
 	if number == unix.SYS_MMAP && len(args) >= 5 && args[3].Value&unix.MAP_ANONYMOUS == 0 && int(args[4].Value) != h.subprocess.memoryFile.FD() {
-		if err := h.sender.Send(int(args[4].Value)); err != nil {
-			h.markDead()
-			return 0, errDeadSubprocess
+		if err := h.attachment.DeliverMappingFD(uint64(args[4].Value), int(args[4].Value)); err != nil {
+			if !h.alive() {
+				return 0, errDeadSubprocess
+			}
+			return 0, err
 		}
 	}
 	message.sysno = uint64(number)
@@ -310,10 +260,6 @@ func (h *stubSession) syscall(t *syscallThread, number uintptr, args ...arch.Sys
 	if errno := -value; errno > 0 && errno < maxErrno {
 		return 0, unix.Errno(errno)
 	}
-	if number == unix.SYS_MMAP && len(args) >= 2 && args[0].Value < stubStart {
-		mapCalls.Add(1)
-		mapBytes.Add(int64(args[1].Value))
-	}
 	return value, nil
 }
 
@@ -325,17 +271,10 @@ func (s *subprocess) trackSharedRegion(fr memmap.FileRange, sentry uintptr) {
 
 func (s *subprocess) releaseHosted() {
 	h := s.host
-	liveHosted.Delete(s)
 	if h.attachment != nil {
 		_ = h.attachment.Close()
-		<-h.done // 内核关闭执行端 FD 后才回收 memoryFile 分配。
+		<-h.done // D-Bus 关闭确认执行端停止，再回收 memoryFile 分配。
 		h.attachment.CloseControl()
-	}
-	if h.courier != nil {
-		h.courier.Close()
-	}
-	if h.watchFD >= 0 {
-		unix.Close(h.watchFD)
 	}
 	for _, thread := range s.sysmsgThreads {
 		thread.unmapStackFromSentry()
@@ -351,26 +290,6 @@ func (s *subprocess) releaseHosted() {
 		}
 		s.memoryFile.DecRef(t.stackRange)
 	}
-}
-
-var liveHosted sync.Map
-var mapCalls, mapBytes atomic.Int64
-
-func MapTrafficSnapshot() (int64, int64) { return mapCalls.Swap(0), mapBytes.Swap(0) }
-func DumpQueues() {
-	liveHosted.Range(func(key, value any) bool {
-		s := key.(*subprocess)
-		// 诊断不延长最后一次 Release 之后的裸映射生命周期。
-		if !s.TryIncRef() {
-			return true
-		}
-		defer s.DecRef(s.release)
-		q := s.contextQueue
-		log.Warningf("systrap: queue start=%d end=%d active=%d spinning=%d wake=%d contexts=%d",
-			atomic.LoadUint32(&q.start), atomic.LoadUint32(&q.end), atomic.LoadUint32(&q.numActiveThreads),
-			atomic.LoadUint32(&q.numSpinningThreads), atomic.LoadUint32(&q.numThreadsToWakeup), atomic.LoadUint32(&q.numActiveContexts))
-		return true
-	})
 }
 
 // isolated 已授权宿主信号接缝;不改变中断目标和共享协议。

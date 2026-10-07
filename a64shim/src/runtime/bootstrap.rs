@@ -22,8 +22,6 @@ pub struct Bootstrap {
     pub hwcap1: u64,
     pub hwcap2: u64,
     pub thread_priority: i32,
-    #[cfg(feature = "probe")]
-    pub cache_directory: String,
 }
 
 impl Bootstrap {

@@ -6,18 +6,126 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/LukeXeon/rosetta/core/pkg/workers/cache"
 	"github.com/LukeXeon/rosetta/core/pkg/workers/control"
 	"golang.org/x/sys/unix"
 )
 
-type probe struct{ peer string }
+type probe struct {
+	peer        string
+	performance bool
+}
+
+func (p probe) mapping(client *control.Client, input io.Writer, output <-chan string, busy bool) error {
+	file, err := os.CreateTemp("/data/local/tmp", "mapping-probe-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	defer file.Close()
+	if _, err = file.WriteString("original-mapping-content"); err != nil {
+		return err
+	}
+	if err = client.DeliverMappingFD(context.Background(), 42, int(file.Fd())); err != nil {
+		return err
+	}
+	// The receiver must own the FD after the sender's original has closed.
+	file.Close()
+	for _, entry := range []struct {
+		id       uint64
+		expected string
+	}{
+		{42, "MAPPING 0 original-mapping-content"}, {42, "MAPPING 9"},
+	} {
+		if _, err = fmt.Fprintln(input, entry.id); err != nil {
+			return err
+		}
+		select {
+		case got := <-output:
+			if got != entry.expected {
+				return fmt.Errorf("mapping: %q expected %q", got, entry.expected)
+			}
+		case <-time.After(5 * time.Second):
+			return errors.New("mapping consumption timeout")
+		}
+	}
+	file, err = os.Open("/dev/null")
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if err = client.DeliverMappingFD(context.Background(), 43, int(file.Fd())); err != nil {
+		return err
+	}
+	if _, err = fmt.Fprintln(input, 44); err != nil {
+		return err
+	}
+	select {
+	case got := <-output:
+		if got != "MAPPING 71" {
+			return fmt.Errorf("mapping identity mismatch: %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		return errors.New("mapping mismatch timeout")
+	}
+	if !busy {
+		fmt.Println("PASS mapping_fd ownership positional_read identity consumption")
+		return nil
+	}
+	if err = client.DeliverMappingFD(context.Background(), 45, int(file.Fd())); err != nil {
+		return err
+	}
+	// A second unconsumed delivery must fail and terminate the uncertain chain.
+	if !errors.Is(client.DeliverMappingFD(context.Background(), 46, int(file.Fd())), unix.EBUSY) {
+		return errors.New("mapping slot accepted a second outstanding FD")
+	}
+	select {
+	case <-client.Done():
+	case <-time.After(5 * time.Second):
+		return errors.New("mapping failure left connection live")
+	}
+	fmt.Println("PASS mapping_fd ownership positional_read identity consumption busy closes_chain")
+	return nil
+}
+
+func (p probe) cacheStress(input io.Writer, output <-chan string) error {
+	// Allow the bounded background persistence queue to settle before comparing.
+	time.Sleep(50 * time.Millisecond)
+	before, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintln(input, "STRESS"); err != nil {
+		return err
+	}
+	select {
+	case got := <-output:
+		if got != "STRESS 64" {
+			return fmt.Errorf("cache stress result: %q", got)
+		}
+	case <-time.After(10 * time.Second):
+		return errors.New("cache stress timeout")
+	}
+	time.Sleep(50 * time.Millisecond)
+	after, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return err
+	}
+	if len(before) != len(after) {
+		return fmt.Errorf("Go FD leak: %d -> %d", len(before), len(after))
+	}
+	fmt.Println("PASS cache stress64 Go_Rust FD_counts_stable")
+	return nil
+}
 
 func (p probe) rejectWrongCreatorUID() error {
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
@@ -44,7 +152,17 @@ func (p probe) rejectWrongCreatorUID() error {
 	return nil
 }
 
-func (p probe) run() error {
+func (p probe) run(busy bool) error {
+	root, err := os.MkdirTemp("/data/local/tmp", "rosetta-cache-interop-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(root)
+	store, err := cache.Open(filepath.Join(root, "rosetta.db"), root, "probe-container")
+	if err != nil {
+		return err
+	}
+	defer store.Close()
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return err
@@ -52,8 +170,16 @@ func (p probe) run() error {
 	server := os.NewFile(uintptr(fds[1]), "control-server")
 	defer server.Close()
 	command := exec.Command(p.peer, "3", strconv.Itoa(os.Getuid()))
+	if p.performance {
+		command.Args = append(command.Args, "performance")
+	}
 	command.ExtraFiles = []*os.File{server}
 	command.Stderr = os.Stderr
+	stdin, err := command.StdinPipe()
+	if err != nil {
+		unix.Close(fds[0])
+		return err
+	}
 	stdout, err := command.StdoutPipe()
 	if err != nil {
 		unix.Close(fds[0])
@@ -65,7 +191,7 @@ func (p probe) run() error {
 	}
 	defer command.Process.Kill()
 	server.Close()
-	var client control.Client
+	client := control.Client{Cache: store}
 	if err = client.OpenFD(fds[0]); err != nil {
 		return err
 	}
@@ -73,16 +199,19 @@ func (p probe) run() error {
 	ready := make(chan string, 1)
 	go func() {
 		scanner := bufio.NewScanner(stdout)
-		if scanner.Scan() {
+		for scanner.Scan() {
 			ready <- scanner.Text()
-		} else {
-			ready <- ""
 		}
+		close(ready)
 	}()
 	var line string
+	readiness := 10 * time.Second
+	if p.performance {
+		readiness = 90 * time.Second
+	}
 	select {
 	case line = <-ready:
-	case <-time.After(10 * time.Second):
+	case <-time.After(readiness):
 		return errors.New("peer readiness timeout")
 	}
 	var pid, tid int32
@@ -91,6 +220,16 @@ func (p probe) run() error {
 	}
 	if pid != int32(command.Process.Pid) || tid <= 0 {
 		return errors.New("peer PID/TID differs")
+	}
+	if busy {
+		if err = p.mapping(&client, stdin, ready, true); err != nil {
+			return err
+		}
+		_ = command.Wait()
+		return nil
+	}
+	if err = p.cacheStress(stdin, ready); err != nil {
+		return err
 	}
 	for _, entry := range []struct {
 		tgid, tid, signo int32
@@ -132,10 +271,18 @@ func (p probe) run() error {
 	if !errors.Is(client.Tgkill(cancelled, pid, tid, 0), context.Canceled) {
 		return errors.New("cancelled request accepted")
 	}
+	if err = p.mapping(&client, stdin, ready, false); err != nil {
+		return err
+	}
 	if err = command.Process.Kill(); err != nil {
 		return err
 	}
 	_ = command.Wait()
+	select {
+	case <-client.Done():
+	case <-time.After(5 * time.Second):
+		return errors.New("peer death did not close the connection")
+	}
 	if client.Tgkill(context.Background(), pid, tid, 0) == nil {
 		return errors.New("disconnect treated as success")
 	}
@@ -152,8 +299,14 @@ func main() {
 	if len(os.Args) > 1 {
 		peer = os.Args[1]
 	}
-	if err := (probe{peer: strings.TrimSpace(peer)}).run(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	performance := len(os.Args) > 2 && os.Args[2] == "performance"
+	for _, busy := range []bool{false, true} {
+		if performance && busy {
+			continue
+		}
+		if err := (probe{peer: strings.TrimSpace(peer), performance: performance}).run(busy); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	}
 }

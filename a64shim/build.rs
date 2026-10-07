@@ -6,6 +6,27 @@ fn main() {
     let sysmsg_include = root.join("abi/gvisor");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
 
+    // Content identity of the emitter and private execution ABI, not a format
+    // version or migration branch. Every relevant source change gets a new group.
+    let mut compiler = xxhash_rust::xxh3::Xxh3::new();
+    for directory in ["src/isa", "src/translate", "src/abi"] {
+        let mut paths: Vec<_> = std::fs::read_dir(root.join(directory)).expect("编译器源码")
+            .map(|entry| entry.expect("源码路径").path()).filter(|path| path.is_file()).collect();
+        paths.sort();
+        for path in paths {
+            println!("cargo:rerun-if-changed={}",path.display());
+            compiler.update(path.file_name().unwrap().as_encoded_bytes());
+            compiler.update(&std::fs::read(path).expect("编译器源码内容"));
+        }
+    }
+    for name in ["src/arena/table.rs", "src/runtime/asm.rs", "src/runtime/cache.rs"] {
+        let path = root.join(name);
+        println!("cargo:rerun-if-changed={}",path.display());
+        compiler.update(name.as_bytes());
+        compiler.update(&std::fs::read(path).expect("缓存发射协议源码"));
+    }
+    println!("cargo:rustc-env=A64_COMPILER_FINGERPRINT={:032x}",compiler.digest128());
+
     println!("cargo:rerun-if-changed={}", sysmsg_header.display());
     println!(
         "cargo:rerun-if-changed={}",
@@ -101,55 +122,23 @@ fn main() {
         .write_to_file(out.join("ffi_sysmsg.rs"))
         .expect("写入 systrap FFI 生成件");
 
+    // ndk 0.9 has no safe wrappers for these bionic APIs. Its companion
+    // ndk-sys 0.6 already provides signal frames/handling and pread; generate
+    // only missing declarations and the dynamically resolved function types.
     bindgen::Builder::default()
         .header_contents(
-            "rosetta_ndk_signals.h",
-            "#include <signal.h>\n#include <pthread.h>\n#include <ucontext.h>\n#include <asm/sigcontext.h>\n#include <asm-generic/mman-common.h>\n#include <sys/system_properties.h>\ntypedef int (*a64_sigaction_fn)(int, const struct sigaction *, struct sigaction *);\ntypedef int (*a64_probe_go_fn)(void);\n",
+            "rosetta_bionic_extensions.h",
+            "#define _GNU_SOURCE 1\n#include <signal.h>\n#include <sys/uio.h>\ntypedef int (*a64_sigaction_fn)(int, const struct sigaction *, struct sigaction *);\ntypedef int (*a64_probe_go_fn)(void);\n",
         )
-        .clang_args(clang_args.clone())
-        .allowlist_type("ucontext_t")
-        .allowlist_type("mcontext_t")
-        .allowlist_type("sigaction")
+        .clang_args(clang_args)
+        .allowlist_recursively(false)
+        .blocklist_type("sigaction|iovec")
+        .raw_line("use ndk_sys::{sigaction, iovec, pid_t};")
         .allowlist_type("a64_sigaction_fn")
         .allowlist_type("a64_probe_go_fn")
-        .allowlist_type("stack_t")
-        .allowlist_function("__system_property_get")
-        .allowlist_var("PROP_VALUE_MAX")
-        .allowlist_type("fpsimd_context")
-        .allowlist_type("timespec")
-        .allowlist_function("sigaction")
-        .allowlist_function("sigaltstack")
-        .allowlist_function("sigemptyset")
-        .allowlist_function("sigaddset")
-        .allowlist_function("sigismember")
-        .allowlist_function("pthread_sigmask")
-        .allowlist_function("sigtimedwait")
-        .allowlist_var("FPSIMD_MAGIC")
-        .allowlist_var("MAP_FIXED_NOREPLACE")
-        .generate()
-        .expect("从 NDK 头文件生成信号帧 FFI")
-        .write_to_file(out.join("ffi_ndk_signals.rs"))
-        .expect("写入 NDK 信号 FFI 生成件");
-
-    bindgen::Builder::default()
-        .header_contents(
-            "rosetta_ndk_sockets.h",
-            "#define _GNU_SOURCE 1\n#include <sys/socket.h>\n#include <sys/uio.h>\n",
-        )
-        .clang_args(clang_args.clone())
-        .allowlist_type("msghdr")
-        .allowlist_type("cmsghdr")
-        .allowlist_type("iovec")
-        .allowlist_type("ucred")
-        .allowlist_function("getsockopt")
         .allowlist_function("process_vm_readv")
-        .allowlist_var("SOL_SOCKET")
-        .allowlist_var("SO_PEERCRED")
-        .allowlist_var("SCM_RIGHTS")
-        .allowlist_var("MSG_CMSG_CLOEXEC")
-        .allowlist_var("MSG_CTRUNC")
         .generate()
-        .expect("从 NDK socket 头文件生成 Rust FFI")
-        .write_to_file(out.join("ffi_ndk_sockets.rs"))
-        .expect("写入 NDK socket FFI 生成件");
+        .expect("从 NDK 头文件生成未覆盖的 bionic FFI")
+        .write_to_file(out.join("ffi_bionic_extensions.rs"))
+        .expect("写入 bionic 扩展 FFI 生成件");
 }

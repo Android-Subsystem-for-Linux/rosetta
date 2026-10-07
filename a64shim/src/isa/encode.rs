@@ -165,6 +165,14 @@ impl Encoder {
         let n = rn.index();
         dynasm!(self.code; .arch aarch64; ldar X(t), [X(n)]);
     }
+    pub fn load_pair64(&mut self, first: Reg, second: Reg, base: Reg, offset: u32) {
+        assert!(offset % 8 == 0 && offset <= 504, "成对读取偏移无效");
+        let a=first.index();
+        let b=second.index();
+        let n=base.index();
+        let displacement=offset as i32;
+        dynasm!(self.code; .arch aarch64; ldp X(a), X(b), [X(n), displacement]);
+    }
     pub fn shift_right(&mut self, rd: Reg, rn: Reg, amount: u32) {
         let d = rd.index();
         let n = rn.index();

@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package control 承载 System 到 Sandbox 的预连接 D-Bus P2P 宿主控制。
 // 消息分帧、serial 和回复匹配由 godbus 管理,不改 systrap 共享协议。
 package control
@@ -11,18 +13,20 @@ import (
 	"sync"
 	"time"
 
+	"github.com/LukeXeon/rosetta/core/pkg/workers/cache"
 	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
 )
 
 const (
 	objectPath     = dbus.ObjectPath("/com/github/rosetta/Sandbox")
-	interfaceName  = "com.github.rosetta.SandboxControl1"
+	interfaceName  = "com.github.rosetta.SandboxControl"
 	callTimeout    = 5 * time.Second
 	maximumPending = 32
 )
 
 type Client struct {
+	Cache      *cache.Store
 	mu         sync.Mutex
 	connection *dbus.Conn
 	socket     net.Conn
@@ -53,9 +57,14 @@ func (c *Client) OpenFD(fd int) error {
 	c.pending = make(chan struct{}, maximumPending)
 	c.mu.Unlock()
 	_ = stream.SetDeadline(time.Now().Add(callTimeout))
-	connection, err := dbus.NewConn(stream)
+	connection, err := dbus.DialUnix(stream.(*net.UnixConn), dbus.WithHandler(cache.NewServer(c.Cache, stream)))
 	if err == nil {
 		err = connection.Auth([]dbus.Auth{dbus.AuthExternal(strconv.Itoa(os.Getuid()))})
+	}
+	if err == nil {
+		if !connection.SupportsUnixFDs() {
+			err = fmt.Errorf("sandbox control: 对端不支持 UNIX_FD")
+		}
 	}
 	if err == nil {
 		err = stream.SetDeadline(time.Time{})
@@ -115,7 +124,7 @@ func (c *Client) Tgkill(ctx context.Context, tgid, tid, signo int32) error {
 	}
 	// P2P 没有 destination,而 Object("", path) 会写入非法空字段。
 	if signo == int32(unix.SIGKILL) {
-		// 会结束代理自身的原始宿主调用不等待回复。实际死亡由 courier/Binder 确认。
+		// 会结束代理自身的原始宿主调用不等待回复。实际死亡由原生连接/Binder 确认。
 		message.Flags |= dbus.FlagNoReplyExpected
 		return connection.SendWithContext(ctx, message, nil).Err
 	}
@@ -153,4 +162,69 @@ func (c *Client) Close() error {
 		return socket.Close()
 	}
 	return nil
+}
+
+// DeliverMappingFD borrows the caller's file until the receiver acknowledges its
+// own descriptor. The original mmap FD value is identity, not a request serial.
+func (c *Client) DeliverMappingFD(ctx context.Context, sourceFD uint64, fd int) error {
+	owned, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	file := os.NewFile(uintptr(owned), "mapping-delivery")
+	defer file.Close()
+	c.mu.Lock()
+	connection, socket := c.connection, c.socket
+	c.mu.Unlock()
+	if connection == nil {
+		return dbus.ErrClosed
+	}
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := socket.SetWriteDeadline(time.Now().Add(callTimeout)); err != nil {
+		return err
+	}
+	message := &dbus.Message{
+		Type: dbus.TypeMethodCall,
+		Headers: map[dbus.HeaderField]dbus.Variant{
+			dbus.FieldPath:      dbus.MakeVariant(objectPath),
+			dbus.FieldInterface: dbus.MakeVariant(interfaceName),
+			dbus.FieldMember:    dbus.MakeVariant("DeliverMappingFd"),
+			dbus.FieldSignature: dbus.MakeVariant(dbus.SignatureOf(sourceFD, dbus.UnixFD(owned))),
+		},
+		Body: []any{sourceFD, dbus.UnixFD(owned)},
+	}
+	call := <-connection.SendWithContext(ctx, message, nil).Done
+	if call.Err != nil {
+		// Acceptance is unknown. Do not leave a descriptor for a later mmap.
+		_ = c.Close()
+		return call.Err
+	}
+	var errno int32
+	if err := call.Store(&errno); err != nil {
+		_ = c.Close()
+		return err
+	}
+	if errno != 0 {
+		_ = c.Close()
+		if errno < 0 || errno > 4095 {
+			return fmt.Errorf("mapping delivery: invalid errno %d", errno)
+		}
+		return unix.Errno(errno)
+	}
+	return nil
+}
+
+func (c *Client) Done() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.connection != nil {
+		return c.connection.Context().Done()
+	}
+	done := make(chan struct{})
+	close(done)
+	return done
 }

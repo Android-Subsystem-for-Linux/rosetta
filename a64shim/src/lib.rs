@@ -23,21 +23,6 @@ pub enum ShimError {
     Message(String),
 }
 
-/// 宿主只交付缓存 FD。回调实现留在 Kotlin,跨进程传 Supervisor Binder。
-#[uniffi::export(with_foreign)]
-pub trait CacheHost: Send + Sync {
-    fn open_cache_read(&self, key: CacheReference) -> i32;
-    fn open_cache_write(&self, key: CacheReference) -> i32;
-}
-
-#[derive(Clone, uniffi::Record)]
-pub struct CacheReference {
-    pub translator: String,
-    pub configuration: String,
-    pub source: String,
-    pub page_offset: u16,
-}
-
 /// 原生对象留在 executor 进程。跨进程只传它的 ISandbox Binder
 /// 代理,不会将 Rust 指针或堆对象编组到其他进程。
 #[derive(uniffi::Object)]
@@ -57,7 +42,6 @@ impl Executor {
         config: runtime::bootstrap::Bootstrap,
         fds: Vec<i32>,
         trusted_uid: u32,
-        cache_host: std::sync::Arc<dyn CacheHost>,
     ) -> Result<std::sync::Arc<Self>, ShimError> {
         let mut attached = EXECUTOR_ATTACHED.lock().expect("执行端引导锁损坏");
         if *attached {
@@ -66,7 +50,7 @@ impl Executor {
                 "同一执行进程只能引导一个地址空间".into(),
             ));
         }
-        let engine = runtime::engine::Engine::attach_hosted(config, fds, trusted_uid, cache_host)
+        let engine = runtime::engine::Engine::attach_hosted(config, fds, trusted_uid)
             .map_err(|error| ShimError::Message(error.to_string()))?;
         *attached = true;
         Ok(std::sync::Arc::new(Self { engine }))

@@ -1,16 +1,16 @@
-# 文档索引
+# 目标文档
 
-- [当前重构计划](a64shim-v2-dbt-plan.md)：纯 Rust DBT、systrap 接缝与统一验收。
-- [历史恢复与接续记录](dbt-continuation.md)：原会话备份、当前源码、编译结果及未完成事项。
-- [架构说明](architecture.md)：Go、Kotlin、Rust 的职责与进程接线。
-- [迁移与验收](migration.md)：工程边界、构建和 arm64 baseline 标准。
-- [平台兼容边界](platform-compatibility.md)：systrap 与 Android worker 的已验证差异和待决问题。
-- [Gum 历史研究记录](gum-status.md)：原引擎的历史证据,不作为新 DBT 的运行验收。
-- [Stalker 入口验证](stalker-entry.md)：完整现场、缓存、异常与中断探针。
-- [worker 出生与会合](spawn.md)：Kotlin 槽位与 Go/Rust 进程身份的边界。
-- [文件描述符传递](fd-transfer.md)：控制 RPC 与有序映射通道。
-- [注册与发现](registration-discovery.md)：成员流、编排者更替和容器状态。
-- [OCI 容器接入](oci.md)：标准配置与 gateway 控制面。
-- [sentry 内核装配](kernel-boot.md)：gVisor Kernel、gofer 和 OCI 生命周期。
+先读 [架构总览](target-architecture.md)，再读 [身份与权限](process-boundaries.md) 和 [AIDL](aidl-architecture.md)。
 
-- [DBT 原始需求对账](dbt-requirements.md)：原文来源、后续覆盖、完整范围与完成依据。
+| 主题 | 页面 |
+|---|---|
+| 进程职责 | [总览](target-architecture.md) |
+| 固定身份、信任与能力 | [身份边界](process-boundaries.md)、[AIDL](aidl-architecture.md) |
+| 管理与认养 | [Supervisor](supervisor-kotlin.md)、[生命周期](worker-lifecycle.md) |
+| 一次性工具、内存后端 | [内存探测](startup-memory.md) |
+| 缓存接口与内容 | [D-Bus](cache-dbus-protocol.md)、[XML](cache-introspection.xml)、[FD](cache-fd.md)、[存储](cache-storage.md) |
+| 共享库 | [Room 数据库](supervisor-database.md) |
+| 原生执行协议 | [映射 FD](mapping-fd.md)、[DBT](dbt-execution.md)、[systrap 约束](systrap-audit.md) |
+| 宿主兼容 | [statx/fstat、membarrier、多段写](host-compatibility.md) |
+| 收敛与验收 | [交付要求](implementation-review.md)、[删除范围](cleanup-files.md)、[验收](acceptance.md) |
+| 技术依据 | [设计参考](cache-source-study.md)、[原始 systrap 差分](systrap-upstream.diff) |

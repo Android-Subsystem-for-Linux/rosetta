@@ -32,10 +32,16 @@ def main():
     def call(*command):
         return subprocess.check_output([*adb, *command], text=True, stderr=subprocess.STDOUT).strip()
 
+    try:
+        page_size = int(call("shell", "getconf PAGESIZE"))
+    except subprocess.CalledProcessError:
+        smaps = call("shell", "cat /proc/self/smaps")
+        page_size = next(int(line.split()[1]) * 1024 for line in smaps.splitlines()
+                         if line.startswith("KernelPageSize:"))
     environment = {
         "serial": args.serial,
         "abi": call("shell", "getprop ro.product.cpu.abi"),
-        "page_size": int(call("shell", "getconf PAGESIZE")),
+        "page_size": page_size,
         "sdk": call("shell", "getprop ro.build.version.sdk"),
     }
     if environment["abi"] != "arm64-v8a" or environment["page_size"] != 4096:

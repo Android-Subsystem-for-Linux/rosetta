@@ -1,6 +1,6 @@
 //go:build android && arm64
 
-// Package host 把 gVisor 地址空间请求经 ISentrySession 接到 supervisor。
+// Package host 把 gVisor 地址空间请求经 ISentryHost 接到 supervisor。
 // 容量延迟学习:首个 attach 的实际容量成为本 sentry 的逻辑上限,
 // 后续实例的容量不得低于它(拒绝并拆除)。
 package host
@@ -9,12 +9,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 
+	"github.com/LukeXeon/rosetta/core/pkg/workers/cache"
 	"github.com/LukeXeon/rosetta/core/pkg/workers/control"
 	"github.com/LukeXeon/rosetta/core/pkg/workers/proxy"
 	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/log"
+	"gvisor.dev/gvisor/pkg/memutil"
+	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 )
 
 // NativeThreadPoolSize 为每个执行进程准备独立的原生线程池。至少两个
@@ -31,11 +38,15 @@ func NativeThreadPoolSize() int {
 }
 
 type Host struct {
-	containerID string
+	cache *cache.Store
 
-	mu      sync.Mutex
-	session proxy.SentrySessionProxy
-	limit   uint64
+	mu           sync.Mutex
+	session      proxy.SentryHostProxy
+	platform     proxy.HostPlatformProxy
+	limit        uint64
+	memoryRoot   string
+	backendKnown bool
+	diskBacked   bool
 }
 
 // GoferSource 是一个文件服务挂载源(根或 bind;对齐 AIDL MountSpec)。
@@ -44,28 +55,122 @@ type GoferSource struct {
 	ReadOnly bool   `json:"readOnly"`
 }
 
-func New(containerID string, session proxy.SentrySessionProxy) (*Host, error) {
-	if containerID == "" || session == nil {
+func New(containerID, cacheRoot, dbFile string, session proxy.SentryHostProxy, platform proxy.HostPlatformProxy, backend int) (*Host, error) {
+	if containerID == "" || session == nil || platform == nil || backend < -1 || backend > 1 {
 		return nil, fmt.Errorf("host: 容器或 session 缺失")
 	}
-	return &Host{containerID: containerID, session: session}, nil
+	store, err := cache.Open(dbFile, cacheRoot, containerID)
+	if err != nil {
+		log.Warningf("sentry: native cache unavailable: %v", err)
+	}
+	return &Host{session: session, platform: platform, cache: store, memoryRoot: filepath.Join(cacheRoot, "memory"), backendKnown: backend >= 0, diskBacked: backend == 1}, nil
 }
 
-// SwapSession 换入新 session(supervisor 重启后的认养路径);
-// 在途 Attach 取会话时快照,新旧会话不混用。
-func (h *Host) SwapSession(session proxy.SentrySessionProxy) {
+func (h *Host) backingFile(name string, disk bool) (*os.File, error) {
+	if !disk {
+		fd, err := memutil.CreateMemFD(name, linux.MFD_CLOEXEC)
+		if err != nil {
+			return nil, err
+		}
+		return os.NewFile(uintptr(fd), name), nil
+	}
+	if err := os.MkdirAll(h.memoryRoot, 0700); err != nil {
+		return nil, err
+	}
+	file, err := os.CreateTemp(h.memoryRoot, "."+name+"-")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Remove(file.Name()); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+// SelectMemoryBackend supplies a normal-process memfd only when bootstrap has
+// no cached capability. The global operation owns its isolated receiver lifetime.
+func (h *Host) SelectMemoryBackend() error {
 	h.mu.Lock()
-	h.session = session
+	if h.backendKnown {
+		h.mu.Unlock()
+		return nil
+	}
+	platform := h.platform
+	h.mu.Unlock()
+	file, err := h.backingFile("memory-probe", false)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if err := file.Truncate(4096); err != nil {
+		return err
+	}
+	if _, err := file.WriteAt([]byte{0x4d, 0}, 0); err != nil {
+		return err
+	}
+	backend, err := platform.ResolveMemoryBackend(int64(file.Fd()))
+	if err != nil {
+		return err
+	}
+	if backend != 0 && backend != 1 {
+		return fmt.Errorf("invalid memory backend %d", backend)
+	}
+	h.mu.Lock()
+	h.diskBacked, h.backendKnown = backend == 1, true
+	h.mu.Unlock()
+	log.Infof("sentry: isolated shared memory backend disk=%v", backend == 1)
+	return nil
+}
+
+func (h *Host) MemoryBackend() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.backendKnown {
+		return -1
+	}
+	if h.diskBacked {
+		return 1
+	}
+	return 0
+}
+
+func (h *Host) NewMemoryFile(name string) (*pgalloc.MemoryFile, error) {
+	if !h.backendKnown {
+		return nil, fmt.Errorf("shared memory backend not selected")
+	}
+	file, err := h.backingFile(name, h.diskBacked)
+	if err != nil {
+		return nil, err
+	}
+	memory, err := pgalloc.NewMemoryFile(file, pgalloc.MemoryFileOpts{DiskBackedFile: h.diskBacked})
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	return memory, nil
+}
+
+// SwapHost 换入新 host/platform(supervisor 重启后的认养路径);
+// 在途 Attach 取会话时快照,新旧会话不混用。
+func (h *Host) SwapHost(session proxy.SentryHostProxy, platform proxy.HostPlatformProxy) {
+	h.mu.Lock()
+	h.session, h.platform = session, platform
 	h.mu.Unlock()
 }
 
-func (h *Host) sessionSnapshot() proxy.SentrySessionProxy {
+func (h *Host) sessionSnapshot() proxy.SentryHostProxy {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.session
 }
 
-func (h *Host) Stop(ctx context.Context) error { return nil }
+func (h *Host) Stop(ctx context.Context) error {
+	if h.cache != nil {
+		return h.cache.Close()
+	}
+	return nil
+}
 
 // LogicalCapacity 在首个实际地址空间建立后确定,后续 fork 沿用。
 func (h *Host) LogicalCapacity() uint64 {
@@ -93,17 +198,13 @@ func (a *Attachment) Close() error {
 	return a.closeErr
 }
 
-// Check 兼容旧接口;executor 死亡经 linkToDeath 由 Kotlin 传导,
-// 平台不需要主动探活。
-func (a *Attachment) Check(ctx context.Context) error { return nil }
-
-// Attach 交付 systrap 共享页和有序 FD 通道。首个实例的实际容量成为
+// Attach 引导共享页与 native D-Bus。首个实例的实际容量成为
 // 逻辑上限(延迟学习,不再有 PrepareInitial 预拉);后续实例容量
 // 须覆盖同一上限。
 //
 // 宿主回执已使用 supervisor 事务确定的容器容量;物理窗口可以更大。
 // 首次并发创建也必须回报相同的逻辑承诺,这里只锁本地容量发布。
-func (h *Host) Attach(ctx context.Context, config *proxy.ExecutorConfig, memoryFileFD, courierFD int) (*Attachment, error) {
+func (h *Host) Attach(ctx context.Context, config *proxy.ExecutorConfig, memoryFileFD int) (*Attachment, error) {
 	// 超时由 supervisor 侧看门狗承担(session 同步调用)。
 	sockets, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
@@ -115,7 +216,7 @@ func (h *Host) Attach(ctx context.Context, config *proxy.ExecutorConfig, memoryF
 			unix.Close(clientFD)
 		}
 	}()
-	space, err := h.sessionSnapshot().SpawnAddressSpace(config, int64(memoryFileFD), int64(courierFD), int64(sockets[1]))
+	space, err := h.sessionSnapshot().SpawnAddressSpace(config, int64(memoryFileFD), int64(sockets[1]))
 	unix.Close(sockets[1])
 	if err != nil {
 		return nil, err
@@ -139,7 +240,7 @@ func (h *Host) Attach(ctx context.Context, config *proxy.ExecutorConfig, memoryF
 		_ = space.Detach()
 		return nil, fmt.Errorf("host: 新 executor 的逻辑容量 %d 小于已承诺上限 %d", capacity, limit)
 	}
-	client := new(control.Client)
+	client := &control.Client{Cache: h.cache}
 	fd := clientFD
 	clientFD = -1 // OpenFD 无论成功失败都接管所有权。
 	if err := client.OpenFD(fd); err != nil {
@@ -164,5 +265,11 @@ func (a *Attachment) Tgkill(tgid, tid, signo int32) error {
 	return a.control.Tgkill(context.Background(), tgid, tid, signo)
 }
 
-// 只有 courier HUP 已确认原进程死亡后才关闭持有的控制端点。
+// 控制连接在执行线程停止后关闭，断线由原版等待者的 watcher 接收。
 func (a *Attachment) CloseControl() { _ = a.control.Close() }
+
+func (a *Attachment) DeliverMappingFD(sourceFD uint64, fd int) error {
+	return a.control.DeliverMappingFD(context.Background(), sourceFD, fd)
+}
+
+func (a *Attachment) Done() <-chan struct{} { return a.control.Done() }

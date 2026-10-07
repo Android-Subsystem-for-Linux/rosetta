@@ -282,10 +282,23 @@ fn compile_impl(pc: GuestPc, words: &[u32], entry: EntryContract, geometry: Geom
     } else {
         for instruction in &instructions {
             if let Some(label) = compiler.internal.get(&instruction.pc).copied() {
+                let checked_backedge = (check_source && compiler.back_targets.contains(&instruction.pc))
+                    .then(|| compiler.code.label());
+                if let Some(body) = checked_backedge {
+                    // 顺序进入已核对的块无需再退出；只有内部跳回走检查。
+                    compiler.code.branch(body);
+                }
                 compiler.code.bind(label);
                 if compiler.back_targets.contains(&instruction.pc) {
-                    compiler.region_poll(GuestPc(instruction.pc));
+                    if check_source {
+                        compiler.aliases.leave(&mut compiler.code);
+                        compiler.requested(GuestPc(instruction.pc), ContractId(0));
+                        compiler.runtime(RuntimeSymbol::SourceCheck);
+                    } else {
+                        compiler.region_poll(GuestPc(instruction.pc));
+                    }
                 }
+                if let Some(body) = checked_backedge { compiler.code.bind(body); }
                 // 每个内部目标都可能有多个前驱,不借用线性扫描的钉状态。
                 compiler.pin = None;
             }
@@ -397,6 +410,7 @@ fn is_self_loop(pc: GuestPc, instructions: &[Decoded]) -> bool {
 
 /// 对块里出现的引擎寄存器一次性重命名。被替代的普通寄存器在块首落
 /// 私有槽,块尾恢复;没有用到引擎寄存器的块不产生保存/恢复指令。
+#[derive(Clone)]
 struct Aliases {
     map: [Reg; 32],
     pairs: Vec<(Reg, Reg)>,
@@ -737,14 +751,37 @@ struct Compiler {
 }
 
 impl Compiler {
+    fn loop_end_pin(&self, instructions: &[Decoded], pin: Option<Base>) -> Result<(Option<Base>, usize), CompileError> {
+        // 用真正的发射规则求循环出口状态;不另维护一份 clobber/写回规则。
+        let mut trial = Self {
+            code: Encoder::new(), literals: Vec::new(), relocations: Vec::new(),
+            recipes: Vec::new(), exits: Vec::new(), entry: self.entry, pin,
+            aliases: self.aliases.clone(), pc: self.pc, geometry: self.geometry,
+            region_end: self.region_end, internal: BTreeMap::new(), back_targets: BTreeSet::new(),
+        };
+        for instruction in &instructions[..instructions.len() - 1] {
+            trial.aliases.begin_instruction(&mut trial.code, instruction)?;
+            trial.instruction(instruction)?;
+            trial.aliases.finish_instruction(&mut trial.code);
+        }
+        Ok((trial.pin, trial.code.offset()))
+    }
     /// 两次逻辑迭代共用一次区域寄存器准备。每次条件判断仍发生在
     /// 原 PC,任意一次可正常退出;每两次迭代轮询一次,不省略中断。
     fn self_loop(&mut self, instructions: &[Decoded]) -> Result<(), CompileError> {
         let last = instructions.last().ok_or(CompileError::Input)?;
+        let seed = if self.aliases.vectors.is_none() && instructions.iter().any(|instruction|
+            matches!(instruction.action, Action::Memory(memory) if matches!(memory.base, Base::Gpr(_)))) {
+            let (candidate, ordinary_bytes) = self.loop_end_pin(instructions, None)?;
+            if let Some(base) = candidate {
+                let (end, seeded_bytes) = self.loop_end_pin(instructions, Some(base))?;
+                (end == Some(base) && seeded_bytes < ordinary_bytes).then_some(base)
+            } else { None }
+        } else { None };
+        if let Some(base) = seed { self.pin(base); } else { self.pin = None; }
         let head = self.code.label();
         self.code.bind(head);
         self.region_poll(self.pc);
-        self.pin = None;
         for iteration in 0..2 {
             for instruction in &instructions[..instructions.len() - 1] {
                 self.aliases
@@ -800,6 +837,7 @@ impl Compiler {
             // 第一轮的退出代码只在 false 路径执行。true 路径继续
             // 使用同一份别名分配;其静态 pin 仍由第一轮体决定。
         }
+        debug_assert!(seed.is_none() || self.pin == seed, "循环出口地址钉与入口不一致");
         Ok(())
     }
     fn region_branch(&mut self, instruction: &Decoded) -> Result<(), CompileError> {
@@ -1158,11 +1196,10 @@ impl Compiler {
                 let start = self.code.offset();
                 self.code.raw(instruction.word);
                 self.memory_site(instruction, start, false);
-                // 下一条指令须从当前源码重新选择入口,不能沿用已经
-                // 融合进本块的旧指令。复用执行端已有的精确源码校验。
+                // 下一条指令及其同页直连目标须重新选择本地入口。
                 self.boundary(
                     GuestPc(instruction.pc + 4),
-                    RuntimeSymbol::SourceCheck,
+                    RuntimeSymbol::InstructionSync,
                     ExitTarget::Direct(GuestPc(instruction.pc + 4)),
                 );
             }
@@ -1295,10 +1332,13 @@ impl Compiler {
                 contract: ContractId(0),
             },
         );
+        // 在调用端取得当前入口。返回端沿用执行闸和 task 代号,
+        // 避免再次追踪槽地址;未准备的入口仍由间接慢路径处理。
+        self.code.acquire64(Reg::LR, Reg::LR);
         self.code.store64(
             Reg::LR,
             Base::Gpr(Reg::X17),
-            crate::abi::context_cache::RETURN_SLOT,
+            crate::abi::context_cache::RETURN_ENTRY,
         );
         self.guest_constant(Reg::LR, next.0);
         if self.pin == Some(Base::Gpr(Reg::LR)) {
@@ -1344,8 +1384,26 @@ impl Compiler {
         // 四路 task 提示优先于 radix。EOR/CBNZ 不改变 NZCV,只用
         // canonical 的两个临时寄存器。暂停后的入场先按代号清空提示,
         // 所以命中也遵守执行闸/完整入口的失效和线程迁移契约。
-        self.indirect_target(reg, deferred);
-        if returning {
+        let paired_hint = deferred && !ENGINE_REGS.contains(&reg);
+        if !paired_hint { self.indirect_target(reg, deferred); }
+        if returning && paired_hint {
+            let fallback = self.code.label();
+            self.code
+                .load64(Reg::X16, Base::Gpr(ANCHOR), tlb::CONTEXT_CACHE);
+            // 返回 PC 和 native 入口相邻、由同一 task 写入。当前执行
+            // 闸保护入口生命周期;代号改变先清除全部 task 提示。
+            self.code.load_pair64(
+                Reg::X16,
+                Reg::X17,
+                Reg::X16,
+                crate::abi::context_cache::RETURN_PC,
+            );
+            self.code.xor(Reg::X16, Reg::X16, reg);
+            self.code.zero(Reg::X16, true, true, fallback);
+            self.code.zero(Reg::X17, true, false, fallback);
+            self.code.branch_register(Reg::X17);
+            self.code.bind(fallback);
+        } else if returning {
             let fallback = self.code.label();
             self.code
                 .load64(Reg::X16, Base::Gpr(ANCHOR), tlb::CONTEXT_CACHE);
@@ -1361,10 +1419,8 @@ impl Compiler {
             self.code.load64(
                 Reg::X16,
                 Base::Gpr(Reg::X16),
-                crate::abi::context_cache::RETURN_SLOT,
+                crate::abi::context_cache::RETURN_ENTRY,
             );
-            self.code.zero(Reg::X16, true, false, fallback);
-            self.code.acquire64(Reg::X16, Reg::X16);
             self.code.zero(Reg::X16, true, false, fallback);
             self.code.branch_register(Reg::X16);
             self.code.bind(fallback);
@@ -1374,6 +1430,17 @@ impl Compiler {
             let field = way as u32 * crate::abi::context_cache::ENTRY_BYTES;
             self.code
                 .load64(Reg::X16, Base::Gpr(ANCHOR), tlb::CONTEXT_CACHE);
+            if paired_hint {
+                // 同一 task 的唯一执行者读取相邻 PC/入口；目标仍在
+                // guest 寄存器，不另存 requested_pc，也不改变 NZCV。
+                self.code.load_pair64(Reg::X16, Reg::X17, Reg::X16, field);
+                self.code.xor(Reg::X16, Reg::X16, reg);
+                self.code.zero(Reg::X16, true, true, next);
+                self.code.zero(Reg::X17, true, false, next);
+                self.code.branch_register(Reg::X17);
+                self.code.bind(next);
+                continue;
+            }
             self.code.load64(
                 Reg::X16,
                 Base::Gpr(Reg::X16),
@@ -1569,7 +1636,7 @@ mod tests {
         assert_eq!(emission.exits.len(), 1);
         assert_eq!(emission.exits[0].target, ExitTarget::Direct(GuestPc(0x10004)));
         assert!(!emission.exits[0].linkable);
-        assert!(emission.relocations.iter().any(|relocation| relocation.kind == RelocationKind::Const(Constant::Runtime(RuntimeSymbol::SourceCheck))));
+        assert!(emission.relocations.iter().any(|relocation| relocation.kind == RelocationKind::Const(Constant::Runtime(RuntimeSymbol::InstructionSync))));
         // ISB 自身属于独占进展保证排除的指令,不能跨越它融合。
         assert_eq!(source_words(GuestPc(0x10000), &[0xc85f7c20, 0xd5033fdf, 0xc8027c20]), 2);
         // 数据屏障不引入指令同步的运行时边界。
@@ -1819,6 +1886,25 @@ mod tests {
             .collect();
         assert_eq!(loads.len(), 2);
         assert!(loads[0].end < loads[1].start);
+    }
+    #[test]
+    fn stable_loop_computes_the_address_before_its_backedge_target() {
+        let emission = compile(GuestPc(0x10000),
+            &[0xf9400020, 0x91000400, 0xf9000020, 0x17fffffd],
+            EntryContract::canonical(None), geometry()).unwrap();
+        let mut address = Encoder::new();
+        address.add(Reg::X16, Reg::new(1).unwrap(), Reg::X17);
+        let address = address.finish().unwrap()[0];
+        let positions: Vec<_> = emission.code.iter().enumerate()
+            .filter(|(_, word)| **word == address).map(|(index, _)| index).collect();
+        assert_eq!(positions.len(), 1);
+        let head = emission.code.iter().enumerate().filter_map(|(index, word)| {
+            match isa::decode(*word, index as u64 * 4).action {
+                Action::Branch(Branch::Direct { target, link: false }) if target < index as u64 * 4 => Some(target as usize / 4),
+                _ => None,
+            }
+        }).last().unwrap();
+        assert!(positions[0] < head, "循环内不能重新计算稳定地址");
     }
     #[test]
     fn call_return_uses_a_replaceable_canonical_slot() {

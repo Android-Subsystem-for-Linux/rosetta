@@ -5,19 +5,19 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.os.Binder
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
-import com.github.rosetta.gobind.supervisor.Supervisor_
 import com.github.rosetta.workers.parcel.AttachResult
+import com.github.rosetta.workers.parcel.GoferRuntimeConfig
 import com.github.rosetta.workers.parcel.ExecutorConfig
 import com.github.rosetta.workers.parcel.SpawnParams
 import com.github.rosetta.workers.parcel.WorkerIdentity
 import com.github.rosetta.workers.parcel.WorkerLease
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -31,23 +31,39 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import org.json.JSONArray
+import kotlin.time.Duration.Companion.milliseconds
 
-/** 组件/AMS/Binder 属于 Kotlin。业务身份和不可变实例登记落 Go 台账。 */
+/** 组件/AMS/Binder 属于 Kotlin。业务身份和不可变实例登记落 Kotlin/Room 台账。 */
 class WorkerBindings(private val context: Context) {
-    @Volatile lateinit var supervisor: Supervisor_
-    @Volatile lateinit var supervisorBinder: ISupervisor
+    @Volatile lateinit var supervisor: SupervisorCoordinator
 
     internal class Placement(val kind: String, val slot: Int, val component: Class<out Service>)
-    internal class Endpoint(val binder: IBinder, val identity: () -> WorkerIdentity,
-        val register: (ISupervisor) -> Unit, val role: () -> Any, val stop: () -> Unit)
+    internal sealed interface Endpoint {
+        val binder: IBinder
+        fun stop()
+    }
+    internal class SentryEndpoint(val service: ISentry) : Endpoint {
+        override val binder: IBinder get() = service.asBinder()
+        override fun stop() = service.stop()
+    }
+    internal class GoferEndpoint(val service: IGofer) : Endpoint {
+        override val binder: IBinder get() = service.asBinder()
+        override fun stop() = service.stop()
+    }
+    internal class SandboxEndpoint(val service: ISandbox) : Endpoint {
+        override val binder: IBinder get() = service.asBinder()
+        override fun stop() = service.detach()
+    }
     class Binding internal constructor(val conn: ServiceConnection, internal val endpoint: Endpoint,
-        var proxy: Any, val params: SpawnParams, internal val placement: Placement,
+        val params: SpawnParams, internal val placement: Placement,
         val identity: WorkerIdentity) {
         val workerId get() = params.workerId
         val slot get() = placement.slot
         val pid get() = identity.pid
         val binder get() = endpoint.binder
+        fun sentry(): ISentry = (endpoint as SentryEndpoint).service
+        fun gofer(): IGofer = (endpoint as GoferEndpoint).service
+        fun sandbox(): ISandbox = (endpoint as SandboxEndpoint).service
     }
     private class Pending(val params: SpawnParams, val placement: Placement,
         val connection: ServiceConnection) {
@@ -65,7 +81,6 @@ class WorkerBindings(private val context: Context) {
     private val reservations = mutableMapOf<String, String>()
     private val reservationLock = Any()
     private val recovered = ConcurrentHashMap<String, WorkerIdentity>()
-    private val registered = ConcurrentHashMap<String, WorkerIdentity>()
     private val pending = ConcurrentHashMap<String, Pending>()
     private val bindings = ConcurrentHashMap<String, Binding>()
     private val retiring = ConcurrentHashMap<String, Binding>()
@@ -75,22 +90,18 @@ class WorkerBindings(private val context: Context) {
 
     fun bindingByWorkerId(workerId: String): Binding? = bindings[workerId]
     fun slotOf(workerId: String): Int = placements[workerId]?.slot ?: -1
-    fun leaseOf(binding: Binding, params: SpawnParams) = WorkerLease(binding.binder,
-        binding.placement.component.name, params, binding.pid, binding.identity.uid, binding.identity.instanceId)
+    fun leaseOf(binding: Binding, params: SpawnParams) = WorkerLease(binding.binder, binding.placement.component.name, params)
 
-    fun reserveRecovered(entries: JSONArray) = synchronized(reservationLock) {
-        for (index in 0 until entries.length()) {
-            val e = entries.getJSONObject(index)
-            val component = e.optString("hostBinding")
-            if (component.isEmpty()) continue
-            val placement = byComponent[component] ?: error("未知在役组件 $component")
-            val workerId = e.getString("workerId")
-            check(reservations[component] == null || reservations[component] == workerId)
-            reservations[component] = workerId
-            placements[workerId] = placement
-            recovered[workerId] = WorkerIdentity(workerId, e.getString("requestId"),
-                e.getString("containerId"), e.getString("role"), e.getInt("pid"),
-                e.getInt("uid"), e.getString("instanceId"))
+    fun reserveRecovered(entries: List<SupervisorCoordinator.RecoveryEntry>) = synchronized(reservationLock) {
+        for (entry in entries) {
+            val worker = entry.worker
+            if (worker.hostBinding.isEmpty()) continue
+            val placement = byComponent[worker.hostBinding] ?: error("未知在役组件 ${worker.hostBinding}")
+            check(reservations[worker.hostBinding] == null || reservations[worker.hostBinding] == worker.workerId)
+            reservations[worker.hostBinding] = worker.workerId
+            placements[worker.workerId] = placement
+            recovered[worker.workerId] = WorkerIdentity(worker.workerId, worker.requestId,
+                worker.containerId, worker.role, worker.pid, worker.uid, worker.instanceId)
         }
     }
 
@@ -111,41 +122,19 @@ class WorkerBindings(private val context: Context) {
         placements.remove(workerId)?.let { placement ->
             if (reservations[placement.component.name] == workerId) reservations.remove(placement.component.name)
         }
-        registered.remove(workerId)
         recovered.remove(workerId)
     }
 
-    /** 必须由 ISupervisor 入向 Binder 线程直接调用,不能先切协程。 */
-    fun registerIdentity(kind: String, identity: WorkerIdentity, binder: IBinder) {
-        val uid = Binder.getCallingUid()
-        val pid = Binder.getCallingPid()
-        val attempt = pending[identity.workerId] ?: error("实例没有待登记的宿主绑定")
-        check(attempt.placement.kind == kind && attempt.binder.get() == binder && !attempt.cancelled.get())
-        val p = attempt.params
-        check(identity.workerId == p.workerId && identity.requestId == p.requestId &&
-            identity.containerId == p.containerId && identity.role == p.role)
-        check(identity.pid == pid && identity.uid == uid && pid > 0) { "自报身份与 Binder 驱动不符" }
-        if (kind == "system") check(uid == Process.myUid())
-        else check(uid / 100000 == Process.myUid() / 100000 && uid % 100000 in 90000..99999) {
-            "Sandbox 必须具有真实 isolated UID"
-        }
-        recovered[p.workerId]?.let { check(it == identity) { "不能由新实例认养旧 worker" } }
-        supervisor.registerWorkerIdentity(p.workerId, p.requestId, p.containerId, p.role,
-            identity.instanceId, kind, uid.toLong(), pid.toLong())
-        registered[p.workerId] = identity.copy(uid = uid, pid = pid)
-        Log.i("WorkerBindings", "登记 $kind worker=${p.workerId} uid=$uid pid=$pid instance=${identity.instanceId}")
+    private fun endpoint(binder: IBinder, role: String): Endpoint = when (role) {
+        SpawnParams.ROLE_SENTRY -> SentryEndpoint(ISentry.Stub.asInterface(binder))
+        SpawnParams.ROLE_GOFER -> GoferEndpoint(IGofer.Stub.asInterface(binder))
+        SpawnParams.ROLE_EXECUTOR -> SandboxEndpoint(ISandbox.Stub.asInterface(binder))
+        else -> error("未知 Worker 角色 $role")
     }
 
-    private fun endpoint(binder: IBinder, kind: String): Endpoint = if (kind == "sandbox") {
-        val sandbox = ISandbox.Stub.asInterface(binder)
-        Endpoint(binder, sandbox::identity, sandbox::register, { sandbox }, sandbox::detach)
-    } else {
-        val system = ISystem.Stub.asInterface(binder)
-        Endpoint(binder, system::identity, system::register, { system.role() }, system::stop)
-    }
-
-    fun bindWorkerLocal(params: SpawnParams, existing: String? = null): Binding = runBlocking {
+    fun bindWorkerLocal(params: SpawnParams, existing: String? = null, expectedBinder: IBinder? = null): Binding = runBlocking {
         bindings[params.workerId]?.let { return@runBlocking it }
+        check(existing == null || params.role != SpawnParams.ROLE_EXECUTOR || expectedBinder != null) { "Sandbox 认养必须接续可信 sentry 的原引用" }
         val placement = reserve(params, existing)
         val ready = CompletableDeferred<IBinder>()
         lateinit var attempt: Pending
@@ -174,17 +163,24 @@ class WorkerBindings(private val context: Context) {
             val flags = Context.BIND_IMPORTANT or if (existing.isNullOrEmpty()) Context.BIND_AUTO_CREATE else 0
             bound = context.bindService(intent, connection, flags)
             check(bound) { "bindService 被拒" }
-            val binder = withTimeout(15_000) { ready.await() }
-            val remote = endpoint(binder, placement.kind)
-            remote.register(supervisorBinder)
-            val identity = registered[params.workerId] ?: error("实例未完成驱动身份登记")
-            check(remote.identity() == identity)
-            val proxy = if (placement.kind == "sandbox") remote.role() else when (params.role) {
-                SpawnParams.ROLE_SENTRY -> ISentry.Stub.asInterface(remote.role() as IBinder)
-                SpawnParams.ROLE_GOFER -> IGofer.Stub.asInterface(remote.role() as IBinder)
-                else -> error("System 未知角色")
+            val binder = withTimeout(15_000.milliseconds) { ready.await() }
+            val remote = endpoint(binder, params.role)
+            if (expectedBinder != null) check(binder == expectedBinder) { "不能用替代实例认养原进程" }
+            val identity = when (remote) {
+                is SentryEndpoint -> remote.service.describeProcess()
+                is GoferEndpoint -> remote.service.describeProcess()
+                is SandboxEndpoint -> WorkerIdentity(params.workerId, params.requestId, params.containerId,
+                    params.role, recovered[params.workerId]?.pid ?: 0, -1, params.requestId)
             }
-            val binding = Binding(connection, remote, proxy, params, placement, identity)
+            check(identity.workerId == params.workerId && identity.requestId == params.requestId &&
+                identity.containerId == params.containerId && identity.role == params.role) { "启动描述不符" }
+            if (placement.kind == "system") {
+                check(identity.uid == Process.myUid() && identity.pid > 0)
+                recovered[params.workerId]?.let { check(it == identity) { "新进程不能替代原 system 实例" } }
+            }
+            supervisor.recordWorkerInstance(placement.kind, identity)
+            if (remote is GoferEndpoint && existing == null) remote.service.initialize(GoferRuntimeConfig(File(context.dataDir, "databases/rosetta.db").absolutePath))
+            val binding = Binding(connection, remote, params, placement, identity)
             created = binding
             bindings[params.workerId] = binding
             binder.linkToDeath({ finishRetirement(binding) }, 0)
@@ -205,10 +201,34 @@ class WorkerBindings(private val context: Context) {
         }
     }
 
+    /** Orphan cleanup grants no identity or running-resource authority. */
+    internal fun retireRecoveredWorker(params: SpawnParams, component: String) = runBlocking {
+        val placement = placements[params.workerId] ?: return@runBlocking
+        check(placement.component.name == component)
+        val ready = CompletableDeferred<IBinder>()
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) { ready.complete(binder) }
+            override fun onServiceDisconnected(name: ComponentName) {}
+            override fun onNullBinding(name: ComponentName) { ready.completeExceptionally(IllegalStateException("实例不存在")) }
+            override fun onBindingDied(name: ComponentName) { ready.completeExceptionally(IllegalStateException("实例已死")) }
+        }
+        val intent = Intent(context, placement.component).putExtra(EXTRA_SPAWN_PARAMS, params)
+        val bound = context.bindService(intent, connection, Context.BIND_IMPORTANT)
+        if (!bound) { release(params.workerId); return@runBlocking }
+        var binder: IBinder? = null
+        val dead = CompletableDeferred<Unit>()
+        try {
+            binder = withTimeout(5_000.milliseconds) { ready.await() }
+            binder.linkToDeath({ dead.complete(Unit) }, 0)
+            runCatching { endpoint(binder, params.role).stop() }
+        } finally { context.unbindService(connection) }
+        if (binder.isBinderAlive) withTimeout(5_000.milliseconds) { dead.await() }
+        release(params.workerId)
+    }
+
     private fun finishPending(attempt: Pending) {
         if (attempt.binder.get()?.isBinderAlive == true) return
         if (!pending.remove(attempt.params.workerId, attempt)) return
-        registered[attempt.params.workerId]?.let { supervisor.cacheReaderDied(it.instanceId) }
         runCatching { context.unbindService(attempt.connection) }
         release(attempt.params.workerId)
     }
@@ -218,7 +238,7 @@ class WorkerBindings(private val context: Context) {
         if (!attempt.retiring.compareAndSet(false, true)) return
         scope.launch {
             runCatching { binder.linkToDeath({ finishPending(attempt) }, 0) }
-            runCatching { endpoint(binder, attempt.placement.kind).stop() }
+            runCatching { endpoint(binder, attempt.params.role).stop() }
             runCatching { context.unbindService(attempt.connection) }
             if (!binder.isBinderAlive) finishPending(attempt)
         }
@@ -232,11 +252,11 @@ class WorkerBindings(private val context: Context) {
         // 先撤销 sentry 持有的 AMS 子绑定;isolated 不依赖跨 UID killProcess。
         runCatching {
             val parent = supervisor.parentWorkerID(workerId)
-            (bindings[parent]?.proxy as? ISentry)?.releaseChild(workerId)
+            (bindings[parent]?.endpoint as? SentryEndpoint)?.service?.releaseChild(workerId)
         }
         runCatching { binding.endpoint.stop() }
         runCatching { context.unbindService(binding.conn) }
-        if (binding.identity.uid == Process.myUid() && binding.binder.isBinderAlive) Process.killProcess(binding.pid)
+        if (binding.placement.kind == "system" && binding.binder.isBinderAlive) Process.killProcess(binding.pid)
         supervisor.markWorkerDead(workerId)
         if (!binding.binder.isBinderAlive) finishRetirement(binding)
         else if (binding.placement.kind == "sandbox") scope.launch {
@@ -248,32 +268,64 @@ class WorkerBindings(private val context: Context) {
         }
     }
 
+    /** A dead ledger row is insufficient: retain the actual Binder references
+     * until all old producers have terminated, including late pending binds. */
+    fun stopContainerWorkers(containerId: String, root: Binding?) = runBlocking {
+        withTimeout(20_000.milliseconds) {
+            val observed = mutableMapOf<String, IBinder>()
+            root?.let { observed[it.workerId] = it.binder }
+            (bindings.values + retiring.values).filter { it.params.containerId == containerId }
+                .forEach { observed[it.workerId] = it.binder }
+            pending.values.filter { it.params.containerId == containerId }.forEach { attempt ->
+                attempt.binder.get()?.let { observed[attempt.params.workerId] = it }
+            }
+            val stopping = mutableSetOf<String>()
+            root?.let { scope.launch { killWorker(it.workerId) } }
+            while (true) {
+                val active = (bindings.values + retiring.values)
+                    .filter { it.params.containerId == containerId }
+                val starting = pending.values.filter { it.params.containerId == containerId }
+                active.forEach { observed[it.workerId] = it.binder }
+                starting.forEach { attempt ->
+                    attempt.binder.get()?.let { observed[attempt.params.workerId] = it }
+                    attempt.cancelled.set(true)
+                    retirePending(attempt)
+                }
+                active.forEach { binding ->
+                    if (stopping.add(binding.workerId)) scope.launch { killWorker(binding.workerId) }
+                }
+                if (starting.isEmpty() && active.none { it.binder.isBinderAlive } &&
+                    observed.values.none { it.isBinderAlive }) break
+                delay(20)
+            }
+        }
+    }
+
     private fun finishRetirement(binding: Binding) {
+        if (binding.binder.isBinderAlive) return
         val live = bindings.remove(binding.workerId, binding)
         val dead = retiring.remove(binding.workerId, binding)
         if (!live && !dead) return
         supervisor.markWorkerDead(binding.workerId)
-        supervisor.cacheReaderDied(binding.identity.instanceId)
         runCatching { context.unbindService(binding.conn) }
         release(binding.workerId)
         handler.post {
             runCatching {
-                val peers = JSONArray(supervisor.deathPeers(binding.workerId))
-                for (index in 0 until peers.length()) killWorker(peers.getString(index))
+                supervisor.deathPeers(binding.workerId).forEach { killWorker(it) }
             }
         }
     }
 
     internal fun <T> withWatchdog(workerId: String, timeoutMs: Long = 30_000, block: () -> T): T = runBlocking {
         val job = async(Dispatchers.IO) { block() }
-        try { withTimeout(timeoutMs) { job.await() } }
+        try { withTimeout(timeoutMs.milliseconds) { job.await() } }
         catch (error: Throwable) { killWorker(workerId); throw error }
     }
 
     internal fun attachAddressSpace(proxy: ISandbox, config: ExecutorConfig, fds: LongArray): AttachResult {
-        require(fds.size == 3)
+        require(fds.size == 2)
         val parcels = fds.map { ParcelFileDescriptor.adoptFd(it.toInt()) }
-        try { return proxy.attach(config, parcels[0], parcels[1], parcels[2]) }
+        try { return proxy.attach(config, parcels[0], parcels[1]) }
         finally { parcels.forEach { runCatching { it.close() } } }
     }
 

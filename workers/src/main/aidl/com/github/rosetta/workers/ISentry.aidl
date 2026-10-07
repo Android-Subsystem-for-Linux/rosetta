@@ -1,30 +1,23 @@
-/* sentry 角色对象(sentry worker 宿主;onBind 返回;被 IContainer 转发)。 */
 package com.github.rosetta.workers;
-
 import android.os.ParcelFileDescriptor;
 import com.github.rosetta.workers.IExecSession;
-import com.github.rosetta.workers.ISentrySession;
+import com.github.rosetta.workers.ISentryHost;
+import com.github.rosetta.workers.IHostPlatform;
+import com.github.rosetta.workers.parcel.WorkerIdentity;
+import com.github.rosetta.workers.parcel.SentryRuntimeConfig;
 import com.github.rosetta.workers.parcel.SentryState;
-
+import com.github.rosetta.workers.parcel.WorkerLease;
 interface ISentry {
-    /* 唯一握手。首启:按 SpawnParams.specJson 建内核运行时(原
-     * StageContainer 语义;gofer 源由 spec 派生,经 session.spawnGofer
-     * 拉起);重认养:校验 workerId、换 session、回报当前状态。 */
-    SentryState attach(in ISentrySession session);
-
-    /* 启动容器 init;stdio 落位(原 StageContainer 认领 3 fd 的语义)。 */
+    WorkerIdentity describeProcess();
+    SentryState initialize(in SentryRuntimeConfig bootstrap, in ISentryHost host, in IHostPlatform platform);
+    SentryState reconnectHost(in ISentryHost host, in IHostPlatform platform);
+    List<WorkerLease> childBindings();
     void start(in ParcelFileDescriptor[] stdio);
-
-    /* 内核容器操作直通。 */
     void pause();
     void resume();
     void signal(int signo, boolean all);
-    void stop();
+    oneway void stop();
     oneway void releaseChild(String workerId);
-
-    /* 内核侧真相;supervisor 恢复对账/reconcile 用。 */
     SentryState state();
-
-    /* 进容器执行;session 在 sentry 宿主。 */
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);
 }

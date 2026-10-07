@@ -5,9 +5,9 @@
 use crate::{
     abi::{HostAddress, engine::EngineTlb},
     arena::lifecycle::ExecutableCache,
-    cbinding::ndk_signals as ndk,
     translate::ValueLocation,
 };
+use ndk_sys as ndk;
 use core::{
     ffi::c_void,
     pin::Pin,
@@ -95,7 +95,7 @@ unsafe fn sigaction(signo: i32, action: *const ndk::sigaction, old: *mut ndk::si
     if address == 0 {
         return -1;
     }
-    let function: ndk::a64_sigaction_fn = unsafe { core::mem::transmute(address) };
+    let function: crate::cbinding::bionic::a64_sigaction_fn = unsafe { core::mem::transmute(address) };
     unsafe { function.expect("已解析 libc sigaction")(signo, action, old) }
 }
 
@@ -647,7 +647,11 @@ unsafe extern "C" fn dispatch(
                 state.fault_signo.store(signo as u32, Ordering::Relaxed);
                 let logical_address = unsafe { saved.__bindgen_anon_1.__bindgen_anon_1._sifields._sigfault._addr as u64 };
                 let code = unsafe { saved.__bindgen_anon_1.__bindgen_anon_1.si_code };
-                let protected_write = signo == libc::SIGSEGV && code == 2 && recipe.write
+                // Android kernels may report a protected projected mapping as
+                // MAPERR. The execution guard and DBT page marker establish that
+                // it is our write protection; actual guest read-only pages are
+                // never marked. Do not classify tag/alignment faults as writes.
+                let protected_write = signo == libc::SIGSEGV && matches!(code, 1 | 2) && recipe.write
                     && unsafe { &*cache }.protected().contains(logical_address);
                 state.code_write_fault.store(u32::from(protected_write), Ordering::Relaxed);
                 state.fault_error.store(

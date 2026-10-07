@@ -75,6 +75,7 @@ pub struct FaultRecipe {
     pub start: u32,
     pub end: u32,
     pub guest_pc: GuestPc,
+    #[serde(serialize_with="FaultRecipe::serialize_registers",deserialize_with="FaultRecipe::deserialize_registers")]
     pub registers: [ValueLocation; 31],
     pub sp: ValueLocation,
     pub tpidr: ValueLocation,
@@ -85,6 +86,29 @@ pub struct FaultRecipe {
     pub fetch_target: Option<Reg>,
     /// 临时 Q 寄存器的 guest 原值在引擎私有槽中。
     pub vector_spills: Vec<(u8, u32)>,
+}
+
+impl FaultRecipe {
+    fn serialize_registers<S:serde::Serializer>(registers:&[ValueLocation;31],serializer:S)->Result<S::Ok,S::Error> {
+        let changes:Vec<_>=registers.iter().enumerate().filter_map(|(index,location)| {
+            let default=ValueLocation::Hardware(Reg::new(index as u8).expect("GPR index"));
+            (*location!=default).then_some((index as u8,*location))
+        }).collect();
+        serde::Serialize::serialize(&changes,serializer)
+    }
+    fn deserialize_registers<'de,D:serde::Deserializer<'de>>(deserializer:D)->Result<[ValueLocation;31],D::Error> {
+        let changes:Vec<(u8,ValueLocation)>=serde::Deserialize::deserialize(deserializer)?;
+        if changes.len()>31 { return Err(serde::de::Error::custom("too many register locations")); }
+        let mut registers=core::array::from_fn(|index|
+            ValueLocation::Hardware(Reg::new(index as u8).expect("GPR index")));
+        for (index,location) in changes {
+            let Some(slot)=registers.get_mut(index as usize) else {
+                return Err(serde::de::Error::custom("invalid register location index"));
+            };
+            *slot=location;
+        }
+        Ok(registers)
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -100,6 +124,7 @@ pub enum RuntimeSymbol {
     EngineData,
     CacheInvalidate,
     SourceCheck,
+    InstructionSync,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -157,9 +182,11 @@ pub struct Emission {
     /// 展开后不经轮询的保守客体指令预算,不等同于源码长度。
     pub instruction_budget: u32,
     pub source_hash: u64,
-    /// 原始指令快照也包含跳过的字节。校验使用精确比较,不以摘要
-    /// 相等替代源码相等;持久缓存只保存字节,不保存原生指针。
+    /// 原始指令包含跳过的字节；只在局部恢复或可变块入口核对源指纹。
+    /// 持久缓存保存可移植发射物，不保存原生指针。
+    #[serde(serialize_with="Emission::serialize_words",deserialize_with="Emission::deserialize_words")]
     pub source_words: Vec<u32>,
+    #[serde(serialize_with="Emission::serialize_words",deserialize_with="Emission::deserialize_words")]
     pub code: Vec<u32>,
     /// 跳过轮询后仍包含寄存器入口准备的首字节,只供受失效管理的直连。
     pub body_offset: u32,
@@ -174,6 +201,15 @@ pub struct Emission {
 }
 
 impl Emission {
+    fn serialize_words<S:serde::Serializer>(words:&[u32],serializer:S)->Result<S::Ok,S::Error> {
+        let bytes:Vec<u8>=words.iter().flat_map(|word|word.to_le_bytes()).collect();
+        serializer.serialize_bytes(&bytes)
+    }
+    fn deserialize_words<'de,D:serde::Deserializer<'de>>(deserializer:D)->Result<Vec<u32>,D::Error> {
+        let bytes:Vec<u8>=serde::Deserialize::deserialize(deserializer)?;
+        if bytes.len()%4!=0 { return Err(serde::de::Error::custom("unaligned instruction bytes")); }
+        Ok(bytes.chunks_exact(4).map(|bytes|u32::from_le_bytes(bytes.try_into().unwrap())).collect())
+    }
     pub fn rebase(&mut self, pc: GuestPc) {
         let delta = pc.0.wrapping_sub(self.guest_pc.0);
         self.guest_pc = pc;

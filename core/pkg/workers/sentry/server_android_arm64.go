@@ -2,23 +2,17 @@
 
 // Package sentry 在 Worker PID 内装配容器唯一的 gVisor 内核。
 // 角色对象由 Kotlin 的 ISentry.Stub 经 gomobile 驱动;地址空间经
-// ISentrySession(反向通道)向 supervisor 请求。
+// ISentryHost(反向通道)向 supervisor 请求。
 package sentry
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"context"
 	"encoding/json"
 	"fmt"
-	"log"
-	"os"
-	"os/signal"
 	"path/filepath"
-	goruntime "runtime"
 	"sync"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/boot"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/systemruntime"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap"
 	workerhost "github.com/LukeXeon/rosetta/core/pkg/workers/host"
 	"github.com/LukeXeon/rosetta/core/pkg/workers/proxy"
@@ -29,12 +23,12 @@ import (
 )
 
 type Worker struct {
-	workerID, containerID, cacheRoot string
-	session                          proxy.SentrySessionProxy
-	spec                             specs.Spec
-	sources                          []workerhost.GoferSource
-	host                             *workerhost.Host
-	platform                         *systrap.Systrap
+	workerID, containerID string
+	session               proxy.SentryHostProxy
+	spec                  specs.Spec
+	sources               []workerhost.GoferSource
+	host                  *workerhost.Host
+	platform              *systrap.Systrap
 
 	mu           sync.Mutex
 	runtime      *boot.Runtime
@@ -45,21 +39,6 @@ type Worker struct {
 	peerLostOnce sync.Once
 	stopping     bool
 	starting     bool
-}
-
-// 挂起排查通道(常驻,不触发即惰性):SIGUSR2 → 全 goroutine 栈写 logcat。
-// ART 占用 SIGQUIT(ANR)/SIGUSR1(GC);SIGUSR2 空闲可用(2026-09-30 实证)。
-func dumpStacksOnSIGUSR2() {
-	ch := make(chan os.Signal, 1)
-	signal.Notify(ch, unix.SIGUSR2)
-	go func() {
-		for range ch {
-			systrap.DumpQueues()
-			buf := make([]byte, 4<<20)
-			n := goruntime.Stack(buf, true)
-			log.Printf("SIGUSR2 goroutine 栈转储(%d 字节):\n%s", n, buf[:n])
-		}
-	}()
 }
 
 func closeFDs(fds []int) {
@@ -101,30 +80,11 @@ func sources(spec *specs.Spec) ([]workerhost.GoferSource, error) {
 	return result, nil
 }
 
-func cacheDirectory(root, guestRoot string) (string, error) {
-	if !filepath.IsAbs(root) || !filepath.IsAbs(guestRoot) {
-		return "", fmt.Errorf("sentry: 系统缓存根须为绝对路径")
-	}
-	revision, err := systemruntime.ReadFile("REVISION")
-	if err != nil {
-		return "", err
-	}
-	hash := sha256.Sum256([]byte(string(revision) + "\x00" + guestRoot))
-	directory := filepath.Join(root, "x64loader", hex.EncodeToString(hash[:16]))
-	if err := os.MkdirAll(directory, 0o1777); err != nil {
-		return "", err
-	}
-	if err := os.Chmod(directory, 0o1777); err != nil {
-		return "", err
-	}
-	return directory, nil
-}
-
 // Boot 是 attach 握手的首启语义:按 SpawnParams.specJson 准备平台与
 // 文件源,容器进入 created;真正的内核引导(boot.New/Stage/Start)在
 // Start 交付 stdio 时发生。
-func Boot(workerID, containerID, cacheRoot, specJSON string, session proxy.SentrySessionProxy) (*Worker, error) {
-	if workerID == "" || containerID == "" || !filepath.IsAbs(cacheRoot) || specJSON == "" || session == nil {
+func Boot(workerID, containerID, cacheRoot, dbFile, specJSON string, session proxy.SentryHostProxy, platform proxy.HostPlatformProxy, backend int) (*Worker, error) {
+	if workerID == "" || containerID == "" || !filepath.IsAbs(cacheRoot) || !filepath.IsAbs(dbFile) || specJSON == "" || session == nil {
 		return nil, fmt.Errorf("sentry: 角色参数不完整")
 	}
 	var spec specs.Spec
@@ -135,46 +95,35 @@ func Boot(workerID, containerID, cacheRoot, specJSON string, session proxy.Sentr
 	if err != nil {
 		return nil, err
 	}
-	cache, err := cacheDirectory(cacheRoot, spec.Root.Path)
-	if err != nil {
-		return nil, err
-	}
-	srcs = append(srcs, workerhost.GoferSource{Path: cache})
-	dumpStacksOnSIGUSR2()
-	host, err := workerhost.New(containerID, session)
+	host, err := workerhost.New(containerID, cacheRoot, dbFile, session, platform, backend)
 	if err != nil {
 		return nil, err
 	}
 	// 向客体暴露宿主 HWCAP(白名单见 cpuid.AllowedHWCap1/2)。
 	cpuid.Initialize()
-	platformImpl, err := systrap.NewHosted(platform.Options{
-		DisableSyscallPatching: true, DisableFastPath: true}, host, workerhost.NativeThreadPoolSize(), 0)
-	if err != nil {
-		return nil, err
-	}
 	return &Worker{
-		workerID: workerID, containerID: containerID, cacheRoot: cacheRoot,
-		session: session, spec: spec, sources: srcs, host: host, platform: platformImpl,
+		workerID: workerID, containerID: containerID,
+		session: session, spec: spec, sources: srcs, host: host,
 		status: "created", done: make(chan struct{}),
 	}, nil
 }
 
-// SwapSession 是 attach 握手的重认养语义:supervisor 重启后换回新
+// SwapHost 是 attach 握手的重认养语义:supervisor 重启后换回新
 // 会话(自身与 host 数据面),已运行的内核不动;调用方(Kotlin
 // SentryStub)先行校验本进程身份与台账一致。
-func (s *Worker) SwapSession(session proxy.SentrySessionProxy) error {
+func (s *Worker) SwapHost(session proxy.SentryHostProxy, platform proxy.HostPlatformProxy) error {
 	if session == nil {
 		return fmt.Errorf("sentry: 认养会话为空")
 	}
 	s.mu.Lock()
 	s.session = session
 	s.mu.Unlock()
-	s.host.SwapSession(session)
+	s.host.SwapHost(session, platform)
 	return nil
 }
 
-// sessionSnapshot 取当前会话;SwapSession 与在途调用不混用同一会话。
-func (s *Worker) sessionSnapshot() proxy.SentrySessionProxy {
+// sessionSnapshot 取当前会话;SwapHost 与在途调用不混用同一会话。
+func (s *Worker) sessionSnapshot() proxy.SentryHostProxy {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.session
@@ -196,6 +145,11 @@ func (s *Worker) Start(stdinFD, stdoutFD, stderrFD int64) error {
 		s.starting = false
 		s.mu.Unlock()
 	}()
+	if s.host != nil {
+		if err := s.host.SelectMemoryBackend(); err != nil {
+			return err
+		}
+	}
 	goferProxy, err := s.sessionSnapshot().SpawnGofer()
 	if err != nil {
 		return err
@@ -211,7 +165,18 @@ func (s *Worker) Start(stdinFD, stdoutFD, stderrFD int64) error {
 		mountFDs = append(mountFDs, mount.FD)
 	}
 	defer closeFDs(mountFDs)
-	runtime, err := boot.New(s.platform, &s.spec, 0)
+	if s.platform == nil {
+		s.platform, err = systrap.NewHosted(platform.Options{
+			DisableSyscallPatching: true, DisableFastPath: true}, s.host, workerhost.NativeThreadPoolSize(), 0)
+		if err != nil {
+			return err
+		}
+	}
+	memory, err := s.host.NewMemoryFile("rosetta-sentry-memory")
+	if err != nil {
+		return err
+	}
+	runtime, err := boot.New(s.platform, &s.spec, 0, memory)
 	if err != nil {
 		return err
 	}
@@ -253,19 +218,17 @@ func (s *Worker) Start(stdinFD, stdoutFD, stderrFD int64) error {
 		session := s.session
 		s.mu.Unlock()
 		// 容器级映射流量台账(缺页放大比的验收口径)。
-		if calls, bytes := systrap.MapTrafficSnapshot(); calls > 0 {
-			log.Printf("systrap: 映射流量 calls=%d bytes=%dMB", calls, bytes>>20)
-		}
 		session.ContainerExited(int64(code))
 		// 正常 init 退出也要等执行端停止和死亡哨兵回收,不能先杀
 		// System 进程让 Sandbox 把正常结束误判为控制连接突然死亡。
 		runtime.Close()
+		_ = s.host.Stop(context.Background())
 		s.doneOnce.Do(func() { close(s.done) })
 	}()
 	return nil
 }
 
-// attachMounts 把 gofer 源换成 boot 挂载;最后一项是 x64loader 缓存。
+// attachMounts 把根与 OCI bind 源换成 boot 挂载。
 func (s *Worker) attachMounts(goferProxy proxy.GoferProxy) ([]boot.GoferMount, error) {
 	sourcesJSON, _ := json.Marshal(s.sources)
 	reply, err := goferProxy.AttachMounts(string(sourcesJSON))
@@ -297,7 +260,7 @@ func (s *Worker) attachMounts(goferProxy proxy.GoferProxy) ([]boot.GoferMount, e
 	}
 	mounts := make([]boot.GoferMount, 0, len(items))
 	seen := make(map[int]struct{}, len(items))
-	for index, item := range items {
+	for _, item := range items {
 		if item.FD == nil || *item.FD < 0 {
 			return nil, fmt.Errorf("sentry: gofer 挂载缺少有效 FD")
 		}
@@ -306,9 +269,6 @@ func (s *Worker) attachMounts(goferProxy proxy.GoferProxy) ([]boot.GoferMount, e
 		}
 		seen[*item.FD] = struct{}{}
 		mount := boot.GoferMount{FD: *item.FD, IsFile: item.IsFile}
-		if index == len(items)-1 {
-			mount.InternalDestination = systemruntime.CachePath
-		}
 		mounts = append(mounts, mount)
 	}
 	delivered = true
@@ -368,7 +328,7 @@ func (s *Worker) State() (string, error) {
 	s.mu.Unlock()
 	out, _ := json.Marshal(map[string]any{
 		"status": status, "exitCode": code,
-		"workerId": s.workerID, "containerId": s.containerID,
+		"workerId": s.workerID, "containerId": s.containerID, "memoryBackend": s.host.MemoryBackend(),
 	})
 	return string(out), nil
 }
@@ -463,6 +423,9 @@ func (s *Worker) Stop() {
 	s.mu.Unlock()
 	if runtime != nil {
 		runtime.Close()
+	}
+	if s.host != nil {
+		_ = s.host.Stop(context.Background())
 	}
 	s.doneOnce.Do(func() { close(s.done) })
 }

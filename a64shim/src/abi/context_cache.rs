@@ -91,7 +91,10 @@ mod tests {
         let cache = ContextCache::default();
         cache.prepare(1, GuestPc(0x1000), HostAddress(0x2000));
         cache.prepare(1, GuestPc(0x1010), HostAddress(0x2010));
+        cache.call_return.pc.store(0x1010, Ordering::Relaxed);
+        cache.call_return.native.store(0x2010, Ordering::Relaxed);
         cache.synchronize(2);
+        assert_eq!(cache.call_return.native.load(Ordering::Relaxed), 0);
         assert!(
             cache
                 .entries
@@ -120,6 +123,7 @@ mod tests {
     }
 }
 
-// call_return.native 存稳定的 radix 槽地址,不直接保存代码指针。
+// 与其他 task 提示一样,保存当前执行代号保护的 canonical 代码入口。
+// 暂停/映射失效后的首次入场先清空;不携带到上游共享现场中。
 pub const RETURN_PC: u32 = core::mem::offset_of!(ContextCache, call_return) as u32 + PC;
-pub const RETURN_SLOT: u32 = core::mem::offset_of!(ContextCache, call_return) as u32 + NATIVE;
+pub const RETURN_ENTRY: u32 = core::mem::offset_of!(ContextCache, call_return) as u32 + NATIVE;

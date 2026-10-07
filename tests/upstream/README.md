@@ -6,10 +6,11 @@
 
 ```sh
 ./gradlew :app:assembleDebug
-adb -s emulator-5554 install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s <设备序列号> uninstall com.github.rosetta.app
+adb -s <设备序列号> install app/build/outputs/apk/debug/app-debug.apk
 (cd core && GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -o ../tests/build/runsc ./cmd/runsc)
 tests/upstream/fetch_build.sh
-JOBS=4 TEST_TIMEOUT=600 tests/upstream/runner.sh
+JOBS=2 TEST_TIMEOUT=600 tests/upstream/runner.sh
 ```
 
 `RUNSC_DEVICE` 可指定设备。定点复验可设置 `TARGETS='uname_test fork_test'`，也可设置 `GTEST_FILTER` 只运行某个目标内的用例。runner 使用 debug 应用的 `run-as` 把 glibc、测试件和上游辅助程序放在应用私有根文件系统中。每个测试有独立 OCI bundle，原始 stdout/stderr 和目标结果写在忽略的 `tests/build/upstream/arm64/` 下。
@@ -23,4 +24,6 @@ TEST_BIN_DIR="$PWD/tests/build/probes/arm64/bin" \
   tests/upstream/runner.sh
 ```
 
-runner 使用 `-platform rosetta` 启动本后端，同时保留 `TEST_ON_GVISOR=systrap` 作为上游测试的条件选择器，以便与 systrap 路线的 **224/255** 结果比较。统计直接采用各测试目标的退出码，不以预期失败清单抵消失败。
+runner 使用 `-platform rosetta` 启动本后端，同时保留 `TEST_ON_GVISOR=systrap` 作为上游测试的条件选择器，使用上游相同测试条件；正式结果与已保留的 231 个通过项目逐项对照。统计直接采用各测试目标的退出码，不以预期失败清单抵消失败。
+
+完整 baseline 在目标链路完成后统一执行；不以历史产物代替实际安装版本。

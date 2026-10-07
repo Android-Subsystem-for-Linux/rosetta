@@ -21,6 +21,8 @@ autoService = "1.1.1"
 kotlinxCoroutines = "1.8.0"
 ktorIo = "3.0.3"
 jna = "5.18.1"
+room = "2.8.5"
+sqlite = "2.7.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -43,6 +45,9 @@ auto-service-annotations = { group = "com.google.auto.service", name = "auto-ser
 auto-service = { group = "com.google.auto.service", name = "auto-service", version.ref = "autoService" }
 kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "kotlinxCoroutines" }
 ktor-io = { group = "io.ktor", name = "ktor-io", version.ref = "ktorIo" }
+androidx-room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
+androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
+androidx-sqlite-framework = { group = "androidx.sqlite", name = "sqlite-framework", version.ref = "sqlite" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

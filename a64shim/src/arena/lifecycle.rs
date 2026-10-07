@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use super::{
-    mem::{CodeArena, CodeLease, FaultIndex, MemoryError, PublishError, ProtectedPages},
+    mem::{CodeArena, CodeLease, FaultIndex, MemoryError, ProtectedPages, PublishError},
     table::JumpTable,
 };
 use crate::{
@@ -87,94 +87,61 @@ struct Published {
     raw_links: u64,
     slot_links: u64,
     sources: BTreeMap<u64, Arc<SourcePage>>,
-    source_revision: u64,
-    source_snapshot: Option<Arc<Vec<Arc<SourcePage>>>>,
 }
 
-/// 发布时建立页面快照,交接时只比较实际译过的字节。相同源页的多个
-/// 入口契约共用一次读取;未译过的页内数据不属于代码一致性检查。
+struct Publication {
+    emission: Emission,
+    table: Arc<JumpTable>,
+    offset: usize,
+    relocations: Vec<(u32, Option<u64>, RelocationKind)>,
+    dependencies: Vec<BlockKey>,
+    unpolled: u32,
+    raw_links: u64,
+    slot_links: u64,
+}
+
+/// 仅保留页到已发布块的所有权索引，用于范围失效；不保存扫描快照。
 #[derive(Clone)]
-pub struct SourcePage {
-    pub pc: GuestPc,
-    words: Box<[u32; 1024]>,
-    ranges: Vec<std::ops::Range<usize>>,
-    conflicted: bool,
-    checked: bool,
+struct SourcePage {
     owners: BTreeMap<BlockKey, Arc<Emission>>,
 }
 impl SourcePage {
-    fn new(pc: u64) -> Self {
-        Self { pc: GuestPc(pc), words: Box::new([0; 1024]), ranges: Vec::new(),
-            conflicted: false, checked: false, owners: BTreeMap::new() }
-    }
-    fn add_words(&mut self, emission: &Emission) {
-        let start = self.pc.0.max(emission.guest_pc.0);
-        let end = (self.pc.0 + 4096).min(emission.guest_pc.0 + u64::from(emission.source_bytes));
-        let offset = ((start - self.pc.0) / 4) as usize;
-        let source = ((start - emission.guest_pc.0) / 4) as usize;
-        let count = ((end - start) / 4) as usize;
-        let range = offset..offset + count;
-        for old in &self.ranges {
-            let overlap = old.start.max(range.start)..old.end.min(range.end);
-            if overlap.start < overlap.end && self.words[overlap.clone()]
-                != emission.source_words[source + overlap.start - offset..source + overlap.end - offset] {
-                self.conflicted = true;
-            }
+    fn new(_: u64) -> Self {
+        Self {
+            owners: BTreeMap::new(),
         }
-        self.words[range.clone()].copy_from_slice(&emission.source_words[source..source + count]);
-        self.checked |= emission.source_check_resume.is_some();
-        self.ranges.push(range);
-        self.ranges.sort_unstable_by_key(|range| range.start);
-        let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
-        for range in self.ranges.drain(..) {
-            if let Some(last) = merged.last_mut() {
-                if range.start <= last.end { last.end = last.end.max(range.end); continue; }
-            }
-            merged.push(range);
-        }
-        self.ranges = merged;
     }
     fn insert(&mut self, emission: Arc<Emission>) {
-        self.add_words(&emission);
-        self.owners.insert(BlockKey::new(emission.guest_pc, emission.entry.id), emission);
+        self.owners.insert(
+            BlockKey::new(emission.guest_pc, emission.entry.id),
+            emission,
+        );
     }
     fn remove(&mut self, key: BlockKey) -> bool {
-        if self.owners.remove(&key).is_some() {
-            self.ranges.clear(); self.conflicted = false; self.checked = false;
-            // 只在撤销受影响页面时重建;正常 syscall 不复制全部块。
-            let owners: Vec<_> = self.owners.values().cloned().collect();
-            for emission in owners { self.add_words(&emission); }
-        }
+        self.owners.remove(&key);
         self.owners.is_empty()
-    }
-    pub fn changed(&self, actual: Option<&[u32]>) -> bool {
-        self.conflicted || self.ranges.iter().any(|range|
-            actual.and_then(|words| words.get(range.clone())) != Some(&self.words[range.clone()]))
-    }
-    pub fn changed_with(&self, mut equal: impl FnMut(usize, &[u32]) -> bool) -> bool {
-        self.conflicted || self.ranges.iter().any(|range| !equal(range.start * 4, &self.words[range.clone()]))
-    }
-    pub fn checked(&self) -> bool { self.checked }
-    pub fn strategies(&self) -> impl Iterator<Item = (u64, u64, bool)> + '_ {
-        self.owners.values().map(|emission| (emission.guest_pc.0,
-            u64::from(emission.source_bytes), emission.source_check_resume.is_some()))
     }
 }
 impl Published {
     fn insert_source(&mut self, emission: &Arc<Emission>) {
-        self.source_revision += 1; self.source_snapshot = None;
         let end = emission.guest_pc.0 + u64::from(emission.source_bytes);
         for pc in (emission.guest_pc.0 & !4095..end).step_by(4096) {
-            let page = self.sources.entry(pc).or_insert_with(|| Arc::new(SourcePage::new(pc)));
+            let page = self
+                .sources
+                .entry(pc)
+                .or_insert_with(|| Arc::new(SourcePage::new(pc)));
             Arc::make_mut(page).insert(Arc::clone(emission));
         }
     }
     fn remove_source(&mut self, emission: &Emission) {
-        self.source_revision += 1; self.source_snapshot = None;
         let key = BlockKey::new(emission.guest_pc, emission.entry.id);
         let end = emission.guest_pc.0 + u64::from(emission.source_bytes);
         for pc in (emission.guest_pc.0 & !4095..end).step_by(4096) {
-            if self.sources.get_mut(&pc).is_some_and(|page| Arc::make_mut(page).remove(key)) {
+            if self
+                .sources
+                .get_mut(&pc)
+                .is_some_and(|page| Arc::make_mut(page).remove(key))
+            {
                 self.sources.remove(&pc);
             }
         }
@@ -219,8 +186,6 @@ impl ExecutableCache {
                 raw_links: 0,
                 slot_links: 0,
                 sources: BTreeMap::new(),
-                source_revision: 1,
-                source_snapshot: None,
             }),
             gate: RwLock::new(()),
             generation: AtomicU64::new(1),
@@ -246,7 +211,9 @@ impl ExecutableCache {
     pub fn faults(&self) -> &FaultIndex {
         &self.faults
     }
-    pub fn protected(&self) -> &ProtectedPages { &self.protected }
+    pub fn protected(&self) -> &ProtectedPages {
+        &self.protected
+    }
     fn table(&self, contract: ContractId) -> Result<Arc<JumpTable>, CacheError> {
         let mut tables = self.tables.lock().expect("代码跳转表损坏");
         if let Some(table) = tables.get(&contract.0) {
@@ -285,86 +252,123 @@ impl Execution<'_> {
             .cloned()
     }
     pub fn blocks(&self) -> Vec<Arc<Block>> {
-        self.cache.published.lock().expect("代码登记表损坏").blocks.values().cloned().collect()
-    }
-    pub fn source_pages(&self, cursor: Option<&mut u64>) -> (u64, Arc<Vec<Arc<SourcePage>>>) {
-        let mut published = self.cache.published.lock().expect("代码登记表损坏");
-        if let Some(cursor) = cursor {
-            let mut pages: Vec<_> = published.sources.range(*cursor..).take(128)
-                .map(|(_, page)| Arc::clone(page)).collect();
-            if pages.is_empty() { pages = published.sources.values().take(128).cloned().collect(); }
-            *cursor = pages.last().map_or(0, |page| page.pc.0 + 4096);
-            (published.source_revision, Arc::new(pages))
-        } else {
-            let snapshot = Arc::clone(published.source_snapshot.get_or_insert_with(|| Arc::new(Vec::new())));
-            if snapshot.is_empty() && !published.sources.is_empty() {
-                let snapshot = Arc::new(published.sources.values().cloned().collect());
-                published.source_snapshot = Some(Arc::clone(&snapshot));
-                (published.source_revision, snapshot)
-            } else { (published.source_revision, snapshot) }
-        }
+        self.cache
+            .published
+            .lock()
+            .expect("代码登记表损坏")
+            .blocks
+            .values()
+            .cloned()
+            .collect()
     }
     pub fn publish(
         &self,
         emission: Emission,
         symbols: &impl Symbols,
     ) -> Result<Arc<Block>, CacheError> {
-        emission.validate().map_err(CacheError::Metadata)?;
-        let key = BlockKey::new(emission.guest_pc, emission.entry.id);
+        self.publish_batch(vec![emission], symbols)
+            .map(|mut blocks| blocks.remove(0))
+    }
+    pub fn publish_batch(
+        &self,
+        emissions: Vec<Emission>,
+        symbols: &impl Symbols,
+    ) -> Result<Vec<Arc<Block>>, CacheError> {
+        if emissions.len() > 64 {
+            return Err(CacheError::Metadata("代码发布批次过大"));
+        }
         let mut published = self.cache.published.lock().expect("代码发布器损坏");
-        if let Some(existing) = published.blocks.get(&key) {
-            if existing.emission.source_words == emission.source_words {
-                return Ok(Arc::clone(existing));
+        let mut seen = BTreeSet::new();
+        let mut output = Vec::with_capacity(emissions.len());
+        let mut plans = Vec::new();
+        let mut words = Vec::new();
+        for emission in emissions {
+            emission.validate().map_err(CacheError::Metadata)?;
+            let key = BlockKey::new(emission.guest_pc, emission.entry.id);
+            if !seen.insert(key) {
+                return Err(CacheError::Metadata("发布批次中的入口重复"));
             }
-            return Err(CacheError::Changed);
+            if let Some(existing) = published.blocks.get(&key) {
+                if existing.emission.source_words != emission.source_words {
+                    return Err(CacheError::Changed);
+                }
+                output.push(Some(Arc::clone(existing)));
+                continue;
+            }
+            output.push(None);
+            let table = self.cache.table(emission.entry.id)?;
+            let mut relocations = Vec::new();
+            for relocation in &emission.relocations {
+                let value = match relocation.kind {
+                    RelocationKind::Const(Constant::Scalar(value)) => value,
+                    RelocationKind::Const(Constant::GuestRelative(delta)) => {
+                        emission.guest_pc.0.wrapping_add_signed(delta)
+                    }
+                    RelocationKind::Const(Constant::Runtime(RuntimeSymbol::JumpRoot)) => {
+                        self.cache.root().0
+                    }
+                    RelocationKind::Const(Constant::Runtime(symbol)) => {
+                        symbols.address(symbol).ok_or(CacheError::Symbol(symbol))?.0
+                    }
+                    RelocationKind::MapAddress(delta) => symbols
+                        .window_base()
+                        .wrapping_add(emission.guest_pc.0)
+                        .wrapping_add_signed(delta),
+                    RelocationKind::BlockRelative(_) => {
+                        relocations.push((relocation.offset, None, relocation.kind));
+                        continue;
+                    }
+                    RelocationKind::Cancel => return Err(CacheError::Cancelled),
+                    // H 指向该契约的根,L 指向具体叶槽,两者都保持原始指针。
+                    RelocationKind::SlotHigh { contract, .. } => {
+                        self.cache.table(contract)?.address().0
+                    }
+                    RelocationKind::SlotLow { target, contract } => {
+                        self.cache
+                            .table(contract)?
+                            .slot_address(target)
+                            .ok_or(CacheError::Metadata("入口槽地址无效"))?
+                            .0
+                    }
+                };
+                relocations.push((relocation.offset, Some(value), relocation.kind));
+            }
+            while words.len() % 4 != 0 {
+                words.push(0xd503201f);
+            }
+            let offset = words.len() * 4;
+            words.extend_from_slice(&emission.code);
+            if words.len() * 4 > 1 << 20 {
+                return Err(CacheError::Metadata("代码发布批次超过 1MiB"));
+            }
+            let unpolled = emission.instruction_budget;
+            plans.push(Publication {
+                emission,
+                table,
+                offset,
+                relocations,
+                dependencies: Vec::new(),
+                unpolled,
+                raw_links: 0,
+                slot_links: 0,
+            });
         }
-        let table = self.cache.table(emission.entry.id)?;
-        let mut relocations = Vec::new();
-        for relocation in &emission.relocations {
-            let value = match relocation.kind {
-                RelocationKind::Const(Constant::Scalar(value)) => value,
-                RelocationKind::Const(Constant::GuestRelative(delta)) => {
-                    emission.guest_pc.0.wrapping_add_signed(delta)
-                }
-                RelocationKind::Const(Constant::Runtime(RuntimeSymbol::JumpRoot)) => {
-                    self.cache.root().0
-                }
-                RelocationKind::Const(Constant::Runtime(symbol)) => {
-                    symbols.address(symbol).ok_or(CacheError::Symbol(symbol))?.0
-                }
-                RelocationKind::MapAddress(delta) => symbols
-                    .window_base()
-                    .wrapping_add(emission.guest_pc.0)
-                    .wrapping_add_signed(delta),
-                RelocationKind::BlockRelative(_) => {
-                    relocations.push((relocation.offset, None, relocation.kind));
-                    continue;
-                }
-                RelocationKind::Cancel => return Err(CacheError::Cancelled),
-                // H 指向该契约的根,L 指向具体叶槽,两者都保持原始指针。
-                RelocationKind::SlotHigh { contract, .. } => {
-                    self.cache.table(contract)?.address().0
-                }
-                RelocationKind::SlotLow { target, contract } => {
-                    self.cache
-                        .table(contract)?
-                        .slot_address(target)
-                        .ok_or(CacheError::Metadata("入口槽地址无效"))?
-                        .0
-                }
-            };
-            relocations.push((relocation.offset, Some(value), relocation.kind));
+        if plans.is_empty() {
+            return Ok(output.into_iter().map(Option::unwrap).collect());
         }
-        let mut dependencies = Vec::new();
-        let mut raw_links = 0;
-        let mut slot_links = 0;
-        let own_work = emission.instruction_budget;
-        let mut unpolled = own_work;
-        let result =
-            self.cache
-                .memory
-                .publish(&emission.code, |base, code| -> Result<(), CacheError> {
-                    for (offset, value, kind) in &relocations {
+        // Batch destinations become eligible only after earlier plans are fixed,
+        // preserving the original acyclic direct-link / bounded polling rule.
+        let mut staged: BTreeMap<BlockKey, (HostAddress, u32, u32, bool)> = BTreeMap::new();
+        let result = self
+            .cache
+            .memory
+            .publish(&words, |base, code| -> Result<(), CacheError> {
+                for plan in &mut plans {
+                    let emission = &plan.emission;
+                    let own_work = emission.instruction_budget;
+                    let base = HostAddress(base.0 + plan.offset as u64);
+                    let code = &mut code[plan.offset / 4..plan.offset / 4 + emission.code.len()];
+                    for (offset, value, kind) in &plan.relocations {
                         let value = match (value, kind) {
                             (Some(value), _) => *value,
                             (None, RelocationKind::BlockRelative(delta)) => {
@@ -384,24 +388,29 @@ impl Execution<'_> {
                             continue;
                         };
                         let target_key = BlockKey::new(target, exit.contract.id);
-                        let Some(destination) = published.blocks.get(&target_key) else {
-                            slot_links += 1;
+                        let destination = staged.get(&target_key).copied().or_else(|| {
+                            published.blocks.get(&target_key).map(|block| {
+                                (
+                                    block.address(),
+                                    block.emission.body_offset,
+                                    block.unpolled,
+                                    block.emission.source_check_resume.is_some(),
+                                )
+                            })
+                        });
+                        let Some((destination, body_offset, work, checked)) = destination else {
+                            plan.slot_links += 1;
                             continue;
                         };
                         // 目标只来自更早的发布,因此无轮询直连图不可能构成环。
-                        let skip_poll = destination.emission.source_check_resume.is_none()
-                            && own_work.saturating_add(destination.unpolled)
-                            <= MAX_UNPOLLED_INSTRUCTIONS;
-                        let address = destination.address().0
-                            + if skip_poll {
-                                u64::from(destination.emission.body_offset)
-                            } else {
-                                0
-                            };
+                        let skip_poll =
+                            !checked && own_work.saturating_add(work) <= MAX_UNPOLLED_INSTRUCTIONS;
+                        let address =
+                            destination.0 + if skip_poll { u64::from(body_offset) } else { 0 };
                         let current = base.0 + u64::from(exit.offset);
                         let delta = i128::from(address) - i128::from(current);
                         if delta & 3 != 0 || !(-(1i128 << 27)..(1i128 << 27)).contains(&delta) {
-                            slot_links += 1;
+                            plan.slot_links += 1;
                             continue;
                         }
                         let index = exit.offset as usize / 4;
@@ -410,14 +419,24 @@ impl Execution<'_> {
                         }
                         code[index] = 0x14000000 | ((delta / 4) as u32 & 0x03ffffff);
                         code[index + 1..index + 4].fill(0xd503201f);
-                        dependencies.push(target_key);
-                        raw_links += 1;
+                        plan.dependencies.push(target_key);
+                        plan.raw_links += 1;
                         if skip_poll {
-                            unpolled = unpolled.max(own_work + destination.unpolled);
+                            plan.unpolled = plan.unpolled.max(own_work + work);
                         }
                     }
-                    Ok(())
-                });
+                    staged.insert(
+                        BlockKey::new(emission.guest_pc, emission.entry.id),
+                        (
+                            base,
+                            emission.body_offset,
+                            plan.unpolled,
+                            emission.source_check_resume.is_some(),
+                        ),
+                    );
+                }
+                Ok(())
+            });
         let code = match result {
             Ok(code) => code,
             Err(PublishError::Memory(error)) => return Err(error.into()),
@@ -426,49 +445,66 @@ impl Execution<'_> {
         symbols
             .synchronize_publication()
             .map_err(CacheError::Synchronization)?;
-        let id = BlockId(published.next_id);
-        published.next_id += 1;
-        let emission = Arc::new(emission);
-        self.cache
-            .faults
-            .publish(Arc::clone(&emission), code.clone());
-        let block = Arc::new(Block {
-            id,
-            emission,
-            code,
-            unpolled,
-            dependencies,
-        });
-        for dependency in &block.dependencies {
-            published
-                .parents
-                .entry(*dependency)
-                .or_default()
-                .insert(key);
+        let mut ready = Vec::with_capacity(plans.len());
+        for plan in plans {
+            let key = BlockKey::new(plan.emission.guest_pc, plan.emission.entry.id);
+            let code = code.slice(plan.offset, plan.emission.code.len() * 4)?;
+            let id = BlockId(published.next_id);
+            published.next_id += 1;
+            let emission = Arc::new(plan.emission);
+            self.cache
+                .faults
+                .publish(Arc::clone(&emission), code.clone());
+            let block = Arc::new(Block {
+                id,
+                emission,
+                code,
+                unpolled: plan.unpolled,
+                dependencies: plan.dependencies,
+            });
+            for dependency in &block.dependencies {
+                published
+                    .parents
+                    .entry(*dependency)
+                    .or_default()
+                    .insert(key);
+            }
+            published.raw_links += plan.raw_links;
+            published.slot_links += plan.slot_links;
+            published.insert_source(&block.emission);
+            published.blocks.insert(key, Arc::clone(&block));
+            ready.push((key, block, plan.table));
         }
-        published.raw_links += raw_links;
-        published.slot_links += slot_links;
-        published.insert_source(&block.emission);
-        published.blocks.insert(key, Arc::clone(&block));
-        table
-            .publish(GuestPc(key.pc), None, block.address())
-            .map_err(|_| CacheError::Metadata("入口重复发布"))?;
-        Ok(block)
+        // Every fault recipe is visible before any entry can reach batch code.
+        for (key, block, table) in &ready {
+            table
+                .publish(GuestPc(key.pc), None, block.address())
+                .map_err(|_| CacheError::Metadata("入口重复发布"))?;
+        }
+        let mut ready = ready.into_iter();
+        Ok(output
+            .into_iter()
+            .map(|block| block.unwrap_or_else(|| ready.next().unwrap().1))
+            .collect())
     }
 }
 
 impl Mutation<'_> {
     pub fn invalidate(&self, start: GuestPc, length: u64) -> usize {
+        if length == 0 { return 0; }
         let end = start.0.saturating_add(length);
         let mut published = self.cache.published.lock().expect("代码登记表损坏");
         let mut dead: BTreeSet<BlockKey> = published
-            .blocks
-            .iter()
+            .sources
+            .range(start.0 & !4095..end)
+            .flat_map(|(_, page)| page.owners.iter())
             .filter(|(key, block)| {
-                key.pc < end && key.pc + u64::from(block.emission.source_bytes) > start.0
+                key.pc < end && key.pc + u64::from(block.source_bytes) > start.0
             })
             .map(|(key, _)| *key)
             .collect();
+        // 数据映射没有撤销任何入口,不清除 task 的跳转提示或重建故障索引。
+        if dead.is_empty() { return 0; }
         let mut pending: Vec<BlockKey> = dead.iter().copied().collect();
         while let Some(key) = pending.pop() {
             if let Some(parents) = published.parents.get(&key) {
@@ -522,70 +558,33 @@ mod tests {
     }
 
     #[test]
-    fn source_page_checks_only_translated_ranges_and_retains_conflicting_contracts() {
-        let geometry = Geometry::for_capacity(1 << 20).unwrap();
-        let first = Arc::new(block::compile(GuestPc(0x10000), &[0xd503201f, 0xd4000001],
-            EntryContract::canonical(None), geometry).unwrap());
-        let other = Arc::new(block::compile(GuestPc(0x10040), &[0x91000400, 0xd4000001],
-            EntryContract::canonical(None), geometry).unwrap());
-        let mut page = SourcePage::new(0x10000);
-        page.insert(Arc::clone(&first)); page.insert(Arc::clone(&other));
-        let mut actual = vec![0u32; 1024];
-        actual[..2].copy_from_slice(&first.source_words);
-        actual[16..18].copy_from_slice(&other.source_words);
-        actual[100] = 0xdeadbeef;
-        assert!(!page.changed(Some(&actual)));
-        assert!(page.changed(None));
-        assert!(page.changed(Some(&actual[..17])));
-        let mut conflict = (*first).clone();
-        conflict.entry.id = ContractId(99);
-        conflict.source_words[0] = 0x91000800;
-        let key = BlockKey::new(conflict.guest_pc, conflict.entry.id);
-        page.insert(Arc::new(conflict));
-        assert!(page.changed(Some(&actual)));
-        assert!(!page.remove(key));
-        assert!(!page.changed(Some(&actual)));
-        actual[16] ^= 1;
-        assert!(page.changed(Some(&actual)));
-    }
-
-    #[test]
-    fn source_index_retires_cross_page_snapshots_and_keeps_unaffected_owners() {
+    fn indexed_invalidation_keeps_unrelated_entries_and_covers_cross_page_source() {
         let capacity = 1 << 20;
         let cache = ExecutableCache::new(capacity).unwrap();
         let geometry = Geometry::for_capacity(capacity).unwrap();
-        {
-            let execution = cache.execution();
-            for pc in [0x10040, 0x10ffc] {
-                let emission = block::compile(GuestPc(pc), &[0xd503201f, 0xd4000001],
-                    EntryContract::canonical(None), geometry).unwrap();
-                execution.publish(emission, &TestSymbols).unwrap();
-            }
-            let (_, pages) = execution.source_pages(None);
-            let (revision, shared) = execution.source_pages(None);
-            assert!(Arc::ptr_eq(&pages, &shared));
-            let extra = block::compile(GuestPc(0x10080), &[0x91000400, 0xd4000001],
-                EntryContract::canonical(None), geometry).unwrap();
-            execution.publish(extra, &TestSymbols).unwrap();
-            let (new_revision, replaced) = execution.source_pages(None);
-            assert!(new_revision > revision);
-            assert!(!Arc::ptr_eq(&pages, &replaced));
-            let mut before = vec![0; 1024];
-            before[16..18].copy_from_slice(&[0xd503201f, 0xd4000001]);
-            before[1023] = 0xd503201f;
-            assert!(!pages[0].changed(Some(&before)));
-            assert!(replaced[0].changed(Some(&before)));
-            assert_eq!(pages.iter().map(|page| page.pc.0).collect::<Vec<_>>(), [0x10000, 0x11000]);
-        }
-        assert_eq!(cache.mutation().invalidate(GuestPc(0x11000), 4), 1);
         let execution = cache.execution();
-        let (_, pages) = execution.source_pages(None);
-        assert_eq!(pages.len(), 1);
-        let mut actual = vec![0; 1024];
-        actual[16..18].copy_from_slice(&[0xd503201f, 0xd4000001]);
-        actual[32..34].copy_from_slice(&[0x91000400, 0xd4000001]);
-        actual[1023] = 0xdeadbeef; // 已撤销跨页块的最后一字不再属于快照。
-        assert!(!pages[0].changed(Some(&actual)));
+        let crossing = execution.publish(block::compile(
+            GuestPc(0x10ff8), &[0xd503201f, 0xd503201f, 0xd4000001],
+            EntryContract::canonical(None), geometry,
+        ).unwrap(), &TestSymbols).unwrap();
+        let nearby = execution.publish(block::compile(
+            GuestPc(0x11040), &[0xd4000001], EntryContract::canonical(None), geometry,
+        ).unwrap(), &TestSymbols).unwrap();
+        let generation = cache.generation();
+        let crossing_key = crossing.key();
+        let nearby_key = nearby.key();
+        drop(execution);
+        let mutation = cache.mutation();
+        assert_eq!(mutation.invalidate(GuestPc(0x80000), 4096), 0);
+        assert_eq!(mutation.invalidate(GuestPc(0x11000), 0), 0);
+        assert_eq!(mutation.invalidate(GuestPc(0x11008), 4), 0);
+        assert_eq!(cache.generation(), generation);
+        assert_eq!(mutation.invalidate(GuestPc(0x11000), 4), 1);
+        assert_eq!(cache.generation(), generation + 1);
+        drop(mutation);
+        let execution = cache.execution();
+        assert!(execution.lookup(crossing_key).is_none());
+        assert!(execution.lookup(nearby_key).is_some());
     }
 
     #[test]
@@ -656,12 +655,27 @@ mod tests {
         let capacity = 1 << 20;
         let cache = ExecutableCache::new(capacity).unwrap();
         let geometry = Geometry::for_capacity(capacity).unwrap();
-        let first = block::compile(GuestPc(0x10000), &[0xd2800020, 0xd4000001], EntryContract::canonical(None), geometry).unwrap();
-        let mut changed = block::compile(GuestPc(0x10000), &[0xd2800040, 0xd4000001], EntryContract::canonical(None), geometry).unwrap();
+        let first = block::compile(
+            GuestPc(0x10000),
+            &[0xd2800020, 0xd4000001],
+            EntryContract::canonical(None),
+            geometry,
+        )
+        .unwrap();
+        let mut changed = block::compile(
+            GuestPc(0x10000),
+            &[0xd2800040, 0xd4000001],
+            EntryContract::canonical(None),
+            geometry,
+        )
+        .unwrap();
         changed.source_hash = first.source_hash;
         let execution = cache.execution();
         execution.publish(first, &TestSymbols).unwrap();
-        assert!(matches!(execution.publish(changed, &TestSymbols), Err(CacheError::Changed)));
+        assert!(matches!(
+            execution.publish(changed, &TestSymbols),
+            Err(CacheError::Changed)
+        ));
     }
 
     #[test]
@@ -670,12 +684,139 @@ mod tests {
         let cache = ExecutableCache::new(capacity).unwrap();
         let geometry = Geometry::for_capacity(capacity).unwrap();
         let execution = cache.execution();
-        let target = block::compile_checked(GuestPc(0x10040), &[0xd4000001], EntryContract::canonical(None), geometry).unwrap();
+        let target = block::compile_checked(
+            GuestPc(0x10040),
+            &[0xd4000001],
+            EntryContract::canonical(None),
+            geometry,
+        )
+        .unwrap();
         let target = execution.publish(target, &TestSymbols).unwrap();
         assert!(target.emission.source_check_resume.is_some());
-        let source = block::compile(GuestPc(0x10000), &[0x14000010], EntryContract::canonical(None), geometry).unwrap();
+        let source = block::compile(
+            GuestPc(0x10000),
+            &[0x14000010],
+            EntryContract::canonical(None),
+            geometry,
+        )
+        .unwrap();
         let source = execution.publish(source, &TestSymbols).unwrap();
         assert_eq!(source.unpolled, source.emission.instruction_budget);
         assert!(source.dependencies.contains(&target.key()));
+    }
+
+    #[test]
+    fn batch_shares_code_publication_and_preserves_dependency_retirement() {
+        struct CountSync(std::sync::atomic::AtomicUsize);
+        impl Symbols for CountSync {
+            fn window_base(&self) -> u64 {
+                0
+            }
+            fn address(&self, _: RuntimeSymbol) -> Option<HostAddress> {
+                Some(HostAddress(0x1000))
+            }
+            fn synchronize_publication(&self) -> Result<(), std::io::Error> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+        }
+        let symbols = CountSync(std::sync::atomic::AtomicUsize::new(0));
+        let capacity = 1 << 20;
+        let cache = ExecutableCache::new(capacity).unwrap();
+        let geometry = Geometry::for_capacity(capacity).unwrap();
+        let target = block::compile(
+            GuestPc(0x10040),
+            &[0xf9400020, 0xd4000001],
+            EntryContract::canonical(None),
+            geometry,
+        )
+        .unwrap();
+        let source = block::compile(
+            GuestPc(0x10000),
+            &[0xf9400042, 0x1400000f],
+            EntryContract::canonical(None),
+            geometry,
+        )
+        .unwrap();
+        let execution = cache.execution();
+        let blocks = execution
+            .publish_batch(vec![target, source], &symbols)
+            .unwrap();
+        assert_eq!(symbols.0.load(Ordering::Relaxed), 1);
+        assert!(blocks[1].address().0 > blocks[0].address().0);
+        assert!(blocks[1].address().0 - blocks[0].address().0 < 4096);
+        assert!(blocks[1].dependencies.contains(&blocks[0].key()));
+        for b in &blocks {
+            assert_eq!(execution.lookup(b.key()).unwrap().address(), b.address());
+            assert_eq!(
+                cache
+                    .table(b.emission.entry.id)
+                    .unwrap()
+                    .lookup(b.emission.guest_pc),
+                Some(b.address())
+            );
+            let pc = HostAddress(b.address().0 + b.emission.fault_recipes[0].start as u64);
+            assert!(cache.faults.lookup(pc).is_some());
+        }
+        drop(execution);
+        assert_eq!(cache.mutation().invalidate(GuestPc(0x10040), 8), 2);
+        assert_eq!(cache.counts().0, 0);
+    }
+
+    #[test]
+    fn failed_batch_sync_and_duplicate_input_expose_no_entries() {
+        struct Refused;
+        impl Symbols for Refused {
+            fn window_base(&self) -> u64 {
+                0
+            }
+            fn address(&self, _: RuntimeSymbol) -> Option<HostAddress> {
+                Some(HostAddress(0x1000))
+            }
+            fn synchronize_publication(&self) -> Result<(), std::io::Error> {
+                Err(std::io::Error::other("refused"))
+            }
+        }
+        let capacity = 1 << 20;
+        let cache = ExecutableCache::new(capacity).unwrap();
+        let geometry = Geometry::for_capacity(capacity).unwrap();
+        let a = block::compile(
+            GuestPc(0x10000),
+            &[0xd4000001],
+            EntryContract::canonical(None),
+            geometry,
+        )
+        .unwrap();
+        let b = block::compile(
+            GuestPc(0x10040),
+            &[0xd4000001],
+            EntryContract::canonical(None),
+            geometry,
+        )
+        .unwrap();
+        let execution = cache.execution();
+        assert!(matches!(
+            execution.publish_batch(vec![a.clone(), b], &Refused),
+            Err(CacheError::Synchronization(_))
+        ));
+        assert!(matches!(
+            execution.publish_batch(vec![a.clone(), a], &TestSymbols),
+            Err(CacheError::Metadata(_))
+        ));
+        assert_eq!(cache.counts().0, 0);
+        assert!(
+            cache
+                .table(ContractId(0))
+                .unwrap()
+                .lookup(GuestPc(0x10000))
+                .is_none()
+        );
+        assert!(
+            cache
+                .table(ContractId(0))
+                .unwrap()
+                .lookup(GuestPc(0x10040))
+                .is_none()
+        );
     }
 }

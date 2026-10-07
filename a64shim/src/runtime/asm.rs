@@ -19,6 +19,7 @@ pub enum Boundary {
     CacheInvalidate = 6,
     Stop = 7,
     SourceCheck = 8,
+    InstructionSync = 9,
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -463,6 +464,7 @@ boundary!(switch, "4");
 boundary!(fault, "5");
 boundary!(invalidate, "6");
 boundary!(source_check, "8");
+boundary!(instruction_sync, "9");
 
 /// 信号侧已回译 image,这个入口只恢复宿主帧,不会用辅助寄存器覆盖它。
 #[cfg(target_arch = "aarch64")]
@@ -482,6 +484,7 @@ pub fn symbol(symbol: RuntimeSymbol) -> Option<HostAddress> {
         RuntimeSymbol::Entry => entry as *const () as u64,
         RuntimeSymbol::CacheInvalidate => invalidate as *const () as u64,
         RuntimeSymbol::SourceCheck => source_check as *const () as u64,
+        RuntimeSymbol::InstructionSync => instruction_sync as *const () as u64,
         _ => return None,
     }))
 }
@@ -502,6 +505,7 @@ pub fn run(tlb: &EngineTlb) -> Boundary {
         5 => Boundary::Fault,
         6 => Boundary::CacheInvalidate,
         8 => Boundary::SourceCheck,
+        9 => Boundary::InstructionSync,
         _ => Boundary::Stop,
     }
 }

@@ -26,7 +26,7 @@ execute_process(
           -target android/arm64 -androidapi 26
           -javapkg com.github.rosetta.gobind
           -ldflags "-extldflags=-Wl,-z,max-page-size=16384"
-          -o "${OUTPUT}" ./bind ./pkg/supervisor ./pkg/workers/proxy ./pkg/workers/sentry ./pkg/workers/gofer
+          -o "${OUTPUT}" ./bind ./pkg/workers/proxy ./pkg/workers/sentry ./pkg/workers/gofer
   WORKING_DIRECTORY "${GO_ROOT}"
   RESULT_VARIABLE result)
 if(NOT result EQUAL 0)

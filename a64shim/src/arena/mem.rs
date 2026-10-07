@@ -292,6 +292,12 @@ impl CodeLease {
     pub fn length(&self) -> usize {
         self.length
     }
+    pub(crate) fn slice(&self, offset:usize, length:usize)->Result<Self,MemoryError> {
+        if length==0 || offset%4!=0 || length%4!=0 || offset.checked_add(length).is_none_or(|end|end>self.length) {
+            return Err(MemoryError::TooLarge);
+        }
+        Ok(Self{segment:Arc::clone(&self.segment),offset:self.offset+offset,length})
+    }
 }
 
 pub struct CodeArena {

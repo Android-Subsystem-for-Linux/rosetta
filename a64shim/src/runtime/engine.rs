@@ -5,6 +5,7 @@
 use super::{
     asm::{self, Boundary},
     bootstrap::{Bootstrap, Ready},
+    cache::CacheRuntime,
     memory::{FetchError, Memory},
     signal, sys,
 };
@@ -15,13 +16,12 @@ use crate::{
         shm::{Context, FAULT, Queue, Region, SYSCALL, SyscallMessage, ThreadMessage},
     },
     arena::{
-        cache::{CacheKey, DiskKey, DiskCache},
         lifecycle::{Block, BlockKey, ExecutableCache, Execution, Symbols},
         table::Geometry,
     },
     isa::{Base, Reg},
     translate::{
-        Emission, EntryContract, RuntimeSymbol,
+        EntryContract, RuntimeSymbol,
         block::{self, CompileError},
     },
 };
@@ -33,7 +33,6 @@ use std::{
         mpsc,
     },
     thread::{self, JoinHandle},
-    time::Duration,
 };
 
 const MAX_BLOCK_WORDS: usize = 256;
@@ -62,27 +61,17 @@ struct ExecutorThread {
     gate: Arc<StartGate>,
     join: Option<JoinHandle<()>>,
 }
-struct DiskWriter {
-    sender: Option<mpsc::SyncSender<(DiskKey, Arc<Emission>)>>,
-    join: Option<JoinHandle<()>>,
-}
 pub struct Engine {
     config: Bootstrap,
     memory: Mutex<Memory>,
     window: sys::GuestWindow,
     cache: Arc<ExecutableCache>,
     context_caches: Vec<OnceLock<Arc<crate::abi::context_cache::ContextCache>>>,
-    disk: Arc<DiskCache>,
-    control: Option<sys::ControlRuntime>,
-    writer: Mutex<DiskWriter>,
+    control: Option<Arc<sys::ControlRuntime>>,
+    persistent: Option<CacheRuntime>,
     syscall: SyscallMessage,
     syscall_tid: AtomicI32,
     syscall_join: Mutex<Option<JoinHandle<()>>>,
-    peer_wakeup: std::os::fd::OwnedFd,
-    peer_join: Mutex<Option<JoinHandle<()>>>,
-    source_join: Mutex<Option<JoinHandle<()>>>,
-    source_wait: Mutex<()>,
-    source_wake: Condvar,
     queue: OnceLock<Arc<Queue>>,
     threads: Mutex<BTreeMap<u32, ExecutorThread>>,
     stop: AtomicBool,
@@ -91,7 +80,6 @@ pub struct Engine {
     paused: Mutex<u32>,
     resume: Condvar,
     mutation: Mutex<()>,
-    metrics: super::metrics::Metrics,
     reported_faults: AtomicU64,
     #[cfg(feature = "probe")]
     syscall_resumes: AtomicU64,
@@ -99,44 +87,41 @@ pub struct Engine {
     syscall_switches: AtomicU64,
     #[cfg(feature = "probe")]
     code_write_faults: AtomicU64,
-    #[cfg(feature = "probe")]
-    source_checks: AtomicU64,
-    #[cfg(feature = "probe")]
-    source_observer_paused: Mutex<bool>,
 }
 
 impl Engine {
     #[cfg(feature = "probe")]
     pub fn attach(config: Bootstrap, fds: Vec<i32>) -> Result<Arc<Self>, EngineError> {
-        let owned = sys::take_fds(fds)?;
-        let disk = DiskCache::new(std::path::PathBuf::from(&config.cache_directory), 256 << 20, 24)
-            .map_err(|error| EngineError::Io(std::io::Error::other(error)))?;
-        Self::attach_inner(config, owned.into_iter().map(std::os::fd::IntoRawFd::into_raw_fd).collect(), None, disk)
+        Self::attach_inner(config, fds, None,None)
     }
 
-    pub fn attach_hosted(config: Bootstrap, fds: Vec<i32>, trusted_uid: u32,
-        host: Arc<dyn crate::CacheHost>) -> Result<Arc<Self>, EngineError> {
-        Self::attach_inner(config, fds, Some(trusted_uid), DiskCache::hosted(host, 24))
+    #[cfg(feature="probe")]
+    pub fn attach_connected(config:Bootstrap,fds:Vec<i32>,connection:zbus::Connection)->Result<Arc<Self>,EngineError> {
+        Self::attach_inner(config,fds,None,Some(connection))
     }
 
-    fn attach_inner(config: Bootstrap, fds: Vec<i32>, trusted_uid: Option<u32>,
-        disk: DiskCache) -> Result<Arc<Self>, EngineError> {
+    pub fn attach_hosted(config: Bootstrap, fds: Vec<i32>, trusted_uid: u32) -> Result<Arc<Self>, EngineError> {
+        Self::attach_inner(config, fds, Some(trusted_uid),None)
+    }
+
+    fn attach_inner(config: Bootstrap, fds: Vec<i32>, trusted_uid: Option<u32>,connected:Option<zbus::Connection>) -> Result<Arc<Self>, EngineError> {
         #[cfg(target_os = "android")]
-        let _ = android_log::init("a64shim");
+        android_logger::init_once(
+            android_logger::Config::default()
+                .with_tag("a64shim")
+                .with_max_level(log::LevelFilter::Trace),
+        );
         // 先接收所有权,配置和重复初始化的失败路径也会自动关闭 FD。
         let mut owned = sys::take_fds(fds)?;
-        if owned.len() != if trusted_uid.is_some() { 3 } else { 2 } {
-            return Err(EngineError::Configuration("需要 memoryFile 和有序 FD 通道"));
+        if owned.len() != if trusted_uid.is_some() { 2 } else { 1 } {
+            return Err(EngineError::Configuration("需要 memoryFile 与引导的 native D-Bus 端点"));
         }
         config.validate().map_err(EngineError::Configuration)?;
+        let mappings = Arc::new(sys::MappingDelivery::default());
         let control = trusted_uid.map(|uid| {
-            sys::ControlRuntime::start(owned.pop().expect("控制 FD"), uid)
-        }).transpose()?;
-        let courier = Arc::new(owned.pop().expect("通道 FD"));
+            sys::ControlRuntime::start(owned.pop().expect("控制 FD"), uid, Arc::clone(&mappings))
+        }).transpose()?.map(Arc::new);
         let file = Arc::new(owned.pop().expect("memoryFile FD"));
-        if !trusted_uid.map_or_else(|| sys::peer_same_uid(&courier), |uid| sys::peer_created_by(&courier, uid)) {
-            return Err(EngineError::Configuration("FD 通道的对端 UID 不匹配"));
-        }
         let window =
             sys::reserve_window().ok_or(EngineError::Configuration("没有连续 guest 地址窗口"))?;
         if window.capacity < config.minimum_capacity {
@@ -146,26 +131,20 @@ impl Engine {
         let message = Region::map_file(&*file, config.syscall_file_offset, 8192, true)
             .map_err(std::io::Error::from)?;
         let syscall = SyscallMessage::new(message).map_err(EngineError::Configuration)?;
-        let memory = Memory::new(config.clone(), window, file, Arc::clone(&courier))?;
+        let memory = Memory::new(config.clone(), window, file, mappings)?;
         let cache = Arc::new(ExecutableCache::new(window.capacity)?);
-        let disk = Arc::new(disk);
-        let (sender, receiver) = mpsc::sync_channel::<(DiskKey, Arc<Emission>)>(256);
-        let disk_worker = Arc::clone(&disk);
-        let writer = thread::Builder::new()
-            .name("a64-cache".into())
-            .spawn(move || {
-                while let Ok(first) = receiver.recv() {
-                    let mut batch = vec![first];
-                    batch.extend(receiver.try_iter().take(15));
-                    if let Err(error) = disk_worker.store_batch(
-                        batch
-                            .iter()
-                            .map(|(key, emission)| (*key, emission)),
-                    ) {
-                        log::warn!("DBT 磁盘缓存写入失败: {error}");
-                    }
-                }
-            })?;
+        let persistent=control.as_ref().and_then(|control| {
+            match CacheRuntime::start(Arc::clone(control),window.capacity,config.hwcap1,config.hwcap2) {
+                Ok(cache)=>Some(cache),
+                Err(error)=>{ log::warn!("后台缓存不可用: {error}"); None }
+            }
+        });
+        #[cfg(feature="probe")]
+        let persistent=if let Some(connection)=connected {
+            Some(CacheRuntime::connected(connection,window.capacity,config.hwcap1,config.hwcap2)?)
+        } else { persistent };
+        #[cfg(not(feature="probe"))]
+        let _=connected;
         let engine = Arc::new(Self {
             config,
             memory: Mutex::new(memory),
@@ -174,20 +153,11 @@ impl Engine {
             context_caches: (0..crate::abi::shm::CONTEXTS)
                 .map(|_| OnceLock::new())
                 .collect(),
-            disk,
             control,
-            writer: Mutex::new(DiskWriter {
-                sender: Some(sender),
-                join: Some(writer),
-            }),
+            persistent,
             syscall,
             syscall_tid: AtomicI32::new(0),
             syscall_join: Mutex::new(None),
-            peer_wakeup: sys::watch_wakeup_fd()?,
-            peer_join: Mutex::new(None),
-            source_join: Mutex::new(None),
-            source_wait: Mutex::new(()),
-            source_wake: Condvar::new(),
             queue: OnceLock::new(),
             threads: Mutex::new(BTreeMap::new()),
             stop: AtomicBool::new(false),
@@ -195,7 +165,6 @@ impl Engine {
             paused: Mutex::new(0),
             resume: Condvar::new(),
             mutation: Mutex::new(()),
-            metrics: super::metrics::Metrics::default(),
             reported_faults: AtomicU64::new(0),
             #[cfg(feature = "probe")]
             syscall_resumes: AtomicU64::new(0),
@@ -203,10 +172,6 @@ impl Engine {
             syscall_switches: AtomicU64::new(0),
             #[cfg(feature = "probe")]
             code_write_faults: AtomicU64::new(0),
-            #[cfg(feature = "probe")]
-            source_checks: AtomicU64::new(0),
-            #[cfg(feature = "probe")]
-            source_observer_paused: Mutex::new(false),
         });
         let (ready, reply) = mpsc::sync_channel(1);
         let service = Arc::clone(&engine);
@@ -234,50 +199,6 @@ impl Engine {
         };
         *engine.syscall_join.lock().expect("syscall 线程表损坏") = Some(join);
         reply.recv().map_err(|_| EngineError::Stopped)?;
-        let observer = Arc::clone(&engine);
-        let watch = thread::Builder::new()
-            .name("a64-sentry-watch".into())
-            .spawn(move || {
-                if sys::wait_peer_death(&courier, &observer.peer_wakeup, &observer.stop) {
-                    // 控制端已消失,继续等待共享队列或写入租约无法恢复。
-                    // 结束真实 worker PID,使 AMS/Binder 和 sentry HUP 一致。
-                    sys::fatal("sentry FD 通道已关闭");
-                }
-            });
-        match watch {
-            Ok(join) => *engine.peer_join.lock().expect("死亡观察线程表损坏") = Some(join),
-            Err(error) => {
-                engine.stop();
-                return Err(error.into());
-            }
-        }
-        let observer = Arc::clone(&engine);
-        let watch = thread::Builder::new()
-            .name("a64-source-watch".into())
-            .spawn(move || {
-                let mut cursor = 0u64;
-                while !observer.stop.load(Ordering::Acquire) {
-                    // 探针可只关闭周期观察,以证明 guest 同步边界本身
-                    // 能更新缓存。锁覆盖一次扫描,避免残留扫描误报通过。
-                    #[cfg(feature = "probe")]
-                    let paused = observer.source_observer_paused.lock().expect("观察探针锁损坏");
-                    #[cfg(feature = "probe")]
-                    if !*paused {
-                        observer.refresh_sources_batch(Some(&mut cursor)).unwrap_or_else(|error| sys::fatal(error));
-                    }
-                    #[cfg(not(feature = "probe"))]
-                    observer.refresh_sources_batch(Some(&mut cursor)).unwrap_or_else(|error| sys::fatal(error));
-                    #[cfg(feature = "probe")]
-                    drop(paused);
-                    let wait = observer.source_wait.lock().expect("源码观察等待锁损坏");
-                    if observer.stop.load(Ordering::Acquire) { break; }
-                    let _ = observer.source_wake.wait_timeout(wait, Duration::from_millis(1)).expect("源码观察等待锁损坏");
-                }
-            });
-        match watch {
-            Ok(join) => *engine.source_join.lock().expect("源码观察线程表损坏") = Some(join),
-            Err(error) => { engine.stop(); return Err(error.into()); }
-        }
         Ok(engine)
     }
 
@@ -313,15 +234,39 @@ impl Engine {
         (self.cache.protected().contains(address), self.code_write_faults.load(Ordering::Acquire))
     }
     #[cfg(feature = "probe")]
-    pub fn probe_source_checks(&self) -> u64 { self.source_checks.load(Ordering::Acquire) }
-    #[cfg(feature = "probe")]
     pub fn probe_source_word_count(&self, pc: u64) -> Option<usize> {
         self.cache.execution().lookup(BlockKey::new(GuestPc(pc), crate::translate::ContractId(0)))
             .map(|block| block.emission.source_words.len())
     }
-    #[cfg(feature = "probe")]
-    pub fn probe_pause_source_observer(&self, paused: bool) {
-        *self.source_observer_paused.lock().expect("观察探针锁损坏") = paused;
+
+    #[cfg(feature="probe")]
+    pub fn probe_cache_imports(&self)->u64 { self.persistent.as_ref().map_or(0,CacheRuntime::imports) }
+    #[cfg(feature="probe")]
+    pub fn probe_cached_entry(&self,pc:GuestPc)->bool {
+        self.cache.execution().lookup(BlockKey::new(pc,EntryContract::canonical(None).id)).is_some()
+    }
+    #[cfg(feature="probe")]
+    pub fn probe_publication(&self,emissions:Vec<crate::translate::Emission>,batch:bool)->Result<u64,String> {
+        let execution=self.cache.execution();
+        {
+            let mut memory=self.memory.lock().map_err(|e|e.to_string())?;
+            for emission in &emissions {
+                memory.protect_code(emission.guest_pc.0,u64::from(emission.source_bytes),self.cache.protected()).map_err(|e|e.to_string())?;
+                if memory.fetch(emission.guest_pc,emission.source_words.len()).map_err(|e|e.to_string())?!=emission.source_words {
+                    return Err("publication benchmark source changed".into());
+                }
+            }
+        }
+        let start=std::time::Instant::now();
+        if batch { execution.publish_batch(emissions,self).map_err(|e|e.to_string())?; }
+        else { for emission in emissions { execution.publish(emission,self).map_err(|e|e.to_string())?; } }
+        Ok(start.elapsed().as_nanos() as u64)
+    }
+    #[cfg(feature="probe")]
+    pub fn probe_cache_group(&self,pc:GuestPc)->Option<String> {
+        let cache=self.persistent.as_ref()?;
+        let (hash,words)=self.memory.lock().ok()?.cache_group(pc).ok()?;
+        Some(cache.group(hash,words))
     }
 
     pub fn ready(&self) -> Ready {
@@ -500,9 +445,6 @@ impl Engine {
         queue: &Arc<Queue>,
         context: Context,
     ) -> Result<(), EngineError> {
-        // 包含 ptrace 等停住任务后的树外写入。不能只核对入口块,
-        // 后继的不可变直连链也可能命中被改写的源码。
-        self.refresh_sources()?;
         let mut context = Some(context);
         let mut context_cache = Arc::clone(
             self.context_caches[context.as_ref().unwrap().id().0 as usize]
@@ -516,7 +458,7 @@ impl Engine {
             .store(context_cache.address().0, Ordering::Relaxed);
         let mut image = context.as_ref().unwrap().load_image();
         let mut contract = EntryContract::canonical(None);
-        let mut checked_entry: Option<(Arc<Block>, u64)> = None;
+        let mut restored = true;
         loop {
             let active = context.as_ref().expect("执行者拥有 context");
             if active.consume_interrupt() {
@@ -537,12 +479,17 @@ impl Engine {
                 queue.complete(context.take().unwrap(), thread, FAULT);
                 return Ok(());
             }
-            let block = match self.block(execution.as_ref().unwrap(), GuestPc(image.pc), contract) {
+            let block = match self.block(execution.as_ref().unwrap(), GuestPc(image.pc), contract, restored) {
                 Ok(block) => block,
                 Err(FetchError::Changed) => {
+                    let stale = execution.as_ref().unwrap()
+                        .lookup(BlockKey::new(GuestPc(image.pc), contract.id));
                     execution.take();
-                    self.refresh_sources()?;
+                    if let Some(block) = stale {
+                        self.revoke_source(block.emission.guest_pc.0, u64::from(block.emission.source_bytes));
+                    }
                     contract = EntryContract::canonical(None);
+                    restored = true;
                     continue;
                 }
                 Err(fetch) => {
@@ -578,12 +525,9 @@ impl Engine {
                 context_cache.synchronize(execution.as_ref().unwrap().generation());
             }
             asm::prepare(tlb, &image, active, &block);
-            if let Some((checked, generation)) = checked_entry.take() {
-                if checked.id == block.id && generation == execution.as_ref().unwrap().generation() {
-                    if let Some(offset) = block.emission.source_check_resume {
-                        tlb.resume_native.store(block.address().0 + u64::from(offset), Ordering::Release);
-                    }
-                }
+            // 冷路径已核对当前块；可变源码的直连仍进入校验前导。
+            if let Some(offset) = block.emission.source_check_resume {
+                tlb.resume_native.store(block.address().0 + u64::from(offset), Ordering::Release);
             }
             thread.running();
             let mut pending_image = None;
@@ -597,7 +541,6 @@ impl Engine {
                 let Some(incoming) = queue.wait(thread, &self.stop) else {
                     return false;
                 };
-                self.refresh_sources().unwrap_or_else(|error| sys::fatal(error));
                 let incoming_image = incoming.load_image();
                 let same =
                     previous_id == incoming.id() && asm::can_resume_same(tlb, &incoming_image);
@@ -620,8 +563,14 @@ impl Engine {
                 )) else {
                     return false;
                 };
+                if !self.entry_matches(&block).unwrap_or(false) {
+                    return false;
+                }
                 context_cache.prepare(guard.generation(), GuestPc(image.pc), block.address());
                 asm::prepare_same(tlb, image, active, &block);
+                if let Some(offset) = block.emission.source_check_resume {
+                    tlb.resume_native.store(block.address().0 + u64::from(offset), Ordering::Release);
+                }
                 thread.running();
                 execution = Some(guard);
                 pending_image = None;
@@ -647,25 +596,27 @@ impl Engine {
                 tlb.context_cache
                     .store(context_cache.address().0, Ordering::Relaxed);
                 contract = EntryContract::canonical(None);
+                restored = true;
                 continue;
             }
             image = asm::image(tlb);
-            let check_block = if boundary == Boundary::SourceCheck {
-                execution.as_ref().and_then(|guard| guard.lookup(BlockKey::new(GuestPc(image.pc), crate::translate::ContractId(tlb.requested_contract.load(Ordering::Relaxed)))))
-            } else { None };
             execution.take();
-            let active = context.as_ref().expect("原生返回后仍拥有 context");
-            contract = Self::contract_for(tlb.requested_contract.load(Ordering::Relaxed))?;
+            let active = context.as_ref().expect("边界返回后仍拥有 context");
+            restored = false;
             match boundary {
-                Boundary::SourceCheck => {
-                    self.metrics.checks.fetch_add(1, Ordering::Relaxed);
-                    #[cfg(feature = "probe")]
-                    self.source_checks.fetch_add(1, Ordering::Relaxed);
-                    self.refresh_sources()?;
-                    if let Some(block) = check_block { checked_entry = Some((block, self.cache.generation())); }
-                }
                 Boundary::Dispatch | Boundary::Switch => {
-                    self.metrics.dispatches.fetch_add(1, Ordering::Relaxed);
+                    contract = Self::contract_for(tlb.requested_contract.load(Ordering::Relaxed))?;
+                }
+                Boundary::SourceCheck => {
+                    contract = Self::contract_for(tlb.requested_contract.load(Ordering::Relaxed))?;
+                    restored = true;
+                }
+                Boundary::InstructionSync => {
+                    // ISB 后的恢复块可能只是跳转；同页的旧目的块及其
+                    // 直连前驱也须撤销。范围仅限当前源码页，不扫描源码。
+                    self.revoke_source(image.pc & !4095, 4096);
+                    contract = EntryContract::canonical(None);
+                    restored = true;
                 }
                 Boundary::Syscall => unreachable!("syscall 已在汇编直接交接"),
                 Boundary::Fault => {
@@ -674,6 +625,7 @@ impl Engine {
                         let address = u64::from_ne_bytes(info[16..24].try_into().expect("故障地址"));
                         self.allow_code_write(address)?;
                         contract = EntryContract::canonical(None);
+                        restored = true;
                         continue;
                     }
                     if tlb.fault_signo.load(Ordering::Acquire) != 0 {
@@ -707,95 +659,18 @@ impl Engine {
                         return Ok(());
                     }
                     tlb.pending.fetch_and(!signal::INTERRUPT, Ordering::AcqRel);
+                    contract = Self::contract_for(tlb.requested_contract.load(Ordering::Relaxed))?;
+                    restored = true;
                 }
                 Boundary::CacheInvalidate => {
                     let target = asm::cache_target(tlb);
                     self.mutate(target.0 & !4095, 4096, |_| 0);
+                    contract = EntryContract::canonical(None);
+                    restored = true;
                 }
                 Boundary::Stop => return Err(EngineError::Stopped),
             }
         }
-    }
-
-    /// 上游没有 MM 写入通知。交接边界先精确校验全部已发布快照,
-    /// 再在执行闸写侧撤销变化页及其可执行别名/直连前驱。
-    /// 交接路径与观察线程共用校验。观察线程提供外部改写的发现,
-    /// 显式 IC 仍承担架构同步,不能把扫描周期当成同步指令的替代。
-    fn refresh_sources(&self) -> Result<(), EngineError> {
-        self.refresh_sources_batch(None)
-    }
-    fn refresh_sources_batch(&self, cursor: Option<&mut u64>) -> Result<(), EngineError> {
-        let changed = self.metrics.scans.measure(|| {
-            let execution = self.cache.execution();
-            // 发布时已合并相同逻辑页的契约快照。周期轮转最多 128 页,
-            // syscall/交接/ISB 仍逐字核对全部已发布代码,不缓存读取结果。
-            let full = cursor.is_none();
-            let (revision, pages) = execution.source_pages(cursor);
-            let mut memory = self.memory.lock().expect("映射簿损坏");
-            if memory.sources_need_protection() {
-            for page in pages.iter() {
-                memory.protect_code(page.pc.0, 4096, self.cache.protected())?;
-            }
-            if full { memory.sources_protected(); }
-            }
-            let mut changed = Vec::new();
-            let mut input: Option<(u64, Vec<u32>)> = None;
-            let mut strategies = std::collections::BTreeSet::new();
-            for page in pages.iter() {
-                if memory.has_dirty_code() || page.checked() { strategies.extend(page.strategies()); }
-            }
-            let pcs: Vec<_> = pages.iter().map(|page| page.pc).collect();
-            if let Some(addresses) = memory.source_projection(&pcs, full.then_some(revision)) {
-                self.metrics.native_scans.fetch_add(1, Ordering::Relaxed);
-                self.metrics.source_pages.fetch_add(pages.len() as u64, Ordering::Relaxed);
-                for (page, address) in pages.iter().zip(addresses) {
-                    if page.changed_with(|offset, expected| sys::native_source_equal(
-                        HostAddress(address.0 + offset as u64), expected)) { changed.push((page.pc.0, 4096)); }
-                }
-            } else {
-            self.metrics.fallback_scans.fetch_add(1, Ordering::Relaxed);
-            for page in pages.iter() {
-                self.metrics.source_pages.fetch_add(1, Ordering::Relaxed);
-                if input.as_ref().is_none_or(|(start, words)| page.pc.0 < *start
-                    || page.pc.0 >= *start + words.len() as u64 * 4) {
-                    input = match memory.fetch_contiguous(page.pc, 64 * 1024 / 4) {
-                        Ok(words) => Some((page.pc.0, words)),
-                        Err(FetchError::Io(error)) => return Err(EngineError::Io(error)),
-                        _ => None,
-                    };
-                }
-                let actual = input.as_ref().map(|(start, words)| {
-                    let offset = ((page.pc.0 - *start) / 4) as usize;
-                    &words[offset..(offset + 1024).min(words.len())]
-                });
-                if page.changed(actual) { changed.push((page.pc.0, 4096)); }
-            }
-            }
-            for (pc, bytes, checked) in strategies {
-                if memory.requires_source_check(pc, bytes) != checked {
-                    changed.push((pc, bytes));
-                }
-            }
-            Ok::<_, EngineError>(changed)
-        })?;
-        if changed.is_empty() { return Ok(()); }
-        self.metrics.changed_ranges.fetch_add(changed.len() as u64, Ordering::Relaxed);
-        let _serialized = self.mutation.lock().expect("失效编排锁损坏");
-        self.pause();
-        {
-            let mutation = self.cache.mutation();
-            let memory = self.memory.lock().expect("映射簿损坏");
-            for (pc, bytes) in changed {
-                // 原区间即使被解除映射也要撤销;当前仍存在的 backing
-                // 别名由映射簿补全。不会原地修改已发布的分支。
-                mutation.invalidate(GuestPc(pc), bytes);
-                for (address, length) in memory.aliases(pc, bytes) {
-                    mutation.invalidate(GuestPc(address), length);
-                }
-            }
-        }
-        self.unpause();
-        Ok(())
     }
 
     fn block(
@@ -803,14 +678,15 @@ impl Engine {
         execution: &Execution<'_>,
         pc: GuestPc,
         entry: EntryContract,
+        restored: bool,
     ) -> Result<Arc<Block>, FetchError> {
-        self.metrics.lookups.fetch_add(1, Ordering::Relaxed);
         if let Some(block) = execution.lookup(BlockKey::new(pc, entry.id)) {
-            let memory = self.memory.lock().expect("映射簿损坏");
-            if memory.requires_source_check(pc.0, u64::from(block.emission.source_bytes)) != block.emission.source_check_resume.is_some() {
+            let checked = block.emission.source_check_resume.is_some();
+            let policy = self.memory.lock().expect("映射簿损坏")
+                .requires_source_check(pc.0, u64::from(block.emission.source_bytes));
+            if policy != checked || ((restored || checked) && !self.entry_matches(&block)?) {
                 return Err(FetchError::Changed);
             }
-            self.metrics.lookup_hits.fetch_add(1, Ordering::Relaxed);
             return Ok(block);
         }
         let mut words = self
@@ -827,34 +703,19 @@ impl Engine {
             words = expanded;
         }
         words.truncate(block::source_words(pc, &words));
+        let group=self.persistent.as_ref().filter(|_|CacheRuntime::admitted(words.len())).and_then(|cache| {
+            self.memory.lock().expect("映射簿损坏").cache_group(pc).ok()
+                .map(|(fingerprint,count)|cache.group(fingerprint,count))
+        });
+        if let (Some(cache),Some(group))=(&self.persistent,&group) { cache.prefetch(group); }
         let geometry = Geometry::for_capacity(self.window.capacity).expect("已建立跳转表");
         loop {
             let check_source = self.memory.lock().expect("映射簿损坏").requires_source_check(pc.0, words.len() as u64 * 4);
-            let source: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-            let configuration = xxhash_rust::xxh3::xxh3_128(
-                &[
-                    self.config.hwcap1.to_le_bytes(),
-                    self.config.hwcap2.to_le_bytes(),
-                    self.window.capacity.to_le_bytes(),
-                    u64::from(entry.id.0).to_le_bytes(),
-                    u64::from(check_source).to_le_bytes(),
-                ]
-                .concat(),
-            );
-            let key = CacheKey::new(&source, Self::translator_hash(), configuration, pc);
-            let page = self.memory.lock().expect("映射簿损坏").fetch(GuestPc(pc.0 & !4095), 1024)?;
-            let page: Vec<u8> = page.iter().flat_map(|word| word.to_le_bytes()).collect();
-            let key = DiskKey::new(key, &page);
-            let cached = self.metrics.disk.measure(|| self.disk.load(key, pc)).unwrap_or_else(|error| {
-                log::warn!("DBT 缓存读取失败: {error}");
-                None
-            });
-            let emission = match cached {
-                Some(emission) => {
-                    self.metrics.disk_hits.fetch_add(1, Ordering::Relaxed);
-                    emission
-                }
-                None => match self.metrics.translate.measure(|| if check_source { block::compile_checked(pc, &words, entry, geometry) } else { block::compile(pc, &words, entry, geometry) }) {
+            let prepared=self.persistent.as_ref().zip(group.as_deref())
+                .and_then(|(cache,group)|cache.candidate(group,pc,entry,check_source,&words));
+            let imported=prepared.is_some();
+            let emission = match if let Some(emission)=prepared { Ok(emission) }
+                else if check_source { block::compile_checked(pc, &words, entry, geometry) } else { block::compile(pc, &words, entry, geometry) } {
                     Ok(emission) => emission,
                     Err(CompileError::Registers) if words.len() > 1 => {
                         words.truncate(words.len() / 2);
@@ -864,7 +725,6 @@ impl Engine {
                         log::error!("DBT compile failure pc={:#x} contract={} words={:x?}", pc.0, entry.id.0, words);
                         sys::fatal(error)
                     },
-                },
             };
             {
                 let mut memory = self.memory.lock().expect("映射簿损坏");
@@ -877,17 +737,67 @@ impl Engine {
                     continue;
                 }
             }
-            let block = match self.metrics.publish.measure(|| execution.publish(emission, self)) {
-                Ok(block) => block,
+            let mut emissions=vec![emission];
+            if let (Some(cache),Some(group))=(&self.persistent,&group) {
+                let mut code_bytes=emissions[0].code.len()*4;
+                let mut keys=std::collections::BTreeSet::from([BlockKey::new(pc,entry.id)]);
+                let mut memory=self.memory.lock().expect("映射簿损坏");
+                for candidate in cache.candidates(group,pc) {
+                    let key=BlockKey::new(candidate.guest_pc,candidate.entry.id);
+                    if emissions.len()==64 || code_bytes+candidate.code.len()*4+16>1<<20 { break; }
+                    if !keys.insert(key) || execution.lookup(key).is_some() { continue; }
+                    let bytes=u64::from(candidate.source_bytes);
+                    let checked=candidate.source_check_resume.is_some();
+                    if memory.requires_source_check(candidate.guest_pc.0,bytes)!=checked { continue; }
+                    let Ok(current)=memory.fetch(candidate.guest_pc,candidate.source_words.len()) else { continue; };
+                    if current!=candidate.source_words { continue; }
+                    if memory.protect_code(candidate.guest_pc.0,bytes,self.cache.protected()).is_err() { continue; }
+                    if memory.requires_source_check(candidate.guest_pc.0,bytes)!=checked { continue; }
+                    let Ok(current)=memory.fetch(candidate.guest_pc,candidate.source_words.len()) else { continue; };
+                    if current!=candidate.source_words { continue; }
+                    code_bytes+=candidate.code.len()*4+16;
+                    emissions.push(candidate);
+                }
+            }
+            let extra_imports=emissions.len()-1;
+            let block = match execution.publish_batch(emissions, self) {
+                Ok(mut blocks) => blocks.remove(0),
                 Err(crate::arena::lifecycle::CacheError::Changed) => return Err(FetchError::Changed),
                 Err(error) => sys::fatal(error),
             };
-            if let Some(sender) = &self.writer.lock().expect("缓存写队列损坏").sender {
-                // 磁盘写入是可丢弃的优化,不阻塞执行线程。
-                let _ = sender.try_send((key, Arc::clone(&block.emission)));
+            if let (Some(cache),Some(group))=(&self.persistent,&group) {
+                if imported { cache.imported(); } else { cache.publish(group,&block.emission); }
+                for _ in 0..extra_imports { cache.imported(); }
             }
             return Ok(block);
         }
+    }
+
+    fn entry_matches(&self, block: &Block) -> Result<bool, FetchError> {
+        let emission = &block.emission;
+        let memory = self.memory.lock().expect("映射簿损坏");
+        if memory.requires_source_check(emission.guest_pc.0, u64::from(emission.source_bytes))
+            != emission.source_check_resume.is_some() {
+            return Ok(false);
+        }
+        let words = memory.fetch(emission.guest_pc, emission.source_words.len())?;
+        if words.len() != emission.source_words.len() { return Ok(false); }
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        Ok(xxhash_rust::xxh3::xxh3_64(&bytes) == emission.source_hash)
+    }
+
+    fn revoke_source(&self, start: u64, length: u64) {
+        let _serialized = self.mutation.lock().expect("失效编排锁损坏");
+        self.pause();
+        let mutation = self.cache.mutation();
+        let mut memory = self.memory.lock().expect("映射簿损坏");
+        for (address, bytes) in memory.aliases(start, length) {
+            memory.forget_cache_group(address,bytes);
+            mutation.invalidate(GuestPc(address), bytes);
+        }
+        drop(memory);
+        drop(mutation);
+        self.unpause();
     }
 
     fn mutate(&self, start: u64, length: u64, operation: impl FnOnce(&mut Memory) -> i64) -> i64 {
@@ -896,6 +806,7 @@ impl Engine {
         let mutation = self.cache.mutation();
         let mut memory = self.memory.lock().expect("映射簿损坏");
         for (address, bytes) in memory.aliases(start, length) {
+            memory.forget_cache_group(address,bytes);
             mutation.invalidate(GuestPc(address), bytes);
         }
         let result = match memory.clear_code_protection(start, length, self.cache.protected()) {
@@ -949,11 +860,6 @@ impl Engine {
                 libc::SYS_munmap => {
                     let projected = self.memory.lock().expect("映射簿损坏").projected_unmap_length(args[0], args[1]);
                     let result = self.mutate(args[0], projected, |memory| memory.unmap(args[0], args[1]));
-                    // 产品回收可能由 AMS 直接终结进程,未必调用 stop。
-                    // 在冷 unmap 边界保留累计快照,不依赖析构输出。
-                    if self.metrics.lookups.load(Ordering::Relaxed) != 0 {
-                        log::info!("DBT profile unmap start={:#x} bytes={} {}", args[0], args[1], self.metrics);
-                    }
                     result
                 }
                 libc::SYS_mprotect => self.mutate(args[0], args[1], |memory| {
@@ -975,11 +881,6 @@ impl Engine {
         if self.stop.swap(true, Ordering::AcqRel) {
             return;
         }
-        {
-            let _wait = self.source_wait.lock().expect("源码观察等待锁损坏");
-            self.source_wake.notify_all();
-        }
-        sys::wake_peer_watch(&self.peer_wakeup);
         signal::request(&self.cache, signal::STOP);
         let tid = self.syscall_tid.load(Ordering::Acquire);
         if tid > 0 {
@@ -1012,21 +913,8 @@ impl Engine {
         if let Some(join) = self.syscall_join.lock().expect("syscall 线程表损坏").take() {
             let _ = join.join();
         }
-        if let Some(join) = self.peer_join.lock().expect("死亡观察线程表损坏").take() {
-            let _ = join.join();
-        }
-        if let Some(join) = self.source_join.lock().expect("源码观察线程表损坏").take() {
-            let _ = join.join();
-        }
-        let mut writer = self.writer.lock().expect("缓存写队列损坏");
-        writer.sender.take();
-        let join = writer.join.take();
-        drop(writer);
-        if let Some(join) = join {
-            let _ = join.join();
-        }
+        if let Some(cache) = &self.persistent { cache.stop(); }
         if let Some(control) = &self.control { control.stop(); }
-        log::info!("DBT profile {}", self.metrics);
     }
 }
 
@@ -1053,29 +941,5 @@ impl Engine {
     Ok(EntryContract::canonical(pin))
 }
 
-    fn translator_hash() -> u128 {
-    static HASH: OnceLock<u128> = OnceLock::new();
-    *HASH.get_or_init(|| {
-        xxhash_rust::xxh3::xxh3_128(
-            concat!(
-                include_str!("../isa/mod.rs"),
-                include_str!("../isa/rename.rs"),
-                include_str!("../isa/encode.rs"),
-                include_str!("../translate/mod.rs"),
-                include_str!("../translate/block.rs"),
-                include_str!("../translate/constants.rs"),
-                include_str!("../abi/engine.rs"),
-                include_str!("../abi/context_cache.rs"),
-                include_str!("../abi/mod.rs"),
-                include_str!("asm.rs"),
-                include_str!("../../abi/gvisor/sysmsg_abi.h"),
-                include_str!("../../abi/gvisor/context_queue.h"),
-                include_str!("../../abi/gvisor/syscall_message.h"),
-                include_str!("../../Cargo.lock")
-            )
-            .as_bytes(),
-        )
-    })
-}
 
 }

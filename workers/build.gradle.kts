@@ -44,12 +44,15 @@ tasks.matching { it.name == "kspDebugKotlin" || it.name == "kspReleaseKotlin" }
     .configureEach { outputs.upToDateWhen { false } }
 
 dependencies {
-    implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
     /* core 提供 gomobile 生成的 Java 类和唯一 libgojni.so。 */
     implementation(project(":core"))
     implementation(project(":a64shim")) // executor 角色的 rust cdylib 与 uniffi 绑定
     implementation(project(":annotations")) // @RosettaProcess 注解(独立模块)
     ksp(project(":ksp"))                    // 处理器(子类 + manifest 生成)
 
+    implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar") // one-shot libc probe only
     implementation(libs.kotlinx.coroutines.core)
+    implementation(libs.androidx.room.runtime)
+    implementation(libs.androidx.sqlite.framework)
+    ksp(libs.androidx.room.compiler)
 }

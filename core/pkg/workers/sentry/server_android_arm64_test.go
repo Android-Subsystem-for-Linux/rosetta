@@ -4,7 +4,9 @@ package sentry
 
 import (
 	"errors"
+	"flag"
 	"fmt"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,6 +17,34 @@ import (
 	"github.com/LukeXeon/rosetta/core/pkg/workers/proxy"
 	"golang.org/x/sys/unix"
 )
+
+// gomobile redirects stdout/stderr to asynchronous logcat pipes during init.
+// The standalone device test explicitly requests a synchronous result file.
+var resultPath = flag.String("rosetta-test-output", "", "standalone device test output file")
+
+func TestMain(m *testing.M) {
+	flag.Parse()
+	var output *os.File
+	if *resultPath != "" {
+		var err error
+		output, err = os.OpenFile(*resultPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+		if err != nil {
+			panic(err)
+		}
+		if err = unix.Dup3(int(output.Fd()), 1, 0); err != nil {
+			panic(err)
+		}
+		if err = unix.Dup3(int(output.Fd()), 2, 0); err != nil {
+			panic(err)
+		}
+	}
+	code := m.Run()
+	if output != nil {
+		_ = output.Sync()
+		_ = output.Close()
+	}
+	os.Exit(code)
+}
 
 func receivedFDs(t *testing.T, count int) []int {
 	t.Helper()
@@ -66,7 +96,7 @@ type blockingSession struct {
 	calls   atomic.Int32
 }
 
-func (*blockingSession) SpawnAddressSpace(*proxy.ExecutorConfig, int64, int64, int64) (proxy.AddressSpaceProxy, error) {
+func (*blockingSession) SpawnAddressSpace(*proxy.ExecutorConfig, int64, int64) (proxy.AddressSpaceProxy, error) {
 	return nil, errors.New("不应启动执行端")
 }
 func (*blockingSession) ContainerExited(int64) {}

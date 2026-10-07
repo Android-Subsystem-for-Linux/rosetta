@@ -8,11 +8,10 @@ use a64shim::{
             SyscallMessage,
         },
     },
-    runtime::{bootstrap::Bootstrap, engine::{Engine, EngineError}, signal, sys},
+    runtime::{bootstrap::Bootstrap, engine::{Engine, EngineError}, sys},
 };
 use rustix::{
     fs::{MemfdFlags, ftruncate, memfd_create},
-    net::{AddressFamily, SocketFlags, SocketType, socketpair},
 };
 use std::{
     fs::File,
@@ -27,7 +26,6 @@ use std::{
 const CODE: u64 = 0x10000;
 const STACK: u64 = 0x800000;
 const DATA: u64 = 2 << 30;
-const COURIER_DATA: u64 = DATA + 4096;
 const CODE_FILE: u64 = 22 << 20;
 const DATA_FILE: u64 = 23 << 20;
 const QUEUE_FILE: u64 = 0;
@@ -52,20 +50,15 @@ struct Harness {
     sender: SyscallMessage,
     producer: Producer,
     tids: [i32; 3],
-    courier: std::os::fd::OwnedFd,
 }
 impl Harness {
-    fn new(directory: &str) -> Result<Self, String> {
+    fn new(_directory: &str) -> Result<Self, String> {
+        Self::create(None)
+    }
+    fn create(connection:Option<zbus::Connection>)->Result<Self,String> {
         let file =
             File::from(memfd_create(c"dbt-probe", MemfdFlags::CLOEXEC).map_err(|e| e.to_string())?);
         ftruncate(&file, 32 << 20).map_err(|e| e.to_string())?;
-        let (courier, peer) = socketpair(
-            AddressFamily::UNIX,
-            SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC,
-            None,
-        )
-        .map_err(|e| e.to_string())?;
         let stub = 1 << 47;
         let config = Bootstrap {
             minimum_capacity: 0,
@@ -86,7 +79,6 @@ impl Harness {
             hwcap1: sys::hardware_capabilities(),
             hwcap2: 0,
             thread_priority: 0,
-            cache_directory: directory.into(),
         };
         let sender = SyscallMessage::new(
             Region::map_file(&file, SYSCALL_FILE, 8192, true).map_err(|e| e.to_string())?,
@@ -98,13 +90,10 @@ impl Harness {
                 .map_err(|e| e.to_string())?,
         )
         .map_err(str::to_owned)?;
-        let engine = Engine::attach(
-            config.clone(),
-            vec![
-                file.try_clone().map_err(|e| e.to_string())?.into_raw_fd(),
-                peer.into_raw_fd(),
-            ],
-        )
+        let fds=vec![file.try_clone().map_err(|e|e.to_string())?.into_raw_fd()];
+        let engine=if let Some(connection)=connection {
+            Engine::attach_connected(config.clone(),fds,connection)
+        } else { Engine::attach(config.clone(),fds) }
         .map_err(|e| {
             log::error!("attach 失败: {e}; native maps:\n{}", std::fs::read_to_string("/proc/self/maps").unwrap_or_default());
             e.to_string()
@@ -116,7 +105,6 @@ impl Harness {
             sender,
             producer,
             tids: [0; 3],
-            courier,
         };
         result.map(config.context_queue, 36864, 3, QUEUE_FILE)?;
         result.map(config.context_region, CONTEXT_BYTES as u64, 3, CONTEXT_FILE)?;
@@ -128,6 +116,43 @@ impl Harness {
         result.tids[1] = result.engine.create_thread(1).map_err(|e| e.to_string())?;
         result.engine.start_thread(1).map_err(|e| e.to_string())?;
         Ok(result)
+    }
+    fn check_return_revalidation(&self) -> Result<(), String> {
+        let before = self.engine.probe_syscall_paths().0;
+        let mut words: Vec<u32> = vec![0xd503201f; 2048];
+        words[..5].copy_from_slice(&[0x94000400, 0x91000400, 0xf1000421, 0x54ffffa1, 0xd4000001]);
+        words[1024] = 0xd4000001;
+        words[1025] = 0xd65f03c0;
+        self.file.write_all_at(&words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>(), CODE_FILE).map_err(|e| e.to_string())?;
+        self.map(CODE, 8192, 5, CODE_FILE)?;
+        let mut image = GuestImage::default();
+        image.pc = CODE;
+        image.sp = STACK + 4096;
+        image.regs[1] = 3;
+        for expected in [0, 1] {
+            let (state, next, _) = self.run(&image);
+            if state != SYSCALL || next.pc != CODE + 4100 || next.regs[0] != expected {
+                return Err("return hint warmup changed guest state".into());
+            }
+            image = next;
+        }
+        // Leave the callee and its resumable RET unchanged. Replace only the
+        // caller page while a prepared return entry is held by the same task.
+        words[1] = 0x91001c00;
+        self.file.write_all_at(&words[..1024].iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>(), CODE_FILE).map_err(|e| e.to_string())?;
+        self.map(CODE, 4096, 5, CODE_FILE)?;
+        let (state, next, _) = self.run(&image);
+        if state != SYSCALL || next.pc != CODE + 4100 || next.regs[0] != 8 {
+            return Err("return hint reused the old caller after remap".into());
+        }
+        let (state, next, _) = self.run(&next);
+        if state != SYSCALL || next.pc != CODE + 20 || next.regs[0] != 15 || next.regs[1] != 0 {
+            return Err("changed return continuation produced wrong result".into());
+        }
+        if self.engine.probe_syscall_paths().0 - before < 2 {
+            return Err("return remap did not exercise same-context resume".into());
+        }
+        Ok(())
     }
     fn map(&self, address: u64, length: u64, protection: u64, offset: u64) -> Result<(), String> {
         let result = self.sender.call(
@@ -188,120 +213,7 @@ impl Harness {
         Ok(self.producer.wait(1))
     }
 
-    fn check_fd_order(&self, image: &GuestImage) -> Result<(), String> {
-        let retained = self.engine.probe_file_count();
-        let rejected = File::from(
-            memfd_create(c"dbt-rejected-map", MemfdFlags::CLOEXEC).map_err(|e| e.to_string())?,
-        );
-        let accepted = File::from(
-            memfd_create(c"dbt-accepted-map", MemfdFlags::CLOEXEC).map_err(|e| e.to_string())?,
-        );
-        for file in [&rejected, &accepted] {
-            ftruncate(file, 4096).map_err(|e| e.to_string())?;
-        }
-        rejected
-            .write_all_at(&11u64.to_ne_bytes(), 0)
-            .map_err(|e| e.to_string())?;
-        accepted
-            .write_all_at(&29u64.to_ne_bytes(), 0)
-            .map_err(|e| e.to_string())?;
-        let flags = (libc::MAP_SHARED | libc::MAP_FIXED) as u64;
-        let (_, capacity) = self.engine.probe_window();
-        for (address, length, request_flags, offset, errno) in [
-            (COURIER_DATA + 1, 4096, flags, 0, libc::EINVAL),
-            (COURIER_DATA, 0, flags, 0, libc::EINVAL),
-            (COURIER_DATA, 4096, libc::MAP_SHARED as u64, 0, libc::EINVAL),
-            (capacity, 4096, flags, 0, libc::ENOMEM),
-            (COURIER_DATA, 4096, flags, 1, libc::EINVAL),
-        ] {
-            sys::probe_send_fd(&self.courier, &rejected).map_err(|e| e.to_string())?;
-            let result = self.sender.call(
-                libc::SYS_mmap as u64,
-                [
-                    address,
-                    length,
-                    3,
-                    request_flags,
-                    rejected.as_raw_fd() as u64,
-                    offset,
-                ],
-            );
-            if result != -i64::from(errno) {
-                return Err(format!("失败 mmap 返回 {result},期望 errno={errno}"));
-            }
-            sys::probe_send_fd(&self.courier, &accepted).map_err(|e| e.to_string())?;
-            let result = self.sender.call(
-                libc::SYS_mmap as u64,
-                [COURIER_DATA, 4096, 3, flags, accepted.as_raw_fd() as u64, 0],
-            );
-            if result != COURIER_DATA as i64 {
-                return Err(format!("后续文件 mmap 返回 {result}"));
-            }
-            self.code(&[0xf9400020, 0xd4000001])?;
-            let mut input = image.clone();
-            input.regs[1] = COURIER_DATA;
-            let (state, actual, _) = self.run(&input);
-            if state != SYSCALL || actual.regs[0] != 29 {
-                return Err(format!(
-                    "失败 mmap 后 FD 顺序错误: state={state} value={}",
-                    actual.regs[0]
-                ));
-            }
-            let result = self
-                .sender
-                .call(libc::SYS_munmap as u64, [COURIER_DATA, 4096, 0, 0, 0, 0]);
-            if result != 0 {
-                return Err(format!("FD 顺序探针解除映射返回 {result}"));
-            }
-            if self.engine.probe_file_count() != retained {
-                return Err("失败/解除 mmap 后 backing 身份索引没有回收".into());
-            }
-        }
-        Ok(())
-    }
 
-    fn check_fd_interrupt(&self) -> Result<(), String> {
-        let file = File::from(memfd_create(c"dbt-interrupted-fd", MemfdFlags::CLOEXEC).map_err(|e| e.to_string())?);
-        ftruncate(&file, 4096).map_err(|e| e.to_string())?;
-        let value = 0x31415926u64;
-        file.write_all_at(&value.to_ne_bytes(), 0).map_err(|e| e.to_string())?;
-        let (sender, receiver) = socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC, None).map_err(|e| e.to_string())?;
-        let before = sys::probe_receive_interrupts();
-        let (ready, taken) = std::sync::mpsc::sync_channel(1);
-        let join = std::thread::spawn(move || {
-            signal::probe_with_control_signal(|| {
-                ready.send(sys::native_tid()).map_err(|e| e.to_string())?;
-                sys::receive_fd(&receiver).map_err(|e| e.to_string())
-            }).map_err(|e| e.to_string())?
-        });
-        let tid = taken.recv().map_err(|e| e.to_string())?;
-        // 独立的空通道保证接收者真正阻塞。重复投递控制信号,完成
-        // 后必须观测到真实 EINTR,不能将“信号尚未送到”当成通过。
-        let mut signal_error = None;
-        for _ in 0..16 {
-            let result = sys::syscall(libc::SYS_tgkill as u64, [sys::pid() as u64, tid as u64, libc::SIGCHLD as u64, 0, 0, 0]);
-            if result != 0 {
-                signal_error = Some(format!("FD 接收中断投递失败: {result}"));
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let sent = sys::probe_send_fd(&sender, &file);
-        drop(sender); // 出错路径也让 recvmsg 观察到 HUP 后结束。
-        let received = join.join().map_err(|_| "FD 接收中断线程 panic".to_owned())??;
-        sent.map_err(|e| e.to_string())?;
-        if let Some(error) = signal_error {
-            return Err(error);
-        }
-        let mut bytes = [0u8; 8];
-        if sys::probe_receive_interrupts() == before
-            || sys::file_bytes(&received, 0, &mut bytes).map_err(|e| e.to_string())? != 8
-            || u64::from_ne_bytes(bytes) != value
-        {
-            return Err("真实 EINTR 后未继续消费原来这一份 FD".into());
-        }
-        Ok(())
-    }
 
     fn check_syscall_resume(&self, original: &GuestImage) -> Result<(), String> {
         self.code(&vec![0xd4000001; 16])?;
@@ -363,18 +275,6 @@ impl Harness {
             image = actual;
         }
         Ok(())
-    }
-
-    fn wait_owned(&self, id: u32) -> Result<u32, String> {
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(5) {
-            let handle = self.producer.thread_id(id);
-            if handle != INVALID_THREAD {
-                return Ok(handle);
-            }
-            std::thread::yield_now();
-        }
-        Err(format!("上下文 {id} 未被队列领取"))
     }
 
     fn check_exclusive_tls_pressure(&self, original: &GuestImage) -> Result<(), String> {
@@ -567,8 +467,25 @@ impl Harness {
 
     fn check_indirect_fetch_faults(&self, original: &GuestImage) -> Result<(), String> {
         let (_, capacity) = self.engine.probe_window();
+        for reg in 0..31 {
+            self.code(&[0x94000003, 0xd4000001, 0xd503201f, 0xd65f0000 | ((reg as u32) << 5)])?;
+            let mut input = original.clone();
+            input.regs[reg] = CODE + 4;
+            let mut expected = input.clone();
+            expected.regs[30] = CODE + 4;
+            expected.pc = CODE + 8;
+            // 首轮创建返回入口;第二轮覆盖已发布槽和相邻字段读取。
+            for _ in 0..2 {
+                self.producer.publish(1, &input);
+                let (state, actual, _) = self.bounded_result("返回提示命中")?;
+                if state != SYSCALL || actual.regs != expected.regs || !actual.can_resume_same(&expected) {
+                    return Err(format!("RET x{reg} 返回现场错误: {}", image_difference(&actual, &expected)));
+                }
+            }
+        }
+        for (branch, opcode) in [("BR", 0xd61f0000), ("RET", 0xd65f0000)] {
         for reg in [5usize, 16, 17, 28, 30] {
-            self.code(&[0xd61f0000 | ((reg as u32) << 5)])?;
+            self.code(&[opcode | ((reg as u32) << 5)])?;
             for target in [CODE + 1, capacity, u64::MAX - 3, CODE + 0x200000, 0] {
                 let mut input = original.clone();
                 input.regs[reg] = target;
@@ -581,42 +498,18 @@ impl Harness {
                     || i32::from_ne_bytes(info[..4].try_into().unwrap()) != signo
                     || i32::from_ne_bytes(info[8..12].try_into().unwrap()) != 1
                     || u64::from_ne_bytes(info[16..24].try_into().unwrap()) != target {
-                    return Err(format!("BR x{reg} 目标 {target:#x} 的取指故障错误: state={state}, signo={}, code={}, addr={:#x}, {}",
+                    return Err(format!("{branch} x{reg} 目标 {target:#x} 的取指故障错误: state={state}, signo={}, code={}, addr={:#x}, {}",
                         i32::from_ne_bytes(info[..4].try_into().unwrap()), i32::from_ne_bytes(info[8..12].try_into().unwrap()),
                         u64::from_ne_bytes(info[16..24].try_into().unwrap()), image_difference(&actual, &input)));
                 }
             }
         }
-        Ok(())
-    }
-
-    fn check_unnotified_source(&self, original: &GuestImage) -> Result<(), String> {
-        let mut words = vec![0xd503201f; 10];
-        words[0] = 0xd4000001;
-        words[1] = 0x14000007; // 下一入口跳到 CODE+32。
-        words[8] = 0xd2800020;
-        words[9] = 0xd4000001;
-        self.code(&words)?;
-        let mut target = original.clone();
-        target.pc = CODE + 32;
-        let _ = self.run(&target); // 先发布后继,让前驱可以发布不可变直连。
-        let mut branch = original.clone();
-        branch.pc = CODE + 4;
-        let (state, actual, _) = self.run(&branch);
-        if state != SYSCALL || actual.regs[0] != 1 { return Err("源码快照检查预热失败".into()); }
-        let (_, waiting, _) = self.run(original);
-        // 不调用 mmap、租约或 IC。模拟停住 task 后由树外写入源码,
-        // 入口 BR 自身不变;必须检查后继并撤销旧的直连前驱。
-        self.file.write_all_at(&0xd2800040u32.to_ne_bytes(), CODE_FILE + 32).map_err(|e| e.to_string())?;
-        let (state, actual, _) = self.run(&waiting);
-        if state != SYSCALL || actual.regs[0] != 2 || actual.pc != CODE + 40 {
-            return Err("无内核通知的源码改写仍命中旧直连后继".into());
         }
         Ok(())
     }
 
+
     fn check_instruction_sync(&self, original: &GuestImage, write: &mut CodeWriter<'_>) -> Result<(), String> {
-        self.engine.probe_pause_source_observer(true);
         let result = (|| {
             for synchronize in [false, true] {
                 self.code(&[
@@ -667,48 +560,9 @@ impl Harness {
             }
             Ok(())
         })();
-        self.engine.probe_pause_source_observer(false);
         result
     }
 
-    fn check_running_source(&self, original: &GuestImage, write: &mut CodeWriter<'_>) -> Result<(), String> {
-        let alias = CODE + 8192;
-        self.code(&[0x14000000])?;
-        self.map(alias, 4096, 5, CODE_FILE)?;
-        // 先让第二处别名也拥有已发布块,再中断它。随后正文中的纯
-        // 指令循环没有 syscall/队列重取,只能由源码观察机制发现写入。
-        let mut input = original.clone();
-        input.pc = alias;
-        self.producer.publish(1, &input);
-        self.wait_taken(1)?;
-        self.interrupt_context(1)?;
-        let _ = self.producer.wait(1);
-        self.producer.publish(1, original);
-        self.wait_taken(1)?;
-        self.engine.probe_signal_synchronization().map_err(|e| e.to_string())?;
-        write(&self.file, CODE_FILE, &0xd4000001u32.to_ne_bytes())?;
-        let deadline = Instant::now();
-        while self.producer.state(1) == a64shim::abi::shm::NONE {
-            if deadline.elapsed() > Duration::from_secs(5) {
-                self.interrupt_context(1)?;
-                let _ = self.producer.wait(1);
-                return Err("运行中的源码改写未被执行端发现".into());
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let (state, actual, _) = self.producer.wait(1);
-        if state != SYSCALL || actual.pc != CODE + 4 || actual.regs != original.regs || actual.vectors != original.vectors {
-            return Err("运行中源码改写的暂停、重译或现场失败".into());
-        }
-        let (state, actual, _) = self.run(&input);
-        if state != SYSCALL || actual.pc != alias + 4 {
-            return Err("运行中改写后仍有代码别名命中旧循环".into());
-        }
-        if self.sender.call(libc::SYS_munmap as u64, [alias, 4096, 0, 0, 0, 0]) != 0 {
-            return Err("运行中改写检查的别名解除失败".into());
-        }
-        Ok(())
-    }
 
     fn check_guest_code_store(&self, original: &GuestImage) -> Result<(), String> {
         let alias = CODE + 8192;
@@ -725,17 +579,15 @@ impl Harness {
         if !protected { return Err("源码的可写别名没有安装 DBT 保护".into()); }
         let mut writer = original.clone();
         writer.regs[1] = alias + 512;
-        let (state, actual, _) = self.run(&writer);
+        let (state, actual, info) = self.run(&writer);
         if state != SYSCALL || actual.pc != CODE + 16 || actual.regs[0] != 0xd2800040
             || self.engine.probe_code_protection(alias + 512).1 <= before {
-            return Err("guest 代码写入保护故障未失效并重试原 store".into());
+            return Err(format!("guest 代码写入保护故障未失效并重试原 store: state={state} pc={:#x} x0={:#x} protection={:?} before={before} signo={} code={} address={:#x}", actual.pc, actual.regs[0], self.engine.probe_code_protection(alias + 512), i32::from_ne_bytes(info[..4].try_into().unwrap()), i32::from_ne_bytes(info[8..12].try_into().unwrap()), u64::from_ne_bytes(info[16..24].try_into().unwrap())));
         }
-        let checks = self.engine.probe_source_checks();
         let (state, actual, _) = self.run(&target);
         if state != SYSCALL || actual.regs[0] != 2 || actual.pc != CODE + 520 {
             return Err("guest store 后仍命中旧源码".into());
         }
-        if self.engine.probe_source_checks() <= checks { return Err("脏代码页未通过必需源码校验入口".into()); }
         // 同样的写入对真正只读的 guest 映射必须成为真实故障,
         // 不能被 DBT 标记误吞或恢复写权限。
         if self.sender.call(libc::SYS_mprotect as u64, [alias, 4096, 1, 0, 0, 0]) != 0 {
@@ -754,61 +606,17 @@ impl Harness {
         Ok(())
     }
 
-    fn check_dirty_exclusive_backedge(&self, original: &GuestImage, write: &mut CodeWriter<'_>) -> Result<(), String> {
-        let alias = CODE + 8192;
-        let target_pc = CODE + 512;
-        let mut words = vec![0xd503201f; 135];
-        words[..4].copy_from_slice(&[0x52807c60, 0x72b54080, 0xb9000020, 0xd4000001]);
-        // mov x3,x4;ldxr;sub;cbnz 内部回边;stxr;失败重试;svc。
-        // 有限轮次要求真正完成独占重试，不能以永远失败冒充正确。
-        words[128..].copy_from_slice(&[0xaa0403e3, 0xc85f7c20, 0xd1000463, 0xb5ffffe3, 0xc8027c20, 0x35ffff62, 0xd4000001]);
-        self.code(&words)?;
-        self.map(alias, 4096, 3, CODE_FILE)?;
-        let mut target = original.clone();
-        target.pc = target_pc;
-        target.regs[1] = DATA;
-        target.regs[4] = 6;
-        self.producer.publish(1, &target);
-        let _ = self.bounded_result("预热独占内部回边")?;
-        if !self.engine.probe_code_protection(alias + 512).0 {
-            return Err("独占源码的写入别名未受保护".into());
-        }
-        let mut writer = original.clone();
-        writer.regs[1] = alias + 512;
-        let (state, _, _) = self.run(&writer);
-        if state != SYSCALL { return Err("独占源码的同字节写入未完成".into()); }
-        let checks = self.engine.probe_source_checks();
-        let mut bytes = [0; 8];
-        self.file.read_exact_at(&mut bytes, DATA_FILE).map_err(|e| e.to_string())?;
-        self.producer.publish(1, &target);
-        let (state, actual, _) = self.bounded_result("dirty 独占内部回边")?;
-        let mut expected = target.clone();
-        expected.regs[0] = u64::from_ne_bytes(bytes);
-        expected.regs[2] = 0;
-        expected.regs[3] = 0;
-        expected.pc = target_pc + 28;
-        if state != SYSCALL || actual.regs != expected.regs || !actual.can_resume_same(&expected)
-            || self.engine.probe_source_checks() <= checks {
-            return Err(format!("dirty 独占内部回边未成功或现场错误: state={state}, {}", image_difference(&actual, &expected)));
-        }
-        // 同一个融合区域的内部回边长时间不经过块入口。外部直接
-        // 改写 CBNZ 为 SVC，检查观察者暂停后能从内部逻辑 PC 重译。
-        target.regs[4] = 1 << 62;
-        self.producer.publish(1, &target);
-        self.wait_taken(1)?;
-        write(&self.file, CODE_FILE + 512 + 12, &0xd4000001u32.to_ne_bytes())?;
-        let (state, actual, _) = self.bounded_result("改写 dirty 独占内部回边")?;
-        if state != SYSCALL || actual.pc != target_pc + 16
-            || actual.regs[0] != expected.regs[0] || actual.regs[1] != DATA
-            || actual.regs[4] != target.regs[4] || actual.vectors != target.vectors
-            || actual.tpidr != target.tpidr || actual.sp != target.sp {
-            return Err("dirty 独占内部回边改写的暂停、重译或现场失败".into());
-        }
-        if self.sender.call(libc::SYS_munmap as u64, [alias, 4096, 0, 0, 0, 0]) != 0 {
-            return Err("dirty 独占内部回边的别名解除失败".into());
-        }
+    fn check_restored_source(&self, original: &GuestImage, write: &mut CodeWriter<'_>) -> Result<(), String> {
+        self.code(&[0xd2800020, 0xd4000001])?;
+        let (state, image, _) = self.run(original);
+        if state != SYSCALL || image.regs[0] != 1 { return Err("恢复入口探针初值错误".into()); }
+        // 不发送映射/权限/缓存失效通知，只修改共享 backing。
+        write(&self.file, CODE_FILE, &0xd2800040u32.to_ne_bytes())?;
+        let (state, image, _) = self.run(original);
+        if state != SYSCALL || image.regs[0] != 2 { return Err("context 恢复仍执行旧源码".into()); }
         Ok(())
     }
+
 
     fn interrupt_context(&self, id: u32) -> Result<(), String> {
         let handle = self.producer.interrupt(id);
@@ -926,6 +734,182 @@ impl Harness {
         Ok(elapsed)
     }
 }
+
+pub async fn cache_interop(connection:&zbus::Connection)->Result<(),String> {
+    use a64shim::abi::GuestPc;
+    let first=Harness::create(Some(connection.clone()))?;
+    let mut words=vec![0xd503201f;32];
+    words.extend([0xd2800020,0xd4000001]);
+    words.resize(64,0xd503201f);
+    words.extend([0xd503201f;32]);
+    words.extend([0xd2800040,0xd4000001]);
+    first.code(&words)?;
+    let mut input=GuestImage::default();
+    input.pc=CODE;
+    input.sp=STACK+4096;
+    let (state,result,_)=first.run(&input);
+    if state!=SYSCALL || result.regs[0]!=1 { return Err("first cache producer execution failed".into()); }
+    let mut other=input.clone(); other.pc=CODE+256;
+    let (state,other_result,_)=first.run(&other);
+    if state!=SYSCALL || other_result.regs[0]!=2 { return Err("second cached entry producer failed".into()); }
+    let group=first.engine.probe_cache_group(GuestPc(CODE)).ok_or("cache group unavailable")?;
+    let deadline=Instant::now();
+    loop {
+        let reply=connection.call_method(None::<&str>,"/com/github/rosetta/Sentry/Cache",
+            Some("com.github.rosetta.Cache"),"Fetch",&(vec![(1u8,group.as_str(),"")],))
+            .await.map_err(|e|e.to_string())?;
+        type Reply=(Vec<(u8,u32)>,Vec<(u32,String,String,u32,u64,u64)>,Vec<zbus::zvariant::OwnedFd>);
+        let (results,entries,fds)=reply.body().deserialize::<Reply>().map_err(|e|e.to_string())?;
+        let files:Vec<std::os::fd::OwnedFd>=fds.into_iter().map(Into::into).collect();
+        let disk=entries.first().and_then(|entry|files.get(entry.3 as usize))
+            .is_some_and(|file|rustix::fs::fcntl_get_seals(file).is_err());
+        if results[0].1>0 && disk { break; }
+        if deadline.elapsed()>Duration::from_secs(5) { return Err("compiled bundle was not persisted".into()); }
+        async_io::Timer::after(Duration::from_millis(4)).await;
+    }
+    drop(first);
+    let second=Harness::create(Some(connection.clone()))?;
+    second.code(&words)?;
+    let deadline=Instant::now();
+    loop {
+        let (state,actual,_)=second.run(&input);
+        if state!=SYSCALL || actual.regs!=result.regs || actual.vectors!=result.vectors || actual.pc!=result.pc
+            || actual.sp!=result.sp || actual.tpidr!=result.tpidr || actual.pstate!=result.pstate
+            || actual.fpsr!=result.fpsr || actual.fpcr!=result.fpcr {
+            return Err(format!("cached execution changed context: {}",image_difference(&actual,&result)));
+        }
+        if second.engine.probe_cache_imports()>=2 && second.engine.probe_cached_entry(GuestPc(CODE+256)) { break; }
+        if deadline.elapsed()>Duration::from_secs(5) { return Err("second worker never imported a prepared emission".into()); }
+        async_io::Timer::after(Duration::from_millis(4)).await;
+        // Invalidate only the local entry and retain identical source bytes.
+        // The second execution must then use the asynchronously prepared block.
+        second.code(&words)?;
+    }
+    let (state,actual,_)=second.run(&other);
+    if state!=SYSCALL || actual.regs[0]!=other_result.regs[0] || !actual.can_resume_same(&other_result) {
+        return Err("batch-imported sibling changed native context".into());
+    }
+    eprintln!("PASS cache compiled_bundle persistent_file second_worker_import batch_native_publication full_context");
+    Ok(())
+}
+
+pub fn cache_performance(connection:&zbus::Connection)->Result<(),String> {
+    CachePerformance::run(connection)
+}
+
+struct CachePerformance;
+impl CachePerformance {
+    fn publication(count:usize,batch:bool)->Result<u64,String> {
+        use a64shim::{abi::GuestPc,arena::table::Geometry,translate::{block,EntryContract}};
+        let harness=Harness::create(None)?;
+        let mut page=vec![0xd503201f;1024];
+        let mut emissions=Vec::new();
+        let geometry=Geometry::for_capacity(harness.engine.ready().capacity).unwrap();
+        for index in 0..count {
+            let mut words=vec![0xd503201f;32];
+            words.extend([0xd2800000|(((index+1) as u32)<<5),0xd4000001]);
+            page[index*64..index*64+words.len()].copy_from_slice(&words);
+            emissions.push(block::compile(GuestPc(CODE+index as u64*256),&words,EntryContract::canonical(None),geometry).map_err(|e|e.to_string())?);
+        }
+        harness.code(&page)?;
+        let elapsed=harness.engine.probe_publication(emissions,batch)?;
+        for index in 0..count {
+            let mut input=GuestImage::default(); input.pc=CODE+index as u64*256; input.sp=STACK+4096;
+            let (state,actual,_)=harness.run(&input);
+            let mut expected=input; expected.regs[0]=(index+1) as u64; expected.pc+=34*4;
+            if state!=SYSCALL || actual.regs[0]!=expected.regs[0] || !actual.can_resume_same(&expected) {
+                return Err("published batch native execution mismatch".into());
+            }
+        }
+        Ok(elapsed)
+    }
+    fn program(kernel:&str)->Vec<u32> {
+        let mut words=vec![0xd503201f;16];
+        let branch=|delta:i32|0x54000001|(((delta as u32)&0x7ffff)<<5);
+        match kernel {
+            "integer"=>words.extend([0x91000400,0xca040063,0x91001ca5,0xf1000421,branch(-4),0xd4000001]),
+            "load_store"=>words.extend([0xf9400043,0x91000463,0xf9000043,0x91000400,0xf1000421,branch(-5),0xd4000001]),
+            "indirect"=>words.extend([0x10000049,0xd61f0120,0x91000400,0xf1000421,branch(-3),0xd4000001]),
+            "call_return"=>words.extend([0xf1000421,0x94000005,branch(-2),0xd4000001,0xd503201f,0xd503201f,0x91000400,0xd65f03c0]),
+            _=>unreachable!("known performance kernel"),
+        }
+        words
+    }
+    fn measure(harness:&Harness,kernel:&str,iterations:u64)->Result<u64,String> {
+        harness.file.write_all_at(&0u64.to_le_bytes(),DATA_FILE).map_err(|e|e.to_string())?;
+        let mut input=GuestImage::default();
+        input.pc=CODE; input.sp=STACK+4096; input.regs[1]=iterations;
+        input.regs[2]=DATA; input.regs[4]=0x12345678;
+        let start=Instant::now();
+        let (state,actual,_)=harness.run(&input);
+        let elapsed=start.elapsed().as_nanos() as u64;
+        let mut expected=input;
+        expected.regs[0]=iterations; expected.regs[1]=0;
+        expected.pstate=0x60000000;
+        expected.pc=CODE+if kernel=="call_return" { 80 } else { Self::program(kernel).len() as u64*4 };
+        match kernel {
+            "integer"=>{ expected.regs[3]=if iterations&1==1 { expected.regs[4] } else { 0 }; expected.regs[5]=iterations.wrapping_mul(7); },
+            "load_store"=>{
+                expected.regs[3]=iterations;
+                let mut value=[0u8;8]; harness.file.read_exact_at(&mut value,DATA_FILE).map_err(|e|e.to_string())?;
+                if u64::from_le_bytes(value)!=iterations {
+                    return Err(format!("load/store benchmark data={} expected={iterations} state={state}: {}",
+                        u64::from_le_bytes(value),image_difference(&actual,&expected)));
+                }
+            },
+            "indirect"=>expected.regs[9]=CODE+72,
+            "call_return"=>expected.regs[30]=CODE+72,
+            _=>unreachable!(),
+        }
+        if state!=SYSCALL || actual.regs[0]!=expected.regs[0] || !actual.can_resume_same(&expected) {
+            return Err(format!("{kernel} performance context mismatch: {}",image_difference(&actual,&expected)));
+        }
+        Ok(elapsed)
+    }
+    fn sample(connection:&zbus::Connection,kernel:&str,iterations:u64,enabled:bool)->Result<u64,String> {
+        // The fixture intentionally uses the original fixed systrap stub layout.
+        // Keep one Engine alive at a time, as in an actual Worker process.
+        let harness=Harness::create(enabled.then(||connection.clone()))?;
+        harness.code(&Self::program(kernel))?;
+        Self::measure(&harness,kernel,10_000)?;
+        std::thread::sleep(Duration::from_millis(20));
+        Self::measure(&harness,kernel,iterations)
+    }
+    fn run(connection:&zbus::Connection)->Result<(),String> {
+        for kernel in ["integer","load_store","indirect","call_return"] {
+            let calibration=Self::sample(connection,kernel,1_000_000,false)?;
+            let iterations=(1_000_000u128*150_000_000/calibration.max(1) as u128).clamp(1_000_000,200_000_000) as u64;
+            for pair in 0..16 {
+                let (off_ns,on_ns)=if pair&1==0 {
+                    (Self::sample(connection,kernel,iterations,false)?,Self::sample(connection,kernel,iterations,true)?)
+                } else {
+                    let on_ns=Self::sample(connection,kernel,iterations,true)?;
+                    (Self::sample(connection,kernel,iterations,false)?,on_ns)
+                };
+                eprintln!("CACHE_PERF {{\"kernel\":\"{kernel}\",\"pair\":{pair},\"iterations\":{iterations},\"off_ns\":{off_ns},\"on_ns\":{on_ns},\"checksum\":{iterations}}}");
+            }
+        }
+        for kind in ["integer","memory"] {
+            for count in [2usize,4,8,16,32,64] {
+                let mut words:Vec<_>=(0..count-1).map(|i|if kind=="integer" { 0x91000400 } else { [0xf9400043,0x91000463,0xf9000043][i%3] }).collect();
+                words.push(0xd4000001);
+                let (compile,decode,candidate,bytes,faults)=a64shim::runtime::cache::CacheRuntime::probe_costs(&words,1000);
+                eprintln!("CACHE_COST {{\"kind\":\"{kind}\",\"words\":{count},\"compile_ns\":{compile},\"decode_ns\":{decode},\"candidate_ns\":{candidate},\"bytes\":{bytes},\"faults\":{faults}}}");
+            }
+        }
+        for count in [2usize,8,16] {
+            for pair in 0..16 {
+                let (single,batch)=if pair&1==0 {
+                    (Self::publication(count,false)?,Self::publication(count,true)?)
+                } else {
+                    let batch=Self::publication(count,true)?; (Self::publication(count,false)?,batch)
+                };
+                eprintln!("CACHE_PUBLICATION {{\"blocks\":{count},\"pair\":{pair},\"single_ns\":{single},\"batch_ns\":{batch}}}");
+            }
+        }
+        Ok(())
+    }
+}
 impl Drop for Harness {
     fn drop(&mut self) {
         self.engine.stop();
@@ -937,7 +921,6 @@ pub fn run(directory: &str) -> Result<String, String> {
 }
 
 pub fn run_with_writer(directory: &str, mut remote: Option<&mut CodeWriter<'_>>) -> Result<String, String> {
-    sys::NativeReadProbe::run().map_err(|error| format!("native source reads: {error}"))?;
     let cross_process = remote.is_some();
     let mut local_write = |file: &File, offset: u64, bytes: &[u8]| file.write_all_at(bytes, offset).map_err(|e| e.to_string());
     // Android 应用的 stderr 不保证进入 logcat，保留 panic 位置和栈。
@@ -957,36 +940,18 @@ pub fn run_with_writer(directory: &str, mut remote: Option<&mut CodeWriter<'_>>)
     original.sp = STACK + 4096;
     original.tpidr = 0x123456789abc;
     original.pstate = 0xa0000000;
-    log::info!("check=fd_order");
-    harness.check_fd_order(&original)?;
-    log::info!("check=fd_interrupt");
-    harness.check_fd_interrupt()?;
+    log::info!("check=return_revalidation");
+    harness.check_return_revalidation()?;
     log::info!("check=syscall_resume");
     harness.check_syscall_resume(&original)?;
     log::info!("check=syscall_handoff");
     harness.check_syscall_handoff(&original)?;
-    log::info!("check=unnotified_source");
-    harness.check_unnotified_source(&original)?;
     log::info!("check=instruction_sync");
     harness.check_instruction_sync(&original, &mut local_write)?;
-    if let Some(writer) = remote.as_deref_mut() {
-        log::info!("check=cross_process_instruction_sync");
-        harness.check_instruction_sync(&original, writer)?;
-    }
-    log::info!("check=running_source");
-    harness.check_running_source(&original, &mut local_write)?;
-    if let Some(writer) = remote.as_deref_mut() {
-        log::info!("check=cross_process_running_source");
-        harness.check_running_source(&original, writer)?;
-    }
+    log::info!("check=restored_source");
+    harness.check_restored_source(&original, remote.as_deref_mut().unwrap_or(&mut local_write))?;
     log::info!("check=guest_code_store");
     harness.check_guest_code_store(&original)?;
-    log::info!("check=dirty_exclusive_backedge");
-    harness.check_dirty_exclusive_backedge(&original, &mut local_write)?;
-    if let Some(writer) = remote.as_deref_mut() {
-        log::info!("check=cross_process_dirty_exclusive_backedge");
-        harness.check_dirty_exclusive_backedge(&original, writer)?;
-    }
     log::info!("check=exclusive_tls_pressure");
     harness.check_exclusive_tls_pressure(&original)?;
     harness.check_sp_destination_pin(&original)?;
@@ -1165,7 +1130,7 @@ pub fn run_with_writer(directory: &str, mut remote: Option<&mut CodeWriter<'_>>)
     }
     let stop_ns = harness.check_stop_running(&original)?;
     Ok(format!(
-        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"checks\":[\"fd_order\",\"fd_interrupt\",\"syscall_resume\",\"syscall_handoff\",\"unnotified_source\",\"instruction_sync\",\"running_source\",\"guest_code_store\",\"dirty_exclusive_backedge\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"indirect_fetch_faults\",\"full_state\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
+        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"guest_code_store\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"indirect_fetch_faults\",\"full_state\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
         harness.engine.ready().capacity,
         harness.engine.probe_publication_mode(),
         differential.cases,

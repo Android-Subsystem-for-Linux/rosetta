@@ -15,7 +15,7 @@ import kotlinx.coroutines.withTimeout
 /** sentry 到子 worker 的真实 AMS 绑定。Supervisor 的会话更新不会
  * 解除这些绑定;对象代理本身不能替代 Android ServiceConnection。 */
 class SentryChildBindings(private val context: Context) {
-    private class Child(val connection: ServiceConnection, val shell: IBinder, val dead: AtomicBoolean)
+    private class Child(val connection: ServiceConnection, val lease: WorkerLease, val dead: AtomicBoolean) { val shell get() = lease.shell }
     private val children = ConcurrentHashMap<String, Child>()
     private val closed = AtomicBoolean(false)
 
@@ -44,12 +44,12 @@ class SentryChildBindings(private val context: Context) {
             check(bound) { "子 worker 重要绑定被拒" }
             val binder = withTimeout(15_000) { ready.await() }
             check(binder == lease.shell) { "不能用新进程替换在役子 worker" }
-            val identity = if (lease.params.role == com.github.rosetta.workers.parcel.SpawnParams.ROLE_EXECUTOR)
-                ISandbox.Stub.asInterface(binder).identity() else ISystem.Stub.asInterface(binder).identity()
-            check(identity.pid == lease.pid && identity.workerId == lease.params.workerId &&
-                identity.requestId == lease.params.requestId && identity.containerId == lease.params.containerId &&
-                identity.role == lease.params.role && identity.uid == lease.uid && identity.instanceId == lease.instanceId) { "子 worker 身份不符" }
-            val child = Child(connection, binder, AtomicBoolean(false))
+            if (lease.params.role == com.github.rosetta.workers.parcel.SpawnParams.ROLE_GOFER) {
+                val identity = IGofer.Stub.asInterface(binder).describeProcess()
+                check(identity.workerId == lease.params.workerId && identity.requestId == lease.params.requestId &&
+                    identity.containerId == lease.params.containerId && identity.role == lease.params.role)
+            }
+            val child = Child(connection, lease, AtomicBoolean(false))
             check(children.putIfAbsent(lease.params.workerId, child) == null) { "子 worker 重复绑定" }
             if (closed.get()) { children.remove(lease.params.workerId,child); error("sentry 子 worker 绑定已经关闭") }
             try {
@@ -70,6 +70,8 @@ class SentryChildBindings(private val context: Context) {
             throw error
         }
     }
+
+    fun snapshot(): List<WorkerLease> = children.values.filter { it.shell.isBinderAlive }.map { it.lease }
 
     fun release(workerId: String) {
         children.remove(workerId)?.let { runCatching { context.unbindService(it.connection) } }

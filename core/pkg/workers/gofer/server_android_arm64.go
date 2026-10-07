@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/LukeXeon/rosetta/core/pkg/androidapi"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/xattr"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/lisafs"
@@ -159,6 +160,9 @@ func (w *Worker) attachMount(index, total int, spec mountSpec) (int, bool, error
 		XattrProvider: provider,
 		RUID:          os.Getuid(), EUID: os.Geteuid(), RGID: os.Getgid(), EGID: os.Getegid(),
 	}
+	if !androidapi.StatxAllowed() {
+		config.HostStat = w.hostStat
+	}
 	connection, err := w.lisa.CreateConnection(socket, resolved,
 		fsgofer.ConnectionOpts(spec.ReadOnly), fsgofer.NewConnectionImpl(config))
 	if err != nil {
@@ -174,6 +178,25 @@ func (w *Worker) attachMount(index, total int, spec mountSpec) (int, bool, error
 	w.hasConns.Broadcast()
 	w.mu.Unlock()
 	return clientEnd, stat.Mode().IsRegular(), nil
+}
+
+// hostStat uses the old host ABI without probing a syscall blocked by Android.
+// Birth time and newer statx-only fields are absent from the valid-field mask.
+func (w *Worker) hostStat(hostFD int) (lisafs.Statx, error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(hostFD, &st); err != nil {
+		return lisafs.Statx{}, err
+	}
+	return lisafs.Statx{
+		Mask: unix.STATX_BASIC_STATS,
+		Mode: uint16(st.Mode), Nlink: uint32(st.Nlink), UID: st.Uid, GID: st.Gid,
+		Ino: st.Ino, Size: uint64(st.Size), Blocks: uint64(st.Blocks), Blksize: uint32(st.Blksize),
+		DevMajor: unix.Major(uint64(st.Dev)), DevMinor: unix.Minor(uint64(st.Dev)),
+		RdevMajor: unix.Major(uint64(st.Rdev)), RdevMinor: unix.Minor(uint64(st.Rdev)),
+		Atime: lisafs.StatxTimestamp{Sec: st.Atim.Sec, Nsec: uint32(st.Atim.Nsec)},
+		Mtime: lisafs.StatxTimestamp{Sec: st.Mtim.Sec, Nsec: uint32(st.Mtim.Nsec)},
+		Ctime: lisafs.StatxTimestamp{Sec: st.Ctim.Sec, Nsec: uint32(st.Ctim.Nsec)},
+	}, nil
 }
 
 // Stop 关停全部连接与 provider。

@@ -13,4 +13,5 @@ data class SentryState(
     val workerId: String = "",
     val containerId: String = "",
     val pid: Int = 0,
+    val memoryBackend: Int = -1,
 ) : Parcelable

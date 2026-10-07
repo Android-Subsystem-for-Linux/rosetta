@@ -6,17 +6,12 @@ import android.os.Binder
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
-import com.github.rosetta.a64shim.CacheHost
-import com.github.rosetta.a64shim.CacheReference
+import android.util.Log
 import com.github.rosetta.a64shim.Executor
 import com.github.rosetta.annotations.RosettaProcess
 import com.github.rosetta.workers.parcel.AttachResult
-import com.github.rosetta.workers.parcel.CacheKey
 import com.github.rosetta.workers.parcel.ExecutorConfig
 import com.github.rosetta.workers.parcel.SpawnParams
-import com.github.rosetta.workers.parcel.WorkerIdentity
-import com.sun.jna.Native
-import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,11 +20,10 @@ import kotlinx.coroutines.launch
 /** isolated 进程只加载 a64shim,不引导 Go、不接收宿主路径。 */
 @RosettaProcess(count = 512, name = "sandbox", isolated = true)
 abstract class SandboxService : Service() {
-    private val instanceId = UUID.randomUUID().toString()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var executor: Executor? = null
-    @Volatile private var host: ISupervisor? = null
     private var shell: ISandbox? = null
+    private var startParams: SpawnParams? = null
 
     private fun requireTrustedCaller() {
         check(Binder.getCallingUid() == applicationInfo.uid) { "Sandbox 只接受可信应用 UID" }
@@ -42,47 +36,28 @@ abstract class SandboxService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? {
-        shell?.let { return it.asBinder() }
-        @Suppress("DEPRECATION")
         val params = intent?.getParcelableExtra<SpawnParams>(WorkerBindings.EXTRA_SPAWN_PARAMS)
             ?: return null
         check(params.role == SpawnParams.ROLE_EXECUTOR && params.specJson == null)
-        val nativeCache = object : CacheHost {
-            override fun openCacheRead(key: CacheReference): Int {
-                // Rust 常驻执行线程频繁回调;让 JNA 在线程结束时解除 ART
-                // 登记,避免每个冷块都重新 Attach/DetachCurrentThread。
-                Native.detach(false)
-                return runCatching { host?.openCacheRead(CacheKey.fromNative(key))?.detachFd() ?: -1 }.getOrDefault(-1)
-            }
-            override fun openCacheWrite(key: CacheReference): Int {
-                Native.detach(false)
-                return runCatching { host?.openCacheWrite(CacheKey.fromNative(key))?.detachFd() ?: -1 }.getOrDefault(-1)
-            }
-        }
+        shell?.let { check(startParams == params) { "Sandbox 启动描述不可变" }; return it.asBinder() }
+        startParams = params
         val binder = object : ISandbox.Stub() {
-            override fun identity() = WorkerIdentity(params.workerId, params.requestId,
-                params.containerId, params.role, Process.myPid(), Process.myUid(), instanceId)
-
-            override fun register(supervisor: ISupervisor) {
-                requireTrustedCaller()
-                supervisor.registerSandbox(identity(), this)
-                host = supervisor
-            }
-
             @Synchronized
             override fun attach(config: ExecutorConfig, memoryFile: ParcelFileDescriptor,
-                courier: ParcelFileDescriptor, control: ParcelFileDescriptor): AttachResult {
+                control: ParcelFileDescriptor): AttachResult {
                 requireTrustedCaller()
                 try {
-                    check(executor == null && host != null) { "Sandbox 未登记或重复引导" }
-                    System.setProperty("jna.nounpack", "true")
+                    check(executor == null) { "Sandbox 重复引导" }
                     val native = Executor(config.native(), listOf(memoryFile.detachFd(),
-                        courier.detachFd(), control.detachFd()), applicationInfo.uid.toUInt(), nativeCache)
+                        control.detachFd()), applicationInfo.uid.toUInt())
                     executor = native
                     val ready = native.ready()
                     return AttachResult(ready.capacity.toLong(), ready.pid, ready.syscallTid)
+                } catch (error: Throwable) {
+                    Log.e("RosettaSandbox", "native attach failed", error)
+                    throw IllegalStateException("native attach failed: ${error.message}", error)
                 } finally {
-                    memoryFile.close(); courier.close(); control.close()
+                    memoryFile.close(); control.close()
                 }
             }
 

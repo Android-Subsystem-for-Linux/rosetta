@@ -167,7 +167,12 @@ func containerCredentials(spec *specs.Spec) (*auth.UserNamespace, *auth.Credenti
 }
 
 // New 只装配内核对象；Stage 与 Start 使用同一 Runtime 完成 OCI 生命周期。
-func New(plat platform.Platform, spec *specs.Spec, numCPU int) (*Runtime, error) {
+func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.MemoryFile) (result *Runtime, resultErr error) {
+	defer func() {
+		if resultErr != nil && memory != nil {
+			memory.Destroy()
+		}
+	}()
 	if plat == nil || spec == nil || spec.Process == nil || spec.Root == nil {
 		return nil, fmt.Errorf("boot: 缺少平台或 OCI 配置")
 	}
@@ -186,14 +191,15 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int) (*Runtime, error)
 		return nil, fmt.Errorf("boot: 网络命名空间: %w", err)
 	}
 	k := &kernel.Kernel{Platform: plat}
-	memory, err := newMemoryFile()
-	if err != nil {
-		return nil, fmt.Errorf("boot: 内存文件: %w", err)
+	if memory == nil {
+		memory, err = newMemoryFile()
+		if err != nil {
+			return nil, fmt.Errorf("boot: 内存文件: %w", err)
+		}
 	}
 	k.SetMemoryFile(memory)
 	vdso, err := loader.PrepareVDSO(memory)
 	if err != nil {
-		memory.Destroy()
 		return nil, fmt.Errorf("boot: vDSO: %w", err)
 	}
 	timekeeper := kernel.NewTimekeeper()
@@ -218,12 +224,11 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int) (*Runtime, error)
 		MaxFDLimit:           kernel.MaxFdLimit,
 		Cgroup2FSInit:        cgroup2fs.NewFilesystem,
 	}); err != nil {
-		memory.Destroy()
 		return nil, fmt.Errorf("boot: Kernel.Init: %w", err)
 	}
 	/* 容器子 userns 的 nsfs inode:/proc/<pid>/ns/user 的解析前提
 	 * (内核 Init 只给根命名空间建)。 */
-	k.SetUserNamespaceInode(k.SupervisorContext(), userNS)
+	userNS.SetInode(k.GetNamespaceInode(k.SupervisorContext(), userNS))
 	formats, err := registerFilesystems(k, taskCreds)
 	if err != nil {
 		// Kernel.Release 要求所有断开挂载均已建立；部分装配状态

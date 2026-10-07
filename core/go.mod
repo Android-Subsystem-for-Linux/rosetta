@@ -14,6 +14,7 @@ require (
 )
 
 require (
+	github.com/AndroidGoLab/ndk v0.0.5
 	github.com/cenkalti/backoff v2.2.1+incompatible // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/google/btree v1.1.2 // indirect

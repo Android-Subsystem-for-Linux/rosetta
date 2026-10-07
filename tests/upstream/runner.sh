@@ -17,7 +17,12 @@ bundle_root="/data/local/tmp/rosetta-upstream/$arch/bundles"
 local_bin="$repo/tests/build/runsc"
 remote_bin=/data/local/tmp/runsc
 
-[[ $(adb -s "$device" shell getconf PAGE_SIZE | tr -d '\r') == 4096 ]] || {
+page_size=$(adb -s "$device" shell getconf PAGE_SIZE 2>/dev/null | tr -d '\r') || page_size=
+case "$page_size" in
+    4096|16384|65536) ;;
+    *) page_size=$(adb -s "$device" shell cat /proc/self/smaps | awk '/^KernelPageSize:/ {print $2 * 1024; exit}') ;;
+esac
+[[ "$page_size" == 4096 ]] || {
     echo "只验收 4 KiB 页设备" >&2; exit 2;
 }
 [[ -f "$local_bin" && -d "$bin_dir" ]] || {

@@ -1,0 +1,1295 @@
+--- /dev/null
++++ local/context_queue_abi_test.go
+@@ -0,0 +1,33 @@
++//go:build arm64
++
++package systrap
++
++import (
++	"testing"
++	"unsafe"
++)
++
++// The Rust worker imports this layout from the matching upstream C source.
++func TestContextQueueRustABI(t *testing.T) {
++	for _, check := range []struct {
++		name string
++		got  uintptr
++		want uintptr
++	}{
++		{"size", unsafe.Sizeof(contextQueue{}), 33152},
++		{"end", unsafe.Offsetof(contextQueue{}.end), 0},
++		{"start", unsafe.Offsetof(contextQueue{}.start), 64},
++		{"fastPathDisabled", unsafe.Offsetof(contextQueue{}.fastPathDisabled), 128},
++		{"numAwakeContexts", unsafe.Offsetof(contextQueue{}.numAwakeContexts), 132},
++		{"numActiveThreads", unsafe.Offsetof(contextQueue{}.numActiveThreads), 192},
++		{"numSpinningThreads", unsafe.Offsetof(contextQueue{}.numSpinningThreads), 196},
++		{"numThreadsToWakeup", unsafe.Offsetof(contextQueue{}.numThreadsToWakeup), 256},
++		{"numActiveContexts", unsafe.Offsetof(contextQueue{}.numActiveContexts), 320},
++		{"usedFastPath", unsafe.Offsetof(contextQueue{}.usedFastPath), 324},
++		{"ringbuffer", unsafe.Offsetof(contextQueue{}.ringbuffer), 384},
++	} {
++		if check.got != check.want {
++			t.Errorf("%s: got %d, want %d", check.name, check.got, check.want)
++		}
++	}
++}
+--- /dev/null
++++ local/context_queue_test.go
+@@ -0,0 +1,55 @@
++// Copyright 2026 The gVisor Authors.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package systrap
++
++import (
++	"testing"
++	"unsafe"
++
++	"gvisor.dev/gvisor/pkg/hostarch"
++)
++
++// TestContextQueueLayout ensures layout consistency of contextQueue.
++func TestContextQueueLayout(t *testing.T) {
++	var q contextQueue
++	const line = uintptr(hostarch.CacheLineSize)
++	for _, tc := range []struct {
++		field string
++		got   uintptr
++		want  uintptr
++	}{
++		{"end", unsafe.Offsetof(q.end), 0 * line},
++		{"start", unsafe.Offsetof(q.start), 1 * line},
++		{"fastPathDisabled", unsafe.Offsetof(q.fastPathDisabled), 2 * line},
++		{"numAwakeContexts", unsafe.Offsetof(q.numAwakeContexts), 2*line + 4},
++		{"numActiveThreads", unsafe.Offsetof(q.numActiveThreads), 3 * line},
++		{"numSpinningThreads", unsafe.Offsetof(q.numSpinningThreads), 3*line + 4},
++		{"numThreadsToWakeup", unsafe.Offsetof(q.numThreadsToWakeup), 4 * line},
++		{"numActiveContexts", unsafe.Offsetof(q.numActiveContexts), 5 * line},
++		{"usedFastPath", unsafe.Offsetof(q.usedFastPath), 5*line + 4},
++		{"ringbuffer", unsafe.Offsetof(q.ringbuffer), 6 * line},
++	} {
++		if tc.got != tc.want {
++			t.Errorf("unsafe.Offsetof(contextQueue.%s) = %d, want %d", tc.field, tc.got, tc.want)
++		}
++	}
++	if got, want := unsafe.Sizeof(q), 6*line+uintptr(maxContextQueueEntries)*8; got != want {
++		t.Errorf("unsafe.Sizeof(contextQueue{}) = %d, want %d", got, want)
++	}
++	// Go's sync/atomic requires 64-bit words to be 8-byte aligned.
++	if off := unsafe.Offsetof(q.ringbuffer); off%8 != 0 {
++		t.Errorf("ringbuffer offset %d is not 8-byte aligned", off)
++	}
++}
+--- upstream/shared_context.go
++++ local/shared_context.go
+@@ -21,11 +21,10 @@
+ 	"sync/atomic"
+ 	"time"
+ 
++	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
+ 	"golang.org/x/sys/unix"
+-	"gvisor.dev/gvisor/pkg/hostsyscall"
+ 	"gvisor.dev/gvisor/pkg/log"
+ 	"gvisor.dev/gvisor/pkg/sentry/platform"
+-	"gvisor.dev/gvisor/pkg/sentry/platform/systrap/sysmsg"
+ 	"gvisor.dev/gvisor/pkg/syncevent"
+ )
+ 
+@@ -148,9 +147,9 @@
+ 	}
+ 
+ 	t := sysmsgThread.thread
+-	errno := hostsyscall.RawSyscallErrno(unix.SYS_TGKILL, uintptr(t.tgid), uintptr(t.tid), uintptr(platform.SignalInterrupt))
++	errno := t.hostSignal(unix.Signal(platform.SignalInterrupt))
+ 	switch errno {
+-	case 0:
++	case nil:
+ 		return t, nil
+ 	case unix.ESRCH:
+ 		return t, errStubThreadGone
+--- /dev/null
++++ local/shared_context_test.go
+@@ -0,0 +1,205 @@
++// Copyright 2026 The gVisor Authors.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package systrap
++
++import (
++	"errors"
++	"os"
++	"os/exec"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"golang.org/x/sys/unix"
++	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
++)
++
++func newTestSharedContext(t *testing.T) *sharedContext {
++	t.Helper()
++
++	cmd := exec.Command(os.Args[0], "-test.run=TestStuckSubprocessHelper")
++	cmd.Env = append(os.Environ(), "GVISOR_STUCK_SUBPROCESS_HELPER=1")
++	if err := cmd.Start(); err != nil {
++		t.Fatalf("failed to start helper subprocess: %v", err)
++	}
++	t.Cleanup(func() {
++		cmd.Process.Kill()
++		cmd.Wait()
++	})
++
++	threadID := uint32(1)
++	child := &thread{tgid: int32(cmd.Process.Pid), tid: int32(cmd.Process.Pid)}
++	queue := &contextQueue{}
++	queue.init()
++	atomic.AddUint32(&queue.end, 1)
++	s := &subprocess{
++		contextQueue: queue,
++		syscallThread: &syscallThread{
++			thread: child,
++		},
++		sysmsgThreads: map[uint32]*sysmsgThread{
++			threadID: {thread: child},
++		},
++	}
++	shared := &sysmsg.ThreadContext{}
++	shared.Init(threadID)
++	atomic.StoreUint64(&shared.AckedTime, 1)
++	return &sharedContext{
++		subprocess: s,
++		shared:     shared,
++	}
++}
++
++func TestSleepOnStateStuckContext(t *testing.T) {
++	sc := newTestSharedContext(t)
++
++	err := sc.sleepOnStateWithTimeout(sysmsg.ContextStateNone, 15*time.Millisecond, 10*time.Millisecond)
++	if !errors.Is(err, errStuckContext) {
++		t.Fatalf("sleepOnStateWithTimeout got error %v, want %v", err, errStuckContext)
++	}
++}
++
++func TestSleepOnStateStuckContextWhenStubIsGone(t *testing.T) {
++	sc := newTestSharedContext(t)
++
++	missing := &thread{tgid: 1 << 30, tid: 1 << 30}
++	sc.subprocess.sysmsgThreads[1].thread = missing
++
++	err := sc.sleepOnStateWithTimeout(sysmsg.ContextStateNone, time.Second, 10*time.Millisecond)
++	if !errors.Is(err, errStubThreadGone) {
++		t.Fatalf("sleepOnStateWithTimeout got error %v, want %v", err, errStubThreadGone)
++	}
++}
++
++func TestSleepOnStateRepeatedInterruptsStillStuck(t *testing.T) {
++	sc := newTestSharedContext(t)
++
++	// Interrupts are resent on every checkup wakeup. The resends must not
++	// push the stuck deadline out.
++	start := time.Now()
++	err := sc.sleepOnStateWithTimeout(sysmsg.ContextStateNone, 30*time.Millisecond, 5*time.Millisecond)
++	if !errors.Is(err, errStuckContext) {
++		t.Fatalf("sleepOnStateWithTimeout got error %v, want %v", err, errStuckContext)
++	}
++	if elapsed := time.Since(start); elapsed > time.Second {
++		t.Errorf("stuck context detection took %v, want under 1s", elapsed)
++	}
++}
++
++func TestSleepOnStateRecoveredContext(t *testing.T) {
++	sc := newTestSharedContext(t)
++
++	stateChanged := make(chan struct{})
++	go func() {
++		for atomic.LoadUint32(&sc.shared.Interrupt) == 0 {
++			time.Sleep(time.Millisecond)
++		}
++		sc.setState(sysmsg.ContextStateSyscall)
++		close(stateChanged)
++	}()
++
++	err := sc.sleepOnStateWithTimeout(sysmsg.ContextStateNone, 5*time.Millisecond, 10*time.Millisecond)
++	<-stateChanged
++	if err != nil {
++		t.Fatalf("sleepOnStateWithTimeout got error %v, want nil", err)
++	}
++}
++
++func TestSleepOnStateDeadSubprocess(t *testing.T) {
++	sc := newTestSharedContext(t)
++	sc.subprocess.dead.Store(true)
++
++	err := sc.sleepOnState(sysmsg.ContextStateNone)
++	if !errors.Is(err, errDeadSubprocess) {
++		t.Fatalf("sleepOnState got error %v, want %v", err, errDeadSubprocess)
++	}
++}
++
++func TestWaitOnStateDeadSubprocess(t *testing.T) {
++	sc := newTestSharedContext(t)
++	sc.subprocess.dead.Store(true)
++
++	err := sc.subprocess.waitOnState(sc)
++	if !errors.Is(err, errDeadSubprocess) {
++		t.Fatalf("waitOnState got error %v, want %v", err, errDeadSubprocess)
++	}
++}
++
++func TestKickSysmsgThreadDeadSubprocess(t *testing.T) {
++	sc := newTestSharedContext(t)
++	sc.subprocess.dead.Store(true)
++
++	if sc.subprocess.kickSysmsgThread() {
++		t.Fatalf("kickSysmsgThread got true, want false when subprocess is dead")
++	}
++}
++
++func TestWithAliveRLockDeadSubprocess(t *testing.T) {
++	s := &subprocess{}
++	s.dead.Store(true)
++
++	called := false
++	err := s.withAliveRLock(func() error {
++		called = true
++		return nil
++	})
++	if !errors.Is(err, errDeadSubprocess) {
++		t.Fatalf("withAliveRLock got error %v, want %v", err, errDeadSubprocess)
++	}
++	if called {
++		t.Fatalf("withAliveRLock executed callback when dead")
++	}
++}
++
++func TestSyscallDeadSubprocess(t *testing.T) {
++	s := &subprocess{}
++	s.dead.Store(true)
++
++	if _, err := s.syscall(unix.SYS_MMAP); !errors.Is(err, errDeadSubprocess) {
++		t.Fatalf("syscall got error %v, want %v", err, errDeadSubprocess)
++	}
++}
++
++func TestCreateSysmsgThreadDeadSubprocess(t *testing.T) {
++	s := &subprocess{}
++	s.dead.Store(true)
++
++	if err := s.createSysmsgThread(); !errors.Is(err, errDeadSubprocess) {
++		t.Fatalf("createSysmsgThread got error %v, want %v", err, errDeadSubprocess)
++	}
++}
++
++func TestReleaseDeadSubprocessDecRefs(t *testing.T) {
++	sc := newTestSharedContext(t)
++	s := sc.subprocess
++	s.subprocessRefs.InitRefs()
++	s.dead.Store(true)
++
++	released := false
++	// Set ref count to 1 and verify DecRef fires.
++	s.DecRef(func() {
++		released = true
++	})
++	if !released {
++		t.Fatalf("expected subprocess to be released")
++	}
++}
++
++func TestStuckSubprocessHelper(t *testing.T) {
++	if os.Getenv("GVISOR_STUCK_SUBPROCESS_HELPER") == "" {
++		return
++	}
++	select {}
++}
+--- upstream/stub_unsafe.go
++++ local/stub_unsafe.go
+@@ -29,7 +29,7 @@
+ 	"gvisor.dev/gvisor/pkg/log"
+ 	"gvisor.dev/gvisor/pkg/rand"
+ 	"gvisor.dev/gvisor/pkg/safecopy"
+-	"gvisor.dev/gvisor/pkg/sentry/platform/systrap/sysmsg"
++	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
+ )
+ 
+ // initStubProcess is defined in arch-specific assembly.
+--- /dev/null
++++ local/stubhost_arm64.go
+@@ -0,0 +1,310 @@
++//go:build arm64
++
++package systrap
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"runtime"
++	"sync"
++	"sync/atomic"
++	"unsafe"
++
++	"github.com/LukeXeon/rosetta/core/pkg/androidapi"
++	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
++	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/usertrap"
++	workerhost "github.com/LukeXeon/rosetta/core/pkg/workers/host"
++	"github.com/LukeXeon/rosetta/core/pkg/workers/proxy"
++	"golang.org/x/sys/unix"
++	"gvisor.dev/gvisor/pkg/abi/linux"
++	"gvisor.dev/gvisor/pkg/cpuid"
++	"gvisor.dev/gvisor/pkg/hostarch"
++	"gvisor.dev/gvisor/pkg/hostsyscall"
++	"gvisor.dev/gvisor/pkg/pool"
++	"gvisor.dev/gvisor/pkg/sentry/arch"
++	"gvisor.dev/gvisor/pkg/sentry/hostmm"
++	"gvisor.dev/gvisor/pkg/sentry/memmap"
++	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
++	"gvisor.dev/gvisor/pkg/sentry/platform"
++	"gvisor.dev/gvisor/pkg/sentry/usage"
++)
++
++// S1–S6 只描述宿主进程与上游 stub 之间的结构差异。共享消息、队列、
++// Context、调度及真实 TID 中断均走上游实现。
++type stubHost struct{ host *workerhost.Host }
++
++func (h *stubHost) capacity() uint64 { return h.host.LogicalCapacity() }
++
++type sharedRegion struct {
++	file   memmap.FileRange
++	sentry uintptr
++}
++type stubSession struct {
++	subprocess  *subprocess
++	attachment  *workerhost.Attachment
++	done        chan struct{}
++	initialized atomic.Bool
++	deadOnce    sync.Once
++	shared      []sharedRegion
++}
++
++// NewHosted 不预拉进程、不创建 source、不进入进程池。首个真正的地址
++// 空间先向执行端学习容量,MM 随后才读取 MaxUserAddress 建立布局。
++func NewHosted(opts platform.Options, host *workerhost.Host, nativeThreads int, maximum hostarch.Addr) (*Systrap, error) {
++	if host == nil || nativeThreads < 1 || nativeThreads > 128 || maximum != 0 {
++		return nil, fmt.Errorf("systrap: 宿主或线程参数非法;容量必须由真实执行端承诺")
++	}
++	configureSystrapAddressSpace()
++	archState.Init()
++	maxSysmsgThreads = nativeThreads
++	maxChildThreads = nativeThreads + 1
++	disableSyscallPatching = true
++	neverEnableFastPath = opts.DisableFastPath || min(runtime.NumCPU(), runtime.GOMAXPROCS(0)) == 1
++	initSleepTimeouts()
++	initSysmsgThreadPriority()
++	initHostedLayout()
++	memory, err := host.NewMemoryFile("systrap-memory")
++	if err != nil {
++		return nil, err
++	}
++	if !neverEnableFastPath {
++		latencyMonitoring.Do(func() { go controlFastPath() })
++	}
++	// Android 8/9 blocks even the QUERY syscall with SIGSYS. Use the original
++	// platform capability=false path; execution code sync remains in a64shim.
++	var memBarrier hostmm.HostMemBarrier
++	if androidapi.MembarrierAllowed() {
++		memBarrier = <-hostmm.Probe(false)
++	}
++	return &Systrap{UseHostGlobalMemoryBarrier: platform.UseHostGlobalMemoryBarrier{MemBarrier: memBarrier},
++		memoryFile: memory, stubHost: &stubHost{host: host}}, nil
++}
++
++func initHostedLayout() {
++	// 这是私有协议区的逻辑标签,不在 sentry 或执行端原地 mmap。
++	// 执行端使用独立私有投影,guest 逻辑窗口与它互不重叠。
++	stubStart = 1 << 47
++	stubSysmsgStart = stubStart
++	stubSysmsgStack = stubStart + sysmsg.PerThreadMemSize
++	stubContextQueueRegion = stubSysmsgStack + sysmsg.PerThreadMemSize*uintptr(maxChildThreads)
++	stubContextQueueRegionLen, _ = hostarch.PageRoundUp(unsafe.Sizeof(contextQueue{}))
++	stubSpinningThreadQueueAddr = stubContextQueueRegion + stubContextQueueRegionLen
++	stubContextRegion = stubSpinningThreadQueueAddr + sysmsg.SpinningQueueMemSize
++	stubContextRegionLen = sysmsg.AllocatedSizeofThreadContextStruct * (maxGuestContexts + 1)
++	stubEnd = stubContextRegion + stubContextRegionLen
++}
++
++func (p *Systrap) newHostedSubprocess() (result *subprocess, resultErr error) {
++	s := &subprocess{
++		faultedContexts:   make(map[*platformContext]struct{}),
++		sysmsgStackPool:   pool.Pool{Start: 0, Limit: uint64(maxChildThreads)},
++		threadContextPool: pool.Pool{Start: 0, Limit: maxGuestContexts}, memoryFile: p.memoryFile,
++		sysmsgThreads: make(map[uint32]*sysmsgThread), usertrap: usertrap.New(),
++	}
++	s.InitRefs()
++	defer func() {
++		if resultErr != nil {
++			s.DecRef(s.release)
++			var contextErr *platform.ContextError
++			if !errors.As(resultErr, &contextErr) {
++				resultErr = &platform.ContextError{Err: resultErr, Errno: unix.EAGAIN}
++			}
++		}
++	}()
++	h := &stubSession{subprocess: s, done: make(chan struct{})}
++	s.host = h
++	// syscall 消息仍从上游 memoryFile 分配,布局和 futex 序号不变。
++	id, ok := s.sysmsgStackPool.Get()
++	if !ok {
++		panic("缺少 syscall 共享栈句柄")
++	}
++	fr, err := s.memoryFile.Allocate(syscallThreadMessageSize, pgalloc.AllocOpts{Kind: usage.System, Dir: pgalloc.TopDown})
++	if err != nil {
++		return nil, err
++	}
++	t := &syscallThread{subproc: s, stackRange: fr, stubAddr: stubSysmsgStack + sysmsg.PerThreadMemSize*uintptr(id), thread: &thread{sysmsgStackID: id, host: h}}
++	s.syscallThread = t
++	sentry, errno := hostsyscall.RawSyscall6(unix.SYS_MMAP, 0, syscallThreadMessageSize,
++		unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED, uintptr(s.memoryFile.FD()), uintptr(fr.Start))
++	if errno != 0 {
++		return nil, fmt.Errorf("syscall 消息映射: %w", errno)
++	}
++	t.sentryAddr = sentry
++	t.initRequestReplyAddresses(sentry)
++	features := cpuid.HostFeatureSet()
++	config := &proxy.ExecutorConfig{
++		MinimumCapacity: int64(p.stubHost.capacity()), StubStart: int64(stubStart), StubEnd: int64(stubEnd),
++		ContextQueue: int64(stubContextQueueRegion), ContextRegion: int64(stubContextRegion), SpinningQueue: int64(stubSpinningThreadQueueAddr),
++		SysmsgStack: int64(stubSysmsgStack), PerThreadMemory: sysmsg.PerThreadMemSize, SharedStackOffset: sysmsg.PerThreadSharedStackOffset,
++		MessageOffset: sysmsg.MsgOffsetFromSharedStack, SyscallFileOffset: int64(fr.Start), SyscallStubAddress: int64(t.stubAddr),
++		MemoryFileID: int64(s.memoryFile.FD()), DeepSleepTicks: int64(deepSleepTimeout), MaximumThreads: int64(maxChildThreads),
++		HWCap1: int64(features.AllowedHWCap1()), HWCap2: int64(features.AllowedHWCap2()),
++		ThreadPriority: int64(sysmsgThreadPriority),
++	}
++	attachment, err := p.stubHost.host.Attach(context.Background(), config, s.memoryFile.FD())
++	if err != nil {
++		return nil, &platform.ContextError{Err: err, Errno: unix.EAGAIN}
++	}
++	h.attachment = attachment
++	t.thread.tgid = attachment.PID
++	t.thread.tid = attachment.SyscallTID
++	go h.watch()
++	s.unmap()
++	s.mapSharedRegions()
++	s.mapPrivateRegions()
++	h.initialized.Store(true)
++	if !h.alive() {
++		return nil, &platform.ContextError{Err: errDeadSubprocess, Errno: unix.EAGAIN}
++	}
++	atomic.AddUint32(&s.contextQueue.numThreadsToWakeup, 1)
++	if err := s.createSysmsgThread(); err != nil {
++		return nil, &platform.ContextError{Err: err, Errno: unix.EAGAIN}
++	}
++	s.numSysmsgThreads++
++	return s, nil
++}
++
++func (h *stubSession) markDead() {
++	h.deadOnce.Do(func() {
++		s := h.subprocess
++		s.dead.Store(true)
++		if s.syscallThread != nil && s.syscallThread.sentryMessage != nil {
++			// 同时改变 futex 值,封住"检查 dead 后、入睡前"的丢唤醒窗口。
++			atomic.AddUint32(&s.syscallThread.sentryMessage.state, 1)
++			futexWakeUint32(&s.syscallThread.sentryMessage.state)
++		}
++		if h.initialized.Load() {
++			s.wakeAllContexts()
++		}
++	})
++}
++
++func (h *stubSession) watch() {
++	<-h.attachment.Done()
++	h.markDead()
++	close(h.done)
++}
++
++func (h *stubSession) alive() bool {
++	if h.subprocess.dead.Load() {
++		return false
++	}
++	if h.attachment == nil {
++		return false
++	}
++	select {
++	case <-h.attachment.Done():
++		h.markDead()
++		return false
++	default:
++		return true
++	}
++}
++
++func (h *stubSession) createThread() (*thread, error) {
++	id, ok := h.subprocess.sysmsgStackPool.Get()
++	if !ok {
++		return nil, fmt.Errorf("sysmsg 线程句柄耗尽")
++	}
++	tid, err := h.attachment.CreateThread(id)
++	if err != nil {
++		h.subprocess.sysmsgStackPool.Put(id)
++		return nil, err
++	}
++	return &thread{tgid: h.attachment.PID, tid: tid, sysmsgStackID: id, host: h}, nil
++}
++
++// FD 由 native D-Bus 接管后，提交原版 syscallThread 消息。
++// 调用方持有原版 syscallThreadMu，映射请求和 FD 一一对应。
++func (h *stubSession) syscall(t *syscallThread, number uintptr, args ...arch.SyscallArgument) (uintptr, error) {
++	if !h.alive() {
++		return 0, errDeadSubprocess
++	}
++	message := t.sentryMessage
++	if number == unix.SYS_MMAP && len(args) >= 5 && args[3].Value&unix.MAP_ANONYMOUS == 0 && int(args[4].Value) != h.subprocess.memoryFile.FD() {
++		if err := h.attachment.DeliverMappingFD(uint64(args[4].Value), int(args[4].Value)); err != nil {
++			if !h.alive() {
++				return 0, errDeadSubprocess
++			}
++			return 0, err
++		}
++	}
++	message.sysno = uint64(number)
++	for index := range message.args {
++		message.args[index] = 0
++		if index < len(args) {
++			message.args[index] = uint64(args[index].Value)
++		}
++	}
++	sequence := atomic.AddUint32(&message.state, 1)
++	if err := futexWakeUint32(&message.state); err != nil {
++		return 0, err
++	}
++	for {
++		if h.subprocess.dead.Load() {
++			return 0, errDeadSubprocess
++		}
++		_, _, errno := unix.Syscall6(unix.SYS_FUTEX, uintptr(unsafe.Pointer(&message.state)), linux.FUTEX_WAIT, uintptr(sequence), 0, 0, 0)
++		if h.subprocess.dead.Load() {
++			return 0, errDeadSubprocess
++		}
++		if errno == 0 {
++			break
++		}
++		if errno != unix.EINTR && errno != unix.EAGAIN {
++			return 0, fmt.Errorf("syscall 消息等待: %w", errno)
++		}
++	}
++	value := uintptr(t.stubMessage.ret)
++	if errno := -value; errno > 0 && errno < maxErrno {
++		return 0, unix.Errno(errno)
++	}
++	return value, nil
++}
++
++func (s *subprocess) trackSharedRegion(fr memmap.FileRange, sentry uintptr) {
++	if s.host != nil {
++		s.host.shared = append(s.host.shared, sharedRegion{file: fr, sentry: sentry})
++	}
++}
++
++func (s *subprocess) releaseHosted() {
++	h := s.host
++	if h.attachment != nil {
++		_ = h.attachment.Close()
++		<-h.done // D-Bus 关闭确认执行端停止，再回收 memoryFile 分配。
++		h.attachment.CloseControl()
++	}
++	for _, thread := range s.sysmsgThreads {
++		thread.unmapStackFromSentry()
++		s.memoryFile.DecRef(thread.stackRange)
++	}
++	for _, region := range h.shared {
++		hostsyscall.RawSyscallErrno(unix.SYS_MUNMAP, region.sentry, uintptr(region.file.Length()), 0)
++		s.memoryFile.DecRef(region.file)
++	}
++	if t := s.syscallThread; t != nil {
++		if t.sentryAddr != 0 {
++			hostsyscall.RawSyscallErrno(unix.SYS_MUNMAP, t.sentryAddr, syscallThreadMessageSize, 0)
++		}
++		s.memoryFile.DecRef(t.stackRange)
++	}
++}
++
++// isolated 已授权宿主信号接缝;不改变中断目标和共享协议。
++func (h *stubSession) tgkill(tgid, tid, signo int32) error {
++	err := h.attachment.Tgkill(tgid, tid, signo)
++	if err != nil && !h.alive() {
++		return unix.ESRCH
++	}
++	return err
++}
++
++// 调用点在原版目标选择之后;这里只替换原宿主 tgkill。
++func (t *thread) hostSignal(signo unix.Signal) error {
++	if t.host != nil {
++		return t.host.tgkill(t.tgid, t.tid, int32(signo))
++	}
++	return unix.Tgkill(int(t.tgid), int(t.tid), signo)
++}
+--- upstream/subprocess.go
++++ local/subprocess.go
+@@ -20,7 +20,10 @@
+ 	"runtime"
+ 	"sync"
+ 	"sync/atomic"
+-
++	"unsafe"
++
++	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
++	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/usertrap"
+ 	"golang.org/x/sys/unix"
+ 	"gvisor.dev/gvisor/pkg/abi/linux"
+ 	"gvisor.dev/gvisor/pkg/atomicbitops"
+@@ -33,8 +36,6 @@
+ 	"gvisor.dev/gvisor/pkg/sentry/memmap"
+ 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
+ 	"gvisor.dev/gvisor/pkg/sentry/platform"
+-	"gvisor.dev/gvisor/pkg/sentry/platform/systrap/sysmsg"
+-	"gvisor.dev/gvisor/pkg/sentry/platform/systrap/usertrap"
+ 	"gvisor.dev/gvisor/pkg/sentry/usage"
+ 	"gvisor.dev/gvisor/pkg/sighandling"
+ )
+@@ -91,6 +92,7 @@
+ 	initRegs arch.Registers
+ 
+ 	logPrefix atomic.Pointer[string]
++	host      *stubSession
+ }
+ 
+ // requestThread is used to request a new sysmsg thread. A thread identifier will
+@@ -128,6 +130,7 @@
+ type subprocess struct {
+ 	platform.NoAddressSpaceIO
+ 	subprocessRefs
++	host *stubSession
+ 
+ 	// requests is used to signal creation of new threads.
+ 	requests chan any
+@@ -447,6 +450,7 @@
+ 	}
+ 
+ 	s.contextQueue = contextQueue
++	s.trackSharedRegion(contextQueueFR, uintptr(unsafe.Pointer(contextQueue)))
+ 
+ 	// Map thread context region into the sentry.
+ 	threadContextFR, err := s.memoryFile.Allocate(uint64(stubContextRegionLen), opts)
+@@ -477,6 +481,7 @@
+ 	}
+ 
+ 	s.threadContextRegion = sentryThreadContextRegionAddr
++	s.trackSharedRegion(threadContextFR, sentryThreadContextRegionAddr)
+ }
+ 
+ func (s *subprocess) mapPrivateRegions() {
+@@ -513,6 +518,10 @@
+ }
+ 
+ func (s *subprocess) release() {
++	if s.host != nil {
++		s.releaseHosted()
++		return
++	}
+ 	if s.alive() {
+ 		globalPool.markAvailable(s)
+ 		return
+@@ -728,7 +737,7 @@
+ 
+ // kill kills the thread.
+ func (t *thread) kill() {
+-	unix.Tgkill(int(t.tgid), int(t.tid), unix.Signal(unix.SIGKILL))
++	_ = t.hostSignal(unix.SIGKILL)
+ }
+ 
+ // destroy kills and waits on the thread.
+@@ -804,6 +813,9 @@
+ 	initRegs *arch.Registers,
+ 	sysno uintptr,
+ 	args ...arch.SyscallArgument) (uintptr, error) {
++	if t.host != nil {
++		return t.host.subprocess.syscall(sysno, args...)
++	}
+ 	for {
+ 		regs := createSyscallRegs(initRegs, sysno, args...)
+ 		rval, err := t.syscall(&regs)
+@@ -822,7 +834,9 @@
+ 
+ // NotifyInterrupt implements interrupt.Receiver.NotifyInterrupt.
+ func (t *thread) NotifyInterrupt() {
+-	unix.Tgkill(int(t.tgid), int(t.tid), unix.Signal(platform.SignalInterrupt))
++	if err := t.hostSignal(unix.Signal(platform.SignalInterrupt)); err != nil {
++		log.Warningf("tgkill(%d,%d) failed: %v", t.tgid, t.tid, err)
++	}
+ }
+ 
+ func (s *subprocess) incAwakeContexts() {
+@@ -1123,28 +1137,37 @@
+ 
+ // +checklocksread:s.aliveMu
+ func (s *subprocess) createSysmsgThreadLocked() error {
+-	// Create a new seccomp process.
+-	var r requestThread
+-	r.thread = make(chan *thread)
+-	s.requests <- r
+-	p := <-r.thread
+-	if p == nil {
+-		return fmt.Errorf("createSysmsgThread: failed to get clone")
+-	}
+-
+-	runtime.LockOSThread()
+-	defer runtime.UnlockOSThread()
+-	if err := p.attach(); err != nil {
+-		return err
+-	}
+-
+-	// Skip SIGSTOP.
+-	if errno := hostsyscall.RawSyscallErrno(unix.SYS_PTRACE, unix.PTRACE_CONT, uintptr(p.tid), 0); errno != 0 {
+-		panic(fmt.Sprintf("ptrace cont failed: %v", errno))
+-	}
+-	sig := p.wait(stopped)
+-	if sig != unix.SIGSTOP {
+-		panic(fmt.Sprintf("error waiting for new clone: expected SIGSTOP, got %v", sig))
++	var p *thread
++	if s.host != nil {
++		var err error
++		p, err = s.host.createThread()
++		if err != nil {
++			return err
++		}
++	} else {
++		// Create a new seccomp process.
++		var r requestThread
++		r.thread = make(chan *thread)
++		s.requests <- r
++		p = <-r.thread
++		if p == nil {
++			return fmt.Errorf("createSysmsgThread: failed to get clone")
++		}
++
++		runtime.LockOSThread()
++		defer runtime.UnlockOSThread()
++		if err := p.attach(); err != nil {
++			return err
++		}
++
++		// Skip SIGSTOP.
++		if errno := hostsyscall.RawSyscallErrno(unix.SYS_PTRACE, unix.PTRACE_CONT, uintptr(p.tid), 0); errno != 0 {
++			panic(fmt.Sprintf("ptrace cont failed: %v", errno))
++		}
++		sig := p.wait(stopped)
++		if sig != unix.SIGSTOP {
++			panic(fmt.Sprintf("error waiting for new clone: expected SIGSTOP, got %v", sig))
++		}
+ 	}
+ 
+ 	// Allocate a new stack for the BPF process.
+@@ -1214,8 +1237,16 @@
+ 
+ 	sysThread.msg.State.Set(sysmsg.ThreadStateInitializing)
+ 
+-	if err := unix.Setpriority(unix.PRIO_PROCESS, int(p.tid), sysmsgThreadPriority); err != nil {
+-		log.Warningf("Unable to change priority of a stub thread: %s", err)
++	if s.host == nil {
++		if err := unix.Setpriority(unix.PRIO_PROCESS, int(p.tid), sysmsgThreadPriority); err != nil {
++			log.Warningf("Unable to change priority of a stub thread: %s", err)
++		}
++	}
++	if s.host != nil {
++		s.sysmsgThreadsMu.Lock()
++		s.sysmsgThreads[threadID] = sysThread
++		s.sysmsgThreadsMu.Unlock()
++		return s.host.attachment.StartThread(p.sysmsgStackID)
+ 	}
+ 
+ 	// Install a pre-compiled seccomp rules for the BPF process.
+--- upstream/subprocess_arm64.go
++++ local/subprocess_arm64.go
+@@ -27,7 +27,7 @@
+ 	"gvisor.dev/gvisor/pkg/hostsyscall"
+ 	"gvisor.dev/gvisor/pkg/seccomp"
+ 	"gvisor.dev/gvisor/pkg/sentry/arch"
+-	"gvisor.dev/gvisor/pkg/sentry/platform/systrap/sysmsg"
++	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
+ )
+ 
+ const (
+--- upstream/subprocess_unsafe.go
++++ local/subprocess_unsafe.go
+@@ -25,6 +25,7 @@
+ 	"fmt"
+ 	"unsafe"
+ 
++	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
+ 	"golang.org/x/sys/unix"
+ 	"gvisor.dev/gvisor/pkg/abi/linux"
+ 	"gvisor.dev/gvisor/pkg/hostsyscall"
+@@ -32,7 +33,6 @@
+ 	"gvisor.dev/gvisor/pkg/sentry/arch"
+ 	"gvisor.dev/gvisor/pkg/sentry/memmap"
+ 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
+-	"gvisor.dev/gvisor/pkg/sentry/platform/systrap/sysmsg"
+ )
+ 
+ //go:linkname beforeFork syscall.runtime_BeforeFork
+@@ -103,6 +103,9 @@
+ 
+ // alive returns true if the subprocess is alive.
+ func (s *subprocess) alive() bool {
++	if s.host != nil {
++		return s.host.alive()
++	}
+ 	if s.dead.Load() {
+ 		return false
+ 	}
+--- upstream/syscall_thread.go
++++ local/syscall_thread.go
+@@ -19,6 +19,7 @@
+ 	"os"
+ 	"sync/atomic"
+ 
++	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
+ 	"golang.org/x/sys/unix"
+ 	"gvisor.dev/gvisor/pkg/abi/linux"
+ 	"gvisor.dev/gvisor/pkg/hostarch"
+@@ -27,7 +28,6 @@
+ 	"gvisor.dev/gvisor/pkg/sentry/arch"
+ 	"gvisor.dev/gvisor/pkg/sentry/memmap"
+ 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
+-	"gvisor.dev/gvisor/pkg/sentry/platform/systrap/sysmsg"
+ 	"gvisor.dev/gvisor/pkg/sentry/usage"
+ )
+ 
+@@ -201,6 +201,9 @@
+ func (t *syscallThread) syscall(sysno uintptr, args ...arch.SyscallArgument) (uintptr, error) {
+ 	if t.subproc.dead.Load() {
+ 		return 0, errDeadSubprocess
++	}
++	if t.subproc.host != nil {
++		return t.subproc.host.syscall(t, sysno, args...)
+ 	}
+ 	sentryMsg := t.sentryMessage
+ 	stubMsg := t.stubMessage
+--- /dev/null
++++ local/syscall_thread_abi_test.go
+@@ -0,0 +1,26 @@
++//go:build arm64
++
++package systrap
++
++import (
++	"testing"
++	"unsafe"
++)
++
++func TestSyscallThreadRustABI(t *testing.T) {
++	for _, check := range []struct {
++		name string
++		got  uintptr
++		want uintptr
++	}{
++		{"request size", unsafe.Sizeof(syscallSentryMessage{}), 64},
++		{"request state", unsafe.Offsetof(syscallSentryMessage{}.state), 0},
++		{"request number", unsafe.Offsetof(syscallSentryMessage{}.sysno), 8},
++		{"request arguments", unsafe.Offsetof(syscallSentryMessage{}.args), 16},
++		{"response size", unsafe.Sizeof(syscallStubMessage{}), 8},
++	} {
++		if check.got != check.want {
++			t.Errorf("%s: got %d, want %d", check.name, check.got, check.want)
++		}
++	}
++}
+--- /dev/null
++++ local/sysmsg/abi_test.go
+@@ -0,0 +1,33 @@
++//go:build arm64
++
++package sysmsg
++
++import (
++	"testing"
++	"unsafe"
++)
++
++// These values are also asserted by bindgen against the release's sysmsg.h.
++// A change to either side must be reviewed before sharing memory with Rust.
++func TestUpstreamArm64ABI(t *testing.T) {
++	for _, check := range []struct {
++		name string
++		got  uintptr
++		want uintptr
++	}{
++		{"Msg size", unsafe.Sizeof(Msg{}), 88},
++		{"Msg Context", unsafe.Offsetof(Msg{}.Context), 48},
++		{"ThreadContext size", unsafe.Sizeof(ThreadContext{}), 4064},
++		{"ThreadContext Regs", unsafe.Offsetof(ThreadContext{}.Regs), 3592},
++		{"ThreadContext SignalInfo", unsafe.Offsetof(ThreadContext{}.SignalInfo), 3864},
++		{"ThreadContext State", unsafe.Offsetof(ThreadContext{}.State), 4000},
++		{"ThreadContext TLS", unsafe.Offsetof(ThreadContext{}.TLS), 4040},
++	} {
++		if check.got != check.want {
++			t.Errorf("%s: got %d, want %d", check.name, check.got, check.want)
++		}
++	}
++	if ContextStateSyscall != 1 || ContextStateFault != 2 || ThreadStateInitializing != 4 {
++		t.Fatal("upstream sysmsg state values changed")
++	}
++}
+--- /dev/null
++++ local/sysmsg/gen_offsets_go.sh
+@@ -0,0 +1,39 @@
++#!/bin/bash
++
++# Copyright 2020 The gVisor Authors.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++# This script generates a golang file which contains:
++#   * byte array with the sysmsg stub binary blob.
++#   * set of variables with addresses of exported symbols.
++
++set -e
++set -u
++
++FILE=$1
++NAME=$2
++
++PREFIX=${NAME}_blob_offset__
++BLOB=${NAME}_blob
++OBJNAME=$3
++
++AWK_CMD='$2 ~ /^[tBCTA]$/ { print "var '$PREFIX'" $3 " = 0x" $1 }'
++
++cat << EOF
++/* Autogenerated by $0, do not edit */
++package sysmsg
++
++EOF
++
++nm "$OBJNAME" | grep "__export_" | tr . _ | awk "$AWK_CMD"
+--- upstream/sysmsg_thread.go
++++ local/sysmsg_thread.go
+@@ -24,7 +24,7 @@
+ 	"gvisor.dev/gvisor/pkg/seccomp"
+ 	"gvisor.dev/gvisor/pkg/sentry/arch"
+ 	"gvisor.dev/gvisor/pkg/sentry/memmap"
+-	"gvisor.dev/gvisor/pkg/sentry/platform/systrap/sysmsg"
++	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
+ )
+ 
+ // sysmsgThread describes a sysmsg stub thread which isn't traced
+--- upstream/sysmsg_thread_unsafe.go
++++ local/sysmsg_thread_unsafe.go
+@@ -18,11 +18,11 @@
+ 	"fmt"
+ 	"unsafe"
+ 
++	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
+ 	"golang.org/x/sys/unix"
+ 	"gvisor.dev/gvisor/pkg/abi/linux"
+ 	"gvisor.dev/gvisor/pkg/hostsyscall"
+ 	"gvisor.dev/gvisor/pkg/sentry/arch"
+-	"gvisor.dev/gvisor/pkg/sentry/platform/systrap/sysmsg"
+ )
+ 
+ func (p *sysmsgThread) unmapStackFromSentry() {
+@@ -39,6 +39,9 @@
+ }
+ 
+ func (p *sysmsgThread) init(sentryAddr, guestAddr uintptr) {
++	if p.subproc.host != nil {
++		return
++	}
+ 	t := p.thread
+ 	// Set the sysmsg signal stack.
+ 	//
+--- upstream/systrap.go
++++ local/systrap.go
+@@ -59,6 +59,8 @@
+ 
+ 	"golang.org/x/sys/unix"
+ 
++	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
++	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/usertrap"
+ 	"gvisor.dev/gvisor/pkg/abi/linux"
+ 	pkgcontext "gvisor.dev/gvisor/pkg/context"
+ 	"gvisor.dev/gvisor/pkg/fd"
+@@ -69,8 +71,6 @@
+ 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
+ 	"gvisor.dev/gvisor/pkg/sentry/platform"
+ 	"gvisor.dev/gvisor/pkg/sentry/platform/interrupt"
+-	"gvisor.dev/gvisor/pkg/sentry/platform/systrap/sysmsg"
+-	"gvisor.dev/gvisor/pkg/sentry/platform/systrap/usertrap"
+ )
+ 
+ var (
+@@ -270,6 +270,7 @@
+ 	// the Sentry. Since memoryFile is platform-private, it is never restored,
+ 	// so it is safe to call memoryFile.FD() rather than memoryFile.DataFD().
+ 	memoryFile *pgalloc.MemoryFile
++	stubHost   *stubHost
+ }
+ 
+ // MinUserAddress implements platform.MinUserAddress.
+@@ -368,12 +369,18 @@
+ 
+ // MaxUserAddress returns the first address that may not be used by user
+ // applications.
+-func (*Systrap) MaxUserAddress() hostarch.Addr {
++func (p *Systrap) MaxUserAddress() hostarch.Addr {
++	if p.stubHost != nil {
++		return hostarch.Addr(p.stubHost.capacity())
++	}
+ 	return hostarch.Addr(maxStubUserAddress)
+ }
+ 
+ // NewAddressSpace returns a new subprocess.
+ func (p *Systrap) NewAddressSpace() (platform.AddressSpace, error) {
++	if p.stubHost != nil {
++		return p.newHostedSubprocess()
++	}
+ 	return newSubprocess(globalPool.source.createStub, p.memoryFile, true)
+ }
+ 
+--- /dev/null
++++ local/systrap_test.go
+@@ -0,0 +1,157 @@
++// Copyright 2026 The gVisor Authors.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package systrap
++
++import (
++	"os"
++	"sync/atomic"
++	"testing"
++
++	"golang.org/x/sys/unix"
++	pkgcontext "gvisor.dev/gvisor/pkg/context"
++	"gvisor.dev/gvisor/pkg/cpuid"
++	"gvisor.dev/gvisor/pkg/hostarch"
++	"gvisor.dev/gvisor/pkg/safemem"
++	"gvisor.dev/gvisor/pkg/sentry/arch"
++	"gvisor.dev/gvisor/pkg/sentry/memmap"
++	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
++	"gvisor.dev/gvisor/pkg/sentry/platform"
++	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
++	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/testutil"
++	"gvisor.dev/gvisor/pkg/sentry/usage"
++	"gvisor.dev/gvisor/pkg/usermem"
++)
++
++func TestMain(m *testing.M) {
++	cpuid.Initialize()
++	os.Exit(m.Run())
++}
++
++// testMemoryManager implements the parts of platform.MemoryManager that
++// platformContext.Switch touches on the syscall path. Syscall patching is
++// disabled in the tests, so MMap and friends are never reached.
++type testMemoryManager struct {
++	usermem.IO // Never used.
++	as         platform.AddressSpace
++}
++
++func (*testMemoryManager) MMap(pkgcontext.Context, memmap.MMapOpts) (hostarch.Addr, error) {
++	panic("unexpected MMap call")
++}
++
++func (mm *testMemoryManager) AddressSpace() platform.AddressSpace { return mm.as }
++
++func (*testMemoryManager) FindVMAByName(hostarch.AddrRange, string) (hostarch.Addr, uint64, error) {
++	panic("unexpected FindVMAByName call")
++}
++
++const userCodeAddr = hostarch.Addr(0x100000)
++
++// newSystrapTest creates a real Systrap instance, maps userCode into a new
++// address space, and returns a context ready to Switch into it.
++func newSystrapTest(t *testing.T) (*Systrap, platform.AddressSpace, *platformContext, *arch.Context64) {
++	t.Helper()
++
++	s, err := New(platform.Options{
++		DisableSyscallPatching: true,
++		// Only slow-path for now in order to not have to use a real
++		// memory manager.
++		DisableFastPath: true,
++	})
++	if err != nil {
++		t.Fatalf("failed to create Systrap platform: %v", err)
++	}
++
++	as, err := s.NewAddressSpace()
++	if err != nil {
++		t.Fatalf("failed to create address space: %v", err)
++	}
++	t.Cleanup(as.Release)
++
++	fr, err := s.memoryFile.Allocate(hostarch.PageSize, pgalloc.AllocOpts{Kind: usage.System})
++	if err != nil {
++		t.Fatalf("failed to allocate user code page: %v", err)
++	}
++	bs, err := s.memoryFile.MapInternal(fr, hostarch.Write)
++	if err != nil {
++		t.Fatalf("failed to map user code page: %v", err)
++	}
++	if _, err := safemem.CopySeq(bs, safemem.BlockSeqOf(safemem.BlockFromSafeSlice(testutil.UserCode))); err != nil {
++		t.Fatalf("failed to write user code: %v", err)
++	}
++	if err := as.MapFile(userCodeAddr, s.memoryFile, fr, hostarch.AccessType{Read: true, Execute: true}, false); err != nil {
++		t.Fatalf("failed to map user code into the stub address space: %v", err)
++	}
++
++	pctx := s.NewContext(pkgcontext.Background()).(*platformContext)
++	t.Cleanup(pctx.Release)
++
++	ac := arch.New(arch.Host)
++	ac.SetIP(uintptr(userCodeAddr))
++	return s, as, pctx, ac
++}
++
++// TestSwitchThreadIDVisibility runs a real Systrap instance and verifies
++// that there is no window during which the ContextState indicates it's being
++// worked on AND there is no thread currently working on it.
++func TestSwitchThreadIDVisibility(t *testing.T) {
++	_, as, pctx, ac := newSystrapTest(t)
++	mm := &testMemoryManager{as: as}
++	ctx := pkgcontext.Background()
++	violations := atomic.Uint64{}
++	stop := atomic.Bool{}
++	samplerDone := make(chan struct{})
++	startSampler := func(shared *sysmsg.ThreadContext) {
++		go func() {
++			defer close(samplerDone)
++			for !stop.Load() {
++				a1 := atomic.LoadUint64(&shared.AckedTime)
++
++				// The stub ThreadID must always be set first,
++				// and cleared last.
++				tid := atomic.LoadUint32(&shared.ThreadID)
++				state := shared.State.Get()
++
++				a2 := atomic.LoadUint64(&shared.AckedTime)
++				if a1 != 0 && a1 == a2 && state == sysmsg.ContextStateNone && tid == invalidThreadID {
++					violations.Add(1)
++				}
++			}
++		}()
++	}
++
++	for i := 0; i < 4000; i++ {
++		si, _, err := pctx.Switch(ctx, mm, ac, 0)
++		if err != nil {
++			t.Fatalf("Switch failed at iteration %d: %v (si: %v)", i, err, si)
++		}
++		if sysno := ac.SyscallNo(); sysno != unix.SYS_GETPID {
++			t.Fatalf("unexpected syscall %d at iteration %d", sysno, i)
++		}
++		ac.SetReturn(0) // Emulate the syscall return value.
++
++		if i == 0 {
++			startSampler(pctx.sharedContext.shared)
++		}
++	}
++
++	stop.Store(true)
++	<-samplerDone
++	if n := violations.Load(); n != 0 {
++		t.Errorf("sampler observed %d acked contexts with an invalid ThreadID; "+
++			"the stub published acked_time before ThreadID or cleared ThreadID "+
++			"before publishing the context state", n)
++	}
++}
+--- /dev/null
++++ local/testutil/testutil_arm64.go
+@@ -0,0 +1,26 @@
++// Copyright 2026 The gVisor Authors.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++//go:build arm64
++// +build arm64
++
++// Package testutil provides common test utilities for systrap.
++package testutil
++
++// UserCode is the user program: for (;;) getpid();
++var UserCode = []byte{
++	0x88, 0x15, 0x80, 0xd2, // mov x8, #172 (SYS_getpid)
++	0x01, 0x00, 0x00, 0xd4, // svc #0
++	0xfe, 0xff, 0xff, 0x17, // b .-8
++}
+
+Upstream files not included in the local arm64 tree (path, bytes, SHA256):
+{"bytes": 1084, "path": "filters_amd64.go", "sha256": "c5db40572b2d09558d86b1206881903d84db23ef24453b541056a6be6acb81be"}
+{"bytes": 802, "path": "lib_amd64.s", "sha256": "7b5bb5b106adacab67d0634067469fac7267d32b118af83404ffa613b5d0d1db"}
+{"bytes": 6902, "path": "stub_amd64.s", "sha256": "90c41c6396e6ce54891882473e758ff575eb26e10c48fb1116e119b2c5438cce"}
+{"bytes": 7591, "path": "subprocess_amd64.go", "sha256": "bb3bdd4498b7c286ef2879a958599617eae42bd82ad6e907c44e566221a1ff04"}
+{"bytes": 1659, "path": "syscall_thread_amd64.go", "sha256": "cea66c41988a271365afbe1032ad0ba8d8ee92c0cf603f9e6d6ff91ccacc90fa"}
+{"bytes": 5408, "path": "sysmsg/sighandler.built-in.amd64.bin", "sha256": "9ea09efd24669fed476b01bb6753869c32f9162ec470445b19ec9fd249e7f959"}
+{"bytes": 838, "path": "sysmsg/sighandler_amd64.go", "sha256": "b295a763f33cf296e4069dcb17bb4583f171471c46b7582c795e4a03b8ba8f29"}
+{"bytes": 2058, "path": "sysmsg/sysmsg_amd64.go", "sha256": "effa79eff941236d0607be7599b1380d7233a5d1b139df43c24769353573462f"}
+{"bytes": 90, "path": "sysmsg/sysmsg_amd64_state_autogen.go", "sha256": "b0dc834f2bf80b87140146817ae8735b9cb75fb29330a38f7f76122e30609fa1"}
+{"bytes": 1869, "path": "sysmsg_thread_amd64.go", "sha256": "e1ebbe082db0f9240d0fae5a95f7c4ed88b10f09912599557a979cdc3d567954"}
+{"bytes": 1959, "path": "systrap_amd64.go", "sha256": "d65c845b02854b3c726b3f4fc4e5d966617756318200377ca435e8c9d3f7b15e"}
+{"bytes": 121, "path": "systrap_amd64_state_autogen.go", "sha256": "f55728c2766f6a7d031bebedd09c70b73bd8077a1e28892c7dbe6297801bb78d"}
+{"bytes": 12478, "path": "usertrap/usertrap_amd64.go", "sha256": "99a0687d144cb4d899c220aa9e0177a96d1942edb157c01b1dff709432335b13"}
+{"bytes": 4172, "path": "usertrap/usertrap_amd64_abi_autogen_unsafe.go", "sha256": "51cd3008be86f6b5d412dabe07a854bb1143592b5ea4157b7b3a9a65ec25962e"}
+{"bytes": 825, "path": "usertrap/usertrap_amd64_state_autogen.go", "sha256": "0201c86acf8bccf2985c7a17e420f0af5b7f5d9de05fb9785d59154accec0710"}
+{"bytes": 3781, "path": "usertrap/usertrap_amd64_unsafe.go", "sha256": "d30299b8cf692d5d47314bcb4ef84de2c85c88f48b0a16260fb7097fb0bf841d"}
+{"bytes": 479, "path": "usertrap/usertrap_amd64_unsafe_abi_autogen_unsafe.go", "sha256": "3d23ea2059e95fc0d5bc2d39802ba35b4a01e2591960f2ad820cdaf9870e7eb3"}
+{"bytes": 92, "path": "usertrap/usertrap_amd64_unsafe_state_autogen.go", "sha256": "ebbfcaea95db72ee8caf4f14bf7cb39da0d07f6b3b714e62312859ea45ef08de"}

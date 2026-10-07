@@ -48,13 +48,18 @@ type GoferProxy interface {
 	AttachMounts(sourcesJson string) (string, error)
 }
 
-// SentrySessionProxy 是 ISentrySession binder 的 Go 视图。
-type SentrySessionProxy interface {
+// SentryHostProxy 是 ISentryHost binder 的 Go 视图。
+type SentryHostProxy interface {
 	// SpawnAddressSpace 请求 supervisor 拉起 executor 并交付 memoryFile 和 FD 通道,
 	// 返回地址空间代理(容量经 Capacity() 取)。
-	SpawnAddressSpace(config *ExecutorConfig, memoryFileFD, courierFD, controlFD int64) (AddressSpaceProxy, error)
+	SpawnAddressSpace(config *ExecutorConfig, memoryFileFD, controlFD int64) (AddressSpaceProxy, error)
 	// SpawnGofer 请求 supervisor 拉起 gofer,返回其代理。
 	SpawnGofer() (GoferProxy, error)
 	// ContainerExited 上报 guest init 死亡(supervisor 落库并 reap)。
 	ContainerExited(code int64)
+}
+
+// HostPlatformProxy resolves one Supervisor-wide capability independently of a container.
+type HostPlatformProxy interface {
+	ResolveMemoryBackend(sampleFD int64) (int64, error)
 }

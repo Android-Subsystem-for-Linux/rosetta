@@ -37,16 +37,14 @@ pub struct Memory {
     window: GuestWindow,
     private: Arc<Region>,
     file: Arc<OwnedFd>,
-    courier: Arc<OwnedFd>,
+    delivery: Arc<sys::MappingDelivery>,
     mappings: BTreeMap<u64, Mapping>,
     files: BTreeMap<(u64, u64), Weak<OwnedFd>>,
     protected: BTreeSet<u64>,
     dirty_code: BTreeSet<u64>,
     protection_checked: BTreeSet<u64>,
-    source_buffer: Vec<u32>,
-    source_protection_current: bool,
-    source_address_revision: Option<u64>,
-    source_addresses: Vec<HostAddress>,
+    // Cache grouping identity only; no source snapshots or periodic observer.
+    cache_groups: BTreeMap<u64,(u128,usize)>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -64,11 +62,17 @@ pub enum FetchError {
 }
 
 impl Memory {
+    fn page_range(start: u64, bytes: u64) -> Option<std::ops::Range<u64>> {
+        if bytes == 0 { return Some(start & !4095..start & !4095); }
+        let end = start.checked_add(bytes)?;
+        let rounded = if end & 4095 == 0 { end } else { end.checked_add(4095)? & !4095 };
+        Some(start & !4095..rounded)
+    }
     pub fn new(
         config: Bootstrap,
         window: GuestWindow,
         file: Arc<OwnedFd>,
-        courier: Arc<OwnedFd>,
+        delivery: Arc<sys::MappingDelivery>,
     ) -> Result<Self, std::io::Error> {
         let private = Region::anonymous((config.stub_end - config.stub_start) as usize)
             .map_err(std::io::Error::from)?;
@@ -79,16 +83,13 @@ impl Memory {
             window,
             private,
             file,
-            courier,
+            delivery,
             mappings: BTreeMap::new(),
             files,
             protected: BTreeSet::new(),
             dirty_code: BTreeSet::new(),
             protection_checked: BTreeSet::new(),
-            source_buffer: Vec::new(),
-            source_protection_current: false,
-            source_address_revision: None,
-            source_addresses: Vec::new(),
+            cache_groups: BTreeMap::new(),
         })
     }
     fn native_protection(protection: u64) -> u64 {
@@ -129,20 +130,14 @@ impl Memory {
     }
     pub fn map(&mut self, args: [u64; 6]) -> i64 {
         self.protection_checked.clear();
-        self.source_protection_current = false; self.source_address_revision = None;
         let [logical, length, protection, flags, fd_id, offset] = args;
-        // S4 在发布请求前已发送这一份 FD。失败请求也必须消费它,
-        // 否则有序通道会把旧 FD 交给下一次 mmap。
-        let delivered = if flags & libc::MAP_ANONYMOUS as u64 == 0
-            && fd_id != self.config.memory_file_id as u64
-        {
-            match sys::receive_fd(&self.courier) {
-                Ok(fd) => Some(fd),
+        // Failed requests consume their delivered descriptor too, preserving order.
+        let received = if flags & libc::MAP_ANONYMOUS as u64 == 0 && fd_id != self.config.memory_file_id as u64 {
+            match self.delivery.take(fd_id) {
+                Ok(file) => Some(file),
                 Err(error) => return -i64::from(error.raw_os_error().unwrap_or(libc::EIO)),
             }
-        } else {
-            None
-        };
+        } else { None };
         if logical & 4095 != 0
             || length == 0
             || length & 4095 != 0
@@ -153,24 +148,16 @@ impl Memory {
         let Some(native) = self.native(logical, length) else {
             return -i64::from(libc::ENOMEM);
         };
-        let fd = if flags & libc::MAP_ANONYMOUS as u64 != 0 {
-            None
-        } else if fd_id == self.config.memory_file_id as u64 {
-            Some(Arc::clone(&self.file))
-        } else {
-            let fd = delivered.expect("文件 mmap 已接收有序 FD");
-            let identity = match sys::file_identity(&fd) {
+        let fd = if flags & libc::MAP_ANONYMOUS as u64 != 0 { None }
+        else if fd_id == self.config.memory_file_id as u64 { Some(Arc::clone(&self.file)) }
+        else {
+            let file = received.expect("delivered mapping FD");
+            let identity = match sys::file_identity(&file) {
                 Ok(identity) => identity,
                 Err(error) => return -i64::from(error.raw_os_error().unwrap_or(libc::EIO)),
             };
-            let shared = if let Some(existing) = self.files.get(&identity).and_then(Weak::upgrade) {
-                existing
-            } else {
-                let shared = Arc::new(fd);
-                self.files.insert(identity, Arc::downgrade(&shared));
-                shared
-            };
-            Some(shared)
+            Some(if let Some(existing) = self.files.get(&identity).and_then(Weak::upgrade) { existing }
+            else { let file = Arc::new(file); self.files.insert(identity, Arc::downgrade(&file)); file })
         };
         // guest EXEC 由取指/映射簿检查;宿主只执行 arena 的翻译代码。
         // 源码 FD 只需要数据映射权限,isolated 也无须原文件 execute 权限。
@@ -196,7 +183,6 @@ impl Memory {
     }
     pub fn unmap(&mut self, start: u64, length: u64) -> i64 {
         self.protection_checked.clear();
-        self.source_protection_current = false; self.source_address_revision = None;
         if start & 4095 != 0 || length & 4095 != 0 {
             return -i64::from(libc::EINVAL);
         }
@@ -231,7 +217,6 @@ impl Memory {
     }
     pub fn protect(&mut self, start: u64, length: u64, protection: u64) -> i64 {
         self.protection_checked.clear();
-        self.source_protection_current = false; self.source_address_revision = None;
         let Some(native) = self.native(start, length) else {
             return -i64::from(libc::ENOMEM);
         };
@@ -262,7 +247,7 @@ impl Memory {
     /// 原 guest 权限不变。临时保护同 backing 的可写别名,失败的页
     /// 保留在校验路径,不能把 mprotect 失败当成 guest 权限错误。
     pub fn protect_code(&mut self, pc: u64, bytes: u64, index: &crate::arena::mem::ProtectedPages) -> Result<(), std::io::Error> {
-        let range = super::source::page_range(pc, bytes).ok_or_else(|| std::io::Error::other("代码保护范围溢出"))?;
+        let range = Self::page_range(pc, bytes).ok_or_else(|| std::io::Error::other("代码保护范围溢出"))?;
         if range.is_empty() { return Ok(()); }
         if range.clone().step_by(4096).all(|page| self.protection_checked.contains(&page)) { return Ok(()); }
         let aliases = self.aliases(range.start, range.end - range.start);
@@ -287,8 +272,8 @@ impl Memory {
 
     pub fn clear_code_protection(&mut self, start: u64, bytes: u64, index: &crate::arena::mem::ProtectedPages) -> Result<(), std::io::Error> {
         self.protection_checked.clear();
-        self.source_protection_current = false; self.source_address_revision = None;
-        let range = super::source::page_range(start, bytes).ok_or_else(|| std::io::Error::other("解除代码保护范围溢出"))?;
+        self.forget_cache_group(start,bytes);
+        let range = Self::page_range(start, bytes).ok_or_else(|| std::io::Error::other("解除代码保护范围溢出"))?;
         let pages: Vec<u64> = self.protected.range(range).copied().collect();
         for page in pages {
             let mapping = self.mappings.range(..=page).next_back().map(|(_, map)| map).filter(|map| map.end() > page).ok_or_else(|| std::io::Error::other("受保护页缺少原映射"))?;
@@ -298,6 +283,22 @@ impl Memory {
             index.set(page, false).map_err(std::io::Error::other)?;
         }
         Ok(())
+    }
+
+    pub fn cache_group(&mut self, pc: GuestPc) -> Result<(u128,usize),FetchError> {
+        let page=pc.0 & !4095;
+        if let Some(identity)=self.cache_groups.get(&page) { return Ok(*identity); }
+        let words=self.fetch(GuestPc(page),1024)?;
+        let bytes:Vec<u8>=words.iter().flat_map(|word|word.to_le_bytes()).collect();
+        let identity=(xxhash_rust::xxh3::xxh3_128(&bytes),words.len());
+        self.cache_groups.insert(page,identity);
+        Ok(identity)
+    }
+
+    pub fn forget_cache_group(&mut self,start:u64,bytes:u64) {
+        let Some(range)=Self::page_range(start,bytes) else { return; };
+        let pages:Vec<_>=self.cache_groups.range(range).map(|(page,_)|*page).collect();
+        for page in pages { self.cache_groups.remove(&page); }
     }
 
     pub fn code_write_fault(&mut self, address: u64, index: &crate::arena::mem::ProtectedPages) -> Result<Vec<(u64, u64)>, std::io::Error> {
@@ -315,12 +316,12 @@ impl Memory {
     }
 
     pub fn finish_code_write(&mut self, start: u64, length: u64) {
-        let Some(range) = super::source::page_range(start, length) else { return; };
+        let Some(range) = Self::page_range(start, length) else { return; };
         let pages: Vec<u64> = self.dirty_code.range(range).copied().collect();
         for page in pages { self.dirty_code.remove(&page); }
     }
     pub fn requires_source_check(&self, start: u64, length: u64) -> bool {
-        // 无 dirty 页时任何 backing 别名都不可能命中。避免正常扫描
+        // 无 dirty 页时任何 backing 别名都不可能命中。避免入口检查
         // 对每个契约块重复遍历全部映射;Memory 锁保护同一份集合。
         if length == 0 || self.dirty_code.is_empty() { return false; }
         self.aliases(start, length).into_iter().any(|(address, bytes)| {
@@ -328,66 +329,20 @@ impl Memory {
             self.dirty_code.range(address & !4095..end).next().is_some()
         })
     }
-    pub fn has_dirty_code(&self) -> bool { !self.dirty_code.is_empty() }
-    pub fn sources_need_protection(&self) -> bool { !self.source_protection_current }
-    pub fn sources_protected(&mut self) { self.source_protection_current = true; }
-    pub fn source_projection(&mut self, pages: &[GuestPc], revision: Option<u64>) -> Option<Vec<HostAddress>> {
-        if revision.is_some() && self.source_address_revision == revision { return Some(self.source_addresses.clone()); }
-        let addresses: Option<Vec<_>> = pages.iter().map(|pc| {
-            let mapping = self.mappings.range(..=pc.0).next_back()?.1;
-            if mapping.end() < pc.0 + 4096 || mapping.fd.is_none()
-                || mapping.protection & (libc::PROT_READ | libc::PROT_EXEC) as u64
-                    != (libc::PROT_READ | libc::PROT_EXEC) as u64 { return None; }
-            self.native(pc.0, 4096)
-        }).collect();
-        let addresses = addresses?;
-        if revision.is_some() { self.source_addresses = addresses.clone(); self.source_address_revision = revision; }
-        Some(addresses)
-    }
-    pub fn read_native_sources(&mut self, pages: &[GuestPc], revision: Option<u64>) -> Option<&[u32]> {
-        if revision.is_some() && self.source_address_revision == revision {
-            return if sys::native_source_pages(&self.source_addresses, &mut self.source_buffer) {
-                Some(&self.source_buffer)
-            } else { None };
-        }
-        let addresses: Option<Vec<_>> = pages.iter().map(|pc| {
-            let mapping = self.mappings.range(..=pc.0).next_back()?.1;
-            if mapping.end() < pc.0 + 4096 || mapping.fd.is_none()
-                || mapping.protection & (libc::PROT_READ | libc::PROT_EXEC) as u64
-                    != (libc::PROT_READ | libc::PROT_EXEC) as u64 {
-                log::info!("source native scan rejected pc={:#x} start={:#x} end={:#x} prot={} fd={}",
-                    pc.0, mapping.start, mapping.end(), mapping.protection, mapping.fd.is_some());
-                return None;
-            }
-            self.native(pc.0, 4096)
-        }).collect();
-        let addresses = addresses?;
-        if revision.is_some() {
-            self.source_addresses = addresses;
-            self.source_address_revision = revision;
-            if sys::native_source_pages(&self.source_addresses, &mut self.source_buffer) { return Some(&self.source_buffer); }
-            return None;
-        }
-        if sys::native_source_pages(&addresses, &mut self.source_buffer) {
-            Some(&self.source_buffer)
-        } else { None }
-    }
-    /// 观察读取只预读当前可执行映射,不能跨权限/FD 边界误作同一文件。
-    pub fn fetch_contiguous(&self, pc: GuestPc, maximum_words: usize) -> Result<Vec<u32>, FetchError> {
-        let words = self.mappings.range(..=pc.0).next_back()
-            .map(|(_, mapping)| ((mapping.end().saturating_sub(pc.0) / 4) as usize).min(maximum_words))
-            .unwrap_or(0);
-        self.fetch(pc, words)
-    }
     #[cfg(feature = "probe")]
     pub fn file_count(&self) -> usize {
         self.files.len()
     }
     fn overlapping(&self, start: u64, length: u64) -> impl Iterator<Item = &Mapping> {
         let end = start.saturating_add(length);
+        // 映射互不重叠;最多只有 start 之前的最后一项覆盖起点。
+        let first = self.mappings.range(..=start).next_back()
+            .filter(|(_, mapping)| mapping.end() > start)
+            .map_or(start, |(address, _)| *address);
         self.mappings
-            .values()
-            .filter(move |mapping| mapping.start < end && mapping.end() > start)
+            .range(first..end)
+            .map(|(_, mapping)| mapping)
+            .filter(move |mapping| length != 0 && mapping.end() > start)
     }
     /// 同一 backing 文件区间可能映射到多个逻辑地址。IC 或映射权限
     /// 改变不能只撤销调用者所用的那个别名。

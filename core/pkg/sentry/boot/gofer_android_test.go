@@ -57,7 +57,7 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 		Root:    &specs.Root{Path: root},
 		Mounts:  []specs.Mount{{Type: "bind", Source: filePath, Destination: "/bound-hello"}},
 	}
-	runtime, err := New(bootProbePlatform{}, spec, 1)
+	runtime, err := New(bootProbePlatform{}, spec, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

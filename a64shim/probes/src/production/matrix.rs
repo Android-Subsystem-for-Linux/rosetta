@@ -96,6 +96,14 @@ pub(super) fn run(harness: &Harness, original: &GuestImage) -> Result<Report, St
     ] {
         cases.push(Case::new(name, &[0xf9400020, arithmetic, 0xf9400023], 0));
     }
+    for (name, arithmetic) in [
+        ("loop_base_mirror_add", 0x91002021),
+        ("loop_base_mirror_adds", 0xb1002021),
+        ("loop_base_mirror_subs", 0xf1002021),
+    ] {
+        cases.push(Case::new(name, &[0xf9400020, arithmetic, 0xd1000442, 0xb5ffffa2], 0));
+    }
+    cases.push(Case::new("loop_base_post_writeback", &[0xf8408420, 0xd1000442, 0xb5ffffc2], 0));
     let mut shifted_mirror = Case::new(
         "base_mirror_shifted_fault",
         &[0xf9400020, 0x91400421, 0xf9400023],
