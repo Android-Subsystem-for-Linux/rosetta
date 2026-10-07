@@ -23,7 +23,7 @@ flowchart TB
 | 认养 | 从可信 system/sentry 取得原有实例和子引用；不根据 Sandbox 自报信息授予身份 |
 | 存储 | Kotlin Room/sqlite-framework 与 Go 连接共享 rosetta.db；卸载重装，不迁移 |
 | 缓存 | sentry 管理本容器 opaque 内容；Publish ASharedMemory，Fetch 原 FD 和长度，原生 D-Bus |
-| 宿主兼容 | fstat、membarrier 选择、零 flags 多段写兼容；gVisor 最小补丁分别提交 |
+| 宿主兼容 | FD 属性查询、membarrier 调用许可、零 flags 多段读写；gVisor 补丁先 review 再分别提交 |
 
 | 必须不存在的实现 | 范围 |
 |---|---|

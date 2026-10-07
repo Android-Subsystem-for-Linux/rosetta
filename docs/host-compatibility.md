@@ -9,7 +9,7 @@ flowchart TB
     FD["gVisor 获取宿主 FD 属性"] --> Android{"GOOS=android？"}
     Android -->|"否"| Original["保留原调用与回退行为"]
     Android -->|"是"| API{"缓存的设备 API ≥30？"}
-    API -->|"否"| Fstat["unix.Fstat"]
+    API -->|"否"| Fstat["Fstatat + AT_EMPTY_PATH"]
     API -->|"是"| Statx["unix.Statx"]
     Statx --> Result{"返回结果"}
     Result -->|"ENOSYS"| Fstat
@@ -19,29 +19,27 @@ flowchart TB
     Convert --> Reply
 ```
 
-| statx / fstat 决定 | 目标 |
+| 宿主 FD 属性查询 | 目标 |
 |---|---|
-| 版本读取 | gVisor 的 hostos 包在启动时通过 NDK header 的 device API getter 读取并缓存；该项 cgo 为用户授权的例外 |
-| 旧系统 | 直接 fstat；不尝试会触发 SIGSYS 的宿主 statx |
-| 转换位置 | gVisor fsgofer；不注入树外回调 |
-| sentry 导入的 stdio | gVisor host 文件系统按平台策略自动选择原 fstat 转换；NewFD 无额外选项 |
+| 版本读取 | gVisor 的 hostos Android 实现启动时通过 NDK header 读取并缓存；该项 cgo 为用户授权的例外 |
+| 旧系统 | 直接 descriptor-relative fstatat；不尝试会触发 SIGSYS 的宿主 statx |
+| 转换位置 | gVisor hostsyscall 的 FD 属性兼容入口；fsgofer 仅沿原格式转换 |
+| sentry 导入的 stdio | host 文件系统复用同一属性入口；导入真实终端时使用已有 IsTTY 选项 |
 | 有效字段 | mode、nlink、uid/gid、ino、size、blocks/blksize、dev/rdev、atime/mtime/ctime |
 | 缺失字段 | 不伪造创建时间，btime 不标记有效 |
 | 适配边界 | 原 FD 语义和 LISAFS 布局不变；不使用 SIGSYS 模拟 |
 
-平台选择与转换都在 gVisor；原 LISAFS 数据布局不变。API≥30 允许调用后，内核返回 ENOSYS 时仍回退 fstat，其他 errno 原样返回。Linux 等其他宿主保持原行为。
+host、fsgofer、directfs 与文件大小刷新复用 gVisor hostsyscall 的同一入口，原 LISAFS 布局不变。Android API≥30 允许调用后，内核返回 ENOSYS 时仍回退 descriptor-relative fstatat；其他 errno 原样返回。
 
 ```mermaid
 flowchart LR
-    Interface["统一 APILevel 抽象"] --> Android["Android 实现<br/>本机 SDK level"]
-    Interface --> Native["Linux / native 实现<br/>本机 kernel version"]
-    Android --> Policy["启动时生成 SyscallPolicy"]
-    Native --> Policy
-    Policy --> Cached["StatxAllowed / MembarrierAllowed<br/>热路径只读缓存字段"]
+    Guard["Android：缓存的调用许可"] --> Probe["原 syscall / hostmm.Probe"]
+    Guard -->|"禁止"| Fallback["原回退 / HostMemBarrier 空状态"]
+    Probe -->|"支持"| Use["原能力接口与执行路径"]
+    Probe -->|"ENOSYS"| Fallback
 ```
 
-各平台的 API level 由自己的实现解释，不跨平台比较版本值。通用层不暴露 Android API getter；Android 内部只读一次 NDK，native 平台复用缓存的 KernelVersion，并保留原系统调用及能力协商行为。接口分派仅在启动时生成策略，不进入调用热路径。
-
+SDK 只判断 Android 平台调用许可，不代表内核实现了功能。版本读取留在 Android 源文件；native 平台保持原调用路径，不生成统一 APILevel 对象。membarrier 直接接回原 hostmm.Probe；执行平台与调用者不重复判断 SDK。
 
 ```mermaid
 flowchart TB
@@ -56,15 +54,15 @@ sentry 复用 gVisor 缓存的 API 级别，API29 以下沿用平台 capability=
 
 ```mermaid
 flowchart LR
-    Multi["Android 宿主的多段写"] --> Flags{"flags=0？"}
-    Flags -->|"否"| V2["保留 pwritev2 语义与错误"]
+    Multi["Android 宿主的多段读 / 写"] --> Flags{"flags=0？"}
+    Flags -->|"否"| V2["保留 preadv2 / pwritev2 语义与错误"]
     Flags -->|"是"| Offset{"offset=-1？"}
-    Offset -->|"是"| WV["writev：当前位置"]
-    Offset -->|"否"| PW["pwritev：指定位置"]
+    Offset -->|"是"| WV["readv / writev：当前位置"]
+    Offset -->|"否"| PW["preadv / pwritev：指定位置"]
 ```
 
-Android 宿主零 flags 的多段写使用等价的 pwritev / writev；其他平台保持原 pwritev2 路径。保留偏移、短写、错误和非零 flags 语义。覆盖跨 iovec 上限、指定/当前位置、pipe 短写和非零 flags；gVisor 补丁单独提交。
+Android 宿主零 flags 的多段 I/O 使用等价的 preadv/readv 或 pwritev/writev；其他平台保持原路径。保留偏移、短读写、EOF、错误和非零 flags 语义。gVisor 修改先 review，再单独提交。
 
-sentry 的 host 文件系统也须在调用前选择原 fstat 回退；导入的 stdio 不经过 gofer，不能依赖 ENOSYS。这些属于面向上游的 Android 宿主平台兼容修复，不是 Rosetta 功能扩展。
+sentry 导入的 stdio 不经过 gofer，也须在调用前选择兼容路径，不能等待旧系统用 SIGSYS 拒绝调用。
 
 版本门禁依据：[Android 10 allowlist](https://android.googlesource.com/platform/bionic/+/android-10.0.0_r1/libc/SECCOMP_WHITELIST_COMMON.TXT)、[Android 11 syscall 定义](https://android.googlesource.com/platform/bionic/+/android-11.0.0_r1/libc/SYSCALLS.TXT)。门禁只判断平台策略，不能替代内核能力和 errno 处理。

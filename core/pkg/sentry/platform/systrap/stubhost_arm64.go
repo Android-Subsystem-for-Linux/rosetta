@@ -19,7 +19,6 @@ import (
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/cpuid"
 	"gvisor.dev/gvisor/pkg/hostarch"
-	"gvisor.dev/gvisor/pkg/hostos"
 	"gvisor.dev/gvisor/pkg/hostsyscall"
 	"gvisor.dev/gvisor/pkg/pool"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
@@ -71,12 +70,7 @@ func NewHosted(opts platform.Options, host *workerhost.Host, nativeThreads int, 
 	if !neverEnableFastPath {
 		latencyMonitoring.Do(func() { go controlFastPath() })
 	}
-	// Android 8/9 blocks even the QUERY syscall with SIGSYS. Use the original
-	// platform capability=false path; execution code sync remains in a64shim.
-	var memBarrier hostmm.HostMemBarrier
-	if hostos.MembarrierAllowed() {
-		memBarrier = <-hostmm.Probe(false)
-	}
+	memBarrier := <-hostmm.Probe(false)
 	return &Systrap{UseHostGlobalMemoryBarrier: platform.UseHostGlobalMemoryBarrier{MemBarrier: memBarrier},
 		memoryFile: memory, stubHost: &stubHost{host: host}}, nil
 }
