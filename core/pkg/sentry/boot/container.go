@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/LukeXeon/rosetta/core/pkg/androidapi"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -67,7 +66,7 @@ func (r *Runtime) importStdio(stdio [3]int) (*kernel.FDTable, error) {
 			table.DecRef(ctx)
 			return nil, err
 		}
-		file, err := host.NewFD(ctx, r.Kernel.HostMount(), owned, &host.NewFDOptions{UseFstat: !androidapi.StatxAllowed()})
+		file, err := host.NewFD(ctx, r.Kernel.HostMount(), owned, &host.NewFDOptions{})
 		if err != nil {
 			_ = unix.Close(owned)
 			table.DecRef(ctx)

@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"unsafe"
 
-	"github.com/LukeXeon/rosetta/core/pkg/androidapi"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/usertrap"
 	workerhost "github.com/LukeXeon/rosetta/core/pkg/workers/host"
@@ -20,6 +19,7 @@ import (
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/cpuid"
 	"gvisor.dev/gvisor/pkg/hostarch"
+	"gvisor.dev/gvisor/pkg/hostos"
 	"gvisor.dev/gvisor/pkg/hostsyscall"
 	"gvisor.dev/gvisor/pkg/pool"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
@@ -74,7 +74,7 @@ func NewHosted(opts platform.Options, host *workerhost.Host, nativeThreads int, 
 	// Android 8/9 blocks even the QUERY syscall with SIGSYS. Use the original
 	// platform capability=false path; execution code sync remains in a64shim.
 	var memBarrier hostmm.HostMemBarrier
-	if androidapi.MembarrierAllowed() {
+	if hostos.MembarrierAllowed() {
 		memBarrier = <-hostmm.Probe(false)
 	}
 	return &Systrap{UseHostGlobalMemoryBarrier: platform.UseHostGlobalMemoryBarrier{MemBarrier: memBarrier},

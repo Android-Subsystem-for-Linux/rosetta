@@ -354,7 +354,6 @@
 +	"sync/atomic"
 +	"unsafe"
 +
-+	"github.com/LukeXeon/rosetta/core/pkg/androidapi"
 +	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 +	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/usertrap"
 +	workerhost "github.com/LukeXeon/rosetta/core/pkg/workers/host"
@@ -363,6 +362,7 @@
 +	"gvisor.dev/gvisor/pkg/abi/linux"
 +	"gvisor.dev/gvisor/pkg/cpuid"
 +	"gvisor.dev/gvisor/pkg/hostarch"
++	"gvisor.dev/gvisor/pkg/hostos"
 +	"gvisor.dev/gvisor/pkg/hostsyscall"
 +	"gvisor.dev/gvisor/pkg/pool"
 +	"gvisor.dev/gvisor/pkg/sentry/arch"
@@ -417,7 +417,7 @@
 +	// Android 8/9 blocks even the QUERY syscall with SIGSYS. Use the original
 +	// platform capability=false path; execution code sync remains in a64shim.
 +	var memBarrier hostmm.HostMemBarrier
-+	if androidapi.MembarrierAllowed() {
++	if hostos.MembarrierAllowed() {
 +		memBarrier = <-hostmm.Probe(false)
 +	}
 +	return &Systrap{UseHostGlobalMemoryBarrier: platform.UseHostGlobalMemoryBarrier{MemBarrier: memBarrier},
@@ -1273,23 +1273,21 @@
 +	0x01, 0x00, 0x00, 0xd4, // svc #0
 +	0xfe, 0xff, 0xff, 0x17, // b .-8
 +}
-
-Upstream files not included in the local arm64 tree (path, bytes, SHA256):
-{"bytes": 1084, "path": "filters_amd64.go", "sha256": "c5db40572b2d09558d86b1206881903d84db23ef24453b541056a6be6acb81be"}
-{"bytes": 802, "path": "lib_amd64.s", "sha256": "7b5bb5b106adacab67d0634067469fac7267d32b118af83404ffa613b5d0d1db"}
-{"bytes": 6902, "path": "stub_amd64.s", "sha256": "90c41c6396e6ce54891882473e758ff575eb26e10c48fb1116e119b2c5438cce"}
-{"bytes": 7591, "path": "subprocess_amd64.go", "sha256": "bb3bdd4498b7c286ef2879a958599617eae42bd82ad6e907c44e566221a1ff04"}
-{"bytes": 1659, "path": "syscall_thread_amd64.go", "sha256": "cea66c41988a271365afbe1032ad0ba8d8ee92c0cf603f9e6d6ff91ccacc90fa"}
-{"bytes": 5408, "path": "sysmsg/sighandler.built-in.amd64.bin", "sha256": "9ea09efd24669fed476b01bb6753869c32f9162ec470445b19ec9fd249e7f959"}
-{"bytes": 838, "path": "sysmsg/sighandler_amd64.go", "sha256": "b295a763f33cf296e4069dcb17bb4583f171471c46b7582c795e4a03b8ba8f29"}
-{"bytes": 2058, "path": "sysmsg/sysmsg_amd64.go", "sha256": "effa79eff941236d0607be7599b1380d7233a5d1b139df43c24769353573462f"}
-{"bytes": 90, "path": "sysmsg/sysmsg_amd64_state_autogen.go", "sha256": "b0dc834f2bf80b87140146817ae8735b9cb75fb29330a38f7f76122e30609fa1"}
-{"bytes": 1869, "path": "sysmsg_thread_amd64.go", "sha256": "e1ebbe082db0f9240d0fae5a95f7c4ed88b10f09912599557a979cdc3d567954"}
-{"bytes": 1959, "path": "systrap_amd64.go", "sha256": "d65c845b02854b3c726b3f4fc4e5d966617756318200377ca435e8c9d3f7b15e"}
-{"bytes": 121, "path": "systrap_amd64_state_autogen.go", "sha256": "f55728c2766f6a7d031bebedd09c70b73bd8077a1e28892c7dbe6297801bb78d"}
-{"bytes": 12478, "path": "usertrap/usertrap_amd64.go", "sha256": "99a0687d144cb4d899c220aa9e0177a96d1942edb157c01b1dff709432335b13"}
-{"bytes": 4172, "path": "usertrap/usertrap_amd64_abi_autogen_unsafe.go", "sha256": "51cd3008be86f6b5d412dabe07a854bb1143592b5ea4157b7b3a9a65ec25962e"}
-{"bytes": 825, "path": "usertrap/usertrap_amd64_state_autogen.go", "sha256": "0201c86acf8bccf2985c7a17e420f0af5b7f5d9de05fb9785d59154accec0710"}
-{"bytes": 3781, "path": "usertrap/usertrap_amd64_unsafe.go", "sha256": "d30299b8cf692d5d47314bcb4ef84de2c85c88f48b0a16260fb7097fb0bf841d"}
-{"bytes": 479, "path": "usertrap/usertrap_amd64_unsafe_abi_autogen_unsafe.go", "sha256": "3d23ea2059e95fc0d5bc2d39802ba35b4a01e2591960f2ad820cdaf9870e7eb3"}
-{"bytes": 92, "path": "usertrap/usertrap_amd64_unsafe_state_autogen.go", "sha256": "ebbfcaea95db72ee8caf4f14bf7cb39da0d07f6b3b714e62312859ea45ef08de"}
+# Upstream-only: filters_amd64.go, 1084 bytes, sha256=c5db40572b2d09558d86b1206881903d84db23ef24453b541056a6be6acb81be
+# Upstream-only: lib_amd64.s, 802 bytes, sha256=7b5bb5b106adacab67d0634067469fac7267d32b118af83404ffa613b5d0d1db
+# Upstream-only: stub_amd64.s, 6902 bytes, sha256=90c41c6396e6ce54891882473e758ff575eb26e10c48fb1116e119b2c5438cce
+# Upstream-only: subprocess_amd64.go, 7591 bytes, sha256=bb3bdd4498b7c286ef2879a958599617eae42bd82ad6e907c44e566221a1ff04
+# Upstream-only: syscall_thread_amd64.go, 1659 bytes, sha256=cea66c41988a271365afbe1032ad0ba8d8ee92c0cf603f9e6d6ff91ccacc90fa
+# Upstream-only: sysmsg/sighandler.built-in.amd64.bin, 5408 bytes, sha256=9ea09efd24669fed476b01bb6753869c32f9162ec470445b19ec9fd249e7f959
+# Upstream-only: sysmsg/sighandler_amd64.go, 838 bytes, sha256=b295a763f33cf296e4069dcb17bb4583f171471c46b7582c795e4a03b8ba8f29
+# Upstream-only: sysmsg/sysmsg_amd64.go, 2058 bytes, sha256=effa79eff941236d0607be7599b1380d7233a5d1b139df43c24769353573462f
+# Upstream-only: sysmsg/sysmsg_amd64_state_autogen.go, 90 bytes, sha256=b0dc834f2bf80b87140146817ae8735b9cb75fb29330a38f7f76122e30609fa1
+# Upstream-only: sysmsg_thread_amd64.go, 1869 bytes, sha256=e1ebbe082db0f9240d0fae5a95f7c4ed88b10f09912599557a979cdc3d567954
+# Upstream-only: systrap_amd64.go, 1959 bytes, sha256=d65c845b02854b3c726b3f4fc4e5d966617756318200377ca435e8c9d3f7b15e
+# Upstream-only: systrap_amd64_state_autogen.go, 121 bytes, sha256=f55728c2766f6a7d031bebedd09c70b73bd8077a1e28892c7dbe6297801bb78d
+# Upstream-only: usertrap/usertrap_amd64.go, 12478 bytes, sha256=99a0687d144cb4d899c220aa9e0177a96d1942edb157c01b1dff709432335b13
+# Upstream-only: usertrap/usertrap_amd64_abi_autogen_unsafe.go, 4172 bytes, sha256=51cd3008be86f6b5d412dabe07a854bb1143592b5ea4157b7b3a9a65ec25962e
+# Upstream-only: usertrap/usertrap_amd64_state_autogen.go, 825 bytes, sha256=0201c86acf8bccf2985c7a17e420f0af5b7f5d9de05fb9785d59154accec0710
+# Upstream-only: usertrap/usertrap_amd64_unsafe.go, 3781 bytes, sha256=d30299b8cf692d5d47314bcb4ef84de2c85c88f48b0a16260fb7097fb0bf841d
+# Upstream-only: usertrap/usertrap_amd64_unsafe_abi_autogen_unsafe.go, 479 bytes, sha256=3d23ea2059e95fc0d5bc2d39802ba35b4a01e2591960f2ad820cdaf9870e7eb3
+# Upstream-only: usertrap/usertrap_amd64_unsafe_state_autogen.go, 92 bytes, sha256=ebbfcaea95db72ee8caf4f14bf7cb39da0d07f6b3b714e62312859ea45ef08de
