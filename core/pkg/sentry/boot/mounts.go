@@ -139,7 +139,10 @@ func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *G
 	root := mns.Root(ctx)
 	defer root.DecRef(ctx)
 	target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(mount.Destination)}
-	options := &vfs.MountOptions{ReadOnly: readOnly(mount.Options)}
+	options := &vfs.MountOptions{
+		ReadOnly:             readOnly(mount.Options),
+		GetFilesystemOptions: vfs.GetFilesystemOptions{InternalMount: true},
+	}
 	name := ""
 	if source != nil {
 		if mount.Source == "" {

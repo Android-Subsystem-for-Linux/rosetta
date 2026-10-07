@@ -54,3 +54,5 @@ Sandbox 不接收 IWorkerRegistry、ISupervisor、ISentryHost 或 IHostPlatform�
 认养入口仅用于可信 system 恢复管理连接；Sandbox 执行实例保持原样。Supervisor 从可信 sentry 恢复其现有子进程引用，接续 AMS 保活绑定并核对原 Binder，不把 Sandbox 的自报身份当成重建管理关系的依据。
 
 AIDL 不承载缓存访问或逐指令执行；缓存使用原生 D-Bus，执行使用原版 systrap。所有资源有明确创建者、交接点和关闭责任，不设旧接口兼容层。
+
+`attachMounts` 一次性交付固定挂载源与 LISAFS FD。`MountSpec` 的 `hostUDS`、`hostFifo` 来自可信 OCI 配置，沿用上游 `none/open/create/all`（UDS）和 `none/open`（FIFO）；默认 `none`。Sandbox 不接收此文件服务引导接口。

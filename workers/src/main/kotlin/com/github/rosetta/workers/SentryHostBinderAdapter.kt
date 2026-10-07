@@ -96,7 +96,7 @@ private class GoferProxyImpl(
         val arr = JSONArray(sourcesJson)
         val specs = (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
-            MountSpec(path = o.getString("path"), readOnly = o.optBoolean("readOnly"))
+            MountSpec(path = o.getString("path"), readOnly = o.optBoolean("readOnly"), hostUDS = o.optString("hostUDS", "none"), hostFifo = o.optString("hostFifo", "none"))
         }
         val mounts = gofer.attachMounts(specs)
         val out = JSONArray()

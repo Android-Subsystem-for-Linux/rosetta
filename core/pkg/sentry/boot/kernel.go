@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
 	"sync"
 	"sync/atomic"
 
@@ -186,11 +187,25 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	if err != nil {
 		return nil, err
 	}
-	stack, err := newRootNetworkNamespace(userNS)
+	allowPacketWrite := false
+	if raw, ok := spec.Annotations["dev.gvisor.flag.allow-packet-socket-write"]; ok {
+		allowPacketWrite, err = strconv.ParseBool(raw)
+		if err != nil {
+			return nil, fmt.Errorf("boot: allow-packet-socket-write annotation: %w", err)
+		}
+	}
+	stack, err := newRootNetworkNamespace(userNS, allowPacketWrite)
 	if err != nil {
 		return nil, fmt.Errorf("boot: 网络命名空间: %w", err)
 	}
 	k := &kernel.Kernel{Platform: plat}
+	if raw, ok := spec.Annotations["dev.gvisor.flag.allow-suid"]; ok {
+		enabled, err := strconv.ParseBool(raw)
+		if err != nil {
+			return nil, fmt.Errorf("boot: allow-suid annotation: %w", err)
+		}
+		k.AllowSUID = enabled
+	}
 	if memory == nil {
 		memory, err = newMemoryFile()
 		if err != nil {

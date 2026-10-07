@@ -25,7 +25,7 @@ import (
 
 var networkSequence atomic.Uint64
 
-func newNetworkStack() (*netstack.Stack, error) {
+func newNetworkStack(allowPacketWrite bool) (*netstack.Stack, error) {
 	stackImpl := stack.New(stack.Options{
 		NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol, arp.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{
@@ -33,6 +33,7 @@ func newNetworkStack() (*netstack.Stack, error) {
 		},
 		Clock: tcpip.NewStdClock(), Stats: netstack.Metrics,
 		HandleLocal: true, RawFactory: raw.EndpointFactory{},
+		AllowPacketEndpointWrite: allowPacketWrite,
 	})
 	net := netstack.NewStack(stackImpl, networkSequence.Add(1))
 	nic := stackImpl.NextNICID()
@@ -57,17 +58,23 @@ func newNetworkStack() (*netstack.Stack, error) {
 			return nil, fmt.Errorf("boot: loopback 地址: %v", err)
 		}
 	}
+	var routes []tcpip.Route
+	for _, address := range addresses {
+		subnet := address.AddressWithPrefix.Subnet()
+		routes = append(routes, tcpip.Route{Destination: subnet, NIC: nic})
+	}
+	stackImpl.SetRouteTable(routes)
 	return net, nil
 }
 
-type networkFactory struct{}
+type networkFactory struct{ allowPacketWrite bool }
 
-func (networkFactory) CreateStack() (inet.Stack, error) { return newNetworkStack() }
+func (f networkFactory) CreateStack() (inet.Stack, error) { return newNetworkStack(f.allowPacketWrite) }
 
-func newRootNetworkNamespace(userNS *auth.UserNamespace) (*inet.Namespace, error) {
-	net, err := newNetworkStack()
+func newRootNetworkNamespace(userNS *auth.UserNamespace, allowPacketWrite bool) (*inet.Namespace, error) {
+	net, err := newNetworkStack(allowPacketWrite)
 	if err != nil {
 		return nil, err
 	}
-	return inet.NewRootNamespace(net, networkFactory{}, userNS), nil
+	return inet.NewRootNamespace(net, networkFactory{allowPacketWrite: allowPacketWrite}, userNS), nil
 }

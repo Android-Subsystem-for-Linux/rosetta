@@ -53,6 +53,8 @@ type Host struct {
 type GoferSource struct {
 	Path     string `json:"path"`
 	ReadOnly bool   `json:"readOnly"`
+	HostUDS  string `json:"hostUDS"`
+	HostFifo string `json:"hostFifo"`
 }
 
 func New(containerID, cacheRoot, dbFile string, session proxy.SentryHostProxy, platform proxy.HostPlatformProxy, backend int) (*Host, error) {

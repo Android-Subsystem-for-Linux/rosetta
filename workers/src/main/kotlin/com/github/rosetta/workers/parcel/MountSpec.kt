@@ -8,4 +8,6 @@ import kotlinx.parcelize.Parcelize
 data class MountSpec(
     val path: String,
     val readOnly: Boolean,
+ val hostUDS: String = "none",
+ val hostFifo: String = "none",
 ) : Parcelable

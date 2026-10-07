@@ -66,7 +66,7 @@ func (r *Runtime) importStdio(stdio [3]int) (*kernel.FDTable, error) {
 			table.DecRef(ctx)
 			return nil, err
 		}
-		file, err := host.NewFD(ctx, r.Kernel.HostMount(), owned, &host.NewFDOptions{})
+		file, err := host.NewFD(ctx, r.Kernel.HostMount(), owned, &host.NewFDOptions{IsTTY: host.IsTTY(owned)})
 		if err != nil {
 			_ = unix.Close(owned)
 			table.DecRef(ctx)
@@ -168,6 +168,8 @@ func (r *Runtime) Start() (int32, error) {
 	ctx := r.Kernel.SupervisorContext()
 	r.rootMount.IncRef() // CreateProcess 成功后持有自己的引用。
 	process := r.Spec.Process
+	cgroupNS := r.Kernel.NewCgroupNamespace(ctx, r.Kernel.Cgroup2FS().RootCgroup(), r.UserNS)
+	defer cgroupNS.DecRef(ctx)
 	group, _, err := r.Kernel.CreateProcess(kernel.CreateProcessArgs{
 		Filename:         process.Args[0],
 		Argv:             process.Args,
@@ -181,6 +183,7 @@ func (r *Runtime) Start() (int32, error) {
 		IPCNamespace:     r.Kernel.RootIPCNamespace(),
 		PIDNamespace:     r.Kernel.RootPIDNamespace(),
 		MountNamespace:   r.rootMount,
+		CgroupNamespace:  cgroupNS,
 		ContainerID:      r.ID,
 		Origin:           kernel.OriginExec,
 	})
@@ -271,6 +274,8 @@ func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, 
 		environment = initial.Env
 	}
 	mns.IncRef()
+	cgroupNS := r.initTG.Leader().GetCgroupNamespace()
+	defer cgroupNS.DecRef(ctx)
 	group, _, err := r.Kernel.CreateProcess(kernel.CreateProcessArgs{
 		Filename:         process.Args[0],
 		Argv:             process.Args,
@@ -284,6 +289,7 @@ func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, 
 		IPCNamespace:     r.Kernel.RootIPCNamespace(),
 		PIDNamespace:     r.Kernel.RootPIDNamespace(),
 		MountNamespace:   mns,
+		CgroupNamespace:  cgroupNS,
 		ContainerID:      id,
 		Origin:           kernel.OriginExec,
 	})

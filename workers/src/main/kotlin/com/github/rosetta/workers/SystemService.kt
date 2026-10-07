@@ -320,7 +320,7 @@ abstract class SystemService : Service() {
             val w = bootLocked()
             val specsJson = JSONArray().also { arr ->
                 sources.forEach { s ->
-                    arr.put(JSONObject().put("path", s.path).put("readOnly", s.readOnly))
+                    arr.put(JSONObject().put("path", s.path).put("readOnly", s.readOnly).put("hostUDS", s.hostUDS).put("hostFifo", s.hostFifo))
                 }
             }.toString()
             /* 返回的 MountResult.fd 在 transact 写回复时才随内核 dup 进调用方;

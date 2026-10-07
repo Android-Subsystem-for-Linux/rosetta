@@ -74,6 +74,8 @@ func Boot(containerID, dbFile string) (*Worker, error) {
 type mountSpec struct {
 	Path     string `json:"path"`
 	ReadOnly bool   `json:"readOnly"`
+	HostUDS  string `json:"hostUDS"`
+	HostFifo string `json:"hostFifo"`
 }
 
 // AttachMounts 一次性交付全部挂载源;返回 [{fd,isFile}] JSON。
@@ -128,8 +130,23 @@ func (w *Worker) attachMount(index, total int, spec mountSpec) (int, bool, error
 		return -1, false, err
 	}
 	stat, err := os.Stat(resolved)
-	if err != nil || (!stat.IsDir() && !stat.Mode().IsRegular()) {
-		return -1, false, fmt.Errorf("gofer: 源路径不是目录或普通文件: %v", err)
+	if err != nil {
+		return -1, false, fmt.Errorf("gofer: 读取挂载源属性: %w", err)
+	}
+	config := &fsgofer.Config{
+		RUID: os.Getuid(), EUID: os.Geteuid(), RGID: os.Getgid(), EGID: os.Getegid(),
+	}
+	if err := config.HostUDS.Set(spec.HostUDS); err != nil {
+		return -1, false, err
+	}
+	if err := config.HostFifo.Set(spec.HostFifo); err != nil {
+		return -1, false, err
+	}
+	mode := stat.Mode()
+	if !stat.IsDir() && !mode.IsRegular() &&
+		!(mode&os.ModeSocket != 0 && config.HostUDS.AllowOpen()) &&
+		!(mode&os.ModeNamedPipe != 0 && config.HostFifo.AllowOpen()) {
+		return -1, false, fmt.Errorf("gofer: 不支持或未允许的挂载源类型: %s (%s)", resolved, mode)
 	}
 	if index == 0 && !stat.IsDir() {
 		return -1, false, fmt.Errorf("gofer: 根文件系统必须是目录")
@@ -142,6 +159,7 @@ func (w *Worker) attachMount(index, total int, spec mountSpec) (int, bool, error
 	if err != nil {
 		return -1, false, err
 	}
+	config.XattrProvider = provider
 	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		_ = provider.Close()
@@ -154,10 +172,6 @@ func (w *Worker) attachMount(index, total int, spec mountSpec) (int, bool, error
 		_ = unix.Close(clientEnd)
 		_ = provider.Close()
 		return -1, false, err
-	}
-	config := &fsgofer.Config{
-		XattrProvider: provider,
-		RUID:          os.Getuid(), EUID: os.Geteuid(), RGID: os.Getgid(), EGID: os.Getegid(),
 	}
 	connection, err := w.lisa.CreateConnection(socket, resolved,
 		fsgofer.ConnectionOpts(spec.ReadOnly), fsgofer.NewConnectionImpl(config))
@@ -173,7 +187,7 @@ func (w *Worker) attachMount(index, total int, spec mountSpec) (int, bool, error
 	w.providers = append(w.providers, provider)
 	w.hasConns.Broadcast()
 	w.mu.Unlock()
-	return clientEnd, stat.Mode().IsRegular(), nil
+	return clientEnd, !stat.IsDir(), nil
 }
 
 // Stop 关停全部连接与 provider。

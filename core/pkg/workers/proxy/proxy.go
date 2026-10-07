@@ -43,7 +43,7 @@ type ExecutorConfig struct {
 // GoferProxy 是 IGofer binder 的 Go 视图。
 type GoferProxy interface {
 	// AttachMounts 按挂载源建立 LISAFS 服务;sourcesJson 为
-	// [{path,readOnly}],返回 [{fd,isFile}] JSON。
+	// [{path,readOnly,hostUDS,hostFifo}],返回 [{fd,isFile}] JSON。
 	// fd 所有权随返回值移交(Kotlin 边界 detachFd)。
 	AttachMounts(sourcesJson string) (string, error)
 }

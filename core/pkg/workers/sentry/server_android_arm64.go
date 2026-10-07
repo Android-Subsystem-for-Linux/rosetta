@@ -77,6 +77,10 @@ func sources(spec *specs.Spec) ([]workerhost.GoferSource, error) {
 		}
 		result = append(result, workerhost.GoferSource{Path: mount.Source, ReadOnly: readOnly})
 	}
+	for i := range result {
+		result[i].HostUDS = spec.Annotations["dev.gvisor.flag.host-uds"]
+		result[i].HostFifo = spec.Annotations["dev.gvisor.flag.host-fifo"]
+	}
 	return result, nil
 }
 
@@ -256,7 +260,7 @@ func (s *Worker) attachMounts(goferProxy proxy.GoferProxy) ([]boot.GoferMount, e
 		return nil, fmt.Errorf("sentry: gofer 挂载回包: %w", decodeErr)
 	}
 	if len(items) != len(s.sources) {
-		return nil, fmt.Errorf("sentry: gofer 挂载数量改变")
+		return nil, fmt.Errorf("sentry: gofer 挂载数量改变: got=%d want=%d", len(items), len(s.sources))
 	}
 	mounts := make([]boot.GoferMount, 0, len(items))
 	seen := make(map[int]struct{}, len(items))
