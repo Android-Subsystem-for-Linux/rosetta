@@ -109,7 +109,11 @@ impl Engine {
         android_logger::init_once(
             android_logger::Config::default()
                 .with_tag("a64shim")
-                .with_max_level(log::LevelFilter::Trace),
+                .with_max_level(if cfg!(feature = "probe") {
+                    log::LevelFilter::Trace
+                } else {
+                    log::LevelFilter::Info
+                }),
         );
         // 先接收所有权,配置和重复初始化的失败路径也会自动关闭 FD。
         let mut owned = sys::take_fds(fds)?;
@@ -631,9 +635,12 @@ impl Engine {
                     if tlb.fault_signo.load(Ordering::Acquire) != 0 {
                         let (info, error) = asm::signal_state(tlb);
                         let signo = tlb.fault_signo.load(Ordering::Relaxed);
-                        if signo != libc::SIGCHLD as u32 && self.reported_faults.fetch_add(1, Ordering::Relaxed) < 65_536 {
+                        // Most guest faults are normal demand paging handled by sentry.
+                        // Keep source reads and register formatting in diagnostic builds.
+                        if signo != libc::SIGCHLD as u32 && log::log_enabled!(log::Level::Debug)
+                            && self.reported_faults.fetch_add(1, Ordering::Relaxed) < 65_536 {
                             let words = self.memory.lock().expect("映射簿损坏").fetch(GuestPc(image.pc), 4);
-                            log::error!("guest fault pc={:#x} sp={:#x} signo={} esr={:#x} address={:#x} source={:x?} regs={:x?}",
+                            log::debug!("guest fault pc={:#x} sp={:#x} signo={} esr={:#x} address={:#x} source={:x?} regs={:x?}",
                                 image.pc, image.sp, signo, error,
                                 u64::from_ne_bytes(info[16..24].try_into().expect("故障地址")), words, image.regs);
                         }
