@@ -42,9 +42,9 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-    Fetch["并发 Fetch"] --> RLock["16 份索引：短读锁取得 Snapshot"]
+    Load["并发 Load"] --> RLock["16 份索引：短读锁取得内容引用"]
     RLock --> IO["锁外 open / pread / 传 FD"]
-    Publish["Publish 接管不可变 FD"] --> WLock["分片短写锁登记"]
+    Store["Store 接管不可变 FD"] --> WLock["分片短写锁登记"]
     WLock --> Reply["立即回复可见"]
     WLock -.后台.-> Write["锁外写完整唯一临时文件"]
     Write --> Rename["RENAME_NOREPLACE 原子发布"]
@@ -69,4 +69,4 @@ flowchart TB
 | sentry 待落盘内容 | 32MiB / 4096 包 |
 | 全应用正式磁盘缓存 | 256MiB / 16384 包 |
 
-队列满返回 Busy；磁盘失败返回 Unavailable 或后台丢弃，不阻塞 guest。Publish 不承诺每次掉电持久。文件先发布再登记；淘汰先删记录再 unlink；孤立文件后台清理，缺文件记录按 miss，缓存表/查询不可用则缓存Unavailable，本地翻译继续；不重建或删除管理/文件元数据表。进程管理数据库不可用按管理失败处理，不伪造容器状态。已有Snapshot保持可读。
+队列满返回 Busy；磁盘失败返回 Unavailable 或后台丢弃，不阻塞 guest。Store 不承诺每次掉电持久。文件先发布再登记；淘汰先删记录再 unlink；孤立文件后台清理，缺文件记录按 miss，缓存表/查询不可用则缓存Unavailable，本地翻译继续；不重建或删除管理/文件元数据表。进程管理数据库不可用按管理失败处理，不伪造容器状态。已取得的不可变内容引用保持可读。

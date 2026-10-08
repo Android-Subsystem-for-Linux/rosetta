@@ -17,7 +17,7 @@ flowchart TB
     Prepared --> Arena
 ```
 
-执行端try_lock失败即按miss编译，不等RPC、索引写者、读取或落盘。缓存线程有工作才唤醒；默认RPC超时100ms，Publish合批最多4ms，Fetch优先。准入、包格式与并发见 [缓存存储](cache-storage.md)。
+执行端try_lock失败即按miss编译，不等RPC、索引写者、读取或落盘。缓存线程有工作才唤醒；默认RPC超时100ms，Store合批最多4ms，Load优先。准入、包格式与并发见 [缓存存储](cache-storage.md)。
 
 ```mermaid
 sequenceDiagram

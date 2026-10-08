@@ -971,7 +971,7 @@ impl Engine {
                 if imported {
                     cache.imported();
                 } else {
-                    cache.publish(group, &block.emission);
+                    cache.store(group, &block.emission);
                 }
                 for _ in 0..extra_imports {
                     cache.imported();

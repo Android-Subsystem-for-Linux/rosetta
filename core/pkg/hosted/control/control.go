@@ -6,6 +6,7 @@ package control
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -20,8 +21,8 @@ import (
 )
 
 const (
-	objectPath     = dbus.ObjectPath("/com/github/rosetta/Sandbox")
-	interfaceName  = "com.github.rosetta.SandboxControl"
+	objectPath     = dbus.ObjectPath("/com/github/rosetta/Executor")
+	interfaceName  = "com.github.rosetta.ExecutorControl"
 	callTimeout    = 5 * time.Second
 	maximumPending = 32
 )
@@ -64,6 +65,11 @@ func (c *Client) OpenFD(fd int) error {
 		_ = stream.Close()
 		return err
 	}
+	defer func() {
+		if err != nil {
+			handler.Close()
+		}
+	}()
 	connection, err := dbus.DialUnix(stream.(*net.UnixConn), dbus.WithHandler(handler))
 	if err == nil {
 		err = connection.Auth([]dbus.Auth{dbus.AuthExternal(strconv.Itoa(os.Getuid()))})
@@ -87,10 +93,12 @@ func (c *Client) OpenFD(fd int) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
+		handler.Close()
 		_ = connection.Close()
 		return fmt.Errorf("sandbox control: 握手期间关闭")
 	}
 	c.connection = connection
+	go c.synchronize(handler, connection)
 	return nil
 }
 
@@ -234,4 +242,77 @@ func (c *Client) Done() <-chan struct{} {
 	done := make(chan struct{})
 	close(done)
 	return done
+}
+
+// CacheUpdated sends one complete net-change interval to the same executor
+// object used by Tgkill and DeliverMappingFD. Only the synchronizer waits.
+func (c *Client) CacheUpdated(ctx context.Context, delta *cache.Delta) (uint64, error) {
+	c.mu.Lock()
+	connection, socket := c.connection, c.socket
+	c.mu.Unlock()
+	if connection == nil {
+		return 0, dbus.ErrClosed
+	}
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	if err := socket.SetWriteDeadline(time.Now().Add(callTimeout)); err != nil {
+		return 0, err
+	}
+	body := []any{delta.BaseRevision, delta.Revision, delta.Available, delta.Upsert, delta.Removed}
+	message := &dbus.Message{
+		Type: dbus.TypeMethodCall,
+		Headers: map[dbus.HeaderField]dbus.Variant{
+			dbus.FieldPath:      dbus.MakeVariant(objectPath),
+			dbus.FieldInterface: dbus.MakeVariant(interfaceName),
+			dbus.FieldMember:    dbus.MakeVariant("CacheUpdated"),
+			dbus.FieldSignature: dbus.MakeVariant(dbus.SignatureOf(body...)),
+		},
+		Body: body,
+	}
+	call := <-connection.SendWithContext(ctx, message, nil).Done
+	if call.Err != nil {
+		return 0, call.Err
+	}
+	var applied uint64
+	if err := call.Store(&applied); err != nil {
+		return 0, err
+	}
+	return applied, nil
+}
+func (c *Client) synchronize(handler *cache.Server, connection *dbus.Conn) {
+	defer handler.Close()
+	feed := handler.Updates()
+	if feed == nil {
+		<-connection.Context().Done()
+		return
+	}
+	for {
+		if delta := feed.Next(); delta != nil {
+			applied, err := c.CacheUpdated(connection.Context(), delta)
+			if err == nil && applied >= delta.Revision {
+				feed.Acknowledge(delta, applied)
+				continue
+			}
+			var remote dbus.Error
+			if errors.As(err, &remote) && remote.Name == "com.github.rosetta.Cache.Error.OutOfSync" {
+				feed.Pause(delta)
+				continue
+			}
+			// A receiver can be between the full reply and its atomic install.
+			// Unknown results retry the same interval; no new business ACK.
+			timer := time.NewTimer(25 * time.Millisecond)
+			select {
+			case <-timer.C:
+			case <-connection.Context().Done():
+				timer.Stop()
+				return
+			}
+			continue
+		}
+		select {
+		case <-feed.Changed():
+		case <-connection.Context().Done():
+			return
+		}
+	}
 }

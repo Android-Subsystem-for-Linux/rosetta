@@ -15,6 +15,13 @@ func TestIntrospectionResourceMatchesServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(server.Close)
+	cacheInterface, _ := server.LookupInterface(InterfaceName)
+	for _, name := range []string{"Fetch", "Publish", "Pull", "Push", "CacheUpdated"} {
+		if _, ok := cacheInterface.LookupMethod(name); ok {
+			t.Fatalf("unexpected cache method: %s", name)
+		}
+	}
 	var node struct {
 		Interfaces []struct {
 			Name    string `xml:"name,attr"`

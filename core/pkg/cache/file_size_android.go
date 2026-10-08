@@ -9,7 +9,7 @@ import (
 	"github.com/AndroidGoLab/ndk/sharedmem"
 )
 
-// The service hides descriptor capacity details from Fetch clients.
+// The service hides descriptor capacity details from Load clients.
 func fileSize(file *os.File) (uint64, error) {
 	info, err := file.Stat()
 	if err != nil {

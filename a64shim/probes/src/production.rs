@@ -1117,8 +1117,36 @@ pub async fn cache_interop(connection: &zbus::Connection) -> Result<(), String> 
                 None::<&str>,
                 "/com/github/rosetta/Sentry/Cache",
                 Some("com.github.rosetta.Cache"),
-                "Fetch",
-                &(vec![(1u8, group.as_str(), "")],),
+                "Ledger",
+                &(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        type LedgerReply = (u64, bool, Vec<(String, String, u64)>);
+        let (_, available, directory) = reply
+            .body()
+            .deserialize::<LedgerReply>()
+            .map_err(|e| e.to_string())?;
+        let queries: Vec<_> = directory
+            .into_iter()
+            .filter(|(name, _, _)| name == &group)
+            .take(64)
+            .map(|(name, key, _)| (name, key))
+            .collect();
+        if !available || queries.is_empty() {
+            if deadline.elapsed() > Duration::from_secs(5) {
+                return Err("compiled bundle was not registered".into());
+            }
+            async_io::Timer::after(Duration::from_millis(4)).await;
+            continue;
+        }
+        let reply = connection
+            .call_method(
+                None::<&str>,
+                "/com/github/rosetta/Sentry/Cache",
+                Some("com.github.rosetta.Cache"),
+                "Load",
+                &(queries,),
             )
             .await
             .map_err(|e| e.to_string())?;

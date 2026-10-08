@@ -1,5 +1,7 @@
 # 目标方案 · 本轮一次性总 review
 
+**已批准：[缓存配置独立拉取与反向推送](cache-configuration-review.md)。两个普通 D-Bus RPC；首次由 a64shim 调用 Ledger 获取完整账本，后续由 Sentry 调用 a64shim 的 CacheUpdated 只发增量；内容加载/保存使用 Load/Store，与配置解耦。同步流程见专题；每个方法的参数、完整类型与返回值分别列在[接口文档](cache-dbus-protocol.md)。反向 CacheUpdated 与 Tgkill、DeliverMappingFd 统一为[同一个 ExecutorControl 对象和接口](executor-control.md)。**
+
 **本稿汇总已通过总 review 的实施范围。专题文档解释细节；三层角色、上游协议、不落盘与卸载重装按已裁定方案实施。完整 baseline 在整体改造完成后统一运行。**
 
 ```mermaid

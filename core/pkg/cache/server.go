@@ -26,6 +26,7 @@ type Server struct {
 	store            *Store
 	socket           net.Conn
 	introspectionXML string
+	feed             *Feed
 }
 
 func NewServer(store *Store, socket net.Conn, resources assets.Resources) (*Server, error) {
@@ -46,7 +47,17 @@ func NewServer(store *Store, socket net.Conn, resources assets.Resources) (*Serv
 	if node.XMLName.Local != "node" || node.Name != string(ObjectPath) {
 		return nil, fmt.Errorf("cache: introspection object mismatch")
 	}
-	return &Server{store: store, socket: socket, introspectionXML: string(data)}, nil
+	s := &Server{store: store, socket: socket, introspectionXML: string(data)}
+	if store != nil {
+		s.feed = store.NewFeed()
+	}
+	return s, nil
+}
+func (s *Server) Updates() *Feed { return s.feed }
+func (s *Server) Close() {
+	if s.feed != nil {
+		s.feed.Close()
+	}
 }
 func (s *Server) LookupObject(path dbus.ObjectPath) (dbus.ServerObject, bool) {
 	return s, path == ObjectPath
@@ -72,7 +83,7 @@ func (i *serverInterface) LookupMethod(name string) (dbus.Method, bool) {
 		return &method{i.server, name}, name == "Introspect"
 	}
 	switch name {
-	case "Fetch", "Publish", "Remove":
+	case "Ledger", "Load", "Store", "Remove":
 		return &method{i.server, name}, true
 	default:
 		return nil, false
@@ -86,27 +97,27 @@ type method struct {
 
 func (m *method) NumArguments() int {
 	switch m.name {
-	case "Introspect":
+	case "Introspect", "Ledger":
 		return 0
-	case "Publish":
+	case "Store":
 		return 2
 	default:
 		return 1
 	}
 }
 func (m *method) NumReturns() int {
-	if m.name == "Fetch" {
+	if m.name == "Load" || m.name == "Ledger" {
 		return 3
 	}
 	return 1
 }
 func (m *method) ArgumentValue(i int) any {
 	switch m.name {
-	case "Fetch":
+	case "Load":
 		return []Query{}
-	case "Publish":
+	case "Store":
 		if i == 0 {
-			return []Publication{}
+			return []StorageEntry{}
 		}
 		return dbus.UnixFD(0)
 	case "Remove":
@@ -119,7 +130,17 @@ func (m *method) ReturnValue(i int) any {
 	if m.name == "Introspect" {
 		return ""
 	}
-	if m.name != "Fetch" {
+	if m.name == "Ledger" {
+		switch i {
+		case 0:
+			return uint64(0)
+		case 1:
+			return false
+		default:
+			return []DirectoryEntry{}
+		}
+	}
+	if m.name != "Load" {
 		return []byte{}
 	}
 	switch i {
@@ -177,9 +198,9 @@ func (m *method) DecodeArguments(connection *dbus.Conn, sender string, msg *dbus
 	msg.Flags |= dbus.FlagNoReplyExpected
 	return []any{r}, nil
 }
-func (r *request) respond(body []any, err error) {
+func (r *request) respond(body []any, err error) bool {
 	if !r.reply {
-		return
+		return false
 	}
 	msg := &dbus.Message{Type: dbus.TypeMethodReply, Headers: map[dbus.HeaderField]dbus.Variant{
 		dbus.FieldReplySerial: dbus.MakeVariant(r.serial)}, Body: body}
@@ -190,45 +211,73 @@ func (r *request) respond(body []any, err error) {
 		msg.Type = dbus.TypeError
 		msg.Headers[dbus.FieldErrorName] = dbus.MakeVariant("org.freedesktop.DBus.Error.InvalidArgs")
 		msg.Body = []any{err.Error()}
+		var named *dbus.Error
+		if errors.As(err, &named) {
+			msg.Headers[dbus.FieldErrorName] = dbus.MakeVariant(named.Name)
+			msg.Body = named.Body
+		}
 	}
 	msg.Headers[dbus.FieldSignature] = dbus.MakeVariant(dbus.SignatureOf(msg.Body...))
+	if err == nil && len(body) > 0 {
+		if _, fullDirectory := body[0].(uint64); fullDirectory {
+			if validation := msg.IsValid(); validation != nil {
+				r.respond(nil, dbus.NewError("org.freedesktop.DBus.Error.LimitsExceeded", []any{validation.Error()}))
+				return false
+			}
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.connection.Context(), 5*time.Second)
 	defer cancel()
 	if r.socket != nil {
 		if err := r.socket.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
 			_ = r.connection.Close()
-			return
+			return false
 		}
 	}
 	// SendWithContext uses upstream's synchronous send path for MethodReply.
 	// Its return is used only for FD lifetime, never as proof of remote receipt.
-	r.connection.SendWithContext(ctx, msg, nil)
+	return r.connection.SendWithContext(ctx, msg, nil).Err == nil
 }
 func (m *method) Call(args ...any) ([]any, error) {
 	r := args[0].(*request)
 	defer r.close()
 	switch m.name {
+	case "Ledger":
+		if len(r.body) != 0 {
+			r.respond(nil, errors.New("ledger takes no arguments"))
+			break
+		}
+		ledger := Ledger{Revision: 1, Entries: []DirectoryEntry{}}
+		if m.server.feed != nil {
+			ledger = m.server.feed.Ledger()
+		}
+		if r.respond([]any{ledger.Revision, ledger.Available, ledger.Entries}, nil) && m.server.feed != nil {
+			m.server.feed.Activate(ledger.Revision)
+		}
 	case "Introspect":
 		if len(r.body) != 0 {
 			r.respond(nil, errors.New("introspect takes no arguments"))
 		} else {
 			r.respond([]any{m.server.introspectionXML}, nil)
 		}
-	case "Fetch":
+	case "Load":
 		var queries []Query
 		err := dbus.Store(r.body, &queries)
 		if err != nil {
 			r.respond(nil, err)
 			break
 		}
-		var reply *FetchResult
+		if !r.withinLimit(len(queries)) {
+			break
+		}
+		var reply *LoadResult
 		if m.server.store == nil {
-			reply = &FetchResult{Results: make([]Result, len(queries)), Entries: []Entry{}, Files: []*os.File{}}
+			reply = &LoadResult{Results: make([]Result, len(queries)), Entries: []Entry{}, Files: []*os.File{}}
 			for i := range reply.Results {
 				reply.Results[i].Status = 3
 			}
 		} else {
-			reply, err = m.server.store.Fetch(queries)
+			reply, err = m.server.store.Load(queries)
 		}
 		if err != nil {
 			r.respond(nil, err)
@@ -240,10 +289,25 @@ func (m *method) Call(args ...any) ([]any, error) {
 			fds[i] = dbus.UnixFD(file.Fd())
 		}
 		r.respond([]any{reply.Results, reply.Entries, fds}, nil)
-	case "Publish":
-		var entries []Publication
+	case "Store":
+		var entries []StorageEntry
 		var fd dbus.UnixFD
 		err := dbus.Store(r.body, &entries, &fd)
+		if err != nil {
+			r.respond(nil, err)
+			break
+		}
+		if !r.withinLimit(len(entries)) {
+			break
+		}
+		var total uint64
+		for _, entry := range entries {
+			if entry.Length > MaximumBytes || total > MaximumBytes-entry.Length {
+				err = dbus.NewError("org.freedesktop.DBus.Error.LimitsExceeded", []any{"cache content exceeds batch limit"})
+				break
+			}
+			total += entry.Length
+		}
 		if err != nil {
 			r.respond(nil, err)
 			break
@@ -255,7 +319,7 @@ func (m *method) Call(args ...any) ([]any, error) {
 				statuses[i] = 3
 			}
 		} else {
-			statuses, err = m.server.store.Publish(entries, r.files[fd])
+			statuses, err = m.server.store.Store(entries, r.files[fd])
 		}
 		r.respond([]any{statuses}, err)
 	case "Remove":
@@ -263,6 +327,9 @@ func (m *method) Call(args ...any) ([]any, error) {
 		err := dbus.Store(r.body, &keys)
 		if err != nil {
 			r.respond(nil, err)
+			break
+		}
+		if !r.withinLimit(len(keys)) {
 			break
 		}
 		var statuses []byte
@@ -277,4 +344,11 @@ func (m *method) Call(args ...any) ([]any, error) {
 		r.respond([]any{statuses}, err)
 	}
 	return nil, nil
+}
+func (r *request) withinLimit(count int) bool {
+	if count <= MaximumEntries {
+		return true
+	}
+	r.respond(nil, dbus.NewError("org.freedesktop.DBus.Error.LimitsExceeded", []any{"cache batch exceeds entry limit"}))
+	return false
 }

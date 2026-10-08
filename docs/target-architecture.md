@@ -53,6 +53,8 @@ flowchart LR
 
 外部 XML/配置与载荷由[统一 ResourceManager / Resources 抽象](assets-layout.md)供给：上层只按资源名读取，Go mobile assets 与 standalone embed 的选择隐藏在初始化和私有后端中。
 
+缓存配置同步的目标已通过 [review](cache-configuration-review.md)：a64shim 首次调用 `Ledger` 获取完整账本，Sentry 后续调用 a64shim 的 `CacheUpdated` 只发增量；内容加载/保存使用 `Load/Store`，复用 native D-Bus；配置不由 Load 携带。Sentry 通过[统一 ExecutorControl](executor-control.md)对象调用 Tgkill、DeliverMappingFd、CacheUpdated，三个方法共用对象路径与接口。具体方法参数见[接口文档](cache-dbus-protocol.md)；实现与唯一 XML 将按目标接口统一更新。
+
 运行资源的供给见 [assets-only 方案](runtime-assets.md)。取消 rootfs overlay 不取消独立资源 tmpfs。
 
 ```mermaid

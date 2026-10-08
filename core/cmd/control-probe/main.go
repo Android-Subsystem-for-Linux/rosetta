@@ -224,6 +224,9 @@ func (p probe) run(busy bool) error {
 	if pid != int32(command.Process.Pid) || tid <= 0 {
 		return errors.New("peer PID/TID differs")
 	}
+	if err = p.directory(store, stdin, ready); err != nil {
+		return err
+	}
 	if busy {
 		if err = p.mapping(&client, stdin, ready, true); err != nil {
 			return err
@@ -312,4 +315,63 @@ func main() {
 			os.Exit(1)
 		}
 	}
+}
+
+func (p probe) directory(store *cache.Store, input io.Writer, output <-chan string) error {
+	file, err := os.CreateTemp("/data/local/tmp", "cache-updates-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close(); _ = os.Remove(file.Name()) }()
+	if _, err = file.WriteString("data"); err != nil {
+		return err
+	}
+	statuses, err := store.Store([]cache.StorageEntry{{Group: "updates", Key: "one", Length: 4},
+		{Group: "updates", Key: "two", Length: 4}}, file)
+	if err != nil || len(statuses) != 2 || statuses[0] != 0 || statuses[1] != 0 {
+		return fmt.Errorf("directory Store: %v %v", statuses, err)
+	}
+	for _, key := range []string{"one", "two"} {
+		if err := p.directoryEntry(store, input, output, key, true); err != nil {
+			return err
+		}
+	}
+	if _, err = store.Remove([]cache.Key{{Group: "updates", Key: "one"}}); err != nil {
+		return err
+	}
+	if err = p.directoryEntry(store, input, output, "one", false); err != nil {
+		return err
+	}
+	if err = p.directoryEntry(store, input, output, "two", true); err != nil {
+		return err
+	}
+	if _, err = store.Remove([]cache.Key{{Group: "updates", Key: "two"}}); err != nil {
+		return err
+	}
+	fmt.Println("PASS cache_updated same_executor_object incremental_add_remove without_Load")
+	return nil
+}
+func (p probe) directoryEntry(store *cache.Store, input io.Writer, output <-chan string, key string, expected bool) error {
+	want := store.Ledger().Revision
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := fmt.Fprintln(input, "LEDGER updates "+key); err != nil {
+			return err
+		}
+		select {
+		case reply := <-output:
+			var revision uint64
+			var available, present bool
+			if _, err := fmt.Sscanf(reply, "LEDGER %d %t %t", &revision, &available, &present); err != nil {
+				return err
+			}
+			if revision >= want && available && present == expected {
+				return nil
+			}
+		case <-time.After(time.Until(deadline)):
+			return errors.New("directory update timeout")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return errors.New("directory change never reached local ledger")
 }

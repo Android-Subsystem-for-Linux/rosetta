@@ -1,12 +1,17 @@
 <node name="/com/github/rosetta/Sentry/Cache">
   <interface name="com.github.rosetta.Cache">
-    <method name="Fetch">
-      <arg name="queries" type="a(yss)" direction="in"/>
+    <method name="Ledger">
+      <arg name="revision" type="t" direction="out"/>
+      <arg name="available" type="b" direction="out"/>
+      <arg name="entries" type="a(sst)" direction="out"/>
+    </method>
+    <method name="Load">
+      <arg name="queries" type="a(ss)" direction="in"/>
       <arg name="results" type="a(yu)" direction="out"/>
       <arg name="entries" type="a(ussutt)" direction="out"/>
       <arg name="fds" type="ah" direction="out"/>
     </method>
-    <method name="Publish">
+    <method name="Store">
       <arg name="entries" type="a(sstt)" direction="in"/>
       <arg name="payload" type="h" direction="in"/>
       <arg name="statuses" type="ay" direction="out"/>

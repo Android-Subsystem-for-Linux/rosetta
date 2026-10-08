@@ -1,7 +1,7 @@
 //! 专用 socketpair 互操作输入。只在 Android arm64 执行,不属于 baseline。
 #[cfg(target_os = "android")]
 type CacheEntry = (u32, String, String, u32, u64, u64);
-type FetchReply = (
+type LoadReply = (
     Vec<(u8, u32)>,
     Vec<CacheEntry>,
     Vec<zbus::zvariant::OwnedFd>,
@@ -23,10 +23,16 @@ fn main() {
     let mut fds = sys::take_fds(vec![fd]).expect("接管控制 FD");
     let mappings = std::sync::Arc::new(sys::MappingDelivery::default());
     let receiver = std::sync::Arc::clone(&mappings);
+    let ledger = std::sync::Arc::new(a64shim::runtime::cache::Ledger::default());
     futures_lite::future::block_on(async {
-        let server = sys::ControlServer::start(fds.pop().unwrap(), uid, mappings)
-            .await
-            .expect("P2P 服务握手");
+        let server = sys::ControlServer::start(
+            fds.pop().unwrap(),
+            uid,
+            mappings,
+            std::sync::Arc::clone(&ledger),
+        )
+        .await
+        .expect("P2P 服务握手");
         CacheProbe::run(server.connection())
             .await
             .expect("Go/Rust cache interoperability");
@@ -47,7 +53,12 @@ fn main() {
         std::thread::spawn(move || {
             for line in std::io::stdin().lock().lines() {
                 let line = line.unwrap();
-                if line == "STRESS" {
+                if let Some(query) = line.strip_prefix("LEDGER ") {
+                    let fields: Vec<_> = query.split_whitespace().collect();
+                    let (revision, available, present) =
+                        ledger.probe_contains(fields[0], fields[1]);
+                    println!("LEDGER {revision} {available} {present}");
+                } else if line == "STRESS" {
                     let before = std::fs::read_dir("/proc/self/fd").unwrap().count();
                     for _ in 0..64 {
                         futures_lite::future::block_on(CacheProbe::run(&connection))
@@ -109,7 +120,7 @@ impl CacheProbe {
                 None::<&str>,
                 Self::PATH,
                 Some(Self::INTERFACE),
-                "Publish",
+                "Store",
                 &(entries, zbus::zvariant::Fd::from(&file)),
             )
             .await?;
@@ -118,7 +129,7 @@ impl CacheProbe {
             for sample in 0..16 {
                 let queries: Vec<_> = keys[..count]
                     .iter()
-                    .map(|key| (0u8, "rpc-cost", key.as_str()))
+                    .map(|key| ("rpc-cost", key.as_str()))
                     .collect();
                 let start = Instant::now();
                 let reply = connection
@@ -126,7 +137,7 @@ impl CacheProbe {
                         None::<&str>,
                         Self::PATH,
                         Some(Self::INTERFACE),
-                        "Fetch",
+                        "Load",
                         &(queries,),
                     )
                     .await?;
@@ -198,7 +209,7 @@ impl CacheProbe {
                 None::<&str>,
                 Self::PATH,
                 Some(Self::INTERFACE),
-                "Publish",
+                "Store",
                 &(entries, zbus::zvariant::Fd::from(&file)),
             )
             .await?;
@@ -209,7 +220,7 @@ impl CacheProbe {
                 None::<&str>,
                 Self::PATH,
                 Some(Self::INTERFACE),
-                "Publish",
+                "Store",
                 &(
                     vec![("group", "first", 5u64, 6u64)],
                     zbus::zvariant::Fd::from(&file),
@@ -223,7 +234,7 @@ impl CacheProbe {
                 None::<&str>,
                 Self::PATH,
                 Some(Self::INTERFACE),
-                "Publish",
+                "Store",
                 &(
                     vec![("group", "bad", 10u64, 20u64)],
                     zbus::zvariant::Fd::from(&file),
@@ -236,7 +247,7 @@ impl CacheProbe {
                 None::<&str>,
                 Self::PATH,
                 Some(Self::INTERFACE),
-                "Publish",
+                "Store",
                 &(0u32, zbus::zvariant::Fd::from(&file)),
             )
             .await;
@@ -247,16 +258,16 @@ impl CacheProbe {
                 None::<&str>,
                 Self::PATH,
                 Some(Self::INTERFACE),
-                "Fetch",
+                "Load",
                 &(vec![
-                    (0u8, "group", "first"),
-                    (0, "group", "second"),
-                    (0, "group", "empty"),
-                    (0, "group", "missing"),
+                    ("group", "first"),
+                    ("group", "second"),
+                    ("group", "empty"),
+                    ("group", "missing"),
                 ],),
             )
             .await?;
-        let (results, entries, fds): FetchReply = reply.body().deserialize()?;
+        let (results, entries, fds): LoadReply = reply.body().deserialize()?;
         assert_eq!(results, [(0, 1), (0, 1), (0, 1), (1, 0)]);
         let files: Vec<File> = fds
             .into_iter()
@@ -299,13 +310,13 @@ impl CacheProbe {
                 None::<&str>,
                 Self::PATH,
                 Some(Self::INTERFACE),
-                "Fetch",
-                &(vec![(1u8, "group", "")],),
+                "Ledger",
+                &(),
             )
             .await?;
-        let (results, entries, fds): FetchReply = reply.body().deserialize()?;
-        assert_eq!(results, [(1, 0)]);
-        assert!(entries.is_empty() && fds.is_empty());
+        let (_, available, entries): (u64, bool, Vec<(String, String, u64)>) =
+            reply.body().deserialize()?;
+        assert!(available && !entries.iter().any(|(group, _, _)| group == "group"));
         let reply = connection
             .call_method(
                 None::<&str>,
@@ -316,7 +327,14 @@ impl CacheProbe {
             )
             .await?;
         let xml: String = reply.body().deserialize()?;
-        assert!(xml.contains("a(ussutt)") && xml.contains("Publish") && !xml.contains("Batch"));
+        assert!(
+            xml.contains("a(ussutt)")
+                && xml.contains("Store")
+                && xml.contains("Ledger")
+                && !xml.contains("Fetch")
+                && !xml.contains("Publish")
+                && !xml.contains("Batch")
+        );
         Ok(())
     }
 }

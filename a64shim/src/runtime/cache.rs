@@ -10,7 +10,7 @@ use crate::{
 #[cfg(feature = "probe")]
 use std::sync::atomic::AtomicU64;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -86,11 +86,20 @@ impl Prepared {
 struct State {
     records: BTreeMap<(String, u16, u32, bool), Vec<Prepared>>,
     requested: HashMap<String, Instant>,
+    loaded: HashSet<(String, String)>,
     bytes: usize,
     count: usize,
     clock: u64,
 }
 impl State {
+    fn mark_loaded(&mut self, group: String, key: String) {
+        if self.loaded.len() >= PREPARED_RECORDS
+            && let Some(oldest) = self.loaded.iter().next().cloned()
+        {
+            self.loaded.remove(&oldest);
+        }
+        self.loaded.insert((group, key));
+    }
     fn insert(&mut self, group: &str, record: Record) {
         let bytes = Prepared::size(&record);
         if bytes > PREPARED_BYTES {
@@ -131,6 +140,7 @@ impl State {
             if entries.is_empty() {
                 self.records.remove(&key);
             }
+            self.loaded.retain(|(group, _)| group != &key.0);
         }
         self.clock = self.clock.wrapping_add(1);
         self.records.entry(key).or_default().push(Prepared {
@@ -143,12 +153,153 @@ impl State {
     }
 }
 enum Command {
-    Fetch(String),
-    Publish(String, Arc<Emission>, usize),
+    RequestGroup(String),
+    Store(String, Arc<Emission>, usize),
+    Updated,
     Stop,
 }
 
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "com.github.rosetta.Cache.Error")]
+pub enum LedgerError {
+    NotReady,
+    OutOfSync,
+    #[zbus(error)]
+    ZBus(zbus::Error),
+}
+#[derive(Default)]
+struct Directory {
+    revision: u64,
+    ready: bool,
+    available: bool,
+    entries: BTreeMap<String, BTreeMap<String, u64>>,
+}
+/// One executor's directory, shared by ExecutorControl and its cache background.
+pub struct Ledger {
+    directory: Mutex<Directory>,
+    wake: Mutex<Option<mpsc::SyncSender<Command>>>,
+    dirty: AtomicBool,
+    resync: AtomicBool,
+}
+impl Default for Ledger {
+    fn default() -> Self {
+        Self {
+            directory: Mutex::new(Directory::default()),
+            wake: Mutex::new(None),
+            dirty: AtomicBool::new(false),
+            resync: AtomicBool::new(true),
+        }
+    }
+}
+impl Ledger {
+    #[cfg(feature = "probe")]
+    pub fn probe_contains(&self, group: &str, key: &str) -> (u64, bool, bool) {
+        let directory = self.directory.lock().expect("cache directory");
+        (
+            directory.revision,
+            directory.available,
+            directory
+                .entries
+                .get(group)
+                .is_some_and(|entries| entries.contains_key(key)),
+        )
+    }
+    pub fn updated(
+        &self,
+        base_revision: u64,
+        revision: u64,
+        available: bool,
+        upsert: Vec<(String, String, u64)>,
+        removed: Vec<(String, String)>,
+    ) -> Result<u64, LedgerError> {
+        let mut directory = self.directory.lock().expect("cache directory");
+        if !directory.ready {
+            return Err(LedgerError::NotReady);
+        }
+        if revision <= directory.revision {
+            return Ok(directory.revision);
+        }
+        if base_revision != directory.revision {
+            directory.ready = false;
+            drop(directory);
+            self.resync.store(true, Ordering::Release);
+            self.notify();
+            return Err(LedgerError::OutOfSync);
+        }
+        for (group, key, length) in upsert {
+            directory
+                .entries
+                .entry(group)
+                .or_default()
+                .insert(key, length);
+        }
+        for (group, key) in removed {
+            if let Some(entries) = directory.entries.get_mut(&group) {
+                entries.remove(&key);
+                if entries.is_empty() {
+                    directory.entries.remove(&group);
+                }
+            }
+        }
+        directory.available = available;
+        directory.revision = revision;
+        drop(directory);
+        self.notify();
+        Ok(revision)
+    }
+    fn notify(&self) {
+        self.dirty.store(true, Ordering::Release);
+        if let Some(sender) = &*self.wake.lock().expect("cache directory wake") {
+            let _ = sender.try_send(Command::Updated);
+        }
+    }
+    fn install(&self, revision: u64, available: bool, entries: Vec<(String, String, u64)>) {
+        let mut groups: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
+        for (group, key, length) in entries {
+            groups.entry(group).or_default().insert(key, length);
+        }
+        let mut directory = self.directory.lock().expect("cache directory");
+        *directory = Directory {
+            revision,
+            ready: true,
+            available,
+            entries: groups,
+        };
+        self.resync.store(false, Ordering::Release);
+        self.dirty.store(true, Ordering::Release);
+    }
+    fn queries(
+        &self,
+        groups: &[String],
+        loaded: &HashSet<(String, String)>,
+    ) -> Vec<(String, String, u64)> {
+        let directory = self.directory.lock().expect("cache directory");
+        if !directory.ready || !directory.available {
+            return Vec::new();
+        }
+        groups
+            .iter()
+            .flat_map(|group| {
+                directory
+                    .entries
+                    .get(group)
+                    .into_iter()
+                    .flat_map(move |entries| {
+                        entries
+                            .iter()
+                            .filter(move |(key, length)| {
+                                !loaded.contains(&(group.clone(), (*key).clone()))
+                                    && **length <= MAX_BYTES as u64
+                            })
+                            .map(move |(key, length)| (group.clone(), key.clone(), *length))
+                    })
+            })
+            .collect()
+    }
+}
+
 pub struct CacheRuntime {
+    ledger: Arc<Ledger>,
     prefix: String,
     state: Arc<Mutex<State>>,
     sender: mpsc::SyncSender<Command>,
@@ -165,7 +316,7 @@ impl CacheRuntime {
         hwcap1: u64,
         hwcap2: u64,
     ) -> std::io::Result<Self> {
-        Self::spawn(capacity, hwcap1, hwcap2, move |stop| {
+        Self::spawn(control.ledger(), capacity, hwcap1, hwcap2, move |stop| {
             loop {
                 if stop.load(Ordering::Acquire) {
                     return None;
@@ -185,9 +336,16 @@ impl CacheRuntime {
         hwcap1: u64,
         hwcap2: u64,
     ) -> std::io::Result<Self> {
-        Self::spawn(capacity, hwcap1, hwcap2, move |_| Some(connection))
+        Self::spawn(
+            sys::ControlServer::ledger_on(&connection)?,
+            capacity,
+            hwcap1,
+            hwcap2,
+            move |_| Some(connection),
+        )
     }
     fn spawn(
+        ledger: Arc<Ledger>,
         capacity: u64,
         hwcap1: u64,
         hwcap2: u64,
@@ -196,12 +354,16 @@ impl CacheRuntime {
         let state = Arc::new(Mutex::new(State {
             records: BTreeMap::new(),
             requested: HashMap::new(),
+            loaded: HashSet::new(),
             bytes: 0,
             count: 0,
             clock: 0,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::sync_channel(PREPARED_RECORDS);
+        *ledger.wake.lock().expect("cache directory wake") = Some(sender.clone());
+        let directory = Arc::clone(&ledger);
+        ledger.resync.store(true, Ordering::Release);
         let queued = Arc::new(AtomicUsize::new(0));
         let pending = Arc::clone(&queued);
         let shared = Arc::clone(&state);
@@ -211,11 +373,12 @@ impl CacheRuntime {
             .spawn(move || {
                 if let Some(connection) = connect(&stopping) {
                     futures_lite::future::block_on(Self::run(
-                        connection, shared, stopping, pending, receiver,
+                        connection, directory, shared, stopping, pending, receiver,
                     ));
                 }
             })?;
         Ok(Self {
+            ledger,
             prefix: format!(
                 "{}:{capacity:x}:{hwcap1:x}:{hwcap2:x}",
                 env!("A64_COMPILER_FINGERPRINT")
@@ -297,7 +460,7 @@ impl CacheRuntime {
         }
         if self
             .sender
-            .try_send(Command::Fetch(group.to_owned()))
+            .try_send(Command::RequestGroup(group.to_owned()))
             .is_ok()
         {
             state.requested.insert(group.to_owned(), now);
@@ -324,7 +487,7 @@ impl CacheRuntime {
         }
         result
     }
-    pub fn publish(&self, group: &str, emission: &Arc<Emission>) {
+    pub fn store(&self, group: &str, emission: &Arc<Emission>) {
         if !Self::admitted(emission.source_words.len()) || self.stop.load(Ordering::Relaxed) {
             return;
         }
@@ -343,7 +506,7 @@ impl CacheRuntime {
         }
         if self
             .sender
-            .try_send(Command::Publish(
+            .try_send(Command::Store(
                 group.to_owned(),
                 Arc::clone(emission),
                 bytes,
@@ -383,6 +546,7 @@ impl CacheRuntime {
         let state = Arc::new(Mutex::new(State {
             records: BTreeMap::new(),
             requested: HashMap::new(),
+            loaded: HashSet::new(),
             bytes: 0,
             count: 0,
             clock: 0,
@@ -393,6 +557,7 @@ impl CacheRuntime {
             .insert("cost", bundle.records[0].clone());
         let (sender, _receiver) = mpsc::sync_channel(1);
         let cache = Self {
+            ledger: Arc::new(Ledger::default()),
             prefix: String::new(),
             state,
             sender,
@@ -438,6 +603,15 @@ impl CacheRuntime {
         name: &str,
         body: &B,
     ) -> zbus::Result<zbus::Message> {
+        Self::call_with_timeout(connection, stop, name, body, CALL_TIMEOUT).await
+    }
+    async fn call_with_timeout<B: serde::Serialize + zbus::zvariant::DynamicType>(
+        connection: &zbus::Connection,
+        stop: &AtomicBool,
+        name: &str,
+        body: &B,
+        timeout: Duration,
+    ) -> zbus::Result<zbus::Message> {
         if stop.load(Ordering::Acquire) {
             return Err(zbus::Error::Failure("cache request cancelled".into()));
         }
@@ -450,7 +624,7 @@ impl CacheRuntime {
                     if stop.load(Ordering::Acquire) {
                         return Err(zbus::Error::Failure("cache request cancelled".into()));
                     }
-                    if start.elapsed() >= CALL_TIMEOUT {
+                    if start.elapsed() >= timeout {
                         return Err(zbus::Error::Failure(
                             "cache request deadline exceeded".into(),
                         ));
@@ -460,20 +634,49 @@ impl CacheRuntime {
         )
         .await
     }
-    async fn fetch(
+    async fn synchronize(connection: &zbus::Connection, ledger: &Ledger, stop: &AtomicBool) {
+        ledger.directory.lock().expect("cache directory").ready = false;
+        let Ok(reply) =
+            Self::call_with_timeout(connection, stop, "Ledger", &(), Duration::from_secs(5)).await
+        else {
+            return;
+        };
+        type Reply = (u64, bool, Vec<(String, String, u64)>);
+        if let Ok((revision, available, entries)) = reply.body().deserialize::<Reply>() {
+            ledger.install(revision, available, entries);
+        }
+    }
+    async fn load(
         connection: &zbus::Connection,
+        ledger: &Ledger,
         state: &Mutex<State>,
         stop: &AtomicBool,
         groups: Vec<String>,
     ) {
-        if groups.is_empty() {
+        let queries = ledger.queries(&groups, &state.lock().expect("prepared cache").loaded);
+        let mut batch = Vec::new();
+        let mut bytes = 0;
+        for (group, key, length) in queries {
+            if batch.len() == MAX_RECORDS || bytes + length > MAX_BYTES as u64 {
+                Self::load_batch(connection, state, stop, &batch).await;
+                batch.clear();
+                bytes = 0;
+            }
+            bytes += length;
+            batch.push((group, key));
+        }
+        Self::load_batch(connection, state, stop, &batch).await;
+    }
+    async fn load_batch(
+        connection: &zbus::Connection,
+        state: &Mutex<State>,
+        stop: &AtomicBool,
+        queries: &[(String, String)],
+    ) {
+        if queries.is_empty() {
             return;
         }
-        let queries: Vec<_> = groups
-            .iter()
-            .map(|group| (1u8, group.as_str(), ""))
-            .collect();
-        let Ok(reply) = Self::call(connection, stop, "Fetch", &(queries,)).await else {
+        let Ok(reply) = Self::call(connection, stop, "Load", &(queries,)).await else {
             return;
         };
         type Reply = (
@@ -485,7 +688,9 @@ impl CacheRuntime {
             return;
         };
         let files: Vec<std::os::fd::OwnedFd> = fds.into_iter().map(Into::into).collect();
-        if results.len() != groups.len() || entries.len() > MAX_RECORDS || files.len() > MAX_RECORDS
+        if results.len() != queries.len()
+            || entries.len() > MAX_RECORDS
+            || files.len() > MAX_RECORDS
         {
             return;
         }
@@ -495,7 +700,8 @@ impl CacheRuntime {
             if stop.load(Ordering::Acquire) {
                 return;
             }
-            if groups.get(query as usize) != Some(&group)
+            if queries.get(query as usize) != Some(&(group.clone(), key.clone()))
+                || results.get(query as usize) != Some(&(0, 1))
                 || length > MAX_BYTES as u64
                 || total + length > MAX_BYTES as u64
             {
@@ -519,6 +725,7 @@ impl CacheRuntime {
                     for record in bundle.records {
                         state.insert(&group, record);
                     }
+                    state.mark_loaded(group, key);
                 }
                 Err(_) => remove.push((group, key)),
             }
@@ -527,8 +734,9 @@ impl CacheRuntime {
             let _ = Self::call(connection, stop, "Remove", &(remove,)).await;
         }
     }
-    async fn publish_batch(
+    async fn store_batch(
         connection: &zbus::Connection,
+        state: &Mutex<State>,
         stop: &AtomicBool,
         entries: &[(String, String, u64, u64)],
         bytes: &[u8],
@@ -542,16 +750,23 @@ impl CacheRuntime {
         if let Ok(reply) = Self::call(
             connection,
             stop,
-            "Publish",
+            "Store",
             &(entries, zbus::zvariant::Fd::from(&file)),
         )
         .await
+            && let Ok(statuses) = reply.body().deserialize::<Vec<u8>>()
         {
-            let _ = reply.body().deserialize::<Vec<u8>>();
+            let mut state = state.lock().expect("prepared cache");
+            for ((group, key, _, _), status) in entries.iter().zip(statuses) {
+                if status == 0 || status == 1 {
+                    state.mark_loaded(group.clone(), key.clone());
+                }
+            }
         }
     }
-    async fn publish_records(
+    async fn store_records(
         connection: &zbus::Connection,
+        state: &Mutex<State>,
         stop: &AtomicBool,
         records: BTreeMap<String, Vec<Record>>,
     ) {
@@ -574,7 +789,7 @@ impl CacheRuntime {
                     continue;
                 }
                 if payload.len() + bytes.len() > MAX_BYTES || entries.len() == MAX_RECORDS {
-                    Self::publish_batch(connection, stop, &entries, &payload).await;
+                    Self::store_batch(connection, state, stop, &entries, &payload).await;
                     entries.clear();
                     payload.clear();
                 }
@@ -583,10 +798,11 @@ impl CacheRuntime {
                 payload.extend_from_slice(&bytes);
             }
         }
-        Self::publish_batch(connection, stop, &entries, &payload).await;
+        Self::store_batch(connection, state, stop, &entries, &payload).await;
     }
     async fn run(
         connection: zbus::Connection,
+        ledger: Arc<Ledger>,
         state: Arc<Mutex<State>>,
         stop: Arc<AtomicBool>,
         queued: Arc<AtomicUsize>,
@@ -594,16 +810,32 @@ impl CacheRuntime {
     ) {
         let mut pending = None;
         while !stop.load(Ordering::Acquire) {
-            let first = match pending.take().map(Ok).unwrap_or_else(|| receiver.recv()) {
-                Ok(Command::Stop) => return,
+            if ledger.resync.load(Ordering::Acquire) {
+                Self::synchronize(&connection, &ledger, &stop).await;
+            }
+            let refresh = ledger.dirty.swap(false, Ordering::AcqRel);
+            let first = if refresh {
+                Ok(Command::Updated)
+            } else if let Some(command) = pending.take() {
+                Ok(command)
+            } else if ledger.resync.load(Ordering::Acquire) {
+                match receiver.recv_timeout(Duration::from_millis(100)) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Ok(command) => Ok(command),
+                }
+            } else {
+                receiver.recv()
+            };
+            let first = match first {
+                Ok(Command::Stop) | Err(_) => return,
                 Ok(command) => command,
-                Err(_) => return,
             };
             let mut bytes = match &first {
-                Command::Publish(_, _, bytes) => *bytes,
+                Command::Store(_, _, bytes) => *bytes,
                 _ => 0,
             };
-            let urgent = matches!(&first, Command::Fetch(_));
+            let urgent = matches!(&first, Command::RequestGroup(_) | Command::Updated);
             let mut commands = vec![first];
             let deadline = Instant::now() + Duration::from_millis(4);
             while commands.len() < MAX_RECORDS {
@@ -619,7 +851,7 @@ impl CacheRuntime {
                     Some(Command::Stop) => return,
                     Some(command) => {
                         let size = match &command {
-                            Command::Publish(_, _, bytes) => *bytes,
+                            Command::Store(_, _, bytes) => *bytes,
                             _ => 0,
                         };
                         if bytes + size > MAX_BYTES {
@@ -632,13 +864,25 @@ impl CacheRuntime {
                     None => break,
                 }
             }
-            let mut groups = Vec::new();
+            let mut groups = HashSet::new();
             let mut records: BTreeMap<String, Vec<Record>> = BTreeMap::new();
             for command in commands {
                 match command {
                     Command::Stop => return,
-                    Command::Fetch(group) => groups.push(group),
-                    Command::Publish(group, emission, bytes) => {
+                    Command::Updated => {
+                        groups.extend(
+                            state
+                                .lock()
+                                .expect("prepared cache")
+                                .requested
+                                .keys()
+                                .cloned(),
+                        );
+                    }
+                    Command::RequestGroup(group) => {
+                        groups.insert(group);
+                    }
+                    Command::Store(group, emission, bytes) => {
                         let mut portable = (*emission).clone();
                         portable.rebase(GuestPc(0));
                         let record = Record {
@@ -654,13 +898,19 @@ impl CacheRuntime {
                     }
                 }
             }
-            // Local emissions are prepared before slow RPC, while all decoding
-            // of fetched bundles remains on this executor.
-            Self::fetch(&connection, &state, &stop, groups).await;
-            Self::publish_records(&connection, &stop, records).await;
+            Self::load(
+                &connection,
+                &ledger,
+                &state,
+                &stop,
+                groups.into_iter().collect(),
+            )
+            .await;
+            Self::store_records(&connection, &state, &stop, records).await;
         }
     }
     pub fn stop(&self) {
+        *self.ledger.wake.lock().expect("cache directory wake") = None;
         let mut join = self.join.lock().expect("cache thread");
         self.stop.store(true, Ordering::Release);
         let _ = self.sender.try_send(Command::Stop);
@@ -763,9 +1013,9 @@ mod tests {
         ) {
             use futures_lite::StreamExt;
             let stop = AtomicBool::new(false);
-            let queries = (vec![(1u8, "group", "")],);
+            let queries = (vec![("group", "late")],);
             let (reply, ()) = futures_lite::future::zip(
-                CacheRuntime::call(client, &stop, "Fetch", &queries),
+                CacheRuntime::call(client, &stop, "Load", &queries),
                 async {
                     let request = requests.next().await.unwrap().unwrap();
                     Self::reply(server, &request, None).await;
@@ -799,6 +1049,7 @@ mod tests {
             State {
                 records: BTreeMap::new(),
                 requested: HashMap::new(),
+                loaded: HashSet::new(),
                 bytes: 0,
                 count: 0,
                 clock: 0,
@@ -893,10 +1144,10 @@ mod tests {
                 let mut requests = zbus::MessageStream::from(&server);
                 let file = sys::cache_payload(b"late").unwrap();
                 let stop = AtomicBool::new(false);
-                let queries = (vec![(1u8, "group", "")],);
+                let queries = (vec![("group", "late")],);
                 // Warm the connection, timer reactor and ordinary FD reply first.
                 let (reply, ()) = futures_lite::future::zip(
-                    CacheRuntime::call(&client, &stop, "Fetch", &queries),
+                    CacheRuntime::call(&client, &stop, "Load", &queries),
                     async {
                         let request = requests.next().await.unwrap().unwrap();
                         Fixture::reply(&server, &request, Some(&file)).await;
@@ -909,7 +1160,7 @@ mod tests {
                 eprintln!("FD baseline {before}: {:?}", Fixture::fd_paths());
                 for _ in 0..64 {
                     let (result, ()) = futures_lite::future::zip(
-                        CacheRuntime::call(&client, &stop, "Fetch", &queries),
+                        CacheRuntime::call(&client, &stop, "Load", &queries),
                         async {
                             let request = requests.next().await.unwrap().unwrap();
                             async_io::Timer::after(CALL_TIMEOUT + Duration::from_millis(20)).await;
@@ -925,7 +1176,11 @@ mod tests {
                     Fixture::same_fd_count(before).await;
                 }
                 let connected = client.clone();
-                let cache = CacheRuntime::spawn(1 << 40, 0, 0, move |_| Some(connected)).unwrap();
+                let cache =
+                    CacheRuntime::spawn(Arc::new(Ledger::default()), 1 << 40, 0, 0, move |_| {
+                        Some(connected)
+                    })
+                    .unwrap();
                 cache.prefetch("stop-in-flight");
                 let request = requests.next().await.unwrap().unwrap();
                 let start = Instant::now();
@@ -938,7 +1193,11 @@ mod tests {
                 Fixture::healthy(&client, &server, &mut requests).await;
                 Fixture::same_fd_count(before).await;
                 let connected = client.clone();
-                let idle = CacheRuntime::spawn(1 << 40, 0, 0, move |_| Some(connected)).unwrap();
+                let idle =
+                    CacheRuntime::spawn(Arc::new(Ledger::default()), 1 << 40, 0, 0, move |_| {
+                        Some(connected)
+                    })
+                    .unwrap();
                 async_io::Timer::after(Duration::from_millis(10)).await;
                 let start = Instant::now();
                 idle.stop();
@@ -954,25 +1213,35 @@ mod tests {
         ));
     }
     #[test]
-    fn fetch_precedes_queued_publication_and_local_records_are_already_prepared() {
+    fn ledger_precedes_content_and_queued_local_records_are_already_prepared() {
         use futures_lite::StreamExt;
         futures_lite::future::block_on(async {
             let (server, client) = Fixture::peers().await;
             let mut requests = zbus::MessageStream::from(&server);
             let ready = Arc::new(std::sync::Barrier::new(2));
             let worker = Arc::clone(&ready);
-            let cache = CacheRuntime::spawn(1 << 40, 0, 0, move |_| {
-                worker.wait();
-                Some(client)
-            })
-            .unwrap();
+            let cache =
+                CacheRuntime::spawn(Arc::new(Ledger::default()), 1 << 40, 0, 0, move |_| {
+                    worker.wait();
+                    Some(client)
+                })
+                .unwrap();
             let record = Fixture::record(0x10000, false);
             let words = record.emission.source_words.clone();
             cache.prefetch("order");
-            cache.publish("order", &Arc::new(record.emission));
+            cache.store("order", &Arc::new(record.emission));
             ready.wait();
+            let ledger = requests.next().await.unwrap().unwrap();
+            assert_eq!(ledger.header().member().unwrap().as_str(), "Ledger");
+            server
+                .reply(
+                    &ledger.header(),
+                    &(1u64, true, vec![("order", "existing", 4u64)]),
+                )
+                .await
+                .unwrap();
             let fetch = requests.next().await.unwrap().unwrap();
-            assert_eq!(fetch.header().member().unwrap().as_str(), "Fetch");
+            assert_eq!(fetch.header().member().unwrap().as_str(), "Load");
             assert!(
                 cache
                     .candidate(
@@ -986,9 +1255,94 @@ mod tests {
             );
             Fixture::reply(&server, &fetch, None).await;
             let publish = requests.next().await.unwrap().unwrap();
-            assert_eq!(publish.header().member().unwrap().as_str(), "Publish");
+            assert_eq!(publish.header().member().unwrap().as_str(), "Store");
             server.reply(&publish.header(), &vec![0u8]).await.unwrap();
             cache.stop();
         });
+    }
+
+    #[test]
+    fn ledger_installs_full_and_applies_whole_continuous_intervals() {
+        let ledger = Ledger::default();
+        assert!(matches!(
+            ledger.updated(1, 2, true, vec![], vec![]),
+            Err(LedgerError::NotReady)
+        ));
+        ledger.install(10, true, vec![("g".into(), "a".into(), 3)]);
+        assert_eq!(
+            ledger
+                .updated(
+                    10,
+                    12,
+                    true,
+                    vec![("g".into(), "b".into(), 4), ("h".into(), "c".into(), 5)],
+                    vec![("g".into(), "a".into())]
+                )
+                .unwrap(),
+            12
+        );
+        let queries = ledger.queries(&["g".into(), "h".into()], &HashSet::new());
+        assert_eq!(
+            queries,
+            vec![("g".into(), "b".into(), 4), ("h".into(), "c".into(), 5)]
+        );
+        // An old duplicate must neither undo removals nor add stale contents.
+        assert_eq!(
+            ledger
+                .updated(10, 12, false, vec![("g".into(), "stale".into(), 6)], vec![])
+                .unwrap(),
+            12
+        );
+        assert_eq!(
+            ledger.queries(&["g".into(), "h".into()], &HashSet::new()),
+            queries
+        );
+    }
+    #[test]
+    fn ledger_gap_schedules_full_without_mutating_old_contents() {
+        let ledger = Ledger::default();
+        let (sender, receiver) = mpsc::sync_channel(1);
+        *ledger.wake.lock().unwrap() = Some(sender);
+        ledger.install(10, true, vec![("g".into(), "a".into(), 3)]);
+        assert!(matches!(
+            ledger.updated(11, 12, true, vec![("g".into(), "b".into(), 4)], vec![]),
+            Err(LedgerError::OutOfSync)
+        ));
+        assert!(ledger.resync.load(Ordering::Acquire));
+        assert!(matches!(receiver.try_recv(), Ok(Command::Updated)));
+        assert!(ledger.queries(&["g".into()], &HashSet::new()).is_empty());
+        assert_eq!(ledger.directory.lock().unwrap().entries["g"]["a"], 3);
+        ledger.install(12, true, vec![("g".into(), "b".into(), 4)]);
+        assert_eq!(
+            ledger.queries(&["g".into()], &HashSet::new()),
+            vec![("g".into(), "b".into(), 4)]
+        );
+        assert!(!ledger.resync.load(Ordering::Acquire));
+    }
+    #[test]
+    fn ledger_wakeup_is_bounded_and_excludes_already_prepared_content() {
+        let ledger = Ledger::default();
+        let (sender, receiver) = mpsc::sync_channel(1);
+        *ledger.wake.lock().unwrap() = Some(sender);
+        ledger.install(1, true, vec![]);
+        for revision in 2..=100 {
+            ledger
+                .updated(
+                    revision - 1,
+                    revision,
+                    true,
+                    vec![("g".into(), format!("key-{revision}"), 4)],
+                    vec![],
+                )
+                .unwrap();
+        }
+        assert!(matches!(receiver.try_recv(), Ok(Command::Updated)));
+        assert!(receiver.try_recv().is_err());
+        let loaded = HashSet::from([("g".into(), "key-2".into())]);
+        let queries = ledger.queries(&["g".into()], &loaded);
+        assert_eq!(queries.len(), 98);
+        assert!(!queries.iter().any(|(_, key, _)| key == "key-2"));
+        ledger.updated(100, 101, false, vec![], vec![]).unwrap();
+        assert!(ledger.queries(&["g".into()], &HashSet::new()).is_empty());
     }
 }

@@ -11,7 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestASharedMemoryPendingAndDiskFetch(t *testing.T) {
+func TestASharedMemoryPendingAndDiskLoad(t *testing.T) {
 	root := t.TempDir()
 	f := fixture{t, root, filepath.Join(root, "rosetta.db")}
 	s := f.open("container")
@@ -37,7 +37,7 @@ func TestASharedMemoryPendingAndDiskFetch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	status, err := s.Publish([]Publication{{"group", "object", 7, 7}, {"group", "empty", 0, 0}}, file)
+	status, err := s.Store([]StorageEntry{{"group", "object", 7, 7}, {"group", "empty", 0, 0}}, file)
 	if err != nil || len(status) != 2 || status[0] != 0 || status[1] != 0 {
 		t.Fatalf("NDK publish=(%v,%v)", status, err)
 	}
@@ -48,7 +48,7 @@ func TestASharedMemoryPendingAndDiskFetch(t *testing.T) {
 			}
 			f.rows(s, 2)
 		}
-		reply, err := s.Fetch([]Query{{0, "group", "object"}, {0, "group", "empty"}})
+		reply, err := s.Load([]Query{{"group", "object"}, {"group", "empty"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -63,13 +63,13 @@ func TestASharedMemoryPendingAndDiskFetch(t *testing.T) {
 		info, err := target.Stat()
 		if err != nil || disk && !info.Mode().IsRegular() {
 			reply.Close()
-			t.Fatalf("disk Fetch did not return a regular file: %v", err)
+			t.Fatalf("disk Load did not return a regular file: %v", err)
 		}
 		writable, err := unix.Mmap(int(target.Fd()), 0, 4096, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 		if err == nil {
 			_ = unix.Munmap(writable)
 			reply.Close()
-			t.Fatalf("Fetch permits a writable shared mapping, disk=%v", disk)
+			t.Fatalf("Load permits a writable shared mapping, disk=%v", disk)
 		}
 		reply.Close()
 	}

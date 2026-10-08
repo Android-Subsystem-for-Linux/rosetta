@@ -13,8 +13,8 @@ flowchart TB
     M --> Shared["systrap共享区 / guest与tmpfs页面"]
     F --> Shared
     Private["sentry进程内私有内存文件"] --> PM["继续普通memfd"]
-    Publish["executor已完成缓存包"] --> NDK["ASharedMemory_create"]
-    Fetch["已有缓存内容"] --> Existing["原FD + offset/length"]
+    Store["executor已完成缓存包"] --> NDK["ASharedMemory_create"]
+    Load["已有缓存内容"] --> Existing["原FD + offset/length"]
 ```
 
 | 对象 | 创建者/传递 | 存放形式 |
@@ -22,8 +22,8 @@ flowchart TB
 | systrap共享区 | sentry → executor，一次引导 | 可增长普通memfd；降级时普通文件FD+unlink |
 | guest/tmpfs MemoryFile | sentry → executor，沿原映射流程 | 同一后端，保留原pgalloc管理/复用 |
 | sentry内部私有MemoryFile | 仅可信进程内部 | 普通memfd，不因系统旧而降级 |
-| Publish内容 | executor → sentry，native D-Bus | 所有版本由NDK ASharedMemory_create创建；发布前解除写映射并限制只读 |
-| Fetch内容 | sentry → executor，native D-Bus | pending已有内容FD，落盘后原正式文件FD |
+| Store 内容 | executor → sentry，native D-Bus | 所有版本由NDK ASharedMemory_create创建；发布前解除写映射并限制只读 |
+| Load 内容 | sentry → executor，native D-Bus | pending已有内容FD，落盘后原正式文件FD |
 | gofer/stdio等普通文件FD | 按原文件/流协议 | 保留文件语义，不套用内存后端探测 |
 
 普通文件降级按[已批准的异常残留方案](memory-file-cleanup-review.md)实现：优先 O_TMPFILE，不支持时在同一跨进程锁保护下创建、unlink和清理。名称不进入数据库。实际内容依然可能使用页缓存、磁盘块与写回；不称为纯内存方案。最后一个FD和映射释放后才完全回收。

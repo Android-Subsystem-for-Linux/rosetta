@@ -50,7 +50,7 @@ func (f *fixture) rows(s *Store, count int) {
 	}
 	f.t.Fatalf("persistence did not reach %d rows", count)
 }
-func (f *fixture) read(reply *FetchResult, entry int) string {
+func (f *fixture) read(reply *LoadResult, entry int) string {
 	f.t.Helper()
 	item := reply.Entries[entry]
 	bytes, err := io.ReadAll(io.NewSectionReader(reply.Files[item.FD], int64(item.Offset), int64(item.Length)))
@@ -108,14 +108,14 @@ func TestSharedDatabaseContainerIsolationAndOriginalFD(t *testing.T) {
 	t.Log("SQLite", version)
 	for i, s := range []*Store{a, b} {
 		file := f.file(fmt.Sprintf("container-%d", i))
-		status, err := s.Publish([]Publication{{"source", "bundle", 0, 11}, {"source", "empty", 0, 0}}, file)
+		status, err := s.Store([]StorageEntry{{"source", "bundle", 0, 11}, {"source", "empty", 0, 0}}, file)
 		_ = file.Close()
 		if err != nil || len(status) != 2 || status[0] != 0 || status[1] != 0 {
 			t.Fatalf("publish: %v %v", status, err)
 		}
 	}
 	for i, s := range []*Store{a, b} {
-		reply, err := s.Fetch([]Query{{0, "source", "bundle"}, {0, "source", "empty"}, {0, "source", "missing"}})
+		reply, err := s.Load([]Query{{"source", "bundle"}, {"source", "empty"}, {"source", "missing"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -145,7 +145,7 @@ func TestFirstWriterRangesPersistenceAndRestart(t *testing.T) {
 	f := fixture{t, root, filepath.Join(root, "rosetta.db")}
 	s := f.open("container")
 	file := f.file("prefix:first:second")
-	status, err := s.Publish([]Publication{{"group", "first", 7, 5}, {"group", "second", 13, 6}, {"group", "first", 0, 6}}, file)
+	status, err := s.Store([]StorageEntry{{"group", "first", 7, 5}, {"group", "second", 13, 6}, {"group", "first", 0, 6}}, file)
 	_ = file.Close()
 	if err != nil || len(status) != 3 || status[0] != 0 || status[1] != 0 || status[2] != 1 {
 		t.Fatalf("first writer: %v %v", status, err)
@@ -153,7 +153,7 @@ func TestFirstWriterRangesPersistenceAndRestart(t *testing.T) {
 	f.rows(s, 2)
 	_ = s.Close()
 	s = f.open("container")
-	reply, err := s.Fetch([]Query{{0, "group", "first"}, {0, "group", "second"}})
+	reply, err := s.Load([]Query{{"group", "first"}, {"group", "second"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,12 +172,12 @@ func TestFirstWriterRangesPersistenceAndRestart(t *testing.T) {
 		}
 		actual, err := file.Stat()
 		if err != nil || !os.SameFile(actual, expected) {
-			t.Fatal("Fetch returned a copied file", err)
+			t.Fatal("Load returned a copied file", err)
 		}
 	}
 }
 
-func TestConcurrentPublishFetchRemoveAndGroupLimit(t *testing.T) {
+func TestConcurrentStoreLoadRemoveAndCompleteLedger(t *testing.T) {
 	root := t.TempDir()
 	f := fixture{t, root, filepath.Join(root, "rosetta.db")}
 	s := f.open("container")
@@ -187,12 +187,12 @@ func TestConcurrentPublishFetchRemoveAndGroupLimit(t *testing.T) {
 	for i := 0; i < 80; i++ {
 		group.Go(func() {
 			key := fmt.Sprintf("key-%d", i)
-			status, err := s.Publish([]Publication{{"group", key, 0, 4}}, file)
+			status, err := s.Store([]StorageEntry{{"group", key, 0, 4}}, file)
 			if err != nil || status[0] != 0 {
 				errors <- fmt.Errorf("publish %s: %v %v", key, status, err)
 				return
 			}
-			reply, err := s.Fetch([]Query{{0, "group", key}})
+			reply, err := s.Load([]Query{{"group", key}})
 			if err != nil {
 				errors <- err
 				return
@@ -209,12 +209,20 @@ func TestConcurrentPublishFetchRemoveAndGroupLimit(t *testing.T) {
 		t.Error(err)
 	}
 	f.rows(s, 80)
-	reply, err := s.Fetch([]Query{{1, "group", ""}})
+	ledger := s.Ledger()
+	if len(ledger.Entries) != 80 || !ledger.Available {
+		t.Fatalf("complete ledger: %+v", ledger)
+	}
+	queries := make([]Query, MaximumEntries)
+	for i := range queries {
+		queries[i] = Query{"group", fmt.Sprintf("key-%d", i)}
+	}
+	reply, err := s.Load(queries)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reply.Results[0] != (Result{2, 64}) || len(reply.Files) != 64 {
-		t.Fatalf("bounded group: %+v", reply.Results)
+	if len(reply.Files) != MaximumEntries {
+		t.Fatalf("exact batch: %+v", reply.Results)
 	}
 	reply.Close()
 	// Same-key removal followed by publication must retain the new directory row.
@@ -223,12 +231,12 @@ func TestConcurrentPublishFetchRemoveAndGroupLimit(t *testing.T) {
 		if _, err := s.Remove([]Key{{"group", key}}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Publish([]Publication{{"group", key, 0, 4}}, file); err != nil {
+		if _, err := s.Store([]StorageEntry{{"group", key, 0, 4}}, file); err != nil {
 			t.Fatal(err)
 		}
 	}
 	f.rows(s, 80)
-	reply, err = s.Fetch([]Query{{0, "group", "key-0"}})
+	reply, err = s.Load([]Query{{"group", "key-0"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,19 +251,19 @@ func TestInvalidRangesMissingFilesAndStoppedService(t *testing.T) {
 	f := fixture{t, root, filepath.Join(root, "rosetta.db")}
 	s := f.open("container")
 	file := f.file("data")
-	for _, entry := range []Publication{{"group", "bad", 5, 0}, {"group", "bad", 3, 2}, {"group", "bad", ^uint64(0), 1}} {
-		if _, err := s.Publish([]Publication{entry}, file); err == nil {
+	for _, entry := range []StorageEntry{{"group", "bad", 5, 0}, {"group", "bad", 3, 2}, {"group", "bad", ^uint64(0), 1}} {
+		if _, err := s.Store([]StorageEntry{entry}, file); err == nil {
 			t.Fatal("invalid range accepted")
 		}
 	}
-	if _, err := s.Publish([]Publication{{"group", "valid", 0, 4}}, file); err != nil {
+	if _, err := s.Store([]StorageEntry{{"group", "valid", 0, 4}}, file); err != nil {
 		t.Fatal(err)
 	}
 	f.rows(s, 1)
 	if err := os.Remove(filepath.Join(s.root, s.location(Key{"group", "valid"}))); err != nil {
 		t.Fatal(err)
 	}
-	reply, err := s.Fetch([]Query{{0, "group", "valid"}})
+	reply, err := s.Load([]Query{{"group", "valid"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +273,7 @@ func TestInvalidRangesMissingFilesAndStoppedService(t *testing.T) {
 	}
 	f.rows(s, 0)
 	_ = s.Close()
-	status, err := s.Publish([]Publication{{"group", "stopped", 0, 4}}, file)
+	status, err := s.Store([]StorageEntry{{"group", "stopped", 0, 4}}, file)
 	if err != nil || status[0] != 3 {
 		t.Fatalf("stopped service: %v %v", status, err)
 	}
@@ -276,7 +284,7 @@ func TestRecoveryCleansOnlyItsContainerPartition(t *testing.T) {
 	f := fixture{t, root, filepath.Join(root, "rosetta.db")}
 	a, b := f.open("a"), f.open("b")
 	file := f.file("data")
-	if _, err := a.Publish([]Publication{{"group", "missing", 0, 4}}, file); err != nil {
+	if _, err := a.Store([]StorageEntry{{"group", "missing", 0, 4}}, file); err != nil {
 		t.Fatal(err)
 	}
 	f.rows(a, 1)
@@ -320,11 +328,11 @@ func TestBackpressureDoesNotWaitForDatabaseWriter(t *testing.T) {
 	defer func() { _ = tx.Rollback() }()
 	start := time.Now()
 	for batch := 0; batch < pendingObjects/MaximumEntries; batch++ {
-		entries := make([]Publication, MaximumEntries)
+		entries := make([]StorageEntry, MaximumEntries)
 		for i := range entries {
-			entries[i] = Publication{"group", fmt.Sprintf("key-%d", batch*MaximumEntries+i), 0, 0}
+			entries[i] = StorageEntry{"group", fmt.Sprintf("key-%d", batch*MaximumEntries+i), 0, 0}
 		}
-		status, err := s.Publish(entries, file)
+		status, err := s.Store(entries, file)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -334,14 +342,14 @@ func TestBackpressureDoesNotWaitForDatabaseWriter(t *testing.T) {
 			}
 		}
 	}
-	status, err := s.Publish([]Publication{{"group", "overflow", 0, 0}}, file)
+	status, err := s.Store([]StorageEntry{{"group", "overflow", 0, 0}}, file)
 	if err != nil || status[0] != 2 {
 		t.Fatalf("bounded admission: %v %v", status, err)
 	}
 	if time.Since(start) > 2*time.Second {
 		t.Fatal("API waited for the database writer")
 	}
-	reply, err := s.Fetch([]Query{{0, "group", "key-0"}})
+	reply, err := s.Load([]Query{{"group", "key-0"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,12 +365,12 @@ func TestPurgeReservesScopeUntilFilesAndRowsAreGone(t *testing.T) {
 	a, b := f.open("a"), f.open("b")
 	file := f.file("data")
 	for _, store := range []*Store{a, b} {
-		if _, err := store.Publish([]Publication{{"group", "bundle", 0, 4}}, file); err != nil {
+		if _, err := store.Store([]StorageEntry{{"group", "bundle", 0, 4}}, file); err != nil {
 			t.Fatal(err)
 		}
 		f.rows(store, 1)
 	}
-	snapshot, err := a.Fetch([]Query{{0, "group", "bundle"}})
+	snapshot, err := a.Load([]Query{{"group", "bundle"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +383,7 @@ func TestPurgeReservesScopeUntilFilesAndRowsAreGone(t *testing.T) {
 		t.Fatal("purge broke an already-open file")
 	}
 	f.rows(b, 1)
-	other, err := b.Fetch([]Query{{0, "group", "bundle"}})
+	other, err := b.Load([]Query{{"group", "bundle"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +392,7 @@ func TestPurgeReservesScopeUntilFilesAndRowsAreGone(t *testing.T) {
 		t.Fatal("purge crossed container boundary")
 	}
 	recreated := f.open("a")
-	reply, err := recreated.Fetch([]Query{{1, "group", ""}})
+	reply, err := recreated.Load([]Query{{"group", "bundle"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,11 +419,11 @@ func TestOtherDatabaseWriterDoesNotBlockCacheAPI(t *testing.T) {
 	}
 	file := f.file("pending")
 	start := time.Now()
-	status, err := cache.Publish([]Publication{{"group", "object", 0, 7}}, file)
+	status, err := cache.Store([]StorageEntry{{"group", "object", 0, 7}}, file)
 	if err != nil || status[0] != 0 {
 		t.Fatalf("publish while writer holds WAL: %v %v", status, err)
 	}
-	reply, err := cache.Fetch([]Query{{0, "group", "object"}})
+	reply, err := cache.Load([]Query{{"group", "object"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +462,7 @@ func TestCloseCancelsBlockedPersistenceWithoutDraining(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := f.file("pending")
-	if _, err = cache.Publish([]Publication{{"group", "object", 0, 7}}, file); err != nil {
+	if _, err = cache.Store([]StorageEntry{{"group", "object", 0, 7}}, file); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(10 * time.Millisecond)
@@ -479,11 +487,11 @@ func TestGlobalDiskEvictionPreservesOtherContainerAndOpenFD(t *testing.T) {
 	cache := f.open("old")
 	other := f.open("other")
 	payload := f.file("keep")
-	if _, err := other.Publish([]Publication{{"group", "recent", 0, 4}}, payload); err != nil {
+	if _, err := other.Store([]StorageEntry{{"group", "recent", 0, 4}}, payload); err != nil {
 		t.Fatal(err)
 	}
 	f.rows(other, 1)
-	view, err := cache.Fetch([]Query{{0, "group", "old-000"}})
+	view, err := cache.Load([]Query{{"group", "old-000"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,7 +514,7 @@ func TestGlobalDiskEvictionPreservesOtherContainerAndOpenFD(t *testing.T) {
 	if _, err = view.Files[0].ReadAt(buffer, int64(view.Entries[0].Offset)); err != nil {
 		t.Fatal("eviction broke open FD", err)
 	}
-	recent, err := other.Fetch([]Query{{0, "group", "recent"}})
+	recent, err := other.Load([]Query{{"group", "recent"}})
 	if err != nil {
 		t.Fatal(err)
 	}

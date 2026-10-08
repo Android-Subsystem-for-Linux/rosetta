@@ -29,7 +29,9 @@ flowchart TB
 | 普通文件残留 | O_TMPFILE 支持/不支持、SIGKILL 后锁释放与下次清理、失败 unlink/清理不继续创建；多 Sentry 与 Supervisor 共用 flock，不删除活跃创建、不扫描其他内容；匿名 FD/映射的最终引用释放 |
 | stub 复用 | 同容器PID/引导次数减少，空闲上限1；旧映射/FD/JIT/返回提示/现场不泄漏；死亡不入池；idle仍占组件；Supervisor更替接续active/idle；sentry死亡全部回收；组件压力只退役idle；无Room/Binder复用热路径；PSS稳定 |
 | 启动失败 | Binder 拒收但探测进程存活、死亡、超时、调用者退出、Supervisor 更替；无探测进程/FD/绑定遗留，不把未知失败缓存为降级 |
-| 缓存 FD | isolated 创建 → 原生 D-Bus Publish → pending/disk Fetch；长度、空内容、范围、短读、取消和 64 轮 FD 所有权/泄漏检查 |
+| executor 控制对象 | 一个路径、一个接口上同时提供 Tgkill、DeliverMappingFd、CacheUpdated；启动前完整注册、共用连接下信号/映射延迟；无独立配置对象或旧名别名 |
+| 缓存配置 | 启动时调用 Ledger 获取完整账本，不依赖 Load，反向 CacheUpdated 只应用增量；迟到/重复、连续区间、失步再 Ledger、净变化合并与并发批次；配置无 FD/JSON、目录查询零 RPC |
+| 缓存内容 FD | isolated 创建 → 原生 D-Bus Store → pending/disk Load；长度、空内容、范围、短读、取消和 64 轮 FD 所有权/泄漏检查 |
 | 存储 | 并发、背压、恢复、原子发布、LRU；两个容器相同 group/key 不互相影响；同容器executor再启动命中，删除同名重建为空 |
 | 产品路径 | 新旧系统真实 OCI 启动、fork、tmpfs writev、共享 futex、线程迁移、暂停/恢复、认养、停止/删除 |
 | DBT | 完整现场、ART/Go/信号共存、PIC/重定位、独占语义、HWCAP；局部改码、别名、ISB、异常回译、I-cache、W^X、安全轮询和回收 |

@@ -32,8 +32,9 @@
 | ROSETTA_X64LOADER_DIR → os.Open、adb push 真实 loader 载荷目录、Prepare 测试及宿主资源目录预期 | 删除目录入口，保留 standalone 测试并使用同源 go:embed；APK assets API 另行验证 |
 | 文档中“assets 解包到应用目录”“系统资源只读宿主绑定”等供给描述 | [assets-only 资源契约](runtime-assets.md)，不得以测试/临时/unlink 自动豁免 |
 | rootfs.go 中根 overlay/tmpfs 上层、root 复制写入/副本回退、依赖上层的启动写入和旧测试预期 | rootfs 直接 Gofer；[assets API → 内存 blob/独立 guest 资源 tmpfs](runtime-assets.md)，装载后只读；独立 tmpfs 与 synthetic mountpoint 沿上游，宿主拒绝则失败 |
-| Cache2、Snapshot/Changed/revision、旧Binder/JNA缓存、guest缓存目录 | native D-Bus Fetch/Publish/Remove |
-| 全量JSON checkpoint、格式编号、同步落盘、Fetch复制临时文件 | 不可变多块包、共享DB元数据、后台落盘与原FD |
+| 旧 Cache2、旧 Snapshot/Changed 订阅接口、旧 Binder/JNA 缓存、guest 缓存目录 | native D-Bus Ledger/CacheUpdated 配置同步、Load/Store 内容与辅助 Remove；保留完整账本回复与增量推送的必要次序 |
+| 全量JSON checkpoint、格式编号、同步落盘、Load复制临时文件 | 不可变多块包、共享DB元数据、后台落盘与原FD |
+| 独立 CacheConfiguration 对象/接口方案、旧 SandboxControl 名称/路径 | 统一 ExecutorControl 对象与接口；Tgkill、DeliverMappingFd、CacheUpdated 共用一个控制客户端，无别名 |
 | 独立fdcourier、pipe降级、单字节标记、第三个引导FD | 已有native D-Bus与原mmap顺序 |
 | SourcePage整页快照、全量逐字比较、1ms观察线程、额外内核/MM通知或写入协调 | Box64等级局部一致性与执行端范围失效 |
 | 产品逐调用计时、全局诊断登记/转储 | 独立测量工具；产品仅保留必要执行机制 |

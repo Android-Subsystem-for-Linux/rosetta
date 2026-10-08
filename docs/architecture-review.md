@@ -54,8 +54,8 @@ flowchart LR
 |---|---|
 | 原生协议 | 原 systrap 布局、消息、队列、寄存器、futex；不扩展内核/MM 或写入协调 |
 | 运行资源 | [x64loader assets-only](runtime-assets.md)：运行时 API 读取、独立 guest tmpfs、装载后只读；无宿主解包、目录副本或资源 bind |
-| 缓存 | 按容器隔离，sentry 提供 native D-Bus Fetch/Publish/Remove；Fetch 原内容 FD + offset/length |
-| 内存后端 | 真实 memfd 跨 isolated 写回探测；必要时普通文件 FD + unlink；Publish 使用 ASharedMemory |
+| 缓存 | 按容器隔离；a64shim 调用 Ledger 获取完整账本、接收 Sentry 的 CacheUpdated；内容 Load/Store 与辅助 Remove 由 Sentry 提供；Load 原内容 FD + offset/length；配置同步专题已批准；反向 CacheUpdated 纳入[统一 ExecutorControl](executor-control.md)，与 Tgkill、DeliverMappingFd 共对象共接口 |
+| 内存后端 | 真实 memfd 跨 isolated 写回探测；必要时普通文件 FD + unlink；Store 内容使用 ASharedMemory |
 | 兼容与限制 | 保留 statx/membarrier/零 flags I/O 兼容；TTY 降级暂缓，48TiB MapFixed 不支持，io_uring/nftables 不启用 |
 | 验收 | arm64；全部 255，至少 229 PASS，原 231 项逐项零回退；不做 72 小时验证 |
 

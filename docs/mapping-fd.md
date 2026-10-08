@@ -1,6 +1,6 @@
 # 映射 FD 协议
 
-[总览](target-architecture.md) · [缓存 D-Bus](cache-dbus-protocol.md) · [启动 Binder 探测](startup-memory.md)
+[总览](target-architecture.md) · [统一 ExecutorControl](executor-control.md) · [缓存 D-Bus](cache-dbus-protocol.md) · [启动 Binder 探测](startup-memory.md)
 
 ```mermaid
 sequenceDiagram
@@ -18,11 +18,11 @@ sequenceDiagram
 
 | 项 | 契约 |
 |---|---|
-| 对象 / 接口 | `/com/github/rosetta/Sandbox` / `com.github.rosetta.SandboxControl` |
-| 方法 | `DeliverMappingFd`：输入 `th`，输出 `i`；成功 errno=0 |
-| 中断方法 | `Tgkill`：输入 `iii`（tgid、tid、signo），输出 `i`（errno） |
-| `t` | 原 mmap 参数中的 FD 标识，不增加请求序号 |
-| `h` | D-Bus 库附带的 FD，接收方取得独立所有权 |
+| 对象 / 接口 | `/com/github/rosetta/Executor` / `com.github.rosetta.ExecutorControl` |
+| 统一职责 | 同一个对象、同一个接口提供 Tgkill、DeliverMappingFd、CacheUpdated |
+| 映射方法输入 | source_fd：无符号 64 位整数，原 mmap 参数中的文件描述符标识；fd：Unix 文件描述符，接收方取得独立所有权 |
+| 映射方法返回 | errno：有符号 32 位整数，成功接管为 0 |
+| 中断方法 | Tgkill；tgid/tid/signo 均为有符号 32 位整数，errno 返回值同类型；各字段见[完整参数](executor-control.md) |
 | 串行关系 | 原 syscallThreadMu 保证交付与下一次 mmap 对应 |
 | 接收槽 | 仅一个待用 FD；请求成功或失败均消费对应 FD |
 
@@ -36,7 +36,7 @@ flowchart LR
 
 未知结果不盲重试。原 mmap/munmap/mprotect 的布局、寄存器和 futex 不变；没有独立 courier、单字节标记或第三个引导 FD。AMS 绑定继续管理生命周期。
 
-Tgkill 保留原始参数和 errno，SIGKILL 不等待会终结接收方的回复。此处与缓存共享原生连接，均使用上游公开 godbus/zbus API；不 fork/patch 库。
+Tgkill 保留原始参数和 errno，SIGKILL 不等待会终结接收方的回复。Tgkill、DeliverMappingFd、CacheUpdated 共用同一个 ExecutorControl 对象、接口和原生连接，均使用上游公开 godbus/zbus API；不 fork/patch 库。
 
 验收覆盖缓存流量竞争、交付延迟、错误后的顺序、FD 所有权、EINTR、断线和死亡唤醒。
 

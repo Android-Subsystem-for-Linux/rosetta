@@ -57,8 +57,8 @@ sequenceDiagram
 | 对象 | 后端 |
 |---|---|
 | systrap 共享区、guest/tmpfs MemoryFile | 普通 memfd；真实跨 isolated 探测失败才普通文件 FD + unlink |
-| Publish 内容 | 所有版本 ASharedMemory_create |
-| Fetch | 已有内容 FD + offset/length，不创建共享内存 |
+| Store 内容 | 所有版本 ASharedMemory_create |
+| Load | 已有内容 FD + offset/length，不创建共享内存 |
 
 不通过 NDK 后端、readlink 或 SDK 推断 memfd 能否传入 isolated。
 

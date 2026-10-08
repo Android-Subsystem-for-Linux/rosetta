@@ -30,7 +30,6 @@ const (
 )
 
 type Query struct {
-	Mode       byte
 	Group, Key string
 }
 type Result struct {
@@ -43,27 +42,27 @@ type Entry struct {
 	FD             uint32
 	Offset, Length uint64
 }
-type Publication struct {
+type StorageEntry struct {
 	Group, Key     string
 	Offset, Length uint64
 }
 type Key struct{ Group, Key string }
 
-// FetchResult owns the files until the ordinary D-Bus reply has been sent.
-type FetchResult struct {
+// LoadResult owns the files until the ordinary D-Bus reply has been sent.
+type LoadResult struct {
 	Results []Result
 	Entries []Entry
 	Files   []*os.File
 }
 
-func (r *FetchResult) Close() {
+func (r *LoadResult) Close() {
 	for _, file := range r.Files {
 		_ = file.Close()
 	}
 	r.Files = nil
 }
 
-// One original payload descriptor backs the ranges of a Publish batch.
+// One original payload descriptor backs the ranges of a Store batch.
 type payload struct {
 	mu         sync.Mutex
 	file       *os.File
@@ -153,25 +152,16 @@ func (o *object) persisted() {
 type shard struct {
 	mu      sync.RWMutex
 	objects map[Key]*object
-	groups  map[string]map[Key]*object
 }
 
 func (p *shard) insert(o *object) {
 	p.objects[o.key] = o
-	if p.groups[o.key.Group] == nil {
-		p.groups[o.key.Group] = make(map[Key]*object)
-	}
-	p.groups[o.key.Group][o.key] = o
 }
 func (p *shard) remove(o *object) {
 	if p.objects[o.key] != o {
 		return
 	}
 	delete(p.objects, o.key)
-	delete(p.groups[o.key.Group], o.key)
-	if len(p.groups[o.key.Group]) == 0 {
-		delete(p.groups, o.key.Group)
-	}
 }
 
 type task struct {
@@ -188,6 +178,11 @@ type Store struct {
 	cancel                         context.CancelFunc
 	done                           chan struct{}
 	closeOnce                      sync.Once
+	directoryMu                    sync.Mutex
+	directory                      map[Key]uint64
+	revision                       uint64
+	available                      bool
+	feeds                          map[*Feed]struct{}
 }
 
 // Open uses the existing rosetta.db with a sentry-owned connection.
@@ -207,10 +202,10 @@ func Open(dbPath, cacheRoot, container string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Store{container: container, root: filepath.Join(cacheRoot, "native-cache"), db: db,
-		tasks: make(chan task, pendingObjects), ctx: ctx, cancel: cancel, done: make(chan struct{})}
+		tasks: make(chan task, pendingObjects), ctx: ctx, cancel: cancel, done: make(chan struct{}),
+		directory: make(map[Key]uint64), revision: 1, available: true, feeds: make(map[*Feed]struct{})}
 	for i := range s.shards {
 		s.shards[i].objects = make(map[Key]*object)
-		s.shards[i].groups = make(map[string]map[Key]*object)
 	}
 	for _, statement := range []string{
 		"CREATE TABLE IF NOT EXISTS native_cache_objects (container_id TEXT NOT NULL, group_key TEXT NOT NULL, object_key TEXT NOT NULL, relative_path TEXT NOT NULL, byte_size INTEGER NOT NULL CHECK(byte_size >= 0), last_access_ms INTEGER NOT NULL, PRIMARY KEY(container_id, group_key, object_key))",
@@ -258,6 +253,7 @@ func (s *Store) recover() error {
 		o.access.Store(access)
 		o.flushed.Store(access)
 		s.partition(o.key).insert(o)
+		s.directory[o.key] = o.length
 	}
 	return rows.Err()
 }
@@ -265,9 +261,9 @@ func (s *Store) validKey(key Key) bool {
 	return len(key.Group) > 0 && len(key.Group) <= 4096 && len(key.Key) > 0 && len(key.Key) <= 4096
 }
 
-// Publish borrows an immutable file. Accepted ranges are immediately readable
+// Store borrows an immutable file. Accepted ranges are immediately readable
 // from its original FD; persistence never blocks the caller on disk or SQL.
-func (s *Store) Publish(entries []Publication, file *os.File) ([]byte, error) {
+func (s *Store) Store(entries []StorageEntry, file *os.File) ([]byte, error) {
 	if len(entries) > MaximumEntries {
 		return nil, errors.New("cache: too many publications")
 	}
@@ -330,6 +326,7 @@ func (s *Store) Publish(entries []Publication, file *os.File) ([]byte, error) {
 		select {
 		case s.tasks <- task{object: o}:
 			part.insert(o)
+			s.changed(o.key, o.length, true)
 		default:
 			o.retire()
 			s.reservedObjects.Add(-1)
@@ -340,76 +337,53 @@ func (s *Store) Publish(entries []Publication, file *os.File) ([]byte, error) {
 	}
 	return result, nil
 }
-func (s *Store) Fetch(queries []Query) (*FetchResult, error) {
+func (s *Store) Load(queries []Query) (*LoadResult, error) {
 	if len(queries) > MaximumEntries {
 		return nil, errors.New("cache: too many queries")
 	}
 	for _, query := range queries {
-		if query.Mode > 1 || query.Group == "" || len(query.Group) > 4096 ||
-			(query.Mode == 1 && query.Key != "") || (query.Mode == 0 && !s.validKey(Key{query.Group, query.Key})) {
+		if !s.validKey(Key(query)) {
 			return nil, errors.New("cache: invalid query")
 		}
 	}
-	reply := &FetchResult{Results: make([]Result, len(queries)), Entries: []Entry{}, Files: []*os.File{}}
+	reply := &LoadResult{Results: make([]Result, len(queries)), Entries: []Entry{}, Files: []*os.File{}}
 	var bytes uint64
 	for i, query := range queries {
 		if s.ctx.Err() != nil {
 			reply.Results[i].Status = 3
 			continue
 		}
-		candidates := []*object{}
-		if query.Mode == 0 {
-			part := s.partition(Key{query.Group, query.Key})
-			part.mu.RLock()
-			if o := part.objects[Key{query.Group, query.Key}]; o != nil {
-				candidates = append(candidates, o)
-			}
-			part.mu.RUnlock()
-		} else {
-			for n := range s.shards {
-				part := &s.shards[n]
-				part.mu.RLock()
-				for _, o := range part.groups[query.Group] {
-					candidates = append(candidates, o)
-					if len(candidates) > MaximumEntries {
-						break
-					}
-				}
-				part.mu.RUnlock()
-				if len(candidates) > MaximumEntries {
-					break
-				}
-			}
-		}
+		key := Key(query)
+		part := s.partition(key)
+		part.mu.RLock()
+		o := part.objects[key]
+		part.mu.RUnlock()
 		reply.Results[i].Status = 1
-		for _, o := range candidates {
-			if len(reply.Entries) == MaximumEntries || o.length > MaximumBytes-bytes {
-				if query.Mode == 1 {
-					reply.Results[i].Status = 2
-				} else {
-					reply.Results[i].Status = 3
-				}
-				break
-			}
-			file, offset, capacity, err := o.snapshot(s.root)
-			if err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					_, _ = s.Remove([]Key{o.key})
-				}
-				continue
-			}
-			if offset > capacity || o.length > capacity-offset {
-				_ = file.Close()
-				_, _ = s.Remove([]Key{o.key})
-				continue
-			}
-			reply.Entries = append(reply.Entries, Entry{uint32(i), o.key.Group, o.key.Key, uint32(len(reply.Files)), offset, o.length})
-			reply.Files = append(reply.Files, file)
-			reply.Results[i].Count++
-			reply.Results[i].Status = 0
-			bytes += o.length
-			o.access.Store(time.Now().UnixMilli())
+		if o == nil {
+			continue
 		}
+		if len(reply.Entries) == MaximumEntries || o.length > MaximumBytes-bytes {
+			reply.Results[i].Status = 3
+			continue
+		}
+		file, offset, capacity, err := o.snapshot(s.root)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				s.removeMissing(o)
+			}
+			continue
+		}
+		if offset > capacity || o.length > capacity-offset {
+			_ = file.Close()
+			s.removeMissing(o)
+			continue
+		}
+		reply.Entries = append(reply.Entries, Entry{uint32(i), o.key.Group, o.key.Key,
+			uint32(len(reply.Files)), offset, o.length})
+		reply.Files = append(reply.Files, file)
+		reply.Results[i] = Result{Status: 0, Count: 1}
+		bytes += o.length
+		o.access.Store(time.Now().UnixMilli())
 	}
 	return reply, nil
 }
@@ -440,6 +414,7 @@ func (s *Store) Remove(keys []Key) ([]byte, error) {
 		select {
 		case s.tasks <- task{object: o, remove: true}:
 			part.remove(o)
+			s.changed(o.key, 0, false)
 			o.retire()
 		default:
 			result[i] = 2
@@ -487,9 +462,27 @@ func (s *Store) materialize(o *object) error {
 func (s *Store) forget(o *object) {
 	part := s.partition(o.key)
 	part.mu.Lock()
-	part.remove(o)
+	if part.objects[o.key] == o {
+		part.remove(o)
+		s.changed(o.key, 0, false)
+	}
 	part.mu.Unlock()
 	o.retire()
+}
+func (s *Store) removeMissing(o *object) {
+	part := s.partition(o.key)
+	part.mu.Lock()
+	defer part.mu.Unlock()
+	if part.objects[o.key] != o || s.ctx.Err() != nil {
+		return
+	}
+	select {
+	case s.tasks <- task{object: o, remove: true}:
+		part.remove(o)
+		s.changed(o.key, 0, false)
+		o.retire()
+	default:
+	}
 }
 func (s *Store) commit(batch []task) {
 	for start := 0; start < len(batch); {
@@ -708,7 +701,7 @@ func (s *Store) run() {
 				select {
 				case next := <-s.tasks:
 					if bytes+next.object.length > MaximumBytes {
-						// Keep queue order, including Remove -> Publish of the
+						// Keep queue order, including Remove -> Store of the
 						// same key, while limiting each physical write batch.
 						s.commit(batch)
 						batch = nil
@@ -778,6 +771,13 @@ func (s *Store) Close() error {
 func (s *Store) halt() {
 	s.closeOnce.Do(func() {
 		s.cancel()
+		s.directoryMu.Lock()
+		s.available = false
+		s.revision++
+		for feed := range s.feeds {
+			feed.notify()
+		}
+		s.directoryMu.Unlock()
 		<-s.done
 		for i := range s.shards {
 			part := &s.shards[i]
@@ -786,7 +786,6 @@ func (s *Store) halt() {
 				o.retire()
 			}
 			clear(part.objects)
-			clear(part.groups)
 			part.mu.Unlock()
 		}
 	})
@@ -817,4 +816,48 @@ func (s *Store) Purge() error {
 		}
 	}
 	return os.RemoveAll(filepath.Join(s.root, fmt.Sprintf("%x", sha256.Sum256([]byte(s.container)))))
+}
+
+// Ledger captures a complete in-memory directory; it does no file or SQL I/O.
+func (s *Store) Ledger() Ledger {
+	s.directoryMu.Lock()
+	defer s.directoryMu.Unlock()
+	return s.ledger()
+}
+func (s *Store) ledger() Ledger {
+	entries := make([]DirectoryEntry, 0, len(s.directory))
+	for key, length := range s.directory {
+		entries = append(entries, DirectoryEntry{key.Group, key.Key, length})
+	}
+	return Ledger{s.revision, s.available, entries}
+}
+
+// changed runs before releasing the object's shard lock. A captured directory
+// can therefore be used immediately by Load, without seeing half an insertion.
+func (s *Store) changed(key Key, length uint64, present bool) {
+	s.directoryMu.Lock()
+	defer s.directoryMu.Unlock()
+	if present {
+		s.directory[key] = length
+	} else {
+		delete(s.directory, key)
+	}
+	s.revision++
+	for feed := range s.feeds {
+		original, existed := feed.baseline[key]
+		if present == existed && (!present || original == length) {
+			delete(feed.changes, key)
+		} else {
+			feed.changes[key] = directoryChange{length, present}
+		}
+		feed.notify()
+	}
+}
+func (s *Store) NewFeed() *Feed {
+	s.directoryMu.Lock()
+	defer s.directoryMu.Unlock()
+	feed := &Feed{store: s, wake: make(chan struct{}, 1),
+		baseline: make(map[Key]uint64), changes: make(map[Key]directoryChange)}
+	s.feeds[feed] = struct{}{}
+	return feed
 }

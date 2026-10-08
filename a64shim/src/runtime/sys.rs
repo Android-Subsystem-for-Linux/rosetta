@@ -625,6 +625,7 @@ struct ControlHandshake {
 }
 
 pub struct ControlRuntime {
+    ledger: std::sync::Arc<super::cache::Ledger>,
     socket: OwnedFd,
     state: std::sync::Arc<ControlHandshake>,
     stopping: std::sync::Arc<core::sync::atomic::AtomicBool>,
@@ -645,11 +646,13 @@ impl ControlRuntime {
         let stopping = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
         let ready = std::sync::Arc::clone(&state);
         let stop = std::sync::Arc::clone(&stopping);
+        let ledger = std::sync::Arc::new(super::cache::Ledger::default());
+        let directory = std::sync::Arc::clone(&ledger);
         let join = std::thread::Builder::new()
             .name("a64-control".into())
             .spawn(move || {
                 futures_lite::future::block_on(async {
-                    let server = ControlServer::start(fd, trusted_uid, mappings).await;
+                    let server = ControlServer::start(fd, trusted_uid, mappings, directory).await;
                     *ready.result.lock().expect("控制握手锁损坏") = Some(
                         server
                             .as_ref()
@@ -666,6 +669,7 @@ impl ControlRuntime {
                 });
             })?;
         Ok(Self {
+            ledger,
             socket,
             state,
             stopping,
@@ -691,6 +695,9 @@ impl ControlRuntime {
 
     pub fn connection(&self) -> Option<Result<zbus::Connection, String>> {
         self.state.result.lock().expect("控制握手锁损坏").clone()
+    }
+    pub fn ledger(&self) -> std::sync::Arc<super::cache::Ledger> {
+        std::sync::Arc::clone(&self.ledger)
     }
 
     pub fn stop(&self) {
@@ -718,6 +725,7 @@ impl ControlServer {
         fd: OwnedFd,
         trusted_uid: u32,
         mappings: std::sync::Arc<MappingDelivery>,
+        ledger: std::sync::Arc<super::cache::Ledger>,
     ) -> io::Result<Self> {
         let credentials = rustix::net::sockopt::socket_peercred(&fd)?;
         if credentials.uid.as_raw() != trusted_uid {
@@ -730,7 +738,10 @@ impl ControlServer {
             .p2p()
             .auth_mechanism(zbus::AuthMechanism::External)
             .max_queued(32)
-            .serve_at("/com/github/rosetta/Sandbox", SandboxControl { mappings })
+            .serve_at(
+                "/com/github/rosetta/Executor",
+                ExecutorControl { mappings, ledger },
+            )
             .map_err(io::Error::other)?;
         let connection = futures_lite::future::race(
             async { builder.build().await.map_err(io::Error::other) },
@@ -750,14 +761,39 @@ impl ControlServer {
     pub async fn close(self) -> io::Result<()> {
         self.connection.close().await.map_err(io::Error::other)
     }
+    #[cfg(feature = "probe")]
+    pub fn ledger_on(
+        connection: &zbus::Connection,
+    ) -> io::Result<std::sync::Arc<super::cache::Ledger>> {
+        futures_lite::future::block_on(async {
+            let interface = connection
+                .object_server()
+                .interface::<_, ExecutorControl>("/com/github/rosetta/Executor")
+                .await
+                .map_err(io::Error::other)?;
+            Ok(std::sync::Arc::clone(&interface.get().await.ledger))
+        })
+    }
 }
 
-struct SandboxControl {
+struct ExecutorControl {
     mappings: std::sync::Arc<MappingDelivery>,
+    ledger: std::sync::Arc<super::cache::Ledger>,
 }
 
-#[zbus::interface(name = "com.github.rosetta.SandboxControl")]
-impl SandboxControl {
+#[zbus::interface(name = "com.github.rosetta.ExecutorControl")]
+impl ExecutorControl {
+    fn cache_updated(
+        &self,
+        base_revision: u64,
+        revision: u64,
+        available: bool,
+        upsert: Vec<(String, String, u64)>,
+        removed: Vec<(String, String)>,
+    ) -> Result<u64, super::cache::LedgerError> {
+        self.ledger
+            .updated(base_revision, revision, available, upsert, removed)
+    }
     fn deliver_mapping_fd(&self, identity: u64, file: zbus::zvariant::OwnedFd) -> i32 {
         self.mappings.offer(identity, file.into())
     }

@@ -22,7 +22,8 @@ flowchart TB
 | AIDL/能力 | [接口方向与方法](aidl-architecture.md)、[参数/返回类型](aidl-types.md)、[身份边界](process-boundaries.md) |
 | 共享FD | [一次性probe](startup-memory.md)、[各类内存文件与降级](memory-files.md)、[命名残留专项 review](memory-file-cleanup-review.md)、[原映射FD协议](mapping-fd.md) |
 | DBT | [执行/调度](dbt-execution.md)、[一致性/发布](dbt-consistency.md)、[优化/性能目标](dbt-optimization.md)、[指令翻译优化](dbt-translation-review.md)、[源码与汇编证据](dbt-translation-sources.md) |
-| 缓存 | [D-Bus契约](cache-dbus-protocol.md)、[XML assets 供给](assets-layout.md)、[FD生命周期](cache-fd.md)、[存储/schema](cache-storage.md) |
+| executor 原生控制 | [统一对象/接口与三个方法](executor-control.md)、[映射交付顺序](mapping-fd.md) |
+| 缓存 | [D-Bus契约](cache-dbus-protocol.md)、[Ledger/CacheUpdated 配置同步与 Load/Store 内容（已批准）](cache-configuration-review.md)、[XML assets 供给](assets-layout.md)、[FD生命周期](cache-fd.md)、[存储/schema](cache-storage.md) |
 | 外部资源 | [统一 Resources / ResourceManager / XML / 文本配置](assets-layout.md)，运行时 API 读取，不内联 Go |
 | 运行资源 | [x64loader assets-only 供给 / 只读 tmpfs / 测试冲突](runtime-assets.md)，统一纳入本轮总 review，不作为其他重构的附带变更 |
 | 宿主适配 | [statx/membarrier/I/O](host-compatibility.md)、[systrap接入约束](systrap-audit.md) |
