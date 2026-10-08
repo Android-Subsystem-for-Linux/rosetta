@@ -63,7 +63,8 @@ impl ContextCache {
             }
             previous = old;
         }
-        self.replacement.store(0, Ordering::Relaxed);
+        // 下一次生成码补填从首槽开始，避免冷入口占据最短命中路径。
+        self.replacement.store((WAYS - 1) as u64, Ordering::Relaxed);
     }
     pub fn clear(&self) {
         self.replacement.store(0, Ordering::Relaxed);

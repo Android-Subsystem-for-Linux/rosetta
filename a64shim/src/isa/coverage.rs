@@ -145,3 +145,26 @@ fn exposed_address_shapes_are_decoded_and_compiled() {
         .unwrap_or_else(|error| panic!("发射失败: {label} {word:08x}: {error}"));
     }
 }
+#[test]
+fn write_effects_distinguish_sources_flags_status_and_writeback() {
+    for (word, registers, sp) in [
+        (0x91002040, 1 << 0, false),              // add x0,x2,#8
+        (0x8b010120, 1 << 0, false),              // add x0,x9,x1
+        (0xf100005f, 0, false),                   // cmp x2,#0
+        (0xaa1003e0, 1 << 0, false),              // mov x0,x16
+        (0xf9400043, 1 << 3, false),              // ldr x3,[x2]
+        (0xf9000043, 0, false),                   // str x3,[x2]
+        (0xc8047c43, 1 << 4, false),              // stxr w4,x3,[x2]
+        (0xf8408443, (1 << 2) | (1 << 3), false), // ldr x3,[x2],#8
+        (0xf80087e3, 0, true),                    // str x3,[sp],#8
+        (0x910043ff, 0, true),                    // add sp,sp,#16
+        (0x910003e0, 1 << 0, false),              // mov x0,sp
+        (0xd61f0120, 0, false),                   // br x9
+        (0xd63f0120, 1 << 30, false),             // blr x9
+        (0xd51b4210, 0, false),                   // msr nzcv,x16
+    ] {
+        let decoded = super::decode(word, 0x10000);
+        assert_eq!(decoded.writes.bits(), registers, "{word:08x}");
+        assert_eq!(decoded.writes_sp, sp, "{word:08x}");
+    }
+}

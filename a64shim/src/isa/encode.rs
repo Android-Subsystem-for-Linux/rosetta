@@ -180,6 +180,7 @@ impl Encoder {
         let displacement = offset as i32;
         dynasm!(self.code; .arch aarch64; ldp X(a), X(b), [X(n), displacement]);
     }
+
     pub fn shift_right(&mut self, rd: Reg, rn: Reg, amount: u32) {
         let d = rd.index();
         let n = rn.index();
@@ -251,6 +252,13 @@ impl Encoder {
         let t = rt.index();
         let n = rn.index();
         dynasm!(self.code; .arch aarch64; ldr X(t), [XSP(n), offset]);
+    }
+
+    pub fn load64_indexed(&mut self, rt: Reg, base: Reg, index: Reg) {
+        let t = rt.index();
+        let n = base.index();
+        let m = index.index();
+        dynasm!(self.code; .arch aarch64; ldr X(t), [X(n), X(m)]);
     }
 
     pub fn store64(&mut self, rt: Reg, rn: Base, offset: u32) {

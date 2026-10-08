@@ -1,6 +1,6 @@
 # DBT 性能目标与优化
 
-[执行](dbt-execution.md) · [一致性](dbt-consistency.md) · [验收](acceptance.md)
+[执行](dbt-execution.md) · [一致性](dbt-consistency.md) · [验收](acceptance.md) · [指令翻译优化](dbt-translation-review.md) · [源码与汇编证据](dbt-translation-sources.md)
 
 **优化热路径指令与依赖链，缓存只帮助冷译/装载。近原生是特定热核目标，不能扩展为所有程序承诺。**
 

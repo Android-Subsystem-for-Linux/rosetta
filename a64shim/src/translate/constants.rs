@@ -112,7 +112,7 @@ fn set(facts: &mut Facts, reg: Reg, value: Option<Known>) {
 }
 fn forget_touched(facts: &mut Facts, instruction: &Decoded) {
     for (index, value) in facts.iter_mut().enumerate() {
-        if instruction.touches.contains(Reg::new(index as u8).unwrap()) {
+        if instruction.writes.contains(Reg::new(index as u8).unwrap()) {
             *value = None;
         }
     }

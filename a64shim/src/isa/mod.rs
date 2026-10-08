@@ -217,8 +217,96 @@ pub struct Decoded {
     /// 保守触碰集合:分配器必须同时排除读和写,不依赖别名助记符。
     pub touches: RegSet,
     pub touches_sp: bool,
+    /// 精确识别的写集合；未知形状保守地视全部触碰值为可能写入。
+    pub writes: RegSet,
+    pub writes_sp: bool,
     pub vector: bool,
     pub instruction: Option<Instruction>,
+}
+
+impl Decoded {
+    /// 只吸收无偏移、无写回的 LDR Xn,[Xn]；不改变 SP/原子/向量语义。
+    pub fn is_pointer_chase(&self) -> bool {
+        self.word & 0xffff_fc00 == 0xf940_0000
+            && self.word & 31 == (self.word >> 5) & 31
+            && self.word & 31 != 31
+            && matches!(self.action, Action::Memory(memory)
+                if memory.atomic == Atomic::None && memory.writeback == Writeback::None)
+    }
+    fn write_effects(&self) -> (RegSet, bool) {
+        let mut writes = RegSet::default();
+        let mut sp = false;
+        let mut destination = |operand: Operand| match operand {
+            Operand::Register(_, n) => writes.insert(reg(n as u32)),
+            Operand::RegisterOrSP(_, 31) => sp = true,
+            Operand::RegisterOrSP(_, n) => writes.insert(reg(n as u32)),
+            Operand::RegisterPair(_, n) => {
+                writes.insert(reg(n as u32));
+                writes.insert(reg(n as u32 + 1));
+            }
+            _ => {}
+        };
+        match self.action {
+            Action::Branch(branch) => {
+                if matches!(
+                    branch,
+                    Branch::Direct { link: true, .. }
+                        | Branch::Indirect { link: true, .. }
+                        | Branch::Authenticated { link: true, .. }
+                ) {
+                    writes.insert(Reg::LR);
+                }
+            }
+            Action::PcRelative { rd, .. } | Action::TpidrRead(rd) | Action::TpidrReadOnly(rd) => {
+                writes.insert(rd)
+            }
+            Action::Literal { rt, vector, .. } => {
+                if !vector {
+                    writes.insert(rt);
+                }
+            }
+            Action::Hint
+            | Action::InvertCarry
+            | Action::InstructionSync
+            | Action::TpidrWrite(_)
+            | Action::Cache { .. } => {}
+            Action::Memory(memory) => {
+                if memory.atomic == Atomic::ReadModifyWrite {
+                    return (self.touches, self.touches_sp);
+                }
+                if memory.atomic == Atomic::StoreExclusive {
+                    destination(self.instruction.as_ref().expect("访存已解码").operands[0]);
+                } else if !memory.write {
+                    writes = memory.data_regs;
+                }
+                if memory.writeback != Writeback::None {
+                    match memory.base {
+                        Base::Gpr(base) => writes.insert(base),
+                        Base::Sp => sp = true,
+                    }
+                }
+            }
+            Action::Verbatim | Action::StackArithmetic => {
+                let instruction = self.instruction.as_ref().expect("直通已解码");
+                let word = self.word;
+                let integer_destination =
+                    matches!(
+                        word & 0x1f80_0000,
+                        0x1100_0000 | 0x1200_0000 | 0x1280_0000 | 0x1300_0000 | 0x1380_0000
+                    ) || matches!(word & 0x1f00_0000, 0x0a00_0000 | 0x0b00_0000 | 0x1b00_0000)
+                        || matches!(word & 0x1fe0_0000, 0x1a00_0000 | 0x1a80_0000 | 0x1ac0_0000);
+                if instruction.opcode == Opcode::MSR || word & 0x1fe0_0000 == 0x1a40_0000 {
+                    // MSR 与条件比较读取 GPR，只写系统状态/NZCV。
+                } else if integer_destination || instruction.opcode == Opcode::MRS {
+                    destination(instruction.operands[0]);
+                } else {
+                    return (self.touches, self.touches_sp);
+                }
+            }
+            _ => return (self.touches, self.touches_sp),
+        }
+        (writes, sp)
+    }
 }
 
 fn reg(bits: u32) -> Reg {
@@ -317,6 +405,8 @@ pub fn decode(word: u32, pc: u64) -> Decoded {
         action: Action::Reject(Reject::Unallocated),
         touches: RegSet::default(),
         touches_sp: false,
+        writes: RegSet::default(),
+        writes_sp: false,
         vector: false,
         instruction: None,
     };
@@ -395,6 +485,7 @@ pub fn decode(word: u32, pc: u64) -> Decoded {
         _ => {}
     }
     result.instruction = Some(instruction);
+    (result.writes, result.writes_sp) = result.write_effects();
     result
 }
 

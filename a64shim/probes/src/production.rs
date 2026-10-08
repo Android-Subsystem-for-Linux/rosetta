@@ -691,6 +691,112 @@ impl Harness {
         Ok(())
     }
 
+    fn check_translation_optimizations(&self, original: &GuestImage) -> Result<(), String> {
+        for reg in [5usize, 16, 17, 28] {
+            let mut words = vec![0xd503201f; 9];
+            words[..3].copy_from_slice(&[
+                0x10000100 | reg as u32,
+                0x8b010000 | ((reg as u32) << 5),
+                0xd61f0000 | ((reg as u32) << 5),
+            ]);
+            words[8] = 0xd4000001;
+            self.code(&words)?;
+            let mut expected = original.clone();
+            expected.regs[reg] = CODE + 32;
+            expected.regs[0] = CODE + 32 + original.regs[1];
+            expected.pc = CODE + 36;
+            let (state, actual, _) = self.run(original);
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err(format!(
+                    "已知 BR x{reg}: {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+        }
+        let value = 0x8877665544332211u64;
+        self.file
+            .write_all_at(&value.to_le_bytes(), DATA_FILE + 256)
+            .map_err(|error| error.to_string())?;
+        self.code(&[0xf9400043, 0x91002040, 0xf9400044, 0xd4000001])?;
+        let mut input = original.clone();
+        input.regs[2] = DATA + 256;
+        let mut expected = input.clone();
+        expected.regs[0] = DATA + 264;
+        expected.regs[3] = value;
+        expected.regs[4] = value;
+        expected.pc = CODE + 16;
+        let (state, actual, _) = self.run(&input);
+        if state != SYSCALL || actual.regs != expected.regs || !actual.can_resume_same(&expected) {
+            return Err(format!(
+                "只读基址: {}",
+                image_difference(&actual, &expected)
+            ));
+        }
+        self.code(&[0xaa1003e0, 0xaa1103e1, 0xaa1c03e2, 0xd4000001])?;
+        let mut expected = original.clone();
+        for (destination, source) in [(0, 16), (1, 17), (2, 28)] {
+            expected.regs[destination] = original.regs[source];
+        }
+        expected.pc = CODE + 16;
+        let (state, actual, _) = self.run(original);
+        if state != SYSCALL || actual.regs != expected.regs || !actual.can_resume_same(&expected) {
+            return Err(format!(
+                "只读引擎寄存器: {}",
+                image_difference(&actual, &expected)
+            ));
+        }
+        for offset in [256u64, 264, 272] {
+            let next = DATA + if offset == 272 { 256 } else { offset + 8 };
+            self.file
+                .write_all_at(&next.to_le_bytes(), DATA_FILE + offset)
+                .map_err(|error| error.to_string())?;
+        }
+        for reg in [2usize, 16, 17, 28] {
+            self.code(&[
+                0xf9400000 | ((reg as u32) << 5) | reg as u32,
+                0x91000400,
+                0xf1000421,
+                0x54ffffa1,
+                0xd4000001,
+            ])?;
+            let mut input = original.clone();
+            input.regs[0] = 0;
+            input.regs[1] = 6;
+            input.regs[reg] = DATA + 256;
+            let mut expected = input.clone();
+            expected.regs[0] = 6;
+            expected.regs[1] = 0;
+            expected.pstate = (expected.pstate & !0xf0000000) | 0x60000000;
+            expected.pc = CODE + 20;
+            let (state, actual, _) = self.run(&input);
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err(format!(
+                    "硬件寻址 x{reg} 循环: {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+            input.regs[reg] = DATA + 4096;
+            let (state, actual, info) = self.run(&input);
+            if state != FAULT
+                || actual.regs != input.regs
+                || !actual.can_resume_same(&input)
+                || u64::from_ne_bytes(info[16..24].try_into().unwrap()) != DATA + 4096
+            {
+                return Err(format!(
+                    "硬件寻址 x{reg} 故障: {}",
+                    image_difference(&actual, &input)
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn check_instruction_sync(
         &self,
         original: &GuestImage,
@@ -1324,9 +1430,8 @@ impl CachePerformance {
             "indirect_dynamic4",
             "call_return",
         ] {
-            let calibration = Self::sample(connection, kernel, 1_000_000, false)?;
-            let iterations = (1_000_000u128 * 150_000_000 / calibration.max(1) as u128)
-                .clamp(1_000_000, 200_000_000) as u64;
+            // 固定工作量，版本间 A/B 不由各自校准速度改变输入规模。
+            let iterations = 40_000_000;
             for pair in 0..16 {
                 let (off_ns, on_ns) = if pair & 1 == 0 {
                     (
@@ -1435,6 +1540,8 @@ pub fn run_with_writer(
     harness.check_general_exclusive(&original)?;
     log::info!("check=indirect_fetch_faults");
     harness.check_indirect_fetch_faults(&original)?;
+    log::info!("check=translation_optimizations");
+    harness.check_translation_optimizations(&original)?;
     log::info!("check=full_state");
     harness.code(&[0xd4000001])?;
     let (state, image, _) = harness.run(&original);
@@ -1607,7 +1714,7 @@ pub fn run_with_writer(
     }
     let stop_ns = harness.check_stop_running(&original)?;
     Ok(format!(
-        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"guest_code_store\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"indirect_fetch_faults\",\"full_state\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
+        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"guest_code_store\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"indirect_fetch_faults\",\"translation_optimizations\",\"full_state\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
         harness.engine.ready().capacity,
         harness.engine.probe_publication_mode(),
         differential.cases,

@@ -231,16 +231,47 @@ fn compile_impl(
     let mut vector_dirty = false;
     let region = source_region(pc, words);
     let length = region.length;
+    let track_targets = !region.exclusive
+        && matches!(
+            isa::decode(words[length - 1], pc.0 + (length - 1) as u64 * 4).action,
+            Action::Branch(Branch::Indirect {
+                link: false,
+                returning: false,
+                ..
+            })
+        );
+    let mut facts = [None; 31];
     for (index, word) in words[..length].iter().enumerate() {
         if !region.reachable.contains(&index) {
             continue;
         }
         let mut instruction = isa::decode(*word, pc.0 + index as u64 * 4);
-        if let Some(target) = region.resolved.get(&index) {
+        let known_target = if region.exclusive {
+            region.resolved.get(&index).copied()
+        } else if track_targets
+            && let Action::Branch(Branch::Indirect {
+                reg,
+                link: false,
+                returning: false,
+            }) = instruction.action
+        {
+            facts
+                .get(reg.index() as usize)
+                .copied()
+                .flatten()
+                .filter(|known: &super::constants::Known| known.relative && known.value & 3 == 0)
+                .map(|known| known.value)
+        } else {
+            None
+        };
+        if let Some(target) = known_target {
             instruction.action = Action::Branch(Branch::Direct {
-                target: *target,
+                target,
                 link: false,
             });
+        }
+        if track_targets {
+            facts = super::constants::transfer(facts, &instruction);
         }
         touches = touches.union(instruction.touches);
         vector_dirty |= instruction.vector;
@@ -448,6 +479,7 @@ fn is_self_loop(pc: GuestPc, instructions: &[Decoded]) -> bool {
 /// 私有槽,块尾恢复;没有用到引擎寄存器的块不产生保存/恢复指令。
 #[derive(Clone)]
 struct Aliases {
+    writes: RegSet,
     map: [Reg; 32],
     pairs: Vec<(Reg, Reg)>,
     tls: Option<Reg>,
@@ -531,7 +563,12 @@ impl Aliases {
         } else {
             None
         };
-        let window = if exclusive {
+        let chase = cache_exclusive
+            && instructions.first().is_some_and(|first| {
+                is_self_loop(GuestPc(first.pc), instructions)
+                    && instructions.iter().any(Decoded::is_pointer_chase)
+            });
+        let window = if exclusive || chase {
             Some(ValueLocation::Hardware(
                 available.pop().ok_or(CompileError::Registers)?,
             ))
@@ -539,6 +576,11 @@ impl Aliases {
             None
         };
         Ok(Self {
+            writes: instructions
+                .iter()
+                .fold(RegSet::default(), |writes, instruction| {
+                    writes.union(instruction.writes)
+                }),
             map,
             pairs,
             tls,
@@ -576,6 +618,9 @@ impl Aliases {
             .collect();
         let vectors: [u8; 4] = available.try_into().map_err(|_| CompileError::Registers)?;
         Ok(Self {
+            writes: instructions.iter().fold(RegSet::default(), |writes, instruction| {
+                writes.union(instruction.writes)
+            }),
             map: rename::identity(),
             pairs: Vec::new(),
             tls: None,
@@ -698,7 +743,9 @@ impl Aliases {
                 } else {
                     crate::abi::TPIDR_OFFSET as u32
                 };
-                code.store64(Reg::X17, Base::Gpr(ANCHOR), offset);
+                if index == 3 || self.writes.contains(ENGINE_REGS[index]) {
+                    code.store64(Reg::X17, Base::Gpr(ANCHOR), offset);
+                }
                 code.load_vector(vector, ANCHOR, tlb::VECTOR_SPILLS + index as u32 * 16);
             }
             return;
@@ -709,7 +756,9 @@ impl Aliases {
         }
         for (guest, native) in &self.pairs {
             if ENGINE_REGS.contains(guest) {
-                code.store64(*native, Base::Gpr(ANCHOR), tlb::home(guest.index()));
+                if self.writes.contains(*guest) {
+                    code.store64(*native, Base::Gpr(ANCHOR), tlb::home(guest.index()));
+                }
             } else {
                 code.mov(*guest, *native);
             }
@@ -1073,20 +1122,34 @@ impl Compiler {
     fn instruction(&mut self, instruction: &Decoded) -> Result<(), CompileError> {
         match instruction.action {
             Action::Memory(memory) => {
-                if memory.base != Base::Sp {
-                    self.pin(memory.base);
-                }
-                // 原指令保留 native 基址的写回,随后只更新一次逻辑基址。
-                let word = rename::rename(instruction.word, &self.aliases.map)?;
-                // SP 保持真实窗口地址,原生 Rn=SP 保留硬件对齐和写回
-                // 语义;普通 GPR 才替换成地址钉。
-                let word = if memory.base == Base::Sp {
-                    word
+                let indexed = instruction.is_pointer_chase()
+                    && matches!(self.aliases.window, Some(ValueLocation::Hardware(_)));
+                let start = if indexed {
+                    let Some(ValueLocation::Hardware(window)) = self.aliases.window else {
+                        unreachable!()
+                    };
+                    let Base::Gpr(base) = memory.base else {
+                        unreachable!()
+                    };
+                    let start = self.code.offset();
+                    let base = self.aliases.reg(base);
+                    self.code.load64_indexed(base, window, base);
+                    start
                 } else {
-                    (word & !(31 << 5)) | (Reg::X16.bits() << 5)
+                    if memory.base != Base::Sp {
+                        self.pin(memory.base);
+                    }
+                    // 原指令保留 native 基址的写回，SP 保留硬件对齐语义。
+                    let word = rename::rename(instruction.word, &self.aliases.map)?;
+                    let word = if memory.base == Base::Sp {
+                        word
+                    } else {
+                        (word & !(31 << 5)) | (Reg::X16.bits() << 5)
+                    };
+                    let start = self.code.offset();
+                    self.code.raw(word);
+                    start
                 };
-                let start = self.code.offset();
-                self.code.raw(word);
                 self.memory_site(instruction, start, memory.write);
                 if memory.writeback != Writeback::None
                     && let Base::Gpr(base) = memory.base
@@ -1322,8 +1385,8 @@ impl Compiler {
     }
     fn clobber(&mut self, instruction: &Decoded) {
         if self.pin.is_some_and(|base| match base {
-            Base::Gpr(reg) => instruction.touches.contains(reg),
-            Base::Sp => instruction.touches_sp,
+            Base::Gpr(reg) => instruction.writes.contains(reg),
+            Base::Sp => instruction.writes_sp,
         }) {
             self.pin = None;
         }
@@ -1721,6 +1784,41 @@ mod tests {
     use super::*;
     fn geometry() -> Geometry {
         Geometry::for_capacity(1 << 40).unwrap()
+    }
+
+    #[test]
+    fn known_targets_preserve_guest_values_and_do_not_round_unaligned_addresses() {
+        for offset in [32u32, 33] {
+            let words = [
+                0x10000009 | ((offset & 3) << 29) | ((offset >> 2) << 5),
+                0x8b010120,
+                0xd61f0120,
+            ];
+            let emission = compile(
+                GuestPc(0x10000),
+                &words,
+                EntryContract::canonical(None),
+                geometry(),
+            )
+            .unwrap();
+            assert_eq!(emission.source_words, words);
+            assert_eq!(
+                emission.exits[0].target,
+                if offset == 32 {
+                    ExitTarget::Direct(GuestPc(0x10020))
+                } else {
+                    ExitTarget::Indirect(Reg::new(9).unwrap())
+                }
+            );
+        }
+        let emission = compile(
+            GuestPc(0x10000),
+            &[0xd61f03e0],
+            EntryContract::canonical(None),
+            geometry(),
+        )
+        .unwrap();
+        assert_eq!(emission.exits[0].target, ExitTarget::Indirect(Reg::ZERO));
     }
 
     #[test]
