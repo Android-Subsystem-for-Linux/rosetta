@@ -46,6 +46,7 @@ pub struct EngineTlb {
     pub syscall_hook: AtomicU64,
     pub syscall_data: AtomicU64,
     pub code_write_fault: AtomicU32,
+    pub indirect_native: AtomicU64,
 }
 
 impl EngineTlb {
@@ -89,6 +90,7 @@ impl EngineTlb {
             syscall_hook: AtomicU64::new(0),
             syscall_data: AtomicU64::new(0),
             code_write_fault: AtomicU32::new(0),
+            indirect_native: AtomicU64::new(0),
         }
     }
     pub fn image_address(&self) -> HostAddress {
@@ -132,6 +134,7 @@ const _: () = {
 };
 
 pub const CONTEXT_CACHE: u32 = core::mem::offset_of!(EngineTlb, context_cache) as u32;
+pub const INDIRECT_NATIVE: u32 = core::mem::offset_of!(EngineTlb, indirect_native) as u32;
 
 pub const VECTOR_SPILLS: u32 = core::mem::offset_of!(EngineTlb, vector_spills) as u32;
-const _: () = assert!(VECTOR_SPILLS % 16 == 0);
+const _: () = assert!(VECTOR_SPILLS.is_multiple_of(16));

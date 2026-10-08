@@ -1,0 +1,192 @@
+//go:build android && arm64
+
+// Package gofer 服务 OCI rootfs 与 bind 挂载的 gVisor LISAFS 连接。
+// 角色对象由 Kotlin 的 IGofer.Stub 经 gomobile 驱动:attachMounts 一次性
+// 交付全部挂载源,返回每挂载一条 socketpair 端点(fd 所有权随行)。
+package gofer
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/lisafs"
+	"gvisor.dev/gvisor/pkg/unet"
+	"gvisor.dev/gvisor/runsc/fsgofer"
+)
+
+var procFD struct {
+	once sync.Once
+	err  error
+}
+
+func openProcFD() error {
+	procFD.once.Do(func() { procFD.err = fsgofer.OpenProcSelfFD("/proc/self/fd") })
+	return procFD.err
+}
+
+type Gofer struct {
+	lisa *lisafs.Server
+
+	mu       sync.Mutex
+	hasConns *sync.Cond
+	closed   bool
+	sockets  []*unet.Socket
+	done     chan struct{}
+	doneOnce sync.Once
+}
+
+// Boot 拉起 gofer(首个 attachMounts 前完成)。
+func Boot() (*Gofer, error) {
+	if err := openProcFD(); err != nil {
+		return nil, err
+	}
+	w := &Gofer{
+		lisa: lisafs.NewServer(), done: make(chan struct{}),
+	}
+	w.hasConns = sync.NewCond(&w.mu)
+	go func() {
+		/* lisa.Wait 在零连接时立即返回——必须先等首个连接出现,
+		 * 再等待全部断开(sentry 消亡),否则自终结合同被空触发。 */
+		w.mu.Lock()
+		for len(w.sockets) == 0 && !w.closed {
+			w.hasConns.Wait()
+		}
+		w.mu.Unlock()
+		w.lisa.Wait()
+		w.doneOnce.Do(func() { close(w.done) })
+	}()
+	return w, nil
+}
+
+type mountSpec struct {
+	Path     string `json:"path"`
+	ReadOnly bool   `json:"readOnly"`
+	HostUDS  string `json:"hostUDS"`
+	HostFifo string `json:"hostFifo"`
+}
+
+// AttachMounts 一次性交付全部挂载源;返回 [{fd,isFile}] JSON。
+// fd 为 LISAFS socketpair 的 gofer 对端,所有权随行移交。
+func (w *Gofer) AttachMounts(sourcesJSON string) (string, error) {
+	var specs []mountSpec
+	if err := json.Unmarshal([]byte(sourcesJSON), &specs); err != nil {
+		return "", fmt.Errorf("gofer: 挂载源回包: %w", err)
+	}
+	if len(specs) == 0 || len(specs) > 256 {
+		return "", fmt.Errorf("gofer: 挂载源数量非法")
+	}
+	type result struct {
+		FD     int  `json:"fd"`
+		IsFile bool `json:"isFile"`
+	}
+	results := make([]result, 0, len(specs))
+	fds := make([]int, 0, len(specs))
+	rollback := func(err error) (string, error) {
+		for _, fd := range fds {
+			_ = unix.Close(fd)
+		}
+		return "", err
+	}
+	for index, spec := range specs {
+		fd, isFile, err := w.attachMount(index, len(specs), spec)
+		if err != nil {
+			return rollback(err)
+		}
+		fds = append(fds, fd)
+		results = append(results, result{FD: fd, IsFile: isFile})
+	}
+	out, err := json.Marshal(results)
+	if err != nil {
+		return rollback(err)
+	}
+	return string(out), nil
+}
+
+func (w *Gofer) attachMount(index, total int, spec mountSpec) (int, bool, error) {
+	if !filepath.IsAbs(spec.Path) {
+		return -1, false, fmt.Errorf("gofer: 挂载源路径须为绝对路径")
+	}
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return -1, false, fmt.Errorf("gofer: gofer 已关闭")
+	}
+	w.mu.Unlock()
+	resolved, err := filepath.EvalSymlinks(spec.Path)
+	if err != nil {
+		return -1, false, err
+	}
+	stat, err := os.Stat(resolved)
+	if err != nil {
+		return -1, false, fmt.Errorf("gofer: 读取挂载源属性: %w", err)
+	}
+	config := &fsgofer.Config{
+		RUID: os.Getuid(), EUID: os.Geteuid(), RGID: os.Getgid(), EGID: os.Getegid(),
+	}
+	if err := config.HostUDS.Set(spec.HostUDS); err != nil {
+		return -1, false, err
+	}
+	if err := config.HostFifo.Set(spec.HostFifo); err != nil {
+		return -1, false, err
+	}
+	mode := stat.Mode()
+	if !stat.IsDir() && !mode.IsRegular() &&
+		!(mode&os.ModeSocket != 0 && config.HostUDS.AllowOpen()) &&
+		!(mode&os.ModeNamedPipe != 0 && config.HostFifo.AllowOpen()) {
+		return -1, false, fmt.Errorf("gofer: 不支持或未允许的挂载源类型: %s (%s)", resolved, mode)
+	}
+	if index == 0 && !stat.IsDir() {
+		return -1, false, fmt.Errorf("gofer: 根文件系统必须是目录")
+	}
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return -1, false, err
+	}
+	serverEnd, clientEnd := pair[0], pair[1]
+	socket, err := unet.NewSocket(serverEnd)
+	if err != nil {
+		_ = unix.Close(serverEnd)
+		_ = unix.Close(clientEnd)
+		return -1, false, err
+	}
+	connection, err := w.lisa.CreateConnection(socket, resolved,
+		fsgofer.ConnectionOpts(spec.ReadOnly), fsgofer.NewConnectionImpl(config))
+	if err != nil {
+		_ = socket.Close()
+		_ = unix.Close(clientEnd)
+		return -1, false, err
+	}
+	w.lisa.StartConnection(connection)
+	w.mu.Lock()
+	w.sockets = append(w.sockets, socket)
+	w.hasConns.Broadcast()
+	w.mu.Unlock()
+	return clientEnd, !stat.IsDir(), nil
+}
+
+// Stop 关停全部文件服务连接。
+func (w *Gofer) Stop() {
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	w.closed = true
+	w.hasConns.Broadcast()
+	for _, socket := range w.sockets {
+		_ = socket.Close()
+	}
+	w.mu.Unlock()
+	w.lisa.Wait()
+	w.lisa.Destroy()
+	w.doneOnce.Do(func() { close(w.done) })
+}
+
+// WaitDone 阻塞至全部 LISAFS 连接断开或 Stop(gomobile 同步调用)。
+func (w *Gofer) WaitDone() {
+	<-w.done
+}

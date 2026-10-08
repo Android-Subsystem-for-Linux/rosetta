@@ -42,15 +42,25 @@ pub extern "system" fn Java_com_github_rosetta_dbtprobe_DbtProbeService_runNativ
         Err(_) => return core::ptr::null_mut(),
     };
     let mut writer = |file: &std::fs::File, offset: u64, bytes: &[u8]| -> Result<(), String> {
-        use std::os::fd::AsRawFd;
         use jni::objects::{JObject, JValue};
-        let bytes = env.byte_array_from_slice(bytes).map_err(|e| e.to_string())?;
+        use std::os::fd::AsRawFd;
+        let bytes = env
+            .byte_array_from_slice(bytes)
+            .map_err(|e| e.to_string())?;
         let bytes = JObject::from(bytes);
-        let called = env.call_static_method(
-            "com/github/rosetta/dbtprobe/DbtProbeService", "writeRemote",
-            "(Lcom/github/rosetta/dbtprobe/IProbeWriter;IJ[B)I",
-            &[JValue::Object(&remote), JValue::Int(file.as_raw_fd()), JValue::Long(offset as i64), JValue::Object(&bytes)],
-        ).and_then(|value| value.i());
+        let called = env
+            .call_static_method(
+                "com/github/rosetta/dbtprobe/DbtProbeService",
+                "writeRemote",
+                "(Lcom/github/rosetta/dbtprobe/IProbeWriter;IJ[B)I",
+                &[
+                    JValue::Object(&remote),
+                    JValue::Int(file.as_raw_fd()),
+                    JValue::Long(offset as i64),
+                    JValue::Object(&bytes),
+                ],
+            )
+            .and_then(|value| value.i());
         let pid = match called {
             Ok(pid) => pid,
             Err(error) => {
@@ -67,8 +77,11 @@ pub extern "system" fn Java_com_github_rosetta_dbtprobe_DbtProbeService_runNativ
         Ok(())
     };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if remote.is_null() { production::run(&directory) }
-        else { production::run_with_writer(&directory, Some(&mut writer)) }
+        if remote.is_null() {
+            production::run(&directory)
+        } else {
+            production::run_with_writer(&directory, Some(&mut writer))
+        }
     }));
     let text = match result {
         Ok(Ok(value)) => value,

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # 重建 assets/ 载荷:固定版本官方成品,URL 与 sha256 全部钉死。
-# 用法: bash fetch_assets.sh [输出目录,默认脚本所在目录]
+# 构建前维护工具；不是产品运行时解包入口。
+# 用法: bash fetch_assets.sh [输出目录,默认 core/assets/files/x64loader]
 set -euo pipefail
 
 if [[ $# -ge 1 ]]; then
   out=$(cd "$1" && pwd)
 else
-  out=$(cd "$(dirname "$0")" && pwd)
+  out=$(cd "$(dirname "$0")/../../../../assets/files/x64loader" && pwd)
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -37,11 +38,9 @@ extract_deb "$work/$GLIBC_DEB" "$work/glibc"
 
 mkdir -p "$out/lib" "$out/licenses"
 cp "$work/box64/usr/bin/box64" "$out/box64"
-# 解释器改为短别名(相对 .interp 原串是缩短替换,二进制保持官方
-# 段布局;全量 patchelf 重排会产生交叠 PT_LOAD,被 gVisor 拒载)。
-# 别名目标由 boot 以符号链接建立;glibc 搜索路径由 binfmt 规则
-# 注入 LD_LIBRARY_PATH。
-patchelf --set-interpreter /usr/lib/x64loader/ld "$out/box64"
+# Always patch the original package binary, never an already patched asset.
+# glibc uses its real name in the mirrored guest resource tree.
+patchelf --set-interpreter /sys/kernel/x64loader/lib/ld-linux-aarch64.so.1 "$out/box64"
 
 for f in ld-linux-aarch64.so.1 libc.so.6 libdl.so.2 libm.so.6 libmvec.so.1 \
          libnss_dns.so.2 libnss_files.so.2 libpthread.so.0 libresolv.so.2 \
@@ -54,7 +53,7 @@ cp "$work/glibc/usr/share/doc/libc6/copyright" "$out/licenses/libc6"
 
 (cd "$out" && shasum -a 256 box64 lib/* licenses/* > SHA256SUMS)
 cat > "$out/REVISION" <<'EOF'
-box64 0.4.3-3+dfsg-1 (Debian arm64 成品; interpreter 改为 /usr/lib/x64loader/ld 短别名)
+box64 0.4.3-3+dfsg-1 (Debian arm64 成品; interpreter 改为 /sys/kernel/x64loader/lib/ld-linux-aarch64.so.1)
 glibc 2.44-2 (Debian arm64 libc6 闭包; 经 binfmt 注入 LD_LIBRARY_PATH)
 抓取于 2026-09-29,复现脚本见 fetch_assets.sh
 EOF

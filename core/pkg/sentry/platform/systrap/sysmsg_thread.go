@@ -17,6 +17,7 @@ package systrap
 import (
 	"fmt"
 
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/bpf"
@@ -24,7 +25,6 @@ import (
 	"gvisor.dev/gvisor/pkg/seccomp"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 )
 
 // sysmsgThread describes a sysmsg stub thread which isn't traced

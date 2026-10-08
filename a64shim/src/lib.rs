@@ -15,7 +15,7 @@ use std::sync::Mutex;
 
 uniffi::setup_scaffolding!();
 
-/// executor 角色对象(ISandbox 的 rust 端)的 uniffi 错误。
+/// executor 角色对象(IExecutor 的 rust 端)的 uniffi 错误。
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]
 pub enum ShimError {
@@ -23,7 +23,7 @@ pub enum ShimError {
     Message(String),
 }
 
-/// 原生对象留在 executor 进程。跨进程只传它的 ISandbox Binder
+/// 原生对象留在 executor 进程。跨进程只传它的 IExecutor Binder
 /// 代理,不会将 Rust 指针或堆对象编组到其他进程。
 #[derive(uniffi::Object)]
 #[cfg(target_os = "android")]

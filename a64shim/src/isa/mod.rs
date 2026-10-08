@@ -7,8 +7,8 @@ pub mod exposed;
 pub mod rename;
 
 use yaxpeax_arch::{Decoder, U8Reader};
-use yaxpeax_arm::armv8::a64::{InstDecoder, Instruction, Opcode, Operand};
 use yaxpeax_arm::armv8::a64::SIMDSizeCode;
+use yaxpeax_arm::armv8::a64::{InstDecoder, Instruction, Opcode, Operand};
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Reg(u8);
@@ -254,33 +254,57 @@ fn fp16_fml(word: u32) -> Option<Instruction> {
         0x2ea0_cc00 => Some(Opcode::FMLSL2),
         _ => None,
     };
-    let (opcode, indexed) = if let Some(opcode) = vector { (opcode, false) } else {
-        (match word & 0xbfc0_f400 {
-            0x0f80_0000 => Opcode::FMLAL,
-            0x0f80_4000 => Opcode::FMLSL,
-            0x2f80_8000 => Opcode::FMLAL2,
-            0x2f80_c000 => Opcode::FMLSL2,
-            _ => return None,
-        }, true)
+    let (opcode, indexed) = if let Some(opcode) = vector {
+        (opcode, false)
+    } else {
+        (
+            match word & 0xbfc0_f400 {
+                0x0f80_0000 => Opcode::FMLAL,
+                0x0f80_4000 => Opcode::FMLSL,
+                0x2f80_8000 => Opcode::FMLAL2,
+                0x2f80_c000 => Opcode::FMLSL2,
+                _ => return None,
+            },
+            true,
+        )
     };
     let wide = word & (1 << 30) != 0;
-    let destination = if wide { SIMDSizeCode::Q } else { SIMDSizeCode::D };
-    let source = if wide { SIMDSizeCode::D } else { SIMDSizeCode::S };
+    let destination = if wide {
+        SIMDSizeCode::Q
+    } else {
+        SIMDSizeCode::D
+    };
+    let source = if wide {
+        SIMDSizeCode::D
+    } else {
+        SIMDSizeCode::S
+    };
     let third = if indexed {
         let lane = (((word >> 11) & 1) << 2) | (((word >> 21) & 1) << 1) | ((word >> 20) & 1);
-        Operand::SIMDRegisterElementsLane(SIMDSizeCode::Q, ((word >> 16) & 15) as u16, SIMDSizeCode::H, lane as u8)
+        Operand::SIMDRegisterElementsLane(
+            SIMDSizeCode::Q,
+            ((word >> 16) & 15) as u16,
+            SIMDSizeCode::H,
+            lane as u8,
+        )
     } else {
         Operand::SIMDRegisterElements(source, ((word >> 16) & 31) as u16, SIMDSizeCode::H)
     };
-    Some(Instruction { opcode, operands: [
-        Operand::SIMDRegisterElements(destination, (word & 31) as u16, SIMDSizeCode::S),
-        Operand::SIMDRegisterElements(source, ((word >> 5) & 31) as u16, SIMDSizeCode::H),
-        third, Operand::Nothing,
-    ] })
+    Some(Instruction {
+        opcode,
+        operands: [
+            Operand::SIMDRegisterElements(destination, (word & 31) as u16, SIMDSizeCode::S),
+            Operand::SIMDRegisterElements(source, ((word >> 5) & 31) as u16, SIMDSizeCode::H),
+            third,
+            Operand::Nothing,
+        ],
+    })
 }
 
 pub(crate) fn decode_raw(word: u32) -> Result<Instruction, yaxpeax_arm::armv8::a64::DecodeError> {
-    if let Some(instruction) = fp16_fml(word) { return Ok(instruction); }
+    if let Some(instruction) = fp16_fml(word) {
+        return Ok(instruction);
+    }
     let mut instruction = InstDecoder::default().decode(&mut U8Reader::new(&word.to_le_bytes()))?;
     normalize_system_register(word, &mut instruction);
     Ok(instruction)
@@ -381,7 +405,7 @@ fn classify(word: u32, pc: u64, instruction: &Instruction, touches: RegSet, sp: 
         return Action::InstructionSync;
     }
     // 与当前 gVisor AllowedHWCap1/2 保持一致:客体没有 PAuth。
-    // HINT 编码在该 CPU 契约下为 NOP;不能借用 worker 的进程密钥,
+    // HINT 编码在该 CPU 契约下为 NOP;不能借用 executor 的进程密钥,
     // 否则换执行进程后已签名的逻辑返回地址可能无法还原。
     if matches!(
         word,

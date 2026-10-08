@@ -1,16 +1,31 @@
+import javax.inject.Inject
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.FileSystemOperations
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.TaskAction
-import javax.inject.Inject
-import org.gradle.api.file.FileSystemOperations
 
 plugins {
     alias(libs.plugins.android.library)
 }
 
 android {
+    lint {
+        abortOnError = true
+        warningsAsErrors = true
+        checkTestSources = true
+        // The approved native architecture is arm64 only; x86_64 requires user authorization.
+        disable += "ChromeOsAbiSupport"
+        // Report upgrade suggestions without treating dependency age as a code defect.
+        informational +=
+            setOf(
+                "GradleDependency",
+                "NewerVersionAvailable",
+                "AndroidGradlePluginVersion",
+                "OldTargetApi",
+            )
+    }
     namespace = "com.github.rosetta.a64shim"
     compileSdk = 36
 
@@ -38,18 +53,23 @@ android {
     sourceSets {
         // AGP 的 release 原生类型默认是 RelWithDebInfo。按变体隔离
         // 交付目录,避免一次 release 编译覆盖下一次 debug 的 JNI 输入。
-        getByName("debug").jniLibs.srcDir("build/generated/jni/Debug")
-        getByName("release").jniLibs.srcDir("build/generated/jni/RelWithDebInfo")
+        getByName("debug").jniLibs.directories.add("build/generated/jni/Debug")
+        getByName("release").jniLibs.directories.add("build/generated/jni/RelWithDebInfo")
     }
 }
 
 abstract class StageUniFFIBindings : DefaultTask() {
     @get:InputDirectory abstract val nativeOutput: DirectoryProperty
+
     @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+
     @get:Inject abstract val files: FileSystemOperations
 
     @TaskAction fun stage() {
-        files.sync { from(nativeOutput); into(outputDirectory) }
+        files.sync {
+            from(nativeOutput)
+            into(outputDirectory)
+        }
     }
 }
 
@@ -57,17 +77,23 @@ abstract class StageUniFFIBindings : DefaultTask() {
  * 两种构建类型各自拥有输出,不往手写源码树写文件。 */
 androidComponents.onVariants { variant ->
     val name = variant.name.replaceFirstChar { it.uppercaseChar() }
-    val nativeType = if (variant.buildType == "release") "RelWithDebInfo"
-        else variant.buildType.orEmpty().replaceFirstChar { it.uppercaseChar() }
+    val nativeType = if (variant.buildType == "release") {
+        "RelWithDebInfo"
+    } else {
+        variant.buildType.orEmpty().replaceFirstChar { it.uppercaseChar() }
+    }
     val generate = tasks.register<StageUniFFIBindings>("stage${name}UniFFIBindings") {
         dependsOn("externalNativeBuild$name")
         nativeOutput.set(layout.buildDirectory.dir("generated/uniffi/$nativeType"))
     }
-    variant.sources.kotlin?.addGeneratedSourceDirectory(generate, StageUniFFIBindings::outputDirectory)
+    variant.sources.kotlin?.addGeneratedSourceDirectory(
+        generate,
+        StageUniFFIBindings::outputDirectory,
+    )
 }
 
 dependencies {
-    implementation("androidx.annotation:annotation:1.9.1")
+    implementation(libs.androidx.annotation)
     /* uniffi Kotlin 后端走 JNA;Android 需 @aar 产物(内含 per-ABI libjnidispatch)。 */
-    implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
+    implementation(variantOf(libs.jna) { artifactType("aar") })
 }

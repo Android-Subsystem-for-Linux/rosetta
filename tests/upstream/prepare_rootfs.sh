@@ -39,7 +39,7 @@ busybox="$repo/app/src/main/assets/rootfs/busybox-aarch64"
 adb -s "$device" push "$busybox" "$staging/bin/busybox" >/dev/null 2>&1
 adb -s "$device" shell run-as "$package" cp "$staging/bin/busybox" "$private/bin/busybox"
 adb -s "$device" shell run-as "$package" chmod 755 "$private/bin/busybox"
-for applet in true false sleep sh cat uname ls stat touch mkdir rm cp mv readlink; do
+for applet in true false sleep sh cat uname ls stat touch mkdir rm cp mv readlink id; do
     adb -s "$device" shell run-as "$package" ln -sf busybox "$private/bin/$applet"
 done
 # execveat(AT_SYMLINK_NOFOLLOW) 测试要求 /bin/echo 本身是普通文件。

@@ -4,6 +4,8 @@
 
 **这是 Android 宿主调用的适配；客体 syscall 和原 LISAFS / systrap 协议继续由 gVisor 提供。**
 
+Guest 身份与统一 DB 元数据目标已采纳；[完整后端契约](guest-identity-review.md)按已批准的总 review 实施。原 hostsyscall.Statx 仍返回真实宿主属性，Sentry 的可选树外扩展在 VFS 侧组合 DB 的 guest 元数据，Gofer 回复保持真实宿主属性；不能让此兼容入口全局返回虚拟 UID/mode。
+
 ```mermaid
 flowchart TB
     FD["gVisor 获取宿主 FD 属性"] --> Android{"GOOS=android？"}
@@ -66,3 +68,5 @@ Android 宿主零 flags 的多段 I/O 使用等价的 preadv/readv 或 pwritev/w
 sentry 导入的 stdio 不经过 gofer，也须在调用前选择兼容路径，不能等待旧系统用 SIGSYS 拒绝调用。
 
 版本门禁依据：[Android 10 allowlist](https://android.googlesource.com/platform/bionic/+/android-10.0.0_r1/libc/SECCOMP_WHITELIST_COMMON.TXT)、[Android 11 syscall 定义](https://android.googlesource.com/platform/bionic/+/android-11.0.0_r1/libc/SYSCALLS.TXT)。门禁只判断平台策略，不能替代内核能力和 errno 处理。
+
+TTY 降级暂不实施；终端沿现有宿主路径，保留真实错误，不修改 SELinux 或伪造 ioctl 结果。

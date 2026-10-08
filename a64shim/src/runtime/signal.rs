@@ -1,19 +1,18 @@
 //! 进程信号处置和线程身份登记。信号侧只读固定表和故障索引,
 //! 写线程私有现场及原子标记,不分配、不等待、不进入业务运行时。
-#![allow(unsafe_code)]
 
 use crate::{
     abi::{HostAddress, engine::EngineTlb},
     arena::lifecycle::ExecutableCache,
     translate::ValueLocation,
 };
-use ndk_sys as ndk;
 use core::{
     ffi::c_void,
     pin::Pin,
     ptr,
     sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, AtomicUsize, Ordering},
 };
+use ndk_sys as ndk;
 use std::{
     marker::PhantomData,
     rc::Rc,
@@ -95,7 +94,8 @@ unsafe fn sigaction(signo: i32, action: *const ndk::sigaction, old: *mut ndk::si
     if address == 0 {
         return -1;
     }
-    let function: crate::cbinding::bionic::a64_sigaction_fn = unsafe { core::mem::transmute(address) };
+    let function: crate::cbinding::bionic::a64_sigaction_fn =
+        unsafe { core::mem::transmute(address) };
     unsafe { function.expect("已解析 libc sigaction")(signo, action, old) }
 }
 
@@ -158,11 +158,7 @@ fn synchronize_by_signal(cache: &ExecutableCache) -> Result<(), std::io::Error> 
     let mut targets = Vec::new();
     for slot in &REGISTRY {
         let tid = slot.tid.load(Ordering::Acquire);
-        if tid <= 0
-            || tid == current
-            || slot.cache.load(Ordering::Acquire)
-                != cache as *const ExecutableCache as *mut ExecutableCache
-        {
+        if tid <= 0 || tid == current || !std::ptr::eq(slot.cache.load(Ordering::Acquire), cache) {
             continue;
         }
         let tlb = slot.tlb.load(Ordering::Acquire);
@@ -216,10 +212,7 @@ pub fn request(cache: &ExecutableCache, bits: u32) {
     CONTROL_READERS.fetch_add(1, Ordering::SeqCst);
     for slot in &REGISTRY {
         let tid = slot.tid.load(Ordering::SeqCst);
-        if tid <= 0
-            || slot.cache.load(Ordering::Acquire)
-                != cache as *const ExecutableCache as *mut ExecutableCache
-        {
+        if tid <= 0 || !std::ptr::eq(slot.cache.load(Ordering::Acquire), cache) {
             continue;
         }
         let tlb = slot.tlb.load(Ordering::Acquire);
@@ -269,8 +262,7 @@ pub fn clear(cache: &ExecutableCache, bits: u32) {
     CONTROL_READERS.fetch_add(1, Ordering::SeqCst);
     for slot in &REGISTRY {
         if slot.tid.load(Ordering::SeqCst) <= 0
-            || slot.cache.load(Ordering::Acquire)
-                != cache as *const ExecutableCache as *mut ExecutableCache
+            || !std::ptr::eq(slot.cache.load(Ordering::Acquire), cache)
         {
             continue;
         }
@@ -536,11 +528,17 @@ unsafe extern "C" fn dispatch(
     frame: *mut c_void,
     tlb: *mut EngineTlb,
 ) {
-    if matches!(signo, libc::SIGSEGV | libc::SIGBUS) && !frame.is_null() && !info.is_null()
-        && unsafe { (*info).__bindgen_anon_1.__bindgen_anon_1.si_code } > 0 {
+    if matches!(signo, libc::SIGSEGV | libc::SIGBUS)
+        && !frame.is_null()
+        && !info.is_null()
+        && unsafe { (*info).__bindgen_anon_1.__bindgen_anon_1.si_code } > 0
+    {
         let context = unsafe { &mut *frame.cast::<ndk::ucontext_t>() };
         let fixup = unsafe { super::sys::source_read_fixup(context.uc_mcontext.pc) };
-        if fixup != 0 { context.uc_mcontext.pc = fixup; return; }
+        if fixup != 0 {
+            context.uc_mcontext.pc = fixup;
+            return;
+        }
     }
     if !tlb.is_null() && signo == libc::SIGCHLD {
         // SIGCHLD 会合并。不能因一条自发暂停信号而忽略已经合并的
@@ -567,108 +565,114 @@ unsafe extern "C" fn dispatch(
             .iter()
             .find(|slot| slot.tid.load(Ordering::Acquire) == tid)
             .map(|slot| slot.cache.load(Ordering::Acquire));
-        if let Some(cache) = cache.filter(|cache| !cache.is_null()) {
-            if let Some(recipe) = unsafe { &*cache }
+        if let Some(cache) = cache.filter(|cache| !cache.is_null())
+            && let Some(recipe) = unsafe { &*cache }
                 .faults()
                 .lookup(HostAddress(context.uc_mcontext.pc))
-            {
-                let state = unsafe { &*tlb };
-                // 先在 altstack 的局部现场完成回译。不能一边持有
-                // &mut GuestImage,一边通过 Image 槽回读同一块内存。
-                let mut image = crate::abi::GuestImage::default();
-                for (index, location) in recipe.registers.iter().enumerate() {
-                    image.regs[index] = unsafe { recover(*location, state, context) };
-                }
-                image.sp = unsafe { recover(recipe.sp, state, context) };
-                image.tpidr = unsafe { recover(recipe.tpidr, state, context) };
-                image.pc = if recipe.instruction_fetch {
-                    recipe.fetch_target.map_or_else(
-                        || state.requested_pc.load(Ordering::Relaxed),
-                        |reg| image.regs.get(reg.index() as usize).copied().unwrap_or(0),
-                    )
-                } else {
-                    recipe.guest_pc.0
-                };
-                image.pstate = context.uc_mcontext.pstate;
-                if !unsafe { recover_fp(&mut image, context) } {
-                    unsafe {
-                        fatal();
-                    }
-                }
-                for (vector, offset) in &recipe.vector_spills {
-                    image.vectors[*vector as usize] = unsafe {
-                        ptr::read_unaligned(
-                            (state as *const EngineTlb)
-                                .cast::<u8>()
-                                .add(*offset as usize)
-                                .cast::<[u8; 16]>(),
-                        )
-                    };
-                }
+        {
+            let state = unsafe { &*tlb };
+            // 先在 altstack 的局部现场完成回译。不能一边持有
+            // &mut GuestImage,一边通过 Image 槽回读同一块内存。
+            let mut image = crate::abi::GuestImage::default();
+            for (index, location) in recipe.registers.iter().enumerate() {
+                image.regs[index] = unsafe { recover(*location, state, context) };
+            }
+            image.sp = unsafe { recover(recipe.sp, state, context) };
+            image.tpidr = unsafe { recover(recipe.tpidr, state, context) };
+            image.pc = if recipe.instruction_fetch {
+                recipe.fetch_target.map_or_else(
+                    || state.requested_pc.load(Ordering::Relaxed),
+                    |reg| image.regs.get(reg.index() as usize).copied().unwrap_or(0),
+                )
+            } else {
+                recipe.guest_pc.0
+            };
+            image.pstate = context.uc_mcontext.pstate;
+            if !unsafe { recover_fp(&mut image, context) } {
                 unsafe {
-                    ptr::copy_nonoverlapping(
-                        info.cast::<u8>(),
-                        state.signal_info.get().cast(),
-                        128,
-                    );
+                    fatal();
                 }
-                let saved = unsafe { &mut *state.signal_info.get().cast::<ndk::siginfo>() };
-                if recipe.instruction_fetch {
-                    // radix 保护页是执行端实现细节；窗口外逻辑 PC
-                    // 属于 guest 未映射取指，而非 guest 页面权限错误。
-                    saved.__bindgen_anon_1.__bindgen_anon_1.si_code = 1;
-                }
-                if matches!(
-                    signo,
-                    libc::SIGSEGV | libc::SIGBUS | libc::SIGILL | libc::SIGTRAP | libc::SIGFPE
-                ) {
-                    let address = unsafe {
-                        saved
-                            .__bindgen_anon_1
-                            .__bindgen_anon_1
-                            ._sifields
-                            ._sigfault
-                            ._addr as u64
-                    };
-                    let logical = if recipe.instruction_fetch
-                        || matches!(signo, libc::SIGILL | libc::SIGTRAP | libc::SIGFPE)
-                    {
-                        image.pc
-                    } else {
-                        address.wrapping_sub(state.window_base)
-                    };
+            }
+            for (vector, offset) in &recipe.vector_spills {
+                image.vectors[*vector as usize] = unsafe {
+                    ptr::read_unaligned(
+                        (state as *const EngineTlb)
+                            .cast::<u8>()
+                            .add(*offset as usize)
+                            .cast::<[u8; 16]>(),
+                    )
+                };
+            }
+            unsafe {
+                ptr::copy_nonoverlapping(info.cast::<u8>(), state.signal_info.get().cast(), 128);
+            }
+            let saved = unsafe { &mut *state.signal_info.get().cast::<ndk::siginfo>() };
+            if recipe.instruction_fetch {
+                // radix 保护页是执行端实现细节；窗口外逻辑 PC
+                // 属于 guest 未映射取指，而非 guest 页面权限错误。
+                saved.__bindgen_anon_1.__bindgen_anon_1.si_code = 1;
+            }
+            if matches!(
+                signo,
+                libc::SIGSEGV | libc::SIGBUS | libc::SIGILL | libc::SIGTRAP | libc::SIGFPE
+            ) {
+                let address = unsafe {
                     saved
                         .__bindgen_anon_1
                         .__bindgen_anon_1
                         ._sifields
                         ._sigfault
-                        ._addr = logical as *mut c_void;
-                }
-                state.fault_signo.store(signo as u32, Ordering::Relaxed);
-                let logical_address = unsafe { saved.__bindgen_anon_1.__bindgen_anon_1._sifields._sigfault._addr as u64 };
-                let code = unsafe { saved.__bindgen_anon_1.__bindgen_anon_1.si_code };
-                // Android kernels may report a protected projected mapping as
-                // MAPERR. The execution guard and DBT page marker establish that
-                // it is our write protection; actual guest read-only pages are
-                // never marked. Do not classify tag/alignment faults as writes.
-                let protected_write = signo == libc::SIGSEGV && matches!(code, 1 | 2) && recipe.write
-                    && unsafe { &*cache }.protected().contains(logical_address);
-                state.code_write_fault.store(u32::from(protected_write), Ordering::Relaxed);
-                state.fault_error.store(
-                    if recipe.instruction_fetch {
-                        (0x20u64 << 26) | 0x07
-                    } else {
-                        unsafe { recover_esr(context) }
-                    },
-                    Ordering::Relaxed,
-                );
-                unsafe {
-                    ptr::write(state.image.get(), image);
-                }
-                context.uc_mcontext.regs[28] = tlb as u64;
-                context.uc_mcontext.pc = super::asm::fault_return_address().0;
-                return;
+                        ._addr as u64
+                };
+                let logical = if recipe.instruction_fetch
+                    || matches!(signo, libc::SIGILL | libc::SIGTRAP | libc::SIGFPE)
+                {
+                    image.pc
+                } else {
+                    address.wrapping_sub(state.window_base)
+                };
+                saved
+                    .__bindgen_anon_1
+                    .__bindgen_anon_1
+                    ._sifields
+                    ._sigfault
+                    ._addr = logical as *mut c_void;
             }
+            state.fault_signo.store(signo as u32, Ordering::Relaxed);
+            let logical_address = unsafe {
+                saved
+                    .__bindgen_anon_1
+                    .__bindgen_anon_1
+                    ._sifields
+                    ._sigfault
+                    ._addr as u64
+            };
+            let code = unsafe { saved.__bindgen_anon_1.__bindgen_anon_1.si_code };
+            // Android kernels may report a protected projected mapping as
+            // MAPERR. The execution guard and DBT page marker establish that
+            // it is our write protection; actual guest read-only pages are
+            // never marked. Do not classify tag/alignment faults as writes.
+            let protected_write = signo == libc::SIGSEGV
+                && matches!(code, 1 | 2)
+                && recipe.write
+                && unsafe { &*cache }.protected().contains(logical_address);
+            state
+                .code_write_fault
+                .store(u32::from(protected_write), Ordering::Relaxed);
+            state.fault_error.store(
+                if recipe.instruction_fetch {
+                    (0x20u64 << 26) | 0x07
+                } else {
+                    unsafe { recover_esr(context) }
+                },
+                Ordering::Relaxed,
+            );
+            unsafe {
+                ptr::write(state.image.get(), image);
+            }
+            context.uc_mcontext.regs[28] = tlb as u64;
+            context.uc_mcontext.pc = super::asm::fault_return_address().0;
+            return;
         }
     }
     unsafe {

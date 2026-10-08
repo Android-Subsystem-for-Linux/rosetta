@@ -1,6 +1,6 @@
 # 设计依据
 
-[缓存](cache-storage.md) · [DBT](dbt-execution.md) · [验收](acceptance.md)
+[缓存](cache-storage.md) · [执行](dbt-execution.md) · [一致性](dbt-consistency.md) · [优化](dbt-optimization.md) · [验收](acceptance.md)
 
 | 参考源码 | 目标采用的原则 |
 |---|---|

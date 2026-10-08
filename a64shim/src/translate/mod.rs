@@ -75,7 +75,10 @@ pub struct FaultRecipe {
     pub start: u32,
     pub end: u32,
     pub guest_pc: GuestPc,
-    #[serde(serialize_with="FaultRecipe::serialize_registers",deserialize_with="FaultRecipe::deserialize_registers")]
+    #[serde(
+        serialize_with = "FaultRecipe::serialize_registers",
+        deserialize_with = "FaultRecipe::deserialize_registers"
+    )]
     pub registers: [ValueLocation; 31],
     pub sp: ValueLocation,
     pub tpidr: ValueLocation,
@@ -89,23 +92,35 @@ pub struct FaultRecipe {
 }
 
 impl FaultRecipe {
-    fn serialize_registers<S:serde::Serializer>(registers:&[ValueLocation;31],serializer:S)->Result<S::Ok,S::Error> {
-        let changes:Vec<_>=registers.iter().enumerate().filter_map(|(index,location)| {
-            let default=ValueLocation::Hardware(Reg::new(index as u8).expect("GPR index"));
-            (*location!=default).then_some((index as u8,*location))
-        }).collect();
-        serde::Serialize::serialize(&changes,serializer)
+    fn serialize_registers<S: serde::Serializer>(
+        registers: &[ValueLocation; 31],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let changes: Vec<_> = registers
+            .iter()
+            .enumerate()
+            .filter_map(|(index, location)| {
+                let default = ValueLocation::Hardware(Reg::new(index as u8).expect("GPR index"));
+                (*location != default).then_some((index as u8, *location))
+            })
+            .collect();
+        serde::Serialize::serialize(&changes, serializer)
     }
-    fn deserialize_registers<'de,D:serde::Deserializer<'de>>(deserializer:D)->Result<[ValueLocation;31],D::Error> {
-        let changes:Vec<(u8,ValueLocation)>=serde::Deserialize::deserialize(deserializer)?;
-        if changes.len()>31 { return Err(serde::de::Error::custom("too many register locations")); }
-        let mut registers=core::array::from_fn(|index|
-            ValueLocation::Hardware(Reg::new(index as u8).expect("GPR index")));
-        for (index,location) in changes {
-            let Some(slot)=registers.get_mut(index as usize) else {
+    fn deserialize_registers<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<[ValueLocation; 31], D::Error> {
+        let changes: Vec<(u8, ValueLocation)> = serde::Deserialize::deserialize(deserializer)?;
+        if changes.len() > 31 {
+            return Err(serde::de::Error::custom("too many register locations"));
+        }
+        let mut registers = core::array::from_fn(|index| {
+            ValueLocation::Hardware(Reg::new(index as u8).expect("GPR index"))
+        });
+        for (index, location) in changes {
+            let Some(slot) = registers.get_mut(index as usize) else {
                 return Err(serde::de::Error::custom("invalid register location index"));
             };
-            *slot=location;
+            *slot = location;
         }
         Ok(registers)
     }
@@ -184,9 +199,15 @@ pub struct Emission {
     pub source_hash: u64,
     /// 原始指令包含跳过的字节；只在局部恢复或可变块入口核对源指纹。
     /// 持久缓存保存可移植发射物，不保存原生指针。
-    #[serde(serialize_with="Emission::serialize_words",deserialize_with="Emission::deserialize_words")]
+    #[serde(
+        serialize_with = "Emission::serialize_words",
+        deserialize_with = "Emission::deserialize_words"
+    )]
     pub source_words: Vec<u32>,
-    #[serde(serialize_with="Emission::serialize_words",deserialize_with="Emission::deserialize_words")]
+    #[serde(
+        serialize_with = "Emission::serialize_words",
+        deserialize_with = "Emission::deserialize_words"
+    )]
     pub code: Vec<u32>,
     /// 跳过轮询后仍包含寄存器入口准备的首字节,只供受失效管理的直连。
     pub body_offset: u32,
@@ -201,14 +222,26 @@ pub struct Emission {
 }
 
 impl Emission {
-    fn serialize_words<S:serde::Serializer>(words:&[u32],serializer:S)->Result<S::Ok,S::Error> {
-        let bytes:Vec<u8>=words.iter().flat_map(|word|word.to_le_bytes()).collect();
+    fn serialize_words<S: serde::Serializer>(
+        words: &[u32],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         serializer.serialize_bytes(&bytes)
     }
-    fn deserialize_words<'de,D:serde::Deserializer<'de>>(deserializer:D)->Result<Vec<u32>,D::Error> {
-        let bytes:Vec<u8>=serde::Deserialize::deserialize(deserializer)?;
-        if bytes.len()%4!=0 { return Err(serde::de::Error::custom("unaligned instruction bytes")); }
-        Ok(bytes.chunks_exact(4).map(|bytes|u32::from_le_bytes(bytes.try_into().unwrap())).collect())
+    fn deserialize_words<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<u32>, D::Error> {
+        let bytes: Vec<u8> = serde::Deserialize::deserialize(deserializer)?;
+        if !bytes.len().is_multiple_of(4) {
+            return Err(serde::de::Error::custom("unaligned instruction bytes"));
+        }
+        Ok(bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| u32::from_le_bytes(*bytes))
+            .collect())
     }
     pub fn rebase(&mut self, pc: GuestPc) {
         let delta = pc.0.wrapping_sub(self.guest_pc.0);
@@ -239,13 +272,16 @@ impl Emission {
         if self.source_words.len().checked_mul(4) != Some(self.source_bytes as usize) {
             return Err("源码快照与范围不一致");
         }
-        if self.source_bytes % 4 != 0 || self.instruction_budget < self.source_bytes / 4 {
+        if !self.source_bytes.is_multiple_of(4) || self.instruction_budget < self.source_bytes / 4 {
             return Err("客体指令预算不完整");
         }
-        if self.body_offset % 4 != 0 || self.body_offset as usize >= bytes {
+        if !self.body_offset.is_multiple_of(4) || self.body_offset as usize >= bytes {
             return Err("块体入口无效");
         }
-        if self.source_check_resume.is_some_and(|offset| offset % 4 != 0 || offset as usize >= bytes) {
+        if self
+            .source_check_resume
+            .is_some_and(|offset| offset % 4 != 0 || offset as usize >= bytes)
+        {
             return Err("源码校验续入位置无效");
         }
         let mut previous = 0;
@@ -254,7 +290,10 @@ impl Emission {
             {
                 return Err("故障回译区间重叠或超出发射物");
             }
-            if recipe.fetch_target.is_some_and(|reg| !recipe.instruction_fetch || reg.index() >= 32) {
+            if recipe
+                .fetch_target
+                .is_some_and(|reg| !recipe.instruction_fetch || reg.index() >= 32)
+            {
                 return Err("取指目标寄存器元数据无效");
             }
             let tlb_bytes = core::mem::size_of::<crate::abi::engine::EngineTlb>() as u32;

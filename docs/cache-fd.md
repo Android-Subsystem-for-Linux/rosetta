@@ -1,6 +1,6 @@
 # 缓存 FD 生命周期
 
-[总览](target-architecture.md) · [完整接口字段](cache-dbus-protocol.md) · [存储](cache-storage.md)
+[总览](target-architecture.md) · [完整接口字段](cache-dbus-protocol.md) · [存储](cache-storage.md) · [内存文件范围](memory-files.md)
 
 **只有 Publish 生产者创建临时内容。Fetch 返回已有 FD 与逻辑长度。**
 

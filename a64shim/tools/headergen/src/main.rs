@@ -10,10 +10,12 @@ fn main() {
     );
     std::fs::create_dir_all(&out).expect("创建生成目录");
 
-    let mut config = cbindgen::Config::default();
-    config.language = cbindgen::Language::C;
-    config.include_guard = Some("ROSETTA_SHIM_GENERATED_H".to_owned());
-    config.documentation = false;
+    let config = cbindgen::Config {
+        language: cbindgen::Language::C,
+        include_guard: Some("ROSETTA_SHIM_GENERATED_H".to_owned()),
+        documentation: false,
+        ..Default::default()
+    };
     let shim = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()

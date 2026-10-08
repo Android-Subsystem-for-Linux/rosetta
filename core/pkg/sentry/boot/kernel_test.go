@@ -7,6 +7,8 @@ import (
 	"os"
 	"testing"
 
+	"github.com/LukeXeon/rosetta/core/assets"
+
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -14,6 +16,7 @@ import (
 	"gvisor.dev/gvisor/pkg/fspath"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/lisafs"
+	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/unet"
@@ -52,7 +55,7 @@ func TestKernelInitialization(t *testing.T) {
 		},
 		Root: &specs.Root{Path: "/tmp"},
 	}
-	runtime, err := New(bootProbePlatform{}, spec, 1, nil)
+	runtime, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,6 +67,15 @@ func TestKernelInitialization(t *testing.T) {
 }
 
 func TestStageGoferRoot(t *testing.T) {
+	bootProbePlatform{}.stageGoferRoot(t, false, nil)
+}
+
+func TestStageReadonlyGoferRoot(t *testing.T) {
+	bootProbePlatform{}.stageGoferRoot(t, true, nil)
+}
+
+func (p bootProbePlatform) stageGoferRoot(t *testing.T, readonly bool, verify func(*Runtime, string), extraMounts ...specs.Mount) {
+	t.Helper()
 	root := t.TempDir()
 	if err := os.WriteFile(root+"/hello", []byte("rosetta"), 0o644); err != nil {
 		t.Fatal(err)
@@ -77,7 +89,7 @@ func TestStageGoferRoot(t *testing.T) {
 	}
 	server := lisafs.NewServer()
 	config := &fsgofer.Config{RUID: os.Getuid(), EUID: os.Geteuid(), RGID: os.Getgid(), EGID: os.Getegid()}
-	connection, err := server.CreateConnection(serverSocket, root, fsgofer.ConnectionOpts(false), fsgofer.NewConnectionImpl(config))
+	connection, err := server.CreateConnection(serverSocket, root, fsgofer.ConnectionOpts(readonly), fsgofer.NewConnectionImpl(config))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +99,7 @@ func TestStageGoferRoot(t *testing.T) {
 		if runtime != nil {
 			runtime.Close()
 		}
-		client.Close()
+		_ = client.Close()
 		server.Wait()
 		server.Destroy()
 	}()
@@ -97,7 +109,7 @@ func TestStageGoferRoot(t *testing.T) {
 			User: specs.User{UID: 0, GID: 0},
 			Cwd:  "/", Args: []string{"/hello"},
 		},
-		Root: &specs.Root{Path: root},
+		Root: &specs.Root{Path: root, Readonly: readonly},
 		Mounts: []specs.Mount{
 			{Type: "proc", Source: "proc", Destination: "/proc"},
 			{Type: "devtmpfs", Source: "devtmpfs", Destination: "/dev"},
@@ -105,7 +117,8 @@ func TestStageGoferRoot(t *testing.T) {
 			{Type: "tmpfs", Source: "tmpfs", Destination: "/tmp"},
 		},
 	}
-	runtime, err = New(bootProbePlatform{}, spec, 1, nil)
+	spec.Mounts = append(spec.Mounts, extraMounts...)
+	runtime, err = New(p, spec, 1, nil, assets.New(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +128,7 @@ func TestStageGoferRoot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer unix.Close(stdio[i])
+		defer func() { _ = unix.Close(stdio[i]) }()
 	}
 	if err := runtime.Stage("boot-probe", []GoferMount{{FD: client.FD()}}, stdio); err != nil {
 		t.Fatal(err)
@@ -152,5 +165,30 @@ func TestStageGoferRoot(t *testing.T) {
 	n, err = status.PRead(ctx, usermem.BytesIOSequence(statusText[:]), 0, vfs.ReadOptions{})
 	if err != nil || n != 8 || string(statusText[:]) != "enabled\n" {
 		t.Fatalf("binfmt_misc 状态错误: %q n=%d err=%v", statusText, n, err)
+	}
+	if verify != nil {
+		verify(runtime, root)
+	}
+}
+
+func TestInitialNamespaceAndOCIIdentity(t *testing.T) {
+	for _, uid := range []uint32{0, 1000, 100000} {
+		spec := &specs.Spec{Process: &specs.Process{User: specs.User{UID: uid, GID: uid, AdditionalGids: []uint32{1234}}}}
+		ns, root, setup, task, err := containerCredentials(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ns != ns.Root() || root.UserNamespace != ns || setup.UserNamespace != ns || task.UserNamespace != ns || task.EffectiveKUID != auth.KUID(uid) || task.EffectiveKGID != auth.KGID(uid) || !task.InGroup(auth.KGID(1234)) {
+			t.Fatalf("OCI identity is not in the initial virtual namespace: %+v", task)
+		}
+	}
+	for _, linuxSpec := range []*specs.Linux{
+		{UIDMappings: []specs.LinuxIDMapping{{ContainerID: 0, HostID: 1000, Size: 1}}},
+		{GIDMappings: []specs.LinuxIDMapping{{ContainerID: 0, HostID: 1000, Size: 1}}},
+		{Namespaces: []specs.LinuxNamespace{{Type: specs.UserNamespace}}},
+	} {
+		if _, _, _, _, err := containerCredentials(&specs.Spec{Linux: linuxSpec, Process: &specs.Process{}}); err == nil {
+			t.Fatal("host user namespace request accepted")
+		}
 	}
 }

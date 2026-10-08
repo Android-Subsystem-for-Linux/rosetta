@@ -8,6 +8,7 @@ java {
 }
 kotlin {
     compilerOptions {
+        allWarningsAsErrors.set(true)
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11
     }
 }

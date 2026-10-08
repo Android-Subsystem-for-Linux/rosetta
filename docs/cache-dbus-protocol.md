@@ -1,6 +1,9 @@
 # 缓存 D-Bus 契约
 
-[FD 流程图](cache-fd.md) · [存储](cache-storage.md) · [映射 FD 协议](mapping-fd.md) · [完整 Introspection XML](cache-introspection.xml)
+[FD 流程图](cache-fd.md) · [存储](cache-storage.md) · [映射 FD 协议](mapping-fd.md) · [assets XML 供给](assets-layout.md)
+
+
+Introspection XML 的唯一资源名为 dbus/cache-introspection.xml；目录与后端按 assets 布局契约。Cache Server 仅通过统一 Resources 抽象加载到实例；具体 assets/同源 embed 后端由初始化层选择，Introspect 返回内存文本；不在 Go 常量中拼接 XML，不读取解包目录。文档只引用[唯一 XML 源文件](../core/assets/files/dbus/cache-introspection.xml)。
 
 ```mermaid
 flowchart LR
@@ -15,7 +18,7 @@ flowchart LR
 |---|---|
 | 对象 / 接口 | `/com/github/rosetta/Sentry/Cache` / `com.github.rosetta.Cache` |
 | 连接 | 无 bus daemon、Hello 或服务名查找；复用原生连接 |
-| 身份 | 可信初始化绑定 container_id；请求无分区、PID/UID、WorkerLease 或宿主路径 |
+| 身份 | 可信初始化绑定 container_id；请求无分区、PID/UID、管理身份凭据或宿主路径 |
 | 附加接口 | Introspectable；Peer.Ping/GetMachineId 沿用库语义，不用于身份或后端选择 |
 | 业务范围 | 三个批量方法；无 Batch 后缀、信号、属性、租约子对象 |
 

@@ -2,19 +2,19 @@
 
 [总览](target-architecture.md) · [缓存 FD](cache-fd.md) · [接口](cache-dbus-protocol.md)
 
-**内容存文件，目录与 LRU 元数据存现有 rosetta.db；按容器隔离。**
+**内容存文件，目录与 LRU 元数据存共享 rosetta.db；按容器隔离。**
 
 ```mermaid
 flowchart TB
-    A["容器 A 的 sentry / 子 Worker"] --> AF["native-cache / 容器 A 指纹"]
-    B["容器 B 的 sentry / 子 Worker"] --> BF["native-cache / 容器 B 指纹"]
+    A["容器 A 的 sentry / executor"] --> AF["native-cache / 容器 A 指纹"]
+    B["容器 B 的 sentry / executor"] --> BF["native-cache / 容器 B 指纹"]
     AF --> DB[("同一个 rosetta.db<br/>主键：container_id / group_key / object_key")]
     BF --> DB
     Sup["Supervisor Kotlin / Room 管理表"] --> DB
-    Gofer["gofer xattr_overlay"] --> DB
+    Meta["sentry 文件元数据扩展<br/>file_inodes / file_xattrs"] --> DB
 ```
 
-容器分区由可信 sentry 的固定启动归属决定，Sandbox 不能选择或重定义分区。同容器子 Worker 与停止/重启共享；不同容器不查询、合并、覆盖或共用内容。共享数据库不代表共享缓存内容；删除顺序见 [生命周期](worker-lifecycle.md)。
+容器分区由可信 sentry 的固定启动归属决定，Sandbox 不能选择或重定义分区。同容器的 executor 共享，未删除期间保留；新 executor 与 Supervisor 重连继续命中；不同容器不查询、合并、覆盖或共用内容。共享数据库不代表共享缓存内容；删除顺序见 [生命周期](process-lifecycle.md)。
 
 ```text
 内容：<app.cacheDir>/native-cache/<容器ID指纹>/<分组指纹>/<包指纹>.cache
@@ -65,8 +65,8 @@ flowchart TB
 
 | 初始预算 | 字节 / 条数 |
 |---|---|
-| Worker 已准备内容 | 32MiB / 4096 块 |
+| executor 已准备内容 | 32MiB / 4096 块 |
 | sentry 待落盘内容 | 32MiB / 4096 包 |
 | 全应用正式磁盘缓存 | 256MiB / 16384 包 |
 
-队列满返回 Busy；磁盘失败返回 Unavailable 或后台丢弃，不阻塞 guest。Publish 不承诺每次掉电持久。文件先发布再登记；淘汰先删记录再 unlink；孤立文件后台清理，缺文件记录按 miss，整库故障沿用业务恢复规则。旧 Snapshot 保持可读。
+队列满返回 Busy；磁盘失败返回 Unavailable 或后台丢弃，不阻塞 guest。Publish 不承诺每次掉电持久。文件先发布再登记；淘汰先删记录再 unlink；孤立文件后台清理，缺文件记录按 miss，缓存表/查询不可用则缓存Unavailable，本地翻译继续；不重建或删除管理/文件元数据表。进程管理数据库不可用按管理失败处理，不伪造容器状态。已有Snapshot保持可读。

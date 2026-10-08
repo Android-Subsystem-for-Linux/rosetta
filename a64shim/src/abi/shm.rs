@@ -1,6 +1,5 @@
 //! 上游 sysmsg 的共享内存视图。payload 仅在队列转移所有权后读取或写入;
 //! 控制字段逐字原子访问,不向 Rust 暴露跨进程 &mut 引用。
-#![allow(unsafe_code)]
 
 use super::{ContextId, GuestImage, HostAddress};
 use crate::{cbinding::sysmsg as raw, runtime::sys};
@@ -403,22 +402,22 @@ impl Queue {
             return Some(context);
         }
         let mut deactivated = None;
-        if !self.fast_disabled() {
-            if let Some(context) = self.fast(thread, &mut deactivated, stop) {
-                self.spinning_threads().fetch_sub(1, Ordering::AcqRel);
-                return Some(context);
-            }
+        if !self.fast_disabled()
+            && let Some(context) = self.fast(thread, &mut deactivated, stop)
+        {
+            self.spinning_threads().fetch_sub(1, Ordering::AcqRel);
+            return Some(context);
         }
         let active =
             deactivated.unwrap_or_else(|| self.active_threads().fetch_sub(1, Ordering::AcqRel) - 1);
         self.spinning_threads().fetch_sub(1, Ordering::AcqRel);
         thread.state(raw::thread_state_THREAD_STATE_ASLEEP);
-        if active < self.active_contexts().load(Ordering::Acquire) {
-            if let Some(context) = self.take(thread) {
-                thread.state(raw::thread_state_THREAD_STATE_PREP);
-                self.active_threads().fetch_add(1, Ordering::AcqRel);
-                return Some(context);
-            }
+        if active < self.active_contexts().load(Ordering::Acquire)
+            && let Some(context) = self.take(thread)
+        {
+            thread.state(raw::thread_state_THREAD_STATE_PREP);
+            self.active_threads().fetch_add(1, Ordering::AcqRel);
+            return Some(context);
         }
         while !stop.load(Ordering::Acquire) {
             if !self.decrement_wakeup() {

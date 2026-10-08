@@ -111,7 +111,9 @@ unsafe fn rmw_sizes() {
 fn syscall_null() {
     let t = Instant::now();
     for _ in 0..20_000 {
-        unsafe { black_box(sys4(172, 0, 0, 0, 0)); }
+        unsafe {
+            black_box(sys4(172, 0, 0, 0, 0));
+        }
     }
     println!("syscall_null {}", t.elapsed().as_nanos());
 }
@@ -151,14 +153,26 @@ fn page_touch() {
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("dbt-cold") => {
-            let blocks = std::env::args().nth(2).map(|s| s.parse().expect("块数须为整数")).unwrap_or(64);
-            let repeats = std::env::args().nth(3).map(|s| s.parse().expect("重复数须为整数")).unwrap_or(1000);
+            let blocks = std::env::args()
+                .nth(2)
+                .map(|s| s.parse().expect("块数须为整数"))
+                .unwrap_or(64);
+            let repeats = std::env::args()
+                .nth(3)
+                .map(|s| s.parse().expect("重复数须为整数"))
+                .unwrap_or(1000);
             dbt_kernels::run_cold(blocks, repeats);
             return;
         }
         Some("dbt") => {
-            let iterations = std::env::args().nth(2).map(|s| s.parse().expect("迭代数须为整数")).unwrap_or(10_000_000);
-            let blocks = std::env::args().nth(3).map(|s| s.parse().expect("块数须为整数")).unwrap_or(4096);
+            let iterations = std::env::args()
+                .nth(2)
+                .map(|s| s.parse().expect("迭代数须为整数"))
+                .unwrap_or(10_000_000);
+            let blocks = std::env::args()
+                .nth(3)
+                .map(|s| s.parse().expect("块数须为整数"))
+                .unwrap_or(4096);
             dbt_kernels::run(iterations, blocks);
             return;
         }
@@ -194,7 +208,9 @@ fn main() {
                 std::thread::spawn(|| loop {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 });
-                loop { libc::pause(); }
+                loop {
+                    libc::pause();
+                }
             }
             libc::kill(pid, 19); // SIGSTOP
             std::thread::sleep(std::time::Duration::from_millis(800));
@@ -205,18 +221,33 @@ fn main() {
             if !dir.is_null() {
                 loop {
                     let ent = libc::readdir(dir);
-                    if ent.is_null() { break; }
-                    let name = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) }.to_string_lossy().into_owned();
-                    if !name.chars().next().is_some_and(|c| c.is_ascii_digit()) { continue; }
-                    let sp = std::ffi::CString::new(std::format!("/proc/{pid}/task/{name}/stat")).unwrap();
+                    if ent.is_null() {
+                        break;
+                    }
+                    let name = std::ffi::CStr::from_ptr((*ent).d_name.as_ptr())
+                        .to_string_lossy()
+                        .into_owned();
+                    if !name.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                        continue;
+                    }
+                    let sp = std::ffi::CString::new(std::format!("/proc/{pid}/task/{name}/stat"))
+                        .unwrap();
                     let fd = libc::open(sp.as_ptr(), libc::O_RDONLY);
-                    if fd < 0 { continue; }
+                    if fd < 0 {
+                        continue;
+                    }
                     let mut sb = [0u8; 256];
                     let rn = libc::read(fd, sb.as_mut_ptr().cast(), 255);
                     libc::close(fd);
                     if rn > 0 {
                         let stat = String::from_utf8_lossy(&sb[..rn as usize]).into_owned();
-                        let state = stat.rsplit(") ").next().unwrap_or("").chars().next().unwrap_or('?');
+                        let state = stat
+                            .rsplit(") ")
+                            .next()
+                            .unwrap_or("")
+                            .chars()
+                            .next()
+                            .unwrap_or('?');
                         eprintln!("stoptest: task {name} state={state}");
                     }
                 }
@@ -225,8 +256,10 @@ fn main() {
             let mut status = 0i32;
             libc::alarm(10);
             let r = libc::waitpid(pid, &mut status, 2 /* WUNTRACED */);
-            eprintln!("stoptest: waitpid(WUNTRACED) => {r} status={status:#x} WIFSTOPPED={}",
-                (status & 0xff) == 0x7f);
+            eprintln!(
+                "stoptest: waitpid(WUNTRACED) => {r} status={status:#x} WIFSTOPPED={}",
+                (status & 0xff) == 0x7f
+            );
             libc::kill(pid, 18); // SIGCONT
             libc::alarm(0);
             libc::kill(pid, 9);
@@ -234,11 +267,17 @@ fn main() {
             libc::waitpid(pid, &mut st2, 0);
             eprintln!("stoptest: 收尾={st2:#x}");
             return;
-        }
+        },
         /* stopstorm:sigstop 同形但多线程——N 线程各自 fork+STOP/CONT/TERM+wait */
         Some("stopstorm") => {
-            let n: usize = std::env::args().nth(2).and_then(|v| v.parse().ok()).unwrap_or(8);
-            let iters: usize = std::env::args().nth(3).and_then(|v| v.parse().ok()).unwrap_or(3);
+            let n: usize = std::env::args()
+                .nth(2)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(8);
+            let iters: usize = std::env::args()
+                .nth(3)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(3);
             let t = Instant::now();
             let mut handles = Vec::new();
             for _ in 0..n {
@@ -246,7 +285,9 @@ fn main() {
                     for _ in 0..iters {
                         let pid = libc::fork();
                         if pid == 0 {
-                            loop { libc::pause(); }
+                            loop {
+                                libc::pause();
+                            }
                         }
                         libc::kill(pid, 19);
                         libc::kill(pid, 18);
@@ -254,7 +295,10 @@ fn main() {
                         let mut status = 0i32;
                         let r = libc::waitpid(pid, &mut status, 2);
                         if r < 0 {
-                            eprintln!("stopstorm: waitpid 失败 errno={}", *libc::__errno_location());
+                            eprintln!(
+                                "stopstorm: waitpid 失败 errno={}",
+                                *libc::__errno_location()
+                            );
                         }
                         libc::kill(pid, 9);
                         let mut st2 = 0i32;
@@ -262,7 +306,9 @@ fn main() {
                     }
                 }));
             }
-            for h in handles { h.join().unwrap(); }
+            for h in handles {
+                h.join().unwrap();
+            }
             println!("stopstorm {}", t.elapsed().as_nanos());
             return;
         }
@@ -328,7 +374,12 @@ fn main() {
                 let c0 = std::ffi::CString::new("/bin/a64bench").unwrap();
                 let c1 = std::ffi::CString::new("sleep30").unwrap();
                 unsafe {
-                    libc::execl(c0.as_ptr(), c0.as_ptr(), c1.as_ptr(), core::ptr::null::<u8>());
+                    libc::execl(
+                        c0.as_ptr(),
+                        c0.as_ptr(),
+                        c1.as_ptr(),
+                        core::ptr::null::<u8>(),
+                    );
                 }
                 std::process::exit(127);
             }
@@ -336,9 +387,7 @@ fn main() {
             let path = std::format!("/proc/{pid}/exe");
             let cpath = std::ffi::CString::new(path.clone()).unwrap();
             let mut buf = [0u8; 256];
-            let n = unsafe {
-                libc::readlink(cpath.as_ptr(), buf.as_mut_ptr().cast(), 255)
-            };
+            let n = unsafe { libc::readlink(cpath.as_ptr(), buf.as_mut_ptr().cast(), 255) };
             let errno = unsafe { *libc::__errno_location() };
             let target = std::ffi::CStr::from_bytes_until_nul(&buf[..255.min(buf.len())])
                 .map(|c| c.to_string_lossy().into_owned())
@@ -368,7 +417,8 @@ fn main() {
             let dfd = unsafe { libc::open(dirp.as_ptr(), libc::O_DIRECTORY) };
             for name in ["exe", "ns/net", "ns/pid", "ns/user", "cwd"] {
                 let cn = std::ffi::CString::new(name).unwrap();
-                let rn = unsafe { libc::readlinkat(dfd, cn.as_ptr(), buf.as_mut_ptr().cast(), 255) };
+                let rn =
+                    unsafe { libc::readlinkat(dfd, cn.as_ptr(), buf.as_mut_ptr().cast(), 255) };
                 let e = unsafe { *libc::__errno_location() };
                 let t = if rn > 0 {
                     std::ffi::CStr::from_bytes_until_nul(&buf[..rn as usize])
@@ -394,9 +444,20 @@ fn main() {
             eprintln!("procexe: stat fd={fd} read={rn} [{st}]");
             eprintln!("procexe: cwd => {cn}");
             /* ProcPidFile 全量 12 文件各读 1 字节(测试同形) */
-            for name in ["auxv", "cmdline", "comm", "gid_map", "io", "maps",
-                         "stat", "status", "uid_map", "oom_score", "oom_score_adj",
-                         "coredump_filter"] {
+            for name in [
+                "auxv",
+                "cmdline",
+                "comm",
+                "gid_map",
+                "io",
+                "maps",
+                "stat",
+                "status",
+                "uid_map",
+                "oom_score",
+                "oom_score_adj",
+                "coredump_filter",
+            ] {
                 let fp = std::ffi::CString::new(std::format!("/proc/{pid}/{name}")).unwrap();
                 let t0 = std::time::Instant::now();
                 let fd = unsafe { libc::open(fp.as_ptr(), libc::O_RDONLY) };
@@ -407,7 +468,10 @@ fn main() {
                 } else {
                     -1
                 };
-                eprintln!("procexe: read {name} => {rn} ({}ms)", t0.elapsed().as_millis());
+                eprintln!(
+                    "procexe: read {name} => {rn} ({}ms)",
+                    t0.elapsed().as_millis()
+                );
             }
             /* 僵尸态:子退出后不 wait,读 /proc/pid/stat 的 state 字段 */
             let pid2 = unsafe { libc::fork() };

@@ -1,7 +1,11 @@
 //! 同一输入的原生/DBT 差分。编码来自仓内保存的 NDK Clang oracle;
 //! 比较全部 GPR/FPSIMD、NZCV/DIT、逻辑写回和 backing 写入。
 use super::{CODE, DATA, DATA_FILE, Harness, STACK};
-use a64shim::{abi::GuestImage, isa::{self, Action, Base, Reg}, runtime::sys};
+use a64shim::{
+    abi::GuestImage,
+    isa::{self, Action, Base, Reg},
+    runtime::sys,
+};
 use std::os::unix::fs::FileExt;
 
 const ATOMICS: u64 = 1 << 8;
@@ -101,9 +105,17 @@ pub(super) fn run(harness: &Harness, original: &GuestImage) -> Result<Report, St
         ("loop_base_mirror_adds", 0xb1002021),
         ("loop_base_mirror_subs", 0xf1002021),
     ] {
-        cases.push(Case::new(name, &[0xf9400020, arithmetic, 0xd1000442, 0xb5ffffa2], 0));
+        cases.push(Case::new(
+            name,
+            &[0xf9400020, arithmetic, 0xd1000442, 0xb5ffffa2],
+            0,
+        ));
     }
-    cases.push(Case::new("loop_base_post_writeback", &[0xf8408420, 0xd1000442, 0xb5ffffc2], 0));
+    cases.push(Case::new(
+        "loop_base_post_writeback",
+        &[0xf8408420, 0xd1000442, 0xb5ffffc2],
+        0,
+    ));
     let mut shifted_mirror = Case::new(
         "base_mirror_shifted_fault",
         &[0xf9400020, 0x91400421, 0xf9400023],
@@ -138,7 +150,9 @@ pub(super) fn run(harness: &Harness, original: &GuestImage) -> Result<Report, St
         .extend([0xc8027c20, 0x35000002 | ((-(33i32) as u32 & 0x7ffff) << 5)]);
     cases.push(pressure);
     let mut casp_window = Case::new("exclusive_pressure_casp_window", &[0xc85f7c20], ATOMICS);
-    casp_window.words.extend((0..31).map(|reg| 0x91000000 | (reg << 5) | reg));
+    casp_window
+        .words
+        .extend((0..31).map(|reg| 0x91000000 | (reg << 5) | reg));
     casp_window.words.extend([
         0x48307c3c, // casp x16,x17,x28,x29,[x1]:占用四个临时 GPR。
         0xaa0103e3, 0xf9400866, 0xaa1f03e3,
@@ -151,7 +165,9 @@ pub(super) fn run(harness: &Harness, original: &GuestImage) -> Result<Report, St
     ));
     cases.push(Case::new(
         "exclusive_adr_br",
-        &[0x10000085, 0xc85f7c20, 0xd61f00a0, 0xffffffff, 0xc8027c20, 0x35ffff82, 0xaa1f03e5],
+        &[
+            0x10000085, 0xc85f7c20, 0xd61f00a0, 0xffffffff, 0xc8027c20, 0x35ffff82, 0xaa1f03e5,
+        ],
         0,
     ));
     let mut pressure_fault = Case::new("exclusive_pressure_load_fault", &[0xc85f7c20], 0);
@@ -174,8 +190,8 @@ pub(super) fn run(harness: &Harness, original: &GuestImage) -> Result<Report, St
         cases.push(Case::new(
             name,
             &[
-                0xc85f7c20, condition, 0x91000400, 0xc8027c20, 0x14000003,
-                0xd1000400, 0xc8027c20, 0x35ffff22,
+                0xc85f7c20, condition, 0x91000400, 0xc8027c20, 0x14000003, 0xd1000400, 0xc8027c20,
+                0x35ffff22,
             ],
             0,
         ));
@@ -234,12 +250,15 @@ pub(super) fn run(harness: &Harness, original: &GuestImage) -> Result<Report, St
             isa::decode(*word, CODE).action,
             Action::Memory(memory) if memory.base == Base::Gpr(Reg::new(case.base_reg as u8).unwrap())
         ));
-        if mapped_base { native_input.regs[case.base_reg] += base.0; }
+        if mapped_base {
+            native_input.regs[case.base_reg] += base.0;
+        }
         let mut native =
             crate::reference::run_outcome(native_input, case.words.clone(), base, capacity)
                 .map_err(|error| format!("{} 原生参照: {error}", case.name))?;
         if mapped_base {
-            native.image.regs[case.base_reg] = native.image.regs[case.base_reg].wrapping_sub(base.0);
+            native.image.regs[case.base_reg] =
+                native.image.regs[case.base_reg].wrapping_sub(base.0);
         }
         let native_signo = i32::from_ne_bytes(native.signal_info[..4].try_into().unwrap());
         if (!case.fault && native_signo != libc::SIGTRAP)
@@ -294,8 +313,11 @@ pub(super) fn run(harness: &Harness, original: &GuestImage) -> Result<Report, St
             let mut expected = native.image.clone();
             expected.pc = expected_pc;
             expected.tpidr = input.tpidr;
-            return Err(format!("{} 原生/DBT 现场差分失败: state={state}, {}", case.name,
-                super::image_difference(&actual, &expected)));
+            return Err(format!(
+                "{} 原生/DBT 现场差分失败: state={state}, {}",
+                case.name,
+                super::image_difference(&actual, &expected)
+            ));
         }
         if case.fault
             && (info[..12] != native.signal_info[..12]

@@ -511,6 +511,9 @@ func (s *subprocess) unmap() {
 // Release makes the subprocess available for reuse, or cleans it up if it died
 // an unexpected death.
 func (s *subprocess) Release() {
+	if s.host != nil {
+		s.host.phase.Store(uint32(executorCleaning))
+	}
 	if s.alive() {
 		s.unmap()
 	}

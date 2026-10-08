@@ -1,41 +1,54 @@
-# Supervisor
+# Supervisor 的两条管理链
 
-[总览](target-architecture.md) · [身份](process-boundaries.md) · [数据库](supervisor-database.md)
+[总览](target-architecture.md) · [数据模型](process-records.md) · [生命周期](process-lifecycle.md)
 
-**管理逻辑使用 Kotlin / Room；唯一产品 FGS，不加载 Go 或 a64shim。**
+**Supervisor 是唯一产品 FGS；Kotlin/Room 实现，控制两类进程。**
 
 ```mermaid
 flowchart TB
-    Entry["Service / UI Binder / runsc"] --> Coordinator["SupervisorCoordinator<br/>启动记录、状态机、容器控制"]
-    Coordinator --> Bindings["WorkerBindings<br/>AMS、固定角色、实例引用、死亡"]
-    Coordinator --> Platform["HostPlatform<br/>一个探测任务或完成结果"]
-    Coordinator --> Room["RosettaDatabase<br/>Room + sqlite-framework"]
-    Bindings --> S["可信 system 服务"]
-    Bindings --> W["Sandbox · 仅执行"]
-    Platform --> P["临时 MemoryProbe · JNA/libc"]
-    Room --> DB[("rosetta.db")]
+    Entry["UI / runsc"] --> Service["SupervisorService<br/>公开入口 / 就绪门"]
+    Service --> C["SupervisorCoordinator<br/>容器与跨家族编排"]
+    C --> SM["SystemManager<br/>SystemDao / SystemId"]
+    C --> BM["SandboxManager<br/>SandboxDao / SandboxId"]
+    SM --> S["SystemService<br/>sentry / gofer / 未来 gpu"]
+    BM --> B["SandboxService<br/>executor / probe"]
+    C --> P["HostPlatform<br/>单次探测 / 内存结果"]
+    P --> BM
+    SM --> DB[("同一个 rosetta.db")]
+    BM --> DB
 ```
 
-| 类 | 拥有的职责 |
+| 对象 | 职责 |
 |---|---|
-| SupervisorService | 即时 FGS、Service 生命周期、公开入口和就绪门 |
-| SupervisorCoordinator | 唯一启动记录、容器状态、退出订阅、容量、认养、删除；本容器 ISentryHost |
-| WorkerBindings | Kotlin 组件选择、AMS 绑定、角色 endpoint、实际实例引用、退出与组件回收 |
-| HostPlatform | 全局一次性内存后端选择、结果缓存、临时工具清理 |
-| RosettaDatabase | 类内实体/DAO、短事务、状态和所有权条件更新 |
-| RunscBridge | Kotlin TCP/stdio 桥接，只调用容器控制 |
+| SupervisorService | FGS、公开 AIDL、启动/恢复完成后的就绪门 |
+| SupervisorCoordinator | 容器状态、退出回放、容量、删除；协调两类管理器，提供本容器 ISentryHost |
+| SystemManager | 仅 System 的组件分配、类型化启动/连接/认养/停止、生死记录；每个 sentry 一组连接，组内至多一个 gofer |
+| SandboxManager | 仅 Sandbox 的组件分配、executor/probe 创建与停止、生死记录；executor 为集合；probe 仅一个临时引用 |
+| HostPlatform | 合并首次探测、验证写回、缓存结果；只向 SandboxManager 请求 probe |
+| RosettaDatabase | 容器与两类管理 DAO；Go 表共享 schema |
+| RunscBridge | TCP/stdio 桥接，消费容器 API |
 
-所有权由管理端决定，不把目标进程的注册请求作为身份来源。Sandbox 的运行属性不参与管理授权或可信进程 kill 分支。初始化和认养分开：前者建立资源，后者接回已有引用。
+两个管理器各自封闭，不继承万能进程管理器，不保存所有角色混合的 endpoint map。可复用少量 ServiceConnection/死亡等待工具，工具不解释角色、归属或数据库。角色实现逻辑仍位于自己的类中。
 
 ```mermaid
 flowchart LR
-    Record["事务：创建启动记录"] --> Bind["事务外绑定与资源初始化"]
-    Bind --> Ready["条件提交就绪状态"]
-    Bind -->|"失败"| Cleanup["终止该实例、撤销绑定、清理记录"]
-    Exit["真实退出"] --> Once["按固定所有者提交终态"]
-    Once --> Notify["一次通知，晚订阅回放"]
+    Tx["专用 DAO：占组件 + 出生记录"] --> Bind["事务外：AMS 绑定 / 角色资源初始化"]
+    Bind --> Ready["条件提交 READY"]
+    Bind -->|"失败"| Stop["停止原实例 / 解绑 / 确认死亡"]
+    Stop --> Free["DEAD / 释放本家族组件"]
 ```
 
-Binder、等待和文件 I/O 不在 DB 事务中，数据库不在主线程操作。容量由首个实际执行实例确定，后续不能更小。停止删除先确认旧生产者死亡，再删缓存记录与目录，最后释放 ID。
+Binder、等待和文件 I/O 不在事务或主线程。恢复和正常新建是不同方法：恢复不调用 initialize/attach，也不把 AMS 重建当原实例。公开请求只能在恢复完成后进入；失败返回明确结果。
 
-组件、公有容器管理、可信 sentry 的 scoped Host、Sandbox 执行入口分别持有明确能力；不设通用注册、命令总线或无类型 role()。
+Supervisor 不加载 Go/a64shim/JNA 探测实现。Kotlin 只管理实际进程出生/死亡，stub 每次借出/归还留在 sentry 热路径；管理查询可从可信 sentry 获取活跃/清理/空闲快照，不逐次写 Room 或回调 Supervisor。
+
+```mermaid
+flowchart LR
+    Binder["同步 Binder 入口<br/>先捕获 UID / PID"] --> Bridge["runBlocking · 仅入口"]
+    Bridge --> Suspend["挂起管理函数 / Mutex"]
+    Local["本地协程 / runsc"] --> Suspend
+    Suspend --> DAO["挂起 DAO"]
+    DAO --> Tx["Room 写连接 / 挂起事务"]
+```
+
+管理器、连接等待、容量等待、删除与 DAO 均为挂起调用。`runBlocking` 仅位于同步 Binder/gomobile 边界；回调和生命周期事件进入所有者的协程作用域。事务使用配置的 AndroidSQLiteDriver 对应的 `useWriterConnection` / `Transactor.withTransaction`，不使用 `runInTransaction`。组件选择与出生行在同一写事务中，事务内不获取管理器 Mutex、不调 Binder。关闭先完成临时操作和协程清理，再关闭数据库。

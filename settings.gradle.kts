@@ -14,7 +14,13 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        google()
+        google {
+            content {
+                includeGroupByRegex("com\\.android.*")
+                includeGroupByRegex("com\\.google.*")
+                includeGroupByRegex("androidx.*")
+            }
+        }
         mavenCentral()
     }
 }
@@ -22,8 +28,10 @@ dependencyResolutionManagement {
 rootProject.name = "rosetta"
 include(":app")
 include(":core")
-include(":workers")
+include(":processes")
 include(":ksp")
 include(":annotations")
 include(":a64shim")
 include(":tests:dbt_fgs_probe")
+include(":lint-rules")
+project(":lint-rules").projectDir = file("ci/lint-rules")

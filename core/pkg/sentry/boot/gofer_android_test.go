@@ -3,41 +3,59 @@
 package boot
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
-	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/LukeXeon/rosetta/core/assets"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
+	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/filemetadata"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/systemruntime"
-	"github.com/LukeXeon/rosetta/core/pkg/workers/gofer"
+	"github.com/LukeXeon/rosetta/core/pkg/system/gofer"
 )
 
 // TestStageGoferThroughAttachMounts 验证新 gofer 的 attachMounts 全链:
-// 挂载类型、树外 xattr、内嵌 box64 可见、宿主 rootfs 零写入。
+// 挂载类型、统一元数据、运行资源只读绑定与宿主数据写入。
 func TestStageGoferThroughAttachMounts(t *testing.T) {
 	root := t.TempDir()
 	filePath := root + "/hello"
 	if err := os.WriteFile(filePath, []byte("rosetta"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	dbFile := filepath.Join(t.TempDir(), "rosetta.db")
-	worker, err := gofer.Boot("boot-c", dbFile)
+	service, err := gofer.Boot()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer worker.Stop()
-	sources, _ := json.Marshal([]map[string]any{
-		{"path": root, "readOnly": false},
-		{"path": filePath, "readOnly": false},
-	})
-	reply, err := worker.AttachMounts(string(sources))
+	defer service.Stop()
+	spec := &specs.Spec{
+		Version: "1.0.2",
+		Process: &specs.Process{User: specs.User{UID: 0, GID: 0}, Cwd: "/", Args: []string{"/hello"}},
+		Root:    &specs.Root{Path: root},
+		Mounts:  []specs.Mount{{Type: "bind", Source: filePath, Destination: "/bound-hello"}},
+	}
+	sources := []map[string]any{{"path": root, "readOnly": false}}
+	for _, mount := range spec.Mounts {
+		if mount.Type == "bind" {
+			sources = append(sources, map[string]any{"path": mount.Source, "readOnly": mount.Destination != "/bound-hello"})
+		}
+	}
+	encoded, err := json.Marshal(sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, err := service.AttachMounts(string(encoded))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,15 +67,20 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(items) != 2 || items[0].IsFile || !items[1].IsFile {
-		t.Fatalf("gofer 挂载类型错误: %+v", items)
+		t.Fatalf("gofer mount types: %+v", items)
 	}
-	spec := &specs.Spec{
-		Version: "1.0.2",
-		Process: &specs.Process{User: specs.User{UID: 0, GID: 0}, Cwd: "/", Args: []string{"/hello"}},
-		Root:    &specs.Root{Path: root},
-		Mounts:  []specs.Mount{{Type: "bind", Source: filePath, Destination: "/bound-hello"}},
+	mounts := make([]GoferMount, 0, len(items))
+	for _, item := range items {
+		mounts = append(mounts, GoferMount{FD: item.FD, IsFile: item.IsFile})
+		defer func() { _ = unix.Close(item.FD) }()
 	}
-	runtime, err := New(bootProbePlatform{}, spec, 1, nil)
+	dbFile := t.TempDir() + "/rosetta.db"
+	metadata, err := filemetadata.Open(dbFile, "boot-c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = metadata.Close() }()
+	runtime, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(), metadata)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,16 +91,12 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer unix.Close(stdio[i])
-	}
-	mounts := []GoferMount{
-		{FD: items[0].FD, IsFile: false},
-		{FD: items[1].FD, IsFile: true},
+		defer func() { _ = unix.Close(stdio[i]) }()
 	}
 	if err := runtime.Stage("boot-c", mounts, stdio); err != nil {
 		t.Fatal(err)
 	}
-	kctx := runtime.Kernel.SupervisorContext()
+	kctx := vfs.WithMountNamespace(runtime.Kernel.SupervisorContext(), runtime.rootMount)
 	rootDentry := runtime.rootMount.Root(kctx)
 	defer rootDentry.DecRef(kctx)
 	for _, path := range []string{"/hello", "/bound-hello"} {
@@ -104,17 +123,164 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 	if err != nil || value != "through-gofer" {
 		t.Fatalf("树外 xattr 读回失败: %q %v", value, err)
 	}
+	maximum := strings.Repeat("x", linux.XATTR_SIZE_MAX)
+	if err := runtime.Kernel.VFS().SetXattrAt(kctx, runtime.SetupCreds, xattrPath, &vfs.SetXattrOptions{Name: "user.maximum", Value: maximum}); err != nil {
+		t.Fatal(err)
+	}
+	if value, err := runtime.Kernel.VFS().GetXattrAt(kctx, runtime.SetupCreds, xattrPath, &vfs.GetXattrOptions{Name: "user.maximum", Size: linux.XATTR_SIZE_MAX}); err != nil || value != maximum {
+		t.Fatalf("64KiB local xattr: %d %v", len(value), err)
+	}
+	if err := runtime.Kernel.VFS().SetStatAt(kctx, runtime.SetupCreds, xattrPath, &vfs.SetStatOptions{Stat: linux.Statx{Mask: linux.STATX_MODE | linux.STATX_UID | linux.STATX_GID, Mode: 0o400, UID: 42, GID: 43}, ClearPrivs: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"/hello", "/bound-hello"} {
+		target := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse(name)}
+		stat, err := runtime.Kernel.VFS().StatAt(kctx, runtime.SetupCreds, target, &vfs.StatOptions{})
+		if err != nil || stat.UID != 42 || stat.GID != 43 || stat.Mode&0o7777 != 0o400 {
+			t.Fatalf("virtual alias %s: %+v %v", name, stat, err)
+		}
+	}
+	hostInfo, err := os.Stat(filePath)
+	if err != nil || hostInfo.Mode().Perm() != 0o644 {
+		t.Fatalf("virtual chmod changed host mode: %v %v", hostInfo, err)
+	}
+	named := auth.NewUserCredentials(1234, 1234, nil, nil, runtime.UserNS)
+	denied, err := runtime.Kernel.VFS().OpenAt(kctx, named, xattrPath, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+	if denied != nil {
+		denied.DecRef(kctx)
+	}
+	if !linuxerr.Equals(linuxerr.EACCES, err) {
+		t.Fatalf("virtual permission denial: %v", err)
+	}
+	mask := vfs.MayRead
+	acl := &vfs.PosixACL{UGOPerms: 0o400, Mask: &mask, Users: []vfs.ACLUser{{UID: 1234, Perms: vfs.MayRead}}}
+	if _, _, err := runtime.Kernel.VFS().SetPosixACLAt(kctx, runtime.SetupCreds, xattrPath, vfs.AccessACL, acl, true); err != nil {
+		t.Fatal(err)
+	}
+	allowed, err := runtime.Kernel.VFS().OpenAt(kctx, named, xattrPath, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+	if err != nil {
+		t.Fatalf("named ACL authorization: %v", err)
+	}
+	allowed.DecRef(kctx)
+	// Restore ordinary guest ownership for the remaining direct-write probe.
+	if err := runtime.Kernel.VFS().SetStatAt(kctx, runtime.SetupCreds, xattrPath, &vfs.SetStatOptions{Stat: linux.Statx{Mask: linux.STATX_MODE | linux.STATX_UID | linux.STATX_GID, Mode: 0o644, UID: 0, GID: 0}, ClearPrivs: true}); err != nil {
+		t.Fatal(err)
+	}
 	guestOnly := &vfs.PathOperation{Root: rootDentry, Start: rootDentry,
-		Path: fspath.Parse("/overlay-only")}
+		Path: fspath.Parse("/host-created")}
 	created, err := runtime.Kernel.VFS().OpenAt(kctx, runtime.SetupCreds, guestOnly,
-		&vfs.OpenOptions{Flags: linux.O_CREAT | linux.O_EXCL | linux.O_WRONLY, Mode: 0o644})
+		&vfs.OpenOptions{Flags: linux.O_CREAT | linux.O_EXCL | linux.O_RDWR, Mode: 0o644})
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = created.Write(kctx, usermem.BytesIOSequence([]byte("guest")), vfs.WriteOptions{})
-	created.DecRef(kctx)
+	if err != nil {
+		created.DecRef(kctx)
+		t.Fatal(err)
+	}
+	defer created.DecRef(kctx)
+	if data, err := os.ReadFile(root + "/host-created"); err != nil || string(data) != "guest" {
+		t.Fatalf("direct host write: %q %v", data, err)
+	}
+	caps := (&linux.VfsCapData{MagicEtc: linux.VFS_CAP_REVISION_2 | linux.VFS_CAP_FLAGS_EFFECTIVE}).ToString()
+	for _, truncate := range []bool{false, true} {
+		if err := created.SetXattr(kctx, &vfs.SetXattrOptions{Name: linux.XATTR_SECURITY_CAPABILITY, Value: caps}); err != nil {
+			t.Fatal(err)
+		}
+		if err := created.SetStat(kctx, vfs.SetStatOptions{Stat: linux.Statx{Mask: linux.STATX_MODE, Mode: 0o4755}}); err != nil {
+			t.Fatal(err)
+		}
+		if truncate {
+			if err := created.SetStat(kctx, vfs.SetStatOptions{Stat: linux.Statx{Mask: linux.STATX_SIZE, Size: 0}, ClearPrivs: true}); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if _, err := created.PWrite(kctx, usermem.BytesIOSequence([]byte("x")), 0, vfs.WriteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := created.GetXattr(kctx, &vfs.GetXattrOptions{Name: linux.XATTR_SECURITY_CAPABILITY, Size: 100}); !linuxerr.Equals(linuxerr.ENODATA, err) {
+			t.Fatalf("privilege retained after data change: %v", err)
+		}
+		stat, err := created.Stat(kctx, vfs.StatOptions{})
+		if err != nil || stat.Mode&linux.S_ISUID != 0 {
+			t.Fatalf("SUID retained after data change: %+v %v", stat, err)
+		}
+	}
+	replacement := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/renamed")}
+	if err := runtime.Kernel.VFS().RenameAt(kctx, runtime.SetupCreds, guestOnly, replacement, &vfs.RenameOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.Kernel.VFS().SetXattrAt(kctx, runtime.SetupCreds, replacement, &vfs.SetXattrOptions{Name: "user.open", Value: "retained"}); err != nil {
+		t.Fatal(err)
+	}
+	aliasPath := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/hardlink")}
+	// Upstream first resolves the parent with openat2, then calls linkat.
+	// Compare the complete host operation, including unsupported old kernels.
+	parentFD, nativeLinkErr := unix.Openat2(unix.AT_FDCWD, root, &unix.OpenHow{
+		Flags:   uint64(unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW),
+		Resolve: unix.RESOLVE_NO_SYMLINKS,
+	})
+	if nativeLinkErr == nil {
+		defer func() { _ = unix.Close(parentFD) }()
+		nativeLinkErr = unix.Linkat(parentFD, "renamed", parentFD, "native-link-probe", 0)
+	}
+	if nativeLinkErr == nil {
+		if err := os.Remove(root + "/native-link-probe"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	guestLinkErr := runtime.Kernel.VFS().LinkAt(kctx, runtime.SetupCreds, replacement, aliasPath)
+	if nativeLinkErr == nil {
+		if guestLinkErr != nil {
+			t.Fatal(guestLinkErr)
+		}
+	} else {
+		if !errors.Is(guestLinkErr, nativeLinkErr) {
+			t.Fatalf("host hardlink denial changed: host=%v guest=%v", nativeLinkErr, guestLinkErr)
+		}
+		t.Logf("host domain denies hardlink; guest preserves it: %v", guestLinkErr)
+	}
+	if err := runtime.Kernel.VFS().UnlinkAt(kctx, runtime.SetupCreds, replacement); err != nil {
+		t.Fatal(err)
+	}
+	if guestLinkErr == nil {
+		if value, err := runtime.Kernel.VFS().GetXattrAt(kctx, runtime.SetupCreds, aliasPath, &vfs.GetXattrOptions{Name: "user.open", Size: 100}); err != nil || value != "retained" {
+			t.Fatalf("hardlink metadata retired early: %q %v", value, err)
+		}
+		if err := runtime.Kernel.VFS().UnlinkAt(kctx, runtime.SetupCreds, aliasPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if value, err := created.GetXattr(kctx, &vfs.GetXattrOptions{Name: "user.open", Size: 100}); err != nil || value != "retained" {
+		t.Fatalf("open unlinked metadata: %q %v", value, err)
+	}
+	database, err := sql.Open("sqlite", dbFile)
 	if err != nil {
 		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+	if _, err := database.Exec("CREATE TRIGGER reject_create BEFORE INSERT ON file_inodes WHEN NEW.mode=438 BEGIN SELECT RAISE(FAIL,'registration failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	for _, directory := range []bool{false, true} {
+		target := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/registration-failure")}
+		var err error
+		if directory {
+			err = runtime.Kernel.VFS().MkdirAt(kctx, runtime.SetupCreds, target, &vfs.MkdirOptions{Mode: 0o666})
+		} else {
+			fd, openErr := runtime.Kernel.VFS().OpenAt(kctx, runtime.SetupCreds, target, &vfs.OpenOptions{Flags: linux.O_CREAT | linux.O_EXCL | linux.O_WRONLY, Mode: 0o666})
+			if fd != nil {
+				fd.DecRef(kctx)
+			}
+			err = openErr
+		}
+		if err == nil {
+			t.Fatal("failed metadata registration accepted")
+		}
+		if _, err := os.Stat(root + "/registration-failure"); !os.IsNotExist(err) {
+			t.Fatalf("created node survived failed registration, directory=%t: %v", directory, err)
+		}
 	}
 	box64 := &vfs.PathOperation{Root: rootDentry, Start: rootDentry,
 		Path: fspath.Parse(systemruntime.Box64Path)}
@@ -122,9 +288,18 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 		&vfs.StatOptions{Mask: linux.STATX_TYPE | linux.STATX_SIZE}); err != nil || stat.Size == 0 {
 		t.Fatalf("内嵌 Box64 未在 guest 可见: %+v, %v", stat, err)
 	}
-	for _, hostPath := range []string{root + "/overlay-only", root + systemruntime.Box64Path} {
-		if _, err := os.Stat(hostPath); !os.IsNotExist(err) {
-			t.Fatalf("guest 内存文件写入了宿主 rootfs %q: %v", hostPath, err)
+	if _, err := os.Stat(root + "/renamed"); !os.IsNotExist(err) {
+		t.Fatalf("unlink did not reach original host inode: %v", err)
+	}
+	if info, err := os.Stat(root + systemruntime.Box64Path); err == nil {
+		if !info.IsDir() {
+			t.Fatal("resource bytes reached the host root")
 		}
+		entries, err := os.ReadDir(root + systemruntime.Box64Path)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("host mountpoint is not empty: %v %v", entries, err)
+		}
+	} else if !os.IsNotExist(err) {
+		t.Fatal(err)
 	}
 }

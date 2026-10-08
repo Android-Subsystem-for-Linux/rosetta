@@ -1,6 +1,5 @@
 //! 逻辑 guest 现场和宿主 ABI 的完整边界。所有 guest 执行入口都经过
 //! 同一个帧,退出前恢复宿主 x18、原生栈、callee-save 和浮点环境。
-#![allow(unsafe_code)]
 
 use crate::{
     abi::{GuestImage, HostAddress, engine::EngineTlb},

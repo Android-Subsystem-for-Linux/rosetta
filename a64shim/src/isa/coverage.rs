@@ -14,12 +14,18 @@ fn msr_uses_all_five_register_bits_for_touches_and_renaming() {
         for index in 0..32u8 {
             let word = base | u32::from(index);
             let decoded = decode(word, 0x10000);
-            assert_eq!(decoded.touches.bits(), if index == 31 { 0 } else { 1u32 << index });
+            assert_eq!(
+                decoded.touches.bits(),
+                if index == 31 { 0 } else { 1u32 << index }
+            );
             if index < 31 {
                 let mut map = rename::identity();
                 let destination = (index + 7) % 31;
                 map[index as usize] = Reg::new(destination).unwrap();
-                assert_eq!(rename::rename(word, &map).unwrap(), base | u32::from(destination));
+                assert_eq!(
+                    rename::rename(word, &map).unwrap(),
+                    base | u32::from(destination)
+                );
             }
         }
     }
@@ -36,9 +42,18 @@ fn fp16_fml_high_vector_operands_and_lane_seven_are_preserved() {
     assert!(instruction.vector);
     let raw = instruction.instruction.unwrap();
     assert_eq!(raw.opcode, Opcode::FMLSL2);
-    assert!(matches!(raw.operands[0], Operand::SIMDRegisterElements(_, 31, _)));
-    assert!(matches!(raw.operands[1], Operand::SIMDRegisterElements(_, 28, _)));
-    assert!(matches!(raw.operands[2], Operand::SIMDRegisterElementsLane(_, 15, _, 7)));
+    assert!(matches!(
+        raw.operands[0],
+        Operand::SIMDRegisterElements(_, 31, _)
+    ));
+    assert!(matches!(
+        raw.operands[1],
+        Operand::SIMDRegisterElements(_, 28, _)
+    ));
+    assert!(matches!(
+        raw.operands[2],
+        Operand::SIMDRegisterElementsLane(_, 15, _, 7)
+    ));
     let mut map = rename::identity();
     map[28] = Reg::X16;
     assert_eq!(rename::rename(word, &map).unwrap(), word);

@@ -78,12 +78,15 @@ fn source_region(pc: GuestPc, words: &[u32]) -> SourceRegion {
         if index >= words.len() {
             incomplete = true;
             if let Some(required) = index.checked_add(1) {
-                required_words = Some(required_words.map_or(required, |old: usize| old.max(required)));
+                required_words =
+                    Some(required_words.map_or(required, |old: usize| old.max(required)));
             }
             continue;
         }
         let input = if let Some(current) = facts.get_mut(&index) {
-            if !super::constants::merge(current, incoming) { continue; }
+            if !super::constants::merge(current, incoming) {
+                continue;
+            }
             *current
         } else {
             facts.insert(index, incoming);
@@ -98,7 +101,9 @@ fn source_region(pc: GuestPc, words: &[u32]) -> SourceRegion {
                 if delta & 3 == 0 {
                     if let Ok(index) = usize::try_from(delta / 4) {
                         pending.push((index, output));
-                    } else { incomplete = true; }
+                    } else {
+                        incomplete = true;
+                    }
                 }
             } else {
                 incomplete = true;
@@ -116,8 +121,15 @@ fn source_region(pc: GuestPc, words: &[u32]) -> SourceRegion {
                 target,
                 condition: 14..=15,
             }) => successor(target),
-            Action::Branch(Branch::Indirect { reg, link: false, .. }) => {
-                if let Some(known) = input.get(reg.index() as usize).copied().flatten().filter(|known| known.relative) {
+            Action::Branch(Branch::Indirect {
+                reg, link: false, ..
+            }) => {
+                if let Some(known) = input
+                    .get(reg.index() as usize)
+                    .copied()
+                    .flatten()
+                    .filter(|known| known.relative)
+                {
                     let target = known.value;
                     resolved.insert(index, target);
                     unresolved.remove(&index);
@@ -196,10 +208,21 @@ pub fn compile(
 ) -> Result<Emission, CompileError> {
     compile_impl(pc, words, entry, geometry, false)
 }
-pub fn compile_checked(pc: GuestPc, words: &[u32], entry: EntryContract, geometry: Geometry) -> Result<Emission, CompileError> {
+pub fn compile_checked(
+    pc: GuestPc,
+    words: &[u32],
+    entry: EntryContract,
+    geometry: Geometry,
+) -> Result<Emission, CompileError> {
     compile_impl(pc, words, entry, geometry, true)
 }
-fn compile_impl(pc: GuestPc, words: &[u32], entry: EntryContract, geometry: Geometry, check_source: bool) -> Result<Emission, CompileError> {
+fn compile_impl(
+    pc: GuestPc,
+    words: &[u32],
+    entry: EntryContract,
+    geometry: Geometry,
+    check_source: bool,
+) -> Result<Emission, CompileError> {
     if words.is_empty() || pc.0 & 3 != 0 {
         return Err(CompileError::Input);
     }
@@ -214,7 +237,10 @@ fn compile_impl(pc: GuestPc, words: &[u32], entry: EntryContract, geometry: Geom
         }
         let mut instruction = isa::decode(*word, pc.0 + index as u64 * 4);
         if let Some(target) = region.resolved.get(&index) {
-            instruction.action = Action::Branch(Branch::Direct { target: *target, link: false });
+            instruction.action = Action::Branch(Branch::Direct {
+                target: *target,
+                link: false,
+            });
         }
         touches = touches.union(instruction.touches);
         vector_dirty |= instruction.vector;
@@ -272,7 +298,9 @@ fn compile_impl(pc: GuestPc, words: &[u32], entry: EntryContract, geometry: Geom
         let offset = compiler.code.offset() as u32;
         compiler.code.bti();
         Some(offset)
-    } else { None };
+    } else {
+        None
+    };
     compiler.poll(pc);
     let body_offset = compiler.code.offset() as u32;
     compiler.aliases.enter(&mut compiler.code);
@@ -282,8 +310,9 @@ fn compile_impl(pc: GuestPc, words: &[u32], entry: EntryContract, geometry: Geom
     } else {
         for instruction in &instructions {
             if let Some(label) = compiler.internal.get(&instruction.pc).copied() {
-                let checked_backedge = (check_source && compiler.back_targets.contains(&instruction.pc))
-                    .then(|| compiler.code.label());
+                let checked_backedge = (check_source
+                    && compiler.back_targets.contains(&instruction.pc))
+                .then(|| compiler.code.label());
                 if let Some(body) = checked_backedge {
                     // 顺序进入已核对的块无需再退出；只有内部跳回走检查。
                     compiler.code.branch(body);
@@ -298,25 +327,32 @@ fn compile_impl(pc: GuestPc, words: &[u32], entry: EntryContract, geometry: Geom
                         compiler.region_poll(GuestPc(instruction.pc));
                     }
                 }
-                if let Some(body) = checked_backedge { compiler.code.bind(body); }
+                if let Some(body) = checked_backedge {
+                    compiler.code.bind(body);
+                }
                 // 每个内部目标都可能有多个前驱,不借用线性扫描的钉状态。
                 compiler.pin = None;
             }
             compiler
                 .aliases
                 .begin_instruction(&mut compiler.code, instruction)?;
-            if matches!(instruction.action, Action::Branch(Branch::Direct { link: false, .. }
-                | Branch::Condition { .. } | Branch::Compare { .. } | Branch::Test { .. }))
-                && (region.exclusive || instruction.pc + 4 < compiler.region_end)
+            if matches!(
+                instruction.action,
+                Action::Branch(
+                    Branch::Direct { link: false, .. }
+                        | Branch::Condition { .. }
+                        | Branch::Compare { .. }
+                        | Branch::Test { .. }
+                )
+            ) && (region.exclusive || instruction.pc + 4 < compiler.region_end)
             {
                 let mut branch = instruction.clone();
                 if compiler.aliases.vectors.is_some() {
-                    match &mut branch.action {
-                        Action::Branch(Branch::Compare { reg, .. } | Branch::Test { reg, .. }) => {
-                            compiler.code.mov(Reg::X17, compiler.aliases.reg(*reg));
-                            *reg = Reg::X17;
-                        }
-                        _ => {}
+                    if let Action::Branch(Branch::Compare { reg, .. } | Branch::Test { reg, .. }) =
+                        &mut branch.action
+                    {
+                        compiler.code.mov(Reg::X17, compiler.aliases.reg(*reg));
+                        *reg = Reg::X17;
                     }
                     compiler.aliases.finish_instruction(&mut compiler.code);
                 }
@@ -427,7 +463,11 @@ impl Aliases {
             Err(error) => Err(error),
         }
     }
-    fn allocate_gpr(touches: RegSet, instructions: &[Decoded], cache_exclusive: bool) -> Result<Self, CompileError> {
+    fn allocate_gpr(
+        touches: RegSet,
+        instructions: &[Decoded],
+        cache_exclusive: bool,
+    ) -> Result<Self, CompileError> {
         let mut map = rename::identity();
         let mut pairs = Vec::new();
         let mut available: Vec<Reg> = (0..31)
@@ -439,15 +479,14 @@ impl Aliases {
         for i in instructions {
             if let Some(instruction) = &i.instruction {
                 for operand in instruction.operands {
-                    if let yaxpeax_arm::armv8::a64::Operand::RegisterPair(_, n) = operand {
-                        if n < 30
-                            && (ENGINE_REGS
-                                .iter()
-                                .any(|r| r.index() == n as u8 || r.index() == n as u8 + 1))
-                            && !paired.contains(&(n as u8))
-                        {
-                            paired.push(n as u8);
-                        }
+                    if let yaxpeax_arm::armv8::a64::Operand::RegisterPair(_, n) = operand
+                        && n < 30
+                        && (ENGINE_REGS
+                            .iter()
+                            .any(|r| r.index() == n as u8 || r.index() == n as u8 + 1))
+                        && !paired.contains(&(n as u8))
+                    {
+                        paired.push(n as u8);
                     }
                 }
             }
@@ -480,15 +519,22 @@ impl Aliases {
         }
         let exclusive = cache_exclusive && instructions.iter().any(|instruction|
             matches!(instruction.action, Action::Memory(memory) if memory.atomic == Atomic::LoadExclusive));
-        let needs_tls = exclusive && instructions.iter().any(|instruction|
-            matches!(instruction.action, Action::TpidrRead(_) | Action::TpidrWrite(_)));
+        let needs_tls = exclusive
+            && instructions.iter().any(|instruction| {
+                matches!(
+                    instruction.action,
+                    Action::TpidrRead(_) | Action::TpidrWrite(_)
+                )
+            });
         let tls = if needs_tls {
             Some(available.pop().ok_or(CompileError::Registers)?)
         } else {
             None
         };
         let window = if exclusive {
-            Some(ValueLocation::Hardware(available.pop().ok_or(CompileError::Registers)?))
+            Some(ValueLocation::Hardware(
+                available.pop().ok_or(CompileError::Registers)?,
+            ))
         } else {
             None
         };
@@ -547,7 +593,11 @@ impl Aliases {
         let Some(vectors) = self.vectors else {
             return Ok(());
         };
-        let local = Self::allocate_gpr(instruction.touches, core::slice::from_ref(instruction), false)?;
+        let local = Self::allocate_gpr(
+            instruction.touches,
+            core::slice::from_ref(instruction),
+            false,
+        )?;
         self.map = local.map;
         self.pairs = local.pairs;
         if self.pairs.len() > 4 {
@@ -723,7 +773,9 @@ impl Aliases {
             Some(ValueLocation::Hardware(reg)) => code.mov(destination, reg),
             Some(ValueLocation::VectorLane { vector, lane }) => {
                 if self.pairs.len() == 4 {
-                    if destination != Reg::X17 { code.mov(destination, Reg::X17); }
+                    if destination != Reg::X17 {
+                        code.mov(destination, Reg::X17);
+                    }
                 } else {
                     code.vector_to_gpr(destination, vector, lane);
                 }
@@ -751,16 +803,31 @@ struct Compiler {
 }
 
 impl Compiler {
-    fn loop_end_pin(&self, instructions: &[Decoded], pin: Option<Base>) -> Result<(Option<Base>, usize), CompileError> {
+    fn loop_end_pin(
+        &self,
+        instructions: &[Decoded],
+        pin: Option<Base>,
+    ) -> Result<(Option<Base>, usize), CompileError> {
         // 用真正的发射规则求循环出口状态;不另维护一份 clobber/写回规则。
         let mut trial = Self {
-            code: Encoder::new(), literals: Vec::new(), relocations: Vec::new(),
-            recipes: Vec::new(), exits: Vec::new(), entry: self.entry, pin,
-            aliases: self.aliases.clone(), pc: self.pc, geometry: self.geometry,
-            region_end: self.region_end, internal: BTreeMap::new(), back_targets: BTreeSet::new(),
+            code: Encoder::new(),
+            literals: Vec::new(),
+            relocations: Vec::new(),
+            recipes: Vec::new(),
+            exits: Vec::new(),
+            entry: self.entry,
+            pin,
+            aliases: self.aliases.clone(),
+            pc: self.pc,
+            geometry: self.geometry,
+            region_end: self.region_end,
+            internal: BTreeMap::new(),
+            back_targets: BTreeSet::new(),
         };
         for instruction in &instructions[..instructions.len() - 1] {
-            trial.aliases.begin_instruction(&mut trial.code, instruction)?;
+            trial
+                .aliases
+                .begin_instruction(&mut trial.code, instruction)?;
             trial.instruction(instruction)?;
             trial.aliases.finish_instruction(&mut trial.code);
         }
@@ -778,7 +845,11 @@ impl Compiler {
                 (end == Some(base) && seeded_bytes < ordinary_bytes).then_some(base)
             } else { None }
         } else { None };
-        if let Some(base) = seed { self.pin(base); } else { self.pin = None; }
+        if let Some(base) = seed {
+            self.pin(base);
+        } else {
+            self.pin = None;
+        }
         let head = self.code.label();
         self.code.bind(head);
         self.region_poll(self.pc);
@@ -837,7 +908,10 @@ impl Compiler {
             // 第一轮的退出代码只在 false 路径执行。true 路径继续
             // 使用同一份别名分配;其静态 pin 仍由第一轮体决定。
         }
-        debug_assert!(seed.is_none() || self.pin == seed, "循环出口地址钉与入口不一致");
+        debug_assert!(
+            seed.is_none() || self.pin == seed,
+            "循环出口地址钉与入口不一致"
+        );
         Ok(())
     }
     fn region_branch(&mut self, instruction: &Decoded) -> Result<(), CompileError> {
@@ -1014,13 +1088,13 @@ impl Compiler {
                 let start = self.code.offset();
                 self.code.raw(word);
                 self.memory_site(instruction, start, memory.write);
-                if memory.writeback != Writeback::None {
-                    if let Base::Gpr(base) = memory.base {
-                        // 硬件在异常入口留下什么写回值,就还原什么值;
-                        // 不假定所有 CPU 的中止都发生在写回之前。
-                        self.recipes.last_mut().expect("访存现场").registers
-                            [base.index() as usize] = ValueLocation::Mapped(Reg::X16);
-                    }
+                if memory.writeback != Writeback::None
+                    && let Base::Gpr(base) = memory.base
+                {
+                    // 硬件在异常入口留下什么写回值,就还原什么值;
+                    // 不假定所有 CPU 的中止都发生在写回之前。
+                    self.recipes.last_mut().expect("访存现场").registers[base.index() as usize] =
+                        ValueLocation::Mapped(Reg::X16);
                 }
                 match if memory.base == Base::Sp {
                     Writeback::None
@@ -1269,11 +1343,8 @@ impl Compiler {
         {
             return false;
         }
-        self.code.raw(
-            (word & !((1 << 29) | (31 << 5) | 31))
-                | (Reg::X16.bits() << 5)
-                | Reg::X16.bits(),
-        );
+        self.code
+            .raw((word & !((1 << 29) | (31 << 5) | 31)) | (Reg::X16.bits() << 5) | Reg::X16.bits());
         true
     }
     fn boundary(&mut self, pc: GuestPc, symbol: RuntimeSymbol, target: ExitTarget) {
@@ -1369,7 +1440,8 @@ impl Compiler {
             self.code.authenticate(Reg::X17, modifier, key_b);
         }
         if !deferred {
-            self.code.store64(Reg::X17, Base::Gpr(ANCHOR), tlb::REQUESTED_PC);
+            self.code
+                .store64(Reg::X17, Base::Gpr(ANCHOR), tlb::REQUESTED_PC);
         }
         self.aliases.leave(&mut self.code);
         if link {
@@ -1377,7 +1449,8 @@ impl Compiler {
         }
         if !deferred {
             self.code.small(Reg::X17, 0);
-            self.code.store32(Reg::X17, Base::Gpr(ANCHOR), tlb::CONTRACT);
+            self.code
+                .store32(Reg::X17, Base::Gpr(ANCHOR), tlb::CONTRACT);
         }
         let offset = self.code.offset() as u32;
         let miss = self.code.label();
@@ -1385,7 +1458,9 @@ impl Compiler {
         // canonical 的两个临时寄存器。暂停后的入场先按代号清空提示,
         // 所以命中也遵守执行闸/完整入口的失效和线程迁移契约。
         let paired_hint = deferred && !ENGINE_REGS.contains(&reg);
-        if !paired_hint { self.indirect_target(reg, deferred); }
+        if !paired_hint {
+            self.indirect_target(reg, deferred);
+        }
         if returning && paired_hint {
             let fallback = self.code.label();
             self.code
@@ -1483,13 +1558,16 @@ impl Compiler {
         self.code.acquire64(Reg::X16, Reg::X16);
         self.fetch_site(leaf_read, next_pc, deferred.then_some(reg));
         self.code.zero(Reg::X16, true, false, miss);
-        self.code.branch_register(Reg::X16);
+        self.cache_indirect_target(reg, deferred, paired_hint);
+        self.code.branch_register(Reg::X17);
         self.code.bind(miss);
         if deferred {
             self.indirect_target(reg, true);
-            self.code.store64(Reg::X17, Base::Gpr(ANCHOR), tlb::REQUESTED_PC);
+            self.code
+                .store64(Reg::X17, Base::Gpr(ANCHOR), tlb::REQUESTED_PC);
             self.code.small(Reg::X17, 0);
-            self.code.store32(Reg::X17, Base::Gpr(ANCHOR), tlb::CONTRACT);
+            self.code
+                .store32(Reg::X17, Base::Gpr(ANCHOR), tlb::CONTRACT);
         }
         self.runtime(RuntimeSymbol::Dispatch);
         self.exits.push(Exit {
@@ -1500,15 +1578,55 @@ impl Compiler {
             linkable: false,
         });
     }
+
+    fn cache_indirect_target(&mut self, reg: Reg, deferred: bool, paired_hint: bool) {
+        use crate::abi::context_cache;
+        // radix 已返回当前执行闸保护的非空 canonical 入口。仅在提示
+        // 未命中时轮换一个 task 私有槽；不改任何 guest 寄存器或 NZCV。
+        self.code
+            .store64(Reg::X16, Base::Gpr(ANCHOR), tlb::INDIRECT_NATIVE);
+        self.code
+            .load64(Reg::X16, Base::Gpr(ANCHOR), tlb::CONTEXT_CACHE);
+        self.code
+            .load64(Reg::X17, Base::Gpr(Reg::X16), context_cache::REPLACEMENT);
+        self.code
+            .add_immediate(Base::Gpr(Reg::X17), Base::Gpr(Reg::X17), 1);
+        self.code
+            .extract(Reg::X17, Reg::X17, 0, context_cache::WAYS.trailing_zeros());
+        self.code
+            .store64(Reg::X17, Base::Gpr(Reg::X16), context_cache::REPLACEMENT);
+        self.code.add_shift(
+            Reg::X16,
+            Reg::X16,
+            Reg::X17,
+            context_cache::ENTRY_BYTES.trailing_zeros(),
+        );
+        self.code
+            .load64(Reg::X17, Base::Gpr(ANCHOR), tlb::INDIRECT_NATIVE);
+        self.code
+            .store64(Reg::X17, Base::Gpr(Reg::X16), context_cache::NATIVE);
+        if paired_hint {
+            self.code
+                .store64(reg, Base::Gpr(Reg::X16), context_cache::PC);
+        } else {
+            self.indirect_target(reg, deferred);
+            self.code
+                .store64(Reg::X17, Base::Gpr(Reg::X16), context_cache::PC);
+            self.code
+                .load64(Reg::X17, Base::Gpr(ANCHOR), tlb::INDIRECT_NATIVE);
+        }
+    }
     fn indirect_target(&mut self, reg: Reg, deferred: bool) {
         if deferred {
             if ENGINE_REGS.contains(&reg) {
-                self.code.load64(Reg::X17, Base::Gpr(ANCHOR), tlb::home(reg.index()));
+                self.code
+                    .load64(Reg::X17, Base::Gpr(ANCHOR), tlb::home(reg.index()));
             } else {
                 self.code.mov(Reg::X17, reg);
             }
         } else {
-            self.code.load64(Reg::X17, Base::Gpr(ANCHOR), tlb::REQUESTED_PC);
+            self.code
+                .load64(Reg::X17, Base::Gpr(ANCHOR), tlb::REQUESTED_PC);
         }
     }
     fn fetch_site(&mut self, start: usize, source: GuestPc, target: Option<Reg>) {
@@ -1610,15 +1728,34 @@ mod tests {
         let mut words = vec![0xffff_ffff; 1025];
         words[..3].copy_from_slice(&[0xc85f7c20, 0xb4000003 | (1023 << 5), 0xc8027c20]);
         words[1024] = 0xc8027c20;
-        assert_eq!(required_source_words(GuestPc(0x10000), &words[..256]), Some(1025));
+        assert_eq!(
+            required_source_words(GuestPc(0x10000), &words[..256]),
+            Some(1025)
+        );
         assert_eq!(source_words(GuestPc(0x10000), &words[..256]), 2);
         assert_eq!(required_source_words(GuestPc(0x10000), &words), None);
-        let emission = compile(GuestPc(0x10000), &words, EntryContract::canonical(None), geometry()).unwrap();
+        let emission = compile(
+            GuestPc(0x10000),
+            &words,
+            EntryContract::canonical(None),
+            geometry(),
+        )
+        .unwrap();
         assert_eq!(emission.source_words.len(), 1025);
         for pc in [0x10008, 0x11000] {
-            assert!(emission.fault_recipes.iter().any(|recipe| recipe.guest_pc == GuestPc(pc) && recipe.write));
+            assert!(
+                emission
+                    .fault_recipes
+                    .iter()
+                    .any(|recipe| recipe.guest_pc == GuestPc(pc) && recipe.write)
+            );
         }
-        assert!(!emission.fault_recipes.iter().any(|recipe| recipe.guest_pc == GuestPc(0x1000c)));
+        assert!(
+            !emission
+                .fault_recipes
+                .iter()
+                .any(|recipe| recipe.guest_pc == GuestPc(0x1000c))
+        );
     }
 
     #[test]
@@ -1630,15 +1767,28 @@ mod tests {
 
     #[test]
     fn instruction_sync_refetches_the_successor_instead_of_fusing_old_words() {
-        let emission = compile(GuestPc(0x10000), &[0xd5033fdf, 0xd2800020, 0xd4000001], EntryContract::canonical(None), geometry()).unwrap();
+        let emission = compile(
+            GuestPc(0x10000),
+            &[0xd5033fdf, 0xd2800020, 0xd4000001],
+            EntryContract::canonical(None),
+            geometry(),
+        )
+        .unwrap();
         assert_eq!(emission.source_words, [0xd5033fdf]);
         assert!(emission.code.contains(&0xd5033fdf));
         assert_eq!(emission.exits.len(), 1);
-        assert_eq!(emission.exits[0].target, ExitTarget::Direct(GuestPc(0x10004)));
+        assert_eq!(
+            emission.exits[0].target,
+            ExitTarget::Direct(GuestPc(0x10004))
+        );
         assert!(!emission.exits[0].linkable);
-        assert!(emission.relocations.iter().any(|relocation| relocation.kind == RelocationKind::Const(Constant::Runtime(RuntimeSymbol::InstructionSync))));
+        assert!(emission.relocations.iter().any(|relocation| relocation.kind
+            == RelocationKind::Const(Constant::Runtime(RuntimeSymbol::InstructionSync))));
         // ISB 自身属于独占进展保证排除的指令,不能跨越它融合。
-        assert_eq!(source_words(GuestPc(0x10000), &[0xc85f7c20, 0xd5033fdf, 0xc8027c20]), 2);
+        assert_eq!(
+            source_words(GuestPc(0x10000), &[0xc85f7c20, 0xd5033fdf, 0xc8027c20]),
+            2
+        );
         // 数据屏障不引入指令同步的运行时边界。
         assert_eq!(isa::decode(0xd5033f9f, 0).action, Action::Verbatim);
         assert_eq!(isa::decode(0xd5033fbf, 0).action, Action::Verbatim);
@@ -1646,12 +1796,29 @@ mod tests {
 
     #[test]
     fn nonlink_indirect_hot_walk_defers_private_stores_and_keeps_fault_target() {
-        let emission = compile(GuestPc(0x10000), &[0xc85f7c20, 0x91000400, 0xd61f00a0], EntryContract::canonical(None), geometry()).unwrap();
-        let load = emission.fault_recipes.iter().find(|recipe| !recipe.instruction_fetch).unwrap();
-        let walk = emission.fault_recipes.iter().find(|recipe| recipe.instruction_fetch).unwrap();
+        let emission = compile(
+            GuestPc(0x10000),
+            &[0xc85f7c20, 0x91000400, 0xd61f00a0],
+            EntryContract::canonical(None),
+            geometry(),
+        )
+        .unwrap();
+        let load = emission
+            .fault_recipes
+            .iter()
+            .find(|recipe| !recipe.instruction_fetch)
+            .unwrap();
+        let walk = emission
+            .fault_recipes
+            .iter()
+            .find(|recipe| recipe.instruction_fetch)
+            .unwrap();
         assert_eq!(walk.fetch_target, Reg::new(5));
         for word in &emission.code[load.end as usize / 4..walk.start as usize / 4] {
-            assert!(!matches!(isa::decode(*word, 0).action, Action::Memory(memory) if memory.write), "热动态出口插入辅助 store: {word:08x}");
+            assert!(
+                !matches!(isa::decode(*word, 0).action, Action::Memory(memory) if memory.write),
+                "热动态出口插入辅助 store: {word:08x}"
+            );
         }
     }
 
@@ -1692,35 +1859,81 @@ mod tests {
 
     #[test]
     fn checked_self_loop_returns_through_the_mandatory_entry() {
-        let emission = compile_checked(GuestPc(0x10000), &[0x91000400, 0x17ffffff], EntryContract::canonical(None), geometry()).unwrap();
+        let emission = compile_checked(
+            GuestPc(0x10000),
+            &[0x91000400, 0x17ffffff],
+            EntryContract::canonical(None),
+            geometry(),
+        )
+        .unwrap();
         assert_eq!(emission.instruction_budget, 2);
         assert!(emission.source_check_resume.unwrap() < emission.body_offset);
-        assert!(emission.relocations.iter().any(|relocation| relocation.kind == RelocationKind::Const(Constant::Runtime(RuntimeSymbol::SourceCheck))));
-        assert!(emission.exits.iter().any(|exit| exit.target == ExitTarget::Direct(GuestPc(0x10000))));
+        assert!(emission.relocations.iter().any(|relocation| relocation.kind
+            == RelocationKind::Const(Constant::Runtime(RuntimeSymbol::SourceCheck))));
+        assert!(
+            emission
+                .exits
+                .iter()
+                .any(|exit| exit.target == ExitTarget::Direct(GuestPc(0x10000)))
+        );
     }
 
     #[test]
     fn adr_br_exclusive_path_is_fused_without_dispatch_or_helper_memory() {
-        let words = [0x10000085, 0xc85f7c20, 0xd61f00a0, 0xffffffff, 0xc8027c20, 0xd4000001];
+        let words = [
+            0x10000085, 0xc85f7c20, 0xd61f00a0, 0xffffffff, 0xc8027c20, 0xd4000001,
+        ];
         let region = source_region(GuestPc(0x10000), &words);
         assert!(region.exclusive);
         assert_eq!(region.resolved.get(&2), Some(&0x10010));
         assert!(!region.reachable.contains(&3));
-        let mut emission = compile(GuestPc(0x10000), &words, EntryContract::canonical(None), geometry()).unwrap();
-        assert!(!emission.exits.iter().any(|exit| matches!(exit.target, ExitTarget::Indirect(_))));
-        let first = emission.fault_recipes.iter().find(|site| site.guest_pc == GuestPc(0x10004)).unwrap();
-        let last = emission.fault_recipes.iter().find(|site| site.guest_pc == GuestPc(0x10010)).unwrap();
-        assert!(!emission.code[first.end as usize / 4..last.start as usize / 4].iter().any(|word| matches!(isa::decode(*word, 0).action, Action::Memory(_))));
+        let mut emission = compile(
+            GuestPc(0x10000),
+            &words,
+            EntryContract::canonical(None),
+            geometry(),
+        )
+        .unwrap();
+        assert!(
+            !emission
+                .exits
+                .iter()
+                .any(|exit| matches!(exit.target, ExitTarget::Indirect(_)))
+        );
+        let first = emission
+            .fault_recipes
+            .iter()
+            .find(|site| site.guest_pc == GuestPc(0x10004))
+            .unwrap();
+        let last = emission
+            .fault_recipes
+            .iter()
+            .find(|site| site.guest_pc == GuestPc(0x10010))
+            .unwrap();
+        assert!(
+            !emission.code[first.end as usize / 4..last.start as usize / 4]
+                .iter()
+                .any(|word| matches!(isa::decode(*word, 0).action, Action::Memory(_)))
+        );
         emission.rebase(GuestPc(0x21000));
-        assert!(emission.exits.iter().any(|exit| exit.target == ExitTarget::Direct(GuestPc(0x21014))));
+        assert!(
+            emission
+                .exits
+                .iter()
+                .any(|exit| exit.target == ExitTarget::Direct(GuestPc(0x21014)))
+        );
     }
 
     #[test]
     fn absolute_or_conflicting_indirect_targets_are_never_folded() {
-        let absolute = [0xd2800285, 0xf2a00025, 0xc85f7c20, 0xd61f00a0, 0xffffffff, 0xc8027c20];
+        let absolute = [
+            0xd2800285, 0xf2a00025, 0xc85f7c20, 0xd61f00a0, 0xffffffff, 0xc8027c20,
+        ];
         assert!(!source_region(GuestPc(0x10000), &absolute).exclusive);
-        let mut first = super::super::constants::transfer([None; 31], &isa::decode(0x10000085, 0x10000));
-        let second = super::super::constants::transfer([None; 31], &isa::decode(0x100000a5, 0x10000));
+        let mut first =
+            super::super::constants::transfer([None; 31], &isa::decode(0x10000085, 0x10000));
+        let second =
+            super::super::constants::transfer([None; 31], &isa::decode(0x100000a5, 0x10000));
         assert!(super::super::constants::merge(&mut first, second));
         assert_eq!(first[5], None);
     }
@@ -1756,7 +1969,7 @@ mod tests {
         ));
         for word in &emission.code[first.end as usize / 4..last.start as usize / 4] {
             assert!(
-                !matches!(isa::decode(*word,0).action,Action::Memory(_)),
+                !matches!(isa::decode(*word, 0).action, Action::Memory(_)),
                 "独占成功路径插入了辅助访存: {word:08x}"
             );
         }
@@ -1792,8 +2005,8 @@ mod tests {
     #[test]
     fn both_conditional_exclusive_store_paths_have_complete_fault_metadata() {
         let words = [
-            0xc85f7c20, 0xb4000083, 0x91000400, 0xc8027c20, 0x14000003,
-            0xd1000400, 0xc8027c20, 0x35ffff22,
+            0xc85f7c20, 0xb4000083, 0x91000400, 0xc8027c20, 0x14000003, 0xd1000400, 0xc8027c20,
+            0x35ffff22,
         ];
         let emission = compile(
             GuestPc(0x10000),
@@ -1803,10 +2016,20 @@ mod tests {
         )
         .unwrap();
         for pc in [0x10000, 0x1000c, 0x10018] {
-            assert!(emission.fault_recipes.iter().any(|recipe| recipe.guest_pc == GuestPc(pc)));
+            assert!(
+                emission
+                    .fault_recipes
+                    .iter()
+                    .any(|recipe| recipe.guest_pc == GuestPc(pc))
+            );
         }
         for pc in [0x10010, 0x1001c] {
-            assert!(emission.exits.iter().any(|exit| exit.target == ExitTarget::Direct(GuestPc(pc))));
+            assert!(
+                emission
+                    .exits
+                    .iter()
+                    .any(|exit| exit.target == ExitTarget::Direct(GuestPc(pc)))
+            );
         }
     }
 
@@ -1817,23 +2040,35 @@ mod tests {
             &[0xc85f7c20, 0xaa0103e3, 0xd53bd044, 0xc8027c60, 0xd4000001],
             EntryContract::canonical(None),
             geometry(),
-        ).unwrap();
+        )
+        .unwrap();
         let first = emission.fault_recipes.first().unwrap();
-        let last = emission.fault_recipes.iter().find(|site| site.guest_pc == GuestPc(0x1000c)).unwrap();
+        let last = emission
+            .fault_recipes
+            .iter()
+            .find(|site| site.guest_pc == GuestPc(0x1000c))
+            .unwrap();
         assert!(matches!(last.tpidr, ValueLocation::Hardware(_)));
         for word in &emission.code[first.end as usize / 4..last.start as usize / 4] {
-            assert!(!matches!(isa::decode(*word, 0).action, Action::Memory(_)), "{word:08x}");
+            assert!(
+                !matches!(isa::decode(*word, 0).action, Action::Memory(_)),
+                "{word:08x}"
+            );
         }
     }
 
     #[test]
     fn four_casp_aliases_temporarily_keep_the_cached_window_in_x17() {
         let mut instructions = vec![isa::decode(0xc85f7c20, 0x10000)];
-        instructions.extend((0..31).map(|reg| isa::decode(0x91000000 | (reg << 5) | reg, 0x10004 + reg as u64 * 4)));
+        instructions.extend(
+            (0..31).map(|reg| isa::decode(0x91000000 | (reg << 5) | reg, 0x10004 + reg as u64 * 4)),
+        );
         let mut aliases = Aliases::allocate_vectors(&instructions).unwrap();
         let vectors = aliases.vectors.unwrap();
         let mut code = Encoder::new();
-        aliases.begin_instruction(&mut code, &isa::decode(0x48307c3c, 0)).unwrap();
+        aliases
+            .begin_instruction(&mut code, &isa::decode(0x48307c3c, 0))
+            .unwrap();
         assert_eq!(aliases.pairs.len(), 4);
         aliases.load_window(&mut code, Reg::X16);
         aliases.finish_instruction(&mut code);
@@ -1847,7 +2082,11 @@ mod tests {
         expected.vector_to_gpr(Reg::X17, vectors[3], 1);
         let tail = expected.finish().unwrap();
         assert!(words.ends_with(&tail));
-        assert!(!words.iter().any(|word| matches!(isa::decode(*word, 0).action, Action::Memory(_))));
+        assert!(
+            !words
+                .iter()
+                .any(|word| matches!(isa::decode(*word, 0).action, Action::Memory(_)))
+        );
     }
 
     #[test]
@@ -1889,21 +2128,39 @@ mod tests {
     }
     #[test]
     fn stable_loop_computes_the_address_before_its_backedge_target() {
-        let emission = compile(GuestPc(0x10000),
+        let emission = compile(
+            GuestPc(0x10000),
             &[0xf9400020, 0x91000400, 0xf9000020, 0x17fffffd],
-            EntryContract::canonical(None), geometry()).unwrap();
+            EntryContract::canonical(None),
+            geometry(),
+        )
+        .unwrap();
         let mut address = Encoder::new();
         address.add(Reg::X16, Reg::new(1).unwrap(), Reg::X17);
         let address = address.finish().unwrap()[0];
-        let positions: Vec<_> = emission.code.iter().enumerate()
-            .filter(|(_, word)| **word == address).map(|(index, _)| index).collect();
+        let positions: Vec<_> = emission
+            .code
+            .iter()
+            .enumerate()
+            .filter(|(_, word)| **word == address)
+            .map(|(index, _)| index)
+            .collect();
         assert_eq!(positions.len(), 1);
-        let head = emission.code.iter().enumerate().filter_map(|(index, word)| {
-            match isa::decode(*word, index as u64 * 4).action {
-                Action::Branch(Branch::Direct { target, link: false }) if target < index as u64 * 4 => Some(target as usize / 4),
-                _ => None,
-            }
-        }).last().unwrap();
+        let head = emission
+            .code
+            .iter()
+            .enumerate()
+            .filter_map(
+                |(index, word)| match isa::decode(*word, index as u64 * 4).action {
+                    Action::Branch(Branch::Direct {
+                        target,
+                        link: false,
+                    }) if target < index as u64 * 4 => Some(target as usize / 4),
+                    _ => None,
+                },
+            )
+            .next_back()
+            .unwrap();
         assert!(positions[0] < head, "循环内不能重新计算稳定地址");
     }
     #[test]
@@ -1966,7 +2223,13 @@ mod tests {
     #[test]
     fn immediate_base_mirrors_preserve_shift_and_guest_flags() {
         let base_load = 0xf9400000 | (28 << 5) | 17 | ((tlb::WINDOW_BASE / 8) << 10);
-        for arithmetic in [0x91002000u32, 0xb1002000, 0xd1002000, 0xf1002000, 0x91400400] {
+        for arithmetic in [
+            0x91002000u32,
+            0xb1002000,
+            0xd1002000,
+            0xf1002000,
+            0x91400400,
+        ] {
             let emission = compile(
                 GuestPc(0x10000),
                 &[0xf9400002, arithmetic, 0xf9400003, 0xd4000001],
@@ -1974,8 +2237,19 @@ mod tests {
                 geometry(),
             )
             .unwrap();
-            assert_eq!(emission.code.iter().filter(|word| **word == base_load).count(), 1);
-            let original = emission.code.iter().position(|word| *word == arithmetic).unwrap();
+            assert_eq!(
+                emission
+                    .code
+                    .iter()
+                    .filter(|word| **word == base_load)
+                    .count(),
+                1
+            );
+            let original = emission
+                .code
+                .iter()
+                .position(|word| *word == arithmetic)
+                .unwrap();
             let mirror = (arithmetic & !((1 << 29) | (31 << 5) | 31)) | (16 << 5) | 16;
             assert_eq!(emission.code[original + 1], mirror);
         }
@@ -1986,25 +2260,58 @@ mod tests {
             geometry(),
         )
         .unwrap();
-        assert_eq!(emission.code.iter().filter(|word| **word == base_load).count(), 2);
+        assert_eq!(
+            emission
+                .code
+                .iter()
+                .filter(|word| **word == base_load)
+                .count(),
+            2
+        );
     }
 
     #[test]
     fn sp_load_rebuilds_an_inherited_pin_for_its_destination() {
-        let emission = compile(GuestPc(0x10000), &[0xf9400be0, 0xf9400003, 0xd4000001],
-            EntryContract::canonical(Some(Base::Gpr(Reg::new(0).unwrap()))), geometry()).unwrap();
-        let first = emission.fault_recipes.iter().find(|r| r.guest_pc == GuestPc(0x10000)).unwrap();
-        let second = emission.fault_recipes.iter().find(|r| r.guest_pc == GuestPc(0x10004)).unwrap();
-        assert!(second.start > first.end, "SP load changed x0 but reused its old pin");
+        let emission = compile(
+            GuestPc(0x10000),
+            &[0xf9400be0, 0xf9400003, 0xd4000001],
+            EntryContract::canonical(Some(Base::Gpr(Reg::new(0).unwrap()))),
+            geometry(),
+        )
+        .unwrap();
+        let first = emission
+            .fault_recipes
+            .iter()
+            .find(|r| r.guest_pc == GuestPc(0x10000))
+            .unwrap();
+        let second = emission
+            .fault_recipes
+            .iter()
+            .find(|r| r.guest_pc == GuestPc(0x10004))
+            .unwrap();
+        assert!(
+            second.start > first.end,
+            "SP load changed x0 but reused its old pin"
+        );
         let rebuilding = &emission.code[first.end as usize / 4..second.start as usize / 4];
         assert!(rebuilding.contains(&0x8b110010)); // add x16,x0,x17
     }
     #[test]
     fn exclusive_path_can_abandon_its_reservation_with_a_guest_call() {
         let words = [0xc85f7c20, 0xb5000062, 0xc8037c20, 0xd65f03c0, 0x94000004];
-        let emission = compile(GuestPc(0x10000), &words, EntryContract::canonical(None),
-            Geometry::for_capacity(1 << 20).unwrap()).unwrap();
+        let emission = compile(
+            GuestPc(0x10000),
+            &words,
+            EntryContract::canonical(None),
+            Geometry::for_capacity(1 << 20).unwrap(),
+        )
+        .unwrap();
         assert_eq!(emission.source_words, words);
-        assert!(emission.exits.iter().any(|exit| exit.target == ExitTarget::Direct(GuestPc(0x10020))));
+        assert!(
+            emission
+                .exits
+                .iter()
+                .any(|exit| exit.target == ExitTarget::Direct(GuestPc(0x10020)))
+        );
     }
 }

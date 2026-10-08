@@ -18,6 +18,7 @@ pub struct ContextCache {
     pub entries: [EntryHint; WAYS],
     generation: AtomicU64,
     pub call_return: EntryHint,
+    replacement: AtomicU64,
 }
 
 impl Default for ContextCache {
@@ -32,6 +33,7 @@ impl Default for ContextCache {
                 pc: AtomicU64::new(0),
                 native: AtomicU64::new(0),
             },
+            replacement: AtomicU64::new(0),
         }
     }
 }
@@ -61,8 +63,10 @@ impl ContextCache {
             }
             previous = old;
         }
+        self.replacement.store(0, Ordering::Relaxed);
     }
     pub fn clear(&self) {
+        self.replacement.store(0, Ordering::Relaxed);
         self.call_return.pc.store(0, Ordering::Relaxed);
         self.call_return.native.store(0, Ordering::Relaxed);
         for entry in &self.entries {
@@ -83,6 +87,16 @@ const _: () = {
     assert!(PC == 0 && NATIVE == 8);
 };
 
+// 与其他 task 提示一样,保存当前执行代号保护的 canonical 代码入口。
+// 暂停/映射失效后的首次入场先清空;不携带到上游共享现场中。
+pub const RETURN_PC: u32 = core::mem::offset_of!(ContextCache, call_return) as u32 + PC;
+pub const RETURN_ENTRY: u32 = core::mem::offset_of!(ContextCache, call_return) as u32 + NATIVE;
+pub const REPLACEMENT: u32 = core::mem::offset_of!(ContextCache, replacement) as u32;
+const _: () = {
+    assert!(WAYS.is_power_of_two());
+    assert!(core::mem::size_of::<ContextCache>() == 128);
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,7 +107,9 @@ mod tests {
         cache.prepare(1, GuestPc(0x1010), HostAddress(0x2010));
         cache.call_return.pc.store(0x1010, Ordering::Relaxed);
         cache.call_return.native.store(0x2010, Ordering::Relaxed);
+        cache.replacement.store(3, Ordering::Relaxed);
         cache.synchronize(2);
+        assert_eq!(cache.replacement.load(Ordering::Relaxed), 0);
         assert_eq!(cache.call_return.native.load(Ordering::Relaxed), 0);
         assert!(
             cache
@@ -122,8 +138,3 @@ mod tests {
         assert_eq!(cache.entries[0].native.load(Ordering::Relaxed), 32);
     }
 }
-
-// 与其他 task 提示一样,保存当前执行代号保护的 canonical 代码入口。
-// 暂停/映射失效后的首次入场先清空;不携带到上游共享现场中。
-pub const RETURN_PC: u32 = core::mem::offset_of!(ContextCache, call_return) as u32 + PC;
-pub const RETURN_ENTRY: u32 = core::mem::offset_of!(ContextCache, call_return) as u32 + NATIVE;

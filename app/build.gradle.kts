@@ -4,6 +4,21 @@ plugins {
 }
 
 android {
+    lint {
+        abortOnError = true
+        warningsAsErrors = true
+        checkTestSources = true
+        // Report upgrade suggestions without treating dependency age as a code defect.
+        // Product execution and bundled native dependencies are arm64 only.
+        disable += "ChromeOsAbiSupport"
+        informational +=
+            setOf(
+                "GradleDependency",
+                "NewerVersionAvailable",
+                "AndroidGradlePluginVersion",
+                "OldTargetApi",
+            )
+    }
     ndkVersion = providers.gradleProperty("ndkVersion").get()
     namespace = "com.github.rosetta.app"
     compileSdk {
@@ -13,6 +28,7 @@ android {
     defaultConfig {
         applicationId = "com.github.rosetta.app"
         minSdk = 26
+        ndk { abiFilters += "arm64-v8a" }
         targetSdk = 36
         versionCode = 1
         versionName = "1.0"
@@ -25,7 +41,7 @@ android {
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
+                "proguard-rules.pro",
             )
         }
     }
@@ -39,7 +55,7 @@ android {
 }
 
 dependencies {
-    implementation(project(":workers"))
+    implementation(project(":processes"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.material)
     /* Compose 控制台。 */
@@ -52,5 +68,10 @@ dependencies {
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
-    androidTestImplementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
+    androidTestImplementation(libs.androidx.room.runtime)
+    androidTestImplementation(variantOf(libs.jna) { artifactType("aar") })
+}
+
+kotlin {
+    compilerOptions { allWarningsAsErrors.set(true) }
 }

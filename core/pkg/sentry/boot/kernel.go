@@ -1,6 +1,6 @@
 //go:build linux || android
 
-// Package boot 在宿主 worker 中装配单个 gVisor 内核。
+// Package boot 在sentry 进程 中装配单个 gVisor 内核。
 package boot
 
 import (
@@ -11,14 +11,15 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/LukeXeon/rosetta/core/assets"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
-	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/cpuid"
 	"gvisor.dev/gvisor/pkg/memutil"
 	"gvisor.dev/gvisor/pkg/rand"
 	cgroup2fs "gvisor.dev/gvisor/pkg/sentry/fsimpl/cgroup2fs"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/gofer"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/limits"
@@ -75,6 +76,8 @@ type Runtime struct {
 	fdTable    *kernel.FDTable
 	limits     *limits.LimitSet
 	goferFDs   []int
+	resources  assets.Resources
+	metadata   gofer.GuestMetadataProvider
 	initTG     *kernel.ThreadGroup
 }
 
@@ -92,60 +95,30 @@ func newMemoryFile() (*pgalloc.MemoryFile, error) {
 	return memory, nil
 }
 
-func mapEntries(entries []specs.LinuxIDMapping, fallback []auth.IDMapEntry) []auth.IDMapEntry {
-	if len(entries) == 0 {
-		return fallback
-	}
-	result := make([]auth.IDMapEntry, 0, len(entries))
-	for _, entry := range entries {
-		result = append(result, auth.IDMapEntry{
-			FirstID: entry.ContainerID, FirstParentID: entry.HostID, Length: entry.Size,
-		})
-	}
-	return result
-}
-
 func containerCredentials(spec *specs.Spec) (*auth.UserNamespace, *auth.Credentials, *auth.Credentials, *auth.Credentials, error) {
-	rootNS := auth.NewRootUserNamespace()
-	rootCreds := auth.NewRootCredentials(rootNS)
-	child, err := rootCreds.NewChildUserNamespace()
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	owner := uint32(os.Getuid())
-	group := uint32(os.Getgid())
-	uidMap := []auth.IDMapEntry{
-		{FirstID: 0, FirstParentID: owner, Length: 1},
-		{FirstID: 1, FirstParentID: 100000, Length: 65535},
-		{FirstID: 65536, FirstParentID: 0, Length: 1},
-	}
-	gidMap := []auth.IDMapEntry{
-		{FirstID: 0, FirstParentID: group, Length: 1},
-		{FirstID: 1, FirstParentID: 100000, Length: 65535},
-		{FirstID: 65536, FirstParentID: 0, Length: 1},
-	}
 	if spec.Linux != nil {
-		uidMap = mapEntries(spec.Linux.UIDMappings, uidMap)
-		gidMap = mapEntries(spec.Linux.GIDMappings, gidMap)
+		if len(spec.Linux.UIDMappings) != 0 || len(spec.Linux.GIDMappings) != 0 {
+			return nil, nil, nil, nil, fmt.Errorf("boot: Android 不支持 OCI 宿主 UID/GID 映射")
+		}
+		for _, ns := range spec.Linux.Namespaces {
+			if ns.Type == specs.UserNamespace {
+				return nil, nil, nil, nil, fmt.Errorf("boot: Android 不支持 OCI 宿主 user namespace")
+			}
+		}
 	}
-	ctx := auth.ContextWithCredentials(context.Background(), rootCreds)
-	if err := child.SetUIDMap(ctx, uidMap); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("boot: UID 映射: %w", err)
-	}
-	if err := child.SetGIDMap(ctx, gidMap); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("boot: GID 映射: %w", err)
-	}
+	userNS := auth.NewRootUserNamespace()
+	root := auth.NewRootCredentials(userNS)
 	user := spec.Process.User
-	kuid := child.MapToKUID(auth.UID(user.UID))
-	kgid := child.MapToKGID(auth.GID(user.GID))
+	kuid := userNS.MapToKUID(auth.UID(user.UID))
+	kgid := userNS.MapToKGID(auth.GID(user.GID))
 	if !kuid.Ok() || !kgid.Ok() {
-		return nil, nil, nil, nil, fmt.Errorf("boot: OCI 用户未在容器映射内")
+		return nil, nil, nil, nil, fmt.Errorf("boot: OCI UID/GID 无效")
 	}
 	extra := make([]auth.KGID, 0, len(user.AdditionalGids))
 	for _, id := range user.AdditionalGids {
-		mapped := child.MapToKGID(auth.GID(id))
+		mapped := userNS.MapToKGID(auth.GID(id))
 		if !mapped.Ok() {
-			return nil, nil, nil, nil, fmt.Errorf("boot: OCI 附加组未映射: %d", id)
+			return nil, nil, nil, nil, fmt.Errorf("boot: OCI 附加组无效: %d", id)
 		}
 		extra = append(extra, mapped)
 	}
@@ -153,28 +126,18 @@ func containerCredentials(spec *specs.Spec) (*auth.UserNamespace, *auth.Credenti
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("boot: OCI 能力: %w", err)
 	}
-	rootKUID := child.MapToKUID(0)
-	rootKGID := child.MapToKGID(0)
-	if !rootKUID.Ok() || !rootKGID.Ok() {
-		return nil, nil, nil, nil, fmt.Errorf("boot: 容器 UID/GID 0 未映射")
-	}
-	setupCaps := &auth.TaskCapabilities{
-		EffectiveCaps: auth.AllCapabilities, PermittedCaps: auth.AllCapabilities,
-		BoundingCaps: auth.AllCapabilities,
-	}
-	setup := auth.NewUserCredentials(rootKUID, rootKGID, nil, setupCaps, child)
-	task := auth.NewUserCredentials(kuid, kgid, extra, caps, child)
-	return child, rootCreds, setup, task, nil
+	task := auth.NewUserCredentials(kuid, kgid, extra, caps, userNS)
+	return userNS, root, root, task, nil
 }
 
 // New 只装配内核对象；Stage 与 Start 使用同一 Runtime 完成 OCI 生命周期。
-func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.MemoryFile) (result *Runtime, resultErr error) {
+func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.MemoryFile, resources assets.Resources, metadata gofer.GuestMetadataProvider) (result *Runtime, resultErr error) {
 	defer func() {
 		if resultErr != nil && memory != nil {
 			memory.Destroy()
 		}
 	}()
-	if plat == nil || spec == nil || spec.Process == nil || spec.Root == nil {
+	if resources == nil || plat == nil || spec == nil || spec.Process == nil || spec.Root == nil {
 		return nil, fmt.Errorf("boot: 缺少平台或 OCI 配置")
 	}
 	if err := initProcessGlobals(); err != nil {
@@ -241,9 +204,6 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	}); err != nil {
 		return nil, fmt.Errorf("boot: Kernel.Init: %w", err)
 	}
-	/* 容器子 userns 的 nsfs inode:/proc/<pid>/ns/user 的解析前提
-	 * (内核 Init 只给根命名空间建)。 */
-	userNS.SetInode(k.GetNamespaceInode(k.SupervisorContext(), userNS))
 	formats, err := registerFilesystems(k, taskCreds)
 	if err != nil {
 		// Kernel.Release 要求所有断开挂载均已建立；部分装配状态
@@ -255,7 +215,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	}
 	return &Runtime{
 		Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: setupCreds, TaskCreds: taskCreds,
-		UserNS: userNS,
+		UserNS: userNS, resources: resources, metadata: metadata,
 	}, nil
 }
 

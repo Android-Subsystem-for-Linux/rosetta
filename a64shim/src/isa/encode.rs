@@ -26,6 +26,10 @@ impl Default for Encoder {
     }
 }
 
+#[expect(
+    clippy::useless_conversion,
+    reason = "dynasm emits register conversions; its X(reg) syntax must remain intact"
+)]
 impl Encoder {
     pub fn new() -> Self {
         Self {
@@ -166,11 +170,14 @@ impl Encoder {
         dynasm!(self.code; .arch aarch64; ldar X(t), [X(n)]);
     }
     pub fn load_pair64(&mut self, first: Reg, second: Reg, base: Reg, offset: u32) {
-        assert!(offset % 8 == 0 && offset <= 504, "成对读取偏移无效");
-        let a=first.index();
-        let b=second.index();
-        let n=base.index();
-        let displacement=offset as i32;
+        assert!(
+            offset.is_multiple_of(8) && offset <= 504,
+            "成对读取偏移无效"
+        );
+        let a = first.index();
+        let b = second.index();
+        let n = base.index();
+        let displacement = offset as i32;
         dynasm!(self.code; .arch aarch64; ldp X(a), X(b), [X(n), displacement]);
     }
     pub fn shift_right(&mut self, rd: Reg, rn: Reg, amount: u32) {
@@ -301,8 +308,10 @@ impl Encoder {
             return Err(EncodeError::Alignment);
         }
         Ok(bytes
-            .chunks_exact(4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(*b))
             .collect())
     }
 }

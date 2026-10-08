@@ -9,6 +9,7 @@ kotlin {
     // 不锁 toolchain(宿主只有一条 JDK;工具链仓库未配置)——jvmTarget
     // 只定 classfile 版本,处理器类由编译期 JDK 加载,向前兼容
     compilerOptions {
+        allWarningsAsErrors.set(true)
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
     }
 }

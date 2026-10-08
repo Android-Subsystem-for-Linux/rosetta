@@ -10,22 +10,32 @@ fn main() {
     // version or migration branch. Every relevant source change gets a new group.
     let mut compiler = xxhash_rust::xxh3::Xxh3::new();
     for directory in ["src/isa", "src/translate", "src/abi"] {
-        let mut paths: Vec<_> = std::fs::read_dir(root.join(directory)).expect("编译器源码")
-            .map(|entry| entry.expect("源码路径").path()).filter(|path| path.is_file()).collect();
+        let mut paths: Vec<_> = std::fs::read_dir(root.join(directory))
+            .expect("编译器源码")
+            .map(|entry| entry.expect("源码路径").path())
+            .filter(|path| path.is_file())
+            .collect();
         paths.sort();
         for path in paths {
-            println!("cargo:rerun-if-changed={}",path.display());
+            println!("cargo:rerun-if-changed={}", path.display());
             compiler.update(path.file_name().unwrap().as_encoded_bytes());
             compiler.update(&std::fs::read(path).expect("编译器源码内容"));
         }
     }
-    for name in ["src/arena/table.rs", "src/runtime/asm.rs", "src/runtime/cache.rs"] {
+    for name in [
+        "src/arena/table.rs",
+        "src/runtime/asm.rs",
+        "src/runtime/cache.rs",
+    ] {
         let path = root.join(name);
-        println!("cargo:rerun-if-changed={}",path.display());
+        println!("cargo:rerun-if-changed={}", path.display());
         compiler.update(name.as_bytes());
         compiler.update(&std::fs::read(path).expect("缓存发射协议源码"));
     }
-    println!("cargo:rustc-env=A64_COMPILER_FINGERPRINT={:032x}",compiler.digest128());
+    println!(
+        "cargo:rustc-env=A64_COMPILER_FINGERPRINT={:032x}",
+        compiler.digest128()
+    );
 
     println!("cargo:rerun-if-changed={}", sysmsg_header.display());
     println!(
@@ -40,16 +50,22 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let sdk = std::process::Command::new("xcrun")
             .args(["--sdk", "macosx", "--show-sdk-path"])
-            .output().expect("查找 macOS SDK");
+            .output()
+            .expect("查找 macOS SDK");
         assert!(sdk.status.success(), "查找 macOS SDK 失败");
         let sdk = String::from_utf8(sdk.stdout).expect("SDK 路径为 UTF-8");
         bindgen::Builder::default()
-            .header_contents("rosetta_apple_cache.h", "#include <libkern/OSCacheControl.h>\n")
+            .header_contents(
+                "rosetta_apple_cache.h",
+                "#include <libkern/OSCacheControl.h>\n",
+            )
             .clang_args(["-isysroot", sdk.trim()])
             .allowlist_function("sys_icache_invalidate")
             .allowlist_function("sys_dcache_flush")
-            .generate().expect("从 Apple SDK 生成缓存维护 FFI")
-            .write_to_file(out.join("ffi_apple_cache.rs")).expect("写入 Apple 缓存 FFI");
+            .generate()
+            .expect("从 Apple SDK 生成缓存维护 FFI")
+            .write_to_file(out.join("ffi_apple_cache.rs"))
+            .expect("写入 Apple 缓存 FFI");
     }
     // 宿主只编译纯译码/缓存模块,不把 Android 信号 ABI 带入宿主。
     if !target_android {

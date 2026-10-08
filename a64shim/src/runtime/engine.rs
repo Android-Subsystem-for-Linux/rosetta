@@ -92,19 +92,32 @@ pub struct Engine {
 impl Engine {
     #[cfg(feature = "probe")]
     pub fn attach(config: Bootstrap, fds: Vec<i32>) -> Result<Arc<Self>, EngineError> {
-        Self::attach_inner(config, fds, None,None)
+        Self::attach_inner(config, fds, None, None)
     }
 
-    #[cfg(feature="probe")]
-    pub fn attach_connected(config:Bootstrap,fds:Vec<i32>,connection:zbus::Connection)->Result<Arc<Self>,EngineError> {
-        Self::attach_inner(config,fds,None,Some(connection))
+    #[cfg(feature = "probe")]
+    pub fn attach_connected(
+        config: Bootstrap,
+        fds: Vec<i32>,
+        connection: zbus::Connection,
+    ) -> Result<Arc<Self>, EngineError> {
+        Self::attach_inner(config, fds, None, Some(connection))
     }
 
-    pub fn attach_hosted(config: Bootstrap, fds: Vec<i32>, trusted_uid: u32) -> Result<Arc<Self>, EngineError> {
-        Self::attach_inner(config, fds, Some(trusted_uid),None)
+    pub fn attach_hosted(
+        config: Bootstrap,
+        fds: Vec<i32>,
+        trusted_uid: u32,
+    ) -> Result<Arc<Self>, EngineError> {
+        Self::attach_inner(config, fds, Some(trusted_uid), None)
     }
 
-    fn attach_inner(config: Bootstrap, fds: Vec<i32>, trusted_uid: Option<u32>,connected:Option<zbus::Connection>) -> Result<Arc<Self>, EngineError> {
+    fn attach_inner(
+        config: Bootstrap,
+        fds: Vec<i32>,
+        trusted_uid: Option<u32>,
+        connected: Option<zbus::Connection>,
+    ) -> Result<Arc<Self>, EngineError> {
         #[cfg(target_os = "android")]
         android_logger::init_once(
             android_logger::Config::default()
@@ -118,13 +131,22 @@ impl Engine {
         // 先接收所有权,配置和重复初始化的失败路径也会自动关闭 FD。
         let mut owned = sys::take_fds(fds)?;
         if owned.len() != if trusted_uid.is_some() { 2 } else { 1 } {
-            return Err(EngineError::Configuration("需要 memoryFile 与引导的 native D-Bus 端点"));
+            return Err(EngineError::Configuration(
+                "需要 memoryFile 与引导的 native D-Bus 端点",
+            ));
         }
         config.validate().map_err(EngineError::Configuration)?;
         let mappings = Arc::new(sys::MappingDelivery::default());
-        let control = trusted_uid.map(|uid| {
-            sys::ControlRuntime::start(owned.pop().expect("控制 FD"), uid, Arc::clone(&mappings))
-        }).transpose()?.map(Arc::new);
+        let control = trusted_uid
+            .map(|uid| {
+                sys::ControlRuntime::start(
+                    owned.pop().expect("控制 FD"),
+                    uid,
+                    Arc::clone(&mappings),
+                )
+            })
+            .transpose()?
+            .map(Arc::new);
         let file = Arc::new(owned.pop().expect("memoryFile FD"));
         let window =
             sys::reserve_window().ok_or(EngineError::Configuration("没有连续 guest 地址窗口"))?;
@@ -137,18 +159,33 @@ impl Engine {
         let syscall = SyscallMessage::new(message).map_err(EngineError::Configuration)?;
         let memory = Memory::new(config.clone(), window, file, mappings)?;
         let cache = Arc::new(ExecutableCache::new(window.capacity)?);
-        let persistent=control.as_ref().and_then(|control| {
-            match CacheRuntime::start(Arc::clone(control),window.capacity,config.hwcap1,config.hwcap2) {
-                Ok(cache)=>Some(cache),
-                Err(error)=>{ log::warn!("后台缓存不可用: {error}"); None }
+        let persistent = control.as_ref().and_then(|control| {
+            match CacheRuntime::start(
+                Arc::clone(control),
+                window.capacity,
+                config.hwcap1,
+                config.hwcap2,
+            ) {
+                Ok(cache) => Some(cache),
+                Err(error) => {
+                    log::warn!("后台缓存不可用: {error}");
+                    None
+                }
             }
         });
-        #[cfg(feature="probe")]
-        let persistent=if let Some(connection)=connected {
-            Some(CacheRuntime::connected(connection,window.capacity,config.hwcap1,config.hwcap2)?)
-        } else { persistent };
-        #[cfg(not(feature="probe"))]
-        let _=connected;
+        #[cfg(feature = "probe")]
+        let persistent = if let Some(connection) = connected {
+            Some(CacheRuntime::connected(
+                connection,
+                window.capacity,
+                config.hwcap1,
+                config.hwcap2,
+            )?)
+        } else {
+            persistent
+        };
+        #[cfg(not(feature = "probe"))]
+        let _ = connected;
         let engine = Arc::new(Self {
             config,
             memory: Mutex::new(memory),
@@ -235,42 +272,90 @@ impl Engine {
     }
     #[cfg(feature = "probe")]
     pub fn probe_code_protection(&self, address: u64) -> (bool, u64) {
-        (self.cache.protected().contains(address), self.code_write_faults.load(Ordering::Acquire))
+        (
+            self.cache.protected().contains(address),
+            self.code_write_faults.load(Ordering::Acquire),
+        )
     }
     #[cfg(feature = "probe")]
     pub fn probe_source_word_count(&self, pc: u64) -> Option<usize> {
-        self.cache.execution().lookup(BlockKey::new(GuestPc(pc), crate::translate::ContractId(0)))
+        self.cache
+            .execution()
+            .lookup(BlockKey::new(GuestPc(pc), crate::translate::ContractId(0)))
             .map(|block| block.emission.source_words.len())
     }
 
-    #[cfg(feature="probe")]
-    pub fn probe_cache_imports(&self)->u64 { self.persistent.as_ref().map_or(0,CacheRuntime::imports) }
-    #[cfg(feature="probe")]
-    pub fn probe_cached_entry(&self,pc:GuestPc)->bool {
-        self.cache.execution().lookup(BlockKey::new(pc,EntryContract::canonical(None).id)).is_some()
+    #[cfg(feature = "probe")]
+    pub fn probe_cache_imports(&self) -> u64 {
+        self.persistent.as_ref().map_or(0, CacheRuntime::imports)
     }
-    #[cfg(feature="probe")]
-    pub fn probe_publication(&self,emissions:Vec<crate::translate::Emission>,batch:bool)->Result<u64,String> {
-        let execution=self.cache.execution();
+    #[cfg(feature = "probe")]
+    pub fn probe_cached_entry(&self, pc: GuestPc) -> bool {
+        self.cache
+            .execution()
+            .lookup(BlockKey::new(pc, EntryContract::canonical(None).id))
+            .is_some()
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn probe_context_hint_pcs(
+        &self,
+        id: usize,
+    ) -> [Option<GuestPc>; crate::abi::context_cache::WAYS] {
+        let cache = self.context_caches.get(id).and_then(OnceLock::get);
+        core::array::from_fn(|index| {
+            cache.and_then(|cache| {
+                let entry = &cache.entries[index];
+                (entry.native.load(Ordering::Relaxed) != 0)
+                    .then(|| GuestPc(entry.pc.load(Ordering::Relaxed)))
+            })
+        })
+    }
+    #[cfg(feature = "probe")]
+    pub fn probe_publication(
+        &self,
+        emissions: Vec<crate::translate::Emission>,
+        batch: bool,
+    ) -> Result<u64, String> {
+        let execution = self.cache.execution();
         {
-            let mut memory=self.memory.lock().map_err(|e|e.to_string())?;
+            let mut memory = self.memory.lock().map_err(|e| e.to_string())?;
             for emission in &emissions {
-                memory.protect_code(emission.guest_pc.0,u64::from(emission.source_bytes),self.cache.protected()).map_err(|e|e.to_string())?;
-                if memory.fetch(emission.guest_pc,emission.source_words.len()).map_err(|e|e.to_string())?!=emission.source_words {
+                memory
+                    .protect_code(
+                        emission.guest_pc.0,
+                        u64::from(emission.source_bytes),
+                        self.cache.protected(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if memory
+                    .fetch(emission.guest_pc, emission.source_words.len())
+                    .map_err(|e| e.to_string())?
+                    != emission.source_words
+                {
                     return Err("publication benchmark source changed".into());
                 }
             }
         }
-        let start=std::time::Instant::now();
-        if batch { execution.publish_batch(emissions,self).map_err(|e|e.to_string())?; }
-        else { for emission in emissions { execution.publish(emission,self).map_err(|e|e.to_string())?; } }
+        let start = std::time::Instant::now();
+        if batch {
+            execution
+                .publish_batch(emissions, self)
+                .map_err(|e| e.to_string())?;
+        } else {
+            for emission in emissions {
+                execution
+                    .publish(emission, self)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
         Ok(start.elapsed().as_nanos() as u64)
     }
-    #[cfg(feature="probe")]
-    pub fn probe_cache_group(&self,pc:GuestPc)->Option<String> {
-        let cache=self.persistent.as_ref()?;
-        let (hash,words)=self.memory.lock().ok()?.cache_group(pc).ok()?;
-        Some(cache.group(hash,words))
+    #[cfg(feature = "probe")]
+    pub fn probe_cache_group(&self, pc: GuestPc) -> Option<String> {
+        let cache = self.persistent.as_ref()?;
+        let (hash, words) = self.memory.lock().ok()?.cache_group(pc).ok()?;
+        Some(cache.group(hash, words))
     }
 
     pub fn ready(&self) -> Ready {
@@ -283,7 +368,9 @@ impl Engine {
     /// 创建线程时先返回真实 TID。sentry 完成上游共享栈/Msg 初始化后,
     /// 才通过 start_thread 开门;因此线程不读取半初始化协议区。
     pub fn create_thread(self: &Arc<Self>, id: u32) -> Result<i32, EngineError> {
-        if let Some(control) = &self.control { control.ready()?; }
+        if let Some(control) = &self.control {
+            control.ready()?;
+        }
         let mut threads = self.threads.lock().expect("执行线程表损坏");
         if self.stop.load(Ordering::Acquire) {
             return Err(EngineError::Stopped);
@@ -364,9 +451,20 @@ impl Engine {
         ready: mpsc::SyncSender<Result<i32, EngineError>>,
     ) -> Result<(), EngineError> {
         let tid = sys::native_tid();
-        let priority = sys::syscall(libc::SYS_setpriority as u64,
-            [libc::PRIO_PROCESS as u64, 0, self.config.thread_priority as i64 as u64, 0, 0, 0]);
-        if priority < 0 { log::warn!("执行线程优先级调整失败: {}", -priority); }
+        let priority = sys::syscall(
+            libc::SYS_setpriority as u64,
+            [
+                libc::PRIO_PROCESS as u64,
+                0,
+                self.config.thread_priority as i64 as u64,
+                0,
+                0,
+                0,
+            ],
+        );
+        if priority < 0 {
+            log::warn!("执行线程优先级调整失败: {}", -priority);
+        }
         let mut tlb = Box::pin(EngineTlb::new(
             self.window.base.0,
             self.window.capacity,
@@ -483,14 +581,24 @@ impl Engine {
                 queue.complete(context.take().unwrap(), thread, FAULT);
                 return Ok(());
             }
-            let block = match self.block(execution.as_ref().unwrap(), GuestPc(image.pc), contract, restored) {
+            let block = match self.block(
+                execution.as_ref().unwrap(),
+                GuestPc(image.pc),
+                contract,
+                restored,
+            ) {
                 Ok(block) => block,
                 Err(FetchError::Changed) => {
-                    let stale = execution.as_ref().unwrap()
+                    let stale = execution
+                        .as_ref()
+                        .unwrap()
                         .lookup(BlockKey::new(GuestPc(image.pc), contract.id));
                     execution.take();
                     if let Some(block) = stale {
-                        self.revoke_source(block.emission.guest_pc.0, u64::from(block.emission.source_bytes));
+                        self.revoke_source(
+                            block.emission.guest_pc.0,
+                            u64::from(block.emission.source_bytes),
+                        );
                     }
                     contract = EntryContract::canonical(None);
                     restored = true;
@@ -531,7 +639,8 @@ impl Engine {
             asm::prepare(tlb, &image, active, &block);
             // 冷路径已核对当前块；可变源码的直连仍进入校验前导。
             if let Some(offset) = block.emission.source_check_resume {
-                tlb.resume_native.store(block.address().0 + u64::from(offset), Ordering::Release);
+                tlb.resume_native
+                    .store(block.address().0 + u64::from(offset), Ordering::Release);
             }
             thread.running();
             let mut pending_image = None;
@@ -573,7 +682,8 @@ impl Engine {
                 context_cache.prepare(guard.generation(), GuestPc(image.pc), block.address());
                 asm::prepare_same(tlb, image, active, &block);
                 if let Some(offset) = block.emission.source_check_resume {
-                    tlb.resume_native.store(block.address().0 + u64::from(offset), Ordering::Release);
+                    tlb.resume_native
+                        .store(block.address().0 + u64::from(offset), Ordering::Release);
                 }
                 thread.running();
                 execution = Some(guard);
@@ -583,7 +693,6 @@ impl Engine {
                 true
             };
             let boundary = asm::run_with_syscalls(tlb, &mut syscall_handoff);
-            drop(syscall_handoff);
             if boundary == Boundary::Syscall {
                 #[cfg(feature = "probe")]
                 self.syscall_switches.fetch_add(1, Ordering::Relaxed);
@@ -626,7 +735,8 @@ impl Engine {
                 Boundary::Fault => {
                     if tlb.code_write_fault.swap(0, Ordering::AcqRel) != 0 {
                         let (info, _) = asm::signal_state(tlb);
-                        let address = u64::from_ne_bytes(info[16..24].try_into().expect("故障地址"));
+                        let address =
+                            u64::from_ne_bytes(info[16..24].try_into().expect("故障地址"));
                         self.allow_code_write(address)?;
                         contract = EntryContract::canonical(None);
                         restored = true;
@@ -637,12 +747,25 @@ impl Engine {
                         let signo = tlb.fault_signo.load(Ordering::Relaxed);
                         // Most guest faults are normal demand paging handled by sentry.
                         // Keep source reads and register formatting in diagnostic builds.
-                        if signo != libc::SIGCHLD as u32 && log::log_enabled!(log::Level::Debug)
-                            && self.reported_faults.fetch_add(1, Ordering::Relaxed) < 65_536 {
-                            let words = self.memory.lock().expect("映射簿损坏").fetch(GuestPc(image.pc), 4);
-                            log::debug!("guest fault pc={:#x} sp={:#x} signo={} esr={:#x} address={:#x} source={:x?} regs={:x?}",
-                                image.pc, image.sp, signo, error,
-                                u64::from_ne_bytes(info[16..24].try_into().expect("故障地址")), words, image.regs);
+                        if signo != libc::SIGCHLD as u32
+                            && log::log_enabled!(log::Level::Debug)
+                            && self.reported_faults.fetch_add(1, Ordering::Relaxed) < 65_536
+                        {
+                            let words = self
+                                .memory
+                                .lock()
+                                .expect("映射簿损坏")
+                                .fetch(GuestPc(image.pc), 4);
+                            log::debug!(
+                                "guest fault pc={:#x} sp={:#x} signo={} esr={:#x} address={:#x} source={:x?} regs={:x?}",
+                                image.pc,
+                                image.sp,
+                                signo,
+                                error,
+                                u64::from_ne_bytes(info[16..24].try_into().expect("故障地址")),
+                                words,
+                                image.regs
+                            );
                         }
                         active.deposit_fault(&image, &info, error);
                     } else {
@@ -689,7 +812,10 @@ impl Engine {
     ) -> Result<Arc<Block>, FetchError> {
         if let Some(block) = execution.lookup(BlockKey::new(pc, entry.id)) {
             let checked = block.emission.source_check_resume.is_some();
-            let policy = self.memory.lock().expect("映射簿损坏")
+            let policy = self
+                .memory
+                .lock()
+                .expect("映射簿损坏")
                 .requires_source_check(pc.0, u64::from(block.emission.source_bytes));
             if policy != checked || ((restored || checked) && !self.entry_matches(&block)?) {
                 return Err(FetchError::Changed);
@@ -704,77 +830,152 @@ impl Engine {
         while let Some(required) = block::required_source_words(pc, &words)
             .filter(|required| *required > words.len() && *required <= MAX_REGION_WORDS)
         {
-            let expanded = self.memory.lock().expect("映射簿损坏")
-                .fetch(pc, required.max(words.len().saturating_mul(2)).min(MAX_REGION_WORDS))?;
-            if expanded.len() <= words.len() { break; }
+            let expanded = self.memory.lock().expect("映射簿损坏").fetch(
+                pc,
+                required
+                    .max(words.len().saturating_mul(2))
+                    .min(MAX_REGION_WORDS),
+            )?;
+            if expanded.len() <= words.len() {
+                break;
+            }
             words = expanded;
         }
         words.truncate(block::source_words(pc, &words));
-        let group=self.persistent.as_ref().filter(|_|CacheRuntime::admitted(words.len())).and_then(|cache| {
-            self.memory.lock().expect("映射簿损坏").cache_group(pc).ok()
-                .map(|(fingerprint,count)|cache.group(fingerprint,count))
-        });
-        if let (Some(cache),Some(group))=(&self.persistent,&group) { cache.prefetch(group); }
+        let group = self
+            .persistent
+            .as_ref()
+            .filter(|_| CacheRuntime::admitted(words.len()))
+            .and_then(|cache| {
+                self.memory
+                    .lock()
+                    .expect("映射簿损坏")
+                    .cache_group(pc)
+                    .ok()
+                    .map(|(fingerprint, count)| cache.group(fingerprint, count))
+            });
+        if let (Some(cache), Some(group)) = (&self.persistent, &group) {
+            cache.prefetch(group);
+        }
         let geometry = Geometry::for_capacity(self.window.capacity).expect("已建立跳转表");
         loop {
-            let check_source = self.memory.lock().expect("映射簿损坏").requires_source_check(pc.0, words.len() as u64 * 4);
-            let prepared=self.persistent.as_ref().zip(group.as_deref())
-                .and_then(|(cache,group)|cache.candidate(group,pc,entry,check_source,&words));
-            let imported=prepared.is_some();
-            let emission = match if let Some(emission)=prepared { Ok(emission) }
-                else if check_source { block::compile_checked(pc, &words, entry, geometry) } else { block::compile(pc, &words, entry, geometry) } {
-                    Ok(emission) => emission,
-                    Err(CompileError::Registers) if words.len() > 1 => {
-                        words.truncate(words.len() / 2);
-                        continue;
-                    }
-                    Err(error) => {
-                        log::error!("DBT compile failure pc={:#x} contract={} words={:x?}", pc.0, entry.id.0, words);
-                        sys::fatal(error)
-                    },
+            let check_source = self
+                .memory
+                .lock()
+                .expect("映射簿损坏")
+                .requires_source_check(pc.0, words.len() as u64 * 4);
+            let prepared = self
+                .persistent
+                .as_ref()
+                .zip(group.as_deref())
+                .and_then(|(cache, group)| cache.candidate(group, pc, entry, check_source, &words));
+            let imported = prepared.is_some();
+            let emission = match if let Some(emission) = prepared {
+                Ok(emission)
+            } else if check_source {
+                block::compile_checked(pc, &words, entry, geometry)
+            } else {
+                block::compile(pc, &words, entry, geometry)
+            } {
+                Ok(emission) => emission,
+                Err(CompileError::Registers) if words.len() > 1 => {
+                    words.truncate(words.len() / 2);
+                    continue;
+                }
+                Err(error) => {
+                    log::error!(
+                        "DBT compile failure pc={:#x} contract={} words={:x?}",
+                        pc.0,
+                        entry.id.0,
+                        words
+                    );
+                    sys::fatal(error)
+                }
             };
             {
                 let mut memory = self.memory.lock().expect("映射簿损坏");
-                memory.protect_code(pc.0, u64::from(emission.source_bytes), self.cache.protected())?;
+                memory.protect_code(
+                    pc.0,
+                    u64::from(emission.source_bytes),
+                    self.cache.protected(),
+                )?;
                 let current = memory.fetch(pc, emission.source_words.len())?;
-                if current != emission.source_words { return Err(FetchError::Changed); }
-                if memory.requires_source_check(pc.0, u64::from(emission.source_bytes)) != check_source {
+                if current != emission.source_words {
+                    return Err(FetchError::Changed);
+                }
+                if memory.requires_source_check(pc.0, u64::from(emission.source_bytes))
+                    != check_source
+                {
                     // 首次 mprotect 可能失败并将页面转入严格校验路径。
                     // 此时还没有发布,重新选择对应配置的发射物即可。
                     continue;
                 }
             }
-            let mut emissions=vec![emission];
-            if let (Some(cache),Some(group))=(&self.persistent,&group) {
-                let mut code_bytes=emissions[0].code.len()*4;
-                let mut keys=std::collections::BTreeSet::from([BlockKey::new(pc,entry.id)]);
-                let mut memory=self.memory.lock().expect("映射簿损坏");
-                for candidate in cache.candidates(group,pc) {
-                    let key=BlockKey::new(candidate.guest_pc,candidate.entry.id);
-                    if emissions.len()==64 || code_bytes+candidate.code.len()*4+16>1<<20 { break; }
-                    if !keys.insert(key) || execution.lookup(key).is_some() { continue; }
-                    let bytes=u64::from(candidate.source_bytes);
-                    let checked=candidate.source_check_resume.is_some();
-                    if memory.requires_source_check(candidate.guest_pc.0,bytes)!=checked { continue; }
-                    let Ok(current)=memory.fetch(candidate.guest_pc,candidate.source_words.len()) else { continue; };
-                    if current!=candidate.source_words { continue; }
-                    if memory.protect_code(candidate.guest_pc.0,bytes,self.cache.protected()).is_err() { continue; }
-                    if memory.requires_source_check(candidate.guest_pc.0,bytes)!=checked { continue; }
-                    let Ok(current)=memory.fetch(candidate.guest_pc,candidate.source_words.len()) else { continue; };
-                    if current!=candidate.source_words { continue; }
-                    code_bytes+=candidate.code.len()*4+16;
+            let mut emissions = vec![emission];
+            if let (Some(cache), Some(group)) = (&self.persistent, &group) {
+                let mut code_bytes = emissions[0].code.len() * 4;
+                let mut keys = std::collections::BTreeSet::from([BlockKey::new(pc, entry.id)]);
+                let mut memory = self.memory.lock().expect("映射簿损坏");
+                for candidate in cache.candidates(group, pc) {
+                    let key = BlockKey::new(candidate.guest_pc, candidate.entry.id);
+                    if emissions.len() == 64 || code_bytes + candidate.code.len() * 4 + 16 > 1 << 20
+                    {
+                        break;
+                    }
+                    if !keys.insert(key) || execution.lookup(key).is_some() {
+                        continue;
+                    }
+                    let bytes = u64::from(candidate.source_bytes);
+                    let checked = candidate.source_check_resume.is_some();
+                    if memory.requires_source_check(candidate.guest_pc.0, bytes) != checked {
+                        continue;
+                    }
+                    let Ok(current) =
+                        memory.fetch(candidate.guest_pc, candidate.source_words.len())
+                    else {
+                        continue;
+                    };
+                    if current != candidate.source_words {
+                        continue;
+                    }
+                    if memory
+                        .protect_code(candidate.guest_pc.0, bytes, self.cache.protected())
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    if memory.requires_source_check(candidate.guest_pc.0, bytes) != checked {
+                        continue;
+                    }
+                    let Ok(current) =
+                        memory.fetch(candidate.guest_pc, candidate.source_words.len())
+                    else {
+                        continue;
+                    };
+                    if current != candidate.source_words {
+                        continue;
+                    }
+                    code_bytes += candidate.code.len() * 4 + 16;
                     emissions.push(candidate);
                 }
             }
-            let extra_imports=emissions.len()-1;
+            let extra_imports = emissions.len() - 1;
             let block = match execution.publish_batch(emissions, self) {
                 Ok(mut blocks) => blocks.remove(0),
-                Err(crate::arena::lifecycle::CacheError::Changed) => return Err(FetchError::Changed),
+                Err(crate::arena::lifecycle::CacheError::Changed) => {
+                    return Err(FetchError::Changed);
+                }
                 Err(error) => sys::fatal(error),
             };
-            if let (Some(cache),Some(group))=(&self.persistent,&group) {
-                if imported { cache.imported(); } else { cache.publish(group,&block.emission); }
-                for _ in 0..extra_imports { cache.imported(); }
+            if let (Some(cache), Some(group)) = (&self.persistent, &group) {
+                if imported {
+                    cache.imported();
+                } else {
+                    cache.publish(group, &block.emission);
+                }
+                for _ in 0..extra_imports {
+                    cache.imported();
+                }
             }
             return Ok(block);
         }
@@ -784,11 +985,14 @@ impl Engine {
         let emission = &block.emission;
         let memory = self.memory.lock().expect("映射簿损坏");
         if memory.requires_source_check(emission.guest_pc.0, u64::from(emission.source_bytes))
-            != emission.source_check_resume.is_some() {
+            != emission.source_check_resume.is_some()
+        {
             return Ok(false);
         }
         let words = memory.fetch(emission.guest_pc, emission.source_words.len())?;
-        if words.len() != emission.source_words.len() { return Ok(false); }
+        if words.len() != emission.source_words.len() {
+            return Ok(false);
+        }
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         Ok(xxhash_rust::xxh3::xxh3_64(&bytes) == emission.source_hash)
     }
@@ -799,7 +1003,7 @@ impl Engine {
         let mutation = self.cache.mutation();
         let mut memory = self.memory.lock().expect("映射簿损坏");
         for (address, bytes) in memory.aliases(start, length) {
-            memory.forget_cache_group(address,bytes);
+            memory.forget_cache_group(address, bytes);
             mutation.invalidate(GuestPc(address), bytes);
         }
         drop(memory);
@@ -813,11 +1017,14 @@ impl Engine {
         let mutation = self.cache.mutation();
         let mut memory = self.memory.lock().expect("映射簿损坏");
         for (address, bytes) in memory.aliases(start, length) {
-            memory.forget_cache_group(address,bytes);
+            memory.forget_cache_group(address, bytes);
             mutation.invalidate(GuestPc(address), bytes);
         }
         let result = match memory.clear_code_protection(start, length, self.cache.protected()) {
-            Ok(()) => { memory.finish_code_write(start, length); operation(&mut memory) },
+            Ok(()) => {
+                memory.finish_code_write(start, length);
+                operation(&mut memory)
+            }
             Err(error) => -i64::from(error.raw_os_error().unwrap_or(libc::EIO)),
         };
         drop(memory);
@@ -832,9 +1039,13 @@ impl Engine {
         let result = {
             let mutation = self.cache.mutation();
             let mut memory = self.memory.lock().expect("映射簿损坏");
-            memory.code_write_fault(address, self.cache.protected()).map(|aliases| {
-                for (pc, bytes) in aliases { mutation.invalidate(GuestPc(pc), bytes); }
-            })
+            memory
+                .code_write_fault(address, self.cache.protected())
+                .map(|aliases| {
+                    for (pc, bytes) in aliases {
+                        mutation.invalidate(GuestPc(pc), bytes);
+                    }
+                })
         };
         self.unpause();
         result?;
@@ -865,9 +1076,13 @@ impl Engine {
             let result = match request.number as libc::c_long {
                 libc::SYS_mmap => self.mutate(args[0], args[1], |memory| memory.map(args)),
                 libc::SYS_munmap => {
-                    let projected = self.memory.lock().expect("映射簿损坏").projected_unmap_length(args[0], args[1]);
-                    let result = self.mutate(args[0], projected, |memory| memory.unmap(args[0], args[1]));
-                    result
+                    let projected = self
+                        .memory
+                        .lock()
+                        .expect("映射簿损坏")
+                        .projected_unmap_length(args[0], args[1]);
+
+                    self.mutate(args[0], projected, |memory| memory.unmap(args[0], args[1]))
                 }
                 libc::SYS_mprotect => self.mutate(args[0], args[1], |memory| {
                     memory.protect(args[0], args[1], args[2])
@@ -920,8 +1135,12 @@ impl Engine {
         if let Some(join) = self.syscall_join.lock().expect("syscall 线程表损坏").take() {
             let _ = join.join();
         }
-        if let Some(cache) = &self.persistent { cache.stop(); }
-        if let Some(control) = &self.control { control.stop(); }
+        if let Some(cache) = &self.persistent {
+            cache.stop();
+        }
+        if let Some(control) = &self.control {
+            control.stop();
+        }
     }
 }
 
@@ -939,14 +1158,12 @@ impl Symbols for Engine {
 
 impl Engine {
     fn contract_for(id: u32) -> Result<EntryContract, EngineError> {
-    let pin = match id {
-        0 => None,
-        1..=31 => Some(Base::Gpr(Reg::new(id as u8 - 1).expect("契约寄存器"))),
-        32 => Some(Base::Sp),
-        _ => return Err(EngineError::Configuration("生成码返回了未知入口契约")),
-    };
-    Ok(EntryContract::canonical(pin))
-}
-
-
+        let pin = match id {
+            0 => None,
+            1..=31 => Some(Base::Gpr(Reg::new(id as u8 - 1).expect("契约寄存器"))),
+            32 => Some(Base::Sp),
+            _ => return Err(EngineError::Configuration("生成码返回了未知入口契约")),
+        };
+        Ok(EntryContract::canonical(pin))
+    }
 }

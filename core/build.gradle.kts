@@ -5,6 +5,21 @@ plugins {
 }
 
 android {
+    lint {
+        abortOnError = true
+        warningsAsErrors = true
+        checkTestSources = true
+        // The approved native architecture is arm64 only; x86_64 requires user authorization.
+        disable += "ChromeOsAbiSupport"
+        // Report upgrade suggestions without treating dependency age as a code defect.
+        informational +=
+            setOf(
+                "GradleDependency",
+                "NewerVersionAvailable",
+                "AndroidGradlePluginVersion",
+                "OldTargetApi",
+            )
+    }
     namespace = "com.github.rosetta.core"
     compileSdk = 36
     ndkVersion = providers.gradleProperty("ndkVersion").get()
@@ -23,6 +38,7 @@ android {
 
 androidComponents {
     onVariants { variant ->
+        variant.sources.assets?.addStaticSourceDirectory("assets/files")
         val name = variant.name
         val cap = name.replaceFirstChar { it.uppercase() }
         val sources = tasks.register("explode${cap}GobindSources", ExplodeGobindSources::class) {
@@ -48,6 +64,7 @@ androidComponents {
 
 abstract class ExplodeGobindSources : DefaultTask() {
     @get:InputFile abstract val sourcesJar: RegularFileProperty
+
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
     @TaskAction

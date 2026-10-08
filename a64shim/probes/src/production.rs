@@ -8,11 +8,13 @@ use a64shim::{
             SyscallMessage,
         },
     },
-    runtime::{bootstrap::Bootstrap, engine::{Engine, EngineError}, sys},
+    runtime::{
+        bootstrap::Bootstrap,
+        engine::{Engine, EngineError},
+        sys,
+    },
 };
-use rustix::{
-    fs::{MemfdFlags, ftruncate, memfd_create},
-};
+use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
 use std::{
     fs::File,
     os::{
@@ -35,13 +37,37 @@ const SYSCALL_FILE: u64 = 20 << 20;
 pub type CodeWriter<'a> = dyn FnMut(&File, u64, &[u8]) -> Result<(), String> + 'a;
 
 fn image_difference(actual: &GuestImage, expected: &GuestImage) -> String {
-    let regs: Vec<_> = actual.regs.iter().zip(&expected.regs).enumerate()
-        .filter(|(_, (a, e))| a != e).map(|(n, (a, e))| format!("x{n}={a:#x}/{e:#x}")).collect();
-    let vectors: Vec<_> = actual.vectors.iter().zip(&expected.vectors).enumerate()
-        .filter(|(_, (a, e))| a != e).map(|(n, _)| n).collect();
-    format!("regs={regs:?}, Q={vectors:?}, pc={:#x}/{:#x}, sp={:#x}/{:#x}, tls={:#x}/{:#x}, pstate={:#x}/{:#x}, fpsr={:#x}/{:#x}, fpcr={:#x}/{:#x}",
-        actual.pc, expected.pc, actual.sp, expected.sp, actual.tpidr, expected.tpidr,
-        actual.pstate, expected.pstate, actual.fpsr, expected.fpsr, actual.fpcr, expected.fpcr)
+    let regs: Vec<_> = actual
+        .regs
+        .iter()
+        .zip(&expected.regs)
+        .enumerate()
+        .filter(|(_, (a, e))| a != e)
+        .map(|(n, (a, e))| format!("x{n}={a:#x}/{e:#x}"))
+        .collect();
+    let vectors: Vec<_> = actual
+        .vectors
+        .iter()
+        .zip(&expected.vectors)
+        .enumerate()
+        .filter(|(_, (a, e))| a != e)
+        .map(|(n, _)| n)
+        .collect();
+    format!(
+        "regs={regs:?}, Q={vectors:?}, pc={:#x}/{:#x}, sp={:#x}/{:#x}, tls={:#x}/{:#x}, pstate={:#x}/{:#x}, fpsr={:#x}/{:#x}, fpcr={:#x}/{:#x}",
+        actual.pc,
+        expected.pc,
+        actual.sp,
+        expected.sp,
+        actual.tpidr,
+        expected.tpidr,
+        actual.pstate,
+        expected.pstate,
+        actual.fpsr,
+        expected.fpsr,
+        actual.fpcr,
+        expected.fpcr
+    )
 }
 
 struct Harness {
@@ -55,7 +81,7 @@ impl Harness {
     fn new(_directory: &str) -> Result<Self, String> {
         Self::create(None)
     }
-    fn create(connection:Option<zbus::Connection>)->Result<Self,String> {
+    fn create(connection: Option<zbus::Connection>) -> Result<Self, String> {
         let file =
             File::from(memfd_create(c"dbt-probe", MemfdFlags::CLOEXEC).map_err(|e| e.to_string())?);
         ftruncate(&file, 32 << 20).map_err(|e| e.to_string())?;
@@ -90,12 +116,17 @@ impl Harness {
                 .map_err(|e| e.to_string())?,
         )
         .map_err(str::to_owned)?;
-        let fds=vec![file.try_clone().map_err(|e|e.to_string())?.into_raw_fd()];
-        let engine=if let Some(connection)=connection {
-            Engine::attach_connected(config.clone(),fds,connection)
-        } else { Engine::attach(config.clone(),fds) }
+        let fds = vec![file.try_clone().map_err(|e| e.to_string())?.into_raw_fd()];
+        let engine = if let Some(connection) = connection {
+            Engine::attach_connected(config.clone(), fds, connection)
+        } else {
+            Engine::attach(config.clone(), fds)
+        }
         .map_err(|e| {
-            log::error!("attach 失败: {e}; native maps:\n{}", std::fs::read_to_string("/proc/self/maps").unwrap_or_default());
+            log::error!(
+                "attach 失败: {e}; native maps:\n{}",
+                std::fs::read_to_string("/proc/self/maps").unwrap_or_default()
+            );
             e.to_string()
         })?;
         // 保留发送端引用直到引擎停止,禁止把提前关 FD 当作死亡。
@@ -123,11 +154,21 @@ impl Harness {
         words[..5].copy_from_slice(&[0x94000400, 0x91000400, 0xf1000421, 0x54ffffa1, 0xd4000001]);
         words[1024] = 0xd4000001;
         words[1025] = 0xd65f03c0;
-        self.file.write_all_at(&words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>(), CODE_FILE).map_err(|e| e.to_string())?;
+        self.file
+            .write_all_at(
+                &words
+                    .iter()
+                    .flat_map(|w| w.to_le_bytes())
+                    .collect::<Vec<_>>(),
+                CODE_FILE,
+            )
+            .map_err(|e| e.to_string())?;
         self.map(CODE, 8192, 5, CODE_FILE)?;
-        let mut image = GuestImage::default();
-        image.pc = CODE;
-        image.sp = STACK + 4096;
+        let mut image = GuestImage {
+            pc: CODE,
+            sp: STACK + 4096,
+            ..Default::default()
+        };
         image.regs[1] = 3;
         for expected in [0, 1] {
             let (state, next, _) = self.run(&image);
@@ -139,7 +180,15 @@ impl Harness {
         // Leave the callee and its resumable RET unchanged. Replace only the
         // caller page while a prepared return entry is held by the same task.
         words[1] = 0x91001c00;
-        self.file.write_all_at(&words[..1024].iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>(), CODE_FILE).map_err(|e| e.to_string())?;
+        self.file
+            .write_all_at(
+                &words[..1024]
+                    .iter()
+                    .flat_map(|w| w.to_le_bytes())
+                    .collect::<Vec<_>>(),
+                CODE_FILE,
+            )
+            .map_err(|e| e.to_string())?;
         self.map(CODE, 4096, 5, CODE_FILE)?;
         let (state, next, _) = self.run(&image);
         if state != SYSCALL || next.pc != CODE + 4100 || next.regs[0] != 8 {
@@ -213,10 +262,8 @@ impl Harness {
         Ok(self.producer.wait(1))
     }
 
-
-
     fn check_syscall_resume(&self, original: &GuestImage) -> Result<(), String> {
-        self.code(&vec![0xd4000001; 16])?;
+        self.code(&[0xd4000001; 16])?;
         // 预热所有续跑入口,后续失败不能被“下一块尚未翻译”掩盖。
         for offset in 1..16 {
             let mut input = original.clone();
@@ -241,7 +288,8 @@ impl Harness {
             return Err("只有 x0 变化时未进入生产快续跑".into());
         }
         image = actual;
-        let changes: &[(&str, fn(&mut GuestImage))] = &[
+        type ImageChange = (&'static str, fn(&mut GuestImage));
+        let changes: &[ImageChange] = &[
             ("xor_cancel", |i| {
                 i.regs[4] ^= 7;
                 i.regs[5] ^= 7;
@@ -287,8 +335,7 @@ impl Harness {
         words.extend([
             0xd51bd051, // msr tpidr_el0,x17
             0xd53bd05c, // mrs x28,tpidr_el0
-            0xc8027c20,
-            0x35fffba2, // cbnz w2,ldxr (-35 instructions)
+            0xc8027c20, 0x35fffba2, // cbnz w2,ldxr (-35 instructions)
             0xd4000001,
         ]);
         self.code(&words)?;
@@ -301,15 +348,14 @@ impl Harness {
         expected.regs[28] = expected.regs[17];
         expected.tpidr = expected.regs[17];
         expected.pc = CODE + words.len() as u64 * 4;
-        if state != SYSCALL
-            || !actual.can_resume_same(&expected)
-            || actual.regs[0] != value
-        {
-            return Err(format!("独占区域的全 GPR 压力、虚拟 TLS 或 Q 保存失败: state={state}, {}", image_difference(&actual, &expected)));
+        if state != SYSCALL || !actual.can_resume_same(&expected) || actual.regs[0] != value {
+            return Err(format!(
+                "独占区域的全 GPR 压力、虚拟 TLS 或 Q 保存失败: state={state}, {}",
+                image_difference(&actual, &expected)
+            ));
         }
         self.code(&[
-            0xc85f7c20, 0xaa0103e3, 0xd53bd044, 0xc8027c60, 0x35ffff82,
-            0xaa1f03e3, 0xd4000001,
+            0xc85f7c20, 0xaa0103e3, 0xd53bd044, 0xc8027c60, 0x35ffff82, 0xaa1f03e3, 0xd4000001,
         ])?;
         let mut input = original.clone();
         input.regs[1] = DATA;
@@ -321,7 +367,10 @@ impl Harness {
         expected.regs[4] = expected.tpidr;
         expected.pc = CODE + 7 * 4;
         if state != SYSCALL || !actual.can_resume_same(&expected) || actual.regs[0] != value {
-            return Err(format!("独占区间的换基址、只读 TLS 或临时 GPR 原值失败: state={state}, {}", image_difference(&actual, &expected)));
+            return Err(format!(
+                "独占区间的换基址、只读 TLS 或临时 GPR 原值失败: state={state}, {}",
+                image_difference(&actual, &expected)
+            ));
         }
         Ok(())
     }
@@ -340,7 +389,9 @@ impl Harness {
         }
         // 只改写真实 backing，不通知 sentry，也不使用额外协调协议。
         let before = self.engine.probe_syscall_paths();
-        self.file.write_all_at(&0xd2800040u32.to_ne_bytes(), CODE_FILE + 4).map_err(|e| e.to_string())?;
+        self.file
+            .write_all_at(&0xd2800040u32.to_ne_bytes(), CODE_FILE + 4)
+            .map_err(|e| e.to_string())?;
         self.producer.publish(1, &waiting);
         let (state, actual, _) = self.producer.wait(1);
         let mut expected = waiting;
@@ -374,18 +425,33 @@ impl Harness {
     }
 
     fn check_sp_destination_pin(&self, original: &GuestImage) -> Result<(), String> {
-        self.file.write_all_at(&17u64.to_ne_bytes(), DATA_FILE).map_err(|e| e.to_string())?;
-        self.file.write_all_at(&29u64.to_ne_bytes(), DATA_FILE + 8).map_err(|e| e.to_string())?;
-        self.code(&[0xf9400001, 0x14000001, 0xf9000be2, 0xf9400be0, 0xf9400003, 0xd4000001])?;
+        self.file
+            .write_all_at(&17u64.to_ne_bytes(), DATA_FILE)
+            .map_err(|e| e.to_string())?;
+        self.file
+            .write_all_at(&29u64.to_ne_bytes(), DATA_FILE + 8)
+            .map_err(|e| e.to_string())?;
+        self.code(&[
+            0xf9400001, 0x14000001, 0xf9000be2, 0xf9400be0, 0xf9400003, 0xd4000001,
+        ])?;
         let mut input = original.clone();
-        input.regs[0] = DATA; input.regs[2] = DATA + 8;
+        input.regs[0] = DATA;
+        input.regs[2] = DATA + 8;
         input.sp -= 32; // 原始 SP 是已映射页的顶端。
         let (state, actual, _) = self.run(&input);
         let mut expected = input.clone();
-        expected.regs[0] = DATA + 8; expected.regs[1] = 17; expected.regs[3] = 29;
+        expected.regs[0] = DATA + 8;
+        expected.regs[1] = 17;
+        expected.regs[3] = 29;
         expected.pc = CODE + 24;
-        if state != SYSCALL || !actual.can_resume_same(&expected) || actual.regs[0] != expected.regs[0] {
-            return Err(format!("SP load reused inherited pin: {}", image_difference(&actual, &expected)));
+        if state != SYSCALL
+            || !actual.can_resume_same(&expected)
+            || actual.regs[0] != expected.regs[0]
+        {
+            return Err(format!(
+                "SP load reused inherited pin: {}",
+                image_difference(&actual, &expected)
+            ));
         }
         Ok(())
     }
@@ -399,8 +465,13 @@ impl Harness {
         ] {
             let mut words = vec![0xd503201f; target + 3];
             words[..3].copy_from_slice(&[
-                0xc85f7c20, 0x91000400,
-                if dynamic { 0xd61f00a0 } else { 0x14000000 | (target as u32 - 2) },
+                0xc85f7c20,
+                0x91000400,
+                if dynamic {
+                    0xd61f00a0
+                } else {
+                    0x14000000 | (target as u32 - 2)
+                },
             ]);
             words[target..].copy_from_slice(&[
                 0xc8027c20,
@@ -412,20 +483,35 @@ impl Harness {
         let mut pressure = vec![0xc85f7c20];
         pressure.extend((0..31).map(|reg| 0x91000000 | (reg << 5) | reg));
         pressure.extend((0..32).map(|reg| 0x4ea01c00 | (reg << 16) | (reg << 5) | reg));
-        pressure.extend([0x91000400, 0xc8027c20, 0x35000002 | ((-66i32 as u32 & 0x7ffff) << 5), 0xd4000001]);
+        pressure.extend([
+            0x91000400,
+            0xc8027c20,
+            0x35000002 | ((-66i32 as u32 & 0x7ffff) << 5),
+            0xd4000001,
+        ]);
         cases.push(("exclusive_all_gpr_and_q", pressure, None));
         for (name, words, target) in cases {
             log::info!("check={name}");
-            self.file.write_all_at(&41u64.to_ne_bytes(), DATA_FILE).map_err(|e| e.to_string())?;
+            self.file
+                .write_all_at(&41u64.to_ne_bytes(), DATA_FILE)
+                .map_err(|e| e.to_string())?;
             self.code(&words)?;
-            if words.len() > 1024 { self.map(CODE + 4096, 4096, 5, CODE_FILE + 4096)?; }
+            if words.len() > 1024 {
+                self.map(CODE + 4096, 4096, 5, CODE_FILE + 4096)?;
+            }
             let mut input = original.clone();
             input.regs[1] = DATA;
-            if let Some(target) = target { input.regs[5] = target; }
+            if let Some(target) = target {
+                input.regs[5] = target;
+            }
             self.producer.publish(1, &input);
             let (state, actual, _) = self.bounded_result(name)?;
             if name == "exclusive_cross_page"
-                && self.engine.probe_source_word_count(CODE).is_none_or(|words| words < 1025) {
+                && self
+                    .engine
+                    .probe_source_word_count(CODE)
+                    .is_none_or(|words| words < 1025)
+            {
                 return Err("跨页独占仍被执行端读取上限拆开".into());
             }
             let mut expected = input;
@@ -433,33 +519,64 @@ impl Harness {
             expected.regs[2] = 0;
             expected.pc = CODE + words.len() as u64 * 4;
             let mut memory = [0; 8];
-            self.file.read_exact_at(&mut memory, DATA_FILE).map_err(|e| e.to_string())?;
-            if state != SYSCALL || actual.regs != expected.regs || !actual.can_resume_same(&expected)
-                || u64::from_ne_bytes(memory) != 42 {
-                return Err(format!("{name} 未成功或现场错误: state={state}, {}", image_difference(&actual, &expected)));
+            self.file
+                .read_exact_at(&mut memory, DATA_FILE)
+                .map_err(|e| e.to_string())?;
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+                || u64::from_ne_bytes(memory) != 42
+            {
+                return Err(format!(
+                    "{name} 未成功或现场错误: state={state}, {}",
+                    image_difference(&actual, &expected)
+                ));
             }
-            if words.len() > 1024 && self.sender.call(libc::SYS_munmap as u64, [CODE + 4096, 4096, 0, 0, 0, 0]) != 0 {
+            if words.len() > 1024
+                && self
+                    .sender
+                    .call(libc::SYS_munmap as u64, [CODE + 4096, 4096, 0, 0, 0, 0])
+                    != 0
+            {
                 return Err(format!("{name} 跨页映射解除失败"));
             }
         }
         for taken in [false, true] {
             log::info!("check=exclusive_abandoned_call taken={taken}");
-            self.file.write_all_at(&41u64.to_ne_bytes(), DATA_FILE).map_err(|e| e.to_string())?;
-            self.code(&[0xc85f7c20, 0xb5000062, 0xc8037c20, 0xd4000001,
-                0x94000004, 0xd503201f, 0xd503201f, 0xd503201f, 0xd4000001])?;
+            self.file
+                .write_all_at(&41u64.to_ne_bytes(), DATA_FILE)
+                .map_err(|e| e.to_string())?;
+            self.code(&[
+                0xc85f7c20, 0xb5000062, 0xc8037c20, 0xd4000001, 0x94000004, 0xd503201f, 0xd503201f,
+                0xd503201f, 0xd4000001,
+            ])?;
             let mut input = original.clone();
-            input.regs[1] = DATA; input.regs[2] = u64::from(taken);
+            input.regs[1] = DATA;
+            input.regs[2] = u64::from(taken);
             self.producer.publish(1, &input);
             let (state, actual, _) = self.bounded_result("独占放弃路径 BL")?;
             let mut expected = input;
             expected.regs[0] = 41;
-            if taken { expected.regs[30] = CODE + 20; expected.pc = CODE + 36; }
-            else { expected.regs[3] = 0; expected.pc = CODE + 16; }
+            if taken {
+                expected.regs[30] = CODE + 20;
+                expected.pc = CODE + 36;
+            } else {
+                expected.regs[3] = 0;
+                expected.pc = CODE + 16;
+            }
             let mut memory = [0; 8];
-            self.file.read_exact_at(&mut memory, DATA_FILE).map_err(|e| e.to_string())?;
-            if state != SYSCALL || actual.regs != expected.regs || !actual.can_resume_same(&expected)
-                || u64::from_ne_bytes(memory) != 41 {
-                return Err(format!("exclusive abandoned call: state={state}, {}", image_difference(&actual, &expected)));
+            self.file
+                .read_exact_at(&mut memory, DATA_FILE)
+                .map_err(|e| e.to_string())?;
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+                || u64::from_ne_bytes(memory) != 41
+            {
+                return Err(format!(
+                    "exclusive abandoned call: state={state}, {}",
+                    image_difference(&actual, &expected)
+                ));
             }
         }
         Ok(())
@@ -468,7 +585,12 @@ impl Harness {
     fn check_indirect_fetch_faults(&self, original: &GuestImage) -> Result<(), String> {
         let (_, capacity) = self.engine.probe_window();
         for reg in 0..31 {
-            self.code(&[0x94000003, 0xd4000001, 0xd503201f, 0xd65f0000 | ((reg as u32) << 5)])?;
+            self.code(&[
+                0x94000003,
+                0xd4000001,
+                0xd503201f,
+                0xd65f0000 | ((reg as u32) << 5),
+            ])?;
             let mut input = original.clone();
             input.regs[reg] = CODE + 4;
             let mut expected = input.clone();
@@ -478,39 +600,103 @@ impl Harness {
             for _ in 0..2 {
                 self.producer.publish(1, &input);
                 let (state, actual, _) = self.bounded_result("返回提示命中")?;
-                if state != SYSCALL || actual.regs != expected.regs || !actual.can_resume_same(&expected) {
-                    return Err(format!("RET x{reg} 返回现场错误: {}", image_difference(&actual, &expected)));
+                if state != SYSCALL
+                    || actual.regs != expected.regs
+                    || !actual.can_resume_same(&expected)
+                {
+                    return Err(format!(
+                        "RET x{reg} 返回现场错误: {}",
+                        image_difference(&actual, &expected)
+                    ));
                 }
             }
         }
         for (branch, opcode) in [("BR", 0xd61f0000), ("RET", 0xd65f0000)] {
-        for reg in [5usize, 16, 17, 28, 30] {
-            self.code(&[opcode | ((reg as u32) << 5)])?;
-            for target in [CODE + 1, capacity, u64::MAX - 3, CODE + 0x200000, 0] {
-                let mut input = original.clone();
-                input.regs[reg] = target;
-                self.producer.publish(1, &input);
-                let (state, actual, info) = self.bounded_result("动态取指故障")?;
-                let signo = if target & 3 != 0 { libc::SIGBUS } else { libc::SIGSEGV };
-                if state != FAULT || actual.pc != target || actual.regs != input.regs
-                    || actual.sp != input.sp || actual.vectors != input.vectors || actual.tpidr != input.tpidr
-                    || actual.pstate & 0xf1000000 != input.pstate & 0xf1000000
-                    || i32::from_ne_bytes(info[..4].try_into().unwrap()) != signo
-                    || i32::from_ne_bytes(info[8..12].try_into().unwrap()) != 1
-                    || u64::from_ne_bytes(info[16..24].try_into().unwrap()) != target {
-                    return Err(format!("{branch} x{reg} 目标 {target:#x} 的取指故障错误: state={state}, signo={}, code={}, addr={:#x}, {}",
-                        i32::from_ne_bytes(info[..4].try_into().unwrap()), i32::from_ne_bytes(info[8..12].try_into().unwrap()),
-                        u64::from_ne_bytes(info[16..24].try_into().unwrap()), image_difference(&actual, &input)));
+            for reg in [5usize, 16, 17, 28, 30] {
+                self.code(&[opcode | ((reg as u32) << 5)])?;
+                for target in [CODE + 1, capacity, u64::MAX - 3, CODE + 0x200000, 0] {
+                    let mut input = original.clone();
+                    input.regs[reg] = target;
+                    self.producer.publish(1, &input);
+                    let (state, actual, info) = self.bounded_result("动态取指故障")?;
+                    let signo = if target & 3 != 0 {
+                        libc::SIGBUS
+                    } else {
+                        libc::SIGSEGV
+                    };
+                    if state != FAULT
+                        || actual.pc != target
+                        || actual.regs != input.regs
+                        || actual.sp != input.sp
+                        || actual.vectors != input.vectors
+                        || actual.tpidr != input.tpidr
+                        || actual.pstate & 0xf1000000 != input.pstate & 0xf1000000
+                        || i32::from_ne_bytes(info[..4].try_into().unwrap()) != signo
+                        || i32::from_ne_bytes(info[8..12].try_into().unwrap()) != 1
+                        || u64::from_ne_bytes(info[16..24].try_into().unwrap()) != target
+                    {
+                        return Err(format!(
+                            "{branch} x{reg} 目标 {target:#x} 的取指故障错误: state={state}, signo={}, code={}, addr={:#x}, {}",
+                            i32::from_ne_bytes(info[..4].try_into().unwrap()),
+                            i32::from_ne_bytes(info[8..12].try_into().unwrap()),
+                            u64::from_ne_bytes(info[16..24].try_into().unwrap()),
+                            image_difference(&actual, &input)
+                        ));
+                    }
                 }
             }
         }
+        // Logical PC zero is valid when mapped; an empty hint must neither hide
+        // this entry nor send execution to a null native address.
+        let zero_offset = CODE_FILE + 8192;
+        let zero_code: Vec<u8> = [0xd2800540u32, 0xd4000001]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        self.file
+            .write_all_at(&zero_code, zero_offset)
+            .map_err(|e| e.to_string())?;
+        self.map(0, 4096, 5, zero_offset)?;
+        for opcode in [0xd61f0000, 0xd65f0000] {
+            for reg in [5usize, 16, 17, 28, 30] {
+                self.code(&[opcode | ((reg as u32) << 5)])?;
+                let mut input = original.clone();
+                input.regs[reg] = 0;
+                for _ in 0..2 {
+                    self.producer.publish(1, &input);
+                    let (state, actual, _) =
+                        self.bounded_result("mapped zero-PC indirect entry")?;
+                    let mut expected = input.clone();
+                    expected.regs[0] = 42;
+                    expected.pc = 8;
+                    if state != SYSCALL
+                        || actual.regs != expected.regs
+                        || !actual.can_resume_same(&expected)
+                    {
+                        return Err(format!(
+                            "zero-PC indirect entry: {}",
+                            image_difference(&actual, &expected)
+                        ));
+                    }
+                }
+            }
+        }
+        if self
+            .sender
+            .call(libc::SYS_munmap as u64, [0, 4096, 0, 0, 0, 0])
+            != 0
+        {
+            return Err("unmap zero-PC fixture failed".into());
         }
         Ok(())
     }
 
-
-    fn check_instruction_sync(&self, original: &GuestImage, write: &mut CodeWriter<'_>) -> Result<(), String> {
-        let result = (|| {
+    fn check_instruction_sync(
+        &self,
+        original: &GuestImage,
+        write: &mut CodeWriter<'_>,
+    ) -> Result<(), String> {
+        (|| {
             for synchronize in [false, true] {
                 self.code(&[
                     0x52800022, // mov w2,#1
@@ -519,23 +705,35 @@ impl Harness {
                     0x34ffffe2, // cbz w2,CODE+8
                     if synchronize { 0xd5033fdf } else { 0xd503201f },
                     0x14000003, // b CODE+32
-                    0xd503201f, 0xd503201f,
-                    0xd2800020, 0xd4000001,
+                    0xd503201f,
+                    0xd503201f,
+                    0xd2800020,
+                    0xd4000001,
                 ])?;
-                self.file.write_all_at(&1u32.to_ne_bytes(), DATA_FILE).map_err(|e| e.to_string())?;
+                self.file
+                    .write_all_at(&1u32.to_ne_bytes(), DATA_FILE)
+                    .map_err(|e| e.to_string())?;
                 let mut input = original.clone();
                 input.regs[1] = DATA;
                 input.regs[3] = DATA + 4;
                 let (state, old, _) = self.run(&input);
-                if state != SYSCALL || old.regs[0] != 1 { return Err("ISB 同步检查预热失败".into()); }
-                self.file.write_all_at(&[0; 8], DATA_FILE).map_err(|e| e.to_string())?;
+                if state != SYSCALL || old.regs[0] != 1 {
+                    return Err("ISB 同步检查预热失败".into());
+                }
+                self.file
+                    .write_all_at(&[0; 8], DATA_FILE)
+                    .map_err(|e| e.to_string())?;
                 self.producer.publish(1, &input);
                 self.wait_taken(1)?;
                 let deadline = Instant::now();
                 loop {
                     let mut seen = [0; 4];
-                    self.file.read_exact_at(&mut seen, DATA_FILE + 4).map_err(|e| e.to_string())?;
-                    if u32::from_ne_bytes(seen) == 1 { break; }
+                    self.file
+                        .read_exact_at(&mut seen, DATA_FILE + 4)
+                        .map_err(|e| e.to_string())?;
+                    if u32::from_ne_bytes(seen) == 1 {
+                        break;
+                    }
                     if deadline.elapsed() > Duration::from_secs(5) {
                         self.interrupt_context(1)?;
                         let _ = self.producer.wait(1);
@@ -546,23 +744,33 @@ impl Harness {
                 // 无队列重取、映射操作或观察线程兜底。NOP 对照须仍是
                 // 已缓存的旧后继;ISB 必须看见改码后的值。
                 write(&self.file, CODE_FILE + 32, &0xd2800040u32.to_ne_bytes())?;
-                self.file.write_all_at(&1u32.to_ne_bytes(), DATA_FILE).map_err(|e| e.to_string())?;
+                self.file
+                    .write_all_at(&1u32.to_ne_bytes(), DATA_FILE)
+                    .map_err(|e| e.to_string())?;
                 let (state, actual, _) = self.bounded_result("ISB 即时源码同步")?;
                 let mut expected = input;
                 expected.regs[0] = if synchronize { 2 } else { 1 };
                 expected.regs[2] = 1;
                 expected.pc = CODE + 40;
-                if state != SYSCALL || actual.regs != expected.regs || actual.vectors != expected.vectors
-                    || actual.sp != expected.sp || actual.pc != expected.pc || actual.tpidr != expected.tpidr
-                    || actual.pstate != expected.pstate || actual.fpsr != expected.fpsr || actual.fpcr != expected.fpcr {
-                    return Err(format!("ISB 同步或 NOP 对照失败(sync={synchronize}): {}", image_difference(&actual, &expected)));
+                if state != SYSCALL
+                    || actual.regs != expected.regs
+                    || actual.vectors != expected.vectors
+                    || actual.sp != expected.sp
+                    || actual.pc != expected.pc
+                    || actual.tpidr != expected.tpidr
+                    || actual.pstate != expected.pstate
+                    || actual.fpsr != expected.fpsr
+                    || actual.fpcr != expected.fpcr
+                {
+                    return Err(format!(
+                        "ISB 同步或 NOP 对照失败(sync={synchronize}): {}",
+                        image_difference(&actual, &expected)
+                    ));
                 }
             }
             Ok(())
-        })();
-        result
+        })()
     }
-
 
     fn check_guest_code_store(&self, original: &GuestImage) -> Result<(), String> {
         let alias = CODE + 8192;
@@ -576,13 +784,26 @@ impl Harness {
         target.pc = CODE + 512;
         let _ = self.run(&target);
         let (protected, before) = self.engine.probe_code_protection(alias + 512);
-        if !protected { return Err("源码的可写别名没有安装 DBT 保护".into()); }
+        if !protected {
+            return Err("源码的可写别名没有安装 DBT 保护".into());
+        }
         let mut writer = original.clone();
         writer.regs[1] = alias + 512;
         let (state, actual, info) = self.run(&writer);
-        if state != SYSCALL || actual.pc != CODE + 16 || actual.regs[0] != 0xd2800040
-            || self.engine.probe_code_protection(alias + 512).1 <= before {
-            return Err(format!("guest 代码写入保护故障未失效并重试原 store: state={state} pc={:#x} x0={:#x} protection={:?} before={before} signo={} code={} address={:#x}", actual.pc, actual.regs[0], self.engine.probe_code_protection(alias + 512), i32::from_ne_bytes(info[..4].try_into().unwrap()), i32::from_ne_bytes(info[8..12].try_into().unwrap()), u64::from_ne_bytes(info[16..24].try_into().unwrap())));
+        if state != SYSCALL
+            || actual.pc != CODE + 16
+            || actual.regs[0] != 0xd2800040
+            || self.engine.probe_code_protection(alias + 512).1 <= before
+        {
+            return Err(format!(
+                "guest 代码写入保护故障未失效并重试原 store: state={state} pc={:#x} x0={:#x} protection={:?} before={before} signo={} code={} address={:#x}",
+                actual.pc,
+                actual.regs[0],
+                self.engine.probe_code_protection(alias + 512),
+                i32::from_ne_bytes(info[..4].try_into().unwrap()),
+                i32::from_ne_bytes(info[8..12].try_into().unwrap()),
+                u64::from_ne_bytes(info[16..24].try_into().unwrap())
+            ));
         }
         let (state, actual, _) = self.run(&target);
         if state != SYSCALL || actual.regs[0] != 2 || actual.pc != CODE + 520 {
@@ -590,33 +811,50 @@ impl Harness {
         }
         // 同样的写入对真正只读的 guest 映射必须成为真实故障,
         // 不能被 DBT 标记误吞或恢复写权限。
-        if self.sender.call(libc::SYS_mprotect as u64, [alias, 4096, 1, 0, 0, 0]) != 0 {
+        if self
+            .sender
+            .call(libc::SYS_mprotect as u64, [alias, 4096, 1, 0, 0, 0])
+            != 0
+        {
             return Err("代码写入探针 mprotect 失败".into());
         }
         let before = self.engine.probe_code_protection(alias + 512).1;
         let (state, actual, info) = self.run(&writer);
-        if state != FAULT || actual.pc != CODE + 8
+        if state != FAULT
+            || actual.pc != CODE + 8
             || i32::from_ne_bytes(info[..4].try_into().unwrap()) != libc::SIGSEGV
-            || self.engine.probe_code_protection(alias + 512).1 != before {
+            || self.engine.probe_code_protection(alias + 512).1 != before
+        {
             return Err("真实 guest 只读故障被代码保护逻辑吞掉".into());
         }
-        if self.sender.call(libc::SYS_munmap as u64, [alias, 4096, 0, 0, 0, 0]) != 0 {
+        if self
+            .sender
+            .call(libc::SYS_munmap as u64, [alias, 4096, 0, 0, 0, 0])
+            != 0
+        {
             return Err("guest 代码写入别名解除失败".into());
         }
         Ok(())
     }
 
-    fn check_restored_source(&self, original: &GuestImage, write: &mut CodeWriter<'_>) -> Result<(), String> {
+    fn check_restored_source(
+        &self,
+        original: &GuestImage,
+        write: &mut CodeWriter<'_>,
+    ) -> Result<(), String> {
         self.code(&[0xd2800020, 0xd4000001])?;
         let (state, image, _) = self.run(original);
-        if state != SYSCALL || image.regs[0] != 1 { return Err("恢复入口探针初值错误".into()); }
+        if state != SYSCALL || image.regs[0] != 1 {
+            return Err("恢复入口探针初值错误".into());
+        }
         // 不发送映射/权限/缓存失效通知，只修改共享 backing。
         write(&self.file, CODE_FILE, &0xd2800040u32.to_ne_bytes())?;
         let (state, image, _) = self.run(original);
-        if state != SYSCALL || image.regs[0] != 2 { return Err("context 恢复仍执行旧源码".into()); }
+        if state != SYSCALL || image.regs[0] != 2 {
+            return Err("context 恢复仍执行旧源码".into());
+        }
         Ok(())
     }
-
 
     fn interrupt_context(&self, id: u32) -> Result<(), String> {
         let handle = self.producer.interrupt(id);
@@ -719,7 +957,10 @@ impl Harness {
         let start = Instant::now();
         let together = std::sync::Barrier::new(2);
         std::thread::scope(|scope| {
-            scope.spawn(|| { together.wait(); self.engine.stop(); });
+            scope.spawn(|| {
+                together.wait();
+                self.engine.stop();
+            });
             together.wait();
             self.engine.stop();
         });
@@ -735,176 +976,405 @@ impl Harness {
     }
 }
 
-pub async fn cache_interop(connection:&zbus::Connection)->Result<(),String> {
+pub async fn cache_interop(connection: &zbus::Connection) -> Result<(), String> {
     use a64shim::abi::GuestPc;
-    let first=Harness::create(Some(connection.clone()))?;
-    let mut words=vec![0xd503201f;32];
-    words.extend([0xd2800020,0xd4000001]);
-    words.resize(64,0xd503201f);
-    words.extend([0xd503201f;32]);
-    words.extend([0xd2800040,0xd4000001]);
+    let first = Harness::create(Some(connection.clone()))?;
+    let mut words = vec![0xd503201f; 32];
+    words.extend([0xd2800020, 0xd4000001]);
+    words.resize(64, 0xd503201f);
+    words.extend([0xd503201f; 32]);
+    words.extend([0xd2800040, 0xd4000001]);
     first.code(&words)?;
-    let mut input=GuestImage::default();
-    input.pc=CODE;
-    input.sp=STACK+4096;
-    let (state,result,_)=first.run(&input);
-    if state!=SYSCALL || result.regs[0]!=1 { return Err("first cache producer execution failed".into()); }
-    let mut other=input.clone(); other.pc=CODE+256;
-    let (state,other_result,_)=first.run(&other);
-    if state!=SYSCALL || other_result.regs[0]!=2 { return Err("second cached entry producer failed".into()); }
-    let group=first.engine.probe_cache_group(GuestPc(CODE)).ok_or("cache group unavailable")?;
-    let deadline=Instant::now();
+    let input = GuestImage {
+        pc: CODE,
+        sp: STACK + 4096,
+        ..Default::default()
+    };
+    let (state, result, _) = first.run(&input);
+    if state != SYSCALL || result.regs[0] != 1 {
+        return Err("first cache producer execution failed".into());
+    }
+    let mut other = input.clone();
+    other.pc = CODE + 256;
+    let (state, other_result, _) = first.run(&other);
+    if state != SYSCALL || other_result.regs[0] != 2 {
+        return Err("second cached entry producer failed".into());
+    }
+    let group = first
+        .engine
+        .probe_cache_group(GuestPc(CODE))
+        .ok_or("cache group unavailable")?;
+    let deadline = Instant::now();
     loop {
-        let reply=connection.call_method(None::<&str>,"/com/github/rosetta/Sentry/Cache",
-            Some("com.github.rosetta.Cache"),"Fetch",&(vec![(1u8,group.as_str(),"")],))
-            .await.map_err(|e|e.to_string())?;
-        type Reply=(Vec<(u8,u32)>,Vec<(u32,String,String,u32,u64,u64)>,Vec<zbus::zvariant::OwnedFd>);
-        let (results,entries,fds)=reply.body().deserialize::<Reply>().map_err(|e|e.to_string())?;
-        let files:Vec<std::os::fd::OwnedFd>=fds.into_iter().map(Into::into).collect();
-        let disk=entries.first().and_then(|entry|files.get(entry.3 as usize))
-            .is_some_and(|file|rustix::fs::fcntl_get_seals(file).is_err());
-        if results[0].1>0 && disk { break; }
-        if deadline.elapsed()>Duration::from_secs(5) { return Err("compiled bundle was not persisted".into()); }
+        let reply = connection
+            .call_method(
+                None::<&str>,
+                "/com/github/rosetta/Sentry/Cache",
+                Some("com.github.rosetta.Cache"),
+                "Fetch",
+                &(vec![(1u8, group.as_str(), "")],),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        type Reply = (
+            Vec<(u8, u32)>,
+            Vec<(u32, String, String, u32, u64, u64)>,
+            Vec<zbus::zvariant::OwnedFd>,
+        );
+        let (results, entries, fds) = reply
+            .body()
+            .deserialize::<Reply>()
+            .map_err(|e| e.to_string())?;
+        let files: Vec<std::os::fd::OwnedFd> = fds.into_iter().map(Into::into).collect();
+        let disk = entries
+            .first()
+            .and_then(|entry| files.get(entry.3 as usize))
+            .is_some_and(|file| rustix::fs::fcntl_get_seals(file).is_err());
+        if results[0].1 > 0 && disk {
+            break;
+        }
+        if deadline.elapsed() > Duration::from_secs(5) {
+            return Err("compiled bundle was not persisted".into());
+        }
         async_io::Timer::after(Duration::from_millis(4)).await;
     }
     drop(first);
-    let second=Harness::create(Some(connection.clone()))?;
+    let second = Harness::create(Some(connection.clone()))?;
     second.code(&words)?;
-    let deadline=Instant::now();
+    let deadline = Instant::now();
     loop {
-        let (state,actual,_)=second.run(&input);
-        if state!=SYSCALL || actual.regs!=result.regs || actual.vectors!=result.vectors || actual.pc!=result.pc
-            || actual.sp!=result.sp || actual.tpidr!=result.tpidr || actual.pstate!=result.pstate
-            || actual.fpsr!=result.fpsr || actual.fpcr!=result.fpcr {
-            return Err(format!("cached execution changed context: {}",image_difference(&actual,&result)));
+        let (state, actual, _) = second.run(&input);
+        if state != SYSCALL
+            || actual.regs != result.regs
+            || actual.vectors != result.vectors
+            || actual.pc != result.pc
+            || actual.sp != result.sp
+            || actual.tpidr != result.tpidr
+            || actual.pstate != result.pstate
+            || actual.fpsr != result.fpsr
+            || actual.fpcr != result.fpcr
+        {
+            return Err(format!(
+                "cached execution changed context: {}",
+                image_difference(&actual, &result)
+            ));
         }
-        if second.engine.probe_cache_imports()>=2 && second.engine.probe_cached_entry(GuestPc(CODE+256)) { break; }
-        if deadline.elapsed()>Duration::from_secs(5) { return Err("second worker never imported a prepared emission".into()); }
+        if second.engine.probe_cache_imports() >= 2
+            && second.engine.probe_cached_entry(GuestPc(CODE + 256))
+        {
+            break;
+        }
+        if deadline.elapsed() > Duration::from_secs(5) {
+            return Err("second worker never imported a prepared emission".into());
+        }
         async_io::Timer::after(Duration::from_millis(4)).await;
         // Invalidate only the local entry and retain identical source bytes.
         // The second execution must then use the asynchronously prepared block.
         second.code(&words)?;
     }
-    let (state,actual,_)=second.run(&other);
-    if state!=SYSCALL || actual.regs[0]!=other_result.regs[0] || !actual.can_resume_same(&other_result) {
+    let (state, actual, _) = second.run(&other);
+    if state != SYSCALL
+        || actual.regs[0] != other_result.regs[0]
+        || !actual.can_resume_same(&other_result)
+    {
         return Err("batch-imported sibling changed native context".into());
     }
-    eprintln!("PASS cache compiled_bundle persistent_file second_worker_import batch_native_publication full_context");
+    eprintln!(
+        "PASS cache compiled_bundle persistent_file second_worker_import batch_native_publication full_context"
+    );
     Ok(())
 }
 
-pub fn cache_performance(connection:&zbus::Connection)->Result<(),String> {
+pub fn cache_performance(connection: &zbus::Connection) -> Result<(), String> {
     CachePerformance::run(connection)
 }
 
 struct CachePerformance;
 impl CachePerformance {
-    fn publication(count:usize,batch:bool)->Result<u64,String> {
-        use a64shim::{abi::GuestPc,arena::table::Geometry,translate::{block,EntryContract}};
-        let harness=Harness::create(None)?;
-        let mut page=vec![0xd503201f;1024];
-        let mut emissions=Vec::new();
-        let geometry=Geometry::for_capacity(harness.engine.ready().capacity).unwrap();
+    fn publication(count: usize, batch: bool) -> Result<u64, String> {
+        use a64shim::{
+            abi::GuestPc,
+            arena::table::Geometry,
+            translate::{EntryContract, block},
+        };
+        let harness = Harness::create(None)?;
+        let mut page = vec![0xd503201f; 1024];
+        let mut emissions = Vec::new();
+        let geometry = Geometry::for_capacity(harness.engine.ready().capacity).unwrap();
         for index in 0..count {
-            let mut words=vec![0xd503201f;32];
-            words.extend([0xd2800000|(((index+1) as u32)<<5),0xd4000001]);
-            page[index*64..index*64+words.len()].copy_from_slice(&words);
-            emissions.push(block::compile(GuestPc(CODE+index as u64*256),&words,EntryContract::canonical(None),geometry).map_err(|e|e.to_string())?);
+            let mut words = vec![0xd503201f; 32];
+            words.extend([0xd2800000 | (((index + 1) as u32) << 5), 0xd4000001]);
+            page[index * 64..index * 64 + words.len()].copy_from_slice(&words);
+            emissions.push(
+                block::compile(
+                    GuestPc(CODE + index as u64 * 256),
+                    &words,
+                    EntryContract::canonical(None),
+                    geometry,
+                )
+                .map_err(|e| e.to_string())?,
+            );
         }
         harness.code(&page)?;
-        let elapsed=harness.engine.probe_publication(emissions,batch)?;
+        let elapsed = harness.engine.probe_publication(emissions, batch)?;
         for index in 0..count {
-            let mut input=GuestImage::default(); input.pc=CODE+index as u64*256; input.sp=STACK+4096;
-            let (state,actual,_)=harness.run(&input);
-            let mut expected=input; expected.regs[0]=(index+1) as u64; expected.pc+=34*4;
-            if state!=SYSCALL || actual.regs[0]!=expected.regs[0] || !actual.can_resume_same(&expected) {
+            let input = GuestImage {
+                pc: CODE + index as u64 * 256,
+                sp: STACK + 4096,
+                ..Default::default()
+            };
+            let (state, actual, _) = harness.run(&input);
+            let mut expected = input;
+            expected.regs[0] = (index + 1) as u64;
+            expected.pc += 34 * 4;
+            if state != SYSCALL
+                || actual.regs[0] != expected.regs[0]
+                || !actual.can_resume_same(&expected)
+            {
                 return Err("published batch native execution mismatch".into());
             }
         }
         Ok(elapsed)
     }
-    fn program(kernel:&str)->Vec<u32> {
-        let mut words=vec![0xd503201f;16];
-        let branch=|delta:i32|0x54000001|(((delta as u32)&0x7ffff)<<5);
+    fn program(kernel: &str) -> Vec<u32> {
+        let mut words = vec![0xd503201f; 16];
+        let branch = |delta: i32| 0x54000001 | (((delta as u32) & 0x7ffff) << 5);
         match kernel {
-            "integer"=>words.extend([0x91000400,0xca040063,0x91001ca5,0xf1000421,branch(-4),0xd4000001]),
-            "load_store"=>words.extend([0xf9400043,0x91000463,0xf9000043,0x91000400,0xf1000421,branch(-5),0xd4000001]),
-            "indirect"=>words.extend([0x10000049,0xd61f0120,0x91000400,0xf1000421,branch(-3),0xd4000001]),
-            "call_return"=>words.extend([0xf1000421,0x94000005,branch(-2),0xd4000001,0xd503201f,0xd503201f,0x91000400,0xd65f03c0]),
-            _=>unreachable!("known performance kernel"),
+            "integer" => words.extend([
+                0x91000400,
+                0xca040063,
+                0x91001ca5,
+                0xf1000421,
+                branch(-4),
+                0xd4000001,
+            ]),
+            "load_store" => words.extend([
+                0xf9400043,
+                0x91000463,
+                0xf9000043,
+                0x91000400,
+                0xf1000421,
+                branch(-5),
+                0xd4000001,
+            ]),
+            "indirect" => words.extend([
+                0x10000049,
+                0xd61f0120,
+                0x91000400,
+                0xf1000421,
+                branch(-3),
+                0xd4000001,
+            ]),
+            "indirect_dynamic" => words.extend([
+                0xf9400049, // LDR x9, [x2]: target remains a runtime value.
+                0xd61f0120,
+                0x91000400,
+                0xf1000421,
+                branch(-3),
+                0xd4000001,
+            ]),
+            "indirect_dynamic4" => words.extend([
+                0xd2800007, // MOV x7, #0.
+                0xf8676849, // LDR x9, [x2, x7].
+                0xd61f0120,
+                0x91000400,
+                0x14000006,
+                0x91000400,
+                0x14000004,
+                0x91000400,
+                0x14000002,
+                0x91000400,
+                0x910020e7, // ADD x7, x7, #8.
+                0x927d04e7, // AND x7, x7, #24.
+                0xf1000421,
+                branch(-12),
+                0xd4000001,
+            ]),
+            "call_return" => words.extend([
+                0xf1000421,
+                0x94000005,
+                branch(-2),
+                0xd4000001,
+                0xd503201f,
+                0xd503201f,
+                0x91000400,
+                0xd65f03c0,
+            ]),
+            _ => unreachable!("known performance kernel"),
         }
         words
     }
-    fn measure(harness:&Harness,kernel:&str,iterations:u64)->Result<u64,String> {
-        harness.file.write_all_at(&0u64.to_le_bytes(),DATA_FILE).map_err(|e|e.to_string())?;
-        let mut input=GuestImage::default();
-        input.pc=CODE; input.sp=STACK+4096; input.regs[1]=iterations;
-        input.regs[2]=DATA; input.regs[4]=0x12345678;
-        let start=Instant::now();
-        let (state,actual,_)=harness.run(&input);
-        let elapsed=start.elapsed().as_nanos() as u64;
-        let mut expected=input;
-        expected.regs[0]=iterations; expected.regs[1]=0;
-        expected.pstate=0x60000000;
-        expected.pc=CODE+if kernel=="call_return" { 80 } else { Self::program(kernel).len() as u64*4 };
-        match kernel {
-            "integer"=>{ expected.regs[3]=if iterations&1==1 { expected.regs[4] } else { 0 }; expected.regs[5]=iterations.wrapping_mul(7); },
-            "load_store"=>{
-                expected.regs[3]=iterations;
-                let mut value=[0u8;8]; harness.file.read_exact_at(&mut value,DATA_FILE).map_err(|e|e.to_string())?;
-                if u64::from_le_bytes(value)!=iterations {
-                    return Err(format!("load/store benchmark data={} expected={iterations} state={state}: {}",
-                        u64::from_le_bytes(value),image_difference(&actual,&expected)));
-                }
-            },
-            "indirect"=>expected.regs[9]=CODE+72,
-            "call_return"=>expected.regs[30]=CODE+72,
-            _=>unreachable!(),
+    fn measure(harness: &Harness, kernel: &str, iterations: u64) -> Result<u64, String> {
+        let dynamic4_targets = [CODE + 76, CODE + 84, CODE + 92, CODE + 100];
+        let data = if kernel == "indirect_dynamic" {
+            CODE + 72
+        } else {
+            0
+        };
+        harness
+            .file
+            .write_all_at(&data.to_le_bytes(), DATA_FILE)
+            .map_err(|e| e.to_string())?;
+        if kernel == "indirect_dynamic4" {
+            let bytes: Vec<u8> = dynamic4_targets
+                .into_iter()
+                .flat_map(u64::to_le_bytes)
+                .collect();
+            harness
+                .file
+                .write_all_at(&bytes, DATA_FILE)
+                .map_err(|e| e.to_string())?;
         }
-        if state!=SYSCALL || actual.regs[0]!=expected.regs[0] || !actual.can_resume_same(&expected) {
-            return Err(format!("{kernel} performance context mismatch: {}",image_difference(&actual,&expected)));
+        let mut input = GuestImage {
+            pc: CODE,
+            sp: STACK + 4096,
+            ..Default::default()
+        };
+        input.regs[1] = iterations;
+        input.regs[2] = DATA;
+        input.regs[4] = 0x12345678;
+        let start = Instant::now();
+        let (state, actual, _) = harness.run(&input);
+        let elapsed = start.elapsed().as_nanos() as u64;
+        let mut expected = input;
+        expected.regs[0] = iterations;
+        expected.regs[1] = 0;
+        expected.pstate = 0x60000000;
+        expected.pc = CODE
+            + if kernel == "call_return" {
+                80
+            } else {
+                Self::program(kernel).len() as u64 * 4
+            };
+        match kernel {
+            "integer" => {
+                expected.regs[3] = if iterations & 1 == 1 {
+                    expected.regs[4]
+                } else {
+                    0
+                };
+                expected.regs[5] = iterations.wrapping_mul(7);
+            }
+            "load_store" => {
+                expected.regs[3] = iterations;
+                let mut value = [0u8; 8];
+                harness
+                    .file
+                    .read_exact_at(&mut value, DATA_FILE)
+                    .map_err(|e| e.to_string())?;
+                if u64::from_le_bytes(value) != iterations {
+                    return Err(format!(
+                        "load/store benchmark data={} expected={iterations} state={state}: {}",
+                        u64::from_le_bytes(value),
+                        image_difference(&actual, &expected)
+                    ));
+                }
+            }
+            "indirect" | "indirect_dynamic" => expected.regs[9] = CODE + 72,
+            "indirect_dynamic4" => {
+                expected.regs[7] = (iterations & 3) * 8;
+                expected.regs[9] = dynamic4_targets[((iterations - 1) & 3) as usize];
+            }
+            "call_return" => expected.regs[30] = CODE + 72,
+            _ => unreachable!(),
+        }
+        if state != SYSCALL
+            || actual.regs[0] != expected.regs[0]
+            || !actual.can_resume_same(&expected)
+        {
+            return Err(format!(
+                "{kernel} performance context mismatch: {}",
+                image_difference(&actual, &expected)
+            ));
         }
         Ok(elapsed)
     }
-    fn sample(connection:&zbus::Connection,kernel:&str,iterations:u64,enabled:bool)->Result<u64,String> {
+    fn sample(
+        connection: &zbus::Connection,
+        kernel: &str,
+        iterations: u64,
+        enabled: bool,
+    ) -> Result<u64, String> {
         // The fixture intentionally uses the original fixed systrap stub layout.
-        // Keep one Engine alive at a time, as in an actual Worker process.
-        let harness=Harness::create(enabled.then(||connection.clone()))?;
+        // Keep one Engine alive at a time, as in an actual Sandbox/executor process.
+        let harness = Harness::create(enabled.then(|| connection.clone()))?;
         harness.code(&Self::program(kernel))?;
-        Self::measure(&harness,kernel,10_000)?;
+        Self::measure(&harness, kernel, 10_000)?;
         std::thread::sleep(Duration::from_millis(20));
-        Self::measure(&harness,kernel,iterations)
+        let elapsed = Self::measure(&harness, kernel, iterations)?;
+        if matches!(kernel, "indirect_dynamic" | "indirect_dynamic4") {
+            let targets = if kernel == "indirect_dynamic4" {
+                vec![CODE + 76, CODE + 84, CODE + 92, CODE + 100]
+            } else {
+                vec![CODE + 72]
+            };
+            eprintln!(
+                "INDIRECT_HINTS kernel={kernel} targets={targets:?} pcs={:?}",
+                harness.engine.probe_context_hint_pcs(1),
+            );
+        }
+        Ok(elapsed)
     }
-    fn run(connection:&zbus::Connection)->Result<(),String> {
-        for kernel in ["integer","load_store","indirect","call_return"] {
-            let calibration=Self::sample(connection,kernel,1_000_000,false)?;
-            let iterations=(1_000_000u128*150_000_000/calibration.max(1) as u128).clamp(1_000_000,200_000_000) as u64;
+    fn run(connection: &zbus::Connection) -> Result<(), String> {
+        for kernel in [
+            "integer",
+            "load_store",
+            "indirect",
+            "indirect_dynamic",
+            "indirect_dynamic4",
+            "call_return",
+        ] {
+            let calibration = Self::sample(connection, kernel, 1_000_000, false)?;
+            let iterations = (1_000_000u128 * 150_000_000 / calibration.max(1) as u128)
+                .clamp(1_000_000, 200_000_000) as u64;
             for pair in 0..16 {
-                let (off_ns,on_ns)=if pair&1==0 {
-                    (Self::sample(connection,kernel,iterations,false)?,Self::sample(connection,kernel,iterations,true)?)
+                let (off_ns, on_ns) = if pair & 1 == 0 {
+                    (
+                        Self::sample(connection, kernel, iterations, false)?,
+                        Self::sample(connection, kernel, iterations, true)?,
+                    )
                 } else {
-                    let on_ns=Self::sample(connection,kernel,iterations,true)?;
-                    (Self::sample(connection,kernel,iterations,false)?,on_ns)
+                    let on_ns = Self::sample(connection, kernel, iterations, true)?;
+                    (Self::sample(connection, kernel, iterations, false)?, on_ns)
                 };
-                eprintln!("CACHE_PERF {{\"kernel\":\"{kernel}\",\"pair\":{pair},\"iterations\":{iterations},\"off_ns\":{off_ns},\"on_ns\":{on_ns},\"checksum\":{iterations}}}");
+                eprintln!(
+                    "CACHE_PERF {{\"kernel\":\"{kernel}\",\"pair\":{pair},\"iterations\":{iterations},\"off_ns\":{off_ns},\"on_ns\":{on_ns},\"checksum\":{iterations}}}"
+                );
             }
         }
-        for kind in ["integer","memory"] {
-            for count in [2usize,4,8,16,32,64] {
-                let mut words:Vec<_>=(0..count-1).map(|i|if kind=="integer" { 0x91000400 } else { [0xf9400043,0x91000463,0xf9000043][i%3] }).collect();
+        for kind in ["integer", "memory"] {
+            for count in [2usize, 4, 8, 16, 32, 64] {
+                let mut words: Vec<_> = (0..count - 1)
+                    .map(|i| {
+                        if kind == "integer" {
+                            0x91000400
+                        } else {
+                            [0xf9400043, 0x91000463, 0xf9000043][i % 3]
+                        }
+                    })
+                    .collect();
                 words.push(0xd4000001);
-                let (compile,decode,candidate,bytes,faults)=a64shim::runtime::cache::CacheRuntime::probe_costs(&words,1000);
-                eprintln!("CACHE_COST {{\"kind\":\"{kind}\",\"words\":{count},\"compile_ns\":{compile},\"decode_ns\":{decode},\"candidate_ns\":{candidate},\"bytes\":{bytes},\"faults\":{faults}}}");
+                let (compile, decode, candidate, bytes, faults) =
+                    a64shim::runtime::cache::CacheRuntime::probe_costs(&words, 1000);
+                eprintln!(
+                    "CACHE_COST {{\"kind\":\"{kind}\",\"words\":{count},\"compile_ns\":{compile},\"decode_ns\":{decode},\"candidate_ns\":{candidate},\"bytes\":{bytes},\"faults\":{faults}}}"
+                );
             }
         }
-        for count in [2usize,8,16] {
+        for count in [2usize, 8, 16] {
             for pair in 0..16 {
-                let (single,batch)=if pair&1==0 {
-                    (Self::publication(count,false)?,Self::publication(count,true)?)
+                let (single, batch) = if pair & 1 == 0 {
+                    (
+                        Self::publication(count, false)?,
+                        Self::publication(count, true)?,
+                    )
                 } else {
-                    let batch=Self::publication(count,true)?; (Self::publication(count,false)?,batch)
+                    let batch = Self::publication(count, true)?;
+                    (Self::publication(count, false)?, batch)
                 };
-                eprintln!("CACHE_PUBLICATION {{\"blocks\":{count},\"pair\":{pair},\"single_ns\":{single},\"batch_ns\":{batch}}}");
+                eprintln!(
+                    "CACHE_PUBLICATION {{\"blocks\":{count},\"pair\":{pair},\"single_ns\":{single},\"batch_ns\":{batch}}}"
+                );
             }
         }
         Ok(())
@@ -920,14 +1390,21 @@ pub fn run(directory: &str) -> Result<String, String> {
     run_with_writer(directory, None)
 }
 
-pub fn run_with_writer(directory: &str, mut remote: Option<&mut CodeWriter<'_>>) -> Result<String, String> {
+pub fn run_with_writer(
+    directory: &str,
+    remote: Option<&mut CodeWriter<'_>>,
+) -> Result<String, String> {
     let cross_process = remote.is_some();
-    let mut local_write = |file: &File, offset: u64, bytes: &[u8]| file.write_all_at(bytes, offset).map_err(|e| e.to_string());
+    let mut local_write = |file: &File, offset: u64, bytes: &[u8]| {
+        file.write_all_at(bytes, offset).map_err(|e| e.to_string())
+    };
     // Android 应用的 stderr 不保证进入 logcat，保留 panic 位置和栈。
     static PANIC_LOG: std::sync::Once = std::sync::Once::new();
-    PANIC_LOG.call_once(|| std::panic::set_hook(Box::new(|info| {
-        log::error!("{info}\n{}", std::backtrace::Backtrace::force_capture());
-    })));
+    PANIC_LOG.call_once(|| {
+        std::panic::set_hook(Box::new(|info| {
+            log::error!("{info}\n{}", std::backtrace::Backtrace::force_capture());
+        }))
+    });
     let mut harness = Harness::new(directory)?;
     let mut original = GuestImage::default();
     for (index, value) in original.regs.iter_mut().enumerate() {
@@ -949,7 +1426,7 @@ pub fn run_with_writer(directory: &str, mut remote: Option<&mut CodeWriter<'_>>)
     log::info!("check=instruction_sync");
     harness.check_instruction_sync(&original, &mut local_write)?;
     log::info!("check=restored_source");
-    harness.check_restored_source(&original, remote.as_deref_mut().unwrap_or(&mut local_write))?;
+    harness.check_restored_source(&original, remote.unwrap_or(&mut local_write))?;
     log::info!("check=guest_code_store");
     harness.check_guest_code_store(&original)?;
     log::info!("check=exclusive_tls_pressure");

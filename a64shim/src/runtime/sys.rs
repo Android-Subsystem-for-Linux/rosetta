@@ -1,5 +1,4 @@
 //! 宿主系统调用、计时与原生映射。客体 syscall 不经过这里。
-#![allow(unsafe_code)]
 
 use crate::abi::HostAddress;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -22,7 +21,8 @@ pub fn hardware_capabilities() -> u64 {
 
 #[cfg(feature = "probe")]
 fn call_go_probe(symbol: &core::ffi::CStr) -> io::Result<()> {
-    let library = unsafe { libc::dlopen(c"libgoprobe.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+    let library =
+        unsafe { libc::dlopen(c"libgoprobe.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
     if library.is_null() {
         return Err(io::Error::other("未找到 Go 信号探针库"));
     }
@@ -119,16 +119,24 @@ pub fn peer_created_by(fd: &OwnedFd, trusted_uid: u32) -> bool {
         .is_ok_and(|credentials| credentials.uid.as_raw() == trusted_uid)
 }
 
-
 /// 对仅有 guest EXEC 权限的来源进行位置读取，不依赖共享 seek offset。
 pub fn file_bytes(fd: &OwnedFd, offset: u64, bytes: &mut [u8]) -> io::Result<usize> {
     loop {
         let result = unsafe {
-            ndk_sys::pread(fd.as_raw_fd(), bytes.as_mut_ptr().cast(), bytes.len(), offset as _)
+            ndk_sys::pread(
+                fd.as_raw_fd(),
+                bytes.as_mut_ptr().cast(),
+                bytes.len(),
+                offset as _,
+            )
         };
-        if result >= 0 { return Ok(result as usize); }
+        if result >= 0 {
+            return Ok(result as usize);
+        }
         let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::EINTR) { return Err(error); }
+        if error.raw_os_error() != Some(libc::EINTR) {
+            return Err(error);
+        }
     }
 }
 
@@ -141,9 +149,14 @@ pub fn cache_payload(bytes: &[u8]) -> io::Result<OwnedFd> {
         return Err(io::Error::last_os_error());
     }
     let mapping = unsafe {
-        rustix::mm::mmap(core::ptr::null_mut(), length,
+        rustix::mm::mmap(
+            core::ptr::null_mut(),
+            length,
             rustix::mm::ProtFlags::READ | rustix::mm::ProtFlags::WRITE,
-            rustix::mm::MapFlags::SHARED, &shared, 0)?
+            rustix::mm::MapFlags::SHARED,
+            &shared,
+            0,
+        )?
     };
     unsafe {
         core::ptr::copy_nonoverlapping(bytes.as_ptr(), mapping.cast::<u8>(), bytes.len());
@@ -155,11 +168,17 @@ pub fn cache_payload(bytes: &[u8]) -> io::Result<OwnedFd> {
 
 #[cfg(not(target_os = "android"))]
 pub fn cache_payload(bytes: &[u8]) -> io::Result<OwnedFd> {
-    use rustix::fs::{memfd_create, MemfdFlags, fcntl_add_seals, SealFlags};
+    use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
     use std::io::Write;
-    let mut file=std::fs::File::from(memfd_create(c"native-cache",MemfdFlags::CLOEXEC|MemfdFlags::ALLOW_SEALING)?);
+    let mut file = std::fs::File::from(memfd_create(
+        c"native-cache",
+        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+    )?);
     file.write_all(bytes)?;
-    fcntl_add_seals(&file,SealFlags::WRITE|SealFlags::GROW|SealFlags::SHRINK|SealFlags::SEAL)?;
+    fcntl_add_seals(
+        &file,
+        SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,
+    )?;
     Ok(file.into())
 }
 /// 只读取本进程投影,不附着其他进程。内核 copy_from_user 的短读/EFAULT
@@ -168,13 +187,25 @@ pub fn native_bytes(address: HostAddress, bytes: &mut [u8]) -> io::Result<usize>
     if unsafe { source_copy(bytes.as_mut_ptr(), address.0 as *const u8, bytes.len()) } != 0 {
         return Ok(bytes.len());
     }
-    let local = ndk_sys::iovec { iov_base: bytes.as_mut_ptr().cast(), iov_len: bytes.len() as _ };
-    let remote = ndk_sys::iovec { iov_base: address.0 as *mut _, iov_len: bytes.len() as _ };
+    let local = ndk_sys::iovec {
+        iov_base: bytes.as_mut_ptr().cast(),
+        iov_len: bytes.len() as _,
+    };
+    let remote = ndk_sys::iovec {
+        iov_base: address.0 as *mut _,
+        iov_len: bytes.len() as _,
+    };
     loop {
-        let result = unsafe { crate::cbinding::bionic::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0) };
-        if result >= 0 { return Ok(result as usize); }
+        let result = unsafe {
+            crate::cbinding::bionic::process_vm_readv(libc::getpid(), &local, 1, &remote, 1, 0)
+        };
+        if result >= 0 {
+            return Ok(result as usize);
+        }
         let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::EINTR) { return Err(error); }
+        if error.raw_os_error() != Some(libc::EINTR) {
+            return Err(error);
+        }
     }
 }
 /// 叶复制函数不改变栈和 callee-save。仅三个源 load 的同步故障可由
@@ -182,47 +213,118 @@ pub fn native_bytes(address: HostAddress, bytes: &mut [u8]) -> io::Result<usize>
 #[unsafe(naked)]
 unsafe extern "C" fn source_copy(_dst: *mut u8, _src: *const u8, _bytes: usize) -> u32 {
     core::arch::naked_asm!(
-        "hint #34", "cmp x2, #128", "b.lo 5f",
-        ".global a64_source_load128a", ".hidden a64_source_load128a", "a64_source_load128a:",
+        "hint #34",
+        "cmp x2, #128",
+        "b.lo 5f",
+        ".global a64_source_load128a",
+        ".hidden a64_source_load128a",
+        "a64_source_load128a:",
         "ldp q0, q1, [x1]",
-        ".global a64_source_load128b", ".hidden a64_source_load128b", "a64_source_load128b:",
+        ".global a64_source_load128b",
+        ".hidden a64_source_load128b",
+        "a64_source_load128b:",
         "ldp q2, q3, [x1, #32]",
-        ".global a64_source_load128c", ".hidden a64_source_load128c", "a64_source_load128c:",
+        ".global a64_source_load128c",
+        ".hidden a64_source_load128c",
+        "a64_source_load128c:",
         "ldp q4, q5, [x1, #64]",
-        ".global a64_source_load128d", ".hidden a64_source_load128d", "a64_source_load128d:",
+        ".global a64_source_load128d",
+        ".hidden a64_source_load128d",
+        "a64_source_load128d:",
         "ldp q6, q7, [x1, #96]",
-        "stp q0, q1, [x0]", "stp q2, q3, [x0, #32]", "stp q4, q5, [x0, #64]", "stp q6, q7, [x0, #96]",
-        "add x0, x0, #128", "add x1, x1, #128", "sub x2, x2, #128",
-        "cmp x2, #128", "b.hs a64_source_load128a",
-        "5:", "cmp x2, #16", "b.lo 2f",
-        ".global a64_source_load16", ".hidden a64_source_load16", "a64_source_load16:",
-        "ldr q0, [x1], #16", "str q0, [x0], #16", "sub x2, x2, #16",
-        "cmp x2, #16", "b.hs a64_source_load16",
-        "2:", "cmp x2, #4", "b.lo 3f",
-        ".global a64_source_load4", ".hidden a64_source_load4", "a64_source_load4:",
-        "ldr w3, [x1], #4", "str w3, [x0], #4", "sub x2, x2, #4",
-        "cmp x2, #4", "b.hs a64_source_load4",
-        "3:", "cbz x2, 4f",
-        ".global a64_source_load1", ".hidden a64_source_load1", "a64_source_load1:",
-        "ldrb w3, [x1], #1", "strb w3, [x0], #1", "sub x2, x2, #1", "cbnz x2, a64_source_load1",
-        "4:", "mov w0, #1", "ret",
-        ".global a64_source_failure", ".hidden a64_source_failure", "a64_source_failure:",
-        "mov w0, #0", "ret",
+        "stp q0, q1, [x0]",
+        "stp q2, q3, [x0, #32]",
+        "stp q4, q5, [x0, #64]",
+        "stp q6, q7, [x0, #96]",
+        "add x0, x0, #128",
+        "add x1, x1, #128",
+        "sub x2, x2, #128",
+        "cmp x2, #128",
+        "b.hs a64_source_load128a",
+        "5:",
+        "cmp x2, #16",
+        "b.lo 2f",
+        ".global a64_source_load16",
+        ".hidden a64_source_load16",
+        "a64_source_load16:",
+        "ldr q0, [x1], #16",
+        "str q0, [x0], #16",
+        "sub x2, x2, #16",
+        "cmp x2, #16",
+        "b.hs a64_source_load16",
+        "2:",
+        "cmp x2, #4",
+        "b.lo 3f",
+        ".global a64_source_load4",
+        ".hidden a64_source_load4",
+        "a64_source_load4:",
+        "ldr w3, [x1], #4",
+        "str w3, [x0], #4",
+        "sub x2, x2, #4",
+        "cmp x2, #4",
+        "b.hs a64_source_load4",
+        "3:",
+        "cbz x2, 4f",
+        ".global a64_source_load1",
+        ".hidden a64_source_load1",
+        "a64_source_load1:",
+        "ldrb w3, [x1], #1",
+        "strb w3, [x0], #1",
+        "sub x2, x2, #1",
+        "cbnz x2, a64_source_load1",
+        "4:",
+        "mov w0, #1",
+        "ret",
+        ".global a64_source_failure",
+        ".hidden a64_source_failure",
+        "a64_source_failure:",
+        "mov w0, #0",
+        "ret",
     );
 }
+/// Return the assembly continuation for a recognized guarded source load.
+///
+/// # Safety
+/// The caller may resume at a nonzero result only for the corresponding source-read
+/// fault, with the register state preserved by that load's assembly ABI.
 #[unsafe(naked)]
 pub unsafe extern "C" fn source_read_fixup(_pc: u64) -> u64 {
     core::arch::naked_asm!(
         "hint #34",
-        "adrp x9, a64_source_load128a", "add x9, x9, :lo12:a64_source_load128a", "cmp x0, x9", "b.eq 2f",
-        "adrp x9, a64_source_load128b", "add x9, x9, :lo12:a64_source_load128b", "cmp x0, x9", "b.eq 2f",
-        "adrp x9, a64_source_load128c", "add x9, x9, :lo12:a64_source_load128c", "cmp x0, x9", "b.eq 2f",
-        "adrp x9, a64_source_load128d", "add x9, x9, :lo12:a64_source_load128d", "cmp x0, x9", "b.eq 2f",
-        "adrp x9, a64_source_load16", "add x9, x9, :lo12:a64_source_load16", "cmp x0, x9", "b.eq 2f",
-        "adrp x9, a64_source_load4", "add x9, x9, :lo12:a64_source_load4", "cmp x0, x9", "b.eq 2f",
-        "adrp x9, a64_source_load1", "add x9, x9, :lo12:a64_source_load1", "cmp x0, x9", "b.eq 2f",
-        "mov x0, #0", "ret",
-        "2:", "adrp x0, a64_source_failure", "add x0, x0, :lo12:a64_source_failure", "ret",
+        "adrp x9, a64_source_load128a",
+        "add x9, x9, :lo12:a64_source_load128a",
+        "cmp x0, x9",
+        "b.eq 2f",
+        "adrp x9, a64_source_load128b",
+        "add x9, x9, :lo12:a64_source_load128b",
+        "cmp x0, x9",
+        "b.eq 2f",
+        "adrp x9, a64_source_load128c",
+        "add x9, x9, :lo12:a64_source_load128c",
+        "cmp x0, x9",
+        "b.eq 2f",
+        "adrp x9, a64_source_load128d",
+        "add x9, x9, :lo12:a64_source_load128d",
+        "cmp x0, x9",
+        "b.eq 2f",
+        "adrp x9, a64_source_load16",
+        "add x9, x9, :lo12:a64_source_load16",
+        "cmp x0, x9",
+        "b.eq 2f",
+        "adrp x9, a64_source_load4",
+        "add x9, x9, :lo12:a64_source_load4",
+        "cmp x0, x9",
+        "b.eq 2f",
+        "adrp x9, a64_source_load1",
+        "add x9, x9, :lo12:a64_source_load1",
+        "cmp x0, x9",
+        "b.eq 2f",
+        "mov x0, #0",
+        "ret",
+        "2:",
+        "adrp x0, a64_source_failure",
+        "add x0, x0, :lo12:a64_source_failure",
+        "ret",
     );
 }
 
@@ -338,7 +440,7 @@ impl GuestWindow {
 }
 
 // 加载库时先保留连续窗口，避免后加载的 Go/ART 分配将可用空洞
-// 切碎。这不安装信号处理器、不创建线程，也不预加载 worker 进程。
+// 切碎。这不安装信号处理器、不创建线程，也不预加载 executor 进程。
 #[cfg(target_os = "android")]
 extern "C" fn reserve_early_window() {
     let _ = reserve_window();
@@ -405,7 +507,7 @@ pub fn syscall(number: u64, args: [u64; 6]) -> i64 {
     any(target_os = "linux", target_os = "android")
 )))]
 pub fn syscall(number: u64, args: [u64; 6]) -> i64 {
-    // 此路径只用于宿主检查;可执行的 worker 仍要求 Linux A64 ABI。
+    // 此路径只用于宿主检查;可执行的 executor 仍要求 Linux A64 ABI。
     let result = unsafe {
         libc::syscall(
             number as libc::c_long,
@@ -496,7 +598,9 @@ pub struct MappingDelivery {
 impl MappingDelivery {
     fn offer(&self, identity: u64, file: OwnedFd) -> i32 {
         let mut pending = self.pending.lock().expect("mapping FD slot");
-        if pending.is_some() { return libc::EBUSY; }
+        if pending.is_some() {
+            return libc::EBUSY;
+        }
         *pending = Some((identity, file));
         0
     }
@@ -515,41 +619,69 @@ pub struct ControlServer {
 }
 
 /// 握手与 Binder attach 并行,创建 guest 线程前才等待完成。
+struct ControlHandshake {
+    result: std::sync::Mutex<Option<Result<zbus::Connection, String>>>,
+    changed: std::sync::Condvar,
+}
+
 pub struct ControlRuntime {
     socket: OwnedFd,
-    state: std::sync::Arc<(std::sync::Mutex<Option<Result<zbus::Connection, String>>>, std::sync::Condvar)>,
+    state: std::sync::Arc<ControlHandshake>,
     stopping: std::sync::Arc<core::sync::atomic::AtomicBool>,
     join: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl ControlRuntime {
-    pub fn start(fd: OwnedFd, trusted_uid: u32, mappings: std::sync::Arc<MappingDelivery>) -> io::Result<Self> {
+    pub fn start(
+        fd: OwnedFd,
+        trusted_uid: u32,
+        mappings: std::sync::Arc<MappingDelivery>,
+    ) -> io::Result<Self> {
         let socket = rustix::io::fcntl_dupfd_cloexec(&fd, 0)?;
-        let state = std::sync::Arc::new((std::sync::Mutex::new(None), std::sync::Condvar::new()));
+        let state = std::sync::Arc::new(ControlHandshake {
+            result: std::sync::Mutex::new(None),
+            changed: std::sync::Condvar::new(),
+        });
         let stopping = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
         let ready = std::sync::Arc::clone(&state);
         let stop = std::sync::Arc::clone(&stopping);
-        let join = std::thread::Builder::new().name("a64-control".into()).spawn(move || {
-            futures_lite::future::block_on(async {
-                let server = ControlServer::start(fd, trusted_uid, mappings).await;
-                *ready.0.lock().expect("控制握手锁损坏") = Some(server.as_ref()
-                    .map(|server| server.connection().clone()).map_err(|error| error.to_string()));
-                ready.1.notify_all();
-                if let Ok(server) = server {
-                    server.closed().await;
-                    if !stop.load(Ordering::Acquire) {
-                        fatal("System 控制连接已关闭");
+        let join = std::thread::Builder::new()
+            .name("a64-control".into())
+            .spawn(move || {
+                futures_lite::future::block_on(async {
+                    let server = ControlServer::start(fd, trusted_uid, mappings).await;
+                    *ready.result.lock().expect("控制握手锁损坏") = Some(
+                        server
+                            .as_ref()
+                            .map(|server| server.connection().clone())
+                            .map_err(|error| error.to_string()),
+                    );
+                    ready.changed.notify_all();
+                    if let Ok(server) = server {
+                        server.closed().await;
+                        if !stop.load(Ordering::Acquire) {
+                            fatal("System 控制连接已关闭");
+                        }
                     }
-                }
-            });
-        })?;
-        Ok(Self { socket, state, stopping, join: std::sync::Mutex::new(Some(join)) })
+                });
+            })?;
+        Ok(Self {
+            socket,
+            state,
+            stopping,
+            join: std::sync::Mutex::new(Some(join)),
+        })
     }
 
     pub fn ready(&self) -> io::Result<()> {
-        let state = self.state.0.lock().expect("控制握手锁损坏");
-        let (state, _) = self.state.1.wait_timeout_while(state, std::time::Duration::from_secs(6),
-            |state| state.is_none()).expect("控制握手等待损坏");
+        let state = self.state.result.lock().expect("控制握手锁损坏");
+        let (state, _) = self
+            .state
+            .changed
+            .wait_timeout_while(state, std::time::Duration::from_secs(6), |state| {
+                state.is_none()
+            })
+            .expect("控制握手等待损坏");
         match state.as_ref() {
             Some(Ok(_)) => Ok(()),
             Some(Err(error)) => Err(io::Error::other(error.clone())),
@@ -558,7 +690,7 @@ impl ControlRuntime {
     }
 
     pub fn connection(&self) -> Option<Result<zbus::Connection, String>> {
-        self.state.0.lock().expect("控制握手锁损坏").clone()
+        self.state.result.lock().expect("控制握手锁损坏").clone()
     }
 
     pub fn stop(&self) {
@@ -566,17 +698,27 @@ impl ControlRuntime {
         let mut join = self.join.lock().expect("控制线程表损坏");
         self.stopping.store(true, Ordering::Release);
         shutdown(&self.socket);
-        if let Some(thread) = join.take() { let _ = thread.join(); }
+        if let Some(thread) = join.take() {
+            let _ = thread.join();
+        }
     }
 }
 
 impl Drop for ControlRuntime {
-    fn drop(&mut self) { self.stop(); }
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 impl ControlServer {
-    pub fn connection(&self) -> &zbus::Connection { &self.connection }
-    pub async fn start(fd: OwnedFd, trusted_uid: u32, mappings: std::sync::Arc<MappingDelivery>) -> io::Result<Self> {
+    pub fn connection(&self) -> &zbus::Connection {
+        &self.connection
+    }
+    pub async fn start(
+        fd: OwnedFd,
+        trusted_uid: u32,
+        mappings: std::sync::Arc<MappingDelivery>,
+    ) -> io::Result<Self> {
         let credentials = rustix::net::sockopt::socket_peercred(&fd)?;
         if credentials.uid.as_raw() != trusted_uid {
             return Err(io::Error::from_raw_os_error(libc::EACCES));
@@ -596,7 +738,8 @@ impl ControlServer {
                 async_io::Timer::after(std::time::Duration::from_secs(5)).await;
                 Err(io::Error::from_raw_os_error(libc::ETIMEDOUT))
             },
-        ).await?;
+        )
+        .await?;
         Ok(Self { connection })
     }
 
@@ -609,7 +752,9 @@ impl ControlServer {
     }
 }
 
-struct SandboxControl { mappings: std::sync::Arc<MappingDelivery> }
+struct SandboxControl {
+    mappings: std::sync::Arc<MappingDelivery>,
+}
 
 #[zbus::interface(name = "com.github.rosetta.SandboxControl")]
 impl SandboxControl {
@@ -618,9 +763,20 @@ impl SandboxControl {
     }
 
     fn tgkill(&self, tgid: i32, tid: i32, signo: i32) -> i32 {
-        if tgid != pid() { return libc::EINVAL; }
-        let result = syscall(libc::SYS_tgkill as u64,
-            [tgid as i64 as u64, tid as i64 as u64, signo as i64 as u64, 0, 0, 0]);
+        if tgid != pid() {
+            return libc::EINVAL;
+        }
+        let result = syscall(
+            libc::SYS_tgkill as u64,
+            [
+                tgid as i64 as u64,
+                tid as i64 as u64,
+                signo as i64 as u64,
+                0,
+                0,
+                0,
+            ],
+        );
         if result < 0 { -result as i32 } else { 0 }
     }
 }

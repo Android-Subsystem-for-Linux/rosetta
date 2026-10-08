@@ -27,3 +27,5 @@ TEST_BIN_DIR="$PWD/tests/build/probes/arm64/bin" \
 runner 使用 `-platform rosetta` 启动本后端，同时保留 `TEST_ON_GVISOR=systrap` 作为上游测试的条件选择器，使用上游相同测试条件；正式结果与已保留的 231 个通过项目逐项对照。统计直接采用各测试目标的退出码，不以预期失败清单抵消失败。
 
 完整 baseline 在目标链路完成后统一执行；不以历史产物代替实际安装版本。
+
+新架构使用 System/Sandbox 两条管理链，executor/probe 是 Sandbox 的不同固定角色。部署必须卸载重装，从空库创建；不迁移旧进程记录。角色重构的针对性检查与全部 baseline 的统一验收见 [架构计划](../../docs/architecture-review.md)。

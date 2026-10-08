@@ -2,13 +2,11 @@
 package com.github.rosetta.ksp
 
 import com.github.rosetta.annotations.RosettaProcess
-import com.google.auto.service.AutoService
 import com.google.devtools.ksp.processing.CodeGenerator
 import com.google.devtools.ksp.processing.Dependencies
 import com.google.devtools.ksp.processing.Resolver
 import com.google.devtools.ksp.processing.SymbolProcessor
 import com.google.devtools.ksp.processing.SymbolProcessorEnvironment
-import com.google.devtools.ksp.processing.SymbolProcessorProvider
 import com.google.devtools.ksp.symbol.KSAnnotated
 import com.google.devtools.ksp.symbol.KSClassDeclaration
 import com.google.devtools.ksp.symbol.Modifier
@@ -30,14 +28,6 @@ import javax.xml.transform.OutputKeys
 import javax.xml.transform.TransformerFactory
 import javax.xml.transform.dom.DOMSource
 import javax.xml.transform.stream.StreamResult
-
-
-
-@AutoService(SymbolProcessorProvider::class)
-class RosettaProcessProcessorProvider : SymbolProcessorProvider {
-    override fun create(environment: SymbolProcessorEnvironment): SymbolProcessor =
-        RosettaProcessProcessor(environment)
-}
 
 class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor {
     private val cg: CodeGenerator = env.codeGenerator
@@ -88,15 +78,14 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
         val count = args["count"] as? Int
         val name = args["name"] as? String
         val isolated = args["isolated"] as? Boolean ?: false
-        if (count == null || count !in 1..1024) {
+        if (count == null || count !in 1..MAX_COMPONENTS) {
             failed = true
             logger.error("@RosettaProcess count 非法: $count(须 1..1024)", decl)
             return
         }
         if (name == null || !PROCESS_NAME.matches(name)) {
             failed = true
-            logger.error(
-                "@RosettaProcess name 非法: \"$name\"(须 ${PROCESS_NAME.pattern})", decl)
+            logger.error("@RosettaProcess name 非法: \"$name\"(须 ${PROCESS_NAME.pattern})", decl)
             return
         }
 
@@ -118,8 +107,12 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
     }
 
     private fun generateGroup(
-        pkg: String, base: String, group: String,
-        baseClass: ClassName, count: Int, name: String,
+        pkg: String,
+        base: String,
+        group: String,
+        baseClass: ClassName,
+        count: Int,
+        name: String,
     ) {
         val obj = TypeSpec.objectBuilder(group)
             .addKdoc(
@@ -170,6 +163,7 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
     }
 
     internal companion object {
+        private const val MAX_COMPONENTS = 1024
         private val PROCESS_NAME = Regex("[a-zA-Z][a-zA-Z0-9_]*")
         internal data class ProcessGroup(
             val packageName: String,
@@ -186,14 +180,23 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
             val files = mutableSetOf<String>()
             val components = mutableSetOf<String>()
             val processes = mutableSetOf<String>()
-            for (group in groups) {
-                if (!files.add("${group.packageName}.${group.group}")) return "生成文件冲突: ${group.group}"
-                for (index in 0 until group.count) {
-                    if (!components.add(group.component(index))) return "组件名冲突: ${group.component(index)}"
-                    if (!processes.add(group.process(index))) return "进程名冲突: ${group.process(index)}"
+            return groups.firstNotNullOfOrNull { group ->
+                if (!files.add("${group.packageName}.${group.group}")) {
+                    "生成文件冲突: ${group.group}"
+                } else {
+                    (0 until group.count).firstNotNullOfOrNull { index ->
+                        when {
+                            !components.add(
+                                group.component(index),
+                            ) -> "组件名冲突: ${group.component(index)}"
+
+                            !processes.add(group.process(index)) -> "进程名冲突: ${group.process(index)}"
+
+                            else -> null
+                        }
+                    }
                 }
             }
-            return null
         }
 
         internal fun processManifest(groups: List<ProcessGroup>): String {

@@ -44,7 +44,7 @@ pub struct Memory {
     dirty_code: BTreeSet<u64>,
     protection_checked: BTreeSet<u64>,
     // Cache grouping identity only; no source snapshots or periodic observer.
-    cache_groups: BTreeMap<u64,(u128,usize)>,
+    cache_groups: BTreeMap<u64, (u128, usize)>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -63,9 +63,15 @@ pub enum FetchError {
 
 impl Memory {
     fn page_range(start: u64, bytes: u64) -> Option<std::ops::Range<u64>> {
-        if bytes == 0 { return Some(start & !4095..start & !4095); }
+        if bytes == 0 {
+            return Some(start & !4095..start & !4095);
+        }
         let end = start.checked_add(bytes)?;
-        let rounded = if end & 4095 == 0 { end } else { end.checked_add(4095)? & !4095 };
+        let rounded = if end & 4095 == 0 {
+            end
+        } else {
+            end.checked_add(4095)? & !4095
+        };
         Some(start & !4095..rounded)
     }
     pub fn new(
@@ -132,12 +138,16 @@ impl Memory {
         self.protection_checked.clear();
         let [logical, length, protection, flags, fd_id, offset] = args;
         // Failed requests consume their delivered descriptor too, preserving order.
-        let received = if flags & libc::MAP_ANONYMOUS as u64 == 0 && fd_id != self.config.memory_file_id as u64 {
+        let received = if flags & libc::MAP_ANONYMOUS as u64 == 0
+            && fd_id != self.config.memory_file_id as u64
+        {
             match self.delivery.take(fd_id) {
                 Ok(file) => Some(file),
                 Err(error) => return -i64::from(error.raw_os_error().unwrap_or(libc::EIO)),
             }
-        } else { None };
+        } else {
+            None
+        };
         if logical & 4095 != 0
             || length == 0
             || length & 4095 != 0
@@ -148,20 +158,36 @@ impl Memory {
         let Some(native) = self.native(logical, length) else {
             return -i64::from(libc::ENOMEM);
         };
-        let fd = if flags & libc::MAP_ANONYMOUS as u64 != 0 { None }
-        else if fd_id == self.config.memory_file_id as u64 { Some(Arc::clone(&self.file)) }
-        else {
+        let fd = if flags & libc::MAP_ANONYMOUS as u64 != 0 {
+            None
+        } else if fd_id == self.config.memory_file_id as u64 {
+            Some(Arc::clone(&self.file))
+        } else {
             let file = received.expect("delivered mapping FD");
             let identity = match sys::file_identity(&file) {
                 Ok(identity) => identity,
                 Err(error) => return -i64::from(error.raw_os_error().unwrap_or(libc::EIO)),
             };
-            Some(if let Some(existing) = self.files.get(&identity).and_then(Weak::upgrade) { existing }
-            else { let file = Arc::new(file); self.files.insert(identity, Arc::downgrade(&file)); file })
+            Some(
+                if let Some(existing) = self.files.get(&identity).and_then(Weak::upgrade) {
+                    existing
+                } else {
+                    let file = Arc::new(file);
+                    self.files.insert(identity, Arc::downgrade(&file));
+                    file
+                },
+            )
         };
         // guest EXEC 由取指/映射簿检查;宿主只执行 arena 的翻译代码。
         // 源码 FD 只需要数据映射权限,isolated 也无须原文件 execute 权限。
-        let mapped = sys::map_at(native, length, Self::native_protection(protection), flags, fd.as_deref(), offset);
+        let mapped = sys::map_at(
+            native,
+            length,
+            Self::native_protection(protection),
+            flags,
+            fd.as_deref(),
+            offset,
+        );
         if mapped != native.0 as i64 {
             drop(fd);
             self.prune_files();
@@ -240,27 +266,58 @@ impl Memory {
     }
     fn prune_files(&mut self) {
         // 已解除的 backing 不再需要身份索引。Weak 本身也持有 Arc
-        // 控制块,不能把历史上每个文件永久留给长时间运行的 worker。
+        // 控制块,不能把历史上每个文件永久留给长时间运行的 executor。
         self.files.retain(|_, file| file.strong_count() != 0);
     }
 
     /// 原 guest 权限不变。临时保护同 backing 的可写别名,失败的页
     /// 保留在校验路径,不能把 mprotect 失败当成 guest 权限错误。
-    pub fn protect_code(&mut self, pc: u64, bytes: u64, index: &crate::arena::mem::ProtectedPages) -> Result<(), std::io::Error> {
-        let range = Self::page_range(pc, bytes).ok_or_else(|| std::io::Error::other("代码保护范围溢出"))?;
-        if range.is_empty() { return Ok(()); }
-        if range.clone().step_by(4096).all(|page| self.protection_checked.contains(&page)) { return Ok(()); }
+    pub fn protect_code(
+        &mut self,
+        pc: u64,
+        bytes: u64,
+        index: &crate::arena::mem::ProtectedPages,
+    ) -> Result<(), std::io::Error> {
+        let range =
+            Self::page_range(pc, bytes).ok_or_else(|| std::io::Error::other("代码保护范围溢出"))?;
+        if range.is_empty() {
+            return Ok(());
+        }
+        if range
+            .clone()
+            .step_by(4096)
+            .all(|page| self.protection_checked.contains(&page))
+        {
+            return Ok(());
+        }
         let aliases = self.aliases(range.start, range.end - range.start);
         for (address, bytes) in aliases {
             let end = address.saturating_add(bytes).saturating_add(4095) & !4095;
             for page in (address & !4095..end).step_by(4096) {
-                if self.protected.contains(&page) || self.dirty_code.contains(&page) { continue; }
-                let Some(mapping) = self.mappings.range(..=page).next_back().map(|(_, map)| map).filter(|map| map.end() > page) else { continue; };
-                if mapping.protection & libc::PROT_WRITE as u64 == 0 { continue; }
-                index.set(page, true).map_err(std::io::Error::other)?;
-                let result = sys::protect(self.window.native(page), 4096, Self::native_protection(mapping.protection & !(libc::PROT_WRITE as u64)));
-                if result == 0 { self.protected.insert(page); }
+                if self.protected.contains(&page) || self.dirty_code.contains(&page) {
+                    continue;
+                }
+                let Some(mapping) = self
+                    .mappings
+                    .range(..=page)
+                    .next_back()
+                    .map(|(_, map)| map)
+                    .filter(|map| map.end() > page)
                 else {
+                    continue;
+                };
+                if mapping.protection & libc::PROT_WRITE as u64 == 0 {
+                    continue;
+                }
+                index.set(page, true).map_err(std::io::Error::other)?;
+                let result = sys::protect(
+                    self.window.native(page),
+                    4096,
+                    Self::native_protection(mapping.protection & !(libc::PROT_WRITE as u64)),
+                );
+                if result == 0 {
+                    self.protected.insert(page);
+                } else {
                     index.set(page, false).map_err(std::io::Error::other)?;
                     self.dirty_code.insert(page);
                 }
@@ -270,43 +327,77 @@ impl Memory {
         Ok(())
     }
 
-    pub fn clear_code_protection(&mut self, start: u64, bytes: u64, index: &crate::arena::mem::ProtectedPages) -> Result<(), std::io::Error> {
+    pub fn clear_code_protection(
+        &mut self,
+        start: u64,
+        bytes: u64,
+        index: &crate::arena::mem::ProtectedPages,
+    ) -> Result<(), std::io::Error> {
         self.protection_checked.clear();
-        self.forget_cache_group(start,bytes);
-        let range = Self::page_range(start, bytes).ok_or_else(|| std::io::Error::other("解除代码保护范围溢出"))?;
+        self.forget_cache_group(start, bytes);
+        let range = Self::page_range(start, bytes)
+            .ok_or_else(|| std::io::Error::other("解除代码保护范围溢出"))?;
         let pages: Vec<u64> = self.protected.range(range).copied().collect();
         for page in pages {
-            let mapping = self.mappings.range(..=page).next_back().map(|(_, map)| map).filter(|map| map.end() > page).ok_or_else(|| std::io::Error::other("受保护页缺少原映射"))?;
-            let result = sys::protect(self.window.native(page), 4096, Self::native_protection(mapping.protection));
-            if result != 0 { return Err(std::io::Error::from_raw_os_error(-result as i32)); }
+            let mapping = self
+                .mappings
+                .range(..=page)
+                .next_back()
+                .map(|(_, map)| map)
+                .filter(|map| map.end() > page)
+                .ok_or_else(|| std::io::Error::other("受保护页缺少原映射"))?;
+            let result = sys::protect(
+                self.window.native(page),
+                4096,
+                Self::native_protection(mapping.protection),
+            );
+            if result != 0 {
+                return Err(std::io::Error::from_raw_os_error(-result as i32));
+            }
             self.protected.remove(&page);
             index.set(page, false).map_err(std::io::Error::other)?;
         }
         Ok(())
     }
 
-    pub fn cache_group(&mut self, pc: GuestPc) -> Result<(u128,usize),FetchError> {
-        let page=pc.0 & !4095;
-        if let Some(identity)=self.cache_groups.get(&page) { return Ok(*identity); }
-        let words=self.fetch(GuestPc(page),1024)?;
-        let bytes:Vec<u8>=words.iter().flat_map(|word|word.to_le_bytes()).collect();
-        let identity=(xxhash_rust::xxh3::xxh3_128(&bytes),words.len());
-        self.cache_groups.insert(page,identity);
+    pub fn cache_group(&mut self, pc: GuestPc) -> Result<(u128, usize), FetchError> {
+        let page = pc.0 & !4095;
+        if let Some(identity) = self.cache_groups.get(&page) {
+            return Ok(*identity);
+        }
+        let words = self.fetch(GuestPc(page), 1024)?;
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let identity = (xxhash_rust::xxh3::xxh3_128(&bytes), words.len());
+        self.cache_groups.insert(page, identity);
         Ok(identity)
     }
 
-    pub fn forget_cache_group(&mut self,start:u64,bytes:u64) {
-        let Some(range)=Self::page_range(start,bytes) else { return; };
-        let pages:Vec<_>=self.cache_groups.range(range).map(|(page,_)|*page).collect();
-        for page in pages { self.cache_groups.remove(&page); }
+    pub fn forget_cache_group(&mut self, start: u64, bytes: u64) {
+        let Some(range) = Self::page_range(start, bytes) else {
+            return;
+        };
+        let pages: Vec<_> = self
+            .cache_groups
+            .range(range)
+            .map(|(page, _)| *page)
+            .collect();
+        for page in pages {
+            self.cache_groups.remove(&page);
+        }
     }
 
-    pub fn code_write_fault(&mut self, address: u64, index: &crate::arena::mem::ProtectedPages) -> Result<Vec<(u64, u64)>, std::io::Error> {
+    pub fn code_write_fault(
+        &mut self,
+        address: u64,
+        index: &crate::arena::mem::ProtectedPages,
+    ) -> Result<Vec<(u64, u64)>, std::io::Error> {
         let page = address & !4095;
         let aliases = self.aliases(page, 4096);
         // 另一故障线程或映射操作可能已撤掉保护。信号入口捕获的
         // 标记仍有效,重试原指令即可再次取得当前真实权限的语义。
-        if !self.protected.contains(&page) { return Ok(aliases); }
+        if !self.protected.contains(&page) {
+            return Ok(aliases);
+        }
         for (start, length) in &aliases {
             self.clear_code_protection(*start, *length, index)?;
             let end = start.saturating_add(*length).saturating_add(4095) & !4095;
@@ -316,18 +407,26 @@ impl Memory {
     }
 
     pub fn finish_code_write(&mut self, start: u64, length: u64) {
-        let Some(range) = Self::page_range(start, length) else { return; };
+        let Some(range) = Self::page_range(start, length) else {
+            return;
+        };
         let pages: Vec<u64> = self.dirty_code.range(range).copied().collect();
-        for page in pages { self.dirty_code.remove(&page); }
+        for page in pages {
+            self.dirty_code.remove(&page);
+        }
     }
     pub fn requires_source_check(&self, start: u64, length: u64) -> bool {
         // 无 dirty 页时任何 backing 别名都不可能命中。避免入口检查
         // 对每个契约块重复遍历全部映射;Memory 锁保护同一份集合。
-        if length == 0 || self.dirty_code.is_empty() { return false; }
-        self.aliases(start, length).into_iter().any(|(address, bytes)| {
-            let end = address.saturating_add(bytes).saturating_add(4095) & !4095;
-            self.dirty_code.range(address & !4095..end).next().is_some()
-        })
+        if length == 0 || self.dirty_code.is_empty() {
+            return false;
+        }
+        self.aliases(start, length)
+            .into_iter()
+            .any(|(address, bytes)| {
+                let end = address.saturating_add(bytes).saturating_add(4095) & !4095;
+                self.dirty_code.range(address & !4095..end).next().is_some()
+            })
     }
     #[cfg(feature = "probe")]
     pub fn file_count(&self) -> usize {
@@ -336,7 +435,10 @@ impl Memory {
     fn overlapping(&self, start: u64, length: u64) -> impl Iterator<Item = &Mapping> {
         let end = start.saturating_add(length);
         // 映射互不重叠;最多只有 start 之前的最后一项覆盖起点。
-        let first = self.mappings.range(..=start).next_back()
+        let first = self
+            .mappings
+            .range(..=start)
+            .next_back()
             .filter(|(_, mapping)| mapping.end() > start)
             .map_or(start, |(address, _)| *address);
         self.mappings
@@ -464,29 +566,35 @@ impl Memory {
             let Some(fd) = mapping.fd.as_ref() else {
                 break;
             };
-            let bytes = (mapping.end() - address)
-                .min((maximum_words - words.len()) as u64 * 4) as usize;
+            let bytes =
+                (mapping.end() - address).min((maximum_words - words.len()) as u64 * 4) as usize;
             let mut input = vec![0u8; bytes];
             let native = if mapping.protection & libc::PROT_READ as u64 != 0 {
-                self.native(address, bytes as u64).and_then(|native| sys::native_bytes(native, &mut input).ok())
-            } else { None };
-            let read =
-                match native.filter(|read| *read == bytes).map_or_else(
-                    || sys::file_bytes(fd, mapping.offset + address - mapping.start, &mut input), Ok) {
-                    Ok(read) => read,
-                    Err(error) if !words.is_empty() => {
-                        log::debug!("取指预读在下一页终止: {error}");
-                        break;
-                    }
-                    Err(error) => return Err(error.into()),
-                };
+                self.native(address, bytes as u64)
+                    .and_then(|native| sys::native_bytes(native, &mut input).ok())
+            } else {
+                None
+            };
+            let read = match native.filter(|read| *read == bytes).map_or_else(
+                || sys::file_bytes(fd, mapping.offset + address - mapping.start, &mut input),
+                Ok,
+            ) {
+                Ok(read) => read,
+                Err(error) if !words.is_empty() => {
+                    log::debug!("取指预读在下一页终止: {error}");
+                    break;
+                }
+                Err(error) => return Err(error.into()),
+            };
             if read < 4 {
                 break;
             }
             words.extend(
                 input[..read & !3]
-                    .chunks_exact(4)
-                    .map(|word| u32::from_le_bytes(word.try_into().expect("完整指令"))),
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|word| u32::from_le_bytes(*word)),
             );
             address += (read & !3) as u64;
             if read < bytes {

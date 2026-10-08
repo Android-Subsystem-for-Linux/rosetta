@@ -9,6 +9,7 @@ import (
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/inet"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
+	"gvisor.dev/gvisor/pkg/sentry/socket/netfilter"
 	"gvisor.dev/gvisor/pkg/sentry/socket/netstack"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/link/ethernet"
@@ -34,6 +35,7 @@ func newNetworkStack(allowPacketWrite bool) (*netstack.Stack, error) {
 		Clock: tcpip.NewStdClock(), Stats: netstack.Metrics,
 		HandleLocal: true, RawFactory: raw.EndpointFactory{},
 		AllowPacketEndpointWrite: allowPacketWrite,
+		DefaultIPTables:          netfilter.DefaultLinuxTables,
 	})
 	net := netstack.NewStack(stackImpl, networkSequence.Add(1))
 	nic := stackImpl.NextNICID()

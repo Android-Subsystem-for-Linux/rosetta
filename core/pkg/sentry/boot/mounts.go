@@ -9,7 +9,6 @@ import (
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/fspath"
 	cgroup2fs "gvisor.dev/gvisor/pkg/sentry/fsimpl/cgroup2fs"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devpts"
@@ -70,30 +69,14 @@ func (r *Runtime) duplicateGoferMounts(sources []GoferMount) ([]GoferMount, erro
 	return result, nil
 }
 
-func (r *Runtime) ensureMountTarget(mns *vfs.MountNamespace, destination string, file bool) error {
+func (r *Runtime) ensureMountTarget(mns *vfs.MountNamespace, destination string) error {
 	if !path.IsAbs(destination) || destination == "/" {
 		return fmt.Errorf("boot: 挂载目标须是根内绝对路径: %q", destination)
 	}
 	ctx := r.Kernel.SupervisorContext()
 	root := mns.Root(ctx)
 	defer root.DecRef(ctx)
-	if !file {
-		return r.Kernel.VFS().MkdirAllAt(ctx, destination, root, r.SetupCreds,
-			&vfs.MkdirOptions{Mode: 0o755}, true)
-	}
-	if err := r.Kernel.VFS().MkdirAllAt(ctx, path.Dir(destination), root, r.SetupCreds,
-		&vfs.MkdirOptions{Mode: 0o755}, true); err != nil {
-		return err
-	}
-	target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(destination)}
-	fd, err := r.Kernel.VFS().OpenAt(ctx, r.SetupCreds, target, &vfs.OpenOptions{
-		Flags: linux.O_CREAT | linux.O_WRONLY, Mode: 0o644,
-	})
-	if err != nil {
-		return err
-	}
-	fd.DecRef(ctx)
-	return nil
+	return r.Kernel.VFS().MakeSyntheticMountpoint(ctx, destination, root, r.SetupCreds)
 }
 
 func mountType(name string) (string, error) {
@@ -132,7 +115,7 @@ func mountData(mount specs.Mount) string {
 }
 
 func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *GoferMount) error {
-	if err := r.ensureMountTarget(mns, mount.Destination, source != nil && source.IsFile); err != nil {
+	if err := r.ensureMountTarget(mns, mount.Destination); err != nil {
 		return fmt.Errorf("boot: 准备挂载点 %q: %w", mount.Destination, err)
 	}
 	ctx := r.Kernel.SupervisorContext()
@@ -151,6 +134,7 @@ func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *G
 		name = gofer.Name
 		options.GetFilesystemOptions = vfs.GetFilesystemOptions{
 			InternalMount: true, Data: goferData(source.FD),
+			InternalData: gofer.InternalFilesystemOptions{GuestMetadata: r.metadata},
 		}
 	} else {
 		var err error
@@ -160,7 +144,25 @@ func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *G
 		}
 		options.GetFilesystemOptions.Data = mountData(mount)
 	}
-	if _, err := r.Kernel.VFS().MountAt(ctx, r.SetupCreds, "", target, name, options); err != nil {
+	fs := r.Kernel.VFS()
+	if name == sys.Name && path.Clean(mount.Destination) == "/sys" {
+		readonly := options.ReadOnly
+		options.ReadOnly = false // No guest runs while the sysfs tree is assembled.
+		staged, err := fs.MountDisconnected(ctx, r.SetupCreds, "", name, options)
+		if err != nil {
+			return err
+		}
+		defer staged.DecRef(ctx)
+		if err := r.prepareSystemRuntimeMountpoint(vfs.MakeVirtualDentry(staged, staged.Root())); err != nil {
+			return fmt.Errorf("boot: sysfs runtime mountpoint: %w", err)
+		}
+		if err := fs.SetMountReadOnly(staged, readonly); err != nil {
+			return err
+		}
+		if err := fs.ConnectMountAt(ctx, r.SetupCreds, staged, target); err != nil {
+			return err
+		}
+	} else if _, err := fs.MountAt(ctx, r.SetupCreds, "", target, name, options); err != nil {
 		return fmt.Errorf("boot: 挂载 %s 到 %s: %w", mount.Type, mount.Destination, err)
 	}
 	if mount.Type == "proc" {
@@ -191,18 +193,17 @@ func (r *Runtime) mountRoot(sources []GoferMount) (*vfs.MountNamespace, []GoferM
 		closeHeld()
 		return nil, nil, fmt.Errorf("boot: 根文件系统: %w", err)
 	}
-	if err := r.checkSystemRuntimeMounts(); err != nil {
-		mns.DecRef(ctx)
-		closeHeld()
-		return nil, nil, err
-	}
-	if err := r.installSystemRuntime(mns); err != nil {
-		mns.DecRef(ctx)
-		closeHeld()
-		return nil, nil, fmt.Errorf("boot: 系统运行时: %w", err)
-	}
 	bindIndex := 1
+	hasSysfs := false
 	for _, mount := range r.Spec.Mounts {
+		if path.Clean(mount.Destination) == "/sys" {
+			if mount.Type != "sysfs" {
+				mns.DecRef(ctx)
+				closeHeld()
+				return nil, nil, fmt.Errorf("boot: /sys must be the guest sysfs")
+			}
+			hasSysfs = true
+		}
 		var source *GoferMount
 		if mount.Type == "bind" {
 			source = &held[bindIndex]
@@ -214,10 +215,28 @@ func (r *Runtime) mountRoot(sources []GoferMount) (*vfs.MountNamespace, []GoferM
 			return nil, nil, err
 		}
 	}
-	if err := r.sealRootMount(mns); err != nil {
+	if !hasSysfs {
+		if err := r.mountOne(mns, specs.Mount{Type: "sysfs", Destination: "/sys"}, nil); err != nil {
+			mns.DecRef(ctx)
+			closeHeld()
+			return nil, nil, err
+		}
+	}
+	if err := r.installSystemRuntime(mns); err != nil {
 		mns.DecRef(ctx)
 		closeHeld()
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("boot: runtime resources: %w", err)
 	}
+	if r.Spec.Root.Readonly {
+		root := mns.Root(ctx)
+		err := r.Kernel.VFS().SetMountReadOnly(root.Mount(), true)
+		root.DecRef(ctx)
+		if err != nil {
+			mns.DecRef(ctx)
+			closeHeld()
+			return nil, nil, err
+		}
+	}
+
 	return mns, held, nil
 }

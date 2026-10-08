@@ -10,18 +10,42 @@ pub(super) struct Known {
     pub relative: bool,
 }
 impl Known {
-    fn absolute(value: u64) -> Self { Self { value, relative: false } }
+    fn absolute(value: u64) -> Self {
+        Self {
+            value,
+            relative: false,
+        }
+    }
 }
 pub(super) type Facts = [Option<Known>; 31];
 
 pub(super) fn transfer(mut facts: Facts, instruction: &Decoded) -> Facts {
     match instruction.action {
-        Action::PcRelative { rd, value } => set(&mut facts, rd, Some(Known { value, relative: true })),
+        Action::PcRelative { rd, value } => set(
+            &mut facts,
+            rd,
+            Some(Known {
+                value,
+                relative: true,
+            }),
+        ),
         Action::TpidrReadOnly(rd) => set(&mut facts, rd, Some(Known::absolute(0))),
         Action::Hint | Action::InvertCarry | Action::Cache { .. } | Action::TpidrWrite(_) => {}
         Action::Branch(branch) => {
-            if matches!(branch, Branch::Direct { link: true, .. } | Branch::Indirect { link: true, .. } | Branch::Authenticated { link: true, .. }) {
-                set(&mut facts, Reg::LR, Some(Known { value: instruction.pc.wrapping_add(4), relative: true }));
+            if matches!(
+                branch,
+                Branch::Direct { link: true, .. }
+                    | Branch::Indirect { link: true, .. }
+                    | Branch::Authenticated { link: true, .. }
+            ) {
+                set(
+                    &mut facts,
+                    Reg::LR,
+                    Some(Known {
+                        value: instruction.pc.wrapping_add(4),
+                        relative: true,
+                    }),
+                );
             }
         }
         Action::Verbatim => {
@@ -34,22 +58,36 @@ pub(super) fn transfer(mut facts: Facts, instruction: &Decoded) -> Facts {
                 let value = u64::from((word >> 5) & 0xffff) << shift;
                 let result = match (word >> 29) & 3 {
                     0 => Some(Known::absolute(width(!value))), // MOVN
-                    2 => Some(Known::absolute(width(value))), // MOVZ
-                    3 => get(&facts, rd).filter(|old| !old.relative).map(|old| Known::absolute(width((old.value & !(0xffffu64 << shift)) | value))),
+                    2 => Some(Known::absolute(width(value))),  // MOVZ
+                    3 => get(&facts, rd).filter(|old| !old.relative).map(|old| {
+                        Known::absolute(width((old.value & !(0xffffu64 << shift)) | value))
+                    }),
                     _ => None,
                 };
                 set(&mut facts, rd, result);
             } else if word & 0x1f800000 == 0x11000000 && (word >> 5) & 31 != 31 {
                 let rn = Reg::new(((word >> 5) & 31) as u8).unwrap();
-                let value = u64::from((word >> 10) & 0xfff) << if word & (1 << 22) != 0 { 12 } else { 0 };
-                let result = get(&facts, rn).filter(|source| wide || !source.relative).map(|source| Known {
-                    value: width(if word & (1 << 30) != 0 { source.value.wrapping_sub(value) } else { source.value.wrapping_add(value) }),
-                    relative: source.relative,
-                });
+                let value =
+                    u64::from((word >> 10) & 0xfff) << if word & (1 << 22) != 0 { 12 } else { 0 };
+                let result = get(&facts, rn)
+                    .filter(|source| wide || !source.relative)
+                    .map(|source| Known {
+                        value: width(if word & (1 << 30) != 0 {
+                            source.value.wrapping_sub(value)
+                        } else {
+                            source.value.wrapping_add(value)
+                        }),
+                        relative: source.relative,
+                    });
                 set(&mut facts, rd, result);
             } else if word & 0x7fe0ffe0 == 0x2a0003e0 {
                 let rm = Reg::new(((word >> 16) & 31) as u8).unwrap();
-                let result = get(&facts, rm).filter(|source| wide || !source.relative).map(|source| Known { value: width(source.value), relative: source.relative });
+                let result = get(&facts, rm)
+                    .filter(|source| wide || !source.relative)
+                    .map(|source| Known {
+                        value: width(source.value),
+                        relative: source.relative,
+                    });
                 set(&mut facts, rd, result);
             } else {
                 forget_touched(&mut facts, instruction);
@@ -61,14 +99,22 @@ pub(super) fn transfer(mut facts: Facts, instruction: &Decoded) -> Facts {
 }
 
 fn get(facts: &Facts, reg: Reg) -> Option<Known> {
-    if reg == Reg::ZERO { Some(Known::absolute(0)) } else { facts[reg.index() as usize] }
+    if reg == Reg::ZERO {
+        Some(Known::absolute(0))
+    } else {
+        facts[reg.index() as usize]
+    }
 }
 fn set(facts: &mut Facts, reg: Reg, value: Option<Known>) {
-    if reg != Reg::ZERO { facts[reg.index() as usize] = value; }
+    if reg != Reg::ZERO {
+        facts[reg.index() as usize] = value;
+    }
 }
 fn forget_touched(facts: &mut Facts, instruction: &Decoded) {
     for (index, value) in facts.iter_mut().enumerate() {
-        if instruction.touches.contains(Reg::new(index as u8).unwrap()) { *value = None; }
+        if instruction.touches.contains(Reg::new(index as u8).unwrap()) {
+            *value = None;
+        }
     }
 }
 
@@ -77,7 +123,9 @@ fn forget_touched(facts: &mut Facts, instruction: &Decoded) {
 pub(super) fn merge(current: &mut Facts, incoming: Facts) -> bool {
     let old = *current;
     for (value, new) in current.iter_mut().zip(incoming) {
-        if *value != new { *value = None; }
+        if *value != new {
+            *value = None;
+        }
     }
     *current != old
 }
@@ -113,13 +161,19 @@ mod tests {
     #[test]
     fn equal_values_with_different_relocation_provenance_do_not_merge() {
         let mut relative = [None; 31];
-        relative[5] = Some(Known { value: 0x10000, relative: true });
+        relative[5] = Some(Known {
+            value: 0x10000,
+            relative: true,
+        });
         let mut absolute = relative;
         absolute[5] = Some(Known::absolute(0x10000));
         assert!(merge(&mut relative, absolute));
         assert_eq!(relative[5], None);
         let mut facts = [None; 31];
-        facts[5] = Some(Known { value: 0x10000, relative: true });
+        facts[5] = Some(Known {
+            value: 0x10000,
+            relative: true,
+        });
         assert_eq!(transfer(facts, &isa::decode(0x110000a5, 0))[5], None);
         assert_eq!(transfer(facts, &isa::decode(0xf2800065, 0))[5], None);
     }

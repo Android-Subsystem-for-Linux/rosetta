@@ -10,7 +10,7 @@ pub mod shm;
 
 /// 汇编、故障回译和线程迁移共用的逻辑客体现场。
 #[repr(C, align(16))]
-#[derive(Clone, Debug, FromBytes, IntoBytes, KnownLayout, Immutable)]
+#[derive(Clone, Debug, FromBytes, IntoBytes, KnownLayout, Immutable, Default)]
 pub struct GuestImage {
     pub regs: [u64; 31],
     pub sp: u64,
@@ -23,24 +23,6 @@ pub struct GuestImage {
     pub tpidr: u64,
     pub fp_dirty: u32,
     pub padding: u32,
-}
-
-impl Default for GuestImage {
-    fn default() -> Self {
-        Self {
-            regs: [0; 31],
-            sp: 0,
-            pc: 0,
-            pstate: 0,
-            fpsr: 0,
-            fpcr: 0,
-            reserved: 0,
-            vectors: [[0; 16]; 32],
-            tpidr: 0,
-            fp_dirty: 0,
-            padding: 0,
-        }
-    }
 }
 
 impl GuestImage {

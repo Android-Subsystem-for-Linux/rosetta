@@ -23,14 +23,14 @@ const (
 	frameToken    = 0x01
 	frameStart    = 0x02
 	frameStdin    = 0x03
-	frameStdinEof = 0x04
+	frameStdinEOF = 0x04
 	frameStdout   = 0x11
 	frameStderr   = 0x12
 	frameExit     = 0x13
 	frameError    = 0x14
 )
 
-const edgeComponent = "com.github.rosetta.app/com.github.rosetta.workers.SupervisorService"
+const edgeComponent = "com.github.rosetta.app/com.github.rosetta.processes.SupervisorService"
 
 func writeFrame(w io.Writer, kind byte, payload []byte) error {
 	var head [5]byte
@@ -77,7 +77,7 @@ func ring(port int, token string) error {
 }
 
 func serve(conn net.Conn, token string, argv []string) int {
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	/* 先收 token,再发 Start(argv)。 */
 	kind, payload, err := readFrame(conn)
 	if err != nil || kind != frameToken || string(payload) != token {
@@ -104,7 +104,7 @@ func serve(conn net.Conn, token string, argv []string) int {
 				}
 			}
 			if err != nil {
-				closeStdin.Do(func() { _ = writeFrame(conn, frameStdinEof, nil) })
+				closeStdin.Do(func() { _ = writeFrame(conn, frameStdinEOF, nil) })
 				return
 			}
 		}
@@ -138,7 +138,7 @@ func run() int {
 		fmt.Fprintf(os.Stderr, "runsc 监听失败: %v\n", err)
 		return 1
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	port := listener.Addr().(*net.TCPAddr).Port
 	tok, err := token()
 	if err != nil {

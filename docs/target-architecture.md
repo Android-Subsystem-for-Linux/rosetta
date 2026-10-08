@@ -1,42 +1,80 @@
 # 目标架构
 
-[AIDL](aidl-architecture.md) · [进程身份与权限](process-boundaries.md) · [内存探测](startup-memory.md)
+[本轮一次性 review](target-review.md) · [进程架构](architecture-review.md) · [角色](process-roles.md) · [数据模型](process-records.md)
 
-**Supervisor 管理身份与生命周期；可信服务按固定角色工作；Sandbox 只执行 guest；MemoryProbe 是一次性工具。**
+Guest 使用上游虚拟初始 namespace、Sentry 的树外扩展直接提供宿主文件 DB 元数据的目标已采纳；[具体设计](guest-identity-review.md)已纳入批准的总 review。rootfs/bind 直接使用原宿主文件，UID/GID/mode/ACL/xattr 同一后端；LISAFS 协议保持上游，可选扩展缺席时保留原行为；无 COW/根可写上层，仅独立 tmpfs 保留临时语义。三层角色与管理身份不变。
+
+**只有 Supervisor、System/Sandbox 两类进程宿主，以及各自封闭的角色。**
 
 ```mermaid
 flowchart TB
-    UI["UI / runsc"] --> Sup["Supervisor<br/>Kotlin / Room<br/>唯一产品 FGS"]
-    subgraph Trusted["可信 system 服务 · 普通应用 UID"]
-        S["sentry<br/>Go / gVisor / 容器缓存"]
-        G["gofer<br/>LISAFS / xattr"]
-        GPU["GPU 服务<br/>未来独立角色"]
+    subgraph L1["管理层"]
+        Sup["Supervisor · Kotlin / Room<br/>唯一产品 FGS"]
+        SM["SystemManager"]
+        BM["SandboxManager"]
+        Sup --> SM
+        Sup --> BM
     end
-    Sup -->|"按启动描述绑定、管理"| Trusted
-    Sup -->|"执行引导与生命周期"| W["Sandbox · isolatedProcess<br/>a64shim / guest DBT"]
-    Sup -->|"临时绑定，结束后退出"| P["MemoryProbe · isolatedProcess<br/>JNA + libc / 固定 4KiB"]
-    S <-->|"原版 systrap + native D-Bus"| W
-    S <-->|"LISAFS"| G
-    S -."GPU 数据协议按功能另定".-> GPU
-    Sup --> DB[("同一个 rosetta.db")]
-    S -->|"native_cache_objects"| DB
-    G -->|"xattr_overlay"| DB
+    subgraph L2["进程宿主层"]
+        System["SystemService<br/>应用 UID / 可信"]
+        Sandbox["SandboxService<br/>isolatedProcess"]
+    end
+    subgraph L3["角色层：每个进程只选一个"]
+        S["sentry · Go / gVisor"]
+        G["gofer · Go / 上游 LISAFS"]
+        GPU["gpu · 后续扩展"]
+        E["executor · a64shim / 纯 Rust DBT"]
+        P["probe · JNA / libc<br/>一次性工具"]
+    end
+    SM --> System
+    BM --> Sandbox
+    System --> S
+    System --> G
+    System -.-> GPU
+    Sandbox --> E
+    Sandbox --> P
 ```
 
-| 进程类别 | 出生后的约束 |
-|---|---|
-| Supervisor | Kotlin 管理与 Room；不加载 Go/a64shim；决定启动描述、归属、组件与回收 |
-| system 服务 | SystemService 只复用进程壳；sentry/gofer/GPU 的角色、归属、启动配置固定，不在活进程切换角色 |
-| Sandbox | 不可信 guest 的宿主；只有 DBT 引导、线程及退出接口，不获得管理 Binder |
-| MemoryProbe | 无 guest、DBT、Go、数据库或常驻服务；仅复用 JNA 直调 libc，成功结果全局复用 |
+System 使用普通应用 UID，是本产品的可信服务宿主，不是 Android system_server。System 只能装 SystemRole，Sandbox 只能装 SandboxRole；SystemLaunch 与 SandboxLaunch 各自封闭，没有公共角色联合类型。活进程不改变角色、所有者或配置。
 
-这里的 system 是应用内部的可信服务，不是 Android 的 system_server，也不获得系统 UID 或额外平台权限。Go/Rust 不理解 Android 组件槽位。
+```mermaid
+flowchart LR
+    Sup["Supervisor"] --> DB[("rosetta.db<br/>分类型进程与角色表")]
+    Sup --> S["容器 sentry"]
+    Sup --> P["全局 probe 操作"]
+    S <-->|"LISAFS"| G["gofer"]
+    S <-->|"原 systrap + native D-Bus"| E["executor"]
+    S --> Pool["本容器 stub 空闲池<br/>上限 1，仍占 Sandbox 组件"]
+    Pool --> E
+    E --> Guest["guest 负载"]
+    S -->|"本容器缓存元数据"| DB
+    S -->|"树外扩展：file_inodes + file_xattrs"| DB
+```
 
-| 主题 | 页面 |
+外部 XML/配置与载荷由[统一 ResourceManager / Resources 抽象](assets-layout.md)供给：上层只按资源名读取，Go mobile assets 与 standalone embed 的选择隐藏在初始化和私有后端中。
+
+运行资源的供给见 [assets-only 方案](runtime-assets.md)。取消 rootfs overlay 不取消独立资源 tmpfs。
+
+```mermaid
+flowchart LR
+    Mobile["Go mobile assets"] --> R["统一 Resources / ResourceManager"]
+    Embed["standalone go:embed"] --> R
+    R --> Loader["Runtime：内存 blob / 独立 tmpfs<br/>装载后只读"]
+    R --> XML["Cache Server：内存 XML"]
+    Loader --> Sys["本容器 guest sysfs<br/>预先准备 kernel/x64loader 节点"]
+    Sys --> V["guest VFS<br/>整棵 assets 树单点只读挂载"]
+    G["Gofer 原 rootfs / 无 COW"] --> V
+    V --> End["资源随 Kernel 释放"]
+```
+
+静态资源集中在 /sys/kernel/x64loader，保留 assets 原目录结构与 box64 文件名。Box64 派生缓存 /var/cache/x64loader 是普通 rootfs 路径，不挂专用 tmpfs、不特殊创建或设置权限。
+
+| 归属 | 规则 |
 |---|---|
-| 身份与能力边界 | [进程身份与权限](process-boundaries.md)、[AIDL](aidl-architecture.md) |
-| 生命周期与管理 | [Worker 生命周期](worker-lifecycle.md)、[Supervisor](supervisor-kotlin.md) |
-| 内存后端与兼容 | [一次性探测](startup-memory.md)、[宿主调用](host-compatibility.md) |
-| 缓存与数据库 | [缓存 FD](cache-fd.md)、[存储](cache-storage.md)、[Room](supervisor-database.md) |
-| 原生协议与执行 | [缓存 D-Bus](cache-dbus-protocol.md)、[映射 FD](mapping-fd.md)、[DBT](dbt-execution.md) |
-| 完成标准 | [交付要求](implementation-review.md)、[验收](acceptance.md) |
+| sentry | 一个容器的内核、执行池、缓存及虚拟文件元数据所有者 |
+| gofer / executor | 固定属于一个 sentry；容器从该 sentry 推导 |
+| probe | Supervisor 的一个全局操作，无容器；完成后退出 |
+| 空闲 executor | 保持原 SandboxId、sentry、共享区、线程与 D-Bus；仅同容器再用 |
+| Android 组件 | System/Sandbox 分别分配；只有原实例死亡后才可再次分配 |
+
+Room/sqlite-framework 与 Go 共享 rosetta.db；部署卸载重装，从空库开始，无迁移。缓存、原 systrap 和已有宿主兼容边界保留；TTY 降级暂不实施。

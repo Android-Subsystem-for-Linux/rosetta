@@ -6,7 +6,7 @@
 sequenceDiagram
     participant S as sentry
     participant D as 已有 native D-Bus
-    participant W as Sandbox 原生端
+    participant W as executor 原生端
     S->>S: 持有原 syscallThreadMu
     S->>D: DeliverMappingFd(source_fd, fd)
     D->>W: 标准 UNIX_FD
@@ -39,3 +39,5 @@ flowchart LR
 Tgkill 保留原始参数和 errno，SIGKILL 不等待会终结接收方的回复。此处与缓存共享原生连接，均使用上游公开 godbus/zbus API；不 fork/patch 库。
 
 验收覆盖缓存流量竞争、交付延迟、错误后的顺序、FD 所有权、EINTR、断线和死亡唤醒。
+
+此连接只交付 Sandbox 的 executor 角色。probe 使用 IProbe 的固定 FD 探测，没有控制/缓存 D-Bus。空闲 executor 沿用同一连接与原序列，不新增 reset/clear/epoch 方法。

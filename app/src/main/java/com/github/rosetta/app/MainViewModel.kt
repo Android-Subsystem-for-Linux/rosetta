@@ -10,19 +10,20 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.lifecycle.AndroidViewModel
-import com.github.rosetta.workers.IContainer
-import com.github.rosetta.workers.IContainerListener
-import com.github.rosetta.workers.ISupervisor
-import com.github.rosetta.workers.SupervisorService
-import com.github.rosetta.workers.parcel.ContainerParams
+import androidx.lifecycle.viewModelScope
+import com.github.rosetta.processes.IContainer
+import com.github.rosetta.processes.IContainerListener
+import com.github.rosetta.processes.ISupervisor
+import com.github.rosetta.processes.SupervisorService
+import com.github.rosetta.processes.parcel.ContainerParams
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.concurrent.thread
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -35,8 +36,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _ui = MutableStateFlow(UiState())
     val ui = _ui.asStateFlow()
-
-    private val rootfs by lazy { RootfsManager.ensure(app) }
 
     @Volatile
     private var supervisor: ISupervisor? = null
@@ -70,10 +69,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun runApplet(appletArgs: List<String>) {
         if (_ui.value.running) return
         val api = supervisor ?: run {
-            append("[未绑定 supervisor]\n"); return
+            append("[未绑定 supervisor]\n")
+            return
         }
-        _ui.update { it.copy(running = true, lastExit = null,
-            output = it.output + "\n$ busybox ${appletArgs.joinToString(" ")}\n") }
+        _ui.update {
+            it.copy(
+                running = true,
+                lastExit = null,
+                output = it.output + "\n$ busybox ${appletArgs.joinToString(" ")}\n",
+            )
+        }
 
         val outPipe = ParcelFileDescriptor.createPipe()
         val errPipe = ParcelFileDescriptor.createPipe()
@@ -83,37 +88,47 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         seq++
         val id = "ui-${Process.myPid()}-$seq"
 
-        thread {
+        viewModelScope.launch(Dispatchers.IO) {
             var container: IContainer? = null
             val code = try {
                 val specJson = buildSpecJson(appletArgs)
                 container = api.createContainer(ContainerParams(id, specJson))
-                val c = container!!
+                val c = requireNotNull(container)
                 c.start(arrayOf(null, outPipe[1], errPipe[1]))
-                /* 阻塞 wait 由监听+本地 latch 组合(binder 不加超长阻塞调用)。 */
-                val exitLatch = CountDownLatch(1)
-                val exitCode = AtomicInteger(-1)
+                /* Binder 回调完成 Deferred，等待时不占 IO 线程。 */
+                val exit = CompletableDeferred<Int>()
                 c.addListener(object : IContainerListener.Stub() {
                     override fun onExit(code: Int) {
-                        exitCode.set(code)
-                        exitLatch.countDown()
+                        exit.complete(code)
                     }
                 })
-                exitLatch.await()
-                exitCode.get()
-            } catch (e: Exception) {
-                append("[调用异常: ${e.message}]\n"); -111
+                exit.await()
+            } catch (e: android.os.RemoteException) {
+                append("[Binder 调用异常: ${e.message}]\n")
+                -111
+            } catch (e: java.io.IOException) {
+                append("[IO 异常: ${e.message}]\n")
+                -111
+            } catch (e: IllegalStateException) {
+                append("[调用异常: ${e.message}]\n")
+                -111
             } finally {
                 runCatching { outPipe[1].close() }
                 runCatching { errPipe[1].close() }
                 runCatching { container?.delete() }
             }
-            _ui.update { it.copy(running = false, lastExit = code,
-                output = it.output + "[退出码 $code]\n") }
+            _ui.update {
+                it.copy(
+                    running = false,
+                    lastExit = code,
+                    output = it.output + "[退出码 $code]\n",
+                )
+            }
         }
     }
 
-    private fun buildSpecJson(appletArgs: List<String>): String {
+    private suspend fun buildSpecJson(appletArgs: List<String>): String {
+        val rootfs = RootfsManager.ensure(getApplication())
         val namespaces = JSONArray()
         listOf("pid", "mount", "uts", "ipc", "network").forEach { kind ->
             namespaces.put(JSONObject().put("type", kind))
@@ -125,22 +140,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             Triple("/dev/pts", "devpts", "devpts"),
             Triple("/tmp", "tmpfs", "tmpfs"),
         ).forEach { (destination, type, source) ->
-            mounts.put(JSONObject()
-                .put("destination", destination)
-                .put("type", type)
-                .put("source", source))
+            mounts.put(
+                JSONObject()
+                    .put("destination", destination)
+                    .put("type", type)
+                    .put("source", source),
+            )
         }
         return JSONObject()
             .put("ociVersion", "1.0.2")
-            .put("root", JSONObject()
-                .put("path", rootfs.dir.absolutePath)
-                .put("readonly", false))
-            .put("process", JSONObject()
-                .put("terminal", false)
-                .put("user", JSONObject().put("uid", 0).put("gid", 0))
-                .put("args", JSONArray(listOf("/bin/busybox") + appletArgs))
-                .put("env", JSONArray(listOf("PATH=/bin")))
-                .put("cwd", "/"))
+            .put(
+                "root",
+                JSONObject()
+                    .put("path", rootfs.dir.absolutePath)
+                    .put("readonly", false),
+            )
+            .put(
+                "process",
+                JSONObject()
+                    .put("terminal", false)
+                    .put("user", JSONObject().put("uid", 0).put("gid", 0))
+                    .put("args", JSONArray(listOf("/bin/busybox") + appletArgs))
+                    .put("env", JSONArray(listOf("PATH=/bin")))
+                    .put("cwd", "/"),
+            )
             .put("mounts", mounts)
             .put("linux", JSONObject().put("namespaces", namespaces))
             .toString()
@@ -151,12 +174,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun startReader(readEnd: ParcelFileDescriptor) {
-        thread(isDaemon = true) {
+        viewModelScope.launch(Dispatchers.IO) {
             try {
                 ParcelFileDescriptor.AutoCloseInputStream(readEnd).bufferedReader().use { reader ->
                     reader.forEachLine { line -> append(line + "\n") }
                 }
-            } catch (_: Exception) {
+            } catch (_: java.io.IOException) {
                 readEnd.close()
             }
         }

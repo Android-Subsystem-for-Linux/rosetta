@@ -22,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/sys/unix"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
+	"golang.org/x/sys/unix"
 )
 
 func newTestSharedContext(t *testing.T) *sharedContext {
@@ -35,8 +35,8 @@ func newTestSharedContext(t *testing.T) *sharedContext {
 		t.Fatalf("failed to start helper subprocess: %v", err)
 	}
 	t.Cleanup(func() {
-		cmd.Process.Kill()
-		cmd.Wait()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
 	})
 
 	threadID := uint32(1)

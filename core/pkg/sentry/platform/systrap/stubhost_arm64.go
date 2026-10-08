@@ -11,10 +11,10 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	hostedhost "github.com/LukeXeon/rosetta/core/pkg/hosted/host"
+	"github.com/LukeXeon/rosetta/core/pkg/hosted/proxy"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/usertrap"
-	workerhost "github.com/LukeXeon/rosetta/core/pkg/workers/host"
-	"github.com/LukeXeon/rosetta/core/pkg/workers/proxy"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/cpuid"
@@ -31,7 +31,82 @@ import (
 
 // S1–S6 只描述宿主进程与上游 stub 之间的结构差异。共享消息、队列、
 // Context、调度及真实 TID 中断均走上游实现。
-type stubHost struct{ host *workerhost.Host }
+type stubHost struct {
+	host        *hostedhost.Host
+	pool        subprocessPool
+	closing     bool // protected by pool.mu
+	destroyOnce sync.Once
+	sessions    map[string]*stubSession // protected by pool.mu
+}
+
+// fetch follows the upstream available-list/refcount semantics. The list is
+// private to this hosted platform, so an executor never changes container identity.
+func (h *stubHost) fetch() (*subprocess, error) {
+	for {
+		h.pool.mu.Lock()
+		if h.closing {
+			h.pool.mu.Unlock()
+			return nil, errDeadSubprocess
+		}
+		if len(h.pool.available) == 0 {
+			h.pool.mu.Unlock()
+			return nil, nil
+		}
+		index := len(h.pool.available) - 1
+		s := h.pool.available[index]
+		h.pool.available = h.pool.available[:index]
+		if s.alive() {
+			s.host.phase.Store(uint32(executorActive))
+			s.subprocessRefs.InitRefs()
+			s.usertrap = usertrap.New()
+			h.pool.mu.Unlock()
+			return s, nil
+		}
+		h.pool.mu.Unlock()
+		s.disposeHosted()
+	}
+}
+
+func (h *stubHost) put(s *subprocess) bool {
+	h.pool.mu.Lock()
+	defer h.pool.mu.Unlock()
+	if h.closing || !s.alive() || !s.host.initialized.Load() || len(h.pool.available) >= 1 {
+		return false
+	}
+	s.host.phase.Store(uint32(executorIdle))
+	h.pool.available = append(h.pool.available, s)
+	return true
+}
+
+func (h *stubHost) isClosing() bool {
+	h.pool.mu.Lock()
+	defer h.pool.mu.Unlock()
+	return h.closing
+}
+
+// BeginHostedShutdown runs before Kernel.Close: no subsequent context release
+// may cache an instance, and all already-idle instances are retired now.
+func (p *Systrap) BeginHostedShutdown() {
+	if p.stubHost == nil {
+		return
+	}
+	h := p.stubHost
+	h.pool.mu.Lock()
+	h.closing = true
+	idle := h.pool.available
+	h.pool.available = nil
+	h.pool.mu.Unlock()
+	for _, s := range idle {
+		s.disposeHosted()
+	}
+}
+
+// FinishHostedShutdown runs after tasks/MM/context references have drained.
+func (p *Systrap) FinishHostedShutdown() {
+	if p.stubHost != nil {
+		p.stubHost.destroyOnce.Do(func() { p.memoryFile.Destroy() })
+	}
+}
 
 func (h *stubHost) capacity() uint64 { return h.host.LogicalCapacity() }
 
@@ -39,18 +114,47 @@ type sharedRegion struct {
 	file   memmap.FileRange
 	sentry uintptr
 }
+
+// executorPhase is private management state; it is never part of the systrap ABI.
+type executorPhase uint32
+
+const (
+	executorActive executorPhase = iota
+	executorCleaning
+	executorIdle
+	executorRetiring
+)
+
+func (p executorPhase) String() string {
+	switch p {
+	case executorActive:
+		return "ACTIVE"
+	case executorCleaning:
+		return "CLEANING"
+	case executorIdle:
+		return "IDLE"
+	case executorRetiring:
+		return "RETIRING"
+	default:
+		panic("invalid hosted executor phase")
+	}
+}
+
 type stubSession struct {
+	phase       atomic.Uint32
+	owner       *stubHost
+	disposeOnce sync.Once
 	subprocess  *subprocess
-	attachment  *workerhost.Attachment
+	attachment  *hostedhost.Attachment
 	done        chan struct{}
 	initialized atomic.Bool
 	deadOnce    sync.Once
 	shared      []sharedRegion
 }
 
-// NewHosted 不预拉进程、不创建 source、不进入进程池。首个真正的地址
+// NewHosted 不预拉进程、不创建 source；地址空间按需创建并在本容器复用。首个真正的地址
 // 空间先向执行端学习容量,MM 随后才读取 MaxUserAddress 建立布局。
-func NewHosted(opts platform.Options, host *workerhost.Host, nativeThreads int, maximum hostarch.Addr) (*Systrap, error) {
+func NewHosted(opts platform.Options, host *hostedhost.Host, nativeThreads int, maximum hostarch.Addr) (*Systrap, error) {
 	if host == nil || nativeThreads < 1 || nativeThreads > 128 || maximum != 0 {
 		return nil, fmt.Errorf("systrap: 宿主或线程参数非法;容量必须由真实执行端承诺")
 	}
@@ -72,7 +176,7 @@ func NewHosted(opts platform.Options, host *workerhost.Host, nativeThreads int, 
 	}
 	memBarrier := <-hostmm.Probe(false)
 	return &Systrap{UseHostGlobalMemoryBarrier: platform.UseHostGlobalMemoryBarrier{MemBarrier: memBarrier},
-		memoryFile: memory, stubHost: &stubHost{host: host}}, nil
+		memoryFile: memory, stubHost: &stubHost{host: host, sessions: make(map[string]*stubSession)}}, nil
 }
 
 func initHostedLayout() {
@@ -90,6 +194,9 @@ func initHostedLayout() {
 }
 
 func (p *Systrap) newHostedSubprocess() (result *subprocess, resultErr error) {
+	if available, err := p.stubHost.fetch(); err != nil || available != nil {
+		return available, err
+	}
 	s := &subprocess{
 		faultedContexts:   make(map[*platformContext]struct{}),
 		sysmsgStackPool:   pool.Pool{Start: 0, Limit: uint64(maxChildThreads)},
@@ -99,6 +206,9 @@ func (p *Systrap) newHostedSubprocess() (result *subprocess, resultErr error) {
 	s.InitRefs()
 	defer func() {
 		if resultErr != nil {
+			if s.host != nil {
+				s.host.initialized.Store(false)
+			}
 			s.DecRef(s.release)
 			var contextErr *platform.ContextError
 			if !errors.As(resultErr, &contextErr) {
@@ -106,7 +216,7 @@ func (p *Systrap) newHostedSubprocess() (result *subprocess, resultErr error) {
 			}
 		}
 	}()
-	h := &stubSession{subprocess: s, done: make(chan struct{})}
+	h := &stubSession{owner: p.stubHost, subprocess: s, done: make(chan struct{})}
 	s.host = h
 	// syscall 消息仍从上游 memoryFile 分配,布局和 futex 序号不变。
 	id, ok := s.sysmsgStackPool.Get()
@@ -141,6 +251,9 @@ func (p *Systrap) newHostedSubprocess() (result *subprocess, resultErr error) {
 		return nil, &platform.ContextError{Err: err, Errno: unix.EAGAIN}
 	}
 	h.attachment = attachment
+	h.owner.pool.mu.Lock()
+	h.owner.sessions[attachment.ID] = h
+	h.owner.pool.mu.Unlock()
 	t.thread.tgid = attachment.PID
 	t.thread.tid = attachment.SyscallTID
 	go h.watch()
@@ -156,6 +269,9 @@ func (p *Systrap) newHostedSubprocess() (result *subprocess, resultErr error) {
 		return nil, &platform.ContextError{Err: err, Errno: unix.EAGAIN}
 	}
 	s.numSysmsgThreads++
+	if p.stubHost.isClosing() {
+		return nil, errDeadSubprocess
+	}
 	return s, nil
 }
 
@@ -166,7 +282,7 @@ func (h *stubSession) markDead() {
 		if s.syscallThread != nil && s.syscallThread.sentryMessage != nil {
 			// 同时改变 futex 值,封住"检查 dead 后、入睡前"的丢唤醒窗口。
 			atomic.AddUint32(&s.syscallThread.sentryMessage.state, 1)
-			futexWakeUint32(&s.syscallThread.sentryMessage.state)
+			_ = futexWakeUint32(&s.syscallThread.sentryMessage.state)
 		}
 		if h.initialized.Load() {
 			s.wakeAllContexts()
@@ -264,26 +380,45 @@ func (s *subprocess) trackSharedRegion(fr memmap.FileRange, sentry uintptr) {
 }
 
 func (s *subprocess) releaseHosted() {
+	// Release already performed the original unmap; DecRef invokes this only
+	// after every context reference is gone. Never attach/reset a live executor.
+	if s.host.owner.put(s) {
+		return
+	}
+	s.disposeHosted()
+}
+
+func (s *subprocess) disposeHosted() {
 	h := s.host
-	if h.attachment != nil {
-		_ = h.attachment.Close()
-		<-h.done // D-Bus 关闭确认执行端停止，再回收 memoryFile 分配。
-		h.attachment.CloseControl()
-	}
-	for _, thread := range s.sysmsgThreads {
-		thread.unmapStackFromSentry()
-		s.memoryFile.DecRef(thread.stackRange)
-	}
-	for _, region := range h.shared {
-		hostsyscall.RawSyscallErrno(unix.SYS_MUNMAP, region.sentry, uintptr(region.file.Length()), 0)
-		s.memoryFile.DecRef(region.file)
-	}
-	if t := s.syscallThread; t != nil {
-		if t.sentryAddr != 0 {
-			hostsyscall.RawSyscallErrno(unix.SYS_MUNMAP, t.sentryAddr, syscallThreadMessageSize, 0)
+	h.disposeOnce.Do(func() {
+		h.phase.Store(uint32(executorRetiring))
+		defer func() {
+			if h.attachment != nil {
+				h.owner.pool.mu.Lock()
+				delete(h.owner.sessions, h.attachment.ID)
+				h.owner.pool.mu.Unlock()
+			}
+		}()
+		if h.attachment != nil {
+			_ = h.attachment.Close()
+			<-h.done // D-Bus 关闭确认执行端停止，再回收 memoryFile 分配。
+			h.attachment.CloseControl()
 		}
-		s.memoryFile.DecRef(t.stackRange)
-	}
+		for _, thread := range s.sysmsgThreads {
+			thread.unmapStackFromSentry()
+			s.memoryFile.DecRef(thread.stackRange)
+		}
+		for _, region := range h.shared {
+			hostsyscall.RawSyscallErrno(unix.SYS_MUNMAP, region.sentry, uintptr(region.file.Length()), 0)
+			s.memoryFile.DecRef(region.file)
+		}
+		if t := s.syscallThread; t != nil {
+			if t.sentryAddr != 0 {
+				hostsyscall.RawSyscallErrno(unix.SYS_MUNMAP, t.sentryAddr, syscallThreadMessageSize, 0)
+			}
+			s.memoryFile.DecRef(t.stackRange)
+		}
+	})
 }
 
 // isolated 已授权宿主信号接缝;不改变中断目标和共享协议。
@@ -301,4 +436,34 @@ func (t *thread) hostSignal(signo unix.Signal) error {
 		return t.host.tgkill(t.tgid, t.tid, int32(signo))
 	}
 	return unix.Tgkill(int(t.tgid), int(t.tid), signo)
+}
+
+// TrimHostedIdle leaves the platform open and never takes an active subprocess.
+func (p *Systrap) TrimHostedIdle() {
+	if p.stubHost == nil {
+		return
+	}
+	h := p.stubHost
+	h.pool.mu.Lock()
+	idle := h.pool.available
+	h.pool.available = nil
+	h.pool.mu.Unlock()
+	for _, s := range idle {
+		s.disposeHosted()
+	}
+}
+
+// HostedExecutorUsage is a management snapshot of private host lifecycle state.
+func (p *Systrap) HostedExecutorUsage() map[string]string {
+	result := make(map[string]string)
+	if p.stubHost == nil {
+		return result
+	}
+	h := p.stubHost
+	h.pool.mu.Lock()
+	defer h.pool.mu.Unlock()
+	for id, session := range h.sessions {
+		result[id] = executorPhase(session.phase.Load()).String()
+	}
+	return result
 }

@@ -94,10 +94,10 @@ pub fn rename(word: u32, map: &[Reg; 32]) -> Result<u32, RenameError> {
             continue;
         }
         let candidate = (result & !(31 << shift)) | (new << shift);
-        if let Ok(decoded) = decode(candidate) {
-            if same_shape(&original, &decoded) {
-                result = candidate;
-            }
+        if let Ok(decoded) = decode(candidate)
+            && same_shape(&original, &decoded)
+        {
+            result = candidate;
         }
     }
     if decode(result)? != expected {

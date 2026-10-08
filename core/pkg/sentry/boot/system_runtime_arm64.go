@@ -11,112 +11,101 @@ import (
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/systemruntime"
 	"gvisor.dev/gvisor/pkg/abi/linux"
-	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 )
 
-func (r *Runtime) checkSystemRuntimeMounts() error {
-	reserved := []string{
-		systemruntime.Box64Path, systemruntime.LibrariesPath,
-		systemruntime.CachePath, systemruntime.LicensesPath,
-	}
+func (r *Runtime) installSystemRuntime(namespace *vfs.MountNamespace) error {
 	for _, mount := range r.Spec.Mounts {
 		destination := path.Clean(mount.Destination)
-		for _, target := range reserved {
-			if destination == target || strings.HasPrefix(target, destination+"/") ||
-				strings.HasPrefix(destination, target+"/") {
-				return fmt.Errorf("boot: OCI 挂载 %q 与系统组件 %q 冲突", destination, target)
+		if destination == "/sys" && mount.Type == "sysfs" {
+			continue
+		}
+		target := systemruntime.BasePath
+		if destination == target || strings.HasPrefix(target, destination+"/") || strings.HasPrefix(destination, target+"/") {
+			return fmt.Errorf("boot: OCI mount %q overlaps runtime resource %q", destination, target)
+		}
+	}
+	ctx := r.Kernel.SupervisorContext()
+	fs := r.Kernel.VFS()
+	mount, err := fs.MountDisconnected(ctx, r.SetupCreds, "", tmpfs.Name, &vfs.MountOptions{
+		GetFilesystemOptions: vfs.GetFilesystemOptions{InternalMount: true},
+	})
+	if err != nil {
+		return err
+	}
+	defer mount.DecRef(ctx)
+	root := vfs.MakeVirtualDentry(mount, mount.Root())
+	loader := systemruntime.New(r.resources)
+	for _, name := range []string{"box64", "REVISION", "SHA256SUMS"} {
+		mode := uint16(0o444)
+		if name == "box64" {
+			mode = 0o555
+		}
+		if err := r.installSystemFile(root, loader, name, name, mode); err != nil {
+			return err
+		}
+	}
+	for _, directory := range []string{"lib", "licenses"} {
+		names, err := loader.ReadDir(directory)
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			mode := uint16(0o444)
+			if directory == "lib" && name != "box64rc" {
+				mode = 0o555
+			}
+			if err := r.installSystemFile(root, loader, path.Join(directory, name), path.Join(directory, name), mode); err != nil {
+				return err
 			}
 		}
 	}
-	return nil
+	if err := fs.SetMountReadOnly(mount, true); err != nil {
+		return err
+	}
+	namespaceRoot := namespace.Root(ctx)
+	defer namespaceRoot.DecRef(ctx)
+	return fs.ConnectMountAt(ctx, r.SetupCreds, mount, &vfs.PathOperation{
+		Root: namespaceRoot, Start: namespaceRoot, Path: fspath.Parse(systemruntime.BasePath),
+	})
 }
 
-func (r *Runtime) installSystemRuntime(namespace *vfs.MountNamespace) error {
-	ctx := r.Kernel.SupervisorContext()
-	root := namespace.Root(ctx)
-	defer root.DecRef(ctx)
-	libraryDir := systemruntime.LibrariesPath
-	operation := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(libraryDir)}
-	if _, err := r.Kernel.VFS().StatAt(ctx, r.SetupCreds, operation,
-		&vfs.StatOptions{Mask: linux.STATX_TYPE}); err == nil {
-		return fmt.Errorf("boot: 系统运行库路径 %q 已被占用", libraryDir)
-	} else if !linuxerr.Equals(linuxerr.ENOENT, err) {
-		return err
-	}
-	if err := r.Kernel.VFS().MkdirAllAt(ctx, libraryDir, root, r.SetupCreds,
-		&vfs.MkdirOptions{Mode: 0o755}, true); err != nil {
-		return err
-	}
-	if err := r.installSystemFile(root, systemruntime.Box64Path, "box64", 0o555); err != nil {
-		return err
-	}
-	libraries, err := systemruntime.ReadDir("lib")
-	if err != nil {
-		return err
-	}
-	for _, name := range libraries {
-		mode := uint16(0o555)
-		if name == "box64rc" {
-			mode = 0o444
-		}
-		if err := r.installSystemFile(root,
-			path.Join(libraryDir, name), "lib/"+name, mode); err != nil {
-			return err
-		}
-	}
-	licenses, err := systemruntime.ReadDir("licenses")
-	if err != nil {
-		return err
-	}
-	for _, name := range licenses {
-		if err := r.installSystemFile(root,
-			path.Join(systemruntime.LicensesPath, name),
-			"licenses/"+name, 0o444); err != nil {
-			return err
-		}
-	}
-	// box64 的 PT_INTERP 是短别名 <LibrariesPath>/ld:官方二进制的
-	// .interp 串长有限,完整 ld-linux 路径放不下,全量 patchelf 重排
-	// 又会产生 gVisor 拒载的交叠 PT_LOAD,故用符号链接做别名。
-	alias := &vfs.PathOperation{Root: root, Start: root,
-		Path: fspath.Parse(libraryDir + "/ld")}
-	if err := r.Kernel.VFS().SymlinkAt(ctx, r.SetupCreds, alias,
-		"ld-linux-aarch64.so.1"); err != nil {
-		return fmt.Errorf("boot: 运行库加载器别名: %w", err)
-	}
-	return nil
+// Prepare only inside the disconnected guest sysfs, before it is mounted or
+// made readonly. kernfs already supports synthetic mountpoints; no tree patch.
+func (r *Runtime) prepareSystemRuntimeMountpoint(root vfs.VirtualDentry) error {
+	return r.Kernel.VFS().MakeSyntheticMountpoint(r.Kernel.SupervisorContext(),
+		strings.TrimPrefix(systemruntime.BasePath, "/sys"), root, r.SetupCreds)
 }
 
-func (r *Runtime) installSystemFile(root vfs.VirtualDentry, destination, asset string, mode uint16) error {
-	ctx := r.Kernel.SupervisorContext()
-	input, err := systemruntime.Open(asset)
+func (r *Runtime) installSystemFile(root vfs.VirtualDentry, loader *systemruntime.Loader, destination, name string, mode uint16) error {
+	input, err := loader.Open(name)
 	if err != nil {
 		return err
 	}
-	defer input.Close()
-	if err := r.Kernel.VFS().MkdirAllAt(ctx, path.Dir(destination), root, r.SetupCreds,
-		&vfs.MkdirOptions{Mode: 0o755}, true); err != nil {
+	defer func() { _ = input.Close() }()
+	ctx := r.Kernel.SupervisorContext()
+	fs := r.Kernel.VFS()
+	if err := fs.MkdirAllAt(ctx, path.Dir(destination), root, r.SetupCreds, &vfs.MkdirOptions{Mode: 0o755}, true); err != nil {
 		return err
 	}
 	target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(destination)}
-	file, err := r.Kernel.VFS().OpenAt(ctx, r.SetupCreds, target,
-		&vfs.OpenOptions{Flags: linux.O_CREAT | linux.O_EXCL | linux.O_WRONLY, Mode: 0o600})
+	file, err := fs.OpenAt(ctx, r.SetupCreds, target, &vfs.OpenOptions{Flags: linux.O_CREAT | linux.O_EXCL | linux.O_WRONLY, Mode: 0o600})
 	if err != nil {
-		return fmt.Errorf("boot: 创建系统文件 %q: %w", destination, err)
+		return err
 	}
 	defer file.DecRef(ctx)
 	buffer := make([]byte, 128<<10)
 	for {
-		read, readErr := input.Read(buffer)
-		if read != 0 {
-			written, writeErr := file.Write(ctx, usermem.BytesIOSequence(buffer[:read]), vfs.WriteOptions{})
+		n, readErr := input.Read(buffer)
+		if n != 0 {
+			written, writeErr := file.Write(ctx, usermem.BytesIOSequence(buffer[:n]), vfs.WriteOptions{})
 			if writeErr != nil {
 				return writeErr
 			}
-			if written != int64(read) {
+			if written != int64(n) {
 				return io.ErrShortWrite
 			}
 		}
@@ -127,7 +116,5 @@ func (r *Runtime) installSystemFile(root vfs.VirtualDentry, destination, asset s
 			return readErr
 		}
 	}
-	return r.Kernel.VFS().SetStatAt(ctx, r.SetupCreds, target,
-		&vfs.SetStatOptions{Stat: linux.Statx{Mask: linux.STATX_MODE,
-			Mode: linux.ModeRegular | mode}})
+	return fs.SetStatAt(ctx, r.SetupCreds, target, &vfs.SetStatOptions{Stat: linux.Statx{Mask: linux.STATX_MODE, Mode: linux.ModeRegular | mode}})
 }

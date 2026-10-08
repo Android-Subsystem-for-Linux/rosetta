@@ -24,9 +24,10 @@ set(ENV{GOFLAGS} "-buildvcs=false")
 execute_process(
   COMMAND "${GOMOBILE}" bind
           -target android/arm64 -androidapi 26
+          -tags rosetta_mobile_assets
           -javapkg com.github.rosetta.gobind
           -ldflags "-extldflags=-Wl,-z,max-page-size=16384"
-          -o "${OUTPUT}" ./bind ./pkg/workers/proxy ./pkg/workers/sentry ./pkg/workers/gofer
+          -o "${OUTPUT}" ./bind ./pkg/hosted/proxy ./pkg/system/sentry ./pkg/system/gofer
   WORKING_DIRECTORY "${GO_ROOT}"
   RESULT_VARIABLE result)
 if(NOT result EQUAL 0)

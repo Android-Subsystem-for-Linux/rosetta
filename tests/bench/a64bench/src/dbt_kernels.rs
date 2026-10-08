@@ -188,7 +188,10 @@ unsafe fn callret(iterations: u64, _: *mut u64) -> u64 {
         out("x0") value, in("x1") iterations, out("x2") _, out("x5") observed_lr,
         out("x6") _, out("x7") expected_lr, out("x30") _, options(nostack)
     );
-    assert_eq!(observed_lr, expected_lr, "callee 看到的 LR 不等于逻辑返回点");
+    assert_eq!(
+        observed_lr, expected_lr,
+        "callee 看到的 LR 不等于逻辑返回点"
+    );
     value
 }
 
@@ -211,8 +214,14 @@ fn report(name: &str, pass: usize, iterations: u64, ns: u128, checksum: u64) {
 /// guest 的 IC 通知不计入冷取用吞吐,首轮可能命中持久缓存,单独记录。
 unsafe fn cold_blocks(blocks: usize, warm_repeats: usize) {
     let bytes = (blocks * 16 + 4095) & !4095;
-    let code = libc::mmap(std::ptr::null_mut(), bytes, libc::PROT_READ | libc::PROT_WRITE,
-        libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0);
+    let code = libc::mmap(
+        std::ptr::null_mut(),
+        bytes,
+        libc::PROT_READ | libc::PROT_WRITE,
+        libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+        -1,
+        0,
+    );
     assert_ne!(code, libc::MAP_FAILED, "冷块 mmap 失败");
     let words = code.cast::<u32>();
     let mut expected = 0u64;
@@ -232,7 +241,11 @@ unsafe fn cold_blocks(blocks: usize, warm_repeats: usize) {
         asm!("ic ivau, {address}", address = in(reg) code.cast::<u8>().add(offset), options(nostack));
     }
     asm!("dsb ish", "isb", options(nostack));
-    assert_eq!(libc::mprotect(code, bytes, libc::PROT_READ | libc::PROT_EXEC), 0, "冷块 mprotect 失败");
+    assert_eq!(
+        libc::mprotect(code, bytes, libc::PROT_READ | libc::PROT_EXEC),
+        0,
+        "冷块 mprotect 失败"
+    );
     for pass in 1..=4 {
         let repeats = if pass == 1 { 1 } else { warm_repeats };
         let start = Instant::now();
@@ -246,7 +259,13 @@ unsafe fn cold_blocks(blocks: usize, warm_repeats: usize) {
         }
         let ns = start.elapsed().as_nanos();
         assert_eq!(checksum, expected * repeats as u64, "冷块调用或返回值错误");
-        report("cold_blocks", pass, blocks as u64 * repeats as u64, ns, checksum);
+        report(
+            "cold_blocks",
+            pass,
+            blocks as u64 * repeats as u64,
+            ns,
+            checksum,
+        );
     }
     assert_eq!(libc::munmap(code, bytes), 0, "冷块 munmap 失败");
 }
@@ -256,50 +275,88 @@ pub fn run(iterations: u64, blocks: usize) {
     assert!((1..=65536).contains(&blocks), "冷块数须在 1..=65536");
     let cpu_value = expected_cpu(iterations);
     let kernels: &[(&str, Kernel)] = &[
-        ("cpu_int", cpu_int), ("rmw_run", rmw_run), ("rmw_adds", rmw_adds),
-        ("rmw_regoffset", rmw_regoffset), ("simd_regoffset", simd_regoffset),
-        ("sp_dense", sp_dense), ("ibranch_mono", ibranch_mono),
-        ("ibranch_poly4", ibranch_poly4), ("callret", callret),
+        ("cpu_int", cpu_int),
+        ("rmw_run", rmw_run),
+        ("rmw_adds", rmw_adds),
+        ("rmw_regoffset", rmw_regoffset),
+        ("simd_regoffset", simd_regoffset),
+        ("sp_dense", sp_dense),
+        ("ibranch_mono", ibranch_mono),
+        ("ibranch_poly4", ibranch_poly4),
+        ("callret", callret),
     ];
     for (name, function) in kernels {
         // 流式核的足迹必须相同;默认限制在 32/64 MiB,计时记录包含实际 n。
         let streaming = name.starts_with("rmw_") || *name == "simd_regoffset";
-        let count = if streaming { iterations.min(4_000_000) } else { iterations };
-        let words = if *name == "simd_regoffset" { count as usize * 2 + 2 }
-            else if streaming { count as usize + 1 } else { 8192 };
+        let count = if streaming {
+            iterations.min(4_000_000)
+        } else {
+            iterations
+        };
+        let words = if *name == "simd_regoffset" {
+            count as usize * 2 + 2
+        } else if streaming {
+            count as usize + 1
+        } else {
+            8192
+        };
         let mut data = vec![0u64; words];
         for pass in 1..=4 {
-            data.fill(if *name == "simd_regoffset" { 0x0000000100000001 } else { 0 });
+            data.fill(if *name == "simd_regoffset" {
+                0x0000000100000001
+            } else {
+                0
+            });
             let start = Instant::now();
             let value = unsafe { function(count, data.as_mut_ptr()) };
             let ns = start.elapsed().as_nanos();
             let checksum = match *name {
                 "rmw_run" | "rmw_regoffset" => {
                     assert_eq!(value, 1);
-                    assert!(data[..count as usize].iter().all(|value| *value == 1), "{name} 全量写入错误");
+                    assert!(
+                        data[..count as usize].iter().all(|value| *value == 1),
+                        "{name} 全量写入错误"
+                    );
                     count
                 }
                 "rmw_adds" => {
                     assert_eq!(data[0], 1);
                     assert_eq!(data[count as usize], 1);
-                    assert!(data[1..count as usize].iter().all(|value| *value == 2), "rmw_adds 全量写入错误");
+                    assert!(
+                        data[1..count as usize].iter().all(|value| *value == 2),
+                        "rmw_adds 全量写入错误"
+                    );
                     count * 2
                 }
                 "simd_regoffset" => {
                     assert_eq!(value, 0x0000000200000002);
-                    assert!(data[..count as usize * 2].iter().all(|value| *value == 0x0000000200000002), "SIMD 全量写入错误");
-                    assert!(data[count as usize * 2..].iter().all(|value| *value == 0x0000000100000001));
+                    assert!(
+                        data[..count as usize * 2]
+                            .iter()
+                            .all(|value| *value == 0x0000000200000002),
+                        "SIMD 全量写入错误"
+                    );
+                    assert!(data[count as usize * 2..]
+                        .iter()
+                        .all(|value| *value == 0x0000000100000001));
                     count * 8
                 }
                 "ibranch_poly4" => {
                     for state in 0..4 {
-                        assert_eq!(data[4 + state], count / 4 + u64::from((state as u64) < count % 4));
+                        assert_eq!(
+                            data[4 + state],
+                            count / 4 + u64::from((state as u64) < count % 4)
+                        );
                     }
                     assert_eq!(value, count);
                     value
                 }
                 _ => {
-                    let expected = match *name { "cpu_int" => cpu_value, "sp_dense" => count.wrapping_mul(2), _ => count };
+                    let expected = match *name {
+                        "cpu_int" => cpu_value,
+                        "sp_dense" => count.wrapping_mul(2),
+                        _ => count,
+                    };
                     assert_eq!(value, expected, "{name} 校验值错误");
                     value
                 }
@@ -313,6 +370,9 @@ pub fn run(iterations: u64, blocks: usize) {
 /// 仅定位多入口路径:首轮每入口一次,热轮重复到足够稳定的计时长度。
 pub fn run_cold(blocks: usize, warm_repeats: usize) {
     assert!((1..=65536).contains(&blocks), "块数须在 1..=65536");
-    assert!((1..=1_000_000).contains(&warm_repeats), "热轮重复数须在 1..=1000000");
+    assert!(
+        (1..=1_000_000).contains(&warm_repeats),
+        "热轮重复数须在 1..=1000000"
+    );
     unsafe { cold_blocks(blocks, warm_repeats) };
 }

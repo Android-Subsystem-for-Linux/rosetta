@@ -53,12 +53,14 @@ pub fn run_outcome(
         let is_adr = word & 0x9f000000 == 0x10000000;
         if is_adr {
             let bits = (((word >> 5) & 0x7ffff) << 2) | ((word >> 29) & 3);
-            let delta = ((i64::from(bits) << 43) >> 43) as i64;
+            let delta = (i64::from(bits) << 43) >> 43;
             let target = pc.wrapping_add_signed(delta);
             if target < image.pc || target > end || target & 3 != 0 {
                 return Err("原生 ADR 目标不在参照程序内".into());
             }
-            if word & 31 != 31 { pointers[(word & 31) as usize] = Some(target); }
+            if word & 31 != 31 {
+                pointers[(word & 31) as usize] = Some(target);
+            }
         } else if word & 0xffe0ffe0 == 0xaa0003e0 {
             let source = ((word >> 16) & 31) as usize;
             if word & 31 != 31 {
@@ -66,7 +68,9 @@ pub fn run_outcome(
             }
         } else if !matches!(decoded.action, Action::Branch(_)) {
             for (reg, value) in pointers.iter_mut().enumerate() {
-                if decoded.touches.contains(Reg::new(reg as u8).unwrap()) { *value = None; }
+                if decoded.touches.contains(Reg::new(reg as u8).unwrap()) {
+                    *value = None;
+                }
             }
         }
         match decoded.action {
@@ -87,7 +91,15 @@ pub fn run_outcome(
                     | isa::Branch::Condition { target, .. }
                     | isa::Branch::Compare { target, .. }
                     | isa::Branch::Test { target, .. } => target,
-                    isa::Branch::Indirect { reg, link: false, returning: false } => pointers.get(reg.index() as usize).copied().flatten().ok_or("原生 BR 没有已核对的 ADR 来源")?,
+                    isa::Branch::Indirect {
+                        reg,
+                        link: false,
+                        returning: false,
+                    } => pointers
+                        .get(reg.index() as usize)
+                        .copied()
+                        .flatten()
+                        .ok_or("原生 BR 没有已核对的 ADR 来源")?,
                     _ => return Err("原生参照不接受调用和动态入口".into()),
                 };
                 if target < image.pc || target > end {

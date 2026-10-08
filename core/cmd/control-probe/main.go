@@ -15,8 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/LukeXeon/rosetta/core/pkg/workers/cache"
-	"github.com/LukeXeon/rosetta/core/pkg/workers/control"
+	"github.com/LukeXeon/rosetta/core/assets"
+	"github.com/LukeXeon/rosetta/core/pkg/cache"
+	"github.com/LukeXeon/rosetta/core/pkg/hosted/control"
 	"golang.org/x/sys/unix"
 )
 
@@ -30,8 +31,10 @@ func (p probe) mapping(client *control.Client, input io.Writer, output <-chan st
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
-	defer file.Close()
+	defer func(original *os.File) {
+		_ = os.Remove(original.Name())
+		_ = original.Close()
+	}(file)
 	if _, err = file.WriteString("original-mapping-content"); err != nil {
 		return err
 	}
@@ -39,7 +42,7 @@ func (p probe) mapping(client *control.Client, input io.Writer, output <-chan st
 		return err
 	}
 	// The receiver must own the FD after the sender's original has closed.
-	file.Close()
+	_ = file.Close()
 	for _, entry := range []struct {
 		id       uint64
 		expected string
@@ -62,7 +65,7 @@ func (p probe) mapping(client *control.Client, input io.Writer, output <-chan st
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func(original *os.File) { _ = original.Close() }(file)
 	if err = client.DeliverMappingFD(context.Background(), 43, int(file.Fd())); err != nil {
 		return err
 	}
@@ -121,7 +124,7 @@ func (p probe) cacheStress(input io.Writer, output <-chan string) error {
 		return err
 	}
 	if len(before) != len(after) {
-		return fmt.Errorf("Go FD leak: %d -> %d", len(before), len(after))
+		return fmt.Errorf("go FD leak: %d -> %d", len(before), len(after))
 	}
 	fmt.Println("PASS cache stress64 Go_Rust FD_counts_stable")
 	return nil
@@ -136,15 +139,15 @@ func (p probe) rejectWrongCreatorUID() error {
 	command := exec.Command(p.peer, "3", strconv.Itoa(os.Getuid()+1))
 	command.ExtraFiles = []*os.File{server}
 	if err = command.Start(); err != nil {
-		server.Close()
-		unix.Close(fds[0])
+		_ = server.Close()
+		_ = unix.Close(fds[0])
 		return err
 	}
-	server.Close()
-	defer command.Process.Kill()
+	_ = server.Close()
+	defer func() { _ = command.Process.Kill() }()
 	var client control.Client
 	err = client.OpenFD(fds[0])
-	client.Close()
+	_ = client.Close()
 	_ = command.Wait()
 	if err == nil {
 		return errors.New("wrong trusted UID accepted")
@@ -157,18 +160,18 @@ func (p probe) run(busy bool) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(root)
+	defer func() { _ = os.RemoveAll(root) }()
 	store, err := cache.Open(filepath.Join(root, "rosetta.db"), root, "probe-container")
 	if err != nil {
 		return err
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
 	server := os.NewFile(uintptr(fds[1]), "control-server")
-	defer server.Close()
+	defer func() { _ = server.Close() }()
 	command := exec.Command(p.peer, "3", strconv.Itoa(os.Getuid()))
 	if p.performance {
 		command.Args = append(command.Args, "performance")
@@ -177,25 +180,25 @@ func (p probe) run(busy bool) error {
 	command.Stderr = os.Stderr
 	stdin, err := command.StdinPipe()
 	if err != nil {
-		unix.Close(fds[0])
+		_ = unix.Close(fds[0])
 		return err
 	}
 	stdout, err := command.StdoutPipe()
 	if err != nil {
-		unix.Close(fds[0])
+		_ = unix.Close(fds[0])
 		return err
 	}
 	if err = command.Start(); err != nil {
-		unix.Close(fds[0])
+		_ = unix.Close(fds[0])
 		return err
 	}
-	defer command.Process.Kill()
-	server.Close()
-	client := control.Client{Cache: store}
+	defer func() { _ = command.Process.Kill() }()
+	_ = server.Close()
+	client := control.Client{Cache: store, Resources: assets.New()}
 	if err = client.OpenFD(fds[0]); err != nil {
 		return err
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	ready := make(chan string, 1)
 	go func() {
 		scanner := bufio.NewScanner(stdout)

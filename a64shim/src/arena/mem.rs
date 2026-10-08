@@ -1,5 +1,4 @@
 //! 原生代码映射和信号侧只读索引。发布后的字节不再修改。
-#![allow(unsafe_code)]
 
 use crate::{
     abi::HostAddress,
@@ -99,16 +98,28 @@ impl ProtectedPages {
     pub fn new(capacity: u64) -> Result<Self, MemoryError> {
         let pages = capacity.checked_add(4095).ok_or(MemoryError::TooLarge)? / 4096;
         let roots = pages.div_ceil(Self::LEAF_PAGES).max(1);
-        Ok(Self { capacity, root: AtomicWords::zeroed(usize::try_from(roots).map_err(|_| MemoryError::TooLarge)?)?, readers: AtomicUsize::new(0), leaves: Mutex::new(ProtectionOwnership { live: BTreeMap::new(), retired: Vec::new() }) })
+        Ok(Self {
+            capacity,
+            root: AtomicWords::zeroed(usize::try_from(roots).map_err(|_| MemoryError::TooLarge)?)?,
+            readers: AtomicUsize::new(0),
+            leaves: Mutex::new(ProtectionOwnership {
+                live: BTreeMap::new(),
+                retired: Vec::new(),
+            }),
+        })
     }
     pub fn contains(&self, address: u64) -> bool {
-        if address >= self.capacity { return false; }
+        if address >= self.capacity {
+            return false;
+        }
         let page = address / 4096;
         let root = (page / Self::LEAF_PAGES) as usize;
         let bit = page % Self::LEAF_PAGES;
         self.readers.fetch_add(1, Ordering::SeqCst);
         let leaf = self.root.words()[root].load(Ordering::SeqCst);
-        let value = if leaf == 0 { 0 } else {
+        let value = if leaf == 0 {
+            0
+        } else {
             let words = leaf as *const core::sync::atomic::AtomicU64;
             // 能看见旧根的读者在回收零检查之前已登记。摘下的叶
             // 留在 retired,直到所有这种读者完成,信号侧不等待。
@@ -118,28 +129,44 @@ impl ProtectedPages {
         value & (1u64 << (bit % 64)) != 0
     }
     pub fn set(&self, address: u64, protected: bool) -> Result<(), MemoryError> {
-        if address >= self.capacity { return Err(MemoryError::TooLarge); }
+        if address >= self.capacity {
+            return Err(MemoryError::TooLarge);
+        }
         let page = address / 4096;
         let root = (page / Self::LEAF_PAGES) as usize;
         let bit = page % Self::LEAF_PAGES;
         let mut leaves = self.leaves.lock().expect("代码保护表损坏");
-        if self.readers.load(Ordering::SeqCst) == 0 { leaves.retired.clear(); }
-        if !leaves.live.contains_key(&root) {
-            if !protected { return Ok(()); }
+        if self.readers.load(Ordering::SeqCst) == 0 {
+            leaves.retired.clear();
+        }
+        if let std::collections::btree_map::Entry::Vacant(e) = leaves.live.entry(root) {
+            if !protected {
+                return Ok(());
+            }
             let leaf = AtomicWords::zeroed((Self::LEAF_PAGES / 64) as usize)?;
             let address = leaf.address().0;
-            leaves.live.insert(root, leaf);
+            e.insert(leaf);
             self.root.words()[root].store(address, Ordering::SeqCst);
         }
         let word = &leaves.live[&root].words()[(bit / 64) as usize];
-        if protected { word.fetch_or(1u64 << (bit % 64), Ordering::Release); }
-        else { word.fetch_and(!(1u64 << (bit % 64)), Ordering::Release); }
-        if !protected && leaves.live[&root].words().iter().all(|word| word.load(Ordering::Acquire) == 0) {
+        if protected {
+            word.fetch_or(1u64 << (bit % 64), Ordering::Release);
+        } else {
+            word.fetch_and(!(1u64 << (bit % 64)), Ordering::Release);
+        }
+        if !protected
+            && leaves.live[&root]
+                .words()
+                .iter()
+                .all(|word| word.load(Ordering::Acquire) == 0)
+        {
             self.root.words()[root].store(0, Ordering::SeqCst);
             let leaf = leaves.live.remove(&root).expect("已登记保护叶");
             leaves.retired.push(leaf);
         }
-        if self.readers.load(Ordering::SeqCst) == 0 { leaves.retired.clear(); }
+        if self.readers.load(Ordering::SeqCst) == 0 {
+            leaves.retired.clear();
+        }
         Ok(())
     }
 }
@@ -292,11 +319,21 @@ impl CodeLease {
     pub fn length(&self) -> usize {
         self.length
     }
-    pub(crate) fn slice(&self, offset:usize, length:usize)->Result<Self,MemoryError> {
-        if length==0 || offset%4!=0 || length%4!=0 || offset.checked_add(length).is_none_or(|end|end>self.length) {
+    pub(crate) fn slice(&self, offset: usize, length: usize) -> Result<Self, MemoryError> {
+        if length == 0
+            || !offset.is_multiple_of(4)
+            || !length.is_multiple_of(4)
+            || offset
+                .checked_add(length)
+                .is_none_or(|end| end > self.length)
+        {
             return Err(MemoryError::TooLarge);
         }
-        Ok(Self{segment:Arc::clone(&self.segment),offset:self.offset+offset,length})
+        Ok(Self {
+            segment: Arc::clone(&self.segment),
+            offset: self.offset + offset,
+            length,
+        })
     }
 }
 
@@ -356,14 +393,9 @@ impl CodeArena {
                         cursor: 0,
                     })
                 }
-                Err(MemoryError::Os(error))
-                    if matches!(
-                        error,
-                        rustix::io::Errno::ACCESS
-                            | rustix::io::Errno::PERM
-                            | rustix::io::Errno::NOSYS
-                    ) =>
-                {
+                Err(MemoryError::Os(
+                    rustix::io::Errno::ACCESS | rustix::io::Errno::PERM | rustix::io::Errno::NOSYS,
+                )) => {
                     // 权限/机制在同一进程内固定。后续不再为每个块重试
                     // 一次会失败的 memfd RX 映射。
                     allocation.single = true;
@@ -432,7 +464,10 @@ pub enum PublishError<E> {
 }
 
 /// 刷新两个别名:先清写入别名的数据缓存,再失效执行别名的指令缓存。
-#[cfg(all(target_arch = "aarch64", any(target_os = "linux", target_os = "android")))]
+#[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "linux", target_os = "android")
+))]
 unsafe fn synchronize_code(write: *const u8, execute: *const u8, length: usize) {
     let ctr: u64;
     unsafe {
@@ -475,7 +510,12 @@ unsafe fn synchronize_code(write: *const u8, execute: *const u8, length: usize) 
 unsafe fn synchronize_code(write: *const u8, execute: *const u8, length: usize) {
     // Darwin 不开放 Linux 使用的 CTR_EL0 路径。宿主缓存检查走 SDK
     // 的原生维护接口；Android 仍使用上述双别名 A64 同步序列。
-    #[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code)]
+    #[allow(
+        non_camel_case_types,
+        non_snake_case,
+        non_upper_case_globals,
+        dead_code
+    )]
     mod apple {
         include!(concat!(env!("OUT_DIR"), "/ffi_apple_cache.rs"));
     }
@@ -485,7 +525,13 @@ unsafe fn synchronize_code(write: *const u8, execute: *const u8, length: usize) 
     }
 }
 
-#[cfg(not(any(target_os = "macos", all(target_arch = "aarch64", any(target_os = "linux", target_os = "android")))))]
+#[cfg(not(any(
+    target_os = "macos",
+    all(
+        target_arch = "aarch64",
+        any(target_os = "linux", target_os = "android")
+    )
+)))]
 unsafe fn synchronize_code(_write: *const u8, _execute: *const u8, _length: usize) {}
 
 const FAULT_BUCKETS: usize = 16384;
@@ -502,6 +548,10 @@ struct FaultNode {
 unsafe impl Send for FaultNode {}
 unsafe impl Sync for FaultNode {}
 
+#[expect(
+    clippy::vec_box,
+    reason = "published FaultNode pointers must remain stable when ownership vectors grow"
+)]
 struct FaultOwnership {
     live: BTreeMap<usize, Vec<Box<FaultNode>>>,
     retired: Vec<Box<FaultNode>>,

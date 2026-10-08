@@ -53,7 +53,7 @@ func (r *Runtime) processLimits() (*limits.LimitSet, error) {
 	return set, nil
 }
 
-func (r *Runtime) importStdio(stdio [3]int) (*kernel.FDTable, error) {
+func (r *Runtime) importStdio(stdio [3]int, creds *auth.Credentials) (*kernel.FDTable, error) {
 	ctx := r.Kernel.SupervisorContext()
 	table := r.Kernel.NewFDTable()
 	for guest, source := range stdio {
@@ -66,7 +66,10 @@ func (r *Runtime) importStdio(stdio [3]int) (*kernel.FDTable, error) {
 			table.DecRef(ctx)
 			return nil, err
 		}
-		file, err := host.NewFD(ctx, r.Kernel.HostMount(), owned, &host.NewFDOptions{IsTTY: host.IsTTY(owned)})
+		file, err := host.NewFD(ctx, r.Kernel.HostMount(), owned, &host.NewFDOptions{
+			IsTTY: host.IsTTY(owned), VirtualOwner: true,
+			UID: creds.EffectiveKUID, GID: creds.EffectiveKGID,
+		})
 		if err != nil {
 			_ = unix.Close(owned)
 			table.DecRef(ctx)
@@ -141,7 +144,7 @@ func (r *Runtime) Stage(id string, gofers []GoferMount, stdio [3]int) error {
 		cleanupMount()
 		return err
 	}
-	table, err := r.importStdio(stdio)
+	table, err := r.importStdio(stdio, r.TaskCreds)
 	if err != nil {
 		cleanupMount()
 		return err
@@ -259,7 +262,7 @@ func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, 
 	if err != nil {
 		return nil, err
 	}
-	fdTable, err := r.importStdio(stdio)
+	fdTable, err := r.importStdio(stdio, credentials)
 	if err != nil {
 		return nil, err
 	}

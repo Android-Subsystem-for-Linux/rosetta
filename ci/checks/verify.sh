@@ -20,5 +20,4 @@ release=$(git -C third_party/gvisor rev-parse 'release-20260921.0^{}')
     exit 1
 }
 
-cargo fmt --manifest-path a64shim/Cargo.toml --check
-./gradlew :app:assembleDebug
+./gradlew qualityCheck :app:assembleDebug :app:assembleDebugAndroidTest

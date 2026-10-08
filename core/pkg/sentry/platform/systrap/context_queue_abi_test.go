@@ -7,7 +7,7 @@ import (
 	"unsafe"
 )
 
-// The Rust worker imports this layout from the matching upstream C source.
+// The Rust executor imports this layout from the matching upstream C source.
 func TestContextQueueRustABI(t *testing.T) {
 	for _, check := range []struct {
 		name string

@@ -12,11 +12,11 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.workers.IContainer
-import com.github.rosetta.workers.ISupervisor
-import com.github.rosetta.workers.SupervisorService
-import com.github.rosetta.workers.parcel.ContainerInfo
-import com.github.rosetta.workers.parcel.ContainerParams
+import com.github.rosetta.processes.IContainer
+import com.github.rosetta.processes.ISupervisor
+import com.github.rosetta.processes.SupervisorService
+import com.github.rosetta.processes.parcel.ContainerInfo
+import com.github.rosetta.processes.parcel.ContainerParams
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
@@ -52,7 +52,13 @@ class UpstreamHostFixtureTest {
             }
             override fun onServiceDisconnected(name: ComponentName) = Unit
         }
-        assertTrue(context.bindService(Intent(context, SupervisorService::class.java), conn, Context.BIND_AUTO_CREATE))
+        assertTrue(
+            context.bindService(
+                Intent(context, SupervisorService::class.java),
+                conn,
+                Context.BIND_AUTO_CREATE,
+            ),
+        )
         connection = conn
         assertTrue("supervisor binding", ready.await(30, TimeUnit.SECONDS))
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
@@ -73,8 +79,11 @@ class UpstreamHostFixtureTest {
 
     @Test fun connectExternal() {
         val cases = buildList {
-            for (kind in listOf("Echo", "NonListening")) for (index in 0..3)
-                add("StreamSeqpacket/GoferStreamSeqpacketTest.$kind/$index")
+            for (kind in listOf("Echo", "NonListening")) {
+                for (index in 0..3) {
+                    add("StreamSeqpacket/GoferStreamSeqpacketTest.$kind/$index")
+                }
+            }
             for (index in 0..1) add("Dgram/GoferDgramTest.Null/$index")
         }
         cases.forEach { name ->
@@ -82,12 +91,23 @@ class UpstreamHostFixtureTest {
                 val spec = baseSpec("connect_external_test", name)
                 spec.getJSONObject("annotations").put("dev.gvisor.flag.host-uds", "open")
                 spec.getJSONObject("process").getJSONArray("env")
-                    .put("TEST_UDS_TREE=/tmp/sockets").put("TEST_UDS_ATTACH_TREE=/tmp/sockets-attach")
+                    .put(
+                        "TEST_UDS_TREE=/tmp/sockets",
+                    ).put("TEST_UDS_ATTACH_TREE=/tmp/sockets-attach")
                 spec.getJSONArray("mounts").put(bind("/tmp/sockets", fixture.root))
-                for ((protocol, entry) in listOf("stream" to "echo", "stream" to "nonlistening",
-                    "seqpacket" to "echo", "seqpacket" to "nonlistening", "dgram" to "null")) {
-                    spec.getJSONArray("mounts").put(bind("/tmp/sockets-attach/$protocol/$entry",
-                        File(fixture.root, "$protocol/$entry")))
+                for ((protocol, entry) in listOf(
+                    "stream" to "echo",
+                    "stream" to "nonlistening",
+                    "seqpacket" to "echo",
+                    "seqpacket" to "nonlistening",
+                    "dgram" to "null",
+                )) {
+                    spec.getJSONArray("mounts").put(
+                        bind(
+                            "/tmp/sockets-attach/$protocol/$entry",
+                            File(fixture.root, "$protocol/$entry"),
+                        ),
+                    )
                 }
                 runGuest(spec, "connect-${cases.indexOf(name)}")
             }
@@ -96,6 +116,7 @@ class UpstreamHostFixtureTest {
 
     private interface LibC : Library {
         fun posix_openpt(flags: Int): Int
+        fun fcntl(fd: Int, command: Int, value: Int): Int
         fun grantpt(fd: Int): Int
         fun unlockpt(fd: Int): Int
         fun ptsname(fd: Int): Pointer?
@@ -103,13 +124,22 @@ class UpstreamHostFixtureTest {
 
     @Test fun hostPty() {
         val libc = Native.load("c", LibC::class.java)
-        val raw = libc.posix_openpt(OsConstants.O_RDWR or OsConstants.O_NOCTTY or OsConstants.O_CLOEXEC)
+        val raw = libc.posix_openpt(
+            OsConstants.O_RDWR or OsConstants.O_NOCTTY,
+        )
         assertTrue("posix_openpt errno=${Native.getLastError()}", raw >= 0)
         ParcelFileDescriptor.adoptFd(raw).use { master ->
+            assertEquals(
+                0,
+                libc.fcntl(master.fd, OsConstants.F_SETFD, OsConstants.FD_CLOEXEC),
+            )
             assertEquals("grantpt", 0, libc.grantpt(master.fd))
             assertEquals("unlockpt", 0, libc.unlockpt(master.fd))
             val path = requireNotNull(libc.ptsname(master.fd)).getString(0)
-            ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_WRITE).use { replica ->
+            ParcelFileDescriptor.open(
+                File(path),
+                ParcelFileDescriptor.MODE_READ_WRITE,
+            ).use { replica ->
                 val spec = baseSpec("host_pty_test")
                 // The upstream ELF discovers the FD from this environment variable.
                 // Existing start(stdio) passes the same native replica FD at stdin.
@@ -141,7 +171,9 @@ class UpstreamHostFixtureTest {
         val readers = listOf(output[0] to outText, error[0] to errText).map { (fd, text) ->
             thread(isDaemon = true) {
                 try {
-                    ParcelFileDescriptor.AutoCloseInputStream(fd).bufferedReader().useLines { lines ->
+                    ParcelFileDescriptor.AutoCloseInputStream(
+                        fd,
+                    ).bufferedReader().useLines { lines ->
                         lines.forEach { text.append(it).append('\n') }
                     }
                 } catch (error: IOException) {
@@ -152,20 +184,20 @@ class UpstreamHostFixtureTest {
         var container: IContainer? = null
         var result = -1
         try {
-            container = supervisor.createContainer(ContainerParams("fixture-${UUID.randomUUID()}", spec.toString()))
-            val stdin = input?.dup() ?: ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_ONLY)
+            container =
+                supervisor.createContainer(
+                    ContainerParams("fixture-${UUID.randomUUID()}", spec.toString()),
+                )
+            val stdin =
+                input?.dup()
+                    ?: ParcelFileDescriptor.open(
+                        File("/dev/null"),
+                        ParcelFileDescriptor.MODE_READ_ONLY,
+                    )
             stdin.use { container.start(arrayOf(it, output[1], error[1])) }
             output[1].close()
             error[1].close()
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(600)
-            while (System.nanoTime() < deadline) {
-                val state = container.state()
-                if (state.state == ContainerInfo.STATE_STOPPED) {
-                    result = state.exitCode
-                    break
-                }
-                Thread.sleep(20)
-            }
+            result = awaitGuestExit(container)
         } finally {
             container?.let {
                 if (result == -1) runCatching { it.signal(9, true) }
@@ -178,10 +210,23 @@ class UpstreamHostFixtureTest {
             output[0].close()
             error[0].close()
             readers.forEach { it.join(1000) }
-            File(context.filesDir, "upstream-fixture-$name.log").writeText(outText.toString() + errText)
+            File(
+                context.filesDir,
+                "upstream-fixture-$name.log",
+            ).writeText(outText.toString() + errText)
         }
         readerError.get()?.let { throw it }
         assertEquals(outText.toString() + errText, 0, result)
+    }
+
+    private fun awaitGuestExit(container: IContainer): Int {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(600)
+        while (System.nanoTime() < deadline) {
+            val state = container.state()
+            if (state.state == ContainerInfo.STATE_STOPPED) return state.exitCode
+            Thread.sleep(20)
+        }
+        return -1
     }
 
     private class SocketFixture(val root: File) : AutoCloseable {
@@ -191,8 +236,10 @@ class UpstreamHostFixtureTest {
 
         init {
             check(!root.exists()) { "fixture already exists: $root" }
-            for ((name, kind) in listOf("stream" to LocalSocket.SOCKET_STREAM,
-                "seqpacket" to LocalSocket.SOCKET_SEQPACKET)) {
+            for ((name, kind) in listOf(
+                "stream" to LocalSocket.SOCKET_STREAM,
+                "seqpacket" to LocalSocket.SOCKET_SEQPACKET,
+            )) {
                 File(root, name).mkdirs()
                 bound(File(root, "$name/nonlistening"), kind)
                 val socket = bound(File(root, "$name/echo"), kind)
@@ -221,7 +268,9 @@ class UpstreamHostFixtureTest {
         private fun bound(path: File, kind: Int): LocalSocket {
             val socket = LocalSocket(kind)
             sockets += socket
-            socket.bind(LocalSocketAddress(path.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
+            socket.bind(
+                LocalSocketAddress(path.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM),
+            )
             return socket
         }
 

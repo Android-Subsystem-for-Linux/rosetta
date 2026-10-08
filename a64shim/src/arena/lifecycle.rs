@@ -491,20 +491,22 @@ impl Execution<'_> {
 
 impl Mutation<'_> {
     pub fn invalidate(&self, start: GuestPc, length: u64) -> usize {
-        if length == 0 { return 0; }
+        if length == 0 {
+            return 0;
+        }
         let end = start.0.saturating_add(length);
         let mut published = self.cache.published.lock().expect("代码登记表损坏");
         let mut dead: BTreeSet<BlockKey> = published
             .sources
             .range(start.0 & !4095..end)
             .flat_map(|(_, page)| page.owners.iter())
-            .filter(|(key, block)| {
-                key.pc < end && key.pc + u64::from(block.source_bytes) > start.0
-            })
+            .filter(|(key, block)| key.pc < end && key.pc + u64::from(block.source_bytes) > start.0)
             .map(|(key, _)| *key)
             .collect();
         // 数据映射没有撤销任何入口,不清除 task 的跳转提示或重建故障索引。
-        if dead.is_empty() { return 0; }
+        if dead.is_empty() {
+            return 0;
+        }
         let mut pending: Vec<BlockKey> = dead.iter().copied().collect();
         while let Some(key) = pending.pop() {
             if let Some(parents) = published.parents.get(&key) {
@@ -563,13 +565,30 @@ mod tests {
         let cache = ExecutableCache::new(capacity).unwrap();
         let geometry = Geometry::for_capacity(capacity).unwrap();
         let execution = cache.execution();
-        let crossing = execution.publish(block::compile(
-            GuestPc(0x10ff8), &[0xd503201f, 0xd503201f, 0xd4000001],
-            EntryContract::canonical(None), geometry,
-        ).unwrap(), &TestSymbols).unwrap();
-        let nearby = execution.publish(block::compile(
-            GuestPc(0x11040), &[0xd4000001], EntryContract::canonical(None), geometry,
-        ).unwrap(), &TestSymbols).unwrap();
+        let crossing = execution
+            .publish(
+                block::compile(
+                    GuestPc(0x10ff8),
+                    &[0xd503201f, 0xd503201f, 0xd4000001],
+                    EntryContract::canonical(None),
+                    geometry,
+                )
+                .unwrap(),
+                &TestSymbols,
+            )
+            .unwrap();
+        let nearby = execution
+            .publish(
+                block::compile(
+                    GuestPc(0x11040),
+                    &[0xd4000001],
+                    EntryContract::canonical(None),
+                    geometry,
+                )
+                .unwrap(),
+                &TestSymbols,
+            )
+            .unwrap();
         let generation = cache.generation();
         let crossing_key = crossing.key();
         let nearby_key = nearby.key();
