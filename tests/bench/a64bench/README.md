@@ -41,6 +41,6 @@ CPU、流式 RMW/SIMD、表驱动间接跳转及跨调用 NZCV/LR 载荷按参�
 
 `dbt-cold [块数] [热轮重复数]` 单独定位多入口调用，默认 64 个入口、热轮重复 1000 次。首轮每入口只调用一次；后三轮重复并报告实际调用总数及累计校验值。该子命令的四轮迭代数不同，应逐轮对照相同 ELF 的 native/guest 记录，不能交给要求完整十核且所有轮次等迭代数的 compare_dbt.py。
 
-目标性能边界见 [DBT优化](../../../docs/dbt-optimization.md)。fork指标分别报告首次Worker/executor出生与同sentry空闲stub命中；复用前清理、最终回收和PSS成本单列，不能把Android进程池命中称为原生fork性能。
+目标性能边界见 [DBT优化](../../../docs/dbt/optimization.md)。fork指标分别报告首次Worker/executor出生与同sentry空闲stub命中；复用前清理、最终回收和PSS成本单列，不能把Android进程池命中称为原生fork性能。
 
 独立 Go/Rust 控制探针的 `performance` 模式另外测缓存 off/on：`indirect` 的目标来自 ADR 常量，`indirect_dynamic` 每轮从 guest 内存读取目标。动态出口优化以后一类和本基准的 `ibranch_mono`/`ibranch_poly4` 为依据；常量目标不能替代动态目标。两个探针都核对完整现场与校验值。

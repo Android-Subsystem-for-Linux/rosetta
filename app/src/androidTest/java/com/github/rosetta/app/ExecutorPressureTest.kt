@@ -22,6 +22,7 @@ import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -37,7 +38,7 @@ import org.junit.Test
 /** Full reservation pressure with actual active/idle executors, not 512 live processes. */
 class ExecutorPressureTest {
     @Test fun failedExecPreservesKernelAndAllowsRetry() = runBlocking(Dispatchers.IO) {
-        val fixture = Fixture()
+        val fixture = Fixture(this)
         try {
             val container = fixture.start()
             val owner = requireNotNull(fixture.call { container.state().sentryId })
@@ -51,7 +52,7 @@ class ExecutorPressureTest {
     }
 
     @Test fun failedInitReleasesChildrenAndAllowsANewContainer() = runBlocking(Dispatchers.IO) {
-        val fixture = Fixture()
+        val fixture = Fixture(this)
         try {
             val container = fixture.start(run = false, command = listOf("/missing-init"))
             assertTrue(runCatching { fixture.run(container) }.isFailure)
@@ -66,7 +67,7 @@ class ExecutorPressureTest {
     }
 
     @Test fun reservationPressureRetiresOnlyIdleAndKeepsPoolUsable() = runBlocking(Dispatchers.IO) {
-        val fixture = Fixture()
+        val fixture = Fixture(this)
         try {
             val first = fixture.start()
             fixture.exec(first)
@@ -106,7 +107,7 @@ class ExecutorPressureTest {
         }
     }
 
-    private class Fixture {
+    private class Fixture(scope: CoroutineScope) {
         private val app = InstrumentationRegistry.getInstrumentation().targetContext
         private val directory = File(app.cacheDir, "executor-pressure-" + UUID.randomUUID()).apply {
             mkdirs()
@@ -114,8 +115,8 @@ class ExecutorPressureTest {
         private val context = DatabaseContext(app, directory)
         val database = RosettaDatabase.open(context)
         private val store = database.workerStore()
-        private val workers = WorkerManager(context, store)
-        val coordinator = SupervisorCoordinator(context, workers, database)
+        private val workers = WorkerManager(context, store, scope)
+        val coordinator = SupervisorCoordinator(context, workers, database, scope)
         private val containers = mutableListOf<IContainer>()
         private val reservations = mutableListOf<Pair<WorkerId, String>>()
 

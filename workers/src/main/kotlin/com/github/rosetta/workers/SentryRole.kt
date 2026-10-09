@@ -30,6 +30,7 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     data class Arguments(val containerId: String, val specJson: String) : Parcelable
 
     @AutoService(RoleFactory::class)
+    @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
     class Factory : RoleFactory<Arguments, ISentry> {
         override val key = RoleKey("sentry")
         override val argumentsType = Arguments::class.java
@@ -42,7 +43,7 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     private val initialized = AtomicBoolean(false)
     private val closing = AtomicBoolean(false)
     private val ready = CompletableDeferred<NativeSentry>()
-    private val children = SentryChildBindings(applicationContext)
+    private val children = SentryChildBindings(applicationContext, scope)
     private var selfHold: AutoCloseable? = null
 
     @Volatile private var native: NativeSentry? = null
@@ -66,6 +67,7 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         children,
         { Log.w(TAG, "Waiting for Supervisor adoption") },
         { native?.peerLost("gofer") },
+        scope,
     )
 
     private fun stateOf(runtime: NativeSentry): SentryState {

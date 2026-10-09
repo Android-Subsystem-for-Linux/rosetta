@@ -21,11 +21,11 @@ android {
             )
     }
     namespace = "com.github.rosetta.core"
-    compileSdk = 36
+    compileSdk = providers.gradleProperty("androidCompileSdk").get().toInt()
     ndkVersion = providers.gradleProperty("ndkVersion").get()
 
     defaultConfig {
-        minSdk = 26
+        minSdk = providers.gradleProperty("androidMinSdk").get().toInt()
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { targets += "rosetta_aar" } }
     }

@@ -28,6 +28,7 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
     }
 
     @AutoService(RoleFactory::class)
+    @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
     class Factory : RoleFactory<Arguments, IExecutor> {
         override val key = RoleKey("executor")
         override val argumentsType = Arguments::class.java

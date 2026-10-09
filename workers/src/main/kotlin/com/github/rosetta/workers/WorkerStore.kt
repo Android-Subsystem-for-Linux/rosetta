@@ -1,11 +1,12 @@
 package com.github.rosetta.workers
 
+import com.github.rosetta.workers.RosettaDatabase.WorkerRow
 import com.github.rosetta.workers.parcel.ProcessState
 import com.github.rosetta.workers.parcel.WorkerDescription
 import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerLaunch
 
-interface WorkerStore {
+class WorkerStore internal constructor(private val database: RosettaDatabase) {
     data class Record(
         val launch: WorkerLaunch,
         val component: String?,
@@ -19,12 +20,51 @@ interface WorkerStore {
 
     class ComponentsExhausted : IllegalStateException("Worker components exhausted")
 
-    suspend fun reserve(launch: WorkerLaunch, components: List<String>): String
-    suspend fun get(id: WorkerId): Record?
-    suspend fun all(): List<Record>
-    suspend fun describe(value: WorkerDescription)
-    suspend fun ready(id: WorkerId, component: String)
-    suspend fun stopping(id: WorkerId)
-    suspend fun dead(id: WorkerId, component: String): Boolean
-    suspend fun retire(id: WorkerId)
+    private val dao = database.workers()
+
+    suspend fun reserve(launch: WorkerLaunch, components: List<String>): String {
+        val snapshot = RoleFactoryRegistry.get(launch.role).encodeArguments(launch.arguments)
+        return database.transaction {
+            val occupied = dao.all().mapNotNull { it.component }.toSet()
+            val component = components.firstOrNull { it !in occupied }
+                ?: throw ComponentsExhausted()
+            dao.insert(WorkerRow(launch.id, launch.role, snapshot, component))
+            component
+        }
+    }
+
+    suspend fun get(id: WorkerId): Record? = dao.get(id)?.let(::record)
+    suspend fun all(): List<Record> = dao.all().map(::record)
+
+    suspend fun describe(value: WorkerDescription) {
+        check(
+            dao.describe(
+                value.launch.id,
+                value.instanceToken,
+                value.pid,
+                value.uid,
+            ) == 1,
+        ) { "Worker birth changed" }
+    }
+    suspend fun ready(id: WorkerId, component: String) {
+        check(dao.ready(id, component) == 1) { "Worker reservation changed" }
+    }
+    suspend fun stopping(id: WorkerId) {
+        dao.stopping(id)
+    }
+    suspend fun dead(id: WorkerId, component: String): Boolean = dao.dead(id, component) == 1
+    suspend fun retire(id: WorkerId) = database.retireWorker(id)
+
+    private fun record(row: WorkerRow) = Record(
+        WorkerLaunch(
+            row.id,
+            row.role,
+            RoleFactoryRegistry.get(row.role).decodeArguments(row.argumentsJson),
+        ),
+        row.component,
+        row.state,
+        row.instanceToken,
+        row.pid,
+        row.uid,
+    )
 }

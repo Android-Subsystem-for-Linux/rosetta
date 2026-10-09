@@ -1,11 +1,12 @@
 package com.github.rosetta.workers
 
-import android.app.Service
 import android.content.Intent
 import android.os.Binder
 import android.os.IBinder
 import android.os.Process
 import android.util.Log
+import androidx.core.content.IntentCompat
+import androidx.lifecycle.lifecycleScope
 import com.github.rosetta.annotations.RosettaProcess
 import com.github.rosetta.workers.parcel.WorkerConnection
 import com.github.rosetta.workers.parcel.WorkerDescription
@@ -13,31 +14,37 @@ import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerLaunch
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 
 @RosettaProcess(count = 512, name = "worker")
-open class WorkerService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+open class WorkerService : ComponentService() {
+    private val scope by lazy { CoroutineScope(lifecycleScope.coroutineContext + Dispatchers.IO) }
     private val ending = AtomicBoolean(false)
     private lateinit var launch: WorkerLaunch
     private lateinit var roleResult: Deferred<Role<*, *>>
 
-    @Volatile private var role: Role<*, *>? = null
+    @Volatile
+    private var role: Role<*, *>? = null
 
     override fun onBind(intent: Intent?): IBinder? {
-        @Suppress("DEPRECATION") // The typed Parcelable overload requires API 33.
-        val requested = intent?.getParcelableExtra<WorkerLaunch>(WorkerManager.EXTRA_LAUNCH)
-            ?: return null
+        val requested = intent?.let {
+            IntentCompat.getParcelableExtra(
+                it,
+                WorkerManager.EXTRA_LAUNCH,
+                WorkerLaunch::class.java,
+            )
+        } ?: return null
         if (frozenLaunch != null && frozenLaunch != requested) return null
         if (!::launch.isInitialized) initialize(requested)
         return management
@@ -66,7 +73,7 @@ open class WorkerService : Service() {
     private val management = object : IWorker.Stub() {
         override fun connect(): WorkerConnection {
             check(Binder.getCallingUid() == applicationInfo.uid)
-            return runBlocking(scope.coroutineContext.minusKey(Job)) {
+            return runBlocking(scope.coroutineContext) {
                 val selected = roleResult.await()
                 check(!ending.get()) { "Worker is stopping" }
                 WorkerConnection(
@@ -77,7 +84,7 @@ open class WorkerService : Service() {
         }
 
         override fun stop(expectedId: WorkerId) {
-            check(Binder.getCallingUid() == applicationInfo.uid)
+            check(getCallingUid() == applicationInfo.uid)
             if (!::launch.isInitialized || launch.id != expectedId) return
             terminate()
         }
@@ -85,17 +92,22 @@ open class WorkerService : Service() {
 
     private fun terminate() {
         if (!ending.compareAndSet(false, true)) return
-        scope.launch {
-            try {
-                runCatching {
+        lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable + Dispatchers.IO) { closeRole() }
+        }
+    }
+
+    private suspend fun closeRole() {
+        try {
+            runCatching {
+                withTimeout(SHUTDOWN_TIMEOUT) {
                     if (::roleResult.isInitialized) roleResult.cancelAndJoin()
                     role?.close()
-                }.onFailure { error -> Log.e(TAG, "Role shutdown failed", error) }
-            } finally {
-                scope.cancel()
-                stopSelf()
-                Process.killProcess(Process.myPid())
-            }
+                }
+            }.onFailure { error -> Log.e(TAG, "Role shutdown failed", error) }
+        } finally {
+            stopSelf()
+            Process.killProcess(Process.myPid())
         }
     }
 
@@ -105,6 +117,7 @@ open class WorkerService : Service() {
     }
 
     private companion object {
+        val SHUTDOWN_TIMEOUT = 30.seconds
         const val TAG = "RosettaWorker"
         val instanceToken: String = UUID.randomUUID().toString()
         var frozenLaunch: WorkerLaunch? = null

@@ -11,15 +11,12 @@ import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerLaunch
 import com.github.rosetta.workers.parcel.WorkerRef
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.completeWith
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -28,24 +25,42 @@ import kotlinx.coroutines.sync.withLock
 class WorkerManager(
     private val context: Context,
     private val store: WorkerStore,
-    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val scope: CoroutineScope,
 ) {
     private class Connection(
         val launch: WorkerLaunch,
         val component: String,
         val binding: ServiceBinding,
+        scope: CoroutineScope,
+        connect: suspend () -> WorkerConnection,
     ) {
         val ready = CompletableDeferred<WorkerConnection>()
+        val operation = scope.launch(start = CoroutineStart.LAZY) {
+            val result = runCatching { connect() }
+            ready.completeWith(result)
+            if (result.isFailure) binding.stop()
+        }.also { task ->
+            task.invokeOnCompletion { error ->
+                if (error != null) ready.completeExceptionally(error)
+            }
+        }
+
+        suspend fun close() {
+            if (!ready.isCompleted || ready.isCancelled) binding.stop()
+            ready.cancel()
+            binding.close()
+            operation.cancelAndJoin()
+        }
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val mutex = Mutex()
     private val connections = mutableMapOf<WorkerId, Connection>()
     private val components = (0 until WorkerServiceGroup.Count).map {
         WorkerServiceGroup.of(it).name
     }
 
-    @Volatile private var closed = false
+    @Volatile
+    private var closed = false
     var onDeath: suspend (WorkerId) -> Unit = {}
 
     suspend fun reserve(launch: WorkerLaunch): String {
@@ -72,43 +87,48 @@ class WorkerManager(
             { departed(launch.id, name) },
             scope,
         )
-        val candidate = Connection(launch, name, binding)
-        val selected = mutex.withLock {
-            check(!closed)
-            connections.getOrPut(launch.id) { candidate }
+        val candidate = Connection(launch, name, binding, scope) {
+            connectOriginal(binding, record, expected)
         }
-        if (selected !== candidate) {
-            binding.close()
-        } else {
-            scope.launch {
-                val result = runCatching {
-                    val remote = binding.connect()
-                    expected?.let {
-                        check(it.launch == launch && it.component == name)
-                        check(it.binder == remote.asBinder()) { "Replacement cannot be adopted" }
-                    }
-                    val value = binding.call { remote.connect() }
-                    val description = value.description
-                    check(
-                        description.launch == launch && description.pid > 0 &&
-                            description.uid == Process.myUid() &&
-                            description.instanceToken.isNotEmpty(),
-                    )
-                    record.instanceToken?.let {
-                        check(
-                            it == description.instanceToken && record.pid == description.pid &&
-                                record.uid == description.uid,
-                        ) { "Worker process birth changed" }
-                    }
-                    if (record.state != ProcessState.STOPPING) store.describe(description)
-                    binding.retain()
-                    value
-                }
-                selected.ready.completeWith(result)
-                if (result.isFailure) binding.stop()
-            }
+        var retained = false
+        val selected = try {
+            mutex.withLock {
+                check(!closed)
+                connections.getOrPut(launch.id) { candidate }
+            }.also { retained = it === candidate }
+        } finally {
+            if (!retained) candidate.close()
         }
+        if (retained) selected.operation.start()
         return selected.ready.await()
+    }
+
+    private suspend fun connectOriginal(
+        binding: ServiceBinding,
+        record: WorkerStore.Record,
+        expected: WorkerRef?,
+    ): WorkerConnection {
+        val remote = binding.connect()
+        expected?.let {
+            check(it.launch == record.launch && it.component == record.component)
+            check(it.binder == remote.asBinder()) { "Replacement cannot be adopted" }
+        }
+        val value = binding.call { remote.connect() }
+        val description = value.description
+        check(
+            description.launch == record.launch && description.pid > 0 &&
+                description.uid == Process.myUid() &&
+                description.instanceToken.isNotEmpty(),
+        )
+        record.instanceToken?.let {
+            check(
+                it == description.instanceToken && record.pid == description.pid &&
+                    record.uid == description.uid,
+            ) { "Worker process birth changed" }
+        }
+        if (record.state != ProcessState.STOPPING) store.describe(description)
+        binding.retain()
+        return value
     }
 
     suspend fun reference(id: WorkerId): WorkerRef {
@@ -195,12 +215,11 @@ class WorkerManager(
     }
 
     suspend fun close() {
-        val bindings = mutex.withLock {
+        val owned = mutex.withLock {
             closed = true
-            connections.values.map { it.binding }.also { connections.clear() }
+            connections.values.toList().also { connections.clear() }
         }
-        bindings.forEach { it.close() }
-        scope.coroutineContext.job.cancelAndJoin()
+        owned.forEach { it.close() }
     }
 
     companion object {

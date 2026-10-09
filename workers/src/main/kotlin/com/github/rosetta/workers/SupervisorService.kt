@@ -3,34 +3,35 @@ package com.github.rosetta.workers
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.Service
 import android.content.Intent
 import android.os.Binder
 import android.os.IBinder
 import android.os.Process
 import android.provider.Settings
 import android.util.Log
+import androidx.lifecycle.lifecycleScope
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ContainerParams
 import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerInfo
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 
 /** The sole product FGS. Management is entirely Kotlin/Room. */
-class SupervisorService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+class SupervisorService : ComponentService() {
+    private val scope by lazy { CoroutineScope(lifecycleScope.coroutineContext + Dispatchers.IO) }
     private val readyGate = CompletableDeferred<Unit>()
 
-    @Volatile private var coordinator: SupervisorCoordinator? = null
+    @Volatile
+    private var coordinator: SupervisorCoordinator? = null
     private lateinit var workers: WorkerManager
 
     internal suspend fun awaitReady() = readyGate.await()
@@ -52,8 +53,12 @@ class SupervisorService : Service() {
                 opened.enterDeviceBoot(
                     Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT),
                 )
-                workers = WorkerManager(this@SupervisorService, opened.workerStore())
-                val manager = SupervisorCoordinator(applicationContext, workers, opened)
+                workers = WorkerManager(
+                    this@SupervisorService,
+                    opened.workerStore(),
+                    scope,
+                )
+                val manager = SupervisorCoordinator(applicationContext, workers, opened, scope)
                 manager.recover()
                 coordinator = manager
                 readyGate.complete(Unit)
@@ -88,10 +93,13 @@ class SupervisorService : Service() {
 
     internal suspend fun createContainerLocal(params: ContainerParams): IContainer =
         requireCoordinator().createContainer(params)
+
     internal suspend fun getContainerLocal(id: String): IContainer? =
         requireCoordinator().getContainer(id)
+
     internal suspend fun listContainersLocal(): List<ContainerInfo> =
         requireCoordinator().listContainers()
+
     internal suspend fun listWorkersLocal(): List<WorkerInfo> = requireCoordinator().listWorkers()
 
     override fun onBind(intent: Intent?): IBinder = rootBinder
@@ -100,20 +108,24 @@ class SupervisorService : Service() {
     private fun <T> fromBinder(action: suspend () -> T): T {
         val uid = Binder.getCallingUid()
         check(uid == Process.myUid() || uid == SHELL_UID || uid == 0)
-        return runBlocking(scope.coroutineContext.minusKey(Job)) { action() }
+        return runBlocking(scope.coroutineContext) { action() }
     }
 
     private val rootBinder = object : ISupervisor.Stub() {
         override fun createContainer(params: ContainerParams): IContainer =
             fromBinder { createContainerLocal(params) }
+
         override fun getContainer(containerId: String): IContainer? =
             fromBinder { getContainerLocal(containerId) }
+
         override fun listContainers(): MutableList<ContainerInfo> = fromBinder {
             listContainersLocal().toMutableList()
         }
+
         override fun listWorkers(): MutableList<WorkerInfo> = fromBinder {
             listWorkersLocal().toMutableList()
         }
+
         override fun stopWorker(id: WorkerId) = fromBinder {
             requireCoordinator().stopWorker(id)
         }
@@ -131,18 +143,26 @@ class SupervisorService : Service() {
     }
 
     override fun onDestroy() {
-        scope.launch {
-            try {
-                if (::workers.isInitialized) workers.close()
-                coordinator?.close()
-            } finally {
-                scope.cancel()
-            }
+        lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable + Dispatchers.IO) { closeManagers() }
         }
         super.onDestroy()
     }
 
+    private suspend fun closeManagers() {
+        runCatching {
+            withTimeout(SHUTDOWN_TIMEOUT) {
+                try {
+                    if (::workers.isInitialized) workers.close()
+                } finally {
+                    coordinator?.close()
+                }
+            }
+        }.onFailure { error -> Log.e(TAG, "Supervisor shutdown failed", error) }
+    }
+
     companion object {
+        private val SHUTDOWN_TIMEOUT = 30.seconds
         private const val SHELL_UID = 2000 // Public SDK field starts at API 29.
         private const val TAG = "SupervisorService"
         private const val ID = 0x7201

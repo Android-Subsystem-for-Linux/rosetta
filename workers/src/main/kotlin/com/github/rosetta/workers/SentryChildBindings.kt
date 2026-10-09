@@ -8,9 +8,7 @@ import com.github.rosetta.workers.parcel.ExecutorUsage
 import com.github.rosetta.workers.parcel.GoferBinding
 import com.github.rosetta.workers.parcel.SentryChildren
 import com.github.rosetta.workers.parcel.WorkerId
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
@@ -20,13 +18,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** The sentry holds one gofer and its executor address spaces, including idle instances. */
-class SentryChildBindings(
-    private val context: Context,
-    dispatcher: CoroutineDispatcher = Dispatchers.IO,
-) {
+class SentryChildBindings(private val context: Context, parentScope: CoroutineScope) {
     private class GoferChild(val value: GoferBinding, val connection: ServiceBinding)
     private class ExecutorChild(val value: ExecutorBinding, val connection: ServiceBinding)
-    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val scope = CoroutineScope(
+        parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job),
+    )
     private val mutex = Mutex()
     private var gofer: GoferChild? = null
     private val executors = mutableMapOf<WorkerId, ExecutorChild>()

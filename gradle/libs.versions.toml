@@ -1,7 +1,6 @@
 [versions]
 agp = "9.4.1"
 kotlin = "2.4.10"
-coreKtx = "1.17.0"
 junit = "4.13.2"
 junitVersion = "1.3.0"
 espressoCore = "3.7.0"
@@ -27,9 +26,10 @@ sqlite = "2.7.1"
 ktlint = "1.8.0"
 detekt = "2.0.0-alpha.6"
 androidLint = "32.4.1"
+core = "1.19.1"
 
 [libraries]
-androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
+androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "core" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }
 androidx-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espressoCore" }
@@ -42,6 +42,7 @@ androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "u
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
 androidx-lifecycle-viewmodel-compose = { group = "androidx.lifecycle", name = "lifecycle-viewmodel-compose", version.ref = "lifecycleCompose" }
+androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycleCompose" }
 ksp-api = { group = "com.google.devtools.ksp", name = "symbol-processing-api", version.ref = "ksp" }
 kotlinpoet-ksp = { group = "com.squareup", name = "kotlinpoet-ksp", version.ref = "kotlinpoet" }
 kotlin-xml-builder = { group = "org.redundent", name = "kotlin-xml-builder", version.ref = "kotlinXmlBuilder" }
@@ -60,6 +61,7 @@ android-lint-tests = { group = "com.android.tools.lint", name = "lint-tests", ve
 androidx-annotation = { group = "androidx.annotation", name = "annotation", version = "1.9.1" }
 jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
 detekt-test-utils = { group = "dev.detekt", name = "detekt-test-utils", version.ref = "detekt" }
+androidx-core = { group = "androidx.core", name = "core", version.ref = "core" }
 
 [plugins]
 detekt = { id = "dev.detekt", version.ref = "detekt" }

@@ -21,15 +21,13 @@ android {
     }
     ndkVersion = providers.gradleProperty("ndkVersion").get()
     namespace = "com.github.rosetta.app"
-    compileSdk {
-        version = release(36)
-    }
+    compileSdk = providers.gradleProperty("androidCompileSdk").get().toInt()
 
     defaultConfig {
         applicationId = "com.github.rosetta.app"
-        minSdk = 26
+        minSdk = providers.gradleProperty("androidMinSdk").get().toInt()
         ndk { abiFilters += "arm64-v8a" }
-        targetSdk = 36
+        targetSdk = providers.gradleProperty("androidTargetSdk").get().toInt()
         versionCode = 1
         versionName = "1.0"
 
@@ -69,6 +67,7 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.room.runtime)
+    androidTestImplementation(libs.androidx.lifecycle.runtime.ktx)
     androidTestImplementation(variantOf(libs.jna) { artifactType("aar") })
 }
 

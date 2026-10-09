@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.tasks.Kapt
+
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.ksp)
@@ -5,6 +7,14 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     /* AGP 内置 Kotlin 已在 classpath,parcelize 插件按裸 id 应用(不带版本)。 */
     id("org.jetbrains.kotlin.plugin.parcelize")
+}
+
+ksp {
+    arg(
+        "manifest.out",
+        layout.buildDirectory.file("generated/manifest/ksp/AndroidManifest.xml")
+            .get().asFile.absolutePath,
+    )
 }
 
 android {
@@ -22,11 +32,11 @@ android {
             )
     }
     namespace = "com.github.rosetta.workers"
-    compileSdk = 36
+    compileSdk = providers.gradleProperty("androidCompileSdk").get().toInt()
 
     defaultConfig {
         /* 原生构建和运行均从 API 26 起支持。 */
-        minSdk = 26
+        minSdk = providers.gradleProperty("androidMinSdk").get().toInt()
         consumerProguardFiles("consumer-rules.pro")
     }
 
@@ -35,33 +45,22 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { aidl = true }
-    // This KSP contribution is merged as the manifest, not packaged as a Java resource.
-    packaging.resources.excludes += "worker-services.xml"
 }
 
 /* AGP 合并 KSP 生成的 Service 条目。 */
 androidComponents {
     onVariants { variant ->
-        val capitalized = variant.name.replaceFirstChar { it.uppercaseChar() }
-        val servicesDirectory = "build/generated/role-services/${variant.name}"
-        val stageServices = tasks.register<Sync>("stage${capitalized}RoleServices") {
-            dependsOn("kapt${capitalized}Kotlin")
-            from(
-                layout.buildDirectory.dir(
-                    "intermediates/built_in_kapt_classes_dir/${variant.name}/kapt${capitalized}Kotlin",
-                ),
-            ) { include("META-INF/services/**") }
-            into(servicesDirectory)
-        }
-        variant.sources.resources?.addStaticSourceDirectory(servicesDirectory)
-        tasks.withType<Sync>().matching { it.name == "process${capitalized}JavaRes" }
-            .configureEach {
-                dependsOn(stageServices)
-                exclude("worker-services.xml")
-            }
         variant.sources.manifests.addStaticManifestFile(
-            "build/generated/ksp/${variant.name}/resources/worker-services.xml",
+            "build/generated/manifest/ksp/AndroidManifest.xml",
         )
+        val kaptTask = "kapt${variant.name.replaceFirstChar { it.uppercaseChar() }}Kotlin"
+        tasks.withType<Sync>().matching {
+            it.name == "process${variant.name.replaceFirstChar { it.uppercaseChar() }}JavaRes"
+        }.configureEach {
+            from(tasks.named<Kapt>(kaptTask).flatMap { it.classesDir }) {
+                include("META-INF/services/**")
+            }
+        }
     }
 }
 tasks.matching { it.name == "processDebugManifest" || it.name == "processReleaseManifest" }
@@ -79,10 +78,13 @@ dependencies {
     implementation(project(":core"))
     implementation(project(":a64shim")) // executor 角色的 rust cdylib 与 uniffi 绑定
     implementation(project(":annotations")) // @RosettaProcess 注解(独立模块)
+
     ksp(project(":ksp")) // 处理器(子类 + manifest 生成)
 
     // UniFFI uses JNA only when an executor initializes its native binding.
     implementation(variantOf(libs.jna) { artifactType("aar") })
+    implementation(libs.androidx.core)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.androidx.room.runtime)

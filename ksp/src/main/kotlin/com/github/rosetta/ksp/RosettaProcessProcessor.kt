@@ -9,7 +9,6 @@ import com.google.devtools.ksp.processing.SymbolProcessor
 import com.google.devtools.ksp.processing.SymbolProcessorEnvironment
 import com.google.devtools.ksp.symbol.KSAnnotated
 import com.google.devtools.ksp.symbol.KSClassDeclaration
-import com.google.devtools.ksp.symbol.Modifier
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.FileSpec
 import com.squareup.kotlinpoet.FunSpec
@@ -20,6 +19,7 @@ import com.squareup.kotlinpoet.TypeSpec
 import com.squareup.kotlinpoet.WildcardTypeName
 import com.squareup.kotlinpoet.ksp.toClassName
 import com.squareup.kotlinpoet.ksp.writeTo
+import java.io.File
 import java.io.StringWriter
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
@@ -31,6 +31,7 @@ import javax.xml.transform.stream.StreamResult
 class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor {
     private val cg: CodeGenerator = env.codeGenerator
     private val logger = env.logger
+    private val manifestOut: String? = env.options["manifest.out"]
     private val processed = mutableSetOf<String>()
     private val groups = mutableListOf<ProcessGroup>()
     private var failed = false
@@ -52,9 +53,10 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
     }
 
     override fun finish() {
-        if (!failed && groups.isNotEmpty()) {
-            cg.createNewFile(Dependencies.ALL_FILES, "", "worker-services", "xml")
-                .bufferedWriter().use { it.write(processManifest(groups)) }
+        if (!failed && groups.isNotEmpty() && manifestOut != null) {
+            val file = File(manifestOut)
+            file.parentFile?.mkdirs()
+            file.writeText(processManifest(groups))
         }
     }
 
@@ -86,11 +88,6 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
         }
 
         val group = "${base}Group"
-        if (Modifier.ABSTRACT !in decl.modifiers && Modifier.OPEN !in decl.modifiers) {
-            failed = true
-            logger.error("@RosettaProcess 基类必须可继承（open 或 abstract）", decl)
-            return
-        }
         val spec = ProcessGroup(pkg, group, count, name)
         val conflict = processGroupConflict(groups + spec)
         if (conflict != null) {
@@ -134,7 +131,7 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
         }
         obj.addFunction(ofFun(pkg, group, baseClass, count))
         FileSpec.builder(pkg, group).addType(obj.build()).build()
-            .writeTo(cg, Dependencies.ALL_FILES)
+            .writeTo(cg, Dependencies(false))
     }
 
     private fun ofFun(pkg: String, group: String, baseClass: ClassName, count: Int): FunSpec {

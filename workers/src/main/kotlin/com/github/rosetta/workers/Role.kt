@@ -6,7 +6,6 @@ import android.os.IInterface
 import android.os.Parcelable
 import android.os.RemoteException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 
 abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
@@ -25,7 +24,7 @@ abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
         val uid = Binder.getCallingUid()
         check(uid == context.applicationInfo.uid)
         return runCatching {
-            runBlocking(scope.coroutineContext.minusKey(Job)) { action() }
+            runBlocking(scope.coroutineContext) { action() }
         }.getOrElse { error ->
             // Binder carries RuntimeException/RemoteException, not gomobile's checked Exception.
             when (error) {

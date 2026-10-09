@@ -21,9 +21,7 @@ import androidx.sqlite.driver.AndroidSQLiteDriver
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ProcessState
 import com.github.rosetta.workers.parcel.RoleKey
-import com.github.rosetta.workers.parcel.WorkerDescription
 import com.github.rosetta.workers.parcel.WorkerId
-import com.github.rosetta.workers.parcel.WorkerLaunch
 
 @Database(
     entities = [
@@ -316,7 +314,7 @@ abstract class RosettaDatabase : RoomDatabase() {
     abstract fun executors(): ExecutorDao
     abstract fun supervisorState(): SupervisorStateDao
 
-    fun workerStore(): WorkerStore = Store(this)
+    fun workerStore(): WorkerStore = WorkerStore(this)
 
     /** Business relationships are not a requirement for a generic Role. */
     suspend fun retireWorker(id: WorkerId) = transaction {
@@ -326,57 +324,6 @@ abstract class RosettaDatabase : RoomDatabase() {
         executors().delete(id)
         sentries().delete(id)
         check(workers().deleteDead(id) == 1)
-    }
-
-    private class Store(private val database: RosettaDatabase) : WorkerStore {
-        private val dao = database.workers()
-
-        override suspend fun reserve(launch: WorkerLaunch, components: List<String>): String {
-            val snapshot = RoleFactoryRegistry.get(launch.role).encodeArguments(launch.arguments)
-            return database.transaction {
-                val occupied = dao.all().mapNotNull { it.component }.toSet()
-                val component = components.firstOrNull { it !in occupied }
-                    ?: throw WorkerStore.ComponentsExhausted()
-                dao.insert(WorkerRow(launch.id, launch.role, snapshot, component))
-                component
-            }
-        }
-
-        override suspend fun get(id: WorkerId): WorkerStore.Record? = dao.get(id)?.let(::record)
-        override suspend fun all(): List<WorkerStore.Record> = dao.all().map(::record)
-
-        override suspend fun describe(value: WorkerDescription) {
-            check(
-                dao.describe(
-                    value.launch.id,
-                    value.instanceToken,
-                    value.pid,
-                    value.uid,
-                ) == 1,
-            ) { "Worker birth changed" }
-        }
-        override suspend fun ready(id: WorkerId, component: String) {
-            check(dao.ready(id, component) == 1) { "Worker reservation changed" }
-        }
-        override suspend fun stopping(id: WorkerId) {
-            dao.stopping(id)
-        }
-        override suspend fun dead(id: WorkerId, component: String): Boolean =
-            dao.dead(id, component) == 1
-        override suspend fun retire(id: WorkerId) = database.retireWorker(id)
-
-        private fun record(row: WorkerRow) = WorkerStore.Record(
-            WorkerLaunch(
-                row.id,
-                row.role,
-                RoleFactoryRegistry.get(row.role).decodeArguments(row.argumentsJson),
-            ),
-            row.component,
-            row.state,
-            row.instanceToken,
-            row.pid,
-            row.uid,
-        )
     }
 
     suspend fun enterDeviceBoot(bootCount: Int): Boolean = transaction {

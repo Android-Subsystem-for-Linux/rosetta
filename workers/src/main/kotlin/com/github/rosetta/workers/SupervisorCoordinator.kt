@@ -36,6 +36,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -47,6 +48,7 @@ class SupervisorCoordinator(
     private val context: Context,
     private val workers: WorkerManager,
     private val database: RosettaDatabase,
+    parentScope: CoroutineScope,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : AutoCloseable {
     private val store = database.workerStore()
@@ -54,7 +56,9 @@ class SupervisorCoordinator(
     private val sentries = database.sentries()
     private val gofers = database.gofers()
     private val executors = database.executors()
-    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val scope = CoroutineScope(
+        parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job) + dispatcher,
+    )
     private val containers = ConcurrentHashMap<String, ContainerBinder>()
     private val sentryFactory = RoleFactoryRegistry.get(SentryRole.Factory::class.java)
     private val goferFactory = RoleFactoryRegistry.get(GoferRole.Factory::class.java)
@@ -70,7 +74,7 @@ class SupervisorCoordinator(
     private fun <Result> fromBinder(action: suspend () -> Result): Result {
         val uid = Binder.getCallingUid()
         check(uid == Process.myUid() || uid == SHELL_UID || uid == 0)
-        return runBlocking(dispatcher) { action() }
+        return runBlocking(scope.coroutineContext) { action() }
     }
     private suspend fun <Result> transaction(action: suspend () -> Result): Result =
         database.transaction(action)
@@ -101,7 +105,7 @@ class SupervisorCoordinator(
         workers.connect(record.launch, true)
         val row = requireNotNull(containerDao.get(containerId))
         val state = workers.call(record.id, sentryFactory) {
-            it.reconnectHost(SentryHostStub(SentryHost(row.id, record.id), dispatcher))
+            it.reconnectHost(SentryHostStub(SentryHost(row.id, record.id), scope))
         }
         check(row.status != ContainerInfo.STATE_STOPPED || state.state == row.status)
         transaction {
@@ -166,7 +170,7 @@ class SupervisorCoordinator(
                         context.cacheDir.absolutePath,
                         File(context.dataDir, "databases/rosetta.db").absolutePath,
                     ),
-                    SentryHostStub(SentryHost(params.containerId, launch.id), dispatcher),
+                    SentryHostStub(SentryHost(params.containerId, launch.id), scope),
                 )
             }
             workers.ready(launch.id)

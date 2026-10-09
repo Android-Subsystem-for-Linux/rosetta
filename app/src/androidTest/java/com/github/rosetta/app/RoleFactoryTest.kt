@@ -55,7 +55,7 @@ class RoleFactoryTest {
         val directory = File(app.cacheDir, "generic-role-" + UUID.randomUUID()).apply { mkdirs() }
         val context = DatabaseContext(app, directory)
         val database = RosettaDatabase.open(context)
-        val manager = WorkerManager(context, database.workerStore())
+        val manager = WorkerManager(context, database.workerStore(), this)
         val factory = RoleFactoryRegistry.get(GoferRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
@@ -90,8 +90,8 @@ class RoleFactoryTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir, "adopt-role-" + UUID.randomUUID()).apply { mkdirs() }
         val database = RosettaDatabase.open(DatabaseContext(app, directory))
-        val original = WorkerManager(app, database.workerStore())
-        val replacement = WorkerManager(app, database.workerStore())
+        val original = WorkerManager(app, database.workerStore(), this)
+        val replacement = WorkerManager(app, database.workerStore(), this)
         val factory = RoleFactoryRegistry.get(GoferRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
@@ -126,7 +126,7 @@ class RoleFactoryTest {
         val directory = File(app.cacheDir, "lost-role-" + UUID.randomUUID()).apply { mkdirs() }
         val context = DatabaseContext(app, directory, loseBinding = true)
         val database = RosettaDatabase.open(context)
-        val manager = WorkerManager(context, database.workerStore())
+        val manager = WorkerManager(context, database.workerStore(), this)
         val factory = RoleFactoryRegistry.get(GoferRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),

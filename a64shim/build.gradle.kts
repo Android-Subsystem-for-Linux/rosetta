@@ -27,11 +27,11 @@ android {
             )
     }
     namespace = "com.github.rosetta.a64shim"
-    compileSdk = 36
+    compileSdk = providers.gradleProperty("androidCompileSdk").get().toInt()
 
     defaultConfig {
         /* 原生构建和运行均从 API 26 起支持。 */
-        minSdk = 26
+        minSdk = providers.gradleProperty("androidMinSdk").get().toInt()
         consumerProguardFiles("consumer-rules.pro")
 
         /* a64shim 当前只支持 arm64。 */

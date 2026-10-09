@@ -17,18 +17,23 @@ class WorkerEnvironment internal constructor(
 ) {
     /** A sentry can retain its own Service while its Supervisor is reconnecting. */
     fun retainSelf(): AutoCloseable {
-        val connection = object : ServiceConnection {
+        val connection = object : ServiceConnection, AutoCloseable {
             override fun onServiceConnected(name: ComponentName, service: IBinder) {
                 // This binding keeps AMS importance; business calls use the role's endpoint.
             }
+
             override fun onServiceDisconnected(name: ComponentName) {
                 // A terminating process has no local endpoint to recover.
+            }
+
+            override fun close() {
+                context.unbindService(this)
             }
         }
         val intent = Intent(context, component).putExtra(WorkerManager.EXTRA_LAUNCH, launch)
         check(context.bindService(intent, connection, Context.BIND_AUTO_CREATE)) {
             "Worker self-binding rejected"
         }
-        return AutoCloseable { context.unbindService(connection) }
+        return connection
     }
 }

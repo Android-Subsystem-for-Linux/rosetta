@@ -14,8 +14,7 @@ import com.github.rosetta.gobind.proxy.SentryHostProxy
 import com.github.rosetta.workers.parcel.ExecutorBinding
 import com.github.rosetta.workers.parcel.ExecutorBootstrap
 import com.github.rosetta.workers.parcel.MountSpec
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,7 +24,7 @@ class SentryHostBinderAdapter(
     private val children: SentryChildBindings,
     onSupervisorLost: () -> Unit,
     private val onGoferDead: () -> Unit,
-    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val scope: CoroutineScope,
 ) : SentryHostProxy {
     init {
         /* session 宿主是 supervisor 进程:它的死亡 = supervisor 死亡。 */
@@ -37,7 +36,7 @@ class SentryHostBinderAdapter(
         config: ExecutorConfig,
         memoryFileFD: Long,
         controlFD: Long,
-    ): AddressSpaceProxy = runBlocking(dispatcher) {
+    ): AddressSpaceProxy = runBlocking(scope.coroutineContext) {
         /* systrap 原 fd 归 Go 的数据面所有——必须 dup 而非 adopt:
          * adopt 会把 Kotlin PFD 与 Go shared.close 置成双主(fdsan 崩进程)。
          * transact 内核再 dup 进 supervisor;本侧的 dup 副本用完即关。 */
@@ -64,10 +63,10 @@ class SentryHostBinderAdapter(
         } finally {
             if (!retained) runCatching { info.worker.service.stop(info.id) }
         }
-        AddressSpaceProxyImpl(info, children, dispatcher)
+        AddressSpaceProxyImpl(info, children, scope)
     }
 
-    override fun spawnGofer(): GoferProxy = runBlocking(dispatcher) {
+    override fun spawnGofer(): GoferProxy = runBlocking(scope.coroutineContext) {
         val info = session.spawnGofer()
         val proxy = info.service
         var retained = false
@@ -91,10 +90,10 @@ class SentryHostBinderAdapter(
     private class AddressSpaceProxyImpl(
         private val info: ExecutorBinding,
         private val children: SentryChildBindings,
-        private val dispatcher: CoroutineDispatcher,
+        private val scope: CoroutineScope,
     ) : AddressSpaceProxy {
         override fun id(): String = info.id.value
-        override fun detach() = runBlocking(dispatcher) {
+        override fun detach() = runBlocking(scope.coroutineContext) {
             children.releaseExecutor(info.id)
             info.worker.service.stop(info.id)
         }

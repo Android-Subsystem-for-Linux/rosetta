@@ -26,6 +26,7 @@ class GoferRole(arguments: Arguments, environment: WorkerEnvironment) :
     data class Arguments(val ownerSentryId: WorkerId) : Parcelable
 
     @AutoService(RoleFactory::class)
+    @SuppressWarnings("rawtypes") // AutoService's SPI class literal erases the generic arguments.
     class Factory : RoleFactory<Arguments, IGofer> {
         override val key = RoleKey("gofer")
         override val argumentsType = Arguments::class.java

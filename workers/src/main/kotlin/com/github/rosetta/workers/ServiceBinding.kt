@@ -14,10 +14,10 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
@@ -32,7 +32,7 @@ internal class ServiceBinding(
 ) : AutoCloseable {
     private val scope =
         CoroutineScope(
-            parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]),
+            parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job),
         )
     private val connected = CompletableDeferred<IWorker>()
     private val departed = CompletableDeferred<Unit>()
@@ -76,9 +76,7 @@ internal class ServiceBinding(
             stopRequested.set(true)
             unbind()
             // No published endpoint; retain the reservation unless absence is established.
-            scope.launch {
-                context.stopService(intent)
-            }
+            context.stopService(intent)
         }
     }
 
@@ -150,11 +148,10 @@ internal class ServiceBinding(
     fun stop() {
         stopRequested.set(true)
         val target = endpoint ?: return // Late delivery completes the same stop path.
-        scope.launch {
-            unbind()
-            runCatching { target.stop(expectedId) }
-            if (!target.asBinder().isBinderAlive) finish()
-        }
+        // IWorker.stop is oneway; teardown must still send it after the owner Job is cancelled.
+        unbind()
+        runCatching { target.stop(expectedId) }
+        if (!target.asBinder().isBinderAlive) finish()
     }
 
     suspend fun awaitDeath(timeout: Duration = DEATH_TIMEOUT) {
