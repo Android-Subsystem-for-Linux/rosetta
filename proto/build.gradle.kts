@@ -33,12 +33,14 @@ protobuf {
         }
     }
     generateProtoTasks {
+        // Keep package paths directly under the source root registered by the plugin.
+        // https://github.com/google/protobuf-gradle-plugin/issues/814
         all().forEach { task ->
             task.plugins {
-                create("grpc")
-                create("grpckt")
+                create("grpc") { outputSubDir = "." }
+                create("grpckt") { outputSubDir = "." }
             }
-            task.builtins { create("java") }
+            task.builtins { create("java") { outputSubDir = "." } }
         }
     }
 }
