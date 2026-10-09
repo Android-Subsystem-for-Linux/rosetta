@@ -25,6 +25,15 @@ flowchart LR
 
 开发阶段允许编译与定点诊断，完整 baseline 在整体改造完成后统一运行。gVisor 最小接入单独提交，区分必要 AMS/DBT 接缝、元数据钩子与宿主兼容；不因普通 UID 或 memfd 重构扩展上游协议。原生效果保留在既定 Rust 边界，Go mobile 已有 API 沿用上游，AndroidGoLab/ndk 只补充缺失 NDK 能力。
 
+## 原生发布构建
+
+| 产物 | Debug | Release |
+|---|---|---|
+| gomobile libgojni.so | 保留调试信息 | Go linker 使用 `-s -w`，不携带 DWARF 调试信息和普通符号表 |
+| a64shim liba64shim.so / 静态库 | Cargo dev，保留调试信息 | Cargo release，`debug = 0`、`strip = "debuginfo"`；静态库交付时由 NDK `strip --strip-debug` 清除预编译依赖的调试段；普通符号表保留 |
+
+Go 两种变体均使用 arm64、API 26、rosetta_mobile_assets 和 16KiB ELF 对齐。a64shim 继续由 CMake/Corrosion 按 Android 变体选择 Cargo dev/release；AGP 的 RelWithDebInfo 名称不改变上述 Rust release 配置。JNI 导出、Go 运行时栈回溯数据及 UniFFI 元数据属于运行/绑定所需内容，正常保留。consumer ProGuard 继续从 gomobile AAR 提取，JNA 保留其官方建议的 consumer 规则。
+
 ## 清理检查
 
 交付检查覆盖手写源码、schema、AIDL/Parcelable、gomobile/UniFFI、KSP/merged manifest、APK依赖、app/runsc/脚本/测试和文档。以下产品机制与生成残留不得存在：

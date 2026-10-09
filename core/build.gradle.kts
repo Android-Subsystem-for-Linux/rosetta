@@ -27,43 +27,110 @@ android {
     defaultConfig {
         minSdk = providers.gradleProperty("androidMinSdk").get().toInt()
         ndk { abiFilters += "arm64-v8a" }
-        externalNativeBuild { cmake { targets += "rosetta_aar" } }
     }
-    buildTypes.configureEach {
-        externalNativeBuild.cmake.arguments.add(
-            "-DROSETTA_AAR_DIR=${layout.buildDirectory.dir("aar/$name").get().asFile.absolutePath}",
-        )
-    }
-    externalNativeBuild { cmake { path = file("CMakeLists.txt") } }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
 
+val goToolPackages = listOf(
+    "golang.org/x/mobile/cmd/gomobile",
+    "golang.org/x/mobile/cmd/gobind",
+    "github.com/bufbuild/buf/cmd/buf",
+    "google.golang.org/protobuf/cmd/protoc-gen-go",
+    "google.golang.org/grpc/cmd/protoc-gen-go-grpc",
+)
+val goToolsDirectory = layout.buildDirectory.dir("go-tools")
+val protoTemplate = rootProject.layout.projectDirectory.file("buf.gen.yaml")
+val goPath = goToolsDirectory.zip(providers.environmentVariable("PATH")) { directory, path ->
+    "${directory.asFile}${File.pathSeparator}$path"
+}
+val buildGoTools = tasks.register<Exec>("buildGoTools") {
+    group = "build"
+    description = "Build the Go tools pinned by core/go.mod."
+    workingDir(layout.projectDirectory)
+    doFirst {
+        val directory = goToolsDirectory.get().asFile
+        directory.mkdirs()
+        commandLine(
+            listOf("go", "build", "-o", directory.absolutePath + File.separator) + goToolPackages,
+        )
+    }
+}
+val generateGoProto = tasks.register<Exec>("generateGoProto") {
+    group = "build"
+    description = "Generate the shared Go protobuf and gRPC sources."
+    dependsOn(buildGoTools)
+    workingDir(rootProject.layout.projectDirectory)
+    doFirst {
+        environment("PATH", goPath.get())
+        commandLine(
+            goToolsDirectory.get().file("buf").asFile,
+            "generate",
+            "proto",
+            "--template",
+            protoTemplate.asFile,
+        )
+    }
+}
+val ndkDirectory = androidComponents.sdkComponents.ndkDirectory
+
 androidComponents {
     onVariants { variant ->
         variant.sources.assets?.addStaticSourceDirectory("assets/files")
         val name = variant.name
         val cap = name.replaceFirstChar { it.uppercase() }
+        val linkerFlags = buildList {
+            if (variant.buildType == "release") addAll(listOf("-s", "-w"))
+            add("-extldflags=-Wl,-z,max-page-size=16384")
+        }.joinToString(" ")
+        val bind = tasks.register<GomobileBind>("bind${cap}Gomobile") {
+            group = "build"
+            description = "Build the $name Go AAR and Java sources."
+            dependsOn(generateGoProto)
+            // Let Go check package dependencies and reuse its build cache.
+            outputs.upToDateWhen { false }
+            aarFile.set(layout.buildDirectory.file("gomobile/$name/core.aar"))
+            sourcesJar.set(layout.buildDirectory.file("gomobile/$name/core-sources.jar"))
+            workingDir(layout.projectDirectory)
+            environment("CGO_ENABLED", "1")
+            environment("CGO_LDFLAGS", "-llog -lm -ldl")
+            environment("GOFLAGS", "-buildvcs=false")
+            doFirst {
+                aarFile.get().asFile.parentFile.mkdirs()
+                environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile)
+                environment("PATH", goPath.get())
+                commandLine(
+                    goToolsDirectory.get().file("gomobile").asFile,
+                    "bind",
+                    "-target", "android/arm64", "-androidapi", "26",
+                    "-tags", "rosetta_mobile_assets",
+                    "-javapkg", "com.github.rosetta.gobind",
+                    "-ldflags", linkerFlags,
+                    "-o", aarFile.get().asFile,
+                    "./bind", "./pkg/hosted/proxy", "./pkg/roles/sentry", "./pkg/roles/gofer",
+                )
+            }
+        }
         val sources = tasks.register("explode${cap}GobindSources", ExplodeGobindSources::class) {
-            dependsOn("externalNativeBuild$cap")
-            sourcesJar.set(layout.buildDirectory.file("aar/${variant.buildType}/core-sources.jar"))
+            description = "Extract the $name gomobile Java sources."
+            sourcesJar.set(bind.flatMap { it.sourcesJar })
             outputDir.set(layout.buildDirectory.dir("gobind/$name/src"))
         }
         variant.sources.java?.addGeneratedSourceDirectory(sources) { it.outputDir }
 
-        val native = tasks.register("extract${cap}GobindJni", Copy::class) {
-            dependsOn("externalNativeBuild$cap")
-            from(zipTree(layout.buildDirectory.file("aar/${variant.buildType}/core.aar"))) {
+        val native = tasks.register<ExtractGobindJni>("extract${cap}GobindJni") {
+            description = "Extract the $name gomobile JNI libraries."
+            from(bind.flatMap { it.aarFile }.map { zipTree(it) }) {
                 include("jni/**")
                 eachFile { path = path.removePrefix("jni/") }
             }
-            into(layout.buildDirectory.dir("gobind/$name/jni"))
         }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(native) { it.outputDir }
         val rules = tasks.register<Copy>("extract${cap}GobindRules") {
-            dependsOn("externalNativeBuild$cap")
-            from(zipTree(layout.buildDirectory.file("aar/${variant.buildType}/core.aar"))) {
+            description = "Extract the $name gomobile consumer ProGuard rules."
+            from(bind.flatMap { it.aarFile }.map { zipTree(it) }) {
                 include("proguard.txt")
             }
             into(layout.buildDirectory.dir("gobind/$name/rules"))
@@ -71,9 +138,20 @@ androidComponents {
         variant.consumerProguardFiles.add(
             rules.map { layout.buildDirectory.file("gobind/$name/rules/proguard.txt").get() },
         )
-        variant.sources.jniLibs?.addStaticSourceDirectory("build/gobind/$name/jni")
-        tasks.matching { it.name == "merge${cap}JniLibFolders" }
-            .configureEach { dependsOn(native) }
+    }
+}
+
+abstract class GomobileBind : Exec() {
+    @get:OutputFile abstract val aarFile: RegularFileProperty
+
+    @get:OutputFile abstract val sourcesJar: RegularFileProperty
+}
+
+abstract class ExtractGobindJni : Sync() {
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    init {
+        into(outputDir)
     }
 }
 

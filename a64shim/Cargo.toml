@@ -45,3 +45,8 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 # 诊断 APK 保留 debuggable 与溢出检查,执行端冷路径仍应优化编译。
 [profile.dev]
 opt-level = 2
+
+# UniFFI reads the symbol table to generate bindings; release carries no DWARF.
+[profile.release]
+debug = 0
+strip = "debuginfo"

@@ -84,6 +84,7 @@ androidComponents.onVariants { variant ->
         variant.buildType.orEmpty().replaceFirstChar { it.uppercaseChar() }
     }
     val generate = tasks.register<StageUniFFIBindings>("stage${name}UniFFIBindings") {
+        description = "Stage ${variant.name} UniFFI Kotlin bindings."
         dependsOn("externalNativeBuild$name")
         nativeOutput.set(layout.buildDirectory.dir("generated/uniffi/$nativeType"))
     }

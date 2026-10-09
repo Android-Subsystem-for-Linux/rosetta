@@ -35,6 +35,7 @@ dependencies {
 }
 
 tasks.register<Test>("androidLintTest") {
+    description = "Test the custom Android Lint rules."
     testClassesDirs = androidLintTests.output.classesDirs
     classpath = androidLintTests.runtimeClasspath
     shouldRunAfter("test")

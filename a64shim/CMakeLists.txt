@@ -24,6 +24,11 @@ add_custom_command(
           "$<TARGET_FILE:a64shim-static>" "${SHIM_ARCHIVE}"
   DEPENDS a64shim-static
   VERBATIM)
+if(CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$")
+  # Rust staticlibs include prebuilt std objects even when profile.release.debug=0.
+  add_custom_command(OUTPUT "${SHIM_ARCHIVE}" APPEND
+    COMMAND "${CMAKE_STRIP}" --strip-debug "${SHIM_ARCHIVE}")
+endif()
 add_custom_target(a64shim_archive DEPENDS "${SHIM_ARCHIVE}")
 
 # ---- :a64shim gradle 模块交付面:cdylib 进 jniLibs + uniffi Kotlin 生成 ----

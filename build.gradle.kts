@@ -59,21 +59,25 @@ tasks.register<JavaExec>("ktlintFormat") {
 
 tasks.register<Exec>("goLint") {
     group = "verification"
+    description = "Check Go formatting and run golangci-lint for Android arm64."
     commandLine("bash", "ci/checks/native-quality.sh", "go")
 }
 
 tasks.register<Exec>("rustLint") {
     group = "verification"
+    description = "Check Rust formatting and Clippy diagnostics."
     commandLine("bash", "ci/checks/native-quality.sh", "rust")
 }
 
 tasks.register<Exec>("nativeFormat") {
     group = "formatting"
+    description = "Format Go and Rust sources."
     commandLine("bash", "ci/checks/native-quality.sh", "format")
 }
 
 tasks.register("qualityFormat") {
     group = "formatting"
+    description = "Format handwritten Kotlin, Gradle scripts, Go and Rust sources."
     dependsOn("ktlintFormat", "nativeFormat")
 }
 
