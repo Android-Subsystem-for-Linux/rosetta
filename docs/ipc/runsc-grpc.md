@@ -27,7 +27,7 @@ sequenceDiagram
 
 ## 服务方法
 
-唯一源文件为顶层 `proto/rosetta/runsc/v1/runsc.proto`，保留 `RunscEdge.Attach` 的历史服务名与流方向。
+唯一源文件为顶层 proto 模块的 `proto/src/main/proto/rosetta/runsc/v1/runsc.proto`，保留 `RunscEdge.Attach` 的历史服务名与流方向。
 
 | 项目 | 完整类型与含义 |
 |---|---|

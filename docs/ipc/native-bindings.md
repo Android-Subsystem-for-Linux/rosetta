@@ -48,7 +48,7 @@ ExecutorConfig 与 Kotlin ↔ Rust 的 UniFFI Bootstrap 已直接类型化，继
 
 ## 批量方法
 
-唯一源文件为顶层 `proto/rosetta/hosted/bindings.proto`。生成的 Go/JVM 类型定义字段，业务不再另写 JSON 键或镜像 DTO。
+唯一源文件为顶层 proto 模块的 `proto/src/main/proto/rosetta/hosted/bindings.proto`。生成的 Go/JVM 类型定义字段，业务不再另写 JSON 键或镜像 DTO。
 
 | 方法 | 参数 | 返回结果 | 调用方向 |
 |---|---|---|---|

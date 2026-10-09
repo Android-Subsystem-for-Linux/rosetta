@@ -1,6 +1,6 @@
 version: v2
 modules:
-  - path: .
+  - path: src/main/proto
 lint:
   use:
     - STANDARD

@@ -3,13 +3,14 @@ plugins {
     alias(libs.plugins.protobuf)
 }
 
-// Keep generated files outside Buf's module source directory.
-layout.buildDirectory = rootProject.layout.buildDirectory.dir("proto")
-
 android {
     namespace = "com.github.rosetta.proto"
     compileSdk = providers.gradleProperty("androidCompileSdk").get().toInt()
     defaultConfig { minSdk = providers.gradleProperty("androidMinSdk").get().toInt() }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
     lint {
         abortOnError = true
         warningsAsErrors = true
@@ -20,18 +21,6 @@ android {
                 "AndroidGradlePluginVersion",
                 "OldTargetApi",
             )
-    }
-    sourceSets {
-        named("main") {
-            (this as ExtensionAware).extensions.configure<SourceDirectorySet>("proto") {
-                setSrcDirs(listOf("."))
-                include("rosetta/**/*.proto")
-            }
-        }
-    }
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
     }
 }
 

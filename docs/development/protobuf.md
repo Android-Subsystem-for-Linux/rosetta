@@ -6,16 +6,16 @@
 
 ```mermaid
 flowchart TB
-    Proto[顶层 proto/rosetta<br/>runsc/v1/runsc.proto<br/>hosted/bindings.proto] --> Buf[Buf + Go plugins]
+    Proto[顶层 proto 模块<br/>src/main/proto/rosetta<br/>runsc/v1/runsc.proto / hosted/bindings.proto] --> Buf[Buf + Go plugins]
     Buf --> Go[core/api/rosetta<br/>Go PB / gRPC 生成代码]
     Proto --> Gradle[:proto · Android library<br/>Protobuf Gradle plugin / protoc]
-    Gradle --> JVM[根 build/proto<br/>Java PB / gRPC Java / grpc-kotlin]
+    Gradle --> JVM[proto/build<br/>Java PB / gRPC Java / grpc-kotlin]
     Go --> CLI[core/cmd/runsc]
     Go --> Bind[Go sentry / gofer / gomobile]
     JVM --> Workers[workers · RunscBridge / 角色适配]
 ```
 
-`:proto` 只承载生成协议与运行依赖，不引入角色管理。compileSdk/minSdk 沿用 gradle.properties。JVM 生成输出放根 build/proto，避免混入 Buf 的源码目录；Go 输出 core/api 并随源码提交，普通 Go 编译可直接消费。生成代码不手改，不生成旧 spawn/registry/rendezvous/worker 协议。
+`:proto` 是普通 Android library 模块，只承载生成协议与运行依赖；compileSdk/minSdk 沿用 gradle.properties。schema 使用默认 src/main/proto，产物使用默认 proto/build；Protobuf 插件负责标准生成源码与任务接入，不手工注册 IDE 目录。Buf 的输入根同为 src/main/proto，构建副本不在输入范围内。Go 输出 core/api 并随源码提交，普通 Go 编译可直接消费。生成代码不手改，不生成旧 spawn/registry/rendezvous/worker 协议。
 
 版本使用历史已接入的锁定值：gRPC Java 1.83.1、grpc-kotlin 1.4.3、protobuf Java/protoc 4.28.3、Protobuf Gradle plugin 0.10.0；Go gRPC 1.81.0、protobuf/protoc-gen-go 1.36.11、protoc-gen-go-grpc 1.6.2、Buf 1.72.0。codegen/runtime 共用各自版本引用；依赖若与现有工具链确有冲突，先报告具体冲突与最小调整，不借此升级其他依赖。
 
