@@ -39,7 +39,7 @@ flowchart TB
 | core/bind/roles_android_arm64.go、workers/.../SentryRole.kt | Boot 直接参数；State 快照；Exec/ExecutorUsage 批量消息 |
 | core/pkg/roles/{sentry,gofer}/server_android_arm64.go、core/pkg/hosted/proxy/proxy.go、core/pkg/hosted/host/host.go | 挂载批量 PB、直接状态类型与必要转换；删除边界 JSON 结构/标签 |
 | workers/.../SentryHostBinderAdapter.kt、GoferRole.kt | 请求 bytes 原样转交；仅适配同进程 FD transport |
-| workers 的 IGofer.aidl、MountSpec/MountResult Parcelable/AIDL、替换它们的 MountDelivery | 明确调整 Binder 元数据载体，消除两侧重复业务编解码；真实 FD 保持 PFD |
+| workers 的 IGofer.aidl、MountSpec/MountResult Parcelable/AIDL、替换它们的 MountDelivery | Binder 元数据直接使用原 MountBatchMetadata PB 类型；真实 FD 保持 PFD；Go 边界保留批量 PB 编码 |
 | 上述接口的现有 Go/Android 测试与必要定点夹具 | 更新契约；验证消息、FD 所有权、stdio 和取消语义 |
 | 架构、模块、IPC、管理、交付、验收与文档索引 | 维护同一目标契约，不保留重复旧协议说明 |
 

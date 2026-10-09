@@ -64,7 +64,7 @@ func Boot() (*Gofer, error) {
 }
 
 // AttachMounts 接收 MountBatchRequest,一次性交付全部挂载源。
-// 返回 LocalMountDelivery,业务 metadata 只在 Go 解码。
+// 返回 LocalMountDelivery；Kotlin 接管 FD 后将 metadata 解为 PB 对象交给 Binder。
 // fd 为 LISAFS socketpair 的 gofer 对端,所有权随行移交。
 func (w *Gofer) AttachMounts(encoded []byte) ([]byte, error) {
 	var request hostedpb.MountBatchRequest

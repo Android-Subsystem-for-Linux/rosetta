@@ -75,6 +75,6 @@ flowchart LR
     Role <-->|集合：同源 PB 批量 bytes| Go
 ```
 
-review 包括两项契约：[RunscEdge.Attach](../ipc/runsc-grpc.md)恢复历史流方向；[原生边界](../ipc/native-bindings.md)删除多余 JSON。挂载另外明确调整 IGofer 为 PB 请求 bytes、返回 metadata bytes + PFD[]，让 Kotlin 只交接 FD，不重复解析业务字段。Boot/State 不使用 PB，Exec/挂载/使用快照才使用 PB。
+review 包括两项契约：[RunscEdge.Attach](../ipc/runsc-grpc.md)恢复历史流方向；[原生边界](../ipc/native-bindings.md)删除多余 JSON。IGofer 接收 PB 请求 bytes，返回 MountDelivery；metadata 使用原 MountBatchMetadata PB 对象，真实 FD 通过 PFD[] 交付。Kotlin ↔ Go 保留原 PB 字节协议。Boot/State 不使用 PB，Exec/挂载/使用快照才使用 PB。
 
 必要的 :proto、Buf、Gradle/CMake 与依赖恢复逐文件列在[实施范围](../development/protobuf.md#明确修改范围)；不改 KSP/AutoService 生成链、角色与数据库模型、资源来源、systrap/LISAFS 或 D-Bus/cache。review 前不实施、不运行 baseline。

@@ -41,7 +41,7 @@ Go 两种变体均使用 arm64、API 26、rosetta_mobile_assets 和 16KiB ELF �
 | 必须删除 / 替换 | 目标 |
 |---|---|
 | runsc 自定义帧常量/读写/NUL argv；独立 RunscEdgeService/Gateway 或旧 spawn/registry 协议 | 当前 Supervisor 内 RunscBridge + CLI 的 RunscEdge.Attach 双向 gRPC，不恢复旧管理链 |
-| Boot JSON 外壳、State JSON、临时 exec Process JSON、挂载 JSON/MountSpec/MountResult、ExecutorUsage JSON | Boot/State 直接类型；集合单源 PB，MountDelivery 仅 bytes + PFD；保留 OCI/DB/CLI 展示 JSON |
+| Boot JSON 外壳、State JSON、临时 exec Process JSON、挂载 JSON/MountSpec/MountResult、ExecutorUsage JSON | Boot/State 直接类型；集合单源 PB，MountDelivery 使用原 PB 对象 + PFD；保留 OCI/DB/CLI 展示 JSON |
 | processes/、com.github.rosetta.processes；旧settings/Gradle/import/Manifest/runsc引用和构建输出 | workers/、com.github.rosetta.workers；冷生成 |
 | SystemService/SandboxService、SystemManager/SandboxManager、两组ServiceGroup | 一个WorkerService/WorkerManager/WorkerServiceGroup，统一普通组件池 |
 | SystemId/SandboxId、SystemLaunch/SandboxLaunch、SystemRole/SandboxRole、SystemInfo/SandboxInfo | WorkerId/WorkerLaunch、类型明确的角色/endpoint和WorkerInfo |

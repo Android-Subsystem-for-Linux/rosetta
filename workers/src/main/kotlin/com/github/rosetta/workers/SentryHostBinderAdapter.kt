@@ -14,7 +14,6 @@ import com.github.rosetta.gobind.proxy.SentryHostProxy
 import com.github.rosetta.proto.hosted.LocalMountDelivery
 import com.github.rosetta.workers.parcel.ExecutorBinding
 import com.github.rosetta.workers.parcel.ExecutorBootstrap
-import com.google.protobuf.ByteString
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 
@@ -112,7 +111,7 @@ class SentryHostBinderAdapter(
             var delivered = false
             try {
                 val reply = LocalMountDelivery.newBuilder()
-                    .setMetadata(ByteString.copyFrom(mounts.metadata))
+                    .setMetadata(mounts.metadata.toByteString())
                 mounts.descriptors.forEach { detached += it.detachFd() }
                 val bytes = reply.addAllLocalFd(detached).build().toByteArray()
                 delivered = true

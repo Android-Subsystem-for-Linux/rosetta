@@ -6,6 +6,7 @@ import android.os.Parcelable
 import com.github.rosetta.gobind.bind.Bind
 import com.github.rosetta.gobind.gofer.Gofer_ as NativeGofer
 import com.github.rosetta.proto.hosted.LocalMountDelivery
+import com.github.rosetta.proto.hosted.MountBatchMetadata
 import com.github.rosetta.workers.parcel.MountDelivery
 import com.github.rosetta.workers.parcel.RoleKey
 import com.github.rosetta.workers.parcel.WorkerId
@@ -63,7 +64,10 @@ class GoferRole(arguments: Arguments, environment: WorkerEnvironment) :
                 unadopted.remove(fd)
             }
             // Binder closes the sending PFDs after writing its return value to the Parcel.
-            val delivery = MountDelivery(reply.metadata.toByteArray(), descriptors.toTypedArray())
+            val delivery = MountDelivery(
+                MountBatchMetadata.parseFrom(reply.metadata),
+                descriptors.toTypedArray(),
+            )
             delivered = true
             return delivery
         } finally {

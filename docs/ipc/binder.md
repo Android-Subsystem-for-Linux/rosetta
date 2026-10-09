@@ -24,7 +24,7 @@ flowchart TB
 | IContainer / IExecSession | 客户端 → Supervisor / sentry | start/exec、信号、暂停/恢复、状态、退出订阅和删除 |
 | IWorker | 管理端 → WorkerService | connect() → WorkerConnection；oneway stop(expectedId：WorkerId) → void，匹配出生ID后关闭本实例，不等待会因进程退出丢失的回复 |
 | ISentry | Supervisor → sentry 角色 | initialize(SentryBootstrap, ISentryHost) → SentryState，一次；reconnectHost(ISentryHost) → SentryState；children() → SentryChildren；trimIdleExecutors()；原运行/exec/状态控制；releaseGofer(WorkerId)/releaseExecutor(WorkerId) |
-| IGofer | sentry / 管理端 → gofer 角色 | attachMounts(in byte[] request) → MountDelivery，一次；请求为 MountBatchRequest PB，结果为 metadata bytes + PFD[] |
+| IGofer | sentry / 管理端 → gofer 角色 | attachMounts(in byte[] request) → MountDelivery，一次；请求为 MountBatchRequest PB，结果为 MountBatchMetadata 对象 + PFD[] |
 | IExecutor | sentry / 管理端 → executor 角色 | attach(ExecutorBootstrap, memoryFD, controlFD) → ExecutorReady，一次；createThread(sysmsgId) → tid；startThread(sysmsgId) |
 | ISentryHost | sentry → Supervisor | spawnGofer() → GoferBinding；spawnAddressSpace(ExecutorBootstrap, memoryFD, controlFD) → ExecutorBinding；containerExited(exitCode) |
 | GPU | 具体功能定义 | 专用角色接口，复用 IWorker 的共同生命周期 |
@@ -84,7 +84,7 @@ RoleFactoryRegistry按RoleKey查已缓存Factory；在进程创建/连接边界�
 | SentryBootstrap | cacheRoot、dbFile：字符串；ISentryHost作为单独接口参数；无后端探测 |
 | ExecutorBootstrap | 原stub边界、队列/Context/栈布局、MemoryFile标识/偏移、容量、HWCAP和调度；不重复管理身份 |
 | ExecutorReady | capacity：有符号64位整数，非负逻辑容量；pid/syscallTid：有符号32位整数 |
-| MountDelivery | metadata：ByteArray，MountBatchMetadata 原始编码；descriptors：ParcelFileDescriptor 数组，按请求源顺序一一对应；业务字段仅在顶层 proto 定义 |
+| MountDelivery | metadata：生成的 MountBatchMetadata；descriptors：ParcelFileDescriptor 数组，按请求源顺序一一对应；Parcelize 使用 PB 的 java.io.Serializable 支持，业务字段仅在顶层 proto 定义 |
 | SentryState | 状态、退出码、已协商容量；无MemoryBackend |
 | GoferBinding | worker：WorkerRef；service：IGofer；唯一子引用 |
 | ExecutorBinding | worker：WorkerRef；service：IExecutor；ready：ExecutorReady |
