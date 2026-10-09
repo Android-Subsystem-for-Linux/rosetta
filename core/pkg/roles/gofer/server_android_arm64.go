@@ -6,13 +6,14 @@
 package gofer
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 
+	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	"golang.org/x/sys/unix"
+	"google.golang.org/protobuf/proto"
 	"gvisor.dev/gvisor/pkg/lisafs"
 	"gvisor.dev/gvisor/pkg/unet"
 	"gvisor.dev/gvisor/runsc/fsgofer"
@@ -62,34 +63,26 @@ func Boot() (*Gofer, error) {
 	return w, nil
 }
 
-type mountSpec struct {
-	Path     string `json:"path"`
-	ReadOnly bool   `json:"readOnly"`
-	HostUDS  string `json:"hostUDS"`
-	HostFifo string `json:"hostFifo"`
-}
-
-// AttachMounts 一次性交付全部挂载源;返回 [{fd,isFile}] JSON。
+// AttachMounts 接收 MountBatchRequest,一次性交付全部挂载源。
+// 返回 LocalMountDelivery,业务 metadata 只在 Go 解码。
 // fd 为 LISAFS socketpair 的 gofer 对端,所有权随行移交。
-func (w *Gofer) AttachMounts(sourcesJSON string) (string, error) {
-	var specs []mountSpec
-	if err := json.Unmarshal([]byte(sourcesJSON), &specs); err != nil {
-		return "", fmt.Errorf("gofer: 挂载源回包: %w", err)
+func (w *Gofer) AttachMounts(encoded []byte) ([]byte, error) {
+	var request hostedpb.MountBatchRequest
+	if err := proto.Unmarshal(encoded, &request); err != nil {
+		return nil, fmt.Errorf("gofer: 挂载源请求: %w", err)
 	}
+	specs := request.Sources
 	if len(specs) == 0 || len(specs) > 256 {
-		return "", fmt.Errorf("gofer: 挂载源数量非法")
+		return nil, fmt.Errorf("gofer: 挂载源数量非法")
 	}
-	type result struct {
-		FD     int  `json:"fd"`
-		IsFile bool `json:"isFile"`
-	}
-	results := make([]result, 0, len(specs))
+	metadata := &hostedpb.MountBatchMetadata{Mounts: make([]*hostedpb.MountMetadata, 0, len(specs))}
+	delivery := &hostedpb.LocalMountDelivery{LocalFd: make([]int32, 0, len(specs))}
 	fds := make([]int, 0, len(specs))
-	rollback := func(err error) (string, error) {
+	rollback := func(err error) ([]byte, error) {
 		for _, fd := range fds {
 			_ = unix.Close(fd)
 		}
-		return "", err
+		return nil, err
 	}
 	for index, spec := range specs {
 		fd, isFile, err := w.attachMount(index, len(specs), spec)
@@ -97,17 +90,23 @@ func (w *Gofer) AttachMounts(sourcesJSON string) (string, error) {
 			return rollback(err)
 		}
 		fds = append(fds, fd)
-		results = append(results, result{FD: fd, IsFile: isFile})
+		delivery.LocalFd = append(delivery.LocalFd, int32(fd))
+		metadata.Mounts = append(metadata.Mounts, &hostedpb.MountMetadata{IsFile: isFile})
 	}
-	out, err := json.Marshal(results)
+	encodedMetadata, err := proto.Marshal(metadata)
 	if err != nil {
 		return rollback(err)
 	}
-	return string(out), nil
+	delivery.Metadata = encodedMetadata
+	out, err := proto.Marshal(delivery)
+	if err != nil {
+		return rollback(err)
+	}
+	return out, nil
 }
 
-func (w *Gofer) attachMount(index, total int, spec mountSpec) (int, bool, error) {
-	if !filepath.IsAbs(spec.Path) {
+func (w *Gofer) attachMount(index, total int, spec *hostedpb.MountSource) (int, bool, error) {
+	if !filepath.IsAbs(spec.GetPath()) {
 		return -1, false, fmt.Errorf("gofer: 挂载源路径须为绝对路径")
 	}
 	w.mu.Lock()
@@ -127,7 +126,7 @@ func (w *Gofer) attachMount(index, total int, spec mountSpec) (int, bool, error)
 	config := &fsgofer.Config{
 		RUID: os.Getuid(), EUID: os.Geteuid(), RGID: os.Getgid(), EGID: os.Getegid(),
 	}
-	if err := config.HostUDS.Set(spec.HostUDS); err != nil {
+	if err := config.HostUDS.Set(spec.HostUds); err != nil {
 		return -1, false, err
 	}
 	if err := config.HostFifo.Set(spec.HostFifo); err != nil {

@@ -1,13 +1,13 @@
 //go:build android && arm64
 
-// runsc 是设备侧测试入口。它在本机监听一条 TCP 管道,经门铃唤起
-// SupervisorService,随后用轻量帧协议通信(1B 类型 + 4B 大端长度 +
-// 载荷);容器语义全在 app 侧,本进程无需 ART 或 libgojni。
+// runsc 是设备侧测试入口。本进程只运行本机 gRPC 服务,经门铃唤起
+// SupervisorService 的 RunscBridge 回拨;容器语义留在 app 侧,
+// 本进程无需 ART 或 libgojni。
 package main
 
 import (
 	"crypto/rand"
-	"encoding/binary"
+	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -17,47 +17,115 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 const (
-	frameToken    = 0x01
-	frameStart    = 0x02
-	frameStdin    = 0x03
-	frameStdinEOF = 0x04
-	frameStdout   = 0x11
-	frameStderr   = 0x12
-	frameExit     = 0x13
-	frameError    = 0x14
+	edgeComponent = "com.github.rosetta.app/com.github.rosetta.workers.SupervisorService"
+	tokenMetadata = "x-rosetta-token"
+	ioBufferBytes = 16 * 1024
 )
 
-const edgeComponent = "com.github.rosetta.app/com.github.rosetta.workers.SupervisorService"
-
-func writeFrame(w io.Writer, kind byte, payload []byte) error {
-	var head [5]byte
-	head[0] = kind
-	binary.BigEndian.PutUint32(head[1:], uint32(len(payload)))
-	if _, err := w.Write(head[:]); err != nil {
-		return err
-	}
-	if len(payload) == 0 {
-		return nil
-	}
-	_, err := w.Write(payload)
-	return err
+type edge struct {
+	runscpb.UnimplementedRunscEdgeServer
+	argv     []string
+	token    string
+	stdin    io.Reader
+	stdout   io.Writer
+	stderr   io.Writer
+	claimed  sync.Once
+	ready    chan struct{}
+	finished chan int
 }
 
-func readFrame(r io.Reader) (byte, []byte, error) {
-	var head [5]byte
-	if _, err := io.ReadFull(r, head[:]); err != nil {
-		return 0, nil, err
+func (e *edge) Attach(stream runscpb.RunscEdge_AttachServer) (err error) {
+	md, _ := metadata.FromIncomingContext(stream.Context())
+	tokens := md.Get(tokenMetadata)
+	if len(tokens) != 1 || subtle.ConstantTimeCompare([]byte(tokens[0]), []byte(e.token)) != 1 {
+		return status.Error(codes.Unauthenticated, "runsc 接入令牌校验失败")
 	}
-	payload := make([]byte, binary.BigEndian.Uint32(head[1:]))
-	if len(payload) > 0 {
-		if _, err := io.ReadFull(r, payload); err != nil {
-			return 0, nil, err
+	accepted := false
+	e.claimed.Do(func() {
+		accepted = true
+		close(e.ready)
+	})
+	if !accepted {
+		return status.Error(codes.AlreadyExists, "runsc 接入会话已被占用")
+	}
+	code := 1
+	defer func() {
+		if err != nil {
+			_, _ = fmt.Fprintf(e.stderr, "runsc 接入流中断: %v\n", err)
+		}
+		e.finished <- code
+	}()
+	if err := stream.Send(&runscpb.DownFrame{Kind: &runscpb.DownFrame_Start{
+		Start: &runscpb.Start{Argv: e.argv},
+	}}); err != nil {
+		return err
+	}
+	go e.sendInput(stream)
+	failed := false
+	for {
+		frame, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		switch payload := frame.Kind.(type) {
+		case *runscpb.UpFrame_Stdout:
+			if err := e.writeOutput(e.stdout, payload.Stdout); err != nil {
+				return err
+			}
+		case *runscpb.UpFrame_Stderr:
+			if err := e.writeOutput(e.stderr, payload.Stderr); err != nil {
+				return err
+			}
+		case *runscpb.UpFrame_Error:
+			if _, err := fmt.Fprintln(e.stderr, payload.Error.Message); err != nil {
+				return err
+			}
+			failed = true
+		case *runscpb.UpFrame_Exit:
+			if failed && payload.Exit.Code == 0 {
+				return status.Error(codes.InvalidArgument, "runsc 错误之后收到成功退出码")
+			}
+			code = int(payload.Exit.Code)
+			return nil
+		default:
+			return status.Error(codes.InvalidArgument, "runsc 收到空的输出消息")
 		}
 	}
-	return head[0], payload, nil
+}
+
+func (e *edge) sendInput(stream runscpb.RunscEdge_AttachServer) {
+	buf := make([]byte, ioBufferBytes)
+	for {
+		n, err := e.stdin.Read(buf)
+		if n > 0 {
+			if sendErr := stream.Send(&runscpb.DownFrame{Kind: &runscpb.DownFrame_Stdin{
+				Stdin: append([]byte(nil), buf[:n]...),
+			}}); sendErr != nil {
+				return
+			}
+		}
+		if err != nil {
+			_ = stream.Send(&runscpb.DownFrame{Kind: &runscpb.DownFrame_StdinEof{StdinEof: true}})
+			return
+		}
+	}
+}
+
+func (e *edge) writeOutput(writer io.Writer, data []byte) error {
+	n, err := writer.Write(data)
+	if err == nil && n != len(data) {
+		return io.ErrShortWrite
+	}
+	return err
 }
 
 func token() (string, error) {
@@ -76,62 +144,6 @@ func ring(port int, token string) error {
 	return cmd.Run()
 }
 
-func serve(conn net.Conn, token string, argv []string) int {
-	defer func() { _ = conn.Close() }()
-	/* 先收 token,再发 Start(argv)。 */
-	kind, payload, err := readFrame(conn)
-	if err != nil || kind != frameToken || string(payload) != token {
-		fmt.Fprintf(os.Stderr, "runsc 接入令牌校验失败\n")
-		return 1
-	}
-	joined := []byte(argv[0])
-	for _, arg := range argv[1:] {
-		joined = append(joined, 0)
-		joined = append(joined, arg...)
-	}
-	if err := writeFrame(conn, frameStart, joined); err != nil {
-		fmt.Fprintf(os.Stderr, "runsc 启动帧失败: %v\n", err)
-		return 1
-	}
-	var closeStdin sync.Once
-	go func() {
-		buf := make([]byte, 16*1024)
-		for {
-			n, err := os.Stdin.Read(buf)
-			if n > 0 {
-				if writeFrame(conn, frameStdin, buf[:n]) != nil {
-					return
-				}
-			}
-			if err != nil {
-				closeStdin.Do(func() { _ = writeFrame(conn, frameStdinEOF, nil) })
-				return
-			}
-		}
-	}()
-	for {
-		kind, payload, err := readFrame(conn)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "runsc 接入流中断: %v\n", err)
-			return 1
-		}
-		switch kind {
-		case frameStdout:
-			_, _ = os.Stdout.Write(payload)
-		case frameStderr:
-			_, _ = os.Stderr.Write(payload)
-		case frameExit:
-			if len(payload) == 4 {
-				return int(int32(binary.BigEndian.Uint32(payload)))
-			}
-			return 1
-		case frameError:
-			fmt.Fprintln(os.Stderr, string(payload))
-			return 1
-		}
-	}
-}
-
 func run() int {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -139,19 +151,21 @@ func run() int {
 		return 1
 	}
 	defer func() { _ = listener.Close() }()
-	port := listener.Addr().(*net.TCPAddr).Port
 	tok, err := token()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "runsc 令牌失败: %v\n", err)
 		return 1
 	}
-	accepted := make(chan net.Conn, 1)
-	go func() {
-		conn, err := listener.Accept()
-		if err == nil {
-			accepted <- conn
-		}
-	}()
+	server := grpc.NewServer()
+	defer server.Stop()
+	session := &edge{
+		argv: os.Args, token: tok, stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
+		ready: make(chan struct{}), finished: make(chan int, 1),
+	}
+	runscpb.RegisterRunscEdgeServer(server, session)
+	serveErrors := make(chan error, 1)
+	go func() { serveErrors <- server.Serve(listener) }()
+	port := listener.Addr().(*net.TCPAddr).Port
 	deadline := time.NewTimer(90 * time.Second)
 	defer deadline.Stop()
 	for {
@@ -159,8 +173,14 @@ func run() int {
 			fmt.Fprintf(os.Stderr, "runsc 门铃失败: %v\n", err)
 		}
 		select {
-		case conn := <-accepted:
-			return serve(conn, tok, os.Args)
+		case <-session.ready:
+			code := <-session.finished
+			// Let Attach return its final status before closing the transport.
+			server.GracefulStop()
+			return code
+		case err := <-serveErrors:
+			fmt.Fprintf(os.Stderr, "runsc 服务终止: %v\n", err)
+			return 1
 		case <-deadline.C:
 			fmt.Fprintln(os.Stderr, "runsc 接入超时")
 			return 1

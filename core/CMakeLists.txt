@@ -30,6 +30,31 @@ add_custom_command(
   VERBATIM)
 add_custom_target(core_go_tools DEPENDS "${GOMOBILE}" "${GOBIND}")
 
+set(BUF "${TOOLS_BIN}/buf")
+set(PROTOC_GEN_GO "${TOOLS_BIN}/protoc-gen-go")
+set(PROTOC_GEN_GO_GRPC "${TOOLS_BIN}/protoc-gen-go-grpc")
+add_custom_command(
+  OUTPUT "${BUF}" "${PROTOC_GEN_GO}" "${PROTOC_GEN_GO_GRPC}"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${TOOLS_BIN}"
+  COMMAND "${CMAKE_COMMAND}" -E env ${GO_ENV}
+          go build -o "${BUF}" github.com/bufbuild/buf/cmd/buf
+  COMMAND "${CMAKE_COMMAND}" -E env ${GO_ENV}
+          go build -o "${PROTOC_GEN_GO}" google.golang.org/protobuf/cmd/protoc-gen-go
+  COMMAND "${CMAKE_COMMAND}" -E env ${GO_ENV}
+          go build -o "${PROTOC_GEN_GO_GRPC}" google.golang.org/grpc/cmd/protoc-gen-go-grpc
+  WORKING_DIRECTORY "${GO_ROOT}"
+  DEPENDS "${GO_ROOT}/go.mod" "${GO_ROOT}/go.sum"
+  VERBATIM)
+add_custom_target(core_proto_tools DEPENDS "${BUF}" "${PROTOC_GEN_GO}" "${PROTOC_GEN_GO_GRPC}")
+add_custom_target(core_proto_gen
+  COMMAND "${CMAKE_COMMAND}" -E env
+          "PATH=${TOOLS_BIN}:$ENV{PATH}"
+          ${GO_ENV}
+          "${BUF}" generate proto --template "${REPO_ROOT}/buf.gen.yaml"
+  WORKING_DIRECTORY "${REPO_ROOT}"
+  DEPENDS core_proto_tools
+  VERBATIM)
+
 if(NOT DEFINED ROSETTA_AAR_DIR)
   message(FATAL_ERROR "core requires a variant-specific ROSETTA_AAR_DIR")
 endif()
@@ -47,6 +72,6 @@ add_custom_target(rosetta_aar
           -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GomobileBind.cmake"
   WORKING_DIRECTORY "${GO_ROOT}"
   BYPRODUCTS "${AAR}" "${SOURCES_JAR}"
-  DEPENDS core_go_tools
+  DEPENDS core_go_tools core_proto_gen
   USES_TERMINAL
   VERBATIM)

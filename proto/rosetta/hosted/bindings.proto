@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package rosetta.hosted;
+
+option go_package = "github.com/LukeXeon/rosetta/core/api/rosetta/hosted;hostedpb";
+option java_package = "com.github.rosetta.proto.hosted";
+option java_multiple_files = true;
+
+message ExecRequest {
+  repeated string argv = 1;
+}
+
+message ExecutorUsageSnapshot {
+  repeated ExecutorUsageEntry executors = 1;
+}
+
+message ExecutorUsageEntry {
+  string worker_id = 1;
+  ExecutorPhase phase = 2;
+}
+
+enum ExecutorPhase {
+  UNSPECIFIED = 0;
+  ACTIVE = 1;
+  CLEANING = 2;
+  IDLE = 3;
+  RETIRING = 4;
+}
+
+message MountBatchRequest {
+  repeated MountSource sources = 1;
+}
+
+message MountSource {
+  string path = 1;
+  bool read_only = 2;
+  string host_uds = 3;
+  string host_fifo = 4;
+}
+
+message MountBatchMetadata {
+  repeated MountMetadata mounts = 1;
+}
+
+message MountMetadata {
+  bool is_file = 1;
+}
+
+// This envelope is only exchanged between Go and Kotlin in the same process.
+// Binder carries metadata unchanged and transports real ParcelFileDescriptors.
+message LocalMountDelivery {
+  bytes metadata = 1;
+  // Separate fields preserve complete handles when a later field is truncated.
+  repeated int32 local_fd = 2 [packed = false];
+}

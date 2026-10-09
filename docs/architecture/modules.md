@@ -9,6 +9,10 @@ flowchart TB
     App["app · UI / 客户端"] --> W["workers · Kotlin/AIDL<br/>Supervisor / WorkerService / 角色"]
     W --> Core["core · Go / gVisor<br/>sentry / gofer"]
     W --> Shim["a64shim · executor<br/>Rust DBT / 执行线程过滤"]
+    Proto["顶层 proto · 单源 schema"] --> JVM[":proto · JVM PB / gRPC 生成"]
+    JVM --> W
+    Proto --> GoPB["core/api · Go PB / gRPC 生成"]
+    GoPB --> Core
     KSP["annotations / ksp<br/>普通Service子类 + 索引 + manifest"] --> W
     Shim --> JNA["UniFFI运行依赖<br/>按executor角色加载"]
 ```
@@ -23,6 +27,7 @@ flowchart TB
 | Go宿主接缝 | core/pkg/hosted/{host,proxy,control}；仅宿主/地址空间代理，不识别组件槽 |
 | 资源与缓存 | core/assets 的Resources/ResourceManager；core/pkg/cache；Sentry为所有者 |
 | 原生导出 | core/bind/roles_android_arm64.go、gomobile/UniFFI重新生成 |
+| 结构协议 | 顶层 proto 定义 gRPC 与必要批量消息；:proto 提供 JVM 生成物，core/api 提供 Go 生成物；不向 gobind 暴露 PB 生成对象 |
 | UI / runsc | 统一Worker列表与WorkerId停止；使用新Supervisor组件路径 |
 
 不为每个角色新建Android模块。库在对应角色初始化时加载；模块依赖不触发Go/Rust初始化。角色专用实现放角色类内，WorkerService只处理共同宿主逻辑。
@@ -48,3 +53,5 @@ SupervisorService 与无参 open 的 WorkerService 均继承 ComponentService，
 KSP 沿用原生成链：通过 manifest.out 指定生成的 AndroidManifest.xml，AGP 合并该贡献文件；组件类与索引保留原 KotlinPoet 输出方式，仅去掉 isolated 功能。RoleFactory 的 SPI 由 AutoService/kapt 生成，既有 processJavaRes 任务直接读取 Kapt.classesDir 中的注册文件；不新增 stageRoleServices 任务、暂存目录或 AGP 内部路径依赖。gomobile 的 AAR/源 Jar 仍按构建变体管理。
 
 角色注册的具体构建/无参定义/Runtime/混淆边界见[Role框架](../workers/roles.md)。Android角色模块使用官方legacy-kapt与既有Google AutoService；不手写SPI配置或角色注册列表。
+
+Protobuf 的源目录、固定工具版本、Go/JVM 输出与必要构建变更见[生成与实施范围](../development/protobuf.md)。RunscBridge 使用 :proto 的 grpc-kotlin 存根和 OkHttp transport；CLI 使用 Go gRPC。它们不改变 Service KSP、SPI 打包或现有 gomobile/UniFFI 变体机制。

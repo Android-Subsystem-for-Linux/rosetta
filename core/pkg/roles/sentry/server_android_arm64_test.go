@@ -5,17 +5,19 @@ package sentry
 import (
 	"errors"
 	"flag"
-	"fmt"
 	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	hostedhost "github.com/LukeXeon/rosetta/core/pkg/hosted/host"
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/proxy"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/boot"
 	"golang.org/x/sys/unix"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 )
 
 // gomobile redirects stdout/stderr to asynchronous logcat pipes during init.
@@ -80,10 +82,10 @@ func TestRejectedStartClosesIncomingStdio(t *testing.T) {
 	}
 }
 
-func TestExecBeforeStartOrInvalidProcessClosesIncomingStdio(t *testing.T) {
+func TestExecBeforeStartOrInvalidRequestClosesIncomingStdio(t *testing.T) {
 	for _, service := range []*Sentry{{}, {runtime: &boot.Runtime{}}} {
 		fds := receivedFDs(t, 3)
-		if _, err := service.Exec("{", int64(fds[0]), int64(fds[1]), int64(fds[2])); err == nil {
+		if _, err := service.Exec([]byte{0xff}, int64(fds[0]), int64(fds[1]), int64(fds[2])); err == nil {
 			t.Fatal("无效 Exec 意外成功")
 		}
 		assertReceivedFDsClosed(t, fds)
@@ -152,24 +154,51 @@ func TestConcurrentStartCreatesOnlyOneGofer(t *testing.T) {
 	}
 }
 
-type mountReply string
+type mountReply []byte
 
-func (reply mountReply) AttachMounts(string) (string, error) { return string(reply), nil }
+func (reply mountReply) AttachMounts([]byte) ([]byte, error) { return []byte(reply), nil }
+
+func encodedMountMetadata(t *testing.T, files ...bool) []byte {
+	t.Helper()
+	metadata := &hostedpb.MountBatchMetadata{}
+	for _, isFile := range files {
+		metadata.Mounts = append(metadata.Mounts, &hostedpb.MountMetadata{IsFile: isFile})
+	}
+	encoded, err := proto.Marshal(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+func encodedMountReply(t *testing.T, fds []int32, metadata []byte) []byte {
+	t.Helper()
+	encoded, err := proto.Marshal(&hostedpb.LocalMountDelivery{Metadata: metadata, LocalFd: fds})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
 
 func TestInvalidMountReplyClosesTransferredFDs(t *testing.T) {
-	service := &Sentry{sources: make([]hostedhost.GoferSource, 2)}
-	for _, shape := range []string{"count", "type", "missing", "duplicate"} {
+	service := &Sentry{sources: make([]*hostedpb.MountSource, 2)}
+	for _, shape := range []string{"count", "metadata", "metadata-count", "negative", "duplicate", "envelope"} {
 		fd := receivedFDs(t, 1)[0]
-		var reply string
+		fds := []int32{int32(fd), int32(fd)}
+		metadata := encodedMountMetadata(t, false, false)
 		switch shape {
 		case "count":
-			reply = fmt.Sprintf(`[{"fd":%d,"isFile":false}]`, fd)
-		case "type":
-			reply = fmt.Sprintf(`[{"fd":%d,"isFile":"invalid"},{}]`, fd)
-		case "missing":
-			reply = fmt.Sprintf(`[{"fd":%d,"isFile":false},{}]`, fd)
-		case "duplicate":
-			reply = fmt.Sprintf(`[{"fd":%d,"isFile":false},{"fd":%d,"isFile":false}]`, fd, fd)
+			fds = fds[:1]
+		case "metadata":
+			metadata = []byte{0xff}
+		case "metadata-count":
+			metadata = encodedMountMetadata(t, false)
+		case "negative":
+			fds[1] = -1
+		}
+		reply := encodedMountReply(t, fds, metadata)
+		if shape == "envelope" {
+			reply = append(reply, 0xff)
 		}
 		if _, err := service.attachMounts(mountReply(reply)); err == nil {
 			t.Errorf("%s 挂载回包未被拒绝", shape)
@@ -178,11 +207,24 @@ func TestInvalidMountReplyClosesTransferredFDs(t *testing.T) {
 	}
 }
 
+func TestTruncatedNextMountFDClosesCompletedTransfer(t *testing.T) {
+	service := &Sentry{sources: make([]*hostedpb.MountSource, 2)}
+	fd := receivedFDs(t, 1)[0]
+	reply := encodedMountReply(t, []int32{int32(fd)}, encodedMountMetadata(t, false, false))
+	// local_fd is unpacked: the first FD is complete before the next field fails.
+	reply = protowire.AppendTag(reply, 2, protowire.VarintType)
+	reply = append(reply, 0x80)
+	if _, err := service.attachMounts(mountReply(reply)); err == nil {
+		t.Error("截断的下一挂载 FD 字段未被拒绝")
+	}
+	assertReceivedFDsClosed(t, []int{fd})
+}
+
 func TestValidMountReplyTransfersOwnershipToStageCaller(t *testing.T) {
-	service := &Sentry{sources: make([]hostedhost.GoferSource, 2)}
+	service := &Sentry{sources: make([]*hostedpb.MountSource, 2)}
 	fds := receivedFDs(t, 2)
 	defer closeFDs(fds)
-	reply := fmt.Sprintf(`[{"fd":%d,"isFile":false},{"fd":%d,"isFile":false}]`, fds[0], fds[1])
+	reply := encodedMountReply(t, []int32{int32(fds[0]), int32(fds[1])}, encodedMountMetadata(t, false, true))
 	mounts, err := service.attachMounts(mountReply(reply))
 	if err != nil || len(mounts) != 2 {
 		t.Fatalf("合法挂载回包失败: %v", err)
@@ -191,8 +233,29 @@ func TestValidMountReplyTransfersOwnershipToStageCaller(t *testing.T) {
 		if mounts[index].FD != fd {
 			t.Fatal("挂载 FD 被替换")
 		}
+		if mounts[index].IsFile != (index == 1) {
+			t.Fatal("挂载 metadata 与 FD 顺序不一致")
+		}
 		if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err != nil {
 			t.Fatalf("合法入向 FD 提前关闭: %v", err)
 		}
+	}
+}
+
+func TestStateSnapshotRemainsStable(t *testing.T) {
+	service := &Sentry{
+		containerID: "snapshot-container", status: "running", exitCode: 7,
+		host: &hostedhost.Host{},
+	}
+	snapshot, err := service.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.mu.Lock()
+	service.status, service.exitCode = "stopped", 9
+	service.mu.Unlock()
+	if snapshot.Status() != "running" || snapshot.ExitCode() != 7 ||
+		snapshot.ContainerID() != "snapshot-container" || snapshot.LogicalCapacity() != 0 {
+		t.Fatal("状态快照跟随实时状态改变或丢失字段")
 	}
 }

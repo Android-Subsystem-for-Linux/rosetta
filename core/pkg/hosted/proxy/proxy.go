@@ -2,7 +2,7 @@
 
 // Package proxy 声明宿主实现的反向绑定接口:
 // binder 对象的 Go 视图(gomobile 反向绑定,双向对象引用)。
-// FD 以 int64 穿越,引导配置类型化;Binder 对象不出 Kotlin 层。
+// 引导 FD 以 int64 穿越,挂载批次携带进程内 FD;Binder 对象不出 Kotlin 层。
 package proxy
 
 // AddressSpaceProxy 是 IExecutor binder 的 Go 视图。
@@ -44,10 +44,9 @@ type ExecutorConfig struct {
 
 // GoferProxy 是 IGofer binder 的 Go 视图。
 type GoferProxy interface {
-	// AttachMounts 按挂载源建立 LISAFS 服务;sourcesJSON 为
-	// [{path,readOnly,hostUDS,hostFifo}],返回 [{fd,isFile}] JSON。
-	// fd 所有权随返回值移交(Kotlin 边界 detachFd)。
-	AttachMounts(sourcesJSON string) (string, error)
+	// AttachMounts 以 MountBatchRequest 批量建立 LISAFS 服务,返回
+	// LocalMountDelivery。进程内 FD 所有权随返回值移交(Kotlin 边界 detachFd)。
+	AttachMounts(request []byte) ([]byte, error)
 }
 
 // SentryHostProxy 是 ISentryHost binder 的 Go 视图。

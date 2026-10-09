@@ -20,6 +20,8 @@ flowchart LR
 | 角色与装载 | 一进程固定角色；重复绑定原引用；不同launch拒绝；Supervisor不装Go/Rust；executor只装自身native运行依赖；没有probe角色/服务 |
 | 新角色抽象 | 只增加Role及AutoService标注的Factory即可发现/启动/停止/恢复；真实Role使用Context，自己的参数/业务适配；无中央枚举/when/联合类型或Room要求；release SPI/混淆与Factory枚举不创建Role、不装native及业务DB可选验证 |
 | AIDL / 身份 | IWorker共同连接/自终止，角色业务专属接口；无自注册、万能命令或管理Binder注入executor；旧身份回调不能操作新实例 |
+| runsc gRPC | token 通过后才占会话/交付 argv；全部现有命令、空参数、空输入 EOF、二进制 stdio/大输出背压、排空后 Exit、错误与断连取消；guest 不读取大输入时断连仍能回收；Service 取消结束会话子任务 |
+| Kotlin ↔ Go | Boot 直接字符串、State 固定快照；Exec argv / 挂载 / ExecutorUsage 同源 PB 批量交付，FFI 调用数不随元素增加；顺序/数量/无效消息、FD 0/重复/缺项/部分交接失败回收；OCI 与 DB JSON 保留 |
 | 协程 / Room | ComponentService.lifecycleScope 为根；WorkerManager 共用父 Job，关闭不取消兄弟任务；销毁取消后代与未完成连接，必要清理完成；runBlocking仅外层且保留父 Job；挂起DAO/事务/Mutex，无锁内Binder/I/O/等待；公共出生快照/容器关系短事务，API26系统SQLite，Room/Go并发锁忙 |
 | 生命周期 | 并发启动、初始化失败、取消、晚到绑定/回调、超时；先释放AUTO_CREATE保活避免死亡后重建旧身份，原Binder死亡才释放组件；Supervisor更替认养、失去sentry级联回收、BOOT_COUNT设备重启 |
 | 关系与stub | sentry/gofer一对一，executor集合；原available池idle上限1；角色/归属/过滤/连接固定；借出归还零Binder/Room；池压力只退役idle |

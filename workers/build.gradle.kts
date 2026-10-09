@@ -76,13 +76,13 @@ tasks.matching { it.name == "kspDebugKotlin" || it.name == "kspReleaseKotlin" }
 dependencies {
     /* core 提供 gomobile 生成的 Java 类和唯一 libgojni.so。 */
     implementation(project(":core"))
+    implementation(project(":proto"))
     implementation(project(":a64shim")) // executor 角色的 rust cdylib 与 uniffi 绑定
     implementation(project(":annotations")) // @RosettaProcess 注解(独立模块)
 
-    ksp(project(":ksp")) // 处理器(子类 + manifest 生成)
-
     // UniFFI uses JNA only when an executor initializes its native binding.
     implementation(variantOf(libs.jna) { artifactType("aar") })
+    implementation(libs.grpc.okhttp)
     implementation(libs.androidx.core)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.kotlinx.coroutines.core)
@@ -91,6 +91,8 @@ dependencies {
     implementation(libs.androidx.sqlite.framework)
     ksp(libs.androidx.room.compiler)
     compileOnly(libs.auto.service.annotations)
+
+    ksp(project(":ksp")) // 处理器(子类 + manifest 生成)
     kapt(libs.auto.service)
 }
 

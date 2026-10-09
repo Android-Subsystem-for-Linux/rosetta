@@ -16,7 +16,10 @@ kotlinpoet = "2.0.0"
 kotlinXmlBuilder = "1.9.3"
 autoService = "1.1.1"
 # codegen 与 runtime 同一版本引用,漂移结构性不可能
+grpc = "1.83.1"
+protobufJava = "4.28.3"
 # grpc-kotlin 版本与 grpc-java 运行时分别固定；构建时验证生成件。
+grpcKotlin = "1.4.3"
 kotlinxCoroutines = "1.8.0"
 kotlinxSerialization = "1.11.0"
 ktorIo = "3.0.3"
@@ -48,6 +51,12 @@ kotlinpoet-ksp = { group = "com.squareup", name = "kotlinpoet-ksp", version.ref 
 kotlin-xml-builder = { group = "org.redundent", name = "kotlin-xml-builder", version.ref = "kotlinXmlBuilder" }
 auto-service-annotations = { group = "com.google.auto.service", name = "auto-service-annotations", version.ref = "autoService" }
 auto-service = { group = "com.google.auto.service", name = "auto-service", version.ref = "autoService" }
+grpc-okhttp = { group = "io.grpc", name = "grpc-okhttp", version.ref = "grpc" }
+grpc-api = { group = "io.grpc", name = "grpc-api", version.ref = "grpc" }
+grpc-stub = { group = "io.grpc", name = "grpc-stub", version.ref = "grpc" }
+grpc-kotlin-stub = { group = "io.grpc", name = "grpc-kotlin-stub", version.ref = "grpcKotlin" }
+grpc-protobuf = { group = "io.grpc", name = "grpc-protobuf", version.ref = "grpc" }
+protobuf-java = { group = "com.google.protobuf", name = "protobuf-java", version.ref = "protobufJava" }
 kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "kotlinxCoroutines" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
 ktor-io = { group = "io.ktor", name = "ktor-io", version.ref = "ktorIo" }
@@ -67,6 +76,7 @@ androidx-core = { group = "androidx.core", name = "core", version.ref = "core" }
 detekt = { id = "dev.detekt", version.ref = "detekt" }
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }
+protobuf = { id = "com.google.protobuf", version = "0.10.0" }
 kotlin-compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }

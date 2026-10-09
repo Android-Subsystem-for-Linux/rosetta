@@ -4,16 +4,17 @@ package boot
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"os"
 	"strings"
 	"testing"
 
+	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	"github.com/LukeXeon/rosetta/core/assets"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
+	"google.golang.org/protobuf/proto"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
@@ -45,34 +46,39 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 		Root:    &specs.Root{Path: root},
 		Mounts:  []specs.Mount{{Type: "bind", Source: filePath, Destination: "/bound-hello"}},
 	}
-	sources := []map[string]any{{"path": root, "readOnly": false}}
+	sources := []*hostedpb.MountSource{{Path: root}}
 	for _, mount := range spec.Mounts {
 		if mount.Type == "bind" {
-			sources = append(sources, map[string]any{"path": mount.Source, "readOnly": mount.Destination != "/bound-hello"})
+			sources = append(sources, &hostedpb.MountSource{Path: mount.Source, ReadOnly: mount.Destination != "/bound-hello"})
 		}
 	}
-	encoded, err := json.Marshal(sources)
+	encoded, err := proto.Marshal(&hostedpb.MountBatchRequest{Sources: sources})
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply, err := service.AttachMounts(string(encoded))
+	reply, err := service.AttachMounts(encoded)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var items []struct {
-		FD     int  `json:"fd"`
-		IsFile bool `json:"isFile"`
+	var delivery hostedpb.LocalMountDelivery
+	decodeErr := proto.Unmarshal(reply, &delivery)
+	for _, fd := range delivery.LocalFd {
+		defer func() { _ = unix.Close(int(fd)) }()
 	}
-	if err := json.Unmarshal([]byte(reply), &items); err != nil {
+	if decodeErr != nil {
+		t.Fatal(decodeErr)
+	}
+	var metadataReply hostedpb.MountBatchMetadata
+	if err := proto.Unmarshal(delivery.Metadata, &metadataReply); err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 2 || items[0].IsFile || !items[1].IsFile {
-		t.Fatalf("gofer mount types: %+v", items)
+	if len(delivery.LocalFd) != 2 || len(metadataReply.Mounts) != 2 ||
+		metadataReply.Mounts[0].GetIsFile() || !metadataReply.Mounts[1].GetIsFile() {
+		t.Fatalf("gofer mount types: %+v", &metadataReply)
 	}
-	mounts := make([]GoferMount, 0, len(items))
-	for _, item := range items {
-		mounts = append(mounts, GoferMount{FD: item.FD, IsFile: item.IsFile})
-		defer func() { _ = unix.Close(item.FD) }()
+	mounts := make([]GoferMount, 0, len(delivery.LocalFd))
+	for index, fd := range delivery.LocalFd {
+		mounts = append(mounts, GoferMount{FD: int(fd), IsFile: metadataReply.Mounts[index].GetIsFile()})
 	}
 	dbFile := t.TempDir() + "/rosetta.db"
 	metadata, err := filemetadata.Open(dbFile, "boot-c")

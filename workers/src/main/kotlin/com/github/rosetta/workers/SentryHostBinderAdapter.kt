@@ -11,13 +11,12 @@ import com.github.rosetta.gobind.proxy.AddressSpaceProxy
 import com.github.rosetta.gobind.proxy.ExecutorConfig
 import com.github.rosetta.gobind.proxy.GoferProxy
 import com.github.rosetta.gobind.proxy.SentryHostProxy
+import com.github.rosetta.proto.hosted.LocalMountDelivery
 import com.github.rosetta.workers.parcel.ExecutorBinding
 import com.github.rosetta.workers.parcel.ExecutorBootstrap
-import com.github.rosetta.workers.parcel.MountSpec
+import com.google.protobuf.ByteString
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
-import org.json.JSONArray
-import org.json.JSONObject
 
 class SentryHostBinderAdapter(
     private val session: ISentryHost,
@@ -107,27 +106,25 @@ class SentryHostBinderAdapter(
     }
 
     private class GoferProxyImpl(private val gofer: IGofer) : GoferProxy {
-        override fun attachMounts(sourcesJson: String): String {
-            val arr = JSONArray(sourcesJson)
-            val specs = (0 until arr.length()).map { i ->
-                val o = arr.getJSONObject(i)
-                MountSpec(
-                    path = o.getString("path"),
-                    readOnly = o.optBoolean("readOnly"),
-                    hostUDS = o.optString("hostUDS", "none"),
-                    hostFifo = o.optString("hostFifo", "none"),
-                )
+        override fun attachMounts(request: ByteArray): ByteArray {
+            val mounts = gofer.attachMounts(request)
+            val detached = mutableListOf<Int>()
+            var delivered = false
+            try {
+                val reply = LocalMountDelivery.newBuilder()
+                    .setMetadata(ByteString.copyFrom(mounts.metadata))
+                mounts.descriptors.forEach { detached += it.detachFd() }
+                val bytes = reply.addAllLocalFd(detached).build().toByteArray()
+                delivered = true
+                return bytes
+            } finally {
+                mounts.descriptors.forEach { runCatching { it.close() } }
+                if (!delivered) {
+                    detached.asSequence().filter { it >= 0 }.distinct().forEach { fd ->
+                        runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
+                    }
+                }
             }
-            val mounts = gofer.attachMounts(specs)
-            val out = JSONArray()
-            mounts.forEach { m ->
-                out.put(
-                    JSONObject()
-                        .put("fd", m.fd.detachFd())
-                        .put("isFile", m.isFile),
-                )
-            }
-            return out.toString()
         }
     }
 }

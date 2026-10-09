@@ -46,14 +46,6 @@ type Host struct {
 	limit   uint64
 }
 
-// GoferSource 是一个文件服务挂载源(根或 bind;对齐 AIDL MountSpec)。
-type GoferSource struct {
-	Path     string `json:"path"`
-	ReadOnly bool   `json:"readOnly"`
-	HostUDS  string `json:"hostUDS"`
-	HostFifo string `json:"hostFifo"`
-}
-
 func New(containerID, cacheRoot, dbFile string, session proxy.SentryHostProxy, resources assets.Resources) (*Host, error) {
 	if resources == nil || containerID == "" || session == nil {
 		return nil, fmt.Errorf("host: container or session missing")

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	"github.com/LukeXeon/rosetta/core/assets"
 	hostedhost "github.com/LukeXeon/rosetta/core/pkg/hosted/host"
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/proxy"
@@ -20,6 +21,7 @@ import (
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
+	"google.golang.org/protobuf/proto"
 	"gvisor.dev/gvisor/pkg/cpuid"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 )
@@ -28,7 +30,7 @@ type Sentry struct {
 	containerID string
 	session     proxy.SentryHostProxy
 	spec        specs.Spec
-	sources     []hostedhost.GoferSource
+	sources     []*hostedpb.MountSource
 	host        *hostedhost.Host
 	platform    *systrap.Systrap
 
@@ -58,11 +60,11 @@ func closeFDs(fds []int) {
 	}
 }
 
-func sources(spec *specs.Spec) ([]hostedhost.GoferSource, error) {
+func sources(spec *specs.Spec) ([]*hostedpb.MountSource, error) {
 	if spec == nil || spec.Root == nil || !filepath.IsAbs(spec.Root.Path) {
 		return nil, fmt.Errorf("sentry: OCI 根路径须为绝对路径")
 	}
-	result := []hostedhost.GoferSource{{Path: spec.Root.Path, ReadOnly: spec.Root.Readonly}}
+	result := []*hostedpb.MountSource{{Path: spec.Root.Path, ReadOnly: spec.Root.Readonly}}
 	for _, mount := range spec.Mounts {
 		if mount.Type != "bind" {
 			continue
@@ -79,10 +81,10 @@ func sources(spec *specs.Spec) ([]hostedhost.GoferSource, error) {
 				readOnly = false
 			}
 		}
-		result = append(result, hostedhost.GoferSource{Path: mount.Source, ReadOnly: readOnly})
+		result = append(result, &hostedpb.MountSource{Path: mount.Source, ReadOnly: readOnly})
 	}
 	for i := range result {
-		result[i].HostUDS = spec.Annotations["dev.gvisor.flag.host-uds"]
+		result[i].HostUds = spec.Annotations["dev.gvisor.flag.host-uds"]
 		result[i].HostFifo = spec.Annotations["dev.gvisor.flag.host-fifo"]
 	}
 	return result, nil
@@ -239,21 +241,19 @@ func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
 
 // attachMounts 把根与 OCI bind 源换成 boot 挂载。
 func (s *Sentry) attachMounts(goferProxy proxy.GoferProxy) ([]boot.GoferMount, error) {
-	sourcesJSON, _ := json.Marshal(s.sources)
-	reply, err := goferProxy.AttachMounts(string(sourcesJSON))
+	request, err := proto.Marshal(&hostedpb.MountBatchRequest{Sources: s.sources})
+	if err != nil {
+		return nil, fmt.Errorf("sentry: gofer 挂载请求: %w", err)
+	}
+	reply, err := goferProxy.AttachMounts(request)
 	if err != nil {
 		return nil, err
 	}
-	var items []struct {
-		FD     *int `json:"fd"`
-		IsFile bool `json:"isFile"`
-	}
-	decodeErr := json.Unmarshal([]byte(reply), &items)
-	fds := make([]int, 0, len(items))
-	for _, item := range items {
-		if item.FD != nil && *item.FD >= 0 {
-			fds = append(fds, *item.FD)
-		}
+	var delivery hostedpb.LocalMountDelivery
+	decodeErr := proto.Unmarshal(reply, &delivery)
+	fds := make([]int, 0, len(delivery.LocalFd))
+	for _, fd := range delivery.LocalFd {
+		fds = append(fds, int(fd))
 	}
 	delivered := false
 	defer func() {
@@ -264,20 +264,27 @@ func (s *Sentry) attachMounts(goferProxy proxy.GoferProxy) ([]boot.GoferMount, e
 	if decodeErr != nil {
 		return nil, fmt.Errorf("sentry: gofer 挂载回包: %w", decodeErr)
 	}
-	if len(items) != len(s.sources) {
-		return nil, fmt.Errorf("sentry: gofer 挂载数量改变: got=%d want=%d", len(items), len(s.sources))
+	if len(fds) != len(s.sources) {
+		return nil, fmt.Errorf("sentry: gofer 挂载 FD 数量改变: got=%d want=%d", len(fds), len(s.sources))
 	}
-	mounts := make([]boot.GoferMount, 0, len(items))
-	seen := make(map[int]struct{}, len(items))
-	for _, item := range items {
-		if item.FD == nil || *item.FD < 0 {
+	var metadata hostedpb.MountBatchMetadata
+	if err := proto.Unmarshal(delivery.Metadata, &metadata); err != nil {
+		return nil, fmt.Errorf("sentry: gofer 挂载 metadata: %w", err)
+	}
+	if len(metadata.Mounts) != len(s.sources) {
+		return nil, fmt.Errorf("sentry: gofer 挂载 metadata 数量改变: got=%d want=%d", len(metadata.Mounts), len(s.sources))
+	}
+	mounts := make([]boot.GoferMount, 0, len(fds))
+	seen := make(map[int]struct{}, len(fds))
+	for index, fd := range fds {
+		if fd < 0 {
 			return nil, fmt.Errorf("sentry: gofer 挂载缺少有效 FD")
 		}
-		if _, duplicate := seen[*item.FD]; duplicate {
+		if _, duplicate := seen[fd]; duplicate {
 			return nil, fmt.Errorf("sentry: gofer 挂载重复移交 FD")
 		}
-		seen[*item.FD] = struct{}{}
-		mount := boot.GoferMount{FD: *item.FD, IsFile: item.IsFile}
+		seen[fd] = struct{}{}
+		mount := boot.GoferMount{FD: fd, IsFile: metadata.Mounts[index].GetIsFile()}
 		mounts = append(mounts, mount)
 	}
 	delivered = true
@@ -329,21 +336,33 @@ func (s *Sentry) Signal(signo int64, all bool) error {
 	return runtime.Signal(int32(signo), all)
 }
 
+// StateSnapshot 是一次状态查询的只读结果,不引用可变运行状态。
+type StateSnapshot struct {
+	status          string
+	exitCode        int64
+	containerID     string
+	logicalCapacity int64
+}
+
+func (s *StateSnapshot) Status() string         { return s.status }
+func (s *StateSnapshot) ExitCode() int64        { return s.exitCode }
+func (s *StateSnapshot) ContainerID() string    { return s.containerID }
+func (s *StateSnapshot) LogicalCapacity() int64 { return s.logicalCapacity }
+
 // State 回报内核侧真相;containerId is the cache/kernel partition
 // (认养时校验回报身份与台账一致,识破占用槽位的陈旧进程)。
-func (s *Sentry) State() (string, error) {
+func (s *Sentry) State() (*StateSnapshot, error) {
 	s.mu.Lock()
 	status, code := s.status, s.exitCode
 	s.mu.Unlock()
-	out, _ := json.Marshal(map[string]any{
-		"status": status, "exitCode": code,
-		"containerId": s.containerID, "logicalCapacity": s.host.LogicalCapacity(),
-	})
-	return string(out), nil
+	return &StateSnapshot{
+		status: status, exitCode: int64(code),
+		containerID: s.containerID, logicalCapacity: int64(s.host.LogicalCapacity()),
+	}, nil
 }
 
 // Exec 在容器内起新进程;退出经监听者通知(不阻塞调用方)。
-func (s *Sentry) Exec(processJSON string, stdinFD, stdoutFD, stderrFD int64) (*ExecSession, error) {
+func (s *Sentry) Exec(encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecSession, error) {
 	stdio := []int{int(stdinFD), int(stdoutFD), int(stderrFD)}
 	waitOwnsFDs := false
 	defer func() {
@@ -355,9 +374,13 @@ func (s *Sentry) Exec(processJSON string, stdinFD, stdoutFD, stderrFD int64) (*E
 	if err != nil {
 		return nil, err
 	}
-	var process specs.Process
-	if err := json.Unmarshal([]byte(processJSON), &process); err != nil {
+	var request hostedpb.ExecRequest
+	if err := proto.Unmarshal(encoded, &request); err != nil {
 		return nil, err
+	}
+	process := specs.Process{
+		User: specs.User{UID: 0, GID: 0},
+		Args: request.Argv, Env: []string{"PATH=/bin"}, Cwd: "/",
 	}
 	handle, err := runtime.ExecStart(&process, [3]int{stdio[0], stdio[1], stdio[2]})
 	if err != nil {
@@ -472,7 +495,7 @@ func (s *Sentry) TrimIdleExecutors() {
 }
 
 // ExecutorUsage is queried only for management snapshots, not on borrow/return.
-func (s *Sentry) ExecutorUsage() string {
+func (s *Sentry) ExecutorUsage() ([]byte, error) {
 	s.mu.Lock()
 	p := s.platform
 	s.mu.Unlock()
@@ -480,6 +503,26 @@ func (s *Sentry) ExecutorUsage() string {
 	if p != nil {
 		values = p.HostedExecutorUsage()
 	}
-	bytes, _ := json.Marshal(values)
-	return string(bytes)
+	snapshot := &hostedpb.ExecutorUsageSnapshot{
+		Executors: make([]*hostedpb.ExecutorUsageEntry, 0, len(values)),
+	}
+	for workerID, phase := range values {
+		var value hostedpb.ExecutorPhase
+		switch phase {
+		case "ACTIVE":
+			value = hostedpb.ExecutorPhase_ACTIVE
+		case "CLEANING":
+			value = hostedpb.ExecutorPhase_CLEANING
+		case "IDLE":
+			value = hostedpb.ExecutorPhase_IDLE
+		case "RETIRING":
+			value = hostedpb.ExecutorPhase_RETIRING
+		default:
+			return nil, fmt.Errorf("sentry: executor %q 的状态无效: %q", workerID, phase)
+		}
+		snapshot.Executors = append(snapshot.Executors, &hostedpb.ExecutorUsageEntry{
+			WorkerId: workerID, Phase: value,
+		})
+	}
+	return proto.Marshal(snapshot)
 }

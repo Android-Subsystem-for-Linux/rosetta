@@ -23,7 +23,7 @@ flowchart TB
 | WorkerManager | 共同生命周期和组件池；持有各 Worker 的原管理连接；角色初始化通过类型明确的调用者动作注入 |
 | 每容器运行引用 | 一个 sentry；gofer 单个可空引用；executor 确有多个实例，使用集合 |
 | RosettaDatabase / WorkerDao | Supervisor公共出生/参数快照与容器关系的原子预留、条件状态更新和FK删除 |
-| RunscBridge | TCP/stdio 桥接，消费容器/Worker API |
+| RunscBridge | [gRPC 双向流](../ipc/runsc-grpc.md)与 stdio 桥接；在 Supervisor 内回拨 CLI，消费既有容器/Worker API |
 
 WorkerManager/Service通过RoleFactoryRegistry查询已缓存Factory，创建一个带Context的Role。框架不强制数据库接口，业务Role可按需要自行使用DB，公共出生/快照由Supervisor的WorkerStore保存。新增角色不复制manager、ServiceConnection、死亡等待或公共存储算法。Supervisor 不加载 Go/a64shim，不执行内存探测。
 
@@ -62,6 +62,8 @@ flowchart TB
 ```
 
 Coordinator、子绑定组与单条 ServiceBinding 需要独立关闭自己的工作，因此持有显式挂到父 Job 的子 Job；不建立游离根。不同 Android 进程通过原 Binder 管理生命周期，各自的协程树不能跨进程共享 Job。
+
+RunscBridge 会话与 stdio 泵也属于这棵树。流关闭或取消时关闭管道并执行本次命令的既有清理，不建立独立 RunscEdgeService 或脱离 Service 的会话根。
 
 ON_DESTROY 会取消 lifecycleScope。Service 在交给基类销毁前，以 UNDISPATCHED 进入有界清理段，再用 withContext(NonCancellable + Dispatchers.IO) 执行解绑、关闭和终结。清理与错误处理都在块内完成，不依赖切回已取消父上下文之后的代码；主线程不运行原生/数据库关闭，也不通过 launch(NonCancellable) 建立脱离父树的任务。[Lifecycle scope](https://developer.android.com/reference/androidx/lifecycle/LifecycleOwnerKt)、[取消时清理](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-non-cancellable/)
 

@@ -9,6 +9,7 @@ plugins {
     alias(libs.plugins.kotlin.compose.compiler) apply false
     alias(libs.plugins.kotlin.serialization) apply false
     alias(libs.plugins.ksp) apply false
+    alias(libs.plugins.protobuf) apply false
 }
 
 val ktlint = configurations.create("ktlint") {
@@ -84,6 +85,7 @@ tasks.register("qualityCheck") {
         ":app:lintDebug",
         ":workers:lintDebug",
         ":core:lintDebug",
+        ":proto:lintDebug",
         ":a64shim:lintDebug",
         ":tests:dbt_fgs_probe:lintDebug",
     )

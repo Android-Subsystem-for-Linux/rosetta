@@ -5,19 +5,18 @@ import android.os.ParcelFileDescriptor
 import android.os.Parcelable
 import com.github.rosetta.gobind.bind.Bind
 import com.github.rosetta.gobind.gofer.Gofer_ as NativeGofer
-import com.github.rosetta.workers.parcel.MountResult
-import com.github.rosetta.workers.parcel.MountSpec
+import com.github.rosetta.proto.hosted.LocalMountDelivery
+import com.github.rosetta.workers.parcel.MountDelivery
 import com.github.rosetta.workers.parcel.RoleKey
 import com.github.rosetta.workers.parcel.WorkerId
 import com.google.auto.service.AutoService
+import com.google.protobuf.InvalidProtocolBufferException
 import go.Seq
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.Serializable
-import org.json.JSONArray
-import org.json.JSONObject
 
 class GoferRole(arguments: Arguments, environment: WorkerEnvironment) :
     Role<GoferRole.Arguments, IGofer>(arguments, environment) {
@@ -45,45 +44,66 @@ class GoferRole(arguments: Arguments, environment: WorkerEnvironment) :
         if (initialized.get()) runCatching { ready.await() }.getOrNull()?.stop()
     }
 
-    override val endpoint: IGofer = object : IGofer.Stub() {
-        override fun attachMounts(sources: MutableList<MountSpec>): Array<MountResult> =
-            fromBinder {
-                check(initialized.compareAndSet(false, true)) { "Mounts already delivered" }
-                var created: NativeGofer? = null
-                runCatching {
-                    check(!closing.get()) { "Gofer is stopping" }
-                    Seq.setContext(applicationContext)
-                    val runtime = Bind.goferBoot()
-                    created = runtime
-                    check(!closing.get()) { "Gofer stopped during initialization" }
-                    ready.complete(runtime)
-                    scope.launch {
-                        runtime.waitDone()
-                        environment.terminate()
-                    }
-                    val params = JSONArray().also { array ->
-                        sources.forEach { source ->
-                            array.put(
-                                JSONObject().put("path", source.path)
-                                    .put("readOnly", source.readOnly)
-                                    .put("hostUDS", source.hostUDS)
-                                    .put("hostFifo", source.hostFifo),
-                            )
-                        }
-                    }
-                    val reply = JSONArray(runtime.attachMounts(params.toString()))
-                    // Binder duplicates these FDs while marshalling the reply.
-                    Array(reply.length()) { index ->
-                        val value = reply.getJSONObject(index)
-                        MountResult(
-                            ParcelFileDescriptor.adoptFd(value.getInt("fd")),
-                            value.getBoolean("isFile"),
-                        )
-                    }
-                }.onFailure { error ->
-                    ready.completeExceptionally(error)
-                    runCatching { created?.stop() }
-                }.getOrThrow()
+    private fun mountDelivery(bytes: ByteArray): MountDelivery {
+        val reply = try {
+            LocalMountDelivery.parseFrom(bytes)
+        } catch (error: InvalidProtocolBufferException) {
+            closeLocalFDs((error.unfinishedMessage as? LocalMountDelivery)?.localFdList.orEmpty())
+            throw error
+        }
+        val unadopted = reply.localFdList.filter { it >= 0 }.toMutableSet()
+        val descriptors = mutableListOf<ParcelFileDescriptor>()
+        var delivered = false
+        try {
+            require(reply.localFdCount in 1..MAX_MOUNTS) { "Invalid mount descriptor count" }
+            require(reply.localFdList.all { it >= 0 }) { "Invalid mount descriptor" }
+            require(unadopted.size == reply.localFdCount) { "Duplicate mount descriptor" }
+            reply.localFdList.forEach { fd ->
+                descriptors += ParcelFileDescriptor.adoptFd(fd)
+                unadopted.remove(fd)
             }
+            // Binder closes the sending PFDs after writing its return value to the Parcel.
+            val delivery = MountDelivery(reply.metadata.toByteArray(), descriptors.toTypedArray())
+            delivered = true
+            return delivery
+        } finally {
+            if (!delivered) {
+                descriptors.forEach { runCatching { it.close() } }
+                closeLocalFDs(unadopted)
+            }
+        }
+    }
+
+    private fun closeLocalFDs(fds: Collection<Int>) {
+        fds.asSequence().filter { it >= 0 }.distinct().forEach { fd ->
+            runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
+        }
+    }
+
+    override val endpoint: IGofer = object : IGofer.Stub() {
+        override fun attachMounts(request: ByteArray): MountDelivery = fromBinder {
+            check(initialized.compareAndSet(false, true)) { "Mounts already delivered" }
+            var created: NativeGofer? = null
+            runCatching {
+                check(!closing.get()) { "Gofer is stopping" }
+                Seq.setContext(applicationContext)
+                val runtime = Bind.goferBoot()
+                created = runtime
+                check(!closing.get()) { "Gofer stopped during initialization" }
+                ready.complete(runtime)
+                scope.launch {
+                    runtime.waitDone()
+                    environment.terminate()
+                }
+                mountDelivery(runtime.attachMounts(request))
+            }.onFailure { error ->
+                ready.completeExceptionally(error)
+                runCatching { created?.stop() }
+            }.getOrThrow()
+        }
+    }
+
+    private companion object {
+        const val MAX_MOUNTS = 256
     }
 }

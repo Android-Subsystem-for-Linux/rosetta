@@ -6,6 +6,9 @@ import android.os.Parcelable
 import android.util.Log
 import com.github.rosetta.gobind.bind.Bind
 import com.github.rosetta.gobind.sentry.Sentry_ as NativeSentry
+import com.github.rosetta.proto.hosted.ExecRequest
+import com.github.rosetta.proto.hosted.ExecutorPhase
+import com.github.rosetta.proto.hosted.ExecutorUsageSnapshot
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ExecutorUsage
 import com.github.rosetta.workers.parcel.RoleKey
@@ -20,8 +23,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.Serializable
-import org.json.JSONArray
-import org.json.JSONObject
 
 class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     Role<SentryRole.Arguments, ISentry>(arguments, environment) {
@@ -71,15 +72,15 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
     )
 
     private fun stateOf(runtime: NativeSentry): SentryState {
-        val value = JSONObject(runtime.state())
-        val state = when (value.getString("status")) {
+        val value = runtime.state()
+        val state = when (value.status()) {
             "created" -> ContainerInfo.STATE_CREATED
             "running" -> ContainerInfo.STATE_RUNNING
             "paused" -> ContainerInfo.STATE_PAUSED
             "stopped" -> ContainerInfo.STATE_STOPPED
             else -> ContainerInfo.STATE_CREATING
         }
-        return SentryState(state, value.getInt("exitCode"), value.getLong("logicalCapacity"))
+        return SentryState(state, value.exitCode().toInt(), value.logicalCapacity())
     }
 
     private fun requireNative(): NativeSentry =
@@ -96,13 +97,13 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
                 runCatching {
                     check(!closing.get()) { "Sentry is stopping" }
                     Seq.setContext(applicationContext)
-                    val params = JSONObject()
-                        .put("containerId", arguments.containerId)
-                        .put("specJson", arguments.specJson)
-                        .put("cacheRoot", resources.cacheRoot)
-                        .put("dbFile", resources.dbFile)
-                        .toString()
-                    val runtime = Bind.sentryBoot(params, adapter(host))
+                    val runtime = Bind.sentryBoot(
+                        arguments.containerId,
+                        resources.cacheRoot,
+                        resources.dbFile,
+                        arguments.specJson,
+                        adapter(host),
+                    )
                     created = runtime
                     check(!closing.get()) { "Sentry stopped during initialization" }
                     native = runtime
@@ -126,10 +127,21 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         }
 
         override fun children(): SentryChildren = fromBinder {
-            val values = JSONObject(requireNative().executorUsage())
+            val values = ExecutorUsageSnapshot.parseFrom(requireNative().executorUsage())
             children.snapshot(
-                values.keys().asSequence().associateWith {
-                    ExecutorUsage.valueOf(values.getString(it))
+                values.executorsList.associate { entry ->
+                    entry.workerId to when (requireNotNull(entry.phase)) {
+                        ExecutorPhase.ACTIVE -> ExecutorUsage.ACTIVE
+
+                        ExecutorPhase.CLEANING -> ExecutorUsage.CLEANING
+
+                        ExecutorPhase.IDLE -> ExecutorUsage.IDLE
+
+                        ExecutorPhase.RETIRING -> ExecutorUsage.RETIRING
+
+                        ExecutorPhase.UNSPECIFIED, ExecutorPhase.UNRECOGNIZED ->
+                            error("Unknown executor phase: ${entry.phaseValue}")
+                    }
                 },
             )
         }
@@ -155,12 +167,9 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
 
         override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =
             fromBinder {
-                val params = JSONObject()
-                    .put("user", JSONObject().put("uid", 0).put("gid", 0))
-                    .put("args", JSONArray(argv.toList()))
-                    .put("env", JSONArray(listOf("PATH=/bin")))
-                    .put("cwd", "/")
-                    .toString()
+                val params = ExecRequest.newBuilder().addAllArgv(
+                    argv.asList(),
+                ).build().toByteArray()
                 val session = requireNative().exec(
                     params,
                     fdOf(stdio, 0),

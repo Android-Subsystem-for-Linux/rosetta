@@ -18,8 +18,9 @@ flowchart LR
 | 契约 | [RoleFactory](../workers/roles.md)、[AIDL](../ipc/binder.md)、[出生记录](../storage/database.md#worker-出生记录)保持类型明确；未知资源或宿主信息缺口先裁定 |
 | 公共生命周期 | [管理链](../workers/management.md)与[恢复/回收](../workers/lifecycle.md)覆盖并发、绑定失败、取消、晚到回调和死亡；仅确认原实例终结后释放组件 |
 | 原生接入 | [直接 memfd](../runtime/memory.md)、[线程过滤](../architecture/security.md)、[原协议](../dbt/systrap.md)按所有权与失败路径检查；过滤安装失败返回真实错误 |
+| CLI / 绑定 | [RunscBridge gRPC](../ipc/runsc-grpc.md)、[直接类型与批量 PB](../ipc/native-bindings.md)；协议源只在顶层 proto，OCI/数据库 JSON 保留；[具体实施范围](protobuf.md) |
 | 宿主与元数据 | [hostcompat](../compatibility/host.md)集中兼容；[可选元数据钩子](../storage/metadata/extension.md)保留 nil 上游路径和真实 I/O 错误 |
-| 构建与清理 | 重新生成 Room/AIDL/gomobile/UniFFI/KSP/manifest；KSP 保留原 manifest.out 生成链，SPI 使用标准 AutoService/kapt 打包；冷构建不依赖旧输出；[qualityCheck](quality.md)零手写源码与 Gradle 编译警告 |
+| 构建与清理 | 重新生成 Proto/gRPC、Room/AIDL/gomobile/UniFFI/KSP/manifest；KSP 保留原 manifest.out 生成链，SPI 使用标准 AutoService/kapt 打包；冷构建不依赖旧输出；[qualityCheck](quality.md)零手写源码与 Gradle 编译警告 |
 | 最终验证 | 绑定确切源码/APK/库/ELF、系统和原始输入，执行[验收](validation.md)；至少229/255、历史原231与上一冻结通过集合逐项对照 |
 
 开发阶段允许编译与定点诊断，完整 baseline 在整体改造完成后统一运行。gVisor 最小接入单独提交，区分必要 AMS/DBT 接缝、元数据钩子与宿主兼容；不因普通 UID 或 memfd 重构扩展上游协议。原生效果保留在既定 Rust 边界，Go mobile 已有 API 沿用上游，AndroidGoLab/ndk 只补充缺失 NDK 能力。
@@ -30,6 +31,8 @@ flowchart LR
 
 | 必须删除 / 替换 | 目标 |
 |---|---|
+| runsc 自定义帧常量/读写/NUL argv；独立 RunscEdgeService/Gateway 或旧 spawn/registry 协议 | 当前 Supervisor 内 RunscBridge + CLI 的 RunscEdge.Attach 双向 gRPC，不恢复旧管理链 |
+| Boot JSON 外壳、State JSON、临时 exec Process JSON、挂载 JSON/MountSpec/MountResult、ExecutorUsage JSON | Boot/State 直接类型；集合单源 PB，MountDelivery 仅 bytes + PFD；保留 OCI/DB/CLI 展示 JSON |
 | processes/、com.github.rosetta.processes；旧settings/Gradle/import/Manifest/runsc引用和构建输出 | workers/、com.github.rosetta.workers；冷生成 |
 | SystemService/SandboxService、SystemManager/SandboxManager、两组ServiceGroup | 一个WorkerService/WorkerManager/WorkerServiceGroup，统一普通组件池 |
 | SystemId/SandboxId、SystemLaunch/SandboxLaunch、SystemRole/SandboxRole、SystemInfo/SandboxInfo | WorkerId/WorkerLaunch、类型明确的角色/endpoint和WorkerInfo |

@@ -1,0 +1,121 @@
+# Kotlin ↔ Go 参数边界
+
+[文档目录](../README.md) · [Binder](binder.md) · [生成与实施](../development/protobuf.md)
+
+**普通调用直接传明确类型；只有 gomobile 无法直接表达的集合才使用批量 Protobuf。OCI 输入、数据库参数持久化继续使用 JSON。**
+
+```mermaid
+flowchart TB
+    Call[跨 Kotlin / Go 边界] --> Scalar[标量 / 固定小对象]
+    Scalar --> Direct[gomobile 明确参数 / 快照对象]
+    Call --> Batch[argv / 挂载批次 / executor 使用快照]
+    Batch --> PB[顶层 proto 单一源<br/>一次 ByteArray 批量交付]
+    Call --> Domain[OCI 输入 / DB 参数持久化]
+    Domain --> JSON[原 JSON 字符串 / kotlinx.serialization]
+```
+
+锁定的 gomobile 支持标量、`[]byte`、已绑定包中的命名对象指针和接口；不支持 `[]string`、结构切片、整数切片或 map。对象字段逐个 getter 会跨 JNI；集合不采用 `Len/Get` 逐项取值。PB 生成类型不直接暴露给 gobind。
+
+## 直接类型化的方法
+
+### SentryBoot
+
+| 参数 | Go 类型 / Kotlin 类型 | 含义 |
+|---|---|---|
+| containerID | string / String | 容器与缓存分区身份 |
+| cacheRoot | string / String | 既有缓存根路径 |
+| dbFile | string / String | 既有共享数据库路径 |
+| specJSON | string / String | 原始 OCI 配置；保留 JSON |
+| session | proxy.SentryHostProxy / 生成接口 | 本容器宿主回调对象 |
+| 返回结果 | *sentry.Sentry，error / 生成对象，异常 | 已创建的 Go 角色对象 |
+
+一次调用传入以上参数，不再包一层 JSON 或 PB。
+
+### Sentry.State
+
+无参数，返回 `*StateSnapshot, error`。快照只暴露读取方法，不提供 setter；以下字段保持现有含义。
+
+| 读取方法 | Go 类型 / Kotlin 类型 | 含义 |
+|---|---|---|
+| Status() | string / String | created、running、paused、stopped；沿用现有状态映射 |
+| ExitCode() | int64 / Long | guest 退出码 |
+| ContainerID() | string / String | 固定容器身份 |
+| LogicalCapacity() | int64 / Long | 非负 guest 窗口容量 |
+
+一次 State 生成独立快照；status/exitCode 在同一锁内取得，容量沿用现有宿主查询。Kotlin 的固定数量读取只读此快照，不重新读取实时状态；随后构造现有 SentryState，AIDL 不变。
+
+ExecutorConfig 与 Kotlin ↔ Rust 的 UniFFI Bootstrap 已直接类型化，继续使用原契约。
+
+## 批量方法
+
+唯一源文件为顶层 `proto/rosetta/hosted/bindings.proto`。生成的 Go/JVM 类型定义字段，业务不再另写 JSON 键或镜像 DTO。
+
+| 方法 | 参数 | 返回结果 | 调用方向 |
+|---|---|---|---|
+| Sentry.Exec | request：`[]byte`，编码 ExecRequest；stdinFD/stdoutFD/stderrFD：各 int64 | *ExecSession，error | sentry Kotlin → Go |
+| Sentry.ExecutorUsage | 无 | `[]byte`，编码 ExecutorUsageSnapshot；error | sentry Kotlin → Go |
+| GoferProxy.AttachMounts | request：`[]byte`，编码 MountBatchRequest | `[]byte`，编码 LocalMountDelivery；error | sentry Go → Kotlin 回调 |
+| Gofer.AttachMounts | request：`[]byte`，编码 MountBatchRequest | `[]byte`，编码 LocalMountDelivery；error | gofer Kotlin → Go |
+
+`[]byte` 在 Kotlin 对应 ByteArray，不保证零拷贝。参数仅在同步调用期间借用，Go 如需跨调用保留必须复制。PB 解析/编码失败通过现有 error → 异常通路传播，不返回假成功或忽略编码错误。
+
+### Exec 与使用快照字段
+
+| 消息 | 字段 | Protobuf 类型 | 含义 |
+|---|---|---|---|
+| ExecRequest | argv | repeated string | 已有 exec 参数列表，顺序不变 |
+| ExecutorUsageSnapshot | executors | repeated ExecutorUsageEntry | 一次管理快照；空列表合法 |
+| ExecutorUsageEntry | worker_id | string | 既有 executor WorkerId |
+| ExecutorUsageEntry | phase | ExecutorPhase enum | ACTIVE、CLEANING、IDLE、RETIRING；UNSPECIFIED/未知值报错 |
+
+Exec 的 root 用户、`PATH=/bin` 和 cwd `/` 在 Go 中直接构造为现有 OCI Process，不把 argv 临时包装成 OCI JSON，不扩大 exec 的可配置字段。外层 `ISentry.exec(String[], PFD[])` 不变。使用快照只在角色边界转换，systrap 内部 map 与状态机不变，不增加借出/归还的 RPC 或 SQL。
+
+### 挂载字段与 Binder 交付
+
+| 消息 | 字段 | Protobuf 类型 | 含义 |
+|---|---|---|---|
+| MountBatchRequest | sources | repeated MountSource | 按既有根与 OCI bind 源的顺序，一次交付 |
+| MountSource | path | string | 宿主源绝对路径 |
+| MountSource | read_only | bool | 既有只读配置 |
+| MountSource | host_uds | string | 既有宿主 Unix socket 策略 |
+| MountSource | host_fifo | string | 既有宿主 FIFO 策略 |
+| MountBatchMetadata | mounts | repeated MountMetadata | 与 sources 和 FD 列表按位置一一对应 |
+| MountMetadata | is_file | bool | 既有 GoferMount.IsFile |
+| LocalMountDelivery | metadata | bytes | MountBatchMetadata 的原始编码；Kotlin 原样转交 |
+| LocalMountDelivery | local_fd | repeated int32 | 当前进程内的 FD 数字；仅用于该进程 Kotlin ↔ Go 交接 |
+
+```mermaid
+sequenceDiagram
+    participant SG as Sentry Go
+    participant SK as Sentry Kotlin
+    participant GK as Gofer Kotlin
+    participant GG as Gofer Go
+    SG->>SK: MountBatchRequest bytes
+    SK->>GK: Binder attachMounts(request bytes)
+    GK->>GG: 同一 request bytes
+    GG->>GG: 解请求，批量建立原 LISAFS 文件源
+    GG-->>GK: LocalMountDelivery bytes
+    GK->>GK: 仅解 envelope，adopt 本进程 FD
+    GK-->>SK: Binder：metadata bytes + PFD[]
+    SK->>SK: detach 接收 FD，编码本进程 LocalMountDelivery
+    SK-->>SG: LocalMountDelivery bytes
+    SG->>SG: 解 metadata，交给原挂载调用者
+```
+
+这里 envelope 指 LocalMountDelivery 这个传输消息，不是新增 RPC。它的 metadata 是 bytes，Kotlin 不递归解析业务字段。挂载批次两侧各一次 FFI，调用数不随挂载数量增长。
+
+**IGofer 的目标签名为 `attachMounts(in byte[] request) → MountDelivery`。** MountDelivery 是只承载 `metadata: ByteArray` 和 `descriptors: Array<ParcelFileDescriptor>` 的 Parcelable；替换 MountSpec/MountResult，不再手写一套挂载业务字段。Binder 真实传递 FD，不传 LocalMountDelivery 或原进程 FD 数字。
+
+保留 1…256 个源的限制、原序交付与失败回收。源数、metadata 数和 FD 数必须一致，FD 非负且不重复；FD 0 合法，缺项通过数量检查识别。Go 接管本进程 FD 后先建立失败清理，再解析业务 metadata；adopt/detach 或解析失败回收已接管的全部 FD，重复 FD 只关闭一次。成功后所有权交给原挂载调用者；Binder 返回值仍在完成 parcel 写入后关闭发送端 PFD。LISAFS wire 不变。
+
+local_fd 使用非 packed 编码，后续字段截断时仍可回收已完整解出的 FD；不承诺从任意损坏字节恢复无法解析的句柄，也不增加手写 PB 解析器。
+
+## JSON 保留边界
+
+| 场景 | 目标 |
+|---|---|
+| config.json / ContainerParams.specJson / SentryRole.Arguments.specJson | OCI 配置输入，原始 JSON 字符串到 Go 解析 |
+| RoleFactory KSerializer / WorkerStore.arguments_json / 容器 spec_json | 数据库参数持久化，继续 kotlinx.serialization JSON；不改变 Room schema |
+| runsc workers 的 stdout | CLI 展示文本，原样经 gRPC bytes 输出 |
+
+不把第三方 gVisor 的 OCI、日志或内部实现 JSON 纳入批量替换；不因检索到 serde_json 依赖而修改 Rust。

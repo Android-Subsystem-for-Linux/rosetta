@@ -49,6 +49,7 @@ flowchart LR
 | 领域 | 约束与详细契约 |
 |---|---|
 | 管理与存储 | Supervisor 保存固定出生快照，使用挂起管理链；Role 按业务选择 DB。[管理与身份](../workers/management.md)、[公共表结构](../storage/database.md) |
+| CLI 与绑定 | RunscBridge 回拨 CLI 的 gRPC 双向流；普通 Kotlin ↔ Go 调用直接类型化，受 gomobile 集合限制的批次使用顶层 proto。OCI 输入与 DB 参数持久化保留 JSON。[gRPC](../ipc/runsc-grpc.md)、[参数与 FD](../ipc/native-bindings.md)、[生成与实施范围](../development/protobuf.md) |
 | 安全 | 接受同 UID 权限共享与隔离下降；仅执行线程安装轻量 seccomp，性能冲突时减弱或取消。guest syscall 交给 gVisor，无新增逐访存范围检查。[安全模型](security.md) |
 | 内存 | 直接 memfd，失败返回错误；缓存 Store 内容封印，Load 返回已有 FD 与长度。[内存文件](../runtime/memory.md)、[缓存 FD](../storage/cache/fd.md) |
 | 原生协议 | systrap 消息、寄存器、Context、队列、futex 与映射顺序保持上游；同一 ExecutorControl 提供 Tgkill、DeliverMappingFd、CacheUpdated。[systrap](../dbt/systrap.md)、[控制接口](../ipc/executor-control.md) |
@@ -62,3 +63,18 @@ flowchart LR
 部署卸载重装、空库创建，无迁移。TTY 降级暂不做，48TiB MapFixed 不支持，实验 io_uring/nftables 关闭；arm64 优先，x64 工作量另获授权。
 
 本页是架构 review 的统一入口；专题定义具体参数、表结构与算法。架构调整先 review，未知信息缺口不能自动视为授权；资源供给冲突必须先报告确认，不能作为其他重构的顺带变更。内核/systrap 扩展先核实用户态方案，确有必要再取得明确授权。
+
+## Protobuf / gRPC review
+
+```mermaid
+flowchart LR
+    CLI[runsc CLI · gRPC server] <-->|Attach 双向流| Bridge[Supervisor · RunscBridge]
+    Bridge --> API[既有容器 / Worker API]
+    API --> Role[Kotlin 角色]
+    Role <-->|标量 / 固定快照直接传递| Go[Go 角色]
+    Role <-->|集合：同源 PB 批量 bytes| Go
+```
+
+review 包括两项契约：[RunscEdge.Attach](../ipc/runsc-grpc.md)恢复历史流方向；[原生边界](../ipc/native-bindings.md)删除多余 JSON。挂载另外明确调整 IGofer 为 PB 请求 bytes、返回 metadata bytes + PFD[]，让 Kotlin 只交接 FD，不重复解析业务字段。Boot/State 不使用 PB，Exec/挂载/使用快照才使用 PB。
+
+必要的 :proto、Buf、Gradle/CMake 与依赖恢复逐文件列在[实施范围](../development/protobuf.md#明确修改范围)；不改 KSP/AutoService 生成链、角色与数据库模型、资源来源、systrap/LISAFS 或 D-Bus/cache。review 前不实施、不运行 baseline。

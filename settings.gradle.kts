@@ -28,6 +28,7 @@ dependencyResolutionManagement {
 rootProject.name = "rosetta"
 include(":app")
 include(":core")
+include(":proto")
 include(":workers")
 include(":ksp")
 include(":annotations")
