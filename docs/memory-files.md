@@ -1,43 +1,45 @@
-# 共享 FD 与内存文件
+# 内存文件与 FD
 
-[异常残留方案 review](memory-file-cleanup-review.md) · [一次性probe](startup-memory.md) · [映射FD](mapping-fd.md) · [缓存FD](cache-fd.md)
+[缓存 FD](cache-fd.md) · [映射交付](mapping-fd.md) · [安全](executor-security.md) · [清理范围](cleanup-files.md)
 
-**仅需要跨 isolated 的动态内存文件采用探测选择；其他FD按各自用途处理。**
+**动态内存文件直接创建普通 memfd。没有产品启动探测、内存后端选择或普通文件 FD 降级。**
 
 ```mermaid
 flowchart TB
-    Source["sentry创建真实memfd样本"] --> P["Sandbox/probe：原FD共享写回"]
-    P --> Choice{"完成的探测结果"}
-    Choice -->|"MEMFD"| M["跨isolated动态区：普通memfd"]
-    Choice -->|"UNLINKED_FILE"| F["私有普通文件：优先O_TMPFILE<br/>不支持才有名创建→unlink"]
-    M --> Shared["systrap共享区 / guest与tmpfs页面"]
-    F --> Shared
-    Private["sentry进程内私有内存文件"] --> PM["继续普通memfd"]
-    Store["executor已完成缓存包"] --> NDK["ASharedMemory_create"]
-    Load["已有缓存内容"] --> Existing["原FD + offset/length"]
+    S["sentry"] --> MF["memfd_create / CLOEXEC<br/>原 pgalloc MemoryFile"]
+    MF --> Shared["systrap 共享区"]
+    MF --> Guest["guest / 独立 tmpfs 页面"]
+    Shared --> E["Worker / executor"]
+    Guest --> E
+    E --> Pack["完成缓存包<br/>memfd / 写入 / seals"]
+    Pack --> Store["D-Bus Store"]
+    Store --> S
+    S --> Load["Load：pending 原 memfd<br/>或正式缓存文件原 FD"]
+    Load --> E
 ```
 
-| 对象 | 创建者/传递 | 存放形式 |
+| 对象 | 创建 / 传递 | 生命周期 |
 |---|---|---|
-| systrap共享区 | sentry → executor，一次引导 | 可增长普通memfd；降级时普通文件FD+unlink |
-| guest/tmpfs MemoryFile | sentry → executor，沿原映射流程 | 同一后端，保留原pgalloc管理/复用 |
-| sentry内部私有MemoryFile | 仅可信进程内部 | 普通memfd，不因系统旧而降级 |
-| Store 内容 | executor → sentry，native D-Bus | 所有版本由NDK ASharedMemory_create创建；发布前解除写映射并限制只读 |
-| Load 内容 | sentry → executor，native D-Bus | pending已有内容FD，落盘后原正式文件FD |
-| gofer/stdio等普通文件FD | 按原文件/流协议 | 保留文件语义，不套用内存后端探测 |
+| systrap 共享区 | Sentry CreateMemFD，原共享布局，经 Binder 一次交付 executor | 按原共享区/线程引用释放，可增长，不加内容 seal |
+| guest/tmpfs MemoryFile | 普通 memfd，原 pgalloc；映射 FD 沿原 native D-Bus 流程交付 | 扩容、打洞、清零与复用沿上游，不启用磁盘后端 |
+| sentry 内部 MemoryFile | 普通 memfd | 原本地生命周期 |
+| JIT code arena | executor 自有普通 memfd / 原 W^X 管理 | 不因缓存内容封印改变代码发布机制 |
+| Store 内容 | executor 的缓存后台创建 memfd，完成后添加不可变 seals | 同一内容可由 Sentry pending 与读取者持有 |
+| Load 内容 | Sentry 返回已有内容 FD + offset/length | 客户端不 fstat/识别后端，读取后关闭 |
+| gofer/stdio/正式缓存文件 | 真实普通文件/流 FD | 保留真实文件语义，不视为内存降级 |
 
-普通文件降级按[已批准的异常残留方案](memory-file-cleanup-review.md)实现：优先 O_TMPFILE，不支持时在同一跨进程锁保护下创建、unlink和清理。名称不进入数据库。实际内容依然可能使用页缓存、磁盘块与写回；不称为纯内存方案。最后一个FD和映射释放后才完全回收。
+memfd_create 失败直接返回真实错误；不按 SDK、readlink、NDK 后端或共享写回试探另一种存储。产品不调用 ASharedMemory_create，不实现 ashmem 大小或保护接口。缓存逻辑长度仍由 Load 协议返回。
 
 ```mermaid
 flowchart LR
-    Create["创建 / 取得FD / unlink"] --> Share["ftruncate扩容 / MAP_SHARED / futex"]
-    Share --> Reuse["原pgalloc清零与复用"]
-    Reuse --> Release["停止所有引用者"]
-    Release --> Close["解除映射 / 关闭最终FD"]
+    Create["memfd"] --> Grow["ftruncate / 原 pgalloc"]
+    Grow --> Map["MAP_SHARED / 原 futex"]
+    Map --> Release["解除各方映射 / 关闭各方 FD"]
+    Release --> Last["最后引用消失，内核回收"]
 ```
 
-打洞成功时可释放文件区间；不支持打洞的旧内核沿pgalloc已有清零回退，保持重用时读取零的语义，但可能保留已分配磁盘块至最终释放。复用空闲stub不等于关闭容器MemoryFile，验收需测磁盘块、RSS/PSS与回收时刻。[原pgalloc释放/清零](../third_party/gvisor/pkg/sentry/pgalloc/pgalloc.go)
+仅重启界面或 Supervisor 不保证释放存活 Worker 的引用。没有宿主内存临时目录、O_TMPFILE、命名创建/unlink、flock 或残留扫描；卸载重装清空旧应用数据，不编写清理迁移。
 
-Go mobile 已有 API 沿用上游，缺失 NDK API 由 AndroidGoLab/ndk 补充；保留已授权的缓存设备 API 级别 cgo 调用；Rust优先ndk 0.9/ndk-sys/bindgen。后端选择不依赖NDK返回类型、readlink或SDK；失败与取消按 [探测契约](startup-memory.md) 处理。
+gVisor 上游 pgalloc/memutil 的通用实现保留，包括上游自带 DiskBackedFile 选项；本产品不再选它。只删除为产品 memfd 降级添加的调用、字段与接入补丁，不能误删上游回收/清零能力或其他 Android 兼容。
 
-关闭界面、单独重启 Supervisor 或某个 Sentry 不保证回收全部匿名文件空间：其他进程仍可能持有 FD/映射。只有最后引用释放才完全回收；命名残留清理与匿名文件空间回收分别验收。
+assets 仍运行时从 API 读取，只进入内存 blob/独立 guest tmpfs。选择 memfd 不改变资源来源、不产生宿主 assets 副本。

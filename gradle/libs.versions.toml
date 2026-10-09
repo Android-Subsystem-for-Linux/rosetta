@@ -19,12 +19,14 @@ autoService = "1.1.1"
 # codegen 与 runtime 同一版本引用,漂移结构性不可能
 # grpc-kotlin 版本与 grpc-java 运行时分别固定；构建时验证生成件。
 kotlinxCoroutines = "1.8.0"
+kotlinxSerialization = "1.11.0"
 ktorIo = "3.0.3"
 jna = "5.18.1"
 room = "2.8.5"
 sqlite = "2.7.1"
 ktlint = "1.8.0"
 detekt = "2.0.0-alpha.6"
+androidLint = "32.4.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -46,12 +48,15 @@ kotlin-xml-builder = { group = "org.redundent", name = "kotlin-xml-builder", ver
 auto-service-annotations = { group = "com.google.auto.service", name = "auto-service-annotations", version.ref = "autoService" }
 auto-service = { group = "com.google.auto.service", name = "auto-service", version.ref = "autoService" }
 kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "kotlinxCoroutines" }
+kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
 ktor-io = { group = "io.ktor", name = "ktor-io", version.ref = "ktorIo" }
 androidx-room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
 androidx-sqlite-framework = { group = "androidx.sqlite", name = "sqlite-framework", version.ref = "sqlite" }
 ktlint-cli = { group = "com.pinterest.ktlint", name = "ktlint-cli", version.ref = "ktlint" }
 detekt-api = { group = "dev.detekt", name = "detekt-api", version.ref = "detekt" }
+android-lint-api = { group = "com.android.tools.lint", name = "lint-api", version.ref = "androidLint" }
+android-lint-tests = { group = "com.android.tools.lint", name = "lint-tests", version.ref = "androidLint" }
 androidx-annotation = { group = "androidx.annotation", name = "annotation", version = "1.9.1" }
 jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
 detekt-test-utils = { group = "dev.detekt", name = "detekt-test-utils", version.ref = "detekt" }
@@ -61,6 +66,8 @@ detekt = { id = "dev.detekt", version.ref = "detekt" }
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }
 kotlin-compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 jetbrains-kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "jetbrainsKotlinJvm" }
 kotlin-kapt = { id = "org.jetbrains.kotlin.kapt", version.ref = "kotlin" }
+android-legacy-kapt = { id = "com.android.legacy-kapt", version.ref = "agp" }

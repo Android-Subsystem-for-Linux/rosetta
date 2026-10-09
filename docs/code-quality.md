@@ -19,6 +19,8 @@ flowchart LR
 
 每个 `.kt` 一个同名顶层类型；专用实现类型和函数保留在所属类内。`ci/lint-rules` 通过 detekt 的 Kotlin 语法树执行结构规则，仅用于构建，不进入 APK。该 detekt 版本与 Kotlin 2.4.10 配套。[版本依据](https://github.com/detekt/detekt/releases/tag/v2.0.0-alpha.6)
 
+ktlint 检查格式；detekt 检查结构；Android Lint 通过 UAST 解析 API 调用。协程 `delay`、`withTimeout`、`withTimeoutOrNull` 统一使用 `kotlin.time.Duration`，`ci/lint-rules` 的 `LegacyCoroutineDuration` 规则识别实际调用的 Long 重载，覆盖所有 Android 模块及测试。该模块的测试资源验证旧重载会被拒绝、Duration 重载及其他同名函数不误报；规则与测试资源不进入产品 APK。
+
 ```sh
 ./gradlew qualityFormat
 ./gradlew qualityCheck --warning-mode fail

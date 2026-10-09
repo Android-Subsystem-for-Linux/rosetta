@@ -29,6 +29,11 @@ android {
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { targets += "rosetta_aar" } }
     }
+    buildTypes.configureEach {
+        externalNativeBuild.cmake.arguments.add(
+            "-DROSETTA_AAR_DIR=${layout.buildDirectory.dir("aar/$name").get().asFile.absolutePath}",
+        )
+    }
     externalNativeBuild { cmake { path = file("CMakeLists.txt") } }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -43,19 +48,29 @@ androidComponents {
         val cap = name.replaceFirstChar { it.uppercase() }
         val sources = tasks.register("explode${cap}GobindSources", ExplodeGobindSources::class) {
             dependsOn("externalNativeBuild$cap")
-            sourcesJar.set(layout.projectDirectory.file("build/aar/core-sources.jar"))
+            sourcesJar.set(layout.buildDirectory.file("aar/${variant.buildType}/core-sources.jar"))
             outputDir.set(layout.buildDirectory.dir("gobind/$name/src"))
         }
         variant.sources.java?.addGeneratedSourceDirectory(sources) { it.outputDir }
 
         val native = tasks.register("extract${cap}GobindJni", Copy::class) {
             dependsOn("externalNativeBuild$cap")
-            from(zipTree(layout.projectDirectory.file("build/aar/core.aar"))) {
+            from(zipTree(layout.buildDirectory.file("aar/${variant.buildType}/core.aar"))) {
                 include("jni/**")
                 eachFile { path = path.removePrefix("jni/") }
             }
             into(layout.buildDirectory.dir("gobind/$name/jni"))
         }
+        val rules = tasks.register<Copy>("extract${cap}GobindRules") {
+            dependsOn("externalNativeBuild$cap")
+            from(zipTree(layout.buildDirectory.file("aar/${variant.buildType}/core.aar"))) {
+                include("proguard.txt")
+            }
+            into(layout.buildDirectory.dir("gobind/$name/rules"))
+        }
+        variant.consumerProguardFiles.add(
+            rules.map { layout.buildDirectory.file("gobind/$name/rules/proguard.txt").get() },
+        )
         variant.sources.jniLibs?.addStaticSourceDirectory("build/gobind/$name/jni")
         tasks.matching { it.name == "merge${cap}JniLibFolders" }
             .configureEach { dependsOn(native) }

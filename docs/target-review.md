@@ -1,112 +1,75 @@
-# 目标方案 · 本轮一次性总 review
+# 目标方案 · review 入口
 
-**已批准：[缓存配置独立拉取与反向推送](cache-configuration-review.md)。两个普通 D-Bus RPC；首次由 a64shim 调用 Ledger 获取完整账本，后续由 Sentry 调用 a64shim 的 CacheUpdated 只发增量；内容加载/保存使用 Load/Store，与配置解耦。同步流程见专题；每个方法的参数、完整类型与返回值分别列在[接口文档](cache-dbus-protocol.md)。反向 CacheUpdated 与 Tgkill、DeliverMappingFd 统一为[同一个 ExecutorControl 对象和接口](executor-control.md)。**
-
-**本稿汇总已通过总 review 的实施范围。专题文档解释细节；三层角色、上游协议、不落盘与卸载重装按已裁定方案实施。完整 baseline 在整体改造完成后统一运行。**
+**Supervisor / Worker 两层架构；统一普通应用 UID；executor 执行线程 seccomp；内存文件直接使用 memfd。实施以本稿及专题契约为准，review 后再开发。**
 
 ```mermaid
 flowchart TB
-    Sup["Supervisor / Kotlin / Room"] --> Sys["System：固定 sentry / gofer"]
-    Sup --> Box["Sandbox：固定 executor / 一次性 probe"]
-    Sys --> S["Sentry / 原 gVisor Kernel"]
-    Sys --> G["Gofer / 原文件服务"]
+    Sup["Supervisor / Kotlin / Room"] --> WM["WorkerManager / 一个组件池"]
+    WM --> W["WorkerService / 固定角色"]
+    W --> S["sentry"]
+    W --> G["gofer"]
+    W --> E["executor"]
+    W -.-> GPU["未来 gpu"]
     S <-->|"上游 LISAFS"| G
-    G --> Host["原宿主 rootfs / bind，无 COW"]
-    S --> Meta["可选树外文件元数据扩展"]
-    Meta --> DB[("同一 rosetta.db<br/>file_inodes + file_xattrs")]
-    S --> R["统一 Resources / ResourceManager"]
-    R --> Mobile["产品：assets API"]
-    R --> Embed["standalone：同源 go:embed"]
-    R --> XML["Cache Server 内存 XML"]
-    R --> Mem["独立 guest 资源 tmpfs<br/>完整装载后只读"]
-    S <-->|"原 systrap / native D-Bus"| Box
+    S <-->|"原 systrap / native D-Bus"| E
+    E --> Sec["a64-exec-* seccomp"]
+    S --> DB[("同一 rosetta.db")]
 ```
 
-| 编号 | 本次审阅的具体方案 | 细节 |
+| review 项 | 目标设计 | 详细契约 |
 |---|---|---|
-| A | Sentry 唯一维护本容器的虚拟文件元数据；直接访问 DB；Gofer 不带 DB/CID 引导，不提供元数据 RPC | [行为](file-metadata-design.md) |
-| B | file_inodes 每 inode 一行，存初始域 UID/GID、mode、ACL、ctime/revision；file_xattrs 每命名属性一行，外键关联；原子提交并发布别名快照 | [schema](file-metadata-storage.md) |
-| C | 原 VFS/auth/ACL/capability helper 继续判定；扩展缺席执行原逻辑；扩展报错返回错误；仅宿主 inode 入 DB | [扩展](file-metadata-extension.md) |
-| D | 创建请求的原 UID/GID 字段使用固定真实宿主身份，普通文件0600/目录0700；guest owner/mode/继承 ACL 本地登记，失败清理 FD/新节点 | [生命周期](file-metadata-lifecycle.md) |
-| E | Resources.Open/ReadFile 唯一业务入口；ResourceManager 隐藏后端；流独立位置/关闭，ReadFile 返回字节副本 | [资源抽象](assets-layout.md) |
-| F | 单一源目录 core/assets/files/{dbus,x64loader}；Go 实现放 core/assets；Gradle assets 指向 files；gomobile 产品用明确 rosetta_mobile_assets 标签，standalone 编译同源 embed | [打包](assets-layout.md) |
-| G | 移除内联 IntrospectionXML，XML 迁入资源源目录；服务器通过 Resources 读取一次，返回内存文本；删除 docs 中手工维护的第二份 | [D-Bus](cache-dbus-protocol.md) |
-| H | 删除 Prepare/Bundle、Sentry.Boot 宿主解包、system-runtime 目录/bind；ResourceLoader 只向独立 guest tmpfs 装载；封只读后挂载既定资源路径，退出释放 | [资源供给](runtime-assets.md) |
-| I | 删除 ROSETTA_X64LOADER_DIR/os.Open/adb push 载荷入口；保留 shell 测试，由同源 embed 供给；APK assets API 单独在 Android 环境验证 | [测试](assets-layout.md) |
-| J | 删除旧 Worker/元数据 store/协议原型/生成残留；部署直接卸载重装；不写旧目录迁移、扫描或启动清理 | [完整清单](cleanup-files.md) |
+| 进程与角色 | 一个Worker宿主/管理链；RoleFactory接口 + AutoService/ServiceLoader枚举并缓存Factory；按RoleKey创建唯一Role，Role带Context且可按业务使用DB | [Role框架](worker-role-framework.md)、[启动](process-roles.md) |
+| 组件 / KSP | 单个普通 Service 组件池，上限固定512；KSP 只生成子类、索引和非导出 manifest，不理解角色或安全策略 | [模块与生成](module-layout.md) |
+| 管理与接口 | IWorker 只处理共同连接/自终止；业务接口由该Role适配为类型明确的ISentry/IGofer/IExecutor；不自注册、不传管理 Binder 给 executor | [AIDL](aidl-architecture.md)、[完整类型](aidl-types.md) |
+| 数据模型 | Supervisor的workers记录生死与启动参数JSON；Factory提供KSerializer，kotlinx.serialization编解码，Parcelable仅用于IPC；容器专属表记录关系，同一Room/sqlite-framework为后端 | [表结构](process-records.md) |
+| 协程与恢复 | 单条管理链、短事务、Mutex；外层同步入口才 runBlocking；按原 Binder/出生令牌认养，BOOT_COUNT 处理设备重启 | [管理链](supervisor-kotlin.md)、[生命周期](process-lifecycle.md) |
+| stub | 原 sentry 的 available 池，空闲上限 1；借出/归还不调 Binder、不写 Room；统一池压力只退役 idle | [复用](executor-reuse.md) |
+| executor 安全 | 接受安全性下降；只给 a64-exec-* 增加轻量拒绝过滤，性能冲突时减弱或取消；ART/Binder、D-Bus/cache 和映射服务线程保持正常能力 | [seccomp](executor-security.md) |
+| 内存文件 | 普通 memfd 承载 systrap/guest/tmpfs；Store 使用 sealed memfd；Load 返回已有原 FD 与逻辑长度 | [内存](memory-files.md)、[缓存 FD](cache-fd.md) |
+| 清理与交付 | 删除 System/Sandbox、isolated、probe、普通文件降级、ashmem 适配和生成残留；卸载重装，无数据迁移 | [清理清单](cleanup-files.md)、[实施顺序](implementation-review.md) |
 
-A—J 是同一实施范围。MemoryFile 后端降级不在本次评估；TTY 降级、48TiB MapFixed、实验 io_uring/nftables 与未授权 x64 工作量继续保留既定裁定。
+512 是所有角色共用的编译期组件上限，不是同时启动数量或角色配额。新增GPU实现自己的Role、业务功能及AutoService标注的Factory，自动进入共同Worker框架；不要求新增Room表，不改中央注册/分派或组件组。
+
+## 安全边界
 
 ```mermaid
 flowchart LR
-    Op["原元数据边界"] --> Present{"扩展存在？"}
-    Present -->|否| Original["保留原函数体 / 锁 / errno"]
-    Present -->|是| Adapter["小范围接入钩子"]
-    Adapter --> Core["core 树外实现"]
-    Core --> Err["明确结果或错误"]
+    Guest["guest syscall"] --> DBT["DBT 交接"]
+    DBT --> Kernel["gVisor 虚拟 syscall / VFS"]
+    Native["执行线程的宿主 syscall"] --> BPF["seccomp 数字参数过滤"]
+    BPF --> Host["Android 宿主内核"]
 ```
 
-| 允许审阅的树内接入范围 | 方法/位置 | 目的 |
-|---|---|---|
-| gofer.go 的可选挂载字段、inode 句柄 | InternalFilesystemOptions、inode 初始化/属性输出与权限入口 | 注入后端；真实属性与 guest 快照分开；原 helper 使用 guest 视图 |
-| lisafs_inode.go 的客户端边界 | newLisafsDentry、属性重验证、create/mkdir/symlink/bind socket | 使用原回复真实身份；仅有扩展时转换创建参数，登记 guest 属性 |
-| inode_impl.go 的操作分派 | setattr/chmod/xattr 分派 | 虚拟元数据本地处理；size/time 原消息处理，保留部分成功语义 |
-| filesystem.go 的 ACL 与生命周期边界 | Get/SetPosixACLAt、link/unlink/rename | 原 ACL 算法接入、共享父节点协调、最后 link/覆盖退役 |
-| regular_file.go / special_file.go 与必要写入/truncate 边界 | 已有特权清除位置 | 仅存在特权属性时，原规则清除虚拟 mode/capability |
-| 状态生成物 | 上述新增状态字段 | 原生成流程更新，协议生成物不改 |
+同 UID Worker 共享 App 的文件权限和应用权限。seccomp 不过滤路径字符串或 Binder 业务目标，不能保护同进程内存；ART 与辅助线程不纳入新增过滤。DBT/native 被攻破后的 App 数据、跨容器和同 UID 进程隔离不作安全保证。缓存分区与 AIDL 引用是业务边界，不能宣传为内核隔离。
 
-不批量换 mode/uid/gid 访问器，不复制 VFS 算法，不加 SQLite 分支到 auth/通用 VFS。pkg/lisafs 的 MID、布局、编解码、协商必须与所选上游一致。runsc/fsgofer 只清掉旧 XattrProvider 接入，不引入另一套 DB 后端。
+过滤强度按性能测量决定，初始仅拒绝少量危险调用；冲突时安全让步，可减弱或取消新增过滤。选定需安装策略时，在执行线程初始化完成、发布可启动TID之前安装，复用不叠加；安装错误不能静默冒充性能降级。具体规则、错误语义和性能验证见[安全专题](executor-security.md)。
 
-## 同一 review 内需明确的技术边界
+## 文件、资源与协议契约
 
-| 编号 | 已核实事实 / 问题 | 提议 / 必须明确的边界 |
-|---|---|---|
-| K：资源后端依赖 | 已裁定：Go mobile 的已有 API 沿用上游，AndroidGoLab/ndk 作为未覆盖 NDK API 的补充 | mobile 私有后端可使用现有 x/mobile/asset；不手写 JNI/cgo，不 fork；业务只访问 Resources |
-| L：systrap 生成执行代码 | 已裁定：保留上游形态 | SighandlerBlob、导出偏移、生成/安装方式保持原样；不纳入 XML/载荷资源管理改造 |
-| M：宿主挂载点 | 已裁定：允许必要的宿主操作；禁止把 assets 内容复制成宿主资源文件 | 复用原挂载点/创建行为，保留真实宿主错误；撤销 SyntheticMountpointsOnly 专用接缝提议，不因本约束增加树内扩展。资源内容仍只进入独立 guest tmpfs，无根 COW |
-| N1：宿主操作限制 | 已裁定：保留原协议，按真实 owner、OCI readonly 与原 Statx 已报告的限制约束虚拟修改 | 不保证识别所有宿主只读 bind、SELinux 或未报告的限制；实际数据操作仍保留宿主结果/errno，不增补元数据 RPC或强制 FD 捐赠 |
-| N2：文件删除重建 | 已裁定：对齐 Samba/fakeroot 的外挂元数据水平，不追求超过它们的外部变化识别 | container/dev/ino 关联；确认创建时重置旧记录，hardlink 共享，最后 unlink/目录删除/rename覆盖时正确退役；外部绕过 Gofer 的删除重建保留同类限制，不增加通用代际验证 |
+| 领域 | 目标 |
+|---|---|
+| 原 systrap | 消息、寄存器、Context、队列、futex 和映射顺序不变；执行线程过滤由 a64shim 安装，不修改上游 stub 的过滤或 ABI |
+| 缓存 | Ledger 全量，CacheUpdated 增量；Load/Store 内容，Remove 辅助删除；配置不用 FD/JSON；反向三方法共用 ExecutorControl |
+| x64loader / 外部配置 | Resources 唯一业务入口；APK assets API / standalone 同源 embed 显式选择；XML/文本独立资源；assets 只进入内存和独立只读 guest tmpfs |
+| 资源路径 | /sys/kernel/x64loader 保留 assets 原树；挂载前在 guest sysfs 准备节点；/var/cache/x64loader 普通 rootfs，无特殊处理 |
+| rootfs | 原宿主文件通过 Gofer 直接操作，无根 overlay/COW 或权限失败后的复制 |
+| 虚拟元数据 | Sentry 可选树外扩展直接访问 DB；file_inodes + file_xattrs；无扩展走原逻辑，扩展错误不写真实属性；[钩子](file-metadata-extension.md)仅在 gofer VFS 客户端边界 |
+| 宿主权限信息 | 使用真实 owner、OCI readonly 和原 Statx 已报告的限制；不保证识别全部宿主只读 bind/SELinux 限制，实际 I/O 保留宿主错误；LISAFS 不扩展 |
+| inode 生命周期 | container/dev/ino；确认新建重置、hardlink 共享、最后删除/覆盖成功退役、打开 FD 保留内存状态；外部绕行保留 Samba/fakeroot 同类限制 |
+| Android 兼容 | statx、membarrier、零 flags I/O 的独立兼容保留；普通应用进程仍受 Android 原有策略约束 |
 
-N2 采用 [Samba/fakeroot 已核实的生命周期机制](file-metadata-source-study.md)。确认新建必须来自实际创建成功（例如 O_CREAT|O_EXCL 或 mkdir 成功），不能因为一次 open 带 O_CREAT 就清已有文件的元数据。实际 unlink/rename 失败不清记录；有其他 hardlink 不清共享记录；退役后已打开 FD 保留原内存状态，不重新插入 DB。
+宿主兼容按[统一框架](host-compatibility-framework.md)实施：gVisor 树内 `pkg/hostcompat` 提供同名 API，Android/Linux 的许可、能力和等价回退集中管理；迁入已有 statx、向量 I/O、membarrier 兼容，并接入 [openat2](openat2-compatibility-review.md)。上层只保留必要调用接入，上游能力对象和优化保持。完成定点验证后再运行最终 baseline。
 
-宿主直接绕过 Gofer 删除重建、或容器停止期间在外部替换文件，不承诺完整识别与自动纠正；包括 inode 号复用时旧记录可能残留的同类限制。该边界是用户明确接受的对标范围，不把它继续当作要求超越主流实现的阻塞项。
-
-不为 N2 引入 generation/btime 校验框架、宿主 xattr 标记、内核通知、持续轮询、逐数据 I/O 查询、新协议或 Pseudo 式进程 abort。保留实际文件 FD/现有消息的原身份与生命周期，不取消已有正常检查。
+详细资源与元数据契约分别见[资源](runtime-assets.md)、[元数据](guest-identity-review.md)。不增加 generation/btime 校验、内核通知、逐 I/O SQL、宿主属性试写或旧目录迁移。
 
 ```mermaid
 flowchart LR
-    Create["确认实际新建"] --> Reset["重置该 dev/ino 的旧记录"]
-    Link["其他 hardlink"] --> Shared["保留同 inode 记录"]
-    Delete["最后 unlink / 目录删除 / rename覆盖成功"] --> Retire["退役 DB row"]
-    Retire --> FD["已打开 FD 保留内存状态"]
-    External["宿主绕行删除重建"] --> Limit["保留 Samba/fakeroot 同类限制"]
+    Review["review"] --> Model["统一 Worker / Room / AIDL"]
+    Model --> Memory["memfd / 删除兼容链"]
+    Memory --> Security["执行线程过滤 / 定点验证"]
+    Security --> Quality["冷构建 / qualityCheck / 清理"]
+    Quality --> Install["卸载重装 / 冻结同一产物"]
+    Install --> Verify["差分 / 性能 / 全部255 baseline"]
 ```
 
-## 设备重启的生命周期边界
-
-设备重启后，原进程全部死亡，旧记录不能继续等待 Binder。Kotlin Supervisor 保存系统 BOOT_COUNT，变化时在 Room 事务中退役旧 System/Sandbox 记录并将容器置为 stopped；保留宿主文件元数据与缓存。同一次设备启动内保留原认养流程。见[设备重启边界](process-lifecycle.md#设备重启边界)。不以超时当作死亡，不改变角色或 Sandbox 能力。
-
-## 普通文件异常残留（已批准）
-
-[专项方案](memory-file-cleanup-review.md)：优先 O_TMPFILE；不支持时同一 flock 保护命名创建、unlink与专用残留清理。仅限 MemoryFile/probe 临时文件；不改变其他内存架构，不做旧 assets 目录清理。回收以最后 FD/映射释放为准。
-
-Box64 派生缓存 /var/cache/x64loader 使用普通 rootfs 路径，不挂专用 tmpfs，不特殊创建、设置权限或处理只读根；不纳入静态 assets 的资源挂载。
-
-静态 assets 整棵树统一只读挂载到 /sys/kernel/x64loader，保持 assets 原目录与文件名。先在本容器未挂载的 guest sysfs 内准备资源节点，再挂载 sysfs 与资源，完成后启动 guest。删除分散挂载点和 ld 别名；ELF/binfmt/库搜索路径同步使用真实资源路径。
-
-## 统一实施与验收范围
-
-资源挂载点准备使用本容器 guest sysfs，不再在共享宿主 rootfs 创建资源目录；不全局切换 Gofer 缓存策略。
-
-```mermaid
-flowchart LR
-    Review["本次总 review / K-L-M-N边界已裁定"] --> Assets["资源抽象 / 单一文件源 / 私有后端"]
-    Assets --> Mem["资源 tmpfs / 只读发布 / 挂载点"]
-    Mem --> Meta["Sentry 树外元数据 / 条件性钩子"]
-    Meta --> Clean["源码与生成物彻底清理"]
-    Clean --> Check["arm64 定点 / qualityCheck / 性能"]
-    Check --> Install["卸载重装 / 同一产物"]
-    Install --> Baseline["全部失败项 + 完整255"]
-```
-
-验收保持至少229/255、历史通过项同输入逐项零回退。分别验证无扩展原行为、有扩展语义、64KiB xattr、同 inode 别名、DB 锁忙与失败、目录/文件创建回滚、最后 unlink 的打开 FD、真实资源只读/回收、APK 与 embed 后端一致性、普通 I/O 无新增 SQL/RPC。完整执行 ./gradlew qualityCheck --warning-mode fail；不加时间或跳子项掩盖问题，不做72小时，不推送第三方分支。
+开发期间仅针对性编译与验证；整体完成后统一完整 baseline，至少229/255、历史通过项同输入逐项零回退。性能测 seccomp on/off、首次出生/池命中、缓存并发、最慢 case；不做72小时，不扩大超时掩盖失败，不运行未授权 x64。

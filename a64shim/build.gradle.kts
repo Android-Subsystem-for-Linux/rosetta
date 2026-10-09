@@ -32,6 +32,7 @@ android {
     defaultConfig {
         /* 原生构建和运行均从 API 26 起支持。 */
         minSdk = 26
+        consumerProguardFiles("consumer-rules.pro")
 
         /* a64shim 当前只支持 arm64。 */
         ndk { abiFilters += "arm64-v8a" }

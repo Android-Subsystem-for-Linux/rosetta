@@ -1,57 +1,56 @@
 # 缓存 FD 生命周期
 
-[总览](target-architecture.md) · [完整接口字段](cache-dbus-protocol.md) · [存储](cache-storage.md) · [内存文件范围](memory-files.md)
+[接口字段](cache-dbus-protocol.md) · [存储](cache-storage.md) · [内存文件](memory-files.md)
 
-**内容 Store 的生产者创建临时内容，Load 返回已有 FD 与逻辑长度。配置 Ledger 全量 / CacheUpdated 增量使用结构化参数，不传 FD；详见 [配置同步 review](cache-configuration-review.md)。本页采用已批准的目标接口。**
+**Store 创建完成后封印的 memfd；Load 返回已有 FD 与逻辑长度。Ledger / CacheUpdated 使用结构化参数，不传 FD。**
 
 ```mermaid
 flowchart TB
-    Bytes["已完成的缓存包"] --> Create["所有系统版本：<br/>ndk 0.9 SharedMemory.create"]
-    Create --> Write["mmap 写入"]
-    Write --> Unmap["解除自身所有写映射"]
-    Unmap --> Read["set_prot READ"]
-    Read --> Store["Store：FD + 每包 offset / length"]
-    Store --> Own["sentry 接管引用、登记范围、立即回复"]
-    Own -.后台.-> Disk["完整正式文件 → 共享 DB 记录"]
+    Bytes["已完成缓存包"] --> Create["memfd_create<br/>CLOEXEC + ALLOW_SEALING"]
+    Create --> Write["写入完整内容 / 逻辑长度"]
+    Write --> Unmap["解除全部自身可写共享映射"]
+    Unmap --> Seal["F_ADD_SEALS<br/>WRITE + GROW + SHRINK + SEAL"]
+    Seal --> Store["Store：FD + 各包 offset/length"]
+    Store --> Own["Sentry 接管引用 / 登记 / 立即回复"]
+    Own -.后台.-> Disk["完整正式文件 → 共享 DB"]
 ```
 
-NDK 自行选择底层 ashmem/memfd。限制只读不影响已有写映射，因此发布前必须解除自身写映射；生产者遵守不可变约定。内容是本容器可丢弃的加速数据，不赋予生产者管理权限；服务按协议限制范围，不执行收到的机器码。创建、写入和只读限制直接调用原生 NDK，不走 ART/Binder 缓存回调。
+缓存 payload 只含完成的不可变字节；seal 成功后才可 Store，失败关闭 FD 并丢弃该次缓存保存，guest 本地翻译继续。动态 guest/systrap MemoryFile 不封印。空内容的 memfd 可以为零字节，协议 length=0，不继承 ashmem 的最小区域要求。[memfd 与 seals](https://man7.org/linux/man-pages/man2/memfd_create.2.html)
+
+Rust 在 runtime::sys 使用已有原生文件 API；不经 ART/Binder，不创建 NDK SharedMemory 或宿主临时内容副本。通用客户端可提供自己保证不可变的只读普通文件；服务仍只在接纳时检查容量和范围，不逐字比较、不强制新的租约或 FD 类型检验框架。
 
 ```mermaid
 sequenceDiagram
-    participant C as Rust 缓存线程
+    participant C as Rust 缓存后台
     participant S as sentry
     participant D as 正式缓存文件
-    C->>S: Load 精确包的批量 key
-    alt 尚未落盘
-        S->>S: dup Store 内容 FD，使用已登记长度
+    C->>S: Load 精确 key
+    alt pending
+        S->>S: dup 已接管 memfd，使用登记长度
     else 已落盘
         S->>D: 打开原始 O_RDONLY 文件
-        D-->>S: 正式文件 FD
+        D-->>S: 原正式文件 FD
     end
     S-->>C: FD + offset + length
-    C->>C: 按返回范围 pread / 只读 mmap
-    C->>C: 后台解码，准备本地发射物
+    C->>C: 后台 pread/只读映射、解码和准备
     C->>C: 用完关闭 FD / 解除映射
 ```
 
 | 字段 | 含义 |
 |---|---|
-| fd_index | 返回 FD 数组的下标，D-Bus 库交付接收进程自己的 FD |
-| offset | 本包在该内容对象中的字节起点 |
-| length | **本包的逻辑字节数**；客户端唯一的长度依据 |
+| fd_index | 接收 FD 数组下标，接收方持有自己的 FD |
+| offset | 本包在该内容中的字节起点 |
+| length | 本包逻辑字节数；客户端唯一长度依据 |
 
-客户端不查询 fstat.size、NDK 大小或 FD 类型。mmap 向下对齐 offset 后取实际范围；length=0 直接得到空内容，不做零长度 mmap。短读/解码失败按 miss/损坏包处理。Load 不创建共享内存或内容副本，协议显式携带逻辑长度。
-
-服务只在 Store 接纳时取得容量，保存每包范围；pending Load 不重复查询容量。正式文件长度使用登记和恢复元数据。逻辑空内容的 NDK 区域至少 1 字节，Entry.length 仍为零。
+Load 不创建 memfd 或内容副本，不重新封印已有正式文件。客户端不查询 fstat/NDK 大小/readlink；零长度不 mmap，非对齐 offset 按正常页对齐处理，短读/解码失败按 miss。
 
 ```mermaid
-flowchart TB
-    Producer["生产者 FD：持有到调用结束"] --> Adopt["Store 独立持有内容引用"]
-    Adopt --> Reply["普通 MethodReply 发送期间持有回复 FD"]
-    Reply --> Reader["接收端持有不可变内容引用"]
-    Adopt --> Release["落盘 / 删除 / 停止后释放 pending 引用"]
-    Reader --> Done["用完关闭；淘汰不撤销已有内容引用"]
+flowchart LR
+    Producer["生产者 FD<br/>持有到调用结束"] --> Pending["Store 独立内容引用"]
+    Pending --> Reply["发送回复期间保留 FD"]
+    Reply --> Reader["读取者不可变引用"]
+    Pending --> Release["落盘 / 删除 / 停止后释放"]
+    Reader --> Done["读完关闭<br/>淘汰不撤销已有引用"]
 ```
 
-CLOEXEC、迟到回复、取消和断线均关闭无人接管的 FD。缓存可丢弃任务，不让 guest 等待落盘。标准 godbus/zbus 的 FD 传输不增加私有 framing、额外 ACK 或第三方补丁。
+CLOEXEC、取消、迟到回复、断线均关闭无人接管的 FD。标准 godbus/zbus 传输，无私有 framing、ACK 或库补丁。业务分区不等于同 UID 内核安全隔离，见[安全边界](executor-security.md)。

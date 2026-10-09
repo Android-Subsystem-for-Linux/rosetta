@@ -1,80 +1,89 @@
-# 进程、恢复与回收
+# Worker 启动、恢复与回收
 
-[记录](process-records.md) · [Supervisor](supervisor-kotlin.md) · [stub 复用](executor-reuse.md)
+[记录](process-records.md) · [管理链](supervisor-kotlin.md) · [stub 复用](executor-reuse.md)
 
 ```mermaid
 flowchart TB
-    C["Supervisor 编排"] --> SM["SystemManager"]
-    C --> BM["SandboxManager"]
-    SM --> S["sentry：容器所有者"]
-    SM --> G["gofer：属于 sentry"]
-    BM --> E["executor：属于 sentry"]
-    BM --> P["probe：属于全局操作"]
-    E --> Pool["活跃 / 清理 / 空闲<br/>池留在原 sentry"]
-    S --> Stop["明确停止与死亡确认"]
+    C["Supervisor"] --> M["WorkerManager / 统一组件池"]
+    M --> S["sentry：容器 Kernel"]
+    M --> G["gofer：固定属于 sentry"]
+    M --> E["executor：固定属于 sentry"]
+    S --> Pool["原 stub 池 / 空闲上限 1"]
+    Pool --> E
+    S --> Stop["关闭角色 / 原实例自终止"]
     G --> Stop
-    Pool --> Stop
-    P --> Stop
-    Stop --> Free["各家族 DAO 释放组件"]
+    E --> Stop
+    Stop --> Death["原 IWorker Binder 死亡"]
+    Death --> Free["WorkerDao 释放组件"]
 ```
 
-| 所有者 | 持有与释放 |
-|---|---|
-| Supervisor | 两类启动记录、各自组件占用和管理绑定 |
-| sentry | 自身既有保活；gofer 与活跃/清理/空闲 executor 的真实重要绑定；原地址空间池 |
-| HostPlatform/SandboxManager | 一个临时 probe；操作结束回收，不进入 executor 池 |
-| probe | 本次固定 FD 与映射，用完释放，停止退出 |
+Supervisor 持有统一启动记录和管理绑定。存活 sentry 持有自身保活，以及唯一 gofer、活跃/清理/空闲 executor 的真实重要绑定。角色没有自己的 FGS；这些连接不能因 Supervisor 更替而丢失。
 
-认养指接回仍存活的原实例，不是重新启动它。Supervisor 更替不清空存活 sentry 的池。就绪前按下图恢复；重新绑定不使用 AUTO_CREATE，不重复 initialize/attach。[自动创建规则](https://developer.android.com/reference/android/content/Context#BIND_AUTO_CREATE)
+新建使用 BIND_AUTO_CREATE；sentry 的子实例保活连接同时使用 BIND_IMPORTANT，建立后必须匹配同一 IWorker/角色 Binder。[绑定标志](https://developer.android.com/reference/android/content/Context#BIND_AUTO_CREATE)
 
-初建时sentry持有的子实例重要连接使用BIND_AUTO_CREATE + BIND_IMPORTANT，实际维持Service存活；建立连接后必须匹配已创建的原Binder。这个保活连接由存活sentry持续持有，Supervisor认养仅接续管理连接，不重新创建资源。
+## 认养存活实例
 
 ```mermaid
 sequenceDiagram
     participant C as 新 Supervisor
-    participant SM as SystemManager
+    participant M as WorkerManager
     participant S as 存活 sentry
-    participant BM as SandboxManager
-    C->>SM: 按记录接回原 sentry
-    SM->>S: describeProcess / reconnectHost
-    S-->>C: 原状态、唯一GoferBinding（可空）、ExecutorSnapshot[]
-    C->>SM: 接回原 gofer / 核对可信出生
-    C->>BM: 接回活跃、清理及空闲 executor
-    Note over C,BM: 原 ID、组件和 Binder 必须对应；不根据 Sandbox 自报身份认养
-    C->>BM: 回收未完成 probe / 无存活所有者的 executor
-    C->>C: 清理完成后打开就绪门
+    C->>M: 从 workers/角色记录接回原 sentry
+    M->>S: IWorker.connect，匹配固定描述与出生令牌
+    C->>S: reconnectHost，本容器 ISentryHost
+    S-->>C: 原状态、唯一GoferBinding、ExecutorSnapshot[]
+    C->>M: 按原 WorkerRef 接续 gofer 与全部 executor
+    M->>M: 核对原 Binder、组件、ID、固定归属
+    C->>M: 回收无存活所有者或未完成引导的实例
+    C->>C: 恢复完成后打开就绪门
 ```
 
-未完成 probe 清理后重试，已完成探测可从存活可信 sentry 接回。STARTING 的不完整引导不冒充 READY；回收后新建。存活 sentry 没有声明的子记录不能恢复为新地址空间。失去 sentry 时其全部 gofer/executor 都回收，包含空闲实例。
+认养只接回仍存活的原实例；绑定不使用 AUTO_CREATE，不重复 initialize/attach，不把 AMS 重建当原实例。STARTING 的不完整引导回收后新建；READY 只有原角色资源和所有者仍存在时才可认养。Sentry 的原池与 D-Bus 保留，不重建账本同步连接。
 
-停止按原实例自终止、撤销实际绑定、等待 Binder 死亡处理。无法确认终结时保留组件占用和失败记录；不把 stopSelf、unbind 或超时等同进程死亡。绑定失败尚未取得 Binder 时，也先取消创建/清理对应组件再允许复用。[连接回调语义](https://developer.android.com/reference/android/content/ServiceConnection)
+instanceToken 用来区别进程出生，不能替代原 Binder/固定归属匹配，也不作恶意 executor 的授权凭证。失去 sentry 时其 gofer 和全部 executor 都回收，包括 idle；不把它们转交给新 sentry。
+
+## 停止与删除
 
 ```mermaid
 flowchart LR
-    Delete["删除容器 / 关闭新申请"] --> Pool["关闭池 / 禁止再借出归还"]
-    Pool --> Stop["停止guest / 回收全部executor、gofer<br/>关闭sentry并确认其死亡"]
-    Stop --> Dead["确认生产者死亡与引用终态"]
-    Dead --> Cache["删除本容器缓存 / 自有数据"]
-    Cache --> Rows["按FK顺序删除角色、进程、容器记录"]
-    Rows --> Name["释放容器 ID"]
+    Delete["关闭新申请 / 删除容器"] --> Seal["封闭 sentry 原池"]
+    Seal --> Stop["停止 guest / 关闭全部子角色<br/>最终关闭 sentry"]
+    Stop --> Death["确认生产者死亡与引用终态"]
+    Death --> Data["清本容器缓存 / 文件元数据 / 自有数据"]
+    Data --> Rows["按 FK 删除角色、worker、容器记录"]
+    Rows --> Release["释放容器 ID"]
 ```
 
-并发删除只清理一次，晚订阅回放退出结果；旧 container endpoint 绑定原 SentryId，不能修改同名新容器。删除失败保留容器ID；不删除其他容器共享的根文件源或其他容器的文件元数据分区。probe 不受单个容器删除影响；Supervisor 主动关闭或操作取消会回收它。
+停止先关闭新申请，再释放所有者与管理端的实际 AUTO_CREATE/重要绑定，持有原 IWorker 引用发起自终止并等待死亡；Sentry 自身保活在角色关闭时释放。这样旧绑定不会在死亡后自动重建同一启动身份。关闭和解绑幂等，先到的死亡与迟到连接统一归入原操作。
+
+stopSelf、解绑、空闲或超时不能当作死亡；尚未取得 Binder 的绑定失败也需取消创建、处理晚到连接，未确认终结保留组件占用。不能根据 executor 自报 PID 杀其他进程。[ServiceConnection 语义](https://developer.android.com/reference/android/content/ServiceConnection)
+
+恢复时不带 AUTO_CREATE。没有原 Binder 时，仅在公开 AMS 信息同时确认原 Service 与对应组件进程均不存在后退役；查询不确定或进程仍在时保留原占用。连接失效结果先于死亡回调发布，回收依赖实例时可读取该结果，避免相互等待。
+
+普通业务错误经 Binder 返回调用方，不终止整个 Worker；调用超时或取消才请求停止，避免未完成的资源操作遗留。gomobile 的 checked exception 在角色 Binder 边界转为 IllegalStateException；业务接口仍保持原 AIDL 契约。
+
+停止请求携带原WorkerId；WorkerService只终止匹配出生ID的实例。迟到ServiceConnection即使交付同组件的新Binder，也不能停止另一个Worker。不同出生参数的重复绑定返回空绑定，不使原实例崩溃。
+
+认养先用不含AUTO_CREATE的绑定观察已有实例，核对原Binder及出生描述后，再在原ServiceConnection上补充AUTO_CREATE保活。旧管理端解绑时，新管理端已有保活；观察阶段不创建替代进程。
+
+stopWorker(sentry) 由 SupervisorCoordinator 编排整个容器停止；手动停止正在使用的 gofer/executor 也需告知所属 Sentry，沿原错误/资源回收流程处理，不能只删除公共行。WorkerManager 的共同回收动作接收所有者释放步骤，不自行复制角色依赖规则。
+
+并发停止/删除共用一个受控操作；退出订阅支持晚到回放。旧回调与 endpoint 固定属于原 WorkerId/容器实例，不能操作同名新容器。失败保留 ID 与待回收记录，不删除别的容器共享的 rootfs 源。
 
 ## 设备重启边界
 
-设备重启使旧 Android 进程全部终结；不能再按同一次启动内的 Binder 认养处理。
-
 ```mermaid
 flowchart LR
-    Start["Supervisor 启动"] --> Boot["读取系统 BOOT_COUNT"]
-    Boot --> Same{"与 DB 启动次数相同？"}
-    Same -->|是| Adopt["原 Binder / 固定角色认养"]
-    Same -->|否| Tx["Room 事务退役旧进程记录<br/>原容器置为 stopped"]
-    Tx --> Keep["保留宿主文件元数据 / 可丢弃缓存"]
-    Keep --> Ready["进入可服务状态"]
+    Start["Supervisor 启动"] --> Boot["读取 BOOT_COUNT"]
+    Boot --> Same{"与 DB 相同？"}
+    Same -->|是| Adopt["认养原 Worker Binder"]
+    Same -->|否| Tx["同一 Room 事务<br/>退役旧 worker/角色，活容器置 stopped"]
+    Tx --> Keep["保留宿主文件元数据 / 缓存"]
+    Keep --> Ready["登记当前 BOOT_COUNT，进入就绪"]
 ```
 
-Supervisor 生命周期记录仅一行，保存系统启动次数；System/Sandbox 仍使用各自记录与类型。启动次数改变是旧进程终结的依据，不以连接超时假定死亡。首次空库直接登记当前次数；不做数据迁移。BOOT_COUNT 读取失败应明确报错，不能伪装成重启。按已批准方案实现。
+设备重启使旧进程全部终结，无须继续等旧 Binder。空库首次登记当前次数；读取失败明确报错，不把超时当重启。不迁移或清扫旧应用目录。
 
-设备重启后保留的 stopped 容器没有活 sentryId，仍可枚举、查询状态、订阅已发生的退出和删除；start/exec/pause/resume 明确拒绝，signal 对已终结实例无需再调 Binder。删除时清理该容器的缓存与宿主文件元数据分区。
+stopped 容器可枚举、查询终态、订阅退出和删除；没有活 sentry 的实例不接受 start/exec/pause/resume，signal 无需再调 Binder。删除清理该容器的缓存与宿主文件元数据分区。
+
+memfd 在最后 FD/映射释放后回收；仅关闭界面或重启 Supervisor 不保证回收存活 Worker 持有的内存。

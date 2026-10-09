@@ -26,6 +26,12 @@ pub struct GuestImage {
 }
 
 impl GuestImage {
+    /// Host fault frames carry kernel mitigation/mode bits; only NZCV comes from execution.
+    pub fn fault_pstate(guest_pstate: u64, host_pstate: u64) -> u64 {
+        const NZCV: u64 = 0xf000_0000;
+        (guest_pstate & !NZCV) | (host_pstate & NZCV)
+    }
+
     /// syscall 同上下文续跑只允许返回值 x0 变化。逐字段精确比较,
     /// 不使用会发生抵消的异或摘要,也不省略 FPSR/FPCR 或虚拟 TLS。
     pub fn can_resume_same(&self, next: &Self) -> bool {
@@ -43,6 +49,18 @@ impl GuestImage {
 #[cfg(test)]
 mod resume_tests {
     use super::*;
+
+    #[test]
+    fn host_mitigation_bits_do_not_replace_guest_pstate() {
+        assert_eq!(
+            GuestImage::fault_pstate(0xa000_0000, 0x6000_1000),
+            0x6000_0000
+        );
+        assert_eq!(
+            GuestImage::fault_pstate(0xa100_0000, 0x6000_1000),
+            0x6100_0000
+        );
+    }
 
     #[test]
     fn only_the_syscall_return_value_may_change() {

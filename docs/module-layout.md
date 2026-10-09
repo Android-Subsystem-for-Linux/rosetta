@@ -1,33 +1,46 @@
-# 模块与接口命名
+# 模块、命名与 KSP
 
-[review](architecture-review.md) · [删除清单](cleanup-files.md)
+[角色](process-roles.md) · [清理](cleanup-files.md) · [质量](code-quality.md)
 
 ```mermaid
 flowchart TB
-    App["app · UI / 客户端"] --> P["processes · Kotlin/AIDL<br/>Supervisor / System / Sandbox"]
-    P --> Core["core · Go / gVisor<br/>System 的 sentry / gofer"]
-    P --> Shim["a64shim · Sandbox executor<br/>纯 Rust DBT"]
-    P --> JNA["JNA/libc · Sandbox probe"]
-    KSP["annotations / ksp<br/>两组 Service 组件"] --> P
+    App["app · UI / 客户端"] --> W["workers · Kotlin/AIDL<br/>Supervisor / WorkerService / 角色"]
+    W --> Core["core · Go / gVisor<br/>sentry / gofer"]
+    W --> Shim["a64shim · executor<br/>Rust DBT / 执行线程过滤"]
+    KSP["annotations / ksp<br/>普通Service子类 + 索引 + manifest"] --> W
+    Shim --> JNA["UniFFI运行依赖<br/>按executor角色加载"]
 ```
 
-| 修改范围 | 目标位置/类型 |
+| 范围 | 目标 |
 |---|---|
-| Android 模块、namespace、Kotlin/AIDL package | processes / com.github.rosetta.processes |
-| 两类管理器、启动参数、记录与公开返回值 | SystemManager/SystemLaunch/SystemId/SystemInfo；SandboxManager/SandboxLaunch/SandboxId/SandboxInfo |
-| Go 角色 | core/pkg/system/sentry 与 core/pkg/system/gofer；对象名 Sentry/Gofer |
-| Go 宿主接缝 | core/pkg/hosted/{host,proxy,control}；表达地址空间/宿主代理 |
-| 统一资源管理 | core/assets：Resources 抽象、ResourceManager、私有 mobile/embed 后端与同源 files 资源；上层不直接引用具体后端 |
-| 通用 native 缓存 | core/pkg/cache；生命周期所有者仍为 sentry |
-| Go 导出引导 | core/bind/roles_android_arm64.go；gomobile 重新生成 |
-| 子引用/快照 | GoferBinding、ExecutorBinding、ExecutorSnapshot；详见 [类型契约](aidl-types.md) |
+| Android模块 / namespace / package | workers / com.github.rosetta.workers |
+| 共同进程层 | WorkerService、WorkerManager、WorkerId、WorkerLaunch、WorkerConnection、WorkerRef、WorkerInfo |
+| 角色层 | RoleFactory接口 / RoleFactoryRegistry / 真实Role；Factory/Arguments/Binder在角色同名类内，AutoService生成SPI |
+| 记录层 | Supervisor WorkerStore/WorkerDao公共出生快照 + 容器关系DAO；Role不依赖RosettaDatabase |
+| Go角色实现 | core/pkg/roles/{sentry,gofer}，对象仍为Sentry/Gofer |
+| Go宿主接缝 | core/pkg/hosted/{host,proxy,control}；仅宿主/地址空间代理，不识别组件槽 |
+| 资源与缓存 | core/assets 的Resources/ResourceManager；core/pkg/cache；Sentry为所有者 |
+| 原生导出 | core/bind/roles_android_arm64.go、gomobile/UniFFI重新生成 |
+| UI / runsc | 统一Worker列表与WorkerId停止；使用新Supervisor组件路径 |
 
-整体更新 settings/Gradle 依赖、Manifest、KSP 生成组与 namespace、app/import、runsc 的 Supervisor 组件路径、AIDL/Parcelable、gomobile/UniFFI 引用、测试入口和脚本。清理旧构建输出后重新生成，不保留旧包壳、别名或桥接适配。
+不为每个角色新建Android模块。库在对应角色初始化时加载；模块依赖不触发Go/Rust初始化。角色专用实现放角色类内，WorkerService只处理共同宿主逻辑。
 
-System 与 Sandbox 的 Service/角色实现都属于 processes 模块，边界由独立类型与管理链表达；不为每个角色再建 Android 模块。单类专用实现保持在该类内部。
+## KSP 的职责
 
-产品术语统一 System、Sandbox、sentry、gofer、executor、probe。第三方上游的 worker 线程等术语保留原义；独立诊断工具不是产品进程模型，其入口同步后仍仅用于诊断，不加入角色集合。
+```mermaid
+flowchart LR
+    Annotation["@RosettaProcess(count=512, name=worker)"] --> Processor["普通Service生成器"]
+    Processor --> Classes["WorkerServiceGroup / Process0…511"]
+    Processor --> Index["Count / of(index)<br/>零反射组件索引"]
+    Processor --> Manifest["非导出Service<br/>:worker0…511"]
+```
 
-设备侧runsc的systems/sandboxes命令分别读取两类管理快照；executor usage来自可信sentry，仅查询时取值。
+注解仅保留count/name；保留合法值、Service基类与重复组件/进程名冲突校验。生成manifest只含普通Service名称、process和exported=false，不输出isolatedProcess字段，不生成安全/角色逻辑。统一WorkerService组件池上限512，所有角色共用；不会预启动512个进程。
 
-构建专用 `ci/lint-rules` 模块注册 detekt 规则，不参与产品依赖；所有 `.kt` 一文件一顶层类型，私有实现嵌入所属类。检查入口见 [代码质量](code-quality.md)。
+新增角色实现Role及公开无参Factory，Factory标注AutoService(RoleFactory::class)，SPI元数据由Google处理器生成，不改Service KSP或组件组。RoleFactoryRegistry从APK加载全部Factory，按WorkerLaunch的RoleKey查map并创建Role；seccomp只在Rust执行线程安装，KSP不决定过滤策略。Supervisor仍为唯一FGS，Worker只按需绑定。
+
+整体更新settings/Gradle、Manifest、包/import、AIDL/Parcelable、app/runsc/脚本/测试和所有生成引用；清理旧build输出后冷构建，不保留processes包壳。ci/lint-rules只参与质量检查，不进入产品依赖。
+
+WorkerService为无参open Service，由AMS创建生成的子类；没有构造器注入或空抽象基类。KSP通过CodeGenerator生成各变体自己的manifest资源；gomobile的AAR/源Jar及SPI暂存也按变体隔离，debug与release不共用可覆盖输出。
+
+角色注册的具体构建/无参定义/Runtime/混淆边界见[Role框架](worker-role-framework.md)。Android角色模块使用官方legacy-kapt与既有Google AutoService；不手写SPI配置或角色注册列表。

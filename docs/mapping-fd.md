@@ -1,6 +1,6 @@
 # 映射 FD 协议
 
-[总览](target-architecture.md) · [统一 ExecutorControl](executor-control.md) · [缓存 D-Bus](cache-dbus-protocol.md) · [启动 Binder 探测](startup-memory.md)
+[总览](target-architecture.md) · [统一 ExecutorControl](executor-control.md) · [缓存 D-Bus](cache-dbus-protocol.md) · [普通 memfd](memory-files.md)
 
 ```mermaid
 sequenceDiagram
@@ -40,4 +40,4 @@ Tgkill 保留原始参数和 errno，SIGKILL 不等待会终结接收方的回�
 
 验收覆盖缓存流量竞争、交付延迟、错误后的顺序、FD 所有权、EINTR、断线和死亡唤醒。
 
-此连接只交付 Sandbox 的 executor 角色。probe 使用 IProbe 的固定 FD 探测，没有控制/缓存 D-Bus。空闲 executor 沿用同一连接与原序列，不新增 reset/clear/epoch 方法。
+此连接只交付 Worker 的 executor 角色。产品没有内存探测连接或 probe 角色。空闲 executor 沿用同一连接与原序列，不新增 reset/clear/epoch 方法。

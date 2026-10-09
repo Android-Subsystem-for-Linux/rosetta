@@ -21,9 +21,9 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 
+	"github.com/LukeXeon/rosetta/core/pkg/roles/gofer"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/filemetadata"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/systemruntime"
-	"github.com/LukeXeon/rosetta/core/pkg/system/gofer"
 )
 
 // TestStageGoferThroughAttachMounts 验证新 gofer 的 attachMounts 全链:
@@ -215,12 +215,9 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	aliasPath := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/hardlink")}
-	// Upstream first resolves the parent with openat2, then calls linkat.
-	// Compare the complete host operation, including unsupported old kernels.
-	parentFD, nativeLinkErr := unix.Openat2(unix.AT_FDCWD, root, &unix.OpenHow{
-		Flags:   uint64(unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW),
-		Resolve: unix.RESOLVE_NO_SYMLINKS,
-	})
+	// Compare linkat permission on the known test directory. Host compatibility
+	// resolves the guest parent; its path traversal is tested in hostcompat.
+	parentFD, nativeLinkErr := unix.Open(root, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if nativeLinkErr == nil {
 		defer func() { _ = unix.Close(parentFD) }()
 		nativeLinkErr = unix.Linkat(parentFD, "renamed", parentFD, "native-link-probe", 0)
@@ -260,7 +257,8 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = database.Close() }()
-	if _, err := database.Exec("CREATE TRIGGER reject_create BEFORE INSERT ON file_inodes WHEN NEW.mode=438 BEGIN SELECT RAISE(FAIL,'registration failure'); END"); err != nil {
+	// Inject insertion failure independently of inherited permission bits.
+	if _, err := database.Exec("CREATE TRIGGER reject_create BEFORE INSERT ON file_inodes BEGIN SELECT RAISE(FAIL,'registration failure'); END"); err != nil {
 		t.Fatal(err)
 	}
 	for _, directory := range []bool{false, true} {
@@ -276,7 +274,8 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 			err = openErr
 		}
 		if err == nil {
-			t.Fatal("failed metadata registration accepted")
+			stat, statErr := runtime.Kernel.VFS().StatAt(kctx, runtime.SetupCreds, target, &vfs.StatOptions{})
+			t.Fatalf("failed metadata registration accepted: directory=%t mode=%#o stat=%v", directory, stat.Mode, statErr)
 		}
 		if _, err := os.Stat(root + "/registration-failure"); !os.IsNotExist(err) {
 			t.Fatalf("created node survived failed registration, directory=%t: %v", directory, err)

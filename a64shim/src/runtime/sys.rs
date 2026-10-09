@@ -15,6 +15,179 @@ pub fn probe_receive_interrupts() -> u64 {
     RECEIVE_INTERRUPTS.load(Ordering::Relaxed)
 }
 
+/// Additional filtering belongs only to DBT execution threads, not ART or helpers.
+pub struct ExecutionFilter;
+
+impl ExecutionFilter {
+    // Performance measurements may change this policy; installation failures never do.
+    const ENABLED: bool = true;
+
+    #[cfg(feature = "probe")]
+    fn probe_policy() -> &'static core::sync::atomic::AtomicBool {
+        static ENABLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+        &ENABLED
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn probe_set_enabled(enabled: bool) {
+        Self::probe_policy().store(enabled, Ordering::Relaxed);
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn probe_measure_syscalls() -> io::Result<()> {
+        std::thread::spawn(|| {
+            let enabled = Self::probe_policy().load(Ordering::Relaxed);
+            let start = std::time::Instant::now();
+            Self::install()?;
+            log::info!(
+                "SECCOMP_INSTALL enabled={enabled} nanoseconds={}",
+                start.elapsed().as_nanos()
+            );
+            let word = core::sync::atomic::AtomicI32::new(0);
+            let iterations = 100_000;
+            for sample in 0..16 {
+                let start = std::time::Instant::now();
+                for _ in 0..iterations {
+                    unsafe {
+                        libc::syscall(
+                            libc::SYS_futex,
+                            word.as_ptr(),
+                            libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG,
+                            1,
+                        );
+                    }
+                }
+                let futex_ns = start.elapsed().as_nanos();
+                let start = std::time::Instant::now();
+                for _ in 0..iterations {
+                    unsafe { libc::syscall(libc::SYS_getpid) };
+                }
+                let getpid_ns = start.elapsed().as_nanos();
+                log::info!(
+                    "SECCOMP_PERF {{\"enabled\":{enabled},\"sample\":{sample},\"iterations\":{iterations},\"futex_ns\":{futex_ns},\"getpid_ns\":{getpid_ns}}}"
+                );
+            }
+            Ok(())
+        })
+        .join()
+        .map_err(|_| io::Error::other("seccomp benchmark thread panicked"))?
+    }
+
+    pub fn install() -> io::Result<()> {
+        #[cfg(feature = "probe")]
+        if !Self::probe_policy().load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        if !Self::ENABLED {
+            return Ok(());
+        }
+        let mut instructions = Self::program(pid() as u32);
+        let program = libc::sock_fprog {
+            len: instructions.len() as u16,
+            filter: instructions.as_mut_ptr(),
+        };
+        if unsafe {
+            libc::prctl(
+                libc::PR_SET_NO_NEW_PRIVS,
+                1 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        // Avoid enabling a separate speculation mitigation as a side effect of seccomp.
+        // Old kernels reject SPEC_ALLOW; the prctl path still installs the same filter.
+        let installed = unsafe {
+            libc::syscall(
+                libc::SYS_seccomp,
+                linux_raw_sys::ptrace::SECCOMP_SET_MODE_FILTER,
+                linux_raw_sys::ptrace::SECCOMP_FILTER_FLAG_SPEC_ALLOW,
+                &program as *const libc::sock_fprog,
+            )
+        };
+        if installed == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if !matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) {
+            return Err(error);
+        }
+        if unsafe {
+            libc::prctl(
+                libc::PR_SET_SECCOMP,
+                libc::SECCOMP_MODE_FILTER as libc::c_ulong,
+                &program as *const libc::sock_fprog,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn program(process: u32) -> Vec<libc::sock_filter> {
+        use linux_raw_sys::ptrace::{
+            AUDIT_ARCH_AARCH64, BPF_ABS, BPF_JEQ, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W,
+        };
+        let load = BPF_LD | BPF_W | BPF_ABS;
+        let equal = BPF_JMP | BPF_JEQ | BPF_K;
+        let ret = BPF_RET | BPF_K;
+        let allow = libc::SECCOMP_RET_ALLOW;
+        let deny = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+        let arch = core::mem::offset_of!(libc::seccomp_data, arch) as u32;
+        let number = core::mem::offset_of!(libc::seccomp_data, nr) as u32;
+        let first_argument = core::mem::offset_of!(libc::seccomp_data, args) as u32;
+        let mut program = vec![
+            Self::instruction(load, 0, 0, arch),
+            Self::instruction(equal, 1, 0, AUDIT_ARCH_AARCH64),
+            Self::instruction(ret, 0, 0, deny),
+            Self::instruction(load, 0, 0, number),
+            Self::instruction(equal, 0, 1, libc::SYS_futex as u32),
+            Self::instruction(ret, 0, 0, allow),
+        ];
+        for syscall in [
+            libc::SYS_execve,
+            libc::SYS_execveat,
+            libc::SYS_clone,
+            libc::SYS_clone3,
+            libc::SYS_ptrace,
+            libc::SYS_process_vm_writev,
+            libc::SYS_kill,
+            libc::SYS_tkill,
+        ] {
+            program.extend([
+                Self::instruction(equal, 0, 1, syscall as u32),
+                Self::instruction(ret, 0, 0, deny),
+            ]);
+        }
+        for syscall in [libc::SYS_process_vm_readv, libc::SYS_tgkill] {
+            program.extend([
+                Self::instruction(equal, 0, 4, syscall as u32),
+                Self::instruction(load, 0, 0, first_argument),
+                Self::instruction(equal, 0, 1, process),
+                Self::instruction(ret, 0, 0, allow),
+                Self::instruction(ret, 0, 0, deny),
+            ]);
+        }
+        program.push(Self::instruction(ret, 0, 0, allow));
+        program
+    }
+
+    fn instruction(code: u32, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
+        libc::sock_filter {
+            code: code as u16,
+            jt,
+            jf,
+            k,
+        }
+    }
+}
+
 pub fn hardware_capabilities() -> u64 {
     unsafe { libc::getauxval(libc::AT_HWCAP) as u64 }
 }
@@ -140,33 +313,6 @@ pub fn file_bytes(fd: &OwnedFd, offset: u64, bytes: &mut [u8]) -> io::Result<usi
     }
 }
 
-#[cfg(target_os = "android")]
-pub fn cache_payload(bytes: &[u8]) -> io::Result<OwnedFd> {
-    use std::os::fd::IntoRawFd;
-    let length = bytes.len().max(1);
-    let shared = ndk::shared_memory::SharedMemory::create(Some(c"native-cache"), length)?;
-    if unsafe { libc::fcntl(shared.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let mapping = unsafe {
-        rustix::mm::mmap(
-            core::ptr::null_mut(),
-            length,
-            rustix::mm::ProtFlags::READ | rustix::mm::ProtFlags::WRITE,
-            rustix::mm::MapFlags::SHARED,
-            &shared,
-            0,
-        )?
-    };
-    unsafe {
-        core::ptr::copy_nonoverlapping(bytes.as_ptr(), mapping.cast::<u8>(), bytes.len());
-        rustix::mm::munmap(mapping, length)?;
-    }
-    shared.set_prot(libc::PROT_READ)?;
-    Ok(unsafe { OwnedFd::from_raw_fd(shared.into_raw_fd()) })
-}
-
-#[cfg(not(target_os = "android"))]
 pub fn cache_payload(bytes: &[u8]) -> io::Result<OwnedFd> {
     use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
     use std::io::Write;
@@ -814,5 +960,105 @@ impl ExecutorControl {
             ],
         );
         if result < 0 { -result as i32 } else { 0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn evaluate(number: libc::c_long, process: u32, target: u32, arch: u32) -> u32 {
+        use linux_raw_sys::ptrace::{BPF_ABS, BPF_JEQ, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W};
+        let program = ExecutionFilter::program(process);
+        let mut accumulator = 0;
+        let mut pc = 0;
+        while pc < program.len() {
+            let instruction = &program[pc];
+            match u32::from(instruction.code) {
+                code if code == BPF_LD | BPF_W | BPF_ABS => {
+                    accumulator = match instruction.k as usize {
+                        offset if offset == core::mem::offset_of!(libc::seccomp_data, arch) => arch,
+                        offset if offset == core::mem::offset_of!(libc::seccomp_data, nr) => {
+                            number as u32
+                        }
+                        offset if offset == core::mem::offset_of!(libc::seccomp_data, args) => {
+                            target
+                        }
+                        _ => panic!("unexpected BPF load"),
+                    };
+                }
+                code if code == BPF_JMP | BPF_JEQ | BPF_K => {
+                    pc += usize::from(if accumulator == instruction.k {
+                        instruction.jt
+                    } else {
+                        instruction.jf
+                    });
+                }
+                code if code == BPF_RET | BPF_K => return instruction.k,
+                _ => panic!("unexpected BPF opcode"),
+            }
+            pc += 1;
+        }
+        panic!("filter did not return");
+    }
+
+    #[test]
+    fn execution_filter_distinguishes_host_operations_and_pid_scope() {
+        let arch = linux_raw_sys::ptrace::AUDIT_ARCH_AARCH64;
+        let deny = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+        for number in [
+            libc::SYS_execve,
+            libc::SYS_execveat,
+            libc::SYS_clone,
+            libc::SYS_clone3,
+            libc::SYS_ptrace,
+            libc::SYS_process_vm_writev,
+            libc::SYS_kill,
+            libc::SYS_tkill,
+        ] {
+            assert_eq!(evaluate(number, 100, 100, arch), deny);
+        }
+        for number in [libc::SYS_process_vm_readv, libc::SYS_tgkill] {
+            assert_eq!(evaluate(number, 100, 100, arch), libc::SECCOMP_RET_ALLOW);
+            assert_eq!(evaluate(number, 100, 101, arch), deny);
+        }
+        for number in [
+            libc::SYS_futex,
+            libc::SYS_mmap,
+            libc::SYS_mprotect,
+            libc::SYS_memfd_create,
+            libc::SYS_rt_sigreturn,
+            libc::SYS_getpid,
+            libc::SYS_pread64,
+            libc::SYS_exit,
+        ] {
+            assert_eq!(evaluate(number, 100, 101, arch), libc::SECCOMP_RET_ALLOW);
+        }
+        assert_eq!(evaluate(libc::SYS_futex, 100, 100, 0), deny);
+    }
+
+    #[test]
+    fn execution_filter_is_thread_local_and_rejects_real_exec() {
+        let attempt = || {
+            syscall(
+                libc::SYS_execve as u64,
+                [
+                    c"/a64shim-definitely-missing-executable".as_ptr() as u64,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+            )
+        };
+        let parent_before = attempt();
+        let child = std::thread::spawn(move || {
+            ExecutionFilter::install().unwrap();
+            assert_eq!(pid(), unsafe { libc::getpid() });
+            assert_eq!(attempt(), -i64::from(libc::EPERM));
+        });
+        child.join().unwrap();
+        assert_eq!(attempt(), parent_before);
     }
 }

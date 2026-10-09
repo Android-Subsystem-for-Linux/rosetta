@@ -1,34 +1,33 @@
-# 最新目标架构 · 文档目录
+# 目标架构 · 文档目录
 
-本轮 review 入口：[一次性总稿](target-review.md)。总体导航：[三层架构图](target-architecture.md) → [实施计划](architecture-review.md)。进程角色、资源、文件元数据扩展与[普通文件命名残留处理](memory-file-cleanup-review.md)均已通过 review。新架构卸载重装，不做迁移。
+review入口：[目标总稿](target-review.md)。先看[两层架构图](target-architecture.md)，再看[完整计划](architecture-review.md)。所有页面只描述目标与契约；部署卸载重装，无数据迁移。
 
 ```mermaid
 flowchart TB
-    T["目标架构"] --> P["进程 / 角色 / 数据 / 生命周期"]
-    T --> A["AIDL / 能力 / 共享FD"]
-    T --> E["DBT / 一致性 / 优化"]
-    T --> C["缓存协议 / FD / 存储"]
-    P --> V["实施 / 删除清单 / 验收"]
+    T["Supervisor / Worker"] --> P["角色 / 管理 / 记录 / 生命周期"]
+    T --> A["AIDL / 安全 / memfd"]
+    T --> R["资源 / 文件元数据"]
+    T --> C["D-Bus / 缓存 / DBT"]
+    P --> V["实施 / 清理 / 验收"]
     A --> V
-    E --> V
+    R --> V
     C --> V
 ```
 
-| 主题 | 唯一职责与页面 |
+| 主题 | 页面 |
 |---|---|
-| 总体架构 | [三层图](target-architecture.md)、[角色与启动类型](process-roles.md) |
-| 管理/存储 | [Supervisor两条管理链](supervisor-kotlin.md)、[进程与角色表](process-records.md)、[共享Room数据库](supervisor-database.md) |
-| 生死与stub | [启动/恢复/删除](process-lifecycle.md)、[executor复用与空闲回收](executor-reuse.md) |
-| AIDL/能力 | [接口方向与方法](aidl-architecture.md)、[参数/返回类型](aidl-types.md)、[身份边界](process-boundaries.md) |
-| 共享FD | [一次性probe](startup-memory.md)、[各类内存文件与降级](memory-files.md)、[命名残留专项 review](memory-file-cleanup-review.md)、[原映射FD协议](mapping-fd.md) |
-| DBT | [执行/调度](dbt-execution.md)、[一致性/发布](dbt-consistency.md)、[优化/性能目标](dbt-optimization.md)、[指令翻译优化](dbt-translation-review.md)、[源码与汇编证据](dbt-translation-sources.md) |
-| executor 原生控制 | [统一对象/接口与三个方法](executor-control.md)、[映射交付顺序](mapping-fd.md) |
-| 缓存 | [D-Bus契约](cache-dbus-protocol.md)、[Ledger/CacheUpdated 配置同步与 Load/Store 内容（已批准）](cache-configuration-review.md)、[XML assets 供给](assets-layout.md)、[FD生命周期](cache-fd.md)、[存储/schema](cache-storage.md) |
-| 外部资源 | [统一 Resources / ResourceManager / XML / 文本配置](assets-layout.md)，运行时 API 读取，不内联 Go |
-| 运行资源 | [x64loader assets-only 供给 / 只读 tmpfs / 测试冲突](runtime-assets.md)，统一纳入本轮总 review，不作为其他重构的附带变更 |
-| 宿主适配 | [statx/membarrier/I/O](host-compatibility.md)、[systrap接入约束](systrap-audit.md) |
-| Guest 身份 / 宿主文件统一元数据 | [review 入口](guest-identity-review.md)、[xattr/ACL/UID/GID/mode](file-metadata-design.md)、[同库 schema](file-metadata-storage.md)、[树外扩展/钩子](file-metadata-extension.md)、[生命周期](file-metadata-lifecycle.md)、[实施/验收](file-metadata-implementation.md)；Sentry 直连 DB，LISAFS 保持上游；可选钩子按已批准总 review 实施 |
-| 工程/验收 | [模块布局](module-layout.md)、[代码质量](code-quality.md)、[删除清单](cleanup-files.md)、[实施顺序](implementation-review.md)、[验收](acceptance.md) |
-| 源码依据 | [固定参考源码](cache-source-study.md)、[外挂元数据与 inode 生命周期](file-metadata-source-study.md) |
+| 总体 / 角色扩展 | [架构图](target-architecture.md)、[Role自动接入框架](worker-role-framework.md)、[固定角色启动](process-roles.md)、[模块/KSP](module-layout.md) |
+| 管理 / DB | [单条管理链与协程](supervisor-kotlin.md)、[Supervisor出生快照与容器关系](process-records.md)、[共享Room数据库](supervisor-database.md)；Role无存储依赖 |
+| 生命周期 / stub | [启动/认养/BOOT_COUNT/删除](process-lifecycle.md)、[原stub池/空闲上限1](executor-reuse.md) |
+| AIDL | [接口方向与方法](aidl-architecture.md)、[完整参数/返回类型](aidl-types.md)、[身份与能力](process-boundaries.md) |
+| 安全 / 内存 | [执行线程seccomp与已接受风险](executor-security.md)、[直接memfd](memory-files.md)、[映射FD顺序](mapping-fd.md) |
+| 原生控制 / 缓存 | [统一ExecutorControl](executor-control.md)、[D-Bus方法与字段](cache-dbus-protocol.md)、[Ledger全量/CacheUpdated增量](cache-configuration-review.md)、[sealed memfd/原FD](cache-fd.md)、[存储/schema](cache-storage.md) |
+| DBT | [执行/调度](dbt-execution.md)、[一致性](dbt-consistency.md)、[性能目标](dbt-optimization.md)、[指令优化](dbt-translation-review.md)、[源码机制依据](dbt-translation-sources.md) |
+| 静态资源 | [统一Resources/XML/assets/embed](assets-layout.md)、[x64loader只读guest资源tmpfs](runtime-assets.md) |
+| 宿主文件元数据 | [总览](guest-identity-review.md)、[行为](file-metadata-design.md)、[同库schema](file-metadata-storage.md)、[可选钩子](file-metadata-extension.md)、[生命周期](file-metadata-lifecycle.md)、[实施/验证](file-metadata-implementation.md) |
+| 宿主适配 / 依据 | [Android/Linux统一兼容框架](host-compatibility-framework.md)、[兼容语义](host-compatibility.md)、[openat2参数与路径](openat2-compatibility-review.md)、[systrap约束](systrap-audit.md)、[缓存参考](cache-source-study.md)、[元数据参考](file-metadata-source-study.md) |
+| 工程 / 交付 | [实施步骤](implementation-review.md)、[清理](cleanup-files.md)、[代码质量](code-quality.md)、[验收](acceptance.md) |
 
-目标边界统一为：System仅sentry/gofer/未来gpu，Sandbox仅executor/probe；原systrap；缓存按容器隔离；空闲stub上限1；TTY降级暂不做；48TiB MapFixed暂不支持；io_uring/nftables不启用。历史diff和运行结果存审计/测试产物目录，不放在目标方案正文。
+目标只有Supervisor与普通Worker；Worker角色固定，executor执行线程附加过滤，接受同UID安全性下降。无probe、内存降级、isolated组件或三层管理链；原systrap/LISAFS、按容器缓存与assets-only资源契约保持。
+
+TTY降级暂不做、48TiB MapFixed不支持、io_uring/nftables关闭。完整baseline在整体实现完成后统一执行，arm64优先，x64需明确授权。

@@ -4,247 +4,185 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.database.sqlite.SQLiteConstraintException
 import android.database.sqlite.SQLiteDatabase
-import android.system.Os
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.processes.MemoryFiles
-import com.github.rosetta.processes.RosettaDatabase
-import com.github.rosetta.processes.SandboxManager
-import com.github.rosetta.processes.parcel.ContainerInfo
-import com.github.rosetta.processes.parcel.ProcessState
-import com.github.rosetta.processes.parcel.SandboxId
-import com.github.rosetta.processes.parcel.SandboxLaunch
-import com.github.rosetta.processes.parcel.SystemId
-import com.github.rosetta.processes.parcel.SystemLaunch
+import com.github.rosetta.workers.ExecutorRole
+import com.github.rosetta.workers.GoferRole
+import com.github.rosetta.workers.RosettaDatabase
+import com.github.rosetta.workers.SentryRole
+import com.github.rosetta.workers.parcel.ContainerInfo
+import com.github.rosetta.workers.parcel.ProcessState
+import com.github.rosetta.workers.parcel.RoleKey
+import com.github.rosetta.workers.parcel.WorkerDescription
+import com.github.rosetta.workers.parcel.WorkerId
+import com.github.rosetta.workers.parcel.WorkerLaunch
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/** Exercises the real framework SQLite engine, including API26 and reopening. */
 class ProcessDatabaseTest {
-    private class DatabaseContext(base: Context, val directory: File) : ContextWrapper(base) {
-        override fun getApplicationContext(): Context = this
-        override fun getDatabasePath(name: String): File = File(directory, name)
-        override fun getCacheDir(): File = File(directory, "cache").apply { mkdirs() }
-    }
-
-    @Test fun probeIsAnEphemeralSandboxWithoutContainer() = runBlocking(Dispatchers.IO) {
+    @Test
+    fun birthSnapshotsAndUnifiedComponentOwnershipSurviveReopen() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = File(app.cacheDir, "probe-db-" + UUID.randomUUID()).apply { mkdirs() }
+        val directory = File(app.cacheDir, "worker-db-" + UUID.randomUUID()).apply { mkdirs() }
         val context = DatabaseContext(app, directory)
-        val database = RosettaDatabase.open(context)
-        val manager = SandboxManager(app, database)
-        val launch = SandboxLaunch.Probe(
-            SandboxId(UUID.randomUUID().toString()),
-            UUID.randomUUID().toString(),
+        var database = RosettaDatabase.open(context)
+        val owner = WorkerId(UUID.randomUUID().toString())
+        val gofer = WorkerId(UUID.randomUUID().toString())
+        val executor = WorkerId(UUID.randomUUID().toString())
+        val births = listOf(
+            WorkerLaunch(
+                owner,
+                RoleKey("sentry"),
+                SentryRole.Arguments("test", "{\"args\":[\"quote\\\"\",\"snowman\\u2603\"]}"),
+            ),
+            WorkerLaunch(gofer, RoleKey("gofer"), GoferRole.Arguments(owner)),
+            WorkerLaunch(executor, RoleKey("executor"), ExecutorRole.Arguments(owner, 2)),
         )
         try {
-            manager.reserveProbe(launch)
-            val target = manager.launchProbe(launch)
-            MemoryFiles(context).createProbeFile().use { fd ->
-                assertEquals(0L, Os.fstat(fd.fileDescriptor).st_nlink)
-                Os.ftruncate(fd.fileDescriptor, 4096)
-                val bytes = byteArrayOf(0x4d, 0)
-                assertEquals(2, Os.pwrite(fd.fileDescriptor, bytes, 0, 2, 0))
-                assertEquals(0, target.testSharedFile(fd))
-                assertEquals(2, Os.pread(fd.fileDescriptor, bytes, 0, 2, 0))
-                assertEquals(0xa7.toByte(), bytes[1])
-                assertTrue(database.containers().all().isEmpty())
-                assertTrue(database.systems().all().isEmpty())
-                manager.stopProbe(launch.id)
-                val deadline = System.nanoTime() + 10_000_000_000L
-                while (database.sandboxes().get(launch.id) != null &&
-                    System.nanoTime() < deadline
-                ) {
-                    Thread.sleep(10)
-                }
-                assertFalse(target.asBinder().isBinderAlive)
-                assertNull(database.sandboxes().get(launch.id))
-                assertNull(database.sandboxes().probe(launch.id))
-            }
-        } finally {
-            manager.stopProbe(launch.id)
-            manager.close()
-            database.close()
-            directory.deleteRecursively()
-        }
-    }
-
-    @Test fun ownershipRollbackAndComponentLifetimeSurviveReopen() = runBlocking(Dispatchers.IO) {
-        val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = File(app.cacheDir, "process-db-" + UUID.randomUUID()).apply { mkdirs() }
-        val context = DatabaseContext(app, directory)
-        var database = RosettaDatabase.open(context)
-        val owner = SystemId(UUID.randomUUID().toString())
-        val gofer = SystemId(UUID.randomUUID().toString())
-        val executor = SandboxId(UUID.randomUUID().toString())
-        try {
+            var store = database.workerStore()
             database.transaction {
                 database.containers().insert(RosettaDatabase.ContainerRow("test", "{}"))
-                database.systems().createSentry(SystemLaunch.Sentry(owner, "test", "{}"), "system0")
-                database.systems().createGofer(SystemLaunch.Gofer(gofer, owner), "system1")
-                database.sandboxes().createExecutor(
-                    SandboxLaunch.Executor(executor, owner, 2),
-                    "sandbox0",
-                )
+                births.forEach { store.reserve(it, listOf("worker0", "worker1", "worker2")) }
+                database.sentries().insert(RosettaDatabase.SentryRow(owner, "test"))
+                database.gofers().insert(RosettaDatabase.GoferRow(gofer, owner))
+                database.executors().insert(RosettaDatabase.ExecutorRow(executor, owner))
             }
-            assertSingleGoferAndExecutorOwner(database, owner, gofer)
-            val probe = assertComponentReservation(database, executor)
+            assertEquals(births, store.all().map { it.launch })
+            assertJsonEncoding(database, births)
+            rejectSecondGofer(database, owner)
+            assertEquals(3, store.all().size)
 
+            val description = WorkerDescription(births[2], "birth", 1234, 10000)
+            store.describe(description)
+            store.ready(executor, "worker2")
             database.close()
-            seedExternalTables(context)
             database = RosettaDatabase.open(context)
-            assertEquals(owner, database.systems().containerSentry("test")?.id)
-            assertEquals(ProcessState.DEAD, database.sandboxes().get(executor)?.state)
-            assertEquals(
-                probe.id,
-                database.sandboxes().all().single {
-                    it.component == "sandbox0"
-                }.id,
+            store = database.workerStore()
+            assertEquals(births, store.all().map { it.launch })
+            assertEquals(ProcessState.READY, store.get(executor)?.state)
+            assertEquals("birth", store.get(executor)?.instanceToken)
+            assertEquals(owner, database.executors().get(executor)?.ownerSentryId)
+
+            store.stopping(executor)
+            assertTrue(store.dead(executor, "worker2"))
+            store.retire(executor)
+            val generic = WorkerLaunch(
+                WorkerId(UUID.randomUUID().toString()),
+                RoleKey("gofer"),
+                GoferRole.Arguments(owner),
             )
-            SQLiteDatabase.openDatabase(
-                context.getDatabasePath("rosetta.db").path,
-                null,
-                SQLiteDatabase.OPEN_READONLY,
-            ).use { sqlite ->
-                for (table in listOf("native_cache_objects", "file_inodes", "file_xattrs")) {
-                    sqlite.rawQuery("SELECT COUNT(*) FROM " + table, null).use { cursor ->
-                        assertTrue(cursor.moveToFirst())
-                        assertEquals(1, cursor.getInt(0))
-                    }
-                }
-            }
-            val maps = File("/proc/self/maps").readText()
-            assertFalse(maps.contains("libgojni.so"))
-            assertFalse(maps.contains("liba64shim"))
+            assertEquals("worker2", store.reserve(generic, listOf("worker2")))
+            assertEquals(generic, store.get(generic.id)?.launch)
+            assertNull(database.gofers().get(generic.id))
+            assertNull(database.executors().get(generic.id))
         } finally {
             database.close()
             directory.deleteRecursively()
         }
     }
 
-    @Test fun deviceBootRetiresProcessesAndKeepsFileMetadata() = runBlocking(Dispatchers.IO) {
-        val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = File(app.cacheDir, "boot-db-" + UUID.randomUUID()).apply { mkdirs() }
-        val context = DatabaseContext(app, directory)
-        var database = RosettaDatabase.open(context)
-        val sentry = SystemId(UUID.randomUUID().toString())
-        val gofer = SystemId(UUID.randomUUID().toString())
-        val executor = SandboxId(UUID.randomUUID().toString())
+    private suspend fun assertJsonEncoding(database: RosettaDatabase, births: List<WorkerLaunch>) {
+        val sentryJson =
+            JSONObject(requireNotNull(database.workers().get(births[0].id)).argumentsJson)
+        assertEquals(
+            (births[0].arguments as SentryRole.Arguments).specJson,
+            sentryJson.getString("specJson"),
+        )
+        val executorJson =
+            JSONObject(requireNotNull(database.workers().get(births[2].id)).argumentsJson)
+        assertEquals(2, executorJson.getInt("nativeThreads"))
+        assertEquals(
+            births[0].id.value,
+            executorJson.getJSONObject("ownerSentryId").getString("value"),
+        )
+    }
+
+    private suspend fun rejectSecondGofer(database: RosettaDatabase, owner: WorkerId) {
         try {
-            assertFalse(database.enterDeviceBoot(10))
             database.transaction {
-                database.containers().insert(
-                    RosettaDatabase.ContainerRow("test", "{}", ContainerInfo.STATE_RUNNING),
+                val duplicate = WorkerLaunch(
+                    WorkerId(UUID.randomUUID().toString()),
+                    RoleKey("gofer"),
+                    GoferRole.Arguments(owner),
                 )
-                database.systems().createSentry(
-                    SystemLaunch.Sentry(sentry, "test", "{}"),
-                    "system0",
-                )
-                database.systems().createGofer(SystemLaunch.Gofer(gofer, sentry), "system1")
-                database.sandboxes().createExecutor(
-                    SandboxLaunch.Executor(executor, sentry, 2),
-                    "sandbox0",
-                )
-                database.sandboxes().createProbe(
-                    SandboxLaunch.Probe(SandboxId(UUID.randomUUID().toString()), "probe"),
-                    "sandbox1",
-                )
+                database.workerStore().reserve(duplicate, listOf("worker3"))
+                database.gofers().insert(RosettaDatabase.GoferRow(duplicate.id, owner))
             }
-            assertFalse(database.enterDeviceBoot(10))
-            assertEquals(2, database.systems().all().size)
-            assertEquals(2, database.sandboxes().all().size)
-            database.close()
-            seedExternalTables(context)
-            database = RosettaDatabase.open(context)
-            assertTrue(database.enterDeviceBoot(11))
-            assertTrue(database.systems().all().isEmpty())
-            assertTrue(database.sandboxes().all().isEmpty())
-            assertNull(database.systems().containerSentry("test"))
+            fail("Second gofer unexpectedly accepted")
+        } catch (_: SQLiteConstraintException) {
+            // The public birth row must roll back with the conflicting gofer relationship.
+        }
+    }
+
+    @Test
+    fun deviceBootRetiresWorkersWithoutErasingBusinessData() = runBlocking(Dispatchers.IO) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(app.cacheDir, "worker-boot-" + UUID.randomUUID()).apply { mkdirs() }
+        val context = DatabaseContext(app, directory)
+        val database = RosettaDatabase.open(context)
+        val owner = WorkerId(UUID.randomUUID().toString())
+        try {
+            assertEquals(false, database.enterDeviceBoot(10))
+            database.transaction {
+                database.containers().insert(RosettaDatabase.ContainerRow("test", "{}"))
+                database.workerStore().reserve(
+                    WorkerLaunch(owner, RoleKey("sentry"), SentryRole.Arguments("test", "{}")),
+                    listOf("worker0"),
+                )
+                database.sentries().insert(RosettaDatabase.SentryRow(owner, "test"))
+            }
+            seedCache(context)
+            assertEquals(false, database.enterDeviceBoot(10))
+            assertNotNull(database.workers().get(owner))
+            assertEquals(true, database.enterDeviceBoot(11))
+            assertTrue(database.workers().all().isEmpty())
+            assertNull(database.sentries().get(owner))
             assertEquals(ContainerInfo.STATE_STOPPED, database.containers().get("test")?.status)
+            assertEquals(-1, database.containers().get("test")?.exitCode)
             SQLiteDatabase.openDatabase(
                 context.getDatabasePath("rosetta.db").path,
                 null,
                 SQLiteDatabase.OPEN_READONLY,
-            ).use { sqlite ->
-                for (table in listOf("native_cache_objects", "file_inodes", "file_xattrs")) {
-                    sqlite.rawQuery("SELECT COUNT(*) FROM " + table, null).use { cursor ->
-                        assertTrue(cursor.moveToFirst())
-                        assertEquals(1, cursor.getInt(0))
-                    }
+            ).use {
+                it.rawQuery("SELECT COUNT(*) FROM native_cache_objects", null).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    assertEquals(1, cursor.getInt(0))
                 }
+                it.rawQuery(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name IN " +
+                        "('systems','sandboxes','probes')",
+                    null,
+                ).use { cursor -> assertEquals(0, cursor.count) }
             }
-            assertFalse(database.enterDeviceBoot(11))
         } finally {
             database.close()
             directory.deleteRecursively()
         }
     }
 
-    private fun seedExternalTables(context: Context) {
+    private fun seedCache(context: Context) {
         SQLiteDatabase.openDatabase(
             context.getDatabasePath("rosetta.db").path,
             null,
             SQLiteDatabase.OPEN_READWRITE,
-        ).use { sqlite ->
-            sqlite.execSQL(
-                "INSERT INTO native_cache_objects VALUES ('test','group','key','object.cache',4,1)",
+        ).use {
+            it.execSQL(
+                "INSERT INTO native_cache_objects VALUES ('test','group','key','content',1,0)",
             )
-            sqlite.execSQL("INSERT INTO file_inodes VALUES ('test',1,2,0,0,420,NULL,NULL,1,1)")
-            sqlite.execSQL("INSERT INTO file_xattrs VALUES ('test',1,2,'user.test',X'01')")
-            sqlite.rawQuery(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='workers'",
-                null,
-            ).use {
-                assertEquals(0, it.count)
-            }
         }
     }
 
-    private suspend fun assertSingleGoferAndExecutorOwner(
-        database: RosettaDatabase,
-        owner: SystemId,
-        gofer: SystemId,
-    ) {
-        val duplicate = SystemId(UUID.randomUUID().toString())
-        try {
-            database.systems().createGofer(SystemLaunch.Gofer(duplicate, owner), "system2")
-            fail("A sentry must not own two gofers")
-        } catch (_: SQLiteConstraintException) { }
-        assertNull(database.systems().get(duplicate))
-        assertEquals(gofer, database.systems().sentryGofer(owner)?.id)
-        val invalid = SandboxId(UUID.randomUUID().toString())
-        try {
-            database.sandboxes().createExecutor(
-                SandboxLaunch.Executor(invalid, gofer, 2),
-                "sandbox1",
-            )
-            fail("An executor must belong to a sentry, not an arbitrary System")
-        } catch (_: SQLiteConstraintException) { }
-        assertNull(database.sandboxes().get(invalid))
-        assertEquals(1, database.sandboxes().all().size)
-    }
-
-    private suspend fun assertComponentReservation(
-        database: RosettaDatabase,
-        executor: SandboxId,
-    ): SandboxLaunch.Probe {
-        val probe = SandboxLaunch.Probe(SandboxId(UUID.randomUUID().toString()), "operation")
-        try {
-            database.sandboxes().createProbe(probe, "sandbox0")
-            fail("An occupied component cannot be allocated to probe")
-        } catch (_: SQLiteConstraintException) { }
-        assertNull(database.sandboxes().probe(probe.id))
-        assertEquals(1, database.sandboxes().dead(executor, "sandbox0"))
-        database.sandboxes().createProbe(probe, "sandbox0")
-        assertEquals(0, database.sandboxes().dead(executor, "sandbox0"))
-        assertEquals("sandbox0", database.sandboxes().get(probe.id)?.component)
-        return probe
+    private class DatabaseContext(base: Context, private val directory: File) :
+        ContextWrapper(base) {
+        override fun getApplicationContext(): Context = this
+        override fun getDatabasePath(name: String): File = File(directory, name)
     }
 }

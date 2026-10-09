@@ -1,6 +1,6 @@
 # 宿主文件元数据 · 树外扩展与接入钩子 review
 
-[本轮一次性总 review](target-review.md) · 专题详情以总稿统一裁定。
+[目标总 review](target-review.md) · 专题详情以总稿统一裁定。
 
 [总览](guest-identity-review.md) · [行为](file-metadata-design.md) · [实施](file-metadata-implementation.md)
 
@@ -47,12 +47,12 @@ flowchart TB
 | 写入 / truncate / chown 的特权清除 | 仅存在特权属性时，原规则计算后原子更新 DB | 原上游路径 |
 | link / unlink / rename / inode 释放 | 调用生命周期钩子；真实操作仍由原 Gofer 完成 | 原生命周期 |
 
-钩子只能设在这些边界。不得批量替换 mode/uid/gid 访问器、改写公共 helper、复制一套 VFS，或把 SQLite 分支散落进原算法。默认函数体保留；新增分支、状态字段及生成物具体位置与边界列入本次总 review。
+钩子只能设在这些边界。不得批量替换 mode/uid/gid 访问器、改写公共 helper、复制一套 VFS，或把 SQLite 分支散落进原算法。默认函数体保留；新增分支、状态字段及生成物具体位置与边界列入总 review。
 
 虚拟 chmod/chown/xattr 不发到 Gofer。真实创建仍使用原消息，UID/GID 字段承载固定的真实宿主身份；guest 身份仅保存于本地 DB。ConnectWithCreds 等已有宿主接口同样保持真实身份语义。
 
 64KiB xattr/ACL 经 guest ABI 与 Sentry 本地后端传递，不经过 LISAFS SizedString；不增加消息或改变长度编码。D-Bus 仍只负责既定的 DBT 缓存接口，不新增文件元数据服务。
 
-宿主身份以原 FD 相关消息或已捐赠 FD 为依据，不以路径作为 DB 主键。N2 已按总 review 对齐 Samba/fakeroot 生命周期机制；外部绕行变化不另加完整识别。宿主管理信息来源仍须准确：原 StatFS 消息不含 mount flags，原 Open 不保证给每种节点捐赠 FD，不能在接口草图里假装信息齐全。已裁定仅使用真实 owner、OCI readonly 与原 Statx 已报告的限制，不保证识别所有宿主只读 bind/SELinux 限制；实际 I/O 保留宿主错误，不扩展协议或强制捐赠 FD。
+宿主身份以原 FD 相关消息或已捐赠 FD 为依据，不以路径作为 DB 主键。inode生命周期按总review对齐Samba/fakeroot机制；外部绕行变化不另加完整识别。宿主管理信息来源仍须准确：原 StatFS 消息不含 mount flags，原 Open 不保证给每种节点捐赠 FD，不能在接口草图里假装信息齐全。已裁定仅使用真实 owner、OCI readonly 与原 Statx 已报告的限制，不保证识别所有宿主只读 bind/SELinux 限制；实际 I/O 保留宿主错误，不扩展协议或强制捐赠 FD。
 
-预期树内范围仅 pkg/sentry/fsimpl/gofer 的扩展接缝与必要生成物。pkg/lisafs 和 runsc/fsgofer 不承载这套新后端；删除旧 Gofer XattrProvider 接入列入本次总 review 的清理范围。
+预期树内范围仅 pkg/sentry/fsimpl/gofer 的扩展接缝与必要生成物。pkg/lisafs 和 runsc/fsgofer 不承载这套新后端；删除旧 Gofer XattrProvider 接入列入总 review 的清理范围。

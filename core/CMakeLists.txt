@@ -30,8 +30,11 @@ add_custom_command(
   VERBATIM)
 add_custom_target(core_go_tools DEPENDS "${GOMOBILE}" "${GOBIND}")
 
-set(AAR "${GO_ROOT}/build/aar/core.aar")
-set(SOURCES_JAR "${GO_ROOT}/build/aar/core-sources.jar")
+if(NOT DEFINED ROSETTA_AAR_DIR)
+  message(FATAL_ERROR "core requires a variant-specific ROSETTA_AAR_DIR")
+endif()
+set(AAR "${ROSETTA_AAR_DIR}/core.aar")
+set(SOURCES_JAR "${ROSETTA_AAR_DIR}/core-sources.jar")
 
 add_custom_target(rosetta_aar
   COMMAND "${CMAKE_COMMAND}"

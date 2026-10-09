@@ -20,7 +20,6 @@ import com.squareup.kotlinpoet.TypeSpec
 import com.squareup.kotlinpoet.WildcardTypeName
 import com.squareup.kotlinpoet.ksp.toClassName
 import com.squareup.kotlinpoet.ksp.writeTo
-import java.io.File
 import java.io.StringWriter
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
@@ -32,7 +31,6 @@ import javax.xml.transform.stream.StreamResult
 class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor {
     private val cg: CodeGenerator = env.codeGenerator
     private val logger = env.logger
-    private val manifestOut: String? = env.options["manifest.out"]
     private val processed = mutableSetOf<String>()
     private val groups = mutableListOf<ProcessGroup>()
     private var failed = false
@@ -54,10 +52,9 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
     }
 
     override fun finish() {
-        if (!failed && manifestOut != null) {
-            val file = File(manifestOut)
-            file.parentFile?.mkdirs()
-            file.writeText(processManifest(groups))
+        if (!failed && groups.isNotEmpty()) {
+            cg.createNewFile(Dependencies.ALL_FILES, "", "worker-services", "xml")
+                .bufferedWriter().use { it.write(processManifest(groups)) }
         }
     }
 
@@ -77,7 +74,6 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
         val args = ann.arguments.associate { it.name?.asString() to it.value }
         val count = args["count"] as? Int
         val name = args["name"] as? String
-        val isolated = args["isolated"] as? Boolean ?: false
         if (count == null || count !in 1..MAX_COMPONENTS) {
             failed = true
             logger.error("@RosettaProcess count 非法: $count(须 1..1024)", decl)
@@ -90,12 +86,12 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
         }
 
         val group = "${base}Group"
-        if (Modifier.ABSTRACT !in decl.modifiers) {
+        if (Modifier.ABSTRACT !in decl.modifiers && Modifier.OPEN !in decl.modifiers) {
             failed = true
-            logger.error("@RosettaProcess 基类必须为 abstract", decl)
+            logger.error("@RosettaProcess 基类必须可继承（open 或 abstract）", decl)
             return
         }
-        val spec = ProcessGroup(pkg, group, count, name, isolated)
+        val spec = ProcessGroup(pkg, group, count, name)
         val conflict = processGroupConflict(groups + spec)
         if (conflict != null) {
             failed = true
@@ -138,7 +134,7 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
         }
         obj.addFunction(ofFun(pkg, group, baseClass, count))
         FileSpec.builder(pkg, group).addType(obj.build()).build()
-            .writeTo(cg, Dependencies(false))
+            .writeTo(cg, Dependencies.ALL_FILES)
     }
 
     private fun ofFun(pkg: String, group: String, baseClass: ClassName, count: Int): FunSpec {
@@ -170,7 +166,6 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
             val group: String,
             val count: Int,
             val prefix: String,
-            val isolated: Boolean,
         ) {
             fun component(index: Int) = "$packageName.$group\$Process$index"
             fun process(index: Int) = ":$prefix$index"
@@ -213,7 +208,6 @@ class RosettaProcessProcessor(env: SymbolProcessorEnvironment) : SymbolProcessor
                     service.setAttribute("android:name", group.component(index))
                     service.setAttribute("android:process", group.process(index))
                     service.setAttribute("android:exported", "false")
-                    service.setAttribute("android:isolatedProcess", group.isolated.toString())
                     application.appendChild(service)
                 }
             }

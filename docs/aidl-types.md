@@ -1,50 +1,52 @@
-# AIDL 数据类型
+# Worker AIDL 类型契约
 
-[接口](aidl-architecture.md) · [进程记录](process-records.md) · [角色](process-roles.md)
+[接口](aidl-architecture.md) · [Role框架](worker-role-framework.md) · [Supervisor记录](process-records.md)
 
-**管理身份与执行资源分开。SystemId/SandboxId 类型不同；SentryId 指 sentry 的 SystemId。**
+**共同传输表达固定Worker身份；角色参数与业务接口由RoleFactory自己适配，没有中央角色枚举或参数/endpoint联合类型。**
 
 ```mermaid
 flowchart LR
-    SL["SystemLaunch<br/>Sentry / Gofer"] --> SI["SystemId"]
-    BL["SandboxLaunch<br/>Executor / Probe"] --> BI["SandboxId"]
-    GB["GoferBinding"] --> SL
-    GB --> G["IGofer"]
-    EB["ExecutorBinding"] --> BL
-    EB --> E["IExecutor"]
-    Snap["ExecutorSnapshot<br/>固定 binding + 当前 usage"] --> EB
+    Args["Role的Arguments<br/>Parcelable值"] --> Launch["WorkerLaunch / RoleKey / WorkerId"]
+    Launch --> D["WorkerDescription"]
+    D --> C["WorkerConnection<br/>标准业务Binder"]
+    C --> Role["Factory.asInterface"]
+    Role --> Typed["类型明确的ISentry/IGofer/IExecutor绑定"]
 ```
 
-| 启动分支 | 必填内容 |
+## 出生与连接
+
+| 类型 | 字段与完整含义 |
 |---|---|
-| SystemLaunch.Sentry | SystemId、ContainerId、固定 specJson |
-| SystemLaunch.Gofer | SystemId、ownerSentryId |
-| SandboxLaunch.Executor | SandboxId、ownerSentryId、nativeThreads |
-| SandboxLaunch.Probe | SandboxId、OperationId；测试大小固定4KiB |
+| WorkerId | value：字符串，一次进程出生的唯一ID |
+| RoleKey | value：字符串，由Role实现声明的稳定ID，不使用混淆类名 |
+| WorkerLaunch | id：WorkerId；role：RoleKey；arguments：该角色的Parcelable值对象 |
+| SentryRole.Arguments | containerId、specJson：字符串 |
+| GoferRole.Arguments | ownerSentryId：WorkerId |
+| ExecutorRole.Arguments | ownerSentryId：WorkerId；nativeThreads：有符号32位整数 |
+| WorkerDescription | launch：WorkerLaunch；instanceToken：固定出生字符串；pid/uid：有符号32位整数 |
+| WorkerConnection | description：WorkerDescription；roleEndpoint：标准Android Binder接口引用 |
+| WorkerRef | launch：WorkerLaunch；component：组件名字符串；service：IWorker管理引用；instanceToken：固定出生字符串 |
 
-Launch 无额外 requestId/processKind，角色从所属分支确定。SystemRole/SandboxRole 只用于各自记录、展示和匹配，不是通用路由。一次资源引导不再传启动身份。
+RoleFactoryRegistry按RoleKey查已缓存Factory；在进程创建/连接边界匹配参数类型。框架内部处理标准Binder传输，Factory.asInterface将它适配为专属AIDL类型；业务代码不进行role字符串/裸Binder命令分派。
 
-| 引导/结果 | 内容与用途 |
+固定描述和原Binder用于生命周期匹配；PID/UID/出生令牌不作为恶意同UID代码的安全凭证。arguments不包含资源FD、Binder或原生指针，资源由角色接口交付。参数快照的存储只属于Supervisor，不要求Role懂Room。
+
+## 角色资源与结果
+
+| 类型 | 字段 / 用途 |
 |---|---|
-| SentryBootstrap | cacheRoot、dbFile、可用的已验证MemoryBackend（未探测时为空）；cache 与树外文件元数据扩展复用 dbFile；管理引用仅ISentryHost/IHostPlatform |
-| Gofer 文件服务 | 无 DB Bootstrap；固定文件源及原 LISAFS FD 通过 attachMounts 一次交付 |
-| ExecutorBootstrap | 原stub边界、队列/Context/栈布局、MemoryFile标识与偏移、容量要求、HWCAP、调度参数；原协议资源 |
-| ExecutorReady | capacity、宿主pid、syscallTid；仅执行协商/诊断 |
-| SentryDescription | SystemId、processToken、ContainerId、可信宿主pid/uid |
-| GoferDescription | SystemId、processToken、ownerSentryId、可信宿主pid/uid |
-| SentryState | 容器状态/退出码、已协商容量、已验证MemoryBackend；运行结果，不重设身份 |
+| SentryBootstrap | cacheRoot、dbFile：字符串；ISentryHost作为单独接口参数；无后端探测 |
+| ExecutorBootstrap | 原stub边界、队列/Context/栈布局、MemoryFile标识/偏移、容量、HWCAP和调度；不重复管理身份 |
+| ExecutorReady | capacity：有符号64位整数，非负逻辑容量；pid/syscallTid：有符号32位整数 |
+| MountSpec | path：字符串；readOnly：布尔值；hostUDS/hostFifo：字符串 |
+| MountResult | fd：ParcelFileDescriptor；isFile：布尔值 |
+| SentryState | 状态、退出码、已协商容量；无MemoryBackend |
+| GoferBinding | worker：WorkerRef；service：IGofer；唯一子引用 |
+| ExecutorBinding | worker：WorkerRef；service：IExecutor；ready：ExecutorReady |
+| ExecutorSnapshot | binding：ExecutorBinding；usage：Active/Cleaning/Idle/Retiring |
+| SentryChildren | gofer：可空GoferBinding；executors：ExecutorSnapshot数组 |
+| WorkerInfo | id：WorkerId；role：RoleKey；component/状态/归属摘要；可空executor usage |
 
-Sentry首启先加载自己的Go角色；没有已验证后端时创建真实memfd样本，通过IHostPlatform完成probe，再创建跨isolated的MemoryFile。已有结果直接复用，避免引导与样本来源相互依赖。
+出生线程配置固定，专属Bootstrap不重配。createThread/startThread的sysmsgId传输为有符号64位整数，取值限原无符号32位共享栈ID；createThread返回有符号32位TID，startThread返回void。memory/control均为ParcelFileDescriptor。
 
-出生线程配置来自Executor Launch，Bootstrap不能重配它。原窗口/共享布局沿上游协议协商，PID/TID不成为管理权限。FD通过Binder单独交付；不持久化FD、原生堆指针或Binder引用。
-
-| 管理返回值 | 内容 |
-|---|---|
-| GoferBinding | SystemLaunch.Gofer、组件、专用IGofer；ID从launch取得 |
-| ExecutorBinding | SandboxLaunch.Executor、组件、专用IExecutor、ExecutorReady |
-| ExecutorSnapshot | ExecutorBinding + 当前Active/Cleaning/Idle/Retiring；由可信sentry构造 |
-| SentryChildren | 可空的唯一GoferBinding与ExecutorSnapshot[] |
-| SystemInfo | SystemId、本家族角色、组件/生死状态及专属归属摘要 |
-| SandboxInfo | SandboxId、本家族角色、组件/生死状态；executor使用状态按需从sentry取，probe展示操作归属 |
-
-绑定记录身份固定，usage是查询快照，不参与启动、认养或授权。Supervisor枚举不逐次写入stub状态；System与Sandbox的公开返回类型没有共同万能Info。Binder序列化保留专用接口引用，生成代码不以裸Binder加role字符串分发。
+绑定与快照仍是当前容器业务契约，新增角色可有自己的专属接口/返回值；共同WorkerConnection无需添加它的分支。usage按需查询，不逐次写Room，不参加出生与认养授权。FD/Binder不入启动快照或DB，不传原生堆指针。

@@ -36,7 +36,9 @@ pub extern "system" fn Java_com_github_rosetta_dbtprobe_DbtProbeService_runNativ
     _class: jni::objects::JClass,
     directory: jni::objects::JString,
     remote: jni::objects::JObject,
+    execution_filter: jni::sys::jboolean,
 ) -> jni::sys::jstring {
+    a64shim::runtime::sys::ExecutionFilter::probe_set_enabled(execution_filter != 0);
     let directory: String = match env.get_string(&directory) {
         Ok(value) => value.into(),
         Err(_) => return core::ptr::null_mut(),

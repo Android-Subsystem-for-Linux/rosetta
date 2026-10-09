@@ -60,8 +60,3 @@ type SentryHostProxy interface {
 	// ContainerExited 上报 guest init 死亡(supervisor 落库并 reap)。
 	ContainerExited(code int64)
 }
-
-// HostPlatformProxy resolves one Supervisor-wide capability independently of a container.
-type HostPlatformProxy interface {
-	ResolveMemoryBackend(sampleFD int64) (int64, error)
-}

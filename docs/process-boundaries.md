@@ -1,49 +1,47 @@
-# 身份与能力边界
+# Worker 身份与能力边界
 
-[总览](target-architecture.md) · [类型](process-roles.md) · [AIDL](aidl-architecture.md)
+[角色](process-roles.md) · [AIDL](aidl-architecture.md) · [执行线程安全](executor-security.md)
 
-**Supervisor 创建权威启动记录，System 与 Sandbox 的身份类型不能互换。**
+**Supervisor 启动记录是生命周期身份的权威；所有 Worker 使用应用 UID，角色引用不等于内核隔离。**
 
 ```mermaid
 flowchart LR
-    S["SystemId / SystemLaunch<br/>SystemDao"] --> SM["SystemManager"]
-    SM --> SS["SystemService → 唯一 System 角色"]
-    B["SandboxId / SandboxLaunch<br/>SandboxDao"] --> BM["SandboxManager"]
-    BM --> BS["SandboxService → 唯一 Sandbox 角色"]
+    DB["WorkerDao<br/>固定 ID、角色、归属、组件"] --> M["WorkerManager"]
+    M --> Bind["实际 AMS 绑定 / 原 IWorker"]
+    Bind --> C["WorkerConnection<br/>匹配固定描述与角色 endpoint"]
+    C --> Role["唯一角色"]
 ```
 
-| 信息 | 权威 |
+| 信息 | 来源与用途 |
 |---|---|
-| 角色、所有者、出生配置 | Supervisor 专属记录；活进程不可重设 |
-| 组件与 endpoint | 本家族管理器发起的实际 AMS 绑定 |
-| System 实际出生 | 可信角色描述的 process_token；和记录/组件匹配 |
-| Sandbox Ready PID/TID/容量 | 执行协商与诊断，不是授权或认养来源 |
-| 死亡与组件释放 | 原实例 Binder 死亡；解绑、空闲或超时不能代替死亡确认 |
-| executor 认养 | 存活可信 sentry 持有的原 ExecutorBinding 和同一个 Binder |
+| 角色、归属、出生配置 | Supervisor 事务创建；活进程不可重设 |
+| 组件与 endpoint | WorkerManager 发起的实际绑定，不靠自注册 |
+| instanceToken | WorkerService 进程出生时固定；辅助区分重建，不授予权限 |
+| executor PID/TID/容量 | 原运行协商与诊断，不用于授权、认养或杀其他进程 |
+| 组件释放 | 原实例 Binder 死亡和创建操作终态；不靠超时猜测 |
+| executor 认养 | 存活 sentry 的原 WorkerRef、原 Binder 与固定 ownerSentryId |
 
-SystemId/SandboxId 是 Android 宿主出生身份，guest PID/task 是 gVisor 身份。空闲 stub 只是原 executor 暂无 guest 使用者；角色、SandboxId、所属 sentry 和容器始终不变。
-
-[Guest 身份与统一元数据](guest-identity-review.md)按已批准目标实施：虚拟初始 namespace 仅属于本 sentry 的 gVisor Kernel，不授予真实 Android root；DB 中的 guest UID/GID 与 ACL 不参与 Binder/AMS 授权。实际文件操作仍受 Android UID、SELinux 和 isolated 边界约束。
+guest PID/task 属于 gVisor；WorkerId 属于一次 Android 进程出生。空闲 stub 的角色、WorkerId、归属、seccomp 与连接始终不变。
 
 ```mermaid
 flowchart TB
-    Sup["Supervisor"] --> S["System / sentry"]
-    Sup --> G["System / gofer"]
-    Sup --> E["Sandbox / executor"]
-    Sup --> P["Sandbox / probe"]
+    Sup["Supervisor"] --> S["Worker / sentry"]
+    Sup --> G["Worker / gofer"]
+    Sup --> E["Worker / executor"]
     S --> H["本容器 ISentryHost"]
-    S <-->|"原共享协议 + 本容器 D-Bus"| E
-    Sup -->|"固定测试 FD"| P
+    S <-->|"原共享协议 / 本容器 D-Bus"| E
+    S <-->|"原 LISAFS / 固定文件源"| G
 ```
 
-| 角色 | 获得的能力 |
+| 角色 | 正常业务交付的能力 |
 |---|---|
-| sentry | 本容器子实例申请/退出上报；已验证内存后端；自己子实例的重要绑定；直接访问共享 DB 的树外元数据扩展 |
-| gofer | 固定文件源、上游 LISAFS；无全局管理 Binder |
-| gpu | 具体 GPU 功能另行裁定 |
-| executor | 仅执行引导 FD、原 systrap、本容器控制/缓存 D-Bus |
-| probe | 仅固定测试 FD，无 guest、缓存或管理引用 |
+| sentry | 本容器子实例申请/退出上报、子实例重要绑定、缓存与共享 DB 元数据 |
+| gofer | 固定文件源、上游 LISAFS；无全局管理引用或 DB 元数据引导 |
+| executor | 一次执行资源、原 systrap、本容器控制/缓存 D-Bus；执行线程附加过滤 |
+| gpu | 按具体角色功能交付专属资源，复用共同生命周期 |
 
-Sandbox 的两种角色均不接收 Supervisor/Registry/HostPlatform/ISentryHost，不自注册。停止 Sandbox 只调用原 endpoint 的自终止方法，不根据它自报的 PID 杀其他进程。恢复不能把新进程、不同 Binder 或不同角色当成原实例。
+不把 ISupervisor/ISentryHost/Registry 传入 executor，不自注册。固定角色不能借普通 Worker 壳修改身份。恢复只接续原引用；停止只终结目标实例，不根据它报告的 PID 操作别的 Worker。
 
-缓存是本容器可丢弃数据，可信服务不执行收到的机器码。Android isolated 隔离是主要边界，不增加逐访存指针校验；附加 seccomp 的功能和性能影响单独 review。
+**安全性下降是目标模型的明确边界。** 普通 Worker 继承应用权限；同 UID 检查只限制常规跨应用调用，不能阻挡受攻破的同 UID Worker。seccomp 不能保护同进程 ART 内存或过滤任意 Binder 目标；辅助线程保持正常能力。App 数据、同 UID 进程和跨容器隔离不作 native 逃逸后的保证。[Linux seccomp 边界](https://www.kernel.org/doc/html/latest/userspace-api/seccomp_filter.html)
+
+正常 guest syscall 由 DBT/gVisor 提供虚拟语义；虚拟 root、DB UID/GID/ACL 不授予真实 Android root。真实文件操作仍受应用 UID 和 SELinux 限制。缓存按容器分区是业务组织方式，可信服务不执行收到的机器码；不新增逐访存范围检查或超过既定对标范围的安全框架。

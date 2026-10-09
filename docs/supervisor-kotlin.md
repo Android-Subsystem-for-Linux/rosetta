@@ -1,54 +1,56 @@
-# Supervisor 的两条管理链
+# Supervisor 的 Worker 管理链
 
-[总览](target-architecture.md) · [数据模型](process-records.md) · [生命周期](process-lifecycle.md)
+[总览](target-architecture.md) · [记录](process-records.md) · [生命周期](process-lifecycle.md)
 
-**Supervisor 是唯一产品 FGS；Kotlin/Room 实现，控制两类进程。**
+**Supervisor 是唯一产品 FGS，使用纯 Kotlin、协程和 Room 管理所有 Worker。**
 
 ```mermaid
 flowchart TB
-    Entry["UI / runsc"] --> Service["SupervisorService<br/>公开入口 / 就绪门"]
-    Service --> C["SupervisorCoordinator<br/>容器与跨家族编排"]
-    C --> SM["SystemManager<br/>SystemDao / SystemId"]
-    C --> BM["SandboxManager<br/>SandboxDao / SandboxId"]
-    SM --> S["SystemService<br/>sentry / gofer / 未来 gpu"]
-    BM --> B["SandboxService<br/>executor / probe"]
-    C --> P["HostPlatform<br/>单次探测 / 内存结果"]
-    P --> BM
-    SM --> DB[("同一个 rosetta.db")]
-    BM --> DB
+    Entry["UI / runsc"] --> Service["SupervisorService<br/>同步入口 / 就绪门"]
+    Service --> C["SupervisorCoordinator<br/>容器与资源编排"]
+    C --> WM["WorkerManager<br/>统一出生 / 绑定 / 认养 / 回收"]
+    WM --> DB[("Room / rosetta.db")]
+    WM --> WS["WorkerService"]
+    C --> Session["每容器一个运行引用<br/>sentry + 唯一 gofer + executor 集合"]
+    Session --> Host["本容器 ISentryHost"]
+    Host --> WM
 ```
 
 | 对象 | 职责 |
 |---|---|
-| SupervisorService | FGS、公开 AIDL、启动/恢复完成后的就绪门 |
-| SupervisorCoordinator | 容器状态、退出回放、容量、删除；协调两类管理器，提供本容器 ISentryHost |
-| SystemManager | 仅 System 的组件分配、类型化启动/连接/认养/停止、生死记录；每个 sentry 一组连接，组内至多一个 gofer |
-| SandboxManager | 仅 Sandbox 的组件分配、executor/probe 创建与停止、生死记录；executor 为集合；probe 仅一个临时引用 |
-| HostPlatform | 合并首次探测、验证写回、缓存结果；只向 SandboxManager 请求 probe |
-| RosettaDatabase | 容器与两类管理 DAO；Go 表共享 schema |
-| RunscBridge | TCP/stdio 桥接，消费容器 API |
+| SupervisorService | FGS、公开 AIDL 和启动恢复后的就绪门 |
+| SupervisorCoordinator | 容器状态、容量、退出回放、删除与统一池压力处理 |
+| WorkerManager | 共同生命周期和组件池；持有各 Worker 的原管理连接；角色初始化通过类型明确的调用者动作注入 |
+| 每容器运行引用 | 一个 sentry；gofer 单个可空引用；executor 确有多个实例，使用集合 |
+| RosettaDatabase / WorkerDao | Supervisor公共出生/参数快照与容器关系的原子预留、条件状态更新和FK删除 |
+| RunscBridge | TCP/stdio 桥接，消费容器/Worker API |
 
-两个管理器各自封闭，不继承万能进程管理器，不保存所有角色混合的 endpoint map。可复用少量 ServiceConnection/死亡等待工具，工具不解释角色、归属或数据库。角色实现逻辑仍位于自己的类中。
+WorkerManager/Service通过RoleFactoryRegistry查询已缓存Factory，创建一个带Context的Role。框架不强制数据库接口，业务Role可按需要自行使用DB，公共出生/快照由Supervisor的WorkerStore保存。新增角色不复制manager、ServiceConnection、死亡等待或公共存储算法。Supervisor 不加载 Go/a64shim，不执行内存探测。
 
 ```mermaid
 flowchart LR
-    Tx["专用 DAO：占组件 + 出生记录"] --> Bind["事务外：AMS 绑定 / 角色资源初始化"]
-    Bind --> Ready["条件提交 READY"]
-    Bind -->|"失败"| Stop["停止原实例 / 解绑 / 确认死亡"]
-    Stop --> Free["DEAD / 释放本家族组件"]
+    Reserve["挂起短事务<br/>占组件 + 出生/角色行"] --> Bind["事务外 AMS 绑定"]
+    Bind --> Init["事务外专属资源引导"]
+    Init --> Commit["短事务条件提交 READY"]
+    Bind --> Failure["失败 / 取消"]
+    Init --> Failure
+    Failure --> Stop["回收原实例 / 确认死亡"]
+    Stop --> Free["事务释放占用"]
 ```
 
-Binder、等待和文件 I/O 不在事务或主线程。恢复和正常新建是不同方法：恢复不调用 initialize/attach，也不把 AMS 重建当原实例。公开请求只能在恢复完成后进入；失败返回明确结果。
+管理器 Mutex 只保护短时内存状态和进行中操作，不包住 Binder、I/O、死亡等待或初始化。并发启动通过统一组件 UNIQUE 与进行中任务协调；一个 WorkerId 的停止操作只执行一次。数据库事务不获取管理器 Mutex，不等待角色回调。
 
-Supervisor 不加载 Go/a64shim/JNA 探测实现。Kotlin 只管理实际进程出生/死亡，stub 每次借出/归还留在 sentry 热路径；管理查询可从可信 sentry 获取活跃/清理/空闲快照，不逐次写 Room 或回调 Supervisor。
+启动任务归 WorkerManager 的受控作用域所有；取消与失败进入同一回收流程。回收在有界 NonCancellable 段完成必须释放的资源；未确认死亡保留 STOPPING/组件占用，不能靠 finally 假装成功。先阻止新申请，再关闭进行中任务和绑定，最后关闭数据库。
 
 ```mermaid
 flowchart LR
-    Binder["同步 Binder 入口<br/>先捕获 UID / PID"] --> Bridge["runBlocking · 仅入口"]
+    Binder["同步 Binder/gomobile 入口<br/>先捕获 UID/PID"] --> Bridge["runBlocking · 仅最外层"]
     Bridge --> Suspend["挂起管理函数 / Mutex"]
     Local["本地协程 / runsc"] --> Suspend
     Suspend --> DAO["挂起 DAO"]
-    DAO --> Tx["Room 写连接 / 挂起事务"]
+    DAO --> Tx["useWriterConnection<br/>Transactor.withTransaction"]
 ```
 
-管理器、连接等待、容量等待、删除与 DAO 均为挂起调用。`runBlocking` 仅位于同步 Binder/gomobile 边界；回调和生命周期事件进入所有者的协程作用域。事务使用配置的 AndroidSQLiteDriver 对应的 `useWriterConnection` / `Transactor.withTransaction`，不使用 `runInTransaction`。组件选择与出生行在同一写事务中，事务内不获取管理器 Mutex、不调 Binder。关闭先完成临时操作和协程清理，再关闭数据库。
+进入挂起领域后不再次 runBlocking；生命周期与死亡回调投递到所有者作用域。Room 使用 sqlite-framework 的 AndroidSQLiteDriver 和挂起写事务，不使用 runInTransaction。主线程只处理轻量 Service 生命周期，原生装载和资源引导在后台。
+
+恢复方法只认养原实例，不调用新建的 initialize/attach。主动退役先撤销所有者保活/管理绑定，再终止原实例，防止 AUTO_CREATE 把旧身份重建；跨角色依赖的停止由 Coordinator 编排。stub 高频借出/归还留在 sentry，查询 usage 按需取快照；统一 Worker 管理不把热路径变成 Binder 或 SQL 操作。

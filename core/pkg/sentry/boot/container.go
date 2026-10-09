@@ -169,7 +169,7 @@ func (r *Runtime) Start() (int32, error) {
 		return 0, fmt.Errorf("boot: 容器未 Stage、已启动或已关闭")
 	}
 	ctx := r.Kernel.SupervisorContext()
-	r.rootMount.IncRef() // CreateProcess 成功后持有自己的引用。
+	r.rootMount.IncRef() // CreateProcess consumes the donated reference, including on error.
 	process := r.Spec.Process
 	cgroupNS := r.Kernel.NewCgroupNamespace(ctx, r.Kernel.Cgroup2FS().RootCgroup(), r.UserNS)
 	defer cgroupNS.DecRef(ctx)
@@ -191,7 +191,6 @@ func (r *Runtime) Start() (int32, error) {
 		Origin:           kernel.OriginExec,
 	})
 	if err != nil {
-		r.rootMount.DecRef(ctx)
 		return 0, fmt.Errorf("boot: 创建 init task: %w", err)
 	}
 	if err := r.Kernel.Start(); err != nil {
@@ -276,7 +275,7 @@ func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, 
 	if environment == nil {
 		environment = initial.Env
 	}
-	mns.IncRef()
+	mns.IncRef() // CreateProcess consumes this reference, including on error.
 	cgroupNS := r.initTG.Leader().GetCgroupNamespace()
 	defer cgroupNS.DecRef(ctx)
 	group, _, err := r.Kernel.CreateProcess(kernel.CreateProcessArgs{
@@ -297,7 +296,6 @@ func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, 
 		Origin:           kernel.OriginExec,
 	})
 	if err != nil {
-		mns.DecRef(ctx)
 		return nil, fmt.Errorf("boot: 创建 exec task: %w", err)
 	}
 	// CreateProcess 只建立 task;运行中的 Kernel 不会自动启动新 task。

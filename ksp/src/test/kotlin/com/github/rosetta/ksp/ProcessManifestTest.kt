@@ -12,68 +12,39 @@ import kotlin.test.assertNull
 
 class ProcessManifestTest {
     @Test
-    fun bothGroupsRemainInOneManifestWithTheirOwnUidPolicy() {
-        val groups = listOf(
-            ProcessGroup(
-                "com.github.rosetta.processes",
-                "SystemServiceGroup",
-                128,
-                "system",
-                false,
-            ),
-            ProcessGroup(
-                "com.github.rosetta.processes",
-                "SandboxServiceGroup",
-                512,
-                "sandbox",
-                true,
-            ),
-        )
+    fun workerComponentsShareOneOrdinaryProcessPool() {
+        val group = ProcessGroup("com.github.rosetta.workers", "WorkerServiceGroup", 512, "worker")
         val factory = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
         val document = factory.newDocumentBuilder().parse(
-            ByteArrayInputStream(processManifest(groups).toByteArray()),
+            ByteArrayInputStream(processManifest(listOf(group)).toByteArray()),
         )
         val services = document.getElementsByTagName("service")
-        assertEquals(640, services.length)
-        val counts = mutableMapOf(false to 0, true to 0)
-        val names = mutableSetOf<String>()
         val namespace = "http://schemas.android.com/apk/res/android"
+        assertEquals(512, services.length)
+        val names = mutableSetOf<String>()
         for (index in 0 until services.length) {
             val element = services.item(index) as org.w3c.dom.Element
-            val isolated = element.getAttributeNS(namespace, "isolatedProcess").toBooleanStrict()
-            val process = element.getAttributeNS(namespace, "process")
-            assertEquals(
-                if (isolated) ":sandbox" else ":system",
-                process.takeWhile {
-                    !it.isDigit()
-                },
-            )
+            assertEquals(":worker$index", element.getAttributeNS(namespace, "process"))
             assertEquals("false", element.getAttributeNS(namespace, "exported"))
+            assertEquals("", element.getAttributeNS(namespace, "isolatedProcess"))
             assertEquals("", element.getAttributeNS(namespace, "foregroundServiceType"))
             names.add(element.getAttributeNS(namespace, "name"))
-            counts[isolated] = counts.getValue(isolated) + 1
         }
-        assertEquals(640, names.size)
-        assertEquals(mapOf(false to 128, true to 512), counts)
-        assertEquals(processManifest(groups), processManifest(groups.reversed()))
+        assertEquals(512, names.size)
     }
 
     @Test
-    fun overlappingExpandedProcessNamesAndOutputFilesAreRejected() {
-        val first = ProcessGroup("app", "FirstGroup", 20, "system", false)
+    fun overlappingProcessNamesAndOutputFilesAreRejected() {
+        val first = ProcessGroup("app", "FirstGroup", 20, "worker")
+        val separate = first.copy(group = "SecondGroup", prefix = "helper")
         assertNotNull(
-            processGroupConflict(
-                listOf(first, ProcessGroup("app", "SecondGroup", 1, "system1", true)),
-            ),
+            processGroupConflict(listOf(first, ProcessGroup("app", "SecondGroup", 1, "worker1"))),
         )
-        assertNotNull(processGroupConflict(listOf(first, first.copy(prefix = "sandbox"))))
-        assertNull(
-            processGroupConflict(
-                listOf(
-                    first,
-                    first.copy(group = "SecondGroup", prefix = "sandbox", isolated = true),
-                ),
-            ),
+        assertNotNull(processGroupConflict(listOf(first, first.copy(prefix = "helper"))))
+        assertNull(processGroupConflict(listOf(first, separate)))
+        assertEquals(
+            processManifest(listOf(first, separate)),
+            processManifest(listOf(separate, first)),
         )
     }
 }

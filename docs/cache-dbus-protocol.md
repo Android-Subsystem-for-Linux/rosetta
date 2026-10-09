@@ -4,7 +4,7 @@
 
 **缓存方法共五个：Ledger、CacheUpdated、Load、Store、Remove。完整账本是 Ledger 的返回数据，没有名为 Snapshot 的方法。**
 
-本页是已批准的目标接口。参数使用完整类型名称，数组中的每项结构分别列出。表内字段顺序就是传输顺序。
+本页定义目标接口。参数使用完整类型名称，数组中的每项结构分别列出。表内字段顺序就是传输顺序。
 
 ```mermaid
 flowchart LR
@@ -177,7 +177,7 @@ sequenceDiagram
     S->>S: 后台持久化，文件先发布再登记
 ```
 
-DBT 生产者在所有系统版本通过 ndk 0.9 创建 ASharedMemory，映射写完后解除自身写映射，再限制为只读。空内容区域至少 1 字节，逻辑 length 仍为零。通用客户端可提供自身保证不可变的只读文件；服务在接纳时取得容量并保存范围，Load 使用登记长度。
+DBT 生产者创建 CLOEXEC/ALLOW_SEALING memfd，写完并解除自身可写共享映射后添加 WRITE/GROW/SHRINK/SEAL。零字节内容的逻辑 length 为零，不做零长度映射。详细创建与失败语义见[缓存 FD](cache-fd.md)。通用客户端可提供自身保证不可变的只读文件；服务在接纳时取得容量并保存范围，Load 使用登记长度。
 
 各条独立接纳，不承诺批次原子性。同批重复也保留先接纳者；不逐字比对、不覆盖、不跨容器去重。调用开始后生产者不得改变内容。服务不执行包内机器码，内容不构成管理授权。Store 回复不携带配置，不等待 EOF、不返回管道或 Editor 编辑会话。
 
@@ -235,4 +235,4 @@ Go 使用上游 Handler/ArgumentDecoder 接管标准回复，SendWithContext 同
 
 Introspection XML 的唯一资源为 [dbus/cache-introspection.xml](../core/assets/files/dbus/cache-introspection.xml)。业务只通过 Resources 加载，后端由入口选择；不内联 XML、不读取解包目录、不 fork godbus、不增加私有 framing 或额外业务 ACK。
 
-文件、缓存标识、容器隔离、数据库和崩溃恢复见[存储](cache-storage.md)。Binder 能力探测见[启动页](startup-memory.md)，不属于缓存方法。接口与格式不编号，无旧版迁移。
+文件、缓存标识、容器业务分区、数据库和恢复见[存储](cache-storage.md)。直接memfd见[内存](memory-files.md)，产品没有Binder能力探测。接口与格式不编号，无旧版迁移。

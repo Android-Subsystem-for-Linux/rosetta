@@ -1,72 +1,46 @@
-# 宿主调用兼容
+# 宿主兼容语义
 
-[总览](target-architecture.md) · [修改面](implementation-review.md) · [验收](acceptance.md)
+[统一框架](host-compatibility-framework.md) · [目标入口](target-review.md) · [openat2](openat2-compatibility-review.md)
 
-**这是 Android 宿主调用的适配；客体 syscall 和原 LISAFS / systrap 协议继续由 gVisor 提供。**
-
-Guest 身份与统一 DB 元数据目标已采纳；[完整后端契约](guest-identity-review.md)按已批准的总 review 实施。原 hostsyscall.Statx 仍返回真实宿主属性，Sentry 的可选树外扩展在 VFS 侧组合 DB 的 guest 元数据，Gofer 回复保持真实宿主属性；不能让此兼容入口全局返回虚拟 UID/mode。
+**gVisor 树内 hostcompat 对 Android/Linux 提供同名调用。这里只定义功能、错误和回退范围；平台选择与调用许可由框架包内部处理。按统一框架实施，完成后统一运行最终验收。**
 
 ```mermaid
-flowchart TB
-    FD["gVisor 获取宿主 FD 属性"] --> Android{"GOOS=android？"}
-    Android -->|"否"| Original["保留原调用与回退行为"]
-    Android -->|"是"| API{"缓存的设备 API ≥30？"}
-    API -->|"否"| Fstat["Fstatat + AT_EMPTY_PATH"]
-    API -->|"是"| Statx["unix.Statx"]
-    Statx --> Result{"返回结果"}
-    Result -->|"ENOSYS"| Fstat
-    Result -->|"其他错误"| Error["原样返回 errno"]
-    Result -->|"成功"| Reply["原属性协议响应"]
-    Fstat --> Convert["gVisor 转换 BasicStats"]
-    Convert --> Reply
+flowchart LR
+    Call["原 API 名称 / 参数"] --> Compat["hostcompat"]
+    Compat -->|"可调用"| Native["原宿主接口"]
+    Native -->|"ENOSYS / 已确认不支持"| Equivalent["当前参数的等价回退"]
+    Compat -->|"平台禁止调用"| Equivalent
+    Native -->|"其他结果"| Result["原结果 / errno"]
+    Equivalent --> Result
 ```
 
-| 宿主 FD 属性查询 | 目标 |
+| 功能 | 回退契约 | 保留边界 |
+|---|---|---|
+| statx | FD 属性请求用 descriptor-relative fstatat / AT_EMPTY_PATH，转换真实 BasicStats | 仅现有 FD/空路径参数范围；非法 flags/mask 保留错误，缺少 btime 不标记有效，不伪造字段 |
+| membarrier | 平台禁止查询时返回 ENOSYS；原 hostmm.Probe 得到真实能力不可用，执行平台按原机制选同步方案 | 保留上游 HostMemBarrier、命令位与注册；Rust 自身代码同步可走控制信号，不让 Go syscall 包负责线程调度 |
+| preadv2 / pwritev2 | 零 flags 可用 preadv / pwritev；offset=-1 用 readv / writev。Android 可直接选旧调用；Linux 原调用 ENOSYS 后回退 | 原 hostfd 单块快路径、iovec、偏移、短读写与 EOF 保留；非零 flags 不忽略、不伪造支持，平台禁止时不试调用 |
+| openat2 | 原生调用或原参数子集的逐段 FD 遍历；Android 许可不足直接走旧调用，Linux ENOSYS 时共用回退 | 只兼容当前 Gofer 的 O_PATH/O_NOFOLLOW/O_CLOEXEC、mode=0、RESOLVE_NO_SYMLINKS；不模拟其他 resolve 功能，保留末段符号链接本身 FD 的语义 |
+
+Android 的已确认门禁：statx 从 API30 起允许尝试，membarrier 从 API29 起允许尝试。它们只判断平台调用许可，后续仍可能收到内核 ENOSYS。Openat2 不设置未经源码确认的 SDK 阈值。所有版本读取只在兼容包的 Android 私有实现启动缓存，Linux 无 AndroidApiLevel 空实现。
+
+FD 属性的有效字段为 mode、nlink、uid/gid、ino、size、blocks/blksize、dev/rdev、atime/mtime/ctime。host、fsgofer、directfs 与大小刷新复用同一 Statx 包装。返回真实宿主属性；Sentry 的可选树外 DB 扩展在 VFS 侧组合 guest UID/mode 等元数据，不能将宿主兼容包装改成虚拟属性来源。
+
+```mermaid
+flowchart LR
+    Host["hostcompat.Statx<br/>真实宿主属性"] --> VFS["Sentry VFS"]
+    DB[("可选 guest 元数据 DB")] --> VFS
+    VFS --> Guest["guest 属性 / 权限语义"]
+```
+
+| 其他宿主差异 | 目标 |
 |---|---|
-| 版本读取 | gVisor 的 hostos Android 实现启动时通过 NDK header 读取并缓存；该项 cgo 为用户授权的例外 |
-| 旧系统 | 直接 descriptor-relative fstatat；不尝试会触发 SIGSYS 的宿主 statx |
-| 转换位置 | gVisor hostsyscall 的 FD 属性兼容入口；fsgofer 仅沿原格式转换 |
-| sentry 导入的 stdio | host 文件系统复用同一属性入口；导入真实终端时使用已有 IsTTY 选项 |
-| 有效字段 | mode、nlink、uid/gid、ino、size、blocks/blksize、dev/rdev、atime/mtime/ctime |
-| 缺失字段 | 不伪造创建时间，btime 不标记有效 |
-| 适配边界 | 原 FD 语义和 LISAFS 布局不变；不使用 SIGSYS 模拟 |
+| mmap_min_addr | SystemMMapMinAddr 的读取与 Android 不可读处理集中在 hostcompat；原 platform 类型/API 保留，Linux 原错误行为保留 |
+| CPU / auxv | 复用上游 cpuid/hostos，Android 的 Linux ABI 接入不等同于 syscall 版本回退；不为测试更改 guest CPU 数量 |
+| Rust seccomp 安装 | 原生边界内保留 seccomp SPEC_ALLOW → EINVAL/ENOSYS 时 prctl 安装同一策略；不经 Go/ART 转发 |
+| 源码读取故障 | a64shim 保留仅同 PID 的 process_vm_readv 回退；不并入 Go 的版本框架 |
+| TTY | 暂不做降级，保留真实宿主错误，不修改 SELinux 或伪造 ioctl 结果 |
+| memfd | 固定原生路径，创建失败报错；不恢复普通文件/ashmem 降级 |
 
-host、fsgofer、directfs 与文件大小刷新复用 gVisor hostsyscall 的同一入口，原 LISAFS 布局不变。Android API≥30 允许调用后，内核返回 ENOSYS 时仍回退 descriptor-relative fstatat；其他 errno 原样返回。
+不以 EPERM/EACCES、只读或 I/O 错误触发功能替代，不用 SIGSYS 模拟，不改 LISAFS/systrap 的协议与共享布局。
 
-```mermaid
-flowchart LR
-    Guard["Android：缓存的调用许可"] --> Probe["原 syscall / hostmm.Probe"]
-    Guard -->|"禁止"| Fallback["原回退 / HostMemBarrier 空状态"]
-    Probe -->|"支持"| Use["原能力接口与执行路径"]
-    Probe -->|"ENOSYS"| Fallback
-```
-
-SDK 只判断 Android 平台调用许可，不代表内核实现了功能。版本读取留在 Android 源文件；native 平台保持原调用路径，不生成统一 APILevel 对象。membarrier 直接接回原 hostmm.Probe；执行平台与调用者不重复判断 SDK。
-
-```mermaid
-flowchart TB
-    Sync["sentry / 执行端代码同步"] --> Allowed{"宿主 API ≥29？"}
-    Allowed -->|"是"| Barrier["探测可用 membarrier 命令"]
-    Allowed -->|"否"| Skip["跳过受策略限制的 QUERY"]
-    Barrier -->|"执行端命令不可用"| Signal["控制信号同步"]
-    Skip --> Signal
-```
-
-sentry 复用 gVisor 缓存的 API 级别，API29 以下沿用平台 capability=false 路径；Rust 使用现有 libc 的系统属性接口，执行端走控制信号同步。Kotlin 不传版本标志，不在旧系统用会触发 SIGSYS 的查询探测。
-
-```mermaid
-flowchart LR
-    Multi["Android 宿主的多段读 / 写"] --> Flags{"flags=0？"}
-    Flags -->|"否"| V2["保留 preadv2 / pwritev2 语义与错误"]
-    Flags -->|"是"| Offset{"offset=-1？"}
-    Offset -->|"是"| WV["readv / writev：当前位置"]
-    Offset -->|"否"| PW["preadv / pwritev：指定位置"]
-```
-
-Android 宿主零 flags 的多段 I/O 使用等价的 preadv/readv 或 pwritev/writev；其他平台保持原路径。保留偏移、短读写、EOF、错误和非零 flags 语义。gVisor 修改先 review，再单独提交。
-
-sentry 导入的 stdio 不经过 gofer，也须在调用前选择兼容路径，不能等待旧系统用 SIGSYS 拒绝调用。
-
-版本门禁依据：[Android 10 allowlist](https://android.googlesource.com/platform/bionic/+/android-10.0.0_r1/libc/SECCOMP_WHITELIST_COMMON.TXT)、[Android 11 syscall 定义](https://android.googlesource.com/platform/bionic/+/android-11.0.0_r1/libc/SYSCALLS.TXT)。门禁只判断平台策略，不能替代内核能力和 errno 处理。
-
-TTY 降级暂不实施；终端沿现有宿主路径，保留真实错误，不修改 SELinux 或伪造 ioctl 结果。
+Android 门禁依据：[Android10 allowlist](https://android.googlesource.com/platform/bionic/+/android-10.0.0_r1/libc/SECCOMP_WHITELIST_COMMON.TXT)、[Android11 syscall 定义](https://android.googlesource.com/platform/bionic/+/android-11.0.0_r1/libc/SYSCALLS.TXT)。具体调用接入、清理和验证顺序见[统一框架](host-compatibility-framework.md)。

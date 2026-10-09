@@ -30,7 +30,7 @@ const (
 	frameError    = 0x14
 )
 
-const edgeComponent = "com.github.rosetta.app/com.github.rosetta.processes.SupervisorService"
+const edgeComponent = "com.github.rosetta.app/com.github.rosetta.workers.SupervisorService"
 
 func writeFrame(w io.Writer, kind byte, payload []byte) error {
 	var head [5]byte

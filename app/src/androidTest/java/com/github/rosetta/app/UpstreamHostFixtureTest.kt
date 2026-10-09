@@ -12,11 +12,11 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.processes.IContainer
-import com.github.rosetta.processes.ISupervisor
-import com.github.rosetta.processes.SupervisorService
-import com.github.rosetta.processes.parcel.ContainerInfo
-import com.github.rosetta.processes.parcel.ContainerParams
+import com.github.rosetta.workers.IContainer
+import com.github.rosetta.workers.ISupervisor
+import com.github.rosetta.workers.SupervisorService
+import com.github.rosetta.workers.parcel.ContainerInfo
+import com.github.rosetta.workers.parcel.ContainerParams
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer

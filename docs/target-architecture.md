@@ -1,82 +1,74 @@
-# 目标架构
+# Supervisor / Worker 目标架构
 
-[本轮一次性 review](target-review.md) · [进程架构](architecture-review.md) · [角色](process-roles.md) · [数据模型](process-records.md)
+[总 review](target-review.md) · [实施计划](architecture-review.md) · [角色扩展](process-roles.md) · [安全边界](executor-security.md)
 
-Guest 使用上游虚拟初始 namespace、Sentry 的树外扩展直接提供宿主文件 DB 元数据的目标已采纳；[具体设计](guest-identity-review.md)已纳入批准的总 review。rootfs/bind 直接使用原宿主文件，UID/GID/mode/ACL/xattr 同一后端；LISAFS 协议保持上游，可选扩展缺席时保留原行为；无 COW/根可写上层，仅独立 tmpfs 保留临时语义。三层角色与管理身份不变。
-
-**只有 Supervisor、System/Sandbox 两类进程宿主，以及各自封闭的角色。**
+**两层进程抽象：Supervisor 管理 Worker；每个 Worker 按出生配置装载一个固定角色。所有 Worker 使用普通应用 UID。**
 
 ```mermaid
 flowchart TB
-    subgraph L1["管理层"]
-        Sup["Supervisor · Kotlin / Room<br/>唯一产品 FGS"]
-        SM["SystemManager"]
-        BM["SandboxManager"]
-        Sup --> SM
-        Sup --> BM
+    subgraph Supervisor["Supervisor · Kotlin / Room · 唯一产品 FGS"]
+        C["容器编排 / 恢复 / 删除"] --> M["WorkerManager<br/>统一 ID、生命周期 / 512组件池"]
     end
-    subgraph L2["进程宿主层"]
-        System["SystemService<br/>应用 UID / 可信"]
-        Sandbox["SandboxService<br/>isolatedProcess"]
+    subgraph Workers["Worker · 普通 Android Service 进程"]
+        WS["WorkerService<br/>一个实例，一个固定角色"]
+        WS --> S["sentry · Go / gVisor"]
+        WS --> G["gofer · Go / LISAFS"]
+        WS --> E["executor · a64shim / Rust DBT"]
+        WS -.-> GPU["gpu · 后续角色扩展"]
     end
-    subgraph L3["角色层：每个进程只选一个"]
-        S["sentry · Go / gVisor"]
-        G["gofer · Go / 上游 LISAFS"]
-        GPU["gpu · 后续扩展"]
-        E["executor · a64shim / 纯 Rust DBT"]
-        P["probe · JNA / libc<br/>一次性工具"]
-    end
-    SM --> System
-    BM --> Sandbox
-    System --> S
-    System --> G
-    System -.-> GPU
-    Sandbox --> E
-    Sandbox --> P
+    M --> WS
 ```
 
-System 使用普通应用 UID，是本产品的可信服务宿主，不是 Android system_server。System 只能装 SystemRole，Sandbox 只能装 SandboxRole；SystemLaunch 与 SandboxLaunch 各自封闭，没有公共角色联合类型。活进程不改变角色、所有者或配置。
+角色是Worker的装载内容，不是第三层进程宿主。[Role框架](worker-role-framework.md)一次加载AutoService标注的RoleFactory实现并建立只读map，按需创建带Context的Role。统一管理器处理共同生命周期；Role按业务需要选择DB等能力，框架不强制存储。活进程的 WorkerId、角色、所有者和配置不变。
 
 ```mermaid
 flowchart LR
-    Sup["Supervisor"] --> DB[("rosetta.db<br/>分类型进程与角色表")]
-    Sup --> S["容器 sentry"]
-    Sup --> P["全局 probe 操作"]
-    S <-->|"LISAFS"| G["gofer"]
-    S <-->|"原 systrap + native D-Bus"| E["executor"]
-    S --> Pool["本容器 stub 空闲池<br/>上限 1，仍占 Sandbox 组件"]
+    Sup["Supervisor"] --> S["容器 sentry"]
+    S <-->|"上游 LISAFS"| G["唯一 gofer"]
+    S <-->|"原 systrap + native D-Bus"| E["executor 集合"]
+    S --> Pool["原 stub 空闲池<br/>同 sentry，上限 1"]
     Pool --> E
-    E --> Guest["guest 负载"]
-    S -->|"本容器缓存元数据"| DB
-    S -->|"树外扩展：file_inodes + file_xattrs"| DB
+    S --> DB[("rosetta.db<br/>缓存 / 宿主文件元数据")]
+    E --> Filter["仅 a64-exec-* 线程<br/>轻量 seccomp / 性能优先"]
+    Filter --> Guest["guest 指令 / DBT"]
 ```
 
-外部 XML/配置与载荷由[统一 ResourceManager / Resources 抽象](assets-layout.md)供给：上层只按资源名读取，Go mobile assets 与 standalone embed 的选择隐藏在初始化和私有后端中。
+| 对象 | 固定归属与职责 |
+|---|---|
+| sentry | 一个容器的 Kernel、缓存、文件元数据和地址空间池 |
+| gofer | 一个 sentry 的文件服务；内核运行期间一对一 |
+| executor | 一个 sentry 的地址空间；guest task 可在原生线程间迁移 |
+| 空闲 stub | 原 executor 暂无 guest 使用者；保留 WorkerId、线程、seccomp、共享区与 D-Bus |
+| gpu | 实现Role及AutoService标注的Factory，按功能定义参数/业务接口；无需中央登记或Room接入 |
+| Android 组件 | 一个统一池；确认旧实例死亡后才能重新分配给任意角色的新实例 |
 
-缓存配置同步的目标已通过 [review](cache-configuration-review.md)：a64shim 首次调用 `Ledger` 获取完整账本，Sentry 后续调用 a64shim 的 `CacheUpdated` 只发增量；内容加载/保存使用 `Load/Store`，复用 native D-Bus；配置不由 Load 携带。Sentry 通过[统一 ExecutorControl](executor-control.md)对象调用 Tgkill、DeliverMappingFd、CacheUpdated，三个方法共用对象路径与接口。具体方法参数见[接口文档](cache-dbus-protocol.md)；实现与唯一 XML 将按目标接口统一更新。
-
-运行资源的供给见 [assets-only 方案](runtime-assets.md)。取消 rootfs overlay 不取消独立资源 tmpfs。
+[KSP](module-layout.md)只生成普通 Service 组件、进程名和索引；模块及包名为 workers / com.github.rosetta.workers。没有 probe 角色、内存能力服务或产品启动探测。
 
 ```mermaid
 flowchart LR
-    Mobile["Go mobile assets"] --> R["统一 Resources / ResourceManager"]
-    Embed["standalone go:embed"] --> R
-    R --> Loader["Runtime：内存 blob / 独立 tmpfs<br/>装载后只读"]
-    R --> XML["Cache Server：内存 XML"]
-    Loader --> Sys["本容器 guest sysfs<br/>预先准备 kernel/x64loader 节点"]
-    Sys --> V["guest VFS<br/>整棵 assets 树单点只读挂载"]
-    G["Gofer 原 rootfs / 无 COW"] --> V
-    V --> End["资源随 Kernel 释放"]
+    S["sentry"] --> MF["普通 memfd<br/>systrap / guest / tmpfs MemoryFile"]
+    MF --> E["executor"]
+    E --> Pack["sealed memfd<br/>Store 缓存内容"]
+    Pack --> S
+    S --> Load["Load：已有内容 FD + offset/length"]
+    Load --> E
 ```
 
-静态资源集中在 /sys/kernel/x64loader，保留 assets 原目录结构与 box64 文件名。Box64 派生缓存 /var/cache/x64loader 是普通 rootfs 路径，不挂专用 tmpfs、不特殊创建或设置权限。
+[内存文件](memory-files.md)直接创建 memfd；创建失败返回错误。缓存账本通过 Ledger / CacheUpdated 同步，内容通过 Load / Store / Remove；[ExecutorControl](executor-control.md)在同一对象、接口和连接上提供 Tgkill、DeliverMappingFd、CacheUpdated。
 
-| 归属 | 规则 |
-|---|---|
-| sentry | 一个容器的内核、执行池、缓存及虚拟文件元数据所有者 |
-| gofer / executor | 固定属于一个 sentry；容器从该 sentry 推导 |
-| probe | Supervisor 的一个全局操作，无容器；完成后退出 |
-| 空闲 executor | 保持原 SandboxId、sentry、共享区、线程与 D-Bus；仅同容器再用 |
-| Android 组件 | System/Sandbox 分别分配；只有原实例死亡后才可再次分配 |
+```mermaid
+flowchart LR
+    A["APK assets API"] --> R["Resources / ResourceManager"]
+    B["standalone 同源 go:embed"] --> R
+    R --> XML["XML / 文本：内存读取"]
+    R --> T["独立 guest 资源 tmpfs<br/>完整装载后只读"]
+    T --> V["/sys/kernel/x64loader<br/>保留 assets 原树与 box64 文件名"]
+    G["Gofer：原宿主 rootfs / bind"] --> VFS["guest VFS"]
+    V --> VFS
+```
 
-Room/sqlite-framework 与 Go 共享 rosetta.db；部署卸载重装，从空库开始，无迁移。缓存、原 systrap 和已有宿主兼容边界保留；TTY 降级暂不实施。
+assets 不复制为宿主资源文件；资源随 Kernel 释放。rootfs 直接使用 Gofer，无根 overlay/COW；/var/cache/x64loader 是普通 rootfs 路径。宿主文件的 UID/GID/mode/ACL/xattr 由 Sentry 树外扩展访问共享 DB，LISAFS 协议不变。
+
+安全模型接受同 UID 的权限共享与安全性下降。[执行线程 seccomp](executor-security.md)以少量危险调用拒绝起步，若与性能冲突则减弱或取消新增过滤；不能恢复 isolated UID 隔离。guest syscall 仍由 DBT 交给 gVisor；不新增逐访存范围检查。
+
+部署卸载重装、空库创建，无迁移。TTY 降级暂不做，48TiB MapFixed 不支持，实验 io_uring/nftables 关闭；arm64 优先，x64 工作量另获授权。

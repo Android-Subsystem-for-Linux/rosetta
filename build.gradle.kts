@@ -5,7 +5,9 @@ plugins {
     alias(libs.plugins.android.library) apply false
     alias(libs.plugins.jetbrains.kotlin.jvm) apply false
     alias(libs.plugins.kotlin.kapt) apply false
+    alias(libs.plugins.android.legacy.kapt) apply false
     alias(libs.plugins.kotlin.compose.compiler) apply false
+    alias(libs.plugins.kotlin.serialization) apply false
     alias(libs.plugins.ksp) apply false
 }
 
@@ -80,12 +82,26 @@ tasks.register("qualityCheck") {
     dependsOn("detekt", "ktlintCheck", "goLint", "rustLint")
     dependsOn(
         ":app:lintDebug",
-        ":processes:lintDebug",
+        ":workers:lintDebug",
         ":core:lintDebug",
         ":a64shim:lintDebug",
         ":tests:dbt_fgs_probe:lintDebug",
     )
-    dependsOn(":ksp:test", ":lint-rules:test", ":annotations:compileKotlin")
+    dependsOn(
+        ":ksp:test",
+        ":lint-rules:test",
+        ":lint-rules:androidLintTest",
+        ":annotations:compileKotlin",
+    )
 }
 
 tasks.named("check") { dependsOn("qualityCheck") }
+
+// Android Lint resolves API calls through UAST, including compiler-generated members.
+subprojects {
+    for (androidPlugin in listOf("com.android.application", "com.android.library")) {
+        pluginManager.withPlugin(androidPlugin) {
+            dependencies.add("lintChecks", dependencies.project(mapOf("path" to ":lint-rules")))
+        }
+    }
+}

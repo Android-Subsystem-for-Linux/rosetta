@@ -9,13 +9,15 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.RemoteException
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.github.rosetta.processes.IContainer
-import com.github.rosetta.processes.IContainerListener
-import com.github.rosetta.processes.ISupervisor
-import com.github.rosetta.processes.SupervisorService
-import com.github.rosetta.processes.parcel.ContainerParams
+import com.github.rosetta.workers.IContainer
+import com.github.rosetta.workers.IContainerListener
+import com.github.rosetta.workers.ISupervisor
+import com.github.rosetta.workers.SupervisorService
+import com.github.rosetta.workers.parcel.ContainerParams
+import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -103,10 +105,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 })
                 exit.await()
-            } catch (e: android.os.RemoteException) {
+            } catch (e: RemoteException) {
                 append("[Binder 调用异常: ${e.message}]\n")
                 -111
-            } catch (e: java.io.IOException) {
+            } catch (e: IOException) {
                 append("[IO 异常: ${e.message}]\n")
                 -111
             } catch (e: IllegalStateException) {
@@ -179,7 +181,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 ParcelFileDescriptor.AutoCloseInputStream(readEnd).bufferedReader().use { reader ->
                     reader.forEachLine { line -> append(line + "\n") }
                 }
-            } catch (_: java.io.IOException) {
+            } catch (_: IOException) {
                 readEnd.close()
             }
         }

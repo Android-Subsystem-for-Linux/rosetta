@@ -1,0 +1,173 @@
+package com.github.rosetta.app
+
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Process
+import androidx.test.platform.app.InstrumentationRegistry
+import com.github.rosetta.workers.GoferRole
+import com.github.rosetta.workers.RoleFactory
+import com.github.rosetta.workers.RoleFactoryRegistry
+import com.github.rosetta.workers.RosettaDatabase
+import com.github.rosetta.workers.WorkerManager
+import com.github.rosetta.workers.parcel.RoleKey
+import com.github.rosetta.workers.parcel.WorkerId
+import com.github.rosetta.workers.parcel.WorkerLaunch
+import java.io.File
+import java.util.ServiceLoader
+import java.util.UUID
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RoleFactoryTest {
+    @Test
+    fun generatedNestedFactoriesAreDiscoveredWithoutNativeLoading() {
+        val before = File("/proc/self/maps").readText()
+        val factories = ServiceLoader.load(
+            RoleFactory::class.java,
+            RoleFactory::class.java.classLoader,
+        ).toList()
+        assertEquals(
+            setOf(RoleKey("sentry"), RoleKey("gofer"), RoleKey("executor")),
+            factories.map { it.key }.toSet(),
+        )
+        assertEquals(3, factories.size)
+        assertTrue(factories.all { it.javaClass.enclosingClass != null })
+        assertEquals(factories.map { it.key }.toSet(), RoleFactoryRegistry.keys())
+        val after = File("/proc/self/maps").readText()
+        for (name in listOf("libgojni.so", "liba64shim.so")) {
+            assertEquals(before.contains(name), after.contains(name))
+        }
+    }
+
+    @Test
+    fun genericWorkerLifecycleDoesNotRequireABusinessRoleTable() = runBlocking(Dispatchers.IO) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(app.cacheDir, "generic-role-" + UUID.randomUUID()).apply { mkdirs() }
+        val context = DatabaseContext(app, directory)
+        val database = RosettaDatabase.open(context)
+        val manager = WorkerManager(context, database.workerStore())
+        val factory = RoleFactoryRegistry.get(GoferRole.Factory::class.java)
+        val launch = WorkerLaunch(
+            WorkerId(UUID.randomUUID().toString()),
+            factory.key,
+            GoferRole.Arguments(WorkerId(UUID.randomUUID().toString())),
+        )
+        try {
+            manager.reserve(launch)
+            val connected = manager.connect(launch)
+            manager.ready(launch.id)
+            assertEquals(launch, connected.description.launch)
+            assertEquals(Process.myUid(), connected.description.uid)
+            assertNull(database.gofers().get(launch.id))
+            assertTrue(database.containers().all().isEmpty())
+            val reference = manager.reference(launch.id)
+            assertTrue(reference.binder.isBinderAlive)
+            reference.service.stop(WorkerId(UUID.randomUUID().toString()))
+            assertEquals(connected.description, reference.service.connect().description)
+            manager.stop(launch.id)
+            manager.awaitDeath(launch.id)
+            assertFalse(reference.binder.isBinderAlive)
+            assertNull(database.workerStore().get(launch.id))
+        } finally {
+            manager.close()
+            database.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun anotherManagerAdoptsTheOriginalWorkerAndBinder() = runBlocking(Dispatchers.IO) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(app.cacheDir, "adopt-role-" + UUID.randomUUID()).apply { mkdirs() }
+        val database = RosettaDatabase.open(DatabaseContext(app, directory))
+        val original = WorkerManager(app, database.workerStore())
+        val replacement = WorkerManager(app, database.workerStore())
+        val factory = RoleFactoryRegistry.get(GoferRole.Factory::class.java)
+        val launch = WorkerLaunch(
+            WorkerId(UUID.randomUUID().toString()),
+            factory.key,
+            GoferRole.Arguments(WorkerId(UUID.randomUUID().toString())),
+        )
+        try {
+            original.reserve(launch)
+            val connected = original.connect(launch)
+            original.ready(launch.id)
+            val reference = original.reference(launch.id)
+            replacement.adopt(reference)
+            original.close()
+            val adopted = replacement.reference(launch.id)
+            assertEquals(reference.binder, adopted.binder)
+            assertEquals(connected.description, adopted.service.connect().description)
+            replacement.stop(launch.id)
+            replacement.awaitDeath(launch.id)
+            assertFalse(reference.binder.isBinderAlive)
+            assertNull(database.workerStore().get(launch.id))
+        } finally {
+            original.close()
+            replacement.close()
+            database.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun lostBindingPublishesFailureBeforeRetiringDependents() = runBlocking(Dispatchers.IO) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(app.cacheDir, "lost-role-" + UUID.randomUUID()).apply { mkdirs() }
+        val context = DatabaseContext(app, directory, loseBinding = true)
+        val database = RosettaDatabase.open(context)
+        val manager = WorkerManager(context, database.workerStore())
+        val factory = RoleFactoryRegistry.get(GoferRole.Factory::class.java)
+        val launch = WorkerLaunch(
+            WorkerId(UUID.randomUUID().toString()),
+            factory.key,
+            GoferRole.Arguments(WorkerId(UUID.randomUUID().toString())),
+        )
+        val retired = CompletableDeferred<Unit>()
+        manager.onDeath = { id ->
+            assertTrue(runCatching { manager.call(id, factory) { it.asBinder() } }.isFailure)
+            retired.complete(Unit)
+        }
+        try {
+            manager.reserve(launch)
+            withTimeout(5.seconds) {
+                assertTrue(runCatching { manager.connect(launch) }.isFailure)
+                retired.await()
+                manager.awaitDeath(launch.id)
+            }
+            assertNull(database.workerStore().get(launch.id))
+        } finally {
+            manager.close()
+            database.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    private class DatabaseContext(
+        base: Context,
+        private val directory: File,
+        private val loseBinding: Boolean = false,
+    ) : ContextWrapper(base) {
+        override fun getApplicationContext(): Context = this
+        override fun getDatabasePath(name: String): File = File(directory, name)
+        override fun bindService(
+            service: Intent,
+            connection: ServiceConnection,
+            flags: Int,
+        ): Boolean {
+            if (!loseBinding) return super.bindService(service, connection, flags)
+            connection.onServiceDisconnected(requireNotNull(service.component))
+            return true
+        }
+    }
+}

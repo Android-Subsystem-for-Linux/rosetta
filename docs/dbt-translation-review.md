@@ -2,7 +2,7 @@
 
 [性能目标](dbt-optimization.md) · [源码与汇编证据](dbt-translation-sources.md)
 
-**在编译阶段消除多余地址计算和现场写回，用固定入口槽处理已知跳转。仅优化 ARM64 执行端；syscall 不纳入本轮。**
+**在编译阶段消除多余地址计算和现场写回，用固定入口槽处理已知跳转。本页描述ARM64指令优化；guest syscall沿用gVisor，宿主调用受执行线程安全契约约束。**
 
 ```mermaid
 flowchart LR
@@ -36,7 +36,7 @@ flowchart LR
 
 提示仍在同一 task 的执行所有权与执行闸内访问；上下文重新领取或执行代号改变即清空。不能将共享生成代码中的裸入口指针跨 task 使用。缓存服务、D-Bus 与 systrap 协议均沿用既有实现。
 
-固定出口仍为 `LDR literal → LDAR → CBZ → BR`。本轮不引入区域融合、每出口缓存或运行时分支补丁：这些方案增加状态合流、发布和失效处理，尚无足够测量证明收益。MAMBO/Frida/QEMU 的直接链接作为源码依据保留，不复制其状态机。[MAMBO dispatcher](https://github.com/beehive-lab/mambo/blob/dcdf19a751092c18cccc1e31fea684dfc599c8b8/arch/aarch64/dispatcher_aarch64.c#L60)、[Frida backpatch](https://github.com/frida/frida-gum/blob/344b451d417d55fc6b4a6c490ce625cb68fcd38f/gum/backend-arm64/gumstalker-arm64.c#L3964)、[QEMU chaining](https://www.qemu.org/docs/master/devel/tcg.html#direct-block-chaining)。
+固定出口仍为 `LDR literal → LDAR → CBZ → BR`。不引入区域融合、每出口缓存或运行时分支补丁：这些方案增加状态合流、发布和失效处理，尚无足够测量证明收益。MAMBO/Frida/QEMU 的直接链接作为源码依据保留，不复制其状态机。[MAMBO dispatcher](https://github.com/beehive-lab/mambo/blob/dcdf19a751092c18cccc1e31fea684dfc599c8b8/arch/aarch64/dispatcher_aarch64.c#L60)、[Frida backpatch](https://github.com/frida/frida-gum/blob/344b451d417d55fc6b4a6c490ce625cb68fcd38f/gum/backend-arm64/gumstalker-arm64.c#L3964)、[QEMU chaining](https://www.qemu.org/docs/master/devel/tcg.html#direct-block-chaining)。
 
 调用返回保留当前可替换槽与 task 返回提示，guest LR 保持逻辑值。普通块跳转用 `BR`，不伪装为调用；不引入返回影子栈或未经真机测量的 `BLR/RET` 预测方案。[Frida 当前实现](https://github.com/frida/frida-gum/blob/f732b010902e0fe7724f82bd1590e7a79f42463e/gum/backend-arm64/gumstalker-arm64.c#L260)、[Box64 调用与返回](https://github.com/ptitSeb/box64/blob/d58d619e84e03282326e8a26c2cbfe749931b5f8/src/dynarec/arm64/dynarec_arm64_helper.c#L391)。
 

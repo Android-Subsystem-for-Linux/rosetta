@@ -13,6 +13,7 @@ dependencies = [
  "dynasmrt",
  "futures-lite",
  "libc",
+ "linux-raw-sys",
  "log",
  "ndk",
  "ndk-sys",

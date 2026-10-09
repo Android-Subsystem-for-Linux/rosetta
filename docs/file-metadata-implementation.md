@@ -1,10 +1,10 @@
 # 身份与统一元数据 · 实施与验收 review
 
-[本轮一次性总 review](target-review.md) · 专题详情以总稿统一裁定。
+[目标总 review](target-review.md) · 专题详情以总稿统一裁定。
 
 [总览](guest-identity-review.md) · [扩展契约](file-metadata-extension.md) · [总体验收](acceptance.md)
 
-**按已批准总 review 实施最小钩子与树外后端。宿主信息来源出现真实缺口时单独提交裁定；允许破坏性替换，卸载重装空库，不做迁移或适配。**
+**目标使用最小钩子与树外后端。宿主信息来源出现真实缺口时单独提交裁定；允许破坏性替换，卸载重装空库，不做迁移或适配。**
 
 ```mermaid
 flowchart LR
@@ -48,7 +48,7 @@ flowchart TB
 | 生命周期 | hardlink/多挂载别名、rename 覆盖、最后 unlink/open FD、扩展按同一 container_id 重开/分区删除、Supervisor 认养；stopped 容器按[进程生命周期](process-lifecycle.md)处理；确认新建清旧、正常删除/覆盖/失败的记录处理；外部绕行限制不作为全识别验收项 |
 | 性能与 DB | 冷导入、热权限、普通 I/O、创建/元数据更新的 SQL/RPC 计数和延迟；锁忙/空值/错误；Room 同库建表与分区清理 |
 
-硬检查：pkg/lisafs 对所选上游基线的 diff 为空；无新增 MID、协商、布局、编码或魔法 xattr。其他已有 Android 接入补丁独立审计，不混入本次扩展。
+硬检查：pkg/lisafs 对所选上游基线的 diff 为空；无新增 MID、协商、布局、编码或魔法 xattr。其他已有 Android 接入补丁独立审计，与文件元数据扩展分别审计。
 
 完成接入后运行 ./gradlew qualityCheck --warning-mode fail，API26/36 实际 AMS 路径、差分与性能验证；再重跑全部失败项，冻结同一产物执行全部255，至少229 PASS且历史通过项同输入逐项零回退。不删 capability、不跳子项、不扩大600s/Jobs2掩盖失败。
 

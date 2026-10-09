@@ -55,7 +55,7 @@ android {
 }
 
 dependencies {
-    implementation(project(":processes"))
+    implementation(project(":workers"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.material)
     /* Compose 控制台。 */

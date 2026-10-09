@@ -74,6 +74,19 @@ func TestStageReadonlyGoferRoot(t *testing.T) {
 	bootProbePlatform{}.stageGoferRoot(t, true, nil)
 }
 
+func TestFailedInitKeepsRuntimeMountReference(t *testing.T) {
+	bootProbePlatform{}.stageGoferRoot(t, false, func(runtime *Runtime, _ string) {
+		for _, path := range []string{"/missing", "/hello", "/missing"} {
+			runtime.Spec.Process.Args = []string{path}
+			if _, err := runtime.Start(); err == nil {
+				t.Fatalf("unexpectedly started %q", path)
+			}
+			root := runtime.rootMount.Root(runtime.Kernel.SupervisorContext())
+			root.DecRef(runtime.Kernel.SupervisorContext())
+		}
+	})
+}
+
 func (p bootProbePlatform) stageGoferRoot(t *testing.T, readonly bool, verify func(*Runtime, string), extraMounts ...specs.Mount) {
 	t.Helper()
 	root := t.TempDir()

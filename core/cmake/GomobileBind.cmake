@@ -27,7 +27,7 @@ execute_process(
           -tags rosetta_mobile_assets
           -javapkg com.github.rosetta.gobind
           -ldflags "-extldflags=-Wl,-z,max-page-size=16384"
-          -o "${OUTPUT}" ./bind ./pkg/hosted/proxy ./pkg/system/sentry ./pkg/system/gofer
+          -o "${OUTPUT}" ./bind ./pkg/hosted/proxy ./pkg/roles/sentry ./pkg/roles/gofer
   WORKING_DIRECTORY "${GO_ROOT}"
   RESULT_VARIABLE result)
 if(NOT result EQUAL 0)

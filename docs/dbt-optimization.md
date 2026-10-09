@@ -22,7 +22,7 @@ flowchart LR
 | 出口/调用返回 | 减少间接慢入口；调用端准备返回入口，返回端复用 |
 | 现场存取 | 减少不必要寄存器保存/恢复，保持完整可观察现场 |
 | 冷译/装载 | 初始至少16条源码指令准入，按release测量导入/编译净收益 |
-| 生命周期 | 原stub池减少AMS/ART/JNA/引导次数，具体 [executor复用](executor-reuse.md) |
+| 生命周期 | 原stub池减少AMS/ART/原生引导次数，具体 [executor复用](executor-reuse.md) |
 
 源码失效后下一次入场清除旧返回提示。a64dbt只读参考，独立核对正确性；不得以汇编优化破坏task/context、异常回译、独占语义或轮询出口。
 
@@ -42,4 +42,4 @@ radix 已找到的热入口也补回 task 提示，避免 context 重新领取�
 
 分别比较计算、规整访存、指针追逐、动态分支、冷译/装载、syscall。简单热态计算/规整访存初始目标≤1.15×native，cache off/on稳态差异目标≤3%；与native/Stalker/MAMBO用同一arm64工作量。Box64的x64工作量需另获授权。
 
-性能证据区分首次出生、命中stub池、映射/失效、退出回收；资源报告包括线程、总PSS与普通文件块数。结果绑定同一APK/ELF、设备与参数，失败不能由另一轮成绩替代。[a64bench](../tests/bench/a64bench/README.md)
+性能证据区分首次出生、命中stub池、映射/失效、退出回收；资源报告包括线程、总PSS、memfd与FD引用回收。结果绑定同一APK/ELF、设备与参数，失败不能由另一轮成绩替代。[a64bench](../tests/bench/a64bench/README.md)

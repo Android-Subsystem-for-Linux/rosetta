@@ -494,6 +494,10 @@ impl Engine {
             }
         };
         let tlb = registration.tlb();
+        if let Err(error) = sys::ExecutionFilter::install() {
+            let _ = ready.send(Err(error.into()));
+            return Ok(());
+        }
         if ready.send(Ok(tid)).is_err() {
             return Ok(());
         }

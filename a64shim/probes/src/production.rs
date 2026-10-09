@@ -1539,6 +1539,7 @@ pub fn run_with_writer(
         }))
     });
     let mut harness = Harness::new(directory)?;
+    sys::ExecutionFilter::probe_measure_syscalls().map_err(|error| error.to_string())?;
     let mut original = GuestImage::default();
     for (index, value) in original.regs.iter_mut().enumerate() {
         *value = 0x11000000 + index as u64;

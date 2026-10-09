@@ -7,21 +7,23 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/AndroidGoLab/ndk/sharedmem"
 	"golang.org/x/sys/unix"
 )
 
-func TestASharedMemoryPendingAndDiskLoad(t *testing.T) {
+func TestSealedMemfdPendingAndDiskLoad(t *testing.T) {
 	root := t.TempDir()
 	f := fixture{t, root, filepath.Join(root, "rosetta.db")}
 	s := f.open("container")
-	fd := sharedmem.ASharedMemory_create("cache-test", 4096)
-	if fd < 0 {
-		t.Fatal("NDK shared memory creation failed")
+	fd, err := unix.MemfdCreate("cache-test", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
+	if err != nil {
+		t.Fatal(err)
 	}
 	file := os.NewFile(uintptr(fd), "cache-test")
 	defer func() { _ = file.Close() }()
-	view, err := unix.Mmap(int(fd), 0, 4096, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	if err := file.Truncate(4096); err != nil {
+		t.Fatal(err)
+	}
+	view, err := unix.Mmap(fd, 0, 4096, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,8 +31,9 @@ func TestASharedMemoryPendingAndDiskLoad(t *testing.T) {
 	if err := unix.Munmap(view); err != nil {
 		t.Fatal(err)
 	}
-	if sharedmem.ASharedMemory_setProt(fd, unix.PROT_READ) != 0 {
-		t.Fatal("NDK read-only protection failed")
+	seals := unix.F_SEAL_WRITE | unix.F_SEAL_GROW | unix.F_SEAL_SHRINK | unix.F_SEAL_SEAL
+	if _, err := unix.FcntlInt(file.Fd(), unix.F_ADD_SEALS, seals); err != nil {
+		t.Fatal(err)
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -39,7 +42,7 @@ func TestASharedMemoryPendingAndDiskLoad(t *testing.T) {
 	defer func() { _ = tx.Rollback() }()
 	status, err := s.Store([]StorageEntry{{"group", "object", 7, 7}, {"group", "empty", 0, 0}}, file)
 	if err != nil || len(status) != 2 || status[0] != 0 || status[1] != 0 {
-		t.Fatalf("NDK publish=(%v,%v)", status, err)
+		t.Fatalf("sealed Store=(%v,%v)", status, err)
 	}
 	for _, disk := range []bool{false, true} {
 		if disk {
@@ -56,7 +59,7 @@ func TestASharedMemoryPendingAndDiskLoad(t *testing.T) {
 			reply.Entries[0].Length != 7 || reply.Entries[1].Length != 0 ||
 			f.read(reply, 0) != "payload" || f.read(reply, 1) != "" {
 			reply.Close()
-			t.Fatalf("NDK fetch ranges/content mismatch, disk=%v", disk)
+			t.Fatalf("sealed Load ranges/content mismatch, disk=%v", disk)
 		}
 		item := reply.Entries[0]
 		target := reply.Files[item.FD]

@@ -2,7 +2,7 @@
 
 [目标架构](target-architecture.md) · [缓存同步](cache-configuration-review.md) · [缓存方法参数](cache-dbus-protocol.md) · [映射交付顺序](mapping-fd.md)
 
-**Sentry 面向一个 ExecutorControl 对象，在同一个接口上调用 Tgkill、DeliverMappingFd、CacheUpdated。** 这是 executor 角色的原生运行接口；Sandbox/probe 不提供该对象。
+**Sentry 面向一个 ExecutorControl 对象，在同一个接口上调用 Tgkill、DeliverMappingFd、CacheUpdated。** 这是 Worker/executor 角色的原生运行接口。
 
 ```mermaid
 flowchart LR
@@ -16,7 +16,7 @@ flowchart LR
 
 | 项 | 目标定义 |
 |---|---|
-| 接收角色 | Sandbox/executor 内的 a64shim |
+| 接收角色 | Worker/executor 内的 a64shim |
 | 对象路径 | `/com/github/rosetta/Executor` |
 | 接口 | `com.github.rosetta.ExecutorControl` |
 | 方法 | `Tgkill`、`DeliverMappingFd`、`CacheUpdated` |
@@ -98,12 +98,12 @@ Go 的 `control.Client` 是唯一 executor 控制客户端，提供这三个具�
 
 关闭控制连接时一起结束对象与配置同步任务，原死亡唤醒语义保留。借出/归还空闲 executor 不重新注册、不重复调用 Ledger、不改变映射序列。
 
-## 实施与删除
+## 实现边界与验证
 
 | 实施 | 清理 |
 |---|---|
-| Rust 将现有 SandboxControl 扩为统一 ExecutorControl，连接前备好账本引用 | 删除独立 CacheConfiguration 对象/接口方案 |
+| Rust 一次注册完整 ExecutorControl，连接前备好账本引用 | 仅这个原生控制对象，不增加配置对象 |
 | Go 在同一个 control.Client 增加 CacheUpdated，三个方法共用目标路径和接口 | 不新增 ConfigurationClient、第二条连接或配置对象注册 |
-| 控制端改用本页目标名称，XML/Introspect 与探针一起对齐 | 删除旧 SandboxControl 名称/路径，不保留别名 |
-| 保留配置全量/增量语义与内容 Load/Store/Remove | 不修改 systrap、Binder 角色或 MemoryFile 后端 |
+| XML/Introspect 与实际方法一致 | 一个路径、一个接口，无别名 |
+| 保留配置全量/增量语义与内容 Load/Store/Remove | 原协议与 Worker 生命周期；内容后端见内存契约 |
 | 核对同一对象的三个方法、启动 NotReady、缓存流量下信号/映射延迟 | 代码完成后统一质量、差分、性能与 baseline 验证 |

@@ -10,9 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 
 	"github.com/LukeXeon/rosetta/core/assets"
@@ -43,14 +41,9 @@ type Host struct {
 	cache     *cache.Store
 	resources assets.Resources
 
-	mu           sync.Mutex
-	session      proxy.SentryHostProxy
-	platform     proxy.HostPlatformProxy
-	limit        uint64
-	memoryRoot   string
-	memoryLock   string
-	backendKnown bool
-	diskBacked   bool
+	mu      sync.Mutex
+	session proxy.SentryHostProxy
+	limit   uint64
 }
 
 // GoferSource 是一个文件服务挂载源(根或 bind;对齐 AIDL MountSpec)。
@@ -61,163 +54,24 @@ type GoferSource struct {
 	HostFifo string `json:"hostFifo"`
 }
 
-func New(containerID, cacheRoot, dbFile string, session proxy.SentryHostProxy, platform proxy.HostPlatformProxy, backend int, resources assets.Resources) (*Host, error) {
-	if resources == nil || containerID == "" || session == nil || platform == nil || backend < -1 || backend > 1 {
-		return nil, fmt.Errorf("host: 容器或 session 缺失")
+func New(containerID, cacheRoot, dbFile string, session proxy.SentryHostProxy, resources assets.Resources) (*Host, error) {
+	if resources == nil || containerID == "" || session == nil {
+		return nil, fmt.Errorf("host: container or session missing")
 	}
 	store, err := cache.Open(dbFile, cacheRoot, containerID)
 	if err != nil {
 		log.Warningf("sentry: native cache unavailable: %v", err)
 	}
-	return &Host{session: session, platform: platform, cache: store, resources: resources, memoryRoot: filepath.Join(cacheRoot, "memory"), memoryLock: filepath.Join(filepath.Dir(dbFile), "memory-file.lock"), backendKnown: backend >= 0, diskBacked: backend == 1}, nil
-}
-
-func (h *Host) backingFile(name string, disk bool) (*os.File, error) {
-	if !disk {
-		fd, err := memutil.CreateMemFD(name, linux.MFD_CLOEXEC)
-		if err != nil {
-			return nil, err
-		}
-		return os.NewFile(uintptr(fd), name), nil
-	}
-	if err := os.MkdirAll(h.memoryRoot, 0700); err != nil {
-		return nil, err
-	}
-	fd, err := unix.Open(h.memoryRoot, unix.O_TMPFILE|unix.O_RDWR|unix.O_CLOEXEC|unix.O_EXCL, 0600)
-	if err == nil {
-		return os.NewFile(uintptr(fd), name), nil
-	}
-	if !h.anonymousFileUnsupported(err) {
-		return nil, err
-	}
-	return h.namedBackingFile(name)
-}
-
-func (h *Host) anonymousFileUnsupported(err error) bool {
-	if errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EINVAL) {
-		return true // Flags and mode are fixed and valid; no per-call parameters.
-	}
-	if errors.Is(err, unix.EISDIR) || errors.Is(err, unix.ENOENT) {
-		info, statErr := os.Stat(h.memoryRoot)
-		return statErr == nil && info.IsDir()
-	}
-	return false
-}
-
-// namedBackingFile and Kotlin MemoryFiles share this lock and exact filename
-// patterns. Nothing still named may leave the lock or be handed to an executor.
-func (h *Host) namedBackingFile(name string) (*os.File, error) {
-	lock, err := unix.Open(h.memoryLock, unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = unix.Close(lock) }()
-	for {
-		err = unix.Flock(lock, unix.LOCK_EX)
-		if !errors.Is(err, unix.EINTR) {
-			break
-		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := h.cleanMemoryResiduals(); err != nil {
-		return nil, err
-	}
-	file, err := os.CreateTemp(h.memoryRoot, "."+name+"-")
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Remove(file.Name()); err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	return file, nil
-}
-
-// Call only with memoryLock held. Unlink never follows entries or removes dirs.
-func (h *Host) cleanMemoryResiduals() error {
-	cacheRoot := filepath.Dir(h.memoryRoot)
-	for _, directory := range []string{h.memoryRoot, cacheRoot} {
-		entries, err := os.ReadDir(directory)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		for _, entry := range entries {
-			name := entry.Name()
-			owned := strings.HasPrefix(name, ".rosetta-sentry-memory-") || strings.HasPrefix(name, ".systrap-memory-")
-			if directory == cacheRoot {
-				owned = strings.HasPrefix(name, "shared-probe-") && strings.HasSuffix(name, ".tmp")
-			}
-			if owned {
-				if err := unix.Unlink(filepath.Join(directory, name)); err != nil && !errors.Is(err, unix.ENOENT) {
-					return err
-				}
-			}
-		}
-	}
-	return nil
-}
-
-// SelectMemoryBackend supplies a normal-process memfd only when bootstrap has
-// no cached capability. The global operation owns its isolated receiver lifetime.
-func (h *Host) SelectMemoryBackend() error {
-	h.mu.Lock()
-	if h.backendKnown {
-		h.mu.Unlock()
-		return nil
-	}
-	platform := h.platform
-	h.mu.Unlock()
-	file, err := h.backingFile("memory-probe", false)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = file.Close() }()
-	if err := file.Truncate(4096); err != nil {
-		return err
-	}
-	if _, err := file.WriteAt([]byte{0x4d, 0}, 0); err != nil {
-		return err
-	}
-	backend, err := platform.ResolveMemoryBackend(int64(file.Fd()))
-	if err != nil {
-		return err
-	}
-	if backend != 0 && backend != 1 {
-		return fmt.Errorf("invalid memory backend %d", backend)
-	}
-	h.mu.Lock()
-	h.diskBacked, h.backendKnown = backend == 1, true
-	h.mu.Unlock()
-	log.Infof("sentry: isolated shared memory backend disk=%v", backend == 1)
-	return nil
-}
-
-func (h *Host) MemoryBackend() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if !h.backendKnown {
-		return -1
-	}
-	if h.diskBacked {
-		return 1
-	}
-	return 0
+	return &Host{session: session, cache: store, resources: resources}, nil
 }
 
 func (h *Host) NewMemoryFile(name string) (*pgalloc.MemoryFile, error) {
-	if !h.backendKnown {
-		return nil, fmt.Errorf("shared memory backend not selected")
-	}
-	file, err := h.backingFile(name, h.diskBacked)
+	fd, err := memutil.CreateMemFD(name, linux.MFD_CLOEXEC)
 	if err != nil {
 		return nil, err
 	}
-	memory, err := pgalloc.NewMemoryFile(file, pgalloc.MemoryFileOpts{DiskBackedFile: h.diskBacked})
+	file := os.NewFile(uintptr(fd), name)
+	memory, err := pgalloc.NewMemoryFile(file, pgalloc.MemoryFileOpts{})
 	if err != nil {
 		_ = file.Close()
 		return nil, err
@@ -225,11 +79,9 @@ func (h *Host) NewMemoryFile(name string) (*pgalloc.MemoryFile, error) {
 	return memory, nil
 }
 
-// SwapHost 换入新 host/platform(supervisor 重启后的认养路径);
-// 在途 Attach 取会话时快照,新旧会话不混用。
-func (h *Host) SwapHost(session proxy.SentryHostProxy, platform proxy.HostPlatformProxy) {
+func (h *Host) SwapHost(session proxy.SentryHostProxy) {
 	h.mu.Lock()
-	h.session, h.platform = session, platform
+	h.session = session
 	h.mu.Unlock()
 }
 

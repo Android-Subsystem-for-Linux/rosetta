@@ -1,0 +1,569 @@
+package com.github.rosetta.workers
+
+import android.content.Context
+import android.os.Binder
+import android.os.ParcelFileDescriptor
+import android.os.Process
+import android.system.OsConstants
+import android.util.Log
+import com.github.rosetta.workers.parcel.ContainerInfo
+import com.github.rosetta.workers.parcel.ContainerParams
+import com.github.rosetta.workers.parcel.ExecutorBinding
+import com.github.rosetta.workers.parcel.ExecutorBootstrap
+import com.github.rosetta.workers.parcel.ExecutorUsage
+import com.github.rosetta.workers.parcel.GoferBinding
+import com.github.rosetta.workers.parcel.ProcessState
+import com.github.rosetta.workers.parcel.SentryBootstrap
+import com.github.rosetta.workers.parcel.WorkerId
+import com.github.rosetta.workers.parcel.WorkerInfo
+import com.github.rosetta.workers.parcel.WorkerLaunch
+import java.io.File
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+
+/** Container business uses the generic Worker lifecycle without owning role registration. */
+class SupervisorCoordinator(
+    private val context: Context,
+    private val workers: WorkerManager,
+    private val database: RosettaDatabase,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : AutoCloseable {
+    private val store = database.workerStore()
+    private val containerDao = database.containers()
+    private val sentries = database.sentries()
+    private val gofers = database.gofers()
+    private val executors = database.executors()
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val containers = ConcurrentHashMap<String, ContainerBinder>()
+    private val sentryFactory = RoleFactoryRegistry.get(SentryRole.Factory::class.java)
+    private val goferFactory = RoleFactoryRegistry.get(GoferRole.Factory::class.java)
+    private val executorFactory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)
+
+    init {
+        workers.onDeath = ::workerDied
+    }
+
+    private fun changed(count: Int) {
+        check(count == 1) { "Container disappeared or state conflicted" }
+    }
+    private fun <Result> fromBinder(action: suspend () -> Result): Result {
+        val uid = Binder.getCallingUid()
+        check(uid == Process.myUid() || uid == SHELL_UID || uid == 0)
+        return runBlocking(dispatcher) { action() }
+    }
+    private suspend fun <Result> transaction(action: suspend () -> Result): Result =
+        database.transaction(action)
+
+    suspend fun recover() {
+        val claimed = mutableSetOf<WorkerId>()
+        for (record in store.all()) {
+            val association = sentries.get(record.id) ?: continue
+            if (record.state == ProcessState.READY) {
+                runCatching { adoptSentry(record, association.containerId) }
+                    .onSuccess { claimed.addAll(it) }
+                    .onFailure { error ->
+                        currentCoroutineContext().ensureActive()
+                        Log.w(TAG, "Container adoption failed: ${record.id.value}", error)
+                        stopOwned(record.id)
+                    }
+            } else {
+                stopOwned(record.id)
+            }
+        }
+        store.all().filter { it.id !in claimed }.forEach { workers.retireOrphan(it) }
+    }
+
+    private suspend fun adoptSentry(
+        record: WorkerStore.Record,
+        containerId: String,
+    ): Set<WorkerId> {
+        workers.connect(record.launch, true)
+        val row = requireNotNull(containerDao.get(containerId))
+        val state = workers.call(record.id, sentryFactory) {
+            it.reconnectHost(SentryHostStub(SentryHost(row.id, record.id), dispatcher))
+        }
+        check(row.status != ContainerInfo.STATE_STOPPED || state.state == row.status)
+        transaction {
+            changed(containerDao.recover(row.id, record.id, state.state, state.exitCode))
+            if (state.logicalCapacity > 0) {
+                containerDao.initialCapacity(row.id, record.id, state.logicalCapacity)
+                check(containerDao.get(row.id)?.logicalCapacity == state.logicalCapacity)
+            }
+        }
+        workers.ready(record.id)
+        val container = ContainerBinder(row.id, record.id)
+        containers[row.id] = container
+        if (state.state == ContainerInfo.STATE_STOPPED) container.notifyExit(state.exitCode)
+        val claimed = mutableSetOf(record.id)
+        val children = workers.call(record.id, sentryFactory) { it.children() }
+        children.gofer?.let { child ->
+            check(gofers.get(child.id)?.ownerSentryId == record.id)
+            workers.adopt(child.worker)
+            claimed.add(child.id)
+        }
+        children.executors.forEach { child ->
+            val value = child.binding
+            check(executors.get(value.id)?.ownerSentryId == record.id)
+            val recordOfChild = requireNotNull(store.get(value.id))
+            if (child.usage == ExecutorUsage.RETIRING ||
+                recordOfChild.state == ProcessState.STOPPING
+            ) {
+                stopWorker(value.id)
+            } else {
+                workers.adopt(value.worker)
+                claimed.add(value.id)
+            }
+        }
+        return claimed
+    }
+
+    suspend fun createContainer(params: ContainerParams): IContainer {
+        require(params.containerId.isNotEmpty() && params.specJson.isNotEmpty())
+        val launch = WorkerLaunch(
+            WorkerId(UUID.randomUUID().toString()),
+            sentryFactory.key,
+            SentryRole.Arguments(params.containerId, params.specJson),
+        )
+        reserveWithPressure {
+            transaction {
+                check(containerDao.get(params.containerId) == null) { "Container already exists" }
+                containerDao.insert(
+                    RosettaDatabase.ContainerRow(params.containerId, params.specJson),
+                )
+                workers.reserve(launch)
+                sentries.insert(RosettaDatabase.SentryRow(launch.id, params.containerId))
+            }
+        }
+        val container = ContainerBinder(params.containerId, launch.id)
+        containers[params.containerId] = container
+        var initialized = false
+        try {
+            workers.connect(launch)
+            workers.call(launch.id, sentryFactory) {
+                it.initialize(
+                    SentryBootstrap(
+                        context.cacheDir.absolutePath,
+                        File(context.dataDir, "databases/rosetta.db").absolutePath,
+                    ),
+                    SentryHostStub(SentryHost(params.containerId, launch.id), dispatcher),
+                )
+            }
+            workers.ready(launch.id)
+            changed(
+                containerDao.state(
+                    params.containerId,
+                    launch.id,
+                    listOf(ContainerInfo.STATE_CREATING),
+                    ContainerInfo.STATE_CREATED,
+                    0,
+                ),
+            )
+            initialized = true
+            return container
+        } finally {
+            if (!initialized) {
+                withContext(NonCancellable) {
+                    runCatching { container.deleteInternal() }
+                }
+            }
+        }
+    }
+
+    suspend fun getContainer(id: String): IContainer? {
+        val row = containerDao.get(id) ?: return null
+        val owner = sentries.forContainer(id)?.id
+        if (row.status != ContainerInfo.STATE_STOPPED &&
+            (owner == null || workers.endpoint(owner, sentryFactory) == null)
+        ) {
+            return null
+        }
+        return containers.compute(id) { _, previous ->
+            previous?.takeIf {
+                it.owner == owner || row.status == ContainerInfo.STATE_STOPPED
+            } ?: ContainerBinder(id, owner)
+        }
+    }
+    suspend fun listContainers(): List<ContainerInfo> = containerDao.all().map {
+        ContainerInfo(it.id, it.status, it.exitCode, sentries.forContainer(it.id)?.id)
+    }
+    suspend fun listWorkers(): List<WorkerInfo> {
+        val usage = mutableMapOf<WorkerId, ExecutorUsage>()
+        for (record in store.all()) {
+            if (sentries.get(record.id) != null && record.state == ProcessState.READY) {
+                runCatching {
+                    workers.call(record.id, sentryFactory) { it.children().executors }
+                }.getOrDefault(emptyList()).forEach {
+                    usage[it.binding.id] = it.usage
+                }
+            }
+        }
+        return store.all().map { record ->
+            val sentry = sentries.get(record.id)
+            val owner = gofers.get(record.id)?.ownerSentryId
+                ?: executors.get(record.id)?.ownerSentryId
+            WorkerInfo(
+                record.id, record.launch.role, record.component, record.state,
+                sentry?.containerId ?: owner?.let { sentries.get(it)?.containerId },
+                owner, record.pid, record.uid, usage[record.id],
+            )
+        }
+    }
+
+    suspend fun stopWorker(id: WorkerId) {
+        if (sentries.get(id) != null) {
+            stopOwned(id)
+            return
+        }
+        releaseOwnerBinding(id)
+        workers.stop(id)
+        workers.awaitDeath(id)
+    }
+
+    private suspend fun releaseOwnerBinding(id: WorkerId) {
+        gofers.get(id)?.ownerSentryId?.let { owner ->
+            runCatching { workers.call(owner, sentryFactory) { it.releaseGofer(id) } }
+        }
+        executors.get(id)?.ownerSentryId?.let { owner ->
+            runCatching { workers.call(owner, sentryFactory) { it.releaseExecutor(id) } }
+        }
+    }
+
+    private suspend fun reserveWithPressure(action: suspend () -> Unit) {
+        try {
+            action()
+            return
+        } catch (_: WorkerStore.ComponentsExhausted) {}
+        for (record in store.all()) {
+            if (sentries.get(record.id) != null && record.state == ProcessState.READY) {
+                runCatching { workers.call(record.id, sentryFactory) { it.trimIdleExecutors() } }
+            }
+        }
+        withTimeout(COMPONENT_RELEASE_TIMEOUT) {
+            while (store.all().count { it.component != null } >= WorkerServiceGroup.Count) {
+                delay(COMPONENT_RELEASE_POLL)
+            }
+        }
+        action()
+    }
+
+    inner class SentryHost(private val containerId: String, private val owner: WorkerId) {
+        suspend fun authorizeCaller(uid: Int, pid: Int): Boolean = store.get(owner)?.let {
+            it.state != ProcessState.DEAD && it.launch.role == sentryFactory.key &&
+                it.uid == uid && it.pid == pid
+        } == true
+
+        private suspend fun requireOwner() {
+            check(
+                sentries.forContainer(containerId)?.id == owner &&
+                    containerDao.get(containerId)?.status != ContainerInfo.STATE_STOPPED,
+            ) { "Container no longer owns this sentry" }
+        }
+
+        suspend fun spawnExecutor(
+            resources: ExecutorBootstrap,
+            memory: ParcelFileDescriptor,
+            control: ParcelFileDescriptor,
+        ): ExecutorBinding {
+            val launch = WorkerLaunch(
+                WorkerId(UUID.randomUUID().toString()),
+                executorFactory.key,
+                ExecutorRole.Arguments(owner, resources.maximumThreads - 1),
+            )
+            reserveWithPressure {
+                transaction {
+                    requireOwner()
+                    workers.reserve(launch)
+                    executors.insert(RosettaDatabase.ExecutorRow(launch.id, owner))
+                }
+            }
+            var attached = false
+            try {
+                val connection = workers.connect(launch)
+                val endpoint = executorFactory.asInterface(connection.roleEndpoint)
+                val ready = workers.call(launch.id, executorFactory) {
+                    it.attach(resources, memory, control)
+                }
+                val capacity = transaction {
+                    requireOwner()
+                    containerDao.initialCapacity(containerId, owner, ready.capacity)
+                    val minimum = requireNotNull(containerDao.get(containerId)).logicalCapacity
+                    check(minimum > 0 && ready.capacity >= minimum)
+                    minimum
+                }
+                workers.ready(launch.id)
+                val binding = ExecutorBinding(
+                    workers.reference(launch.id),
+                    endpoint,
+                    ready.copy(capacity = capacity),
+                )
+                attached = true
+                return binding
+            } finally {
+                if (!attached) {
+                    withContext(NonCancellable) {
+                        workers.stop(launch.id)
+                        workers.awaitDeath(launch.id)
+                    }
+                }
+            }
+        }
+
+        suspend fun spawnGofer(): GoferBinding {
+            val launch = WorkerLaunch(
+                WorkerId(UUID.randomUUID().toString()),
+                goferFactory.key,
+                GoferRole.Arguments(owner),
+            )
+            reserveWithPressure {
+                transaction {
+                    requireOwner()
+                    workers.reserve(launch)
+                    gofers.insert(RosettaDatabase.GoferRow(launch.id, owner))
+                }
+            }
+            var connected = false
+            try {
+                val value = workers.connect(launch)
+                workers.ready(launch.id)
+                val binding = GoferBinding(
+                    workers.reference(launch.id),
+                    goferFactory.asInterface(value.roleEndpoint),
+                )
+                connected = true
+                return binding
+            } finally {
+                if (!connected) {
+                    withContext(NonCancellable) {
+                        workers.stop(launch.id)
+                        workers.awaitDeath(launch.id)
+                    }
+                }
+            }
+        }
+
+        suspend fun containerExited(code: Int) {
+            if (containerDao.state(
+                    containerId,
+                    owner,
+                    LIVE_CONTAINER_STATES,
+                    ContainerInfo.STATE_STOPPED,
+                    code,
+                ) == 1
+            ) {
+                containers[containerId]?.takeIf { it.owner == owner }?.notifyExit(code)
+            }
+        }
+    }
+
+    private suspend fun workerDied(id: WorkerId) {
+        val sentry = sentries.get(id) ?: return
+        containerDao.state(
+            sentry.containerId,
+            id,
+            LIVE_CONTAINER_STATES,
+            ContainerInfo.STATE_STOPPED,
+            KILLED_EXIT_CODE,
+        )
+        containerDao.get(sentry.containerId)?.let {
+            containers[sentry.containerId]?.notifyExit(it.exitCode)
+        }
+        stopChildren(id)
+    }
+
+    private suspend fun stopChildren(owner: WorkerId) {
+        val children = executors.forSentry(owner).map { it.id } +
+            listOfNotNull(gofers.forSentry(owner)?.id)
+        for (id in children) {
+            releaseOwnerBinding(id)
+            workers.stop(id)
+        }
+        for (id in children) workers.awaitDeath(id)
+    }
+
+    private suspend fun stopOwned(owner: WorkerId) {
+        runCatching { workers.call(owner, sentryFactory) { it.stop() } }
+        stopChildren(owner)
+        workers.stop(owner)
+        workers.awaitDeath(owner)
+        store.get(owner)?.takeIf { it.state == ProcessState.DEAD }?.let {
+            store.retire(owner)
+        }
+    }
+
+    private inner class ContainerBinder(val id: String, val owner: WorkerId?) : IContainer.Stub() {
+        private val listenersMutex = Mutex()
+        private val deletionMutex = Mutex()
+        private val listeners = mutableListOf<IContainerListener>()
+        private var exited: Int? = null
+        private var deletion: Deferred<Unit>? = null
+
+        @Volatile private var deleted = false
+
+        private suspend fun row(): RosettaDatabase.ContainerRow {
+            check(!deleted && containers[id] === this) { "Container destroyed" }
+            val row = requireNotNull(containerDao.get(id))
+            val actualOwner = sentries.forContainer(id)?.id
+            check(
+                actualOwner == owner ||
+                    (actualOwner == null && row.status == ContainerInfo.STATE_STOPPED),
+            )
+            return row
+        }
+        private suspend fun liveOwner(): WorkerId {
+            check(row().status != ContainerInfo.STATE_STOPPED) { "Container stopped" }
+            return requireNotNull(owner)
+        }
+
+        suspend fun notifyExit(code: Int) {
+            val targets = listenersMutex.withLock {
+                if (exited != null) return
+                exited = code
+                listeners.toList().also { listeners.clear() }
+            }
+            targets.forEach { runCatching { it.onExit(code) } }
+        }
+
+        override fun start(stdio: Array<ParcelFileDescriptor?>) = fromBinder {
+            val active = liveOwner()
+            workers.call(active, sentryFactory) { it.start(stdio) }
+            changed(
+                containerDao.state(
+                    id,
+                    active,
+                    listOf(ContainerInfo.STATE_CREATED, ContainerInfo.STATE_PAUSED),
+                    ContainerInfo.STATE_RUNNING,
+                    0,
+                ),
+            )
+        }
+        override fun pause() = fromBinder {
+            val active = liveOwner()
+            workers.call(active, sentryFactory) { it.pause() }
+            changed(
+                containerDao.state(
+                    id,
+                    active,
+                    listOf(ContainerInfo.STATE_RUNNING),
+                    ContainerInfo.STATE_PAUSED,
+                    0,
+                ),
+            )
+        }
+        override fun resume() = fromBinder {
+            val active = liveOwner()
+            workers.call(active, sentryFactory) { it.resume() }
+            changed(
+                containerDao.state(
+                    id,
+                    active,
+                    listOf(ContainerInfo.STATE_PAUSED),
+                    ContainerInfo.STATE_RUNNING,
+                    0,
+                ),
+            )
+        }
+        override fun signal(signo: Int, all: Boolean) = fromBinder {
+            if (row().status != ContainerInfo.STATE_STOPPED) {
+                workers.call(requireNotNull(owner), sentryFactory) { it.signal(signo, all) }
+            }
+        }
+        override fun state(): ContainerInfo = fromBinder {
+            val record = row()
+            ContainerInfo(record.id, record.status, record.exitCode, owner)
+        }
+        override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =
+            fromBinder {
+                workers.call(liveOwner(), sentryFactory) { it.exec(argv, stdio) }
+            }
+        override fun delete() = fromBinder { deleteInternal() }
+
+        suspend fun deleteInternal() {
+            val operation = deletionMutex.withLock {
+                if (deleted) return
+                deletion ?: scope.async(start = CoroutineStart.LAZY) {
+                    var removed = false
+                    try {
+                        performDelete()
+                        removed = true
+                    } finally {
+                        if (!removed) deletionMutex.withLock { deletion = null }
+                    }
+                }.also { deletion = it }
+            }
+            operation.start()
+            operation.await()
+        }
+
+        private suspend fun performDelete() {
+            row()
+            owner?.let { stopOwned(it) }
+            database.removeNativePartitions(id)
+            withContext(dispatcher) {
+                val hash = MessageDigest.getInstance("SHA-256")
+                    .digest(id.toByteArray(Charsets.UTF_8))
+                    .joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
+                val directory = File(context.cacheDir, "native-cache/" + hash)
+                check(!directory.exists() || directory.deleteRecursively()) {
+                    "Cache directory cleanup failed"
+                }
+            }
+            changed(containerDao.delete(id))
+            deleted = true
+            containers.remove(id, this)
+        }
+
+        override fun addListener(listener: IContainerListener) = fromBinder {
+            val record = row()
+            if (record.status == ContainerInfo.STATE_STOPPED) notifyExit(record.exitCode)
+            val code = listenersMutex.withLock {
+                exited.also { if (it == null) listeners.add(listener) }
+            }
+            code?.let { runCatching { listener.onExit(it) } }
+            Unit
+        }
+        override fun removeListener(listener: IContainerListener) = fromBinder {
+            listenersMutex.withLock { listeners.remove(listener) }
+            Unit
+        }
+    }
+
+    override fun close() {
+        scope.cancel()
+        database.close()
+    }
+
+    private companion object {
+        val COMPONENT_RELEASE_TIMEOUT = 20.seconds
+        val COMPONENT_RELEASE_POLL = 20.milliseconds
+        const val SHELL_UID = 2000
+        const val TAG = "SupervisorCoordinator"
+        val KILLED_EXIT_CODE = 128 + OsConstants.SIGKILL
+        val LIVE_CONTAINER_STATES = listOf(
+            ContainerInfo.STATE_CREATING,
+            ContainerInfo.STATE_CREATED,
+            ContainerInfo.STATE_RUNNING,
+            ContainerInfo.STATE_PAUSED,
+        )
+    }
+}

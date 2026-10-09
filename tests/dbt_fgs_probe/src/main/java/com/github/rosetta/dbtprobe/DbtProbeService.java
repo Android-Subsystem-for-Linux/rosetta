@@ -25,7 +25,7 @@ public abstract class DbtProbeService extends Service {
     public static final class A extends DbtProbeService {}
     public static final class B extends DbtProbeService {}
     private final AtomicBoolean started = new AtomicBoolean();
-    private static native String runNative(String directory, IProbeWriter writer);
+    private static native String runNative(String directory, IProbeWriter writer, boolean executionFilter);
     private static native boolean prepareSignals();
     private static native boolean startGo();
     private static native boolean stopGo();
@@ -95,6 +95,7 @@ public abstract class DbtProbeService extends Service {
             final String signalOrder = order;
             final String runId = intent != null && intent.hasExtra("run_id") ? intent.getStringExtra("run_id") : "manual";
             final boolean crossProcess = intent != null && intent.getBooleanExtra("cross_process", false);
+            final boolean executionFilter = intent == null || intent.getBooleanExtra("execution_filter", true);
             new Thread(() -> {
                 AtomicBoolean artActive = new AtomicBoolean(true);
                 AtomicReference<Throwable> artFailure = new AtomicReference<>();
@@ -133,7 +134,7 @@ public abstract class DbtProbeService extends Service {
                         }
                     }
                     art.start();
-                    String result = runNative(new File(getCacheDir(),"dbt-probe").getAbsolutePath(), remote.get());
+                    String result = runNative(new File(getCacheDir(),"dbt-probe").getAbsolutePath(), remote.get(), executionFilter);
                     if (result == null || !result.startsWith("{\"result\":\"PASS\"")) {
                         throw new IllegalStateException("原生探针失败: " + result);
                     }

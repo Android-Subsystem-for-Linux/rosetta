@@ -4,22 +4,23 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.processes.HostPlatform
-import com.github.rosetta.processes.IContainer
-import com.github.rosetta.processes.IExecSessionListener
-import com.github.rosetta.processes.RosettaDatabase
-import com.github.rosetta.processes.SandboxManager
-import com.github.rosetta.processes.SandboxServiceGroup
-import com.github.rosetta.processes.SupervisorCoordinator
-import com.github.rosetta.processes.SystemManager
-import com.github.rosetta.processes.parcel.ContainerInfo
-import com.github.rosetta.processes.parcel.ContainerParams
-import com.github.rosetta.processes.parcel.ExecutorUsage
-import com.github.rosetta.processes.parcel.SandboxId
-import com.github.rosetta.processes.parcel.SandboxLaunch
-import com.github.rosetta.processes.parcel.SystemId
+import com.github.rosetta.workers.ExecutorRole
+import com.github.rosetta.workers.IContainer
+import com.github.rosetta.workers.IExecSessionListener
+import com.github.rosetta.workers.RosettaDatabase
+import com.github.rosetta.workers.SupervisorCoordinator
+import com.github.rosetta.workers.WorkerManager
+import com.github.rosetta.workers.WorkerServiceGroup
+import com.github.rosetta.workers.parcel.ContainerInfo
+import com.github.rosetta.workers.parcel.ContainerParams
+import com.github.rosetta.workers.parcel.ExecutorUsage
+import com.github.rosetta.workers.parcel.RoleKey
+import com.github.rosetta.workers.parcel.WorkerId
+import com.github.rosetta.workers.parcel.WorkerLaunch
 import java.io.File
 import java.util.UUID
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -35,6 +36,35 @@ import org.junit.Test
 
 /** Full reservation pressure with actual active/idle executors, not 512 live processes. */
 class ExecutorPressureTest {
+    @Test fun failedExecPreservesKernelAndAllowsRetry() = runBlocking(Dispatchers.IO) {
+        val fixture = Fixture()
+        try {
+            val container = fixture.start()
+            val owner = requireNotNull(fixture.call { container.state().sentryId })
+            fixture.rejectExec(container)
+            fixture.exec(container)
+            fixture.awaitIdle(owner)
+            assertEquals(ContainerInfo.STATE_RUNNING, fixture.call { container.state().state })
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test fun failedInitReleasesChildrenAndAllowsANewContainer() = runBlocking(Dispatchers.IO) {
+        val fixture = Fixture()
+        try {
+            val container = fixture.start(run = false, command = listOf("/missing-init"))
+            assertTrue(runCatching { fixture.run(container) }.isFailure)
+            fixture.awaitStopped(container)
+            assertTrue(fixture.coordinator.listWorkers().isEmpty())
+            fixture.delete(container)
+            val replacement = fixture.start()
+            fixture.exec(replacement)
+        } finally {
+            fixture.close()
+        }
+    }
+
     @Test fun reservationPressureRetiresOnlyIdleAndKeepsPoolUsable() = runBlocking(Dispatchers.IO) {
         val fixture = Fixture()
         try {
@@ -42,21 +72,24 @@ class ExecutorPressureTest {
             fixture.exec(first)
             val owner = requireNotNull(fixture.call { first.state().sentryId })
             fixture.awaitIdle(owner)
-            val before = fixture.coordinator.listSandboxes().filter { it.ownerSentryId == owner }
+            val before = fixture.coordinator.listWorkers().filter { it.ownerSentryId == owner }
             val active = before.single { it.usage == ExecutorUsage.ACTIVE }
             val idle = before.single { it.usage == ExecutorUsage.IDLE }
             fixture.fillReservations(owner)
 
-            val second = fixture.start()
+            val second = fixture.start(run = false)
             val secondOwner = requireNotNull(fixture.call { second.state().sentryId })
-            val after = fixture.coordinator.listSandboxes()
-            assertNull(fixture.database.sandboxes().get(idle.id))
+            assertEquals(idle.component, fixture.storeRecord(secondOwner).component)
+            fixture.releaseReservations(2)
+            fixture.run(second)
+            val after = fixture.coordinator.listWorkers()
+            assertNull(fixture.database.workers().get(idle.id))
             assertEquals(ExecutorUsage.ACTIVE, after.single { it.id == active.id }.usage)
             val replacement = after.single {
                 it.ownerSentryId == secondOwner && it.usage == ExecutorUsage.ACTIVE
             }
             assertFalse(replacement.id == idle.id)
-            assertEquals(idle.component, replacement.component)
+            assertTrue(replacement.component != null)
             assertEquals(ContainerInfo.STATE_RUNNING, fixture.call { first.state().state })
             fixture.call { first.pause() }
             fixture.call { first.resume() }
@@ -66,7 +99,7 @@ class ExecutorPressureTest {
             fixture.awaitIdle(owner)
             assertEquals(
                 ExecutorUsage.ACTIVE,
-                fixture.coordinator.listSandboxes().single { it.id == active.id }.usage,
+                fixture.coordinator.listWorkers().single { it.id == active.id }.usage,
             )
         } finally {
             fixture.close()
@@ -80,18 +113,20 @@ class ExecutorPressureTest {
         }
         private val context = DatabaseContext(app, directory)
         val database = RosettaDatabase.open(context)
-        private val systems = SystemManager(context, database)
-        private val sandboxes = SandboxManager(context, database)
-        private val platform = HostPlatform(context, sandboxes)
-        val coordinator = SupervisorCoordinator(context, systems, sandboxes, database, platform)
+        private val store = database.workerStore()
+        private val workers = WorkerManager(context, store)
+        val coordinator = SupervisorCoordinator(context, workers, database)
         private val containers = mutableListOf<IContainer>()
-        private val reservations = mutableListOf<Pair<SandboxId, String>>()
+        private val reservations = mutableListOf<Pair<WorkerId, String>>()
 
-        suspend fun start(): IContainer {
+        suspend fun start(
+            run: Boolean = true,
+            command: List<String> = listOf("/bin/busybox", "sleep", "300"),
+        ): IContainer {
             val root = File(app.filesDir, "upstream-rootfs-arm64")
             check(File(root, "bin/busybox").isFile) { "Prepare the upstream ARM64 rootfs first" }
             val process = JSONObject()
-                .put("args", JSONArray(listOf("/bin/busybox", "sleep", "300")))
+                .put("args", JSONArray(command))
                 .put("env", JSONArray(listOf("TEST_TMPDIR=/tmp")))
                 .put("cwd", "/")
             val mounts = JSONArray()
@@ -108,12 +143,45 @@ class ExecutorPressureTest {
                 ContainerParams("pressure-" + UUID.randomUUID(), spec.toString()),
             )
             containers.add(container)
+            if (run) run(container)
+            return container
+        }
+
+        suspend fun run(container: IContainer) {
             call {
                 ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
                     .use { fd -> container.start(arrayOf(fd, fd, fd)) }
             }
             assertEquals(ContainerInfo.STATE_RUNNING, call { container.state().state })
-            return container
+        }
+
+        suspend fun storeRecord(id: WorkerId) = requireNotNull(store.get(id))
+
+        suspend fun rejectExec(container: IContainer) {
+            val result = runCatching {
+                call {
+                    ParcelFileDescriptor.open(
+                        File("/dev/null"),
+                        ParcelFileDescriptor.MODE_READ_WRITE,
+                    )
+                        .use { fd -> container.exec(arrayOf("/missing-exec"), arrayOf(fd, fd, fd)) }
+                }
+            }
+            assertTrue(
+                "Missing executable must return a business error",
+                result.exceptionOrNull() is IllegalStateException,
+            )
+            assertEquals(ContainerInfo.STATE_RUNNING, call { container.state().state })
+        }
+
+        suspend fun awaitStopped(container: IContainer) {
+            withTimeout(30.seconds) {
+                while (call { container.state().state } != ContainerInfo.STATE_STOPPED ||
+                    coordinator.listWorkers().isNotEmpty()
+                ) {
+                    delay(20.milliseconds)
+                }
+            }
         }
 
         suspend fun exec(container: IContainer) {
@@ -131,33 +199,47 @@ class ExecutorPressureTest {
                     }
                 })
             }
-            assertEquals(0, withTimeout(TEST_TIMEOUT_MS) { exited.await() })
+            assertEquals(0, withTimeout(TEST_TIMEOUT) { exited.await() })
         }
 
-        suspend fun awaitIdle(owner: SystemId) = withTimeout(TEST_TIMEOUT_MS) {
-            while (coordinator.listSandboxes().none {
+        suspend fun awaitIdle(owner: WorkerId) = withTimeout(TEST_TIMEOUT) {
+            while (coordinator.listWorkers().none {
                     it.ownerSentryId == owner && it.usage == ExecutorUsage.IDLE
                 }
             ) {
-                delay(POLL_MS)
+                delay(POLL_INTERVAL)
             }
         }
 
-        suspend fun fillReservations(owner: SystemId) {
-            val occupied = database.sandboxes().all().mapNotNull { it.component }.toSet()
+        suspend fun fillReservations(owner: WorkerId) {
+            val occupied = database.workers().all().mapNotNull { it.component }.toSet()
             database.transaction {
-                for (index in 0 until SandboxServiceGroup.Count) {
-                    val component = SandboxServiceGroup.of(index).name
+                for (index in 0 until WorkerServiceGroup.Count) {
+                    val component = WorkerServiceGroup.of(index).name
                     if (component in occupied) continue
-                    val id = SandboxId(UUID.randomUUID().toString())
-                    database.sandboxes().createExecutor(
-                        SandboxLaunch.Executor(id, owner, NATIVE_THREADS),
-                        component,
+                    val id = WorkerId(UUID.randomUUID().toString())
+                    store.reserve(
+                        WorkerLaunch(
+                            id,
+                            RoleKey("executor"),
+                            ExecutorRole.Arguments(owner, NATIVE_THREADS),
+                        ),
+                        listOf(component),
                     )
                     reservations.add(id to component)
                 }
             }
-            assertEquals(SandboxServiceGroup.Count, database.sandboxes().all().size)
+            assertEquals(WorkerServiceGroup.Count, database.workers().all().size)
+        }
+
+        suspend fun releaseReservations(count: Int) {
+            database.transaction {
+                repeat(count) {
+                    val (id, component) = reservations.removeAt(0)
+                    assertTrue(store.dead(id, component))
+                    store.retire(id)
+                }
+            }
         }
 
         suspend fun delete(container: IContainer) {
@@ -174,26 +256,17 @@ class ExecutorPressureTest {
                     completion.completeExceptionally(failure)
                 }
             }.start()
-            return withTimeout(TEST_TIMEOUT_MS) { completion.await() }
+            return withTimeout(TEST_TIMEOUT) { completion.await() }
         }
 
         suspend fun close() {
             try {
                 // Only test-created, unlaunched reservations are removed directly.
-                database.transaction {
-                    for ((id, component) in reservations) {
-                        if (database.sandboxes().get(id) == null) continue
-                        assertEquals(1, database.sandboxes().dead(id, component))
-                        database.sandboxes().retire(id)
-                    }
-                }
+                releaseReservations(reservations.size)
                 containers.toList().asReversed().forEach { delete(it) }
-                assertTrue(database.sandboxes().all().isEmpty())
-                assertTrue(database.systems().all().isEmpty())
+                assertTrue(database.workers().all().isEmpty())
             } finally {
-                platform.close()
-                sandboxes.close()
-                systems.close()
+                workers.close()
                 coordinator.close()
                 directory.deleteRecursively()
             }
@@ -211,8 +284,8 @@ class ExecutorPressureTest {
     }
 
     private companion object {
-        const val TEST_TIMEOUT_MS = 30_000L
-        const val POLL_MS = 20L
+        val TEST_TIMEOUT = 30.seconds
+        val POLL_INTERVAL = 20.milliseconds
         const val NATIVE_THREADS = 2
     }
 }

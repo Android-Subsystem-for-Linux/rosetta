@@ -1,6 +1,6 @@
 # 统一资源管理 · 目标抽象与后端
 
-[本轮一次性总 review](target-review.md) · 专题详情以总稿统一裁定。
+[目标总 review](target-review.md) · 专题详情以总稿统一裁定。
 
 [运行资源](runtime-assets.md) · [D-Bus 契约](cache-dbus-protocol.md) · [清理](cleanup-files.md)
 
@@ -58,14 +58,14 @@ Open 每次返回独立的读取位置，Close 只关闭本次句柄；资源内
 
 AndroidGoLab/ndk 是 Go mobile 已有 API 的补充；mobile 后端沿用 x/mobile/asset，统一管理不另造 JNI 接入。
 
-源码依据：当前 x/mobile assets 的 Android 初始化失败调用 log.Fatalf；desktop 实现会使用 os.Open，不能直接作为所需的 embed 后端。standalone 的私有后端使用 embed.FS，资源仍不解包到宿主文件。
+移动后端沿用现有 x/mobile/asset，入口先提供 Android Context；standalone 私有后端使用 embed.FS，不需要 JVM/Context，不使用宿主目录输入。两者初始化与错误行为分别验证。
 
-| 核对 / 清理项 | 目标 |
+| 资源边界 | 目标 |
 |---|---|
 | cache/server.go 的 IntrospectionXML 拼接 | 删除，使用独立 XML 资源文件 |
 | docs/cache-introspection.xml | 迁入唯一资源源目录，文档引用同一文件 |
 | ROSETTA_X64LOADER_DIR → os.Open、adb push 载荷目录 | 删除；保留非 Go mobile 测试，由 embed 供给真实资源 |
 | Prepare/Bundle / system-runtime 宿主目录与 bind | 撤销；只在内存/guest tmpfs 供给 |
-| sysmsg 的 go:embed 生成执行代码 | 已裁定保留上游形态，生成与安装方式不变 |
+| sysmsg 的 go:embed 生成执行代码 | 保留上游形态，生成与安装方式不变 |
 
 部署直接卸载重装，无旧目录迁移或启动清理。完整 baseline 在整体改造完成后运行。

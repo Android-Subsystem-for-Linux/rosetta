@@ -28,4 +28,4 @@ runner 使用 `-platform rosetta` 启动本后端，同时保留 `TEST_ON_GVISOR
 
 完整 baseline 在目标链路完成后统一执行；不以历史产物代替实际安装版本。
 
-新架构使用 System/Sandbox 两条管理链，executor/probe 是 Sandbox 的不同固定角色。部署必须卸载重装，从空库创建；不迁移旧进程记录。角色重构的针对性检查与全部 baseline 的统一验收见 [架构计划](../../docs/architecture-review.md)。
+目标使用Supervisor/Worker两层抽象，所有Worker为普通应用UID，角色固定；executor仅执行线程安装额外seccomp，内存直接memfd，无probe或磁盘降级。部署必须卸载重装，从空库创建；不迁移旧进程记录。角色重构的针对性检查与全部 baseline 的统一验收见 [架构计划](../../docs/architecture-review.md)。

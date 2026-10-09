@@ -14,7 +14,7 @@ flowchart TB
     Meta["sentry 文件元数据扩展<br/>file_inodes / file_xattrs"] --> DB
 ```
 
-容器分区由可信 sentry 的固定启动归属决定，Sandbox 不能选择或重定义分区。同容器的 executor 共享，未删除期间保留；新 executor 与 Supervisor 重连继续命中；不同容器不查询、合并、覆盖或共用内容。共享数据库不代表共享缓存内容；删除顺序见 [生命周期](process-lifecycle.md)。
+容器分区由 sentry 的固定启动归属决定，缓存 RPC 不提供选择或重定义分区的方法。同容器的 executor 共享，未删除期间保留；新 executor 与 Supervisor 重连继续命中；不同容器不查询、合并、覆盖或共用内容。这是业务分区，不提供同 UID native 逃逸后的隔离保证；共享数据库不代表正常接口共享缓存内容，删除顺序见 [生命周期](process-lifecycle.md)。
 
 ```text
 内容：<app.cacheDir>/native-cache/<容器ID指纹>/<分组指纹>/<包指纹>.cache

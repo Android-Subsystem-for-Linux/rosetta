@@ -2,7 +2,7 @@
 
 [一致性](dbt-consistency.md) · [优化](dbt-optimization.md) · [systrap](systrap-audit.md)
 
-**executor执行线程直接运行或翻译；缓存后台只减少冷翻译。probe不加载本执行框架。**
+**Worker/executor执行线程直接运行或翻译；缓存后台只减少冷翻译。仅执行线程按性能优先策略安装附加seccomp。**
 
 ```mermaid
 flowchart TB
@@ -38,9 +38,9 @@ task与原生线程解绑；完整GPR/Q/NZCV/TLS和逻辑PC/SP/LR/故障地址�
 | 原生边界 | 约束 |
 |---|---|
 | Rust | 单crate；isa/translate禁unsafe；原生效果集中arena::mem、abi::shm、runtime::{asm,signal,sys} |
-| Android API | ndk 0.9优先；未封装时ndk-sys 0.6，再缺失才从NDK头文件bindgen |
+| 原生 API | 基础Linux/Android调用复用libc；NDK能力优先ndk 0.9，其次ndk-sys 0.6；已有声明不重生成，确实缺失才扩展现有bindgen |
 | 绑定/日志 | UniFFI/gomobile；android_logger 0.14 + log 0.4，进程logger初始化一次 |
 | 执行契约 | 原systrap；目标ISA/HWCAP、PIC/重定位、独占语义、异常恢复 |
 | 复用 | 同容器旧映射/FD/JIT/返回提示与现场按 [原地址空间释放](executor-reuse.md) 清理 |
 
-Android isolated是主要安全边界，功能与性能优先；附加seccomp单独review。gVisor补丁最小、分别提交，binfmt/xattr在树外；不新增内核/MM通知、写入协调或替代协议。
+安全边界采用[普通应用UID与执行线程seccomp](executor-security.md)，接受隔离下降，功能与性能优先；guest syscall仍走gVisor。gVisor补丁最小、分别提交，binfmt/xattr在树外；不新增内核/MM通知、写入协调或替代协议。

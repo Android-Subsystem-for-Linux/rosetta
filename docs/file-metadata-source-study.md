@@ -1,6 +1,6 @@
 # 外挂元数据 · inode 生命周期源码依据
 
-[总 review 的 N2](target-review.md) · [生命周期目标](file-metadata-lifecycle.md)
+[目标总 review](target-review.md) · [生命周期目标](file-metadata-lifecycle.md)
 
 **这里是调研依据；用户已明确选择对齐 Samba/fakeroot 的外挂元数据水平，具体目标见总 review，不新增超越它们的外部变化识别机制。源码显示：DB/旁文件后端通常靠自己观察到的创建、删除、重命名更新记录；它们未普遍完整解决所有绕行操作。**
 
@@ -32,4 +32,4 @@ flowchart LR
 - [fakeroot 1.37.1.1 删除通知源码](https://sources.debian.org/src/fakeroot/1.37.1.1-1/libfakeroot.c/)，实际读取 Debian 原始 tarball，固定版本与 SHA256 在调研产物中。
 - [Pseudo 官方说明](https://wiki.yoctoproject.org/wiki/Pseudo_Abort)，官方源码站返回403，本项依据官方文档而非宣称已运行源码验证。
 
-本轮只读源码/官方资料，无运行实验、产品实现或 baseline。完整下载来源与指纹存 .tools/audits/metadata-inode-20261008/source-audit.json，不引入产品依赖。
+固定源码身份与校验信息保存在独立调研产物 .tools/audits/metadata-inode-20261008/source-audit.json，供核对来源；不进入产品依赖。

@@ -1,62 +1,57 @@
-# 目标架构 · 实施计划
+# Worker 重构实施计划
 
-[本轮已批准范围：一次性总 review](target-review.md)。
+[总 review](target-review.md) · [架构图](target-architecture.md) · [实施步骤](implementation-review.md) · [清理](cleanup-files.md)
 
-**本稿已通过review，按目标实施。本稿重做进程领域、数据库、接口和生命周期；实施交付以本稿和专题契约为准。新架构卸载重装，从空库开始，不做迁移或兼容过渡。**
-
-| 必须彻底删除的产品抽象 | 目标替代 |
-|---|---|
-| workers 表、WorkerRow/WorkerBindings、WorkerIdentity/WorkerLease/SpawnParams | System 与 Sandbox 各自的记录、ID、启动类型、管理器和绑定引用 |
-| listWorkers/killWorker、通用 childBindings/releaseChild、跨宿主角色路由 | 分类型管理接口；sentry 分别持有 gofer 与 executor 引用 |
-| workers 模块/包名、Go 角色的 Worker 对象及生成残留 | [模块与命名](module-layout.md) 中的完整替换 |
-| 独立 MemoryProbeService、ISandbox/IMemoryProbe、probe Client 集合、旧方案正文 | Sandbox 的 ProbeRole/IProbe；一个进行中操作与已完成结果 |
-
-完整删除范围见 [清理清单](cleanup-files.md)。TTY 降级暂不做。
-
-[Guest 身份与统一宿主文件元数据](guest-identity-review.md)是本计划的补充 review：完整 DB 外挂与默认 PRoot 式直接宿主文件访问已裁定；无 root overlay/COW，独立 tmpfs 不入 DB。Sentry 直连 DB 的可选树外扩展、最小 VFS 钩子与生命周期按本轮总 review 实施；LISAFS 协议保持上游。宿主信息来源出现真实缺口时单独提交裁定。
+**从统一 Worker 领域设计身份、接口、存储和生命周期，不合并旧管理器后保留两套分支。review 后实施；部署卸载重装，不做迁移。**
 
 ```mermaid
 flowchart TB
-    Sup["Supervisor · Kotlin / 唯一 FGS"] --> SM["SystemManager"]
-    Sup --> BM["SandboxManager"]
-    SM --> Sys["SystemService<br/>SystemLaunch / SystemId / systems"]
-    BM --> Box["SandboxService<br/>SandboxLaunch / SandboxId / sandboxes"]
-    Sys --> S["sentry"]
-    Sys --> G["gofer"]
-    Sys -.-> GPU["未来 gpu"]
-    Box --> E["executor"]
-    Box --> P["probe"]
-    S --> Pool["本 sentry 的 stub 池<br/>活跃 / 清理 / 空闲，上限 1"]
-    Pool --> E
+    Sup["Supervisor"] --> Manager["WorkerManager"]
+    Manager --> Pool["一个普通 Service 组件池"]
+    Pool --> W["WorkerService / IWorker"]
+    W --> Roles["类型明确的角色 endpoint"]
+    Roles --> S["sentry / 一个容器"]
+    Roles --> G["gofer / 一个 sentry"]
+    Roles --> E["executor / 一个 sentry"]
+    Roles -.-> GPU["后续角色"]
 ```
 
-| review 重点 | 具体选择 | 详图 |
-|---|---|---|
-| 进程领域 | 两套封闭角色类型；出生后固定；复用只发生于原 executor 实例 | [总览](target-architecture.md)、[角色](process-roles.md) |
-| 数据模型 | systems/sandboxes 管进程；sentries/gofers/executors/probes 四张窄表管各自归属与参数；同一个 rosetta.db | [表与关系](process-records.md)、[数据库](supervisor-database.md) |
-| 管理与 AIDL | 两个管理器、两组组件、专用 endpoint；公开枚举/停止也区分两类进程 | [Supervisor](supervisor-kotlin.md)、[AIDL](aidl-architecture.md)、[数据类型](aidl-types.md) |
-| 空闲 stub | sentry 原 subprocess 池；同容器、同平台、原 unmap/context 释放；空闲仍占组件；初始上限 1 | [复用](executor-reuse.md) |
-| 恢复与退出 | 认养原 sentry，再分别接续 gofer 和活跃/空闲 executor；probe 清理后重试；死亡后释放组件 | [生命周期](process-lifecycle.md) |
-| 工程收尾 | 模块/包/生成物/UI/runsc/测试一起改；无旧兼容入口或双模型 | [模块](module-layout.md)、[交付](implementation-review.md) |
+| 设计范围 | 交付 |
+|---|---|
+| 公共领域 | WorkerId、RoleKey、共同WorkerLaunch/Connection、WorkerDescription/Ref/Info；类型明确的角色参数与接口适配 |
+| 角色实现 | RoleFactory接口提供元数据/创建/业务适配，AutoService注册，ServiceLoader缓存全部Factory；真实Role持Context与资源，DB按业务选择 |
+| 管理 | 一个 WorkerManager 和组件池，统一占用/启动/认养/停止/回收；初始化动作由角色调用者注入 |
+| AIDL | IWorker.connect/stop；专属 ISentry/IGofer/IExecutor；无自注册、万能命令或 executor 管理回调 |
+| 存储 | Supervisor的公共worker/启动快照与容器关系表；存储实现不进入Role，新增角色无需DAO或Room实体 |
+| 模块 / KSP | workers 模块/包；普通 WorkerServiceGroup，共享上限512槽；KSP 不生成 isolated 能力 |
+| 内存 | systrap/guest/tmpfs 普通 memfd；缓存 sealed memfd；无探测/磁盘降级/ashmem 特例 |
+| 安全 | 仅 a64-exec-* 轻量过滤；性能冲突减弱或取消新增过滤，明确最终策略；接受同 UID 风险 |
+| 恢复 / stub | 原 Binder + 固定出生匹配；BOOT_COUNT；一个 gofer、多个 executor，idle上限1 |
+| 工程收尾 | 冷生成、彻底清理、协程/质量门；整体完成后统一验收 |
+
+新增GPU提供自己的Role/业务协议及AutoService标注的Factory；自动进入共同Worker生命周期，专属业务是否需要存储按功能设计。注册使用标准SPI，角色扩展不增加Android组件组或独立动态插件加载体系。
 
 ```mermaid
 flowchart LR
-    Review["本计划 review"] --> Model["类型 / 表 / 两类管理器"]
-    Model --> Roles["角色启动 / AIDL / probe"]
-    Roles --> Life["恢复 / 退出 / stub 池"]
-    Life --> Clean["移除旧模型与生成残留"]
-    Clean --> Verify["卸载重装 / 定点 / 性能 / 全部 baseline"]
+    Review["review"] --> Contract["身份 / 类型 / schema / AIDL"]
+    Contract --> Workers["Service / 角色 / 管理链"]
+    Workers --> Life["恢复 / 退出 / 池压力"]
+    Life --> Memory["memfd / 删除兼容链"]
+    Memory --> Filter["执行线程 seccomp"]
+    Filter --> Clean["生成物 / 全部文档 / 冷构建"]
+    Clean --> Verify["卸载重装 / 差分 / 性能 / baseline"]
 ```
 
-实施顺序与检查点见 [交付](implementation-review.md)；共享FD的完整范围见 [内存文件](memory-files.md)，DBT机制见 [执行](dbt-execution.md)、[一致性](dbt-consistency.md) 与 [优化](dbt-optimization.md)。按本稿与专题契约实施。
+开发阶段允许针对性测试与构建，整体完成前不运行完整 baseline。每一阶段检查失败/取消和资源所有权，不能只验证 happy path。
 
-| 保留的边界 | 目标 |
+| 固定边界 | 目标 |
 |---|---|
-| 原生协议 | 原 systrap 布局、消息、队列、寄存器、futex；不扩展内核/MM 或写入协调 |
-| 运行资源 | [x64loader assets-only](runtime-assets.md)：运行时 API 读取、独立 guest tmpfs、装载后只读；无宿主解包、目录副本或资源 bind |
-| 缓存 | 按容器隔离；a64shim 调用 Ledger 获取完整账本、接收 Sentry 的 CacheUpdated；内容 Load/Store 与辅助 Remove 由 Sentry 提供；Load 原内容 FD + offset/length；配置同步专题已批准；反向 CacheUpdated 纳入[统一 ExecutorControl](executor-control.md)，与 Tgkill、DeliverMappingFd 共对象共接口 |
-| 内存后端 | 真实 memfd 跨 isolated 写回探测；必要时普通文件 FD + unlink；Store 内容使用 ASharedMemory |
-| 兼容与限制 | 保留 statx/membarrier/零 flags I/O 兼容；TTY 降级暂缓，48TiB MapFixed 不支持，io_uring/nftables 不启用 |
-| 验收 | arm64；全部 255，至少 229 PASS，原 231 项逐项零回退；不做 72 小时验证 |
+| 协议 | 原 systrap ABI、队列、futex、映射顺序；LISAFS 完整保留上游 |
+| 文件元数据 | Sentry 可选树外扩展直接访问 DB；原 VFS helper；宿主数据操作保留真实错误 |
+| 静态资源 | 统一 Resources；APK assets API / 同源 embed；/sys/kernel/x64loader 独立只读 guest tmpfs，绝无宿主载荷副本 |
+| rootfs / 缓存 | 无根 COW；/var/cache/x64loader 普通 rootfs；native缓存按容器业务分区，Ledger/CacheUpdated 与内容解耦 |
+| 兼容 | statx/membarrier/零 flags I/O 保留；去掉 memfd 降级不意味着 Android 策略消失 |
+| 验收 | arm64；全255至少229 PASS，历史通过项零回退；同时与上一冻结通过集合对照，避免丢失已有提升 |
+| 限制 | TTY 暂不做、48TiB MapFixed 不支持、实验io_uring/nftables关闭；无72小时或未授权x64 |
 
-收益来自减少 AMS/ART/原生引导次数。不会预先宣称 wait/sigstop 已提速；命中池仍有 gVisor task 创建、映射和调度成本，需分阶段测量。
+gVisor 只撤销属于本产品内存降级的接入，不删除上游通用能力或 AMS/DBT/元数据所需接缝；差分单独审计、分别提交。性能目标与 [DBT优化](dbt-optimization.md)一致，额外报告 seccomp 和移除启动探测的实际成本，不预先宣称零开销。

@@ -1,6 +1,6 @@
 //go:build linux
 
-// Package control 承载 System 到 Sandbox 的预连接 D-Bus P2P 宿主控制。
+// Package control 承载 sentry 到 executor 的预连接 D-Bus P2P 宿主控制。
 // 消息分帧、serial 和回复匹配由 godbus 管理,不改 systrap 共享协议。
 package control
 
@@ -38,7 +38,7 @@ type Client struct {
 	pending    chan struct{}
 }
 
-// OpenFD 接收客户端端点所有权。必须与 Sandbox 服务端握手并行执行,
+// OpenFD 接收客户端端点所有权。必须与 executor 服务端握手并行执行,
 // 只允许 EXTERNAL,不调用总线 Hello,也不协商映射 FD。
 func (c *Client) OpenFD(fd int) error {
 	file := os.NewFile(uintptr(fd), "sandbox-control")

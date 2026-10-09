@@ -587,7 +587,10 @@ unsafe extern "C" fn dispatch(
             } else {
                 recipe.guest_pc.0
             };
-            image.pstate = context.uc_mcontext.pstate;
+            image.pstate = crate::abi::GuestImage::fault_pstate(
+                unsafe { ptr::read(ptr::addr_of!((*state.image.get()).pstate)) },
+                context.uc_mcontext.pstate,
+            );
             if !unsafe { recover_fp(&mut image, context) } {
                 unsafe {
                     fatal();
