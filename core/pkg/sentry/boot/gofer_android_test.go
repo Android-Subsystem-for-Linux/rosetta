@@ -68,13 +68,10 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 	if decodeErr != nil {
 		t.Fatal(decodeErr)
 	}
-	var metadataReply hostedpb.MountBatchMetadata
-	if err := proto.Unmarshal(delivery.Metadata, &metadataReply); err != nil {
-		t.Fatal(err)
-	}
-	if len(delivery.LocalFd) != 2 || len(metadataReply.Mounts) != 2 ||
+	metadataReply := delivery.GetMetadata()
+	if len(delivery.LocalFd) != 2 || len(metadataReply.GetMounts()) != 2 ||
 		metadataReply.Mounts[0].GetIsFile() || !metadataReply.Mounts[1].GetIsFile() {
-		t.Fatalf("gofer mount types: %+v", &metadataReply)
+		t.Fatalf("gofer mount types: %+v", metadataReply)
 	}
 	mounts := make([]GoferMount, 0, len(delivery.LocalFd))
 	for index, fd := range delivery.LocalFd {

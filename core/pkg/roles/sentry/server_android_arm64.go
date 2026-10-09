@@ -267,12 +267,9 @@ func (s *Sentry) attachMounts(goferProxy proxy.GoferProxy) ([]boot.GoferMount, e
 	if len(fds) != len(s.sources) {
 		return nil, fmt.Errorf("sentry: gofer 挂载 FD 数量改变: got=%d want=%d", len(fds), len(s.sources))
 	}
-	var metadata hostedpb.MountBatchMetadata
-	if err := proto.Unmarshal(delivery.Metadata, &metadata); err != nil {
-		return nil, fmt.Errorf("sentry: gofer 挂载 metadata: %w", err)
-	}
-	if len(metadata.Mounts) != len(s.sources) {
-		return nil, fmt.Errorf("sentry: gofer 挂载 metadata 数量改变: got=%d want=%d", len(metadata.Mounts), len(s.sources))
+	metadata := delivery.GetMetadata().GetMounts()
+	if len(metadata) != len(s.sources) {
+		return nil, fmt.Errorf("sentry: gofer 挂载 metadata 数量改变: got=%d want=%d", len(metadata), len(s.sources))
 	}
 	mounts := make([]boot.GoferMount, 0, len(fds))
 	seen := make(map[int]struct{}, len(fds))
@@ -284,7 +281,7 @@ func (s *Sentry) attachMounts(goferProxy proxy.GoferProxy) ([]boot.GoferMount, e
 			return nil, fmt.Errorf("sentry: gofer 挂载重复移交 FD")
 		}
 		seen[fd] = struct{}{}
-		mount := boot.GoferMount{FD: fd, IsFile: metadata.Mounts[index].GetIsFile()}
+		mount := boot.GoferMount{FD: fd, IsFile: metadata[index].GetIsFile()}
 		mounts = append(mounts, mount)
 	}
 	delivered = true

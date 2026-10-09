@@ -47,9 +47,9 @@ message MountMetadata {
 }
 
 // This envelope is only exchanged between Go and Kotlin in the same process.
-// Binder carries metadata unchanged and transports real ParcelFileDescriptors.
+// Binder carries typed metadata and transports real ParcelFileDescriptors.
 message LocalMountDelivery {
-  bytes metadata = 1;
   // Separate fields preserve complete handles when a later field is truncated.
-  repeated int32 local_fd = 2 [packed = false];
+  repeated int32 local_fd = 1 [packed = false];
+  MountBatchMetadata metadata = 2;
 }

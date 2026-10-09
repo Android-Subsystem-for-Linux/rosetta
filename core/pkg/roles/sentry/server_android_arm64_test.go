@@ -158,20 +158,15 @@ type mountReply []byte
 
 func (reply mountReply) AttachMounts([]byte) ([]byte, error) { return []byte(reply), nil }
 
-func encodedMountMetadata(t *testing.T, files ...bool) []byte {
-	t.Helper()
+func mountMetadata(files ...bool) *hostedpb.MountBatchMetadata {
 	metadata := &hostedpb.MountBatchMetadata{}
 	for _, isFile := range files {
 		metadata.Mounts = append(metadata.Mounts, &hostedpb.MountMetadata{IsFile: isFile})
 	}
-	encoded, err := proto.Marshal(metadata)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return encoded
+	return metadata
 }
 
-func encodedMountReply(t *testing.T, fds []int32, metadata []byte) []byte {
+func encodedMountReply(t *testing.T, fds []int32, metadata *hostedpb.MountBatchMetadata) []byte {
 	t.Helper()
 	encoded, err := proto.Marshal(&hostedpb.LocalMountDelivery{Metadata: metadata, LocalFd: fds})
 	if err != nil {
@@ -182,21 +177,25 @@ func encodedMountReply(t *testing.T, fds []int32, metadata []byte) []byte {
 
 func TestInvalidMountReplyClosesTransferredFDs(t *testing.T) {
 	service := &Sentry{sources: make([]*hostedpb.MountSource, 2)}
-	for _, shape := range []string{"count", "metadata", "metadata-count", "negative", "duplicate", "envelope"} {
+	for _, shape := range []string{"count", "metadata", "metadata-missing", "metadata-count", "negative", "duplicate", "envelope"} {
 		fd := receivedFDs(t, 1)[0]
 		fds := []int32{int32(fd), int32(fd)}
-		metadata := encodedMountMetadata(t, false, false)
+		metadata := mountMetadata(false, false)
 		switch shape {
 		case "count":
 			fds = fds[:1]
-		case "metadata":
-			metadata = []byte{0xff}
+		case "metadata", "metadata-missing":
+			metadata = nil
 		case "metadata-count":
-			metadata = encodedMountMetadata(t, false)
+			metadata = mountMetadata(false)
 		case "negative":
 			fds[1] = -1
 		}
 		reply := encodedMountReply(t, fds, metadata)
+		if shape == "metadata" {
+			reply = protowire.AppendTag(reply, 2, protowire.BytesType)
+			reply = protowire.AppendBytes(reply, []byte{0xff})
+		}
 		if shape == "envelope" {
 			reply = append(reply, 0xff)
 		}
@@ -210,9 +209,9 @@ func TestInvalidMountReplyClosesTransferredFDs(t *testing.T) {
 func TestTruncatedNextMountFDClosesCompletedTransfer(t *testing.T) {
 	service := &Sentry{sources: make([]*hostedpb.MountSource, 2)}
 	fd := receivedFDs(t, 1)[0]
-	reply := encodedMountReply(t, []int32{int32(fd)}, encodedMountMetadata(t, false, false))
+	reply := encodedMountReply(t, []int32{int32(fd)}, mountMetadata(false, false))
 	// local_fd is unpacked: the first FD is complete before the next field fails.
-	reply = protowire.AppendTag(reply, 2, protowire.VarintType)
+	reply = protowire.AppendTag(reply, 1, protowire.VarintType)
 	reply = append(reply, 0x80)
 	if _, err := service.attachMounts(mountReply(reply)); err == nil {
 		t.Error("截断的下一挂载 FD 字段未被拒绝")
@@ -220,11 +219,23 @@ func TestTruncatedNextMountFDClosesCompletedTransfer(t *testing.T) {
 	assertReceivedFDsClosed(t, []int{fd})
 }
 
+func TestTruncatedMountMetadataClosesTransferredFDs(t *testing.T) {
+	service := &Sentry{sources: make([]*hostedpb.MountSource, 2)}
+	fds := receivedFDs(t, 2)
+	reply := encodedMountReply(t, []int32{int32(fds[0]), int32(fds[1])}, mountMetadata(false, true))
+	// Generated senders write the complete FD list before the nested metadata.
+	reply = reply[:len(reply)-1]
+	if _, err := service.attachMounts(mountReply(reply)); err == nil {
+		t.Error("截断的 metadata 子消息未被拒绝")
+	}
+	assertReceivedFDsClosed(t, fds)
+}
+
 func TestValidMountReplyTransfersOwnershipToStageCaller(t *testing.T) {
 	service := &Sentry{sources: make([]*hostedpb.MountSource, 2)}
 	fds := receivedFDs(t, 2)
 	defer closeFDs(fds)
-	reply := encodedMountReply(t, []int32{int32(fds[0]), int32(fds[1])}, encodedMountMetadata(t, false, true))
+	reply := encodedMountReply(t, []int32{int32(fds[0]), int32(fds[1])}, mountMetadata(false, true))
 	mounts, err := service.attachMounts(mountReply(reply))
 	if err != nil || len(mounts) != 2 {
 		t.Fatalf("合法挂载回包失败: %v", err)

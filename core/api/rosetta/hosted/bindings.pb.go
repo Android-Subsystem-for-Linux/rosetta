@@ -417,12 +417,12 @@ func (x *MountMetadata) GetIsFile() bool {
 }
 
 // This envelope is only exchanged between Go and Kotlin in the same process.
-// Binder carries metadata unchanged and transports real ParcelFileDescriptors.
+// Binder carries typed metadata and transports real ParcelFileDescriptors.
 type LocalMountDelivery struct {
-	state    protoimpl.MessageState `protogen:"open.v1"`
-	Metadata []byte                 `protobuf:"bytes,1,opt,name=metadata,proto3" json:"metadata,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
 	// Separate fields preserve complete handles when a later field is truncated.
-	LocalFd       []int32 `protobuf:"varint,2,rep,name=local_fd,json=localFd,proto3" json:"local_fd,omitempty"`
+	LocalFd       []int32             `protobuf:"varint,1,rep,name=local_fd,json=localFd,proto3" json:"local_fd,omitempty"`
+	Metadata      *MountBatchMetadata `protobuf:"bytes,2,opt,name=metadata,proto3" json:"metadata,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -457,16 +457,16 @@ func (*LocalMountDelivery) Descriptor() ([]byte, []int) {
 	return file_rosetta_hosted_bindings_proto_rawDescGZIP(), []int{7}
 }
 
-func (x *LocalMountDelivery) GetMetadata() []byte {
+func (x *LocalMountDelivery) GetLocalFd() []int32 {
 	if x != nil {
-		return x.Metadata
+		return x.LocalFd
 	}
 	return nil
 }
 
-func (x *LocalMountDelivery) GetLocalFd() []int32 {
+func (x *LocalMountDelivery) GetMetadata() *MountBatchMetadata {
 	if x != nil {
-		return x.LocalFd
+		return x.Metadata
 	}
 	return nil
 }
@@ -493,10 +493,10 @@ const file_rosetta_hosted_bindings_proto_rawDesc = "" +
 	"\x12MountBatchMetadata\x125\n" +
 	"\x06mounts\x18\x01 \x03(\v2\x1d.rosetta.hosted.MountMetadataR\x06mounts\"(\n" +
 	"\rMountMetadata\x12\x17\n" +
-	"\ais_file\x18\x01 \x01(\bR\x06isFile\"O\n" +
-	"\x12LocalMountDelivery\x12\x1a\n" +
-	"\bmetadata\x18\x01 \x01(\fR\bmetadata\x12\x1d\n" +
-	"\blocal_fd\x18\x02 \x03(\x05B\x02\x10\x00R\alocalFd*R\n" +
+	"\ais_file\x18\x01 \x01(\bR\x06isFile\"s\n" +
+	"\x12LocalMountDelivery\x12\x1d\n" +
+	"\blocal_fd\x18\x01 \x03(\x05B\x02\x10\x00R\alocalFd\x12>\n" +
+	"\bmetadata\x18\x02 \x01(\v2\".rosetta.hosted.MountBatchMetadataR\bmetadata*R\n" +
 	"\rExecutorPhase\x12\x0f\n" +
 	"\vUNSPECIFIED\x10\x00\x12\n" +
 	"\n" +
@@ -536,11 +536,12 @@ var file_rosetta_hosted_bindings_proto_depIdxs = []int32{
 	0, // 1: rosetta.hosted.ExecutorUsageEntry.phase:type_name -> rosetta.hosted.ExecutorPhase
 	5, // 2: rosetta.hosted.MountBatchRequest.sources:type_name -> rosetta.hosted.MountSource
 	7, // 3: rosetta.hosted.MountBatchMetadata.mounts:type_name -> rosetta.hosted.MountMetadata
-	4, // [4:4] is the sub-list for method output_type
-	4, // [4:4] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	6, // 4: rosetta.hosted.LocalMountDelivery.metadata:type_name -> rosetta.hosted.MountBatchMetadata
+	5, // [5:5] is the sub-list for method output_type
+	5, // [5:5] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_rosetta_hosted_bindings_proto_init() }

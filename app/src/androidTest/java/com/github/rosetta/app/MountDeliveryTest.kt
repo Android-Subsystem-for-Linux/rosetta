@@ -9,6 +9,7 @@ import android.system.Os
 import android.system.OsConstants
 import androidx.core.os.ParcelCompat
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.rosetta.proto.hosted.LocalMountDelivery
 import com.github.rosetta.proto.hosted.MountBatchMetadata
 import com.github.rosetta.proto.hosted.MountBatchRequest
 import com.github.rosetta.proto.hosted.MountMetadata
@@ -20,6 +21,7 @@ import com.github.rosetta.workers.WorkerManager
 import com.github.rosetta.workers.parcel.MountDelivery
 import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerLaunch
+import com.google.protobuf.InvalidProtocolBufferException
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -27,10 +29,28 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MountDeliveryTest {
+    @Test
+    fun truncatedLocalMetadataRetainsDescriptorsForCleanup() {
+        val metadata = MountBatchMetadata.newBuilder()
+            .addMounts(MountMetadata.newBuilder().setIsFile(true))
+            .build()
+        val descriptors = listOf(100, 200)
+        val encoded = LocalMountDelivery.newBuilder()
+            .addAllLocalFd(descriptors)
+            .setMetadata(metadata)
+            .build().toByteArray()
+        val error = assertThrows(InvalidProtocolBufferException::class.java) {
+            LocalMountDelivery.parseFrom(encoded.copyOf(encoded.size - 1))
+        }
+        val partial = error.unfinishedMessage as LocalMountDelivery
+        assertEquals(descriptors, partial.localFdList)
+    }
+
     @Test
     fun parcelPreservesTypedMetadataAndOwnsReceivedDescriptor() {
         val metadata = MountBatchMetadata.newBuilder()

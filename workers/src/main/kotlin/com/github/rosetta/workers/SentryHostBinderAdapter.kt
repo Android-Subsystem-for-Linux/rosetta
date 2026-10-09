@@ -111,7 +111,7 @@ class SentryHostBinderAdapter(
             var delivered = false
             try {
                 val reply = LocalMountDelivery.newBuilder()
-                    .setMetadata(mounts.metadata.toByteString())
+                    .setMetadata(mounts.metadata)
                 mounts.descriptors.forEach { detached += it.detachFd() }
                 val bytes = reply.addAllLocalFd(detached).build().toByteArray()
                 delivered = true

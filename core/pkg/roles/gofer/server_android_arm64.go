@@ -64,7 +64,7 @@ func Boot() (*Gofer, error) {
 }
 
 // AttachMounts 接收 MountBatchRequest,一次性交付全部挂载源。
-// 返回 LocalMountDelivery；Kotlin 接管 FD 后将 metadata 解为 PB 对象交给 Binder。
+// 返回 LocalMountDelivery；metadata 直接使用同源 PB 子消息。
 // fd 为 LISAFS socketpair 的 gofer 对端,所有权随行移交。
 func (w *Gofer) AttachMounts(encoded []byte) ([]byte, error) {
 	var request hostedpb.MountBatchRequest
@@ -76,7 +76,9 @@ func (w *Gofer) AttachMounts(encoded []byte) ([]byte, error) {
 		return nil, fmt.Errorf("gofer: 挂载源数量非法")
 	}
 	metadata := &hostedpb.MountBatchMetadata{Mounts: make([]*hostedpb.MountMetadata, 0, len(specs))}
-	delivery := &hostedpb.LocalMountDelivery{LocalFd: make([]int32, 0, len(specs))}
+	delivery := &hostedpb.LocalMountDelivery{
+		LocalFd: make([]int32, 0, len(specs)), Metadata: metadata,
+	}
 	fds := make([]int, 0, len(specs))
 	rollback := func(err error) ([]byte, error) {
 		for _, fd := range fds {
@@ -93,11 +95,6 @@ func (w *Gofer) AttachMounts(encoded []byte) ([]byte, error) {
 		delivery.LocalFd = append(delivery.LocalFd, int32(fd))
 		metadata.Mounts = append(metadata.Mounts, &hostedpb.MountMetadata{IsFile: isFile})
 	}
-	encodedMetadata, err := proto.Marshal(metadata)
-	if err != nil {
-		return rollback(err)
-	}
-	delivery.Metadata = encodedMetadata
 	out, err := proto.Marshal(delivery)
 	if err != nil {
 		return rollback(err)

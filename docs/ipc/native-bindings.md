@@ -81,8 +81,8 @@ Exec 的 root 用户、`PATH=/bin` 和 cwd `/` 在 Go 中直接构造为现有 O
 | MountSource | host_fifo | string | 既有宿主 FIFO 策略 |
 | MountBatchMetadata | mounts | repeated MountMetadata | 与 sources 和 FD 列表按位置一一对应 |
 | MountMetadata | is_file | bool | 既有 GoferMount.IsFile |
-| LocalMountDelivery | metadata | bytes | MountBatchMetadata 的原始编码，仅用于 Kotlin ↔ Go；Binder 使用生成的 PB 对象 |
-| LocalMountDelivery | local_fd | repeated int32 | 当前进程内的 FD 数字；仅用于该进程 Kotlin ↔ Go 交接 |
+| LocalMountDelivery | local_fd，字段 1 | repeated int32，非 packed | 当前进程内的 FD 数字；发送时先写完整列表，仅用于该进程 Kotlin ↔ Go 交接 |
+| LocalMountDelivery | metadata，字段 2 | MountBatchMetadata | 直接嵌套原 PB 子消息；Go/Kotlin/Binder 都使用同源生成类型 |
 
 ```mermaid
 sequenceDiagram
@@ -95,18 +95,18 @@ sequenceDiagram
     GK->>GG: 同一 request bytes
     GG->>GG: 解请求，批量建立原 LISAFS 文件源
     GG-->>GK: LocalMountDelivery bytes
-    GK->>GK: adopt 本进程 FD，再解析 MountBatchMetadata
+    GK->>GK: 一次解析 LocalMountDelivery，adopt 本进程 FD
     GK-->>SK: Binder：MountBatchMetadata 对象 + PFD[]
-    SK->>SK: metadata.toByteString()、detach FD、编码 LocalMountDelivery
+    SK->>SK: 直接设置 metadata 对象、detach FD、编码 LocalMountDelivery
     SK-->>SG: LocalMountDelivery bytes
     SG->>SG: 解 metadata，交给原挂载调用者
 ```
 
-这里 envelope 指 LocalMountDelivery 这个进程内传输消息，不是新增 RPC。它的 metadata 是 PB 编码；Binder 两侧使用同源生成的 MountBatchMetadata 对象，不定义镜像 DTO。挂载批次两侧各一次 FFI，调用数不随挂载数量增长。
+这里 envelope 指 LocalMountDelivery 这个进程内传输消息，不是新增 RPC。只有最外层 LocalMountDelivery 在 gomobile 边界编码为 bytes；metadata 直接使用 MountBatchMetadata 子消息，没有单独的内层编解码或镜像 DTO。挂载批次两侧各一次 FFI，调用数不随挂载数量增长。
 
 **IGofer 的目标签名为 `attachMounts(in byte[] request) → MountDelivery`。** MountDelivery 承载 `metadata: MountBatchMetadata` 和 `descriptors: Array<ParcelFileDescriptor>`；原 PB 类型实现 java.io.Serializable，由 Parcelize 原生支持。workers 以 api 暴露现有 proto 依赖，使调用方可读取公开字段类型。Binder 真实传递 FD，不传 LocalMountDelivery 或原进程 FD 数字。
 
-保留 1…256 个源的限制、原序交付与失败回收。源数、metadata 数和 FD 数必须一致，FD 非负且不重复；FD 0 合法，缺项通过数量检查识别。Gofer Kotlin 先接管 FD 再解析 metadata；Sentry Go 同样先建立 FD 失败清理再解析业务 metadata。adopt/detach 或解析失败回收已接管的全部 FD，重复 FD 只关闭一次。成功后所有权交给原挂载调用者；Binder 返回值仍在完成 parcel 写入后关闭发送端 PFD。LISAFS wire 不变。
+保留 1…256 个源的限制、原序交付与失败回收。源数、metadata 数和 FD 数必须一致，FD 非负且不重复；FD 0 合法，缺项通过数量检查识别。Go/JVM 生成器将完整 FD 列表写在 metadata 之前；子消息解析失败时，双方从已解出的 FD 列表执行现有回收。adopt/detach 失败同样回收已接管的全部 FD，重复 FD 只关闭一次。成功后所有权交给原挂载调用者；Binder 返回值仍在完成 parcel 写入后关闭发送端 PFD。LISAFS wire 不变。
 
 local_fd 使用非 packed 编码，后续字段截断时仍可回收已完整解出的 FD；不承诺从任意损坏字节恢复无法解析的句柄，也不增加手写 PB 解析器。
 
