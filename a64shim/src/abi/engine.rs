@@ -1,7 +1,7 @@
 //! 原生边界的线程私有状态。布局同时提供给纯翻译器和汇编入口。
 #![forbid(unsafe_code)]
 
-use super::{GuestImage, HostAddress, ThreadHandle};
+use super::{GuestImage, HostAddress, ThreadHandle, branch_cache::BranchCache};
 use core::{
     cell::UnsafeCell,
     sync::atomic::{AtomicU32, AtomicU64},
@@ -10,7 +10,8 @@ use core::{
 #[repr(C, align(16))]
 pub struct VectorSpills(pub [UnsafeCell<[u8; 16]>; 4]);
 
-/// x28 在翻译代码中常驻此地址,guest x28 有自己的逻辑保存槽。
+/// x28 在翻译代码中常驻此地址,guest x28 有自己的逻辑保存槽。所有在
+/// 4 KiB 之内的字段可用 12 位立即数偏移直接访问。
 /// 不依赖 bionic 私有 TLS 布局;硬件 TPIDR_EL0 始终由宿主拥有。
 #[repr(C, align(16))]
 pub struct EngineTlb {
@@ -39,14 +40,16 @@ pub struct EngineTlb {
     pub fault_error: AtomicU64,
     pub fault_signo: AtomicU32,
     pub fault_padding: u32,
-    pub context_cache: AtomicU64,
     pub vector_spills: VectorSpills,
     pub code_sync_request: AtomicU64,
     pub code_sync_ack: AtomicU64,
     pub syscall_hook: AtomicU64,
     pub syscall_data: AtomicU64,
     pub code_write_fault: AtomicU32,
+    /// 间接跳转慢路径补填目标表时暂存宿主入口。
     pub indirect_native: AtomicU64,
+    /// 按页对齐,翻译代码以 `add xN, x28, #页, lsl #12` 定位。
+    pub branches: BranchCache,
 }
 
 impl EngineTlb {
@@ -83,7 +86,6 @@ impl EngineTlb {
             fault_error: AtomicU64::new(0),
             fault_signo: AtomicU32::new(0),
             fault_padding: 0,
-            context_cache: AtomicU64::new(0),
             vector_spills: VectorSpills(core::array::from_fn(|_| UnsafeCell::new([0; 16]))),
             code_sync_request: AtomicU64::new(0),
             code_sync_ack: AtomicU64::new(0),
@@ -91,6 +93,7 @@ impl EngineTlb {
             syscall_data: AtomicU64::new(0),
             code_write_fault: AtomicU32::new(0),
             indirect_native: AtomicU64::new(0),
+            branches: BranchCache::default(),
         }
     }
     pub fn image_address(&self) -> HostAddress {
@@ -133,8 +136,15 @@ const _: () = {
     assert!(HOST_SP == 1064);
 };
 
-pub const CONTEXT_CACHE: u32 = core::mem::offset_of!(EngineTlb, context_cache) as u32;
 pub const INDIRECT_NATIVE: u32 = core::mem::offset_of!(EngineTlb, indirect_native) as u32;
+pub const BRANCHES: u32 = core::mem::offset_of!(EngineTlb, branches) as u32;
+/// 返回目标表与间接跳转表相对 x28 的页号。
+pub const RETURN_PAGE: u32 = (BRANCHES + super::branch_cache::RETURNS) / 4096;
+pub const TARGET_PAGE: u32 = (BRANCHES + super::branch_cache::TARGETS) / 4096;
+const _: () = {
+    assert!(BRANCHES.is_multiple_of(4096));
+    assert!(RETURN_PAGE == 1 && TARGET_PAGE == 2);
+};
 
 pub const VECTOR_SPILLS: u32 = core::mem::offset_of!(EngineTlb, vector_spills) as u32;
 const _: () = assert!(VECTOR_SPILLS.is_multiple_of(16));

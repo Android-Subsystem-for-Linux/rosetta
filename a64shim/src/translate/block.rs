@@ -1425,8 +1425,15 @@ impl Compiler {
     }
     fn direct(&mut self, target: GuestPc) {
         self.aliases.leave(&mut self.code);
+        self.exit_direct(target);
+    }
+    /// 已处于 canonical 现场的直接出口:不再归还寄存器别名。
+    /// 出口首字是 NOP 补丁点:目标发布后改成直接 B(见 arena::lifecycle),
+    /// 之前经可替换入口槽转移。
+    fn exit_direct(&mut self, target: GuestPc) {
         let contract = EntryContract::canonical(self.pin);
         let offset = self.code.offset() as u32;
+        self.code.nop();
         self.literal(
             Reg::X17,
             RelocationKind::SlotLow {
@@ -1450,34 +1457,35 @@ impl Compiler {
             linkable: true,
         });
     }
-    fn record_return(&mut self, next: GuestPc) {
+    /// x16 = 分支目标表中 `key` 所在槽的地址。key 不能是 x16。
+    fn branch_slot(&mut self, key: Reg, page: u32) {
+        use crate::abi::branch_cache::{HINT_BYTES, INDEX_BITS};
+        self.code.extract(Reg::X16, key, 2, INDEX_BITS);
         self.code
-            .load64(Reg::X17, Base::Gpr(ANCHOR), tlb::CONTEXT_CACHE);
-        self.guest_constant(Reg::LR, next.0);
-        self.code.store64(
-            Reg::LR,
-            Base::Gpr(Reg::X17),
-            crate::abi::context_cache::RETURN_PC,
-        );
-        self.literal(
-            Reg::LR,
-            RelocationKind::SlotLow {
-                target: next,
-                contract: ContractId(0),
-            },
-        );
-        // 在调用端取得当前入口。返回端沿用执行闸和 task 代号,
-        // 避免再次追踪槽地址;未准备的入口仍由间接慢路径处理。
-        self.code.acquire64(Reg::LR, Reg::LR);
-        self.code.store64(
-            Reg::LR,
-            Base::Gpr(Reg::X17),
-            crate::abi::context_cache::RETURN_ENTRY,
-        );
-        self.guest_constant(Reg::LR, next.0);
-        if self.pin == Some(Base::Gpr(Reg::LR)) {
-            self.pin = None;
-        }
+            .add_shift(Reg::X16, ANCHOR, Reg::X16, HINT_BYTES.trailing_zeros());
+        self.code.add_pages(Reg::X16, Reg::X16, page);
+    }
+
+    /// 调用点(guest BL/BLR,现场已是 canonical)。返回目标表记下
+    /// (逻辑返回地址, 宿主落点),然后以宿主 BL 进入调用桩,硬件返回栈
+    /// 因此压入落点;被调者的 RET 经同一张表回到落点,预测命中。落点
+    /// 是继续执行逻辑返回地址的直接出口。调用桩把 guest LR 设为逻辑
+    /// 返回地址后才转向被调目标,guest 看到的 LR 与原生执行一致。
+    ///
+    /// 返回时调用桩已绑定:x17 仍保存逻辑返回地址,x30 尚未写入。
+    fn enter_call(&mut self, next: GuestPc) {
+        let pad = self.code.label();
+        let stub = self.code.label();
+        self.guest_constant(Reg::X17, next.0);
+        self.branch_slot(Reg::X17, tlb::RETURN_PAGE);
+        self.code.address(Reg::LR, pad);
+        self.code.store_pair64(Reg::X17, Reg::LR, Reg::X16, 0);
+        // x16 已被覆盖,后续出口不能携带地址钉。
+        self.pin = None;
+        self.code.call(stub);
+        self.code.bind(pad);
+        self.exit_direct(next);
+        self.code.bind(stub);
     }
 
     fn indirect(
@@ -1488,6 +1496,8 @@ impl Compiler {
         returning: bool,
         auth: Option<(Option<Base>, bool)>,
     ) {
+        // 无 link、无认证的出口把目标留在 guest 寄存器(deferred);其余
+        // 形式把目标写入 requested_pc,LR 改写或认证后仍可取回。
         let deferred = !link && auth.is_none();
         if !deferred {
             self.code.mov(Reg::X17, self.aliases.reg(reg));
@@ -1507,96 +1517,57 @@ impl Compiler {
                 .store64(Reg::X17, Base::Gpr(ANCHOR), tlb::REQUESTED_PC);
         }
         self.aliases.leave(&mut self.code);
-        if link {
-            self.record_return(next_pc);
-        }
         if !deferred {
             self.code.small(Reg::X17, 0);
             self.code
                 .store32(Reg::X17, Base::Gpr(ANCHOR), tlb::CONTRACT);
         }
         let offset = self.code.offset() as u32;
-        let miss = self.code.label();
-        // 四路 task 提示优先于 radix。EOR/CBNZ 不改变 NZCV,只用
-        // canonical 的两个临时寄存器。暂停后的入场先按代号清空提示,
-        // 所以命中也遵守执行闸/完整入口的失效和线程迁移契约。
-        let paired_hint = deferred && !ENGINE_REGS.contains(&reg);
-        if !paired_hint {
-            self.indirect_target(reg, deferred);
-        }
-        if returning && paired_hint {
-            let fallback = self.code.label();
-            self.code
-                .load64(Reg::X16, Base::Gpr(ANCHOR), tlb::CONTEXT_CACHE);
-            // 返回 PC 和 native 入口相邻、由同一 task 写入。当前执行
-            // 闸保护入口生命周期;代号改变先清除全部 task 提示。
-            self.code.load_pair64(
-                Reg::X16,
-                Reg::X17,
-                Reg::X16,
-                crate::abi::context_cache::RETURN_PC,
-            );
-            self.code.xor(Reg::X16, Reg::X16, reg);
-            self.code.zero(Reg::X16, true, true, fallback);
-            self.code.zero(Reg::X17, true, false, fallback);
-            self.code.branch_register(Reg::X17);
-            self.code.bind(fallback);
-        } else if returning {
-            let fallback = self.code.label();
-            self.code
-                .load64(Reg::X16, Base::Gpr(ANCHOR), tlb::CONTEXT_CACHE);
-            self.code.load64(
-                Reg::X16,
-                Base::Gpr(Reg::X16),
-                crate::abi::context_cache::RETURN_PC,
-            );
-            self.code.xor(Reg::X16, Reg::X16, Reg::X17);
-            self.code.zero(Reg::X16, true, true, fallback);
-            self.code
-                .load64(Reg::X16, Base::Gpr(ANCHOR), tlb::CONTEXT_CACHE);
-            self.code.load64(
-                Reg::X16,
-                Base::Gpr(Reg::X16),
-                crate::abi::context_cache::RETURN_ENTRY,
-            );
-            self.code.zero(Reg::X16, true, false, fallback);
-            self.code.branch_register(Reg::X16);
-            self.code.bind(fallback);
-        }
-        for way in 0..crate::abi::context_cache::WAYS {
-            let next = self.code.label();
-            let field = way as u32 * crate::abi::context_cache::ENTRY_BYTES;
-            self.code
-                .load64(Reg::X16, Base::Gpr(ANCHOR), tlb::CONTEXT_CACHE);
-            if paired_hint {
-                // 同一 task 的唯一执行者读取相邻 PC/入口；目标仍在
-                // guest 寄存器，不另存 requested_pc，也不改变 NZCV。
-                self.code.load_pair64(Reg::X16, Reg::X17, Reg::X16, field);
-                self.code.xor(Reg::X16, Reg::X16, reg);
-                self.code.zero(Reg::X16, true, true, next);
-                self.code.zero(Reg::X17, true, false, next);
+        let slow = self.code.label();
+        let page = if returning {
+            tlb::RETURN_PAGE
+        } else {
+            tlb::TARGET_PAGE
+        };
+        if link {
+            self.enter_call(next_pc);
+            if auth.is_none() {
+                // 调用桩:guest LR 尚未写入,借 x30 保存目标完成查表。
+                self.code
+                    .load64(Reg::LR, Base::Gpr(ANCHOR), tlb::REQUESTED_PC);
+                self.branch_slot(Reg::LR, page);
+                self.code.load_pair64(Reg::X16, Reg::X17, Reg::X16, 0);
+                self.code.xor(Reg::X16, Reg::X16, Reg::LR);
+                let hit = self.code.label();
+                self.code.zero(Reg::X16, true, false, hit);
+                self.guest_constant(Reg::LR, next_pc.0);
+                self.code.branch(slow);
+                self.code.bind(hit);
+                self.guest_constant(Reg::LR, next_pc.0);
                 self.code.branch_register(Reg::X17);
-                self.code.bind(next);
-                continue;
+            } else {
+                self.code.mov(Reg::LR, Reg::X17);
             }
-            self.code.load64(
-                Reg::X16,
-                Base::Gpr(Reg::X16),
-                field + crate::abi::context_cache::PC,
-            );
+        } else if deferred && !ENGINE_REGS.contains(&reg) {
+            // 目标仍在 guest 寄存器:直接映射表一次比较。EOR/CBNZ 不改 NZCV。
+            self.branch_slot(reg, page);
+            self.code.load_pair64(Reg::X16, Reg::X17, Reg::X16, 0);
+            self.code.xor(Reg::X16, Reg::X16, reg);
+            self.code.zero(Reg::X16, true, true, slow);
+            self.leave_to(Reg::X17, returning);
+        } else if deferred {
+            // guest x16/x17/x28 在保存槽:先比较 PC,命中后重新定位入口。
+            self.indirect_target(reg, true);
+            self.branch_slot(Reg::X17, page);
+            self.code.load64(Reg::X16, Base::Gpr(Reg::X16), 0);
             self.code.xor(Reg::X16, Reg::X16, Reg::X17);
-            self.code.zero(Reg::X16, true, true, next);
-            self.code
-                .load64(Reg::X16, Base::Gpr(ANCHOR), tlb::CONTEXT_CACHE);
-            self.code.load64(
-                Reg::X16,
-                Base::Gpr(Reg::X16),
-                field + crate::abi::context_cache::NATIVE,
-            );
-            self.code.zero(Reg::X16, true, false, next);
-            self.code.branch_register(Reg::X16);
-            self.code.bind(next);
+            self.code.zero(Reg::X16, true, true, slow);
+            self.branch_slot(Reg::X17, page);
+            self.code.load64(Reg::X17, Base::Gpr(Reg::X16), 8);
+            self.leave_to(Reg::X17, returning);
         }
+        self.code.bind(slow);
+        let miss = self.code.label();
         self.literal(
             Reg::X16,
             RelocationKind::Const(Constant::Runtime(RuntimeSymbol::JumpRoot)),
@@ -1621,8 +1592,13 @@ impl Compiler {
         self.code.acquire64(Reg::X16, Reg::X16);
         self.fetch_site(leaf_read, next_pc, deferred.then_some(reg));
         self.code.zero(Reg::X16, true, false, miss);
-        self.cache_indirect_target(reg, deferred, paired_hint);
-        self.code.branch_register(Reg::X17);
+        if returning {
+            // 返回表只保存调用点落点;radix 给出的 canonical 入口不回填。
+            self.code.mov(Reg::X17, Reg::X16);
+        } else {
+            self.fill_target(reg, deferred);
+        }
+        self.leave_to(Reg::X17, returning);
         self.code.bind(miss);
         if deferred {
             self.indirect_target(reg, true);
@@ -1642,42 +1618,26 @@ impl Compiler {
         });
     }
 
-    fn cache_indirect_target(&mut self, reg: Reg, deferred: bool, paired_hint: bool) {
-        use crate::abi::context_cache;
-        // radix 已返回当前执行闸保护的非空 canonical 入口。仅在提示
-        // 未命中时轮换一个 task 私有槽；不改任何 guest 寄存器或 NZCV。
+    /// guest 返回用 RET,硬件返回栈与调用点的 BL 保持同步;其余用 BR。
+    fn leave_to(&mut self, native: Reg, returning: bool) {
+        if returning {
+            self.code.return_register(native);
+        } else {
+            self.code.branch_register(native);
+        }
+    }
+
+    /// radix 命中后(x16 = canonical 入口)把目标补入间接跳转表。
+    /// 结束时 x17 = 入口;不改任何 guest 寄存器或 NZCV。
+    fn fill_target(&mut self, reg: Reg, deferred: bool) {
         self.code
             .store64(Reg::X16, Base::Gpr(ANCHOR), tlb::INDIRECT_NATIVE);
-        self.code
-            .load64(Reg::X16, Base::Gpr(ANCHOR), tlb::CONTEXT_CACHE);
-        self.code
-            .load64(Reg::X17, Base::Gpr(Reg::X16), context_cache::REPLACEMENT);
-        self.code
-            .add_immediate(Base::Gpr(Reg::X17), Base::Gpr(Reg::X17), 1);
-        self.code
-            .extract(Reg::X17, Reg::X17, 0, context_cache::WAYS.trailing_zeros());
-        self.code
-            .store64(Reg::X17, Base::Gpr(Reg::X16), context_cache::REPLACEMENT);
-        self.code.add_shift(
-            Reg::X16,
-            Reg::X16,
-            Reg::X17,
-            context_cache::ENTRY_BYTES.trailing_zeros(),
-        );
+        self.indirect_target(reg, deferred);
+        self.branch_slot(Reg::X17, tlb::TARGET_PAGE);
+        self.code.store64(Reg::X17, Base::Gpr(Reg::X16), 0);
         self.code
             .load64(Reg::X17, Base::Gpr(ANCHOR), tlb::INDIRECT_NATIVE);
-        self.code
-            .store64(Reg::X17, Base::Gpr(Reg::X16), context_cache::NATIVE);
-        if paired_hint {
-            self.code
-                .store64(reg, Base::Gpr(Reg::X16), context_cache::PC);
-        } else {
-            self.indirect_target(reg, deferred);
-            self.code
-                .store64(Reg::X17, Base::Gpr(Reg::X16), context_cache::PC);
-            self.code
-                .load64(Reg::X17, Base::Gpr(ANCHOR), tlb::INDIRECT_NATIVE);
-        }
+        self.code.store64(Reg::X17, Base::Gpr(Reg::X16), 8);
     }
     fn indirect_target(&mut self, reg: Reg, deferred: bool) {
         if deferred {
@@ -1719,9 +1679,13 @@ impl Compiler {
         match branch {
             Branch::Direct { target, link } => {
                 if link {
-                    self.record_return(next);
+                    self.aliases.leave(&mut self.code);
+                    self.enter_call(next);
+                    self.code.mov(Reg::LR, Reg::X17);
+                    self.exit_direct(GuestPc(target));
+                } else {
+                    self.direct(GuestPc(target));
                 }
-                self.direct(GuestPc(target));
             }
             Branch::Condition { target, condition } => {
                 let taken = self.code.label();
@@ -2262,7 +2226,42 @@ mod tests {
         assert!(positions[0] < head, "循环内不能重新计算稳定地址");
     }
     #[test]
-    fn call_return_uses_a_replaceable_canonical_slot() {
+    fn calls_and_returns_pair_host_bl_with_host_ret() {
+        // BL: 记录返回目标后以宿主 BL 进入调用桩。
+        let call = compile(
+            GuestPc(0x10000),
+            &[0x94000010],
+            EntryContract::canonical(None),
+            geometry(),
+        )
+        .unwrap();
+        assert!(call.code.iter().any(|word| word & 0xfc00_0000 == 0x9400_0000));
+        // guest LR 在调用桩里改为逻辑返回地址,而不是宿主落点。
+        assert!(call.code.contains(&0xaa1103fe)); // mov x30, x17
+        // RET x30 的快路径与慢路径都以宿主 RET 离开,不用 BR。
+        let ret = compile(
+            GuestPc(0x10000),
+            &[0xd65f03c0],
+            EntryContract::canonical(None),
+            geometry(),
+        )
+        .unwrap();
+        assert!(ret.code.contains(&0xd65f0220)); // ret x17
+        assert!(!ret.code.contains(&0xd61f0220)); // br x17
+        // BR x9 仍用 BR,不扰动宿主返回栈。
+        let jump = compile(
+            GuestPc(0x10000),
+            &[0xd61f0120],
+            EntryContract::canonical(None),
+            geometry(),
+        )
+        .unwrap();
+        assert!(jump.code.contains(&0xd61f0220));
+        assert!(!jump.code.contains(&0xd65f0220));
+    }
+
+    #[test]
+    fn call_continuation_uses_a_replaceable_canonical_slot() {
         let emission = compile(
             GuestPc(0x10000),
             &[0x94000010],

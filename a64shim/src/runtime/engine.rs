@@ -94,7 +94,6 @@ pub struct Engine {
     memory: Mutex<Memory>,
     window: sys::GuestWindow,
     cache: Arc<ExecutableCache>,
-    context_caches: Vec<OnceLock<Arc<crate::abi::context_cache::ContextCache>>>,
     control: Option<Arc<sys::ControlRuntime>>,
     persistent: Option<CacheRuntime>,
     syscall: SyscallMessage,
@@ -226,9 +225,6 @@ impl Engine {
             memory: Mutex::new(memory),
             window,
             cache,
-            context_caches: (0..crate::abi::shm::CONTEXTS)
-                .map(|_| OnceLock::new())
-                .collect(),
             control,
             persistent,
             syscall,
@@ -332,19 +328,10 @@ impl Engine {
             .is_some()
     }
 
+    /// (已发布块, 发布时直连, 经入口槽的出口, 延迟直连)
     #[cfg(feature = "probe")]
-    pub fn probe_context_hint_pcs(
-        &self,
-        id: usize,
-    ) -> [Option<GuestPc>; crate::abi::context_cache::WAYS] {
-        let cache = self.context_caches.get(id).and_then(OnceLock::get);
-        core::array::from_fn(|index| {
-            cache.and_then(|cache| {
-                let entry = &cache.entries[index];
-                (entry.native.load(Ordering::Relaxed) != 0)
-                    .then(|| GuestPc(entry.pc.load(Ordering::Relaxed)))
-            })
-        })
+    pub fn probe_link_counts(&self) -> (usize, u64, u64, u64) {
+        self.cache.counts()
     }
     #[cfg(feature = "probe")]
     pub fn probe_publication(
@@ -587,16 +574,6 @@ impl Engine {
         context: Context,
     ) -> Result<(), EngineError> {
         let mut context = Some(context);
-        let mut context_cache = Arc::clone(
-            self.context_caches[context.as_ref().unwrap().id().0 as usize]
-                .get_or_init(|| Arc::new(crate::abi::context_cache::ContextCache::default())),
-        );
-        // 队列重新移交时清空旁路提示,包括复用同一 ContextID 的新 task。
-        // 不包含任何 guest 架构状态,翻译块本身仍按进程共享。
-        context_cache.clear();
-        // 所有地址均在进程内消费,不进入 shared Context/Binder 数据。
-        tlb.context_cache
-            .store(context_cache.address().0, Ordering::Relaxed);
         let mut image = context.as_ref().unwrap().load_image();
         let mut contract = EntryContract::canonical(None);
         let mut restored = true;
@@ -665,15 +642,13 @@ impl Engine {
                     return Ok(());
                 }
             };
+            let generation = execution.as_ref().unwrap().generation();
             if block.emission.entry.id.0 == 0 {
-                context_cache.prepare(
-                    execution.as_ref().unwrap().generation(),
-                    GuestPc(image.pc),
-                    block.address(),
-                );
+                tlb.branches
+                    .prepare_target(generation, GuestPc(image.pc), block.address());
             } else {
                 // 非 canonical 块不能作为间接入口;仍须撤掉上代提示。
-                context_cache.synchronize(execution.as_ref().unwrap().generation());
+                tlb.branches.synchronize(generation);
             }
             asm::prepare(tlb, &image, active, &block);
             // 冷路径已核对当前块；可变源码的直连仍进入校验前导。
@@ -718,7 +693,8 @@ impl Engine {
                 if !self.entry_matches(&block).unwrap_or(false) {
                     return false;
                 }
-                context_cache.prepare(guard.generation(), GuestPc(image.pc), block.address());
+                tlb.branches
+                    .prepare_target(guard.generation(), GuestPc(image.pc), block.address());
                 asm::prepare_same(tlb, image, active, &block);
                 if let Some(offset) = block.emission.source_check_resume {
                     tlb.resume_native
@@ -736,17 +712,10 @@ impl Engine {
                 #[cfg(feature = "probe")]
                 self.syscall_switches.fetch_add(1, Ordering::Relaxed);
                 execution.take();
-                let Some(active) = context.as_ref() else {
+                if context.is_none() {
                     return Ok(());
-                };
+                }
                 image = pending_image.take().expect("已领取的 context 完整现场");
-                context_cache =
-                    Arc::clone(self.context_caches[active.id().0 as usize].get_or_init(|| {
-                        Arc::new(crate::abi::context_cache::ContextCache::default())
-                    }));
-                context_cache.clear();
-                tlb.context_cache
-                    .store(context_cache.address().0, Ordering::Relaxed);
                 contract = EntryContract::canonical(None);
                 restored = true;
                 continue;

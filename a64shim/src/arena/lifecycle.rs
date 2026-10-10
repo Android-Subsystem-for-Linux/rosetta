@@ -1,5 +1,11 @@
 //! 发布期链接、前驱撤销和静止期回收。执行闸仅跨原生边界获取,
-//! 不在基本块热路径加锁。发布后的代码永不修改。
+//! 不在基本块热路径加锁。
+//!
+//! 直接出口有两种链接时机:发布时目标已存在,则在代码可见前直接写入 B;
+//! 目标尚未发布,出口先经入口槽转移,并登记为待链接,目标发布后把出口首字
+//! 的 NOP 改为 B(延迟链接)。已发布代码只会发生这一种单字修改,延迟链接
+//! 一律指向目标带轮询的完整入口,因此不改变"无轮询直连链无环"的约束。
+//! 目标失效时,所有直连到它的前驱(两种时机)一并撤销。
 #![forbid(unsafe_code)]
 
 use super::{
@@ -80,13 +86,28 @@ pub enum CacheError {
     Synchronization(#[source] std::io::Error),
 }
 
+/// 尚未链接的直接出口。按块 ID 核对来源,失效后复用同一入口键的新块
+/// 不会被旧出口偏移误改。
+struct PendingExit {
+    source: BlockKey,
+    id: u64,
+    offset: u32,
+}
+
 struct Published {
     next_id: u64,
     blocks: BTreeMap<BlockKey, Arc<Block>>,
     parents: BTreeMap<BlockKey, BTreeSet<BlockKey>>,
     raw_links: u64,
     slot_links: u64,
+    late_links: u64,
     sources: BTreeMap<u64, Arc<SourcePage>>,
+    /// 目标入口 → 等它发布的出口。
+    pending: BTreeMap<BlockKey, Vec<PendingExit>>,
+    /// 来源块 ID → 它登记过的目标,来源失效时撤销登记。
+    pending_targets: BTreeMap<u64, Vec<BlockKey>>,
+    /// 来源 → 延迟链接到的目标,来源失效时从目标的前驱集合中移除。
+    late_children: BTreeMap<BlockKey, Vec<BlockKey>>,
 }
 
 struct Publication {
@@ -95,6 +116,7 @@ struct Publication {
     offset: usize,
     relocations: Vec<(u32, Option<u64>, RelocationKind)>,
     dependencies: Vec<BlockKey>,
+    unlinked: Vec<(BlockKey, u32)>,
     unpolled: u32,
     raw_links: u64,
     slot_links: u64,
@@ -185,7 +207,11 @@ impl ExecutableCache {
                 parents: BTreeMap::new(),
                 raw_links: 0,
                 slot_links: 0,
+                late_links: 0,
                 sources: BTreeMap::new(),
+                pending: BTreeMap::new(),
+                pending_targets: BTreeMap::new(),
+                late_children: BTreeMap::new(),
             }),
             gate: RwLock::new(()),
             generation: AtomicU64::new(1),
@@ -228,12 +254,14 @@ impl ExecutableCache {
             .expect("默认跳转表已建立")
             .address()
     }
-    pub fn counts(&self) -> (usize, u64, u64) {
+    /// (已发布块, 发布时直连, 经入口槽的出口, 延迟直连)
+    pub fn counts(&self) -> (usize, u64, u64, u64) {
         let published = self.published.lock().expect("代码登记表损坏");
         (
             published.blocks.len(),
             published.raw_links,
             published.slot_links,
+            published.late_links,
         )
     }
 }
@@ -348,6 +376,7 @@ impl Execution<'_> {
                 offset,
                 relocations,
                 dependencies: Vec::new(),
+                unlinked: Vec::new(),
                 unpolled,
                 raw_links: 0,
                 slot_links: 0,
@@ -400,6 +429,7 @@ impl Execution<'_> {
                         });
                         let Some((destination, body_offset, work, checked)) = destination else {
                             plan.slot_links += 1;
+                            plan.unlinked.push((target_key, exit.offset));
                             continue;
                         };
                         // 目标只来自更早的发布,因此无轮询直连图不可能构成环。
@@ -414,11 +444,10 @@ impl Execution<'_> {
                             continue;
                         }
                         let index = exit.offset as usize / 4;
-                        if index + 4 > code.len() {
+                        if index + 5 > code.len() || code[index] != 0xd503201f {
                             return Err(CacheError::Metadata("直连出口不完整"));
                         }
                         code[index] = 0x14000000 | ((delta / 4) as u32 & 0x03ffffff);
-                        code[index + 1..index + 4].fill(0xd503201f);
                         plan.dependencies.push(target_key);
                         plan.raw_links += 1;
                         if skip_poll {
@@ -471,6 +500,22 @@ impl Execution<'_> {
             }
             published.raw_links += plan.raw_links;
             published.slot_links += plan.slot_links;
+            for (target, offset) in plan.unlinked {
+                published
+                    .pending
+                    .entry(target)
+                    .or_default()
+                    .push(PendingExit {
+                        source: key,
+                        id: block.id.0,
+                        offset,
+                    });
+                published
+                    .pending_targets
+                    .entry(block.id.0)
+                    .or_default()
+                    .push(target);
+            }
             published.insert_source(&block.emission);
             published.blocks.insert(key, Arc::clone(&block));
             ready.push((key, block, plan.table));
@@ -481,11 +526,58 @@ impl Execution<'_> {
                 .publish(GuestPc(key.pc), None, block.address())
                 .map_err(|_| CacheError::Metadata("入口重复发布"))?;
         }
+        // 新代码已跨核同步且故障索引可见,才把等待它的出口改为直接 B。
+        for (key, block, _) in &ready {
+            if block.emission.source_check_resume.is_none() {
+                Self::link_pending(&mut published, *key, block);
+            }
+        }
         let mut ready = ready.into_iter();
         Ok(output
             .into_iter()
             .map(|block| block.unwrap_or_else(|| ready.next().unwrap().1))
             .collect())
+    }
+}
+
+impl Execution<'_> {
+    fn link_pending(published: &mut Published, key: BlockKey, target: &Block) {
+        let Some(waiting) = published.pending.remove(&key) else {
+            return;
+        };
+        for exit in waiting {
+            if let Some(targets) = published.pending_targets.get_mut(&exit.id) {
+                targets.retain(|pending| *pending != key);
+                if targets.is_empty() {
+                    published.pending_targets.remove(&exit.id);
+                }
+            }
+            let Some(source) = published.blocks.get(&exit.source) else {
+                continue;
+            };
+            if source.id.0 != exit.id {
+                continue;
+            }
+            let current = source.address().0 + u64::from(exit.offset);
+            let delta = i128::from(target.address().0) - i128::from(current);
+            if delta & 3 != 0 || !(-(1i128 << 27)..(1i128 << 27)).contains(&delta) {
+                continue;
+            }
+            let word = 0x1400_0000 | ((delta / 4) as u32 & 0x03ff_ffff);
+            if source.code.patch_branch(exit.offset as usize, word) {
+                published
+                    .parents
+                    .entry(key)
+                    .or_default()
+                    .insert(exit.source);
+                published
+                    .late_children
+                    .entry(exit.source)
+                    .or_default()
+                    .push(key);
+                published.late_links += 1;
+            }
+        }
     }
 }
 
@@ -526,12 +618,25 @@ impl Mutation<'_> {
                     .expect("已发布块有跳转表")
                     .invalidate(GuestPc(key.pc));
                 native_starts.insert(block.address().0);
-                for child in &block.dependencies {
+                let late = published.late_children.remove(key).unwrap_or_default();
+                for child in block.dependencies.iter().chain(&late) {
                     if let Some(parents) = published.parents.get_mut(child) {
                         parents.remove(key);
                     }
                 }
                 published.parents.remove(key);
+                for target in published
+                    .pending_targets
+                    .remove(&block.id.0)
+                    .unwrap_or_default()
+                {
+                    if let Some(waiting) = published.pending.get_mut(&target) {
+                        waiting.retain(|exit| exit.id != block.id.0);
+                        if waiting.is_empty() {
+                            published.pending.remove(&target);
+                        }
+                    }
+                }
             }
         }
         // 所有执行者均已退出读侧;旧 native PC 不再是合法续跑入口。

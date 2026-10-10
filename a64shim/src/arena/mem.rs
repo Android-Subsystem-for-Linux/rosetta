@@ -319,6 +319,45 @@ impl CodeLease {
     pub fn length(&self) -> usize {
         self.length
     }
+    /// 已发布代码只允许这一种修改:把出口首字的 NOP 换成 B。两者都属于
+    /// A64 允许并发修改与执行的指令集合(ARM ARM B2.2.5),其他核在同步
+    /// 前执行旧 NOP 仍走原槽路径,结果相同。单映射段不可写,返回 false。
+    pub(crate) fn patch_branch(&self, offset: usize, word: u32) -> bool {
+        const NOP: u32 = 0xd503201f;
+        if !self.segment.dual
+            || word & 0xfc00_0000 != 0x1400_0000
+            || !offset.is_multiple_of(4)
+            || offset.checked_add(4).is_none_or(|end| end > self.length)
+        {
+            return false;
+        }
+        let at = self.offset + offset;
+        // SAFETY: 写别名在 segment 生命周期内有效;调用方持有发布器互斥区,
+        // 不会与其他写者并发,且只修改一个对齐的 32 位指令字。
+        let slot = unsafe {
+            core::sync::atomic::AtomicU32::from_ptr(self.segment.write.as_ptr().add(at).cast())
+        };
+        if slot
+            .compare_exchange(
+                NOP,
+                word,
+                core::sync::atomic::Ordering::Release,
+                core::sync::atomic::Ordering::Relaxed,
+            )
+            .is_err()
+        {
+            return false;
+        }
+        // SAFETY: 两个别名指向同一页,范围在租约内。
+        unsafe {
+            synchronize_code(
+                self.segment.write.as_ptr().add(at),
+                self.segment.execute.as_ptr().add(at),
+                4,
+            )
+        };
+        true
+    }
     pub(crate) fn slice(&self, offset: usize, length: usize) -> Result<Self, MemoryError> {
         if length == 0
             || !offset.is_multiple_of(4)

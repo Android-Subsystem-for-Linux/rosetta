@@ -692,6 +692,114 @@ impl Harness {
         Ok(())
     }
 
+    /// 调用/返回形状:嵌套与递归、多调用点、改写 LR 的返回、BLR、经 x17 的
+    /// 尾跳转、非 x30 返回寄存器,以及返回目标表同槽冲突(f1 与 f2 的返回
+    /// 地址相差 1024 字节)。源码见 cr.S 注释;字由 NDK clang 汇编得到。
+    fn check_call_return_shapes(&self, original: &GuestImage) -> Result<(), String> {
+        // _start: x0=0; x7=0; x19=300
+        // loop:   bl f1; bl leaf; bl leaf; adr x2,alt; bl modlr; add x0,x0,#1000
+        // alt:    adr x3,leaf; blr x3; adr x17,leaf; adr x30,back; br x17
+        // back:   mov x1,x30; adr x4,cont; ret x4
+        // cont:   x6=40; adr x5,rec; blr x5; subs x19,x19,#1; b.ne loop; svc #0
+        // leaf:   add x0,x0,#3; ret          modlr: mov x30,x2; ret
+        // rec:    递归 x6 层,每层 x7 += 1
+        // f1@0x400: 调 f2 后 x0 += 1         f2@0x800: 调 leaf 后 x0 += 2
+        let mut words = vec![0xd503201f; 517];
+        words[..34].copy_from_slice(&[
+            0xd2800000, 0xd2800007, 0xd2802593, 0x940000fd, 0x94000013, 0x94000012, 0x10000062,
+            0x94000012, 0x910fa000, 0x100001c3, 0xd63f0060, 0x10000191, 0x1000005e, 0xd61f0220,
+            0xaa1e03e1, 0x10000044, 0xd65f0080, 0xd2800506, 0x10000125, 0xd63f00a0, 0xf1000673,
+            0x54fffdc1, 0xd4000001, 0x91000c00, 0xd65f03c0, 0xaa0203fe, 0xd65f03c0, 0xb40000c6,
+            0xa9bf7bfd, 0xd10004c6, 0x97fffffd, 0xa8c17bfd, 0x910004e7, 0xd65f03c0,
+        ]);
+        words[256..261]
+            .copy_from_slice(&[0xa9bf7bfd, 0x940000ff, 0xa8c17bfd, 0x91000400, 0xd65f03c0]);
+        words[512..517]
+            .copy_from_slice(&[0xa9bf7bfd, 0x97fffe16, 0xa8c17bfd, 0x91000800, 0xd65f03c0]);
+        self.code(&words)?;
+        let mut input = original.clone();
+        input.pc = CODE;
+        input.sp = STACK + 4096;
+        let mut expected = input.clone();
+        for (reg, value) in [
+            (0, 300 * 18),
+            (1, CODE + 0x38),
+            (2, CODE + 0x24),
+            (3, CODE + 0x5c),
+            (4, CODE + 0x44),
+            (5, CODE + 0x6c),
+            (6, 0),
+            (7, 300 * 40),
+            (17, CODE + 0x5c),
+            (19, 0),
+            (30, CODE + 0x50),
+        ] {
+            expected.regs[reg] = value;
+        }
+        expected.pc = CODE + 0x5c;
+        expected.pstate = (expected.pstate & !0xf000_0000) | 0x6000_0000;
+        for pass in 0..2 {
+            let (state, actual, _) = self.run(&input);
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err(format!(
+                    "调用/返回形状第 {pass} 轮: {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// 延迟链接:A 的出口在 B 发布前走入口槽,B 发布后改为直接 B;
+    /// 只重映射 B 所在页时,直连到旧 B 的 A 必须一并撤销。
+    fn check_late_link(&self, original: &GuestImage) -> Result<(), String> {
+        let mut words = vec![0xd503201f_u32; 2048];
+        words[0] = 0x14000400; // b CODE+4096
+        words[1024] = 0x91000400; // add x0, x0, #1
+        words[1025] = 0xd4000001; // svc #0
+        let bytes = |words: &[u32]| {
+            words
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect::<Vec<_>>()
+        };
+        self.file
+            .write_all_at(&bytes(&words), CODE_FILE)
+            .map_err(|e| e.to_string())?;
+        self.map(CODE, 8192, 5, CODE_FILE)?;
+        let mut input = original.clone();
+        input.regs[0] = 0;
+        let before = self.engine.probe_link_counts().3;
+        for expected in 1..=3u64 {
+            let (state, actual, _) = self.run(&input);
+            if state != SYSCALL || actual.regs[0] != 1 || actual.pc != CODE + 4104 {
+                return Err(format!(
+                    "延迟链接第 {expected} 轮: {}",
+                    image_difference(&actual, &input)
+                ));
+            }
+        }
+        if self.engine.probe_link_counts().3 == before {
+            return Err("目标发布后出口没有改为直接分支".into());
+        }
+        words[1024] = 0x91000800; // add x0, x0, #2
+        self.file
+            .write_all_at(&bytes(&words[1024..]), CODE_FILE + 4096)
+            .map_err(|e| e.to_string())?;
+        self.map(CODE + 4096, 4096, 5, CODE_FILE + 4096)?;
+        let (state, actual, _) = self.run(&input);
+        if state != SYSCALL || actual.regs[0] != 2 {
+            return Err(format!(
+                "目标页重映射后仍执行旧直连: {}",
+                image_difference(&actual, &input)
+            ));
+        }
+        Ok(())
+    }
+
     fn check_translation_optimizations(&self, original: &GuestImage) -> Result<(), String> {
         for reg in [5usize, 16, 17, 28] {
             let mut words = vec![0xd503201f; 9];
@@ -1455,17 +1563,6 @@ impl CachePerformance {
         Self::measure(&harness, kernel, 10_000)?;
         std::thread::sleep(Duration::from_millis(20));
         let elapsed = Self::measure(&harness, kernel, iterations)?;
-        if matches!(kernel, "indirect_dynamic" | "indirect_dynamic4") {
-            let targets = if kernel == "indirect_dynamic4" {
-                vec![CODE + 76, CODE + 84, CODE + 92, CODE + 100]
-            } else {
-                vec![CODE + 72]
-            };
-            eprintln!(
-                "INDIRECT_HINTS kernel={kernel} targets={targets:?} pcs={:?}",
-                harness.engine.probe_context_hint_pcs(1),
-            );
-        }
         Ok(elapsed)
     }
     fn run(connection: &zbus::Connection) -> Result<(), String> {
@@ -1590,6 +1687,10 @@ pub fn run_with_writer(
     harness.check_indirect_fetch_faults(&original)?;
     log::info!("check=translation_optimizations");
     harness.check_translation_optimizations(&original)?;
+    log::info!("check=call_return_shapes");
+    harness.check_call_return_shapes(&original)?;
+    log::info!("check=late_link");
+    harness.check_late_link(&original)?;
     log::info!("check=full_state");
     harness.code(&[0xd4000001])?;
     let (state, image, _) = harness.run(&original);
@@ -1762,7 +1863,7 @@ pub fn run_with_writer(
     }
     let stop_ns = harness.check_stop_running(&original)?;
     Ok(format!(
-        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"guest_code_store\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"indirect_fetch_faults\",\"translation_optimizations\",\"full_state\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
+        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"guest_code_store\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"indirect_fetch_faults\",\"translation_optimizations\",\"call_return_shapes\",\"late_link\",\"full_state\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
         harness.engine.ready().capacity,
         harness.engine.probe_publication_mode(),
         differential.cases,

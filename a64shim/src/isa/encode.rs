@@ -76,6 +76,28 @@ impl Encoder {
     pub fn ret(&mut self) {
         dynasm!(self.code; .arch aarch64; ret);
     }
+    /// 以 RET 而不是 BR 离开:宿主返回栈按配对的 BL 预测目标。
+    pub fn return_register(&mut self, reg: Reg) {
+        let r = reg.index();
+        dynasm!(self.code; .arch aarch64; ret X(r));
+    }
+    /// BL 到同一发射物内的标签,宿主返回栈压入下一条指令。
+    pub fn call(&mut self, label: Label) {
+        let l = label.0;
+        dynasm!(self.code; .arch aarch64; bl =>l);
+    }
+    pub fn address(&mut self, rd: Reg, label: Label) {
+        let d = rd.index();
+        let l = label.0;
+        dynasm!(self.code; .arch aarch64; adr X(d), =>l);
+    }
+    /// rd = rn + pages * 4096,用于寻址 EngineTlb 中按页对齐的表。
+    pub fn add_pages(&mut self, rd: Reg, rn: Reg, pages: u32) {
+        assert!(pages < 4096, "页偏移超出 ADD 立即数");
+        let d = rd.index();
+        let n = rn.index();
+        dynasm!(self.code; .arch aarch64; add XSP(d), XSP(n), pages, LSL 12);
+    }
 
     pub fn condition(&mut self, condition: u8, label: Label) {
         let l = label.0;
@@ -179,6 +201,18 @@ impl Encoder {
         let n = base.index();
         let displacement = offset as i32;
         dynasm!(self.code; .arch aarch64; ldp X(a), X(b), [X(n), displacement]);
+    }
+
+    pub fn store_pair64(&mut self, first: Reg, second: Reg, base: Reg, offset: u32) {
+        assert!(
+            offset.is_multiple_of(8) && offset <= 504,
+            "成对写入偏移无效"
+        );
+        let a = first.index();
+        let b = second.index();
+        let n = base.index();
+        let displacement = offset as i32;
+        dynasm!(self.code; .arch aarch64; stp X(a), X(b), [X(n), displacement]);
     }
 
     pub fn shift_right(&mut self, rd: Reg, rn: Reg, amount: u32) {
