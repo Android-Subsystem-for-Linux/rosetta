@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "probes", "tools/uniffi-bindgen"]
+resolver = "3"
+
 [package]
 name = "a64shim"
 version = "0.1.0"
@@ -6,7 +10,7 @@ publish = false
 
 [lib]
 name = "a64shim"
-crate-type = ["staticlib", "rlib", "cdylib"]
+crate-type = ["rlib", "cdylib"]
 
 [features]
 # 探针面开关:a64shim-probes 侧探针依赖此 feature 取得内部面与探针 knob。
@@ -45,11 +49,13 @@ protoc-bin-vendored = "=3.2.0"
 bindgen = "0.72"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
-# 诊断 APK 保留 debuggable 与溢出检查,执行端冷路径仍应优化编译。
+# Debug APK 保留调试信息与溢出检查；翻译器与分派冷路径仍需优化编译。
 [profile.dev]
 opt-level = 2
 
-# UniFFI reads the symbol table to generate bindings; release carries no DWARF.
+# UniFFI 从符号表读取绑定元数据，release 不带 DWARF 但保留符号。
 [profile.release]
 debug = 0
 strip = "debuginfo"
+lto = true
+codegen-units = 1

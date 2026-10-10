@@ -243,8 +243,7 @@ pub fn guest_running(cache: &ExecutableCache, id: u32) -> bool {
     let mut running = false;
     for slot in &REGISTRY {
         if slot.tid.load(Ordering::SeqCst) <= 0
-            || slot.cache.load(Ordering::Acquire)
-                != cache as *const ExecutableCache as *mut ExecutableCache
+            || !core::ptr::eq(slot.cache.load(Ordering::Acquire), cache)
         {
             continue;
         }

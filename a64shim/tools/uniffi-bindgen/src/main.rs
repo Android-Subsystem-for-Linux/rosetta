@@ -1,7 +1,7 @@
 //! 本仓 uniffi Kotlin 绑定的生成入口:形式 `uniffi-bindgen-local <library> <config> <out_dir>`。
 //! uniffi 0.32 的 cli 模块不公开,这里直接驱动公开的 bindings::generate API。
 use camino::Utf8PathBuf;
-use uniffi_bindgen::bindings::{generate, GenerateOptions, TargetLanguage};
+use uniffi_bindgen::bindings::{GenerateOptions, TargetLanguage, generate};
 
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);

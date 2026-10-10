@@ -6,7 +6,7 @@ publish = false
 
 [lib]
 name = "a64shim_probes"
-crate-type = ["staticlib", "rlib", "cdylib"]
+crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 a64shim = { path = "..", features = ["probe"] }
@@ -21,7 +21,3 @@ rustix = {version="1",features=["fs","net"]}
 [[bin]]
 name = "dbt_probe"
 path = "src/bin/dbt_probe.rs"
-
-# 诊断 APK 保留 debuggable 与溢出检查,执行端冷路径仍应优化编译。
-[profile.dev]
-opt-level = 2

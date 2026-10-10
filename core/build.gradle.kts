@@ -1,4 +1,6 @@
 import java.util.zip.ZipFile
+import javax.inject.Inject
+import org.gradle.process.ExecOperations
 
 plugins {
     alias(libs.plugins.android.library)
@@ -34,29 +36,19 @@ android {
     }
 }
 
-val goToolPackages = listOf(
-    "golang.org/x/mobile/cmd/gomobile",
-    "golang.org/x/mobile/cmd/gobind",
-    "github.com/bufbuild/buf/cmd/buf",
-    "google.golang.org/protobuf/cmd/protoc-gen-go",
-    "google.golang.org/grpc/cmd/protoc-gen-go-grpc",
-)
 val goToolsDirectory = layout.buildDirectory.dir("go-tools")
 val protoTemplate = rootProject.layout.projectDirectory.file("buf.gen.yaml")
 val goPath = goToolsDirectory.zip(providers.environmentVariable("PATH")) { directory, path ->
     "${directory.asFile}${File.pathSeparator}$path"
 }
-val buildGoTools = tasks.register<Exec>("buildGoTools") {
+// gomobile/gobind 必须与 core 依赖的 x/mobile 同版本；Protobuf 生成器在独立的
+// tools/protogen 模块中固定版本，不进入产品模块的依赖图。
+val buildGoTools = tasks.register<BuildGoTools>("buildGoTools") {
     group = "build"
-    description = "Build the Go tools pinned by core/go.mod."
-    workingDir(layout.projectDirectory)
-    doFirst {
-        val directory = goToolsDirectory.get().asFile
-        directory.mkdirs()
-        commandLine(
-            listOf("go", "build", "-o", directory.absolutePath + File.separator) + goToolPackages,
-        )
-    }
+    description = "Build the pinned gomobile and Protobuf generator tools."
+    productModule.set(layout.projectDirectory)
+    generatorModule.set(rootProject.layout.projectDirectory.dir("tools/protogen"))
+    outputDirectory.set(goToolsDirectory)
 }
 val generateGoProto = tasks.register<Exec>("generateGoProto") {
     group = "build"
@@ -138,6 +130,41 @@ androidComponents {
         variant.consumerProguardFiles.add(
             rules.map { layout.buildDirectory.file("gobind/$name/rules/proguard.txt").get() },
         )
+    }
+}
+
+abstract class BuildGoTools : DefaultTask() {
+    @get:Internal abstract val productModule: DirectoryProperty
+
+    @get:Internal abstract val generatorModule: DirectoryProperty
+
+    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+
+    @get:Inject abstract val execOperations: ExecOperations
+
+    init {
+        // go build 自己判断工具是否过期，并复用 Go 构建缓存。
+        outputs.upToDateWhen { false }
+    }
+
+    @TaskAction
+    fun build() {
+        val output = outputDirectory.get().asFile.absolutePath + File.separator
+        val tools = mapOf(
+            productModule.get() to listOf("golang.org/x/mobile/cmd/gomobile", "golang.org/x/mobile/cmd/gobind"),
+            generatorModule.get() to listOf(
+                "github.com/bufbuild/buf/cmd/buf",
+                "google.golang.org/protobuf/cmd/protoc-gen-go",
+                "google.golang.org/grpc/cmd/protoc-gen-go-grpc",
+            ),
+        )
+        for ((module, packages) in tools) {
+            execOperations.exec {
+                workingDir(module.asFile)
+                environment("GOFLAGS", "-buildvcs=false")
+                commandLine(listOf("go", "build", "-o", output) + packages)
+            }
+        }
     }
 }
 
