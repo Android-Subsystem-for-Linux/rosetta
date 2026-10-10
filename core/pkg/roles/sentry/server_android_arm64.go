@@ -178,7 +178,7 @@ func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
 	defer closeFDs(mountFDs)
 	if s.platform == nil {
 		s.platform, err = systrap.NewHosted(platform.Options{
-			DisableSyscallPatching: true, DisableFastPath: true}, s.host, hostedhost.NativeThreadPoolSize(), 0)
+			DisableSyscallPatching: true}, s.host, hostedhost.NativeThreadPoolSize(), 0)
 		if err != nil {
 			return err
 		}

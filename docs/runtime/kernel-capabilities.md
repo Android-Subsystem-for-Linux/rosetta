@@ -79,6 +79,7 @@ PTY 经原 FD 导入路径进入 guest，不经过 CLI 文本流或 gRPC stdin �
 | core/pkg/sentry/boot/rootfs.go | 复用上游空 namespace 根与 Gofer 正式根连接方式 |
 | core/pkg/sentry/boot/filesystems.go、mounts.go、container.go、kernel.go | cgroup v1 内部登记、guest 挂载、Stage/Start/Exec 成员关系与现有资源配置 |
 | core/pkg/sentry/boot/network.go、kernel.go | 额外虚拟网卡配置、初始 namespace 与新建 namespace 的区别 |
+| core/pkg/roles/sentry/server_android_arm64.go、pkg/sentry/platform/systrap/stubhost_arm64.go | 允许既有自适应快速路径，hosted DBT使用200µs有界等待；[调度契约](../dbt/systrap.md) |
 | third_party/gvisor/pkg/sentry/fsimpl/gofer/inode_impl.go | connect 复用已有可选 HostOwner 钩子；nil 原逻辑 |
 | 对应现有 Go / Android 定点测试 | 根计数、controller/成员、虚拟 NIC 和真实 PTY FD |
 

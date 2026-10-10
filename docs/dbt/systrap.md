@@ -19,6 +19,7 @@ flowchart LR
 | 出生 / 线程 / 死亡 | Kotlin统一Worker管理，角色原生线程和必要hosted接缝 |
 | memfd | 原memutil/pgalloc语义；无产品后端选择、普通文件降级或探测钩子 |
 | stub复用 | 原unmap/context引用与available语义，固定所属sentry/platform，idle上限1 |
+| 调度快速路径 | Sentry允许原有自适应控制器选择轮询/休眠；hosted DBT有界等待200µs，原生stub构造保留原20µs。单CPU仍关闭快速路径，空闲按原监视机制休眠；不改变线程数量、消息或布局 |
 | 映射FD | native D-Bus交付，原mmap参数与futex次序 |
 | 中断 | 执行进程代办原tgkill参数/errno，PID不成为管理权限 |
 | DBT一致性 | 执行端页保护、局部复核、范围失效；无内核/MM通知或写入协调 |
