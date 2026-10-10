@@ -9,14 +9,15 @@ cd "$repo"
     echo "CLAUDE.md 必须指向 AGENTS.md" >&2
     exit 1
 }
-release=$(git -C third_party/gvisor rev-parse 'release-20260921.0^{}')
-[[ "$release" == 26f3455a4cb9a377354c33aeac049080a077c79c ]] || {
+# 与 docs/gvisor/fork.md、tests/upstream/fetch_build.sh 的基线保持一致。
+release=$(git -C third_party/gvisor rev-parse 'release-20261005.0^{}')
+[[ "$release" == 97e8e896904cb364319cd9758241d3f0bd27a6f4 ]] || {
     echo "gVisor release 节点已改变" >&2
     exit 1
 }
-[[ $(git -C third_party/gvisor merge-base HEAD 501da953ee3803d88004cba68c7cc85098c75dfb) == \
-   501da953ee3803d88004cba68c7cc85098c75dfb ]] || {
-    echo "gVisor rosetta 分支未从固定 go release 节点派生" >&2
+base=d1302ad8f7aa36378f4e4e459b6673b836e10ee3
+[[ $(git -C third_party/gvisor merge-base HEAD "$base") == "$base" ]] || {
+    echo "gVisor rosetta 分支未从固定 go 分支合并点派生" >&2
     exit 1
 }
 

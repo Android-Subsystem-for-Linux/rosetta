@@ -29,8 +29,15 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/usage"
 )
 
-// S1–S6 只描述宿主进程与上游 stub 之间的结构差异。共享消息、队列、
-// Context、调度及真实 TID 中断均走上游实现。
+// stubHost 只承载 executor Worker 与上游 stub 进程之间的结构差异:
+//   - 出生:地址空间由 Supervisor 分配的 executor 承载,不 clone stub 进程;
+//   - 线程:sysmsg 线程经 attachment 创建,不经 ptrace;
+//   - stub syscall:沿用原 syscall 消息与 futex,由执行端的 syscall 线程完成;
+//   - 映射:文件 FD 先经 FilesUpdated 交付,再提交原 mmap;
+//   - 中断:tgkill 由执行端代发(两边没有父子关系,PID 可能被复用);
+//   - 存活与回收:以会话断开判定死亡,空闲实例留在本平台的池里复用。
+//
+// 共享消息、队列、Context、调度与中断目标选择均走上游实现。
 type stubHost struct {
 	host        *hostedhost.Host
 	pool        subprocessPool
