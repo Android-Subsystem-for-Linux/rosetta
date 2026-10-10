@@ -6,21 +6,19 @@ fn main() {
     let sysmsg_include = root.join("abi/gvisor");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
 
-    // Content identity of the emitter and private execution ABI, not a format
-    // version or migration branch. Every relevant source change gets a new group.
+    // 发射器与私有执行 ABI 的内容身份,不是格式版本或迁移分支。相关源码
+    // 任何改动都得到新的缓存 group;子目录(如 translate/block)一并计入。
     let mut compiler = xxhash_rust::xxh3::Xxh3::new();
+    let mut paths = Vec::new();
     for directory in ["src/isa", "src/translate", "src/abi"] {
-        let mut paths: Vec<_> = std::fs::read_dir(root.join(directory))
-            .expect("编译器源码")
-            .map(|entry| entry.expect("源码路径").path())
-            .filter(|path| path.is_file())
-            .collect();
-        paths.sort();
-        for path in paths {
-            println!("cargo:rerun-if-changed={}", path.display());
-            compiler.update(path.file_name().unwrap().as_encoded_bytes());
-            compiler.update(&std::fs::read(path).expect("编译器源码内容"));
-        }
+        collect_sources(&root.join(directory), &mut paths);
+    }
+    paths.sort();
+    for path in paths {
+        println!("cargo:rerun-if-changed={}", path.display());
+        let relative = path.strip_prefix(&root).expect("源码位于 crate 内");
+        compiler.update(relative.as_os_str().as_encoded_bytes());
+        compiler.update(&std::fs::read(&path).expect("编译器源码内容"));
     }
     for name in [
         "src/arena/table.rs",
@@ -164,4 +162,17 @@ fn main() {
         .expect("从 NDK 头文件生成未覆盖的 bionic FFI")
         .write_to_file(out.join("ffi_bionic_extensions.rs"))
         .expect("写入 bionic 扩展 FFI 生成件");
+}
+
+fn collect_sources(directory: &std::path::Path, paths: &mut Vec<PathBuf>) {
+    // 目录本身也登记,新增或删除文件同样触发重新计算。
+    println!("cargo:rerun-if-changed={}", directory.display());
+    for entry in std::fs::read_dir(directory).expect("编译器源码") {
+        let path = entry.expect("源码路径").path();
+        if path.is_dir() {
+            collect_sources(&path, paths);
+        } else {
+            paths.push(path);
+        }
+    }
 }
