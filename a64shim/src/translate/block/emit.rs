@@ -420,7 +420,7 @@ impl Compiler {
                 self.code.raw(instruction.word);
                 self.memory_site(instruction, start, false);
             }
-            Action::StackArithmetic | Action::ImplicitStack => {
+            Action::StackArithmetic => {
                 // 最常见的 64 位 SP→SP 加减只改变 G 的位移,原生执行
                 // 已保持 B+G;不能把这项优化应用到会产生 NZCV 的指令。
                 let immediate = instruction.word & 0x1f000000 == 0x11000000;

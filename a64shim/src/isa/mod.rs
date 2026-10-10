@@ -177,7 +177,6 @@ pub enum Action {
         operation: CacheOp,
     },
     StackArithmetic,
-    ImplicitStack,
     Hint,
     Verbatim,
     Reject(Reject),
@@ -463,15 +462,10 @@ pub fn decode(word: u32, pc: u64) -> Decoded {
         }
     }
     result.action = classify(word, pc, &instruction, result.touches, result.touches_sp);
-    match result.action {
-        Action::Branch(Branch::Direct { link: true, .. } | Branch::Indirect { link: true, .. }) => {
-            result.touches.insert(Reg::LR)
-        }
-        Action::ImplicitStack => {
-            result.touches.insert(Reg::LR);
-            result.touches_sp = true;
-        }
-        _ => {}
+    if let Action::Branch(Branch::Direct { link: true, .. } | Branch::Indirect { link: true, .. }) =
+        result.action
+    {
+        result.touches.insert(Reg::LR);
     }
     result.instruction = Some(instruction);
     (result.writes, result.writes_sp) = result.write_effects();
@@ -668,10 +662,6 @@ fn classify(word: u32, pc: u64, instruction: &Instruction, touches: RegSet, sp: 
     }
     if matches!(instruction.opcode, Opcode::SYS(_) | Opcode::SYSL(_)) {
         return Action::Reject(Reject::System);
-    }
-    // PACIASP/PACIBSP/AUTIASP/AUTIBSP 使用隐式 SP,必须单独转换。
-    if matches!(word, 0xd503_233f | 0xd503_237f | 0xd503_23bf | 0xd503_23ff) {
-        return Action::ImplicitStack;
     }
     // 等待/调度 HINT 采用允许立即完成的语义,不把 dedicated guest
     // 线程停在宿主 WFE/WFI 上。连续 WFE 因而也能及时看到安全点。
