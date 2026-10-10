@@ -2,13 +2,13 @@
 
 [文档目录](../README.md) · [实现范围](../development/protobuf.md)
 
-**CLI 是 gRPC 服务端；Supervisor 内的 RunscBridge 回拨 CLI，使用一个双向流交付命令和 stdio。** 容器操作仍由 Supervisor 的本地 API 完成。
+**CLI 是 gRPC 服务端；Supervisor 内的 RunscEdge 回拨 CLI，使用一个双向流交付命令和 stdio。** 容器操作仍由 Supervisor 的本地 API 完成。
 
 ```mermaid
 sequenceDiagram
     participant CLI as 设备 runsc · Go gRPC server
     participant AMS as Android AMS
-    participant Sup as Supervisor · RunscBridge
+    participant Sup as Supervisor · RunscEdge
     CLI->>CLI: 监听 127.0.0.1 随机端口
     CLI->>AMS: 门铃：port + token
     AMS->>Sup: 唤起 SupervisorService
@@ -31,7 +31,7 @@ sequenceDiagram
 
 | 项目 | 完整类型与含义 |
 |---|---|
-| 调用者 | Kotlin RunscBridge，gRPC client |
+| 调用者 | Kotlin RunscEdge，gRPC client |
 | 接收者 | Go runsc CLI，gRPC server |
 | 请求参数 | `stream UpFrame`：Supervisor → CLI 的输出、退出和错误 |
 | 返回结果 | `stream DownFrame`：CLI → Supervisor 的启动参数和输入 |
@@ -74,6 +74,6 @@ Kotlin 使用 grpc-kotlin 协程存根与 OkHttp transport；会话、命令和�
 
 收到 Start 后，同时监听本次专用 ManagedChannel 的连接状态；连接离开 READY 时关闭管道并取消会话。这个通知不依赖响应 Flow 消费，避免 guest 不读 stdin、输入队列满时延迟发现 CLI 断连；不增加心跳或 RPC。
 
-stdio 泵使用公开 Os.poll 和非阻塞 I/O，让取消与排空期限可执行；只设置宿主泵端，不改变 guest 端。fcntl 在 API 30 以上使用公开 Os.fcntlInt，API 26–29 使用已有 JNA 调用 libc；不访问隐藏 SDK API。
+stdio 使用公开 SDK 的 AutoCloseInputStream/AutoCloseOutputStream 持有管道 FD，经 FileChannel 读写，在 `runInterruptible` 中响应父 Job 取消。FileChannel 支持线程中断并关闭对应通道；普通阻塞流仅套 `runInterruptible` 不具备同一保证。不设置非阻塞标志，不使用 poll、fcntl 或 JNA；guest 端保持原管道语义。
 
 命令退出后，stdout/stderr 每个泵沿用 2 秒的有界排空；超时关闭读端并结束泵，避免后代仍持写端而无限等待 EOF。已排入发送队列的输出先于 Exit 发送，然后关闭流。断连或父作用域取消保留现有命令清理：`run` 删除本次容器，`exec` 终止本次 exec；查询命令只关闭会话。传输失败使用 gRPC 错误结束，CLI 返回非零，不伪造已收到 Exit。

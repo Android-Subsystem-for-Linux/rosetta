@@ -2,19 +2,13 @@
  * Supervisor 本地 API 负责命令语义;stdio 使用有背压的双向流。 */
 package com.github.rosetta.workers
 
-import android.os.Build
 import android.os.ParcelFileDescriptor
-import android.system.ErrnoException
-import android.system.Os
 import android.system.OsConstants
-import android.system.StructPollfd
 import android.util.Log
 import com.github.rosetta.workers.parcel.ContainerParams
 import com.github.rosetta.workers.runsc.v1.RunscEdgeGrpcKt
 import com.github.rosetta.workers.runsc.v1.RunscEdgeProto
 import com.google.protobuf.ByteString
-import com.sun.jna.Library
-import com.sun.jna.Native
 import io.grpc.CallOptions
 import io.grpc.Channel as GrpcChannel
 import io.grpc.ClientCall
@@ -28,8 +22,10 @@ import io.grpc.MethodDescriptor
 import io.grpc.Status
 import io.grpc.okhttp.OkHttpChannelBuilder
 import java.io.File
-import java.io.FileDescriptor
 import java.io.IOException
+import java.nio.Buffer
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
@@ -49,12 +45,13 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
-class RunscBridge(
+class RunscEdge(
     private val service: SupervisorService,
     private val port: Int,
     private val token: String,
@@ -109,7 +106,7 @@ class RunscBridge(
             check(session.exitQueued.get()) { "runsc 未收到退出结果便结束流" }
             command?.join()
         } finally {
-            // Also releases stdin backpressure and poll loops before joining child jobs.
+            // Release stdin backpressure and blocked I/O before joining child jobs.
             session.close()
             channel.shutdownNow()
         }
@@ -425,8 +422,8 @@ class RunscBridge(
 
     private class StdioRelay(
         val stdio: Array<ParcelFileDescriptor?>,
-        val inputEnd: ParcelFileDescriptor,
-        val outputEnds: List<ParcelFileDescriptor>,
+        val inputEnd: ParcelFileDescriptor.AutoCloseOutputStream,
+        val outputEnds: List<ParcelFileDescriptor.AutoCloseInputStream>,
     ) {
         @Volatile var outputPumps: List<Job> = emptyList()
 
@@ -457,15 +454,11 @@ class RunscBridge(
             val stderr = ParcelFileDescriptor.createPipe().also { pipes.addAll(it) }
             StdioRelay(
                 arrayOf(stdin[0], stdout[1], stderr[1]),
-                stdin[1],
-                listOf(stdout[0], stderr[0]),
-            ).also {
-                nonBlocking(it.inputEnd)
-                it.outputEnds.forEach(::nonBlocking)
-            }
-        } catch (error: ErrnoException) {
-            pipes.forEach { runCatching { it.close() } }
-            throw error
+                ParcelFileDescriptor.AutoCloseOutputStream(stdin[1]),
+                listOf(stdout[0], stderr[0]).map {
+                    ParcelFileDescriptor.AutoCloseInputStream(it)
+                },
+            )
         } catch (error: IOException) {
             pipes.forEach { runCatching { it.close() } }
             throw error
@@ -477,8 +470,9 @@ class RunscBridge(
         session.register(relay)
         relay.inputPump = sessionScope.launch(dispatcher) {
             try {
-                relayInput(session.input, relay.inputEnd)
-            } catch (error: ErrnoException) {
+                relayInput(session.input, relay.inputEnd.channel)
+            } catch (error: IOException) {
+                currentCoroutineContext().ensureActive()
                 if (!relay.inputClosing.get()) throw error
             } finally {
                 runCatching { relay.inputEnd.close() }
@@ -487,8 +481,9 @@ class RunscBridge(
         relay.outputPumps = relay.outputEnds.mapIndexed { index, pipe ->
             sessionScope.launch(dispatcher) {
                 try {
-                    relayOutput(pipe.fileDescriptor, index != 0, session.output)
-                } catch (error: ErrnoException) {
+                    relayOutput(pipe.channel, index != 0, session.output)
+                } catch (error: IOException) {
+                    currentCoroutineContext().ensureActive()
                     if (!relay.closing.get()) throw error
                 } finally {
                     runCatching { pipe.close() }
@@ -498,47 +493,7 @@ class RunscBridge(
         return relay
     }
 
-    private interface Libc : Library {
-        fun fcntl(fd: Int, command: Int, argument: Int): Int
-    }
-
-    private fun nonBlocking(pipe: ParcelFileDescriptor) {
-        val flags = fcntl(pipe, OsConstants.F_GETFL, 0)
-        fcntl(pipe, OsConstants.F_SETFL, flags or OsConstants.O_NONBLOCK)
-    }
-
-    private fun fcntl(pipe: ParcelFileDescriptor, command: Int, argument: Int): Int {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            return Os.fcntlInt(pipe.fileDescriptor, command, argument)
-        }
-        val result = libc.fcntl(pipe.fd, command, argument)
-        if (result < 0) throw ErrnoException("fcntl", Native.getLastError())
-        return result
-    }
-
-    private suspend fun waitPipe(descriptor: FileDescriptor, events: Int) {
-        val poll = StructPollfd().apply {
-            fd = descriptor
-            this.events = events.toShort()
-        }
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            try {
-                if (Os.poll(arrayOf(poll), PIPE_POLL_MILLIS) > 0) {
-                    currentCoroutineContext().ensureActive()
-                    return
-                }
-            } catch (error: ErrnoException) {
-                if (error.errno != OsConstants.EINTR) throw error
-            }
-        }
-    }
-
-    private suspend fun relayInput(
-        input: Channel<RunscEdgeProto.DownFrame>,
-        pipe: ParcelFileDescriptor,
-    ) {
-        val descriptor = pipe.fileDescriptor
+    private suspend fun relayInput(input: Channel<RunscEdgeProto.DownFrame>, pipe: FileChannel) {
         var stdinClosed = false
         for (frame in input) {
             if (frame.kindCase == RunscEdgeProto.DownFrame.KindCase.STDIN_EOF) {
@@ -549,40 +504,28 @@ class RunscBridge(
                 continue
             }
             check(!stdinClosed) { "stdin EOF 后收到数据" }
-            writePipe(descriptor, frame.stdin.toByteArray())
-        }
-    }
-
-    private suspend fun writePipe(descriptor: FileDescriptor, bytes: ByteArray) {
-        var offset = 0
-        while (offset < bytes.size) {
-            waitPipe(descriptor, OsConstants.POLLOUT)
-            try {
-                offset += Os.write(descriptor, bytes, offset, bytes.size - offset)
-            } catch (error: ErrnoException) {
-                if (error.errno != OsConstants.EAGAIN && error.errno != OsConstants.EINTR) {
-                    throw error
-                }
+            val bytes = frame.stdin.asReadOnlyByteBuffer()
+            runInterruptible {
+                while (bytes.hasRemaining()) pipe.write(bytes)
             }
         }
     }
 
     private suspend fun relayOutput(
-        descriptor: FileDescriptor,
+        pipe: FileChannel,
         stderr: Boolean,
         output: Channel<RunscEdgeProto.UpFrame>,
     ) {
-        val bytes = ByteArray(IO_BUFFER_BYTES)
+        val bytes = ByteBuffer.allocateDirect(IO_BUFFER_BYTES)
+        // Buffer signatures are also available on API26, before covariant ByteBuffer overrides.
+        val state: Buffer = bytes
         while (true) {
-            waitPipe(descriptor, OsConstants.POLLIN)
-            val count = try {
-                Os.read(descriptor, bytes, 0, bytes.size)
-            } catch (error: ErrnoException) {
-                if (error.errno == OsConstants.EAGAIN || error.errno == OsConstants.EINTR) continue
-                throw error
-            }
-            if (count == 0) return
-            val payload = ByteString.copyFrom(bytes, 0, count)
+            state.clear()
+            val count = runInterruptible { pipe.read(bytes) }
+            if (count < 0) return
+            if (count == 0) continue
+            state.flip()
+            val payload = ByteString.copyFrom(bytes)
             val frame = RunscEdgeProto.UpFrame.newBuilder()
             if (stderr) frame.stderr = payload else frame.stdout = payload
             output.send(frame.build())
@@ -608,7 +551,6 @@ class RunscBridge(
     }
 
     companion object {
-        private val libc: Libc by lazy { Native.load("c", Libc::class.java) }
         private val BUNDLE_FLAGS = setOf("-bundle", "--bundle", "-b")
         private val PUMP_JOIN_TIMEOUT = 2.seconds
         private val TOKEN_METADATA = Metadata.Key.of(
@@ -617,8 +559,7 @@ class RunscBridge(
         )
         private const val INPUT_QUEUE_CAPACITY = 16
         private const val OUTPUT_QUEUE_CAPACITY = 64
-        private const val PIPE_POLL_MILLIS = 100
         private const val IO_BUFFER_BYTES = 16 * 1024
-        private const val TAG = "RunscBridge"
+        private const val TAG = "RunscEdge"
     }
 }

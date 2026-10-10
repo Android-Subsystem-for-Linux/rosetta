@@ -49,7 +49,7 @@ flowchart LR
 | 领域 | 约束与详细契约 |
 |---|---|
 | 管理与存储 | Supervisor 保存固定出生快照，使用挂起管理链；Role 按业务选择 DB。[管理与身份](../workers/management.md)、[公共表结构](../storage/database.md) |
-| CLI 与绑定 | RunscBridge 回拨 CLI 的 gRPC 双向流；普通 Kotlin ↔ Go 调用直接类型化，受 gomobile 集合限制的批次使用顶层 proto。OCI 输入与 DB 参数持久化保留 JSON。[gRPC](../ipc/runsc-grpc.md)、[参数与 FD](../ipc/native-bindings.md)、[生成与实施范围](../development/protobuf.md) |
+| CLI 与绑定 | RunscEdge 回拨 CLI 的 gRPC 双向流；普通 Kotlin ↔ Go 调用直接类型化，受 gomobile 集合限制的批次使用顶层 proto。OCI 输入与 DB 参数持久化保留 JSON。[gRPC](../ipc/runsc-grpc.md)、[参数与 FD](../ipc/native-bindings.md)、[生成与实施范围](../development/protobuf.md) |
 | 安全 | 接受同 UID 权限共享与隔离下降；仅执行线程安装轻量 seccomp，性能冲突时减弱或取消。guest syscall 交给 gVisor，无新增逐访存范围检查。[安全模型](security.md) |
 | 内存 | 直接 memfd，失败返回错误；缓存 Store 内容封印，Load 返回已有 FD 与长度。[内存文件](../runtime/memory.md)、[缓存 FD](../storage/cache/fd.md) |
 | 原生协议 | systrap 消息、寄存器、Context、队列、futex 与映射顺序保持上游；同一 ExecutorControl 提供 Tgkill、DeliverMappingFd、CacheUpdated。[systrap](../dbt/systrap.md)、[控制接口](../ipc/executor-control.md) |
@@ -83,7 +83,7 @@ review 范围分为[内核装配](../runtime/kernel-capabilities.md)与[上游�
 
 ```mermaid
 flowchart LR
-    CLI[runsc CLI · gRPC server] <-->|Attach 双向流| Bridge[Supervisor · RunscBridge]
+    CLI[runsc CLI · gRPC server] <-->|Attach 双向流| Bridge[Supervisor · RunscEdge]
     Bridge --> API[既有容器 / Worker API]
     API --> Role[Kotlin 角色]
     Role <-->|标量 / 固定快照直接传递| Go[Go 角色]

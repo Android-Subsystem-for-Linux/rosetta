@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [统一 review 入口](../architecture/overview.md)
 
-**所有协议源放顶层 proto；Go 与 JVM 从同一文件生成。RunscBridge 使用 gRPC；原生调用按[直接类型 / 批量 PB / JSON 例外](../ipc/native-bindings.md)划分。**
+**所有协议源放顶层 proto；Go 与 JVM 从同一文件生成。RunscEdge 使用 gRPC；原生调用按[直接类型 / 批量 PB / JSON 例外](../ipc/native-bindings.md)划分。**
 
 ```mermaid
 flowchart TB
@@ -14,7 +14,7 @@ flowchart TB
     Gradle --> JVM[proto/build<br/>Java PB / gRPC Java / grpc-kotlin]
     Go --> CLI[core/cmd/runsc]
     Go --> Bind[Go sentry / gofer / gomobile]
-    JVM --> Workers[workers · RunscBridge / 角色适配]
+    JVM --> Workers[workers · RunscEdge / 角色适配]
 ```
 
 `:proto` 是普通 Android library 模块，只承载生成协议与运行依赖；compileSdk/minSdk 沿用 gradle.properties。schema 使用默认 src/main/proto，产物使用默认 proto/build；Protobuf 插件负责标准生成源码与任务接入，不手工注册 IDE 目录。Buf 的输入根同为 src/main/proto，构建副本不在输入范围内。Go 输出 core/api 并随源码提交，普通 Go 编译可直接消费。生成代码不手改，不生成旧 spawn/registry/rendezvous/worker 协议。
@@ -35,7 +35,7 @@ flowchart TB
 | settings.gradle.kts、build.gradle.kts、gradle/libs.versions.toml | 登记 :proto、插件与固定依赖；qualityCheck 纳入 :proto lint/编译 |
 | workers/build.gradle.kts | 依赖 :proto 与 gRPC OkHttp；保留现有 KSP、kapt/SPI 与 manifest 生成配置 |
 | core/build.gradle.kts、core/go.mod、core/go.sum、core/api/rosetta 生成物 | 固定 Go 生成工具和运行依赖；Gradle 的 PB 生成先于 gomobile；CLI 使用同源生成物 |
-| core/cmd/runsc/main.go、workers/.../RunscBridge.kt | 自定义帧替换为[双向 gRPC](../ipc/runsc-grpc.md)，沿用 Supervisor 门铃与命令 API |
+| core/cmd/runsc/main.go、workers/.../RunscEdge.kt | 自定义帧替换为[双向 gRPC](../ipc/runsc-grpc.md)，沿用 Supervisor 门铃与命令 API |
 | core/bind/roles_android_arm64.go、workers/.../SentryRole.kt | Boot 直接参数；State 快照；Exec/ExecutorUsage 批量消息 |
 | core/pkg/roles/{sentry,gofer}/server_android_arm64.go、core/pkg/hosted/proxy/proxy.go、core/pkg/hosted/host/host.go | 挂载批量 PB、直接状态类型与必要转换；删除边界 JSON 结构/标签 |
 | workers/.../SentryHostBinderAdapter.kt、GoferRole.kt | 请求 bytes 原样转交；仅适配同进程 FD transport |
@@ -50,7 +50,7 @@ flowchart TB
 ```mermaid
 flowchart LR
     Review[用户 review] --> Generate[恢复顶层 proto 与 Go/JVM 生成]
-    Generate --> GRPC[RunscBridge / CLI gRPC]
+    Generate --> GRPC[RunscEdge / CLI gRPC]
     GRPC --> Types[Boot / State 直接类型]
     Types --> Batch[Exec / Mounts / Usage 批量 PB]
     Batch --> Clean[清理旧帧与多余 JSON / 冷生成 / qualityCheck]

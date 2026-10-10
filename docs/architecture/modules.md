@@ -54,4 +54,4 @@ KSP 沿用原生成链：通过 manifest.out 指定生成的 AndroidManifest.xml
 
 角色注册的具体构建/无参定义/Runtime/混淆边界见[Role框架](../workers/roles.md)。Android角色模块使用官方legacy-kapt与既有Google AutoService；不手写SPI配置或角色注册列表。
 
-Protobuf 的源目录、固定工具版本、Go/JVM 输出与必要构建变更见[生成与实施范围](../development/protobuf.md)。RunscBridge 使用 :proto 的 grpc-kotlin 存根和 OkHttp transport；CLI 使用 Go gRPC。它们不改变 Service KSP、SPI 打包或现有 gomobile/UniFFI 变体机制。
+Protobuf 的源目录、固定工具版本、Go/JVM 输出与必要构建变更见[生成与实施范围](../development/protobuf.md)。RunscEdge 使用 :proto 的 grpc-kotlin 存根和 OkHttp transport；CLI 使用 Go gRPC。它们不改变 Service KSP、SPI 打包或现有 gomobile/UniFFI 变体机制。

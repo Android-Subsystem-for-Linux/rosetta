@@ -1,7 +1,7 @@
 //go:build android && arm64
 
 // runsc 是设备侧测试入口。本进程只运行本机 gRPC 服务,经门铃唤起
-// SupervisorService 的 RunscBridge 回拨;容器语义留在 app 侧,
+// SupervisorService 的 RunscEdge 回拨;容器语义留在 app 侧,
 // 本进程无需 ART 或 libgojni。
 package main
 

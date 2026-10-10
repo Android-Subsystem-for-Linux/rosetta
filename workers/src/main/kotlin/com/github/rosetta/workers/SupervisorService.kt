@@ -137,7 +137,7 @@ class SupervisorService : ComponentService() {
         if (port > 0 &&
             !token.isNullOrEmpty()
         ) {
-            RunscBridge(this, port, token).attach(scope)
+            RunscEdge(this, port, token).attach(scope)
         }
         return START_STICKY
     }

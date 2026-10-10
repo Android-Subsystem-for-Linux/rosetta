@@ -7,7 +7,7 @@
 ```mermaid
 flowchart TB
     UI["UI"] --> Sup["ISupervisor / IContainer / IExecSession"]
-    CLI["runsc CLI · gRPC server"] <-->|"Attach"| Bridge["Supervisor · RunscBridge"]
+    CLI["runsc CLI · gRPC server"] <-->|"Attach"| Bridge["Supervisor · RunscEdge"]
     Bridge --> Sup
     Sup --> WM["WorkerManager"]
     WM --> W["IWorker<br/>共同连接 / 自终止"]
@@ -57,7 +57,7 @@ executor 只获得执行引导 FD、原 systrap 和 native D-Bus，不接收 ISu
 
 gofer 一次 attachMounts 交付原 LISAFS 文件源；无数据库引导或元数据 RPC。Sentry 直接访问 DB。AIDL 只负责低频管理/引导，缓存与执行热路径保持 native D-Bus / 原 systrap。没有内存后端选择接口或 probe AIDL。
 
-RunscBridge 的 gRPC 方向与全部消息见[CLI 接入](runsc-grpc.md)。Kotlin ↔ Go 的直接参数、批量 PB 和 JSON 例外见[原生参数边界](native-bindings.md)；PB 的数字 FD 只在同进程 FFI 交接，跨 Binder 使用 ParcelFileDescriptor。
+RunscEdge 的 gRPC 方向与全部消息见[CLI 接入](runsc-grpc.md)。Kotlin ↔ Go 的直接参数、批量 PB 和 JSON 例外见[原生参数边界](native-bindings.md)；PB 的数字 FD 只在同进程 FFI 交接，跨 Binder 使用 ParcelFileDescriptor。
 
 ## 出生与连接
 
