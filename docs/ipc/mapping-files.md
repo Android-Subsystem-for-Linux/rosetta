@@ -1,6 +1,6 @@
 # 映射文件与 FD 关联
 
-[文档目录](../README.md) · [同步边界](replication.md) · [总 review](../architecture/overview.md#sigstop--unix-datagram-优化-review) · [实施范围](../development/slow-cases.md#具体修改范围)
+[文档目录](../README.md) · [同步边界](replication.md) · [ExecutorControl](executor-control.md)
 
 **直接利用上游 File/DataFD 和页引用约定；同步映射所需资源，不镜像整个宿主 FD 表。不修改 gVisor 树内，不新增提供者接口、替换计数或关闭通知。**
 
@@ -50,7 +50,7 @@ Sentry 维护映射资源与确认状态；executor 维护关联和实际 FD。�
 
 当前 root/bind 的 Gofer 装配没有启用 overlayfs_stale_read，沿上游的默认文件一致性假设，不改变挂载选项。该选项处理的是**宿主 overlayfs 只读旧句柄与新句柄内容可能不同**，与 guest 是否存在 overlay 挂载不同。
 
-活连接不执行 checkpoint/restore 或替换 Kernel。未来若引入上述选项、原地换成无关文件的来源或新的设备映射语义，须单独 review 来源适配；当前方案不声称覆盖未接入的语义，也不自行添加 fallback。完整源码依据见[调研证据](../../.tools/handoffs/slow-cases-20261010/state-sync-research.md)。
+活连接不执行 checkpoint/restore 或替换 Kernel。未来若引入上述选项、原地换成无关文件的来源或新的设备映射语义，须单独 review 来源适配；当前方案不声称覆盖未接入的语义，也不自行添加 fallback。
 
 ## FilesUpdated 参数
 
@@ -141,13 +141,13 @@ flowchart LR
     H -->|"已淘汰"| Import["重新交付并确认<br/>然后执行原 mmap"]
 ```
 
-闲置缓存是减少重复交付的性能策略，不是正确性依赖。本轮已定位的主要损耗是活跃来源被逐次交付，常驻关联表本身即可消除；闲置保留对解除后再映射的额外收益尚待测量。代价是 FD 和底层资源的释放可能推迟，数量预算不能代替字节预算。
+闲置缓存是减少重复交付的性能策略，不是正确性依赖。已定位的主要损耗是活跃来源被逐次交付，常驻关联表本身即可消除；闲置保留对解除后再映射的额外收益尚待测量。代价是 FD 和底层资源的释放可能推迟，数量预算不能代替字节预算。
 
 ### 使用现成库管理闲置索引
 
 选用 `github.com/hashicorp/golang-lru/v2/simplelru`，固定 `v2.0.7`。它是没有内部锁、后台任务或 TTL 的同步 LRU，支持淘汰回调、显式 Remove 和 Purge；实现直接复用库，不自写替换算法，不 fork 或复制库源码。[固定版本源码](https://github.com/hashicorp/golang-lru/blob/v2.0.7/simplelru/lru.go)
 
-选择依据是本场景的借出/归还与同步回收接口，不以其他项目的 web-cache 跑分证明本产品最优。已核对 ARC、SIEVE、S3-FIFO、TinyLFU 类库的实现及生命周期成本；[比较证据](../../.tools/handoffs/slow-cases-20261010/cache-library-review.md)。
+选择依据是本场景的借出/归还与同步回收接口，不以其他项目的 web-cache 跑分证明本产品最优。已核对 ARC、SIEVE、S3-FIFO、TinyLFU 类库的实现及生命周期成本。
 
 | 事件 | Table 与库的分工 |
 |---|---|
@@ -163,8 +163,8 @@ flowchart LR
 
 初始 64 只限制可复用的闲置索引，活跃/在途引用不计入。已安排退役、等待批量确认的 FD 仍可能短期存续，确认和最后引用释放后才实际关闭；不把数量上限当成字节预算或即时回收保证。没有 ARC 历史表、多算法运行框架、TTL、准入过滤器或后台缓存维护器。
 
-## 清理与边界
+## 边界
 
-新路径验证后删除 DeliverMappingFd、MappingDelivery 单次槽、逐 mmap 交付/fstat和按 inode 合并实际 FD。别名判断改用独立底层内容身份，必须保留同文件不同权限引用之间的代码失效关联，不仅删除原去重代码。
+映射只有这一条交付路径:没有逐 mmap 的单次 FD 交付、待用槽、逐映射 fstat,也不按 inode 合并实际 FD。DBT 的别名判断使用独立的底层内容身份,同一文件不同权限的引用之间仍保留代码失效关联。
 
-只调整现有 hosted / a64shim 接入。gVisor 树内、LISAFS、systrap ABI、暂停/代码失效策略、W^X、assets-only、普通 UID/512 Worker、真实宿主错误保持既定边界。实施后用 API26/36 的实际 FD 与原测试 ELF 验证；静态方案不等于性能或 baseline 已通过。
+改动只在 hosted / a64shim 接入里。gVisor 树内、LISAFS、systrap ABI、暂停与代码失效策略、W^X、assets 来源、普通 UID 与 512 Worker、真实宿主错误都保持既定边界。

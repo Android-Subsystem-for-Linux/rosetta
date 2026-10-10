@@ -47,7 +47,7 @@ flowchart LR
 
 新增角色实现Role及公开无参Factory，Factory标注AutoService(RoleFactory::class)，SPI元数据由Google处理器生成，不改Service KSP或组件组。RoleFactoryRegistry从APK加载全部Factory，按WorkerLaunch的RoleKey查map并创建Role；seccomp只在Rust执行线程安装，KSP不决定过滤策略。Supervisor仍为唯一FGS，Worker只按需绑定。
 
-整体更新settings/Gradle、Manifest、包/import、AIDL/Parcelable、app/runsc/脚本/测试和所有生成引用；清理旧build输出后冷构建，不保留processes包壳。ci/lint-rules只参与质量检查，不进入产品依赖。
+ci/lint-rules只参与质量检查，不进入产品依赖。
 
 SupervisorService 与无参 open 的 WorkerService 均继承 ComponentService，由它提供 LifecycleOwner 与 lifecycleScope 生命周期根。AMS 创建 KSP 生成的 WorkerService 子类；没有构造器注入或空抽象基类。WorkerLaunch 通过 IntentCompat.getParcelableExtra 按明确类型读取，不保留旧 Parcelable 重载的弃用抑制。
 

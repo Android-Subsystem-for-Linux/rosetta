@@ -1,6 +1,6 @@
 # 上游 syscall 测试接入
 
-[文档目录](../README.md) · [总 review](../architecture/overview.md#api36-能力与测试接入-review) · [内核装配](../runtime/kernel-capabilities.md) · [统一验收](validation.md)
+[文档目录](../README.md) · [内核装配](../runtime/kernel-capabilities.md) · [验收](validation.md)
 
 **原版 arm64 ELF、完整活动子项、每目标 600 秒、最多两个活跃测试 Kernel。缺少夹具必须补齐；真实宿主拒绝与未定位异常保留原始失败。**
 
@@ -33,7 +33,7 @@ flowchart TB
 
 stdout/stderr 分开保存，防止混流打断 GTest 标记。固定 arm64 ELF 明确未链接测试项时，仍执行原入口并单列 `empty_compiled_target`，原 rc=0 不代表相应 x86 能力可用；不使用按目标名称设置的通过名单。原测试在最后一个 body 主动成功退出时，保存启动标记与进程退出结果；前面的子项必须有结束标记，断言失败仍判失败。
 
-## 12 项接入与验收
+## 需要额外前提的目标
 
 | 目标 | 必须完成的前提 / 验收 |
 |---|---|
@@ -65,15 +65,13 @@ flowchart LR
 
 吞吐先区分 DBT 执行、syscall 交接、netstack 与调度等待，再修改相应位置；诊断产物与最终产物分开。采样不向最终产品增加热路径日志、逐调用统计或诊断协议。不能通过增大超时、减小循环次数、修改 ELF、减少子项、关闭已承诺检查或改变 guest CPU 数掩盖失败。
 
-## 实施与冻结
+## 相关文件
 
-| 范围 | 修改 |
+| 文件 | 内容 |
 |---|---|
-| tests/upstream/runner.sh、case_config.py、README.md | 对齐本表前提、隔离/分片、600 秒批次预算、原始 ELF/输入/覆盖指纹与结果汇总 |
-| app/src/androidTest/.../UpstreamHostFixtureTest.kt | App 域原生夹具、一次运行完整阶段、全部子项结果与可靠清理 |
-| [内核装配文件](../runtime/kernel-capabilities.md#实施边界) | root mount、虚拟 cgroup/NIC 与 connect 既有扩展接缝 |
-| 已定位到的 DBT / systrap 适配或普通代码 | 仅按证据修正；任何新增内核/systrap 功能先核实用户态方案并另行 review |
+| `tests/upstream/runner.sh`、`case_config.py` | 布置 rootfs、枚举子项、隔离与分片、600 秒批次预算、结果汇总与 `freeze.json` |
+| `tests/upstream/fetch_build.sh` | 用 Bazel 构建固定 release 的测试件 |
+| `app/src/androidTest/.../UpstreamHostFixtureTest.kt` | App 域里的外部夹具(PTY、UDS、connector、FIFO) |
+| [内核装配](../runtime/kernel-capabilities.md#实施边界) | root mount、虚拟 cgroup/NIC 与 connect 的扩展接缝 |
 
-部署卸载重装。最终冻结 APK/测试 APK/runsc/原 ELF/输入及环境，在同一安装产物上复验全部失败目标后运行完整 255；保留原 231 与上一冻结 240 通过集合逐项零回退要求。历史 APK `5af5e62d…f14116` 的成绩仅作比较，不能记到新产物。
-
-本轮保留 48TiB MapFixed64 不支持、实验 io_uring/nftables 关闭、TTY 不降级及真实宿主错误；原 systrap/LISAFS、assets-only、普通 UID/512 Worker 与既定角色结构保持不变。
+48 TiB `MAP_FIXED` 不支持、实验 io_uring/nftables 关闭、TTY 不降级,这些目标保留真实失败。

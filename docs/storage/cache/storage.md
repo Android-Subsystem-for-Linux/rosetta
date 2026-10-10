@@ -82,6 +82,6 @@ flowchart TB
 | [MAMBO](https://github.com/beehive-lab/mambo/tree/dcdf19a751092c18cccc1e31fea684dfc599c8b8) | 比较 A64 命中路径的指令和依赖链，保留 task/context 与完整现场 |
 | a64dbt 只读参考 | 循环复用已算基址、批量 arena 发布、间接出口与 SP/偏移吸收；独立核对正确性 |
 
-固定源码定位由 [sources.json](../../../.tools/research/cache-review-20261006/sources.json) 和 [a64dbt 只读清单](../../../.tools/research/cache-review-20261006/a64dbt-readonly.json) 提供；原型成绩不能代替 Android 产品验收。
+固定源码定位保存在维护者的调研记录里；原型成绩不能代替 Android 产品验收。
 
 缓存目录与映射关联按[业务边界](../../ipc/replication.md)独立实现，数据库表、磁盘格式与LRU存储策略不改变。pending内容复用已有payload引用，目录保持无FD的元数据；同修订全量快照共享、变化记录只覆盖触及key。不引入公共状态机或资源注册表。

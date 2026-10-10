@@ -1,8 +1,8 @@
-# Android / Linux 宿主兼容框架
+# hostcompat:Android / Linux 宿主兼容
 
-[文档目录](../README.md)
+[文档目录](../README.md) · [gVisor 分支](fork.md) · [openat2](openat2.md)
 
-**gVisor 树内以 `pkg/hostcompat` 统一宿主兼容。上层调用同名 API，平台许可、内核能力和参数范围留在包内；Android 与 Linux 共用经过确认的回退实现。按本稿实施并验收。**
+**gVisor 树内以 `pkg/hostcompat` 统一宿主兼容。上层调用同名 API，平台许可、内核能力和参数范围留在包内；Android 与 Linux 共用经过确认的回退实现。**
 
 ```mermaid
 flowchart TB
@@ -27,7 +27,7 @@ unix.Statx(...)   // → hostcompat.Statx(...)
 unix.Openat2(...) // → hostcompat.Openat2(...)
 ```
 
-需要保留 iovec 地址或 raw 调用形式的位置，使用同签名的 `Syscall`、`RawSyscall`、`Syscall6` 适配。它们只处理本稿列出的兼容 syscall，其他调用原样转交；没有注册表、通用参数对象、动态 interface 分派或全进程拦截。
+需要保留 iovec 地址或 raw 调用形式的位置，使用同签名的 `Syscall`、`RawSyscall`、`Syscall6` 适配。它们只处理本页列出的兼容 syscall，其他调用原样转交；没有注册表、通用参数对象、动态 interface 分派或全进程拦截。
 
 | 入口 / 原调用位置 | 集中处理 | 调用处的目标 diff |
 |---|---|---|
@@ -61,7 +61,7 @@ Go 包装使用 `//go:uintptrescapes` 保持指针实参到调用返回时仍存
 
 Android 版本读取迁移现有已授权的启动 getter，留在 Android 私有文件；Linux 不出现 AndroidApiLevel 空实现。Android 与 Linux 用构建选择实现，不由上层传平台开关。`hostos.KernelVersion` 等上游信息工具按需复用；版本只提供线索，不能替代运行结果、厂商回移能力或平台许可。
 
-同名 API 不等于宣称完整模拟所有新内核功能。Statx 的 FD/字段范围、Openat2 的 resolve/flags 范围、向量 I/O 的零 flags 范围见[语义契约](host.md#回退范围)。membarrier 仅返回真实可用能力，平台原有信号同步仍由执行平台提供。
+同名 API 不等于宣称完整模拟所有新内核功能。Statx 的 FD/字段范围、Openat2 的 resolve/flags 范围、向量 I/O 的零 flags 范围见[回退范围](#回退范围)。membarrier 仅返回真实可用能力，平台原有信号同步仍由执行平台提供。
 
 ```mermaid
 flowchart LR
@@ -86,4 +86,4 @@ FD 属性的有效字段为 mode、nlink、uid/gid、ino、size、blocks/blksize
 
 不以 EPERM/EACCES、只读或 I/O 错误触发功能替代，不用 SIGSYS 模拟，不改 LISAFS/systrap 的协议与共享布局。
 
-Android 门禁依据：[Android10 allowlist](https://android.googlesource.com/platform/bionic/+/android-10.0.0_r1/libc/SECCOMP_WHITELIST_COMMON.TXT)、[Android11 syscall 定义](https://android.googlesource.com/platform/bionic/+/android-11.0.0_r1/libc/SYSCALLS.TXT)。调用接入见本页“调用处”，清理和验证顺序见开发交付流程。
+Android 门禁依据：[Android10 allowlist](https://android.googlesource.com/platform/bionic/+/android-10.0.0_r1/libc/SECCOMP_WHITELIST_COMMON.TXT)、[Android11 syscall 定义](https://android.googlesource.com/platform/bionic/+/android-11.0.0_r1/libc/SYSCALLS.TXT)。调用接入见本页“调用处”。

@@ -47,7 +47,7 @@ sequenceDiagram
     V->>V: 发布完整快照，或清理创建结果
 ```
 
-创建登记期间不能让同容器挂载别名把半成品当作已有文件导入。共享父节点的协调属于低频创建/导入路径；SQL 事务不包住 Gofer RPC。具体锁顺序、目录回滚、FD 所有权与失败结果在钩子 diff 中 review。
+创建登记期间不能让同容器挂载别名把半成品当作已有文件导入。共享父节点的协调属于低频创建/导入路径；SQL 事务不包住 Gofer RPC。具体锁顺序、目录回滚、FD 所有权与失败结果以钩子实现为准。
 
 数据操作不能靠 DB 虚拟成功：真实 create/rename/unlink 失败时保留原错误与已有记录，创建半成品需清理。实际 I/O 与 SQLite 无跨系统事务；恢复检查缺节点/孤立记录，并报告无法完成的清理。
 
@@ -77,4 +77,4 @@ inode 生命周期正确性对标 Samba/fakeroot：确认实际新建时重置�
 - [fakeroot 1.37.1.1 删除通知源码](https://sources.debian.org/src/fakeroot/1.37.1.1-1/libfakeroot.c/)，实际读取 Debian 原始 tarball，固定版本与 SHA256 在调研产物中。
 - [Pseudo 官方说明](https://wiki.yoctoproject.org/wiki/Pseudo_Abort)，官方源码站返回403，本项依据官方文档而非宣称已运行源码验证。
 
-固定源码身份与校验信息保存在独立调研产物 .tools/audits/metadata-inode-20261008/source-audit.json，供核对来源；不进入产品依赖。
+固定源码身份与校验信息保存在维护者的调研记录里，不进入产品依赖。

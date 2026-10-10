@@ -94,4 +94,4 @@ rootfs 与 bind 均无 COW、上层或副本回退。宿主无权 chmod 与无�
 
 宿主管理边界默认限制为应用拥有的节点；确认 OCI readonly、原 Statx 已报告的 immutable/append-only 等限制及原文件引用。不能用真实 chmod/setxattr 试写或临时提升 mode。owner 比较不能证明全部 SELinux/immutable/远端策略；原 StatFS 没有宿主只读标志，目录/symlink 不保证捐赠宿主 FD；已接受不能完整识别宿主只读 bind、SELinux 等限制，不宣称等价模拟宿主 can-chmod。实际数据操作仍保留宿主错误；不为补齐信息改 LISAFS 协议。
 
-新建普通文件的基础宿主 mode 采用0600、目录0700，guest 请求值独立存 DB；真实宿主默认 ACL 可自然继承。具体参数转换与特殊节点纳入创建钩子 review。数据操作和 SQLite 不构成跨系统原子事务；创建登记失败清理新节点，部分成功按实际结果报告。
+新建普通文件的基础宿主 mode 采用0600、目录0700，guest 请求值独立存 DB；真实宿主默认 ACL 可自然继承。具体参数转换与特殊节点见创建钩子的实现。数据操作和 SQLite 不构成跨系统原子事务；创建登记失败清理新节点，部分成功按实际结果报告。

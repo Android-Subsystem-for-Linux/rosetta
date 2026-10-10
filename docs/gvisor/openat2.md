@@ -1,8 +1,8 @@
 # openat2 宿主兼容
 
-[文档目录](../README.md)
+[文档目录](../README.md) · [hostcompat](hostcompat.md)
 
-**Openat2 接入 gVisor 树内的统一 hostcompat 框架，与 Statx 共用平台许可与回退规则。Gofer 只替换一个调用前缀；Android/Linux 共用限定参数的旧接口实现。按统一框架完成定点验证后再运行最终 baseline。**
+**Openat2 接入 gVisor 树内的统一 hostcompat 框架，与 Statx 共用平台许可与回退规则。Gofer 只替换一个调用前缀；Android/Linux 共用限定参数的旧接口实现。**
 
 ## 为什么上游与 API 26 表现不同
 
@@ -61,6 +61,6 @@ flowchart LR
 
 兼容成本随路径深度增长：逐段 openat、必要的属性检查与 close。仅影响上述三类父目录查询，不增加普通 read/write/stat、SQL、RPC 或缓存访问的开销；Linux 支持时保留单次原调用，不支持时使用同一限定回退。单次 `open` 的 `O_NOFOLLOW` 只限制末段，不能保留上游的中间路径约束。
 
-批准后的顺序：统一框架接入与参数/路径/FD 测试 → API26/36 真实 Worker 三类操作及路径深度耗时 → qualityCheck → 单独 gVisor 提交 → 冻结产物、复验回退和 baseline。覆盖中间/末段符号链接、缺失路径、非目录、目录改名竞争与 FD 不增长；保留宿主权限/SELinux 错误，不做 COW 或 SIGSYS 模拟。
+测试覆盖中间/末段符号链接、缺失路径、非目录、目录改名竞争与 FD 不增长；保留宿主权限/SELinux 错误，不做 COW 或 SIGSYS 模拟。
 
 LISAFS 消息/布局/编解码、systrap、memfd、assets 供给与缓存协议保持既有契约。

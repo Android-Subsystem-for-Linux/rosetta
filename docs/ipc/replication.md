@@ -1,6 +1,6 @@
 # 缓存目录与映射关联的同步边界
 
-[文档目录](../README.md) · [总 review](../architecture/overview.md#sigstop--unix-datagram-优化-review) · [实施范围](../development/slow-cases.md#具体修改范围)
+[文档目录](../README.md) · [映射文件](mapping-files.md) · [缓存账本](../storage/cache/ledger.md)
 
 **缓存目录与映射关联分别实现，不引入统一泛型状态机或公共资源注册框架。复用现有 D-Bus 连接、明确类型的方法与标准 FD 所有权方式。**
 
@@ -52,4 +52,4 @@ flowchart TB
 
 ## 具体设计
 
-[映射来源、权限升级、参数及回收](mapping-files.md)；[缓存全量与增量](../storage/cache/ledger.md)；[缓存 FD](../storage/cache/fd.md)。[实施页](../development/slow-cases.md)列出修改、清理、验证和停止点；批准前不实施或运行 baseline。
+[映射来源、权限升级、参数及回收](mapping-files.md)；[缓存全量与增量](../storage/cache/ledger.md)；[缓存 FD](../storage/cache/fd.md)。

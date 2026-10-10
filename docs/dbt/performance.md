@@ -1,45 +1,76 @@
-# DBT 性能目标与优化
+# DBT 性能
 
-[文档目录](../README.md)
+[文档目录](../README.md) · [执行模型](execution.md) · [块翻译](translation.md)
 
-**优化热路径指令与依赖链，缓存只帮助冷译/装载。近原生是特定热核目标，不能扩展为所有程序承诺。**
+目标是让 guest 的热代码接近原生速度。计算与规整访存已基本做到;剩下的差距集中在调用/返回、间接跳转、冷翻译和进程出生。
 
-```mermaid
-flowchart LR
-    Enter["进入循环：计算B+guest基址"] --> Keep["结果保存在寄存器"]
-    Keep --> Use["访存直接复用"]
-    Use --> Back["循环末尾跳回"]
-    Back --> Use
-    Update["guest基址被修改"] --> Mirror["同步更新已保存结果"]
-    Mirror --> Use
-```
+## 当前数字
 
-循环末尾跳回后继续使用已经计算的基址。编译时证明各路径状态一致；无法保持则重新计算，不增加每轮动态判断。
+真机 Redmi 22101317C(Snapdragon 4 Gen 1,Android 14),同一个 a64bench ELF 交替在原生与容器内运行,热态取第 2–4 轮中位数:
 
-| 优化方向 | 目标 |
+| 核 | 原生 ns/次 | 容器 ns/次 | 倍数 |
+|---|---:|---:|---:|
+| cpu_int | 2.51 | 2.51 | 1.00× |
+| sp_dense | 5.01 | 5.03 | 1.00× |
+| rmw_run / rmw_adds / rmw_regoffset | 1.23–1.35 | 1.27–1.36 | 0.98–1.08× |
+| simd_regoffset | 2.52 | 2.58 | 1.02× |
+| ibranch_poly4 | 2.88 | 3.52 | 1.22× |
+| call_tree(fib 递归) | 1.33 | 3.51 | 2.65× |
+| call_chain(8 层调用链) | 7.52 | 21.57 | 2.87× |
+| callret(空函数调用) | 1.01 | 3.02 | 3.00× |
+| ibranch_mono | 0.75 | 2.18 | 2.90× |
+| cold_blocks 首轮(每块) | — | 13.4 µs | — |
+
+系统维度(a64bench 默认套件,同一台设备,debug APK):
+
+| 项目 | 原生 | 容器 |
+|---|---:|---:|
+| getpid 往返 | 0.13 µs | 2.8 µs |
+| 256 MiB 首次触页 ×3 | 0.34 s | 1.4–1.7 s |
+| fork,命中空闲 stub(p50) | 4.4 ms | 7.6–8.6 ms |
+| fork,需要新 Worker 出生 | — | debug 包约 720 ms,release 包约 335 ms |
+
+callret、ibranch_mono 这类核每次迭代只有一两条有效指令,倍数反映的是出口的固定开销;真实程序里调用之间夹着更多工作,差距会被摊薄。
+
+## 已完成的优化
+
+| 优化 | 效果 |
 |---|---|
-| 基址/硬件寻址 | 循环复用、SP/偏移吸收、硬件寻址合并 |
-| 出口/调用返回 | 减少间接慢入口；调用端准备返回入口，返回端复用 |
-| 现场存取 | 减少不必要寄存器保存/恢复，保持完整可观察现场 |
-| 冷译/装载 | 初始至少16条源码指令准入，按release测量导入/编译净收益 |
-| 生命周期 | 原stub池减少AMS/ART/原生引导次数，具体 [executor复用](../workers/executor-pool.md) |
+| 基址钉住、硬件寻址吸收偏移、SP 直接映射 | 计算与规整访存 ≈1.0× |
+| 调用/返回配对(宿主 `bl`/`ret` + 分支缓存返回表) | call_chain 11.5× → 2.9×,call_tree 3.5× → 2.7× |
+| 间接跳转目标表(256 项直接映射,取代每线程 4 项提示) | ibranch_mono 3.9× → 2.9× |
+| 延迟直连(目标发布后 `nop`→`b`) | 目标晚于前驱发布时,热链不再经过跳转表 |
+| 自循环展开、回边复用基址 | 循环内地址计算移出回边 |
 
-源码失效后下一次入场清除旧返回提示。a64dbt只读参考，独立核对正确性；不得以汇编优化破坏task/context、异常回译、独占语义或轮询出口。
+## 剩余差距
 
-```mermaid
-flowchart LR
-    PC["动态目标 PC"] --> Hint{"本 task 的四个入口提示命中？"}
-    Hint -->|是| Run["执行 canonical 入口"]
-    Hint -->|否| Radix["原 radix 跳转表"]
-    Radix -->|已有入口| Fill["轮换一个 task 私有提示槽"]
-    Fill --> Run
-    Radix -->|尚未编译| Compile["原冷编译 / 导入入口"]
-    Compile --> Run
-    Reset["context 重新领取 / 执行代号变化"] --> Clear["清空提示与替换位置"]
-```
+| 位置 | 原因 | 可能的方向 |
+|---|---|---|
+| 调用/返回 | 每次调用要写返回槽并经过调用桩;返回要查表比较 | 把返回槽写入与调用桩合并;热返回的比较序列再缩短 |
+| 单目标间接跳转 | 每次都查目标表 | 出口内联一个最近目标的比较 |
+| 块入口轮询 | 每个块入口一次 `ldr` + `cbz` | 对已经直连的热链进一步省略中间轮询(受 1024 条指令上限约束) |
+| 冷翻译 | 每块约 13 µs | 缩短解码与重命名路径;缓存命中率 |
+| Worker 出生 | 新地址空间需要一个 AMS 进程 | 进程内初始化(ART、Go/Rust 运行时、线程)的成本 |
 
-radix 已找到的热入口也补回 task 提示，避免 context 重新领取后一直重复查表。补填只保存 PC 与当前执行闸保护的原生入口；零 PC 仍可合法命中，未准备的调用返回入口保留原判断。替换位置与临时寄存器保存槽仅属 a64shim 私有状态，上游 ThreadContext、systrap 消息和 Binder/D-Bus 接口不变。
+## 慢测试的归因
 
-分别比较计算、规整访存、指针追逐、动态分支、冷译/装载、syscall。简单热态计算/规整访存初始目标≤1.15×native，cache off/on稳态差异目标≤3%；与native/Stalker/MAMBO用同一arm64工作量。Box64的x64工作量需另获授权。
+上游 baseline 里耗时最长的目标大多不是被 DBT 热代码拖慢:
 
-性能证据区分首次出生、命中stub池、映射/失效、退出回收；资源报告包括线程、总PSS、memfd与FD引用回收。结果绑定同一APK/ELF、设备与参数，失败不能由另一轮成绩替代。[a64bench](../../tests/bench/a64bench/README.md)
+| 目标 | 耗时 | 主要成本 |
+|---|---:|---|
+| socket_inet_loopback_isolated | 520–560 s | 166 个子项各开一个容器(每个约 1.2 s);TCP TIME_WAIT/FIN_WAIT2 等计时器等待约 350 s |
+| socket_unix_dgram_local | 约 420 s | FragmentedSendMsg/RecvMsg 每项上千次 mmap 与首次触页 |
+| sigstop | 约 350 s | SIGCONTAbortsSIGSTOP:100 个线程并发 fork 共 1000 次,几乎每次都要出生新 Worker |
+| socket_unix_pair | 约 325 s | SendCredsRacesWithPeerReap:5000 次 fork + 回收 |
+| proc | 约 205 s | VerifyTaskChildrenNeverReportsZeroTID:2048 次 fork |
+
+baseline 使用 debug APK。debuggable 应用的 ART 不使用 AOT 代码,每个 Worker 出生要多花一倍时间,所以 fork 与启动密集的目标在 release 包上会明显更快。
+
+## 测量方法
+
+- 原生与容器运行同一个 ELF、同一组参数,轮次交替,记录 APK、ELF、runsc 的 SHA-256 与设备信息:`tests/bench/a64bench/run_device.py`。
+- 每个核跑四轮,首轮单列,热态取后三轮中位数;核的校验值必须一致,`compare_dbt.py` 拒绝不完整或不一致的记录。
+- 模拟器只用于正确性,不能证明真机 cycles。
+- 静态指令数减少不等于耗时同比减少,每项优化都要在真机上做同输入 A/B。
+
+工具用法见 [a64bench](../../tests/bench/a64bench/README.md)。

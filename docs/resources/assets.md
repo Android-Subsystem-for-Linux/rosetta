@@ -98,4 +98,4 @@ sequenceDiagram
 
 产品assets API与standalone embed分别验证；embed成绩不替代APK环境。检查原树/只读/退出回收、只读rootfs、冲突和加载失败，以及无直接后端调用/宿主载荷复制。供给验证不授权新增x64工作量。
 
-旧应用数据通过卸载重装移除，无目录迁移/扫描/启动清理。全部旧解包/目录输入/宿主bind实现的删除范围见[清理](../development/delivery.md#清理检查)。
+旧应用数据通过卸载重装移除，无目录迁移/扫描/启动清理。

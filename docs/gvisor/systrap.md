@@ -1,46 +1,54 @@
-# systrap 接入约束与审计
+# systrap 副本
 
-[文档目录](../README.md)
+[文档目录](../README.md) · [gVisor 分支](fork.md) · [DBT 执行模型](../dbt/execution.md)
 
-**在AMS创建的Worker原生线程中复刻上游执行环境；消息、寄存器、Context、队列、futex与dispatcher保持原协议。**
+Sentry 使用的 systrap 平台不是直接引用子模块里的包,而是 `core/pkg/sentry/platform/systrap` 下的一份 arm64 副本。保留副本是为了能在 hosted 接缝上定制,同时让其余部分逐字跟随上游:消息、寄存器布局、context queue、futex 序号、调度与快速路径控制器都是上游代码。
 
-```mermaid
-flowchart LR
-    K["gVisor sentry"] --> O["上游systrap布局 / 调度"]
-    O --> H["必要AMS宿主接缝"]
-    H --> E["Worker / executor / a64shim"]
-    E --> O
-    E --> Filter["执行线程自行安装附加seccomp"]
+## 为什么需要接缝
+
+上游 systrap 的 stub 是 Sentry 用 ptrace clone 出来的子进程。Android 上 guest 指令只能在 AMS 管理的 Worker 进程里执行,两者有六处结构差异,全部集中在 `stubhost_arm64.go`,上游文件里只留 `if s.host != nil` 分支:
+
+| 差异 | 上游 stub | executor Worker |
+|---|---|---|
+| 出生 | clone 一个 stub 进程 | Supervisor 分配一个 executor;空闲实例留在本平台的池里,最多 4 个 |
+| 线程 | ptrace 创建 sysmsg 线程 | 经 attachment 请求 executor 创建原生线程 |
+| stub syscall | ptrace 注入 | 原 syscall 消息 + futex,由 executor 的 syscall 线程执行 |
+| 映射 | 直接 mmap Sentry 的 FD | 文件 FD 先经 FilesUpdated 交付并确认,再提交原 mmap,见 [映射文件](../ipc/mapping-files.md) |
+| 中断 | Sentry 直接 tgkill | 两边没有父子关系,PID 可能被复用,由 executor 代发 tgkill,见 [ExecutorControl](../ipc/executor-control.md) |
+| 存活与回收 | wait4 | 会话断开即判定死亡;Release 后先回收映射资源,再放回空闲池 |
+
+此外有两处参数调整,同样只在 hosted 构造函数里:
+
+- `deepSleepTimeout` 设为 200 µs(上游原生 stub 是 20 µs),覆盖 DBT 往返里多出的入口检查与现场交接,让上游的自适应轮询有时间命中。
+- 关闭 syscall patching;地址空间上限取 executor 承诺的窗口容量。
+
+## 审计
+
+```sh
+tools/systrap-sync.sh diff
 ```
 
-| 范围 | 目标边界 |
-|---|---|
-| 消息 / Context / 寄存器 / 队列 | 原上游布局，与arm64 handler核对；无替代协议 |
-| 出生 / 线程 / 死亡 | Kotlin统一Worker管理，角色原生线程和必要hosted接缝 |
-| memfd | 原memutil/pgalloc语义；无产品后端选择、普通文件降级或探测钩子 |
-| stub复用 | 原unmap/context引用与available语义，固定所属sentry/platform，idle上限4 |
-| 调度快速路径 | Sentry允许原有自适应控制器选择轮询/休眠；hosted DBT有界等待200µs，原生stub构造保留原20µs。单CPU仍关闭快速路径，空闲按原监视机制休眠；不改变线程数量、消息或布局 |
-| 映射FD | hosted按现有File/DataFD登记资源，必要时确认关联；稳定命中本地表，原mmap参数与futex次序；[详细契约](../ipc/mapping-files.md) |
-| 中断 | 执行进程代办原tgkill参数/errno，PID不成为管理权限 |
-| DBT一致性 | 执行端页保护、局部复核、范围失效；无内核/MM通知或写入协调 |
-| 附加过滤 | runtime::sys负责a64-exec线程过滤；不改上游stub过滤、SIGSYS虚拟化或共享布局 |
-| 功能扩展 | 先核对用户态方案，必要内核/systrap扩展须另获明确授权 |
+把子模块当前提交的上游 systrap 目录(导入路径改写为副本的模块路径)与副本做 diff。正常情况下只看到:
 
-普通应用UID只改变进程权限条件，不能把gVisor原生stub的过滤直接装到有Rust翻译/ART的整个Worker。guest SVC继续由DBT交给gVisor，附加seccomp不承担syscall虚拟化。
+- `stubhost_arm64.go` 整个文件;
+- 上游文件里的 `s.host != nil` / `t.host != nil` 分支、`trackSharedRegion` 调用与 `hostSignal`;
+- 导入行因 gofmt 排序产生的位置移动;
+- 副本自带的 ABI 测试(`*_abi_test.go`、`sysmsg/abi_test.go`)与 `testutil`。
 
-```mermaid
-flowchart LR
-    U["固定上游源码"] --> ABI["布局 / 寄存器 / 队列 / futex"]
-    R["实际交付源码"] --> ABI
-    ABI --> D["逐项diff<br/>必要AMS接缝 / 元数据钩子 / 独立Android兼容"]
-    D --> P["原协议定点 / 真实OCI"]
-    P --> V["绑定确切源码与产物的验收证据"]
+出现其他偏离就是越界修改,应当移回 a64shim 或接缝文件。sighandler 二进制(`sysmsg/sighandler.built-in.arm64.bin`)必须与上游逐字节一致。
+
+## 升级
+
+```sh
+tools/systrap-sync.sh merge <旧合并点> <新合并点>
 ```
 
-核对上游与交付的systrap树、Release/unmap、context最后引用、池关闭、FD次序、死亡唤醒和线程启动闸。bug优先隔离在a64shim；复用不增加共享字段、reset RPC、业务ACK或写入协调。
+逐文件把上游 OLD→NEW 的变化三方合并进副本;冲突以标记形式留在文件里并以非零退出码报告,上游新增或删除的文件会单独列出。完整流程见 [gVisor 分支](fork.md#升级到新的-release)。
 
-清理仅撤销专属memfd降级接入及其生成物，不回退必要AMS/DBT接入、树外binfmt/元数据钩子或独立statx/membarrier/hostfd兼容（按统一hostcompat框架收口）。上游pgalloc/memutil通用能力保留；不能把上游DiskBackedFile选项当作本产品补丁删除。
+## 规则
 
-gVisor接入最小、单独提交；LISAFS消息/布局/编解码/协商与所选上游一致。源码diff与执行结果保存在独立审计产物，不将源码快照和阶段日记放入目标文档。
-
-文件关联回收的区间记录只读取既有hosted mmap/munmap结果，维护FD引用使用量，不驱动源码失效、guest写入协调或原调度。不向gVisor文件提供者新增接口或通知；对象引用只稳定身份，实际FD由冷路径dup固定。来源复用限定在映射页列明的提供者和一致性条件。
+- 消息、寄存器、Context、队列、futex 与映射顺序保持上游;不自建替代协议。
+- bug 优先在 a64shim 里隔离修复;只有 executor 无法复刻的行为才进入接缝。
+- 不新增内核通知、systrap 写入协调、共享字段或重置 RPC。DBT 的代码一致性由执行端自己承担,见 [源码一致性](../dbt/consistency.md)。
+- 需要扩展 systrap 功能时,先确认能否在用户态(a64shim)实现;仍然必要的,先提出方案与依据,经同意再改。
+- 附加 seccomp 只装在 `a64-exec-*` 线程上,不改上游 stub 的过滤与 SIGSYS 处理,见 [安全模型](../architecture/security.md)。

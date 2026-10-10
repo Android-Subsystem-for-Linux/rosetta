@@ -1,46 +1,63 @@
-# DBT 执行与调度
+# DBT 执行模型
 
-[文档目录](../README.md)
+[文档目录](../README.md) · [块翻译](translation.md) · [源码一致性](consistency.md) · [性能](performance.md)
 
-**Worker/executor执行线程直接运行或翻译；缓存后台只减少冷翻译。仅执行线程按性能优先策略安装附加seccomp。**
+executor 进程里的 a64shim 扮演上游 systrap 的 stub:Sentry 照常通过 sysmsg 与 context queue 派发 guest 线程,a64shim 的原生线程取到 context 后翻译并执行 guest 的 arm64 代码,遇到 syscall、缺页或信号再把 context 交回 Sentry。guest 是 arm64、宿主也是 arm64,所以绝大多数指令原样发射,DBT 只处理三件必须虚拟化的事。
 
-```mermaid
-flowchart TB
-    Task["guest task"] --> Ready{"本地代码已准备？"}
-    Ready -->|"是"| Run["直接执行 / 链接"]
-    Ready -->|"否"| Compile["本地纯Rust翻译"]
-    Compile --> Arena["本地W^X代码发布"]
-    Arena --> Run
-    Compile -.-> Cache["原生后台缓存线程<br/>合批 / 预取 / 解码"]
-    Cache <-->|"已有D-Bus"| S["sentry"]
-    Cache --> Prepared["后台准备发射物"]
-    Prepared --> Arena
-```
+## 三项虚拟化
 
-执行端try_lock失败即按miss编译，不等RPC、索引写者、读取或落盘。缓存线程有工作才唤醒；默认RPC超时100ms，Store合批最多4ms，Load优先。准入、包格式与并发见 [缓存存储](../storage/cache/storage.md)。
+| 项目 | 为什么必须 | 做法 |
+|---|---|---|
+| 地址 | executor 进程里同时住着 ART、Binder 与 Rust 运行时,guest 地址空间不能直接占用宿主地址 | 每个 executor 预留一段宿主窗口,基址为 B。guest 寄存器始终保存逻辑地址 G,访存时由 DBT 把基址寄存器换成 B+G。硬件 SP 保存窗口内的实际地址,故障回译时减去 B |
+| TPIDR_EL0 | 硬件 TLS 寄存器属于宿主(bionic 与 Go 运行时都依赖它) | `mrs/msr tpidr_el0` 改写为读写线程私有现场里的 guest TLS 值 |
+| syscall | guest 的 `svc` 必须交给 gVisor,不能落到宿主内核 | `svc` 结束当前块,把完整现场写回 sysmsg,按上游协议交给 Sentry |
+
+除此之外,DBT 不做逐访存范围检查,也不改写 guest 可见的指针,做法与 Box64 一致。窗口两侧留有保护带,guest 越界访存在那里变成 SIGSEGV,再由信号处理回译成 guest 故障。
+
+## 执行线程与 context
 
 ```mermaid
 sequenceDiagram
-    participant T as guest task
-    participant E as executor原生线程
-    participant Q as 原systrap共享队列
-    participant K as gVisor dispatcher
-    T->>E: 完整guest现场
-    E->>E: 普通指令 / 热链
-    E->>Q: syscall / 故障 / 调度交接
-    Q->>K: 原消息、寄存器与futex
-    K-->>Q: 原结果与恢复请求
-    Q-->>E: 恢复context或迁移task
+    participant K as Sentry dispatcher
+    participant Q as 上游 context queue
+    participant E as a64-exec 线程
+    K->>Q: 放入 guest context
+    E->>Q: 领取(futex 唤醒)
+    E->>E: 载入 GPR / Q / NZCV / FPCR / TLS
+    loop 热执行
+        E->>E: 已翻译块之间直连或查表跳转
+    end
+    E->>Q: syscall / 故障 / 调度交接,写回完整现场
+    Q->>K: 上游消息与 futex
 ```
 
-task与原生线程解绑；完整GPR/Q/NZCV/TLS和逻辑PC/SP/LR/故障地址保持透明。TPIDR_EL0与宿主TLS留给ART/Go；硬件SP使用窗口实际地址，访存为B+guest逻辑地址，不新增逐访存范围校验。
+guest 线程与原生线程解绑:同一个 context 下次可能被另一个 a64-exec 线程领取。GPR、Q 寄存器、NZCV、FPCR/FPSR、TLS 与逻辑 PC/SP/LR 在交接时完整写回,Sentry 看到的现场与上游 stub 一致。
 
-| 原生边界 | 约束 |
+执行线程的私有状态在 `EngineTlb`(`a64shim/src/abi/engine.rs`):翻译代码里 x28 常驻其地址,前 4 KiB 内的字段用一条带立即数偏移的 `ldr/str` 就能访问。guest 自己的 x16、x17、x28 在块内被重命名到其他寄存器或私有保存槽,见 [块翻译](translation.md#引擎寄存器)。
+
+## 代码缓存
+
+```mermaid
+flowchart TB
+    Miss["入口 miss"] --> Local["本地纯 Rust 翻译"]
+    Local --> Publish["W^X 发布 / I-cache 同步"]
+    Publish --> Run["执行 / 直连"]
+    Miss -.-> Cache["后台缓存线程<br/>按 group 预取已有包"]
+    Cache <-->|"D-Bus Load/Store"| S["sentry 缓存"]
+    Cache --> Publish
+```
+
+- 进程级代码区(`arena`)按两级 radix 跳转表索引 guest PC → 宿主入口,入口只有在完整的故障回译索引就绪、指令缓存同步之后才开放。
+- 执行线程从不等待缓存:`try_lock` 失败或 RPC 未返回就当 miss,本地编译。
+- 后台缓存线程有工作才唤醒;默认 RPC 超时 100 ms,Store 合批最多 4 ms,Load 优先。缓存包格式、准入和回收见 [缓存存储](../storage/cache/storage.md)。
+- 同一 executor 被复用时,旧映射、源码页索引、generation 与分支缓存按 [空闲 stub](../workers/executor-pool.md) 的规则清理。
+
+## 原生边界
+
+| 边界 | 约束 |
 |---|---|
-| Rust | 单crate；isa/translate禁unsafe；原生效果集中arena::mem、abi::shm、runtime::{asm,signal,sys} |
-| 原生 API | 基础Linux/Android调用复用libc；NDK能力优先ndk 0.9，其次ndk-sys 0.6；已有声明不重生成，确实缺失才扩展现有bindgen |
-| 绑定/日志 | UniFFI/gomobile；android_logger 0.14 + log 0.4，进程logger初始化一次 |
-| 执行契约 | 原systrap；目标ISA/HWCAP、PIC/重定位、独占语义、异常恢复 |
-| 复用 | 同容器旧映射/FD/JIT/返回提示与现场按 [原地址空间释放](../workers/executor-pool.md) 清理 |
-
-安全边界采用[普通应用UID与执行线程seccomp](../architecture/security.md)，接受隔离下降，功能与性能优先；guest syscall仍走gVisor。gVisor补丁最小、分别提交，binfmt/xattr在树外；不新增内核/MM通知、写入协调或替代协议。
+| unsafe | `isa`、`translate` 禁止 unsafe;原生效果集中在 `arena::mem`、`abi::shm`、`runtime::{asm,signal,sys}` |
+| 宿主 API | 基础调用复用 libc/rustix;NDK 能力优先 ndk 0.9,其次 ndk-sys 0.6;确实缺失的声明才扩展现有 bindgen |
+| 绑定与日志 | 对 Kotlin 的接口由 UniFFI 生成;android_logger + log,进程内初始化一次 |
+| 执行线程过滤 | 只有 `a64-exec-*` 线程安装附加 seccomp,见 [安全模型](../architecture/security.md) |
+| 协议 | sysmsg、context queue、futex 与寄存器布局保持上游;Tgkill、映射文件交付和缓存账本走 [ExecutorControl](../ipc/executor-control.md) |

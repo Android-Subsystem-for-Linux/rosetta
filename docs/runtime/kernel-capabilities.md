@@ -1,6 +1,6 @@
 # 容器内核装配
 
-[文档目录](../README.md) · [总 review](../architecture/overview.md#api36-能力与测试接入-review) · [上游测试接入](../development/upstream-tests.md)
+[文档目录](../README.md) · [上游测试接入](../development/upstream-tests.md)
 
 **Sentry 使用上游 VFS、cgroupfs、netstack 和 host TTY；Worker、普通应用 UID、systrap/LISAFS 与资源来源保持既定契约。**
 
@@ -52,7 +52,7 @@ OCI `type: cgroup`、`destination: /sys/fs/cgroup` 提供 v1 视图；现有 cgr
 |---|---|
 | OCI annotation `dev.rosetta.network.extra-nics` | 非负整数；缺省为 0 |
 | 值为 N | 在初始 guest network namespace 创建 eth0…eth(N-1) |
-| 本轮需要额外网卡的测试 | 设置为 5，提供 eth0…eth4；sequence 最多同时需要 eth1…eth4 |
+| 需要额外网卡的测试 | 设置为 5，提供 eth0…eth4；sequence 最多同时需要 eth1…eth4 |
 
 网卡由原 netstack 的 NIC/link endpoint API 在 Sentry 内创建，不使用 Android 真实网卡、宿主 TUN、root 或额外服务。额外接口不配置外部地址/路由；lo 的 IPv4/IPv6 地址、路由和正常收发保持原行为。绑定到额外接口的 socket 不应收到经 lo 到达的数据。
 
@@ -81,7 +81,7 @@ PTY 经原 FD 导入路径进入 guest，不经过 CLI 文本流或 gRPC stdin �
 | core/pkg/sentry/boot/rootfs.go | 复用上游空 namespace 根与 Gofer 正式根连接方式 |
 | core/pkg/sentry/boot/filesystems.go、mounts.go、container.go、kernel.go | cgroup v1 内部登记、guest 挂载、Stage/Start/Exec 成员关系与现有资源配置 |
 | core/pkg/sentry/boot/network.go、kernel.go | 额外虚拟网卡配置、初始 namespace 与新建 namespace 的区别 |
-| core/pkg/roles/sentry/server_android_arm64.go、pkg/sentry/platform/systrap/stubhost_arm64.go | 允许既有自适应快速路径，hosted DBT使用200µs有界等待；[调度契约](../dbt/systrap.md) |
+| core/pkg/roles/sentry/server_android_arm64.go、pkg/sentry/platform/systrap/stubhost_arm64.go | 允许既有自适应快速路径，hosted DBT使用200µs有界等待；[调度契约](../gvisor/systrap.md) |
 | third_party/gvisor/pkg/sentry/fsimpl/gofer/inode_impl.go | connect 复用已有可选 HostOwner 钩子；nil 原逻辑 |
 | workers/.../SupervisorCoordinator.kt | start/exec 转发结束后归还本层 stdio FD 副本，所有版本共用 |
 | 对应现有 Go / Android 定点测试 | 根计数、controller/成员、虚拟 NIC 和真实 PTY FD |
