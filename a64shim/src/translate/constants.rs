@@ -34,9 +34,7 @@ pub(super) fn transfer(mut facts: Facts, instruction: &Decoded) -> Facts {
         Action::Branch(branch) => {
             if matches!(
                 branch,
-                Branch::Direct { link: true, .. }
-                    | Branch::Indirect { link: true, .. }
-                    | Branch::Authenticated { link: true, .. }
+                Branch::Direct { link: true, .. } | Branch::Indirect { link: true, .. }
             ) {
                 set(
                     &mut facts,

@@ -149,13 +149,6 @@ pub enum Branch {
         link: bool,
         returning: bool,
     },
-    Authenticated {
-        reg: Reg,
-        modifier: Option<Base>,
-        key_b: bool,
-        link: bool,
-        returning: bool,
-    },
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,9 +243,7 @@ impl Decoded {
             Action::Branch(branch) => {
                 if matches!(
                     branch,
-                    Branch::Direct { link: true, .. }
-                        | Branch::Indirect { link: true, .. }
-                        | Branch::Authenticated { link: true, .. }
+                    Branch::Direct { link: true, .. } | Branch::Indirect { link: true, .. }
                 ) {
                     writes.insert(Reg::LR);
                 }
@@ -473,11 +464,9 @@ pub fn decode(word: u32, pc: u64) -> Decoded {
     }
     result.action = classify(word, pc, &instruction, result.touches, result.touches_sp);
     match result.action {
-        Action::Branch(
-            Branch::Direct { link: true, .. }
-            | Branch::Indirect { link: true, .. }
-            | Branch::Authenticated { link: true, .. },
-        ) => result.touches.insert(Reg::LR),
+        Action::Branch(Branch::Direct { link: true, .. } | Branch::Indirect { link: true, .. }) => {
+            result.touches.insert(Reg::LR)
+        }
         Action::ImplicitStack => {
             result.touches.insert(Reg::LR);
             result.touches_sp = true;
@@ -585,44 +574,6 @@ fn classify(word: u32, pc: u64, instruction: &Instruction, touches: RegSet, sp: 
             reg: reg(word >> 5),
             link: word & 0x0020_0000 != 0,
             returning: word & 0x0040_0000 != 0,
-        });
-    }
-    if matches!(
-        instruction.opcode,
-        Opcode::BRAA
-            | Opcode::BRAAZ
-            | Opcode::BRAB
-            | Opcode::BRABZ
-            | Opcode::BLRAA
-            | Opcode::BLRAAZ
-            | Opcode::BLRAB
-            | Opcode::BLRABZ
-            | Opcode::RETAA
-            | Opcode::RETAB
-    ) {
-        let returning = matches!(instruction.opcode, Opcode::RETAA | Opcode::RETAB);
-        let zero = matches!(
-            instruction.opcode,
-            Opcode::BRAAZ | Opcode::BRABZ | Opcode::BLRAAZ | Opcode::BLRABZ
-        );
-        return Action::Branch(Branch::Authenticated {
-            reg: if returning { Reg::LR } else { reg(word >> 5) },
-            modifier: if returning {
-                Some(Base::Sp)
-            } else if zero {
-                None
-            } else {
-                Some(Base::decode(word & 31))
-            },
-            key_b: matches!(
-                instruction.opcode,
-                Opcode::BRAB | Opcode::BRABZ | Opcode::BLRAB | Opcode::BLRABZ | Opcode::RETAB
-            ),
-            link: matches!(
-                instruction.opcode,
-                Opcode::BLRAA | Opcode::BLRAAZ | Opcode::BLRAB | Opcode::BLRABZ
-            ),
-            returning,
         });
     }
     if word & !0x001f_ffe0 == 0xd400_0001 {

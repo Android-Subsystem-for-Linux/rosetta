@@ -231,22 +231,6 @@ impl Encoder {
         let m = rm.index();
         dynasm!(self.code; .arch aarch64; add X(d), X(n), X(m), lsl shift);
     }
-    pub fn authenticate(&mut self, rd: Reg, modifier: Option<Reg>, key_b: bool) {
-        let d = rd.index();
-        match (modifier, key_b) {
-            (Some(r), false) => {
-                let n = r.index();
-                dynasm!(self.code; .arch aarch64; autia X(d), XSP(n));
-            }
-            (Some(r), true) => {
-                let n = r.index();
-                dynasm!(self.code; .arch aarch64; autib X(d), XSP(n));
-            }
-            (None, false) => dynasm!(self.code; .arch aarch64; autiza X(d)),
-            (None, true) => dynasm!(self.code; .arch aarch64; autizb X(d)),
-        }
-    }
-
     pub fn add_immediate(&mut self, rd: Base, rn: Base, value: u32) {
         let d = rd.index();
         let n = rn.index();

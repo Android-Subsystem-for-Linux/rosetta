@@ -1488,31 +1488,13 @@ impl Compiler {
         self.code.bind(stub);
     }
 
-    fn indirect(
-        &mut self,
-        reg: Reg,
-        link: bool,
-        next_pc: GuestPc,
-        returning: bool,
-        auth: Option<(Option<Base>, bool)>,
-    ) {
-        // 无 link、无认证的出口把目标留在 guest 寄存器(deferred);其余
-        // 形式把目标写入 requested_pc,LR 改写或认证后仍可取回。
-        let deferred = !link && auth.is_none();
+    fn indirect(&mut self, reg: Reg, link: bool, next_pc: GuestPc, returning: bool) {
+        // 无 link 的出口把目标留在 guest 寄存器(deferred);BLR 把目标写入
+        // requested_pc,LR 改写后仍可取回。guest 不暴露 PAuth,带认证的
+        // 分支在解码时已拒绝。
+        let deferred = !link;
         if !deferred {
             self.code.mov(Reg::X17, self.aliases.reg(reg));
-        }
-        if let Some((modifier, key_b)) = auth {
-            let modifier = modifier.map(|base| {
-                match self.base(base) {
-                    Base::Gpr(reg) => self.code.mov(Reg::X16, reg),
-                    Base::Sp => self.code.add_immediate(Base::Gpr(Reg::X16), Base::Sp, 0),
-                };
-                Reg::X16
-            });
-            self.code.authenticate(Reg::X17, modifier, key_b);
-        }
-        if !deferred {
             self.code
                 .store64(Reg::X17, Base::Gpr(ANCHOR), tlb::REQUESTED_PC);
         }
@@ -1531,31 +1513,27 @@ impl Compiler {
         };
         if link {
             self.enter_call(next_pc);
-            if auth.is_none() {
-                // 调用桩:guest LR 尚未写入,借 x30 保存目标完成查表。
-                self.code
-                    .load64(Reg::LR, Base::Gpr(ANCHOR), tlb::REQUESTED_PC);
-                self.branch_slot(Reg::LR, page);
-                self.code.load_pair64(Reg::X16, Reg::X17, Reg::X16, 0);
-                self.code.xor(Reg::X16, Reg::X16, Reg::LR);
-                let hit = self.code.label();
-                self.code.zero(Reg::X16, true, false, hit);
-                self.guest_constant(Reg::LR, next_pc.0);
-                self.code.branch(slow);
-                self.code.bind(hit);
-                self.guest_constant(Reg::LR, next_pc.0);
-                self.code.branch_register(Reg::X17);
-            } else {
-                self.code.mov(Reg::LR, Reg::X17);
-            }
-        } else if deferred && !ENGINE_REGS.contains(&reg) {
+            // 调用桩:guest LR 尚未写入,借 x30 保存目标完成查表。
+            self.code
+                .load64(Reg::LR, Base::Gpr(ANCHOR), tlb::REQUESTED_PC);
+            self.branch_slot(Reg::LR, page);
+            self.code.load_pair64(Reg::X16, Reg::X17, Reg::X16, 0);
+            self.code.xor(Reg::X16, Reg::X16, Reg::LR);
+            let hit = self.code.label();
+            self.code.zero(Reg::X16, true, false, hit);
+            self.guest_constant(Reg::LR, next_pc.0);
+            self.code.branch(slow);
+            self.code.bind(hit);
+            self.guest_constant(Reg::LR, next_pc.0);
+            self.code.branch_register(Reg::X17);
+        } else if !ENGINE_REGS.contains(&reg) {
             // 目标仍在 guest 寄存器:直接映射表一次比较。EOR/CBNZ 不改 NZCV。
             self.branch_slot(reg, page);
             self.code.load_pair64(Reg::X16, Reg::X17, Reg::X16, 0);
             self.code.xor(Reg::X16, Reg::X16, reg);
             self.code.zero(Reg::X16, true, true, slow);
             self.leave_to(Reg::X17, returning);
-        } else if deferred {
+        } else {
             // guest x16/x17/x28 在保存槽:先比较 PC,命中后重新定位入口。
             self.indirect_target(reg, true);
             self.branch_slot(Reg::X17, page);
@@ -1722,14 +1700,7 @@ impl Compiler {
                 reg,
                 link,
                 returning,
-            } => self.indirect(reg, link, next, returning, None),
-            Branch::Authenticated {
-                reg,
-                modifier,
-                key_b,
-                link,
-                returning,
-            } => self.indirect(reg, link, next, returning, Some((modifier, key_b))),
+            } => self.indirect(reg, link, next, returning),
         }
     }
     fn pool(&mut self) {
@@ -2235,7 +2206,11 @@ mod tests {
             geometry(),
         )
         .unwrap();
-        assert!(call.code.iter().any(|word| word & 0xfc00_0000 == 0x9400_0000));
+        assert!(
+            call.code
+                .iter()
+                .any(|word| word & 0xfc00_0000 == 0x9400_0000)
+        );
         // guest LR 在调用桩里改为逻辑返回地址,而不是宿主落点。
         assert!(call.code.contains(&0xaa1103fe)); // mov x30, x17
         // RET x30 的快路径与慢路径都以宿主 RET 离开,不用 BR。
