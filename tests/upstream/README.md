@@ -1,6 +1,6 @@
 # arm64 系统调用基线
 
-使用 gVisor `release-20260921.0`（`26f3455a4cb9a377354c33aeac049080a077c79c`）的原版 syscall ELF。Bazel 只构建测试件；Android 产品沿用 Gradle/Rust/Go。当前验收 API36、4 KiB、Jobs2、每目标 600 秒。
+使用 gVisor `release-20261005.0`（`97e8e896904cb364319cd9758241d3f0bd27a6f4`，与 `third_party/gvisor` 的上游基线同一 release）的原版 syscall ELF，共 256 个目标。Bazel 只构建测试件；Android 产品沿用 Gradle/Rust/Go。当前验收 API36、4 KiB、Jobs2、每目标 600 秒。
 
 ```sh
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest

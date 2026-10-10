@@ -17,7 +17,7 @@ flowchart TB
 
 空 tmpfs 是 namespace 的固定底层根，被 Gofer 正式根覆盖；`MountNamespace.Root()` 返回顶层 Gofer。它没有 rootfs 上层数据、copy-up 或 COW，也不接收 assets 副本。引用由 MountNamespace/Kernel 持有并释放。
 
-装配顺序复用固定[上游 runsc/boot/vfs.go](https://github.com/google/gvisor/blob/26f3455a4cb9a377354c33aeac049080a077c79c/runsc/boot/vfs.go#L687)：创建 namespace，创建断开的 Gofer mount，连接到根。原根 readonly、虚拟元数据和运行资源契约继续作用于实际 Gofer 根与独立挂载。root mount 通过正常连接计数，不修改 VFS 的私有计数器。
+装配顺序复用固定[上游 runsc/boot/vfs.go](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/runsc/boot/vfs.go#L687)：创建 namespace，创建断开的 Gofer mount，连接到根。原根 readonly、虚拟元数据和运行资源契约继续作用于实际 Gofer 根与独立挂载。root mount 通过正常连接计数，不修改 VFS 的私有计数器。
 
 ## 宿主 UDS 的身份
 

@@ -4,15 +4,16 @@ set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 source_repo="$repo/third_party/gvisor"
-tag=release-20260921.0
-commit=26f3455a4cb9a377354c33aeac049080a077c79c
+# 测试件与 third_party/gvisor 的上游基线同一 release；go 分支合并点见 docs/development/upstream-tests.md。
+tag=release-20261005.0
+commit=97e8e896904cb364319cd9758241d3f0bd27a6f4
 arch=${1:-arm64}
 case "$arch" in
     arm64) docker_platform=linux/arm64; triplet=aarch64-linux-gnu; bazel_arch=arm64; bazel_config= ;;
     x86_64) docker_platform=linux/arm64; triplet=x86_64-linux-gnu; bazel_arch=arm64; bazel_config=--config=x86_64 ;;
     *) echo "用法: $0 [arm64|x86_64]" >&2; exit 2 ;;
 esac
-out="$repo/tests/build/upstream/$arch"
+out=${TEST_OUT_DIR:-$repo/tests/build/upstream/$arch}
 cache="$repo/tests/build/upstream/cache"
 mkdir -p "$out/bin" "$out/lib" "$cache"
 
@@ -49,6 +50,9 @@ if [[ "$actual" != "$expected" ]]; then
 fi
 chmod 755 "$bazel"
 
+# Go 模块经宿主配置的代理下载;完整性仍由 gVisor 仓库的 go.sum 固定。
+goproxy=${TEST_GOPROXY:-$(go env GOPROXY 2>/dev/null || echo https://proxy.golang.org)}
+
 image="rosetta-upstream-baseline:$bazel_arch"
 if ! docker image inspect "$image" >/dev/null 2>&1; then
     docker build --platform "$docker_platform" -t "$image" -f "$repo/tests/upstream/Dockerfile" "$repo/tests/upstream"
@@ -60,18 +64,24 @@ docker run --rm --platform "$docker_platform" \
     -v "$cache:/cache" \
     -v "$out:/out" \
     -e "TEST_TRIPLET=$triplet" \
+    -e LANG=C.UTF-8 -e LC_ALL=C.UTF-8 -e "TEST_GOPROXY=$goproxy" \
     -e "TEST_BAZEL_CONFIG=$bazel_config" \
     "$image" bash -euo pipefail -c '
         mkdir /source
         tar -xf /source.tar -C /source
         cd /source
-        bazel --output_user_root=/tmp/bazel-root build \
+        # Go SDK 含非 ASCII 文件名;JVM 必须按 UTF-8 处理路径,并关闭会搬移
+        # 外部仓库目录的 repo contents cache。
+        bazel --output_user_root=/tmp/bazel-root \
+            --host_jvm_args=-Dsun.jnu.encoding=UTF-8 --host_jvm_args=-Dfile.encoding=UTF-8 build \
             $TEST_BAZEL_CONFIG --jobs=4 --noshow_progress --repository_cache=/cache/repositories \
-            --repo_env=GOPROXY=https://proxy.golang.org \
+            --repo_contents_cache= \
+            --repo_env=GOPROXY="$TEST_GOPROXY" \
             //test/syscalls/linux/... //test/cmd/test_app:test_app
         find -L bazel-bin/test/syscalls/linux -maxdepth 1 -type f \
             -name "*_test" -executable -exec cp -L {} /out/bin/ \;
-        bazel --output_user_root=/tmp/bazel-root query \
+        bazel --output_user_root=/tmp/bazel-root \
+            --host_jvm_args=-Dsun.jnu.encoding=UTF-8 --host_jvm_args=-Dfile.encoding=UTF-8 query \
             "kind(cc_binary, //test/syscalls/linux/...)" \
             | sed "s|//test/syscalls/linux:||" | sort > /out/targets.txt
         mkdir -p /out/aux

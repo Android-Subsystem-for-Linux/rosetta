@@ -21,7 +21,7 @@ flowchart TB
 
 ## 子项隔离与分片
 
-运行前用原 ELF 枚举活动 GTest 子项，保存完整列表；套用固定[上游测试声明](https://github.com/google/gvisor/blob/26f3455a4cb9a377354c33aeac049080a077c79c/test/syscalls/BUILD)与[runner 的分片选择](https://github.com/google/gvisor/blob/26f3455a4cb9a377354c33aeac049080a077c79c/test/runner/main.go#L1140)。测试失败后继续其余子项，不能因第一个 assert 中止整目标覆盖。
+运行前用原 ELF 枚举活动 GTest 子项，保存完整列表；套用固定[上游测试声明](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/test/syscalls/BUILD)与[runner 的分片选择](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/test/runner/main.go#L1140)。测试失败后继续其余子项，不能因第一个 assert 中止整目标覆盖。
 
 | 目标 | Kernel / 夹具生命周期 |
 |---|---|
