@@ -27,7 +27,9 @@ flowchart LR
 
 原 ELF 在 guest 内枚举 GTest 子项。cgroup 与 socket_inet_loopback_isolated 每子项新 Kernel；外部连接/FIFO 按同一上游规则隔离。socket_stress 按固定上游索引 `block × 8 + shard` 分为八组。隔离/分片批次独占测试调度，批内最多两个 Kernel；600 秒覆盖枚举和全部子项，而非每个子项重置预算。distribution 保留单 Kernel 的完整 16 项及原工作量。
 
-测试 APK 中的外部夹具处于真实 App UID/SELinux 域，PTY 副端经既有 stdin FD 导入。instrumentation 起止会让 AMS 终止包进程，因此外部阶段结束后才运行 CLI。宿主 ioctl/hardlink 拒绝保留原失败；原版 skip 保留；零匹配、缺少子项、夹具失败和超时均不能记 PASS。
+测试 APK 中的外部夹具处于真实 App UID/SELinux 域，PTY 副端经既有 stdin FD 导入。instrumentation 起止会让 AMS 终止包进程，因此外部阶段结束后才运行 CLI。宿主 ioctl/hardlink 拒绝保留原失败；原版 skip 保留；过滤零匹配、缺少子项、夹具失败和超时均不能记 PASS。
+
+原 arm64 ELF 明确没有链接测试项时仍运行原入口，以 `empty_compiled_target` 单列原退出结果，不宣称 x86 能力。原程序在最后一个测试 body 主动成功退出的路径以启动记录和原退出码核对；其他子项必须有结束记录，断言失败不能覆盖为成功。stdout/stderr 分开保存。
 
 `freeze.json` 绑定实际安装 APK/测试 APK、runsc、ELF 指纹及设备环境；`bundles/` 保存实际 OCI，`logs/<target>/` 保存枚举、逐次执行和覆盖集合，`results/` 保留逐目标 PASS/FAIL。成绩只属于这份安装产物，不用预期失败清单抵消失败。完整 255 项与原 231、上一冻结 240 通过集合逐项比较，至少 229 项通过且零回退。
 

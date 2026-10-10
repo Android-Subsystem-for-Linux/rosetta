@@ -29,7 +29,9 @@ flowchart TB
 | socket_stress | 上游 most_shards=8；按原索引算法分成 8 组，每组新 Kernel，组内保持上游同 sandbox 行为 |
 | host_pty、mount、socket_bind_to_device、socket_bind_to_device_sequence、sigstop、socket_bind_to_device_distribution | 保持原 ELF 的整目标运行；不拆 distribution 的 16 项来代替吞吐优化 |
 
-隔离/分片目标作为一个批次运行，批内最多两个 Kernel，期间不启动其他目标；普通目标沿用 Jobs2。600 秒从目标准备/枚举开始计算，覆盖全部子项/分片，不为每个子项重新给 600 秒。超时记录正在运行与尚未执行的子项；缺失结果、零项匹配或不完整覆盖均不能记 PASS。
+隔离/分片目标作为一个批次运行，批内最多两个 Kernel，期间不启动其他目标；普通目标沿用 Jobs2。600 秒从目标准备/枚举开始计算，覆盖全部子项/分片，不为每个子项重新给 600 秒。超时记录正在运行与尚未执行的子项；枚举失败、过滤零匹配或不完整覆盖均不能记 PASS。
+
+stdout/stderr 分开保存，防止混流打断 GTest 标记。固定 arm64 ELF 明确未链接测试项时，仍执行原入口并单列 `empty_compiled_target`，原 rc=0 不代表相应 x86 能力可用；不使用按目标名称设置的通过名单。原测试在最后一个 body 主动成功退出时，保存启动标记与进程退出结果；前面的子项必须有结束标记，断言失败仍判失败。
 
 ## 12 项接入与验收
 

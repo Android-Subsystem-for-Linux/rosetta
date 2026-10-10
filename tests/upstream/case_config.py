@@ -12,11 +12,12 @@ import tarfile
 import time
 
 # Upstream NewSpecWithArgs uses specutils.AllCapabilities for virtual guest root.
-CAPABILITIES = ['CAP_AUDIT_CONTROL', 'CAP_AUDIT_READ', 'CAP_AUDIT_WRITE', 'CAP_BLOCK_SUSPEND', 'CAP_BPF', 'CAP_CHECKPOINT_RESTORE', 'CAP_CHOWN', 'CAP_DAC_OVERRIDE', 'CAP_DAC_READ_SEARCH', 'CAP_FOWNER', 'CAP_FSETID', 'CAP_IPC_LOCK', 'CAP_IPC_OWNER', 'CAP_KILL', 'CAP_LEASE', 'CAP_LINUX_IMMUTABLE', 'CAP_MAC_ADMIN', 'CAP_MAC_OVERRIDE', 'CAP_MKNOD', 'CAP_NET_ADMIN', 'CAP_NET_BIND_SERVICE', 'CAP_NET_BROADCAST', 'CAP_NET_RAW', 'CAP_PERFMON', 'CAP_SETFCAP', 'CAP_SETGID', 'CAP_SETUID', 'CAP_SYSLOG', 'CAP_SYS_ADMIN', 'CAP_SYS_BOOT', 'CAP_SYS_CHROOT', 'CAP_SYS_MODULE', 'CAP_SYS_NICE', 'CAP_SYS_PACCT', 'CAP_SYS_PTRACE', 'CAP_SYS_RAWIO', 'CAP_SYS_RESOURCE', 'CAP_SYS_TIME', 'CAP_SYS_TTY_CONFIG', 'CAP_WAKE_ALARM']
+CAPABILITIES = ['CAP_AUDIT_CONTROL', 'CAP_AUDIT_READ', 'CAP_AUDIT_WRITE', 'CAP_BLOCK_SUSPEND', 'CAP_BPF', 'CAP_CHECKPOINT_RESTORE', 'CAP_CHOWN', 'CAP_DAC_OVERRIDE', 'CAP_DAC_READ_SEARCH', 'CAP_FOWNER', 'CAP_FSETID', 'CAP_IPC_LOCK', 'CAP_IPC_OWNER', 'CAP_KILL', 'CAP_LEASE', 'CAP_LINUX_IMMUTABLE', 'CAP_MAC_ADMIN', 'CAP_MAC_OVERRIDE', 'CAP_MKNOD', 'CAP_NET_ADMIN', 'CAP_NET_BIND_SERVICE', 'CAP_NET_BROADCAST', 'CAP_NET_RAW', 'CAP_PERFMON', 'CAP_SETFCAP', 'CAP_SETGID', 'CAP_SETPCAP', 'CAP_SETUID', 'CAP_SYSLOG', 'CAP_SYS_ADMIN', 'CAP_SYS_BOOT', 'CAP_SYS_CHROOT', 'CAP_SYS_MODULE', 'CAP_SYS_NICE', 'CAP_SYS_PACCT', 'CAP_SYS_PTRACE', 'CAP_SYS_RAWIO', 'CAP_SYS_RESOURCE', 'CAP_SYS_TIME', 'CAP_SYS_TTY_CONFIG', 'CAP_WAKE_ALARM']
 EXTERNAL = {'host_pty_test', 'connect_external_test', 'bind_external_test', 'pipe_external_test'}
 ISOLATED = {'cgroup_test', 'socket_inet_loopback_isolated_test'}
 EXTRA_NICS = {'socket_bind_to_device_test', 'socket_bind_to_device_sequence_test', 'socket_bind_to_device_distribution_test'}
-COMPLETED = re.compile(r'^\[\s*(?:OK|FAILED|SKIPPED)\s*\] ([^ ,]+)(?:, where .*)? \(\d+ ms\)$', re.MULTILINE)
+COMPLETED = re.compile(r'\[\s*(?:OK|FAILED|SKIPPED)\s*\] ([^ ,]+)(?:, where[^\n]*)? \(\d+ ms\)', re.MULTILINE)
+STARTED = re.compile(r'\[ RUN\s*\] ([^\s]+)')
 
 
 def configure_spec(target, spec):
@@ -154,6 +155,12 @@ class Runner:
             self.adb('push', str(source), destination, timeout=120)
             self.shell('run-as', 'com.github.rosetta.app', 'cp', destination, self.private + '/bin/' + target)
             self.shell('run-as', 'com.github.rosetta.app', 'chmod', '755', self.private + '/bin/' + target)
+            copied = self.shell('run-as', 'com.github.rosetta.app', 'sha256sum', self.private + '/bin/' + target).decode().split()[0]
+            if copied != digest(source):
+                raise RuntimeError('guest ELF copy is incomplete: ' + target)
+            # The guest reads only the verified App-private copy. Do not retain
+            # a second full suite in shell staging on small emulator disks.
+            self.shell('rm', destination)
         hashes = self.shell('run-as', 'com.github.rosetta.app', 'sha256sum',
                             *(self.private + '/bin/' + target for target in self.targets)).decode().splitlines()
         staged = {Path(line.split()[1]).name: line.split()[0] for line in hashes}
@@ -182,8 +189,8 @@ class Runner:
             command = ['adb', '-s', self.device, 'shell', shlex.join([
                 'timeout', str(max(1, int(deadline - time.monotonic()))), '/data/local/tmp/runsc',
                 '-platform', 'rosetta', '-network', 'none', 'run', '--bundle', remote_bundle, identifier])]
-            with log.open('wb') as stream:
-                rc = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT,
+            with log.open('wb') as stream, (directory / 'stderr.log').open('wb') as errors:
+                rc = subprocess.run(command, stdout=stream, stderr=errors,
                                     timeout=max(0.001, deadline - time.monotonic())).returncode
         except subprocess.TimeoutExpired:
             rc, error = 124, 'whole-target deadline exceeded'
@@ -199,9 +206,20 @@ class Runner:
                         except subprocess.TimeoutExpired as failure:
                             stream.write(str(failure).encode())
         text = log.read_text(errors='replace') if log.exists() else ''
+        started = STARTED.findall(text)
+        completed = COMPLETED.findall(text)
+        exit_completed = []
+        # Some original tests (e.g. fault's signal handler) intentionally exit
+        # successfully inside the last body. All earlier bodies still require
+        # terminal markers, and assertion failures must never become success.
+        if (rc == 0 and started and started[-1] not in completed
+                and set(started[:-1]).issubset(completed)
+                and not re.search(r':\d+: Failure\b|\[\s*FAILED\s*\]', text)):
+            completed.append(started[-1])
+            exit_completed.append(started[-1])
         result = {'label': label, 'rc': rc, 'error': error, 'command': command,
                   'config': str(config.relative_to(self.output)), 'config_sha256': digest(config),
-                  'completed': COMPLETED.findall(text)}
+                  'started': started, 'completed': completed, 'exit_completed': exit_completed}
         (directory / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
         return result, text
 
@@ -232,7 +250,16 @@ class Runner:
                 raise RuntimeError('enumeration failed: ' + json.dumps(listing))
             expected = parse_cases(text)
             if not expected:
-                raise RuntimeError('no active GTest cases; cannot report PASS')
+                if self.filter or 'This test program does NOT link in any test case.' not in text:
+                    raise RuntimeError('no matching GTest cases; cannot report PASS')
+                result, text = self.run_cli(target, 'case-0', [], deadline)
+                if '[==========] Running 0 tests from 0 test suites.' not in text:
+                    result['rc'] = result['rc'] or 1
+                return self.record(target, {'target': target, 'rc': result['rc'],
+                    'elapsed_seconds': time.monotonic() - started, 'expected': [], 'completed': [],
+                    'missing': [], 'unexpected': [], 'duplicates': [], 'runs': [result],
+                    'empty_compiled_target': True,
+                    'coverage_note': 'Original ELF explicitly links no GTest cases; original entry executed, not evidence of architecture capability.'})
             if target in ISOLATED:
                 groups = [[case] for case in expected]
             elif target == 'socket_stress_test':
@@ -275,6 +302,9 @@ class Runner:
                 path = self.output / 'logs' / target / result['label'] / 'output.log'
                 if path.exists():
                     aggregate.write(path.read_text(errors='replace'))
+                errors = path.with_name('stderr.log')
+                if errors.exists():
+                    aggregate.write(errors.read_text(errors='replace'))
         return self.record(target, report)
 
     def fixtures(self, targets):
