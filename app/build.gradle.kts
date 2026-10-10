@@ -50,6 +50,11 @@ android {
     buildFeatures {
         compose = true
     }
+    // 每个 Worker 都是独立的 AMS 进程。dex 以不压缩、页对齐方式打包,ART
+    // 直接映射 APK 内的 dex,每次进程出生不再解压数十 MB 的类文件。
+    packaging {
+        dex { useLegacyPackaging = false }
+    }
 }
 
 dependencies {
