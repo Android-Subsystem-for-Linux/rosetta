@@ -1,0 +1,669 @@
+use super::*;
+fn geometry() -> Geometry {
+    Geometry::for_capacity(1 << 40).unwrap()
+}
+
+#[test]
+fn known_targets_preserve_guest_values_and_do_not_round_unaligned_addresses() {
+    for offset in [32u32, 33] {
+        let words = [
+            0x10000009 | ((offset & 3) << 29) | ((offset >> 2) << 5),
+            0x8b010120,
+            0xd61f0120,
+        ];
+        let emission = compile(
+            GuestPc(0x10000),
+            &words,
+            EntryContract::canonical(None),
+            geometry(),
+        )
+        .unwrap();
+        assert_eq!(emission.source_words, words);
+        assert_eq!(
+            emission.exits[0].target,
+            if offset == 32 {
+                ExitTarget::Direct(GuestPc(0x10020))
+            } else {
+                ExitTarget::Indirect(Reg::new(9).unwrap())
+            }
+        );
+    }
+    let emission = compile(
+        GuestPc(0x10000),
+        &[0xd61f03e0],
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    assert_eq!(emission.exits[0].target, ExitTarget::Indirect(Reg::ZERO));
+}
+
+#[test]
+fn exclusive_source_extent_keeps_both_near_and_next_page_store_paths() {
+    let mut words = vec![0xffff_ffff; 1025];
+    words[..3].copy_from_slice(&[0xc85f7c20, 0xb4000003 | (1023 << 5), 0xc8027c20]);
+    words[1024] = 0xc8027c20;
+    assert_eq!(
+        required_source_words(GuestPc(0x10000), &words[..256]),
+        Some(1025)
+    );
+    assert_eq!(source_words(GuestPc(0x10000), &words[..256]), 2);
+    assert_eq!(required_source_words(GuestPc(0x10000), &words), None);
+    let emission = compile(
+        GuestPc(0x10000),
+        &words,
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    assert_eq!(emission.source_words.len(), 1025);
+    for pc in [0x10008, 0x11000] {
+        assert!(
+            emission
+                .fault_recipes
+                .iter()
+                .any(|recipe| recipe.guest_pc == GuestPc(pc) && recipe.write)
+        );
+    }
+    assert!(
+        !emission
+            .fault_recipes
+            .iter()
+            .any(|recipe| recipe.guest_pc == GuestPc(0x1000c))
+    );
+}
+
+#[test]
+fn exclusive_source_extent_does_not_fuse_an_unseen_backward_path() {
+    let words = [0xc85f7c20, 0xb4ffffc3, 0xc8027c20]; // cbz x3,pc-4
+    assert_eq!(required_source_words(GuestPc(0x10000), &words), None);
+    assert_eq!(source_words(GuestPc(0x10000), &words), 2);
+}
+
+#[test]
+fn instruction_sync_refetches_the_successor_instead_of_fusing_old_words() {
+    let emission = compile(
+        GuestPc(0x10000),
+        &[0xd5033fdf, 0xd2800020, 0xd4000001],
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    assert_eq!(emission.source_words, [0xd5033fdf]);
+    assert!(emission.code.contains(&0xd5033fdf));
+    assert_eq!(emission.exits.len(), 1);
+    assert_eq!(
+        emission.exits[0].target,
+        ExitTarget::Direct(GuestPc(0x10004))
+    );
+    assert!(!emission.exits[0].linkable);
+    assert!(emission.relocations.iter().any(|relocation| relocation.kind
+        == RelocationKind::Const(Constant::Runtime(RuntimeSymbol::InstructionSync))));
+    // ISB 自身属于独占进展保证排除的指令,不能跨越它融合。
+    assert_eq!(
+        source_words(GuestPc(0x10000), &[0xc85f7c20, 0xd5033fdf, 0xc8027c20]),
+        2
+    );
+    // 数据屏障不引入指令同步的运行时边界。
+    assert_eq!(isa::decode(0xd5033f9f, 0).action, Action::Verbatim);
+    assert_eq!(isa::decode(0xd5033fbf, 0).action, Action::Verbatim);
+}
+
+#[test]
+fn nonlink_indirect_hot_walk_defers_private_stores_and_keeps_fault_target() {
+    let emission = compile(
+        GuestPc(0x10000),
+        &[0xc85f7c20, 0x91000400, 0xd61f00a0],
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    let load = emission
+        .fault_recipes
+        .iter()
+        .find(|recipe| !recipe.instruction_fetch)
+        .unwrap();
+    let walk = emission
+        .fault_recipes
+        .iter()
+        .find(|recipe| recipe.instruction_fetch)
+        .unwrap();
+    assert_eq!(walk.fetch_target, Reg::new(5));
+    for word in &emission.code[load.end as usize / 4..walk.start as usize / 4] {
+        assert!(
+            !matches!(isa::decode(*word, 0).action, Action::Memory(memory) if memory.write),
+            "热动态出口插入辅助 store: {word:08x}"
+        );
+    }
+}
+
+#[test]
+fn exclusive_cfg_skips_embedded_data_and_closes_at_the_actual_store() {
+    let words = [
+        0xc85f7c20,
+        0x14000002,
+        0xffff_ffff,
+        0x91000400,
+        0xc8027c20,
+        0xd4000001,
+    ];
+    let region = source_region(GuestPc(0x10000), &words);
+    assert!(region.exclusive);
+    assert_eq!(region.length, 5);
+    assert!(!region.reachable.contains(&2));
+    let emission = compile(
+        GuestPc(0x10000),
+        &words,
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    assert!(
+        !emission
+            .fault_recipes
+            .iter()
+            .any(|recipe| recipe.guest_pc == GuestPc(0x10008))
+    );
+    assert!(
+        emission
+            .exits
+            .iter()
+            .any(|exit| exit.target == ExitTarget::Direct(GuestPc(0x10014)))
+    );
+}
+
+#[test]
+fn checked_self_loop_returns_through_the_mandatory_entry() {
+    let emission = compile_checked(
+        GuestPc(0x10000),
+        &[0x91000400, 0x17ffffff],
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    assert_eq!(emission.instruction_budget, 2);
+    assert!(emission.source_check_resume.unwrap() < emission.body_offset);
+    assert!(emission.relocations.iter().any(|relocation| relocation.kind
+        == RelocationKind::Const(Constant::Runtime(RuntimeSymbol::SourceCheck))));
+    assert!(
+        emission
+            .exits
+            .iter()
+            .any(|exit| exit.target == ExitTarget::Direct(GuestPc(0x10000)))
+    );
+}
+
+#[test]
+fn adr_br_exclusive_path_is_fused_without_dispatch_or_helper_memory() {
+    let words = [
+        0x10000085, 0xc85f7c20, 0xd61f00a0, 0xffffffff, 0xc8027c20, 0xd4000001,
+    ];
+    let region = source_region(GuestPc(0x10000), &words);
+    assert!(region.exclusive);
+    assert_eq!(region.resolved.get(&2), Some(&0x10010));
+    assert!(!region.reachable.contains(&3));
+    let mut emission = compile(
+        GuestPc(0x10000),
+        &words,
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    assert!(
+        !emission
+            .exits
+            .iter()
+            .any(|exit| matches!(exit.target, ExitTarget::Indirect(_)))
+    );
+    let first = emission
+        .fault_recipes
+        .iter()
+        .find(|site| site.guest_pc == GuestPc(0x10004))
+        .unwrap();
+    let last = emission
+        .fault_recipes
+        .iter()
+        .find(|site| site.guest_pc == GuestPc(0x10010))
+        .unwrap();
+    assert!(
+        !emission.code[first.end as usize / 4..last.start as usize / 4]
+            .iter()
+            .any(|word| matches!(isa::decode(*word, 0).action, Action::Memory(_)))
+    );
+    emission.rebase(GuestPc(0x21000));
+    assert!(
+        emission
+            .exits
+            .iter()
+            .any(|exit| exit.target == ExitTarget::Direct(GuestPc(0x21014)))
+    );
+}
+
+#[test]
+fn absolute_or_conflicting_indirect_targets_are_never_folded() {
+    let absolute = [
+        0xd2800285, 0xf2a00025, 0xc85f7c20, 0xd61f00a0, 0xffffffff, 0xc8027c20,
+    ];
+    assert!(!source_region(GuestPc(0x10000), &absolute).exclusive);
+    let mut first =
+        super::super::constants::transfer([None; 31], &isa::decode(0x10000085, 0x10000));
+    let second = super::super::constants::transfer([None; 31], &isa::decode(0x100000a5, 0x10000));
+    assert!(super::super::constants::merge(&mut first, second));
+    assert_eq!(first[5], None);
+}
+
+#[test]
+fn all_gpr_pressure_does_not_insert_stores_inside_the_exclusive_pair() {
+    // 编码由保存的 NDK clang oracle 核对,此测试不执行 guest。
+    let mut words = vec![0xc85f7c20]; // ldxr x0,[x1]
+    words.extend((0..31).map(|reg| 0x91000000 | (reg << 5) | reg));
+    words.extend([0xc8027c20, 0xd4000001]); // stxr w2,x0,[x1];svc
+    let emission = compile(
+        GuestPc(0x10000),
+        &words,
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    assert_eq!(emission.source_bytes, 33 * 4);
+    let first = emission
+        .fault_recipes
+        .iter()
+        .find(|recipe| recipe.guest_pc.0 == 0x10000)
+        .unwrap();
+    let last = emission
+        .fault_recipes
+        .iter()
+        .find(|recipe| recipe.guest_pc.0 == 0x10080)
+        .unwrap();
+    assert_eq!(first.vector_spills.len(), 4);
+    assert!(matches!(
+        first.registers[16],
+        ValueLocation::VectorLane { lane: 0, .. }
+    ));
+    for word in &emission.code[first.end as usize / 4..last.start as usize / 4] {
+        assert!(
+            !matches!(isa::decode(*word, 0).action, Action::Memory(_)),
+            "独占成功路径插入了辅助访存: {word:08x}"
+        );
+    }
+}
+
+#[test]
+fn virtual_tls_with_all_gpr_pressure_keeps_the_exclusive_monitor_path_store_free() {
+    let mut words = vec![0xc85f7c20];
+    words.extend((0..31).map(|reg| 0x91000000 | (reg << 5) | reg));
+    words.extend([0xd51bd051, 0xd53bd05c, 0xc8027c20, 0xd4000001]);
+    let emission = compile(
+        GuestPc(0x10000),
+        &words,
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    let first = emission.fault_recipes.first().unwrap();
+    let last = emission
+        .fault_recipes
+        .iter()
+        .find(|recipe| recipe.guest_pc == GuestPc(0x10000 + 34 * 4))
+        .unwrap();
+    assert!(matches!(last.tpidr, ValueLocation::VectorLane { .. }));
+    for word in &emission.code[first.end as usize / 4..last.start as usize / 4] {
+        assert!(
+            !matches!(isa::decode(*word, 0).action, Action::Memory(_)),
+            "TLS 或寄存器交接插入了辅助访存: {word:08x}"
+        );
+    }
+}
+
+#[test]
+fn both_conditional_exclusive_store_paths_have_complete_fault_metadata() {
+    let words = [
+        0xc85f7c20, 0xb4000083, 0x91000400, 0xc8027c20, 0x14000003, 0xd1000400, 0xc8027c20,
+        0x35ffff22,
+    ];
+    let emission = compile(
+        GuestPc(0x10000),
+        &words,
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    for pc in [0x10000, 0x1000c, 0x10018] {
+        assert!(
+            emission
+                .fault_recipes
+                .iter()
+                .any(|recipe| recipe.guest_pc == GuestPc(pc))
+        );
+    }
+    for pc in [0x10010, 0x1001c] {
+        assert!(
+            emission
+                .exits
+                .iter()
+                .any(|exit| exit.target == ExitTarget::Direct(GuestPc(pc)))
+        );
+    }
+}
+
+#[test]
+fn exclusive_different_base_and_read_only_tls_do_not_load_private_memory() {
+    let emission = compile(
+        GuestPc(0x10000),
+        &[0xc85f7c20, 0xaa0103e3, 0xd53bd044, 0xc8027c60, 0xd4000001],
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    let first = emission.fault_recipes.first().unwrap();
+    let last = emission
+        .fault_recipes
+        .iter()
+        .find(|site| site.guest_pc == GuestPc(0x1000c))
+        .unwrap();
+    assert!(matches!(last.tpidr, ValueLocation::Hardware(_)));
+    for word in &emission.code[first.end as usize / 4..last.start as usize / 4] {
+        assert!(
+            !matches!(isa::decode(*word, 0).action, Action::Memory(_)),
+            "{word:08x}"
+        );
+    }
+}
+
+#[test]
+fn four_casp_aliases_temporarily_keep_the_cached_window_in_x17() {
+    let mut instructions = vec![isa::decode(0xc85f7c20, 0x10000)];
+    instructions.extend(
+        (0..31).map(|reg| isa::decode(0x91000000 | (reg << 5) | reg, 0x10004 + reg as u64 * 4)),
+    );
+    let mut aliases = Aliases::allocate_vectors(&instructions).unwrap();
+    let vectors = aliases.vectors.unwrap();
+    let mut code = Encoder::new();
+    aliases
+        .begin_instruction(&mut code, &isa::decode(0x48307c3c, 0))
+        .unwrap();
+    assert_eq!(aliases.pairs.len(), 4);
+    aliases.load_window(&mut code, Reg::X16);
+    aliases.finish_instruction(&mut code);
+    aliases.load_window(&mut code, Reg::X17);
+    let words = code.finish().unwrap();
+    let mut expected = Encoder::new();
+    expected.vector_to_gpr(Reg::X17, vectors[3], 1);
+    assert_eq!(words[0], expected.finish().unwrap()[0]);
+    let mut expected = Encoder::new();
+    expected.vector_from_gpr(vectors[3], 1, Reg::X17);
+    expected.vector_to_gpr(Reg::X17, vectors[3], 1);
+    let tail = expected.finish().unwrap();
+    assert!(words.ends_with(&tail));
+    assert!(
+        !words
+            .iter()
+            .any(|word| matches!(isa::decode(*word, 0).action, Action::Memory(_)))
+    );
+}
+
+#[test]
+fn vector_groups_wrap_and_are_never_borrowed() {
+    use yaxpeax_arm::armv8::a64::{Instruction, Operand, SIMDSizeCode};
+    let mut raw = Instruction::default();
+    raw.operands[0] = Operand::SIMDRegisterGroup(SIMDSizeCode::Q, 30, SIMDSizeCode::D, 4);
+    let mut decoded = isa::decode(0x91000000, 0);
+    decoded.instruction = Some(raw);
+    let aliases = Aliases::allocate_vectors(&[decoded]).unwrap();
+    assert!(
+        aliases
+            .vectors
+            .unwrap()
+            .iter()
+            .all(|vector| ![30, 31, 0, 1].contains(vector))
+    );
+}
+
+#[test]
+fn self_loop_keeps_both_fault_positions_and_counts_unrolled_work() {
+    let words = [0xf9400020, 0x91000400, 0xf9000020, 0x17fffffd];
+    let emission = compile(
+        GuestPc(0x10000),
+        &words,
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    assert_eq!(emission.source_bytes, 16);
+    assert_eq!(emission.instruction_budget, 8);
+    let loads: Vec<_> = emission
+        .fault_recipes
+        .iter()
+        .filter(|recipe| recipe.guest_pc == GuestPc(0x10000))
+        .collect();
+    assert_eq!(loads.len(), 2);
+    assert!(loads[0].end < loads[1].start);
+}
+#[test]
+fn stable_loop_computes_the_address_before_its_backedge_target() {
+    let emission = compile(
+        GuestPc(0x10000),
+        &[0xf9400020, 0x91000400, 0xf9000020, 0x17fffffd],
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    let mut address = Encoder::new();
+    address.add(Reg::X16, Reg::new(1).unwrap(), Reg::X17);
+    let address = address.finish().unwrap()[0];
+    let positions: Vec<_> = emission
+        .code
+        .iter()
+        .enumerate()
+        .filter(|(_, word)| **word == address)
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(positions.len(), 1);
+    let head = emission
+        .code
+        .iter()
+        .enumerate()
+        .filter_map(
+            |(index, word)| match isa::decode(*word, index as u64 * 4).action {
+                Action::Branch(Branch::Direct {
+                    target,
+                    link: false,
+                }) if target < index as u64 * 4 => Some(target as usize / 4),
+                _ => None,
+            },
+        )
+        .next_back()
+        .unwrap();
+    assert!(positions[0] < head, "循环内不能重新计算稳定地址");
+}
+#[test]
+fn calls_and_returns_pair_host_bl_with_host_ret() {
+    // BL: 记录返回目标后以宿主 BL 进入调用桩。
+    let call = compile(
+        GuestPc(0x10000),
+        &[0x94000010],
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    assert!(
+        call.code
+            .iter()
+            .any(|word| word & 0xfc00_0000 == 0x9400_0000)
+    );
+    // guest LR 在调用桩里改为逻辑返回地址,而不是宿主落点。
+    assert!(call.code.contains(&0xaa1103fe)); // mov x30, x17
+    // RET x30 的快路径与慢路径都以宿主 RET 离开,不用 BR。
+    let ret = compile(
+        GuestPc(0x10000),
+        &[0xd65f03c0],
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    assert!(ret.code.contains(&0xd65f0220)); // ret x17
+    assert!(!ret.code.contains(&0xd61f0220)); // br x17
+    // BR x9 仍用 BR,不扰动宿主返回栈。
+    let jump = compile(
+        GuestPc(0x10000),
+        &[0xd61f0120],
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    assert!(jump.code.contains(&0xd61f0220));
+    assert!(!jump.code.contains(&0xd65f0220));
+}
+
+#[test]
+fn call_continuation_uses_a_replaceable_canonical_slot() {
+    let emission = compile(
+        GuestPc(0x10000),
+        &[0x94000010],
+        EntryContract::canonical(Some(Base::Gpr(Reg::LR))),
+        geometry(),
+    )
+    .unwrap();
+    assert!(emission.relocations.iter().any(|relocation| matches!(
+        relocation.kind,
+        RelocationKind::SlotLow {
+            target: GuestPc(0x10004),
+            contract: ContractId(0)
+        }
+    )));
+    assert!(emission.exits.iter().all(|exit| exit.contract.pin
+        != Some(Pin {
+            logical_base: Base::Gpr(Reg::LR),
+            native_reg: Reg::X16
+        })));
+}
+
+#[test]
+fn ic_address_fault_has_the_original_guest_pc_and_full_recipe() {
+    let emission = compile(
+        GuestPc(0x10000),
+        &[0xd50b7520],
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    assert_eq!(emission.fault_recipes.len(), 1);
+    let site = &emission.fault_recipes[0];
+    assert_eq!(site.guest_pc, GuestPc(0x10000));
+    assert_eq!(site.end - site.start, 4);
+    assert_eq!(emission.code[site.start as usize / 4], 0xd50b7530);
+}
+
+#[test]
+fn mapped_sp_writeback_invalidates_an_inherited_sp_pin() {
+    let words = [0xf81f8fe0]; // str x0,[sp,#-8]!
+    let emission = compile(
+        GuestPc(0x10000),
+        &words,
+        EntryContract::canonical(Some(Base::Sp)),
+        geometry(),
+    )
+    .unwrap();
+    assert!(
+        emission
+            .exits
+            .iter()
+            .all(|exit| exit.contract.pin.is_none())
+    );
+}
+
+#[test]
+fn immediate_base_mirrors_preserve_shift_and_guest_flags() {
+    let base_load = 0xf9400000 | (28 << 5) | 17 | ((tlb::WINDOW_BASE / 8) << 10);
+    for arithmetic in [
+        0x91002000u32,
+        0xb1002000,
+        0xd1002000,
+        0xf1002000,
+        0x91400400,
+    ] {
+        let emission = compile(
+            GuestPc(0x10000),
+            &[0xf9400002, arithmetic, 0xf9400003, 0xd4000001],
+            EntryContract::canonical(None),
+            geometry(),
+        )
+        .unwrap();
+        assert_eq!(
+            emission
+                .code
+                .iter()
+                .filter(|word| **word == base_load)
+                .count(),
+            1
+        );
+        let original = emission
+            .code
+            .iter()
+            .position(|word| *word == arithmetic)
+            .unwrap();
+        let mirror = (arithmetic & !((1 << 29) | (31 << 5) | 31)) | (16 << 5) | 16;
+        assert_eq!(emission.code[original + 1], mirror);
+    }
+    let emission = compile(
+        GuestPc(0x10000),
+        &[0xf9400002, 0x11002000, 0xf9400003, 0xd4000001],
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    assert_eq!(
+        emission
+            .code
+            .iter()
+            .filter(|word| **word == base_load)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn sp_load_rebuilds_an_inherited_pin_for_its_destination() {
+    let emission = compile(
+        GuestPc(0x10000),
+        &[0xf9400be0, 0xf9400003, 0xd4000001],
+        EntryContract::canonical(Some(Base::Gpr(Reg::new(0).unwrap()))),
+        geometry(),
+    )
+    .unwrap();
+    let first = emission
+        .fault_recipes
+        .iter()
+        .find(|r| r.guest_pc == GuestPc(0x10000))
+        .unwrap();
+    let second = emission
+        .fault_recipes
+        .iter()
+        .find(|r| r.guest_pc == GuestPc(0x10004))
+        .unwrap();
+    assert!(
+        second.start > first.end,
+        "SP load changed x0 but reused its old pin"
+    );
+    let rebuilding = &emission.code[first.end as usize / 4..second.start as usize / 4];
+    assert!(rebuilding.contains(&0x8b110010)); // add x16,x0,x17
+}
+#[test]
+fn exclusive_path_can_abandon_its_reservation_with_a_guest_call() {
+    let words = [0xc85f7c20, 0xb5000062, 0xc8037c20, 0xd65f03c0, 0x94000004];
+    let emission = compile(
+        GuestPc(0x10000),
+        &words,
+        EntryContract::canonical(None),
+        Geometry::for_capacity(1 << 20).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(emission.source_words, words);
+    assert!(
+        emission
+            .exits
+            .iter()
+            .any(|exit| exit.target == ExitTarget::Direct(GuestPc(0x10020)))
+    );
+}
