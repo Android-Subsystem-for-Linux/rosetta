@@ -116,3 +116,53 @@ func TestFeedKeepsFollowingChangesWhileAwaitingReply(t *testing.T) {
 		t.Fatalf("changes during slow reply were lost: %+v", next)
 	}
 }
+
+func TestSharedSnapshotStaysImmutableAcrossDirectoryChanges(t *testing.T) {
+	f := fixture{t, t.TempDir(), ""}
+	f.db = filepath.Join(f.root, "rosetta.db")
+	s := f.open("snapshot")
+	file := f.file("data")
+	if _, err := s.Store([]StorageEntry{{"g", "a", 0, 4}}, file); err != nil {
+		t.Fatal(err)
+	}
+	a, b := s.NewFeed(), s.NewFeed()
+	defer a.Close()
+	defer b.Close()
+	first, second := a.Ledger(), b.Ledger()
+	if len(first.Entries) != 1 || &first.Entries[0] != &second.Entries[0] {
+		t.Fatal("same revision copied full rows")
+	}
+	if _, err := s.Remove([]Key{{"g", "a"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Ledger().Entries) != 0 || first.Entries[0].Key != "a" {
+		t.Fatal("new directory mutated an in-flight snapshot")
+	}
+}
+
+func TestCancelledNetChangesDoNotSendAnEmptyUpdate(t *testing.T) {
+	f := fixture{t, t.TempDir(), ""}
+	f.db = filepath.Join(f.root, "rosetta.db")
+	s := f.open("cancelled")
+	feed := s.NewFeed()
+	defer feed.Close()
+	base := feed.Ledger()
+	feed.Activate(base.Revision)
+	file := f.file("data")
+	if _, err := s.Store([]StorageEntry{{"g", "a", 0, 4}}, file); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Remove([]Key{{"g", "a"}}); err != nil {
+		t.Fatal(err)
+	}
+	if delta := feed.Next(); delta != nil {
+		t.Fatalf("empty update: %+v", delta)
+	}
+	if _, err := s.Store([]StorageEntry{{"g", "b", 0, 4}}, file); err != nil {
+		t.Fatal(err)
+	}
+	delta := feed.Next()
+	if delta == nil || delta.BaseRevision != base.Revision || len(delta.Upsert) != 1 || delta.Upsert[0].Key != "b" {
+		t.Fatalf("skipping empty update lost the next interval: %+v", delta)
+	}
+}

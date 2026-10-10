@@ -1,7 +1,5 @@
 package cache
 
-import "maps"
-
 type DirectoryEntry struct {
 	Group, Key string
 	Length     uint64
@@ -17,23 +15,26 @@ type Delta struct {
 	Upsert                 []DirectoryEntry
 	Removed                []Key
 }
-type directoryChange struct {
+type directoryValue struct {
 	length  uint64
 	present bool
+}
+type directoryChange struct {
+	before, after directoryValue
 }
 
 // Feed is a connection-owned stream of net directory changes. Its state is
 // protected by Store.directoryMu, so Ledger and subsequent changes share one
 // boundary. It owns no RPC, connection, timer or persistence.
 type Feed struct {
-	store    *Store
-	wake     chan struct{}
-	base     uint64
-	baseline map[Key]uint64
-	changes  map[Key]directoryChange
-	inFlight *Delta
-	ready    bool
-	closed   bool
+	store     *Store
+	wake      chan struct{}
+	base      uint64
+	available bool
+	changes   map[Key]directoryChange
+	inFlight  *Delta
+	ready     bool
+	closed    bool
 }
 
 func (f *Feed) notify() {
@@ -50,7 +51,7 @@ func (f *Feed) Ledger() Ledger {
 	defer f.store.directoryMu.Unlock()
 	ledger := f.store.ledger()
 	f.base = ledger.Revision
-	f.baseline = maps.Clone(f.store.directory)
+	f.available = ledger.Available
 	clear(f.changes)
 	f.inFlight = nil
 	f.ready = false
@@ -75,22 +76,21 @@ func (f *Feed) Next() *Delta {
 	if f.inFlight != nil {
 		return f.inFlight
 	}
-	if f.base == f.store.revision {
+	if f.base == f.store.revision || (len(f.changes) == 0 && f.available == f.store.available) {
 		return nil
 	}
 	delta := &Delta{BaseRevision: f.base, Revision: f.store.revision,
 		Available: f.store.available, Upsert: []DirectoryEntry{}, Removed: []Key{}}
 	for key, change := range f.changes {
-		if change.present {
-			delta.Upsert = append(delta.Upsert, DirectoryEntry{key.Group, key.Key, change.length})
-			f.baseline[key] = change.length
+		if change.after.present {
+			delta.Upsert = append(delta.Upsert, DirectoryEntry{key.Group, key.Key, change.after.length})
 		} else {
 			delta.Removed = append(delta.Removed, key)
-			delete(f.baseline, key)
 		}
 	}
 	clear(f.changes)
 	f.base = delta.Revision
+	f.available = delta.Available
 	f.inFlight = delta
 	return delta
 }
@@ -116,7 +116,6 @@ func (f *Feed) Close() {
 	defer f.store.directoryMu.Unlock()
 	delete(f.store.feeds, f)
 	f.closed = true
-	f.baseline = nil
 	f.changes = nil
 	f.inFlight = nil
 	f.notify()

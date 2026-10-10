@@ -10,6 +10,7 @@ import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ContainerParams
 import com.github.rosetta.workers.parcel.ExecutorBinding
 import com.github.rosetta.workers.parcel.ExecutorBootstrap
+import com.github.rosetta.workers.parcel.ExecutorReady
 import com.github.rosetta.workers.parcel.ExecutorUsage
 import com.github.rosetta.workers.parcel.GoferBinding
 import com.github.rosetta.workers.parcel.ProcessState
@@ -293,7 +294,7 @@ class SupervisorCoordinator(
             val launch = WorkerLaunch(
                 WorkerId(UUID.randomUUID().toString()),
                 executorFactory.key,
-                ExecutorRole.Arguments(owner, resources.maximumThreads - 1),
+                ExecutorRole.Arguments(owner, resources.configuration.maximumThreads - 1),
             )
             reserveWithPressure {
                 transaction {
@@ -311,16 +312,16 @@ class SupervisorCoordinator(
                 }
                 val capacity = transaction {
                     requireOwner()
-                    containerDao.initialCapacity(containerId, owner, ready.capacity)
+                    containerDao.initialCapacity(containerId, owner, ready.metadata.capacity)
                     val minimum = requireNotNull(containerDao.get(containerId)).logicalCapacity
-                    check(minimum > 0 && ready.capacity >= minimum)
+                    check(minimum > 0 && ready.metadata.capacity >= minimum)
                     minimum
                 }
                 workers.ready(launch.id)
                 val binding = ExecutorBinding(
                     workers.reference(launch.id),
                     endpoint,
-                    ready.copy(capacity = capacity),
+                    ExecutorReady(ready.metadata.toBuilder().setCapacity(capacity).build()),
                 )
                 attached = true
                 return binding

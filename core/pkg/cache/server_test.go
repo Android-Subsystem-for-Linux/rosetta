@@ -17,7 +17,7 @@ func TestIntrospectionResourceMatchesServer(t *testing.T) {
 	}
 	t.Cleanup(server.Close)
 	cacheInterface, _ := server.LookupInterface(InterfaceName)
-	for _, name := range []string{"Fetch", "Publish", "Pull", "Push", "CacheUpdated"} {
+	for _, name := range []string{"Fetch", "Publish", "Pull", "Push", "CacheUpdated", "CachesUpdated", "FilesUpdated"} {
 		if _, ok := cacheInterface.LookupMethod(name); ok {
 			t.Fatalf("unexpected cache method: %s", name)
 		}

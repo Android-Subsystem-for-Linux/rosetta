@@ -100,6 +100,7 @@ impl Harness {
             syscall_file_offset: SYSCALL_FILE,
             syscall_stub_address: stub + 32768,
             memory_file_id: file.as_raw_fd(),
+            memory_descriptor_id: 1,
             deep_sleep_ticks: 480,
             maximum_threads: 3,
             hwcap1: sys::hardware_capabilities(),
@@ -118,9 +119,9 @@ impl Harness {
         .map_err(str::to_owned)?;
         let fds = vec![file.try_clone().map_err(|e| e.to_string())?.into_raw_fd()];
         let engine = if let Some(connection) = connection {
-            Engine::attach_connected(config.clone(), fds, connection)
+            Engine::attach_connected(config, fds, connection)
         } else {
-            Engine::attach(config.clone(), fds)
+            Engine::attach(config, fds)
         }
         .map_err(|e| {
             log::error!(
@@ -1080,6 +1081,77 @@ impl Harness {
         }
         Ok(elapsed)
     }
+    async fn wait_persisted(
+        connection: &zbus::Connection,
+        group: &str,
+        minimum: usize,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        loop {
+            let reply = connection
+                .call_method(
+                    None::<&str>,
+                    "/com/github/rosetta/Sentry/Cache",
+                    Some("com.github.rosetta.Cache"),
+                    "Ledger",
+                    &(),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            type LedgerReply = (u64, bool, Vec<(String, String, u64)>);
+            let (_, available, directory) = reply
+                .body()
+                .deserialize::<LedgerReply>()
+                .map_err(|e| e.to_string())?;
+            let queries: Vec<_> = directory
+                .into_iter()
+                .filter(|(name, _, _)| name == group)
+                .take(64)
+                .map(|(name, key, _)| (name, key))
+                .collect();
+            if !available || queries.len() < minimum {
+                if Instant::now() > deadline {
+                    return Err("compiled bundle was not registered".into());
+                }
+                async_io::Timer::after(Duration::from_millis(4)).await;
+                continue;
+            }
+            let reply = connection
+                .call_method(
+                    None::<&str>,
+                    "/com/github/rosetta/Sentry/Cache",
+                    Some("com.github.rosetta.Cache"),
+                    "Load",
+                    &(queries,),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            type Reply = (
+                Vec<(u8, u32)>,
+                Vec<(u32, String, String, u32, u64, u64)>,
+                Vec<zbus::zvariant::OwnedFd>,
+            );
+            let (results, entries, fds) = reply
+                .body()
+                .deserialize::<Reply>()
+                .map_err(|e| e.to_string())?;
+            let files: Vec<std::os::fd::OwnedFd> = fds.into_iter().map(Into::into).collect();
+            let disk = entries.len() >= minimum
+                && entries.iter().all(|entry| {
+                    files
+                        .get(entry.3 as usize)
+                        .is_some_and(|file| rustix::fs::fcntl_get_seals(file).is_err())
+                });
+            if results.iter().all(|result| *result == (0, 1)) && disk {
+                break;
+            }
+            if Instant::now() > deadline {
+                return Err("compiled bundle was not persisted".into());
+            }
+            async_io::Timer::after(Duration::from_millis(4)).await;
+        }
+        Ok(())
+    }
 }
 
 pub async fn cache_interop(connection: &zbus::Connection) -> Result<(), String> {
@@ -1100,78 +1172,21 @@ pub async fn cache_interop(connection: &zbus::Connection) -> Result<(), String> 
     if state != SYSCALL || result.regs[0] != 1 {
         return Err("first cache producer execution failed".into());
     }
+    let group = first
+        .engine
+        .probe_cache_group(GuestPc(CODE))
+        .ok_or("cache group unavailable")?;
+    // Persist separately so shutdown cannot cancel a still-queued sibling.
+    // Both producer fences share the original five-second deadline.
+    let persisted_by = Instant::now() + Duration::from_secs(5);
+    Harness::wait_persisted(connection, &group, 1, persisted_by).await?;
     let mut other = input.clone();
     other.pc = CODE + 256;
     let (state, other_result, _) = first.run(&other);
     if state != SYSCALL || other_result.regs[0] != 2 {
         return Err("second cached entry producer failed".into());
     }
-    let group = first
-        .engine
-        .probe_cache_group(GuestPc(CODE))
-        .ok_or("cache group unavailable")?;
-    let deadline = Instant::now();
-    loop {
-        let reply = connection
-            .call_method(
-                None::<&str>,
-                "/com/github/rosetta/Sentry/Cache",
-                Some("com.github.rosetta.Cache"),
-                "Ledger",
-                &(),
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        type LedgerReply = (u64, bool, Vec<(String, String, u64)>);
-        let (_, available, directory) = reply
-            .body()
-            .deserialize::<LedgerReply>()
-            .map_err(|e| e.to_string())?;
-        let queries: Vec<_> = directory
-            .into_iter()
-            .filter(|(name, _, _)| name == &group)
-            .take(64)
-            .map(|(name, key, _)| (name, key))
-            .collect();
-        if !available || queries.is_empty() {
-            if deadline.elapsed() > Duration::from_secs(5) {
-                return Err("compiled bundle was not registered".into());
-            }
-            async_io::Timer::after(Duration::from_millis(4)).await;
-            continue;
-        }
-        let reply = connection
-            .call_method(
-                None::<&str>,
-                "/com/github/rosetta/Sentry/Cache",
-                Some("com.github.rosetta.Cache"),
-                "Load",
-                &(queries,),
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        type Reply = (
-            Vec<(u8, u32)>,
-            Vec<(u32, String, String, u32, u64, u64)>,
-            Vec<zbus::zvariant::OwnedFd>,
-        );
-        let (results, entries, fds) = reply
-            .body()
-            .deserialize::<Reply>()
-            .map_err(|e| e.to_string())?;
-        let files: Vec<std::os::fd::OwnedFd> = fds.into_iter().map(Into::into).collect();
-        let disk = entries
-            .first()
-            .and_then(|entry| files.get(entry.3 as usize))
-            .is_some_and(|file| rustix::fs::fcntl_get_seals(file).is_err());
-        if results[0].1 > 0 && disk {
-            break;
-        }
-        if deadline.elapsed() > Duration::from_secs(5) {
-            return Err("compiled bundle was not persisted".into());
-        }
-        async_io::Timer::after(Duration::from_millis(4)).await;
-    }
+    Harness::wait_persisted(connection, &group, 2, persisted_by).await?;
     drop(first);
     let second = Harness::create(Some(connection.clone()))?;
     second.code(&words)?;
@@ -1199,7 +1214,11 @@ pub async fn cache_interop(connection: &zbus::Connection) -> Result<(), String> 
             break;
         }
         if deadline.elapsed() > Duration::from_secs(5) {
-            return Err("second worker never imported a prepared emission".into());
+            return Err(format!(
+                "second worker never imported a prepared emission: imports={}, sibling={}",
+                second.engine.probe_cache_imports(),
+                second.engine.probe_cached_entry(GuestPc(CODE + 256))
+            ));
         }
         async_io::Timer::after(Duration::from_millis(4)).await;
         // Invalidate only the local entry and retain identical source bytes.

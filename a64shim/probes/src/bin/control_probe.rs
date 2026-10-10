@@ -21,7 +21,7 @@ fn main() {
         .parse()
         .expect("UID 数字");
     let mut fds = sys::take_fds(vec![fd]).expect("接管控制 FD");
-    let mappings = std::sync::Arc::new(sys::MappingDelivery::default());
+    let mappings = std::sync::Arc::new(a64shim::runtime::files::Table::default());
     let receiver = std::sync::Arc::clone(&mappings);
     let ledger = std::sync::Arc::new(a64shim::runtime::cache::Ledger::default());
     futures_lite::future::block_on(async {
@@ -51,6 +51,7 @@ fn main() {
         );
         let connection = server.connection().clone();
         std::thread::spawn(move || {
+            let mut held = None;
             for line in std::io::stdin().lock().lines() {
                 let line = line.unwrap();
                 if let Some(query) = line.strip_prefix("LEDGER ") {
@@ -67,13 +68,33 @@ fn main() {
                     let after = std::fs::read_dir("/proc/self/fd").unwrap().count();
                     assert_eq!(before, after, "Rust FD leak");
                     println!("STRESS 64");
+                } else if line == "COUNT" {
+                    println!("COUNT {}", receiver.count());
+                } else if let Some(identity) = line.strip_prefix("HOLD ") {
+                    held = Some(receiver.get(identity.parse().unwrap()).unwrap());
+                    println!("HELD");
+                } else if line == "DROP" {
+                    held = None;
+                    println!("DROPPED");
+                } else if let Some(identity) = line.strip_prefix("WRITE ") {
+                    let file = receiver.get(identity.parse().unwrap()).unwrap();
+                    let result = rustix::io::pwrite(file.file.as_ref(), b"o", 0)
+                        .map(|_| 0)
+                        .unwrap_or_else(|error| error.raw_os_error());
+                    println!("WRITE {result}");
                 } else {
-                    let identity: u64 = line.parse().expect("映射身份");
-                    match receiver.take(identity) {
-                        Ok(file) => {
+                    let resource = if line == "HELD" {
+                        Ok(std::sync::Arc::clone(
+                            held.as_ref().expect("held reference"),
+                        ))
+                    } else {
+                        receiver.get(line.parse().expect("映射身份"))
+                    };
+                    match resource {
+                        Ok(resource) => {
                             let mut bytes = [0u8; 64];
-                            let count =
-                                sys::file_bytes(&file, 0, &mut bytes).expect("位置读取映射文件");
+                            let count = sys::file_bytes(&resource.file, 0, &mut bytes)
+                                .expect("位置读取映射文件");
                             println!("MAPPING 0 {}", String::from_utf8_lossy(&bytes[..count]));
                         }
                         Err(error) => println!("MAPPING {}", error.raw_os_error().unwrap()),

@@ -26,7 +26,7 @@ flowchart LR
     Sup["Supervisor"] --> S["容器 sentry"]
     S <-->|"上游 LISAFS"| G["唯一 gofer"]
     S <-->|"原 systrap + native D-Bus"| E["executor 集合"]
-    S --> Pool["原 stub 空闲池<br/>同 sentry，上限 1"]
+    S --> Pool["原 stub 空闲池<br/>同 sentry，上限 4"]
     Pool --> E
     S --> DB[("rosetta.db<br/>缓存 / 宿主文件元数据")]
     E --> Filter["仅 a64-exec-* 线程<br/>轻量 seccomp / 性能优先"]
@@ -52,8 +52,8 @@ flowchart LR
 | CLI 与绑定 | RunscEdge 回拨 CLI 的 gRPC 双向流；普通 Kotlin ↔ Go 调用直接类型化，受 gomobile 集合限制的批次使用顶层 proto。OCI 输入与 DB 参数持久化保留 JSON。[gRPC](../ipc/runsc-grpc.md)、[参数与 FD](../ipc/native-bindings.md)、[生成与实施范围](../development/protobuf.md) |
 | 安全 | 接受同 UID 权限共享与隔离下降；仅执行线程安装轻量 seccomp，性能冲突时减弱或取消。guest syscall 交给 gVisor，无新增逐访存范围检查。[安全模型](security.md) |
 | 内存 | 直接 memfd，失败返回错误；缓存 Store 内容封印，Load 返回已有 FD 与长度。[内存文件](../runtime/memory.md)、[缓存 FD](../storage/cache/fd.md) |
-| 原生协议 | systrap 消息、寄存器、Context、队列、futex 与映射顺序保持上游；同一 ExecutorControl 提供 Tgkill、DeliverMappingFd、CacheUpdated。[systrap](../dbt/systrap.md)、[控制接口](../ipc/executor-control.md) |
-| 缓存 | Ledger 全量、CacheUpdated 增量、Load/Store 内容、Remove 删除；热访问只查本地账本，按容器业务分区。[完整参数](../storage/cache/protocol.md)、[同步](../storage/cache/ledger.md)、[存储](../storage/cache/storage.md) |
+| 原生协议 | systrap 消息、寄存器、Context、队列、futex 与映射顺序保持上游；同一 ExecutorControl 提供 Tgkill、CachesUpdated、FilesUpdated；缓存/映射各自维护状态，见[同步边界](../ipc/replication.md)。[systrap](../dbt/systrap.md)、[控制接口](../ipc/executor-control.md) |
+| 缓存 | Ledger 全量、CachesUpdated 增量、Load/Store 内容、Remove 删除；热访问只查本地账本，按容器业务分区。[完整参数](../storage/cache/protocol.md)、[同步](../storage/cache/ledger.md)、[存储](../storage/cache/storage.md) |
 | 资源 | 统一 Resources；产品经 APK assets API，standalone 经同源 embed。assets 绝不复制成宿主资源文件；原树挂 /sys/kernel/x64loader 独立只读 guest tmpfs，随 Kernel 释放。[供给与挂载](../resources/assets.md) |
 | rootfs | 原 Gofer rootfs，无根 overlay/COW 或权限失败副本；/var/cache/x64loader 为普通 rootfs 路径。[文件行为](../storage/metadata/overview.md#操作与权限)、[资源路径](../resources/assets.md#运行资源挂载) |
 | 文件元数据 | Sentry 可选树外扩展直接访问共享 DB；缺席走原逻辑，扩展出错不写真实属性；LISAFS 协议不变。[元数据模型](../storage/metadata/overview.md)、[具体钩子](../storage/metadata/extension.md) |
@@ -63,6 +63,31 @@ flowchart LR
 部署卸载重装、空库创建，无迁移。TTY 降级暂不做，48TiB MapFixed 不支持，实验 io_uring/nftables 关闭；arm64 优先，x64 工作量另获授权。
 
 本页是架构 review 的统一入口；专题定义具体参数、表结构与算法。架构调整先 review，未知信息缺口不能自动视为授权；资源供给冲突必须先报告确认，不能作为其他重构的顺带变更。内核/systrap 扩展先核实用户态方案，确有必要再取得明确授权。
+
+## sigstop / Unix datagram 优化 review
+
+**映射与缓存分别优化，空闲 stub 上限为 4；定点验证后冻结新产物，重跑失败项与完整 baseline。** 先看下图，再看[映射设计](../ipc/mapping-files.md)和[修改与验证范围](../development/slow-cases.md)。
+
+```mermaid
+flowchart TB
+    M["Sentry hosted<br/>映射来源 / 访问能力 / 已确认交付"] --> F["FilesUpdated<br/>首次或必要变化才交付 FD"]
+    C["Sentry 缓存<br/>共享全量 / 稀疏变化"] --> L["Ledger / CachesUpdated<br/>后台目录同步"]
+    F --> Bus["现有同一 D-Bus 连接<br/>独立状态、锁与错误策略"]
+    L --> Bus
+    Bus --> MF["executor 常驻文件表<br/>确认后使用原 mmap"]
+    Bus --> CL["executor 缓存目录<br/>本地查询，不可用时本地翻译"]
+    MF --> V["同产物正确性 / 性能验证"]
+    CL --> V
+    V --> P["空闲池上限 4<br/>冻结新产物 / 失败项 / 完整255"]
+```
+
+[映射资源](../ipc/mapping-files.md)按 `(memmap.File 对象, DataFD 数字)` 识别来源；首次交付时在实际 dup 后记录访问模式，稳定期间复用，必要时补足可写能力。Go 对象引用只稳定身份，不保持源 FD 打开。RO→RW 复用限定在已核实提供者和当前 Gofer 一致性条件内；不镜像宿主整个 FD 表。
+
+[缓存与映射](../ipc/replication.md)分别实现。缓存优化为同修订全量快照共享、每连接触及 key 的净变化、pending Load 引用持有；不引入统一泛型状态机或公共 FD 注册框架。
+
+活跃与在途资源不按闲置预算淘汰；闲置索引直接使用 HashiCorp simplelru，供同一来源解除后再次映射时复用，不额外维护历史表或后台缓存任务。闲置数量预算不代表字节占用很小。回收由已有映射结果、同步淘汰回调、Release 与断连驱动，不承诺源关闭后立即释放复制引用。DBT 内容别名与实际 FD 分离，保留跨权限引用的失效关联。
+
+gVisor 树内、systrap/LISAFS 协议、KSP、512 Worker、暂停/代码失效策略、安全策略和 assets 来源保持既定边界。映射使用 HashiCorp golang-lru/v2 v2.0.7 与现有 btree；引导字段统一见[Executor 消息](../ipc/executor-bootstrap.md)，具体依赖与生成范围在该页列明。
 
 ## API36 能力与测试接入 review
 

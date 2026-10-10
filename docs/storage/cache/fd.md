@@ -1,8 +1,8 @@
 # 缓存 FD 生命周期
 
-[文档目录](../../README.md)
+[文档目录](../../README.md) · [同步与所有权边界](../../ipc/replication.md#fd-所有权)
 
-**Store 创建完成后封印的 memfd；Load 返回已有 FD 与逻辑长度。Ledger / CacheUpdated 使用结构化参数，不传 FD。**
+**Store 创建完成后封印的 memfd；Load 返回已有 FD 与逻辑长度。使用既有 payload 引用与 LoadResult 管理持有及交付；Ledger / CachesUpdated 不传 FD。**
 
 ```mermaid
 flowchart TB
@@ -26,7 +26,7 @@ sequenceDiagram
     participant D as 正式缓存文件
     C->>S: Load 精确 key
     alt pending
-        S->>S: dup 已接管 memfd，使用登记长度
+        S->>S: 保留已有payload引用到回复发送完成，使用登记长度
     else 已落盘
         S->>D: 打开原始 O_RDONLY 文件
         D-->>S: 原正式文件 FD
@@ -38,7 +38,7 @@ sequenceDiagram
 
 offset、length 与 FD 下标的完整定义见[Load 参数](protocol.md#load取缓存内容)。
 
-Load 不创建 memfd 或内容副本，不重新封印已有正式文件。客户端不查询 fstat/NDK 大小/readlink；零长度不 mmap，非对齐 offset 按正常页对齐处理，短读/解码失败按 miss。
+Load 不创建 memfd 或内容副本，不重新封印已有正式文件。pending 内容由已有 payload.acquire/release 保留，无需创建 Sentry 临时 dup；标准 SCM_RIGHTS 为接收方创建独立 FD。正式文件仍按需打开，LoadResult 处理发送完成、部分失败和取消时本次引用的释放。客户端不查询 fstat/NDK 大小/readlink；零长度不 mmap，非对齐 offset 按正常页对齐处理，短读/解码失败按 miss。
 
 ```mermaid
 flowchart LR
@@ -48,5 +48,7 @@ flowchart LR
     Pending --> Release["落盘 / 删除 / 停止后释放"]
     Reader --> Done["读完关闭<br/>淘汰不撤销已有引用"]
 ```
+
+缓存对象、后台落盘者和回复批次共享已有 payload 引用；落盘/淘汰只释放自己的引用，不能关闭仍在发送的 FD。映射业务独立拥有自己的 FD；不把缓存内容登记成 guest source_fd 关联，不另造公共 FileRef 框架。
 
 CLOEXEC、取消、迟到回复、断线均关闭无人接管的 FD。标准 godbus/zbus 传输，无私有 framing、ACK 或库补丁。业务分区不等于同 UID 内核安全隔离，见[安全边界](../../architecture/security.md)。

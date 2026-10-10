@@ -1083,14 +1083,18 @@ func (s *subprocess) MapFile(addr hostarch.Addr, f memmap.File, fr memmap.FileRa
 	if precommit {
 		flags |= unix.MAP_POPULATE
 	}
-	_, err = s.syscall(
-		unix.SYS_MMAP,
-		arch.SyscallArgument{Value: uintptr(addr)},
-		arch.SyscallArgument{Value: uintptr(fr.Length())},
-		arch.SyscallArgument{Value: uintptr(at.Prot())},
-		arch.SyscallArgument{Value: uintptr(flags | unix.MAP_SHARED | unix.MAP_FIXED)},
-		arch.SyscallArgument{Value: uintptr(fd)},
-		arch.SyscallArgument{Value: uintptr(fr.Start)})
+	args := []arch.SyscallArgument{
+		{Value: uintptr(addr)},
+		{Value: uintptr(fr.Length())},
+		{Value: uintptr(at.Prot())},
+		{Value: uintptr(flags | unix.MAP_SHARED | unix.MAP_FIXED)},
+		{Value: uintptr(fd)},
+		{Value: uintptr(fr.Start)},
+	}
+	if s.host != nil {
+		return s.host.mapFile(f, fd, at.Write, args...)
+	}
+	_, err = s.syscall(unix.SYS_MMAP, args...)
 	return err
 }
 

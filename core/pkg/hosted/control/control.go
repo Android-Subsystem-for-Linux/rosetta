@@ -16,6 +16,7 @@ import (
 
 	"github.com/LukeXeon/rosetta/core/assets"
 	"github.com/LukeXeon/rosetta/core/pkg/cache"
+	"github.com/LukeXeon/rosetta/core/pkg/hosted/files"
 	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
 )
@@ -179,58 +180,55 @@ func (c *Client) Close() error {
 	return nil
 }
 
-// DeliverMappingFD borrows the caller's file until the receiver acknowledges its
-// own descriptor. The original mmap FD value is identity, not a request serial.
-func (c *Client) DeliverMappingFD(ctx context.Context, sourceFD uint64, fd int) error {
-	owned, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
-	if err != nil {
-		return err
-	}
-	file := os.NewFile(uintptr(owned), "mapping-delivery")
-	defer func() { _ = file.Close() }()
+// FilesUpdated borrows a prepared batch until the receiver confirms its own
+// references. A failed/unknown result closes the existing control connection.
+func (c *Client) FilesUpdated(ctx context.Context, update *files.Update) (uint64, error) {
 	c.mu.Lock()
 	connection, socket := c.connection, c.socket
 	c.mu.Unlock()
 	if connection == nil {
-		return dbus.ErrClosed
+		return 0, dbus.ErrClosed
 	}
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
 	}
 	if err := socket.SetWriteDeadline(time.Now().Add(callTimeout)); err != nil {
-		return err
+		_ = c.Close()
+		return 0, err
 	}
+	fds := make([]dbus.UnixFD, len(update.Files))
+	for i, file := range update.Files {
+		fds[i] = dbus.UnixFD(file.Fd())
+	}
+	body := []any{update.BaseRevision, update.Revision, update.Descriptors,
+		update.Upsert, update.Removed, update.Retired, fds}
 	message := &dbus.Message{
 		Type: dbus.TypeMethodCall,
 		Headers: map[dbus.HeaderField]dbus.Variant{
 			dbus.FieldPath:      dbus.MakeVariant(objectPath),
 			dbus.FieldInterface: dbus.MakeVariant(interfaceName),
-			dbus.FieldMember:    dbus.MakeVariant("DeliverMappingFd"),
-			dbus.FieldSignature: dbus.MakeVariant(dbus.SignatureOf(sourceFD, dbus.UnixFD(owned))),
+			dbus.FieldMember:    dbus.MakeVariant("FilesUpdated"),
+			dbus.FieldSignature: dbus.MakeVariant(dbus.SignatureOf(body...)),
 		},
-		Body: []any{sourceFD, dbus.UnixFD(owned)},
+		Body: body,
 	}
 	call := <-connection.SendWithContext(ctx, message, nil).Done
 	if call.Err != nil {
-		// Acceptance is unknown. Do not leave a descriptor for a later mmap.
 		_ = c.Close()
-		return call.Err
+		return 0, call.Err
 	}
-	var errno int32
-	if err := call.Store(&errno); err != nil {
+	var applied uint64
+	if err := call.Store(&applied); err != nil {
 		_ = c.Close()
-		return err
+		return 0, err
 	}
-	if errno != 0 {
+	if applied != update.Revision {
 		_ = c.Close()
-		if errno < 0 || errno > 4095 {
-			return fmt.Errorf("mapping delivery: invalid errno %d", errno)
-		}
-		return unix.Errno(errno)
+		return 0, fmt.Errorf("mapping resources: acknowledged %d, expected %d", applied, update.Revision)
 	}
-	return nil
+	return applied, nil
 }
 
 func (c *Client) Done() <-chan struct{} {
@@ -244,9 +242,9 @@ func (c *Client) Done() <-chan struct{} {
 	return done
 }
 
-// CacheUpdated sends one complete net-change interval to the same executor
-// object used by Tgkill and DeliverMappingFD. Only the synchronizer waits.
-func (c *Client) CacheUpdated(ctx context.Context, delta *cache.Delta) (uint64, error) {
+// CachesUpdated sends one complete net-change interval to the same executor
+// object used by Tgkill and FilesUpdated. Only the cache synchronizer waits.
+func (c *Client) CachesUpdated(ctx context.Context, delta *cache.Delta) (uint64, error) {
 	c.mu.Lock()
 	connection, socket := c.connection, c.socket
 	c.mu.Unlock()
@@ -264,7 +262,7 @@ func (c *Client) CacheUpdated(ctx context.Context, delta *cache.Delta) (uint64, 
 		Headers: map[dbus.HeaderField]dbus.Variant{
 			dbus.FieldPath:      dbus.MakeVariant(objectPath),
 			dbus.FieldInterface: dbus.MakeVariant(interfaceName),
-			dbus.FieldMember:    dbus.MakeVariant("CacheUpdated"),
+			dbus.FieldMember:    dbus.MakeVariant("CachesUpdated"),
 			dbus.FieldSignature: dbus.MakeVariant(dbus.SignatureOf(body...)),
 		},
 		Body: body,
@@ -288,7 +286,7 @@ func (c *Client) synchronize(handler *cache.Server, connection *dbus.Conn) {
 	}
 	for {
 		if delta := feed.Next(); delta != nil {
-			applied, err := c.CacheUpdated(connection.Context(), delta)
+			applied, err := c.CachesUpdated(connection.Context(), delta)
 			if err == nil && applied >= delta.Revision {
 				feed.Acknowledge(delta, applied)
 				continue

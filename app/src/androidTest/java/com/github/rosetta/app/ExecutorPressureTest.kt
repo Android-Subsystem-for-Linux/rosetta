@@ -6,6 +6,7 @@ import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.workers.ExecutorRole
 import com.github.rosetta.workers.IContainer
+import com.github.rosetta.workers.IExecSession
 import com.github.rosetta.workers.IExecSessionListener
 import com.github.rosetta.workers.RosettaDatabase
 import com.github.rosetta.workers.SupervisorCoordinator
@@ -37,6 +38,42 @@ import org.junit.Test
 
 /** Full reservation pressure with actual active/idle executors, not 512 live processes. */
 class ExecutorPressureTest {
+    @Test fun idlePoolKeepsFourExecutorsAndReusesTheirOriginalWorkers() = runBlocking(
+        Dispatchers.IO,
+    ) {
+        val fixture = Fixture(this)
+        val sessions = mutableListOf<Pair<IExecSession, ParcelFileDescriptor>>()
+        try {
+            val container = fixture.start()
+            val owner = requireNotNull(fixture.call { container.state().sentryId })
+            repeat(6) { sessions += fixture.holdExec(container) }
+            assertEquals(
+                7,
+                fixture.coordinator.listWorkers().count {
+                    it.ownerSentryId == owner && it.usage == ExecutorUsage.ACTIVE
+                },
+            )
+            sessions.forEach { it.second.close() }
+            sessions.forEach { fixture.awaitExit(it.first) }
+            fixture.awaitIdle(owner, 4)
+            val before = fixture.coordinator.listWorkers().filter {
+                it.ownerSentryId == owner && it.role == RoleKey("executor")
+            }.map { it.id }.toSet()
+            assertEquals(5, before.size)
+            fixture.exec(container)
+            fixture.awaitIdle(owner, 4)
+            assertEquals(
+                before,
+                fixture.coordinator.listWorkers().filter {
+                    it.ownerSentryId == owner && it.role == RoleKey("executor")
+                }.map { it.id }.toSet(),
+            )
+        } finally {
+            sessions.forEach { runCatching { it.second.close() } }
+            fixture.close()
+        }
+    }
+
     @Test fun failedExecPreservesKernelAndAllowsRetry() = runBlocking(Dispatchers.IO) {
         val fixture = Fixture(this)
         try {
@@ -192,6 +229,34 @@ class ExecutorPressureTest {
                         container.exec(arrayOf("/bin/busybox", "true"), arrayOf(fd, fd, fd))
                     }
             }
+            awaitExit(session)
+        }
+
+        suspend fun holdExec(container: IContainer): Pair<IExecSession, ParcelFileDescriptor> {
+            val pipe = ParcelFileDescriptor.createPipe()
+            try {
+                val session = call {
+                    pipe[0].use { input ->
+                        ParcelFileDescriptor.open(
+                            File("/dev/null"),
+                            ParcelFileDescriptor.MODE_READ_WRITE,
+                        )
+                            .use { output ->
+                                container.exec(
+                                    arrayOf("/bin/busybox", "cat"),
+                                    arrayOf(input, output, output),
+                                )
+                            }
+                    }
+                }
+                return session to pipe[1]
+            } catch (failure: Exception) {
+                pipe.forEach { runCatching { it.close() } }
+                throw failure
+            }
+        }
+
+        suspend fun awaitExit(session: IExecSession) {
             val exited = CompletableDeferred<Int>()
             call {
                 session.addListener(object : IExecSessionListener.Stub() {
@@ -203,11 +268,19 @@ class ExecutorPressureTest {
             assertEquals(0, withTimeout(TEST_TIMEOUT) { exited.await() })
         }
 
-        suspend fun awaitIdle(owner: WorkerId) = withTimeout(TEST_TIMEOUT) {
-            while (coordinator.listWorkers().none {
-                    it.ownerSentryId == owner && it.usage == ExecutorUsage.IDLE
+        suspend fun awaitIdle(owner: WorkerId, count: Int = 1) = withTimeout(TEST_TIMEOUT) {
+            while (true) {
+                val executors = coordinator.listWorkers().filter {
+                    it.ownerSentryId == owner && it.role == RoleKey("executor")
                 }
-            ) {
+                if (executors.count { it.usage == ExecutorUsage.IDLE } == count &&
+                    executors.none {
+                        it.usage == ExecutorUsage.CLEANING ||
+                            it.usage == ExecutorUsage.RETIRING
+                    }
+                ) {
+                    return@withTimeout
+                }
                 delay(POLL_INTERVAL)
             }
         }

@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package rosetta.hosted;
+
+option go_package = "github.com/LukeXeon/rosetta/core/api/rosetta/hosted;hostedpb";
+option java_package = "com.github.rosetta.proto.hosted";
+option java_multiple_files = true;
+
+// One-time input describing the upstream systrap stub's logical layout.
+// Real descriptors and the Executor Binder proxy travel outside this message.
+message ExecutorBootstrap {
+  uint64 minimum_capacity = 1;
+  uint64 stub_start = 2;
+  uint64 stub_end = 3;
+  uint64 context_queue = 4;
+  uint64 context_region = 5;
+  uint64 spinning_queue = 6;
+  uint64 sysmsg_stack = 7;
+  uint64 per_thread_memory = 8;
+  uint64 shared_stack_offset = 9;
+  uint64 message_offset = 10;
+  uint64 syscall_file_offset = 11;
+  uint64 syscall_stub_address = 12;
+  int32 memory_file_id = 13;
+  uint64 memory_descriptor_id = 14;
+  uint64 deep_sleep_ticks = 15;
+  uint32 maximum_threads = 16;
+  uint64 hwcap1 = 17;
+  uint64 hwcap2 = 18;
+  int32 thread_priority = 19;
+}
+
+message ExecutorReady {
+  uint64 capacity = 1;
+  int32 pid = 2;
+  int32 syscall_tid = 3;
+}

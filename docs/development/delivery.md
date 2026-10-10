@@ -42,6 +42,7 @@ Go 两种变体均使用 arm64、API 26、rosetta_mobile_assets 和 16KiB ELF �
 |---|---|
 | runsc 自定义帧常量/读写/NUL argv；独立 RunscEdgeService/Gateway 或旧 spawn/registry 协议 | 当前 Supervisor 内 RunscEdge + CLI 的 RunscEdge.Attach 双向 gRPC，不恢复旧管理链 |
 | Boot JSON 外壳、State JSON、临时 exec Process JSON、挂载 JSON/MountSpec/MountResult、ExecutorUsage JSON | Boot/State 直接类型；集合单源 PB，MountDelivery 使用原 PB 对象 + PFD；保留 OCI/DB/CLI 展示 JSON |
+| Go ExecutorConfig、Kotlin Bootstrap/Ready 镜像字段、UniFFI 同字段 record、逐字段配置转换/就绪 getter | 同源 ExecutorBootstrap/ExecutorReady，Go/JVM/Rust 生成；Binder 只包装原 PB 对象与真实 FD |
 | processes/、com.github.rosetta.processes；旧settings/Gradle/import/Manifest/runsc引用和构建输出 | workers/、com.github.rosetta.workers；冷生成 |
 | SystemService/SandboxService、SystemManager/SandboxManager、两组ServiceGroup | 一个WorkerService/WorkerManager/WorkerServiceGroup，统一普通组件池 |
 | SystemId/SandboxId、SystemLaunch/SandboxLaunch、SystemRole/SandboxRole、SystemInfo/SandboxInfo | WorkerId/WorkerLaunch、类型明确的角色/endpoint和WorkerInfo |
@@ -59,7 +60,7 @@ Go 两种变体均使用 arm64、API 26、rosetta_mobile_assets 和 16KiB ELF �
 | WorkerRoles创建when、WorkerKind中央枚举、sealed角色Launch/Endpoint联合、数据库按角色恢复的when、手写SPI名单 | RoleFactory接口/RoleFactoryRegistry/真实Role，AutoService注册Factory；删Role.Runtime中间层；Supervisor通用出生快照，业务DB可选 |
 | prepared/cancel、跨容器/跨角色复用活进程、全部原生库预加载 | 一个固定角色；原stub仅在本sentry复用 |
 | 旧启动内存/命名残留目标文档、三层/两类管理链/isolated为主安全边界的正文 | [Worker目标](../architecture/overview.md)、[内存](../runtime/memory.md)、[安全](../architecture/security.md)；旧文件直接删除，无日记/重定向页 |
-| 新缓存协议的旧别名、独立CacheConfiguration/SandboxControl、配置FD/JSON、目录由Load夹带 | Ledger/CacheUpdated、Load/Store/Remove；统一ExecutorControl三方法 |
+| 新缓存协议的旧别名、独立CacheConfiguration/SandboxControl、配置FD/JSON、目录由Load夹带 | Ledger/CachesUpdated、Load/Store/Remove；统一ExecutorControl的Tgkill/CachesUpdated/FilesUpdated |
 | godbus本地replace/fork、私有ReplyFinalizer/FD courier/pipe framing | 上游公开godbus/zbus API与标准UNIX_FD |
 | 资源Prepare/Bundle、system-runtime宿主目录/bind、ROSETTA_X64LOADER_DIR/os.Open fallback、分散静态资源挂载/loader改名 | Resources → 内存/只读guest资源tmpfs，原树挂/sys/kernel/x64loader，绝无assets宿主副本 |
 | /var/cache/x64loader的专用tmpfs/自动mkdir/权限绕行 | 普通rootfs路径，用户声明的OCI挂载按原行为 |
@@ -72,3 +73,5 @@ Go 两种变体均使用 arm64、API 26、rosetta_mobile_assets 和 16KiB ELF �
 禁止的资源副本包括 Prepare/Bundle、Sentry.Boot 解包调用、system-runtime 目录/bind 与环境变量目录 fallback；Introspection XML 只有一份独立资源。sysmsg 的生成执行代码保持上游形态，不纳入 Resources 改造。不编写旧 assets 或 memfd 目录迁移/扫描/启动清理。
 
 审计与运行结果放在独立证据目录，产品文档只维护目标契约，不保存阶段日记、旧版重定向页或未完成状态记录。TTY、48TiB MapFixed、关闭的实验功能与 x64 授权遵循[架构边界](../architecture/overview.md)。
+
+缓存/映射优化的修改与清理范围见[专项方案](slow-cases.md#具体修改范围)：删除每连接全表基线、DeliverMappingFd/待用槽和inode合并实际FD，保留缓存自己的Feed/Ledger及内容别名语义；两业务不强行共用状态机。空闲 stub 上限为4；定点通过后冻结新产物，重跑失败项与完整baseline。

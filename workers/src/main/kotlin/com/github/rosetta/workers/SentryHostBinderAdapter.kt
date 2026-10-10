@@ -8,9 +8,9 @@ package com.github.rosetta.workers
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.github.rosetta.gobind.proxy.AddressSpaceProxy
-import com.github.rosetta.gobind.proxy.ExecutorConfig
 import com.github.rosetta.gobind.proxy.GoferProxy
 import com.github.rosetta.gobind.proxy.SentryHostProxy
+import com.github.rosetta.proto.hosted.ExecutorBootstrap as BootstrapConfiguration
 import com.github.rosetta.proto.hosted.LocalMountDelivery
 import com.github.rosetta.workers.parcel.ExecutorBinding
 import com.github.rosetta.workers.parcel.ExecutorBootstrap
@@ -31,25 +31,18 @@ class SentryHostBinderAdapter(
     }
 
     override fun spawnAddressSpace(
-        config: ExecutorConfig,
+        config: ByteArray,
         memoryFileFD: Long,
         controlFD: Long,
     ): AddressSpaceProxy = runBlocking(scope.coroutineContext) {
         /* systrap 原 fd 归 Go 的数据面所有——必须 dup 而非 adopt:
          * adopt 会把 Kotlin PFD 与 Go shared.close 置成双主(fdsan 崩进程)。
          * transact 内核再 dup 进 supervisor;本侧的 dup 副本用完即关。 */
-        val native = ExecutorBootstrap(
-            config.minimumCapacity, config.stubStart, config.stubEnd,
-            config.contextQueue, config.contextRegion, config.spinningQueue,
-            config.sysmsgStack, config.perThreadMemory, config.sharedStackOffset,
-            config.messageOffset, config.syscallFileOffset, config.syscallStubAddress,
-            config.memoryFileID.toInt(), config.deepSleepTicks, config.maximumThreads.toInt(),
-            config.hwCap1, config.hwCap2, config.threadPriority.toInt(),
-        )
-        val fds = longArrayOf(memoryFileFD, controlFD)
-            .map { ParcelFileDescriptor.fromFd(it.toInt()) }
-            .toTypedArray()
+        val native = ExecutorBootstrap(BootstrapConfiguration.parseFrom(config))
+        val fds = mutableListOf<ParcelFileDescriptor>()
         val info = try {
+            fds += ParcelFileDescriptor.fromFd(memoryFileFD.toInt())
+            fds += ParcelFileDescriptor.fromFd(controlFD.toInt())
             session.spawnAddressSpace(native, fds[0], fds[1])
         } finally {
             fds.forEach { runCatching { it.close() } }
@@ -96,9 +89,7 @@ class SentryHostBinderAdapter(
             info.worker.service.stop(info.id)
         }
 
-        override fun capacity(): Long = info.ready.capacity
-        override fun pid(): Long = info.ready.pid.toLong()
-        override fun syscallTID(): Long = info.ready.syscallTid.toLong()
+        override fun ready(): ByteArray = info.ready.metadata.toByteArray()
         override fun createThread(sysmsgID: Long): Long =
             info.service.createThread(sysmsgID).toLong()
         override fun startThread(sysmsgID: Long) = info.service.startThread(sysmsgID)

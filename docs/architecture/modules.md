@@ -26,6 +26,7 @@ flowchart TB
 | Go角色实现 | core/pkg/roles/{sentry,gofer}，对象仍为Sentry/Gofer |
 | Go宿主接缝 | core/pkg/hosted/{host,proxy,control}；仅宿主/地址空间代理，不识别组件槽 |
 | 资源与缓存 | core/assets 的Resources/ResourceManager；core/pkg/cache；Sentry为所有者 |
+| 映射与缓存同步 | 映射：core/pkg/hosted/files 与 Rust runtime::files；缓存：既有 cache.Feed/Ledger；复用连接，独立状态与所有权，见[同步边界](../ipc/replication.md) |
 | 原生导出 | core/bind/roles_android_arm64.go、gomobile/UniFFI重新生成 |
 | 结构协议 | 顶层 proto 定义 gRPC 与必要批量消息；:proto 提供 JVM 生成物，core/api 提供 Go 生成物；不向 gobind 暴露 PB 生成对象 |
 | UI / runsc | 统一Worker列表与WorkerId停止；使用新Supervisor组件路径 |
@@ -54,4 +55,4 @@ KSP 沿用原生成链：通过 manifest.out 指定生成的 AndroidManifest.xml
 
 角色注册的具体构建/无参定义/Runtime/混淆边界见[Role框架](../workers/roles.md)。Android角色模块使用官方legacy-kapt与既有Google AutoService；不手写SPI配置或角色注册列表。
 
-Protobuf 的源目录、固定工具版本、Go/JVM 输出与必要构建变更见[生成与实施范围](../development/protobuf.md)。RunscEdge 使用 :proto 的 grpc-kotlin 存根和 OkHttp transport；CLI 使用 Go gRPC。它们不改变 Service KSP、SPI 打包或现有 gomobile/UniFFI 变体机制。
+Protobuf 的源目录、固定工具版本及 Go/JVM/Rust 输出见[生成](../development/protobuf.md)。RunscEdge 使用 :proto 的 grpc-kotlin 存根和 OkHttp transport；CLI 使用 Go gRPC；Executor 引导由同一 schema 生成三种语言类型。它们不改变 Service KSP、SPI 打包或现有 gomobile/UniFFI 变体机制。

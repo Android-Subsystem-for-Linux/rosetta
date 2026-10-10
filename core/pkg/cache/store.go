@@ -50,16 +50,18 @@ type Key struct{ Group, Key string }
 
 // LoadResult owns the files until the ordinary D-Bus reply has been sent.
 type LoadResult struct {
-	Results []Result
-	Entries []Entry
-	Files   []*os.File
+	Results    []Result
+	Entries    []Entry
+	Files      []*os.File
+	references []*contentReference
 }
 
 func (r *LoadResult) Close() {
-	for _, file := range r.Files {
-		_ = file.Close()
+	for _, reference := range r.references {
+		reference.close()
 	}
 	r.Files = nil
+	r.references = nil
 }
 
 // One original payload descriptor backs the ranges of a Store batch.
@@ -80,17 +82,30 @@ func (p *payload) release() {
 		p.file = nil
 	}
 }
-func (p *payload) duplicate() (*os.File, error) {
+func (p *payload) retain() (*os.File, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.file == nil {
 		return nil, os.ErrClosed
 	}
-	fd, err := unix.FcntlInt(p.file.Fd(), unix.F_DUPFD_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
+	p.references++
+	return p.file, nil
+}
+
+// Pending views retain their original payload; disk views own their open file.
+// Neither may be released before the ordinary reply has finished sending.
+type contentReference struct {
+	file             *os.File
+	payload          *payload
+	offset, capacity uint64
+}
+
+func (r *contentReference) close() {
+	if r.payload != nil {
+		r.payload.release()
+	} else {
+		_ = r.file.Close()
 	}
-	return os.NewFile(uintptr(fd), "cache-snapshot"), nil
 }
 
 type object struct {
@@ -104,30 +119,32 @@ type object struct {
 	flushed        atomic.Int64
 }
 
-func (o *object) snapshot(root string) (*os.File, uint64, uint64, error) {
+func (o *object) snapshot(root string) (*contentReference, error) {
 	o.mu.Lock()
 	if o.removed {
 		o.mu.Unlock()
-		return nil, 0, 0, os.ErrNotExist
+		return nil, os.ErrNotExist
 	}
 	if o.payload != nil {
-		file, err := o.payload.duplicate()
-		offset := o.offset
-		capacity := o.payload.capacity
+		file, err := o.payload.retain()
+		view := &contentReference{file: file, payload: o.payload, offset: o.offset, capacity: o.payload.capacity}
 		o.mu.Unlock()
-		return file, offset, capacity, err
+		if err != nil {
+			return nil, err
+		}
+		return view, nil
 	}
 	o.mu.Unlock()
 	file, err := os.Open(filepath.Join(root, o.path))
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, err
 	}
 	capacity, err := fileSize(file)
 	if err != nil {
 		_ = file.Close()
-		return nil, 0, 0, err
+		return nil, err
 	}
-	return file, 0, capacity, nil
+	return &contentReference{file: file, capacity: capacity}, nil
 }
 func (o *object) retire() {
 	o.mu.Lock()
@@ -182,6 +199,7 @@ type Store struct {
 	directory                      map[Key]uint64
 	revision                       uint64
 	available                      bool
+	snapshot                       Ledger
 	feeds                          map[*Feed]struct{}
 }
 
@@ -366,21 +384,22 @@ func (s *Store) Load(queries []Query) (*LoadResult, error) {
 			reply.Results[i].Status = 3
 			continue
 		}
-		file, offset, capacity, err := o.snapshot(s.root)
+		view, err := o.snapshot(s.root)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				s.removeMissing(o)
 			}
 			continue
 		}
-		if offset > capacity || o.length > capacity-offset {
-			_ = file.Close()
+		if view.offset > view.capacity || o.length > view.capacity-view.offset {
+			view.close()
 			s.removeMissing(o)
 			continue
 		}
 		reply.Entries = append(reply.Entries, Entry{uint32(i), o.key.Group, o.key.Key,
-			uint32(len(reply.Files)), offset, o.length})
-		reply.Files = append(reply.Files, file)
+			uint32(len(reply.Files)), view.offset, o.length})
+		reply.Files = append(reply.Files, view.file)
+		reply.references = append(reply.references, view)
 		reply.Results[i] = Result{Status: 0, Count: 1}
 		bytes += o.length
 		o.access.Store(time.Now().UnixMilli())
@@ -424,11 +443,11 @@ func (s *Store) Remove(keys []Key) ([]byte, error) {
 	return result, nil
 }
 func (s *Store) materialize(o *object) error {
-	file, offset, _, err := o.snapshot(s.root)
+	view, err := o.snapshot(s.root)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = file.Close() }()
+	defer view.close()
 	target := filepath.Join(s.root, o.path)
 	if err = os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 		return err
@@ -439,7 +458,7 @@ func (s *Store) materialize(o *object) error {
 	}
 	defer func() { _ = os.Remove(temp.Name()) }()
 	defer func() { _ = temp.Close() }()
-	_, err = io.CopyN(temp, io.NewSectionReader(file, int64(offset), int64(o.length)), int64(o.length))
+	_, err = io.CopyN(temp, io.NewSectionReader(view.file, int64(view.offset), int64(o.length)), int64(o.length))
 	if err != nil {
 		return err
 	}
@@ -825,11 +844,15 @@ func (s *Store) Ledger() Ledger {
 	return s.ledger()
 }
 func (s *Store) ledger() Ledger {
+	if s.snapshot.Revision == s.revision {
+		return s.snapshot
+	}
 	entries := make([]DirectoryEntry, 0, len(s.directory))
 	for key, length := range s.directory {
 		entries = append(entries, DirectoryEntry{key.Group, key.Key, length})
 	}
-	return Ledger{s.revision, s.available, entries}
+	s.snapshot = Ledger{s.revision, s.available, entries}
+	return s.snapshot
 }
 
 // changed runs before releasing the object's shard lock. A captured directory
@@ -837,6 +860,7 @@ func (s *Store) ledger() Ledger {
 func (s *Store) changed(key Key, length uint64, present bool) {
 	s.directoryMu.Lock()
 	defer s.directoryMu.Unlock()
+	oldLength, existed := s.directory[key]
 	if present {
 		s.directory[key] = length
 	} else {
@@ -844,11 +868,15 @@ func (s *Store) changed(key Key, length uint64, present bool) {
 	}
 	s.revision++
 	for feed := range s.feeds {
-		original, existed := feed.baseline[key]
-		if present == existed && (!present || original == length) {
+		change, tracked := feed.changes[key]
+		if !tracked {
+			change.before = directoryValue{oldLength, existed}
+		}
+		change.after = directoryValue{length, present}
+		if change.before == change.after {
 			delete(feed.changes, key)
 		} else {
-			feed.changes[key] = directoryChange{length, present}
+			feed.changes[key] = change
 		}
 		feed.notify()
 	}
@@ -856,8 +884,7 @@ func (s *Store) changed(key Key, length uint64, present bool) {
 func (s *Store) NewFeed() *Feed {
 	s.directoryMu.Lock()
 	defer s.directoryMu.Unlock()
-	feed := &Feed{store: s, wake: make(chan struct{}, 1),
-		baseline: make(map[Key]uint64), changes: make(map[Key]directoryChange)}
+	feed := &Feed{store: s, wake: make(chan struct{}, 1), changes: make(map[Key]directoryChange)}
 	s.feeds[feed] = struct{}{}
 	return feed
 }

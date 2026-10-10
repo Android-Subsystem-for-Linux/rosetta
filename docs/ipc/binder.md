@@ -82,8 +82,8 @@ RoleFactoryRegistry按RoleKey查已缓存Factory；在进程创建/连接边界�
 | 类型 | 字段 / 用途 |
 |---|---|
 | SentryBootstrap | cacheRoot、dbFile：字符串；ISentryHost作为单独接口参数；无后端探测 |
-| ExecutorBootstrap | 原stub边界、队列/Context/栈布局、MemoryFile标识/偏移、容量、HWCAP和调度；不重复管理身份 |
-| ExecutorReady | capacity：有符号64位整数，非负逻辑容量；pid/syscallTid：有符号32位整数 |
+| ExecutorBootstrap | configuration：原生成 ExecutorBootstrap PB 对象；只作 Parcelable 包装，不镜像消息字段；[全部字段与类型](executor-bootstrap.md) |
+| ExecutorReady | metadata：原生成 ExecutorReady PB 对象；容量、PID/TID 在同源 schema 定义 |
 | MountDelivery | metadata：生成的 MountBatchMetadata；descriptors：ParcelFileDescriptor 数组，按请求源顺序一一对应；Parcelize 使用 PB 的 java.io.Serializable 支持，业务字段仅在顶层 proto 定义 |
 | SentryState | 状态、退出码、已协商容量；无MemoryBackend |
 | GoferBinding | worker：WorkerRef；service：IGofer；唯一子引用 |

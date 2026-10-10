@@ -9,13 +9,13 @@ use crate::{
     },
     runtime::{
         bootstrap::Bootstrap,
+        files::{FileResource, Table},
         sys::{self, GuestWindow},
     },
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    os::fd::OwnedFd,
-    sync::{Arc, Weak},
+    sync::Arc,
 };
 
 #[derive(Clone)]
@@ -24,7 +24,85 @@ struct Mapping {
     length: u64,
     offset: u64,
     protection: u64,
-    fd: Option<Arc<OwnedFd>>,
+    file: Option<Arc<FileResource>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::{self, File};
+
+    #[test]
+    fn distinct_read_only_and_read_write_descriptors_share_code_aliases() {
+        let path = std::env::temp_dir().join(format!(
+            "rosetta-alias-{}-{}",
+            sys::pid(),
+            sys::native_tid()
+        ));
+        let writable = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        let readonly = File::open(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        let table = Arc::new(Table::seeded(10, 1, Arc::new(writable.into())).unwrap());
+        table
+            .updated(crate::runtime::files::Update {
+                base_revision: 0,
+                revision: 1,
+                descriptors: vec![(2, 0)],
+                upsert: vec![(20, 2)],
+                removed: vec![],
+                retired: vec![],
+                files: vec![readonly.into()],
+            })
+            .unwrap();
+        let rw = table.get(10).unwrap();
+        let ro = table.get(20).unwrap();
+        assert!(!Arc::ptr_eq(&rw, &ro));
+        assert_eq!(rw.identity, ro.identity);
+        let mut memory = Memory::new(
+            Bootstrap {
+                stub_start: 0x100000,
+                stub_end: 0x101000,
+                ..Bootstrap::default()
+            },
+            GuestWindow {
+                base: HostAddress(0),
+                capacity: 0x100000,
+            },
+            table,
+        )
+        .unwrap();
+        for (start, length, offset, file) in [(0x1000, 8192, 0, rw), (0x8000, 4096, 4096, ro)] {
+            memory.mappings.insert(
+                start,
+                Mapping {
+                    start,
+                    length,
+                    offset,
+                    protection: libc::PROT_READ as u64,
+                    file: Some(file),
+                },
+            );
+        }
+        assert_eq!(
+            memory.aliases(0x2000, 4096),
+            [(0x2000, 4096), (0x8000, 4096)]
+        );
+        memory.dirty_code.insert(0x8000);
+        assert!(memory.requires_source_check(0x2000, 4096));
+        memory.remove_range(0x8000, 2048);
+        assert_eq!(
+            memory.aliases(0x2000, 4096),
+            [(0x2000, 4096), (0x8800, 2048)]
+        );
+        memory.remove_range(0x8800, 2048);
+        assert_eq!(memory.aliases(0x2000, 4096), [(0x2000, 4096)]);
+        assert!(!memory.requires_source_check(0x2000, 4096));
+    }
 }
 impl Mapping {
     fn end(&self) -> u64 {
@@ -36,10 +114,8 @@ pub struct Memory {
     config: Bootstrap,
     window: GuestWindow,
     private: Arc<Region>,
-    file: Arc<OwnedFd>,
-    delivery: Arc<sys::MappingDelivery>,
+    files: Arc<Table>,
     mappings: BTreeMap<u64, Mapping>,
-    files: BTreeMap<(u64, u64), Weak<OwnedFd>>,
     protected: BTreeSet<u64>,
     dirty_code: BTreeSet<u64>,
     protection_checked: BTreeSet<u64>,
@@ -77,19 +153,14 @@ impl Memory {
     pub fn new(
         config: Bootstrap,
         window: GuestWindow,
-        file: Arc<OwnedFd>,
-        delivery: Arc<sys::MappingDelivery>,
+        files: Arc<Table>,
     ) -> Result<Self, std::io::Error> {
         let private = Region::anonymous((config.stub_end - config.stub_start) as usize)
             .map_err(std::io::Error::from)?;
-        let identity = sys::file_identity(&file)?;
-        let files = BTreeMap::from([(identity, Arc::downgrade(&file))]);
         Ok(Self {
             config,
             window,
             private,
-            file,
-            delivery,
             mappings: BTreeMap::new(),
             files,
             protected: BTreeSet::new(),
@@ -137,17 +208,6 @@ impl Memory {
     pub fn map(&mut self, args: [u64; 6]) -> i64 {
         self.protection_checked.clear();
         let [logical, length, protection, flags, fd_id, offset] = args;
-        // Failed requests consume their delivered descriptor too, preserving order.
-        let received = if flags & libc::MAP_ANONYMOUS as u64 == 0
-            && fd_id != self.config.memory_file_id as u64
-        {
-            match self.delivery.take(fd_id) {
-                Ok(file) => Some(file),
-                Err(error) => return -i64::from(error.raw_os_error().unwrap_or(libc::EIO)),
-            }
-        } else {
-            None
-        };
         if logical & 4095 != 0
             || length == 0
             || length & 4095 != 0
@@ -158,39 +218,26 @@ impl Memory {
         let Some(native) = self.native(logical, length) else {
             return -i64::from(libc::ENOMEM);
         };
-        let fd = if flags & libc::MAP_ANONYMOUS as u64 != 0 {
+        let file = if flags & libc::MAP_ANONYMOUS as u64 != 0 {
             None
-        } else if fd_id == self.config.memory_file_id as u64 {
-            Some(Arc::clone(&self.file))
         } else {
-            let file = received.expect("delivered mapping FD");
-            let identity = match sys::file_identity(&file) {
-                Ok(identity) => identity,
+            match self.files.get(fd_id) {
+                Ok(file) => Some(file),
                 Err(error) => return -i64::from(error.raw_os_error().unwrap_or(libc::EIO)),
-            };
-            Some(
-                if let Some(existing) = self.files.get(&identity).and_then(Weak::upgrade) {
-                    existing
-                } else {
-                    let file = Arc::new(file);
-                    self.files.insert(identity, Arc::downgrade(&file));
-                    file
-                },
-            )
+            }
         };
         // guest EXEC 由取指/映射簿检查;宿主只执行 arena 的翻译代码。
-        // 源码 FD 只需要数据映射权限,isolated 也无须原文件 execute 权限。
+        // 源码 FD 只需要数据映射权限，无须原文件 execute 权限。
         let mapped = sys::map_at(
             native,
             length,
             Self::native_protection(protection),
             flags,
-            fd.as_deref(),
+            file.as_ref().map(|resource| resource.file.as_ref()),
             offset,
         );
         if mapped != native.0 as i64 {
-            drop(fd);
-            self.prune_files();
+            drop(file);
             return mapped;
         }
         self.remove_range(logical, length);
@@ -201,10 +248,9 @@ impl Memory {
                 length,
                 offset,
                 protection,
-                fd,
+                file,
             },
         );
-        self.prune_files();
         logical as i64
     }
     pub fn unmap(&mut self, start: u64, length: u64) -> i64 {
@@ -237,7 +283,6 @@ impl Memory {
         };
         if result == 0 {
             self.remove_range(start, length);
-            self.prune_files();
         }
         result
     }
@@ -261,13 +306,7 @@ impl Memory {
             mapping.protection = protection;
             self.mappings.insert(lo, mapping);
         }
-        self.prune_files();
         0
-    }
-    fn prune_files(&mut self) {
-        // 已解除的 backing 不再需要身份索引。Weak 本身也持有 Arc
-        // 控制块,不能把历史上每个文件永久留给长时间运行的 executor。
-        self.files.retain(|_, file| file.strong_count() != 0);
     }
 
     /// 原 guest 权限不变。临时保护同 backing 的可写别名,失败的页
@@ -430,7 +469,7 @@ impl Memory {
     }
     #[cfg(feature = "probe")]
     pub fn file_count(&self) -> usize {
-        self.files.len()
+        self.files.count()
     }
     fn overlapping(&self, start: u64, length: u64) -> impl Iterator<Item = &Mapping> {
         let end = start.saturating_add(length);
@@ -452,7 +491,7 @@ impl Memory {
         let mut ranges = vec![(start, length)];
         let end = start.saturating_add(length);
         for source in self.overlapping(start, length) {
-            let Some(file) = &source.fd else {
+            let Some(file) = &source.file else {
                 continue;
             };
             let lo = source.start.max(start);
@@ -462,9 +501,9 @@ impl Memory {
             for alias in self.mappings.values() {
                 if alias.start >= self.window.capacity
                     || alias
-                        .fd
+                        .file
                         .as_ref()
-                        .is_none_or(|other| !Arc::ptr_eq(file, other))
+                        .is_none_or(|other| file.identity != other.identity)
                 {
                     continue;
                 }
@@ -549,7 +588,7 @@ impl Memory {
         if mapping.protection & libc::PROT_EXEC as u64 == 0 {
             return Err(FetchError::Protection);
         }
-        let fd = mapping.fd.as_ref().ok_or(FetchError::Missing)?;
+        let fd = mapping.file.as_ref().ok_or(FetchError::Missing)?;
         let _ = fd;
         let mut words = Vec::with_capacity(maximum_words);
         let mut address = pc.0;
@@ -563,7 +602,7 @@ impl Memory {
             else {
                 break;
             };
-            let Some(fd) = mapping.fd.as_ref() else {
+            let Some(fd) = mapping.file.as_ref() else {
                 break;
             };
             let bytes =
@@ -576,7 +615,13 @@ impl Memory {
                 None
             };
             let read = match native.filter(|read| *read == bytes).map_or_else(
-                || sys::file_bytes(fd, mapping.offset + address - mapping.start, &mut input),
+                || {
+                    sys::file_bytes(
+                        &fd.file,
+                        mapping.offset + address - mapping.start,
+                        &mut input,
+                    )
+                },
                 Ok,
             ) {
                 Ok(read) => read,

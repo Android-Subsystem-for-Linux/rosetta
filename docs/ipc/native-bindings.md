@@ -2,13 +2,13 @@
 
 [文档目录](../README.md) · [Binder](binder.md) · [生成与实施](../development/protobuf.md)
 
-**普通调用直接传明确类型；只有 gomobile 无法直接表达的集合才使用批量 Protobuf。OCI 输入、数据库参数持久化继续使用 JSON。**
+**普通调用直接传明确类型；集合与跨 Go/Kotlin/Rust 的结构使用同源 Protobuf。OCI 输入、数据库参数持久化继续使用 JSON。**
 
 ```mermaid
 flowchart TB
     Call[跨 Kotlin / Go 边界] --> Scalar[标量 / 固定小对象]
     Scalar --> Direct[gomobile 明确参数 / 快照对象]
-    Call --> Batch[argv / 挂载批次 / executor 使用快照]
+    Call --> Batch[argv / 挂载批次 / executor 使用快照<br/>跨三语言的引导与就绪结构]
     Batch --> PB[顶层 proto 单一源<br/>一次 ByteArray 批量交付]
     Call --> Domain[OCI 输入 / DB 参数持久化]
     Domain --> JSON[原 JSON 字符串 / kotlinx.serialization]
@@ -44,7 +44,7 @@ flowchart TB
 
 一次 State 生成独立快照；status/exitCode 在同一锁内取得，容量沿用现有宿主查询。Kotlin 的固定数量读取只读此快照，不重新读取实时状态；随后构造现有 SentryState，AIDL 不变。
 
-ExecutorConfig 与 Kotlin ↔ Rust 的 UniFFI Bootstrap 已直接类型化，继续使用原契约。
+[Executor 引导消息](executor-bootstrap.md)由顶层 proto 同时生成 Go/JVM/Rust 类型；FFI 传 PB bytes，Binder 直接包装原 PB 对象。删除手写 ExecutorConfig、UniFFI Bootstrap/Ready record 与 Kotlin 镜像字段，就绪结果一次交接。只有初始化使用 PB，原 systrap 与映射热路径不变。
 
 ## 批量方法
 

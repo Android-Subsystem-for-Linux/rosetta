@@ -4,6 +4,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Parcelable
 import com.github.rosetta.a64shim.Executor
+import com.github.rosetta.proto.hosted.ExecutorReady as ReadyMetadata
 import com.github.rosetta.workers.parcel.ExecutorBootstrap
 import com.github.rosetta.workers.parcel.ExecutorReady
 import com.github.rosetta.workers.parcel.RoleKey
@@ -59,18 +60,16 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
                     var created: Executor? = null
                     runCatching {
                         check(!closing.get()) { "Executor is stopping" }
-                        check(config.maximumThreads == arguments.nativeThreads + 1)
+                        check(config.configuration.maximumThreads == arguments.nativeThreads + 1)
                         val native = Executor(
-                            config.native(),
+                            config.configuration.toByteArray(),
                             listOf(memory.detachFd(), socket.detachFd()),
                             context.applicationInfo.uid.toUInt(),
                         )
                         created = native
                         check(!closing.get()) { "Executor stopped during attach" }
                         ready.complete(native)
-                        native.ready().let {
-                            ExecutorReady(it.capacity.toLong(), it.pid, it.syscallTid)
-                        }
+                        ExecutorReady(ReadyMetadata.parseFrom(native.ready()))
                     }.onFailure { error ->
                         ready.completeExceptionally(error)
                         runCatching { created?.stop() }

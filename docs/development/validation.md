@@ -21,16 +21,18 @@ flowchart LR
 | 新角色抽象 | 只增加Role及AutoService标注的Factory即可发现/启动/停止/恢复；真实Role使用Context，自己的参数/业务适配；无中央枚举/when/联合类型或Room要求；release SPI/混淆与Factory枚举不创建Role、不装native及业务DB可选验证 |
 | AIDL / 身份 | IWorker共同连接/自终止，角色业务专属接口；无自注册、万能命令或管理Binder注入executor；旧身份回调不能操作新实例 |
 | runsc gRPC | token 通过后才占会话/交付 argv；全部现有命令、空参数、空输入 EOF、二进制 stdio/大输出背压、排空后 Exit、错误与断连取消；guest 不读取大输入时断连仍能回收；Service 取消结束会话子任务 |
-| Kotlin ↔ Go | Boot 直接字符串、State 固定快照；Exec argv / 挂载 / ExecutorUsage 同源 PB 批量交付，FFI 调用数不随元素增加；顺序/数量/无效消息、FD 0/重复/缺项/部分交接失败回收；OCI 与 DB JSON 保留 |
+| 原生参数边界 | Boot 直接字符串、State 固定快照；Exec argv / 挂载 / ExecutorUsage 同源 PB 批量交付，FFI 调用数不随元素增加；ExecutorBootstrap/ExecutorReady 同源 Go/JVM/Rust 生成，无镜像字段；顺序/数量/无效消息、FD 0/重复/缺项/部分交接失败回收；OCI 与 DB JSON 保留 |
 | 协程 / Room | ComponentService.lifecycleScope 为根；WorkerManager 共用父 Job，关闭不取消兄弟任务；销毁取消后代与未完成连接，必要清理完成；runBlocking仅外层且保留父 Job；挂起DAO/事务/Mutex，无锁内Binder/I/O/等待；公共出生快照/容器关系短事务，API26系统SQLite，Room/Go并发锁忙 |
 | 生命周期 | 并发启动、初始化失败、取消、晚到绑定/回调、超时；先释放AUTO_CREATE保活避免死亡后重建旧身份，原Binder死亡才释放组件；Supervisor更替认养、失去sentry级联回收、BOOT_COUNT设备重启 |
-| 关系与stub | sentry/gofer一对一，executor集合；原available池idle上限1；角色/归属/过滤/连接固定；借出归还零Binder/Room；池压力只退役idle |
+| 关系与stub | sentry/gofer一对一，executor集合；原available池idle上限4；角色/归属/过滤/连接固定；借出归还零Binder/Room；池压力只退役idle |
 | 直接memfd | API26/36普通Worker之间Binder/SCM_RIGHTS共享映射写回、扩缩、futex、guest/tmpfs/地址空间fork与回收；创建失败无普通文件降级 |
 | 清理 | 无System/Sandbox、probe、HostPlatform/MemoryBackend、命名内存文件/锁/扫描、ashmem容量分支和对应生成物；不误删上游pgalloc或独立Android兼容 |
 | seccomp安装 | 选定策略安装成功或明确不启用后才返回TID；新线程/复用按同一策略，复用不叠加；ART/Binder、D-Bus/cache/a64-syscall无新增过滤；安装错误不隐瞒 |
 | seccomp规则 | 最终实际规则及对应真实拒绝行为；初始exec/clone/ptrace/跨PID控制拒绝，同PID源码回退保留；正常信号/退出与guest syscall可用；性能裁剪明确列出，不声称完整沙箱 |
 | 缓存FD | sealed memfd阻止写入/扩缩、零长度；pending/disk Load返回原内容FD与逻辑长度；短读/范围/取消/迟到/断线；64轮FD不增长 |
-| 缓存同步 | Ledger全量/CacheUpdated增量，连续区间/重复/失步/净变化合并；访问本地账本零RPC；统一ExecutorControl三方法，信号/映射不等缓存锁 |
+| 缓存同步 | 独立Feed/Ledger、同修订共享全量快照、每连接稀疏变化；Ledger/CachesUpdated、重复/失步/晚到确认，访问零RPC；Tgkill/FilesUpdated不等缓存锁 |
+| 映射FD关联 | FileKey与实际dup后访问模式；同数字RO→RW/跨对象复用、同inode不同权限、DBT别名、失败mmap/MAP_FIXED/部分unmap；活跃超过64不淘汰；闲置索引有界、同步回调不误退役借出的资源，淘汰后重新交付，Release/断连回收；不新增gVisor接口 |
+| FD所有权 | 缓存payload引用/LoadResult与映射临时dup/OwnedFd/Arc各自持有；发送期间落盘/关闭、部分失败/取消、重复批次FD释放；缓存客户端无fstat/无预打开全部内容；闲置数量不等于字节预算 |
 | 缓存存储 | 原子发布/LRU/预算/锁忙/背压；容器业务分区、同容器重启命中、删除同名重建为空；不把同UID分区宣称为内核隔离 |
 | DBT / systrap | 完整GPR/Q/NZCV/TLS/故障PC，ART/Go/信号共存，PIC/重定位/独占/W^X/I-cache/SMC/迁移/中断/回收；原共享ABI和映射顺序 |
 | 宿主适配 | statx/membarrier/零flags I/O独立兼容保留，API26/36实际产品路径；TTY真实错误、48TiB限制和关闭的实验功能按裁定 |
@@ -87,3 +89,5 @@ arm64/API26与API36/4KiB验收；未支持页大小明确报告。不做72小时
 | 性能与 DB | 冷导入、热权限、普通 I/O、创建/元数据更新的 SQL/RPC 计数和延迟；锁忙/空值/错误；Room 同库建表与分区清理 |
 
 同时核对系统镜像、API、内核、逻辑 CPU 数、页大小和输入，历史通过集合的跨环境差异不直接归因为代码回退。测试环境前提不满足时，保留原始失败与原生对照证据，明确归因边界并提交验收裁定；不把失败改写为通过。
+
+缓存/映射重构专项按[实施与验收](slow-cases.md)执行：定点通过后冻结同一新产物，先复验失败项，再执行完整255 baseline。架构review前不构建或跑测试，文档检查不代替产品验证。

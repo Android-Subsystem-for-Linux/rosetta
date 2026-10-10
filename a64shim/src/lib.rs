@@ -11,6 +11,8 @@ pub mod isa;
 pub mod runtime;
 pub mod translate;
 #[cfg(target_os = "android")]
+use prost::Message;
+#[cfg(target_os = "android")]
 use std::sync::Mutex;
 
 uniffi::setup_scaffolding!();
@@ -39,7 +41,7 @@ static EXECUTOR_ATTACHED: Mutex<bool> = Mutex::new(false);
 impl Executor {
     #[uniffi::constructor]
     pub fn new(
-        config: runtime::bootstrap::Bootstrap,
+        config: Vec<u8>,
         fds: Vec<i32>,
         trusted_uid: u32,
     ) -> Result<std::sync::Arc<Self>, ShimError> {
@@ -56,8 +58,8 @@ impl Executor {
         Ok(std::sync::Arc::new(Self { engine }))
     }
 
-    pub fn ready(&self) -> runtime::bootstrap::Ready {
-        self.engine.ready()
+    pub fn ready(&self) -> Vec<u8> {
+        self.engine.ready().encode_to_vec()
     }
 
     pub fn create_thread(&self, sysmsg_id: u32) -> Result<i32, ShimError> {

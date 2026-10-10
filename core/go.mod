@@ -4,6 +4,7 @@ go 1.26.3
 
 require (
 	github.com/godbus/dbus/v5 v5.2.2
+	github.com/hashicorp/golang-lru/v2 v2.0.7
 	golang.org/x/sys v0.48.0
 	google.golang.org/grpc v1.81.0
 	google.golang.org/protobuf v1.36.11
@@ -101,7 +102,7 @@ require (
 	github.com/AndroidGoLab/ndk v0.0.5
 	github.com/cenkalti/backoff v2.2.1+incompatible // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
-	github.com/google/btree v1.1.2 // indirect
+	github.com/google/btree v1.1.2
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/moby/sys/capability v0.4.0 // indirect

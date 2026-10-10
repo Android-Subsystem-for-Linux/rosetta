@@ -1,115 +1,51 @@
-# ExecutorControl 与映射 FD
+# ExecutorControl
 
-[文档目录](../README.md)
+[文档目录](../README.md) · [同步边界](replication.md) · [映射文件参数](mapping-files.md)
 
-**Sentry 面向一个 ExecutorControl 对象，在同一个接口上调用 Tgkill、DeliverMappingFd、CacheUpdated。** 这是 Worker/executor 角色的原生运行接口。
+**同一原生对象提供 Tgkill、CachesUpdated、FilesUpdated；复用原有 D-Bus 连接。**
 
 ```mermaid
 flowchart LR
-    S["Sentry"] --> C["control.Client<br/>一个 ExecutorControl 客户端"]
-    C -->|"同一条预连接 D-Bus"| E["ExecutorControl<br/>同一个对象、同一个接口"]
-    E --> T["Tgkill：投递信号"]
-    E --> F["DeliverMappingFd：接管映射 FD"]
-    E --> P["CacheUpdated：应用账本增量"]
-    P --> L["本进程缓存账本"]
+    S["Sentry control.Client"] -->|"同一预连接D-Bus"| E["ExecutorControl"]
+    E --> T["Tgkill：原信号投递"]
+    E --> C["CachesUpdated：缓存目录实例"]
+    E --> F["FilesUpdated：文件关联/资源实例"]
+    C --> CL["缓存 Ledger<br/>后台重试 / 重新拉取"]
+    F --> FT["文件表<br/>同步确认 / 真实 FD 引用"]
 ```
 
-| 项 | 目标定义 |
+| 项 | 目标 |
 |---|---|
-| 接收角色 | Worker/executor 内的 a64shim |
 | 对象路径 | `/com/github/rosetta/Executor` |
 | 接口 | `com.github.rosetta.ExecutorControl` |
-| 方法 | `Tgkill`、`DeliverMappingFd`、`CacheUpdated` |
-| 生命周期 | 与该 executor 的原生控制连接一致，借出/归还空闲 stub 不替换对象 |
+| 接收方 | Worker/executor 内 a64shim |
+| 生命周期 | 与原执行端控制连接一致；同 sentry 借出/归还不重新注册或 attach |
+| Sentry另一端 | 原 Cache 对象接收 Ledger/Load/Store/Remove；不新增万能命令或FD查询对象 |
 
-同一连接的另一端由 Sentry 提供 Cache 对象，接收 Ledger/Load/Store/Remove。Sentry 的缓存服务和 executor 的控制对象各自承担一个方向的职责。
+## Tgkill
 
-## Tgkill：投递原始信号
+Sentry → executor；保留原目标检查、调用参数和 errno。
 
-调用方向：Sentry → executor。
-
-| 输入参数 | 类型 | 含义 |
+| 输入 | 类型 | 含义 |
 |---|---|---|
-| `tgid` | 有符号 32 位整数 | 原宿主调用的目标进程 ID |
-| `tid` | 有符号 32 位整数 | 原宿主调用的目标线程 ID |
-| `signo` | 有符号 32 位整数 | 原宿主调用的信号编号 |
+| tgid | 有符号32位整数 | 宿主进程ID |
+| tid | 有符号32位整数 | 宿主线程ID |
+| signo | 有符号32位整数 | 原信号编号 |
 
-| 返回值 | 类型 | 含义 |
-|---|---|---|
-| `errno` | 有符号 32 位整数 | 成功为 0，失败保留原错误码 |
+返回 errno：有符号32位整数，成功0，失败原错误。SIGKILL 不等待被终结方回复，结果不明不重发。该方法不取得目录或文件业务锁。
 
-保留现有目标检查、原始参数与 errno。SIGKILL 会终结接收方，发送方不等待回复；结果不明时不重发。此方法不读取缓存账本、不取得缓存锁。
+## CachesUpdated
 
-## DeliverMappingFd：接管下一次映射所用 FD
+只原子应用缓存目录的净变化；[全部参数](../storage/cache/protocol.md#cachesupdated推送账本增量)。初始化或缺口由缓存后台 Ledger 恢复，接收方法不反向 RPC、不访问磁盘、不等待内容后台。
 
-调用方向：Sentry → executor。
+## FilesUpdated
 
-| 输入参数 | 类型 | 含义 |
-|---|---|---|
-| `source_fd` | 无符号 64 位整数 | 原 mmap 参数中的文件描述符标识，不是新请求序号 |
-| `fd` | Unix 文件描述符 | 待映射文件；接收方取得独立的文件描述符所有权 |
+只原子应用源 FD 关联增删、打开描述导入/退役；[全部参数](mapping-files.md#filesupdated-参数)。新 FD 按标准 UNIX_FD 交付，已经存在的资源只改关联，不再传 FD。完整更新确认后才提交依赖它的原 mmap。
 
-| 返回值 | 类型 | 含义 |
-|---|---|---|
-| `errno` | 有符号 32 位整数 | 成功接管为 0，失败返回错误码 |
+## 内部结构与清理
 
-保留单个待用 FD 槽和原 syscallThreadMu 顺序。未知结果关闭不确定链，不重试。原 mmap 参数、共享消息与 futex 均不变，详见[映射交付顺序](executor-control.md#映射-fd-交付顺序)。
+两个更新方法分别维护自己的状态和序号，不使用统一泛型状态机、大锁、万能类型或串行业务队列。各方法用标准 FD 所有权处理接管/失败释放。Tgkill 不等待账本锁；同一连接的实际传输竞争纳入测量。
 
-## 映射 FD 交付顺序
+控制连接关闭沿原死亡/等待唤醒路径处理；同步帧、临时FD和长期映射引用各自释放。不引入活进程原地重连、courier、reset/clear/epoch方法或原共享字段。
 
-```mermaid
-sequenceDiagram
-    participant S as sentry
-    participant D as 已有 native D-Bus
-    participant W as executor 原生端
-    S->>S: 持有原 syscallThreadMu
-    S->>D: DeliverMappingFd(source_fd, fd)
-    D->>W: 标准 UNIX_FD
-    W-->>S: 普通回复：已接管
-    S->>W: 原 mmap 参数、共享消息与 futex 唤醒
-    W->>W: 消费待用 FD，执行 mmap
-    W-->>S: 原返回值与 futex 唤醒
-```
-
-原 syscallThreadMu 串行化 FD 交付与下一次 mmap。接收端只有一个待用 FD 槽，请求成功或失败都消费对应 FD。
-
-```mermaid
-flowchart LR
-    Call["交付 FD"] --> Result{"结果明确？"}
-    Result -->|"成功"| Mmap["提交原 mmap 请求"]
-    Result -->|"超时 / 断线 / 错误 / EBUSY"| Close["关闭不确定链，清理 FD"]
-    Close --> Wake["唤醒原等待者"]
-```
-
-未知结果不重试，关闭不确定链并清理 FD、唤醒原等待者。原 mmap/munmap/mprotect 参数、寄存器、共享消息与 futex 不变；无独立 courier、单字节标记、第三个引导 FD 或 reset/clear/epoch 方法。
-
-## CacheUpdated：应用缓存账本增量
-
-调用方向：Sentry → executor，同一 ExecutorControl 对象和接口。完整参数、数组结构、返回值与错误统一定义在[缓存协议](../storage/cache/protocol.md#cacheupdated推送账本增量)。
-
-接收方法只原子应用本地账本增量；失步恢复由缓存后台调用 Ledger，不在接收方法内反向 RPC、访问磁盘或等待后台。它不代办 Store、不传内容 FD、不通知执行代码失效。
-
-## 生命周期与内部边界
-
-```mermaid
-sequenceDiagram
-    participant E as executor
-    participant S as Sentry
-    E->>E: 创建映射接收槽和本地账本（尚未就绪）
-    E->>E: 注册完整 ExecutorControl 对象
-    E->>S: 建立原有 D-Bus 控制连接
-    E->>S: 缓存后台调用 Ledger 获取完整账本
-    S-->>E: Ledger 回复：完整账本
-    E->>E: 安装账本，CacheUpdated 可应用后续增量
-    S->>E: 同一对象上的 Tgkill / DeliverMappingFd / CacheUpdated
-```
-
-Rust 由现有 ControlServer 一次注册 ExecutorControl，对象持有映射接收槽和本地账本的共享引用。CacheRuntime 使用同一账本和既有缓存后台，不另注册缓存配置对象。账本未就绪时 CacheUpdated 返回 NotReady；Tgkill 与映射交付仍可处理。
-
-Go 的 `control.Client` 是唯一 executor 控制客户端，提供这三个具名方法并统一管理路径、接口和连接。Sentry 的配置同步器通过该客户端推送；缓存 Store 负责目录与内容，不持有另一个远程配置客户端。
-
-统一对象不意味着用一个大锁或一条业务队列串行处理三个方法。信号、映射接收槽、账本各自保留必要的短锁；Tgkill 不等待 CacheUpdated 或内容后台完成。消息仍共用 D-Bus 连接，传输竞争纳入验收。
-
-关闭控制连接时一起结束对象与配置同步任务，原死亡唤醒语义保留。借出/归还空闲 executor 不重新注册、不重复调用 Ledger、不改变映射序列。
-
-使用上游公开 godbus/zbus API 与标准 UNIX_FD，不 fork/patch 库。Introspection XML 与同一对象的三个方法一致；缓存流量竞争、交付延迟、FD 所有权、EINTR、未知结果和死亡唤醒纳入[验收](../development/validation.md)。
+新映射路径验证后删除 DeliverMappingFd 与 MappingDelivery 单次槽；保留缓存自己的 Feed/Ledger。使用上游公开 godbus/zbus API，不 fork 库；配置资源仍使用统一 Resources，外部 XML 不手写内联进 Go。原 systrap/LISAFS 消息、布局、寄存器和 futex 不变。

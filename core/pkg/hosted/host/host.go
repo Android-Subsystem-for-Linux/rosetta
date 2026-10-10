@@ -12,15 +12,20 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 
+	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	"github.com/LukeXeon/rosetta/core/assets"
 	"github.com/LukeXeon/rosetta/core/pkg/cache"
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/control"
+	"github.com/LukeXeon/rosetta/core/pkg/hosted/files"
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/proxy"
 	"golang.org/x/sys/unix"
+	"google.golang.org/protobuf/proto"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/memutil"
+	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 )
 
@@ -38,8 +43,9 @@ func NativeThreadPoolSize() int {
 }
 
 type Host struct {
-	cache     *cache.Store
-	resources assets.Resources
+	cache         *cache.Store
+	resources     assets.Resources
+	descriptorIDs atomic.Uint64
 
 	mu      sync.Mutex
 	session proxy.SentryHostProxy
@@ -101,6 +107,7 @@ type Attachment struct {
 	ID         string
 	proxy      proxy.AddressSpaceProxy
 	control    *control.Client
+	files      *files.Table
 	GuestLo    uint64
 	GuestHi    uint64
 	PID        int32
@@ -123,7 +130,12 @@ func (a *Attachment) Close() error {
 //
 // 宿主回执已使用 supervisor 事务确定的容器容量;物理窗口可以更大。
 // 首次并发创建也必须回报相同的逻辑承诺,这里只锁本地容量发布。
-func (h *Host) Attach(ctx context.Context, config *proxy.ExecutorConfig, memoryFileFD int) (*Attachment, error) {
+func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, memory *pgalloc.MemoryFile) (*Attachment, error) {
+	config.MemoryDescriptorId = h.descriptorIDs.Add(1)
+	encoded, err := proto.Marshal(config)
+	if err != nil {
+		return nil, err
+	}
 	// 超时由 supervisor 侧看门狗承担(session 同步调用)。
 	sockets, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
@@ -135,17 +147,22 @@ func (h *Host) Attach(ctx context.Context, config *proxy.ExecutorConfig, memoryF
 			_ = unix.Close(clientFD)
 		}
 	}()
-	space, err := h.sessionSnapshot().SpawnAddressSpace(config, int64(memoryFileFD), int64(sockets[1]))
+	space, err := h.sessionSnapshot().SpawnAddressSpace(encoded, int64(memory.FD()), int64(sockets[1]))
 	_ = unix.Close(sockets[1])
 	if err != nil {
 		return nil, err
 	}
-	capacity := uint64(space.Capacity())
+	var ready hostedpb.ExecutorReady
+	if err := proto.Unmarshal(space.Ready(), &ready); err != nil {
+		_ = space.Detach()
+		return nil, fmt.Errorf("host: executor ready: %w", err)
+	}
+	capacity := ready.Capacity
 	if capacity == 0 {
 		_ = space.Detach()
 		return nil, errors.New("host: executor 未报告逻辑地址容量")
 	}
-	if space.PID() <= 0 || space.SyscallTID() <= 0 {
+	if ready.Pid <= 0 || ready.SyscallTid <= 0 {
 		_ = space.Detach()
 		return nil, errors.New("host: executor 没有报告有效的原生身份")
 	}
@@ -167,7 +184,16 @@ func (h *Host) Attach(ctx context.Context, config *proxy.ExecutorConfig, memoryF
 		_ = client.Close()
 		return nil, err
 	}
-	return &Attachment{ID: space.ID(), proxy: space, control: client, GuestLo: 0, GuestHi: limit, PID: int32(space.PID()), SyscallTID: int32(space.SyscallTID())}, nil
+	table, err := files.New(memory, memory.FD(), config.MemoryDescriptorId, func() uint64 {
+		return h.descriptorIDs.Add(1)
+	}, 64)
+	if err != nil {
+		_ = space.Detach()
+		_ = client.Close()
+		return nil, err
+	}
+	return &Attachment{ID: space.ID(), proxy: space, control: client, files: table,
+		GuestLo: 0, GuestHi: limit, PID: ready.Pid, SyscallTID: ready.SyscallTid}, nil
 }
 
 func (a *Attachment) CreateThread(sysmsgID uint64) (int32, error) {
@@ -188,8 +214,48 @@ func (a *Attachment) Tgkill(tgid, tid, signo int32) error {
 // The original upstream waiter observes disconnection through its watcher.
 func (a *Attachment) CloseControl() { _ = a.control.Close() }
 
-func (a *Attachment) DeliverMappingFD(sourceFD uint64, fd int) error {
-	return a.control.DeliverMappingFD(context.Background(), sourceFD, fd)
+func (a *Attachment) PrepareMapping(file memmap.File, fd int, writable bool) error {
+	update, err := a.files.Prepare(file, fd, writable)
+	if err != nil {
+		return err
+	}
+	return a.publishFiles(update)
 }
+
+func (a *Attachment) publishFiles(update *files.Update) error {
+	if update == nil {
+		return nil
+	}
+	defer update.Close()
+	applied, err := a.control.FilesUpdated(context.Background(), update)
+	if err == nil {
+		err = a.files.Confirm(update, applied)
+	}
+	if err != nil {
+		_ = a.control.Close()
+	}
+	return err
+}
+
+func (a *Attachment) BeginMapping(fd uint64) error { return a.files.BeginMapping(fd) }
+
+func (a *Attachment) FinishMapping(start, length, fd uint64, anonymous, success bool) {
+	a.files.FinishMapping(start, length, fd, anonymous, success)
+}
+
+func (a *Attachment) Unmapped(start, length uint64) { a.files.Unmap(start, length) }
+
+func (a *Attachment) NeedsReclaim() bool { return a.files.NeedsReclaim() }
+
+func (a *Attachment) ReclaimFiles(release bool) error {
+	update, err := a.files.Reclaim(release)
+	if err != nil {
+		return err
+	}
+	return a.publishFiles(update)
+}
+
+// CloseFiles is serialized by the owner after its cleanup goroutine exits.
+func (a *Attachment) CloseFiles() { a.files.Close() }
 
 func (a *Attachment) Done() <-chan struct{} { return a.control.Done() }

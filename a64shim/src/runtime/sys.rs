@@ -736,29 +736,6 @@ pub fn native_tid() -> i32 {
     }
 }
 
-/// 一份交付只对应下一次携带相同 FD 标识的原版 mmap。
-#[derive(Default)]
-pub struct MappingDelivery {
-    pending: std::sync::Mutex<Option<(u64, OwnedFd)>>,
-}
-impl MappingDelivery {
-    fn offer(&self, identity: u64, file: OwnedFd) -> i32 {
-        let mut pending = self.pending.lock().expect("mapping FD slot");
-        if pending.is_some() {
-            return libc::EBUSY;
-        }
-        *pending = Some((identity, file));
-        0
-    }
-    pub fn take(&self, identity: u64) -> io::Result<OwnedFd> {
-        match self.pending.lock().expect("mapping FD slot").take() {
-            Some((expected, file)) if expected == identity => Ok(file),
-            Some(_) => Err(io::Error::from_raw_os_error(libc::EPROTO)),
-            None => Err(io::Error::from_raw_os_error(libc::EBADF)),
-        }
-    }
-}
-
 /// 由可信初始化交付的 native D-Bus 端点。代发原始 tgkill 并接管映射 FD。
 pub struct ControlServer {
     connection: zbus::Connection,
@@ -782,7 +759,7 @@ impl ControlRuntime {
     pub fn start(
         fd: OwnedFd,
         trusted_uid: u32,
-        mappings: std::sync::Arc<MappingDelivery>,
+        mappings: std::sync::Arc<super::files::Table>,
     ) -> io::Result<Self> {
         let socket = rustix::io::fcntl_dupfd_cloexec(&fd, 0)?;
         let state = std::sync::Arc::new(ControlHandshake {
@@ -870,7 +847,7 @@ impl ControlServer {
     pub async fn start(
         fd: OwnedFd,
         trusted_uid: u32,
-        mappings: std::sync::Arc<MappingDelivery>,
+        mappings: std::sync::Arc<super::files::Table>,
         ledger: std::sync::Arc<super::cache::Ledger>,
     ) -> io::Result<Self> {
         let credentials = rustix::net::sockopt::socket_peercred(&fd)?;
@@ -923,13 +900,13 @@ impl ControlServer {
 }
 
 struct ExecutorControl {
-    mappings: std::sync::Arc<MappingDelivery>,
+    mappings: std::sync::Arc<super::files::Table>,
     ledger: std::sync::Arc<super::cache::Ledger>,
 }
 
 #[zbus::interface(name = "com.github.rosetta.ExecutorControl")]
 impl ExecutorControl {
-    fn cache_updated(
+    fn caches_updated(
         &self,
         base_revision: u64,
         revision: u64,
@@ -940,8 +917,26 @@ impl ExecutorControl {
         self.ledger
             .updated(base_revision, revision, available, upsert, removed)
     }
-    fn deliver_mapping_fd(&self, identity: u64, file: zbus::zvariant::OwnedFd) -> i32 {
-        self.mappings.offer(identity, file.into())
+    #[allow(clippy::too_many_arguments)] // Seven fields are the approved D-Bus wire arguments.
+    fn files_updated(
+        &self,
+        base_revision: u64,
+        revision: u64,
+        descriptors: Vec<(u64, u32)>,
+        upsert: Vec<(u64, u64)>,
+        removed: Vec<u64>,
+        retired: Vec<u64>,
+        files: Vec<zbus::zvariant::OwnedFd>,
+    ) -> Result<u64, super::files::UpdateError> {
+        self.mappings.updated(super::files::Update {
+            base_revision,
+            revision,
+            descriptors,
+            upsert,
+            removed,
+            retired,
+            files: files.into_iter().map(OwnedFd::from).collect(),
+        })
     }
 
     fn tgkill(&self, tgid: i32, tid: i32, signo: i32) -> i32 {

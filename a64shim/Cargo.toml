@@ -31,6 +31,7 @@ async-io = "=2.6.0"
 futures-lite = "=2.6.1"
 
 [target.'cfg(target_os = "android")'.dependencies]
+prost = "=0.14.4"
 android_logger = { version = "0.14", default-features = false }
 ndk = { version = "0.9", default-features = false, features = ["api-level-26"] }
 # Remaining bionic signal and pread declarations are supplied by the paired crate.
@@ -39,6 +40,8 @@ ndk-sys = "0.6"
 linux-raw-sys = { version = "0.12", features = ["ptrace"] }
 
 [build-dependencies]
+prost-build = "=0.14.4"
+protoc-bin-vendored = "=3.2.0"
 bindgen = "0.72"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 

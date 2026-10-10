@@ -23,7 +23,7 @@ flowchart TB
 | 边界 | 目标 |
 |---|---|
 | 所有权 | 每个 sentry/platform 独立池；executor 固定属于该 sentry，不跨容器、不跨角色复用活进程 |
-| 规模 | 初始最多 1 个空闲实例；活跃实例按需求创建，超过空闲上限正常退役 |
+| 规模 | 最多 4 个空闲实例；活跃实例按需求创建，超过空闲上限正常退役 |
 | 保留 | WorkerId、角色、出生配置、窗口、线程及已安装 seccomp、原共享区、本容器 D-Bus |
 | 清理 | guest 映射/FD、派生索引、旧 JIT/返回提示、寄存器/TLS/信号；新 context 沿原初始化恢复完整现场 |
 | 机制 | 原 unmap/mprotect 与执行端范围失效/generation；不扫描全窗口，不逐字节比较 |
@@ -59,4 +59,4 @@ flowchart LR
 
 容器关闭先封池、阻止新借出/归还，停止 guest、退役所有 idle/active 实例，等待线程/共享区引用退出，最后销毁平台 MemoryFile、关闭缓存并终结sentry。Supervisor 更替保留存活 sentry 的原池；sentry 死亡时回收其全部 executor，不把池迁移到新 sentry。
 
-成本是每个容器最多一个空闲进程的 PSS，收益是减少 AMS/ART/原生引导。测首次出生、池命中、unmap/失效、回收阶段，验证同 PC 新代码、旧映射/FD/提示不可用、停止无残留；再复验 wait/sigstop。
+成本是每个容器最多四个空闲进程的 PSS，收益是减少 AMS/ART/原生引导。测首次出生、池命中、unmap/失效、回收阶段，验证同 PC 新代码、旧映射/FD/提示不可用、停止无残留；再复验 wait/sigstop。

@@ -71,6 +71,13 @@ fn main() {
     if !target_android {
         return;
     }
+    let schemas = root.join("../proto/src/main/proto");
+    let executor_schema = schemas.join("rosetta/hosted/executor.proto");
+    println!("cargo:rerun-if-changed={}", executor_schema.display());
+    prost_build::Config::new()
+        .protoc_executable(protoc_bin_vendored::protoc_bin_path().expect("protobuf compiler"))
+        .compile_protos(&[executor_schema], &[schemas])
+        .expect("generate shared executor messages");
     let ndk = env::var_os("ANDROID_NDK").map(PathBuf::from).or_else(|| {
         env::var_os("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER")
             .map(PathBuf::from)

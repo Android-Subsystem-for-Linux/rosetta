@@ -2,16 +2,16 @@
 
 [文档目录](../../README.md)
 
-[Ledger](#ledger取完整账本) · [CacheUpdated](#cacheupdated推送账本增量) · [Load](#load取缓存内容) · [Store](#store保存缓存内容) · [Remove](#remove删除缓存内容)
+[Ledger](#ledger取完整账本) · [CachesUpdated](#cachesupdated推送账本增量) · [Load](#load取缓存内容) · [Store](#store保存缓存内容) · [Remove](#remove删除缓存内容)
 
-**缓存方法共五个：Ledger、CacheUpdated、Load、Store、Remove。完整账本是 Ledger 的返回数据，没有名为 Snapshot 的方法。**
+**缓存方法共五个：Ledger、CachesUpdated、Load、Store、Remove。完整账本是 Ledger 的返回数据，没有名为 Snapshot 的方法。**
 
-本页定义目标接口。参数使用完整类型名称，数组中的每项结构分别列出。表内字段顺序就是传输顺序。
+本页定义目标接口；缓存内部优化与映射同步保持[独立边界](../../ipc/replication.md)，五个缓存方法职责和参数保持本页定义。参数使用完整类型名称，数组中的每项结构分别列出。表内字段顺序就是传输顺序。
 
 ```mermaid
 flowchart LR
     C["a64shim"] -->|"Ledger：取完整账本"| S["Sentry"]
-    S -->|"CacheUpdated：推送账本增量"| C
+    S -->|"CachesUpdated：推送账本增量"| C
     C -->|"Load：取内容"| S
     C -->|"Store：保存内容"| S
     C -->|"Remove：删除内容"| S
@@ -20,7 +20,7 @@ flowchart LR
 | 接收方 | 对象路径 | 接口 | 接收的方法 |
 |---|---|---|---|
 | Sentry | `/com/github/rosetta/Sentry/Cache` | `com.github.rosetta.Cache` | Ledger、Load、Store、Remove |
-| executor 内的 a64shim | `/com/github/rosetta/Executor` | `com.github.rosetta.ExecutorControl` | CacheUpdated；同一接口还提供 Tgkill、DeliverMappingFd |
+| executor 内的 a64shim | `/com/github/rosetta/Executor` | `com.github.rosetta.ExecutorControl` | CachesUpdated；同一接口还提供 Tgkill、FilesUpdated |
 
 复用原生 Unix D-Bus 点对点连接，无 bus daemon、Hello 或服务名查找。可信初始化绑定容器；参数不传容器分区选择、PID/UID、管理凭据或宿主路径。标准 Introspectable、Peer.Ping/GetMachineId 不属于缓存业务方法。
 
@@ -46,9 +46,9 @@ flowchart LR
 
 启动或失步恢复时调用。回复只含账本数据，不返回文件描述符、不预取内容、不承担订阅注册。超限或无法完成全量捕获时返回错误，不返回半份账本。
 
-## CacheUpdated：推送账本增量
+## CachesUpdated：推送账本增量
 
-**调用方向：Sentry → executor 内的 a64shim。通过与 Tgkill、DeliverMappingFd 相同的 ExecutorControl 对象和接口调用，将整批变化应用到本地内存账本。**
+**调用方向：Sentry → executor 内的 a64shim。通过与 Tgkill、FilesUpdated 相同的 ExecutorControl 对象和接口调用，将整批变化应用到本地内存账本。**
 
 输入参数：
 
@@ -80,7 +80,7 @@ flowchart LR
 | `NotReady` | 首次 Ledger 的完整账本尚未安装；发送方保留批次并重试 |
 | `OutOfSync` | 起始序号与本地序号不一致；保留原账本，由同步后台重新调用 Ledger |
 
-CacheUpdated 不传文件描述符、不拉取全量、不删除缓存内容。移除目录项只更新本地账本；已持有的内容引用和执行代码不受影响。
+CachesUpdated 不传文件描述符、不拉取全量、不删除缓存内容。移除目录项只更新本地账本；已持有的内容引用和执行代码不受影响。
 
 ## Load：取缓存内容
 
@@ -133,7 +133,7 @@ CacheUpdated 不传文件描述符、不拉取全量、不删除缓存内容。�
 
 **客户端只按 offset/length 读取，不调用 fstat、NDK 大小或 readlink。** 零长度可以命中，不做零长度 mmap；普通 mmap 向下对齐 offset 后取范围。内容不截断，Load 不枚举目录，也不携带或更新配置。
 
-Load 不创建共享内存：未落盘时复制 Store 已有文件描述符的引用，已落盘时打开正式只读文件。读取期间保持取得的不可变内容引用。引用可能共享 seek offset，所以使用位置读取。
+Load 不创建共享内存：未落盘时保留 Store 已有 payload 引用到发送完成，由标准 SCM_RIGHTS 交付独立引用，已落盘时打开正式只读文件。读取期间保持取得的不可变内容引用。引用可能共享 seek offset，所以使用位置读取。
 
 ## Store：保存缓存内容
 
@@ -221,15 +221,15 @@ Remove 撤销本容器待落盘对象并尽力删除正式文件，不撤销已�
 |---|---|
 | Load / Store / Remove 内容批次 | 各最多 64 条；Load 最多返回 64 个文件描述符；空批次合法 |
 | Load / Store 内容字节 | 每次输入 payload 或返回内容各最多 1MiB；单包超限不截取 |
-| Ledger / CacheUpdated 账本数据 | 不套用内容批次的 64 条或 1MiB 限额；按标准 D-Bus 消息与内存预算限制；不能截断全量或连续增量 |
+| Ledger / CachesUpdated 账本数据 | 不套用内容批次的 64 条或 1MiB 限额；按标准 D-Bus 消息与内存预算限制；不能截断全量或连续增量 |
 | InvalidArgs | 参数类型、范围、整数溢出或文件描述符引用错误 |
 | LimitsExceeded | 请求超限 |
 | Unknown object/interface/method | 标准 D-Bus 错误；无旧接口或 Binder 回退 |
-| 取消、期限、断线 | 内容 RPC 默认 100ms，Ledger/CacheUpdated 后台期限建议 5s；访问路径不等待 |
-| 结果未知后的重试 | Store 的同一不可变 key、Remove 均幂等；CacheUpdated 重试原批次，以账本序号消除重复 |
+| 取消、期限、断线 | 内容 RPC 默认 100ms，Ledger/CachesUpdated 后台期限建议 5s；访问路径不等待 |
+| 结果未知后的重试 | Store 的同一不可变 key、Remove 均幂等；CachesUpdated 重试原批次，以账本序号消除重复 |
 | 数据问题 | 缺文件、损坏、短读、恢复失败按未命中或不可用处理 |
 
-账本变化由独立 CacheUpdated 推送；Load/Store/Remove 的回复不附带账本。全量与增量的次序见[同步流程](ledger.md)。
+账本变化由独立 CachesUpdated 推送；Load/Store/Remove 的回复不附带账本。全量与增量的次序见[同步流程](ledger.md)。
 
 接收端用完关闭文件描述符、解除映射；迟到回复、取消、解析失败时关闭无人接管的文件描述符。发送端持有到消息发送结束；Store 待落盘对象独立持有引用。设置 CLOEXEC。停止时取消可丢弃任务，在途 I/O 自持引用，不让 guest 等待磁盘 drain。
 

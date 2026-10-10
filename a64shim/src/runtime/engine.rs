@@ -25,6 +25,7 @@ use crate::{
         block::{self, CompileError},
     },
 };
+use prost::Message;
 use std::{
     collections::BTreeMap,
     sync::{
@@ -39,10 +40,37 @@ const MAX_BLOCK_WORDS: usize = 256;
 const MAX_REGION_WORDS: usize = 4096;
 const HWCAP_DIT: u64 = 1 << 24;
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::Read,
+        os::{fd::IntoRawFd, unix::net::UnixStream},
+    };
+
+    #[test]
+    fn invalid_bootstrap_messages_release_all_transferred_descriptors() {
+        for bytes in [vec![0x80], Bootstrap::default().encode_to_vec()] {
+            let (memory, mut memory_peer) = UnixStream::pair().unwrap();
+            let (control, mut control_peer) = UnixStream::pair().unwrap();
+            let result =
+                Engine::attach_hosted(bytes, vec![memory.into_raw_fd(), control.into_raw_fd()], 0);
+            assert!(matches!(
+                result,
+                Err(EngineError::Bootstrap(_)) | Err(EngineError::Configuration(_))
+            ));
+            assert_eq!(memory_peer.read(&mut [0]).unwrap(), 0);
+            assert_eq!(control_peer.read(&mut [0]).unwrap(), 0);
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
     #[error("执行端配置: {0}")]
     Configuration(&'static str),
+    #[error("执行端引导消息: {0}")]
+    Bootstrap(#[from] prost::DecodeError),
     #[error("执行端 I/O: {0}")]
     Io(#[from] std::io::Error),
     #[error("执行端信号: {0}")]
@@ -92,7 +120,7 @@ pub struct Engine {
 impl Engine {
     #[cfg(feature = "probe")]
     pub fn attach(config: Bootstrap, fds: Vec<i32>) -> Result<Arc<Self>, EngineError> {
-        Self::attach_inner(config, fds, None, None)
+        Self::attach_inner(|| Ok(config), fds, None, None)
     }
 
     #[cfg(feature = "probe")]
@@ -101,19 +129,24 @@ impl Engine {
         fds: Vec<i32>,
         connection: zbus::Connection,
     ) -> Result<Arc<Self>, EngineError> {
-        Self::attach_inner(config, fds, None, Some(connection))
+        Self::attach_inner(|| Ok(config), fds, None, Some(connection))
     }
 
     pub fn attach_hosted(
-        config: Bootstrap,
+        config: Vec<u8>,
         fds: Vec<i32>,
         trusted_uid: u32,
     ) -> Result<Arc<Self>, EngineError> {
-        Self::attach_inner(config, fds, Some(trusted_uid), None)
+        Self::attach_inner(
+            || Ok(Bootstrap::decode(config.as_slice())?),
+            fds,
+            Some(trusted_uid),
+            None,
+        )
     }
 
     fn attach_inner(
-        config: Bootstrap,
+        config: impl FnOnce() -> Result<Bootstrap, EngineError>,
         fds: Vec<i32>,
         trusted_uid: Option<u32>,
         connected: Option<zbus::Connection>,
@@ -135,19 +168,21 @@ impl Engine {
                 "需要 memoryFile 与引导的 native D-Bus 端点",
             ));
         }
+        let config = config()?;
         config.validate().map_err(EngineError::Configuration)?;
-        let mappings = Arc::new(sys::MappingDelivery::default());
+        let control_fd = trusted_uid.map(|_| owned.pop().expect("控制 FD"));
+        let file = Arc::new(owned.pop().expect("memoryFile FD"));
+        let mappings = Arc::new(super::files::Table::seeded(
+            config.memory_file_id as u64,
+            config.memory_descriptor_id,
+            Arc::clone(&file),
+        )?);
         let control = trusted_uid
             .map(|uid| {
-                sys::ControlRuntime::start(
-                    owned.pop().expect("控制 FD"),
-                    uid,
-                    Arc::clone(&mappings),
-                )
+                sys::ControlRuntime::start(control_fd.expect("控制 FD"), uid, Arc::clone(&mappings))
             })
             .transpose()?
             .map(Arc::new);
-        let file = Arc::new(owned.pop().expect("memoryFile FD"));
         let window =
             sys::reserve_window().ok_or(EngineError::Configuration("没有连续 guest 地址窗口"))?;
         if window.capacity < config.minimum_capacity {
@@ -157,7 +192,7 @@ impl Engine {
         let message = Region::map_file(&*file, config.syscall_file_offset, 8192, true)
             .map_err(std::io::Error::from)?;
         let syscall = SyscallMessage::new(message).map_err(EngineError::Configuration)?;
-        let memory = Memory::new(config.clone(), window, file, mappings)?;
+        let memory = Memory::new(config, window, mappings)?;
         let cache = Arc::new(ExecutableCache::new(window.capacity)?);
         let persistent = control.as_ref().and_then(|control| {
             match CacheRuntime::start(

@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	hostedhost "github.com/LukeXeon/rosetta/core/pkg/hosted/host"
-	"github.com/LukeXeon/rosetta/core/pkg/hosted/proxy"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/usertrap"
 	"golang.org/x/sys/unix"
@@ -68,9 +68,10 @@ func (h *stubHost) fetch() (*subprocess, error) {
 }
 
 func (h *stubHost) put(s *subprocess) bool {
+	const maximumIdle = 4
 	h.pool.mu.Lock()
 	defer h.pool.mu.Unlock()
-	if h.closing || !s.alive() || !s.host.initialized.Load() || len(h.pool.available) >= 1 {
+	if h.closing || !s.alive() || !s.host.initialized.Load() || len(h.pool.available) >= maximumIdle {
 		return false
 	}
 	s.host.phase.Store(uint32(executorIdle))
@@ -150,6 +151,8 @@ type stubSession struct {
 	initialized atomic.Bool
 	deadOnce    sync.Once
 	shared      []sharedRegion
+	reclaimWake chan struct{}
+	reclaimDone chan struct{}
 }
 
 // NewHosted 不预拉进程、不创建 source；地址空间按需创建并在本容器复用。首个真正的地址
@@ -221,7 +224,8 @@ func (p *Systrap) newHostedSubprocess() (result *subprocess, resultErr error) {
 			}
 		}
 	}()
-	h := &stubSession{owner: p.stubHost, subprocess: s, done: make(chan struct{})}
+	h := &stubSession{owner: p.stubHost, subprocess: s, done: make(chan struct{}),
+		reclaimWake: make(chan struct{}, 1), reclaimDone: make(chan struct{})}
 	s.host = h
 	// syscall 消息仍从上游 memoryFile 分配,布局和 futex 序号不变。
 	id, ok := s.sysmsgStackPool.Get()
@@ -242,16 +246,16 @@ func (p *Systrap) newHostedSubprocess() (result *subprocess, resultErr error) {
 	t.sentryAddr = sentry
 	t.initRequestReplyAddresses(sentry)
 	features := cpuid.HostFeatureSet()
-	config := &proxy.ExecutorConfig{
-		MinimumCapacity: int64(p.stubHost.capacity()), StubStart: int64(stubStart), StubEnd: int64(stubEnd),
-		ContextQueue: int64(stubContextQueueRegion), ContextRegion: int64(stubContextRegion), SpinningQueue: int64(stubSpinningThreadQueueAddr),
-		SysmsgStack: int64(stubSysmsgStack), PerThreadMemory: sysmsg.PerThreadMemSize, SharedStackOffset: sysmsg.PerThreadSharedStackOffset,
-		MessageOffset: sysmsg.MsgOffsetFromSharedStack, SyscallFileOffset: int64(fr.Start), SyscallStubAddress: int64(t.stubAddr),
-		MemoryFileID: int64(s.memoryFile.FD()), DeepSleepTicks: int64(deepSleepTimeout), MaximumThreads: int64(maxChildThreads),
-		HWCap1: int64(features.AllowedHWCap1()), HWCap2: int64(features.AllowedHWCap2()),
-		ThreadPriority: int64(sysmsgThreadPriority),
+	config := &hostedpb.ExecutorBootstrap{
+		MinimumCapacity: p.stubHost.capacity(), StubStart: uint64(stubStart), StubEnd: uint64(stubEnd),
+		ContextQueue: uint64(stubContextQueueRegion), ContextRegion: uint64(stubContextRegion), SpinningQueue: uint64(stubSpinningThreadQueueAddr),
+		SysmsgStack: uint64(stubSysmsgStack), PerThreadMemory: sysmsg.PerThreadMemSize, SharedStackOffset: sysmsg.PerThreadSharedStackOffset,
+		MessageOffset: sysmsg.MsgOffsetFromSharedStack, SyscallFileOffset: fr.Start, SyscallStubAddress: uint64(t.stubAddr),
+		MemoryFileId: int32(s.memoryFile.FD()), DeepSleepTicks: uint64(deepSleepTimeout), MaximumThreads: uint32(maxChildThreads),
+		Hwcap1: uint64(features.AllowedHWCap1()), Hwcap2: uint64(features.AllowedHWCap2()),
+		ThreadPriority: int32(sysmsgThreadPriority),
 	}
-	attachment, err := p.stubHost.host.Attach(context.Background(), config, s.memoryFile.FD())
+	attachment, err := p.stubHost.host.Attach(context.Background(), config, s.memoryFile)
 	if err != nil {
 		return nil, &platform.ContextError{Err: err, Errno: unix.EAGAIN}
 	}
@@ -262,6 +266,7 @@ func (p *Systrap) newHostedSubprocess() (result *subprocess, resultErr error) {
 	t.thread.tgid = attachment.PID
 	t.thread.tid = attachment.SyscallTID
 	go h.watch()
+	go h.reclaimFiles()
 	s.unmap()
 	s.mapSharedRegions()
 	s.mapPrivateRegions()
@@ -301,6 +306,48 @@ func (h *stubSession) watch() {
 	close(h.done)
 }
 
+// Reclaim only from confirmed mapping results. This goroutine coalesces idle
+// evictions and shares the original serialization boundary with mmap.
+func (h *stubSession) reclaimFiles() {
+	defer close(h.reclaimDone)
+	for {
+		select {
+		case <-h.done:
+			return
+		case <-h.reclaimWake:
+			h.subprocess.syscallThreadMu.Lock()
+			if h.alive() {
+				if err := h.attachment.ReclaimFiles(false); err != nil {
+					h.attachment.CloseControl()
+				}
+			}
+			h.subprocess.syscallThreadMu.Unlock()
+		}
+	}
+}
+
+func (h *stubSession) wakeReclaim() {
+	if h.attachment.NeedsReclaim() {
+		select {
+		case h.reclaimWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (h *stubSession) mapFile(file memmap.File, fd int, writable bool, args ...arch.SyscallArgument) error {
+	s := h.subprocess
+	return s.withAliveRLock(func() error {
+		s.syscallThreadMu.Lock()
+		defer s.syscallThreadMu.Unlock()
+		if err := h.attachment.PrepareMapping(file, fd, writable); err != nil {
+			return err
+		}
+		_, err := s.syscallThread.syscall(unix.SYS_MMAP, args...)
+		return err
+	})
+}
+
 func (h *stubSession) alive() bool {
 	if h.subprocess.dead.Load() {
 		return false
@@ -330,20 +377,26 @@ func (h *stubSession) createThread() (*thread, error) {
 	return &thread{tgid: h.attachment.PID, tid: tid, sysmsgStackID: id, host: h}, nil
 }
 
-// FD 由 native D-Bus 接管后，提交原版 syscallThread 消息。
-// 调用方持有原版 syscallThreadMu，映射请求和 FD 一一对应。
+// The original message carries the unchanged source FD number. The caller
+// holds syscallThreadMu, so an association cannot change during this mmap.
 func (h *stubSession) syscall(t *syscallThread, number uintptr, args ...arch.SyscallArgument) (uintptr, error) {
 	if !h.alive() {
 		return 0, errDeadSubprocess
 	}
 	message := t.sentryMessage
-	if number == unix.SYS_MMAP && len(args) >= 5 && args[3].Value&unix.MAP_ANONYMOUS == 0 && int(args[4].Value) != h.subprocess.memoryFile.FD() {
-		if err := h.attachment.DeliverMappingFD(uint64(args[4].Value), int(args[4].Value)); err != nil {
-			if !h.alive() {
-				return 0, errDeadSubprocess
+	mapped := false
+	if number == unix.SYS_MMAP && len(args) >= 6 {
+		anonymous := args[3].Value&unix.MAP_ANONYMOUS != 0
+		if !anonymous {
+			if err := h.attachment.BeginMapping(uint64(args[4].Value)); err != nil {
+				return 0, err
 			}
-			return 0, err
 		}
+		defer func() {
+			h.attachment.FinishMapping(uint64(args[0].Value), uint64(args[1].Value),
+				uint64(args[4].Value), anonymous, mapped)
+			h.wakeReclaim()
+		}()
 	}
 	message.sysno = uint64(number)
 	for index := range message.args {
@@ -375,6 +428,11 @@ func (h *stubSession) syscall(t *syscallThread, number uintptr, args ...arch.Sys
 	if errno := -value; errno > 0 && errno < maxErrno {
 		return 0, unix.Errno(errno)
 	}
+	mapped = true
+	if number == unix.SYS_MUNMAP && len(args) >= 2 {
+		h.attachment.Unmapped(uint64(args[0].Value), uint64(args[1].Value))
+		h.wakeReclaim()
+	}
 	return value, nil
 }
 
@@ -387,7 +445,14 @@ func (s *subprocess) trackSharedRegion(fr memmap.FileRange, sentry uintptr) {
 func (s *subprocess) releaseHosted() {
 	// Release already performed the original unmap; DecRef invokes this only
 	// after every context reference is gone. Never attach/reset a live executor.
-	if s.host.owner.put(s) {
+	if s.host.attachment == nil {
+		s.disposeHosted()
+		return
+	}
+	s.syscallThreadMu.Lock()
+	err := s.host.attachment.ReclaimFiles(true)
+	s.syscallThreadMu.Unlock()
+	if err == nil && s.host.owner.put(s) {
 		return
 	}
 	s.disposeHosted()
@@ -407,6 +472,10 @@ func (s *subprocess) disposeHosted() {
 		if h.attachment != nil {
 			_ = h.attachment.Close()
 			<-h.done // D-Bus 关闭确认执行端停止，再回收 memoryFile 分配。
+			<-h.reclaimDone
+			s.syscallThreadMu.Lock()
+			h.attachment.CloseFiles()
+			s.syscallThreadMu.Unlock()
 			h.attachment.CloseControl()
 		}
 		for _, thread := range s.sysmsgThreads {
@@ -426,7 +495,7 @@ func (s *subprocess) disposeHosted() {
 	})
 }
 
-// isolated 已授权宿主信号接缝;不改变中断目标和共享协议。
+// Hosted signal forwarding preserves the original target and shared protocol.
 func (h *stubSession) tgkill(tgid, tid, signo int32) error {
 	err := h.attachment.Tgkill(tgid, tid, signo)
 	if err != nil && !h.alive() {

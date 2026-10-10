@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,34 @@ import (
 type fixture struct {
 	t        *testing.T
 	root, db string
+}
+
+func TestPendingViewsRetainOriginalFDUntilLastReader(t *testing.T) {
+	f := fixture{t: t, root: t.TempDir()}
+	file := f.file("data")
+	p := &payload{file: file, references: 1, capacity: 4}
+	o := &object{payload: p, length: 4}
+	first, err := o.snapshot(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := o.snapshot(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.file != file || second.file != file {
+		t.Fatal("pending view duplicated its original FD")
+	}
+	o.retire()
+	first.close()
+	var data [4]byte
+	if _, err := second.file.ReadAt(data[:], 0); err != nil || string(data[:]) != "data" {
+		t.Fatalf("reader lost its reference: %q %v", data, err)
+	}
+	second.close()
+	if _, err := file.ReadAt(data[:], 0); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("last reference did not close: %v", err)
+	}
 }
 
 func (f *fixture) open(container string) *Store {

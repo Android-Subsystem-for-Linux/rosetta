@@ -2,27 +2,11 @@
 //! 不是 guest 调度协议,后续调度仍只使用原版 sysmsg。
 #![forbid(unsafe_code)]
 
-#[derive(Clone, Debug, uniffi::Record)]
-pub struct Bootstrap {
-    pub minimum_capacity: u64,
-    pub stub_start: u64,
-    pub stub_end: u64,
-    pub context_queue: u64,
-    pub context_region: u64,
-    pub spinning_queue: u64,
-    pub sysmsg_stack: u64,
-    pub per_thread_memory: u64,
-    pub shared_stack_offset: u64,
-    pub message_offset: u64,
-    pub syscall_file_offset: u64,
-    pub syscall_stub_address: u64,
-    pub memory_file_id: i32,
-    pub deep_sleep_ticks: u64,
-    pub maximum_threads: u32,
-    pub hwcap1: u64,
-    pub hwcap2: u64,
-    pub thread_priority: i32,
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/rosetta.hosted.rs"));
 }
+
+pub use generated::{ExecutorBootstrap as Bootstrap, ExecutorReady as Ready};
 
 impl Bootstrap {
     /// 只在启动时核对布局一致性;翻译代码不发射 guest 地址边界检查。
@@ -55,17 +39,11 @@ impl Bootstrap {
         }
         if self.syscall_file_offset & 4095 != 0
             || self.memory_file_id < 0
+            || self.memory_descriptor_id == 0
             || !(-20..=20).contains(&self.thread_priority)
         {
             return Err("stub 文件配置不完整");
         }
         Ok(())
     }
-}
-
-#[derive(Clone, Debug, uniffi::Record)]
-pub struct Ready {
-    pub capacity: u64,
-    pub pid: i32,
-    pub syscall_tid: i32,
 }

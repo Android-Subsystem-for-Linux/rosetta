@@ -11,6 +11,8 @@ pub mod cache;
 #[cfg(target_os = "android")]
 pub mod engine;
 #[cfg(target_os = "android")]
+pub mod files;
+#[cfg(target_os = "android")]
 pub mod memory;
 #[allow(unsafe_code)]
 #[cfg(target_os = "android")]
