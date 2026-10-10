@@ -118,6 +118,15 @@ class Runner:
     def freeze(self):
         if (self.output / 'freeze.json').exists():
             raise ValueError('use a fresh TEST_RESULT_DIR; frozen runs cannot be overwritten')
+        online = self.shell('cat', '/sys/devices/system/cpu/online').decode().strip()
+        cpus = 0
+        for span in online.split(','):
+            bounds = [int(value) for value in span.split('-')]
+            cpus += bounds[-1] - bounds[0] + 1
+        smaps = self.shell('cat', '/proc/self/smaps').decode()
+        page = re.search(r'^KernelPageSize:\s+(\d+) kB$', smaps, re.MULTILINE)
+        if page is None or int(page.group(1)) != 4:
+            raise ValueError('acceptance requires an actual 4 KiB page device')
         record = {'device': self.device, 'arch': self.arch, 'timeout_seconds': self.timeout,
                   'jobs': self.jobs, 'gtest_filter': self.filter, 'targets': self.targets, 'kind': self.kind,
                   'apk': self.installed_hash('com.github.rosetta.app'),
@@ -128,8 +137,7 @@ class Runner:
                                     for path in sorted(directory.rglob('*')) if path.is_file()},
                   'api': self.shell('getprop', 'ro.build.version.sdk').decode().strip(),
                   'kernel': self.shell('uname', '-a').decode().strip(),
-                  'cpus': self.shell('getconf', '_NPROCESSORS_ONLN').decode().strip(),
-                  'page_size': self.shell('getconf', 'PAGE_SIZE').decode().strip(),
+                  'cpus': cpus, 'cpu_online': online, 'page_size': 4096,
                   'source': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=self.repo).decode().strip(),
                   'source_diff': hashlib.sha256(subprocess.check_output(['git', 'diff', '--submodule=diff'], cwd=self.repo)).hexdigest()}
         if EXTERNAL.intersection(self.targets):
