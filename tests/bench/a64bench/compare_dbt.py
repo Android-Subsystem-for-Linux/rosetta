@@ -7,7 +7,8 @@ from pathlib import Path
 
 KERNELS = {
     "cpu_int", "rmw_run", "rmw_adds", "rmw_regoffset", "simd_regoffset",
-    "sp_dense", "ibranch_mono", "ibranch_poly4", "callret", "cold_blocks",
+    "sp_dense", "ibranch_mono", "ibranch_poly4", "callret", "call_tree", "call_chain",
+    "cold_blocks",
 }
 
 

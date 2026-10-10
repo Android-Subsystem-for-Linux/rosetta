@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""在一台 Android 设备上用同一 a64bench ELF 交替运行原生与容器 DBT 核。
+
+产物写入 --out 目录：每轮的 native-N.jsonl / guest-N.jsonl、identity.json
+（APK、ELF、runsc 指纹与设备信息）以及 comparison.txt。轮次交替执行，
+降低设备温度与调频在先后两侧之间造成的系统偏差。
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+PACKAGE = "com.github.rosetta.app"
+REPO = Path(__file__).resolve().parents[3]
+ELF = REPO / "tests/bench/a64bench/target/aarch64-unknown-linux-musl/release/a64bench"
+RUNSC = REPO / "tests/build/runsc"
+REMOTE_ELF = "/data/local/tmp/a64bench"
+REMOTE_RUNSC = "/data/local/tmp/runsc"
+ROOTFS = "files/bench-rootfs"
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class Device:
+    def __init__(self, serial: str):
+        self.base = ["adb", "-s", serial]
+        self.serial = serial
+
+    def run(self, *args: str, timeout: int = 900) -> subprocess.CompletedProcess:
+        return subprocess.run(self.base + list(args), capture_output=True, text=True, timeout=timeout)
+
+    def check(self, *args: str) -> str:
+        result = self.run(*args)
+        if result.returncode != 0:
+            raise RuntimeError(f"adb {' '.join(args)} 失败: {result.stderr.strip()}")
+        return result.stdout
+
+    def app(self, *args: str) -> str:
+        return self.check("shell", "run-as", PACKAGE, *args)
+
+
+def prepare(device: Device, apk: Path | None) -> dict:
+    if apk is not None:
+        device.run("uninstall", PACKAGE)
+        device.check("install", str(apk))
+    # 部分厂商 ROM(如 MIUI)在重新安装后拒绝启动未打开过的应用的服务,
+    # 先打开一次主界面,runsc 门铃才能拉起 SupervisorService。
+    device.check("shell", "am", "start", "-n", f"{PACKAGE}/{PACKAGE}.MainActivity")
+    time.sleep(2)
+    installed = device.check("shell", "pm", "path", PACKAGE).strip().splitlines()[0].removeprefix("package:")
+    device.check("push", str(ELF), REMOTE_ELF)
+    device.check("push", str(RUNSC), REMOTE_RUNSC)
+    device.check("shell", "chmod", "755", REMOTE_ELF, REMOTE_RUNSC)
+    device.app("mkdir", "-p", f"{ROOTFS}/bin", f"{ROOTFS}/proc", f"{ROOTFS}/tmp", f"{ROOTFS}/dev")
+    device.app("cp", REMOTE_ELF, f"{ROOTFS}/bin/a64bench")
+    device.app("chmod", "755", f"{ROOTFS}/bin/a64bench")
+    return {
+        "device": device.serial,
+        "model": device.check("shell", "getprop", "ro.product.model").strip(),
+        "soc": device.check("shell", "getprop", "ro.soc.model").strip(),
+        "sdk": device.check("shell", "getprop", "ro.build.version.sdk").strip(),
+        "apk_sha256": device.check("shell", "sha256sum", installed).split()[0],
+        "elf_sha256": sha256(ELF),
+        "runsc_sha256": sha256(RUNSC),
+    }
+
+
+def bundle(device: Device, argv: list[str]) -> tuple[str, str]:
+    config = {
+        "ociVersion": "1.0.2",
+        "process": {"args": ["/bin/a64bench", *argv], "env": ["TEST_TMPDIR=/tmp"], "cwd": "/"},
+        "root": {"path": f"/data/user/0/{PACKAGE}/{ROOTFS}"},
+        "mounts": [
+            {"destination": "/proc", "type": "proc"},
+            {"destination": "/tmp", "type": "tmpfs"},
+            {"destination": "/dev", "type": "devtmpfs"},
+        ],
+    }
+    ident = f"a64bench-{time.time_ns()}"
+    remote = f"/data/local/tmp/{ident}"
+    local = Path("/tmp") / f"{ident}.json"
+    local.write_text(json.dumps(config))
+    device.check("shell", "mkdir", "-p", remote)
+    device.check("push", str(local), f"{remote}/config.json")
+    local.unlink()
+    return ident, remote
+
+
+def measure(device: Device, side: str, argv: list[str]) -> list[str]:
+    if side == "native":
+        command = [REMOTE_ELF, *argv]
+    else:
+        ident, remote = bundle(device, argv)
+        command = [REMOTE_RUNSC, "-network", "none", "run", "--bundle", remote, ident]
+    result = device.run("shell", *command)
+    if result.returncode != 0:
+        raise RuntimeError(f"{side} 退出 {result.returncode}: {result.stderr[-2000:]}")
+    lines = [line for line in result.stdout.splitlines() if line.startswith('{"suite":"dbt"')]
+    if len(lines) != 48:
+        raise RuntimeError(f"{side} 只输出了 {len(lines)} 条测量记录")
+    return lines
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--apk", type=Path, help="先卸载再安装该 APK；缺省使用设备上已安装的版本")
+    parser.add_argument("--rounds", type=int, default=2)
+    parser.add_argument("--iterations", default="10000000")
+    parser.add_argument("--cold-blocks", default="4096")
+    args = parser.parse_args()
+    if args.out.exists() and any(args.out.iterdir()):
+        parser.exit(2, f"{args.out} 非空；每次测量使用新的目录\n")
+    args.out.mkdir(parents=True, exist_ok=True)
+    device = Device(args.device)
+    identity = prepare(device, args.apk)
+    identity["parameters"] = ["dbt", args.iterations, args.cold_blocks]
+    identity["rounds"] = args.rounds
+    (args.out / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")
+    argv = ["dbt", args.iterations, args.cold_blocks]
+    for turn in range(args.rounds):
+        for side in ("native", "guest") if turn % 2 == 0 else ("guest", "native"):
+            lines = measure(device, side, argv)
+            (args.out / f"{side}-{turn}.jsonl").write_text("\n".join(lines) + "\n")
+            print(f"round {turn} {side} done", file=sys.stderr, flush=True)
+    tables = []
+    for turn in range(args.rounds):
+        result = subprocess.run(
+            [sys.executable, str(REPO / "tests/bench/a64bench/compare_dbt.py"),
+             str(args.out / f"native-{turn}.jsonl"), str(args.out / f"guest-{turn}.jsonl")],
+            capture_output=True, text=True, check=True)
+        tables.append(f"## round {turn}\n\n{result.stdout}")
+    (args.out / "comparison.txt").write_text("\n".join(tables))
+    print("\n".join(tables))
+
+
+if __name__ == "__main__":
+    main()

@@ -195,6 +195,78 @@ unsafe fn callret(iterations: u64, _: *mut u64) -> u64 {
     value
 }
 
+/// fib(18) 递归调用树的调用次数:C(n) = 2*fib(n+1) - 1。
+const FIB18_CALLS: u64 = 8361;
+const FIB18: u64 = 2584;
+
+/// 递归 fib(18):返回目标随调用点交替,覆盖嵌套返回和多调用点返回预测。
+/// iterations 为调用总数,必须是 FIB18_CALLS 的整数倍。
+#[inline(never)]
+unsafe fn call_tree(iterations: u64, _: *mut u64) -> u64 {
+    let value;
+    asm!(
+        "mov x21, x1",
+        "mov x22, xzr",
+        "2:",
+        "mov x0, #18",
+        "bl 3f",
+        "add x22, x22, x0",
+        "subs x21, x21, #1",
+        "b.ne 2b",
+        "b 4f",
+        "3:",
+        "cmp x0, #2",
+        "b.lo 5f",
+        "stp x29, x30, [sp, #-32]!",
+        "stp x19, x20, [sp, #16]",
+        "mov x19, x0",
+        "sub x0, x19, #1",
+        "bl 3b",
+        "mov x20, x0",
+        "sub x0, x19, #2",
+        "bl 3b",
+        "add x0, x0, x20",
+        "ldp x19, x20, [sp, #16]",
+        "ldp x29, x30, [sp], #32",
+        "5:",
+        "ret",
+        "4:",
+        "mov x0, x22",
+        inout("x1") iterations / FIB18_CALLS => _, out("x0") value,
+        out("x21") _, out("x22") _, out("x30") _
+    );
+    value
+}
+
+/// 8 层线性调用链:每次迭代 8 次调用与 8 次非叶返回。
+#[inline(never)]
+unsafe fn call_chain(iterations: u64, _: *mut u64) -> u64 {
+    let value;
+    asm!(
+        "mov x21, x1",
+        "mov x22, xzr",
+        "2:",
+        "mov x0, xzr",
+        "bl 11f",
+        "add x22, x22, x0",
+        "subs x21, x21, #1",
+        "b.ne 2b",
+        "b 9f",
+        "11:", "stp x29, x30, [sp, #-16]!", "bl 12f", "ldp x29, x30, [sp], #16", "add x0, x0, #1", "ret",
+        "12:", "stp x29, x30, [sp, #-16]!", "bl 13f", "ldp x29, x30, [sp], #16", "add x0, x0, #1", "ret",
+        "13:", "stp x29, x30, [sp, #-16]!", "bl 14f", "ldp x29, x30, [sp], #16", "add x0, x0, #1", "ret",
+        "14:", "stp x29, x30, [sp, #-16]!", "bl 15f", "ldp x29, x30, [sp], #16", "add x0, x0, #1", "ret",
+        "15:", "stp x29, x30, [sp, #-16]!", "bl 16f", "ldp x29, x30, [sp], #16", "add x0, x0, #1", "ret",
+        "16:", "stp x29, x30, [sp, #-16]!", "bl 17f", "ldp x29, x30, [sp], #16", "add x0, x0, #1", "ret",
+        "17:", "stp x29, x30, [sp, #-16]!", "bl 18f", "ldp x29, x30, [sp], #16", "add x0, x0, #1", "ret",
+        "18:", "add x0, x0, #1", "ret",
+        "9:",
+        "mov x0, x22",
+        in("x1") iterations, out("x0") value, out("x21") _, out("x22") _, out("x30") _
+    );
+    value
+}
+
 fn expected_cpu(mut iterations: u64) -> u64 {
     let (mut value, mut other) = (3u64, 3u64);
     while iterations != 0 {
@@ -284,12 +356,18 @@ pub fn run(iterations: u64, blocks: usize) {
         ("ibranch_mono", ibranch_mono),
         ("ibranch_poly4", ibranch_poly4),
         ("callret", callret),
+        ("call_tree", call_tree),
+        ("call_chain", call_chain),
     ];
     for (name, function) in kernels {
         // 流式核的足迹必须相同;默认限制在 32/64 MiB,计时记录包含实际 n。
         let streaming = name.starts_with("rmw_") || *name == "simd_regoffset";
         let count = if streaming {
             iterations.min(4_000_000)
+        } else if *name == "call_tree" {
+            (iterations / FIB18_CALLS).max(1) * FIB18_CALLS
+        } else if *name == "call_chain" {
+            (iterations / 8).max(1)
         } else {
             iterations
         };
@@ -355,6 +433,8 @@ pub fn run(iterations: u64, blocks: usize) {
                     let expected = match *name {
                         "cpu_int" => cpu_value,
                         "sp_dense" => count.wrapping_mul(2),
+                        "call_tree" => count / FIB18_CALLS * FIB18,
+                        "call_chain" => count * 8,
                         _ => count,
                     };
                     assert_eq!(value, expected, "{name} 校验值错误");
