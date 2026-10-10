@@ -151,7 +151,10 @@ abstract class BuildGoTools : DefaultTask() {
     fun build() {
         val output = outputDirectory.get().asFile.absolutePath + File.separator
         val tools = mapOf(
-            productModule.get() to listOf("golang.org/x/mobile/cmd/gomobile", "golang.org/x/mobile/cmd/gobind"),
+            productModule.get() to listOf(
+                "golang.org/x/mobile/cmd/gomobile",
+                "golang.org/x/mobile/cmd/gobind",
+            ),
             generatorModule.get() to listOf(
                 "github.com/bufbuild/buf/cmd/buf",
                 "google.golang.org/protobuf/cmd/protoc-gen-go",
