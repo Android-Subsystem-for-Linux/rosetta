@@ -146,6 +146,12 @@ class Runner:
             self.adb('push', str(source), destination, timeout=120)
             self.shell('run-as', 'com.github.rosetta.app', 'cp', destination, self.private + '/bin/' + target)
             self.shell('run-as', 'com.github.rosetta.app', 'chmod', '755', self.private + '/bin/' + target)
+        hashes = self.shell('run-as', 'com.github.rosetta.app', 'sha256sum',
+                            *(self.private + '/bin/' + target for target in self.targets)).decode().splitlines()
+        staged = {Path(line.split()[1]).name: line.split()[0] for line in hashes}
+        if staged != {target: digest(self.binaries / target) for target in self.targets}:
+            raise RuntimeError('staged guest ELF fingerprints differ from original inputs')
+        (self.output / 'staged-elf.json').write_text(json.dumps(staged, indent=2) + '\n')
 
     def run_cli(self, target, label, arguments, deadline):
         directory = self.output / 'logs' / target / label
@@ -229,7 +235,11 @@ class Runner:
             def group(index, cases):
                 if time.monotonic() >= deadline:
                     return {'label': f'case-{index}', 'rc': 124, 'completed': [], 'error': 'not started before deadline'}
-                result, _ = self.run_cli(target, f'case-{index}', ['--gtest_filter=' + ':'.join(cases)], deadline)
+                if target in ISOLATED or target == 'socket_stress_test':
+                    arguments = ['--gtest_filter=' + ':'.join(cases)]
+                else:
+                    arguments = ['--gtest_filter=' + self.filter] if self.filter else []
+                result, _ = self.run_cli(target, f'case-{index}', arguments, deadline)
                 return result
             with concurrent.futures.ThreadPoolExecutor(max_workers=self.jobs if len(groups) > 1 else 1) as pool:
                 futures = [pool.submit(group, index, cases) for index, cases in enumerate(groups) if cases]
