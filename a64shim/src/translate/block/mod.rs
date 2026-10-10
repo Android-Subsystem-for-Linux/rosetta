@@ -144,6 +144,7 @@ fn compile_impl(
         region_end: pc.0 + length as u64 * 4,
         internal: BTreeMap::new(),
         back_targets: BTreeSet::new(),
+        cold: Vec::new(),
     };
     if fused {
         for instruction in &instructions {
@@ -274,6 +275,7 @@ fn compile_impl(
     {
         compiler.direct(GuestPc(pc.0 + length as u64 * 4));
     }
+    compiler.cold_paths();
     compiler.pool();
     let source: Vec<u8> = words[..length]
         .iter()
@@ -313,4 +315,21 @@ struct Compiler {
     region_end: u64,
     internal: BTreeMap<u64, Label>,
     back_targets: BTreeSet<u64>,
+    cold: Vec<Cold>,
+}
+
+/// 推迟到块尾发射的冷路径。
+enum Cold {
+    /// 块入口轮询命中:按入口契约交给安全点。
+    Safepoint {
+        label: Label,
+        pc: GuestPc,
+        contract: ContractId,
+    },
+    /// 区域内轮询命中:先按当时的别名状态归还寄存器。
+    RegionSafepoint {
+        label: Label,
+        pc: GuestPc,
+        aliases: Aliases,
+    },
 }

@@ -24,6 +24,7 @@ impl Compiler {
             region_end: self.region_end,
             internal: BTreeMap::new(),
             back_targets: BTreeSet::new(),
+            cold: Vec::new(),
         };
         for instruction in &instructions[..instructions.len() - 1] {
             trial
@@ -196,14 +197,15 @@ impl Compiler {
         Ok(())
     }
     pub(super) fn region_poll(&mut self, pc: GuestPc) {
-        let body = self.code.label();
+        let label = self.code.label();
         self.code.load32(Reg::X17, Base::Gpr(ANCHOR), tlb::PENDING);
-        self.code.zero(Reg::X17, false, false, body);
+        self.code.zero(Reg::X17, false, true, label);
         // 只在实际暂停/中断时归还别名。正常独占序列不产生辅助 store。
-        self.aliases.leave(&mut self.code);
-        self.requested(pc, ContractId(0));
-        self.runtime(RuntimeSymbol::Safepoint);
-        self.code.bind(body);
+        self.cold.push(Cold::RegionSafepoint {
+            label,
+            pc,
+            aliases: self.aliases.clone(),
+        });
     }
     pub(super) fn literal(&mut self, reg: Reg, kind: RelocationKind) {
         let label = self.code.label();
@@ -228,14 +230,40 @@ impl Compiler {
         self.code
             .store32(Reg::X17, Base::Gpr(ANCHOR), tlb::CONTRACT);
     }
+    /// 入口轮询。热路径只有一次读取和一条不跳转的 CBNZ,安全点出口放在
+    /// 发射物末尾(见 [`Self::cold_paths`])。
     pub(super) fn poll(&mut self, pc: GuestPc) {
-        let body = self.code.label();
+        let label = self.code.label();
         self.code.load32(Reg::X17, Base::Gpr(ANCHOR), tlb::PENDING);
-        self.code.zero(Reg::X17, false, false, body);
-        self.requested(pc, self.entry.id);
-        self.code.store64(Reg::X16, Base::Gpr(ANCHOR), tlb::PIN);
-        self.runtime(RuntimeSymbol::Safepoint);
-        self.code.bind(body);
+        self.code.zero(Reg::X17, false, true, label);
+        self.cold.push(Cold::Safepoint {
+            label,
+            pc,
+            contract: self.entry.id,
+        });
+    }
+    /// 正常执行不经过的代码集中在块尾,热路径的条件分支因此都不跳转。
+    pub(super) fn cold_paths(&mut self) {
+        for path in core::mem::take(&mut self.cold) {
+            match path {
+                Cold::Safepoint {
+                    label,
+                    pc,
+                    contract,
+                } => {
+                    self.code.bind(label);
+                    self.requested(pc, contract);
+                    self.code.store64(Reg::X16, Base::Gpr(ANCHOR), tlb::PIN);
+                    self.runtime(RuntimeSymbol::Safepoint);
+                }
+                Cold::RegionSafepoint { label, pc, aliases } => {
+                    self.code.bind(label);
+                    aliases.leave(&mut self.code);
+                    self.requested(pc, ContractId(0));
+                    self.runtime(RuntimeSymbol::Safepoint);
+                }
+            }
+        }
     }
     pub(super) fn memory_site(&mut self, instruction: &Decoded, start: usize, write: bool) {
         self.recipes.push(FaultRecipe {

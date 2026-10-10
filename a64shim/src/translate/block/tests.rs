@@ -667,3 +667,26 @@ fn exclusive_path_can_abandon_its_reservation_with_a_guest_call() {
             .any(|exit| exit.target == ExitTarget::Direct(GuestPc(0x10020)))
     );
 }
+
+#[test]
+fn entry_poll_falls_through_without_a_taken_branch() {
+    let emission = compile(
+        GuestPc(0x10000),
+        &[0x8b010000, 0xd65f03c0],
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    // bti jc; ldr w17, [x28, #pending]; cbnz w17, <块尾安全点>
+    assert_eq!(emission.code[0], 0xd50324df);
+    assert_eq!(emission.code[1] & 0xffc0_03ff, 0xb940_0391);
+    let poll = emission.code[2];
+    assert_eq!(poll & 0xff00_001f, 0x3500_0011, "入口轮询必须是 CBNZ w17");
+    let target = ((poll >> 5) & 0x7ffff) as usize;
+    assert!(
+        2 + target > emission.code.len() / 2,
+        "安全点出口应在块尾而不是紧跟入口"
+    );
+    assert_eq!(emission.body_offset, 12);
+    assert_eq!(emission.code[3], 0x8b010000);
+}
