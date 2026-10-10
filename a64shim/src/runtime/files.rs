@@ -1,4 +1,4 @@
-//! Executor-local references to mapping resources acknowledged over D-Bus.
+//! 执行端持有的映射资源引用,内容由 sentry 经 D-Bus FilesUpdated 交付并确认。
 #![forbid(unsafe_code)]
 
 use super::sys;
@@ -77,8 +77,8 @@ impl Table {
             .ok_or_else(|| io::Error::from_raw_os_error(libc::EBADF))
     }
 
-    // Tuple types match the standard D-Bus structs; FD ownership remains in the
-    // batch until all validation and preparation have completed successfully.
+    // 元组类型对应标准 D-Bus 结构;全部校验和准备成功之前,FD 所有权一直
+    // 留在批次里。
     pub fn updated(&self, update: Update) -> Result<u64, UpdateError> {
         let Update {
             base_revision,
@@ -149,8 +149,8 @@ impl Table {
             .collect();
         state.revision = revision;
         drop(state);
-        // Existing mappings can still own these resources. Last references
-        // close outside the table lock, without revoking a live mapping.
+        // 现有映射可能仍持有这些资源。最后的引用在表锁之外关闭,
+        // 不撤销仍在使用的映射。
         drop(released);
         Ok(revision)
     }

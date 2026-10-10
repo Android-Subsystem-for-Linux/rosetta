@@ -15,11 +15,11 @@ pub fn probe_receive_interrupts() -> u64 {
     RECEIVE_INTERRUPTS.load(Ordering::Relaxed)
 }
 
-/// Additional filtering belongs only to DBT execution threads, not ART or helpers.
+/// 附加过滤只属于 DBT 执行线程,不装到 ART 或辅助线程。
 pub struct ExecutionFilter;
 
 impl ExecutionFilter {
-    // Performance measurements may change this policy; installation failures never do.
+    // 性能测量可以改变这项策略;安装失败不能改变它。
     const ENABLED: bool = true;
 
     #[cfg(feature = "probe")]
@@ -98,8 +98,8 @@ impl ExecutionFilter {
         {
             return Err(io::Error::last_os_error());
         }
-        // Avoid enabling a separate speculation mitigation as a side effect of seccomp.
-        // Old kernels reject SPEC_ALLOW; the prctl path still installs the same filter.
+        // 不让 seccomp 顺带开启额外的推测执行缓解。旧内核拒绝 SPEC_ALLOW 时,
+        // prctl 路径仍安装同一份过滤。
         let installed = unsafe {
             libc::syscall(
                 libc::SYS_seccomp,
@@ -428,11 +428,11 @@ unsafe extern "C" fn source_copy(_dst: *mut u8, _src: *const u8, _bytes: usize) 
         "ret",
     );
 }
-/// Return the assembly continuation for a recognized guarded source load.
+/// 为已识别的受保护源码读取返回汇编续点。
 ///
 /// # Safety
-/// The caller may resume at a nonzero result only for the corresponding source-read
-/// fault, with the register state preserved by that load's assembly ABI.
+/// 只有对应的源码读取故障才能在非零结果处恢复,且寄存器状态须按该读取
+/// 的汇编 ABI 保持。
 #[unsafe(naked)]
 pub unsafe extern "C" fn source_read_fixup(_pc: u64) -> u64 {
     core::arch::naked_asm!(

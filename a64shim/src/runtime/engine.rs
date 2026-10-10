@@ -628,7 +628,7 @@ impl Engine {
                         FetchError::Io(error) => return Err(error.into()),
                         FetchError::Changed => unreachable!("并发源码变化已处理"),
                     };
-                    // ESR: instruction abort, translation/permission/alignment fault.
+                    // ESR:取指异常,含转换、权限与对齐故障。
                     let error = (0x20u64 << 26)
                         | if signo == libc::SIGBUS {
                             0x21
@@ -753,8 +753,8 @@ impl Engine {
                     if tlb.fault_signo.load(Ordering::Acquire) != 0 {
                         let (info, error) = asm::signal_state(tlb);
                         let signo = tlb.fault_signo.load(Ordering::Relaxed);
-                        // Most guest faults are normal demand paging handled by sentry.
-                        // Keep source reads and register formatting in diagnostic builds.
+                        // 多数 guest 故障是交给 sentry 的正常按需分页;读源码和格式化
+                        // 寄存器只在诊断日志级别下进行。
                         if signo != libc::SIGCHLD as u32
                             && log::log_enabled!(log::Level::Debug)
                             && self.reported_faults.fetch_add(1, Ordering::Relaxed) < 65_536

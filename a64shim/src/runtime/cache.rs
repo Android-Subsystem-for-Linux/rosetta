@@ -1,5 +1,5 @@
-//! Immutable multi-block bundles and the execution process's background cache.
-//! Execution never waits for RPC, disk, decoding, or the prepared-index writer.
+//! 不可变的多块缓存包与执行进程的后台缓存线程。执行线程从不等待 RPC、
+//! 磁盘、解码或预备索引的写者;拿不到即按 miss 本地编译。
 #![forbid(unsafe_code)]
 
 use super::sys;
@@ -174,7 +174,7 @@ struct Directory {
     available: bool,
     entries: BTreeMap<String, BTreeMap<String, u64>>,
 }
-/// One executor's directory, shared by ExecutorControl and its cache background.
+/// 一个执行进程的缓存目录,由 ExecutorControl 与缓存后台线程共享。
 pub struct Ledger {
     directory: Mutex<Directory>,
     wake: Mutex<Option<mpsc::SyncSender<Command>>>,
@@ -525,7 +525,7 @@ impl CacheRuntime {
         self.imports.load(Ordering::Relaxed)
     }
 
-    /// Release-only diagnostic caller measures the same codec and candidate path.
+    /// 仅供 release 诊断调用,测量与产品相同的编解码和候选路径。
     #[cfg(feature = "probe")]
     pub fn probe_costs(words: &[u32], rounds: usize) -> (u64, u64, u64, usize, usize) {
         use crate::{arena::table::Geometry, translate::block};
@@ -1145,7 +1145,7 @@ mod tests {
                 let file = sys::cache_payload(b"late").unwrap();
                 let stop = AtomicBool::new(false);
                 let queries = (vec![("group", "late")],);
-                // Warm the connection, timer reactor and ordinary FD reply first.
+                // 先预热连接、定时器反应器和普通的带 FD 回复。
                 let (reply, ()) = futures_lite::future::zip(
                     CacheRuntime::call(&client, &stop, "Load", &queries),
                     async {
@@ -1170,8 +1170,8 @@ mod tests {
                     .await;
                     assert!(matches!(result,Err(zbus::Error::Failure(reason))
                     if reason=="cache request deadline exceeded"));
-                    // The FD-free reply follows the late reply on the same socket,
-                    // proving reception finished before counting transient recvmsg FDs.
+                    // 同一 socket 上不带 FD 的回复排在迟到回复之后,说明接收已经
+                    // 完成,此时再统计 recvmsg 的临时 FD 才准确。
                     Fixture::healthy(&client, &server, &mut requests).await;
                     Fixture::same_fd_count(before).await;
                 }
@@ -1286,7 +1286,7 @@ mod tests {
             queries,
             vec![("g".into(), "b".into(), 4), ("h".into(), "c".into(), 5)]
         );
-        // An old duplicate must neither undo removals nor add stale contents.
+        // 迟到的旧重复批次既不能撤销删除,也不能加回过期内容。
         assert_eq!(
             ledger
                 .updated(10, 12, false, vec![("g".into(), "stale".into(), 6)], vec![])

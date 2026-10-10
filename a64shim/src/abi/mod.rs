@@ -26,7 +26,7 @@ pub struct GuestImage {
 }
 
 impl GuestImage {
-    /// Host fault frames carry kernel mitigation/mode bits; only NZCV comes from execution.
+    /// 宿主故障帧带有内核缓解/模式位;只有 NZCV 取自执行结果。
     pub fn fault_pstate(guest_pstate: u64, host_pstate: u64) -> u64 {
         const NZCV: u64 = 0xf000_0000;
         (guest_pstate & !NZCV) | (host_pstate & NZCV)

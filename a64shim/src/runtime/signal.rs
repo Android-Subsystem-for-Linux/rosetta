@@ -650,10 +650,9 @@ unsafe extern "C" fn dispatch(
                     ._addr as u64
             };
             let code = unsafe { saved.__bindgen_anon_1.__bindgen_anon_1.si_code };
-            // Android kernels may report a protected projected mapping as
-            // MAPERR. The execution guard and DBT page marker establish that
-            // it is our write protection; actual guest read-only pages are
-            // never marked. Do not classify tag/alignment faults as writes.
+            // Android 内核可能把受保护的投影映射报告为 MAPERR。执行闸和 DBT
+            // 页标记共同确认这是我们自己的写保护;guest 真正的只读页从不标记。
+            // 标签/对齐故障不能归类为写保护故障。
             let protected_write = signo == libc::SIGSEGV
                 && matches!(code, 1 | 2)
                 && recipe.write

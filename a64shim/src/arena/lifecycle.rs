@@ -385,8 +385,8 @@ impl Execution<'_> {
         if plans.is_empty() {
             return Ok(output.into_iter().map(Option::unwrap).collect());
         }
-        // Batch destinations become eligible only after earlier plans are fixed,
-        // preserving the original acyclic direct-link / bounded polling rule.
+        // 批内目标只有在之前的计划固定后才可被直连,保持直连无环、
+        // 轮询有界的规则。
         let mut staged: BTreeMap<BlockKey, (HostAddress, u32, u32, bool)> = BTreeMap::new();
         let result = self
             .cache
@@ -520,7 +520,7 @@ impl Execution<'_> {
             published.blocks.insert(key, Arc::clone(&block));
             ready.push((key, block, plan.table));
         }
-        // Every fault recipe is visible before any entry can reach batch code.
+        // 任何入口能到达批内代码之前,全部故障现场已经可见。
         for (key, block, table) in &ready {
             table
                 .publish(GuestPc(key.pc), None, block.address())

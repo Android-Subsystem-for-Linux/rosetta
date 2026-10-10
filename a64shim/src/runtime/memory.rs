@@ -119,7 +119,7 @@ pub struct Memory {
     protected: BTreeSet<u64>,
     dirty_code: BTreeSet<u64>,
     protection_checked: BTreeSet<u64>,
-    // Cache grouping identity only; no source snapshots or periodic observer.
+    // 仅用作缓存分组身份;不保存源码快照,也没有周期观察者。
     cache_groups: BTreeMap<u64, (u128, usize)>,
 }
 
