@@ -116,6 +116,17 @@ class Runner:
             raise RuntimeError('one installed APK required: ' + package)
         return self.shell('sha256sum', paths[0].removeprefix('package:').strip()).decode().split()[0]
 
+    def dexopt_status(self, package):
+        """ART 编译状态影响每个 Worker 进程的出生耗时,随成绩一起冻结。"""
+        lines = self.shell('dumpsys', 'package', 'dexopt').decode().splitlines()
+        for index, line in enumerate(lines):
+            if line.strip() == '[' + package + ']':
+                for status in lines[index + 1:index + 4]:
+                    match = re.search(r'status=([^\]]+)\]', status)
+                    if match:
+                        return match.group(1)
+        return 'unknown'
+
     def freeze(self):
         if (self.output / 'freeze.json').exists():
             raise ValueError('use a fresh TEST_RESULT_DIR; frozen runs cannot be overwritten')
@@ -131,6 +142,7 @@ class Runner:
         record = {'device': self.device, 'arch': self.arch, 'timeout_seconds': self.timeout,
                   'jobs': self.jobs, 'gtest_filter': self.filter, 'targets': self.targets, 'kind': self.kind,
                   'apk': self.installed_hash('com.github.rosetta.app'),
+                  'dexopt': self.dexopt_status('com.github.rosetta.app'),
                   'runsc': digest(self.repo / 'tests/build/runsc'),
                   'elf': {target: digest(self.binaries / target) for target in self.targets},
                   'rootfs_inputs': {str(path.relative_to(self.repo)): digest(path)

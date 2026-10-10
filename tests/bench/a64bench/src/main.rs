@@ -181,6 +181,50 @@ fn main() {
         Some("spinidle") => loop {
             std::hint::spin_loop();
         },
+        // forkloop [次数]:子进程立即 _exit,父进程 wait4;逐次计时并输出
+        // 中位数与分位数。顺序 fork 时子进程退出后执行端回到空闲池,
+        // 衡量的是池命中的 fork/退出/回收往返。
+        Some("forkloop") => {
+            let count: usize = std::env::args()
+                .nth(2)
+                .map(|s| s.parse().expect("次数须为整数"))
+                .unwrap_or(200);
+            let mut samples = Vec::with_capacity(count);
+            for _ in 0..count {
+                let t = Instant::now();
+                unsafe {
+                    let pid = sys4(220, 17, 0, 0, 0);
+                    if pid == 0 {
+                        sys4(93, 0, 0, 0, 0);
+                        std::hint::unreachable_unchecked();
+                    }
+                    let mut st: i64 = 0;
+                    sys4(260, pid as u64, &mut st as *mut i64 as u64, 0, 0);
+                }
+                samples.push(t.elapsed().as_micros() as u64);
+            }
+            let first = samples[0];
+            let slow = samples.iter().filter(|us| **us > 100_000).count();
+            // 每 50 次的中位数,观察往返耗时是否随次数增长。
+            let trend: Vec<u64> = samples
+                .chunks(50)
+                .map(|chunk| {
+                    let mut chunk = chunk.to_vec();
+                    chunk.sort_unstable();
+                    chunk[chunk.len() / 2]
+                })
+                .collect();
+            samples.sort_unstable();
+            let at = |q: f64| samples[((samples.len() - 1) as f64 * q) as usize];
+            println!(
+                "{{\"suite\":\"fork\",\"count\":{count},\"first_us\":{first},\"over_100ms\":{slow},\"trend_us\":{trend:?},\"p50_us\":{},\"p90_us\":{},\"p99_us\":{},\"max_us\":{}}}",
+                at(0.5),
+                at(0.9),
+                at(0.99),
+                samples[samples.len() - 1]
+            );
+            return;
+        }
         /* forkonly:fork×5 纯克隆+等待,迭代间零输出(隔离 println 变量) */
         Some("forkonly") => {
             let t = Instant::now();

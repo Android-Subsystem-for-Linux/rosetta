@@ -50,6 +50,8 @@ def prepare(device: Device, apk: Path | None) -> dict:
     if apk is not None:
         device.run("uninstall", PACKAGE)
         device.check("install", str(apk))
+        # 与正式安装一致地预先处理 dex,否则每个 Worker 出生都要现场解压校验。
+        device.check("shell", "cmd", "package", "compile", "-m", "speed", "-f", PACKAGE)
     # 部分厂商 ROM(如 MIUI)在重新安装后拒绝启动未打开过的应用的服务,
     # 先打开一次主界面,runsc 门铃才能拉起 SupervisorService。
     device.check("shell", "am", "start", "-n", f"{PACKAGE}/{PACKAGE}.MainActivity")
@@ -108,6 +110,15 @@ def measure(device: Device, side: str, argv: list[str]) -> list[str]:
     return lines
 
 
+def raw(device: Device, argv: list[str]) -> str:
+    """在容器内运行任意 a64bench 子命令,原样返回其标准输出。"""
+    ident, remote = bundle(device, argv)
+    result = device.run("shell", REMOTE_RUNSC, "-network", "none", "run", "--bundle", remote, ident)
+    if result.returncode != 0:
+        raise RuntimeError(f"guest 退出 {result.returncode}: {result.stderr[-2000:]}")
+    return result.stdout
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", required=True)
@@ -116,7 +127,13 @@ def main() -> None:
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--iterations", default="10000000")
     parser.add_argument("--cold-blocks", default="4096")
+    parser.add_argument("--raw", help="只在容器内运行给定子命令(如 'forkloop 200')并打印输出")
     args = parser.parse_args()
+    if args.raw:
+        device = Device(args.device)
+        prepare(device, args.apk)
+        print(raw(device, args.raw.split()), end="")
+        return
     if args.out.exists() and any(args.out.iterdir()):
         parser.exit(2, f"{args.out} 非空；每次测量使用新的目录\n")
     args.out.mkdir(parents=True, exist_ok=True)
