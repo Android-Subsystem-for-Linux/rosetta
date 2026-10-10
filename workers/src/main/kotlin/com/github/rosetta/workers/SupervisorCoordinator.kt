@@ -18,6 +18,7 @@ import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerInfo
 import com.github.rosetta.workers.parcel.WorkerLaunch
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
@@ -448,18 +449,20 @@ class SupervisorCoordinator(
             targets.forEach { runCatching { it.onExit(code) } }
         }
 
-        override fun start(stdio: Array<ParcelFileDescriptor?>) = fromBinder {
-            val active = liveOwner()
-            workers.call(active, sentryFactory) { it.start(stdio) }
-            changed(
-                containerDao.state(
-                    id,
-                    active,
-                    listOf(ContainerInfo.STATE_CREATED, ContainerInfo.STATE_PAUSED),
-                    ContainerInfo.STATE_RUNNING,
-                    0,
-                ),
-            )
+        override fun start(stdio: Array<ParcelFileDescriptor?>) = withStdio(stdio) {
+            fromBinder {
+                val active = liveOwner()
+                workers.call(active, sentryFactory) { it.start(stdio) }
+                changed(
+                    containerDao.state(
+                        id,
+                        active,
+                        listOf(ContainerInfo.STATE_CREATED, ContainerInfo.STATE_PAUSED),
+                        ContainerInfo.STATE_RUNNING,
+                        0,
+                    ),
+                )
+            }
         }
         override fun pause() = fromBinder {
             val active = liveOwner()
@@ -497,9 +500,28 @@ class SupervisorCoordinator(
             ContainerInfo(record.id, record.status, record.exitCode, owner)
         }
         override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =
-            fromBinder {
-                workers.call(liveOwner(), sentryFactory) { it.exec(argv, stdio) }
+            withStdio(stdio) {
+                fromBinder {
+                    workers.call(liveOwner(), sentryFactory) { it.exec(argv, stdio) }
+                }
             }
+
+        private fun <Result> withStdio(
+            stdio: Array<ParcelFileDescriptor?>,
+            action: () -> Result,
+        ): Result = try {
+            action()
+        } finally {
+            // The remote Sentry owns its Binder copies; release this forwarding layer's copies.
+            stdio.forEach { file ->
+                try {
+                    file?.close()
+                } catch (error: IOException) {
+                    Log.w(TAG, "Failed to close forwarded stdio", error)
+                }
+            }
+        }
+
         override fun delete() = fromBinder { deleteInternal() }
 
         suspend fun deleteInternal() {

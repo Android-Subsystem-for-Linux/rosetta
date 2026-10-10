@@ -34,6 +34,7 @@ import kotlin.concurrent.thread
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -96,6 +97,35 @@ class UpstreamHostFixtureTest {
             "Failed targets: $failures; raw evidence: ${outputRoot.absolutePath}",
             failures.isEmpty(),
         )
+    }
+
+    @Test fun rejectedStdioCallsReleaseDescriptors() {
+        val container = supervisor.createContainer(
+            ContainerParams(
+                "stdio-rejected-${UUID.randomUUID()}",
+                baseSpec("connect_external_test").toString(),
+            ),
+        )
+        container.delete()
+        for (operation in listOf("start", "exec")) {
+            val directory = File(outputRoot, "stdio-rejected/$operation").also { it.mkdirs() }
+            GuestOutput(directory).use { output ->
+                ParcelFileDescriptor.open(
+                    File("/dev/null"),
+                    ParcelFileDescriptor.MODE_READ_ONLY,
+                ).use { input ->
+                    val stdio = arrayOf(input, output.stdout[1], output.stderr[1])
+                    assertThrows(IllegalStateException::class.java) {
+                        if (operation == "start") {
+                            container.start(stdio)
+                        } else {
+                            container.exec(arrayOf("/bin/true"), stdio)
+                        }
+                    }
+                }
+                output.closeWriters()
+            }
+        }
     }
 
     private fun runTarget(target: String, filter: String?): Boolean {
@@ -309,6 +339,7 @@ class UpstreamHostFixtureTest {
         override fun close() {
             closeWriters()
             readers.forEach { it.join(1000) }
+            val drained = readers.none { it.isAlive }
             closing.set(true)
             stdout[0].close()
             stderr[0].close()
@@ -317,6 +348,7 @@ class UpstreamHostFixtureTest {
             File(directory, "stderr.log").writeText(errText.toString())
             check(readers.none { it.isAlive }) { "guest output readers did not stop" }
             readerError.get()?.let { throw it }
+            check(drained) { "guest output readers did not reach EOF" }
         }
     }
 

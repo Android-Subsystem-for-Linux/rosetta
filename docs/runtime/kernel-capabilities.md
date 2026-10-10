@@ -70,6 +70,8 @@ flowchart LR
 
 PTY 经原 FD 导入路径进入 guest，不经过 CLI 文本流或 gRPC stdin 管道。双方的 dup/close、控制终端、窗口尺寸变化和前台进程组信号使用原上游机制。
 
+`start/exec` 的 stdio 在每次远程 Binder 调用时复制。Supervisor 在转发返回、失败或取消时关闭本层收到的 PFD；Sentry 将自己的副本通过 `detachFd` 交给 Go，由导入和任务退出路径关闭。调用者负责自己的副本。每层只释放自己持有的 FD，输出 EOF 不依赖 Java GC。Supervisor 本地调用同样交出 stdio 端所有权，relay 继续使用管道的另一端。
+
 保留原生 ioctl 的真实错误；不增加 SIGSYS 模拟，不修改 SELinux/seccomp，不以 EACCES/EPERM 自动触发 TTY 降级。对受宿主策略拒绝的 ioctl 保留原版子测试失败及宿主证据，不伪造成功。
 
 ## 实施边界
@@ -81,6 +83,7 @@ PTY 经原 FD 导入路径进入 guest，不经过 CLI 文本流或 gRPC stdin �
 | core/pkg/sentry/boot/network.go、kernel.go | 额外虚拟网卡配置、初始 namespace 与新建 namespace 的区别 |
 | core/pkg/roles/sentry/server_android_arm64.go、pkg/sentry/platform/systrap/stubhost_arm64.go | 允许既有自适应快速路径，hosted DBT使用200µs有界等待；[调度契约](../dbt/systrap.md) |
 | third_party/gvisor/pkg/sentry/fsimpl/gofer/inode_impl.go | connect 复用已有可选 HostOwner 钩子；nil 原逻辑 |
+| workers/.../SupervisorCoordinator.kt | start/exec 转发结束后归还本层 stdio FD 副本，所有版本共用 |
 | 对应现有 Go / Android 定点测试 | 根计数、controller/成员、虚拟 NIC 和真实 PTY FD |
 
 gVisor 接入独立提交，LISAFS/systrap 的协议 diff 必须为空。没有新的角色、组件池、Binder 注册接口、DB 表、内存后端或资源存储路径。
