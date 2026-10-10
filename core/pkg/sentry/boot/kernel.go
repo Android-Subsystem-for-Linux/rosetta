@@ -157,7 +157,14 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 			return nil, fmt.Errorf("boot: allow-packet-socket-write annotation: %w", err)
 		}
 	}
-	stack, err := newRootNetworkNamespace(userNS, allowPacketWrite)
+	extraNICs := 0
+	if raw, ok := spec.Annotations["dev.rosetta.network.extra-nics"]; ok {
+		extraNICs, err = strconv.Atoi(raw)
+		if err != nil || extraNICs < 0 {
+			return nil, fmt.Errorf("boot: extra-nics annotation must be a nonnegative integer: %q", raw)
+		}
+	}
+	stack, err := newRootNetworkNamespace(userNS, allowPacketWrite, extraNICs)
 	if err != nil {
 		return nil, fmt.Errorf("boot: 网络命名空间: %w", err)
 	}
@@ -213,10 +220,21 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	if err := installSystemFormats(formats); err != nil {
 		return nil, fmt.Errorf("boot: 系统二进制格式: %w", err)
 	}
-	return &Runtime{
+	r := &Runtime{
 		Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: setupCreds, TaskCreds: taskCreds,
 		UserNS: userNS, resources: resources, metadata: metadata,
-	}, nil
+	}
+	for _, mount := range spec.Mounts {
+		if mount.Type == "cgroup" {
+			if err := r.initCgroups(); err != nil {
+				r.Close()
+				memory = nil // Close has released the MemoryFile.
+				return nil, err
+			}
+			break
+		}
+	}
+	return r, nil
 }
 
 // Close 先终止全部 task 并等待退出,再释放内核和导入的文件引用。

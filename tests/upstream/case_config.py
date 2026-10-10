@@ -1,23 +1,343 @@
-"""Restore the fixed upstream runner's per-case OCI prerequisites."""
+"""Fixed upstream OCI prerequisites and Android test orchestration."""
+import concurrent.futures
+import hashlib
 import json
+import os
 from pathlib import Path
+import re
+import shlex
+import subprocess
 import sys
+import tarfile
+import time
 
-# The upstream NewSpecWithArgs uses specutils.AllCapabilities for guest root.
-# These are virtual guest capabilities; Android host credentials are unchanged.
-CAPABILITIES = ['CAP_AUDIT_CONTROL', 'CAP_AUDIT_READ', 'CAP_AUDIT_WRITE', 'CAP_BLOCK_SUSPEND', 'CAP_BPF', 'CAP_CHECKPOINT_RESTORE', 'CAP_CHOWN', 'CAP_DAC_OVERRIDE', 'CAP_DAC_READ_SEARCH', 'CAP_FOWNER', 'CAP_FSETID', 'CAP_IPC_LOCK', 'CAP_IPC_OWNER', 'CAP_KILL', 'CAP_LEASE', 'CAP_LINUX_IMMUTABLE', 'CAP_MAC_ADMIN', 'CAP_MAC_OVERRIDE', 'CAP_MKNOD', 'CAP_NET_ADMIN', 'CAP_NET_BIND_SERVICE', 'CAP_NET_BROADCAST', 'CAP_NET_RAW', 'CAP_PERFMON', 'CAP_SETFCAP', 'CAP_SETGID', 'CAP_SETPCAP', 'CAP_SETUID', 'CAP_SYSLOG', 'CAP_SYS_ADMIN', 'CAP_SYS_BOOT', 'CAP_SYS_CHROOT', 'CAP_SYS_MODULE', 'CAP_SYS_NICE', 'CAP_SYS_PACCT', 'CAP_SYS_PTRACE', 'CAP_SYS_RAWIO', 'CAP_SYS_RESOURCE', 'CAP_SYS_TIME', 'CAP_SYS_TTY_CONFIG', 'CAP_WAKE_ALARM']
+# Upstream NewSpecWithArgs uses specutils.AllCapabilities for virtual guest root.
+CAPABILITIES = ['CAP_AUDIT_CONTROL', 'CAP_AUDIT_READ', 'CAP_AUDIT_WRITE', 'CAP_BLOCK_SUSPEND', 'CAP_BPF', 'CAP_CHECKPOINT_RESTORE', 'CAP_CHOWN', 'CAP_DAC_OVERRIDE', 'CAP_DAC_READ_SEARCH', 'CAP_FOWNER', 'CAP_FSETID', 'CAP_IPC_LOCK', 'CAP_IPC_OWNER', 'CAP_KILL', 'CAP_LEASE', 'CAP_LINUX_IMMUTABLE', 'CAP_MAC_ADMIN', 'CAP_MAC_OVERRIDE', 'CAP_MKNOD', 'CAP_NET_ADMIN', 'CAP_NET_BIND_SERVICE', 'CAP_NET_BROADCAST', 'CAP_NET_RAW', 'CAP_PERFMON', 'CAP_SETFCAP', 'CAP_SETGID', 'CAP_SETUID', 'CAP_SYSLOG', 'CAP_SYS_ADMIN', 'CAP_SYS_BOOT', 'CAP_SYS_CHROOT', 'CAP_SYS_MODULE', 'CAP_SYS_NICE', 'CAP_SYS_PACCT', 'CAP_SYS_PTRACE', 'CAP_SYS_RAWIO', 'CAP_SYS_RESOURCE', 'CAP_SYS_TIME', 'CAP_SYS_TTY_CONFIG', 'CAP_WAKE_ALARM']
+EXTERNAL = {'host_pty_test', 'connect_external_test', 'bind_external_test', 'pipe_external_test'}
+ISOLATED = {'cgroup_test', 'socket_inet_loopback_isolated_test'}
+EXTRA_NICS = {'socket_bind_to_device_test', 'socket_bind_to_device_sequence_test', 'socket_bind_to_device_distribution_test'}
+COMPLETED = re.compile(r'^\[\s*(?:OK|FAILED|SKIPPED)\s*\] ([^ ,]+)(?:, where .*)? \(\d+ ms\)$', re.MULTILINE)
+
+
+def configure_spec(target, spec):
+    spec['process']['capabilities'] = {
+        field: CAPABILITIES for field in
+        ('bounding', 'effective', 'inheritable', 'permitted', 'ambient')
+    }
+    annotations = spec.setdefault('annotations', {})
+    annotations['dev.gvisor.flag.allow-suid'] = 'true'
+    annotations['dev.gvisor.flag.allow-packet-socket-write'] = 'true'
+    if target in EXTRA_NICS:
+        annotations['dev.rosetta.network.extra-nics'] = '5'
+    if target in {'cgroup_test', 'cgroup2_test'}:
+        spec['mounts'].append({'destination': '/sys/fs/cgroup', 'type': 'cgroup' if target == 'cgroup_test' else 'cgroup2'})
+    return spec
+
 
 def configure_case(target, path):
-    spec = json.loads(path.read_text())
-    spec["process"]["capabilities"] = {
-        field: CAPABILITIES for field in
-        ("bounding", "effective", "inheritable", "permitted", "ambient")
-    }
-    spec.setdefault("annotations", {})["dev.gvisor.flag.allow-suid"] = "true"
-    spec["annotations"]["dev.gvisor.flag.allow-packet-socket-write"] = "true"
-    if target == "cgroup2_test":
-        spec["mounts"].append({"destination": "/sys/fs/cgroup", "type": "cgroup2"})
-    path.write_text(json.dumps(spec, indent=2) + "\n")
+    path.write_text(json.dumps(configure_spec(target, json.loads(path.read_text())), indent=2) + '\n')
 
-if __name__ == "__main__":
+
+def parse_cases(text):
+    cases, suite = [], ''
+    for raw in text.splitlines():
+        line = raw.split('#', 1)[0].rstrip()
+        if not line:
+            continue
+        if not line.startswith(' ') and line.endswith('.'):
+            suite = line[:-1]
+        elif line.startswith('  ') and suite:
+            name = line.strip()
+            if not any(part.startswith('DISABLED_') for part in (suite + '/' + name).split('/')):
+                cases.append(suite + '.' + name)
+    return cases
+
+
+def digest(path):
+    value = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            value.update(block)
+    return value.hexdigest()
+
+
+class Runner:
+    def __init__(self, repo, targets):
+        self.repo = repo
+        self.targets = targets
+        self.device = os.environ.get('RUNSC_DEVICE', 'emulator-5554')
+        self.arch = os.environ.get('TEST_ARCH', 'arm64')
+        self.build = repo / 'tests/build/upstream' / self.arch
+        self.binaries = Path(os.environ.get('TEST_BIN_DIR', self.build / 'bin'))
+        self.output = Path(os.environ.get('TEST_RESULT_DIR', self.build))
+        self.private = f'files/upstream-rootfs-{self.arch}'
+        self.root = '/data/user/0/com.github.rosetta.app/' + self.private
+        self.remote = f'/data/local/tmp/rosetta-upstream/{self.arch}'
+        self.runid = str(time.time_ns())
+        self.timeout = int(os.environ.get('TEST_TIMEOUT', '600'))
+        self.jobs = int(os.environ.get('JOBS', '2'))
+        if self.jobs not in (1, 2) or self.timeout != 600:
+            raise ValueError('acceptance requires TEST_TIMEOUT=600 and JOBS=1 or 2')
+        self.filter = os.environ.get('GTEST_FILTER')
+        self.kind = os.environ.get('TEST_KIND', 'upstream')
+        if self.kind not in ('upstream', 'probe') or (self.kind == 'probe' and self.binaries == self.build / 'bin'):
+            raise ValueError('standalone probes require TEST_KIND=probe and a separate TEST_BIN_DIR')
+        for directory in ('logs', 'results', 'bundles'):
+            (self.output / directory).mkdir(parents=True, exist_ok=True)
+
+    def adb(self, *arguments, timeout=60, check=True):
+        return subprocess.run(['adb', '-s', self.device, *arguments], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, timeout=timeout, check=check).stdout
+
+    def shell(self, *arguments, timeout=60, check=True):
+        return self.adb('shell', shlex.join(str(arg) for arg in arguments), timeout=timeout, check=check)
+
+    def base_spec(self, target, extra_args=()):
+        environment = ['TEST_ON_GVISOR=systrap', 'GVISOR_NETWORK=none', 'GVISOR_RUNTIME=runsc',
+                       'IOURING_ENABLED=FALSE', 'GVISOR_SAVE_TEST=FALSE', 'TEST_TMPDIR=/tmp',
+                       'RUNFILES_DIR=/', 'TEST_SRCDIR=/', 'TEST_WORKSPACE=_main',
+                       'GVISOR_PLATFORM_SUPPORT=32BIT:FALSE,ALIGNMENT_CHECK:FALSE,MULTIPROCESS:TRUE,INT3:FALSE,VSYSCALL:FALSE']
+        for variable in ('BOX64_DYNAREC', 'BOX64_DYNACACHE', 'BOX64_LOG', 'BOX64_DYNAREC_LOG'):
+            if 'TEST_' + variable in os.environ:
+                environment.append(variable + '=' + os.environ['TEST_' + variable])
+        return configure_spec(target, {
+            'ociVersion': '1.0.2',
+            'process': {'args': ['/bin/' + target, *extra_args], 'env': environment, 'cwd': '/'},
+            'root': {'path': self.root}, 'hostname': 'rosetta',
+            'mounts': [{'destination': destination, 'type': kind} for destination, kind in (
+                ('/proc', 'proc'), ('/sys', 'sysfs'), ('/tmp', 'tmpfs'), ('/dev', 'devtmpfs'),
+                ('/dev/pts', 'devpts'), ('/dev/shm', 'tmpfs'), ('/dev/mqueue', 'mqueue'))],
+        })
+
+    def installed_hash(self, package):
+        paths = self.shell('pm', 'path', package).decode().splitlines()
+        if len(paths) != 1 or not paths[0].startswith('package:'):
+            raise RuntimeError('one installed APK required: ' + package)
+        return self.shell('sha256sum', paths[0].removeprefix('package:').strip()).decode().split()[0]
+
+    def freeze(self):
+        if (self.output / 'freeze.json').exists():
+            raise ValueError('use a fresh TEST_RESULT_DIR; frozen runs cannot be overwritten')
+        record = {'device': self.device, 'arch': self.arch, 'timeout_seconds': self.timeout,
+                  'jobs': self.jobs, 'gtest_filter': self.filter, 'targets': self.targets, 'kind': self.kind,
+                  'apk': self.installed_hash('com.github.rosetta.app'),
+                  'runsc': digest(self.repo / 'tests/build/runsc'),
+                  'elf': {target: digest(self.binaries / target) for target in self.targets},
+                  'rootfs_inputs': {str(path.relative_to(self.repo)): digest(path)
+                                    for directory in (self.build / 'lib', self.build / 'aux')
+                                    for path in sorted(directory.rglob('*')) if path.is_file()},
+                  'api': self.shell('getprop', 'ro.build.version.sdk').decode().strip(),
+                  'kernel': self.shell('uname', '-a').decode().strip(),
+                  'cpus': self.shell('getconf', '_NPROCESSORS_ONLN').decode().strip(),
+                  'page_size': self.shell('getconf', 'PAGE_SIZE').decode().strip(),
+                  'source': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=self.repo).decode().strip(),
+                  'source_diff': hashlib.sha256(subprocess.check_output(['git', 'diff', '--submodule=diff'], cwd=self.repo)).hexdigest()}
+        if EXTERNAL.intersection(self.targets):
+            record['test_apk'] = self.installed_hash('com.github.rosetta.app.test')
+        (self.output / 'freeze.json').write_text(json.dumps(record, indent=2) + '\n')
+        return record
+
+    def stage(self):
+        # Common test-bed setup precedes target timers. These are original test
+        # ELFs, not product x64loader resources; prepare_rootfs supplies the auxiliaries.
+        for target in self.targets:
+            source = self.binaries / target
+            destination = self.remote + '/rootfs/bin/' + target
+            self.adb('push', str(source), destination, timeout=120)
+            self.shell('run-as', 'com.github.rosetta.app', 'cp', destination, self.private + '/bin/' + target)
+            self.shell('run-as', 'com.github.rosetta.app', 'chmod', '755', self.private + '/bin/' + target)
+
+    def run_cli(self, target, label, arguments, deadline):
+        directory = self.output / 'logs' / target / label
+        directory.mkdir(parents=True, exist_ok=True)
+        identifier = f'baseline-{target.replace("_", "-")}-{self.runid}-{label}'
+        bundle = self.output / 'bundles' / identifier
+        bundle.mkdir()
+        config = bundle / 'config.json'
+        config.write_text(json.dumps(self.base_spec(target, arguments), indent=2) + '\n')
+        remote_bundle = self.remote + '/bundles/' + identifier
+        rc, error = 1, None
+        log = directory / 'output.log'
+        command = None
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired('target deadline', 0)
+            self.shell('mkdir', '-p', remote_bundle, timeout=remaining)
+            self.adb('push', str(config), remote_bundle + '/config.json', timeout=max(0.001, deadline - time.monotonic()))
+            command = ['adb', '-s', self.device, 'shell', shlex.join([
+                'timeout', str(max(1, int(deadline - time.monotonic()))), '/data/local/tmp/runsc',
+                '-platform', 'rosetta', '-network', 'none', 'run', '--bundle', remote_bundle, identifier])]
+            with log.open('wb') as stream:
+                rc = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT,
+                                    timeout=max(0.001, deadline - time.monotonic())).returncode
+        except subprocess.TimeoutExpired:
+            rc, error = 124, 'whole-target deadline exceeded'
+        except (OSError, subprocess.CalledProcessError) as failure:
+            error = str(failure)
+        finally:
+            if rc != 0:
+                with (directory / 'cleanup.log').open('wb') as stream:
+                    for operation in (['kill', '--all', identifier, '9'], ['delete', identifier]):
+                        try:
+                            stream.write(self.shell('timeout', '15', '/data/local/tmp/runsc',
+                                                    '-platform', 'rosetta', *operation, timeout=20, check=False))
+                        except subprocess.TimeoutExpired as failure:
+                            stream.write(str(failure).encode())
+        text = log.read_text(errors='replace') if log.exists() else ''
+        result = {'label': label, 'rc': rc, 'error': error, 'command': command,
+                  'config': str(config.relative_to(self.output)), 'config_sha256': digest(config),
+                  'completed': COMPLETED.findall(text)}
+        (directory / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+        return result, text
+
+    def record(self, target, report):
+        (self.output / 'logs' / target).mkdir(parents=True, exist_ok=True)
+        (self.output / 'logs' / target / 'result.json').write_text(json.dumps(report, indent=2) + '\n')
+        passed = report['rc'] == 0
+        line = f'{"PASS" if passed else "FAIL"} {target}' + ('' if passed else f' rc={report["rc"]}')
+        (self.output / 'results' / target).write_text(line + '\n')
+        print(f'{line} ({report.get("elapsed_seconds", 0):.2f}s)', flush=True)
+        return report
+
+    def run_target(self, target):
+        started = time.monotonic()
+        deadline = started + self.timeout
+        if self.kind == 'probe':
+            result, _ = self.run_cli(target, 'probe', [], deadline)
+            return self.record(target, {'target': target, 'kind': 'standalone-probe', 'rc': result['rc'],
+                                        'elapsed_seconds': time.monotonic() - started, 'runs': [result]})
+        expected, completed, runs, errors = [], [], [], []
+        rc = 0
+        try:
+            arguments = ['--gtest_list_tests']
+            if self.filter:
+                arguments.append('--gtest_filter=' + self.filter)
+            listing, text = self.run_cli(target, 'list', arguments, deadline)
+            if listing['rc'] != 0:
+                raise RuntimeError('enumeration failed: ' + json.dumps(listing))
+            expected = parse_cases(text)
+            if not expected:
+                raise RuntimeError('no active GTest cases; cannot report PASS')
+            if target in ISOLATED:
+                groups = [[case] for case in expected]
+            elif target == 'socket_stress_test':
+                # Fixed upstream TestIndicesForShard: index = block*8 + shard.
+                groups = [expected[index::8] for index in range(8)]
+            else:
+                groups = [expected]
+            def group(index, cases):
+                if time.monotonic() >= deadline:
+                    return {'label': f'case-{index}', 'rc': 124, 'completed': [], 'error': 'not started before deadline'}
+                result, _ = self.run_cli(target, f'case-{index}', ['--gtest_filter=' + ':'.join(cases)], deadline)
+                return result
+            with concurrent.futures.ThreadPoolExecutor(max_workers=self.jobs if len(groups) > 1 else 1) as pool:
+                futures = [pool.submit(group, index, cases) for index, cases in enumerate(groups) if cases]
+                for future in futures:
+                    result = future.result()
+                    runs.append(result)
+                    completed.extend(result['completed'])
+                    if result['rc']:
+                        rc = 124 if result['rc'] in (124, 137) else 1
+            if time.monotonic() > deadline:
+                rc = 124
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as failure:
+            errors.append(str(failure))
+            rc = 124 if time.monotonic() >= deadline else 1
+        missing = sorted(set(expected) - set(completed))
+        unexpected = sorted(set(completed) - set(expected))
+        duplicates = sorted(name for name in set(completed) if completed.count(name) > 1)
+        if missing or unexpected or duplicates:
+            rc = rc or 1
+        report = {'target': target, 'rc': rc, 'elapsed_seconds': time.monotonic() - started,
+                  'expected': expected, 'completed': completed, 'missing': missing,
+                  'unexpected': unexpected, 'duplicates': duplicates, 'runs': runs, 'errors': errors}
+        with (self.output / 'logs' / (target + '.log')).open('w') as aggregate:
+            for result in runs:
+                path = self.output / 'logs' / target / result['label'] / 'output.log'
+                if path.exists():
+                    aggregate.write(path.read_text(errors='replace'))
+        return self.record(target, report)
+
+    def fixtures(self, targets):
+        # One instrumentation for the entire phase; AMS must not kill concurrent CLI guests.
+        config = self.output / 'fixture-config.json'
+        config.write_text(json.dumps(self.base_spec('host_pty_test'), indent=2) + '\n')
+        self.adb('push', str(config), self.remote + '/fixture-config.json')
+        self.shell('run-as', 'com.github.rosetta.app', 'cp', self.remote + '/fixture-config.json', 'files/upstream-fixture-config.json')
+        self.shell('run-as', 'com.github.rosetta.app', 'rm', '-rf', 'files/upstream-fixtures')
+        arguments = ['am', 'instrument', '-w', '-r', '-e', 'class', 'com.github.rosetta.app.UpstreamHostFixtureTest',
+                     '-e', 'targets', ','.join(targets)]
+        if self.filter:
+            arguments += ['-e', 'gtestFilter', self.filter]
+        arguments += ['com.github.rosetta.app.test/androidx.test.runner.AndroidJUnitRunner']
+        failure = None
+        try:
+            log = self.shell(*arguments, timeout=self.timeout * len(targets) + 120, check=False)
+            (self.output / 'fixtures-instrumentation.log').write_bytes(log)
+        except subprocess.TimeoutExpired as error:
+            failure = str(error)
+        archive = self.output / 'fixtures.tar'
+        archive.write_bytes(self.adb('exec-out', 'run-as', 'com.github.rosetta.app', 'tar', '-C', 'files', '-cf', '-', 'upstream-fixtures', check=False))
+        with tarfile.open(archive) as tar:
+            for member in tar.getmembers():
+                parts = Path(member.name).parts
+                if not member.isfile() or len(parts) < 3 or parts[0] != 'upstream-fixtures' or parts[1] not in targets or '..' in parts:
+                    continue
+                destination = self.output / 'logs' / Path(*parts[1:])
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with tar.extractfile(member) as stream:
+                    destination.write_bytes(stream.read())
+        reports = []
+        for target in targets:
+            path = self.output / 'logs' / target / 'result.json'
+            if path.exists():
+                report = json.loads(path.read_text())
+                if not report['expected'] or set(report['expected']) != set(report['completed']):
+                    report['rc'] = report['rc'] or 1
+            else:
+                report = {'target': target, 'rc': 1, 'error': failure or 'missing instrumentation target result', 'expected': [], 'completed': []}
+            with (self.output / 'logs' / (target + '.log')).open('w') as aggregate:
+                for log in sorted((self.output / 'logs' / target).glob('case-*/*.log')):
+                    aggregate.write(log.read_text(errors='replace'))
+            reports.append(self.record(target, report))
+        return reports
+
+    def run(self):
+        frozen = self.freeze()
+        self.stage()
+        external = [target for target in self.targets if target in EXTERNAL] if self.kind == 'upstream' else []
+        reports = self.fixtures(external) if external else []
+        ordinary = []
+        def flush():
+            with concurrent.futures.ThreadPoolExecutor(max_workers=self.jobs) as pool:
+                reports.extend(pool.map(self.run_target, ordinary))
+            ordinary.clear()
+        for target in self.targets:
+            if target in external:
+                continue
+            if target in ISOLATED or target == 'socket_stress_test':
+                flush()
+                reports.append(self.run_target(target))
+            else:
+                ordinary.append(target)
+        flush()
+        if self.installed_hash('com.github.rosetta.app') != frozen['apk']:
+            raise RuntimeError('installed APK changed during validation')
+        if EXTERNAL.intersection(self.targets) and self.installed_hash('com.github.rosetta.app.test') != frozen['test_apk']:
+            raise RuntimeError('installed test APK changed during validation')
+        for target in self.targets:
+            if digest(self.binaries / target) != frozen['elf'][target]:
+                raise RuntimeError('original ELF changed during validation: ' + target)
+        summary = {'total': len(reports), 'pass': sum(report['rc'] == 0 for report in reports),
+                   'failed': sorted(report['target'] for report in reports if report['rc']),
+                   'apk': frozen['apk'], 'runsc': frozen['runsc'], 'targets': reports}
+        (self.output / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
+        print(f'{self.arch} 4 KiB: pass={summary["pass"]} fail={len(summary["failed"])} total={summary["total"]}')
+        return bool(summary['failed'])
+
+
+if __name__ == '__main__':
+    if sys.argv[1] == '--run':
+        sys.exit(Runner(Path(__file__).resolve().parents[2], sys.argv[2:]).run())
     configure_case(sys.argv[1], Path(sys.argv[2]))

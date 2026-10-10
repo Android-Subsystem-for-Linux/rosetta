@@ -128,7 +128,7 @@ func (r *Runtime) Stage(id string, gofers []GoferMount, stdio [3]int) error {
 	if len(r.Spec.Process.Args) == 0 || r.Spec.Root.Path == "" {
 		return fmt.Errorf("boot: OCI 根或启动命令缺失")
 	}
-	mns, held, err := r.mountRoot(gofers)
+	mns, held, err := r.mountRoot(id, gofers)
 	if err != nil {
 		return err
 	}
@@ -169,6 +169,10 @@ func (r *Runtime) Start() (int32, error) {
 		return 0, fmt.Errorf("boot: 容器未 Stage、已启动或已关闭")
 	}
 	ctx := r.Kernel.SupervisorContext()
+	groups, err := r.initialCgroups()
+	if err != nil {
+		return 0, err
+	}
 	r.rootMount.IncRef() // CreateProcess consumes the donated reference, including on error.
 	process := r.Spec.Process
 	cgroupNS := r.Kernel.NewCgroupNamespace(ctx, r.Kernel.Cgroup2FS().RootCgroup(), r.UserNS)
@@ -187,6 +191,7 @@ func (r *Runtime) Start() (int32, error) {
 		PIDNamespace:     r.Kernel.RootPIDNamespace(),
 		MountNamespace:   r.rootMount,
 		CgroupNamespace:  cgroupNS,
+		InitialCgroups:   groups,
 		ContainerID:      r.ID,
 		Origin:           kernel.OriginExec,
 	})
@@ -275,6 +280,10 @@ func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, 
 	if environment == nil {
 		environment = initial.Env
 	}
+	groups, err := r.initialCgroups()
+	if err != nil {
+		return nil, err
+	}
 	mns.IncRef() // CreateProcess consumes this reference, including on error.
 	cgroupNS := r.initTG.Leader().GetCgroupNamespace()
 	defer cgroupNS.DecRef(ctx)
@@ -292,6 +301,7 @@ func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, 
 		PIDNamespace:     r.Kernel.RootPIDNamespace(),
 		MountNamespace:   mns,
 		CgroupNamespace:  cgroupNS,
+		InitialCgroups:   groups,
 		ContainerID:      id,
 		Origin:           kernel.OriginExec,
 	})

@@ -9,6 +9,7 @@ import (
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
 	cgroup2fs "gvisor.dev/gvisor/pkg/sentry/fsimpl/cgroup2fs"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devpts"
@@ -18,6 +19,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/proc"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
+	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
@@ -177,7 +179,7 @@ func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *G
 	return nil
 }
 
-func (r *Runtime) mountRoot(sources []GoferMount) (*vfs.MountNamespace, []GoferMount, error) {
+func (r *Runtime) mountRoot(id string, sources []GoferMount) (*vfs.MountNamespace, []GoferMount, error) {
 	held, err := r.duplicateGoferMounts(sources)
 	if err != nil {
 		return nil, nil, err
@@ -204,22 +206,32 @@ func (r *Runtime) mountRoot(sources []GoferMount) (*vfs.MountNamespace, []GoferM
 			}
 			hasSysfs = true
 		}
-		var source *GoferMount
-		if mount.Type == "bind" {
-			source = &held[bindIndex]
-			bindIndex++
-		}
-		if err := r.mountOne(mns, mount, source); err != nil {
-			mns.DecRef(ctx)
-			closeHeld()
-			return nil, nil, err
-		}
 	}
+	// A default sysfs must precede children such as /sys/fs/cgroup; mounting it
+	// afterwards would hide the already assembled controller mounts.
 	if !hasSysfs {
 		if err := r.mountOne(mns, specs.Mount{Type: "sysfs", Destination: "/sys"}, nil); err != nil {
 			mns.DecRef(ctx)
 			closeHeld()
 			return nil, nil, err
+		}
+	}
+	for _, mount := range r.Spec.Mounts {
+		var source *GoferMount
+		if mount.Type == "bind" {
+			source = &held[bindIndex]
+			bindIndex++
+		}
+		var mountErr error
+		if mount.Type == "cgroup" {
+			mountErr = r.mountCgroups(mns, mount, id)
+		} else {
+			mountErr = r.mountOne(mns, mount, source)
+		}
+		if mountErr != nil {
+			mns.DecRef(ctx)
+			closeHeld()
+			return nil, nil, mountErr
 		}
 	}
 	if err := r.installSystemRuntime(mns); err != nil {
@@ -239,4 +251,63 @@ func (r *Runtime) mountRoot(sources []GoferMount) (*vfs.MountNamespace, []GoferM
 	}
 
 	return mns, held, nil
+}
+
+func (r *Runtime) mountCgroups(mns *vfs.MountNamespace, mount specs.Mount, id string) (resultErr error) {
+	if err := r.ensureMountTarget(mns, mount.Destination); err != nil {
+		return err
+	}
+	ctx := r.Kernel.SupervisorContext()
+	root := mns.Root(ctx)
+	defer root.DecRef(ctx)
+	ctx = vfs.WithRoot(vfs.WithMountNamespace(ctx, mns), root)
+	fs := r.Kernel.VFS()
+	target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(mount.Destination)}
+	parent, err := fs.MountAt(ctx, r.SetupCreds, "cgroup", target, tmpfs.Name,
+		&vfs.MountOptions{GetFilesystemOptions: vfs.GetFilesystemOptions{InternalMount: true}})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if readOnly(mount.Options) {
+			if err := fs.SetMountReadOnly(parent, true); err != nil && resultErr == nil {
+				resultErr = err
+			}
+		}
+	}()
+	for _, ctrl := range kernel.CgroupCtrls {
+		controller := r.Kernel.GetCgroupMount(string(ctrl))
+		if controller == nil {
+			return fmt.Errorf("boot: cgroup %s is not initialized", ctrl)
+		}
+		controllerRoot := vfs.MakeVirtualDentry(controller.Mount, controller.Root)
+		source := &vfs.PathOperation{Root: controllerRoot, Start: controllerRoot, Path: fspath.Parse(id)}
+		if err := fs.MkdirAt(ctx, r.SetupCreds, source, &vfs.MkdirOptions{Mode: 0o755}); err != nil && !linuxerr.Equals(linuxerr.EEXIST, err) {
+			return fmt.Errorf("boot: create container cgroup %s: %w", ctrl, err)
+		}
+		destination := path.Join(mount.Destination, string(ctrl))
+		if err := r.ensureMountTarget(mns, destination); err != nil {
+			return err
+		}
+		target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(destination)}
+		if err := fs.BindAt(ctx, r.SetupCreds, source, target, false); err != nil {
+			return fmt.Errorf("boot: bind cgroup %s: %w", ctrl, err)
+		}
+	}
+	return nil
+}
+
+func (r *Runtime) initialCgroups() (map[kernel.Cgroup]struct{}, error) {
+	if r.Kernel.GetCgroupMount(string(kernel.CgroupCtrls[0])) == nil {
+		return nil, nil
+	}
+	groups := make(map[kernel.Cgroup]struct{}, len(kernel.CgroupCtrls))
+	for _, ctrl := range kernel.CgroupCtrls {
+		group, err := r.Kernel.CgroupRegistry().FindCgroup(r.Kernel.SupervisorContext(), ctrl, "/"+r.ID)
+		if err != nil {
+			return nil, fmt.Errorf("boot: find container cgroup %s: %w", ctrl, err)
+		}
+		groups[group] = struct{}{}
+	}
+	return groups, nil
 }

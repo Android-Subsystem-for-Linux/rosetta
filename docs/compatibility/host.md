@@ -81,7 +81,7 @@ FD 属性的有效字段为 mode、nlink、uid/gid、ino、size、blocks/blksize
 | CPU / auxv | 复用上游 cpuid/hostos，Android 的 Linux ABI 接入不等同于 syscall 版本回退；不为测试更改 guest CPU 数量 |
 | Rust seccomp 安装 | 原生边界内保留 seccomp SPEC_ALLOW → EINVAL/ENOSYS 时 prctl 安装同一策略；不经 Go/ART 转发 |
 | 源码读取故障 | a64shim 保留仅同 PID 的 process_vm_readv 回退；不并入 Go 的版本框架 |
-| TTY | 暂不做降级，保留真实宿主错误，不修改 SELinux 或伪造 ioctl 结果 |
+| TTY | [真实 PTY FD](../runtime/kernel-capabilities.md#真实-pty-fd) 使用原 host TTY 导入与 ioctl；暂不做降级，保留真实宿主错误，不修改 SELinux 或伪造 ioctl 结果 |
 | memfd | 固定原生路径，创建失败报错；不恢复普通文件/ashmem 降级 |
 
 不以 EPERM/EACCES、只读或 I/O 错误触发功能替代，不用 SIGSYS 模拟，不改 LISAFS/systrap 的协议与共享布局。

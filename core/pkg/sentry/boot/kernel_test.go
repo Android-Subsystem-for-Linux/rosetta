@@ -16,6 +16,7 @@ import (
 	"gvisor.dev/gvisor/pkg/fspath"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/lisafs"
+	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
@@ -64,6 +65,63 @@ func TestKernelInitialization(t *testing.T) {
 		t.Fatal("内核、VFS 或虚拟 root 身份未装配")
 	}
 	runtime.Close()
+}
+
+func TestInitialNetworkInterfaces(t *testing.T) {
+	net, err := newNetworkStack(false, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer net.Destroy()
+	names := make(map[string]bool)
+	for _, nic := range net.Stack.NICInfo() {
+		names[nic.Name] = true
+	}
+	for _, name := range []string{"lo", "eth0", "eth1", "eth2", "eth3"} {
+		if !names[name] {
+			t.Fatalf("missing interface %s: %v", name, names)
+		}
+	}
+	for _, route := range net.Stack.GetRouteTable() {
+		if route.NIC != linux.LOOPBACK_IFINDEX {
+			t.Fatalf("extra NIC gained a route: %+v", route)
+		}
+	}
+	child, err := (networkFactory{}).CreateStack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Destroy()
+	interfaces := child.Interfaces()
+	if len(interfaces) != 1 || interfaces[linux.LOOPBACK_IFINDEX].Name != "lo" {
+		t.Fatalf("new network namespace inherited interfaces: %v", interfaces)
+	}
+}
+
+func TestStageCgroupControllers(t *testing.T) {
+	bootProbePlatform{}.stageGoferRoot(t, false, func(r *Runtime, _ string) {
+		groups, err := r.initialCgroups()
+		if err != nil || len(groups) != len(kernel.CgroupCtrls) {
+			t.Fatalf("initial controller membership: %v %v", groups, err)
+		}
+		for group := range groups {
+			if group.Path() != "/boot-probe" {
+				t.Fatalf("initial group is %q", group.Path())
+			}
+		}
+		ctx := r.Kernel.SupervisorContext()
+		root := r.rootMount.Root(ctx)
+		defer root.DecRef(ctx)
+		for _, ctrl := range kernel.CgroupCtrls {
+			operation := &vfs.PathOperation{Root: root, Start: root,
+				Path: fspath.Parse("/sys/fs/cgroup/" + string(ctrl) + "/cgroup.procs")}
+			file, err := r.Kernel.VFS().OpenAt(ctx, r.SetupCreds, operation, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+			if err != nil {
+				t.Fatalf("controller %s is not mounted: %v", ctrl, err)
+			}
+			file.DecRef(ctx)
+		}
+	}, specs.Mount{Type: "cgroup", Destination: "/sys/fs/cgroup", Options: []string{"ro"}})
 }
 
 func TestStageGoferRoot(t *testing.T) {

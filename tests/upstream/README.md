@@ -1,31 +1,43 @@
 # arm64 系统调用基线
 
-本目录使用 gVisor `release-20260921.0`（提交 `26f3455a4cb9a377354c33aeac049080a077c79c`）的原版 syscall 测试。Bazel 仅构建测试件；Android 产品仍由 Gradle、Rust 和 Go 构建。当前先验收 4 KiB 页设备。
-
-在仓库根目录执行：
+使用 gVisor `release-20260921.0`（`26f3455a4cb9a377354c33aeac049080a077c79c`）的原版 syscall ELF。Bazel 只构建测试件；Android 产品沿用 Gradle/Rust/Go。当前验收 API36、4 KiB、Jobs2、每目标 600 秒。
 
 ```sh
-./gradlew :app:assembleDebug
-adb -s <设备序列号> uninstall com.github.rosetta.app
-adb -s <设备序列号> install app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+adb -s <设备> uninstall com.github.rosetta.app.test
+adb -s <设备> uninstall com.github.rosetta.app
+adb -s <设备> install app/build/outputs/apk/debug/app-debug.apk
+adb -s <设备> install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 (cd core && GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -o ../tests/build/runsc ./cmd/runsc)
 tests/upstream/fetch_build.sh
-JOBS=2 TEST_TIMEOUT=600 tests/upstream/runner.sh
+RUNSC_DEVICE=<设备> JOBS=2 TEST_TIMEOUT=600 tests/upstream/runner.sh
 ```
 
-`RUNSC_DEVICE` 可指定设备。定点复验可设置 `TARGETS='uname_test fork_test'`，也可设置 `GTEST_FILTER` 只运行某个目标内的用例。runner 使用 debug 应用的 `run-as` 把 glibc、测试件和上游辅助程序放在应用私有根文件系统中。每个测试有独立 OCI bundle，原始 stdout/stderr 和目标结果写在忽略的 `tests/build/upstream/arm64/` 下。
+已有固定 ELF 时无需再次 `fetch_build.sh`。`TARGETS='mount_test cgroup_test'` 选择目标；`GTEST_FILTER` 仅用于定点诊断，结果记录过滤条件，不能冒充完整目标。`TEST_RESULT_DIR` 指向新的结果目录；缺省使用 `tests/build/upstream/arm64/runs/<时间>`，已冻结目录不能覆盖。
 
-独占指令、x18、向量访存、字面量和缓存维护探针单独构建，不计入上游 255 个目标：
+## 执行与覆盖
+
+```mermaid
+flowchart LR
+    Input["原 ELF / libs / aux<br/>App 私有测试 rootfs"] --> Fixture["一次 instrumentation<br/>PTY / UDS / connector / FIFO"]
+    Fixture --> Reclaim["回收夹具与容器"]
+    Reclaim --> CLI["runsc gRPC / Binder<br/>其他目标 Jobs2"]
+    CLI --> Results["freeze.json / summary.json<br/>逐子项输出与原 OCI 输入"]
+```
+
+原 ELF 在 guest 内枚举 GTest 子项。cgroup 与 socket_inet_loopback_isolated 每子项新 Kernel；外部连接/FIFO 按同一上游规则隔离。socket_stress 按固定上游索引 `block × 8 + shard` 分为八组。隔离/分片批次独占测试调度，批内最多两个 Kernel；600 秒覆盖枚举和全部子项，而非每个子项重置预算。distribution 保留单 Kernel 的完整 16 项及原工作量。
+
+测试 APK 中的外部夹具处于真实 App UID/SELinux 域，PTY 副端经既有 stdin FD 导入。instrumentation 起止会让 AMS 终止包进程，因此外部阶段结束后才运行 CLI。宿主 ioctl/hardlink 拒绝保留原失败；原版 skip 保留；零匹配、缺少子项、夹具失败和超时均不能记 PASS。
+
+`freeze.json` 绑定实际安装 APK/测试 APK、runsc、ELF 指纹及设备环境；`bundles/` 保存实际 OCI，`logs/<target>/` 保存枚举、逐次执行和覆盖集合，`results/` 保留逐目标 PASS/FAIL。成绩只属于这份安装产物，不用预期失败清单抵消失败。完整 255 项与原 231、上一冻结 240 通过集合逐项比较，至少 229 项通过且零回退。
+
+隔离、夹具和验收细节见[测试接入](../../docs/development/upstream-tests.md)、[内核装配](../../docs/runtime/kernel-capabilities.md)和[统一验收](../../docs/development/validation.md)。运行资源仍经 assets API/内存 guest tmpfs 提供；测试 rootfs 的原 Linux 测试件不改变产品资源来源。部署卸载重装，不迁移旧 DB。
+
+独占指令、x18、向量访存、字面量和缓存维护的独立探针保留原入口，明确选择 probe 模式；它们不是 GTest，也不计入 255 项成绩。上游模式没有枚举失败后的通过兜底。
 
 ```sh
 tests/upstream/build_guest_probes.sh
-TEST_BIN_DIR="$PWD/tests/build/probes/arm64/bin" \
+TEST_KIND=probe TEST_BIN_DIR="$PWD/tests/build/probes/arm64/bin" \
   TARGETS='exclusive_linear_test exclusive_branch_test x18_guest_test x18_memory_guest_test ld2_post_guest_test cache_maintenance_guest_test literal_guest_test' \
-  tests/upstream/runner.sh
+  RUNSC_DEVICE=<设备> tests/upstream/runner.sh
 ```
-
-runner 使用 `-platform rosetta` 启动本后端，同时保留 `TEST_ON_GVISOR=systrap` 作为上游测试的条件选择器，使用上游相同测试条件；正式结果与已保留的 231 个通过项目逐项对照。统计直接采用各测试目标的退出码，不以预期失败清单抵消失败。
-
-完整 baseline 在目标链路完成后统一执行；不以历史产物代替实际安装版本。
-
-目标使用Supervisor/Worker两层抽象，所有Worker为普通应用UID，角色固定；executor仅执行线程安装额外seccomp，内存直接memfd，无probe或磁盘降级。部署必须卸载重装，从空库创建；不迁移旧进程记录。角色重构的针对性检查与全部 baseline 的统一验收见 [交付与验收](../../docs/development/delivery.md)。

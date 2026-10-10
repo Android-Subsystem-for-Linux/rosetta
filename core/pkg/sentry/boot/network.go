@@ -12,6 +12,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/socket/netfilter"
 	"gvisor.dev/gvisor/pkg/sentry/socket/netstack"
 	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
 	"gvisor.dev/gvisor/pkg/tcpip/link/ethernet"
 	"gvisor.dev/gvisor/pkg/tcpip/link/loopback"
 	"gvisor.dev/gvisor/pkg/tcpip/network/arp"
@@ -26,7 +27,7 @@ import (
 
 var networkSequence atomic.Uint64
 
-func newNetworkStack(allowPacketWrite bool) (*netstack.Stack, error) {
+func newNetworkStack(allowPacketWrite bool, extraNICs int) (result *netstack.Stack, resultErr error) {
 	stackImpl := stack.New(stack.Options{
 		NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol, arp.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{
@@ -38,6 +39,11 @@ func newNetworkStack(allowPacketWrite bool) (*netstack.Stack, error) {
 		DefaultIPTables:          netfilter.DefaultLinuxTables,
 	})
 	net := netstack.NewStack(stackImpl, networkSequence.Add(1))
+	defer func() {
+		if resultErr != nil {
+			net.Destroy()
+		}
+	}()
 	nic := stackImpl.NextNICID()
 	if nic != linux.LOOPBACK_IFINDEX {
 		return nil, fmt.Errorf("boot: loopback NIC 编号 %d", nic)
@@ -66,15 +72,26 @@ func newNetworkStack(allowPacketWrite bool) (*netstack.Stack, error) {
 		routes = append(routes, tcpip.Route{Destination: subnet, NIC: nic})
 	}
 	stackImpl.SetRouteTable(routes)
+	for index := 0; index < extraNICs; index++ {
+		id := stackImpl.NextNICID()
+		address := tcpip.LinkAddress([]byte{0x02, 0, byte(id >> 24), byte(id >> 16), byte(id >> 8), byte(id)})
+		endpoint := ethernet.New(channel.New(0, 1514, address))
+		if err := stackImpl.CreateNICWithOptions(id, endpoint, stack.NICOptions{Name: fmt.Sprintf("eth%d", index)}); err != nil {
+			endpoint.Close()
+			return nil, fmt.Errorf("boot: 创建 eth%d: %v", index, err)
+		}
+	}
 	return net, nil
 }
 
 type networkFactory struct{ allowPacketWrite bool }
 
-func (f networkFactory) CreateStack() (inet.Stack, error) { return newNetworkStack(f.allowPacketWrite) }
+func (f networkFactory) CreateStack() (inet.Stack, error) {
+	return newNetworkStack(f.allowPacketWrite, 0)
+}
 
-func newRootNetworkNamespace(userNS *auth.UserNamespace, allowPacketWrite bool) (*inet.Namespace, error) {
-	net, err := newNetworkStack(allowPacketWrite)
+func newRootNetworkNamespace(userNS *auth.UserNamespace, allowPacketWrite bool, extraNICs int) (*inet.Namespace, error) {
+	net, err := newNetworkStack(allowPacketWrite, extraNICs)
 	if err != nil {
 		return nil, err
 	}

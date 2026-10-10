@@ -4,8 +4,10 @@ package boot
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
+	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/devices/memdev"
 	"gvisor.dev/gvisor/pkg/sentry/devices/ttydev"
 	"gvisor.dev/gvisor/pkg/sentry/devices/tundev"
@@ -65,4 +67,52 @@ func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials) (*binfmt.Reg
 	defer hostFS.DecRef(k.SupervisorContext())
 	k.SetHostMount(vfsObj.NewDisconnectedMount(hostFS, nil, &vfs.MountOptions{}))
 	return formats, nil
+}
+
+// initCgroups uses runsc's per-controller internal mounts. Only an OCI v1
+// request binds these controllers; a v2-only container keeps its controllers.
+func (r *Runtime) initCgroups() error {
+	ctx := r.Kernel.SupervisorContext()
+	fsObj := r.Kernel.VFS()
+	for _, ctrl := range kernel.CgroupCtrls {
+		defaults := make(map[string]int64)
+		if r.Spec.Linux != nil && r.Spec.Linux.Resources != nil {
+			resources := r.Spec.Linux.Resources
+			switch ctrl {
+			case kernel.CgroupControllerCPU:
+				if cpu := resources.CPU; cpu != nil {
+					if cpu.Quota != nil && *cpu.Quota > 0 {
+						defaults["cpu.cfs_quota_us"] = *cpu.Quota
+					}
+					if cpu.Period != nil && *cpu.Period > 0 {
+						if *cpu.Period > math.MaxInt64 {
+							return fmt.Errorf("boot: cgroup CPU period exceeds int64")
+						}
+						defaults["cpu.cfs_period_us"] = int64(*cpu.Period)
+					}
+				}
+			case kernel.CgroupControllerMemory:
+				if memory := resources.Memory; memory != nil && memory.Limit != nil && *memory.Limit > 0 {
+					defaults["memory.limit_in_bytes"] = *memory.Limit
+				}
+			}
+		}
+		opts := &vfs.MountOptions{GetFilesystemOptions: vfs.GetFilesystemOptions{
+			Data: string(ctrl), InternalMount: true,
+			InternalData: &cgroupfs.InternalData{DefaultControlValues: defaults},
+		}}
+		fs, root, err := fsObj.NewFilesystem(ctx, r.SetupCreds, "cgroup", cgroupfs.Name, opts)
+		if err != nil {
+			return fmt.Errorf("boot: initialize cgroup %s: %w", ctrl, err)
+		}
+		mount := fsObj.NewDisconnectedMount(fs, root, opts)
+		if err := fsObj.SetMountPropagation(mount, linux.MS_PRIVATE, false); err != nil {
+			mount.DecRef(ctx)
+			root.DecRef(ctx)
+			fs.DecRef(ctx)
+			return err
+		}
+		r.Kernel.AddCgroupMount(string(ctrl), &kernel.CgroupMount{Fs: fs, Root: root, Mount: mount})
+	}
+	return nil
 }

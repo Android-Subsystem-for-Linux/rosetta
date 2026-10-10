@@ -42,6 +42,7 @@ flowchart TB
 | 权限 / sticky / ACL / setattr 校验 | 将扩展快照交给原 helper；不更改 auth/VFS 算法 | 原属性与原 ACL 行为 |
 | 元数据读写 / xattr | 树外后端处理；混合 SetStat 的 size/time 仍走原文件操作 | 原消息与宿主行为 |
 | create / mkdir / symlink / bind socket | 使用真实宿主身份和基础 mode；原回复成功后登记 guest 属性 | 原创建参数与行为 |
+| 宿主 UDS connect | 原 guest 权限校验后，使用既有 HostOwner 向 ConnectWithCreds 提供真实宿主 UID/GID；不在 Gofer 切换成虚拟身份 | 原凭据与原 Connect 路径 |
 | 写入 / truncate / chown 的特权清除 | 仅存在特权属性时，原规则计算后原子更新 DB | 原上游路径 |
 | link / unlink / rename / inode 释放 | 调用生命周期钩子；真实操作仍由原 Gofer 完成 | 原生命周期 |
 

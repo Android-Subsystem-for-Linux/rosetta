@@ -59,6 +59,8 @@ flowchart TB
 
 ## 完整 baseline
 
+上游运行前提、真实 PTY/外部 IPC、子项隔离和分片按[测试接入契约](upstream-tests.md)执行；root/cgroup/NIC 的产品装配见[内核能力](../runtime/kernel-capabilities.md)。单目标 600 秒覆盖全部子项/分片，最多两个活跃测试 Kernel；不将每个隔离子项分别扩成 600 秒。
+
 ```mermaid
 flowchart LR
     Frozen["同一份最终策略arm64安装产物"] --> All["255唯一case<br/>固定600s / Jobs2"]

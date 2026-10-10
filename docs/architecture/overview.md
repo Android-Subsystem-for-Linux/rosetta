@@ -64,6 +64,21 @@ flowchart LR
 
 本页是架构 review 的统一入口；专题定义具体参数、表结构与算法。架构调整先 review，未知信息缺口不能自动视为授权；资源供给冲突必须先报告确认，不能作为其他重构的顺带变更。内核/systrap 扩展先核实用户态方案，确有必要再取得明确授权。
 
+## API36 能力与测试接入 review
+
+```mermaid
+flowchart LR
+    Goal["普通 UID / 既定协议"] --> Kernel["根挂载计数<br/>虚拟 cgroup / NIC<br/>原 PTY FD"]
+    Goal --> Identity["现有元数据扩展<br/>Connect 使用真实 HostOwner"]
+    Kernel --> Runner["原版 ELF / 完整子项<br/>正确夹具、隔离和分片"]
+    Identity --> Runner
+    Runner --> Verify["定点 → 冻结新产物<br/>失败项 → 完整 baseline"]
+```
+
+review 范围分为[内核装配](../runtime/kernel-capabilities.md)与[上游测试接入](../development/upstream-tests.md)。Gofer 正式根覆盖只读空 namespace 根，没有 rootfs COW；cgroup/NIC 只属于 guest；HostOwner 使用既有可选扩展，LISAFS 布局与处理协议不改。测试夹具使用真实 App UID/SELinux 域，PTY 经现有 Binder stdio FD 接入。
+
+前提和已定位 bug 先修，端口/信号/吞吐异常按定点证据处理，不承诺配置即可全部通过。TTY 降级仍不在范围内；真实 ioctl/文件权限错误保留。具体文件、子项覆盖、单目标 600 秒与 Jobs2 规则在上述两页；架构 review 前只修订文档。
+
 ## Protobuf / gRPC review
 
 ```mermaid
