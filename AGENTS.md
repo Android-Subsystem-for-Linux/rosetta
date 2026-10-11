@@ -76,6 +76,8 @@
 
 ## 4. 模块规则
 
+- 适用于所有语言:只服务单个类的实现逻辑放在该类内部,不单拆文件,不写非工具性质的顶层函数。
+
 ### a64shim(Rust)
 
 - `a64shim` 负责直接的原生交互:guest 指令经纯 Rust DBT 翻译,在 AMS 管理的 executor Worker 的原生线程上执行。
@@ -95,7 +97,7 @@
 - `workers` 负责 Android Service 进程。原生交互优先 Android SDK 公开 API;没有合适的公开接口时使用已授权的 JNA,不访问隐藏 API。
 - compileSdk 与 targetSdk 为 37,minSdk 26,三者在 `gradle.properties` 集中声明,通过 `providers.gradleProperty` 读取。
 - SupervisorService 与 WorkerService 继承 ComponentService,以 `lifecycleScope` 为生命周期根;WorkerManager 直接使用父 Scope 的 Job,不另建管理器 Job。确需独立关闭的子作用域必须显式挂到父 Job;同步 Binder/gomobile 桥接不剥离父 Job。
-- 每个 `.kt` 文件只有一个同名顶层类型;只服务一个类的实现逻辑放在该类内部,不单拆文件,不写非工具性质的顶层函数。
+- 每个 `.kt` 文件只有一个同名顶层类型。
 - 管理链、DAO、事务与等待使用挂起函数与协程 Mutex。`runBlocking` 只用于同步 Binder/gomobile/测试入口,进入挂起领域后不再嵌套。Binder 的 UID/PID 在进入协程前捕获。
 - Parcelable 只用于 IPC,不把 Parcel 字节持久化;Worker 参数由 Factory 提供 KSerializer,用 kotlinx.serialization 存为 JSON。
 
