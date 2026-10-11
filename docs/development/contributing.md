@@ -32,7 +32,7 @@
 
 | 层次 | 内容 |
 |---|---|
-| 单元测试 | Rust:`cargo test -p a64shim --features probe`(宿主);Kotlin:`./gradlew :workers:testDebugUnitTest`(已含在 qualityCheck 里);Go:`GO_TEST_ROOT=1 ci/checks/go-device-tests.sh <userdebug 设备>`,大部分包依赖 linux/android 的 gVisor 代码,只能交叉编译后在设备上运行 |
+| 单元测试 | Rust:`cargo test -p a64shim --features probe`(宿主,覆盖 isa/translate/arena)与 `ci/checks/rust-device-tests.sh <设备>`(runtime 模块只在 Android 上编译);Kotlin:`./gradlew :workers:testDebugUnitTest`(已含在 qualityCheck 里);Go:`GO_TEST_ROOT=1 ci/checks/go-device-tests.sh <userdebug 设备>`,大部分包依赖 linux/android 的 gVisor 代码,只能交叉编译后在设备上运行 |
 | 设备探针 | `a64shim/probes` 的执行级探针:翻译后在真机或模拟器上执行,核对完整寄存器与内存 |
 | 上游 syscall 测试 | 256 个 gVisor 原版测试目标,见 [上游测试接入](upstream-tests.md) |
 | 性能 | a64bench 原生/容器对照,见 [DBT 性能](../dbt/performance.md) |
