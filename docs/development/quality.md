@@ -28,4 +28,6 @@ ktlint 检查格式；detekt 检查结构；Android Lint 通过 UAST 解析 API 
 ./gradlew check
 ```
 
+Go 单元测试不在 `qualityCheck` 里:它们需要 Android 设备。用 `ci/checks/go-device-tests.sh` 交叉编译并逐个在设备上运行;boot 包里经 gofer 建目录的测试需要 root,在 userdebug 设备上加 `GO_TEST_ROOT=1`。`rosetta_mobile_assets` 资源后端要求 APK 进程里的 JVM,只做编译检查,由 APK 实测覆盖。
+
 Kotlin 源码与 Gradle Kotlin DSL 的编译警告作为错误；Android API、资源、并发、代码问题必须修复。SDK/依赖升级提示保留为信息级报告，不自动改变目标 SDK 或工具链。生成代码与 third_party 不格式化、不修改；原版 systrap 的汇编入口、序列化钩子和特定宿主指针转换按 `.golangci.yml` 的具体规则保留。Rust 局部例外写明原因，例如保持发布后节点地址稳定的 Box、dynasm 生成的寄存器转换。
