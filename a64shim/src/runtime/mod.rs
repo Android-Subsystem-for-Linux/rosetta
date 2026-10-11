@@ -9,6 +9,8 @@ pub mod bootstrap;
 #[cfg(target_os = "android")]
 pub mod cache;
 #[cfg(target_os = "android")]
+pub mod control;
+#[cfg(target_os = "android")]
 pub mod engine;
 #[cfg(target_os = "android")]
 pub mod files;

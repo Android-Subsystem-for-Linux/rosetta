@@ -8,7 +8,7 @@ type LoadReply = (
 );
 
 fn main() {
-    use a64shim::runtime::sys;
+    use a64shim::runtime::{control, sys};
     use std::io::{BufRead, Write};
     let fd: i32 = std::env::args()
         .nth(1)
@@ -25,7 +25,7 @@ fn main() {
     let receiver = std::sync::Arc::clone(&mappings);
     let ledger = std::sync::Arc::new(a64shim::runtime::cache::Ledger::default());
     futures_lite::future::block_on(async {
-        let server = sys::ControlServer::start(
+        let server = control::ControlServer::start(
             fds.pop().unwrap(),
             uid,
             mappings,

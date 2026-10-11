@@ -59,7 +59,7 @@ pub struct CacheRuntime {
 }
 impl CacheRuntime {
     pub fn start(
-        control: Arc<sys::ControlRuntime>,
+        control: Arc<super::control::ControlRuntime>,
         capacity: u64,
         hwcap1: u64,
         hwcap2: u64,
@@ -85,7 +85,7 @@ impl CacheRuntime {
         hwcap2: u64,
     ) -> std::io::Result<Self> {
         Self::spawn(
-            sys::ControlServer::ledger_on(&connection)?,
+            super::control::ControlServer::ledger_on(&connection)?,
             capacity,
             hwcap1,
             hwcap2,

@@ -6,6 +6,7 @@ use super::{
     asm::{self, Boundary},
     bootstrap::{Bootstrap, Ready},
     cache::CacheRuntime,
+    control,
     memory::{FetchError, Memory},
     signal, sys,
 };
@@ -94,7 +95,7 @@ pub struct Engine {
     memory: Mutex<Memory>,
     window: sys::GuestWindow,
     cache: Arc<ExecutableCache>,
-    control: Option<Arc<sys::ControlRuntime>>,
+    control: Option<Arc<control::ControlRuntime>>,
     persistent: Option<CacheRuntime>,
     syscall: SyscallMessage,
     syscall_tid: AtomicI32,
@@ -178,7 +179,11 @@ impl Engine {
         )?);
         let control = trusted_uid
             .map(|uid| {
-                sys::ControlRuntime::start(control_fd.expect("控制 FD"), uid, Arc::clone(&mappings))
+                control::ControlRuntime::start(
+                    control_fd.expect("控制 FD"),
+                    uid,
+                    Arc::clone(&mappings),
+                )
             })
             .transpose()?
             .map(Arc::new);
