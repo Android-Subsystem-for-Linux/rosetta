@@ -9,13 +9,14 @@ sequenceDiagram
     participant CLI as 设备 runsc · Go gRPC server
     participant AMS as Android AMS
     participant Sup as Supervisor · RunscEdge
+    CLI->>CLI: 解析命令行、读取 bundle;用法错误直接退出
     CLI->>CLI: 监听 127.0.0.1 随机端口
     CLI->>AMS: 门铃：port + token
     AMS->>Sup: 唤起 SupervisorService
     Sup->>Sup: 等待就绪门
     Sup->>CLI: Attach(UpFrame 流)，metadata 带 token
     CLI->>CLI: 验证 token，再独占本次会话
-    CLI-->>Sup: DownFrame.Start(argv)
+    CLI-->>Sup: DownFrame.Start(结构化命令)
     par 标准输入
         CLI-->>Sup: DownFrame.stdin / stdin_eof
     and 标准输出
@@ -35,7 +36,7 @@ sequenceDiagram
 | 接收者 | Go runsc CLI，gRPC server |
 | 请求参数 | `stream UpFrame`：Supervisor → CLI 的输出、退出和错误 |
 | 返回结果 | `stream DownFrame`：CLI → Supervisor 的启动参数和输入 |
-| gRPC metadata | `x-rosetta-token`：字符串，当前门铃生成的随机令牌；验证通过前不占会话、不发送 argv |
+| gRPC metadata | `x-rosetta-token`：字符串，当前门铃生成的随机令牌；验证通过前不占会话、不发送命令 |
 | 连接 | `127.0.0.1` 的明文 HTTP/2；只接一个通过验证的会话，不提供远程服务 |
 
 门铃仍使用 SupervisorService 的 `rosetta.edge.port` 和 `rosetta.edge.token`。等待接入期限 90 秒，每 3 秒重响；命令开始后不套用这项启动期限。令牌用于匹配本次接入，不改变普通应用 UID 的安全边界。
@@ -44,7 +45,10 @@ sequenceDiagram
 
 | 消息 | 字段 | Protobuf 类型 | 含义 |
 |---|---|---|---|
-| Start | argv | repeated string | 完整 CLI 参数，含 argv[0]；空格与空参数保留，不以 NUL 拼接 |
+| Start | command | oneof:Run、Exec、Kill、State/Delete/Pause/Resume(ContainerRef)、ListContainers、ListWorkers | CLI 解析后的命令;Supervisor 只按类型分派,不解析命令行 |
+| Run | container_id / spec_json | string | 容器 ID 与 bundle 中 config.json 的原文(CLI 以 shell 用户读取) |
+| Exec | container_id / argv | string / repeated string | 容器内命令;空格与空参数保留 |
+| Kill | container_id / signal / all | string / int32 / bool | 信号数值(CLI 接受数字或名称,缺省 SIGTERM) |
 | DownFrame | start | Start，oneof | 第一个返回消息，只发送一次 |
 | DownFrame | stdin | bytes，oneof | 输入分块，保持原始字节 |
 | DownFrame | stdin_eof | bool，oneof | 值为 true；关闭输入写端，输出流继续接收 |
@@ -55,7 +59,7 @@ sequenceDiagram
 | Exit | code | int32 | CLI 退出码 |
 | EdgeError | message | string | 可读错误说明 |
 
-每个 Frame 的 oneof 只携带一种内容。Start 仅提供现有 argv 功能，不定义未消费的 env 参数或新的管理 RPC。`workers` 命令的 JSON 是 stdout 展示文本，按原始字节传递。
+每个 Frame 的 oneof 只携带一种内容。全局旗标与上游 runsc 兼容:CLI 只解释 `--bundle`,其余旗标跳过;Start 不定义未消费的 env 参数或新的管理 RPC。`workers` 命令的 JSON 是 stdout 展示文本，按原始字节传递。
 
 ## 流与生命周期
 

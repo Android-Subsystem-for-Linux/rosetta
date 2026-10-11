@@ -24,8 +24,12 @@ import (
 func startEdge(t *testing.T, input []byte, argv []string) (*edge, runscpb.RunscEdgeClient, *bytes.Buffer, *bytes.Buffer) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
+	start, err := parseCommand(argv)
+	if err != nil {
+		t.Fatal(err)
+	}
 	session := &edge{
-		argv: argv, token: "session-token", stdin: bytes.NewReader(input), stdout: &stdout, stderr: &stderr,
+		start: start, token: "session-token", stdin: bytes.NewReader(input), stdout: &stdout, stderr: &stderr,
 		ready: make(chan struct{}), finished: make(chan int, 1),
 	}
 	listener := bufconn.Listen(64 * 1024)
@@ -114,6 +118,7 @@ func TestAttachAuthenticatesBeforeClaimAndStart(t *testing.T) {
 
 func TestAttachPreservesArgvAndBinaryStdio(t *testing.T) {
 	argv := []string{"runsc", "exec", "container", "", "two words", "last"}
+	want := []string{"", "two words", "last"}
 	input := bytes.Repeat([]byte{0, 0xff, '\n', 'x'}, ioBufferBytes)
 	session, client, stdout, stderr := startEdge(t, input, argv)
 	stream, err := client.Attach(edgeContext(t, session.token))
@@ -121,8 +126,9 @@ func TestAttachPreservesArgvAndBinaryStdio(t *testing.T) {
 		t.Fatal(err)
 	}
 	start, err := stream.Recv()
-	if err != nil || !reflect.DeepEqual(start.GetStart().GetArgv(), argv) {
-		t.Fatalf("argv = %v, error = %v, want %v", start, err, argv)
+	exec := start.GetStart().GetExec()
+	if err != nil || exec.GetContainerId() != "container" || !reflect.DeepEqual(exec.GetArgv(), want) {
+		t.Fatalf("exec = %v, error = %v, want %v", start, err, want)
 	}
 	var received bytes.Buffer
 	for {
@@ -161,7 +167,7 @@ func TestAttachPreservesArgvAndBinaryStdio(t *testing.T) {
 }
 
 func TestAttachEmptyInputEOFAndErrorExit(t *testing.T) {
-	session, client, _, stderr := startEdge(t, nil, []string{"runsc", "unknown"})
+	session, client, _, stderr := startEdge(t, nil, []string{"runsc", "list"})
 	stream, err := client.Attach(edgeContext(t, session.token))
 	if err != nil {
 		t.Fatal(err)

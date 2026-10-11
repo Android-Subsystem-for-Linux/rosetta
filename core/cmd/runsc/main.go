@@ -1,7 +1,7 @@
 //go:build android && arm64
 
-// runsc 是设备侧测试入口。本进程只运行本机 gRPC 服务,经门铃唤起
-// SupervisorService 的 RunscEdge 回拨;容器语义留在 app 侧,
+// runsc 是设备侧测试入口。本进程解析命令行、读取 bundle,再运行本机 gRPC
+// 服务,经门铃唤起 SupervisorService 的 RunscEdge 回拨;容器操作留在 app 侧,
 // 本进程无需 ART 或 libgojni。
 package main
 
@@ -33,7 +33,7 @@ const (
 
 type edge struct {
 	runscpb.UnimplementedRunscEdgeServer
-	argv     []string
+	start    *runscpb.Start
 	token    string
 	stdin    io.Reader
 	stdout   io.Writer
@@ -65,7 +65,7 @@ func (e *edge) Attach(stream runscpb.RunscEdge_AttachServer) (err error) {
 		e.finished <- code
 	}()
 	if err := stream.Send(&runscpb.DownFrame{Kind: &runscpb.DownFrame_Start{
-		Start: &runscpb.Start{Argv: e.argv},
+		Start: e.start,
 	}}); err != nil {
 		return err
 	}
@@ -145,6 +145,12 @@ func ring(port int, token string) error {
 }
 
 func run() int {
+	// 用法错误在本地报出,不必唤起 Supervisor。
+	start, err := parseCommand(os.Args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "runsc 监听失败: %v\n", err)
@@ -159,7 +165,7 @@ func run() int {
 	server := grpc.NewServer()
 	defer server.Stop()
 	session := &edge{
-		argv: os.Args, token: tok, stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
+		start: start, token: tok, stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
 		ready: make(chan struct{}), finished: make(chan int, 1),
 	}
 	runscpb.RegisterRunscEdgeServer(server, session)

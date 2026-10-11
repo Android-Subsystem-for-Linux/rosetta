@@ -21,9 +21,22 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// CLI 已解析好的命令。命令行语法与 bundle 读取都在 Go CLI 完成,
+// Supervisor 只按命令类型分派,不再解析 argv。
 type Start struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Argv          []string               `protobuf:"bytes,1,rep,name=argv,proto3" json:"argv,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Command:
+	//
+	//	*Start_Run
+	//	*Start_Exec
+	//	*Start_Kill
+	//	*Start_State
+	//	*Start_Delete
+	//	*Start_Pause
+	//	*Start_Resume
+	//	*Start_ListContainers
+	//	*Start_ListWorkers
+	Command       isStart_Command `protobuf_oneof:"command"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -58,11 +71,433 @@ func (*Start) Descriptor() ([]byte, []int) {
 	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{0}
 }
 
-func (x *Start) GetArgv() []string {
+func (x *Start) GetCommand() isStart_Command {
+	if x != nil {
+		return x.Command
+	}
+	return nil
+}
+
+func (x *Start) GetRun() *Run {
+	if x != nil {
+		if x, ok := x.Command.(*Start_Run); ok {
+			return x.Run
+		}
+	}
+	return nil
+}
+
+func (x *Start) GetExec() *Exec {
+	if x != nil {
+		if x, ok := x.Command.(*Start_Exec); ok {
+			return x.Exec
+		}
+	}
+	return nil
+}
+
+func (x *Start) GetKill() *Kill {
+	if x != nil {
+		if x, ok := x.Command.(*Start_Kill); ok {
+			return x.Kill
+		}
+	}
+	return nil
+}
+
+func (x *Start) GetState() *ContainerRef {
+	if x != nil {
+		if x, ok := x.Command.(*Start_State); ok {
+			return x.State
+		}
+	}
+	return nil
+}
+
+func (x *Start) GetDelete() *ContainerRef {
+	if x != nil {
+		if x, ok := x.Command.(*Start_Delete); ok {
+			return x.Delete
+		}
+	}
+	return nil
+}
+
+func (x *Start) GetPause() *ContainerRef {
+	if x != nil {
+		if x, ok := x.Command.(*Start_Pause); ok {
+			return x.Pause
+		}
+	}
+	return nil
+}
+
+func (x *Start) GetResume() *ContainerRef {
+	if x != nil {
+		if x, ok := x.Command.(*Start_Resume); ok {
+			return x.Resume
+		}
+	}
+	return nil
+}
+
+func (x *Start) GetListContainers() *ListContainers {
+	if x != nil {
+		if x, ok := x.Command.(*Start_ListContainers); ok {
+			return x.ListContainers
+		}
+	}
+	return nil
+}
+
+func (x *Start) GetListWorkers() *ListWorkers {
+	if x != nil {
+		if x, ok := x.Command.(*Start_ListWorkers); ok {
+			return x.ListWorkers
+		}
+	}
+	return nil
+}
+
+type isStart_Command interface {
+	isStart_Command()
+}
+
+type Start_Run struct {
+	Run *Run `protobuf:"bytes,1,opt,name=run,proto3,oneof"`
+}
+
+type Start_Exec struct {
+	Exec *Exec `protobuf:"bytes,2,opt,name=exec,proto3,oneof"`
+}
+
+type Start_Kill struct {
+	Kill *Kill `protobuf:"bytes,3,opt,name=kill,proto3,oneof"`
+}
+
+type Start_State struct {
+	State *ContainerRef `protobuf:"bytes,4,opt,name=state,proto3,oneof"`
+}
+
+type Start_Delete struct {
+	Delete *ContainerRef `protobuf:"bytes,5,opt,name=delete,proto3,oneof"`
+}
+
+type Start_Pause struct {
+	Pause *ContainerRef `protobuf:"bytes,6,opt,name=pause,proto3,oneof"`
+}
+
+type Start_Resume struct {
+	Resume *ContainerRef `protobuf:"bytes,7,opt,name=resume,proto3,oneof"`
+}
+
+type Start_ListContainers struct {
+	ListContainers *ListContainers `protobuf:"bytes,8,opt,name=list_containers,json=listContainers,proto3,oneof"`
+}
+
+type Start_ListWorkers struct {
+	ListWorkers *ListWorkers `protobuf:"bytes,9,opt,name=list_workers,json=listWorkers,proto3,oneof"`
+}
+
+func (*Start_Run) isStart_Command() {}
+
+func (*Start_Exec) isStart_Command() {}
+
+func (*Start_Kill) isStart_Command() {}
+
+func (*Start_State) isStart_Command() {}
+
+func (*Start_Delete) isStart_Command() {}
+
+func (*Start_Pause) isStart_Command() {}
+
+func (*Start_Resume) isStart_Command() {}
+
+func (*Start_ListContainers) isStart_Command() {}
+
+func (*Start_ListWorkers) isStart_Command() {}
+
+// run:创建并启动容器,等待 init 退出后删除。spec_json 是 bundle 中 config.json 的原文。
+type Run struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
+	SpecJson      string                 `protobuf:"bytes,2,opt,name=spec_json,json=specJson,proto3" json:"spec_json,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Run) Reset() {
+	*x = Run{}
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Run) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Run) ProtoMessage() {}
+
+func (x *Run) ProtoReflect() protoreflect.Message {
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Run.ProtoReflect.Descriptor instead.
+func (*Run) Descriptor() ([]byte, []int) {
+	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *Run) GetContainerId() string {
+	if x != nil {
+		return x.ContainerId
+	}
+	return ""
+}
+
+func (x *Run) GetSpecJson() string {
+	if x != nil {
+		return x.SpecJson
+	}
+	return ""
+}
+
+// exec:在运行中的容器里执行一个进程。
+type Exec struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
+	Argv          []string               `protobuf:"bytes,2,rep,name=argv,proto3" json:"argv,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Exec) Reset() {
+	*x = Exec{}
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Exec) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Exec) ProtoMessage() {}
+
+func (x *Exec) ProtoReflect() protoreflect.Message {
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Exec.ProtoReflect.Descriptor instead.
+func (*Exec) Descriptor() ([]byte, []int) {
+	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *Exec) GetContainerId() string {
+	if x != nil {
+		return x.ContainerId
+	}
+	return ""
+}
+
+func (x *Exec) GetArgv() []string {
 	if x != nil {
 		return x.Argv
 	}
 	return nil
+}
+
+// kill:向容器 init(all 时为全部进程)发送信号。
+type Kill struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
+	Signal        int32                  `protobuf:"varint,2,opt,name=signal,proto3" json:"signal,omitempty"`
+	All           bool                   `protobuf:"varint,3,opt,name=all,proto3" json:"all,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Kill) Reset() {
+	*x = Kill{}
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Kill) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Kill) ProtoMessage() {}
+
+func (x *Kill) ProtoReflect() protoreflect.Message {
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Kill.ProtoReflect.Descriptor instead.
+func (*Kill) Descriptor() ([]byte, []int) {
+	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *Kill) GetContainerId() string {
+	if x != nil {
+		return x.ContainerId
+	}
+	return ""
+}
+
+func (x *Kill) GetSignal() int32 {
+	if x != nil {
+		return x.Signal
+	}
+	return 0
+}
+
+func (x *Kill) GetAll() bool {
+	if x != nil {
+		return x.All
+	}
+	return false
+}
+
+type ContainerRef struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ContainerRef) Reset() {
+	*x = ContainerRef{}
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ContainerRef) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ContainerRef) ProtoMessage() {}
+
+func (x *ContainerRef) ProtoReflect() protoreflect.Message {
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ContainerRef.ProtoReflect.Descriptor instead.
+func (*ContainerRef) Descriptor() ([]byte, []int) {
+	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *ContainerRef) GetContainerId() string {
+	if x != nil {
+		return x.ContainerId
+	}
+	return ""
+}
+
+type ListContainers struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListContainers) Reset() {
+	*x = ListContainers{}
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListContainers) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListContainers) ProtoMessage() {}
+
+func (x *ListContainers) ProtoReflect() protoreflect.Message {
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListContainers.ProtoReflect.Descriptor instead.
+func (*ListContainers) Descriptor() ([]byte, []int) {
+	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{5}
+}
+
+type ListWorkers struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListWorkers) Reset() {
+	*x = ListWorkers{}
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListWorkers) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListWorkers) ProtoMessage() {}
+
+func (x *ListWorkers) ProtoReflect() protoreflect.Message {
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListWorkers.ProtoReflect.Descriptor instead.
+func (*ListWorkers) Descriptor() ([]byte, []int) {
+	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{6}
 }
 
 type Exit struct {
@@ -74,7 +509,7 @@ type Exit struct {
 
 func (x *Exit) Reset() {
 	*x = Exit{}
-	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[1]
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -86,7 +521,7 @@ func (x *Exit) String() string {
 func (*Exit) ProtoMessage() {}
 
 func (x *Exit) ProtoReflect() protoreflect.Message {
-	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[1]
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -99,7 +534,7 @@ func (x *Exit) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Exit.ProtoReflect.Descriptor instead.
 func (*Exit) Descriptor() ([]byte, []int) {
-	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{1}
+	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Exit) GetCode() int32 {
@@ -118,7 +553,7 @@ type EdgeError struct {
 
 func (x *EdgeError) Reset() {
 	*x = EdgeError{}
-	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[2]
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -130,7 +565,7 @@ func (x *EdgeError) String() string {
 func (*EdgeError) ProtoMessage() {}
 
 func (x *EdgeError) ProtoReflect() protoreflect.Message {
-	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[2]
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -143,7 +578,7 @@ func (x *EdgeError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EdgeError.ProtoReflect.Descriptor instead.
 func (*EdgeError) Descriptor() ([]byte, []int) {
-	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{2}
+	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *EdgeError) GetMessage() string {
@@ -167,7 +602,7 @@ type DownFrame struct {
 
 func (x *DownFrame) Reset() {
 	*x = DownFrame{}
-	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[3]
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -179,7 +614,7 @@ func (x *DownFrame) String() string {
 func (*DownFrame) ProtoMessage() {}
 
 func (x *DownFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[3]
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -192,7 +627,7 @@ func (x *DownFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DownFrame.ProtoReflect.Descriptor instead.
 func (*DownFrame) Descriptor() ([]byte, []int) {
-	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{3}
+	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *DownFrame) GetKind() isDownFrame_Kind {
@@ -266,7 +701,7 @@ type UpFrame struct {
 
 func (x *UpFrame) Reset() {
 	*x = UpFrame{}
-	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[4]
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -278,7 +713,7 @@ func (x *UpFrame) String() string {
 func (*UpFrame) ProtoMessage() {}
 
 func (x *UpFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[4]
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -291,7 +726,7 @@ func (x *UpFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpFrame.ProtoReflect.Descriptor instead.
 func (*UpFrame) Descriptor() ([]byte, []int) {
-	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{4}
+	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *UpFrame) GetKind() isUpFrame_Kind {
@@ -369,9 +804,32 @@ var File_rosetta_runsc_v1_runsc_proto protoreflect.FileDescriptor
 
 const file_rosetta_runsc_v1_runsc_proto_rawDesc = "" +
 	"\n" +
-	"\x1crosetta/runsc/v1/runsc.proto\x12\x10rosetta.runsc.v1\"\x1b\n" +
-	"\x05Start\x12\x12\n" +
-	"\x04argv\x18\x01 \x03(\tR\x04argv\"\x1a\n" +
+	"\x1crosetta/runsc/v1/runsc.proto\x12\x10rosetta.runsc.v1\"\x8e\x04\n" +
+	"\x05Start\x12)\n" +
+	"\x03run\x18\x01 \x01(\v2\x15.rosetta.runsc.v1.RunH\x00R\x03run\x12,\n" +
+	"\x04exec\x18\x02 \x01(\v2\x16.rosetta.runsc.v1.ExecH\x00R\x04exec\x12,\n" +
+	"\x04kill\x18\x03 \x01(\v2\x16.rosetta.runsc.v1.KillH\x00R\x04kill\x126\n" +
+	"\x05state\x18\x04 \x01(\v2\x1e.rosetta.runsc.v1.ContainerRefH\x00R\x05state\x128\n" +
+	"\x06delete\x18\x05 \x01(\v2\x1e.rosetta.runsc.v1.ContainerRefH\x00R\x06delete\x126\n" +
+	"\x05pause\x18\x06 \x01(\v2\x1e.rosetta.runsc.v1.ContainerRefH\x00R\x05pause\x128\n" +
+	"\x06resume\x18\a \x01(\v2\x1e.rosetta.runsc.v1.ContainerRefH\x00R\x06resume\x12K\n" +
+	"\x0flist_containers\x18\b \x01(\v2 .rosetta.runsc.v1.ListContainersH\x00R\x0elistContainers\x12B\n" +
+	"\flist_workers\x18\t \x01(\v2\x1d.rosetta.runsc.v1.ListWorkersH\x00R\vlistWorkersB\t\n" +
+	"\acommand\"E\n" +
+	"\x03Run\x12!\n" +
+	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x1b\n" +
+	"\tspec_json\x18\x02 \x01(\tR\bspecJson\"=\n" +
+	"\x04Exec\x12!\n" +
+	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x12\n" +
+	"\x04argv\x18\x02 \x03(\tR\x04argv\"S\n" +
+	"\x04Kill\x12!\n" +
+	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x16\n" +
+	"\x06signal\x18\x02 \x01(\x05R\x06signal\x12\x10\n" +
+	"\x03all\x18\x03 \x01(\bR\x03all\"1\n" +
+	"\fContainerRef\x12!\n" +
+	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\"\x10\n" +
+	"\x0eListContainers\"\r\n" +
+	"\vListWorkers\"\x1a\n" +
 	"\x04Exit\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\x05R\x04code\"%\n" +
 	"\tEdgeError\x12\x18\n" +
@@ -403,25 +861,40 @@ func file_rosetta_runsc_v1_runsc_proto_rawDescGZIP() []byte {
 	return file_rosetta_runsc_v1_runsc_proto_rawDescData
 }
 
-var file_rosetta_runsc_v1_runsc_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_rosetta_runsc_v1_runsc_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_rosetta_runsc_v1_runsc_proto_goTypes = []any{
-	(*Start)(nil),     // 0: rosetta.runsc.v1.Start
-	(*Exit)(nil),      // 1: rosetta.runsc.v1.Exit
-	(*EdgeError)(nil), // 2: rosetta.runsc.v1.EdgeError
-	(*DownFrame)(nil), // 3: rosetta.runsc.v1.DownFrame
-	(*UpFrame)(nil),   // 4: rosetta.runsc.v1.UpFrame
+	(*Start)(nil),          // 0: rosetta.runsc.v1.Start
+	(*Run)(nil),            // 1: rosetta.runsc.v1.Run
+	(*Exec)(nil),           // 2: rosetta.runsc.v1.Exec
+	(*Kill)(nil),           // 3: rosetta.runsc.v1.Kill
+	(*ContainerRef)(nil),   // 4: rosetta.runsc.v1.ContainerRef
+	(*ListContainers)(nil), // 5: rosetta.runsc.v1.ListContainers
+	(*ListWorkers)(nil),    // 6: rosetta.runsc.v1.ListWorkers
+	(*Exit)(nil),           // 7: rosetta.runsc.v1.Exit
+	(*EdgeError)(nil),      // 8: rosetta.runsc.v1.EdgeError
+	(*DownFrame)(nil),      // 9: rosetta.runsc.v1.DownFrame
+	(*UpFrame)(nil),        // 10: rosetta.runsc.v1.UpFrame
 }
 var file_rosetta_runsc_v1_runsc_proto_depIdxs = []int32{
-	0, // 0: rosetta.runsc.v1.DownFrame.start:type_name -> rosetta.runsc.v1.Start
-	1, // 1: rosetta.runsc.v1.UpFrame.exit:type_name -> rosetta.runsc.v1.Exit
-	2, // 2: rosetta.runsc.v1.UpFrame.error:type_name -> rosetta.runsc.v1.EdgeError
-	4, // 3: rosetta.runsc.v1.RunscEdge.Attach:input_type -> rosetta.runsc.v1.UpFrame
-	3, // 4: rosetta.runsc.v1.RunscEdge.Attach:output_type -> rosetta.runsc.v1.DownFrame
-	4, // [4:5] is the sub-list for method output_type
-	3, // [3:4] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	1,  // 0: rosetta.runsc.v1.Start.run:type_name -> rosetta.runsc.v1.Run
+	2,  // 1: rosetta.runsc.v1.Start.exec:type_name -> rosetta.runsc.v1.Exec
+	3,  // 2: rosetta.runsc.v1.Start.kill:type_name -> rosetta.runsc.v1.Kill
+	4,  // 3: rosetta.runsc.v1.Start.state:type_name -> rosetta.runsc.v1.ContainerRef
+	4,  // 4: rosetta.runsc.v1.Start.delete:type_name -> rosetta.runsc.v1.ContainerRef
+	4,  // 5: rosetta.runsc.v1.Start.pause:type_name -> rosetta.runsc.v1.ContainerRef
+	4,  // 6: rosetta.runsc.v1.Start.resume:type_name -> rosetta.runsc.v1.ContainerRef
+	5,  // 7: rosetta.runsc.v1.Start.list_containers:type_name -> rosetta.runsc.v1.ListContainers
+	6,  // 8: rosetta.runsc.v1.Start.list_workers:type_name -> rosetta.runsc.v1.ListWorkers
+	0,  // 9: rosetta.runsc.v1.DownFrame.start:type_name -> rosetta.runsc.v1.Start
+	7,  // 10: rosetta.runsc.v1.UpFrame.exit:type_name -> rosetta.runsc.v1.Exit
+	8,  // 11: rosetta.runsc.v1.UpFrame.error:type_name -> rosetta.runsc.v1.EdgeError
+	10, // 12: rosetta.runsc.v1.RunscEdge.Attach:input_type -> rosetta.runsc.v1.UpFrame
+	9,  // 13: rosetta.runsc.v1.RunscEdge.Attach:output_type -> rosetta.runsc.v1.DownFrame
+	13, // [13:14] is the sub-list for method output_type
+	12, // [12:13] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_rosetta_runsc_v1_runsc_proto_init() }
@@ -429,12 +902,23 @@ func file_rosetta_runsc_v1_runsc_proto_init() {
 	if File_rosetta_runsc_v1_runsc_proto != nil {
 		return
 	}
-	file_rosetta_runsc_v1_runsc_proto_msgTypes[3].OneofWrappers = []any{
+	file_rosetta_runsc_v1_runsc_proto_msgTypes[0].OneofWrappers = []any{
+		(*Start_Run)(nil),
+		(*Start_Exec)(nil),
+		(*Start_Kill)(nil),
+		(*Start_State)(nil),
+		(*Start_Delete)(nil),
+		(*Start_Pause)(nil),
+		(*Start_Resume)(nil),
+		(*Start_ListContainers)(nil),
+		(*Start_ListWorkers)(nil),
+	}
+	file_rosetta_runsc_v1_runsc_proto_msgTypes[9].OneofWrappers = []any{
 		(*DownFrame_Start)(nil),
 		(*DownFrame_Stdin)(nil),
 		(*DownFrame_StdinEof)(nil),
 	}
-	file_rosetta_runsc_v1_runsc_proto_msgTypes[4].OneofWrappers = []any{
+	file_rosetta_runsc_v1_runsc_proto_msgTypes[10].OneofWrappers = []any{
 		(*UpFrame_Stdout)(nil),
 		(*UpFrame_Stderr)(nil),
 		(*UpFrame_Exit)(nil),
@@ -446,7 +930,7 @@ func file_rosetta_runsc_v1_runsc_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_rosetta_runsc_v1_runsc_proto_rawDesc), len(file_rosetta_runsc_v1_runsc_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

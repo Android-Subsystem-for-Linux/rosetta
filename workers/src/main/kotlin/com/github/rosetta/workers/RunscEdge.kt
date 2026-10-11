@@ -21,7 +21,6 @@ import io.grpc.Metadata
 import io.grpc.MethodDescriptor
 import io.grpc.Status
 import io.grpc.okhttp.OkHttpChannelBuilder
-import java.io.File
 import java.io.IOException
 import java.nio.Buffer
 import java.nio.ByteBuffer
@@ -85,10 +84,10 @@ class RunscEdge(
                 if (frame.kindCase == RunscEdgeProto.DownFrame.KindCase.START) {
                     check(command == null) { "runsc 重复 Start" }
                     session.monitorTransport(channel)
-                    val argv = frame.start.argvList
-                    Log.i(TAG, "runsc 接入: ${argv.joinToString(" ")}")
+                    val start = frame.start
+                    Log.i(TAG, "runsc 接入: ${start.commandCase}")
                     command = launch {
-                        val code = dispatch(argv, session, this@coroutineScope)
+                        val code = dispatch(start, session, this@coroutineScope)
                         session.stopInput()
                         session.exitQueued.set(true)
                         session.output.send(
@@ -203,48 +202,48 @@ class RunscEdge(
         }
     }
 
-    /* —— runsc CLI 语义(与 cmd/runsc 的全局旗标兼容)—— */
-
-    internal data class Command(val name: String, val bundle: String, val args: List<String>)
+    /* —— runsc 命令:CLI 已解析好命令行并读取 bundle —— */
 
     // CLI boundary: report command failures to the caller; VM Errors still propagate.
     @Suppress("TooGenericExceptionCaught")
     private suspend fun dispatch(
-        argv: List<String>,
+        start: RunscEdgeProto.Start,
         session: AttachSession,
         sessionScope: CoroutineScope,
     ): Int = try {
-        val command = parseCommand(argv)
-        val args = command.args
-        when (command.name) {
-            "run" -> cmdRun(command.bundle, args, session, sessionScope)
+        when (start.commandCase) {
+            RunscEdgeProto.Start.CommandCase.RUN -> cmdRun(start.run, session, sessionScope)
 
-            "exec" -> cmdExec(args, session, sessionScope)
+            RunscEdgeProto.Start.CommandCase.EXEC -> cmdExec(start.exec, session, sessionScope)
 
-            "state" -> cmdState(args, session)
-
-            "kill" -> cmdKill(args)
-
-            "delete" -> {
-                containerOfId(args).delete()
+            RunscEdgeProto.Start.CommandCase.KILL -> {
+                containerOf(start.kill.containerId).signal(start.kill.signal, start.kill.all)
                 0
             }
 
-            "list" -> cmdList(session)
+            RunscEdgeProto.Start.CommandCase.STATE -> cmdState(start.state.containerId, session)
 
-            "workers" -> cmdWorkers(session)
-
-            "pause" -> {
-                containerOfId(args).pause()
+            RunscEdgeProto.Start.CommandCase.DELETE -> {
+                containerOf(start.delete.containerId).delete()
                 0
             }
 
-            "resume" -> {
-                containerOfId(args).resume()
+            RunscEdgeProto.Start.CommandCase.PAUSE -> {
+                containerOf(start.pause.containerId).pause()
                 0
             }
 
-            else -> errorOut(session, "runsc: 未知子命令 ${command.name}")
+            RunscEdgeProto.Start.CommandCase.RESUME -> {
+                containerOf(start.resume.containerId).resume()
+                0
+            }
+
+            RunscEdgeProto.Start.CommandCase.LIST_CONTAINERS -> cmdList(session)
+
+            RunscEdgeProto.Start.CommandCase.LIST_WORKERS -> cmdWorkers(session)
+
+            RunscEdgeProto.Start.CommandCase.COMMAND_NOT_SET, null ->
+                errorOut(session, "runsc: 缺少命令")
         }
     } catch (error: CancellationException) {
         throw error
@@ -252,24 +251,9 @@ class RunscEdge(
         errorOut(session, "runsc: ${error.message ?: error}")
     }
 
-    private suspend fun containerOfId(args: List<String>): IContainer {
-        require(args.isNotEmpty()) { "缺容器 ID" }
-        return containerOf(args[0])
-    }
-
-    private suspend fun cmdState(args: List<String>, session: AttachSession): Int {
-        val state = containerOfId(args).state()
+    private suspend fun cmdState(id: String, session: AttachSession): Int {
+        val state = containerOf(id).state()
         session.stdout("${state.containerId} ${state.state} ${state.exitCode}\n".toByteArray())
-        return 0
-    }
-
-    private suspend fun cmdKill(args: List<String>): Int {
-        val all = args.contains("--all")
-        val positional = args.filter { it != "--all" }
-        val container = containerOfId(positional)
-        val signo = positional.getOrNull(1)?.let { it.toIntOrNull() ?: error("非法信号: $it") }
-            ?: OsConstants.SIGTERM
-        container.signal(signo, all)
         return 0
     }
 
@@ -292,34 +276,15 @@ class RunscEdge(
     }
 
     private suspend fun cmdRun(
-        bundle: String,
-        args: List<String>,
+        run: RunscEdgeProto.Run,
         session: AttachSession,
         sessionScope: CoroutineScope,
     ): Int {
-        /* --bundle 可在全局位也可在子命令后(upstream 风格)。 */
-        var bundlePath = bundle
-        val rest = mutableListOf<String>()
-        var index = 0
-        while (index < args.size) {
-            val found = bundleAt(args, index)
-            if (found != null) {
-                bundlePath = found.first
-                index = found.second
-            } else {
-                rest.add(args[index])
-            }
-            index++
-        }
-        require(rest.isNotEmpty()) { "缺容器 ID" }
-        require(bundlePath.isNotEmpty()) { "runsc run: 缺 --bundle" }
-        val config = File(bundlePath, "config.json")
-        require(config.isFile) { "runsc run: bundle 无 config.json" }
-        val specJson = config.readText()
         val relay = stdioRelay(session, sessionScope)
         var container: IContainer? = null
         return try {
-            val created = service.createContainerLocal(ContainerParams(rest[0], specJson))
+            val created =
+                service.createContainerLocal(ContainerParams(run.containerId, run.specJson))
             container = created
             created.start(relay.stdio)
             val exit = CompletableDeferred<Int>()
@@ -341,20 +306,17 @@ class RunscEdge(
         checkNotNull(service.getContainerLocal(id)) { "容器不存在: $id" }
 
     private suspend fun cmdExec(
-        args: List<String>,
+        exec: RunscEdgeProto.Exec,
         session: AttachSession,
         sessionScope: CoroutineScope,
     ): Int {
-        require(args.size >= 2) { "exec 需要容器 ID 和命令" }
-        val argv = args.drop(1).let { if (it.firstOrNull() == "--") it.drop(1) else it }
-        require(argv.isNotEmpty()) { "exec 缺命令" }
-        val container = containerOf(args[0])
+        val container = containerOf(exec.containerId)
         val relay = stdioRelay(session, sessionScope)
-        var exec: IExecSession? = null
+        var running: IExecSession? = null
         var completed = false
         return try {
-            val started = container.exec(argv.toTypedArray(), relay.stdio)
-            exec = started
+            val started = container.exec(exec.argvList.toTypedArray(), relay.stdio)
+            running = started
             val exit = CompletableDeferred<Int>()
             started.addListener(object : IExecSessionListener.Stub() {
                 override fun onExit(c: Int) {
@@ -364,7 +326,7 @@ class RunscEdge(
             exit.await().also { completed = true }
         } finally {
             withContext(NonCancellable + dispatcher) {
-                if (!completed) runCatching { exec?.signal(OsConstants.SIGKILL) }
+                if (!completed) runCatching { running?.signal(OsConstants.SIGKILL) }
                 finishRelay(session, relay)
             }
         }
@@ -513,52 +475,6 @@ class RunscEdge(
     }
 
     companion object {
-        private val BUNDLE_FLAGS = setOf("-bundle", "--bundle", "-b")
-        private val SUBCOMMANDS =
-            setOf("run", "exec", "state", "kill", "delete", "list", "workers", "pause", "resume")
-
-        /**
-         * 解析全局旗标与子命令。只解释 `--bundle`,其余全局旗标跳过:没有 `=` 时,
-         * 后一个参数既不是旗标也不是子命令才算它的值,布尔旗标因此不会吞掉子命令。
-         */
-        internal fun parseCommand(argv: List<String>): Command {
-            var bundle = ""
-            var index = 1
-            while (index < argv.size && argv[index].startsWith("-")) {
-                val found = bundleAt(argv, index)
-                if (found != null) {
-                    bundle = found.first
-                    index = found.second
-                } else if (consumesValue(argv, index)) {
-                    index++
-                }
-                index++
-            }
-            require(index < argv.size) { "runsc: 缺子命令" }
-            return Command(argv[index], bundle, argv.subList(index + 1, argv.size))
-        }
-
-        private fun consumesValue(argv: List<String>, index: Int): Boolean {
-            val next = argv.getOrNull(index + 1) ?: return false
-            return !argv[index].contains("=") && !next.startsWith("-") && next !in SUBCOMMANDS
-        }
-
-        /** argv[index] 是 bundle 旗标时返回 (路径, 已消耗的最后一个下标)。 */
-        private fun bundleAt(argv: List<String>, index: Int): Pair<String, Int>? {
-            val flag = argv[index]
-            val inline = BUNDLE_FLAGS.firstOrNull { flag.startsWith("$it=") }
-            return when {
-                inline != null -> flag.removePrefix("$inline=") to index
-
-                flag in BUNDLE_FLAGS -> {
-                    require(index + 1 < argv.size) { "runsc: $flag 缺路径" }
-                    argv[index + 1] to index + 1
-                }
-
-                else -> null
-            }
-        }
-
         private val PUMP_JOIN_TIMEOUT = 2.seconds
         private val TOKEN_METADATA = Metadata.Key.of(
             "x-rosetta-token",

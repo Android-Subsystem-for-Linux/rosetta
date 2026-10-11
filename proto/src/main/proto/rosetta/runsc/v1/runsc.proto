@@ -6,9 +6,48 @@ option go_package = "github.com/LukeXeon/rosetta/core/api/rosetta/runsc/v1;runsc
 option java_package = "com.github.rosetta.workers.runsc.v1";
 option java_outer_classname = "RunscEdgeProto";
 
+// CLI 已解析好的命令。命令行语法与 bundle 读取都在 Go CLI 完成,
+// Supervisor 只按命令类型分派,不再解析 argv。
 message Start {
-  repeated string argv = 1;
+  oneof command {
+    Run run = 1;
+    Exec exec = 2;
+    Kill kill = 3;
+    ContainerRef state = 4;
+    ContainerRef delete = 5;
+    ContainerRef pause = 6;
+    ContainerRef resume = 7;
+    ListContainers list_containers = 8;
+    ListWorkers list_workers = 9;
+  }
 }
+
+// run:创建并启动容器,等待 init 退出后删除。spec_json 是 bundle 中 config.json 的原文。
+message Run {
+  string container_id = 1;
+  string spec_json = 2;
+}
+
+// exec:在运行中的容器里执行一个进程。
+message Exec {
+  string container_id = 1;
+  repeated string argv = 2;
+}
+
+// kill:向容器 init(all 时为全部进程)发送信号。
+message Kill {
+  string container_id = 1;
+  int32 signal = 2;
+  bool all = 3;
+}
+
+message ContainerRef {
+  string container_id = 1;
+}
+
+message ListContainers {}
+
+message ListWorkers {}
 
 message Exit {
   int32 code = 1;
