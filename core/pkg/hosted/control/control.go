@@ -42,7 +42,7 @@ type Client struct {
 // OpenFD 接收客户端端点所有权。必须与 executor 服务端握手并行执行,
 // 只允许 EXTERNAL,不调用总线 Hello,也不协商映射 FD。
 func (c *Client) OpenFD(fd int) error {
-	file := os.NewFile(uintptr(fd), "sandbox-control")
+	file := os.NewFile(uintptr(fd), "executor-control")
 	if file == nil {
 		return unix.EBADF
 	}
@@ -55,7 +55,7 @@ func (c *Client) OpenFD(fd int) error {
 	if c.opened || c.closed {
 		c.mu.Unlock()
 		_ = stream.Close()
-		return fmt.Errorf("sandbox control: 已打开或关闭")
+		return fmt.Errorf("executor control: 已打开或关闭")
 	}
 	c.opened, c.socket = true, stream
 	c.pending = make(chan struct{}, maximumPending)
@@ -77,7 +77,7 @@ func (c *Client) OpenFD(fd int) error {
 	}
 	if err == nil {
 		if !connection.SupportsUnixFDs() {
-			err = fmt.Errorf("sandbox control: 对端不支持 UNIX_FD")
+			err = fmt.Errorf("executor control: 对端不支持 UNIX_FD")
 		}
 	}
 	if err == nil {
@@ -96,7 +96,7 @@ func (c *Client) OpenFD(fd int) error {
 	if c.closed {
 		handler.Close()
 		_ = connection.Close()
-		return fmt.Errorf("sandbox control: 握手期间关闭")
+		return fmt.Errorf("executor control: 握手期间关闭")
 	}
 	c.connection = connection
 	go c.synchronize(handler, connection)
@@ -110,7 +110,7 @@ func (c *Client) Tgkill(ctx context.Context, tgid, tid, signo int32) error {
 	connection, socket, pending := c.connection, c.socket, c.pending
 	c.mu.Unlock()
 	if connection == nil {
-		return fmt.Errorf("sandbox control: 连接未就绪")
+		return fmt.Errorf("executor control: 连接未就绪")
 	}
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
@@ -153,7 +153,7 @@ func (c *Client) Tgkill(ctx context.Context, tgid, tid, signo int32) error {
 		return err
 	}
 	if errno < 0 || errno > 4095 {
-		return fmt.Errorf("sandbox control: 非法 errno %d", errno)
+		return fmt.Errorf("executor control: 非法 errno %d", errno)
 	}
 	if errno != 0 {
 		return unix.Errno(errno)

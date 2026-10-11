@@ -812,7 +812,7 @@ func (s *Store) halt() {
 
 // Purge is a trusted container-lifecycle operation. Its caller must first
 // terminate every producer and keep the container ID reserved until it returns.
-// It is deliberately absent from the sandbox D-Bus interface.
+// It is deliberately absent from the executor D-Bus interface.
 func (s *Store) Purge() error {
 	s.halt()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
