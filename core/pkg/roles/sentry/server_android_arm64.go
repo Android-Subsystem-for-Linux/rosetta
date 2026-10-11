@@ -176,18 +176,25 @@ func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
 		mountFDs = append(mountFDs, mount.FD)
 	}
 	defer closeFDs(mountFDs)
-	if s.platform == nil {
-		s.platform, err = systrap.NewHosted(platform.Options{
+	// platform 在锁内发布:Supervisor 可经 Binder 并发调用 TrimIdleExecutors。
+	s.mu.Lock()
+	hosted := s.platform
+	s.mu.Unlock()
+	if hosted == nil {
+		hosted, err = systrap.NewHosted(platform.Options{
 			DisableSyscallPatching: true}, s.host, hostedhost.NativeThreadPoolSize(), 0)
 		if err != nil {
 			return err
 		}
+		s.mu.Lock()
+		s.platform = hosted
+		s.mu.Unlock()
 	}
 	memory, err := s.host.NewMemoryFile("rosetta-sentry-memory")
 	if err != nil {
 		return err
 	}
-	runtime, err := boot.New(s.platform, &s.spec, 0, memory, s.resources, s.metadata)
+	runtime, err := boot.New(hosted, &s.spec, 0, memory, s.resources, s.metadata)
 	if err != nil {
 		return err
 	}
@@ -383,7 +390,7 @@ func (s *Sentry) Exec(encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecS
 	if err != nil {
 		return nil, err
 	}
-	session := &ExecSession{done: make(chan int32, 1), handle: handle}
+	session := &ExecSession{handle: handle}
 	waitOwnsFDs = true
 	go func() {
 		defer closeFDs(stdio)
@@ -391,7 +398,6 @@ func (s *Sentry) Exec(encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecS
 		if err != nil {
 			code = -1
 		}
-		session.done <- code
 		session.fire(code)
 	}()
 	return session, nil
@@ -399,7 +405,6 @@ func (s *Sentry) Exec(encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecS
 
 // ExecSession 是 IExecSession 的 Go 端。
 type ExecSession struct {
-	done      chan int32
 	handle    *boot.ExecHandle
 	mu        sync.Mutex
 	listeners []ExitListener
@@ -444,20 +449,20 @@ func (s *ExecSession) fire(code int32) {
 func (s *Sentry) Stop() {
 	s.mu.Lock()
 	s.stopping = true
-	runtime := s.runtime
+	runtime, hosted := s.runtime, s.platform
 	if runtime == nil {
 		s.status = "stopped"
 		s.exitCode = -1
 	}
 	s.mu.Unlock()
-	if s.platform != nil {
-		s.platform.BeginHostedShutdown()
+	if hosted != nil {
+		hosted.BeginHostedShutdown()
 	}
 	if runtime != nil {
 		runtime.Close()
 	}
-	if s.platform != nil {
-		s.platform.FinishHostedShutdown()
+	if hosted != nil {
+		hosted.FinishHostedShutdown()
 	}
 	if s.host != nil {
 		_ = s.host.Stop(context.Background())
