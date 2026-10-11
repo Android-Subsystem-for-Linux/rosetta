@@ -6,6 +6,7 @@ import android.os.Parcelable
 import android.util.Log
 import com.github.rosetta.gobind.bind.Bind
 import com.github.rosetta.gobind.sentry.Sentry_ as NativeSentry
+import com.github.rosetta.proto.hosted.ContainerStatus
 import com.github.rosetta.proto.hosted.ExecRequest
 import com.github.rosetta.proto.hosted.ExecutorPhase
 import com.github.rosetta.proto.hosted.ExecutorUsageSnapshot
@@ -73,12 +74,17 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
 
     private fun stateOf(runtime: NativeSentry): SentryState {
         val value = runtime.state()
-        val state = when (value.status()) {
-            "created" -> ContainerInfo.STATE_CREATED
-            "running" -> ContainerInfo.STATE_RUNNING
-            "paused" -> ContainerInfo.STATE_PAUSED
-            "stopped" -> ContainerInfo.STATE_STOPPED
-            else -> ContainerInfo.STATE_CREATING
+        val state = when (ContainerStatus.forNumber(value.status().toInt())) {
+            ContainerStatus.CONTAINER_CREATED -> ContainerInfo.STATE_CREATED
+
+            ContainerStatus.CONTAINER_RUNNING -> ContainerInfo.STATE_RUNNING
+
+            ContainerStatus.CONTAINER_PAUSED -> ContainerInfo.STATE_PAUSED
+
+            ContainerStatus.CONTAINER_STOPPED -> ContainerInfo.STATE_STOPPED
+
+            ContainerStatus.CONTAINER_STATUS_UNSPECIFIED, ContainerStatus.UNRECOGNIZED, null ->
+                ContainerInfo.STATE_CREATING
         }
         return SentryState(state, value.exitCode().toInt(), value.logicalCapacity())
     }

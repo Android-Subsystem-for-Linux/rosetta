@@ -255,7 +255,7 @@ func TestValidMountReplyTransfersOwnershipToStageCaller(t *testing.T) {
 
 func TestStateSnapshotRemainsStable(t *testing.T) {
 	service := &Sentry{
-		containerID: "snapshot-container", status: "running", exitCode: 7,
+		containerID: "snapshot-container", status: hostedpb.ContainerStatus_CONTAINER_RUNNING, exitCode: 7,
 		host: &hostedhost.Host{},
 	}
 	snapshot, err := service.State()
@@ -263,9 +263,9 @@ func TestStateSnapshotRemainsStable(t *testing.T) {
 		t.Fatal(err)
 	}
 	service.mu.Lock()
-	service.status, service.exitCode = "stopped", 9
+	service.status, service.exitCode = hostedpb.ContainerStatus_CONTAINER_STOPPED, 9
 	service.mu.Unlock()
-	if snapshot.Status() != "running" || snapshot.ExitCode() != 7 ||
+	if snapshot.Status() != int64(hostedpb.ContainerStatus_CONTAINER_RUNNING) || snapshot.ExitCode() != 7 ||
 		snapshot.ContainerID() != "snapshot-container" || snapshot.LogicalCapacity() != 0 {
 		t.Fatal("状态快照跟随实时状态改变或丢失字段")
 	}

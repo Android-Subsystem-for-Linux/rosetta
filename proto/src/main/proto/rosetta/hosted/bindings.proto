@@ -27,6 +27,16 @@ enum ExecutorPhase {
   RETIRING = 4;
 }
 
+// Sentry 报告的容器状态,经 gomobile 以枚举数值传递。proto3 的枚举值在
+// 包内共享命名空间,因此带 CONTAINER_ 前缀。
+enum ContainerStatus {
+  CONTAINER_STATUS_UNSPECIFIED = 0;
+  CONTAINER_CREATED = 1;
+  CONTAINER_RUNNING = 2;
+  CONTAINER_PAUSED = 3;
+  CONTAINER_STOPPED = 4;
+}
+
 message MountBatchRequest {
   repeated MountSource sources = 1;
 }

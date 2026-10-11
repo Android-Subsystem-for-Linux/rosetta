@@ -76,6 +76,63 @@ func (ExecutorPhase) EnumDescriptor() ([]byte, []int) {
 	return file_rosetta_hosted_bindings_proto_rawDescGZIP(), []int{0}
 }
 
+// Sentry 报告的容器状态,经 gomobile 以枚举数值传递。proto3 的枚举值在
+// 包内共享命名空间,因此带 CONTAINER_ 前缀。
+type ContainerStatus int32
+
+const (
+	ContainerStatus_CONTAINER_STATUS_UNSPECIFIED ContainerStatus = 0
+	ContainerStatus_CONTAINER_CREATED            ContainerStatus = 1
+	ContainerStatus_CONTAINER_RUNNING            ContainerStatus = 2
+	ContainerStatus_CONTAINER_PAUSED             ContainerStatus = 3
+	ContainerStatus_CONTAINER_STOPPED            ContainerStatus = 4
+)
+
+// Enum value maps for ContainerStatus.
+var (
+	ContainerStatus_name = map[int32]string{
+		0: "CONTAINER_STATUS_UNSPECIFIED",
+		1: "CONTAINER_CREATED",
+		2: "CONTAINER_RUNNING",
+		3: "CONTAINER_PAUSED",
+		4: "CONTAINER_STOPPED",
+	}
+	ContainerStatus_value = map[string]int32{
+		"CONTAINER_STATUS_UNSPECIFIED": 0,
+		"CONTAINER_CREATED":            1,
+		"CONTAINER_RUNNING":            2,
+		"CONTAINER_PAUSED":             3,
+		"CONTAINER_STOPPED":            4,
+	}
+)
+
+func (x ContainerStatus) Enum() *ContainerStatus {
+	p := new(ContainerStatus)
+	*p = x
+	return p
+}
+
+func (x ContainerStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ContainerStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_rosetta_hosted_bindings_proto_enumTypes[1].Descriptor()
+}
+
+func (ContainerStatus) Type() protoreflect.EnumType {
+	return &file_rosetta_hosted_bindings_proto_enumTypes[1]
+}
+
+func (x ContainerStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ContainerStatus.Descriptor instead.
+func (ContainerStatus) EnumDescriptor() ([]byte, []int) {
+	return file_rosetta_hosted_bindings_proto_rawDescGZIP(), []int{1}
+}
+
 type ExecRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Argv          []string               `protobuf:"bytes,1,rep,name=argv,proto3" json:"argv,omitempty"`
@@ -503,7 +560,13 @@ const file_rosetta_hosted_bindings_proto_rawDesc = "" +
 	"\x06ACTIVE\x10\x01\x12\f\n" +
 	"\bCLEANING\x10\x02\x12\b\n" +
 	"\x04IDLE\x10\x03\x12\f\n" +
-	"\bRETIRING\x10\x04Ba\n" +
+	"\bRETIRING\x10\x04*\x8e\x01\n" +
+	"\x0fContainerStatus\x12 \n" +
+	"\x1cCONTAINER_STATUS_UNSPECIFIED\x10\x00\x12\x15\n" +
+	"\x11CONTAINER_CREATED\x10\x01\x12\x15\n" +
+	"\x11CONTAINER_RUNNING\x10\x02\x12\x14\n" +
+	"\x10CONTAINER_PAUSED\x10\x03\x12\x15\n" +
+	"\x11CONTAINER_STOPPED\x10\x04Ba\n" +
 	"\x1fcom.github.rosetta.proto.hostedP\x01Z<github.com/LukeXeon/rosetta/core/api/rosetta/hosted;hostedpbb\x06proto3"
 
 var (
@@ -518,25 +581,26 @@ func file_rosetta_hosted_bindings_proto_rawDescGZIP() []byte {
 	return file_rosetta_hosted_bindings_proto_rawDescData
 }
 
-var file_rosetta_hosted_bindings_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_rosetta_hosted_bindings_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
 var file_rosetta_hosted_bindings_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_rosetta_hosted_bindings_proto_goTypes = []any{
 	(ExecutorPhase)(0),            // 0: rosetta.hosted.ExecutorPhase
-	(*ExecRequest)(nil),           // 1: rosetta.hosted.ExecRequest
-	(*ExecutorUsageSnapshot)(nil), // 2: rosetta.hosted.ExecutorUsageSnapshot
-	(*ExecutorUsageEntry)(nil),    // 3: rosetta.hosted.ExecutorUsageEntry
-	(*MountBatchRequest)(nil),     // 4: rosetta.hosted.MountBatchRequest
-	(*MountSource)(nil),           // 5: rosetta.hosted.MountSource
-	(*MountBatchMetadata)(nil),    // 6: rosetta.hosted.MountBatchMetadata
-	(*MountMetadata)(nil),         // 7: rosetta.hosted.MountMetadata
-	(*LocalMountDelivery)(nil),    // 8: rosetta.hosted.LocalMountDelivery
+	(ContainerStatus)(0),          // 1: rosetta.hosted.ContainerStatus
+	(*ExecRequest)(nil),           // 2: rosetta.hosted.ExecRequest
+	(*ExecutorUsageSnapshot)(nil), // 3: rosetta.hosted.ExecutorUsageSnapshot
+	(*ExecutorUsageEntry)(nil),    // 4: rosetta.hosted.ExecutorUsageEntry
+	(*MountBatchRequest)(nil),     // 5: rosetta.hosted.MountBatchRequest
+	(*MountSource)(nil),           // 6: rosetta.hosted.MountSource
+	(*MountBatchMetadata)(nil),    // 7: rosetta.hosted.MountBatchMetadata
+	(*MountMetadata)(nil),         // 8: rosetta.hosted.MountMetadata
+	(*LocalMountDelivery)(nil),    // 9: rosetta.hosted.LocalMountDelivery
 }
 var file_rosetta_hosted_bindings_proto_depIdxs = []int32{
-	3, // 0: rosetta.hosted.ExecutorUsageSnapshot.executors:type_name -> rosetta.hosted.ExecutorUsageEntry
+	4, // 0: rosetta.hosted.ExecutorUsageSnapshot.executors:type_name -> rosetta.hosted.ExecutorUsageEntry
 	0, // 1: rosetta.hosted.ExecutorUsageEntry.phase:type_name -> rosetta.hosted.ExecutorPhase
-	5, // 2: rosetta.hosted.MountBatchRequest.sources:type_name -> rosetta.hosted.MountSource
-	7, // 3: rosetta.hosted.MountBatchMetadata.mounts:type_name -> rosetta.hosted.MountMetadata
-	6, // 4: rosetta.hosted.LocalMountDelivery.metadata:type_name -> rosetta.hosted.MountBatchMetadata
+	6, // 2: rosetta.hosted.MountBatchRequest.sources:type_name -> rosetta.hosted.MountSource
+	8, // 3: rosetta.hosted.MountBatchMetadata.mounts:type_name -> rosetta.hosted.MountMetadata
+	7, // 4: rosetta.hosted.LocalMountDelivery.metadata:type_name -> rosetta.hosted.MountBatchMetadata
 	5, // [5:5] is the sub-list for method output_type
 	5, // [5:5] is the sub-list for method input_type
 	5, // [5:5] is the sub-list for extension type_name
@@ -554,7 +618,7 @@ func file_rosetta_hosted_bindings_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_rosetta_hosted_bindings_proto_rawDesc), len(file_rosetta_hosted_bindings_proto_rawDesc)),
-			NumEnums:      1,
+			NumEnums:      2,
 			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   0,

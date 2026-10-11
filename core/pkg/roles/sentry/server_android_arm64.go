@@ -38,7 +38,7 @@ type Sentry struct {
 	runtime      *boot.Runtime
 	resources    assets.Resources
 	metadata     *filemetadata.Store
-	status       string
+	status       hostedpb.ContainerStatus
 	exitCode     int32
 	done         chan struct{}
 	doneOnce     sync.Once
@@ -120,7 +120,7 @@ func Boot(containerID, cacheRoot, dbFile, specJSON string, session proxy.SentryH
 	return &Sentry{
 		containerID: containerID,
 		session:     session, spec: spec, sources: srcs, host: host, resources: resources, metadata: metadata,
-		status: "created", done: make(chan struct{}),
+		status: hostedpb.ContainerStatus_CONTAINER_CREATED, done: make(chan struct{}),
 	}, nil
 }
 
@@ -208,20 +208,20 @@ func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
 		runtime.Close()
 		return fmt.Errorf("sentry: 启动竞争")
 	}
-	s.runtime, s.status = runtime, "created"
+	s.runtime, s.status = runtime, hostedpb.ContainerStatus_CONTAINER_CREATED
 	s.mu.Unlock()
 	if _, err := runtime.Start(); err != nil {
 		// Stage 已发布的 runtime 不能永远挂在 created。gofer 连接
 		// 和地址空间在当前 sentry 生命周期内清理,由宿主观察终态。
 		s.mu.Lock()
-		s.status, s.exitCode = "stopped", -1
+		s.status, s.exitCode = hostedpb.ContainerStatus_CONTAINER_STOPPED, -1
 		s.mu.Unlock()
 		s.Stop()
 		return err
 	}
 	s.mu.Lock()
 	if !s.stopping {
-		s.status = "running"
+		s.status = hostedpb.ContainerStatus_CONTAINER_RUNNING
 	}
 	s.mu.Unlock()
 	go func() {
@@ -232,7 +232,7 @@ func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
 			code = -1
 		}
 		s.mu.Lock()
-		s.status, s.exitCode = "stopped", code
+		s.status, s.exitCode = hostedpb.ContainerStatus_CONTAINER_STOPPED, code
 		session := s.session
 		s.mu.Unlock()
 		// 容器级映射流量台账(缺页放大比的验收口径)。
@@ -313,7 +313,7 @@ func (s *Sentry) Pause() error {
 		return err
 	}
 	s.mu.Lock()
-	s.status = "paused"
+	s.status = hostedpb.ContainerStatus_CONTAINER_PAUSED
 	s.mu.Unlock()
 	return nil
 }
@@ -327,7 +327,7 @@ func (s *Sentry) Resume() error {
 		return err
 	}
 	s.mu.Lock()
-	s.status = "running"
+	s.status = hostedpb.ContainerStatus_CONTAINER_RUNNING
 	s.mu.Unlock()
 	return nil
 }
@@ -342,13 +342,14 @@ func (s *Sentry) Signal(signo int64, all bool) error {
 
 // StateSnapshot 是一次状态查询的只读结果,不引用可变运行状态。
 type StateSnapshot struct {
-	status          string
+	status          hostedpb.ContainerStatus
 	exitCode        int64
 	containerID     string
 	logicalCapacity int64
 }
 
-func (s *StateSnapshot) Status() string         { return s.status }
+// Status 是 hostedpb.ContainerStatus 的数值;gomobile 不传 proto 枚举类型。
+func (s *StateSnapshot) Status() int64          { return int64(s.status) }
 func (s *StateSnapshot) ExitCode() int64        { return s.exitCode }
 func (s *StateSnapshot) ContainerID() string    { return s.containerID }
 func (s *StateSnapshot) LogicalCapacity() int64 { return s.logicalCapacity }
@@ -451,7 +452,7 @@ func (s *Sentry) Stop() {
 	s.stopping = true
 	runtime, hosted := s.runtime, s.platform
 	if runtime == nil {
-		s.status = "stopped"
+		s.status = hostedpb.ContainerStatus_CONTAINER_STOPPED
 		s.exitCode = -1
 	}
 	s.mu.Unlock()

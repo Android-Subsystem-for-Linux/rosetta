@@ -37,7 +37,7 @@ flowchart TB
 
 | 读取方法 | Go 类型 / Kotlin 类型 | 含义 |
 |---|---|---|
-| Status() | string / String | created、running、paused、stopped；沿用现有状态映射 |
+| Status() | int64 / Long | `hostedpb.ContainerStatus` 枚举的数值(CREATED、RUNNING、PAUSED、STOPPED);Kotlin 用生成的 `ContainerStatus.forNumber` 映射为 ContainerInfo 状态 |
 | ExitCode() | int64 / Long | guest 退出码 |
 | ContainerID() | string / String | 固定容器身份 |
 | LogicalCapacity() | int64 / Long | 非负 guest 窗口容量 |
