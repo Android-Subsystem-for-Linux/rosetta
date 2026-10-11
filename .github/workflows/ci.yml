@@ -1,0 +1,59 @@
+# 宿主上能完成的检查:格式与静态检查、宿主单元测试、APK 构建。
+# 设备测试(ci/checks/{rust,go}-device-tests.sh)与上游 baseline 需要
+# arm64 Android 设备,不在这里运行,见 docs/development/validation.md。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-host:
+    name: Rust 宿主单元测试
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # rustup 按 rust-toolchain.toml 安装固定版本、组件与目标。
+      - run: rustup show active-toolchain
+      - run: cargo fmt --all --manifest-path a64shim/Cargo.toml --check
+      - run: cargo test --locked --manifest-path a64shim/Cargo.toml -p a64shim --features probe
+
+  quality:
+    name: 质量门与 APK 构建
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: |
+            core/go.sum
+            tools/golangci/go.sum
+            tools/protogen/go.sum
+      - name: 安装 Android NDK 与 SDK 平台
+        run: |
+          ndk=$(sed -n 's/^ndkVersion=//p' gradle.properties)
+          sdk=$(sed -n 's/^androidCompileSdk=//p' gradle.properties)
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" "platforms;android-$sdk"
+      - name: 安装 ripgrep
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+      - run: rustup show active-toolchain
+      - name: 质量门与 APK
+        run: ./gradlew qualityCheck :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail
