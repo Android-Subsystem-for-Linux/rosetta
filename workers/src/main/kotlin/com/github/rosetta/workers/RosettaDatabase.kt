@@ -149,6 +149,11 @@ abstract class RosettaDatabase : RoomDatabase() {
 
     @Dao
     interface Containers {
+        private companion object {
+            // Room 的查询必须是编译期常量;状态值仍只在 ContainerInfo 定义。
+            const val STOPPED = ContainerInfo.STATE_STOPPED
+        }
+
         @Query("SELECT * FROM containers WHERE id=:id")
         suspend fun get(id: String): ContainerRow?
 
@@ -159,7 +164,7 @@ abstract class RosettaDatabase : RoomDatabase() {
 
         @Query(
             """
-            UPDATE containers SET status=:next, exit_code=CASE WHEN :next=4 THEN :code
+            UPDATE containers SET status=:next, exit_code=CASE WHEN :next=$STOPPED THEN :code
             ELSE exit_code END WHERE id=:id AND status IN (:expected) AND EXISTS (SELECT 1
             FROM sentries WHERE container_id=:id AND worker_id=:owner)
             """,
@@ -174,7 +179,7 @@ abstract class RosettaDatabase : RoomDatabase() {
 
         @Query(
             """
-            UPDATE containers SET status=:state, exit_code=CASE WHEN :state=4 THEN :code
+            UPDATE containers SET status=:state, exit_code=CASE WHEN :state=$STOPPED THEN :code
             ELSE exit_code END WHERE id=:id AND EXISTS (SELECT 1 FROM sentries WHERE
             container_id=:id AND worker_id=:owner)
             """,
@@ -183,7 +188,7 @@ abstract class RosettaDatabase : RoomDatabase() {
 
         @Query(
             """
-            UPDATE containers SET logical_capacity=:capacity WHERE id=:id AND status<>4
+            UPDATE containers SET logical_capacity=:capacity WHERE id=:id AND status<>$STOPPED
             AND logical_capacity=0 AND EXISTS (SELECT 1 FROM sentries WHERE
             container_id=:id AND worker_id=:owner)
             """,
