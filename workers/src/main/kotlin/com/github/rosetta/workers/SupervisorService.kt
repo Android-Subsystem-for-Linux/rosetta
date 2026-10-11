@@ -106,8 +106,7 @@ class SupervisorService : ComponentService() {
 
     // Capture Android's caller identity on the Binder thread before entering coroutines.
     private fun <T> fromBinder(action: suspend () -> T): T {
-        val uid = Binder.getCallingUid()
-        check(uid == Process.myUid() || uid == SHELL_UID || uid == 0)
+        checkCaller()
         return runBlocking(scope.coroutineContext) { action() }
     }
 
@@ -162,6 +161,12 @@ class SupervisorService : ComponentService() {
     }
 
     companion object {
+        /** Supervisor 的 Binder 入口只接受本应用、adb shell 与 root。须在 Binder 线程调用。 */
+        internal fun checkCaller() {
+            val uid = Binder.getCallingUid()
+            check(uid == Process.myUid() || uid == SHELL_UID || uid == 0)
+        }
+
         private val SHUTDOWN_TIMEOUT = 30.seconds
         private const val SHELL_UID = 2000 // Public SDK field starts at API 29.
         private const val TAG = "SupervisorService"

@@ -1,9 +1,7 @@
 package com.github.rosetta.workers
 
 import android.content.Context
-import android.os.Binder
 import android.os.ParcelFileDescriptor
-import android.os.Process
 import android.system.OsConstants
 import android.util.Log
 import com.github.rosetta.workers.parcel.ContainerInfo
@@ -74,8 +72,7 @@ class SupervisorCoordinator(
         check(count == 1) { "Container disappeared or state conflicted" }
     }
     private fun <Result> fromBinder(action: suspend () -> Result): Result {
-        val uid = Binder.getCallingUid()
-        check(uid == Process.myUid() || uid == SHELL_UID || uid == 0)
+        SupervisorService.checkCaller()
         return runBlocking(scope.coroutineContext) { action() }
     }
     private suspend fun <Result> transaction(action: suspend () -> Result): Result =
@@ -583,7 +580,6 @@ class SupervisorCoordinator(
     private companion object {
         val COMPONENT_RELEASE_TIMEOUT = 20.seconds
         val COMPONENT_RELEASE_POLL = 20.milliseconds
-        const val SHELL_UID = 2000
         const val TAG = "SupervisorCoordinator"
         val KILLED_EXIT_CODE = 128 + OsConstants.SIGKILL
         val LIVE_CONTAINER_STATES = listOf(
