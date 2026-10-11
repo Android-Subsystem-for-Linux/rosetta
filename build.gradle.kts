@@ -95,6 +95,7 @@ tasks.register("qualityCheck") {
     )
     dependsOn(
         ":ksp:test",
+        ":workers:testDebugUnitTest",
         ":lint-rules:test",
         ":lint-rules:androidLintTest",
         ":annotations:compileKotlin",

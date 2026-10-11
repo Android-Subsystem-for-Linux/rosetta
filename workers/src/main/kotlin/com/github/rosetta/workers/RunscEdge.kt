@@ -205,39 +205,7 @@ class RunscEdge(
 
     /* —— runsc CLI 语义(与 cmd/runsc 的全局旗标兼容)—— */
 
-    private data class Command(val name: String, val bundle: String, val args: List<String>)
-
-    private fun parseCommand(argv: List<String>): Command {
-        var bundle = ""
-        var index = 1
-        while (index < argv.size && argv[index].startsWith("-")) {
-            when {
-                argv[index] in BUNDLE_FLAGS -> {
-                    index++
-                    require(index < argv.size) { "runsc: --bundle 缺路径" }
-                    bundle = argv[index]
-                }
-
-                argv[index].startsWith("-bundle=") -> bundle = argv[index].removePrefix("-bundle=")
-
-                argv[index].startsWith("--bundle=") ->
-                    bundle =
-                        argv[index].removePrefix("--bundle=")
-
-                else -> {
-                    // Consume the value of other global flags, preserving runsc CLI behavior.
-                    if (index + 1 < argv.size && !argv[index + 1].startsWith("-") &&
-                        !argv[index].contains("=")
-                    ) {
-                        index++
-                    }
-                }
-            }
-            index++
-        }
-        require(index < argv.size) { "runsc: 缺子命令" }
-        return Command(argv[index], bundle, argv.subList(index + 1, argv.size))
-    }
+    internal data class Command(val name: String, val bundle: String, val args: List<String>)
 
     // CLI boundary: report command failures to the caller; VM Errors still propagate.
     @Suppress("TooGenericExceptionCaught")
@@ -332,22 +300,16 @@ class RunscEdge(
         /* --bundle 可在全局位也可在子命令后(upstream 风格)。 */
         var bundlePath = bundle
         val rest = mutableListOf<String>()
-        var j = 0
-        while (j < args.size) {
-            when {
-                args[j] == "-bundle" || args[j] == "--bundle" || args[j] == "-b" -> {
-                    j++
-                    require(j < args.size) { "runsc run: --bundle 缺路径" }
-                    bundlePath = args[j]
-                }
-
-                args[j].startsWith("-bundle=") -> bundlePath = args[j].removePrefix("-bundle=")
-
-                args[j].startsWith("--bundle=") -> bundlePath = args[j].removePrefix("--bundle=")
-
-                else -> rest.add(args[j])
+        var index = 0
+        while (index < args.size) {
+            val found = bundleAt(args, index)
+            if (found != null) {
+                bundlePath = found.first
+                index = found.second
+            } else {
+                rest.add(args[index])
             }
-            j++
+            index++
         }
         require(rest.isNotEmpty()) { "缺容器 ID" }
         require(bundlePath.isNotEmpty()) { "runsc run: 缺 --bundle" }
@@ -552,6 +514,51 @@ class RunscEdge(
 
     companion object {
         private val BUNDLE_FLAGS = setOf("-bundle", "--bundle", "-b")
+        private val SUBCOMMANDS =
+            setOf("run", "exec", "state", "kill", "delete", "list", "workers", "pause", "resume")
+
+        /**
+         * 解析全局旗标与子命令。只解释 `--bundle`,其余全局旗标跳过:没有 `=` 时,
+         * 后一个参数既不是旗标也不是子命令才算它的值,布尔旗标因此不会吞掉子命令。
+         */
+        internal fun parseCommand(argv: List<String>): Command {
+            var bundle = ""
+            var index = 1
+            while (index < argv.size && argv[index].startsWith("-")) {
+                val found = bundleAt(argv, index)
+                if (found != null) {
+                    bundle = found.first
+                    index = found.second
+                } else if (consumesValue(argv, index)) {
+                    index++
+                }
+                index++
+            }
+            require(index < argv.size) { "runsc: 缺子命令" }
+            return Command(argv[index], bundle, argv.subList(index + 1, argv.size))
+        }
+
+        private fun consumesValue(argv: List<String>, index: Int): Boolean {
+            val next = argv.getOrNull(index + 1) ?: return false
+            return !argv[index].contains("=") && !next.startsWith("-") && next !in SUBCOMMANDS
+        }
+
+        /** argv[index] 是 bundle 旗标时返回 (路径, 已消耗的最后一个下标)。 */
+        private fun bundleAt(argv: List<String>, index: Int): Pair<String, Int>? {
+            val flag = argv[index]
+            val inline = BUNDLE_FLAGS.firstOrNull { flag.startsWith("$it=") }
+            return when {
+                inline != null -> flag.removePrefix("$inline=") to index
+
+                flag in BUNDLE_FLAGS -> {
+                    require(index + 1 < argv.size) { "runsc: $flag 缺路径" }
+                    argv[index + 1] to index + 1
+                }
+
+                else -> null
+            }
+        }
+
         private val PUMP_JOIN_TIMEOUT = 2.seconds
         private val TOKEN_METADATA = Metadata.Key.of(
             "x-rosetta-token",

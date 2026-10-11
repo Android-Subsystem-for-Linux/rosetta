@@ -94,6 +94,8 @@ dependencies {
 
     ksp(project(":ksp")) // 处理器(子类 + manifest 生成)
     kapt(libs.auto.service)
+
+    testImplementation(libs.junit)
 }
 
 kotlin {
