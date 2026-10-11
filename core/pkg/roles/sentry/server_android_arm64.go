@@ -110,7 +110,7 @@ func Boot(containerID, cacheRoot, dbFile, specJSON string, session proxy.SentryH
 	if err != nil {
 		return nil, err
 	}
-	metadata, err := filemetadata.Open(dbFile, containerID)
+	metadata, err := filemetadata.Open(dbFile, containerID, resources)
 	if err != nil {
 		_ = host.Stop(context.Background())
 		return nil, err

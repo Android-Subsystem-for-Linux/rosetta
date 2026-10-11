@@ -78,7 +78,7 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 		mounts = append(mounts, GoferMount{FD: int(fd), IsFile: metadataReply.Mounts[index].GetIsFile()})
 	}
 	dbFile := t.TempDir() + "/rosetta.db"
-	metadata, err := filemetadata.Open(dbFile, "boot-c")
+	metadata, err := filemetadata.Open(dbFile, "boot-c", assets.New())
 	if err != nil {
 		t.Fatal(err)
 	}

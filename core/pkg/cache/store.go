@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/LukeXeon/rosetta/core/assets"
+	"github.com/LukeXeon/rosetta/core/pkg/database"
 	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite"
 )
@@ -211,9 +213,10 @@ type Store struct {
 	feeds                          map[*Feed]struct{}
 }
 
-// Open uses the existing rosetta.db with a sentry-owned connection.
-func Open(dbPath, cacheRoot, container string) (*Store, error) {
-	if dbPath == "" || cacheRoot == "" || container == "" {
+// Open uses the existing rosetta.db with a sentry-owned connection. The table
+// definitions come from the shared schema resource.
+func Open(dbPath, cacheRoot, container string, resources assets.Resources) (*Store, error) {
+	if dbPath == "" || cacheRoot == "" || container == "" || resources == nil {
 		return nil, errors.New("cache: missing trusted initialization")
 	}
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0700); err != nil {
@@ -233,16 +236,10 @@ func Open(dbPath, cacheRoot, container string) (*Store, error) {
 	for i := range s.shards {
 		s.shards[i].objects = make(map[Key]*object)
 	}
-	for _, statement := range []string{
-		"CREATE TABLE IF NOT EXISTS native_cache_objects (container_id TEXT NOT NULL, group_key TEXT NOT NULL, object_key TEXT NOT NULL, relative_path TEXT NOT NULL, byte_size INTEGER NOT NULL CHECK(byte_size >= 0), last_access_ms INTEGER NOT NULL, PRIMARY KEY(container_id, group_key, object_key))",
-		"CREATE INDEX IF NOT EXISTS native_cache_objects_lru ON native_cache_objects(container_id, last_access_ms)",
-		"CREATE INDEX IF NOT EXISTS native_cache_objects_global_lru ON native_cache_objects(last_access_ms)",
-	} {
-		if _, err = db.ExecContext(ctx, statement); err != nil {
-			cancel()
-			_ = db.Close()
-			return nil, err
-		}
+	if err = database.Apply(ctx, db, resources); err != nil {
+		cancel()
+		_ = db.Close()
+		return nil, err
 	}
 	if err = s.recover(); err != nil {
 		cancel()

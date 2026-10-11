@@ -56,7 +56,7 @@ func New(containerID, cacheRoot, dbFile string, session proxy.SentryHostProxy, r
 	if resources == nil || containerID == "" || session == nil {
 		return nil, fmt.Errorf("host: container or session missing")
 	}
-	store, err := cache.Open(dbFile, cacheRoot, containerID)
+	store, err := cache.Open(dbFile, cacheRoot, containerID, resources)
 	if err != nil {
 		log.Warningf("sentry: native cache unavailable: %v", err)
 	}

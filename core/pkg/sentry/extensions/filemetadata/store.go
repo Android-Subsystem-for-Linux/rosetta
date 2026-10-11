@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/LukeXeon/rosetta/core/assets"
+	"github.com/LukeXeon/rosetta/core/pkg/database"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	gcontext "gvisor.dev/gvisor/pkg/context"
@@ -95,9 +97,9 @@ type inode struct {
 	lastUse uint64
 }
 
-// Open uses the same empty-install schema as Room. No legacy table is read.
-func Open(dbFile, containerID string) (*Store, error) {
-	if containerID == "" {
+// Open uses the shared rosetta.db schema resource. No legacy table is read.
+func Open(dbFile, containerID string, resources assets.Resources) (*Store, error) {
+	if containerID == "" || resources == nil {
 		return nil, unix.EINVAL
 	}
 	u := url.URL{Scheme: "file", Path: dbFile}
@@ -111,22 +113,9 @@ func Open(dbFile, containerID string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(4)
-	for _, ddl := range []string{
-		`CREATE TABLE IF NOT EXISTS file_inodes (
-		container_id TEXT NOT NULL, host_dev INTEGER NOT NULL, host_ino INTEGER NOT NULL,
-		uid INTEGER NOT NULL, gid INTEGER NOT NULL, mode INTEGER NOT NULL,
-		access_acl BLOB, default_acl BLOB, metadata_ctime_ns INTEGER NOT NULL,
-		revision INTEGER NOT NULL, PRIMARY KEY(container_id,host_dev,host_ino))`,
-		`CREATE TABLE IF NOT EXISTS file_xattrs (
-		container_id TEXT NOT NULL, host_dev INTEGER NOT NULL, host_ino INTEGER NOT NULL,
-		name TEXT NOT NULL, value BLOB NOT NULL, PRIMARY KEY(container_id,host_dev,host_ino,name),
-		FOREIGN KEY(container_id,host_dev,host_ino) REFERENCES
-		file_inodes(container_id,host_dev,host_ino) ON DELETE CASCADE)`,
-	} {
-		if _, err := db.Exec(ddl); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("filemetadata: schema: %w", err)
-		}
+	if err := database.Apply(context.Background(), db, resources); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("filemetadata: %w", err)
 	}
 	s := &Store{db: db, containerID: containerID, userNS: auth.NewRootUserNamespace(), entries: make(map[HostFileID]*inode)}
 	s.healthy.Store(true)

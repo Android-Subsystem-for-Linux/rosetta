@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/LukeXeon/rosetta/core/assets"
 	"io"
 	"os"
 	"path/filepath"
@@ -47,7 +48,7 @@ func TestPendingViewsRetainOriginalFDUntilLastReader(t *testing.T) {
 
 func (f *fixture) open(container string) *Store {
 	f.t.Helper()
-	s, err := Open(f.db, f.root, container)
+	s, err := Open(f.db, f.root, container, assets.New())
 	if err != nil {
 		f.t.Fatal(err)
 	}

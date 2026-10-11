@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/LukeXeon/rosetta/core/assets"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
@@ -30,7 +31,7 @@ func TestIsolationPersistenceAndHostMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	dbFile := filepath.Join(t.TempDir(), "rosetta.db")
-	s, err := Open(dbFile, "container-a")
+	s, err := Open(dbFile, "container-a", assets.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +59,7 @@ func TestIsolationPersistenceAndHostMetadata(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, err = Open(dbFile, "container-a")
+	s, err = Open(dbFile, "container-a", assets.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +72,7 @@ func TestIsolationPersistenceAndHostMetadata(t *testing.T) {
 	if n, err := s.Get(h, "user.private", 100, func(n uint32) []byte { value = make([]byte, n); return value }); err != nil || n != 5 || string(value) != "value" {
 		t.Fatalf("xattr: %q %d %v", value, n, err)
 	}
-	other, err := Open(dbFile, "container-b")
+	other, err := Open(dbFile, "container-b", assets.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +103,7 @@ func TestACLInheritanceChmodAndUnlink(t *testing.T) {
 	}
 	defer func() { _ = dir.Close() }()
 	parent := hostFixture{dir}.source(t)
-	s, err := Open(filepath.Join(t.TempDir(), "rosetta.db"), "acl-container")
+	s, err := Open(filepath.Join(t.TempDir(), "rosetta.db"), "acl-container", assets.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +169,7 @@ func TestConcurrentAliasesAndMaximumXattr(t *testing.T) {
 	}
 	defer func() { _ = file.Close() }()
 	h := hostFixture{file}.source(t)
-	s, err := Open(filepath.Join(t.TempDir(), "rosetta.db"), "concurrent")
+	s, err := Open(filepath.Join(t.TempDir(), "rosetta.db"), "concurrent", assets.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +236,7 @@ func TestSharedViewAndDatabaseFailure(t *testing.T) {
 	}
 	defer func() { _ = file.Close() }()
 	source := hostFixture{file}.source(t)
-	store, err := Open(filepath.Join(t.TempDir(), "rosetta.db"), "failure")
+	store, err := Open(filepath.Join(t.TempDir(), "rosetta.db"), "failure", assets.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +294,7 @@ func TestReadFailureReturnsErrno(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = file.Close() }()
-	store, err := Open(filepath.Join(t.TempDir(), "rosetta.db"), "read-failure")
+	store, err := Open(filepath.Join(t.TempDir(), "rosetta.db"), "read-failure", assets.New())
 	if err != nil {
 		t.Fatal(err)
 	}

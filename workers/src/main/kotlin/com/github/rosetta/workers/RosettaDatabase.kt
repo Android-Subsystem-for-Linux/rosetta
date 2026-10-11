@@ -372,49 +372,10 @@ abstract class RosettaDatabase : RoomDatabase() {
             .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
             .addCallback(object : Callback() {
                 override fun onCreate(connection: SQLiteConnection) {
-                    execute(
-                        connection,
-                        """
-                        CREATE TABLE native_cache_objects (container_id TEXT NOT NULL, group_key TEXT
-                        NOT NULL, object_key TEXT NOT NULL, relative_path TEXT NOT NULL, byte_size
-                        INTEGER NOT NULL CHECK(byte_size >= 0), last_access_ms INTEGER NOT NULL,
-                        PRIMARY KEY(container_id,group_key,object_key))
-                        """,
-                    )
-                    execute(
-                        connection,
-                        """
-                        CREATE INDEX native_cache_objects_lru ON
-                        native_cache_objects(container_id,last_access_ms)
-                        """,
-                    )
-                    execute(
-                        connection,
-                        """
-                        CREATE INDEX native_cache_objects_global_lru ON
-                        native_cache_objects(last_access_ms)
-                        """,
-                    )
-                    execute(
-                        connection,
-                        """
-                        CREATE TABLE file_inodes (container_id TEXT NOT NULL, host_dev INTEGER
-                        NOT NULL, host_ino INTEGER NOT NULL, uid INTEGER NOT NULL, gid INTEGER
-                        NOT NULL, mode INTEGER NOT NULL, access_acl BLOB, default_acl BLOB,
-                        metadata_ctime_ns INTEGER NOT NULL, revision INTEGER NOT NULL,
-                        PRIMARY KEY(container_id,host_dev,host_ino))
-                        """,
-                    )
-                    execute(
-                        connection,
-                        """
-                        CREATE TABLE file_xattrs (container_id TEXT NOT NULL, host_dev INTEGER
-                        NOT NULL, host_ino INTEGER NOT NULL, name TEXT NOT NULL, value BLOB
-                        NOT NULL, PRIMARY KEY(container_id,host_dev,host_ino,name),
-                        FOREIGN KEY(container_id,host_dev,host_ino) REFERENCES
-                        file_inodes(container_id,host_dev,host_ino) ON DELETE CASCADE)
-                        """,
-                    )
+                    // Sentry 写入的表与 Go 端执行同一份 schema 资源,定义只有一处。
+                    val schema = context.applicationContext.assets.open(SHARED_SCHEMA)
+                        .bufferedReader().use { it.readText() }
+                    statements(schema).forEach { execute(connection, it) }
                 }
                 override fun onOpen(connection: SQLiteConnection) {
                     execute(connection, "PRAGMA synchronous=NORMAL")
@@ -422,8 +383,19 @@ abstract class RosettaDatabase : RoomDatabase() {
                 }
             }).build()
 
+        /** 与 core/pkg/database 相同的切分:去掉 "--" 注释行,按分号拆语句。 */
+        internal fun statements(schema: String): List<String> = schema.lineSequence()
+            .filterNot { it.trimStart().startsWith("--") }
+            .joinToString("\n")
+            .split(';')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
         private fun execute(connection: SQLiteConnection, sql: String) {
             connection.prepare(sql).use { it.step() }
         }
+
+        /** core/assets/files 下的同一个文件,打包进 APK assets。 */
+        private const val SHARED_SCHEMA = "schema/shared.sql"
     }
 }

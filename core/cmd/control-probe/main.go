@@ -200,7 +200,7 @@ func (p probe) run(busy bool) error {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(root) }()
-	store, err := cache.Open(filepath.Join(root, "rosetta.db"), root, "probe-container")
+	store, err := cache.Open(filepath.Join(root, "rosetta.db"), root, "probe-container", assets.New())
 	if err != nil {
 		return err
 	}

@@ -47,6 +47,6 @@ SQL 事务内不做真实文件 I/O、Binder 或等待。DB 不可用返回元�
 
 Sentry 统一 store 为每个活 inode 提供有界缓存/负缓存，按 inode 串行变更，不加跨全部文件的大锁。本容器所有宿主挂载共享同一 inode 权限快照；普通读写/mmap 不读 SQL，不做重复解析或属性复制。首次节点加载、显式元数据访问/变更属于冷路径。
 
-Room 建全部目标表；Sentry 使用同一规范 DDL，不读写进程管理领域。扩展关闭后按同一 container_id 重开，可从 DB 恢复 rootfs/bind 的宿主文件元数据；这描述 Store 持久化，不增加 stopped 容器的 start 接口。容器状态按[进程生命周期](../../workers/lifecycle.md)处理；完整删除时，在角色全部死亡后清理容器分区，同名新建使用空分区。独立 tmpfs 的内存节点不入这两张表；没有根上层副本需要关联下层 inode。
+表定义在共享 schema 资源 `schema/shared.sql`,Room 与 Sentry 执行同一文件；Sentry 不读写进程管理领域。扩展关闭后按同一 container_id 重开，可从 DB 恢复 rootfs/bind 的宿主文件元数据；这描述 Store 持久化，不增加 stopped 容器的 start 接口。容器状态按[进程生命周期](../../workers/lifecycle.md)处理；完整删除时，在角色全部死亡后清理容器分区，同名新建使用空分区。独立 tmpfs 的内存节点不入这两张表；没有根上层副本需要关联下层 inode。
 
 首次安装与部署都卸载重装空数据；没有格式编号、双写或兼容模式。inode 生命周期按 Samba/fakeroot 等级，不另加通用 generation/btime 框架；外部绕行变更的已接受边界见 [生命周期](lifecycle.md)。

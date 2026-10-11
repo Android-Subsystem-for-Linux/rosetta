@@ -38,7 +38,7 @@ WorkerDao处理公共生命周期与出生参数快照；容器领域的DAO处�
 
 全部连接使用 [WAL](https://www.sqlite.org/wal.html) / [NORMAL 同步策略](https://www.sqlite.org/pragma.html#pragma_synchronous)；管理与元数据 busy timeout 5s，缓存50ms，缓存锁忙后台延后。SQL 使用 API26 系统 SQLite 支持的语法；Go 自有引擎的缓存/元数据 SQL 独立核对。[系统 SQLite](https://developer.android.com/reference/android/database/sqlite/package-summary)、[Room driver](https://developer.android.com/kotlin/multiplatform/room#select-a-sqlite-driver)
 
-WorkerStore 是直接使用 Room 的具体类，负责出生记录编解码与事务，不为假设的后端替换另拆接口；DAO 由 Room 生成实现。Room 首次创建全部规范表，Go 缓存/元数据遵守同一 DDL；无旧表复制、双写或兼容版本。Room 跨实例失效不通知 Go 写入，生命周期仍由 Binder 驱动，不新增通用数据库通知框架。
+WorkerStore 是直接使用 Room 的具体类，负责出生记录编解码与事务，不为假设的后端替换另拆接口；DAO 由 Room 生成实现。Room 首次创建全部规范表。Sentry 写入的三张表(native_cache_objects、file_inodes、file_xattrs)只在 `core/assets/files/schema/shared.sql` 定义一次:Room 建库回调经 APK assets 执行它,Go 的 `core/pkg/database` 经 Resources 执行同一文件,语句幂等;无旧表复制、双写或兼容版本。Room 跨实例失效不通知 Go 写入，生命周期仍由 Binder 驱动，不新增通用数据库通知框架。
 
 ## Worker 出生记录
 
