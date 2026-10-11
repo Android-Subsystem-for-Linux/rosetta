@@ -261,8 +261,10 @@ func TestSharedViewAndDatabaseFailure(t *testing.T) {
 	if _, err := store.db.Exec("CREATE TRIGGER reject_metadata BEFORE UPDATE ON file_inodes BEGIN SELECT RAISE(FAIL, 'test failure'); END"); err != nil {
 		t.Fatal(err)
 	}
-	if err := first.Apply(ctx, linux.Statx{Mask: linux.STATX_UID, UID: 99}, false); err == nil {
-		t.Fatal("failed transaction accepted")
+	// SQLite 错误会原样到达 guest 的 syscall 返回值;gVisor 只认 errno,
+	// 其他错误类型会让 Sentry panic,所以必须换成 EIO。
+	if err := first.Apply(ctx, linux.Statx{Mask: linux.STATX_UID, UID: 99}, false); !errors.Is(err, unix.EIO) {
+		t.Fatalf("failed transaction: %T %v", err, err)
 	}
 	current, err := alias.View()
 	if err != nil || current.UID != 42 || current.Revision != view.Revision {
@@ -282,5 +284,24 @@ func TestSharedViewAndDatabaseFailure(t *testing.T) {
 		if _, err := alias.View(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestReadFailureReturnsErrno(t *testing.T) {
+	file, err := os.Create(filepath.Join(t.TempDir(), "file"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	store, err := Open(filepath.Join(t.TempDir(), "rosetta.db"), "read-failure")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	if _, err := store.db.Exec("DROP TABLE file_xattrs"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Bind(context.Background(), hostFixture{file}.source(t).Stat, nil); !errors.Is(err, unix.EIO) {
+		t.Fatalf("broken xattr table: %T %v", err, err)
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	gcontext "gvisor.dev/gvisor/pkg/context"
+	gerrors "gvisor.dev/gvisor/pkg/errors"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/gofer"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
@@ -678,6 +679,26 @@ func (s *Store) publish(n *inode, m Metadata) error {
 
 var _ gofer.GuestMetadataProvider = (*Store)(nil)
 
+// errno converts an error for the gofer hooks. Their results become guest
+// syscall returns, and gVisor panics on error types it cannot map to an errno
+// (for example *sqlite.Error or a fmt-wrapped errno). Storage failures fail
+// closed as EIO; they never fall back to host metadata.
+func errno(err error) error {
+	if err == nil {
+		return nil
+	}
+	var host unix.Errno
+	if errors.As(err, &host) {
+		return host
+	}
+	var guest *gerrors.Error
+	if errors.As(err, &guest) {
+		return guest
+	}
+	log.Printf("filemetadata: storage error reported as EIO: %v", err)
+	return unix.EIO
+}
+
 func (s *Store) HostOwner() (auth.KUID, auth.KGID) {
 	return auth.KUID(os.Geteuid()), auth.KGID(os.Getegid())
 }
@@ -685,7 +706,7 @@ func (s *Store) HostOwner() (auth.KUID, auth.KGID) {
 func (s *Store) Bind(ctx gcontext.Context, stat linux.Statx, refresh func(gcontext.Context) (linux.Statx, error)) (gofer.GuestMetadata, error) {
 	id, n, err := s.load(HostFile{Stat: stat})
 	if err != nil {
-		return nil, err
+		return nil, errno(err)
 	}
 	return &handle{store: s, id: id, node: n, stat: stat, refresh: refresh}, nil
 }
@@ -695,7 +716,7 @@ func (s *Store) Created(ctx gcontext.Context, parent gofer.GuestMetadata, stat l
 	if !ok || h.store != s {
 		return unix.EINVAL
 	}
-	return s.created(HostFile{Stat: h.stat}, HostFile{Stat: stat}, mode, uid, gid)
+	return errno(s.created(HostFile{Stat: h.stat}, HostFile{Stat: stat}, mode, uid, gid))
 }
 
 func (s *Store) DiscardCreated(stat linux.Statx) {
@@ -755,7 +776,7 @@ func (h *handle) Apply(ctx gcontext.Context, stat linux.Statx, clearPrivs bool) 
 		return nil
 	}
 	_, err := h.store.Update(h.file(ctx), change)
-	return err
+	return errno(err)
 }
 
 func (h *handle) checkXattr(creds *auth.Credentials, name string, access vfs.AccessTypes) (*gofer.GuestMetadataView, error) {
@@ -786,7 +807,7 @@ func (h *handle) GetXattr(ctx gcontext.Context, creds *auth.Credentials, opts *v
 	var data []byte
 	_, err = h.store.Get(HostFile{Stat: h.stat}, opts.Name, 0, func(n uint32) []byte { data = make([]byte, n); return data })
 	if err != nil {
-		return "", err
+		return "", errno(err)
 	}
 	value := string(data)
 	if opts.Name == linux.XATTR_SECURITY_CAPABILITY {
@@ -824,13 +845,13 @@ func (h *handle) SetXattr(ctx gcontext.Context, creds *auth.Credentials, opts *v
 			return err
 		}
 	}
-	return h.store.Set(h.file(ctx), opts.Name, value, opts.Flags)
+	return errno(h.store.Set(h.file(ctx), opts.Name, value, opts.Flags))
 }
 
 func (h *handle) ListXattr(creds *auth.Credentials, size uint64) ([]string, error) {
 	names, err := h.store.List(HostFile{Stat: h.stat}, 0)
 	if err != nil {
-		return nil, err
+		return nil, errno(err)
 	}
 	kept := names[:0]
 	var length uint64
@@ -863,7 +884,7 @@ func (h *handle) RemoveXattr(ctx gcontext.Context, creds *auth.Credentials, name
 	if _, err := h.checkXattr(creds, name, vfs.MayWrite); err != nil {
 		return err
 	}
-	return h.store.Remove(h.file(ctx), name)
+	return errno(h.store.Remove(h.file(ctx), name))
 }
 
 func (h *handle) SetACL(ctx gcontext.Context, creds *auth.Credentials, kind vfs.ACLType, acl *vfs.PosixACL, clearSGID bool) (*vfs.PosixACL, linux.FileMode, error) {
@@ -906,7 +927,7 @@ func (h *handle) SetACL(ctx gcontext.Context, creds *auth.Credentials, kind vfs.
 	}
 	m, err := h.store.Update(h.file(ctx), change)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, errno(err)
 	}
 	result, err := h.View()
 	if err != nil {
@@ -920,7 +941,7 @@ func (h *handle) SetACL(ctx gcontext.Context, creds *auth.Credentials, kind vfs.
 
 func (h *handle) DropPrivs(ctx gcontext.Context, mode uint32) error {
 	_, err := h.store.Update(h.file(ctx), Update{Mask: MetadataKillPriv | MetadataMode, Metadata: Metadata{Mode: mode & 0o7777}})
-	return err
+	return errno(err)
 }
 
 func (h *handle) Coordinate(write bool) func() {
