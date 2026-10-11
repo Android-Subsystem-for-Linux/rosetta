@@ -59,4 +59,7 @@ OCI bundle 的 rootfs 要放在应用私有目录里(`/data/user/0/com.github.ro
 
 ## 许可证
 
-待定。`third_party/gvisor` 遵循 gVisor 的 Apache License 2.0。
+本仓库以 [GPL-3.0](LICENSE) 发布。
+
+- `third_party/gvisor` 与 `third_party/corrosion` 保留各自的许可证(gVisor 为 Apache-2.0,Corrosion 为 MIT)。
+- `core/pkg/sentry/platform/systrap` 是 gVisor systrap 的副本,文件保留原 Apache-2.0 版权头。Apache-2.0 代码可以并入 GPL-3.0 作品,反之不行。
