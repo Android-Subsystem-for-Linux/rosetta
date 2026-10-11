@@ -1,21 +1,7 @@
 -- rosetta.db 中由 Sentry 写入、由 Supervisor 在容器删除时清理的表。
--- Supervisor(Room 建库回调)与 Sentry(Go 的缓存与文件元数据存储)都执行这份
+-- Supervisor(Room 建库回调)与 Sentry(Go 文件元数据存储)都执行这份
 -- 文件;语句幂等,哪一方先打开数据库都可以。每条语句以行尾分号结束,
 -- 以 "--" 开头的行是注释。
-
-CREATE TABLE IF NOT EXISTS native_cache_objects (
-    container_id TEXT NOT NULL,
-    group_key TEXT NOT NULL,
-    object_key TEXT NOT NULL,
-    relative_path TEXT NOT NULL,
-    byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
-    last_access_ms INTEGER NOT NULL,
-    PRIMARY KEY (container_id, group_key, object_key)
-);
-CREATE INDEX IF NOT EXISTS native_cache_objects_lru
-    ON native_cache_objects (container_id, last_access_ms);
-CREATE INDEX IF NOT EXISTS native_cache_objects_global_lru
-    ON native_cache_objects (last_access_ms);
 
 CREATE TABLE IF NOT EXISTS file_inodes (
     container_id TEXT NOT NULL,

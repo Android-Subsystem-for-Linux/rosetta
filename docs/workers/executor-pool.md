@@ -57,6 +57,6 @@ flowchart LR
 
 [ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 占满启动记录的组件预留，保留真实 active/idle executor，再启动另一容器；验证 idle 死亡后其组件可被新实例使用，原 active 继续运行、暂停/恢复，原池后续仍可借出/归还。预留压力不等同于同时运行组件池上限数量的进程。
 
-容器关闭先封池、阻止新借出/归还，停止 guest、退役所有 idle/active 实例，等待线程/共享区引用退出，最后销毁平台 MemoryFile、关闭缓存并终结sentry。Supervisor 更替保留存活 sentry 的原池；sentry 死亡时回收其全部 executor，不把池迁移到新 sentry。
+容器关闭先封池、阻止新借出/归还，停止 guest、退役所有 idle/active 实例，等待线程/共享区引用退出，最后销毁平台 MemoryFile 并终结 sentry。每个 executor 关闭自己的缓存后台和文件引用，共享磁盘包保留供其他实例复用。Supervisor 更替保留存活 sentry 的原池；sentry 死亡时回收其全部 executor，不把池迁移到新 sentry。
 
 成本是每个容器最多四个空闲进程的 PSS，收益是减少 AMS/ART/原生引导。测首次出生、池命中、unmap/失效、回收阶段，验证同 PC 新代码、旧映射/FD/提示不可用、停止无残留；再复验 wait/sigstop。

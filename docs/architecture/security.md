@@ -16,7 +16,7 @@ flowchart TB
     Exec --> Queue["原systrap"] --> S["gVisor guest syscall"]
 ```
 
-ART与辅助线程不安装新增过滤；Android原有策略保留。同UID共享应用权限，seccomp不提供路径、Binder目标或进程内存隔离；DBT/native被攻破后的App数据、其他Worker及跨容器隔离不作保证。[Android应用沙箱](https://source.android.com/docs/security/app-sandbox)、[seccomp边界](https://www.kernel.org/doc/html/latest/userspace-api/seccomp_filter.html)
+ART与辅助线程不安装新增过滤；缓存后台以普通应用 UID 直接读写 App 共享缓存文件。兼容结果可跨容器复用；源码与编译条件用于正确性匹配，不构成容器间的安全凭证。Android原有策略保留。同UID共享应用权限，seccomp不提供路径、Binder目标或进程内存隔离；DBT/native被攻破后的App数据、其他Worker及跨容器隔离不作保证。[Android应用沙箱](https://source.android.com/docs/security/app-sandbox)、[seccomp边界](https://www.kernel.org/doc/html/latest/userspace-api/seccomp_filter.html)
 
 guest SVC仍由DBT交给gVisor，guest exec/fork/文件/网络功能不使用执行线程的同名宿主调用。不增加逐访存指针校验、代理线程、内核通知或新的syscall虚拟化协议。
 

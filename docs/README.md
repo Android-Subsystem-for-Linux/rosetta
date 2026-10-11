@@ -49,8 +49,8 @@
 | [Kotlin ↔ Go 参数](ipc/native-bindings.md) | 直接类型、批量 Protobuf 与 FD |
 | [Executor 引导](ipc/executor-bootstrap.md) | 引导配置与就绪结果 |
 | [Binder 接口](ipc/binder.md) | AIDL 方法与类型 |
-| [ExecutorControl](ipc/executor-control.md) | Tgkill、CachesUpdated、FilesUpdated |
-| [映射文件](ipc/mapping-files.md) · [同步边界](ipc/replication.md) | 映射 FD 的交付、复用与回收 |
+| [ExecutorControl](ipc/executor-control.md) | Tgkill、FilesUpdated |
+| [映射文件](ipc/mapping-files.md) | 映射 FD 的交付、复用与回收 |
 
 ## 运行时与存储
 
@@ -59,7 +59,7 @@
 | [内核装配](runtime/kernel-capabilities.md) | root mount、虚拟 cgroup/NIC、PTY |
 | [内存文件](runtime/memory.md) | 直接 memfd |
 | [数据库](storage/database.md) | rosetta.db 的表所有权与 Worker 出生记录 |
-| [DBT 缓存](storage/cache/protocol.md) | [D-Bus 参数](storage/cache/protocol.md) · [账本同步](storage/cache/ledger.md) · [内容与回收](storage/cache/storage.md) · [FD 生命周期](storage/cache/fd.md) |
+| [DBT 共享缓存](storage/cache/architecture.md) | [目录与包格式](storage/cache/storage.md) · [并发与回收](storage/cache/concurrency.md) · [实施范围](storage/cache/implementation.md) |
 | [文件元数据](storage/metadata/overview.md) | [身份与权限](storage/metadata/overview.md) · [表结构](storage/metadata/storage.md) · [inode 生命周期](storage/metadata/lifecycle.md) · [树外扩展钩子](storage/metadata/extension.md) |
 | [静态资源](resources/assets.md) | APK assets / embed 与只读 guest 挂载 |
 

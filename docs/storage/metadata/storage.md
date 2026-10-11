@@ -9,7 +9,6 @@
 ```mermaid
 flowchart TB
     DB[("rosetta.db / WAL")] --> Management["管理表：Room"]
-    DB --> Cache["native_cache_objects：sentry"]
     DB --> Meta["file_inodes：sentry"]
     Meta --> Attr["file_xattrs：sentry<br/>外键到同一节点"]
     S["每个容器的 Sentry<br/>树外 filemetadata.Store"] --> Meta

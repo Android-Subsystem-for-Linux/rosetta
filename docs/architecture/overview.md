@@ -32,15 +32,17 @@ flowchart TB
     end
     S <-->|"上游 LISAFS"| G
     S <-->|"上游 systrap 共享内存 + D-Bus"| E
-    S --> DB[("rosetta.db<br/>DBT 缓存 / 文件元数据")]
+    Supervisor --> DB[("rosetta.db<br/>进程 / 容器 / 文件元数据")]
+    S --> DB
+    E --> Cache["a64shim 直接管理<br/>App 共享缓存文件"]
 ```
 
 | 角色 | 职责 |
 |---|---|
 | Supervisor | 容器编排、Worker 出生与回收、runsc 接入;唯一的前台服务 |
-| sentry | 一个容器的 gVisor Kernel;持有 DBT 缓存、文件元数据扩展和地址空间池 |
+| sentry | 一个容器的 gVisor Kernel;持有文件元数据扩展和地址空间池 |
 | gofer | sentry 的文件服务,与 sentry 一对一 |
-| executor | 一个 guest 地址空间(对应上游 systrap 的一个 stub 进程);guest 线程在它的原生线程间迁移 |
+| executor | 一个 guest 地址空间(对应上游 systrap 的一个 stub 进程);guest 线程在它的原生线程间迁移；a64shim 后台直接读写 App 共享缓存文件 |
 | 空闲 stub | 暂时没有 guest 使用者的 executor,留在所属 sentry 的池里复用,最多 4 个 |
 
 新角色(例如以后的 GPU)实现 `Role` 和带 `@AutoService(RoleFactory::class)` 的 Factory 即可接入,不需要中央登记。见 [角色与 Factory](../workers/roles.md)。
@@ -87,7 +89,7 @@ guest 的 syscall、缺页和信号全部交回 Sentry 处理,executor 只负责
 |---|---|---|
 | CLI ↔ Supervisor | gRPC 双向流 | [runsc gRPC](../ipc/runsc-grpc.md) |
 | Kotlin ↔ Go | gomobile;集合类数据用同源 Protobuf 批量传递 | [参数与 FD](../ipc/native-bindings.md) |
-| Kotlin ↔ Rust | UniFFI;引导消息是同源 Protobuf | [Executor 引导](../ipc/executor-bootstrap.md) |
+| Kotlin ↔ Rust | UniFFI;引导消息是同源 Protobuf，Context.dataDir 直接传字符串 | [Executor 引导](../ipc/executor-bootstrap.md) |
 | 进程之间 | Binder 传代理和 FD,不传原生堆指针 | [Binder 接口](../ipc/binder.md) |
 | sentry ↔ executor | 上游 systrap 共享内存与 futex;差异部分走 D-Bus | [ExecutorControl](../ipc/executor-control.md)、[映射文件](../ipc/mapping-files.md) |
 
@@ -98,9 +100,9 @@ Protobuf schema 只在顶层 `proto/` 定义一次,Go、JVM、Rust 都从它生�
 | 领域 | 文档 |
 |---|---|
 | Worker | [角色与 Factory](../workers/roles.md) · [管理与身份](../workers/management.md) · [生命周期](../workers/lifecycle.md) · [空闲 stub](../workers/executor-pool.md) |
-| 内存 | [直接 memfd](../runtime/memory.md) · [缓存 FD](../storage/cache/fd.md) |
+| 内存 | [动态 memfd、JIT arena 与缓存文件](../runtime/memory.md) |
 | 内核装配 | [root mount、虚拟 cgroup/NIC、PTY](../runtime/kernel-capabilities.md) |
-| DBT 缓存 | [D-Bus 参数](../storage/cache/protocol.md) · [账本同步](../storage/cache/ledger.md) · [内容与回收](../storage/cache/storage.md) |
+| DBT 缓存 | [共享文件架构](../storage/cache/architecture.md) · [目录与包格式](../storage/cache/storage.md) · [并发与回收](../storage/cache/concurrency.md) |
 | 文件元数据 | [模型](../storage/metadata/overview.md) · [表结构](../storage/metadata/storage.md) · [inode 生命周期](../storage/metadata/lifecycle.md) · [树外扩展钩子](../storage/metadata/extension.md) |
 | 资源 | [APK assets / embed 与只读 guest 挂载](../resources/assets.md) |
 | 数据库 | [Room 与表所有权](../storage/database.md) |

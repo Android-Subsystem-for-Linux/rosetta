@@ -22,8 +22,7 @@ flowchart TB
 
 | 参数 | Go 类型 / Kotlin 类型 | 含义 |
 |---|---|---|
-| containerID | string / String | 容器与缓存分区身份 |
-| cacheRoot | string / String | 既有缓存根路径 |
+| containerID | string / String | 容器与文件虚拟元数据分区身份 |
 | dbFile | string / String | 既有共享数据库路径 |
 | specJSON | string / String | 原始 OCI 配置；保留 JSON |
 | session | proxy.SentryHostProxy / 生成接口 | 本容器宿主回调对象 |

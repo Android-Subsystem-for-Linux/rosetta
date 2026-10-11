@@ -15,15 +15,12 @@ import (
 	"sync/atomic"
 
 	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
-	"github.com/LukeXeon/rosetta/core/assets"
-	"github.com/LukeXeon/rosetta/core/pkg/cache"
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/control"
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/files"
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/proxy"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 	"gvisor.dev/gvisor/pkg/abi/linux"
-	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/memutil"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
@@ -43,8 +40,6 @@ func NativeThreadPoolSize() int {
 }
 
 type Host struct {
-	cache         *cache.Store
-	resources     assets.Resources
 	descriptorIDs atomic.Uint64
 
 	mu      sync.Mutex
@@ -52,15 +47,11 @@ type Host struct {
 	limit   uint64
 }
 
-func New(containerID, cacheRoot, dbFile string, session proxy.SentryHostProxy, resources assets.Resources) (*Host, error) {
-	if resources == nil || containerID == "" || session == nil {
-		return nil, fmt.Errorf("host: container or session missing")
+func New(session proxy.SentryHostProxy) (*Host, error) {
+	if session == nil {
+		return nil, fmt.Errorf("host: session missing")
 	}
-	store, err := cache.Open(dbFile, cacheRoot, containerID, resources)
-	if err != nil {
-		log.Warningf("sentry: native cache unavailable: %v", err)
-	}
-	return &Host{session: session, cache: store, resources: resources}, nil
+	return &Host{session: session}, nil
 }
 
 func (h *Host) NewMemoryFile(name string) (*pgalloc.MemoryFile, error) {
@@ -87,13 +78,6 @@ func (h *Host) sessionSnapshot() proxy.SentryHostProxy {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.session
-}
-
-func (h *Host) Stop(ctx context.Context) error {
-	if h.cache != nil {
-		return h.cache.Close()
-	}
-	return nil
 }
 
 // LogicalCapacity 在首个实际地址空间建立后确定,后续 fork 沿用。
@@ -176,7 +160,7 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 		_ = space.Detach()
 		return nil, fmt.Errorf("host: 新 executor 的逻辑容量 %d 小于已承诺上限 %d", capacity, limit)
 	}
-	client := &control.Client{Cache: h.cache, Resources: h.resources}
+	client := &control.Client{}
 	fd := clientFD
 	clientFD = -1 // OpenFD 无论成功失败都接管所有权。
 	if err := client.OpenFD(fd); err != nil {

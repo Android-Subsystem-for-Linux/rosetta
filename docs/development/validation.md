@@ -14,7 +14,7 @@
 | 结果 | 与上一次冻结的通过集合逐项比较,零回退;历史下限为 229 项通过。`tests/upstream/compare.py` 按 `tests/upstream/reference/pass-sets.json` 自动检查 |
 | 绑定 | `freeze.json` 记录 APK、测试 APK、runsc、ELF 指纹、dexopt 状态与设备环境 |
 
-最近一次完整运行(2026-10-11,API 36 模拟器,debug APK):256 个目标通过 250 个。失败的 6 个中,5 个与上一轮相同(bind_external、host_pty、iouring、mmap、socket_netlink_netfilter,均为环境或宿主权限限制);connect_external 的 `Echo/3` 一次 ECONNREFUSED,单独重跑通过,属于夹具时序不稳定。
+最近一次完整验收(API 36 模拟器,debug APK `ba408d94eb29`):256 个目标通过 251 个,历史 231/240/250 通过集合均零回退,零超时、零缺失子项。剩余 5 项为 bind_external/host_pty 的真实宿主权限拒绝、保持关闭的 io_uring/nftables,以及尚不支持的 48TiB MapFixed64。
 
 先复验失败目标,再跑完整 baseline。不能用加大超时、减少子项、跳过检查或另一轮的单跑成绩掩盖失败。运行方法与陷阱见 [上游测试接入](upstream-tests.md) 和 `tests/upstream/README.md`。
 
@@ -33,7 +33,7 @@
 | 协程 / Room | `lifecycleScope` 为根;WorkerManager 共用父 Job;锁内没有 Binder、I/O 或等待 |
 | memfd | 跨 Worker 共享映射的写回、扩缩、futex、fork 与回收;创建失败直接报错 |
 | seccomp | 选定策略安装成功后才发布 TID;复用不叠加;ART/Binder 与辅助线程不安装;实际规则与拒绝行为记录在报告里 |
-| DBT 缓存 | 同修订全量共享、稀疏增量、迟到确认;sealed memfd 的 Load 返回原 FD 与长度;64 轮后 FD 数不增长 |
+| DBT 缓存 | 跨进程/容器兼容复用、不同源码/编译条件不误命中、装载地址重定位；唯一临时文件与 rename、SIGKILL/短读/坏包/ENOSPC、读期间 unlink、code_cache 被清除；近似预算与残留整理；重复读写后 FD 数不增长 |
 | 映射 FD | 同数字 RO→RW、同 inode 不同权限、DBT 别名、失败的 mmap、`MAP_FIXED` 与部分 unmap、闲置淘汰后重新交付 |
 | DBT / systrap | 完整 GPR/Q/NZCV/FPCR/TLS 与故障 PC;ART/Go/信号共存;独占语义、W^X、I-cache、自修改代码、迁移、中断与回收;共享 ABI 与映射顺序保持上游 |
 | 宿主兼容 | statx/membarrier/零 flags I/O 回退在 API 26 与 36 的实际路径;TTY 保留真实错误 |

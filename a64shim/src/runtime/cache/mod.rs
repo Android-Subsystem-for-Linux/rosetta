@@ -1,11 +1,10 @@
-//! 不可变的多块缓存包与执行进程的后台缓存线程。执行线程从不等待 RPC、
-//! 磁盘、解码或预备索引的写者;拿不到即按 miss 本地编译。
+//! 不可变的多块缓存包与执行进程的后台缓存线程。执行线程从不等待
+//! 文件 I/O、解码或预备索引的写者;拿不到即按 miss 本地编译。
 #![forbid(unsafe_code)]
 
 use super::sys;
 
 mod bundle;
-mod ledger;
 mod prepared;
 #[cfg(test)]
 mod tests;
@@ -15,7 +14,6 @@ use crate::{
     translate::{Emission, EntryContract},
 };
 use bundle::{Bundle, Record};
-pub use ledger::{Ledger, LedgerError};
 use prepared::{Prepared, State};
 #[cfg(feature = "probe")]
 use std::sync::atomic::AtomicU64;
@@ -35,19 +33,14 @@ const MAX_RECORDS: usize = 64;
 const PREPARED_BYTES: usize = 32 << 20;
 const PREPARED_RECORDS: usize = 4096;
 const MIN_SOURCE_WORDS: usize = 16;
-const CALL_TIMEOUT: Duration = Duration::from_millis(100);
-const PATH: &str = "/com/github/rosetta/Sentry/Cache";
-const INTERFACE: &str = "com.github.rosetta.Cache";
 
 enum Command {
     RequestGroup(String),
     Store(String, Arc<Emission>, usize),
-    Updated,
     Stop,
 }
 
 pub struct CacheRuntime {
-    ledger: Arc<Ledger>,
     prefix: String,
     state: Arc<Mutex<State>>,
     sender: mpsc::SyncSender<Command>,
@@ -59,59 +52,28 @@ pub struct CacheRuntime {
 }
 impl CacheRuntime {
     pub fn start(
-        control: Arc<super::control::ControlRuntime>,
+        data_dir: std::path::PathBuf,
         capacity: u64,
         hwcap1: u64,
         hwcap2: u64,
     ) -> std::io::Result<Self> {
-        Self::spawn(control.ledger(), capacity, hwcap1, hwcap2, move |stop| {
-            loop {
-                if stop.load(Ordering::Acquire) {
-                    return None;
-                }
-                match control.connection() {
-                    Some(Ok(connection)) => return Some(connection),
-                    Some(Err(_)) => return None,
-                    None => std::thread::sleep(Duration::from_millis(4)),
-                }
-            }
-        })
-    }
-    #[cfg(feature = "probe")]
-    pub fn connected(
-        connection: zbus::Connection,
-        capacity: u64,
-        hwcap1: u64,
-        hwcap2: u64,
-    ) -> std::io::Result<Self> {
-        Self::spawn(
-            super::control::ControlServer::ledger_on(&connection)?,
-            capacity,
-            hwcap1,
-            hwcap2,
-            move |_| Some(connection),
-        )
-    }
-    fn spawn(
-        ledger: Arc<Ledger>,
-        capacity: u64,
-        hwcap1: u64,
-        hwcap2: u64,
-        connect: impl FnOnce(&AtomicBool) -> Option<zbus::Connection> + Send + 'static,
-    ) -> std::io::Result<Self> {
+        if !data_dir.is_absolute() || data_dir.as_os_str().as_encoded_bytes().contains(&0) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "cache dataDir must be an absolute path without NUL",
+            ));
+        }
         let state = Arc::new(Mutex::new(State {
             records: BTreeMap::new(),
             requested: HashMap::new(),
-            loaded: HashSet::new(),
+            loaded: HashMap::new(),
+            loaded_count: 0,
             bytes: 0,
             count: 0,
             clock: 0,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::sync_channel(PREPARED_RECORDS);
-        *ledger.wake.lock().expect("cache directory wake") = Some(sender.clone());
-        let directory = Arc::clone(&ledger);
-        ledger.resync.store(true, Ordering::Release);
         let queued = Arc::new(AtomicUsize::new(0));
         let pending = Arc::clone(&queued);
         let shared = Arc::clone(&state);
@@ -119,14 +81,15 @@ impl CacheRuntime {
         let join = std::thread::Builder::new()
             .name("a64-cache".into())
             .spawn(move || {
-                if let Some(connection) = connect(&stopping) {
-                    futures_lite::future::block_on(Self::run(
-                        connection, directory, shared, stopping, pending, receiver,
-                    ));
-                }
+                Self::run(
+                    sys::CacheStorage::new(data_dir, MAX_BYTES),
+                    shared,
+                    stopping,
+                    pending,
+                    receiver,
+                );
             })?;
         Ok(Self {
-            ledger,
             prefix: format!(
                 "{}:{capacity:x}:{hwcap1:x}:{hwcap2:x}",
                 env!("A64_COMPILER_FINGERPRINT")
@@ -273,6 +236,54 @@ impl CacheRuntime {
         self.imports.load(Ordering::Relaxed)
     }
 
+    #[cfg(feature = "probe")]
+    pub fn probe_store(
+        data_dir: std::path::PathBuf,
+        group: &str,
+        tag: u16,
+        pause: Option<&str>,
+    ) -> std::io::Result<()> {
+        use crate::{arena::table::Geometry, translate::block};
+        let mut words = vec![0xd503201f; 32];
+        words.extend([0xd2800000 | (u32::from(tag) << 5), 0xd4000001]);
+        let emission = block::compile(
+            GuestPc(0),
+            &words,
+            EntryContract::canonical(None),
+            Geometry::for_capacity(1 << 40).expect("probe geometry"),
+        )
+        .map_err(|error| std::io::Error::other(format!("probe translation: {error:?}")))?;
+        let bytes = Bundle {
+            records: vec![Record {
+                offset: 0,
+                emission,
+            }],
+        }
+        .encode()
+        .map_err(std::io::Error::other)?;
+        sys::CacheStorage::new(data_dir, MAX_BYTES).probe_publication(group, &bytes, pause)
+    }
+
+    #[cfg(any(test, feature = "probe"))]
+    pub fn probe_persisted(data_dir: &std::path::Path, group: &str) -> usize {
+        let mut storage = sys::CacheStorage::new(data_dir.to_owned(), MAX_BYTES);
+        let mut count = 0;
+        storage.load_group(
+            group,
+            &AtomicBool::new(false),
+            |_| false,
+            |_, bytes| {
+                if Bundle::decode(bytes).is_ok() {
+                    count += 1;
+                    true
+                } else {
+                    false
+                }
+            },
+        );
+        count
+    }
+
     /// 仅供 release 诊断调用,测量与产品相同的编解码和候选路径。
     #[cfg(feature = "probe")]
     pub fn probe_costs(words: &[u32], rounds: usize) -> (u64, u64, u64, usize, usize) {
@@ -294,7 +305,8 @@ impl CacheRuntime {
         let state = Arc::new(Mutex::new(State {
             records: BTreeMap::new(),
             requested: HashMap::new(),
-            loaded: HashSet::new(),
+            loaded: HashMap::new(),
+            loaded_count: 0,
             bytes: 0,
             count: 0,
             clock: 0,
@@ -305,7 +317,6 @@ impl CacheRuntime {
             .insert("cost", bundle.records[0].clone());
         let (sender, _receiver) = mpsc::sync_channel(1);
         let cache = Self {
-            ledger: Arc::new(Ledger::default()),
             prefix: String::new(),
             state,
             sender,
@@ -345,189 +356,51 @@ impl CacheRuntime {
         )
     }
 
-    async fn call<B: serde::Serialize + zbus::zvariant::DynamicType>(
-        connection: &zbus::Connection,
-        stop: &AtomicBool,
-        name: &str,
-        body: &B,
-    ) -> zbus::Result<zbus::Message> {
-        Self::call_with_timeout(connection, stop, name, body, CALL_TIMEOUT).await
-    }
-    async fn call_with_timeout<B: serde::Serialize + zbus::zvariant::DynamicType>(
-        connection: &zbus::Connection,
-        stop: &AtomicBool,
-        name: &str,
-        body: &B,
-        timeout: Duration,
-    ) -> zbus::Result<zbus::Message> {
-        if stop.load(Ordering::Acquire) {
-            return Err(zbus::Error::Failure("cache request cancelled".into()));
-        }
-        futures_lite::future::race(
-            connection.call_method(None::<&str>, PATH, Some(INTERFACE), name, body),
-            async {
-                let start = Instant::now();
-                loop {
-                    async_io::Timer::after(Duration::from_millis(4)).await;
-                    if stop.load(Ordering::Acquire) {
-                        return Err(zbus::Error::Failure("cache request cancelled".into()));
-                    }
-                    if start.elapsed() >= timeout {
-                        return Err(zbus::Error::Failure(
-                            "cache request deadline exceeded".into(),
-                        ));
-                    }
-                }
-            },
-        )
-        .await
-    }
-    async fn synchronize(connection: &zbus::Connection, ledger: &Ledger, stop: &AtomicBool) {
-        ledger.directory.lock().expect("cache directory").ready = false;
-        let Ok(reply) =
-            Self::call_with_timeout(connection, stop, "Ledger", &(), Duration::from_secs(5)).await
-        else {
-            return;
-        };
-        type Reply = (u64, bool, Vec<(String, String, u64)>);
-        if let Ok((revision, available, entries)) = reply.body().deserialize::<Reply>() {
-            ledger.install(revision, available, entries);
-        }
-    }
-    async fn load(
-        connection: &zbus::Connection,
-        ledger: &Ledger,
+    fn load(
+        storage: &mut sys::CacheStorage,
         state: &Mutex<State>,
         stop: &AtomicBool,
-        groups: Vec<String>,
+        groups: HashSet<String>,
     ) {
-        let queries = ledger.queries(&groups, &state.lock().expect("prepared cache").loaded);
-        let mut batch = Vec::new();
-        let mut bytes = 0;
-        for (group, key, length) in queries {
-            if batch.len() == MAX_RECORDS || bytes + length > MAX_BYTES as u64 {
-                Self::load_batch(connection, state, stop, &batch).await;
-                batch.clear();
-                bytes = 0;
-            }
-            bytes += length;
-            batch.push((group, key));
-        }
-        Self::load_batch(connection, state, stop, &batch).await;
-    }
-    async fn load_batch(
-        connection: &zbus::Connection,
-        state: &Mutex<State>,
-        stop: &AtomicBool,
-        queries: &[(String, String)],
-    ) {
-        if queries.is_empty() {
-            return;
-        }
-        let Ok(reply) = Self::call(connection, stop, "Load", &(queries,)).await else {
-            return;
-        };
-        type Reply = (
-            Vec<(u8, u32)>,
-            Vec<(u32, String, String, u32, u64, u64)>,
-            Vec<zbus::zvariant::OwnedFd>,
-        );
-        let Ok((results, entries, fds)) = reply.body().deserialize::<Reply>() else {
-            return;
-        };
-        let files: Vec<std::os::fd::OwnedFd> = fds.into_iter().map(Into::into).collect();
-        if results.len() != queries.len()
-            || entries.len() > MAX_RECORDS
-            || files.len() > MAX_RECORDS
-        {
-            return;
-        }
-        let mut remove = Vec::new();
-        let mut total = 0;
-        for (query, group, key, index, offset, length) in entries {
+        for group in groups {
             if stop.load(Ordering::Acquire) {
                 return;
             }
-            if queries.get(query as usize) != Some(&(group.clone(), key.clone()))
-                || results.get(query as usize) != Some(&(0, 1))
-                || length > MAX_BYTES as u64
-                || total + length > MAX_BYTES as u64
-            {
-                continue;
-            }
-            let Some(file) = files.get(index as usize) else {
-                continue;
-            };
-            total += length;
-            let mut bytes = vec![0u8; length as usize];
-            let valid = sys::file_bytes(file, offset, &mut bytes)
-                .is_ok_and(|count| count == bytes.len())
-                && format!("{:032x}", xxhash_rust::xxh3::xxh3_128(&bytes)) == key;
-            match if valid {
-                Bundle::decode(&bytes)
-            } else {
-                Err("invalid cache content")
-            } {
-                Ok(bundle) => {
+            storage.load_group(
+                &group,
+                stop,
+                |key| state.lock().expect("prepared cache").is_loaded(&group, key),
+                |key, bytes| {
+                    let Ok(bundle) = Bundle::decode(bytes) else {
+                        return false;
+                    };
                     let mut state = state.lock().expect("prepared cache");
                     for record in bundle.records {
                         state.insert(&group, record);
                     }
-                    state.mark_loaded(group, key);
-                }
-                Err(_) => remove.push((group, key)),
-            }
-        }
-        if !remove.is_empty() {
-            let _ = Self::call(connection, stop, "Remove", &(remove,)).await;
+                    state.mark_loaded(group.clone(), key);
+                    true
+                },
+            );
         }
     }
-    async fn store_batch(
-        connection: &zbus::Connection,
-        state: &Mutex<State>,
-        stop: &AtomicBool,
-        entries: &[(String, String, u64, u64)],
-        bytes: &[u8],
-    ) {
-        if entries.is_empty() {
-            return;
-        }
-        let Ok(file) = sys::cache_payload(bytes) else {
-            return;
-        };
-        if let Ok(reply) = Self::call(
-            connection,
-            stop,
-            "Store",
-            &(entries, zbus::zvariant::Fd::from(&file)),
-        )
-        .await
-            && let Ok(statuses) = reply.body().deserialize::<Vec<u8>>()
-        {
-            let mut state = state.lock().expect("prepared cache");
-            for ((group, key, _, _), status) in entries.iter().zip(statuses) {
-                if status == 0 || status == 1 {
-                    state.mark_loaded(group.clone(), key.clone());
-                }
-            }
-        }
-    }
-    async fn store_records(
-        connection: &zbus::Connection,
+    fn store_records(
+        storage: &mut sys::CacheStorage,
         state: &Mutex<State>,
         stop: &AtomicBool,
         records: BTreeMap<String, Vec<Record>>,
     ) {
-        let mut entries = Vec::new();
-        let mut payload = Vec::new();
         for (group, records) in records {
             let mut chunks = vec![records];
             while let Some(records) = chunks.pop() {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
                 let bundle = Bundle { records };
                 let Ok(bytes) = bundle.encode() else {
                     continue;
                 };
-                if bytes.len() > MAX_BYTES {
+                if bytes.len() > MAX_BYTES || bundle.records.len() > MAX_RECORDS {
                     if bundle.records.len() > 1 {
                         let mut left = bundle.records;
                         let right = left.split_off(left.len() / 2);
@@ -536,21 +409,18 @@ impl CacheRuntime {
                     }
                     continue;
                 }
-                if payload.len() + bytes.len() > MAX_BYTES || entries.len() == MAX_RECORDS {
-                    Self::store_batch(connection, state, stop, &entries, &payload).await;
-                    entries.clear();
-                    payload.clear();
+                match storage.store_batch(&group, &bytes) {
+                    Ok(key) => state
+                        .lock()
+                        .expect("prepared cache")
+                        .mark_loaded(group.clone(), key),
+                    Err(error) => log::debug!("cache publication skipped: {error}"),
                 }
-                let key = format!("{:032x}", xxhash_rust::xxh3::xxh3_128(&bytes));
-                entries.push((group.clone(), key, payload.len() as u64, bytes.len() as u64));
-                payload.extend_from_slice(&bytes);
             }
         }
-        Self::store_batch(connection, state, stop, &entries, &payload).await;
     }
-    async fn run(
-        connection: zbus::Connection,
-        ledger: Arc<Ledger>,
+    fn run(
+        mut storage: sys::CacheStorage,
         state: Arc<Mutex<State>>,
         stop: Arc<AtomicBool>,
         queued: Arc<AtomicUsize>,
@@ -558,20 +428,8 @@ impl CacheRuntime {
     ) {
         let mut pending = None;
         while !stop.load(Ordering::Acquire) {
-            if ledger.resync.load(Ordering::Acquire) {
-                Self::synchronize(&connection, &ledger, &stop).await;
-            }
-            let refresh = ledger.dirty.swap(false, Ordering::AcqRel);
-            let first = if refresh {
-                Ok(Command::Updated)
-            } else if let Some(command) = pending.take() {
+            let first = if let Some(command) = pending.take() {
                 Ok(command)
-            } else if ledger.resync.load(Ordering::Acquire) {
-                match receiver.recv_timeout(Duration::from_millis(100)) {
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                    Ok(command) => Ok(command),
-                }
             } else {
                 receiver.recv()
             };
@@ -583,7 +441,7 @@ impl CacheRuntime {
                 Command::Store(_, _, bytes) => *bytes,
                 _ => 0,
             };
-            let urgent = matches!(&first, Command::RequestGroup(_) | Command::Updated);
+            let urgent = matches!(&first, Command::RequestGroup(_));
             let mut commands = vec![first];
             let deadline = Instant::now() + Duration::from_millis(4);
             while commands.len() < MAX_RECORDS {
@@ -617,16 +475,6 @@ impl CacheRuntime {
             for command in commands {
                 match command {
                     Command::Stop => return,
-                    Command::Updated => {
-                        groups.extend(
-                            state
-                                .lock()
-                                .expect("prepared cache")
-                                .requested
-                                .keys()
-                                .cloned(),
-                        );
-                    }
                     Command::RequestGroup(group) => {
                         groups.insert(group);
                     }
@@ -646,19 +494,15 @@ impl CacheRuntime {
                     }
                 }
             }
-            Self::load(
-                &connection,
-                &ledger,
-                &state,
-                &stop,
-                groups.into_iter().collect(),
-            )
-            .await;
-            Self::store_records(&connection, &state, &stop, records).await;
+            Self::load(&mut storage, &state, &stop, groups);
+            Self::store_records(&mut storage, &state, &stop, records);
+            storage.finish_batch();
+            if !stop.load(Ordering::Acquire) {
+                storage.maintain(|bytes| Bundle::decode(bytes).is_ok());
+            }
         }
     }
     pub fn stop(&self) {
-        *self.ledger.wake.lock().expect("cache directory wake") = None;
         let mut join = self.join.lock().expect("cache thread");
         self.stop.store(true, Ordering::Release);
         let _ = self.sender.try_send(Command::Stop);

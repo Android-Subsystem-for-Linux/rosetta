@@ -139,7 +139,7 @@ class ProcessDatabaseTest {
                 )
                 database.sentries().insert(RosettaDatabase.SentryRow(owner, "test"))
             }
-            seedCache(context)
+            seedFileMetadata(context)
             assertEquals(false, database.enterDeviceBoot(10))
             assertNotNull(database.workers().get(owner))
             assertEquals(true, database.enterDeviceBoot(11))
@@ -152,7 +152,7 @@ class ProcessDatabaseTest {
                 null,
                 SQLiteDatabase.OPEN_READONLY,
             ).use {
-                it.rawQuery("SELECT COUNT(*) FROM native_cache_objects", null).use { cursor ->
+                it.rawQuery("SELECT COUNT(*) FROM file_inodes", null).use { cursor ->
                     assertTrue(cursor.moveToFirst())
                     assertEquals(1, cursor.getInt(0))
                 }
@@ -168,14 +168,16 @@ class ProcessDatabaseTest {
         }
     }
 
-    private fun seedCache(context: Context) {
+    private fun seedFileMetadata(context: Context) {
         SQLiteDatabase.openDatabase(
             context.getDatabasePath("rosetta.db").path,
             null,
             SQLiteDatabase.OPEN_READWRITE,
         ).use {
             it.execSQL(
-                "INSERT INTO native_cache_objects VALUES ('test','group','key','content',1,0)",
+                "INSERT INTO file_inodes " +
+                    "(container_id,host_dev,host_ino,uid,gid,mode,metadata_ctime_ns,revision) " +
+                    "VALUES ('test',1,2,0,0,420,0,1)",
             )
         }
     }

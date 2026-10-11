@@ -40,7 +40,7 @@ sequenceDiagram
     C->>C: 恢复完成后打开就绪门
 ```
 
-认养只接回仍存活的原实例；绑定不使用 AUTO_CREATE，不重复 initialize/attach，不把 AMS 重建当原实例。STARTING 的不完整引导回收后新建；READY 只有原角色资源和所有者仍存在时才可认养。Sentry 的原池与 D-Bus 保留，不重建账本同步连接。
+认养只接回仍存活的原实例；绑定不使用 AUTO_CREATE，不重复 initialize/attach，不把 AMS 重建当原实例。STARTING 的不完整引导回收后新建；READY 只有原角色资源和所有者仍存在时才可认养。Sentry 的原池与控制 D-Bus 保留；executor 的缓存后台继续使用 App 共享文件目录。
 
 instanceToken 用来区别进程出生，不能替代原 Binder/固定归属匹配，也不作恶意 executor 的授权凭证。失去 sentry 时其 gofer 和全部 executor 都回收，包括 idle；不把它们转交给新 sentry。
 
@@ -51,7 +51,7 @@ flowchart LR
     Delete["关闭新申请 / 删除容器"] --> Seal["封闭 sentry 原池"]
     Seal --> Stop["停止 guest / 关闭全部子角色<br/>最终关闭 sentry"]
     Stop --> Death["确认生产者死亡与引用终态"]
-    Death --> Data["清本容器缓存 / 文件元数据 / 自有数据"]
+    Death --> Data["清本容器文件元数据 / 自有数据"]
     Data --> Rows["按 FK 删除角色、worker、容器记录"]
     Rows --> Release["释放容器 ID"]
 ```
@@ -82,12 +82,12 @@ flowchart LR
     Boot --> Same{"与 DB 相同？"}
     Same -->|是| Adopt["认养原 Worker Binder"]
     Same -->|否| Tx["同一 Room 事务<br/>退役旧 worker/角色，活容器置 stopped"]
-    Tx --> Keep["保留宿主文件元数据 / 缓存"]
+    Tx --> Keep["保留宿主文件元数据<br/>App 共享缓存继续复用"]
     Keep --> Ready["登记当前 BOOT_COUNT，进入就绪"]
 ```
 
 设备重启使旧进程全部终结，无须继续等旧 Binder。空库首次登记当前次数；读取失败明确报错，不把超时当重启。不迁移或清扫旧应用目录。
 
-stopped 容器可枚举、查询终态、订阅退出和删除；没有活 sentry 的实例不接受 start/exec/pause/resume，signal 无需再调 Binder。删除清理该容器的缓存与宿主文件元数据分区。
+stopped 容器可枚举、查询终态、订阅退出和删除；没有活 sentry 的实例不接受 start/exec/pause/resume，signal 无需再调 Binder。删除清理该容器的宿主文件元数据分区；DBT 文件缓存跨容器共享，继续由后台预算整理与 Android 缓存清理回收。
 
 memfd 在最后 FD/映射释放后回收；仅关闭界面或重启 Supervisor 不保证回收存活 Worker 持有的内存。

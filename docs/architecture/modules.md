@@ -25,8 +25,9 @@ flowchart TB
 | 记录层 | Supervisor WorkerStore/WorkerDao公共出生快照 + 容器关系DAO；Role不依赖RosettaDatabase |
 | Go角色实现 | core/pkg/roles/{sentry,gofer}，对象仍为Sentry/Gofer |
 | Go宿主接缝 | core/pkg/hosted/{host,proxy,control}；仅宿主/地址空间代理，不识别组件槽 |
-| 资源与缓存 | core/assets 的Resources/ResourceManager；core/pkg/cache；Sentry为所有者 |
-| 映射与缓存同步 | 映射：core/pkg/hosted/files 与 Rust runtime::files；缓存：既有 cache.Feed/Ledger；复用连接，独立状态与所有权，见[同步边界](../ipc/replication.md) |
+| 静态资源 | core/assets 的 Resources/ResourceManager；Sentry Runtime 负责 guest 只读装载 |
+| DBT 持久缓存 | Rust runtime::cache 直接管理 App 共享普通文件；[缓存架构](../storage/cache/architecture.md) |
+| 映射关联同步 | core/pkg/hosted/files 与 Rust runtime::files；FilesUpdated 同步交付和回收，见[映射文件](../ipc/mapping-files.md) |
 | 原生导出 | core/bind/roles_android_arm64.go、gomobile/UniFFI重新生成 |
 | 结构协议 | 顶层 proto 定义 gRPC 与必要批量消息；:proto 提供 JVM 生成物，core/api 提供 Go 生成物；不向 gobind 暴露 PB 生成对象 |
 | UI / runsc | 统一Worker列表与WorkerId停止；使用新Supervisor组件路径 |

@@ -22,11 +22,8 @@ func TestApplyCreatesSharedTablesIdempotently(t *testing.T) {
 		}
 	}
 	want := map[string]string{
-		"native_cache_objects":            "table",
-		"native_cache_objects_lru":        "index",
-		"native_cache_objects_global_lru": "index",
-		"file_inodes":                     "table",
-		"file_xattrs":                     "table",
+		"file_inodes": "table",
+		"file_xattrs": "table",
 	}
 	rows, err := db.Query("SELECT name, type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")
 	if err != nil {

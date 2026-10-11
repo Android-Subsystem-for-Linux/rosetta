@@ -30,19 +30,30 @@ impl Prepared {
 pub(super) struct State {
     pub(super) records: BTreeMap<(String, u16, u32, bool), Vec<Prepared>>,
     pub(super) requested: HashMap<String, Instant>,
-    pub(super) loaded: HashSet<(String, String)>,
+    pub(super) loaded: HashMap<String, HashSet<String>>,
+    pub(super) loaded_count: usize,
     pub(super) bytes: usize,
     pub(super) count: usize,
     pub(super) clock: u64,
 }
 impl State {
+    pub(super) fn is_loaded(&self, group: &str, key: &str) -> bool {
+        self.loaded
+            .get(group)
+            .is_some_and(|keys| keys.contains(key))
+    }
     pub(super) fn mark_loaded(&mut self, group: String, key: String) {
-        if self.loaded.len() >= PREPARED_RECORDS
-            && let Some(oldest) = self.loaded.iter().next().cloned()
-        {
-            self.loaded.remove(&oldest);
+        if self.is_loaded(&group, &key) {
+            return;
         }
-        self.loaded.insert((group, key));
+        if self.loaded_count >= PREPARED_RECORDS
+            && let Some(oldest) = self.loaded.keys().next().cloned()
+            && let Some(keys) = self.loaded.remove(&oldest)
+        {
+            self.loaded_count -= keys.len();
+        }
+        self.loaded.entry(group).or_default().insert(key);
+        self.loaded_count += 1;
     }
     pub(super) fn insert(&mut self, group: &str, record: Record) {
         let bytes = Prepared::size(&record);
@@ -84,7 +95,9 @@ impl State {
             if entries.is_empty() {
                 self.records.remove(&key);
             }
-            self.loaded.retain(|(group, _)| group != &key.0);
+            if let Some(keys) = self.loaded.remove(&key.0) {
+                self.loaded_count -= keys.len();
+            }
         }
         self.clock = self.clock.wrapping_add(1);
         self.records.entry(key).or_default().push(Prepared {

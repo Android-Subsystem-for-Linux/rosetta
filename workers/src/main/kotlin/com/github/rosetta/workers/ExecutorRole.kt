@@ -65,6 +65,7 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
                             config.configuration.toByteArray(),
                             listOf(memory.detachFd(), socket.detachFd()),
                             context.applicationInfo.uid.toUInt(),
+                            context.dataDir.absolutePath,
                         )
                         created = native
                         check(!closing.get()) { "Executor stopped during attach" }

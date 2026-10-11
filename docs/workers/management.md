@@ -95,9 +95,9 @@ WorkerId 表示一次 Android 进程出生，guest PID/task 属于 gVisor。固�
 
 | 角色 | 正常业务交付的能力 |
 |---|---|
-| sentry | 本容器子实例申请/退出上报、子实例重要绑定、缓存与共享 DB 元数据 |
+| sentry | 本容器子实例申请/退出上报、子实例重要绑定、共享 DB 文件虚拟元数据 |
 | gofer | 固定文件源、上游 LISAFS；无全局管理引用或 DB 元数据引导 |
-| executor | 一次执行资源、原 systrap、本容器控制/缓存 D-Bus；执行线程附加过滤 |
+| executor | 一次执行资源、原 systrap、控制 D-Bus；a64shim 后台直接访问 App 共享缓存文件；执行线程附加过滤 |
 | gpu | 按具体角色功能交付专属资源，复用共同生命周期 |
 
 executor 不接收 ISupervisor、ISentryHost 或 Registry，不自注册；停止只针对原出生实例，不依据它自报的 PID 操作其他进程。普通 UID 的权限共享与 seccomp 边界见[安全模型](../architecture/security.md)。

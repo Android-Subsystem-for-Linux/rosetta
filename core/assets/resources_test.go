@@ -4,7 +4,6 @@ package assets
 
 import (
 	"bytes"
-	"encoding/xml"
 	"errors"
 	"io"
 	"io/fs"
@@ -13,12 +12,12 @@ import (
 
 func TestResourceStreamsAndOwnership(t *testing.T) {
 	resources := New()
-	first, err := resources.Open("dbus/cache-introspection.xml")
+	first, err := resources.Open("schema/shared.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = first.Close() }()
-	second, err := resources.Open("dbus/cache-introspection.xml")
+	second, err := resources.Open("schema/shared.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,14 +29,14 @@ func TestResourceStreamsAndOwnership(t *testing.T) {
 	if n, err := first.Read(nil); n != 0 || err != nil {
 		t.Fatalf("empty read: %d %v", n, err)
 	}
-	all, err := resources.ReadFile("dbus/cache-introspection.xml")
+	all, err := resources.ReadFile("schema/shared.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var node struct{ XMLName xml.Name }
-	if err := xml.Unmarshal(all, &node); err != nil || node.XMLName.Local != "node" {
-		t.Fatalf("XML resource: %v", err)
+	if len(all) == 0 || !bytes.Contains(all, []byte("file_inodes")) {
+		t.Fatal("shared schema resource missing")
 	}
+	original := all[0]
 	if _, err := second.Seek(0, io.SeekCurrent); err != nil {
 		t.Fatal(err)
 	}
@@ -46,8 +45,8 @@ func TestResourceStreamsAndOwnership(t *testing.T) {
 		t.Fatal("Open handles share a read position")
 	}
 	all[0] = 0
-	again, err := resources.ReadFile("dbus/cache-introspection.xml")
-	if err != nil || again[0] != '<' {
+	again, err := resources.ReadFile("schema/shared.sql")
+	if err != nil || again[0] != original {
 		t.Fatal("ReadFile mutated the stored resource")
 	}
 	if err := first.Close(); err != nil {

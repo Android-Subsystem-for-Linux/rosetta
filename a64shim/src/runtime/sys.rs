@@ -1,5 +1,8 @@
 //! 宿主系统调用、计时与原生映射。客体 syscall 不经过这里。
 
+mod cache;
+pub(crate) use cache::CacheStorage;
+
 use crate::abi::HostAddress;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::{
@@ -313,20 +316,6 @@ pub fn file_bytes(fd: &OwnedFd, offset: u64, bytes: &mut [u8]) -> io::Result<usi
     }
 }
 
-pub fn cache_payload(bytes: &[u8]) -> io::Result<OwnedFd> {
-    use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
-    use std::io::Write;
-    let mut file = std::fs::File::from(memfd_create(
-        c"native-cache",
-        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
-    )?);
-    file.write_all(bytes)?;
-    fcntl_add_seals(
-        &file,
-        SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,
-    )?;
-    Ok(file.into())
-}
 /// 只读取本进程投影,不附着其他进程。内核 copy_from_user 的短读/EFAULT
 /// 不会让执行端因不可读页或已截断的 backing 收到 SIGSEGV/SIGBUS。
 pub fn native_bytes(address: HostAddress, bytes: &mut [u8]) -> io::Result<usize> {

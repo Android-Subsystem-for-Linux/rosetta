@@ -50,7 +50,7 @@ flowchart TB
 
 虚拟 chmod/chown/xattr 不发到 Gofer。真实创建仍使用原消息，UID/GID 字段承载固定的真实宿主身份；guest 身份仅保存于本地 DB。ConnectWithCreds 等已有宿主接口同样保持真实身份语义。
 
-64KiB xattr/ACL 经 guest ABI 与 Sentry 本地后端传递，不经过 LISAFS SizedString；不增加消息或改变长度编码。D-Bus 仍只负责既定的 DBT 缓存接口，不新增文件元数据服务。
+64KiB xattr/ACL 经 guest ABI 与 Sentry 本地后端传递，不经过 LISAFS SizedString；不增加消息或改变长度编码。D-Bus 只承载执行控制与映射关联；文件元数据由 Sentry 本地扩展处理，不新增元数据服务。
 
 宿主身份以原 FD 相关消息或已捐赠 FD 为依据，不以路径作为 DB 主键。inode生命周期对齐Samba/fakeroot机制；外部绕行变化不另加完整识别。宿主管理信息来源仍须准确：原 StatFS 消息不含 mount flags，原 Open 不保证给每种节点捐赠 FD，不能在接口草图里假装信息齐全。已裁定仅使用真实 owner、OCI readonly 与原 Statx 已报告的限制，不保证识别所有宿主只读 bind/SELinux 限制；实际 I/O 保留宿主错误，不扩展协议或强制捐赠 FD。
 

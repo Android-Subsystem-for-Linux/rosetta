@@ -6,7 +6,6 @@
 package sentry
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -93,8 +92,8 @@ func sources(spec *specs.Spec) ([]*hostedpb.MountSource, error) {
 // Boot 是 attach 握手的首启语义:按 fixed OCI spec 准备平台与
 // 文件源,容器进入 created;真正的内核引导(boot.New/Stage/Start)在
 // Start 交付 stdio 时发生。
-func Boot(containerID, cacheRoot, dbFile, specJSON string, session proxy.SentryHostProxy) (*Sentry, error) {
-	if containerID == "" || !filepath.IsAbs(cacheRoot) || !filepath.IsAbs(dbFile) || specJSON == "" || session == nil {
+func Boot(containerID, dbFile, specJSON string, session proxy.SentryHostProxy) (*Sentry, error) {
+	if containerID == "" || !filepath.IsAbs(dbFile) || specJSON == "" || session == nil {
 		return nil, fmt.Errorf("sentry: 角色参数不完整")
 	}
 	var spec specs.Spec
@@ -106,13 +105,12 @@ func Boot(containerID, cacheRoot, dbFile, specJSON string, session proxy.SentryH
 		return nil, err
 	}
 	resources := assets.New()
-	host, err := hostedhost.New(containerID, cacheRoot, dbFile, session, resources)
+	host, err := hostedhost.New(session)
 	if err != nil {
 		return nil, err
 	}
 	metadata, err := filemetadata.Open(dbFile, containerID, resources)
 	if err != nil {
-		_ = host.Stop(context.Background())
 		return nil, err
 	}
 	// 向客体暴露宿主 HWCAP(白名单见 cpuid.AllowedHWCap1/2)。
@@ -240,7 +238,6 @@ func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
 		// 正常 init 退出也要等执行端停止和死亡哨兵回收,不能先杀
 		// sentry 进程让 executor 把正常结束误判为控制连接突然死亡。
 		runtime.Close()
-		_ = s.host.Stop(context.Background())
 		s.doneOnce.Do(func() { close(s.done) })
 	}()
 	return nil
@@ -464,9 +461,6 @@ func (s *Sentry) Stop() {
 	}
 	if hosted != nil {
 		hosted.FinishHostedShutdown()
-	}
-	if s.host != nil {
-		_ = s.host.Stop(context.Background())
 	}
 	if s.metadata != nil {
 		_ = s.metadata.Close()

@@ -14,9 +14,6 @@ class SharedSchemaTest {
         }
         assertEquals(
             listOf(
-                "native_cache_objects",
-                "native_cache_objects_lru",
-                "native_cache_objects_global_lru",
                 "file_inodes",
                 "file_xattrs",
             ),

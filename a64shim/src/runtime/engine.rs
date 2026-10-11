@@ -54,8 +54,12 @@ mod tests {
         for bytes in [vec![0x80], Bootstrap::default().encode_to_vec()] {
             let (memory, mut memory_peer) = UnixStream::pair().unwrap();
             let (control, mut control_peer) = UnixStream::pair().unwrap();
-            let result =
-                Engine::attach_hosted(bytes, vec![memory.into_raw_fd(), control.into_raw_fd()], 0);
+            let result = Engine::attach_hosted(
+                bytes,
+                vec![memory.into_raw_fd(), control.into_raw_fd()],
+                0,
+                "/invalid-bootstrap-test".into(),
+            );
             assert!(matches!(
                 result,
                 Err(EngineError::Bootstrap(_)) | Err(EngineError::Configuration(_))
@@ -119,29 +123,25 @@ pub struct Engine {
 
 impl Engine {
     #[cfg(feature = "probe")]
-    pub fn attach(config: Bootstrap, fds: Vec<i32>) -> Result<Arc<Self>, EngineError> {
-        Self::attach_inner(|| Ok(config), fds, None, None)
-    }
-
-    #[cfg(feature = "probe")]
-    pub fn attach_connected(
+    pub fn attach(
         config: Bootstrap,
         fds: Vec<i32>,
-        connection: zbus::Connection,
+        data_dir: Option<std::path::PathBuf>,
     ) -> Result<Arc<Self>, EngineError> {
-        Self::attach_inner(|| Ok(config), fds, None, Some(connection))
+        Self::attach_inner(|| Ok(config), fds, None, data_dir)
     }
 
     pub fn attach_hosted(
         config: Vec<u8>,
         fds: Vec<i32>,
         trusted_uid: u32,
+        data_dir: std::path::PathBuf,
     ) -> Result<Arc<Self>, EngineError> {
         Self::attach_inner(
             || Ok(Bootstrap::decode(config.as_slice())?),
             fds,
             Some(trusted_uid),
-            None,
+            Some(data_dir),
         )
     }
 
@@ -149,7 +149,7 @@ impl Engine {
         config: impl FnOnce() -> Result<Bootstrap, EngineError>,
         fds: Vec<i32>,
         trusted_uid: Option<u32>,
-        connected: Option<zbus::Connection>,
+        data_dir: Option<std::path::PathBuf>,
     ) -> Result<Arc<Self>, EngineError> {
         #[cfg(target_os = "android")]
         android_logger::init_once(
@@ -166,6 +166,13 @@ impl Engine {
         if owned.len() != if trusted_uid.is_some() { 2 } else { 1 } {
             return Err(EngineError::Configuration(
                 "需要 memoryFile 与引导的 native D-Bus 端点",
+            ));
+        }
+        if data_dir.as_ref().is_some_and(|path| {
+            !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0)
+        }) {
+            return Err(EngineError::Configuration(
+                "dataDir 必须是无 NUL 的绝对路径",
             ));
         }
         let config = config()?;
@@ -198,13 +205,8 @@ impl Engine {
         let syscall = SyscallMessage::new(message).map_err(EngineError::Configuration)?;
         let memory = Memory::new(config, window, mappings)?;
         let cache = Arc::new(ExecutableCache::new(window.capacity)?);
-        let persistent = control.as_ref().and_then(|control| {
-            match CacheRuntime::start(
-                Arc::clone(control),
-                window.capacity,
-                config.hwcap1,
-                config.hwcap2,
-            ) {
+        let persistent = data_dir.and_then(|directory| {
+            match CacheRuntime::start(directory, window.capacity, config.hwcap1, config.hwcap2) {
                 Ok(cache) => Some(cache),
                 Err(error) => {
                     log::warn!("后台缓存不可用: {error}");
@@ -212,19 +214,6 @@ impl Engine {
                 }
             }
         });
-        #[cfg(feature = "probe")]
-        let persistent = if let Some(connection) = connected {
-            Some(CacheRuntime::connected(
-                connection,
-                window.capacity,
-                config.hwcap1,
-                config.hwcap2,
-            )?)
-        } else {
-            persistent
-        };
-        #[cfg(not(feature = "probe"))]
-        let _ = connected;
         let engine = Arc::new(Self {
             config,
             memory: Mutex::new(memory),

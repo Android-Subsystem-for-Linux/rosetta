@@ -44,6 +44,7 @@ impl Executor {
         config: Vec<u8>,
         fds: Vec<i32>,
         trusted_uid: u32,
+        data_dir: String,
     ) -> Result<std::sync::Arc<Self>, ShimError> {
         let mut attached = EXECUTOR_ATTACHED.lock().expect("执行端引导锁损坏");
         if *attached {
@@ -52,8 +53,9 @@ impl Executor {
                 "同一执行进程只能引导一个地址空间".into(),
             ));
         }
-        let engine = runtime::engine::Engine::attach_hosted(config, fds, trusted_uid)
-            .map_err(|error| ShimError::Message(error.to_string()))?;
+        let engine =
+            runtime::engine::Engine::attach_hosted(config, fds, trusted_uid, data_dir.into())
+                .map_err(|error| ShimError::Message(error.to_string()))?;
         *attached = true;
         Ok(std::sync::Arc::new(Self { engine }))
     }

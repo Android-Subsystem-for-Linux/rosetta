@@ -9,14 +9,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/LukeXeon/rosetta/core/assets"
-	"github.com/LukeXeon/rosetta/core/pkg/cache"
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/control"
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/files"
 	"golang.org/x/sys/unix"
@@ -139,43 +136,13 @@ func (p probe) mapping(client *control.Client, input io.Writer, output <-chan st
 	return nil
 }
 
-func (p probe) cacheStress(input io.Writer, output <-chan string) error {
-	// Allow the bounded background persistence queue to settle before comparing.
-	time.Sleep(50 * time.Millisecond)
-	before, err := os.ReadDir("/proc/self/fd")
-	if err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintln(input, "STRESS"); err != nil {
-		return err
-	}
-	select {
-	case got := <-output:
-		if got != "STRESS 64" {
-			return fmt.Errorf("cache stress result: %q", got)
-		}
-	case <-time.After(10 * time.Second):
-		return errors.New("cache stress timeout")
-	}
-	time.Sleep(50 * time.Millisecond)
-	after, err := os.ReadDir("/proc/self/fd")
-	if err != nil {
-		return err
-	}
-	if len(before) != len(after) {
-		return fmt.Errorf("go FD leak: %d -> %d", len(before), len(after))
-	}
-	fmt.Println("PASS cache stress64 Go_Rust FD_counts_stable")
-	return nil
-}
-
-func (p probe) rejectWrongCreatorUID() error {
+func (p probe) rejectWrongCreatorUID(dataDir string) error {
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
 	server := os.NewFile(uintptr(fds[1]), "control-rejected-server")
-	command := exec.Command(p.peer, "3", strconv.Itoa(os.Getuid()+1))
+	command := exec.Command(p.peer, "3", strconv.Itoa(os.Getuid()+1), dataDir)
 	command.ExtraFiles = []*os.File{server}
 	if err = command.Start(); err != nil {
 		_ = server.Close()
@@ -195,23 +162,18 @@ func (p probe) rejectWrongCreatorUID() error {
 }
 
 func (p probe) run(busy bool) error {
-	root, err := os.MkdirTemp("/data/local/tmp", "rosetta-cache-interop-")
+	root, err := os.MkdirTemp("/data/local/tmp", "rosetta-file-cache-interop-")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(root) }()
-	store, err := cache.Open(filepath.Join(root, "rosetta.db"), root, "probe-container", assets.New())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = store.Close() }()
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
 	server := os.NewFile(uintptr(fds[1]), "control-server")
 	defer func() { _ = server.Close() }()
-	command := exec.Command(p.peer, "3", strconv.Itoa(os.Getuid()))
+	command := exec.Command(p.peer, "3", strconv.Itoa(os.Getuid()), root)
 	if p.performance {
 		command.Args = append(command.Args, "performance")
 	}
@@ -233,7 +195,7 @@ func (p probe) run(busy bool) error {
 	}
 	defer func() { _ = command.Process.Kill() }()
 	_ = server.Close()
-	client := control.Client{Cache: store, Resources: assets.New()}
+	client := control.Client{}
 	if err = client.OpenFD(fds[0]); err != nil {
 		return err
 	}
@@ -263,18 +225,12 @@ func (p probe) run(busy bool) error {
 	if pid != int32(command.Process.Pid) || tid <= 0 {
 		return errors.New("peer PID/TID differs")
 	}
-	if err = p.directory(store, stdin, ready); err != nil {
-		return err
-	}
 	if busy {
 		if err = p.mapping(&client, stdin, ready, true); err != nil {
 			return err
 		}
 		_ = command.Wait()
 		return nil
-	}
-	if err = p.cacheStress(stdin, ready); err != nil {
-		return err
 	}
 	for _, entry := range []struct {
 		tgid, tid, signo int32
@@ -332,7 +288,7 @@ func (p probe) run(busy bool) error {
 		return errors.New("disconnect treated as success")
 	}
 	fmt.Println("PASS EXTERNAL raw_tgkill errno concurrent64 cancellation disconnect", pid, tid)
-	if err := p.rejectWrongCreatorUID(); err != nil {
+	if err := p.rejectWrongCreatorUID(root); err != nil {
 		return err
 	}
 	fmt.Println("PASS wrong_creator_uid rejected")
@@ -354,63 +310,4 @@ func main() {
 			os.Exit(1)
 		}
 	}
-}
-
-func (p probe) directory(store *cache.Store, input io.Writer, output <-chan string) error {
-	file, err := os.CreateTemp("/data/local/tmp", "cache-updates-")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = file.Close(); _ = os.Remove(file.Name()) }()
-	if _, err = file.WriteString("data"); err != nil {
-		return err
-	}
-	statuses, err := store.Store([]cache.StorageEntry{{Group: "updates", Key: "one", Length: 4},
-		{Group: "updates", Key: "two", Length: 4}}, file)
-	if err != nil || len(statuses) != 2 || statuses[0] != 0 || statuses[1] != 0 {
-		return fmt.Errorf("directory Store: %v %v", statuses, err)
-	}
-	for _, key := range []string{"one", "two"} {
-		if err := p.directoryEntry(store, input, output, key, true); err != nil {
-			return err
-		}
-	}
-	if _, err = store.Remove([]cache.Key{{Group: "updates", Key: "one"}}); err != nil {
-		return err
-	}
-	if err = p.directoryEntry(store, input, output, "one", false); err != nil {
-		return err
-	}
-	if err = p.directoryEntry(store, input, output, "two", true); err != nil {
-		return err
-	}
-	if _, err = store.Remove([]cache.Key{{Group: "updates", Key: "two"}}); err != nil {
-		return err
-	}
-	fmt.Println("PASS caches_updated same_executor_object incremental_add_remove without_Load")
-	return nil
-}
-func (p probe) directoryEntry(store *cache.Store, input io.Writer, output <-chan string, key string, expected bool) error {
-	want := store.Ledger().Revision
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := fmt.Fprintln(input, "LEDGER updates "+key); err != nil {
-			return err
-		}
-		select {
-		case reply := <-output:
-			var revision uint64
-			var available, present bool
-			if _, err := fmt.Sscanf(reply, "LEDGER %d %t %t", &revision, &available, &present); err != nil {
-				return err
-			}
-			if revision >= want && available && present == expected {
-				return nil
-			}
-		case <-time.After(time.Until(deadline)):
-			return errors.New("directory update timeout")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	return errors.New("directory change never reached local ledger")
 }

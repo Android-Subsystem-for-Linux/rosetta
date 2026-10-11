@@ -55,7 +55,7 @@ ISentry.releaseGofer/releaseExecutor 是同步 void 管理方法，返回前完�
 
 executor 只获得执行引导 FD、原 systrap 和 native D-Bus，不接收 ISupervisor、ISentryHost 或注册 Binder。WorkerService 向管理端提供自身 IWorker，不等于向 executor 交付其他 Worker 的管理能力。
 
-gofer 一次 attachMounts 交付原 LISAFS 文件源；无数据库引导或元数据 RPC。Sentry 直接访问 DB。AIDL 只负责低频管理/引导，缓存与执行热路径保持 native D-Bus / 原 systrap。没有内存后端选择接口或 probe AIDL。
+gofer 一次 attachMounts 交付原 LISAFS 文件源；无数据库引导或元数据 RPC。Sentry 直接访问 DB。AIDL 只负责低频管理/引导；执行使用原 systrap，信号代发与映射交付使用 native D-Bus。缓存后台直接读写 App 共享文件，不经过 Binder 或 Go。没有内存后端选择接口或 probe AIDL。
 
 RunscEdge 的 gRPC 方向与全部消息见[CLI 接入](runsc-grpc.md)。Kotlin ↔ Go 的直接参数、批量 PB 和 JSON 例外见[原生参数边界](native-bindings.md)；PB 的数字 FD 只在同进程 FFI 交接，跨 Binder 使用 ParcelFileDescriptor。
 
@@ -81,7 +81,7 @@ RoleFactoryRegistry按RoleKey查已缓存Factory；在进程创建/连接边界�
 
 | 类型 | 字段 / 用途 |
 |---|---|
-| SentryBootstrap | cacheRoot、dbFile：字符串；ISentryHost作为单独接口参数；无后端探测 |
+| SentryBootstrap | dbFile：字符串，用于文件虚拟元数据；ISentryHost作为单独接口参数；无后端探测 |
 | ExecutorBootstrap | configuration：原生成 ExecutorBootstrap PB 对象；只作 Parcelable 包装，不镜像消息字段；[全部字段与类型](executor-bootstrap.md) |
 | ExecutorReady | metadata：原生成 ExecutorReady PB 对象；容量、PID/TID 在同源 schema 定义 |
 | MountDelivery | metadata：生成的 MountBatchMetadata；descriptors：ParcelFileDescriptor 数组，按请求源顺序一一对应；Parcelize 使用 PB 的 java.io.Serializable 支持，业务字段仅在顶层 proto 定义 |
@@ -91,6 +91,8 @@ RoleFactoryRegistry按RoleKey查已缓存Factory；在进程创建/连接边界�
 | ExecutorSnapshot | binding：ExecutorBinding；usage：Active/Cleaning/Idle/Retiring |
 | SentryChildren | gofer：可空GoferBinding；executors：ExecutorSnapshot数组 |
 | WorkerInfo | id：WorkerId；role：RoleKey；component/状态/归属摘要；可空executor usage |
+
+ExecutorRole 从 Context 读取 dataDir，在本进程 UniFFI 初始化时直接传给 Rust。缓存路径不进入 WorkerLaunch、ExecutorBootstrap PB 或 Binder 资源参数。
 
 出生线程配置固定，专属Bootstrap不重配。createThread/startThread的sysmsgId传输为有符号64位整数，取值限原无符号32位共享栈ID；createThread返回有符号32位TID，startThread返回void。memory/control均为ParcelFileDescriptor。
 

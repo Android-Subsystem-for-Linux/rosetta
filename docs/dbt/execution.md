@@ -43,13 +43,13 @@ flowchart TB
     Local --> Publish["W^X 发布 / I-cache 同步"]
     Publish --> Run["执行 / 直连"]
     Miss -.-> Cache["后台缓存线程<br/>按 group 预取已有包"]
-    Cache <-->|"D-Bus Load/Store"| S["sentry 缓存"]
+    Cache <-->|"直接文件读写"| Disk["App 共享缓存目录"]
     Cache --> Publish
 ```
 
 - 进程级代码区(`arena`)按两级 radix 跳转表索引 guest PC → 宿主入口,入口只有在完整的故障回译索引就绪、指令缓存同步之后才开放。
-- 执行线程从不等待缓存:`try_lock` 失败或 RPC 未返回就当 miss,本地编译。
-- 后台缓存线程有工作才唤醒;默认 RPC 超时 100 ms,Store 合批最多 4 ms,Load 优先。缓存包格式、准入和回收见 [缓存存储](../storage/cache/storage.md)。
+- 执行线程从不等待缓存:`try_lock` 失败或后台尚未准备好就当 miss,本地编译。
+- 后台缓存线程有工作才唤醒，预取优先，保存合批；按 group 查找完整文件，兼容结果跨容器复用。缓存包格式和回收见[缓存存储](../storage/cache/storage.md)与[并发契约](../storage/cache/concurrency.md)。
 - 同一 executor 被复用时,旧映射、源码页索引、generation 与分支缓存按 [空闲 stub](../workers/executor-pool.md) 的规则清理。
 
 ## 原生边界
@@ -60,4 +60,4 @@ flowchart TB
 | 宿主 API | 基础调用复用 libc/rustix;NDK 能力优先 ndk 0.9,其次 ndk-sys 0.6;确实缺失的声明才扩展现有 bindgen |
 | 绑定与日志 | 对 Kotlin 的接口由 UniFFI 生成;android_logger + log,进程内初始化一次 |
 | 执行线程过滤 | 只有 `a64-exec-*` 线程安装附加 seccomp,见 [安全模型](../architecture/security.md) |
-| 协议 | sysmsg、context queue、futex 与寄存器布局保持上游;Tgkill、映射文件交付和缓存账本走 [ExecutorControl](../ipc/executor-control.md) |
+| 协议 | sysmsg、context queue、futex 与寄存器布局保持上游;Tgkill 与映射文件交付走 [ExecutorControl](../ipc/executor-control.md) |

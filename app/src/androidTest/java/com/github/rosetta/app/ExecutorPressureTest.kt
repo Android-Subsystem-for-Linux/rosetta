@@ -55,13 +55,13 @@ class ExecutorPressureTest {
             )
             sessions.forEach { it.second.close() }
             sessions.forEach { fixture.awaitExit(it.first) }
-            fixture.awaitIdle(owner, 4)
+            fixture.awaitIdle(owner, count = 4, active = 1)
             val before = fixture.coordinator.listWorkers().filter {
                 it.ownerSentryId == owner && it.role == RoleKey("executor")
             }.map { it.id }.toSet()
             assertEquals(5, before.size)
             fixture.exec(container)
-            fixture.awaitIdle(owner, 4)
+            fixture.awaitIdle(owner, count = 4, active = 1)
             assertEquals(
                 before,
                 fixture.coordinator.listWorkers().filter {
@@ -144,8 +144,46 @@ class ExecutorPressureTest {
         }
     }
 
+    @Test fun sharedCodeCacheSurvivesContainerDeletionAndPlatformClear() = runBlocking(
+        Dispatchers.IO,
+    ) {
+        val fixture = Fixture(this)
+        try {
+            assertTrue(fixture.codeCache.deleteRecursively())
+            val first = fixture.start()
+            val original = awaitCacheFiles(fixture.codeCache)
+            val second = fixture.start()
+            fixture.exec(second)
+            fixture.delete(first)
+            assertTrue("Container deletion removed shared cache", original.all { it.isFile })
+            assertTrue(
+                fixture.codeCache.listFiles().orEmpty().all {
+                    it.isDirectory && it.name.length == 32
+                },
+            )
+            assertTrue(fixture.codeCache.deleteRecursively())
+            fixture.exec(second)
+            assertEquals(ContainerInfo.STATE_RUNNING, fixture.call { second.state().state })
+            val replacement = fixture.start()
+            awaitCacheFiles(fixture.codeCache)
+            fixture.exec(replacement)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    private suspend fun awaitCacheFiles(directory: File): Set<File> = withTimeout(10.seconds) {
+        var files: Set<File>
+        do {
+            files = directory.walkTopDown().filter { it.isFile && it.extension == "cache" }.toSet()
+            if (files.isEmpty()) delay(20.milliseconds)
+        } while (files.isEmpty())
+        files
+    }
+
     private class Fixture(scope: CoroutineScope) {
         private val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val codeCache = File(app.codeCacheDir, "a64shim")
         private val directory = File(app.cacheDir, "executor-pressure-" + UUID.randomUUID()).apply {
             mkdirs()
         }
@@ -268,16 +306,22 @@ class ExecutorPressureTest {
             assertEquals(0, withTimeout(TEST_TIMEOUT) { exited.await() })
         }
 
-        suspend fun awaitIdle(owner: WorkerId, count: Int = 1) = withTimeout(TEST_TIMEOUT) {
+        suspend fun awaitIdle(owner: WorkerId, count: Int = 1, active: Int? = null) = withTimeout(
+            TEST_TIMEOUT,
+        ) {
             while (true) {
                 val executors = coordinator.listWorkers().filter {
                     it.ownerSentryId == owner && it.role == RoleKey("executor")
                 }
+                val activeReady = active?.let { expected ->
+                    executors.size == count + expected &&
+                        executors.count { it.usage == ExecutorUsage.ACTIVE } == expected
+                } ?: true
+                val cleanupPending = executors.any {
+                    it.usage == ExecutorUsage.CLEANING || it.usage == ExecutorUsage.RETIRING
+                }
                 if (executors.count { it.usage == ExecutorUsage.IDLE } == count &&
-                    executors.none {
-                        it.usage == ExecutorUsage.CLEANING ||
-                            it.usage == ExecutorUsage.RETIRING
-                    }
+                    activeReady && !cleanupPending
                 ) {
                     return@withTimeout
                 }

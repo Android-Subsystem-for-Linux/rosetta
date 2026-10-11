@@ -105,7 +105,6 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
                     Seq.setContext(applicationContext)
                     val runtime = Bind.sentryBoot(
                         arguments.containerId,
-                        resources.cacheRoot,
                         resources.dbFile,
                         arguments.specJson,
                         adapter(host),

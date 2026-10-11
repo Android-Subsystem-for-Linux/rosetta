@@ -18,8 +18,6 @@ import com.github.rosetta.workers.parcel.WorkerInfo
 import com.github.rosetta.workers.parcel.WorkerLaunch
 import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
-import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.milliseconds
@@ -166,7 +164,6 @@ class SupervisorCoordinator(
             workers.call(launch.id, sentryFactory) {
                 it.initialize(
                     SentryBootstrap(
-                        context.cacheDir.absolutePath,
                         File(context.dataDir, "databases/rosetta.db").absolutePath,
                     ),
                     SentryHostStub(SentryHost(params.containerId, launch.id), scope),
@@ -543,15 +540,6 @@ class SupervisorCoordinator(
             row()
             owner?.let { stopOwned(it) }
             database.removeNativePartitions(id)
-            withContext(dispatcher) {
-                val hash = MessageDigest.getInstance("SHA-256")
-                    .digest(id.toByteArray(Charsets.UTF_8))
-                    .joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
-                val directory = File(context.cacheDir, "native-cache/" + hash)
-                check(!directory.exists() || directory.deleteRecursively()) {
-                    "Cache directory cleanup failed"
-                }
-            }
             changed(containerDao.delete(id))
             deleted = true
             containers.remove(id, this)

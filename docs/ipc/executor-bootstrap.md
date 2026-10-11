@@ -46,11 +46,13 @@ flowchart LR
 |---|---|
 | Go → Kotlin `SpawnAddressSpace` | `ExecutorBootstrap` PB bytes，原 memory/control FD；返回原 AddressSpaceProxy |
 | Binder `spawnAddressSpace / attach` | 仅包一层 Parcelable 的原 PB 对象；FD 保持 ParcelFileDescriptor |
-| Kotlin → Rust `Executor` | `ExecutorBootstrap` PB bytes，原 FD 列表与 trusted UID |
+| Kotlin → Rust `Executor` | `ExecutorBootstrap` PB bytes，原 FD 列表、trusted UID 与 Context.dataDir 字符串 |
 | Rust → Kotlin `ready` | `ExecutorReady` PB bytes，Kotlin 解析为原 PB 类型 |
 | Kotlin → Go `AddressSpaceProxy.Ready` | 同一 `ExecutorReady` PB bytes；取代三个逐字段 FFI getter |
 
 gomobile 与 UniFFI 的 bytes 是生成消息的传输编码，业务层仍访问明确字段。Kotlin Parcelable 只包装生成消息，不重复声明字段；其序列化沿用 MountDelivery 已使用的 PB Serializable 支持。Go 与 Rust 内部直接使用生成类型，不反复编解码。
+
+dataDir 只来自 Kotlin 的 Context，Rust 内部拼缓存路径，不进入 Go 构造的 PB，也不复制一份跨语言配置结构。缓存身份由源码与编译条件决定，不给 Worker 出生参数增加缓存字段。
 
 PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执行热路径。Rust 先接管全部 FD，再解码和验证；解码失败、重复 attach、无效布局均关闭本次传入 FD。就绪消息解析失败则拆除已创建实例。Binder 代理身份、FD 所有权和现有容量承诺保持原规则。
 
@@ -72,5 +74,5 @@ PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执�
 | 引导配置与就绪结果 | 各只有一份生成类型 ExecutorBootstrap / ExecutorReady;Parcelable 只做包装 |
 | MountBatchMetadata / LocalMountDelivery / ExecutorUsage / ExecRequest | 已使用单源 PB，保持现有边界 |
 | StateSnapshot / SentryState / ContainerInfo | 分别是 Go 内核运行状态、Binder 管理状态和持久化展示状态；现有代码执行状态语义转换，并非相同消息的镜像，不混为一份 |
-| systrap 共享结构、LISAFS、FilesUpdated / CachesUpdated 参数 | 保持原协议与类型化参数，不改为 PB 字节容器 |
+| systrap 共享结构、LISAFS、FilesUpdated 参数 | 保持原协议与类型化参数，不改为 PB 字节容器 |
 | WorkerLaunch 与角色参数 | Kotlin 管理模型；数据库继续 JSON，不因本次引导消息调整持久化 |

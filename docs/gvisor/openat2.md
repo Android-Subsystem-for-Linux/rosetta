@@ -63,4 +63,4 @@ flowchart LR
 
 测试覆盖中间/末段符号链接、缺失路径、非目录、目录改名竞争与 FD 不增长；保留宿主权限/SELinux 错误，不做 COW 或 SIGSYS 模拟。
 
-LISAFS 消息/布局/编解码、systrap、memfd、assets 供给与缓存协议保持既有契约。
+LISAFS 消息/布局/编解码、systrap、memfd、assets 供给与缓存存储保持各自契约。

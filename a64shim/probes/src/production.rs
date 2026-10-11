@@ -81,7 +81,7 @@ impl Harness {
     fn new(_directory: &str) -> Result<Self, String> {
         Self::create(None)
     }
-    fn create(connection: Option<zbus::Connection>) -> Result<Self, String> {
+    fn create(data_dir: Option<std::path::PathBuf>) -> Result<Self, String> {
         let file =
             File::from(memfd_create(c"dbt-probe", MemfdFlags::CLOEXEC).map_err(|e| e.to_string())?);
         ftruncate(&file, 32 << 20).map_err(|e| e.to_string())?;
@@ -118,12 +118,7 @@ impl Harness {
         )
         .map_err(str::to_owned)?;
         let fds = vec![file.try_clone().map_err(|e| e.to_string())?.into_raw_fd()];
-        let engine = if let Some(connection) = connection {
-            Engine::attach_connected(config, fds, connection)
-        } else {
-            Engine::attach(config, fds)
-        }
-        .map_err(|e| {
+        let engine = Engine::attach(config, fds, data_dir).map_err(|e| {
             log::error!(
                 "attach 失败: {e}; native maps:\n{}",
                 std::fs::read_to_string("/proc/self/maps").unwrap_or_default()
@@ -1190,71 +1185,18 @@ impl Harness {
         Ok(elapsed)
     }
     async fn wait_persisted(
-        connection: &zbus::Connection,
+        directory: &str,
         group: &str,
         minimum: usize,
         deadline: Instant,
     ) -> Result<(), String> {
-        loop {
-            let reply = connection
-                .call_method(
-                    None::<&str>,
-                    "/com/github/rosetta/Sentry/Cache",
-                    Some("com.github.rosetta.Cache"),
-                    "Ledger",
-                    &(),
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-            type LedgerReply = (u64, bool, Vec<(String, String, u64)>);
-            let (_, available, directory) = reply
-                .body()
-                .deserialize::<LedgerReply>()
-                .map_err(|e| e.to_string())?;
-            let queries: Vec<_> = directory
-                .into_iter()
-                .filter(|(name, _, _)| name == group)
-                .take(64)
-                .map(|(name, key, _)| (name, key))
-                .collect();
-            if !available || queries.len() < minimum {
-                if Instant::now() > deadline {
-                    return Err("compiled bundle was not registered".into());
-                }
-                async_io::Timer::after(Duration::from_millis(4)).await;
-                continue;
-            }
-            let reply = connection
-                .call_method(
-                    None::<&str>,
-                    "/com/github/rosetta/Sentry/Cache",
-                    Some("com.github.rosetta.Cache"),
-                    "Load",
-                    &(queries,),
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-            type Reply = (
-                Vec<(u8, u32)>,
-                Vec<(u32, String, String, u32, u64, u64)>,
-                Vec<zbus::zvariant::OwnedFd>,
-            );
-            let (results, entries, fds) = reply
-                .body()
-                .deserialize::<Reply>()
-                .map_err(|e| e.to_string())?;
-            let files: Vec<std::os::fd::OwnedFd> = fds.into_iter().map(Into::into).collect();
-            let disk = entries.len() >= minimum
-                && entries.iter().all(|entry| {
-                    files
-                        .get(entry.3 as usize)
-                        .is_some_and(|file| rustix::fs::fcntl_get_seals(file).is_err())
-                });
-            if results.iter().all(|result| *result == (0, 1)) && disk {
-                break;
-            }
+        while a64shim::runtime::cache::CacheRuntime::probe_persisted(
+            std::path::Path::new(directory),
+            group,
+        ) < minimum
+        {
             if Instant::now() > deadline {
-                return Err("compiled bundle was not persisted".into());
+                return Err("compiled bundles were not completely published".into());
             }
             async_io::Timer::after(Duration::from_millis(4)).await;
         }
@@ -1262,9 +1204,9 @@ impl Harness {
     }
 }
 
-pub async fn cache_interop(connection: &zbus::Connection) -> Result<(), String> {
+pub async fn cache_interop(directory: &str) -> Result<(), String> {
     use a64shim::abi::GuestPc;
-    let first = Harness::create(Some(connection.clone()))?;
+    let first = Harness::create(Some(directory.into()))?;
     let mut words = vec![0xd503201f; 32];
     words.extend([0xd2800020, 0xd4000001]);
     words.resize(64, 0xd503201f);
@@ -1287,16 +1229,16 @@ pub async fn cache_interop(connection: &zbus::Connection) -> Result<(), String> 
     // Persist separately so shutdown cannot cancel a still-queued sibling.
     // Both producer fences share the original five-second deadline.
     let persisted_by = Instant::now() + Duration::from_secs(5);
-    Harness::wait_persisted(connection, &group, 1, persisted_by).await?;
+    Harness::wait_persisted(directory, &group, 1, persisted_by).await?;
     let mut other = input.clone();
     other.pc = CODE + 256;
     let (state, other_result, _) = first.run(&other);
     if state != SYSCALL || other_result.regs[0] != 2 {
         return Err("second cached entry producer failed".into());
     }
-    Harness::wait_persisted(connection, &group, 2, persisted_by).await?;
+    Harness::wait_persisted(directory, &group, 2, persisted_by).await?;
     drop(first);
-    let second = Harness::create(Some(connection.clone()))?;
+    let second = Harness::create(Some(directory.into()))?;
     second.code(&words)?;
     let deadline = Instant::now();
     loop {
@@ -1346,8 +1288,8 @@ pub async fn cache_interop(connection: &zbus::Connection) -> Result<(), String> 
     Ok(())
 }
 
-pub fn cache_performance(connection: &zbus::Connection) -> Result<(), String> {
-    CachePerformance::run(connection)
+pub fn cache_performance(directory: &str) -> Result<(), String> {
+    CachePerformance::run(directory)
 }
 
 struct CachePerformance;
@@ -1551,21 +1493,21 @@ impl CachePerformance {
         Ok(elapsed)
     }
     fn sample(
-        connection: &zbus::Connection,
+        directory: &str,
         kernel: &str,
         iterations: u64,
         enabled: bool,
     ) -> Result<u64, String> {
         // The fixture intentionally uses the original fixed systrap stub layout.
-        // Keep one Engine alive at a time, as in an actual Sandbox/executor process.
-        let harness = Harness::create(enabled.then(|| connection.clone()))?;
+        // Keep one Engine alive at a time, as in an actual executor process.
+        let harness = Harness::create(enabled.then(|| directory.into()))?;
         harness.code(&Self::program(kernel))?;
         Self::measure(&harness, kernel, 10_000)?;
         std::thread::sleep(Duration::from_millis(20));
         let elapsed = Self::measure(&harness, kernel, iterations)?;
         Ok(elapsed)
     }
-    fn run(connection: &zbus::Connection) -> Result<(), String> {
+    fn run(directory: &str) -> Result<(), String> {
         for kernel in [
             "integer",
             "load_store",
@@ -1579,12 +1521,12 @@ impl CachePerformance {
             for pair in 0..16 {
                 let (off_ns, on_ns) = if pair & 1 == 0 {
                     (
-                        Self::sample(connection, kernel, iterations, false)?,
-                        Self::sample(connection, kernel, iterations, true)?,
+                        Self::sample(directory, kernel, iterations, false)?,
+                        Self::sample(directory, kernel, iterations, true)?,
                     )
                 } else {
-                    let on_ns = Self::sample(connection, kernel, iterations, true)?;
-                    (Self::sample(connection, kernel, iterations, false)?, on_ns)
+                    let on_ns = Self::sample(directory, kernel, iterations, true)?;
+                    (Self::sample(directory, kernel, iterations, false)?, on_ns)
                 };
                 eprintln!(
                     "CACHE_PERF {{\"kernel\":\"{kernel}\",\"pair\":{pair},\"iterations\":{iterations},\"off_ns\":{off_ns},\"on_ns\":{on_ns},\"checksum\":{iterations}}}"

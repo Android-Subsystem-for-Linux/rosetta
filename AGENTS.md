@@ -64,7 +64,7 @@
 ### 内存
 
 - 动态 MemoryFile 直接使用普通 memfd,创建失败返回错误;没有普通文件降级、后端选择、探测或专用目录/锁/残留清理。
-- 缓存 Store 的内容在完成后封印为 sealed memfd;Load 返回已有 FD 与 offset/length。不使用 ASharedMemory/ashmem。
+- DBT 持久缓存由 a64shim 直接管理 App 范围的共享普通文件,按源码与编译条件复用;路径由 Rust 根据 Kotlin 提供的 dataDir 拼接到 code_cache/a64shim。执行线程不等待存储;缓存不经 Sentry、Binder/D-Bus、SQLite 或独立持久账本,不按容器分区。临时文件完整写入后原子发布,共享缓存由后台预算整理与 Android 清理回收。动态 MemoryFile 与 JIT arena 的 memfd 保持各自契约。
 - 不删除上游 pgalloc 的通用能力,也不删除独立的 Android statx/membarrier/I/O 兼容。
 - 内存以最后一个 FD/映射释放为准;不承诺只重启 Supervisor 就能全部回收。
 

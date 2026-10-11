@@ -1,6 +1,6 @@
 # 映射文件与 FD 关联
 
-[文档目录](../README.md) · [同步边界](replication.md) · [ExecutorControl](executor-control.md)
+[文档目录](../README.md) · [ExecutorControl](executor-control.md)
 
 **直接利用上游 File/DataFD 和页引用约定；同步映射所需资源，不镜像整个宿主 FD 表。不修改 gVisor 树内，不新增提供者接口、替换计数或关闭通知。**
 
@@ -110,7 +110,7 @@ sequenceDiagram
 
 不持目录锁等待 RPC。FD 更新与相关 mmap 使用原 syscallThreadMu 串行化；保留原 FD 数字、地址、长度、偏移、权限、消息布局、队列和 futex。冷路径 dup 原子取得旧或新描述；并发只读升级按上游现有等价性处理，不要求提供者额外加锁。
 
-## 回收归我们自己的账本管理
+## 引用与回收
 
 ```mermaid
 flowchart TB
@@ -126,7 +126,7 @@ flowchart TB
 - 活跃与在途资源不受 64 份闲置预算限制。实际资源记录和来源身份在最后关联退役后删除，不维护额外淘汰历史或永久历史目录。
 - 不监听 gVisor 源 FD 关闭。来源结束后，已交付 FD 最晚在闲置淘汰、地址空间 Release 或连接结束时释放；不能承诺宿主源关闭后立即回收。
 - 64 是引用数量预算，不能保证被引用文件的字节占用很小。Release 在原 unmap 后批量退役非引导资源，空闲 stub 只保留运行必需的引导引用；再借出首次使用某来源可能增加一次 FD 交付。
-- 引用回收按事件合并处理，不发逐页或逐 unmap RPC。映射与回收共享原 syscallThreadMu，不允许回收在途依赖。停止清空全部关联；缓存目录生命周期独立。
+- 引用回收按事件合并处理，不发逐页或逐 unmap RPC。映射与回收共享原 syscallThreadMu，不允许回收在途依赖。停止清空全部关联；[DBT 共享文件缓存](../storage/cache/architecture.md)的生命周期独立，不登记为映射资源。
 
 ### 为什么保留闲置引用
 
