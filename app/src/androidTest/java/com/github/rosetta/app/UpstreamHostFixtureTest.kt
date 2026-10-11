@@ -250,7 +250,9 @@ class UpstreamHostFixtureTest {
     }
 
     private fun createFixture(target: String): HostFixture {
-        val root = File(context.cacheDir, "uf/${UUID.randomUUID().toString().take(8)}")
+        // 不放在 cacheDir:存储将满时系统随时回收缓存目录,会在容器启动前删掉夹具。
+        // "files" 与 "cache" 等长,UDS 路径仍在 108 字节限制内。
+        val root = File(context.filesDir, "uf/${UUID.randomUUID().toString().take(8)}")
         val fixture = when (target) {
             "host_pty_test" -> PtyFixture(root)
             "connect_external_test" -> SocketFixture(root, false)
