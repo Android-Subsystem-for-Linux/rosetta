@@ -274,7 +274,7 @@ func (m *method) Call(args ...any) ([]any, error) {
 		if m.server.store == nil {
 			reply = &LoadResult{Results: make([]Result, len(queries)), Entries: []Entry{}, Files: []*os.File{}}
 			for i := range reply.Results {
-				reply.Results[i].Status = 3
+				reply.Results[i].Status = statusUnavailable
 			}
 		} else {
 			reply, err = m.server.store.Load(queries)
@@ -316,7 +316,7 @@ func (m *method) Call(args ...any) ([]any, error) {
 		if m.server.store == nil {
 			statuses = make([]byte, len(entries))
 			for i := range statuses {
-				statuses[i] = 3
+				statuses[i] = statusUnavailable
 			}
 		} else {
 			statuses, err = m.server.store.Store(entries, r.files[fd])
@@ -336,7 +336,7 @@ func (m *method) Call(args ...any) ([]any, error) {
 		if m.server.store == nil {
 			statuses = make([]byte, len(keys))
 			for i := range statuses {
-				statuses[i] = 3
+				statuses[i] = statusUnavailable
 			}
 		} else {
 			statuses, err = m.server.store.Remove(keys)

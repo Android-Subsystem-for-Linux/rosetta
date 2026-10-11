@@ -20,6 +20,14 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// 每条 Load/Store/Remove 结果的线上状态值,含义见 docs/storage/cache/protocol.md。
+const (
+	statusOK          byte = 0 // Load: Hit; Store: Accepted; Remove: Removed
+	statusNotApplied  byte = 1 // Load: Miss; Store: AlreadyPresent; Remove: Missing
+	statusBusy        byte = 2 // 队列或待落盘预算已满
+	statusUnavailable byte = 3 // 缓存已关闭或内容无法返回
+)
+
 const (
 	MaximumEntries = 64
 	MaximumBytes   = 1 << 20
@@ -316,25 +324,25 @@ func (s *Store) Store(entries []StorageEntry, file *os.File) ([]byte, error) {
 		part := s.partition(key)
 		part.mu.Lock()
 		if s.ctx.Err() != nil {
-			result[i] = 3
+			result[i] = statusUnavailable
 			part.mu.Unlock()
 			continue
 		}
 		if _, exists := part.objects[key]; exists {
-			result[i] = 1
+			result[i] = statusNotApplied
 			part.mu.Unlock()
 			continue
 		}
 		if s.reservedObjects.Add(1) > pendingObjects {
 			s.reservedObjects.Add(-1)
-			result[i] = 2
+			result[i] = statusBusy
 			part.mu.Unlock()
 			continue
 		}
 		if s.reservedBytes.Add(int64(entry.Length)) > pendingBytes {
 			s.reservedBytes.Add(-int64(entry.Length))
 			s.reservedObjects.Add(-1)
-			result[i] = 2
+			result[i] = statusBusy
 			part.mu.Unlock()
 			continue
 		}
@@ -349,7 +357,7 @@ func (s *Store) Store(entries []StorageEntry, file *os.File) ([]byte, error) {
 			o.retire()
 			s.reservedObjects.Add(-1)
 			s.reservedBytes.Add(-int64(entry.Length))
-			result[i] = 2
+			result[i] = statusBusy
 		}
 		part.mu.Unlock()
 	}
@@ -368,7 +376,7 @@ func (s *Store) Load(queries []Query) (*LoadResult, error) {
 	var bytes uint64
 	for i, query := range queries {
 		if s.ctx.Err() != nil {
-			reply.Results[i].Status = 3
+			reply.Results[i].Status = statusUnavailable
 			continue
 		}
 		key := Key(query)
@@ -376,12 +384,12 @@ func (s *Store) Load(queries []Query) (*LoadResult, error) {
 		part.mu.RLock()
 		o := part.objects[key]
 		part.mu.RUnlock()
-		reply.Results[i].Status = 1
+		reply.Results[i].Status = statusNotApplied
 		if o == nil {
 			continue
 		}
 		if len(reply.Entries) == MaximumEntries || o.length > MaximumBytes-bytes {
-			reply.Results[i].Status = 3
+			reply.Results[i].Status = statusUnavailable
 			continue
 		}
 		view, err := o.snapshot(s.root)
@@ -400,7 +408,7 @@ func (s *Store) Load(queries []Query) (*LoadResult, error) {
 			uint32(len(reply.Files)), view.offset, o.length})
 		reply.Files = append(reply.Files, view.file)
 		reply.references = append(reply.references, view)
-		reply.Results[i] = Result{Status: 0, Count: 1}
+		reply.Results[i] = Result{Status: statusOK, Count: 1}
 		bytes += o.length
 		o.access.Store(time.Now().UnixMilli())
 	}
@@ -420,13 +428,13 @@ func (s *Store) Remove(keys []Key) ([]byte, error) {
 		part := s.partition(key)
 		part.mu.Lock()
 		if s.ctx.Err() != nil {
-			result[i] = 3
+			result[i] = statusUnavailable
 			part.mu.Unlock()
 			continue
 		}
 		o := part.objects[key]
 		if o == nil {
-			result[i] = 1
+			result[i] = statusNotApplied
 			part.mu.Unlock()
 			continue
 		}
@@ -436,7 +444,7 @@ func (s *Store) Remove(keys []Key) ([]byte, error) {
 			s.changed(o.key, 0, false)
 			o.retire()
 		default:
-			result[i] = 2
+			result[i] = statusBusy
 		}
 		part.mu.Unlock()
 	}
