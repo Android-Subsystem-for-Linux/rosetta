@@ -133,18 +133,18 @@ const (
 	executorRetiring
 )
 
-func (p executorPhase) String() string {
+func (p executorPhase) proto() hostedpb.ExecutorPhase {
 	switch p {
 	case executorActive:
-		return "ACTIVE"
+		return hostedpb.ExecutorPhase_ACTIVE
 	case executorCleaning:
-		return "CLEANING"
+		return hostedpb.ExecutorPhase_CLEANING
 	case executorIdle:
-		return "IDLE"
+		return hostedpb.ExecutorPhase_IDLE
 	case executorRetiring:
-		return "RETIRING"
+		return hostedpb.ExecutorPhase_RETIRING
 	default:
-		panic("invalid hosted executor phase")
+		return hostedpb.ExecutorPhase_UNSPECIFIED
 	}
 }
 
@@ -535,8 +535,8 @@ func (p *Systrap) TrimHostedIdle() {
 }
 
 // HostedExecutorUsage is a management snapshot of private host lifecycle state.
-func (p *Systrap) HostedExecutorUsage() map[string]string {
-	result := make(map[string]string)
+func (p *Systrap) HostedExecutorUsage() map[string]hostedpb.ExecutorPhase {
+	result := make(map[string]hostedpb.ExecutorPhase)
 	if p.stubHost == nil {
 		return result
 	}
@@ -544,7 +544,7 @@ func (p *Systrap) HostedExecutorUsage() map[string]string {
 	h.pool.mu.Lock()
 	defer h.pool.mu.Unlock()
 	for id, session := range h.sessions {
-		result[id] = executorPhase(session.phase.Load()).String()
+		result[id] = executorPhase(session.phase.Load()).proto()
 	}
 	return result
 }

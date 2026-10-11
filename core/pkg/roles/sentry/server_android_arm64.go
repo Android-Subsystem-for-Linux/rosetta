@@ -501,7 +501,7 @@ func (s *Sentry) ExecutorUsage() ([]byte, error) {
 	s.mu.Lock()
 	p := s.platform
 	s.mu.Unlock()
-	values := map[string]string{}
+	var values map[string]hostedpb.ExecutorPhase
 	if p != nil {
 		values = p.HostedExecutorUsage()
 	}
@@ -509,21 +509,11 @@ func (s *Sentry) ExecutorUsage() ([]byte, error) {
 		Executors: make([]*hostedpb.ExecutorUsageEntry, 0, len(values)),
 	}
 	for workerID, phase := range values {
-		var value hostedpb.ExecutorPhase
-		switch phase {
-		case "ACTIVE":
-			value = hostedpb.ExecutorPhase_ACTIVE
-		case "CLEANING":
-			value = hostedpb.ExecutorPhase_CLEANING
-		case "IDLE":
-			value = hostedpb.ExecutorPhase_IDLE
-		case "RETIRING":
-			value = hostedpb.ExecutorPhase_RETIRING
-		default:
-			return nil, fmt.Errorf("sentry: executor %q 的状态无效: %q", workerID, phase)
+		if phase == hostedpb.ExecutorPhase_UNSPECIFIED {
+			return nil, fmt.Errorf("sentry: executor %q 的状态无效", workerID)
 		}
 		snapshot.Executors = append(snapshot.Executors, &hostedpb.ExecutorUsageEntry{
-			WorkerId: workerID, Phase: value,
+			WorkerId: workerID, Phase: phase,
 		})
 	}
 	return proto.Marshal(snapshot)
