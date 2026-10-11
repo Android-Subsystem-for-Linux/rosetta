@@ -8,9 +8,14 @@ fn main() {
 
     // 发射器与私有执行 ABI 的内容身份,不是格式版本或迁移分支。相关源码
     // 任何改动都得到新的缓存 group;子目录(如 translate/block)一并计入。
+    // 缓存包格式(runtime/cache)、跳转表布局与汇编入口同样计入:它们变化后
+    // 旧缓存包也不能再用。
     let mut compiler = xxhash_rust::xxh3::Xxh3::new();
-    let mut paths = Vec::new();
-    for directory in ["src/isa", "src/translate", "src/abi"] {
+    let mut paths = vec![
+        root.join("src/arena/table.rs"),
+        root.join("src/runtime/asm.rs"),
+    ];
+    for directory in ["src/isa", "src/translate", "src/abi", "src/runtime/cache"] {
         collect_sources(&root.join(directory), &mut paths);
     }
     paths.sort();
@@ -19,16 +24,6 @@ fn main() {
         let relative = path.strip_prefix(&root).expect("源码位于 crate 内");
         compiler.update(relative.as_os_str().as_encoded_bytes());
         compiler.update(&std::fs::read(&path).expect("编译器源码内容"));
-    }
-    for name in [
-        "src/arena/table.rs",
-        "src/runtime/asm.rs",
-        "src/runtime/cache.rs",
-    ] {
-        let path = root.join(name);
-        println!("cargo:rerun-if-changed={}", path.display());
-        compiler.update(name.as_bytes());
-        compiler.update(&std::fs::read(path).expect("缓存发射协议源码"));
     }
     println!(
         "cargo:rustc-env=A64_COMPILER_FINGERPRINT={:032x}",
