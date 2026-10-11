@@ -114,6 +114,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: IllegalStateException) {
                 append("[调用异常: ${e.message}]\n")
                 -111
+            } catch (e: IllegalArgumentException) {
+                // Supervisor 的参数校验(require)经 Binder 原样传回。
+                append("[参数异常: ${e.message}]\n")
+                -111
             } finally {
                 runCatching { outPipe[1].close() }
                 runCatching { errPipe[1].close() }
