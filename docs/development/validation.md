@@ -11,7 +11,7 @@
 | 输入 | 固定 release 的原版 arm64 ELF(当前 256 个目标),不修改 ELF、子项或循环次数 |
 | 设备 | API 36、4 KiB 页;arm64/API 26 另做兼容验证 |
 | 参数 | Jobs2,每个目标 600 秒,覆盖全部子项与分片 |
-| 结果 | 与上一次冻结的通过集合逐项比较,零回退;历史下限为 229 项通过 |
+| 结果 | 与上一次冻结的通过集合逐项比较,零回退;历史下限为 229 项通过。`tests/upstream/compare.py` 按 `tests/upstream/reference/pass-sets.json` 自动检查 |
 | 绑定 | `freeze.json` 记录 APK、测试 APK、runsc、ELF 指纹、dexopt 状态与设备环境 |
 
 最近一次完整运行(2026-10-11,API 36 模拟器,debug APK):256 个目标通过 250 个。失败的 6 个中,5 个与上一轮相同(bind_external、host_pty、iouring、mmap、socket_netlink_netfilter,均为环境或宿主权限限制);connect_external 的 `Echo/3` 一次 ECONNREFUSED,单独重跑通过,属于夹具时序不稳定。
