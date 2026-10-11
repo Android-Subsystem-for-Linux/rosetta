@@ -217,6 +217,12 @@ class Runner:
                                                     '-platform', 'rosetta', *operation, timeout=20, check=False))
                         except subprocess.TimeoutExpired as failure:
                             stream.write(str(failure).encode())
+            # 本地 output/bundles 保留同一份 config.json;设备上的副本不删会逐轮
+            # 累积,存储将满时系统会回收应用缓存目录(包括外部夹具)。
+            try:
+                self.shell('rm', '-rf', remote_bundle, timeout=20, check=False)
+            except subprocess.TimeoutExpired:
+                pass
         text = log.read_text(errors='replace') if log.exists() else ''
         started = STARTED.findall(text)
         completed = COMPLETED.findall(text)
