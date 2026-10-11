@@ -54,25 +54,22 @@ gomobile 与 UniFFI 的 bytes 是生成消息的传输编码，业务层仍访�
 
 PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执行热路径。Rust 先接管全部 FD，再解码和验证；解码失败、重复 attach、无效布局均关闭本次传入 FD。就绪消息解析失败则拆除已创建实例。Binder 代理身份、FD 所有权和现有容量承诺保持原规则。
 
-## 生成与具体范围
+## 实现位置
 
-| 文件 / 模块 | 修改 |
+| 文件 | 职责 |
 |---|---|
-| 顶层 `hosted/executor.proto`、`core/api/rosetta/hosted/executor.pb.go` | 新增两份消息与 Go 生成物；JVM 由现有 :proto 插件生成 |
-| `a64shim/Cargo.toml`、`a64shim/build.rs`、两份 Cargo.lock | Rust 使用 prost 0.14.4；build-dependencies 使用 prost-build 0.14.4 和 protoc-bin-vendored 3.2.0，仅将这份同源 schema 编译到 Cargo OUT_DIR |
-| `a64shim/src/runtime/bootstrap.rs`、`engine.rs`、`src/lib.rs` | 删除手写 Bootstrap/Ready 字段，保留布局验证；UniFFI 边界编解码，内部使用生成类型 |
-| `core/pkg/hosted/proxy/proxy.go`、`host/host.go`、`pkg/sentry/platform/systrap/stubhost_arm64.go` | 删除 ExecutorConfig；直接构造生成消息；就绪结果一次交接 |
-| `workers/.../parcel/ExecutorBootstrap.kt`、`ExecutorReady.kt`、`ExecutorRole.kt`、`SentryHostBinderAdapter.kt`、`SupervisorCoordinator.kt` | 删除镜像字段和逐字段转换，仅包装/转交原 PB 类型；容量承诺仍由 Supervisor 确定，直接使用生成 builder 设置 |
-| 以上调用点的既有 Go、Rust、Android 测试与 probes | 更新契约，覆盖无效消息回收、真实 Binder 与跨三语言引导 |
-
-Rust 代码生成复用现有 build.rs，protoc-bin-vendored 提供当前构建主机的标准 protoc，不要求另装工具或寻找 Gradle 缓存。生成物只在 OUT_DIR，不提交手写生成物或引入第三方源码副本。Gradle、CMake、KSP、AutoService、Role、Room 和 Android 产物目录不调整。
+| `proto/src/main/proto/rosetta/hosted/executor.proto` | 唯一 schema;Go 生成物在 `core/api/rosetta/hosted`,JVM 由 `:proto` 生成,Rust 由 `a64shim/build.rs` 经 prost-build 生成到 Cargo OUT_DIR |
+| `core/pkg/sentry/platform/systrap/stubhost_arm64.go` | 构造 `ExecutorBootstrap` |
+| `core/pkg/hosted/host/host.go` | 经 `SentryHostProxy.SpawnAddressSpace` 交付,解析 `ExecutorReady` 并核对容量 |
+| `workers/.../SentryHostBinderAdapter.kt`、`SupervisorCoordinator.kt`、`ExecutorRole.kt` | 只包装/转交原 PB 对象;容量承诺由 Supervisor 用生成 builder 设置 |
+| `workers/.../parcel/ExecutorBootstrap.kt`、`ExecutorReady.kt` | 包装生成消息的 Parcelable,不重复声明字段 |
+| `a64shim/src/runtime/bootstrap.rs`、`src/lib.rs` | 布局校验;UniFFI 边界编解码,内部使用生成类型 |
 
 ## 同类结构的取舍
 
 | 结构 | 处理 |
 |---|---|
-| ExecutorConfig / Parcelable ExecutorBootstrap / Rust Bootstrap | 合为生成 ExecutorBootstrap |
-| Rust Ready / Parcelable ExecutorReady / Go 三个 getter | 合为生成 ExecutorReady |
+| 引导配置与就绪结果 | 各只有一份生成类型 ExecutorBootstrap / ExecutorReady;Parcelable 只做包装 |
 | MountBatchMetadata / LocalMountDelivery / ExecutorUsage / ExecRequest | 已使用单源 PB，保持现有边界 |
 | StateSnapshot / SentryState / ContainerInfo | 分别是 Go 内核运行状态、Binder 管理状态和持久化展示状态；现有代码执行状态语义转换，并非相同消息的镜像，不混为一份 |
 | systrap 共享结构、LISAFS、FilesUpdated / CachesUpdated 参数 | 保持原协议与类型化参数，不改为 PB 字节容器 |

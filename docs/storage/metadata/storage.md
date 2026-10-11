@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md)
 
-**同一个 rosetta.db，两个明确职责的表：file_inodes 保存每个宿主 inode 的虚拟基础属性和 ACL，file_xattrs 保存该 inode 的命名属性。删除 xattr_overlay 和前稿分散表，不迁移。**
+**同一个 rosetta.db，两个明确职责的表：file_inodes 保存每个宿主 inode 的虚拟基础属性和 ACL，file_xattrs 保存该 inode 的命名属性。**
 
 `file_inodes` 每个 inode 一行；`file_xattrs` 每个属性一行。两表共同组成完整的文件元数据，由一个 Store、同一事务与缓存管理。基础字段固定，命名属性数量和名称可变；拆表允许单独更新属性，避免重新编码整份属性集合。表数本身不证明性能优势。
 
@@ -12,7 +12,7 @@ flowchart TB
     DB --> Cache["native_cache_objects：sentry"]
     DB --> Meta["file_inodes：sentry"]
     Meta --> Attr["file_xattrs：sentry<br/>外键到同一节点"]
-    S["每个容器的 Sentry<br/>树外 MetadataStore"] --> Meta
+    S["每个容器的 Sentry<br/>树外 filemetadata.Store"] --> Meta
     S --> Attr
 ```
 
@@ -49,4 +49,4 @@ Sentry 统一 store 为每个活 inode 提供有界缓存/负缓存，按 inode 
 
 Room 建全部目标表；Sentry 使用同一规范 DDL，不读写进程管理领域。扩展关闭后按同一 container_id 重开，可从 DB 恢复 rootfs/bind 的宿主文件元数据；这描述 Store 持久化，不增加 stopped 容器的 start 接口。容器状态按[进程生命周期](../../workers/lifecycle.md)处理；完整删除时，在角色全部死亡后清理容器分区，同名新建使用空分区。独立 tmpfs 的内存节点不入这两张表；没有根上层副本需要关联下层 inode。
 
-首次安装与部署都卸载重装空数据；无旧 xattr_overlay 导入、格式编号、双写或兼容模式。inode 生命周期按 Samba/fakeroot 等级，不另加通用 generation/btime 框架；外部绕行变更的已接受边界见 [生命周期](lifecycle.md)。
+首次安装与部署都卸载重装空数据；没有格式编号、双写或兼容模式。inode 生命周期按 Samba/fakeroot 等级，不另加通用 generation/btime 框架；外部绕行变更的已接受边界见 [生命周期](lifecycle.md)。

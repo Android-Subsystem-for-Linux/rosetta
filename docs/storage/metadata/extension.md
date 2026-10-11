@@ -11,7 +11,7 @@ flowchart LR
     Handle --> View["内存权限快照"]
     Handle --> Change["元数据操作"]
     View --> Algo["原 VFS / ACL / capability helper"]
-    Change --> Core["core MetadataStore"]
+    Change --> Core["core filemetadata.Store"]
     Core --> DB[("共享 DB")]
     Data["大小 / 时间 / 数据 / 目录操作"] --> Original["原 Gofer 客户端与 LISAFS"]
 ```
@@ -54,6 +54,6 @@ flowchart TB
 
 宿主身份以原 FD 相关消息或已捐赠 FD 为依据，不以路径作为 DB 主键。inode生命周期对齐Samba/fakeroot机制；外部绕行变化不另加完整识别。宿主管理信息来源仍须准确：原 StatFS 消息不含 mount flags，原 Open 不保证给每种节点捐赠 FD，不能在接口草图里假装信息齐全。已裁定仅使用真实 owner、OCI readonly 与原 Statx 已报告的限制，不保证识别所有宿主只读 bind/SELinux 限制；实际 I/O 保留宿主错误，不扩展协议或强制捐赠 FD。
 
-预期树内范围仅 pkg/sentry/fsimpl/gofer 的扩展接缝与必要生成物。pkg/lisafs 和 runsc/fsgofer 不承载这套新后端；旧的 Gofer XattrProvider 接入已删除。
+预期树内范围仅 pkg/sentry/fsimpl/gofer 的扩展接缝与必要生成物。pkg/lisafs 和 runsc/fsgofer 不承载这套后端。
 
 每个钩子的变更说明列出原函数、插入位置、必要性、锁/引用、nil 默认路径与 error 语义；无扩展时与原上游结果、errno、目录操作、FD 和锁行为对照。专项检查见[元数据验收](../../development/validation.md#定点验证清单)。

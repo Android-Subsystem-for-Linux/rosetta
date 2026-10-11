@@ -8,7 +8,7 @@
 flowchart TB
     Guest["guest syscall"] --> VFS["Sentry / 原 VFS"]
     VFS --> Select{"本挂载有元数据扩展？"}
-    Select -->|有| Ext["core 树外 MetadataStore<br/>原 ACL / capability helper"]
+    Select -->|有| Ext["core 树外 filemetadata.Store<br/>原 ACL / capability helper"]
     Ext --> DB[("rosetta.db<br/>file_inodes + file_xattrs")]
     Select -->|无| Default["上游元数据逻辑"]
     VFS -->|"真实文件操作"| L["上游 LISAFS<br/>原消息 / 布局 / FD"]

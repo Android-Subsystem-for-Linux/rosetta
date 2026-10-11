@@ -18,7 +18,7 @@ flowchart LR
 
 | 名称 | 含义 |
 |---|---|
-| FileKey | Sentry 内的 `(memmap.File 对象, DataFD 数字)`；持有 Go 对象引用防止对象身份被复用，**不保证源 FD 仍打开**，不跨进程传指针 |
+| FileKey | Sentry 内的 `(memmap.File 对象, DataFD 数字)`(代码中的 `files.fileKey`)；持有 Go 对象引用防止对象身份被复用，**不保证源 FD 仍打开**，不跨进程传指针 |
 | source_fd | 原 DataFD 数字，保留原 mmap 参数；不能单独作为永久身份 |
 | descriptor_id | 一份已交付 FD 引用的单调编号；不复用，不代表每次宿主 open/dup3 的版本 |
 | access_mode | 对固定后的 FD 冷路径调用一次 F_GETFL 得到的访问模式，仅在 Sentry 内使用 |
@@ -61,7 +61,7 @@ Sentry → executor，沿用 `/com/github/rosetta/Executor` 的 `com.github.rose
 | base_revision | 无符号 64 位整数 | 本连接上一次确认的文件更新序号 |
 | revision | 无符号 64 位整数 | 应用本批后的序号 |
 | descriptors | DescriptorImport 数组 | 本次首次导入的实际 FD 引用 |
-| upsert | FileBinding 数组 | 新增或更换源 FD 关联 |
+| upsert | Binding 数组 | 新增或更换源 FD 关联 |
 | removed | 无符号 64 位整数数组 | 删除关联的 source_fd |
 | retired | 无符号 64 位整数数组 | 退役 descriptor_id，不撤销已存在映射 |
 | fds | Unix 文件描述符数组 | 实际交付 FD；每批最多 64 个，不限制活跃资源总数 |
@@ -73,7 +73,7 @@ DescriptorImport：
 | descriptor_id | 无符号 64 位整数 | 已交付资源的唯一编号 |
 | fd_index | 无符号 32 位整数 | 本批 fds 数组下标 |
 
-FileBinding：
+Binding(`files.Binding`)：
 
 | 字段 | 类型 | 含义 |
 |---|---|---|

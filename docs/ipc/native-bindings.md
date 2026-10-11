@@ -44,7 +44,7 @@ flowchart TB
 
 一次 State 生成独立快照；status/exitCode 在同一锁内取得，容量沿用现有宿主查询。Kotlin 的固定数量读取只读此快照，不重新读取实时状态；随后构造现有 SentryState，AIDL 不变。
 
-[Executor 引导消息](executor-bootstrap.md)由顶层 proto 同时生成 Go/JVM/Rust 类型；FFI 传 PB bytes，Binder 直接包装原 PB 对象。删除手写 ExecutorConfig、UniFFI Bootstrap/Ready record 与 Kotlin 镜像字段，就绪结果一次交接。只有初始化使用 PB，原 systrap 与映射热路径不变。
+[Executor 引导消息](executor-bootstrap.md)由顶层 proto 同时生成 Go/JVM/Rust 类型；FFI 传 PB bytes，Binder 直接包装原 PB 对象，没有手写的字段镜像，就绪结果一次交接。只有初始化使用 PB，原 systrap 与映射热路径不变。
 
 ## 批量方法
 

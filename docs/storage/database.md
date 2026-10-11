@@ -7,7 +7,7 @@
 ```mermaid
 flowchart TB
     K["Supervisor · Kotlin / Room<br/>AndroidSQLiteDriver / 系统 SQLite"] --> DB[("rosetta.db / WAL")]
-    S["Sentry Go<br/>cache / MetadataStore"] --> DB
+    S["Sentry Go<br/>cache / filemetadata.Store"] --> DB
     DB --> M["containers / workers<br/>sentries / gofers / executors"]
     DB --> Boot["supervisor_state / BOOT_COUNT"]
     DB --> Cache["native_cache_objects"]
@@ -20,7 +20,7 @@ flowchart TB
 |---|---|
 | containers、workers及启动值快照、当前容器关系表、supervisor_state | Supervisor Room |
 | native_cache_objects | Sentry；Supervisor 仅在生产者死亡后清容器分区 |
-| file_inodes / file_xattrs | Sentry 树外 MetadataStore；Supervisor 仅在生产者死亡后清容器分区 |
+| file_inodes / file_xattrs | Sentry 树外 filemetadata.Store；Supervisor 仅在生产者死亡后清容器分区 |
 | Room 内部元数据 | Room |
 
 这是业务所有权，不是同 UID 内核访问隔离；executor 即使未获 DB 业务接口，也不具备 isolated UID 的目录权限限制。威胁边界见[安全](../architecture/security.md)。

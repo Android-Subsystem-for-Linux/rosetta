@@ -48,4 +48,4 @@ Sentry → executor；保留原目标检查、调用参数和 errno。
 
 控制连接关闭沿原死亡/等待唤醒路径处理；同步帧、临时FD和长期映射引用各自释放。不引入活进程原地重连、courier、reset/clear/epoch方法或原共享字段。
 
-新映射路径验证后删除 DeliverMappingFd 与 MappingDelivery 单次槽；保留缓存自己的 Feed/Ledger。使用上游公开 godbus/zbus API，不 fork 库；配置资源仍使用统一 Resources，外部 XML 不手写内联进 Go。原 systrap/LISAFS 消息、布局、寄存器和 futex 不变。
+映射只有 FilesUpdated 这一条交付路径；缓存保留自己的 Feed/Ledger。使用上游公开 godbus/zbus API，不 fork 库；配置资源仍使用统一 Resources，外部 XML 不手写内联进 Go。原 systrap/LISAFS 消息、布局、寄存器和 futex 不变。
