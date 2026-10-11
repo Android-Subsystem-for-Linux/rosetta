@@ -84,7 +84,7 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
             ContainerStatus.CONTAINER_STOPPED -> ContainerInfo.STATE_STOPPED
 
             ContainerStatus.CONTAINER_STATUS_UNSPECIFIED, ContainerStatus.UNRECOGNIZED, null ->
-                ContainerInfo.STATE_CREATING
+                error("Unknown container status: ${value.status()}")
         }
         return SentryState(state, value.exitCode().toInt(), value.logicalCapacity())
     }
