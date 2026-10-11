@@ -946,8 +946,17 @@ mod tests {
             .await;
             (server.unwrap(), client.unwrap())
         }
-        fn fd_count() -> usize {
-            std::fs::read_dir("/proc/self/fd").unwrap().count()
+        /// 本进程中指向 `file` 同一 inode 的描述符数。并行运行的其他测试也在
+        /// 开关 FD,只数 payload 的副本才能判断迟到回复是否留下了引用。
+        fn copies(file: &std::os::fd::OwnedFd) -> usize {
+            use std::os::unix::fs::MetadataExt;
+            let target = rustix::fs::fstat(file).unwrap();
+            std::fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .filter_map(|entry| std::fs::metadata(entry.path()).ok())
+                .filter(|meta| meta.dev() == target.st_dev && meta.ino() == target.st_ino)
+                .count()
         }
         fn fd_paths() -> Vec<(String, std::path::PathBuf)> {
             let mut paths: Vec<_> = std::fs::read_dir("/proc/self/fd")
@@ -962,10 +971,10 @@ mod tests {
             paths.sort();
             paths
         }
-        async fn same_fd_count(expected: usize) {
+        async fn same_copies(file: &std::os::fd::OwnedFd, expected: usize) {
             let start = Instant::now();
             loop {
-                let actual = Self::fd_count();
+                let actual = Self::copies(file);
                 if actual == expected {
                     return;
                 }
@@ -1156,8 +1165,7 @@ mod tests {
                 .await;
                 drop(reply.unwrap());
                 async_io::Timer::after(Duration::from_millis(4)).await;
-                let before = Fixture::fd_count();
-                eprintln!("FD baseline {before}: {:?}", Fixture::fd_paths());
+                let before = Fixture::copies(&file);
                 for _ in 0..64 {
                     let (result, ()) = futures_lite::future::zip(
                         CacheRuntime::call(&client, &stop, "Load", &queries),
@@ -1173,7 +1181,7 @@ mod tests {
                     // 同一 socket 上不带 FD 的回复排在迟到回复之后,说明接收已经
                     // 完成,此时再统计 recvmsg 的临时 FD 才准确。
                     Fixture::healthy(&client, &server, &mut requests).await;
-                    Fixture::same_fd_count(before).await;
+                    Fixture::same_copies(&file, before).await;
                 }
                 let connected = client.clone();
                 let cache =
@@ -1191,7 +1199,7 @@ mod tests {
                 );
                 Fixture::reply(&server, &request, Some(&file)).await;
                 Fixture::healthy(&client, &server, &mut requests).await;
-                Fixture::same_fd_count(before).await;
+                Fixture::same_copies(&file, before).await;
                 let connected = client.clone();
                 let idle =
                     CacheRuntime::spawn(Arc::new(Ledger::default()), 1 << 40, 0, 0, move |_| {
