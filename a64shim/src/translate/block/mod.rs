@@ -23,8 +23,8 @@ mod region;
 mod tests;
 
 use aliases::Aliases;
-use region::{ends_block, is_self_loop, source_region};
-pub use region::{required_source_words, source_words};
+pub(crate) use region::DecodedBlock;
+use region::{ends_block, is_self_loop};
 
 const ANCHOR: Reg = match Reg::new(28) {
     Some(r) => r,
@@ -54,7 +54,7 @@ pub fn compile(
     entry: EntryContract,
     geometry: Geometry,
 ) -> Result<Emission, CompileError> {
-    compile_impl(pc, words, entry, geometry, false)
+    DecodedBlock::new(pc, words).compile(entry, geometry, false)
 }
 pub fn compile_checked(
     pc: GuestPc,
@@ -62,26 +62,27 @@ pub fn compile_checked(
     entry: EntryContract,
     geometry: Geometry,
 ) -> Result<Emission, CompileError> {
-    compile_impl(pc, words, entry, geometry, true)
+    DecodedBlock::new(pc, words).compile(entry, geometry, true)
 }
 fn compile_impl(
-    pc: GuestPc,
-    words: &[u32],
+    source: &DecodedBlock<'_>,
     entry: EntryContract,
     geometry: Geometry,
     check_source: bool,
 ) -> Result<Emission, CompileError> {
+    let pc = source.pc;
+    let words = source.words();
     if words.is_empty() || pc.0 & 3 != 0 {
         return Err(CompileError::Input);
     }
     let mut instructions = Vec::new();
     let mut touches = RegSet::default();
     let mut vector_dirty = false;
-    let region = source_region(pc, words);
+    let region = &source.region;
     let length = region.length;
     let track_targets = !region.exclusive
         && matches!(
-            isa::decode(words[length - 1], pc.0 + (length - 1) as u64 * 4).action,
+            source.instruction(length - 1).action,
             Action::Branch(Branch::Indirect {
                 link: false,
                 returning: false,
@@ -89,11 +90,11 @@ fn compile_impl(
             })
         );
     let mut facts = [None; 31];
-    for (index, word) in words[..length].iter().enumerate() {
+    for index in 0..length {
         if !region.reachable.contains(&index) {
             continue;
         }
-        let mut instruction = isa::decode(*word, pc.0 + index as u64 * 4);
+        let mut instruction = source.instruction(index).clone();
         let known_target = if region.exclusive {
             region.resolved.get(&index).copied()
         } else if track_targets

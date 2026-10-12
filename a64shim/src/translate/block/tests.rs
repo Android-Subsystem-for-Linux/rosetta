@@ -4,6 +4,67 @@ fn geometry() -> Geometry {
 }
 
 #[test]
+fn ordinary_source_decodes_once_across_analysis_and_emission() {
+    for count in [1, 16, 64, 256] {
+        let mut words = vec![0xd503201f; count];
+        words[count - 1] = 0xd4000001;
+        let source = DecodedBlock::new(GuestPc(0x10000), words);
+        assert_eq!(source.decode_count, count);
+        assert_eq!(source.available_words(), count);
+        for checked in [false, true] {
+            let emission = source
+                .compile(EntryContract::canonical(None), geometry(), checked)
+                .unwrap();
+            assert_eq!(emission.source_words, source.words());
+            assert_eq!(source.decode_count, count);
+        }
+    }
+}
+
+#[test]
+fn expanded_snapshot_reuses_only_unchanged_reachable_instructions() {
+    let mut words = vec![0xffff_ffff; 1025];
+    words[..3].copy_from_slice(&[0xc85f7c20, 0xb4000003 | (1023 << 5), 0xc8027c20]);
+    words[1024] = 0xc8027c20;
+    let mut source = DecodedBlock::new(GuestPc(0x10000), words[..256].to_vec());
+    assert_eq!(source.required_words(), Some(1025));
+    assert_eq!(source.decode_count, 3);
+    source.replace(words.clone());
+    assert_eq!(source.required_words(), None);
+    assert_eq!(source.decode_count, 4);
+    assert_eq!(source.words().len(), 1025);
+    source
+        .compile(EntryContract::canonical(None), geometry(), false)
+        .unwrap();
+    assert_eq!(source.decode_count, 4);
+
+    // 扩取期间前缀也可能改变：新控制流只到近处的 STXR。
+    words[1] = 0x14000001;
+    source.replace(words);
+    assert_eq!(source.decode_count, 6);
+    let emission = source
+        .compile(EntryContract::canonical(None), geometry(), false)
+        .unwrap();
+    assert_eq!(emission.source_words, [0xc85f7c20, 0x14000001, 0xc8027c20]);
+}
+
+#[test]
+fn shortened_source_reuses_decoding_but_rebuilds_control_flow() {
+    let words = [0x10000085, 0xc85f7c20, 0xd61f00a0, 0xffffffff, 0xc8027c20];
+    let mut source = DecodedBlock::new(GuestPc(0x10000), words.as_slice());
+    assert!(source.region.exclusive);
+    let decoded = source.decode_count;
+    source.truncate(3);
+    assert!(!source.region.exclusive);
+    assert_eq!(source.required_words(), Some(5));
+    assert_eq!(source.decode_count, decoded);
+    let emission = source
+        .compile(EntryContract::canonical(None), geometry(), false)
+        .unwrap();
+    assert_eq!(emission.source_words, words[..3]);
+}
+
+#[test]
 fn known_targets_preserve_guest_values_and_do_not_round_unaligned_addresses() {
     for offset in [32u32, 33] {
         let words = [
@@ -44,11 +105,19 @@ fn exclusive_source_extent_keeps_both_near_and_next_page_store_paths() {
     words[..3].copy_from_slice(&[0xc85f7c20, 0xb4000003 | (1023 << 5), 0xc8027c20]);
     words[1024] = 0xc8027c20;
     assert_eq!(
-        required_source_words(GuestPc(0x10000), &words[..256]),
+        DecodedBlock::new(GuestPc(0x10000), &words[..256]).required_words(),
         Some(1025)
     );
-    assert_eq!(source_words(GuestPc(0x10000), &words[..256]), 2);
-    assert_eq!(required_source_words(GuestPc(0x10000), &words), None);
+    assert_eq!(
+        DecodedBlock::new(GuestPc(0x10000), &words[..256])
+            .words()
+            .len(),
+        2
+    );
+    assert_eq!(
+        DecodedBlock::new(GuestPc(0x10000), words.as_slice()).required_words(),
+        None
+    );
     let emission = compile(
         GuestPc(0x10000),
         &words,
@@ -76,8 +145,16 @@ fn exclusive_source_extent_keeps_both_near_and_next_page_store_paths() {
 #[test]
 fn exclusive_source_extent_does_not_fuse_an_unseen_backward_path() {
     let words = [0xc85f7c20, 0xb4ffffc3, 0xc8027c20]; // cbz x3,pc-4
-    assert_eq!(required_source_words(GuestPc(0x10000), &words), None);
-    assert_eq!(source_words(GuestPc(0x10000), &words), 2);
+    assert_eq!(
+        DecodedBlock::new(GuestPc(0x10000), words.as_slice()).required_words(),
+        None
+    );
+    assert_eq!(
+        DecodedBlock::new(GuestPc(0x10000), words.as_slice())
+            .words()
+            .len(),
+        2
+    );
 }
 
 #[test]
@@ -101,7 +178,12 @@ fn instruction_sync_refetches_the_successor_instead_of_fusing_old_words() {
         == RelocationKind::Const(Constant::Runtime(RuntimeSymbol::InstructionSync))));
     // ISB 自身属于独占进展保证排除的指令,不能跨越它融合。
     assert_eq!(
-        source_words(GuestPc(0x10000), &[0xc85f7c20, 0xd5033fdf, 0xc8027c20]),
+        DecodedBlock::new(
+            GuestPc(0x10000),
+            [0xc85f7c20, 0xd5033fdf, 0xc8027c20].as_slice()
+        )
+        .words()
+        .len(),
         2
     );
     // 数据屏障不引入指令同步的运行时边界。
@@ -147,7 +229,7 @@ fn exclusive_cfg_skips_embedded_data_and_closes_at_the_actual_store() {
         0xc8027c20,
         0xd4000001,
     ];
-    let region = source_region(GuestPc(0x10000), &words);
+    let region = DecodedBlock::new(GuestPc(0x10000), words.as_slice()).region;
     assert!(region.exclusive);
     assert_eq!(region.length, 5);
     assert!(!region.reachable.contains(&2));
@@ -198,7 +280,7 @@ fn adr_br_exclusive_path_is_fused_without_dispatch_or_helper_memory() {
     let words = [
         0x10000085, 0xc85f7c20, 0xd61f00a0, 0xffffffff, 0xc8027c20, 0xd4000001,
     ];
-    let region = source_region(GuestPc(0x10000), &words);
+    let region = DecodedBlock::new(GuestPc(0x10000), words.as_slice()).region;
     assert!(region.exclusive);
     assert_eq!(region.resolved.get(&2), Some(&0x10010));
     assert!(!region.reachable.contains(&3));
@@ -244,7 +326,11 @@ fn absolute_or_conflicting_indirect_targets_are_never_folded() {
     let absolute = [
         0xd2800285, 0xf2a00025, 0xc85f7c20, 0xd61f00a0, 0xffffffff, 0xc8027c20,
     ];
-    assert!(!source_region(GuestPc(0x10000), &absolute).exclusive);
+    assert!(
+        !DecodedBlock::new(GuestPc(0x10000), absolute.as_slice())
+            .region
+            .exclusive
+    );
     let mut first =
         super::super::constants::transfer([None; 31], &isa::decode(0x10000085, 0x10000));
     let second = super::super::constants::transfer([None; 31], &isa::decode(0x100000a5, 0x10000));

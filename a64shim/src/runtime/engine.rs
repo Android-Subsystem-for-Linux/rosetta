@@ -824,30 +824,30 @@ impl Engine {
             }
             return Ok(block);
         }
-        let mut words = self
+        let words = self
             .memory
             .lock()
             .expect("映射簿损坏")
             .fetch(pc, MAX_BLOCK_WORDS)?;
-        while let Some(required) = block::required_source_words(pc, &words)
-            .filter(|required| *required > words.len() && *required <= MAX_REGION_WORDS)
-        {
+        let mut source = block::DecodedBlock::new(pc, words);
+        while let Some(required) = source.required_words().filter(|required| {
+            *required > source.available_words() && *required <= MAX_REGION_WORDS
+        }) {
             let expanded = self.memory.lock().expect("映射簿损坏").fetch(
                 pc,
                 required
-                    .max(words.len().saturating_mul(2))
+                    .max(source.available_words().saturating_mul(2))
                     .min(MAX_REGION_WORDS),
             )?;
-            if expanded.len() <= words.len() {
+            if expanded.len() <= source.available_words() {
                 break;
             }
-            words = expanded;
+            source.replace(expanded);
         }
-        words.truncate(block::source_words(pc, &words));
         let group = self
             .persistent
             .as_ref()
-            .filter(|_| CacheRuntime::admitted(words.len()))
+            .filter(|_| CacheRuntime::admitted(source.words().len()))
             .and_then(|cache| {
                 self.memory
                     .lock()
@@ -865,23 +865,23 @@ impl Engine {
                 .memory
                 .lock()
                 .expect("映射簿损坏")
-                .requires_source_check(pc.0, words.len() as u64 * 4);
-            let prepared = self
-                .persistent
-                .as_ref()
-                .zip(group.as_deref())
-                .and_then(|(cache, group)| cache.candidate(group, pc, entry, check_source, &words));
+                .requires_source_check(pc.0, source.words().len() as u64 * 4);
+            let prepared =
+                self.persistent
+                    .as_ref()
+                    .zip(group.as_deref())
+                    .and_then(|(cache, group)| {
+                        cache.candidate(group, pc, entry, check_source, source.words())
+                    });
             let imported = prepared.is_some();
             let emission = match if let Some(emission) = prepared {
                 Ok(emission)
-            } else if check_source {
-                block::compile_checked(pc, &words, entry, geometry)
             } else {
-                block::compile(pc, &words, entry, geometry)
+                source.compile(entry, geometry, check_source)
             } {
                 Ok(emission) => emission,
-                Err(CompileError::Registers) if words.len() > 1 => {
-                    words.truncate(words.len() / 2);
+                Err(CompileError::Registers) if source.words().len() > 1 => {
+                    source.truncate(source.words().len() / 2);
                     continue;
                 }
                 Err(error) => {
@@ -889,7 +889,7 @@ impl Engine {
                         "DBT compile failure pc={:#x} contract={} words={:x?}",
                         pc.0,
                         entry.id.0,
-                        words
+                        source.words()
                     );
                     sys::fatal(error)
                 }
