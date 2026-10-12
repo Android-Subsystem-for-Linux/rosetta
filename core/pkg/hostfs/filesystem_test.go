@@ -15,17 +15,18 @@ import (
 	"github.com/LukeXeon/rosetta/core/assets"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/gofer"
 )
 
 type fixture struct {
-	t       *testing.T
+	t       testing.TB
 	dataDir string
 	path    string
 	fs      *Filesystem
 	root    *File
 }
 
-func (f *fixture) open(t *testing.T, dataDir, path string) {
+func (f *fixture) open(t testing.TB, dataDir, path string) {
 	t.Helper()
 	f.t, f.dataDir, f.path = t, dataDir, path
 	fs, err := Open(dataDir, assets.New())
@@ -290,14 +291,9 @@ func TestManagedLinksPreserveOriginalInodeAndOpenAttributes(t *testing.T) {
 	if err := original.SetXattr("user.link", "shared", 0); err != nil {
 		t.Fatal(err)
 	}
-	unlock, err := f.fs.lockRoots(true, f.root.root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Exercise the conversion independently of the test process's SELinux
-	// domain. The actual App-domain native-denial branch is covered by ELF.
-	alias, err := f.root.convertLinkLocked(original, "b")
-	unlock()
+	// Force conversion independently of this process's SELinux hardlink
+	// policy. App-domain native denial is also exercised by the test ELF.
+	alias, err := f.convert(original, "a", "b")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,4 +351,18 @@ func TestManagedLinksPreserveOriginalInodeAndOpenAttributes(t *testing.T) {
 	if got, err := original.GetXattr("user.link", 0); err != nil || got != "shared" {
 		t.Fatalf("original open inode lost attributes: %q %v", got, err)
 	}
+}
+
+func (f *fixture) convert(original *File, oldName, newName string) (gofer.HostFile, error) {
+	origin := nameRef{parent: f.root, name: oldName}
+	dest := nameRef{parent: f.root, name: newName}
+	unlock, err := f.fs.lockNames(true, []*File{original}, &origin, &dest)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if dest.file != nil {
+		return nil, unix.EEXIST
+	}
+	return f.root.convertLinkLocked(original, &origin, newName)
 }

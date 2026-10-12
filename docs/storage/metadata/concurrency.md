@@ -14,6 +14,12 @@ flowchart TB
     Data["read / write / mmap"] --> FD["原数据 FD<br/>必要权限清除访问共享属性"]
 ```
 
+## 统一协调
+
+HostFS 的名字、计数、属性和临时权限使用[固定 256 桶的协调规则](../hardlinks/locking.md)。普通文件和父目录按原 dev/ino 选桶，即使不在承载目录内也一样；l2s 别名不使用软链接自身身份。元数据读走 SH，修改走 EX，多个参与者按桶号排序去重，名字在锁内重查。SQL 事务不包文件 I/O、RPC 或锁等待。
+
+已有数据 FD 的普通 read/write/mmap 不新增桶锁或 DB 查询；既有 capability 清除时机与共享 DB 语义保持原样。
+
 ## 有名字的文件
 
 | 路径 | 契约 |

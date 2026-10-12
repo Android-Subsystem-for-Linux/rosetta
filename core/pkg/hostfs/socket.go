@@ -86,7 +86,7 @@ func (c *controlFD) BindAt(name string, sockType uint32, mode linux.FileMode, ui
 		_ = c.file.Unlink(name, 0)
 		return nil, lisafs.Statx{}, nil, -1, err
 	}
-	privateFile, err := c.file.fs.newFile(privateFD, f.root, f.readonly)
+	privateFile, err := c.file.fs.newFile(privateFD, f.readonly)
 	if err != nil {
 		f.Close()
 		_ = unix.Close(listener)

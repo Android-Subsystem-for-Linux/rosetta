@@ -13,7 +13,7 @@ flowchart TB
     DB --> M["containers / workers<br/>sentries / gofers / executors"]
     DB --> Boot["supervisor_state / BOOT_COUNT"]
     DB --> Meta["file_ownership / file_xattrs"]
-    DB --> Links["file_link_counts<br/>共享 rootfs 计数"]
+    DB --> Links["file_link<br/>App 共享 inode 计数"]
 ```
 
 数据库位于 `<app.dataDir>/databases/rosetta.db`；目录排除 Android 自动备份/设备迁移恢复，避免重装导入旧启动记录。保留系统 SQLite 的 AndroidSQLiteDriver，不引入 bundled SQLite。Go 保留自己的引擎；共享库不要求共享连接池。
@@ -22,7 +22,7 @@ flowchart TB
 |---|---|
 | containers、workers及启动值快照、当前容器关系表、supervisor_state | Supervisor Room |
 | file_ownership / file_xattrs | HostFS 属性存储；按真实 dev/ino 共享，Supervisor 不删除文件属性 |
-| file_link_counts | HostFS 名称操作维护；按原 inode 共享，不随容器删除 |
+| file_link | HostFS 名称操作维护；按原 inode 共享，不随容器删除 |
 | Room 内部元数据 | Room |
 
 这是业务所有权，不是同 UID 内核访问隔离；executor 即使未获 DB 业务接口，也不具备 isolated UID 的目录权限限制。威胁边界见[安全](../architecture/security.md)。
@@ -40,7 +40,7 @@ WorkerDao处理公共生命周期与出生参数快照；容器领域的DAO处�
 
 全部连接使用 [WAL](https://www.sqlite.org/wal.html) / [NORMAL 同步策略](https://www.sqlite.org/pragma.html#pragma_synchronous)；管理与属性存储 busy timeout 5s。SQL 使用 API26 系统 SQLite 支持的语法；Go 自有引擎的文件元数据 SQL 独立核对。[系统 SQLite](https://developer.android.com/reference/android/database/sqlite/package-summary)、[Room driver](https://developer.android.com/kotlin/multiplatform/room#select-a-sqlite-driver)
 
-WorkerStore 是直接使用 Room 的具体类，负责出生记录编解码与事务，不为假设的后端替换另拆接口；DAO 由 Room 生成实现。Room 首次创建全部规范表。文件后端的三张表(file_ownership、file_xattrs、file_link_counts)只在 `core/assets/files/schema/shared.sql` 定义一次:Room 建库回调经 APK assets 执行它,Go 的 `core/pkg/database` 经 Resources 执行同一文件,语句幂等;无旧表复制、双写或兼容版本。Room 跨实例失效不通知 Go 写入，生命周期仍由 Binder 驱动，不新增通用数据库通知框架。
+WorkerStore 是直接使用 Room 的具体类，负责出生记录编解码与事务，不为假设的后端替换另拆接口；DAO 由 Room 生成实现。Room 首次创建全部规范表。文件后端的三张表(file_ownership、file_xattrs、file_link)只在 `core/assets/files/schema/shared.sql` 定义一次:Room 建库回调经 APK assets 执行它,Go 的 `core/pkg/database` 经 Resources 执行同一文件,语句幂等;无旧表复制、双写或兼容版本。Room 跨实例失效不通知 Go 写入，生命周期仍由 Binder 驱动，不新增通用数据库通知框架。
 
 DBT 持久缓存由 a64shim 直接读写 App 共享文件，目录和访问时间不进入 rosetta.db，见[缓存架构](cache/architecture.md)。容器删除只清理容器自身管理记录；所有权、xattr、l2s 和翻译缓存均不按容器清除。文件属性由 HostFS 按原 inode 生命周期管理。
 

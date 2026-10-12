@@ -15,7 +15,7 @@ flowchart TB
     LISA --> Proxy["Gofer 内 HostFS<br/>同一份 Go 实现"]
     Local --> Native["宿主 FD / 真实文件 / mode"]
     Proxy --> Native
-    Local --> Links["树外 l2s<br/>固定承载文件 / 直接软链接"]
+    Local --> Links["树外 l2s<br/>App 共享 256 桶<br/>固定承载文件 / 直接软链接"]
     Proxy --> Links
     Local --> DB[("同一个 rosetta.db<br/>按真实 dev/ino 共享<br/>所有权 / xattr / l2s 计数")]
     Proxy --> DB
@@ -51,7 +51,7 @@ Gofer 保留现有角色及与 Sentry 的一对一关系，继续交付挂载根
 | guest xattr | 保留已有 DB 后端与字节值语义，访问移入文件后端；不改为宿主 user.*，不为值长度修改 LISAFS |
 | guest POSIX ACL | 宿主文件采用上游 Gofer 的支持边界，撤掉完整虚拟 ACL；tmpfs 的原能力保留 |
 | 伪 root 的 DAC 适配 | App 自有且可 chmod 的对象，必要时临时补 owner 位并恢复，具体规则见[DAC](../metadata/dac.md) |
-| 硬链接模拟 | 保留 PRoot 的原 inode 与透明名字思路；固定承载文件名、直接软链接，DB 每个对象一行计数，见[l2s](../hardlinks/architecture.md) |
+| 硬链接模拟 | 保留 PRoot 的原 inode 与透明名字思路；固定 256 桶目录兼任 flock 锁载体，固定承载文件名、直接软链接，DB 每个对象一行计数，见[l2s](../hardlinks/architecture.md) |
 
 **表名和字段职责见[存储契约](../metadata/storage.md)。** mode、虚拟所有权、xattr 和 l2s 数量都随原宿主 inode 共享。file_ownership/file_xattrs 以 host_dev/host_ino 关联，不含 container_id；不同 rootfs 中的不同 inode 自然独立。容器删除不删除共享文件属性。
 

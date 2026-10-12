@@ -35,7 +35,7 @@ flowchart TB
 | 特殊节点 | symlink 不做 Linux 不支持的 chmod；FIFO/socket 先遵守已有策略和原非阻塞机制 |
 | 作用域 | 仅实际文件操作及恢复，不等待数据 I/O、Binder/RPC 或 DB 事务；普通已打开 FD 的读写不重复调整权限 |
 
-临时适配与显式 chmod、l2s 名称操作按根锁协调；不在 RPC 客户端持锁等待同一根的服务端。恢复失败须报告，不能伪造成功或建立后台修复系统。
+临时适配与显式 chmod、l2s 名称操作按[真实 inode 的桶](../hardlinks/locking.md)协调；SH 权限失败时先释放，再按排序后的完整集合取得 EX 并复核。临时权限恢复后才进入必要短 SQL 事务；不在 RPC 客户端持桶锁等待再次取得桶锁的服务端。恢复失败须报告，不能伪造成功或建立后台修复系统。
 
 这里适配的是已经通过 guest 授权、但因 Android 身份与 guest 所有权不同而被宿主 owner 位阻挡的请求；不能把任意 EACCES 当作放权理由。OpenCreate/新建目录必须实际应用内核计算的 mode，避免 Gofer 的进程 umask 再次改变结果；必要调整在同一次后端操作中完成，不留永久基础 mode。
 

@@ -22,7 +22,6 @@ import (
 // File owns an original inode reference, not the soft link used for an l2s name.
 type File struct {
 	fs       *Filesystem
-	root     *root
 	id       fileID
 	fd       atomic.Int32
 	readonly bool
@@ -30,14 +29,14 @@ type File struct {
 	alias    bool // This reference was obtained through a managed l2s name.
 }
 
-func (fs *Filesystem) newFile(fd int, r *root, readonly bool) (*File, error) {
+func (fs *Filesystem) newFile(fd int, readonly bool) (*File, error) {
 	var stat unix.Statx_t
 	if err := hostcompat.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat); err != nil {
 		_ = unix.Close(fd)
 		return nil, err
 	}
 	id := fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}
-	f := &File{fs: fs, root: r, id: id, readonly: readonly, fileType: uint32(stat.Mode) & unix.S_IFMT}
+	f := &File{fs: fs, id: id, readonly: readonly, fileType: uint32(stat.Mode) & unix.S_IFMT}
 	f.fd.Store(int32(fd))
 	return f, nil
 }
@@ -61,7 +60,7 @@ func (f *File) rawStat(fd int, stat *unix.Statx_t) error {
 }
 
 func (f *File) Stat(fd int, stat *unix.Statx_t) error {
-	unlock, err := f.fs.lockRoots(false, f.root)
+	unlock, err := f.fs.lockFiles(false, f)
 	if err != nil {
 		return err
 	}
@@ -111,79 +110,91 @@ func (f *File) hidden(name string) bool {
 	return err == nil && f.fs.private(filepath.Join(path, name))
 }
 
-func (f *File) lookupLocked(name string) (*File, error) {
+// lookupEntryLocked keeps the actual name pinned separately from an l2s
+// backing inode. That prevents inode-number reuse from defeating revalidation.
+func (f *File) lookupEntryLocked(name string) (*File, *File, error) {
 	if !f.validName(name) {
-		return nil, unix.EINVAL
+		return nil, nil, unix.EINVAL
 	}
 	if f.hidden(name) {
-		return nil, unix.ENOENT
+		return nil, nil, unix.ENOENT
 	}
 	fd, err := unix.Openat(f.FD(), name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var stat unix.Statx_t
-	if err := hostcompat.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat); err != nil {
-		_ = unix.Close(fd)
-		return nil, err
+	entry, err := f.fs.newFile(fd, f.readonly)
+	if err != nil {
+		return nil, nil, err
 	}
-	alias := false
-	if uint32(stat.Mode)&unix.S_IFMT == unix.S_IFLNK {
-		target, err := f.readlinkFD(fd)
-		if err != nil {
-			_ = unix.Close(fd)
-			return nil, err
+	if entry.fileType != unix.S_IFLNK {
+		return entry, entry, nil
+	}
+	target, err := f.readlinkFD(entry.FD())
+	if err != nil {
+		entry.Close()
+		return nil, nil, err
+	}
+	if !f.fs.private(target) {
+		return entry, entry, nil
+	}
+	row, err := f.fs.store.findObject(filepath.Base(target))
+	if err != nil || filepath.Clean(target) != f.fs.body(row) {
+		entry.Close()
+		if err == nil {
+			err = unix.EIO
 		}
-		if f.fs.private(target) {
-			alias = true
-			object := filepath.Base(target)
-			row, err := f.fs.store.findObject(object)
-			if err != nil || filepath.Clean(target) != f.fs.body(row) {
-				_ = unix.Close(fd)
-				if err == nil {
-					err = unix.EIO
-				}
-				return nil, err
-			}
-			_ = unix.Close(fd)
-			fd, err = unix.Open(target, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-			if err != nil {
-				return nil, err
-			}
-			if err := hostcompat.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat); err != nil {
-				_ = unix.Close(fd)
-				return nil, err
-			}
-			if row.id != (fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}) {
-				_ = unix.Close(fd)
-				return nil, unix.ESTALE
-			}
-		}
+		return nil, nil, err
 	}
-	child, err := f.fs.newFile(fd, f.root, f.readonly)
-	if err == nil {
-		child.alias = alias
+	fd, err = unix.Open(target, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		entry.Close()
+		return nil, nil, err
+	}
+	child, err := f.fs.newFile(fd, f.readonly)
+	if err != nil {
+		entry.Close()
+		return nil, nil, err
+	}
+	if child.id != row.id {
+		child.Close()
+		entry.Close()
+		return nil, nil, unix.ESTALE
+	}
+	child.alias = true
+	return child, entry, nil
+}
+
+func (f *File) lookupLocked(name string) (*File, error) {
+	child, entry, err := f.lookupEntryLocked(name)
+	if entry != nil && entry != child {
+		entry.Close()
 	}
 	return child, err
 }
 
 func (f *File) Lookup(name string) (gofer.HostFile, error) {
-	var child *File
-	err := f.access(false, unix.S_IXUSR, func() error {
-		var err error
-		child, err = f.lookupLocked(name)
-		return err
-	})
+	entry := nameRef{parent: f, name: name}
+	unlock, err := f.fs.lockNames(false, nil, &entry)
 	if err != nil {
 		return nil, err
 	}
+	defer unlock()
+	if entry.file == nil {
+		return nil, unix.ENOENT
+	}
+	child := entry.file
+	if entry.entry == child {
+		entry.entry = nil
+	}
+	entry.file = nil // Transfer only the original inode reference to the caller.
 	return child, nil
 }
 
 // access tries the normal operation first. Only a denied operation on an
 // App-owned inode with missing owner bits enters the exclusive DAC scope.
 func (f *File) access(write bool, permissions uint32, operation func() error) error {
-	unlock, err := f.fs.lockRoots(write, f.root)
+	unlock, err := f.fs.lockFiles(write, f)
 	if err != nil {
 		return err
 	}
@@ -192,7 +203,7 @@ func (f *File) access(write bool, permissions uint32, operation func() error) er
 	if (err != unix.EACCES && err != unix.EPERM) || f.readonly || permissions == 0 {
 		return err
 	}
-	unlock, lockErr := f.fs.lockRoots(true, f.root)
+	unlock, lockErr := f.fs.lockFiles(true, f)
 	if lockErr != nil {
 		return lockErr
 	}
@@ -294,7 +305,7 @@ func (f *File) Chmod(mode uint32) error {
 	if f.readonly {
 		return unix.EROFS
 	}
-	unlock, err := f.fs.lockRoots(true, f.root)
+	unlock, err := f.fs.lockFiles(true, f)
 	if err != nil {
 		return err
 	}
@@ -326,6 +337,11 @@ func (f *File) GetXattr(name string, size uint64) (string, error) {
 	if !f.supportedXattr(name) {
 		return "", unix.EOPNOTSUPP
 	}
+	unlock, err := f.fs.lockFiles(false, f)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	return f.fs.store.get(f.id, name, size)
 }
 
@@ -347,6 +363,11 @@ func (f *File) SetXattr(name, value string, flags uint32) error {
 	if !f.supportedXattr(name) {
 		return unix.EOPNOTSUPP
 	}
+	unlock, err := f.fs.lockFiles(true, f)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := f.manageable(); err != nil {
 		return err
 	}
@@ -354,6 +375,11 @@ func (f *File) SetXattr(name, value string, flags uint32) error {
 }
 
 func (f *File) ListXattr(size uint64) ([]string, error) {
+	unlock, err := f.fs.lockFiles(false, f)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	names, err := f.fs.store.list(f.id)
 	if err != nil {
 		return nil, err
@@ -373,6 +399,11 @@ func (f *File) RemoveXattr(name string) error {
 	if !f.supportedXattr(name) {
 		return unix.EOPNOTSUPP
 	}
+	unlock, err := f.fs.lockFiles(true, f)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := f.manageable(); err != nil {
 		return err
 	}
@@ -412,7 +443,7 @@ func (f *File) createdFile(fd int, uid auth.KUID, gid auth.KGID) (*File, error) 
 		_ = unix.Close(fd)
 		return nil, err
 	}
-	child, err := f.fs.newFile(fd, f.root, f.readonly)
+	child, err := f.fs.newFile(fd, f.readonly)
 	if err != nil {
 		return nil, err
 	}
@@ -430,7 +461,7 @@ func (f *File) Create(name string, flags uint32, mode linux.FileMode, uid auth.K
 	if !f.validName(name) || f.hidden(name) {
 		return nil, -1, unix.EINVAL
 	}
-	unlock, err := f.fs.lockRoots(true, f.root)
+	unlock, err := f.fs.lockFiles(true, f)
 	if err != nil {
 		return nil, -1, err
 	}
@@ -444,7 +475,10 @@ func (f *File) Create(name string, flags uint32, mode linux.FileMode, uid auth.K
 	if err != nil {
 		if dataFD >= 0 {
 			_ = unix.Close(dataFD)
-			_ = unix.Unlinkat(f.FD(), name, 0)
+			cleanupErr := f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+				return unix.Unlinkat(f.FD(), name, 0)
+			})
+			return nil, -1, f.fs.failure(err, cleanupErr)
 		}
 		return nil, -1, err
 	}
@@ -467,7 +501,9 @@ func (f *File) Create(name string, flags uint32, mode linux.FileMode, uid auth.K
 			_ = unix.Close(controlFD)
 		}
 		_ = unix.Close(dataFD)
-		cleanupErr := unix.Unlinkat(f.FD(), name, 0)
+		cleanupErr := f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+			return unix.Unlinkat(f.FD(), name, 0)
+		})
 		return nil, -1, f.fs.failure(err, cleanupErr)
 	}
 	return child, dataFD, nil
@@ -480,17 +516,30 @@ func (f *File) makeNode(name string, mode linux.FileMode, uid auth.KUID, gid aut
 	if !f.validName(name) || f.hidden(name) {
 		return nil, unix.EINVAL
 	}
-	unlock, err := f.fs.lockRoots(true, f.root)
+	unlock, err := f.fs.lockFiles(true, f)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	if err := f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, create); err != nil {
-		return nil, err
-	}
 	flags := 0
 	if mode.IsDir() {
 		flags = unix.AT_REMOVEDIR
+	}
+	cleanup := func() error {
+		return f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+			return unix.Unlinkat(f.FD(), name, flags)
+		})
+	}
+	created := false
+	if err := f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+		err := create()
+		created = err == nil
+		return err
+	}); err != nil {
+		if created {
+			return nil, f.fs.failure(err, cleanup())
+		}
+		return nil, err
 	}
 	fd := -1
 	err = f.tryAccessLocked(unix.S_IXUSR, func() error {
@@ -499,8 +548,10 @@ func (f *File) makeNode(name string, mode linux.FileMode, uid auth.KUID, gid aut
 		return err
 	})
 	if err != nil {
-		_ = unix.Unlinkat(f.FD(), name, flags)
-		return nil, err
+		if fd >= 0 {
+			_ = unix.Close(fd)
+		}
+		return nil, f.fs.failure(err, cleanup())
 	}
 	child, err := f.createdFile(fd, uid, gid)
 	if err == nil && mode.FileType() != linux.ModeSymlink {
@@ -510,7 +561,7 @@ func (f *File) makeNode(name string, mode linux.FileMode, uid auth.KUID, gid aut
 		if child != nil {
 			child.Close()
 		}
-		return nil, f.fs.failure(err, unix.Unlinkat(f.FD(), name, flags))
+		return nil, f.fs.failure(err, cleanup())
 	}
 	return child, nil
 }
@@ -543,7 +594,7 @@ func (f *File) SetStat(stat *linux.Statx, clearPrivs bool) (uint32, error) {
 	if f.readonly {
 		return stat.Mask, unix.EROFS
 	}
-	unlock, err := f.fs.lockRoots(true, f.root)
+	unlock, err := f.fs.lockFiles(true, f)
 	if err != nil {
 		return stat.Mask, err
 	}
@@ -617,49 +668,37 @@ func (f *File) SetStat(stat *linux.Statx, clearPrivs bool) (uint32, error) {
 }
 
 func (f *File) ReadDir() ([]gofer.HostDirent, error) {
-	var entries []gofer.HostDirent
+	var names []string
 	err := f.access(false, unix.S_IRUSR|unix.S_IXUSR, func() error {
 		fd, err := f.openLocked(unix.O_RDONLY | unix.O_DIRECTORY)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = unix.Close(fd) }()
-		entries = nil
-		var readErr error
-		err = fsutil.ForEachDirent(fd, func(ino uint64, off int64, typ uint8, name string, reclen uint16) {
-			if name == "." || name == ".." || f.hidden(name) || readErr != nil {
-				return
+		names = nil
+		return fsutil.ForEachDirent(fd, func(_ uint64, _ int64, _ uint8, name string, _ uint16) {
+			if name != "." && name != ".." && !f.hidden(name) {
+				names = append(names, name)
 			}
-			var stat unix.Statx_t
-			if e := hostcompat.Statx(f.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_TYPE|unix.STATX_INO, &stat); e != nil {
-				if e != unix.ENOENT {
-					readErr = e
-				}
-				return
-			}
-			if typ == unix.DT_LNK {
-				child, e := f.lookupLocked(name)
-				if e != nil {
-					readErr = e
-					return
-				}
-				e = child.rawStat(child.FD(), &stat)
-				child.Close()
-				if e != nil {
-					readErr = e
-					return
-				}
-				typ = uint8(uint32(stat.Mode) >> 12)
-				ino = stat.Ino
-			}
-			entries = append(entries, gofer.HostDirent{Name: name, Dev: unix.Mkdev(stat.Dev_major, stat.Dev_minor), Ino: ino, Type: typ})
 		})
-		if err != nil {
-			return err
-		}
-		return readErr
 	})
-	return entries, err
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]gofer.HostDirent, 0, len(names))
+	for _, name := range names {
+		child, err := f.Lookup(name)
+		if err == unix.ENOENT {
+			continue // Directory enumeration is a snapshot, not a namespace lock.
+		}
+		if err != nil {
+			return nil, err
+		}
+		file := child.(*File)
+		entries = append(entries, gofer.HostDirent{Name: name, Dev: file.id.dev, Ino: file.id.ino, Type: uint8(file.fileType >> 12)})
+		file.Close()
+	}
+	return entries, nil
 }
 
 func (f *File) Link(target gofer.HostFile, name string) (gofer.HostFile, error) {
@@ -673,58 +712,180 @@ func (f *File) Link(target gofer.HostFile, name string) (gofer.HostFile, error) 
 	if source.fileType == unix.S_IFDIR {
 		return nil, unix.EPERM
 	}
-	dest := nameRef{parent: f, name: name}
-	unlock, err := f.fs.lockNames([]*File{source}, &dest)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	if dest.file != nil {
-		return nil, unix.EEXIST
-	}
-	// AT_EMPTY_PATH needs a host capability. The proc magic link fixes the
-	// same inode without that capability, including an already-open socket.
-	err = f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
-		return unix.Linkat(unix.AT_FDCWD, f.fs.procPath(source.FD()), f.FD(), name, unix.AT_SYMLINK_FOLLOW)
-	})
-	if err == nil {
-		return f.linkResultLocked(name)
-	}
-	if err != unix.EPERM && err != unix.EACCES && err != unix.EOPNOTSUPP {
-		return nil, err
-	}
-	if source.readonly {
-		return nil, err
-	}
-	var stat unix.Statx_t
-	if statErr := source.rawStat(source.FD(), &stat); statErr != nil {
-		return nil, statErr
-	}
-	if stat.Uid != f.fs.hostUID || stat.Nlink == 0 {
-		return nil, err
-	}
-	row, found, err := f.fs.store.findLink(source.id)
-	if err != nil {
-		return nil, err
-	}
-	if found {
-		if row.count >= int64(^uint32(0))-1 {
-			return nil, unix.EMLINK
+	var origin *nameRef
+	defer func() {
+		if origin != nil {
+			origin.parent.Close()
 		}
-		err = f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
-			return unix.Symlinkat(f.fs.body(row), f.FD(), name)
-		})
+	}()
+	for {
+		result, err, needsName := f.linkAttempt(source, name, origin)
+		if !needsName {
+			return result, err
+		}
+		if origin != nil {
+			origin.parent.Close()
+			origin = nil
+		}
+		origin, err = source.sourceName()
 		if err != nil {
 			return nil, err
 		}
-		if err := f.fs.store.changeLink(row, row.count+1); err != nil {
-			return nil, f.fs.failure(err, f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
-				return unix.Unlinkat(f.FD(), name, 0)
-			}))
-		}
-		return f.linkResultLocked(name)
 	}
-	return f.convertLinkLocked(source, name)
+}
+
+// sourceName locates a movable name; it is not a mount-root registration.
+// Its parent joins the next complete lock set before any conversion occurs.
+func (f *File) sourceName() (*nameRef, error) {
+	for {
+		unlock, err := f.fs.lockFiles(false, f)
+		if err != nil {
+			return nil, err
+		}
+		_, converted, err := f.fs.store.findLink(f.id)
+		var path string
+		if err == nil && !converted {
+			path, err = os.Readlink(f.fs.procPath(f.FD()))
+		}
+		unlock()
+		if err != nil || converted {
+			// Another link may have completed conversion after the native
+			// attempt. Retry the normal counted-link branch, not the private
+			// bucket directory as if it were an ordinary source parent.
+			return nil, err
+		}
+		fd, err := unix.Open(filepath.Dir(path), unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			if err == unix.ENOENT || err == unix.ESTALE {
+				current, readErr := os.Readlink(f.fs.procPath(f.FD()))
+				if readErr == nil && current != path {
+					continue
+				}
+			}
+			return nil, err
+		}
+		parent, err := f.fs.newFile(fd, f.readonly)
+		if err != nil {
+			return nil, err
+		}
+		name := filepath.Base(path)
+		var stat unix.Statx_t
+		err = parent.access(false, unix.S_IXUSR, func() error {
+			return hostcompat.Statx(parent.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat)
+		})
+		if err == nil && f.id != (fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}) {
+			err = unix.ESTALE
+		}
+		if err == nil {
+			return &nameRef{parent: parent, name: name}, nil
+		}
+		parent.Close()
+		if err == unix.ENOENT || err == unix.ESTALE {
+			current, readErr := os.Readlink(f.fs.procPath(f.FD()))
+			if readErr == nil && current != path {
+				continue // A rename/conversion changed the observed source name.
+			}
+		}
+		return nil, err
+	}
+}
+
+func (f *File) linkAttempt(source *File, name string, origin *nameRef) (gofer.HostFile, error, bool) {
+	dest := nameRef{parent: f, name: name}
+	names := []*nameRef{&dest}
+	if origin != nil {
+		names = append(names, origin)
+	}
+	unlock, err := f.fs.lockNames(true, []*File{source}, names...)
+	if err != nil {
+		return nil, err, false
+	}
+	defer unlock()
+	if dest.file != nil {
+		return nil, unix.EEXIST, false
+	}
+	// AT_EMPTY_PATH needs a host capability. The proc magic link fixes the
+	// same inode without that capability, including an already-open socket.
+	nativeLinked := false
+	err = f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+		err := unix.Linkat(unix.AT_FDCWD, f.fs.procPath(source.FD()), f.FD(), name, unix.AT_SYMLINK_FOLLOW)
+		nativeLinked = err == nil
+		return err
+	})
+	if err != nil && nativeLinked {
+		_, cleanupErr := f.removeNameLocked(name, source.id)
+		return nil, f.fs.failure(err, cleanupErr), false
+	}
+	if err == nil {
+		child, err := f.linkResultLocked(name)
+		return child, err, false
+	}
+	if err != unix.EPERM && err != unix.EACCES && err != unix.EOPNOTSUPP {
+		return nil, err, false
+	}
+	if source.readonly {
+		return nil, err, false
+	}
+	var stat unix.Statx_t
+	if statErr := source.rawStat(source.FD(), &stat); statErr != nil {
+		return nil, statErr, false
+	}
+	if stat.Uid != f.fs.hostUID || stat.Nlink == 0 {
+		return nil, err, false
+	}
+	row, found, err := f.fs.store.findLink(source.id)
+	if err != nil {
+		return nil, err, false
+	}
+	if found {
+		child, err := f.linkAliasLocked(row, name)
+		return child, err, false
+	}
+	if origin == nil || origin.file == nil || origin.file.id != source.id || origin.file.alias {
+		return nil, nil, true
+	}
+	child, err := f.convertLinkLocked(source, origin, name)
+	return child, err, false
+}
+
+func (f *File) linkAliasLocked(row linkCount, name string) (gofer.HostFile, error) {
+	if row.count >= int64(^uint32(0))-1 {
+		return nil, unix.EMLINK
+	}
+	created := false
+	err := f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+		err := unix.Symlinkat(f.fs.body(row), f.FD(), name)
+		created = err == nil
+		return err
+	})
+	if err != nil {
+		if created {
+			_, cleanupErr := f.removeAliasNameLocked(name, row)
+			return nil, f.fs.failure(err, cleanupErr)
+		}
+		return nil, err
+	}
+	if err := f.fs.store.changeLink(row, row.count+1); err != nil {
+		_, cleanupErr := f.removeAliasNameLocked(name, row)
+		return nil, f.fs.failure(err, cleanupErr)
+	}
+	child, err := f.linkResultLocked(name)
+	if err == nil {
+		return child, nil
+	}
+	removed, cleanupErr := f.removeAliasNameLocked(name, row)
+	if !removed {
+		return nil, f.fs.failure(err, cleanupErr)
+	}
+	row.count++
+	countErr := f.fs.store.changeLink(row, row.count-1)
+	var restoreErr error
+	if countErr != nil {
+		restoreErr = f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+			return unix.Symlinkat(f.fs.body(row), f.FD(), name)
+		})
+	}
+	return nil, f.fs.failure(err, cleanupErr, countErr, restoreErr)
 }
 
 func (f *File) linkResultLocked(name string) (gofer.HostFile, error) {
@@ -743,75 +904,136 @@ func (f *File) linkResultLocked(name string) (gofer.HostFile, error) {
 // convertLinkLocked moves, rather than copies, the original inode. Only this
 // first conversion changes its host pathname; subsequent names point directly
 // to the fixed backing file and use a single shared count row.
-func (f *File) convertLinkLocked(source *File, name string) (gofer.HostFile, error) {
-	path, err := os.Readlink(f.fs.procPath(source.FD()))
-	if err != nil {
-		return nil, err
-	}
-	parentFD, err := unix.Open(filepath.Dir(path), unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	parent, err := f.fs.newFile(parentFD, source.root, source.readonly)
-	if err != nil {
-		return nil, err
-	}
-	defer parent.Close()
-	oldName := filepath.Base(path)
-	var actual unix.Statx_t
-	if err := hostcompat.Statx(parent.FD(), oldName, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &actual); err != nil {
-		return nil, err
-	}
-	if source.id != (fileID{unix.Mkdev(actual.Dev_major, actual.Dev_minor), actual.Ino}) {
+func (f *File) convertLinkLocked(source *File, origin *nameRef, name string) (gofer.HostFile, error) {
+	parent, oldName := origin.parent, origin.name
+	if origin.file == nil || origin.file.id != source.id || origin.file.alias {
 		return nil, unix.ESTALE
 	}
 	var random [16]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return nil, err
 	}
-	row := linkCount{object: hex.EncodeToString(random[:]), root: source.root.key, id: source.id, count: 2}
+	row := linkCount{object: hex.EncodeToString(random[:]), id: source.id, count: 2}
 	body := f.fs.body(row)
-	err = parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
-		return unix.Renameat2(parent.FD(), oldName, unix.AT_FDCWD, body, unix.RENAME_NOREPLACE)
-	})
-	if err != nil {
-		return nil, err
-	}
+	var moved, sourceAlias, destAlias bool
 	restoreSource := func() error {
 		return parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
-			return unix.Renameat2(unix.AT_FDCWD, body, parent.FD(), oldName, unix.RENAME_NOREPLACE)
+			var stat unix.Statx_t
+			if err := source.rawStatPath(body, &stat); err != nil {
+				return err
+			}
+			err := unix.Renameat2(unix.AT_FDCWD, body, parent.FD(), oldName, unix.RENAME_NOREPLACE)
+			if err == nil {
+				moved = false
+			}
+			return err
 		})
+	}
+	rollback := func(cause error) (gofer.HostFile, error) {
+		failures := []error{cause}
+		if destAlias {
+			removed, err := f.removeAliasNameLocked(name, row)
+			destAlias = !removed
+			failures = append(failures, err)
+		}
+		if sourceAlias {
+			removed, err := parent.removeAliasNameLocked(oldName, row)
+			sourceAlias = !removed
+			failures = append(failures, err)
+		}
+		if moved && !sourceAlias && !destAlias {
+			failures = append(failures, restoreSource())
+		}
+		return nil, f.fs.failure(failures...)
+	}
+	err := parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+		err := unix.Renameat2(parent.FD(), oldName, unix.AT_FDCWD, body, unix.RENAME_NOREPLACE)
+		moved = err == nil
+		return err
+	})
+	if err != nil {
+		return rollback(err)
 	}
 	if err := parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
-		return unix.Symlinkat(body, parent.FD(), oldName)
+		err := unix.Symlinkat(body, parent.FD(), oldName)
+		sourceAlias = err == nil
+		return err
 	}); err != nil {
-		return nil, f.fs.failure(err, restoreSource())
-	}
-	removeSource := func() error {
-		return parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
-			return unix.Unlinkat(parent.FD(), oldName, 0)
-		})
+		return rollback(err)
 	}
 	if err := f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
-		return unix.Symlinkat(body, f.FD(), name)
+		err := unix.Symlinkat(body, f.FD(), name)
+		destAlias = err == nil
+		return err
 	}); err != nil {
-		removeErr := removeSource()
-		if removeErr != nil {
-			return nil, f.fs.failure(err, removeErr)
-		}
-		return nil, f.fs.failure(err, restoreSource())
+		return rollback(err)
 	}
 	if err := f.fs.store.insertLink(row); err != nil {
-		removeErr := f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
-			return unix.Unlinkat(f.FD(), name, 0)
-		})
-		sourceErr := removeSource()
-		if sourceErr != nil {
-			return nil, f.fs.failure(err, removeErr, sourceErr)
-		}
-		return nil, f.fs.failure(err, removeErr, restoreSource())
+		return rollback(err)
 	}
-	return f.linkResultLocked(name)
+	child, err := f.linkResultLocked(name)
+	if err == nil {
+		return child, nil
+	}
+	if countErr := f.fs.store.changeLink(row, 0); countErr != nil {
+		// The published names/count still agree. Report both errors instead
+		// of removing names while leaving an unmodifiable positive count.
+		return nil, f.fs.failure(err, countErr)
+	}
+	return rollback(err)
+}
+
+// rawStatPath is used only to validate a known local compensation target.
+func (f *File) rawStatPath(path string, stat *unix.Statx_t) error {
+	if err := hostcompat.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, stat); err != nil {
+		return err
+	}
+	if f.id != (fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}) {
+		return unix.ESTALE
+	}
+	return nil
+}
+
+// removeNameLocked compensates a native link only if its real inode matches.
+func (f *File) removeNameLocked(name string, id fileID) (bool, error) {
+	removed := false
+	err := f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+		var stat unix.Statx_t
+		if err := hostcompat.Statx(f.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat); err != nil {
+			return err
+		}
+		if id != (fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}) {
+			return unix.ESTALE
+		}
+		err := unix.Unlinkat(f.FD(), name, 0)
+		removed = err == nil
+		return err
+	})
+	return removed, err
+}
+
+// removeAliasNameLocked compensates only a name that still refers to this
+// backing object. It never removes a replacement directory entry.
+func (f *File) removeAliasNameLocked(name string, row linkCount) (bool, error) {
+	removed := false
+	err := f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+		fd, err := unix.Openat(f.FD(), name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = unix.Close(fd) }()
+		target, err := f.readlinkFD(fd)
+		if err != nil {
+			return err
+		}
+		if target != f.fs.body(row) {
+			return unix.ESTALE
+		}
+		err = unix.Unlinkat(f.FD(), name, 0)
+		removed = err == nil
+		return err
+	})
+	return removed, err
 }
 
 func (f *File) removeAliasLocked(row linkCount) error {
@@ -823,7 +1045,15 @@ func (f *File) removeAliasLocked(row linkCount) error {
 	if err := f.fs.store.changeLink(row, 0); err != nil {
 		return err
 	}
-	if err := unix.Unlink(f.fs.body(row)); err != nil {
+	var stat unix.Statx_t
+	err := hostcompat.Statx(unix.AT_FDCWD, f.fs.body(row), unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat)
+	if err == nil && row.id != (fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}) {
+		err = unix.ESTALE
+	}
+	if err == nil {
+		err = unix.Unlink(f.fs.body(row))
+	}
+	if err != nil {
 		return f.fs.failure(err, f.fs.store.insertLink(row))
 	}
 	return nil
@@ -837,7 +1067,7 @@ func (f *File) Unlink(name string, flags uint32) error {
 		return unix.EINVAL
 	}
 	entry := nameRef{parent: f, name: name}
-	unlock, err := f.fs.lockNames(nil, &entry)
+	unlock, err := f.fs.lockNames(true, nil, &entry)
 	if err != nil {
 		return err
 	}
@@ -852,19 +1082,23 @@ func (f *File) Unlink(name string, flags uint32) error {
 	if entry.file.alias && !linked {
 		return unix.EIO
 	}
-	if err := f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
-		return unix.Unlinkat(f.FD(), name, int(flags))
-	}); err != nil {
+	removed := false
+	err = f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+		err := unix.Unlinkat(f.FD(), name, int(flags))
+		removed = err == nil
+		return err
+	})
+	if !removed {
 		return err
 	}
 	if entry.file.alias {
-		if err := f.removeAliasLocked(row); err != nil {
-			return f.fs.failure(err, f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+		if countErr := f.removeAliasLocked(row); countErr != nil {
+			return f.fs.failure(err, countErr, f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
 				return unix.Symlinkat(f.fs.body(row), f.FD(), name)
 			}))
 		}
 	}
-	return nil
+	return err
 }
 
 func (f *File) Rename(oldName string, newParent gofer.HostFile, newName string, flags uint32) error {
@@ -880,7 +1114,7 @@ func (f *File) Rename(oldName string, newParent gofer.HostFile, newName string, 
 	}
 	source := nameRef{parent: f, name: oldName}
 	target := nameRef{parent: dest, name: newName}
-	unlock, err := f.fs.lockNames(nil, &source, &target)
+	unlock, err := f.fs.lockNames(true, nil, &source, &target)
 	if err != nil {
 		return err
 	}
@@ -905,24 +1139,54 @@ func (f *File) Rename(oldName string, newParent gofer.HostFile, newName string, 
 			return unix.EIO
 		}
 	}
+	renamed := false
 	err = f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
 		operation := func() error {
-			return unix.Renameat2(f.FD(), oldName, dest.FD(), newName, uint(flags))
+			err := unix.Renameat2(f.FD(), oldName, dest.FD(), newName, uint(flags))
+			renamed = err == nil
+			return err
 		}
 		if f.id == dest.id {
 			return operation()
 		}
 		return dest.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, operation)
 	})
-	if err != nil || flags&unix.RENAME_EXCHANGE != 0 || target.file == nil {
+	if !renamed || flags&unix.RENAME_EXCHANGE != 0 || target.file == nil {
 		return err
 	}
 	if target.file.alias {
-		if err := f.removeAliasLocked(row); err != nil {
-			return err
+		if countErr := f.removeAliasLocked(row); countErr != nil {
+			return f.fs.failure(err, countErr, f.restoreRenameLocked(&source, &target, row))
 		}
 	}
-	return nil
+	return err
+}
+
+// A failed count update after replacing an alias can restore the two names.
+// Refuse to overwrite an unrelated name if the host bypassed our locks.
+func (f *File) restoreRenameLocked(source, target *nameRef, row linkCount) error {
+	current, found, err := f.fs.store.findLink(row.id)
+	if err != nil {
+		return err
+	}
+	if !found || current.object != row.object || current.count != row.count {
+		return unix.ESTALE
+	}
+	return f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+		return target.parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+			var stat unix.Statx_t
+			if err := hostcompat.Statx(target.parent.FD(), target.name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat); err != nil {
+				return err
+			}
+			if source.entry.id != (fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}) {
+				return unix.ESTALE
+			}
+			if err := unix.Renameat2(target.parent.FD(), target.name, f.FD(), source.name, unix.RENAME_NOREPLACE); err != nil {
+				return err
+			}
+			return unix.Symlinkat(f.fs.body(row), target.parent.FD(), target.name)
+		})
+	})
 }
 
 var _ gofer.HostFile = (*File)(nil)

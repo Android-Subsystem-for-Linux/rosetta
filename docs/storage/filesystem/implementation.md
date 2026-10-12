@@ -1,70 +1,58 @@
-# 宿主文件系统 · 实施与清理
+# 宿主文件系统 · 实施与验收
 
-[目标架构](architecture.md) · [后端与接缝](backend.md) · [所有权](../metadata/overview.md) · [DAC](../metadata/dac.md)
+[目标架构](architecture.md) · [后端接缝](backend.md) · [l2s 布局](../hardlinks/architecture.md) · [锁规则](../hardlinks/locking.md)
 
-**本页定义实施、删除与验收范围。文件属性按真实 inode 共享；不按容器隔离，不做数据迁移。**
+**HostFS 在 App 范围使用固定 256 桶和 file_link 单表计数。只改同源文件后端、共享 schema、必要测试和相关文档；既有 gVisor 接缝保持原样。**
 
-## 范围
+## 修改范围
 
-| 文件 / 模块 | 目标改动 |
+| 文件 / 模块 | 职责 |
 |---|---|
-| `core/pkg/hostfs`（新增） | 同源原生文件后端、稀疏所有权/已有 xattr、PRoot l2s、临时 DAC、原 FD 生命周期 |
-| `core/pkg/roles/sentry`、`core/pkg/sentry/boot` | 挂载使用 directfs 和可选 HostFS 接缝；移除完整 GuestMetadata 注入 |
-| `core/pkg/roles/gofer` | 捐赠原 Mount 消息支持的根 FD；保留原 RPC 的后端使用同源 HostFS |
-| `core/bind/roles_android_arm64.go` | SentryBoot 的路径参数改为 dataDir；GoferBoot 接收 dataDir；直接类型化参数 |
-| `workers` 的 SentryRole/GoferRole 与出生参数 | 各自从 Context 取得 dataDir；Gofer 不接收元数据分区身份；无新 Role/Factory/管理链 |
-| `ISentry.aidl`、SentryBootstrap 与调用方 | 目录由 Role Context 提供，移除已无剩余职责的 dbFile 载体；initialize 仅接收原 host 接口，同步全部调用方 |
-| `core/assets/files/schema/shared.sql` | 稀疏 file_ownership、file_xattrs 都按真实 dev/ino 共享且无外键依赖；一张共享 file_link_counts |
-| `core/pkg/database`、RosettaDatabase 及 schema 测试 | 同源三表校验；删除所有权/xattr 的 container_id 及容器分区清理；不新增 Room 实体或删除流程 |
-| gVisor `pkg/sentry/fsimpl/gofer` | 重做原元数据主题补丁，接入必要文件操作边界，保留原 VFS/auth 算法与 nil 默认路径 |
-| Go/Android 定点测试、验收 docs | 文件语义、原 FD、真实 chmod、DAC、权限上限、原版 ELF 与性能对照 |
+| `core/pkg/hostfs/filesystem.go` | 固定桶、目录 FD、共享读者与锁租约、排序去重、名称复核；保留 Root(fd, readonly)、dataDir 规范化及私有目录保护 |
+| `core/pkg/hostfs/file.go` | 删除文件的根归属；使用真实 inode/父目录参与协调；首次转换、计数、rename/unlink 与局部收尾保持原 inode |
+| `core/pkg/hostfs/store.go` | file_link 的四字段读写；短事务出生初始化和必要计数，不保存根或桶字段 |
+| `core/assets/files/schema/shared.sql` | file_link 的唯一 SQL 定义；object_id 唯一、dev/ino 联合唯一、正计数约束 |
+| HostFS Go 测试及 `SharedSchemaTest.kt` | 同源 schema、固定桶、真实并发与原 FD 生命周期；只改必要测试，不改 Worker 框架 |
+| 相关 docs | 布局、锁顺序、字段、失败边界及统一验收 |
 
-HostFS 仅为 Go 内部契约，不引入 Kotlin/Rust 镜像结构或新 protobuf schema。不修改 KSP、Gradle/CMake、依赖架构、Worker 管理框架、Rust DBT、systrap 或 LISAFS 协议。
+Room 与 Go 执行同一 schema，不另建 Room 实体、表定义、DB 或逐路径账本。不修改 gVisor、LISAFS/systrap 协议、Worker 框架、构建链、KSP 或依赖。
 
-## 删除与收窄
+## 彻底清理
 
-| 对象 | 目标处理 |
+| 对象 | 处理 |
 |---|---|
-| `core/pkg/sentry/extensions/filemetadata` 的完整权限 Store | 拆出必要所有权和已有 xattr 到 HostFS；旧入口、完整 Metadata/Update 与调用方删除 |
-| GuestMetadataView 的 Mode/ACL/CtimeNS/Revision | 删除；不留下旧接口、别名或兼容分支 |
-| DB mode / access_acl / default_acl / metadata_ctime_ns / revision | 全部删除，mode 从真实文件读取 |
-| 所有权/xattr 的容器分区及 unlink 立即删除 | 删除；原 inode 的 DB 属性跨容器、跨启停保留，确认新建时重置旧 ID |
-| 虚拟 chmod / 固定 0600/0700 创建 | 删除，恢复实际 mode 与明确的临时 DAC 适配 |
-| guest access/default ACL 持久化、mask/继承层 | 删除宿主文件的完整虚拟实现；保留 tmpfs 与通用 helper |
-| `file_xattrs` 值与 API | 保留，不迁到宿主 user.*，不增加新 RPC 或扩大 LISAFS 长度 |
-| l2s 持久布局 | 固定承载文件名、直接软链接及单表计数；不实现中间软链接或文件名计数字段 |
-| l2s 逐名字记录、操作日志、恢复系统 | 不引入；每个承载对象只有一行计数 |
-| App/Supervisor 的 l2s 管理、资源副本、COW | 不引入；不增加旧目录迁移或清理 |
+| 计数表的根归属列及 Go linkCount.root | 删除，不保留别名或兼容入口 |
+| 仅承担锁域/归属的 root 类型、Filesystem.roots、rootFor、File.root | 删除，换成固定 256 桶；不保留空根注册表 |
+| newFile 的根归属参数与所有传递点 | 删除；File 保留原 FD、id、只读和对象类型等实际职责 |
+| 按路径前缀找所属根、从 DB 恢复根归属 | 删除；私有目录保护和首次移动所需的名字解析继续保留 |
+| 按根承载目录、锁文件与 lockRoots | 删除；桶目录直接 flock，不另建锁文件 |
+| 旧表、旧根目录与历史数据 | 不迁移、不清理、不双写，新部署卸载重装 |
 
-## gVisor commit 主题
-
-文件后端接缝维护为 `gofer: add an optional host filesystem backend` 单一主题。删除/收窄树内变更时重做该主题提交，不追加 revert、反向补丁或一串修补提交。
-
-目标主题为可选文件后端接缝；实际补丁只保留原生文件边界、必要 guest xattr/capability 接入及其生成物。LISAFS、通用 VFS/auth、MM、systrap 不加入业务实现。现有另外六个主题与上游基线保持原样；不为凑固定数量合并独立主题，也不为每个撤销动作新增提交。
-
-实施时先核对原主题逐文件 diff，重做后核对最终系列与默认路径，再由主仓提交更新子模块指针。提交按实际 topic 划分、英文描述；不自动推送或强推远端。
+真正的挂载根、Root(fd, readonly)、根 FD 捐赠与引用生命周期继续存在；它们不再是 l2s 的分区或锁域。
 
 ## 实施顺序
 
-1. 固定 directfs 后端接缝的逐调用点清单，证明 Gofer-only 扩展无法拦截相应本地操作；按已确定接缝修改树内。
-2. 实现 HostFS 的原生/所有权/xattr、原 FD 与单一 schema，再接入 directfs；不保留旧完整元数据层双写。
-3. 接入同源 Gofer 保留路径，核对 socket/根 FD 及两端锁顺序；实现单表计数 l2s 和限定范围的临时 DAC。
-4. 删除清单中的代码、字段和过时契约，做定点正确性与真机性能验证。
-5. 冻结同一份新产物，复验失败项、运行 256 目标 baseline，逐项与既有集合比较。
+1. 验证 API26/API36 的目录 FD flock、独立打开的跨进程锁与退出释放；同源 SQL 只更改指定计数表。
+2. 实现固定桶和正确的本地共享读者生命周期、按需 FD、Close 等待锁租约；无文件操作或 flock 等待持有实例管理 Mutex。
+3. 改名称、FD 导入、属性和 DAC 的锁集合；排序去重、锁内重查，补齐首次转换与尚未转换文件的竞争。
+4. 删除根归属代码和旧接口；完成普通错误的局部补偿，核对不误删其他对象。
+5. 定点验证与真机性能记录完成后，和主会话已批准的 DBT 控制流优化一起冻结新产物，再统一复验失败项、运行完整 baseline；不提前启动。
 
 ## 验证
 
 | 领域 | 必须覆盖 |
 |---|---|
-| directfs | 普通 App UID 的真实创建/打开/属性/目录/删除；根 FD、socket 保留路径；默认无后端路径与上游对照 |
-| 所有权 / mode | 默认映射、非默认 owner、跨容器可见性、新建/SGID、真实 chmod 前后、真实错误；同 inode 多别名、稀疏行与 xattr 独立 |
-| DAC | mode 000、无搜索位目录、文件/目录 FD、仅 App owner、只读、并发 chmod、恢复失败与原已打开 FD；O_TRUNC/写入后不恢复已清除的 SUID/SGID |
-| ACL / xattr | 宿主文件明确的 ACL 收窄；真实 chmod 与宿主 ACL 联动；tmpfs 原 ACL；现有 xattr namespace/size/flags/capability 与 64KiB 本地后端 |
-| l2s | 原 inode、固定文件名、DB 单表计数与原生/模拟链接混用、DB busy/错误的局部收尾；getdents/O_NOFOLLOW/proc 路径、rename flags、共享 rootfs、原 FD/mmap、stream/seqpacket 全生命周期 |
-| 共享属性 | 两个独立后端与真实容器交错操作；全部容器删除后文件属性仍有效；另一容器持有已删除 FD；新建 inode 清旧记录；capability 后置设置与旧写 FD |
-| 数据路径 | 原 DataFD/MapFile、RO→RW、mmap/unmap、普通 read/write；读取/映射无属性查询；必要权限清除读取共享存储，不改执行端协议 |
-| 性能 | 同一真机注明 debug/release，比较元数据、目录与数据操作的耗时、RPC/SQL/FD 数；不把上游 directfs 收益转记给 Android |
+| 桶与 FD | 编号 001～256、独立进程哈希一致、同桶碰撞与同桶去重；同实例最多 256 目录 FD，按需打开、Close 释放 |
+| 内核/本地锁 | API26/API36 目录指定 flags；真实多进程 SH/EX、第一读者退出仍持锁、最后读者及 SIGKILL 释放；同一 FD 本地读者不提前解锁 |
+| 加锁顺序 | 多父目录、多 inode、编号逆序的调用均按排序取得；发现新身份不持锁补拿，变化时释放重查 |
+| 首次转换 | 与普通 unlink/rename、另一次 link、临时权限调整竞争；不存在计数行也协调 |
+| 共享身份 | 不同容器、不同挂载路径、hardlink/bind/固定 FD 指向同 inode 时同桶同对象；没有根归属 |
+| 原语义 | 原生/模拟链接混用、rename 覆盖与 exchange、最后模拟名字删除、原 FD/mmap 及真实硬链接继续生存 |
+| 局部失败 | 创建/移动/计数失败、权限恢复失败、DB busy、收尾失败；只撤回本次步骤，不误删其他对象 |
+| 新建与属性 | 新 inode 交付前完成稀疏所有权和旧 ID 清理；确认新建才重置，既有/已删除 FD 导入不重置 |
+| 原功能 | 原 FD 所有权、readonly、真实宿主错误、私有目录保护、所有权/xattr/capability、普通数据路径 |
+| 性能 | 真机记录名字吞吐、锁等待、初始化时间、FD 数及采样条件；256 是指定固定值，不预先宣称最优 |
 
-定点加入真正宿主 bind 的测试目录；不能仅用 `/tmp` tmpfs 的通过替代宿主文件验证。保持原版 ELF、完整子项、Jobs2、600 秒和零回退标准，不为新方案减少测试覆盖。
+完整验收保持原 ELF、256 目标、Jobs2、每目标 600 秒、完整子项与零回退；只绑定同一冻结 APK 与输入。API26 做对应兼容定点，模拟器仅证明正确性。数据 read/write/mmap 不新增桶锁或 DB 查询，既有必要 KillPriv 保留。
 
-assets-only、真实宿主错误、无 COW 的边界继续验证。48TiB MapFixed64、实验 io_uring/nftables、TTY 降级及 72 小时稳定性验证不在本轮范围。
+assets-only、真实宿主错误、无 COW 的边界继续保持。48TiB MapFixed64、实验 io_uring/nftables、TTY 降级及 72 小时稳定性验证不在范围内。没有新恢复系统、后台清理或旧目录清理。

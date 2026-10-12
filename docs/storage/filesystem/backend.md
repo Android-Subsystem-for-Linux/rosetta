@@ -32,7 +32,7 @@ flowchart LR
 | Open | 文件引用、原 open flags | 真实数据 FD；读写权限仍由实际打开结果决定 |
 | Create / Mkdir / Symlink / Mknod | 父引用、名字、guest mode/UID/GID 与原类型参数 | 原创建结果、必要所有权登记及可用 FD；完成前不向前端发布 |
 | SetStat | 文件引用、原属性 mask 和值 | UID/GID 更新虚拟所有权；mode/size/time 真实执行；保留部分成功与原 errno |
-| Link / Unlink / Rename | 源/目标引用、名字和原 flags | 原生或 l2s 名字操作、file_link_counts 短事务和节点退役；不改承载文件名 |
+| Link / Unlink / Rename | 源/目标引用、名字和原 flags | 原生或 l2s 名字操作、file_link 短事务和节点退役；不改承载文件名 |
 | Getdents / Readlink | 目录或文件引用 | guest 名字、原对象类型与身份；隐藏内部 l2s，不泄露宿主目标 |
 | Get/Set/List/RemoveXattr | 文件引用、现有名称/值/flags/size | 已有 guest xattr 字节值与错误规则 |
 | Socket | 原类型、名字、策略和连接参数 | 原监听/连接 FD；宿主操作使用 App 身份 |
@@ -76,7 +76,7 @@ guest xattr 的本地后端也处理 symlink/socket 的 inode 属性，不因原
 
 - primary 路径为 directfs；挂载 FD、socket 等保留的上游 RPC 由 Gofer 的同源 HostFS 实现。
 - 元数据调用点全部走后端，不能一部分读原 stat、一部分读 DB 后再由 VFS 覆盖。
-- 目录变更与临时 DAC 适配共用 l2s 的按根锁；共享根跨进程协调，按固定顺序取多个根的锁。
+- 目录变更与临时 DAC 适配共用[固定 256 桶](../hardlinks/locking.md)；父目录及对象均按真实 dev/ino 选桶，跨进程使用桶目录 flock，多个桶排序、去重后取得。
 - 只在实际执行操作的后端持锁。选定 RPC 后由服务端加锁，不在客户端持同一根锁等待 RPC，避免两端互锁。
 - DB 事务保持短小，不包文件 I/O、RPC 或等待；计数与必要属性使用同一存储实现，但不存在跨 DB/文件系统原子提交的承诺。
 - 宿主挂载采用上游 InteropModeShared（cache=remote_revalidating）；文件属性读取从共享 DB 取得，不把进程内副本当永久权威。不增加持久 revision、数据库通知或轮询。具体一致性约束见[共享属性](../metadata/concurrency.md)。

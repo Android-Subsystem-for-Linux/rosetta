@@ -54,12 +54,7 @@ func TestSocketAcceptSurvivesBothManagedNamesBeingUnlinked(t *testing.T) {
 				t.Fatal(err)
 			}
 			original := f.lookup("socket")
-			unlock, err := f.fs.lockRoots(true, f.root.root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			alias, err := f.root.convertLinkLocked(original, "alias")
-			unlock()
+			alias, err := f.convert(original, "socket", "alias")
 			if err != nil {
 				t.Fatal(err)
 			}

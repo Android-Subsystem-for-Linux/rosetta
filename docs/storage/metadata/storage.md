@@ -2,14 +2,14 @@
 
 [文件系统架构](../filesystem/architecture.md) · [所有权](overview.md) · [生命周期](lifecycle.md)
 
-**同一个 rosetta.db；HostFS 的属性存储访问 DB。file_ownership 保存稀疏所有权，file_xattrs 保存已有 guest 属性，file_link_counts 保存共享 l2s 计数；作用域与生命周期分开。**
+**同一个 rosetta.db；HostFS 的属性存储访问 DB。file_ownership 保存稀疏所有权，file_xattrs 保存已有 guest 属性，file_link 保存共享 l2s 计数；作用域与生命周期分开。**
 
 ```mermaid
 flowchart TB
     Backend["HostFS 属性存储<br/>在文件操作所在进程内调用"] --> DB[("rosetta.db")]
     DB --> Owner["file_ownership<br/>只有 UID/GID 覆盖"]
     DB --> Attr["file_xattrs<br/>现有名称 / BLOB 值"]
-    DB --> Links["file_link_counts<br/>共享承载对象，一组一行"]
+    DB --> Links["file_link<br/>App 共享承载对象，每对象一行"]
     Keys["共同键：host_dev / host_ino"] --- Owner
     Keys --- Attr
     Root["共享 rootfs / 原 inode"] --- Links
@@ -38,20 +38,19 @@ flowchart TB
 
 **file_xattrs 不外键依赖所有权行。** 默认所有权的文件也可以有 xattr，不能为满足外键凭空插一行所有权。unlink 不据名字消失提前删除两表；确认新 inode 创建时统一重置同 ID 的旧记录，见[生命周期](lifecycle.md)。不新增通用 inode 主表。
 
-## file_link_counts
+## file_link
 
-**每个承载对象一行；计数属于共享 rootfs，不属于某个容器。**
+**每个承载对象一行；按原宿主 inode 在整个 App 范围共享，不按容器、rootfs 或挂载源分区。**
 
 | 字段 | SQLite 类型 | 职责 |
 |---|---|---|
-| object_id | TEXT PRIMARY KEY | 随机唯一标识，也是固定承载文件名 |
-| root_key | TEXT NOT NULL | 承载目录所属宿主根；与 object_id 拼出固定路径，不另建根注册表 |
+| object_id | TEXT NOT NULL PRIMARY KEY | 随机唯一标识，也是固定承载文件名 |
 | host_dev / host_ino | INTEGER NOT NULL，联合唯一 | 原 inode 身份；多个挂载/真实 FD 找到同一对象，不重复转换 |
 | link_count | INTEGER NOT NULL，正常有效行大于 0 | 模拟名字数量，不含内部承载目录项、真实硬链接或 FD |
 
-不含 container_id、每个名字的路径、软链接 inode、阶段、revision 或操作日志；不外键依赖 file_ownership/file_xattrs。最后模拟名字删除时移除内部目录项和计数行；真实 inode 若还有其他硬链接，属性生命周期继续按真实引用处理。
+桶号由固定哈希推导，格式为 001～256；不新增桶号字段。不含根归属、container_id、每个名字的路径、软链接 inode、阶段、revision 或操作日志；不外键依赖 file_ownership/file_xattrs。最后模拟名字删除时移除内部目录项和计数行；真实 inode 若还有其他硬链接，属性生命周期继续按真实引用处理。
 
-计数归零直接删除该行，不保存零计数的待回收状态。只在名称操作时维护对象行，不增加单独的计数服务或后台回收任务。
+object_id 保留唯一性，host_dev/host_ino 保留联合唯一约束，link_count 保留正计数约束。计数归零直接删除该行，不保存零计数的待回收状态。只在名称操作时维护对象行，不增加单独的计数服务或后台回收任务。
 
 stat 可结合原始 nlink 与这行计数呈现 guest nlink。原生数据读写不查询计数。容器删除的既有清理不得删除该表的共享对象；文件后端只在相应名称操作中维护它。
 

@@ -17,11 +17,25 @@ import (
 )
 
 type fileID struct{ dev, ino uint64 }
+
+// bucket is FNV-1a64 over little-endian dev followed by little-endian ino.
+// The low byte selects index 0..255 (directory name is index+1, decimal).
+func (id fileID) bucket() uint8 {
+	hash := uint64(14695981039346656037)
+	for _, value := range [...]uint64{id.dev, id.ino} {
+		for shift := uint(0); shift < 64; shift += 8 {
+			hash ^= uint64(byte(value >> shift))
+			hash *= 1099511628211
+		}
+	}
+	return uint8(hash)
+}
+
 type ownership struct{ uid, gid sql.NullInt64 }
 type linkCount struct {
-	object, root string
-	id           fileID
-	count        int64
+	object string
+	id     fileID
+	count  int64
 }
 
 // store is the shared attribute source for real host inodes. A container or a
@@ -104,7 +118,7 @@ func (s *store) setOwner(id fileID, uid, gid, defaultUID, defaultGID uint32) err
 // their attributes even when no container exists.
 func (s *store) created(id fileID) error {
 	return s.write(func(c *sql.Conn) error {
-		for _, table := range []string{"file_ownership", "file_xattrs", "file_link_counts"} {
+		for _, table := range []string{"file_ownership", "file_xattrs", "file_link"} {
 			if _, err := c.ExecContext(context.Background(), "DELETE FROM "+table+" WHERE host_dev=? AND host_ino=?", int64(id.dev), int64(id.ino)); err != nil {
 				return err
 			}
@@ -197,7 +211,7 @@ func (s *store) list(id fileID) ([]string, error) {
 
 func (s *store) findLink(id fileID) (linkCount, bool, error) {
 	row := linkCount{id: id}
-	err := s.db.QueryRow(`SELECT object_id,root_key,link_count FROM file_link_counts WHERE host_dev=? AND host_ino=?`, int64(id.dev), int64(id.ino)).Scan(&row.object, &row.root, &row.count)
+	err := s.db.QueryRow(`SELECT object_id,link_count FROM file_link WHERE host_dev=? AND host_ino=?`, int64(id.dev), int64(id.ino)).Scan(&row.object, &row.count)
 	if errors.Is(err, sql.ErrNoRows) {
 		return row, false, nil
 	}
@@ -213,7 +227,7 @@ func (s *store) findLink(id fileID) (linkCount, bool, error) {
 func (s *store) findObject(object string) (linkCount, error) {
 	row := linkCount{object: object}
 	var dev, ino int64
-	err := s.db.QueryRow(`SELECT root_key,host_dev,host_ino,link_count FROM file_link_counts WHERE object_id=?`, object).Scan(&row.root, &dev, &ino, &row.count)
+	err := s.db.QueryRow(`SELECT host_dev,host_ino,link_count FROM file_link WHERE object_id=?`, object).Scan(&dev, &ino, &row.count)
 	if err != nil {
 		return row, s.err(err)
 	}
@@ -225,7 +239,7 @@ func (s *store) findObject(object string) (linkCount, error) {
 }
 
 func (s *store) insertLink(row linkCount) error {
-	_, err := s.db.Exec(`INSERT INTO file_link_counts(object_id,root_key,host_dev,host_ino,link_count) VALUES(?,?,?,?,?)`, row.object, row.root, int64(row.id.dev), int64(row.id.ino), row.count)
+	_, err := s.db.Exec(`INSERT INTO file_link(object_id,host_dev,host_ino,link_count) VALUES(?,?,?,?)`, row.object, int64(row.id.dev), int64(row.id.ino), row.count)
 	return s.err(err)
 }
 
@@ -233,9 +247,9 @@ func (s *store) changeLink(row linkCount, count int64) error {
 	var result sql.Result
 	var err error
 	if count == 0 {
-		result, err = s.db.Exec(`DELETE FROM file_link_counts WHERE object_id=? AND link_count=?`, row.object, row.count)
+		result, err = s.db.Exec(`DELETE FROM file_link WHERE object_id=? AND link_count=?`, row.object, row.count)
 	} else {
-		result, err = s.db.Exec(`UPDATE file_link_counts SET link_count=? WHERE object_id=? AND link_count=?`, count, row.object, row.count)
+		result, err = s.db.Exec(`UPDATE file_link SET link_count=? WHERE object_id=? AND link_count=?`, count, row.object, row.count)
 	}
 	if err != nil {
 		return s.err(err)

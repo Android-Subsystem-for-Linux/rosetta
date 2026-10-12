@@ -105,7 +105,7 @@ Protobuf schema 只在顶层 `proto/` 定义一次,Go、JVM、Rust 都从它生�
 | 内存 | [动态 memfd、JIT arena 与缓存文件](../runtime/memory.md) |
 | 内核装配 | [root mount、虚拟 cgroup/NIC、PTY](../runtime/kernel-capabilities.md) |
 | DBT 缓存 | [共享文件架构](../storage/cache/architecture.md) · [目录与包格式](../storage/cache/storage.md) · [并发与回收](../storage/cache/concurrency.md) |
-| 宿主文件系统（目标方案） | [统一架构](../storage/filesystem/architecture.md) · [directfs/后端](../storage/filesystem/backend.md) · [所有权与权限](../storage/metadata/overview.md) · [l2s](../storage/hardlinks/architecture.md) · [实施清单](../storage/filesystem/implementation.md) |
+| 宿主文件系统（目标方案） | [统一架构](../storage/filesystem/architecture.md) · [directfs/后端](../storage/filesystem/backend.md) · [所有权与权限](../storage/metadata/overview.md) · [l2s](../storage/hardlinks/architecture.md) · [固定桶并发](../storage/hardlinks/locking.md) · [实施清单](../storage/filesystem/implementation.md) |
 | 资源 | [APK assets / embed 与只读 guest 挂载](../resources/assets.md) |
 | 数据库 | [Room 与表所有权](../storage/database.md) |
 

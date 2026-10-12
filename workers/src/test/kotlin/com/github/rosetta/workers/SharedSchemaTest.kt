@@ -16,7 +16,7 @@ class SharedSchemaTest {
             listOf(
                 "file_ownership",
                 "file_xattrs",
-                "file_link_counts",
+                "file_link",
             ),
             names,
         )

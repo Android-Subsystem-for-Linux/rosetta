@@ -63,7 +63,7 @@
 | [DBT 共享缓存](storage/cache/architecture.md) | [目录与包格式](storage/cache/storage.md) · [并发与回收](storage/cache/concurrency.md) · [实施范围](storage/cache/implementation.md) |
 | [宿主文件系统 · 目标方案](storage/filesystem/architecture.md) | [文件后端/directfs](storage/filesystem/backend.md) · [统一实施与清理](storage/filesystem/implementation.md) |
 | [文件所有权与权限](storage/metadata/overview.md) | [表结构](storage/metadata/storage.md) · [共享属性](storage/metadata/concurrency.md) · [临时 DAC](storage/metadata/dac.md) · [inode 生命周期](storage/metadata/lifecycle.md) |
-| [宿主硬链接兼容 · 目标方案](storage/hardlinks/architecture.md) | 统一文件系统方案的一部分：固定承载文件、直接软链接与 DB 单表计数 · [生命周期与实施](storage/hardlinks/lifecycle.md) |
+| [宿主硬链接兼容 · 目标方案](storage/hardlinks/architecture.md) | App 共享固定 256 桶、目录 flock、直接软链接与 DB 单表计数 · [并发协调](storage/hardlinks/locking.md) · [生命周期](storage/hardlinks/lifecycle.md) · [成本与验证](storage/hardlinks/performance.md) |
 | [静态资源](resources/assets.md) | APK assets / embed 与只读 guest 挂载 |
 
 ## 开发

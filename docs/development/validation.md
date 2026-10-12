@@ -37,7 +37,7 @@
 | 映射 FD | 同数字 RO→RW、同 inode 不同权限、DBT 别名、失败的 mmap、`MAP_FIXED` 与部分 unmap、闲置淘汰后重新交付 |
 | DBT / systrap | 完整 GPR/Q/NZCV/FPCR/TLS 与故障 PC;ART/Go/信号共存;独占语义、W^X、I-cache、自修改代码、迁移、中断与回收;共享 ABI 与映射顺序保持上游 |
 | 宿主兼容 | statx/membarrier/零 flags I/O 回退在 API 26 与 36 的实际路径;TTY 保留真实错误 |
-| 宿主文件系统 | [统一验收范围](../storage/filesystem/implementation.md#验证)：directfs/同源后端与原默认路径；稀疏所有权、真实 chmod、PRoot DAC、宿主 ACL 联动与 guest ACL 收窄；现有 xattr/capability；l2s、共享根与原 FD/mmap；真实宿主 bind 定点验证；普通数据 I/O 无新增 SQL，记录 RPC/SQL/FD 与真机性能 |
+| 宿主文件系统 | [统一验收范围](../storage/filesystem/implementation.md#验证)：directfs/同源后端与原默认路径；稀疏所有权、真实 chmod、PRoot DAC、宿主 ACL 联动与 guest ACL 收窄；现有 xattr/capability；l2s 固定 256 桶、目录 flock、多进程共享读者/退出释放、首次转换竞争、跨挂载同 inode 与原 FD/mmap；真实宿主 bind 定点验证；普通数据 I/O 无新增 SQL，记录 RPC/SQL/FD 与真机性能 |
 | 资源 | APK assets API 与同源 embed 分别验证;assets 原树只读挂在 `/sys/kernel/x64loader`,没有宿主副本 |
 
 独立的原生测试不能代替真实的 AMS/OCI 链路。
