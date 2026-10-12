@@ -1002,7 +1002,10 @@ impl Compiler {
         let pad = self.code.label();
         let stub = self.code.label();
         self.guest_constant(Reg::X17, next.0);
-        self.branch_slot(Reg::X17, tlb::RETURN_PAGE);
+        // 表页低 12 位为零，next 低两位也为零。插入 next[9:0]<<2
+        // 即原来的 ((next>>2)&255)*16；重定位后仍从真实逻辑 LR 取位。
+        self.code.add_pages(Reg::X16, ANCHOR, tlb::RETURN_PAGE);
+        self.code.insert(Reg::X16, Reg::X17, 2, 10);
         self.code.address(Reg::LR, pad);
         self.code.store_pair64(Reg::X17, Reg::LR, Reg::X16, 0);
         // x16 已被覆盖,后续出口不能携带地址钉。

@@ -225,6 +225,11 @@ impl Encoder {
         let n = rn.index();
         dynasm!(self.code; .arch aarch64; ubfx X(d), X(n), low, width);
     }
+    pub fn insert(&mut self, rd: Reg, rn: Reg, low: u32, width: u32) {
+        let d = rd.index();
+        let n = rn.index();
+        dynasm!(self.code; .arch aarch64; bfi X(d), X(n), low, width);
+    }
     pub fn add_shift(&mut self, rd: Reg, rn: Reg, rm: Reg, shift: u32) {
         let d = rd.index();
         let n = rn.index();

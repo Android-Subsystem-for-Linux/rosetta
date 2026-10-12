@@ -745,6 +745,63 @@ impl Harness {
                 ));
             }
         }
+        // 像持久缓存一样先归一化到 PC 0，再导入不同页内偏移；最后
+        // 一组调用的返回地址跨页，仍须写入正确的返回槽并保持 NZCV。
+        use a64shim::{
+            abi::GuestPc,
+            arena::table::Geometry,
+            translate::{EntryContract, block},
+        };
+        let geometry = Geometry::for_capacity(self.engine.ready().capacity).unwrap();
+        for offset in [0usize, 0x3fc, 0xffc] {
+            let pc = CODE + offset as u64;
+            let mut page = vec![0xd503201f; 2048];
+            let program = [0x94000002, 0xd4000001, 0x91000400, 0xd65f03c0];
+            page[offset / 4..offset / 4 + program.len()].copy_from_slice(&program);
+            self.code(&page)?;
+            self.map(CODE, 8192, 5, CODE_FILE)?;
+            let mut emissions = Vec::new();
+            for (index, count) in [(0, 1), (1, 1), (2, 2)] {
+                let mut emission = block::compile(
+                    GuestPc(0x12340 + index as u64 * 4),
+                    &program[index..index + count],
+                    EntryContract::canonical(None),
+                    geometry,
+                )
+                .map_err(|error| error.to_string())?;
+                if index == 0 {
+                    let slot = [0x91400790, 0xb37e2630];
+                    if !emission.code.windows(2).any(|words| words == slot) {
+                        return Err("调用返回槽没有使用预期的 ADD/BFI 两条指令".into());
+                    }
+                    eprintln!(
+                        "CALL_SLOT pc={pc:#x}: 91400790 add x16,x28,#4096; b37e2630 bfi x16,x17,#2,#10"
+                    );
+                }
+                emission.rebase(GuestPc(0));
+                emission.rebase(GuestPc(pc + index as u64 * 4));
+                emissions.push(emission);
+            }
+            self.engine.probe_publication(emissions, true)?;
+            let mut input = original.clone();
+            input.pc = pc;
+            input.sp = STACK + 4096;
+            input.regs[0] = 0;
+            let mut expected = input.clone();
+            expected.regs[0] = 1;
+            expected.regs[30] = pc + 4;
+            expected.pc = pc + 8;
+            let (state, actual, _) = self.run(&input);
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err(format!(
+                    "换址调用/返回 {pc:#x}: {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+        }
         Ok(())
     }
 

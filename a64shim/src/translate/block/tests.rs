@@ -603,6 +603,46 @@ fn calls_and_returns_pair_host_bl_with_host_ret() {
 }
 
 #[test]
+fn known_call_slot_uses_relocation_safe_flag_preserving_bit_insertion() {
+    // 编码独立由 NDK clang 汇编核对：add x16,x28,#1,lsl#12;
+    // bfi x16,x17,#2,#10。BFI 和非 S 的 ADD 都保留 guest NZCV。
+    for pc in [0, 0x103f8, 0x103fc, 0x10ffc, 0x98765400] {
+        for word in [0x94000002, 0xd63f00a0, 0xd63f03c0] {
+            let mut emission = compile(
+                GuestPc(pc),
+                &[word],
+                EntryContract::canonical(None),
+                geometry(),
+            )
+            .unwrap();
+            assert_eq!(
+                emission
+                    .code
+                    .windows(2)
+                    .filter(|pair| *pair == [0x91400790, 0xb37e2630])
+                    .count(),
+                1
+            );
+            let code = emission.code.clone();
+            emission.rebase(GuestPc(0));
+            emission.rebase(GuestPc(0x3003fc));
+            assert_eq!(emission.code, code);
+            assert!(
+                emission.relocations.iter().any(|relocation| relocation.kind
+                    == RelocationKind::Const(Constant::GuestRelative(4)))
+            );
+            emission.validate().unwrap();
+        }
+    }
+    for index in 0..256u64 {
+        let next = 0x98765000 + index * 4;
+        let page = 0x12345000u64;
+        let inserted = (page & !(0x3ff << 2)) | ((next & 0x3ff) << 2);
+        assert_eq!(inserted, page + ((next >> 2) & 255) * 16);
+    }
+}
+
+#[test]
 fn call_continuation_uses_a_replaceable_canonical_slot() {
     let emission = compile(
         GuestPc(0x10000),
