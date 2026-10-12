@@ -14,7 +14,7 @@
 | 结果 | 与上一次冻结的通过集合逐项比较,零回退;历史下限为 229 项通过。`tests/upstream/compare.py` 按 `tests/upstream/reference/pass-sets.json` 自动检查 |
 | 绑定 | `freeze.json` 记录 APK、测试 APK、runsc、ELF 指纹、dexopt 状态与设备环境 |
 
-最近一次完整验收(API 36 模拟器,debug APK `ba408d94eb29`):256 个目标通过 251 个,历史 231/240/250 通过集合均零回退,零超时、零缺失子项。剩余 5 项为 bind_external/host_pty 的真实宿主权限拒绝、保持关闭的 io_uring/nftables,以及尚不支持的 48TiB MapFixed64。
+最近一次完整验收(API 36 模拟器,debug APK `8d85968764e2`,源码 `32434d8`):256 个目标通过 252 个,与上一冻结 252 项及历史 231/240/250 通过集合均零回退,零超时、零缺失或额外子项。剩余 4 项为 host_pty 的 Termios2 宿主权限拒绝、保持关闭的 io_uring/nftables,以及尚不支持的 48TiB MapFixed64；这些目标的失败子项集合与上一冻结结果相同。bind_external 的 8 个子项全部通过。
 
 先复验失败目标,再跑完整 baseline。不能用加大超时、减少子项、跳过检查或另一轮的单跑成绩掩盖失败。运行方法与陷阱见 [上游测试接入](upstream-tests.md) 和 `tests/upstream/README.md`。
 

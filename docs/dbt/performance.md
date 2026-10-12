@@ -84,6 +84,16 @@ baseline 使用 debug APK。debuggable 应用的 ART 不使用 AOT 代码,每个
 
 ## 测量方法
 
+下列 debug 产物与输入已固定，用于解码复用与调用取槽优化的真机 A/B。尚无两者在同一 Android 真机上的新耗时对照；模拟器 baseline 的 252/256 只证明正确性验收，不作为加速结论。
+
+| A/B 固定输入 | SHA-256 / 参数 |
+|---|---|
+| 优化前 debug APK | `8a7ef7b970704c9d04373e52c0b8827e89f3121474361befba1e818710ffd3db` |
+| 优化后 debug APK | `8d85968764e222ccd9c4447dde751f2cb13b406c7c97bb2785d968bc76d4802f` |
+| 同一 a64bench ELF | `6a2342d6a207b1ed9a6c85af52e1c232aadf9561b0ede54cb964d57ba6812988` |
+| 同一 runsc | `fb2b07b9739e068de2d706058cbd15e7e158c62484906df5a048808eef6bdd32` |
+| 两侧参数 | `dbt 10000000 4096` |
+
 - 原生与容器运行同一个 ELF、同一组参数,轮次交替,记录 APK、ELF、runsc 的 SHA-256 与设备信息:`tests/bench/a64bench/run_device.py`。
 - 每个核跑四轮,首轮单列,热态取后三轮中位数;核的校验值必须一致,`compare_dbt.py` 拒绝不完整或不一致的记录。
 - 模拟器只用于正确性,不能证明真机 cycles。
