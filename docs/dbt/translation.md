@@ -142,7 +142,7 @@ sequenceDiagram
 |---|---|
 | [MAMBO 直接链接](https://github.com/beehive-lab/mambo/blob/dcdf19a751092c18cccc1e31fea684dfc599c8b8/arch/aarch64/dispatcher_aarch64.c#L60) | 目标发布后回填直接跳转 |
 | [Frida Stalker backpatch](https://github.com/frida/frida-gum/blob/344b451d417d55fc6b4a6c490ce625cb68fcd38f/gum/backend-arm64/gumstalker-arm64.c#L3964) | 动态目标的小缓存与快慢路径分离 |
-| [QEMU 块链](https://www.qemu.org/docs/master/devel/tcg.html#direct-block-chaining) | 直连失效时撤销前驱 |
+| [QEMU TCG 源码对照](qemu-tcg.md) | 直接出口回填、user-mode 目标缓存、编译期常量折叠与活跃性分析的取舍 |
 | [Box64 地址计算与 CALLRET](https://github.com/ptitSeb/box64/blob/d58d619e84e03282326e8a26c2cbfe749931b5f8/src/dynarec/arm64/dynarec_arm64_helper.c#L391) | 合法偏移交给硬件寻址;真实调用与普通跳转分开处理 |
 | [DynamoRIO drreg](https://dynamorio.org/page_drreg.html) | 应用值与临时值分开,不重复写回未改变的寄存器 |
 | a64dbt(只读) | 基址复用、回边复用、SP/偏移吸收;正确性独立核对 |
