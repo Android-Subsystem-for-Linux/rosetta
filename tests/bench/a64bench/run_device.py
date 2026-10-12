@@ -48,8 +48,11 @@ class Device:
 
 def prepare(device: Device, apk: Path | None) -> dict:
     if apk is not None:
-        device.run("uninstall", PACKAGE)
-        device.check("install", str(apk))
+        packages = device.check("shell", "pm", "list", "packages", PACKAGE).splitlines()
+        if f"package:{PACKAGE}" in packages:
+            # MIUI 限制 shell 清应用数据；debug 包以自身 UID 清除自己的数据。
+            device.app("pm", "clear", PACKAGE)
+        device.check("install", "-r", str(apk))
         # 与正式安装一致地预先处理 dex,否则每个 Worker 出生都要现场解压校验。
         device.check("shell", "cmd", "package", "compile", "-m", "speed", "-f", PACKAGE)
     # 部分厂商 ROM(如 MIUI)在重新安装后拒绝启动未打开过的应用的服务,
@@ -123,7 +126,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--apk", type=Path, help="先卸载再安装该 APK；缺省使用设备上已安装的版本")
+    parser.add_argument("--apk", type=Path, help="先清数据再覆盖安装该 APK；缺省使用设备上已安装的版本")
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--iterations", default="10000000")
     parser.add_argument("--cold-blocks", default="4096")

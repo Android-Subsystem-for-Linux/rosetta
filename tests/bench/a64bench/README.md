@@ -29,17 +29,19 @@ adb shell /data/local/tmp/a64bench
 
 ## DBT 固定指令核
 
-`a64bench dbt [迭代数] [冷块数]` 覆盖 cpu_int、rmw_run、rmw_adds、rmw_regoffset、simd_regoffset、sp_dense、ibranch_mono、ibranch_poly4 和 callret。默认计算/分支迭代数为 1000 万；流式核最多 400 万次，RMW 足迹约 32 MiB、SIMD 约 64 MiB，实际迭代数写入结果。
+`a64bench dbt [迭代数] [冷块数]` 覆盖 cpu_int、rmw_run、rmw_adds、rmw_regoffset、simd_regoffset、sp_dense、ibranch_mono、ibranch_poly4、callret、call_tree、call_chain 和 cold_blocks。默认计算/分支迭代数为 1000 万；流式核最多 400 万次，RMW 足迹约 32 MiB、SIMD 约 64 MiB，实际迭代数写入结果。
 
 CPU、流式 RMW/SIMD、表驱动间接跳转及跨调用 NZCV/LR 载荷按参考仓库的指令形状重新编码；编码由本仓 Rust 的标准 A64 汇编器产生。SP 核使用独立的 64 字节栈密集形状，不能把它的数值直接当成历史 sp_dense 的同口径结果。原生与容器必须运行同一 ELF、相同参数，并冻结 ELF 的 SHA-256。
 
-每个核跑四轮，逐轮输出 JSONL。第一轮单列，第二至四轮取中位数；流式核在计时范围外检查全部结果，间接分支检查各目标计数，callret 检查 callee 读到的 LR 和跨调用标志。`cold_blocks` 创建默认 4096 个不同入口，报告首次取用与后三轮缓存命中。首轮可能命中磁盘缓存，只有同时留存执行端缓存目录状态，才能区分冷编译和持久缓存加载。大块准备、缓存维护、清零和输出均在计时范围外；一次核调用的固定入口、返回及 callret 的最终 LR 检查包含在时间内。
+每个核跑四轮，逐轮输出 JSONL。第一轮单列，第二至四轮取中位数；流式核在计时范围外检查全部结果，间接分支检查各目标计数，callret 检查 callee 读到的 LR 和跨调用标志。`cold_blocks` 创建默认 4096 个不同入口；当前两条指令的块低于持久缓存的 16 条门槛，首轮本地翻译，后三轮复用已发布的代码与查找结构。其他核首轮可能命中磁盘缓存，须同时留存执行端缓存目录状态。大块准备、缓存维护、清零和输出均在计时范围外；一次核调用的固定入口、返回及 callret 的最终 LR 检查包含在时间内。
 
-保存两侧 JSONL 后执行 `python3 tests/bench/a64bench/compare_dbt.py native.jsonl guest.jsonl`。脚本要求十个核的四轮齐全，拒绝重复记录、迭代数差异和校验值差异，输出每次操作的时延与倍数。getpid 往返、fork 和页填充继续使用现有默认基准及 `forkonly`，分别报告系统调度和 AMS 出生开销。
+保存两侧 JSONL 后执行 `python3 tests/bench/a64bench/compare_dbt.py native.jsonl guest.jsonl`。脚本要求十二个核的四轮齐全，拒绝重复记录、迭代数差异和校验值差异，输出每次操作的时延与倍数。getpid 往返、fork 和页填充继续使用现有默认基准及 `forkonly`，分别报告系统调度和 AMS 出生开销。
+
+`run_device.py --apk APK --device SERIAL --out OUTPUT` 在已有安装时先经 `run-as` 以 debug 应用自身 UID 执行 `pm clear`，再用 `adb install -r` 覆盖安装，不卸载包；无安装时直接安装。每次显式指定 APK 都从空数据开始，避免 A/B 复用上一产物的持久缓存。清数据和安装前必须确认没有运行中的容器或 baseline。
 
 `spinidle` 是生命周期集成输入：作为 OCI init 运行零 syscall 循环，外部在同一 sentry 中执行第二个程序，再 Pause/Resume/Stop，用于检查 Host Exec 的 task 启动和整个 Kernel 的退出闸。它用于实际 run/exec、Pause/Resume、Supervisor 更替、停止删除与同名重建验收；运行证据须绑定 APK、设备和容器记录。
 
-`dbt-cold [块数] [热轮重复数]` 单独定位多入口调用，默认 64 个入口、热轮重复 1000 次。首轮每入口只调用一次；后三轮重复并报告实际调用总数及累计校验值。该子命令的四轮迭代数不同，应逐轮对照相同 ELF 的 native/guest 记录，不能交给要求完整十核且所有轮次等迭代数的 compare_dbt.py。
+`dbt-cold [块数] [热轮重复数]` 单独定位多入口调用，默认 64 个入口、热轮重复 1000 次。首轮每入口只调用一次；后三轮重复并报告实际调用总数及累计校验值。该子命令的四轮迭代数不同，应逐轮对照相同 ELF 的 native/guest 记录，不能交给要求完整十二核且所有轮次等迭代数的 compare_dbt.py。
 
 当前数字与剩余差距见 [DBT 性能](../../../docs/dbt/performance.md)。fork指标分别报告首次Worker/executor出生与同sentry空闲stub命中；复用前清理、最终回收和PSS成本单列，不能把Android进程池命中称为原生fork性能。
 
