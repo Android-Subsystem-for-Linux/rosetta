@@ -1,6 +1,6 @@
 # 宿主硬链接兼容
 
-[文件系统架构](../filesystem/architecture.md) · [桶与并发](locking.md) · [生命周期](lifecycle.md) · [成本与验证](performance.md) · [表结构](../metadata/storage.md#file_link)
+[文件系统架构](../filesystem/architecture.md) · [桶与并发](locking.md) · [生命周期](lifecycle.md) · [成本与验证](performance.md) · [表结构](../metadata/storage.md#file_links)
 
 **App 共享固定 256 个桶。每个桶目录既存放承载对象，也直接充当跨进程锁载体。对象按原 inode 选桶，不按容器、rootfs 或挂载源分区。** 文件呈现与异常边界对标 PRoot；没有中间软链接、逐路径账本或恢复系统。
 
@@ -10,7 +10,7 @@ flowchart TB
     B["Gofer / 原 LISAFS 的 HostFS"] --> I
     I --> H["固定哈希 % 256 + 1"]
     H --> D["files/l2s/001～256<br/>目录 FD：flock<br/>目录内容：承载对象"]
-    I --> DB[("同一 rosetta.db<br/>file_link：每对象一行")]
+    I --> DB[("同一 rosetta.db<br/>file_links：每对象一行")]
     N["不同 rootfs / bind / hardlink 中的模拟名字"] --> O["桶内 object_id<br/>固定名字，原 inode"]
     D --- O
     DB --- O
@@ -42,7 +42,7 @@ flowchart LR
     FD["原 FD / 映射"] --- O
 ```
 
-`file_link` 只存 `object_id`、`host_dev`、`host_ino`、`link_count`：对象 ID 唯一、dev/ino 联合唯一、计数为正；每个对象一行。桶由真实身份推导，表中没有根归属、桶号或逐名字记录。唯一 SQL 定义仍在 `core/assets/files/schema/shared.sql`，Room 与 Go 执行同一文件。
+`file_links` 只存 `object_id`、`host_dev`、`host_ino`、`link_count`：对象 ID 唯一、dev/ino 联合唯一、计数为正；每个对象一行。桶由真实身份推导，表中没有根归属、桶号或逐名字记录。唯一 SQL 定义仍在 `core/assets/files/schema/shared.sql`，Room 与 Go 执行同一文件。
 
 模拟名字直接指向固定承载路径，HostFS 将它呈现为原对象：类型、dev/ino、open/getdents/readlink 和 FD 语义不泄露内部软链接。原对象本身若是用户软链接，readlink 仍返回其原内容。
 

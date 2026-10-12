@@ -2,14 +2,14 @@
 
 [文件系统架构](../filesystem/architecture.md) · [所有权](overview.md) · [生命周期](lifecycle.md)
 
-**同一个 rosetta.db；HostFS 的属性存储访问 DB。file_ownership 保存稀疏所有权，file_xattrs 保存已有 guest 属性，file_link 保存共享 l2s 计数；作用域与生命周期分开。**
+**同一个 rosetta.db；HostFS 的属性存储访问 DB。file_ownership 保存稀疏所有权，file_xattrs 保存已有 guest 属性，file_links 保存共享 l2s 计数；作用域与生命周期分开。**
 
 ```mermaid
 flowchart TB
     Backend["HostFS 属性存储<br/>在文件操作所在进程内调用"] --> DB[("rosetta.db")]
     DB --> Owner["file_ownership<br/>只有 UID/GID 覆盖"]
     DB --> Attr["file_xattrs<br/>现有名称 / BLOB 值"]
-    DB --> Links["file_link<br/>App 共享承载对象，每对象一行"]
+    DB --> Links["file_links<br/>App 共享承载对象，每对象一行"]
     Keys["共同键：host_dev / host_ino"] --- Owner
     Keys --- Attr
     Root["共享 rootfs / 原 inode"] --- Links
@@ -38,7 +38,7 @@ flowchart TB
 
 **file_xattrs 不外键依赖所有权行。** 默认所有权的文件也可以有 xattr，不能为满足外键凭空插一行所有权。unlink 不据名字消失提前删除两表；确认新 inode 创建时统一重置同 ID 的旧记录，见[生命周期](lifecycle.md)。不新增通用 inode 主表。
 
-## file_link
+## file_links
 
 **每个承载对象一行；按原宿主 inode 在整个 App 范围共享，不按容器、rootfs 或挂载源分区。**
 

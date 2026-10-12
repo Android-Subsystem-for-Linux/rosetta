@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS file_xattrs (
     value BLOB NOT NULL,
     PRIMARY KEY (host_dev, host_ino, name)
 );
-CREATE TABLE IF NOT EXISTS file_link (
+CREATE TABLE IF NOT EXISTS file_links (
     object_id TEXT NOT NULL PRIMARY KEY,
     host_dev INTEGER NOT NULL,
     host_ino INTEGER NOT NULL,

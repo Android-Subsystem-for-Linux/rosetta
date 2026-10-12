@@ -18,7 +18,7 @@ sequenceDiagram
     Note over H,F: 只有既有允许范围的拒绝才进入模拟
     H->>F: 移动原 inode 到桶/object_id
     H->>F: 原名字、目标名字各建直接软链接
-    H->>D: 短事务插入 file_link，计数 2
+    H->>D: 短事务插入 file_links，计数 2
     H->>L: 完成权限恢复，释放锁
 ```
 
@@ -41,7 +41,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    N["最后一个模拟名字删除"] --> C["移除 file_link 行与承载目录项"]
+    N["最后一个模拟名字删除"] --> C["移除 file_links 行与承载目录项"]
     C --> K["桶目录仍在<br/>同一目录 inode 继续承载锁"]
     C --> R["其他真实硬链接 / FD / 映射<br/>继续引用原 inode"]
     R --> End["最后真实引用释放<br/>宿主内核回收"]

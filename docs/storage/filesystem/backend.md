@@ -32,7 +32,7 @@ flowchart LR
 | Open | 文件引用、原 open flags | 真实数据 FD；读写权限仍由实际打开结果决定 |
 | Create / Mkdir / Symlink / Mknod | 父引用、名字、guest mode/UID/GID 与原类型参数 | 原创建结果、必要所有权登记及可用 FD；完成前不向前端发布 |
 | SetStat | 文件引用、原属性 mask 和值 | UID/GID 更新虚拟所有权；mode/size/time 真实执行；保留部分成功与原 errno |
-| Link / Unlink / Rename | 源/目标引用、名字和原 flags | 原生或 l2s 名字操作、file_link 短事务和节点退役；不改承载文件名 |
+| Link / Unlink / Rename | 源/目标引用、名字和原 flags | 原生或 l2s 名字操作、file_links 短事务和节点退役；不改承载文件名 |
 | Getdents / Readlink | 目录或文件引用 | guest 名字、原对象类型与身份；隐藏内部 l2s，不泄露宿主目标 |
 | Get/Set/List/RemoveXattr | 文件引用、现有名称/值/flags/size | 已有 guest xattr 字节值与错误规则 |
 | Socket | 原类型、名字、策略和连接参数 | 原监听/连接 FD；宿主操作使用 App 身份 |

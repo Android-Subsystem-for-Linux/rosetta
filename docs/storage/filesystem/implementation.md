@@ -2,7 +2,7 @@
 
 [目标架构](architecture.md) · [后端接缝](backend.md) · [l2s 布局](../hardlinks/architecture.md) · [锁规则](../hardlinks/locking.md)
 
-**HostFS 在 App 范围使用固定 256 桶和 file_link 单表计数。只改同源文件后端、共享 schema、必要测试和相关文档；既有 gVisor 接缝保持原样。**
+**HostFS 在 App 范围使用固定 256 桶和 file_links 单表计数。只改同源文件后端、共享 schema、必要测试和相关文档；既有 gVisor 接缝保持原样。**
 
 ## 修改范围
 
@@ -10,8 +10,8 @@
 |---|---|
 | `core/pkg/hostfs/filesystem.go` | 固定桶、目录 FD、共享读者与锁租约、排序去重、名称复核；保留 Root(fd, readonly)、dataDir 规范化及私有目录保护 |
 | `core/pkg/hostfs/file.go` | 删除文件的根归属；使用真实 inode/父目录参与协调；首次转换、计数、rename/unlink 与局部收尾保持原 inode |
-| `core/pkg/hostfs/store.go` | file_link 的四字段读写；短事务出生初始化和必要计数，不保存根或桶字段 |
-| `core/assets/files/schema/shared.sql` | file_link 的唯一 SQL 定义；object_id 唯一、dev/ino 联合唯一、正计数约束 |
+| `core/pkg/hostfs/store.go` | file_links 的四字段读写；短事务出生初始化和必要计数，不保存根或桶字段 |
+| `core/assets/files/schema/shared.sql` | file_links 的唯一 SQL 定义；object_id 唯一、dev/ino 联合唯一、正计数约束 |
 | HostFS Go 测试及 `SharedSchemaTest.kt` | 同源 schema、固定桶、真实并发与原 FD 生命周期；只改必要测试，不改 Worker 框架 |
 | 相关 docs | 布局、锁顺序、字段、失败边界及统一验收 |
 

@@ -23,7 +23,7 @@ flowchart LR
 | rename 名字 / 父目录 | 真实 inode 身份不变，不搬移 DB 路径清单 |
 | 最后 unlink / rename 覆盖 | 名字消失不等于 inode 已销毁；不能仅凭 nlink=0 就证明其他进程没有 FD 或属性引用 |
 | 容器退出或进程结束 | 原 FD 按内核引用关闭；不删除其他容器仍使用的共享属性、宿主文件或 l2s |
-| 删除容器 | 只删除容器管理记录；不按容器清理 file_ownership/file_xattrs/file_link、l2s 或缓存 |
+| 删除容器 | 只删除容器管理记录；不按容器清理 file_ownership/file_xattrs/file_links、l2s 或缓存 |
 
 创建、名称操作与元数据登记在同一个文件后端协调；DB 事务不包文件 I/O。确认实际新建 inode 时重置该 ID 的旧关联，内部模拟软链接不当作新的 guest inode。普通失败做局部收尾，实际文件操作与 DB 没有跨系统原子事务。
 

@@ -298,7 +298,7 @@ func TestConversionFailureRestoresOriginalAndKeepsOtherObjects(t *testing.T) {
 	}
 	alias.Close()
 	original := f.lookup("original")
-	if _, err := f.fs.store.db.Exec(`CREATE TRIGGER reject_link BEFORE INSERT ON file_link BEGIN SELECT RAISE(FAIL,'injected failure'); END`); err != nil {
+	if _, err := f.fs.store.db.Exec(`CREATE TRIGGER reject_link BEFORE INSERT ON file_links BEGIN SELECT RAISE(FAIL,'injected failure'); END`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.convert(original, "original", "failed-alias"); err != unix.EIO {
@@ -340,9 +340,9 @@ func TestFailedAliasCountUpdateRestoresUnlinkAndRename(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				query := `CREATE TRIGGER reject_link BEFORE UPDATE ON file_link BEGIN SELECT RAISE(FAIL,'injected failure'); END`
+				query := `CREATE TRIGGER reject_link BEFORE UPDATE ON file_links BEGIN SELECT RAISE(FAIL,'injected failure'); END`
 				if count == 1 {
-					query = `CREATE TRIGGER reject_link BEFORE DELETE ON file_link BEGIN SELECT RAISE(FAIL,'injected failure'); END`
+					query = `CREATE TRIGGER reject_link BEFORE DELETE ON file_links BEGIN SELECT RAISE(FAIL,'injected failure'); END`
 				}
 				if _, err := f.fs.store.db.Exec(query); err != nil {
 					t.Fatal(err)
@@ -444,7 +444,7 @@ func TestAdditionalLinkFailureOnlyRemovesItsOwnName(t *testing.T) {
 		t.Fatal(err)
 	}
 	alias.Close()
-	if _, err := f.fs.store.db.Exec(`CREATE TRIGGER reject_additional_link BEFORE UPDATE ON file_link BEGIN SELECT RAISE(FAIL,'injected failure'); END`); err != nil {
+	if _, err := f.fs.store.db.Exec(`CREATE TRIGGER reject_additional_link BEFORE UPDATE ON file_links BEGIN SELECT RAISE(FAIL,'injected failure'); END`); err != nil {
 		t.Fatal(err)
 	}
 	added, err := f.root.Link(original, "new")
