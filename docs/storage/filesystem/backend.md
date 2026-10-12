@@ -47,6 +47,8 @@ Root 接收 Gofer 已验证挂载源后捐赠的原 FD，按固定 inode 导入�
 
 因此在 `pkg/sentry/fsimpl/gofer` 增加可选的文件后端接缝，路由上述操作；具体 HostFS 代码在 core。未提供后端时执行原 directfs/LISAFS 逻辑，不改变上游默认语义。后端错误直接返回，不能改走未经适配的原生路径。
 
+已接入 HostFile 的根导入、属性刷新和路径重验证由树外 HostFS 处理宿主版本兼容，无后端分支保留上游 unix.Statx。产品 Gofer 不执行原 fsgofer 文件操作，`runsc/fsgofer/lisafs.go` 保持上游。未接入后端的大小刷新、恢复及 stdio/PTY、向量 I/O、内存屏障仍使用[独立宿主兼容](../../gvisor/hostcompat.md)，不扩展 HostFile 接口。
+
 | 原调用点 | 必须接入的原因 |
 |---|---|
 | newDirectfsDentry / getHostChild / doRevalidationDirectfs | 初次导入和重验证都要得到同一份 UID/GID、l2s 类型与 inode；只改 stat 返回函数会漏掉查找 |

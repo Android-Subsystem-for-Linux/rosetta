@@ -5,9 +5,11 @@ package boot
 import (
 	"fmt"
 	"os"
+	goruntime "runtime"
 	"testing"
 
 	"github.com/LukeXeon/rosetta/core/assets"
+	"github.com/LukeXeon/rosetta/core/pkg/hostfs"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
@@ -16,6 +18,7 @@ import (
 	"gvisor.dev/gvisor/pkg/fspath"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/lisafs"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/gofer"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
@@ -160,7 +163,21 @@ func (p bootProbePlatform) stageGoferRoot(t *testing.T, readonly bool, verify fu
 	}
 	server := lisafs.NewServer()
 	config := &fsgofer.Config{DonateMountPointFD: true, RUID: os.Getuid(), EUID: os.Geteuid(), RGID: os.Getgid(), EGID: os.Getegid()}
-	connection, err := server.CreateConnection(serverSocket, root, fsgofer.ConnectionOpts(readonly), fsgofer.NewConnectionImpl(config))
+	resources := assets.New()
+	var hostFilesystem gofer.HostFilesystem
+	connectionImpl := fsgofer.NewConnectionImpl(config)
+	if goruntime.GOOS == "android" {
+		// Android mounts use the product backend; Linux also exercises the
+		// upstream default without an injected HostFilesystem.
+		files, err := hostfs.Open(t.TempDir(), resources)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = files.Close() }()
+		hostFilesystem = files
+		connectionImpl = files.Connection(config, readonly)
+	}
+	connection, err := server.CreateConnection(serverSocket, root, fsgofer.ConnectionOpts(readonly), connectionImpl)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +206,7 @@ func (p bootProbePlatform) stageGoferRoot(t *testing.T, readonly bool, verify fu
 		},
 	}
 	spec.Mounts = append(spec.Mounts, extraMounts...)
-	runtime, err = New(p, spec, 1, nil, assets.New(), nil)
+	runtime, err = New(p, spec, 1, nil, resources, hostFilesystem)
 	if err != nil {
 		t.Fatal(err)
 	}

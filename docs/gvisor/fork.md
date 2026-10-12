@@ -19,8 +19,8 @@
 
 | 提交 | 内容 | 为什么在树内 |
 |---|---|---|
-| `hostcompat: add Android/Linux host syscall compatibility package` | 新包 `pkg/hostcompat`:statx、openat2、preadv2/pwritev2、membarrier、mmap_min_addr 的 Android 许可与回退 | 例外:宿主兼容放在树内,所有调用点直接使用同名 API,见 [hostcompat](hostcompat.md) |
-| `sentry, fsgofer: route Android-sensitive host calls through hostcompat` | 调用点只替换包前缀 | 调用点本身在树内 |
+| `hostcompat: add Android/Linux host syscall compatibility package` | 新包 `pkg/hostcompat`:statx、preadv2/pwritev2、membarrier、mmap_min_addr 的 Android 许可与回退 | 例外:宿主兼容放在树内,树外 HostFS 与必要树内调用点共用,见 [hostcompat](hostcompat.md) |
+| `sentry: route Android-sensitive host calls through hostcompat` | host FD、向量 I/O、内存屏障、mmap_min_addr 及 directfs 大小刷新/恢复调用只替换包前缀 | 这些路径不经 HostFS；fsgofer 保持上游，HostFS 已接管的默认分支不再替换 |
 | `cpuid: read host auxv and cpuinfo on Android` | Android 上也读取 auxv 与 cpuinfo,guest 才能看到 HWCAP | 上游以 `GOOS != linux` 早退 |
 | `mm: only advertise [vsyscall] in maps and smaps on amd64` | arm64 不输出 `[vsyscall]` | 与 Linux 行为对齐 |
 | `loader: add a kernel-scoped binary format handler` | Kernel 级的二进制格式处理器接缝 | 具体的 binfmt 实现在树外 |

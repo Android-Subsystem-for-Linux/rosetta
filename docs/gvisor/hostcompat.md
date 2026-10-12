@@ -1,12 +1,12 @@
 # hostcompat:Android / Linux 宿主兼容
 
-[文档目录](../README.md) · [gVisor 分支](fork.md) · [openat2](openat2.md)
+[文档目录](../README.md) · [gVisor 分支](fork.md) · [文件后端](../storage/filesystem/backend.md)
 
 **gVisor 树内以 `pkg/hostcompat` 统一宿主兼容。上层调用同名 API，平台许可、内核能力和参数范围留在包内；Android 与 Linux 共用经过确认的回退实现。**
 
 ```mermaid
 flowchart TB
-    Caller["fsgofer / hostfd / hostmm / host VFS"] --> Facade["pkg/hostcompat<br/>同名 API / 原参数及返回形式"]
+    Caller["HostFS / hostfd / hostmm / host VFS<br/>directfs 大小刷新与恢复"] --> Facade["pkg/hostcompat<br/>同名 API / 原参数及返回形式"]
     Facade --> Android["Android：启动缓存的平台许可"]
     Facade --> Linux["Linux：保留原生调用入口"]
     Android -->|"禁止试调用"| Fallback["私有兼容实现"]
@@ -23,16 +23,15 @@ flowchart TB
 
 ```go
 // 参数、结果类型和错误处理保持原样，只替换调用前缀。
-unix.Statx(...)   // → hostcompat.Statx(...)
-unix.Openat2(...) // → hostcompat.Openat2(...)
+unix.Statx(...) // → hostcompat.Statx(...)
 ```
 
 需要保留 iovec 地址或 raw 调用形式的位置，使用同签名的 `Syscall`、`RawSyscall`、`Syscall6` 适配。它们只处理本页列出的兼容 syscall，其他调用原样转交；没有注册表、通用参数对象、动态 interface 分派或全进程拦截。
 
 | 入口 / 原调用位置 | 集中处理 | 调用处的目标 diff |
 |---|---|---|
-| `Statx` / fsgofer、host、directfs | FD 属性兼容，转换真实 BasicStats；不伪造 btime | 原参数与返回类型，替换包前缀 |
-| `Openat2` / fsgofer.getParentFD | 原调用或限定参数的逐段 FD 遍历 | 替换一个调用前缀；原三个使用者不变 |
+| `Statx` / 树外 HostFS | FD 属性兼容，转换真实 BasicStats；不伪造 btime | 根导入、属性刷新和路径重验证经既有 HostFile 接缝调用；无后端分支保留原 unix.Statx |
+| `Statx` / host、directfs 大小刷新与恢复 | 未经 HostFS 的原 FD 属性调用兼容 | 仅保留这些独立调用处的前缀替换 |
 | `Syscall6` / hostfd.iovecsReadWrite | `preadv2/pwritev2` 的零 flags 兼容；偏移为 -1 时用当前位置 I/O | 恢复 hostfd 原优化/转换逻辑，在既有 syscall 边界替换前缀；不复制 iovec 或新增缓冲 |
 | `Syscall` / `RawSyscall` / hostmm | membarrier 许可判断；禁止查询时返回 ENOSYS，让原 Probe 得到能力不可用 | 保留上游 Probe、HostMemBarrier 和命令注册；替换底层调用前缀，删除外层 Android 判断 |
 
@@ -47,7 +46,6 @@ Go 包装使用 `//go:uintptrescapes` 保持指针实参到调用返回时仍存
 | statx | FD 属性请求用 descriptor-relative fstatat / AT_EMPTY_PATH，转换真实 BasicStats | 仅现有 FD/空路径参数范围；非法 flags/mask 保留错误，缺少 btime 不标记有效，不伪造字段 |
 | membarrier | 平台禁止查询时返回 ENOSYS；原 hostmm.Probe 得到真实能力不可用，执行平台按原机制选同步方案 | 保留上游 HostMemBarrier、命令位与注册；Rust 自身代码同步可走控制信号，不让 Go syscall 包负责线程调度 |
 | preadv2 / pwritev2 | 零 flags 可用 preadv / pwritev；offset=-1 用 readv / writev。Android 可直接选旧调用；Linux 原调用 ENOSYS 后回退 | 原 hostfd 单块快路径、iovec、偏移、短读写与 EOF 保留；非零 flags 不忽略、不伪造支持，平台禁止时不试调用 |
-| openat2 | 原生调用或原参数子集的逐段 FD 遍历；Android 许可不足直接走旧调用，Linux ENOSYS 时共用回退 | 只兼容当前 Gofer 的 O_PATH/O_NOFOLLOW/O_CLOEXEC、mode=0、RESOLVE_NO_SYMLINKS；不模拟其他 resolve 功能，保留末段符号链接本身 FD 的语义 |
 
 ## 平台规则
 
@@ -61,7 +59,7 @@ Go 包装使用 `//go:uintptrescapes` 保持指针实参到调用返回时仍存
 
 Android 版本读取迁移现有已授权的启动 getter，留在 Android 私有文件；Linux 不出现 AndroidApiLevel 空实现。Android 与 Linux 用构建选择实现，不由上层传平台开关。`hostos.KernelVersion` 等上游信息工具按需复用；版本只提供线索，不能替代运行结果、厂商回移能力或平台许可。
 
-同名 API 不等于宣称完整模拟所有新内核功能。Statx 的 FD/字段范围、Openat2 的 resolve/flags 范围、向量 I/O 的零 flags 范围见[回退范围](#回退范围)。membarrier 仅返回真实可用能力，平台原有信号同步仍由执行平台提供。
+同名 API 不等于宣称完整模拟所有新内核功能。Statx 的 FD/字段范围、向量 I/O 的零 flags 范围见[回退范围](#回退范围)。membarrier 仅返回真实可用能力，平台原有信号同步仍由执行平台提供。
 
 ```mermaid
 flowchart LR
@@ -69,9 +67,24 @@ flowchart LR
     Calls --> Upstream["保留上游已有<br/>能力对象 / I/O 优化 / 协议"]
 ```
 
-Android 的已确认门禁：statx 从 API30 起允许尝试，membarrier 从 API29 起允许尝试。它们只判断平台调用许可，后续仍可能收到内核 ENOSYS。Openat2 不设置未经源码确认的 SDK 阈值。所有版本读取只在兼容包的 Android 私有实现启动缓存，Linux 无 AndroidApiLevel 空实现。
+Android 的已确认门禁：statx 从 API30 起允许尝试，membarrier 从 API29 起允许尝试。它们只判断平台调用许可，后续仍可能收到内核 ENOSYS。所有版本读取只在兼容包的 Android 私有实现启动缓存，Linux 无 AndroidApiLevel 空实现。
 
-FD 属性的有效字段为 mode、nlink、uid/gid、ino、size、blocks/blksize、dev/rdev、atime/mtime/ctime。host、fsgofer、directfs 与大小刷新复用同一 Statx 包装。返回真实宿主属性；Sentry 的可选树外 DB 扩展在 VFS 侧组合 guest UID/mode 等元数据，不能将宿主兼容包装改成虚拟属性来源。
+FD 属性的有效字段为 mode、nlink、uid/gid、ino、size、blocks/blksize、dev/rdev、atime/mtime/ctime。包装只返回真实宿主属性；树外 HostFS 在实际文件操作层组合必要的 guest UID/GID 与链接计数，mode 仍来自宿主。兼容包不访问 DB。
+
+## 文件后端边界
+
+```mermaid
+flowchart LR
+    Product["Android 产品 / 挂载测试"] --> HostFS["树外 HostFS.Connection / HostFile"]
+    HostFS --> Native["openat / 原 FD 操作"]
+    HostFS --> Stat["hostcompat.Statx"]
+    Default["Linux 无后端默认路径"] --> Upstream["原 fsgofer / directfs 实现"]
+    Upstream --> Original["原 unix.Statx / unix.Openat2"]
+```
+
+产品 Gofer 使用 HostFS.Connection；复用 fsgofer 的 Config、ConnectionOpts 与 SupportedMessages 不会进入其文件操作实现。`runsc/fsgofer/lisafs.go` 保持上游，不在 hostcompat 中保留 Openat2 包装、平台开关或逐段遍历实现。Android 挂载测试使用产品后端；Linux 测试继续覆盖未注入后端的默认路径。
+
+directfs 的根导入、属性刷新、路径重验证在后端存在时走 HostFile；缺席时走上游原调用。O_APPEND 的最小 size 查询、checkpoint 恢复及 host 文件系统的 stdio/PTY 导入仍保留独立 Statx 兼容。无需为了撤掉这些前缀替换而新增后端 API，或让大小查询加载 DB 属性。
 
 ## 其他宿主差异
 
