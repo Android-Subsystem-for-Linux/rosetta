@@ -140,11 +140,15 @@ pub enum RuntimeSymbol {
     CacheInvalidate,
     SourceCheck,
     InstructionSync,
+    ProfileCounter,
+    RegionMissCounter,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Constant {
     Scalar(u64),
+    /// 发布期分配的块身份；不把上次进程的身份持久化。
+    BlockIdentity,
     GuestRelative(i64),
     /// 引擎地址按语义解析,持久缓存不保存当前进程的指针。
     Runtime(RuntimeSymbol),
@@ -190,9 +194,43 @@ pub struct Exit {
     pub linkable: bool,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeTier {
+    Plain,
+    Profiling,
+    Region,
+}
+
+/// An additional, actually read source range. Gaps between ranges are not code.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct SourceRange {
+    pub pc: GuestPc,
+    #[serde(
+        serialize_with = "Emission::serialize_words",
+        deserialize_with = "Emission::deserialize_words"
+    )]
+    pub words: Vec<u32>,
+    pub hash: u64,
+}
+
+impl SourceRange {
+    pub fn new(pc: GuestPc, words: Vec<u32>) -> Self {
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        Self {
+            pc,
+            words,
+            hash: xxhash_rust::xxh3::xxh3_64(&bytes),
+        }
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Emission {
     pub guest_pc: GuestPc,
+    pub tier: CodeTier,
+    /// 有界区域根出口所采用的采样目标，参与缓存选型及重定位。
+    pub preferred_target: Option<GuestPc>,
+    /// Length of the primary entry's snapshot; other ranges have their own PCs.
     pub source_bytes: u32,
     /// 展开后不经轮询的保守客体指令预算,不等同于源码长度。
     pub instruction_budget: u32,
@@ -204,6 +242,7 @@ pub struct Emission {
         deserialize_with = "Emission::deserialize_words"
     )]
     pub source_words: Vec<u32>,
+    pub additional_sources: Vec<SourceRange>,
     #[serde(
         serialize_with = "Emission::serialize_words",
         deserialize_with = "Emission::deserialize_words"
@@ -222,6 +261,35 @@ pub struct Emission {
 }
 
 impl Emission {
+    pub fn source_ranges(&self) -> impl Iterator<Item = (GuestPc, &[u32], u64)> {
+        std::iter::once((
+            self.guest_pc,
+            self.source_words.as_slice(),
+            self.source_hash,
+        ))
+        .chain(
+            self.additional_sources
+                .iter()
+                .map(|source| (source.pc, source.words.as_slice(), source.hash)),
+        )
+    }
+
+    pub fn source_word_count(&self) -> usize {
+        self.source_ranges().map(|(_, words, _)| words.len()).sum()
+    }
+
+    pub fn source_overlaps(&self, start: GuestPc, length: u64) -> bool {
+        if length == 0 {
+            return false;
+        }
+        let start = u128::from(start.0);
+        let end = start + u128::from(length);
+        self.source_ranges().any(|(pc, words, _)| {
+            let pc = u128::from(pc.0);
+            pc < end && pc + words.len() as u128 * 4 > start
+        })
+    }
+
     fn serialize_words<S: serde::Serializer>(
         words: &[u32],
         serializer: S,
@@ -246,6 +314,12 @@ impl Emission {
     pub fn rebase(&mut self, pc: GuestPc) {
         let delta = pc.0.wrapping_sub(self.guest_pc.0);
         self.guest_pc = pc;
+        if let Some(target) = &mut self.preferred_target {
+            target.0 = target.0.wrapping_add(delta);
+        }
+        for source in &mut self.additional_sources {
+            source.pc.0 = source.pc.0.wrapping_add(delta);
+        }
         for recipe in &mut self.fault_recipes {
             recipe.guest_pc.0 = recipe.guest_pc.0.wrapping_add(delta);
         }
@@ -268,12 +342,33 @@ impl Emission {
 
     /// 发射期完整性核对,与 guest 执行时的地址语义无关。
     pub fn validate(&self) -> Result<(), &'static str> {
+        if self.preferred_target.is_some_and(|pc| pc.0 & 3 != 0)
+            || (self.tier != CodeTier::Region && self.preferred_target.is_some())
+        {
+            return Err("区域采样目标无效");
+        }
+
         let bytes = self.code.len().checked_mul(4).ok_or("发射物长度溢出")?;
         if self.source_words.len().checked_mul(4) != Some(self.source_bytes as usize) {
             return Err("源码快照与范围不一致");
         }
-        if !self.source_bytes.is_multiple_of(4) || self.instruction_budget < self.source_bytes / 4 {
+        if !self.source_bytes.is_multiple_of(4)
+            || (self.instruction_budget as usize) < self.source_word_count()
+        {
             return Err("客体指令预算不完整");
+        }
+        let mut ranges = Vec::new();
+        for (pc, words, _) in self.source_ranges() {
+            let start = u128::from(pc.0);
+            let end = start + words.len() as u128 * 4;
+            if pc.0 & 3 != 0 || words.is_empty() || end > 1u128 << 64 {
+                return Err("源码范围未对齐、为空或溢出");
+            }
+            ranges.push((start, end));
+        }
+        ranges.sort_unstable();
+        if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+            return Err("源码范围重叠");
         }
         if !self.body_offset.is_multiple_of(4) || self.body_offset as usize >= bytes {
             return Err("块体入口无效");

@@ -690,6 +690,224 @@ impl Harness {
     /// 调用/返回形状:嵌套与递归、多调用点、改写 LR 的返回、BLR、经 x17 的
     /// 尾跳转、非 x30 返回寄存器,以及返回目标表同槽冲突(f1 与 f2 的返回
     /// 地址相差 1024 字节)。源码见 cr.S 注释;字由 NDK clang 汇编得到。
+    fn check_hot_regions(&self, original: &GuestImage) -> Result<(), String> {
+        use a64shim::translate::{CodeTier, Constant, RelocationKind, RuntimeSymbol};
+        // 256次跨页短调用：root BL 采样结束后，函数及循环后继同区发射。
+        let mut words = vec![0xd503201f; 1024];
+        words[..6].copy_from_slice(&[
+            0xd2800000, 0xd2802013, 0x940003fe, 0xf1000673, 0x54ffffc1, 0xd4000001,
+        ]);
+        words.push(0x91000400);
+        // 触及全部GPR，强制区域使用向量别名，#0不改变逻辑值或NZCV。
+        words.extend((0..31u32).map(|reg| 0x91000000 | (reg << 5) | reg));
+        words.push(0xd65f03c0);
+        self.code(&words)?;
+        self.map(CODE, 8192, 5, CODE_FILE)?;
+        let mut expected = original.clone();
+        expected.regs[0] = 256;
+        expected.regs[19] = 0;
+        expected.regs[30] = CODE + 12;
+        expected.pc = CODE + 24;
+        expected.pstate = (expected.pstate & !0xf0000000) | 0x60000000;
+        let (state, actual, _) = self.run(original);
+        if state != SYSCALL || actual.regs != expected.regs || !actual.can_resume_same(&expected) {
+            return Err(format!(
+                "热调用区域现场错误: {}",
+                image_difference(&actual, &expected)
+            ));
+        }
+        let emission = [CODE + 8, CODE + 4096]
+            .into_iter()
+            .filter_map(|pc| self.engine.probe_emission(pc))
+            .find(|emission| emission.tier == CodeTier::Region)
+            .ok_or("没有晋升的调用区域")?;
+        if emission.tier != CodeTier::Region
+            || emission.additional_sources.is_empty()
+            || emission.relocations.iter().any(|relocation| {
+                relocation.kind
+                    == RelocationKind::Const(Constant::Runtime(RuntimeSymbol::ProfileCounter))
+            })
+        {
+            return Err("调用区域未晋升或仍保留临时采样".into());
+        }
+        if !emission
+            .fault_recipes
+            .iter()
+            .any(|recipe| !recipe.vector_spills.is_empty())
+        {
+            return Err("全GPR压力夹具没有覆盖区域向量别名".into());
+        }
+        eprintln!(
+            "HOT_REGION call root={:#x} words={} budget={} code_words={} sources={:?}",
+            emission.guest_pc.0,
+            emission.source_word_count(),
+            emission.instruction_budget,
+            emission.code.len(),
+            emission
+                .source_ranges()
+                .map(|(pc, words, _)| (pc.0, words.len()))
+                .collect::<Vec<_>>()
+        );
+        for (index, word) in emission.code.iter().enumerate() {
+            eprintln!("REGION_WORD {index:04x} {word:08x}");
+        }
+        let (changed, replacement, expected_value) = if emission.guest_pc.0 & !4095 == CODE {
+            (CODE + 4096, 0x91000c00u32, 768)
+        } else {
+            (CODE + 12, 0xf1000a73u32, 128)
+        };
+        self.file
+            .write_all_at(&replacement.to_le_bytes(), CODE_FILE + changed - CODE)
+            .map_err(|error| error.to_string())?;
+        let page = changed & !4095;
+        self.map(page, 4096, 5, CODE_FILE + page - CODE)?;
+        if self.engine.probe_emission(emission.guest_pc.0).is_some() {
+            return Err("辅助源码页重映射未撤销调用区域".into());
+        }
+        expected.regs[0] = expected_value;
+        let (state, actual, _) = self.run(original);
+        if state != SYSCALL || actual.regs != expected.regs || !actual.can_resume_same(&expected) {
+            return Err(format!(
+                "辅助来源失效后的现场错误: {}",
+                image_difference(&actual, &expected)
+            ));
+        }
+        // BR固定64次后晋升；首次失稳允许重新采样，第二版失稳后停止。
+        let mut words = vec![0xd503201f; 514];
+        words[0] = 0xd61f0120;
+        words[256..258].copy_from_slice(&[0x91000400, 0xd4000001]);
+        words[512..514].copy_from_slice(&[0x91001c00, 0xd4000001]);
+        self.code(&words)?;
+        let mut input = original.clone();
+        input.regs[9] = CODE + 1024;
+        let mut expected = input.clone();
+        expected.regs[0] += 1;
+        expected.pc = CODE + 1032;
+        for pass in 0..65 {
+            let (state, actual, _) = self.run(&input);
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err(format!(
+                    "单目标区域第{pass}次现场错误: {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+        }
+        if self
+            .engine
+            .probe_emission(CODE)
+            .is_none_or(|emission| emission.tier != CodeTier::Region)
+        {
+            return Err("稳定BR目标未晋升".into());
+        }
+        input.regs[9] = CODE + 2048;
+        expected = input.clone();
+        expected.regs[0] += 7;
+        expected.pc = CODE + 2056;
+        for pass in 0..129 {
+            let (state, actual, _) = self.run(&input);
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err(format!(
+                    "区域目标改变第{pass}次现场错误: {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+        }
+        if self
+            .engine
+            .probe_emission(CODE)
+            .is_none_or(|emission| emission.tier != CodeTier::Region)
+        {
+            return Err("稳定的新目标没有生成第二版区域".into());
+        }
+        input.regs[9] = CODE + 1024;
+        expected = input.clone();
+        expected.regs[0] += 1;
+        expected.pc = CODE + 1032;
+        for pass in 0..65 {
+            let (state, actual, _) = self.run(&input);
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err(format!(
+                    "第二版区域失稳第{pass}次现场错误: {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+        }
+        if self
+            .engine
+            .probe_emission(CODE)
+            .is_none_or(|emission| emission.tier != CodeTier::Plain)
+        {
+            return Err("第二版反复失配未退回普通块".into());
+        }
+        input.regs[9] += 1;
+        let (state, actual, info) = self.run(&input);
+        let signo = i32::from_ne_bytes(info[0..4].try_into().unwrap());
+        if state != FAULT || actual.pc != input.regs[9] || signo != libc::SIGBUS {
+            return Err(format!(
+                "未对齐间接目标异常错误 state={state} pc={:#x} signo={signo}",
+                actual.pc
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_hot_region_interrupt(&self, original: &GuestImage) -> Result<(), String> {
+        use a64shim::translate::CodeTier;
+        let mut words = vec![0xd503201f; 258];
+        words[0] = 0xd61f0120;
+        words[256..].copy_from_slice(&[0x91000400, 0x17fffeff]);
+        self.code(&words)?;
+        let mut input = original.clone();
+        input.regs[9] = CODE + 1024;
+        self.producer.publish(1, &input);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self
+            .engine
+            .probe_emission(CODE)
+            .is_none_or(|emission| emission.tier != CodeTier::Region)
+            || !self.engine.probe_in_guest(1)
+        {
+            if Instant::now() >= deadline {
+                let _ = self.interrupt_context(1);
+                return Err("等待可中断的热区域超时".into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        let start = Instant::now();
+        self.interrupt_context(1)?;
+        let (state, actual, info) = self.bounded_result("热区域中断")?;
+        let mut expected = input;
+        expected.regs[0] = actual.regs[0];
+        if state != FAULT
+            || actual.regs[0] <= original.regs[0]
+            || actual.pc != CODE
+            || actual.regs != expected.regs
+            || !actual.can_resume_same(&expected)
+            || i32::from_ne_bytes(info[..4].try_into().unwrap()) != libc::SIGCHLD
+        {
+            return Err(format!(
+                "热区域中断现场错误: {}",
+                image_difference(&actual, &expected)
+            ));
+        }
+        eprintln!(
+            "HOT_REGION_INTERRUPT ns={} iterations={}",
+            start.elapsed().as_nanos(),
+            actual.regs[0] - original.regs[0]
+        );
+        Ok(())
+    }
+
     fn check_call_return_shapes(&self, original: &GuestImage) -> Result<(), String> {
         // _start: x0=0; x7=0; x19=300
         // loop:   bl f1; bl leaf; bl leaf; adr x2,alt; bl modlr; add x0,x0,#1000
@@ -1686,6 +1904,9 @@ pub fn run_with_writer(
     harness.check_indirect_fetch_faults(&original)?;
     log::info!("check=translation_optimizations");
     harness.check_translation_optimizations(&original)?;
+    log::info!("check=hot_regions");
+    harness.check_hot_regions(&original)?;
+    harness.check_hot_region_interrupt(&original)?;
     log::info!("check=call_return_shapes");
     harness.check_call_return_shapes(&original)?;
     log::info!("check=late_link");
@@ -1862,7 +2083,7 @@ pub fn run_with_writer(
     }
     let stop_ns = harness.check_stop_running(&original)?;
     Ok(format!(
-        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"guest_code_store\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"indirect_fetch_faults\",\"translation_optimizations\",\"call_return_shapes\",\"late_link\",\"full_state\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
+        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"guest_code_store\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"indirect_fetch_faults\",\"translation_optimizations\",\"hot_regions\",\"hot_region_interrupt\",\"call_return_shapes\",\"late_link\",\"full_state\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
         harness.engine.ready().capacity,
         harness.engine.probe_publication_mode(),
         differential.cases,

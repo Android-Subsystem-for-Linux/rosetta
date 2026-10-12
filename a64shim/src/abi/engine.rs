@@ -48,8 +48,12 @@ pub struct EngineTlb {
     pub code_write_fault: AtomicU32,
     /// 间接跳转慢路径补填目标表时暂存宿主入口。
     pub indirect_native: AtomicU64,
+    pub profile_identity: AtomicU64,
+    pub profile_resume: AtomicU64,
+    pub profile_values: [UnsafeCell<u64>; 2],
     /// 按页对齐,翻译代码以 `add xN, x28, #页, lsl #12` 定位。
     pub branches: BranchCache,
+    pub profiles: [ProfileSlot; 128],
 }
 
 impl EngineTlb {
@@ -93,7 +97,11 @@ impl EngineTlb {
             syscall_data: AtomicU64::new(0),
             code_write_fault: AtomicU32::new(0),
             indirect_native: AtomicU64::new(0),
+            profile_identity: AtomicU64::new(0),
+            profile_resume: AtomicU64::new(0),
+            profile_values: core::array::from_fn(|_| UnsafeCell::new(0)),
             branches: BranchCache::default(),
+            profiles: core::array::from_fn(|_| ProfileSlot::default()),
         }
     }
     pub fn image_address(&self) -> HostAddress {
@@ -148,3 +156,23 @@ const _: () = {
 
 pub const VECTOR_SPILLS: u32 = core::mem::offset_of!(EngineTlb, vector_spills) as u32;
 const _: () = assert!(VECTOR_SPILLS.is_multiple_of(16));
+
+/// 线程私有的有限采样；原生 helper 只在当前线程执行时写入。
+#[repr(C)]
+#[derive(Default)]
+pub struct ProfileSlot {
+    pub identity: AtomicU64,
+    pub target: AtomicU64,
+    pub samples: AtomicU32,
+    pub hits: AtomicU32,
+    pub reserved: AtomicU64,
+}
+pub const PROFILE_IDENTITY: u32 = core::mem::offset_of!(EngineTlb, profile_identity) as u32;
+pub const PROFILE_RESUME: u32 = core::mem::offset_of!(EngineTlb, profile_resume) as u32;
+pub const PROFILE_VALUES: u32 = core::mem::offset_of!(EngineTlb, profile_values) as u32;
+pub const PROFILES: u32 = core::mem::offset_of!(EngineTlb, profiles) as u32;
+const _: () = {
+    assert!(core::mem::size_of::<ProfileSlot>() == 32);
+    assert!(PROFILES.is_multiple_of(4096));
+    assert!(PROFILE_VALUES < 4096);
+};

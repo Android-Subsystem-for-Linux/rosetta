@@ -43,6 +43,11 @@ impl BlockKey {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockId(u64);
+impl BlockId {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
 
 pub struct Block {
     pub id: BlockId,
@@ -111,6 +116,7 @@ struct Published {
 }
 
 struct Publication {
+    id: BlockId,
     emission: Emission,
     table: Arc<JumpTable>,
     offset: usize,
@@ -145,9 +151,14 @@ impl SourcePage {
     }
 }
 impl Published {
+    fn source_pages(emission: &Emission) -> impl Iterator<Item = u64> {
+        emission.source_ranges().flat_map(|(pc, words, _)| {
+            let last = (u128::from(pc.0) + words.len() as u128 * 4 - 1) as u64 & !4095;
+            (pc.0 & !4095..=last).step_by(4096)
+        })
+    }
     fn insert_source(&mut self, emission: &Arc<Emission>) {
-        let end = emission.guest_pc.0 + u64::from(emission.source_bytes);
-        for pc in (emission.guest_pc.0 & !4095..end).step_by(4096) {
+        for pc in Self::source_pages(emission) {
             let page = self
                 .sources
                 .entry(pc)
@@ -157,8 +168,7 @@ impl Published {
     }
     fn remove_source(&mut self, emission: &Emission) {
         let key = BlockKey::new(emission.guest_pc, emission.entry.id);
-        let end = emission.guest_pc.0 + u64::from(emission.source_bytes);
-        for pc in (emission.guest_pc.0 & !4095..end).step_by(4096) {
+        for pc in Self::source_pages(emission) {
             if self
                 .sources
                 .get_mut(&pc)
@@ -279,6 +289,16 @@ impl Execution<'_> {
             .get(&key)
             .cloned()
     }
+    pub fn lookup_id(&self, id: u64) -> Option<Arc<Block>> {
+        self.cache
+            .published
+            .lock()
+            .expect("代码登记表损坏")
+            .blocks
+            .values()
+            .find(|block| block.id.get() == id)
+            .cloned()
+    }
     pub fn blocks(&self) -> Vec<Arc<Block>> {
         self.cache
             .published
@@ -317,7 +337,13 @@ impl Execution<'_> {
                 return Err(CacheError::Metadata("发布批次中的入口重复"));
             }
             if let Some(existing) = published.blocks.get(&key) {
-                if existing.emission.source_words != emission.source_words {
+                if existing.emission.tier != emission.tier
+                    || existing.emission.preferred_target != emission.preferred_target
+                    || existing.emission.source_words != emission.source_words
+                    || existing.emission.additional_sources != emission.additional_sources
+                    || existing.emission.source_check_resume.is_some()
+                        != emission.source_check_resume.is_some()
+                {
                     return Err(CacheError::Changed);
                 }
                 output.push(Some(Arc::clone(existing)));
@@ -325,10 +351,16 @@ impl Execution<'_> {
             }
             output.push(None);
             let table = self.cache.table(emission.entry.id)?;
+            let id = BlockId(published.next_id);
+            published.next_id = published
+                .next_id
+                .checked_add(1)
+                .ok_or(CacheError::Metadata("代码块身份耗尽"))?;
             let mut relocations = Vec::new();
             for relocation in &emission.relocations {
                 let value = match relocation.kind {
                     RelocationKind::Const(Constant::Scalar(value)) => value,
+                    RelocationKind::Const(Constant::BlockIdentity) => id.get(),
                     RelocationKind::Const(Constant::GuestRelative(delta)) => {
                         emission.guest_pc.0.wrapping_add_signed(delta)
                     }
@@ -371,6 +403,7 @@ impl Execution<'_> {
             }
             let unpolled = emission.instruction_budget;
             plans.push(Publication {
+                id,
                 emission,
                 table,
                 offset,
@@ -478,14 +511,12 @@ impl Execution<'_> {
         for plan in plans {
             let key = BlockKey::new(plan.emission.guest_pc, plan.emission.entry.id);
             let code = code.slice(plan.offset, plan.emission.code.len() * 4)?;
-            let id = BlockId(published.next_id);
-            published.next_id += 1;
             let emission = Arc::new(plan.emission);
             self.cache
                 .faults
                 .publish(Arc::clone(&emission), code.clone());
             let block = Arc::new(Block {
-                id,
+                id: plan.id,
                 emission,
                 code,
                 unpolled: plan.unpolled,
@@ -586,13 +617,14 @@ impl Mutation<'_> {
         if length == 0 {
             return 0;
         }
-        let end = start.0.saturating_add(length);
+        let end = (u128::from(start.0) + u128::from(length)).min(1u128 << 64);
         let mut published = self.cache.published.lock().expect("代码登记表损坏");
         let mut dead: BTreeSet<BlockKey> = published
             .sources
-            .range(start.0 & !4095..end)
+            .range(start.0 & !4095..)
+            .take_while(|(page, _)| u128::from(**page) < end)
             .flat_map(|(_, page)| page.owners.iter())
-            .filter(|(key, block)| key.pc < end && key.pc + u64::from(block.source_bytes) > start.0)
+            .filter(|(_, block)| block.source_overlaps(start, length))
             .map(|(key, _)| *key)
             .collect();
         // 数据映射没有撤销任何入口,不清除 task 的跳转提示或重建故障索引。
@@ -651,7 +683,7 @@ mod tests {
     use super::*;
     use crate::{
         arena::table::Geometry,
-        translate::{EntryContract, block},
+        translate::{CodeTier, EntryContract, SourceRange, block},
     };
 
     struct TestSymbols;
@@ -712,6 +744,89 @@ mod tests {
     }
 
     #[test]
+    fn auxiliary_sources_invalidate_the_region_and_its_linked_predecessor_only() {
+        let capacity = 1 << 20;
+        let cache = ExecutableCache::new(capacity).unwrap();
+        let geometry = Geometry::for_capacity(capacity).unwrap();
+        let mut region = block::compile(
+            GuestPc(0x10000),
+            &[0xd4000001],
+            EntryContract::canonical(None),
+            geometry,
+        )
+        .unwrap();
+        region.tier = CodeTier::Region;
+        region.additional_sources = vec![
+            SourceRange::new(GuestPc(0x10080), vec![0xd503201f]),
+            SourceRange::new(GuestPc(0x40ffc), vec![0xd503201f; 2]),
+        ];
+        region.instruction_budget = region.source_word_count() as u32;
+        let execution = cache.execution();
+        let region = execution.publish(region, &TestSymbols).unwrap();
+        let predecessor = execution
+            .publish(
+                block::compile(
+                    GuestPc(0x10040),
+                    &[0x17fffff0], // b 0x10000
+                    EntryContract::canonical(None),
+                    geometry,
+                )
+                .unwrap(),
+                &TestSymbols,
+            )
+            .unwrap();
+        assert!(predecessor.dependencies.contains(&region.key()));
+        let unrelated = execution
+            .publish(
+                block::compile(
+                    GuestPc(0x41040),
+                    &[0xd4000001],
+                    EntryContract::canonical(None),
+                    geometry,
+                )
+                .unwrap(),
+                &TestSymbols,
+            )
+            .unwrap();
+        drop(execution);
+        let mutation = cache.mutation();
+        assert_eq!(mutation.invalidate(GuestPc(0x20000), 4096), 0);
+        assert_eq!(mutation.invalidate(GuestPc(0x41008), 4), 0);
+        assert_eq!(mutation.invalidate(GuestPc(0x41000), 4), 2);
+        drop(mutation);
+        let execution = cache.execution();
+        assert!(execution.lookup(region.key()).is_none());
+        assert!(execution.lookup(predecessor.key()).is_none());
+        assert!(execution.lookup(unrelated.key()).is_some());
+        let pages = &cache.published.lock().unwrap().sources;
+        assert!(!pages.contains_key(&0x10000));
+        assert!(!pages.contains_key(&0x40000));
+        assert_eq!(pages.len(), 1);
+    }
+
+    #[test]
+    fn final_address_space_word_is_indexed_and_retired_without_overflow() {
+        let capacity = 1 << 20;
+        let cache = ExecutableCache::new(capacity).unwrap();
+        let mut emission = block::compile(
+            GuestPc(0x10000),
+            &[0xd4000001],
+            EntryContract::canonical(None),
+            Geometry::for_capacity(capacity).unwrap(),
+        )
+        .unwrap();
+        emission.tier = CodeTier::Region;
+        emission.additional_sources =
+            vec![SourceRange::new(GuestPc(u64::MAX - 3), vec![0xd503201f])];
+        emission.instruction_budget = 2;
+        let execution = cache.execution();
+        execution.publish(emission, &TestSymbols).unwrap();
+        drop(execution);
+        assert_eq!(cache.mutation().invalidate(GuestPc(u64::MAX - 3), 4), 1);
+        assert!(cache.published.lock().unwrap().sources.is_empty());
+    }
+
+    #[test]
     fn rebased_static_exit_can_publish_an_out_of_window_target() {
         let capacity = 1 << 20;
         let cache = ExecutableCache::new(capacity).unwrap();
@@ -738,7 +853,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_core_synchronization_never_publishes_an_entry() {
+    fn failed_publication_exposes_no_entry_or_reusable_block_identity() {
         struct RefusedSync;
         impl Symbols for RefusedSync {
             fn window_base(&self) -> u64 {
@@ -763,7 +878,7 @@ mod tests {
         let key = BlockKey::new(emission.guest_pc, emission.entry.id);
         let execution = cache.execution();
         assert!(matches!(
-            execution.publish(emission, &RefusedSync),
+            execution.publish(emission.clone(), &RefusedSync),
             Err(CacheError::Synchronization(_))
         ));
         assert!(execution.lookup(key).is_none());
@@ -772,6 +887,18 @@ mod tests {
             None
         );
         assert_eq!(cache.counts().0, 0);
+        let first = execution.publish(emission.clone(), &TestSymbols).unwrap();
+        assert!(first.id.get() > 1);
+        drop(execution);
+        assert_eq!(cache.mutation().invalidate(GuestPc(key.pc), 4), 1);
+        let execution = cache.execution();
+        let replacement = execution.publish(emission, &TestSymbols).unwrap();
+        assert!(replacement.id.get() > first.id.get());
+        assert!(execution.lookup_id(first.id.get()).is_none());
+        assert_eq!(
+            execution.lookup_id(replacement.id.get()).unwrap().key(),
+            key
+        );
     }
 
     #[test]
@@ -800,6 +927,45 @@ mod tests {
             execution.publish(changed, &TestSymbols),
             Err(CacheError::Changed)
         ));
+    }
+
+    #[test]
+    fn publication_reuse_requires_all_sources_and_the_same_tier() {
+        let capacity = 1 << 20;
+        let cache = ExecutableCache::new(capacity).unwrap();
+        let mut first = block::compile(
+            GuestPc(0x10000),
+            &[0xd4000001],
+            EntryContract::canonical(None),
+            Geometry::for_capacity(capacity).unwrap(),
+        )
+        .unwrap();
+        first.tier = CodeTier::Region;
+        first.additional_sources = vec![SourceRange::new(GuestPc(0x20000), vec![0xd503201f])];
+        first.instruction_budget = 2;
+        let mut changed = first.clone();
+        changed.additional_sources[0].words[0] ^= 1;
+        let mut changed_tier = first.clone();
+        changed_tier.tier = CodeTier::Plain;
+        let mut changed_target = first.clone();
+        changed_target.preferred_target = Some(GuestPc(0x20000));
+        let execution = cache.execution();
+        let published = execution.publish(first.clone(), &TestSymbols).unwrap();
+        assert_eq!(
+            execution.publish(first, &TestSymbols).unwrap().id,
+            published.id
+        );
+        assert_eq!(
+            execution.lookup_id(published.id.get()).unwrap().key(),
+            published.key()
+        );
+        assert!(execution.lookup_id(published.id.get() + 1).is_none());
+        for emission in [changed, changed_tier, changed_target] {
+            assert!(matches!(
+                execution.publish(emission, &TestSymbols),
+                Err(CacheError::Changed)
+            ));
+        }
     }
 
     #[test]

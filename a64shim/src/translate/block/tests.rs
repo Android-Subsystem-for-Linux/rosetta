@@ -816,3 +816,228 @@ fn entry_poll_falls_through_without_a_taken_branch() {
     assert_eq!(emission.body_offset, 12);
     assert_eq!(emission.code[3], 0x8b010000);
 }
+
+#[test]
+fn finite_profile_is_only_added_to_control_transfer_candidates() {
+    let entry = EntryContract::canonical(None);
+    for words in [vec![0x94000040], vec![0xd61f0120], vec![0xd65f03c0]] {
+        let block = DecodedBlock::new(GuestPc(0x10000), words);
+        assert!(block.profiling_eligible());
+        let emission = block.compile_profiled(entry, geometry(), false).unwrap();
+        assert_eq!(emission.tier, CodeTier::Profiling);
+        assert!(emission.relocations.iter().any(|relocation|
+            relocation.kind == RelocationKind::Const(Constant::BlockIdentity)));
+    }
+    let block = DecodedBlock::new(GuestPc(0x10000), [0x91000400, 0xd4000001].as_slice());
+    assert!(!block.profiling_eligible());
+    let emission = block.compile_profiled(entry, geometry(), false).unwrap();
+    assert_eq!(emission.tier, CodeTier::Plain);
+    assert!(
+        !emission
+            .relocations
+            .iter()
+            .any(|relocation| relocation.kind == RelocationKind::Const(Constant::BlockIdentity))
+    );
+}
+
+#[test]
+fn short_call_region_uses_actual_noncontiguous_sources_and_full_return_guard() {
+    let pc = GuestPc(0x10000);
+    let sources = [
+        SourceRange::new(GuestPc(0x10100), vec![0x91000400, 0xd65f03c0]),
+        SourceRange::new(GuestPc(0x10004), vec![0xd4000001]),
+    ];
+    let RegionCompilation::Ready(Some(emission)) = compile_region(
+        pc,
+        &[0x94000040],
+        &sources,
+        None,
+        EntryContract::canonical(None),
+        geometry(),
+        false,
+    )
+    .unwrap() else {
+        panic!("区域未生成")
+    };
+    assert_eq!(emission.tier, CodeTier::Region);
+    assert_eq!(emission.source_word_count(), 4);
+    assert_eq!(emission.instruction_budget, 4);
+    assert_eq!(emission.additional_sources.len(), 2);
+    assert!(emission.source_overlaps(GuestPc(0x10100), 4));
+    assert!(!emission.source_overlaps(GuestPc(0x10080), 4));
+    assert!(!emission.source_overlaps(GuestPc(0x10000), 0));
+    assert!(!emission.source_overlaps(GuestPc(0x10104), 0));
+    // EOR x16,x16,x30 比较完整64位逻辑 LR，不按返回表低位比较。
+    assert!(emission.code.contains(&0xca1e0210));
+    assert!(!emission.code.contains(&0xa9007e1e));
+    let mut rebased = emission.clone();
+    rebased.rebase(GuestPc(0x20000));
+    assert!(rebased.source_overlaps(GuestPc(0x20100), 4));
+    assert!(!rebased.source_overlaps(GuestPc(0x10100), 4));
+    rebased.validate().unwrap();
+}
+
+#[test]
+fn call_contexts_keep_two_calls_to_the_same_function_distinct() {
+    let pc = GuestPc(0x10000);
+    let sources = [
+        SourceRange::new(GuestPc(0x10100), vec![0x91000400, 0xd65f03c0]),
+        SourceRange::new(GuestPc(0x10004), vec![0x9400003f, 0xd4000001]),
+    ];
+    let RegionCompilation::Ready(Some(emission)) = compile_region(
+        pc,
+        &[0x94000040],
+        &sources,
+        None,
+        EntryContract::canonical(None),
+        geometry(),
+        false,
+    )
+    .unwrap() else {
+        panic!("区域未生成")
+    };
+    assert_eq!(emission.source_word_count(), 5);
+    assert_eq!(emission.instruction_budget, 7);
+    let returns = emission
+        .code
+        .iter()
+        .filter(|word| **word == 0xca1e0210)
+        .count();
+    assert_eq!(returns, 2);
+    assert!(
+        emission
+            .fault_recipes
+            .iter()
+            .any(|recipe| recipe.guest_pc == GuestPc(0x10100))
+    );
+}
+
+#[test]
+fn missing_source_requests_only_the_actual_callee() {
+    let RegionCompilation::NeedSource(pc) = compile_region(
+        GuestPc(0x10000),
+        &[0x94000040],
+        &[],
+        None,
+        EntryContract::canonical(None),
+        geometry(),
+        false,
+    )
+    .unwrap() else {
+        panic!("未请求源码")
+    };
+    assert_eq!(pc, GuestPc(0x10100));
+}
+
+#[test]
+fn monomorphic_branch_region_keeps_a_full_target_guard_and_generic_miss() {
+    let sources = [SourceRange::new(
+        GuestPc(0x11000),
+        vec![0x91000400, 0xd4000001],
+    )];
+    let RegionCompilation::Ready(Some(emission)) = compile_region(
+        GuestPc(0x10000),
+        &[0xd61f0120],
+        &sources,
+        Some(GuestPc(0x11000)),
+        EntryContract::canonical(None),
+        geometry(),
+        true,
+    )
+    .unwrap() else {
+        panic!("区域未生成")
+    };
+    assert!(emission.source_check_resume.is_some());
+    assert!(emission.code.contains(&0xca090210));
+    assert!(emission.relocations.iter().any(|relocation| relocation.kind
+        == RelocationKind::Const(Constant::Runtime(RuntimeSymbol::RegionMissCounter))));
+    assert!(
+        emission
+            .exits
+            .iter()
+            .any(|exit| matches!(exit.target, ExitTarget::Indirect(reg) if reg.index() == 9))
+    );
+    let RegionCompilation::Ready(None) = compile_region(
+        GuestPc(0x10000),
+        &[0xd61f0120],
+        &sources,
+        Some(GuestPc(0x11001)),
+        EntryContract::canonical(None),
+        geometry(),
+        false,
+    )
+    .unwrap() else {
+        panic!("未对齐目标不可进入区域")
+    };
+}
+
+#[test]
+fn recursion_expansion_and_total_region_size_are_bounded() {
+    let sources = [SourceRange::new(GuestPc(0x10004), vec![0xd65f03c0])];
+    let RegionCompilation::Ready(Some(emission)) = compile_region(
+        GuestPc(0x10000),
+        &[0x94000000],
+        &sources,
+        None,
+        EntryContract::canonical(None),
+        geometry(),
+        false,
+    )
+    .unwrap() else {
+        panic!("递归区域未生成")
+    };
+    assert!(emission.instruction_budget <= 256);
+    // 递归只展开一层，下一层仍有原生 BL 和返回表。
+    assert!(
+        emission
+            .code
+            .iter()
+            .any(|word| word & 0xfc000000 == 0x94000000)
+    );
+    assert_eq!(emission.source_word_count(), 2);
+}
+
+#[test]
+fn region_target_and_lower_source_rebase_together() {
+    let sources = [SourceRange::new(
+        GuestPc(0x8000),
+        vec![0x91000400, 0xd4000001],
+    )];
+    let RegionCompilation::Ready(Some(mut emission)) = compile_region(
+        GuestPc(0x10000),
+        &[0xd61f0120],
+        &sources,
+        Some(GuestPc(0x8000)),
+        EntryContract::canonical(None),
+        geometry(),
+        false,
+    )
+    .unwrap() else {
+        panic!("区域未生成")
+    };
+    emission.rebase(GuestPc(0));
+    emission.validate().unwrap();
+    assert_eq!(
+        emission.preferred_target,
+        Some(GuestPc(0u64.wrapping_sub(0x8000)))
+    );
+    emission.rebase(GuestPc(0x20000));
+    assert_eq!(emission.preferred_target, Some(GuestPc(0x18000)));
+    assert_eq!(emission.additional_sources[0].pc, GuestPc(0x18000));
+    emission.validate().unwrap();
+}
+
+#[test]
+fn known_static_branch_does_not_keep_a_profile_without_a_counter() {
+    let block = DecodedBlock::new(GuestPc(0x10000), [0x10000049, 0xd61f0120].as_slice());
+    let emission = block
+        .compile_profiled(EntryContract::canonical(None), geometry(), false)
+        .unwrap();
+    assert_eq!(emission.tier, CodeTier::Plain);
+    assert!(
+        !emission
+            .relocations
+            .iter()
+            .any(|relocation| relocation.kind == RelocationKind::Const(Constant::BlockIdentity))
+    );
+}

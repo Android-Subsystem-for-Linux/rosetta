@@ -11,7 +11,7 @@ mod tests;
 
 use crate::{
     abi::GuestPc,
-    translate::{Emission, EntryContract},
+    translate::{CodeTier, Emission, EntryContract},
 };
 use bundle::{Bundle, Record};
 use prepared::{Prepared, State};
@@ -109,6 +109,8 @@ impl CacheRuntime {
     pub fn group(&self, fingerprint: u128, words: usize) -> String {
         format!("{}:{fingerprint:032x}:{words:x}", self.prefix)
     }
+    /// 根源码指纹用于快速筛选,重定位后仍须由运行时核对全部源码依赖。
+    /// 依赖失效只跳过该条记录,继续寻找同一入口的其他候选。
     pub fn candidate(
         &self,
         group: &str,
@@ -116,33 +118,49 @@ impl CacheRuntime {
         entry: EntryContract,
         checked: bool,
         words: &[u32],
+        mut matches: impl FnMut(&Emission) -> bool,
     ) -> Option<Emission> {
         let mut state = self.state.try_lock().ok()?;
         state.clock = state.clock.wrapping_add(1);
         let clock = state.clock;
-        let entries = state.records.get_mut(&(
-            group.to_owned(),
-            (pc.0 & 4095) as u16,
-            entry.id.0,
-            checked,
-        ))?;
-        for item in entries {
-            let emission = &item.record.emission;
-            let count = emission.source_words.len();
-            if count > words.len() {
-                continue;
+        for tier in [CodeTier::Region, CodeTier::Plain] {
+            for policy in [checked, !checked] {
+                if tier == CodeTier::Plain && policy != checked {
+                    break;
+                }
+                let Some(entries) = state.records.get_mut(&(
+                    group.to_owned(),
+                    (pc.0 & 4095) as u16,
+                    entry.id.0,
+                    policy,
+                )) else {
+                    continue;
+                };
+                for item in entries
+                    .iter_mut()
+                    .filter(|item| item.record.emission.tier == tier)
+                {
+                    let emission = &item.record.emission;
+                    let count = emission.source_words.len();
+                    if count > words.len() {
+                        continue;
+                    }
+                    let bytes: Vec<u8> = words[..count]
+                        .iter()
+                        .flat_map(|word| word.to_le_bytes())
+                        .collect();
+                    if xxhash_rust::xxh3::xxh3_64(&bytes) != emission.source_hash {
+                        continue;
+                    }
+                    let mut emission = emission.clone();
+                    emission.rebase(pc);
+                    if !matches(&emission) {
+                        continue;
+                    }
+                    item.touched = clock;
+                    return Some(emission);
+                }
             }
-            let bytes: Vec<u8> = words[..count]
-                .iter()
-                .flat_map(|word| word.to_le_bytes())
-                .collect();
-            if xxhash_rust::xxh3::xxh3_64(&bytes) != emission.source_hash {
-                continue;
-            }
-            item.touched = clock;
-            let mut emission = emission.clone();
-            emission.rebase(pc);
-            return Some(emission);
         }
         None
     }
@@ -185,21 +203,29 @@ impl CacheRuntime {
         let mut bytes = 0;
         let start = (group.to_owned(), 0, 0, false);
         let end = (group.to_owned(), u16::MAX, u32::MAX, true);
-        for ((_, offset, _, _), entries) in state.records.range(start..=end) {
-            for item in entries {
-                if result.len() == MAX_RECORDS || bytes + item.bytes > MAX_BYTES {
-                    return result;
+        for tier in [CodeTier::Region, CodeTier::Plain] {
+            for ((_, offset, _, _), entries) in state.records.range(start.clone()..=end.clone()) {
+                for item in entries
+                    .iter()
+                    .filter(|item| item.record.emission.tier == tier)
+                {
+                    if result.len() == MAX_RECORDS || bytes + item.bytes > MAX_BYTES {
+                        return result;
+                    }
+                    let mut emission = item.record.emission.clone();
+                    emission.rebase(GuestPc((pc.0 & !4095) + u64::from(*offset)));
+                    bytes += item.bytes;
+                    result.push(emission);
                 }
-                let mut emission = item.record.emission.clone();
-                emission.rebase(GuestPc((pc.0 & !4095) + u64::from(*offset)));
-                bytes += item.bytes;
-                result.push(emission);
             }
         }
         result
     }
     pub fn store(&self, group: &str, emission: &Arc<Emission>) {
-        if !Self::admitted(emission.source_words.len()) || self.stop.load(Ordering::Relaxed) {
+        if emission.tier == CodeTier::Profiling
+            || !Self::admitted(emission.source_word_count())
+            || self.stop.load(Ordering::Relaxed)
+        {
             return;
         }
         let bytes = Prepared::emission_size(emission);
@@ -342,7 +368,14 @@ impl CacheRuntime {
         for _ in 0..rounds {
             std::hint::black_box(
                 cache
-                    .candidate("cost", pc, entry, false, std::hint::black_box(words))
+                    .candidate(
+                        "cost",
+                        pc,
+                        entry,
+                        false,
+                        std::hint::black_box(words),
+                        |_| true,
+                    )
                     .unwrap(),
             );
         }

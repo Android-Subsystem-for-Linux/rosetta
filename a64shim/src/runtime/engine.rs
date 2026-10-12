@@ -22,7 +22,7 @@ use crate::{
     },
     isa::{Base, Reg},
     translate::{
-        EntryContract, RuntimeSymbol,
+        CodeTier, Emission, EntryContract, RuntimeSymbol, SourceRange,
         block::{self, CompileError},
     },
 };
@@ -48,6 +48,51 @@ mod tests {
         io::Read,
         os::{fd::IntoRawFd, unix::net::UnixStream},
     };
+
+    #[test]
+    fn region_selection_keeps_current_target_and_rejects_stale_cached_tiers() {
+        let pc = GuestPc(0x10000);
+        let sources = [
+            SourceRange::new(GuestPc(0x11000), vec![0xd4000001]),
+            SourceRange::new(GuestPc(0x12000), vec![0xd4000001]),
+        ];
+        let compile = |target| {
+            let block::RegionCompilation::Ready(Some(emission)) = block::compile_region(
+                pc,
+                &[0xd61f0120],
+                &sources,
+                Some(GuestPc(target)),
+                EntryContract::canonical(None),
+                Geometry::for_capacity(1 << 40).unwrap(),
+                false,
+            )
+            .unwrap() else {
+                panic!("区域未生成")
+            };
+            Arc::new(*emission)
+        };
+        let old = compile(0x11000);
+        let current = compile(0x12000);
+        let mut plan = Optimization {
+            source: Arc::clone(&old),
+            preferred: Some(GuestPc(0x12000)),
+            selected: CodeTier::Region,
+            attempts: 2,
+        };
+        assert!(!plan.accepts(&old));
+        assert!(plan.accepts(&current));
+        let plain = block::compile(
+            pc,
+            &[0xd61f0120],
+            EntryContract::canonical(None),
+            Geometry::for_capacity(1 << 40).unwrap(),
+        )
+        .unwrap();
+        assert!(!plan.accepts(&plain));
+        plan.selected = CodeTier::Plain;
+        assert!(plan.accepts(&plain));
+        assert!(!plan.accepts(&current));
+    }
 
     #[test]
     fn invalid_bootstrap_messages_release_all_transferred_descriptors() {
@@ -86,6 +131,23 @@ pub enum EngineError {
     Stopped,
 }
 
+#[derive(Clone)]
+struct Optimization {
+    source: Arc<Emission>,
+    preferred: Option<GuestPc>,
+    selected: CodeTier,
+    attempts: u8,
+}
+
+impl Optimization {
+    fn accepts(&self, emission: &Emission) -> bool {
+        self.source.source_words != emission.source_words
+            || (self.selected == emission.tier
+                && (self.selected != CodeTier::Region
+                    || self.preferred == emission.preferred_target))
+    }
+}
+
 struct StartGate {
     started: Mutex<bool>,
     ready: Condvar,
@@ -113,6 +175,7 @@ pub struct Engine {
     resume: Condvar,
     mutation: Mutex<()>,
     reported_faults: AtomicU64,
+    optimizations: Mutex<BTreeMap<BlockKey, Optimization>>,
     #[cfg(feature = "probe")]
     syscall_resumes: AtomicU64,
     #[cfg(feature = "probe")]
@@ -232,6 +295,7 @@ impl Engine {
             resume: Condvar::new(),
             mutation: Mutex::new(()),
             reported_faults: AtomicU64::new(0),
+            optimizations: Mutex::new(BTreeMap::new()),
             #[cfg(feature = "probe")]
             syscall_resumes: AtomicU64::new(0),
             #[cfg(feature = "probe")]
@@ -307,7 +371,15 @@ impl Engine {
         self.cache
             .execution()
             .lookup(BlockKey::new(GuestPc(pc), crate::translate::ContractId(0)))
-            .map(|block| block.emission.source_words.len())
+            .map(|block| block.emission.source_word_count())
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn probe_emission(&self, pc: u64) -> Option<Arc<Emission>> {
+        self.cache
+            .execution()
+            .lookup(BlockKey::new(GuestPc(pc), crate::translate::ContractId(0)))
+            .map(|block| Arc::clone(&block.emission))
     }
 
     #[cfg(feature = "probe")]
@@ -337,19 +409,13 @@ impl Engine {
         {
             let mut memory = self.memory.lock().map_err(|e| e.to_string())?;
             for emission in &emissions {
-                memory
-                    .protect_code(
-                        emission.guest_pc.0,
-                        u64::from(emission.source_bytes),
-                        self.cache.protected(),
-                    )
-                    .map_err(|e| e.to_string())?;
-                if memory
-                    .fetch(emission.guest_pc, emission.source_words.len())
-                    .map_err(|e| e.to_string())?
-                    != emission.source_words
-                {
-                    return Err("publication benchmark source changed".into());
+                for (pc, words, _) in emission.source_ranges() {
+                    memory
+                        .protect_code(pc.0, words.len() as u64 * 4, self.cache.protected())
+                        .map_err(|e| e.to_string())?;
+                    if memory.fetch(pc, words.len()).map_err(|e| e.to_string())? != words {
+                        return Err("publication benchmark source changed".into());
+                    }
                 }
             }
         }
@@ -726,6 +792,11 @@ impl Engine {
                     contract = Self::contract_for(tlb.requested_contract.load(Ordering::Relaxed))?;
                     restored = true;
                 }
+                Boundary::Profile => {
+                    self.profile_finished(tlb);
+                    contract = EntryContract::canonical(None);
+                    restored = true;
+                }
                 Boundary::InstructionSync => {
                     // ISB 后的恢复块可能只是跳转；同页的旧目的块及其
                     // 直连前驱也须撤销。范围仅限当前源码页，不扫描源码。
@@ -814,11 +885,8 @@ impl Engine {
     ) -> Result<Arc<Block>, FetchError> {
         if let Some(block) = execution.lookup(BlockKey::new(pc, entry.id)) {
             let checked = block.emission.source_check_resume.is_some();
-            let policy = self
-                .memory
-                .lock()
-                .expect("映射簿损坏")
-                .requires_source_check(pc.0, u64::from(block.emission.source_bytes));
+            let policy =
+                Self::source_policy(&self.memory.lock().expect("映射簿损坏"), &block.emission);
             if policy != checked || ((restored || checked) && !self.entry_matches(&block)?) {
                 return Err(FetchError::Changed);
             }
@@ -847,7 +915,7 @@ impl Engine {
         let group = self
             .persistent
             .as_ref()
-            .filter(|_| CacheRuntime::admitted(source.words().len()))
+            .filter(|_| CacheRuntime::admitted(source.words().len()) || source.profiling_eligible())
             .and_then(|cache| {
                 self.memory
                     .lock()
@@ -860,24 +928,85 @@ impl Engine {
             cache.prefetch(group);
         }
         let geometry = Geometry::for_capacity(self.window.capacity).expect("已建立跳转表");
+        let key = BlockKey::new(pc, entry.id);
+        let optimization = {
+            let mut plans = self.optimizations.lock().expect("区域选型损坏");
+            if plans
+                .get(&key)
+                .is_some_and(|plan| plan.source.source_words != source.words())
+            {
+                plans.remove(&key);
+            }
+            plans.get(&key).cloned()
+        };
+        let mut force_checked = false;
         loop {
-            let check_source = self
-                .memory
-                .lock()
-                .expect("映射簿损坏")
-                .requires_source_check(pc.0, source.words().len() as u64 * 4);
+            let check_source = force_checked
+                || self
+                    .memory
+                    .lock()
+                    .expect("映射簿损坏")
+                    .requires_source_check(pc.0, source.words().len() as u64 * 4);
             let prepared =
                 self.persistent
                     .as_ref()
                     .zip(group.as_deref())
                     .and_then(|(cache, group)| {
-                        cache.candidate(group, pc, entry, check_source, source.words())
+                        cache.candidate(
+                            group,
+                            pc,
+                            entry,
+                            check_source,
+                            source.words(),
+                            |emission| {
+                                // 动态选型不持久化；旧Plain不能阻止新执行端重新采样。
+                                if optimization.is_none()
+                                    && source.profiling_eligible()
+                                    && emission.tier == CodeTier::Plain
+                                {
+                                    return false;
+                                }
+                                if optimization
+                                    .as_ref()
+                                    .is_some_and(|plan| !plan.accepts(emission))
+                                {
+                                    return false;
+                                }
+                                Self::emission_matches(
+                                    &self.memory.lock().expect("映射簿损坏"),
+                                    emission,
+                                )
+                                .unwrap_or(false)
+                            },
+                        )
                     });
             let imported = prepared.is_some();
             let emission = match if let Some(emission) = prepared {
                 Ok(emission)
+            } else if let Some(plan) = &optimization {
+                if let Some(emission) = (plan.selected == CodeTier::Region)
+                    .then(|| {
+                        self.hot_region(
+                            pc,
+                            source.words(),
+                            plan.preferred,
+                            entry,
+                            geometry,
+                            check_source,
+                        )
+                    })
+                    .flatten()
+                {
+                    Ok(emission)
+                } else {
+                    if plan.selected == CodeTier::Profiling {
+                        source.compile_profiled(entry, geometry, check_source)
+                    } else {
+                        source.compile(entry, geometry, check_source)
+                    }
+                }
             } else {
-                source.compile(entry, geometry, check_source)
+                source.compile_profiled(entry, geometry, check_source)
             } {
                 Ok(emission) => emission,
                 Err(CompileError::Registers) if source.words().len() > 1 => {
@@ -896,20 +1025,19 @@ impl Engine {
             };
             {
                 let mut memory = self.memory.lock().expect("映射簿损坏");
-                memory.protect_code(
-                    pc.0,
-                    u64::from(emission.source_bytes),
-                    self.cache.protected(),
-                )?;
-                let current = memory.fetch(pc, emission.source_words.len())?;
-                if current != emission.source_words {
-                    return Err(FetchError::Changed);
+                for (range_pc, words, _) in emission.source_ranges() {
+                    memory.protect_code(
+                        range_pc.0,
+                        words.len() as u64 * 4,
+                        self.cache.protected(),
+                    )?;
+                    if memory.fetch(range_pc, words.len())? != words {
+                        return Err(FetchError::Changed);
+                    }
                 }
-                if memory.requires_source_check(pc.0, u64::from(emission.source_bytes))
-                    != check_source
-                {
-                    // 首次 mprotect 可能失败并将页面转入严格校验路径。
-                    // 此时还没有发布,重新选择对应配置的发射物即可。
+                let policy = Self::source_policy(&memory, &emission);
+                if policy != emission.source_check_resume.is_some() {
+                    force_checked = policy;
                     continue;
                 }
             }
@@ -924,39 +1052,37 @@ impl Engine {
                     {
                         break;
                     }
-                    if !keys.insert(key) || execution.lookup(key).is_some() {
+                    if keys.contains(&key) || execution.lookup(key).is_some() {
                         continue;
                     }
-                    let bytes = u64::from(candidate.source_bytes);
-                    let checked = candidate.source_check_resume.is_some();
-                    if memory.requires_source_check(candidate.guest_pc.0, bytes) != checked {
-                        continue;
-                    }
-                    let Ok(current) =
-                        memory.fetch(candidate.guest_pc, candidate.source_words.len())
-                    else {
-                        continue;
-                    };
-                    if current != candidate.source_words {
-                        continue;
-                    }
-                    if memory
-                        .protect_code(candidate.guest_pc.0, bytes, self.cache.protected())
-                        .is_err()
                     {
+                        let plans = self.optimizations.lock().expect("区域选型损坏");
+                        if plans.get(&key).map_or_else(
+                            || {
+                                candidate.tier == CodeTier::Plain
+                                    && block::DecodedBlock::new(
+                                        candidate.guest_pc,
+                                        candidate.source_words.as_slice(),
+                                    )
+                                    .profiling_eligible()
+                            },
+                            |plan| !plan.accepts(&candidate),
+                        ) {
+                            continue;
+                        }
+                    }
+                    if !Self::emission_matches(&memory, &candidate).unwrap_or(false) {
                         continue;
                     }
-                    if memory.requires_source_check(candidate.guest_pc.0, bytes) != checked {
+                    let protected = candidate.source_ranges().all(|(pc, words, _)| {
+                        memory
+                            .protect_code(pc.0, words.len() as u64 * 4, self.cache.protected())
+                            .is_ok()
+                    });
+                    if !protected || !Self::emission_matches(&memory, &candidate).unwrap_or(false) {
                         continue;
                     }
-                    let Ok(current) =
-                        memory.fetch(candidate.guest_pc, candidate.source_words.len())
-                    else {
-                        continue;
-                    };
-                    if current != candidate.source_words {
-                        continue;
-                    }
+                    keys.insert(key);
                     code_bytes += candidate.code.len() * 4 + 16;
                     emissions.push(candidate);
                 }
@@ -979,24 +1105,122 @@ impl Engine {
                     cache.imported();
                 }
             }
+            if let Some(plan) = self
+                .optimizations
+                .lock()
+                .expect("区域选型损坏")
+                .get_mut(&key)
+                && (block.emission.tier == CodeTier::Region || plan.source.tier != CodeTier::Region)
+            {
+                plan.source = Arc::clone(&block.emission);
+            }
             return Ok(block);
         }
     }
 
     fn entry_matches(&self, block: &Block) -> Result<bool, FetchError> {
-        let emission = &block.emission;
+        Self::emission_matches(&self.memory.lock().expect("映射簿损坏"), &block.emission)
+    }
+
+    fn source_policy(memory: &Memory, emission: &Emission) -> bool {
+        emission
+            .source_ranges()
+            .any(|(pc, words, _)| memory.requires_source_check(pc.0, words.len() as u64 * 4))
+    }
+    fn emission_matches(memory: &Memory, emission: &Emission) -> Result<bool, FetchError> {
+        if Self::source_policy(memory, emission) != emission.source_check_resume.is_some() {
+            return Ok(false);
+        }
+        for (pc, words, _) in emission.source_ranges() {
+            if memory.fetch(pc, words.len())? != words {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    fn hot_region(
+        &self,
+        pc: GuestPc,
+        words: &[u32],
+        preferred: Option<GuestPc>,
+        entry: EntryContract,
+        geometry: Geometry,
+        checked: bool,
+    ) -> Option<Emission> {
         let memory = self.memory.lock().expect("映射簿损坏");
-        if memory.requires_source_check(emission.guest_pc.0, u64::from(emission.source_bytes))
-            != emission.source_check_resume.is_some()
-        {
-            return Ok(false);
+        let mut sources = Vec::new();
+        for _ in 0..MAX_BLOCK_WORDS {
+            match block::compile_region(pc, words, &sources, preferred, entry, geometry, checked)
+                .ok()?
+            {
+                block::RegionCompilation::NeedSource(target) => {
+                    let words = memory.fetch(target, MAX_BLOCK_WORDS).ok()?;
+                    if words.is_empty()
+                        || sources
+                            .iter()
+                            .any(|source: &SourceRange| source.pc == target)
+                    {
+                        return None;
+                    }
+                    sources.push(SourceRange::new(target, words));
+                }
+                block::RegionCompilation::Ready(emission) => {
+                    return emission.map(|emission| *emission);
+                }
+            }
         }
-        let words = memory.fetch(emission.guest_pc, emission.source_words.len())?;
-        if words.len() != emission.source_words.len() {
-            return Ok(false);
+        None
+    }
+    fn profile_finished(&self, tlb: &EngineTlb) {
+        let (identity, target, samples, hits) = asm::profile_snapshot(tlb);
+        if samples != 64 {
+            return;
         }
-        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-        Ok(xxhash_rust::xxh3::xxh3_64(&bytes) == emission.source_hash)
+        // 与失效使用同一编排锁；旧采样不得在失效后重新写回选型。
+        let _serialized = self.mutation.lock().expect("失效编排锁损坏");
+        let block = { self.cache.execution().lookup_id(identity) };
+        let Some(block) = block else {
+            return;
+        };
+        if !self.entry_matches(&block).unwrap_or(false) {
+            return;
+        }
+        let key = block.key();
+        let mut plans = self.optimizations.lock().expect("区域选型损坏");
+        let attempts = plans
+            .get(&key)
+            .map_or(u8::from(block.emission.tier == CodeTier::Region), |plan| {
+                plan.attempts
+            });
+        let (selected, attempts, preferred) = match block.emission.tier {
+            CodeTier::Profiling if hits >= 58 && attempts < 2 => {
+                (CodeTier::Region, attempts + 1, Some(GuestPc(target)))
+            }
+            CodeTier::Region if attempts < 2 => (CodeTier::Profiling, attempts, None),
+            _ => (CodeTier::Plain, attempts, None),
+        };
+        plans.insert(
+            key,
+            Optimization {
+                source: Arc::clone(&block.emission),
+                selected,
+                attempts,
+                preferred,
+            },
+        );
+        drop(plans);
+        self.pause();
+        self.cache.mutation().invalidate(
+            block.emission.guest_pc,
+            u64::from(block.emission.source_bytes),
+        );
+        self.unpause();
+    }
+    fn forget_optimizations(&self, start: u64, length: u64) {
+        self.optimizations
+            .lock()
+            .expect("区域选型损坏")
+            .retain(|_, plan| !plan.source.source_overlaps(GuestPc(start), length));
     }
 
     fn revoke_source(&self, start: u64, length: u64) {
@@ -1006,6 +1230,7 @@ impl Engine {
         let mut memory = self.memory.lock().expect("映射簿损坏");
         for (address, bytes) in memory.aliases(start, length) {
             memory.forget_cache_group(address, bytes);
+            self.forget_optimizations(address, bytes);
             mutation.invalidate(GuestPc(address), bytes);
         }
         drop(memory);
@@ -1020,6 +1245,7 @@ impl Engine {
         let mut memory = self.memory.lock().expect("映射簿损坏");
         for (address, bytes) in memory.aliases(start, length) {
             memory.forget_cache_group(address, bytes);
+            self.forget_optimizations(address, bytes);
             mutation.invalidate(GuestPc(address), bytes);
         }
         let result = match memory.clear_code_protection(start, length, self.cache.protected()) {
@@ -1045,6 +1271,7 @@ impl Engine {
                 .code_write_fault(address, self.cache.protected())
                 .map(|aliases| {
                     for (pc, bytes) in aliases {
+                        self.forget_optimizations(pc, bytes);
                         mutation.invalidate(GuestPc(pc), bytes);
                     }
                 })

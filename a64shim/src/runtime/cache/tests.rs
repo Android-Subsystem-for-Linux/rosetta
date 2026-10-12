@@ -1,5 +1,8 @@
 use super::*;
-use crate::{arena::table::Geometry, translate::block};
+use crate::{
+    arena::table::Geometry,
+    translate::{SourceRange, block},
+};
 use std::path::PathBuf;
 
 struct Fixture {
@@ -67,7 +70,14 @@ impl Drop for Fixture {
 
 #[test]
 fn immutable_bundle_retains_complete_rebaseable_emissions() {
-    let original = Fixture::record(0x10100, true);
+    let mut original = Fixture::record(0x10100, true);
+    original.emission.tier = CodeTier::Region;
+    original.emission.preferred_target = Some(GuestPc(u64::MAX - 4095));
+    original.emission.additional_sources = vec![
+        SourceRange::new(GuestPc(0x2000), vec![0xd503201f; 2]),
+        SourceRange::new(GuestPc(u64::MAX - 4095), vec![0xd503201f]),
+    ];
+    original.emission.instruction_budget += 3;
     let bundle = Bundle {
         records: vec![original.clone(), Fixture::record(0x10200, false)],
     };
@@ -87,11 +97,32 @@ fn immutable_bundle_retains_complete_rebaseable_emissions() {
         decoded.records[0].emission.source_words,
         original.emission.source_words
     );
+    assert_eq!(decoded.records[0].emission.tier, CodeTier::Region);
+    assert_eq!(
+        decoded.records[0].emission.preferred_target,
+        original.emission.preferred_target
+    );
+    assert_eq!(
+        decoded.records[0].emission.additional_sources,
+        original.emission.additional_sources
+    );
     decoded.records[0].emission.rebase(GuestPc(0x20100));
     decoded.records[0].emission.validate().unwrap();
     assert_eq!(
         decoded.records[0].emission.exits[0].target,
         crate::translate::ExitTarget::Syscall(GuestPc(0x20188))
+    );
+    assert_eq!(
+        decoded.records[0].emission.additional_sources[0].pc,
+        GuestPc(0x22100)
+    );
+    assert_eq!(
+        decoded.records[0].emission.additional_sources[1].pc,
+        GuestPc(0x1f100)
+    );
+    assert_eq!(
+        decoded.records[0].emission.preferred_target,
+        Some(GuestPc(0x1f100))
     );
 }
 #[test]
@@ -130,6 +161,184 @@ fn prepared_records_are_bounded_and_distinguish_entry_policy() {
     assert!(state.records.contains_key(&("last".into(), 0, 0, false)));
     assert!(state.records.contains_key(&("last".into(), 0, 0, true)));
 }
+
+#[test]
+fn prepared_identity_and_budget_cover_auxiliary_sources_and_tier() {
+    let mut state = Fixture::state();
+    let plain = Fixture::record(0x10000, false);
+    let mut region = plain.clone();
+    region.emission.tier = CodeTier::Region;
+    region.emission.additional_sources =
+        vec![SourceRange::new(GuestPc(0x2000), vec![0xd503201f; 17])];
+    region.emission.instruction_budget += 17;
+    let mut changed = region.clone();
+    changed.emission.additional_sources[0].words[0] ^= 1;
+    assert_eq!(
+        Prepared::size(&region) - Prepared::size(&plain),
+        std::mem::size_of::<SourceRange>() + 17 * 4,
+    );
+    for record in [&plain, &region, &changed, &region] {
+        state.insert("source", record.clone());
+    }
+    assert_eq!(state.count, 3);
+    assert_eq!(
+        state.bytes,
+        Prepared::size(&plain) + Prepared::size(&region) + Prepared::size(&changed)
+    );
+}
+
+#[test]
+fn stale_auxiliary_candidate_is_skipped_before_trying_the_next_record() {
+    let fixture = Fixture::new();
+    let cache = fixture.cache();
+    let mut stale = Fixture::record(0x10000, false);
+    stale.emission.tier = CodeTier::Region;
+    stale.emission.additional_sources = vec![SourceRange::new(GuestPc(0x2000), vec![0xd503201f])];
+    stale.emission.instruction_budget += 1;
+    let mut valid = stale.clone();
+    valid.emission.additional_sources[0] = SourceRange::new(GuestPc(0x2000), vec![0xd503203f]);
+    {
+        let mut state = cache.state.lock().unwrap();
+        state.insert("source", stale.clone());
+        state.insert("source", valid.clone());
+    }
+    let mut checked = 0;
+    let imported = cache
+        .candidate(
+            "source",
+            GuestPc(0x20000),
+            EntryContract::canonical(None),
+            false,
+            &valid.emission.source_words,
+            |emission| {
+                checked += 1;
+                let source = &emission.additional_sources[0];
+                assert_eq!(source.pc, GuestPc(0x22000));
+                source.words == valid.emission.additional_sources[0].words
+            },
+        )
+        .unwrap();
+    assert_eq!(checked, 2);
+    assert_eq!(
+        imported.additional_sources[0].words,
+        valid.emission.additional_sources[0].words
+    );
+}
+
+#[test]
+fn same_sources_with_distinct_preferred_targets_remain_separate_candidates() {
+    let fixture = Fixture::new();
+    let cache = fixture.cache();
+    let mut first = Fixture::record(0x10000, false);
+    first.emission.tier = CodeTier::Region;
+    first.emission.preferred_target = Some(GuestPc(0x2000));
+    first.emission.additional_sources =
+        vec![SourceRange::new(GuestPc(0x2000), vec![0xd503201f; 4])];
+    first.emission.instruction_budget += 4;
+    let mut second = first.clone();
+    second.emission.preferred_target = Some(GuestPc(0x2004));
+    {
+        let mut state = cache.state.lock().unwrap();
+        for record in [&first, &second, &first] {
+            state.insert("source", record.clone());
+        }
+        assert_eq!(state.count, 2);
+    }
+    let mut checked = 0;
+    let imported = cache
+        .candidate(
+            "source",
+            GuestPc(0x20000),
+            EntryContract::canonical(None),
+            false,
+            &first.emission.source_words,
+            |emission| {
+                checked += 1;
+                emission.preferred_target == Some(GuestPc(0x22004))
+            },
+        )
+        .unwrap();
+    assert_eq!(checked, 2);
+    assert_eq!(imported.preferred_target, Some(GuestPc(0x22004)));
+    assert_eq!(imported.additional_sources[0].pc, GuestPc(0x22000));
+}
+
+#[test]
+fn cached_regions_precede_plain_entries_and_can_be_rejected_by_runtime_policy() {
+    let fixture = Fixture::new();
+    let cache = fixture.cache();
+    let plain = Fixture::record(0x10000, false);
+    let mut region = Fixture::record(0x10000, true);
+    region.emission.tier = CodeTier::Region;
+    region.emission.additional_sources = vec![SourceRange::new(GuestPc(0x2000), vec![0xd503201f])];
+    region.emission.instruction_budget += 1;
+    {
+        let mut state = cache.state.lock().unwrap();
+        state.insert("source", plain.clone());
+        state.insert("source", region);
+    }
+    let candidate = |accept_region| {
+        cache
+            .candidate(
+                "source",
+                GuestPc(0x20000),
+                EntryContract::canonical(None),
+                false,
+                &plain.emission.source_words,
+                |emission| accept_region || emission.tier != CodeTier::Region,
+            )
+            .unwrap()
+    };
+    assert_eq!(candidate(true).tier, CodeTier::Region);
+    assert_eq!(candidate(false).tier, CodeTier::Plain);
+    let candidates = cache.candidates("source", GuestPc(0x20000));
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(candidates[0].tier, CodeTier::Region);
+    assert_eq!(candidates[1].tier, CodeTier::Plain);
+}
+
+#[test]
+fn transient_profiling_code_is_neither_prepared_nor_persisted() {
+    let fixture = Fixture::new();
+    let cache = fixture.cache();
+    let mut record = Fixture::record(0x10000, false);
+    record.emission.tier = CodeTier::Profiling;
+    let mut state = Fixture::state();
+    state.insert("profile", record.clone());
+    assert_eq!(state.count, 0);
+    let bytes = Bundle {
+        records: vec![record.clone()],
+    }
+    .encode()
+    .unwrap();
+    assert!(Bundle::decode(&bytes).is_err());
+    cache.store("profile", &Arc::new(record.emission));
+    assert_eq!(cache.queued.load(Ordering::Acquire), 0);
+    assert_eq!(cache.state.lock().unwrap().count, 0);
+}
+
+#[test]
+fn region_admission_counts_all_actual_sources() {
+    let fixture = Fixture::new();
+    let cache = fixture.cache();
+    let mut emission = block::compile(
+        GuestPc(0x10000),
+        &[0xd4000001],
+        EntryContract::canonical(None),
+        Geometry::for_capacity(1 << 40).unwrap(),
+    )
+    .unwrap();
+    emission.tier = CodeTier::Region;
+    emission.additional_sources = vec![SourceRange::new(
+        GuestPc(0x20000),
+        vec![0xd503201f; MIN_SOURCE_WORDS],
+    )];
+    emission.instruction_budget = emission.source_word_count() as u32;
+    assert!(!CacheRuntime::admitted(emission.source_words.len()));
+    assert!(CacheRuntime::admitted(emission.source_word_count()));
+    cache.store("region", &Arc::new(emission));
+    Fixture::wait(|| CacheRuntime::probe_persisted(&fixture.directory, "region") == 1);
+}
 #[test]
 fn malformed_or_oversized_bundles_do_not_become_prepared_entries() {
     assert!(Bundle::decode(&[]).is_err());
@@ -165,6 +374,7 @@ fn independent_runtimes_share_files_and_rebase_without_a_control_connection() {
                 EntryContract::canonical(None),
                 false,
                 &words,
+                |_| true,
             )
             .is_some()
     });
@@ -175,6 +385,7 @@ fn independent_runtimes_share_files_and_rebase_without_a_control_connection() {
             EntryContract::canonical(None),
             false,
             &words,
+            |_| true,
         )
         .unwrap();
     assert_eq!(imported.code, original.code);
@@ -190,7 +401,8 @@ fn independent_runtimes_share_files_and_rebase_without_a_control_connection() {
                 GuestPc(0x20000),
                 EntryContract::canonical(None),
                 true,
-                &words
+                &words,
+                |_| true,
             )
             .is_none()
     );
@@ -201,7 +413,8 @@ fn independent_runtimes_share_files_and_rebase_without_a_control_connection() {
                 GuestPc(0x20000),
                 EntryContract::canonical(None),
                 false,
-                &words
+                &words,
+                |_| true,
             )
             .is_none()
     );
@@ -214,7 +427,8 @@ fn independent_runtimes_share_files_and_rebase_without_a_control_connection() {
                 GuestPc(0x20000),
                 EntryContract::canonical(None),
                 false,
-                &changed
+                &changed,
+                |_| true,
             )
             .is_none()
     );

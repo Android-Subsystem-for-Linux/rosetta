@@ -28,6 +28,9 @@ impl Bundle {
             if record.offset >= 4096 || record.offset & 3 != 0 || record.emission.guest_pc.0 != 0 {
                 return Err("invalid portable entry");
             }
+            if record.emission.tier == CodeTier::Profiling {
+                return Err("transient profiling code cannot be imported");
+            }
             record.emission.validate()?;
         }
         Ok(bundle)

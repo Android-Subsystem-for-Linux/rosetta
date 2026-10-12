@@ -15,7 +15,8 @@ impl Prepared {
     pub(super) fn emission_size(e: &Emission) -> usize {
         std::mem::size_of::<Self>()
             + e.code.len() * 4
-            + e.source_words.len() * 4
+            + e.source_word_count() * 4
+            + e.additional_sources.len() * std::mem::size_of::<crate::translate::SourceRange>()
             + e.relocations.len() * std::mem::size_of::<crate::translate::Relocation>()
             + e.exits.len() * std::mem::size_of::<crate::translate::Exit>()
             + e.fault_recipes
@@ -56,6 +57,9 @@ impl State {
         self.loaded_count += 1;
     }
     pub(super) fn insert(&mut self, group: &str, record: Record) {
+        if record.emission.tier == CodeTier::Profiling {
+            return;
+        }
         let bytes = Prepared::size(&record);
         if bytes > PREPARED_BYTES {
             return;
@@ -68,8 +72,11 @@ impl State {
         );
         if self.records.get(&key).is_some_and(|entries| {
             entries.iter().any(|entry| {
-                entry.record.emission.source_hash == record.emission.source_hash
-                    && entry.record.emission.source_bytes == record.emission.source_bytes
+                entry.record.emission.tier == record.emission.tier
+                    && entry.record.emission.preferred_target == record.emission.preferred_target
+                    && entry.record.emission.source_words == record.emission.source_words
+                    && entry.record.emission.additional_sources
+                        == record.emission.additional_sources
             })
         }) {
             return;

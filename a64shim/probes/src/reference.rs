@@ -155,6 +155,9 @@ pub fn run_outcome(
                 });
             }
             let emission = Emission {
+                tier: a64shim::translate::CodeTier::Plain,
+                preferred_target: None,
+                additional_sources: Vec::new(),
                 guest_pc: GuestPc(image.pc),
                 source_bytes: (words.len() as u32 + 1) * 4,
                 instruction_budget: words.len() as u32 + 1,

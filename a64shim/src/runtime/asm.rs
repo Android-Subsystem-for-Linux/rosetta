@@ -19,6 +19,7 @@ pub enum Boundary {
     Stop = 7,
     SourceCheck = 8,
     InstructionSync = 9,
+    Profile = 10,
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -386,6 +387,49 @@ a64_dbt_save_guest:
     stp q30, q31, [x28, #768]
     b a64_dbt_return_host
 
+    // 只借引擎 x16/x17 和暂存的 x0/x1，不改变 guest NZCV。
+    .global a64_dbt_profile_counter
+ a64_dbt_profile_counter:
+    hint #38
+    str x0, [x28, #{profile_values}]
+    str x1, [x28, #{profile_values_second}]
+    ldr x0, [x28, #{profile_identity}]
+    and x1, x0, #127
+    add x1, x28, x1, lsl #5
+    add x1, x1, #{profiles_page}, lsl #12
+    ldr x16, [x1, #0]
+    eor x16, x16, x0
+    cbz x16, 20f
+    str x0, [x1, #0]
+    ldr x0, [x28, #{requested_pc}]
+    str x0, [x1, #8]
+    stp xzr, xzr, [x1, #16]
+20:
+    ldr w16, [x1, #16]
+    sub w17, w16, #64
+    cbz w17, 23f
+    add w16, w16, #1
+    str w16, [x1, #16]
+    ldr x0, [x28, #{requested_pc}]
+    ldr x17, [x1, #8]
+    eor x17, x17, x0
+    cbnz x17, 21f
+    ldr w17, [x1, #20]
+    add w17, w17, #1
+    str w17, [x1, #20]
+21:
+    sub w16, w16, #64
+    cbnz w16, 23f
+    ldr x0, [x28, #{profile_values}]
+    ldr x1, [x28, #{profile_values_second}]
+    mov w17, #10
+    b a64_dbt_save_guest
+23:
+    ldr x0, [x28, #{profile_values}]
+    ldr x1, [x28, #{profile_values_second}]
+    ldr x17, [x28, #{profile_resume}]
+    br x17
+
     .global a64_dbt_return_host
 a64_dbt_return_host:
     hint #38
@@ -431,7 +475,12 @@ syscall_hook=const crate::abi::engine::SYSCALL_HOOK,syscall_data=const crate::ab
 window_base=const crate::abi::engine::WINDOW_BASE,current=const crate::abi::engine::CURRENT,
 ptregs=const crate::abi::shm::PTREGS,tls=const crate::abi::shm::TLS,
 fp_changed=const crate::abi::shm::FP_CHANGED,signo=const crate::abi::shm::SIGNO,
-error=const crate::abi::shm::ERROR,siginfo=const crate::abi::shm::SIGINFO);
+error=const crate::abi::shm::ERROR,siginfo=const crate::abi::shm::SIGINFO,
+profile_values=const crate::abi::engine::PROFILE_VALUES,
+profile_values_second=const crate::abi::engine::PROFILE_VALUES+8,
+profile_identity=const crate::abi::engine::PROFILE_IDENTITY,
+profile_resume=const crate::abi::engine::PROFILE_RESUME,
+profiles_page=const crate::abi::engine::PROFILES/4096);
 
 #[cfg(target_arch = "aarch64")]
 #[unsafe(naked)]
@@ -464,6 +513,11 @@ boundary!(fault, "5");
 boundary!(invalidate, "6");
 boundary!(source_check, "8");
 boundary!(instruction_sync, "9");
+#[cfg(target_arch = "aarch64")]
+#[unsafe(naked)]
+unsafe extern "C" fn profile_counter() -> ! {
+    core::arch::naked_asm!("hint #38", "b a64_dbt_profile_counter");
+}
 
 /// 信号侧已回译 image,这个入口只恢复宿主帧,不会用辅助寄存器覆盖它。
 #[cfg(target_arch = "aarch64")]
@@ -484,6 +538,9 @@ pub fn symbol(symbol: RuntimeSymbol) -> Option<HostAddress> {
         RuntimeSymbol::CacheInvalidate => invalidate as *const () as u64,
         RuntimeSymbol::SourceCheck => source_check as *const () as u64,
         RuntimeSymbol::InstructionSync => instruction_sync as *const () as u64,
+        RuntimeSymbol::ProfileCounter | RuntimeSymbol::RegionMissCounter => {
+            profile_counter as *const () as u64
+        }
         _ => return None,
     }))
 }
@@ -505,6 +562,7 @@ pub fn run(tlb: &EngineTlb) -> Boundary {
         6 => Boundary::CacheInvalidate,
         8 => Boundary::SourceCheck,
         9 => Boundary::InstructionSync,
+        10 => Boundary::Profile,
         _ => Boundary::Stop,
     }
 }
@@ -660,4 +718,20 @@ pub fn prepare_reference(tlb: &EngineTlb, image: &GuestImage, address: HostAddre
     }
     tlb.fault_signo.store(0, Ordering::Relaxed);
     tlb.code_write_fault.store(0, Ordering::Relaxed);
+}
+
+/// 原生执行已返回宿主，当前线程独占读取自己的有限采样槽。
+pub fn profile_snapshot(tlb: &EngineTlb) -> (u64, u64, u32, u32) {
+    assert_eq!(tlb.in_guest.load(Ordering::Acquire), 0);
+    let identity = tlb.profile_identity.load(Ordering::Relaxed);
+    let slot = &tlb.profiles[(identity as usize) & 127];
+    if slot.identity.load(Ordering::Relaxed) != identity {
+        return (0, 0, 0, 0);
+    }
+    (
+        identity,
+        slot.target.load(Ordering::Relaxed),
+        slot.samples.load(Ordering::Relaxed),
+        slot.hits.load(Ordering::Relaxed),
+    )
 }

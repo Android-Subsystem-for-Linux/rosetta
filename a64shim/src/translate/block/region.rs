@@ -71,7 +71,32 @@ impl<'a> DecodedBlock<'a> {
         geometry: Geometry,
         check_source: bool,
     ) -> Result<Emission, CompileError> {
-        super::compile_impl(self, entry, geometry, check_source)
+        super::compile_impl(self, entry, geometry, check_source, CodeTier::Plain)
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn profiling_eligible(&self) -> bool {
+        !self.region.exclusive
+            && self.region.length > 0
+            && matches!(
+                self.instruction(self.region.length - 1).action,
+                Action::Branch(Branch::Direct { link: true, .. } | Branch::Indirect { .. })
+            )
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn compile_profiled(
+        &self,
+        entry: EntryContract,
+        geometry: Geometry,
+        check_source: bool,
+    ) -> Result<Emission, CompileError> {
+        let tier = if self.profiling_eligible() {
+            CodeTier::Profiling
+        } else {
+            CodeTier::Plain
+        };
+        super::compile_impl(self, entry, geometry, check_source, tier)
     }
 
     pub(super) fn instruction(&self, index: usize) -> &Decoded {

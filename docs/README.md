@@ -33,6 +33,7 @@
 | [源码一致性](dbt/consistency.md) | 写保护、失效、发布与 executor 复用 |
 | [性能](dbt/performance.md) | 固定产物的历史真机对照、剩余差距、慢测试归因、测量方法 |
 | [QEMU TCG 参考](dbt/qemu-tcg.md) | 固定源码、当前发射成本、冷翻译与控制流优化候选 |
+| [控制流优化目标](dbt/control-flow.md) | 有界热区域、短函数内联、单目标跳转接续与验收边界 |
 
 ## gVisor
 

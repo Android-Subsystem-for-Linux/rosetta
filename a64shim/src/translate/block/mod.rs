@@ -18,6 +18,8 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 
 mod aliases;
+mod hot;
+pub use hot::{RegionCompilation, compile_region};
 mod region;
 #[cfg(test)]
 mod tests;
@@ -69,6 +71,7 @@ fn compile_impl(
     entry: EntryContract,
     geometry: Geometry,
     check_source: bool,
+    tier: CodeTier,
 ) -> Result<Emission, CompileError> {
     let pc = source.pc;
     let words = source.words();
@@ -126,6 +129,17 @@ fn compile_impl(
         vector_dirty |= instruction.vector;
         instructions.push(instruction);
     }
+    let tier = if tier == CodeTier::Profiling
+        && !instructions.last().is_some_and(|instruction| {
+            matches!(
+                instruction.action,
+                Action::Branch(Branch::Direct { link: true, .. } | Branch::Indirect { .. })
+            )
+        }) {
+        CodeTier::Plain
+    } else {
+        tier
+    };
     let aliases = Aliases::allocate(touches, &instructions)?;
     let fused = region.exclusive
         || instructions.iter().any(|instruction| {
@@ -147,6 +161,7 @@ fn compile_impl(
         internal: BTreeMap::new(),
         back_targets: BTreeSet::new(),
         cold: Vec::new(),
+        tier,
     };
     if fused {
         for instruction in &instructions {
@@ -285,10 +300,13 @@ fn compile_impl(
         .collect();
     let emission = Emission {
         guest_pc: pc,
+        tier,
+        preferred_target: None,
         source_bytes: source.len() as u32,
         instruction_budget: length as u32 * if unrolled { 2 } else { 1 },
         source_hash: xxhash_rust::xxh3::xxh3_64(&source),
         source_words: words[..length].to_vec(),
+        additional_sources: Vec::new(),
         code: compiler.code.finish()?,
         body_offset,
         source_check_resume,
@@ -318,6 +336,7 @@ struct Compiler {
     internal: BTreeMap<u64, Label>,
     back_targets: BTreeSet<u64>,
     cold: Vec<Cold>,
+    tier: CodeTier,
 }
 
 /// 推迟到块尾发射的冷路径。
@@ -329,6 +348,17 @@ enum Cold {
         contract: ContractId,
     },
     /// 区域内轮询命中:先按当时的别名状态归还寄存器。
+    RegionMiss {
+        label: Label,
+        aliases: Aliases,
+        reg: Reg,
+        target_stored: bool,
+    },
+    DirectExit {
+        label: Label,
+        aliases: Aliases,
+        target: GuestPc,
+    },
     RegionSafepoint {
         label: Label,
         pc: GuestPc,
@@ -358,6 +388,7 @@ impl Compiler {
             internal: BTreeMap::new(),
             back_targets: BTreeSet::new(),
             cold: Vec::new(),
+            tier: self.tier,
         };
         for instruction in &instructions[..instructions.len() - 1] {
             trial
@@ -551,6 +582,22 @@ impl Compiler {
             RelocationKind::Const(Constant::GuestRelative(value.wrapping_sub(self.pc.0) as i64)),
         );
     }
+    fn sample(&mut self, symbol: RuntimeSymbol, target: Option<GuestPc>) {
+        if let Some(target) = target {
+            self.requested(target, ContractId(0));
+        }
+        let resume = self.code.label();
+        self.literal(Reg::X16, RelocationKind::Const(Constant::BlockIdentity));
+        self.code
+            .store64(Reg::X16, Base::Gpr(ANCHOR), tlb::PROFILE_IDENTITY);
+        self.code.address(Reg::X17, resume);
+        self.code
+            .store64(Reg::X17, Base::Gpr(ANCHOR), tlb::PROFILE_RESUME);
+        self.runtime(symbol);
+        self.code.bind(resume);
+        self.code.bti();
+        self.pin = None;
+    }
     fn runtime(&mut self, symbol: RuntimeSymbol) {
         self.literal(Reg::X16, RelocationKind::Const(Constant::Runtime(symbol)));
         self.code.branch_register(Reg::X16);
@@ -588,6 +635,43 @@ impl Compiler {
                     self.requested(pc, contract);
                     self.code.store64(Reg::X16, Base::Gpr(ANCHOR), tlb::PIN);
                     self.runtime(RuntimeSymbol::Safepoint);
+                }
+                Cold::RegionMiss {
+                    label,
+                    aliases,
+                    reg,
+                    target_stored,
+                } => {
+                    self.code.bind(label);
+                    aliases.leave(&mut self.code);
+                    if !target_stored {
+                        self.indirect_target(reg, true);
+                        self.code
+                            .store64(Reg::X17, Base::Gpr(ANCHOR), tlb::REQUESTED_PC);
+                    }
+                    self.code.small(Reg::X17, 0);
+                    self.code
+                        .store32(Reg::X17, Base::Gpr(ANCHOR), tlb::CONTRACT);
+                    self.sample(RuntimeSymbol::RegionMissCounter, None);
+                    let offset = self.code.offset() as u32;
+                    self.runtime(RuntimeSymbol::Dispatch);
+                    self.exits.push(Exit {
+                        offset,
+                        target: ExitTarget::Indirect(reg),
+                        contract: EntryContract::canonical(None),
+                        polls: true,
+                        linkable: false,
+                    });
+                }
+                Cold::DirectExit {
+                    label,
+                    aliases,
+                    target,
+                } => {
+                    self.code.bind(label);
+                    aliases.leave(&mut self.code);
+                    self.pin = None;
+                    self.exit_direct(target);
                 }
                 Cold::RegionSafepoint { label, pc, aliases } => {
                     self.code.bind(label);
@@ -1032,6 +1116,15 @@ impl Compiler {
             self.code
                 .store32(Reg::X17, Base::Gpr(ANCHOR), tlb::CONTRACT);
         }
+        if deferred && self.tier == CodeTier::Profiling {
+            self.indirect_target(reg, true);
+            self.code
+                .store64(Reg::X17, Base::Gpr(ANCHOR), tlb::REQUESTED_PC);
+            self.code.small(Reg::X17, 0);
+            self.code
+                .store32(Reg::X17, Base::Gpr(ANCHOR), tlb::CONTRACT);
+            self.sample(RuntimeSymbol::ProfileCounter, None);
+        }
         let offset = self.code.offset() as u32;
         let slow = self.code.label();
         let page = if returning {
@@ -1041,6 +1134,10 @@ impl Compiler {
         };
         if link {
             self.enter_call(next_pc);
+            if self.tier == CodeTier::Profiling {
+                self.guest_constant(Reg::LR, next_pc.0);
+                self.sample(RuntimeSymbol::ProfileCounter, None);
+            }
             // 调用桩:guest LR 尚未写入,借 x30 保存目标完成查表。
             self.code
                 .load64(Reg::LR, Base::Gpr(ANCHOR), tlb::REQUESTED_PC);
@@ -1188,6 +1285,9 @@ impl Compiler {
                     self.aliases.leave(&mut self.code);
                     self.enter_call(next);
                     self.code.mov(Reg::LR, Reg::X17);
+                    if self.tier == CodeTier::Profiling {
+                        self.sample(RuntimeSymbol::ProfileCounter, Some(GuestPc(target)));
+                    }
                     self.exit_direct(GuestPc(target));
                 } else {
                     self.direct(GuestPc(target));

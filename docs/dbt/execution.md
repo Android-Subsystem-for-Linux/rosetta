@@ -33,6 +33,8 @@ sequenceDiagram
 
 guest 线程与原生线程解绑:同一个 context 下次可能被另一个 a64-exec 线程领取。GPR、Q 寄存器、NZCV、FPCR/FPSR、TLS 与逻辑 PC/SP/LR 在交接时完整写回,Sentry 看到的现场与上游 stub 一致。
 
+调用/动态出口的有限采样只在 executor 内完成：每线程 128 个槽、4 KiB，单候选最多 64 次；完成逻辑跳转后才进入私有冷边界重选区域，不重放此前指令，也不新增 Sentry 消息。区域发布后撤掉正常路径的临时采样。
+
 执行线程的私有状态在 `EngineTlb`(`a64shim/src/abi/engine.rs`):翻译代码里 x28 常驻其地址,前 4 KiB 内的字段用一条带立即数偏移的 `ldr/str` 就能访问。guest 自己的 x16、x17、x28 在块内被重命名到其他寄存器或私有保存槽,见 [块翻译](translation.md#引擎寄存器)。
 
 ## 代码缓存
