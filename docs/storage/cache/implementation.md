@@ -24,8 +24,8 @@
 | `a64shim/src/runtime/sys.rs` 及缓存存储实现 | 采用标准 Rust / 既有 rustix 文件 API；删除仅供缓存传输使用的 `cache_payload` sealed memfd；实际必要的原生操作留在 sys |
 | `a64shim/src/runtime/control.rs` | 删除 Ledger、CachesUpdated 和缓存专属连接访问；保留 Tgkill / FilesUpdated 与现有握手 |
 | `workers/.../ExecutorRole.kt` | 从 Context 传 dataDir；既有 Arguments 与出生记录不增加缓存身份 |
-| `workers/.../SupervisorCoordinator.kt` | 删除缓存分区的路径拼接、哈希及递归删除；容器删除继续管理 Worker 和文件元数据 |
-| `workers/.../parcel/SentryBootstrap.kt`、`SentryRole.kt`、`core/bind/roles_android_arm64.go` | 删除 cacheRoot 字段及透传；保留文件元数据所需 dbFile 等现有参数 |
+| `workers/.../SupervisorCoordinator.kt` | 删除缓存分区的路径拼接、哈希及递归删除；容器删除只管理 Worker/容器记录，不删除共享文件属性 |
+| `workers/.../SentryRole.kt`、`core/bind/roles_android_arm64.go` | 删除 cacheRoot 字段及透传；文件后端的路径参数统一见[文件系统目标](../filesystem/implementation.md) |
 | `core/pkg/hosted/host/host.go`、`core/pkg/roles/sentry/server_android_arm64.go` | 删除 Go 缓存的创建、关闭和 Sentry 生命周期耦合 |
 | `core/pkg/hosted/control/control.go` | 删除缓存服务导出、Feed 推送、同步后台和资源字段；D-Bus 控制仍用上游 godbus |
 | `core/pkg/cache/` | 整个删除，包括 Ledger、Feed、Server、SQLite 索引、文件管理及专属测试 |

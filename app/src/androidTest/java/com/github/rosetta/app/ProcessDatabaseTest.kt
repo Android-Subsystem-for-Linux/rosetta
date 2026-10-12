@@ -152,7 +152,7 @@ class ProcessDatabaseTest {
                 null,
                 SQLiteDatabase.OPEN_READONLY,
             ).use {
-                it.rawQuery("SELECT COUNT(*) FROM file_inodes", null).use { cursor ->
+                it.rawQuery("SELECT COUNT(*) FROM file_ownership", null).use { cursor ->
                     assertTrue(cursor.moveToFirst())
                     assertEquals(1, cursor.getInt(0))
                 }
@@ -175,9 +175,9 @@ class ProcessDatabaseTest {
             SQLiteDatabase.OPEN_READWRITE,
         ).use {
             it.execSQL(
-                "INSERT INTO file_inodes " +
-                    "(container_id,host_dev,host_ino,uid,gid,mode,metadata_ctime_ns,revision) " +
-                    "VALUES ('test',1,2,0,0,420,0,1)",
+                "INSERT INTO file_ownership " +
+                    "(host_dev,host_ino,uid,gid) " +
+                    "VALUES (1,2,42,43)",
             )
         }
     }

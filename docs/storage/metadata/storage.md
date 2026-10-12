@@ -1,51 +1,64 @@
-# 宿主文件元数据 · DB
+# 文件后端存储 · DB
 
-[文档目录](../../README.md)
+[文件系统架构](../filesystem/architecture.md) · [所有权](overview.md) · [生命周期](lifecycle.md)
 
-**同一个 rosetta.db，两个明确职责的表：file_inodes 保存每个宿主 inode 的虚拟基础属性和 ACL，file_xattrs 保存该 inode 的命名属性。**
-
-`file_inodes` 每个 inode 一行；`file_xattrs` 每个属性一行。两表共同组成完整的文件元数据，由一个 Store、同一事务与缓存管理。基础字段固定，命名属性数量和名称可变；拆表允许单独更新属性，避免重新编码整份属性集合。表数本身不证明性能优势。
+**同一个 rosetta.db；HostFS 的属性存储访问 DB。file_ownership 保存稀疏所有权，file_xattrs 保存已有 guest 属性，file_link_counts 保存共享 l2s 计数；作用域与生命周期分开。**
 
 ```mermaid
 flowchart TB
-    DB[("rosetta.db / WAL")] --> Management["管理表：Room"]
-    DB --> Meta["file_inodes：sentry"]
-    Meta --> Attr["file_xattrs：sentry<br/>外键到同一节点"]
-    S["每个容器的 Sentry<br/>树外 filemetadata.Store"] --> Meta
-    S --> Attr
+    Backend["HostFS 属性存储<br/>在文件操作所在进程内调用"] --> DB[("rosetta.db")]
+    DB --> Owner["file_ownership<br/>只有 UID/GID 覆盖"]
+    DB --> Attr["file_xattrs<br/>现有名称 / BLOB 值"]
+    DB --> Links["file_link_counts<br/>共享承载对象，一组一行"]
+    Keys["共同键：host_dev / host_ino"] --- Owner
+    Keys --- Attr
+    Root["共享 rootfs / 原 inode"] --- Links
 ```
 
-| file_inodes 字段 | 含义 |
-|---|---|
-| container_id, host_dev, host_ino | 联合主键；真实 FD 的 dev/ino，不是 guest VFS 对外 inode 号 |
-| uid, gid | 非空，虚拟初始域的 guest owner |
-| mode | 非空，guest 权限/特殊位；文件类型取真实 inode |
-| access_acl, default_acl | 可空，原 POSIX ACL 编码，ID 在虚拟初始域；空表示无虚拟 ACL |
-| metadata_ctime_ns | guest 元数据更新时间，与宿主 ctime 分开 |
-| revision | 同节点的提交序号，用于快照与并发变更；不是接口/格式版本号 |
+## file_ownership
 
-| file_xattrs 字段 | 含义 |
-|---|---|
-| container_id, host_dev, host_ino, name | 联合主键；前三项外键关联 file_inodes |
-| value | 非空 BLOB，guest 字节值；包括规范化后的 security.capability |
-| 删除 | 删除 row；无宿主 fallback，因此无需 removed/tombstone 字段 |
+| 字段 | SQLite 类型 | 职责 |
+|---|---|---|
+| host_dev / host_ino | INTEGER NOT NULL | 真实 inode 身份，不是 guest VFS 对外 inode 号 |
+| uid / gid | INTEGER NULL | 虚拟初始域的 owner 覆盖；NULL 表示使用该项默认投影 |
 
-ACL 不放进 file_xattrs；mode 等价 ACL 消失后仍保留 mode。新 inode 的初始元数据、继承 ACL 与必要属性先完整登记，再向 guest 发布成功。普通 xattr 的 CREATE/REPLACE、remove、List、size=0/ERANGE 都按同一事务与原错误规则。
+联合主键为 host_dev/host_ino；至少一项 owner 覆盖非 NULL。数值是有效 guest ID，不接受非法值；chown 的 -1 在调用边界表示不修改，不把它存为 UID。覆盖恢复默认后清除相应列，两列均默认则删行。
 
-```mermaid
-flowchart LR
-    Auth["原 VFS 校验 + 宿主管理范围"] --> Tx["短 DB 事务：节点与属性变更"]
-    Tx --> Commit["COMMIT / revision"]
-    Commit --> Cache["原子发布不可变快照"]
-    Cache --> Reply["返回成功"]
-```
+不保存 mode、access_acl、default_acl、metadata_ctime_ns 或 revision。导入普通 root-owned 视图不自动创建行；明确创建新 inode 时仍须清理同 ID 的旧记录。
 
-SQL 事务内不做真实文件 I/O、Binder 或等待。DB 不可用返回元数据错误，不能回退到宿主 xattr 或无 ACL 放行。读取缺少节点只在明确的导入/创建路径初始化，不把任意 DB 错误当作“没有记录”。
+## file_xattrs
 
-默认按容器分区；同容器同一真实 inode 的所有 hard link/挂载别名共享元数据，不以路径当主键。container_id 来自 Sentry 已有的权威启动记录，构建 Runtime 时传给树外 Store，不让 guest 自报；不新增注册 Binder。
+| 字段 | SQLite 类型 | 职责 |
+|---|---|---|
+| host_dev / host_ino | INTEGER NOT NULL | 同一个真实 inode |
+| name | TEXT NOT NULL | 现有 guest xattr 名称 |
+| value | BLOB NOT NULL | 现有字节值，包括规范化的 security.capability |
 
-Sentry 统一 store 为每个活 inode 提供有界缓存/负缓存，按 inode 串行变更，不加跨全部文件的大锁。本容器所有宿主挂载共享同一 inode 权限快照；普通读写/mmap 不读 SQL，不做重复解析或属性复制。首次节点加载、显式元数据访问/变更属于冷路径。
+联合主键为 host_dev/host_ino/name。保留现有 Get/Set/List/Remove、CREATE/REPLACE、size=0/ERANGE 和完整值长度能力，不改为宿主 user.*。
 
-表定义在共享 schema 资源 `schema/shared.sql`,Room 与 Sentry 执行同一文件；Sentry 不读写进程管理领域。扩展关闭后按同一 container_id 重开，可从 DB 恢复 rootfs/bind 的宿主文件元数据；这描述 Store 持久化，不增加 stopped 容器的 start 接口。容器状态按[进程生命周期](../../workers/lifecycle.md)处理；完整删除时，在角色全部死亡后清理容器分区，同名新建使用空分区。独立 tmpfs 的内存节点不入这两张表；没有根上层副本需要关联下层 inode。
+**file_xattrs 不外键依赖所有权行。** 默认所有权的文件也可以有 xattr，不能为满足外键凭空插一行所有权。unlink 不据名字消失提前删除两表；确认新 inode 创建时统一重置同 ID 的旧记录，见[生命周期](lifecycle.md)。不新增通用 inode 主表。
 
-首次安装与部署都卸载重装空数据；没有格式编号、双写或兼容模式。inode 生命周期按 Samba/fakeroot 等级，不另加通用 generation/btime 框架；外部绕行变更的已接受边界见 [生命周期](lifecycle.md)。
+## file_link_counts
+
+**每个承载对象一行；计数属于共享 rootfs，不属于某个容器。**
+
+| 字段 | SQLite 类型 | 职责 |
+|---|---|---|
+| object_id | TEXT PRIMARY KEY | 随机唯一标识，也是固定承载文件名 |
+| root_key | TEXT NOT NULL | 承载目录所属宿主根；与 object_id 拼出固定路径，不另建根注册表 |
+| host_dev / host_ino | INTEGER NOT NULL，联合唯一 | 原 inode 身份；多个挂载/真实 FD 找到同一对象，不重复转换 |
+| link_count | INTEGER NOT NULL，正常有效行大于 0 | 模拟名字数量，不含内部承载目录项、真实硬链接或 FD |
+
+不含 container_id、每个名字的路径、软链接 inode、阶段、revision 或操作日志；不外键依赖 file_ownership/file_xattrs。最后模拟名字删除时移除内部目录项和计数行；真实 inode 若还有其他硬链接，属性生命周期继续按真实引用处理。
+
+计数归零直接删除该行，不保存零计数的待回收状态。只在名称操作时维护对象行，不增加单独的计数服务或后台回收任务。
+
+stat 可结合原始 nlink 与这行计数呈现 guest nlink。原生数据读写不查询计数。容器删除的既有清理不得删除该表的共享对象；文件后端只在相应名称操作中维护它。
+
+## 单一 schema 与缓存
+
+三表只在 `core/assets/files/schema/shared.sql` 定义。Room 与 Go 仍执行同一 Resources 资源；沿用已有引擎与 WAL/NORMAL，不引入新 DB、Room 实体、逐名字账本或恢复日志。
+
+SQL、FD 身份与文件属性组合都在 HostFS 内。短事务不做文件 I/O 或 RPC，数据库错误不触发宿主 chown/xattr 的隐式 fallback。宿主挂载采用上游 shared 模式；元数据访问从共享 DB 读取，不把进程内 owner/xattr 副本当永久权威。普通读取/mmap 不查属性 DB；写入的必要权限清除读取共享状态，不为空值发起写事务，见[共享属性](concurrency.md)。
+
+三张表均无 container_id。容器删除不清除共享属性或承载文件；删除原 inode 的语义见[生命周期](lifecycle.md)。不增加 rootfs 删除通知或 l2s 清理服务。卸载重装空库，不迁移旧表或旧属性。

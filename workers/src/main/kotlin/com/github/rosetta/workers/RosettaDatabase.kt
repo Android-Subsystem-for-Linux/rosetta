@@ -351,17 +351,6 @@ abstract class RosettaDatabase : RoomDatabase() {
         connection.withTransaction(SQLiteTransactionType.IMMEDIATE) { action() }
     }
 
-    suspend fun removeNativePartitions(containerId: String) = useWriterConnection { connection ->
-        connection.withTransaction(SQLiteTransactionType.IMMEDIATE) {
-            for (table in listOf("file_xattrs", "file_inodes")) {
-                usePrepared("DELETE FROM $table WHERE container_id=?") {
-                    it.bindText(1, containerId)
-                    it.step()
-                }
-            }
-        }
-    }
-
     companion object {
         fun open(context: Context): RosettaDatabase = Room.databaseBuilder(
             context.applicationContext,

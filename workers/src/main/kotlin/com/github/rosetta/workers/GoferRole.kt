@@ -87,7 +87,7 @@ class GoferRole(arguments: Arguments, environment: WorkerEnvironment) :
             runCatching {
                 check(!closing.get()) { "Gofer is stopping" }
                 Seq.setContext(applicationContext)
-                val runtime = Bind.goferBoot()
+                val runtime = Bind.goferBoot(applicationContext.dataDir.absolutePath)
                 created = runtime
                 check(!closing.get()) { "Gofer stopped during initialization" }
                 ready.complete(runtime)

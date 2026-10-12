@@ -14,8 +14,9 @@ class SharedSchemaTest {
         }
         assertEquals(
             listOf(
-                "file_inodes",
+                "file_ownership",
                 "file_xattrs",
+                "file_link_counts",
             ),
             names,
         )

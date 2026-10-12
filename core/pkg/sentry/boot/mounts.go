@@ -21,6 +21,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
+	"gvisor.dev/gvisor/runsc/config"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
 )
@@ -32,7 +33,17 @@ type GoferMount struct {
 	IsFile bool
 }
 
-func goferData(fd int) string { return fmt.Sprintf("trans=fd,rfdno=%d,wfdno=%d", fd, fd) }
+func (r *Runtime) goferData(fd int) (string, error) {
+	var fifo config.HostFifo
+	if err := fifo.Set(r.Spec.Annotations["dev.gvisor.flag.host-fifo"]); err != nil {
+		return "", err
+	}
+	data := fmt.Sprintf("trans=fd,rfdno=%d,wfdno=%d,directfs,cache=remote_revalidating", fd, fd)
+	if !fifo.AllowOpen() {
+		data += ",disable_fifo_open"
+	}
+	return data, nil
+}
 
 func readOnly(options []string) bool {
 	value := false
@@ -134,9 +145,13 @@ func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *G
 			return fmt.Errorf("boot: bind 挂载缺源路径")
 		}
 		name = gofer.Name
+		data, err := r.goferData(source.FD)
+		if err != nil {
+			return err
+		}
 		options.GetFilesystemOptions = vfs.GetFilesystemOptions{
-			InternalMount: true, Data: goferData(source.FD),
-			InternalData: gofer.InternalFilesystemOptions{GuestMetadata: r.metadata},
+			InternalMount: true, Data: data,
+			InternalData: gofer.InternalFilesystemOptions{HostFilesystem: r.hostFS, HostReadonly: readOnly(mount.Options)},
 		}
 	} else {
 		var err error

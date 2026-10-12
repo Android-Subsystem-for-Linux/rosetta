@@ -1,80 +1,38 @@
-# 宿主 inode 生命周期
+# 文件虚拟属性 · inode 生命周期
 
-[文档目录](../../README.md)
+[文件系统架构](../filesystem/architecture.md) · [表结构](storage.md) · [l2s 生命周期](../hardlinks/lifecycle.md)
 
-**Sentry 扩展随真实宿主 inode 与容器视图管理 DB 节点；tmpfs 继续使用原 inode 生命周期，不导入 DB。**
+**HostFS 按真实 inode 管理共享属性，容器不是属性的所有者。tmpfs 不导入 DB，真实 mode 不存 DB。**
 
 ```mermaid
 flowchart LR
-    Bind["Sentry 导入原宿主 inode"] --> Live["本地 DB row / 共享快照"]
-    Live --> Alias["全部 hard link / 挂载别名"]
-    Live --> Unlink["原 Gofer 成功删除最后 link"]
-    Unlink --> Retire["Sentry 退役 DB row"]
-    Retire --> Open["旧 FD / inode 引用保留内存状态"]
-    Open --> Close["最后引用释放"]
+    Native["真实 inode"] --> View["默认 owner 投影<br/>必要覆盖 / 已有 xattr"]
+    View --> Alias["跨容器 / hardlink / bind 别名共享"]
+    Alias --> Last["确认最后名字删除"]
+    Last --> FD["保留原 inode 的 DB 属性<br/>不能据名字消失提前清除"]
+    FD --> Close["原 FD / mmap 按内核引用生存"]
+    Close --> Retire["原 inode 不再可访问<br/>记录不再代表一个活文件"]
+    Retire --> Reuse["确认同 ID 的新 inode 创建时<br/>先重置旧记录，再发布新文件"]
 ```
 
 | 事件 | 规则 |
 |---|---|
-| 确认实际新建 | 重置该 dev/ino 可能残留的旧记录；不能把 O_CREAT 打开已有文件当作新建 |
-| 导入已有文件 | Sentry 从原 FD 相关消息的真实 dev/ino 初始化一次；xattr/ACL 为空，不继承宿主属性 |
-| 新建文件/目录 | Sentry 计算 guest 属性，原消息完成宿主创建，再在本地登记；DB 失败清理新节点与 FD（目录使用正确的删除 flags） |
-| hard link / rename | 同 inode 同记录；不能按路径复制或丢弃元数据 |
-| rename 覆盖 / 最后 unlink | 仅清被退役节点；有其他 link 时仍保留；已打开的旧 inode 保留快照 |
-| 扩展关闭/按同一 container_id 重开 | 宿主文件记录从 DB 恢复；tmpfs 内容与元数据随 Kernel 释放；容器 stopped 状态按[进程生命周期](../../workers/lifecycle.md)处理 |
-| 删除容器 | Sentry/Gofer/executor 全部死亡后清 file_inodes/file_xattrs 分区；同名新容器使用新 ID |
-| Supervisor 更替 | 认养原 sentry/gofer，不能重新导入或覆盖活视图 |
-| rootfs 与 bind | 原宿主文件/原 inode 直接操作；guest 元数据持久化于 DB，不创建上层副本 |
+| 导入已有文件 | 按真实 dev/ino 读必要覆盖；不初始化整行 mode/ACL |
+| 确认实际创建 | 重置该 ID 旧属性；记录非默认 guest owner；O_CREAT 打开已有文件不算新建 |
+| hardlink / l2s 转换 | 复用原 inode；内部软链接和承载名字不各建元数据行 |
+| rename 名字 / 父目录 | 真实 inode 身份不变，不搬移 DB 路径清单 |
+| 最后 unlink / rename 覆盖 | 名字消失不等于 inode 已销毁；不能仅凭 nlink=0 就证明其他进程没有 FD 或属性引用 |
+| 容器退出或进程结束 | 原 FD 按内核引用关闭；不删除其他容器仍使用的共享属性、宿主文件或 l2s |
+| 删除容器 | 只删除容器管理记录；不按容器清理 file_ownership/file_xattrs/file_link_counts、l2s 或缓存 |
 
-```mermaid
-flowchart TB
-    VFS["guest VFS"] --> Host["rootfs / bind：原宿主 inode"]
-    Host --> DB["DB 元数据：同容器恢复 / 退役清理"]
-    VFS --> Mem["明确的独立 tmpfs 挂载"]
-    Mem --> Death["内存文件与元数据随内核消亡"]
-```
+创建、名称操作与元数据登记在同一个文件后端协调；DB 事务不包文件 I/O。确认实际新建 inode 时重置该 ID 的旧关联，内部模拟软链接不当作新的 guest inode。普通失败做局部收尾，实际文件操作与 DB 没有跨系统原子事务。
 
-```mermaid
-sequenceDiagram
-    participant V as Sentry VFS / 扩展
-    participant G as 原 Gofer
-    participant D as 本地 DB
-    V->>V: 共享父节点协调创建 / 同容器别名导入
-    V->>G: 原 create/mkdir 消息，真实身份/基础 mode
-    G-->>V: 原 ControlFD / 真实 stat / 可用数据 FD
-    V->>D: 短事务登记 guest owner/mode/继承 ACL
-    D-->>V: COMMIT 或错误
-    V->>V: 发布完整快照，或清理创建结果
-```
+已打开对象继续用同一 dev/ino 访问 DB，不退回某个容器的私有 snapshot。没有容器或进程存活时，只要文件还有名字，原属性仍然有效；重新启动任意容器后继续读取同一行。
 
-创建登记期间不能让同容器挂载别名把半成品当作已有文件导入。共享父节点的协调属于低频创建/导入路径；SQL 事务不包住 Gofer RPC。具体锁顺序、目录回滚、FD 所有权与失败结果以钩子实现为准。
+不建立跨进程打开引用账本，因而不承诺精确判断最后一个 FD 关闭的时刻。名称删除不立即清所有权/xattr；确认新 inode 创建时重置该 ID 的旧记录。代价是已销毁 inode 的残留行可能保留到 ID 再次使用，数据库行数不严格等于活 inode 数量；不另加扫描、标记或恢复系统来隐藏这个边界。
 
-数据操作不能靠 DB 虚拟成功：真实 create/rename/unlink 失败时保留原错误与已有记录，创建半成品需清理。实际 I/O 与 SQLite 无跨系统事务；恢复检查缺节点/孤立记录，并报告无法完成的清理。
+普通读取和映射不查询属性 DB。写入时必要的 capability 清除以共享 DB 为权威，不采用进程内负缓存，见[共享属性约束](concurrency.md)。
 
-inode 生命周期正确性对标 Samba/fakeroot：确认实际新建时重置旧记录，最后链接删除/目录删除/rename覆盖成功时清理；hardlink 共享，打开的已退役 inode 保留内存状态。宿主绕过 Gofer 删除重建（包括停止期间替换与 inode 号复用）保留同类限制，不承诺完整识别或自动纠正。不新增 generation/btime 框架、宿主标记、通知、轮询或逐 I/O 查询，不采用 Pseudo 式 abort。
+宿主绕过 HostFS 删除/重建时，保留同类 inode 复用限制；不增加 generation/btime、全树扫描、轮询、内核通知或 abort。两个受管容器通过 HostFS 操作同一文件属于正常共享访问，不能归入宿主绕行的例外。
 
-默认虚拟视图按容器隔离，真实宿主权限始终作为实际操作上限。外部宿主权限变化不保证撤销已经打开的 FD；这是原 FD 语义，不做逐数据访问轮询。
-
-所有宿主文件遇权限限制直接返回，不因 guest 虚拟 chmod 或写入失败建立磁盘/tmpfs 副本。根文件系统直接由 Gofer 提供，独立 tmpfs 不承担宿主文件的修改副本。宿主文件真实数据变更可以跨容器内核退出保留；如果需要数据隔离，使用明确独立的 rootfs 目录或文件源，不自动复制。
-
-## 设计依据
-
-| 实现 | 关联与清理 | 对外部删除重建的边界 |
-|---|---|---|
-| Samba xattr_tdb | 默认 file ID 为 dev/ino；TDB key 只编码这两项。O_CREAT\|O_EXCL 成功与 mkdir 成功后清该 ID 的旧属性；目录删除或最后 link 删除成功后清记录 | getter Fstat 后直接按 key 查库，没有 generation/btime 的通用验证；两边都绕过 Samba 的删除/创建不会触发这些钩子，这是源码推导的限制 |
-| Samba acl_tdb | NT ACL 存独立 DB，16字节 dev/ino key；有 unlink 清理。共同 ACL 读取路径可比对实际 ACL 的哈希，部分配置不做比对 | ACL hash 用于实际 ACL 一致性，不是 inode 代际唯一标识；不能将它视为所有复用都被识别 |
-| Samba acl_xattr | security.NTACL 直接附在真实 inode 上 | 删除 inode 时属性随 inode 消亡，新 inode 不会仅因编号复用拿到旧属性；这依赖真实宿主 xattr，不符合本项目不写宿主属性的目标 |
-| 原版 PRoot fake_id0 | stat 将当前宿主用户对应成伪 UID/GID；不提供本项目这种完整持久 DB 元数据 | 没有相同的独立 DB 旧 row 问题，不能据此认为它解决了 DB inode 复用 |
-| Termux PRoot 的 USERLAND 分支 | 路径旁 .proot-meta-file.<文件名> 保存 mode/uid/gid；观察到 rename/unlink 时处理旁文件 | 外部删除原文件若留下旁文件，同路径的新文件仍可能读到旧记录；路径并不自动解决对应关系。此功能有 USERLAND 编译条件，不等同默认 PRoot |
-| fakeroot 1.37.1.1 | faked 按 dev/ino 查模拟属性；libfakeroot 拦截 unlink/rmdir/rename 并通知 faked，最后 link 删除时移除记录 | 当前源码注释直接说明：删除未被捕获时，新文件复用 inode 就会读到旧 owner |
-| Yocto Pseudo | DB 模拟文件属性，并记录路径；对检测到的 path mismatch 采用 abort | 官方记载环境外删除导致 inode 复用和旧 mode 污染；不是无条件完美检测，未声称同路径重建也必能发现 |
-
-源码固定点：
-
-- [Samba xattr_tdb 创建与删除钩子](https://github.com/samba-team/samba/blob/1d2ffe9968913612afa8338f99a0b4accd5a4bcb/source3/modules/vfs_xattr_tdb.c)、[TDB dev/ino key](https://github.com/samba-team/samba/blob/1d2ffe9968913612afa8338f99a0b4accd5a4bcb/source3/lib/xattr_tdb.c)、[默认 file ID](https://github.com/samba-team/samba/blob/1d2ffe9968913612afa8338f99a0b4accd5a4bcb/source3/modules/vfs_default.c)。
-- [Samba ACL TDB](https://github.com/samba-team/samba/blob/1d2ffe9968913612afa8338f99a0b4accd5a4bcb/source3/modules/vfs_acl_tdb.c)、[ACL 核验路径](https://github.com/samba-team/samba/blob/1d2ffe9968913612afa8338f99a0b4accd5a4bcb/source3/modules/vfs_acl_common.c)、[原生 xattr 后端](https://www.samba.org/samba/docs/current/man-html/vfs_acl_xattr.8.html)。
-- [PRoot 上游 fake_id0](https://github.com/proot-me/proot/blob/25dc6a3134891f98a79f57ce1c2c1b23ff15cad1/src/extension/fake_id0/fake_id0.c)、[Termux 路径旁文件](https://github.com/termux/proot/blob/a179d3e8a4e045aaa1fb8cc3284f23509d96d353/src/extension/fake_id0/helper_functions.c)、[unlink](https://github.com/termux/proot/blob/a179d3e8a4e045aaa1fb8cc3284f23509d96d353/src/extension/fake_id0/unlink.c)。
-- [fakeroot 1.37.1.1 删除通知源码](https://sources.debian.org/src/fakeroot/1.37.1.1-1/libfakeroot.c/)，实际读取 Debian 原始 tarball，固定版本与 SHA256 在调研产物中。
-- [Pseudo 官方说明](https://wiki.yoctoproject.org/wiki/Pseudo_Abort)，官方源码站返回403，本项依据官方文档而非宣称已运行源码验证。
-
-固定源码身份与校验信息保存在维护者的调研记录里，不进入产品依赖。
+不存在持久操作日志或崩溃后自动恢复。真实写入失败不创建磁盘/tmpfs 副本；独立 guest tmpfs 与资源挂载仍随 Kernel 回收。

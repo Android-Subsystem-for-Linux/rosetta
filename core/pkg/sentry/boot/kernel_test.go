@@ -159,7 +159,7 @@ func (p bootProbePlatform) stageGoferRoot(t *testing.T, readonly bool, verify fu
 		t.Fatal(err)
 	}
 	server := lisafs.NewServer()
-	config := &fsgofer.Config{RUID: os.Getuid(), EUID: os.Geteuid(), RGID: os.Getgid(), EGID: os.Getegid()}
+	config := &fsgofer.Config{DonateMountPointFD: true, RUID: os.Getuid(), EUID: os.Geteuid(), RGID: os.Getgid(), EGID: os.Getegid()}
 	connection, err := server.CreateConnection(serverSocket, root, fsgofer.ConnectionOpts(readonly), fsgofer.NewConnectionImpl(config))
 	if err != nil {
 		t.Fatal(err)

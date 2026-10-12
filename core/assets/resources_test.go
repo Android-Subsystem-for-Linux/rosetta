@@ -33,7 +33,7 @@ func TestResourceStreamsAndOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) == 0 || !bytes.Contains(all, []byte("file_inodes")) {
+	if len(all) == 0 || !bytes.Contains(all, []byte("file_ownership")) {
 		t.Fatal("shared schema resource missing")
 	}
 	original := all[0]

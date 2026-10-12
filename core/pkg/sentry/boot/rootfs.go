@@ -15,6 +15,10 @@ import (
 func (r *Runtime) newRootMountNamespace(rootFD int) (*vfs.MountNamespace, error) {
 	ctx := r.Kernel.SupervisorContext()
 	fs := r.Kernel.VFS()
+	data, err := r.goferData(rootFD)
+	if err != nil {
+		return nil, err
+	}
 	// As in runsc, the immutable namespace root only anchors the actual root
 	// mount. Connecting the Gofer root accounts for it in the mount limit.
 	mns, err := fs.NewMountNamespace(ctx, r.SetupCreds, "rootfs", tmpfs.Name,
@@ -30,8 +34,8 @@ func (r *Runtime) newRootMountNamespace(rootFD int) (*vfs.MountNamespace, error)
 			// VFS writability allows upstream synthetic mountpoint fallback.
 			ReadOnly: false,
 			GetFilesystemOptions: vfs.GetFilesystemOptions{
-				InternalMount: true, Data: goferData(rootFD),
-				InternalData: gofer.InternalFilesystemOptions{GuestMetadata: r.metadata},
+				InternalMount: true, Data: data,
+				InternalData: gofer.InternalFilesystemOptions{HostFilesystem: r.hostFS, HostReadonly: r.Spec.Root.Readonly},
 			},
 		})
 	if err != nil {

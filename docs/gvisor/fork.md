@@ -25,7 +25,9 @@
 | `mm: only advertise [vsyscall] in maps and smaps on amd64` | arm64 不输出 `[vsyscall]` | 与 Linux 行为对齐 |
 | `loader: add a kernel-scoped binary format handler` | Kernel 级的二进制格式处理器接缝 | 具体的 binfmt 实现在树外 |
 | `procfs: add the /proc/sys/fs/binfmt_misc mountpoint` | 挂载点 | 同上 |
-| `gofer: add an optional guest metadata provider` | 可选的 guest 文件元数据提供者接口与钩子;扩展缺席时走原逻辑 | 具体实现在树外,见 [元数据扩展](../storage/metadata/extension.md) |
+| `gofer: add an optional host filesystem backend`（目标主题） | directfs 文件操作的可选后端接缝、必要 guest 属性策略；缺席时原逻辑 | DB/l2s/DAC 具体实现在树外，见[文件后端](../storage/filesystem/backend.md) |
+
+文件系统补丁按[统一清理清单](../storage/filesystem/implementation.md#gvisor-commit-主题)维护为一个主题；撤销/收窄旧变更时重做原提交，不追加 revert 或反向补丁。其余六个主题保持独立，不因文件系统重构改写。
 
 LISAFS 的消息、布局、编解码与协商保持上游不变。systrap 平台不在这个分支里修改,它的副本在主仓 `core/`,见 [systrap 副本](systrap.md)。
 
@@ -47,6 +49,6 @@ LISAFS 的消息、布局、编解码与协商保持上游不变。systrap 平�
 ## 规则
 
 - 新补丁先确认无法在树外实现。能用接口、钩子或树外包解决的,不改树内代码。
-- 一个提交一个主题,提交说明用英文、遵循上游风格。
+- 一个提交一个主题,提交说明用英文、遵循上游风格。撤销或收窄已有补丁时重做该主题提交，不追加反向补丁；不自动推送改写后的历史。
 - 不在补丁里顺带格式化或重构上游代码。
 - 不修改 systrap 与 LISAFS 的协议。

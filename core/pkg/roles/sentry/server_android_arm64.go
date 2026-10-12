@@ -15,8 +15,8 @@ import (
 	"github.com/LukeXeon/rosetta/core/assets"
 	hostedhost "github.com/LukeXeon/rosetta/core/pkg/hosted/host"
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/proxy"
+	"github.com/LukeXeon/rosetta/core/pkg/hostfs"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/boot"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/filemetadata"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
@@ -36,7 +36,7 @@ type Sentry struct {
 	mu           sync.Mutex
 	runtime      *boot.Runtime
 	resources    assets.Resources
-	metadata     *filemetadata.Store
+	hostFS       *hostfs.Filesystem
 	status       hostedpb.ContainerStatus
 	exitCode     int32
 	done         chan struct{}
@@ -92,8 +92,8 @@ func sources(spec *specs.Spec) ([]*hostedpb.MountSource, error) {
 // Boot 是 attach 握手的首启语义:按 fixed OCI spec 准备平台与
 // 文件源,容器进入 created;真正的内核引导(boot.New/Stage/Start)在
 // Start 交付 stdio 时发生。
-func Boot(containerID, dbFile, specJSON string, session proxy.SentryHostProxy) (*Sentry, error) {
-	if containerID == "" || !filepath.IsAbs(dbFile) || specJSON == "" || session == nil {
+func Boot(containerID, dataDir, specJSON string, session proxy.SentryHostProxy) (*Sentry, error) {
+	if containerID == "" || !filepath.IsAbs(dataDir) || specJSON == "" || session == nil {
 		return nil, fmt.Errorf("sentry: 角色参数不完整")
 	}
 	var spec specs.Spec
@@ -109,7 +109,7 @@ func Boot(containerID, dbFile, specJSON string, session proxy.SentryHostProxy) (
 	if err != nil {
 		return nil, err
 	}
-	metadata, err := filemetadata.Open(dbFile, containerID, resources)
+	hostFS, err := hostfs.Open(dataDir, resources)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +117,7 @@ func Boot(containerID, dbFile, specJSON string, session proxy.SentryHostProxy) (
 	cpuid.Initialize()
 	return &Sentry{
 		containerID: containerID,
-		session:     session, spec: spec, sources: srcs, host: host, resources: resources, metadata: metadata,
+		session:     session, spec: spec, sources: srcs, host: host, resources: resources, hostFS: hostFS,
 		status: hostedpb.ContainerStatus_CONTAINER_CREATED, done: make(chan struct{}),
 	}, nil
 }
@@ -192,7 +192,7 @@ func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
 	if err != nil {
 		return err
 	}
-	runtime, err := boot.New(hosted, &s.spec, 0, memory, s.resources, s.metadata)
+	runtime, err := boot.New(hosted, &s.spec, 0, memory, s.resources, s.hostFS)
 	if err != nil {
 		return err
 	}
@@ -462,8 +462,8 @@ func (s *Sentry) Stop() {
 	if hosted != nil {
 		hosted.FinishHostedShutdown()
 	}
-	if s.metadata != nil {
-		_ = s.metadata.Close()
+	if s.hostFS != nil {
+		_ = s.hostFS.Close()
 	}
 	s.doneOnce.Do(func() { close(s.done) })
 }

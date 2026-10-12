@@ -37,7 +37,7 @@
 | 映射 FD | 同数字 RO→RW、同 inode 不同权限、DBT 别名、失败的 mmap、`MAP_FIXED` 与部分 unmap、闲置淘汰后重新交付 |
 | DBT / systrap | 完整 GPR/Q/NZCV/FPCR/TLS 与故障 PC;ART/Go/信号共存;独占语义、W^X、I-cache、自修改代码、迁移、中断与回收;共享 ABI 与映射顺序保持上游 |
 | 宿主兼容 | statx/membarrier/零 flags I/O 回退在 API 26 与 36 的实际路径;TTY 保留真实错误 |
-| 文件元数据 | 扩展缺席时与上游一致(不查 DB、没有新增 RPC);宿主真实属性前后不变;chmod/chown、ACL mask 与继承、xattr size/flags、capability;mode 000 创建、登记失败回滚、混合 SetStat 部分成功;hardlink 与多挂载别名、rename 覆盖、最后 unlink 与打开的 FD;冷导入、热权限检查与普通 I/O 的 SQL/RPC 次数;扩展出错不写宿主 |
+| 宿主文件系统 | [统一验收范围](../storage/filesystem/implementation.md#验证)：directfs/同源后端与原默认路径；稀疏所有权、真实 chmod、PRoot DAC、宿主 ACL 联动与 guest ACL 收窄；现有 xattr/capability；l2s、共享根与原 FD/mmap；真实宿主 bind 定点验证；普通数据 I/O 无新增 SQL，记录 RPC/SQL/FD 与真机性能 |
 | 资源 | APK assets API 与同源 embed 分别验证;assets 原树只读挂在 `/sys/kernel/x64loader`,没有宿主副本 |
 
 独立的原生测试不能代替真实的 AMS/OCI 链路。
@@ -53,3 +53,7 @@
 ## 限制
 
 不做 72 小时稳定性验证。未支持的页大小、x64 工作量和 TTY 降级不在验收范围内,遇到时如实报告。
+
+宿主属性定点测试显式配置操作所需的 guest capabilities；UID 0 不等于已经拥有 CAP_CHOWN。测试夹具授予必要能力，不借验证修改产品默认权限。
+
+HostFS 原生 socket 测试在 App UID 的 run-as 调试环境及 App 数据目录执行；shell_data_file 的 SELinux 策略可能拒绝创建 sock_file，不能据此判断产品能力。原生调试域验证不替代真实 Worker/App 域测试；宿主 UDS 还须经原版 ELF 与 App 夹具验证。

@@ -3,6 +3,7 @@ package com.github.rosetta.app
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.ParcelFileDescriptor
+import android.system.Os
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.workers.ExecutorRole
 import com.github.rosetta.workers.IContainer
@@ -181,6 +182,51 @@ class ExecutorPressureTest {
         files
     }
 
+    @Test fun hostOwnershipIsSharedAndSurvivesContainerDeletion() = runBlocking(Dispatchers.IO) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "shared-inode-${UUID.randomUUID()}"
+        val file = File(app.filesDir, "upstream-rootfs-arm64/$name").apply { writeText("original") }
+        val original = Os.stat(file.absolutePath)
+        val ready = File(file.parentFile, "$name.ready")
+        val fixture = Fixture(this)
+        try {
+            val second = fixture.start()
+            val first = fixture.start(
+                command = listOf(
+                    "/bin/busybox",
+                    "sh",
+                    "-c",
+                    "/bin/busybox chown 42:43 /$name && " +
+                        "/bin/busybox touch /$name.ready && exec /bin/busybox sleep 300",
+                ),
+                capabilities = listOf("CAP_CHOWN"),
+            )
+            withTimeout(TEST_TIMEOUT) {
+                while (!ready.isFile) delay(POLL_INTERVAL)
+            }
+            val check = arrayOf(
+                "/bin/busybox",
+                "sh",
+                "-c",
+                "test \"\$(/bin/busybox stat -c '%u:%g' /$name)\" = 42:43",
+            )
+            fixture.exec(second, check)
+            fixture.delete(first)
+            fixture.delete(second)
+            assertTrue(fixture.coordinator.listWorkers().isEmpty())
+            val later = fixture.start()
+            fixture.exec(later, check)
+            val current = Os.stat(file.absolutePath)
+            assertEquals(original.st_ino, current.st_ino)
+            assertEquals(original.st_uid, current.st_uid)
+            assertEquals(original.st_gid, current.st_gid)
+        } finally {
+            fixture.close()
+            ready.delete()
+            file.delete()
+        }
+    }
+
     private class Fixture(scope: CoroutineScope) {
         private val app = InstrumentationRegistry.getInstrumentation().targetContext
         val codeCache = File(app.codeCacheDir, "a64shim")
@@ -198,6 +244,7 @@ class ExecutorPressureTest {
         suspend fun start(
             run: Boolean = true,
             command: List<String> = listOf("/bin/busybox", "sleep", "300"),
+            capabilities: List<String> = emptyList(),
         ): IContainer {
             val root = File(app.filesDir, "upstream-rootfs-arm64")
             check(File(root, "bin/busybox").isFile) { "Prepare the upstream ARM64 rootfs first" }
@@ -205,6 +252,13 @@ class ExecutorPressureTest {
                 .put("args", JSONArray(command))
                 .put("env", JSONArray(listOf("TEST_TMPDIR=/tmp")))
                 .put("cwd", "/")
+            if (capabilities.isNotEmpty()) {
+                val sets = JSONObject()
+                for (set in listOf("bounding", "effective", "permitted")) {
+                    sets.put(set, JSONArray(capabilities))
+                }
+                process.put("capabilities", sets)
+            }
             val mounts = JSONArray()
             for ((path, type) in listOf(
                 "/proc" to "proc",
@@ -260,11 +314,14 @@ class ExecutorPressureTest {
             }
         }
 
-        suspend fun exec(container: IContainer) {
+        suspend fun exec(
+            container: IContainer,
+            argv: Array<String> = arrayOf("/bin/busybox", "true"),
+        ) {
             val session = call {
                 ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_WRITE)
                     .use { fd ->
-                        container.exec(arrayOf("/bin/busybox", "true"), arrayOf(fd, fd, fd))
+                        container.exec(argv, arrayOf(fd, fd, fd))
                     }
             }
             awaitExit(session)

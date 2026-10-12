@@ -23,13 +23,12 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    Guest["guest UID/GID"] --> DAC["原 VFS 权限算法<br/>Sentry 虚拟元数据快照"]
-    DAC --> Project["扩展存在：既有 HostOwner()<br/>得到真实 App UID/GID"]
-    Project --> LISA["原 LISAFS ConnectWithCreds<br/>消息与字段布局不变"]
-    LISA --> Gofer["Gofer 按真实 App 身份 connect<br/>保留真实宿主 errno"]
+    Guest["guest UID/GID"] --> DAC["原 VFS 权限算法<br/>文件后端提供的属性"]
+    DAC --> LISA["directfs 保留的 LISAFS socket 路径<br/>消息与字段布局不变"]
+    LISA --> Gofer["Gofer HostFS 按真实 App 身份 connect<br/>保留真实宿主 errno"]
 ```
 
-`dentry.connect` 与创建文件、bind socket 等路径使用同一身份规则：扩展存在时，发送既有 `GuestMetadataProvider.HostOwner()`；扩展缺席时保留上游凭据。guest DAC 在 Sentry 判断，Gofer 不切换成虚拟 guest UID/GID，不访问元数据 DB。既有创建/删除/hardlink 生命周期不变。
+文件系统[目标方案](../storage/filesystem/architecture.md)中，guest DAC 仍在 Sentry 判断；directfs 保留的 socket RPC 由同源 HostFS 使用真实 App 身份执行。guest UID/GID 用于虚拟属性，不传给真实宿主身份切换。具体后端接缝与生命周期统一见文件系统文档，不能仅打开 directfs 绕过适配。
 
 ## 虚拟 cgroup v1
 
@@ -82,7 +81,7 @@ PTY 经原 FD 导入路径进入 guest，不经过 CLI 文本流或 gRPC stdin �
 | core/pkg/sentry/boot/filesystems.go、mounts.go、container.go、kernel.go | cgroup v1 内部登记、guest 挂载、Stage/Start/Exec 成员关系与现有资源配置 |
 | core/pkg/sentry/boot/network.go、kernel.go | 额外虚拟网卡配置、初始 namespace 与新建 namespace 的区别 |
 | core/pkg/roles/sentry/server_android_arm64.go、pkg/sentry/platform/systrap/stubhost_arm64.go | 允许既有自适应快速路径，hosted DBT使用200µs有界等待；[调度契约](../gvisor/systrap.md) |
-| third_party/gvisor/pkg/sentry/fsimpl/gofer/inode_impl.go | connect 复用已有可选 HostOwner 钩子；nil 原逻辑 |
+| core/pkg/hostfs | 保留的原 LISAFS socket 服务使用 App 身份；guest 授权仍由原 VFS 判断 |
 | workers/.../SupervisorCoordinator.kt | start/exec 转发结束后归还本层 stdio FD 副本，所有版本共用 |
 | 对应现有 Go / Android 定点测试 | 根计数、controller/成员、虚拟 NIC 和真实 PTY FD |
 

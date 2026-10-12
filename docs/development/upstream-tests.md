@@ -50,7 +50,7 @@ stdout/stderr 分开保存，防止混流打断 GTest 标记。固定 arm64 ELF 
 | sigstop_test | 完整 5 项；第四项单独与整目标对照，观察 100 线程 × 10 次 fork 的进度、等待、进程/内存与信号状态；区分竞态、等待逻辑和吞吐 |
 | socket_bind_to_device_distribution_test | 原 16 项、每项原 10000 次工作量、单 Kernel，全部在 600 秒内完成；保持 TCP/UDP 分布与内容检查 |
 
-UDS connect 在 Sentry 的可选元数据扩展处投影真实 HostOwner，避免把虚拟 UID/GID 作为宿主切换凭据；接入细节见[内核装配](../runtime/kernel-capabilities.md#宿主-uds-的身份)。Native helper 失败与 guest 失败分开记录，均不得当作通过。
+UDS connect 经 directfs 保留的原 LISAFS 路径交给 Gofer 的同源 HostFS，真实调用使用 App 身份；guest UID/GID 仍用于原 VFS 授权，不作为宿主切换凭据。接入细节见[内核装配](../runtime/kernel-capabilities.md#宿主-uds-的身份)。Native helper 失败与 guest 失败分开记录，均不得当作通过。
 
 ## 定位与性能
 

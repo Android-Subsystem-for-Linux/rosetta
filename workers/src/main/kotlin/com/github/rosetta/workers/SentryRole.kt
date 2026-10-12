@@ -13,7 +13,6 @@ import com.github.rosetta.proto.hosted.ExecutorUsageSnapshot
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ExecutorUsage
 import com.github.rosetta.workers.parcel.RoleKey
-import com.github.rosetta.workers.parcel.SentryBootstrap
 import com.github.rosetta.workers.parcel.SentryChildren
 import com.github.rosetta.workers.parcel.SentryState
 import com.github.rosetta.workers.parcel.WorkerId
@@ -96,34 +95,33 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         files.getOrNull(index)?.detachFd()?.toLong() ?: -1L
 
     override val endpoint: ISentry = object : ISentry.Stub() {
-        override fun initialize(resources: SentryBootstrap, host: ISentryHost): SentryState =
-            fromBinder {
-                check(initialized.compareAndSet(false, true)) { "Sentry already initialized" }
-                var created: NativeSentry? = null
-                runCatching {
-                    check(!closing.get()) { "Sentry is stopping" }
-                    Seq.setContext(applicationContext)
-                    val runtime = Bind.sentryBoot(
-                        arguments.containerId,
-                        resources.dbFile,
-                        arguments.specJson,
-                        adapter(host),
-                    )
-                    created = runtime
-                    check(!closing.get()) { "Sentry stopped during initialization" }
-                    native = runtime
-                    ready.complete(runtime)
-                    scope.launch {
-                        runtime.waitDone()
-                        children.close()
-                        environment.terminate()
-                    }
-                    stateOf(runtime)
-                }.onFailure { error ->
-                    ready.completeExceptionally(error)
-                    runCatching { created?.stop() }
-                }.getOrThrow()
-            }
+        override fun initialize(host: ISentryHost): SentryState = fromBinder {
+            check(initialized.compareAndSet(false, true)) { "Sentry already initialized" }
+            var created: NativeSentry? = null
+            runCatching {
+                check(!closing.get()) { "Sentry is stopping" }
+                Seq.setContext(applicationContext)
+                val runtime = Bind.sentryBoot(
+                    arguments.containerId,
+                    applicationContext.dataDir.absolutePath,
+                    arguments.specJson,
+                    adapter(host),
+                )
+                created = runtime
+                check(!closing.get()) { "Sentry stopped during initialization" }
+                native = runtime
+                ready.complete(runtime)
+                scope.launch {
+                    runtime.waitDone()
+                    children.close()
+                    environment.terminate()
+                }
+                stateOf(runtime)
+            }.onFailure { error ->
+                ready.completeExceptionally(error)
+                runCatching { created?.stop() }
+            }.getOrThrow()
+        }
 
         override fun reconnectHost(host: ISentryHost): SentryState = fromBinder {
             val runtime = requireNative()

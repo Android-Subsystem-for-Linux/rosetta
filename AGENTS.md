@@ -58,8 +58,8 @@
 
 ### 文件元数据
 
-- 宿主文件的虚拟元数据由 Sentry 的可选树外扩展直接访问共享 DB;不新增元数据 RPC。树内只有条件性钩子:扩展缺席执行原逻辑,扩展报错不回退为真实宿主元数据写入。
-- inode 生命周期对齐 Samba/fakeroot:以 container/dev/ino 关联,确认创建时重置旧记录,hardlink 共享,最后一次删除/覆盖成功后退役,打开的 FD 保留内存状态。宿主绕过 Gofer 的删除重建保留同类限制;不为此增加 generation/btime 检验框架、标记、内核通知、轮询、逐 I/O 查询或进程 abort。
+- 宿主文件的虚拟属性由同源树外 HostFS 在实际文件操作层访问共享 DB;directfs 位于 Sentry,保留的 LISAFS 后端位于 Gofer,不新增元数据 RPC。树内只有条件性接缝:后端缺席执行原逻辑,后端报错不回退为真实宿主属性写入。
+- 虚拟所有权/xattr 以真实 dev/ino 关联,不含 container_id;跨容器 hardlink/bind/l2s 共享,容器启停和删除不清文件属性。原 inode 仍由名字、FD 或映射持有时属性继续有效;确认新 inode 创建时重置同 ID 旧记录。宿主绕过 HostFS 的删除重建保留同类限制;不为此增加 generation/btime 检验框架、标记、内核通知、轮询、逐 I/O 查询或进程 abort。
 
 ### 内存
 

@@ -2,12 +2,11 @@ package com.github.rosetta.workers;
 import android.os.ParcelFileDescriptor;
 import com.github.rosetta.workers.IExecSession;
 import com.github.rosetta.workers.ISentryHost;
-import com.github.rosetta.workers.parcel.SentryBootstrap;
 import com.github.rosetta.workers.parcel.SentryState;
 import com.github.rosetta.workers.parcel.SentryChildren;
 import com.github.rosetta.workers.parcel.WorkerId;
 interface ISentry {
-    SentryState initialize(in SentryBootstrap resources, in ISentryHost host);
+    SentryState initialize(in ISentryHost host);
     SentryState reconnectHost(in ISentryHost host);
     SentryChildren children();
     void trimIdleExecutors();

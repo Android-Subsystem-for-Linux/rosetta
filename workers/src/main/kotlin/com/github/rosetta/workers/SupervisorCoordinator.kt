@@ -12,11 +12,9 @@ import com.github.rosetta.workers.parcel.ExecutorReady
 import com.github.rosetta.workers.parcel.ExecutorUsage
 import com.github.rosetta.workers.parcel.GoferBinding
 import com.github.rosetta.workers.parcel.ProcessState
-import com.github.rosetta.workers.parcel.SentryBootstrap
 import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerInfo
 import com.github.rosetta.workers.parcel.WorkerLaunch
-import java.io.File
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -163,9 +161,6 @@ class SupervisorCoordinator(
             workers.connect(launch)
             workers.call(launch.id, sentryFactory) {
                 it.initialize(
-                    SentryBootstrap(
-                        File(context.dataDir, "databases/rosetta.db").absolutePath,
-                    ),
                     SentryHostStub(SentryHost(params.containerId, launch.id), scope),
                 )
             }
@@ -539,7 +534,6 @@ class SupervisorCoordinator(
         private suspend fun performDelete() {
             row()
             owner?.let { stopOwned(it) }
-            database.removeNativePartitions(id)
             changed(containerDao.delete(id))
             deleted = true
             containers.remove(id, this)

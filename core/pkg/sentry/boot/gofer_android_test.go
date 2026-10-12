@@ -4,7 +4,6 @@ package boot
 
 import (
 	"database/sql"
-	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -22,8 +21,8 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 
+	"github.com/LukeXeon/rosetta/core/pkg/hostfs"
 	"github.com/LukeXeon/rosetta/core/pkg/roles/gofer"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/filemetadata"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/systemruntime"
 )
 
@@ -35,7 +34,8 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 	if err := os.WriteFile(filePath, []byte("rosetta"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	service, err := gofer.Boot()
+	dataDir := t.TempDir()
+	service, err := gofer.Boot(dataDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,13 +77,13 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 	for index, fd := range delivery.LocalFd {
 		mounts = append(mounts, GoferMount{FD: int(fd), IsFile: metadataReply.Mounts[index].GetIsFile()})
 	}
-	dbFile := t.TempDir() + "/rosetta.db"
-	metadata, err := filemetadata.Open(dbFile, "boot-c", assets.New())
+	dbFile := dataDir + "/databases/rosetta.db"
+	files, err := hostfs.Open(dataDir, assets.New())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = metadata.Close() }()
-	runtime, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(), metadata)
+	defer func() { _ = files.Close() }()
+	runtime, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(), files)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,8 +144,8 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 		}
 	}
 	hostInfo, err := os.Stat(filePath)
-	if err != nil || hostInfo.Mode().Perm() != 0o644 {
-		t.Fatalf("virtual chmod changed host mode: %v %v", hostInfo, err)
+	if err != nil || hostInfo.Mode().Perm() != 0o400 {
+		t.Fatalf("chmod did not change the real host mode: %v %v", hostInfo, err)
 	}
 	named := auth.NewUserCredentials(1234, 1234, nil, nil, runtime.UserNS)
 	denied, err := runtime.Kernel.VFS().OpenAt(kctx, named, xattrPath, &vfs.OpenOptions{Flags: linux.O_RDONLY})
@@ -157,14 +157,9 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 	}
 	mask := vfs.MayRead
 	acl := &vfs.PosixACL{UGOPerms: 0o400, Mask: &mask, Users: []vfs.ACLUser{{UID: 1234, Perms: vfs.MayRead}}}
-	if _, _, err := runtime.Kernel.VFS().SetPosixACLAt(kctx, runtime.SetupCreds, xattrPath, vfs.AccessACL, acl, true); err != nil {
-		t.Fatal(err)
+	if _, _, err := runtime.Kernel.VFS().SetPosixACLAt(kctx, runtime.SetupCreds, xattrPath, vfs.AccessACL, acl, true); !linuxerr.Equals(linuxerr.EOPNOTSUPP, err) {
+		t.Fatalf("host ACL boundary: %v", err)
 	}
-	allowed, err := runtime.Kernel.VFS().OpenAt(kctx, named, xattrPath, &vfs.OpenOptions{Flags: linux.O_RDONLY})
-	if err != nil {
-		t.Fatalf("named ACL authorization: %v", err)
-	}
-	allowed.DecRef(kctx)
 	// Restore ordinary guest ownership for the remaining direct-write probe.
 	if err := runtime.Kernel.VFS().SetStatAt(kctx, runtime.SetupCreds, xattrPath, &vfs.SetStatOptions{Stat: linux.Statx{Mask: linux.STATX_MODE | linux.STATX_UID | linux.STATX_GID, Mode: 0o644, UID: 0, GID: 0}, ClearPrivs: true}); err != nil {
 		t.Fatal(err)
@@ -218,28 +213,9 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	aliasPath := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/hardlink")}
-	// Compare linkat permission on the known test directory. Host compatibility
-	// resolves the guest parent; its path traversal is tested in hostcompat.
-	parentFD, nativeLinkErr := unix.Open(root, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
-	if nativeLinkErr == nil {
-		defer func() { _ = unix.Close(parentFD) }()
-		nativeLinkErr = unix.Linkat(parentFD, "renamed", parentFD, "native-link-probe", 0)
-	}
-	if nativeLinkErr == nil {
-		if err := os.Remove(root + "/native-link-probe"); err != nil {
-			t.Fatal(err)
-		}
-	}
 	guestLinkErr := runtime.Kernel.VFS().LinkAt(kctx, runtime.SetupCreds, replacement, aliasPath)
-	if nativeLinkErr == nil {
-		if guestLinkErr != nil {
-			t.Fatal(guestLinkErr)
-		}
-	} else {
-		if !errors.Is(guestLinkErr, nativeLinkErr) {
-			t.Fatalf("host hardlink denial changed: host=%v guest=%v", nativeLinkErr, guestLinkErr)
-		}
-		t.Logf("host domain denies hardlink; guest preserves it: %v", guestLinkErr)
+	if guestLinkErr != nil {
+		t.Fatalf("native or emulated hardlink: %v", guestLinkErr)
 	}
 	if err := runtime.Kernel.VFS().UnlinkAt(kctx, runtime.SetupCreds, replacement); err != nil {
 		t.Fatal(err)
@@ -261,16 +237,19 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 	}
 	defer func() { _ = database.Close() }()
 	// Inject insertion failure independently of inherited permission bits.
-	if _, err := database.Exec("CREATE TRIGGER reject_create BEFORE INSERT ON file_inodes BEGIN SELECT RAISE(FAIL,'registration failure'); END"); err != nil {
+	if _, err := database.Exec("CREATE TRIGGER reject_create BEFORE INSERT ON file_ownership BEGIN SELECT RAISE(FAIL,'registration failure'); END"); err != nil {
 		t.Fatal(err)
 	}
+	registrationCreds := runtime.SetupCreds.Fork()
+	registrationCreds.EffectiveKUID = 42
+	registrationCreds.EffectiveKGID = 43
 	for _, directory := range []bool{false, true} {
 		target := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/registration-failure")}
 		var err error
 		if directory {
-			err = runtime.Kernel.VFS().MkdirAt(kctx, runtime.SetupCreds, target, &vfs.MkdirOptions{Mode: 0o666})
+			err = runtime.Kernel.VFS().MkdirAt(kctx, registrationCreds, target, &vfs.MkdirOptions{Mode: 0o666})
 		} else {
-			fd, openErr := runtime.Kernel.VFS().OpenAt(kctx, runtime.SetupCreds, target, &vfs.OpenOptions{Flags: linux.O_CREAT | linux.O_EXCL | linux.O_WRONLY, Mode: 0o666})
+			fd, openErr := runtime.Kernel.VFS().OpenAt(kctx, registrationCreds, target, &vfs.OpenOptions{Flags: linux.O_CREAT | linux.O_EXCL | linux.O_WRONLY, Mode: 0o666})
 			if fd != nil {
 				fd.DecRef(kctx)
 			}

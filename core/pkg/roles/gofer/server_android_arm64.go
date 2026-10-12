@@ -12,6 +12,8 @@ import (
 	"sync"
 
 	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
+	"github.com/LukeXeon/rosetta/core/assets"
+	"github.com/LukeXeon/rosetta/core/pkg/hostfs"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 	"gvisor.dev/gvisor/pkg/lisafs"
@@ -30,7 +32,8 @@ func openProcFD() error {
 }
 
 type Gofer struct {
-	lisa *lisafs.Server
+	lisa   *lisafs.Server
+	hostFS *hostfs.Filesystem
 
 	mu       sync.Mutex
 	hasConns *sync.Cond
@@ -41,12 +44,16 @@ type Gofer struct {
 }
 
 // Boot 拉起 gofer(首个 attachMounts 前完成)。
-func Boot() (*Gofer, error) {
+func Boot(dataDir string) (*Gofer, error) {
 	if err := openProcFD(); err != nil {
 		return nil, err
 	}
+	files, err := hostfs.Open(dataDir, assets.New())
+	if err != nil {
+		return nil, err
+	}
 	w := &Gofer{
-		lisa: lisafs.NewServer(), done: make(chan struct{}),
+		lisa: lisafs.NewServer(), hostFS: files, done: make(chan struct{}),
 	}
 	w.hasConns = sync.NewCond(&w.mu)
 	go func() {
@@ -58,6 +65,7 @@ func Boot() (*Gofer, error) {
 		}
 		w.mu.Unlock()
 		w.lisa.Wait()
+		_ = w.hostFS.Close()
 		w.doneOnce.Do(func() { close(w.done) })
 	}()
 	return w, nil
@@ -112,7 +120,7 @@ func (w *Gofer) attachMount(index, total int, spec *hostedpb.MountSource) (int, 
 		return -1, false, fmt.Errorf("gofer: gofer 已关闭")
 	}
 	w.mu.Unlock()
-	resolved, err := filepath.EvalSymlinks(spec.Path)
+	resolved, err := w.hostFS.ResolveMount(spec.Path)
 	if err != nil {
 		return -1, false, err
 	}
@@ -122,6 +130,7 @@ func (w *Gofer) attachMount(index, total int, spec *hostedpb.MountSource) (int, 
 	}
 	config := &fsgofer.Config{
 		RUID: os.Getuid(), EUID: os.Geteuid(), RGID: os.Getgid(), EGID: os.Getegid(),
+		DonateMountPointFD: true,
 	}
 	if err := config.HostUDS.Set(spec.HostUds); err != nil {
 		return -1, false, err
@@ -150,7 +159,7 @@ func (w *Gofer) attachMount(index, total int, spec *hostedpb.MountSource) (int, 
 		return -1, false, err
 	}
 	connection, err := w.lisa.CreateConnection(socket, resolved,
-		fsgofer.ConnectionOpts(spec.ReadOnly), fsgofer.NewConnectionImpl(config))
+		fsgofer.ConnectionOpts(spec.ReadOnly), w.hostFS.Connection(config, spec.ReadOnly))
 	if err != nil {
 		_ = socket.Close()
 		_ = unix.Close(clientEnd)
@@ -179,6 +188,7 @@ func (w *Gofer) Stop() {
 	w.mu.Unlock()
 	w.lisa.Wait()
 	w.lisa.Destroy()
+	_ = w.hostFS.Close()
 	w.doneOnce.Do(func() { close(w.done) })
 }
 

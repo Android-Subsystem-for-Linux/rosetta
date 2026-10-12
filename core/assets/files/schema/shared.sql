@@ -1,28 +1,30 @@
--- rosetta.db 中由 Sentry 写入、由 Supervisor 在容器删除时清理的表。
--- Supervisor(Room 建库回调)与 Sentry(Go 文件元数据存储)都执行这份
+-- rosetta.db 中由同源 HostFS 写入的表；属性按真实 inode 共享。
+-- Supervisor(Room 建库回调)与 HostFS(Go 文件后端)都执行这份
 -- 文件;语句幂等,哪一方先打开数据库都可以。每条语句以行尾分号结束,
 -- 以 "--" 开头的行是注释。
 
-CREATE TABLE IF NOT EXISTS file_inodes (
-    container_id TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS file_ownership (
     host_dev INTEGER NOT NULL,
     host_ino INTEGER NOT NULL,
-    uid INTEGER NOT NULL,
-    gid INTEGER NOT NULL,
-    mode INTEGER NOT NULL,
-    access_acl BLOB,
-    default_acl BLOB,
-    metadata_ctime_ns INTEGER NOT NULL,
-    revision INTEGER NOT NULL,
-    PRIMARY KEY (container_id, host_dev, host_ino)
+    uid INTEGER,
+    gid INTEGER,
+    PRIMARY KEY (host_dev, host_ino),
+    CHECK (uid IS NOT NULL OR gid IS NOT NULL),
+    CHECK (uid IS NULL OR (uid >= 0 AND uid < 4294967295)),
+    CHECK (gid IS NULL OR (gid >= 0 AND gid < 4294967295))
 );
 CREATE TABLE IF NOT EXISTS file_xattrs (
-    container_id TEXT NOT NULL,
     host_dev INTEGER NOT NULL,
     host_ino INTEGER NOT NULL,
     name TEXT NOT NULL,
     value BLOB NOT NULL,
-    PRIMARY KEY (container_id, host_dev, host_ino, name),
-    FOREIGN KEY (container_id, host_dev, host_ino)
-        REFERENCES file_inodes (container_id, host_dev, host_ino) ON DELETE CASCADE
+    PRIMARY KEY (host_dev, host_ino, name)
+);
+CREATE TABLE IF NOT EXISTS file_link_counts (
+    object_id TEXT NOT NULL PRIMARY KEY,
+    root_key TEXT NOT NULL,
+    host_dev INTEGER NOT NULL,
+    host_ino INTEGER NOT NULL,
+    link_count INTEGER NOT NULL CHECK (link_count > 0),
+    UNIQUE (host_dev, host_ino)
 );

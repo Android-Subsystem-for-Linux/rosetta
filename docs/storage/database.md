@@ -1,16 +1,19 @@
 # 共享数据库与 Worker 记录
 
-[文档目录](../README.md)
+[文档目录](../README.md) · [文件系统目标方案](filesystem/architecture.md)
 
-**同一个 rosetta.db；Supervisor 用 Room / sqlite-framework，Sentry 用独立 Go 连接。卸载重装、空库创建，无迁移或旧表适配。**
+**同一个 rosetta.db；Supervisor 用 Room / sqlite-framework，文件系统目标由 HostFS 属性存储使用独立 Go 连接（directfs 在 Sentry，保留路径在 Gofer）。卸载重装、空库创建，无迁移或旧表适配。**
+
+文件系统表与后端部分为待实施目标，具体取舍见[统一方案](filesystem/architecture.md)；管理表及 Worker 生命周期不因此重构。
 
 ```mermaid
 flowchart TB
     K["Supervisor · Kotlin / Room<br/>AndroidSQLiteDriver / 系统 SQLite"] --> DB[("rosetta.db / WAL")]
-    S["Sentry Go<br/>filemetadata.Store"] --> DB
+    S["HostFS 属性存储<br/>本地 / Gofer 同源实现"] --> DB
     DB --> M["containers / workers<br/>sentries / gofers / executors"]
     DB --> Boot["supervisor_state / BOOT_COUNT"]
-    DB --> Meta["file_inodes / file_xattrs"]
+    DB --> Meta["file_ownership / file_xattrs"]
+    DB --> Links["file_link_counts<br/>共享 rootfs 计数"]
 ```
 
 数据库位于 `<app.dataDir>/databases/rosetta.db`；目录排除 Android 自动备份/设备迁移恢复，避免重装导入旧启动记录。保留系统 SQLite 的 AndroidSQLiteDriver，不引入 bundled SQLite。Go 保留自己的引擎；共享库不要求共享连接池。
@@ -18,7 +21,8 @@ flowchart TB
 | 表 | 正常业务写入者 |
 |---|---|
 | containers、workers及启动值快照、当前容器关系表、supervisor_state | Supervisor Room |
-| file_inodes / file_xattrs | Sentry 树外 filemetadata.Store；Supervisor 仅在生产者死亡后清容器分区 |
+| file_ownership / file_xattrs | HostFS 属性存储；按真实 dev/ino 共享，Supervisor 不删除文件属性 |
+| file_link_counts | HostFS 名称操作维护；按原 inode 共享，不随容器删除 |
 | Room 内部元数据 | Room |
 
 这是业务所有权，不是同 UID 内核访问隔离；executor 即使未获 DB 业务接口，也不具备 isolated UID 的目录权限限制。威胁边界见[安全](../architecture/security.md)。
@@ -28,17 +32,17 @@ flowchart LR
     DAO["WorkerDao / 出生快照 / 容器关系DAO"] --> Tx["useWriterConnection<br/>挂起短事务 / 条件更新 / FK"]
     Tx --> Commit["提交"]
     Commit --> Outside["Binder / 绑定 / 等待 / I/O"]
-    Go["Sentry Go 短事务"] --> Lock["同一个 SQLite 写锁"]
+    Go["HostFS Go 短事务"] --> Lock["同一个 SQLite 写锁"]
     Lock --> Tx
 ```
 
 WorkerDao处理公共生命周期与出生参数快照；容器领域的DAO处理sentry/gofer/executor关系，同一短事务提交。角色Factory/Role不被强制注入Room/DAO；真实Role可通过Context按业务使用数据库，未来角色无需增加表才能注册。组件唯一约束在 workers，所有角色共享；状态热路径不入 DB。管理器锁不包住数据库等待，事务不获取管理器锁。
 
-全部连接使用 [WAL](https://www.sqlite.org/wal.html) / [NORMAL 同步策略](https://www.sqlite.org/pragma.html#pragma_synchronous)；管理与元数据 busy timeout 5s。SQL 使用 API26 系统 SQLite 支持的语法；Go 自有引擎的文件元数据 SQL 独立核对。[系统 SQLite](https://developer.android.com/reference/android/database/sqlite/package-summary)、[Room driver](https://developer.android.com/kotlin/multiplatform/room#select-a-sqlite-driver)
+全部连接使用 [WAL](https://www.sqlite.org/wal.html) / [NORMAL 同步策略](https://www.sqlite.org/pragma.html#pragma_synchronous)；管理与属性存储 busy timeout 5s。SQL 使用 API26 系统 SQLite 支持的语法；Go 自有引擎的文件元数据 SQL 独立核对。[系统 SQLite](https://developer.android.com/reference/android/database/sqlite/package-summary)、[Room driver](https://developer.android.com/kotlin/multiplatform/room#select-a-sqlite-driver)
 
-WorkerStore 是直接使用 Room 的具体类，负责出生记录编解码与事务，不为假设的后端替换另拆接口；DAO 由 Room 生成实现。Room 首次创建全部规范表。Sentry 写入的两张表(file_inodes、file_xattrs)只在 `core/assets/files/schema/shared.sql` 定义一次:Room 建库回调经 APK assets 执行它,Go 的 `core/pkg/database` 经 Resources 执行同一文件,语句幂等;无旧表复制、双写或兼容版本。Room 跨实例失效不通知 Go 写入，生命周期仍由 Binder 驱动，不新增通用数据库通知框架。
+WorkerStore 是直接使用 Room 的具体类，负责出生记录编解码与事务，不为假设的后端替换另拆接口；DAO 由 Room 生成实现。Room 首次创建全部规范表。文件后端的三张表(file_ownership、file_xattrs、file_link_counts)只在 `core/assets/files/schema/shared.sql` 定义一次:Room 建库回调经 APK assets 执行它,Go 的 `core/pkg/database` 经 Resources 执行同一文件,语句幂等;无旧表复制、双写或兼容版本。Room 跨实例失效不通知 Go 写入，生命周期仍由 Binder 驱动，不新增通用数据库通知框架。
 
-DBT 持久缓存由 a64shim 直接读写 App 共享文件，目录和访问时间不进入 rosetta.db，见[缓存架构](cache/architecture.md)。容器删除仅清理文件虚拟元数据分区，不清除共享翻译缓存。
+DBT 持久缓存由 a64shim 直接读写 App 共享文件，目录和访问时间不进入 rosetta.db，见[缓存架构](cache/architecture.md)。容器删除只清理容器自身管理记录；所有权、xattr、l2s 和翻译缓存均不按容器清除。文件属性由 HostFS 按原 inode 生命周期管理。
 
 ## Worker 出生记录
 

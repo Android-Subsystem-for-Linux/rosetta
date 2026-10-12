@@ -11,9 +11,11 @@ import (
 
 // SentryBoot 是 ISentry.initialize 的首启语义入口(Kotlin SentryStub 调用):
 // 按 specJson 准备平台与文件源,返回可被 gomobile 方法驱动的角色对象。
-func SentryBoot(containerID, dbFile, specJSON string, session proxy.SentryHostProxy) (*sentry.Sentry, error) {
-	return sentry.Boot(containerID, dbFile, specJSON, session)
+func SentryBoot(containerID, dataDir, specJSON string, session proxy.SentryHostProxy) (*sentry.Sentry, error) {
+	return sentry.Boot(containerID, dataDir, specJSON, session)
 }
 
-// GoferBoot starts the original file service without a metadata DB bootstrap.
-func GoferBoot() (*gofer.Gofer, error) { return gofer.Boot() }
+// GoferBoot starts the file service with the same HostFS source as directfs.
+func GoferBoot(dataDir string) (*gofer.Gofer, error) {
+	return gofer.Boot(dataDir)
+}

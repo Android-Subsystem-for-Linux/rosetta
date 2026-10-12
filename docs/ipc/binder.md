@@ -23,7 +23,7 @@ flowchart TB
 | ISupervisor | UI/runsc → Supervisor | create/get/list 容器；listWorkers → WorkerInfo[]；stopWorker(WorkerId) |
 | IContainer / IExecSession | 客户端 → Supervisor / sentry | start/exec、信号、暂停/恢复、状态、退出订阅和删除 |
 | IWorker | 管理端 → WorkerService | connect() → WorkerConnection；oneway stop(expectedId：WorkerId) → void，匹配出生ID后关闭本实例，不等待会因进程退出丢失的回复 |
-| ISentry | Supervisor → sentry 角色 | initialize(SentryBootstrap, ISentryHost) → SentryState，一次；reconnectHost(ISentryHost) → SentryState；children() → SentryChildren；trimIdleExecutors()；原运行/exec/状态控制；releaseGofer(WorkerId)/releaseExecutor(WorkerId) |
+| ISentry | Supervisor → sentry 角色 | initialize(ISentryHost) → SentryState，一次；reconnectHost(ISentryHost) → SentryState；children() → SentryChildren；trimIdleExecutors()；原运行/exec/状态控制；releaseGofer(WorkerId)/releaseExecutor(WorkerId) |
 | IGofer | sentry / 管理端 → gofer 角色 | attachMounts(in byte[] request) → MountDelivery，一次；请求为 MountBatchRequest PB，结果为 MountBatchMetadata 对象 + PFD[] |
 | IExecutor | sentry / 管理端 → executor 角色 | attach(ExecutorBootstrap, memoryFD, controlFD) → ExecutorReady，一次；createThread(sysmsgId) → tid；startThread(sysmsgId) |
 | ISentryHost | sentry → Supervisor | spawnGofer() → GoferBinding；spawnAddressSpace(ExecutorBootstrap, memoryFD, controlFD) → ExecutorBinding；containerExited(exitCode) |
@@ -67,7 +67,7 @@ RunscEdge 的 gRPC 方向与全部消息见[CLI 接入](runsc-grpc.md)。Kotlin 
 | RoleKey | value：字符串，由Role实现声明的稳定ID，不使用混淆类名 |
 | WorkerLaunch | id：WorkerId；role：RoleKey；arguments：该角色的Parcelable值对象 |
 | SentryRole.Arguments | containerId、specJson：字符串 |
-| GoferRole.Arguments | ownerSentryId：WorkerId |
+| GoferRole.Arguments | ownerSentryId：WorkerId；不含文件属性分区参数 |
 | ExecutorRole.Arguments | ownerSentryId：WorkerId；nativeThreads：有符号32位整数 |
 | WorkerDescription | launch：WorkerLaunch；instanceToken：固定出生字符串；pid/uid：有符号32位整数 |
 | WorkerConnection | description：WorkerDescription；roleEndpoint：标准Android Binder接口引用 |
@@ -79,9 +79,10 @@ RoleFactoryRegistry按RoleKey查已缓存Factory；在进程创建/连接边界�
 
 ## 角色资源与结果
 
+Role 从 Context 取得 dataDir；ISentry.initialize 只接收 ISentryHost，不另传目录配置或 SentryBootstrap。文件属性按真实 inode 共享，Gofer 的出生参数不含文件属性分区身份。全部调用方同次构建修改，无旧签名兼容。
+
 | 类型 | 字段 / 用途 |
 |---|---|
-| SentryBootstrap | dbFile：字符串，用于文件虚拟元数据；ISentryHost作为单独接口参数；无后端探测 |
 | ExecutorBootstrap | configuration：原生成 ExecutorBootstrap PB 对象；只作 Parcelable 包装，不镜像消息字段；[全部字段与类型](executor-bootstrap.md) |
 | ExecutorReady | metadata：原生成 ExecutorReady PB 对象；容量、PID/TID 在同源 schema 定义 |
 | MountDelivery | metadata：生成的 MountBatchMetadata；descriptors：ParcelFileDescriptor 数组，按请求源顺序一一对应；Parcelize 使用 PB 的 java.io.Serializable 支持，业务字段仅在顶层 proto 定义 |
