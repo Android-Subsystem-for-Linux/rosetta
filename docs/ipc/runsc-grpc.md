@@ -9,7 +9,7 @@ sequenceDiagram
     participant CLI as 设备 runsc · Go gRPC server
     participant AMS as Android AMS
     participant Sup as Supervisor · RunscEdge
-    CLI->>CLI: 解析命令行、读取 bundle;用法错误直接退出
+    CLI->>CLI: 解析命令行、读取 bundle；用法错误直接退出
     CLI->>CLI: 监听 127.0.0.1 随机端口
     CLI->>AMS: 门铃：port + token
     AMS->>Sup: 唤起 SupervisorService
