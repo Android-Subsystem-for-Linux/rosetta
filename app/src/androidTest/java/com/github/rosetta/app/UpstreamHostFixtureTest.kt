@@ -134,6 +134,7 @@ class UpstreamHostFixtureTest {
         val directory = File(outputRoot, target).also { it.mkdirs() }
         val expected = mutableListOf<String>()
         val completed = mutableSetOf<String>()
+        val failed = mutableSetOf<String>()
         val runs = JSONArray()
         var failure: String? = null
         var rc = 0
@@ -152,6 +153,7 @@ class UpstreamHostFixtureTest {
                 }
                 val run = runCase(target, cases, File(directory, "case-$index"), deadline)
                 completed += run.completed
+                failed += run.failedCases
                 if (run.failed ||
                     run.completed != cases.toSet()
                 ) {
@@ -160,6 +162,7 @@ class UpstreamHostFixtureTest {
                 runs.put(
                     JSONObject().put("cases", JSONArray(cases))
                         .put("completed", JSONArray(run.completed.toList()))
+                        .put("failed", JSONArray(run.failedCases.toList()))
                         .put(
                             "rc",
                             run.rc,
@@ -176,6 +179,7 @@ class UpstreamHostFixtureTest {
         val report = JSONObject().put("target", target).put("rc", rc)
             .put("elapsed_seconds", (System.nanoTime() - started) / 1e9)
             .put("expected", JSONArray(expected)).put("completed", JSONArray(completed.toList()))
+            .put("failed", JSONArray(failed.toList()))
             .put("missing", JSONArray(missing.toList())).put("runs", runs).put("error", failure)
         File(directory, "result.json").writeText(report.toString(2))
         return rc == 0
@@ -184,10 +188,11 @@ class UpstreamHostFixtureTest {
     private data class CaseResult(
         val rc: Int,
         val completed: Set<String>,
+        val failedCases: Set<String>,
         val guestError: String?,
         val fixtureError: String?,
     ) {
-        val failed get() = rc != 0 || fixtureError != null
+        val failed get() = rc != 0 || failedCases.isNotEmpty() || fixtureError != null
     }
 
     private fun runCase(
@@ -208,9 +213,11 @@ class UpstreamHostFixtureTest {
         } catch (error: Exception) {
             fixtureError = error.stackTraceToString()
         }
+        val markers = result?.let { completedPattern.findAll(it.text).toList() }.orEmpty()
         return CaseResult(
             result?.rc ?: 1,
-            result?.let { parseCompleted(it.text) } ?: emptySet(),
+            markers.map { it.groupValues[2] }.toSet(),
+            markers.filter { it.groupValues[1] == "FAILED" }.map { it.groupValues[2] }.toSet(),
             result?.error,
             fixtureError,
         )
@@ -236,9 +243,8 @@ class UpstreamHostFixtureTest {
         }
     }
 
-    private fun parseCompleted(text: String): Set<String> =
-        Regex("(?m)^\\[\\s*(?:OK|FAILED|SKIPPED)\\s*] ([^ ,]+)(?:, where .*)? \\(\\d+ ms\\)$")
-            .findAll(text).map { it.groupValues[1] }.toSet()
+    private val completedPattern =
+        Regex("(?m)^\\[\\s*(OK|FAILED|SKIPPED)\\s*] ([^ ,]+)(?:, where .*)? \\(\\d+ ms\\)$")
 
     private fun baseSpec(target: String, filter: String? = null): JSONObject {
         val spec = JSONObject(File(context.filesDir, "upstream-fixture-config.json").readText())

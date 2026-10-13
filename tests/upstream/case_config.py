@@ -16,7 +16,7 @@ CAPABILITIES = ['CAP_AUDIT_CONTROL', 'CAP_AUDIT_READ', 'CAP_AUDIT_WRITE', 'CAP_B
 EXTERNAL = {'host_pty_test', 'connect_external_test', 'bind_external_test', 'pipe_external_test'}
 ISOLATED = {'cgroup_test', 'socket_inet_loopback_isolated_test'}
 EXTRA_NICS = {'socket_bind_to_device_test', 'socket_bind_to_device_sequence_test', 'socket_bind_to_device_distribution_test'}
-COMPLETED = re.compile(r'\[\s*(?:OK|FAILED|SKIPPED)\s*\] ([^ ,]+)(?:, where[^\n]*)? \(\d+ ms\)', re.MULTILINE)
+COMPLETED = re.compile(r'\[\s*(OK|FAILED|SKIPPED)\s*\] ([^ ,]+)(?:, where[^\n]*)? \(\d+ ms\)', re.MULTILINE)
 STARTED = re.compile(r'\[ RUN\s*\] ([^\s]+)')
 
 
@@ -63,6 +63,23 @@ def digest(path):
 
 
 class Runner:
+    @staticmethod
+    def gtest_result(rc, text):
+        started = STARTED.findall(text)
+        terminal = COMPLETED.findall(text)
+        completed = [name for status, name in terminal]
+        failed = [name for status, name in terminal if status == 'FAILED']
+        exit_completed = []
+        # Some original tests intentionally exit successfully in the last body.
+        # An explicit assertion or failed terminal marker never counts as that exit.
+        if (rc == 0 and started and started[-1] not in completed
+                and set(started[:-1]).issubset(completed)
+                and not re.search(r':\d+: Failure\b|\[\s*FAILED\s*\]', text)):
+            completed.append(started[-1])
+            exit_completed.append(started[-1])
+        return {'started': started, 'completed': completed, 'failed': failed,
+                'exit_completed': exit_completed}
+
     def __init__(self, repo, targets):
         self.repo = repo
         self.targets = targets
@@ -94,10 +111,13 @@ class Runner:
         return self.adb('shell', shlex.join(str(arg) for arg in arguments), timeout=timeout, check=check)
 
     def base_spec(self, target, extra_args=()):
+        support = ('32BIT:FALSE,ALIGNMENT_CHECK:FALSE,MULTIPROCESS:TRUE,'
+                   + ('INT3:TRUE,VSYSCALL:TRUE' if self.arch == 'x86_64'
+                      else 'INT3:FALSE,VSYSCALL:FALSE'))
         environment = ['TEST_ON_GVISOR=systrap', 'GVISOR_NETWORK=none', 'GVISOR_RUNTIME=runsc',
                        'IOURING_ENABLED=FALSE', 'GVISOR_SAVE_TEST=FALSE', 'TEST_TMPDIR=/tmp',
                        'RUNFILES_DIR=/', 'TEST_SRCDIR=/', 'TEST_WORKSPACE=_main',
-                       'GVISOR_PLATFORM_SUPPORT=32BIT:FALSE,ALIGNMENT_CHECK:FALSE,MULTIPROCESS:TRUE,INT3:FALSE,VSYSCALL:FALSE']
+                       'GVISOR_PLATFORM_SUPPORT=' + support]
         for variable in ('BOX64_DYNAREC', 'BOX64_DYNACACHE', 'BOX64_LOG', 'BOX64_DYNAREC_LOG'):
             if 'TEST_' + variable in os.environ:
                 environment.append(variable + '=' + os.environ['TEST_' + variable])
@@ -224,20 +244,9 @@ class Runner:
             except subprocess.TimeoutExpired:
                 pass
         text = log.read_text(errors='replace') if log.exists() else ''
-        started = STARTED.findall(text)
-        completed = COMPLETED.findall(text)
-        exit_completed = []
-        # Some original tests (e.g. fault's signal handler) intentionally exit
-        # successfully inside the last body. All earlier bodies still require
-        # terminal markers, and assertion failures must never become success.
-        if (rc == 0 and started and started[-1] not in completed
-                and set(started[:-1]).issubset(completed)
-                and not re.search(r':\d+: Failure\b|\[\s*FAILED\s*\]', text)):
-            completed.append(started[-1])
-            exit_completed.append(started[-1])
         result = {'label': label, 'rc': rc, 'error': error, 'command': command,
                   'config': str(config.relative_to(self.output)), 'config_sha256': digest(config),
-                  'started': started, 'completed': completed, 'exit_completed': exit_completed}
+                  **self.gtest_result(rc, text)}
         (directory / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
         return result, text
 
@@ -257,7 +266,7 @@ class Runner:
             result, _ = self.run_cli(target, 'probe', [], deadline)
             return self.record(target, {'target': target, 'kind': 'standalone-probe', 'rc': result['rc'],
                                         'elapsed_seconds': time.monotonic() - started, 'runs': [result]})
-        expected, completed, runs, errors = [], [], [], []
+        expected, completed, failed, runs, errors = [], [], [], [], []
         rc = 0
         try:
             arguments = ['--gtest_list_tests']
@@ -287,7 +296,7 @@ class Runner:
                 groups = [expected]
             def group(index, cases):
                 if time.monotonic() >= deadline:
-                    return {'label': f'case-{index}', 'rc': 124, 'completed': [], 'error': 'not started before deadline'}
+                    return {'label': f'case-{index}', 'rc': 124, 'completed': [], 'failed': [], 'error': 'not started before deadline'}
                 if target in ISOLATED or target == 'socket_stress_test':
                     arguments = ['--gtest_filter=' + ':'.join(cases)]
                 else:
@@ -300,7 +309,8 @@ class Runner:
                     result = future.result()
                     runs.append(result)
                     completed.extend(result['completed'])
-                    if result['rc']:
+                    failed.extend(result['failed'])
+                    if result['rc'] or result['failed']:
                         rc = 124 if result['rc'] in (124, 137) else 1
             if time.monotonic() > deadline:
                 rc = 124
@@ -313,7 +323,7 @@ class Runner:
         if missing or unexpected or duplicates:
             rc = rc or 1
         report = {'target': target, 'rc': rc, 'elapsed_seconds': time.monotonic() - started,
-                  'expected': expected, 'completed': completed, 'missing': missing,
+                  'expected': expected, 'completed': completed, 'failed': failed, 'missing': missing,
                   'unexpected': unexpected, 'duplicates': duplicates, 'runs': runs, 'errors': errors}
         with (self.output / 'logs' / (target + '.log')).open('w') as aggregate:
             for result in runs:
