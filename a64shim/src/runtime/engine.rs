@@ -28,7 +28,7 @@ use crate::{
 };
 use prost::Message;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
@@ -48,6 +48,163 @@ mod tests {
         io::Read,
         os::{fd::IntoRawFd, unix::net::UnixStream},
     };
+
+    impl Optimization {
+        fn fixture(pc: u64, dependencies: Vec<SourceRange>) -> Self {
+            Self {
+                origin: OptimizationOrigin::Callee,
+                source: Arc::new(
+                    block::compile(
+                        GuestPc(pc),
+                        &[0xd65f03c0],
+                        EntryContract::canonical(None),
+                        Geometry::for_capacity(1 << 40).unwrap(),
+                    )
+                    .unwrap(),
+                ),
+                dependencies,
+                preferred: None,
+                selected: CodeTier::Plain,
+                attempts: 1,
+            }
+        }
+    }
+
+    #[test]
+    fn source_index_keeps_same_page_neighbors_and_invalidates_negative_dependencies() {
+        let mut plans = Optimizations::default();
+        let first = BlockKey::new(GuestPc(0x10000), crate::translate::ContractId(0));
+        let neighbor = BlockKey::new(GuestPc(0x10020), crate::translate::ContractId(0));
+        let negative = BlockKey::new(GuestPc(0x20000), crate::translate::ContractId(0));
+        plans.insert(first, Optimization::fixture(first.pc, Vec::new()));
+        plans.insert(neighbor, Optimization::fixture(neighbor.pc, Vec::new()));
+        plans.insert(
+            negative,
+            Optimization::fixture(
+                negative.pc,
+                vec![SourceRange::new(GuestPc(0x5004), vec![0xd4000001])],
+            ),
+        );
+        plans.forget(0x10001, 1);
+        assert!(plans.get(&first).is_none());
+        assert!(plans.get(&neighbor).is_some());
+        assert!(plans.get(&negative).is_some());
+        plans.forget(0x5004, 4);
+        assert!(plans.get(&negative).is_none());
+        assert!(!plans.pages.contains_key(&0x5000));
+        plans.forget(0x10020, 4);
+        assert!(plans.entries.is_empty());
+        assert!(plans.pages.is_empty());
+    }
+
+    #[test]
+    fn replacing_and_updating_decisions_removes_old_source_index_entries() {
+        let mut plans = Optimizations::default();
+        let key = BlockKey::new(GuestPc(0x10000), crate::translate::ContractId(0));
+        for dependency in [0x5000, 0x6000] {
+            plans.insert(
+                key,
+                Optimization::fixture(
+                    key.pc,
+                    vec![SourceRange::new(GuestPc(dependency), vec![0xd4000001])],
+                ),
+            );
+        }
+        plans.forget(0x5000, 4);
+        assert!(plans.get(&key).is_some());
+        plans
+            .update(&key, |plan| {
+                plan.dependencies = vec![SourceRange::new(GuestPc(0x7000), Vec::new())];
+            })
+            .unwrap();
+        plans.forget(0x6000, 4);
+        assert!(plans.get(&key).is_some());
+        // 空快照仍是失败候选的定位点,映射覆盖它时须重新选型。
+        plans.forget(0x6fff, 2);
+        assert!(plans.entries.is_empty());
+        assert!(plans.pages.is_empty());
+    }
+
+    #[test]
+    fn publishing_a_region_reindexes_its_inline_sources() {
+        let mut plans = Optimizations::default();
+        let key = BlockKey::new(GuestPc(0x10000), crate::translate::ContractId(0));
+        plans.insert(
+            key,
+            Optimization::fixture(
+                key.pc,
+                vec![SourceRange::new(GuestPc(0x5000), vec![0xd4000001])],
+            ),
+        );
+        let block::RegionCompilation::Ready(region) = block::compile_region(
+            GuestPc(key.pc),
+            &[0xd61f0120],
+            &[SourceRange::new(GuestPc(0x40000), vec![0xd4000001])],
+            Some(GuestPc(0x40000)),
+            EntryContract::canonical(None),
+            Geometry::for_capacity(1 << 40).unwrap(),
+            false,
+        )
+        .unwrap() else {
+            panic!("区域未生成")
+        };
+        plans
+            .update(&key, |plan| {
+                plan.source = Arc::new(*region);
+                plan.dependencies.clear();
+                plan.selected = CodeTier::Region;
+            })
+            .unwrap();
+        plans.forget(0x5000, 4);
+        assert!(plans.get(&key).is_some());
+        plans.forget(0x40000, 4);
+        assert!(plans.entries.is_empty());
+        assert!(plans.pages.is_empty());
+    }
+
+    #[test]
+    fn indexed_invalidation_matches_existing_overlap_rules_at_boundaries() {
+        let ranges = [
+            (0x5000, 0),
+            (0x5001, 0),
+            (0x4fff, 6),
+            (0x5ffe, 8),
+            (u64::MAX - 1, 1),
+            (0, u64::MAX),
+        ];
+        for (start, length) in ranges {
+            let mut plans = Optimizations::default();
+            for (index, (pc, words)) in [
+                (0x5000, vec![0xd4000001]),
+                (0x5002, Vec::new()),
+                (0x5ffc, vec![0xd503201f; 4]),
+                (u64::MAX - 3, vec![0xd65f03c0]),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let key = BlockKey::new(
+                    GuestPc(0x10000 + index as u64 * 0x1000),
+                    crate::translate::ContractId(0),
+                );
+                plans.insert(
+                    key,
+                    Optimization::fixture(key.pc, vec![SourceRange::new(GuestPc(pc), words)]),
+                );
+            }
+            let expected: BTreeSet<_> = plans
+                .entries
+                .iter()
+                .filter(|(_, plan)| !plan.overlaps(start, length))
+                .map(|(key, _)| *key)
+                .collect();
+            plans.forget(start, length);
+            assert_eq!(
+                plans.entries.keys().copied().collect::<BTreeSet<_>>(),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn region_selection_keeps_current_target_and_rejects_stale_cached_tiers() {
@@ -284,6 +441,84 @@ struct Optimization {
     attempts: u8,
 }
 
+/// 同一把锁维护选型及其全部源码依赖,包括未生成区域的决策来源。
+#[derive(Default)]
+struct Optimizations {
+    entries: BTreeMap<BlockKey, Optimization>,
+    pages: BTreeMap<u64, BTreeSet<BlockKey>>,
+}
+
+impl Optimizations {
+    fn get(&self, key: &BlockKey) -> Option<&Optimization> {
+        self.entries.get(key)
+    }
+
+    fn insert(&mut self, key: BlockKey, plan: Optimization) {
+        self.remove(&key);
+        for page in plan.pages() {
+            self.pages.entry(page).or_default().insert(key);
+        }
+        self.entries.insert(key, plan);
+    }
+
+    fn remove(&mut self, key: &BlockKey) -> Option<Optimization> {
+        let plan = self.entries.remove(key)?;
+        for page in plan.pages() {
+            self.remove_page(page, key);
+        }
+        Some(plan)
+    }
+
+    fn update<T>(
+        &mut self,
+        key: &BlockKey,
+        update: impl FnOnce(&mut Optimization) -> T,
+    ) -> Option<T> {
+        let (before, after, result) = {
+            let plan = self.entries.get_mut(key)?;
+            let before = plan.pages();
+            let result = update(plan);
+            (before, plan.pages(), result)
+        };
+        for page in before.difference(&after) {
+            self.remove_page(*page, key);
+        }
+        for page in after.difference(&before) {
+            self.pages.entry(*page).or_default().insert(*key);
+        }
+        Some(result)
+    }
+
+    fn remove_page(&mut self, page: u64, key: &BlockKey) {
+        let owners = self.pages.get_mut(&page).expect("选型源码页已登记");
+        assert!(owners.remove(key), "选型源码使用者已登记");
+        if owners.is_empty() {
+            self.pages.remove(&page);
+        }
+    }
+
+    fn forget(&mut self, start: u64, length: u64) {
+        // 零长度仍枚举定位点所在页,最终沿用原有 overlaps 判定。
+        let end = (u128::from(start) + u128::from(length.max(1))).min(1u128 << 64);
+        let candidates: BTreeSet<_> = self
+            .pages
+            .range(start & !4095..)
+            .take_while(|(page, _)| u128::from(**page) < end)
+            .flat_map(|(_, owners)| owners.iter().copied())
+            .collect();
+        for key in candidates {
+            if self
+                .entries
+                .get(&key)
+                .expect("选型源码使用者存在")
+                .overlaps(start, length)
+            {
+                self.remove(&key);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OptimizationOrigin {
     Exit,
@@ -313,6 +548,7 @@ enum RegionDecision {
 enum BlockError {
     Fetch(FetchError),
     Reconsider(BlockKey, BlockId),
+    Reprotect(BlockKey, BlockId),
 }
 
 impl From<FetchError> for BlockError {
@@ -322,6 +558,29 @@ impl From<FetchError> for BlockError {
 }
 
 impl Optimization {
+    fn pages(&self) -> BTreeSet<u64> {
+        let sources = self
+            .source
+            .source_ranges()
+            .map(|(pc, words, _)| (pc, words.len()))
+            .chain(
+                self.dependencies
+                    .iter()
+                    .map(|source| (source.pc, source.words.len())),
+            );
+        let mut pages = BTreeSet::new();
+        for (pc, words) in sources {
+            // 空快照也保留定位点,让后续映射变化能撤销失败的候选。
+            let end = (u128::from(pc.0) + (words as u128 * 4).max(1)).min(1u128 << 64);
+            pages.extend(
+                (u128::from(pc.0 & !4095)..end)
+                    .step_by(4096)
+                    .map(|page| page as u64),
+            );
+        }
+        pages
+    }
+
     fn matches_primary(&self, words: &[u32]) -> bool {
         words.starts_with(&self.source.source_words)
     }
@@ -377,7 +636,7 @@ pub struct Engine {
     resume: Condvar,
     mutation: Mutex<()>,
     reported_faults: AtomicU64,
-    optimizations: Mutex<BTreeMap<BlockKey, Optimization>>,
+    optimizations: Mutex<Optimizations>,
     profile_pages: Arc<Mutex<usize>>,
     #[cfg(feature = "probe")]
     profile_page_limit: std::sync::atomic::AtomicUsize,
@@ -502,7 +761,7 @@ impl Engine {
             resume: Condvar::new(),
             mutation: Mutex::new(()),
             reported_faults: AtomicU64::new(0),
-            optimizations: Mutex::new(BTreeMap::new()),
+            optimizations: Mutex::new(Optimizations::default()),
             profile_pages: Arc::new(Mutex::new(0)),
             #[cfg(feature = "probe")]
             profile_page_limit: std::sync::atomic::AtomicUsize::new(
@@ -866,6 +1125,7 @@ impl Engine {
         let mut image = context.as_ref().unwrap().load_image();
         let mut contract = EntryContract::canonical(None);
         let mut restored = true;
+        let mut source_checked = false;
         loop {
             let active = context.as_ref().expect("执行者拥有 context");
             if active.consume_interrupt() {
@@ -891,11 +1151,19 @@ impl Engine {
                 GuestPc(image.pc),
                 contract,
                 restored,
+                std::mem::take(&mut source_checked),
             ) {
                 Ok(block) => block,
                 Err(BlockError::Reconsider(key, identity)) => {
                     execution.take();
                     self.retire_selection(key, identity);
+                    contract = EntryContract::canonical(None);
+                    restored = true;
+                    continue;
+                }
+                Err(BlockError::Reprotect(key, identity)) => {
+                    execution.take();
+                    self.reprotect_source(key, identity)?;
                     contract = EntryContract::canonical(None);
                     restored = true;
                     continue;
@@ -1048,6 +1316,7 @@ impl Engine {
                 Boundary::SourceCheck => {
                     contract = Self::contract_for(tlb.requested_contract.load(Ordering::Relaxed))?;
                     restored = true;
+                    source_checked = true;
                 }
                 Boundary::Profile => {
                     self.profile_finished(tlb);
@@ -1068,9 +1337,9 @@ impl Engine {
                     restored = true;
                 }
                 Boundary::InstructionSync => {
-                    // ISB 后的恢复块可能只是跳转；同页的旧目的块及其
-                    // 直连前驱也须撤销。范围仅限当前源码页，不扫描源码。
-                    self.revoke_source(image.pc & !4095, 4096);
+                    // 恢复块可能只是跳转,同页已有目标也必须核对。同步
+                    // 函数自身没变时,不能因每次 ISB 而反复重译它。
+                    self.synchronize_source(image.pc & !4095, 4096);
                     contract = EntryContract::canonical(None);
                     restored = true;
                 }
@@ -1152,6 +1421,7 @@ impl Engine {
         pc: GuestPc,
         entry: EntryContract,
         restored: bool,
+        source_checked: bool,
     ) -> Result<Arc<Block>, BlockError> {
         if let Some(block) = execution.lookup(BlockKey::new(pc, entry.id)) {
             let checked = block.emission.source_check_resume.is_some();
@@ -1160,6 +1430,9 @@ impl Engine {
             if policy != checked || ((restored || checked) && !self.entry_matches(&block)?) {
                 return Err(FetchError::Changed.into());
             }
+            if source_checked && block.record_source_check() {
+                return Err(BlockError::Reprotect(block.key(), block.id));
+            }
             if block.emission.tier == CodeTier::Plain {
                 let memory = self.memory.lock().expect("映射簿损坏");
                 let mut plans = self.optimizations.lock().expect("区域选型损坏");
@@ -1167,19 +1440,15 @@ impl Engine {
                     .get(&block.key())
                     .is_some_and(|plan| !Self::decision_matches(&memory, plan))
                 {
-                    let plan = plans.get_mut(&block.key()).expect("选型仍存在");
-                    if !plan.reconsider_changed_dependencies() {
+                    if !plans
+                        .update(&block.key(), Optimization::reconsider_changed_dependencies)
+                        .expect("选型仍存在")
+                    {
                         plans.remove(&block.key());
                     }
                     return Err(BlockError::Reconsider(block.key(), block.id));
                 }
-                if !plans.contains_key(&block.key())
-                    && block::DecodedBlock::new(
-                        block.emission.guest_pc,
-                        &block.emission.source_words,
-                    )
-                    .profiling_eligible()
-                {
+                if plans.get(&block.key()).is_none() && block.profiling_eligible() {
                     return Err(BlockError::Reconsider(block.key(), block.id));
                 }
             }
@@ -1231,9 +1500,12 @@ impl Engine {
             {
                 plans.remove(&key);
             }
-            if let Some(plan) = plans.get_mut(&key)
-                && !Self::decision_matches(&memory, plan)
-                && !plan.reconsider_changed_dependencies()
+            if plans
+                .get(&key)
+                .is_some_and(|plan| !Self::decision_matches(&memory, plan))
+                && !plans
+                    .update(&key, Optimization::reconsider_changed_dependencies)
+                    .expect("选型仍存在")
             {
                 plans.remove(&key);
             }
@@ -1442,18 +1714,19 @@ impl Engine {
                     cache.imported();
                 }
             }
-            if let Some(plan) = self
-                .optimizations
+            self.optimizations
                 .lock()
                 .expect("区域选型损坏")
-                .get_mut(&key)
-                && (block.emission.tier == CodeTier::Region || plan.source.tier != CodeTier::Region)
-            {
-                plan.source = Arc::clone(&block.emission);
-                if block.emission.tier == CodeTier::Region {
-                    plan.dependencies.clear();
-                }
-            }
+                .update(&key, |plan| {
+                    if block.emission.tier == CodeTier::Region
+                        || plan.source.tier != CodeTier::Region
+                    {
+                        plan.source = Arc::clone(&block.emission);
+                        if block.emission.tier == CodeTier::Region {
+                            plan.dependencies.clear();
+                        }
+                    }
+                });
             return Ok(block);
         }
     }
@@ -1789,15 +2062,17 @@ impl Engine {
                     self.optimizations
                         .lock()
                         .expect("区域选型损坏")
-                        .get_mut(&key)
-                        .expect("callee 选型已登记")
-                        .source = Arc::clone(&block.emission);
+                        .update(&key, |plan| plan.source = Arc::clone(&block.emission))
+                        .expect("callee 选型已登记");
                 }
                 Err(crate::arena::lifecycle::CacheError::ProfileCapacity) => {
                     let mut plans = self.optimizations.lock().expect("区域选型损坏");
-                    let plan = plans.get_mut(&key).expect("callee 选型已登记");
-                    plan.selected = CodeTier::Plain;
-                    plan.attempts = 2;
+                    plans
+                        .update(&key, |plan| {
+                            plan.selected = CodeTier::Plain;
+                            plan.attempts = 2;
+                        })
+                        .expect("callee 选型已登记");
                 }
                 Err(error) => sys::fatal(error),
             }
@@ -1807,7 +2082,7 @@ impl Engine {
         self.optimizations
             .lock()
             .expect("区域选型损坏")
-            .retain(|_, plan| !plan.overlaps(start, length));
+            .forget(start, length);
     }
 
     fn revoke_source(&self, start: u64, length: u64) {
@@ -1823,6 +2098,72 @@ impl Engine {
         drop(memory);
         drop(mutation);
         self.unpause();
+    }
+
+    fn synchronize_source(&self, start: u64, length: u64) {
+        let _serialized = self.mutation.lock().expect("失效编排锁损坏");
+        self.pause();
+        let mutation = self.cache.mutation();
+        let mut memory = self.memory.lock().expect("映射簿损坏");
+        let aliases = memory.aliases(start, length);
+        let changed = aliases.iter().any(|&(address, bytes)| {
+            mutation
+                .source_owners(GuestPc(address), bytes)
+                .iter()
+                .any(|emission| {
+                    emission.source_ranges().any(|(pc, words, _)| {
+                        !memory
+                            .fetch(pc, words.len())
+                            .is_ok_and(|current| current == words)
+                    })
+                })
+        });
+        if changed {
+            for (address, bytes) in aliases {
+                memory.forget_cache_group(address, bytes);
+                self.forget_optimizations(address, bytes);
+                mutation.invalidate(GuestPc(address), bytes);
+            }
+        }
+        drop(memory);
+        drop(mutation);
+        self.unpause();
+    }
+
+    fn reprotect_source(&self, key: BlockKey, identity: BlockId) -> Result<(), EngineError> {
+        let _serialized = self.mutation.lock().expect("失效编排锁损坏");
+        self.pause();
+        let result = (|| {
+            let mutation = self.cache.mutation();
+            let Some(block) = mutation.lookup(key).filter(|block| block.id == identity) else {
+                return Ok(());
+            };
+            let mut memory = self.memory.lock().expect("映射簿损坏");
+            let Some(pages) = memory.reprotect_code(
+                block
+                    .emission
+                    .source_ranges()
+                    .map(|(pc, words, _)| (pc.0, words.len() as u64 * 4)),
+                self.cache.protected(),
+            )?
+            else {
+                return Ok(());
+            };
+            // 写保护之后复核实际源码。变化或取源失败时仍撤掉旧版本,
+            // 下一次正常取块按当前源码或真实取指错误继续。
+            let unchanged = Self::emission_matches(&memory, &block.emission).unwrap_or(false);
+            for page in pages {
+                if unchanged {
+                    memory.finish_code_write(page, 4096);
+                }
+                memory.forget_cache_group(page, 4096);
+                self.forget_optimizations(page, 4096);
+                mutation.invalidate(GuestPc(page), 4096);
+            }
+            Ok(())
+        })();
+        self.unpause();
+        result
     }
 
     fn mutate(&self, start: u64, length: u64, operation: impl FnOnce(&mut Memory) -> i64) -> i64 {

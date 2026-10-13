@@ -24,7 +24,10 @@
 | [采样生命周期](dbt/sampling.md) | 稳定索引、64 次统计、页与预算 |
 | [返回续点](dbt/returns.md) | 私有返回栈、匹配与通用回退 |
 | [源码一致性](dbt/consistency.md) | 保护、失效、版本替换与发布 |
+| [Box64 / x64 适配](dbt/box64.md) | 双层翻译、JIT 页恢复目标与实施边界 |
+| [官方 Box64 构建](dbt/box64-source.md) | 原版子模块、构建链、assets 供给与上游限制 |
 | [性能](dbt/performance.md) | 当前产物的真机收益、回退和空间成本 |
+| [x64 初步性能](dbt/x64-performance.md) | 同算法真机对照、异常复现与测量限制 |
 | [Rust 分配器](dbt/allocator.md) | mimalloc 的范围与独立对照 |
 | [QEMU 与参考实现](dbt/qemu-tcg.md) | 固定源码与本项目的取舍 |
 

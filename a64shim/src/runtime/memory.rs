@@ -33,6 +33,49 @@ mod tests {
     use std::fs::{self, File};
 
     #[test]
+    fn failed_reprotection_keeps_checks_and_guest_write_permissions() {
+        let table = Arc::new(
+            Table::seeded(10, 1, Arc::new(File::open("/dev/null").unwrap().into())).unwrap(),
+        );
+        let mut memory = Memory::new(
+            Bootstrap {
+                stub_start: 0x100000,
+                stub_end: 0x101000,
+                ..Bootstrap::default()
+            },
+            GuestWindow {
+                base: HostAddress(0),
+                capacity: 0x100000,
+            },
+            table,
+        )
+        .unwrap();
+        // 地址 0 没有宿主映射,真实 mprotect 必须失败。
+        memory.mappings.insert(
+            0,
+            Mapping {
+                start: 0,
+                length: 4096,
+                offset: 0,
+                protection: 7,
+                file: None,
+            },
+        );
+        memory.dirty_code.insert(0);
+        let cache = crate::arena::lifecycle::ExecutableCache::new(1 << 20).unwrap();
+        assert!(
+            memory
+                .reprotect_code(std::iter::once((0, 4096)), cache.protected())
+                .unwrap()
+                .is_none()
+        );
+        assert!(memory.requires_source_check(0, 4096));
+        assert_eq!(memory.mappings[&0].protection, 7);
+        assert!(!cache.protected().contains(0));
+        assert!(!memory.protected.contains(&0));
+    }
+
+    #[test]
     fn distinct_read_only_and_read_write_descriptors_share_code_aliases() {
         let path = std::env::temp_dir().join(format!(
             "rosetta-alias-{}-{}",
@@ -397,6 +440,57 @@ impl Memory {
             index.set(page, false).map_err(std::io::Error::other)?;
         }
         Ok(())
+    }
+
+    /// 已暂停执行者并持有代码写闸。先保护所有别名,调用者重新取源后
+    /// 才能清除 dirty 标记;部分失败仍走源码检查。
+    pub fn reprotect_code(
+        &mut self,
+        sources: impl Iterator<Item = (u64, u64)>,
+        index: &crate::arena::mem::ProtectedPages,
+    ) -> Result<Option<BTreeSet<u64>>, std::io::Error> {
+        let mut pages = BTreeSet::new();
+        for (start, bytes) in sources {
+            let range = Self::page_range(start, bytes)
+                .ok_or_else(|| std::io::Error::other("代码恢复范围溢出"))?;
+            for (address, bytes) in self.aliases(range.start, range.end - range.start) {
+                pages.extend(
+                    Self::page_range(address, bytes)
+                        .ok_or_else(|| std::io::Error::other("代码别名范围溢出"))?
+                        .step_by(4096),
+                );
+            }
+        }
+        let mut complete = true;
+        for &page in &pages {
+            let Some(mapping) = self
+                .mappings
+                .range(..=page)
+                .next_back()
+                .map(|(_, map)| map)
+                .filter(|map| map.end() > page)
+            else {
+                complete = false;
+                continue;
+            };
+            if mapping.protection & libc::PROT_WRITE as u64 == 0 || self.protected.contains(&page) {
+                continue;
+            }
+            index.set(page, true).map_err(std::io::Error::other)?;
+            let result = sys::protect(
+                self.window.native(page),
+                4096,
+                Self::native_protection(mapping.protection & !(libc::PROT_WRITE as u64)),
+            );
+            if result == 0 {
+                self.protected.insert(page);
+            } else {
+                index.set(page, false).map_err(std::io::Error::other)?;
+                self.dirty_code.insert(page);
+                complete = false;
+            }
+        }
+        Ok(complete.then_some(pages))
     }
 
     pub fn cache_group(&mut self, pc: GuestPc) -> Result<(u128, usize), FetchError> {

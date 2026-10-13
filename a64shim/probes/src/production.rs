@@ -1917,6 +1917,23 @@ impl Harness {
                 if state != SYSCALL || old.regs[0] != 1 {
                     return Err("ISB 同步检查预热失败".into());
                 }
+                if synchronize {
+                    let mut target = original.clone();
+                    target.pc = CODE + 32;
+                    let _ = self.run(&target);
+                    let before = self
+                        .engine
+                        .probe_emission(CODE + 32)
+                        .ok_or("ISB 目标未缓存")?;
+                    let (state, unchanged, _) = self.run(&input);
+                    let after = self
+                        .engine
+                        .probe_emission(CODE + 32)
+                        .ok_or("ISB 目标丢失")?;
+                    if state != SYSCALL || unchanged.regs[0] != 1 || !Arc::ptr_eq(&before, &after) {
+                        return Err("ISB 无改码时仍撤销了原有目标".into());
+                    }
+                }
                 self.file
                     .write_all_at(&[0; 8], DATA_FILE)
                     .map_err(|e| e.to_string())?;
@@ -2032,6 +2049,128 @@ impl Harness {
             return Err("guest 代码写入别名解除失败".into());
         }
         Ok(())
+    }
+
+    fn check_jit_reprotection(&self, original: &GuestImage) -> Result<(), String> {
+        use a64shim::{
+            abi::GuestPc,
+            arena::table::Geometry,
+            translate::{EntryContract, SourceRange, block},
+        };
+        let alias = CODE + 16384;
+        let root = [0x940003f0, 0xf1000421, 0x54ffffc1, 0xd4000001];
+        let leaf = [0x91000400, 0xd65f03c0];
+        let mut words = vec![0xd503201f; 1026];
+        words[..2].copy_from_slice(&[0xb9000020, 0xd4000001]);
+        words[16..20].copy_from_slice(&root);
+        words[1024..].copy_from_slice(&leaf);
+        self.code(&words)?;
+        self.map(CODE, 8192, 5, CODE_FILE)?;
+        self.map(alias, 8192, 3, CODE_FILE)?;
+        let mut reader = original.clone();
+        reader.pc = CODE + 64;
+        reader.regs[0] = 0;
+        reader.regs[1] = 1024;
+        let check = |value| -> Result<(), String> {
+            self.producer.publish(1, &reader);
+            let (state, actual, _) = self.bounded_result("JIT 页恢复")?;
+            let mut expected = reader.clone();
+            expected.regs[0] = value;
+            expected.regs[1] = 0;
+            expected.regs[30] = CODE + 68;
+            expected.pstate = (expected.pstate & !0xf0000000) | 0x60000000;
+            expected.pc = CODE + 80;
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || actual.vectors != expected.vectors
+                || !actual.can_resume_same(&expected)
+            {
+                return Err(format!(
+                    "JIT 页恢复破坏现场: {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+            Ok(())
+        };
+        check(1024)?;
+        let mut writer = original.clone();
+        for offset in [512, 4096 + 512] {
+            if !self.engine.probe_code_protection(alias + offset).0 {
+                return Err("JIT 预热没有保护全部可写别名".into());
+            }
+            writer.regs[0] = 123;
+            writer.regs[1] = alias + offset;
+            self.producer.publish(1, &writer);
+            let (state, actual, _) = self.bounded_result("JIT 同页数据写入")?;
+            if state != SYSCALL || actual.pc != CODE + 8 {
+                return Err("同页数据写入未重试成功".into());
+            }
+        }
+        // 显式发布跨两页的检查区域,覆盖一个区域依赖多个脏源码页。
+        let geometry = Geometry::for_capacity(self.engine.ready().capacity).unwrap();
+        let mut sources = vec![SourceRange::new(GuestPc(CODE + 4096), leaf.to_vec())];
+        let mut region = None;
+        for _ in 0..8 {
+            match block::compile_region(
+                GuestPc(CODE + 64),
+                &root,
+                &sources,
+                None,
+                EntryContract::canonical(None),
+                geometry,
+                true,
+            )
+            .map_err(|error| error.to_string())?
+            {
+                block::RegionCompilation::Ready(emission) => {
+                    region = Some(emission);
+                    break;
+                }
+                block::RegionCompilation::NeedSource(pc) => {
+                    let index =
+                        usize::try_from((pc.0 - CODE) / 4).map_err(|error| error.to_string())?;
+                    let source = words.get(index..).ok_or("JIT 探针请求了未知源码")?;
+                    sources.push(SourceRange::new(pc, source.to_vec()));
+                }
+                block::RegionCompilation::NoRegion(_) => break,
+            }
+        }
+        let emission = region.ok_or("JIT 双页探针未生成区域")?;
+        let pages: std::collections::BTreeSet<_> = emission
+            .source_ranges()
+            .map(|(pc, _, _)| pc.0 & !4095)
+            .collect();
+        if pages.len() != 2 {
+            return Err("JIT 区域未覆盖两个源码页".into());
+        }
+        self.engine.probe_publication(vec![*emission], false)?;
+        check(1024)?;
+        for offset in [0, 4096] {
+            if !self.engine.probe_code_protection(alias + offset).0 {
+                return Err("成功核对后没有恢复全部源码别名保护".into());
+            }
+        }
+        // 恢复快路径后仍须捕获下一次真正改码,不能因热度而信任旧源码。
+        let before = self.engine.probe_code_protection(alias + 4096).1;
+        writer.regs[0] = 0x91000800;
+        writer.regs[1] = alias + 4096;
+        self.producer.publish(1, &writer);
+        let (state, actual, _) = self.bounded_result("JIT 恢复后改码")?;
+        if state != SYSCALL
+            || actual.pc != CODE + 8
+            || self.engine.probe_code_protection(alias + 4096).1 <= before
+        {
+            return Err("JIT 恢复后改码没有触发失效".into());
+        }
+        check(2048)?;
+        if self
+            .sender
+            .call(libc::SYS_munmap as u64, [alias, 8192, 0, 0, 0, 0])
+            != 0
+        {
+            return Err("JIT 恢复探针别名解除失败".into());
+        }
+        self.map(CODE, 4096, 5, CODE_FILE)
     }
 
     fn check_restored_source(
@@ -2608,6 +2747,8 @@ pub fn run_with_writer(
     harness.check_restored_source(&original, remote.unwrap_or(&mut local_write))?;
     log::info!("check=guest_code_store");
     harness.check_guest_code_store(&original)?;
+    log::info!("check=jit_reprotection");
+    harness.check_jit_reprotection(&original)?;
     log::info!("check=exclusive_tls_pressure");
     harness.check_exclusive_tls_pressure(&original)?;
     harness.check_sp_destination_pin(&original)?;
@@ -2815,7 +2956,7 @@ pub fn run_with_writer(
     log::info!("check=return_overflow");
     Harness::check_return_overflow(directory, &original)?;
     Ok(format!(
-        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"guest_code_store\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"indirect_fetch_faults\",\"translation_optimizations\",\"hot_regions\",\"hot_region_interrupt\",\"profile_sampling\",\"hot_callee\",\"native_continuations\",\"return_overflow\",\"profile_exclusive\",\"profile_budget\",\"call_return_shapes\",\"late_link\",\"full_state\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
+        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"guest_code_store\",\"jit_reprotection\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"indirect_fetch_faults\",\"translation_optimizations\",\"hot_regions\",\"hot_region_interrupt\",\"profile_sampling\",\"hot_callee\",\"native_continuations\",\"return_overflow\",\"profile_exclusive\",\"profile_budget\",\"call_return_shapes\",\"late_link\",\"full_state\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
         harness.engine.ready().capacity,
         harness.engine.probe_publication_mode(),
         differential.cases,

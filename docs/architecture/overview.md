@@ -2,7 +2,7 @@
 
 [文档目录](../README.md)
 
-Rosetta 在一个普通 Android 应用里运行 arm64 Linux 容器:不需要宿主 root、硬件虚拟化或系统修改。gVisor 的 Sentry 提供 Linux 内核语义,纯 Rust 的 DBT(a64shim)让 guest 指令在 Android AMS 管理的普通进程里执行。
+Rosetta 在一个普通 Android 应用里运行 Linux 容器:不需要宿主 root、硬件虚拟化或系统修改。gVisor 的 Sentry 提供 Linux 内核语义,纯 Rust 的 DBT(a64shim)让 guest 的 arm64 指令在 Android AMS 管理的普通进程里执行。x86_64 程序先由 Box64 翻译为 arm64，再进入同一执行链。
 
 ## 设计原则
 
@@ -70,6 +70,8 @@ sequenceDiagram
 
 guest 的 syscall、缺页和信号全部交回 Sentry 处理,executor 只负责执行用户态指令。DBT 的地址虚拟化、TPIDR 虚拟化和 syscall 改写见 [DBT 执行](../dbt/execution.md)。
 
+x86_64 的现有 binfmt 路径、Box64 的 JIT 适配目标见 [Box64 / x64](../dbt/box64.md)。Box64 与附带 glibc 始终来自 APK assets API，装入独立的只读 guest tmpfs。
+
 模块与目录职责集中在[模块与 KSP](modules.md)。
 
 ## 跨语言边界
@@ -98,7 +100,7 @@ Protobuf schema 只在顶层 `proto/` 定义一次,Go、JVM、Rust 都从它生�
 
 ## 已知限制
 
-- 只支持 arm64 guest;x64(Box64)相关工作需要另行决定。
+- arm64 是已完成完整 baseline 的路径；x86_64 经 Box64 进行实验验证，尚无完整 x64 baseline 成绩。
 - 只验收 4 KiB 页设备。
 - TTY 降级不做,真实的宿主 ioctl 错误原样返回。
 - 不支持 48 TiB 的 `MAP_FIXED` 地址;实验性的 io_uring 与 nftables 保持关闭。

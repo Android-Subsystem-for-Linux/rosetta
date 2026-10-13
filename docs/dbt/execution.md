@@ -4,6 +4,8 @@
 
 executor 进程里的 a64shim 扮演上游 systrap 的 stub:Sentry 照常通过 sysmsg 与 context queue 派发 guest 线程,a64shim 的原生线程取到 context 后翻译并执行 guest 的 arm64 代码,遇到 syscall、缺页或信号再把 context 交回 Sentry。guest 是 arm64、宿主也是 arm64,所以绝大多数指令原样发射,DBT 只处理三件必须虚拟化的事。
 
+x86_64 程序由 [Box64](box64.md) 先生成 arm64 代码；Box64 本体、包装库和生成的代码都经过 a64shim，执行端并不直接解释 x86 指令。
+
 ## 三项虚拟化
 
 | 项目 | 为什么必须 | 做法 |

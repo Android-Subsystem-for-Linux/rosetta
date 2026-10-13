@@ -18,6 +18,8 @@ use crate::{
         CodeTier, Constant, ContractId, Emission, ExitTarget, RelocationKind, RuntimeSymbol,
     },
 };
+#[cfg(any(target_os = "android", test))]
+use std::sync::{OnceLock, atomic::AtomicU8};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -61,6 +63,10 @@ pub struct Block {
     code: CodeLease,
     unpolled: u32,
     dependencies: Vec<BlockKey>,
+    #[cfg(any(target_os = "android", test))]
+    profiling_eligible: OnceLock<bool>,
+    #[cfg(any(target_os = "android", test))]
+    source_checks: AtomicU8,
 }
 impl Block {
     pub fn address(&self) -> HostAddress {
@@ -68,6 +74,28 @@ impl Block {
     }
     pub fn key(&self) -> BlockKey {
         BlockKey::new(self.emission.guest_pc, self.emission.entry.id)
+    }
+    /// 同一发布版本的源码快照不可变,检查入口不能反复解码它。
+    #[cfg(any(target_os = "android", test))]
+    pub fn profiling_eligible(&self) -> bool {
+        *self.profiling_eligible.get_or_init(|| {
+            crate::translate::block::DecodedBlock::new(
+                self.emission.guest_pc,
+                &self.emission.source_words,
+            )
+            .profiling_eligible()
+        })
+    }
+    /// 只决定何时尝试重新保护,不证明源码未变。每版本最多尝试一次。
+    #[cfg(any(target_os = "android", test))]
+    pub fn record_source_check(&self) -> bool {
+        self.emission.source_check_resume.is_some()
+            && self
+                .source_checks
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                    (count < 64).then(|| count + 1)
+                })
+                .is_ok_and(|count| count == 63)
     }
 }
 
@@ -565,6 +593,10 @@ impl Execution<'_> {
                 code,
                 unpolled: plan.unpolled,
                 dependencies: plan.dependencies,
+                #[cfg(any(target_os = "android", test))]
+                profiling_eligible: OnceLock::new(),
+                #[cfg(any(target_os = "android", test))]
+                source_checks: AtomicU8::new(0),
             });
             if let Some(index) = block.profile_index {
                 if published.free_profiles.last().copied() == Some(index) {
@@ -668,6 +700,30 @@ impl Execution<'_> {
 }
 
 impl Mutation<'_> {
+    pub fn lookup(&self, key: BlockKey) -> Option<Arc<Block>> {
+        self.cache
+            .published
+            .lock()
+            .expect("代码登记表损坏")
+            .blocks
+            .get(&key)
+            .cloned()
+    }
+
+    pub fn source_owners(&self, start: GuestPc, length: u64) -> Vec<Arc<Emission>> {
+        let end = (u128::from(start.0) + u128::from(length)).min(1u128 << 64);
+        let published = self.cache.published.lock().expect("代码登记表损坏");
+        published
+            .sources
+            .range(start.0 & !4095..)
+            .take_while(|(page, _)| u128::from(**page) < end)
+            .flat_map(|(_, page)| page.owners.iter())
+            .filter(|(_, emission)| emission.source_overlaps(start, length))
+            .map(|(key, emission)| (*key, Arc::clone(emission)))
+            .collect::<BTreeMap<_, _>>()
+            .into_values()
+            .collect()
+    }
     /// 只撤销指定原生版本及直接依赖其地址的前驱。内联了相同源码的
     /// 独立区域不依赖该地址,不因优化选型变化而丢失。
     pub fn retire(&self, key: BlockKey, expected: BlockId) -> usize {
@@ -714,7 +770,7 @@ impl Mutation<'_> {
                 }
             }
         }
-        let mut native_starts = BTreeSet::new();
+        let mut native_ranges = BTreeMap::new();
         for key in &dead {
             if let Some(block) = published.blocks.remove(key) {
                 if let Some(index) = block.profile_index {
@@ -725,7 +781,7 @@ impl Mutation<'_> {
                     .table(ContractId(key.contract))
                     .expect("已发布块有跳转表")
                     .invalidate(GuestPc(key.pc));
-                native_starts.insert(block.address().0);
+                native_ranges.insert(block.address().0, block.code.length() as u64);
                 let late = published.late_children.remove(key).unwrap_or_default();
                 for child in block.dependencies.iter().chain(&late) {
                     if let Some(parents) = published.parents.get_mut(child) {
@@ -748,7 +804,7 @@ impl Mutation<'_> {
             }
         }
         // 所有执行者均已退出读侧;旧 native PC 不再是合法续跑入口。
-        self.cache.faults.retire(&native_starts);
+        self.cache.faults.retire(&native_ranges);
         self.cache.generation.fetch_add(1, Ordering::Release);
         dead.len()
     }
@@ -761,6 +817,65 @@ mod tests {
         arena::table::Geometry,
         translate::{CodeTier, EntryContract, SourceRange, block},
     };
+
+    #[test]
+    fn profiling_eligibility_follows_source_versions_while_old_handles_survive() {
+        let cache = ExecutableCache::new(1 << 20).unwrap();
+        let geometry = Geometry::for_capacity(1 << 20).unwrap();
+        let compile = |word| {
+            block::compile(
+                GuestPc(0x10000),
+                &[word],
+                EntryContract::canonical(None),
+                geometry,
+            )
+            .unwrap()
+        };
+        let old = cache
+            .execution()
+            .publish(compile(0x94000004), &TestSymbols)
+            .unwrap();
+        assert!(old.profiling_eligible());
+        assert_eq!(cache.mutation().retire(old.key(), old.id), 1);
+        let current = cache
+            .execution()
+            .publish(compile(0xd65f03c0), &TestSymbols)
+            .unwrap();
+        assert_ne!(old.id, current.id);
+        assert!(!current.profiling_eligible());
+        assert!(old.profiling_eligible());
+    }
+
+    #[test]
+    fn source_reprotection_is_requested_once_per_checked_version_across_threads() {
+        let cache = ExecutableCache::new(1 << 20).unwrap();
+        let emission = block::compile_checked(
+            GuestPc(0x10000),
+            &[0xd65f03c0],
+            EntryContract::canonical(None),
+            Geometry::for_capacity(1 << 20).unwrap(),
+        )
+        .unwrap();
+        let old = cache
+            .execution()
+            .publish(emission.clone(), &TestSymbols)
+            .unwrap();
+        let attempts = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| (0..128).filter(|_| old.record_source_check()).count()))
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .sum::<usize>()
+        });
+        assert_eq!(attempts, 1);
+        assert_eq!(cache.mutation().retire(old.key(), old.id), 1);
+        let current = cache.execution().publish(emission, &TestSymbols).unwrap();
+        assert!((0..63).all(|_| !current.record_source_check()));
+        assert!(current.record_source_check());
+        assert!(!old.record_source_check());
+    }
 
     struct TestSymbols;
     impl TestSymbols {

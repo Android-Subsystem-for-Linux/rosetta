@@ -686,20 +686,25 @@ impl FaultIndex {
 
     /// 执行闸的写锁已阻止旧代码继续执行后摘除索引。索引本身仍独立
     /// 保护信号读者,不会因信号正好借用了旧元数据而提前释放它。
-    pub fn retire(&self, starts: &BTreeSet<u64>) {
+    pub fn retire(&self, ranges: &BTreeMap<u64, u64>) {
         let mut ownership = self.owned.lock().expect("故障索引发布器损坏");
-        let affected: Vec<usize> = ownership
-            .live
+        // 发布时已知代码范围,局部退役不必遍历所有活节点寻找所属桶。
+        let affected: BTreeSet<usize> = ranges
             .iter()
-            .filter(|(_, nodes)| nodes.iter().any(|node| starts.contains(&node.start)))
-            .map(|(index, _)| *index)
+            .flat_map(|(&start, &length)| {
+                let end = start.checked_add(length).expect("已发布原生代码范围");
+                (start & !4095..end).step_by(PAGE_BYTES)
+            })
+            .map(Self::bucket)
             .collect();
         for index in affected {
-            let old = ownership.live.remove(&index).expect("已找到旧索引");
+            let Some(old) = ownership.live.remove(&index) else {
+                continue;
+            };
             let mut replacement = Vec::new();
             let mut head = core::ptr::null_mut();
             for node in &old {
-                if starts.contains(&node.start) {
+                if ranges.contains_key(&node.start) {
                     continue;
                 }
                 let mut copy = Box::new(FaultNode {
@@ -722,6 +727,79 @@ impl FaultIndex {
         if self.readers.load(Ordering::SeqCst) == 0 {
             ownership.retired.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod fault_tests {
+    use super::*;
+    use crate::{
+        abi::GuestPc,
+        arena::table::Geometry,
+        translate::{EntryContract, block},
+    };
+
+    #[test]
+    fn local_retirement_covers_cross_page_code_and_keeps_borrowed_and_unrelated_nodes() {
+        let arena = CodeArena::default();
+        let index = FaultIndex::default();
+        let publish = |pc, padding| {
+            let mut emission = block::compile(
+                GuestPc(pc),
+                &[0xf9400020, 0xd4000001],
+                EntryContract::canonical(None),
+                Geometry::for_capacity(1 << 20).unwrap(),
+            )
+            .unwrap();
+            // 块尾未执行的填充也属于租约,它跨越的索引页同样必须摘除。
+            emission
+                .code
+                .resize(emission.code.len() + padding, 0xd503201f);
+            let emission = Arc::new(emission);
+            let code = arena
+                .publish(&emission.code, |_, _| Ok::<_, ()>(()))
+                .unwrap();
+            let fault_pc =
+                HostAddress(code.address().0 + u64::from(emission.fault_recipes[0].start));
+            index.publish(Arc::clone(&emission), code.clone());
+            (code, fault_pc)
+        };
+        let (neighbor, neighbor_fault) = publish(0x20000, 0);
+        let (target, target_fault) = publish(0x10000, 2048);
+        assert!(target.length() > PAGE_BYTES);
+        // 跨过目标的最后一页,确保另一个节点属于未受影响的桶。
+        let padding = arena
+            .publish(&vec![0xd503201f; 2048], |_, _| Ok::<_, ()>(()))
+            .unwrap();
+        let (unrelated, unrelated_fault) = publish(0x30000, 0);
+        let bucket = FaultIndex::bucket(unrelated.address().0);
+        let old_root = index.buckets[bucket].load(Ordering::SeqCst);
+        let borrowed = index.lookup(target_fault).unwrap();
+        let original_pc = borrowed.guest_pc;
+        index.retire(&BTreeMap::from([(
+            target.address().0,
+            target.length() as u64,
+        )]));
+        assert!(index.lookup(target_fault).is_none());
+        assert_eq!(borrowed.guest_pc, original_pc);
+        assert!(index.lookup(neighbor_fault).is_some());
+        assert!(index.lookup(unrelated_fault).is_some());
+        assert_eq!(index.buckets[bucket].load(Ordering::SeqCst), old_root);
+        assert!(
+            index
+                .owned
+                .lock()
+                .unwrap()
+                .live
+                .values()
+                .flatten()
+                .all(|node| node.start != target.address().0)
+        );
+        assert!(!index.owned.lock().unwrap().retired.is_empty());
+        drop(borrowed);
+        index.retire(&BTreeMap::new());
+        assert!(index.owned.lock().unwrap().retired.is_empty());
+        drop((neighbor, unrelated, padding));
     }
 }
 
