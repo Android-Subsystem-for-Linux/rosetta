@@ -603,9 +603,7 @@ fn calls_and_returns_pair_host_bl_with_host_ret() {
 }
 
 #[test]
-fn known_call_slot_uses_relocation_safe_flag_preserving_bit_insertion() {
-    // 编码独立由 NDK clang 汇编核对：add x16,x28,#1,lsl#12;
-    // bfi x16,x17,#2,#10。BFI 和非 S 的 ADD 都保留 guest NZCV。
+fn return_records_keep_logical_addresses_relocatable_and_save_mapped_sp() {
     for pc in [0, 0x103f8, 0x103fc, 0x10ffc, 0x98765400] {
         for word in [0x94000002, 0xd63f00a0, 0xd63f03c0] {
             let mut emission = compile(
@@ -615,14 +613,14 @@ fn known_call_slot_uses_relocation_safe_flag_preserving_bit_insertion() {
                 geometry(),
             )
             .unwrap();
-            assert_eq!(
+            assert!(emission.code.contains(&0xf900021e)); // str x30,[x16]: 调用时映射后的 SP
+            assert!(emission.code.contains(&0x910003fe)); // mov x30,sp
+            assert!(
                 emission
                     .code
-                    .windows(2)
-                    .filter(|pair| *pair == [0x91400790, 0xb37e2630])
-                    .count(),
-                1
-            );
+                    .iter()
+                    .any(|word| word & 0xfff8001f == 0x37600010)
+            ); // tbnz w16,#12,overflow
             let code = emission.code.clone();
             emission.rebase(GuestPc(0));
             emission.rebase(GuestPc(0x3003fc));
@@ -633,12 +631,6 @@ fn known_call_slot_uses_relocation_safe_flag_preserving_bit_insertion() {
             );
             emission.validate().unwrap();
         }
-    }
-    for index in 0..256u64 {
-        let next = 0x98765000 + index * 4;
-        let page = 0x12345000u64;
-        let inserted = (page & !(0x3ff << 2)) | ((next & 0x3ff) << 2);
-        assert_eq!(inserted, page + ((next >> 2) & 255) * 16);
     }
 }
 
@@ -820,13 +812,26 @@ fn entry_poll_falls_through_without_a_taken_branch() {
 #[test]
 fn finite_profile_is_only_added_to_control_transfer_candidates() {
     let entry = EntryContract::canonical(None);
-    for words in [vec![0x94000040], vec![0xd61f0120], vec![0xd65f03c0]] {
+    for words in [vec![0x94000040], vec![0xd61f0120], vec![0xd63f0120]] {
         let block = DecodedBlock::new(GuestPc(0x10000), words);
         assert!(block.profiling_eligible());
         let emission = block.compile_profiled(entry, geometry(), false).unwrap();
         assert_eq!(emission.tier, CodeTier::Profiling);
         assert!(emission.relocations.iter().any(|relocation|
             relocation.kind == RelocationKind::Const(Constant::BlockIdentity)));
+    }
+    for word in [0xd65f03c0, 0xd65f0080] {
+        let words = [0x91000400, word];
+        let source = DecodedBlock::new(GuestPc(0x10000), &words);
+        assert!(!source.profiling_eligible());
+        let emission = source.compile_profiled(entry, geometry(), false).unwrap();
+        assert_eq!(emission.tier, CodeTier::Plain);
+        assert!(
+            !emission
+                .relocations
+                .iter()
+                .any(|relocation| relocation.kind == RelocationKind::Const(Constant::ProfileIndex))
+        );
     }
     let block = DecodedBlock::new(GuestPc(0x10000), [0x91000400, 0xd4000001].as_slice());
     assert!(!block.profiling_eligible());
@@ -847,7 +852,7 @@ fn short_call_region_uses_actual_noncontiguous_sources_and_full_return_guard() {
         SourceRange::new(GuestPc(0x10100), vec![0x91000400, 0xd65f03c0]),
         SourceRange::new(GuestPc(0x10004), vec![0xd4000001]),
     ];
-    let RegionCompilation::Ready(Some(emission)) = compile_region(
+    let RegionCompilation::Ready(emission) = compile_region(
         pc,
         &[0x94000040],
         &sources,
@@ -884,7 +889,7 @@ fn call_contexts_keep_two_calls_to_the_same_function_distinct() {
         SourceRange::new(GuestPc(0x10100), vec![0x91000400, 0xd65f03c0]),
         SourceRange::new(GuestPc(0x10004), vec![0x9400003f, 0xd4000001]),
     ];
-    let RegionCompilation::Ready(Some(emission)) = compile_region(
+    let RegionCompilation::Ready(emission) = compile_region(
         pc,
         &[0x94000040],
         &sources,
@@ -935,7 +940,7 @@ fn monomorphic_branch_region_keeps_a_full_target_guard_and_generic_miss() {
         GuestPc(0x11000),
         vec![0x91000400, 0xd4000001],
     )];
-    let RegionCompilation::Ready(Some(emission)) = compile_region(
+    let RegionCompilation::Ready(emission) = compile_region(
         GuestPc(0x10000),
         &[0xd61f0120],
         &sources,
@@ -957,7 +962,7 @@ fn monomorphic_branch_region_keeps_a_full_target_guard_and_generic_miss() {
             .iter()
             .any(|exit| matches!(exit.target, ExitTarget::Indirect(reg) if reg.index() == 9))
     );
-    let RegionCompilation::Ready(None) = compile_region(
+    let RegionCompilation::NoRegion(dependencies) = compile_region(
         GuestPc(0x10000),
         &[0xd61f0120],
         &sources,
@@ -969,12 +974,13 @@ fn monomorphic_branch_region_keeps_a_full_target_guard_and_generic_miss() {
     .unwrap() else {
         panic!("未对齐目标不可进入区域")
     };
+    assert_eq!(dependencies.len(), 1);
 }
 
 #[test]
 fn recursion_expansion_and_total_region_size_are_bounded() {
     let sources = [SourceRange::new(GuestPc(0x10004), vec![0xd65f03c0])];
-    let RegionCompilation::Ready(Some(emission)) = compile_region(
+    let RegionCompilation::Ready(emission) = compile_region(
         GuestPc(0x10000),
         &[0x94000000],
         &sources,
@@ -986,8 +992,8 @@ fn recursion_expansion_and_total_region_size_are_bounded() {
     .unwrap() else {
         panic!("递归区域未生成")
     };
-    assert!(emission.instruction_budget <= 256);
-    // 递归只展开一层，下一层仍有原生 BL 和返回表。
+    assert!(emission.instruction_budget as usize <= hot::MAX_INSTRUCTIONS);
+    // 有界展开之后仍有真实原生调用，不能把递归无限复制进区域。
     assert!(
         emission
             .code
@@ -1003,7 +1009,7 @@ fn region_target_and_lower_source_rebase_together() {
         GuestPc(0x8000),
         vec![0x91000400, 0xd4000001],
     )];
-    let RegionCompilation::Ready(Some(mut emission)) = compile_region(
+    let RegionCompilation::Ready(mut emission) = compile_region(
         GuestPc(0x10000),
         &[0xd61f0120],
         &sources,
@@ -1030,6 +1036,7 @@ fn region_target_and_lower_source_rebase_together() {
 #[test]
 fn known_static_branch_does_not_keep_a_profile_without_a_counter() {
     let block = DecodedBlock::new(GuestPc(0x10000), [0x10000049, 0xd61f0120].as_slice());
+    assert!(!block.profiling_eligible());
     let emission = block
         .compile_profiled(EntryContract::canonical(None), geometry(), false)
         .unwrap();
@@ -1040,4 +1047,119 @@ fn known_static_branch_does_not_keep_a_profile_without_a_counter() {
             .iter()
             .any(|relocation| relocation.kind == RelocationKind::Const(Constant::BlockIdentity))
     );
+}
+
+#[test]
+fn conditional_callee_entry_can_merge_without_an_independent_dynamic_sample() {
+    let source = [0xb4000800]; // cbz x0,0x10100
+    let ranges = [
+        SourceRange::new(GuestPc(0x10004), vec![0x91000400, 0xd65f03c0]),
+        SourceRange::new(GuestPc(0x10100), vec![0xd65f03c0]),
+    ];
+    let root = DecodedBlock::new(GuestPc(0x10000), &source);
+    assert!(!root.profiling_eligible());
+    let RegionCompilation::Ready(region) = compile_region(
+        GuestPc(0x10000),
+        &source,
+        &ranges,
+        None,
+        EntryContract::canonical(None),
+        geometry(),
+        false,
+    )
+    .unwrap() else {
+        panic!("热 callee 条件入口未合并");
+    };
+    assert_eq!(region.preferred_target, None);
+    assert_eq!(region.source_word_count(), 4);
+    assert_eq!(region.instruction_budget, 4);
+}
+
+#[test]
+fn unsuccessful_region_keeps_code_examined_before_rejecting_an_inline() {
+    let target = SourceRange::new(GuestPc(0x10100), vec![0xd503201f; hot::MAX_INSTRUCTIONS]);
+    let next = SourceRange::new(GuestPc(0x10004), vec![0xd4000001]);
+    let RegionCompilation::NoRegion(dependencies) = compile_region(
+        GuestPc(0x10000),
+        &[0x94000040],
+        &[target.clone(), next.clone()],
+        None,
+        EntryContract::canonical(None),
+        geometry(),
+        true,
+    )
+    .unwrap() else {
+        panic!("超预算 callee 不应生成区域");
+    };
+    assert_eq!(dependencies.len(), 2);
+    assert!(dependencies.contains(&target));
+}
+
+#[test]
+fn external_call_resumes_inside_only_an_unchecked_region() {
+    let pc = GuestPc(0x10000);
+    let target = SourceRange::new(GuestPc(0x10100), vec![0xd503201f; hot::MAX_INSTRUCTIONS]);
+    let next = SourceRange::new(GuestPc(0x10004), vec![0x91000400, 0xd4000001]);
+    for checked in [false, true] {
+        let result = compile_region(
+            pc,
+            &[0x94000040],
+            &[target.clone(), next.clone()],
+            None,
+            EntryContract::canonical(None),
+            geometry(),
+            checked,
+        )
+        .unwrap();
+        if checked {
+            assert!(matches!(result, RegionCompilation::NoRegion(_)));
+        } else {
+            let RegionCompilation::Ready(emission) = result else {
+                panic!("缺少原生续点区域")
+            };
+            assert_eq!(emission.instruction_budget, 3);
+            assert!(emission.source_overlaps(next.pc, 8));
+            assert!(!emission.source_overlaps(target.pc, 4));
+            assert!(
+                !emission
+                    .relocations
+                    .iter()
+                    .any(|relocation| matches!(relocation.kind,
+                RelocationKind::SlotLow { target, .. } if target == next.pc))
+            );
+            assert!(
+                emission
+                    .relocations
+                    .iter()
+                    .any(|relocation| matches!(relocation.kind,
+                RelocationKind::SlotLow { target: address, .. } if address == target.pc))
+            );
+            emission.validate().unwrap();
+        }
+    }
+}
+
+#[test]
+fn layout_keeps_a_backward_single_instruction_block() {
+    let words = [
+        0x14000001, 0x91000400, 0xd1000421, 0xb4000041, 0x17fffffd, 0xd4000001,
+    ];
+    let RegionCompilation::Ready(emission) = compile_region(
+        GuestPc(0x10000),
+        &words[..1],
+        &[SourceRange::new(GuestPc(0x10004), words[1..].to_vec())],
+        None,
+        EntryContract::canonical(None),
+        geometry(),
+        false,
+    )
+    .unwrap() else {
+        panic!("循环区域未生成")
+    };
+    assert!(emission.code.iter().enumerate().any(|(index, word)| {
+        matches!(isa::decode(*word, index as u64 * 4).action,
+            Action::Branch(Branch::Direct { target, link: false }) if target < index as u64 * 4)
+    }));
+    assert_eq!(emission.instruction_budget, 6);
+    emission.validate().unwrap();
 }

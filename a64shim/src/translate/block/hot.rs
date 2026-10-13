@@ -3,13 +3,15 @@
 
 use super::*;
 
-const MAX_INSTRUCTIONS: usize = 256;
+pub(super) const MAX_INSTRUCTIONS: usize = 256;
 const MAX_INLINE_DEPTH: usize = 8;
+const MAX_INLINE_OCCURRENCES: usize = 4;
 
 /// 源码由调用者提供。缺少某个实际代码段时返回请求，不在翻译层读内存。
 pub enum RegionCompilation {
     NeedSource(GuestPc),
-    Ready(Option<Box<Emission>>),
+    Ready(Box<Emission>),
+    NoRegion(Vec<SourceRange>),
 }
 
 pub fn compile_region(
@@ -23,16 +25,35 @@ pub fn compile_region(
 ) -> Result<RegionCompilation, CompileError> {
     let root = DecodedBlock::new(pc, primary);
     if root.words().is_empty() || root.region.exclusive {
-        return Ok(RegionCompilation::Ready(None));
+        return Ok(RegionCompilation::NoRegion(if root.words().is_empty() {
+            Vec::new()
+        } else {
+            vec![SourceRange::new(pc, root.words().to_vec())]
+        }));
+    }
+    if preferred.is_none()
+        && is_self_loop(
+            pc,
+            &(0..root.words().len())
+                .map(|index| root.instruction(index).clone())
+                .collect::<Vec<_>>(),
+        )
+    {
+        return Ok(RegionCompilation::NoRegion(vec![SourceRange::new(
+            pc,
+            root.words().to_vec(),
+        )]));
     }
     let mut region = HotRegion {
         pc,
         primary: root.words(),
         sources,
         preferred,
+        resume_calls: !check_source,
         nodes: Vec::new(),
         indices: BTreeMap::new(),
         used: BTreeMap::new(),
+        considered: BTreeMap::new(),
         instructions: 0,
         savings: 0,
     };
@@ -43,13 +64,19 @@ pub fn compile_region(
         return Ok(RegionCompilation::NeedSource(pc));
     }
     if region.savings == 0 {
-        return Ok(RegionCompilation::Ready(None));
+        let mut sources = vec![SourceRange::new(pc, region.primary.to_vec())];
+        sources.extend(region.ranges_after_primary(&region.considered));
+        return Ok(RegionCompilation::NoRegion(sources));
     }
-    Ok(RegionCompilation::Ready(Some(Box::new(region.emit(
-        entry,
-        geometry,
-        check_source,
-    )?))))
+    match region.emit(entry, geometry, check_source) {
+        Ok(emission) => Ok(RegionCompilation::Ready(Box::new(emission))),
+        Err(CompileError::Registers) => {
+            let mut sources = vec![SourceRange::new(pc, region.primary.to_vec())];
+            sources.extend(region.ranges_after_primary(&region.considered));
+            Ok(RegionCompilation::NoRegion(sources))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -76,6 +103,7 @@ enum Flow {
     Next(Edge),
     Conditional { taken: Edge, next: Edge },
     Call { target: Edge },
+    ExternalCall { next: Edge },
     Guard { target: Edge, reg: Reg, link: bool },
 }
 struct HotRegion<'a> {
@@ -83,13 +111,39 @@ struct HotRegion<'a> {
     primary: &'a [u32],
     sources: &'a [SourceRange],
     preferred: Option<GuestPc>,
+    resume_calls: bool,
     nodes: Vec<Node>,
     indices: BTreeMap<NodeKey, usize>,
     used: BTreeMap<u64, u32>,
+    considered: BTreeMap<u64, u32>,
     instructions: usize,
     savings: usize,
 }
 impl HotRegion<'_> {
+    fn ranges_after_primary(&self, words: &BTreeMap<u64, u32>) -> Vec<SourceRange> {
+        let primary_end = self.pc.0 as u128 + self.primary.len() as u128 * 4;
+        let mut sources = Vec::new();
+        let mut current: Option<(u64, Vec<u32>)> = None;
+        for (&pc, &word) in words {
+            if pc as u128 >= self.pc.0 as u128 && (pc as u128) < primary_end {
+                continue;
+            }
+            if let Some((start, words)) = &mut current
+                && *start as u128 + words.len() as u128 * 4 == pc as u128
+            {
+                words.push(word);
+            } else {
+                if let Some((start, words)) = current.take() {
+                    sources.push(SourceRange::new(GuestPc(start), words));
+                }
+                current = Some((pc, vec![word]));
+            }
+        }
+        if let Some((start, words)) = current {
+            sources.push(SourceRange::new(GuestPc(start), words));
+        }
+        sources
+    }
     fn snapshot(&self, pc: u64) -> Option<&[u32]> {
         if let Some(index) = pc
             .checked_sub(self.pc.0)
@@ -124,7 +178,17 @@ impl HotRegion<'_> {
                     .iter()
                     .filter(|call| call.callee == target)
                     .count()
-                < 2
+                < MAX_INLINE_OCCURRENCES
+    }
+    fn external_call(&mut self, next_pc: u64, calls: Vec<Call>) -> Result<Flow, GuestPc> {
+        if self.resume_calls {
+            let next = self.edge(next_pc, calls)?;
+            if next.node.is_some() {
+                self.savings += 1;
+                return Ok(Flow::ExternalCall { next });
+            }
+        }
+        Ok(Flow::Exit)
     }
     fn visit(&mut self, key: NodeKey) -> Result<Option<usize>, GuestPc> {
         if let Some(index) = self.indices.get(&key) {
@@ -136,12 +200,21 @@ impl HotRegion<'_> {
         let words = self.snapshot(key.pc).ok_or(GuestPc(key.pc))?;
         let source = DecodedBlock::new(GuestPc(key.pc), words);
         let length = source.words().len();
-        if source.region.exclusive || length == 0 || self.instructions + length > MAX_INSTRUCTIONS {
+        let exclusive = source.region.exclusive;
+        let examined = source.words().to_vec();
+        let instructions: Vec<_> = if exclusive {
+            Vec::new()
+        } else {
+            (0..length)
+                .map(|index| source.instruction(index).clone())
+                .collect()
+        };
+        for (index, word) in examined.into_iter().enumerate() {
+            self.considered.insert(key.pc + index as u64 * 4, word);
+        }
+        if exclusive || length == 0 || self.instructions + length > MAX_INSTRUCTIONS {
             return Ok(None);
         }
-        let instructions: Vec<_> = (0..length)
-            .map(|index| source.instruction(index).clone())
-            .collect();
         let last = instructions.last().expect("非空节点").clone();
         for instruction in &instructions {
             self.used.insert(instruction.pc, instruction.word);
@@ -169,7 +242,7 @@ impl HotRegion<'_> {
                     self.edge(next_pc, key.calls.clone())?;
                     Flow::Call { target }
                 } else {
-                    Flow::Exit
+                    self.external_call(next_pc, key.calls.clone())?
                 }
             }
             Action::Branch(Branch::Direct {
@@ -187,6 +260,9 @@ impl HotRegion<'_> {
             ) => {
                 let next = self.edge(next_pc, key.calls.clone())?;
                 let taken = self.edge(target, key.calls.clone())?;
+                if next.node.is_some() || taken.node.is_some() {
+                    self.savings += 1;
+                }
                 Flow::Conditional { taken, next }
             }
             Action::Branch(Branch::Indirect {
@@ -223,10 +299,15 @@ impl HotRegion<'_> {
                         self.edge(next_pc, key.calls.clone())?;
                     }
                     Flow::Guard { target, reg, link }
+                } else if link {
+                    self.external_call(next_pc, key.calls.clone())?
                 } else {
                     Flow::Exit
                 }
             }
+            Action::Branch(
+                Branch::Direct { link: true, .. } | Branch::Indirect { link: true, .. },
+            ) => self.external_call(next_pc, key.calls.clone())?,
             action if !ends_block(&action) => Flow::Next(self.edge(next_pc, key.calls.clone())?),
             _ => Flow::Exit,
         };
@@ -234,7 +315,7 @@ impl HotRegion<'_> {
         Ok(Some(index))
     }
     fn emit(
-        self,
+        &self,
         entry: EntryContract,
         geometry: Geometry,
         check_source: bool,
@@ -274,6 +355,7 @@ impl HotRegion<'_> {
             let edges: Vec<_> = match node.flow {
                 Flow::Next(edge)
                 | Flow::Call { target: edge }
+                | Flow::ExternalCall { next: edge }
                 | Flow::Guard { target: edge, .. } => vec![edge],
                 Flow::Conditional { taken, next } => vec![taken, next],
                 Flow::Exit => Vec::new(),
@@ -296,7 +378,7 @@ impl HotRegion<'_> {
         } else {
             None
         };
-        compiler.poll(self.pc);
+        compiler.poll(self.pc, entry.id);
         let body_offset = compiler.code.offset() as u32;
         compiler.aliases.enter(&mut compiler.code);
         for (index, node) in self.nodes.iter().enumerate() {
@@ -338,27 +420,7 @@ impl HotRegion<'_> {
         }
         compiler.cold_paths();
         compiler.pool();
-        let mut additional_sources = Vec::new();
-        let primary_end = self.pc.0 as u128 + self.primary.len() as u128 * 4;
-        let mut current: Option<(u64, Vec<u32>)> = None;
-        for (pc, word) in self.used {
-            if pc as u128 >= self.pc.0 as u128 && (pc as u128) < primary_end {
-                continue;
-            }
-            if let Some((start, words)) = &mut current
-                && *start as u128 + words.len() as u128 * 4 == pc as u128
-            {
-                words.push(word);
-            } else {
-                if let Some((start, words)) = current.take() {
-                    additional_sources.push(SourceRange::new(GuestPc(start), words));
-                }
-                current = Some((pc, vec![word]));
-            }
-        }
-        if let Some((start, words)) = current {
-            additional_sources.push(SourceRange::new(GuestPc(start), words));
-        }
+        let additional_sources = self.ranges_after_primary(&self.used);
         let bytes: Vec<_> = self
             .primary
             .iter()
@@ -460,6 +522,16 @@ impl Compiler {
                 self.guest_constant(self.aliases.reg(Reg::LR), instruction.pc.wrapping_add(4));
                 self.aliases.finish_instruction(&mut self.code);
                 self.hot_edge(target, labels, following);
+            }
+            Flow::ExternalCall { next } => {
+                let Action::Branch(branch) = instruction.action else {
+                    unreachable!()
+                };
+                self.branch(
+                    instruction,
+                    branch,
+                    Some(labels[next.node.expect("区域内续点")]),
+                );
             }
             Flow::Guard { target, reg, link } => {
                 let miss = self.code.label();

@@ -1,23 +1,39 @@
 //! 执行线程私有的分支目标缓存,常驻 EngineTlb 的固定页。
 //!
-//! 两张直接映射表都按 guest PC 的第 [2, 2 + INDEX_BITS) 位取槽:
-//!
-//! - `returns`:guest 返回地址 → 调用点之后的宿主落点。调用点用宿主 `BL`
-//!   进入被调者,返回点用宿主 `RET` 回到落点,硬件返回栈因此按真实调用
-//!   关系预测;guest LR 始终保持逻辑值。
-//! - `targets`:间接跳转目标 → canonical 块入口。
+//! `returns` 按调用顺序保存逻辑返回地址、SP 与原生续点；`targets`
+//! 按 guest PC 的第 [2, 2 + INDEX_BITS) 位直接映射到 canonical 入口。
 //!
 //! 表只缓存当前代码代号内有效的宿主地址。代码失效会递增代号,线程下一次
 //! 从 Rust 进入 guest 前 [`BranchCache::synchronize`] 清空整张表;写闸保证
 //! 失效期间没有线程正在执行翻译代码。命中总是核对完整 guest PC,表内容
-//! 只影响性能,不影响正确性,因此 task 在线程间迁移时无需搬运。
+//! 只影响性能。返回栈在每次 Rust 重新入场前清空，不随 task 搬运。
 #![forbid(unsafe_code)]
 
 use super::{GuestPc, HostAddress};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub const INDEX_BITS: u32 = 8;
 pub const SLOTS: usize = 1 << INDEX_BITS;
+pub const RETURN_FRAMES: usize = 128;
+
+#[repr(C, align(32))]
+pub struct ReturnFrame {
+    pub sp: AtomicU64,
+    padding: u64,
+    pub pc: AtomicU64,
+    pub native: AtomicU64,
+}
+
+impl ReturnFrame {
+    const fn empty() -> Self {
+        Self {
+            sp: AtomicU64::new(0),
+            padding: 0,
+            pc: AtomicU64::new(0),
+            native: AtomicU64::new(0),
+        }
+    }
+}
 
 #[repr(C)]
 pub struct BranchHint {
@@ -27,17 +43,20 @@ pub struct BranchHint {
 
 #[repr(C, align(4096))]
 pub struct BranchCache {
-    pub returns: [BranchHint; SLOTS],
+    pub returns: [ReturnFrame; RETURN_FRAMES],
     pub targets: [BranchHint; SLOTS],
     generation: AtomicU64,
+    /// 已使用字节数。生成码只在所属线程内读写，Rust 仅在原生执行之外重置。
+    return_depth: AtomicU32,
 }
 
 impl Default for BranchCache {
     fn default() -> Self {
         let cache = Self {
-            returns: core::array::from_fn(|_| BranchHint::empty()),
+            returns: core::array::from_fn(|_| ReturnFrame::empty()),
             targets: core::array::from_fn(|_| BranchHint::empty()),
             generation: AtomicU64::new(0),
+            return_depth: AtomicU32::new(0),
         };
         cache.clear();
         cache
@@ -65,12 +84,16 @@ impl BranchCache {
     }
 
     pub fn clear(&self) {
-        for table in [&self.returns, &self.targets] {
-            for (index, hint) in table.iter().enumerate() {
-                hint.native.store(0, Ordering::Relaxed);
-                hint.pc.store(Self::vacant(index), Ordering::Relaxed);
-            }
+        self.reset_returns();
+        for (index, hint) in self.targets.iter().enumerate() {
+            hint.native.store(0, Ordering::Relaxed);
+            hint.pc.store(Self::vacant(index), Ordering::Relaxed);
         }
+    }
+
+    /// 深度为零时没有可用续点；无需遍历旧记录或增加每帧代号检查。
+    pub fn reset_returns(&self) {
+        self.return_depth.store(0, Ordering::Relaxed);
     }
 
     /// 只在本线程不执行翻译代码时调用;代号变化后撤掉全部宿主地址。
@@ -100,11 +123,20 @@ impl BranchCache {
 pub const HINT_BYTES: u32 = core::mem::size_of::<BranchHint>() as u32;
 pub const RETURNS: u32 = core::mem::offset_of!(BranchCache, returns) as u32;
 pub const TARGETS: u32 = core::mem::offset_of!(BranchCache, targets) as u32;
+pub const RETURN_DEPTH: u32 = core::mem::offset_of!(BranchCache, return_depth) as u32;
+pub const RETURN_FRAME_BYTES: u32 = core::mem::size_of::<ReturnFrame>() as u32;
+pub const RETURN_BYTES: u32 = RETURN_FRAME_BYTES * RETURN_FRAMES as u32;
+pub const RETURN_SP: u32 = core::mem::offset_of!(ReturnFrame, sp) as u32;
+pub const RETURN_PC: u32 = core::mem::offset_of!(ReturnFrame, pc) as u32;
 const _: () = {
     assert!(HINT_BYTES == 16);
     assert!(core::mem::offset_of!(BranchHint, pc) == 0);
     assert!(core::mem::offset_of!(BranchHint, native) == 8);
     assert!(RETURNS == 0 && TARGETS == 4096);
+    assert!(RETURN_FRAME_BYTES == 32 && RETURN_BYTES == 4096);
+    assert!(RETURN_SP == 0 && RETURN_PC == 16);
+    assert!(core::mem::offset_of!(ReturnFrame, native) == RETURN_PC as usize + 8);
+    assert!(core::mem::size_of::<BranchCache>() == 12288);
 };
 
 #[cfg(test)]
@@ -130,16 +162,27 @@ mod tests {
         let cache = BranchCache::default();
         cache.prepare_target(1, GuestPc(0x1000), HostAddress(0x2000));
         cache.returns[3].native.store(0x2010, Ordering::Relaxed);
+        cache.return_depth.store(128, Ordering::Relaxed);
         cache.synchronize(1);
         assert_eq!(cache.target(GuestPc(0x1000)), Some(HostAddress(0x2000)));
         cache.synchronize(2);
         assert_eq!(cache.target(GuestPc(0x1000)), None);
+        assert_eq!(cache.return_depth.load(Ordering::Relaxed), 0);
         assert!(
             cache
-                .returns
+                .targets
                 .iter()
-                .chain(&cache.targets)
                 .all(|hint| hint.native.load(Ordering::Relaxed) == 0)
         );
+    }
+
+    #[test]
+    fn rust_reentry_discards_returns_without_evicting_indirect_targets() {
+        let cache = BranchCache::default();
+        cache.prepare_target(7, GuestPc(0x1000), HostAddress(0x2000));
+        cache.return_depth.store(RETURN_BYTES, Ordering::Relaxed);
+        cache.reset_returns();
+        assert_eq!(cache.return_depth.load(Ordering::Relaxed), 0);
+        assert_eq!(cache.target(GuestPc(0x1000)), Some(HostAddress(0x2000)));
     }
 }

@@ -6,6 +6,10 @@ use core::{
     cell::UnsafeCell,
     sync::atomic::{AtomicU32, AtomicU64},
 };
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 #[repr(C, align(16))]
 pub struct VectorSpills(pub [UnsafeCell<[u8; 16]>; 4]);
@@ -50,10 +54,12 @@ pub struct EngineTlb {
     pub indirect_native: AtomicU64,
     pub profile_identity: AtomicU64,
     pub profile_resume: AtomicU64,
+    pub profile_index: AtomicU32,
     pub profile_values: [UnsafeCell<u64>; 2],
+    pub profile_roots: [AtomicU64; PROFILE_PAGE_LIMIT],
+    pub profile_pages: UnsafeCell<Option<ProfilePages>>,
     /// 按页对齐,翻译代码以 `add xN, x28, #页, lsl #12` 定位。
     pub branches: BranchCache,
-    pub profiles: [ProfileSlot; 128],
 }
 
 impl EngineTlb {
@@ -99,9 +105,11 @@ impl EngineTlb {
             indirect_native: AtomicU64::new(0),
             profile_identity: AtomicU64::new(0),
             profile_resume: AtomicU64::new(0),
+            profile_index: AtomicU32::new(0),
             profile_values: core::array::from_fn(|_| UnsafeCell::new(0)),
+            profile_roots: core::array::from_fn(|_| AtomicU64::new(0)),
+            profile_pages: UnsafeCell::new(None),
             branches: BranchCache::default(),
-            profiles: core::array::from_fn(|_| ProfileSlot::default()),
         }
     }
     pub fn image_address(&self) -> HostAddress {
@@ -146,12 +154,15 @@ const _: () = {
 
 pub const INDIRECT_NATIVE: u32 = core::mem::offset_of!(EngineTlb, indirect_native) as u32;
 pub const BRANCHES: u32 = core::mem::offset_of!(EngineTlb, branches) as u32;
-/// 返回目标表与间接跳转表相对 x28 的页号。
+/// 返回栈与间接跳转表相对 x28 的页号。
 pub const RETURN_PAGE: u32 = (BRANCHES + super::branch_cache::RETURNS) / 4096;
 pub const TARGET_PAGE: u32 = (BRANCHES + super::branch_cache::TARGETS) / 4096;
+pub const RETURN_DEPTH: u32 = BRANCHES + super::branch_cache::RETURN_DEPTH;
 const _: () = {
     assert!(BRANCHES.is_multiple_of(4096));
     assert!(RETURN_PAGE == 1 && TARGET_PAGE == 2);
+    assert!(RETURN_DEPTH.is_multiple_of(4) && RETURN_DEPTH < 16384);
+    assert!(core::mem::size_of::<EngineTlb>() == 16384);
 };
 
 pub const VECTOR_SPILLS: u32 = core::mem::offset_of!(EngineTlb, vector_spills) as u32;
@@ -170,9 +181,28 @@ pub struct ProfileSlot {
 pub const PROFILE_IDENTITY: u32 = core::mem::offset_of!(EngineTlb, profile_identity) as u32;
 pub const PROFILE_RESUME: u32 = core::mem::offset_of!(EngineTlb, profile_resume) as u32;
 pub const PROFILE_VALUES: u32 = core::mem::offset_of!(EngineTlb, profile_values) as u32;
-pub const PROFILES: u32 = core::mem::offset_of!(EngineTlb, profiles) as u32;
+pub const PROFILE_INDEX: u32 = core::mem::offset_of!(EngineTlb, profile_index) as u32;
+pub const PROFILE_ROOTS: u32 = core::mem::offset_of!(EngineTlb, profile_roots) as u32;
+pub const PROFILE_PAGE_SLOTS: usize = 128;
+pub const PROFILE_PAGE_LIMIT: usize = 256;
+pub const PROFILE_TOTAL_PAGES: usize = 2048;
+
+/// 只由拥有 TLB 的线程在原生执行之外管理；叶页直到线程关闭都不移动。
+pub struct ProfilePages {
+    pub pages: BTreeMap<usize, Box<[ProfileSlot; PROFILE_PAGE_SLOTS]>>,
+    pub budget: Arc<Mutex<usize>>,
+}
+impl Drop for ProfilePages {
+    fn drop(&mut self) {
+        let count = self.pages.len();
+        self.pages.clear();
+        let mut used = self.budget.lock().expect("采样页预算损坏");
+        *used = used.checked_sub(count).expect("重复归还采样页");
+    }
+}
 const _: () = {
     assert!(core::mem::size_of::<ProfileSlot>() == 32);
-    assert!(PROFILES.is_multiple_of(4096));
+    assert!(PROFILE_ROOTS.is_multiple_of(8));
+    assert!(PROFILE_ROOTS as usize + PROFILE_PAGE_LIMIT * 8 <= 4096);
     assert!(PROFILE_VALUES < 4096);
 };

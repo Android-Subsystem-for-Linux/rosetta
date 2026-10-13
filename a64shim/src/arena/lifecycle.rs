@@ -14,7 +14,9 @@ use super::{
 };
 use crate::{
     abi::{GuestPc, HostAddress},
-    translate::{Constant, ContractId, Emission, ExitTarget, RelocationKind, RuntimeSymbol},
+    translate::{
+        CodeTier, Constant, ContractId, Emission, ExitTarget, RelocationKind, RuntimeSymbol,
+    },
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -26,6 +28,8 @@ use std::{
 
 /// 跳过轮询的链同时限制静态客体指令总数,不只限制块数。
 const MAX_UNPOLLED_INSTRUCTIONS: u32 = 1024;
+/// 每个执行线程最多 256 个统计页,每页 128 个单元。
+pub const PROFILE_CAPACITY: u32 = 32_768;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlockKey {
@@ -51,6 +55,8 @@ impl BlockId {
 
 pub struct Block {
     pub id: BlockId,
+    /// Mutation 退役时回收;旧 Arc 可以继续存活,新版本以 BlockId 区分统计。
+    pub profile_index: Option<u32>,
     pub emission: Arc<Emission>,
     code: CodeLease,
     unpolled: u32,
@@ -87,6 +93,8 @@ pub enum CacheError {
     Changed,
     #[error("取消的发射物不能发布")]
     Cancelled,
+    #[error("采样候选索引预算耗尽")]
+    ProfileCapacity,
     #[error("代码发布同步: {0}")]
     Synchronization(#[source] std::io::Error),
 }
@@ -101,6 +109,8 @@ struct PendingExit {
 
 struct Published {
     next_id: u64,
+    next_profile: u32,
+    free_profiles: Vec<u32>,
     blocks: BTreeMap<BlockKey, Arc<Block>>,
     parents: BTreeMap<BlockKey, BTreeSet<BlockKey>>,
     raw_links: u64,
@@ -117,6 +127,7 @@ struct Published {
 
 struct Publication {
     id: BlockId,
+    profile_index: Option<u32>,
     emission: Emission,
     table: Arc<JumpTable>,
     offset: usize,
@@ -213,6 +224,8 @@ impl ExecutableCache {
             tables: Mutex::new(BTreeMap::from([(0, table)])),
             published: Mutex::new(Published {
                 next_id: 1,
+                next_profile: 0,
+                free_profiles: Vec::new(),
                 blocks: BTreeMap::new(),
                 parents: BTreeMap::new(),
                 raw_links: 0,
@@ -326,12 +339,27 @@ impl Execution<'_> {
             return Err(CacheError::Metadata("代码发布批次过大"));
         }
         let mut published = self.cache.published.lock().expect("代码发布器损坏");
+        // 计划暂借索引,全部可失败的发布步骤完成后才正式占用。失败不会
+        // 消耗索引;单调 BlockId 则允许留空,从不重新使用旧版本的身份。
+        let free_profiles: Vec<_> = published
+            .free_profiles
+            .iter()
+            .rev()
+            .copied()
+            .take(emissions.len())
+            .collect();
+        let mut profiles = free_profiles
+            .into_iter()
+            .chain(published.next_profile..PROFILE_CAPACITY);
         let mut seen = BTreeSet::new();
         let mut output = Vec::with_capacity(emissions.len());
         let mut plans = Vec::new();
         let mut words = Vec::new();
         for emission in emissions {
             emission.validate().map_err(CacheError::Metadata)?;
+            if emission.guest_pc.0 >= self.cache.capacity {
+                return Err(CacheError::Metadata("块入口超出逻辑窗口"));
+            }
             let key = BlockKey::new(emission.guest_pc, emission.entry.id);
             if !seen.insert(key) {
                 return Err(CacheError::Metadata("发布批次中的入口重复"));
@@ -356,11 +384,19 @@ impl Execution<'_> {
                 .next_id
                 .checked_add(1)
                 .ok_or(CacheError::Metadata("代码块身份耗尽"))?;
+            let profile_index = if emission.tier == CodeTier::Plain {
+                None
+            } else {
+                Some(profiles.next().ok_or(CacheError::ProfileCapacity)?)
+            };
             let mut relocations = Vec::new();
             for relocation in &emission.relocations {
                 let value = match relocation.kind {
                     RelocationKind::Const(Constant::Scalar(value)) => value,
                     RelocationKind::Const(Constant::BlockIdentity) => id.get(),
+                    RelocationKind::Const(Constant::ProfileIndex) => u64::from(
+                        profile_index.ok_or(CacheError::Metadata("普通块不能引用采样索引"))?,
+                    ),
                     RelocationKind::Const(Constant::GuestRelative(delta)) => {
                         emission.guest_pc.0.wrapping_add_signed(delta)
                     }
@@ -404,6 +440,7 @@ impl Execution<'_> {
             let unpolled = emission.instruction_budget;
             plans.push(Publication {
                 id,
+                profile_index,
                 emission,
                 table,
                 offset,
@@ -449,6 +486,12 @@ impl Execution<'_> {
                         let ExitTarget::Direct(target) = exit.target else {
                             continue;
                         };
+                        // 尚在计数的块只固定入口槽地址,不绑定另一个版本的
+                        // native 地址。目标升级不会因此重置本块的采样。
+                        if emission.tier == CodeTier::Profiling {
+                            plan.slot_links += 1;
+                            continue;
+                        }
                         let target_key = BlockKey::new(target, exit.contract.id);
                         let destination = staged.get(&target_key).copied().or_else(|| {
                             published.blocks.get(&target_key).map(|block| {
@@ -517,11 +560,20 @@ impl Execution<'_> {
                 .publish(Arc::clone(&emission), code.clone());
             let block = Arc::new(Block {
                 id: plan.id,
+                profile_index: plan.profile_index,
                 emission,
                 code,
                 unpolled: plan.unpolled,
                 dependencies: plan.dependencies,
             });
+            if let Some(index) = block.profile_index {
+                if published.free_profiles.last().copied() == Some(index) {
+                    published.free_profiles.pop();
+                } else {
+                    debug_assert_eq!(index, published.next_profile);
+                    published.next_profile += 1;
+                }
+            }
             for dependency in &block.dependencies {
                 published
                     .parents
@@ -589,6 +641,9 @@ impl Execution<'_> {
             if source.id.0 != exit.id {
                 continue;
             }
+            if source.emission.tier == CodeTier::Profiling {
+                continue;
+            }
             let current = source.address().0 + u64::from(exit.offset);
             let delta = i128::from(target.address().0) - i128::from(current);
             if delta & 3 != 0 || !(-(1i128 << 27)..(1i128 << 27)).contains(&delta) {
@@ -613,13 +668,27 @@ impl Execution<'_> {
 }
 
 impl Mutation<'_> {
+    /// 只撤销指定原生版本及直接依赖其地址的前驱。内联了相同源码的
+    /// 独立区域不依赖该地址,不因优化选型变化而丢失。
+    pub fn retire(&self, key: BlockKey, expected: BlockId) -> usize {
+        let mut published = self.cache.published.lock().expect("代码登记表损坏");
+        if published
+            .blocks
+            .get(&key)
+            .is_none_or(|block| block.id != expected)
+        {
+            return 0;
+        }
+        self.retire_blocks(&mut published, BTreeSet::from([key]))
+    }
+
     pub fn invalidate(&self, start: GuestPc, length: u64) -> usize {
         if length == 0 {
             return 0;
         }
         let end = (u128::from(start.0) + u128::from(length)).min(1u128 << 64);
         let mut published = self.cache.published.lock().expect("代码登记表损坏");
-        let mut dead: BTreeSet<BlockKey> = published
+        let dead: BTreeSet<BlockKey> = published
             .sources
             .range(start.0 & !4095..)
             .take_while(|(page, _)| u128::from(**page) < end)
@@ -627,6 +696,10 @@ impl Mutation<'_> {
             .filter(|(_, block)| block.source_overlaps(start, length))
             .map(|(key, _)| *key)
             .collect();
+        self.retire_blocks(&mut published, dead)
+    }
+
+    fn retire_blocks(&self, published: &mut Published, mut dead: BTreeSet<BlockKey>) -> usize {
         // 数据映射没有撤销任何入口,不清除 task 的跳转提示或重建故障索引。
         if dead.is_empty() {
             return 0;
@@ -644,6 +717,9 @@ impl Mutation<'_> {
         let mut native_starts = BTreeSet::new();
         for key in &dead {
             if let Some(block) = published.blocks.remove(key) {
+                if let Some(index) = block.profile_index {
+                    published.free_profiles.push(index);
+                }
                 published.remove_source(&block.emission);
                 self.cache
                     .table(ContractId(key.contract))
@@ -687,6 +763,27 @@ mod tests {
     };
 
     struct TestSymbols;
+    impl TestSymbols {
+        fn candidate(pc: u64) -> Emission {
+            let mut emission = block::compile(
+                GuestPc(pc),
+                &[0xf9400020, 0xd4000001],
+                EntryContract::canonical(None),
+                Geometry::for_capacity(1 << 20).unwrap(),
+            )
+            .unwrap();
+            emission.tier = CodeTier::Profiling;
+            if !emission.code.len().is_multiple_of(2) {
+                emission.code.push(0xd503201f);
+            }
+            emission.relocations.push(crate::translate::Relocation {
+                offset: emission.code.len() as u32 * 4,
+                kind: RelocationKind::Const(Constant::ProfileIndex),
+            });
+            emission.code.extend([0, 0]);
+            emission
+        }
+    }
     impl Symbols for TestSymbols {
         fn window_base(&self) -> u64 {
             0
@@ -741,6 +838,340 @@ mod tests {
         let execution = cache.execution();
         assert!(execution.lookup(crossing_key).is_none());
         assert!(execution.lookup(nearby_key).is_some());
+    }
+
+    #[test]
+    fn version_retirement_preserves_inline_copies_until_source_changes() {
+        let cache = ExecutableCache::new(1 << 20).unwrap();
+        let geometry = Geometry::for_capacity(1 << 20).unwrap();
+        let callee = [0xf9400020, 0xd65f03c0];
+        let sources = [
+            SourceRange::new(GuestPc(0x10004), vec![0xd4000001]),
+            SourceRange::new(GuestPc(0x20000), callee.to_vec()),
+        ];
+        let block::RegionCompilation::Ready(region) = block::compile_region(
+            GuestPc(0x10000),
+            &[0x94004000], // bl 0x20000
+            &sources,
+            Some(GuestPc(0x20000)),
+            EntryContract::canonical(None),
+            geometry,
+            false,
+        )
+        .unwrap() else {
+            panic!("真实内联区域未形成")
+        };
+        let execution = cache.execution();
+        let region = execution.publish(*region, &TestSymbols).unwrap();
+        let predecessor = execution
+            .publish(
+                block::compile(
+                    GuestPc(0x30000),
+                    &[0x17ff8000], // b 0x10000
+                    EntryContract::canonical(None),
+                    geometry,
+                )
+                .unwrap(),
+                &TestSymbols,
+            )
+            .unwrap();
+        let mut separate = block::compile(
+            GuestPc(0x20000),
+            &callee,
+            EntryContract::canonical(None),
+            geometry,
+        )
+        .unwrap();
+        separate.tier = CodeTier::Profiling;
+        let separate = execution.publish(separate, &TestSymbols).unwrap();
+        assert!(predecessor.dependencies.contains(&region.key()));
+        assert!(!region.dependencies.contains(&separate.key()));
+        let region_fault =
+            HostAddress(region.address().0 + u64::from(region.emission.fault_recipes[0].start));
+        let generation = cache.generation();
+        drop(execution);
+        assert_eq!(cache.mutation().retire(separate.key(), separate.id), 1);
+        assert_eq!(cache.generation(), generation + 1);
+        let execution = cache.execution();
+        assert_eq!(execution.lookup(region.key()).unwrap().id, region.id);
+        assert_eq!(
+            execution.lookup(predecessor.key()).unwrap().id,
+            predecessor.id
+        );
+        assert!(cache.faults.lookup(region_fault).is_some());
+        assert!(execution.lookup(separate.key()).is_none());
+        let replacement = execution
+            .publish(separate.emission.as_ref().clone(), &TestSymbols)
+            .unwrap();
+        assert_eq!(replacement.profile_index, separate.profile_index);
+        assert_ne!(replacement.id, separate.id);
+        drop(execution);
+        assert_eq!(cache.mutation().retire(separate.key(), separate.id), 0);
+        assert_eq!(cache.generation(), generation + 1);
+        assert_eq!(cache.mutation().invalidate(GuestPc(0x20000), 8), 3);
+        assert!(cache.faults.lookup(region_fault).is_none());
+        assert_eq!(cache.counts().0, 0);
+    }
+
+    #[test]
+    fn profiling_exits_keep_slots_without_native_dependencies_or_pending_links() {
+        let cache = ExecutableCache::new(1 << 20).unwrap();
+        let geometry = Geometry::for_capacity(1 << 20).unwrap();
+        let execution = cache.execution();
+        let first_target = execution
+            .publish(TestSymbols::candidate(0x10000), &TestSymbols)
+            .unwrap();
+        let mut source = block::compile(
+            GuestPc(0x10040),
+            &[0x17fffff0], // b 0x10000
+            EntryContract::canonical(None),
+            geometry,
+        )
+        .unwrap();
+        source.tier = CodeTier::Profiling;
+        let source = execution.publish(source, &TestSymbols).unwrap();
+        let mut waiting = block::compile(
+            GuestPc(0x20000),
+            &[0x14001000], // b 0x24000,尚未发布。
+            EntryContract::canonical(None),
+            geometry,
+        )
+        .unwrap();
+        waiting.tier = CodeTier::Profiling;
+        let waiting = execution.publish(waiting, &TestSymbols).unwrap();
+        execution
+            .publish(TestSymbols::candidate(0x24000), &TestSymbols)
+            .unwrap();
+        assert!(source.dependencies.is_empty());
+        assert!(waiting.dependencies.is_empty());
+        let published = cache.published.lock().unwrap();
+        assert!(!published.pending_targets.contains_key(&source.id.get()));
+        assert!(!published.pending_targets.contains_key(&waiting.id.get()));
+        assert!(!published.late_children.contains_key(&source.key()));
+        assert!(!published.late_children.contains_key(&waiting.key()));
+        drop(published);
+        drop(execution);
+        assert_eq!(
+            cache.mutation().retire(first_target.key(), first_target.id),
+            1
+        );
+        let execution = cache.execution();
+        assert_eq!(execution.lookup(source.key()).unwrap().id, source.id);
+        assert_eq!(execution.lookup(waiting.key()).unwrap().id, waiting.id);
+    }
+
+    #[test]
+    fn precise_retirement_covers_native_ancestors_but_preserves_other_contracts_and_waiters() {
+        let cache = ExecutableCache::new(1 << 20).unwrap();
+        let geometry = Geometry::for_capacity(1 << 20).unwrap();
+        let execution = cache.execution();
+        let target = execution
+            .publish(TestSymbols::candidate(0x10000), &TestSymbols)
+            .unwrap();
+        let other_contract = execution
+            .publish(
+                block::compile(
+                    GuestPc(0x10000),
+                    &target.emission.source_words,
+                    EntryContract::canonical(Some(crate::isa::Base::Sp)),
+                    geometry,
+                )
+                .unwrap(),
+                &TestSymbols,
+            )
+            .unwrap();
+        let middle = execution
+            .publish(
+                block::compile(
+                    GuestPc(0x30000),
+                    &[0x54f00000], // b.eq 0x10000; fallthrough 0x30004尚未发布。
+                    EntryContract::canonical(None),
+                    geometry,
+                )
+                .unwrap(),
+                &TestSymbols,
+            )
+            .unwrap();
+        let ancestor = execution
+            .publish(
+                block::compile(
+                    GuestPc(0x40000),
+                    &[0x17ffc000], // b 0x30000
+                    EntryContract::canonical(None),
+                    geometry,
+                )
+                .unwrap(),
+                &TestSymbols,
+            )
+            .unwrap();
+        let waiter = execution
+            .publish(
+                block::compile(
+                    GuestPc(0x50000),
+                    &[0x14004000], // b 0x60000
+                    EntryContract::canonical(None),
+                    geometry,
+                )
+                .unwrap(),
+                &TestSymbols,
+            )
+            .unwrap();
+        assert!(middle.dependencies.contains(&target.key()));
+        assert!(ancestor.dependencies.contains(&middle.key()));
+        assert!(
+            cache
+                .published
+                .lock()
+                .unwrap()
+                .pending_targets
+                .contains_key(&middle.id.get())
+        );
+        drop(execution);
+        assert_eq!(cache.mutation().retire(target.key(), target.id), 3);
+        let execution = cache.execution();
+        assert!(execution.lookup(target.key()).is_none());
+        assert!(execution.lookup(middle.key()).is_none());
+        assert!(execution.lookup(ancestor.key()).is_none());
+        assert_eq!(
+            execution.lookup(other_contract.key()).unwrap().id,
+            other_contract.id
+        );
+        assert_eq!(execution.lookup(waiter.key()).unwrap().id, waiter.id);
+        let published = cache.published.lock().unwrap();
+        assert!(!published.pending_targets.contains_key(&middle.id.get()));
+        assert!(!published.parents.contains_key(&target.key()));
+        assert!(!published.parents.contains_key(&middle.key()));
+        assert!(published.pending_targets.contains_key(&waiter.id.get()));
+        assert!(
+            published
+                .pending
+                .values()
+                .flatten()
+                .all(|exit| exit.id != middle.id.get())
+        );
+    }
+
+    #[test]
+    fn profile_indices_cover_more_than_one_page_and_reuse_only_retired_versions() {
+        let cache = ExecutableCache::new(1 << 20).unwrap();
+        let execution = cache.execution();
+        let mut blocks = Vec::new();
+        for batch in 0..4 {
+            blocks.extend(
+                execution
+                    .publish_batch(
+                        (0..64)
+                            .map(|index| {
+                                TestSymbols::candidate(0x10000 + (batch * 64 + index) * 16)
+                            })
+                            .collect(),
+                        &TestSymbols,
+                    )
+                    .unwrap(),
+            );
+        }
+        let indices: BTreeSet<_> = blocks.iter().map(|block| block.profile_index).collect();
+        assert_eq!(indices.len(), 256);
+        assert_eq!(blocks[0].profile_index, Some(0));
+        assert_eq!(blocks[255].profile_index, Some(255));
+        let retained = Arc::clone(&blocks[129]);
+        let fault_pc =
+            HostAddress(retained.address().0 + u64::from(retained.emission.fault_recipes[0].start));
+        let fault = cache.faults.lookup(fault_pc).unwrap();
+        drop(execution);
+        assert_eq!(cache.mutation().retire(retained.key(), retained.id), 1);
+        assert_eq!(fault.guest_pc, retained.emission.guest_pc);
+        assert!(cache.faults.lookup(fault_pc).is_none());
+        let execution = cache.execution();
+        let replacement = execution
+            .publish(retained.emission.as_ref().clone(), &TestSymbols)
+            .unwrap();
+        assert_eq!(replacement.profile_index, retained.profile_index);
+        assert_ne!(replacement.id, retained.id);
+        assert!(execution.lookup_id(retained.id.get()).is_none());
+        // 旧 Arc 和信号借用仍存活,也不会阻止已退役索引复用或释放新块。
+        drop(execution);
+        assert_eq!(cache.mutation().retire(retained.key(), retained.id), 0);
+        assert_eq!(
+            cache.mutation().retire(replacement.key(), replacement.id),
+            1
+        );
+        drop(fault);
+        drop(retained);
+    }
+
+    #[test]
+    fn profile_index_budget_and_failed_publications_do_not_consume_indices() {
+        struct Refused;
+        impl Symbols for Refused {
+            fn window_base(&self) -> u64 {
+                0
+            }
+            fn address(&self, _: RuntimeSymbol) -> Option<HostAddress> {
+                Some(HostAddress(0x1000))
+            }
+            fn synchronize_publication(&self) -> Result<(), std::io::Error> {
+                Err(std::io::Error::other("发布同步失败"))
+            }
+        }
+        let cache = ExecutableCache::new(1 << 20).unwrap();
+        // 单独检查分配器的最后一个名额,无需发布三万多个无关代码块。
+        cache.published.lock().unwrap().next_profile = PROFILE_CAPACITY - 1;
+        let execution = cache.execution();
+        let first = TestSymbols::candidate(0x10000);
+        let second = TestSymbols::candidate(0x10040);
+        assert!(matches!(
+            execution.publish_batch(vec![first.clone(), second], &TestSymbols),
+            Err(CacheError::ProfileCapacity)
+        ));
+        assert!(matches!(
+            execution.publish(first.clone(), &Refused),
+            Err(CacheError::Synchronization(_))
+        ));
+        assert!(matches!(
+            execution.publish_batch(vec![first.clone(), first.clone()], &TestSymbols),
+            Err(CacheError::Metadata(_))
+        ));
+        let mut cancelled = first.clone();
+        cancelled.relocations[0].kind = RelocationKind::Cancel;
+        assert!(matches!(
+            execution.publish(cancelled, &TestSymbols),
+            Err(CacheError::Cancelled)
+        ));
+        assert_eq!(cache.counts().0, 0);
+        let published = cache.published.lock().unwrap();
+        assert_eq!(published.next_profile, PROFILE_CAPACITY - 1);
+        assert!(published.free_profiles.is_empty());
+        drop(published);
+        let candidate = execution.publish(first, &TestSymbols).unwrap();
+        assert_eq!(candidate.profile_index, Some(PROFILE_CAPACITY - 1));
+        let mut plain = TestSymbols::candidate(0x10080);
+        plain.tier = CodeTier::Plain;
+        plain
+            .relocations
+            .retain(|relocation| relocation.kind != RelocationKind::Const(Constant::ProfileIndex));
+        assert_eq!(
+            execution
+                .publish(plain, &TestSymbols)
+                .unwrap()
+                .profile_index,
+            None
+        );
+        assert_eq!(
+            execution
+                .publish(candidate.emission.as_ref().clone(), &TestSymbols)
+                .unwrap()
+                .id,
+            candidate.id
+        );
+        drop(execution);
+        assert_eq!(cache.mutation().retire(candidate.key(), candidate.id), 1);
+        let execution = cache.execution();
+        let replacement = execution
+            .publish(TestSymbols::candidate(0x10000), &TestSymbols)
+            .unwrap();
+        assert_eq!(replacement.profile_index, candidate.profile_index);
+        assert_ne!(replacement.id, candidate.id);
     }
 
     #[test]

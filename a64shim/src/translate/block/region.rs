@@ -76,12 +76,29 @@ impl<'a> DecodedBlock<'a> {
 
     #[cfg(any(target_os = "android", test))]
     pub(crate) fn profiling_eligible(&self) -> bool {
-        !self.region.exclusive
-            && self.region.length > 0
-            && matches!(
-                self.instruction(self.region.length - 1).action,
-                Action::Branch(Branch::Direct { link: true, .. } | Branch::Indirect { .. })
-            )
+        if self.region.exclusive || self.region.length == 0 {
+            return false;
+        }
+        match self.instruction(self.region.length - 1).action {
+            Action::Branch(
+                Branch::Direct { link: true, .. } | Branch::Indirect { link: true, .. },
+            ) => true,
+            Action::Branch(Branch::Indirect {
+                reg,
+                link: false,
+                returning: false,
+            }) => {
+                let facts = (0..self.region.length - 1).fold([None; 31], |facts, index| {
+                    super::constants::transfer(facts, self.instruction(index))
+                });
+                !facts
+                    .get(reg.index() as usize)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|known| known.relative && known.value & 3 == 0)
+            }
+            _ => false,
+        }
     }
 
     #[cfg(any(target_os = "android", test))]

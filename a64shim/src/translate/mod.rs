@@ -149,6 +149,8 @@ pub enum Constant {
     Scalar(u64),
     /// 发布期分配的块身份；不把上次进程的身份持久化。
     BlockIdentity,
+    /// 发布期分配的可回收采样索引；统计值和进程地址不持久化。
+    ProfileIndex,
     GuestRelative(i64),
     /// 引擎地址按语义解析,持久缓存不保存当前进程的指针。
     Runtime(RuntimeSymbol),

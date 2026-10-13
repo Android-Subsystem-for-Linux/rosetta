@@ -860,6 +860,423 @@ impl Harness {
         Ok(())
     }
 
+    fn check_profile_sampling(&self, original: &GuestImage) -> Result<(), String> {
+        use a64shim::translate::{CodeTier, Constant, RelocationKind, RuntimeSymbol};
+        const CANDIDATES: usize = 160;
+        const TARGET: usize = 960;
+        const RETURN: usize = 964;
+        let mut words = vec![0xd503201f; 1024];
+        for candidate in 0..CANDIDATES {
+            words[candidate * 4..candidate * 4 + 2].copy_from_slice(&[0x91000400, 0xd61f0120]); // add x0,#1; br x9
+        }
+        words[TARGET] = 0xd4000001;
+        words[RETURN] = 0xd65f03c0;
+        self.code(&words)?;
+        let mut input = original.clone();
+        input.regs[9] = CODE + TARGET as u64 * 4;
+        let mut expected = input.clone();
+        expected.pc = input.regs[9] + 4;
+        expected.regs[0] += 1;
+        // 工作集超过旧128槽；每轮换一个入口，不能依靠连续调用掩盖冲突。
+        for pass in 0..65 {
+            for candidate in 0..CANDIDATES {
+                input.pc = CODE + candidate as u64 * 16;
+                self.producer.publish(1, &input);
+                let (state, actual, _) = self.bounded_result("交错候选采样")?;
+                if state != SYSCALL
+                    || actual.regs != expected.regs
+                    || !actual.can_resume_same(&expected)
+                {
+                    return Err(format!(
+                        "候选{candidate}第{pass}轮重放副作用或现场错误: {}",
+                        image_difference(&actual, &expected)
+                    ));
+                }
+            }
+        }
+        for candidate in 0..CANDIDATES {
+            let pc = CODE + candidate as u64 * 16;
+            let emission = self.engine.probe_emission(pc).ok_or("候选入口丢失")?;
+            if emission.tier != CodeTier::Region
+                || emission.relocations.iter().any(|relocation| {
+                    relocation.kind
+                        == RelocationKind::Const(Constant::Runtime(RuntimeSymbol::ProfileCounter))
+                })
+            {
+                return Err(format!("候选{candidate}交错65轮后仍未结束采样"));
+            }
+            input.pc = pc;
+            self.producer.publish(1, &input);
+            let (state, actual, _) = self.bounded_result("已终结候选复用")?;
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+                || self
+                    .engine
+                    .probe_emission(pc)
+                    .is_none_or(|current| !Arc::ptr_eq(&current, &emission))
+            {
+                return Err(format!("候选{candidate}再次执行时重新学习或现场错误"));
+            }
+        }
+        input.pc = CODE + RETURN as u64 * 4;
+        input.regs[30] = CODE + TARGET as u64 * 4;
+        expected = input.clone();
+        expected.pc = input.regs[30] + 4;
+        let (state, actual, _) = self.run(&input);
+        let emission = self
+            .engine
+            .probe_emission(input.pc)
+            .ok_or("单纯RET入口缺失")?;
+        if state != SYSCALL
+            || actual.regs != expected.regs
+            || !actual.can_resume_same(&expected)
+            || emission.tier != CodeTier::Plain
+            || emission.relocations.iter().any(|relocation| {
+                relocation.kind
+                    == RelocationKind::Const(Constant::Runtime(RuntimeSymbol::ProfileCounter))
+            })
+        {
+            return Err("单纯RET仍采样或没有保持完整现场".into());
+        }
+        Ok(())
+    }
+
+    fn check_hot_callee(&self, original: &GuestImage) -> Result<(), String> {
+        use a64shim::{
+            abi::GuestPc,
+            arena::table::Geometry,
+            translate::{CodeTier, EntryContract, SourceRange, block},
+        };
+        const CALLER_B: usize = 16;
+        const CALLER_DYNAMIC: usize = 32;
+        const CALLEE: usize = 64;
+        const EARLY: usize = 80;
+        const DYNAMIC: usize = 128;
+        const DYNAMIC_TARGET: usize = 144;
+        const OTHER: usize = 160;
+        const HELPER: usize = 1024;
+        let mut words = vec![0xd503201f; HELPER + 2];
+        words[..2].copy_from_slice(&[0x94000040, 0xd4000001]);
+        words[CALLER_B..CALLER_B + 2].copy_from_slice(&[0xd63f0120, 0xd4000001]);
+        words[CALLER_DYNAMIC..CALLER_DYNAMIC + 2].copy_from_slice(&[0xd63f0120, 0xd4000001]);
+        words[CALLEE..CALLEE + 6].copy_from_slice(&[
+            0xb4000200, // cbz x0,early
+            0xa9bf7bfd, // stp x29,x30,[sp,#-16]!
+            0x91000400, // add x0,x0,#1
+            0x94000000 | (HELPER - CALLEE - 3) as u32,
+            0xa8c17bfd, // ldp x29,x30,[sp],#16
+            0xd65f03c0,
+        ]);
+        words[EARLY..EARLY + 2].copy_from_slice(&[0x91001c00, 0xd65f03c0]);
+        words[DYNAMIC] = 0xd61f0140; // br x10
+        words[DYNAMIC_TARGET..DYNAMIC_TARGET + 2].copy_from_slice(&[0x91002400, 0xd4000001]);
+        words[OTHER] = 0xd65f03c0;
+        words[HELPER..].copy_from_slice(&[0x91000800, 0xd65f03c0]);
+        self.code(&words)?;
+        self.map(CODE, 8192, 5, CODE_FILE)?;
+        let mut input = original.clone();
+        input.pc = CODE + CALLEE as u64 * 4;
+        input.regs[0] = 40;
+        input.regs[30] = CODE + 4;
+        // 先建立真实callee入口和后继；让其内部调用的采样与外层错开。
+        for _ in 0..2 {
+            self.producer.publish(1, &input);
+            let (state, actual, _) = self.bounded_result("callee入口预热")?;
+            let mut expected = input.clone();
+            expected.regs[0] += 3;
+            expected.pc = CODE + 8;
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err("callee入口预热现场错误".into());
+            }
+        }
+        // 用已有产品发布接口建立独立内联副本；后续真实选型不能按源码
+        // 范围把它误删，只有跨页helper的真实源码变化才应使它失效。
+        let (_, capacity) = self.engine.probe_window();
+        let sources = [SourceRange::new(GuestPc(CODE + 4), words[1..].to_vec())];
+        let block::RegionCompilation::Ready(emission) = block::compile_region(
+            GuestPc(CODE),
+            &words[..1],
+            &sources,
+            None,
+            EntryContract::canonical(None),
+            Geometry::for_capacity(capacity).map_err(str::to_owned)?,
+            false,
+        )
+        .map_err(|error| error.to_string())?
+        else {
+            return Err("独立内联副本未形成区域".into());
+        };
+        self.engine.probe_publication(vec![*emission], true)?;
+        let independent = self
+            .engine
+            .probe_emission(CODE)
+            .ok_or("独立内联副本未发布")?;
+        input.pc = CODE;
+        let mut expected = input.clone();
+        expected.regs[0] += 3;
+        expected.regs[30] = CODE + 4;
+        expected.pc = CODE + 8;
+        self.producer.publish(1, &input);
+        let (state, actual, _) = self.bounded_result("独立内联副本执行")?;
+        if state != SYSCALL || actual.regs != expected.regs || !actual.can_resume_same(&expected) {
+            return Err("独立内联副本执行现场错误".into());
+        }
+        input.pc = CODE + CALLER_B as u64 * 4;
+        input.regs[9] = CODE + CALLEE as u64 * 4;
+        input.regs[30] = original.regs[30];
+        for pass in 0..65 {
+            let mut expected = input.clone();
+            expected.regs[0] += 3;
+            expected.regs[30] = input.pc + 4;
+            expected.pc = input.pc + 8;
+            self.producer.publish(1, &input);
+            let (state, actual, _) = self.bounded_result("BLR提升callee入口")?;
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err(format!("BLR提升callee第{pass}轮现场错误"));
+            }
+        }
+        let callee = self
+            .engine
+            .probe_emission(CODE + CALLEE as u64 * 4)
+            .ok_or("热callee canonical入口缺失")?;
+        if callee.tier != CodeTier::Region
+            || callee.entry.id.0 != 0
+            || !callee.source_overlaps(GuestPc(CODE + HELPER as u64 * 4), 4)
+            || self
+                .engine
+                .probe_emission(CODE)
+                .is_none_or(|current| !Arc::ptr_eq(&current, &independent))
+        {
+            return Err("callee未晋升，或纯优化替换误删独立内联副本".into());
+        }
+        for caller in [0, CALLER_B] {
+            for value in [0, 40] {
+                input.pc = CODE + caller as u64 * 4;
+                input.regs[0] = value;
+                let mut expected = input.clone();
+                expected.regs[0] += if value == 0 { 7 } else { 3 };
+                expected.regs[30] = input.pc + 4;
+                expected.pc = input.pc + 8;
+                self.producer.publish(1, &input);
+                let (state, actual, _) = self.bounded_result("callee早退和普通路径")?;
+                if state != SYSCALL
+                    || actual.regs != expected.regs
+                    || !actual.can_resume_same(&expected)
+                {
+                    return Err(format!("caller{caller}、参数{value}的callee路径错误"));
+                }
+            }
+        }
+        // 调用点首目标58次，另一个目标6次：调用点能选型，但被调者的
+        // 独立BR只有58次。入口提升不能抹掉这份尚未完成的动态统计。
+        input.pc = CODE + CALLER_DYNAMIC as u64 * 4;
+        input.regs[0] = original.regs[0];
+        input.regs[10] = CODE + DYNAMIC_TARGET as u64 * 4;
+        for pass in 0..64 {
+            input.regs[9] = CODE + if pass < 58 { DYNAMIC } else { OTHER } as u64 * 4;
+            let mut expected = input.clone();
+            expected.regs[30] = input.pc + 4;
+            if pass < 58 {
+                expected.regs[0] += 9;
+                expected.pc = CODE + DYNAMIC_TARGET as u64 * 4 + 8;
+            } else {
+                expected.pc = input.pc + 8;
+            }
+            self.producer.publish(1, &input);
+            let (state, actual, _) = self.bounded_result("独立动态callee采样")?;
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err(format!("独立动态callee第{pass}次现场错误"));
+            }
+        }
+        if self
+            .engine
+            .probe_emission(CODE + DYNAMIC as u64 * 4)
+            .is_none_or(|emission| emission.tier != CodeTier::Profiling)
+        {
+            return Err("外层调用点选型取消了callee未完成的动态采样".into());
+        }
+        input.pc = CODE + DYNAMIC as u64 * 4;
+        for _ in 0..7 {
+            let mut expected = input.clone();
+            expected.regs[0] += 9;
+            expected.pc = CODE + DYNAMIC_TARGET as u64 * 4 + 8;
+            self.producer.publish(1, &input);
+            let (state, actual, _) = self.bounded_result("继续独立动态采样")?;
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err("独立动态callee继续采样时现场错误".into());
+            }
+        }
+        if self
+            .engine
+            .probe_emission(input.pc)
+            .is_none_or(|emission| emission.tier != CodeTier::Region)
+        {
+            return Err("callee独立动态统计被重置，64次后未晋升".into());
+        }
+        self.file
+            .write_all_at(&0x91001400u32.to_le_bytes(), CODE_FILE + 4096)
+            .map_err(|error| error.to_string())?;
+        self.map(CODE + 4096, 4096, 5, CODE_FILE + 4096)?;
+        if [CODE, CODE + CALLEE as u64 * 4]
+            .into_iter()
+            .any(|pc| self.engine.probe_emission(pc).is_some())
+        {
+            return Err("辅助源码变化没有撤销callee及独立内联副本".into());
+        }
+        for caller in [0, CALLER_B] {
+            input.pc = CODE + caller as u64 * 4;
+            input.regs[0] = 40;
+            input.regs[9] = CODE + CALLEE as u64 * 4;
+            let mut expected = input.clone();
+            expected.regs[0] += 6;
+            expected.regs[30] = input.pc + 4;
+            expected.pc = input.pc + 8;
+            self.producer.publish(1, &input);
+            let (state, actual, _) = self.bounded_result("callee辅助来源失效")?;
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err("callee辅助来源失效后执行了旧代码".into());
+            }
+        }
+        if self
+            .sender
+            .call(libc::SYS_munmap as u64, [CODE + 4096, 4096, 0, 0, 0, 0])
+            != 0
+        {
+            return Err("callee辅助页解除映射失败".into());
+        }
+        Ok(())
+    }
+
+    fn check_profile_exclusive(directory: &str, original: &GuestImage) -> Result<(), String> {
+        for force_missing in [false, true] {
+            let harness = Self::new(directory)?;
+            harness.engine.probe_preprepare_profiles(!force_missing);
+            let mut words = vec![0xd503201f; 34];
+            words[..9].copy_from_slice(&[
+                0x91000484, // add x4,x4,#1：每次真实尝试计数
+                0xc85f7c20, // ldxr x0,[x1]
+                0x9400001e, // bl callee
+                0x91000400, // add x0,x0,#1
+                0xc8027c20, // stxr w2,x0,[x1]
+                0x34000062, // cbz w2,done
+                0xb5000045, // cbnz x5,done：只用于预热续跑入口
+                0x17fffff9, // b retry
+                0xd4000001,
+            ]);
+            words[32..].copy_from_slice(&[0x91000463, 0xd65f03c0]);
+            harness.code(&words)?;
+            harness
+                .file
+                .write_all_at(&41u64.to_ne_bytes(), DATA_FILE)
+                .map_err(|error| error.to_string())?;
+            let mut input = original.clone();
+            input.regs[1] = DATA;
+            input.regs[3] = 0;
+            input.regs[4] = 0;
+            input.regs[5] = 1;
+            input.regs[30] = CODE + 32;
+            // 预编callee、STXR续跑及失败分支，不执行含BL的采样候选。
+            for pc in [CODE + 128, CODE + 12, CODE + 24] {
+                input.pc = pc;
+                harness.producer.publish(1, &input);
+                let (state, actual, _) = harness.bounded_result("独占调用续跑预热")?;
+                if state != SYSCALL || actual.pc != CODE + 36 {
+                    return Err("独占调用的callee/续跑入口预热失败".into());
+                }
+            }
+            if harness.engine.probe_profile_pages() != 0 {
+                return Err("独占调用预热意外准备了采样页".into());
+            }
+            input.pc = CODE;
+            input.regs[5] = 0;
+            harness.producer.publish(1, &input);
+            let (state, actual, _) = harness.bounded_result("LDXR经采样调用后STXR")?;
+            let attempts = actual.regs[4];
+            let mut expected = input;
+            expected.regs[0] = 42;
+            expected.regs[2] = 0;
+            expected.regs[3] = attempts;
+            expected.regs[4] = attempts;
+            expected.regs[30] = CODE + 12;
+            expected.pc = CODE + 36;
+            let mut memory = [0; 8];
+            harness
+                .file
+                .read_exact_at(&mut memory, DATA_FILE)
+                .map_err(|error| error.to_string())?;
+            if state != SYSCALL
+                || !(1..=4096).contains(&attempts)
+                || (force_missing && attempts < 2)
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+                || u64::from_ne_bytes(memory) != 42
+                || harness.engine.probe_profile_pages() == 0
+            {
+                return Err(format!(
+                    "独占调用无法有限前进或重放副作用(force_missing={force_missing}, attempts={attempts}): {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+            log::info!("profile_exclusive force_missing={force_missing} attempts={attempts}");
+            harness.engine.stop();
+            if harness.engine.probe_profile_pages() != 0 {
+                return Err("独占调用线程停止后没有归还采样页预算".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn check_profile_budget(directory: &str, original: &GuestImage) -> Result<(), String> {
+        use a64shim::translate::CodeTier;
+        let harness = Self::new(directory)?;
+        harness.engine.probe_profile_page_limit(0);
+        harness.code(&[0x91000400, 0xd61f0120, 0xd4000001])?;
+        let mut input = original.clone();
+        input.regs[9] = CODE + 8;
+        let mut expected = input.clone();
+        expected.regs[0] += 1;
+        expected.pc = CODE + 12;
+        for pass in 0..66 {
+            if pass == 1 {
+                harness.engine.probe_profile_page_limit(2048);
+            }
+            harness.producer.publish(1, &input);
+            let (state, actual, _) = harness.bounded_result("采样页预算耗尽")?;
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+                || harness.engine.probe_profile_pages() != 0
+                || harness
+                    .engine
+                    .probe_emission(CODE)
+                    .is_none_or(|emission| emission.tier != CodeTier::Plain)
+            {
+                return Err(format!("预算耗尽第{pass}次现场错误或重新采样"));
+            }
+        }
+        harness.engine.stop();
+        if harness.engine.probe_profile_pages() != 0 {
+            return Err("预算耗尽实例停止后仍保留采样页credit".into());
+        }
+        Ok(())
+    }
+
     fn check_hot_region_interrupt(&self, original: &GuestImage) -> Result<(), String> {
         use a64shim::translate::CodeTier;
         let mut words = vec![0xd503201f; 258];
@@ -905,6 +1322,301 @@ impl Harness {
             start.elapsed().as_nanos(),
             actual.regs[0] - original.regs[0]
         );
+        Ok(())
+    }
+
+    fn check_region_layout(&self, original: &GuestImage) -> Result<(), String> {
+        use a64shim::{
+            abi::GuestPc,
+            arena::table::Geometry,
+            translate::{EntryContract, SourceRange, block},
+        };
+        // 回边单独构成一条指令的节点；它不能因指令下标与布局下标混淆
+        // 被错误省略，落入紧随其后的退出节点。
+        let words = [
+            0x14000001, 0x91000400, 0xd1000421, 0xb4000041, 0x17fffffd, 0xd4000001,
+        ];
+        self.code(&words)?;
+        let block::RegionCompilation::Ready(emission) = block::compile_region(
+            GuestPc(CODE),
+            &words[..1],
+            &[SourceRange::new(GuestPc(CODE + 4), words[1..].to_vec())],
+            None,
+            EntryContract::canonical(None),
+            Geometry::for_capacity(self.engine.ready().capacity).unwrap(),
+            false,
+        )
+        .map_err(|error| error.to_string())?
+        else {
+            return Err("布局循环区域未生成".into());
+        };
+        self.engine.probe_publication(vec![*emission], true)?;
+        let mut input = original.clone();
+        input.regs[1] = 3;
+        let mut expected = input.clone();
+        expected.regs[0] += 3;
+        expected.regs[1] = 0;
+        expected.pc = CODE + 24;
+        self.producer.publish(1, &input);
+        let (state, actual, _) = self.bounded_result("单独回边节点")?;
+        if state != SYSCALL || actual.regs != expected.regs || !actual.can_resume_same(&expected) {
+            return Err(format!(
+                "区域布局改变了控制流: {}",
+                image_difference(&actual, &expected)
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_native_continuations(&self, original: &GuestImage) -> Result<(), String> {
+        use a64shim::{
+            abi::GuestPc,
+            arena::table::Geometry,
+            translate::{EntryContract, SourceRange, block},
+        };
+        let geometry = Geometry::for_capacity(self.engine.ready().capacity).unwrap();
+        // 同一调用者的后继触及全部 GPR，强制向量别名；callee 同时修改
+        // 引擎同名寄存器和 Q31，验证续点重新建立的是返回后的完整现场。
+        for (call_reg, return_reg, variation) in [
+            (9u32, 30u32, 0),
+            (30, 30, 0),
+            (9, 16, 0),
+            (9, 17, 0),
+            (9, 28, 0),
+            (9, 30, 1),
+            (9, 30, 2),
+            (9, 30, 3),
+        ] {
+            let mut words = vec![0xd503201f; 64];
+            words[0] = 0xd63f0000 | (call_reg << 5);
+            for reg in 0..31u32 {
+                words[reg as usize + 1] = 0x91000000 | (reg << 5) | reg;
+            }
+            words[32] = 0x91001c00; // add x0,x0,#7
+            words[33] = 0xd4000001;
+            words[35] = 0xd4000001;
+            words.extend([0x91000610, 0x91000a31, 0x91000f9c, 0x91001400, 0x6e3f1fff]);
+            if return_reg != 30 {
+                words.push(0xaa1e03e0 | return_reg); // mov Xret,x30
+            }
+            match variation {
+                1 => words.push(0x910043ff), // add sp,sp,#16
+                2 => words.push(0xaa0c03fe), // mov x30,x12
+                3 => words.push(0xd4000001), // syscall 后原续点必须失效
+                _ => {}
+            }
+            words.push(0xd65f0000 | (return_reg << 5));
+            self.code(&words)?;
+            let block::RegionCompilation::Ready(region) = block::compile_region(
+                GuestPc(CODE),
+                &words[..1],
+                &[SourceRange::new(GuestPc(CODE + 4), words[1..].to_vec())],
+                None,
+                EntryContract::canonical(None),
+                geometry,
+                false,
+            )
+            .map_err(|error| error.to_string())?
+            else {
+                return Err("外部调用没有形成原生续点区域".into());
+            };
+            if !region
+                .fault_recipes
+                .iter()
+                .any(|recipe| !recipe.vector_spills.is_empty())
+            {
+                return Err("续点夹具没有覆盖向量别名".into());
+            }
+            if variation == 0 && call_reg == 9 && return_reg == 30 {
+                for (offset, word) in region.code.iter().enumerate() {
+                    eprintln!("CONTINUATION_WORD {offset:04x} {word:08x}");
+                }
+            }
+            let callee = block::compile(
+                GuestPc(CODE + 256),
+                &words[64..],
+                EntryContract::canonical(None),
+                geometry,
+            )
+            .map_err(|error| error.to_string())?;
+            self.engine.probe_publication(vec![*region, callee], true)?;
+            let mut input = original.clone();
+            input.regs[call_reg as usize] = CODE + 256;
+            input.regs[12] = CODE + 140;
+            let mut expected = input.clone();
+            expected.regs[0] += 5;
+            expected.regs[16] += 1;
+            expected.regs[17] += 2;
+            expected.regs[28] += 3;
+            expected.vectors[31] = [0; 16];
+            expected.regs[30] = CODE + 4;
+            if return_reg != 30 {
+                expected.regs[return_reg as usize] = CODE + 4;
+            }
+            if variation == 1 {
+                expected.sp += 16;
+            }
+            if variation == 2 {
+                expected.regs[30] = CODE + 140;
+            }
+            self.producer.publish(1, &input);
+            let (mut state, mut actual, _) = self.bounded_result("原生续点")?;
+            if variation == 3 {
+                expected.pc = CODE + (words.len() as u64 - 1) * 4;
+                if state != SYSCALL
+                    || actual.regs != expected.regs
+                    || !actual.can_resume_same(&expected)
+                {
+                    return Err(format!(
+                        "续点 syscall 交接错误: {}",
+                        image_difference(&actual, &expected)
+                    ));
+                }
+                // 调用者源码在 syscall 期间改变；不能返回到旧的 +7 代码。
+                self.file
+                    .write_all_at(&0x91002400u32.to_le_bytes(), CODE_FILE + 128)
+                    .map_err(|error| error.to_string())?;
+                self.map(CODE, 4096, 5, CODE_FILE)?;
+                self.producer.publish(1, &actual);
+                (state, actual, _) = self.bounded_result("源码变化后的返回")?;
+            }
+            if variation != 2 {
+                expected.regs[0] += if variation == 3 { 9 } else { 7 };
+            }
+            expected.pc = CODE + if variation == 2 { 144 } else { 136 };
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err(format!(
+                    "续点 BLR x{call_reg}/RET x{return_reg}/变化{variation}: {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+            let generic = self.engine.probe_emission(CODE + 4).is_some();
+            if generic != matches!(variation, 1 | 3) {
+                return Err(format!(
+                    "续点变化{variation}的后继入口状态错误: generic={generic}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_return_copies(&self, original: &GuestImage) -> Result<(), String> {
+        use a64shim::{
+            abi::GuestPc,
+            arena::table::Geometry,
+            isa::{Base, Reg},
+            translate::{EntryContract, SourceRange, block},
+        };
+        // wrapper A 的 LDR/B 携带 x0 地址钉，wrapper B 的 ADR/BR 进入
+        // canonical 副本。嵌套调用共用同一 BLR 和逻辑返回 PC，但原生续点不同。
+        let words = [
+            0xd2800046, 0x10000189, 0x94000002, 0xd4000001, 0xa9bf7bfd, 0xf940000a, 0x14000004,
+            0xa9bf7bfd, 0x1000004b, 0xd61f0160, 0xd63f0120, 0xa8c17bfd, 0xd65f03c0, 0xb40000a6,
+            0xa9bf7bfd, 0xd10004c6, 0x97fffff7, 0xa8c17bfd, 0x910004e7, 0xd65f03c0,
+        ];
+        self.code(&words)?;
+        self.file
+            .write_all_at(&41u64.to_le_bytes(), DATA_FILE)
+            .map_err(|error| error.to_string())?;
+        let geometry = Geometry::for_capacity(self.engine.ready().capacity).unwrap();
+        let mut emissions = Vec::new();
+        for (start, count) in [
+            (0, 3),
+            (3, 1),
+            (4, 3),
+            (7, 3),
+            (13, 1),
+            (14, 3),
+            (17, 3),
+            (18, 2),
+        ] {
+            emissions.push(
+                block::compile(
+                    GuestPc(CODE + start as u64 * 4),
+                    &words[start..start + count],
+                    EntryContract::canonical(None),
+                    geometry,
+                )
+                .map_err(|error| error.to_string())?,
+            );
+        }
+        for pin in [None, Some(Base::Gpr(Reg::new(0).unwrap()))] {
+            let block::RegionCompilation::Ready(region) = block::compile_region(
+                GuestPc(CODE + 40),
+                &words[10..11],
+                &[SourceRange::new(GuestPc(CODE + 44), words[11..13].to_vec())],
+                None,
+                EntryContract::canonical(pin),
+                geometry,
+                false,
+            )
+            .map_err(|error| error.to_string())?
+            else {
+                return Err("多副本调用点未生成区域".into());
+            };
+            emissions.push(*region);
+        }
+        self.engine.probe_publication(emissions, true)?;
+        let mut input = original.clone();
+        input.regs[0] = DATA;
+        let mut expected = input.clone();
+        expected.regs[6] = 0;
+        expected.regs[7] += 3;
+        expected.regs[9] = CODE + 52;
+        expected.regs[10] = 41;
+        expected.regs[11] = CODE + 40;
+        expected.regs[30] = CODE + 12;
+        expected.pc = CODE + 16;
+        self.producer.publish(1, &input);
+        let (state, actual, _) = self.bounded_result("同调用点的多个原生续点")?;
+        if state != SYSCALL
+            || actual.regs != expected.regs
+            || !actual.can_resume_same(&expected)
+            || self.engine.probe_emission(CODE + 44).is_some()
+        {
+            return Err(format!(
+                "多个原生续点配对错误: {}",
+                image_difference(&actual, &expected)
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_return_overflow(directory: &str, original: &GuestImage) -> Result<(), String> {
+        let harness = Self::new(directory)?;
+        // 停止区域学习，确保 200 层真实原生调用超过 128 条返回记录。
+        harness.engine.probe_profile_page_limit(0);
+        let mut words = vec![0xd503201f; 24];
+        words[..2].copy_from_slice(&[0x94000010, 0xd4000001]);
+        words[16..].copy_from_slice(&[
+            0xb40000e6, 0xa9bf7bfd, 0xd10004c6, 0x97fffffd, 0xa8c17bfd, 0x910004e7, 0xd65f03c0,
+            0xd65f03c0,
+        ]);
+        harness.code(&words)?;
+        for depth in [1, 200, 200, 1] {
+            let mut input = original.clone();
+            input.regs[6] = depth;
+            let mut expected = input.clone();
+            expected.regs[6] = 0;
+            expected.regs[7] += depth;
+            expected.regs[30] = CODE + 4;
+            expected.pc = CODE + 8;
+            harness.producer.publish(1, &input);
+            let (state, actual, _) = harness.bounded_result("返回栈溢出")?;
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err(format!(
+                    "{depth} 层返回栈错误: {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+        }
+        harness.engine.stop();
         Ok(())
     }
 
@@ -988,13 +1700,13 @@ impl Harness {
                 )
                 .map_err(|error| error.to_string())?;
                 if index == 0 {
-                    let slot = [0x91400790, 0xb37e2630];
-                    if !emission.code.windows(2).any(|words| words == slot) {
-                        return Err("调用返回槽没有使用预期的 ADD/BFI 两条指令".into());
+                    if !emission.code.contains(&0xf900021e) || !emission.code.contains(&0x910003fe)
+                    {
+                        return Err("返回记录没有保存调用时的映射 SP".into());
                     }
-                    eprintln!(
-                        "CALL_SLOT pc={pc:#x}: 91400790 add x16,x28,#4096; b37e2630 bfi x16,x17,#2,#10"
-                    );
+                    for (offset, word) in emission.code.iter().enumerate() {
+                        eprintln!("RETURN_CALL_WORD pc={pc:#x} {offset:04x} {word:08x}");
+                    }
                 }
                 emission.rebase(GuestPc(0));
                 emission.rebase(GuestPc(pc + index as u64 * 4));
@@ -1907,6 +2619,14 @@ pub fn run_with_writer(
     log::info!("check=hot_regions");
     harness.check_hot_regions(&original)?;
     harness.check_hot_region_interrupt(&original)?;
+    harness.check_region_layout(&original)?;
+    log::info!("check=profile_sampling");
+    harness.check_profile_sampling(&original)?;
+    log::info!("check=hot_callee");
+    harness.check_hot_callee(&original)?;
+    log::info!("check=native_continuations");
+    harness.check_native_continuations(&original)?;
+    harness.check_return_copies(&original)?;
     log::info!("check=call_return_shapes");
     harness.check_call_return_shapes(&original)?;
     log::info!("check=late_link");
@@ -1997,7 +2717,11 @@ pub fn run_with_writer(
         .read_exact_at(&mut value, DATA_FILE)
         .map_err(|e| e.to_string())?;
     if state != SYSCALL || image.regs[0] != 42 || u64::from_ne_bytes(value) != 42 {
-        return Err("固定低地址访存不一致".into());
+        return Err(format!(
+            "固定低地址访存不一致: state={state}, x0={}, backing={}",
+            image.regs[0],
+            u64::from_ne_bytes(value)
+        ));
     }
     // 同一 backing 上比较原生和 DBT 结果,各轮先重置输入,覆盖写回
     // 与 SIMD。原生输入仅把地址寄存器偏置,输出再还原逻辑地址。
@@ -2082,8 +2806,16 @@ pub fn run_with_writer(
         return Err("零 syscall 中断现场不一致".into());
     }
     let stop_ns = harness.check_stop_running(&original)?;
+    // 每个进程只有一份 guest 地址窗口。独立 Harness 复用该窗口，
+    // 必须等主 Harness 停止，避免覆盖其仍需使用的 backing 映射。
+    log::info!("check=profile_exclusive");
+    Harness::check_profile_exclusive(directory, &original)?;
+    log::info!("check=profile_budget");
+    Harness::check_profile_budget(directory, &original)?;
+    log::info!("check=return_overflow");
+    Harness::check_return_overflow(directory, &original)?;
     Ok(format!(
-        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"guest_code_store\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"indirect_fetch_faults\",\"translation_optimizations\",\"hot_regions\",\"hot_region_interrupt\",\"call_return_shapes\",\"late_link\",\"full_state\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
+        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"guest_code_store\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"indirect_fetch_faults\",\"translation_optimizations\",\"hot_regions\",\"hot_region_interrupt\",\"profile_sampling\",\"hot_callee\",\"native_continuations\",\"return_overflow\",\"profile_exclusive\",\"profile_budget\",\"call_return_shapes\",\"late_link\",\"full_state\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
         harness.engine.ready().capacity,
         harness.engine.probe_publication_mode(),
         differential.cases,

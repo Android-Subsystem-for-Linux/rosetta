@@ -4,6 +4,7 @@
 use std::hint::black_box;
 use std::time::Instant;
 mod dbt_kernels;
+mod workloads;
 
 #[inline(always)]
 unsafe fn sys4(n: u64, a: u64, b: u64, c: u64, d: u64) -> i64 {
@@ -152,6 +153,15 @@ fn page_touch() {
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
+        Some("dbt-normal") => {
+            let passes = std::env::args()
+                .nth(2)
+                .map(|value| value.parse().expect("轮次须为整数"))
+                .unwrap_or(5);
+            assert!(passes > 0, "轮次须为正数");
+            workloads::run(passes);
+            return;
+        }
         Some("dbt-cold") => {
             let blocks = std::env::args()
                 .nth(2)

@@ -45,4 +45,8 @@ CPU、流式 RMW/SIMD、表驱动间接跳转及跨调用 NZCV/LR 载荷按参�
 
 当前数字与剩余差距见 [DBT 性能](../../../docs/dbt/performance.md)。fork指标分别报告首次Worker/executor出生与同sentry空闲stub命中；复用前清理、最终回收和PSS成本单列，不能把Android进程池命中称为原生fork性能。
 
+`dbt-normal [轮次]` 补充四种由优化编译器生成的普通算法形状：131072 个整数排序、32768 个键的 BTreeMap 插入/查询/删除与释放合计、131072 个节点的递归树遍历和数字/字符串文本解析。输入由固定种子产生，默认五轮，轮次必须为正数；每轮输出 kernel、pass、ns 和 checksum。构造输入、复制排序输入和结果校验位于计时外，Map 业务自身的分配/释放保留在合计内。不是完整应用基准，也不替换十二个固定指令核或原上游测试。
+
+用同一静态 ELF、相同参数交替测原生和容器，确认四项×指定轮次全部齐全、校验值一致；首轮单列，其余轮次分别保留。可以经 `run_device.py --raw dbt-normal` 启动容器侧；`--raw 'dbt-normal 30'` 用于观察有限采样结束前后的持续执行。该输出不交给要求完整十二核的 `compare_dbt.py`，较长诊断也不能替代原五轮成绩。分配密集项须同时报告合计与独立归因，不能只保留查询阶段来隐藏总耗时。
+
 独立 Go/Rust 控制探针的 `performance` 模式另外测缓存 off/on：`indirect` 的目标来自 ADR 常量，`indirect_dynamic` 每轮从 guest 内存读取目标。动态出口优化以后一类和本基准的 `ibranch_mono`/`ibranch_poly4` 为依据；常量目标不能替代动态目标。两个探针都核对完整现场与校验值。

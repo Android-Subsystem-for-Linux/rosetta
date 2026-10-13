@@ -133,7 +133,13 @@ fn compile_impl(
         && !instructions.last().is_some_and(|instruction| {
             matches!(
                 instruction.action,
-                Action::Branch(Branch::Direct { link: true, .. } | Branch::Indirect { .. })
+                Action::Branch(
+                    Branch::Direct { link: true, .. }
+                        | Branch::Indirect {
+                            returning: false,
+                            ..
+                        }
+                )
             )
         }) {
         CodeTier::Plain
@@ -197,7 +203,7 @@ fn compile_impl(
     } else {
         None
     };
-    compiler.poll(pc);
+    compiler.poll(pc, entry.id);
     let body_offset = compiler.code.offset() as u32;
     compiler.aliases.enter(&mut compiler.code);
     let unrolled = !check_source && is_self_loop(pc, &instructions);
@@ -341,6 +347,15 @@ struct Compiler {
 
 /// 推迟到块尾发射的冷路径。
 enum Cold {
+    ReturnOverflow {
+        label: Label,
+        resume: Label,
+    },
+    ReturnMiss {
+        label: Label,
+        slow: Label,
+        restore_lr: bool,
+    },
     /// 块入口轮询命中:按入口契约交给安全点。
     Safepoint {
         label: Label,
@@ -590,6 +605,9 @@ impl Compiler {
         self.literal(Reg::X16, RelocationKind::Const(Constant::BlockIdentity));
         self.code
             .store64(Reg::X16, Base::Gpr(ANCHOR), tlb::PROFILE_IDENTITY);
+        self.literal(Reg::X16, RelocationKind::Const(Constant::ProfileIndex));
+        self.code
+            .store32(Reg::X16, Base::Gpr(ANCHOR), tlb::PROFILE_INDEX);
         self.code.address(Reg::X17, resume);
         self.code
             .store64(Reg::X17, Base::Gpr(ANCHOR), tlb::PROFILE_RESUME);
@@ -612,20 +630,39 @@ impl Compiler {
     }
     /// 入口轮询。热路径只有一次读取和一条不跳转的 CBNZ,安全点出口放在
     /// 发射物末尾(见 [`Self::cold_paths`])。
-    fn poll(&mut self, pc: GuestPc) {
+    fn poll(&mut self, pc: GuestPc, contract: ContractId) {
         let label = self.code.label();
         self.code.load32(Reg::X17, Base::Gpr(ANCHOR), tlb::PENDING);
         self.code.zero(Reg::X17, false, true, label);
         self.cold.push(Cold::Safepoint {
             label,
             pc,
-            contract: self.entry.id,
+            contract,
         });
     }
     /// 正常执行不经过的代码集中在块尾,热路径的条件分支因此都不跳转。
     fn cold_paths(&mut self) {
         for path in core::mem::take(&mut self.cold) {
             match path {
+                Cold::ReturnOverflow { label, resume } => {
+                    self.code.bind(label);
+                    self.code.small(Reg::X16, 0);
+                    self.code.branch(resume);
+                }
+                Cold::ReturnMiss {
+                    label,
+                    slow,
+                    restore_lr,
+                } => {
+                    self.code.bind(label);
+                    if restore_lr {
+                        self.code
+                            .load64(Reg::LR, Base::Gpr(ANCHOR), tlb::spill(Reg::LR.index()));
+                    }
+                    self.code
+                        .store32(Reg::ZERO, Base::Gpr(ANCHOR), tlb::RETURN_DEPTH);
+                    self.code.branch(slow);
+                }
                 Cold::Safepoint {
                     label,
                     pc,
@@ -942,7 +979,7 @@ impl Compiler {
                 RuntimeSymbol::FaultReenter,
                 ExitTarget::Fault(GuestPc(instruction.pc)),
             ),
-            Action::Branch(branch) => self.branch(instruction, branch),
+            Action::Branch(branch) => self.branch(instruction, branch, None),
             Action::Cache { reg, operation } => match operation {
                 CacheOp::Clean | CacheOp::Zero => {
                     self.aliases.load_window(&mut self.code, Reg::X16);
@@ -1075,32 +1112,108 @@ impl Compiler {
         self.code.add_pages(Reg::X16, Reg::X16, page);
     }
 
-    /// 调用点(guest BL/BLR,现场已是 canonical)。返回目标表记下
-    /// (逻辑返回地址, 宿主落点),然后以宿主 BL 进入调用桩,硬件返回栈
-    /// 因此压入落点;被调者的 RET 经同一张表回到落点,预测命中。落点
-    /// 是继续执行逻辑返回地址的直接出口。调用桩把 guest LR 设为逻辑
-    /// 返回地址后才转向被调目标,guest 看到的 LR 与原生执行一致。
+    /// canonical 调用现场压入返回记录，再以宿主 BL 进入调用桩。
+    /// 续点可重建调用者区域的别名，也可走逻辑后继的可替换入口。
     ///
     /// 返回时调用桩已绑定:x17 仍保存逻辑返回地址,x30 尚未写入。
-    fn enter_call(&mut self, next: GuestPc) {
+    fn enter_call(&mut self, next: GuestPc, continuation: Option<Label>) {
+        use crate::abi::branch_cache::{RETURN_BYTES, RETURN_FRAME_BYTES, RETURN_PC, RETURN_SP};
         let pad = self.code.label();
         let stub = self.code.label();
+        let overflow = self.code.label();
+        let reserve = self.code.label();
         self.guest_constant(Reg::X17, next.0);
-        // 表页低 12 位为零，next 低两位也为零。插入 next[9:0]<<2
-        // 即原来的 ((next>>2)&255)*16；重定位后仍从真实逻辑 LR 取位。
-        self.code.add_pages(Reg::X16, ANCHOR, tlb::RETURN_PAGE);
-        self.code.insert(Reg::X16, Reg::X17, 2, 10);
+        self.code
+            .load32(Reg::X16, Base::Gpr(ANCHOR), tlb::RETURN_DEPTH);
+        self.code.bit(
+            Reg::X16,
+            RETURN_BYTES.trailing_zeros() as u8,
+            true,
+            overflow,
+        );
+        self.code.bind(reserve);
+        self.code
+            .add_immediate(Base::Gpr(Reg::X16), Base::Gpr(Reg::X16), RETURN_FRAME_BYTES);
+        self.code
+            .store32(Reg::X16, Base::Gpr(ANCHOR), tlb::RETURN_DEPTH);
+        self.code.add(Reg::X16, ANCHOR, Reg::X16);
+        self.code.add_pages(Reg::X16, Reg::X16, tlb::RETURN_PAGE);
+        self.code
+            .sub_immediate(Base::Gpr(Reg::X16), Base::Gpr(Reg::X16), RETURN_FRAME_BYTES);
         self.code.address(Reg::LR, pad);
-        self.code.store_pair64(Reg::X17, Reg::LR, Reg::X16, 0);
+        self.code
+            .store_pair64(Reg::X17, Reg::LR, Reg::X16, RETURN_PC);
+        self.code.add_immediate(Base::Gpr(Reg::LR), Base::Sp, 0);
+        self.code.store64(Reg::LR, Base::Gpr(Reg::X16), RETURN_SP);
+        self.cold.push(Cold::ReturnOverflow {
+            label: overflow,
+            resume: reserve,
+        });
         // x16 已被覆盖,后续出口不能携带地址钉。
         self.pin = None;
         self.code.call(stub);
         self.code.bind(pad);
-        self.exit_direct(next);
+        if let Some(continuation) = continuation {
+            self.poll(next, ContractId(0));
+            self.aliases.enter(&mut self.code);
+            self.code.branch(continuation);
+        } else {
+            self.exit_direct(next);
+        }
         self.code.bind(stub);
     }
 
-    fn indirect(&mut self, reg: Reg, link: bool, next_pc: GuestPc, returning: bool) {
+    fn return_fast(&mut self, reg: Reg, slow: Label) {
+        use crate::abi::branch_cache::{RETURN_FRAME_BYTES, RETURN_PC, RETURN_SP};
+        let miss = self.code.label();
+        // 非标准 RET x16/x17/x28 的目标在 home 中。暂借 LR，命中和
+        // 失配均恢复原值；常见 RET x30 不需要这次保存/恢复。
+        let restore_lr = ENGINE_REGS.contains(&reg);
+        let target = if restore_lr {
+            self.code
+                .store64(Reg::LR, Base::Gpr(ANCHOR), tlb::spill(Reg::LR.index()));
+            self.code
+                .load64(Reg::LR, Base::Gpr(ANCHOR), tlb::home(reg.index()));
+            Reg::LR
+        } else {
+            reg
+        };
+        self.code
+            .load32(Reg::X16, Base::Gpr(ANCHOR), tlb::RETURN_DEPTH);
+        self.code.zero(Reg::X16, false, false, miss);
+        self.code
+            .sub_immediate(Base::Gpr(Reg::X16), Base::Gpr(Reg::X16), RETURN_FRAME_BYTES);
+        self.code
+            .store32(Reg::X16, Base::Gpr(ANCHOR), tlb::RETURN_DEPTH);
+        self.code.add(Reg::X16, ANCHOR, Reg::X16);
+        self.code.add_pages(Reg::X16, Reg::X16, tlb::RETURN_PAGE);
+        self.code.load64(Reg::X17, Base::Gpr(Reg::X16), RETURN_SP);
+        self.code.sub_sp(Reg::X17, Reg::X17);
+        self.code.zero(Reg::X17, true, true, miss);
+        self.code
+            .load_pair64(Reg::X16, Reg::X17, Reg::X16, RETURN_PC);
+        self.code.xor(Reg::X16, Reg::X16, target);
+        self.code.zero(Reg::X16, true, true, miss);
+        if restore_lr {
+            self.code
+                .load64(Reg::LR, Base::Gpr(ANCHOR), tlb::spill(Reg::LR.index()));
+        }
+        self.code.return_register(Reg::X17);
+        self.cold.push(Cold::ReturnMiss {
+            label: miss,
+            slow,
+            restore_lr,
+        });
+    }
+
+    fn indirect(
+        &mut self,
+        reg: Reg,
+        link: bool,
+        next_pc: GuestPc,
+        returning: bool,
+        continuation: Option<Label>,
+    ) {
         // 无 link 的出口把目标留在 guest 寄存器(deferred);BLR 把目标写入
         // requested_pc,LR 改写后仍可取回。guest 不暴露 PAuth,带认证的
         // 分支在解码时已拒绝。
@@ -1127,13 +1240,11 @@ impl Compiler {
         }
         let offset = self.code.offset() as u32;
         let slow = self.code.label();
-        let page = if returning {
-            tlb::RETURN_PAGE
-        } else {
-            tlb::TARGET_PAGE
-        };
-        if link {
-            self.enter_call(next_pc);
+        let page = tlb::TARGET_PAGE;
+        if returning {
+            self.return_fast(reg, slow);
+        } else if link {
+            self.enter_call(next_pc, continuation);
             if self.tier == CodeTier::Profiling {
                 self.guest_constant(Reg::LR, next_pc.0);
                 self.sample(RuntimeSymbol::ProfileCounter, None);
@@ -1196,7 +1307,7 @@ impl Compiler {
         self.fetch_site(leaf_read, next_pc, deferred.then_some(reg));
         self.code.zero(Reg::X16, true, false, miss);
         if returning {
-            // 返回表只保存调用点落点;radix 给出的 canonical 入口不回填。
+            // 普通入口不属于任何一次调用，不填入返回栈。
             self.code.mov(Reg::X17, Reg::X16);
         } else {
             self.fill_target(reg, deferred);
@@ -1277,13 +1388,13 @@ impl Compiler {
             vector_spills: Vec::new(),
         });
     }
-    fn branch(&mut self, instruction: &Decoded, branch: Branch) {
+    fn branch(&mut self, instruction: &Decoded, branch: Branch, continuation: Option<Label>) {
         let next = GuestPc(instruction.pc + 4);
         match branch {
             Branch::Direct { target, link } => {
                 if link {
                     self.aliases.leave(&mut self.code);
-                    self.enter_call(next);
+                    self.enter_call(next, continuation);
                     self.code.mov(Reg::LR, Reg::X17);
                     if self.tier == CodeTier::Profiling {
                         self.sample(RuntimeSymbol::ProfileCounter, Some(GuestPc(target)));
@@ -1328,7 +1439,7 @@ impl Compiler {
                 reg,
                 link,
                 returning,
-            } => self.indirect(reg, link, next, returning),
+            } => self.indirect(reg, link, next, returning, continuation),
         }
     }
 }

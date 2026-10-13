@@ -20,6 +20,7 @@ pub enum Boundary {
     SourceCheck = 8,
     InstructionSync = 9,
     Profile = 10,
+    ProfilePage = 11,
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -393,10 +394,16 @@ a64_dbt_save_guest:
     hint #38
     str x0, [x28, #{profile_values}]
     str x1, [x28, #{profile_values_second}]
+    ldr w16, [x28, #{profile_index}]
+    lsr x17, x16, #15
+    cbnz x17, 24f
+    lsr x17, x16, #7
+    add x1, x28, #{profile_roots}
+    ldr x1, [x1, x17, lsl #3]
+    cbz x1, 24f
+    and x16, x16, #127
+    add x1, x1, x16, lsl #5
     ldr x0, [x28, #{profile_identity}]
-    and x1, x0, #127
-    add x1, x28, x1, lsl #5
-    add x1, x1, #{profiles_page}, lsl #12
     ldr x16, [x1, #0]
     eor x16, x16, x0
     cbz x16, 20f
@@ -429,6 +436,11 @@ a64_dbt_save_guest:
     ldr x1, [x28, #{profile_values_second}]
     ldr x17, [x28, #{profile_resume}]
     br x17
+24:
+    ldr x0, [x28, #{profile_values}]
+    ldr x1, [x28, #{profile_values_second}]
+    mov w17, #11
+    b a64_dbt_save_guest
 
     .global a64_dbt_return_host
 a64_dbt_return_host:
@@ -480,7 +492,8 @@ profile_values=const crate::abi::engine::PROFILE_VALUES,
 profile_values_second=const crate::abi::engine::PROFILE_VALUES+8,
 profile_identity=const crate::abi::engine::PROFILE_IDENTITY,
 profile_resume=const crate::abi::engine::PROFILE_RESUME,
-profiles_page=const crate::abi::engine::PROFILES/4096);
+profile_index=const crate::abi::engine::PROFILE_INDEX,
+profile_roots=const crate::abi::engine::PROFILE_ROOTS);
 
 #[cfg(target_arch = "aarch64")]
 #[unsafe(naked)]
@@ -563,6 +576,7 @@ pub fn run(tlb: &EngineTlb) -> Boundary {
         8 => Boundary::SourceCheck,
         9 => Boundary::InstructionSync,
         10 => Boundary::Profile,
+        11 => Boundary::ProfilePage,
         _ => Boundary::Stop,
     }
 }
@@ -708,7 +722,7 @@ pub fn fault_return_address() -> HostAddress {
 }
 
 /// 执行差分探针的未翻译入口。只准备私有现场,不使用替代 guest 协议。
-#[cfg(feature = "probe")]
+#[cfg(any(feature = "probe", test))]
 pub fn prepare_reference(tlb: &EngineTlb, image: &GuestImage, address: HostAddress) {
     load_image(tlb, image);
     tlb.resume_native.store(address.0, Ordering::Release);
@@ -724,7 +738,16 @@ pub fn prepare_reference(tlb: &EngineTlb, image: &GuestImage, address: HostAddre
 pub fn profile_snapshot(tlb: &EngineTlb) -> (u64, u64, u32, u32) {
     assert_eq!(tlb.in_guest.load(Ordering::Acquire), 0);
     let identity = tlb.profile_identity.load(Ordering::Relaxed);
-    let slot = &tlb.profiles[(identity as usize) & 127];
+    let index = tlb.profile_index.load(Ordering::Relaxed) as usize;
+    let pages = unsafe { &*tlb.profile_pages.get() };
+    let Some(page) = pages.as_ref().and_then(|pages| {
+        pages
+            .pages
+            .get(&(index / crate::abi::engine::PROFILE_PAGE_SLOTS))
+    }) else {
+        return (0, 0, 0, 0);
+    };
+    let slot = &page[index % crate::abi::engine::PROFILE_PAGE_SLOTS];
     if slot.identity.load(Ordering::Relaxed) != identity {
         return (0, 0, 0, 0);
     }
@@ -734,4 +757,176 @@ pub fn profile_snapshot(tlb: &EngineTlb) -> (u64, u64, u32, u32) {
         slot.samples.load(Ordering::Relaxed),
         slot.hits.load(Ordering::Relaxed),
     )
+}
+
+/// 本线程已离开原生执行；叶页发布后直到线程关闭都不移动。
+pub fn prepare_profile_page(
+    tlb: &EngineTlb,
+    index: u32,
+    budget: &std::sync::Arc<std::sync::Mutex<usize>>,
+) -> bool {
+    use crate::abi::engine::{
+        PROFILE_PAGE_LIMIT, PROFILE_PAGE_SLOTS, PROFILE_TOTAL_PAGES, ProfilePages, ProfileSlot,
+    };
+    assert_eq!(tlb.in_guest.load(Ordering::Acquire), 0);
+    assert!(
+        (index as usize) < PROFILE_PAGE_LIMIT * PROFILE_PAGE_SLOTS,
+        "无效采样索引"
+    );
+    let page_index = index as usize / PROFILE_PAGE_SLOTS;
+    if tlb.profile_roots[page_index].load(Ordering::Relaxed) != 0 {
+        return true;
+    }
+    let mut used = budget.lock().expect("采样页预算损坏");
+    if *used >= PROFILE_TOTAL_PAGES {
+        return false;
+    }
+    let pages = unsafe { &mut *tlb.profile_pages.get() };
+    let pages = pages.get_or_insert_with(|| ProfilePages {
+        pages: std::collections::BTreeMap::new(),
+        budget: std::sync::Arc::clone(budget),
+    });
+    assert!(pages.pages.len() < PROFILE_PAGE_LIMIT);
+    let page = Box::new(core::array::from_fn::<_, PROFILE_PAGE_SLOTS, _>(|_| {
+        ProfileSlot::default()
+    }));
+    let address = std::ptr::from_ref(page.as_ref()) as u64;
+    assert!(pages.pages.insert(page_index, page).is_none());
+    *used += 1;
+    tlb.profile_roots[page_index].store(address, Ordering::Release);
+    true
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+    use crate::{
+        abi::{
+            GuestPc, ThreadHandle,
+            engine::{PROFILE_PAGE_LIMIT, PROFILE_PAGE_SLOTS, PROFILE_TOTAL_PAGES},
+        },
+        arena::{
+            lifecycle::{ExecutableCache, Symbols},
+            table::Geometry,
+        },
+        translate::{EntryContract, block},
+    };
+    use std::sync::{Arc, Mutex};
+
+    fn tlb(root: HostAddress) -> EngineTlb {
+        EngineTlb::new(
+            0,
+            1 << 20,
+            root,
+            ThreadHandle {
+                sysmsg_id: 1,
+                native_tid: 1,
+            },
+            host_x18(),
+        )
+    }
+
+    #[test]
+    fn private_pages_are_sparse_bounded_and_return_the_executor_budget_on_drop() {
+        let budget = Arc::new(Mutex::new(0));
+        let threads: Vec<_> = (0..8).map(|_| Box::new(tlb(HostAddress(0)))).collect();
+        for thread in &threads {
+            for page in 0..PROFILE_PAGE_LIMIT {
+                let index = (page * PROFILE_PAGE_SLOTS) as u32;
+                assert!(prepare_profile_page(thread, index, &budget));
+                assert!(prepare_profile_page(thread, index + 127, &budget));
+            }
+        }
+        assert_eq!(*budget.lock().unwrap(), PROFILE_TOTAL_PAGES);
+        let extra = tlb(HostAddress(0));
+        assert!(!prepare_profile_page(&extra, 0, &budget));
+        drop(threads);
+        assert_eq!(*budget.lock().unwrap(), 0);
+        assert!(prepare_profile_page(&extra, 128, &budget));
+        assert_eq!(*budget.lock().unwrap(), 1);
+        drop(extra);
+        assert_eq!(*budget.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn prepared_private_counter_preserves_live_exclusive_progress_and_full_state() {
+        struct Runtime;
+        impl Symbols for Runtime {
+            fn window_base(&self) -> u64 {
+                0
+            }
+            fn address(&self, symbol: RuntimeSymbol) -> Option<HostAddress> {
+                super::symbol(symbol)
+            }
+        }
+        let cache = ExecutableCache::new(1 << 20).unwrap();
+        let geometry = Geometry::for_capacity(1 << 20).unwrap();
+        let entry = EntryContract::canonical(None);
+        let words = [0x91000484, 0xc85f7c40, 0x9400003e]; // add x4; ldxr x0,[x2]; bl 0x10100
+        let source = block::DecodedBlock::new(GuestPc(0x10000), &words);
+        let execution = cache.execution();
+        let root = execution
+            .publish(
+                source.compile_profiled(entry, geometry, false).unwrap(),
+                &Runtime,
+            )
+            .unwrap();
+        execution
+            .publish(
+                block::compile(GuestPc(0x10100), &[0xd65f03c0], entry, geometry).unwrap(),
+                &Runtime,
+            )
+            .unwrap();
+        execution
+            .publish(
+                block::compile(GuestPc(0x1000c), &[0xc8017c40, 0xd61f0120], entry, geometry)
+                    .unwrap(),
+                &Runtime,
+            )
+            .unwrap();
+        let tlb = tlb(cache.root());
+        let data = Box::new(core::cell::UnsafeCell::new(0x1234u64));
+        let stack = vec![0u128; 256];
+        let mut input = GuestImage {
+            regs: core::array::from_fn(|index| 0x1000 + index as u64),
+            sp: stack.as_ptr() as u64 + (stack.len() * 16) as u64,
+            pc: 0x10000,
+            pstate: 0xa0000000,
+            ..GuestImage::default()
+        };
+        input.regs[2] = data.get() as u64;
+        input.regs[9] = 0x20000;
+        prepare_reference(&tlb, &input, root.address());
+        assert_eq!(run(&tlb), Boundary::ProfilePage);
+        let first = image(&tlb);
+        let mut expected = input.clone();
+        expected.regs[0] = 0x1234;
+        expected.regs[4] += 1;
+        expected.regs[30] = 0x1000c;
+        expected.pc = 0x10100;
+        assert_eq!(first.regs, expected.regs);
+        assert!(first.can_resume_same(&expected));
+        let budget = Arc::new(Mutex::new(0));
+        assert!(prepare_profile_page(
+            &tlb,
+            root.profile_index.unwrap(),
+            &budget
+        ));
+        let mut successes = 0;
+        for _ in 0..32 {
+            prepare_reference(&tlb, &input, root.address());
+            assert_eq!(run(&tlb), Boundary::Dispatch);
+            let actual = image(&tlb);
+            successes += usize::from(actual.regs[1] == 0);
+            expected.regs[1] = actual.regs[1];
+            expected.pc = 0x20000;
+            assert_eq!(actual.regs, expected.regs);
+            assert!(actual.can_resume_same(&expected));
+        }
+        assert!(successes != 0, "采样 helper 确定性破坏了 guest reservation");
+        assert_eq!(profile_snapshot(&tlb).2, 32);
+        assert_eq!(*budget.lock().unwrap(), 1);
+        drop(tlb);
+        assert_eq!(*budget.lock().unwrap(), 0);
+    }
 }
