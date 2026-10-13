@@ -6,6 +6,7 @@ corrosion_import_crate(MANIFEST_PATH "${REPO_ROOT}/a64shim/probes/Cargo.toml"
                       CRATES a64shim-probes CRATE_TYPES cdylib LOCKED)
 # 依赖 crate 也声明了 cdylib,其链接同样必须使用 Android 目标参数。
 corrosion_set_env_vars(a64shim_probes
+  "CFLAGS_aarch64_linux_android=--target=${CMAKE_C_COMPILER_TARGET}"
   "CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS=-Clink-arg=--target=aarch64-linux-android26 -Clink-arg=--sysroot=${CMAKE_SYSROOT} -Clink-arg=-Wl,-z,max-page-size=16384")
 set(GOPROBE_LIBRARY "${CMAKE_CURRENT_BINARY_DIR}/libgoprobe.so")
 add_custom_command(OUTPUT "${GOPROBE_LIBRARY}"

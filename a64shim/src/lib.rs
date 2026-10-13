@@ -17,6 +17,10 @@ use std::sync::Mutex;
 
 uniffi::setup_scaffolding!();
 
+#[cfg(target_os = "android")]
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// executor 角色对象(IExecutor 的 rust 端)的 uniffi 错误。
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]

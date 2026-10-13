@@ -38,6 +38,8 @@ case "${1:-}" in
     export ANDROID_NDK="$sdk/ndk/$ndk_version"
     prebuilt=$(find "$ANDROID_NDK/toolchains/llvm/prebuilt" -mindepth 1 -maxdepth 1 -type d | head -1)
     export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$prebuilt/bin/aarch64-linux-android26-clang"
+    export CC_aarch64_linux_android="$prebuilt/bin/aarch64-linux-android26-clang"
+    export AR_aarch64_linux_android="$prebuilt/bin/llvm-ar"
     cargo clippy --locked --manifest-path a64shim/Cargo.toml -p a64shim -p a64shim-probes \
       --target aarch64-linux-android --all-targets -- -D warnings
     cargo clippy --locked --manifest-path tests/bench/a64bench/Cargo.toml --target aarch64-unknown-linux-musl --all-targets -- -D warnings
