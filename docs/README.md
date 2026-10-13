@@ -59,7 +59,8 @@
 |---|---|
 | [共享数据库](storage/database.md) | Room 管理记录与文件属性表 |
 | [DBT 共享缓存](storage/cache/architecture.md) | [目录与包](storage/cache/storage.md) · [并发与回收](storage/cache/concurrency.md) |
-| [宿主文件系统](storage/filesystem/architecture.md) | [HostFS 与 directfs/LISAFS](storage/filesystem/backend.md) |
+| [宿主文件系统](storage/filesystem/architecture.md) | [FileBackend 与 directfs/LISAFS](storage/filesystem/backend.md) |
+| [跨存储操作恢复](storage/filesystem/recovery.md) | [文件后端性能与成本](storage/filesystem/performance.md) |
 | [所有权与权限](storage/metadata/overview.md) | UID/GID、真实 mode、ACL、inode 生命周期 |
 | [文件属性表](storage/metadata/storage.md) | file_ownership、file_xattrs、file_links |
 | [共享属性一致性](storage/metadata/concurrency.md) | 跨容器、已有 FD、capability 清除 |

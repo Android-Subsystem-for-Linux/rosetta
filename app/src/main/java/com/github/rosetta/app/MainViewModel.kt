@@ -134,7 +134,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun buildSpecJson(appletArgs: List<String>): String {
-        val rootfs = RootfsManager.ensure(getApplication())
+        val rootfs = RootfsManager.location(getApplication())
         val namespaces = JSONArray()
         listOf("pid", "mount", "uts", "ipc", "network").forEach { kind ->
             namespaces.put(JSONObject().put("type", kind))

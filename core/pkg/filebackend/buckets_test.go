@@ -1,6 +1,6 @@
 //go:build linux || android
 
-package hostfs
+package filebackend
 
 import (
 	"bufio"
@@ -48,8 +48,8 @@ func (p *bucketProcess) start(t testing.TB, dataDir, mode string, indices ...uin
 	for i, index := range indices {
 		parts[i] = strconv.Itoa(int(index))
 	}
-	p.command.Env = append(os.Environ(), "HOSTFS_BUCKET_CHILD="+mode,
-		"HOSTFS_BUCKET_DATA="+dataDir, "HOSTFS_BUCKET_INDICES="+strings.Join(parts, ","))
+	p.command.Env = append(os.Environ(), "FILEBACKEND_BUCKET_CHILD="+mode,
+		"FILEBACKEND_BUCKET_DATA="+dataDir, "FILEBACKEND_BUCKET_INDICES="+strings.Join(parts, ","))
 	p.command.Stderr = &p.stderr
 	p.input, err = p.command.StdinPipe()
 	if err != nil {
@@ -82,9 +82,9 @@ func (p *bucketProcess) expect(want string) {
 			p.stopped = true
 			p.t.Fatalf("child before %q: %v; exit: %v; stdout: %s; stderr: %s", want, err, exit, p.trace.String(), p.stderr.String())
 		}
-		if strings.HasPrefix(line, "HOSTFS_BUCKET ") {
-			if got := strings.TrimSuffix(line, "\n"); got != "HOSTFS_BUCKET "+want {
-				p.t.Fatalf("child response: got %q, want %q", got, "HOSTFS_BUCKET "+want)
+		if strings.HasPrefix(line, "FILEBACKEND_BUCKET ") {
+			if got := strings.TrimSuffix(line, "\n"); got != "FILEBACKEND_BUCKET "+want {
+				p.t.Fatalf("child response: got %q, want %q", got, "FILEBACKEND_BUCKET "+want)
 			}
 			return
 		}
@@ -123,13 +123,13 @@ func (p *bucketProcess) kill() {
 }
 
 func TestBucketLockSubprocess(t *testing.T) {
-	mode := os.Getenv("HOSTFS_BUCKET_CHILD")
+	mode := os.Getenv("FILEBACKEND_BUCKET_CHILD")
 	if mode == "" {
 		return
 	}
-	fs := openBucketFilesystem(t, os.Getenv("HOSTFS_BUCKET_DATA"))
+	fs := openBucketFilesystem(t, os.Getenv("FILEBACKEND_BUCKET_DATA"))
 	var indices []uint8
-	for _, part := range strings.Split(os.Getenv("HOSTFS_BUCKET_INDICES"), ",") {
+	for _, part := range strings.Split(os.Getenv("FILEBACKEND_BUCKET_INDICES"), ",") {
 		value, err := strconv.ParseUint(part, 10, 8)
 		if err != nil {
 			t.Fatal(err)
@@ -137,7 +137,7 @@ func TestBucketLockSubprocess(t *testing.T) {
 		indices = append(indices, uint8(value))
 	}
 	announce := func(message string) {
-		if _, err := fmt.Println("HOSTFS_BUCKET " + message); err != nil {
+		if _, err := fmt.Println("FILEBACKEND_BUCKET " + message); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -183,7 +183,7 @@ func TestBucketLockSubprocess(t *testing.T) {
 	}
 }
 
-func openBucketFilesystem(t testing.TB, dataDir string) *Filesystem {
+func openBucketFilesystem(t testing.TB, dataDir string) *Backend {
 	t.Helper()
 	fs, err := Open(dataDir, assets.New())
 	if err != nil {
@@ -495,6 +495,6 @@ func TestBucketCloseWaitsForActiveLeaseAndClosesDescriptors(t *testing.T) {
 		if err == nil {
 			unlock()
 		}
-		t.Fatalf("closed Filesystem accepted a new lease: %v", err)
+		t.Fatalf("closed Backend accepted a new lease: %v", err)
 	}
 }

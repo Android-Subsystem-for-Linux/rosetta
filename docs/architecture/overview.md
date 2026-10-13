@@ -34,7 +34,7 @@ flowchart TB
     S <-->|"上游 LISAFS"| G
     S <-->|"上游 systrap 共享内存 + D-Bus"| E
     Supervisor --> DB[("rosetta.db<br/>进程 / 容器 / 文件元数据")]
-    S --> Files["HostFS 文件后端<br/>directfs / LISAFS 保留操作"]
+    S --> Files["FileBackend 文件后端<br/>directfs / LISAFS 保留操作"]
     G --> Files
     Files --> DB
     E --> Cache["a64shim 直接管理<br/>App 共享缓存文件"]

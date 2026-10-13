@@ -21,7 +21,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 
-	"github.com/LukeXeon/rosetta/core/pkg/hostfs"
+	"github.com/LukeXeon/rosetta/core/pkg/filebackend"
 	"github.com/LukeXeon/rosetta/core/pkg/roles/gofer"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/systemruntime"
 )
@@ -78,7 +78,7 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 		mounts = append(mounts, GoferMount{FD: int(fd), IsFile: metadataReply.Mounts[index].GetIsFile()})
 	}
 	dbFile := dataDir + "/databases/rosetta.db"
-	files, err := hostfs.Open(dataDir, assets.New())
+	files, err := filebackend.Open(dataDir, assets.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,6 +212,37 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 	if err := runtime.Kernel.VFS().SetXattrAt(kctx, runtime.SetupCreds, replacement, &vfs.SetXattrOptions{Name: "user.open", Value: "retained"}); err != nil {
 		t.Fatal(err)
 	}
+	// Another backend changes names without touching this Sentry's cache.
+	// A caller asking only for NLINK must still observe the shared value.
+	other, err := filebackend.Open(dataDir, assets.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	otherRoot, err := other.ResolveMount(root, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer otherRoot.Close()
+	original, err := otherRoot.Lookup("renamed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer original.Close()
+	external, err := otherRoot.Link(original, "external-hardlink")
+	if err != nil {
+		t.Fatal(err)
+	}
+	external.Close()
+	if stat, err := created.Stat(kctx, vfs.StatOptions{Mask: linux.STATX_NLINK}); err != nil || stat.Nlink != 2 {
+		t.Fatalf("NLINK-only stat did not refresh external link: %+v %v", stat, err)
+	}
+	if err := otherRoot.Unlink("external-hardlink", 0); err != nil {
+		t.Fatal(err)
+	}
+	if stat, err := created.Stat(kctx, vfs.StatOptions{Mask: linux.STATX_NLINK}); err != nil || stat.Nlink != 1 {
+		t.Fatalf("NLINK-only stat did not refresh external unlink: %+v %v", stat, err)
+	}
 	aliasPath := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/hardlink")}
 	guestLinkErr := runtime.Kernel.VFS().LinkAt(kctx, runtime.SetupCreds, replacement, aliasPath)
 	if guestLinkErr != nil {
@@ -230,6 +261,12 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 	}
 	if value, err := created.GetXattr(kctx, &vfs.GetXattrOptions{Name: "user.open", Size: 100}); err != nil || value != "retained" {
 		t.Fatalf("open unlinked metadata: %q %v", value, err)
+	}
+	if err := created.SetStat(kctx, vfs.SetStatOptions{Stat: linux.Statx{Mask: linux.STATX_UID | linux.STATX_GID, UID: 42, GID: 43}, ClearPrivs: true}); err != nil {
+		t.Fatal(err)
+	}
+	if stat, err := created.Stat(kctx, vfs.StatOptions{Mask: linux.STATX_NLINK | linux.STATX_UID | linux.STATX_GID}); err != nil || stat.Nlink != 0 || stat.UID != 42 || stat.GID != 43 {
+		t.Fatalf("unlinked FD lost real count or shared ownership: %+v %v", stat, err)
 	}
 	database, err := sql.Open("sqlite", dbFile)
 	if err != nil {

@@ -1,6 +1,6 @@
 //go:build linux || android
 
-package hostfs
+package filebackend
 
 import (
 	"fmt"
@@ -55,7 +55,7 @@ func TestGlobalLinksAcrossImportedDirectories(t *testing.T) {
 	if original.id != native.id {
 		t.Fatal("native link changed inode")
 	}
-	var alias gofer.HostFile
+	var alias gofer.BackendFile
 	var err error
 	if nativeCreated {
 		alias, err = a.convert(original, "original", "alias")
@@ -220,7 +220,7 @@ func TestFirstConversionCoordinatesWithNameOperations(t *testing.T) {
 				go func() {
 					defer workers.Done()
 					<-start
-					var alias gofer.HostFile
+					var alias gofer.BackendFile
 					var err error
 					if operation == "public-rename" || operation == "public-unlink" {
 						alias, err = a.root.Link(original, aliasName)

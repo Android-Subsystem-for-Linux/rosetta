@@ -151,7 +151,7 @@ func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *G
 		}
 		options.GetFilesystemOptions = vfs.GetFilesystemOptions{
 			InternalMount: true, Data: data,
-			InternalData: gofer.InternalFilesystemOptions{HostFilesystem: r.hostFS, HostReadonly: readOnly(mount.Options)},
+			InternalData: gofer.InternalFilesystemOptions{FileBackend: r.fileBackend, HostReadonly: readOnly(mount.Options)},
 		}
 	} else {
 		var err error

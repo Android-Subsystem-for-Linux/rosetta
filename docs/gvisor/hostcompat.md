@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart TB
-    Caller["HostFS / hostfd / hostmm / host VFS<br/>directfs 大小刷新与恢复"] --> Facade["pkg/hostcompat<br/>同名 API / 原参数及返回形式"]
+    Caller["FileBackend / hostfd / hostmm / host VFS<br/>directfs 大小刷新与恢复"] --> Facade["pkg/hostcompat<br/>同名 API / 原参数及返回形式"]
     Facade --> Android["Android：启动缓存的平台许可"]
     Facade --> Linux["Linux：保留原生调用入口"]
     Android -->|"禁止试调用"| Fallback["私有兼容实现"]
@@ -30,8 +30,8 @@ unix.Statx(...) // → hostcompat.Statx(...)
 
 | 入口 / 原调用位置 | 集中处理 | 调用边界 |
 |---|---|---|
-| `Statx` / 树外 HostFS | FD 属性兼容，转换真实 BasicStats；不伪造 btime | 根导入、属性刷新和路径重验证经既有 HostFile 接缝调用；无后端分支保留原 unix.Statx |
-| `Statx` / host、directfs 大小刷新与恢复 | 未经 HostFS 的原 FD 属性调用兼容 | 仅保留这些独立调用处的前缀替换 |
+| `Statx` / 树外 FileBackend | FD 属性兼容，转换真实 BasicStats；不伪造 btime | 根导入、属性刷新和路径重验证经既有 BackendFile 接缝调用；无后端分支保留原 unix.Statx |
+| `Statx` / host、directfs 大小刷新与恢复 | 未经 FileBackend 的原 FD 属性调用兼容 | 仅保留这些独立调用处的前缀替换 |
 | `Syscall6` / hostfd.iovecsReadWrite | `preadv2/pwritev2` 的零 flags 兼容；偏移为 -1 时用当前位置 I/O | 恢复 hostfd 原优化/转换逻辑，在既有 syscall 边界替换前缀；不复制 iovec 或新增缓冲 |
 | `Syscall` / `RawSyscall` / hostmm | membarrier 许可判断；禁止查询时返回 ENOSYS，让原 Probe 得到能力不可用 | 保留上游 Probe、HostMemBarrier 和命令注册；替换底层调用前缀，删除外层 Android 判断 |
 
@@ -69,22 +69,22 @@ flowchart LR
 
 Android 的已确认门禁：statx 从 API30 起允许尝试，membarrier 从 API29 起允许尝试。它们只判断平台调用许可，后续仍可能收到内核 ENOSYS。所有版本读取只在兼容包的 Android 私有实现启动缓存，Linux 无 AndroidApiLevel 空实现。
 
-FD 属性的有效字段为 mode、nlink、uid/gid、ino、size、blocks/blksize、dev/rdev、atime/mtime/ctime。包装只返回真实宿主属性；树外 HostFS 在实际文件操作层组合必要的 guest UID/GID 与链接计数，mode 仍来自宿主。兼容包不访问 DB。
+FD 属性的有效字段为 mode、nlink、uid/gid、ino、size、blocks/blksize、dev/rdev、atime/mtime/ctime。包装只返回真实宿主属性；树外 FileBackend 在实际文件操作层组合必要的 guest UID/GID 与链接计数，mode 仍来自宿主。兼容包不访问 DB。
 
 ## 文件后端边界
 
 ```mermaid
 flowchart LR
-    Product["Android 产品 / 挂载测试"] --> HostFS["树外 HostFS.Connection / HostFile"]
-    HostFS --> Native["openat / 原 FD 操作"]
-    HostFS --> Stat["hostcompat.Statx"]
+    Product["Android 产品 / 挂载测试"] --> FileBackend["树外 FileBackend.Connection / BackendFile"]
+    FileBackend --> Native["openat / 原 FD 操作"]
+    FileBackend --> Stat["hostcompat.Statx"]
     Default["Linux 无后端默认路径"] --> Upstream["原 fsgofer / directfs 实现"]
     Upstream --> Original["原 unix.Statx / unix.Openat2"]
 ```
 
-产品 Gofer 使用 HostFS.Connection；复用 fsgofer 的 Config、ConnectionOpts 与 SupportedMessages 不会进入其文件操作实现。`runsc/fsgofer/lisafs.go` 保持上游，不在 hostcompat 中保留 Openat2 包装、平台开关或逐段遍历实现。Android 挂载测试使用产品后端；Linux 测试继续覆盖未注入后端的默认路径。
+产品 Gofer 使用 FileBackend.Connection；复用 fsgofer 的 Config、ConnectionOpts 与 SupportedMessages 不会进入其文件操作实现。`runsc/fsgofer/lisafs.go` 保持上游，不在 hostcompat 中保留 Openat2 包装、平台开关或逐段遍历实现。Android 挂载测试使用产品后端；Linux 测试继续覆盖未注入后端的默认路径。
 
-directfs 的根导入、属性刷新、路径重验证在后端存在时走 HostFile；缺席时走上游原调用。O_APPEND 的最小 size 查询、checkpoint 恢复及 host 文件系统的 stdio/PTY 导入仍保留独立 Statx 兼容。无需为了撤掉这些前缀替换而新增后端 API，或让大小查询加载 DB 属性。
+directfs 的根导入、属性刷新、路径重验证在后端存在时走 BackendFile；缺席时走上游原调用。O_APPEND 的最小 size 查询、checkpoint 恢复及 host 文件系统的 stdio/PTY 导入仍保留独立 Statx 兼容。无需为了撤掉这些前缀替换而新增后端 API，或让大小查询加载 DB 属性。
 
 ## 其他宿主差异
 

@@ -15,7 +15,7 @@ func SentryBoot(containerID, dataDir, specJSON string, session proxy.SentryHostP
 	return sentry.Boot(containerID, dataDir, specJSON, session)
 }
 
-// GoferBoot starts the file service with the same HostFS source as directfs.
+// GoferBoot starts the file service with the same FileBackend source as directfs.
 func GoferBoot(dataDir string) (*gofer.Gofer, error) {
 	return gofer.Boot(dataDir)
 }

@@ -60,12 +60,12 @@ func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials) (*binfmt.Reg
 	if err != nil {
 		return nil, fmt.Errorf("boot: 注册 binfmt_misc: %w", err)
 	}
-	hostFS, err := host.NewFilesystem(vfsObj)
+	fileBackend, err := host.NewFilesystem(vfsObj)
 	if err != nil {
 		return nil, fmt.Errorf("boot: 创建 host FD 文件系统: %w", err)
 	}
-	defer hostFS.DecRef(k.SupervisorContext())
-	k.SetHostMount(vfsObj.NewDisconnectedMount(hostFS, nil, &vfs.MountOptions{}))
+	defer fileBackend.DecRef(k.SupervisorContext())
+	k.SetHostMount(vfsObj.NewDisconnectedMount(fileBackend, nil, &vfs.MountOptions{}))
 	return formats, nil
 }
 

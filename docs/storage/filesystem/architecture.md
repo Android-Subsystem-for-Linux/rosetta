@@ -2,7 +2,7 @@
 
 [文档目录](../../README.md) · [后端与接缝](backend.md) · [验收](../../development/validation.md#宿主文件系统验收)
 
-**directfs 通过树外 HostFS 后端统一原生文件操作、必要的虚拟属性和 PRoot 风格 l2s。同一宿主 inode 只有一份共享属性，不按容器建立属性视图。**
+**directfs 通过树外 FileBackend 后端统一原生文件操作、必要的虚拟属性和 PRoot 风格 l2s。同一宿主 inode 只有一份共享属性，不按容器建立属性视图。**
 
 ## 一层文件后端
 
@@ -10,18 +10,18 @@
 flowchart TB
     Guest["guest syscall"] --> VFS["Sentry：原 VFS / 权限算法 / inode 缓存"]
     VFS --> Direct["directfs：本地文件前端"]
-    Direct --> Local["Sentry 内 HostFS"]
+    Direct --> Local["Sentry 内 FileBackend"]
     Direct -->|"保留的挂载 / socket 路径"| LISA["原 LISAFS"]
-    LISA --> Proxy["Gofer 内 HostFS<br/>同一份 Go 实现"]
+    LISA --> Proxy["Gofer 内 FileBackend<br/>同一份 Go 实现"]
     Local --> Native["宿主 FD / 真实文件 / mode"]
     Proxy --> Native
     Local --> Links["树外 l2s<br/>App 共享 256 桶<br/>固定承载文件 / 直接软链接"]
     Proxy --> Links
-    Local --> DB[("同一个 rosetta.db<br/>按真实 dev/ino 共享<br/>所有权 / xattr / l2s 计数")]
+    Local --> DB[("同一个 rosetta.db<br/>按真实 dev/ino 共享<br/>属性 / 计数 / 未完成操作")]
     Proxy --> DB
 ```
 
-HostFS 是 `core/pkg/hostfs` 中的文件后端，不是新进程或新的 VFS。它在实际读取/修改文件属性的同一层访问 DB。Sentry 的 VFS 不直接查询 SQL，也不维护另一份覆盖真实 mode/ACL 的完整元数据模型。
+FileBackend 是 `core/pkg/filebackend` 中的文件后端，不是新进程或新的 VFS。它在实际读取/修改文件属性的同一层访问 DB。Sentry 的 VFS 不直接查询 SQL，也不维护另一份覆盖真实 mode/ACL 的完整元数据模型。
 
 DB 连接出现在哪个进程，取决于文件操作在哪执行：directfs 的后端在 Sentry，保留的 LISAFS 后端在 Gofer。两边共用代码、schema 和文件身份规则，不各写一套元数据实现。
 
@@ -29,7 +29,7 @@ Gofer 保留现有角色及与 Sentry 的一对一关系，继续交付挂载根
 
 ## directfs 与普通 App UID
 
-上游 directfs 通过目录 FD 减少 Gofer 往返，但创建、chown、stat、getdents 等直接使用宿主属性。HostFS 在这些操作边界适配 guest 所有权、l2s 和 DAC；原 VFS 权限算法、缓存及数据 FD 路径继续使用上游。
+上游 directfs 通过目录 FD 减少 Gofer 往返，但创建、chown、stat、getdents 等直接使用宿主属性。FileBackend 在这些操作边界适配 guest 所有权、l2s 和 DAC；原 VFS 权限算法、缓存及数据 FD 路径继续使用上游。
 
 Sentry 与 Gofer 都是普通 App UID，没有 runsc 特权启动、真实 user namespace、pivot_root 或额外宿主 capabilities。文件操作放到 Sentry 不会增加权限：Android、SELinux、只读和真实文件系统错误始终是上限。
 
@@ -40,7 +40,7 @@ Sentry 与 Gofer 都是普通 App UID，没有 runsc 特权启动、真实 user 
 | mode、内容、大小、时间、真实 dev/ino | 宿主文件；chmod 必须真实执行，不能改 DB 代替成功 |
 | guest 进程 UID/GID / capabilities | 原 gVisor 内核，不映射为 Android 进程身份 |
 | 文件 guest UID/GID | 默认投影加稀疏 `file_ownership` 覆盖，见[所有权](../metadata/overview.md) |
-| guest xattr | 由 HostFS DB 后端提供已有字节值语义；不改为宿主 user.*，不为值长度修改 LISAFS |
+| guest xattr | 由 FileBackend DB 后端提供已有字节值语义；不改为宿主 user.*，不为值长度修改 LISAFS |
 | guest POSIX ACL | 宿主文件采用上游 Gofer 的支持边界，不提供完整虚拟 ACL；tmpfs 的原能力保留 |
 | 伪 root 的 DAC 适配 | App 自有且可 chmod 的对象，必要时临时补 owner 位并恢复，具体规则见[DAC](../metadata/dac.md) |
 | 硬链接模拟 | 保留 PRoot 的原 inode 与透明名字思路；固定 256 桶目录兼任 flock 锁载体，固定承载文件名、直接软链接，DB 每个对象一行计数，见[l2s](../hardlinks/architecture.md) |
@@ -53,8 +53,8 @@ Sentry 与 Gofer 都是普通 App UID，没有 runsc 特权启动、真实 user 
 - 不改 VFS/auth 的权限算法，不复制一套 guest VFS；DB、l2s 与 DAC 具体逻辑在树外。
 - 原 systrap、映射 FD 交付与 DBT 一致性保持原契约；不添加内核通知。
 - 不恢复 root overlay/COW、isolated、probe、MemoryFile 降级或资源落盘；x64loader 仍由 assets API 提供到独立只读 guest tmpfs。
-- 不建立日志、恢复状态机、全树扫描或完整路径/FD 镜像。无数据迁移，卸载重装。
+- 未完成的出生、替换、l2s 和临时权限操作由[恢复协议](recovery.md)协调；不建立全树扫描或永久路径/FD 镜像。无数据迁移，卸载重装。
 
 ## 依据
 
-[上游 Directfs](https://gvisor.dev/blog/2023/06/27/directfs/)说明目录 FD 访问模型及宿主权限前提。Android 的 HostFS 扩展与树内接缝见[文件后端](backend.md)，定点验证见[验收](../../development/validation.md#宿主文件系统验收)。
+[上游 Directfs](https://gvisor.dev/blog/2023/06/27/directfs/)说明目录 FD 访问模型及宿主权限前提。Android 的 FileBackend 扩展与树内接缝见[文件后端](backend.md)，定点验证见[验收](../../development/validation.md#宿主文件系统验收)。

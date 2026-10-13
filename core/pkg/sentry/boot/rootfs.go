@@ -35,7 +35,7 @@ func (r *Runtime) newRootMountNamespace(rootFD int) (*vfs.MountNamespace, error)
 			ReadOnly: false,
 			GetFilesystemOptions: vfs.GetFilesystemOptions{
 				InternalMount: true, Data: data,
-				InternalData: gofer.InternalFilesystemOptions{HostFilesystem: r.hostFS, HostReadonly: r.Spec.Root.Readonly},
+				InternalData: gofer.InternalFilesystemOptions{FileBackend: r.fileBackend, HostReadonly: r.Spec.Root.Readonly},
 			},
 		})
 	if err != nil {

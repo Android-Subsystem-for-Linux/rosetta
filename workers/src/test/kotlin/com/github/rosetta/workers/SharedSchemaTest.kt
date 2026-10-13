@@ -17,6 +17,9 @@ class SharedSchemaTest {
                 "file_ownership",
                 "file_xattrs",
                 "file_links",
+                "file_operations",
+                "file_operation_scopes",
+                "file_operation_inodes",
             ),
             names,
         )

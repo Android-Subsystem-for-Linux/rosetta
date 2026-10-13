@@ -57,28 +57,28 @@ func initProcessGlobals() error {
 }
 
 type Runtime struct {
-	ID         string
-	Kernel     *kernel.Kernel
-	Spec       *specs.Spec
-	RootCreds  *auth.Credentials
-	SetupCreds *auth.Credentials
-	TaskCreds  *auth.Credentials
-	UserNS     *auth.UserNamespace
-	closed     atomic.Bool
-	closeMu    sync.Mutex
-	mu         sync.Mutex
-	staged     bool
-	started    bool
-	paused     bool
-	exited     bool
-	exitCode   int32
-	rootMount  *vfs.MountNamespace
-	fdTable    *kernel.FDTable
-	limits     *limits.LimitSet
-	goferFDs   []int
-	resources  assets.Resources
-	hostFS     gofer.HostFilesystem
-	initTG     *kernel.ThreadGroup
+	ID          string
+	Kernel      *kernel.Kernel
+	Spec        *specs.Spec
+	RootCreds   *auth.Credentials
+	SetupCreds  *auth.Credentials
+	TaskCreds   *auth.Credentials
+	UserNS      *auth.UserNamespace
+	closed      atomic.Bool
+	closeMu     sync.Mutex
+	mu          sync.Mutex
+	staged      bool
+	started     bool
+	paused      bool
+	exited      bool
+	exitCode    int32
+	rootMount   *vfs.MountNamespace
+	fdTable     *kernel.FDTable
+	limits      *limits.LimitSet
+	goferFDs    []int
+	resources   assets.Resources
+	fileBackend gofer.FileBackend
+	initTG      *kernel.ThreadGroup
 }
 
 func newMemoryFile() (*pgalloc.MemoryFile, error) {
@@ -131,7 +131,7 @@ func containerCredentials(spec *specs.Spec) (*auth.UserNamespace, *auth.Credenti
 }
 
 // New 只装配内核对象；Stage 与 Start 使用同一 Runtime 完成 OCI 生命周期。
-func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.MemoryFile, resources assets.Resources, hostFS gofer.HostFilesystem) (result *Runtime, resultErr error) {
+func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.MemoryFile, resources assets.Resources, fileBackend gofer.FileBackend) (result *Runtime, resultErr error) {
 	defer func() {
 		if resultErr != nil && memory != nil {
 			memory.Destroy()
@@ -222,7 +222,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	}
 	r := &Runtime{
 		Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: setupCreds, TaskCreds: taskCreds,
-		UserNS: userNS, resources: resources, hostFS: hostFS,
+		UserNS: userNS, resources: resources, fileBackend: fileBackend,
 	}
 	for _, mount := range spec.Mounts {
 		if mount.Type == "cgroup" {

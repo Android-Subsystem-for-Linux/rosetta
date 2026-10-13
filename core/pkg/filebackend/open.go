@@ -1,6 +1,6 @@
 //go:build linux || android
 
-package hostfs
+package filebackend
 
 import (
 	"io"
@@ -18,22 +18,25 @@ type openFD struct {
 	fd   int
 	file *File // Kept alive by OpenFD's reference on ControlFD.
 	mu   sync.Mutex
-	dir  []gofer.HostDirent
+	dir  []gofer.BackendDirent
 	pos  int
 }
 
 func (o *openFD) FD() *lisafs.OpenFD          { return &o.OpenFD }
 func (o *openFD) Close()                      { _ = unix.Close(o.fd) }
 func (o *openFD) Stat() (lisafs.Statx, error) { return o.file.lisaStat(o.fd) }
-func (o *openFD) Sync() error                 { return unix.Fsync(o.fd) }
+func (o *openFD) Sync() error                 { return o.file.Sync(o.fd, false) }
 
 func (o *openFD) Write(buf []byte, off uint64) (uint64, error) {
-	n, err := fd.NewReadWriter(o.fd).WriteAt(buf, int64(off))
-	if n > 0 {
-		if capErr := o.file.DropCapability(); capErr != nil {
-			return uint64(n), capErr
+	if len(buf) == 0 {
+		return 0, nil
+	}
+	if o.file.fileType == unix.S_IFREG {
+		if err := o.file.DropCapability(); err != nil {
+			return 0, err
 		}
 	}
+	n, err := fd.NewReadWriter(o.fd).WriteAt(buf, int64(off))
 	return uint64(n), err
 }
 
@@ -46,10 +49,10 @@ func (o *openFD) Read(buf []byte, off uint64) (uint64, error) {
 }
 
 func (o *openFD) Allocate(mode, off, length uint64) error {
-	if err := unix.Fallocate(o.fd, uint32(mode), int64(off), int64(length)); err != nil {
+	if err := o.file.DropCapability(); err != nil {
 		return err
 	}
-	return o.file.DropCapability()
+	return unix.Fallocate(o.fd, uint32(mode), int64(off), int64(length))
 }
 
 func (o *openFD) Flush() error { return nil }

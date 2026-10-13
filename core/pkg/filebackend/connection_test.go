@@ -1,6 +1,6 @@
 //go:build linux || android
 
-package hostfs
+package filebackend
 
 import (
 	"strconv"
@@ -28,7 +28,7 @@ func TestSocketAcceptSurvivesBothManagedNamesBeingUnlinked(t *testing.T) {
 				t.Fatal(err)
 			}
 			server := lisafs.NewServer()
-			conn, err := server.CreateConnection(serverSock, f.path, fsgofer.ConnectionOpts(false), f.fs.Connection(config, false))
+			conn, err := server.CreateConnection(serverSock, f.path, fsgofer.ConnectionOpts(false), f.fs.Connection(config, f.root))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -87,5 +87,55 @@ func TestSocketAcceptSurvivesBothManagedNamesBeingUnlinked(t *testing.T) {
 				t.Fatalf("connected socket lifetime: %q %d %v", data, n, err)
 			}
 		})
+	}
+}
+
+func TestSocketFailureCleanupPreservesConcurrentReplacement(t *testing.T) {
+	var f fixture
+	f.open(t, t.TempDir(), t.TempDir())
+	listener, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(listener) }()
+	created, err := f.root.makeNode("socket", linux.ModeSocket|0o600, 42, 43, func(name string) error {
+		return unix.Bind(listener, &unix.SockaddrUnix{Name: f.fs.procPath(f.root.FD()) + "/" + name})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := created.(*File)
+	defer original.Close()
+	if err := f.root.Rename("socket", f.root, "moved", 0); err != nil {
+		t.Fatal(err)
+	}
+	replacement, fd, err := f.root.Create("socket", unix.O_RDWR, 0o600, 44, 45)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replacement.Close()
+	_ = unix.Close(fd)
+	if err := f.root.UnlinkIfSame("socket", original.id.dev, original.id.ino); err != unix.ESTALE {
+		t.Fatalf("replacement removed by cleanup: %v", err)
+	}
+	if current := f.lookup("socket"); current.id != replacement.(*File).id {
+		t.Fatal("replacement identity changed")
+	}
+	if current := f.lookup("moved"); current.id != original.id {
+		t.Fatal("original identity changed")
+	}
+	if err := f.root.UnlinkIfSame("socket", replacement.(*File).id.dev, replacement.(*File).id.ino); err != nil {
+		t.Fatal(err)
+	}
+	alias, err := f.convert(original, "moved", "alias")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias.Close()
+	if err := f.root.UnlinkIfSame("alias", original.id.dev, original.id.ino); err != nil {
+		t.Fatal(err)
+	}
+	if stat := f.stat(original); stat.Nlink != 1 || stat.Uid != 42 || stat.Gid != 43 {
+		t.Fatalf("managed cleanup damaged identity, count or attributes: %+v", stat)
 	}
 }

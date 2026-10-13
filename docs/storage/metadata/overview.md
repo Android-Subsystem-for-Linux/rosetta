@@ -70,4 +70,4 @@ flowchart LR
 
 原 inode 的名字、FD 或映射仍可访问时，所有权与 xattr 通过相同 dev/ino 共享；所有容器消失也不清属性。没有跨进程打开引用账本，已销毁 inode 的残留行可能留到 ID 再次使用，不能把这些行称为活 inode。
 
-宿主绕过 HostFS 删除重建保留 inode 复用限制；不增加 generation/btime 框架、标记、轮询、内核通知或恢复系统。普通读取/mmap 不查属性 DB；写入的必要 capability 清除见[一致性](concurrency.md#securitycapability)。
+宿主绕过 FileBackend 删除重建保留 inode 复用限制；不增加 generation/btime 框架、标记、轮询、内核通知或恢复系统。普通读取/mmap 不查属性 DB；写入的必要 capability 清除见[一致性](concurrency.md#securitycapability)。

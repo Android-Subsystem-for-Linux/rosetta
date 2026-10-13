@@ -23,14 +23,14 @@ flowchart TB
 | 参数 | Go 类型 / Kotlin 类型 | 含义 |
 |---|---|---|
 | containerID | string / String | 容器生命周期身份；不作为文件属性的分区键 |
-| dataDir | string / String | Role 从 Context 取得的 App 数据目录；HostFS 自行定位 l2s 与共享 DB |
+| dataDir | string / String | Role 从 Context 取得的 App 数据目录；FileBackend 自行定位 l2s 与共享 DB |
 | specJSON | string / String | 原始 OCI 配置；保留 JSON |
 | session | proxy.SentryHostProxy / 生成接口 | 本容器宿主回调对象 |
 | 返回结果 | *sentry.Sentry，error / 生成对象，异常 | 已创建的 Go 角色对象 |
 
 一次调用传入以上参数，不再包一层 JSON 或 PB。
 
-目录契约见[文件系统架构](../storage/filesystem/architecture.md)。GoferBoot 为 `GoferBoot(dataDir string) → (*gofer.Gofer, error)`；GoferRole 从 Context 取得目录，不接收文件属性分区身份。不引入跨语言 HostFS 配置副本。
+目录契约见[文件系统架构](../storage/filesystem/architecture.md)。GoferBoot 为 `GoferBoot(dataDir string) → (*gofer.Gofer, error)`；GoferRole 从 Context 取得目录，不接收文件属性分区身份。不引入跨语言 FileBackend 配置副本。
 
 ### Sentry.State
 
@@ -120,3 +120,5 @@ local_fd 使用非 packed 编码，后续字段截断时仍可回收已完整解
 | runsc workers 的 stdout | CLI 展示文本，原样经 gRPC bytes 输出 |
 
 不把第三方 gVisor 的 OCI、日志或内部实现 JSON 纳入批量替换；不因检索到 serde_json 依赖而修改 Rust。
+
+默认测试 rootfs 的位置由 Kotlin 的 `GoferRole.defaultRootfs` 定义,App 的 `RootfsManager.location` 只提供布局。现有 Gofer 首次 attachMounts 涉及该位置时,先从原 APK asset 读取 BusyBox,再调用 `PrepareRootfs(dataDir, rootDir, busyboxBytes)`;实际挂载源解析随后进行。Go 绑定仍封装在 workers,App 的模块依赖不变,不增加进程或元数据 RPC。目录与文件准备使用同源 FileBackend,完整内容替换沿用出生/发布恢复协议。
