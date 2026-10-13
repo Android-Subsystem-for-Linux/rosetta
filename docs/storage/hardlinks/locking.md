@@ -1,6 +1,6 @@
 # 固定桶与并发协调
 
-[架构](architecture.md) · [生命周期](lifecycle.md) · [临时权限](../metadata/dac.md) · [实施范围](../filesystem/implementation.md)
+[架构](architecture.md) · [生命周期](lifecycle.md) · [临时权限](../metadata/dac.md) · [验收](../../development/validation.md#宿主文件系统验收)
 
 **协调依据是实际参与操作的 inode。相同文件经不同容器、hardlink、bind 或 FD 访问，选择同一桶；模拟名字使用承载对象的原 dev/ino，不使用内部软链接的 inode 或路径。**
 
@@ -15,7 +15,7 @@ flowchart LR
     C --> A
 ```
 
-- 目录打开标志固定为 `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`；不使用 O_PATH，不创建锁文件。API26/API36 的 App UID 独立进程探针已验证目录互斥、共享读者及退出/SIGKILL 释放；同一 FD 的本地读者生命周期也由产品测试覆盖，见[成本与验证](performance.md)。
+- 目录打开标志固定为 `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`；不使用 O_PATH，不创建锁文件。API26/API36 的 App UID 独立进程探针已验证目录互斥、共享读者及退出/SIGKILL 释放；同一 FD 的本地读者生命周期也由产品测试覆盖，见[成本与验证](architecture.md#成本与验证)。
 - 每个 Filesystem 用固定 256 槽保存按需打开的桶 FD。没有逐文件锁对象表、根注册表、动态分裂或多级跨进程锁。
 - 单桶使用进程内 RWMutex：排他访问持有写锁和 `LOCK_EX`；首个共享读者取得 `LOCK_SH`，最后一个读者才 `LOCK_UN`。读者计数由独立 Mutex 保护，不能每个读者各自提前解锁同一 FD。
 - 活跃操作持有实例锁租约；Close 停止新租约，等已有租约结束后关闭目录 FD。实例管理 Mutex 不跨 flock 等待或文件操作持有。

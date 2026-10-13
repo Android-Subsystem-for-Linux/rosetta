@@ -1,6 +1,6 @@
-# 原生共享文件缓存目标架构
+# DBT 共享文件缓存
 
-[文档目录](../../README.md) · [目录与缓存包](storage.md) · [并发与回收](concurrency.md) · [实施范围与验收](implementation.md)
+[文档目录](../../README.md) · [目录与缓存包](storage.md) · [并发与回收](concurrency.md)
 
 **a64shim 直接管理 App 范围的共享文件缓存。相同内容与编译条件跨容器复用；Sentry、D-Bus 和数据库不参与 DBT 持久缓存。**
 
@@ -11,8 +11,6 @@ flowchart TB
     E -.有界队列.-> B["本进程 a64-cache<br/>预取 / 解码 / 合批保存"]
     B --> F["App 共享文件缓存"]
     Other["其他容器 / executor<br/>自己的 a64-cache"] --> F
-    S["Sentry"] --> C["ExecutorControl<br/>Tgkill / FilesUpdated"]
-    C --> A
 ```
 
 共享的是可重定位的翻译结果，不是寄存器、guest 内存、FD、执行入口或本进程指针。映射关联表及其闲置 FD 缓存继续按 [FilesUpdated](../../ipc/mapping-files.md) 工作；systrap、LISAFS、内存文件、seccomp 和 assets 来源保持各自契约。
@@ -56,3 +54,13 @@ sequenceDiagram
 | 读取成功更新 mtime，扫描目录淘汰 | 后台近似回收，不追求事务式精确 LRU 或瞬时硬配额 |
 
 来源：[缓存命名、读写与整理](https://github.com/ptitSeb/box64/blob/c6a8c4472f74f9ad204d35195f084b5f996b12e3/src/tools/dynacache.c)、[首次映射加载与映射回收保存](https://github.com/ptitSeb/box64/blob/c6a8c4472f74f9ad204d35195f084b5f996b12e3/src/tools/env.c#L868-L895)。Box64 的 PID 只用于临时文件防重名，其进程内 mutex 不构成跨实例的全局事务。
+
+## 实现入口
+
+| 层 | 职责 |
+|---|---|
+| `runtime/cache/CacheRuntime` | `start(data_dir, capacity, hwcap1, hwcap2)`；`candidate/prefetch/store` 与有界后台 |
+| `runtime/sys/cache.rs` 的 CacheStorage | `load_group/store_batch/maintain`：读取、完整发布、预算整理 |
+| Kotlin ExecutorRole | 从 Context 提供 dataDir；不复制 Rust 路径或格式 |
+
+并发发布、SIGKILL、短读/坏包、ENOSPC、读期间 unlink、Android 清缓存与跨实例导入统一见[验收](../../development/validation.md)。

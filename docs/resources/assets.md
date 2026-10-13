@@ -16,14 +16,14 @@ flowchart TB
     Other["其他资源消费者"] -->|"同一抽象"| Manager
 ```
 
-| 抽象 | 目标契约 |
+| 抽象 | 契约 |
 |---|---|
 | Resources.Open(name) | 只接收统一的相对资源名；返回可读、可 seek、可关闭的流；调用者关闭句柄 |
 | Resources.ReadFile(name) | 返回资源字节；供 XML、配置与清单使用，语义与 Open 一致 |
 | ResourceManager | 管理资源命名、后端初始化、统一错误和句柄取得；其私有后端实现上述读取能力 |
 | 初始化入口 | 选定构建对应的后端，建立一个 Resources 实例，注入各业务组件；实例存活期间后端不切换 |
 
-业务接口的目标形状：
+业务接口：
 
 ```go
 type Resources interface {
@@ -38,7 +38,7 @@ Go 业务层仅使用 Resources。例如文件元数据组件读取 schema/share
 
 资源不存在、读取失败、后端未初始化通过同一错误契约返回，不吞错或改走宿主路径。大载荷使用 Open 流式读取；文本由消费组件按生命周期处理。Manager 不在后台扫描、不解包，不无条件缓存全部 blob。清单与文本解析留在各自消费类内，统一管理负责供给。
 
-| 目标资源 | 消费者 | 供给 |
+| 资源 | 消费者 | 供给 |
 |---|---|---|
 | schema/shared.sql | Room 建库回调 / HostFS 文件后端 | 同一 SQL 文件；Room 经 APK assets 读取，HostFS 经 Resources 读取 |
 | x64loader/* | Runtime | 读取后在独立 guest tmpfs 装载，只读发布 |

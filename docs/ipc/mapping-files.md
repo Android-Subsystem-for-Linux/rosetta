@@ -88,7 +88,7 @@ Binding(`files.Binding`)：
 
 ## 顺序与引导
 
-原 ExecutorBootstrap 增加 memoryDescriptorId 标量，与原 memoryFileId、同一 Binder FD 建立序号 0 的引导关联。没有新增 FD 或 AIDL 方法。
+ExecutorBootstrap 的 memoryDescriptorId 标量，与原 memoryFileId、同一 Binder FD 建立序号 0 的引导关联。没有新增 FD 或 AIDL 方法。
 
 ```mermaid
 sequenceDiagram

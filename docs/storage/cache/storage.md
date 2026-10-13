@@ -1,6 +1,6 @@
 # 缓存目录、身份与包格式
 
-[文档目录](../../README.md) · [目标架构](architecture.md) · [并发与回收](concurrency.md)
+[文档目录](../../README.md) · [架构](architecture.md) · [并发与回收](concurrency.md)
 
 **磁盘文件本身就是持久缓存，进程内准备区和包内块目录负责读取定位；不另建目录数据库或持久账本。**
 

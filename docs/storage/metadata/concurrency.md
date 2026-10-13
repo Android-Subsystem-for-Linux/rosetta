@@ -1,6 +1,6 @@
 # 共享属性 · 一致性约束
 
-[文件系统架构](../filesystem/architecture.md) · [表结构](storage.md) · [inode 生命周期](lifecycle.md)
+[文件系统架构](../filesystem/architecture.md) · [表结构](storage.md) · [inode 生命周期](overview.md#inode-生命周期)
 
 **同一宿主 inode 只有一份虚拟所有权和 xattr。共享是文件属性语义，不额外按容器隔离。**
 
@@ -35,21 +35,11 @@ DB 的提交顺序决定共享属性变更的顺序。并发修改同一个字�
 
 ## 名字消失与 FD 生存
 
-```mermaid
-sequenceDiagram
-    participant A as 容器 A
-    participant D as 共享属性 DB
-    participant B as 容器 B
-    B->>B: 打开文件，保留原 FD
-    A->>A: 删除最后一个名字
-    Note over A,B: nlink=0，B 的 FD 仍然有效
-    B->>D: 通过 FD 访问虚拟 owner/xattr
-    Note over D,B: 不能依赖 A 私有内存里的退役快照
-```
+[inode 生命周期](overview.md#inode-生命周期)区分最后名字删除与最后打开引用释放。
 
 最后名字删除与最后打开引用释放是两个不同事件。所有权/xattr 不在 unlink 时立即删除；仍有原 FD 的进程继续通过同一 dev/ino 读写 DB。容器退出、删除或新建都不重置旧 inode 的属性。
 
-确认创建新 inode 时先清同 ID 的旧记录，防止编号复用继承旧属性。无需全局 FD 引用表，代价是销毁后的残留行可能保留到 ID 再次使用，见[生命周期](lifecycle.md)。不把残留行称为活 inode，也不承诺立即释放所有 DB 空间。
+确认创建新 inode 时先清同 ID 的旧记录，防止编号复用继承旧属性。无需全局 FD 引用表，代价是销毁后的残留行可能保留到 ID 再次使用，见[生命周期](overview.md#inode-生命周期)。不把残留行称为活 inode，也不承诺立即释放所有 DB 空间。
 
 所核对的 [fakeroot 1.25.3 process_unlink](https://sources.debian.org/src/fakeroot/1.25.3-1.1/faked.c)依据最后名字计数删除节点，并未因此提供完整的跨进程 FD 属性生命周期。这不能作为更强保证的依据。
 

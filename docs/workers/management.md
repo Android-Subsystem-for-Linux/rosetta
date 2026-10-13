@@ -46,20 +46,25 @@ WorkerManager 直接使用调用方传入的 Scope 和同一个 Job，不创建�
 
 SupervisorService 与 WorkerService 均继承 ComponentService。ComponentService 持有 LifecycleRegistry，发送 ON_CREATE/ON_DESTROY；每个进程以该 Service 的 lifecycleScope 为生命周期根。后台 Scope 只切换到 Dispatchers.IO，保留同一个 Job，Role 通过 WorkerEnvironment 继承它。
 
+Supervisor 进程：
+
 ```mermaid
 flowchart TB
-    subgraph Supervisor[Supervisor 进程]
-        S[SupervisorService.lifecycleScope] --> Startup[启动与 Runsc 任务]
-        S --> Manager[WorkerManager 连接任务]
-        Manager --> B[ServiceBinding 子 Job]
-        S --> C[Coordinator 子 Job]
-    end
-    subgraph Worker[每个 Worker 进程]
-        W[WorkerService.lifecycleScope] --> R[Role 任务]
-        W --> Children[sentry 子绑定组 Job]
-        Children --> Bindings[ServiceBinding 子 Job]
-    end
+    S["SupervisorService.lifecycleScope"] --> Startup["启动与 Runsc 任务"]
+    S --> Manager["WorkerManager 连接任务"]
+    Manager --> B["ServiceBinding 子 Job"]
+    S --> C["Coordinator 子 Job"]
 ```
+
+每个 Worker 进程：
+
+```mermaid
+flowchart TB
+    W["WorkerService.lifecycleScope"] --> R["Role 任务"]
+    W --> Children["sentry 子绑定组 Job"]
+    Children --> Bindings["ServiceBinding 子 Job"]
+```
+
 
 Coordinator、子绑定组与单条 ServiceBinding 需要独立关闭自己的工作，因此持有显式挂到父 Job 的子 Job；不建立游离根。不同 Android 进程通过原 Binder 管理生命周期，各自的协程树不能跨进程共享 Job。
 
@@ -95,8 +100,8 @@ WorkerId 表示一次 Android 进程出生，guest PID/task 属于 gVisor。固�
 
 | 角色 | 正常业务交付的能力 |
 |---|---|
-| sentry | 本容器子实例申请/退出上报、子实例重要绑定；文件系统目标中以本地 HostFS 执行文件操作 |
-| gofer | 固定文件源、上游 LISAFS；文件系统目标中使用同源 HostFS 保留路径；无全局管理引用 |
+| sentry | 本容器子实例申请/退出上报、子实例重要绑定；文件系统中以本地 HostFS 执行文件操作 |
+| gofer | 固定文件源、上游 LISAFS；文件系统中使用同源 HostFS 保留路径；无全局管理引用 |
 | executor | 一次执行资源、原 systrap、控制 D-Bus；a64shim 后台直接访问 App 共享缓存文件；执行线程附加过滤 |
 | gpu | 按具体角色功能交付专属资源，复用共同生命周期 |
 

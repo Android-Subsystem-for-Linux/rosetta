@@ -28,7 +28,7 @@ unix.Statx(...) // → hostcompat.Statx(...)
 
 需要保留 iovec 地址或 raw 调用形式的位置，使用同签名的 `Syscall`、`RawSyscall`、`Syscall6` 适配。它们只处理本页列出的兼容 syscall，其他调用原样转交；没有注册表、通用参数对象、动态 interface 分派或全进程拦截。
 
-| 入口 / 原调用位置 | 集中处理 | 调用处的目标 diff |
+| 入口 / 原调用位置 | 集中处理 | 调用边界 |
 |---|---|---|
 | `Statx` / 树外 HostFS | FD 属性兼容，转换真实 BasicStats；不伪造 btime | 根导入、属性刷新和路径重验证经既有 HostFile 接缝调用；无后端分支保留原 unix.Statx |
 | `Statx` / host、directfs 大小刷新与恢复 | 未经 HostFS 的原 FD 属性调用兼容 | 仅保留这些独立调用处的前缀替换 |
@@ -49,7 +49,7 @@ Go 包装使用 `//go:uintptrescapes` 保持指针实参到调用返回时仍存
 
 ## 平台规则
 
-| 条件 | 目标行为 |
+| 条件 | 行为 |
 |---|---|
 | Android 平台禁止某 syscall | 调用前选兼容路径；无法兼容则返回不支持，不用 SIGSYS 试探 |
 | Linux 或已允许调用的 Android | 使用原调用；收到 ENOSYS 才进入已确认的功能回退 |
@@ -57,7 +57,7 @@ Go 包装使用 `//go:uintptrescapes` 保持指针实参到调用返回时仍存
 | 原生接口不支持某个参数组合 | 仅按明确契约回退；不忽略 flags，不返回虚假的成功 |
 | 能力已确定 | 缓存稳定的平台许可与可安全缓存的探测结果；不在每次 I/O 读 SDK、uname 或 procfs |
 
-Android 版本读取迁移现有已授权的启动 getter，留在 Android 私有文件；Linux 不出现 AndroidApiLevel 空实现。Android 与 Linux 用构建选择实现，不由上层传平台开关。`hostos.KernelVersion` 等上游信息工具按需复用；版本只提供线索，不能替代运行结果、厂商回移能力或平台许可。
+Android 设备 API 级别使用已授权的启动 getter 缓存，留在 Android 私有文件；Linux 不出现 AndroidApiLevel 空实现。Android 与 Linux 用构建选择实现，不由上层传平台开关。`hostos.KernelVersion` 等上游信息工具按需复用；版本只提供线索，不能替代运行结果、厂商回移能力或平台许可。
 
 同名 API 不等于宣称完整模拟所有新内核功能。Statx 的 FD/字段范围、向量 I/O 的零 flags 范围见[回退范围](#回退范围)。membarrier 仅返回真实可用能力，平台原有信号同步仍由执行平台提供。
 
@@ -88,7 +88,7 @@ directfs 的根导入、属性刷新、路径重验证在后端存在时走 Host
 
 ## 其他宿主差异
 
-| 其他宿主差异 | 目标 |
+| 其他宿主差异 | 行为 |
 |---|---|
 | mmap_min_addr | SystemMMapMinAddr 的读取与 Android 不可读处理集中在 hostcompat；原 platform 类型/API 保留，Linux 原错误行为保留 |
 | CPU / auxv | 复用上游 cpuid/hostos，Android 的 Linux ABI 接入不等同于 syscall 版本回退；不为测试更改 guest CPU 数量 |

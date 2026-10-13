@@ -1,6 +1,6 @@
 # 文件后端存储 · DB
 
-[文件系统架构](../filesystem/architecture.md) · [所有权](overview.md) · [生命周期](lifecycle.md)
+[文件系统架构](../filesystem/architecture.md) · [所有权](overview.md) · [生命周期](overview.md#inode-生命周期)
 
 **同一个 rosetta.db；HostFS 的属性存储访问 DB。file_ownership 保存稀疏所有权，file_xattrs 保存已有 guest 属性，file_links 保存共享 l2s 计数；作用域与生命周期分开。**
 
@@ -12,7 +12,7 @@ flowchart TB
     DB --> Links["file_links<br/>App 共享承载对象，每对象一行"]
     Keys["共同键：host_dev / host_ino"] --- Owner
     Keys --- Attr
-    Root["共享 rootfs / 原 inode"] --- Links
+    Root["原宿主 inode"] --- Links
 ```
 
 ## file_ownership
@@ -36,7 +36,7 @@ flowchart TB
 
 联合主键为 host_dev/host_ino/name。保留现有 Get/Set/List/Remove、CREATE/REPLACE、size=0/ERANGE 和完整值长度能力，不改为宿主 user.*。
 
-**file_xattrs 不外键依赖所有权行。** 默认所有权的文件也可以有 xattr，不能为满足外键凭空插一行所有权。unlink 不据名字消失提前删除两表；确认新 inode 创建时统一重置同 ID 的旧记录，见[生命周期](lifecycle.md)。不新增通用 inode 主表。
+**file_xattrs 不外键依赖所有权行。** 默认所有权的文件也可以有 xattr，不能为满足外键凭空插一行所有权。unlink 不据名字消失提前删除两表；确认新 inode 创建时统一重置同 ID 的旧记录，见[生命周期](overview.md#inode-生命周期)。不新增通用 inode 主表。
 
 ## file_links
 
@@ -60,4 +60,4 @@ stat 可结合原始 nlink 与这行计数呈现 guest nlink。原生数据读�
 
 SQL、FD 身份与文件属性组合都在 HostFS 内。短事务不做文件 I/O 或 RPC，数据库错误不触发宿主 chown/xattr 的隐式 fallback。宿主挂载采用上游 shared 模式；元数据访问从共享 DB 读取，不把进程内 owner/xattr 副本当永久权威。普通读取/mmap 不查属性 DB；写入的必要权限清除读取共享状态，不为空值发起写事务，见[共享属性](concurrency.md)。
 
-三张表均无 container_id。容器删除不清除共享属性或承载文件；删除原 inode 的语义见[生命周期](lifecycle.md)。不增加 rootfs 删除通知或 l2s 清理服务。卸载重装空库，不迁移旧表或旧属性。
+三张表均无 container_id。容器删除不清除共享属性或承载文件；删除原 inode 的语义见[生命周期](overview.md#inode-生命周期)。不增加 rootfs 删除通知或 l2s 清理服务。卸载重装空库，不迁移旧表或旧属性。

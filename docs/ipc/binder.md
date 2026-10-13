@@ -55,7 +55,7 @@ ISentry.releaseGofer/releaseExecutor 是同步 void 管理方法，返回前完�
 
 executor 只获得执行引导 FD、原 systrap 和 native D-Bus，不接收 ISupervisor、ISentryHost 或注册 Binder。WorkerService 向管理端提供自身 IWorker，不等于向 executor 交付其他 Worker 的管理能力。
 
-gofer 一次 attachMounts 交付原 LISAFS 文件源；无数据库引导或元数据 RPC。Sentry 直接访问 DB。AIDL 只负责低频管理/引导；执行使用原 systrap，信号代发与映射交付使用 native D-Bus。缓存后台直接读写 App 共享文件，不经过 Binder 或 Go。没有内存后端选择接口或 probe AIDL。
+gofer 一次 attachMounts 交付原 LISAFS 文件源；无数据库引导或元数据 RPC。文件属性由两侧同源 HostFS 在实际文件操作层访问同一 DB。AIDL 只负责低频管理/引导；执行使用原 systrap，信号代发与映射交付使用 native D-Bus。缓存后台直接读写 App 共享文件，不经过 Binder 或 Go。没有内存后端选择接口或 probe AIDL。
 
 RunscEdge 的 gRPC 方向与全部消息见[CLI 接入](runsc-grpc.md)。Kotlin ↔ Go 的直接参数、批量 PB 和 JSON 例外见[原生参数边界](native-bindings.md)；PB 的数字 FD 只在同进程 FFI 交接，跨 Binder 使用 ParcelFileDescriptor。
 

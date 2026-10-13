@@ -14,7 +14,15 @@
 | 结果 | 与上一次冻结的通过集合逐项比较,零回退;历史下限为 229 项通过。`tests/upstream/compare.py` 按 `tests/upstream/reference/pass-sets.json` 自动检查 |
 | 绑定 | `freeze.json` 记录 APK、测试 APK、runsc、ELF 指纹、dexopt 状态与设备环境 |
 
-最近一次完整验收(API 36 模拟器,debug APK `8d85968764e2`,源码 `32434d8`):256 个目标通过 252 个,与上一冻结 252 项及历史 231/240/250 通过集合均零回退,零超时、零缺失或额外子项。剩余 4 项为 host_pty 的 Termios2 宿主权限拒绝、保持关闭的 io_uring/nftables,以及尚不支持的 48TiB MapFixed64；这些目标的失败子项集合与上一冻结结果相同。bind_external 的 8 个子项全部通过。
+当前冻结 debug APK `6ff643d34d0a7ab6398e9c9c117901c7e5a19dedc90ee165ea35d5257442552a`：API36、4 KiB，**252/256 通过，零超时，14044 个子项覆盖一致**。上一冻结 252 项及历史 231/240/250 集合均零回退，失败子项集合也相同。bind_external 的 8 项全部通过。
+
+| 保留失败 | 完整覆盖 / 失败 | 原因 |
+|---|---:|---|
+| host_pty_test | 3 / 1 | Termios2 的真实宿主权限拒绝 |
+| iouring_test | 26 / 26 | 实验功能保持关闭 |
+| socket_netlink_netfilter_test | 251 / 251 | nftables 保持关闭，包含参数化子项 |
+| mmap_test | 118 / 1 | 48 TiB MapFixed64 超出当前窗口 |
+
 
 先复验失败目标,再跑完整 baseline。不能用加大超时、减少子项、跳过检查或另一轮的单跑成绩掩盖失败。运行方法与陷阱见 [上游测试接入](upstream-tests.md) 和 `tests/upstream/README.md`。
 
@@ -37,10 +45,27 @@
 | 映射 FD | 同数字 RO→RW、同 inode 不同权限、DBT 别名、失败的 mmap、`MAP_FIXED` 与部分 unmap、闲置淘汰后重新交付 |
 | DBT / systrap | 完整 GPR/Q/NZCV/FPCR/TLS 与故障 PC;ART/Go/信号共存;独占语义、W^X、I-cache、自修改代码、迁移、中断与回收;共享 ABI 与映射顺序保持上游 |
 | 宿主兼容 | statx/membarrier/零 flags I/O 回退在 API 26 与 36 的实际路径;TTY 保留真实错误 |
-| 宿主文件系统 | [统一验收范围](../storage/filesystem/implementation.md#验证)：directfs/同源后端与原默认路径；稀疏所有权、真实 chmod、PRoot DAC、宿主 ACL 联动与 guest ACL 收窄；现有 xattr/capability；l2s 固定 256 桶、目录 flock、多进程共享读者/退出释放、首次转换竞争、跨挂载同 inode 与原 FD/mmap；真实宿主 bind 定点验证；普通数据 I/O 无新增 SQL，记录 RPC/SQL/FD 与真机性能 |
+| 宿主文件系统 | [完整文件后端验收](#宿主文件系统验收)：directfs/保留后端、共享属性、真实权限、固定桶与 inode/FD 生命周期 |
 | 资源 | APK assets API 与同源 embed 分别验证;assets 原树只读挂在 `/sys/kernel/x64loader`,没有宿主副本 |
 
 独立的原生测试不能代替真实的 AMS/OCI 链路。
+
+## 宿主文件系统验收
+
+| 领域 | 必须覆盖 |
+|---|---|
+| 桶与 FD | 编号 001～256、独立进程哈希一致、同桶碰撞与同桶去重；同实例最多 256 目录 FD，按需打开、Close 释放 |
+| 内核/本地锁 | API26/API36 目录指定 flags；真实多进程 SH/EX、第一读者退出仍持锁、最后读者及 SIGKILL 释放；同一 FD 本地读者不提前解锁 |
+| 加锁顺序 | 多父目录、多 inode、编号逆序的调用均按排序取得；发现新身份不持锁补拿，变化时释放重查 |
+| 首次转换 | 与普通 unlink/rename、另一次 link、临时权限调整竞争；不存在计数行也协调 |
+| 共享身份 | 不同容器、不同挂载路径、hardlink/bind/固定 FD 指向同 inode 时同桶同对象；没有根归属 |
+| 原语义 | 原生/模拟链接混用、rename 覆盖与 exchange、最后模拟名字删除、原 FD/mmap 及真实硬链接继续生存 |
+| 局部失败 | 创建/移动/计数失败、权限恢复失败、DB busy、收尾失败；只撤回本次步骤，不误删其他对象 |
+| 新建与属性 | 新 inode 交付前完成稀疏所有权和旧 ID 清理；确认新建才重置，既有/已删除 FD 导入不重置 |
+| 原功能 | 原 FD 所有权、readonly、真实宿主错误、私有目录保护、所有权/xattr/capability、普通数据路径 |
+| 性能 | 真机记录名字吞吐、锁等待、初始化时间、FD 数及采样条件；256 是指定固定值，不预先宣称最优 |
+
+普通数据 read/write/mmap 不新增桶锁或元数据查询，既有必要的 capability 清除保留。还要覆盖真实宿主 bind 与 App 域夹具。
 
 ## 性能
 

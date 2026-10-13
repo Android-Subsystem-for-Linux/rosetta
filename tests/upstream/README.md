@@ -15,7 +15,9 @@ RUNSC_DEVICE=<设备> JOBS=2 TEST_TIMEOUT=600 tests/upstream/runner.sh
 tests/upstream/compare.py <结果目录>/summary.json
 ```
 
-`compare.py` 按 `reference/pass-sets.json` 中的历史通过集合(原 231 项、冻结 240 项、上一轮 250 项)逐项检查回退和未运行的目标,并检查至少 229 项通过;不满足时以非零退出。设备 `/data` 剩余空间低于约 500 MB 时,系统会回收应用缓存目录,跑之前先用 `adb shell df -h /data` 确认。
+`compare.py` 按 `reference/pass-sets.json` 中的历史通过集合(原 231 项、冻结 240 项、250 项；另对照上一冻结 252 项完整结果)逐项检查回退和未运行的目标,并检查至少 229 项通过;不满足时以非零退出。设备 `/data` 剩余空间低于约 500 MB 时,系统会回收应用缓存目录,跑之前先用 `adb shell df -h /data` 确认。
+
+真机依照授权使用应用自身 UID 清数据，再 `adb install -r` 覆盖安装，不卸载；同样从空数据开始。运行容器或 baseline 时禁止安装。
 
 `adb install` 安装的调试包处于 `run-from-apk` 状态,每个 Worker 进程出生时都要现场处理 dex;安装后执行一次 `cmd package compile`(调试包会落到 `verify`),与正式安装后的状态一致,真机上可把单个容器的启动从约 4.7 秒降到约 3.1 秒。`freeze.json` 记录实际的 `dexopt` 状态。已有固定 ELF 时无需再次 `fetch_build.sh`。`TARGETS='mount_test cgroup_test'` 选择目标；`GTEST_FILTER` 仅用于定点诊断，结果记录过滤条件，不能冒充完整目标。`TEST_RESULT_DIR` 指向新的结果目录；缺省使用 `tests/build/upstream/arm64/runs/<时间>`，已冻结目录不能覆盖。
 
@@ -35,7 +37,7 @@ flowchart LR
 
 原 arm64 ELF 明确没有链接测试项时仍运行原入口，以 `empty_compiled_target` 单列原退出结果，不宣称 x86 能力。原程序在最后一个测试 body 主动成功退出的路径以启动记录和原退出码核对；其他子项必须有结束记录，断言失败不能覆盖为成功。stdout/stderr 分开保存。
 
-`freeze.json` 绑定实际安装 APK/测试 APK、runsc、ELF 指纹及设备环境；`bundles/` 保存实际 OCI，`logs/<target>/` 保存枚举、逐次执行和覆盖集合，`results/` 保留逐目标 PASS/FAIL。成绩只属于这份安装产物，不用预期失败清单抵消失败。完整 256 项与历史 231、冻结 240、上一轮 250 通过集合逐项比较，至少 229 项通过且零回退。
+`freeze.json` 绑定实际安装 APK/测试 APK、runsc、ELF 指纹及设备环境；`bundles/` 保存实际 OCI，`logs/<target>/` 保存枚举、逐次执行和覆盖集合，`results/` 保留逐目标 PASS/FAIL。成绩只属于这份安装产物，不用预期失败清单抵消失败。完整 256 项与历史 231、240、250 及上一冻结 252 通过集合逐项比较，至少 229 项通过且零回退。
 
 隔离、夹具和验收细节见[测试接入](../../docs/development/upstream-tests.md)、[内核装配](../../docs/runtime/kernel-capabilities.md)和[统一验收](../../docs/development/validation.md)。运行资源仍经 assets API/内存 guest tmpfs 提供；测试 rootfs 的原 Linux 测试件不改变产品资源来源。部署卸载重装，不迁移旧 DB。
 

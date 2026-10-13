@@ -1,10 +1,10 @@
 # 共享数据库与 Worker 记录
 
-[文档目录](../README.md) · [文件系统目标方案](filesystem/architecture.md)
+[文档目录](../README.md) · [宿主文件系统](filesystem/architecture.md)
 
-**同一个 rosetta.db；Supervisor 用 Room / sqlite-framework，文件系统目标由 HostFS 属性存储使用独立 Go 连接（directfs 在 Sentry，保留路径在 Gofer）。卸载重装、空库创建，无迁移或旧表适配。**
+**同一个 rosetta.db；Supervisor 用 Room / sqlite-framework，HostFS 属性存储使用独立 Go 连接（directfs 在 Sentry，保留路径在 Gofer）。卸载重装、空库创建，无迁移或旧表适配。**
 
-文件系统表与后端部分为待实施目标，具体取舍见[统一方案](filesystem/architecture.md)；管理表及 Worker 生命周期不因此重构。
+文件属性由实际执行文件操作的 HostFS 访问；管理表与 Worker 生命周期独立。
 
 ```mermaid
 flowchart TB

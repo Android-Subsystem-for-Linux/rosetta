@@ -1,6 +1,6 @@
 # 文件后端与 gVisor 接缝
 
-[目标架构](architecture.md) · [实施与清理](implementation.md)
+[架构](architecture.md) · [验收](../../development/validation.md#宿主文件系统验收)
 
 **HostFS 接管文件操作的数据来源；Sentry 保留 guest 内核算法。接缝按操作分组，不把 SQL 分支散落到 stat、chmod 和权限检查内部。**
 
@@ -45,7 +45,7 @@ Root 接收 Gofer 已验证挂载源后捐赠的原 FD，按固定 inode 导入�
 
 原 directfs 的 inode 类型及方法是包内实现，直接调用 openat/statx/fchown/getdents 等。Gofer 的公开 `ConnectionImpl` 只能替换 RPC 服务端，拦不到这些本地调用。仅把 DB 搬进 Gofer，会让 directfs 绕过虚拟属性和 l2s。
 
-因此在 `pkg/sentry/fsimpl/gofer` 增加可选的文件后端接缝，路由上述操作；具体 HostFS 代码在 core。未提供后端时执行原 directfs/LISAFS 逻辑，不改变上游默认语义。后端错误直接返回，不能改走未经适配的原生路径。
+`pkg/sentry/fsimpl/gofer` 提供可选的文件后端接缝，路由上述操作；具体 HostFS 代码在 core。未提供后端时执行原 directfs/LISAFS 逻辑，不改变上游默认语义。后端错误直接返回，不能改走未经适配的原生路径。
 
 已接入 HostFile 的根导入、属性刷新和路径重验证由树外 HostFS 处理宿主版本兼容，无后端分支保留上游 unix.Statx。产品 Gofer 不执行原 fsgofer 文件操作，`runsc/fsgofer/lisafs.go` 保持上游。未接入后端的大小刷新、恢复及 stdio/PTY、向量 I/O、内存屏障仍使用[独立宿主兼容](../../gvisor/hostcompat.md)，不扩展 HostFile 接口。
 
@@ -60,13 +60,7 @@ Root 接收 Gofer 已验证挂载源后捐赠的原 FD，按固定 inode 导入�
 | get/set/list/removeXattr | DB 作为本地文件属性后端，不由 VFS 再做另一层覆盖；不扩展 LISAFS 值字段 |
 | bindAt / connect 与 Gofer 后端 | 保留原 socket RPC/FD 生命周期，真实宿主凭据与普通 guest owner 分开 |
 
-这些接缝的目标是完整拦住文件操作，不是逐个扩大 VFS 的元数据模型。无需适配的 statfs、锁和数据 FD 行为仍复用原实现；热数据读写不引入通用代理层。
-
-| 树内保留 | 树内撤掉 |
-|---|---|
-| 原 VFS 权限、sticky/SGID、inode 缓存及 FD 生命周期 | 完整 GuestMetadata 权限快照与 DB 变更代理 |
-| 文件操作到可选后端的接缝 | 虚拟 mode、ACL、持久 ctime/revision 的覆盖逻辑 |
-| guest xattr namespace 授权及必要 capability 清除接入 | 只更新 DB 的 chmod、固定 0600/0700 创建替代 |
+这些接缝完整路由文件操作，不是逐个扩大 VFS 的元数据模型。无需适配的 statfs、锁和数据 FD 行为仍复用原实现；热数据读写不引入通用代理层。
 
 trusted.* 与 security.capability 的 guest 授权及清除规则仍须覆盖；移动存储层不意味着这些语义自动由普通宿主 FD 完成。写入的必要权限清除读取共享 capability 状态，不用进程内空值跳过；不存在时不发起 SQLite 写事务，不加载其他 xattr。普通读取与映射的数据路径不进入属性存储。
 
@@ -77,7 +71,7 @@ guest xattr 的本地后端也处理 symlink/socket 的 inode 属性，不因原
 - primary 路径为 directfs；挂载 FD、socket 等保留的上游 RPC 由 Gofer 的同源 HostFS 实现。
 - 元数据调用点全部走后端，不能一部分读原 stat、一部分读 DB 后再由 VFS 覆盖。
 - 目录变更与临时 DAC 适配共用[固定 256 桶](../hardlinks/locking.md)；父目录及对象均按真实 dev/ino 选桶，跨进程使用桶目录 flock，多个桶排序、去重后取得。
-- 只在实际执行操作的后端持锁。选定 RPC 后由服务端加锁，不在客户端持同一根锁等待 RPC，避免两端互锁。
+- 只在实际执行操作的后端持锁。选定 RPC 后由服务端加锁，不在客户端持同一桶锁等待 RPC，避免两端互锁。
 - DB 事务保持短小，不包文件 I/O、RPC 或等待；计数与必要属性使用同一存储实现，但不存在跨 DB/文件系统原子提交的承诺。
 - 宿主挂载采用上游 InteropModeShared（cache=remote_revalidating）；文件属性读取从共享 DB 取得，不把进程内副本当永久权威。不增加持久 revision、数据库通知或轮询。具体一致性约束见[共享属性](../metadata/concurrency.md)。
 

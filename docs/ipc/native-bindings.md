@@ -105,7 +105,7 @@ sequenceDiagram
 
 这里 envelope 指 LocalMountDelivery 这个进程内传输消息，不是新增 RPC。只有最外层 LocalMountDelivery 在 gomobile 边界编码为 bytes；metadata 直接使用 MountBatchMetadata 子消息，没有单独的内层编解码或镜像 DTO。挂载批次两侧各一次 FFI，调用数不随挂载数量增长。
 
-**IGofer 的目标签名为 `attachMounts(in byte[] request) → MountDelivery`。** MountDelivery 承载 `metadata: MountBatchMetadata` 和 `descriptors: Array<ParcelFileDescriptor>`；原 PB 类型实现 java.io.Serializable，由 Parcelize 原生支持。workers 以 api 暴露现有 proto 依赖，使调用方可读取公开字段类型。Binder 真实传递 FD，不传 LocalMountDelivery 或原进程 FD 数字。
+**IGofer 的签名为 `attachMounts(in byte[] request) → MountDelivery`。** MountDelivery 承载 `metadata: MountBatchMetadata` 和 `descriptors: Array<ParcelFileDescriptor>`；原 PB 类型实现 java.io.Serializable，由 Parcelize 原生支持。workers 以 api 暴露现有 proto 依赖，使调用方可读取公开字段类型。Binder 真实传递 FD，不传 LocalMountDelivery 或原进程 FD 数字。
 
 保留 1…256 个源的限制、原序交付与失败回收。源数、metadata 数和 FD 数必须一致，FD 非负且不重复；FD 0 合法，缺项通过数量检查识别。Go/JVM 生成器将完整 FD 列表写在 metadata 之前；子消息解析失败时，双方从已解出的 FD 列表执行现有回收。adopt/detach 失败同样回收已接管的全部 FD，重复 FD 只关闭一次。成功后所有权交给原挂载调用者；Binder 返回值仍在完成 parcel 写入后关闭发送端 PFD。LISAFS wire 不变。
 

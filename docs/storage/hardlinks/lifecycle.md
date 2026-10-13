@@ -1,6 +1,6 @@
 # l2s 生命周期
 
-[架构](architecture.md) · [桶与并发](locking.md) · [共享属性](../metadata/lifecycle.md) · [实施与验证](../filesystem/implementation.md)
+[架构](architecture.md) · [桶与并发](locking.md) · [共享属性](../metadata/overview.md#inode-生命周期) · [验收](../../development/validation.md#宿主文件系统验收)
 
 **承载名字固定，计数属于原 inode。正常操作由 HostFS 的桶锁协调；没有逐路径账本、操作日志或崩溃恢复系统。**
 
@@ -59,4 +59,4 @@ flowchart LR
 
 不新增扫描、日志、启动清理或恢复服务。不处理旧根目录或旧表迁移。新架构从空数据部署。
 
-验证须覆盖真正多进程、同桶碰撞、多个父目录、首次转换竞争、真实/模拟混用、覆盖与 exchange、最后名字删除、FD/mmap 生存和失败后不误删；完整清单见[实施与验证](../filesystem/implementation.md)。
+验证须覆盖真正多进程、同桶碰撞、多个父目录、首次转换竞争、真实/模拟混用、覆盖与 exchange、最后名字删除、FD/mmap 生存和失败后不误删；完整清单见[验收](../../development/validation.md#宿主文件系统验收)。

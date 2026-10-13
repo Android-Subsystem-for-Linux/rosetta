@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart TB
-    subgraph W["executor Worker · 同一地址空间 / UID / FD表"]
+    subgraph W["executor Worker"]
         ART["ART / Binder"]
         Helper["D-Bus / cache / a64-syscall"]
         Guest["guest翻译代码"] --> Exec["a64-exec-*"]
@@ -20,7 +20,7 @@ ART与辅助线程不安装新增过滤；缓存后台以普通应用 UID 直接
 
 guest SVC仍由DBT交给gVisor，guest exec/fork/文件/网络功能不使用执行线程的同名宿主调用。不增加逐访存指针校验、代理线程、内核通知或新的syscall虚拟化协议。
 
-## 初始策略：少量危险调用拒绝，其余保留
+## 当前策略：少量危险调用拒绝，其余保留
 
 ```mermaid
 flowchart LR
@@ -32,7 +32,7 @@ flowchart LR
 
 不从穷举libc/Rust调用的严格允许表起步；新增过滤采用短小拒绝表，系统自带过滤仍可拒绝ALLOW结果。对每个新增检查先说明实际收益和成本，不为纸面隔离扩大规则。
 
-| 初始拒绝 | 理由 |
+| 拒绝调用 | 理由 |
 |---|---|
 | execve / execveat | executor不执行宿主程序；guest exec由Sentry实现 |
 | clone / clone3（相应ABI的fork/vfork） | 执行线程不创建宿主进程或辅助线程；线程由未加新过滤的管理线程创建 |
@@ -40,7 +40,7 @@ flowchart LR
 | process_vm_readv的其他目标PID | 只保留现有同PID源码复制失败后的EFAULT/短读回退 |
 | kill/tkill；tgkill的其他目标进程 | 保留原tgkill本进程线程中断；不主动控制其他宿主进程 |
 
-内存/W^X、memfd/已交付FD、信号、futex、时钟、随机数和原生日志按原运行路径工作，不额外按地址/FD/路径细分。初始策略不全面禁止open/ioctl/socket/mount等调用；这些能力仍受Android原策略约束，不能将其宣传为完整宿主沙箱。同PID process_vm_readv也能触及ART内存，不构成guest地址范围隔离。
+内存/W^X、memfd/已交付FD、信号、futex、时钟、随机数和原生日志按原运行路径工作，不额外按地址/FD/路径细分。当前策略不全面禁止open/ioctl/socket/mount等调用；这些能力仍受Android原策略约束，不能将其宣传为完整宿主沙箱。同PID process_vm_readv也能触及ART内存，不构成guest地址范围隔离。
 
 架构检查拒绝不匹配ABI，拒绝动作使用EPERM，不用USER_NOTIF/TRACE/LOG/SIGSYS模拟。不改变gVisor的guest syscall结果。必要调用被拒绝时按功能/性能优先修规则，不保留无用安全障碍。
 
@@ -53,8 +53,8 @@ sequenceDiagram
     participant S as sentry
     M->>E: 创建原生线程
     E->>E: TLS / 优先级 / altstack / 信号登记
-    E->>E: 选定策略需要时，NO_NEW_PRIVS + SECCOMP
-    E-->>M: 策略安装成功或明确未启用，再返回可启动TID
+    E->>E: NO_NEW_PRIVS + SECCOMP
+    E-->>M: 策略安装成功，再返回可启动TID
     M-->>S: createThread原结果
     S->>M: 原共享栈/Msg初始化，再startThread
     M->>E: 打开原执行闸
@@ -68,21 +68,8 @@ libc已有prctl、sock_filter、sock_fprog、seccomp_data和主要seccomp常量�
 
 安装使用SPEC_ALLOW，避免额外触发推测存储绕过缓解及其性能成本；不改变系统已有缓解。旧内核返回EINVAL/ENOSYS时，用prctl安装同一BPF，不跳过过滤。对该额外缓解的取舍遵循性能优先边界。
 
-## 性能决定最终过滤强度
+## 性能边界
 
-```mermaid
-flowchart LR
-    A["同产物on/off定点A/B"] --> R{"有可重复性能回退？"}
-    R -->|否| Keep["保留轻量过滤"]
-    R -->|是| Cut["缩短BPF / 删除参数检查 / 减少规则"]
-    Cut --> Test["复测实际负载"]
-    Test --> Conflict{"仍与性能目标冲突？"}
-    Conflict -->|是| Drop["进一步减弱或取消新增过滤"]
-    Conflict -->|否| Keep
-    Drop --> Report["明确记录最终策略与安全下降"]
-    Keep --> Report
-```
+当前产品启用上述轻量过滤，只装在 `a64-exec-*`，复用不叠加。安装失败返回真实错误，不能静默变成关闭过滤。探针可以单独做 on/off 对照，生产策略不是运行时故障回退。
 
-不承诺seccomp零成本；核对热计算、futex/迁移、冷译、代码发布、源码故障和最慢case，不能只测零syscall循环。性能冲突时安全规则退让，允许最终产物减弱或不启用新增过滤；不把“必须开启完整过滤”设为验收门槛。
-
-选择是有证据的实现决策，不是运行时故障后静默绕过。构建/验收产物明确实际策略，用户可review过滤内容、耗时与放弃的保护；无需为了性能裁剪反复发起同一授权确认。性能优先也不允许伪造guest结果、降低DBT正确性或掩盖baseline回退。
+性能冲突时可依据实测减弱或取消新增过滤，并明确报告安全下降。验证覆盖热计算、futex/迁移、冷翻译、源码故障和最慢 case；零 syscall 循环不能证明过滤零成本。安全让步不允许改变 guest 结果或掩盖 baseline 回归。

@@ -30,7 +30,7 @@ Factory 的泛型参数保持类型安全；SPI 注解的类字面量本身会�
 | WorkerEnvironment | 当前Worker的Context、固定出生信息、父协程作用域、自终止动作 |
 | WorkerService / WorkerManager | 公共出生、绑定、认养与回收，按Factory创建一个固定Role |
 
-目标契约：
+接口：
 
 ```kotlin
 interface RoleFactory<Arguments : Parcelable, Endpoint : IInterface> {
@@ -66,7 +66,7 @@ Role不再承担无参提供者/工厂职责，不保留Role.Runtime层。运行
 
 | 角色 | 出生参数 | 资源引导 |
 |---|---|---|
-| sentry | containerId、specJson | ISentryHost，Go Kernel；文件系统目标由 Context 提供目录给 HostFS |
+| sentry | containerId、specJson | ISentryHost，Go Kernel；文件系统由 Context 提供目录给 HostFS |
 | gofer | 固定所属sentry | attachMounts交付原LISAFS源；Context 提供文件后端目录 |
 | executor | 所属sentry、nativeThreads | 原ExecutorBootstrap与共享/control FD |
 | 后续gpu | 由自己的Arguments定义 | 专属AIDL/资源，存储按业务需要 |

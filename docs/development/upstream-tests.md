@@ -37,7 +37,7 @@ stdout/stderr 分开保存，防止混流打断 GTest 标记。固定 arm64 ELF 
 
 | 目标 | 必须完成的前提 / 验收 |
 |---|---|
-| host_pty_test | 创建真实 PTY，副端经原 stdin FD 路径导入 guest；TEST_HOST_PTY_FD=0；完整运行 2 项，验证终端属性、控制终端、窗口尺寸和 SIGWINCH；真实 ioctl 拒绝单列 |
+| host_pty_test | 创建真实 PTY，副端经原 stdin FD 路径导入 guest；TEST_HOST_PTY_FD=0；完整运行 3 项，验证终端属性、控制终端、窗口尺寸和 SIGWINCH；真实 ioctl 拒绝单列 |
 | connect_external_test | stream/seqpacket echo 与 bound-but-not-listening socket、dgram null receiver；目录挂载和单 socket 挂载、TEST_UDS_TREE / TEST_UDS_ATTACH_TREE；覆盖全部 10 项 |
 | bind_external_test | host connector 等待 guest 创建普通/epoll socket，保持 echo 客户端；TEST_CONNECTOR_TREE、host-uds=create；两组 4 项及其余 hardlink 子项全部运行；hardlink 保留真实权限/文件系统错误 |
 | pipe_external_test | 原字节序列的 host FIFO writer/reader；目录与单 FIFO 挂载、TEST_FIFO_TREE / TEST_FIFO_ATTACH_TREE、host-fifo=open；完整覆盖双向 4 项 |
@@ -72,6 +72,6 @@ flowchart LR
 | `tests/upstream/runner.sh`、`case_config.py` | 布置 rootfs、枚举子项、隔离与分片、600 秒批次预算、结果汇总与 `freeze.json` |
 | `tests/upstream/fetch_build.sh` | 用 Bazel 构建固定 release 的测试件 |
 | `app/src/androidTest/.../UpstreamHostFixtureTest.kt` | App 域里的外部夹具(PTY、UDS、connector、FIFO) |
-| [内核装配](../runtime/kernel-capabilities.md#实施边界) | root mount、虚拟 cgroup/NIC 与 connect 的扩展接缝 |
+| [内核装配](../runtime/kernel-capabilities.md) | root mount、虚拟 cgroup/NIC 与 connect 的扩展接缝 |
 
 48 TiB `MAP_FIXED` 不支持、实验 io_uring/nftables 关闭、TTY 不降级,这些目标保留真实失败。

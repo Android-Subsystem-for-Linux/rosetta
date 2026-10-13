@@ -1,11 +1,10 @@
 # Rosetta
 
-在普通 Android 应用里运行 arm64 Linux 容器。不需要 root,不需要虚拟化,也不修改系统。
+在普通 Android 应用里运行 arm64 Linux 容器，不需要宿主 root、硬件虚拟化或系统修改。
 
-- **Linux 内核语义**来自 [gVisor](https://gvisor.dev) 的 Sentry,以 Go 编译进应用。
-- **guest 指令**由纯 Rust 的动态二进制翻译器 a64shim 执行。宿主与 guest 都是 arm64,绝大多数指令原样发射,只虚拟化地址、TPIDR_EL0 和 syscall。
-- **进程**全部是 Android AMS 管理的普通 Service:Supervisor 是唯一的前台服务,sentry、gofer、executor 各自运行在独立的 Worker 进程里。
-- **与上游的关系**:Sentry 使用上游 systrap 协议;a64shim 在 executor 进程里复刻上游 stub 的执行环境,差异部分走 D-Bus。gVisor 分支只保留 7 个按主题拆分的补丁。
+- Linux 内核语义来自 gVisor Sentry。
+- guest 指令由纯 Rust DBT（a64shim）执行；多数 arm64 指令直接发射，地址、TLS 和 syscall 按 guest 语义虚拟化。
+- Supervisor 以纯 Kotlin 管理普通 Worker；sentry、gofer、executor 各占一个固定角色进程。
 
 ```mermaid
 flowchart LR
@@ -15,11 +14,11 @@ flowchart LR
     S <-->|"systrap + D-Bus"| E["executor ×N<br/>Rust DBT"]
 ```
 
-## 现状
+## 当前验收
 
-- 上游 gVisor syscall 测试(release-20261005.0,256 个目标)在 API 36 模拟器上通过 250–251 个;剩余失败来自宿主权限或环境限制。
-- 真机上计算与规整访存的热代码与原生持平;调用/返回与间接跳转约 2.7–3×;一次 getpid 往返约 2.8 µs。数字与差距见 [DBT 性能](docs/dbt/performance.md)。
-- 只支持 arm64 guest、4 KiB 页设备,minSdk 26。
+- 冻结 debug APK `6ff643d34d0a`：API36、4 KiB、原版 256 目标通过 252 个，零新增回归、零超时；[验收与限制](docs/development/validation.md)。
+- Redmi 真机：调用树 1.62×、调用链 1.16×、持续普通递归 1.25×；混合递归仍为 2.18×，冷遍历和分配密集项仍有回退。[性能与成本](docs/dbt/performance.md)。
+- compileSdk / targetSdk 37，minSdk 26；当前验收 arm64 guest、4 KiB 页。
 
 ## 快速开始
 
@@ -34,32 +33,12 @@ adb push tests/build/runsc /data/local/tmp/
 adb shell /data/local/tmp/runsc -network none run --bundle <OCI bundle 目录> <容器名>
 ```
 
-OCI bundle 的 rootfs 要放在应用私有目录里(`/data/user/0/com.github.rosetta.app/files/...`),`tests/bench/a64bench/run_device.py` 是一个完整的布置与运行示例。环境要求与构建链见 [构建](docs/development/building.md)。
+rootfs 放在 App 可访问的目录，例如 `/data/user/0/com.github.rosetta.app/files/...`。[a64bench](tests/bench/a64bench/run_device.py) 提供布置与运行示例。正在运行容器或 baseline 时不要安装 APK。
 
 ## 文档
 
-- [文档目录](docs/README.md)
-- [总体架构](docs/architecture/overview.md)
-- [DBT 执行模型](docs/dbt/execution.md)
-- [gVisor 分支](docs/gvisor/fork.md) · [systrap 副本](docs/gvisor/systrap.md)
-- [参与开发](docs/development/contributing.md) · [验收](docs/development/validation.md)
-
-## 仓库结构
-
-| 目录 | 内容 |
-|---|---|
-| `app/` | Compose 控制台与测试夹具 |
-| `workers/` | Supervisor、WorkerService 与角色的 Kotlin 部分 |
-| `core/` | Go:gVisor 接入、sentry/gofer、systrap 副本、runsc CLI |
-| `a64shim/` | Rust:DBT 与 systrap stub 复刻 |
-| `proto/` | Protobuf schema |
-| `annotations/`、`ksp/` | Worker 组件生成 |
-| `third_party/` | gVisor 分支、Corrosion |
-| `tests/` | 上游 syscall 测试接入、a64bench |
+[文档目录](docs/README.md) 按架构、Worker、DBT、IPC、存储和开发分类。建议从[总体架构](docs/architecture/overview.md)开始；模块职责见[模块与 KSP](docs/architecture/modules.md)，环境与命令见[构建](docs/development/building.md)。
 
 ## 许可证
 
-本仓库以 [GPL-3.0](LICENSE) 发布。
-
-- `third_party/gvisor` 与 `third_party/corrosion` 保留各自的许可证(gVisor 为 Apache-2.0,Corrosion 为 MIT)。
-- `core/pkg/sentry/platform/systrap` 是 gVisor systrap 的副本,文件保留原 Apache-2.0 版权头。Apache-2.0 代码可以并入 GPL-3.0 作品,反之不行。
+本仓库以 [GPL-3.0](LICENSE) 发布。gVisor 与 systrap 副本保留 Apache-2.0 版权头，Corrosion 保留 MIT 许可证；第三方源码不手工格式化或改写。

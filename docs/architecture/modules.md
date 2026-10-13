@@ -2,7 +2,7 @@
 
 [文档目录](../README.md)
 
-所有 Android 模块使用 compileSdk 37，两个应用入口使用 targetSdk 37，minSdk 保持 26。三者由 gradle.properties 的 androidCompileSdk、androidTargetSdk、androidMinSdk 统一声明，通过 providers.gradleProperty 读取；版本目录仅维护依赖与插件版本，AndroidX core/core-ktx 共用 1.19.1。
+所有 Android 模块使用 compileSdk 37，两个应用入口使用 targetSdk 37，minSdk 保持 26。三者由 gradle.properties 的 androidCompileSdk、androidTargetSdk、androidMinSdk 统一声明，通过 providers.gradleProperty 读取；版本目录仅维护依赖与插件版本。
 
 ```mermaid
 flowchart TB
@@ -22,7 +22,7 @@ flowchart TB
 | Android模块 / namespace / package | workers / com.github.rosetta.workers |
 | 共同进程层 | WorkerService、WorkerManager、WorkerId、WorkerLaunch、WorkerConnection、WorkerRef、WorkerInfo |
 | 角色层 | RoleFactory接口 / RoleFactoryRegistry / 真实Role；Factory/Arguments/Binder在角色同名类内，AutoService生成SPI |
-| 记录层 | Supervisor WorkerStore/WorkerDao公共出生快照 + 容器关系DAO；Role不依赖RosettaDatabase |
+| 记录层 | Supervisor WorkerStore/WorkerDao公共出生快照 + 容器关系DAO；Role不被框架强制依赖RosettaDatabase |
 | Go角色实现 | core/pkg/roles/{sentry,gofer}，对象仍为Sentry/Gofer |
 | Go宿主接缝 | core/pkg/hosted/{host,proxy,control}；仅宿主/地址空间代理，不识别组件槽 |
 | 静态资源 | core/assets 的 Resources/ResourceManager；Sentry Runtime 负责 guest 只读装载 |

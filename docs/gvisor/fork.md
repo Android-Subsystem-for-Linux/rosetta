@@ -25,9 +25,9 @@
 | `mm: only advertise [vsyscall] in maps and smaps on amd64` | arm64 不输出 `[vsyscall]` | 与 Linux 行为对齐 |
 | `loader: add a kernel-scoped binary format handler` | Kernel 级的二进制格式处理器接缝 | 具体的 binfmt 实现在树外 |
 | `procfs: add the /proc/sys/fs/binfmt_misc mountpoint` | 挂载点 | 同上 |
-| `gofer: add an optional host filesystem backend`（目标主题） | directfs 文件操作的可选后端接缝、必要 guest 属性策略；缺席时原逻辑 | DB/l2s/DAC 具体实现在树外，见[文件后端](../storage/filesystem/backend.md) |
+| `gofer: add an optional host filesystem backend` | directfs 文件操作的可选后端接缝、必要 guest 属性策略；缺席时原逻辑 | DB/l2s/DAC 具体实现在树外，见[文件后端](../storage/filesystem/backend.md) |
 
-文件系统补丁按[统一清理清单](../storage/filesystem/implementation.md#gvisor-commit-主题)维护为一个主题；撤销/收窄旧变更时重做原提交，不追加 revert 或反向补丁。其余六个主题保持独立，不因文件系统重构改写。
+文件系统扩展集中在可选后端主题，具体实现留在[树外 HostFS](../storage/filesystem/backend.md)。撤销或收窄已有变更时重做原主题提交，不追加反向补丁；其余主题保持独立。
 
 LISAFS 的消息、布局、编解码与协商保持上游不变。systrap 平台不在这个分支里修改,它的副本在主仓 `core/`,见 [systrap 副本](systrap.md)。
 
