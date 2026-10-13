@@ -2,13 +2,13 @@
 
 [架构](architecture.md) · [桶与并发](locking.md) · [共享属性](../metadata/lifecycle.md) · [实施与验证](../filesystem/implementation.md)
 
-**承载名字固定，计数属于原 inode。正常操作由 HostFS 的桶锁协调；没有逐路径账本、操作日志或崩溃恢复系统。**
+**承载名字固定，计数属于原 inode。操作由 FileBackend 的桶锁和名称屏障协调;未完成步骤由[恢复协议](../filesystem/recovery.md)修复,没有永久逐路径账本。**
 
 ## 首次转换
 
 ```mermaid
 sequenceDiagram
-    participant H as HostFS
+    participant H as FileBackend
     participant L as 对象与父目录桶
     participant F as 宿主文件系统
     participant D as 共享 DB
@@ -16,9 +16,10 @@ sequenceDiagram
     H->>H: 复核原 FD、源名字和目标名字
     H->>F: 尝试原生 linkat
     Note over H,F: 只有既有允许范围的拒绝才进入模拟
+    H->>D: 提交操作意图
     H->>F: 移动原 inode 到桶/object_id
     H->>F: 原名字、目标名字各建直接软链接
-    H->>D: 短事务插入 file_links，计数 2
+    H->>D: 同一事务插入 file_links 计数 2 并删除操作记录
     H->>L: 完成权限恢复，释放锁
 ```
 
@@ -51,12 +52,10 @@ flowchart LR
 
 ## 普通失败与异常退出
 
-- 创建别名后计数失败：只删除本次创建且身份仍匹配的别名。
-- 首次转换中途失败：在已有桶锁内逆序撤回本次名字，使用不覆盖目标的移动还原原 inode；不能误删其他对象。
-- unlink/rename 后的计数或承载目录项操作失败：对可逆步骤就地补偿，必要时还原计数和名字；收尾再次失败则报告全部真实错误。
-- 绕过 HostFS 直接删除宿主名字或 rootfs 树，不会自动更新模拟计数，可能留下承载对象；不增加 App 删除通知或清理服务。
-- SQL 提交与文件系统操作不是一个原子事务。SIGKILL 可留下不完整状态；进程退出由内核释放 flock，但不保证修复已经完成的文件操作。
+业务表提交前中断时恢复原名字;提交后完成剩余承载对象回收。计数与提交决定在同一短事务中更新。普通补偿失败保留记录,下一实例或访问先恢复再返回;恢复再次被杀可以重做。
 
-不新增扫描、日志、启动清理或恢复服务。不处理旧根目录或旧表迁移。新架构从空数据部署。
+路径作为定位使用前核对父目录和原 inode。目录移动前排空并恢复未完成名字操作。未知目录项和真实 I/O 错误不触发覆盖或无条件删除。最后名字删除仍保留原 inode 的 owner/xattr,已有真实硬链接、FD 和映射继续使用它们。
 
-验证须覆盖真正多进程、同桶碰撞、多个父目录、首次转换竞争、真实/模拟混用、覆盖与 exchange、最后名字删除、FD/mmap 生存和失败后不误删；完整清单见[实施与验证](../filesystem/implementation.md)。
+WAL/NORMAL 的保证范围是进程崩溃,没有逐操作的掉电持久化承诺。宿主绕行的删除/重建和计数限制保留;不新增全树扫描、恢复 Worker、旧表迁移或旧目录清理。
+
+验证覆盖真实多进程、同桶碰撞、首次转换竞争、混用链接、覆盖/exchange、无名字 FD、SQL 失败及每个步骤 SIGKILL 后的重复恢复,见[实现与验收](../filesystem/implementation.md)。

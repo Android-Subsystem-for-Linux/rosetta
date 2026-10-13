@@ -2,11 +2,11 @@
 
 [文件系统架构](../filesystem/architecture.md) · [所有权](overview.md) · [生命周期](lifecycle.md)
 
-**同一个 rosetta.db；HostFS 的属性存储访问 DB。file_ownership 保存稀疏所有权，file_xattrs 保存已有 guest 属性，file_links 保存共享 l2s 计数；作用域与生命周期分开。**
+**同一个 rosetta.db；FileBackend 的属性存储访问 DB。file_ownership 保存稀疏所有权，file_xattrs 保存已有 guest 属性，file_links 保存共享 l2s 计数；作用域与生命周期分开。**
 
 ```mermaid
 flowchart TB
-    Backend["HostFS 属性存储<br/>在文件操作所在进程内调用"] --> DB[("rosetta.db")]
+    Backend["FileBackend 属性存储<br/>在文件操作所在进程内调用"] --> DB[("rosetta.db")]
     DB --> Owner["file_ownership<br/>只有 UID/GID 覆盖"]
     DB --> Attr["file_xattrs<br/>现有名称 / BLOB 值"]
     DB --> Links["file_links<br/>App 共享承载对象，每对象一行"]
@@ -56,8 +56,12 @@ stat 可结合原始 nlink 与这行计数呈现 guest nlink。原生数据读�
 
 ## 单一 schema 与缓存
 
-三表只在 `core/assets/files/schema/shared.sql` 定义。Room 与 Go 仍执行同一 Resources 资源；沿用已有引擎与 WAL/NORMAL，不引入新 DB、Room 实体、逐名字账本或恢复日志。
+三表只在 `core/assets/files/schema/shared.sql` 定义。Room 与 Go 仍执行同一 Resources 资源；沿用已有引擎与 WAL/NORMAL，不引入新 DB、Room 实体或永久逐名字账本。未完成操作使用同源恢复表。
 
-SQL、FD 身份与文件属性组合都在 HostFS 内。短事务不做文件 I/O 或 RPC，数据库错误不触发宿主 chown/xattr 的隐式 fallback。宿主挂载采用上游 shared 模式；元数据访问从共享 DB 读取，不把进程内 owner/xattr 副本当永久权威。普通读取/mmap 不查属性 DB；写入的必要权限清除读取共享状态，不为空值发起写事务，见[共享属性](concurrency.md)。
+SQL、FD 身份与文件属性组合都在 FileBackend 内。短事务不做文件 I/O 或 RPC，数据库错误不触发宿主 chown/xattr 的隐式 fallback。宿主挂载采用上游 shared 模式；元数据访问从共享 DB 读取，不把进程内 owner/xattr 副本当永久权威。普通读取/mmap 不查属性 DB；写入的必要权限清除读取共享状态，不为空值发起写事务，见[共享属性](concurrency.md)。
 
 三张表均无 container_id。容器删除不清除共享属性或承载文件；删除原 inode 的语义见[生命周期](lifecycle.md)。不增加 rootfs 删除通知或 l2s 清理服务。卸载重装空库，不迁移旧表或旧属性。
+
+## 未完成操作
+
+`file_operations` 保存操作 ID、kind、committed 和单一 Go 实现解释的 payload;`file_operation_scopes` 以真实 dev/ino 索引参与者,只外键依赖操作行,随操作完成删除。出生属性重置、新 owner 和提交决定在同一事务内登记;owner 与必要 capability 清除同样原子提交。具体阶段、恢复定位与同步边界见[操作恢复](../filesystem/recovery.md)。

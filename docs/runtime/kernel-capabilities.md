@@ -25,10 +25,10 @@ flowchart TB
 flowchart LR
     Guest["guest UID/GID"] --> DAC["原 VFS 权限算法<br/>文件后端提供的属性"]
     DAC --> LISA["directfs 保留的 LISAFS socket 路径<br/>消息与字段布局不变"]
-    LISA --> Gofer["Gofer HostFS 按真实 App 身份 connect<br/>保留真实宿主 errno"]
+    LISA --> Gofer["Gofer FileBackend 按真实 App 身份 connect<br/>保留真实宿主 errno"]
 ```
 
-文件系统[目标方案](../storage/filesystem/architecture.md)中，guest DAC 仍在 Sentry 判断；directfs 保留的 socket RPC 由同源 HostFS 使用真实 App 身份执行。guest UID/GID 用于虚拟属性，不传给真实宿主身份切换。具体后端接缝与生命周期统一见文件系统文档，不能仅打开 directfs 绕过适配。
+文件系统[目标方案](../storage/filesystem/architecture.md)中，guest DAC 仍在 Sentry 判断；directfs 保留的 socket RPC 由同源 FileBackend 使用真实 App 身份执行。guest UID/GID 用于虚拟属性，不传给真实宿主身份切换。具体后端接缝与生命周期统一见文件系统文档，不能仅打开 directfs 绕过适配。
 
 ## 虚拟 cgroup v1
 
@@ -81,7 +81,7 @@ PTY 经原 FD 导入路径进入 guest，不经过 CLI 文本流或 gRPC stdin �
 | core/pkg/sentry/boot/filesystems.go、mounts.go、container.go、kernel.go | cgroup v1 内部登记、guest 挂载、Stage/Start/Exec 成员关系与现有资源配置 |
 | core/pkg/sentry/boot/network.go、kernel.go | 额外虚拟网卡配置、初始 namespace 与新建 namespace 的区别 |
 | core/pkg/roles/sentry/server_android_arm64.go、pkg/sentry/platform/systrap/stubhost_arm64.go | 允许既有自适应快速路径，hosted DBT使用200µs有界等待；[调度契约](../gvisor/systrap.md) |
-| core/pkg/hostfs | 保留的原 LISAFS socket 服务使用 App 身份；guest 授权仍由原 VFS 判断 |
+| core/pkg/filebackend | 保留的原 LISAFS socket 服务使用 App 身份；guest 授权仍由原 VFS 判断 |
 | workers/.../SupervisorCoordinator.kt | start/exec 转发结束后归还本层 stdio FD 副本，所有版本共用 |
 | 对应现有 Go / Android 定点测试 | 根计数、controller/成员、虚拟 NIC 和真实 PTY FD |
 

@@ -1,58 +1,36 @@
-# 宿主文件系统 · 实施与验收
+# FileBackend 的实现与验收
 
-[目标架构](architecture.md) · [后端接缝](backend.md) · [l2s 布局](../hardlinks/architecture.md) · [锁规则](../hardlinks/locking.md)
+[文件系统架构](architecture.md) · [后端接缝](backend.md) · [操作恢复](recovery.md)
 
-**HostFS 在 App 范围使用固定 256 桶和 file_links 单表计数。只改同源文件后端、共享 schema、必要测试和相关文档；既有 gVisor 接缝保持原样。**
+FileBackend 是 `core/pkg/filebackend` 的同源 Go 后端。directfs 在 Sentry 中调用它,保留的 LISAFS 路径在 Gofer 中调用它。两侧共用 inode 身份、属性存储、锁和恢复协议。
 
-## 修改范围
+## 模块职责
 
-| 文件 / 模块 | 职责 |
+| 模块 | 职责 |
 |---|---|
-| `core/pkg/hostfs/filesystem.go` | 固定桶、目录 FD、共享读者与锁租约、排序去重、名称复核；保留 Root(fd, readonly)、dataDir 规范化及私有目录保护 |
-| `core/pkg/hostfs/file.go` | 删除文件的根归属；使用真实 inode/父目录参与协调；首次转换、计数、rename/unlink 与局部收尾保持原 inode |
-| `core/pkg/hostfs/store.go` | file_links 的四字段读写；短事务出生初始化和必要计数，不保存根或桶字段 |
-| `core/assets/files/schema/shared.sql` | file_links 的唯一 SQL 定义；object_id 唯一、dev/ino 联合唯一、正计数约束 |
-| HostFS Go 测试及 `SharedSchemaTest.kt` | 同源 schema、固定桶、真实并发与原 FD 生命周期；只改必要测试，不改 Worker 框架 |
-| 相关 docs | 布局、锁顺序、字段、失败边界及统一验收 |
+| `filesystem.go` | 256 桶、名称屏障、锁租约、名称复核、受影响访问前恢复、固定挂载源 FD |
+| `file.go` | 真实文件操作、原 inode 引用、暂存出生及内容替换、l2s、DAC 与同步 |
+| `operation.go` | 有界操作记录、提交决定、按身份恢复及可重复收尾 |
+| `store.go` | 稀疏属性、计数、操作与参与者索引,短 SQL 事务 |
+| `connection.go`、`control.go`、`open.go`、`socket.go` | 原 LISAFS 服务适配及 FD 所有权 |
+| `core/assets/files/schema/shared.sql` | 全部文件后端表和索引的唯一 SQL 定义 |
+| `core/bind/rootfs_android_arm64.go` | Gofer 内准备默认测试 rootfs 的同源入口 |
+| gVisor `fsimpl/gofer` | 可选 FileBackend 接缝、修改前权限清除、同步与失败收尾 |
 
-Room 与 Go 执行同一 schema，不另建 Room 实体、表定义、DB 或逐路径账本。不修改 gVisor、LISAFS/systrap 协议、Worker 框架、构建链、KSP 或依赖。
+LISAFS 消息、编码、协商、原 VFS/auth 算法、systrap、Worker 框架、KSP、构建链和依赖架构保持既有契约。没有旧接口别名、表迁移、旧目录清理或新恢复服务。
 
-## 彻底清理
+## 验收契约
 
-| 对象 | 处理 |
+| 领域 | 检查 |
 |---|---|
-| 计数表的根归属列及 Go linkCount.root | 删除，不保留别名或兼容入口 |
-| 仅承担锁域/归属的 root 类型、Filesystem.roots、rootFor、File.root | 删除，换成固定 256 桶；不保留空根注册表 |
-| newFile 的根归属参数与所有传递点 | 删除；File 保留原 FD、id、只读和对象类型等实际职责 |
-| 按路径前缀找所属根、从 DB 恢复根归属 | 删除；私有目录保护和首次移动所需的名字解析继续保留 |
-| 按根承载目录、锁文件与 lockRoots | 删除；桶目录直接 flock，不另建锁文件 |
-| 旧表、旧根目录与历史数据 | 不迁移、不清理、不双写，新部署卸载重装 |
+| 并发 | 多进程 SH/EX、桶碰撞、锁排序、Close 等待租约、目录改名前恢复 |
+| 出生 | 文件／目录／symlink 的暂存、属性提交、发布各阶段被杀后保持完整 |
+| 链接 | 首次转换、增名、删除、覆盖、最后承载对象回收;原 inode 与已有 FD 保持 |
+| 重复恢复 | 恢复前／恢复后尚未删记录时再次 SIGKILL,不重复计数或误删 |
+| DAC | 有名字、目录及无名字 FD 的临时权限恢复;不恢复已清除的特殊位 |
+| 属性 | owner 与 capability 原子提交、单字段 chown、xattr flags 与共享可见性 |
+| 交付 | 固定挂载源 FD、socket 生存期、失败回收、readonly 与真实 errno |
+| 同步 | 原生错误和 DB 错误传播;fsync 包含虚拟属性,fdatasync 保持数据范围 |
+| 性能 | 真机比较初始化、名称操作、Lookup/stat、数据路径和共享 DB 写入等待 |
 
-真正的挂载根、Root(fd, readonly)、根 FD 捐赠与引用生命周期继续存在；它们不再是 l2s 的分区或锁域。
-
-## 实施顺序
-
-1. 验证 API26/API36 的目录 FD flock、独立打开的跨进程锁与退出释放；同源 SQL 只更改指定计数表。
-2. 实现固定桶和正确的本地共享读者生命周期、按需 FD、Close 等待锁租约；无文件操作或 flock 等待持有实例管理 Mutex。
-3. 改名称、FD 导入、属性和 DAC 的锁集合；排序去重、锁内重查，补齐首次转换与尚未转换文件的竞争。
-4. 删除根归属代码和旧接口；完成普通错误的局部补偿，核对不误删其他对象。
-5. 定点验证与真机性能记录完成后，和主会话已批准的 DBT 控制流优化一起冻结新产物，再统一复验失败项、运行完整 baseline；不提前启动。
-
-## 验证
-
-| 领域 | 必须覆盖 |
-|---|---|
-| 桶与 FD | 编号 001～256、独立进程哈希一致、同桶碰撞与同桶去重；同实例最多 256 目录 FD，按需打开、Close 释放 |
-| 内核/本地锁 | API26/API36 目录指定 flags；真实多进程 SH/EX、第一读者退出仍持锁、最后读者及 SIGKILL 释放；同一 FD 本地读者不提前解锁 |
-| 加锁顺序 | 多父目录、多 inode、编号逆序的调用均按排序取得；发现新身份不持锁补拿，变化时释放重查 |
-| 首次转换 | 与普通 unlink/rename、另一次 link、临时权限调整竞争；不存在计数行也协调 |
-| 共享身份 | 不同容器、不同挂载路径、hardlink/bind/固定 FD 指向同 inode 时同桶同对象；没有根归属 |
-| 原语义 | 原生/模拟链接混用、rename 覆盖与 exchange、最后模拟名字删除、原 FD/mmap 及真实硬链接继续生存 |
-| 局部失败 | 创建/移动/计数失败、权限恢复失败、DB busy、收尾失败；只撤回本次步骤，不误删其他对象 |
-| 新建与属性 | 新 inode 交付前完成稀疏所有权和旧 ID 清理；确认新建才重置，既有/已删除 FD 导入不重置 |
-| 原功能 | 原 FD 所有权、readonly、真实宿主错误、私有目录保护、所有权/xattr/capability、普通数据路径 |
-| 性能 | 真机记录名字吞吐、锁等待、初始化时间、FD 数及采样条件；256 是指定固定值，不预先宣称最优 |
-
-完整验收保持原 ELF、256 目标、Jobs2、每目标 600 秒、完整子项与零回退；只绑定同一冻结 APK 与输入。API26 做对应兼容定点，模拟器仅证明正确性。数据 read/write/mmap 不新增桶锁或 DB 查询，既有必要 KillPriv 保留。
-
-assets-only、真实宿主错误、无 COW 的边界继续保持。48TiB MapFixed64、实验 io_uring/nftables、TTY 降级及 72 小时稳定性验证不在范围内。没有新恢复系统、后台清理或旧目录清理。
+模拟器证明对应 API/页大小的正确性,性能结论来自真机并注明 APK 类型或原生测试 ELF。完整验收使用同一冻结 APK 与输入:256 目标、Jobs2、每目标 600 秒,逐项零回退且至少 229 项通过。运行 baseline 或容器时不安装 APK。

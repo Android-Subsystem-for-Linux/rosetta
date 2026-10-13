@@ -42,7 +42,7 @@
 |---|---|
 | [gVisor 分支](gvisor/fork.md) | 基线、补丁系列、升级流程 |
 | [systrap 副本](gvisor/systrap.md) | hosted 接缝、审计与同步 |
-| [hostcompat](gvisor/hostcompat.md) | Android/Linux 宿主 syscall 兼容与 HostFS 边界 |
+| [hostcompat](gvisor/hostcompat.md) | Android/Linux 宿主 syscall 兼容与 FileBackend 边界 |
 
 ## 进程间接口
 

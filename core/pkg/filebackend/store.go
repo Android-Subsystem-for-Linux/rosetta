@@ -1,0 +1,530 @@
+//go:build linux || android
+
+package filebackend
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/url"
+	"strings"
+	"sync"
+
+	"github.com/LukeXeon/rosetta/core/assets"
+	"github.com/LukeXeon/rosetta/core/pkg/database"
+	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/log"
+	_ "modernc.org/sqlite"
+)
+
+type fileID struct{ dev, ino uint64 }
+
+func (id fileID) MarshalJSON() ([]byte, error) { return json.Marshal([2]uint64{id.dev, id.ino}) }
+func (id *fileID) UnmarshalJSON(data []byte) error {
+	var values []uint64
+	if err := json.Unmarshal(data, &values); err != nil {
+		return err
+	}
+	if len(values) != 2 {
+		return unix.EINVAL
+	}
+	id.dev, id.ino = values[0], values[1]
+	return nil
+}
+
+// bucket is FNV-1a64 over little-endian dev followed by little-endian ino.
+// The low byte selects index 0..255 (directory name is index+1, decimal).
+func (id fileID) bucket() uint8 {
+	hash := uint64(14695981039346656037)
+	for _, value := range [...]uint64{id.dev, id.ino} {
+		for shift := uint(0); shift < 64; shift += 8 {
+			hash ^= uint64(byte(value >> shift))
+			hash *= 1099511628211
+		}
+	}
+	return uint8(hash)
+}
+
+type ownership struct{ uid, gid sql.NullInt64 }
+type linkCount struct {
+	object string
+	id     fileID
+	count  int64
+}
+
+// store is the shared attribute source for real host inodes. A container or a
+// process-local File is not an attribute owner and does not cache their values.
+type store struct {
+	db     *sql.DB
+	readMu sync.Mutex
+	reads  map[string]*sql.Stmt // SQL plans only; never inode attributes or absence.
+}
+
+func openStore(path string, resources assets.Resources) (*store, error) {
+	pragmas := url.Values{"_pragma": {"journal_mode(WAL)", "busy_timeout(5000)", "synchronous(NORMAL)", "foreign_keys(ON)"}}
+	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: pragmas.Encode()}).String()
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(4)
+	if err := database.Apply(context.Background(), db, resources); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return &store{db: db}, nil
+}
+
+func (s *store) close() error {
+	s.readMu.Lock()
+	defer s.readMu.Unlock()
+	var failure error
+	for _, statement := range s.reads {
+		failure = errors.Join(failure, statement.Close())
+	}
+	return errors.Join(failure, s.db.Close())
+}
+
+func (s *store) prepared(query string) (*sql.Stmt, error) {
+	s.readMu.Lock()
+	defer s.readMu.Unlock()
+	if statement := s.reads[query]; statement != nil {
+		return statement, nil
+	}
+	statement, err := s.db.Prepare(query)
+	if err != nil {
+		return nil, err
+	}
+	if s.reads == nil {
+		s.reads = make(map[string]*sql.Stmt)
+	}
+	s.reads[query] = statement
+	return statement, nil
+}
+
+func (s *store) scan(query string, args []any, values ...any) error {
+	statement, err := s.prepared(query)
+	if err != nil {
+		return err
+	}
+	return statement.QueryRow(args...).Scan(values...)
+}
+
+func (s *store) query(query string, args ...any) (*sql.Rows, error) {
+	statement, err := s.prepared(query)
+	if err != nil {
+		return nil, err
+	}
+	return statement.Query(args...)
+}
+
+func (s *store) attributes(id fileID) (ownership, linkCount, bool, error) {
+	var owner ownership
+	var object sql.NullString
+	var count sql.NullInt64
+	err := s.scan(`SELECT o.uid,o.gid,l.object_id,l.link_count FROM (SELECT 1) LEFT JOIN file_ownership o ON o.host_dev=? AND o.host_ino=? LEFT JOIN file_links l ON l.host_dev=? AND l.host_ino=?`, []any{int64(id.dev), int64(id.ino), int64(id.dev), int64(id.ino)}, &owner.uid, &owner.gid, &object, &count)
+	if err != nil {
+		return ownership{}, linkCount{}, false, s.err(err)
+	}
+	row := linkCount{id: id, object: object.String, count: count.Int64}
+	if object.Valid && (!count.Valid || count.Int64 <= 0 || count.Int64 >= int64(^uint32(0))) {
+		return ownership{}, linkCount{}, false, unix.EIO
+	}
+	return owner, row, object.Valid, nil
+}
+
+func (s *store) write(action func(*sql.Conn) error) error {
+	ctx := context.Background()
+	c, err := s.db.Conn(ctx)
+	if err != nil {
+		return s.err(err)
+	}
+	defer func() { _ = c.Close() }()
+	if _, err := c.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return s.err(err)
+	}
+	if err := action(c); err != nil {
+		_, _ = c.ExecContext(ctx, "ROLLBACK")
+		return s.err(err)
+	}
+	if _, err := c.ExecContext(ctx, "COMMIT"); err != nil {
+		_, _ = c.ExecContext(ctx, "ROLLBACK")
+		return s.err(err)
+	}
+	return nil
+}
+
+func (s *store) setOwner(id fileID, uid, gid, defaultUID, defaultGID uint32) error {
+	return s.write(func(c *sql.Conn) error {
+		if err := s.setOwnerIn(c, id, uid, gid, defaultUID, defaultGID); err != nil {
+			return err
+		}
+		_, err := c.ExecContext(context.Background(), "DELETE FROM file_xattrs WHERE host_dev=? AND host_ino=? AND name=?", int64(id.dev), int64(id.ino), linux.XATTR_SECURITY_CAPABILITY)
+		return err
+	})
+}
+
+func (s *store) setOwnerIn(c *sql.Conn, id fileID, uid, gid, defaultUID, defaultGID uint32) error {
+	var owner ownership
+	err := c.QueryRowContext(context.Background(), `SELECT uid,gid FROM file_ownership WHERE host_dev=? AND host_ino=?`, int64(id.dev), int64(id.ino)).Scan(&owner.uid, &owner.gid)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if uid != ^uint32(0) {
+		owner.uid = sql.NullInt64{Int64: int64(uid), Valid: uid != defaultUID}
+	}
+	if gid != ^uint32(0) {
+		owner.gid = sql.NullInt64{Int64: int64(gid), Valid: gid != defaultGID}
+	}
+	if !owner.uid.Valid && !owner.gid.Valid {
+		_, err = c.ExecContext(context.Background(), `DELETE FROM file_ownership WHERE host_dev=? AND host_ino=?`, int64(id.dev), int64(id.ino))
+		return err
+	}
+	_, err = c.ExecContext(context.Background(), `INSERT INTO file_ownership(host_dev,host_ino,uid,gid) VALUES(?,?,?,?) ON CONFLICT(host_dev,host_ino) DO UPDATE SET uid=excluded.uid,gid=excluded.gid`, int64(id.dev), int64(id.ino), owner.uid, owner.gid)
+	return err
+}
+
+// birth runs inside the decision transaction of an exclusive native creation.
+func (s *store) birth(c *sql.Conn, id fileID, uid, gid, defaultUID, defaultGID uint32) error {
+	for _, table := range []string{"file_ownership", "file_xattrs", "file_links"} {
+		if _, err := c.ExecContext(context.Background(), "DELETE FROM "+table+" WHERE host_dev=? AND host_ino=?", int64(id.dev), int64(id.ino)); err != nil {
+			return err
+		}
+	}
+	// A proven new inode cannot still have an old FD or mapping. Remove only
+	// obsolete DAC recovery records for that exact identity, never by bucket.
+	if _, err := c.ExecContext(context.Background(), `DELETE FROM file_operations WHERE kind=? AND operation_id IN (SELECT operation_id FROM file_operation_scopes WHERE host_dev=? AND host_ino=?)`, operationDAC, int64(id.dev), int64(id.ino)); err != nil {
+		return err
+	}
+	return s.setOwnerIn(c, id, uid, gid, defaultUID, defaultGID)
+}
+
+func (s *store) get(id fileID, name string, size uint64) (string, error) {
+	var value string
+	err := s.scan(`SELECT value FROM file_xattrs WHERE host_dev=? AND host_ino=? AND name=?`, []any{int64(id.dev), int64(id.ino), name}, &value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", unix.ENODATA
+	}
+	if err != nil {
+		return "", s.err(err)
+	}
+	if size != 0 && uint64(len(value)) > size {
+		return "", unix.ERANGE
+	}
+	return value, nil
+}
+
+func (s *store) set(id fileID, name, value string, flags uint32) error {
+	if flags&^uint32(unix.XATTR_CREATE|unix.XATTR_REPLACE) != 0 || flags == uint32(unix.XATTR_CREATE|unix.XATTR_REPLACE) {
+		return unix.EINVAL
+	}
+	if len(value) > linux.XATTR_SIZE_MAX {
+		return unix.E2BIG
+	}
+	return s.write(func(c *sql.Conn) error {
+		var exists bool
+		if err := c.QueryRowContext(context.Background(), `SELECT EXISTS(SELECT 1 FROM file_xattrs WHERE host_dev=? AND host_ino=? AND name=?)`, int64(id.dev), int64(id.ino), name).Scan(&exists); err != nil {
+			return err
+		}
+		if flags&unix.XATTR_CREATE != 0 && exists {
+			return unix.EEXIST
+		}
+		if flags&unix.XATTR_REPLACE != 0 && !exists {
+			return unix.ENODATA
+		}
+		_, err := c.ExecContext(context.Background(), `INSERT INTO file_xattrs(host_dev,host_ino,name,value) VALUES(?,?,?,?)
+            ON CONFLICT(host_dev,host_ino,name) DO UPDATE SET value=excluded.value`, int64(id.dev), int64(id.ino), name, []byte(value))
+		return err
+	})
+}
+
+func (s *store) remove(id fileID, name string, missingOK bool) error {
+	if missingOK {
+		// KillPriv is common on ordinary writes. Check the shared index, not a
+		// process-local absence flag; an absent value needs no writer lock.
+		var exists bool
+		if err := s.scan(`SELECT EXISTS(SELECT 1 FROM file_xattrs WHERE host_dev=? AND host_ino=? AND name=?)`, []any{int64(id.dev), int64(id.ino), name}, &exists); err != nil {
+			return s.err(err)
+		}
+		if !exists {
+			return nil
+		}
+	}
+	result, err := s.db.Exec(`DELETE FROM file_xattrs WHERE host_dev=? AND host_ino=? AND name=?`, int64(id.dev), int64(id.ino), name)
+	if err != nil {
+		return s.err(err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return s.err(err)
+	}
+	if n == 0 && !missingOK {
+		return unix.ENODATA
+	}
+	return nil
+}
+
+func (s *store) list(id fileID) ([]string, error) {
+	rows, err := s.query(`SELECT name FROM file_xattrs WHERE host_dev=? AND host_ino=? ORDER BY name`, int64(id.dev), int64(id.ino))
+	if err != nil {
+		return nil, s.err(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, s.err(err)
+		}
+		names = append(names, name)
+	}
+	return names, s.err(rows.Err())
+}
+
+func (s *store) findLink(id fileID) (linkCount, bool, error) {
+	row := linkCount{id: id}
+	err := s.scan(`SELECT object_id,link_count FROM file_links WHERE host_dev=? AND host_ino=?`, []any{int64(id.dev), int64(id.ino)}, &row.object, &row.count)
+	if errors.Is(err, sql.ErrNoRows) {
+		return row, false, nil
+	}
+	if err != nil {
+		return row, false, s.err(err)
+	}
+	if row.count <= 0 || row.count >= int64(^uint32(0)) {
+		return row, false, unix.EIO
+	}
+	return row, true, nil
+}
+
+func (s *store) findObject(object string) (linkCount, error) {
+	row := linkCount{object: object}
+	var dev, ino int64
+	err := s.scan(`SELECT host_dev,host_ino,link_count FROM file_links WHERE object_id=?`, []any{object}, &dev, &ino, &row.count)
+	if err != nil {
+		return row, s.err(err)
+	}
+	row.id = fileID{uint64(dev), uint64(ino)}
+	if row.count <= 0 || row.count >= int64(^uint32(0)) {
+		return row, unix.EIO
+	}
+	return row, nil
+}
+
+func (s *store) err(err error) error {
+	if err == nil {
+		return nil
+	}
+	var errno unix.Errno
+	if errors.As(err, &errno) {
+		return errno
+	}
+	var coded interface{ Code() int }
+	if errors.As(err, &coded) {
+		switch coded.Code() & 255 {
+		case 5, 6:
+			return unix.EBUSY
+		case 13:
+			return unix.ENOSPC
+		}
+	}
+	log.Warningf("FileBackend database failed: %v", err)
+	return unix.EIO
+}
+
+func (s *store) startOperation(op *operation, ids ...fileID) error {
+	payload, err := json.Marshal(op)
+	if err != nil {
+		return err
+	}
+	return s.write(func(c *sql.Conn) error {
+		if _, err := c.ExecContext(context.Background(), `INSERT INTO file_operations(operation_id,kind,committed,payload) VALUES(?,?,0,?)`, op.ID, op.Kind, string(payload)); err != nil {
+			return err
+		}
+		return s.scopeOperation(c, op.ID, ids...)
+	})
+}
+
+func (s *store) scopeOperation(c *sql.Conn, operationID string, ids ...fileID) error {
+	ctx := context.Background()
+	statement, err := c.PrepareContext(ctx, `INSERT OR IGNORE INTO file_operation_scopes(operation_id,host_dev,host_ino) VALUES(?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = statement.Close() }()
+	seen := make(map[fileID]struct{}, len(ids))
+	for _, id := range ids {
+		if id.ino == 0 {
+			return unix.EINVAL
+		}
+		if _, duplicate := seen[id]; duplicate {
+			continue
+		}
+		seen[id] = struct{}{}
+		if _, err := statement.ExecContext(ctx, operationID, int64(id.dev), int64(id.ino)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *store) commitOperation(op *operation, keep bool, action func(*sql.Conn) error) error {
+	payload, err := json.Marshal(op)
+	if err != nil {
+		return err
+	}
+	return s.write(func(c *sql.Conn) error {
+		if action != nil {
+			if err := action(c); err != nil {
+				return err
+			}
+		}
+		if keep {
+			if op.Created.ino != 0 {
+				if err := s.scopeOperation(c, op.ID, op.Created); err != nil {
+					return err
+				}
+			}
+			_, err := c.ExecContext(context.Background(), `UPDATE file_operations SET committed=1,payload=? WHERE operation_id=?`, string(payload), op.ID)
+			return err
+		}
+		_, err := c.ExecContext(context.Background(), `DELETE FROM file_operations WHERE operation_id=?`, op.ID)
+		return err
+	})
+}
+
+func (s *store) finishOperation(id string) error {
+	_, err := s.db.Exec(`DELETE FROM file_operations WHERE operation_id=?`, id)
+	return s.err(err)
+}
+
+// hasOperations checks the same operation/scope relation as recovery without
+// materializing or decoding records on a clean access.
+func (s *store) hasOperations(ids ...fileID) (bool, error) {
+	query := `SELECT EXISTS(SELECT 1 FROM file_operations)`
+	var args []any
+	if len(ids) != 0 {
+		var scope string
+		scope, args = s.operationScope(ids)
+		query = `SELECT EXISTS(SELECT 1 FROM file_operation_scopes s JOIN file_operations o ON o.operation_id=s.operation_id WHERE ` + scope + `)`
+	}
+	var pending bool
+	err := s.scan(query, args, &pending)
+	return pending, s.err(err)
+}
+
+func (s *store) operationScope(ids []fileID) (string, []any) {
+	clauses := make([]string, 0, len(ids))
+	args := make([]any, 0, len(ids)*2)
+	for _, id := range ids {
+		clauses = append(clauses, "(s.host_dev=? AND s.host_ino=?)")
+		args = append(args, int64(id.dev), int64(id.ino))
+	}
+	return strings.Join(clauses, " OR "), args
+}
+
+func (s *store) operations(ids ...fileID) ([]*operation, error) {
+	query := `SELECT o.operation_id,o.kind,o.committed,o.payload FROM file_operations o`
+	var args []any
+	if len(ids) > 0 {
+		var scope string
+		scope, args = s.operationScope(ids)
+		query += ` WHERE o.operation_id IN (SELECT s.operation_id FROM file_operation_scopes s WHERE ` + scope + `)`
+	}
+
+	query += ` ORDER BY o.rowid DESC`
+	rows, err := s.query(query, args...)
+	if err != nil {
+		return nil, s.err(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var result []*operation
+	for rows.Next() {
+		var id, payload string
+		var kind int
+		var committed bool
+		if err := rows.Scan(&id, &kind, &committed, &payload); err != nil {
+			return nil, s.err(err)
+		}
+		op, err := s.decodeOperation(id, kind, committed, payload)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, op)
+	}
+	return result, s.err(rows.Err())
+}
+
+func (s *store) operation(id string) (*operation, bool, error) {
+	// This path runs only after an uncertain commit, outside its transaction.
+	var kind int
+	var committed bool
+	var payload string
+	err := s.scan(`SELECT kind,committed,payload FROM file_operations WHERE operation_id=?`, []any{id}, &kind, &committed, &payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, s.err(err)
+	}
+	op, err := s.decodeOperation(id, kind, committed, payload)
+	return op, err == nil, err
+}
+
+func (s *store) insertLinkIn(c *sql.Conn, row linkCount) error {
+	_, err := c.ExecContext(context.Background(), `INSERT INTO file_links(object_id,host_dev,host_ino,link_count) VALUES(?,?,?,?)`, row.object, int64(row.id.dev), int64(row.id.ino), row.count)
+	return err
+}
+
+func (s *store) changeLinkIn(c *sql.Conn, row linkCount, count int64) error {
+	var result sql.Result
+	var err error
+	if count == 0 {
+		result, err = c.ExecContext(context.Background(), `DELETE FROM file_links WHERE object_id=? AND link_count=?`, row.object, row.count)
+	} else {
+		result, err = c.ExecContext(context.Background(), `UPDATE file_links SET link_count=? WHERE object_id=? AND link_count=?`, count, row.object, row.count)
+	}
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return unix.EIO
+	}
+	return nil
+}
+
+// Explicit guest fsync also synchronizes virtual attributes through SQLite.
+// FULL checkpoint reports contention; it must never become a fake success.
+func (s *store) sync() error {
+	var busy, frames, checkpointed int
+	if err := s.db.QueryRow(`PRAGMA wal_checkpoint(FULL)`).Scan(&busy, &frames, &checkpointed); err != nil {
+		return s.err(err)
+	}
+	if busy != 0 {
+		return unix.EBUSY
+	}
+	return nil
+}
+
+func (s *store) decodeOperation(id string, kind int, committed bool, payload string) (*operation, error) {
+	var op operation
+	decoder := json.NewDecoder(strings.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&op); err != nil {
+		return nil, s.err(err)
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return nil, unix.EIO
+	}
+	if op.ID != id || op.Kind != kind || op.validate() != nil {
+		return nil, unix.EIO
+	}
+	op.Committed = committed
+	return &op, nil
+}

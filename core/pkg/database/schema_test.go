@@ -22,9 +22,12 @@ func TestApplyCreatesSharedTablesIdempotently(t *testing.T) {
 		}
 	}
 	want := map[string]string{
-		"file_ownership": "table",
-		"file_links":     "table",
-		"file_xattrs":    "table",
+		"file_ownership":        "table",
+		"file_links":            "table",
+		"file_xattrs":           "table",
+		"file_operations":       "table",
+		"file_operation_scopes": "table",
+		"file_operation_inodes": "index",
 	}
 	rows, err := db.Query("SELECT name, type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")
 	if err != nil {

@@ -13,9 +13,9 @@ import (
 
 	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	"github.com/LukeXeon/rosetta/core/assets"
+	"github.com/LukeXeon/rosetta/core/pkg/filebackend"
 	hostedhost "github.com/LukeXeon/rosetta/core/pkg/hosted/host"
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/proxy"
-	"github.com/LukeXeon/rosetta/core/pkg/hostfs"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/boot"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -36,7 +36,7 @@ type Sentry struct {
 	mu           sync.Mutex
 	runtime      *boot.Runtime
 	resources    assets.Resources
-	hostFS       *hostfs.Filesystem
+	fileBackend  *filebackend.Backend
 	status       hostedpb.ContainerStatus
 	exitCode     int32
 	done         chan struct{}
@@ -109,7 +109,7 @@ func Boot(containerID, dataDir, specJSON string, session proxy.SentryHostProxy) 
 	if err != nil {
 		return nil, err
 	}
-	hostFS, err := hostfs.Open(dataDir, resources)
+	fileBackend, err := filebackend.Open(dataDir, resources)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +117,7 @@ func Boot(containerID, dataDir, specJSON string, session proxy.SentryHostProxy) 
 	cpuid.Initialize()
 	return &Sentry{
 		containerID: containerID,
-		session:     session, spec: spec, sources: srcs, host: host, resources: resources, hostFS: hostFS,
+		session:     session, spec: spec, sources: srcs, host: host, resources: resources, fileBackend: fileBackend,
 		status: hostedpb.ContainerStatus_CONTAINER_CREATED, done: make(chan struct{}),
 	}, nil
 }
@@ -192,7 +192,7 @@ func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
 	if err != nil {
 		return err
 	}
-	runtime, err := boot.New(hosted, &s.spec, 0, memory, s.resources, s.hostFS)
+	runtime, err := boot.New(hosted, &s.spec, 0, memory, s.resources, s.fileBackend)
 	if err != nil {
 		return err
 	}
@@ -462,8 +462,8 @@ func (s *Sentry) Stop() {
 	if hosted != nil {
 		hosted.FinishHostedShutdown()
 	}
-	if s.hostFS != nil {
-		_ = s.hostFS.Close()
+	if s.fileBackend != nil {
+		_ = s.fileBackend.Close()
 	}
 	s.doneOnce.Do(func() { close(s.done) })
 }

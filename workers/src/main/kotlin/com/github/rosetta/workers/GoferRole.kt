@@ -1,17 +1,20 @@
 package com.github.rosetta.workers
 
+import android.content.Context
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Parcelable
 import com.github.rosetta.gobind.bind.Bind
 import com.github.rosetta.gobind.gofer.Gofer_ as NativeGofer
 import com.github.rosetta.proto.hosted.LocalMountDelivery
+import com.github.rosetta.proto.hosted.MountBatchRequest
 import com.github.rosetta.workers.parcel.MountDelivery
 import com.github.rosetta.workers.parcel.RoleKey
 import com.github.rosetta.workers.parcel.WorkerId
 import com.google.auto.service.AutoService
 import com.google.protobuf.InvalidProtocolBufferException
 import go.Seq
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
@@ -87,6 +90,7 @@ class GoferRole(arguments: Arguments, environment: WorkerEnvironment) :
             runCatching {
                 check(!closing.get()) { "Gofer is stopping" }
                 Seq.setContext(applicationContext)
+                prepareRootfs(request)
                 val runtime = Bind.goferBoot(applicationContext.dataDir.absolutePath)
                 created = runtime
                 check(!closing.get()) { "Gofer stopped during initialization" }
@@ -103,7 +107,19 @@ class GoferRole(arguments: Arguments, environment: WorkerEnvironment) :
         }
     }
 
-    private companion object {
-        const val MAX_MOUNTS = 256
+    private fun prepareRootfs(request: ByteArray) {
+        val root = defaultRootfs(applicationContext)
+        val expected = root.canonicalFile
+        val sources = MountBatchRequest.parseFrom(request).sourcesList
+        if (sources.none { File(it.path).canonicalFile == expected }) return
+        val bytes = applicationContext.assets.open("rootfs/busybox-aarch64").use { it.readBytes() }
+        Bind.prepareRootfs(applicationContext.dataDir.absolutePath, root.absolutePath, bytes)
+    }
+
+    companion object {
+        private const val MAX_MOUNTS = 256
+
+        /** 默认测试镜像的宿主位置;路径计算不打开 Go 的共享 DB。 */
+        fun defaultRootfs(context: Context): File = File(context.filesDir, "rootfs")
     }
 }

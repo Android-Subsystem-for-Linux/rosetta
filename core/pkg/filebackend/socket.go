@@ -1,6 +1,6 @@
 //go:build linux || android
 
-package hostfs
+package filebackend
 
 import (
 	"golang.org/x/sys/unix"
@@ -61,8 +61,8 @@ func (c *controlFD) BindAt(name string, sockType uint32, mode linux.FileMode, ui
 	if err != nil {
 		return nil, lisafs.Statx{}, nil, -1, err
 	}
-	file, err := c.file.makeNode(name, linux.ModeSocket|mode, auth.KUID(uid), auth.KGID(gid), func() error {
-		return unix.Bind(listener, &unix.SockaddrUnix{Name: c.file.fs.procPath(c.file.FD()) + "/" + name})
+	file, err := c.file.makeNode(name, linux.ModeSocket|mode, auth.KUID(uid), auth.KGID(gid), func(staged string) error {
+		return unix.Bind(listener, &unix.SockaddrUnix{Name: c.file.fs.procPath(c.file.FD()) + "/" + staged})
 	})
 	if err != nil {
 		_ = unix.Close(listener)
@@ -73,7 +73,7 @@ func (c *controlFD) BindAt(name string, sockType uint32, mode linux.FileMode, ui
 	if err != nil {
 		f.Close()
 		_ = unix.Close(listener)
-		_ = c.file.Unlink(name, 0)
+		_ = c.file.UnlinkIfSame(name, f.id.dev, f.id.ino)
 		return nil, lisafs.Statx{}, nil, -1, err
 	}
 	// The listener has a private, unexported path node. Deleting its public
@@ -83,7 +83,7 @@ func (c *controlFD) BindAt(name string, sockType uint32, mode linux.FileMode, ui
 		f.Close()
 		_ = unix.Close(listener)
 		_ = unix.Close(donated)
-		_ = c.file.Unlink(name, 0)
+		_ = c.file.UnlinkIfSame(name, f.id.dev, f.id.ino)
 		return nil, lisafs.Statx{}, nil, -1, err
 	}
 	privateFile, err := c.file.fs.newFile(privateFD, f.readonly)
@@ -91,7 +91,7 @@ func (c *controlFD) BindAt(name string, sockType uint32, mode linux.FileMode, ui
 		f.Close()
 		_ = unix.Close(listener)
 		_ = unix.Close(donated)
-		_ = c.file.Unlink(name, 0)
+		_ = c.file.UnlinkIfSame(name, f.id.dev, f.id.ino)
 		return nil, lisafs.Statx{}, nil, -1, err
 	}
 	child, stat, err := c.child(f, name)
@@ -99,7 +99,7 @@ func (c *controlFD) BindAt(name string, sockType uint32, mode linux.FileMode, ui
 		privateFile.Close()
 		_ = unix.Close(listener)
 		_ = unix.Close(donated)
-		_ = c.file.Unlink(name, 0)
+		_ = c.file.UnlinkIfSame(name, f.id.dev, f.id.ino)
 		return nil, lisafs.Statx{}, nil, -1, err
 	}
 	node := &lisafs.Node{}

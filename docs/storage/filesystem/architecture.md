@@ -1,8 +1,8 @@
-# 宿主文件系统 · 目标架构
+# FileBackend · 文件后端架构
 
-[文档目录](../../README.md) · [后端与接缝](backend.md) · [实施与清理](implementation.md)
+[文档目录](../../README.md) · [后端与接缝](backend.md) · [实现与验收](implementation.md)
 
-**directfs 通过树外 HostFS 后端统一原生文件操作、必要的虚拟属性和 PRoot 风格 l2s。同一宿主 inode 只有一份共享属性，不按容器建立属性视图。**
+**directfs 通过树外 FileBackend 后端统一原生文件操作、必要的虚拟属性和 PRoot 风格 l2s。同一宿主 inode 只有一份共享属性，不按容器建立属性视图。**
 
 ## 一层文件后端
 
@@ -10,9 +10,9 @@
 flowchart TB
     Guest["guest syscall"] --> VFS["Sentry：原 VFS / 权限算法 / inode 缓存"]
     VFS --> Direct["directfs：本地文件前端"]
-    Direct --> Local["Sentry 内 HostFS"]
+    Direct --> Local["Sentry 内 FileBackend"]
     Direct -->|"保留的挂载 / socket 路径"| LISA["原 LISAFS"]
-    LISA --> Proxy["Gofer 内 HostFS<br/>同一份 Go 实现"]
+    LISA --> Proxy["Gofer 内 FileBackend<br/>同一份 Go 实现"]
     Local --> Native["宿主 FD / 真实文件 / mode"]
     Proxy --> Native
     Local --> Links["树外 l2s<br/>App 共享 256 桶<br/>固定承载文件 / 直接软链接"]
@@ -21,7 +21,7 @@ flowchart TB
     Proxy --> DB
 ```
 
-HostFS 是 `core/pkg/hostfs` 中的文件后端，不是新进程或新的 VFS。它在实际读取/修改文件属性的同一层访问 DB。Sentry 的 VFS 不直接查询 SQL，也不维护另一份覆盖真实 mode/ACL 的完整元数据模型。
+FileBackend 是 `core/pkg/filebackend` 中的文件后端，不是新进程或新的 VFS。它在实际读取/修改文件属性的同一层访问 DB。Sentry 的 VFS 不直接查询 SQL，也不维护另一份覆盖真实 mode/ACL 的完整元数据模型。
 
 DB 连接出现在哪个进程，取决于文件操作在哪执行：directfs 的后端在 Sentry，保留的 LISAFS 后端在 Gofer。两边共用代码、schema 和文件身份规则，不各写一套元数据实现。
 
@@ -32,10 +32,10 @@ Gofer 保留现有角色及与 Sentry 的一对一关系，继续交付挂载根
 | 路径 | 能否原样满足目标 | 依据 |
 |---|---|---|
 | 上游 directfs | 不能作为完整产品路径直接启用 | 创建与 chown 使用真实宿主 UID/GID；查找、stat、getdents 等直接调用宿主，会绕过 Gofer 中的 l2s/虚拟属性 |
-| directfs + HostFS | 目标路径 | 在文件操作边界接入同一后端，保留原 VFS、缓存与数据 FD 路径；需要明确的树内接缝 |
-| LISAFS + Gofer HostFS | 修改面较小的对照方案 | 文件后端可在树外接入；元数据操作仍有 RPC。不能把它的私有实现包装一下，就视为支持 directfs |
+| directfs + FileBackend | 产品路径 | 在文件操作边界接入同一后端，保留原 VFS、缓存与数据 FD 路径；需要明确的树内接缝 |
+| LISAFS + Gofer FileBackend | 保留路径 | 在 Gofer 中使用同源后端处理挂载和 socket 等保留操作,LISAFS 协议保持上游 |
 
-普通 App UID 能直接操作自己有权访问的文件；它没有上游 directfs 启动环境中的宿主特权。产品不申请真实 user namespace 或额外 capabilities，仍以真实宿主权限为上限。directfs 适配的完整可用性和性能须在实施后验证，源码审计不等于设备验收。
+普通 App UID 能直接操作自己有权访问的文件；它没有上游 directfs 启动环境中的宿主特权。产品不申请真实 user namespace 或额外 capabilities，仍以真实宿主权限为上限。directfs 的可用性和性能由设备测试验证,不能仅据源码审计下结论。
 
 现有 Gofer 已在同一个 App UID 下执行底层文件调用。将相应调用放到 Sentry 内不会自动获得更多权限；真正需要适配的是 guest 身份、DAC 与 l2s 的呈现，不能继续调用真实 fchown 来表达 guest owner。
 
@@ -61,7 +61,7 @@ Gofer 保留现有角色及与 Sentry 的一对一关系，继续交付挂载根
 - 不改 VFS/auth 的权限算法，不复制一套 guest VFS；DB、l2s 与 DAC 具体逻辑在树外。
 - 原 systrap、映射 FD 交付与 DBT 一致性保持原契约；不添加内核通知。
 - 不恢复 root overlay/COW、isolated、probe、MemoryFile 降级或资源落盘；x64loader 仍由 assets API 提供到独立只读 guest tmpfs。
-- 不建立日志、恢复状态机、全树扫描或完整路径/FD 镜像。无数据迁移，卸载重装。
+- 未完成操作由[恢复协议](recovery.md)协调;不建立全树扫描或永久路径/FD 镜像。无数据迁移，卸载重装。
 
 ## 依据
 

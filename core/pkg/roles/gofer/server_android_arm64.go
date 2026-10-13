@@ -13,7 +13,7 @@ import (
 
 	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	"github.com/LukeXeon/rosetta/core/assets"
-	"github.com/LukeXeon/rosetta/core/pkg/hostfs"
+	"github.com/LukeXeon/rosetta/core/pkg/filebackend"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 	"gvisor.dev/gvisor/pkg/lisafs"
@@ -32,15 +32,16 @@ func openProcFD() error {
 }
 
 type Gofer struct {
-	lisa   *lisafs.Server
-	hostFS *hostfs.Filesystem
+	lisa        *lisafs.Server
+	fileBackend *filebackend.Backend
 
-	mu       sync.Mutex
-	hasConns *sync.Cond
-	closed   bool
-	sockets  []*unet.Socket
-	done     chan struct{}
-	doneOnce sync.Once
+	mu         sync.Mutex
+	hasConns   *sync.Cond
+	closed     bool
+	sockets    []*unet.Socket
+	mountRoots []*filebackend.File
+	done       chan struct{}
+	doneOnce   sync.Once
 }
 
 // Boot 拉起 gofer(首个 attachMounts 前完成)。
@@ -48,12 +49,12 @@ func Boot(dataDir string) (*Gofer, error) {
 	if err := openProcFD(); err != nil {
 		return nil, err
 	}
-	files, err := hostfs.Open(dataDir, assets.New())
+	files, err := filebackend.Open(dataDir, assets.New())
 	if err != nil {
 		return nil, err
 	}
 	w := &Gofer{
-		lisa: lisafs.NewServer(), hostFS: files, done: make(chan struct{}),
+		lisa: lisafs.NewServer(), fileBackend: files, done: make(chan struct{}),
 	}
 	w.hasConns = sync.NewCond(&w.mu)
 	go func() {
@@ -65,7 +66,8 @@ func Boot(dataDir string) (*Gofer, error) {
 		}
 		w.mu.Unlock()
 		w.lisa.Wait()
-		_ = w.hostFS.Close()
+		w.closeMountRoots()
+		_ = w.fileBackend.Close()
 		w.doneOnce.Do(func() { close(w.done) })
 	}()
 	return w, nil
@@ -120,13 +122,19 @@ func (w *Gofer) attachMount(index, total int, spec *hostedpb.MountSource) (int, 
 		return -1, false, fmt.Errorf("gofer: gofer 已关闭")
 	}
 	w.mu.Unlock()
-	resolved, err := w.hostFS.ResolveMount(spec.Path)
+	source, err := w.fileBackend.ResolveMount(spec.Path, spec.ReadOnly)
 	if err != nil {
 		return -1, false, err
 	}
-	stat, err := os.Stat(resolved)
-	if err != nil {
-		return -1, false, fmt.Errorf("gofer: 读取挂载源属性: %w", err)
+	owned := true
+	defer func() {
+		if owned {
+			source.Close()
+		}
+	}()
+	var stat unix.Statx_t
+	if err := source.Stat(source.FD(), &stat); err != nil {
+		return -1, false, err
 	}
 	config := &fsgofer.Config{
 		RUID: os.Getuid(), EUID: os.Geteuid(), RGID: os.Getgid(), EGID: os.Getegid(),
@@ -138,13 +146,12 @@ func (w *Gofer) attachMount(index, total int, spec *hostedpb.MountSource) (int, 
 	if err := config.HostFifo.Set(spec.HostFifo); err != nil {
 		return -1, false, err
 	}
-	mode := stat.Mode()
-	if !stat.IsDir() && !mode.IsRegular() &&
-		!(mode&os.ModeSocket != 0 && config.HostUDS.AllowOpen()) &&
-		!(mode&os.ModeNamedPipe != 0 && config.HostFifo.AllowOpen()) {
-		return -1, false, fmt.Errorf("gofer: 不支持或未允许的挂载源类型: %s (%s)", resolved, mode)
+	mode := uint32(stat.Mode) & unix.S_IFMT
+	isDir := mode == unix.S_IFDIR
+	if !isDir && mode != unix.S_IFREG && !(mode == unix.S_IFSOCK && config.HostUDS.AllowOpen()) && !(mode == unix.S_IFIFO && config.HostFifo.AllowOpen()) {
+		return -1, false, fmt.Errorf("gofer: 不支持或未允许的挂载源类型: %s (%#o)", spec.Path, mode)
 	}
-	if index == 0 && !stat.IsDir() {
+	if index == 0 && !isDir {
 		return -1, false, fmt.Errorf("gofer: 根文件系统必须是目录")
 	}
 	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
@@ -158,19 +165,27 @@ func (w *Gofer) attachMount(index, total int, spec *hostedpb.MountSource) (int, 
 		_ = unix.Close(clientEnd)
 		return -1, false, err
 	}
-	connection, err := w.lisa.CreateConnection(socket, resolved,
-		fsgofer.ConnectionOpts(spec.ReadOnly), w.hostFS.Connection(config, spec.ReadOnly))
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		_ = socket.Close()
+		_ = unix.Close(clientEnd)
+		return -1, false, fmt.Errorf("gofer: gofer 已关闭")
+	}
+	connection, err := w.lisa.CreateConnection(socket, spec.Path, fsgofer.ConnectionOpts(spec.ReadOnly), w.fileBackend.Connection(config, source))
 	if err != nil {
+		w.mu.Unlock()
 		_ = socket.Close()
 		_ = unix.Close(clientEnd)
 		return -1, false, err
 	}
-	w.lisa.StartConnection(connection)
-	w.mu.Lock()
 	w.sockets = append(w.sockets, socket)
+	w.mountRoots = append(w.mountRoots, source)
+	owned = false
+	w.lisa.StartConnection(connection)
 	w.hasConns.Broadcast()
 	w.mu.Unlock()
-	return clientEnd, !stat.IsDir(), nil
+	return clientEnd, !isDir, nil
 }
 
 // Stop 关停全部文件服务连接。
@@ -188,11 +203,21 @@ func (w *Gofer) Stop() {
 	w.mu.Unlock()
 	w.lisa.Wait()
 	w.lisa.Destroy()
-	_ = w.hostFS.Close()
+	w.closeMountRoots()
+	_ = w.fileBackend.Close()
 	w.doneOnce.Do(func() { close(w.done) })
 }
 
 // WaitDone 阻塞至全部 LISAFS 连接断开或 Stop(gomobile 同步调用)。
 func (w *Gofer) WaitDone() {
 	<-w.done
+}
+
+func (w *Gofer) closeMountRoots() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, root := range w.mountRoots {
+		root.Close()
+	}
+	w.mountRoots = nil
 }

@@ -2,7 +2,7 @@
 
 [文件系统架构](../filesystem/architecture.md) · [表结构](storage.md) · [l2s 生命周期](../hardlinks/lifecycle.md)
 
-**HostFS 按真实 inode 管理共享属性，容器不是属性的所有者。tmpfs 不导入 DB，真实 mode 不存 DB。**
+**FileBackend 按真实 inode 管理共享属性，容器不是属性的所有者。tmpfs 不导入 DB，真实 mode 不存 DB。**
 
 ```mermaid
 flowchart LR
@@ -29,10 +29,10 @@ flowchart LR
 
 已打开对象继续用同一 dev/ino 访问 DB，不退回某个容器的私有 snapshot。没有容器或进程存活时，只要文件还有名字，原属性仍然有效；重新启动任意容器后继续读取同一行。
 
-不建立跨进程打开引用账本，因而不承诺精确判断最后一个 FD 关闭的时刻。名称删除不立即清所有权/xattr；确认新 inode 创建时重置该 ID 的旧记录。代价是已销毁 inode 的残留行可能保留到 ID 再次使用，数据库行数不严格等于活 inode 数量；不另加扫描、标记或恢复系统来隐藏这个边界。
+不建立跨进程打开引用账本，因而不承诺精确判断最后一个 FD 关闭的时刻。名称删除不立即清所有权/xattr；确认新 inode 创建时重置该 ID 的旧记录。代价是已销毁 inode 的残留行可能保留到 ID 再次使用，数据库行数不严格等于活 inode 数量；不增加扫描或标记来隐藏这个边界;操作恢复不据此判断最后 FD 关闭。
 
 普通读取和映射不查询属性 DB。写入时必要的 capability 清除以共享 DB 为权威，不采用进程内负缓存，见[共享属性约束](concurrency.md)。
 
-宿主绕过 HostFS 删除/重建时，保留同类 inode 复用限制；不增加 generation/btime、全树扫描、轮询、内核通知或 abort。两个受管容器通过 HostFS 操作同一文件属于正常共享访问，不能归入宿主绕行的例外。
+宿主绕过 FileBackend 删除/重建时，保留同类 inode 复用限制；不增加 generation/btime、全树扫描、轮询、内核通知或 abort。两个受管容器通过 FileBackend 操作同一文件属于正常共享访问，不能归入宿主绕行的例外。
 
-不存在持久操作日志或崩溃后自动恢复。真实写入失败不创建磁盘/tmpfs 副本；独立 guest tmpfs 与资源挂载仍随 Kernel 回收。
+出生、名称变化和临时 DAC 使用[操作日志](../filesystem/recovery.md)恢复进程崩溃。真实写入失败不创建磁盘/tmpfs 副本；独立 guest tmpfs 与资源挂载仍随 Kernel 回收。

@@ -1,15 +1,26 @@
 package com.github.rosetta.app
 
+import android.app.ActivityManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.content.ServiceConnection
 import android.database.sqlite.SQLiteConstraintException
 import android.database.sqlite.SQLiteDatabase
+import android.os.IBinder
+import android.os.ParcelFileDescriptor
+import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.workers.ExecutorRole
 import com.github.rosetta.workers.GoferRole
+import com.github.rosetta.workers.IContainerListener
+import com.github.rosetta.workers.ISupervisor
 import com.github.rosetta.workers.RosettaDatabase
 import com.github.rosetta.workers.SentryRole
+import com.github.rosetta.workers.SupervisorService
 import com.github.rosetta.workers.parcel.ContainerInfo
+import com.github.rosetta.workers.parcel.ContainerParams
 import com.github.rosetta.workers.parcel.ProcessState
 import com.github.rosetta.workers.parcel.RoleKey
 import com.github.rosetta.workers.parcel.WorkerDescription
@@ -17,10 +28,15 @@ import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerLaunch
 import java.io.File
 import java.util.UUID
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -180,6 +196,141 @@ class ProcessDatabaseTest {
                     "VALUES (1,2,42,43)",
             )
         }
+    }
+
+    @Test
+    fun fileBackendPreparationInGoferReadsApkAssetsAndLeavesNoPendingOperations() =
+        runBlocking(Dispatchers.IO) {
+            val app = InstrumentationRegistry.getInstrumentation().targetContext
+            assertNoGoRuntime(Process.myPid())
+            assertRootfsLocationDoesNotPrepareFiles(app)
+            val root = RootfsManager.location(app)
+            assertNoGoRuntime(Process.myPid())
+            withSupervisor(app) { supervisor ->
+                val supervisorPid = app.getSystemService(ActivityManager::class.java)
+                    .runningAppProcesses.single {
+                        it.processName == app.packageName + ":supervisor"
+                    }.pid
+                assertNoGoRuntime(supervisorPid)
+                val id = "filebackend-rootfs-" + UUID.randomUUID()
+                val spec = JSONObject()
+                    .put("ociVersion", "1.0.2")
+                    .put("root", JSONObject().put("path", root.dir.absolutePath))
+                    .put(
+                        "process",
+                        JSONObject().put("cwd", "/")
+                            .put("args", JSONArray(listOf("/bin/busybox", "true"))),
+                    )
+                val container = supervisor.createContainer(ContainerParams(id, spec.toString()))
+                val database = RosettaDatabase.open(app)
+                try {
+                    val exit = CompletableDeferred<Int>()
+                    container.addListener(object : IContainerListener.Stub() {
+                        override fun onExit(code: Int) {
+                            exit.complete(code)
+                        }
+                    })
+                    val stdio = mutableListOf<ParcelFileDescriptor>()
+                    try {
+                        repeat(3) {
+                            stdio +=
+                                ParcelFileDescriptor.open(
+                                    File("/dev/null"),
+                                    ParcelFileDescriptor.MODE_READ_WRITE,
+                                )
+                        }
+                        container.start(stdio.toTypedArray())
+                    } finally {
+                        stdio.forEach { it.close() }
+                    }
+                    assertEquals(0, withTimeout(60.seconds) { exit.await() })
+                    assertNotNull(database.containers().get(id))
+                    assertNoGoRuntime(Process.myPid())
+                    assertNoGoRuntime(supervisorPid)
+                } finally {
+                    database.close()
+                    container.delete()
+                }
+            }
+            assertPreparedRootfs(app, root)
+        }
+
+    private fun assertRootfsLocationDoesNotPrepareFiles(app: Context) {
+        val directory = File(app.filesDir, "filebackend-layout-" + UUID.randomUUID())
+            .apply { mkdirs() }
+        try {
+            val location = RootfsManager.location(RootfsContext(app, directory))
+            assertFalse(location.busybox.exists())
+            assertFalse(File(directory, "databases/rosetta.db").exists())
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    private fun assertPreparedRootfs(app: Context, root: RootfsManager.Rootfs) {
+        val expected = app.assets.open("rootfs/busybox-aarch64").use { it.readBytes() }
+        assertTrue(expected.contentEquals(root.busybox.readBytes()))
+        assertTrue(root.busybox.canExecute())
+        SQLiteDatabase.openDatabase(
+            app.getDatabasePath("rosetta.db").path,
+            null,
+            SQLiteDatabase.OPEN_READONLY,
+        ).use { database ->
+            database.rawQuery(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN " +
+                    "('file_ownership','file_xattrs','file_links','file_operations','file_operation_scopes')",
+                null,
+            ).use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(5, cursor.getInt(0))
+            }
+            database.rawQuery(
+                "SELECT (SELECT COUNT(*) FROM file_operations) + (SELECT COUNT(*) FROM file_operation_scopes)",
+                null,
+            ).use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(0, cursor.getInt(0))
+            }
+        }
+    }
+
+    private suspend fun <T> withSupervisor(
+        context: Context,
+        action: suspend (ISupervisor) -> T,
+    ): T {
+        val ready = CompletableDeferred<ISupervisor>()
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                ready.complete(ISupervisor.Stub.asInterface(binder))
+            }
+            override fun onServiceDisconnected(name: ComponentName) = Unit
+        }
+        check(
+            context.bindService(
+                Intent(context, SupervisorService::class.java),
+                connection,
+                Context.BIND_AUTO_CREATE,
+            ),
+        )
+        try {
+            val supervisor = withTimeout(30.seconds) { ready.await() }
+            supervisor.listContainers()
+            return action(supervisor)
+        } finally {
+            context.unbindService(connection)
+        }
+    }
+
+    private fun assertNoGoRuntime(pid: Int) {
+        val maps = File("/proc/$pid/maps").readText()
+        assertFalse("Go runtime loaded into management/UI PID $pid", maps.contains("libgojni.so"))
+    }
+
+    private class RootfsContext(base: Context, private val directory: File) :
+        ContextWrapper(base) {
+        override fun getApplicationContext(): Context = this
+        override fun getDataDir(): File = directory
+        override fun getFilesDir(): File = File(directory, "files").apply { mkdirs() }
     }
 
     private class DatabaseContext(base: Context, private val directory: File) :

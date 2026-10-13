@@ -1,6 +1,6 @@
 //go:build linux || android
 
-package hostfs
+package filebackend
 
 import (
 	"golang.org/x/sys/unix"
@@ -9,16 +9,16 @@ import (
 	"gvisor.dev/gvisor/runsc/fsgofer"
 )
 
-// connection adapts the same HostFS source to the original LISAFS server.
+// connection adapts the same FileBackend source to the original LISAFS server.
 // Message support, framing, dispatch and synchronization remain upstream.
 type connection struct {
-	fs       *Filesystem
-	config   *fsgofer.Config
-	readonly bool
+	fs     *Backend
+	config *fsgofer.Config
+	root   *File
 }
 
-func (fs *Filesystem) Connection(config *fsgofer.Config, readonly bool) lisafs.ConnectionImpl {
-	return &connection{fs: fs, config: config, readonly: readonly}
+func (fs *Backend) Connection(config *fsgofer.Config, root *File) lisafs.ConnectionImpl {
+	return &connection{fs: fs, config: config, root: root}
 }
 
 func (c *connection) MaxMessageSize() uint32 { return lisafs.MaxMessageSize() }
@@ -28,11 +28,11 @@ func (c *connection) SupportedMessages() []lisafs.MID {
 }
 
 func (c *connection) Mount(conn *lisafs.Connection, node *lisafs.Node) (*lisafs.ControlFD, lisafs.Statx, int, error) {
-	fd, err := unix.Open(node.FilePath(), unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := unix.FcntlInt(uintptr(c.root.FD()), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {
 		return nil, lisafs.Statx{}, -1, err
 	}
-	file, err := c.fs.Root(fd, c.readonly)
+	file, err := c.fs.Root(fd, c.root.readonly)
 	if err != nil {
 		return nil, lisafs.Statx{}, -1, err
 	}

@@ -12,7 +12,7 @@ flowchart TB
     Files["单一资源源目录"] --> Mobile
     Files --> Embed
     Runtime["Runtime 资源装载"] -->|"Resources.Open / ReadFile"| Manager
-    Schema["HostFS 共享 schema"] -->|"Resources.ReadFile"| Manager
+    Schema["FileBackend 共享 schema"] -->|"Resources.ReadFile"| Manager
     Other["其他资源消费者"] -->|"同一抽象"| Manager
 ```
 
@@ -40,7 +40,7 @@ Go 业务层仅使用 Resources。例如文件元数据组件读取 schema/share
 
 | 目标资源 | 消费者 | 供给 |
 |---|---|---|
-| schema/shared.sql | Room 建库回调 / HostFS 文件后端 | 同一 SQL 文件；Room 经 APK assets 读取，HostFS 经 Resources 读取 |
+| schema/shared.sql | Room 建库回调 / FileBackend 文件后端 | 同一 SQL 文件；Room 经 APK assets 读取，FileBackend 经 Resources 读取 |
 | x64loader/* | Runtime | 读取后在独立 guest tmpfs 装载，只读发布 |
 | 其他 XML / 配置 / 静态文本 | 所属组件 | 统一 Resources 供给，由 ResourceManager 管理后端；业务不识别后端 |
 
