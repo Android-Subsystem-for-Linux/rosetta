@@ -12,7 +12,7 @@
 | Go | 1.26.3 | `core/go.mod`;gomobile 与 Protobuf 工具由构建自动编译 |
 | Rust | 1.98.1 | `rust-toolchain.toml` 固定版本、组件与 `aarch64-linux-android`、`aarch64-unknown-linux-musl` 目标 |
 | CMake | 3.22 及以上 | 经 Corrosion 驱动 Cargo |
-| Docker | 任意近期版本 | 只用于构建上游 syscall 测试件 |
+| Docker | 任意近期版本，支持 Linux ARM64 容器 | 构建官方 Box64 与上游 syscall 测试件 |
 
 获取源码时带上子模块:
 
@@ -22,7 +22,7 @@ git clone --recursive <仓库地址>
 git submodule update --init --recursive
 ```
 
-`third_party/gvisor` 是 gVisor 分支,`third_party/corrosion` 是 CMake 的 Cargo 集成。
+`third_party/gvisor` 是 gVisor 分支,`third_party/corrosion` 是 CMake 的 Cargo 集成，`third_party/box64` 固定官方 Box64 原始源码。
 
 ## 常用命令
 
@@ -42,6 +42,9 @@ git submodule update --init --recursive
 
 ```mermaid
 flowchart TB
+    Box64["官方 Box64 子模块"] --> BoxBuild["Linux ARM64 / 上游 CMake<br/>Release Box64"]
+    Files["core/assets/files"] --> Runtime[":core:buildRuntimeAssets<br/>core/build/generated/runtime-assets"]
+    BoxBuild --> Runtime
     Proto["proto/src/main/proto"] --> Buf["Buf + protoc-gen-go<br/>(tools/protogen)"]
     Buf --> GoApi["core/api(随源码提交)"]
     GoApi --> Gomobile["gomobile bind<br/>core/build/gomobile/&lt;variant&gt;"]
@@ -56,6 +59,7 @@ flowchart TB
     UniFFI --> App
     Corrosion --> App
     Services --> App
+    Runtime --> App
 ```
 
 | 部分 | 位置 | 说明 |
@@ -66,6 +70,7 @@ flowchart TB
 | UniFFI | `a64shim/CMakeLists.txt` | 从同一个 `liba64shim.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源,见 [Protobuf 生成](protobuf.md) |
+| Box64 / assets | `:core:buildRuntimeAssets` | Docker 内构建官方 Linux ARM64 Box64；源码副本与 CMake 产物在 `core/build/box64`，完整 APK 资源在 `core/build/generated/runtime-assets`，通过 AGP 生成资源 API 接入 |
 
 ## 发布构建
 
@@ -75,6 +80,8 @@ flowchart TB
 | `liba64shim.so` | Cargo dev profile(`opt-level = 2`) | Cargo release:`lto = true`、`codegen-units = 1`、`strip = "debuginfo"`;保留符号表,UniFFI 运行时要读 |
 
 两种变体都按 arm64、API 26、`rosetta_mobile_assets` 标签和 16 KiB ELF 对齐构建。CMake/Corrosion 按 Android 变体选择 Cargo profile;AGP 的 RelWithDebInfo 名称不影响 Rust 的 release 配置。
+
+Box64 是 guest Linux 程序，使用官方通用 ARM64 Release 构建，不使用 Android NDK/bionic；两种 APK 变体共用同一资源任务。[官方 Box64 构建](../dbt/box64-source.md)记录原版源码、运行库与装载契约。首次构建需要 Docker 拉取固定基础镜像并安装构建工具，后续复用镜像与增量产物。
 
 debuggable 的 APK 里 ART 不使用 AOT 代码,每个 Worker 进程出生约慢一倍(真机 debug 约 720 ms,release 约 335 ms)。测量启动或 fork 性能时要注明用的是哪种包。
 

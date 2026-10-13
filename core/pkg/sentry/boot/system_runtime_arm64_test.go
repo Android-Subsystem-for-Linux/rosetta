@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/LukeXeon/rosetta/core/assets"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/systemruntime"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -140,6 +141,27 @@ func TestBox64InterpreterAndLoadSegments(t *testing.T) {
 	if file.Machine != elf.EM_AARCH64 {
 		t.Fatalf("unexpected asset architecture: %v", file.Machine)
 	}
+	paths, err := file.DynString(elf.DT_RPATH)
+	if err != nil || len(paths) != 1 || paths[0] != systemruntime.LibrariesPath {
+		t.Fatalf("native runtime path: %q err=%v", paths, err)
+	}
+	paths, err = file.DynString(elf.DT_RUNPATH)
+	if err != nil || len(paths) != 0 {
+		t.Fatalf("unexpected RUNPATH overrides RPATH: %q err=%v", paths, err)
+	}
+	dependencies, err := file.DynString(elf.DT_NEEDED)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range dependencies {
+		if _, err := assets.New().ReadFile("x64loader/lib/" + name); err != nil {
+			t.Fatalf("missing native runtime dependency %q: %v", name, err)
+		}
+	}
+	// glibc 在首次 pthread_exit/取消时才 dlopen,不会出现在 Box64 的 NEEDED 中。
+	if _, err := assets.New().ReadFile("x64loader/lib/libgcc_s.so.1"); err != nil {
+		t.Fatalf("missing native pthread unwind runtime: %v", err)
+	}
 	var end uint64
 	for _, program := range file.Progs {
 		switch program.Type {
@@ -154,6 +176,25 @@ func TestBox64InterpreterAndLoadSegments(t *testing.T) {
 				t.Fatalf("invalid or overlapping load segment: %+v", program.ProgHeader)
 			}
 			end = program.Vaddr + program.Memsz
+		}
+	}
+}
+
+func TestBox64SystemRulePreservesGuestLibrarySearchEnvironment(t *testing.T) {
+	registry := binfmt.NewRegistry()
+	if err := installSystemFormats(registry); err != nil {
+		t.Fatal(err)
+	}
+	header := make([]byte, 256)
+	copy(header, []byte{0x7f, 'E', 'L', 'F', 2, 1, 1})
+	header[16], header[18] = 2, 0x3e
+	match, err := registry.Match(nil, header, "/bin/guest", []string{"guest"}, nil)
+	if err != nil || match == nil || match.Interpreter != systemruntime.Box64Path {
+		t.Fatalf("x64 format: %+v, %v", match, err)
+	}
+	for _, addition := range match.EnvAdd {
+		if strings.HasPrefix(addition, "LD_LIBRARY_PATH=") {
+			t.Fatalf("native loader must not overwrite guest library search: %q", addition)
 		}
 	}
 }

@@ -44,7 +44,7 @@ Go 业务层仅使用 Resources。例如文件元数据组件读取 schema/share
 | x64loader/* | Runtime | 读取后在独立 guest tmpfs 装载，只读发布 |
 | 其他 XML / 配置 / 静态文本 | 所属组件 | 统一 Resources 供给，由 ResourceManager 管理后端；业务不识别后端 |
 
-唯一源目录为 core/assets/files，包含 schema 与 x64loader；Resources、ResourceManager 与私有后端位于 core/assets。Android assets 打包和 go:embed 指向同一 files 子树，[共享 schema](../../core/assets/files/schema/shared.sql)只有一份源文件。不维护 Go 内联文本或第二份资源文件。
+资源文件集中在 core/assets/files，包含 schema 与 x64loader；Resources、ResourceManager 与私有后端位于 core/assets。[共享 schema](../../core/assets/files/schema/shared.sql)只有一份源文件。APK 构建在 core/build 下组装该树，并以[官方 Box64 源码构建](../dbt/box64-source.md)替换 loader、原版配置与许可证，重新生成版本及校验清单；不在手写源码目录生成构建产物。standalone 的 go:embed 使用资产制备脚本从同一官方提交刷新的 files 子树。不维护 Go 内联文本或第二份手写资源。
 
 | 环境 | 后端选择与失败行为 |
 |---|---|
@@ -64,6 +64,10 @@ AndroidGoLab/ndk 是 Go mobile 已有 API 的补充；mobile 后端沿用 x/mobi
 | glibc / ELF加载器 | /sys/kernel/x64loader/lib | 原assets文件名，直接引用ld-linux-aarch64.so.1，无ld别名 |
 | box64rc | /sys/kernel/x64loader/lib/box64rc | 原路径，只读 |
 | licenses / REVISION / SHA256SUMS | /sys/kernel/x64loader下对应原目录/文件 | 原assets文件树，只读 |
+
+Box64 的 ELF interpreter 与 `DT_RPATH` 都固定指向本资源树的 `lib`。原生依赖不依靠向 guest 环境注入 `LD_LIBRARY_PATH`；Box64 以空环境重新 exec 自身时也能装载附带 glibc，guest 自己的库搜索变量保留原值。构建使用固定官方源码，只调整 ELF 装载元数据并校验依赖闭包，不复制资源到 Android 宿主文件系统。
+
+原生库闭包包含 glibc 延迟装载的 ARM64 `libgcc_s.so.1`，用于 pthread 退出、取消与展开；它与许可证一起作为固定版本、固定校验和的资产供给。x64 测试 rootfs 里的 x86_64 libgcc 不能替代这个原生库。
 
 ```mermaid
 flowchart LR
@@ -96,6 +100,6 @@ sequenceDiagram
 
 /var/cache/x64loader是普通rootfs路径，不挂专用tmpfs，不自动mkdir或设置权限，不绕过只读限制。默认真实数据由Gofer访问，持久性服从底层rootfs；用户声明的普通OCI挂载仍生效。该目录不成为assets来源。
 
-产品assets API与standalone embed分别验证；embed成绩不替代APK环境。检查原树/只读/退出回收、只读rootfs、冲突和加载失败，以及无直接后端调用/宿主载荷复制。供给验证不授权新增x64工作量。
+产品assets API与standalone embed分别验证；embed成绩不替代APK环境。检查原树/只读/退出回收、只读rootfs、冲突和加载失败，以及无直接后端调用/宿主载荷复制。资源供给验证与[x64 程序验证](../dbt/box64.md)分别记分；x64 实验同样不得复制 assets 到宿主。
 
 旧应用数据通过卸载重装移除，无目录迁移/扫描/启动清理。

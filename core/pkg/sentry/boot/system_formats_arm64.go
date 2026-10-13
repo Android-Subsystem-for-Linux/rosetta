@@ -18,7 +18,5 @@ func installSystemFormats(registry *binfmt.Registry) error {
 		"BOX64_RCFILE=" + systemruntime.LibrariesPath + "/box64rc",
 		"BOX64_DYNACACHE=1",
 		"BOX64_DYNACACHE_FOLDER=" + systemruntime.CachePath,
-		// 打包的 glibc 不在 ld.so 默认搜索路径内;只对解释器进程注入。
-		"LD_LIBRARY_PATH=" + systemruntime.LibrariesPath,
 	})
 }

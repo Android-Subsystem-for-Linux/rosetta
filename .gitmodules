@@ -5,3 +5,6 @@
 [submodule "third_party/corrosion"]
 	path = third_party/corrosion
 	url = https://github.com/corrosion-rs/corrosion.git
+[submodule "third_party/box64"]
+	path = third_party/box64
+	url = https://github.com/ptitSeb/box64.git
