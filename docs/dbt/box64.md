@@ -18,7 +18,7 @@ flowchart LR
 
 Box64 自身的 ELF interpreter 与 `DT_RPATH` 指向同一资源树的原生库。它包装 x64 `execve` 时会直接重启 ARM64 Box64，内核不会再次匹配 x64 binfmt；因此原生库装载必须能在空环境下完成，不借覆写 guest 的 `LD_LIBRARY_PATH` 维持。
 
-产品 Box64 从固定的官方子模块构建，版本与边界见[官方 Box64 构建](box64-source.md)；glibc 为 `2.44-2`。Box64 将代码与管理数据放入同一可执行分配，见[布局](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/dynarec_native.c#L759-L784)与[RWX 分配](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/custommem.c#L1780-L1838)。修改同页数据不等于修改指令。
+产品使用固定的 Box64 0.4.3-3+dfsg-1 预编译成品，版本与边界见[Box64 成品资源](box64-assets.md)；glibc 为 `2.44-2`。Box64 将代码与管理数据放入同一可执行分配，见[布局](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/dynarec_native.c#L759-L784)与[RWX 分配](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/custommem.c#L1780-L1838)。修改同页数据不等于修改指令。
 
 ## JIT 页恢复
 
@@ -64,8 +64,8 @@ flowchart TB
 | 7 | 完成质量检查，冻结新 APK；ARM64 原通过集合零回退，另按[上游测试接入](../development/upstream-tests.md#x86_64-接入)建立独立 x64 baseline |
 | 8 | 功能与 baseline 情况明确后，再做同输入真机 A/B，并根据实际热点评估专项优化；完整保留首次和慢轮结果 |
 
-运行修复范围包括 a64shim、既有探针，以及现有 x64loader 制备脚本和对应资产的 ELF 装载元数据、binfmt 库路径注入及其测试；官方 Box64 构建通过 `:core` 的资源生成接入。各修复按主题提交；不改 gVisor、systrap、LISAFS、Worker、KSP、资源来源或缓存格式。
+运行修复范围包括 a64shim、既有探针，以及现有 x64loader 制备脚本和对应资产的 ELF 装载元数据、binfmt 库路径注入及其测试；Box64 成品直接作为静态 assets 打包，不接入源码构建。各修复按主题提交；不改 gVisor、systrap、LISAFS、Worker、KSP、资源来源或缓存格式。
 
 Box64 身份用于确认执行链与性能归因；当前不新增跨语言“可信 Box64”标志。优化以实际指令与映射为依据，不直接执行其原始 A64 JIT，不绕过 B+G、TLS/syscall 虚拟化，不关闭源码一致性或降低 Box64 默认的正确性选项。
 
-验收目标是对官方 Box64 透明，不要求替 Box64 补齐全部 x64 Linux 语义。上游能力缺口、未定位失败与本系统回归分别记录，不能用“上游限制”代替实际定位；具体边界见[官方 Box64 构建](box64-source.md)。
+验收目标是对官方 Box64 透明，不要求替 Box64 补齐全部 x64 Linux 语义。上游能力缺口、未定位失败与本系统回归分别记录，不能用“上游限制”代替实际定位；具体边界见[Box64 成品资源](box64-assets.md)。

@@ -1,6 +1,5 @@
 import java.util.zip.ZipFile
 import javax.inject.Inject
-import org.gradle.api.file.FileSystemOperations
 import org.gradle.process.ExecOperations
 
 plugins {
@@ -68,32 +67,10 @@ val generateGoProto = tasks.register<Exec>("generateGoProto") {
     }
 }
 val ndkDirectory = androidComponents.sdkComponents.ndkDirectory
-val box64Source = rootProject.layout.projectDirectory.dir("third_party/box64")
-val runtimeBuildDirectory = layout.projectDirectory.dir("pkg/sentry/extensions/systemruntime")
-val buildRuntimeAssets = tasks.register<BuildRuntimeAssets>("buildRuntimeAssets") {
-    group = "build"
-    description = "Build official Box64 and assemble the APK runtime assets."
-    resourcesDirectory.set(layout.projectDirectory.dir("assets/files"))
-    sourceDirectory.set(box64Source)
-    buildScript.set(runtimeBuildDirectory.file("build_box64.sh"))
-    inputs.file(runtimeBuildDirectory.file("Dockerfile"))
-    inputs.property(
-        "box64Revision",
-        providers.exec {
-            workingDir(box64Source)
-            commandLine("git", "rev-parse", "HEAD")
-        }.standardOutput.asText.map { it.trim() },
-    )
-    workDirectory.set(layout.buildDirectory.dir("box64"))
-    outputDirectory.set(layout.buildDirectory.dir("generated/runtime-assets"))
-}
 
 androidComponents {
     onVariants { variant ->
-        variant.sources.assets?.addGeneratedSourceDirectory(
-            buildRuntimeAssets,
-            BuildRuntimeAssets::outputDirectory,
-        )
+        variant.sources.assets?.addStaticSourceDirectory("assets/files")
         val name = variant.name
         val cap = name.replaceFirstChar { it.uppercase() }
         val linkerFlags = buildList {
@@ -153,39 +130,6 @@ androidComponents {
         variant.consumerProguardFiles.add(
             rules.map { layout.buildDirectory.file("gobind/$name/rules/proguard.txt").get() },
         )
-    }
-}
-
-abstract class BuildRuntimeAssets : DefaultTask() {
-    @get:InputDirectory abstract val resourcesDirectory: DirectoryProperty
-
-    @get:InputDirectory abstract val sourceDirectory: DirectoryProperty
-
-    @get:InputFile abstract val buildScript: RegularFileProperty
-
-    @get:LocalState abstract val workDirectory: DirectoryProperty
-
-    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
-
-    @get:Inject abstract val files: FileSystemOperations
-
-    @get:Inject abstract val execOperations: ExecOperations
-
-    @TaskAction
-    fun build() {
-        files.sync {
-            from(resourcesDirectory)
-            into(outputDirectory)
-        }
-        execOperations.exec {
-            commandLine(
-                "bash",
-                buildScript.get().asFile,
-                sourceDirectory.get().asFile,
-                workDirectory.get().asFile,
-                outputDirectory.get().dir("x64loader").asFile,
-            )
-        }
     }
 }
 
