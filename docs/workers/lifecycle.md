@@ -4,7 +4,7 @@
 
 ```mermaid
 flowchart TB
-    C["Supervisor"] --> M["WorkerManager / 统一组件池"]
+    C["Supervisor"] --> M["WorkerManager<br/>统一组件池"]
     M --> S["sentry：容器 Kernel"]
     M --> G["gofer：固定属于 sentry"]
     M --> E["executor：固定属于 sentry"]
@@ -13,8 +13,10 @@ flowchart TB
     S --> Stop["关闭角色 / 原实例自终止"]
     G --> Stop
     E --> Stop
-    Stop --> Death["原 IWorker Binder 死亡"]
-    Death --> Free["WorkerDao 释放组件"]
+    Stop --> Keep["清理期间<br/>保持重要绑定"]
+    Keep --> Death["原 IWorker Binder 死亡"]
+    Death --> Unbind["立即解绑"]
+    Unbind --> Free["WorkerDao 释放组件"]
 ```
 
 Supervisor 持有统一启动记录和管理绑定。存活 sentry 持有自身保活，以及唯一 gofer、活跃/清理/空闲 executor 的真实重要绑定。角色没有自己的 FGS；这些连接不能因 Supervisor 更替而丢失。
@@ -47,7 +49,7 @@ instanceToken 用来区别进程出生，不能替代原 Binder/固定归属匹�
 ## 停止与删除
 
 ```mermaid
-flowchart LR
+flowchart TB
     Delete["关闭新申请 / 删除容器"] --> Seal["封闭 sentry 原池"]
     Seal --> Stop["停止 guest / 关闭全部子角色<br/>最终关闭 sentry"]
     Stop --> Death["确认生产者死亡与引用终态"]
@@ -56,7 +58,7 @@ flowchart LR
     Rows --> Release["释放容器 ID"]
 ```
 
-停止先关闭新申请，再释放所有者与管理端的实际 AUTO_CREATE/重要绑定，持有原 IWorker 引用发起自终止并等待死亡；Sentry 自身保活在角色关闭时释放。这样旧绑定不会在死亡后自动重建同一启动身份。关闭和解绑幂等，先到的死亡与迟到连接统一归入原操作。
+停止先关闭新申请，再释放所有者的子实例保活，管理端保留原实例的重要绑定，持有原 IWorker 引用发起自终止。IWorker.stop 是异步请求；在原 Binder 确认死亡前解绑，可能让 Android 将仍在清理的 Worker 冻结。死亡处理先立即解绑，再执行记录退役与组件释放，避免 AUTO_CREATE 留存并重建进程；Sentry 自身保活在角色关闭时释放。关闭和解绑幂等，先到的死亡与迟到连接统一归入原操作。
 
 stopSelf、解绑、空闲或超时不能当作死亡；尚未取得 Binder 的绑定失败也需取消创建、处理晚到连接，未确认终结保留组件占用。不能根据 executor 自报 PID 杀其他进程。[ServiceConnection 语义](https://developer.android.com/reference/android/content/ServiceConnection)
 
@@ -77,7 +79,7 @@ stopWorker(sentry) 由 SupervisorCoordinator 编排整个容器停止；手动�
 Supervisor 使用公开 SDK 的 [BOOT_COUNT](https://developer.android.com/reference/android/provider/Settings.Global#BOOT_COUNT) 区分设备重启与同次启动内的服务重连。
 
 ```mermaid
-flowchart LR
+flowchart TB
     Start["Supervisor 启动"] --> Boot["读取 BOOT_COUNT"]
     Boot --> Same{"与 DB 相同？"}
     Same -->|是| Adopt["认养原 Worker Binder"]

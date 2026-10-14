@@ -149,7 +149,7 @@ internal class ServiceBinding(
         stopRequested.set(true)
         val target = endpoint ?: return // Late delivery completes the same stop path.
         // IWorker.stop is oneway; teardown must still send it after the owner Job is cancelled.
-        unbind()
+        // Retain importance while the remote cleans up; finish() unbinds on Binder death.
         runCatching { target.stop(expectedId) }
         if (!target.asBinder().isBinderAlive) finish()
     }
