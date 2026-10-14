@@ -36,6 +36,8 @@ flowchart TB
 
 外部夹具阶段使用一次 instrumentation，结束并确认回收后再开始 CLI 阶段。禁止在正在运行的 CLI 目标之间反复启动 instrumentation，因为 AMS 会在 instrumentation 起止时终止目标包进程。夹具只存在于 Android 测试 APK，不进入产品角色、Service 或协议。
 
+两阶段之间先打开已安装 App 的主界面，恢复部分真机 ROM 对后台前台服务门铃的启动条件。此步骤不安装 APK、不更改系统后台策略，也不改变 guest 输入或目标计时预算。
+
 ## 子项隔离与分片
 
 运行前用原 ELF 枚举活动 GTest 子项，保存完整列表；套用固定[上游测试声明](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/test/syscalls/BUILD)与[runner 的分片选择](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/test/runner/main.go#L1140)。测试失败后继续其余子项，不能因第一个 assert 中止整目标覆盖。

@@ -384,6 +384,11 @@ class Runner:
         self.stage()
         external = [target for target in self.targets if target in EXTERNAL] if self.kind == 'upstream' else []
         reports = self.fixtures(external) if external else []
+        if external:
+            # Instrumentation stops the target package on exit. Some ROMs then
+            # reject the CLI's background FGS doorbell until the app is opened.
+            self.shell('am', 'start', '-W', '-n',
+                       'com.github.rosetta.app/com.github.rosetta.app.MainActivity')
         ordinary = []
         def flush():
             with concurrent.futures.ThreadPoolExecutor(max_workers=self.jobs) as pool:
