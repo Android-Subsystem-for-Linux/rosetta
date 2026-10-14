@@ -169,6 +169,13 @@ impl Encoder {
         dynasm!(self.code; .arch aarch64; eor X(d), X(n), X(m));
     }
 
+    pub fn xor_shift_right(&mut self, rd: Reg, rn: Reg, rm: Reg, shift: u32) {
+        let d = rd.index();
+        let n = rn.index();
+        let m = rm.index();
+        dynasm!(self.code; .arch aarch64; eor X(d), X(n), X(m), LSR shift);
+    }
+
     pub fn sub(&mut self, rd: Reg, rn: Reg, rm: Reg) {
         let d = rd.index();
         let n = rn.index();

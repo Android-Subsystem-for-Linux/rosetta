@@ -1,7 +1,7 @@
 //! 执行线程私有的分支目标缓存,常驻 EngineTlb 的固定页。
 //!
 //! `returns` 按调用顺序保存逻辑返回地址、SP 与原生续点；`targets`
-//! 按 guest PC 的第 [2, 2 + INDEX_BITS) 位直接映射到 canonical 入口。
+//! 混合完整 guest PC 的低位和高位，直接映射到 canonical 入口。
 //!
 //! 表只缓存当前代码代号内有效的宿主地址。代码失效会递增代号,线程下一次
 //! 从 Rust 进入 guest 前 [`BranchCache::synchronize`] 清空整张表;写闸保证
@@ -12,9 +12,16 @@
 use super::{GuestPc, HostAddress};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-pub const INDEX_BITS: u32 = 8;
+pub const INDEX_BITS: u32 = 10;
+pub const FOLD_SHIFT: u32 = 10;
+pub const SECOND_FOLD_SHIFT: u32 = 19;
 pub const SLOTS: usize = 1 << INDEX_BITS;
 pub const RETURN_FRAMES: usize = 128;
+pub const TARGET_BYTES: usize = SLOTS * core::mem::size_of::<BranchHint>();
+// EngineTlb 的前页之后是此结构。目标表须位于整体的 16 KiB 边界，
+// 返回栈与深度仍在原生立即数寻址范围内；空隙不承担其他职责。
+const TARGET_PADDING: usize =
+    8192 - core::mem::size_of::<AtomicU64>() - core::mem::size_of::<AtomicU32>();
 
 #[repr(C, align(32))]
 pub struct ReturnFrame {
@@ -44,19 +51,21 @@ pub struct BranchHint {
 #[repr(C, align(4096))]
 pub struct BranchCache {
     pub returns: [ReturnFrame; RETURN_FRAMES],
-    pub targets: [BranchHint; SLOTS],
     generation: AtomicU64,
     /// 已使用字节数。生成码只在所属线程内读写，Rust 仅在原生执行之外重置。
     return_depth: AtomicU32,
+    target_padding: [u8; TARGET_PADDING],
+    pub targets: [BranchHint; SLOTS],
 }
 
 impl Default for BranchCache {
     fn default() -> Self {
         let cache = Self {
             returns: core::array::from_fn(|_| ReturnFrame::empty()),
-            targets: core::array::from_fn(|_| BranchHint::empty()),
             generation: AtomicU64::new(0),
             return_depth: AtomicU32::new(0),
+            target_padding: [0; TARGET_PADDING],
+            targets: core::array::from_fn(|_| BranchHint::empty()),
         };
         cache.clear();
         cache
@@ -74,13 +83,14 @@ impl BranchHint {
 
 impl BranchCache {
     pub const fn index(pc: u64) -> usize {
-        ((pc >> 2) as usize) & (SLOTS - 1)
+        ((pc ^ (pc >> FOLD_SHIFT) ^ (pc >> SECOND_FOLD_SHIFT)) as usize) & (SLOTS - 1)
     }
 
     /// 空槽的 PC 映射到相邻槽位,任何查到本槽的目标都不会与它相等,
     /// 翻译代码因此不需要额外判断空入口。
     const fn vacant(index: usize) -> u64 {
-        (((index + 1) & (SLOTS - 1)) as u64) << 2
+        // 小于 1024 的值在两次右移后均为零，故直接选择相邻下标。
+        ((index + 1) & (SLOTS - 1)) as u64
     }
 
     pub fn clear(&self) {
@@ -132,11 +142,12 @@ const _: () = {
     assert!(HINT_BYTES == 16);
     assert!(core::mem::offset_of!(BranchHint, pc) == 0);
     assert!(core::mem::offset_of!(BranchHint, native) == 8);
-    assert!(RETURNS == 0 && TARGETS == 4096);
+    assert!(RETURNS == 0 && TARGETS == 12288);
+    assert!(TARGET_BYTES == 16384);
     assert!(RETURN_FRAME_BYTES == 32 && RETURN_BYTES == 4096);
     assert!(RETURN_SP == 0 && RETURN_PC == 16);
     assert!(core::mem::offset_of!(ReturnFrame, native) == RETURN_PC as usize + 8);
-    assert!(core::mem::size_of::<BranchCache>() == 12288);
+    assert!(core::mem::size_of::<BranchCache>() == 28672);
 };
 
 #[cfg(test)]
@@ -184,5 +195,31 @@ mod tests {
         cache.reset_returns();
         assert_eq!(cache.return_depth.load(Ordering::Relaxed), 0);
         assert_eq!(cache.target(GuestPc(0x1000)), Some(HostAddress(0x2000)));
+    }
+
+    #[test]
+    fn mixed_index_separates_pages_and_preserves_full_tags() {
+        let cache = BranchCache::default();
+        for stride in [4096, 1 << 20] {
+            let mut indexes = std::collections::BTreeSet::new();
+            for index in 0..256 {
+                let pc = GuestPc(0x1000000 + index * stride);
+                assert!(indexes.insert(BranchCache::index(pc.0)));
+                cache.prepare_target(1, pc, HostAddress(0x2000000 + index * 4));
+            }
+            for index in 0..256 {
+                let pc = GuestPc(0x1000000 + index * stride);
+                assert_eq!(cache.target(pc), Some(HostAddress(0x2000000 + index * 4)));
+            }
+            cache.clear();
+        }
+        let pc = GuestPc(0x10000);
+        let collision = GuestPc(pc.0 ^ (1 << 40));
+        assert_eq!(BranchCache::index(pc.0), BranchCache::index(collision.0));
+        cache.prepare_target(1, pc, HostAddress(0x30000));
+        assert_eq!(cache.target(collision), None);
+        cache.prepare_target(1, collision, HostAddress(0x40000));
+        assert_eq!(cache.target(pc), None);
+        assert_eq!(cache.target(collision), Some(HostAddress(0x40000)));
     }
 }

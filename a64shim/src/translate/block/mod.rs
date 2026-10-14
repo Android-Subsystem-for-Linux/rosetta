@@ -1104,12 +1104,25 @@ impl Compiler {
         });
     }
     /// x16 = 分支目标表中 `key` 所在槽的地址。key 不能是 x16。
-    fn branch_slot(&mut self, key: Reg, page: u32) {
-        use crate::abi::branch_cache::{HINT_BYTES, INDEX_BITS};
-        self.code.extract(Reg::X16, key, 2, INDEX_BITS);
+    fn branch_slot(&mut self, key: Reg) {
+        use crate::abi::branch_cache::{FOLD_SHIFT, HINT_BYTES, INDEX_BITS, SECOND_FOLD_SHIFT};
+        debug_assert_ne!(key, Reg::X16);
+        // x17 保存原目标时不能覆盖它：慢路径补填和引擎寄存器出口
+        // 还需完整 key。其余路径用 BFI，表基址对齐由 EngineTlb 保证。
+        let hash = if key == Reg::X17 { Reg::X16 } else { Reg::X17 };
+        self.code.xor_shift_right(hash, key, key, FOLD_SHIFT);
         self.code
-            .add_shift(Reg::X16, ANCHOR, Reg::X16, HINT_BYTES.trailing_zeros());
-        self.code.add_pages(Reg::X16, Reg::X16, page);
+            .xor_shift_right(hash, hash, key, SECOND_FOLD_SHIFT);
+        if key == Reg::X17 {
+            self.code.extract(Reg::X16, Reg::X16, 0, INDEX_BITS);
+            self.code
+                .add_shift(Reg::X16, ANCHOR, Reg::X16, HINT_BYTES.trailing_zeros());
+            self.code.add_pages(Reg::X16, Reg::X16, tlb::TARGET_PAGE);
+        } else {
+            self.code.add_pages(Reg::X16, ANCHOR, tlb::TARGET_PAGE);
+            self.code
+                .insert(Reg::X16, hash, HINT_BYTES.trailing_zeros(), INDEX_BITS);
+        }
     }
 
     /// canonical 调用现场压入返回记录，再以宿主 BL 进入调用桩。
@@ -1240,7 +1253,6 @@ impl Compiler {
         }
         let offset = self.code.offset() as u32;
         let slow = self.code.label();
-        let page = tlb::TARGET_PAGE;
         if returning {
             self.return_fast(reg, slow);
         } else if link {
@@ -1252,7 +1264,7 @@ impl Compiler {
             // 调用桩:guest LR 尚未写入,借 x30 保存目标完成查表。
             self.code
                 .load64(Reg::LR, Base::Gpr(ANCHOR), tlb::REQUESTED_PC);
-            self.branch_slot(Reg::LR, page);
+            self.branch_slot(Reg::LR);
             self.code.load_pair64(Reg::X16, Reg::X17, Reg::X16, 0);
             self.code.xor(Reg::X16, Reg::X16, Reg::LR);
             let hit = self.code.label();
@@ -1264,7 +1276,7 @@ impl Compiler {
             self.code.branch_register(Reg::X17);
         } else if !ENGINE_REGS.contains(&reg) {
             // 目标仍在 guest 寄存器:直接映射表一次比较。EOR/CBNZ 不改 NZCV。
-            self.branch_slot(reg, page);
+            self.branch_slot(reg);
             self.code.load_pair64(Reg::X16, Reg::X17, Reg::X16, 0);
             self.code.xor(Reg::X16, Reg::X16, reg);
             self.code.zero(Reg::X16, true, true, slow);
@@ -1272,11 +1284,11 @@ impl Compiler {
         } else {
             // guest x16/x17/x28 在保存槽:先比较 PC,命中后重新定位入口。
             self.indirect_target(reg, true);
-            self.branch_slot(Reg::X17, page);
+            self.branch_slot(Reg::X17);
             self.code.load64(Reg::X16, Base::Gpr(Reg::X16), 0);
             self.code.xor(Reg::X16, Reg::X16, Reg::X17);
             self.code.zero(Reg::X16, true, true, slow);
-            self.branch_slot(Reg::X17, page);
+            self.branch_slot(Reg::X17);
             self.code.load64(Reg::X17, Base::Gpr(Reg::X16), 8);
             self.leave_to(Reg::X17, returning);
         }
@@ -1347,7 +1359,7 @@ impl Compiler {
         self.code
             .store64(Reg::X16, Base::Gpr(ANCHOR), tlb::INDIRECT_NATIVE);
         self.indirect_target(reg, deferred);
-        self.branch_slot(Reg::X17, tlb::TARGET_PAGE);
+        self.branch_slot(Reg::X17);
         self.code.store64(Reg::X17, Base::Gpr(Reg::X16), 0);
         self.code
             .load64(Reg::X17, Base::Gpr(ANCHOR), tlb::INDIRECT_NATIVE);

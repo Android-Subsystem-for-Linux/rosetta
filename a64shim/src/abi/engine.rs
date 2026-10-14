@@ -17,7 +17,7 @@ pub struct VectorSpills(pub [UnsafeCell<[u8; 16]>; 4]);
 /// x28 在翻译代码中常驻此地址,guest x28 有自己的逻辑保存槽。所有在
 /// 4 KiB 之内的字段可用 12 位立即数偏移直接访问。
 /// 不依赖 bionic 私有 TLS 布局;硬件 TPIDR_EL0 始终由宿主拥有。
-#[repr(C, align(16))]
+#[repr(C, align(16384))]
 pub struct EngineTlb {
     pub image: UnsafeCell<GuestImage>,
     pub spills: [UnsafeCell<u64>; 31],
@@ -160,9 +160,11 @@ pub const TARGET_PAGE: u32 = (BRANCHES + super::branch_cache::TARGETS) / 4096;
 pub const RETURN_DEPTH: u32 = BRANCHES + super::branch_cache::RETURN_DEPTH;
 const _: () = {
     assert!(BRANCHES.is_multiple_of(4096));
-    assert!(RETURN_PAGE == 1 && TARGET_PAGE == 2);
+    assert!(RETURN_PAGE == 1 && TARGET_PAGE == 4);
     assert!(RETURN_DEPTH.is_multiple_of(4) && RETURN_DEPTH < 16384);
-    assert!(core::mem::size_of::<EngineTlb>() == 16384);
+    assert!(core::mem::size_of::<EngineTlb>() == 32768);
+    assert!(core::mem::align_of::<EngineTlb>() == super::branch_cache::TARGET_BYTES);
+    assert!((TARGET_PAGE * 4096) as usize == super::branch_cache::TARGET_BYTES);
 };
 
 pub const VECTOR_SPILLS: u32 = core::mem::offset_of!(EngineTlb, vector_spills) as u32;

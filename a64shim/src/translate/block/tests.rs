@@ -220,6 +220,42 @@ fn nonlink_indirect_hot_walk_defers_private_stores_and_keeps_fault_target() {
 }
 
 #[test]
+fn indirect_slot_instructions_match_ndk_and_preserve_a_live_x17_key() {
+    let emission = compile(
+        GuestPc(0x10000),
+        &[0xd61f00a0], // BR x5.
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    let offset = emission.exits[0].offset as usize / 4;
+    // NDK clang 独立汇编：两次 EOR、ADD 16KiB、BFI #4,#10、LDP、
+    // 完整 PC 的 EOR。无截断比较，也没有修改 NZCV 的指令。
+    assert_eq!(
+        &emission.code[offset..offset + 6],
+        &[
+            0xca4528b1, 0xca454e31, 0x91401390, 0xb37c2630, 0xa9404610, 0xca050210
+        ]
+    );
+    for reg in [16u32, 17, 28] {
+        let emission = compile(
+            GuestPc(0x10000),
+            &[0xd61f0000 | (reg << 5)],
+            EntryContract::canonical(None),
+            geometry(),
+        )
+        .unwrap();
+        // x17 仍持有保存槽读出的目标：这五条只能写 x16。
+        assert!(
+            emission
+                .code
+                .windows(5)
+                .any(|words| words == [0xca512a30, 0xca514e10, 0xd3402610, 0x8b101390, 0x91401210])
+        );
+    }
+}
+
+#[test]
 fn exclusive_cfg_skips_embedded_data_and_closes_at_the_actual_store() {
     let words = [
         0xc85f7c20,
