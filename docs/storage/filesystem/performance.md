@@ -2,33 +2,26 @@
 
 [架构](architecture.md) · [锁规则](../hardlinks/locking.md) · [验收范围](../../development/validation.md#宿主文件系统验收)
 
-**256 是指定的固定桶数，并非经过比较后宣称的最优值。** 普通已打开 FD 的数据 read/write/mmap 不增加桶锁或 DB 查询；名称和虚拟属性操作承担协调成本。
+**256 是指定的固定桶数，并非经过比较后宣称的最优值。** 已打开 FD 的 read/mmap 直接走数据路径；write 保留必要的 capability 处理。名称和虚拟属性操作承担协调成本。
 
-## 真机原语对比
+## 当前原语成本
 
-对照 `32bbcc2` 的原实现与包含恢复日志和查询优化的 FileBackend 样本,设备为 Redmi 22101317C / Android API34。两份独立 Android/arm64 Go 测试 ELF 通过 adb run-as 以 App UID 运行,不是 APK 的容器启动或应用整体性能;测试不安装 APK,不修改已有容器或 DBT 缓存。资源使用同源 embed 测试后端,不把它视为 APK assets API 的性能测量。
+下面是 Redmi 22101317C / API34 上独立 Android/arm64 Go 测试的结果，以 App UID 运行；不是容器启动或整个 APK 的性能。测试使用同源 embed 后端，不代表 APK assets API 测量。
 
-`GOMAXPROCS=8`,每个基准约 1 秒,改前/改后交替运行 5 组,下表取各自中位数。CPU 未锁频,电池温度从 32°C 到 33°C;小幅变化不单独归因于实现。方法见[原语基准](../../../core/pkg/filebackend/performance_test.go)。
+GOMAXPROCS=8，每个基准约一秒、五组取中位数，未锁频。没有同条件的原生文件系统对照，因此只报告绝对成本。输入身份见[复现附录](../../development/measurements.json)。
 
-| 原语 | 改前 | 改后样本 | 范围 |
-|---|---:|---:|---|
-| 已有目录重复 Open + Close | 3.255 ms | 3.730 ms | 含共享 schema 与恢复入口,每组首轮仍含建库 |
-| Link + Unlink 一对 | 0.977 ms | 2.819 ms | 复用已转换的承载对象;增加一个模拟名字后删除,不是首次转换或普通文件出生 |
-| stat | 76.0 µs | 35.9 µs | 原 FD 的实时属性查询 |
-| Lookup | 38.1 µs | 51.6 µs | 固定名字与原 inode FD,不含随后独立的 stat |
-| 已打开 FD 的 4 KiB read | 645 ns | 625 ns | 只读数据路径;没有新增日志/SQL |
-| 已打开 FD 的 4 KiB write + KillPriv | 43.3 µs | 16.1 µs | 共享 capability 为空时的查询及真实写入,没有 capability 写事务 |
-| 第二 SQLite 连接单条 UPDATE | 62.7 µs | 61.8 µs | 没有名字变更的对照 |
-| 持续 Link/Unlink 时,第二连接 UPDATE | 105.4 µs | 135.9 µs | 含执行和写锁竞争;改后样本五组为 108.4～192.1 µs,不是纯等待时间、Room 延迟或尾延迟 |
+| 操作 | 当前成本 | 范围 |
+|---|---:|---|
+| 已有目录 Open + Close | 3.730 ms | 含共享 schema 与恢复入口，每组首轮仍含建库 |
+| Link + Unlink 一对 | 2.819 ms | 已转换对象增加、删除一个模拟名字；不是首次转换 |
+| stat | 35.9 µs | 原 FD 的实时属性查询 |
+| Lookup | 51.6 µs | 固定名字和原 inode FD，不含随后独立的 stat |
+| 已打开 FD 的 4 KiB read | 625 ns | 数据路径，无日志或 SQL |
+| 4 KiB write + KillPriv | 16.1 µs | 共享 capability 为空时的查询及写入，没有 capability 写事务 |
+| 第二 SQLite 连接 UPDATE | 61.8 µs | 无名字竞争 |
+| Link/Unlink 并发时，第二连接 UPDATE | 135.9 µs | 包含执行与写锁竞争，不是纯等待或尾延迟 |
 
-名称原语吞吐约从 2047 次/秒降至 710 次/秒,是恢复日志提交和相关协调的实际代价。查找多出的成本约 13.5 µs。不能将任何一项比例直接当作应用整体减速比例,也不能用网络 baseline 的总耗时替代这些文件原语结果。
-
-测试使用普通文件名,不覆盖带 ` (deleted)` 后缀的目录定位;该边界由原生对照专项测试验证。下列 SHA 标识本表测量样本,不能替代最终 APK 的验收绑定。
-
-测试 ELF SHA-256:
-
-- 改前:`4643155c5b48e9f4670b9e6d81e8ac44303b920204e73ef0d2be9ad944738398`
-- 改后样本:`59ffb62f02e375882b0a1b4f1cf47ea53d3a412c7fe65d3d3d3fcf5b6579b7c4`
+Link/Unlink 约 355 对/秒，名称和属性操作有协调与事务成本。普通文件名测量不覆盖带 ` (deleted)` 后缀的目录定位，该边界由专项功能测试验证。
 
 ## 写事务与数据路径
 

@@ -25,7 +25,7 @@ FileBackend 是 `core/pkg/filebackend` 中的文件后端，不是新进程或�
 
 DB 连接出现在哪个进程，取决于文件操作在哪执行：directfs 的后端在 Sentry，保留的 LISAFS 后端在 Gofer。两边共用代码、schema 和文件身份规则，不各写一套元数据实现。
 
-Gofer 保留现有角色及与 Sentry 的一对一关系，继续交付挂载根 FD、处理原 LISAFS 保留的 socket/根节点操作。Gofer 与 Sentry 仍是一对一的固定角色。
+Gofer 与 Sentry 是一对一的固定角色，交付挂载根 FD，并处理原 LISAFS 保留的 socket/根节点操作。
 
 ## directfs 与普通 App UID
 
@@ -52,7 +52,7 @@ Sentry 与 Gofer 都是普通 App UID，没有 runsc 特权启动、真实 user 
 - LISAFS 消息、字段、编解码和协商保持上游；不新增元数据 RPC。
 - 不改 VFS/auth 的权限算法，不复制一套 guest VFS；DB、l2s 与 DAC 具体逻辑在树外。
 - 原 systrap、映射 FD 交付与 DBT 一致性保持原契约；不添加内核通知。
-- 不恢复 root overlay/COW、isolated、probe、MemoryFile 降级或资源落盘；x64loader 仍由 assets API 提供到独立只读 guest tmpfs。
+- rootfs 直接访问宿主文件；运行资源由 assets API 提供到独立只读 guest tmpfs，x64loader 不产生宿主资源副本。
 - 未完成的出生、替换、l2s 和临时权限操作由[恢复协议](recovery.md)协调；不建立全树扫描或永久路径/FD 镜像。无数据迁移，卸载重装。
 
 ## 依据

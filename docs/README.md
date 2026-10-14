@@ -1,6 +1,18 @@
 # 文档目录
 
-先读[总体架构](architecture/overview.md)，再按边界进入专题。契约在各专题维护，性能与验收成绩集中在报告页。
+文档说明项目怎么工作、现在能做到什么，以及还有哪些代价和限制。架构和接口只维护现行契约；性能与验收分别维护，测量指纹集中放在[复现附录](development/measurements.json)。
+
+## 从问题开始
+
+| 你想了解 | 从这里读起 |
+|---|---|
+| 整个系统如何运行 Linux 程序？ | [总体架构](architecture/overview.md) |
+| 为什么需要多个进程，各自做什么？ | [Worker 与角色](workers/roles.md) |
+| ARM64 现在多快，优化的收益和代价是什么？ | [DBT 性能](dbt/performance.md) |
+| x64 跑多快，哪些能力仍有限制？ | [x64 性能](dbt/x64-performance.md) · [Box64 能力边界](dbt/box64-assets.md#透明性的范围) |
+| 哪些测试通过，哪些还不能通过？ | [验收结果](development/validation.md) |
+| 宿主文件为何能表现为 Linux 文件？ | [文件系统](storage/filesystem/architecture.md) · [所有权与权限](storage/metadata/overview.md) |
+| 如何构建、验证或修改项目？ | [构建](development/building.md) · [质量检查](development/quality.md) · [协作规则](../AGENTS.md) |
 
 ## 架构与 Worker
 

@@ -1,0 +1,43 @@
+{
+  "说明": "文档测量结论的输入附录。这里只保存追溯信息，不保存开发过程；不同记录的成绩不能转记给其他产物。",
+  "ARM64 性能": {
+    "结论": "../dbt/performance.md",
+    "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB",
+    "构建": "debug",
+    "当前 APK": "f8c70dfc37e7d1a6d8c1b83040435a75e05f65bb6a453fab0317c1fa27769735",
+    "ARM64 ELF": "7333170778c04962d5dfba1757eb21e2da2b011dc299d84f27c64909b8660417",
+    "runsc": "fb2b07b9739e068de2d706058cbd15e7e158c62484906df5a048808eef6bdd32",
+    "输入": [
+      "dbt 10000000 4096",
+      "dbt-normal 5"
+    ],
+    "十二核记录数": 384,
+    "普通算法记录数": 160,
+    "测量方式": "同一当前产物，原生与容器交替各四次；首轮单列，后续取中位数"
+  },
+  "ARM64 已完成验收": {
+    "结论": "validation.md",
+    "构建": "debug",
+    "APK": "f8c70dfc37e7d1a6d8c1b83040435a75e05f65bb6a453fab0317c1fa27769735",
+    "测试 APK": "29abdbc69ce3c241d56b12252224ab25418150319ec35471c346ba677a638765",
+    "runsc": "fb2b07b9739e068de2d706058cbd15e7e158c62484906df5a048808eef6bdd32",
+    "输入": "release-20261005.0 原版 arm64 ELF / Jobs2 / 每目标600秒",
+    "结果": "252/256，零超时，14044个子项；与上次冻结产物逐项零回退"
+  },
+  "gVisor x64 诊断": {
+    "结论": "x64-failures.md",
+    "性质": "历史诊断，非x64验收",
+    "构建": "debug",
+    "APK": "2929164aba77ae2896acaa801c9d08b934274a4023543f50e4405bf43faec205",
+    "测试 APK": "62f7cf35706522011caa27b610384b0d432a98a59aca882356947c1f547ad9fd",
+    "runsc": "fb2b07b9739e068de2d706058cbd15e7e158c62484906df5a048808eef6bdd32",
+    "Box64": "c5dcc8f2e83a96e9c7a9d713ac46addbc1b50f33f8366830aad039df97d009a8",
+    "输入": "release-20261005.0 原版 x86_64 ELF / Jobs2 / 每目标600秒",
+    "结果": "186/256，70未通过，其中16超时"
+  },
+  "FileBackend 原语成本": {
+    "结论": "../storage/filesystem/performance.md",
+    "构建": "独立 Android/arm64 Go 测试ELF，App UID",
+    "测试 ELF": "59ffb62f02e375882b0a1b4f1cf47ea53d3a412c7fe65d3d3d3fcf5b6579b7c4"
+  }
+}

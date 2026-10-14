@@ -1,6 +1,6 @@
 # l2s 生命周期
 
-[架构](architecture.md) · [桶与并发](locking.md) · [共享属性](../metadata/overview.md#inode-生命周期) · [实施与验证](../../development/validation.md#宿主文件系统验收)
+[架构](architecture.md) · [桶与并发](locking.md) · [共享属性](../metadata/overview.md#inode-生命周期) · [验收](../../development/validation.md#宿主文件系统验收)
 
 **承载名字固定，计数属于原 inode。操作由 FileBackend 的桶锁和名称屏障协调;未完成步骤由[恢复协议](../filesystem/recovery.md)修复,没有永久逐路径账本。**
 
@@ -58,4 +58,4 @@ flowchart LR
 
 WAL/NORMAL 的保证范围是进程崩溃,没有逐操作的掉电持久化承诺。宿主绕行的删除/重建和计数限制保留;不新增全树扫描、恢复 Worker、旧表迁移或旧目录清理。
 
-验证覆盖真实多进程、同桶碰撞、首次转换竞争、混用链接、覆盖/exchange、无名字 FD、SQL 失败及每个步骤 SIGKILL 后的重复恢复,见[实现与验收](../../development/validation.md#宿主文件系统验收)。
+验证覆盖真实多进程、同桶碰撞、首次转换竞争、混用链接、覆盖/exchange、无名字 FD、SQL 失败及每个步骤 SIGKILL 后的重复恢复,见[验收](../../development/validation.md#宿主文件系统验收)。

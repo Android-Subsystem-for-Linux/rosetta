@@ -2,7 +2,7 @@
 
 [文件系统架构](../filesystem/architecture.md) · [桶与并发](locking.md) · [生命周期](lifecycle.md) · [表结构](../metadata/storage.md#file_links)
 
-**App 共享固定 256 个桶。每个桶目录既存放承载对象，也直接充当跨进程锁载体。对象按原 inode 选桶，不按容器、rootfs 或挂载源分区。** 文件呈现与异常边界对标 PRoot；没有中间软链接、逐路径账本或恢复系统。
+**App 共享固定 256 个桶。每个桶目录既存放承载对象，也直接充当跨进程锁载体。对象按原 inode 选桶，不按容器、rootfs 或挂载源分区。** 文件呈现对标 PRoot；名字直接指向原 inode，DB 保存对象计数。未完成的跨存储操作由同一 FileBackend 在访问时收尾，不建立后台恢复服务或永久逐路径账本。
 
 ```mermaid
 flowchart TB

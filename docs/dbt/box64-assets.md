@@ -2,7 +2,7 @@
 
 [Box64 执行](box64.md) · [资源供给](../resources/assets.md) · [APK 构建](../development/building.md)
 
-产品使用 Debian 的通用 ARM64 预编译成品 `box64_0.4.3-3+dfsg-1_arm64.deb`，对应上游基线 `e2345d735af36f7915ab861a55b489d69f2350c7`。项目不维护 Box64 源码、子模块、fork、补丁集或编译任务。
+产品使用 Debian 的通用 ARM64 预编译成品 `box64_0.4.3-3+dfsg-1_arm64.deb`，对应的[上游源码基线](https://github.com/ptitSeb/box64/tree/e2345d735af36f7915ab861a55b489d69f2350c7)用于核对版本行为。项目不维护 Box64 源码、子模块、fork、补丁集或编译任务。
 
 ## 制备与供给
 
@@ -27,9 +27,7 @@ flowchart TB
 
 更新成品时核对通用 Linux ARM64/glibc 构建选项、ELF 装载段和完整原生依赖。Winlator、MiceWine、bionic 等专用构建不自动当作通用 Linux 成品替换；nightly 也不冒充正式发布版。
 
-[官方 v0.4.4 附件](https://github.com/ptitSeb/box64/releases/tag/v0.4.4)只有 x86 库包及校验文件，没有通用 ARM64 Box64 可执行文件；[Debian 成品目录](https://deb.debian.org/debian/pool/main/b/box64/)的通用 ARM64 包仍为 0.4.3。因此当前继续使用固定成品，不恢复源码构建。
-
-官方 `v0.4.4` 正式 release 尚未包含[浮点信号修复 `4e144ee`](https://github.com/ptitSeb/box64/commit/4e144ee14780b0805d4a81486b709c2eee4ed3d0)，该修复位于官方 `main`。现用成品同样保留此上游缺陷；后续有合适的发布成品再更新，不为修复它恢复自维护构建。
+现用成品保留[上游已修复的浮点信号缺陷](https://github.com/ptitSeb/box64/commit/4e144ee14780b0805d4a81486b709c2eee4ed3d0)。升级时选择包含所需修复的通用发布成品并复验，不为单个缺陷恢复自维护构建。
 
 ## 透明性的范围
 

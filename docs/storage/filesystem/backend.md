@@ -1,6 +1,6 @@
 # 文件后端与 gVisor 接缝
 
-[目标架构](architecture.md) · [实施与清理](../../development/validation.md#宿主文件系统验收)
+[文件系统架构](architecture.md) · [验收](../../development/validation.md#宿主文件系统验收)
 
 **FileBackend 接管文件操作的数据来源；Sentry 保留 guest 内核算法。接缝按操作分组，不把 SQL 分支散落到 stat、chmod 和权限检查内部。**
 

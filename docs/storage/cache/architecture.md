@@ -43,7 +43,7 @@ sequenceDiagram
 
 ## Box64 的依据
 
-核对上游固定提交 `c6a8c4472f74f9ad204d35195f084b5f996b12e3`：
+参考[固定版本的磁盘缓存实现](https://github.com/ptitSeb/box64/blob/c6a8c4472f74f9ad204d35195f084b5f996b12e3/src/tools/dynacache.c)，采用以下原则：
 
 | Box64 实现 | 采用的原则 |
 |---|---|

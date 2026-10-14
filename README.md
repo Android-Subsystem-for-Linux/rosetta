@@ -16,7 +16,7 @@ flowchart LR
 
 ## 当前验收
 
-- ARM64 冻结 debug APK `35888a782daa`：API36、4 KiB、原版 256 目标通过 252 个，零新增回归、零超时；[验收与限制](docs/development/validation.md)。
+- ARM64：API36、4 KiB、原版 256 目标通过 252 个，零新增回归、零超时；结果绑定的 debug 产物与已知限制见[统一验收](docs/development/validation.md)。
 - x64 验收使用[Box64 官方测试集](docs/development/x64-validation.md)，gVisor x64 baseline 只保留为主动诊断能力。
 - 真机测量按产物与负载单独记录：[ARM64 性能与成本](docs/dbt/performance.md)、[Box64 / x64 性能](docs/dbt/x64-performance.md)。
 - compileSdk / targetSdk 37，minSdk 26；当前验收 arm64 guest、4 KiB 页。

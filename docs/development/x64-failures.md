@@ -2,9 +2,21 @@
 
 [Box64 测试与诊断说明](x64-validation.md) · [验收契约](validation.md)
 
-本表只属于 debug APK `2929164aba77ae2896acaa801c9d08b934274a4023543f50e4405bf43faec205` 的既有诊断。gVisor 原版 256 目标，186 通过、70 未通过；其中 16 项达到整目标 600 秒上限。**它不作为 x64 验收标准，不是待清零的验收清单；x64 验收使用 Box64 官方测试集。**
+**这是一份既有 debug APK 的诊断：gVisor 原版 256 目标中，186 通过、70 未通过，其中 16 项超时。它不作为 x64 验收标准，也不转记给其他 APK；正式验收使用 Box64 官方测试集。** 输入身份集中在[复现附录](measurements.json)。
 
-“完成”包括原版通过、失败和自行跳过的终态；缺失项不计通过。“包含已确认缺口”不表示同一目标里的其他失败或超时已经全部归因。来源依据见[分类说明](x64-validation.md#已核实的边界)。
+## 如何理解这些失败
+
+| 类别 | 能确定什么 | 不能据此推断什么 |
+|---|---|---|
+| Box64 入口或包装缺口 | 部分 syscall、符号、信号和 TLS 行为与原生 x64 不同 | 不能把同一目标内的其他异常一并归因 |
+| 本系统明确保留的限制 | Termios2 宿主权限、48 TiB 地址、关闭的 io_uring/nftables | 不表示整类文件、网络或映射功能不可用 |
+| 等待或时限异常 | 有 16 个目标未在 600 秒内结束 | 尚未完成同版本 ARM64 Linux 全量对照，不能全部归咎于双重翻译 |
+
+共枚举 14,091 个活动子项，完成 12,472 个，未完成 1,619 个。未完成不计通过。pointer_auth_test 与 socketopt_test 的 x64 构建没有 GTest 子项；入口成功不代表实现了相应能力。
+
+## 逐目标结果
+
+“完成”包括原版通过、失败和自行跳过的终态；缺失项不计通过。“包含已确认缺口”不表示同一目标里的其他失败或超时已经全部归因。源码依据见本页[根因与边界](#根因与边界)。
 
 | 目标 | 完成 / 原始子项 | 结果 | 已核实事实或定位状态 |
 |---|---:|---|---|
@@ -78,3 +90,22 @@
 | vsyscall_test | 1 / 1 | 失败 | Box64 用地址跳转桥模拟 vsyscall，未提供真实 [vsyscall] 映射；唯一失败是原版 /proc/self/maps 的可见性断言 |
 | wait_test | 9 / 64 | 超时 | 未定位，含未完成子项 |
 | xattr_test | 46 / 46 | 失败 | XattrWithOPath 的 raw fsetxattr/fgetxattr/fremovexattr 缺失；其余 44 项通过、1 项原版跳过 |
+
+## 根因与边界
+
+以下依据对应当前固定 Box64 成品，描述确认的行为；不把源码中一个缺陷当作所有超时的答案。
+
+| 行为 | 源码与证据 |
+|---|---|
+| libc 符号和 raw syscall 缺失 | [包装表](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/wrapped/wrappedlibc_private.h)、[syscall 分派](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/emu/x64syscall.c)。日志中的 ENOSYS/缺失符号与之对应；同名标准库包装仍可能可用 |
+| fcntl / flags | [raw fcntl](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/emu/x64syscall.c#L1192)固定返回 0，已核对成品反汇编；[flags 转换](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/wrapped/wrappedlibc.c#L814)额外加入 O_LARGEFILE |
+| raw clone 的线程私有数据 | x64 的 TLS 参数在 R8，Box64 从 R9 保存后移除 CLONE_SETTLS，子进程没有应用该值。[源码](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/emu/x64syscall.c#L701)与 API36 同操作探针吻合：宿主 ARM64、guest ARM64 成功，guest x64 报 TLS 不匹配；Go helper 在 main 前失败 |
+| 信号与备用栈 | [默认处理](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/libtools/signals.c#L83)把模拟 SIG_DFL 转成 abort；[备用栈](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/libtools/signals.c#L196)没有完整判断正在使用的栈及下界；[浮点现场](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/libtools/signals.c#L677)存在已接受的版本缺陷 |
+| clone 重复释放 | [clone 回调](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/wrapped/wrappedlibc.c#L4343)清除线程模拟器后再次释放；成品及 proc UID/GID map、setns 子进程的 double free/SIGABRT 吻合。其他 fork 超时不合并归因 |
+| ELF / exec 可见行为 | [p_align=0 装载](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/elfs/elfloader.c#L318)发生下溢；[exec 格式预读](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/wrapped/wrappedlibc.c#L2798)产生额外 inotify 事件；[环境注入](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/os/sysinfo.c#L171)改变辅助程序的计数 |
+| proc、寄存器与属性包装 | [proc 包装](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/wrapped/wrappedlibc.c#L2053)、[ptrace](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/wrapped/wrappedlibc.c#L4093)、[mprotect](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/wrapped/wrappedlibc.c#L3742)、[semctl](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/wrapped/wrappedlibc.c#L4069)分别对应矩阵中的布局、可写性或结果回写差异 |
+| 已确认的等待链 | cgroup2 的 raw setresuid 失败后，子线程提前返回、没有 Notify，[原测试主线程](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/test/syscalls/linux/cgroup2.cc#L1649)一直等待 |
+
+TCP_CORK 有冷态失败、暖态通过的诊断，测试依赖 [200 ms cork 窗口](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/test/syscalls/linux/socket_ip_tcp_generic.cc#L424)；尚未直接测量 write→recv 间隔，不能把全部停顿归给翻译。Unix pair 首项本身包含 [5000 次 fork 竞态](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/test/syscalls/linux/socket_unix_peercred.cc#L403)，未完成不表示整个 Unix socket 不可用。
+
+这些诊断不修改 Box64、原测试、systrap/LISAFS 或 600 秒预算；本系统造成的差异仍须修复。
