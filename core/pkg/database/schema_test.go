@@ -10,8 +10,8 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-func TestApplyCreatesSharedTablesIdempotently(t *testing.T) {
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "rosetta.db"))
+func TestApplyCreatesFilesystemTablesIdempotently(t *testing.T) {
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "filesystem.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

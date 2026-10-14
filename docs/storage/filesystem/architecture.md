@@ -17,7 +17,7 @@ flowchart TB
     Proxy --> Native
     Local --> Links["树外 l2s<br/>App 共享 256 桶<br/>固定承载文件 / 直接软链接"]
     Proxy --> Links
-    Local --> DB[("同一个 rosetta.db<br/>按真实 dev/ino 共享<br/>属性 / 计数 / 未完成操作")]
+    Local --> DB[("filesystem.db<br/>按真实 dev/ino 共享<br/>属性 / 计数 / 未完成操作")]
     Proxy --> DB
 ```
 

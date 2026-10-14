@@ -155,7 +155,6 @@ class ProcessDatabaseTest {
                 )
                 database.sentries().insert(RosettaDatabase.SentryRow(owner, "test"))
             }
-            seedFileMetadata(context)
             assertEquals(false, database.enterDeviceBoot(10))
             assertNotNull(database.workers().get(owner))
             assertEquals(true, database.enterDeviceBoot(11))
@@ -164,13 +163,17 @@ class ProcessDatabaseTest {
             assertEquals(ContainerInfo.STATE_STOPPED, database.containers().get("test")?.status)
             assertEquals(-1, database.containers().get("test")?.exitCode)
             SQLiteDatabase.openDatabase(
-                context.getDatabasePath("rosetta.db").path,
+                context.getDatabasePath("supervisor.db").path,
                 null,
                 SQLiteDatabase.OPEN_READONLY,
             ).use {
-                it.rawQuery("SELECT COUNT(*) FROM file_ownership", null).use { cursor ->
+                it.rawQuery(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN " +
+                        "('file_ownership','file_xattrs','file_links','file_operations','file_operation_scopes')",
+                    null,
+                ).use { cursor ->
                     assertTrue(cursor.moveToFirst())
-                    assertEquals(1, cursor.getInt(0))
+                    assertEquals(0, cursor.getInt(0))
                 }
                 it.rawQuery(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name IN " +
@@ -181,20 +184,6 @@ class ProcessDatabaseTest {
         } finally {
             database.close()
             directory.deleteRecursively()
-        }
-    }
-
-    private fun seedFileMetadata(context: Context) {
-        SQLiteDatabase.openDatabase(
-            context.getDatabasePath("rosetta.db").path,
-            null,
-            SQLiteDatabase.OPEN_READWRITE,
-        ).use {
-            it.execSQL(
-                "INSERT INTO file_ownership " +
-                    "(host_dev,host_ino,uid,gid) " +
-                    "VALUES (1,2,42,43)",
-            )
         }
     }
 
@@ -261,7 +250,8 @@ class ProcessDatabaseTest {
         try {
             val location = RootfsManager.location(RootfsContext(app, directory))
             assertFalse(location.busybox.exists())
-            assertFalse(File(directory, "databases/rosetta.db").exists())
+            assertFalse(File(directory, "databases/supervisor.db").exists())
+            assertFalse(File(directory, "databases/filesystem.db").exists())
         } finally {
             directory.deleteRecursively()
         }
@@ -272,7 +262,7 @@ class ProcessDatabaseTest {
         assertTrue(expected.contentEquals(root.busybox.readBytes()))
         assertTrue(root.busybox.canExecute())
         SQLiteDatabase.openDatabase(
-            app.getDatabasePath("rosetta.db").path,
+            app.getDatabasePath("filesystem.db").path,
             null,
             SQLiteDatabase.OPEN_READONLY,
         ).use { database ->
@@ -286,6 +276,20 @@ class ProcessDatabaseTest {
             }
             database.rawQuery(
                 "SELECT (SELECT COUNT(*) FROM file_operations) + (SELECT COUNT(*) FROM file_operation_scopes)",
+                null,
+            ).use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(0, cursor.getInt(0))
+            }
+        }
+        SQLiteDatabase.openDatabase(
+            app.getDatabasePath("supervisor.db").path,
+            null,
+            SQLiteDatabase.OPEN_READONLY,
+        ).use { database ->
+            database.rawQuery(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN " +
+                    "('file_ownership','file_xattrs','file_links','file_operations','file_operation_scopes')",
                 null,
             ).use { cursor ->
                 assertTrue(cursor.moveToFirst())

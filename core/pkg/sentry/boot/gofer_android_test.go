@@ -77,7 +77,7 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 	for index, fd := range delivery.LocalFd {
 		mounts = append(mounts, GoferMount{FD: int(fd), IsFile: metadataReply.Mounts[index].GetIsFile()})
 	}
-	dbFile := dataDir + "/databases/rosetta.db"
+	dbFile := dataDir + "/databases/filesystem.db"
 	files, err := filebackend.Open(dataDir, assets.New())
 	if err != nil {
 		t.Fatal(err)

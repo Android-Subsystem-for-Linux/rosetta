@@ -684,7 +684,7 @@ func TestBusyIntentDoesNotStartNativeCreation(t *testing.T) {
 	if _, err := f.fs.store.db.Exec("PRAGMA busy_timeout=25"); err != nil {
 		t.Fatal(err)
 	}
-	other, err := openStore(filepath.Join(data, "databases", "rosetta.db"), assets.New())
+	other, err := openStore(filepath.Join(data, "databases", "filesystem.db"), assets.New())
 	if err != nil {
 		t.Fatal(err)
 	}

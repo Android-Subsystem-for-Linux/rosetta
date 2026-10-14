@@ -355,36 +355,19 @@ abstract class RosettaDatabase : RoomDatabase() {
         fun open(context: Context): RosettaDatabase = Room.databaseBuilder(
             context.applicationContext,
             RosettaDatabase::class.java,
-            "rosetta.db",
+            "supervisor.db",
         )
             .setDriver(AndroidSQLiteDriver())
             .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
             .addCallback(object : Callback() {
-                override fun onCreate(connection: SQLiteConnection) {
-                    // Sentry 写入的表与 Go 端执行同一份 schema 资源,定义只有一处。
-                    val schema = context.applicationContext.assets.open(SHARED_SCHEMA)
-                        .bufferedReader().use { it.readText() }
-                    statements(schema).forEach { execute(connection, it) }
-                }
                 override fun onOpen(connection: SQLiteConnection) {
                     execute(connection, "PRAGMA synchronous=NORMAL")
                     execute(connection, "PRAGMA busy_timeout=5000")
                 }
             }).build()
 
-        /** 与 core/pkg/database 相同的切分:去掉 "--" 注释行,按分号拆语句。 */
-        internal fun statements(schema: String): List<String> = schema.lineSequence()
-            .filterNot { it.trimStart().startsWith("--") }
-            .joinToString("\n")
-            .split(';')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-
         private fun execute(connection: SQLiteConnection, sql: String) {
             connection.prepare(sql).use { it.step() }
         }
-
-        /** core/assets/files 下的同一个文件,打包进 APK assets。 */
-        private const val SHARED_SCHEMA = "schema/shared.sql"
     }
 }

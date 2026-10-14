@@ -158,7 +158,7 @@ func (fs *Backend) open(dataDir string, resources assets.Resources) (*Backend, e
 	if err := os.MkdirAll(dbDir, 0o700); err != nil {
 		return nil, err
 	}
-	s, err := openStore(filepath.Join(dbDir, "rosetta.db"), resources)
+	s, err := openStore(filepath.Join(dbDir, "filesystem.db"), resources)
 	if err != nil {
 		return nil, err
 	}

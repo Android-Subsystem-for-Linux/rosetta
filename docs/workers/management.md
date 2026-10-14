@@ -9,7 +9,7 @@ flowchart TB
     Entry["UI / runsc"] --> Service["SupervisorService<br/>同步入口 / 就绪门"]
     Service --> C["SupervisorCoordinator<br/>容器与资源编排"]
     C --> WM["WorkerManager<br/>统一出生 / 绑定 / 认养 / 回收"]
-    WM --> DB[("Room / rosetta.db")]
+    WM --> DB[("Room / supervisor.db")]
     WM --> WS["WorkerService"]
     C --> Session["每容器一个运行引用<br/>sentry + 唯一 gofer + executor 集合"]
     Session --> Host["本容器 ISentryHost"]

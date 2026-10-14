@@ -6,7 +6,7 @@ FileBackend 在实际文件操作层协调宿主 inode、虚拟属性和模拟�
 
 ## 稳定状态与操作记录
 
-`file_ownership`、`file_xattrs` 和 `file_links` 保存稳定状态。`file_operations` 只保存未完成操作,`file_operation_scopes` 按真实 dev/ino 索引参与者。它们全部定义在同一份 `core/assets/files/schema/shared.sql`,Room 与 Go 执行同一资源。
+`file_ownership`、`file_xattrs` 和 `file_links` 保存稳定状态。`file_operations` 只保存未完成操作,`file_operation_scopes` 按真实 dev/ino 索引参与者。它们全部定义在 `core/assets/files/schema/filesystem.sql`,只由 Go 执行。
 
 操作记录包含随机 ID、操作种类、提交决定、参与名字的父目录身份及位置、原目录项身份、承载对象和必要的 mode 信息。路径只用于定位,使用前必须核对真实 inode。已持有目录 FD 的操作不依赖祖先路径可搜索;搜索被拒绝时仍保留内核提供的 FD 路径作为定位信息,恢复时通过原 FD 或临时祖先访问重新核对身份。文件名本身可以以 ` (deleted)` 结尾,不能仅凭内核 FD 路径的文本后缀判断删除;路径不可搜索时通过原 FD 的链接状态排除已删除目录。记录完成后删除,没有永久路径镜像、容器归属或 FD 引用账本。
 

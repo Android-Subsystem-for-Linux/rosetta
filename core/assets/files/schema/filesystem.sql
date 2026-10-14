@@ -1,6 +1,6 @@
--- rosetta.db 中由同源 FileBackend 写入的表；属性按真实 inode 共享。
--- Supervisor(Room 建库回调)与 FileBackend(Go 文件后端)都执行这份
--- 文件;语句幂等,哪一方先打开数据库都可以。每条语句以行尾分号结束,
+-- filesystem.db 中由同源 FileBackend 写入的表；属性按真实 inode 共享。
+-- 只由 FileBackend(Go 文件后端)执行;语句幂等。
+-- 每条语句以行尾分号结束,
 -- 以 "--" 开头的行是注释。
 
 CREATE TABLE IF NOT EXISTS file_ownership (

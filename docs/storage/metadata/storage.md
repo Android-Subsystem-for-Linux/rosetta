@@ -2,11 +2,11 @@
 
 [文件系统架构](../filesystem/architecture.md) · [所有权](overview.md) · [生命周期](overview.md#inode-生命周期)
 
-**同一个 rosetta.db；FileBackend 的属性存储访问 DB。file_ownership 保存稀疏所有权，file_xattrs 保存已有 guest 属性，file_links 保存共享 l2s 计数；作用域与生命周期分开。**
+**filesystem.db 只归 FileBackend 的属性存储。file_ownership 保存稀疏所有权，file_xattrs 保存已有 guest 属性，file_links 保存共享 l2s 计数；作用域与生命周期分开。**
 
 ```mermaid
 flowchart TB
-    Backend["FileBackend 属性存储<br/>在文件操作所在进程内调用"] --> DB[("rosetta.db")]
+    Backend["FileBackend 属性存储<br/>在文件操作所在进程内调用"] --> DB[("filesystem.db")]
     DB --> Owner["file_ownership<br/>只有 UID/GID 覆盖"]
     DB --> Attr["file_xattrs<br/>现有名称 / BLOB 值"]
     DB --> Links["file_links<br/>App 共享承载对象，每对象一行"]
@@ -57,7 +57,7 @@ stat 可结合原始 nlink 与这行计数呈现 guest nlink。原生数据读�
 
 ## 单一 schema 与缓存
 
-属性与计数表，以及未完成操作的恢复表，只在 `core/assets/files/schema/shared.sql` 定义。Room 与 Go 执行同一 Resources 资源；使用既有引擎与 WAL/NORMAL，不引入新 DB、Room 实体或永久逐名字账本。
+属性与计数表，以及未完成操作的恢复表，只在 `core/assets/files/schema/filesystem.sql` 定义，只由 Go 经 Resources 执行；使用既有引擎与 WAL/NORMAL，不引入 Room 实体或永久逐名字账本。
 
 SQL、FD 身份与文件属性组合都在 FileBackend 内。短事务不做文件 I/O 或 RPC，数据库错误不触发宿主 chown/xattr 的隐式 fallback。宿主挂载采用上游 shared 模式；元数据访问从共享 DB 读取，不把进程内 owner/xattr 副本当永久权威。普通读取/mmap 不查属性 DB；写入的必要权限清除读取共享状态，不为空值发起写事务，见[共享属性](concurrency.md)。
 

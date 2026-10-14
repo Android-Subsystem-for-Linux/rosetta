@@ -1,6 +1,5 @@
-// Package database applies the shared rosetta.db schema for the tables the
-// Sentry writes. The same resource file is executed by the Supervisor's Room
-// callback, so the table definitions exist in exactly one place.
+// Package database applies the filesystem.db schema for the tables the
+// Sentry writes. The table definitions exist in exactly one place.
 package database
 
 import (
@@ -12,11 +11,11 @@ import (
 	"github.com/LukeXeon/rosetta/core/assets"
 )
 
-// SchemaResource is the resource path shared with the Supervisor's APK assets.
-const SchemaResource = "schema/shared.sql"
+// SchemaResource is the resource path of the filesystem.db tables.
+const SchemaResource = "schema/filesystem.sql"
 
-// Apply executes every statement of the shared schema. The statements are
-// idempotent; it may run before or after Room has created the database.
+// Apply executes every statement of the filesystem schema. The statements are
+// idempotent.
 func Apply(ctx context.Context, db *sql.DB, resources assets.Resources) error {
 	text, err := resources.ReadFile(SchemaResource)
 	if err != nil {
@@ -31,7 +30,7 @@ func Apply(ctx context.Context, db *sql.DB, resources assets.Resources) error {
 }
 
 // statements drops "--" comment lines and splits on ";". The schema contains
-// no string literals, so this matches the Kotlin reader exactly.
+// no string literals.
 func statements(text string) []string {
 	var kept []string
 	for _, line := range strings.Split(text, "\n") {
