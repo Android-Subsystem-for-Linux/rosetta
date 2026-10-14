@@ -291,10 +291,16 @@ fn cached_regions_precede_plain_entries_and_can_be_rejected_by_runtime_policy() 
     };
     assert_eq!(candidate(true).tier, CodeTier::Region);
     assert_eq!(candidate(false).tier, CodeTier::Plain);
-    let candidates = cache.candidates("source", GuestPc(0x20000));
+    let candidates = cache.candidates("source", GuestPc(0x20000), |_, _| true);
     assert_eq!(candidates.len(), 2);
     assert_eq!(candidates[0].tier, CodeTier::Region);
     assert_eq!(candidates[1].tier, CodeTier::Plain);
+    let excluded = cache.candidates("source", GuestPc(0x20000), |pc, contract| {
+        assert_eq!(pc, GuestPc(0x20000));
+        assert_eq!(contract, EntryContract::canonical(None).id);
+        false
+    });
+    assert!(excluded.is_empty());
 }
 
 #[test]

@@ -11,7 +11,7 @@ mod tests;
 
 use crate::{
     abi::GuestPc,
-    translate::{CodeTier, Emission, EntryContract},
+    translate::{CodeTier, ContractId, Emission, EntryContract},
 };
 use bundle::{Bundle, Record};
 use prepared::{Prepared, State};
@@ -145,11 +145,7 @@ impl CacheRuntime {
                     if count > words.len() {
                         continue;
                     }
-                    let bytes: Vec<u8> = words[..count]
-                        .iter()
-                        .flat_map(|word| word.to_le_bytes())
-                        .collect();
-                    if xxhash_rust::xxh3::xxh3_64(&bytes) != emission.source_hash {
+                    if words[..count] != emission.source_words {
                         continue;
                     }
                     let mut emission = emission.clone();
@@ -195,7 +191,12 @@ impl CacheRuntime {
             state.requested.insert(group.to_owned(), now);
         }
     }
-    pub fn candidates(&self, group: &str, pc: GuestPc) -> Vec<Emission> {
+    pub fn candidates(
+        &self,
+        group: &str,
+        pc: GuestPc,
+        mut needed: impl FnMut(GuestPc, ContractId) -> bool,
+    ) -> Vec<Emission> {
         let Ok(state) = self.state.try_lock() else {
             return Vec::new();
         };
@@ -209,11 +210,15 @@ impl CacheRuntime {
                     .iter()
                     .filter(|item| item.record.emission.tier == tier)
                 {
+                    let target = GuestPc((pc.0 & !4095) + u64::from(*offset));
+                    if !needed(target, item.record.emission.entry.id) {
+                        continue;
+                    }
                     if result.len() == MAX_RECORDS || bytes + item.bytes > MAX_BYTES {
                         return result;
                     }
                     let mut emission = item.record.emission.clone();
-                    emission.rebase(GuestPc((pc.0 & !4095) + u64::from(*offset)));
+                    emission.rebase(target);
                     bytes += item.bytes;
                     result.push(emission);
                 }

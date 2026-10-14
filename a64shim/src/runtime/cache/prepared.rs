@@ -89,10 +89,11 @@ impl State {
                     entries
                         .iter()
                         .enumerate()
-                        .map(move |(index, entry)| (key.clone(), index, entry.touched))
+                        .map(move |(index, entry)| (key, index, entry.touched))
                 })
-                .min_by_key(|(_, _, touched)| *touched);
-            let Some((key, index, _)) = oldest else {
+                .min_by_key(|(_, _, touched)| *touched)
+                .map(|(key, index, _)| (key.clone(), index));
+            let Some((key, index)) = oldest else {
                 break;
             };
             let entries = self.records.get_mut(&key).unwrap();

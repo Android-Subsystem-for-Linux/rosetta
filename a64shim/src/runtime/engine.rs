@@ -17,7 +17,7 @@ use crate::{
         shm::{Context, FAULT, Queue, Region, SYSCALL, SyscallMessage, ThreadMessage},
     },
     arena::{
-        lifecycle::{Block, BlockId, BlockKey, ExecutableCache, Execution, Symbols},
+        lifecycle::{Block, BlockId, BlockKey, ExecutableCache, Execution, Mutation, Symbols},
         table::Geometry,
     },
     isa::{Action, Base, Branch, Reg},
@@ -648,6 +648,10 @@ pub struct Engine {
     syscall_switches: AtomicU64,
     #[cfg(feature = "probe")]
     code_write_faults: AtomicU64,
+    #[cfg(feature = "probe")]
+    maintenance_requests: AtomicU64,
+    #[cfg(feature = "probe")]
+    pause_calls: AtomicU64,
 }
 
 impl Engine {
@@ -775,6 +779,10 @@ impl Engine {
             syscall_switches: AtomicU64::new(0),
             #[cfg(feature = "probe")]
             code_write_faults: AtomicU64::new(0),
+            #[cfg(feature = "probe")]
+            maintenance_requests: AtomicU64::new(0),
+            #[cfg(feature = "probe")]
+            pause_calls: AtomicU64::new(0),
         });
         let (ready, reply) = mpsc::sync_channel(1);
         let service = Arc::clone(&engine);
@@ -832,6 +840,18 @@ impl Engine {
             self.syscall_switches.load(Ordering::Relaxed),
         )
     }
+    /// (IC/ISB 请求, 暂停调用, 累计退役块, 累计新发布块)。
+    /// 预热后的发布增量用于核对同一输入的重译次数。
+    #[cfg(feature = "probe")]
+    pub fn probe_jit_counts(&self) -> (u64, u64, u64, u64) {
+        let (published, retired) = self.cache.probe_lifetime_counts();
+        (
+            self.maintenance_requests.load(Ordering::Acquire),
+            self.pause_calls.load(Ordering::Acquire),
+            retired,
+            published,
+        )
+    }
     #[cfg(feature = "probe")]
     pub fn probe_code_protection(&self, address: u64) -> (bool, u64) {
         (
@@ -877,21 +897,21 @@ impl Engine {
         &self,
         emissions: Vec<crate::translate::Emission>,
         batch: bool,
+        before_publish: impl FnOnce() -> Result<(), String>,
     ) -> Result<u64, String> {
         let execution = self.cache.execution();
-        {
-            let mut memory = self.memory.lock().map_err(|e| e.to_string())?;
-            for emission in &emissions {
-                for (pc, words, _) in emission.source_ranges() {
-                    memory
-                        .protect_code(pc.0, words.len() as u64 * 4, self.cache.protected())
-                        .map_err(|e| e.to_string())?;
-                    if memory.fetch(pc, words.len()).map_err(|e| e.to_string())? != words {
-                        return Err("publication benchmark source changed".into());
-                    }
+        let mut memory = self.memory.lock().map_err(|e| e.to_string())?;
+        for emission in &emissions {
+            for (pc, words, _) in emission.source_ranges() {
+                memory
+                    .protect_code(pc.0, words.len() as u64 * 4, self.cache.protected())
+                    .map_err(|e| e.to_string())?;
+                if !memory.matches(pc, words).map_err(|e| e.to_string())? {
+                    return Err("publication benchmark source changed".into());
                 }
             }
         }
+        before_publish()?;
         let start = std::time::Instant::now();
         if batch {
             execution
@@ -1337,6 +1357,8 @@ impl Engine {
                     restored = true;
                 }
                 Boundary::InstructionSync => {
+                    #[cfg(feature = "probe")]
+                    self.maintenance_requests.fetch_add(1, Ordering::Relaxed);
                     // 恢复块可能只是跳转,同页已有目标也必须核对。同步
                     // 函数自身没变时,不能因每次 ISB 而反复重译它。
                     self.synchronize_source(image.pc & !4095, 4096);
@@ -1405,8 +1427,10 @@ impl Engine {
                     restored = true;
                 }
                 Boundary::CacheInvalidate => {
+                    #[cfg(feature = "probe")]
+                    self.maintenance_requests.fetch_add(1, Ordering::Relaxed);
                     let target = asm::cache_target(tlb);
-                    self.mutate(target.0 & !4095, 4096, |_| 0);
+                    self.synchronize_source(target.0 & !4095, 4096);
                     contract = EntryContract::canonical(None);
                     restored = true;
                 }
@@ -1606,21 +1630,21 @@ impl Engine {
                     sys::fatal(error)
                 }
             };
-            {
-                let mut memory = self.memory.lock().expect("映射簿损坏");
-                for (range_pc, words, _) in emission.source_ranges() {
-                    memory
-                        .protect_code(range_pc.0, words.len() as u64 * 4, self.cache.protected())
-                        .map_err(FetchError::from)?;
-                    if memory.fetch(range_pc, words.len())? != words {
-                        return Err(FetchError::Changed.into());
-                    }
+            // 最终复核与发布共用 Memory 临界区。IC/ISB 的空索引快路径
+            // 才不会漏掉已读取旧源码、尚未开放入口的并发候选。
+            let mut memory = self.memory.lock().expect("映射簿损坏");
+            for (range_pc, words, _) in emission.source_ranges() {
+                memory
+                    .protect_code(range_pc.0, words.len() as u64 * 4, self.cache.protected())
+                    .map_err(FetchError::from)?;
+                if !memory.matches(range_pc, words)? {
+                    return Err(FetchError::Changed.into());
                 }
-                let policy = Self::source_policy(&memory, &emission);
-                if policy != emission.source_check_resume.is_some() {
-                    force_checked = policy;
-                    continue;
-                }
+            }
+            let policy = Self::source_policy(&memory, &emission);
+            if policy != emission.source_check_resume.is_some() {
+                force_checked = policy;
+                continue;
             }
             let mut emissions = vec![emission];
             if let (Some(cache), Some(group)) = (&self.persistent, &group)
@@ -1628,8 +1652,10 @@ impl Engine {
             {
                 let mut code_bytes = emissions[0].code.len() * 4;
                 let mut keys = std::collections::BTreeSet::from([BlockKey::new(pc, entry.id)]);
-                let mut memory = self.memory.lock().expect("映射簿损坏");
-                for candidate in cache.candidates(group, pc) {
+                for candidate in cache.candidates(group, pc, |target, contract| {
+                    let key = BlockKey::new(target, contract);
+                    !keys.contains(&key) && execution.lookup(key).is_none()
+                }) {
                     let key = BlockKey::new(candidate.guest_pc, candidate.entry.id);
                     if emissions.len() == 64 || code_bytes + candidate.code.len() * 4 + 16 > 1 << 20
                     {
@@ -1704,6 +1730,7 @@ impl Engine {
                 }
                 Err(error) => sys::fatal(error),
             };
+            drop(memory);
             if let (Some(cache), Some(group)) = (&self.persistent, &group) {
                 if imported {
                     cache.imported();
@@ -1745,7 +1772,7 @@ impl Engine {
             return Ok(false);
         }
         for (pc, words, _) in emission.source_ranges() {
-            if memory.fetch(pc, words.len())? != words {
+            if !memory.matches(pc, words)? {
                 return Ok(false);
             }
         }
@@ -1753,11 +1780,10 @@ impl Engine {
     }
     fn decision_matches(memory: &Memory, plan: &Optimization) -> bool {
         Self::emission_matches(memory, &plan.source).unwrap_or(false)
-            && plan.dependencies.iter().all(|range| {
-                memory
-                    .fetch(range.pc, range.words.len())
-                    .is_ok_and(|current| current == range.words)
-            })
+            && plan
+                .dependencies
+                .iter()
+                .all(|range| memory.matches(range.pc, &range.words).unwrap_or(false))
     }
 
     fn build_region(
@@ -1801,9 +1827,7 @@ impl Engine {
                                 self.cache.protected(),
                             )
                             .is_err()
-                            || !memory
-                                .fetch(range.pc, range.words.len())
-                                .is_ok_and(|current| current == range.words)
+                            || !memory.matches(range.pc, &range.words).unwrap_or(false)
                         {
                             return RegionDecision::NoRegion(dependencies);
                         }
@@ -1978,6 +2002,7 @@ impl Engine {
         .then_some(target)
     }
 
+    /// 调用者持有 mutation 编排锁且执行者已暂停,覆盖取源至发布。
     fn promote_callee(&self, target: GuestPc) {
         let key = BlockKey::new(target, EntryContract::canonical(None).id);
         let existing = { self.cache.execution().lookup(key) };
@@ -2102,32 +2127,60 @@ impl Engine {
 
     fn synchronize_source(&self, start: u64, length: u64) {
         let _serialized = self.mutation.lock().expect("失效编排锁损坏");
+        {
+            let mut memory = self.memory.lock().expect("映射簿损坏");
+            let aliases = memory.aliases(start, length);
+            // 即使没有旧译码,先前缓存的分组指纹也不能跨发布指令沿用。
+            for &(address, bytes) in &aliases {
+                memory.forget_cache_group(address, bytes);
+            }
+            let owners = self.source_owners(&aliases);
+            if owners.is_empty() {
+                // 没有旧使用者时,下次发布会重新保护并复核源码。
+                // 这里只清策略缓存,不并发撤销宿主保护或故障标记。
+                for (address, bytes) in aliases {
+                    memory.finish_code_write(address, bytes);
+                }
+                return;
+            }
+            if !Self::sources_changed(&memory, &owners) {
+                return;
+            }
+        }
         self.pause();
         let mutation = self.cache.mutation();
         let mut memory = self.memory.lock().expect("映射簿损坏");
         let aliases = memory.aliases(start, length);
-        let changed = aliases.iter().any(|&(address, bytes)| {
-            mutation
-                .source_owners(GuestPc(address), bytes)
-                .iter()
-                .any(|emission| {
-                    emission.source_ranges().any(|(pc, words, _)| {
-                        !memory
-                            .fetch(pc, words.len())
-                            .is_ok_and(|current| current == words)
-                    })
-                })
-        });
-        if changed {
+        // 取得写闸后重查,当前已匹配时不能按过期读侧快照继续失效。
+        if Self::sources_changed(&memory, &self.source_owners(&aliases)) {
             for (address, bytes) in aliases {
                 memory.forget_cache_group(address, bytes);
                 self.forget_optimizations(address, bytes);
                 mutation.invalidate(GuestPc(address), bytes);
+                memory.finish_code_write(address, bytes);
             }
         }
         drop(memory);
         drop(mutation);
         self.unpause();
+    }
+
+    fn source_owners(&self, aliases: &[(u64, u64)]) -> Vec<Arc<Emission>> {
+        let mut owners = Vec::new();
+        for &(address, bytes) in aliases {
+            owners.extend(self.cache.source_owners(GuestPc(address), bytes));
+        }
+        owners.sort_unstable_by_key(|emission| BlockKey::new(emission.guest_pc, emission.entry.id));
+        owners.dedup_by_key(|emission| BlockKey::new(emission.guest_pc, emission.entry.id));
+        owners
+    }
+
+    fn sources_changed(memory: &Memory, owners: &[Arc<Emission>]) -> bool {
+        owners.iter().any(|emission| {
+            emission
+                .source_ranges()
+                .any(|(pc, words, _)| !memory.matches(pc, words).unwrap_or(false))
+        })
     }
 
     fn reprotect_source(&self, key: BlockKey, identity: BlockId) -> Result<(), EngineError> {
@@ -2166,7 +2219,46 @@ impl Engine {
         result
     }
 
-    fn mutate(&self, start: u64, length: u64, operation: impl FnOnce(&mut Memory) -> i64) -> i64 {
+    fn map(&self, args: [u64; 6]) -> i64 {
+        self.mutate(args[0], args[1], |memory, mutation| {
+            let result = memory.map(args);
+            if result < 0
+                || args[2] & libc::PROT_WRITE as u64 == 0
+                || args[0] >= self.window.capacity
+            {
+                return result;
+            }
+            let aliases = memory.aliases(args[0], args[1]);
+            let owners = self.source_owners(&aliases);
+            let mut policy_changed = false;
+            for emission in owners {
+                for (pc, words, _) in emission.source_ranges() {
+                    let bytes = words.len() as u64 * 4;
+                    if let Err(error) = memory.protect_code(pc.0, bytes, self.cache.protected()) {
+                        memory.mark_code_mutable(pc.0, bytes);
+                        log::warn!("后建源码别名无法保护,保留源码检查: {error}");
+                    }
+                }
+                policy_changed |= Self::source_policy(memory, &emission)
+                    != emission.source_check_resume.is_some();
+            }
+            if policy_changed {
+                for (address, bytes) in aliases {
+                    memory.forget_cache_group(address, bytes);
+                    self.forget_optimizations(address, bytes);
+                    mutation.invalidate(GuestPc(address), bytes);
+                }
+            }
+            result
+        })
+    }
+
+    fn mutate(
+        &self,
+        start: u64,
+        length: u64,
+        operation: impl FnOnce(&mut Memory, &Mutation<'_>) -> i64,
+    ) -> i64 {
         let _serialized = self.mutation.lock().expect("失效编排锁损坏");
         self.pause();
         let mutation = self.cache.mutation();
@@ -2179,7 +2271,7 @@ impl Engine {
         let result = match memory.clear_code_protection(start, length, self.cache.protected()) {
             Ok(()) => {
                 memory.finish_code_write(start, length);
-                operation(&mut memory)
+                operation(&mut memory, &mutation)
             }
             Err(error) => -i64::from(error.raw_os_error().unwrap_or(libc::EIO)),
         };
@@ -2212,6 +2304,8 @@ impl Engine {
     }
 
     fn pause(&self) {
+        #[cfg(feature = "probe")]
+        self.pause_calls.fetch_add(1, Ordering::Relaxed);
         let mut count = self.paused.lock().expect("暂停闸损坏");
         *count = count.checked_add(1).expect("暂停租约计数溢出");
         signal::request(&self.cache, signal::PAUSE);
@@ -2231,7 +2325,7 @@ impl Engine {
         while let Some(request) = self.syscall.wait(sequence, &self.stop) {
             let args = request.arguments;
             let result = match request.number as libc::c_long {
-                libc::SYS_mmap => self.mutate(args[0], args[1], |memory| memory.map(args)),
+                libc::SYS_mmap => self.map(args),
                 libc::SYS_munmap => {
                     let projected = self
                         .memory
@@ -2239,9 +2333,11 @@ impl Engine {
                         .expect("映射簿损坏")
                         .projected_unmap_length(args[0], args[1]);
 
-                    self.mutate(args[0], projected, |memory| memory.unmap(args[0], args[1]))
+                    self.mutate(args[0], projected, |memory, _| {
+                        memory.unmap(args[0], args[1])
+                    })
                 }
-                libc::SYS_mprotect => self.mutate(args[0], args[1], |memory| {
+                libc::SYS_mprotect => self.mutate(args[0], args[1], |memory, _| {
                     memory.protect(args[0], args[1], args[2])
                 }),
                 // membarrier 的参数不含 guest 指针,仅承担宿主内存屏障。

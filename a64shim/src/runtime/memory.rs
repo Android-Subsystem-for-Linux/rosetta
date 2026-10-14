@@ -31,6 +31,87 @@ struct Mapping {
 mod tests {
     use super::*;
     use std::fs::{self, File};
+    use std::io::Write;
+
+    #[test]
+    fn source_comparison_covers_chunks_mappings_permissions_and_truncation() {
+        let path = std::env::temp_dir().join(format!(
+            "rosetta-source-{}-{}",
+            sys::pid(),
+            sys::native_tid()
+        ));
+        let mut file = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        fs::remove_file(path).unwrap();
+        let words: Vec<u32> = (0..2048).map(|index| 0x91000400 ^ index).collect();
+        for word in &words {
+            file.write_all(&word.to_le_bytes()).unwrap();
+        }
+        let truncation = file.try_clone().unwrap();
+        let table = Arc::new(Table::seeded(10, 1, Arc::new(file.into())).unwrap());
+        let mut memory = Memory::new(
+            Bootstrap {
+                stub_start: 0x100000,
+                stub_end: 0x101000,
+                ..Bootstrap::default()
+            },
+            GuestWindow {
+                base: HostAddress(0),
+                capacity: 0x100000,
+            },
+            Arc::clone(&table),
+        )
+        .unwrap();
+        for start in [0x1000, 0x2000] {
+            memory.mappings.insert(
+                start,
+                Mapping {
+                    start,
+                    length: 4096,
+                    offset: start - 0x1000,
+                    // 仅有 EXEC 时从 backing 读取,不触碰没有投影的测试地址。
+                    protection: libc::PROT_EXEC as u64,
+                    file: Some(table.get(10).unwrap()),
+                },
+            );
+        }
+        assert_eq!(memory.fetch(GuestPc(0x1000), words.len()).unwrap(), words);
+        assert!(memory.matches(GuestPc(0x1000), &words).unwrap());
+        let mut changed = words.clone();
+        changed[1024] ^= 1;
+        assert!(!memory.matches(GuestPc(0x1000), &changed).unwrap());
+        assert!(matches!(
+            memory.matches(GuestPc(0x1001), &words),
+            Err(FetchError::Alignment)
+        ));
+        memory.mappings.get_mut(&0x2000).unwrap().protection = libc::PROT_READ as u64;
+        assert!(!memory.matches(GuestPc(0x1000), &words).unwrap());
+        assert!(matches!(
+            memory.matches(GuestPc(0x2000), &words[1024..]),
+            Err(FetchError::Protection)
+        ));
+        assert_eq!(
+            memory.fetch(GuestPc(0x1000), words.len()).unwrap(),
+            words[..1024]
+        );
+        memory.mappings.get_mut(&0x2000).unwrap().protection = libc::PROT_EXEC as u64;
+        truncation.set_len(4099).unwrap();
+        assert!(!memory.matches(GuestPc(0x1000), &words).unwrap());
+        assert_eq!(
+            memory.fetch(GuestPc(0x1000), words.len()).unwrap(),
+            words[..1024]
+        );
+        truncation.set_len(0).unwrap();
+        assert!(!memory.matches(GuestPc(0x1000), &words).unwrap());
+        assert!(matches!(
+            memory.fetch(GuestPc(0x1000), words.len()),
+            Err(FetchError::Missing)
+        ));
+    }
 
     #[test]
     fn failed_reprotection_keeps_checks_and_guest_write_permissions() {
@@ -73,6 +154,14 @@ mod tests {
         assert_eq!(memory.mappings[&0].protection, 7);
         assert!(!cache.protected().contains(0));
         assert!(!memory.protected.contains(&0));
+        // 可变状态下的“已检查”不表示保护成功。无旧译码的发布
+        // 指令清除可变状态后,下次保护必须真正重试宿主 mprotect。
+        memory.protect_code(0, 4096, cache.protected()).unwrap();
+        assert!(memory.protection_checked.contains(&0));
+        memory.finish_code_write(0, 4096);
+        assert!(!memory.protection_checked.contains(&0));
+        memory.protect_code(0, 4096, cache.protected()).unwrap();
+        assert!(memory.requires_source_check(0, 4096));
     }
 
     #[test]
@@ -135,7 +224,9 @@ mod tests {
             memory.aliases(0x2000, 4096),
             [(0x2000, 4096), (0x8000, 4096)]
         );
-        memory.dirty_code.insert(0x8000);
+        memory.mark_code_mutable(0x8000, 4096);
+        assert!(memory.dirty_code.contains(&0x2000));
+        memory.finish_code_write(0x2000, 4096);
         assert!(memory.requires_source_check(0x2000, 4096));
         memory.remove_range(0x8000, 2048);
         assert_eq!(
@@ -544,8 +635,22 @@ impl Memory {
             return;
         };
         let pages: Vec<u64> = self.dirty_code.range(range).copied().collect();
+        if !pages.is_empty() {
+            // 原检查缓存可能记录了“可变页无需保护”。清除可变状态后
+            // 必须重新检查,不能把旧缓存误当作保护成功。
+            self.protection_checked.clear();
+        }
         for page in pages {
             self.dirty_code.remove(&page);
+        }
+    }
+    /// 保护设施失败时仍保留真实 guest 写权限,所有 backing 别名
+    /// 均进入已有源码检查策略;调用者先退役不再满足策略的旧译码。
+    pub fn mark_code_mutable(&mut self, start: u64, length: u64) {
+        for (address, bytes) in self.aliases(start, length) {
+            if let Some(range) = Self::page_range(address, bytes) {
+                self.dirty_code.extend(range.step_by(4096));
+            }
         }
     }
     pub fn requires_source_check(&self, start: u64, length: u64) -> bool {
@@ -672,58 +777,18 @@ impl Memory {
         if pc.0 & 3 != 0 {
             return Err(FetchError::Alignment);
         }
-        let mapping = self
-            .mappings
-            .range(..=pc.0)
-            .next_back()
-            .map(|(_, map)| map)
-            .filter(|map| map.end() > pc.0)
-            .ok_or(FetchError::Missing)?;
-        if mapping.protection & libc::PROT_EXEC as u64 == 0 {
-            return Err(FetchError::Protection);
-        }
-        let fd = mapping.file.as_ref().ok_or(FetchError::Missing)?;
-        let _ = fd;
         let mut words = Vec::with_capacity(maximum_words);
+        let mut input = [0u8; 1024];
         let mut address = pc.0;
         while words.len() < maximum_words {
-            let Some(mapping) = self
-                .mappings
-                .range(..=address)
-                .next_back()
-                .map(|(_, map)| map)
-                .filter(|map| map.end() > address && map.protection & libc::PROT_EXEC as u64 != 0)
-            else {
-                break;
-            };
-            let Some(fd) = mapping.file.as_ref() else {
-                break;
-            };
-            let bytes =
-                (mapping.end() - address).min((maximum_words - words.len()) as u64 * 4) as usize;
-            let mut input = vec![0u8; bytes];
-            let native = if mapping.protection & libc::PROT_READ as u64 != 0 {
-                self.native(address, bytes as u64)
-                    .and_then(|native| sys::native_bytes(native, &mut input).ok())
-            } else {
-                None
-            };
-            let read = match native.filter(|read| *read == bytes).map_or_else(
-                || {
-                    sys::file_bytes(
-                        &fd.file,
-                        mapping.offset + address - mapping.start,
-                        &mut input,
-                    )
-                },
-                Ok,
-            ) {
+            let bytes = input.len().min((maximum_words - words.len()) * 4);
+            let (read, requested) = match self.source_bytes(address, &mut input[..bytes]) {
                 Ok(read) => read,
                 Err(error) if !words.is_empty() => {
                     log::debug!("取指预读在下一页终止: {error}");
                     break;
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(error),
             };
             if read < 4 {
                 break;
@@ -736,7 +801,7 @@ impl Memory {
                     .map(|word| u32::from_le_bytes(*word)),
             );
             address += (read & !3) as u64;
-            if read < bytes {
+            if read < requested {
                 break;
             }
         }
@@ -744,5 +809,70 @@ impl Memory {
             return Err(FetchError::Missing);
         }
         Ok(words)
+    }
+    /// 核对全部实际指令字,不构造临时 Vec。读取仍使用与编译取指相同的
+    /// 权限、映射和故障回退;中途缺页或短读只能判为不匹配。
+    pub fn matches(&self, pc: GuestPc, words: &[u32]) -> Result<bool, FetchError> {
+        if pc.0 & 3 != 0 {
+            return Err(FetchError::Alignment);
+        }
+        if words.is_empty() {
+            return Err(FetchError::Missing);
+        }
+        let mut input = [0u8; 1024];
+        let mut checked = 0;
+        while checked < words.len() {
+            let bytes = input.len().min((words.len() - checked) * 4);
+            let (read, requested) =
+                match self.source_bytes(pc.0 + checked as u64 * 4, &mut input[..bytes]) {
+                    Ok(read) => read,
+                    Err(_) if checked != 0 => return Ok(false),
+                    Err(error) => return Err(error),
+                };
+            if read < requested || read < 4 || read & 3 != 0 {
+                return Ok(false);
+            }
+            let count = read / 4;
+            if input[..read]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(&words[checked..checked + count])
+                .any(|(current, expected)| *current != expected.to_le_bytes())
+            {
+                return Ok(false);
+            }
+            checked += count;
+        }
+        Ok(true)
+    }
+    fn source_bytes(&self, address: u64, input: &mut [u8]) -> Result<(usize, usize), FetchError> {
+        let mapping = self
+            .mappings
+            .range(..=address)
+            .next_back()
+            .map(|(_, map)| map)
+            .filter(|map| map.end() > address)
+            .ok_or(FetchError::Missing)?;
+        if mapping.protection & libc::PROT_EXEC as u64 == 0 {
+            return Err(FetchError::Protection);
+        }
+        let fd = mapping.file.as_ref().ok_or(FetchError::Missing)?;
+        let bytes = input.len().min((mapping.end() - address) as usize);
+        let input = &mut input[..bytes];
+        let native = if mapping.protection & libc::PROT_READ as u64 != 0 {
+            self.native(address, bytes as u64)
+                .and_then(|native| sys::native_bytes(native, input).ok())
+        } else {
+            None
+        };
+        native
+            .filter(|read| *read == bytes)
+            .map_or_else(
+                || sys::file_bytes(&fd.file, mapping.offset + address - mapping.start, input),
+                Ok,
+            )
+            .map(|read| (read, bytes))
+            .map_err(Into::into)
     }
 }

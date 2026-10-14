@@ -1010,7 +1010,8 @@ impl Harness {
         else {
             return Err("独立内联副本未形成区域".into());
         };
-        self.engine.probe_publication(vec![*emission], true)?;
+        self.engine
+            .probe_publication(vec![*emission], true, || Ok(()))?;
         let independent = self
             .engine
             .probe_emission(CODE)
@@ -1350,7 +1351,8 @@ impl Harness {
         else {
             return Err("布局循环区域未生成".into());
         };
-        self.engine.probe_publication(vec![*emission], true)?;
+        self.engine
+            .probe_publication(vec![*emission], true, || Ok(()))?;
         let mut input = original.clone();
         input.regs[1] = 3;
         let mut expected = input.clone();
@@ -1439,7 +1441,8 @@ impl Harness {
                 geometry,
             )
             .map_err(|error| error.to_string())?;
-            self.engine.probe_publication(vec![*region, callee], true)?;
+            self.engine
+                .probe_publication(vec![*region, callee], true, || Ok(()))?;
             let mut input = original.clone();
             input.regs[call_reg as usize] = CODE + 256;
             input.regs[12] = CODE + 140;
@@ -1559,7 +1562,7 @@ impl Harness {
             };
             emissions.push(*region);
         }
-        self.engine.probe_publication(emissions, true)?;
+        self.engine.probe_publication(emissions, true, || Ok(()))?;
         let mut input = original.clone();
         input.regs[0] = DATA;
         let mut expected = input.clone();
@@ -1712,7 +1715,7 @@ impl Harness {
                 emission.rebase(GuestPc(pc + index as u64 * 4));
                 emissions.push(emission);
             }
-            self.engine.probe_publication(emissions, true)?;
+            self.engine.probe_publication(emissions, true, || Ok(()))?;
             let mut input = original.clone();
             input.pc = pc;
             input.sp = STACK + 4096;
@@ -1888,6 +1891,151 @@ impl Harness {
         Ok(())
     }
 
+    fn check_cache_maintenance(&self, original: &GuestImage) -> Result<String, String> {
+        const TARGET: u64 = CODE + (1 << 20);
+        const TARGET_FILE: u64 = 26 << 20;
+        const ITERATIONS: u64 = 256;
+        let mut reports = Vec::new();
+        let mut avoidable_pauses = 0;
+        for (name, words, pages, called) in [
+            (
+                "new_code_pages_ic",
+                vec![0xd50b7522, 0x91400442, 0xf1000421, 0x54ffffa1, 0xd4000001],
+                ITERATIONS,
+                false,
+            ),
+            (
+                "same_page_ic",
+                vec![0xd50b7522, 0xd63f0040, 0xf1000421, 0x54ffffa1, 0xd4000001],
+                1,
+                true,
+            ),
+            (
+                "unchanged_isb",
+                vec![0xd5033fdf, 0xf1000421, 0x54ffffc1, 0xd4000001],
+                1,
+                false,
+            ),
+        ] {
+            self.code(&words)?;
+            self.file
+                .write_all_at(
+                    &[0x00, 0x04, 0x00, 0x91, 0xc0, 0x03, 0x5f, 0xd6],
+                    TARGET_FILE,
+                )
+                .map_err(|error| error.to_string())?;
+            self.map(TARGET, pages * 4096, 5, TARGET_FILE)?;
+            let mut input = original.clone();
+            input.regs[0] = 0;
+            input.regs[1] = ITERATIONS;
+            input.regs[2] = TARGET;
+            let mut expected = input.clone();
+            expected.pc = CODE + words.len() as u64 * 4;
+            expected.regs[1] = 0;
+            expected.pstate = (expected.pstate & !0xf000_0000) | 0x6000_0000;
+            if called {
+                expected.regs[0] = ITERATIONS;
+                expected.regs[30] = CODE + 8;
+            } else if pages != 1 {
+                expected.regs[2] += pages * 4096;
+            }
+            // 让现有有限采样完成；计数只取预热后的增量。
+            for _ in 0..2 {
+                let (state, actual, _) = self.run(&input);
+                if state != SYSCALL || actual.regs != expected.regs {
+                    return Err(format!("{name} 预热结果错误"));
+                }
+            }
+            let before = self.engine.probe_jit_counts();
+            let start = Instant::now();
+            let (state, actual, _) = self.run(&input);
+            let elapsed_ns = start.elapsed().as_nanos();
+            let after = self.engine.probe_jit_counts();
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || actual.pc != expected.pc
+                || actual.sp != expected.sp
+                || actual.pstate != expected.pstate
+                || actual.vectors != expected.vectors
+                || actual.tpidr != expected.tpidr
+                || actual.fpcr != expected.fpcr
+                || actual.fpsr != expected.fpsr
+            {
+                return Err(format!(
+                    "{name} 现场不透明: {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+            let requests = after.0 - before.0;
+            let pauses = after.1 - before.1;
+            let retired = after.2 - before.2;
+            let republished = after.3 - before.3;
+            if requests != ITERATIONS {
+                return Err(format!("{name} 未完整执行 {ITERATIONS} 次维护指令"));
+            }
+            avoidable_pauses += pauses;
+            reports.push(format!(
+                "{{\"case\":\"{name}\",\"iterations\":{ITERATIONS},\"elapsed_ns\":{elapsed_ns},\"maintenance_requests\":{requests},\"pause_calls\":{pauses},\"retired_blocks\":{retired},\"published_blocks_after_warmup\":{republished}}}"
+            ));
+            if self
+                .sender
+                .call(libc::SYS_munmap as u64, [TARGET, pages * 4096, 0, 0, 0, 0])
+                != 0
+            {
+                return Err(format!("{name} 目标页清理失败"));
+            }
+        }
+        let report = format!("[{}]", reports.join(","));
+        println!("JIT_MAINTENANCE {report}");
+        if avoidable_pauses != 0 {
+            return Err(format!("未改变源码的维护产生 {avoidable_pauses} 次暂停"));
+        }
+        Ok(report)
+    }
+
+    fn check_ic_fault(&self, original: &GuestImage) -> Result<String, String> {
+        self.code(&[0xd50b7522, 0xd4000001])?;
+        let (base, capacity) = self.engine.probe_window();
+        let mut input = original.clone();
+        input.regs[2] = capacity - 4096;
+        let mut native = input.clone();
+        native.regs[2] += base.0;
+        let reference = crate::reference::run_outcome(native, vec![0xd50b7522], base, capacity)?;
+        let native_signal = i32::from_ne_bytes(reference.signal_info[..4].try_into().unwrap());
+        let native_completed = native_signal == libc::SIGTRAP && reference.image.pc == CODE + 4;
+        let before = self.engine.probe_jit_counts();
+        let (state, actual, info) = self.run(&input);
+        let after = self.engine.probe_jit_counts();
+        let mut expected = input.clone();
+        expected.pc = if native_completed { CODE + 8 } else { CODE };
+        if state != if native_completed { SYSCALL } else { FAULT }
+            || actual.pc != expected.pc
+            || actual.regs != expected.regs
+            || actual.sp != expected.sp
+            || actual.pstate != expected.pstate
+            || actual.vectors != expected.vectors
+            || actual.tpidr != expected.tpidr
+            || actual.fpsr != expected.fpsr
+            || actual.fpcr != expected.fpcr
+            || after.0 - before.0 != u64::from(native_completed)
+            || (!native_completed
+                && (info[..4] != reference.signal_info[..4]
+                    || info[8..12] != reference.signal_info[8..12]
+                    || info[16..24] != reference.signal_info[16..24]))
+        {
+            return Err(format!(
+                "IC 权限/故障与原生不一致(native_signal={native_signal}, state={state}, native_info={:?}, dbt_info={:?}): {}",
+                &reference.signal_info[..24],
+                &info[..24],
+                image_difference(&actual, &expected)
+            ));
+        }
+        Ok(format!(
+            "{{\"native_completed\":{native_completed},\"native_signal\":{native_signal},\"maintenance_requests\":{}}}",
+            after.0 - before.0,
+        ))
+    }
+
     fn check_instruction_sync(
         &self,
         original: &GuestImage,
@@ -1986,69 +2134,283 @@ impl Harness {
         })()
     }
 
-    fn check_guest_code_store(&self, original: &GuestImage) -> Result<(), String> {
-        let alias = CODE + 8192;
-        let mut words = vec![0xd503201f; 130];
-        words[..4].copy_from_slice(&[0x52800800, 0x72ba5000, 0xb9000020, 0xd4000001]);
-        words[128] = 0xd2800020;
-        words[129] = 0xd4000001;
-        self.code(&words)?;
-        self.map(alias, 4096, 3, CODE_FILE)?;
-        let mut target = original.clone();
-        target.pc = CODE + 512;
-        let _ = self.run(&target);
-        let (protected, before) = self.engine.probe_code_protection(alias + 512);
-        if !protected {
-            return Err("源码的可写别名没有安装 DBT 保护".into());
+    fn check_guest_code_store(&self, original: &GuestImage) -> Result<String, String> {
+        let mut reports = Vec::new();
+        for alias_after_translation in [false, true] {
+            let alias = CODE + 8192;
+            let target_offset: u64 = if alias_after_translation { 4096 } else { 512 };
+            let length = if alias_after_translation { 8192 } else { 4096 };
+            let target_index = target_offset as usize / 4;
+            let mut words = vec![0xd503201f; target_index + 2];
+            words[..4].copy_from_slice(&[0x52800800, 0x72ba5000, 0xb9000020, 0xd4000001]);
+            if alias_after_translation {
+                // 正常 JIT 发布顺序：写别名清 D-cache,执行别名清 I-cache。
+                words[3..9].copy_from_slice(&[
+                    0xd50b7b21, 0xd5033b9f, 0xd50b7522, 0xd5033b9f, 0xd5033fdf, 0xd4000001,
+                ]);
+            }
+            words[target_index] = 0xd2800020;
+            words[target_index + 1] = 0xd4000001;
+            self.code(&words)?;
+            if alias_after_translation {
+                self.map(CODE, length, 5, CODE_FILE)?;
+            }
+            if !alias_after_translation {
+                self.map(alias, length, 3, CODE_FILE)?;
+            }
+            let mut target = original.clone();
+            target.pc = CODE + target_offset;
+            let (state, value, _) = self.run(&target);
+            if state != SYSCALL || value.regs[0] != 1 {
+                return Err("别名写入探针预热失败".into());
+            }
+            let old = self
+                .engine
+                .probe_emission(target.pc)
+                .ok_or("缺少 RX 译码")?;
+            let counts = self.engine.probe_jit_counts();
+            if alias_after_translation {
+                self.map(alias, length, 3, CODE_FILE)?;
+                let current = self
+                    .engine
+                    .probe_emission(target.pc)
+                    .ok_or("新别名误删 RX 译码")?;
+                if !Arc::ptr_eq(&old, &current) {
+                    return Err("保护成功的新别名不应重译未变化的 RX 代码".into());
+                }
+            }
+            let (protected, before) = self.engine.probe_code_protection(alias + target_offset);
+            if !protected {
+                return Err("源码的可写别名没有安装 DBT 保护".into());
+            }
+            let mut writer = original.clone();
+            writer.regs[1] = alias + target_offset;
+            writer.regs[2] = target.pc;
+            let writer_end = CODE + if alias_after_translation { 36 } else { 16 };
+            let (state, actual, info) = self.run(&writer);
+            if state != SYSCALL
+                || actual.pc != writer_end
+                || actual.regs[0] != 0xd2800040
+                || self.engine.probe_code_protection(alias + target_offset).1 <= before
+            {
+                return Err(format!(
+                    "guest 代码写入保护故障未失效并重试原 store: state={state} pc={:#x} x0={:#x} protection={:?} before={before} signo={} code={} address={:#x}",
+                    actual.pc,
+                    actual.regs[0],
+                    self.engine.probe_code_protection(alias + target_offset),
+                    i32::from_ne_bytes(info[..4].try_into().unwrap()),
+                    i32::from_ne_bytes(info[8..12].try_into().unwrap()),
+                    u64::from_ne_bytes(info[16..24].try_into().unwrap())
+                ));
+            }
+            let (state, actual, _) = self.run(&target);
+            if state != SYSCALL || actual.regs[0] != 2 || actual.pc != target.pc + 8 {
+                return Err("guest store 后仍命中旧源码".into());
+            }
+            if alias_after_translation
+                && (self
+                    .engine
+                    .probe_emission(target.pc)
+                    .ok_or("新源码没有发布")?
+                    .source_check_resume
+                    .is_some()
+                    || !self.engine.probe_code_protection(alias + target_offset).0)
+            {
+                return Err("空索引 IC 后没有重新保护新源码及其可写别名".into());
+            }
+            let after = self.engine.probe_jit_counts();
+            let write_faults = self.engine.probe_code_protection(alias + target_offset).1 - before;
+            let maintenance_requests = after.0 - counts.0;
+            let pause_calls = after.1 - counts.1;
+            let retired_blocks = after.2 - counts.2;
+            let published_blocks = after.3 - counts.3;
+            reports.push(format!(
+                "{{\"alias_after_translation\":{alias_after_translation},\"write_faults\":{write_faults},\"maintenance_requests\":{maintenance_requests},\"pause_calls\":{pause_calls},\"retired_blocks\":{retired_blocks},\"published_blocks\":{published_blocks}}}"
+            ));
+            // 同样的写入对真正只读的 guest 映射必须成为真实故障,
+            // 不能被 DBT 标记误吞或恢复写权限。
+            if self
+                .sender
+                .call(libc::SYS_mprotect as u64, [alias, length, 1, 0, 0, 0])
+                != 0
+            {
+                return Err("代码写入探针 mprotect 失败".into());
+            }
+            let before = self.engine.probe_code_protection(alias + target_offset).1;
+            let (state, actual, info) = self.run(&writer);
+            if state != FAULT
+                || actual.pc != CODE + 8
+                || i32::from_ne_bytes(info[..4].try_into().unwrap()) != libc::SIGSEGV
+                || self.engine.probe_code_protection(alias + target_offset).1 != before
+            {
+                return Err("真实 guest 只读故障被代码保护逻辑吞掉".into());
+            }
+            if self
+                .sender
+                .call(libc::SYS_munmap as u64, [alias, length, 0, 0, 0, 0])
+                != 0
+            {
+                return Err("guest 代码写入别名解除失败".into());
+            }
         }
-        let mut writer = original.clone();
-        writer.regs[1] = alias + 512;
-        let (state, actual, info) = self.run(&writer);
+        let reports = format!("[{}]", reports.join(","));
+        println!("JIT_WRITE_ALIASES {reports}");
+        Ok(reports)
+    }
+
+    fn check_ic_publication(&self, original: &GuestImage) -> Result<String, String> {
+        use a64shim::{
+            abi::GuestPc,
+            arena::table::Geometry,
+            translate::{EntryContract, block},
+        };
+        const TARGET: u64 = CODE + (1 << 20);
+        const TARGET_FILE: u64 = 26 << 20;
+        let mut saved_data = [0; 12];
+        self.file
+            .read_exact_at(&mut saved_data, DATA_FILE)
+            .map_err(|error| error.to_string())?;
+        // 先在原生代码中等待第一道门；IC 后等发布完成再调用目标。
+        // 这样“空索引检查后才发布旧候选”的错误不能靠冷入口复核掩盖。
+        self.code(&[
+            0x52800024, 0x889ffc64, 0x88dffc24, 0x34ffffe4, 0xd50b7522, 0x88dffca4, 0x34ffffe4,
+            0xd63f0040, 0xd4000001,
+        ])?;
+        for offset in [0, 4096] {
+            self.file
+                .write_all_at(
+                    &[0x20, 0x00, 0x80, 0xd2, 0xc0, 0x03, 0x5f, 0xd6],
+                    TARGET_FILE + offset,
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        self.map(TARGET, 8192, 5, TARGET_FILE)?;
+        self.file
+            .write_all_at(&[1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0], DATA_FILE)
+            .map_err(|error| error.to_string())?;
+        let mut image = original.clone();
+        image.regs[1] = DATA;
+        image.regs[2] = TARGET + 4096;
+        image.regs[3] = DATA + 4;
+        image.regs[5] = DATA + 8;
+        let (state, warm, _) = self.run(&image);
+        if state != SYSCALL || warm.regs[0] != 1 || self.engine.probe_cached_entry(GuestPc(TARGET))
+        {
+            return Err("并发发布探针没有建立空目标索引与已热入口".into());
+        }
+        image.regs[2] = TARGET;
+        self.file
+            .write_all_at(&[0; 12], DATA_FILE)
+            .map_err(|error| error.to_string())?;
+        self.producer.publish(2, &image);
+        let entered = Instant::now();
+        loop {
+            let mut marker = [0; 4];
+            self.file
+                .read_exact_at(&mut marker, DATA_FILE + 4)
+                .map_err(|error| error.to_string())?;
+            if u32::from_ne_bytes(marker) == 1 {
+                break;
+            }
+            if entered.elapsed() > Duration::from_secs(5) {
+                return Err("并发发布前 guest 没有进入原生等待区".into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let emission = block::compile(
+            GuestPc(TARGET),
+            &[0xd2800020, 0xd65f03c0],
+            EntryContract::canonical(None),
+            Geometry::for_capacity(self.engine.ready().capacity).map_err(str::to_owned)?,
+        )
+        .map_err(|error| error.to_string())?;
+        let before = self.engine.probe_jit_counts();
+        let (validated, wait_validated) = std::sync::mpsc::sync_channel(1);
+        let (release, wait_release) = std::sync::mpsc::sync_channel(1);
+        let engine = Arc::clone(&self.engine);
+        std::thread::scope(|scope| -> Result<(), String> {
+            let publisher = scope.spawn(move || {
+                engine.probe_publication(vec![emission], true, || {
+                    validated.send(()).map_err(|error| error.to_string())?;
+                    wait_release
+                        .recv_timeout(Duration::from_secs(5))
+                        .map_err(|error| error.to_string())
+                })
+            });
+            wait_validated
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(|error| error.to_string())?;
+            // 通过 backing FD 写入，确实绕过 executor 的宿主页保护。
+            self.file
+                .write_all_at(&0xd2800040u32.to_le_bytes(), TARGET_FILE)
+                .map_err(|error| error.to_string())?;
+            self.file
+                .write_all_at(&1u32.to_ne_bytes(), DATA_FILE)
+                .map_err(|error| error.to_string())?;
+            let requested = Instant::now();
+            while self.engine.probe_jit_counts().0 == before.0 {
+                if requested.elapsed() > Duration::from_secs(5) {
+                    return Err("并发发布探针没有执行 IC 边界".into());
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            release.send(()).map_err(|error| error.to_string())?;
+            publisher
+                .join()
+                .map_err(|_| "发布线程异常结束".to_owned())??;
+            self.file
+                .write_all_at(&1u32.to_ne_bytes(), DATA_FILE + 8)
+                .map_err(|error| error.to_string())?;
+            Ok(())
+        })?;
+        let finished = Instant::now();
+        while self.producer.state(2) == a64shim::abi::shm::NONE {
+            if finished.elapsed() > Duration::from_secs(5) {
+                return Err("并发 IC 之后未完成实际目标调用".into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (state, actual, _) = self.producer.wait(2);
+        let mut expected = image.clone();
+        expected.regs[0] = 2;
+        expected.regs[4] = 1;
+        expected.regs[30] = CODE + 32;
+        expected.pc = CODE + 36;
         if state != SYSCALL
-            || actual.pc != CODE + 16
-            || actual.regs[0] != 0xd2800040
-            || self.engine.probe_code_protection(alias + 512).1 <= before
+            || actual.regs != expected.regs
+            || actual.pc != expected.pc
+            || actual.sp != expected.sp
+            || actual.pstate != expected.pstate
+            || actual.vectors != expected.vectors
+            || actual.tpidr != expected.tpidr
+            || actual.fpcr != expected.fpcr
+            || actual.fpsr != expected.fpsr
         {
             return Err(format!(
-                "guest 代码写入保护故障未失效并重试原 store: state={state} pc={:#x} x0={:#x} protection={:?} before={before} signo={} code={} address={:#x}",
-                actual.pc,
-                actual.regs[0],
-                self.engine.probe_code_protection(alias + 512),
-                i32::from_ne_bytes(info[..4].try_into().unwrap()),
-                i32::from_ne_bytes(info[8..12].try_into().unwrap()),
-                u64::from_ne_bytes(info[16..24].try_into().unwrap())
+                "并发 IC 放过旧候选或损坏现场: {}",
+                image_difference(&actual, &expected)
             ));
         }
-        let (state, actual, _) = self.run(&target);
-        if state != SYSCALL || actual.regs[0] != 2 || actual.pc != CODE + 520 {
-            return Err("guest store 后仍命中旧源码".into());
-        }
-        // 同样的写入对真正只读的 guest 映射必须成为真实故障,
-        // 不能被 DBT 标记误吞或恢复写权限。
+        let after = self.engine.probe_jit_counts();
+        let report = format!(
+            "{{\"maintenance_requests\":{},\"pause_calls\":{},\"retired_blocks\":{},\"published_blocks\":{},\"result\":2}}",
+            after.0 - before.0,
+            after.1 - before.1,
+            after.2 - before.2,
+            after.3 - before.3,
+        );
         if self
             .sender
-            .call(libc::SYS_mprotect as u64, [alias, 4096, 1, 0, 0, 0])
+            .call(libc::SYS_munmap as u64, [TARGET, 8192, 0, 0, 0, 0])
             != 0
         {
-            return Err("代码写入探针 mprotect 失败".into());
+            return Err("并发发布目标页清理失败".into());
         }
-        let before = self.engine.probe_code_protection(alias + 512).1;
-        let (state, actual, info) = self.run(&writer);
-        if state != FAULT
-            || actual.pc != CODE + 8
-            || i32::from_ne_bytes(info[..4].try_into().unwrap()) != libc::SIGSEGV
-            || self.engine.probe_code_protection(alias + 512).1 != before
-        {
-            return Err("真实 guest 只读故障被代码保护逻辑吞掉".into());
-        }
-        if self
-            .sender
-            .call(libc::SYS_munmap as u64, [alias, 4096, 0, 0, 0, 0])
-            != 0
-        {
-            return Err("guest 代码写入别名解除失败".into());
-        }
-        Ok(())
+        self.file
+            .write_all_at(&saved_data, DATA_FILE)
+            .map_err(|error| error.to_string())?;
+        println!("JIT_CONCURRENT_PUBLICATION {report}");
+        Ok(report)
     }
 
     fn check_jit_reprotection(&self, original: &GuestImage) -> Result<(), String> {
@@ -2143,7 +2505,8 @@ impl Harness {
         if pages.len() != 2 {
             return Err("JIT 区域未覆盖两个源码页".into());
         }
-        self.engine.probe_publication(vec![*emission], false)?;
+        self.engine
+            .probe_publication(vec![*emission], false, || Ok(()))?;
         check(1024)?;
         for offset in [0, 4096] {
             if !self.engine.probe_code_protection(alias + offset).0 {
@@ -2445,7 +2808,9 @@ impl CachePerformance {
             );
         }
         harness.code(&page)?;
-        let elapsed = harness.engine.probe_publication(emissions, batch)?;
+        let elapsed = harness
+            .engine
+            .probe_publication(emissions, batch, || Ok(()))?;
         for index in 0..count {
             let input = GuestImage {
                 pc: CODE + index as u64 * 256,
@@ -2743,10 +3108,16 @@ pub fn run_with_writer(
     harness.check_syscall_handoff(&original)?;
     log::info!("check=instruction_sync");
     harness.check_instruction_sync(&original, &mut local_write)?;
+    log::info!("check=cache_maintenance");
+    let cache_maintenance = harness.check_cache_maintenance(&original)?;
+    log::info!("check=ic_fault");
+    let ic_fault = harness.check_ic_fault(&original)?;
     log::info!("check=restored_source");
     harness.check_restored_source(&original, remote.unwrap_or(&mut local_write))?;
     log::info!("check=guest_code_store");
-    harness.check_guest_code_store(&original)?;
+    let write_aliases = harness.check_guest_code_store(&original)?;
+    log::info!("check=ic_publication");
+    let publication_race = harness.check_ic_publication(&original)?;
     log::info!("check=jit_reprotection");
     harness.check_jit_reprotection(&original)?;
     log::info!("check=exclusive_tls_pressure");
@@ -2956,7 +3327,7 @@ pub fn run_with_writer(
     log::info!("check=return_overflow");
     Harness::check_return_overflow(directory, &original)?;
     Ok(format!(
-        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"guest_code_store\",\"jit_reprotection\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"indirect_fetch_faults\",\"translation_optimizations\",\"hot_regions\",\"hot_region_interrupt\",\"profile_sampling\",\"hot_callee\",\"native_continuations\",\"return_overflow\",\"profile_exclusive\",\"profile_budget\",\"call_return_shapes\",\"late_link\",\"full_state\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
+        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"cache_maintenance\":{cache_maintenance},\"ic_fault\":{ic_fault},\"write_aliases\":{write_aliases},\"publication_race\":{publication_race},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"cache_maintenance\",\"ic_fault\",\"guest_code_store\",\"late_rw_alias\",\"ic_publication\",\"jit_reprotection\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"indirect_fetch_faults\",\"translation_optimizations\",\"hot_regions\",\"hot_region_interrupt\",\"profile_sampling\",\"hot_callee\",\"native_continuations\",\"return_overflow\",\"profile_exclusive\",\"profile_budget\",\"call_return_shapes\",\"late_link\",\"full_state\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
         harness.engine.ready().capacity,
         harness.engine.probe_publication_mode(),
         differential.cases,

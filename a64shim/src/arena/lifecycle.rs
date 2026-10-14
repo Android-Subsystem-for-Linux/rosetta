@@ -140,10 +140,15 @@ struct Published {
     next_profile: u32,
     free_profiles: Vec<u32>,
     blocks: BTreeMap<BlockKey, Arc<Block>>,
+    identities: BTreeMap<u64, BlockKey>,
     parents: BTreeMap<BlockKey, BTreeSet<BlockKey>>,
     raw_links: u64,
     slot_links: u64,
     late_links: u64,
+    #[cfg(feature = "probe")]
+    total_published: u64,
+    #[cfg(feature = "probe")]
+    total_retired: u64,
     sources: BTreeMap<u64, Arc<SourcePage>>,
     /// 目标入口 → 等它发布的出口。
     pending: BTreeMap<BlockKey, Vec<PendingExit>>,
@@ -255,10 +260,15 @@ impl ExecutableCache {
                 next_profile: 0,
                 free_profiles: Vec::new(),
                 blocks: BTreeMap::new(),
+                identities: BTreeMap::new(),
                 parents: BTreeMap::new(),
                 raw_links: 0,
                 slot_links: 0,
                 late_links: 0,
+                #[cfg(feature = "probe")]
+                total_published: 0,
+                #[cfg(feature = "probe")]
+                total_retired: 0,
                 sources: BTreeMap::new(),
                 pending: BTreeMap::new(),
                 pending_targets: BTreeMap::new(),
@@ -305,6 +315,25 @@ impl ExecutableCache {
             .expect("默认跳转表已建立")
             .address()
     }
+    /// 不可变源码使用者的快照。运行时在 Memory 临界区内与最终发布
+    /// 串行化;仅有这个快照本身不证明没有尚未发布的候选。
+    pub fn source_owners(&self, start: GuestPc, length: u64) -> Vec<Arc<Emission>> {
+        let end = (u128::from(start.0) + u128::from(length)).min(1u128 << 64);
+        let published = self.published.lock().expect("代码登记表损坏");
+        let mut owners: Vec<_> = published
+            .sources
+            .range(start.0 & !4095..)
+            .take_while(|(page, _)| u128::from(**page) < end)
+            .flat_map(|(_, page)| page.owners.iter())
+            .filter(|(_, emission)| emission.source_overlaps(start, length))
+            .collect();
+        owners.sort_unstable_by_key(|(key, _)| **key);
+        owners.dedup_by_key(|(key, _)| **key);
+        owners
+            .into_iter()
+            .map(|(_, emission)| Arc::clone(emission))
+            .collect()
+    }
     /// (已发布块, 发布时直连, 经入口槽的出口, 延迟直连)
     pub fn counts(&self) -> (usize, u64, u64, u64) {
         let published = self.published.lock().expect("代码登记表损坏");
@@ -314,6 +343,12 @@ impl ExecutableCache {
             published.slot_links,
             published.late_links,
         )
+    }
+    /// 探针中的累计发布和实际退役块数,不进入产品热路径。
+    #[cfg(feature = "probe")]
+    pub fn probe_lifetime_counts(&self) -> (u64, u64) {
+        let published = self.published.lock().expect("代码登记表损坏");
+        (published.total_published, published.total_retired)
     }
 }
 
@@ -331,13 +366,11 @@ impl Execution<'_> {
             .cloned()
     }
     pub fn lookup_id(&self, id: u64) -> Option<Arc<Block>> {
-        self.cache
-            .published
-            .lock()
-            .expect("代码登记表损坏")
-            .blocks
-            .values()
-            .find(|block| block.id.get() == id)
+        let published = self.cache.published.lock().expect("代码登记表损坏");
+        published
+            .identities
+            .get(&id)
+            .and_then(|key| published.blocks.get(key))
             .cloned()
     }
     pub fn blocks(&self) -> Vec<Arc<Block>> {
@@ -632,7 +665,12 @@ impl Execution<'_> {
                     .push(target);
             }
             published.insert_source(&block.emission);
+            published.identities.insert(block.id.get(), key);
             published.blocks.insert(key, Arc::clone(&block));
+            #[cfg(feature = "probe")]
+            {
+                published.total_published += 1;
+            }
             ready.push((key, block, plan.table));
         }
         // 任何入口能到达批内代码之前,全部故障现场已经可见。
@@ -710,20 +748,6 @@ impl Mutation<'_> {
             .cloned()
     }
 
-    pub fn source_owners(&self, start: GuestPc, length: u64) -> Vec<Arc<Emission>> {
-        let end = (u128::from(start.0) + u128::from(length)).min(1u128 << 64);
-        let published = self.cache.published.lock().expect("代码登记表损坏");
-        published
-            .sources
-            .range(start.0 & !4095..)
-            .take_while(|(page, _)| u128::from(**page) < end)
-            .flat_map(|(_, page)| page.owners.iter())
-            .filter(|(_, emission)| emission.source_overlaps(start, length))
-            .map(|(key, emission)| (*key, Arc::clone(emission)))
-            .collect::<BTreeMap<_, _>>()
-            .into_values()
-            .collect()
-    }
     /// 只撤销指定原生版本及直接依赖其地址的前驱。内联了相同源码的
     /// 独立区域不依赖该地址,不因优化选型变化而丢失。
     pub fn retire(&self, key: BlockKey, expected: BlockId) -> usize {
@@ -773,6 +797,7 @@ impl Mutation<'_> {
         let mut native_ranges = BTreeMap::new();
         for key in &dead {
             if let Some(block) = published.blocks.remove(key) {
+                published.identities.remove(&block.id.get());
                 if let Some(index) = block.profile_index {
                     published.free_profiles.push(index);
                 }
@@ -805,6 +830,10 @@ impl Mutation<'_> {
         }
         // 所有执行者均已退出读侧;旧 native PC 不再是合法续跑入口。
         self.cache.faults.retire(&native_ranges);
+        #[cfg(feature = "probe")]
+        {
+            published.total_retired += native_ranges.len() as u64;
+        }
         self.cache.generation.fetch_add(1, Ordering::Release);
         dead.len()
     }
@@ -836,12 +865,22 @@ mod tests {
             .publish(compile(0x94000004), &TestSymbols)
             .unwrap();
         assert!(old.profiling_eligible());
+        assert!(Arc::ptr_eq(
+            &cache.execution().lookup_id(old.id.get()).unwrap(),
+            &old,
+        ));
         assert_eq!(cache.mutation().retire(old.key(), old.id), 1);
+        assert!(cache.execution().lookup_id(old.id.get()).is_none());
         let current = cache
             .execution()
             .publish(compile(0xd65f03c0), &TestSymbols)
             .unwrap();
         assert_ne!(old.id, current.id);
+        assert!(cache.execution().lookup_id(old.id.get()).is_none());
+        assert!(Arc::ptr_eq(
+            &cache.execution().lookup_id(current.id.get()).unwrap(),
+            &current,
+        ));
         assert!(!current.profiling_eligible());
         assert!(old.profiling_eligible());
     }
@@ -941,6 +980,10 @@ mod tests {
         let generation = cache.generation();
         let crossing_key = crossing.key();
         let nearby_key = nearby.key();
+        let owners = cache.source_owners(GuestPc(0x10ff8), 4096);
+        assert_eq!(owners.len(), 2);
+        assert!(Arc::ptr_eq(&owners[0], &crossing.emission));
+        assert!(Arc::ptr_eq(&owners[1], &nearby.emission));
         drop(execution);
         let mutation = cache.mutation();
         assert_eq!(mutation.invalidate(GuestPc(0x80000), 4096), 0);
