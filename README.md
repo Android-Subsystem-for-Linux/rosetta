@@ -16,8 +16,9 @@ flowchart LR
 
 ## 当前验收
 
-- 冻结 debug APK `6ff643d34d0a`：API36、4 KiB、原版 256 目标通过 252 个，零新增回归、零超时；[验收与限制](docs/development/validation.md)。
-- Redmi 真机：调用树 1.62×、调用链 1.16×、持续普通递归 1.25×；混合递归仍为 2.18×，冷遍历和分配密集项仍有回退。[性能与成本](docs/dbt/performance.md)。
+- ARM64 冻结 debug APK `35888a782daa`：API36、4 KiB、原版 256 目标通过 252 个，零新增回归、零超时；[验收与限制](docs/development/validation.md)。
+- x64 验收使用[Box64 官方测试集](docs/development/x64-validation.md)，gVisor x64 baseline 只保留为主动诊断能力。
+- 真机测量按产物与负载单独记录：[ARM64 性能与成本](docs/dbt/performance.md)、[Box64 / x64 性能](docs/dbt/x64-performance.md)。
 - compileSdk / targetSdk 37，minSdk 26；当前验收 arm64 guest、4 KiB 页。
 
 ## 快速开始

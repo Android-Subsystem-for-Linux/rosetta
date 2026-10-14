@@ -6,17 +6,15 @@
 
 ```mermaid
 flowchart TB
-    Proto[顶层 proto 模块<br/>src/main/proto/rosetta] --> Buf[Buf + Go plugins]
-    Buf --> Go[core/api/rosetta<br/>Go PB / gRPC 生成代码]
-    Go --> Gomobile[:core Gradle 变体任务<br/>gomobile AAR / source Jar]
-    Gomobile --> Android[Provider 交付<br/>Java / JNI / consumer ProGuard]
-    Proto --> Gradle[:proto · Android library<br/>Protobuf Gradle plugin / protoc]
-    Gradle --> JVM[proto/build<br/>Java PB / gRPC Java / grpc-kotlin]
-    Go --> CLI[core/cmd/runsc]
-    Go --> Bind[Go sentry / gofer / gomobile]
-    JVM --> Workers[workers · RunscEdge / 角色适配]
-    Proto --> Prost[a64shim 现有 build.rs<br/>prost-build / protoc-bin-vendored]
-    Prost --> Rust[Cargo OUT_DIR<br/>ExecutorBootstrap / ExecutorReady]
+    Proto["顶层 proto 模块<br/>src/main/proto/rosetta"] --> Buf["Buf / Go plugins"]
+    Buf --> Go["core/api/rosetta<br/>Go PB / gRPC"]
+    Go --> Core["CLI / sentry / gofer"]
+    Proto --> Gradle[":proto · Android library<br/>Protobuf Gradle plugin / protoc"]
+    Gradle --> JVM["proto/build<br/>Java PB / gRPC Java / grpc-kotlin"]
+    JVM --> Workers["workers<br/>RunscEdge / 角色适配"]
+    Proto --> Prost["a64shim build.rs<br/>prost-build / protoc-bin-vendored"]
+    Prost --> Rust["Cargo OUT_DIR<br/>ExecutorBootstrap / ExecutorReady"]
+    Rust --> Shim["a64shim"]
 ```
 
 `:proto` 是普通 Android library 模块，只承载生成协议与运行依赖；compileSdk/minSdk 沿用 gradle.properties。schema 使用默认 src/main/proto，产物使用默认 proto/build；Protobuf 插件负责标准生成源码与任务接入，不手工注册 IDE 目录。Buf 的输入根同为 src/main/proto，构建副本不在输入范围内。Go 输出 core/api 并随源码提交，普通 Go 编译可直接消费。生成代码不手改，不生成旧 spawn/registry/rendezvous/worker 协议。

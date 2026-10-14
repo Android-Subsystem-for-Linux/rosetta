@@ -10,11 +10,9 @@
 flowchart TB
     K["Supervisor · Kotlin / Room<br/>AndroidSQLiteDriver / 系统 SQLite"] --> DB[("rosetta.db / WAL")]
     S["FileBackend 属性存储<br/>本地 / Gofer 同源实现"] --> DB
-    DB --> M["containers / workers<br/>sentries / gofers / executors"]
-    DB --> Boot["supervisor_state / BOOT_COUNT"]
-    DB --> Meta["file_ownership / file_xattrs"]
-    DB --> Recovery["file_operations / file_operation_scopes<br/>未完成操作与参与 inode"]
-    DB --> Links["file_links<br/>App 共享 inode 计数"]
+    DB --> M["管理表<br/>containers / workers<br/>sentries / gofers / executors<br/>supervisor_state"]
+    DB --> Meta["共享文件表<br/>file_ownership / file_xattrs<br/>file_links"]
+    DB --> Recovery["操作记录<br/>file_operations<br/>file_operation_scopes"]
 ```
 
 数据库位于 `<app.dataDir>/databases/rosetta.db`；目录排除 Android 自动备份/设备迁移恢复，避免重装导入旧启动记录。保留系统 SQLite 的 AndroidSQLiteDriver，不引入 bundled SQLite。Go 保留自己的引擎；共享库不要求共享连接池。

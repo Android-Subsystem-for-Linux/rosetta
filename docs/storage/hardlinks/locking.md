@@ -1,6 +1,6 @@
 # 固定桶与并发协调
 
-[架构](architecture.md) · [生命周期](lifecycle.md) · [临时权限](../metadata/dac.md) · [实施范围](../../development/validation.md#宿主文件系统验收)
+[架构](architecture.md) · [生命周期](lifecycle.md) · [临时权限](../metadata/dac.md) · [验收](../../development/validation.md#宿主文件系统验收)
 
 **协调依据是实际参与操作的 inode。相同文件经不同容器、hardlink、bind 或 FD 访问，选择同一桶；模拟名字使用承载对象的原 dev/ino，不使用内部软链接的 inode 或路径。**
 
@@ -30,7 +30,7 @@ flowchart LR
 | Lookup、别名解析 | 父目录桶 SH 下先恢复名字操作并固定原 inode FD,不读取可变子属性;后续 Stat/Open 等按该 inode 自身协调 |
 | Root(fd, readonly) 导入 | 只取原 FD 的真实 inode 桶 SH；不要求名字或父目录仍然存在 |
 | ReadDir | 目录快照使用父目录 SH；需要解析的条目通过同一名称复核流程；不长期固定整目录所有文件 FD |
-| 显式 chmod、SetStat、虚拟所有权/xattr 修改、truncate | 原 inode 桶 EX；普通数据写入的既有 KillPriv 不额外加入本轮桶锁 |
+| 显式 chmod、SetStat、虚拟所有权/xattr 修改、truncate | 原 inode 桶 EX；普通数据写入的 KillPriv 沿既有路径执行，不额外取得桶锁 |
 | 原生 link、首次转换、增加模拟名字 | 源 inode、目标父目录、必要源父目录和已存在目标的桶 EX；DB 尚无计数行也必须协调 |
 | unlink / rmdir | 父目录及当前原 inode 桶 EX；不存在的名字也先协调父目录 |
 | rename / 覆盖 / exchange | 两个父目录、源对象和已存在目标对象的桶 EX；按原身份处理别名与原生名字混用 |

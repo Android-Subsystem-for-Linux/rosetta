@@ -28,7 +28,7 @@ flowchart TB
 WorkerManager/Service通过RoleFactoryRegistry查询已缓存Factory，创建一个带Context的Role。框架不强制数据库接口，业务Role可按需要自行使用DB，公共出生/快照由Supervisor的WorkerStore保存。新增角色不复制manager、ServiceConnection、死亡等待或公共存储算法。Supervisor 不加载 Go/a64shim，不执行内存探测。
 
 ```mermaid
-flowchart LR
+flowchart TB
     Reserve["挂起短事务<br/>占组件 + 出生/角色行"] --> Bind["事务外 AMS 绑定"]
     Bind --> Init["事务外专属资源引导"]
     Init --> Commit["短事务条件提交 READY"]
@@ -83,7 +83,7 @@ flowchart LR
 
 进入挂起领域后不再次 runBlocking；同步 Binder/gomobile 桥接保留所属 Scope 的父 Job，不删除 Job 后创建独立根。生命周期与死亡回调投递到所有者作用域。Room 使用 sqlite-framework 的 AndroidSQLiteDriver 和挂起写事务，不使用 runInTransaction。主线程只处理轻量 Service 生命周期，原生装载和资源引导在后台。
 
-恢复方法只认养原实例，不调用新建的 initialize/attach。主动退役先撤销所有者保活/管理绑定，再终止原实例，防止 AUTO_CREATE 把旧身份重建；跨角色依赖的停止由 Coordinator 编排。stub 高频借出/归还留在 sentry，查询 usage 按需取快照；统一 Worker 管理不把热路径变成 Binder 或 SQL 操作。
+恢复方法只认养原实例，不调用新建的 initialize/attach；绑定与退役顺序见[生命周期](lifecycle.md#停止与删除)。跨角色依赖的停止由 Coordinator 编排。stub 高频借出/归还留在 sentry，查询 usage 按需取快照；统一 Worker 管理不把热路径变成 Binder 或 SQL 操作。
 
 ## 身份与业务引用
 

@@ -5,7 +5,7 @@
 **引导配置和就绪结果各只有一份 proto 定义。Go、Kotlin、Rust 使用生成类型，不再手写字段镜像。FD 与 Binder 代理仍由原接口交付。**
 
 ```mermaid
-flowchart LR
+flowchart TB
     Schema["顶层 proto<br/>hosted/executor.proto"] --> Go["Go 生成类型"]
     Schema --> JVM["JVM 生成类型"]
     Schema --> Rust["prost 生成类型"]

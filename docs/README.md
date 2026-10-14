@@ -24,10 +24,10 @@
 | [采样生命周期](dbt/sampling.md) | 稳定索引、64 次统计、页与预算 |
 | [返回续点](dbt/returns.md) | 私有返回栈、匹配与通用回退 |
 | [源码一致性](dbt/consistency.md) | 保护、失效、版本替换与发布 |
-| [Box64 / x64 适配](dbt/box64.md) | 双层翻译、JIT 页恢复目标与实施边界 |
+| [Box64 / x64 适配](dbt/box64.md) | 双层翻译、JIT 页恢复与运行边界 |
 | [Box64 成品资源](dbt/box64-assets.md) | 固定预编译包、ELF 装载、assets 供给与上游限制 |
 | [性能](dbt/performance.md) | 当前产物的真机收益、回退和空间成本 |
-| [x64 初步性能](dbt/x64-performance.md) | 同算法真机对照、异常复现与测量限制 |
+| [x64 性能对照](dbt/x64-performance.md) | 同算法真机对照、异常复现与测量限制 |
 | [Rust 分配器](dbt/allocator.md) | mimalloc 的范围与独立对照 |
 | [QEMU 与参考实现](dbt/qemu-tcg.md) | 固定源码与本项目的取舍 |
 
@@ -71,6 +71,6 @@
 
 ## 开发与验收
 
-[构建](development/building.md) · [参与开发](development/contributing.md) · [质量检查](development/quality.md) · [Protobuf 生成](development/protobuf.md) · [上游测试接入](development/upstream-tests.md) · [验收](development/validation.md)
+[构建](development/building.md) · [参与开发](development/contributing.md) · [质量检查](development/quality.md) · [Protobuf 生成](development/protobuf.md) · [上游测试接入](development/upstream-tests.md) · [验收](development/validation.md) · [Box64 测试](development/x64-validation.md) · [gVisor x64 诊断矩阵](development/x64-failures.md)
 
 工具说明放在代码旁：[上游测试](../tests/upstream/README.md)、[a64bench](../tests/bench/a64bench/README.md)、[FGS 探针](../tests/dbt_fgs_probe/README.md)。协作规则只在 [AGENTS.md](../AGENTS.md) 维护。

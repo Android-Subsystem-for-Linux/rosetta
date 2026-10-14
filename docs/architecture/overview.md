@@ -100,7 +100,7 @@ Protobuf schema 只在顶层 `proto/` 定义一次,Go、JVM、Rust 都从它生�
 
 ## 已知限制
 
-- arm64 是已完成完整 baseline 的路径；x86_64 经 Box64 进行实验验证，尚无完整 x64 baseline 成绩。
+- arm64 已完成正式 baseline 验收；x86_64 经 Box64 已有[首次完整诊断](../development/x64-validation.md)，仍有未定位失败与超时，尚未确认全部行为透明。
 - 只验收 4 KiB 页设备。
 - TTY 降级不做,真实的宿主 ioctl 错误原样返回。
 - 不支持 48 TiB 的 `MAP_FIXED` 地址;实验性的 io_uring 与 nftables 保持关闭。

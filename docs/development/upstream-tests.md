@@ -4,9 +4,11 @@
 
 **原版 arm64 ELF、完整活动子项、每目标 600 秒、最多两个活跃测试 Kernel。缺少夹具必须补齐；真实宿主拒绝与未定位异常保留原始失败。**
 
-## x86_64 接入
+本文的 gVisor 测试用于 **ARM64 验收**。x64 的验收集合见[Box64 测试](x64-validation.md)。
 
-x64 使用现有 `TEST_ARCH=x86_64` 路径，经产品 binfmt/Box64 执行；程序、库与 aux 是普通测试输入，Box64 运行资源仍只从 APK assets API 读取。
+## x86_64 诊断
+
+保留现有 `TEST_ARCH=x86_64` 路径，供主动诊断 gVisor 原版 x64 测试；不纳入默认验收或自动队列，也不以其 256 项通过率判定 Box64。程序、库与 aux 是普通测试输入，Box64 运行资源仍只从 APK assets API 读取。
 
 | 项目 | 接入要求 |
 |---|---|
@@ -17,9 +19,7 @@ x64 使用现有 `TEST_ARCH=x86_64` 路径，经产品 binfmt/Box64 执行；程
 | 架构能力 | x64 的 INT3 与 vsyscall 由官方 Box64 提供，标记为可测试并执行原子项；不继承 ARM64 的关闭标记。BOX32 未接入，32 位与 alignment-check 仍如实标为不支持 |
 | 报告 | x64 独立 freeze、结果与通过集合；缺失、超时、ABI/指令异常和宿主拒绝分别保存原始证据，不借 ARM64 的空目标或成绩记 PASS |
 
-验收要求对官方 Box64 透明，不要求 x64 通过率达到 ARM64。逐项分析失败归属：本系统差异修复，Box64 原有缺口记录，未定位异常继续调查；证据标准见[x64 验收](validation.md#x64-baseline)。
-
-当前只有[初步真机实验](../dbt/x64-performance.md)；正式完整运行在[JIT 适配](../dbt/box64.md)验证完成后进行。新增测试构建或 runner 修改仅服务这些接入要求，不改变产品构建链、协议或资源供给。
+诊断时保留真实失败、覆盖和产物身份，不把未定位异常归为 Box64 已知缺口。该入口不替代[Box64 官方测试集验收](validation.md#x64-验收)，也不改变产品构建链、协议或资源供给。
 
 ## 运行路径
 
@@ -76,7 +76,7 @@ UDS connect 经 directfs 保留的原 LISAFS 路径交给 Gofer 的同源 FileBa
 ## 定位与性能
 
 ```mermaid
-flowchart LR
+flowchart TB
     Preconditions["先对齐运行前提"] --> Single["原子项 / 原整目标对照"]
     Single --> Observe["耗时与进度<br/>CPU / PSS / FD / Worker / 等待栈"]
     Observe --> Cause["区分接入、宿主拒绝<br/>产品 bug、未定位异常"]

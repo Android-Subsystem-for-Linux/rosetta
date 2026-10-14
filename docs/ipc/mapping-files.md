@@ -7,7 +7,7 @@
 ## 来源身份与已交付资源
 
 ```mermaid
-flowchart LR
+flowchart TB
     Data["原 MapFile 输入<br/>File 对象 / DataFD / 映射权限"] --> S["Sentry hosted<br/>FileKey → 已交付资源"]
     S -->|"首次 / 能力升级"| Update["FilesUpdated + 必要 FD"]
     Update --> E["executor<br/>source_fd → descriptor_id → FD 引用"]
@@ -133,7 +133,7 @@ flowchart TB
 常驻关联表负责复用仍在使用的资源；闲置缓存是在最后一个映射结束后，暂时保留同一份已收到的 FD，供同一来源再次映射。它不再 dup 一份 FD，也不复制文件内容。
 
 ```mermaid
-flowchart LR
+flowchart TB
     A["映射来源 A"] --> U["A 的最后一个映射解除"]
     U --> I["原 FD 进入闲置缓存"]
     I --> H{"同一来源再次需要映射？"}

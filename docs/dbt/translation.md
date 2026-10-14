@@ -137,7 +137,7 @@ sequenceDiagram
 | 普通整数、浮点、NEON、LSE 原子 | 原样发射(必要时只换基址或引擎寄存器) |
 | `mrs/msr tpidr_el0` | 读写 guest TLS |
 | `svc` | 结束块,交给 Sentry |
-| `isb`、`ic ivau` | 结束块,触发源码页失效,见 [源码一致性](consistency.md) |
+| `isb`、`ic ivau` | 保留原生指令并结束块；无旧译码或源码未变时跳过暂停/写闸，真实改码按范围失效，见 [源码一致性](consistency.md) |
 | `wfe`、`wfi`、`yield`、`prfm` | 按允许立即完成的语义当作 NOP,guest 线程不会停在宿主 WFE 上 |
 | HINT 空间的 PAC(`paciasp`、`autiasp` 等) | NOP。guest 不暴露 PAuth,与 gVisor 的 HWCAP 一致 |
 | 其他 PAC、SVE、SME、MTE、MOPS、系统指令 | 拒绝,guest 收到 SIGILL |

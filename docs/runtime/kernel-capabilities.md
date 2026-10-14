@@ -60,7 +60,7 @@ OCI `type: cgroup`、`destination: /sys/fs/cgroup` 提供 v1 视图；现有 cgr
 ## 真实 PTY FD
 
 ```mermaid
-flowchart LR
+flowchart TB
     Fixture["App UID / 相同 SELinux 域的夹具<br/>创建 PTY 主、副端"] --> FD["保留主端<br/>副端作为 stdin PFD"]
     FD --> Binder["既有 IContainer.start(stdio)<br/>Binder 交付真实 FD"]
     Binder --> Import["host.IsTTY + host.NewFD(IsTTY)<br/>guest FD 0"]

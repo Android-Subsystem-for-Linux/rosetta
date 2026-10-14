@@ -7,7 +7,7 @@
 ## UID/GID 的必要范围
 
 ```mermaid
-flowchart LR
+flowchart TB
     Stat["原始宿主 stat"] --> Map["App UID/GID 默认投影为 guest 0"]
     Map --> Override{"有显式所有权覆盖？"}
     Override -->|无| Default["使用默认结果"]
@@ -46,7 +46,7 @@ PRoot 普通 fake_id0 会投影 UID/GID、执行真实 chmod，并临时适配 D
 ## inode 生命周期
 
 ```mermaid
-flowchart LR
+flowchart TB
     Native["真实 inode"] --> View["默认 owner 投影<br/>必要覆盖 / 已有 xattr"]
     View --> Alias["跨容器 / hardlink / bind 别名共享"]
     Alias --> Last["确认最后名字删除"]

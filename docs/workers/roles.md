@@ -5,7 +5,7 @@
 **ServiceLoader加载RoleFactory接口的实现；Factory缓存为只读目录，按需创建真正的Role。Role持有Context、参数、协程作用域和业务资源。**
 
 ```mermaid
-flowchart LR
+flowchart TB
     S["SentryRole.Factory"] --> A["@AutoService(RoleFactory::class)"]
     G["GoferRole.Factory"] --> A
     E["ExecutorRole.Factory"] --> A
@@ -75,13 +75,12 @@ Role不再承担无参提供者/工厂职责，不保留Role.Runtime层。运行
 
 ```mermaid
 sequenceDiagram
-    participant L as 初始化任务
-    participant R as RoleFactoryRegistry
     participant W as WorkerService
+    participant R as RoleFactoryRegistry
     participant F as 选定Factory
     participant Role as 实际Role
-    L->>R: ServiceLoader加载全部Factory，发布只读map
-    W->>R: 固定WorkerLaunch.roleKey查Factory
+    W->>R: 固定 WorkerLaunch.role 查 Factory
+    R->>R: 首次加载时 ServiceLoader 枚举全部 Factory<br/>发布只读 map
     R-->>W: 已缓存Factory
     W->>F: create(该角色参数, WorkerEnvironment)
     F-->>W: 新Role(Context/参数/作用域)
@@ -101,7 +100,7 @@ Factory注册目录可在同进程内共享，Role不能在Worker之间共享。
 ## 类型明确的参数与接口
 
 ```mermaid
-flowchart LR
+flowchart TB
     Call["调用者：类型明确的Factory + Arguments"] --> Launch["WorkerLaunch<br/>ID / RoleKey / Parcelable值参数"]
     Launch --> Common["IWorker / WorkerConnection"]
     Common --> Adapter["选定Factory.asInterface"]
@@ -119,7 +118,7 @@ RoleKey由Factory声明，稳定且不依赖混淆类名。重复Key或加载失
 Supervisor 通过 WorkerStore 保存公共出生记录，用 Factory 的 KSerializer 编解码不可变参数。Parcelable 仅用于 IPC；JSON、schema 与 BOOT_COUNT 见[数据库](../storage/database.md#worker-出生记录)。Role 自己的业务存储按功能设计。
 
 ```mermaid
-flowchart LR
+flowchart TB
     New["实现新Role / 自己的Arguments和业务"] --> Factory["同类内部公开无参Factory<br/>实现RoleFactory并标注AutoService"]
     Factory --> SPI["编译生成并打包SPI"]
     SPI --> Registry["自动进入Factory map"]

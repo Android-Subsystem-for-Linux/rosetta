@@ -2,6 +2,8 @@
 
 使用 gVisor `release-20261005.0`（`97e8e896904cb364319cd9758241d3f0bd27a6f4`，与 `third_party/gvisor` 的上游基线同一 release）的原版 syscall ELF，共 256 个目标。Bazel 只构建测试件；Android 产品沿用 Gradle/Rust/Go。当前验收 API36、4 KiB、Jobs2、每目标 600 秒。
 
+这套 baseline 用于 **ARM64 验收**。保留 `TEST_ARCH=x86_64` 主动诊断能力，但 x64 的 256 项不纳入默认验收或自动队列；x64 验收使用[Box64 官方测试集](../../docs/development/x64-validation.md)。
+
 ```sh
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
 adb -s <设备> uninstall com.github.rosetta.app.test

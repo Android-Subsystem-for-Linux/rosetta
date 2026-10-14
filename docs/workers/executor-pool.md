@@ -45,7 +45,7 @@ stateDiagram-v2
 ```
 
 ```mermaid
-flowchart LR
+flowchart TB
     Full["Worker 组件耗尽"] --> C["SupervisorCoordinator"]
     C --> S["可信 ISentry.trimIdleExecutors"]
     S --> Drain["池锁内仅取出 idle，锁外正常退役"]
@@ -53,7 +53,7 @@ flowchart LR
     Death --> Retry["重新申请空组件"]
 ```
 
-组件压力只触发一次有界回收/重试，没有周期扫描线程，不终止活跃 guest，不把别的容器空闲 executor 改角色或改归属。trimIdleExecutors 是 Supervisor 到 sentry 的管理方法，不交给 executor，不改变原 systrap 协议。退役先释放该实例的实际保活绑定，再按 IWorker 生命周期自终止/确认死亡，避免 AUTO_CREATE 重建旧身份。清理后池仍可正常使用；仍无空组件时返回明确资源不足。
+组件压力只触发一次有界回收/重试，没有周期扫描线程，不终止活跃 guest，不把别的容器空闲 executor 改角色或改归属。trimIdleExecutors 是 Supervisor 到 sentry 的管理方法，不交给 executor，不改变原 systrap 协议。退役遵循[原实例停止顺序](lifecycle.md#停止与删除)，原 Binder 死亡后才释放组件。清理后池仍可正常使用；仍无空组件时返回明确资源不足。
 
 [ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 占满启动记录的组件预留，保留真实 active/idle executor，再启动另一容器；验证 idle 死亡后其组件可被新实例使用，原 active 继续运行、暂停/恢复，原池后续仍可借出/归还。预留压力不等同于同时运行组件池上限数量的进程。
 
