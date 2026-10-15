@@ -1,5 +1,9 @@
 fn main() {
     let directory = std::env::args().nth(1).expect("用法: dbt_probe <缓存目录>");
+    if directory == "loops" {
+        a64shim_probes::production::region_loop_check().expect("区域循环现场探针");
+        return;
+    }
     if directory == "branches" {
         let iterations = std::env::args()
             .nth(2)

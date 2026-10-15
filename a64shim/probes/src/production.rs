@@ -78,6 +78,110 @@ struct Harness {
     tids: [i32; 3],
 }
 impl Harness {
+    fn check_region_self_loop(&self, original: &GuestImage) -> Result<(), String> {
+        use a64shim::{
+            abi::GuestPc,
+            arena::table::Geometry,
+            translate::{EntryContract, SourceRange, block},
+        };
+        let function = [
+            0xaa1f03e0, 0xaa1303e1, 0xf8408462, 0x8b020000, 0xf1000421, 0x54ffffa1, 0xd65f03c0,
+        ];
+        let mut words = vec![0xd503201f; 39];
+        words[..2].copy_from_slice(&[0x94000020, 0xd4000001]);
+        words[32..].copy_from_slice(&function);
+        self.code(&words)?;
+        let sources = [
+            SourceRange::new(GuestPc(CODE + 128), function.to_vec()),
+            SourceRange::new(GuestPc(CODE + 4), vec![0xd4000001]),
+        ];
+        let block::RegionCompilation::Ready(emission) = block::compile_region(
+            GuestPc(CODE),
+            &words[..1],
+            &sources,
+            None,
+            EntryContract::canonical(None),
+            Geometry::for_capacity(self.engine.ready().capacity).map_err(|e| e.to_string())?,
+            false,
+        )
+        .map_err(|e| e.to_string())?
+        else {
+            return Err("循环区域未生成".into());
+        };
+        self.engine
+            .probe_publication(vec![*emission], true, || Ok(()))
+            .map_err(|e| e.to_string())?;
+        self.file
+            .write_all_at(
+                &(1..=8_u64).flat_map(u64::to_le_bytes).collect::<Vec<_>>(),
+                DATA_FILE,
+            )
+            .map_err(|e| e.to_string())?;
+        for count in [1_u64, 2, 3, 4, 7, 8] {
+            let mut input = original.clone();
+            input.pc = CODE;
+            input.sp = STACK + 4096;
+            input.regs[3] = DATA;
+            input.regs[19] = count;
+            let mut expected = input.clone();
+            expected.regs[0] = count * (count + 1) / 2;
+            expected.regs[1] = 0;
+            expected.regs[2] = count;
+            expected.regs[3] += count * 8;
+            expected.regs[30] = CODE + 4;
+            expected.pc = CODE + 8;
+            expected.pstate = 0x60000000;
+            let (state, actual, _) = self.run(&input);
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err(format!(
+                    "循环{count}次退出错误: {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+        }
+        self.file
+            .write_all_at(
+                &[11_u64, 12]
+                    .into_iter()
+                    .flat_map(u64::to_le_bytes)
+                    .collect::<Vec<_>>(),
+                DATA_FILE + 4096 - 16,
+            )
+            .map_err(|e| e.to_string())?;
+        for (count, offset, sum) in [(2, 4096 - 8, 12), (3, 4096 - 16, 23)] {
+            let mut input = original.clone();
+            input.pc = CODE;
+            input.sp = STACK + 4096;
+            input.regs[3] = DATA + offset;
+            input.regs[19] = count;
+            let mut expected = input.clone();
+            expected.regs[0] = sum;
+            expected.regs[1] = 1;
+            expected.regs[2] = 12;
+            expected.regs[3] = DATA + 4096;
+            expected.regs[30] = CODE + 4;
+            expected.pc = CODE + 136;
+            expected.pstate = 0x20000000;
+            let (state, actual, info) = self.run(&input);
+            if state != FAULT
+                || i32::from_ne_bytes(info[..4].try_into().unwrap()) != libc::SIGSEGV
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err(format!(
+                    "循环第{}份故障现场错误: {}",
+                    count - 1,
+                    image_difference(&actual, &expected)
+                ));
+            }
+        }
+        eprintln!("PASS region_self_loop odd_even_internal_exit first_second_fault full_context");
+        Ok(())
+    }
+
     fn new(_directory: &str) -> Result<Self, String> {
         Self::create(None)
     }
@@ -2820,6 +2924,22 @@ pub fn cache_performance(directory: &str) -> Result<(), String> {
 
 pub fn branch_performance(iterations: u64) -> Result<(), String> {
     BranchPerformance::run(iterations)
+}
+
+pub fn region_loop_check() -> Result<(), String> {
+    let harness = Harness::new("/unused")?;
+    let mut input = GuestImage {
+        tpidr: 0x123456789abc,
+        pstate: 0xa0000000,
+        ..Default::default()
+    };
+    for (i, reg) in input.regs.iter_mut().enumerate() {
+        *reg = 0xa000 + i as u64;
+    }
+    for (i, vector) in input.vectors.iter_mut().enumerate() {
+        *vector = [i as u8 + 1; 16];
+    }
+    harness.check_region_self_loop(&input)
 }
 
 /// 动态目标来自 guest 内存，经过产品翻译、发布和生成码执行；目标体不同，

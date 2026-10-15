@@ -208,7 +208,7 @@ fn compile_impl(
     compiler.aliases.enter(&mut compiler.code);
     let unrolled = !check_source && is_self_loop(pc, &instructions);
     if unrolled {
-        compiler.self_loop(&instructions)?;
+        compiler.self_loop(&instructions, |compiler, next| compiler.direct(next))?;
     } else {
         for instruction in &instructions {
             if let Some(label) = compiler.internal.get(&instruction.pc).copied() {
@@ -416,7 +416,11 @@ impl Compiler {
     }
     /// 两次逻辑迭代共用一次区域寄存器准备。每次条件判断仍发生在
     /// 原 PC,任意一次可正常退出;每两次迭代轮询一次,不省略中断。
-    fn self_loop(&mut self, instructions: &[Decoded]) -> Result<(), CompileError> {
+    fn self_loop(
+        &mut self,
+        instructions: &[Decoded],
+        next: impl Fn(&mut Self, GuestPc),
+    ) -> Result<(), CompileError> {
         let last = instructions.last().ok_or(CompileError::Input)?;
         let seed = if self.aliases.vectors.is_none() && instructions.iter().any(|instruction|
             matches!(instruction.action, Action::Memory(memory) if matches!(memory.base, Base::Gpr(_)))) {
@@ -433,7 +437,7 @@ impl Compiler {
         }
         let head = self.code.label();
         self.code.bind(head);
-        self.region_poll(self.pc);
+        self.region_poll(GuestPc(instructions[0].pc));
         for iteration in 0..2 {
             for instruction in &instructions[..instructions.len() - 1] {
                 self.aliases
@@ -481,7 +485,7 @@ impl Compiler {
                 _ => return Err(CompileError::Input),
             }
             if !unconditional {
-                self.direct(GuestPc(last.pc + 4));
+                next(self, GuestPc(last.pc + 4));
             }
             if iteration == 0 {
                 self.code.bind(taken);

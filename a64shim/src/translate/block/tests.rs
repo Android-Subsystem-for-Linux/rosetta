@@ -882,6 +882,49 @@ fn finite_profile_is_only_added_to_control_transfer_candidates() {
 }
 
 #[test]
+fn region_self_loop_keeps_internal_exit_and_precise_copies() {
+    let pc = GuestPc(0x10000);
+    let load = GuestPc(0x10108);
+    let sources = [
+        SourceRange::new(
+            GuestPc(0x10100),
+            vec![
+                0xaa1f03e0, 0xaa1303e1, 0xf8408462, 0x8b020000, 0xf1000421, 0x54ffffa1, 0xd65f03c0,
+            ],
+        ),
+        SourceRange::new(GuestPc(0x10004), vec![0xd4000001]),
+    ];
+    for checked in [false, true] {
+        let RegionCompilation::Ready(emission) = compile_region(
+            pc,
+            &[0x94000040],
+            &sources,
+            None,
+            EntryContract::canonical(None),
+            geometry(),
+            checked,
+        )
+        .unwrap() else {
+            panic!("loop region missing");
+        };
+        emission.validate().unwrap();
+        let copies = emission
+            .fault_recipes
+            .iter()
+            .filter(|r| r.guest_pc == load && !r.instruction_fetch)
+            .count();
+        assert_eq!(copies, if checked { 2 } else { 3 });
+        assert_eq!(emission.source_check_resume.is_some(), checked);
+        assert!(
+            !emission
+                .exits
+                .iter()
+                .any(|e| e.target == ExitTarget::Direct(GuestPc(0x10118)))
+        );
+    }
+}
+
+#[test]
 fn short_call_region_uses_actual_noncontiguous_sources_and_full_return_guard() {
     let pc = GuestPc(0x10000);
     let sources = [

@@ -382,6 +382,26 @@ impl HotRegion<'_> {
         let body_offset = compiler.code.offset() as u32;
         compiler.aliases.enter(&mut compiler.code);
         for (index, node) in self.nodes.iter().enumerate() {
+            let loop_next = match node.flow {
+                Flow::Conditional { taken, next } if taken.node == Some(index) => Some(next),
+                Flow::Next(edge) if edge.node == Some(index) => Some(edge),
+                _ => None,
+            };
+            if !check_source
+                && compiler.aliases.vectors.is_none()
+                && let Some(next) = loop_next
+                && is_self_loop(GuestPc(node.instructions[0].pc), &node.instructions)
+            {
+                compiler.code.bind(labels[index]);
+                compiler.pin = None;
+                compiler.self_loop(&node.instructions, |compiler, _| {
+                    // 第一份循环体退出时不能顺序落入第二份。内部后继
+                    // 也明确跳转，继续复用区域别名，不走通用块出口。
+                    compiler.hot_edge(next, &labels, usize::MAX);
+                })?;
+                compiler.pin = None;
+                continue;
+            }
             let checked_body =
                 (check_source && back_targets.contains(&index)).then(|| compiler.code.label());
             if let Some(body) = checked_body {
