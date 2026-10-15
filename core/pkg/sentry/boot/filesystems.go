@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/ntsync"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/devices/memdev"
 	"gvisor.dev/gvisor/pkg/sentry/devices/ttydev"
@@ -55,6 +56,9 @@ func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials) (*binfmt.Reg
 	}
 	if err := fuse.Register(vfsObj); err != nil {
 		return nil, fmt.Errorf("boot: 注册虚拟 FUSE: %w", err)
+	}
+	if err := (ntsync.Device{}).Register(vfsObj); err != nil {
+		return nil, fmt.Errorf("boot: 注册 NT 同步设备: %w", err)
 	}
 	formats, err := binfmt.Install(k, vfsObj, owner)
 	if err != nil {

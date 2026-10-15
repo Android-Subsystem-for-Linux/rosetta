@@ -285,3 +285,29 @@ func TestInitialNamespaceAndOCIIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestNTSyncDeviceInDevtmpfs(t *testing.T) {
+	bootProbePlatform{}.stageGoferRoot(t, false, func(r *Runtime, _ string) {
+		ctx := r.Kernel.SupervisorContext()
+		root := r.rootMount.Root(ctx)
+		defer root.DecRef(ctx)
+		path := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("/dev/ntsync")}
+		first, err := r.Kernel.VFS().OpenAt(ctx, r.SetupCreds, path, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer first.DecRef(ctx)
+		second, err := r.Kernel.VFS().OpenAt(ctx, r.SetupCreds, path, &vfs.OpenOptions{Flags: linux.O_RDONLY})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer second.DecRef(ctx)
+		if first.Impl() == second.Impl() {
+			t.Fatal("separate opens share an ntsync instance")
+		}
+		stat, err := first.Stat(ctx, vfs.StatOptions{Mask: linux.STATX_MODE})
+		if err != nil || stat.Mode&linux.S_IFMT != linux.S_IFCHR || stat.Mode&0o777 != 0o666 {
+			t.Fatalf("ntsync device metadata: %+v %v", stat, err)
+		}
+	})
+}

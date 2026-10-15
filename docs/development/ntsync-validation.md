@@ -1,0 +1,53 @@
+# NT 同步设备测试
+
+[文档目录](../README.md) · [设备契约](../runtime/ntsync.md) · [统一验收](validation.md)
+
+NT 同步设备使用三层测试：Go 中的状态与竞态测试、真实 guest ioctl 下的 Linux 官方 selftests 和补充契约测试。官方测试保持原源码、参数、判定和 skip 行为；专用测试不计入 256 项 gVisor syscall baseline。
+
+## 构建测试件
+
+`tests/ntsync/build.py` 根据 `linux-source.json` 下载并核验固定 Linux 提交的原文件，用现有 ARM64 测试镜像和原版 Makefile 的默认编译参数生成静态 Linux ELF（只经官方 `USERLDFLAGS` 接口指定静态链接，不额外添加优化参数）。驱动与文档保留为核对输入，不编译进产品。
+
+```sh
+python3 tests/ntsync/build.py
+```
+
+需要已有的 `rosetta-upstream-baseline:arm64` 镜像，准备方式见[上游测试接入](upstream-tests.md)。`NTSYNC_TEST_IMAGE` 可以显式选择另一构建镜像；原始文件摘要仍必须匹配。产物在 `tests/build/ntsync/`，包括原始 Linux 文件、ELF 和摘要。
+
+| 测试件 | 覆盖 |
+|---|---|
+| `linux_ntsync_test` | 官方信号量、互斥量、事件、any/all、alert、唤醒、竞争和参数检查 |
+| `ntsync_contract_test` | 在途等待关闭 FD、信号中断与重启、输出故障后的提交、REALTIME、重复 FD、跨进程传递与实例身份 |
+| `ntsync_bench_test` | 10000 次无阻塞 wait/release 对和四线程共 8000 次互斥量获取的绝对耗时 |
+| Go `extensions/ntsync` 测试 | pulse 不丢失、all 不部分获取、废弃状态、复制故障与并发取消 |
+| Go `boot` 测试 | 实际 Kernel 装配后的 devtmpfs 节点、权限与独立 open |
+
+## 运行
+
+先与其他开发会话协调设备占用。确认没有容器或 baseline 运行后构建、安装同一产物；运行期间不得重新安装。使用应用支持的空数据部署流程，见[统一验收](validation.md)。
+
+```sh
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail
+# 按统一验收说明部署；安装结束后固定 APK，不再改装。
+adb -s <设备> shell cmd package compile -m speed -f com.github.rosetta.app
+(cd core && GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -o ../tests/build/runsc ./cmd/runsc)
+RUNSC_DEVICE=<设备> python3 tests/ntsync/run.py
+```
+
+运行器复用现有 guest rootfs 与 runsc 接入，并核对 TAP 结果是否完整覆盖原源码里的全部测试名。失败、缺失、重复、额外测试项及非零退出均失败；skip 单列。官方时间命名空间测试依赖 `/proc/self/ns/time`，当前 gVisor 不提供它，所以保留原测试的 skip，不改测试源码或增加内核功能。
+
+默认输出独立的 `tests/build/ntsync/runs/<编号>/`；`TEST_RESULT_DIR` 可显式指定新目录。输出保留原始日志、逐项结果、实际 OCI 输入、已安装 APK 和测试 ELF 摘要。`ntsync-results.json` 记录原测试覆盖、skip 和性能探针的原始数字。
+
+Go 测试按[Go 设备测试脚本](../../ci/checks/go-device-tests.sh)在 Android ARM64 上执行。boot 集成测试经 gofer 创建目录并调整属主，需要 userdebug 设备的 root 权限；扩展自身的 Go 状态测试不需要 root。Go 测试使用 embed 后端，不能替代安装 APK 后的 assets API 与 guest ioctl 验证。
+
+## 性能读法
+
+性能探针在 guest 内计时，wait/release 的每对耗时包含两次 guest ioctl、DBT/Sentry 切换、FD 查找、用户内存复制和同步逻辑；它不是 Go 对象状态函数的单独成本。多线程结果还包含线程创建和调度成本。必须记录设备及 APK 的 debug/release 类型。
+
+没有宿主原生 `/dev/ntsync` 的设备只能报告当前绝对成本，不能据此声称相对原生的倍数或 Wine 游戏收益。模拟器只用于正确性。完整 syscall baseline 仍独立按统一验收规定运行，并绑定同一安装 APK。
+
+## 复现附录
+
+- Linux 提交及每个原文件的完整 SHA-256 唯一维护在 [linux-source.json](../../tests/ntsync/linux-source.json)。
+- 构建后的 ELF 摘要在 `tests/build/ntsync/elf-sha256.json`；运行输入由结果目录的 `freeze.json` 与 `staged-elf.json` 绑定。
+- 原版 TAP 日志及补充测试日志在结果目录的 `logs/`，判定在 `ntsync-results.json`；完整 baseline 的输入和历史通过集合按[上游测试接入](upstream-tests.md)维护。

@@ -72,3 +72,7 @@ PTY 经原 FD 导入路径进入 guest，不经过 CLI 文本流或 gRPC stdin �
 `start/exec` 的 stdio 在每次远程 Binder 调用时复制。Supervisor 在转发返回、失败或取消时关闭本层收到的 PFD；Sentry 将自己的副本通过 `detachFd` 交给 Go，由导入和任务退出路径关闭。调用者负责自己的副本。每层只释放自己持有的 FD，输出 EOF 不依赖 Java GC。Supervisor 本地调用同样交出 stdio 端所有权，relay 继续使用管道的另一端。
 
 保留原生 ioctl 的真实错误；不增加 SIGSYS 模拟，不修改 SELinux/seccomp，不以 EACCES/EPERM 自动触发 TTY 降级。对受宿主策略拒绝的 ioctl 保留原版子测试失败及宿主证据，不伪造成功。
+
+## NT 同步设备
+
+`core` 在设备文件系统挂载前通过上游 VFS 注册 `/dev/ntsync`，为 guest 提供 Linux NT 同步 ioctl。具体的对象、FD 生命周期、原子等待和时钟边界见 [NT 同步设备](ntsync.md)。
