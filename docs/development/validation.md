@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [上游测试接入](upstream-tests.md) · [DBT 性能](../dbt/performance.md)
 
-一组改动完成后,用同一份安装产物验证 ARM64 gVisor baseline、x64 Box64 官方测试集、相关定点功能和性能。开发过程中只需要编译、单元测试和针对改动的定点测试。
+一组改动完成后，用同一份安装产物验证 ARM64 gVisor baseline、相关定点功能和分层性能。涉及 x64 且已获得授权时，另验证 Box64 官方测试集；普通 ARM64 优化不自动排入 x64 测试。开发过程中使用编译、单元测试和定点测试。
 
 ## ARM64 baseline
 
@@ -36,6 +36,12 @@
 
 
 先复验失败目标,再跑完整 baseline。不能用加大超时、减少子项、跳过检查或另一轮的单跑成绩掩盖失败。运行方法与陷阱见 [上游测试接入](upstream-tests.md) 和 `tests/upstream/README.md`。
+
+### 独立复核暴露的波动
+
+`socket_inet_loopback_isolated_test` 在完整 baseline 中166/166通过，耗时557.00秒；同一冻结产物的独立完整复核耗时571.28秒，覆盖仍为166/166，但一项端口复用测试的第二次 connect 返回 `ECONNREFUSED`。它不是600秒超时，尚未定位原因，不能宣称稳定性问题已关闭。
+
+该结果不改写上面的完整 baseline，也不被完整 baseline 的通过掩盖。诊断边界与验证方法见[TCP 端点复用诊断](tcp-reuse.md)；需要修改产品逻辑时另行 review。
 
 ## x64 验收
 
@@ -89,7 +95,8 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 
 ## 性能
 
-- 原生与容器使用同一 ELF、同一输入、同一设备,分别比较计算、规整访存、指针追逐、动态分支、冷翻译、syscall 与 fork。
+- 遵守[分层性能研究](performance.md)：DBT 用无 guest syscall 的产品 Engine 对照；系统调用另做 stress；完整 APK/混合负载最后验证整体收益与回退，不单独决定翻译优化的取舍。
+- 原生与翻译执行使用同源机器码、同一输入、同一设备和匹配构建条件；冷翻译、预热稳态、入场/退场成本分别报告。
 - 报告首次 Worker 出生、空闲 stub 命中、退出回收各自的耗时,以及线程数、PSS 与 FD。
 - seccomp 的成本用开/关对照测量,覆盖热计算、futex、迁移与冷翻译;零 syscall 的热循环不能证明过滤成本为零。
 - 注明 APK 是 debug 还是 release:debuggable 应用的 Worker 出生约慢一倍。

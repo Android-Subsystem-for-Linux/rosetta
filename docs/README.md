@@ -9,8 +9,10 @@
 | 整个系统如何运行 Linux 程序？ | [总体架构](architecture/overview.md) |
 | 为什么需要多个进程，各自做什么？ | [Worker 与角色](workers/roles.md) |
 | ARM64 现在多快，优化的收益和代价是什么？ | [DBT 性能](dbt/performance.md) |
+| 怎样区分翻译开销与系统调用开销？ | [分层性能研究](development/performance.md) |
 | x64 跑多快，哪些能力仍有限制？ | [x64 性能](dbt/x64-performance.md) · [Box64 能力边界](dbt/box64-assets.md#透明性的范围) |
 | 哪些测试通过，哪些还不能通过？ | [验收结果](development/validation.md) |
+| TCP 端口复用的波动如何分层定位？ | [TCP 复用诊断方案](development/tcp-reuse.md) |
 | 宿主文件为何能表现为 Linux 文件？ | [文件系统](storage/filesystem/architecture.md) · [所有权与权限](storage/metadata/overview.md) |
 | 如何构建、验证或修改项目？ | [构建](development/building.md) · [质量检查](development/quality.md) · [协作规则](../AGENTS.md) |
 
@@ -35,6 +37,7 @@
 | [控制流区域](dbt/control-flow.md) | 有界内联、稳定目标、热函数入口 |
 | [采样生命周期](dbt/sampling.md) | 稳定索引、64 次统计、页与预算 |
 | [返回续点](dbt/returns.md) | 私有返回栈、匹配与通用回退 |
+| [控制流研究](dbt/dispatch/design.md) | [布局与汇编](dbt/dispatch/layout.md) · [候选模型](dbt/dispatch/measurements.md)；测量遵守[分层规范](development/performance.md) |
 | [源码一致性](dbt/consistency.md) | 保护、失效、版本替换与发布 |
 | [Box64 / x64 适配](dbt/box64.md) | 双层翻译、JIT 页恢复与运行边界 |
 | [Box64 成品资源](dbt/box64-assets.md) | 固定预编译包、ELF 装载、assets 供给与上游限制 |
@@ -70,7 +73,7 @@
 
 | 文档 | 内容 |
 |---|---|
-| [共享数据库](storage/database.md) | Room 管理记录与文件属性表 |
+| [数据库](storage/database.md) | Supervisor 管理记录与 Go 文件系统属性各自归属 |
 | [DBT 共享缓存](storage/cache/architecture.md) | [目录与包](storage/cache/storage.md) · [并发与回收](storage/cache/concurrency.md) |
 | [宿主文件系统](storage/filesystem/architecture.md) | [FileBackend 与 directfs/LISAFS](storage/filesystem/backend.md) |
 | [跨存储操作恢复](storage/filesystem/recovery.md) | [文件后端性能与成本](storage/filesystem/performance.md) |

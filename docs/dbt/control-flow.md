@@ -63,4 +63,4 @@ flowchart LR
 
 优化版本替换与真实源码失效是两条不同路径，见[一致性与回收](consistency.md#失效)。区域沿用编译器指纹、重定位和缓存发布；统计不持久化，不增加 gVisor、systrap 或 LISAFS 接口。
 
-验收使用原十二核、普通算法和完整 baseline；首轮、持续执行、内存及回退都报告，见[性能](performance.md)与[统一验收](../development/validation.md)。
+优化先按[分层性能研究](../development/performance.md)验证无 guest syscall 的产品 Engine；原十二核、完整算法与 baseline 验证集成和整体回退。冷翻译、稳态、内存和正确性分别报告，见[性能](performance.md)与[统一验收](../development/validation.md)。

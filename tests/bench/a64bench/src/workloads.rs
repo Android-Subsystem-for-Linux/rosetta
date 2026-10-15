@@ -86,7 +86,11 @@ fn report(kernel: &str, pass: usize, start: Instant, checksum: u64) {
     );
 }
 
-pub fn run(passes: usize) {
+pub fn run(passes: usize, only: &str) {
+    assert!(matches!(
+        only,
+        "all" | "sort" | "ordered_map" | "recursive_tree" | "text_parser"
+    ));
     let values = input(131072);
     let nodes: Vec<_> = values
         .iter()
@@ -100,29 +104,37 @@ pub fn run(passes: usize) {
         .map(|(i, value)| format!("{{\"key\":\"item_{i}\",\"value\":{value},\"flag\":true}}\n"))
         .collect();
     for pass in 1..=passes {
-        let mut sorted = values.clone();
-        let start = Instant::now();
-        sorted.sort_unstable();
-        let elapsed = start.elapsed().as_nanos();
-        assert!(sorted.windows(2).all(|pair| pair[0] <= pair[1]));
-        let sum = sorted.iter().enumerate().fold(0_u64, |sum, (i, v)| {
-            sum.wrapping_add(v.rotate_left((i & 63) as u32))
-        });
-        println!("{{\"kernel\":\"sort\",\"pass\":{pass},\"ns\":{elapsed},\"checksum\":{sum}}}");
-        let start = Instant::now();
-        let sum = walk_tree(black_box(&values[..32768]));
-        report("ordered_map", pass, start, sum);
-        let start = Instant::now();
-        let mut sum = 0_u64;
-        for _ in 0..40 {
-            sum = sum.wrapping_add(traverse(black_box(&nodes), 0));
+        if only == "all" || only == "sort" {
+            let mut sorted = values.clone();
+            let start = Instant::now();
+            sorted.sort_unstable();
+            let elapsed = start.elapsed().as_nanos();
+            assert!(sorted.windows(2).all(|pair| pair[0] <= pair[1]));
+            let sum = sorted.iter().enumerate().fold(0_u64, |sum, (i, v)| {
+                sum.wrapping_add(v.rotate_left((i & 63) as u32))
+            });
+            println!("{{\"kernel\":\"sort\",\"pass\":{pass},\"ns\":{elapsed},\"checksum\":{sum}}}");
         }
-        report("recursive_tree", pass, start, sum);
-        let start = Instant::now();
-        let mut sum = 0_u64;
-        for _ in 0..40 {
-            sum = sum.wrapping_add(parse_text(black_box(text.as_bytes())));
+        if only == "all" || only == "ordered_map" {
+            let start = Instant::now();
+            let sum = walk_tree(black_box(&values[..32768]));
+            report("ordered_map", pass, start, sum);
         }
-        report("text_parser", pass, start, sum);
+        if only == "all" || only == "recursive_tree" {
+            let start = Instant::now();
+            let mut sum = 0_u64;
+            for _ in 0..40 {
+                sum = sum.wrapping_add(traverse(black_box(&nodes), 0));
+            }
+            report("recursive_tree", pass, start, sum);
+        }
+        if only == "all" || only == "text_parser" {
+            let start = Instant::now();
+            let mut sum = 0_u64;
+            for _ in 0..40 {
+                sum = sum.wrapping_add(parse_text(black_box(text.as_bytes())));
+            }
+            report("text_parser", pass, start, sum);
+        }
     }
 }

@@ -2926,6 +2926,10 @@ pub fn branch_performance(iterations: u64) -> Result<(), String> {
     BranchPerformance::run(iterations)
 }
 
+pub fn algorithm_performance(cpu: usize, passes: usize) -> Result<(), String> {
+    AlgorithmPerformance::run(cpu, passes)
+}
+
 pub fn region_loop_check() -> Result<(), String> {
     let harness = Harness::new("/unused")?;
     let mut input = GuestImage {
@@ -2940,6 +2944,497 @@ pub fn region_loop_check() -> Result<(), String> {
         *vector = [i as u8 + 1; 16];
     }
     harness.check_region_self_loop(&input)
+}
+
+core::arch::global_asm!(
+    r#"
+    .text
+
+    .macro shim_algorithm_driver target
+        stp x29, x30, [sp, #-64]!
+        stp x19, x20, [sp, #16]
+        stp x21, x22, [sp, #32]
+        mov x29, sp
+        mov x19, x0
+        mov x20, x1
+        mov x21, x2
+        mov x22, xzr
+    9:
+        mov x0, x19
+        mov x1, x20
+        bl \target
+        add x22, x22, x0
+        subs x21, x21, #1
+        b.ne 9b
+        mov x0, x22
+        ldp x19, x20, [sp, #16]
+        ldp x21, x22, [sp, #32]
+        ldp x29, x30, [sp], #64
+        ret
+    .endm
+    .p2align 4
+    .global shim_bench_empty
+    .type shim_bench_empty,%function
+shim_bench_empty:
+    mov x0, #0
+    ret
+    .global shim_bench_empty_end
+shim_bench_empty_end:
+    .size shim_bench_empty, .-shim_bench_empty
+
+    .p2align 4
+    .global shim_bench_tree
+    .type shim_bench_tree,%function
+shim_bench_tree:
+    stp x29, x30, [sp, #-64]!
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x29, sp
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, xzr
+1:
+    mov x0, x19
+    mov x1, x20
+    mov x2, xzr
+    bl 2f
+    add x22, x22, x0
+    subs x21, x21, #1
+    b.ne 1b
+    mov x0, x22
+    ldp x19, x20, [sp, #16]
+    ldp x21, x22, [sp, #32]
+    ldp x29, x30, [sp], #64
+    ret
+2:
+    // a64bench::traverse 的完整140字节；直接BL相对位置不变。
+    .inst 0xa9bc7bfd,0xa9015ff8,0xa90257f6,0xa9034ff4,0x910003fd,0xeb01005f,0x540002c2
+    .inst 0xaa0203f4,0xaa0103f3,0xaa0003f5,0xaa1f03f6,0x52800317,0x9b175688,0xaa1503e0
+    .inst 0xaa1303e1,0xa9400918,0xf9400914,0x97ffffef,0x8b160308,0xeb13029f,0x8b000116
+    .inst 0x54fffee3,0xaa1603e0,0xa9434ff4,0xa94257f6,0xa9415ff8,0xa8c47bfd,0xd65f03c0
+    .inst 0xaa1f03f6,0xaa1603e0,0xa9434ff4,0xa94257f6,0xa9415ff8,0xa8c47bfd,0xd65f03c0
+    .global shim_bench_tree_end
+shim_bench_tree_end:
+    .size shim_bench_tree, .-shim_bench_tree
+
+    .p2align 4
+    .global shim_bench_walk
+    .type shim_bench_walk,%function
+shim_bench_walk:
+    shim_algorithm_driver 7f
+7:
+    mov x3, xzr
+    mov x4, xzr
+    mov x5, x1
+    mov x7, #24
+3:
+    madd x6, x3, x7, x0
+    ldp x8, x3, [x6]
+    add x4, x4, x8
+    subs x5, x5, #1
+    b.ne 3b
+    mov x0, x4
+    ret
+    .global shim_bench_walk_end
+shim_bench_walk_end:
+    .size shim_bench_walk, .-shim_bench_walk
+
+    .p2align 4
+    .global shim_bench_quad
+    .type shim_bench_quad,%function
+shim_bench_quad:
+    shim_algorithm_driver 8f
+8:
+    mov x3, #0
+    mov x4, #1
+    mov x5, #2
+    mov x6, #3
+    mov x7, #24
+    mov x10, xzr
+    mov x12, x1
+6:
+    madd x8, x3, x7, x0
+    ldp x9, x3, [x8]
+    add x10, x10, x9
+    madd x8, x4, x7, x0
+    ldp x9, x4, [x8]
+    add x10, x10, x9
+    madd x8, x5, x7, x0
+    ldp x9, x5, [x8]
+    add x10, x10, x9
+    madd x8, x6, x7, x0
+    ldp x9, x6, [x8]
+    add x10, x10, x9
+    subs x12, x12, #1
+    b.ne 6b
+    mov x0, x10
+    ret
+    .global shim_bench_quad_end
+shim_bench_quad_end:
+    .size shim_bench_quad, .-shim_bench_quad
+
+    .p2align 4
+    .global shim_bench_scan
+    .type shim_bench_scan,%function
+shim_bench_scan:
+    shim_algorithm_driver 4f
+4:
+    mov x3, xzr
+    mov x5, x0
+    mov x6, x1
+5:
+    ldr x7, [x5], #24
+    add x3, x3, x7
+    subs x6, x6, #1
+    b.ne 5b
+    mov x0, x3
+    ret
+    .global shim_bench_scan_end
+shim_bench_scan_end:
+    .size shim_bench_scan, .-shim_bench_scan
+    "#
+);
+
+struct AlgorithmKernel {
+    name: &'static str,
+    function: unsafe extern "C" fn(*const u64, usize, usize) -> u64,
+    end: *const u8,
+    clobbered: u32,
+}
+
+struct AlgorithmSample {
+    kernel: &'static str,
+    side: &'static str,
+    phase: &'static str,
+    nodes: usize,
+    repeats: usize,
+    pass: usize,
+    ns: u64,
+    cpu_ns: u64,
+    checksum: u64,
+}
+
+/// 原生和 Engine 使用同一段真实机器码及同一 memfd 数据页。每批只有
+/// 终止标记 SVC，不接入 Sentry；计时立即结束，再校验和检查发射版本。
+struct AlgorithmPerformance;
+impl AlgorithmPerformance {
+    const FILE_OFFSET: u64 = 32 << 20;
+
+    fn kernels() -> [AlgorithmKernel; 5] {
+        unsafe extern "C" {
+            fn shim_bench_empty(data: *const u64, count: usize, repeats: usize) -> u64;
+            fn shim_bench_tree(data: *const u64, count: usize, repeats: usize) -> u64;
+            fn shim_bench_walk(data: *const u64, count: usize, repeats: usize) -> u64;
+            fn shim_bench_quad(data: *const u64, count: usize, repeats: usize) -> u64;
+            fn shim_bench_scan(data: *const u64, count: usize, repeats: usize) -> u64;
+            static shim_bench_empty_end: u8;
+            static shim_bench_tree_end: u8;
+            static shim_bench_walk_end: u8;
+            static shim_bench_quad_end: u8;
+            static shim_bench_scan_end: u8;
+        }
+        [
+            AlgorithmKernel {
+                name: "empty",
+                function: shim_bench_empty,
+                end: &raw const shim_bench_empty_end,
+                clobbered: 1,
+            },
+            AlgorithmKernel {
+                name: "recursive_tree",
+                function: shim_bench_tree,
+                end: &raw const shim_bench_tree_end,
+                clobbered: (1 << 0) | (1 << 1) | (1 << 2) | (1 << 8),
+            },
+            AlgorithmKernel {
+                name: "pointer_walk",
+                function: shim_bench_walk,
+                end: &raw const shim_bench_walk_end,
+                clobbered: 1 | (0b11_1111 << 3),
+            },
+            AlgorithmKernel {
+                name: "pointer_quad",
+                function: shim_bench_quad,
+                end: &raw const shim_bench_quad_end,
+                clobbered: 1 | (0xff << 3) | (1 << 12),
+            },
+            AlgorithmKernel {
+                name: "linear_scan",
+                function: shim_bench_scan,
+                end: &raw const shim_bench_scan_end,
+                clobbered: 1 | (1 << 3) | (0b111 << 5),
+            },
+        ]
+    }
+
+    fn pin(cpu: usize, tid: i32) -> Result<(), String> {
+        if cpu >= libc::CPU_SETSIZE {
+            return Err("CPU 编号超出亲和性集合".into());
+        }
+        unsafe {
+            let mut set: libc::cpu_set_t = core::mem::zeroed();
+            libc::CPU_ZERO(&mut set);
+            libc::CPU_SET(cpu, &mut set);
+            if libc::sched_setaffinity(tid, core::mem::size_of_val(&set), &set) != 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            let mut actual: libc::cpu_set_t = core::mem::zeroed();
+            if libc::sched_getaffinity(tid, core::mem::size_of_val(&actual), &mut actual) != 0
+                || libc::CPU_COUNT(&actual) != 1
+                || !libc::CPU_ISSET(cpu, &actual)
+                || libc::getpriority(libc::PRIO_PROCESS, tid as u32) != 0
+            {
+                return Err("实际 CPU 亲和性或 nice 与测量条件不符".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn cpu_ns(tid: i32) -> Result<u64, String> {
+        // Linux CPUCLOCK_SCHED | CPUCLOCK_PERTHREAD_MASK，按实际TID读线程CPU时间。
+        // 编码同固定上游 pkg/abi/linux/time.go；不用进程CPU时间冒充执行线程。
+        let clock = (!tid).wrapping_shl(3) | 6;
+        let mut value: libc::timespec = unsafe { core::mem::zeroed() };
+        if unsafe { libc::clock_gettime(clock, &mut value) } != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(value.tv_sec as u64 * 1_000_000_000 + value.tv_nsec as u64)
+    }
+
+    fn measure(
+        kernel: &AlgorithmKernel,
+        harness: &Harness,
+        data: &Region,
+        input: &GuestImage,
+        native: bool,
+    ) -> Result<(u64, u64, u64), String> {
+        let tid = if native {
+            unsafe { libc::gettid() }
+        } else {
+            harness.tids[1]
+        };
+        let before = Self::cpu_ns(tid)?;
+        let start = Instant::now();
+        let (sum, image, state, ns) = if native {
+            let sum = unsafe {
+                (kernel.function)(
+                    data.address().0 as *const u64,
+                    input.regs[1] as usize,
+                    input.regs[2] as usize,
+                )
+            };
+            let ns = start.elapsed().as_nanos() as u64;
+            (sum, None, SYSCALL, ns)
+        } else {
+            let (state, actual, _) = harness.run(input);
+            let ns = start.elapsed().as_nanos() as u64;
+            (actual.regs[0], Some(actual), state, ns)
+        };
+        let cpu_ns = Self::cpu_ns(tid)? - before;
+        // 后续所有检查和 Arc/发射物访问均在计时停止之后。
+        if state != SYSCALL {
+            return Err(format!("{} 未到达终止标记，state={state}", kernel.name));
+        }
+        if let Some(actual) = image
+            && (actual.pc != input.regs[30] + 4
+                || actual.sp != input.sp
+                || actual
+                    .regs
+                    .iter()
+                    .zip(&input.regs)
+                    .enumerate()
+                    .any(|(i, (a, b))| kernel.clobbered & (1 << i) == 0 && a != b)
+                || actual.pstate & 0xf0000000
+                    != if kernel.name == "empty" {
+                        input.pstate & 0xf0000000
+                    } else {
+                        0x60000000
+                    }
+                || actual.vectors != input.vectors
+                || actual.tpidr != input.tpidr
+                || actual.fpcr != input.fpcr
+                || actual.fpsr != input.fpsr)
+        {
+            return Err(format!("{} 改变了应保留的 guest 现场", kernel.name));
+        }
+        Ok((ns, cpu_ns, sum))
+    }
+
+    fn run(cpu: usize, passes: usize) -> Result<(), String> {
+        if !(4..=100).contains(&passes) {
+            return Err("轮次须在4..=100".into());
+        }
+        Self::pin(cpu, 0)?;
+        let mut results = Vec::with_capacity(26 * (passes + 1));
+        let mut metadata = Vec::with_capacity(13);
+        for kernel in Self::kernels() {
+            for nodes in [8192_usize, 131072, 262144] {
+                if kernel.name == "empty" && nodes != 8192 {
+                    continue;
+                }
+                let length = (nodes * 24).next_multiple_of(4096);
+                let repeats = match kernel.name {
+                    "empty" => 1,
+                    "pointer_walk" | "pointer_quad" => 1_048_576 / nodes,
+                    "linear_scan" => 4_194_304 / nodes,
+                    _ => 40,
+                };
+                let harness = Harness::create(None)?;
+                Self::pin(cpu, harness.tids[1])?;
+                ftruncate(&harness.file, Self::FILE_OFFSET + length as u64)
+                    .map_err(|e| e.to_string())?;
+                let data = Region::map_file(&harness.file, Self::FILE_OFFSET, length, true)
+                    .map_err(|e| e.to_string())?;
+                let mut bytes = Vec::with_capacity(nodes * 24);
+                for i in 0..nodes {
+                    let left = if kernel.name.starts_with("pointer_") {
+                        (i * 1_664_525 + 1_013_904_223) & (nodes - 1)
+                    } else {
+                        i * 2 + 1
+                    };
+                    for value in [i as u64, left as u64, (i * 2 + 2) as u64] {
+                        bytes.extend_from_slice(&value.to_le_bytes());
+                    }
+                }
+                harness
+                    .file
+                    .write_all_at(&bytes, Self::FILE_OFFSET)
+                    .map_err(|e| e.to_string())?;
+                harness.map(DATA, length as u64, 3, Self::FILE_OFFSET)?;
+                let start = kernel.function as *const u8;
+                let code_length = kernel.end as usize - start as usize;
+                if code_length == 0 || code_length > 4092 || !code_length.is_multiple_of(4) {
+                    return Err("原生函数边界不合法".into());
+                }
+                let source = unsafe { core::slice::from_raw_parts(start, code_length) };
+                let mut words: Vec<_> = source
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|w| u32::from_le_bytes(*w))
+                    .collect();
+                words.push(0xd4000001); // 每批一次终止标记；不执行任何gVisor syscall。
+                harness.code(&words)?;
+                let mut input = GuestImage {
+                    pc: CODE,
+                    sp: STACK + 4096,
+                    tpidr: 0x123456789abc,
+                    pstate: 0xa0000000,
+                    ..Default::default()
+                };
+                for (i, reg) in input.regs.iter_mut().enumerate() {
+                    *reg = 0xa000 + i as u64;
+                }
+                for (i, vector) in input.vectors.iter_mut().enumerate() {
+                    *vector = [i as u8 + 1; 16];
+                }
+                input.regs[0] = DATA;
+                input.regs[1] = nodes as u64;
+                input.regs[2] = repeats as u64;
+                input.regs[30] = CODE + code_length as u64;
+                let expected = if kernel.name == "empty" {
+                    0
+                } else {
+                    nodes as u64 * (nodes as u64 - 1) / 2
+                        * repeats as u64
+                        * if kernel.name == "pointer_quad" { 4 } else { 1 }
+                };
+                for native in [true, false] {
+                    let (ns, cpu_ns, checksum) =
+                        Self::measure(&kernel, &harness, &data, &input, native)?;
+                    if checksum != expected {
+                        return Err(format!("{} 首次结果错误", kernel.name));
+                    }
+                    results.push(AlgorithmSample {
+                        kernel: kernel.name,
+                        side: if native { "native" } else { "engine" },
+                        phase: "first",
+                        nodes,
+                        repeats,
+                        pass: 0,
+                        ns,
+                        cpu_ns,
+                        checksum,
+                    });
+                }
+                for _ in 0..24 {
+                    for native in [false, true] {
+                        if Self::measure(&kernel, &harness, &data, &input, native)?.2 != expected {
+                            return Err("预热结果错误".into());
+                        }
+                    }
+                }
+                let versions: Vec<_> = (0..words.len())
+                    .filter_map(|i| {
+                        let pc = CODE + i as u64 * 4;
+                        harness.engine.probe_emission(pc).map(|e| (pc, e))
+                    })
+                    .collect();
+                let mut unique = std::collections::HashSet::new();
+                let indexed_words: usize = versions
+                    .iter()
+                    .filter(|(_, e)| unique.insert(Arc::as_ptr(e)))
+                    .map(|(_, e)| e.code.len())
+                    .sum();
+                let profiling = versions
+                    .iter()
+                    .filter(|(_, e)| e.tier == a64shim::translate::CodeTier::Profiling)
+                    .count();
+                let regions = versions
+                    .iter()
+                    .filter(|(_, e)| e.tier == a64shim::translate::CodeTier::Region)
+                    .count();
+                let source_hash = source.iter().fold(0xcbf29ce484222325_u64, |h, b| {
+                    (h ^ *b as u64).wrapping_mul(0x100000001b3)
+                });
+                metadata.push(format!("{{\"suite\":\"algorithm_metadata\",\"kernel\":\"{}\",\"cpu\":{cpu},\"nodes\":{nodes},\"repeats\":{repeats},\"source_words\":{},\"source_fnv64\":\"{source_hash:016x}\",\"indexed_words\":{indexed_words},\"profiling_entries\":{profiling},\"region_entries\":{regions},\"native_tid\":{},\"engine_tid\":{},\"debug_assertions\":{}}}",kernel.name,code_length/4,unsafe{libc::gettid()},harness.tids[1],cfg!(debug_assertions)));
+                for pass in 0..passes {
+                    for native in if pass % 2 == 0 {
+                        [true, false]
+                    } else {
+                        [false, true]
+                    } {
+                        let (ns, cpu_ns, checksum) =
+                            Self::measure(&kernel, &harness, &data, &input, native)?;
+                        if checksum != expected {
+                            return Err(format!("{} 稳态结果错误", kernel.name));
+                        }
+                        results.push(AlgorithmSample {
+                            kernel: kernel.name,
+                            side: if native { "native" } else { "engine" },
+                            phase: "steady",
+                            nodes,
+                            repeats,
+                            pass,
+                            ns,
+                            cpu_ns,
+                            checksum,
+                        });
+                    }
+                }
+                if versions.iter().any(|(pc, old)| {
+                    harness
+                        .engine
+                        .probe_emission(*pc)
+                        .is_none_or(|new| !Arc::ptr_eq(old, &new))
+                }) {
+                    return Err(format!("{} 测量期发生版本变化，不能记为稳态", kernel.name));
+                }
+            }
+        }
+        // 记录先缓存在内存，所有计时结束后才输出，避免逐轮stdout扰动。
+        for line in metadata {
+            println!("{line}");
+        }
+        for r in results {
+            println!(
+                "{{\"suite\":\"algorithms\",\"kernel\":\"{}\",\"side\":\"{}\",\"phase\":\"{}\",\"cpu\":{cpu},\"nodes\":{},\"repeats\":{},\"pass\":{},\"ns\":{},\"cpu_ns\":{},\"checksum\":{}}}",
+                r.kernel, r.side, r.phase, r.nodes, r.repeats, r.pass, r.ns, r.cpu_ns, r.checksum
+            );
+        }
+        Ok(())
+    }
 }
 
 /// 动态目标来自 guest 内存，经过产品翻译、发布和生成码执行；目标体不同，

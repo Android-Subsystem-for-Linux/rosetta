@@ -119,6 +119,29 @@ fn syscall_null() {
     println!("syscall_null {}", t.elapsed().as_nanos());
 }
 
+fn syscall_null_stress(calls: u64, passes: usize) {
+    assert!((1..=10_000_000).contains(&calls), "调用次数须为1～10000000");
+    assert!((2..=100).contains(&passes), "轮次须为2～100");
+    let pid = unsafe { sys4(172, 0, 0, 0, 0) };
+    assert!(pid > 0, "getpid 返回错误");
+    let mut records = Vec::with_capacity(passes);
+    for pass in 0..passes {
+        let mut checksum = 0_u64;
+        let started = Instant::now();
+        for _ in 0..calls {
+            checksum = checksum.wrapping_add(unsafe { sys4(172, 0, 0, 0, 0) } as u64);
+        }
+        let ns = started.elapsed().as_nanos();
+        assert_eq!(checksum, pid as u64 * calls);
+        records.push((pass, ns, checksum));
+    }
+    for (pass, ns, checksum) in records {
+        println!(
+            "{{\"suite\":\"syscall\",\"operation\":\"getpid\",\"pass\":{pass},\"calls\":{calls},\"ns\":{ns},\"pid\":{pid},\"checksum\":{checksum}}}"
+        );
+    }
+}
+
 fn fork_loop() {
     let t = Instant::now();
     for _ in 0..5 {
@@ -153,13 +176,26 @@ fn page_touch() {
 
 fn main() {
     match std::env::args().nth(1).as_deref() {
+        Some("syscall-null") => {
+            let calls = std::env::args()
+                .nth(2)
+                .map_or(Ok(200_000), |value| value.parse::<u64>())
+                .expect("调用次数须为整数");
+            let passes = std::env::args()
+                .nth(3)
+                .map_or(Ok(5), |value| value.parse::<usize>())
+                .expect("轮次须为整数");
+            syscall_null_stress(calls, passes);
+            return;
+        }
         Some("dbt-normal") => {
             let passes = std::env::args()
                 .nth(2)
                 .map(|value| value.parse().expect("轮次须为整数"))
                 .unwrap_or(5);
             assert!(passes > 0, "轮次须为正数");
-            workloads::run(passes);
+            let only = std::env::args().nth(3).unwrap_or_else(|| "all".into());
+            workloads::run(passes, &only);
             return;
         }
         Some("dbt-cold") => {

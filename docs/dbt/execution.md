@@ -35,6 +35,8 @@ sequenceDiagram
 
 guest 线程与原生线程解绑:同一个 context 下次可能被另一个 a64-exec 线程领取。GPR、Q 寄存器、NZCV、FPCR/FPSR、TLS 与逻辑 PC/SP/LR 在交接时完整写回,Sentry 看到的现场与上游 stub 一致。
 
+执行线程的宿主 nice 沿用上游 systrap 初始化线程 nice+1 的规则，经 ExecutorBootstrap 交给 Rust，在原生线程出生时设置。guest 的 nice 由虚拟内核维护。宿主调度属于独立执行条件，不能用混合负载的波动评价翻译质量，见[分层性能研究](../development/performance.md)。
+
 调用/动态出口的[有限采样](sampling.md)只在 executor 内完成：候选有稳定索引，计数由执行线程私有持有，按页分配并受单线程和 executor 总预算约束；同一线程对同一版本累计 64 次后选型。完成逻辑跳转后才进入私有冷边界，不重放此前指令，也不新增 Sentry 消息。区域发布或停止优化后撤掉正常路径的临时采样；单纯 RET 不独立统计。
 
 执行线程的私有状态在 `EngineTlb`(`a64shim/src/abi/engine.rs`):翻译代码里 x28 常驻其地址,前 4 KiB 内的字段用一条带立即数偏移的 `ldr/str` 就能访问。guest 自己的 x16、x17、x28 在块内被重命名到其他寄存器或私有保存槽,见 [块翻译](translation.md#引擎寄存器)。

@@ -4,6 +4,19 @@ fn main() {
         a64shim_probes::production::region_loop_check().expect("区域循环现场探针");
         return;
     }
+    if directory == "algorithms" {
+        let cpu = std::env::args()
+            .nth(2)
+            .expect("用法: dbt_probe algorithms <CPU> [轮次]")
+            .parse::<usize>()
+            .expect("CPU 编号");
+        let passes = std::env::args()
+            .nth(3)
+            .map_or(Ok(12), |value| value.parse::<usize>())
+            .expect("测量轮次");
+        a64shim_probes::production::algorithm_performance(cpu, passes).expect("产品算法隔离探针");
+        return;
+    }
     if directory == "branches" {
         let iterations = std::env::args()
             .nth(2)

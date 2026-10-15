@@ -4,25 +4,26 @@
     "结论": "../dbt/performance.md",
     "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB",
     "构建": "debug",
-    "当前 APK": "f8c70dfc37e7d1a6d8c1b83040435a75e05f65bb6a453fab0317c1fa27769735",
+    "当前 APK": "139623f7d0609a38000d3460ac84542bbd08672f3b1f38a80912a6e6997a3393",
     "ARM64 ELF": "7333170778c04962d5dfba1757eb21e2da2b011dc299d84f27c64909b8660417",
-    "runsc": "fb2b07b9739e068de2d706058cbd15e7e158c62484906df5a048808eef6bdd32",
+    "runsc": "07eb369b2368f55fb9272398a1b016455bdc3084b0294bf7a638efda49e6da44",
     "输入": [
       "dbt 10000000 4096",
       "dbt-normal 5"
     ],
     "十二核记录数": 384,
     "普通算法记录数": 160,
-    "测量方式": "同一当前产物，原生与容器交替各四次；首轮单列，后续取中位数"
+    "测量方式": "同一当前产物，原生与容器交替各四次；首轮单列，后续取中位数",
+    "性质": "当前 debug APK 集成与端到端；独立 DBT 和 syscall 分别记录"
   },
   "ARM64 已完成验收": {
     "结论": "validation.md",
     "构建": "debug",
-    "APK": "f8c70dfc37e7d1a6d8c1b83040435a75e05f65bb6a453fab0317c1fa27769735",
-    "测试 APK": "29abdbc69ce3c241d56b12252224ab25418150319ec35471c346ba677a638765",
-    "runsc": "fb2b07b9739e068de2d706058cbd15e7e158c62484906df5a048808eef6bdd32",
+    "APK": "139623f7d0609a38000d3460ac84542bbd08672f3b1f38a80912a6e6997a3393",
+    "测试 APK": "7c22ec6ce50822ad65b0b5f7778b60630f53c1be3634bb86ad24142df477304f",
+    "runsc": "07eb369b2368f55fb9272398a1b016455bdc3084b0294bf7a638efda49e6da44",
     "输入": "release-20261005.0 原版 arm64 ELF / Jobs2 / 每目标600秒",
-    "结果": "252/256，零超时，14044个子项；与上次冻结产物逐项零回退"
+    "结果": "252/256，零超时，14044个子项；通过集合、覆盖与全部子项终态均与上一冻结逐项一致"
   },
   "gVisor x64 诊断": {
     "结论": "x64-failures.md",
@@ -39,5 +40,70 @@
     "结论": "../storage/filesystem/performance.md",
     "构建": "独立 Android/arm64 Go 测试ELF，App UID",
     "测试 ELF": "59ffb62f02e375882b0a1b4f1cf47ea53d3a412c7fe65d3d3d3fcf5b6579b7c4"
+  },
+  "控制流候选独立实验": {
+    "结论": "../dbt/dispatch/measurements.md",
+    "性质": "设计依据，非 APK 或完整产品性能",
+    "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB",
+    "CPU7 MIDR": "0x411fd411 (Cortex-A78)",
+    "CPU0 MIDR": "0x412fd050 (Cortex-A55)",
+    "构建": "NDK 29.0.14033849 clang -O3 独立 Android arm64 ELF",
+    "查找 ELF": "1b5e029637518f60cbf5196f7c118098d29b4f1d78fc6c7671c37b145e3032eb",
+    "查找输入": "12候选；1/4/64/512/1024/8192目标；密集/跨页；大小核/双线程；每组100万次×4轮×正反两次",
+    "查找记录数": 2496,
+    "偏斜 ELF": "fbcd76e038c5daa6acee1a866fcf0f7533e3c0ef37251c98f018d5087a5ba1b2",
+    "偏斜输入": "90%目标0，4/64目标；大小核；400万次×5轮",
+    "偏斜记录数": 140,
+    "返回 ELF": "021740aa642330366b1702f929c8df80865b2081cf8644d2fc61dda98f47b842",
+    "返回输入": "深度1/4/16/64；每项100万次×5轮；大小核；原生与返回模型",
+    "PMU": "cpu-cycles/instructions/branch-misses 每次单事件；每组1000万次×2轮，整个进程计数",
+    "复现入口": "../../tests/bench/a64dispatch/README.md",
+    "目录预留/驻留页 ELF": "25a5cacfb2e4edb8213ffe7500b7fcd69af8ab5e20af42cf0ba991bb604eec04",
+    "复现工具验证": "同一真机2880条 lookup、80条返回、19条空间记录，全部执行成功；lookup为10万次的工具验证，不替代性能样本"
+  },
+  "MAMBO 控制流参考": {
+    "结论": "../dbt/dispatch/design.md",
+    "官方仓库": "https://github.com/beehive-lab/mambo",
+    "读取的 master 提交": "dcdf19a751092c18cccc1e31fea684dfc599c8b8",
+    "AArch64论文": "https://doi.org/10.1145/3381052.3381322",
+    "论文作者版 SHA256": "e48ae0471090077d70765dcbf0d37c70bb1cb78281f38bfee5ef83da21a69917"
+  },
+  "DBT 分层算法": {
+    "结论": "../dbt/performance.md#1-dbt翻译后代码执行",
+    "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB",
+    "release 探针": "d3e088e73c45c79e5d07e3b5c0ddc3fef0cb933370b17952a4ac72f2d63022b2",
+    "debug 探针": "7a20285f40764276135804168339e4cedd911cb689051b4a9713b68bf88e70be",
+    "构建": "产品 workspace release LTO/codegen-units=1；dev opt-level=2；probe 特性；NDK30.0.16248370",
+    "源码提交": "6e89dbbb9adad41cd58a9567a2e5afc43aa91d50 + 区域循环发射差异",
+    "源函数 SHA256": "dae2cab8d0da11c7f5c41a5f2cb1bbbb74b63aba2d080e39f2a8d53b50ed984b",
+    "输入": "algorithms；CPU7/0；8192/131072/262144节点；原生/Engine同源机器码和同物理数据；24次预热；release各8轮、正反两次；debug各4轮一次",
+    "release 记录数": 936,
+    "debug 记录数": 260,
+    "条件": "实际单核亲和性、nice=0；墙钟和执行TID CPU时间分列；源码版本稳定；输出与现场检查通过",
+    "范围": "不包含Sentry或APK，不能转记为端到端成绩"
+  },
+  "独立系统调用 stress": {
+    "结论": "../dbt/performance.md#2-系统调用独立往返-stress",
+    "构建": "debug APK；独立musl静态测试ELF",
+    "APK": "139623f7d0609a38000d3460ac84542bbd08672f3b1f38a80912a6e6997a3393",
+    "测试 ELF": "05d506ad29c961bfb6ef37274f016de0932f9dd74a3e113154702311186e6a7b",
+    "runsc": "07eb369b2368f55fb9272398a1b016455bdc3084b0294bf7a638efda49e6da44",
+    "输入": "syscall-null 200000 5；原生/guest/guest/原生；首轮单列",
+    "记录数": 20,
+    "覆盖": "每次PID与checksum=PID*calls校验通过",
+    "范围": "整条syscall往返，未拆桥接/Sentry/等待，启动失败不作为性能结果"
+  },
+  "独立网络复核": {
+    "结论": "tcp-reuse.md",
+    "APK": "139623f7d0609a38000d3460ac84542bbd08672f3b1f38a80912a6e6997a3393",
+    "测试 APK": "7c22ec6ce50822ad65b0b5f7778b60630f53c1be3634bb86ad24142df477304f",
+    "runsc": "07eb369b2368f55fb9272398a1b016455bdc3084b0294bf7a638efda49e6da44",
+    "设备": "emulator-5580 / API36 / 4KiB",
+    "输入": "原socket_inet_loopback_isolated_test全部166子项 / Jobs2 / 目标600秒 / 每子项独立Kernel",
+    "完整 baseline": "166/166通过，557.00秒",
+    "独立复核": "166/166覆盖，571.284803458秒；1项失败；无超时",
+    "失败子项": "All/SocketInetLoopbackIsolatedTest.TCPLinger2TimeoutAfterClose/ListenV4MappedAny_ConnectV4Any",
+    "失败点": "关闭旧客户端、等待6秒、重绑原端口后第二次connect返回ECONNREFUSED，原因未定位",
+    "说明": "独立复核不覆盖完整baseline，也不被其通过掩盖；后续诊断先review"
   }
 }
