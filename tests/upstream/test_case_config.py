@@ -1,8 +1,14 @@
 """Regression coverage for real GTest logs whose process exits successfully."""
 from pathlib import Path
+import io
+import tarfile
+import json
+import subprocess
+import sys
+import time
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from case_config import Runner
 
@@ -18,6 +24,109 @@ class RunnerTest(unittest.TestCase):
             support = next(value for value in environment if value.startswith('GVISOR_PLATFORM_SUPPORT='))
             self.assertTrue(support.endswith(suffix))
             self.assertIn('32BIT:FALSE', support)
+
+    def test_cli_uses_local_bundle_and_selected_device(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = Runner.__new__(Runner)
+            runner.repo = Path(directory)
+            runner.output = runner.repo / 'result'
+            runner.output.mkdir()
+            (runner.output / 'bundles').mkdir()
+            runner.device = 'device-fixture'
+            runner.arch, runner.root, runner.runid = 'arm64', '/device/rootfs', 'fixture'
+            calls = []
+
+            def execute(command, **kwargs):
+                calls.append((command, kwargs))
+                kwargs['stdout'].write(b'[ RUN      ] Sample.Case\n[       OK ] Sample.Case (1 ms)\n')
+                process = MagicMock()
+                process.__enter__.return_value = process
+                process.wait.return_value = 0
+                process.poll.return_value = 0
+                return process
+
+            with patch('case_config.subprocess.Popen', side_effect=execute), \
+                    patch.object(runner, 'adb', side_effect=AssertionError('CLI must not stage a bundle')):
+                result, _ = runner.run_cli('sample_test', 'case-0', [], time.monotonic() + 600)
+            self.assertEqual(result['rc'], 0)
+            self.assertEqual(len(calls), 1)
+            command, options = calls[0]
+            self.assertEqual(command[0], str(runner.repo / 'tests/build/runsc'))
+            self.assertEqual(options['env']['ANDROID_SERIAL'], runner.device)
+            self.assertEqual(options['stdin'], subprocess.DEVNULL)
+            bundle = Path(command[command.index('--bundle') + 1])
+            self.assertTrue(bundle.is_relative_to(runner.output))
+            self.assertEqual(json.loads((bundle / 'config.json').read_text())['root']['path'], '/device/rootfs')
+
+    def test_timeout_gives_cli_sigterm_cleanup_but_remains_a_timeout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cleaned = root / 'cleaned'
+            script = root / 'cli.py'
+            script.write_text("import signal, time, sys\n"
+                              "from pathlib import Path\n"
+                              "def stop(*_):\n"
+                              "    Path(sys.argv[1]).write_text('released')\n"
+                              "    sys.exit(0)\n"
+                              "signal.signal(signal.SIGTERM, stop)\n"
+                              "while True: time.sleep(0.05)\n")
+            runner = Runner.__new__(Runner)
+            runner.device = 'fixture'
+            with self.assertRaises(subprocess.TimeoutExpired):
+                runner.execute_cli([sys.executable, str(script), str(cleaned)],
+                                   subprocess.DEVNULL, subprocess.DEVNULL, 1)
+            self.assertEqual(cleaned.read_text(), 'released')
+
+    def test_timeout_kills_cli_that_ignores_sigterm(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 'cli.py'
+            script.write_text("import signal, time\n"
+                              "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                              "while True: time.sleep(0.05)\n")
+            runner = Runner.__new__(Runner)
+            runner.device = 'fixture'
+            with patch.object(Runner, 'TERMINATE_GRACE_SECONDS', 0.1):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    runner.execute_cli([sys.executable, str(script)],
+                                       subprocess.DEVNULL, subprocess.DEVNULL, 1)
+
+    def test_instrumentation_routes_isolated_cases_and_stages_target_specific_oci(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = Runner.__new__(Runner)
+            runner.repo = Path(directory)
+            runner.output = runner.repo / 'result'
+            (runner.output / 'logs').mkdir(parents=True)
+            (runner.output / 'results').mkdir()
+            runner.remote, runner.root, runner.arch = '/remote', '/rootfs', 'arm64'
+            runner.filter, runner.jobs, runner.timeout = None, 2, 600
+            targets = ['host_pty_test', 'cgroup_test', 'socket_inet_loopback_isolated_test']
+            archive = io.BytesIO()
+            with tarfile.open(fileobj=archive, mode='w') as tar:
+                for target in targets:
+                    data = json.dumps({'target': target, 'rc': 0, 'expected': ['Sample.Case'],
+                                       'completed': ['Sample.Case'], 'failed': [], 'jobs': 2, 'peak_active_kernels': 1,
+                                       'runs': [{'container_id': target + '-id'}]}).encode()
+                    entry = tarfile.TarInfo('upstream-fixtures/' + target + '/result.json')
+                    entry.size = len(data)
+                    tar.addfile(entry, io.BytesIO(data))
+            calls = []
+            def shell(*args, **_):
+                calls.append(args)
+                return b'OK'
+            def adb(*args, **_):
+                return archive.getvalue() if args[0] == 'exec-out' else b''
+            with patch.object(runner, 'shell', side_effect=shell), patch.object(runner, 'adb', side_effect=adb):
+                reports = runner.fixtures(targets)
+            self.assertEqual(len(reports), 3)
+            instrument = next(call for call in calls if call[:2] == ('am', 'instrument'))
+            self.assertIn('com.github.rosetta.app.UpstreamHostFixtureTest#externalFixtures,'
+                          'com.github.rosetta.app.UpstreamKernelIsolationTest#isolatedTargets', instrument)
+            self.assertIn('cgroup_test,socket_inet_loopback_isolated_test', instrument)
+            self.assertIn('2', instrument)
+            cgroup = json.loads((runner.output / 'fixture-cgroup_test.json').read_text())
+            pty = json.loads((runner.output / 'fixture-host_pty_test.json').read_text())
+            self.assertIn({'destination': '/sys/fs/cgroup', 'type': 'cgroup'}, cgroup['mounts'])
+            self.assertNotIn({'destination': '/sys/fs/cgroup', 'type': 'cgroup'}, pty['mounts'])
 
     def report(self, text):
         with tempfile.TemporaryDirectory() as directory:

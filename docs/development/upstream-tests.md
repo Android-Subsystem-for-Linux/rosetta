@@ -25,16 +25,16 @@
 
 ```mermaid
 flowchart TB
-    Input["固定 release / ELF 指纹<br/>OCI 输入与子项清单"] --> Fixtures["先运行外部 IPC / PTY 阶段<br/>一次 Android instrumentation"]
-    Fixtures --> SDK["夹具使用真实 App UID / SELinux 域<br/>经既有 Binder 启动容器"]
+    Input["固定 release / ELF 指纹<br/>OCI 输入与子项清单"] --> Fixtures["先运行宿主夹具与隔离目标<br/>一次 Android instrumentation"]
+    Fixtures --> SDK["真实 App UID / SELinux 域<br/>公开 AIDL；隔离目标每子项新 Kernel"]
     SDK --> Done["全部容器 / FD / helper 回收"]
-    Done --> CLI["其他目标经现有 runsc gRPC / Binder<br/>原产品执行链"]
+    Done --> CLI["其他目标经 Mac runsc / Provider / AIDL<br/>原产品执行链"]
     CLI --> Report["逐子项日志 / 退出码 / 覆盖集合<br/>目标汇总与同产物 baseline"]
 ```
 
 宿主 UDS、connector、FIFO 和 PTY 使用 App 内 Android SDK/JNA 夹具。普通 `run-as` helper 的 UID 相同不等于 SELinux 域相同，不能代替实际 App 夹具。
 
-外部夹具阶段使用一次 instrumentation，结束并确认回收后再开始 CLI 阶段。禁止在正在运行的 CLI 目标之间反复启动 instrumentation，因为 AMS 会在 instrumentation 起止时终止目标包进程。夹具只存在于 Android 测试 APK，不进入产品角色、Service 或协议。
+宿主夹具和隔离目标共用一次 instrumentation，结束并确认回收后再开始 CLI 阶段。隔离目标通过公开 AIDL 运行，最多两个活动 Kernel；每子项仍创建并删除独立容器，计时包含枚举、创建、执行和收尾。实现边界见[隔离测试执行边界](isolated-tests.md)。禁止在正在运行的 CLI 目标之间反复启动 instrumentation，因为 AMS 会在 instrumentation 起止时终止目标包进程。夹具只存在于 Android 测试 APK，不进入产品角色、Service 或协议。
 
 两阶段之间先打开已安装 App 的主界面，恢复部分真机 ROM 对后台前台服务门铃的启动条件。此步骤不安装 APK、不更改系统后台策略，也不改变 guest 输入或目标计时预算。
 

@@ -88,6 +88,6 @@
 
 ## 开发与验收
 
-[构建](development/building.md) · [参与开发](development/contributing.md) · [质量检查](development/quality.md) · [Protobuf 生成](development/protobuf.md) · [上游测试接入](development/upstream-tests.md) · [验收](development/validation.md) · [ntsync 测试](development/ntsync-validation.md) · [Box64 测试](development/x64-validation.md) · [gVisor x64 诊断矩阵](development/x64-failures.md)
+[构建](development/building.md) · [参与开发](development/contributing.md) · [质量检查](development/quality.md) · [Protobuf 生成](development/protobuf.md) · [上游测试接入](development/upstream-tests.md) · [验收](development/validation.md) · [隔离测试执行边界](development/isolated-tests.md) · [ntsync 测试](development/ntsync-validation.md) · [Box64 测试](development/x64-validation.md) · [gVisor x64 诊断矩阵](development/x64-failures.md)
 
 工具说明放在代码旁：[上游测试](../tests/upstream/README.md)、[a64bench](../tests/bench/a64bench/README.md)、[FGS 探针](../tests/dbt_fgs_probe/README.md)。协作规则只在 [AGENTS.md](../AGENTS.md) 维护。

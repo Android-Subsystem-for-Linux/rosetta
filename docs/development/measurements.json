@@ -16,15 +16,6 @@
     "测量方式": "同一当前产物，原生与容器交替各四次；首轮单列，后续取中位数",
     "性质": "当前 debug APK 集成与端到端；独立 DBT 和 syscall 分别记录"
   },
-  "ARM64 已完成验收": {
-    "结论": "validation.md",
-    "构建": "debug",
-    "APK": "139623f7d0609a38000d3460ac84542bbd08672f3b1f38a80912a6e6997a3393",
-    "测试 APK": "7c22ec6ce50822ad65b0b5f7778b60630f53c1be3634bb86ad24142df477304f",
-    "runsc": "07eb369b2368f55fb9272398a1b016455bdc3084b0294bf7a638efda49e6da44",
-    "输入": "release-20261005.0 原版 arm64 ELF / Jobs2 / 每目标600秒",
-    "结果": "252/256，零超时，14044个子项；通过集合、覆盖与全部子项终态均与上一冻结逐项一致"
-  },
   "gVisor x64 诊断": {
     "结论": "x64-failures.md",
     "性质": "历史诊断，非x64验收",
@@ -104,6 +95,100 @@
     "独立复核": "166/166覆盖，571.284803458秒；1项失败；无超时",
     "失败子项": "All/SocketInetLoopbackIsolatedTest.TCPLinger2TimeoutAfterClose/ListenV4MappedAny_ConnectV4Any",
     "失败点": "关闭旧客户端、等待6秒、重绑原端口后第二次connect返回ECONNREFUSED，原因未定位",
-    "说明": "独立复核不覆盖完整baseline，也不被其通过掩盖；后续诊断先review"
+    "说明": "独立复核不覆盖完整baseline，也不被其通过掩盖；后续诊断先review",
+    "性质": "历史独立诊断，非当前产物的断言失败；与当前总预算超时分开"
+  },
+  "runsc 接入验证": {
+    "结论": "../ipc/runsc-grpc.md#验证边界",
+    "性质": "产品APK定点功能验证；模拟器不用于性能结论",
+    "构建": "debug / targetSdk37 / minSdk26",
+    "APK": "6b3dce732e945293b262ff8799bb1f6c4d69e1cb210d8596b4204ef2a1645b40",
+    "测试APK": "60f367b6af335cca301f53b38210f6c9c4069f57d06b38fe0cc0b5eb492cdaca",
+    "runsc": "252d23ee0f33b183f2b19eb90ced8ea5f98e17de0038e4304bc79c211a6a168d",
+    "设备": "emulator-5564 API26 与 emulator-5580 API36，ARM64/4KiB",
+    "输入": "真实容器冷/暖接入、空输入/17字节/1MiB二进制、exit37、并发、exec23、pause/resume/KILL、阻塞8MiB输入取消、Supervisor被杀；预制rootfs普通BusyBox",
+    "rootfs程序": "f83aa5afa7ea458a57a5ee1e1d2c80a4f2754e11221b12236e18500426cce7b4",
+    "结果": "两系统全通过；原进程死亡不重放命令，新CLI可管理恢复后的容器；reverse均回收",
+    "回调测试": "同一产品Provider，经ContextWrapper注入SDK回调；共享绑定、普通断连、死绑定重绑、迟到回调、false/security/null均通过；API26的null只直接调用自身override，SDK不提供该回调",
+    "ACK丢失": "两系统各注入一次启动ACK丢失；2条流、1次业务Start、1次FGS请求，恢复成功",
+    "标准rootfs": "两系统ProcessDatabaseTest各3/3；App/Supervisor不加载Go，程序与原有配置不被安装或覆盖",
+    "限制": "定点及完整ARM64验收分别绑定各自输入；不作为真机性能数据",
+    "引导": "Bundle port:Long/token:String → accepted:Boolean/error:String；无PB或Base64包装",
+    "回收": "连续CLI20次：API26 FD40→40、API36 FD94→94，reverse无残留；真实runner超时仍rc124且回收映射；完整baseline后Worker/容器记录及Worker进程均0"
+  },
+  "CLI 引导绝对成本诊断": {
+    "结论": "isolated-tests.md",
+    "性质": "API36 emulator startup diagnosis only; not physical-device performance",
+    "APK": "6b3dce732e945293b262ff8799bb1f6c4d69e1cb210d8596b4204ef2a1645b40",
+    "runsc": "252d23ee0f33b183f2b19eb90ced8ea5f98e17de0038e4304bc79c211a6a168d",
+    "输入": "同一API36模拟器；Bundle版暖runsc list8次；shell true、暖am FGS、非法端口Long extra的content attach各5次；zsh内置时钟记录真实ADB调用",
+    "中位数秒": {
+      "CLI list": 1.0521117080000004,
+      "adb shell true": 0.018511625000000365,
+      "content rejected attach": 0.9644865839999994,
+      "warm am FGS": 0.02726220899999987
+    },
+    "嵌套ADB阶段中位数秒": {
+      "device selection": 0.012951493263244629,
+      "reverse create": 0.013918399810791016,
+      "content": 0.960839033126831,
+      "reverse release": 0.016090869903564453
+    },
+    "系统脚本": {
+      "content": "#!/system/bin/sh\nexport CLASSPATH=/system/framework/content.jar\nexec app_process /system/bin com.android.commands.content.Content \"$@\"\n",
+      "am": "#!/system/bin/sh\n\nif [ \"$1\" != \"instrument\" ] ; then\n    cmd activity \"$@\"\nelse\n    # set to top-app process group for instrument\n    settaskprofile $$ SCHED_SP_TOP_APP >/dev/null 2>&1 || true\n    base=/system\n    export CLASSPATH=$base/framework/am.jar\n    exec app_process $base/bin com.android.commands.am.Am \"$@\"\nfi\n"
+    },
+    "限制": "无guest代码执行，仅诊断模拟器验收预算；不外推手机性能；完整CLI行包含各ADB阶段，不能重复相加"
+  },
+  "ARM64 完整 baseline": {
+    "结论": "validation.md",
+    "构建": "debug",
+    "APK": "6b3dce732e945293b262ff8799bb1f6c4d69e1cb210d8596b4204ef2a1645b40",
+    "测试 APK": "60f367b6af335cca301f53b38210f6c9c4069f57d06b38fe0cc0b5eb492cdaca",
+    "runsc": "252d23ee0f33b183f2b19eb90ced8ea5f98e17de0038e4304bc79c211a6a168d",
+    "设备": "API36 ARM64 / 8 CPU / 4KiB / dexopt verify",
+    "输入": "release-20261005.0原版arm64 ELF / Jobs2 / 每目标600秒；外部夹具和隔离目标经公开AIDL测试执行器，普通目标经Mac CLI",
+    "结果": "252/256；4个原有失败；零超时，验收通过",
+    "覆盖": "14044个子项；13373 OK/279 FAILED/391 SKIPPED/1 EXIT_SUCCESS；通过集合、覆盖与全部子项终态均与原冻结252项一致",
+    "参考APK": "139623f7d0609a38000d3460ac84542bbd08672f3b1f38a80912a6e6997a3393"
+  },
+  "隔离目标预算诊断": {
+    "结论": "isolated-tests.md",
+    "性质": "API36模拟器当前绝对成本，不是DBT CPU或真机性能",
+    "APK": "6b3dce732e945293b262ff8799bb1f6c4d69e1cb210d8596b4204ef2a1645b40",
+    "测试APK": "60f367b6af335cca301f53b38210f6c9c4069f57d06b38fe0cc0b5eb492cdaca",
+    "输入": "socket_inet_loopback_isolated_test完整166项 / Jobs2 / 600秒",
+    "完整验收秒": 541.004380383,
+    "同产物独立复核秒": 495.076827861,
+    "并发峰值": 2,
+    "独立容器数": 166,
+    "阶段计时": {
+      "create": {
+        "sum_across_cases": 32.60993747100001,
+        "median_per_case": 0.1923561255,
+        "max_per_case": 0.286981375
+      },
+      "start": {
+        "sum_across_cases": 99.36018588600001,
+        "median_per_case": 0.5815397505,
+        "max_per_case": 0.840805708
+      },
+      "execution_wait": {
+        "sum_across_cases": 929.5902166150001,
+        "median_per_case": 4.5540501895,
+        "max_per_case": 10.892599839
+      },
+      "delete": {
+        "sum_across_cases": 11.681651423000007,
+        "median_per_case": 0.0676058955,
+        "max_per_case": 0.194285917
+      },
+      "output_drain": {
+        "sum_across_cases": 0.069356087,
+        "median_per_case": 0.0003442285,
+        "max_per_case": 0.002262625
+      }
+    },
+    "限制": "阶段为全部子项累计墙钟；并发会重叠，不能直接相加为目标耗时；execution_wait包含初始化、测试及退出，不等于纯译码代码执行"
   }
 }

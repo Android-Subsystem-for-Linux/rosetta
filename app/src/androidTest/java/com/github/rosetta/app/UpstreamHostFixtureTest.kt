@@ -1,22 +1,13 @@
 package com.github.rosetta.app
 
-import android.content.ComponentName
-import android.content.Context
-import android.content.Intent
-import android.content.ServiceConnection
 import android.net.LocalServerSocket
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
-import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.workers.IContainer
-import com.github.rosetta.workers.ISupervisor
-import com.github.rosetta.workers.SupervisorService
-import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ContainerParams
 import com.sun.jna.Library
 import com.sun.jna.Native
@@ -31,104 +22,80 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
-import org.junit.After
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
 
 /** Host helpers run in the target App's UID and SELinux domain, before CLI tests. */
 class UpstreamHostFixtureTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
-    private lateinit var supervisor: ISupervisor
-    private var connection: ServiceConnection? = null
     private val outputRoot = File(context.filesDir, "upstream-fixtures")
 
-    @Before fun bindSupervisor() {
-        val ready = CountDownLatch(1)
-        val conn = object : ServiceConnection {
-            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-                supervisor = ISupervisor.Stub.asInterface(binder)
-                ready.countDown()
+    @Test fun externalFixtures() = runBlocking(Dispatchers.IO) {
+        UpstreamGuest.withSupervisor(context) { guest ->
+            val supported =
+                listOf(
+                    "host_pty_test",
+                    "connect_external_test",
+                    "bind_external_test",
+                    "pipe_external_test",
+                )
+            val arguments = InstrumentationRegistry.getArguments()
+            val targets = arguments.getString("targets")?.split(',') ?: supported
+            require(targets.isNotEmpty() && targets.all { it in supported })
+            val failures = targets.filter { target ->
+                !runTarget(guest, target, arguments.getString("gtestFilter"))
             }
-            override fun onServiceDisconnected(name: ComponentName) = Unit
-        }
-        assertTrue(
-            context.bindService(
-                Intent(context, SupervisorService::class.java),
-                conn,
-                Context.BIND_AUTO_CREATE,
-            ),
-        )
-        connection = conn
-        assertTrue("supervisor binding", ready.await(30, TimeUnit.SECONDS))
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
-        while (true) {
-            try {
-                supervisor.listContainers()
-                break
-            } catch (error: IllegalStateException) {
-                if (error.message != "supervisor 未就绪" || System.nanoTime() >= deadline) throw error
-                Thread.sleep(20)
-            }
+            assertTrue(
+                "Failed targets: $failures; raw evidence: ${outputRoot.absolutePath}",
+                failures.isEmpty(),
+            )
         }
     }
 
-    @After fun unbindSupervisor() {
-        connection?.let(context::unbindService)
-    }
-
-    @Test fun externalFixtures() {
-        val supported = listOf(
-            "host_pty_test",
-            "connect_external_test",
-            "bind_external_test",
-            "pipe_external_test",
-        )
-        val arguments = InstrumentationRegistry.getArguments()
-        val targets = arguments.getString("targets")?.split(',') ?: supported
-        require(targets.isNotEmpty() && targets.all { it in supported })
-        val failures = targets.filter { target ->
-            !runTarget(target, arguments.getString("gtestFilter"))
-        }
-        assertTrue(
-            "Failed targets: $failures; raw evidence: ${outputRoot.absolutePath}",
-            failures.isEmpty(),
-        )
-    }
-
-    @Test fun rejectedStdioCallsReleaseDescriptors() {
-        val container = supervisor.createContainer(
-            ContainerParams(
-                "stdio-rejected-${UUID.randomUUID()}",
-                baseSpec("connect_external_test").toString(),
-            ),
-        )
-        container.delete()
-        for (operation in listOf("start", "exec")) {
-            val directory = File(outputRoot, "stdio-rejected/$operation").also { it.mkdirs() }
-            GuestOutput(directory).use { output ->
-                ParcelFileDescriptor.open(
-                    File("/dev/null"),
-                    ParcelFileDescriptor.MODE_READ_ONLY,
-                ).use { input ->
-                    val stdio = arrayOf(input, output.stdout[1], output.stderr[1])
-                    assertThrows(IllegalStateException::class.java) {
-                        if (operation == "start") {
-                            container.start(stdio)
-                        } else {
-                            container.exec(arrayOf("/bin/true"), stdio)
+    @Test fun rejectedStdioCallsReleaseDescriptors() = runBlocking(Dispatchers.IO) {
+        UpstreamGuest.withSupervisor(context) { guest ->
+            val container = guest.supervisor.createContainer(
+                ContainerParams(
+                    "stdio-rejected-${UUID.randomUUID()}",
+                    baseSpec("connect_external_test").toString(),
+                ),
+            )
+            container.delete()
+            for (operation in listOf("start", "exec")) {
+                val directory = File(outputRoot, "stdio-rejected/$operation").also { it.mkdirs() }
+                coroutineScope {
+                    val output = UpstreamGuest.Output(directory, this)
+                    try {
+                        ParcelFileDescriptor.open(
+                            File("/dev/null"),
+                            ParcelFileDescriptor.MODE_READ_ONLY,
+                        ).use { input ->
+                            val stdio = arrayOf(input, output.stdout[1], output.stderr[1])
+                            assertThrows(IllegalStateException::class.java) {
+                                if (operation == "start") {
+                                    container.start(stdio)
+                                } else {
+                                    container.exec(arrayOf("/bin/true"), stdio)
+                                }
+                            }
                         }
+                    } finally {
+                        output.finish(System.nanoTime() + 5.seconds.inWholeNanoseconds)
                     }
                 }
-                output.closeWriters()
             }
         }
     }
 
-    private fun runTarget(target: String, filter: String?): Boolean {
+    private suspend fun runTarget(guest: UpstreamGuest, target: String, filter: String?): Boolean {
         val started = System.nanoTime()
         val deadline = started + TimeUnit.SECONDS.toNanos(600)
         val directory = File(outputRoot, target).also { it.mkdirs() }
@@ -141,9 +108,9 @@ class UpstreamHostFixtureTest {
         try {
             val listing = baseSpec(target, filter)
             listing.getJSONObject("process").getJSONArray("args").put("--gtest_list_tests")
-            val listed = runGuest(listing, File(directory, "list"), deadline)
+            val listed = guest.run(listing, File(directory, "list"), deadline)
             check(listed.rc == 0) { "enumeration rc=${listed.rc}: ${listed.error}" }
-            expected += parseCases(listed.text)
+            expected += UpstreamGuest.parseCases(listed.text)
             check(expected.isNotEmpty()) { "no active GTest cases" }
             val groups = if (target == "host_pty_test") listOf(expected) else expected.map(::listOf)
             for ((index, cases) in groups.withIndex()) {
@@ -151,7 +118,7 @@ class UpstreamHostFixtureTest {
                     rc = 124
                     break
                 }
-                val run = runCase(target, cases, File(directory, "case-$index"), deadline)
+                val run = runCase(guest, target, cases, File(directory, "case-$index"), deadline)
                 completed += run.completed
                 failed += run.failedCases
                 if (run.failed ||
@@ -169,6 +136,8 @@ class UpstreamHostFixtureTest {
                         ).put("guest_error", run.guestError).put("fixture_error", run.fixtureError),
                 )
             }
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Exception) {
             rc = 1
             failure = error.stackTraceToString()
@@ -195,59 +164,38 @@ class UpstreamHostFixtureTest {
         val failed get() = rc != 0 || failedCases.isNotEmpty() || fixtureError != null
     }
 
-    private fun runCase(
+    private suspend fun runCase(
+        guest: UpstreamGuest,
         target: String,
         cases: List<String>,
         directory: File,
         deadline: Long,
     ): CaseResult {
         val spec = baseSpec(target, cases.joinToString(":"))
-        var result: GuestResult? = null
+        var result: UpstreamGuest.Result? = null
         var fixtureError: String? = null
         try {
             createFixture(target).use { fixture ->
                 fixture.configure(spec)
-                result = runGuest(spec, directory, deadline, fixture.input)
+                result = guest.run(spec, directory, deadline, fixture.input)
                 fixture.verify(cases, deadline)
             }
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Exception) {
             fixtureError = error.stackTraceToString()
         }
-        val markers = result?.let { completedPattern.findAll(it.text).toList() }.orEmpty()
         return CaseResult(
             result?.rc ?: 1,
-            markers.map { it.groupValues[2] }.toSet(),
-            markers.filter { it.groupValues[1] == "FAILED" }.map { it.groupValues[2] }.toSet(),
+            result?.completed?.toSet().orEmpty(),
+            result?.failed?.toSet().orEmpty(),
             result?.error,
             fixtureError,
         )
     }
 
-    private fun parseCases(text: String): List<String> {
-        var suite = ""
-        return buildList {
-            for (raw in text.lines()) {
-                val line = raw.substringBefore('#').trimEnd()
-                if (line.isBlank()) continue
-                if (!line.startsWith(' ') && line.endsWith('.')) {
-                    suite = line.dropLast(1)
-                } else if (line.startsWith("  ") && suite.isNotEmpty()) {
-                    val name = line.trim()
-                    if (!suite.split('/').any { it.startsWith("DISABLED_") } &&
-                        !name.split('/').any { it.startsWith("DISABLED_") }
-                    ) {
-                        add("$suite.$name")
-                    }
-                }
-            }
-        }
-    }
-
-    private val completedPattern =
-        Regex("(?m)^\\[\\s*(OK|FAILED|SKIPPED)\\s*] ([^ ,]+)(?:, where .*)? \\(\\d+ ms\\)$")
-
     private fun baseSpec(target: String, filter: String? = null): JSONObject {
-        val spec = JSONObject(File(context.filesDir, "upstream-fixture-config.json").readText())
+        val spec = JSONObject(File(context.filesDir, "upstream-inputs/$target.json").readText())
         if (!spec.has("annotations")) spec.put("annotations", JSONObject())
         val args = JSONArray().put("/bin/$target")
         filter?.let { args.put("--gtest_filter=$it") }
@@ -273,100 +221,6 @@ class UpstreamHostFixtureTest {
             runCatching { fixture.close() }.onFailure(error::addSuppressed)
             throw error
         }
-    }
-
-    private data class GuestResult(val rc: Int, val text: String, val error: String? = null)
-
-    private fun runGuest(
-        spec: JSONObject,
-        directory: File,
-        deadline: Long,
-        input: ParcelFileDescriptor? = null,
-    ): GuestResult {
-        directory.mkdirs()
-        File(directory, "config.json").writeText(spec.toString(2))
-        val output = GuestOutput(directory)
-        var container: IContainer? = null
-        var result = 1
-        var failure: String? = null
-        try {
-            container =
-                supervisor.createContainer(
-                    ContainerParams("fixture-${UUID.randomUUID()}", spec.toString()),
-                )
-            val stdin = input?.dup()
-                ?: ParcelFileDescriptor.open(File("/dev/null"), ParcelFileDescriptor.MODE_READ_ONLY)
-            stdin.use { container.start(arrayOf(it, output.stdout[1], output.stderr[1])) }
-            output.closeWriters()
-            result = awaitGuestExit(container, deadline)
-        } catch (error: Exception) {
-            failure = error.stackTraceToString()
-        } finally {
-            container?.let {
-                if (result == 124 || failure != null) runCatching { it.signal(9, true) }
-                runCatching { it.delete() }.onFailure { error ->
-                    failure =
-                        error.stackTraceToString()
-                }
-            }
-            runCatching { output.close() }.onFailure { failure = it.stackTraceToString() }
-        }
-        return GuestResult(if (failure == null) result else 1, output.text, failure)
-    }
-
-    private class GuestOutput(private val directory: File) : AutoCloseable {
-        val stdout = ParcelFileDescriptor.createPipe()
-        val stderr = ParcelFileDescriptor.createPipe()
-        private val outText = StringBuffer()
-        private val errText = StringBuffer()
-        private val closing = AtomicBoolean(false)
-        private val readerError = AtomicReference<IOException?>()
-        val text get() = outText.toString() + errText
-        private val readers = listOf(
-            stdout[0] to outText,
-            stderr[0] to errText,
-        ).map { (fd, buffer) ->
-            thread(isDaemon = true) {
-                try {
-                    ParcelFileDescriptor.AutoCloseInputStream(
-                        fd,
-                    ).bufferedReader().useLines { lines ->
-                        lines.forEach { buffer.append(it).append('\n') }
-                    }
-                } catch (error: IOException) {
-                    if (!closing.get()) readerError.set(error)
-                }
-            }
-        }
-
-        fun closeWriters() {
-            stdout[1].close()
-            stderr[1].close()
-        }
-
-        override fun close() {
-            closeWriters()
-            readers.forEach { it.join(1000) }
-            val drained = readers.none { it.isAlive }
-            closing.set(true)
-            stdout[0].close()
-            stderr[0].close()
-            readers.forEach { it.join(1000) }
-            File(directory, "stdout.log").writeText(outText.toString())
-            File(directory, "stderr.log").writeText(errText.toString())
-            check(readers.none { it.isAlive }) { "guest output readers did not stop" }
-            readerError.get()?.let { throw it }
-            check(drained) { "guest output readers did not reach EOF" }
-        }
-    }
-
-    private fun awaitGuestExit(container: IContainer, deadline: Long): Int {
-        while (System.nanoTime() < deadline) {
-            val state = container.state()
-            if (state.state == ContainerInfo.STATE_STOPPED) return state.exitCode
-            Thread.sleep(20)
-        }
-        return 124
     }
 
     private abstract class HostFixture(protected val root: File) : AutoCloseable {

@@ -63,6 +63,8 @@ def digest(path):
 
 
 class Runner:
+    TERMINATE_GRACE_SECONDS = 6
+
     @staticmethod
     def gtest_result(rc, text):
         started = STARTED.findall(text)
@@ -173,7 +175,7 @@ class Runner:
                   'cpus': cpus, 'cpu_online': online, 'page_size': 4096,
                   'source': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=self.repo).decode().strip(),
                   'source_diff': hashlib.sha256(subprocess.check_output(['git', 'diff', '--submodule=diff'], cwd=self.repo)).hexdigest()}
-        if EXTERNAL.intersection(self.targets):
+        if (EXTERNAL | ISOLATED).intersection(self.targets):
             record['test_apk'] = self.installed_hash('com.github.rosetta.app.test')
         (self.output / 'freeze.json').write_text(json.dumps(record, indent=2) + '\n')
         return record
@@ -200,6 +202,21 @@ class Runner:
             raise RuntimeError('staged guest ELF fingerprints differ from original inputs')
         (self.output / 'staged-elf.json').write_text(json.dumps(staged, indent=2) + '\n')
 
+    def execute_cli(self, command, stdout, stderr, timeout):
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+                              env={**os.environ, 'ANDROID_SERIAL': self.device}) as process:
+            try:
+                return process.wait(timeout=timeout)
+            finally:
+                if process.poll() is None:
+                    # Preserve the timeout; SIGTERM only gives the CLI its own reverse/stdio cleanup.
+                    process.terminate()
+                    try:
+                        process.wait(timeout=self.TERMINATE_GRACE_SECONDS)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+
     def run_cli(self, target, label, arguments, deadline):
         directory = self.output / 'logs' / target / label
         directory.mkdir(parents=True, exist_ok=True)
@@ -208,7 +225,6 @@ class Runner:
         bundle.mkdir()
         config = bundle / 'config.json'
         config.write_text(json.dumps(self.base_spec(target, arguments), indent=2) + '\n')
-        remote_bundle = self.remote + '/bundles/' + identifier
         rc, error = 1, None
         log = directory / 'output.log'
         command = None
@@ -216,14 +232,11 @@ class Runner:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired('target deadline', 0)
-            self.shell('mkdir', '-p', remote_bundle, timeout=remaining)
-            self.adb('push', str(config), remote_bundle + '/config.json', timeout=max(0.001, deadline - time.monotonic()))
-            command = ['adb', '-s', self.device, 'shell', shlex.join([
-                'timeout', str(max(1, int(deadline - time.monotonic()))), '/data/local/tmp/runsc',
-                '-platform', 'rosetta', '-network', 'none', 'run', '--bundle', remote_bundle, identifier])]
+            command = [str(self.repo / 'tests/build/runsc'), '-platform', 'rosetta',
+                       '-network', 'none', 'run', '--bundle', str(bundle), identifier]
             with log.open('wb') as stream, (directory / 'stderr.log').open('wb') as errors:
-                rc = subprocess.run(command, stdout=stream, stderr=errors,
-                                    timeout=max(0.001, deadline - time.monotonic())).returncode
+                rc = self.execute_cli(command, stream, errors,
+                                      max(0.001, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
             rc, error = 124, 'whole-target deadline exceeded'
         except (OSError, subprocess.CalledProcessError) as failure:
@@ -233,16 +246,11 @@ class Runner:
                 with (directory / 'cleanup.log').open('wb') as stream:
                     for operation in (['kill', '--all', identifier, '9'], ['delete', identifier]):
                         try:
-                            stream.write(self.shell('timeout', '15', '/data/local/tmp/runsc',
-                                                    '-platform', 'rosetta', *operation, timeout=20, check=False))
+                            self.execute_cli([str(self.repo / 'tests/build/runsc'),
+                                              '-platform', 'rosetta', *operation],
+                                             stream, subprocess.STDOUT, 20)
                         except subprocess.TimeoutExpired as failure:
                             stream.write(str(failure).encode())
-            # 本地 output/bundles 保留同一份 config.json;设备上的副本不删会逐轮
-            # 累积,存储将满时系统会回收应用缓存目录(包括外部夹具)。
-            try:
-                self.shell('rm', '-rf', remote_bundle, timeout=20, check=False)
-            except subprocess.TimeoutExpired:
-                pass
         text = log.read_text(errors='replace') if log.exists() else ''
         result = {'label': label, 'rc': rc, 'error': error, 'command': command,
                   'config': str(config.relative_to(self.output)), 'config_sha256': digest(config),
@@ -287,9 +295,7 @@ class Runner:
                     'missing': [], 'unexpected': [], 'duplicates': [], 'runs': [result],
                     'empty_compiled_target': True,
                     'coverage_note': 'Original ELF explicitly links no GTest cases; original entry executed, not evidence of architecture capability.'})
-            if target in ISOLATED:
-                groups = [[case] for case in expected]
-            elif target == 'socket_stress_test':
+            if target == 'socket_stress_test':
                 # Fixed upstream TestIndicesForShard: index = block*8 + shard.
                 groups = [expected[index::8] for index in range(8)]
             else:
@@ -297,7 +303,7 @@ class Runner:
             def group(index, cases):
                 if time.monotonic() >= deadline:
                     return {'label': f'case-{index}', 'rc': 124, 'completed': [], 'failed': [], 'error': 'not started before deadline'}
-                if target in ISOLATED or target == 'socket_stress_test':
+                if target == 'socket_stress_test':
                     arguments = ['--gtest_filter=' + ':'.join(cases)]
                 else:
                     arguments = ['--gtest_filter=' + self.filter] if self.filter else []
@@ -337,13 +343,27 @@ class Runner:
 
     def fixtures(self, targets):
         # One instrumentation for the entire phase; AMS must not kill concurrent CLI guests.
-        config = self.output / 'fixture-config.json'
-        config.write_text(json.dumps(self.base_spec('host_pty_test'), indent=2) + '\n')
-        self.adb('push', str(config), self.remote + '/fixture-config.json')
-        self.shell('run-as', 'com.github.rosetta.app', 'cp', self.remote + '/fixture-config.json', 'files/upstream-fixture-config.json')
+        self.shell('run-as', 'com.github.rosetta.app', 'mkdir', '-p', 'files/upstream-inputs')
+        for target in targets:
+            config = self.output / ('fixture-' + target + '.json')
+            config.write_text(json.dumps(self.base_spec(target), indent=2) + '\n')
+            remote = self.remote + '/' + config.name
+            self.adb('push', str(config), remote)
+            self.shell('run-as', 'com.github.rosetta.app', 'cp', remote, 'files/upstream-inputs/' + target + '.json')
+            self.shell('rm', remote)
         self.shell('run-as', 'com.github.rosetta.app', 'rm', '-rf', 'files/upstream-fixtures')
-        arguments = ['am', 'instrument', '-w', '-r', '-e', 'class', 'com.github.rosetta.app.UpstreamHostFixtureTest',
-                     '-e', 'targets', ','.join(targets)]
+        classes = []
+        external = [target for target in targets if target in EXTERNAL]
+        isolated = [target for target in targets if target in ISOLATED]
+        if external:
+            classes.append('com.github.rosetta.app.UpstreamHostFixtureTest#externalFixtures')
+        if isolated:
+            classes.append('com.github.rosetta.app.UpstreamKernelIsolationTest#isolatedTargets')
+        arguments = ['am', 'instrument', '-w', '-r', '-e', 'class', ','.join(classes), '-e', 'jobs', str(self.jobs)]
+        if external:
+            arguments += ['-e', 'targets', ','.join(external)]
+        if isolated:
+            arguments += ['-e', 'isolatedTargets', ','.join(isolated)]
         if self.filter:
             arguments += ['-e', 'gtestFilter', self.filter]
         arguments += ['com.github.rosetta.app.test/androidx.test.runner.AndroidJUnitRunner']
@@ -371,6 +391,13 @@ class Runner:
                 report = json.loads(path.read_text())
                 if not report['expected'] or set(report['expected']) != set(report['completed']):
                     report['rc'] = report['rc'] or 1
+                if target in ISOLATED:
+                    identities = [run.get('container_id') for run in report.get('runs', [])]
+                    independent = len(identities) == len(report['expected']) and None not in identities and len(set(identities)) == len(identities)
+                    bounded = report.get('jobs') == self.jobs and 0 < report.get('peak_active_kernels', 0) <= self.jobs
+                    if not independent or not bounded:
+                        report['rc'] = report['rc'] or 1
+                        report.setdefault('errors', []).append('independent Kernel or Jobs limit evidence missing')
             else:
                 report = {'target': target, 'rc': 1, 'error': failure or 'missing instrumentation target result', 'expected': [], 'completed': []}
             with (self.output / 'logs' / (target + '.log')).open('w') as aggregate:
@@ -382,7 +409,7 @@ class Runner:
     def run(self):
         frozen = self.freeze()
         self.stage()
-        external = [target for target in self.targets if target in EXTERNAL] if self.kind == 'upstream' else []
+        external = [target for target in self.targets if target in (EXTERNAL | ISOLATED)] if self.kind == 'upstream' else []
         reports = self.fixtures(external) if external else []
         if external:
             # Instrumentation stops the target package on exit. Some ROMs then
@@ -397,7 +424,7 @@ class Runner:
         for target in self.targets:
             if target in external:
                 continue
-            if target in ISOLATED or target == 'socket_stress_test':
+            if target == 'socket_stress_test':
                 flush()
                 reports.append(self.run_target(target))
             else:
@@ -405,7 +432,7 @@ class Runner:
         flush()
         if self.installed_hash('com.github.rosetta.app') != frozen['apk']:
             raise RuntimeError('installed APK changed during validation')
-        if EXTERNAL.intersection(self.targets) and self.installed_hash('com.github.rosetta.app.test') != frozen['test_apk']:
+        if (EXTERNAL | ISOLATED).intersection(self.targets) and self.installed_hash('com.github.rosetta.app.test') != frozen['test_apk']:
             raise RuntimeError('installed test APK changed during validation')
         for target in self.targets:
             if digest(self.binaries / target) != frozen['elf'][target]:

@@ -11,13 +11,15 @@ adb -s <设备> uninstall com.github.rosetta.app
 adb -s <设备> install app/build/outputs/apk/debug/app-debug.apk
 adb -s <设备> install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb -s <设备> shell cmd package compile -m speed -f com.github.rosetta.app
-(cd core && GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -o ../tests/build/runsc ./cmd/runsc)
+(cd core && go build -o ../tests/build/runsc ./cmd/runsc)
 tests/upstream/fetch_build.sh
 RUNSC_DEVICE=<设备> JOBS=2 TEST_TIMEOUT=600 tests/upstream/runner.sh
 tests/upstream/compare.py <结果目录>/summary.json
 ```
 
 `compare.py` 按 `reference/pass-sets.json` 中的历史通过集合(原 231 项、冻结 240 项、250 项；另对照上一冻结 252 项完整结果)逐项检查回退和未运行的目标,并检查至少 229 项通过;不满足时以非零退出。设备 `/data` 剩余空间低于约 500 MB 时,系统会回收应用缓存目录,跑之前先用 `adb shell df -h /data` 确认。
+
+runsc 是 Mac 本机程序，通过指定 serial 的 adb content/反向 gRPC 隧道接入 Android。runner 在本机保留 OCI bundle；测试 ELF、rootfs 和宿主 bind 源仍交付到设备。不推送或运行设备版 runsc。接口与启动逻辑见[CLI 接入](../../docs/ipc/runsc-grpc.md)。
 
 真机依照授权使用应用自身 UID 清数据，再 `adb install -r` 覆盖安装，不卸载；同样从空数据开始。运行容器或 baseline 时禁止安装。
 
@@ -29,7 +31,7 @@ tests/upstream/compare.py <结果目录>/summary.json
 flowchart LR
     Input["原 ELF / libs / aux<br/>App 私有测试 rootfs"] --> Fixture["一次 instrumentation<br/>PTY / UDS / connector / FIFO"]
     Fixture --> Reclaim["回收夹具与容器"]
-    Reclaim --> CLI["runsc gRPC / Binder<br/>其他目标 Jobs2"]
+    Reclaim --> CLI["Mac runsc / Provider / AIDL<br/>其他目标 Jobs2"]
     CLI --> Results["freeze.json / summary.json<br/>逐子项输出与原 OCI 输入"]
 ```
 
@@ -53,3 +55,5 @@ TEST_KIND=probe TEST_BIN_DIR="$PWD/tests/build/probes/arm64/bin" \
   TARGETS='exclusive_linear_test exclusive_branch_test x18_guest_test x18_memory_guest_test ld2_post_guest_test cache_maintenance_guest_test literal_guest_test' \
   RUNSC_DEVICE=<设备> tests/upstream/runner.sh
 ```
+
+隔离目标通过测试 APK 的公开 AIDL 执行器运行，每子项独立 Kernel、最多 Jobs2，600秒包含创建和收尾；普通目标继续走 Mac CLI。CLI 超时先 SIGTERM 有界收尾，再必要时强杀，结果仍记超时。详见[隔离测试执行边界](../../docs/development/isolated-tests.md)。
