@@ -14,7 +14,7 @@ import (
 
 	"github.com/LukeXeon/rosetta/core/assets"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/systemruntime"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/x64loader"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -48,7 +48,7 @@ func TestRuntimeResourceMounts(t *testing.T) {
 						t.Fatal(err)
 					}
 					target := &vfs.PathOperation{Root: root, Start: root,
-						Path: fspath.Parse(systemruntime.BasePath + "/" + name)}
+						Path: fspath.Parse(x64loader.BasePath + "/" + name)}
 					file, err := fs.OpenAt(ctx, runtime.SetupCreds, target, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 					if err != nil {
 						t.Fatal(err)
@@ -60,7 +60,7 @@ func TestRuntimeResourceMounts(t *testing.T) {
 						t.Fatalf("resource tree differs at %s: n=%d err=%v", name, n, err)
 					}
 				}
-				for _, name := range []string{systemruntime.Box64Path, systemruntime.LibrariesPath + "/libc.so.6", systemruntime.LibrariesPath + "/ld-linux-aarch64.so.1"} {
+				for _, name := range []string{x64loader.Box64Path, x64loader.LibrariesPath + "/libc.so.6", x64loader.LibrariesPath + "/ld-linux-aarch64.so.1"} {
 					target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(name), FollowFinalSymlink: true}
 					file, err := fs.OpenAt(ctx, runtime.SetupCreds, target, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 					if err != nil {
@@ -91,10 +91,10 @@ func TestRuntimeResourceMounts(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if _, err := os.Stat(hostRoot + systemruntime.CachePath); !os.IsNotExist(err) {
+				if _, err := os.Stat(hostRoot + x64loader.CachePath); !os.IsNotExist(err) {
 					t.Fatalf("runtime prepared cache path: %v", err)
 				}
-				err = fs.MkdirAllAt(ctx, systemruntime.CachePath, root, runtime.SetupCreds,
+				err = fs.MkdirAllAt(ctx, x64loader.CachePath, root, runtime.SetupCreds,
 					&vfs.MkdirOptions{Mode: 0o755}, true)
 				if readonly {
 					if !errors.Is(err, linuxerr.EROFS) {
@@ -105,7 +105,7 @@ func TestRuntimeResourceMounts(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				cache := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(systemruntime.CachePath + "/probe")}
+				cache := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(x64loader.CachePath + "/probe")}
 				file, err := fs.OpenAt(ctx, runtime.SetupCreds, cache, &vfs.OpenOptions{Flags: linux.O_WRONLY | linux.O_CREAT | linux.O_EXCL, Mode: 0o600})
 				if err != nil {
 					t.Fatal(err)
@@ -116,7 +116,7 @@ func TestRuntimeResourceMounts(t *testing.T) {
 				if err != nil || n != int64(len(content)) {
 					t.Fatalf("cache write: n=%d err=%v", n, err)
 				}
-				hostCache = hostRoot + systemruntime.CachePath + "/probe"
+				hostCache = hostRoot + x64loader.CachePath + "/probe"
 			}, specs.Mount{Type: "sysfs", Destination: "/sys", Options: []string{"ro"}})
 			if !readonly {
 				content, err := os.ReadFile(hostCache)
@@ -142,7 +142,7 @@ func TestBox64InterpreterAndLoadSegments(t *testing.T) {
 		t.Fatalf("unexpected asset architecture: %v", file.Machine)
 	}
 	paths, err := file.DynString(elf.DT_RPATH)
-	if err != nil || len(paths) != 1 || paths[0] != systemruntime.LibrariesPath {
+	if err != nil || len(paths) != 1 || paths[0] != x64loader.LibrariesPath {
 		t.Fatalf("native runtime path: %q err=%v", paths, err)
 	}
 	paths, err = file.DynString(elf.DT_RUNPATH)
@@ -167,7 +167,7 @@ func TestBox64InterpreterAndLoadSegments(t *testing.T) {
 		switch program.Type {
 		case elf.PT_INTERP:
 			value, err := io.ReadAll(program.Open())
-			if err != nil || strings.TrimRight(string(value), "\x00") != systemruntime.LibrariesPath+"/ld-linux-aarch64.so.1" {
+			if err != nil || strings.TrimRight(string(value), "\x00") != x64loader.LibrariesPath+"/ld-linux-aarch64.so.1" {
 				t.Fatalf("interpreter: %q err=%v", value, err)
 			}
 		case elf.PT_LOAD:
@@ -189,7 +189,7 @@ func TestBox64SystemRulePreservesGuestLibrarySearchEnvironment(t *testing.T) {
 	copy(header, []byte{0x7f, 'E', 'L', 'F', 2, 1, 1})
 	header[16], header[18] = 2, 0x3e
 	match, err := registry.Match(nil, header, "/bin/guest", []string{"guest"}, nil)
-	if err != nil || match == nil || match.Interpreter != systemruntime.Box64Path {
+	if err != nil || match == nil || match.Interpreter != x64loader.Box64Path {
 		t.Fatalf("x64 format: %+v, %v", match, err)
 	}
 	for _, addition := range match.EnvAdd {

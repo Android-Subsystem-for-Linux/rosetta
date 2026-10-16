@@ -1,7 +1,7 @@
 //go:build (linux || android) && arm64
 
-// Package systemruntime provides assets-backed runtime resources to guest tmpfs.
-package systemruntime
+// Package x64loader provides assets-backed runtime resources to guest tmpfs.
+package x64loader
 
 import (
 	"fmt"
@@ -32,7 +32,7 @@ func (l *Loader) Open(name string) (io.ReadSeekCloser, error) {
 func (l *Loader) ReadDir(dir string) ([]string, error) {
 	sums, err := l.resources.ReadFile("x64loader/SHA256SUMS")
 	if err != nil {
-		return nil, fmt.Errorf("systemruntime: manifest: %w", err)
+		return nil, fmt.Errorf("x64loader: manifest: %w", err)
 	}
 	prefix := dir + "/"
 	var names []string

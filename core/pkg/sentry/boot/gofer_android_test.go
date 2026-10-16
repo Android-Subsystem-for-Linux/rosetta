@@ -23,7 +23,7 @@ import (
 
 	"github.com/LukeXeon/rosetta/core/pkg/filebackend"
 	"github.com/LukeXeon/rosetta/core/pkg/roles/gofer"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/systemruntime"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/x64loader"
 )
 
 // TestStageGoferThroughAttachMounts 验证新 gofer 的 attachMounts 全链:
@@ -301,7 +301,7 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 		}
 	}
 	box64 := &vfs.PathOperation{Root: rootDentry, Start: rootDentry,
-		Path: fspath.Parse(systemruntime.Box64Path)}
+		Path: fspath.Parse(x64loader.Box64Path)}
 	if stat, err := runtime.Kernel.VFS().StatAt(kctx, runtime.SetupCreds, box64,
 		&vfs.StatOptions{Mask: linux.STATX_TYPE | linux.STATX_SIZE}); err != nil || stat.Size == 0 {
 		t.Fatalf("内嵌 Box64 未在 guest 可见: %+v, %v", stat, err)
@@ -309,11 +309,11 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 	if _, err := os.Stat(root + "/renamed"); !os.IsNotExist(err) {
 		t.Fatalf("unlink did not reach original host inode: %v", err)
 	}
-	if info, err := os.Stat(root + systemruntime.Box64Path); err == nil {
+	if info, err := os.Stat(root + x64loader.Box64Path); err == nil {
 		if !info.IsDir() {
 			t.Fatal("resource bytes reached the host root")
 		}
-		entries, err := os.ReadDir(root + systemruntime.Box64Path)
+		entries, err := os.ReadDir(root + x64loader.Box64Path)
 		if err != nil || len(entries) != 0 {
 			t.Fatalf("host mountpoint is not empty: %v %v", entries, err)
 		}
