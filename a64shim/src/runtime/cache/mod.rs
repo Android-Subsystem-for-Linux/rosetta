@@ -1,5 +1,5 @@
 //! 不可变的多块缓存包与执行进程的后台缓存线程。执行线程从不等待
-//! 文件 I/O、解码或预备索引的写者;拿不到即按 miss 本地编译。
+//! 存储 I/O、SQLite 事务、解码或预备索引的写者;拿不到即按 miss 本地编译。
 #![forbid(unsafe_code)]
 
 use super::sys;
@@ -299,19 +299,14 @@ impl CacheRuntime {
     pub fn probe_persisted(data_dir: &std::path::Path, group: &str) -> usize {
         let mut storage = sys::CacheStorage::new(data_dir.to_owned(), MAX_BYTES);
         let mut count = 0;
-        storage.load_group(
-            group,
-            &AtomicBool::new(false),
-            |_| false,
-            |_, bytes| {
-                if Bundle::decode(bytes).is_ok() {
-                    count += 1;
-                    true
-                } else {
-                    false
-                }
-            },
-        );
+        storage.probe_load_group(group, |_, bytes| {
+            if Bundle::decode(bytes).is_ok() {
+                count += 1;
+                true
+            } else {
+                false
+            }
+        });
         count
     }
 
@@ -428,6 +423,7 @@ impl CacheRuntime {
         stop: &AtomicBool,
         records: BTreeMap<String, Vec<Record>>,
     ) {
+        let mut packages = Vec::new();
         for (group, records) in records {
             let mut chunks = vec![records];
             while let Some(records) = chunks.pop() {
@@ -447,14 +443,20 @@ impl CacheRuntime {
                     }
                     continue;
                 }
-                match storage.store_batch(&group, &bytes) {
-                    Ok(key) => state
-                        .lock()
-                        .expect("prepared cache")
-                        .mark_loaded(group.clone(), key),
-                    Err(error) => log::debug!("cache publication skipped: {error}"),
+                packages.push((group.clone(), bytes));
+            }
+        }
+        if packages.is_empty() || stop.load(Ordering::Acquire) {
+            return;
+        }
+        match storage.store_batch(&packages) {
+            Ok(keys) => {
+                let mut state = state.lock().expect("prepared cache");
+                for ((group, _), key) in packages.into_iter().zip(keys) {
+                    state.mark_loaded(group, key);
                 }
             }
+            Err(error) => log::debug!("cache publication skipped: {error}"),
         }
     }
     fn run(
@@ -534,10 +536,6 @@ impl CacheRuntime {
             }
             Self::load(&mut storage, &state, &stop, groups);
             Self::store_records(&mut storage, &state, &stop, records);
-            storage.finish_batch();
-            if !stop.load(Ordering::Acquire) {
-                storage.maintain(|bytes| Bundle::decode(bytes).is_ok());
-            }
         }
     }
     pub fn stop(&self) {

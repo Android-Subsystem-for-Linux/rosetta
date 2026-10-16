@@ -1,178 +1,423 @@
-//! 普通文件缓存的原子发布与有界读取。只在 a64-cache 后台使用。
+//! App 共享的 SQLite BLOB 缓存。连接、事务和 I/O 只属于 a64-cache 后台。
 #![forbid(unsafe_code)]
 
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{
-    collections::HashSet,
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant, SystemTime},
 };
 
-struct Package {
-    path: PathBuf,
-    key: String,
-    bytes: u64,
-    modified: SystemTime,
-    live: bool,
-}
-
 pub(crate) struct CacheStorage {
-    root: PathBuf,
+    path: PathBuf,
+    wal: PathBuf,
+    connection: Option<Connection>,
+    retry_open: Option<Instant>,
     maximum_package: usize,
-    temporary: u64,
-    directories: HashSet<PathBuf>,
-    last_maintenance: Option<Instant>,
-    dirty: bool,
+    maximum_bytes: u64,
+    maximum_packages: usize,
+    wal_limit: u64,
 }
 
 impl CacheStorage {
     const DISK_BYTES: u64 = 256 << 20;
     const DISK_PACKAGES: usize = 16384;
-    const TEMPORARY_AGE: Duration = Duration::from_secs(60);
-    const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(1);
+    const PAGE_BYTES: u64 = 4096;
+    const DATABASE_BYTES: u64 = 320 << 20;
+    const WAL_BYTES: u64 = 16 << 20;
+    const BATCH_BYTES: usize = 4 << 20;
+    const PAGE_PACKAGES: usize = 32;
+    const BUSY_TIMEOUT: Duration = Duration::from_millis(25);
 
     pub(crate) fn new(data_dir: PathBuf, maximum_package: usize) -> Self {
+        let path = data_dir.join("databases/cache.db");
+        let mut wal = path.as_os_str().to_owned();
+        wal.push("-wal");
         Self {
-            root: data_dir.join("code_cache/a64shim"),
+            path,
+            wal: wal.into(),
+            connection: None,
+            retry_open: None,
             maximum_package,
-            temporary: 0,
-            directories: HashSet::new(),
-            last_maintenance: None,
-            dirty: false,
+            maximum_bytes: Self::DISK_BYTES,
+            maximum_packages: Self::DISK_PACKAGES,
+            wal_limit: Self::WAL_BYTES,
         }
     }
 
-    fn group_path(&self, group: &str) -> PathBuf {
-        self.root.join(format!(
-            "{:032x}",
-            xxhash_rust::xxh3::xxh3_128(group.as_bytes())
-        ))
+    fn error(error: rusqlite::Error) -> io::Error {
+        let kind = match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+                io::ErrorKind::WouldBlock
+            }
+            Some(rusqlite::ErrorCode::DiskFull) => io::ErrorKind::StorageFull,
+            Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase) => {
+                io::ErrorKind::InvalidData
+            }
+            _ => io::ErrorKind::Other,
+        };
+        io::Error::new(kind, error)
     }
 
-    fn package_key(path: &Path) -> Option<&str> {
-        let key = path.file_name()?.to_str()?.strip_suffix(".cache")?;
-        (key.len() == 32
-            && key
-                .bytes()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()))
-        .then_some(key)
-    }
-
-    fn read_package(&self, path: &Path, key: &str) -> io::Result<(File, Vec<u8>)> {
-        let mut file = File::open(path)?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.len() > self.maximum_package as u64 {
+    fn open(path: &Path) -> io::Result<Connection> {
+        fs::create_dir_all(path.parent().expect("cache database directory"))?;
+        let mut connection = Connection::open(path).map_err(Self::error)?;
+        connection
+            .busy_timeout(Self::BUSY_TIMEOUT)
+            .map_err(Self::error)?;
+        connection
+            .execute_batch(
+                "PRAGMA page_size=4096; PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL; PRAGMA auto_vacuum=NONE;
+             PRAGMA cache_size=-2048; PRAGMA cache_spill=OFF;
+             PRAGMA secure_delete=OFF; PRAGMA wal_autocheckpoint=1024;
+             PRAGMA journal_size_limit=16777216;",
+            )
+            .map_err(Self::error)?;
+        let page_size: u32 = connection
+            .pragma_query_value(None, "page_size", |row| row.get(0))
+            .map_err(Self::error)?;
+        if u64::from(page_size) != Self::PAGE_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "invalid cache file size",
+                "invalid cache page size",
             ));
         }
-        let mut bytes = Vec::with_capacity(metadata.len() as usize);
-        Read::by_ref(&mut file)
-            .take(self.maximum_package as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() != metadata.len() as usize
-            || bytes.len() > self.maximum_package
-            || format!("{:032x}", xxhash_rust::xxh3::xxh3_128(&bytes)) != key
-        {
+        connection
+            .pragma_update(
+                None,
+                "max_page_count",
+                (Self::DATABASE_BYTES / Self::PAGE_BYTES) as i64,
+            )
+            .map_err(Self::error)?;
+        let maximum_pages: u32 = connection
+            .pragma_query_value(None, "max_page_count", |row| row.get(0))
+            .map_err(Self::error)?;
+        if u64::from(maximum_pages) * Self::PAGE_BYTES != Self::DATABASE_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "invalid cache content",
+                "cache database exceeds page budget",
             ));
         }
-        Ok((file, bytes))
+        let version: u32 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(Self::error)?;
+        if version == 0 {
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(Self::error)?;
+            // Another opener may have initialized the schema while this one waited.
+            let version: u32 = transaction
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .map_err(Self::error)?;
+            if version == 0 {
+                transaction
+                    .execute_batch(include_str!("cache.sql"))
+                    .map_err(Self::error)?;
+            } else if version != 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unknown cache schema",
+                ));
+            }
+            transaction.commit().map_err(Self::error)?;
+        } else if version != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unknown cache schema",
+            ));
+        }
+        Ok(connection)
+    }
+
+    fn connection(&mut self) -> io::Result<&mut Connection> {
+        if self.connection.is_none() {
+            if self.retry_open.is_some_and(|when| Instant::now() < when) {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "cache open backoff",
+                ));
+            }
+            match Self::open(&self.path) {
+                Ok(connection) => {
+                    self.connection = Some(connection);
+                    self.retry_open = None;
+                }
+                Err(error) => {
+                    self.retry_open = Some(Instant::now() + Duration::from_secs(1));
+                    return Err(error);
+                }
+            }
+        }
+        Ok(self.connection.as_mut().expect("cache connection"))
+    }
+
+    fn wal_bytes(path: &Path) -> io::Result<u64> {
+        match fs::metadata(path) {
+            Ok(metadata) => Ok(metadata.len()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn writer(&mut self) -> io::Result<Transaction<'_>> {
+        self.connection()?;
+        if Self::wal_bytes(&self.wal)? >= self.wal_limit {
+            let busy: u32 = self
+                .connection()?
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+                .map_err(Self::error)?;
+            if busy != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "cache checkpoint busy",
+                ));
+            }
+        }
+        let transaction = self
+            .connection
+            .as_mut()
+            .expect("cache connection")
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(Self::error)?;
+        // The SQLite writer lock serializes this check across all executors, including touches.
+        if Self::wal_bytes(&self.wal)? >= self.wal_limit {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "cache WAL budget reached",
+            ));
+        }
+        // With cache_spill=OFF each dirty page is appended at most once at commit. The
+        // WAL can exceed the admission threshold by one transaction, bounded by max_page_count.
+        Ok(transaction)
+    }
+
+    fn now() -> i64 {
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .min(i64::MAX as u128) as i64
+    }
+
+    fn key(bytes: &[u8]) -> String {
+        format!("{:032x}", xxhash_rust::xxh3::xxh3_128(bytes))
     }
 
     pub(crate) fn load_group(
         &mut self,
         group: &str,
         stop: &AtomicBool,
+        loaded: impl FnMut(&str) -> bool,
+        consume: impl FnMut(String, &[u8]) -> bool,
+    ) {
+        if let Err(error) = self.read_group(group, stop, loaded, consume, true) {
+            log::debug!("cache lookup skipped: {error}");
+        }
+    }
+
+    fn read_group(
+        &mut self,
+        group: &str,
+        stop: &AtomicBool,
         mut loaded: impl FnMut(&str) -> bool,
         mut consume: impl FnMut(String, &[u8]) -> bool,
-    ) {
-        let Ok(entries) = fs::read_dir(self.group_path(group)) else {
-            return;
-        };
-        for entry in entries.flatten() {
+        record_reads: bool,
+    ) -> io::Result<()> {
+        let group = Self::key(group.as_bytes());
+        let mut cursor = String::new();
+        loop {
             if stop.load(Ordering::Acquire) {
-                return;
+                return Ok(());
             }
-            let path = entry.path();
-            let Some(key) = Self::package_key(&path) else {
-                continue;
+            let keys = {
+                let mut query = self.connection()?.prepare_cached(
+                    "SELECT content_key FROM packages WHERE group_key=?1 AND content_key>?2 ORDER BY content_key LIMIT ?3",
+                ).map_err(Self::error)?;
+                query
+                    .query_map(params![group, cursor, Self::PAGE_PACKAGES as i64], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .map_err(Self::error)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(Self::error)?
             };
-            if loaded(key) {
-                continue;
+            if keys.is_empty() {
+                return Ok(());
             }
-            match self.read_package(&path, key) {
-                Ok((file, bytes)) if consume(key.to_owned(), &bytes) => {
-                    // Coalesce repeated imports; the execution path never touches mtime.
-                    if file
-                        .metadata()
-                        .and_then(|meta| meta.modified())
-                        .is_ok_and(|modified| {
-                            modified
-                                .elapsed()
-                                .is_ok_and(|age| age >= Duration::from_secs(1))
-                        })
+            cursor.clone_from(keys.last().expect("cache page"));
+            let mut touched = Vec::new();
+            let mut invalid = Vec::new();
+            for key in keys {
+                if stop.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                if loaded(&key) {
+                    continue;
+                }
+                let maximum = self.maximum_package as i64;
+                // Release the read statement before hashing, decoding or taking the prepared mutex.
+                let payload: Option<Option<Vec<u8>>> = self.connection()?.query_row(
+                    "SELECT CASE WHEN length(payload) BETWEEN 1 AND ?3 THEN payload END FROM packages WHERE group_key=?1 AND content_key=?2",
+                    params![group, key, maximum], |row| row.get(0),
+                ).optional().map_err(Self::error)?;
+                match payload {
+                    Some(Some(bytes))
+                        if Self::key(&bytes) == key && consume(key.clone(), &bytes) =>
                     {
-                        let _ = file.set_modified(SystemTime::now());
+                        touched.push(key);
                     }
+                    Some(_) => invalid.push(key),
+                    None => {}
                 }
-                Ok(_) => {
-                    let _ = fs::remove_file(&path);
-                }
-                Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-                    let _ = fs::remove_file(&path);
-                }
-                Err(_) => {}
+            }
+            if record_reads && (!touched.is_empty() || !invalid.is_empty()) {
+                // Bookkeeping failure cannot discard an already completed import.
+                let _ = self.record_reads(&group, touched, invalid);
             }
         }
     }
 
-    pub(crate) fn store_batch(&mut self, group: &str, bytes: &[u8]) -> io::Result<String> {
-        self.publish(group, bytes, |_| {})
+    #[cfg(any(test, feature = "probe"))]
+    pub(crate) fn probe_load_group(
+        &mut self,
+        group: &str,
+        consume: impl FnMut(String, &[u8]) -> bool,
+    ) {
+        // An observer must not initialize the schema or compete with the first publication.
+        let Ok(connection) = Connection::open_with_flags(
+            &self.path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) else {
+            return;
+        };
+        self.connection = Some(connection);
+        let _ = self.read_group(group, &AtomicBool::new(false), |_| false, consume, false);
+    }
+
+    fn record_reads(
+        &mut self,
+        group: &str,
+        touched: Vec<String>,
+        invalid: Vec<String>,
+    ) -> io::Result<()> {
+        let transaction = self.writer()?;
+        let now = Self::now();
+        for key in touched {
+            transaction.execute(
+                "UPDATE packages SET touched=?3 WHERE group_key=?1 AND content_key=?2 AND touched<=?4",
+                params![group, key, now, now.saturating_sub(1000)],
+            ).map_err(Self::error)?;
+        }
+        for key in invalid {
+            transaction
+                .execute(
+                    "DELETE FROM packages WHERE group_key=?1 AND content_key=?2",
+                    params![group, key],
+                )
+                .map_err(Self::error)?;
+        }
+        transaction.commit().map_err(Self::error)
+    }
+
+    pub(crate) fn store_batch(
+        &mut self,
+        packages: &[(String, Vec<u8>)],
+    ) -> io::Result<Vec<String>> {
+        self.publish(packages, |_| {})
     }
 
     fn publish(
         &mut self,
-        group: &str,
-        bytes: &[u8],
+        packages: &[(String, Vec<u8>)],
         mut observe: impl FnMut(&str),
-    ) -> io::Result<String> {
-        if bytes.len() > self.maximum_package {
+    ) -> io::Result<Vec<String>> {
+        if packages.len() > 64
+            || packages
+                .iter()
+                .any(|(_, bytes)| bytes.is_empty() || bytes.len() > self.maximum_package)
+            || packages.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() > Self::BATCH_BYTES
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "oversized cache package",
+                "oversized cache batch",
             ));
         }
-        self.dirty = true;
-        let directory = self.group_path(group);
-        fs::create_dir_all(&directory)?;
-        let key = format!("{:032x}", xxhash_rust::xxh3::xxh3_128(bytes));
-        let destination = directory.join(format!("{key}.cache"));
-        if destination.is_file() {
-            return Ok(key);
+        let maximum_bytes = self.maximum_bytes as i64;
+        let maximum_packages = self.maximum_packages as i64;
+        let transaction = self.writer()?;
+        observe("started");
+        let now = Self::now();
+        let mut keys = Vec::with_capacity(packages.len());
+        for (group, bytes) in packages {
+            if bytes.len() as i64 > maximum_bytes || maximum_packages == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "cache package exceeds quota",
+                ));
+            }
+            let group = Self::key(group.as_bytes());
+            let key = Self::key(bytes);
+            let exists: bool = transaction
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM packages WHERE group_key=?1 AND content_key=?2)",
+                    params![group, key],
+                    |row| row.get(0),
+                )
+                .map_err(Self::error)?;
+            if exists {
+                transaction.execute(
+                    "UPDATE packages SET touched=?3 WHERE group_key=?1 AND content_key=?2 AND touched<=?4",
+                    params![group, key, now, now.saturating_sub(1000)],
+                ).map_err(Self::error)?;
+            } else {
+                let (mut used, mut count): (i64, i64) = transaction
+                    .query_row("SELECT bytes, packages FROM usage WHERE id=1", [], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })
+                    .map_err(Self::error)?;
+                while used + bytes.len() as i64 > maximum_bytes || count >= maximum_packages {
+                    let victims = {
+                        let mut query = transaction
+                            .prepare_cached(
+                                "SELECT id, bytes FROM packages ORDER BY touched, id LIMIT 64",
+                            )
+                            .map_err(Self::error)?;
+                        query
+                            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))
+                            .map_err(Self::error)?
+                            .collect::<rusqlite::Result<Vec<_>>>()
+                            .map_err(Self::error)?
+                    };
+                    if victims.is_empty() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "invalid cache accounting",
+                        ));
+                    }
+                    for (id, size) in victims {
+                        transaction
+                            .execute("DELETE FROM packages WHERE id=?1", [id])
+                            .map_err(Self::error)?;
+                        used -= size;
+                        count -= 1;
+                        if used + bytes.len() as i64 <= maximum_bytes && count < maximum_packages {
+                            break;
+                        }
+                    }
+                }
+                transaction.execute(
+                    "INSERT INTO packages(group_key, content_key, payload, bytes, touched) VALUES(?1,?2,?3,?4,?5)",
+                    params![group, key, bytes, bytes.len() as i64, now],
+                ).map_err(Self::error)?;
+            }
+            keys.push(key);
         }
-        let (temporary, mut file) = self.create_temporary(&directory)?;
-        observe("created");
-        let result = (|| {
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            observe("written");
-            fs::rename(&temporary, &destination)?;
-            observe("published");
-            Ok(())
-        })();
-        drop(file);
-        if let Err(error) = result {
-            let _ = fs::remove_file(temporary);
-            return Err(error);
-        }
-        self.directories.insert(directory);
-        Ok(key)
+        observe("written");
+        transaction.commit().map_err(Self::error)?;
+        observe("committed");
+        Ok(keys)
     }
 
     #[cfg(feature = "probe")]
@@ -182,157 +427,40 @@ impl CacheStorage {
         bytes: &[u8],
         pause: Option<&str>,
     ) -> io::Result<()> {
-        if pause.is_some_and(|stage| !matches!(stage, "created" | "written" | "published")) {
+        use std::io::Write;
+        if pause.is_some_and(|stage| !matches!(stage, "started" | "written" | "committed")) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "unknown publication stage",
             ));
         }
-        self.publish(group, bytes, |stage| {
-            if pause == Some(stage) {
-                println!("PAUSED {stage}");
-                std::io::stdout().flush().expect("publication probe stdout");
-                loop {
-                    std::thread::park();
-                }
-            }
-        })?;
-        self.finish_batch();
-        Ok(())
-    }
-
-    fn create_temporary(&mut self, directory: &Path) -> io::Result<(PathBuf, File)> {
-        for _ in 0..100 {
-            let path = directory.join(format!(".tmp.{}.{}", std::process::id(), self.temporary));
-            self.temporary = self.temporary.wrapping_add(1);
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(file) => return Ok((path, file)),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "cache temporary names occupied",
-        ))
-    }
-
-    pub(crate) fn finish_batch(&mut self) {
-        for directory in self.directories.drain() {
-            if let Ok(file) = File::open(directory) {
-                let _ = file.sync_all();
-            }
-        }
-    }
-
-    pub(crate) fn maintain(&mut self, validate: impl FnMut(&[u8]) -> bool) {
-        if !self.dirty
-            || self
-                .last_maintenance
-                .is_some_and(|when| when.elapsed() < Self::MAINTENANCE_INTERVAL)
-        {
-            return;
-        }
-        self.last_maintenance = Some(Instant::now());
-        self.dirty = false;
-        self.prune(Self::DISK_BYTES, Self::DISK_PACKAGES, validate);
-    }
-
-    fn prune(
-        &self,
-        maximum_bytes: u64,
-        maximum_packages: usize,
-        mut validate: impl FnMut(&[u8]) -> bool,
-    ) {
-        let Ok(groups) = fs::read_dir(&self.root) else {
-            return;
-        };
-        let mut packages = Vec::new();
-        let mut directories = Vec::new();
-        for group in groups.flatten() {
-            if !group.file_type().is_ok_and(|kind| kind.is_dir()) {
-                continue;
-            }
-            let directory = group.path();
-            let Ok(entries) = fs::read_dir(&directory) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let Ok(metadata) = entry.metadata() else {
-                    continue;
-                };
-                if !metadata.is_file() {
-                    continue;
-                }
-                let path = entry.path();
-                let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                if entry.file_name().to_string_lossy().starts_with(".tmp.") {
-                    if modified
-                        .elapsed()
-                        .is_ok_and(|age| age >= Self::TEMPORARY_AGE)
-                    {
-                        let _ = fs::remove_file(path);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let result = self.publish(&[(group.to_owned(), bytes.to_vec())], |stage| {
+                if pause == Some(stage) {
+                    println!("PAUSED {stage}");
+                    std::io::stdout().flush().expect("publication probe stdout");
+                    loop {
+                        std::thread::park();
                     }
-                } else if let Some(key) = Self::package_key(&path) {
-                    packages.push(Package {
-                        key: key.to_owned(),
-                        path,
-                        bytes: metadata.len(),
-                        modified,
-                        live: true,
-                    });
                 }
-            }
-            directories.push(directory);
-        }
-        let mut bytes: u64 = packages.iter().map(|item| item.bytes).sum();
-        let mut count = packages.len();
-        if bytes > maximum_bytes || count > maximum_packages {
-            let target_bytes = maximum_bytes.saturating_mul(4) / 5;
-            let target_count = maximum_packages.saturating_mul(4) / 5;
-            // Cache cleanup is approximate across processes, just as file publication is.
-            for package in &mut packages {
-                if bytes <= target_bytes && count <= target_count {
-                    break;
+            });
+            match result {
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(4));
                 }
-                let valid = self
-                    .read_package(&package.path, &package.key)
-                    .is_ok_and(|(_, contents)| validate(&contents));
-                if !valid && Self::unlink(&package.path) {
-                    package.live = false;
-                    bytes = bytes.saturating_sub(package.bytes);
-                    count = count.saturating_sub(1);
-                }
-            }
-            packages.sort_by_key(|item| item.modified);
-            for package in packages {
-                if bytes <= target_bytes && count <= target_count {
-                    break;
-                }
-                if package.live && Self::unlink(&package.path) {
-                    bytes = bytes.saturating_sub(package.bytes);
-                    count = count.saturating_sub(1);
-                }
+                result => return result.map(|_| ()),
             }
         }
-        for directory in directories {
-            let _ = fs::remove_dir(directory);
-        }
-    }
-
-    fn unlink(path: &Path) -> bool {
-        fs::remove_file(path)
-            .map_or_else(|error| error.kind() == io::ErrorKind::NotFound, |()| true)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        os::unix::fs::MetadataExt,
-        sync::{Arc, Barrier, atomic::AtomicUsize},
-    };
+    use std::sync::{Arc, Barrier, atomic::AtomicUsize};
 
     struct Fixture {
         root: PathBuf,
@@ -341,9 +469,9 @@ mod tests {
         fn new() -> Self {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let root = std::env::temp_dir().join(format!(
-                "a64shim-storage-tests-{}-{}",
+                "a64shim-db-tests-{}-{}",
                 std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed),
+                NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             fs::create_dir_all(&root).unwrap();
             Self { root }
@@ -351,8 +479,43 @@ mod tests {
         fn storage(&self) -> CacheStorage {
             CacheStorage::new(self.root.clone(), 1 << 20)
         }
-        fn path(storage: &CacheStorage, group: &str, key: &str) -> PathBuf {
-            storage.group_path(group).join(format!("{key}.cache"))
+        fn put(storage: &mut CacheStorage, group: &str, bytes: &[u8]) -> String {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match storage.store_batch(&[(group.to_owned(), bytes.to_vec())]) {
+                    Ok(keys) => return keys[0].clone(),
+                    Err(error)
+                        if error.kind() == io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(4));
+                    }
+                    Err(error) => panic!("cache save: {error}"),
+                }
+            }
+        }
+        fn accounting(storage: &mut CacheStorage) -> (i64, i64) {
+            let transaction = storage
+                .connection()
+                .unwrap()
+                .unchecked_transaction()
+                .unwrap();
+            let db = &transaction;
+            let actual: (i64, i64) = db
+                .query_row(
+                    "SELECT coalesce(sum(length(payload)),0), count(*) FROM packages",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            let recorded = db
+                .query_row("SELECT bytes, packages FROM usage WHERE id=1", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .unwrap();
+            assert_eq!(actual, recorded);
+            transaction.commit().unwrap();
+            actual
         }
     }
     impl Drop for Fixture {
@@ -362,197 +525,286 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_publication_keeps_complete_packages_and_one_duplicate() {
+    fn concurrent_connections_share_atomic_quota_and_deduplicate() {
         let fixture = Fixture::new();
-        let ready = Arc::new(Barrier::new(8));
+        let barrier = Arc::new(Barrier::new(8));
         std::thread::scope(|scope| {
-            for index in 0..8 {
-                let root = fixture.root.clone();
-                let ready = Arc::clone(&ready);
+            for writer in 0..8 {
+                let mut storage = fixture.storage();
+                storage.maximum_bytes = 64 << 10;
+                storage.maximum_packages = 12;
+                let barrier = Arc::clone(&barrier);
                 scope.spawn(move || {
-                    let mut storage = CacheStorage::new(root, 1 << 20);
-                    ready.wait();
-                    for _ in 0..8 {
-                        storage
-                            .store_batch("group", b"same complete package")
-                            .unwrap();
+                    barrier.wait();
+                    for index in 0..32 {
+                        let mut bytes = vec![writer; 8192];
+                        bytes[0] = index;
+                        Fixture::put(&mut storage, "shared", &bytes);
+                        let (used, count) = Fixture::accounting(&mut storage);
+                        assert!(used <= 64 << 10 && count <= 12);
                     }
-                    storage.store_batch("group", &[index; 4096]).unwrap();
-                    storage.finish_batch();
                 });
             }
         });
         let mut storage = fixture.storage();
-        let mut seen = HashSet::new();
+        let key = Fixture::put(&mut storage, "duplicate", b"same bytes");
+        let before = Fixture::accounting(&mut storage);
+        assert_eq!(Fixture::put(&mut storage, "duplicate", b"same bytes"), key);
+        assert_eq!(Fixture::accounting(&mut storage), before);
+        assert_eq!(storage.path, fixture.root.join("databases/cache.db"));
+        assert!(!fixture.root.join("code_cache").exists());
+    }
+
+    #[test]
+    fn eviction_uses_index_and_retains_recently_imported_package() {
+        let fixture = Fixture::new();
+        let mut storage = fixture.storage();
+        storage.maximum_packages = 2;
+        let first = Fixture::put(&mut storage, "first", b"first");
+        Fixture::put(&mut storage, "second", b"second");
+        storage
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE packages SET touched=CASE WHEN content_key=?1 THEN 1 ELSE 2 END",
+                [&first],
+            )
+            .unwrap();
         storage.load_group(
-            "group",
+            "first",
             &AtomicBool::new(false),
             |_| false,
-            |key, bytes| {
-                assert!(bytes == b"same complete package" || bytes.len() == 4096);
-                seen.insert(key);
-                true
-            },
+            |_, bytes| bytes == b"first",
         );
-        assert_eq!(seen.len(), 9);
+        Fixture::put(&mut storage, "third", b"third");
+        let db = storage.connection().unwrap();
         assert_eq!(
-            fs::read_dir(storage.group_path("group")).unwrap().count(),
-            9
+            db.query_row(
+                "SELECT count(*) FROM packages WHERE group_key=?1",
+                [CacheStorage::key(b"second")],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
         );
-        assert_eq!(storage.root, fixture.root.join("code_cache/a64shim"));
-        assert_eq!(fs::read_dir(&storage.root).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn temporary_corrupt_and_oversized_files_never_reach_the_reader() {
-        let fixture = Fixture::new();
-        let mut storage = fixture.storage();
-        let good = storage.store_batch("group", b"good").unwrap();
-        let bad = storage.store_batch("group", b"was complete").unwrap();
-        fs::write(Fixture::path(&storage, "group", &bad), b"truncated").unwrap();
-        let large = storage
-            .group_path("group")
-            .join(format!("{}.cache", "0".repeat(32)));
-        File::create(&large)
-            .unwrap()
-            .set_len((1 << 20) + 1)
+        let plan: String = db
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT id, bytes FROM packages ORDER BY touched, id LIMIT 64",
+                [],
+                |r| r.get(3),
+            )
             .unwrap();
-        let temporary = storage.group_path("group").join(".tmp.interrupted");
-        fs::write(&temporary, b"partial").unwrap();
-        let mut seen = Vec::new();
-        storage.load_group(
-            "group",
-            &AtomicBool::new(false),
-            |_| false,
-            |key, bytes| {
-                assert_eq!(bytes, b"good");
-                seen.push(key);
-                true
-            },
-        );
-        assert_eq!(seen, [good]);
-        assert!(!Fixture::path(&storage, "group", &bad).exists());
-        assert!(!large.exists());
-        assert!(temporary.exists());
-    }
-
-    #[test]
-    fn opened_reader_survives_unlink_and_new_publication() {
-        let fixture = Fixture::new();
-        let mut storage = fixture.storage();
-        let key = storage.store_batch("group", b"immutable content").unwrap();
-        let path = Fixture::path(&storage, "group", &key);
-        let mut reader = File::open(&path).unwrap();
-        let original = reader.metadata().unwrap().ino();
-        fs::remove_file(&path).unwrap();
-        storage.store_batch("group", b"immutable content").unwrap();
-        assert_ne!(original, fs::metadata(&path).unwrap().ino());
-        let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes).unwrap();
-        assert_eq!(bytes, b"immutable content");
-    }
-
-    #[test]
-    fn quota_cleanup_prefers_invalid_packages_and_reclaims_stale_temporaries() {
-        let fixture = Fixture::new();
-        let mut storage = fixture.storage();
-        let old = storage.store_batch("group", b"old").unwrap();
-        let recent = storage.store_batch("group", b"recent").unwrap();
-        let invalid = storage.store_batch("group", b"invalid").unwrap();
-        let ancient = SystemTime::now() - Duration::from_secs(120);
-        File::open(Fixture::path(&storage, "group", &old))
-            .unwrap()
-            .set_modified(ancient)
-            .unwrap();
-        let temporary = storage.group_path("group").join(".tmp.crashed");
-        let fresh = storage.group_path("group").join(".tmp.active");
-        fs::write(&temporary, b"partial").unwrap();
-        fs::write(&fresh, b"partial").unwrap();
-        File::open(&temporary)
-            .unwrap()
-            .set_modified(ancient)
-            .unwrap();
-        storage.prune(15, 10, |bytes| bytes != b"invalid");
-        assert!(Fixture::path(&storage, "group", &old).exists());
-        assert!(Fixture::path(&storage, "group", &recent).exists());
-        assert!(!Fixture::path(&storage, "group", &invalid).exists());
-        assert!(!temporary.exists());
-        assert!(fresh.exists());
-        storage.prune(8, 10, |_| true);
-        assert!(!Fixture::path(&storage, "group", &old).exists());
-        assert!(Fixture::path(&storage, "group", &recent).exists());
-    }
-
-    #[test]
-    fn first_publication_maintains_short_lived_instances_then_rate_limits_scans() {
-        let fixture = Fixture::new();
-        let mut storage = fixture.storage();
-        storage.store_batch("group", b"first").unwrap();
-        let temporary = storage.group_path("group").join(".tmp.crashed");
-        let ancient = SystemTime::now() - Duration::from_secs(120);
-        fs::write(&temporary, b"partial").unwrap();
-        File::open(&temporary)
-            .unwrap()
-            .set_modified(ancient)
-            .unwrap();
-        storage.maintain(|_| true);
+        assert!(plan.contains("eviction"), "{plan}");
+        let plan: String = db.query_row("EXPLAIN QUERY PLAN SELECT content_key FROM packages WHERE group_key=?1 AND content_key>?2 ORDER BY content_key LIMIT 32", params!["group", ""], |r| r.get(3)).unwrap();
         assert!(
-            !temporary.exists(),
-            "first publication must trigger cleanup"
+            plan.contains("SEARCH") && !plan.contains("TEMP B-TREE"),
+            "{plan}"
         );
-
-        fs::write(&temporary, b"partial").unwrap();
-        File::open(&temporary)
-            .unwrap()
-            .set_modified(ancient)
-            .unwrap();
-        storage.store_batch("group", b"second").unwrap();
-        storage.maintain(|_| true);
-        assert!(
-            temporary.exists(),
-            "subsequent publications are rate limited"
-        );
-        storage.last_maintenance = Some(Instant::now() - CacheStorage::MAINTENANCE_INTERVAL);
-        storage.maintain(|_| true);
-        assert!(!temporary.exists());
+        assert_eq!(Fixture::accounting(&mut storage), (10, 2));
     }
 
     #[test]
-    fn platform_cache_removal_is_a_miss_and_publication_recreates_the_directory() {
+    fn paged_import_closes_read_transaction_before_consuming_owned_blob() {
         let fixture = Fixture::new();
         let mut storage = fixture.storage();
-        storage.store_batch("group", b"content").unwrap();
-        fs::remove_dir_all(&storage.root).unwrap();
-        storage.load_group(
-            "group",
-            &AtomicBool::new(false),
-            |_| false,
-            |_, _| panic!("cleared cache hit"),
-        );
-        storage.store_batch("group", b"content").unwrap();
-        let mut imported = false;
+        for index in 0..70 {
+            Fixture::put(&mut storage, "group", &[index; 64]);
+        }
+        let mut other = fixture.storage();
+        let mut imported = 0;
         storage.load_group(
             "group",
             &AtomicBool::new(false),
             |_| false,
             |_, bytes| {
-                imported = true;
-                bytes == b"content"
+                assert_eq!(bytes.len(), 64);
+                let busy: u32 = other
+                    .connection()
+                    .unwrap()
+                    .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(busy, 0, "import held a SQLite read transaction");
+                imported += 1;
+                true
             },
         );
-        assert!(imported);
-        // Repeat enough reads to reveal retained per-file descriptors.
-        let directory = storage.group_path("group");
-        for _ in 0..64 {
-            storage.load_group("group", &AtomicBool::new(false), |_| false, |_, _| true);
-        }
-        for fd in fs::read_dir("/proc/self/fd").unwrap().flatten() {
-            if let Ok(target) = fs::read_link(fd.path()) {
-                assert!(
-                    !target.starts_with(&directory),
-                    "cache retained a content FD"
-                );
+        assert_eq!(imported, 70);
+        storage.load_group(
+            "group",
+            &AtomicBool::new(false),
+            |_| true,
+            |_, _| panic!("loaded package read again"),
+        );
+    }
+
+    #[test]
+    fn invalid_content_and_oversized_blobs_are_removed_without_import() {
+        let fixture = Fixture::new();
+        let mut storage = fixture.storage();
+        let bad = Fixture::put(&mut storage, "group", b"was valid");
+        storage
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE packages SET payload=?2 WHERE content_key=?1",
+                params![bad, b"corrupted".as_slice()],
+            )
+            .unwrap();
+        Fixture::put(&mut storage, "group", &[0; 128]);
+        storage.maximum_package = 64;
+        storage.load_group(
+            "group",
+            &AtomicBool::new(false),
+            |_| false,
+            |_, _| panic!("invalid content imported"),
+        );
+        assert_eq!(Fixture::accounting(&mut storage), (0, 0));
+        Fixture::put(&mut storage, "group", b"bad bundle");
+        storage.load_group("group", &AtomicBool::new(false), |_| false, |_, _| false);
+        assert_eq!(Fixture::accounting(&mut storage), (0, 0));
+        assert_eq!(
+            storage
+                .store_batch(&[("group".into(), vec![0; 65])])
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn sqlite_full_rolls_back_payload_eviction_and_accounting_together() {
+        let fixture = Fixture::new();
+        let mut storage = fixture.storage();
+        Fixture::put(&mut storage, "group", b"keep me");
+        storage.maximum_packages = 1;
+        let db = storage.connection().unwrap();
+        let pages: u32 = db
+            .pragma_query_value(None, "page_count", |r| r.get(0))
+            .unwrap();
+        db.pragma_update(None, "max_page_count", pages).unwrap();
+        let error = storage
+            .store_batch(&[("group".into(), vec![0; 1 << 20])])
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(Fixture::accounting(&mut storage), (7, 1));
+        storage.load_group(
+            "group",
+            &AtomicBool::new(false),
+            |_| false,
+            |_, bytes| {
+                assert_eq!(bytes, b"keep me");
+                true
+            },
+        );
+    }
+
+    #[test]
+    fn pinned_reader_stops_wal_growth_then_writes_resume_after_checkpoint() {
+        let fixture = Fixture::new();
+        let mut storage = fixture.storage();
+        Fixture::put(&mut storage, "group", b"initial");
+        storage.wal_limit = 64 << 10;
+        let reader = CacheStorage::open(&storage.path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM packages;")
+            .unwrap();
+        let mut blocked = false;
+        for index in 0..16 {
+            match storage.store_batch(&[("group".into(), vec![index; 32 << 10])]) {
+                Ok(_) => {}
+                Err(error) => {
+                    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+                    blocked = true;
+                    break;
+                }
             }
         }
+        assert!(blocked);
+        let size = CacheStorage::wal_bytes(&storage.wal).unwrap();
+        let before = Fixture::accounting(&mut storage);
+        for _ in 0..8 {
+            assert_eq!(
+                storage
+                    .store_batch(&[("group".into(), vec![99; 32 << 10])])
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::WouldBlock
+            );
+            assert_eq!(CacheStorage::wal_bytes(&storage.wal).unwrap(), size);
+        }
+        assert_eq!(Fixture::accounting(&mut storage), before);
+        reader.execute_batch("COMMIT").unwrap();
+        Fixture::put(&mut storage, "group", b"resumed");
+        assert!(CacheStorage::wal_bytes(&storage.wal).unwrap() < size);
+    }
+
+    #[test]
+    fn deleted_pages_are_reused_without_vacuum_and_code_cache_clear_is_irrelevant() {
+        let fixture = Fixture::new();
+        let mut storage = fixture.storage();
+        for index in 0..64 {
+            Fixture::put(&mut storage, "group", &[index; 8192]);
+        }
+        let pages: u32 = storage
+            .connection()
+            .unwrap()
+            .pragma_query_value(None, "page_count", |r| r.get(0))
+            .unwrap();
+        let transaction = storage.writer().unwrap();
+        transaction.execute_batch("DELETE FROM packages;").unwrap();
+        transaction.commit().unwrap();
+        assert_eq!(Fixture::accounting(&mut storage), (0, 0));
+        for index in 0..64 {
+            Fixture::put(&mut storage, "group", &[index; 8192]);
+        }
+        assert_eq!(
+            storage
+                .connection()
+                .unwrap()
+                .pragma_query_value(None, "page_count", |r| r.get::<_, u32>(0))
+                .unwrap(),
+            pages
+        );
+        fs::create_dir_all(fixture.root.join("code_cache")).unwrap();
+        fs::remove_dir_all(fixture.root.join("code_cache")).unwrap();
+        drop(storage);
+        assert_eq!(Fixture::accounting(&mut fixture.storage()), (64 * 8192, 64));
+    }
+
+    #[test]
+    fn unavailable_or_unknown_database_is_a_miss_without_replacing_live_files() {
+        let fixture = Fixture::new();
+        fs::write(fixture.root.join("databases"), b"not a directory").unwrap();
+        let mut storage = fixture.storage();
+        storage.load_group(
+            "group",
+            &AtomicBool::new(false),
+            |_| false,
+            |_, _| panic!("unavailable cache hit"),
+        );
+        assert!(
+            storage
+                .store_batch(&[("group".into(), b"bytes".to_vec())])
+                .is_err()
+        );
+        fs::remove_file(fixture.root.join("databases")).unwrap();
+        let mut storage = fixture.storage();
+        storage
+            .connection()
+            .unwrap()
+            .pragma_update(None, "user_version", 99)
+            .unwrap();
+        assert_eq!(
+            CacheStorage::open(&storage.path).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            storage
+                .connection()
+                .unwrap()
+                .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+                .unwrap(),
+            99
+        );
     }
 }

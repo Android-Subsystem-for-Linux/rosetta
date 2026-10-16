@@ -28,7 +28,7 @@ flowchart TB
 | Go角色实现 | core/pkg/roles/{sentry,gofer}，对象仍为Sentry/Gofer |
 | Go宿主接缝 | core/pkg/hosted/{host,proxy,control}；仅宿主/地址空间代理，不识别组件槽 |
 | 静态资源 | core/assets 的 Resources/ResourceManager；Sentry Runtime 负责 guest 只读装载 |
-| DBT 持久缓存 | Rust runtime::cache 直接管理 App 共享普通文件；[缓存架构](../storage/cache/architecture.md) |
+| DBT 持久缓存 | Rust runtime::cache 在后台直接管理 App 共享 cache.db 的 BLOB 与预算；[缓存架构](../storage/cache/architecture.md) |
 | 映射关联同步 | core/pkg/hosted/files 与 Rust runtime::files；FilesUpdated 同步交付和回收，见[映射文件](../ipc/mapping-files.md) |
 | 原生导出 | core/bind/roles_android_arm64.go、gomobile/UniFFI重新生成 |
 | rootfs / 程序输入 | 调用方事先准备目录,通过 OCI 提供;Gofer 不安装软件,见[rootfs](../runtime/rootfs.md) |

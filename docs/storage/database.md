@@ -1,8 +1,8 @@
-# Supervisor 与文件系统数据库
+# 应用数据库的职责
 
 [文档目录](../README.md) · [文件系统架构](filesystem/architecture.md)
 
-**两个库各玩各的;Supervisor 用 Room / sqlite-framework 管 supervisor.db,文件系统目标由 FileBackend 属性存储用独立 Go 连接管 filesystem.db(directfs 在 Sentry,保留路径在 Gofer)。卸载重装、空库创建,无迁移或旧表适配。**
+**三个库分别管理进程、文件属性和翻译缓存：Supervisor 用 Room 管 supervisor.db，FileBackend 用 Go 管 filesystem.db，a64shim 用 Rust 管 cache.db。卸载重装、空库创建，无迁移或旧表适配。**
 
 文件系统表由同源 FileBackend 维护,职责与操作恢复见[统一架构](filesystem/architecture.md)和[恢复协议](filesystem/recovery.md)。管理表及 Worker 生命周期保持既有职责。
 
@@ -10,12 +10,14 @@
 flowchart TB
     K["Supervisor · Kotlin / Room<br/>AndroidSQLiteDriver / 系统 SQLite"] --> SDB[("supervisor.db / WAL")]
     F["FileBackend 属性存储<br/>本地 / Gofer 同源实现<br/>modernc SQLite"] --> FDB[("filesystem.db / WAL")]
+    R["a64shim 后台<br/>rusqlite / bundled SQLite"] --> CDB[("cache.db / WAL")]
+    CDB --> Cache["翻译 BLOB / 索引 / 共享用量"]
     SDB --> M["管理表<br/>containers / workers<br/>sentries / gofers / executors<br/>supervisor_state"]
     FDB --> Meta["文件表<br/>file_ownership / file_xattrs<br/>file_links"]
     FDB --> Recovery["操作记录<br/>file_operations<br/>file_operation_scopes"]
 ```
 
-supervisor.db 与 filesystem.db 都位于 `<app.dataDir>/databases/`;备份与设备迁移排除整个 database 域,避免重装导入旧启动记录。保留系统 SQLite 的 AndroidSQLiteDriver,不引入 bundled SQLite。Go 保留自己的引擎;两边不再打开同一个文件,不要求共享连接池。
+三个数据库均位于 `<app.dataDir>/databases/`；备份与设备迁移排除整个 database 域。Supervisor 保留系统 SQLite 的 AndroidSQLiteDriver，Go 保留 modernc 引擎，a64shim 使用自己的 bundled SQLite。各引擎只打开自己负责的文件，不共享连接池。
 
 | 表 | 所在库 | 正常业务写入者 |
 |---|---|---|
@@ -24,6 +26,7 @@ supervisor.db 与 filesystem.db 都位于 `<app.dataDir>/databases/`;备份与�
 | file_links | filesystem.db | FileBackend 名称操作维护；按原 inode 共享，不随容器删除 |
 | file_operations / file_operation_scopes | filesystem.db | FileBackend 操作恢复；完成后删除,Supervisor 不解释或清理 |
 | Room 内部元数据 | supervisor.db | Room |
+| packages / usage | cache.db | a64shim 的后台缓存线程 |
 
 这是业务所有权，不是同 UID 内核访问隔离；executor 即使未获 DB 业务接口，也不具备 isolated UID 的目录权限限制。威胁边界见[安全](../architecture/security.md)。
 
@@ -37,11 +40,11 @@ flowchart LR
 
 WorkerDao处理公共生命周期与出生参数快照；容器领域的DAO处理sentry/gofer/executor关系，同一短事务提交。角色Factory/Role不被强制注入Room/DAO；真实Role可通过Context按业务使用数据库，未来角色无需增加表才能注册。组件唯一约束在 workers，所有角色共享；状态热路径不入 DB。管理器锁不包住数据库等待，事务不获取管理器锁。
 
-全部连接使用 [WAL](https://www.sqlite.org/wal.html) / [NORMAL 同步策略](https://www.sqlite.org/pragma.html#pragma_synchronous)；管理与属性存储 busy timeout 5s。SQL 使用 API26 系统 SQLite 支持的语法；Go 自有引擎的文件元数据 SQL 独立核对。[系统 SQLite](https://developer.android.com/reference/android/database/sqlite/package-summary)、[Room driver](https://developer.android.com/kotlin/multiplatform/room#select-a-sqlite-driver)
+全部连接使用 [WAL](https://www.sqlite.org/wal.html) / [NORMAL 同步策略](https://www.sqlite.org/pragma.html#pragma_synchronous)；管理与属性存储 busy timeout 5s。Room SQL 使用 API26 系统 SQLite 支持的语法；Go 和 Rust 各自核对其自有引擎。缓存连接的短等待、配额和日志边界见[缓存并发](cache/concurrency.md)。[系统 SQLite](https://developer.android.com/reference/android/database/sqlite/package-summary)、[Room driver](https://developer.android.com/kotlin/multiplatform/room#select-a-sqlite-driver)
 
 WorkerStore 是直接使用 Room 的具体类,负责出生记录编解码与事务,不为假设的后端替换另拆接口;DAO 由 Room 生成实现。Room 建库只创建管理表。文件后端的属性/计数表(file_ownership、file_xattrs、file_links)和恢复表(file_operations、file_operation_scopes)只在 `core/assets/files/schema/filesystem.sql` 定义一次,只由 Go 的 `core/pkg/database` 经 Resources 执行,语句幂等;无旧表复制、双写或兼容版本。两边不再读写同一个文件,Room 跨实例失效不通知 Go 写入,生命周期仍由 Binder 驱动,不新增通用数据库通知框架。
 
-DBT 持久缓存由 a64shim 直接读写 App 共享文件,目录和访问时间不进入 supervisor.db 或 filesystem.db,见[缓存架构](cache/architecture.md)。容器删除只清理容器自身管理记录;所有权、xattr、l2s 和翻译缓存均不按容器清除。文件属性由 FileBackend 按原 inode 生命周期管理。
+DBT 持久缓存由 a64shim 直接读写 cache.db，BLOB、索引与用量表只在 `a64shim/src/runtime/sys/cache.sql` 定义，由 Rust 执行。Room 和 Go 不解释或清理它，见[缓存架构](cache/architecture.md)。容器删除只清理容器自身管理记录；所有权、xattr、l2s 和翻译缓存均不按容器清除。文件属性由 FileBackend 按原 inode 生命周期管理。
 
 ## Worker 出生记录
 
@@ -82,6 +85,6 @@ flowchart LR
 
 ## 各自进程的 SQLite 引擎
 
-Supervisor 在独立的 `:supervisor` 进程使用 Room 的系统 SQLite,只打开 supervisor.db;UI 不初始化 Go。Sentry 与 Gofer 在各自 Worker 进程使用 Go 的 modernc SQLite,只打开 filesystem.db。两边不再打开同一个文件,原先"同一进程不能让两套独立引擎同时打开它"的约束随之解除;跨进程也不再经同一 POSIX 锁协议协调,各库的 WAL 由各自持有者独立推进,见 [SQLite 的说明](https://www.sqlite.org/howtocorrupt.html)。
+Supervisor 在独立的 `:supervisor` 进程使用 Room 的系统 SQLite，只打开 supervisor.db；UI 不初始化 Go。Sentry 与 Gofer 使用 Go 的 modernc SQLite，只打开 filesystem.db。Executor 的后台线程使用 Rust 的 bundled SQLite，只打开 cache.db。同一数据库的所有连接使用同一套引擎，各库 WAL 独立推进，不在同一进程内让两套 SQLite 同时打开同一文件，见 [SQLite 的说明](https://www.sqlite.org/howtocorrupt.html)。
 
 DB 引擎的归属不改变业务边界：[rootfs 由调用方事先准备](../runtime/rootfs.md)，Gofer 挂载时不安装示例程序，也不增加跨语言文件内容或 SQL 代理。

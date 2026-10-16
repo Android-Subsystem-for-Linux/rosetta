@@ -77,7 +77,7 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 | 协程 / Room | `lifecycleScope` 为根;WorkerManager 共用父 Job;锁内没有 Binder、I/O 或等待 |
 | memfd | 跨 Worker 共享映射的写回、扩缩、futex、fork 与回收;创建失败直接报错 |
 | seccomp | 选定策略安装成功后才发布 TID;复用不叠加;ART/Binder 与辅助线程不安装;实际规则与拒绝行为记录在报告里 |
-| DBT 缓存 | 跨进程/容器兼容复用、不同源码/编译条件不误命中、装载地址重定位；唯一临时文件与 rename、SIGKILL/短读/坏包/ENOSPC、读期间 unlink、code_cache 被清除；近似预算与残留整理；重复读写后 FD 数不增长 |
+| DBT 缓存 | 跨进程/容器兼容复用、不同源码/编译条件不误命中、装载地址重定位；SQLite 事务在 started/written/committed 阶段 SIGKILL 后只见完整包；坏 BLOB 与 SQLITE_FULL 回滚、共享字节/包数配额、索引淘汰、空闲页复用；长读者使 WAL 停止增长，释放后恢复；解码前结束读事务，code_cache 清理不影响 databases/cache.db |
 | 映射 FD | 同数字 RO→RW、同 inode 不同权限、DBT 别名、失败的 mmap、`MAP_FIXED` 与部分 unmap、闲置淘汰后重新交付 |
 | DBT / systrap | 完整 GPR/Q/NZCV/FPCR/TLS 与故障 PC;ART/Go/信号共存;独占语义、W^X、I-cache、自修改代码、迁移、中断与回收;共享 ABI 与映射顺序保持上游 |
 | 宿主兼容 | statx/membarrier/零 flags I/O 回退在 API 26 与 36 的实际路径;TTY 保留真实错误 |

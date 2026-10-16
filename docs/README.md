@@ -75,7 +75,7 @@
 | 文档 | 内容 |
 |---|---|
 | [数据库](storage/database.md) | Supervisor 管理记录与 Go 文件系统属性各自归属 |
-| [DBT 共享缓存](storage/cache/architecture.md) | [目录与包](storage/cache/storage.md) · [并发与回收](storage/cache/concurrency.md) |
+| [DBT 共享缓存](storage/cache/architecture.md) | [存储与包](storage/cache/storage.md) · [并发与回收](storage/cache/concurrency.md) |
 | [宿主文件系统](storage/filesystem/architecture.md) | [FileBackend 与 directfs/LISAFS](storage/filesystem/backend.md) |
 | [跨存储操作恢复](storage/filesystem/recovery.md) | [文件后端性能与成本](storage/filesystem/performance.md) |
 | [所有权与权限](storage/metadata/overview.md) | UID/GID、真实 mode、ACL、inode 生命周期 |

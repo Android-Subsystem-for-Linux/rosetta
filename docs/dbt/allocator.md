@@ -17,7 +17,7 @@ flowchart LR
 | Rust / UniFFI 对象 | mimalloc，按原 Rust 所有权释放 |
 | guest 的 malloc / 堆 | guest 自带运行库与 gVisor 映射 |
 | Go / ART | 各自运行时 |
-| MemoryFile / JIT arena / 缓存文件 | 各自的 memfd、映射和文件生命周期 |
+| MemoryFile / JIT arena / 缓存数据库 | 各自的 memfd、映射和 SQLite 连接生命周期 |
 
 ## 接入与成本
 

@@ -2913,7 +2913,7 @@ pub async fn cache_interop(directory: &str) -> Result<(), String> {
         return Err("batch-imported sibling changed native context".into());
     }
     eprintln!(
-        "PASS cache compiled_bundle persistent_file second_worker_import batch_native_publication full_context"
+        "PASS cache compiled_bundle persistent_blob second_worker_import batch_native_publication full_context"
     );
     Ok(())
 }

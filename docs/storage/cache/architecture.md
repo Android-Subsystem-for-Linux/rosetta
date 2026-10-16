@@ -1,25 +1,25 @@
-# DBT 共享文件缓存
+# DBT 共享缓存数据库
 
-[文档目录](../../README.md) · [目录与缓存包](storage.md) · [并发与回收](concurrency.md)
+[文档目录](../../README.md) · [存储与缓存包](storage.md) · [并发与回收](concurrency.md)
 
-**a64shim 直接管理 App 范围的共享文件缓存。相同内容与编译条件跨容器复用；Sentry、D-Bus 和数据库不参与 DBT 持久缓存。**
+**a64shim 在 App 的 `databases/cache.db` 中共享可重定位的翻译结果。SQLite 保存完整 BLOB 和索引；执行线程只访问进程内准备区，未命中立即本地翻译。**
 
 ```mermaid
 flowchart TB
-    K["Kotlin ExecutorRole<br/>Context.dataDir"] --> A["a64shim 初始化<br/>Rust 内部拼缓存路径"]
-    A --> E["执行线程<br/>本地已准备代码 / 未命中则编译"]
+    K["Kotlin ExecutorRole<br/>Context.dataDir"] --> A["a64shim 初始化<br/>Rust 拼接 databases/cache.db"]
+    A --> E["执行线程<br/>已准备代码 / 本地翻译"]
     E -.有界队列.-> B["本进程 a64-cache<br/>预取 / 解码 / 合批保存"]
-    B --> F["App 共享文件缓存"]
-    Other["其他容器 / executor<br/>自己的 a64-cache"] --> F
+    B --> DB[("cache.db<br/>BLOB / group 索引 / 淘汰索引 / 用量")]
+    Other["其他 executor<br/>自己的后台连接"] --> DB
 ```
 
-共享的是可重定位的翻译结果，不是寄存器、guest 内存、FD、执行入口或本进程指针。映射关联表及其闲置 FD 缓存继续按 [FilesUpdated](../../ipc/mapping-files.md) 工作；systrap、LISAFS、内存文件、seccomp 和 assets 来源保持各自契约。
+共享内容不含寄存器现场、guest 内存、FD、执行入口或本进程指针。Sentry、Binder/D-Bus 和 Supervisor 不参与缓存存储。映射关联表继续按 [FilesUpdated](../../ipc/mapping-files.md) 工作；缓存没有容器分区，容器删除和 executor 退出不清理共享结果。
 
-## 初始化
+## 初始化与所有权
 
-Kotlin 将 `Context.dataDir.absolutePath` 作为明确的 UniFFI 字符串参数传给 `Executor`，Rust 自己拼接缓存路径。`ExecutorBootstrap` PB、Worker 出生参数和 Room 表不增加缓存字段。Supervisor 只管理进程与容器，不装载 Rust 缓存库、不负责删除缓存。
+Kotlin 将 `Context.dataDir.absolutePath` 传给 `Executor`。路径只在 Rust 定义，不增加 Worker 出生字段、PB 字段或 Room DAO。每个 executor 的后台线程按需打开一个长期连接，退出时关闭；数据库不可用不阻止 guest 本地翻译。
 
-同一 App 安装中的 executor 共享同一个根目录，按[兼容身份](storage.md#缓存身份)查找。容器删除、同名重建、executor 退出和 Supervisor 重连都不清除共享缓存；回收由 Rust 的后台预算整理与 Android 缓存清理完成。
+`cache.db` 的 schema 只在 `a64shim/src/runtime/sys/cache.sql` 定义，由 Rust 的 bundled SQLite 执行。Room 只打开 supervisor.db，Go 只打开 filesystem.db；三种引擎不打开彼此的文件。[数据库职责](../database.md)
 
 ## 访问流程
 
@@ -27,40 +27,28 @@ Kotlin 将 `Context.dataDir.absolutePath` 作为明确的 UniFFI 字符串参数
 sequenceDiagram
     participant E as 执行线程
     participant B as 本进程 a64-cache
-    participant F as 共享文件目录
-    E->>E: 查询已准备代码
-    E-->>B: 未命中时 try_send(group)
-    E->>E: 立即继续本地编译
-    B->>F: 只枚举该 group 的正式包
-    F-->>B: 打开的完整文件
-    B->>B: 有界读取、解码，安装本地准备区
-    E-->>B: 新翻译结果入有界队列
+    participant DB as cache.db
+    E->>E: 查询进程内候选
+    E-->>B: try_send(group)
+    E->>E: 继续本地翻译
+    B->>DB: group 索引分页查询，逐包读取
+    DB-->>B: 自有 BLOB 字节，结束读事务
+    B->>B: 校验、解码、填入准备区
+    E-->>B: 新翻译结果进入有界队列
     B->>B: 归一化、合批、编码
-    B->>F: 写唯一临时文件，完成后原子 rename
+    B->>DB: 短写事务：淘汰、写完整 BLOB、更新用量
+    DB-->>B: 整批提交后才标记已保存
 ```
 
-执行线程不访问磁盘、不枚举目录、不等待存储。本地已加载集合和短暂 miss 节流有界；其他进程新发布的包，在下一次需要该 group 时发现。不维护全量目录副本、修订序号、订阅、推送或独立持久账本。
-
-## Box64 的依据
-
-参考[固定版本的磁盘缓存实现](https://github.com/ptitSeb/box64/blob/c6a8c4472f74f9ad204d35195f084b5f996b12e3/src/tools/dynacache.c)，采用以下原则：
-
-| Box64 实现 | 采用的原则 |
-|---|---|
-| 同用户、同缓存目录下共用正式文件，名字由原文件与翻译设置决定 | 同一 App 共用缓存，不增加容器或进程身份 |
-| 文件包含块目录、兼容信息和校验值 | 目录定位包、包内定位块，不引入独立数据库 |
-| 唯一临时文件写完后 rename | 只发布完整包，读者忽略临时文件 |
-| 加载时校验兼容性与内容，随后重定位 | 沿用现有源码身份、包解码和重定位契约 |
-| 读取成功更新 mtime，扫描目录淘汰 | 后台近似回收，不追求事务式精确 LRU 或瞬时硬配额 |
-
-来源：[缓存命名、读写与整理](https://github.com/ptitSeb/box64/blob/c6a8c4472f74f9ad204d35195f084b5f996b12e3/src/tools/dynacache.c)、[首次映射加载与映射回收保存](https://github.com/ptitSeb/box64/blob/c6a8c4472f74f9ad204d35195f084b5f996b12e3/src/tools/env.c#L868-L895)。Box64 的 PID 只用于临时文件防重名，其进程内 mutex 不构成跨实例的全局事务。
+执行线程不调用 SQLite、不等待数据库锁、不做磁盘 I/O。后台读事务不跨越解码和准备区互斥锁。没有全库目录副本、修订订阅、轮询或缓存 RPC；其他进程的新内容在下一次预取该 group 时发现。
 
 ## 实现入口
 
 | 层 | 职责 |
 |---|---|
-| `runtime/cache/CacheRuntime` | `start(data_dir, capacity, hwcap1, hwcap2)`；`candidate/prefetch/store` 与有界后台 |
-| `runtime/sys/cache.rs` 的 CacheStorage | `load_group/store_batch/maintain`：读取、完整发布、预算整理 |
-| Kotlin ExecutorRole | 从 Context 提供 dataDir；不复制 Rust 路径或格式 |
+| `runtime/cache/CacheRuntime` | 准入、进程内候选、有界队列、合批包编解码 |
+| `runtime/sys/cache.rs` 的 CacheStorage | SQLite 连接、group 查询、事务发布、配额与日志准入 |
+| `runtime/sys/cache.sql` | BLOB 表、索引、用量及事务内计数触发器 |
+| Kotlin ExecutorRole | 从 Context 提供 dataDir |
 
-并发发布、SIGKILL、短读/坏包、ENOSPC、读期间 unlink、Android 清缓存与跨实例导入统一见[验收](../../development/validation.md)。
+跨实例导入、SIGKILL、坏包、SQLite FULL、共享配额及日志回收见[验收](../../development/validation.md)。

@@ -12,7 +12,7 @@
 - 未经明确要求,不推送任何分支,也不发布第三方分支。
 - 允许破坏性重构。部署方式是卸载重装、从空数据开始:不写数据迁移、旧接口/旧表适配或旧目录清理。已移除的 System/Sandbox、isolated、probe、内存降级等机制不得恢复。
 - 不做任何向后兼容。所有组件同一次构建同时发布,不存在新旧版本混跑:proto 删字段直接重新编号,不写 `reserved`;改接口时直接改全部调用方,不留旧参数、旧名字、别名或"未知值按旧行为处理"的回退,未知或非法值一律报错。
-- 跨语言共享的契约只定义一处。Protobuf schema 只在 `proto/`;`filesystem.db` 的表只在 `core/assets/files/schema/filesystem.sql`,只由 Go 执行;`supervisor.db` 只归 Room。不在两种语言里各写一份。
+- 跨语言共享的契约只定义一处。Protobuf schema 只在 `proto/`;`filesystem.db` 的表只在 `core/assets/files/schema/filesystem.sql`,只由 Go 执行;`supervisor.db` 只归 Room;`cache.db` 的表只在 `a64shim/src/runtime/sys/cache.sql`,只由 Rust 执行。不在两种语言里各写一份。
 
 ### 框架与应用的职责边界
 
@@ -74,7 +74,7 @@
 ### 内存
 
 - 动态 MemoryFile 直接使用普通 memfd,创建失败返回错误;没有普通文件降级、后端选择、探测或专用目录/锁/残留清理。
-- DBT 持久缓存由 a64shim 直接管理 App 范围的共享普通文件,按源码与编译条件复用;路径由 Rust 根据 Kotlin 提供的 dataDir 拼接到 code_cache/a64shim。执行线程不等待存储;缓存不经 Sentry、Binder/D-Bus、SQLite 或独立持久账本,不按容器分区。临时文件完整写入后原子发布,共享缓存由后台预算整理与 Android 清理回收。动态 MemoryFile 与 JIT arena 的 memfd 保持各自契约。
+- DBT 持久缓存由 a64shim 直接管理 App 范围的共享 SQLite BLOB,按源码与编译条件复用;路径由 Rust 根据 Kotlin 提供的 dataDir 拼接到 databases/cache.db。schema 与连接只归 Rust,不经 Sentry、Binder/D-Bus 或 Room,不按容器分区。执行线程不访问 SQLite 或等待存储;后台短事务同时发布完整包、淘汰和更新共享用量,按索引管理预算并限制主库与日志增长,空闲页复用而非日常 VACUUM。动态 MemoryFile 与 JIT arena 的 memfd 保持各自契约。
 - 不删除上游 pgalloc 的通用能力,也不删除独立的 Android statx/membarrier/I/O 兼容。
 - 内存以最后一个 FD/映射释放为准;不承诺只重启 Supervisor 就能全部回收。
 

@@ -41,7 +41,7 @@ flowchart TB
     S --> Files["FileBackend 文件后端<br/>directfs / LISAFS 保留操作"]
     G --> Files
     Files --> FsDB[("filesystem.db<br/>文件元数据")]
-    E --> Cache["a64shim 直接管理<br/>App 共享缓存文件"]
+    E --> Cache["a64shim 后台直接管理<br/>App 共享 cache.db BLOB"]
 ```
 
 | 角色 | 职责 |
@@ -50,7 +50,7 @@ flowchart TB
 | RunscEdgeProvider | workers 框架的 CLI 接入组件，位于 :supervisor；只绑定并使用公开 AIDL，无独立 FGS |
 | sentry | 一个容器的 gVisor Kernel;持有文件系统前端和地址空间池；文件系统见专题契约 |
 | gofer | 与 sentry 一对一；文件系统中交付挂载 FD，并承担原 LISAFS 保留路径 |
-| executor | 一个 guest 地址空间(对应上游 systrap 的一个 stub 进程);guest 线程在它的原生线程间迁移；a64shim 后台直接读写 App 共享缓存文件 |
+| executor | 一个 guest 地址空间(对应上游 systrap 的一个 stub 进程);guest 线程在它的原生线程间迁移；a64shim 后台直接读写 App 共享 cache.db 的 BLOB |
 | 空闲 stub | 暂时没有 guest 使用者的 executor,留在所属 sentry 的池里复用,最多 4 个 |
 
 新角色(例如以后的 GPU)实现 `Role` 和带 `@AutoService(RoleFactory::class)` 的 Factory 即可接入,不需要中央登记。见 [角色与 Factory](../workers/roles.md)。
@@ -98,9 +98,9 @@ Protobuf schema 只在顶层 `proto/` 定义一次,Go、JVM、Rust 都从它生�
 | 领域 | 文档 |
 |---|---|
 | Worker | [角色与 Factory](../workers/roles.md) · [管理与身份](../workers/management.md) · [生命周期](../workers/lifecycle.md) · [空闲 stub](../workers/executor-pool.md) |
-| 内存 | [动态 memfd、JIT arena 与缓存文件](../runtime/memory.md) |
+| 内存 | [动态 memfd、JIT arena 与缓存数据库](../runtime/memory.md) |
 | 内核装配 | [root mount、虚拟 cgroup/NIC、PTY](../runtime/kernel-capabilities.md) |
-| DBT 缓存 | [共享文件架构](../storage/cache/architecture.md) · [目录与包格式](../storage/cache/storage.md) · [并发与回收](../storage/cache/concurrency.md) |
+| DBT 缓存 | [共享缓存架构](../storage/cache/architecture.md) · [存储与包格式](../storage/cache/storage.md) · [并发与回收](../storage/cache/concurrency.md) |
 | 宿主文件系统 | [统一架构](../storage/filesystem/architecture.md) · [directfs/后端](../storage/filesystem/backend.md) · [所有权与权限](../storage/metadata/overview.md) · [l2s](../storage/hardlinks/architecture.md) · [固定桶并发](../storage/hardlinks/locking.md) · [验收](../development/validation.md#宿主文件系统验收) |
 | 资源 | [APK assets / embed 与只读 guest 挂载](../resources/assets.md) |
 | 数据库 | [Room 与表所有权](../storage/database.md) |

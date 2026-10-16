@@ -2,14 +2,14 @@
 
 [文档目录](../README.md) · [映射文件参数](mapping-files.md)
 
-**同一原生对象提供 Tgkill、FilesUpdated，使用预连接 D-Bus。DBT 持久缓存由 a64shim 直接访问共享文件。**
+**同一原生对象提供 Tgkill、FilesUpdated，使用预连接 D-Bus。DBT 持久缓存由 a64shim 后台直接访问共享 cache.db。**
 
 ```mermaid
 flowchart LR
     S["Sentry control.Client"] -->|"预连接 D-Bus"| E["ExecutorControl"]
     E --> T["Tgkill<br/>原信号投递"]
     E --> F["FilesUpdated<br/>同步确认 / 真实 FD 引用"]
-    Cache["a64shim 缓存后台"] --> Disk["App 共享缓存文件"]
+    Cache["a64shim 缓存后台"] --> Disk["App 共享 cache.db BLOB"]
 ```
 
 | 项 | 契约 |

@@ -1,10 +1,17 @@
-//! 原控制面与共享文件缓存探针，只在 Android arm64 执行。
+//! 原控制面与共享 SQLite 缓存探针，只在 Android arm64 执行。
 #[cfg(target_os = "android")]
 fn main() {
     use a64shim::runtime::cache::CacheRuntime;
     use a64shim::runtime::{control, sys};
     use std::io::{BufRead, Write};
     let mode = std::env::args().nth(1).expect("probe mode or control FD");
+    if mode == "cache-check" {
+        let directory = std::env::args().nth(2).expect("probe dataDir");
+        futures_lite::future::block_on(a64shim_probes::production::cache_interop(&directory))
+            .expect("cache execution interoperability");
+        DatabaseCacheProbe::run(&directory).expect("multi-process database cache");
+        return;
+    }
     if mode == "cache-publish" || mode == "cache-save" {
         let directory = std::env::args().nth(2).expect("probe dataDir");
         let value = std::env::args().nth(3).expect("publication stage or tag");
@@ -37,11 +44,11 @@ fn main() {
         let server = control::ControlServer::start(fds.pop().unwrap(), uid, mappings)
             .await
             .expect("P2P 服务握手");
-        let directory = std::env::args().nth(3).expect("file cache dataDir");
+        let directory = std::env::args().nth(3).expect("cache database dataDir");
         a64shim_probes::production::cache_interop(&directory)
             .await
-            .expect("direct file cache interoperability");
-        FileCacheProbe::run(&directory).expect("multi-process file cache");
+            .expect("direct cache interoperability");
+        DatabaseCacheProbe::run(&directory).expect("multi-process database cache");
         if std::env::args().nth(4).as_deref() == Some("performance") {
             a64shim_probes::production::cache_performance(&directory)
                 .expect("cache performance comparison");
@@ -97,10 +104,10 @@ fn main() {
 }
 
 #[cfg(target_os = "android")]
-struct FileCacheProbe;
+struct DatabaseCacheProbe;
 
 #[cfg(target_os = "android")]
-impl FileCacheProbe {
+impl DatabaseCacheProbe {
     fn run(directory: &str) -> Result<(), Box<dyn std::error::Error>> {
         use a64shim::runtime::cache::CacheRuntime;
         use std::{
@@ -109,7 +116,7 @@ impl FileCacheProbe {
             time::Duration,
         };
         let executable = std::env::current_exe()?;
-        for phase in ["created", "written", "published"] {
+        for phase in ["started", "written", "committed"] {
             let mut child = Command::new(&executable)
                 .args(["cache-publish", directory, phase])
                 .stdout(Stdio::piped())
@@ -131,7 +138,7 @@ impl FileCacheProbe {
                 std::path::Path::new(directory),
                 &format!("interrupted-{phase}"),
             );
-            assert_eq!(count, usize::from(phase == "published"));
+            assert_eq!(count, usize::from(phase == "committed"));
         }
         let mut children = Vec::new();
         for index in 0..8 {
@@ -149,7 +156,7 @@ impl FileCacheProbe {
             4
         );
         eprintln!(
-            "PASS file_cache multiprocess8 duplicate_content SIGKILL_created_written_published"
+            "PASS database_cache multiprocess8 duplicate_content SIGKILL_started_written_committed"
         );
         Ok(())
     }

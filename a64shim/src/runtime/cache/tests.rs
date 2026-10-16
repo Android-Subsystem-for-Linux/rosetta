@@ -360,7 +360,7 @@ fn malformed_or_oversized_bundles_do_not_become_prepared_entries() {
 }
 
 #[test]
-fn independent_runtimes_share_files_and_rebase_without_a_control_connection() {
+fn independent_runtimes_share_blobs_and_rebase_without_a_control_connection() {
     let fixture = Fixture::new();
     let producer = fixture.cache();
     let mut original = Fixture::record(0x10000, false).emission;
