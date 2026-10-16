@@ -8,11 +8,14 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import time
+import tempfile
 from pathlib import Path
 
 PACKAGE = "com.github.rosetta.app"
@@ -20,7 +23,6 @@ REPO = Path(__file__).resolve().parents[3]
 ELF = REPO / "tests/bench/a64bench/target/aarch64-unknown-linux-musl/release/a64bench"
 RUNSC = REPO / "tests/build/runsc"
 REMOTE_ELF = "/data/local/tmp/a64bench"
-REMOTE_RUNSC = "/data/local/tmp/runsc"
 ROOTFS = "files/bench-rootfs"
 
 
@@ -42,6 +44,10 @@ class Device:
             raise RuntimeError(f"adb {' '.join(args)} 失败: {result.stderr.strip()}")
         return result.stdout
 
+    def runsc(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([str(RUNSC), *args], stdin=subprocess.DEVNULL, env={**os.environ, "ANDROID_SERIAL": self.serial},
+                              capture_output=True, text=True, timeout=900)
+
     def app(self, *args: str) -> str:
         return self.check("shell", "run-as", PACKAGE, *args)
 
@@ -61,8 +67,7 @@ def prepare(device: Device, apk: Path | None) -> dict:
     time.sleep(2)
     installed = device.check("shell", "pm", "path", PACKAGE).strip().splitlines()[0].removeprefix("package:")
     device.check("push", str(ELF), REMOTE_ELF)
-    device.check("push", str(RUNSC), REMOTE_RUNSC)
-    device.check("shell", "chmod", "755", REMOTE_ELF, REMOTE_RUNSC)
+    device.check("shell", "chmod", "755", REMOTE_ELF)
     device.app("mkdir", "-p", f"{ROOTFS}/bin", f"{ROOTFS}/proc", f"{ROOTFS}/tmp", f"{ROOTFS}/dev")
     device.app("cp", REMOTE_ELF, f"{ROOTFS}/bin/a64bench")
     device.app("chmod", "755", f"{ROOTFS}/bin/a64bench")
@@ -77,7 +82,8 @@ def prepare(device: Device, apk: Path | None) -> dict:
     }
 
 
-def bundle(device: Device, argv: list[str]) -> tuple[str, str]:
+@contextmanager
+def bundle(device: Device, argv: list[str]):
     config = {
         "ociVersion": "1.0.2",
         "process": {"args": ["/bin/a64bench", *argv], "env": ["TEST_TMPDIR=/tmp"], "cwd": "/"},
@@ -89,22 +95,17 @@ def bundle(device: Device, argv: list[str]) -> tuple[str, str]:
         ],
     }
     ident = f"a64bench-{time.time_ns()}"
-    remote = f"/data/local/tmp/{ident}"
-    local = Path("/tmp") / f"{ident}.json"
-    local.write_text(json.dumps(config))
-    device.check("shell", "mkdir", "-p", remote)
-    device.check("push", str(local), f"{remote}/config.json")
-    local.unlink()
-    return ident, remote
+    with tempfile.TemporaryDirectory(prefix=ident) as directory:
+        (Path(directory) / "config.json").write_text(json.dumps(config))
+        yield ident, directory
 
 
 def measure(device: Device, side: str, argv: list[str]) -> list[str]:
     if side == "native":
-        command = [REMOTE_ELF, *argv]
+        result = device.run("shell", REMOTE_ELF, *argv)
     else:
-        ident, remote = bundle(device, argv)
-        command = [REMOTE_RUNSC, "-network", "none", "run", "--bundle", remote, ident]
-    result = device.run("shell", *command)
+        with bundle(device, argv) as (ident, local):
+            result = device.runsc("-network", "none", "run", "--bundle", local, ident)
     if result.returncode != 0:
         raise RuntimeError(f"{side} 退出 {result.returncode}: {result.stderr[-2000:]}")
     lines = [line for line in result.stdout.splitlines() if line.startswith('{"suite":"dbt"')]
@@ -115,8 +116,8 @@ def measure(device: Device, side: str, argv: list[str]) -> list[str]:
 
 def raw(device: Device, argv: list[str]) -> str:
     """在容器内运行任意 a64bench 子命令,原样返回其标准输出。"""
-    ident, remote = bundle(device, argv)
-    result = device.run("shell", REMOTE_RUNSC, "-network", "none", "run", "--bundle", remote, ident)
+    with bundle(device, argv) as (ident, local):
+        result = device.runsc("-network", "none", "run", "--bundle", local, ident)
     if result.returncode != 0:
         raise RuntimeError(f"guest 退出 {result.returncode}: {result.stderr[-2000:]}")
     return result.stdout

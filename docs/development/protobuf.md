@@ -11,7 +11,7 @@ flowchart TB
     Go --> Core["CLI / sentry / gofer"]
     Proto --> Gradle[":proto · Android library<br/>Protobuf Gradle plugin / protoc"]
     Gradle --> JVM["proto/build<br/>Java PB / gRPC Java / grpc-kotlin"]
-    JVM --> Workers["workers<br/>RunscEdge / 角色适配"]
+    JVM --> Workers["workers · 角色 / AIDL<br/>RunscEdgeProvider 会话"]
     Proto --> Prost["a64shim build.rs<br/>prost-build / protoc-bin-vendored"]
     Prost --> Rust["Cargo OUT_DIR<br/>ExecutorBootstrap / ExecutorReady"]
     Rust --> Shim["a64shim"]

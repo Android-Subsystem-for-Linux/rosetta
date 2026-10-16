@@ -1,5 +1,3 @@
-//go:build android && arm64
-
 package main
 
 import (
@@ -11,7 +9,6 @@ import (
 	"strings"
 
 	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc/v1"
-	"golang.org/x/sys/unix"
 )
 
 var errUsage = errors.New(`用法: runsc [全局旗标] <命令> [参数]
@@ -19,14 +16,14 @@ var errUsage = errors.New(`用法: runsc [全局旗标] <命令> [参数]
   exec <容器 ID> [--] <命令> [参数...]
   kill [--all] <容器 ID> [信号]
   state | delete | pause | resume <容器 ID>
-  list | workers`)
+  list`)
 
 var subcommands = map[string]bool{
 	"run": true, "exec": true, "kill": true, "state": true, "delete": true,
-	"pause": true, "resume": true, "list": true, "workers": true,
+	"pause": true, "resume": true, "list": true,
 }
 
-// parseCommand 把 runsc 命令行解析为交给 Supervisor 的结构化命令。全局旗标
+// parseCommand 把 runsc 命令行解析为交给 App 接入会话的结构化命令。全局旗标
 // 与上游 runsc 兼容:只解释 --bundle,其余旗标跳过;没有 "=" 的旗标仅在后一
 // 个参数既不是旗标也不是子命令时才带值,布尔旗标因此不会吞掉子命令。
 func parseCommand(argv []string) (*runscpb.Start, error) {
@@ -56,8 +53,6 @@ func parseCommand(argv []string) (*runscpb.Start, error) {
 		return parseKill(args)
 	case "list":
 		return &runscpb.Start{Command: &runscpb.Start_ListContainers{ListContainers: &runscpb.ListContainers{}}}, nil
-	case "workers":
-		return &runscpb.Start{Command: &runscpb.Start_ListWorkers{ListWorkers: &runscpb.ListWorkers{}}}, nil
 	}
 	if len(args) == 0 || args[0] == "" {
 		return nil, fmt.Errorf("runsc %s: 缺容器 ID", name)
@@ -138,7 +133,7 @@ func parseExec(args []string) (*runscpb.Start, error) {
 
 // parseKill 接受数字信号或信号名(KILL、SIGKILL),缺省为 SIGTERM。
 func parseKill(args []string) (*runscpb.Start, error) {
-	kill := &runscpb.Kill{Signal: int32(unix.SIGTERM)}
+	kill := &runscpb.Kill{Signal: 15}
 	var positional []string
 	for _, arg := range args {
 		if arg == "--all" {
@@ -169,8 +164,15 @@ func parseSignal(value string) (int32, error) {
 	if !strings.HasPrefix(name, "SIG") {
 		name = "SIG" + name
 	}
-	if signal := unix.SignalNum(name); signal != 0 {
-		return int32(signal), nil
+	// Guest signals use the Linux generic ABI, not the Darwin host numbers.
+	linuxNames := [...]string{"", "SIGHUP", "SIGINT", "SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT",
+		"SIGBUS", "SIGFPE", "SIGKILL", "SIGUSR1", "SIGSEGV", "SIGUSR2", "SIGPIPE", "SIGALRM",
+		"SIGTERM", "SIGSTKFLT", "SIGCHLD", "SIGCONT", "SIGSTOP", "SIGTSTP", "SIGTTIN", "SIGTTOU",
+		"SIGURG", "SIGXCPU", "SIGXFSZ", "SIGVTALRM", "SIGPROF", "SIGWINCH", "SIGIO", "SIGPWR", "SIGSYS"}
+	for number, candidate := range linuxNames {
+		if candidate == name {
+			return int32(number), nil
+		}
 	}
 	return 0, fmt.Errorf("runsc kill: 非法信号 %s", value)
 }

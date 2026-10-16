@@ -34,7 +34,6 @@ class SupervisorService : ComponentService() {
     private var coordinator: SupervisorCoordinator? = null
     private lateinit var workers: WorkerManager
 
-    internal suspend fun awaitReady() = readyGate.await()
     private suspend fun requireCoordinator(): SupervisorCoordinator {
         readyGate.await()
         return requireNotNull(coordinator)
@@ -91,17 +90,6 @@ class SupervisorService : ComponentService() {
         )
     }
 
-    internal suspend fun createContainerLocal(params: ContainerParams): IContainer =
-        requireCoordinator().createContainer(params)
-
-    internal suspend fun getContainerLocal(id: String): IContainer? =
-        requireCoordinator().getContainer(id)
-
-    internal suspend fun listContainersLocal(): List<ContainerInfo> =
-        requireCoordinator().listContainers()
-
-    internal suspend fun listWorkersLocal(): List<WorkerInfo> = requireCoordinator().listWorkers()
-
     override fun onBind(intent: Intent?): IBinder = rootBinder
 
     // Capture Android's caller identity on the Binder thread before entering coroutines.
@@ -112,17 +100,17 @@ class SupervisorService : ComponentService() {
 
     private val rootBinder = object : ISupervisor.Stub() {
         override fun createContainer(params: ContainerParams): IContainer =
-            fromBinder { createContainerLocal(params) }
+            fromBinder { requireCoordinator().createContainer(params) }
 
         override fun getContainer(containerId: String): IContainer? =
-            fromBinder { getContainerLocal(containerId) }
+            fromBinder { requireCoordinator().getContainer(containerId) }
 
         override fun listContainers(): MutableList<ContainerInfo> = fromBinder {
-            listContainersLocal().toMutableList()
+            requireCoordinator().listContainers().toMutableList()
         }
 
         override fun listWorkers(): MutableList<WorkerInfo> = fromBinder {
-            listWorkersLocal().toMutableList()
+            requireCoordinator().listWorkers().toMutableList()
         }
 
         override fun stopWorker(id: WorkerId) = fromBinder {
@@ -130,16 +118,7 @@ class SupervisorService : ComponentService() {
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val port = intent?.getIntExtra(EXTRA_EDGE_PORT, 0) ?: 0
-        val token = intent?.getStringExtra(EXTRA_EDGE_TOKEN)
-        if (port > 0 &&
-            !token.isNullOrEmpty()
-        ) {
-            RunscEdge(this, port, token).attach(scope)
-        }
-        return START_STICKY
-    }
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
     override fun onDestroy() {
         lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -173,7 +152,5 @@ class SupervisorService : ComponentService() {
         private const val ID = 0x7201
         private const val CHANNEL = "rosetta.session"
         private const val GROUP = "rosetta.session.group"
-        const val EXTRA_EDGE_PORT = "rosetta.edge.port"
-        const val EXTRA_EDGE_TOKEN = "rosetta.edge.token"
     }
 }

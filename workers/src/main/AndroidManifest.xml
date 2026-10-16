@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Worker 组件服务由 KSP 生成(exported=false);supervisor 是唯一 FGS 与
-     唯一导出入口(shell runsc 门铃需要 exported=true)。 -->
+<!-- Worker 组件服务由 KSP 生成(exported=false);supervisor 是唯一 FGS,
+     shell 的启动请求需要 exported=true,不接收 CLI 参数。 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -10,6 +10,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application>
+        <provider
+            android:name=".RunscEdgeProvider"
+            android:authorities="${applicationId}.runsc"
+            android:process=":supervisor"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
         <property
             android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
             android:value="运行用户启动的 Linux 容器工作进程,承载 gVisor 内核、文件服务和 arm64 客体执行,直到容器结束" />

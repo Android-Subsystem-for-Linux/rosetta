@@ -2,7 +2,7 @@
 
 [文档目录](../README.md)
 
-**Supervisor 是唯一产品 FGS，使用纯 Kotlin、协程和 Room 管理所有 Worker。**
+**Supervisor 是唯一 FGS，使用纯 Kotlin、协程和 Room 管理所有 Worker。workers 的 RunscEdgeProvider 位于同一 `:supervisor` 进程，只通过公开 AIDL 接入。**
 
 ```mermaid
 flowchart TB
@@ -23,7 +23,7 @@ flowchart TB
 | WorkerManager | 共同生命周期和组件池；持有各 Worker 的原管理连接；角色初始化通过类型明确的调用者动作注入 |
 | 每容器运行引用 | 一个 sentry；gofer 单个可空引用；executor 确有多个实例，使用集合 |
 | RosettaDatabase / WorkerDao | Supervisor公共出生/参数快照与容器关系的原子预留、条件状态更新和FK删除 |
-| RunscEdge | [gRPC 双向流](../ipc/runsc-grpc.md)与 stdio 桥接；在 Supervisor 内回拨 CLI，消费既有容器/Worker API |
+| RunscEdgeProvider | 框架的[CLI 接入组件](../ipc/runsc-grpc.md)；共享绑定、启动协商、必要重绑与会话，通过公开 AIDL 使用管理服务 |
 
 WorkerManager/Service通过RoleFactoryRegistry查询已缓存Factory，创建一个带Context的Role。框架不强制数据库接口，业务Role可按需要自行使用DB，公共出生/快照由Supervisor的WorkerStore保存。新增角色不复制manager、ServiceConnection、死亡等待或公共存储算法。Supervisor 不加载 Go/a64shim，不执行内存探测。
 
@@ -44,16 +44,18 @@ WorkerManager 直接使用调用方传入的 Scope 和同一个 Job，不创建�
 
 ## Service 的协程树
 
-SupervisorService 与 WorkerService 均继承 ComponentService。ComponentService 持有 LifecycleRegistry，发送 ON_CREATE/ON_DESTROY；每个进程以该 Service 的 lifecycleScope 为生命周期根。后台 Scope 只切换到 Dispatchers.IO，保留同一个 Job，Role 通过 WorkerEnvironment 继承它。
+SupervisorService 与 WorkerService 直接继承 ComponentService。ComponentService 持有 LifecycleRegistry，发送 ON_CREATE/ON_DESTROY；每个 Service 以自己的 lifecycleScope 为根。后台 Scope 只切换到 Dispatchers.IO，保留同一个 Job，Role 通过 WorkerEnvironment 继承它。
 
 Supervisor 进程：
 
 ```mermaid
 flowchart TB
-    S["SupervisorService.lifecycleScope"] --> Startup["启动与 Runsc 任务"]
+    S["SupervisorService.lifecycleScope"] --> Startup["启动恢复"]
     S --> Manager["WorkerManager 连接任务"]
     Manager --> B["ServiceBinding 子 Job"]
     S --> C["Coordinator 子 Job"]
+    Edge["workers Provider 的进程生命周期 Scope"] --> Connection["公开 AIDL 绑定"]
+    Edge --> Sessions["CLI 会话 → 命令 → stdio 子任务"]
 ```
 
 每个 Worker 进程：
@@ -68,7 +70,7 @@ flowchart TB
 
 Coordinator、子绑定组与单条 ServiceBinding 需要独立关闭自己的工作，因此持有显式挂到父 Job 的子 Job；不建立游离根。不同 Android 进程通过原 Binder 管理生命周期，各自的协程树不能跨进程共享 Job。
 
-RunscEdge 会话与 stdio 泵也属于这棵树。流关闭或取消时关闭管道并执行本次命令的既有清理，不建立独立 RunscEdgeService 或脱离 Service 的会话根。
+Provider 与 Supervisor 同进程，但职责和作用域独立。Provider 会话、命令和 stdio 属于 workers 接入对象的进程生命周期树，不访问 Supervisor 的内部 Scope；进程死亡时不保证 finally 执行。绑定、取消与资源边界见[CLI 生命周期](../ipc/runsc-stream.md#作用域与-fd-所有权)。
 
 ON_DESTROY 会取消 lifecycleScope。Service 在交给基类销毁前，以 UNDISPATCHED 进入有界清理段，再用 withContext(NonCancellable + Dispatchers.IO) 执行解绑、关闭和终结。清理与错误处理都在块内完成，不依赖切回已取消父上下文之后的代码；主线程不运行原生/数据库关闭，也不通过 launch(NonCancellable) 建立脱离父树的任务。[Lifecycle scope](https://developer.android.com/reference/androidx/lifecycle/LifecycleOwnerKt)、[取消时清理](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-non-cancellable/)
 
@@ -76,7 +78,7 @@ ON_DESTROY 会取消 lifecycleScope。Service 在交给基类销毁前，以 UND
 flowchart LR
     Binder["同步 Binder/gomobile 入口<br/>先捕获 UID/PID"] --> Bridge["runBlocking · 仅最外层"]
     Bridge --> Suspend["挂起管理函数 / Mutex"]
-    Local["本地协程 / runsc"] --> Suspend
+    Local["框架内部协程"] --> Suspend
     Suspend --> DAO["挂起 DAO"]
     DAO --> Tx["useWriterConnection<br/>Transactor.withTransaction"]
 ```

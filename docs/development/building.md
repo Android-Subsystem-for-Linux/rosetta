@@ -32,8 +32,8 @@ git submodule update --init --recursive
 ./gradlew qualityCheck --warning-mode fail   # 全部格式与静态检查
 ./gradlew qualityFormat                      # 自动格式化
 
-# runsc CLI(在 adb shell 里运行)
-(cd core && GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -o ../tests/build/runsc ./cmd/runsc)
+# runsc CLI(在 Mac 运行，经 adb 连接指定设备)
+(cd core && go build -o ../tests/build/runsc ./cmd/runsc)
 ```
 
 安装后执行一次 `adb shell cmd package compile -m speed -f com.github.rosetta.app`,让 Worker 进程不必在出生时现场处理 dex。正在运行容器时不要 `installDebug`:包管理器会重启应用,所有容器随之终止。

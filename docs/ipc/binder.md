@@ -7,7 +7,7 @@
 ```mermaid
 flowchart TB
     UI["UI"] --> Sup["ISupervisor / IContainer / IExecSession"]
-    CLI["runsc CLI · gRPC server"] <-->|"Attach"| Bridge["Supervisor · RunscEdge"]
+    CLI["Mac runsc · gRPC server"] <-->|"adb reverse / Attach"| Bridge["workers RunscEdgeProvider<br/>:supervisor"]
     Bridge --> Sup
     Sup --> WM["WorkerManager"]
     WM --> W["IWorker<br/>共同连接 / 自终止"]
@@ -20,7 +20,7 @@ flowchart TB
 
 | 接口 | 调用方向 | 方法与职责 |
 |---|---|---|
-| ISupervisor | UI/runsc → Supervisor | create/get/list 容器；listWorkers → WorkerInfo[]；stopWorker(WorkerId) |
+| ISupervisor | UI/Provider → Supervisor | create/get/list 容器；listWorkers → WorkerInfo[]；stopWorker(WorkerId) |
 | IContainer / IExecSession | 客户端 → Supervisor / sentry | start/exec、信号、暂停/恢复、状态、退出订阅和删除 |
 | IWorker | 管理端 → WorkerService | connect() → WorkerConnection；oneway stop(expectedId：WorkerId) → void，匹配出生ID后关闭本实例，不等待会因进程退出丢失的回复 |
 | ISentry | Supervisor → sentry 角色 | initialize(ISentryHost) → SentryState，一次；reconnectHost(ISentryHost) → SentryState；children() → SentryChildren；trimIdleExecutors()；原运行/exec/状态控制；releaseGofer(WorkerId)/releaseExecutor(WorkerId) |
@@ -57,7 +57,7 @@ executor 只获得执行引导 FD、原 systrap 和 native D-Bus，不接收 ISu
 
 gofer 一次 attachMounts 交付原 LISAFS 文件源；无数据库引导或元数据 RPC。文件属性由两侧同源 FileBackend 在实际文件操作层访问同一 DB。AIDL 只负责低频管理/引导；执行使用原 systrap，信号代发与映射交付使用 native D-Bus。缓存后台直接读写 App 共享文件，不经过 Binder 或 Go。没有内存后端选择接口或 probe AIDL。
 
-RunscEdge 的 gRPC 方向与全部消息见[CLI 接入](runsc-grpc.md)。Kotlin ↔ Go 的直接参数、批量 PB 和 JSON 例外见[原生参数边界](native-bindings.md)；PB 的数字 FD 只在同进程 FFI 交接，跨 Binder 使用 ParcelFileDescriptor。
+Provider 维护共享绑定并在失效时按 SDK 规则重绑；FGS 由 Mac 按 gRPC 请求启动，见[启动握手](runsc-control.md)。AIDL 方法保持现有集合。RunscEdge 的 gRPC 方向与全部消息见[CLI 接入](runsc-grpc.md)。Kotlin ↔ Go 的直接参数、批量 PB 和 JSON 例外见[原生参数边界](native-bindings.md)；PB 的数字 FD 只在同进程 FFI 交接，跨 Binder 使用 ParcelFileDescriptor。
 
 ## 出生与连接
 

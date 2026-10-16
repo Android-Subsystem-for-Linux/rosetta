@@ -8,7 +8,8 @@
 
 ```mermaid
 flowchart LR
-    CLI["runsc CLI"] <-->|gRPC| Sup["Supervisor<br/>Kotlin"]
+    CLI["Mac runsc CLI"] <-->|"adb content / gRPC"| Edge["workers Provider<br/>:supervisor"]
+    Edge -->|"公开 AIDL"| Sup["Supervisor<br/>Kotlin / 唯一 FGS"]
     Sup --> S["sentry<br/>Go / gVisor"]
     S <-->|LISAFS| G["gofer<br/>Go"]
     S <-->|"systrap + D-Bus"| E["executor ×N<br/>Rust DBT"]
@@ -29,12 +30,11 @@ git clone --recursive <仓库地址> && cd rosetta
 adb install app/build/outputs/apk/debug/app-debug.apk
 adb shell cmd package compile -m speed -f com.github.rosetta.app
 
-(cd core && GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -o ../tests/build/runsc ./cmd/runsc)
-adb push tests/build/runsc /data/local/tmp/
-adb shell /data/local/tmp/runsc -network none run --bundle <OCI bundle 目录> <容器名>
+(cd core && go build -o ../tests/build/runsc ./cmd/runsc)
+ANDROID_SERIAL=<设备> tests/build/runsc -network none run --bundle <本机 OCI bundle 目录> <容器名>
 ```
 
-rootfs 放在 App 可访问的目录，例如 `/data/user/0/com.github.rosetta.app/files/...`。[a64bench](tests/bench/a64bench/run_device.py) 提供布置与运行示例。正在运行容器或 baseline 时不要安装 APK。
+rootfs 由调用方事先准备，放在 Android App 可访问的目录，例如 `/data/user/0/com.github.rosetta.app/files/...`；本机 OCI 的 root.path 指向该设备目录。[a64bench](tests/bench/a64bench/run_device.py) 提供布置与运行示例。[CLI 接入](docs/ipc/runsc-grpc.md)说明内部就绪检查与 stdio。正在运行容器或 baseline 时不要安装 APK。
 
 ## 文档
 

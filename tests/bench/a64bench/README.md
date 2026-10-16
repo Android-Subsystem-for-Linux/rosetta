@@ -25,7 +25,7 @@ adb push target/aarch64-unknown-linux-musl/release/a64bench /data/local/tmp/
 adb shell /data/local/tmp/a64bench
 ```
 
-沙箱侧:把同一二进制放进客体 rootfs(tests/upstream 的 arm64 rootfs  staging 同款路径),经 runsc 在容器内执行,比对同名指标。性能数据必须绑定同一 ELF、环境和运行参数，失败不能用另一轮结果替代。
+容器侧:把同一二进制放进客体 rootfs(tests/upstream 的 arm64 rootfs staging 同款路径),经 Mac runsc 和 Android Provider 在容器内执行,比对同名指标。OCI bundle 保留本机,文件系统输入仍位于设备。性能数据必须绑定同一 ELF、环境和运行参数，失败不能用另一轮结果替代。
 
 ## 固定指令核的容器集成测量
 

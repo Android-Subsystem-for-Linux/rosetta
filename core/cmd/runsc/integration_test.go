@@ -1,0 +1,317 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// These tests use the installed product APK and an explicitly prepared rootfs.
+// Ordinary host checks do not implicitly claim Android coverage.
+type androidFixture struct {
+	bridge    adbBridge
+	binary    string
+	root      string
+	directory string
+}
+
+func TestAndroidProvider(t *testing.T) {
+	serial := os.Getenv("RUNSC_ANDROID_DEVICE")
+	if serial == "" {
+		t.Skip("set RUNSC_ANDROID_DEVICE, RUNSC_ANDROID_CLI and RUNSC_ANDROID_ROOTFS for installed-APK validation")
+	}
+	binary, root := os.Getenv("RUNSC_ANDROID_CLI"), os.Getenv("RUNSC_ANDROID_ROOTFS")
+	if !filepath.IsAbs(binary) || !strings.HasPrefix(root, "/data/") {
+		t.Fatal("explicit absolute CLI/rootfs inputs required")
+	}
+	fixture := androidFixture{bridge: adbBridge{serial: serial}, binary: binary, root: root, directory: t.TempDir()}
+	if value := fixture.adb(t, "shell", "id", "-u"); strings.TrimSpace(value) != "2000" {
+		t.Fatalf("ordinary shell UID required: %s", value)
+	}
+	t.Setenv("ANDROID_SERIAL", serial)
+	t.Run("cold_boot_and_exit", func(t *testing.T) {
+		fixture.adb(t, "shell", "am", "force-stop", "com.github.rosetta.app")
+		stdout, stderr, code := fixture.run(t, []string{"sh", "-c", "printf 'stdout-marker'; printf 'stderr-marker' >&2; exit 37"}, nil)
+		if code != 37 || string(stdout) != "stdout-marker" || string(stderr) != "stderr-marker" {
+			t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+		}
+	})
+	t.Run("binary_stdio_and_warm_bootstrap", func(t *testing.T) {
+		for _, size := range []int{0, 17, 1024 * 1024} {
+			t.Run(fmt.Sprint(size), func(t *testing.T) {
+				payload := make([]byte, size)
+				for i := range payload {
+					payload[i] = byte(i*73 + 19)
+				}
+				stdout, stderr, code := fixture.run(t, []string{"cat"}, payload)
+				if code != 0 || !bytes.Equal(stdout, payload) || len(stderr) != 0 {
+					t.Fatalf("size=%d exit=%d stdout=%d stderr=%q", size, code, len(stdout), stderr)
+				}
+			})
+		}
+	})
+	t.Run("invalid_bootstrap", func(t *testing.T) {
+		for _, method := range []string{"attach", "unknown"} {
+			raw := fixture.adb(t, "shell", "content", "call", "--uri", "content://com.github.rosetta.app.runsc", "--method", method,
+				"--extra", "port:l:0", "--extra", "token:s:invalid-port")
+			if err := fixture.bridge.checkReply([]byte(raw)); err == nil || !strings.Contains(err.Error(), "设备接入拒绝:") {
+				t.Fatalf("invalid bootstrap = %s, %v", raw, err)
+			}
+		}
+	})
+	t.Run("parallel_clients", func(t *testing.T) {
+		results := make(chan error, 2)
+		for i := 0; i < 2; i++ {
+			command := fixture.command(t, []string{"sh", "-c", "/bin/busybox sleep 1; printf parallel"})
+			go func() {
+				var output, errors bytes.Buffer
+				command.Stdout, command.Stderr = &output, &errors
+				err := command.Run()
+				if err != nil || output.String() != "parallel" || errors.Len() != 0 {
+					results <- fmt.Errorf("parallel run: %v, stdout=%q stderr=%q", err, output.String(), errors.String())
+					return
+				}
+				results <- nil
+			}()
+		}
+		for i := 0; i < 2; i++ {
+			if err := <-results; err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	t.Run("exec_pause_resume_and_linux_signal", func(t *testing.T) {
+		fixture.controlSession(t, false)
+	})
+	t.Run("cancel_blocked_stdin", func(t *testing.T) {
+		fixture.controlSession(t, true)
+	})
+	t.Run("supervisor_process_death", func(t *testing.T) {
+		fixture.supervisorDeath(t)
+	})
+	fixture.waitAbsent(t, "")
+	if reverse := fixture.adb(t, "reverse", "--list"); strings.TrimSpace(reverse) != "" {
+		t.Fatalf("reverse mapping leaked: %s", reverse)
+	}
+}
+
+func (f *androidFixture) adb(t *testing.T, args ...string) string {
+	t.Helper()
+	value, err := f.bridge.execute(t.Context(), args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(value)
+}
+
+func (f *androidFixture) command(t *testing.T, args []string) *exec.Cmd {
+	t.Helper()
+	id, err := token()
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, err := os.MkdirTemp(f.directory, "bundle-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := map[string]any{
+		"ociVersion": "1.0.2", "root": map[string]any{"path": f.root},
+		"process": map[string]any{"args": append([]string{"/bin/busybox"}, args...), "env": []string{"PATH=/bin"}, "cwd": "/"},
+		"mounts":  []map[string]string{{"destination": "/proc", "type": "proc"}, {"destination": "/dev", "type": "devtmpfs"}, {"destination": "/tmp", "type": "tmpfs"}},
+	}
+	data, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "config.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	adb, err := exec.LookPath("adb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(directory, "bin")
+	if err := os.Mkdir(wrapper, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Trace real adb invocations without introducing a production test hook.
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ROSETTA_RUNSC_TRACE\"\nexec '" + strings.ReplaceAll(adb, "'", "'\\''") + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(wrapper, "adb"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.CommandContext(t.Context(), f.binary, "run", "--bundle", directory, "runsc-test-"+id)
+	command.Env = append(os.Environ(), "PATH="+wrapper+string(os.PathListSeparator)+os.Getenv("PATH"), "ROSETTA_RUNSC_TRACE="+filepath.Join(directory, "adb.log"))
+	return command
+}
+
+func (f *androidFixture) run(t *testing.T, args []string, input []byte) ([]byte, []byte, int) {
+	t.Helper()
+	command := f.command(t, args)
+	command.Stdin = bytes.NewReader(input)
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	err := command.Run()
+	code := 0
+	if err != nil {
+		exit, ok := err.(*exec.ExitError)
+		if !ok {
+			t.Fatal(err)
+		}
+		code = exit.ExitCode()
+	}
+	trace, err := os.ReadFile(filepath.Join(command.Args[len(command.Args)-2], "adb.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := string(trace)
+	if strings.Contains(t.Name(), "/cold_boot_and_exit") {
+		if strings.Count(calls, "shell am start-foreground-service") != 1 {
+			t.Fatalf("cold FGS calls: %s", calls)
+		}
+	} else if strings.Contains(t.Name(), "/binary_stdio_and_warm_bootstrap/") {
+		if strings.Count(calls, "shell content call") != 1 || strings.Contains(calls, "shell am") {
+			t.Fatalf("warm bootstrap repeated: %s", calls)
+		}
+	}
+	if strings.Count(calls, "reverse --remove") != 1 {
+		t.Fatalf("mapping not released once: %s", calls)
+	}
+	return stdout.Bytes(), stderr.Bytes(), code
+}
+
+func (f *androidFixture) controlSession(t *testing.T, cancelInput bool) {
+	t.Helper()
+	command := f.command(t, []string{"sleep", "60"})
+	id := command.Args[len(command.Args)-1]
+	if cancelInput {
+		command.Stdin = bytes.NewReader(bytes.Repeat([]byte("x"), 8*1024*1024))
+	}
+	var stderr bytes.Buffer
+	command.Stderr = &stderr
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if command.ProcessState == nil {
+			_ = command.Process.Kill()
+			_ = command.Wait()
+		}
+	}()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		state, err := exec.CommandContext(t.Context(), f.binary, "state", id).Output()
+		fields := strings.Fields(string(state))
+		// Existing display format uses ContainerInfo.STATE_RUNNING (2).
+		if err == nil && len(fields) == 3 && fields[0] == id && fields[1] == "2" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("container did not start: %s", stderr.String())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if cancelInput {
+		if err := command.Process.Signal(os.Interrupt); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		execCommand := exec.CommandContext(t.Context(), f.binary, "exec", id, "/bin/busybox", "sh", "-c", "printf 'two words'; exit 23")
+		value, err := execCommand.Output()
+		exit, ok := err.(*exec.ExitError)
+		if !ok || exit.ExitCode() != 23 || string(value) != "two words" {
+			t.Fatalf("exec: %q, %v", value, err)
+		}
+		for _, operation := range []string{"pause", "resume"} {
+			if value, err := exec.CommandContext(t.Context(), f.binary, operation, id).CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v, %s", operation, err, value)
+			}
+		}
+		if value, err := exec.CommandContext(t.Context(), f.binary, "kill", "--all", id, "KILL").CombinedOutput(); err != nil {
+			t.Fatalf("kill: %v, %s", err, value)
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- command.Wait() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("terminated CLI unexpectedly returned success")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatalf("CLI failed to terminate: %s", stderr.String())
+	}
+	f.waitAbsent(t, id)
+}
+
+func (f *androidFixture) waitAbsent(t *testing.T, id string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	for {
+		output, err := exec.CommandContext(ctx, f.binary, "list").CombinedOutput()
+		if err != nil {
+			t.Fatalf("list failed: %v %s", err, output)
+		}
+		if (id == "" && strings.TrimSpace(string(output)) == "") || (id != "" && !strings.Contains(string(output), id)) {
+			return
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("container leaked: %s", output)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func (f *androidFixture) supervisorDeath(t *testing.T) {
+	t.Helper()
+	command := f.command(t, []string{"sleep", "60"})
+	id := command.Args[len(command.Args)-1]
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if command.ProcessState == nil {
+			_ = command.Process.Kill()
+			_ = command.Wait()
+		}
+	}()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		state, err := exec.CommandContext(t.Context(), f.binary, "state", id).Output()
+		fields := strings.Fields(string(state))
+		if err == nil && len(fields) == 3 && fields[1] == "2" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("container not running before death: %s", state)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	pid := strings.TrimSpace(f.adb(t, "shell", "pidof", "com.github.rosetta.app:supervisor"))
+	if strings.ContainsAny(pid, " \n\r") || pid == "" {
+		t.Fatalf("ambiguous Supervisor PID %q", pid)
+	}
+	f.adb(t, "shell", "run-as", "com.github.rosetta.app", "kill", "-9", pid)
+	done := make(chan error, 1)
+	go func() { done <- command.Wait() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("process death appeared as successful CLI completion")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("CLI did not observe Supervisor process death")
+	}
+	// The original run owner died; explicit management cleanup uses the recovered public API.
+	if output, err := exec.CommandContext(t.Context(), f.binary, "delete", id).CombinedOutput(); err != nil {
+		t.Fatalf("recovered delete: %v %s", err, output)
+	}
+	f.waitAbsent(t, id)
+}

@@ -54,6 +54,7 @@
 | [systrap 副本](gvisor/systrap.md) | hosted 接缝与差异审计 |
 | [hostcompat](gvisor/hostcompat.md) | Android/Linux 宿主兼容 |
 | [内核装配](runtime/kernel-capabilities.md) | 根挂载、虚拟 cgroup/NIC、真实 PTY |
+| [rootfs 输入](runtime/rootfs.md) | 调用方提供镜像，框架统一装载程序 |
 | [NT 同步设备](runtime/ntsync.md) | 树外 Go 设备、原子等待与 FD 生命周期 |
 | [内存文件](runtime/memory.md) | memfd、JIT 与引用生命周期 |
 | [静态资源](resources/assets.md) | assets/embed 与只读 guest 资源树 |
@@ -62,7 +63,7 @@
 
 | 文档 | 内容 |
 |---|---|
-| [runsc gRPC](ipc/runsc-grpc.md) | CLI 回拨、命令、stdio 与取消 |
+| [Mac runsc 接入](ipc/runsc-grpc.md) | [Provider 启动/引导](ipc/runsc-control.md) · [参数/stdio/取消](ipc/runsc-stream.md) |
 | [Binder](ipc/binder.md) | 共同进程接口、角色方法与类型 |
 | [Kotlin ↔ Go](ipc/native-bindings.md) | 直接参数、批量 PB、FD、JSON 例外 |
 | [Executor 引导](ipc/executor-bootstrap.md) | 单源 PB、资源与就绪结果 |

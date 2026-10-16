@@ -50,7 +50,7 @@
 
 ### 进程与 Worker
 
-- Supervisor 是唯一的产品前台服务。组件选择只在 Kotlin 里做;Go/Rust 不理解 Android 进程槽位。sentry 分别持有到 gofer 与 executor(含空闲 stub)的重要绑定。
+- SupervisorService 是唯一 FGS,位于 `:supervisor`。workers 的 RunscEdgeProvider 同处该进程,只通过公开 AIDL 工作,不依赖 Supervisor 内部对象或私有作用域。content 只触发 gRPC 接入;Provider 与 Mac 经 gRPC 协商 FGS 启动和绑定,由 Mac 执行 adb shell am start-foreground-service。Provider 使用 Application Context 维护唯一共享绑定,不使用 BIND_AUTO_CREATE,死绑定先解除后重绑。启动重试有总期限;业务 Start 首次尝试发送为提交边界,之后不重放。Supervisor 内部初始化沿用原管理调用的等待,不新增状态 AIDL。命令、参数和 stdio 统一走 gRPC,不在 Provider 复制命令方法,不增加 runsc status 子命令。组件选择只在 Kotlin 里做;Go/Rust 不理解 Worker 槽位。sentry 分别持有到 gofer 与 executor(含空闲 stub)的重要绑定。
 - 两层进程抽象:所有角色共享 WorkerId、WorkerLaunch、WorkerManager、WorkerService、组件池与 workers 公共进程表。ServiceLoader 一次加载 `@AutoService(RoleFactory::class)` 注册的实现并缓存为只读 map,Factory 按需创建 Role;Role 持有 Context、参数与作用域,业务可以自行使用 DB,框架不强制 Room/DAO。
 - Worker 使用普通应用 UID,每个活进程只装一个固定角色(sentry/gofer/executor),角色不混载、不互换。新角色实现 Role 与公开无参 Factory 并标注 AutoService 即可接入;不维护中央角色枚举、创建用的 `when` 或参数/endpoint 联合类型,不复制进程管理链。不使用 isolated 组件、probe 或内存能力服务;不添加 prepared/cancel 地址空间接口。
 - KSP 只生成普通 Service 子类、进程名与索引。统一 WorkerService 组件池上限 512。

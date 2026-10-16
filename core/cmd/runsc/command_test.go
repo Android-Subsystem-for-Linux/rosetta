@@ -1,13 +1,9 @@
-//go:build android && arm64
-
 package main
 
 import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"golang.org/x/sys/unix"
 )
 
 func TestValuedGlobalFlagsAreSkippedBeforeTheSubcommand(t *testing.T) {
@@ -50,13 +46,13 @@ func TestGlobalBundleAcceptsSeparateAndInlineForms(t *testing.T) {
 }
 
 func TestKillAcceptsNumbersAndNamesAndAll(t *testing.T) {
-	for argv, want := range map[string]int32{"9": 9, "KILL": int32(unix.SIGKILL), "SIGUSR1": int32(unix.SIGUSR1)} {
+	for argv, want := range map[string]int32{"9": 9, "KILL": 9, "SIGUSR1": 10} {
 		start, err := parseCommand([]string{"runsc", "kill", "--all", "c", argv})
 		if err != nil || start.GetKill().GetSignal() != want || !start.GetKill().GetAll() {
 			t.Fatalf("kill %s = %v, %v", argv, start, err)
 		}
 	}
-	if start, err := parseCommand([]string{"runsc", "kill", "c"}); err != nil || start.GetKill().GetSignal() != int32(unix.SIGTERM) {
+	if start, err := parseCommand([]string{"runsc", "kill", "c"}); err != nil || start.GetKill().GetSignal() != 15 {
 		t.Fatalf("default kill = %v, %v", start, err)
 	}
 }
@@ -67,6 +63,8 @@ func TestUsageErrorsAreReportedLocally(t *testing.T) {
 		{"runsc", "-network", "none"},
 		{"runsc", "--bundle"},
 		{"runsc", "unknown"},
+		{"runsc", "workers"},
+		{"runsc", "status"},
 		{"runsc", "state"},
 		{"runsc", "exec", "c"},
 		{"runsc", "exec", "c", "--"},

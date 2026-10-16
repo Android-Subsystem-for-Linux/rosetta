@@ -1,0 +1,68 @@
+# runsc 参数、stdio 与取消
+
+[接入架构](runsc-grpc.md) · [启动与控制接口](runsc-control.md)
+
+**Mac 持有真实的标准输入输出；gRPC 保持二进制字节，Exit 消息决定 CLI 退出码。** Provider 的同步回执不等待 guest 运行结束。
+
+## 流与业务帧
+
+单一源为 `proto/src/main/proto/rosetta/runsc/v1/runsc.proto`。服务保持 `RunscEdge.Attach(stream UpFrame) returns (stream DownFrame)`：Android 是 gRPC client，Mac 是 server，连接经 adb reverse 到 Mac loopback。
+
+| 消息 | 字段 | 完整类型 | 含义 |
+|---|---|---|---|
+| DownFrame | start | `Start`，oneof | 首个业务帧；唯一命令分派来源及完整结构化参数 |
+| DownFrame | stdin | Protobuf `bytes`，oneof | 原始输入分块 |
+| DownFrame | stdin_eof | Protobuf `bool`，oneof | 必须为 true；关闭输入，继续接收输出 |
+| UpFrame | stdout / stderr | Protobuf `bytes`，oneof | 各自的原始输出分块 |
+| UpFrame | error | `EdgeError`，oneof | message 为 Protobuf string，可读错误；随后必须非零退出 |
+| UpFrame | exit | `Exit`，oneof | code 为 Protobuf int32；有界排空后发送一次 |
+
+认证 metadata 为 `x-rosetta-token`。Attach 先执行[启动协商与绑定](runsc-control.md#grpc-启动消息)，收到 SupervisorConnected 后才发送 Start。启动阶段的 EdgeError / Exit 同样有效；业务 Start 后不再接受启动控制消息。空帧、重复/提前 Start、乱序及未知值报错。content attach 只触发接入。
+
+### `Start` 参数
+
+| CLI 命令 | Start 的 oneof 字段 | 参数与完整类型 |
+|---|---|---|
+| run | run：`Run` | container_id：Protobuf string；spec_json：Protobuf string，本机 bundle 的 config.json 原文 |
+| exec | exec：`Exec` | container_id：Protobuf string；argv：repeated string，保留空格和空参数 |
+| kill | kill：`Kill` | container_id：Protobuf string；signal：Protobuf int32，Linux 编号；all：Protobuf bool |
+| state/delete/pause/resume | 各自同名字段：`ContainerRef` | container_id：Protobuf string |
+| list | list_containers：`ListContainers` | 无字段 |
+
+命令与参数只传一次，随后只有 stdin/EOF。gRPC 统一承载命令、参数和结果，不将 OCI 或 argv 放进 shell/Bundle 引导调用，不维护第二套命令契约。OCI 原文是既定 JSON 例外。
+
+## 作用域与 FD 所有权
+
+```mermaid
+flowchart TB
+    P["Provider 的进程生命周期所有者"] --> B["共享 Supervisor 绑定与重绑"]
+    P --> S["每 CLI 一个会话子 Job"]
+    S --> G["认证 gRPC 流"]
+    S --> C["命令与本次资源"]
+    S --> IO["stdin / stdout / stderr 子任务"]
+    S --> End["完成 / 取消 / 断连 / Binder 失效"]
+    End --> Close["关闭 FD / 结束流 / 释放本次资源"]
+```
+
+Provider 没有 Service lifecycleScope。其接入对象显式持有进程生命周期 Scope，绑定、会话和管道任务都属于这棵树；关闭所有者时取消子任务并解绑。它不借用 Supervisor 的私有 Scope、不伪造 LifecycleOwner，也不将 Supervisor 的生命周期与某个 CLI 耦合。进程被杀不保证 Java finally 执行。
+
+| 资源 | 所有者与交接 |
+|---|---|
+| stdin 写端、stdout/stderr 读端 | 会话持有；EOF、取消或完成时关闭一次 |
+| 交给 start/exec 的 PFD | AIDL 调用层持有到调用返回，finally 关闭本层引用；接收方保留自己取得的引用 |
+| gRPC channel / 有界队列 | 当前会话；结束即关闭，不建立心跳或额外查询 RPC |
+| run 创建的容器 | 成功创建后立即登记在当前任务；正常完成/断连清理时删除本次容器 |
+| exec 会话 | 完成即释放；取消/断连时只终止本次未完成 exec，不删除容器 |
+| 查询/信号操作 | 不取得目标容器的生命周期 |
+
+Binder 调用在 IO 上执行，Mutex 只保护短时会话状态，不包 RPC 或等待。进入挂起领域后不嵌套 runBlocking。取消不代表远端操作未执行；存活接入对象记录已取得的资源并在 finally 清理，不自动重放业务操作。
+
+## 流量、结束与故障
+
+stdio 使用 16KiB 分块、有界队列和挂起背压。公开 SDK AutoCloseInputStream/AutoCloseOutputStream 持有 FD，经 FileChannel 在 `runInterruptible` 中读写，使取消能中断并关闭通道；不增加 poll、JNA 或非阻塞标志。
+
+命令退出后，stdout/stderr 各最多排空 2 秒；超时关闭读端，避免后代持写端时永久等待。已入队输出先于 Exit 发送。没有任何 stdin 数据时 EOF 仍关闭写端。阻塞输入不能阻止发现连接死亡：会话独立观察专用 channel 的状态，失败时结束管道子任务。
+
+CLI 只有收到合法 Exit 才使用其中的退出码；缺失 Exit、提前 EOF、协议错误或 ADB 断开均非零退出。Supervisor Binder 失效结束当前会话，不重试命令。接入所在进程被 SIGKILL 时不能保证主动删除已创建容器，仍由 Supervisor 的既有持久身份/恢复契约管理，不新增 CLI 恢复系统。
+
+宿主 CLI 被 SIGKILL 时无法执行 finally，adbd 中的 reverse 不保证自动消失。测试运行器超时后先发 SIGTERM，让 CLI 关闭本次流和隧道；有界收尾仍不退出才 SIGKILL，结果始终记为超时，不将收尾改为通过。它只释放本次拥有的映射，不使用 remove-all。

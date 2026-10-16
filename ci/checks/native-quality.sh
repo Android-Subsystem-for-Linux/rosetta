@@ -27,6 +27,10 @@ case "${1:-}" in
     export CC="$prebuilt/bin/aarch64-linux-android26-clang"
     "$tool_dir/golangci-lint" run --config "$repo/.golangci.yml" ./...
     "$tool_dir/golangci-lint" run --config "$repo/.golangci.yml" --build-tags rosetta_mobile_assets ./...
+    # The CLI executes on the development host and must also be checked in that environment.
+    export GOOS=$(go env GOHOSTOS) GOARCH=$(go env GOHOSTARCH) CGO_ENABLED=0
+    "$tool_dir/golangci-lint" run --config "$repo/.golangci.yml" ./cmd/runsc
+    go test ./cmd/runsc
     ;;
   rust)
     for manifest in "${manifests[@]}"; do cargo fmt --all --manifest-path "$manifest" --check; done

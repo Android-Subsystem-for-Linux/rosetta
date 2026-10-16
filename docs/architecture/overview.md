@@ -8,20 +8,24 @@ Rosetta 在一个普通 Android 应用里运行 Linux 容器:不需要宿主 roo
 
 | 原则 | 含义 |
 |---|---|
+| 框架与 App 解耦 | App 提供业务与执行输入,框架提供通用机制;不通过资源名、程序名或默认目录识别 App 场景。见[模块职责](modules.md)与[rootfs 输入](../runtime/rootfs.md) |
 | gVisor 最小修改 | 补丁只保留无法在树外实现的接入点,按主题分别提交;binfmt、文件元数据等具体实现放在树外。宿主兼容包 `hostcompat` 是例外,它放在树内能让所有调用点直接使用。见 [gVisor 分支](../gvisor/fork.md) |
 | systrap 协议不变 | Sentry 运行上游 systrap 平台;a64shim 在 executor 进程里复刻上游 stub 的执行环境。AMS 进程模型与原生 stub 的差异用 D-Bus 上的 ExecutorControl 补齐,不改共享消息与寄存器布局。见 [systrap 副本](../gvisor/systrap.md) |
 | 正确性与透明性 | DBT 优化保持 guest 寄存器、内存、异常和信号语义；见[控制流契约](../dbt/control-flow.md) |
 | 性能第一 | 安全措施不能拖慢热路径。所有 Worker 共用应用 UID,只给 DBT 执行线程加轻量 seccomp。见 [安全模型](security.md) |
-| 进程由 Android 管理 | 每个 Worker 是一个 AMS Service 进程,只装一个固定角色;Supervisor 是唯一的前台服务。见 [Worker 管理](../workers/management.md) |
+| 进程由 Android 管理 | 每个 Worker 是一个 AMS Service 进程,只装一个固定角色;Supervisor 是唯一 FGS,与 workers 的 CLI Provider 同处 `:supervisor`。见 [Worker 管理](../workers/management.md) |
 | 从空数据部署 | 版本升级卸载重装,不写数据迁移、旧接口适配或旧目录清理 |
 
 ## 进程与角色
 
 ```mermaid
 flowchart TB
-    CLI["runsc CLI<br/>adb shell / 宿主工具"] <-->|"gRPC 双向流"| Edge
-    subgraph Supervisor["Supervisor"]
-        Edge["RunscEdge"] --> M["WorkerManager<br/>出生快照 / 512 组件池"]
+    CLI["Mac runsc CLI"] <-->|"content 接入引导 / gRPC 命令与字节流<br/>adb reverse"| Edge
+    UI["App UI"] --> API
+    subgraph Supervisor[":supervisor · workers 框架"]
+        Edge["RunscEdgeProvider<br/>会话 / 命令适配 / stdio"] --> API["公开 AIDL"]
+        API --> SupService["SupervisorService<br/>唯一 FGS"]
+        SupService --> M["WorkerManager<br/>出生快照 / 512 组件池"]
     end
     M --> S
     M --> G
@@ -42,7 +46,8 @@ flowchart TB
 
 | 角色 | 职责 |
 |---|---|
-| Supervisor | 容器编排、Worker 出生与回收、runsc 接入;唯一的前台服务 |
+| Supervisor | 容器编排、Worker 出生与回收;通用管理 AIDL 与 FGS |
+| RunscEdgeProvider | workers 框架的 CLI 接入组件，位于 :supervisor；只绑定并使用公开 AIDL，无独立 FGS |
 | sentry | 一个容器的 gVisor Kernel;持有文件系统前端和地址空间池；文件系统见专题契约 |
 | gofer | 与 sentry 一对一；文件系统中交付挂载 FD，并承担原 LISAFS 保留路径 |
 | executor | 一个 guest 地址空间(对应上游 systrap 的一个 stub 进程);guest 线程在它的原生线程间迁移；a64shim 后台直接读写 App 共享缓存文件 |
@@ -55,10 +60,12 @@ flowchart TB
 ```mermaid
 sequenceDiagram
     participant C as runsc CLI
+    participant P as workers Provider
     participant Sup as Supervisor
     participant S as sentry
     participant E as executor
-    C->>Sup: Attach(run/exec)
+    C->>P: content attach 引导；gRPC Start/stdio
+    P->>Sup: 公开 AIDL run/exec
     Sup->>S: 启动容器
     S->>Sup: 需要地址空间
     Sup->>E: 出生或认养 Worker
@@ -78,7 +85,7 @@ x86_64 的现有 binfmt 路径、Box64 的 JIT 适配目标见 [Box64 / x64](../
 
 | 边界 | 机制 | 契约 |
 |---|---|---|
-| CLI ↔ Supervisor | gRPC 双向流 | [runsc gRPC](../ipc/runsc-grpc.md) |
+| Mac CLI ↔ workers Provider | adb content 接入引导；命令、参数与 stdio 统一走 gRPC；Provider 通过公开 AIDL 使用 Supervisor | [runsc 接入](../ipc/runsc-grpc.md) |
 | Kotlin ↔ Go | gomobile;集合类数据用同源 Protobuf 批量传递 | [参数与 FD](../ipc/native-bindings.md) |
 | Kotlin ↔ Rust | UniFFI;引导消息是同源 Protobuf，Context.dataDir 直接传字符串 | [Executor 引导](../ipc/executor-bootstrap.md) |
 | 进程之间 | Binder 传代理和 FD,不传原生堆指针 | [Binder 接口](../ipc/binder.md) |

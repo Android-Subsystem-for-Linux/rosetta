@@ -117,7 +117,7 @@ local_fd 使用非 packed 编码，后续字段截断时仍可回收已完整解
 |---|---|
 | config.json / ContainerParams.specJson / SentryRole.Arguments.specJson | OCI 配置输入，原始 JSON 字符串到 Go 解析 |
 | RoleFactory KSerializer / WorkerStore.arguments_json / 容器 spec_json | 数据库参数持久化，继续 kotlinx.serialization JSON；不改变 Room schema |
-| runsc workers 的 stdout | CLI 展示文本，原样经 gRPC bytes 输出 |
+| runsc state/list 的 stdout | CLI 展示文本，原样经 gRPC bytes 输出；不作为内部参数容器 |
 
 不把第三方 gVisor 的 OCI、日志或内部实现 JSON 纳入批量替换；不因检索到 serde_json 依赖而修改 Rust。
 

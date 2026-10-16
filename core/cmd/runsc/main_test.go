@@ -1,5 +1,3 @@
-//go:build android && arm64
-
 package main
 
 import (
@@ -23,6 +21,11 @@ import (
 
 func startEdge(t *testing.T, input []byte, argv []string) (*edge, runscpb.RunscEdgeClient, *bytes.Buffer, *bytes.Buffer) {
 	t.Helper()
+	return startEdgeReceipt(t, input, argv, true)
+}
+
+func startEdgeReceipt(t *testing.T, input []byte, argv []string, accepted bool) (*edge, runscpb.RunscEdgeClient, *bytes.Buffer, *bytes.Buffer) {
+	t.Helper()
 	var stdout, stderr bytes.Buffer
 	start, err := parseCommand(argv)
 	if err != nil {
@@ -31,6 +34,11 @@ func startEdge(t *testing.T, input []byte, argv []string) (*edge, runscpb.RunscE
 	session := &edge{
 		start: start, token: "session-token", stdin: bytes.NewReader(input), stdout: &stdout, stderr: &stderr,
 		ready: make(chan struct{}), finished: make(chan int, 1),
+		accepted: make(chan struct{}), retry: make(chan struct{}, 1),
+		startSupervisor: func(context.Context) error { return nil },
+	}
+	if accepted {
+		close(session.accepted)
 	}
 	listener := bufconn.Listen(64 * 1024)
 	server := grpc.NewServer()
@@ -100,6 +108,9 @@ func TestAttachAuthenticatesBeforeClaimAndStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := stream.Send(&runscpb.UpFrame{Kind: &runscpb.UpFrame_SupervisorConnected{SupervisorConnected: &runscpb.SupervisorConnected{}}}); err != nil {
+		t.Fatal(err)
+	}
 	if frame, err := stream.Recv(); err != nil || frame.GetStart() == nil {
 		t.Fatalf("authorized Attach first message = (%v, %v)", frame, err)
 	}
@@ -123,6 +134,9 @@ func TestAttachPreservesArgvAndBinaryStdio(t *testing.T) {
 	session, client, stdout, stderr := startEdge(t, input, argv)
 	stream, err := client.Attach(edgeContext(t, session.token))
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&runscpb.UpFrame{Kind: &runscpb.UpFrame_SupervisorConnected{SupervisorConnected: &runscpb.SupervisorConnected{}}}); err != nil {
 		t.Fatal(err)
 	}
 	start, err := stream.Recv()
@@ -172,6 +186,9 @@ func TestAttachEmptyInputEOFAndErrorExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := stream.Send(&runscpb.UpFrame{Kind: &runscpb.UpFrame_SupervisorConnected{SupervisorConnected: &runscpb.SupervisorConnected{}}}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := stream.Recv(); err != nil {
 		t.Fatal(err)
 	}
@@ -198,6 +215,9 @@ func TestAttachDisconnectWithoutExitFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := stream.Send(&runscpb.UpFrame{Kind: &runscpb.UpFrame_SupervisorConnected{SupervisorConnected: &runscpb.SupervisorConnected{}}}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := stream.Recv(); err != nil {
 		t.Fatal(err)
 	}
@@ -209,5 +229,156 @@ func TestAttachDisconnectWithoutExitFails(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), io.EOF.Error()) {
 		t.Fatalf("missing disconnect diagnostic: %q", stderr.String())
+	}
+}
+
+func TestBootstrapRequestsFGSBeforeStart(t *testing.T) {
+	session, client, _, _ := startEdge(t, nil, []string{"runsc", "list"})
+	stream, err := client.Attach(edgeContext(t, session.token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&runscpb.UpFrame{Kind: &runscpb.UpFrame_StartSupervisor{StartSupervisor: &runscpb.StartSupervisor{}}}); err != nil {
+		t.Fatal(err)
+	}
+	frame, err := stream.Recv()
+	if err != nil || !frame.GetSupervisorStartResult().GetSuccess() {
+		t.Fatalf("startup result = %v, %v", frame, err)
+	}
+	select {
+	case <-session.ready:
+		t.Fatal("FGS ACK committed the command before Binder connection")
+	default:
+	}
+	if err := stream.Send(&runscpb.UpFrame{Kind: &runscpb.UpFrame_SupervisorConnected{SupervisorConnected: &runscpb.SupervisorConnected{}}}); err != nil {
+		t.Fatal(err)
+	}
+	if frame, err := stream.Recv(); err != nil || frame.GetStart() == nil {
+		t.Fatalf("Start = %v, %v", frame, err)
+	}
+	sendExit(t, stream, 0)
+	if code := finishEdge(t, session); code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+}
+
+func TestLostStartupStreamMayReconnectWithoutReplayingStart(t *testing.T) {
+	session, client, _, stderr := startEdge(t, nil, []string{"runsc", "list"})
+	ctx, cancel := context.WithCancel(edgeContext(t, session.token))
+	stream, err := client.Attach(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&runscpb.UpFrame{Kind: &runscpb.UpFrame_StartSupervisor{StartSupervisor: &runscpb.StartSupervisor{}}}); err != nil {
+		t.Fatal(err)
+	}
+	if frame, err := stream.Recv(); err != nil || !frame.GetSupervisorStartResult().GetSuccess() {
+		t.Fatalf("ACK = %v, %v", frame, err)
+	}
+	cancel()
+	select {
+	case <-session.retry:
+	case <-time.After(5 * time.Second):
+		t.Fatal("lost startup stream was not released")
+	}
+	select {
+	case <-session.finished:
+		t.Fatal("transient startup disconnect terminated the CLI")
+	default:
+	}
+	replacement, err := client.Attach(edgeContext(t, session.token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := replacement.Send(&runscpb.UpFrame{Kind: &runscpb.UpFrame_SupervisorConnected{SupervisorConnected: &runscpb.SupervisorConnected{}}}); err != nil {
+		t.Fatal(err)
+	}
+	if frame, err := replacement.Recv(); err != nil || frame.GetStart() == nil {
+		t.Fatalf("replacement Start = %v, %v", frame, err)
+	}
+	if err := replacement.CloseSend(); err != nil {
+		t.Fatal(err)
+	}
+	if code := finishEdge(t, session); code != 1 {
+		t.Fatalf("post-Start disconnect exit = %d", code)
+	}
+	third, err := client.Attach(edgeContext(t, session.token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := third.Recv(); status.Code(err) != codes.AlreadyExists {
+		t.Fatalf("committed replacement = %v", err)
+	}
+	if strings.Count(stderr.String(), "runsc 接入流中断") != 1 {
+		t.Fatalf("transient error leaked into stderr: %q", stderr.String())
+	}
+}
+
+func TestBootstrapFailureUsesExistingErrorExit(t *testing.T) {
+	session, client, _, stderr := startEdge(t, nil, []string{"runsc", "list"})
+	stream, err := client.Attach(edgeContext(t, session.token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&runscpb.UpFrame{Kind: &runscpb.UpFrame_Error{Error: &runscpb.EdgeError{Message: "binding denied"}}}); err != nil {
+		t.Fatal(err)
+	}
+	sendExit(t, stream, 1)
+	if code := finishEdge(t, session); code != 1 || stderr.String() != "binding denied\n" {
+		t.Fatalf("startup failure = %d, %q", code, stderr.String())
+	}
+	select {
+	case <-session.ready:
+		t.Fatal("failure committed Start")
+	default:
+	}
+}
+
+func TestBootstrapRejectsBusinessOutputAndSuccessExit(t *testing.T) {
+	for name, frame := range map[string]*runscpb.UpFrame{
+		"stdout":  {Kind: &runscpb.UpFrame_Stdout{Stdout: []byte("premature")}},
+		"success": {Kind: &runscpb.UpFrame_Exit{Exit: &runscpb.Exit{Code: 0}}},
+		"empty":   {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			session, client, _, _ := startEdge(t, nil, []string{"runsc", "list"})
+			stream, err := client.Attach(edgeContext(t, session.token))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := stream.Send(frame); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := stream.Recv(); status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("phase error = %v", err)
+			}
+			if code := finishEdge(t, session); code != 1 {
+				t.Fatalf("invalid phase exit = %d", code)
+			}
+		})
+	}
+}
+
+func TestBusinessStartWaitsForContentReceipt(t *testing.T) {
+	session, client, _, _ := startEdgeReceipt(t, nil, []string{"runsc", "list"}, false)
+	stream, err := client.Attach(edgeContext(t, session.token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Send(&runscpb.UpFrame{Kind: &runscpb.UpFrame_SupervisorConnected{SupervisorConnected: &runscpb.SupervisorConnected{}}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-session.ready:
+		t.Fatal("Start committed before positive content receipt")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(session.accepted)
+	if frame, err := stream.Recv(); err != nil || frame.GetStart() == nil {
+		t.Fatalf("Start after receipt = %v, %v", frame, err)
+	}
+	sendExit(t, stream, 0)
+	if code := finishEdge(t, session); code != 0 {
+		t.Fatalf("exit=%d", code)
 	}
 }
