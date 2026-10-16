@@ -34,6 +34,7 @@ class SentryHostBinderAdapter(
         config: ByteArray,
         memoryFileFD: Long,
         controlFD: Long,
+        killFD: Long,
     ): AddressSpaceProxy = runBlocking(scope.coroutineContext) {
         /* systrap 原 fd 归 Go 的数据面所有——必须 dup 而非 adopt:
          * adopt 会把 Kotlin PFD 与 Go shared.close 置成双主(fdsan 崩进程)。
@@ -43,7 +44,8 @@ class SentryHostBinderAdapter(
         val info = try {
             fds += ParcelFileDescriptor.fromFd(memoryFileFD.toInt())
             fds += ParcelFileDescriptor.fromFd(controlFD.toInt())
-            session.spawnAddressSpace(native, fds[0], fds[1])
+            fds += ParcelFileDescriptor.fromFd(killFD.toInt())
+            session.spawnAddressSpace(native, fds[0], fds[1], fds[2])
         } finally {
             fds.forEach { runCatching { it.close() } }
         }
@@ -90,8 +92,10 @@ class SentryHostBinderAdapter(
         }
 
         override fun ready(): ByteArray = info.ready.metadata.toByteArray()
-        override fun createThread(sysmsgID: Long): Long =
-            info.service.createThread(sysmsgID).toLong()
+        override fun createThread(sysmsgID: Long, interruptFD: Long): Long =
+            ParcelFileDescriptor.fromFd(interruptFD.toInt()).use { interrupt ->
+                info.service.createThread(sysmsgID, interrupt).toLong()
+            }
         override fun startThread(sysmsgID: Long) = info.service.startThread(sysmsgID)
     }
 

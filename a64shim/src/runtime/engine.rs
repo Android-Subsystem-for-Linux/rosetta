@@ -29,6 +29,7 @@ use crate::{
 use prost::Message;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    os::fd::OwnedFd,
     sync::{
         Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
@@ -399,9 +400,14 @@ mod tests {
         for bytes in [vec![0x80], Bootstrap::default().encode_to_vec()] {
             let (memory, mut memory_peer) = UnixStream::pair().unwrap();
             let (control, mut control_peer) = UnixStream::pair().unwrap();
+            let (kill, mut kill_peer) = UnixStream::pair().unwrap();
             let result = Engine::attach_hosted(
                 bytes,
-                vec![memory.into_raw_fd(), control.into_raw_fd()],
+                vec![
+                    memory.into_raw_fd(),
+                    control.into_raw_fd(),
+                    kill.into_raw_fd(),
+                ],
                 0,
                 "/invalid-bootstrap-test".into(),
             );
@@ -411,6 +417,7 @@ mod tests {
             ));
             assert_eq!(memory_peer.read(&mut [0]).unwrap(), 0);
             assert_eq!(control_peer.read(&mut [0]).unwrap(), 0);
+            assert_eq!(kill_peer.read(&mut [0]).unwrap(), 0);
         }
     }
 }
@@ -626,6 +633,8 @@ pub struct Engine {
     persistent: Option<CacheRuntime>,
     syscall: SyscallMessage,
     syscall_tid: AtomicI32,
+    // Kept through stop: forced termination remains available during/after joins.
+    _kill: Option<OwnedFd>,
     syscall_join: Mutex<Option<JoinHandle<()>>>,
     queue: OnceLock<Arc<Queue>>,
     threads: Mutex<BTreeMap<u32, ExecutorThread>>,
@@ -696,9 +705,9 @@ impl Engine {
         );
         // 先接收所有权,配置和重复初始化的失败路径也会自动关闭 FD。
         let mut owned = sys::take_fds(fds)?;
-        if owned.len() != if trusted_uid.is_some() { 2 } else { 1 } {
+        if owned.len() != if trusted_uid.is_some() { 3 } else { 1 } {
             return Err(EngineError::Configuration(
-                "需要 memoryFile 与引导的 native D-Bus 端点",
+                "需要 memoryFile、native D-Bus 与终止 pipe",
             ));
         }
         if data_dir.as_ref().is_some_and(|path| {
@@ -710,6 +719,9 @@ impl Engine {
         }
         let config = config()?;
         config.validate().map_err(EngineError::Configuration)?;
+        let kill = trusted_uid
+            .map(|_| sys::SignalPipe::bind_kill(owned.pop().expect("kill FD")))
+            .transpose()?;
         let control_fd = trusted_uid.map(|_| owned.pop().expect("控制 FD"));
         let file = Arc::new(owned.pop().expect("memoryFile FD"));
         let mappings = Arc::new(super::files::Table::seeded(
@@ -756,6 +768,7 @@ impl Engine {
             persistent,
             syscall,
             syscall_tid: AtomicI32::new(0),
+            _kill: kill,
             syscall_join: Mutex::new(None),
             queue: OnceLock::new(),
             threads: Mutex::new(BTreeMap::new()),
@@ -957,7 +970,11 @@ impl Engine {
     }
     /// 创建线程时先返回真实 TID。sentry 完成上游共享栈/Msg 初始化后,
     /// 才通过 start_thread 开门;因此线程不读取半初始化协议区。
-    pub fn create_thread(self: &Arc<Self>, id: u32) -> Result<i32, EngineError> {
+    pub fn create_thread(
+        self: &Arc<Self>,
+        id: u32,
+        interrupt: OwnedFd,
+    ) -> Result<i32, EngineError> {
         if let Some(control) = &self.control {
             control.ready()?;
         }
@@ -979,7 +996,7 @@ impl Engine {
             .name(format!("a64-exec-{id}"))
             .spawn(move || {
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    engine.executor_loop(id, start, sender)
+                    engine.executor_loop(id, interrupt, start, sender)
                 })) {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => sys::fatal(error),
@@ -1037,6 +1054,7 @@ impl Engine {
     fn executor_loop(
         self: &Arc<Self>,
         id: u32,
+        interrupt: OwnedFd,
         gate: Arc<StartGate>,
         ready: mpsc::SyncSender<Result<i32, EngineError>>,
     ) -> Result<(), EngineError> {
@@ -1076,7 +1094,15 @@ impl Engine {
                 return Ok(());
             }
         };
-        let registration = match signal::register(tlb.as_mut(), Arc::clone(&self.cache)) {
+        let interrupt = match sys::SignalPipe::bind(interrupt) {
+            Ok(pipe) => pipe,
+            Err(error) => {
+                let _ = ready.send(Err(error.into()));
+                return Ok(());
+            }
+        };
+        let registration = match signal::register(tlb.as_mut(), Arc::clone(&self.cache), interrupt)
+        {
             Ok(registration) => registration,
             Err(error) => {
                 let _ = ready.send(Err(error.into()));

@@ -66,4 +66,4 @@ flowchart TB
 | 宿主 API | 基础调用复用 libc/rustix;NDK 能力优先 ndk 0.9,其次 ndk-sys 0.6;确实缺失的声明才扩展现有 bindgen |
 | 绑定与日志 | 对 Kotlin 的接口由 UniFFI 生成;android_logger + log,进程内初始化一次 |
 | 执行线程过滤 | 只有 `a64-exec-*` 线程安装附加 seccomp,见 [安全模型](../architecture/security.md) |
-| 协议 | sysmsg、context queue、futex 与寄存器布局保持上游;Tgkill 与映射文件交付走 [ExecutorControl](../ipc/executor-control.md) |
+| 协议 | sysmsg、context queue、futex 与寄存器布局保持上游;中断走[执行端信号 pipe](../ipc/executor-signals.md),映射文件交付走 [ExecutorControl](../ipc/executor-control.md) |

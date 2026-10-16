@@ -97,6 +97,11 @@ type Attachment struct {
 	PID        int32
 	SyscallTID int32
 
+	signalsMu     sync.RWMutex
+	interrupts    map[uint64]*signalPipe
+	kill          *signalPipe
+	signalsClosed bool
+
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -131,7 +136,20 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 			_ = unix.Close(clientFD)
 		}
 	}()
-	space, err := h.sessionSnapshot().SpawnAddressSpace(encoded, int64(memory.FD()), int64(sockets[1]))
+	kill := &signalPipe{}
+	if err := kill.init(); err != nil {
+		_ = unix.Close(sockets[1])
+		return nil, err
+	}
+	retained := false
+	defer func() {
+		if !retained {
+			kill.close()
+		}
+	}()
+	space, err := h.sessionSnapshot().SpawnAddressSpace(encoded, int64(memory.FD()), int64(sockets[1]), int64(kill.read))
+	_ = unix.Close(kill.read)
+	kill.read = -1
 	_ = unix.Close(sockets[1])
 	if err != nil {
 		return nil, err
@@ -176,27 +194,128 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 		_ = client.Close()
 		return nil, err
 	}
-	return &Attachment{ID: space.ID(), proxy: space, control: client, files: table,
+	retained = true
+	return &Attachment{kill: kill, interrupts: make(map[uint64]*signalPipe), ID: space.ID(), proxy: space, control: client, files: table,
 		GuestLo: 0, GuestHi: limit, PID: ready.Pid, SyscallTID: ready.SyscallTid}, nil
 }
 
+// signalPipe owns both ends until Binder has duplicated the receiver end.
+// Its writer is borrowed only while Attachment.signalsMu is held.
+type signalPipe struct{ read, write int }
+
+func (p *signalPipe) init() error {
+	p.read, p.write = -1, -1
+	var fds [2]int
+	if err := unix.Pipe2(fds[:], unix.O_NONBLOCK|unix.O_CLOEXEC); err != nil {
+		return err
+	}
+	p.read, p.write = fds[0], fds[1]
+	if _, err := unix.FcntlInt(uintptr(p.read), unix.F_SETPIPE_SZ, 4096); err != nil {
+		p.close()
+		return err
+	}
+	return nil
+}
+func (p *signalPipe) close() {
+	if p.read >= 0 {
+		_ = unix.Close(p.read)
+		p.read = -1
+	}
+	if p.write >= 0 {
+		_ = unix.Close(p.write)
+		p.write = -1
+	}
+}
+func (p *signalPipe) send() error {
+	for {
+		n, err := unix.Write(p.write, []byte{1})
+		switch err {
+		case unix.EINTR:
+			continue
+		case unix.EAGAIN:
+			return nil // A full pipe already carries a pending notification.
+		case unix.EPIPE:
+			return unix.ESRCH
+		case nil:
+			if n == 1 {
+				return nil
+			}
+			return unix.EIO
+		default:
+			return err
+		}
+	}
+}
+
 func (a *Attachment) CreateThread(sysmsgID uint64) (int32, error) {
-	tid, err := a.proxy.CreateThread(int64(sysmsgID))
-	if err == nil && (tid <= 0 || tid > 1<<31-1) {
+	pipe := &signalPipe{}
+	if err := pipe.init(); err != nil {
+		return 0, err
+	}
+	retained := false
+	defer func() {
+		if !retained {
+			pipe.close()
+		}
+	}()
+	tid, err := a.proxy.CreateThread(int64(sysmsgID), int64(pipe.read))
+	_ = unix.Close(pipe.read)
+	pipe.read = -1
+	if err != nil {
+		return 0, err
+	}
+	if tid <= 0 || tid > 1<<31-1 {
 		return 0, errors.New("host: 执行端返回了无效的线程 TID")
 	}
-	return int32(tid), err
+	a.signalsMu.Lock()
+	defer a.signalsMu.Unlock()
+	if a.signalsClosed {
+		return 0, unix.ESRCH
+	}
+	if _, exists := a.interrupts[sysmsgID]; exists {
+		return 0, errors.New("host: 重复的 sysmsg 线程")
+	}
+	a.interrupts[sysmsgID] = pipe
+	retained = true
+	return int32(tid), nil
 }
 func (a *Attachment) StartThread(sysmsgID uint64) error { return a.proxy.StartThread(int64(sysmsgID)) }
 
-// Tgkill 只代办原宿主调用,目标仍由上游 sysmsgThreads 选择。
-func (a *Attachment) Tgkill(tgid, tid, signo int32) error {
-	return a.control.Tgkill(context.Background(), tgid, tid, signo)
+func (a *Attachment) Interrupt(sysmsgID uint64) error {
+	a.signalsMu.RLock()
+	defer a.signalsMu.RUnlock()
+	if a.signalsClosed {
+		return unix.ESRCH
+	}
+	pipe := a.interrupts[sysmsgID]
+	if pipe == nil {
+		return unix.EINVAL
+	}
+	return pipe.send()
+}
+func (a *Attachment) Kill() error {
+	a.signalsMu.RLock()
+	defer a.signalsMu.RUnlock()
+	if a.signalsClosed {
+		return unix.ESRCH
+	}
+	return a.kill.send()
 }
 
 // CloseControl closes the control connection after execution threads stop.
 // The original upstream waiter observes disconnection through its watcher.
-func (a *Attachment) CloseControl() { _ = a.control.Close() }
+func (a *Attachment) CloseControl() {
+	a.signalsMu.Lock()
+	if !a.signalsClosed {
+		a.signalsClosed = true
+		a.kill.close()
+		for _, pipe := range a.interrupts {
+			pipe.close()
+		}
+	}
+	a.signalsMu.Unlock()
+	_ = a.control.Close()
+}
 
 func (a *Attachment) PrepareMapping(file memmap.File, fd int, writable bool) error {
 	update, err := a.files.Prepare(file, fd, writable)

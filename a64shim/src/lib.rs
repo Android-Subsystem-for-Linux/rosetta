@@ -68,9 +68,11 @@ impl Executor {
         self.engine.ready().encode_to_vec()
     }
 
-    pub fn create_thread(&self, sysmsg_id: u32) -> Result<i32, ShimError> {
+    pub fn create_thread(&self, sysmsg_id: u32, interrupt_fd: i32) -> Result<i32, ShimError> {
+        let mut fds = runtime::sys::take_fds(vec![interrupt_fd])
+            .map_err(|error| ShimError::Message(error.to_string()))?;
         self.engine
-            .create_thread(sysmsg_id)
+            .create_thread(sysmsg_id, fds.pop().expect("interrupt FD"))
             .map_err(|error| ShimError::Message(error.to_string()))
     }
 

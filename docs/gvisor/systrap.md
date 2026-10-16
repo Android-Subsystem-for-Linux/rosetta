@@ -14,7 +14,7 @@ Sentry 使用的 systrap 平台不是直接引用子模块里的包,而是 `core
 | 线程 | ptrace 创建 sysmsg 线程 | 经 attachment 请求 executor 创建原生线程 |
 | stub syscall | ptrace 注入 | 原 syscall 消息 + futex,由 executor 的 syscall 线程执行 |
 | 映射 | 直接 mmap Sentry 的 FD | 文件 FD 先经 FilesUpdated 交付并确认,再提交原 mmap,见 [映射文件](../ipc/mapping-files.md) |
-| 中断 | Sentry 直接 tgkill | 两边没有父子关系,PID 可能被复用,由 executor 代发 tgkill,见 [ExecutorControl](../ipc/executor-control.md) |
+| 中断 | Sentry 直接 tgkill | 线程创建时交付绑定原身份的 pipe,写入触发内核 SIGCHLD;独立 pipe 触发 SIGKILL,见 [执行端信号](../ipc/executor-signals.md) |
 | 存活与回收 | wait4 | 会话断开即判定死亡;Release 后先回收映射资源,再放回空闲池 |
 
 此外有两处参数调整,同样只在 hosted 构造函数里:

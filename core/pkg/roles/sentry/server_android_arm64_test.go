@@ -98,7 +98,7 @@ type blockingSession struct {
 	calls   atomic.Int32
 }
 
-func (*blockingSession) SpawnAddressSpace([]byte, int64, int64) (proxy.AddressSpaceProxy, error) {
+func (*blockingSession) SpawnAddressSpace([]byte, int64, int64, int64) (proxy.AddressSpaceProxy, error) {
 	return nil, errors.New("不应启动执行端")
 }
 func (*blockingSession) ContainerExited(int64) {}

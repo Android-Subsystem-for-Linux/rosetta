@@ -34,7 +34,7 @@ import (
 //   - 线程:sysmsg 线程经 attachment 创建,不经 ptrace;
 //   - stub syscall:沿用原 syscall 消息与 futex,由执行端的 syscall 线程完成;
 //   - 映射:文件 FD 先经 FilesUpdated 交付,再提交原 mmap;
-//   - 中断:tgkill 由执行端代发(两边没有父子关系,PID 可能被复用);
+//   - 中断:每线程 pipe 的内核异步通知绑定原始线程身份;
 //   - 存活与回收:以会话断开判定死亡,空闲实例留在本平台的池里复用。
 //
 // 共享消息、队列、Context、调度与中断目标选择均走上游实现。
@@ -502,21 +502,24 @@ func (s *subprocess) disposeHosted() {
 	})
 }
 
-// Hosted signal forwarding preserves the original target and shared protocol.
-func (h *stubSession) tgkill(tgid, tid, signo int32) error {
-	err := h.attachment.Tgkill(tgid, tid, signo)
-	if err != nil && !h.alive() {
+// Preserve upstream target selection; hosted endpoints retain kernel PID identities.
+func (t *thread) hostSignal(signo unix.Signal) error {
+	if t.host == nil {
+		return unix.Tgkill(int(t.tgid), int(t.tid), signo)
+	}
+	var err error
+	switch signo {
+	case unix.SIGCHLD:
+		err = t.host.attachment.Interrupt(t.sysmsgStackID)
+	case unix.SIGKILL:
+		err = t.host.attachment.Kill()
+	default:
+		return unix.EINVAL
+	}
+	if err != nil && !t.host.alive() {
 		return unix.ESRCH
 	}
 	return err
-}
-
-// 调用点在原版目标选择之后;这里只替换原宿主 tgkill。
-func (t *thread) hostSignal(signo unix.Signal) error {
-	if t.host != nil {
-		return t.host.tgkill(t.tgid, t.tid, int32(signo))
-	}
-	return unix.Tgkill(int(t.tgid), int(t.tid), signo)
 }
 
 // TrimHostedIdle leaves the platform open and never takes an active subprocess.

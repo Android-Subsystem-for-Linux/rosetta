@@ -19,10 +19,9 @@ import (
 )
 
 const (
-	objectPath     = dbus.ObjectPath("/com/github/rosetta/Executor")
-	interfaceName  = "com.github.rosetta.ExecutorControl"
-	callTimeout    = 5 * time.Second
-	maximumPending = 32
+	objectPath    = dbus.ObjectPath("/com/github/rosetta/Executor")
+	interfaceName = "com.github.rosetta.ExecutorControl"
+	callTimeout   = 5 * time.Second
 )
 
 type Client struct {
@@ -31,7 +30,6 @@ type Client struct {
 	socket     net.Conn
 	opened     bool
 	closed     bool
-	pending    chan struct{}
 }
 
 // OpenFD 接收客户端端点所有权。必须与 executor 服务端握手并行执行,
@@ -53,7 +51,6 @@ func (c *Client) OpenFD(fd int) error {
 		return fmt.Errorf("executor control: 已打开或关闭")
 	}
 	c.opened, c.socket = true, stream
-	c.pending = make(chan struct{}, maximumPending)
 	c.mu.Unlock()
 	_ = stream.SetDeadline(time.Now().Add(callTimeout))
 	connection, err := dbus.DialUnix(stream.(*net.UnixConn))
@@ -83,64 +80,6 @@ func (c *Client) OpenFD(fd int) error {
 		return fmt.Errorf("executor control: 握手期间关闭")
 	}
 	c.connection = connection
-	return nil
-}
-
-// Tgkill 保留原始参数和 errno。超时/取消可能发生在信号已提交之后,
-// 因此不重发;断线错误也不能被当成成功。
-func (c *Client) Tgkill(ctx context.Context, tgid, tid, signo int32) error {
-	c.mu.Lock()
-	connection, socket, pending := c.connection, c.socket, c.pending
-	c.mu.Unlock()
-	if connection == nil {
-		return fmt.Errorf("executor control: 连接未就绪")
-	}
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	select {
-	case pending <- struct{}{}:
-		defer func() { <-pending }()
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	// godbus 的编码写入是同步的,仅取消回复等待不能中止阻塞 Write。
-	// 通道只承载短整数请求且 pending 有上限;给实际 socket 写入期限。
-	if err := socket.SetWriteDeadline(time.Now().Add(callTimeout)); err != nil {
-		return err
-	}
-	message := &dbus.Message{
-		Type: dbus.TypeMethodCall,
-		Headers: map[dbus.HeaderField]dbus.Variant{
-			dbus.FieldPath:      dbus.MakeVariant(objectPath),
-			dbus.FieldInterface: dbus.MakeVariant(interfaceName),
-			dbus.FieldMember:    dbus.MakeVariant("Tgkill"),
-			dbus.FieldSignature: dbus.MakeVariant(dbus.SignatureOf(tgid, tid, signo)),
-		},
-		Body: []any{tgid, tid, signo},
-	}
-	// P2P 没有 destination,而 Object("", path) 会写入非法空字段。
-	if signo == int32(unix.SIGKILL) {
-		// 会结束代理自身的原始宿主调用不等待回复。实际死亡由原生连接/Binder 确认。
-		message.Flags |= dbus.FlagNoReplyExpected
-		return connection.SendWithContext(ctx, message, nil).Err
-	}
-	call := <-connection.SendWithContext(ctx, message, nil).Done
-	if call.Err != nil {
-		return call.Err
-	}
-	var errno int32
-	if err := call.Store(&errno); err != nil {
-		return err
-	}
-	if errno < 0 || errno > 4095 {
-		return fmt.Errorf("executor control: 非法 errno %d", errno)
-	}
-	if errno != 0 {
-		return unix.Errno(errno)
-	}
 	return nil
 }
 

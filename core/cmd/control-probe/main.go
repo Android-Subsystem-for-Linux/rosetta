@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/control"
@@ -218,12 +217,8 @@ func (p probe) run(busy bool) error {
 	case <-time.After(readiness):
 		return errors.New("peer readiness timeout")
 	}
-	var pid, tid int32
-	if _, err = fmt.Sscanf(line, "READY %d %d", &pid, &tid); err != nil {
-		return fmt.Errorf("peer reply %q: %w", line, err)
-	}
-	if pid != int32(command.Process.Pid) || tid <= 0 {
-		return errors.New("peer PID/TID differs")
+	if line != "READY" {
+		return fmt.Errorf("peer reply %q: expected READY", line)
 	}
 	if busy {
 		if err = p.mapping(&client, stdin, ready, true); err != nil {
@@ -231,46 +226,6 @@ func (p probe) run(busy bool) error {
 		}
 		_ = command.Wait()
 		return nil
-	}
-	for _, entry := range []struct {
-		tgid, tid, signo int32
-		expected         error
-	}{
-		{pid, tid, 0, nil}, {pid, tid, int32(unix.SIGCHLD), nil},
-		{pid, 2147483647, 0, unix.ESRCH}, {pid + 1, tid, 0, unix.EINVAL}, {pid, tid, 65, unix.EINVAL},
-	} {
-		got := client.Tgkill(context.Background(), entry.tgid, entry.tid, entry.signo)
-		if !errors.Is(got, entry.expected) {
-			return fmt.Errorf("tgkill(%d,%d,%d)=%v expected %v", entry.tgid, entry.tid, entry.signo, got, entry.expected)
-		}
-	}
-	failures := make(chan error, 64)
-	var group sync.WaitGroup
-	for index := 0; index < 64; index++ {
-		group.Add(1)
-		go func(index int) {
-			defer group.Done()
-			signal := int32(0)
-			var expected error
-			if index%2 != 0 {
-				signal = 65
-				expected = unix.EINVAL
-			}
-			got := client.Tgkill(context.Background(), pid, tid, signal)
-			if !errors.Is(got, expected) {
-				failures <- fmt.Errorf("concurrent result %d: %v", index, got)
-			}
-		}(index)
-	}
-	group.Wait()
-	close(failures)
-	for err := range failures {
-		return err
-	}
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-	if !errors.Is(client.Tgkill(cancelled, pid, tid, 0), context.Canceled) {
-		return errors.New("cancelled request accepted")
 	}
 	if err = p.mapping(&client, stdin, ready, false); err != nil {
 		return err
@@ -284,10 +239,10 @@ func (p probe) run(busy bool) error {
 	case <-time.After(5 * time.Second):
 		return errors.New("peer death did not close the connection")
 	}
-	if client.Tgkill(context.Background(), pid, tid, 0) == nil {
+	if _, err = client.FilesUpdated(context.Background(), &files.Update{}); err == nil {
 		return errors.New("disconnect treated as success")
 	}
-	fmt.Println("PASS EXTERNAL raw_tgkill errno concurrent64 cancellation disconnect", pid, tid)
+	fmt.Println("PASS EXTERNAL disconnect")
 	if err := p.rejectWrongCreatorUID(root); err != nil {
 		return err
 	}

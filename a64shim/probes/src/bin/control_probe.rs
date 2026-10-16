@@ -92,7 +92,7 @@ fn main() {
                 std::io::stdout().flush().unwrap();
             }
         });
-        println!("READY {} {}", sys::pid(), sys::native_tid());
+        println!("READY");
         std::io::stdout().flush().unwrap();
         server.closed().await;
     });

@@ -2,12 +2,11 @@
 
 [文档目录](../README.md) · [映射文件参数](mapping-files.md)
 
-**同一原生对象提供 Tgkill、FilesUpdated，使用预连接 D-Bus。DBT 持久缓存由 a64shim 后台直接访问共享 cache.db。**
+**ExecutorControl 通过预连接 D-Bus 交付映射文件，提供 FilesUpdated。中断和强制终止使用[执行端信号 pipe](executor-signals.md)。DBT 持久缓存由 a64shim 后台直接访问共享 cache.db。**
 
 ```mermaid
 flowchart LR
     S["Sentry control.Client"] -->|"预连接 D-Bus"| E["ExecutorControl"]
-    E --> T["Tgkill<br/>原信号投递"]
     E --> F["FilesUpdated<br/>同步确认 / 真实 FD 引用"]
     Cache["a64shim 缓存后台"] --> Disk["App 共享 cache.db BLOB"]
 ```
@@ -18,18 +17,6 @@ flowchart LR
 | 接口 | `com.github.rosetta.ExecutorControl` |
 | 接收方 | Worker/executor 内 a64shim |
 | 生命周期 | 与原执行端控制连接一致；同 sentry 借出/归还不重新注册或 attach |
-
-## Tgkill
-
-Sentry → executor，保留原目标检查、调用参数和 errno。
-
-| 输入 | 类型 | 含义 |
-|---|---|---|
-| tgid | 有符号32位整数 | 宿主进程ID |
-| tid | 有符号32位整数 | 宿主线程ID |
-| signo | 有符号32位整数 | 原信号编号 |
-
-返回 errno：有符号32位整数，成功0，失败原错误。SIGKILL 不等待被终结方回复，结果不明不重发。该方法不取得映射关联业务锁。
 
 ## FilesUpdated
 

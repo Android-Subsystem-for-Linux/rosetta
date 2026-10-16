@@ -124,7 +124,9 @@ pub fn run_outcome(
                 tlb.cpu_flags = a64shim::abi::engine::CPU_DIT;
             }
             let _stack = signal::AltStack::install().map_err(|e| e.to_string())?;
-            let registration = signal::register(tlb.as_mut(), Arc::clone(&cache))
+            let (interrupt, _writer) = sys::SignalPipe::pair().map_err(|e| e.to_string())?;
+            let interrupt = sys::SignalPipe::bind(interrupt).map_err(|e| e.to_string())?;
+            let registration = signal::register(tlb.as_mut(), Arc::clone(&cache), interrupt)
                 .map_err(|e| e.to_string())?;
             let tlb = registration.tlb();
             let mut code = Encoder::new();

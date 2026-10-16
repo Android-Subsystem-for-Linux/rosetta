@@ -279,6 +279,7 @@ class SupervisorCoordinator(
             resources: ExecutorBootstrap,
             memory: ParcelFileDescriptor,
             control: ParcelFileDescriptor,
+            kill: ParcelFileDescriptor,
         ): ExecutorBinding {
             val launch = WorkerLaunch(
                 WorkerId(UUID.randomUUID().toString()),
@@ -297,7 +298,7 @@ class SupervisorCoordinator(
                 val connection = workers.connect(launch)
                 val endpoint = executorFactory.asInterface(connection.roleEndpoint)
                 val ready = workers.call(launch.id, executorFactory) {
-                    it.attach(resources, memory, control)
+                    it.attach(resources, memory, control, kill)
                 }
                 val capacity = transaction {
                     requireOwner()

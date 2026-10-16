@@ -269,6 +269,115 @@ pub fn synchronize_code_cores() -> io::Result<()> {
     }
 }
 
+/// A pipe receiver bound by its own native thread. Linux retains the original
+/// struct pid, so a later process/thread with the same number cannot receive it.
+pub struct SignalPipe {
+    fd: OwnedFd,
+    buffer: core::cell::UnsafeCell<Box<[u8]>>,
+    _thread: core::marker::PhantomData<std::rc::Rc<()>>,
+}
+impl SignalPipe {
+    pub fn bind(fd: OwnedFd) -> io::Result<Self> {
+        Self::bind_signal(fd, libc::SIGCHLD)
+    }
+
+    /// Bind the process identity, independent of any native thread's retirement.
+    /// The Engine retains this receiver even after stop has joined its threads.
+    pub fn bind_kill(fd: OwnedFd) -> io::Result<OwnedFd> {
+        Self::bind_signal(fd, libc::SIGKILL).map(|pipe| pipe.fd)
+    }
+
+    fn bind_signal(fd: OwnedFd, signo: i32) -> io::Result<Self> {
+        let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+        let mut stat: libc::stat = unsafe { core::mem::zeroed() };
+        if flags < 0 || unsafe { libc::fstat(fd.as_raw_fd(), &mut stat) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if flags & libc::O_ACCMODE != libc::O_RDONLY
+            || flags & libc::O_NONBLOCK == 0
+            || stat.st_mode & libc::S_IFMT != libc::S_IFIFO
+            || !matches!(signo, libc::SIGCHLD | libc::SIGKILL)
+        {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        let capacity = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETPIPE_SZ) };
+        if capacity <= 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // No resizing after handoff. A single read covering the entire capacity
+        // empties the pipe under the kernel lock, bounding work in the handler.
+        let buffer = vec![
+            0;
+            if signo == libc::SIGCHLD {
+                capacity as usize
+            } else {
+                0
+            }
+        ]
+        .into_boxed_slice();
+        let owner = ndk_sys::f_owner_ex {
+            type_: if signo == libc::SIGKILL {
+                ndk_sys::F_OWNER_PID
+            } else {
+                ndk_sys::F_OWNER_TID
+            } as i32,
+            pid: if signo == libc::SIGKILL {
+                pid()
+            } else {
+                native_tid()
+            },
+        };
+        if unsafe { libc::fcntl(fd.as_raw_fd(), ndk_sys::F_SETOWN_EX as i32, &owner) } != 0
+            || unsafe { libc::fcntl(fd.as_raw_fd(), ndk_sys::F_SETSIG as i32, signo) } != 0
+            || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_ASYNC) } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            fd,
+            buffer: core::cell::UnsafeCell::new(buffer),
+            _thread: core::marker::PhantomData,
+        })
+    }
+
+    /// Only the owning thread's SIGCHLD handler may touch the buffer. SIGCHLD
+    /// is masked during that handler; setup/destruction never access it concurrently.
+    pub(super) unsafe fn drain(&self) {
+        let buffer = unsafe { &mut *self.buffer.get() };
+        loop {
+            let result = syscall(
+                libc::SYS_read as u64,
+                [
+                    self.fd.as_raw_fd() as u64,
+                    buffer.as_mut_ptr() as u64,
+                    buffer.len() as u64,
+                    0,
+                    0,
+                    0,
+                ],
+            );
+            match result {
+                value if value >= 0 => return,
+                value if value == -i64::from(libc::EAGAIN) => return,
+                value if value == -i64::from(libc::EINTR) => continue,
+                _ => {
+                    syscall(libc::SYS_exit_group as u64, [125, 0, 0, 0, 0, 0]);
+                    return;
+                }
+            }
+        }
+    }
+
+    #[cfg(any(feature = "probe", test))]
+    pub fn pair() -> io::Result<(OwnedFd, OwnedFd)> {
+        let mut fds = [-1; 2];
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+    }
+}
+
 /// UniFFI 的 FD 移交在此收口。调用方约定每个有效 FD 只移交一次。
 pub fn take_fds(fds: Vec<i32>) -> Result<Vec<OwnedFd>, io::Error> {
     let mut owned = Vec::new();
@@ -728,6 +837,115 @@ pub fn native_tid() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signal_pipe_rejects_socket_and_consumes_descriptor() {
+        use std::io::Read;
+        let (receiver, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert_eq!(
+            SignalPipe::bind(receiver.into())
+                .err()
+                .unwrap()
+                .raw_os_error(),
+            Some(libc::EINVAL)
+        );
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+    }
+
+    #[test]
+    fn signal_pipe_kills_entire_original_process() {
+        use std::{
+            io::{BufRead, BufReader},
+            os::unix::process::ExitStatusExt,
+            process::{Command, Stdio},
+            time::{Duration, Instant},
+        };
+        let (reader, writer) = SignalPipe::pair().unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "runtime::sys::tests::signal_pipe_kill_child",
+                "--nocapture",
+            ])
+            .env("ROSETTA_SIGNAL_KILL_CHILD", "1")
+            .stdin(Stdio::from(reader))
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        loop {
+            let mut line = String::new();
+            assert_ne!(
+                output.read_line(&mut line).unwrap(),
+                0,
+                "kill receiver failed to bind"
+            );
+            if line.trim() == "SIGNAL_KILL_READY" {
+                break;
+            }
+        }
+        let byte = 1u8;
+        assert_eq!(
+            syscall(
+                libc::SYS_write as u64,
+                [
+                    writer.as_raw_fd() as u64,
+                    &byte as *const u8 as u64,
+                    1,
+                    0,
+                    0,
+                    0
+                ]
+            ),
+            1
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert_eq!(status.signal(), Some(libc::SIGKILL));
+                break;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("kernel did not deliver SIGKILL through the pipe");
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    #[ignore = "subprocess receiver for signal_pipe_kills_entire_original_process"]
+    fn signal_pipe_kill_child() {
+        use std::io::Write;
+        if std::env::var("ROSETTA_SIGNAL_KILL_CHILD").as_deref() != Ok("1") {
+            return;
+        }
+        let receiver = take_fds(vec![0]).unwrap().pop().unwrap();
+        // The binding thread exits before READY. A thread-owned SIGKILL
+        // endpoint would lose its target here; the process-owned endpoint must work.
+        let _kill = std::thread::spawn(move || SignalPipe::bind_kill(receiver))
+            .join()
+            .unwrap()
+            .unwrap();
+        println!("SIGNAL_KILL_READY");
+        std::io::stdout().flush().unwrap();
+        let word = core::sync::atomic::AtomicU32::new(0);
+        loop {
+            syscall(
+                libc::SYS_futex as u64,
+                [
+                    word.as_ptr() as u64,
+                    (libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG) as u64,
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
+            );
+        }
+    }
 
     fn evaluate(number: libc::c_long, process: u32, target: u32, arch: u32) -> u32 {
         use linux_raw_sys::ptrace::{BPF_ABS, BPF_JEQ, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W};

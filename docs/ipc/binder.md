@@ -25,8 +25,8 @@ flowchart TB
 | IWorker | 管理端 → WorkerService | connect() → WorkerConnection；oneway stop(expectedId：WorkerId) → void，匹配出生ID后关闭本实例，不等待会因进程退出丢失的回复 |
 | ISentry | Supervisor → sentry 角色 | initialize(ISentryHost) → SentryState，一次；reconnectHost(ISentryHost) → SentryState；children() → SentryChildren；trimIdleExecutors()；原运行/exec/状态控制；releaseGofer(WorkerId)/releaseExecutor(WorkerId) |
 | IGofer | sentry / 管理端 → gofer 角色 | attachMounts(in byte[] request) → MountDelivery，一次；请求为 MountBatchRequest PB，结果为 MountBatchMetadata 对象 + PFD[] |
-| IExecutor | sentry / 管理端 → executor 角色 | attach(ExecutorBootstrap, memoryFD, controlFD) → ExecutorReady，一次；createThread(sysmsgId) → tid；startThread(sysmsgId) |
-| ISentryHost | sentry → Supervisor | spawnGofer() → GoferBinding；spawnAddressSpace(ExecutorBootstrap, memoryFD, controlFD) → ExecutorBinding；containerExited(exitCode) |
+| IExecutor | sentry / 管理端 → executor 角色 | attach(ExecutorBootstrap, memoryFD, controlFD, killFD) → ExecutorReady，一次；createThread(sysmsgId, interruptFD) → tid；startThread(sysmsgId) |
+| ISentryHost | sentry → Supervisor | spawnGofer() → GoferBinding；spawnAddressSpace(ExecutorBootstrap, memoryFD, controlFD, killFD) → ExecutorBinding；containerExited(exitCode) |
 | GPU | 具体功能定义 | 专用角色接口，复用 IWorker 的共同生命周期 |
 
 IWorker 只承载进程层的两个共同动作，不接受任意 role 字符串、JSON 命令或通用 execute。角色业务不堆入 IWorker；AIDL 不要求角色接口继承 IWorker。WorkerConnection用共同传输结构携带业务Binder，再由该Factory.asInterface适配专属接口；没有中央endpoint联合分支。Binder底层序列化细节不成为业务命令入口。
@@ -95,6 +95,6 @@ Role 从 Context 取得 dataDir；ISentry.initialize 只接收 ISentryHost，不
 
 ExecutorRole 从 Context 读取 dataDir，在本进程 UniFFI 初始化时直接传给 Rust。缓存路径不进入 WorkerLaunch、ExecutorBootstrap PB 或 Binder 资源参数。
 
-出生线程配置固定，专属Bootstrap不重配。createThread/startThread的sysmsgId传输为有符号64位整数，取值限原无符号32位共享栈ID；createThread返回有符号32位TID，startThread返回void。memory/control均为ParcelFileDescriptor。
+出生线程配置固定，专属Bootstrap不重配。createThread/startThread的sysmsgId传输为有符号64位整数，取值限原无符号32位共享栈ID；createThread返回有符号32位TID，startThread返回void。memory/control/kill/interrupt均为ParcelFileDescriptor。信号 FD 的绑定和所有权见[执行端信号](executor-signals.md)。
 
 绑定与快照仍是当前容器业务契约，新增角色可有自己的专属接口/返回值；共同WorkerConnection无需添加它的分支。usage按需查询，不逐次写Room，不参加出生与认养授权。FD/Binder不入启动快照或DB，不传原生堆指针。

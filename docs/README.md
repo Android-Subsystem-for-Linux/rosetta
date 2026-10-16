@@ -67,7 +67,8 @@
 | [Binder](ipc/binder.md) | 共同进程接口、角色方法与类型 |
 | [Kotlin ↔ Go](ipc/native-bindings.md) | 直接参数、批量 PB、FD、JSON 例外 |
 | [Executor 引导](ipc/executor-bootstrap.md) | 单源 PB、资源与就绪结果 |
-| [ExecutorControl](ipc/executor-control.md) | Tgkill、FilesUpdated |
+| [执行端信号](ipc/executor-signals.md) | pipe 绑定线程身份、中断与强制终止 |
+| [ExecutorControl](ipc/executor-control.md) | FilesUpdated |
 | [映射 FD](ipc/mapping-files.md) | 关联同步、权限升级、闲置与回收 |
 
 ## 存储与文件系统

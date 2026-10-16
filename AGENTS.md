@@ -43,7 +43,7 @@
 ### systrap
 
 - `core/pkg/sentry/platform/systrap` 是有意保留的上游副本,用于在 hosted 接缝上定制,其余部分必须贴近上游。用 `tools/systrap-sync.sh diff` 审计偏离,用 `merge` 同步上游。
-- 消息、寄存器布局、Context、队列、futex 与映射顺序保持上游,不自建替代协议。与原生 stub 的差异用 D-Bus(ExecutorControl)补齐。
+- 消息、寄存器布局、Context、队列、futex 与映射顺序保持上游,不自建替代协议。与原生 stub 的映射 FD 差异用 D-Bus(ExecutorControl)补齐;中断与强制终止使用线程创建/引导时交付、由 executor 自行绑定线程/进程身份的信号 pipe。
 - a64shim 在 AMS 创建的 executor 进程里复刻上游 stub 的执行环境,让 Sentry 尽量运行原版代码;bug 优先隔离在 a64shim。
 - DBT 的代码缓存一致性由执行端承担,不添加内核通知、systrap 写入协调或替代协议。
 - 考虑任何内核或 systrap 功能扩展前,先认真核对能否在用户态实现;仍然必要时,先向用户提交依据与方案,取得明确授权后才修改。不得以"可选接口""树外协调"或重命名绕过这条边界。

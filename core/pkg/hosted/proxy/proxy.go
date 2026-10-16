@@ -13,7 +13,8 @@ type AddressSpaceProxy interface {
 	Detach() error
 	// Ready is the one-time ExecutorReady protobuf handshake.
 	Ready() []byte
-	CreateThread(sysmsgID int64) (int64, error)
+	// CreateThread borrows the nonblocking pipe receiver until Binder duplicates it.
+	CreateThread(sysmsgID, interruptFD int64) (int64, error)
 	StartThread(sysmsgID int64) error
 }
 
@@ -26,9 +27,9 @@ type GoferProxy interface {
 
 // SentryHostProxy 是 ISentryHost binder 的 Go 视图。
 type SentryHostProxy interface {
-	// SpawnAddressSpace 请求 supervisor 拉起 executor 并交付 memoryFile 和 FD 通道,
+	// SpawnAddressSpace 请求 supervisor 拉起 executor 并交付 memoryFile、FD 通道和强制终止 pipe 读端,
 	// config is ExecutorBootstrap protobuf; Ready returns the typed handshake.
-	SpawnAddressSpace(config []byte, memoryFileFD, controlFD int64) (AddressSpaceProxy, error)
+	SpawnAddressSpace(config []byte, memoryFileFD, controlFD, killFD int64) (AddressSpaceProxy, error)
 	// SpawnGofer 请求 supervisor 拉起 gofer,返回其代理。
 	SpawnGofer() (GoferProxy, error)
 	// ContainerExited 上报 guest init 死亡(supervisor 落库并 reap)。

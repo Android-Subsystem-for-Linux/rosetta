@@ -39,6 +39,7 @@ struct SignalThread {
     padding: u32,
     tlb: AtomicPtr<EngineTlb>,
     cache: AtomicPtr<ExecutableCache>,
+    interrupt: AtomicPtr<super::sys::SignalPipe>,
 }
 static REGISTRY: [SignalThread; THREADS] = [const {
     SignalThread {
@@ -46,6 +47,7 @@ static REGISTRY: [SignalThread; THREADS] = [const {
         padding: 0,
         tlb: AtomicPtr::new(ptr::null_mut()),
         cache: AtomicPtr::new(ptr::null_mut()),
+        interrupt: AtomicPtr::new(ptr::null_mut()),
     }
 }; THREADS];
 
@@ -115,6 +117,7 @@ pub struct Registration<'a> {
     _cache: Arc<ExecutableCache>,
     _thread: PhantomData<Rc<()>>,
     _mask: ControlSignalMask,
+    _interrupt: Option<Box<super::sys::SignalPipe>>,
 }
 
 impl Registration<'_> {
@@ -125,6 +128,7 @@ impl Registration<'_> {
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
         let _lifecycle = REGISTRY_LIFECYCLE.lock().expect("信号登记生命周期损坏");
+        let _blocked = ControlSignalMask::change(libc::SIG_BLOCK).expect("控制信号屏蔽失败");
         // 同一线程上的 handler 已经返回才可能运行 Drop;清 tid 后新的
         // 信号不能再取得这一条目的私有指针。
         // -2 表示回收中,新登记者不能在旧控制读者退出前复用。
@@ -138,7 +142,12 @@ impl Drop for Registration<'_> {
         REGISTRY[self.index]
             .cache
             .store(ptr::null_mut(), Ordering::Release);
+        REGISTRY[self.index]
+            .interrupt
+            .store(ptr::null_mut(), Ordering::Release);
         REGISTRY[self.index].tid.store(0, Ordering::Release);
+        // Close the receiver and free its buffer while SIGCHLD is still blocked.
+        drop(self._interrupt.take());
     }
 }
 
@@ -278,9 +287,11 @@ pub fn clear(cache: &ExecutableCache, bits: u32) {
 pub fn register(
     tlb: Pin<&mut EngineTlb>,
     cache: Arc<ExecutableCache>,
+    interrupt: super::sys::SignalPipe,
 ) -> Result<Registration<'_>, SignalError> {
     let _lifecycle = REGISTRY_LIFECYCLE.lock().expect("信号登记生命周期损坏");
-    let mask = ControlSignalMask::unblock()?;
+    let mask = ControlSignalMask::change(libc::SIG_UNBLOCK)?;
+    let mut interrupt = Box::new(interrupt);
     let tid = super::sys::native_tid();
     if tid <= 0 || tid != tlb.handle.native_tid {
         return Err(SignalError::Identity);
@@ -301,6 +312,7 @@ pub fn register(
             Arc::as_ptr(&cache) as *mut ExecutableCache,
             Ordering::Relaxed,
         );
+        slot.interrupt.store(&mut *interrupt, Ordering::Relaxed);
         slot.tid.store(tid, Ordering::Release);
         return Ok(Registration {
             index,
@@ -308,6 +320,7 @@ pub fn register(
             _cache: cache,
             _thread: PhantomData,
             _mask: mask,
+            _interrupt: Some(interrupt),
         });
     }
     Err(SignalError::Full)
@@ -317,13 +330,13 @@ pub fn register(
 // 线程解除控制信号的屏蔽,不修改宿主其他信号的屏蔽策略。
 struct ControlSignalMask(u64);
 impl ControlSignalMask {
-    fn unblock() -> Result<Self, SignalError> {
+    fn change(operation: i32) -> Result<Self, SignalError> {
         let bit = 1u64 << (libc::SIGCHLD - 1);
         let mut old = 0u64;
         let result = super::sys::syscall(
             libc::SYS_rt_sigprocmask as u64,
             [
-                libc::SIG_UNBLOCK as u64,
+                operation as u64,
                 &bit as *const u64 as u64,
                 &mut old as *mut u64 as u64,
                 8,
@@ -355,7 +368,7 @@ impl Drop for ControlSignalMask {
 
 #[cfg(feature = "probe")]
 pub fn probe_with_control_signal<T>(callback: impl FnOnce() -> T) -> Result<T, SignalError> {
-    let _mask = ControlSignalMask::unblock()?;
+    let _mask = ControlSignalMask::change(libc::SIG_UNBLOCK)?;
     Ok(callback())
 }
 
@@ -504,10 +517,10 @@ unsafe extern "C" fn entry(_signo: i32, _info: *mut ndk::siginfo, _context: *mut
         "mov x8, #178","svc #0",
         "adrp x3, {registry}","add x3, x3, :lo12:{registry}","mov x5, #{threads}",
         "2:","ldar w4, [x3]","cmp w4, w0","b.eq 3f","add x3, x3, #{stride}","subs x5, x5, #1","b.ne 2b",
-        "mov x3, xzr","b 4f",
-        "3:","ldr x3, [x3, #8]","ldr x18, [x3, #{host_x18}]",
-        "add x4, x3, #{in_guest}","ldar w4, [x4]","cbz w4, 4f",
-        "ldr x4, [x3, #{host_sp}]","ldr x29, [x4, #80]",
+        "mov x3, xzr","mov x4, xzr","b 4f",
+        "3:","mov x4, x3","ldr x3, [x3, #8]","ldr x18, [x3, #{host_x18}]",
+        "add x5, x3, #{in_guest}","ldar w5, [x5]","cbz w5, 4f",
+        "ldr x5, [x3, #{host_sp}]","ldr x29, [x5, #80]",
         "4:","ldp x0, x1, [sp, #0]","ldr x2, [sp, #16]","bl {dispatch}",
         "ldr x18, [sp, #32]","ldr x29, [sp, #40]","ldr x30, [sp, #24]","add sp, sp, #64","ret",
         registry=sym REGISTRY,dispatch=sym dispatch,threads=const THREADS,stride=const core::mem::size_of::<SignalThread>(),host_x18=const crate::abi::engine::HOST_X18,
@@ -517,7 +530,7 @@ unsafe extern "C" fn entry(_signo: i32, _info: *mut ndk::siginfo, _context: *mut
 #[cfg(not(target_arch = "aarch64"))]
 unsafe extern "C" fn entry(signo: i32, info: *mut ndk::siginfo, context: *mut c_void) {
     unsafe {
-        dispatch(signo, info, context, ptr::null_mut());
+        dispatch(signo, info, context, ptr::null_mut(), ptr::null_mut());
     }
 }
 
@@ -526,6 +539,7 @@ unsafe extern "C" fn dispatch(
     info: *mut ndk::siginfo,
     frame: *mut c_void,
     tlb: *mut EngineTlb,
+    slot: *const SignalThread,
 ) {
     if matches!(signo, libc::SIGSEGV | libc::SIGBUS)
         && !frame.is_null()
@@ -543,6 +557,14 @@ unsafe extern "C" fn dispatch(
         // SIGCHLD 会合并。不能因一条自发暂停信号而忽略已经合并的
         // sentry 中断;是否真正上报仍以共享 Context.Interrupt 为准。
         unsafe {
+            // Drain on every SIGCHLD: kernel notifications may coalesce with
+            // cache synchronization or stop signals from this process.
+            if !slot.is_null() {
+                let pipe = (*slot).interrupt.load(Ordering::Relaxed);
+                if !pipe.is_null() {
+                    (*pipe).drain();
+                }
+            }
             let sequence = (*tlb).code_sync_request.load(Ordering::Acquire);
             (*tlb).code_sync_ack.store(sequence, Ordering::Release);
             (*tlb).pending.fetch_or(INTERRUPT, Ordering::Release);

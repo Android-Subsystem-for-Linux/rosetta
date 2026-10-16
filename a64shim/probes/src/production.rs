@@ -18,7 +18,7 @@ use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
 use std::{
     fs::File,
     os::{
-        fd::{AsRawFd, IntoRawFd},
+        fd::{AsRawFd, IntoRawFd, OwnedFd},
         unix::fs::FileExt,
     },
     sync::Arc,
@@ -76,6 +76,7 @@ struct Harness {
     sender: SyscallMessage,
     producer: Producer,
     tids: [i32; 3],
+    interrupts: [Option<OwnedFd>; 3],
 }
 impl Harness {
     fn check_region_self_loop(&self, original: &GuestImage) -> Result<(), String> {
@@ -236,6 +237,7 @@ impl Harness {
             sender,
             producer,
             tids: [0; 3],
+            interrupts: [None, None, None],
         };
         result.map(config.context_queue, 36864, 3, QUEUE_FILE)?;
         result.map(config.context_region, CONTEXT_BYTES as u64, 3, CONTEXT_FILE)?;
@@ -244,7 +246,7 @@ impl Harness {
         result.map(CODE, 4096, 5, CODE_FILE)?;
         result.map(DATA, 4096, 3, DATA_FILE)?;
         result.map(STACK, 4096, 3, 24 << 20)?;
-        result.tids[1] = result.engine.create_thread(1).map_err(|e| e.to_string())?;
+        result.create_executor(1)?;
         result.engine.start_thread(1).map_err(|e| e.to_string())?;
         Ok(result)
     }
@@ -2696,17 +2698,40 @@ impl Harness {
         Ok(())
     }
 
+    fn create_executor(&mut self, id: usize) -> Result<(), String> {
+        let (reader, writer) = sys::SignalPipe::pair().map_err(|e| e.to_string())?;
+        self.tids[id] = self
+            .engine
+            .create_thread(id as u32, reader)
+            .map_err(|e| e.to_string())?;
+        self.interrupts[id] = Some(writer);
+        Ok(())
+    }
+
     fn interrupt_context(&self, id: u32) -> Result<(), String> {
         let handle = self.producer.interrupt(id);
         let tid = self.tids.get(handle as usize).copied().unwrap_or(0);
         if tid <= 0 {
             return Err(format!("上下文 {id} 没有已登记的执行线程: handle={handle}"));
         }
+        let writer = self
+            .interrupts
+            .get(handle as usize)
+            .and_then(Option::as_ref)
+            .ok_or("缺少中断 pipe")?;
+        let byte = 1u8;
         let result = sys::syscall(
-            libc::SYS_tgkill as u64,
-            [sys::pid() as u64, tid as u64, libc::SIGCHLD as u64, 0, 0, 0],
+            libc::SYS_write as u64,
+            [
+                writer.as_raw_fd() as u64,
+                &byte as *const u8 as u64,
+                1,
+                0,
+                0,
+                0,
+            ],
         );
-        if result != 0 {
+        if result != 1 && result != -i64::from(libc::EAGAIN) {
             return Err(format!("上下文 {id} 中断投递返回 {result}"));
         }
         Ok(())
@@ -2730,7 +2755,7 @@ impl Harness {
     fn check_migration(&mut self, original: &GuestImage) -> Result<(), String> {
         // 两条线程的协议区都按 Bootstrap 布局建立,不造替代调度队列。
         self.map_anon((1 << 47) + 32768 + 2 * 32768, 32768)?;
-        self.tids[2] = self.engine.create_thread(2).map_err(|e| e.to_string())?;
+        self.create_executor(2)?;
         self.engine.start_thread(2).map_err(|e| e.to_string())?;
         let mut code = vec![0xd503201f; 65];
         code[0] = 0xd4000001;
@@ -2807,7 +2832,11 @@ impl Harness {
         let elapsed = start.elapsed().as_nanos();
         if self.engine.probe_in_guest(first)
             || self.engine.probe_in_guest(second)
-            || !matches!(self.engine.create_thread(0), Err(EngineError::Stopped))
+            || !matches!(
+                self.engine
+                    .create_thread(0, sys::SignalPipe::pair().map_err(|e| e.to_string())?.0),
+                Err(EngineError::Stopped)
+            )
             || !matches!(self.engine.start_thread(1), Err(EngineError::Stopped))
         {
             return Err("停止返回后执行线程仍运行或允许重新启动".into());

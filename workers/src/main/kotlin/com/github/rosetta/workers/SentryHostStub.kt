@@ -25,8 +25,13 @@ class SentryHostStub(
         resources: ExecutorBootstrap,
         memoryFile: ParcelFileDescriptor,
         control: ParcelFileDescriptor,
+        kill: ParcelFileDescriptor,
     ): ExecutorBinding = memoryFile.use { memory ->
-        control.use { socket -> fromBinder { session.spawnExecutor(resources, memory, socket) } }
+        control.use { socket ->
+            kill.use { termination ->
+                fromBinder { session.spawnExecutor(resources, memory, socket, termination) }
+            }
+        }
     }
     override fun spawnGofer(): GoferBinding = fromBinder { session.spawnGofer() }
     override fun containerExited(code: Int) = fromBinder { session.containerExited(code) }

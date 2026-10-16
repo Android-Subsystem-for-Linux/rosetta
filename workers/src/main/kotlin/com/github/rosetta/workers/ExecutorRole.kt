@@ -53,36 +53,50 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
             config: ExecutorBootstrap,
             memoryFile: ParcelFileDescriptor,
             control: ParcelFileDescriptor,
+            kill: ParcelFileDescriptor,
         ): ExecutorReady = memoryFile.use { memory ->
             control.use { socket ->
-                fromBinder {
-                    check(initialized.compareAndSet(false, true)) { "Executor already attached" }
-                    var created: Executor? = null
-                    runCatching {
-                        check(!closing.get()) { "Executor is stopping" }
-                        check(config.configuration.maximumThreads == arguments.nativeThreads + 1)
-                        val native = Executor(
-                            config.configuration.toByteArray(),
-                            listOf(memory.detachFd(), socket.detachFd()),
-                            context.applicationInfo.uid.toUInt(),
-                            context.dataDir.absolutePath,
-                        )
-                        created = native
-                        check(!closing.get()) { "Executor stopped during attach" }
-                        ready.complete(native)
-                        ExecutorReady(ReadyMetadata.parseFrom(native.ready()))
-                    }.onFailure { error ->
-                        ready.completeExceptionally(error)
-                        runCatching { created?.stop() }
-                    }.getOrThrow()
+                kill.use { termination ->
+                    fromBinder {
+                        check(initialized.compareAndSet(false, true)) {
+                            "Executor already attached"
+                        }
+                        var created: Executor? = null
+                        runCatching {
+                            check(!closing.get()) { "Executor is stopping" }
+                            check(
+                                config.configuration.maximumThreads == arguments.nativeThreads + 1,
+                            )
+                            val native = Executor(
+                                config.configuration.toByteArray(),
+                                listOf(
+                                    memory.detachFd(),
+                                    socket.detachFd(),
+                                    termination.detachFd(),
+                                ),
+                                context.applicationInfo.uid.toUInt(),
+                                context.dataDir.absolutePath,
+                            )
+                            created = native
+                            check(!closing.get()) { "Executor stopped during attach" }
+                            ready.complete(native)
+                            ExecutorReady(ReadyMetadata.parseFrom(native.ready()))
+                        }.onFailure { error ->
+                            ready.completeExceptionally(error)
+                            runCatching { created?.stop() }
+                        }.getOrThrow()
+                    }
                 }
             }
         }
 
-        override fun createThread(sysmsgId: Long): Int = fromBinder {
-            require(sysmsgId in 0..UInt.MAX_VALUE.toLong())
-            ready.await().createThread(sysmsgId.toUInt())
-        }
+        override fun createThread(sysmsgId: Long, interrupt: ParcelFileDescriptor): Int =
+            interrupt.use { receiver ->
+                fromBinder {
+                    require(sysmsgId in 0..UInt.MAX_VALUE.toLong())
+                    ready.await().createThread(sysmsgId.toUInt(), receiver.detachFd())
+                }
+            }
 
         override fun startThread(sysmsgId: Long) = fromBinder {
             require(sysmsgId in 0..UInt.MAX_VALUE.toLong())

@@ -143,14 +143,17 @@
   "ARM64 完整 baseline": {
     "结论": "validation.md",
     "构建": "debug",
-    "APK": "6b3dce732e945293b262ff8799bb1f6c4d69e1cb210d8596b4204ef2a1645b40",
-    "测试 APK": "60f367b6af335cca301f53b38210f6c9c4069f57d06b38fe0cc0b5eb492cdaca",
-    "runsc": "252d23ee0f33b183f2b19eb90ced8ea5f98e17de0038e4304bc79c211a6a168d",
+    "APK": "6042cdf6622e4e27850d46a8d16557d34c2718e4c95e7d530b89ea045def8da8",
+    "测试 APK": "5c6e39319d9e402fe7a2dae607b87fac3a7f260906a12056e2b759827692df06",
+    "runsc": "94c720f71c2bb9e82159e985ae9c2d580154f71646a36540a203abff3c43ae3f",
     "设备": "API36 ARM64 / 8 CPU / 4KiB / dexopt verify",
     "输入": "release-20261005.0原版arm64 ELF / Jobs2 / 每目标600秒；外部夹具和隔离目标经公开AIDL测试执行器，普通目标经Mac CLI",
     "结果": "252/256；4个原有失败；零超时，验收通过",
-    "覆盖": "14044个子项；13373 OK/279 FAILED/391 SKIPPED/1 EXIT_SUCCESS；通过集合、覆盖与全部子项终态均与原冻结252项一致",
-    "参考APK": "139623f7d0609a38000d3460ac84542bbd08672f3b1f38a80912a6e6997a3393"
+    "覆盖": "14044个子项；13373 OK/279 FAILED/391 SKIPPED/1 EXIT_SUCCESS；目标通过集合、子项覆盖及失败集合与上一冻结252项一致",
+    "参考APK": [
+      "55eb39f78b3da5ff976b2349b1c77f5ab16e234125bce42c568c667877b4ef4a",
+      "6b3dce732e945293b262ff8799bb1f6c4d69e1cb210d8596b4204ef2a1645b40"
+    ]
   },
   "隔离目标预算诊断": {
     "结论": "isolated-tests.md",
@@ -190,5 +193,22 @@
       }
     },
     "限制": "阶段为全部子项累计墙钟；并发会重叠，不能直接相加为目标耗时；execution_wait包含初始化、测试及退出，不等于纯译码代码执行"
+  },
+  "执行端信号验证": {
+    "结论": "../ipc/executor-signals.md",
+    "构建": "APK debug；独立产品 Engine release；Rust 单元测试 dev",
+    "APK": "6042cdf6622e4e27850d46a8d16557d34c2718e4c95e7d530b89ea045def8da8",
+    "测试 APK": "5c6e39319d9e402fe7a2dae607b87fac3a7f260906a12056e2b759827692df06",
+    "设备": "APK：API26/API36 ARM64模拟器；原生：22101317C/API34/4KiB真机与API26/4KiB模拟器",
+    "Rust单元测试ELF": "4b2a029fdc556cec091aa73c2ef0dc2d6611c93d10cdb6fd3dcca17475c8d6f5",
+    "产品Engine探针ELF": "a0f1b59b77811a055a3284d206cbcc95c53e6a5aa4214ff54437b2965bfb7bc0",
+    "Go信号端点测试ELF": "60f5e4d33842867371bf95b543b7ef221e46a517774c20bd74da1ab08fe9a89f",
+    "systrap测试ELF": "2459cef2ff6a3656ee2e261b38fda142d3e81b143ae4b775e854d140eb85e7a2",
+    "功能结果": "双设备各123项Rust单测通过；真机Go信号端点2项和systrap16项通过；实际产品Engine分别完成真机78项/API26 64项硬件支持的指令差分及中断、迁移、停止检查；双设备SQLite多进程事务、FilesUpdated、认证与断线检查通过",
+    "身份与关闭": "内核API独立检查覆盖真实TID/PID复用；F_OWNER_PID私有PID命名空间检查中旧端点不影响替代进程；产品绑定在线程退出后及写端关闭时仍能SIGKILL整个原进程",
+    "APK定点": "API26 sigaction/fork各通过，共2/2；API36完整ARM64结果见本附录的baseline记录",
+    "性能检查": "同一release产品Engine与原生在真机CPU6交替执行13组普通算法条件，首轮单列、稳态每侧4轮，共130条记录，结果校验一致；独立原生对照不代表APK整体性能",
+    "Rust控制探针ELF": "bcdcacd1d22dc0b7c02fd091398c8dd451b04d78579de403e8864c5424d0ea81",
+    "Go控制探针ELF": "b8d626beee08a9237a8e569b32a28dc4db3a2d490164a8abff539f1525513309"
   }
 }

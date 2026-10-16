@@ -1,12 +1,12 @@
 //! 执行端的 ExecutorControl D-Bus 服务:与 sentry 的点对点连接、握手与
-//! FilesUpdated 与 Tgkill 两个方法。原生调用经 sys 完成。
+//! FilesUpdated 映射 FD 交付。
 #![forbid(unsafe_code)]
 
-use super::sys::{fatal, pid, shutdown, syscall};
+use super::sys::{fatal, shutdown};
 use core::sync::atomic::Ordering;
 use std::{io, os::fd::OwnedFd};
 
-/// 由可信初始化交付的 native D-Bus 端点。代发原始 tgkill 并接管映射 FD。
+/// 由可信初始化交付的 native D-Bus 端点，接管映射 FD。
 pub struct ControlServer {
     connection: zbus::Connection,
 }
@@ -167,23 +167,5 @@ impl ExecutorControl {
             retired,
             files: files.into_iter().map(OwnedFd::from).collect(),
         })
-    }
-
-    fn tgkill(&self, tgid: i32, tid: i32, signo: i32) -> i32 {
-        if tgid != pid() {
-            return libc::EINVAL;
-        }
-        let result = syscall(
-            libc::SYS_tgkill as u64,
-            [
-                tgid as i64 as u64,
-                tid as i64 as u64,
-                signo as i64 as u64,
-                0,
-                0,
-                0,
-            ],
-        );
-        if result < 0 { -result as i32 } else { 0 }
     }
 }
