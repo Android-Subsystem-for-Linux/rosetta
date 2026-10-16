@@ -134,10 +134,6 @@ func TestRecoverySubprocess(t *testing.T) {
 		if err := parent.Rename("replacement", parent, "b", 0); err != nil {
 			t.Fatal(err)
 		}
-	case "replace":
-		if err := parent.Replace("b", []byte("new-complete-content"), 0o640, 42, 43); err != nil {
-			t.Fatal(err)
-		}
 	case "dac":
 		original, err := parent.Lookup("a")
 		if err != nil {
@@ -222,7 +218,7 @@ func (c *crashCase) clean(f *fixture) {
 
 func TestBirthRecoveryAtEveryPublicationBoundary(t *testing.T) {
 	for _, action := range []string{"create", "directory", "symlink"} {
-		for _, point := range []string{"prepared", "stage-created", "staged", "committed", "published", "finished"} {
+		for _, point := range []string{"prepared", "staged", "committed", "published", "finished"} {
 			t.Run(action+"/"+point, func(t *testing.T) {
 				c := crashCase{t: t, data: t.TempDir(), path: t.TempDir()}
 				c.kill(action, operationCreate, point)
@@ -324,8 +320,6 @@ func TestCountedNameRecovery(t *testing.T) {
 		{"unlink", operationRemove, "name-removed", true}, {"unlink", operationRemove, "committed", true}, {"unlink", operationRemove, "body-removed", true},
 		{"rename", operationRename, "name-replaced", false}, {"rename", operationRename, "committed", false},
 		{"rename", operationRename, "name-replaced", true}, {"rename", operationRename, "committed", true}, {"rename", operationRename, "body-removed", true},
-		{"replace", operationCreate, "staged", false}, {"replace", operationCreate, "committed", false}, {"replace", operationCreate, "published", false},
-		{"replace", operationCreate, "staged", true}, {"replace", operationCreate, "committed", true}, {"replace", operationCreate, "published", true},
 	}
 	for _, item := range cases {
 		t.Run(fmt.Sprintf("%s/%s/last=%t", item.action, item.point, item.last), func(t *testing.T) {
@@ -356,7 +350,7 @@ func TestCountedNameRecovery(t *testing.T) {
 			c.kill(item.action, item.kind, item.point)
 			var f fixture
 			f.open(t, c.data, c.path)
-			committed := item.point == "committed" || item.point == "body-removed" || item.point == "published"
+			committed := item.point == "committed" || item.point == "body-removed"
 			count := uint32(2)
 			if item.last {
 				count = 1
@@ -402,23 +396,7 @@ func TestCountedNameRecovery(t *testing.T) {
 				} else if b.id != original.id || f.lookup("replacement").id != replacement.id {
 					t.Fatal("rollback did not restore both names")
 				}
-			case "replace":
-				b := f.lookup("b")
-				if committed {
-					if b.id == original.id {
-						t.Fatal("replacement reused old inode")
-					}
-					if stat := f.stat(b); stat.Uid != 42 || stat.Gid != 43 || stat.Mode&0o7777 != 0o640 {
-						t.Fatalf("replacement attributes: %+v", stat)
-					}
-					data, err := os.ReadFile(filepath.Join(c.path, "b"))
-					if err != nil || string(data) != "new-complete-content" {
-						t.Fatalf("partial replacement: %q %v", data, err)
-					}
-					count--
-				} else if b.id != original.id {
-					t.Fatal("uncommitted replacement published")
-				}
+
 			}
 			if stat := owner.stat(original); stat.Nlink != count {
 				t.Fatalf("open inode count: got %d want %d", stat.Nlink, count)

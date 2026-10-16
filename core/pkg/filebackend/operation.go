@@ -66,15 +66,8 @@ func (op *operation) validate() error {
 	}
 	switch op.Kind {
 	case operationCreate:
-		if !op.Target.valid() || op.Mode&unix.S_IFMT == 0 {
+		if !op.Target.valid() || op.Mode&unix.S_IFMT == 0 || op.Target.Entry != (fileID{}) || op.Original != (fileID{}) || op.Object != "" || op.Count != 0 {
 			return unix.EIO
-		}
-
-		if op.Object != "" {
-			object, err := hex.DecodeString(op.Object)
-			if err != nil || len(object) != 16 || op.Original.ino == 0 || op.Count <= 0 || op.Count >= int64(^uint32(0)) {
-				return unix.EIO
-			}
 		}
 	case operationConvert, operationAdd, operationRemove, operationRename:
 		object, err := hex.DecodeString(op.Object)
@@ -384,9 +377,6 @@ func (op *operation) recoverCreate(b *Backend, parent *File) error {
 		if final.id != op.Created {
 			return unix.ESTALE
 		}
-		if op.Object != "" {
-			return op.cleanupBody(b)
-		}
 		return nil
 	}
 	if err != nil {
@@ -396,25 +386,11 @@ func (op *operation) recoverCreate(b *Backend, parent *File) error {
 	if file.id != op.Created {
 		return unix.ESTALE
 	}
-	flags := uint(unix.RENAME_NOREPLACE)
-	if op.Target.Entry.ino != 0 {
-		previous, err := op.entry(parent, op.Target.Name)
-		if err != nil {
-			return err
-		}
-		id := previous.id
-		previous.Close()
-		if id != op.Target.Entry {
-			return unix.ESTALE
-		}
-		flags = 0
-	}
-	err = parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error { return unix.Renameat2(parent.FD(), staged, parent.FD(), op.Target.Name, flags) })
+	err = parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+		return unix.Renameat2(parent.FD(), staged, parent.FD(), op.Target.Name, unix.RENAME_NOREPLACE)
+	})
 	if err == nil {
 		b.step("published", op)
-	}
-	if err == nil && op.Object != "" {
-		return op.cleanupBody(b)
 	}
 	return err
 }

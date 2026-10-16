@@ -121,4 +121,4 @@ local_fd 使用非 packed 编码，后续字段截断时仍可回收已完整解
 
 不把第三方 gVisor 的 OCI、日志或内部实现 JSON 纳入批量替换；不因检索到 serde_json 依赖而修改 Rust。
 
-默认测试 rootfs 的位置由 Kotlin 的 `GoferRole.defaultRootfs` 定义,App 的 `RootfsManager.location` 只提供布局。现有 Gofer 首次 attachMounts 涉及该位置时,先从原 APK asset 读取 BusyBox,再调用 `PrepareRootfs(dataDir, rootDir, busyboxBytes)`;实际挂载源解析随后进行。Go 绑定仍封装在 workers,App 的模块依赖不变,不增加进程或元数据 RPC。目录与文件准备使用同源 FileBackend,完整内容替换沿用出生/发布恢复协议。
+rootfs 是调用方事先准备的[执行输入](../runtime/rootfs.md)。Gofer 只接受通用挂载请求；绑定层不安装程序、不读取 App 示例资源，也不提供 rootfs 内容准备接口。

@@ -84,4 +84,4 @@ flowchart LR
 
 Supervisor 在独立的 `:supervisor` 进程使用 Room 的系统 SQLite,只打开 supervisor.db;UI 不初始化 Go。Sentry 与 Gofer 在各自 Worker 进程使用 Go 的 modernc SQLite,只打开 filesystem.db。两边不再打开同一个文件,原先"同一进程不能让两套独立引擎同时打开它"的约束随之解除;跨进程也不再经同一 POSIX 锁协议协调,各库的 WAL 由各自持有者独立推进,见 [SQLite 的说明](https://www.sqlite.org/howtocorrupt.html)。
 
-因此 App 只计算默认测试 rootfs 的位置,内容准备在实际 Gofer 首次挂载前执行。资源仍从原 APK assets 读取,不引入准备用 Worker、跨语言 SQL 代理或新元数据 RPC。
+DB 引擎的归属不改变业务边界：[rootfs 由调用方事先准备](../runtime/rootfs.md)，Gofer 挂载时不安装示例程序，也不增加跨语言文件内容或 SQL 代理。

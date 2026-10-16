@@ -482,7 +482,7 @@ func (f *File) setOwner(uid, gid uint32) error {
 // birth stages a native inode privately, commits all its initial attributes,
 // then publishes its final name. Recovery never guesses which final inode was
 // created by a failed syscall, and a committed inode keeps its identity.
-func (f *File) birth(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, replace bool, create func(string) (int, error), initialize func(int) error) (gofer.BackendFile, int, error) {
+func (f *File) birth(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, create func(string) (int, error)) (gofer.BackendFile, int, error) {
 	if uint32(uid) == ^uint32(0) || uint32(gid) == ^uint32(0) {
 		return nil, -1, unix.EINVAL
 	}
@@ -495,30 +495,14 @@ func (f *File) birth(name string, mode linux.FileMode, uid auth.KUID, gid auth.K
 		return nil, -1, err
 	}
 	defer unlock()
-	if target.file != nil && !replace {
+	if target.file != nil {
 		return nil, -1, unix.EEXIST
-	}
-	if target.file != nil && target.file.fileType == unix.S_IFDIR {
-		return nil, -1, unix.EISDIR
 	}
 	location, err := f.operationName(name, target.entry)
 	if err != nil {
 		return nil, -1, err
 	}
 	op := &operation{Kind: operationCreate, Target: location, Mode: uint32(mode)}
-	if target.file != nil {
-		op.Original = target.file.id
-		if target.file.alias {
-			row, found, err := f.fs.store.findLink(target.file.id)
-			if err != nil {
-				return nil, -1, err
-			}
-			if !found {
-				return nil, -1, unix.EIO
-			}
-			op.Object, op.Count = row.object, row.count
-		}
-	}
 
 	if err := op.start(f.fs, f); err != nil {
 		return nil, -1, err
@@ -538,12 +522,6 @@ func (f *File) birth(name string, mode linux.FileMode, uid auth.KUID, gid auth.K
 	err = f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error { var err error; dataFD, err = create(staged); return err })
 	if err != nil {
 		return fail(err, nil)
-	}
-	f.fs.step("stage-created", op)
-	if initialize != nil {
-		if err := initialize(dataFD); err != nil {
-			return fail(err, nil)
-		}
 	}
 	f.fs.step("staged", op)
 	controlFD := -1
@@ -583,9 +561,6 @@ func (f *File) birth(name string, mode linux.FileMode, uid auth.KUID, gid auth.K
 		if err := f.fs.store.birth(c, child.id, uint32(uid), uint32(gid), defaultUID, defaultGID); err != nil {
 			return err
 		}
-		if op.Object != "" {
-			return f.fs.store.changeLinkIn(c, op.row(), op.Count-1)
-		}
 		return nil
 	}); err != nil {
 		return fail(err, child)
@@ -600,13 +575,13 @@ func (f *File) birth(name string, mode linux.FileMode, uid auth.KUID, gid auth.K
 }
 
 func (f *File) Create(name string, flags uint32, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (gofer.BackendFile, int, error) {
-	return f.birth(name, linux.ModeRegular|mode, uid, gid, false, func(staged string) (int, error) {
+	return f.birth(name, linux.ModeRegular|mode, uid, gid, func(staged string) (int, error) {
 		return unix.Openat(f.FD(), staged, int(flags)|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, uint32(mode)&0o7777)
-	}, nil)
+	})
 }
 
 func (f *File) makeNode(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, create func(string) error) (gofer.BackendFile, error) {
-	child, _, err := f.birth(name, mode, uid, gid, false, func(staged string) (int, error) { return -1, create(staged) }, nil)
+	child, _, err := f.birth(name, mode, uid, gid, func(staged string) (int, error) { return -1, create(staged) })
 	return child, err
 }
 
@@ -1183,30 +1158,4 @@ func (f *File) Sync(fd int, dataOnly bool) error {
 		return err
 	}
 	return f.fs.store.sync()
-}
-
-// Replace publishes complete content with the same birth/recovery protocol.
-// Existing l2s targets retire their counted name in the decision transaction.
-func (f *File) Replace(name string, data []byte, mode linux.FileMode, uid auth.KUID, gid auth.KGID) error {
-	child, dataFD, err := f.birth(name, linux.ModeRegular|mode, uid, gid, true, func(staged string) (int, error) {
-		return unix.Openat(f.FD(), staged, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, uint32(mode)&0o7777)
-	}, func(fd int) error {
-		remaining := data
-		for len(remaining) > 0 {
-			n, err := unix.Write(fd, remaining)
-			if err != nil {
-				return err
-			}
-			if n == 0 {
-				return unix.EIO
-			}
-			remaining = remaining[n:]
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	child.Close()
-	return unix.Close(dataFD)
 }

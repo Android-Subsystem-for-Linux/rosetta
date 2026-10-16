@@ -188,13 +188,19 @@ class ProcessDatabaseTest {
     }
 
     @Test
-    fun fileBackendPreparationInGoferReadsApkAssetsAndLeavesNoPendingOperations() =
+    fun preparedRootfsRunsWithoutProgramInstallationAndLeavesNoPendingOperations() =
         runBlocking(Dispatchers.IO) {
             val app = InstrumentationRegistry.getInstrumentation().targetContext
             assertNoGoRuntime(Process.myPid())
             assertRootfsLocationDoesNotPrepareFiles(app)
             val root = RootfsManager.location(app)
-            assertNoGoRuntime(Process.myPid())
+            val program = File(root, "bin/busybox")
+            check(program.isFile && program.canExecute()) {
+                "Provide the rootfs fixture before running this test"
+            }
+            val original = program.readBytes()
+            val hostname = File(root, "etc/hostname").exists()
+            val motd = File(root, "etc/motd").exists()
             withSupervisor(app) { supervisor ->
                 val supervisorPid = app.getSystemService(ActivityManager::class.java)
                     .runningAppProcesses.single {
@@ -204,7 +210,7 @@ class ProcessDatabaseTest {
                 val id = "filebackend-rootfs-" + UUID.randomUUID()
                 val spec = JSONObject()
                     .put("ociVersion", "1.0.2")
-                    .put("root", JSONObject().put("path", root.dir.absolutePath))
+                    .put("root", JSONObject().put("path", root.absolutePath))
                     .put(
                         "process",
                         JSONObject().put("cwd", "/")
@@ -241,7 +247,10 @@ class ProcessDatabaseTest {
                     container.delete()
                 }
             }
-            assertPreparedRootfs(app, root)
+            assertTrue(original.contentEquals(program.readBytes()))
+            assertEquals(hostname, File(root, "etc/hostname").exists())
+            assertEquals(motd, File(root, "etc/motd").exists())
+            assertFileBackendDatabases(app)
         }
 
     private fun assertRootfsLocationDoesNotPrepareFiles(app: Context) {
@@ -249,7 +258,7 @@ class ProcessDatabaseTest {
             .apply { mkdirs() }
         try {
             val location = RootfsManager.location(RootfsContext(app, directory))
-            assertFalse(location.busybox.exists())
+            assertFalse(location.exists())
             assertFalse(File(directory, "databases/supervisor.db").exists())
             assertFalse(File(directory, "databases/filesystem.db").exists())
         } finally {
@@ -257,10 +266,7 @@ class ProcessDatabaseTest {
         }
     }
 
-    private fun assertPreparedRootfs(app: Context, root: RootfsManager.Rootfs) {
-        val expected = app.assets.open("rootfs/busybox-aarch64").use { it.readBytes() }
-        assertTrue(expected.contentEquals(root.busybox.readBytes()))
-        assertTrue(root.busybox.canExecute())
+    private fun assertFileBackendDatabases(app: Context) {
         SQLiteDatabase.openDatabase(
             app.getDatabasePath("filesystem.db").path,
             null,

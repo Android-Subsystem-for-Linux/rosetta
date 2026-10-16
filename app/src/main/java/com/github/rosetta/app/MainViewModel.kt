@@ -133,7 +133,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun buildSpecJson(appletArgs: List<String>): String {
+    private fun buildSpecJson(appletArgs: List<String>): String {
         val rootfs = RootfsManager.location(getApplication())
         val namespaces = JSONArray()
         listOf("pid", "mount", "uts", "ipc", "network").forEach { kind ->
@@ -158,7 +158,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .put(
                 "root",
                 JSONObject()
-                    .put("path", rootfs.dir.absolutePath)
+                    .put("path", rootfs.absolutePath)
                     .put("readonly", false),
             )
             .put(

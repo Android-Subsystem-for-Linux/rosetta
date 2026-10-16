@@ -53,7 +53,7 @@ Sentry 与 Gofer 都是普通 App UID，没有 runsc 特权启动、真实 user 
 - 不改 VFS/auth 的权限算法，不复制一套 guest VFS；DB、l2s 与 DAC 具体逻辑在树外。
 - 原 systrap、映射 FD 交付与 DBT 一致性保持原契约；不添加内核通知。
 - rootfs 直接访问宿主文件；运行资源由 assets API 提供到独立只读 guest tmpfs，x64loader 不产生宿主资源副本。
-- 未完成的出生、替换、l2s 和临时权限操作由[恢复协议](recovery.md)协调；不建立全树扫描或永久路径/FD 镜像。无数据迁移，卸载重装。
+- 未完成的出生、rename 覆盖、l2s 和临时权限操作由[恢复协议](recovery.md)协调；不建立全树扫描或永久路径/FD 镜像。无数据迁移，卸载重装。
 
 ## 依据
 
