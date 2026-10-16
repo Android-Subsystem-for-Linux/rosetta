@@ -130,10 +130,8 @@ class SupervisorService : ComponentService() {
     private suspend fun closeManagers() {
         runCatching {
             withTimeout(SHUTDOWN_TIMEOUT) {
-                try {
+                coordinator.use { _ ->
                     if (::workers.isInitialized) workers.close()
-                } finally {
-                    coordinator?.close()
                 }
             }
         }.onFailure { error -> Log.e(TAG, "Supervisor shutdown failed", error) }
