@@ -3466,6 +3466,311 @@ impl AlgorithmPerformance {
     }
 }
 
+/// Box64 原始发射码的独立对照；ELF 只来自测试提取器，不接入产品装载路径。
+struct Box64Performance {
+    harness: Harness,
+    mappings: Vec<(usize, usize)>,
+    code_length: usize,
+    data: Vec<u8>,
+    data_offset: u64,
+    data_address: u64,
+}
+impl Drop for Box64Performance {
+    fn drop(&mut self) {
+        for (address, length) in &self.mappings {
+            unsafe { libc::munmap(*address as *mut libc::c_void, *length) };
+        }
+    }
+}
+impl Box64Performance {
+    fn number(bytes: &[u8], offset: usize, size: usize) -> Result<u64, String> {
+        let source = bytes.get(offset..offset + size).ok_or("ELF 字段越界")?;
+        let mut value = [0_u8; 8];
+        value[..size].copy_from_slice(source);
+        Ok(u64::from_le_bytes(value))
+    }
+
+    fn load(path: &str) -> Result<Self, String> {
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        if bytes.get(..6) != Some(b"\x7fELF\x02\x01")
+            || Self::number(&bytes, 16, 2)? != 2
+            || Self::number(&bytes, 18, 2)? != 183
+            || Self::number(&bytes, 24, 8)? != CODE
+            || Self::number(&bytes, 54, 2)? != 56
+            || Self::number(&bytes, 56, 2)? != 2
+        {
+            return Err("输入须为提取器生成的双段 ARM64 ET_EXEC".into());
+        }
+        let harness = Harness::create(None)?;
+        ftruncate(&harness.file, 64 << 20).map_err(|e| e.to_string())?;
+        let mut result = Self {
+            harness,
+            mappings: Vec::new(),
+            code_length: 0,
+            data: Vec::new(),
+            data_offset: 0,
+            data_address: 0,
+        };
+        let phoff = Self::number(&bytes, 32, 8)? as usize;
+        for index in 0..2 {
+            let header = phoff + index * 56;
+            let address = Self::number(&bytes, header + 16, 8)?;
+            let offset = Self::number(&bytes, header + 8, 8)? as usize;
+            let size = Self::number(&bytes, header + 32, 8)? as usize;
+            let memory = Self::number(&bytes, header + 40, 8)? as usize;
+            let flags = Self::number(&bytes, header + 4, 4)?;
+            if Self::number(&bytes, header, 4)? != 1
+                || size != memory
+                || size > 10 << 20
+                || address != [CODE, 0x1000000][index]
+                || flags != [5, 6][index]
+                || !size.is_multiple_of(4)
+            {
+                return Err("提取 ELF 段布局不合法".into());
+            }
+            let source = bytes.get(offset..offset + size).ok_or("ELF 段越界")?;
+            let file_offset = (32 << 20) + index as u64 * (16 << 20);
+            let mut payload = source.to_vec();
+            if index == 0 {
+                result.code_length = size;
+                payload.extend_from_slice(&0xd4000001_u32.to_le_bytes());
+            } else {
+                result.data = payload.clone();
+                result.data_offset = file_offset;
+                result.data_address = address;
+            }
+            let length = payload.len().next_multiple_of(4096);
+            result
+                .harness
+                .file
+                .write_all_at(&payload, file_offset)
+                .map_err(|e| e.to_string())?;
+            result
+                .harness
+                .map(address, length as u64, [5, 3][index], file_offset)?;
+            let pointer = unsafe {
+                libc::mmap(
+                    address as *mut libc::c_void,
+                    length,
+                    if index == 0 {
+                        libc::PROT_READ | libc::PROT_EXEC
+                    } else {
+                        libc::PROT_READ | libc::PROT_WRITE
+                    },
+                    // 只提供地址提示，随后严格核对；不覆盖已有原生映射。
+                    libc::MAP_SHARED,
+                    result.harness.file.as_raw_fd(),
+                    file_offset as libc::off_t,
+                )
+            };
+            if pointer == libc::MAP_FAILED {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            result.mappings.push((pointer as usize, length));
+            if pointer as u64 != address {
+                return Err("原生固定映射地址不符".into());
+            }
+        }
+        Ok(result)
+    }
+
+    fn measure(
+        &self,
+        input: &GuestImage,
+        native: bool,
+        expected: u64,
+    ) -> Result<(u64, u64, Vec<u8>), String> {
+        self.harness
+            .file
+            .write_all_at(&self.data, self.data_offset)
+            .map_err(|e| e.to_string())?;
+        let tid = if native {
+            unsafe { libc::gettid() }
+        } else {
+            self.harness.tids[1]
+        };
+        let before = AlgorithmPerformance::cpu_ns(tid)?;
+        let start = Instant::now();
+        let (checksum, actual, ns) = if native {
+            let function: unsafe extern "C" fn() -> u64 =
+                unsafe { core::mem::transmute(CODE as usize) };
+            let checksum = unsafe { function() };
+            let ns = start.elapsed().as_nanos() as u64;
+            (checksum, None, ns)
+        } else {
+            let (state, image, info) = self.harness.run(input);
+            let ns = start.elapsed().as_nanos() as u64;
+            if state != SYSCALL {
+                return Err(format!(
+                    "Box64 原码未到终止标记: state={state}, pc={:#x}, signal={:?}",
+                    image.pc,
+                    &info[..24]
+                ));
+            }
+            (image.regs[0], Some(image), ns)
+        };
+        let cpu_ns = AlgorithmPerformance::cpu_ns(tid)? - before;
+        if checksum != expected {
+            return Err(format!(
+                "Box64 原码 checksum={checksum}, expected={expected}, native={native}"
+            ));
+        }
+        if let Some(actual) = actual {
+            let mut wanted = input.clone();
+            wanted.pc = input.regs[30] + 4;
+            wanted.regs[0] = expected;
+            wanted.pstate = 0x60000000;
+            if actual.regs != wanted.regs || !actual.can_resume_same(&wanted) {
+                return Err(format!(
+                    "Box64 原码现场: {}",
+                    image_difference(&actual, &wanted)
+                ));
+            }
+        }
+        let mut output = vec![0; self.data.len()];
+        self.harness
+            .file
+            .read_exact_at(&mut output, self.data_offset)
+            .map_err(|e| e.to_string())?;
+        Ok((ns, cpu_ns, output))
+    }
+
+    fn run(path: &str, cpu: usize, passes: usize, expected: u64) -> Result<(), String> {
+        if !(4..=100).contains(&passes) {
+            return Err("轮次须在4..=100".into());
+        }
+        AlgorithmPerformance::pin(cpu, 0)?;
+        let fixture = Self::load(path)?;
+        AlgorithmPerformance::pin(cpu, fixture.harness.tids[1])?;
+        let mut input = GuestImage {
+            pc: CODE,
+            sp: STACK + 4096,
+            tpidr: 0x123456789abc,
+            pstate: 0xa0000000,
+            ..Default::default()
+        };
+        for (i, reg) in input.regs.iter_mut().enumerate() {
+            *reg = 0xa000 + i as u64;
+        }
+        for (i, vector) in input.vectors.iter_mut().enumerate() {
+            *vector = [i as u8 + 1; 16];
+        }
+        input.regs[30] = CODE + fixture.code_length as u64;
+        let mut records = Vec::new();
+        let mut native_output: Option<Vec<u8>> = None;
+        for pass in 0..passes + 25 {
+            let phase = if pass == 0 {
+                "first"
+            } else if pass <= 24 {
+                "warmup"
+            } else {
+                "steady"
+            };
+            for native in if pass % 2 == 0 {
+                [true, false]
+            } else {
+                [false, true]
+            } {
+                let (ns, cpu_ns, output) = fixture.measure(&input, native, expected)?;
+                if let Some(wanted) = &native_output {
+                    if &output != wanted {
+                        let at = output.iter().zip(wanted).position(|(a, b)| a != b).unwrap();
+                        return Err(format!(
+                            "Box64 原码数据页不一致: native={native}, address={:#x}, got={}, expected={}",
+                            fixture.data_address + at as u64,
+                            output[at],
+                            wanted[at]
+                        ));
+                    }
+                } else {
+                    native_output = Some(output);
+                }
+                if phase != "warmup" {
+                    records.push(format!("{{\"suite\":\"box64_isolated\",\"phase\":\"{phase}\",\"side\":\"{}\",\"cpu\":{cpu},\"pass\":{pass},\"ns\":{ns},\"cpu_ns\":{cpu_ns},\"checksum\":{expected}}}", if native { "native" } else { "engine" }));
+                }
+            }
+            if pass == 24 {
+                fixture.steady(
+                    &input,
+                    passes,
+                    cpu,
+                    &mut records,
+                    native_output.as_ref().unwrap(),
+                    expected,
+                )?;
+                break;
+            }
+        }
+        for line in records {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    fn steady(
+        &self,
+        input: &GuestImage,
+        passes: usize,
+        cpu: usize,
+        records: &mut Vec<String>,
+        output: &[u8],
+        expected: u64,
+    ) -> Result<(), String> {
+        let versions: Vec<_> = (0..self.code_length / 4)
+            .filter_map(|i| {
+                let pc = CODE + i as u64 * 4;
+                self.harness.engine.probe_emission(pc).map(|e| (pc, e))
+            })
+            .collect();
+        let mut unique = std::collections::HashSet::new();
+        let words: usize = versions
+            .iter()
+            .filter(|(_, e)| unique.insert(Arc::as_ptr(e)))
+            .map(|(_, e)| e.code.len())
+            .sum();
+        let profiling = versions
+            .iter()
+            .filter(|(_, e)| e.tier == a64shim::translate::CodeTier::Profiling)
+            .count();
+        let regions = versions
+            .iter()
+            .filter(|(_, e)| e.tier == a64shim::translate::CodeTier::Region)
+            .count();
+        for pass in 0..passes {
+            for native in if pass % 2 == 0 {
+                [false, true]
+            } else {
+                [true, false]
+            } {
+                let (ns, cpu_ns, actual) = self.measure(input, native, expected)?;
+                if actual != output {
+                    return Err("Box64 稳态数据页变化".into());
+                }
+                records.push(format!("{{\"suite\":\"box64_isolated\",\"phase\":\"steady\",\"side\":\"{}\",\"cpu\":{cpu},\"pass\":{pass},\"ns\":{ns},\"cpu_ns\":{cpu_ns},\"checksum\":{expected}}}",if native {"native"}else{"engine"}));
+            }
+        }
+        if versions.iter().any(|(pc, old)| {
+            self.harness
+                .engine
+                .probe_emission(*pc)
+                .is_none_or(|new| !Arc::ptr_eq(old, &new))
+        }) {
+            return Err("Box64 测量期间发射版本变化".into());
+        }
+        records.push(format!("{{\"suite\":\"box64_isolated_metadata\",\"cpu\":{cpu},\"source_bytes\":{},\"indexed_bytes\":{},\"entries\":{},\"profiling_entries\":{profiling},\"region_entries\":{regions},\"native_tid\":{},\"engine_tid\":{},\"debug_assertions\":{},\"verified_data_bytes\":{},\"stable\":true}}",self.code_length,words*4,versions.len(),unsafe{libc::gettid()},self.harness.tids[1],cfg!(debug_assertions),self.data.len()));
+        Ok(())
+    }
+}
+
+pub fn box64_performance(
+    path: &str,
+    cpu: usize,
+    passes: usize,
+    expected: u64,
+) -> Result<(), String> {
+    Box64Performance::run(path, cpu, passes, expected)
+}
+
 /// 动态目标来自 guest 内存，经过产品翻译、发布和生成码执行；目标体不同，
 /// 计时后核对完整现场。映射、写源码和预热位于计时外。
 struct BranchPerformance;

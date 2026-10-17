@@ -381,5 +381,210 @@
     "测试入口 SHA-256": "74b7a987e6f648e947466b9e7e79b68caf96eb4232dcab59eee3dfd451889491",
     "执行": "同一安装 APK，经 Mac runsc、binfmt、APK assets API、Sentry 与 a64shim；每项 600 秒，顺序执行",
     "结果": "34/34 通过，零失败、零超时；原退出码为 0，stdout 逐字节匹配上游参考；容器与物理 Worker 均无残留"
+  },
+  "Box64 分层性能": {
+    "结论": "../dbt/x64-performance.md",
+    "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB 真机",
+    "构建": "debug",
+    "APK": "7cfad69cbe5d9c933fded1c5f27c47c86473ed03f7a549e0d32f007fc22a7516",
+    "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
+    "C源码": "6a4bb1b3d171e295202436c4cdf11f39c5cf9b43b6e2549ddfbaef7c39b8e5f5",
+    "计算/系统调用入口": "6032d6f7f3e0affe13f03aa162ead5e0e74b54f7eb103cc9f2b04a7df1bf867c",
+    "端到端入口": "715bd7e7640e830a7a81bcda97e617cfc87d01badca2edd42041857f215090b4",
+    "ELF": {
+      "bench-a64": "e36e3cea3eb2083e7924aa0cc33c8e0f9a907fbffa2e78ed500b51840703096b",
+      "bench-x64": "5a9485652dfaed0ca761fa474cc9dec21e1d81dc824bdfa7e55fed8fbdddd2a4"
+    },
+    "原版对照": {
+      "packages": {
+        "BOX64": "136cf47a54345d180cdcdb61ac320717d50047d6c0d13ca5e3f6335cd7e1bdbf",
+        "GLIBC": "e00a9157ce5b3dce34f1b907d013245b55849c3d0918db7ec6002d4f06fb4bba",
+        "GCC": "0b64848c56954c919709a045dc77972d5787922e3585795bfe2fcb1009647bad"
+      },
+      "files": {
+        "box64rc": "d6c0850612a4bba42503aa1b6b75c39740592b2cdff598dfe8b620fb6afc8e9c",
+        "box64": "280f847c366ee73c59642d70d71f2644fe36c4ca8427efb337857cd3e8dbc218",
+        "lib/ld-linux-aarch64.so.1": "19f74a87189e18c11bfd3820437306a66ec794218bb86f0317d82cfc2da150ae",
+        "lib/libc.so.6": "336d7fc65d795fd9ec92792dba74b2a82905905eecfbd7795a57aee1ad5cd85e",
+        "lib/libdl.so.2": "98bd4467deb7cc2ed6adc9a56f9c586828ec7d52c43834470ec4c603aa650789",
+        "lib/libm.so.6": "80a7cd86af30a0ec70dc13430812525fbe02933d593f30f9acc46b9c5a6da9ad",
+        "lib/libpthread.so.0": "9b4fdd5057061e123e7341ef6f97c470b7ee85a1215d4ff00951deed77e8596a",
+        "lib/libresolv.so.2": "0f1b30c9d706585227192345f3c409b98e1a1658d2df28cc6ff9d15b05089e87",
+        "lib/librt.so.1": "9154b475c6f8dff94df7d89533e94f2df6ea46e05d4681c7b600038cb71b460f",
+        "lib/libgcc_s.so.1": "663372b79be65f4c57f8c6e0dc4c9650e73cae37822cfac20f2aaaad3d5258d5"
+      }
+    },
+    "编译器": "Zig 0.16.0",
+    "参数": "-O3 -mcpu=baseline -ffp-contract=off; ARM64 static musl, x64 glibc",
+    "条件": "实际执行TID核对CPU允许集合0xff、nice=1；不锁频、不固定CPU；正反两次，每次六轮，首轮单列；计算先24次预热；保留已有App共享DBT缓存；原版与产品Box64.text一致",
+    "覆盖": "472条分层记录＋48条完整业务记录；40次成功程序执行；全部checksum和覆盖一致，容器与Worker无残留",
+    "输入": "200万整数、2MiB读改写16遍、131072项堆排序、131072节点递归16遍、512KiB文本8遍；getpid/futex EAGAIN每轮20万，8字节pipe往返每轮1万；32768节点malloc/插入/遍历/free；短启动与六轮完整业务程序",
+    "边界": "APK集成计算区间而非固定核独立Engine；guest CPU时钟不当作宿主TID时间；原生Box64直接运行于Android内核，shell/App身份不同；原生ARM64 musl与x64 glibc不同，不分摊未实测的各层占比"
+  },
+  "Box64 独立Engine性能": {
+    "结论": "../dbt/x64-performance.md",
+    "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB 真机",
+    "原版Box64及x64输入": "包、运行库和bench-x64沿用“Box64 分层性能”的精确指纹；Box64原包.text与产品资源.text逐字节一致",
+    "发射输入": {
+      "benchmark_sha256": "5a9485652dfaed0ca761fa474cc9dec21e1d81dc824bdfa7e55fed8fbdddd2a4",
+      "dump_sha256": "d2e7746fca8f404bfa3fb0bf3297bd9675783ae8091340f0e6cc44fbd053831b",
+      "extractor_sha256": "39fb01e51acf60c42b176d8afe5cee64eb519518ff4025e9090878f116805093",
+      "scope": "actual Box64 ARM64 blocks; unchanged instruction words; ELF relocation of literal jump-table pointers; C ABI save/restore and one terminal marker outside the Box64 body; no syscalls in body",
+      "cases": [
+        {
+          "name": "empty_return",
+          "file": "empty_return.elf",
+          "checksum": 0,
+          "repeats": 1,
+          "x64_entry": 16787680,
+          "box64_blocks": 1,
+          "elf_sha256": "61aed1bbb0ebc3e33a452095d4e5727414542e5b15d7d8eff8ee789d5aa59b5c",
+          "relocations": {
+            "jump_root": "const_jmptbl48 (0x58)",
+            "cells": {}
+          },
+          "original_instruction_sha256": "07c66dec4cdfa50bc7b4165e7d91ce0472f020fe47b1b7a84096033e70a0e316"
+        },
+        {
+          "name": "integer",
+          "file": "integer.elf",
+          "checksum": 8334148205463603009,
+          "repeats": 1,
+          "x64_entry": 16787680,
+          "box64_blocks": 1,
+          "elf_sha256": "89f0b3b463c457cde922827e44023dafc6594a3b638df5675ec113d2e8c212f8",
+          "relocations": {
+            "jump_root": "const_jmptbl48 (0x58)",
+            "cells": {}
+          },
+          "original_instruction_sha256": "07c66dec4cdfa50bc7b4165e7d91ce0472f020fe47b1b7a84096033e70a0e316"
+        },
+        {
+          "name": "memory",
+          "file": "memory.elf",
+          "checksum": 4342226687146856590,
+          "repeats": 1,
+          "x64_entry": 16787824,
+          "box64_blocks": 1,
+          "elf_sha256": "e4e345472a4587d231a17aea356a894c853a9941bfb41dcdeec4a95044f68402",
+          "relocations": {
+            "jump_root": "const_jmptbl48 (0x58)",
+            "cells": {}
+          },
+          "original_instruction_sha256": "ae99722ac8f87276e820dfe8a65b213bba8942e105994662436d805e3c95c732"
+        },
+        {
+          "name": "heapsort",
+          "file": "heapsort.elf",
+          "checksum": 9173053614823757093,
+          "repeats": 1,
+          "x64_entry": 16788080,
+          "box64_blocks": 1,
+          "elf_sha256": "a0b8881589dcdf9d560b1ff77c712acd0914525d35e5946726c2c1c70a49febe",
+          "relocations": {
+            "jump_root": "const_jmptbl48 (0x58)",
+            "cells": {}
+          },
+          "original_instruction_sha256": "3fde54e30b575ecc2f9a96e419f0021e04546d0f850672dc5db234492f6da4de"
+        },
+        {
+          "name": "tree",
+          "file": "tree.elf",
+          "checksum": 1241388554223936784,
+          "repeats": 16,
+          "x64_entry": 16788400,
+          "box64_blocks": 3,
+          "elf_sha256": "7901e9e97deb621c463dcd6bc5fa39b5436e83977fd183b08d011a97cf848d1e",
+          "relocations": {
+            "jump_root": "const_jmptbl48 (0x58)",
+            "cells": {
+              "0x74e15b5170": "0x1002bb0",
+              "0x74e15b5270": "0x1002bd0"
+            }
+          },
+          "original_instruction_sha256": "bde73eb06337b23f21a54546a7cfc805f9756ed33f068f169b3e26bb4a343bed"
+        },
+        {
+          "name": "parser",
+          "file": "parser.elf",
+          "checksum": 82852517143840,
+          "repeats": 8,
+          "x64_entry": 16788496,
+          "box64_blocks": 1,
+          "elf_sha256": "559862c1741f8282f8b65b37ba90d9a1e977cb8acbe6039c322ffa5340f2ac44",
+          "relocations": {
+            "jump_root": "const_jmptbl48 (0x58)",
+            "cells": {}
+          },
+          "original_instruction_sha256": "8591579676ce8201c50ff28dd0220bab4ec8b1ed54e4c47a83c41ba827f29c69"
+        }
+      ]
+    },
+    "release": {
+      "summary.json": "299319619c12b682fed2f0338673c4fc58aa3049729af37d2575efea757dbb87",
+      "run_isolated.py": "23881db652e1ea1e36e6e60e66088574ab05f0627f0559c47c50928fb252152b",
+      "dbt_probe.rs": "6eba99e80c89a2cae4e819063cfd7f29f175b3e4b1ea9135582686f66dc0530d",
+      "Cargo.lock": "e486cb1f0e061fc397e0e70fe35640dce5cec341c5cf975b0564ee433f590d1d",
+      "production.rs": "5fa05da3bafd8b40fd35648c4d68cbe1b7c3bafb35e2ed5ac6e1aaec54857778",
+      "dbt_probe": "6a170011d0fe778cac0d57ee3bea105b2e66e31d267217ff31b6c6ed2547f6a0",
+      "records.json": "6ccaae218dc6ed8b1c079c12f38e7392d7e70b1c5f20ac0da6a3a38247eec74e",
+      "fixtures.json": "ed75aab25a10ba1c98f45974e773a34da401e744f0a77e70855b211e9365c041"
+    },
+    "debug": {
+      "summary.json": "18242e85f0fe716f7049271d4a613fc5b60e7165cccf0b5a22f09ab0b1c1ac45",
+      "run_isolated.py": "23881db652e1ea1e36e6e60e66088574ab05f0627f0559c47c50928fb252152b",
+      "dbt_probe.rs": "6eba99e80c89a2cae4e819063cfd7f29f175b3e4b1ea9135582686f66dc0530d",
+      "Cargo.lock": "e486cb1f0e061fc397e0e70fe35640dce5cec341c5cf975b0564ee433f590d1d",
+      "production.rs": "5fa05da3bafd8b40fd35648c4d68cbe1b7c3bafb35e2ed5ac6e1aaec54857778",
+      "dbt_probe": "626d37bfc16fe7cd56cf4991956f5d0ff3b1de44886a13671d68b39c32cc0f3c",
+      "records.json": "428f6f3ee2150bb2c041ebdbea6271a48fcec01910fbd3596d21e02b6896bceb",
+      "fixtures.json": "ed75aab25a10ba1c98f45974e773a34da401e744f0a77e70855b211e9365c041"
+    },
+    "编译器": "仓库固定NDK 30.0.16248370 aarch64-linux-android26-clang；产品Cargo release/dev配置；a64shim-probes启用probe，发射器不改动",
+    "条件": "CPU7 A78、CPU0 A55；同进程原生/实际Engine执行TID都核对单CPU亲和性与nice=0；同memfd物理数据页；不锁频；全新Engine、无共享磁盘缓存；首次单列，预热24批，CPU和输入正反顺序两轮；release各8批、debug各4批，原生/Engine逐批交替；计时外重置、完整数据及现场检查；稳态发射版本稳定",
+    "覆盖": "48次独立进程，672条计时＋48条元数据；六个输入含空返回，五组实际Box64算法发射码；全部checksum、完整8.15MiB数据和应保留现场校验通过",
+    "边界": "Box64原始ARM64指令字不变；重定位字面量池指针，增加确定性C ABI驱动；每批含一次本地终止，不经过Sentry；不覆盖原Box64首次编译、JIT失效/重新发布交互、运行库及syscall；当前索引代码含驱动，不是总驻留空间或PSS"
+  },
+  "Box64 原生与ARM64固定核对照": {
+    "结论": "../dbt/x64-performance.md#1-box64原生x64程序相对原生arm64的成本",
+    "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB 真机",
+    "产物": "与“Box64 分层性能”相同的Box64成品、Linux原生库、ARM64/x64 ELF和C源码；产品原生库及Box64.text字节相同；本层不执行APK",
+    "输入": {
+      "bench-a64": "e36e3cea3eb2083e7924aa0cc33c8e0f9a907fbffa2e78ed500b51840703096b",
+      "bench-x64": "5a9485652dfaed0ca761fa474cc9dec21e1d81dc824bdfa7e55fed8fbdddd2a4"
+    },
+    "源码": "6a4bb1b3d171e295202436c4cdf11f39c5cf9b43b6e2549ddfbaef7c39b8e5f5",
+    "测量入口": "71b1cf01a7dbd684b9f6643ff6f2c923fd5961a5e87353805be77182bdb4c748",
+    "原版对照": {
+      "packages": {
+        "BOX64": "136cf47a54345d180cdcdb61ac320717d50047d6c0d13ca5e3f6335cd7e1bdbf",
+        "GLIBC": "e00a9157ce5b3dce34f1b907d013245b55849c3d0918db7ec6002d4f06fb4bba",
+        "GCC": "0b64848c56954c919709a045dc77972d5787922e3585795bfe2fcb1009647bad"
+      },
+      "files": {
+        "box64rc": "d6c0850612a4bba42503aa1b6b75c39740592b2cdff598dfe8b620fb6afc8e9c",
+        "box64": "280f847c366ee73c59642d70d71f2644fe36c4ca8427efb337857cd3e8dbc218",
+        "lib/ld-linux-aarch64.so.1": "19f74a87189e18c11bfd3820437306a66ec794218bb86f0317d82cfc2da150ae",
+        "lib/libc.so.6": "336d7fc65d795fd9ec92792dba74b2a82905905eecfbd7795a57aee1ad5cd85e",
+        "lib/libdl.so.2": "98bd4467deb7cc2ed6adc9a56f9c586828ec7d52c43834470ec4c603aa650789",
+        "lib/libm.so.6": "80a7cd86af30a0ec70dc13430812525fbe02933d593f30f9acc46b9c5a6da9ad",
+        "lib/libpthread.so.0": "9b4fdd5057061e123e7341ef6f97c470b7ee85a1215d4ff00951deed77e8596a",
+        "lib/libresolv.so.2": "0f1b30c9d706585227192345f3c409b98e1a1658d2df28cc6ff9d15b05089e87",
+        "lib/librt.so.1": "9154b475c6f8dff94df7d89533e94f2df6ea46e05d4681c7b600038cb71b460f",
+        "lib/libgcc_s.so.1": "663372b79be65f4c57f8c6e0dc4c9650e73cae37822cfac20f2aaaad3d5258d5"
+      }
+    },
+    "编译器": "0.16.0",
+    "参数": "-O3 -mcpu=baseline -ffp-contract=off; ARM64 static musl, x64 glibc",
+    "冻结文件": {
+      "identity.json": "e650b1947b538f0d995c11e05ff4b6eaafcb771d0acd47b91bde55d21ac2883d",
+      "runner.py": "71b1cf01a7dbd684b9f6643ff6f2c923fd5961a5e87353805be77182bdb4c748",
+      "bench.c": "6a4bb1b3d171e295202436c4cdf11f39c5cf9b43b6e2549ddfbaef7c39b8e5f5",
+      "records.json": "0fcbb9d7d697940e78331590af0a23de38e755302a961fbf9c8aebe418458563",
+      "summary.json": "f732a9079de5e8ef7a78c3d94d05d7cf816f632d07ee860ea0c8b1b4b371861a"
+    },
+    "条件": "CPU7 A78 (MIDR 0x411fd411)、CPU0 A55 (MIDR 0x412fd050)，执行TID前后核对单CPU亲和性和nice=0；不锁频；CPU和原生ARM64/Box64路径均正反顺序各一次；首次函数调用-1单列，24批预热后9批，第0批再单列，使用其余16个稳态样本；时钟/校验/重置边界沿用bench.c",
+    "覆盖": "8次成功进程执行、400条计时记录；两路全部checksum一致；每次执行前后的实际TID未变；设备临时输入已回收",
+    "边界": "热计算不含guest syscall；同源C的跨ISA编译及ARM64 musl/x64 glibc差异仍在；首次调用不保证Box64强制冷编译；不将第一层与独立Engine的第二层倍数相乘作为产品成绩；读改写波动较大，保留全部原始范围"
   }
 }

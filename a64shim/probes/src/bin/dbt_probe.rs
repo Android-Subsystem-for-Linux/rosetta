@@ -17,6 +17,18 @@ fn main() {
         a64shim_probes::production::algorithm_performance(cpu, passes).expect("产品算法隔离探针");
         return;
     }
+    if directory == "box64" {
+        let args: Vec<_> = std::env::args().collect();
+        let path = args
+            .get(2)
+            .expect("用法: dbt_probe box64 <ELF> <CPU> <轮次> <checksum>");
+        let cpu = args.get(3).expect("CPU").parse().expect("CPU 编号");
+        let passes = args.get(4).expect("轮次").parse().expect("测量轮次");
+        let expected = args.get(5).expect("checksum").parse().expect("校验值");
+        a64shim_probes::production::box64_performance(path, cpu, passes, expected)
+            .expect("Box64 原码隔离探针");
+        return;
+    }
     if directory == "branches" {
         let iterations = std::env::args()
             .nth(2)
