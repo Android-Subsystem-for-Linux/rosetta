@@ -10,11 +10,16 @@ import android.os.IBinder
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.rosetta.proto.hosted.ExecutorReady as ReadyMetadata
 import com.github.rosetta.workers.ComponentService
+import com.github.rosetta.workers.ExecutorRole
 import com.github.rosetta.workers.GoferRole
 import com.github.rosetta.workers.RoleFactoryRegistry
 import com.github.rosetta.workers.RosettaDatabase
+import com.github.rosetta.workers.SentryChildBindings
 import com.github.rosetta.workers.WorkerManager
+import com.github.rosetta.workers.parcel.ExecutorBinding
+import com.github.rosetta.workers.parcel.ExecutorReady
 import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerLaunch
 import java.io.File
@@ -43,6 +48,58 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ComponentServiceTest {
+    @Test
+    fun executorDeathWaitKeepsItsOriginalImportantBinding() = runBlocking(Dispatchers.IO) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(app.cacheDir, "executor-death-" + UUID.randomUUID()).apply { mkdirs() }
+        val context = RecordingBindingContext(app, directory)
+        val database = RosettaDatabase.open(context)
+        val manager = WorkerManager(context, database.workerStore(), this)
+        val children = SentryChildBindings(context, this)
+        val factory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)
+        val launch = WorkerLaunch(
+            WorkerId(UUID.randomUUID().toString()),
+            factory.key,
+            ExecutorRole.Arguments(WorkerId(UUID.randomUUID().toString()), 2),
+        )
+        try {
+            manager.reserve(launch)
+            val connected = manager.connect(launch)
+            val reference = manager.reference(launch.id)
+            context.original = reference.binder
+            val value = ExecutorBinding(
+                reference,
+                factory.asInterface(connected.roleEndpoint),
+                ExecutorReady(ReadyMetadata.getDefaultInstance()),
+            )
+            children.retainExecutor(value)
+            val entered = CompletableDeferred<Unit>()
+            val waiting = async {
+                entered.complete(Unit)
+                children.awaitExecutorDeath(value)
+            }
+            entered.await()
+            assertFalse(waiting.isCompleted)
+            assertFalse(context.unboundWhileAlive.get())
+            manager.stop(launch.id)
+            withTimeout(10.seconds) { waiting.await() }
+            manager.awaitDeath(launch.id)
+            assertFalse(reference.binder.isBinderAlive)
+            assertFalse("Sentry unbound its live executor", context.unboundWhileAlive.get())
+            // A late duplicate retirement must use the same dead Binder, even
+            // after its entry has already been removed by the death callback.
+            children.awaitExecutorDeath(value)
+            assertTrue(children.snapshot(emptyMap()).executors.isEmpty())
+        } finally {
+            manager.stop(launch.id)
+            manager.awaitDeath(launch.id)
+            children.close()
+            manager.close()
+            database.close()
+            directory.deleteRecursively()
+        }
+    }
+
     @Test
     fun destructionCancelsAllCoroutineDescendants() = runBlocking(Dispatchers.IO) {
         val service = ComponentService()

@@ -18,7 +18,7 @@ flowchart TB
 
 | 对象 | 创建 / 传递 | 生命周期 |
 |---|---|---|
-| systrap 共享区 | Sentry CreateMemFD，原共享布局，经 Binder 一次交付 executor，作为同一关联表的引导条目 | 按原共享区/线程引用释放，可增长，不加内容 seal |
+| systrap 共享区 | Sentry CreateMemFD，原共享布局，经 Binder 一次交付 executor，作为同一关联表的引导条目 | 引用归零并完成[原 executor 死亡确认](../workers/executor-pool.md#最终退役)后回收，可增长，不加内容 seal |
 | guest/tmpfs MemoryFile | 普通 memfd，原 pgalloc；通过[映射关联表](../ipc/mapping-files.md)按需批量交付，稳定映射复用 | 扩容、打洞、清零与复用沿上游，不启用磁盘后端 |
 | sentry 内部 MemoryFile | 普通 memfd | 原本地生命周期 |
 | JIT code arena | executor 自有普通 memfd / 原 W^X 管理 | 翻译代码发布与执行引用由原机制管理 |

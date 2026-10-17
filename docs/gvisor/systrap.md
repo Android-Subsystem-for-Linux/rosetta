@@ -11,16 +11,26 @@ Sentry 使用的 systrap 平台不是直接引用子模块里的包,而是 `core
 | 差异 | 上游 stub | executor Worker |
 |---|---|---|
 | 出生 | clone 一个 stub 进程 | Supervisor 分配一个 executor;空闲实例留在本平台的池里,最多 4 个 |
-| 线程 | ptrace 创建 sysmsg 线程 | 经 attachment 请求 executor 创建原生线程 |
-| stub syscall | ptrace 注入 | 原 syscall 消息 + futex,由 executor 的 syscall 线程执行 |
+| 线程 | ptrace 注入 clone 创建共享地址空间的任务，不设置 CLONE_THREAD；初始化后 detach | 经 attachment 请求 executor 创建同一 Worker 内的原生线程 |
+| stub syscall | 初始化时 ptrace 注入；常规映射使用 syscall 线程的原共享消息与 futex | 共用原版 Go 消息填充、发送和返回值解析；执行端处理地址投影与 DBT 失效，Go 仅补充文件引用管理和死亡取消等待 |
 | 映射 | 直接 mmap Sentry 的 FD | 文件 FD 先经 FilesUpdated 交付并确认,再提交原 mmap,见 [映射文件](../ipc/mapping-files.md) |
 | 中断 | Sentry 直接 tgkill | 线程创建时交付绑定原身份的 pipe,写入触发内核 SIGCHLD;独立 pipe 触发 SIGKILL,见 [执行端信号](../ipc/executor-signals.md) |
-| 存活与回收 | wait4 | 会话断开即判定死亡;Release 后先回收映射资源,再放回空闲池 |
+| 存活与回收 | 父子关系与 wait4 | 会话断开取消执行等待；复用沿原引用计数；最终退役等待原 Worker Binder 死亡后才回收共享分配 |
 
 此外有两处参数调整,同样只在 hosted 构造函数里:
 
 - `deepSleepTimeout` 设为 200 µs(上游原生 stub 是 20 µs),覆盖 DBT 往返里多出的入口检查与现场交接,让上游的自适应轮询有时间命中。
-- 关闭 syscall patching;地址空间上限取 executor 承诺的窗口容量。
+- 地址空间上限取 executor 承诺的窗口容量。ARM64 上游的 syscall patching 本身未实现，不额外设置禁用开关。
+
+## ptrace 与 hosted 接缝
+
+非父子进程关系不禁止 ptrace。同 UID 进程满足 dumpable、SELinux 和设备内核权限检查时可以 attach；非 debug executor 可自行设置 `PR_SET_DUMPABLE`，不要求把 APK 改成 debuggable。[Linux 权限检查](https://man7.org/linux/man-pages/man2/ptrace.2.html)
+
+hosted 接缝保留的依据是执行模型。上游 clone 的 sysmsg 任务有独立 TGID、共享文件表和精简地址空间；executor 线程与 ART、Binder、Rust 运行时共处一个 AMS 进程。原版初始化直接设置宿主寄存器、信号栈和过滤，并通过 SIGSTOP 协调任务；DBT 则须保留宿主 TLS/栈，以逻辑地址恢复 guest 现场。ptrace 的寄存器与 syscall 注入能力不能自动提供这些适配，也不会在 detach 后保留 Sentry 与 Worker 的真实父子关系。
+
+Go 的 syscall 消息发送与返回值解析只有原版一套实现。hosted 只在外围维护已确认映射对应的 FD 引用，并在等待时观察 executor 死亡。死亡路径同时设置 dead、改变请求序号并唤醒 futex，覆盖死亡发生在检查与 FUTEX_WAIT 之间的窗口；共享消息、回复序号及映射顺序不变。
+
+`dead` 表示此 subprocess 已不可继续执行，不代表控制连接断开时所有原生线程已经停止。共享页复用必须经过[最终退役](../workers/executor-pool.md#最终退役)的原 Binder 死亡确认；不使用临时 ptrace 关系或控制连接 EOF 替代它。
 
 ## 审计
 
@@ -31,9 +41,9 @@ tools/systrap-sync.sh diff
 把子模块当前提交的上游 systrap 目录(导入路径改写为副本的模块路径)与副本做 diff。正常情况下只看到:
 
 - `stubhost_arm64.go` 整个文件;
-- 上游文件里的 `s.host != nil` / `t.host != nil` 分支、`trackSharedRegion` 调用与 `hostSignal`;
+- 上游文件里的 `s.host != nil` / `t.host != nil` 分支、`trackSharedRegion` 调用与 `hostSignal`，以及 syscall 线程的 hosted 死亡取消等待;
 - 导入行因 gofmt 排序产生的位置移动;
-- 副本自带的 ABI 测试(`*_abi_test.go`、`sysmsg/abi_test.go`)与 `testutil`。
+- 副本自带的 ABI、上下文和 hosted syscall 测试，以及 `testutil`。
 
 出现其他偏离就是越界修改,应当移回 a64shim 或接缝文件。sighandler 二进制(`sysmsg/sighandler.built-in.arm64.bin`)必须与上游逐字节一致。
 

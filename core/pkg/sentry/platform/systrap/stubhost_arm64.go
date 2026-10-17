@@ -35,7 +35,7 @@ import (
 //   - stub syscall:沿用原 syscall 消息与 futex,由执行端的 syscall 线程完成;
 //   - 映射:文件 FD 先经 FilesUpdated 交付,再提交原 mmap;
 //   - 中断:每线程 pipe 的内核异步通知绑定原始线程身份;
-//   - 存活与回收:以会话断开判定死亡,空闲实例留在本平台的池里复用。
+//   - 存活与回收:断线取消执行等待;最终退役须确认原 Worker Binder 死亡。
 //
 // 共享消息、队列、Context、调度与中断目标选择均走上游实现。
 type stubHost struct {
@@ -44,6 +44,9 @@ type stubHost struct {
 	closing     bool // protected by pool.mu
 	destroyOnce sync.Once
 	sessions    map[string]*stubSession // protected by pool.mu
+	// A lost bootstrap reply can leave an unconfirmed holder of the message.
+	// Preserve this private MemoryFile until Sentry process exit in that case.
+	retainMemoryFile atomic.Bool
 }
 
 // fetch follows the upstream available-list/refcount semantics. The list is
@@ -111,7 +114,7 @@ func (p *Systrap) BeginHostedShutdown() {
 
 // FinishHostedShutdown runs after tasks/MM/context references have drained.
 func (p *Systrap) FinishHostedShutdown() {
-	if p.stubHost != nil {
+	if p.stubHost != nil && !p.stubHost.retainMemoryFile.Load() {
 		p.stubHost.destroyOnce.Do(func() { p.memoryFile.Destroy() })
 	}
 }
@@ -154,12 +157,15 @@ type stubSession struct {
 	disposeOnce sync.Once
 	subprocess  *subprocess
 	attachment  *hostedhost.Attachment
-	done        chan struct{}
-	initialized atomic.Bool
-	deadOnce    sync.Once
-	shared      []sharedRegion
-	reclaimWake chan struct{}
-	reclaimDone chan struct{}
+	// A failed bootstrap can lose its reply after handing the message to an
+	// executor. Without its Binder, retain that allocation until Sentry exits.
+	bootstrapUnconfirmed bool
+	done                 chan struct{}
+	initialized          atomic.Bool
+	deadOnce             sync.Once
+	shared               []sharedRegion
+	reclaimWake          chan struct{}
+	reclaimDone          chan struct{}
 }
 
 // NewHosted 不预拉进程、不创建 source；地址空间按需创建并在本容器复用。首个真正的地址
@@ -172,7 +178,6 @@ func NewHosted(opts platform.Options, host *hostedhost.Host, nativeThreads int, 
 	archState.Init()
 	maxSysmsgThreads = nativeThreads
 	maxChildThreads = nativeThreads + 1
-	disableSyscallPatching = true
 	neverEnableFastPath = opts.DisableFastPath || min(runtime.NumCPU(), runtime.GOMAXPROCS(0)) == 1
 	initSleepTimeouts()
 	// The DBT round trip includes translation entry checks and state handoff.
@@ -264,6 +269,7 @@ func (p *Systrap) newHostedSubprocess() (result *subprocess, resultErr error) {
 	}
 	attachment, err := p.stubHost.host.Attach(context.Background(), config, s.memoryFile)
 	if err != nil {
+		h.bootstrapUnconfirmed = errors.Is(err, hostedhost.ErrUnconfirmedBootstrap)
 		return nil, &platform.ContextError{Err: err, Errno: unix.EAGAIN}
 	}
 	h.attachment = attachment
@@ -325,7 +331,7 @@ func (h *stubSession) reclaimFiles() {
 			h.subprocess.syscallThreadMu.Lock()
 			if h.alive() {
 				if err := h.attachment.ReclaimFiles(false); err != nil {
-					h.attachment.CloseControl()
+					h.attachment.Revoke()
 				}
 			}
 			h.subprocess.syscallThreadMu.Unlock()
@@ -350,7 +356,7 @@ func (h *stubSession) mapFile(file memmap.File, fd int, writable bool, args ...a
 		if err := h.attachment.PrepareMapping(file, fd, writable); err != nil {
 			return err
 		}
-		_, err := s.syscallThread.syscall(unix.SYS_MMAP, args...)
+		_, err := h.syscall(s.syscallThread, unix.SYS_MMAP, args...)
 		return err
 	})
 }
@@ -390,7 +396,6 @@ func (h *stubSession) syscall(t *syscallThread, number uintptr, args ...arch.Sys
 	if !h.alive() {
 		return 0, errDeadSubprocess
 	}
-	message := t.sentryMessage
 	mapped := false
 	if number == unix.SYS_MMAP && len(args) >= 6 {
 		anonymous := args[3].Value&unix.MAP_ANONYMOUS != 0
@@ -405,35 +410,9 @@ func (h *stubSession) syscall(t *syscallThread, number uintptr, args ...arch.Sys
 			h.wakeReclaim()
 		}()
 	}
-	message.sysno = uint64(number)
-	for index := range message.args {
-		message.args[index] = 0
-		if index < len(args) {
-			message.args[index] = uint64(args[index].Value)
-		}
-	}
-	sequence := atomic.AddUint32(&message.state, 1)
-	if err := futexWakeUint32(&message.state); err != nil {
+	value, err := t.syscall(number, args...)
+	if err != nil {
 		return 0, err
-	}
-	for {
-		if h.subprocess.dead.Load() {
-			return 0, errDeadSubprocess
-		}
-		_, _, errno := unix.Syscall6(unix.SYS_FUTEX, uintptr(unsafe.Pointer(&message.state)), linux.FUTEX_WAIT, uintptr(sequence), 0, 0, 0)
-		if h.subprocess.dead.Load() {
-			return 0, errDeadSubprocess
-		}
-		if errno == 0 {
-			break
-		}
-		if errno != unix.EINTR && errno != unix.EAGAIN {
-			return 0, fmt.Errorf("syscall 消息等待: %w", errno)
-		}
-	}
-	value := uintptr(t.stubMessage.ret)
-	if errno := -value; errno > 0 && errno < maxErrno {
-		return 0, unix.Errno(errno)
 	}
 	mapped = true
 	if number == unix.SYS_MUNMAP && len(args) >= 2 {
@@ -441,6 +420,27 @@ func (h *stubSession) syscall(t *syscallThread, number uintptr, args ...arch.Sys
 		h.wakeReclaim()
 	}
 	return value, nil
+}
+
+// The wire operation is upstream syscallThread.syscall. Only waiting differs:
+// an AMS-owned executor may die without killing its Sentry, so cancellation
+// must also observe markDead's state change before entering FUTEX_WAIT.
+func (h *stubSession) waitSyscall(message *syscallSentryMessage, sequence uint32) error {
+	for {
+		if h.subprocess.dead.Load() {
+			return errDeadSubprocess
+		}
+		_, _, errno := unix.Syscall6(unix.SYS_FUTEX, uintptr(unsafe.Pointer(&message.state)), linux.FUTEX_WAIT, uintptr(sequence), 0, 0, 0)
+		if h.subprocess.dead.Load() {
+			return errDeadSubprocess
+		}
+		if errno == 0 {
+			return nil
+		}
+		if errno != unix.EINTR && errno != unix.EAGAIN {
+			return fmt.Errorf("syscall 消息等待: %w", errno)
+		}
+	}
 }
 
 func (s *subprocess) trackSharedRegion(fr memmap.FileRange, sentry uintptr) {
@@ -477,13 +477,14 @@ func (s *subprocess) disposeHosted() {
 			}
 		}()
 		if h.attachment != nil {
-			_ = h.attachment.Close()
-			<-h.done // D-Bus 关闭确认执行端停止，再回收 memoryFile 分配。
+			if err := h.attachment.Close(); err != nil {
+				panic(fmt.Sprintf("executor death was not confirmed; shared memory cannot be reclaimed: %v", err))
+			}
+			<-h.done // Join transport observers after Binder has confirmed death.
 			<-h.reclaimDone
 			s.syscallThreadMu.Lock()
 			h.attachment.CloseFiles()
 			s.syscallThreadMu.Unlock()
-			h.attachment.CloseControl()
 		}
 		for _, thread := range s.sysmsgThreads {
 			thread.unmapStackFromSentry()
@@ -497,7 +498,11 @@ func (s *subprocess) disposeHosted() {
 			if t.sentryAddr != 0 {
 				hostsyscall.RawSyscallErrno(unix.SYS_MUNMAP, t.sentryAddr, syscallThreadMessageSize, 0)
 			}
-			s.memoryFile.DecRef(t.stackRange)
+			if h.bootstrapUnconfirmed {
+				h.owner.retainMemoryFile.Store(true)
+			} else {
+				s.memoryFile.DecRef(t.stackRange)
+			}
 		}
 	})
 }

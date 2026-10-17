@@ -47,6 +47,11 @@ type Host struct {
 	limit   uint64
 }
 
+// ErrUnconfirmedBootstrap marks a failed Spawn call whose executor may already
+// hold the syscall message. Other Attach errors either precede delivery or have
+// confirmed the original Binder's death before returning.
+var ErrUnconfirmedBootstrap = errors.New("executor bootstrap outcome is unknown")
+
 func New(session proxy.SentryHostProxy) (*Host, error) {
 	if session == nil {
 		return nil, fmt.Errorf("host: session missing")
@@ -108,6 +113,9 @@ type Attachment struct {
 
 func (a *Attachment) Close() error {
 	a.closeOnce.Do(func() {
+		// Revoking the last kill writer terminates the original kernel process.
+		// Transport closure cancels requests; only Detach confirms Binder death.
+		a.Revoke()
 		a.closeErr = a.proxy.Detach()
 	})
 	return a.closeErr
@@ -141,10 +149,17 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 		_ = unix.Close(sockets[1])
 		return nil, err
 	}
+	attachment := &Attachment{kill: kill, interrupts: make(map[uint64]*signalPipe), control: &control.Client{}}
 	retained := false
 	defer func() {
 		if !retained {
-			kill.close()
+			if attachment.proxy == nil {
+				attachment.Revoke()
+			} else if err := attachment.Close(); err != nil {
+				// The caller owns shared allocations supplied to this failed attach.
+				// Never let it reuse them while the original executor may still run.
+				panic(fmt.Sprintf("executor bootstrap death was not confirmed: %v", err))
+			}
 		}
 	}()
 	space, err := h.sessionSnapshot().SpawnAddressSpace(encoded, int64(memory.FD()), int64(sockets[1]), int64(kill.read))
@@ -152,20 +167,18 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 	kill.read = -1
 	_ = unix.Close(sockets[1])
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrUnconfirmedBootstrap, err)
 	}
+	attachment.ID, attachment.proxy = space.ID(), space
 	var ready hostedpb.ExecutorReady
 	if err := proto.Unmarshal(space.Ready(), &ready); err != nil {
-		_ = space.Detach()
 		return nil, fmt.Errorf("host: executor ready: %w", err)
 	}
 	capacity := ready.Capacity
 	if capacity == 0 {
-		_ = space.Detach()
 		return nil, errors.New("host: executor 未报告逻辑地址容量")
 	}
 	if ready.Pid <= 0 || ready.SyscallTid <= 0 {
-		_ = space.Detach()
 		return nil, errors.New("host: executor 没有报告有效的原生身份")
 	}
 	h.mu.Lock()
@@ -175,28 +188,25 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 	limit := h.limit
 	h.mu.Unlock()
 	if capacity < limit {
-		_ = space.Detach()
 		return nil, fmt.Errorf("host: 新 executor 的逻辑容量 %d 小于已承诺上限 %d", capacity, limit)
 	}
-	client := &control.Client{}
+	client := attachment.control
 	fd := clientFD
 	clientFD = -1 // OpenFD 无论成功失败都接管所有权。
 	if err := client.OpenFD(fd); err != nil {
-		_ = space.Detach()
-		_ = client.Close()
 		return nil, err
 	}
 	table, err := files.New(memory, memory.FD(), config.MemoryDescriptorId, func() uint64 {
 		return h.descriptorIDs.Add(1)
 	}, 64)
 	if err != nil {
-		_ = space.Detach()
-		_ = client.Close()
 		return nil, err
 	}
+	attachment.files = table
+	attachment.GuestHi = limit
+	attachment.PID, attachment.SyscallTID = ready.Pid, ready.SyscallTid
 	retained = true
-	return &Attachment{kill: kill, interrupts: make(map[uint64]*signalPipe), ID: space.ID(), proxy: space, control: client, files: table,
-		GuestLo: 0, GuestHi: limit, PID: ready.Pid, SyscallTID: ready.SyscallTid}, nil
+	return attachment, nil
 }
 
 // signalPipe owns both ends until Binder has duplicated the receiver end.
@@ -302,9 +312,9 @@ func (a *Attachment) Kill() error {
 	return a.kill.send()
 }
 
-// CloseControl closes the control connection after execution threads stop.
-// The original upstream waiter observes disconnection through its watcher.
-func (a *Attachment) CloseControl() {
+// Revoke terminates the executor and cancels transport waits. Closing the
+// kill writer triggers SIGKILL via POLL_HUP; it does not confirm process death.
+func (a *Attachment) Revoke() {
 	a.signalsMu.Lock()
 	if !a.signalsClosed {
 		a.signalsClosed = true

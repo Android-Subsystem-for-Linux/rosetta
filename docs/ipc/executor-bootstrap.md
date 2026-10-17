@@ -56,7 +56,7 @@ dataDir 只来自 Kotlin 的 Context，Rust 内部拼缓存路径，不进入 Go
 
 信号 pipe 的创建、绑定、移交和回收见[执行端信号](executor-signals.md)。
 
-PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执行热路径。Rust 先接管全部 FD，再解码和验证；解码失败、重复 attach、无效布局均关闭本次传入 FD。就绪消息解析失败则拆除已创建实例。Binder 代理身份、FD 所有权和现有容量承诺保持原规则。
+PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执行热路径。Rust 先接管全部 FD，再解码和验证；解码失败、重复 attach、无效布局均关闭本次传入 FD。就绪消息解析失败则终止已创建实例并等待原 Binder 死亡；未取得原实例回执时的引导分配遵循[最终退役的失败语义](../workers/executor-pool.md#最终退役)。Binder 代理身份、FD 所有权和现有容量承诺保持原规则。
 
 ## 实现位置
 

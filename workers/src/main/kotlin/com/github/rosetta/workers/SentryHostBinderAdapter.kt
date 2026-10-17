@@ -87,8 +87,7 @@ class SentryHostBinderAdapter(
     ) : AddressSpaceProxy {
         override fun id(): String = info.id.value
         override fun detach() = runBlocking(scope.coroutineContext) {
-            children.releaseExecutor(info.id)
-            info.worker.service.stop(info.id)
+            children.awaitExecutorDeath(info)
         }
 
         override fun ready(): ByteArray = info.ready.metadata.toByteArray()

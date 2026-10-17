@@ -81,8 +81,4 @@ impl Executor {
             .start_thread(sysmsg_id)
             .map_err(|error| ShimError::Message(error.to_string()))
     }
-
-    pub fn stop(&self) {
-        self.engine.stop();
-    }
 }

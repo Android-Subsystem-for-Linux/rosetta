@@ -58,7 +58,7 @@ flowchart TB
     Rows --> Release["释放容器 ID"]
 ```
 
-停止先关闭新申请，再释放所有者的子实例保活，管理端保留原实例的重要绑定，持有原 IWorker 引用发起自终止。IWorker.stop 是异步请求；在原 Binder 确认死亡前解绑，可能让 Android 将仍在清理的 Worker 冻结。死亡处理先立即解绑，再执行记录退役与组件释放，避免 AUTO_CREATE 留存并重建进程；Sentry 自身保活在角色关闭时释放。关闭和解绑幂等，先到的死亡与迟到连接统一归入原操作。
+停止先关闭新申请，管理端持有原 IWorker 引用发起自终止并保留重要绑定。gofer 的所有者绑定可先释放；executor 的 Sentry 绑定保持到原 Binder 死亡，用于[最终退役的共享页回收确认](executor-pool.md#最终退役)。IWorker.stop 是异步请求；在原 Binder 确认死亡前释放全部重要绑定，可能让 Android 将仍在清理的 Worker 冻结。死亡处理先立即解绑，再执行记录退役与组件释放，避免 AUTO_CREATE 留存并重建进程；Sentry 自身保活在角色关闭时释放。关闭和解绑幂等，先到的死亡与迟到连接统一归入原操作。
 
 stopSelf、解绑、空闲或超时不能当作死亡；尚未取得 Binder 的绑定失败也需取消创建、处理晚到连接，未确认终结保留组件占用。不能根据 executor 自报 PID 杀其他进程。[ServiceConnection 语义](https://developer.android.com/reference/android/content/ServiceConnection)
 

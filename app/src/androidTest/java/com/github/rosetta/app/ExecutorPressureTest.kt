@@ -89,6 +89,31 @@ class ExecutorPressureTest {
         }
     }
 
+    @Test fun stoppedIdleExecutorIsReplacedWithoutStoppingItsSentry() = runBlocking(
+        Dispatchers.IO,
+    ) {
+        val fixture = Fixture(this)
+        try {
+            val container = fixture.start()
+            val owner = requireNotNull(fixture.call { container.state().sentryId })
+            fixture.exec(container)
+            fixture.awaitIdle(owner)
+            val idle = fixture.coordinator.listWorkers().single {
+                it.ownerSentryId == owner && it.usage == ExecutorUsage.IDLE
+            }
+            val original = fixture.workerBinder(idle.id)
+            fixture.coordinator.stopWorker(idle.id)
+            assertFalse("Stop returned before original executor death", original.isBinderAlive)
+            fixture.exec(container)
+            fixture.awaitIdle(owner)
+            assertEquals(owner, fixture.call { container.state().sentryId })
+            assertEquals(ContainerInfo.STATE_RUNNING, fixture.call { container.state().state })
+            assertTrue(fixture.coordinator.listWorkers().none { it.id == idle.id })
+        } finally {
+            fixture.close()
+        }
+    }
+
     @Test fun failedInitReleasesChildrenAndAllowsANewContainer() = runBlocking(Dispatchers.IO) {
         val fixture = Fixture(this)
         try {
@@ -286,6 +311,8 @@ class ExecutorPressureTest {
         }
 
         suspend fun storeRecord(id: WorkerId) = requireNotNull(store.get(id))
+
+        suspend fun workerBinder(id: WorkerId) = workers.reference(id).binder
 
         suspend fun rejectExec(container: IContainer) {
             val result = runCatching {

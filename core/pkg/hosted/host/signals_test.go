@@ -3,12 +3,135 @@
 package host
 
 import (
+	"context"
+	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 
+	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/control"
+	"github.com/LukeXeon/rosetta/core/pkg/hosted/proxy"
 	"golang.org/x/sys/unix"
 )
+
+type retirementProxy struct {
+	proxy.AddressSpaceProxy
+	wait  func() error
+	ready []byte
+}
+
+func (p *retirementProxy) Detach() error { return p.wait() }
+func (p *retirementProxy) Ready() []byte { return p.ready }
+func (p *retirementProxy) ID() string    { return "original-executor" }
+
+type bootstrapProxy struct {
+	proxy.SentryHostProxy
+	spawn func(int64) (proxy.AddressSpaceProxy, error)
+}
+
+func (p *bootstrapProxy) SpawnAddressSpace(_ []byte, _, _, killFD int64) (proxy.AddressSpaceProxy, error) {
+	return p.spawn(killFD)
+}
+
+func TestBootstrapErrorDistinguishesUnconfirmedHolder(t *testing.T) {
+	for _, unknown := range []bool{false, true} {
+		t.Run(map[bool]string{false: "confirmed cleanup", true: "lost spawn reply"}[unknown], func(t *testing.T) {
+			injected := errors.New("spawn reply lost")
+			waited := false
+			host := &Host{session: &bootstrapProxy{spawn: func(killFD int64) (proxy.AddressSpaceProxy, error) {
+				receiver, err := unix.Dup(int(killFD))
+				if err != nil {
+					return nil, err
+				}
+				t.Cleanup(func() { _ = unix.Close(receiver) })
+				if unknown {
+					return nil, injected
+				}
+				return &retirementProxy{ready: []byte{0xff}, wait: func() error {
+					if n, err := unix.Read(receiver, make([]byte, 1)); n != 0 || err != nil {
+						t.Errorf("bootstrap cleanup did not revoke kill writer: n=%d err=%v", n, err)
+					}
+					waited = true
+					return nil
+				}}, nil
+			}}}
+			memory, err := host.NewMemoryFile("bootstrap-error-test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer memory.Destroy()
+			attachment, err := host.Attach(context.Background(), &hostedpb.ExecutorBootstrap{}, memory)
+			if attachment != nil || err == nil {
+				t.Fatalf("failed bootstrap returned (%v, %v)", attachment, err)
+			}
+			if errors.Is(err, ErrUnconfirmedBootstrap) != unknown || waited == unknown {
+				t.Fatalf("bootstrap ownership: err=%v waited=%t unknown=%t", err, waited, unknown)
+			}
+			if unknown && !errors.Is(err, injected) {
+				t.Fatalf("lost original spawn error: %v", err)
+			}
+		})
+	}
+}
+
+func TestRetirementRevokesBeforeWaitingForBinderDeath(t *testing.T) {
+	for _, deathErr := range []error{nil, errors.New("death not confirmed")} {
+		t.Run(map[bool]string{false: "confirmed", true: "failed"}[deathErr != nil], func(t *testing.T) {
+			kill := &signalPipe{}
+			if err := kill.init(); err != nil {
+				t.Fatal(err)
+			}
+			defer kill.close()
+			receiver, err := unix.Dup(kill.read)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = unix.Close(receiver) }()
+			_ = unix.Close(kill.read)
+			kill.read = -1
+			entered, died := make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			attachment := &Attachment{control: &control.Client{}, kill: kill,
+				proxy: &retirementProxy{wait: func() error {
+					calls.Add(1)
+					if n, err := unix.Read(receiver, make([]byte, 1)); n != 0 || err != nil {
+						t.Errorf("kill writer was not revoked before waiting: n=%d err=%v", n, err)
+					}
+					close(entered)
+					<-died
+					return deathErr
+				}}}
+			finished := make(chan error, 4)
+			for range cap(finished) {
+				go func() { finished <- attachment.Close() }()
+			}
+			<-entered
+			if err := attachment.Kill(); err != unix.ESRCH {
+				t.Errorf("retired kill endpoint: %v", err)
+			}
+			select {
+			case <-attachment.Done():
+			default:
+				t.Error("transport was not cancelled")
+			}
+			select {
+			case err := <-finished:
+				t.Errorf("transport closure released a death waiter: %v", err)
+			default:
+			}
+			close(died)
+			for range cap(finished) {
+				if err := <-finished; !errors.Is(err, deathErr) {
+					t.Errorf("retirement returned %v, want %v", err, deathErr)
+				}
+			}
+			if calls.Load() != 1 {
+				t.Errorf("death observed %d times", calls.Load())
+			}
+		})
+	}
+}
 
 func TestSignalPipeCoalescesAndRecovers(t *testing.T) {
 	pipe := &signalPipe{}
@@ -72,7 +195,7 @@ func TestSignalPipeConcurrentClose(t *testing.T) {
 		})
 	}
 	close(start)
-	attachment.CloseControl()
+	attachment.Revoke()
 	workers.Wait()
 	replacement := &signalPipe{}
 	if err := replacement.init(); err != nil {

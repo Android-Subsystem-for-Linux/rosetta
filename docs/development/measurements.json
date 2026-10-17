@@ -4,17 +4,17 @@
     "结论": "../dbt/performance.md",
     "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB",
     "构建": "debug",
-    "当前 APK": "139623f7d0609a38000d3460ac84542bbd08672f3b1f38a80912a6e6997a3393",
-    "ARM64 ELF": "7333170778c04962d5dfba1757eb21e2da2b011dc299d84f27c64909b8660417",
-    "runsc": "07eb369b2368f55fb9272398a1b016455bdc3084b0294bf7a638efda49e6da44",
+    "当前 APK": "f3d71c993ae06f9bc4a9c804753d72cb7e265ce91a59d9c506dfa126b434d9a4",
+    "ARM64 ELF": "05d506ad29c961bfb6ef37274f016de0932f9dd74a3e113154702311186e6a7b",
+    "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
     "输入": [
       "dbt 10000000 4096",
       "dbt-normal 5"
     ],
     "十二核记录数": 384,
     "普通算法记录数": 160,
-    "测量方式": "同一当前产物，原生与容器交替各四次；首轮单列，后续取中位数",
-    "性质": "当前 debug APK 集成与端到端；独立 DBT 和 syscall 分别记录"
+    "测量方式": "同一 debug APK，原生与容器交替各四次；每次首轮单列，后续取中位数；不锁频、不固定 CPU，保留已有共享磁盘缓存",
+    "性质": "当前 APK 集成与原生对照；独立 Engine 探针各自绑定产物，不作为 APK 改动收益对照"
   },
   "gVisor x64 诊断": {
     "结论": "x64-failures.md",
@@ -76,13 +76,18 @@
   "独立系统调用 stress": {
     "结论": "../dbt/performance.md#2-系统调用独立往返-stress",
     "构建": "debug APK；独立musl静态测试ELF",
-    "APK": "139623f7d0609a38000d3460ac84542bbd08672f3b1f38a80912a6e6997a3393",
+    "APK": "f3d71c993ae06f9bc4a9c804753d72cb7e265ce91a59d9c506dfa126b434d9a4",
     "测试 ELF": "05d506ad29c961bfb6ef37274f016de0932f9dd74a3e113154702311186e6a7b",
-    "runsc": "07eb369b2368f55fb9272398a1b016455bdc3084b0294bf7a638efda49e6da44",
+    "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
     "输入": "syscall-null 200000 5；原生/guest/guest/原生；首轮单列",
     "记录数": 20,
     "覆盖": "每次PID与checksum=PID*calls校验通过",
-    "范围": "整条syscall往返，未拆桥接/Sentry/等待，启动失败不作为性能结果"
+    "范围": "整条syscall往返，未拆桥接/Sentry/等待，启动失败不作为性能结果",
+    "每次调用微秒": {
+      "native": 0.128221485,
+      "guest": 1.7647540775000001
+    },
+    "测量条件": "真机 debug APK；不锁频、不固定 CPU；保留私有数据与共享磁盘缓存"
   },
   "独立网络复核": {
     "结论": "tcp-reuse.md",
@@ -143,15 +148,14 @@
   "ARM64 完整 baseline": {
     "结论": "validation.md",
     "构建": "debug",
-    "APK": "6042cdf6622e4e27850d46a8d16557d34c2718e4c95e7d530b89ea045def8da8",
-    "测试 APK": "5c6e39319d9e402fe7a2dae607b87fac3a7f260906a12056e2b759827692df06",
-    "runsc": "94c720f71c2bb9e82159e985ae9c2d580154f71646a36540a203abff3c43ae3f",
+    "APK": "f3d71c993ae06f9bc4a9c804753d72cb7e265ce91a59d9c506dfa126b434d9a4",
+    "测试 APK": "c3fb730f4d748b930ab9ac1dc3c873cce7ef6aae529ef01d5d99da834c5a486f",
+    "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
     "设备": "API36 ARM64 / 8 CPU / 4KiB / dexopt verify",
     "输入": "release-20261005.0原版arm64 ELF / Jobs2 / 每目标600秒；外部夹具和隔离目标经公开AIDL测试执行器，普通目标经Mac CLI",
     "结果": "252/256；4个原有失败；零超时，验收通过",
     "覆盖": "14044个子项；13373 OK/279 FAILED/391 SKIPPED/1 EXIT_SUCCESS；目标通过集合、子项覆盖及失败集合与上一冻结252项一致",
     "参考APK": [
-      "55eb39f78b3da5ff976b2349b1c77f5ab16e234125bce42c568c667877b4ef4a",
       "6b3dce732e945293b262ff8799bb1f6c4d69e1cb210d8596b4204ef2a1645b40"
     ]
   },
@@ -210,5 +214,42 @@
     "性能检查": "同一release产品Engine与原生在真机CPU6交替执行13组普通算法条件，首轮单列、稳态每侧4轮，共130条记录，结果校验一致；独立原生对照不代表APK整体性能",
     "Rust控制探针ELF": "bcdcacd1d22dc0b7c02fd091398c8dd451b04d78579de403e8864c5424d0ea81",
     "Go控制探针ELF": "b8d626beee08a9237a8e569b32a28dc4db3a2d490164a8abff539f1525513309"
+  },
+  "fork/wait 绝对成本": {
+    "结论": "../dbt/performance.md#2-系统调用独立往返-stress",
+    "APK": "f3d71c993ae06f9bc4a9c804753d72cb7e265ce91a59d9c506dfa126b434d9a4",
+    "测试 ELF": "05d506ad29c961bfb6ef37274f016de0932f9dd74a3e113154702311186e6a7b",
+    "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
+    "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB",
+    "构建": "debug",
+    "输入": "forkloop 50；原生/guest/guest/原生；每轮50次，首个 fork 单列",
+    "p50微秒": {
+      "native": 327.5,
+      "guest": 7114.5
+    },
+    "首个fork微秒": {
+      "native": [
+        2174,
+        823
+      ],
+      "guest": [
+        689133,
+        760206
+      ]
+    },
+    "边界": "当前 APK 与原生对照；guest 首个 fork 包含 AMS 出生；不是退役或信号端点的分段测量，不作改前/改后收益结论"
+  },
+  "executor 最终退役验证": {
+    "结论": "../workers/executor-pool.md#最终退役",
+    "APK": "f3d71c993ae06f9bc4a9c804753d72cb7e265ce91a59d9c506dfa126b434d9a4",
+    "测试 APK": "c3fb730f4d748b930ab9ac1dc3c873cce7ef6aae529ef01d5d99da834c5a486f",
+    "Go 宿主测试 ELF": "17efdcae326f712c2bf92d7722507d143dfb4e0fb53d83a3ac0a3cf7c53899ec",
+    "Go systrap 测试 ELF": "bcbe444b306b0c06a21b2bc02faead3145a958800e2ca63f4887b22d52fa1735",
+    "构建": "debug APK；Go 原生测试",
+    "设备": "API26/API36 ARM64模拟器及22101317C/API34/4KiB真机",
+    "Go 定点": "每设备700个顶层测试执行，共2100次；覆盖并发退役、先撤销再等死亡、确认错误、引导回执丢失/确认清理、共享页不复用和 syscall 死亡取消",
+    "Android 定点": "API26/API36各9项，真机4项，共22项；真实 Binder 重要绑定、原实例死亡、池满/压力退役、失败引导、空闲复用及管理停止后继续执行",
+    "质量": "完整 qualityCheck --warning-mode fail 通过；与 APK/测试 APK 构建同次执行",
+    "完整 baseline": "同一 APK：252/256，零超时；历史通过集合及上一冻结252集合零回退；14044子项覆盖和全部终态一致"
   }
 }

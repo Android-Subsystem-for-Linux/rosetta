@@ -144,8 +144,16 @@ class SentryChildBindings(private val context: Context, parentScope: CoroutineSc
         }?.connection?.close()
     }
 
-    suspend fun releaseExecutor(id: WorkerId) {
-        mutex.withLock { executors.remove(id) }?.connection?.close()
+    suspend fun awaitExecutorDeath(value: ExecutorBinding) {
+        val child = mutex.withLock { executors[value.id] }
+        if (child == null) {
+            check(!value.worker.binder.isBinderAlive) { "Executor death has not been established" }
+            return
+        }
+        check(child.value.worker.binder == value.worker.binder) { "Executor birth changed" }
+        // The death callback owns removal/unbinding. Keep importance and the
+        // original death observer until the process has actually exited.
+        child.connection.awaitDeath()
     }
 
     suspend fun close() {

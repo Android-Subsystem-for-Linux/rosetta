@@ -45,7 +45,8 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
 
     override suspend fun close() {
         closing.set(true)
-        if (initialized.get()) runCatching { ready.await() }.getOrNull()?.stop()
+        // WorkerService terminates this fixed-role process immediately after
+        // close returns. No guest I/O or authoritative state needs a Rust join.
     }
 
     override val endpoint: IExecutor = object : IExecutor.Stub() {
@@ -61,7 +62,6 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
                         check(initialized.compareAndSet(false, true)) {
                             "Executor already attached"
                         }
-                        var created: Executor? = null
                         runCatching {
                             check(!closing.get()) { "Executor is stopping" }
                             check(
@@ -77,13 +77,11 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
                                 context.applicationInfo.uid.toUInt(),
                                 context.dataDir.absolutePath,
                             )
-                            created = native
                             check(!closing.get()) { "Executor stopped during attach" }
                             ready.complete(native)
                             ExecutorReady(ReadyMetadata.parseFrom(native.ready()))
                         }.onFailure { error ->
                             ready.completeExceptionally(error)
-                            runCatching { created?.stop() }
                         }.getOrThrow()
                     }
                 }

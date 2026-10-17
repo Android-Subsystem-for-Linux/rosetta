@@ -1067,7 +1067,13 @@ func (s *subprocess) syscall(sysno uintptr, args ...arch.SyscallArgument) (uintp
 	err := s.withAliveRLock(func() error {
 		s.syscallThreadMu.Lock()
 		defer s.syscallThreadMu.Unlock()
-		r, err := s.syscallThread.syscall(sysno, args...)
+		var r uintptr
+		var err error
+		if s.host != nil {
+			r, err = s.host.syscall(s.syscallThread, sysno, args...)
+		} else {
+			r, err = s.syscallThread.syscall(sysno, args...)
+		}
 		ret = r
 		return err
 	})

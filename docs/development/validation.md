@@ -41,10 +41,10 @@
 
 | 完整目标 | 当前耗时 | 结果 |
 |---|---:|---|
-| socket_inet_loopback_isolated_test | 541秒 | 166/166；同产物独立完整复核也通过，约495秒 |
-| socket_unix_dgram_local_test | 433秒 | 完整通过 |
-| sigstop_test | 340秒 | 完整通过 |
-| socket_unix_pair_test | 337秒 | 完整通过 |
+| socket_inet_loopback_isolated_test | 505秒 | 166/166；峰值两个活动 Kernel |
+| socket_unix_dgram_local_test | 425秒 | 648/648完整通过 |
+| sigstop_test | 344秒 | 完整通过 |
+| socket_unix_pair_test | 329秒 | 889/889完整通过 |
 
 隔离目标每子项创建新Kernel、最多两个并发，600秒包括枚举与收尾；[执行边界](isolated-tests.md)说明CLI引导和guest正确性的分层。当前没有超时，仍按原预算和完整覆盖验收。
 
@@ -77,6 +77,7 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 | 协程 / Room | `lifecycleScope` 为根;WorkerManager 共用父 Job;锁内没有 Binder、I/O 或等待 |
 | memfd | 跨 Worker 共享映射的写回、扩缩、futex、fork 与回收;创建失败直接报错 |
 | 执行端信号 | API26/API36 的 Binder FD 交接;目标线程自绑定、进程强杀绑定;写满合并后恢复、并发关闭、PID/TID 复用、绑定线程退出后强杀;见[信号端点契约](../ipc/executor-signals.md) |
+| executor 最终退役 | 先撤销原实例的终止端点，再等原 Binder 死亡，最后回收共享分配；真实重要绑定、池满/压力、失败引导、空闲复用及管理停止回归见[退役契约](../workers/executor-pool.md#最终退役)，产物与结果见[复现附录](measurements.json) |
 | seccomp | 选定策略安装成功后才发布 TID;复用不叠加;ART/Binder 与辅助线程不安装;实际规则与拒绝行为记录在报告里 |
 | DBT 缓存 | 跨进程/容器兼容复用、不同源码/编译条件不误命中、装载地址重定位；SQLite 事务在 started/written/committed 阶段 SIGKILL 后只见完整包；坏 BLOB 与 SQLITE_FULL 回滚、共享字节/包数配额、索引淘汰、空闲页复用；长读者使 WAL 停止增长，释放后恢复；解码前结束读事务，code_cache 清理不影响 databases/cache.db |
 | 映射 FD | 同数字 RO→RW、同 inode 不同权限、DBT 别名、失败的 mmap、`MAP_FIXED` 与部分 unmap、闲置淘汰后重新交付 |

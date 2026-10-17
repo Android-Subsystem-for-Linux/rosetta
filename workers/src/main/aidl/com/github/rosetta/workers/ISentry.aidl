@@ -16,7 +16,6 @@ interface ISentry {
     void signal(int signo, boolean all);
     oneway void stop();
     void releaseGofer(in WorkerId id);
-    void releaseExecutor(in WorkerId id);
     SentryState state();
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);
 }

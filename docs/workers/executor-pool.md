@@ -17,7 +17,9 @@ flowchart TB
     Clean --> Refs["全部 context 引用释放"]
     Refs --> Keep{"存活、池开放、有空位？"}
     Keep -->|"是"| Return["归还本 sentry 空闲池"]
-    Keep -->|"否"| Stop["终止原 executor / 确认死亡"]
+    Keep -->|"否"| Stop["撤销终止 pipe / SIGKILL 原实例"]
+    Stop --> Death["等待原 Worker Binder 死亡"]
+    Death --> Free["回收共享分配"]
 ```
 
 | 边界 | 目标 |
@@ -57,6 +59,16 @@ flowchart TB
 
 [ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 占满启动记录的组件预留，保留真实 active/idle executor，再启动另一容器；验证 idle 死亡后其组件可被新实例使用，原 active 继续运行、暂停/恢复，原池后续仍可借出/归还。预留压力不等同于同时运行组件池上限数量的进程。
 
-容器关闭先封池、阻止新借出/归还，停止 guest、退役所有 idle/active 实例，等待线程/共享区引用退出，最后销毁平台 MemoryFile 并终结 sentry。每个 executor 关闭自己的缓存后台和文件引用，共享磁盘包保留供其他实例复用。Supervisor 更替保留存活 sentry 的原池；sentry 死亡时回收其全部 executor，不把池迁移到新 sentry。
+容器关闭先封池、阻止新借出/归还，停止 guest、退役所有 idle/active 实例，最后销毁平台 MemoryFile 并终结 sentry。executor 的进程资源由内核回收，共享磁盘包保留供其他实例复用。Supervisor 更替保留存活 sentry 的原池；sentry 死亡时回收其全部 executor，不把池迁移到新 sentry。
 
 成本是每个容器最多四个空闲进程的 PSS，收益是减少 AMS/ART/原生引导。测首次出生、池命中、unmap/失效、回收阶段，验证同 PC 新代码、旧映射/FD/提示不可用、停止无残留；再复验 wait/sigstop。
+
+## 最终退役
+
+空闲借出/归还沿上游引用计数和 available 列表；池满、关闭或失败时才最终退役。最后一个地址空间/Context 引用释放后，Go 关闭[终止 pipe](../ipc/executor-signals.md)的最后写端，内核以 SIGKILL 终止绑定的原进程，同时关闭控制连接取消在途等待。随后 `AddressSpaceProxy.Detach` 复用 Sentry 所持 `ServiceBinding` 等待原 IWorker Binder 死亡；重要绑定与死亡观察保留到这一时刻。已被死亡回调移除的实例仍须核对原 Binder 已死亡。
+
+Binder 死亡确认后，Go 等控制连接观察者与文件回收 goroutine 退出，再释放映射文件引用、共享栈、context queue、ThreadContext 区和 syscall 消息的 MemoryFile 分配。控制连接断开只表示会话不可继续，不能作为共享页可复用的证明；发送 SIGKILL、关闭 FD、超时或解绑也不能代替死亡确认。确认失败时 Sentry 终止，禁止继续复用这些分配。
+
+executor 的整进程退出不等待 Rust `Engine.stop` 的线程 join。guest 文件系统与 I/O 由 Sentry/Gofer 负责；DBT 缓存允许丢弃未发布结果，完整包和用量通过 SQLite 事务发布，见[缓存并发](../storage/cache/concurrency.md)。管理端 `IWorker.stop` 同样沿 WorkerService 自终止路径结束 executor，角色 close 不等待原生引擎收尾。
+
+若 Spawn 调用结果不确定、systrap 尚未取得可确认死亡的原 Binder，Sentry 不复用已可能交付的 syscall 引导分配（每次 8 KiB），保留到 Sentry 进程终结。这种情况下平台不提前销毁仍有未确认持有者的私有 MemoryFile。撤销 pipe 与控制连接仍负责终止对端；该失败路径不增加重连、替代实例或共享协议字段。本地交付前失败、以及已确认原 Binder 死亡的引导失败正常释放分配。

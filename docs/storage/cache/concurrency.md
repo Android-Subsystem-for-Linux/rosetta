@@ -43,7 +43,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    Exit["executor 退出"] --> Close["停止本地后台，关闭 SQLite 连接"]
+    Exit["executor 退出"] --> Close["内核回收本地线程、FD 与映射"]
     Close --> Keep["共享 BLOB 留给其他 executor"]
     Budget["后台保存前配额检查"] --> Delete["事务内淘汰旧包，空间复用"]
     Upgrade["应用升级 / 编译条件改变"] --> Identity["新 group 不命中旧内容<br/>旧内容仍计入总预算"]
@@ -51,3 +51,5 @@ flowchart LR
 ```
 
 cache.db 位于 databases，系统低空间缓存回收和“清除缓存”不负责释放它；自身配额承担这项职责。Supervisor 不清除缓存表，不按容器删除包。新部署卸载重装，从空数据开始，不保留旧文件后端、迁移或旧目录清理。
+
+executor [最终退役](../../workers/executor-pool.md#最终退役)以整进程终止完成，不等待缓存后台排空；尚未提交的派生结果允许丢弃。SQLite 事务保证其他实例不会读取到部分发布的包。

@@ -202,9 +202,6 @@ func (t *syscallThread) syscall(sysno uintptr, args ...arch.SyscallArgument) (ui
 	if t.subproc.dead.Load() {
 		return 0, errDeadSubprocess
 	}
-	if t.subproc.host != nil {
-		return t.subproc.host.syscall(t, sysno, args...)
-	}
 	sentryMsg := t.sentryMessage
 	stubMsg := t.stubMessage
 	sentryMsg.sysno = uint64(sysno)
@@ -234,7 +231,13 @@ func (t *syscallThread) syscall(sysno uintptr, args ...arch.SyscallArgument) (ui
 		//
 		// futex waits for sentryMsg.state that isn't changed, so it will
 		// returns only only when the other side will call FUTEX_WAKE.
-		futexWaitWake(&sentryMsg.state, atomic.LoadUint32(&sentryMsg.state))
+		if t.subproc.host != nil {
+			if err := t.subproc.host.waitSyscall(sentryMsg, atomic.LoadUint32(&sentryMsg.state)); err != nil {
+				return 0, err
+			}
+		} else {
+			futexWaitWake(&sentryMsg.state, atomic.LoadUint32(&sentryMsg.state))
+		}
 	}
 
 	errno := -uintptr(stubMsg.ret)

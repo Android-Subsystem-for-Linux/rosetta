@@ -9,7 +9,8 @@ package proxy
 type AddressSpaceProxy interface {
 	// ID is an opaque management correlation key, never an Android component.
 	ID() string
-	// Detach 拆除地址空间(停执行线程、释放 systrap 上下文)。
+	// Detach waits for the original Worker Binder to die. The caller revokes its
+	// kill pipe first; a transport error or timeout is never proof of death.
 	Detach() error
 	// Ready is the one-time ExecutorReady protobuf handshake.
 	Ready() []byte

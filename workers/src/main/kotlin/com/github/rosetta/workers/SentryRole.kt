@@ -113,7 +113,6 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
                 ready.complete(runtime)
                 scope.launch {
                     runtime.waitDone()
-                    children.close()
                     environment.terminate()
                 }
                 stateOf(runtime)
@@ -151,7 +150,6 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
 
         override fun trimIdleExecutors() = fromBinder { requireNative().trimIdleExecutors() }
         override fun releaseGofer(id: WorkerId) = fromBinder { children.releaseGofer(id) }
-        override fun releaseExecutor(id: WorkerId) = fromBinder { children.releaseExecutor(id) }
 
         override fun start(stdio: Array<ParcelFileDescriptor?>) = fromBinder {
             requireNative().start(fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))

@@ -239,9 +239,6 @@ class SupervisorCoordinator(
         gofers.get(id)?.ownerSentryId?.let { owner ->
             runCatching { workers.call(owner, sentryFactory) { it.releaseGofer(id) } }
         }
-        executors.get(id)?.ownerSentryId?.let { owner ->
-            runCatching { workers.call(owner, sentryFactory) { it.releaseExecutor(id) } }
-        }
     }
 
     private suspend fun reserveWithPressure(action: suspend () -> Unit) {

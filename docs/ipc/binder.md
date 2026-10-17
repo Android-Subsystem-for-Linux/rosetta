@@ -23,7 +23,7 @@ flowchart TB
 | ISupervisor | UI/Provider → Supervisor | create/get/list 容器；listWorkers → WorkerInfo[]；stopWorker(WorkerId) |
 | IContainer / IExecSession | 客户端 → Supervisor / sentry | start/exec、信号、暂停/恢复、状态、退出订阅和删除 |
 | IWorker | 管理端 → WorkerService | connect() → WorkerConnection；oneway stop(expectedId：WorkerId) → void，匹配出生ID后关闭本实例，不等待会因进程退出丢失的回复 |
-| ISentry | Supervisor → sentry 角色 | initialize(ISentryHost) → SentryState，一次；reconnectHost(ISentryHost) → SentryState；children() → SentryChildren；trimIdleExecutors()；原运行/exec/状态控制；releaseGofer(WorkerId)/releaseExecutor(WorkerId) |
+| ISentry | Supervisor → sentry 角色 | initialize(ISentryHost) → SentryState，一次；reconnectHost(ISentryHost) → SentryState；children() → SentryChildren；trimIdleExecutors()；原运行/exec/状态控制；releaseGofer(WorkerId) |
 | IGofer | sentry / 管理端 → gofer 角色 | attachMounts(in byte[] request) → MountDelivery，一次；请求为 MountBatchRequest PB，结果为 MountBatchMetadata 对象 + PFD[] |
 | IExecutor | sentry / 管理端 → executor 角色 | attach(ExecutorBootstrap, memoryFD, controlFD, killFD) → ExecutorReady，一次；createThread(sysmsgId, interruptFD) → tid；startThread(sysmsgId) |
 | ISentryHost | sentry → Supervisor | spawnGofer() → GoferBinding；spawnAddressSpace(ExecutorBootstrap, memoryFD, controlFD, killFD) → ExecutorBinding；containerExited(exitCode) |
@@ -49,13 +49,13 @@ sequenceDiagram
     M->>M: 条件提交 READY
 ```
 
-stop 放在共同 IWorker，不为每个角色复制进程退出协议；角色内部 close 为挂起函数，回收原生 runtime/连接后终结自身。ISentry.stop 仍表示停止容器 Kernel 的业务动作，随后按 Worker 生命周期退役；它不是另一套组件回收接口。
+stop 放在共同 IWorker，不为每个角色复制进程退出协议；角色内部 close 为挂起函数，随后 WorkerService 终结自身。executor 的整进程退出不等待原生引擎 join，详见[最终退役](../workers/executor-pool.md#最终退役)。ISentry.stop 仍表示停止容器 Kernel 的业务动作，随后按 Worker 生命周期退役；它不是另一套组件回收接口。
 
-ISentry.releaseGofer/releaseExecutor 是同步 void 管理方法，返回前完成对应重要绑定的释放；不沿用 oneway 的释放语义，避免 IWorker.stop 与 AUTO_CREATE 解绑竞争。内层仍用挂起函数，外层 Binder 桥接；调用期间不持有管理器锁或 Room 事务。进程最终死亡只由 Binder 生命周期确认。
+ISentry.releaseGofer 是同步 void 管理方法，返回前完成该 gofer 的所有者绑定释放，管理端继续保留重要绑定直到死亡。executor 的 Sentry 绑定同时承担共享页回收前的死亡确认，管理停止不能提前释放它；原 Binder 死亡回调负责移除和解绑。等待期间不持有管理器锁或 Room 事务。
 
 executor 只获得执行引导 FD、原 systrap 和 native D-Bus，不接收 ISupervisor、ISentryHost 或注册 Binder。WorkerService 向管理端提供自身 IWorker，不等于向 executor 交付其他 Worker 的管理能力。
 
-gofer 一次 attachMounts 交付原 LISAFS 文件源；无数据库引导或元数据 RPC。文件属性由两侧同源 FileBackend 在实际文件操作层访问同一 DB。AIDL 只负责低频管理/引导；执行使用原 systrap，信号代发与映射交付使用 native D-Bus。缓存后台直接读写 App 共享文件，不经过 Binder 或 Go。没有内存后端选择接口或 probe AIDL。
+gofer 一次 attachMounts 交付原 LISAFS 文件源；无数据库引导或元数据 RPC。文件属性由两侧同源 FileBackend 在实际文件操作层访问同一 DB。AIDL 只负责低频管理/引导；执行使用原 systrap，信号使用绑定原身份的 pipe，映射 FD 交付使用 native D-Bus。缓存后台直接读写 App 共享文件，不经过 Binder 或 Go。没有内存后端选择接口或 probe AIDL。
 
 Provider 维护共享绑定并在失效时按 SDK 规则重绑；FGS 由 Mac 按 gRPC 请求启动，见[启动握手](runsc-control.md)。AIDL 方法保持现有集合。RunscEdge 的 gRPC 方向与全部消息见[CLI 接入](runsc-grpc.md)。Kotlin ↔ Go 的直接参数、批量 PB 和 JSON 例外见[原生参数边界](native-bindings.md)；PB 的数字 FD 只在同进程 FFI 交接，跨 Binder 使用 ParcelFileDescriptor。
 

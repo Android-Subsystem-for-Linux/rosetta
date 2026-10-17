@@ -179,8 +179,7 @@ func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
 	hosted := s.platform
 	s.mu.Unlock()
 	if hosted == nil {
-		hosted, err = systrap.NewHosted(platform.Options{
-			DisableSyscallPatching: true}, s.host, hostedhost.NativeThreadPoolSize(), 0)
+		hosted, err = systrap.NewHosted(platform.Options{}, s.host, hostedhost.NativeThreadPoolSize(), 0)
 		if err != nil {
 			return err
 		}

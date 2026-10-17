@@ -26,6 +26,6 @@ flowchart LR
 
 ## 生命周期与边界
 
-控制连接关闭沿原死亡与等待唤醒路径处理；同步帧、临时 FD 和长期映射引用各自释放。不引入活进程原地重连、courier、reset/clear/epoch 方法或原共享字段。
+控制连接关闭使 subprocess 不可继续执行，并唤醒原等待路径；它不确认原生线程已经停止。最终退役先撤销终止 pipe，再等待[原 Worker Binder 死亡](../workers/executor-pool.md#最终退役)，随后回收共享分配与长期文件引用。同步帧和临时 FD 按调用所有权释放。不引入活进程原地重连、courier、reset/clear/epoch 方法或原共享字段。
 
 使用上游公开 godbus/zbus API，不 fork 库。原 systrap/LISAFS 消息、布局、寄存器和 futex 不变。磁盘缓存不导出控制方法、不传内容 FD、不与映射关联共用状态、队列或回收器，见[缓存架构](../storage/cache/architecture.md)。
