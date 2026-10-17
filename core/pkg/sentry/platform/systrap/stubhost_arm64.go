@@ -327,28 +327,17 @@ func (h *stubSession) reclaimFiles() {
 	defer close(h.reclaimDone)
 	age := time.NewTicker(hostedfiles.ReclaimInterval)
 	defer age.Stop()
-	usage := time.NewTicker(time.Second)
-	defer usage.Stop()
 	for {
-		var snapshot *hostedpb.ExecutorResourceUsage
 		select {
 		case <-h.done:
 			return
 		case <-h.reclaimWake:
 		case <-age.C:
-		case <-usage.C:
-			var err error
-			snapshot, err = h.attachment.ResourceUsage()
-			if err != nil {
-				h.attachment.Revoke()
-				return
-			}
+		case <-h.attachment.PressureChanged():
 		}
 		h.subprocess.syscallThreadMu.Lock()
 		if h.alive() {
-			if snapshot != nil {
-				h.attachment.ApplyResourceUsage(snapshot)
-			}
+			h.attachment.ApplyPendingPressure()
 			if err := h.attachment.ReclaimFiles(false); err != nil {
 				h.attachment.Revoke()
 			}

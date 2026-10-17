@@ -271,68 +271,6 @@ func (x *ExecutorReady) GetSyscallTid() int32 {
 	return 0
 }
 
-// Advisory process-wide headroom, sampled outside the mapping transaction.
-// Other executor threads can open or close descriptors concurrently.
-type ExecutorResourceUsage struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	FdSoftLimit        uint64                 `protobuf:"varint,1,opt,name=fd_soft_limit,json=fdSoftLimit,proto3" json:"fd_soft_limit,omitempty"`
-	OpenFdCount        uint64                 `protobuf:"varint,2,opt,name=open_fd_count,json=openFdCount,proto3" json:"open_fd_count,omitempty"`
-	SampledMonotonicNs uint64                 `protobuf:"varint,3,opt,name=sampled_monotonic_ns,json=sampledMonotonicNs,proto3" json:"sampled_monotonic_ns,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
-}
-
-func (x *ExecutorResourceUsage) Reset() {
-	*x = ExecutorResourceUsage{}
-	mi := &file_rosetta_hosted_executor_proto_msgTypes[2]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ExecutorResourceUsage) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ExecutorResourceUsage) ProtoMessage() {}
-
-func (x *ExecutorResourceUsage) ProtoReflect() protoreflect.Message {
-	mi := &file_rosetta_hosted_executor_proto_msgTypes[2]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ExecutorResourceUsage.ProtoReflect.Descriptor instead.
-func (*ExecutorResourceUsage) Descriptor() ([]byte, []int) {
-	return file_rosetta_hosted_executor_proto_rawDescGZIP(), []int{2}
-}
-
-func (x *ExecutorResourceUsage) GetFdSoftLimit() uint64 {
-	if x != nil {
-		return x.FdSoftLimit
-	}
-	return 0
-}
-
-func (x *ExecutorResourceUsage) GetOpenFdCount() uint64 {
-	if x != nil {
-		return x.OpenFdCount
-	}
-	return 0
-}
-
-func (x *ExecutorResourceUsage) GetSampledMonotonicNs() uint64 {
-	if x != nil {
-		return x.SampledMonotonicNs
-	}
-	return 0
-}
-
 var File_rosetta_hosted_executor_proto protoreflect.FileDescriptor
 
 const file_rosetta_hosted_executor_proto_rawDesc = "" +
@@ -364,11 +302,7 @@ const file_rosetta_hosted_executor_proto_rawDesc = "" +
 	"\bcapacity\x18\x01 \x01(\x04R\bcapacity\x12\x10\n" +
 	"\x03pid\x18\x02 \x01(\x05R\x03pid\x12\x1f\n" +
 	"\vsyscall_tid\x18\x03 \x01(\x05R\n" +
-	"syscallTid\"\x91\x01\n" +
-	"\x15ExecutorResourceUsage\x12\"\n" +
-	"\rfd_soft_limit\x18\x01 \x01(\x04R\vfdSoftLimit\x12\"\n" +
-	"\ropen_fd_count\x18\x02 \x01(\x04R\vopenFdCount\x120\n" +
-	"\x14sampled_monotonic_ns\x18\x03 \x01(\x04R\x12sampledMonotonicNsBa\n" +
+	"syscallTidBa\n" +
 	"\x1fcom.github.rosetta.proto.hostedP\x01Z<github.com/LukeXeon/rosetta/core/api/rosetta/hosted;hostedpbb\x06proto3"
 
 var (
@@ -383,11 +317,10 @@ func file_rosetta_hosted_executor_proto_rawDescGZIP() []byte {
 	return file_rosetta_hosted_executor_proto_rawDescData
 }
 
-var file_rosetta_hosted_executor_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_rosetta_hosted_executor_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
 var file_rosetta_hosted_executor_proto_goTypes = []any{
-	(*ExecutorBootstrap)(nil),     // 0: rosetta.hosted.ExecutorBootstrap
-	(*ExecutorReady)(nil),         // 1: rosetta.hosted.ExecutorReady
-	(*ExecutorResourceUsage)(nil), // 2: rosetta.hosted.ExecutorResourceUsage
+	(*ExecutorBootstrap)(nil), // 0: rosetta.hosted.ExecutorBootstrap
+	(*ExecutorReady)(nil),     // 1: rosetta.hosted.ExecutorReady
 }
 var file_rosetta_hosted_executor_proto_depIdxs = []int32{
 	0, // [0:0] is the sub-list for method output_type
@@ -408,7 +341,7 @@ func file_rosetta_hosted_executor_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_rosetta_hosted_executor_proto_rawDesc), len(file_rosetta_hosted_executor_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   3,
+			NumMessages:   2,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

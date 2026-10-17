@@ -13,63 +13,95 @@ import (
 	"sync"
 	"time"
 
-	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/files"
 	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
-	objectPath    = dbus.ObjectPath("/com/github/rosetta/Executor")
-	interfaceName = "com.github.rosetta.ExecutorControl"
-	callTimeout   = 5 * time.Second
+	objectPath      = dbus.ObjectPath("/com/github/rosetta/Executor")
+	interfaceName   = "com.github.rosetta.ExecutorControl"
+	callTimeout     = 5 * time.Second
+	sentryPath      = dbus.ObjectPath("/com/github/rosetta/Sentry")
+	sentryInterface = "com.github.rosetta.SentryControl"
 )
 
 type Client struct {
-	mu         sync.Mutex
-	connection *dbus.Conn
-	socket     net.Conn
-	opened     bool
-	closed     bool
+	mu             sync.Mutex
+	connection     *dbus.Conn
+	socket         net.Conn
+	opened         bool
+	closed         bool
+	pressureWake   chan struct{}
+	latestPressure *Pressure
 }
 
-// ResourceUsage samples native process headroom without taking the mapping
-// transaction lock. It never changes the acknowledged descriptor table.
-func (c *Client) ResourceUsage(ctx context.Context) (*hostedpb.ExecutorResourceUsage, error) {
+// Pressure is the latest received FD snapshot. D-Bus carries its three fields
+// as native uint32 arguments; it is not a separately encoded message.
+type Pressure struct {
+	SoftLimit uint32
+	OpenCount uint32
+	Reserve   uint32
+}
+
+// The reverse RPC acknowledges only receipt. It must never acquire the
+// mapping mutex, publish FilesUpdated, or wait for the budget to be applied.
+func (c *Client) resourcePressureChanged(softLimit, openCount, reserve uint32) *dbus.Error {
 	c.mu.Lock()
-	connection, socket := c.connection, c.socket
-	c.mu.Unlock()
-	if connection == nil {
-		return nil, dbus.ErrClosed
+	defer c.mu.Unlock()
+	if c.closed {
+		return dbus.MakeFailedError(dbus.ErrClosed)
 	}
+	if softLimit > 1<<31-1 || openCount > 1<<31-1 || reserve == 0 || reserve > 1<<31-1 {
+		return dbus.MakeFailedError(fmt.Errorf("executor control: invalid resource pressure"))
+	}
+	// Reply writes also need a fresh deadline after a long idle period. The
+	// connection is duplex; an expired earlier FilesUpdated deadline cannot be
+	// left in place for this method reply.
+	if err := c.socket.SetWriteDeadline(time.Now().Add(callTimeout)); err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	c.latestPressure = &Pressure{SoftLimit: softLimit, OpenCount: openCount, Reserve: reserve}
+	select {
+	case c.pressureWake <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (c *Client) PressureChanged() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pressureWake
+}
+
+// TakePressure coalesces notifications in a single latest-value mailbox.
+// The returned message is immutable; applying it belongs to the mapping owner.
+func (c *Client) TakePressure() *Pressure {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pressure := c.latestPressure
+	c.latestPressure = nil
+	return pressure
+}
+
+// WaitInitialPressure receives a64shim's initial push; no query RPC is sent.
+func (c *Client) WaitInitialPressure(ctx context.Context) (*Pressure, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	if err := socket.SetWriteDeadline(time.Now().Add(callTimeout)); err != nil {
-		_ = c.Close()
-		return nil, err
+	for {
+		if pressure := c.TakePressure(); pressure != nil {
+			return pressure, nil
+		}
+		select {
+		case <-c.PressureChanged():
+		case <-c.Done():
+			return nil, dbus.ErrClosed
+		case <-ctx.Done():
+			_ = c.Close()
+			return nil, ctx.Err()
+		}
 	}
-	var encoded []byte
-	// P2P has no destination bus name. Object.Call would encode an empty
-	// Destination header, which the native D-Bus peer correctly rejects.
-	message := &dbus.Message{Type: dbus.TypeMethodCall, Headers: map[dbus.HeaderField]dbus.Variant{
-		dbus.FieldPath: dbus.MakeVariant(objectPath), dbus.FieldInterface: dbus.MakeVariant(interfaceName),
-		dbus.FieldMember: dbus.MakeVariant("ResourceUsage"),
-	}}
-	call := <-connection.SendWithContext(ctx, message, nil).Done
-	err := call.Store(&encoded)
-	usage := &hostedpb.ExecutorResourceUsage{}
-	if err == nil {
-		err = proto.Unmarshal(encoded, usage)
-	}
-	if err == nil && (usage.FdSoftLimit == 0 || usage.FdSoftLimit > 1<<31-1 || usage.SampledMonotonicNs == 0) {
-		err = fmt.Errorf("executor control: invalid resource usage")
-	}
-	if err != nil {
-		_ = c.Close()
-		return nil, err
-	}
-	return usage, nil
 }
 
 // OpenFD 接收客户端端点所有权。必须与 executor 服务端握手并行执行,
@@ -91,9 +123,13 @@ func (c *Client) OpenFD(fd int) error {
 		return fmt.Errorf("executor control: 已打开或关闭")
 	}
 	c.opened, c.socket = true, stream
+	c.pressureWake = make(chan struct{}, 1)
 	c.mu.Unlock()
 	_ = stream.SetDeadline(time.Now().Add(callTimeout))
 	connection, err := dbus.DialUnix(stream.(*net.UnixConn))
+	if err == nil {
+		err = connection.ExportMethodTable(map[string]any{"ResourcePressureChanged": c.resourcePressureChanged}, sentryPath, sentryInterface)
+	}
 	if err == nil {
 		err = connection.Auth([]dbus.Auth{dbus.AuthExternal(strconv.Itoa(os.Getuid()))})
 	}
@@ -132,6 +168,7 @@ func (c *Client) Close() error {
 	c.closed = true
 	connection, socket := c.connection, c.socket
 	c.connection, c.socket = nil, nil
+	c.latestPressure = nil
 	c.mu.Unlock()
 	if connection != nil {
 		return connection.Close()

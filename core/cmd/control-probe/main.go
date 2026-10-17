@@ -4,6 +4,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/control"
@@ -39,11 +41,11 @@ func (p probe) mappingReply(input io.Writer, output <-chan string, command, expe
 }
 
 func (p probe) mapping(client *control.Client, input io.Writer, output <-chan string, outOfSync bool) error {
-	usage, err := client.ResourceUsage(context.Background())
+	usage, err := client.WaitInitialPressure(context.Background())
 	if err != nil {
 		return err
 	}
-	if usage.OpenFdCount == 0 || usage.OpenFdCount >= usage.FdSoftLimit {
+	if usage.OpenCount == 0 || usage.OpenCount >= usage.SoftLimit {
 		return fmt.Errorf("unexpected native FD headroom: %v", usage)
 	}
 	file, err := os.CreateTemp("/data/local/tmp", "mapping-probe-")
@@ -138,15 +140,103 @@ func (p probe) mapping(client *control.Client, input io.Writer, output <-chan st
 			return errors.New("mapping failure left control connection live")
 		}
 	}
-	newUsage, err := client.ResourceUsage(context.Background())
 	if outOfSync {
-		if err == nil {
-			return errors.New("resource query survived closed control connection")
+		if _, err := client.WaitInitialPressure(context.Background()); err == nil {
+			return errors.New("closed connection returned pressure")
 		}
-	} else if err != nil || newUsage.SampledMonotonicNs <= usage.SampledMonotonicNs {
-		return fmt.Errorf("invalid native resource resample: %v %v", newUsage, err)
+	} else if err := p.pressure(client, input, output, usage); err != nil {
+		return err
 	}
-	fmt.Println("PASS resource_usage files_updated resident_reuse permissions duplicate_frame last_reference retirement out_of_sync")
+	fmt.Println("PASS resource_pressure files_updated resident_reuse permissions duplicate_frame last_reference retirement out_of_sync")
+	return nil
+}
+
+// This mutex represents the mapping owner: notification receipt must complete
+// even while it is held and FilesUpdated is performing the opposite RPC.
+func (p probe) pressure(client *control.Client, input io.Writer, output <-chan string, initial *control.Pressure) error {
+	var mappingMu sync.Mutex
+	mappingMu.Lock()
+	defer mappingMu.Unlock()
+	// The old FilesUpdated transport deadline has expired before the next push.
+	time.Sleep(6 * time.Second)
+	if pressure := client.TakePressure(); pressure != nil {
+		return fmt.Errorf("stable process sent unsolicited periodic pressure: %v", pressure)
+	}
+	wait := func(accept func(*control.Pressure) bool) (*control.Pressure, error) {
+		timer := time.NewTimer(45 * time.Second)
+		defer timer.Stop()
+		for {
+			if pressure := client.TakePressure(); pressure != nil && accept(pressure) {
+				return pressure, nil
+			}
+			select {
+			case <-client.PressureChanged():
+			case <-client.Done():
+				return nil, errors.New("pressure connection closed")
+			case <-timer.C:
+				return nil, errors.New("pressure change was not pushed")
+			}
+		}
+	}
+	started := time.Now()
+	if err := p.mappingReply(input, output, "LIMIT 512", "LIMITED"); err != nil {
+		return err
+	}
+	limited, err := wait(func(frame *control.Pressure) bool { return frame.SoftLimit == 512 })
+	if err != nil {
+		return err
+	}
+	limitDelay := time.Since(started).Nanoseconds()
+	// A burst of descriptor opens outside FilesUpdated is detected locally.
+	started = time.Now()
+	if err := p.mappingReply(input, output, "FDS 128", "FDS 128"); err != nil {
+		return err
+	}
+	_, err = wait(func(frame *control.Pressure) bool {
+		return frame.OpenCount >= limited.OpenCount+128
+	})
+	if err != nil {
+		return err
+	}
+	burstDelay := time.Since(started).Nanoseconds()
+	started = time.Now()
+	if err := p.mappingReply(input, output, "FILL", "FILLED"); err != nil {
+		return err
+	}
+	full, err := wait(func(frame *control.Pressure) bool { return frame.OpenCount >= frame.SoftLimit })
+	if err != nil {
+		return err
+	}
+	fullDelay := time.Since(started).Nanoseconds()
+	// No descriptor is needed for an empty control update at EMFILE. Both the
+	// reverse receipt and the forward reply must complete with mappingMu held.
+	if _, err := client.FilesUpdated(context.Background(), &files.Update{BaseRevision: 4, Revision: 5}); err != nil {
+		return err
+	}
+	if err := p.mappingReply(input, output, "LIMIT 0", "LIMITED"); err != nil {
+		return err
+	}
+	if _, err := wait(func(frame *control.Pressure) bool { return frame.SoftLimit == 0 }); err != nil {
+		return err
+	}
+	started = time.Now()
+	if err := p.mappingReply(input, output, "RESTORE", "RESTORED"); err != nil {
+		return err
+	}
+	_, err = wait(func(frame *control.Pressure) bool {
+		return frame.SoftLimit == initial.SoftLimit && frame.OpenCount < full.OpenCount
+	})
+	if err != nil {
+		return err
+	}
+	encoded, err := json.Marshal(map[string]any{"limit_ns": limitDelay, "external_burst_ns": burstDelay,
+		"full_ns": fullDelay, "recovery_ns": time.Since(started).Nanoseconds(), "soft_limit": full.SoftLimit,
+		"full_open_count": full.OpenCount, "reserve": full.Reserve})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("PRESSURE_PUSH %s\n", encoded)
+	fmt.Println("PASS pressure_push idle_no_rpc external_fd_burst EMFILE zero_limit recovery duplex_no_mapping_lock")
 	return nil
 }
 

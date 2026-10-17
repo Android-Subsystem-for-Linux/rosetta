@@ -321,7 +321,7 @@ func TestAdaptiveIdleCycleAndPressure(t *testing.T) {
 			t.Logf("limit=%d hit=%.2f%% imports=%d standalone=%d budget=%d LIRS=%v", limit, percent, imports, standalone, table.controller.actual.capacity, table.controller.actual.lirs)
 			// Native pressure also consumes the reserved slots; all idle resources
 			// must become retirement candidates, with no active mapping affected.
-			table.SetHeadroom(100, 100+uint64(table.idle.Len()))
+			table.SetHeadroom(100, 100+uint64(table.idle.Len()), 64)
 			if table.idle.Len() != 0 || table.controller.hard != 0 {
 				t.Fatal("FD pressure did not drain idle resources")
 			}
@@ -369,7 +369,7 @@ func TestRetirementPiggybackPreservesReplacement(t *testing.T) {
 		t.Fatal("replacement binding was lost")
 	}
 	table.FinishMapping(4096, 4096, uint64(fd), false, true)
-	table.SetHeadroom(1, 1)
+	table.SetHeadroom(1, 1, 64)
 	if table.bindings[uint64(fd)].bytes != 4096 || len(table.retired) != 0 {
 		t.Fatal("pressure retired a live mapping")
 	}
@@ -564,5 +564,38 @@ func TestAdaptiveWorkloadTransitions(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestPressureReductionImmediatelyFlushesSmallRetirement(t *testing.T) {
+	f := fixture{t: t, root: t.TempDir()}
+	table := f.table(64)
+	for i := 0; i < 64; i++ {
+		file, source := f.file(strconv.Itoa(i))
+		update, err := table.Prepare(source, int(file.Fd()), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := table.Confirm(update, update.Revision); err != nil {
+			t.Fatal(err)
+		}
+		update.Close()
+		table.FinishMapping(uint64(i+1)*4096, 4096, uint64(file.Fd()), false, true)
+	}
+	table.Unmap(4096, 64*4096)
+	if table.NeedsReclaim() {
+		t.Fatal("pressure-free cache unexpectedly needs retirement")
+	}
+	table.SetHeadroom(128, 65, 64)
+	if table.idle.Len() != 63 || len(table.retired) != 1 || !table.NeedsReclaim() {
+		t.Fatal("pressure reduction did not force the small pending batch")
+	}
+	update, err := table.Reclaim(false)
+	if err != nil || update == nil || len(update.Retired) != 1 {
+		t.Fatalf("pressure batch: %+v %v", update, err)
+	}
+	f.confirm(table, update)
+	if table.NeedsReclaim() || table.pressureReclaim {
+		t.Fatal("pressure flush was not acknowledged")
 	}
 }

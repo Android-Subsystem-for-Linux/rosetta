@@ -10,31 +10,50 @@ use std::{
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
 };
 
-/// Process-wide FD headroom is advisory: ART and other threads can change it
-/// during the directory walk. Exclude the walk's own directory descriptor.
-pub fn descriptor_usage() -> io::Result<(u64, u64, u64)> {
-    let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile)
-        .current
-        .unwrap_or(i32::MAX as u64)
-        .min(i32::MAX as u64);
-    let mut count = 0u64;
-    for entry in std::fs::read_dir("/proc/self/fd")? {
-        entry?;
-        count += 1;
+/// Own the sampler directory for the control connection's lifetime. Sampling
+/// does not need another FD, including when the process reaches EMFILE.
+pub struct DescriptorSampler {
+    directory: OwnedFd,
+    buffer: [core::mem::MaybeUninit<u8>; 8192],
+}
+
+impl DescriptorSampler {
+    pub fn new() -> io::Result<Self> {
+        Ok(Self {
+            directory: rustix::fs::openat(
+                rustix::fs::CWD,
+                c"/proc/self/fd",
+                rustix::fs::OFlags::RDONLY
+                    | rustix::fs::OFlags::DIRECTORY
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )?,
+            buffer: [core::mem::MaybeUninit::uninit(); 8192],
+        })
     }
-    let mut time = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: time is a writable native timespec and CLOCK_MONOTONIC is valid.
-    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut time) } != 0 {
-        return Err(io::Error::last_os_error());
+
+    /// Includes this long-lived sampler FD. The walk is advisory because other
+    /// threads can open or close descriptors while getdents is running.
+    pub fn sample(&mut self) -> io::Result<(u32, u32)> {
+        let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile)
+            .current
+            .unwrap_or(i32::MAX as u64)
+            .min(i32::MAX as u64);
+        rustix::fs::seek(&self.directory, rustix::fs::SeekFrom::Start(0))?;
+        let mut directory = rustix::fs::RawDir::new(&self.directory, &mut self.buffer);
+        let mut count = 0;
+        while let Some(entry) = directory.next() {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            if !matches!(entry.file_name().to_bytes(), b"." | b"..") {
+                count += 1;
+            }
+        }
+        Ok((limit as u32, count))
     }
-    Ok((
-        limit,
-        count.saturating_sub(1),
-        time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64,
-    ))
 }
 
 #[cfg(feature = "probe")]

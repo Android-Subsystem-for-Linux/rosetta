@@ -55,9 +55,39 @@ fn main() {
         }
         std::thread::spawn(move || {
             let mut held = None;
+            let original_limit = rustix::process::getrlimit(rustix::process::Resource::Nofile);
+            let mut pressure_files = Vec::new();
             for line in std::io::stdin().lock().lines() {
                 let line = line.unwrap();
-                if line == "COUNT" {
+                if let Some(limit) = line.strip_prefix("LIMIT ") {
+                    rustix::process::setrlimit(
+                        rustix::process::Resource::Nofile,
+                        rustix::process::Rlimit {
+                            current: Some(limit.parse().unwrap()),
+                            maximum: original_limit.maximum,
+                        },
+                    )
+                    .unwrap();
+                    println!("LIMITED");
+                } else if let Some(count) = line.strip_prefix("FDS ") {
+                    let count: usize = count.parse().unwrap();
+                    pressure_files.resize_with(count, || std::fs::File::open("/dev/null").unwrap());
+                    println!("FDS {count}");
+                } else if line == "FILL" {
+                    loop {
+                        match std::fs::File::open("/dev/null") {
+                            Ok(file) => pressure_files.push(file),
+                            Err(error) if error.raw_os_error() == Some(libc::EMFILE) => break,
+                            Err(error) => panic!("FD pressure: {error}"),
+                        }
+                    }
+                    println!("FILLED");
+                } else if line == "RESTORE" {
+                    rustix::process::setrlimit(rustix::process::Resource::Nofile, original_limit)
+                        .unwrap();
+                    pressure_files.clear();
+                    println!("RESTORED");
+                } else if line == "COUNT" {
                     println!("COUNT {}", receiver.count());
                 } else if let Some(identity) = line.strip_prefix("HOLD ") {
                     held = Some(receiver.get(identity.parse().unwrap()).unwrap());
@@ -94,7 +124,10 @@ fn main() {
         });
         println!("READY");
         std::io::stdout().flush().unwrap();
-        server.closed().await;
+        server
+            .closed()
+            .await
+            .expect("control connection and pressure monitor");
     });
 }
 

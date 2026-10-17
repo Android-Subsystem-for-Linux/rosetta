@@ -6,9 +6,7 @@ mod generated {
     include!(concat!(env!("OUT_DIR"), "/rosetta.hosted.rs"));
 }
 
-pub use generated::{
-    ExecutorBootstrap as Bootstrap, ExecutorReady as Ready, ExecutorResourceUsage as ResourceUsage,
-};
+pub use generated::{ExecutorBootstrap as Bootstrap, ExecutorReady as Ready};
 
 impl Bootstrap {
     /// 只在启动时核对布局一致性;翻译代码不发射 guest 地址边界检查。

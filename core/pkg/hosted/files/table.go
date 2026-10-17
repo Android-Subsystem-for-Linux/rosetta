@@ -70,21 +70,22 @@ type mapping struct {
 // Table keeps source identity separate from the FD numbers in mmap messages.
 // Retaining a File object does not keep its source FD or pages alive.
 type Table struct {
-	nextID       func() uint64
-	revision     uint64
-	sources      map[fileKey]*resource
-	resources    map[uint64]*resource
-	bindings     map[uint64]*resource
-	mappings     *btree.BTreeG[mapping]
-	idle         *simplelru.LRU[uint64, *resource]
-	retired      map[uint64]struct{}
-	inFlight     *Update
-	controller   *controller
-	seed         maphash.Seed
-	idleTick     uint64
-	idleKeys     map[uint64]*resource
-	nonpreferred nonpreferred
-	retiredSince time.Time
+	nextID          func() uint64
+	revision        uint64
+	sources         map[fileKey]*resource
+	resources       map[uint64]*resource
+	bindings        map[uint64]*resource
+	mappings        *btree.BTreeG[mapping]
+	idle            *simplelru.LRU[uint64, *resource]
+	retired         map[uint64]struct{}
+	inFlight        *Update
+	controller      *controller
+	seed            maphash.Seed
+	idleTick        uint64
+	idleKeys        map[uint64]*resource
+	nonpreferred    nonpreferred
+	retiredSince    time.Time
+	pressureReclaim bool
 }
 
 // ReclaimInterval bounds pending retirement while the address space is quiet.
@@ -231,6 +232,7 @@ func (t *Table) Confirm(u *Update, revision uint64) error {
 	}
 	if len(t.retired) == 0 {
 		t.retiredSince = time.Time{}
+		t.pressureReclaim = false
 	}
 	t.revision = revision
 	t.inFlight = nil
@@ -242,6 +244,7 @@ func (t *Table) reserve(r *resource) {
 	delete(t.retired, r.id)
 	if len(t.retired) == 0 {
 		t.retiredSince = time.Time{}
+		t.pressureReclaim = false
 	}
 	// Remove also invokes the library callback. busy prevents a borrowed
 	// descriptor from being mistaken for an actual capacity eviction.
@@ -426,23 +429,27 @@ func (t *Table) refreshPreference(all bool) {
 	}
 }
 
-// SetHeadroom accounts for already retained idle descriptors, retaining a batch
-// of 64 slots for control delivery and unrelated native opens. A sample is a
-// hint; actual open/dup errors still decide whether a delivery can succeed.
-func (t *Table) SetHeadroom(softLimit, openCount uint64) {
+// SetHeadroom uses the executor's declared reserve, including all currently
+// idle references. Pressure reductions flush pending retirement immediately.
+// Samples are hints; actual open/dup errors still decide delivery success.
+func (t *Table) SetHeadroom(softLimit, openCount, reserve uint64) {
+	previous := t.controller.hard
 	headroom := uint64(0)
 	total := uint64(t.idle.Len()) + min(softLimit, 1<<31-1)
-	if total > openCount && total-openCount > 64 {
-		headroom = total - openCount - 64
+	if total > openCount && total-openCount > reserve {
+		headroom = total - openCount - reserve
 	}
 	limit := int(min(headroom, 1<<31-1))
 	t.controller.setLimit(limit)
 	t.refreshPreference(true)
 	t.trim()
+	if limit < previous && len(t.retired) != 0 {
+		t.pressureReclaim = true
+	}
 }
 
 func (t *Table) NeedsReclaim() bool {
-	return len(t.retired) >= min(64, max(1, t.controller.actual.capacity/8)) ||
+	return (len(t.retired) != 0 && t.pressureReclaim) || len(t.retired) >= min(64, max(1, t.controller.actual.capacity/8)) ||
 		(len(t.retired) != 0 && time.Since(t.retiredSince) >= ReclaimInterval)
 }
 

@@ -2,7 +2,7 @@
 
 仅用于 arm64/4KiB 诊断，检查完整寄存器/向量/标志、信号共存、原版 systrap 队列、task迁移、独占语义、取指故障、中断和生命周期。
 
-源码变化验证覆盖 context 恢复、ISB、guest 写代码和真实只读故障。native control 探针另验证 ExecutorControl、映射 FD 生命周期、64 轮无 FD 增长，以及直接文件缓存的多进程发布、异常退出和跨执行实例导入后的完整现场。执行仍使用原版 sysmsg 队列。
+源码变化验证覆盖 context 恢复、ISB、guest 写代码和真实只读故障。native control 探针另验证 ExecutorControl、映射 FD 生命周期、64 轮无 FD 增长，以及直接文件缓存的多进程发布、异常退出和跨执行实例导入后的完整现场。主动压力通知另覆盖闲置无周期RPC、128个外部FD突发、真实EMFILE、0软上限、恢复、过期写截止时间与持映射锁时的双向调用；有界合并由原生事件及Go收件单元测试验证。`PRESSURE_PUSH` JSON记录独立探针从指令发出到快照收件的时延，不代表APK整体性能。执行仍使用原版 sysmsg 队列。
 
 有效检查范围、执行顺序和最终验收以 [验收要求](../../docs/development/validation.md) 为准。针对性探针和编译在重构期间执行；完整 baseline 在目标链路完成后统一运行，历史产物不能替代当前验证。
 

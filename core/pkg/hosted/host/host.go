@@ -196,18 +196,18 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 	if err := client.OpenFD(fd); err != nil {
 		return nil, err
 	}
-	usage, err := client.ResourceUsage(ctx)
+	usage, err := client.WaitInitialPressure(ctx)
 	if err != nil {
 		return nil, err
 	}
 	table, err := files.New(memory, memory.FD(), config.MemoryDescriptorId, func() uint64 {
 		return h.descriptorIDs.Add(1)
-	}, int(usage.FdSoftLimit))
+	}, int(usage.SoftLimit))
 	if err != nil {
 		return nil, err
 	}
 	attachment.files = table
-	table.SetHeadroom(usage.FdSoftLimit, usage.OpenFdCount)
+	table.SetHeadroom(uint64(usage.SoftLimit), uint64(usage.OpenCount), uint64(usage.Reserve))
 	attachment.GuestHi = limit
 	attachment.PID, attachment.SyscallTID = ready.Pid, ready.SyscallTid
 	retained = true
@@ -365,14 +365,12 @@ func (a *Attachment) Unmapped(start, length uint64) { a.files.Unmap(start, lengt
 
 func (a *Attachment) NeedsReclaim() bool { return a.files.NeedsReclaim() }
 
-// ResourceUsage must be called outside syscallThreadMu; ApplyResourceUsage is
-// serialized with mapping transactions by the owner.
-func (a *Attachment) ResourceUsage() (*hostedpb.ExecutorResourceUsage, error) {
-	return a.control.ResourceUsage(context.Background())
-}
+func (a *Attachment) PressureChanged() <-chan struct{} { return a.control.PressureChanged() }
 
-func (a *Attachment) ApplyResourceUsage(usage *hostedpb.ExecutorResourceUsage) {
-	a.files.SetHeadroom(usage.FdSoftLimit, usage.OpenFdCount)
+func (a *Attachment) ApplyPendingPressure() {
+	if pressure := a.control.TakePressure(); pressure != nil {
+		a.files.SetHeadroom(uint64(pressure.SoftLimit), uint64(pressure.OpenCount), uint64(pressure.Reserve))
+	}
 }
 
 func (a *Attachment) ReclaimFiles(release bool) error {
