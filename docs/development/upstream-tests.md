@@ -2,9 +2,26 @@
 
 [文档目录](../README.md) · [内核装配](../runtime/kernel-capabilities.md) · [验收](validation.md)
 
-**原版 arm64 ELF、完整活动子项、每目标 600 秒、最多两个活跃测试 Kernel。缺少夹具必须补齐；真实宿主拒绝与未定位异常保留原始失败。**
+**原版 arm64 ELF、完整活动子项、按上游目标/分片时限执行、最多两个活跃测试 Kernel。缺少夹具必须补齐；真实宿主拒绝与未定位异常保留原始失败。**
 
 本文的 gVisor 测试用于 **ARM64 验收**。x64 的验收集合见[Box64 测试](x64-validation.md)。
+
+## 超时口径
+
+验收使用同一固定 release 的 `test/syscalls/BUILD` 和 `test/runner/defs.bzl`：显式 `timeout` 优先；未指定时由 `size` 决定，未指定 `size` 时上游 syscall 宏默认 medium。Bazel 的默认映射如下，实际运行若有官方配置覆盖也须冻结并说明来源。
+
+| timeout | 默认秒数 | 对应 size 的默认值 |
+|---|---:|---|
+| short | 60 | small |
+| moderate | 300 | medium |
+| long | 900 | large |
+| eternal | 3600 | enormous |
+
+时限约束一次上游测试执行。启用分片时每个 shard 分别计时，排队等待尚未运行的 shard 不消耗其运行预算；同 shard 内的全部子项共用该次执行的时限，不能逐子项重置。Kernel 隔离、分片数量和索引算法同样按原声明，不把同一 ELF 的全部 shard 合并成统一 600 秒预算。输入冻结须记录每个目标解析后的 size、timeout、秒数、shard_count、one_sandbox 与来源提交。
+
+原版 ELF 不一定已登记为上游基线目标。找不到对应 `syscall_test` 声明时，报告缺失来源并停止该目标的正式验收，不能擅自套用 medium 或600秒；保留原测试与覆盖，独立运行的结果明确标为补充诊断。例如本 release 的 `socket_bind_to_device_distribution_test` 有原始 `cc_binary`，但没有独立的 `syscall_test` 声明。
+
+当前 Python 与 Android 测试执行器仍固定整目标 600 秒，且只对部分目标恢复上游分片；这种运行保留为旧口径诊断，不满足本节的新验收要求。历史成绩保留原始计时口径，不能仅改报告中的预算字段冒充上游口径。
 
 ## x86_64 诊断
 
@@ -15,7 +32,7 @@
 | 输入 | 既有 `fetch_build.sh x86_64` 构建与 ARM64 相同的 `release-20261005.0`；构建前核实现存 ELF 来源，不用目录名或目标数量推定版本 |
 | 完整性 | 冻结该架构的全部原 ELF、Linux 库与 aux；枚举真实活动子项，核对该 release 的架构条件、夹具、隔离和分片声明 |
 | 夹具 | 核对既有 App 域 PTY/UDS/FIFO 与 x64 参数、环境变量和 FD 导入；缺口不能作为无需处理的环境限制 |
-| 调度 | Jobs2，每目标含枚举、全部子项和分片总计 600 秒；不因 Box64 慢而增加预算或减少工作量 |
+| 调度 | Jobs2，按同一上游目标/分片时限；不因 Box64 慢而擅自放宽时限或减少工作量 |
 | 架构能力 | x64 的 INT3 与 vsyscall 由官方 Box64 提供，标记为可测试并执行原子项；不继承 ARM64 的关闭标记。BOX32 未接入，32 位与 alignment-check 仍如实标为不支持 |
 | 报告 | x64 独立 freeze、结果与通过集合；缺失、超时、ABI/指令异常和宿主拒绝分别保存原始证据，不借 ARM64 的空目标或成绩记 PASS |
 
@@ -48,7 +65,7 @@ flowchart TB
 | socket_stress | 上游 most_shards=8；按原索引算法分成 8 组，每组新 Kernel，组内保持上游同 sandbox 行为 |
 | host_pty、mount、socket_bind_to_device、socket_bind_to_device_sequence、sigstop、socket_bind_to_device_distribution | 保持原 ELF 的整目标运行；不拆 distribution 的 16 项来代替吞吐优化 |
 
-隔离/分片目标作为一个批次运行，批内最多两个 Kernel，期间不启动其他目标；普通目标沿用 Jobs2。600 秒从目标准备/枚举开始计算，覆盖全部子项/分片，不为每个子项重新给 600 秒。超时记录正在运行与尚未执行的子项；枚举失败、过滤零匹配或不完整覆盖均不能记 PASS。
+隔离/分片目标作为一个批次运行，批内最多两个 Kernel，期间不启动其他目标；普通目标沿用 Jobs2。验收按[超时口径](#超时口径)对每次上游测试执行计时，同 shard 的子项不能逐个重置预算。超时记录正在运行与尚未执行的子项；枚举失败、过滤零匹配或不完整覆盖均不能记 PASS。
 
 stdout/stderr 分开保存，防止混流打断 GTest 标记。固定 arm64 ELF 明确未链接测试项时，仍执行原入口并单列 `empty_compiled_target`，原 rc=0 不代表相应 x86 能力可用；不使用按目标名称设置的通过名单。原测试在最后一个 body 主动成功退出时，保存启动标记与进程退出结果；前面的子项必须有结束标记，断言失败仍判失败。
 
@@ -84,13 +101,13 @@ flowchart TB
     Fix --> Full["全子项覆盖 / 同预算验收"]
 ```
 
-吞吐先区分 DBT 执行、syscall 交接、netstack 与调度等待，再修改相应位置；诊断产物与最终产物分开。采样不向最终产品增加热路径日志、逐调用统计或诊断协议。不能通过增大超时、减小循环次数、修改 ELF、减少子项、关闭已承诺检查或改变 guest CPU 数掩盖失败。
+吞吐先区分 DBT 执行、syscall 交接、netstack 与调度等待，再修改相应位置；诊断产物与最终产物分开。采样不向最终产品增加热路径日志、逐调用统计或诊断协议。不能通过擅自放宽上游时限、减小循环次数、修改 ELF、减少子项、关闭已承诺检查或改变 guest CPU 数掩盖失败。
 
 ## 相关文件
 
 | 文件 | 内容 |
 |---|---|
-| `tests/upstream/runner.sh`、`case_config.py` | 布置 rootfs、枚举子项、隔离与分片、600 秒批次预算、结果汇总与 `freeze.json` |
+| `tests/upstream/runner.sh`、`case_config.py` | 布置 rootfs、枚举子项、隔离与分片、时限与结果冻结、结果汇总与 `freeze.json` |
 | `tests/upstream/fetch_build.sh` | 用 Bazel 构建固定 release 的测试件 |
 | `app/src/androidTest/.../UpstreamHostFixtureTest.kt` | App 域里的外部夹具(PTY、UDS、connector、FIFO) |
 | [内核装配](../runtime/kernel-capabilities.md) | root mount、虚拟 cgroup/NIC 与 connect 的扩展接缝 |

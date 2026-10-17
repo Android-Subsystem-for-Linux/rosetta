@@ -29,7 +29,7 @@ flowchart TB
     R["Mac 上游运行器<br/>固定 ELF / OCI / 子项清单"] --> A["一次 Android instrumentation"]
     A --> T["隔离测试运行器<br/>公开 AIDL / 最多两个活动 Kernel"]
     T --> S["Supervisor"]
-    S --> K["每子项新容器、新 Kernel<br/>枚举与全部子项共用600秒预算"]
+    S --> K["每子项新容器、新 Kernel<br/>同上游 shard 的子项共用时限"]
     K --> O["原始 stdout / stderr / 退出码<br/>完整覆盖与冻结结果"]
     R --> C["普通目标：Mac CLI 原执行链"]
     V["独立 CLI 验证"] --> P["content / gRPC / AIDL<br/>冷暖启动、并发、stdio、取消与故障"]
@@ -42,7 +42,7 @@ flowchart TB
 | 其余上游目标 | 继续由 Mac CLI 执行；socket stress 保留原8分片 |
 | Mac CLI | API26/API36 原产品集成测试；增加连续命令验证，单独报告启动成本 |
 
-目标的600秒从枚举前开始，包含每个 Kernel 的创建、运行、输出和删除；不把容器启动或收尾移出计时，不扩大预算。每目标最多两个并发子项共享同一截止时间。
+验收按[上游超时口径](upstream-tests.md#超时口径)为每次目标/分片执行设置时限；同 shard 内包含每个 Kernel 的创建、运行、输出和删除，不为单个子项重新计时。当前 Android 执行器仍固定整目标600秒，属于旧口径诊断，不能充当新口径验收。
 
 隔离目标使用这一验收入口，**不证明 CLI 启动已经变快**。CLI 的实际启动成本继续单独保留；每份结果都绑定实际入口和冻结产物，定点通过不能替代完整验收。
 
@@ -54,7 +54,7 @@ flowchart TB
 | `tests/upstream/case_config.py` 与测试 | 统一选择测试入口、传递既有 OCI、冻结输入、汇总原始结果；保持固定隔离与分片规则 |
 | 相关文档 | 同步实际执行图、计时边界和验收结果 |
 
-运行器使用协程、两个并发许可及统一截止时间；许可覆盖创建、执行和收尾，取消会关闭本次 FD、删除本次容器并等待收尾。沿用既有OCI输入与公开AIDL。运行器仅存在于测试APK，生产的Go/Rust绑定、RPC、FGS、Worker和构建机制保持原设计。
+当前运行器使用协程、两个并发许可及旧口径的整目标截止时间；许可覆盖创建、执行和收尾，取消会关闭本次 FD、删除本次容器并等待收尾。沿用既有OCI输入与公开AIDL。运行器仅存在于测试APK，生产的Go/Rust绑定、RPC、FGS、Worker和构建机制保持原设计。
 
 CLI超时先发SIGTERM，给现有清理路径一个有界收尾机会，再在确实不退出时SIGKILL；结果仍记超时，收尾时间不能改为测试通过。SIGKILL不能执行CLI的finally，不能保证自动移除adbd中的reverse；回收仅作用于本次拥有的映射，不使用remove-all。
 

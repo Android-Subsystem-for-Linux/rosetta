@@ -10,13 +10,13 @@
 |---|---|
 | 输入 | 固定 release 的原版 arm64 ELF(当前 256 个目标),不修改 ELF、子项或循环次数 |
 | 设备 | API 36、4 KiB 页;arm64/API 26 另做兼容验证 |
-| 参数 | Jobs2,每个目标 600 秒,覆盖全部子项与分片 |
+| 参数 | Jobs2；超时、分片与隔离按固定上游 release 声明，覆盖全部子项与分片；[时限规则](upstream-tests.md#超时口径) |
 | 结果 | 与上一次冻结的通过集合逐项比较,零回退;历史下限为 229 项通过。`tests/upstream/compare.py` 按 `tests/upstream/reference/pass-sets.json` 自动检查 |
 | 绑定 | `freeze.json` 记录 APK、测试 APK、runsc、ELF 指纹、dexopt 状态与设备环境 |
 
 ## 已完成的结果
 
-**最近一次完整 ARM64 baseline：252/256通过，零超时，与冻结参考逐项零回退。** 环境为 API36、4 KiB、debug APK；输入身份见[复现附录](measurements.json)，成绩不转记给其他产物或 x64。
+**最近保存的完整 ARM64 baseline：252/256通过，零超时，与冻结参考逐项零回退。该记录采用旧的整目标 600 秒口径，不转记为新的上游时限口径成绩。** 环境为 API36、4 KiB、debug APK；输入身份见[复现附录](measurements.json)，成绩不转记给其他产物或 x64。
 
 | 覆盖 | 结果 |
 |---|---|
@@ -46,9 +46,9 @@
 | sigstop_test | 344秒 | 完整通过 |
 | socket_unix_pair_test | 329秒 | 889/889完整通过 |
 
-隔离目标每子项创建新Kernel、最多两个并发，600秒包括枚举与收尾；[执行边界](isolated-tests.md)说明CLI引导和guest正确性的分层。当前没有超时，仍按原预算和完整覆盖验收。
+该历史记录的隔离目标每子项创建新Kernel、最多两个并发，600秒包括枚举与收尾；[执行边界](isolated-tests.md)说明CLI引导和guest正确性的分层。后续验收按上游目标/分片分别计时，保留完整覆盖与通过集合对照。
 
-先复验失败目标,再跑完整 baseline。不能用加大超时、减少子项、跳过检查或另一轮的单跑成绩掩盖失败。运行方法与陷阱见 [上游测试接入](upstream-tests.md) 和 `tests/upstream/README.md`。
+先复验失败目标,再跑完整 baseline。不能擅自放宽上游时限、减少子项、跳过检查或用另一轮的单跑成绩掩盖失败。运行方法与陷阱见 [上游测试接入](upstream-tests.md) 和 `tests/upstream/README.md`。
 
 ### 独立复核暴露的波动
 
