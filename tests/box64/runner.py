@@ -118,6 +118,11 @@ class Runner:
                         raise ValueError('installed Box64 assets differ from product inputs: ' + name)
         package_info = self.shell('dumpsys', 'package', self.PACKAGE).decode()
         (self.output / 'package.txt').write_text(package_info)
+        # Match the existing device benchmark setup. On the test Redmi, a
+        # stalled background execution resumed after opening this activity.
+        activity = self.shell('am', 'start', '-W', '-n',
+                              self.PACKAGE + '/' + self.PACKAGE + '.MainActivity')
+        (self.output / 'activity-start.txt').write_bytes(activity)
         smaps = self.shell('cat', '/proc/self/smaps').decode()
         (self.output / 'smaps.txt').write_text(smaps)
         page_size = int(re.search(r'^KernelPageSize:\s+(\d+) kB$', smaps, re.MULTILINE).group(1)) * 1024
@@ -144,6 +149,7 @@ class Runner:
                   'kernel': self.shell('uname', '-a').decode().strip(),
                   'page_size': page_size,
                   'timeout_seconds': 600, 'jobs': 1,
+                  'activity_setup': 'normal MainActivity opened before the suite; no power policy changes',
                   'inputs': {str(path.relative_to(self.source)): self.digest(path) for path in sorted(inputs)},
                   'runner': self.digest(Path(__file__).resolve()), 'tests': [test['name'] for test in self.tests]}
         self.save(self.output / 'freeze.json', frozen)

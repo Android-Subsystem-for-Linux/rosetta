@@ -43,6 +43,8 @@ APK、runsc、Box64 提交与输入指纹集中在[复现附录](measurements.js
 
 需要 Python 3.9 及以上、CMake/CTest 3.22 及以上、adb、已安装产品与 Mac runsc。子模块的原测试 ELF 和 `x64lib` 是普通 rootfs 输入；Box64 本体与原生运行库仍来自已安装 APK。入口核对实际安装 APK 内的全部 x64loader 资源与仓库资源一致，并保留 APK 副本和 SHA-256。
 
+入口先正常打开已安装App的主界面，保留启动回执并记录该运行条件。Redmi真机上曾观察到覆盖安装后后台执行线程停滞且不消耗CPU，打开主界面后同一进程恢复，根因尚未定位。整套测试期间保持该前台条件，不修改电源策略。该前提不代表框架的后台服务生命周期已经完成验证；停滞或超时原记录不能改写为通过。
+
 ```sh
 git submodule update --init third_party/box64
 (cd core && go build -o ../tests/build/runsc ./cmd/runsc)
