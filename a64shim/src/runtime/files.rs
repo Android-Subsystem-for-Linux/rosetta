@@ -132,9 +132,13 @@ impl Table {
                 return Err(UpdateError::InvalidUpdate);
             }
         }
-        if state.bindings.iter().any(|(source, id)| {
-            retired_set.contains(id) && !removed_set.contains(source) && !changed.contains(source)
-        }) {
+        if !retired_set.is_empty()
+            && state.bindings.iter().any(|(source, id)| {
+                retired_set.contains(id)
+                    && !removed_set.contains(source)
+                    && !changed.contains(source)
+            })
+        {
             return Err(UpdateError::InvalidUpdate);
         }
 
@@ -201,6 +205,21 @@ mod tests {
             table.get(20).err().unwrap().raw_os_error(),
             Some(libc::EBADF)
         );
+        assert!(Arc::ptr_eq(&original, &table.get(10).unwrap()));
+
+        assert!(matches!(
+            table.updated(Update {
+                base_revision: 0,
+                revision: 1,
+                descriptors: vec![],
+                upsert: vec![],
+                removed: vec![],
+                retired: vec![1],
+                files: vec![],
+            }),
+            Err(UpdateError::InvalidUpdate)
+        ));
+        assert_eq!(table.state.lock().unwrap().revision, 0);
         assert!(Arc::ptr_eq(&original, &table.get(10).unwrap()));
 
         let weak = Arc::downgrade(&original);

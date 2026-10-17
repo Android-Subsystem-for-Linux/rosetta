@@ -196,13 +196,18 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 	if err := client.OpenFD(fd); err != nil {
 		return nil, err
 	}
+	usage, err := client.ResourceUsage(ctx)
+	if err != nil {
+		return nil, err
+	}
 	table, err := files.New(memory, memory.FD(), config.MemoryDescriptorId, func() uint64 {
 		return h.descriptorIDs.Add(1)
-	}, 64)
+	}, int(usage.FdSoftLimit))
 	if err != nil {
 		return nil, err
 	}
 	attachment.files = table
+	table.SetHeadroom(usage.FdSoftLimit, usage.OpenFdCount)
 	attachment.GuestHi = limit
 	attachment.PID, attachment.SyscallTID = ready.Pid, ready.SyscallTid
 	retained = true
@@ -359,6 +364,16 @@ func (a *Attachment) FinishMapping(start, length, fd uint64, anonymous, success 
 func (a *Attachment) Unmapped(start, length uint64) { a.files.Unmap(start, length) }
 
 func (a *Attachment) NeedsReclaim() bool { return a.files.NeedsReclaim() }
+
+// ResourceUsage must be called outside syscallThreadMu; ApplyResourceUsage is
+// serialized with mapping transactions by the owner.
+func (a *Attachment) ResourceUsage() (*hostedpb.ExecutorResourceUsage, error) {
+	return a.control.ResourceUsage(context.Background())
+}
+
+func (a *Attachment) ApplyResourceUsage(usage *hostedpb.ExecutorResourceUsage) {
+	a.files.SetHeadroom(usage.FdSoftLimit, usage.OpenFdCount)
+}
 
 func (a *Attachment) ReclaimFiles(release bool) error {
 	update, err := a.files.Reclaim(release)

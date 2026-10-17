@@ -41,4 +41,4 @@ gVisor 上游 pgalloc/memutil 的通用实现保留，包括上游自带 DiskBac
 
 assets 仍运行时从 API 读取，只进入内存 blob/独立 guest tmpfs，不产生宿主资源副本。
 
-[映射 FD](../ipc/mapping-files.md#引用与回收)与[缓存数据库](../storage/cache/concurrency.md#发布与读取)分别管理所有权。活跃映射引用不按闲置预算淘汰；闲置索引使用 simplelru，只存来源身份与资源编号，不持实际 FD 或页引用。Sentry 只在必要交付期间固定额外 dup；最后 FD/映射释放后才回收底层资源。
+[映射 FD](../ipc/mapping-files.md#引用与回收)与[缓存数据库](../storage/cache/concurrency.md#发布与读取)分别管理所有权。活跃映射引用不按闲置预算淘汰；闲置索引使用 simplelru，容量与保留集合按负载和原生 FD 余量调整；有界影子模型只存统计元数据，不持实际 FD 或页引用。Sentry 只在必要交付期间固定额外 dup；最后 FD/映射释放后才回收底层资源。

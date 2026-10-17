@@ -39,6 +39,13 @@ func (p probe) mappingReply(input io.Writer, output <-chan string, command, expe
 }
 
 func (p probe) mapping(client *control.Client, input io.Writer, output <-chan string, outOfSync bool) error {
+	usage, err := client.ResourceUsage(context.Background())
+	if err != nil {
+		return err
+	}
+	if usage.OpenFdCount == 0 || usage.OpenFdCount >= usage.FdSoftLimit {
+		return fmt.Errorf("unexpected native FD headroom: %v", usage)
+	}
 	file, err := os.CreateTemp("/data/local/tmp", "mapping-probe-")
 	if err != nil {
 		return err
@@ -131,7 +138,15 @@ func (p probe) mapping(client *control.Client, input io.Writer, output <-chan st
 			return errors.New("mapping failure left control connection live")
 		}
 	}
-	fmt.Println("PASS files_updated resident_reuse permissions duplicate_frame last_reference retirement out_of_sync")
+	newUsage, err := client.ResourceUsage(context.Background())
+	if outOfSync {
+		if err == nil {
+			return errors.New("resource query survived closed control connection")
+		}
+	} else if err != nil || newUsage.SampledMonotonicNs <= usage.SampledMonotonicNs {
+		return fmt.Errorf("invalid native resource resample: %v %v", newUsage, err)
+	}
+	fmt.Println("PASS resource_usage files_updated resident_reuse permissions duplicate_frame last_reference retirement out_of_sync")
 	return nil
 }
 

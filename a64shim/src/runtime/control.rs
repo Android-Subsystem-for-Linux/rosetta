@@ -4,6 +4,7 @@
 
 use super::sys::{fatal, shutdown};
 use core::sync::atomic::Ordering;
+use prost::Message;
 use std::{io, os::fd::OwnedFd};
 
 /// 由可信初始化交付的 native D-Bus 端点，接管映射 FD。
@@ -147,6 +148,18 @@ struct ExecutorControl {
 
 #[zbus::interface(name = "com.github.rosetta.ExecutorControl")]
 impl ExecutorControl {
+    fn resource_usage(&self) -> zbus::fdo::Result<Vec<u8>> {
+        let (fd_soft_limit, open_fd_count, sampled_monotonic_ns) =
+            super::sys::descriptor_usage()
+                .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))?;
+        Ok(super::bootstrap::ResourceUsage {
+            fd_soft_limit,
+            open_fd_count,
+            sampled_monotonic_ns,
+        }
+        .encode_to_vec())
+    }
+
     #[allow(clippy::too_many_arguments)] // Seven fields are the approved D-Bus wire arguments.
     fn files_updated(
         &self,

@@ -13,9 +13,11 @@ import (
 	"sync"
 	"time"
 
+	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/files"
 	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -30,6 +32,44 @@ type Client struct {
 	socket     net.Conn
 	opened     bool
 	closed     bool
+}
+
+// ResourceUsage samples native process headroom without taking the mapping
+// transaction lock. It never changes the acknowledged descriptor table.
+func (c *Client) ResourceUsage(ctx context.Context) (*hostedpb.ExecutorResourceUsage, error) {
+	c.mu.Lock()
+	connection, socket := c.connection, c.socket
+	c.mu.Unlock()
+	if connection == nil {
+		return nil, dbus.ErrClosed
+	}
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	if err := socket.SetWriteDeadline(time.Now().Add(callTimeout)); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	var encoded []byte
+	// P2P has no destination bus name. Object.Call would encode an empty
+	// Destination header, which the native D-Bus peer correctly rejects.
+	message := &dbus.Message{Type: dbus.TypeMethodCall, Headers: map[dbus.HeaderField]dbus.Variant{
+		dbus.FieldPath: dbus.MakeVariant(objectPath), dbus.FieldInterface: dbus.MakeVariant(interfaceName),
+		dbus.FieldMember: dbus.MakeVariant("ResourceUsage"),
+	}}
+	call := <-connection.SendWithContext(ctx, message, nil).Done
+	err := call.Store(&encoded)
+	usage := &hostedpb.ExecutorResourceUsage{}
+	if err == nil {
+		err = proto.Unmarshal(encoded, usage)
+	}
+	if err == nil && (usage.FdSoftLimit == 0 || usage.FdSoftLimit > 1<<31-1 || usage.SampledMonotonicNs == 0) {
+		err = fmt.Errorf("executor control: invalid resource usage")
+	}
+	if err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	return usage, nil
 }
 
 // OpenFD 接收客户端端点所有权。必须与 executor 服务端握手并行执行,

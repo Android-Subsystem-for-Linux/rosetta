@@ -70,6 +70,7 @@
 | [执行端信号](ipc/executor-signals.md) | pipe 绑定线程身份、中断与强制终止 |
 | [ExecutorControl](ipc/executor-control.md) | FilesUpdated |
 | [映射 FD](ipc/mapping-files.md) | 关联同步、权限升级、闲置与回收 |
+| [映射 FD 真机诊断](development/mapping-fd-performance.md) | 首次交付、闲置复用率与锁等待 |
 
 ## 存储与文件系统
 

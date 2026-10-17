@@ -148,15 +148,16 @@
   "ARM64 完整 baseline": {
     "结论": "validation.md",
     "构建": "debug",
-    "APK": "f3d71c993ae06f9bc4a9c804753d72cb7e265ce91a59d9c506dfa126b434d9a4",
+    "APK": "45a8d12f4bc51d5e94396c9bb54698d8d58f146d5856d6e2e5d496709c12652d",
     "测试 APK": "c3fb730f4d748b930ab9ac1dc3c873cce7ef6aae529ef01d5d99da834c5a486f",
     "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
     "设备": "API36 ARM64 / 8 CPU / 4KiB / dexopt verify",
     "输入": "release-20261005.0原版arm64 ELF / Jobs2 / 每目标600秒；外部夹具和隔离目标经公开AIDL测试执行器，普通目标经Mac CLI",
     "结果": "252/256；4个原有失败；零超时，验收通过",
-    "覆盖": "14044个子项；13373 OK/279 FAILED/391 SKIPPED/1 EXIT_SUCCESS；目标通过集合、子项覆盖及失败集合与上一冻结252项一致",
+    "覆盖": "14044个子项；13373 OK/279 FAILED/391 SKIPPED/1 EXIT_SUCCESS；历史231/240/250及上一冻结252通过集合零回退，子项覆盖和全部终态一致",
     "参考APK": [
-      "6b3dce732e945293b262ff8799bb1f6c4d69e1cb210d8596b4204ef2a1645b40"
+      "61e8ab174cb9955b9b00ae5f106c0dd0a32dc3cb734799e3f9190a375926cafa",
+      "f3d71c993ae06f9bc4a9c804753d72cb7e265ce91a59d9c506dfa126b434d9a4"
     ]
   },
   "隔离目标预算诊断": {
@@ -251,5 +252,77 @@
     "Android 定点": "API26/API36各9项，真机4项，共22项；真实 Binder 重要绑定、原实例死亡、池满/压力退役、失败引导、空闲复用及管理停止后继续执行",
     "质量": "完整 qualityCheck --warning-mode fail 通过；与 APK/测试 APK 构建同次执行",
     "完整 baseline": "同一 APK：252/256，零超时；历史通过集合及上一冻结252集合零回退；14044子项覆盖和全部终态一致"
+  },
+  "映射 FD 真机诊断": {
+    "结论": "mapping-fd-performance.md",
+    "性质": "实际AMS Worker临时计时诊断；绝对成本，无原生对照，不转记为未插桩APK的精确性能",
+    "设备": "22101317C / SM4375 / API34 / 4096B",
+    "构建": "debug APK，Rust产品dev opt-level=2",
+    "普通 APK": "45a8d12f4bc51d5e94396c9bb54698d8d58f146d5856d6e2e5d496709c12652d",
+    "诊断 APK": "80ae659c233547efba9f3661e94aa977f090acb2a236c5a6958501a4b0a47bdb",
+    "guest ELF": "6e27072fef51382a070ad179dda414807c4cf654a7cdc5886018de207177a782",
+    "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
+    "普通源码": {
+      "a64shim/src/runtime/bootstrap.rs": "82bd7f0ce93eac5344ebe0e6d4da0987ace1ac9525046ac575b5f08c03245226",
+      "a64shim/src/runtime/control.rs": "7f5526a161996eeebe047f8cc4dfe358172007f884103e7fc7c40c58116c5f25",
+      "a64shim/src/runtime/files.rs": "df840e2c4de242548608741f450170e9ba2de196d4828d9afa9a9ed30836fc2c",
+      "a64shim/src/runtime/sys.rs": "9e246db6fa78b57ef48c6967cbc3e63ab93481c0944fe9dc19ea01c9f9efe888",
+      "core/api/rosetta/hosted/executor.pb.go": "8696ee2b273d536267ee807b543e4fd4913784d56747ce695f2a763dc1088937",
+      "core/cmd/control-probe/main.go": "190594a723ab1568c72ebe40af3b1539aa0008e5d8ec6efb9707c18069d42013",
+      "core/pkg/hosted/control/control.go": "6076efba914cb4694e85cbf31b536f294c690e39f8a3295c652e43452ae655af",
+      "core/pkg/hosted/files/table.go": "416bf7862edf882d553933c3787b33e2c7f000c8c77ed0e10d9ed230eb8f16e0",
+      "core/pkg/hosted/files/table_test.go": "b5ad618989efe89afa900654db3290e87a0dd6472b081d42a5effb9238df8041",
+      "core/pkg/hosted/host/host.go": "f76c83777ef7a4c6aa0e1f1883aec2381cf3861387f4c8eb0e7816999324bee7",
+      "core/pkg/sentry/platform/systrap/stubhost_arm64.go": "4016759b15e04eb61dd5ea514423aec6a1fb1ee5ce193450167bb2b7f4ccf331",
+      "proto/src/main/proto/rosetta/hosted/executor.proto": "2c1fd413f8e569f76c731b2b591c1220e30fa2fb06636fdf028731011bb567a1"
+    },
+    "诊断源码": {
+      "a64shim/src/runtime/files.rs": "b3b01776c99237b88435743d8cb63e754320d9352af61f2cf3f391f8d87f583e",
+      "core/pkg/hosted/files/table.go": "e8b9638b00ac7a30fa181b844c1e6d645fd68bacec85bc190c40c80a739870c2",
+      "core/pkg/hosted/host/host.go": "414b223d8a21163bab6d4604c3e83e73242fd2d2d33e329d54abc263949c81bc",
+      "core/pkg/sentry/platform/systrap/stubhost_arm64.go": "d406b96c63092838a3c7f7457cbea2630d264790c7b991b1ab3970649ac46e5a"
+    },
+    "输入源码": "07d4ab0ad9e71f6ccf0816903da7251ebf43d871e0d1fed97c6b40957364a0b6",
+    "计时插桩脚本": "5737a89746b32fbf234379f9b0c2f023377c388a4085944a53dbbc7b5efcc23e",
+    "输入": "每文件4096字节；8/64/128文件批量、65/128/512文件循环、4线程各32文件批量；每容器20轮、轮间20ms、各4次独立执行",
+    "有效容器数": 28,
+    "输入映射次数": 82640,
+    "导入样本数": 7301,
+    "首次交付样本数": 304,
+    "分位数": "microseconds; p50 is median of four per-run p50s; p99 is range of four per-run p99s; not a pooled quantile",
+    "覆盖": "全部28个容器checksum和退出码通过，闲置/活跃/导入计数与Prepare一致；普通源码已按冻结哈希全部恢复",
+    "排除": "此前一组诊断在第5个场景因Supervisor前台服务超时而中断，整组不纳入，保留原始记录；没有修改启动链",
+    "质量": "完整qualityCheck --warning-mode fail通过；原生Rust真机123通过、1原有忽略；API26映射FD、Go表、Go/Rust互操作通过",
+    "表定点": "合成64上限：128循环稳定复用49.22%；512上限：自动选择128、稳定复用100%；均无独立退役RPC；非APK性能",
+    "元数据测试 ELF": "1a0757c99c24300e42c04f61735cd8c6077f749d02db30e9ab6bb66edf03d146",
+    "元数据输入": "32768资源上限，128/2048键循环、预热4轮、300ms×3；产品Go编译，无IPC、FD复制、内核mmap",
+    "限制": "采样噪声及不同观测跨度可能使目标容量偏大；实际引用按需占用；无普通应用分布或所有负载最优性结论",
+    "元数据实测": {
+      "128": {
+        "ns/op中位数": 1533,
+        "B/op范围": [
+          0,
+          0
+        ],
+        "allocs/op整数输出": [
+          0,
+          0,
+          0
+        ]
+      },
+      "2048": {
+        "ns/op中位数": 2348,
+        "B/op范围": [
+          2,
+          4
+        ],
+        "allocs/op整数输出": [
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "普通 APK 补测": "同一普通APK的128/512文件循环、四线程各32文件批量，3容器全部checksum及退出码通过；先打开应用再接入。此前安装后先list的一组在第3容器被Supervisor FGS超时中断，保留原始记录，未修改启动链。"
   }
 }

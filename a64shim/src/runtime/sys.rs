@@ -10,6 +10,33 @@ use std::{
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
 };
 
+/// Process-wide FD headroom is advisory: ART and other threads can change it
+/// during the directory walk. Exclude the walk's own directory descriptor.
+pub fn descriptor_usage() -> io::Result<(u64, u64, u64)> {
+    let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile)
+        .current
+        .unwrap_or(i32::MAX as u64)
+        .min(i32::MAX as u64);
+    let mut count = 0u64;
+    for entry in std::fs::read_dir("/proc/self/fd")? {
+        entry?;
+        count += 1;
+    }
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: time is a writable native timespec and CLOCK_MONOTONIC is valid.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut time) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((
+        limit,
+        count.saturating_sub(1),
+        time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64,
+    ))
+}
+
 #[cfg(feature = "probe")]
 static RECEIVE_INTERRUPTS: AtomicU64 = AtomicU64::new(0);
 

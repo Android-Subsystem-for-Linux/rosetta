@@ -9,9 +9,11 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
+	hostedfiles "github.com/LukeXeon/rosetta/core/pkg/hosted/files"
 	hostedhost "github.com/LukeXeon/rosetta/core/pkg/hosted/host"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/usertrap"
@@ -323,19 +325,35 @@ func (h *stubSession) watch() {
 // evictions and shares the original serialization boundary with mmap.
 func (h *stubSession) reclaimFiles() {
 	defer close(h.reclaimDone)
+	age := time.NewTicker(hostedfiles.ReclaimInterval)
+	defer age.Stop()
+	usage := time.NewTicker(time.Second)
+	defer usage.Stop()
 	for {
+		var snapshot *hostedpb.ExecutorResourceUsage
 		select {
 		case <-h.done:
 			return
 		case <-h.reclaimWake:
-			h.subprocess.syscallThreadMu.Lock()
-			if h.alive() {
-				if err := h.attachment.ReclaimFiles(false); err != nil {
-					h.attachment.Revoke()
-				}
+		case <-age.C:
+		case <-usage.C:
+			var err error
+			snapshot, err = h.attachment.ResourceUsage()
+			if err != nil {
+				h.attachment.Revoke()
+				return
 			}
-			h.subprocess.syscallThreadMu.Unlock()
 		}
+		h.subprocess.syscallThreadMu.Lock()
+		if h.alive() {
+			if snapshot != nil {
+				h.attachment.ApplyResourceUsage(snapshot)
+			}
+			if err := h.attachment.ReclaimFiles(false); err != nil {
+				h.attachment.Revoke()
+			}
+		}
+		h.subprocess.syscallThreadMu.Unlock()
 	}
 }
 

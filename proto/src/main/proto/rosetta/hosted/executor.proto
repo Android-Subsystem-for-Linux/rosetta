@@ -35,3 +35,11 @@ message ExecutorReady {
   int32 pid = 2;
   int32 syscall_tid = 3;
 }
+
+// Advisory process-wide headroom, sampled outside the mapping transaction.
+// Other executor threads can open or close descriptors concurrently.
+message ExecutorResourceUsage {
+  uint64 fd_soft_limit = 1;
+  uint64 open_fd_count = 2;
+  uint64 sampled_monotonic_ns = 3;
+}
