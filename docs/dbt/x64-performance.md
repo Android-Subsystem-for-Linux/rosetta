@@ -21,4 +21,4 @@ flowchart LR
 | 产物 | 注明 debug/release、Box64 成品和运行库版本；只把结果写给实际安装产物 |
 | 性能归因 | 尚无同机同版本 Box64 的原生 ARM64 Linux 对照，不能定量拆出双重翻译占比 |
 
-当前执行链和已核实的版本边界见[Box64 成品](box64-assets.md)。功能验收使用[Box64 官方测试集](../development/x64-validation.md)，该集合尚未运行；性能测量与功能测试分别判定。
+当前执行链和已核实的版本边界见[Box64 成品](box64-assets.md)。功能验收使用[Box64 官方测试集](../development/x64-validation.md)，结果与对应产物记录在该页；性能测量与功能测试分别判定。

@@ -22,7 +22,7 @@ git clone --recursive <仓库地址>
 git submodule update --init --recursive
 ```
 
-`third_party/gvisor` 是 gVisor 分支,`third_party/corrosion` 是 CMake 的 Cargo 集成。Box64 使用固定预编译资源，不作为子模块接入。
+子模块统一放在 `third_party/`：`gvisor` 是 gVisor 分支，`corrosion` 是 CMake 的 Cargo 集成，`box64` 固定当前成品对应的上游测试与源码。Box64 产品仍使用固定预编译资源；子模块不参与 APK 编译，测试方法见[Box64 官方测试](x64-validation.md)。
 
 ## 常用命令
 

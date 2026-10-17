@@ -2,7 +2,7 @@
 
 [Box64 执行](box64.md) · [资源供给](../resources/assets.md) · [APK 构建](../development/building.md)
 
-产品使用 Debian 的通用 ARM64 预编译成品 `box64_0.4.3-3+dfsg-1_arm64.deb`，对应的[上游源码基线](https://github.com/ptitSeb/box64/tree/e2345d735af36f7915ab861a55b489d69f2350c7)用于核对版本行为。项目不维护 Box64 源码、子模块、fork、补丁集或编译任务。
+产品使用 Debian 的通用 ARM64 预编译成品 `box64_0.4.3-3+dfsg-1_arm64.deb`。`third_party/box64` 子模块固定到对应的[上游源码基线](https://github.com/ptitSeb/box64/tree/e2345d735af36f7915ab861a55b489d69f2350c7)，提供原版测试件、参考输出与 CTest 声明，并用于核对版本行为。项目不维护 Box64 fork、补丁集或产品编译任务；[官方测试入口](../development/x64-validation.md)只读取子模块。
 
 ## 制备与供给
 

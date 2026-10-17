@@ -366,5 +366,20 @@
       "覆盖": "闲置无周期RPC、真实512/512占用时采样及双向往返、0软上限、恢复、过期写截止时间；原生事件及Go收件箱各1000次突发验证有界合并；接收端不等映射锁。"
     },
     "完整基线诊断限制": "同一APK的API34真机整套测试中观察到系统冻结Supervisor，并在同步Binder事务到达时将其杀死，未形成完整验收结果；该诊断与FD专项测量分别统计。完整基线验收使用上列API36独立实例。"
+  },
+  "Box64 官方测试": {
+    "结论": "x64-validation.md",
+    "设备": "22101317C / API34 / 4KiB 真机",
+    "构建": "debug",
+    "APK": "7cfad69cbe5d9c933fded1c5f27c47c86473ed03f7a549e0d32f007fc22a7516",
+    "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
+    "Box64": "c5dcc8f2e83a96e9c7a9d713ac46addbc1b50f33f8366830aad039df97d009a8",
+    "上游提交": "e2345d735af36f7915ab861a55b489d69f2350c7",
+    "输入": "该提交 CMakeLists.txt 的非 Android、非 BOX32 分支：原版 34 个 Linux x64 ELF、参考文本与 x64lib；保留各项原参数和环境变量",
+    "输入 SHA-256": "637a0f03fdb92255621710c3a8fcf710c43237852e06caeb6dd8c78a47ccae9f",
+    "输入指纹算法": "freeze.json 的 inputs 对象按键排序，以紧凑 JSON 编码为 UTF-8 后计算 SHA-256",
+    "测试入口 SHA-256": "74b7a987e6f648e947466b9e7e79b68caf96eb4232dcab59eee3dfd451889491",
+    "执行": "同一安装 APK，经 Mac runsc、binfmt、APK assets API、Sentry 与 a64shim；每项 600 秒，顺序执行",
+    "结果": "34/34 通过，零失败、零超时；原退出码为 0，stdout 逐字节匹配上游参考；容器与物理 Worker 均无残留"
   }
 }
