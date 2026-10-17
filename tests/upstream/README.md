@@ -17,7 +17,7 @@ RUNSC_DEVICE=<设备> JOBS=2 tests/upstream/runner.sh
 tests/upstream/compare.py <结果目录>/summary.json
 ```
 
-`compare.py` 按 `reference/pass-sets.json` 中的历史通过集合(原 231 项、冻结 240 项、250 项；另对照上一冻结 252 项完整结果)逐项检查回退和未运行的目标,并检查至少 229 项通过;不满足时以非零退出。设备 `/data` 剩余空间低于约 500 MB 时,系统会回收应用缓存目录,跑之前先用 `adb shell df -h /data` 确认。
+`compare.py` 按 `reference/pass-sets.json` 中的历史通过集合(原 231 项、冻结 240 项、250 项及上一冻结 252 项)逐项检查回退和未运行的目标,并检查至少 229 项通过;不满足时以非零退出。设备 `/data` 剩余空间低于约 500 MB 时,系统会回收应用缓存目录,跑之前先用 `adb shell df -h /data` 确认。
 
 runsc 是 Mac 本机程序，通过指定 serial 的 adb content/反向 gRPC 隧道接入 Android。runner 在本机保留 OCI bundle；测试 ELF、rootfs 和宿主 bind 源仍交付到设备。不推送或运行设备版 runsc。接口与启动逻辑见[CLI 接入](../../docs/ipc/runsc-grpc.md)。
 
