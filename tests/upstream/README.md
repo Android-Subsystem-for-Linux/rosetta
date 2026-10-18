@@ -1,6 +1,6 @@
 # arm64 系统调用基线
 
-使用 gVisor `release-20261005.0`（`97e8e896904cb364319cd9758241d3f0bd27a6f4`，与 `third_party/gvisor` 的上游基线同一 release）的原版 syscall ELF，共 256 个目标。Bazel 只构建测试件；Android 产品沿用 Gradle/Rust/Go。验收环境为 API36、4 KiB、Jobs2；超时与分片必须对齐同一 release 的上游声明，见[时限规则](../../docs/development/upstream-tests.md#超时口径)。现有执行器仍固定整目标600秒，以下入口当前只形成旧口径诊断结果。
+使用 gVisor `release-20261005.0`（`97e8e896904cb364319cd9758241d3f0bd27a6f4`，与 `third_party/gvisor` 的上游基线同一 release）的原版 syscall ELF，共 256 个目标。Bazel 只构建测试件；Android 产品沿用 Gradle/Rust/Go。验收环境为 API36、4 KiB、Jobs2；超时与分片必须对齐同一 release 的上游声明，见[时限规则](../../docs/development/upstream-tests.md#超时口径)。执行器直接解析并核对上游目标配置；251个声明目标按原分片时限验收，其余5个ELF完整保留为单列补充诊断。
 
 这套 baseline 用于 **ARM64 验收**。保留 `TEST_ARCH=x86_64` 主动诊断能力，但 x64 的 256 项不纳入默认验收或自动队列；x64 验收使用[Box64 官方测试集](../../docs/development/x64-validation.md)。
 
@@ -13,11 +13,13 @@ adb -s <设备> install app/build/outputs/apk/androidTest/debug/app-debug-androi
 adb -s <设备> shell cmd package compile -m speed -f com.github.rosetta.app
 (cd core && go build -o ../tests/build/runsc ./cmd/runsc)
 tests/upstream/fetch_build.sh
-RUNSC_DEVICE=<设备> JOBS=2 tests/upstream/runner.sh
+RUNSC_DEVICE=<设备> JOBS=2 SUPPLEMENTAL_TIMEOUT=900 tests/upstream/runner.sh
 tests/upstream/compare.py <结果目录>/summary.json
 ```
 
-`compare.py` 按 `reference/pass-sets.json` 中的历史通过集合(原 231 项、冻结 240 项、250 项及上一冻结 252 项)逐项检查回退和未运行的目标,并检查至少 229 项通过;不满足时以非零退出。设备 `/data` 剩余空间低于约 500 MB 时,系统会回收应用缓存目录,跑之前先用 `adb shell df -h /data` 确认。
+`SUPPLEMENTAL_TIMEOUT=900`仅给没有上游测试声明的5个ELF设置补充诊断预算，不覆盖任何上游目标。缺少该显式值时停止运行并报告来源缺口；完整名单与预算来源见[时限规则](../../docs/development/upstream-tests.md#超时口径)。
+
+`compare.py`先核对实际分片、截止时间和固定release策略，再按 `reference/pass-sets.json` 中的历史通过集合(原 231 项、冻结 240 项、250 项及上一冻结 252 项)逐项检查回退和未运行的目标,并检查至少 229 项通过;不满足时以非零退出。设备 `/data` 剩余空间低于约 500 MB 时,系统会回收应用缓存目录,跑之前先用 `adb shell df -h /data` 确认。
 
 runsc 是 Mac 本机程序，通过指定 serial 的 adb content/反向 gRPC 隧道接入 Android。runner 在本机保留 OCI bundle；测试 ELF、rootfs 和宿主 bind 源仍交付到设备。不推送或运行设备版 runsc。接口与启动逻辑见[CLI 接入](../../docs/ipc/runsc-grpc.md)。
 
@@ -35,7 +37,7 @@ flowchart LR
     CLI --> Results["freeze.json / summary.json<br/>逐子项输出与原 OCI 输入"]
 ```
 
-原 ELF 在 guest 内枚举 GTest 子项。cgroup 与 socket_inet_loopback_isolated 每子项新 Kernel；外部连接/FIFO 按同一上游规则隔离。socket_stress 按固定上游索引 `block × 8 + shard` 分为八组。当前旧口径实现中，隔离/分片批次独占测试调度，批内最多两个 Kernel，整目标600秒覆盖枚举和全部子项；distribution 保留单 Kernel 的完整16项及原工作量。正式验收需对齐所有目标的上游分片与独立时限，不能只改默认秒数。
+原ELF在guest内枚举完整GTest索引。所有分片数量和one_sandbox均来自固定release；禁用body保留索引，按上游索引选取后才排除不执行项。同一分片的枚举、创建、全部子项和回收共用上游时限，排队的分片尚不计时。每个one_sandbox=False子项使用新Kernel，同分片顺序执行，最多两个分片并发。distribution保持单Kernel完整16项及原工作量，结果单列为补充诊断。
 
 测试 APK 中的外部夹具处于真实 App UID/SELinux 域，PTY 副端经既有 stdin FD 导入。instrumentation 起止会让 AMS 终止包进程，因此外部阶段结束后才运行 CLI。宿主 ioctl/hardlink 拒绝保留原失败；原版 skip 保留；过滤零匹配、缺少子项、夹具失败和超时均不能记 PASS。
 
@@ -56,4 +58,4 @@ TEST_KIND=probe TEST_BIN_DIR="$PWD/tests/build/probes/arm64/bin" \
   RUNSC_DEVICE=<设备> tests/upstream/runner.sh
 ```
 
-隔离目标通过测试 APK 的公开 AIDL 执行器运行，每子项独立 Kernel、最多 Jobs2，当前旧口径600秒包含创建和收尾；普通目标继续走 Mac CLI。CLI 超时先 SIGTERM 有界收尾，再必要时强杀，结果仍记超时。详见[隔离测试执行边界](../../docs/development/isolated-tests.md)。
+隔离目标通过测试APK的公开AIDL执行器运行，每子项独立Kernel；两个执行入口共用由上游解析的分片清单与独立时限。普通目标继续走Mac CLI。CLI 超时先 SIGTERM 有界收尾，再必要时强杀，结果仍记超时。详见[隔离测试执行边界](../../docs/development/isolated-tests.md)。

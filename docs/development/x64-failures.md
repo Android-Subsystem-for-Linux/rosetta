@@ -108,4 +108,4 @@
 
 TCP_CORK 有冷态失败、暖态通过的诊断，测试依赖 [200 ms cork 窗口](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/test/syscalls/linux/socket_ip_tcp_generic.cc#L424)；尚未直接测量 write→recv 间隔，不能把全部停顿归给翻译。Unix pair 首项本身包含 [5000 次 fork 竞态](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/test/syscalls/linux/socket_unix_peercred.cc#L403)，未完成不表示整个 Unix socket 不可用。
 
-这些诊断不修改 Box64、原测试、systrap/LISAFS 或 600 秒预算；本系统造成的差异仍须修复。
+上述历史诊断保留原600秒计时记录，不能转记为按上游时限执行的结果。后续主动诊断不修改Box64、原测试或systrap/LISAFS，超时与分片遵守[固定上游规则](upstream-tests.md#超时口径)；本系统造成的差异仍须修复。

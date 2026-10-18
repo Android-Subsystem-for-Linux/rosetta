@@ -429,30 +429,92 @@
     "限制": "无guest代码执行，仅诊断模拟器验收预算；不外推手机性能；完整CLI行包含各ADB阶段，不能重复相加"
   },
   "ARM64 完整 baseline": {
-    "结论": "validation.md",
-    "构建": "debug",
+    "结论": "按上游分片时限完整执行，总251/256；正式上游246/251，补充诊断5/5；sigstop在300秒超时，未达previous250/252零回退要求，验收不通过",
+    "构建": "debug APK；所有目标同一冻结安装与原始输入，未放宽上游时限",
     "APK": "de89f1806d3d875a6dda07a295e590e727ce31c581106201bd92c7ecee5537f5",
-    "测试 APK": "c3fb730f4d748b930ab9ac1dc3c873cce7ef6aae529ef01d5d99da834c5a486f",
+    "测试 APK": "48e2e38ef487aedff1df9bbf6876a7a5ae6de7683455546dff91992fec3ccdc7",
     "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
-    "设备": "API36 ARM64 / 8 CPU / 8GiB / 4KiB / ART verify；独立只读测试实例，从空App数据安装",
-    "输入": "release-20261005.0原版arm64 ELF / Jobs2 / 每目标600秒；外部夹具和隔离目标经公开AIDL测试执行器，普通目标经Mac CLI",
-    "结果": "252/256；保留4个原有失败，零超时；旧口径历史通过集合逐项零回退",
-    "覆盖": "14044个子项；13373 OK/279 FAILED/391 SKIPPED/1 EXIT_SUCCESS；历史231/240/250/252通过集合及全部子项终态一致",
-    "参考APK": [
-      "61e8ab174cb9955b9b00ae5f106c0dd0a32dc3cb734799e3f9190a375926cafa",
-      "f3d71c993ae06f9bc4a9c804753d72cb7e265ce91a59d9c506dfa126b434d9a4",
-      "45a8d12f4bc51d5e94396c9bb54698d8d58f146d5856d6e2e5d496709c12652d"
-    ],
-    "输入指纹方式": "按路径排序的紧凑UTF-8 JSON字典 SHA256",
-    "测试 ELF 清单 SHA256": "45d1bab6085cf769536ecf38bc9185cc1806bb667cae39065a6355828873b0ac",
-    "rootfs 输入清单 SHA256": "e33fa119cfb56aad811c1f8f5eab6146f1f11b8e64a18ad4dfb5d7cc35a4d476",
-    "性质": "旧口径完整回归诊断，不满足新的上游目标/分片时限验收口径",
-    "参考通过集合 SHA256": "eb8a0d54952896ab04052cae831d1ca07904afdd1c9900b1e833c7776d61b926",
-    "上一冻结252产物": "7cfad69cbe5d9c933fded1c5f27c47c86473ed03f7a549e0d32f007fc22a7516",
+    "设备": {
+      "device": "emulator-5580",
+      "api": "36",
+      "page_size": 4096,
+      "cpus": 8,
+      "dexopt": "verify"
+    },
+    "输入": {
+      "release": "release-20261005.0",
+      "commit": "97e8e896904cb364319cd9758241d3f0bd27a6f4",
+      "bazel": "8.3.1",
+      "jobs": 2,
+      "formal_targets": 251,
+      "supplemental_targets": 5,
+      "upstream_shards": 457,
+      "budget_seconds": [
+        60,
+        300,
+        900,
+        3600
+      ]
+    },
+    "结果": {
+      "total": 256,
+      "pass": 251,
+      "failed": [
+        "host_pty_test",
+        "iouring_test",
+        "mmap_test",
+        "sigstop_test",
+        "socket_netlink_netfilter_test"
+      ],
+      "formal_pass": 246,
+      "supplemental_pass": 5,
+      "accepted": false
+    },
+    "覆盖": {
+      "targets": 256,
+      "pass": 251,
+      "failed": [
+        "host_pty_test",
+        "iouring_test",
+        "mmap_test",
+        "sigstop_test",
+        "socket_netlink_netfilter_test"
+      ],
+      "expected": 14044,
+      "terminal": 14042,
+      "terminal_counts": {
+        "OK": 13371,
+        "FAILED": 279,
+        "SKIPPED": 391,
+        "EXIT_SUCCESS": 1
+      },
+      "missing_expected": [],
+      "extra_expected": [],
+      "missing_terminal": [
+        [
+          "sigstop_test",
+          "SigstopTest.RestartSyscall"
+        ],
+        [
+          "sigstop_test",
+          "SigstopTest.SIGCONTAbortsSIGSTOP"
+        ]
+      ],
+      "changed_terminal": [],
+      "duplicates": [],
+      "reference_expected": 14044,
+      "reference_terminal": 14044
+    },
     "冻结文件": {
-      "freeze.json": "a6d7c623988800766ab910f1399bfc702e01840c6b96e160aab7c213434d1604",
-      "summary.json": "e05879a47b1715eff465050890c1c4c2dd461c7212022ea51585921ca5db38d9"
-    }
+      "tests/build/upstream/arm64/runs/20261018-upstream-policy/freeze.json": "f65611e60294a904962cf84aad86417b86610fa03bb78679574139bbae0c56d6",
+      "tests/build/upstream/arm64/runs/20261018-upstream-policy/staged-elf.json": "21c077869c1bf3da120a90903687d3d1ababee0dbe78cfbfaae474eb38f24300",
+      "tests/build/upstream/arm64/runs/20261018-upstream-policy/summary.json": "1b0430517e47082a17834b0c9fef4ea5aea98658242a5432ba86c65db9328a7a",
+      "tests/build/upstream/arm64/runs/20261018-upstream-policy/coverage-comparison.json": "513aa5a400db5abf1e15e7492de1744d2a2f8a6bd49264bbfb44fdda89f93075",
+      "tests/build/upstream/arm64/runs/20261018-upstream-policy/acceptance.json": "ba1325be7215e86191de2aef96456aaa626dfb20365a313c462c9deab9514926",
+      "tests/build/upstream/arm64/runs/20261018-upstream-policy/baseline-source.json": "6694fcdad0ab39f6e60ce336e93f5411127bd15473902add4277aa80033defdd",
+      "tests/build/upstream/arm64/runs/20261018-upstream-policy/bazel-policy-verification.json": "6450e4ad35d3d2053987b056cf53723b922b0f30d3e9e8e5059e0037b9f8f6cc"
+    },
+    "边界": "保留全部14044项清单；只有sigstop最后两项无终态，其余终态无变化；旧600秒成绩不得替代当前失败。5个无声明ELF单列，显式900秒是补充诊断预算，不是上游预算。"
   },
   "隔离目标预算诊断": {
     "结论": "isolated-tests.md",
@@ -1513,5 +1575,21 @@
     },
     "全产物清单SHA256": "b66b7300ba16769d10479edfc13babea0583eda8f54be0adad06d53f1488635f",
     "限制": "指令分类是净新增指令记账，不是独占周期；离线执行不提供手机时间。相同4096栈偏移在独立进程中原生耗时变化，不跨不同时段推导精确CPI。"
+  },
+  "sigstop release时限诊断": {
+    "结论": "同源码既有release也未在上游300秒完成完整5项，不能用于替代全套验收",
+    "构建": "非debuggable release APK，ARTspeed，minify配置未改，使用本地测试签名",
+    "APK": "88ee27e39ec9dd9348e895277eace12a58df58ef5cf3e1706ae3e9c10b7424fb",
+    "设备": "自有API36/4KiB/8CPU模拟器",
+    "输入": "原始完整5项；SIGCONTAbortsSIGSTOP原100线程x10fork不变",
+    "结果": {
+      "completed": 4,
+      "expected": 5,
+      "timeout_seconds": 300,
+      "elapsed_seconds": 302.315609875,
+      "SIGCONTAbortsSIGSTOP_ms": 252522
+    },
+    "原始记录": "tests/build/upstream/arm64/runs/20261018-release-sigstop-diagnostic/diagnostic.json",
+    "限制": "仅为定位debug出生因素的定点诊断，release仍超时，不能据此宣称出生是根因，也不能按单项通过覆盖完整失败。"
   }
 }

@@ -274,13 +274,8 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
                     if (!line.startsWith(' ') && line.endsWith('.')) {
                         suite = line.dropLast(1)
                     } else if (line.startsWith("  ") && suite.isNotEmpty()) {
-                        val name = line.trim()
-                        if (!(suite.split('/') + name.split('/')).any {
-                                it.startsWith("DISABLED_")
-                            }
-                        ) {
-                            add("$suite.$name")
-                        }
+                        // Disabled bodies still occupy upstream sharding indices.
+                        add("$suite.${line.trim()}")
                     }
                 }
             }

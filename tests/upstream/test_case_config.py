@@ -10,7 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from case_config import Runner
+from case_config import Runner, parse_cases
+from policy import UpstreamPolicy
 
 
 class RunnerTest(unittest.TestCase):
@@ -47,7 +48,7 @@ class RunnerTest(unittest.TestCase):
 
             with patch('case_config.subprocess.Popen', side_effect=execute), \
                     patch.object(runner, 'adb', side_effect=AssertionError('CLI must not stage a bundle')):
-                result, _ = runner.run_cli('sample_test', 'case-0', [], time.monotonic() + 600)
+                result, _ = runner.run_cli('sample_test', 'case-0', [], time.monotonic() + 300)
             self.assertEqual(result['rc'], 0)
             self.assertEqual(len(calls), 1)
             command, options = calls[0]
@@ -98,8 +99,11 @@ class RunnerTest(unittest.TestCase):
             (runner.output / 'logs').mkdir(parents=True)
             (runner.output / 'results').mkdir()
             runner.remote, runner.root, runner.arch = '/remote', '/rootfs', 'arm64'
-            runner.filter, runner.jobs, runner.timeout = None, 2, 600
+            runner.filter, runner.jobs = None, 2
+            runner.isolated = {'cgroup_test', 'socket_inet_loopback_isolated_test'}
             targets = ['host_pty_test', 'cgroup_test', 'socket_inet_loopback_isolated_test']
+            runner.policies = {target: {'timeout_seconds': 300, 'shard_count': 1} for target in targets}
+            plans = {target: {'target': target, 'policy': runner.policies[target]} for target in targets}
             archive = io.BytesIO()
             with tarfile.open(fileobj=archive, mode='w') as tar:
                 for target in targets:
@@ -116,15 +120,15 @@ class RunnerTest(unittest.TestCase):
             def adb(*args, **_):
                 return archive.getvalue() if args[0] == 'exec-out' else b''
             with patch.object(runner, 'shell', side_effect=shell), patch.object(runner, 'adb', side_effect=adb):
-                reports = runner.fixtures(targets)
+                reports = runner.fixtures(targets, plans)
             self.assertEqual(len(reports), 3)
             instrument = next(call for call in calls if call[:2] == ('am', 'instrument'))
             self.assertIn('com.github.rosetta.app.UpstreamHostFixtureTest#externalFixtures,'
                           'com.github.rosetta.app.UpstreamKernelIsolationTest#isolatedTargets', instrument)
             self.assertIn('cgroup_test,socket_inet_loopback_isolated_test', instrument)
             self.assertIn('2', instrument)
-            cgroup = json.loads((runner.output / 'fixture-cgroup_test.json').read_text())
-            pty = json.loads((runner.output / 'fixture-host_pty_test.json').read_text())
+            cgroup = json.loads((runner.output / 'fixture-cgroup_test.json').read_text())['spec']
+            pty = json.loads((runner.output / 'fixture-host_pty_test.json').read_text())['spec']
             self.assertIn({'destination': '/sys/fs/cgroup', 'type': 'cgroup'}, cgroup['mounts'])
             self.assertNotIn({'destination': '/sys/fs/cgroup', 'type': 'cgroup'}, pty['mounts'])
 
@@ -132,13 +136,15 @@ class RunnerTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             runner = Runner.__new__(Runner)
             runner.output = Path(directory)
-            runner.timeout, runner.jobs = 600, 2
+            runner.jobs = 2
+            runner.policies = {'sample_test': {'timeout_seconds': 300, 'shard_count': 1, 'one_sandbox': True}}
             runner.kind, runner.filter = 'upstream', None
             (runner.output / 'logs').mkdir()
             (runner.output / 'results').mkdir()
             result = {'label': 'case-0', 'rc': 0, **Runner.gtest_result(0, text)}
-            calls = [({'rc': 0}, 'Sample.\n  Case\n'), (result, text)]
-            with patch.object(runner, 'run_cli', side_effect=calls):
+            (runner.output / 'logs' / 'sample_test').mkdir()
+            listings = [({'rc': 0}, 'Sample.\n  Case\n')] * 2
+            with patch.object(runner, 'run_cli', side_effect=[*listings, (result, text)]):
                 return runner.run_target('sample_test')
 
     def test_zero_process_status_cannot_hide_failed_body(self):
@@ -167,6 +173,68 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(report['rc'], 0)
         self.assertEqual(report['failed'], [])
         self.assertEqual(report['completed'], ['Sample.Case'])
+
+    def test_fixed_release_has_explicit_timeout_size_defaults_and_all_shards(self):
+        policy = UpstreamPolicy(Path(__file__).resolve().parents[2] / 'third_party/gvisor')
+        self.assertEqual(len(policy.binaries), 256)
+        self.assertEqual(len(policy.targets), 251)
+        self.assertTrue(set(policy.targets).issubset(policy.binaries))
+        self.assertEqual(policy.targets['mmap_eternal_test']['timeout_seconds'], 3600)
+        self.assertTrue(policy.targets['mmap_eternal_test']['timeout_explicit'])
+        self.assertEqual(policy.targets['close_range_test']['timeout_seconds'], 60)
+        self.assertEqual(policy.targets['sigstop_test']['timeout_seconds'], 300)
+        self.assertEqual(policy.targets['socket_inet_loopback_isolated_test']['timeout_seconds'], 900)
+        self.assertEqual(policy.targets['socket_inet_loopback_isolated_test']['shard_count'], 8)
+        self.assertFalse(policy.targets['proc_isolated_test']['one_sandbox'])
+        self.assertNotIn('socket_bind_to_device_distribution_test', policy.targets)
+
+    def test_disabled_bodies_keep_their_original_shard_indices(self):
+        text = 'Suite.\n  A\n  DISABLED_B\n  C\n  D\n'
+        cases = parse_cases(text, include_disabled=True)
+        plan = UpstreamPolicy.plan('fixture', {'shard_count': 2}, cases)
+        self.assertEqual(plan['shards'][0]['cases'], ['Suite.A', 'Suite.C'])
+        self.assertEqual(plan['shards'][1]['selected'], ['Suite.DISABLED_B', 'Suite.D'])
+        self.assertEqual(plan['shards'][1]['cases'], ['Suite.D'])
+
+    def test_isolated_bodies_share_one_deadline_including_discovery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = Runner.__new__(Runner)
+            runner.output = Path(directory)
+            (runner.output / 'logs' / 'fixture').mkdir(parents=True)
+            runner.kind = 'upstream'
+            plan = UpstreamPolicy.plan('fixture', {'shard_count': 1, 'timeout_seconds': 300,
+                                                  'one_sandbox': False}, ['Suite.A', 'Suite.B'])
+            deadlines = []
+            def invoke(_target, label, arguments, deadline):
+                deadlines.append(deadline)
+                name = arguments[0].removeprefix('--gtest_filter=') if '-case-' in label else ''
+                return {'label': label, 'rc': 0, 'completed': [name] if name else [], 'failed': []}, 'Suite.\n  A\n  B\n'
+            with patch.object(runner, 'run_cli', side_effect=invoke):
+                report = runner.run_shard(plan, plan['shards'][0])
+            self.assertEqual(report['rc'], 0)
+            self.assertEqual(len(deadlines), 3)
+            self.assertEqual(len(set(deadlines)), 1)
+
+    def test_waiting_shard_gets_its_own_budget_after_the_queue(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = Runner.__new__(Runner)
+            runner.output, runner.kind, runner.jobs = Path(directory), 'upstream', 1
+            (runner.output / 'logs' / 'fixture').mkdir(parents=True)
+            (runner.output / 'results').mkdir()
+            plan = UpstreamPolicy.plan('fixture', {'shard_count': 2, 'timeout_seconds': 10,
+                                                  'one_sandbox': True}, ['Suite.A', 'Suite.B'])
+            clock = [100.0]
+            def invoke(_target, label, arguments, deadline):
+                name = arguments[0].removeprefix('--gtest_filter=') if '-case-' in label else ''
+                if name:
+                    clock[0] += 8
+                self.assertLess(clock[0], deadline)
+                return {'label': label, 'rc': 0, 'completed': [name] if name else [], 'failed': []}, 'Suite.\n  A\n  B\n'
+            with patch('case_config.time.monotonic', side_effect=lambda: clock[0]), \
+                    patch.object(runner, 'run_cli', side_effect=invoke):
+                report = runner.run_targets([plan])[0]
+            self.assertEqual(report['rc'], 0)
+            self.assertEqual([shard['deadline_monotonic'] for shard in report['shards']], [110, 118])
 
 
 if __name__ == '__main__':

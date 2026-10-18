@@ -84,6 +84,11 @@ docker run --rm --platform "$docker_platform" \
             --host_jvm_args=-Dsun.jnu.encoding=UTF-8 --host_jvm_args=-Dfile.encoding=UTF-8 query \
             "kind(cc_binary, //test/syscalls/linux/...)" \
             | sed "s|//test/syscalls/linux:||" | sort > /out/targets.txt
+        bazel --output_user_root=/tmp/bazel-root \
+            --host_jvm_args=-Dsun.jnu.encoding=UTF-8 --host_jvm_args=-Dfile.encoding=UTF-8 query \
+            --output=xml --xml:default_values \
+            '"'"'filter("_runsc_systrap(_overlay)?(_directfs)?(_nftables)?$", //test/syscalls:all)'"'"' \
+            > /out/upstream-rules.xml
         mkdir -p /out/aux
         while IFS= read -r name; do
             case "$name" in
@@ -108,6 +113,9 @@ docker run --rm --platform "$docker_platform" \
         fi
         echo "$triplet 测试件: $(find /out/bin -maxdepth 1 -name "*_test" | wc -l)"
     '
+
+python3 "$repo/tests/upstream/policy.py" --verify-bazel "$out/upstream-rules.xml" \
+    --verify-binaries "$out/targets.txt" --output "$out/policy.json"
 
 if [[ "$arch" == x86_64 ]]; then
     runtime_image=rosetta-upstream-baseline:x86_64

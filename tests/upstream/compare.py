@@ -14,6 +14,8 @@ import json
 import sys
 from pathlib import Path
 
+from policy import UpstreamPolicy
+
 MINIMUM_PASS = 229
 
 
@@ -25,12 +27,20 @@ def main() -> int:
     args = parser.parse_args()
 
     summary = json.loads(args.summary.read_text())
+    policy = UpstreamPolicy(Path(__file__).resolve().parents[2] / 'third_party/gvisor')
+    try:
+        policy.verify_run(args.summary.parent, summary)
+    except (ValueError, KeyError, OSError) as error:
+        print('上游执行口径核验失败: ' + str(error))
+        return 1
     references = json.loads(args.reference.read_text())
     ran = {report['target']: report for report in summary['targets']}
     passed = {target for target, report in ran.items() if report['rc'] == 0}
 
-    accepted = len(passed) >= MINIMUM_PASS
-    print(f'通过 {len(passed)}/{len(ran)}(下限 {MINIMUM_PASS})')
+    formal = passed.intersection(policy.targets)
+    accepted = len(formal) >= MINIMUM_PASS
+    print(f'上游声明目标通过 {len(formal)}/{len(set(ran).intersection(policy.targets))}(下限 {MINIMUM_PASS})')
+    print(f'补充诊断通过 {len(passed - set(policy.targets))}/{len(set(ran) - set(policy.targets))}')
     for name, targets in references.items():
         missing = sorted(set(targets) - set(ran))
         regressed = sorted(target for target in targets if target in ran and target not in passed)

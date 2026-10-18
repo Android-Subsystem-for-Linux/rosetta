@@ -51,7 +51,15 @@ class UpstreamHostFixtureTest {
             val targets = arguments.getString("targets")?.split(',') ?: supported
             require(targets.isNotEmpty() && targets.all { it in supported })
             val failures = targets.filter { target ->
-                !runTarget(guest, target, arguments.getString("gtestFilter"))
+                !UpstreamTarget(
+                    context,
+                    guest,
+                    target,
+                    requireNotNull(arguments.getString("jobs")).toInt(),
+                )
+                    .run { spec, cases, output, deadline ->
+                        runCase(guest, target, spec, cases, output, deadline)
+                    }
             }
             assertTrue(
                 "Failed targets: $failures; raw evidence: ${outputRoot.absolutePath}",
@@ -95,83 +103,14 @@ class UpstreamHostFixtureTest {
         }
     }
 
-    private suspend fun runTarget(guest: UpstreamGuest, target: String, filter: String?): Boolean {
-        val started = System.nanoTime()
-        val deadline = started + TimeUnit.SECONDS.toNanos(600)
-        val directory = File(outputRoot, target).also { it.mkdirs() }
-        val expected = mutableListOf<String>()
-        val completed = mutableSetOf<String>()
-        val failed = mutableSetOf<String>()
-        val runs = JSONArray()
-        var failure: String? = null
-        var rc = 0
-        try {
-            val listing = baseSpec(target, filter)
-            listing.getJSONObject("process").getJSONArray("args").put("--gtest_list_tests")
-            val listed = guest.run(listing, File(directory, "list"), deadline)
-            check(listed.rc == 0) { "enumeration rc=${listed.rc}: ${listed.error}" }
-            expected += UpstreamGuest.parseCases(listed.text)
-            check(expected.isNotEmpty()) { "no active GTest cases" }
-            val groups = if (target == "host_pty_test") listOf(expected) else expected.map(::listOf)
-            for ((index, cases) in groups.withIndex()) {
-                if (System.nanoTime() >= deadline) {
-                    rc = 124
-                    break
-                }
-                val run = runCase(guest, target, cases, File(directory, "case-$index"), deadline)
-                completed += run.completed
-                failed += run.failedCases
-                if (run.failed ||
-                    run.completed != cases.toSet()
-                ) {
-                    rc = if (run.rc == 124) 124 else 1
-                }
-                runs.put(
-                    JSONObject().put("cases", JSONArray(cases))
-                        .put("completed", JSONArray(run.completed.toList()))
-                        .put("failed", JSONArray(run.failedCases.toList()))
-                        .put(
-                            "rc",
-                            run.rc,
-                        ).put("guest_error", run.guestError).put("fixture_error", run.fixtureError),
-                )
-            }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            rc = 1
-            failure = error.stackTraceToString()
-        }
-        val missing = expected.toSet() - completed
-        if (missing.isNotEmpty() && rc == 0) rc = 1
-        if (System.nanoTime() > deadline) rc = 124
-        val report = JSONObject().put("target", target).put("rc", rc)
-            .put("elapsed_seconds", (System.nanoTime() - started) / 1e9)
-            .put("expected", JSONArray(expected)).put("completed", JSONArray(completed.toList()))
-            .put("failed", JSONArray(failed.toList()))
-            .put("missing", JSONArray(missing.toList())).put("runs", runs).put("error", failure)
-        File(directory, "result.json").writeText(report.toString(2))
-        return rc == 0
-    }
-
-    private data class CaseResult(
-        val rc: Int,
-        val completed: Set<String>,
-        val failedCases: Set<String>,
-        val guestError: String?,
-        val fixtureError: String?,
-    ) {
-        val failed get() = rc != 0 || failedCases.isNotEmpty() || fixtureError != null
-    }
-
     private suspend fun runCase(
         guest: UpstreamGuest,
         target: String,
+        spec: JSONObject,
         cases: List<String>,
         directory: File,
         deadline: Long,
-    ): CaseResult {
-        val spec = baseSpec(target, cases.joinToString(":"))
+    ): JSONObject {
         var result: UpstreamGuest.Result? = null
         var fixtureError: String? = null
         try {
@@ -185,17 +124,17 @@ class UpstreamHostFixtureTest {
         } catch (error: Exception) {
             fixtureError = error.stackTraceToString()
         }
-        return CaseResult(
-            result?.rc ?: 1,
-            result?.completed?.toSet().orEmpty(),
-            result?.failed?.toSet().orEmpty(),
-            result?.error,
-            fixtureError,
-        )
+        val report = result?.report(directory.name) ?: JSONObject()
+            .put("rc", 1).put("completed", JSONArray()).put("failed", JSONArray())
+        if (fixtureError != null) {
+            report.put("process_rc", report.getInt("rc")).put("rc", 1)
+        }
+        return report.put("fixture_error", fixtureError)
     }
 
     private fun baseSpec(target: String, filter: String? = null): JSONObject {
         val spec = JSONObject(File(context.filesDir, "upstream-inputs/$target.json").readText())
+            .getJSONObject("spec")
         if (!spec.has("annotations")) spec.put("annotations", JSONObject())
         val args = JSONArray().put("/bin/$target")
         filter?.let { args.put("--gtest_filter=$it") }

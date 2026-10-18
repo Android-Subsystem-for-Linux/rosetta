@@ -37,12 +37,12 @@ flowchart TB
 
 | 验证对象 | 入口与约束 |
 |---|---|
-| 上游声明隔离的目标 | `cgroup_test`、`socket_inet_loopback_isolated_test`；按原声明每子项新 Kernel，Jobs2 |
+| 上游声明隔离的目标 | `cgroup_test`、`proc_isolated_test`、`socket_inet_loopback_isolated_test`；按原声明每子项新Kernel，Jobs2 |
 | 外部宿主夹具 | 原 PTY/UDS/FIFO 测试继续在 App 域运行，复用同一份通用 guest 执行逻辑 |
-| 其余上游目标 | 继续由 Mac CLI 执行；socket stress 保留原8分片 |
+| 其余上游目标 | 继续由Mac CLI执行；全部分片数来自固定release配置 |
 | Mac CLI | API26/API36 原产品集成测试；增加连续命令验证，单独报告启动成本 |
 
-验收按[上游超时口径](upstream-tests.md#超时口径)为每次目标/分片执行设置时限；同 shard 内包含每个 Kernel 的创建、运行、输出和删除，不为单个子项重新计时。当前 Android 执行器仍固定整目标600秒，属于旧口径诊断，不能充当新口径验收。
+验收按[上游超时口径](upstream-tests.md#超时口径)为每次目标/分片执行设置时限；同 shard 内包含每个 Kernel 的创建、运行、输出和删除，不为单个子项重新计时。预算由Mac运行器解析上游后随测试输入传入，Android不另设默认时限。每个分片获得许可时开始计时，同分片内顺序创建和运行隔离子项。
 
 隔离目标使用这一验收入口，**不证明 CLI 启动已经变快**。CLI 的实际启动成本继续单独保留；每份结果都绑定实际入口和冻结产物，定点通过不能替代完整验收。
 
@@ -50,11 +50,11 @@ flowchart TB
 
 | 文件范围 | 职责 |
 |---|---|
-| App 的 Android 测试代码 | UpstreamGuest 统一执行和回收；宿主夹具与隔离运行器复用公开 AIDL、退出监听与输出管道 |
+| App 的 Android 测试代码 | UpstreamTarget管理分片许可、截止时间与覆盖；UpstreamGuest统一执行和回收，宿主夹具与隔离运行器复用公开AIDL、退出监听与输出管道 |
 | `tests/upstream/case_config.py` 与测试 | 统一选择测试入口、传递既有 OCI、冻结输入、汇总原始结果；保持固定隔离与分片规则 |
 | 相关文档 | 同步实际执行图、计时边界和验收结果 |
 
-当前运行器使用协程、两个并发许可及旧口径的整目标截止时间；许可覆盖创建、执行和收尾，取消会关闭本次 FD、删除本次容器并等待收尾。沿用既有OCI输入与公开AIDL。运行器仅存在于测试APK，生产的Go/Rust绑定、RPC、FGS、Worker和构建机制保持原设计。
+当前运行器使用协程和两个分片许可；每个分片单独启动上游预算，包含清单复核、创建、执行和收尾，取消会关闭本次 FD、删除本次容器并等待收尾。沿用既有OCI输入与公开AIDL。运行器仅存在于测试APK，生产的Go/Rust绑定、RPC、FGS、Worker和构建机制保持原设计。
 
 CLI超时先发SIGTERM，给现有清理路径一个有界收尾机会，再在确实不退出时SIGKILL；结果仍记超时，收尾时间不能改为测试通过。SIGKILL不能执行CLI的finally，不能保证自动移除adbd中的reverse；回收仅作用于本次拥有的映射，不使用remove-all。
 

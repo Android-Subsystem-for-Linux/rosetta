@@ -11,10 +11,11 @@ import sys
 import tarfile
 import time
 
+from policy import UpstreamPolicy
+
 # Upstream NewSpecWithArgs uses specutils.AllCapabilities for virtual guest root.
 CAPABILITIES = ['CAP_AUDIT_CONTROL', 'CAP_AUDIT_READ', 'CAP_AUDIT_WRITE', 'CAP_BLOCK_SUSPEND', 'CAP_BPF', 'CAP_CHECKPOINT_RESTORE', 'CAP_CHOWN', 'CAP_DAC_OVERRIDE', 'CAP_DAC_READ_SEARCH', 'CAP_FOWNER', 'CAP_FSETID', 'CAP_IPC_LOCK', 'CAP_IPC_OWNER', 'CAP_KILL', 'CAP_LEASE', 'CAP_LINUX_IMMUTABLE', 'CAP_MAC_ADMIN', 'CAP_MAC_OVERRIDE', 'CAP_MKNOD', 'CAP_NET_ADMIN', 'CAP_NET_BIND_SERVICE', 'CAP_NET_BROADCAST', 'CAP_NET_RAW', 'CAP_PERFMON', 'CAP_SETFCAP', 'CAP_SETGID', 'CAP_SETPCAP', 'CAP_SETUID', 'CAP_SYSLOG', 'CAP_SYS_ADMIN', 'CAP_SYS_BOOT', 'CAP_SYS_CHROOT', 'CAP_SYS_MODULE', 'CAP_SYS_NICE', 'CAP_SYS_PACCT', 'CAP_SYS_PTRACE', 'CAP_SYS_RAWIO', 'CAP_SYS_RESOURCE', 'CAP_SYS_TIME', 'CAP_SYS_TTY_CONFIG', 'CAP_WAKE_ALARM']
 EXTERNAL = {'host_pty_test', 'connect_external_test', 'bind_external_test', 'pipe_external_test'}
-ISOLATED = {'cgroup_test', 'socket_inet_loopback_isolated_test'}
 EXTRA_NICS = {'socket_bind_to_device_test', 'socket_bind_to_device_sequence_test', 'socket_bind_to_device_distribution_test'}
 COMPLETED = re.compile(r'\[\s*(OK|FAILED|SKIPPED)\s*\] ([^ ,]+)(?:, where[^\n]*)? \(\d+ ms\)', re.MULTILINE)
 STARTED = re.compile(r'\[ RUN\s*\] ([^\s]+)')
@@ -39,7 +40,7 @@ def configure_case(target, path):
     path.write_text(json.dumps(configure_spec(target, json.loads(path.read_text())), indent=2) + '\n')
 
 
-def parse_cases(text):
+def parse_cases(text, include_disabled=False):
     cases, suite = [], ''
     for raw in text.splitlines():
         line = raw.split('#', 1)[0].rstrip()
@@ -49,7 +50,7 @@ def parse_cases(text):
             suite = line[:-1]
         elif line.startswith('  ') and suite:
             name = line.strip()
-            if not any(part.startswith('DISABLED_') for part in (suite + '/' + name).split('/')):
+            if include_disabled or UpstreamPolicy.enabled(suite + '.' + name):
                 cases.append(suite + '.' + name)
     return cases
 
@@ -94,14 +95,38 @@ class Runner:
         self.root = '/data/user/0/com.github.rosetta.app/' + self.private
         self.remote = f'/data/local/tmp/rosetta-upstream/{self.arch}'
         self.runid = str(time.time_ns())
-        self.timeout = int(os.environ.get('TEST_TIMEOUT', '600'))
         self.jobs = int(os.environ.get('JOBS', '2'))
-        if self.jobs not in (1, 2) or self.timeout != 600:
-            raise ValueError('acceptance requires TEST_TIMEOUT=600 and JOBS=1 or 2')
+        if self.jobs not in (1, 2):
+            raise ValueError('JOBS must be 1 or 2')
+        if 'TEST_TIMEOUT' in os.environ:
+            raise ValueError('TEST_TIMEOUT cannot override the fixed upstream execution policy')
         self.filter = os.environ.get('GTEST_FILTER')
         self.kind = os.environ.get('TEST_KIND', 'upstream')
         if self.kind not in ('upstream', 'probe') or (self.kind == 'probe' and self.binaries == self.build / 'bin'):
             raise ValueError('standalone probes require TEST_KIND=probe and a separate TEST_BIN_DIR')
+        self.upstream = UpstreamPolicy(repo / 'third_party/gvisor')
+        self.policies = {}
+        for target in targets:
+            if self.kind == 'probe':
+                seconds = int(os.environ.get('PROBE_TIMEOUT', '300'))
+                policy = {'timeout_seconds': seconds, 'shard_count': 1, 'one_sandbox': True,
+                          'budget_source': 'standalone-probe'}
+            elif target in self.upstream.targets:
+                policy = self.upstream.targets[target]
+            else:
+                # A cc_binary without syscall_test has no upstream timeout to reproduce.
+                # It retains full coverage in a separately identified diagnostic scope.
+                seconds = int(os.environ.get('SUPPLEMENTAL_TIMEOUT', '0'))
+                if seconds <= 0:
+                    raise ValueError(target + ': no upstream syscall_test declaration; '
+                                     'SUPPLEMENTAL_TIMEOUT is required for supplemental diagnostics')
+                policy = {'timeout_seconds': seconds, 'shard_count': 1, 'one_sandbox': True,
+                          'budget_source': 'supplemental-explicit', 'label': None,
+                          'declaration': None, 'size': None, 'timeout': None}
+            if policy['timeout_seconds'] <= 0:
+                raise ValueError('execution budget must be positive')
+            self.policies[target] = policy
+        self.isolated = {name for name, policy in self.policies.items() if not policy['one_sandbox']}
         for directory in ('logs', 'results', 'bundles'):
             (self.output / directory).mkdir(parents=True, exist_ok=True)
 
@@ -161,7 +186,8 @@ class Runner:
         page = re.search(r'^KernelPageSize:\s+(\d+) kB$', smaps, re.MULTILINE)
         if page is None or int(page.group(1)) != 4:
             raise ValueError('acceptance requires an actual 4 KiB page device')
-        record = {'device': self.device, 'arch': self.arch, 'timeout_seconds': self.timeout,
+        record = {'device': self.device, 'arch': self.arch,
+                  'execution_policy': self.upstream.freeze(), 'target_policy': self.policies,
                   'jobs': self.jobs, 'gtest_filter': self.filter, 'targets': self.targets, 'kind': self.kind,
                   'apk': self.installed_hash('com.github.rosetta.app'),
                   'dexopt': self.dexopt_status('com.github.rosetta.app'),
@@ -175,7 +201,7 @@ class Runner:
                   'cpus': cpus, 'cpu_online': online, 'page_size': 4096,
                   'source': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=self.repo).decode().strip(),
                   'source_diff': hashlib.sha256(subprocess.check_output(['git', 'diff', '--submodule=diff'], cwd=self.repo)).hexdigest()}
-        if (EXTERNAL | ISOLATED).intersection(self.targets):
+        if (EXTERNAL | self.isolated).intersection(self.targets):
             record['test_apk'] = self.installed_hash('com.github.rosetta.app.test')
         (self.output / 'freeze.json').write_text(json.dumps(record, indent=2) + '\n')
         return record
@@ -231,14 +257,14 @@ class Runner:
         try:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise subprocess.TimeoutExpired('target deadline', 0)
+                raise subprocess.TimeoutExpired('shard deadline', 0)
             command = [str(self.repo / 'tests/build/runsc'), '-platform', 'rosetta',
                        '-network', 'none', 'run', '--bundle', str(bundle), identifier]
             with log.open('wb') as stream, (directory / 'stderr.log').open('wb') as errors:
                 rc = self.execute_cli(command, stream, errors,
                                       max(0.001, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
-            rc, error = 124, 'whole-target deadline exceeded'
+            rc, error = 124, 'upstream shard deadline exceeded'
         except (OSError, subprocess.CalledProcessError) as failure:
             error = str(failure)
         finally:
@@ -252,7 +278,7 @@ class Runner:
                         except subprocess.TimeoutExpired as failure:
                             stream.write(str(failure).encode())
         text = log.read_text(errors='replace') if log.exists() else ''
-        result = {'label': label, 'rc': rc, 'error': error, 'command': command,
+        result = {'label': label, 'rc': rc, 'error': error, 'command': command, 'container_id': identifier,
                   'config': str(config.relative_to(self.output)), 'config_sha256': digest(config),
                   **self.gtest_result(rc, text)}
         (directory / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
@@ -267,86 +293,121 @@ class Runner:
         print(f'{line} ({report.get("elapsed_seconds", 0):.2f}s)', flush=True)
         return report
 
-    def run_target(self, target):
-        started = time.monotonic()
-        deadline = started + self.timeout
+    def prepare_target(self, target):
+        policy = self.policies[target]
         if self.kind == 'probe':
-            result, _ = self.run_cli(target, 'probe', [], deadline)
-            return self.record(target, {'target': target, 'kind': 'standalone-probe', 'rc': result['rc'],
-                                        'elapsed_seconds': time.monotonic() - started, 'runs': [result]})
-        expected, completed, failed, runs, errors = [], [], [], [], []
+            return {'target': target, 'policy': policy, 'shards': [{'index': 0, 'cases': []}]}
+        # Discovery freezes membership before scheduling. Each actual shard repeats
+        # discovery under its own upstream budget, like the upstream Go runner.
+        listing, text = self.run_cli(target, 'discovery', ['--gtest_list_tests'],
+                                     time.monotonic() + policy['timeout_seconds'])
+        if listing['rc'] != 0:
+            raise RuntimeError('enumeration failed: ' + json.dumps(listing))
+        cases = parse_cases(text, include_disabled=True)
+        empty = not cases and 'This test program does NOT link in any test case.' in text
+        plan = UpstreamPolicy.plan(target, policy, cases, self.filter)
+        if not any(shard['cases'] for shard in plan['shards']) and not empty:
+            raise RuntimeError('no matching GTest cases; cannot report PASS: ' + target)
+        plan['empty_compiled_target'] = empty
+        path = self.output / 'logs' / target / 'plan.json'
+        path.write_text(json.dumps(plan, indent=2) + '\n')
+        return plan
+
+    def run_shard(self, plan, shard):
+        started = time.monotonic()
+        seconds = plan['policy']['timeout_seconds']
+        deadline = started + seconds
+        target, index = plan['target'], shard['index']
+        prefix = f'shard-{index}'
+        runs, errors, completed, failed = [], [], [], []
         rc = 0
         try:
-            arguments = ['--gtest_list_tests']
-            if self.filter:
-                arguments.append('--gtest_filter=' + self.filter)
-            listing, text = self.run_cli(target, 'list', arguments, deadline)
-            if listing['rc'] != 0:
-                raise RuntimeError('enumeration failed: ' + json.dumps(listing))
-            expected = parse_cases(text)
-            if not expected:
-                if self.filter or 'This test program does NOT link in any test case.' not in text:
-                    raise RuntimeError('no matching GTest cases; cannot report PASS')
-                result, text = self.run_cli(target, 'case-0', [], deadline)
-                if '[==========] Running 0 tests from 0 test suites.' not in text:
-                    result['rc'] = result['rc'] or 1
-                return self.record(target, {'target': target, 'rc': result['rc'],
-                    'elapsed_seconds': time.monotonic() - started, 'expected': [], 'completed': [],
-                    'missing': [], 'unexpected': [], 'duplicates': [], 'runs': [result],
-                    'empty_compiled_target': True,
-                    'coverage_note': 'Original ELF explicitly links no GTest cases; original entry executed, not evidence of architecture capability.'})
-            if target == 'socket_stress_test':
-                # Fixed upstream TestIndicesForShard: index = block*8 + shard.
-                groups = [expected[index::8] for index in range(8)]
+            if self.kind != 'probe':
+                listing, text = self.run_cli(target, prefix + '-list', ['--gtest_list_tests'], deadline)
+                if listing['rc'] != 0 or parse_cases(text, include_disabled=True) != plan['discovered']:
+                    raise RuntimeError('shard discovery failed or changed: ' + json.dumps(listing))
+            if self.kind == 'probe' or plan.get('empty_compiled_target'):
+                groups = [[]]
+            elif plan['policy']['one_sandbox']:
+                groups = [shard['cases']] if shard['cases'] else []
             else:
-                groups = [expected]
-            def group(index, cases):
+                groups = [[name] for name in shard['cases']]
+            # The upstream Go runner does not call t.Parallel for isolated bodies.
+            # Every body in this shard shares the same deadline, including setup.
+            for position, cases in enumerate(groups):
+                label = prefix + f'-case-{position}'
+                arguments = ['--gtest_filter=' + ':'.join(cases)] if cases else []
+                result, text = self.run_cli(target, label, arguments, deadline)
+                result['cases'] = cases
+                if plan.get('empty_compiled_target') and '[==========] Running 0 tests from 0 test suites.' not in text:
+                    result['rc'] = result['rc'] or 1
+                runs.append(result)
+                completed.extend(result['completed'])
+                failed.extend(result['failed'])
+                if result['rc'] or result['failed']:
+                    rc = 124 if result['rc'] == 124 or rc == 124 else 1
                 if time.monotonic() >= deadline:
-                    return {'label': f'case-{index}', 'rc': 124, 'completed': [], 'failed': [], 'error': 'not started before deadline'}
-                if target == 'socket_stress_test':
-                    arguments = ['--gtest_filter=' + ':'.join(cases)]
-                else:
-                    arguments = ['--gtest_filter=' + self.filter] if self.filter else []
-                result, _ = self.run_cli(target, f'case-{index}', arguments, deadline)
-                return result
-            with concurrent.futures.ThreadPoolExecutor(max_workers=self.jobs if len(groups) > 1 else 1) as pool:
-                futures = [pool.submit(group, index, cases) for index, cases in enumerate(groups) if cases]
-                for future in futures:
-                    result = future.result()
-                    runs.append(result)
-                    completed.extend(result['completed'])
-                    failed.extend(result['failed'])
-                    if result['rc'] or result['failed']:
-                        rc = 124 if result['rc'] in (124, 137) else 1
-            if time.monotonic() > deadline:
-                rc = 124
+                    rc = 124
+                    break
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as failure:
             errors.append(str(failure))
             rc = 124 if time.monotonic() >= deadline else 1
-        missing = sorted(set(expected) - set(completed))
-        unexpected = sorted(set(completed) - set(expected))
+        missing = sorted(set(shard['cases']) - set(completed))
+        unexpected = sorted(set(completed) - set(shard['cases']))
         duplicates = sorted(name for name in set(completed) if completed.count(name) > 1)
         if missing or unexpected or duplicates:
             rc = rc or 1
-        report = {'target': target, 'rc': rc, 'elapsed_seconds': time.monotonic() - started,
-                  'expected': expected, 'completed': completed, 'failed': failed, 'missing': missing,
-                  'unexpected': unexpected, 'duplicates': duplicates, 'runs': runs, 'errors': errors}
+        report = {'index': index, 'rc': rc, 'timeout_seconds': seconds,
+                  'started_monotonic': started, 'deadline_monotonic': deadline,
+                  'elapsed_seconds': time.monotonic() - started,
+                  'expected': shard['cases'], 'completed': completed, 'failed': failed,
+                  'missing': missing, 'unexpected': unexpected, 'duplicates': duplicates,
+                  'runs': runs, 'errors': errors}
+        (self.output / 'logs' / target / (prefix + '.json')).write_text(json.dumps(report, indent=2) + '\n')
+        return report
+
+    def run_targets(self, plans):
+        work = [(plan, shard) for plan in plans for shard in plan['shards']]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=self.jobs) as pool:
+            results = list(pool.map(lambda item: self.run_shard(*item), work))
+        reports, offset = [], 0
+        for plan in plans:
+            shards = results[offset:offset + len(plan['shards'])]
+            offset += len(shards)
+            reports.append(self.finish_target(plan, shards))
+        return reports
+
+    def run_target(self, target):
+        return self.run_targets([self.prepare_target(target)])[0]
+
+    def finish_target(self, plan, shards):
+        target = plan['target']
+        expected = [name for shard in plan['shards'] for name in shard['cases']]
+        completed = [name for shard in shards for name in shard['completed']]
+        failed = [name for shard in shards for name in shard['failed']]
+        runs = [run for shard in shards for run in shard['runs']]
+        rc = 124 if any(shard['rc'] == 124 for shard in shards) else int(any(shard['rc'] for shard in shards))
+        report = {'target': target, 'rc': rc, 'policy': plan['policy'], 'shards': shards,
+                  'elapsed_seconds': max(shard['started_monotonic'] + shard['elapsed_seconds'] for shard in shards)
+                                     - min(shard['started_monotonic'] for shard in shards),
+                  'expected': expected, 'completed': completed, 'failed': failed,
+                  'missing': sorted(set(expected) - set(completed)),
+                  'unexpected': sorted(set(completed) - set(expected)),
+                  'duplicates': sorted(name for name in set(completed) if completed.count(name) > 1),
+                  'runs': runs, 'empty_compiled_target': plan.get('empty_compiled_target', False)}
+        if report['missing'] or report['unexpected'] or report['duplicates']:
+            report['rc'] = report['rc'] or 1
         with (self.output / 'logs' / (target + '.log')).open('w') as aggregate:
-            for result in runs:
-                path = self.output / 'logs' / target / result['label'] / 'output.log'
-                if path.exists():
-                    aggregate.write(path.read_text(errors='replace'))
-                errors = path.with_name('stderr.log')
-                if errors.exists():
-                    aggregate.write(errors.read_text(errors='replace'))
+            for log in sorted((self.output / 'logs' / target).rglob('*.log')):
+                aggregate.write(log.read_text(errors='replace'))
         return self.record(target, report)
 
-    def fixtures(self, targets):
+    def fixtures(self, targets, plans):
         # One instrumentation for the entire phase; AMS must not kill concurrent CLI guests.
         self.shell('run-as', 'com.github.rosetta.app', 'mkdir', '-p', 'files/upstream-inputs')
         for target in targets:
             config = self.output / ('fixture-' + target + '.json')
-            config.write_text(json.dumps(self.base_spec(target), indent=2) + '\n')
+            config.write_text(json.dumps({'spec': self.base_spec(target), 'execution': plans[target]}, indent=2) + '\n')
             remote = self.remote + '/' + config.name
             self.adb('push', str(config), remote)
             self.shell('run-as', 'com.github.rosetta.app', 'cp', remote, 'files/upstream-inputs/' + target + '.json')
@@ -354,7 +415,7 @@ class Runner:
         self.shell('run-as', 'com.github.rosetta.app', 'rm', '-rf', 'files/upstream-fixtures')
         classes = []
         external = [target for target in targets if target in EXTERNAL]
-        isolated = [target for target in targets if target in ISOLATED]
+        isolated = [target for target in targets if target in self.isolated and target not in EXTERNAL]
         if external:
             classes.append('com.github.rosetta.app.UpstreamHostFixtureTest#externalFixtures')
         if isolated:
@@ -369,7 +430,9 @@ class Runner:
         arguments += ['com.github.rosetta.app.test/androidx.test.runner.AndroidJUnitRunner']
         failure = None
         try:
-            log = self.shell(*arguments, timeout=self.timeout * len(targets) + 120, check=False)
+            budget = sum(self.policies[target]['timeout_seconds'] * self.policies[target]['shard_count']
+                         for target in targets)
+            log = self.shell(*arguments, timeout=budget + 120, check=False)
             (self.output / 'fixtures-instrumentation.log').write_bytes(log)
         except subprocess.TimeoutExpired as error:
             failure = str(error)
@@ -391,7 +454,7 @@ class Runner:
                 report = json.loads(path.read_text())
                 if not report['expected'] or set(report['expected']) != set(report['completed']):
                     report['rc'] = report['rc'] or 1
-                if target in ISOLATED:
+                if target in self.isolated:
                     identities = [run.get('container_id') for run in report.get('runs', [])]
                     independent = len(identities) == len(report['expected']) and None not in identities and len(set(identities)) == len(identities)
                     bounded = report.get('jobs') == self.jobs and 0 < report.get('peak_active_kernels', 0) <= self.jobs
@@ -401,7 +464,7 @@ class Runner:
             else:
                 report = {'target': target, 'rc': 1, 'error': failure or 'missing instrumentation target result', 'expected': [], 'completed': []}
             with (self.output / 'logs' / (target + '.log')).open('w') as aggregate:
-                for log in sorted((self.output / 'logs' / target).glob('case-*/*.log')):
+                for log in sorted((self.output / 'logs' / target).rglob('*.log')):
                     aggregate.write(log.read_text(errors='replace'))
             reports.append(self.record(target, report))
         return reports
@@ -409,37 +472,32 @@ class Runner:
     def run(self):
         frozen = self.freeze()
         self.stage()
-        external = [target for target in self.targets if target in (EXTERNAL | ISOLATED)] if self.kind == 'upstream' else []
-        reports = self.fixtures(external) if external else []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=self.jobs) as pool:
+            prepared = list(pool.map(self.prepare_target, self.targets))
+        plans = {plan['target']: plan for plan in prepared}
+        external = [target for target in self.targets if target in (EXTERNAL | self.isolated)] if self.kind == 'upstream' else []
+        reports = self.fixtures(external, plans) if external else []
         if external:
             # Instrumentation stops the target package on exit. Some ROMs then
             # reject the CLI's background FGS doorbell until the app is opened.
             self.shell('am', 'start', '-W', '-n',
                        'com.github.rosetta.app/com.github.rosetta.app.MainActivity')
-        ordinary = []
-        def flush():
-            with concurrent.futures.ThreadPoolExecutor(max_workers=self.jobs) as pool:
-                reports.extend(pool.map(self.run_target, ordinary))
-            ordinary.clear()
-        for target in self.targets:
-            if target in external:
-                continue
-            if target == 'socket_stress_test':
-                flush()
-                reports.append(self.run_target(target))
-            else:
-                ordinary.append(target)
-        flush()
+        reports.extend(self.run_targets([plans[target] for target in self.targets if target not in external]))
         if self.installed_hash('com.github.rosetta.app') != frozen['apk']:
             raise RuntimeError('installed APK changed during validation')
-        if (EXTERNAL | ISOLATED).intersection(self.targets) and self.installed_hash('com.github.rosetta.app.test') != frozen['test_apk']:
+        if (EXTERNAL | self.isolated).intersection(self.targets) and self.installed_hash('com.github.rosetta.app.test') != frozen['test_apk']:
             raise RuntimeError('installed test APK changed during validation')
         for target in self.targets:
             if digest(self.binaries / target) != frozen['elf'][target]:
                 raise RuntimeError('original ELF changed during validation: ' + target)
+        scopes = {}
+        for source in sorted({policy['budget_source'] for policy in self.policies.values()}):
+            subset = [report for report in reports if self.policies[report['target']]['budget_source'] == source]
+            scopes[source] = {'total': len(subset), 'pass': sum(report['rc'] == 0 for report in subset),
+                              'targets': [report['target'] for report in subset]}
         summary = {'total': len(reports), 'pass': sum(report['rc'] == 0 for report in reports),
                    'failed': sorted(report['target'] for report in reports if report['rc']),
-                   'apk': frozen['apk'], 'runsc': frozen['runsc'], 'targets': reports}
+                   'apk': frozen['apk'], 'runsc': frozen['runsc'], 'targets': reports, 'scopes': scopes}
         (self.output / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
         print(f'{self.arch} 4 KiB: pass={summary["pass"]} fail={len(summary["failed"])} total={summary["total"]}')
         return bool(summary['failed'])
