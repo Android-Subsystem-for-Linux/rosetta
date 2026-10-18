@@ -8,6 +8,9 @@ use crate::{
 pub mod block;
 mod constants;
 
+/// 单块与发布期直连共用的客体指令无轮询预算。
+pub(crate) const MAX_UNPOLLED_INSTRUCTIONS: u32 = 1024;
+
 impl EntryContract {
     pub fn canonical(pin: Option<Base>) -> Self {
         let mut homes = [None; 31];

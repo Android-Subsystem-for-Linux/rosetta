@@ -17,6 +17,110 @@ fn zero_register_arithmetic_is_not_an_address_candidate() {
 }
 
 #[test]
+fn long_exclusive_sequences_poll_without_stores_inside_the_monitor() {
+    let pending = 0xb9400000 | ((tlb::PENDING / 4) << 10) | (28 << 5) | 17;
+    for count in [1023, 1024, 1025, 1536, 2049] {
+        let mut words = vec![0x91000463; count];
+        words[0] = 0xc85f7c20;
+        words[count - 1] = 0xc8027c20;
+        words.push(0xd4000001);
+        for checked in [false, true] {
+            let compile = if checked { compile_checked } else { compile };
+            let emission = compile(
+                GuestPc(0x10000),
+                &words,
+                EntryContract::canonical(None),
+                geometry(),
+            )
+            .unwrap();
+            assert_eq!(
+                emission
+                    .code
+                    .iter()
+                    .filter(|word| **word == pending)
+                    .count(),
+                1 + (count - 1) / MAX_UNPOLLED_INSTRUCTIONS as usize
+            );
+            let actions: Vec<_> = emission
+                .code
+                .iter()
+                .enumerate()
+                .map(|(index, word)| isa::decode(*word, index as u64 * 4).action)
+                .collect();
+            let load = actions
+                .iter()
+                .position(|action| matches!(action, Action::Memory(m) if m.atomic == Atomic::LoadExclusive))
+                .unwrap();
+            let store = actions
+                .iter()
+                .position(|action| matches!(action, Action::Memory(m) if m.atomic == Atomic::StoreExclusive))
+                .unwrap();
+            assert!(
+                actions[load + 1..store]
+                    .iter()
+                    .all(|action| !matches!(action, Action::Memory(m) if m.write))
+            );
+        }
+    }
+}
+
+#[test]
+fn forward_exclusive_branch_cannot_skip_the_poll_budget() {
+    let mut words = vec![0x91000463; 1536];
+    words[0] = 0xc85f7c20;
+    words[1000] = 0xb4000004 | (30 << 5); // cbz x4,word1030
+    words[1535] = 0xc8027c20;
+    let emission = compile(
+        GuestPc(0x10000),
+        &words,
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    let pending = 0xb9400000 | ((tlb::PENDING / 4) << 10) | (28 << 5) | 17;
+    assert_eq!(
+        emission
+            .code
+            .iter()
+            .filter(|word| **word == pending)
+            .count(),
+        3
+    );
+    assert!(emission.relocations.iter().any(|relocation| matches!(
+        relocation.kind,
+        RelocationKind::Const(Constant::GuestRelative(offset)) if offset == 1030 * 4
+    )));
+}
+
+#[test]
+fn checked_exclusive_back_target_also_polls_its_sequential_predecessor() {
+    let mut words = vec![0x91000463; 1536];
+    words[0] = 0xc85f7c20;
+    words[1200] = 0xb4000004 | ((-200_i32 as u32 & 0x7ffff) << 5);
+    words[1535] = 0xc8027c20;
+    let emission = compile_checked(
+        GuestPc(0x10000),
+        &words,
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    let pending = 0xb9400000 | ((tlb::PENDING / 4) << 10) | (28 << 5) | 17;
+    assert_eq!(
+        emission
+            .code
+            .iter()
+            .filter(|word| **word == pending)
+            .count(),
+        2
+    );
+    assert!(emission.relocations.iter().any(|relocation| matches!(
+        relocation.kind,
+        RelocationKind::Const(Constant::GuestRelative(offset)) if offset == 1000 * 4
+    )));
+}
+
+#[test]
 fn address_only_writeback_loop_keeps_a_mapped_base_and_rejects_numeric_uses() {
     for base in [3_u32, 16, 17, 28] {
         let load = 0xf8408402 | (base << 5);

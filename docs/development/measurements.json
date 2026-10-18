@@ -2320,5 +2320,54 @@
       "tests/build/reports/a64shim-overnight-20261019/dit/quality.log": "e815bf449c425b0a11238b2b092901eb8347fdf3602121def154ec055c39324e"
     },
     "质量检查": "qualityCheck --warning-mode fail PASS,47s"
+  },
+  "长独占区间轮询": {
+    "结论": "../dbt/translation.md",
+    "性质": "纯发射器与同源probe真实Engine正确性；非APK集成、真机性能或完整Jobs2验收",
+    "机制": "同一1024条guest指令预算；长独占直线周期和全部内部静态目标只读轮询，源码检查回边的顺序前驱也轮询；冷出口复用完整别名恢复，普通路径无辅助store",
+    "验证": "宿主95项，覆盖1023/1024/1025/1536/2049、前向跳过周期点与源码核对回边。API36最终完整237差分通过；1536条独占区间真实成功写入16次，实际发射逐条检查LDXR到STXR间无额外store、两次pending读取，真实中断在guest PC+4096恢复完整现场。缺失硬件扩展单独列为不可用。",
+    "源码": {
+      "a64shim/src/translate/mod.rs": "bff4a922dbf6b2e7a09b97a6fdbd804ca1dc30e88a73b8929271baaa6e76414e",
+      "a64shim/src/arena/lifecycle.rs": "cd71f015d2fb208cb76ac0388e8ce02da85e683d067ea2624e08cc18d264663b",
+      "a64shim/src/translate/block/mod.rs": "4edbcb4bd8877ac18e14795c641abb7908553106c5d1de9107e5851fc85749ca",
+      "a64shim/src/translate/block/tests.rs": "027b24a20c0350ad7019c3ef366fbac1b58dabeb9b4428cec5ec9e2cc5a5d756",
+      "a64shim/probes/src/production.rs": "4380ce96dac11fefddc2a668c30da515b532920b7bd68104275acfb814d2a57a"
+    },
+    "冻结文件": {
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-final/controller-state.json": "749d63982eb56bccf285e07623d07d2f3058a64d36fbac0bde737bb30717d684",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-final/device/identity.json": "7a4fd067448642cfc3f31b2b7bcd7353206602a03bbba98afffe927713757390",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-final/device/logs/probe/full/adb.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-final/device/logs/probe/full/adb.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-final/device/logs/probe/full/collection.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-final/device/logs/probe/full/launcher.json": "f32c1d8343056cc4d39647cda3be3b011da1c379be7d933e6b79cf9844bdc6c1",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-final/device/logs/probe/full/raw-log-files.tar": "68940318cee5d382a1b25049d23327198a957760ff2c24c251c397e08d446a00",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-final/device/logs/probe/full/result.json": "4e015d6e9a7bf001245665ad1ea7c51df205536e40191daa784078a43fa97071",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-final/device/logs/probe/full/stderr.log": "177e44771b452846cf77e527e3e8b376489a2c4716d66f74c38bd69130dd1756",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-final/device/logs/probe/full/stdout.log": "cda840e8e3b53084d2d281ce32930398d778279db367978268936bc969b1b312",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-final/device/own-cleanup.jsonl": "3fb5d068988a9f8f49d4b2f4ba39bc6073809869c408a0ca238ff11dd3e94000",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-final/identity.json": "7ba79fee22e91ad67eb29c9d6720f8e95a6fdce23f67231f53d3ff7c4415e7a8",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-final/observations.json": "cbdc23e9c09619311a8006d384570ac83d84e9720d6426d3f30c65027aa3a62d",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-final/own-root-cleanup.json": "9a28a0483ca1d917f3e27a9aff0dfc14af6a8d3be236227e9a7dd75483fb3c72",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-final/probe": "e19813451b9b27d2af41711e0496a95dd4436ef7bef7965fa20ad51213d0242c",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-run-1/controller-state.json": "1c9dd18939fbcde573bc1a441b4a42f8fe50342ddd1483259b4bd41f924a932b",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-run-1/device/identity.json": "e2201254110f6b41725d1e82f12fd9c9982ba613a8592413dcc2ca60796cd069",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-run-1/device/logs/probe/full/adb.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-run-1/device/logs/probe/full/adb.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-run-1/device/logs/probe/full/collection.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-run-1/device/logs/probe/full/launcher.json": "a1ada50b9dbed4c5c61c76f37c30d5b8099ad61bde1b84b48934b3922a97e00f",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-run-1/device/logs/probe/full/raw-log-files.tar": "498e36d19389488ac804f2e13e84be00cc1bcfcfbd9367e8e6f0c0722f33930b",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-run-1/device/logs/probe/full/result.json": "1a4f1d9be87f36696dc3a05f8b2d932c09e3a51d1f03edc515b6e72afd22a372",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-run-1/device/logs/probe/full/stderr.log": "32a0882f67b7022fd0e8a564936ca6c073300cec02c2ccdd67d170862012bb42",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-run-1/device/logs/probe/full/stdout.log": "1ee0983c80788d7b1623418b80c4360ade5abf1f590639fb4727486b7929cf14",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-run-1/device/own-cleanup.jsonl": "89c52b68526d1e26d58b3121ba5284a5ba64d023f207de3db94d8537e720b5da",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-run-1/identity.json": "752edea11ff26001b0b3b8c60cd6b9ce3c5887e01b41d514c8f8f1e353be0753",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-run-1/observations.json": "e6ecf89d0cd1389fd35f6576eabfd30c9779e4dbb85c31a3f5ef1b8911930bd3",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-run-1/own-root-cleanup.json": "9a28a0483ca1d917f3e27a9aff0dfc14af6a8d3be236227e9a7dd75483fb3c72",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/api36-run-1/probe": "859c1f8ffe902faa033b5e476ea007c0b41a36a14884cfc45bce4ac3a77649be",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive/quality.log": "7384a2ac49ec0dad0744e31d65294de75e485f9db408991382972c5a98d8e5a4",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive-android-build-final.log": "0de30811173654381d6ccd0fc43d7b32b933eca41fb52a3c172f46be656dc0b1",
+      "tests/build/reports/a64shim-overnight-20261019/exclusive-host-test.log": "8eed9234c852bc01e893b0a75b32135b9407df1262e73ac148b87536f0b65052"
+    },
+    "质量检查": "qualityCheck --warning-mode fail PASS,51s"
   }
 }

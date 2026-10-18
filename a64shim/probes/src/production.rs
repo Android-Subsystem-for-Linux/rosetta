@@ -1073,6 +1073,147 @@ impl Harness {
         Ok(())
     }
 
+    fn check_long_exclusive(&self, original: &GuestImage) -> Result<(), String> {
+        const SPAN: usize = 1536;
+        const ADDS: u64 = (SPAN - 4) as u64;
+        let mut words = vec![0x91000463_u32; SPAN + 4];
+        words[0] = 0xc85f7c20; // ldxr x0,[x1]
+        words[1] = 0x910004a5; // add x5,x5,#1: attempts
+        words[SPAN - 2] = 0x91000400;
+        words[SPAN - 1] = 0xc8027c20;
+        words[SPAN] = 0x35000002 | ((-(SPAN as i32) as u32 & 0x7ffff) << 5);
+        words[SPAN + 1] = 0xf1000484;
+        words[SPAN + 2] = 0x54000001 | ((-(SPAN as i32 + 2) as u32 & 0x7ffff) << 5);
+        words[SPAN + 3] = 0xd4000001;
+        let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        self.file
+            .write_all_at(&bytes, CODE_FILE)
+            .map_err(|e| e.to_string())?;
+        self.map(CODE, 8192, 5, CODE_FILE)?;
+        let mut input = original.clone();
+        input.regs[1] = DATA;
+        input.regs[4] = 16;
+        input.regs[5] = 0;
+        input.pstate = 0x20000000;
+        self.file
+            .write_all_at(&41_u64.to_le_bytes(), DATA_FILE)
+            .map_err(|e| e.to_string())?;
+        self.producer.publish(1, &input);
+        let (state, actual, _) = self.bounded_result("长独占成功进展")?;
+        let attempts = actual.regs[5];
+        let mut expected = input.clone();
+        expected.regs[0] = 57;
+        expected.regs[2] = 0;
+        expected.regs[3] = input.regs[3].wrapping_add(attempts * ADDS);
+        expected.regs[4] = 0;
+        expected.regs[5] = attempts;
+        expected.pc = CODE + words.len() as u64 * 4;
+        expected.pstate = 0x60000000;
+        let mut memory = [0_u8; 8];
+        self.file
+            .read_exact_at(&mut memory, DATA_FILE)
+            .map_err(|e| e.to_string())?;
+        if state != SYSCALL
+            || attempts < 16
+            || u64::from_le_bytes(memory) != 57
+            || actual.regs != expected.regs
+            || !actual.can_resume_same(&expected)
+        {
+            return Err(format!(
+                "长独占没有成功进展: state={state} attempts={attempts}, {}",
+                image_difference(&actual, &expected)
+            ));
+        }
+        let emission = self.engine.probe_emission(CODE).ok_or("长独占没有发射物")?;
+        let pending = 0xb9400000 | ((a64shim::abi::engine::PENDING / 4) << 10) | (28 << 5) | 17;
+        let polls = emission
+            .code
+            .iter()
+            .filter(|word| **word == pending)
+            .count();
+        if emission.source_words.len() != SPAN || polls != 2 {
+            return Err(format!(
+                "长独占周期轮询不完整: words={} polls={polls}",
+                emission.source_words.len()
+            ));
+        }
+        let actions: Vec<_> = emission
+            .code
+            .iter()
+            .enumerate()
+            .map(|(i, word)| a64shim::isa::decode(*word, i as u64 * 4).action)
+            .collect();
+        let load = actions.iter().position(|a| matches!(a, a64shim::isa::Action::Memory(m) if m.atomic == a64shim::isa::Atomic::LoadExclusive)).ok_or("没有发射LDXR")?;
+        let store = actions.iter().position(|a| matches!(a, a64shim::isa::Action::Memory(m) if m.atomic == a64shim::isa::Atomic::StoreExclusive)).ok_or("没有发射STXR")?;
+        if actions[load + 1..store]
+            .iter()
+            .any(|a| matches!(a, a64shim::isa::Action::Memory(m) if m.write))
+        {
+            return Err("长独占普通路径插入了额外store".into());
+        }
+        let mut interrupted = false;
+        for attempt in 0..64 {
+            self.file
+                .write_all_at(&41_u64.to_le_bytes(), DATA_FILE)
+                .map_err(|e| e.to_string())?;
+            input.regs[4] = 1_000_000_000;
+            self.producer.publish(1, &input);
+            self.wait_taken(1)?;
+            self.interrupt_context(1)?;
+            let (state, actual, info) = self.bounded_result("长独占周期中断")?;
+            if state != FAULT || i32::from_ne_bytes(info[..4].try_into().unwrap()) != libc::SIGCHLD
+            {
+                return Err(format!(
+                    "长独占中断没有上报SIGCHLD: state={state} pc={:#x}",
+                    actual.pc
+                ));
+            }
+            if actual.pc != CODE + 1024 * 4 {
+                continue;
+            }
+            self.file
+                .read_exact_at(&mut memory, DATA_FILE)
+                .map_err(|e| e.to_string())?;
+            let successes = u64::from_le_bytes(memory)
+                .checked_sub(41)
+                .ok_or("长独占内存倒退")?;
+            let attempts = actual.regs[5];
+            if attempts == 0 || successes >= input.regs[4] || actual.regs[2] > 1 {
+                return Err("长独占中断计数非法".into());
+            }
+            let mut expected = input.clone();
+            expected.pc = CODE + 1024 * 4;
+            expected.regs[0] = 41 + successes;
+            expected.regs[2] = actual.regs[2]; // 未完成的当前STXR之前保留上一轮状态。
+            expected.regs[3] = input.regs[3].wrapping_add((attempts - 1) * ADDS + 1022);
+            expected.regs[4] -= successes;
+            expected.regs[5] = attempts;
+            if actual.regs != expected.regs || !actual.can_resume_same(&expected) {
+                return Err(format!(
+                    "长独占周期中断完整现场错误: {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+            eprintln!(
+                "PASS long_exclusive progress=16 attempts={attempts} interrupt_attempt={attempt} pc={:#x} full_context store_free polls={polls}",
+                actual.pc
+            );
+            interrupted = true;
+            break;
+        }
+        if !interrupted {
+            return Err("64次真实中断均未覆盖长独占的中间轮询".into());
+        }
+        if self
+            .sender
+            .call(libc::SYS_munmap as u64, [CODE + 4096, 4096, 0, 0, 0, 0])
+            != 0
+        {
+            return Err("长独占额外映射回收失败".into());
+        }
+        Ok(())
+    }
+
     fn check_general_exclusive(&self, original: &GuestImage) -> Result<(), String> {
         let mut cases = Vec::new();
         for (name, target, dynamic) in [
@@ -3980,6 +4121,7 @@ pub fn run_with_writer(
     harness.check_exclusive_tls_pressure(&original)?;
     harness.check_sp_destination_pin(&original)?;
     harness.check_general_exclusive(&original)?;
+    harness.check_long_exclusive(&original)?;
     log::info!("check=indirect_fetch_faults");
     harness.check_indirect_fetch_faults(&original)?;
     log::info!("check=indirect_registers");
@@ -4278,7 +4420,7 @@ pub fn run_with_writer(
     log::info!("check=return_overflow");
     Harness::check_return_overflow(directory, &original)?;
     Ok(format!(
-        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"dit_full_state\":\"{dit_status}\",\"cache_maintenance\":{cache_maintenance},\"ic_fault\":{ic_fault},\"write_aliases\":{write_aliases},\"publication_race\":{publication_race},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"cache_maintenance\",\"ic_fault\",\"guest_code_store\",\"late_rw_alias\",\"ic_publication\",\"jit_reprotection\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"indirect_fetch_faults\",\"indirect_registers\",\"translation_optimizations\",\"hot_regions\",\"hot_region_interrupt\",\"profile_sampling\",\"hot_callee\",\"native_continuations\",\"return_overflow\",\"profile_exclusive\",\"profile_budget\",\"call_return_shapes\",\"late_link\",\"full_state\",\"zero_register_arithmetic\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
+        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"dit_full_state\":\"{dit_status}\",\"cache_maintenance\":{cache_maintenance},\"ic_fault\":{ic_fault},\"write_aliases\":{write_aliases},\"publication_race\":{publication_race},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"cache_maintenance\",\"ic_fault\",\"guest_code_store\",\"late_rw_alias\",\"ic_publication\",\"jit_reprotection\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"long_exclusive\",\"indirect_fetch_faults\",\"indirect_registers\",\"translation_optimizations\",\"hot_regions\",\"hot_region_interrupt\",\"profile_sampling\",\"hot_callee\",\"native_continuations\",\"return_overflow\",\"profile_exclusive\",\"profile_budget\",\"call_return_shapes\",\"late_link\",\"full_state\",\"zero_register_arithmetic\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
         harness.engine.ready().capacity,
         harness.engine.probe_publication_mode(),
         differential.cases,

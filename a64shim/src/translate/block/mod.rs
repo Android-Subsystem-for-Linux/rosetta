@@ -26,7 +26,7 @@ mod tests;
 
 use aliases::Aliases;
 pub(crate) use region::DecodedBlock;
-use region::{ends_block, is_self_loop};
+use region::{ends_block, is_self_loop, loop_target};
 
 const ANCHOR: Reg = match Reg::new(28) {
     Some(r) => r,
@@ -147,6 +147,9 @@ fn compile_impl(
         tier
     };
     let aliases = Aliases::allocate(touches, &instructions)?;
+    let long_exclusive =
+        region.exclusive && instructions.len() > MAX_UNPOLLED_INSTRUCTIONS as usize;
+    let mut interval_targets = BTreeSet::new();
     let fused = region.exclusive
         || instructions.iter().any(|instruction| {
             matches!(instruction.action, Action::Branch(_))
@@ -175,20 +178,19 @@ fn compile_impl(
             compiler.internal.insert(instruction.pc, label);
         }
         for instruction in &instructions {
-            let target = match instruction.action {
-                Action::Branch(
-                    Branch::Direct {
-                        target,
-                        link: false,
-                    }
-                    | Branch::Condition { target, .. }
-                    | Branch::Compare { target, .. }
-                    | Branch::Test { target, .. },
-                ) => target,
-                _ => continue,
+            let Action::Branch(branch) = instruction.action else {
+                continue;
             };
-            if target <= instruction.pc && compiler.internal.contains_key(&target) {
-                compiler.back_targets.insert(target);
+            let Some(target) = loop_target(branch) else {
+                continue;
+            };
+            if compiler.internal.contains_key(&target) {
+                if target <= instruction.pc {
+                    compiler.back_targets.insert(target);
+                }
+                if long_exclusive {
+                    interval_targets.insert(target);
+                }
             }
         }
     }
@@ -210,6 +212,7 @@ fn compile_impl(
     if unrolled {
         compiler.self_loop(&instructions, |compiler, next| compiler.direct(next))?;
     } else {
+        let mut unpolled = 0;
         for instruction in &instructions {
             if let Some(label) = compiler.internal.get(&instruction.pc).copied() {
                 let checked_backedge = (check_source
@@ -234,6 +237,23 @@ fn compile_impl(
                 }
                 // 每个内部目标都可能有多个前驱,不借用线性扫描的钉状态。
                 compiler.pin = None;
+            }
+            if long_exclusive {
+                if compiler.back_targets.contains(&instruction.pc) {
+                    if check_source {
+                        // 顺序前驱跳过上面的回边源码检查，仍须遵守轮询预算。
+                        compiler.region_poll(GuestPc(instruction.pc));
+                    }
+                    unpolled = 0;
+                } else if unpolled == MAX_UNPOLLED_INSTRUCTIONS
+                    || interval_targets.contains(&instruction.pc)
+                {
+                    // 每个内部目标也是安全点，前向边不能跳过周期轮询。
+                    // 使用已有区域冷出口；普通独占路径只增加load/branch。
+                    compiler.region_poll(GuestPc(instruction.pc));
+                    unpolled = 0;
+                }
+                unpolled += 1;
             }
             compiler
                 .aliases

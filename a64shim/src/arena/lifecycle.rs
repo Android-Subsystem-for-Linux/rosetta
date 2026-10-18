@@ -15,7 +15,8 @@ use super::{
 use crate::{
     abi::{GuestPc, HostAddress},
     translate::{
-        CodeTier, Constant, ContractId, Emission, ExitTarget, RelocationKind, RuntimeSymbol,
+        CodeTier, Constant, ContractId, Emission, ExitTarget, MAX_UNPOLLED_INSTRUCTIONS,
+        RelocationKind, RuntimeSymbol,
     },
 };
 #[cfg(any(target_os = "android", test))]
@@ -28,8 +29,6 @@ use std::{
     },
 };
 
-/// 跳过轮询的链同时限制静态客体指令总数,不只限制块数。
-const MAX_UNPOLLED_INSTRUCTIONS: u32 = 1024;
 /// 每个执行线程最多 256 个统计页,每页 128 个单元。
 pub const PROFILE_CAPACITY: u32 = 32_768;
 
