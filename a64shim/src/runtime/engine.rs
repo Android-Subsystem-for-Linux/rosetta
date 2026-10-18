@@ -2391,6 +2391,12 @@ impl Engine {
     }
 
     fn map(&self, args: [u64; 6]) -> i64 {
+        if args[2] & libc::PROT_WRITE as u64 == 0
+            && args[3] & libc::MAP_FIXED as u64 != 0
+            && let Some(result) = self.mutate_data(args[0], args[1], |memory| memory.map(args))
+        {
+            return result;
+        }
         self.mutate(args[0], args[1], |memory, mutation| {
             let result = memory.map(args);
             if result < 0
@@ -2422,6 +2428,67 @@ impl Engine {
             }
             result
         })
+    }
+
+    fn unmap(&self, args: [u64; 6]) -> i64 {
+        let projected = self
+            .memory
+            .lock()
+            .expect("映射簿损坏")
+            .projected_unmap_length(args[0], args[1]);
+        self.mutate_data(args[0], projected, |memory| memory.unmap(args[0], args[1]))
+            .unwrap_or_else(|| {
+                self.mutate(args[0], projected, |memory, _| {
+                    memory.unmap(args[0], args[1])
+                })
+            })
+    }
+
+    fn protect(&self, args: [u64; 6]) -> i64 {
+        self.mutate_data(args[0], args[1], |memory| {
+            memory.protect(args[0], args[1], args[2])
+        })
+        .unwrap_or_else(|| {
+            self.mutate(args[0], args[1], |memory, _| {
+                memory.protect(args[0], args[1], args[2])
+            })
+        })
+    }
+
+    /// mmap 只允许不含 PROT_WRITE 的请求;已有映射的 mprotect/munmap
+    /// 没有新 backing。原生 stub 私有区始终走既有暂停路径。
+    fn mutate_data(
+        &self,
+        start: u64,
+        length: u64,
+        operation: impl FnOnce(&mut Memory) -> i64,
+    ) -> Option<i64> {
+        if start & 4095 != 0
+            || length == 0
+            || length & 4095 != 0
+            || start
+                .checked_add(length)
+                .is_none_or(|end| end > self.window.capacity)
+        {
+            return None;
+        }
+        let _serialized = self.mutation.lock().expect("失效编排锁损坏");
+        let mut memory = self.memory.lock().expect("映射簿损坏");
+        let aliases = memory.aliases(start, length);
+        if !self.source_owners(&aliases).is_empty() {
+            return None;
+        }
+        // 与最终发布共用 Memory 临界区。没有旧源码使用者时不暂停执行者;
+        // 真实映射、权限与错误仍由 Memory 处理,不跳过宿主系统调用。
+        for (address, bytes) in aliases {
+            memory.forget_cache_group(address, bytes);
+            self.forget_optimizations(address, bytes);
+        }
+        if let Err(error) = memory.clear_code_protection(start, length, self.cache.protected()) {
+            return Some(-i64::from(error.raw_os_error().unwrap_or(libc::EIO)));
+        }
+        memory.finish_code_write(start, length);
+        Some(operation(&mut memory))
     }
 
     fn mutate(
@@ -2497,20 +2564,8 @@ impl Engine {
             let args = request.arguments;
             let result = match request.number as libc::c_long {
                 libc::SYS_mmap => self.map(args),
-                libc::SYS_munmap => {
-                    let projected = self
-                        .memory
-                        .lock()
-                        .expect("映射簿损坏")
-                        .projected_unmap_length(args[0], args[1]);
-
-                    self.mutate(args[0], projected, |memory, _| {
-                        memory.unmap(args[0], args[1])
-                    })
-                }
-                libc::SYS_mprotect => self.mutate(args[0], args[1], |memory, _| {
-                    memory.protect(args[0], args[1], args[2])
-                }),
+                libc::SYS_munmap => self.unmap(args),
+                libc::SYS_mprotect => self.protect(args),
                 // membarrier 的参数不含 guest 指针,仅承担宿主内存屏障。
                 libc::SYS_membarrier => sys::syscall(request.number, args),
                 _ => -i64::from(libc::ENOSYS),

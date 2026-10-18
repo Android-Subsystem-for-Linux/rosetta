@@ -2867,6 +2867,104 @@ impl Harness {
         Ok(())
     }
 
+    fn check_data_mapping(&self, original: &GuestImage) -> Result<(), String> {
+        const TARGET: u64 = DATA + 65536;
+        const OFFSETS: [u64; 2] = [26 << 20, 27 << 20];
+        for (offset, value) in OFFSETS.into_iter().zip([17u64, 29]) {
+            self.file
+                .write_all_at(&value.to_ne_bytes(), offset)
+                .map_err(|error| error.to_string())?;
+        }
+        self.code(&[0x14000000])?; // b .; 与被重映射的数据页没有源码关系。
+        self.producer.publish(1, original);
+        self.wait_taken(1)?;
+        let before = self.engine.probe_jit_counts();
+        for index in 0..64 {
+            self.map(TARGET, 4096, 1, OFFSETS[index % 2])?;
+            for protection in [3, 1] {
+                if self.sender.call(
+                    libc::SYS_mprotect as u64,
+                    [TARGET, 4096, protection, 0, 0, 0],
+                ) != 0
+                {
+                    return Err("数据映射真实权限变更失败".into());
+                }
+            }
+            if self
+                .sender
+                .call(libc::SYS_munmap as u64, [TARGET, 4096, 0, 0, 0, 0])
+                != 0
+            {
+                return Err("数据映射真实撤销失败".into());
+            }
+        }
+        let data_pauses = self.engine.probe_jit_counts().1 - before.1;
+        // 旧目标改成源码的可写别名后,再映射为只读数据必须走失效路径。
+        self.map(TARGET, 4096, 3, CODE_FILE)?;
+        self.wait_taken(1)?;
+        let before = self.engine.probe_jit_counts();
+        self.map(TARGET, 4096, 1, OFFSETS[0])?;
+        let alias_pauses = self.engine.probe_jit_counts().1 - before.1;
+        self.interrupt_context(1)?;
+        let (state, actual, _) = self.bounded_result("只读数据映射期间的执行现场")?;
+        if state != FAULT
+            || actual.pc != original.pc
+            || actual.regs != original.regs
+            || !actual.can_resume_same(original)
+            || data_pauses != 0
+            || alias_pauses == 0
+        {
+            return Err(format!(
+                "只读映射暂停/别名/现场错误: data_pauses={data_pauses}, alias_pauses={alias_pauses}, {}",
+                image_difference(&actual, original)
+            ));
+        }
+        // 失败的真实 mmap 不得被当成成功,也不得改掉先前的有效映射。
+        let failed = self.sender.call(
+            libc::SYS_mmap as u64,
+            [
+                TARGET,
+                4096,
+                1,
+                (libc::MAP_SHARED | libc::MAP_FIXED) as u64,
+                u64::MAX,
+                0,
+            ],
+        );
+        if failed != -i64::from(libc::EBADF) {
+            return Err(format!("无效映射 FD 未保留真实错误: {failed}"));
+        }
+        self.code(&[0xf9400020, 0xd4000001])?; // ldr x0,[x1]; svc #0。
+        let mut input = original.clone();
+        input.regs[1] = TARGET;
+        for (offset, value) in [(None, 17), (Some(OFFSETS[0]), 17), (Some(OFFSETS[1]), 29)] {
+            if let Some(offset) = offset {
+                self.map(TARGET, 4096, 1, offset)?;
+            }
+            let (state, actual, _) = self.run(&input);
+            let mut expected = input.clone();
+            expected.regs[0] = value;
+            expected.pc = CODE + 8;
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err("只读重映射没有实际更换 backing 或破坏执行现场".into());
+            }
+        }
+        if self
+            .sender
+            .call(libc::SYS_munmap as u64, [TARGET, 4096, 0, 0, 0, 0])
+            != 0
+        {
+            return Err("只读数据映射回收失败".into());
+        }
+        println!(
+            "DATA_MAPPING remaps=64 protects=128 unmaps=64 data_pauses=0 alias_pauses={alias_pauses}"
+        );
+        Ok(())
+    }
+
     fn check_cache_maintenance(&self, original: &GuestImage) -> Result<String, String> {
         const TARGET: u64 = CODE + (1 << 20);
         const TARGET_FILE: u64 = 26 << 20;
@@ -3866,6 +3964,8 @@ pub fn run_with_writer(
     harness.check_instruction_sync(&original, &mut local_write)?;
     log::info!("check=cache_maintenance");
     let cache_maintenance = harness.check_cache_maintenance(&original)?;
+    log::info!("check=data_mapping");
+    harness.check_data_mapping(&original)?;
     log::info!("check=ic_fault");
     let ic_fault = harness.check_ic_fault(&original)?;
     log::info!("check=restored_source");
