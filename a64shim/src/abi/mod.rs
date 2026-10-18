@@ -21,8 +21,7 @@ pub struct GuestImage {
     pub reserved: u64,
     pub vectors: [[u8; 16]; 32],
     pub tpidr: u64,
-    pub fp_dirty: u32,
-    pub padding: u32,
+    pub padding: [u8; 8],
 }
 
 impl GuestImage {
@@ -112,7 +111,6 @@ pub const PC_OFFSET: usize = core::mem::offset_of!(GuestImage, pc);
 pub const PSTATE_OFFSET: usize = core::mem::offset_of!(GuestImage, pstate);
 pub const VECTORS_OFFSET: usize = core::mem::offset_of!(GuestImage, vectors);
 pub const TPIDR_OFFSET: usize = core::mem::offset_of!(GuestImage, tpidr);
-pub const FP_DIRTY_OFFSET: usize = core::mem::offset_of!(GuestImage, fp_dirty);
 
 const _: () = {
     assert!(core::mem::size_of::<GuestImage>() == 816);

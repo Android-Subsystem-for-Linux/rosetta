@@ -4,6 +4,241 @@ fn geometry() -> Geometry {
 }
 
 #[test]
+fn address_only_writeback_loop_keeps_a_mapped_base_and_rejects_numeric_uses() {
+    for base in [3_u32, 16, 17, 28] {
+        let load = 0xf8408402 | (base << 5);
+        let words = [load, 0x8b020000, 0xf1000421, 0x54ffffa1];
+        let emission = compile(
+            GuestPc(0x10000),
+            &words,
+            EntryContract::canonical(None),
+            geometry(),
+        )
+        .unwrap();
+        let reads: Vec<_> = emission
+            .fault_recipes
+            .iter()
+            .filter(|site| site.guest_pc == GuestPc(0x10000))
+            .collect();
+        assert_eq!(reads.len(), 16);
+        for site in reads {
+            let ValueLocation::Mapped(native) = site.registers[base as usize] else {
+                panic!("writeback base must remain mapped in the loop")
+            };
+            let emitted = emission.code[site.start as usize / 4];
+            assert_eq!((emitted >> 5) & 31, native.bits());
+            assert_eq!(emitted & !(31 << 5), load & !(31 << 5));
+            assert_ne!(native, Reg::X16);
+        }
+        let words = [load, 0x2a0003e4 | (base << 16), 0xf1000421, 0x54ffffa1];
+        let emission = compile(
+            GuestPc(0x10000),
+            &words,
+            EntryContract::canonical(None),
+            geometry(),
+        )
+        .unwrap();
+        assert!(
+            emission
+                .fault_recipes
+                .iter()
+                .filter(|site| site.guest_pc == GuestPc(0x10000))
+                .all(|site| site.registers[base as usize] == ValueLocation::Mapped(Reg::X16))
+        );
+    }
+}
+
+#[test]
+fn mapped_scope_projects_copies_and_keeps_the_pointer_in_each_fault_recipe() {
+    for base in [3_u32, 16, 17, 28] {
+        let words = [
+            0xaa0003e4 | (base << 16),
+            0xf8408400 | (base << 5),
+            0xaa0003e6 | (base << 16),
+            0xf8408402 | (base << 5),
+            0xd4000001,
+        ];
+        let emission = compile(
+            GuestPc(0x10000),
+            &words,
+            EntryContract::canonical(None),
+            geometry(),
+        )
+        .unwrap();
+        for site in &emission.fault_recipes {
+            if site.guest_pc.0 >= 0x10010 {
+                continue;
+            }
+            let ValueLocation::Mapped(native) = site.registers[base as usize] else {
+                panic!("scoped pointer must stay mapped");
+            };
+            if site.guest_pc.0 == 0x10000 || site.guest_pc.0 == 0x10008 {
+                let dst = if site.guest_pc.0 == 0x10000 { 4 } else { 6 };
+                let mut expected = Encoder::new();
+                expected.sub(Reg::new(dst).unwrap(), native, Reg::X17);
+                assert_eq!(
+                    emission.code[site.end as usize / 4 - 1],
+                    expected.finish().unwrap()[0]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn syscall_requests_the_canonical_contract_with_a_zero_store() {
+    let emission = compile(
+        GuestPc(0x10000),
+        &[0xd4000001],
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    let mut expected = Encoder::new();
+    expected.store32(Reg::ZERO, Base::Gpr(ANCHOR), tlb::CONTRACT);
+    assert!(emission.code.contains(&expected.finish().unwrap()[0]));
+    let mut redundant = Encoder::new();
+    redundant.small(Reg::X17, 0);
+    assert!(!emission.code.contains(&redundant.finish().unwrap()[0]));
+    assert_eq!(
+        emission.exits[0].target,
+        ExitTarget::Syscall(GuestPc(0x10004))
+    );
+}
+
+#[test]
+fn literal_base_hoists_only_addresses_and_keeps_every_guest_read_fault_site() {
+    let words = [0x58000110, 0x58000131, 0x5800015c, 0x58000160, 0xd4000001];
+    let emission = compile(
+        GuestPc(0x10000),
+        &words,
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    assert_eq!(
+        emission
+            .relocations
+            .iter()
+            .filter(|relocation| matches!(relocation.kind, RelocationKind::MapAddress(_)))
+            .count(),
+        1
+    );
+    assert_eq!(
+        emission
+            .fault_recipes
+            .iter()
+            .filter(|recipe| !recipe.instruction_fetch)
+            .map(|recipe| recipe.guest_pc.0)
+            .collect::<Vec<_>>(),
+        vec![0x10000, 0x10004, 0x10008, 0x1000c]
+    );
+    assert_eq!(emission.source_words, words);
+}
+
+#[test]
+fn backward_conditional_loop_keeps_auxiliary_sources_and_precise_faults() {
+    let pc = GuestPc(0x10000);
+    let words = [
+        0xf8408410, 0x8b100231, 0xf1000421, 0xb4000061, 0x3607ff81, 0x17fffffb, 0xaa1103e0,
+        0xd4000001,
+    ];
+    let back = DecodedBlock::new(GuestPc(pc.0 + 16), &words[4..]);
+    assert!(back.has_backward_condition());
+    let sources = [SourceRange::new(pc, words.to_vec())];
+    let RegionCompilation::Ready(emission) = compile_region(
+        back.pc,
+        back.words(),
+        &sources,
+        RegionGoal::Loop,
+        EntryContract::canonical(None),
+        geometry(),
+        false,
+    )
+    .unwrap() else {
+        panic!("multi-block loop must form a bounded region")
+    };
+    assert_eq!(emission.tier, CodeTier::Region);
+    assert!(emission.root_loop);
+    assert_eq!(emission.source_word_count(), words.len());
+    assert!(emission.source_overlaps(GuestPc(pc.0 + 24), 8));
+    assert!(
+        emission
+            .exits
+            .iter()
+            .any(|exit| exit.target == ExitTarget::Syscall(GuestPc(pc.0 + 32)))
+    );
+    assert!(
+        emission
+            .additional_sources
+            .iter()
+            .any(|source| source.pc == pc)
+    );
+    assert!(
+        emission
+            .fault_recipes
+            .iter()
+            .any(|recipe| recipe.guest_pc == pc && !recipe.instruction_fetch)
+    );
+    assert!(emission.relocations.iter().any(|relocation| relocation.kind
+        == RelocationKind::Const(Constant::Runtime(RuntimeSymbol::Safepoint))));
+    let RegionCompilation::Ready(checked) = compile_region(
+        back.pc,
+        back.words(),
+        &sources,
+        RegionGoal::Trace(None),
+        EntryContract::canonical(None),
+        geometry(),
+        true,
+    )
+    .unwrap() else {
+        panic!("checked loop must retain its source-check entry")
+    };
+    assert!(checked.source_check_resume.is_some());
+    assert!(checked.relocations.iter().any(|relocation| relocation.kind
+        == RelocationKind::Const(Constant::Runtime(RuntimeSymbol::SourceCheck))));
+}
+
+#[test]
+fn static_loop_goal_rejects_a_backward_path_that_ends_at_a_syscall() {
+    let pc = GuestPc(0x10000);
+    // SVC; SUBS x1,x1,#1; B.NE SVC; MOV x0,x1; SVC.
+    // The branch is backwards, but no execution path returns to the root
+    // without crossing the syscall boundary.
+    let words = [0xd4000001, 0xf1000421, 0x54ffffc1, 0xaa0103e0, 0xd4000001];
+    let root = DecodedBlock::new(GuestPc(pc.0 + 4), &words[1..]);
+    assert!(root.has_backward_condition());
+    let sources = [SourceRange::new(pc, words.to_vec())];
+    let RegionCompilation::NoRegion(dependencies) = compile_region(
+        root.pc,
+        root.words(),
+        &sources,
+        RegionGoal::Loop,
+        EntryContract::canonical(None),
+        geometry(),
+        false,
+    )
+    .unwrap() else {
+        panic!("syscall boundary cannot close the static loop");
+    };
+    assert!(dependencies.iter().any(|source| source.pc == pc));
+    let RegionCompilation::Ready(trace) = compile_region(
+        root.pc,
+        root.words(),
+        &sources,
+        RegionGoal::Trace(None),
+        EntryContract::canonical(None),
+        geometry(),
+        false,
+    )
+    .unwrap() else {
+        panic!("explicit trace formation may still merge the acyclic paths");
+    };
+    assert!(!trace.root_loop);
+    assert_eq!(trace.source_word_count(), words.len());
+}
+
+#[test]
 fn ordinary_source_decodes_once_across_analysis_and_emission() {
     for count in [1, 16, 64, 256] {
         let mut words = vec![0xd503201f; count];
@@ -543,7 +778,7 @@ fn vector_groups_wrap_and_are_never_borrowed() {
 }
 
 #[test]
-fn self_loop_keeps_both_fault_positions_and_counts_unrolled_work() {
+fn self_loop_keeps_every_fault_position_and_counts_unrolled_work() {
     let words = [0xf9400020, 0x91000400, 0xf9000020, 0x17fffffd];
     let emission = compile(
         GuestPc(0x10000),
@@ -553,14 +788,14 @@ fn self_loop_keeps_both_fault_positions_and_counts_unrolled_work() {
     )
     .unwrap();
     assert_eq!(emission.source_bytes, 16);
-    assert_eq!(emission.instruction_budget, 8);
+    assert_eq!(emission.instruction_budget, 64);
     let loads: Vec<_> = emission
         .fault_recipes
         .iter()
         .filter(|recipe| recipe.guest_pc == GuestPc(0x10000))
         .collect();
-    assert_eq!(loads.len(), 2);
-    assert!(loads[0].end < loads[1].start);
+    assert_eq!(loads.len(), 16);
+    assert!(loads.windows(2).all(|pair| pair[0].end < pair[1].start));
 }
 #[test]
 fn stable_loop_computes_the_address_before_its_backedge_target() {
@@ -899,7 +1134,7 @@ fn region_self_loop_keeps_internal_exit_and_precise_copies() {
             pc,
             &[0x94000040],
             &sources,
-            None,
+            RegionGoal::Trace(None),
             EntryContract::canonical(None),
             geometry(),
             checked,
@@ -913,7 +1148,10 @@ fn region_self_loop_keeps_internal_exit_and_precise_copies() {
             .iter()
             .filter(|r| r.guest_pc == load && !r.instruction_fetch)
             .count();
-        assert_eq!(copies, if checked { 2 } else { 3 });
+        assert_eq!(copies, if checked { 2 } else { 17 });
+        if !checked {
+            assert!(emission.instruction_budget >= emission.source_word_count() as u32 + 60);
+        }
         assert_eq!(emission.source_check_resume.is_some(), checked);
         assert!(
             !emission
@@ -935,7 +1173,7 @@ fn short_call_region_uses_actual_noncontiguous_sources_and_full_return_guard() {
         pc,
         &[0x94000040],
         &sources,
-        None,
+        RegionGoal::Trace(None),
         EntryContract::canonical(None),
         geometry(),
         false,
@@ -972,7 +1210,7 @@ fn call_contexts_keep_two_calls_to_the_same_function_distinct() {
         pc,
         &[0x94000040],
         &sources,
-        None,
+        RegionGoal::Trace(None),
         EntryContract::canonical(None),
         geometry(),
         false,
@@ -1002,7 +1240,7 @@ fn missing_source_requests_only_the_actual_callee() {
         GuestPc(0x10000),
         &[0x94000040],
         &[],
-        None,
+        RegionGoal::Trace(None),
         EntryContract::canonical(None),
         geometry(),
         false,
@@ -1023,7 +1261,7 @@ fn monomorphic_branch_region_keeps_a_full_target_guard_and_generic_miss() {
         GuestPc(0x10000),
         &[0xd61f0120],
         &sources,
-        Some(GuestPc(0x11000)),
+        RegionGoal::Trace(Some(GuestPc(0x11000))),
         EntryContract::canonical(None),
         geometry(),
         true,
@@ -1045,7 +1283,7 @@ fn monomorphic_branch_region_keeps_a_full_target_guard_and_generic_miss() {
         GuestPc(0x10000),
         &[0xd61f0120],
         &sources,
-        Some(GuestPc(0x11001)),
+        RegionGoal::Trace(Some(GuestPc(0x11001))),
         EntryContract::canonical(None),
         geometry(),
         false,
@@ -1063,7 +1301,7 @@ fn recursion_expansion_and_total_region_size_are_bounded() {
         GuestPc(0x10000),
         &[0x94000000],
         &sources,
-        None,
+        RegionGoal::Trace(None),
         EntryContract::canonical(None),
         geometry(),
         false,
@@ -1092,7 +1330,7 @@ fn region_target_and_lower_source_rebase_together() {
         GuestPc(0x10000),
         &[0xd61f0120],
         &sources,
-        Some(GuestPc(0x8000)),
+        RegionGoal::Trace(Some(GuestPc(0x8000))),
         EntryContract::canonical(None),
         geometry(),
         false,
@@ -1141,7 +1379,7 @@ fn conditional_callee_entry_can_merge_without_an_independent_dynamic_sample() {
         GuestPc(0x10000),
         &source,
         &ranges,
-        None,
+        RegionGoal::Trace(None),
         EntryContract::canonical(None),
         geometry(),
         false,
@@ -1162,7 +1400,7 @@ fn unsuccessful_region_keeps_code_examined_before_rejecting_an_inline() {
         GuestPc(0x10000),
         &[0x94000040],
         &[target.clone(), next.clone()],
-        None,
+        RegionGoal::Trace(None),
         EntryContract::canonical(None),
         geometry(),
         true,
@@ -1184,7 +1422,7 @@ fn external_call_resumes_inside_only_an_unchecked_region() {
             pc,
             &[0x94000040],
             &[target.clone(), next.clone()],
-            None,
+            RegionGoal::Trace(None),
             EntryContract::canonical(None),
             geometry(),
             checked,
@@ -1227,7 +1465,7 @@ fn layout_keeps_a_backward_single_instruction_block() {
         GuestPc(0x10000),
         &words[..1],
         &[SourceRange::new(GuestPc(0x10004), words[1..].to_vec())],
-        None,
+        RegionGoal::Trace(None),
         EntryContract::canonical(None),
         geometry(),
         false,
@@ -1241,4 +1479,146 @@ fn layout_keeps_a_backward_single_instruction_block() {
     }));
     assert_eq!(emission.instruction_budget, 6);
     emission.validate().unwrap();
+}
+
+#[test]
+fn static_loops_stop_at_calls_and_observed_traces_keep_call_inlining() {
+    let pc = GuestPc(0x10000);
+    let entry = EntryContract::canonical(None);
+    for indirect in [true, false] {
+        let words = [
+            if indirect { 0xd63f0120 } else { 0x94000040 },
+            0xf1000421,
+            0x54ffffc1,
+            0xd4000001,
+        ];
+        let root = DecodedBlock::new(GuestPc(pc.0 + 4), &words[1..]);
+        let sources = [
+            SourceRange::new(pc, words.to_vec()),
+            SourceRange::new(GuestPc(0x10100), vec![0x91000400, 0xd65f03c0]),
+        ];
+        let RegionCompilation::NoRegion(deps) = compile_region(
+            GuestPc(pc.0 + 4),
+            root.words(),
+            &sources,
+            RegionGoal::Loop,
+            entry,
+            geometry(),
+            false,
+        )
+        .unwrap() else {
+            panic!("static backedge must not cross a call without call-site evidence");
+        };
+        assert!(deps.iter().any(|s| s.pc == pc));
+        assert!(matches!(
+            compile_region(
+                GuestPc(pc.0 + 4),
+                root.words(),
+                &sources,
+                RegionGoal::Trace(None),
+                entry,
+                geometry(),
+                false
+            )
+            .unwrap(),
+            RegionCompilation::Ready(_)
+        ));
+    }
+}
+
+#[test]
+fn a_static_loop_keeps_local_exits_but_stops_before_call_continuations() {
+    let pc = GuestPc(0x10000);
+    let words = [
+        0xb4000062, 0xd63f0120, 0x14000001, 0xf1000421, 0x54ffff81, 0xd4000001,
+    ];
+    let root = DecodedBlock::new(GuestPc(pc.0 + 12), &words[3..]);
+    let RegionCompilation::Ready(emission) = compile_region(
+        GuestPc(pc.0 + 12),
+        root.words(),
+        &[SourceRange::new(pc, words.to_vec())],
+        RegionGoal::Loop,
+        EntryContract::canonical(None),
+        geometry(),
+        false,
+    )
+    .unwrap() else {
+        panic!("the path bypassing the call must retain its loop");
+    };
+    assert!(emission.root_loop);
+    // Keep the local branch and SVC exit in the same alias scope. The BLR
+    // itself executes normally, but its continuation/callee are not inlined.
+    assert_eq!(emission.source_word_count(), 5);
+    assert!(emission.source_overlaps(pc, 8));
+    assert!(!emission.source_overlaps(GuestPc(pc.0 + 8), 4));
+    assert!(emission.source_overlaps(GuestPc(pc.0 + 20), 4));
+    assert!(
+        emission
+            .exits
+            .iter()
+            .any(|e| e.target == ExitTarget::Indirect(Reg::new(9).unwrap()))
+    );
+    assert!(
+        emission
+            .exits
+            .iter()
+            .any(|e| e.target == ExitTarget::Syscall(GuestPc(pc.0 + 24)))
+    );
+}
+
+#[test]
+fn callee_return_trace_keeps_a_full_target_guard_and_the_caller_source() {
+    let pc = GuestPc(0x10000);
+    let caller = GuestPc(0x20000);
+    for reg in [Reg::LR, Reg::X17, Reg::X16, Reg::new(28).unwrap()] {
+        let ret = 0xd65f0000 | (reg.bits() << 5);
+        let RegionCompilation::Ready(mut emission) = compile_region(
+            pc,
+            &[0xf9400020, ret],
+            &[SourceRange::new(caller, vec![0x91000400, 0xd4000001])],
+            RegionGoal::Return(caller),
+            EntryContract::canonical(None),
+            geometry(),
+            false,
+        )
+        .unwrap() else {
+            panic!("return trace absent")
+        };
+        assert_eq!(emission.preferred_target, Some(caller));
+        assert!(emission.source_overlaps(caller, 8));
+        assert!(emission.fault_recipes.iter().any(|r| r.guest_pc == pc));
+        let mut clear = Encoder::new();
+        clear.store32(Reg::ZERO, Base::Gpr(ANCHOR), tlb::RETURN_DEPTH);
+        assert!(emission.code.contains(&clear.finish().unwrap()[0]));
+        assert!(
+            emission
+                .exits
+                .iter()
+                .any(|e| e.target == ExitTarget::Direct(GuestPc(pc.0 + 4)))
+        );
+        assert!(!emission.relocations.iter().any(|r| r.kind
+            == RelocationKind::Const(Constant::Runtime(RuntimeSymbol::RegionMissCounter))));
+        emission.rebase(GuestPc(0x30000));
+        emission.validate().unwrap();
+        assert_eq!(emission.preferred_target, Some(GuestPc(0x40000)));
+        assert!(emission.source_overlaps(GuestPc(0x40000), 8));
+    }
+}
+
+#[test]
+fn return_trace_never_replaces_its_own_single_ret_fallback() {
+    let pc = GuestPc(0x10000);
+    assert!(matches!(
+        compile_region(
+            pc,
+            &[0xd65f03c0],
+            &[],
+            RegionGoal::Return(GuestPc(0x20000)),
+            EntryContract::canonical(None),
+            geometry(),
+            false
+        )
+        .unwrap(),
+        RegionCompilation::NoRegion(_)
+    ));
 }

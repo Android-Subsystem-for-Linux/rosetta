@@ -284,13 +284,6 @@ impl Encoder {
         dynasm!(self.code; .arch aarch64; ldr X(t), [XSP(n), offset]);
     }
 
-    pub fn load64_indexed(&mut self, rt: Reg, base: Reg, index: Reg) {
-        let t = rt.index();
-        let n = base.index();
-        let m = index.index();
-        dynasm!(self.code; .arch aarch64; ldr X(t), [X(n), X(m)]);
-    }
-
     pub fn store64(&mut self, rt: Reg, rn: Base, offset: u32) {
         let t = rt.index();
         let n = rn.index();

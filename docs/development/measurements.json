@@ -4,8 +4,8 @@
     "结论": "../dbt/performance.md",
     "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB",
     "构建": "debug",
-    "当前 APK": "f3d71c993ae06f9bc4a9c804753d72cb7e265ce91a59d9c506dfa126b434d9a4",
-    "ARM64 ELF": "05d506ad29c961bfb6ef37274f016de0932f9dd74a3e113154702311186e6a7b",
+    "当前 APK": "de89f1806d3d875a6dda07a295e590e727ce31c581106201bd92c7ecee5537f5",
+    "ARM64 ELF": "ec2fe4e168690a1b64356dd373596c057b54935434d6d349816902c69e48dba0",
     "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
     "输入": [
       "dbt 10000000 4096",
@@ -14,7 +14,24 @@
     "十二核记录数": 384,
     "普通算法记录数": 160,
     "测量方式": "同一 debug APK，原生与容器交替各四次；每次首轮单列，后续取中位数；不锁频、不固定 CPU，保留已有共享磁盘缓存",
-    "性质": "当前 APK 集成与原生对照；独立 Engine 探针各自绑定产物，不作为 APK 改动收益对照"
+    "性质": "当前 APK 集成与原生对照；独立 Engine 探针各自绑定产物，不作为 APK 改动收益对照",
+    "冻结文件": {
+      "identity.json": "78750b211fa5a911c4360480185f9b09b388988d24a29f385cbd4d2e9776f18a",
+      "comparison.txt": "ab157f6c2c9e415cca1a02e08666a7cc3f5beac4830ca2d716ad58dccac4ae4b",
+      "native-0.jsonl": "66dda477a1fdb3820d3e2d07f8f2f4d5cbfb88cf975cac715e5d850490ef6906",
+      "native-1.jsonl": "7e8bac8491a37240eda9f58f40fbdd6a082775cf3518c3438c0b9a748014eb2f",
+      "native-2.jsonl": "8ad2e7008f2a038f861f95a0fd485135d88bdd6c3e3db09af35d3bd401ac6948",
+      "native-3.jsonl": "c5b6207b379b6789e55ed328b0530c5683d170e42f65cb9b144e630c7329676e",
+      "guest-0.jsonl": "7e559fab02b933f0f1d1a834dd0d490b1c2748104579ead2b794d7f7708e6898",
+      "guest-1.jsonl": "5b618addead87389a321939ea4a07ec00295e54a2192b198f13bf76a8110b6fa",
+      "guest-2.jsonl": "2298957621dc878e1098f0920f880039f1fb93a8c35eb0b4b71f837c2e8ca6c8",
+      "guest-3.jsonl": "244a84deed46976a9ab16b762afa8960c7ee45bd80cee61f3758ae56018f251b"
+    },
+    "普通算法与syscall记录": {
+      "identity.json": "956118cb5bb2cdd5a830d9a853cd6c77affacd1e5441553c9031f53979d8b583",
+      "records.json": "8f6a8ca2e835405df4c116ee9f4a6554d2415a24584358bf065190d91d7a823c",
+      "summary.json": "d1ee9fb062721b7594805292832af480ac7f30b6345a2bb391109057c26d9f5f"
+    }
   },
   "gVisor x64 诊断": {
     "结论": "x64-failures.md",
@@ -62,30 +79,296 @@
   "DBT 分层算法": {
     "结论": "../dbt/performance.md#1-dbt翻译后代码执行",
     "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB",
-    "release 探针": "d3e088e73c45c79e5d07e3b5c0ddc3fef0cb933370b17952a4ac72f2d63022b2",
-    "debug 探针": "7a20285f40764276135804168339e4cedd911cb689051b4a9713b68bf88e70be",
+    "release 探针": "9e79d53b8533d8a13ac3d31c9331adb13c310d365bdc80dabf3d737449b77b6a",
+    "debug 探针": "4027cf0abb1f3990f8bb586539c25a4efd36f10755838a87b74101e4f8324b49",
     "构建": "产品 workspace release LTO/codegen-units=1；dev opt-level=2；probe 特性；NDK30.0.16248370",
-    "源码提交": "6e89dbbb9adad41cd58a9567a2e5afc43aa91d50 + 区域循环发射差异",
-    "源函数 SHA256": "dae2cab8d0da11c7f5c41a5f2cb1bbbb74b63aba2d080e39f2a8d53b50ed984b",
-    "输入": "algorithms；CPU7/0；8192/131072/262144节点；原生/Engine同源机器码和同物理数据；24次预热；release各8轮、正反两次；debug各4轮一次",
-    "release 记录数": 936,
-    "debug 记录数": 260,
-    "条件": "实际单核亲和性、nice=0；墙钟和执行TID CPU时间分列；源码版本稳定；输出与现场检查通过",
-    "范围": "不包含Sentry或APK，不能转记为端到端成绩"
+    "输入": "algorithms；CPU7/0；空任务与recursive_tree/pointer_walk/pointer_quad/linear_scan/register_stride的8192/131072/262144节点，共16输入；原生原字节在0x10000，原生/Engine共用数据和栈的虚拟、物理页；标准BLR/RET栈跳板；每CPU正反两次；release各8批、debug各4批",
+    "release 记录数": 1152,
+    "debug 记录数": 640,
+    "条件": "实际单核亲和性、nice=0；墙钟和执行TID CPU时间分列；至少24批预热，连续64整批全部入口契约版本不变，最多320批；测量后再次核对；输出、完整数据与现场检查通过",
+    "范围": "不包含Sentry或APK，不能转记为端到端成绩",
+    "源码身份": "见“a64shim 发射器与探针源码”；安装/测量二进制和源码表保持冻结",
+    "冻结文件": {
+      "debug": {
+        "identity.json": "0eb51a1e3f4a0d8d6aa62203cc33d3479acda2819542d9e9d61aadd2a008c760",
+        "run_algorithms.py": "c479f77b3b23e35a5212acef16d0f79c9ad0213ed9937d679e40370f26dc92fd",
+        "records.json": "93eb719aec260e43a2dae36bfb6292782de138bd1b0f7f21b52011cc4aa5554d",
+        "summary.json": "701c35ede380f61576c22087cb36455a25c334394387ac50d33b06d3eaf7275b",
+        "cpu0-0.result.json": "37772735ca62829ca9ff6697f05dc26dcfbe32bef7648b24690970d7f522b461",
+        "cpu0-0.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "cpu0-0.stdout": "be1ed1f383acbd70d940d685287c44e9d67b4408403bd8fb17f0913a22a5d14a",
+        "cpu0-1.result.json": "a38c073c13b4189acc1a62055eb1c09e80ddf8338cbccee0cbc14941fca68c4c",
+        "cpu0-1.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "cpu0-1.stdout": "c6943775b6a3c19d56ef1690448aa5ae9141e9459995e0657e8cea80e4309e42",
+        "cpu7-0.result.json": "444d47cdb60b13bb53baf9cd1ddc09e71d22d18e246cbad72bed31111be0b9fb",
+        "cpu7-0.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "cpu7-0.stdout": "6a562418d2438fea7977dac73c3314e5921eedb43a586363409887adb5047557",
+        "cpu7-1.result.json": "7d22332793a9f850d87f2d59152be5e2dd6fca0e52dc2867ab18c16e5606c465",
+        "cpu7-1.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "cpu7-1.stdout": "309c93c232a805235bf6a4650ecd5c8bd892295a21419b7c1b1ee7982fb4de55",
+        "源机器码": [
+          {
+            "kernel": "empty",
+            "nodes": 8192,
+            "source_fnv64": "006b72dd07cf27bb",
+            "source_words": 2,
+            "repeats": 1
+          },
+          {
+            "kernel": "recursive_tree",
+            "nodes": 8192,
+            "source_fnv64": "6a03a0701529369a",
+            "source_words": 55,
+            "repeats": 40
+          },
+          {
+            "kernel": "recursive_tree",
+            "nodes": 131072,
+            "source_fnv64": "6a03a0701529369a",
+            "source_words": 55,
+            "repeats": 40
+          },
+          {
+            "kernel": "recursive_tree",
+            "nodes": 262144,
+            "source_fnv64": "6a03a0701529369a",
+            "source_words": 55,
+            "repeats": 40
+          },
+          {
+            "kernel": "pointer_walk",
+            "nodes": 8192,
+            "source_fnv64": "47a28cb0161c17b1",
+            "source_words": 30,
+            "repeats": 128
+          },
+          {
+            "kernel": "pointer_walk",
+            "nodes": 131072,
+            "source_fnv64": "47a28cb0161c17b1",
+            "source_words": 30,
+            "repeats": 8
+          },
+          {
+            "kernel": "pointer_walk",
+            "nodes": 262144,
+            "source_fnv64": "47a28cb0161c17b1",
+            "source_words": 30,
+            "repeats": 4
+          },
+          {
+            "kernel": "pointer_quad",
+            "nodes": 8192,
+            "source_fnv64": "7805caec50796ee8",
+            "source_words": 42,
+            "repeats": 128
+          },
+          {
+            "kernel": "pointer_quad",
+            "nodes": 131072,
+            "source_fnv64": "7805caec50796ee8",
+            "source_words": 42,
+            "repeats": 8
+          },
+          {
+            "kernel": "pointer_quad",
+            "nodes": 262144,
+            "source_fnv64": "7805caec50796ee8",
+            "source_words": 42,
+            "repeats": 4
+          },
+          {
+            "kernel": "register_stride",
+            "nodes": 8192,
+            "source_fnv64": "97b0dd3745ac0280",
+            "source_words": 30,
+            "repeats": 512
+          },
+          {
+            "kernel": "register_stride",
+            "nodes": 131072,
+            "source_fnv64": "97b0dd3745ac0280",
+            "source_words": 30,
+            "repeats": 32
+          },
+          {
+            "kernel": "register_stride",
+            "nodes": 262144,
+            "source_fnv64": "97b0dd3745ac0280",
+            "source_words": 30,
+            "repeats": 16
+          },
+          {
+            "kernel": "linear_scan",
+            "nodes": 8192,
+            "source_fnv64": "c923f20daff45c3d",
+            "source_words": 28,
+            "repeats": 512
+          },
+          {
+            "kernel": "linear_scan",
+            "nodes": 131072,
+            "source_fnv64": "c923f20daff45c3d",
+            "source_words": 28,
+            "repeats": 32
+          },
+          {
+            "kernel": "linear_scan",
+            "nodes": 262144,
+            "source_fnv64": "c923f20daff45c3d",
+            "source_words": 28,
+            "repeats": 16
+          }
+        ]
+      },
+      "release": {
+        "identity.json": "ea350d90ddeb336ec03c6c41d56be61f191cdb8fe119f021e665093e00986f32",
+        "run_algorithms.py": "c479f77b3b23e35a5212acef16d0f79c9ad0213ed9937d679e40370f26dc92fd",
+        "records.json": "c50f0cce72423bea53eab536b08b3e782428ef0311d644a0ee61b7f3e3fff07a",
+        "summary.json": "cbf7d178ee4c34b8899b9b61c76b3f4dcd4e3dbbf729e85e59ac3e990fd32144",
+        "cpu0-0.result.json": "a4e8da468635a2875f0e41b8b941cfe959410746be67b2cacff8231730d7df78",
+        "cpu0-0.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "cpu0-0.stdout": "4e4f0a5c736a8ab7f9a5da324b1043dea0f39e976670e4ef39a25bef931fc342",
+        "cpu0-1.result.json": "1066153780a78b3fd7f147ef1757c9f924d759eea890cdc8d072518fb8dd4831",
+        "cpu0-1.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "cpu0-1.stdout": "a46207abe8349816f3ccca74989dbe53de7e13cd49e6fbc499551c50f29af629",
+        "cpu7-0.result.json": "ffc5167734763492866e89d8ab8afdb0e2f0298a15dc1968f6bdffc6affc6e7e",
+        "cpu7-0.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "cpu7-0.stdout": "83929d487e3ed3b9ae226bc521417d9123558bf0e70f6c082bb622b31f6f310b",
+        "cpu7-1.result.json": "3006b652c87781b6e9d259a9964fd54741595e3feed26dcdae95f02ed2d97609",
+        "cpu7-1.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "cpu7-1.stdout": "b9fef437d8c598a3dbebe88f17c5d660b902b40a94c86bf6f3f7d986d204eee7",
+        "源机器码": [
+          {
+            "kernel": "empty",
+            "nodes": 8192,
+            "source_fnv64": "006b72dd07cf27bb",
+            "source_words": 2,
+            "repeats": 1
+          },
+          {
+            "kernel": "recursive_tree",
+            "nodes": 8192,
+            "source_fnv64": "6a03a0701529369a",
+            "source_words": 55,
+            "repeats": 40
+          },
+          {
+            "kernel": "recursive_tree",
+            "nodes": 131072,
+            "source_fnv64": "6a03a0701529369a",
+            "source_words": 55,
+            "repeats": 40
+          },
+          {
+            "kernel": "recursive_tree",
+            "nodes": 262144,
+            "source_fnv64": "6a03a0701529369a",
+            "source_words": 55,
+            "repeats": 40
+          },
+          {
+            "kernel": "pointer_walk",
+            "nodes": 8192,
+            "source_fnv64": "47a28cb0161c17b1",
+            "source_words": 30,
+            "repeats": 128
+          },
+          {
+            "kernel": "pointer_walk",
+            "nodes": 131072,
+            "source_fnv64": "47a28cb0161c17b1",
+            "source_words": 30,
+            "repeats": 8
+          },
+          {
+            "kernel": "pointer_walk",
+            "nodes": 262144,
+            "source_fnv64": "47a28cb0161c17b1",
+            "source_words": 30,
+            "repeats": 4
+          },
+          {
+            "kernel": "pointer_quad",
+            "nodes": 8192,
+            "source_fnv64": "7805caec50796ee8",
+            "source_words": 42,
+            "repeats": 128
+          },
+          {
+            "kernel": "pointer_quad",
+            "nodes": 131072,
+            "source_fnv64": "7805caec50796ee8",
+            "source_words": 42,
+            "repeats": 8
+          },
+          {
+            "kernel": "pointer_quad",
+            "nodes": 262144,
+            "source_fnv64": "7805caec50796ee8",
+            "source_words": 42,
+            "repeats": 4
+          },
+          {
+            "kernel": "register_stride",
+            "nodes": 8192,
+            "source_fnv64": "97b0dd3745ac0280",
+            "source_words": 30,
+            "repeats": 512
+          },
+          {
+            "kernel": "register_stride",
+            "nodes": 131072,
+            "source_fnv64": "97b0dd3745ac0280",
+            "source_words": 30,
+            "repeats": 32
+          },
+          {
+            "kernel": "register_stride",
+            "nodes": 262144,
+            "source_fnv64": "97b0dd3745ac0280",
+            "source_words": 30,
+            "repeats": 16
+          },
+          {
+            "kernel": "linear_scan",
+            "nodes": 8192,
+            "source_fnv64": "c923f20daff45c3d",
+            "source_words": 28,
+            "repeats": 512
+          },
+          {
+            "kernel": "linear_scan",
+            "nodes": 131072,
+            "source_fnv64": "c923f20daff45c3d",
+            "source_words": 28,
+            "repeats": 32
+          },
+          {
+            "kernel": "linear_scan",
+            "nodes": 262144,
+            "source_fnv64": "c923f20daff45c3d",
+            "source_words": 28,
+            "repeats": 16
+          }
+        ]
+      }
+    },
+    "元数据": "每profile64条，共128条；两个profile合计8个独立进程、1792条计时"
   },
   "独立系统调用 stress": {
-    "结论": "../dbt/performance.md#2-系统调用独立往返-stress",
+    "结论": "../dbt/performance.md#2-系统调用完整往返stress",
     "构建": "debug APK；独立musl静态测试ELF",
-    "APK": "f3d71c993ae06f9bc4a9c804753d72cb7e265ce91a59d9c506dfa126b434d9a4",
-    "测试 ELF": "05d506ad29c961bfb6ef37274f016de0932f9dd74a3e113154702311186e6a7b",
+    "APK": "de89f1806d3d875a6dda07a295e590e727ce31c581106201bd92c7ecee5537f5",
+    "测试 ELF": "ec2fe4e168690a1b64356dd373596c057b54935434d6d349816902c69e48dba0",
     "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
     "输入": "syscall-null 200000 5；原生/guest/guest/原生；首轮单列",
     "记录数": 20,
     "覆盖": "每次PID与checksum=PID*calls校验通过",
     "范围": "整条syscall往返，未拆桥接/Sentry/等待，启动失败不作为性能结果",
     "每次调用微秒": {
-      "native": 0.128221485,
-      "guest": 1.7647540775000001
+      "native": 0.12827604,
+      "guest": 1.7284722275
     },
     "测量条件": "真机 debug APK；不锁频、不固定 CPU；保留私有数据与共享磁盘缓存"
   },
@@ -148,13 +431,13 @@
   "ARM64 完整 baseline": {
     "结论": "validation.md",
     "构建": "debug",
-    "APK": "7cfad69cbe5d9c933fded1c5f27c47c86473ed03f7a549e0d32f007fc22a7516",
+    "APK": "de89f1806d3d875a6dda07a295e590e727ce31c581106201bd92c7ecee5537f5",
     "测试 APK": "c3fb730f4d748b930ab9ac1dc3c873cce7ef6aae529ef01d5d99da834c5a486f",
     "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
-    "设备": "API36 ARM64 / 8 CPU / 8GiB / 4KiB / ART verify；独立测试实例，从空App数据安装",
+    "设备": "API36 ARM64 / 8 CPU / 8GiB / 4KiB / ART verify；独立只读测试实例，从空App数据安装",
     "输入": "release-20261005.0原版arm64 ELF / Jobs2 / 每目标600秒；外部夹具和隔离目标经公开AIDL测试执行器，普通目标经Mac CLI",
-    "结果": "252/256；4个原有失败；零超时，验收通过",
-    "覆盖": "14044个子项；13373 OK/279 FAILED/391 SKIPPED/1 EXIT_SUCCESS；历史231/240/250及上一冻结252通过集合零回退，子项覆盖和全部终态一致",
+    "结果": "252/256；保留4个原有失败，零超时；旧口径历史通过集合逐项零回退",
+    "覆盖": "14044个子项；13373 OK/279 FAILED/391 SKIPPED/1 EXIT_SUCCESS；历史231/240/250/252通过集合及全部子项终态一致",
     "参考APK": [
       "61e8ab174cb9955b9b00ae5f106c0dd0a32dc3cb734799e3f9190a375926cafa",
       "f3d71c993ae06f9bc4a9c804753d72cb7e265ce91a59d9c506dfa126b434d9a4",
@@ -162,7 +445,14 @@
     ],
     "输入指纹方式": "按路径排序的紧凑UTF-8 JSON字典 SHA256",
     "测试 ELF 清单 SHA256": "45d1bab6085cf769536ecf38bc9185cc1806bb667cae39065a6355828873b0ac",
-    "rootfs 输入清单 SHA256": "e33fa119cfb56aad811c1f8f5eab6146f1f11b8e64a18ad4dfb5d7cc35a4d476"
+    "rootfs 输入清单 SHA256": "e33fa119cfb56aad811c1f8f5eab6146f1f11b8e64a18ad4dfb5d7cc35a4d476",
+    "性质": "旧口径完整回归诊断，不满足新的上游目标/分片时限验收口径",
+    "参考通过集合 SHA256": "eb8a0d54952896ab04052cae831d1ca07904afdd1c9900b1e833c7776d61b926",
+    "上一冻结252产物": "7cfad69cbe5d9c933fded1c5f27c47c86473ed03f7a549e0d32f007fc22a7516",
+    "冻结文件": {
+      "freeze.json": "a6d7c623988800766ab910f1399bfc702e01840c6b96e160aab7c213434d1604",
+      "summary.json": "e05879a47b1715eff465050890c1c4c2dd461c7212022ea51585921ca5db38d9"
+    }
   },
   "隔离目标预算诊断": {
     "结论": "isolated-tests.md",
@@ -221,28 +511,29 @@
     "Go控制探针ELF": "b8d626beee08a9237a8e569b32a28dc4db3a2d490164a8abff539f1525513309"
   },
   "fork/wait 绝对成本": {
-    "结论": "../dbt/performance.md#2-系统调用独立往返-stress",
-    "APK": "f3d71c993ae06f9bc4a9c804753d72cb7e265ce91a59d9c506dfa126b434d9a4",
-    "测试 ELF": "05d506ad29c961bfb6ef37274f016de0932f9dd74a3e113154702311186e6a7b",
+    "结论": "../dbt/performance.md#2-系统调用完整往返stress",
+    "APK": "de89f1806d3d875a6dda07a295e590e727ce31c581106201bd92c7ecee5537f5",
+    "测试 ELF": "ec2fe4e168690a1b64356dd373596c057b54935434d6d349816902c69e48dba0",
     "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
     "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB",
     "构建": "debug",
     "输入": "forkloop 50；原生/guest/guest/原生；每轮50次，首个 fork 单列",
     "p50微秒": {
-      "native": 327.5,
-      "guest": 7114.5
+      "native": 360.5,
+      "guest": 11404.5
     },
     "首个fork微秒": {
       "native": [
-        2174,
-        823
+        2521,
+        2125
       ],
       "guest": [
-        689133,
-        760206
+        699089,
+        732263
       ]
     },
-    "边界": "当前 APK 与原生对照；guest 首个 fork 包含 AMS 出生；不是退役或信号端点的分段测量，不作改前/改后收益结论"
+    "边界": "当前 APK 与原生对照；guest 首个 fork 包含 AMS 出生；不是退役或信号端点的分段测量，不作改前/改后收益结论",
+    "覆盖": "200次成功fork；每次确认正PID、wait4对应回收且退出状态为0"
   },
   "executor 最终退役验证": {
     "结论": "../workers/executor-pool.md#最终退役",
@@ -371,26 +662,31 @@
     "结论": "x64-validation.md",
     "设备": "22101317C / API34 / 4KiB 真机",
     "构建": "debug",
-    "APK": "7cfad69cbe5d9c933fded1c5f27c47c86473ed03f7a549e0d32f007fc22a7516",
+    "APK": "de89f1806d3d875a6dda07a295e590e727ce31c581106201bd92c7ecee5537f5",
     "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
     "Box64": "c5dcc8f2e83a96e9c7a9d713ac46addbc1b50f33f8366830aad039df97d009a8",
     "上游提交": "e2345d735af36f7915ab861a55b489d69f2350c7",
     "输入": "该提交 CMakeLists.txt 的非 Android、非 BOX32 分支：原版 34 个 Linux x64 ELF、参考文本与 x64lib；保留各项原参数和环境变量",
     "输入 SHA-256": "637a0f03fdb92255621710c3a8fcf710c43237852e06caeb6dd8c78a47ccae9f",
     "输入指纹算法": "freeze.json 的 inputs 对象按键排序，以紧凑 JSON 编码为 UTF-8 后计算 SHA-256",
-    "测试入口 SHA-256": "74b7a987e6f648e947466b9e7e79b68caf96eb4232dcab59eee3dfd451889491",
+    "测试入口 SHA-256": "dcc0c284c667cab020dde6a275fa07996beee265f7223d078e362aca7d92a7c9",
     "执行": "同一安装 APK，经 Mac runsc、binfmt、APK assets API、Sentry 与 a64shim；每项 600 秒，顺序执行",
-    "结果": "34/34 通过，零失败、零超时；原退出码为 0，stdout 逐字节匹配上游参考；容器与物理 Worker 均无残留"
+    "结果": "34/34 通过，零失败、零超时；原退出码为 0，stdout 逐字节匹配上游参考；容器与物理 Worker 均无残留",
+    "运行前提": "normal MainActivity opened before the suite; no power policy changes",
+    "冻结文件": {
+      "freeze.json": "9a34d2d901ff8fff11d28e157edd96e2dd98d8989d43479b84f714fead077354",
+      "summary.json": "f948ebd3b2ec9b9f738c995bfd52199a62b88eb88c52cef5dd74ebc268d1d701"
+    }
   },
   "Box64 分层性能": {
     "结论": "../dbt/x64-performance.md",
     "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB 真机",
     "构建": "debug",
-    "APK": "7cfad69cbe5d9c933fded1c5f27c47c86473ed03f7a549e0d32f007fc22a7516",
+    "APK": "de89f1806d3d875a6dda07a295e590e727ce31c581106201bd92c7ecee5537f5",
     "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
     "C源码": "6a4bb1b3d171e295202436c4cdf11f39c5cf9b43b6e2549ddfbaef7c39b8e5f5",
-    "计算/系统调用入口": "6032d6f7f3e0affe13f03aa162ead5e0e74b54f7eb103cc9f2b04a7df1bf867c",
-    "端到端入口": "715bd7e7640e830a7a81bcda97e617cfc87d01badca2edd42041857f215090b4",
+    "计算/系统调用入口": "5eef4149c18871f1ef00037f0cac1d0685a259d6c786f94c08eee046e0140584",
+    "端到端入口": "5eef4149c18871f1ef00037f0cac1d0685a259d6c786f94c08eee046e0140584",
     "ELF": {
       "bench-a64": "e36e3cea3eb2083e7924aa0cc33c8e0f9a907fbffa2e78ed500b51840703096b",
       "bench-x64": "5a9485652dfaed0ca761fa474cc9dec21e1d81dc824bdfa7e55fed8fbdddd2a4"
@@ -419,7 +715,17 @@
     "条件": "实际执行TID核对CPU允许集合0xff、nice=1；不锁频、不固定CPU；正反两次，每次六轮，首轮单列；计算先24次预热；保留已有App共享DBT缓存；原版与产品Box64.text一致",
     "覆盖": "472条分层记录＋48条完整业务记录；40次成功程序执行；全部checksum和覆盖一致，容器与Worker无残留",
     "输入": "200万整数、2MiB读改写16遍、131072项堆排序、131072节点递归16遍、512KiB文本8遍；getpid/futex EAGAIN每轮20万，8字节pipe往返每轮1万；32768节点malloc/插入/遍历/free；短启动与六轮完整业务程序",
-    "边界": "APK集成计算区间而非固定核独立Engine；guest CPU时钟不当作宿主TID时间；原生Box64直接运行于Android内核，shell/App身份不同；原生ARM64 musl与x64 glibc不同，不分摊未实测的各层占比"
+    "边界": "APK集成计算区间而非固定核独立Engine；guest CPU时钟不当作宿主TID时间；原生Box64直接运行于Android内核，shell/App身份不同；原生ARM64 musl与x64 glibc不同，不分摊未实测的各层占比",
+    "冻结文件": {
+      "identity.json": "5db9f3dd1710c6ac926bb1f668e177da7b5a36921ff330a4fdb77d4e74ca5042",
+      "records.json": "676d84398575519ee82f27d8be42c61e0c0132a3363337b49d93c0406b69de73",
+      "summary.json": "3052929cb72804b69ddde2cbd5547182d028bd31294eda8991494f352706da96"
+    },
+    "完整业务冻结文件": {
+      "identity.json": "f666b460cc1f094d9236dc6ad9777397794f237b48b71e60910bb35b5d006c6a",
+      "records.json": "b9b88d2cc32ae7e89126ae9062ff402e8a297540fa3ddc91c20042dd318ab21a",
+      "summary.json": "52a262ecc7fc741e34dc614df302a34ffda158df7623239a412e6bb585631048"
+    }
   },
   "Box64 独立Engine性能": {
     "结论": "../dbt/x64-performance.md",
@@ -521,29 +827,72 @@
       ]
     },
     "release": {
-      "summary.json": "299319619c12b682fed2f0338673c4fc58aa3049729af37d2575efea757dbb87",
-      "run_isolated.py": "23881db652e1ea1e36e6e60e66088574ab05f0627f0559c47c50928fb252152b",
-      "dbt_probe.rs": "6eba99e80c89a2cae4e819063cfd7f29f175b3e4b1ea9135582686f66dc0530d",
-      "Cargo.lock": "e486cb1f0e061fc397e0e70fe35640dce5cec341c5cf975b0564ee433f590d1d",
-      "production.rs": "5fa05da3bafd8b40fd35648c4d68cbe1b7c3bafb35e2ed5ac6e1aaec54857778",
-      "dbt_probe": "6a170011d0fe778cac0d57ee3bea105b2e66e31d267217ff31b6c6ed2547f6a0",
-      "records.json": "6ccaae218dc6ed8b1c079c12f38e7392d7e70b1c5f20ac0da6a3a38247eec74e",
-      "fixtures.json": "ed75aab25a10ba1c98f45974e773a34da401e744f0a77e70855b211e9365c041"
+      "identity.json": "95c011c0df567502b8d2a177fe75158735bfe3134d039564bd2d728e66c3d699",
+      "summary.json": "851f6b7e4f3b2aebb97e44e0bd8ea32530f55a715e2b9249ac929e606c247edd",
+      "records.json": "b73fe4875db78f89d328c4a22acda3aa6dbfdddab81ca9388cf7586306dfb923",
+      "run_isolated.py": "bcdb12e0d4a6ec989b8fbc09611dabc38301ddb3a6e6d2d34224e0c4eff8e473",
+      "dbt_probe": "4947a85223b0fa4ceba36928096dae8c8d68269c5eecde7e2c891bc130c3873e"
     },
     "debug": {
-      "summary.json": "18242e85f0fe716f7049271d4a613fc5b60e7165cccf0b5a22f09ab0b1c1ac45",
-      "run_isolated.py": "23881db652e1ea1e36e6e60e66088574ab05f0627f0559c47c50928fb252152b",
-      "dbt_probe.rs": "6eba99e80c89a2cae4e819063cfd7f29f175b3e4b1ea9135582686f66dc0530d",
-      "Cargo.lock": "e486cb1f0e061fc397e0e70fe35640dce5cec341c5cf975b0564ee433f590d1d",
-      "production.rs": "5fa05da3bafd8b40fd35648c4d68cbe1b7c3bafb35e2ed5ac6e1aaec54857778",
-      "dbt_probe": "626d37bfc16fe7cd56cf4991956f5d0ff3b1de44886a13671d68b39c32cc0f3c",
-      "records.json": "428f6f3ee2150bb2c041ebdbea6271a48fcec01910fbd3596d21e02b6896bceb",
-      "fixtures.json": "ed75aab25a10ba1c98f45974e773a34da401e744f0a77e70855b211e9365c041"
+      "identity.json": "73f91df25ff5f386d3366069c85ad1460ee19e6889216898972f98ea505031bc",
+      "summary.json": "89f20705dcde5d53cddec19b6744cb3d169f73b956e2165ebb7cbcf231b64438",
+      "records.json": "3ea2dec4481d2d8e71ea1845345a97b6441607e8c19f5ccdfd41faed69915a91",
+      "run_isolated.py": "bcdb12e0d4a6ec989b8fbc09611dabc38301ddb3a6e6d2d34224e0c4eff8e473",
+      "dbt_probe": "799f567c262c83549482d281a0bf7c259365eb9dffe80c0c3b5f125104d28380"
     },
     "编译器": "仓库固定NDK 30.0.16248370 aarch64-linux-android26-clang；产品Cargo release/dev配置；a64shim-probes启用probe，发射器不改动",
-    "条件": "CPU7 A78、CPU0 A55；同进程原生/实际Engine执行TID都核对单CPU亲和性与nice=0；同memfd物理数据页；不锁频；全新Engine、无共享磁盘缓存；首次单列，预热24批，CPU和输入正反顺序两轮；release各8批、debug各4批，原生/Engine逐批交替；计时外重置、完整数据及现场检查；稳态发射版本稳定",
-    "覆盖": "48次独立进程，672条计时＋48条元数据；六个输入含空返回，五组实际Box64算法发射码；全部checksum、完整8.15MiB数据和应保留现场校验通过",
-    "边界": "Box64原始ARM64指令字不变；重定位字面量池指针，增加确定性C ABI驱动；每批含一次本地终止，不经过Sentry；不覆盖原Box64首次编译、JIT失效/重新发布交互、运行库及syscall；当前索引代码含驱动，不是总驻留空间或PSS"
+    "条件": "CPU7 A78、CPU0 A55；同进程原生/实际Engine执行TID都核对单CPU亲和性和nice=0；同memfd物理数据页；不锁频；全新Engine、无共享磁盘缓存；首次单列，至少24批预热并连续64整批全部入口契约版本不变，最多320批；CPU和输入正反顺序两轮；release各9批、debug各5批，原生/Engine逐批交替；计时外重置、完整数据及现场检查；测量后版本核对",
+    "覆盖": "48次独立进程，768条计时（672条稳态、96条首次）＋48条元数据；六个输入含空返回，五组实际Box64算法发射码；全部checksum、完整8.15MiB数据和应保留现场校验通过",
+    "边界": "Box64原始ARM64指令字不变；重定位字面量池指针，增加确定性C ABI驱动；每批含一次本地终止，不经过Sentry；不覆盖原Box64首次编译、JIT失效/重新发布交互、运行库及syscall；当前索引代码含驱动，不是总驻留空间或PSS",
+    "PMU": {
+      "scope": "same frozen release Engine and original Box64 tree; one event at a time, exact post-stability gate, 40 complete Native/Engine pairs; counts are PC-scoped weighted samples, not per-instruction exclusive time or an optimality bound",
+      "rows": [
+        {
+          "cpu": 7,
+          "event": "cpu-cycles:u",
+          "code_event_ratio": 1.9073055773762766,
+          "engine_code_share": 0.9991769547325103,
+          "binary": "4947a85223b0fa4ceba36928096dae8c8d68269c5eecde7e2c891bc130c3873e",
+          "passes": 40,
+          "samples_lost": 0,
+          "analysis_sha256": "7df3e211b697dfc9a23779e6c299b25874c47bd10f95d82c1c532c78c228b8be",
+          "identity_sha256": "5d7cbefd0a5c8841c6132f85f48ea8a1924159bd251ebf09a0231932efd9512c"
+        },
+        {
+          "cpu": 7,
+          "event": "instructions:u",
+          "code_event_ratio": 1.8830442081701175,
+          "engine_code_share": 1.0,
+          "binary": "4947a85223b0fa4ceba36928096dae8c8d68269c5eecde7e2c891bc130c3873e",
+          "passes": 40,
+          "samples_lost": 0,
+          "analysis_sha256": "3cc5f31d0b467556bfd442a212b86366d479c9a06d481f5f69f21de12846b587",
+          "identity_sha256": "d264db34a4dd069a64ed924bbb086e293e16e29832fd218be3392ddc40e603ff"
+        },
+        {
+          "cpu": 0,
+          "event": "cpu-cycles:u",
+          "code_event_ratio": 1.9638599810785242,
+          "engine_code_share": 0.9991336157104351,
+          "binary": "4947a85223b0fa4ceba36928096dae8c8d68269c5eecde7e2c891bc130c3873e",
+          "passes": 40,
+          "samples_lost": 0,
+          "analysis_sha256": "648806f915b8d0e54ee9928a58785e5434c0944b747545ebda8f65e2d5ef8459",
+          "identity_sha256": "6b3ce355c24fd7cef438a79f5504e7eaea0c8e0ab250eff8148e2c555b98aeef"
+        },
+        {
+          "cpu": 0,
+          "event": "instructions:u",
+          "code_event_ratio": 1.893395841826335,
+          "engine_code_share": 0.9998923573735199,
+          "binary": "4947a85223b0fa4ceba36928096dae8c8d68269c5eecde7e2c891bc130c3873e",
+          "passes": 40,
+          "samples_lost": 0,
+          "analysis_sha256": "21f981c342032c4fdcb0fbc3f13c8a47a8584cb0437a63812c9f9f4a7611f56c",
+          "identity_sha256": "70558e63f06812195e34d82cc87f7d545001be50a6c8c0e1b3132740fac9babb"
+        }
+      ]
+    }
   },
   "Box64 原生与ARM64固定核对照": {
     "结论": "../dbt/x64-performance.md#1-box64原生x64程序相对原生arm64的成本",
@@ -586,5 +935,489 @@
     "条件": "CPU7 A78 (MIDR 0x411fd411)、CPU0 A55 (MIDR 0x412fd050)，执行TID前后核对单CPU亲和性和nice=0；不锁频；CPU和原生ARM64/Box64路径均正反顺序各一次；首次函数调用-1单列，24批预热后9批，第0批再单列，使用其余16个稳态样本；时钟/校验/重置边界沿用bench.c",
     "覆盖": "8次成功进程执行、400条计时记录；两路全部checksum一致；每次执行前后的实际TID未变；设备临时输入已回收",
     "边界": "热计算不含guest syscall；同源C的跨ISA编译及ARM64 musl/x64 glibc差异仍在；首次调用不保证Box64强制冷编译；不将第一层与独立Engine的第二层倍数相乘作为产品成绩；读改写波动较大，保留全部原始范围"
+  },
+  "a64shim 翻译与现场验证": {
+    "设备": "Redmi 22101317C / SM4375 / API34；API26 ARM64模拟器另作兼容验证",
+    "Rust": "宿主90通过；Android136通过、0失败、1个原有子进程helper按设计ignored",
+    "Rust设备测试ELF": "9afb2559c521c87349f4fca7606cdfe75a6cf74f13c69b7bacb3fcfd69e4135f",
+    "产品Engine探针": {
+      "debug": {
+        "probe": "799f567c262c83549482d281a0bf7c259365eb9dffe80c0c3b5f125104d28380",
+        "differential_cases": 198,
+        "unavailable_cases": [
+          "ldapur",
+          "stlur",
+          "fjcvtzs",
+          "fcmla",
+          "fcadd",
+          "eor3",
+          "bcax",
+          "rax1",
+          "xar",
+          "sm3ss1",
+          "sm3tt1a",
+          "sm4e",
+          "sm4ekey",
+          "sha512h",
+          "sha512su1",
+          "fmlal",
+          "fmlal2",
+          "fmlal_2s",
+          "fmlal2_2s",
+          "fmlsl_2s",
+          "fmlsl_4s",
+          "fmlsl2_2s",
+          "fmlsl2_4s",
+          "fmlal_2s_lane0",
+          "fmlal_2s_lane7",
+          "fmlal_4s_lane0",
+          "fmlal_4s_lane7",
+          "fmlal2_2s_lane0",
+          "fmlal2_2s_lane7",
+          "fmlal2_4s_lane0",
+          "fmlal2_4s_lane7",
+          "fmlsl_2s_lane0",
+          "fmlsl_2s_lane7",
+          "fmlsl_4s_lane0",
+          "fmlsl_4s_lane7",
+          "fmlsl2_2s_lane0",
+          "fmlsl2_2s_lane7",
+          "fmlsl2_4s_lane0",
+          "fmlsl2_4s_lane7",
+          "cfinv",
+          "rmif_x16",
+          "setf8_w17",
+          "setf16_w28"
+        ],
+        "publication_mode": "membarrier",
+        "logs": {
+          "debug-full.log": "0a30116a6e6a9be8f30e3d19744e85cf98fc5ef34eecaa914f34bc595c6f696d",
+          "debug-loops.log": "1979dd0abba900f7fef7cd66bc6fe9f0cbf09fa9482fecdbd6278b5276d29321"
+        }
+      },
+      "release": {
+        "probe": "4947a85223b0fa4ceba36928096dae8c8d68269c5eecde7e2c891bc130c3873e",
+        "differential_cases": 198,
+        "unavailable_cases": [
+          "ldapur",
+          "stlur",
+          "fjcvtzs",
+          "fcmla",
+          "fcadd",
+          "eor3",
+          "bcax",
+          "rax1",
+          "xar",
+          "sm3ss1",
+          "sm3tt1a",
+          "sm4e",
+          "sm4ekey",
+          "sha512h",
+          "sha512su1",
+          "fmlal",
+          "fmlal2",
+          "fmlal_2s",
+          "fmlal2_2s",
+          "fmlsl_2s",
+          "fmlsl_4s",
+          "fmlsl2_2s",
+          "fmlsl2_4s",
+          "fmlal_2s_lane0",
+          "fmlal_2s_lane7",
+          "fmlal_4s_lane0",
+          "fmlal_4s_lane7",
+          "fmlal2_2s_lane0",
+          "fmlal2_2s_lane7",
+          "fmlal2_4s_lane0",
+          "fmlal2_4s_lane7",
+          "fmlsl_2s_lane0",
+          "fmlsl_2s_lane7",
+          "fmlsl_4s_lane0",
+          "fmlsl_4s_lane7",
+          "fmlsl2_2s_lane0",
+          "fmlsl2_2s_lane7",
+          "fmlsl2_4s_lane0",
+          "fmlsl2_4s_lane7",
+          "cfinv",
+          "rmif_x16",
+          "setf8_w17",
+          "setf16_w28"
+        ],
+        "publication_mode": "membarrier",
+        "logs": {
+          "release-full.log": "c4b0d9f9aff4326b02cd244ccfffd5ea67e4ca087c7d58bf9294ae3ced414229",
+          "release-loops.log": "1979dd0abba900f7fef7cd66bc6fe9f0cbf09fa9482fecdbd6278b5276d29321"
+        }
+      }
+    },
+    "API26": {
+      "probe": "799f567c262c83549482d281a0bf7c259365eb9dffe80c0c3b5f125104d28380",
+      "differential_cases": 184,
+      "unavailable_cases": [
+        "ldapr",
+        "ldapur",
+        "stlur",
+        "cas",
+        "casp_engine_regs",
+        "swpal",
+        "ldaddal_w",
+        "ldeorl",
+        "fadd_h",
+        "fcvt_h",
+        "fadd_v8h",
+        "sqrdmlah",
+        "sqrdmlsh",
+        "fjcvtzs",
+        "fcmla",
+        "fcadd",
+        "eor3",
+        "bcax",
+        "rax1",
+        "xar",
+        "sm3ss1",
+        "sm3tt1a",
+        "sm4e",
+        "sm4ekey",
+        "sdot",
+        "udot",
+        "sha512h",
+        "sha512su1",
+        "fmlal",
+        "fmlal2",
+        "fmlal_2s",
+        "fmlal2_2s",
+        "fmlsl_2s",
+        "fmlsl_4s",
+        "fmlsl2_2s",
+        "fmlsl2_4s",
+        "fmlal_2s_lane0",
+        "fmlal_2s_lane7",
+        "fmlal_4s_lane0",
+        "fmlal_4s_lane7",
+        "fmlal2_2s_lane0",
+        "fmlal2_2s_lane7",
+        "fmlal2_4s_lane0",
+        "fmlal2_4s_lane7",
+        "fmlsl_2s_lane0",
+        "fmlsl_2s_lane7",
+        "fmlsl_4s_lane0",
+        "fmlsl_4s_lane7",
+        "fmlsl2_2s_lane0",
+        "fmlsl2_2s_lane7",
+        "fmlsl2_4s_lane0",
+        "fmlsl2_4s_lane7",
+        "cfinv",
+        "rmif_x16",
+        "setf8_w17",
+        "setf16_w28",
+        "exclusive_pressure_casp_window"
+      ],
+      "publication_mode": "signal",
+      "logs": {
+        "api26-full.log": "f15d667164b55a3176ac0942219533036266156838da7c8232fc409f566d4a3c",
+        "api26-algorithm.stdout": "ecf0b761911ea05aa15bbb7af5f53fbbe2b8c48a46b1dd9556ba786f49b03c4d",
+        "api26-algorithm.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "覆盖": "正常与精确故障全GPR/Q/NZCV/SP/TLS/FP现场；地址表示、可变字面量数据、真实调用/返回提示命中失配与SP变化、源码重写、并发发布、独占访问、信号与中断；不转记未提供CPU扩展的用例为通过"
+  },
+  "a64shim 发射器与探针源码": {
+    "基提交": "dcfe951",
+    "冻结源码表 SHA256": "3dd5600ee668dc3fedde61f1ca0a5b105e85a5995a5a007eef660b9331106981",
+    "源码文件": {
+      "a64shim/probes/src/bin/control_probe.rs": "696aff85132213f7a9895a2d486c723ce82eaaa191891fc89b0a5ebe3fd0bf65",
+      "a64shim/probes/src/bin/dbt_probe.rs": "6eba99e80c89a2cae4e819063cfd7f29f175b3e4b1ea9135582686f66dc0530d",
+      "a64shim/probes/src/lib.rs": "b844eb9e367ab83e0fb5fa8b3c4fd1fc8ea34e3cedcd89669e8919f5564b7188",
+      "a64shim/probes/src/production/algorithms.rs": "b5cc9d4e2e6a9d8b732376d621fe4f3c968652d1f3e9c797dc3266c77916e990",
+      "a64shim/probes/src/production/box64.rs": "40365517f4b318064aa0d791cc0dcb7165dcc3111de205f65c9feeb9d1722328",
+      "a64shim/probes/src/production/branches.rs": "53d7ad7477d6be101589b0e8a1805482ae26d3d07dadf948e05ddb0c8ff914cc",
+      "a64shim/probes/src/production/cache.rs": "d8f33d698f59ba662d5af4085552e1c21d3b303a5592cf7a7663360e2c87efca",
+      "a64shim/probes/src/production/matrix.rs": "87a1e37f1129e2bee15161bc3adafa0a45f80322843d3d95b198a84390a56360",
+      "a64shim/probes/src/production.rs": "317f7e606bb7bb5a4c05ba11e5e8977628d0df86a662e94ccbc6b87d9ef344e5",
+      "a64shim/probes/src/reference.rs": "c3b737e87148b2ea8c1224ccb0337a9ac1ec1bb85fe8cd030b88817bfd54ca37",
+      "a64shim/src/abi/branch_cache.rs": "fe288d0617f13eaf7ebe816bd98f771d80c3cd949f2c62fcedbc78c56373fc88",
+      "a64shim/src/abi/engine.rs": "b13f67c1678eb942dadaf89969a72bd8bce94efe8d3524a8cc4b3861a9508699",
+      "a64shim/src/abi/mod.rs": "d9eacd747ebc6a5846bf077f9286aa8a71301403ad87d38e71e4eb3c6a4f8945",
+      "a64shim/src/abi/shm.rs": "942494aa3c61cbfabeef9bfaa20b1a5c25dc1c3c654e733f2251fabf89917b4e",
+      "a64shim/src/arena/lifecycle.rs": "675c098607b9ce4ab531c327671435faa23a65c12dd4652195aac13a179815f2",
+      "a64shim/src/arena/mem.rs": "69f18ae37290faf46320268a8923403a0afafa938a478a487de6d52b728aa09c",
+      "a64shim/src/arena/mod.rs": "d064ad1ab103d0adef354c6266eb372ed53c0e6b7583a2cb3fb8b9e12a83ffcd",
+      "a64shim/src/arena/table.rs": "66317fce261871b0faed4f0bde08814529586452a3b701693b9fb8130a24b96f",
+      "a64shim/src/binding.rs": "a3e9c1816c8ea9dba08b656ab010fe5d81b583ef2d8a1b5f4e3998f437bfee30",
+      "a64shim/src/cbinding.rs": "b003e1e0a486c4d545294b0fc644e34ee5a14f7415f2dad083f229e348046d3d",
+      "a64shim/src/isa/coverage.rs": "3ec164c2850675aa992fa441c47c6affd8278d5d6c7038409af6c2a19f0adb1b",
+      "a64shim/src/isa/encode.rs": "a40d12b38e49f19a652bd6209d98cfe49157c2532c7f2ba698948b4902f6f237",
+      "a64shim/src/isa/exposed.rs": "75c4b57c1246a7ca1681c0206a63a108f27719c24b8a29dab41c2b99559366f8",
+      "a64shim/src/isa/mod.rs": "eb9d39ca117f6b4d57d76cb3bee7cb0b73f598997b36580b23a8d4d61d95e30c",
+      "a64shim/src/isa/rename.rs": "5f8078e9bfa42a0e15df379e8a056e8eb536a6629073dc06c4b0e8eee5d02baf",
+      "a64shim/src/lib.rs": "1932a33060b666f0f6f27cad5d41ee3e810ccf27dbea7745412f5ca8dc4c385b",
+      "a64shim/src/runtime/asm.rs": "36e79ab34899fa4e4607da7da1175d877665e8c3405f881afa750287d9777c56",
+      "a64shim/src/runtime/bootstrap.rs": "84f88eb9d71a63faa4b827adc8fe373c9552c63eb77cb3326f24fab948682046",
+      "a64shim/src/runtime/cache/bundle.rs": "b8b42727dd52e85b8320891e15dd15bbe942efedbc45891f9a086a1d9b11664d",
+      "a64shim/src/runtime/cache/mod.rs": "061679cac4f080db6cc132ae2a1022c58847b017cf18c979dbc93d517d054b25",
+      "a64shim/src/runtime/cache/prepared.rs": "15831c4f6f544fb5fe72a1ff90d5ddcf126582fed1f6794ad106d3bf76feb0bf",
+      "a64shim/src/runtime/cache/tests.rs": "c9a37e3a6f85790a714ea36530e509aeba8c1c482a0d95bb4d962427d6d246cc",
+      "a64shim/src/runtime/control.rs": "e3fb717d2203536d63f49a5a50869ade17cbbbff86aa211c5019ba8d5b40f6f8",
+      "a64shim/src/runtime/engine.rs": "ed105e31e8040de0528d2a10167578339fd752c41ebb990075115eccacbba2c8",
+      "a64shim/src/runtime/files.rs": "df840e2c4de242548608741f450170e9ba2de196d4828d9afa9a9ed30836fc2c",
+      "a64shim/src/runtime/memory.rs": "34c600c25c9b94464d9dbd5372ef5ebde22c7fc793298af3f7bd50d46b64f7c7",
+      "a64shim/src/runtime/mod.rs": "4a7892f67b4f313c2feb1466fc375e1c6b1204cc5a377aa8607bd1cf508c00da",
+      "a64shim/src/runtime/signal.rs": "c1127103831b2df1836363a9bda4fb67cd681c29940ed9a196623ceff7c91000",
+      "a64shim/src/runtime/sys/cache.rs": "b2f313c1e52c2449ebcd0eaffc733ebdf37c7c611316c79bf28297fa09bcf874",
+      "a64shim/src/runtime/sys.rs": "357b2ff22d887aec014af1a31d49a6ebe4766035ddf07ce540b6a6a2c99e9da1",
+      "a64shim/src/translate/block/aliases.rs": "f2a7bbc1d3f2667d5878288ebbf027e31c1388e379717028cae6733569a9bbfe",
+      "a64shim/src/translate/block/hot.rs": "974ea1134e5ac132961f43f5e8061a5c4e1f6f332caefde950cf3c382f9292e3",
+      "a64shim/src/translate/block/mod.rs": "2e1cdabfc7336cfbf4153c064f4dc22bf32b33ddf1cb36a9cd2208336b15f2e3",
+      "a64shim/src/translate/block/region.rs": "3515a3b406ce34271c1c4cc92e38d06f81eefe427e4a8c5a2a8584d3aa08f817",
+      "a64shim/src/translate/block/tests.rs": "c2b9eddda6d057e92a392def643eb7062a1c5dfb4d4fb9befb8aa6b16018df14",
+      "a64shim/src/translate/constants.rs": "86eb4a38013d998f01658a6fa69baa6855225981aaf63ba38e60eb20f995d96d",
+      "a64shim/src/translate/mod.rs": "155d7c2cc3fc2b2bd8935fe7e1082b1c83dbc31a4955b63644acafd27635a5e2"
+    },
+    "等价源码整理": [],
+    "边界": "冻结APK和独立probe的SHA256为实际测量身份；未来重建产物与编译器源码指纹须重新记录",
+    "ARM64原生调用驱动修正": {
+      "scope": "same final product Engine src and APK; only native C ABI probe entry changes ADR+BR/RET to matched BLR/RET; original calculation body, all16 inputs, shared physical+virtual data/stack, all-contract64 remain unchanged",
+      "delta_files": {
+        "a64shim/probes/src/production/algorithms.rs": "9e965318374934fc0250a7d3122071c187bd8c1b9434554e03714f07ea1c892a"
+      },
+      "product_apk": "de89f1806d3d875a6dda07a295e590e727ce31c581106201bd92c7ecee5537f5",
+      "product_source_table": "3dd5600ee668dc3fedde61f1ca0a5b105e85a5995a5a007eef660b9331106981",
+      "debug_probe": "4027cf0abb1f3990f8bb586539c25a4efd36f10755838a87b74101e4f8324b49",
+      "release_probe": "9e79d53b8533d8a13ac3d31c9331adb13c310d365bdc80dabf3d737449b77b6a",
+      "validation": {
+        "debug": {
+          "differential_cases": 198,
+          "log_sha256": "7f01e1068d609ae663da8e1197f3510267ab732361fecb205a217fed5b3d6a89"
+        },
+        "release": {
+          "differential_cases": 198,
+          "log_sha256": "6129469bca19c18a0d1cd4d41b6e95e2c1f396cf145b0328ac8d596eb886040e"
+        },
+        "API26": {
+          "differential_cases": 184,
+          "full_log_sha256": "a975c52a1dc4996c4ee9777c40de208505379536d245cf870b340d5d5b3d2da5",
+          "native_driver_sha256": "add3bcb23c106916c5b8a879621d4c589b570b3df3169ee6caac21636fc3f1f5"
+        }
+      }
+    }
+  },
+  "A55递归栈布局诊断": {
+    "构建": "同最终产品src的debug Engine；仅诊断驱动增加输入SP选择，标准BLR/RET",
+    "输入": "同进程、同物理/虚拟数据和栈页、同代码及TID；131072节点x40；8种栈顶偏移正反16case，4稳态/路/case，全部契约64批稳定",
+    "源及二进制": {
+      "scope": "all final product src unchanged; diagnostic probe runs 8 predetermined SP offsets in forward/reverse order within one Harness, one physical data/stack allocation, same native code and TIDs; only input.sp differs",
+      "product_source_files": {
+        "src/abi/branch_cache.rs": "fe288d0617f13eaf7ebe816bd98f771d80c3cd949f2c62fcedbc78c56373fc88",
+        "src/abi/engine.rs": "b13f67c1678eb942dadaf89969a72bd8bce94efe8d3524a8cc4b3861a9508699",
+        "src/abi/mod.rs": "d9eacd747ebc6a5846bf077f9286aa8a71301403ad87d38e71e4eb3c6a4f8945",
+        "src/abi/shm.rs": "942494aa3c61cbfabeef9bfaa20b1a5c25dc1c3c654e733f2251fabf89917b4e",
+        "src/arena/lifecycle.rs": "675c098607b9ce4ab531c327671435faa23a65c12dd4652195aac13a179815f2",
+        "src/arena/mem.rs": "69f18ae37290faf46320268a8923403a0afafa938a478a487de6d52b728aa09c",
+        "src/arena/mod.rs": "d064ad1ab103d0adef354c6266eb372ed53c0e6b7583a2cb3fb8b9e12a83ffcd",
+        "src/arena/table.rs": "66317fce261871b0faed4f0bde08814529586452a3b701693b9fb8130a24b96f",
+        "src/binding.rs": "a3e9c1816c8ea9dba08b656ab010fe5d81b583ef2d8a1b5f4e3998f437bfee30",
+        "src/cbinding.rs": "b003e1e0a486c4d545294b0fc644e34ee5a14f7415f2dad083f229e348046d3d",
+        "src/isa/coverage.rs": "3ec164c2850675aa992fa441c47c6affd8278d5d6c7038409af6c2a19f0adb1b",
+        "src/isa/encode.rs": "a40d12b38e49f19a652bd6209d98cfe49157c2532c7f2ba698948b4902f6f237",
+        "src/isa/exposed.rs": "75c4b57c1246a7ca1681c0206a63a108f27719c24b8a29dab41c2b99559366f8",
+        "src/isa/mod.rs": "eb9d39ca117f6b4d57d76cb3bee7cb0b73f598997b36580b23a8d4d61d95e30c",
+        "src/isa/rename.rs": "5f8078e9bfa42a0e15df379e8a056e8eb536a6629073dc06c4b0e8eee5d02baf",
+        "src/lib.rs": "1932a33060b666f0f6f27cad5d41ee3e810ccf27dbea7745412f5ca8dc4c385b",
+        "src/main/AndroidManifest.xml": "daa0fb1f32ba7ea85a07ef6302ab3d58c3407d7fd2aa03ec132cb9e38e8d9849",
+        "src/runtime/asm.rs": "36e79ab34899fa4e4607da7da1175d877665e8c3405f881afa750287d9777c56",
+        "src/runtime/bootstrap.rs": "84f88eb9d71a63faa4b827adc8fe373c9552c63eb77cb3326f24fab948682046",
+        "src/runtime/cache/bundle.rs": "b8b42727dd52e85b8320891e15dd15bbe942efedbc45891f9a086a1d9b11664d",
+        "src/runtime/cache/mod.rs": "061679cac4f080db6cc132ae2a1022c58847b017cf18c979dbc93d517d054b25",
+        "src/runtime/cache/prepared.rs": "15831c4f6f544fb5fe72a1ff90d5ddcf126582fed1f6794ad106d3bf76feb0bf",
+        "src/runtime/cache/tests.rs": "c9a37e3a6f85790a714ea36530e509aeba8c1c482a0d95bb4d962427d6d246cc",
+        "src/runtime/control.rs": "e3fb717d2203536d63f49a5a50869ade17cbbbff86aa211c5019ba8d5b40f6f8",
+        "src/runtime/engine.rs": "ed105e31e8040de0528d2a10167578339fd752c41ebb990075115eccacbba2c8",
+        "src/runtime/files.rs": "df840e2c4de242548608741f450170e9ba2de196d4828d9afa9a9ed30836fc2c",
+        "src/runtime/memory.rs": "34c600c25c9b94464d9dbd5372ef5ebde22c7fc793298af3f7bd50d46b64f7c7",
+        "src/runtime/mod.rs": "4a7892f67b4f313c2feb1466fc375e1c6b1204cc5a377aa8607bd1cf508c00da",
+        "src/runtime/signal.rs": "c1127103831b2df1836363a9bda4fb67cd681c29940ed9a196623ceff7c91000",
+        "src/runtime/sys/cache.rs": "b2f313c1e52c2449ebcd0eaffc733ebdf37c7c611316c79bf28297fa09bcf874",
+        "src/runtime/sys/cache.sql": "eebbfe1c64f33dfde7dc26a5ce8d204b8e077f8e9ab6158b1079093ac8d465fa",
+        "src/runtime/sys.rs": "357b2ff22d887aec014af1a31d49a6ebe4766035ddf07ce540b6a6a2c99e9da1",
+        "src/translate/block/aliases.rs": "f2a7bbc1d3f2667d5878288ebbf027e31c1388e379717028cae6733569a9bbfe",
+        "src/translate/block/hot.rs": "974ea1134e5ac132961f43f5e8061a5c4e1f6f332caefde950cf3c382f9292e3",
+        "src/translate/block/mod.rs": "2e1cdabfc7336cfbf4153c064f4dc22bf32b33ddf1cb36a9cd2208336b15f2e3",
+        "src/translate/block/region.rs": "3515a3b406ce34271c1c4cc92e38d06f81eefe427e4a8c5a2a8584d3aa08f817",
+        "src/translate/block/tests.rs": "c2b9eddda6d057e92a392def643eb7062a1c5dfb4d4fb9befb8aa6b16018df14",
+        "src/translate/constants.rs": "86eb4a38013d998f01658a6fa69baa6855225981aaf63ba38e60eb20f995d96d",
+        "src/translate/mod.rs": "155d7c2cc3fc2b2bd8935fe7e1082b1c83dbc31a4955b63644acafd27635a5e2"
+      },
+      "probe_algorithms_sha256": "fffa0519829696cdf16fd6b1a69cbfed5969a7b84f9d035da8c055d4124965ef",
+      "offsets": [
+        4096,
+        4080,
+        4064,
+        4048,
+        4032,
+        4016,
+        4000,
+        3984
+      ],
+      "plan": "one CPU0 process, recursive_tree131072 x40, 16 offset cases, 4 steady samples per path per case; all-contract64 stability independently checked after each input change",
+      "binary_sha256": "f12fb5c934e8e1c1427559a076ed7fdb1740c14661dee40c5483f420f5504f2a",
+      "binary_sha256_blr": "12a7e25823419c1a59a9059960a90032303e4738322a3c76507919621a767b0f",
+      "probe_algorithms_sha256_blr": "67b8275b06045030f6a92f55fef06260f08965e089c480f7e896279272cabf90",
+      "native_entry": "standard BLR/RET"
+    },
+    "结果": [
+      {
+        "stack_offset": 4096,
+        "native": {
+          "median_ns": 256251718.5,
+          "min_ns": 249896771,
+          "max_ns": 258721667,
+          "samples": 8
+        },
+        "engine": {
+          "median_ns": 154378437.0,
+          "min_ns": 153238490,
+          "max_ns": 171024583,
+          "samples": 8
+        },
+        "ratio": 0.6024483968485074
+      },
+      {
+        "stack_offset": 4080,
+        "native": {
+          "median_ns": 108235781.0,
+          "min_ns": 107504271,
+          "max_ns": 125722865,
+          "samples": 8
+        },
+        "engine": {
+          "median_ns": 153686276.0,
+          "min_ns": 153389062,
+          "max_ns": 155934375,
+          "samples": 8
+        },
+        "ratio": 1.419921162669857
+      },
+      {
+        "stack_offset": 4064,
+        "native": {
+          "median_ns": 108118437.5,
+          "min_ns": 107165261,
+          "max_ns": 125628333,
+          "samples": 8
+        },
+        "engine": {
+          "median_ns": 154216562.5,
+          "min_ns": 153252240,
+          "max_ns": 171284583,
+          "samples": 8
+        },
+        "ratio": 1.4263669182233605
+      },
+      {
+        "stack_offset": 4048,
+        "native": {
+          "median_ns": 108198932.5,
+          "min_ns": 107310260,
+          "max_ns": 110106198,
+          "samples": 8
+        },
+        "engine": {
+          "median_ns": 154565989.5,
+          "min_ns": 153344531,
+          "max_ns": 171357031,
+          "samples": 8
+        },
+        "ratio": 1.428535253802065
+      },
+      {
+        "stack_offset": 4032,
+        "native": {
+          "median_ns": 254588828.0,
+          "min_ns": 250310052,
+          "max_ns": 259456562,
+          "samples": 8
+        },
+        "engine": {
+          "median_ns": 153660937.5,
+          "min_ns": 153307865,
+          "max_ns": 154936042,
+          "samples": 8
+        },
+        "ratio": 0.6035651238396054
+      },
+      {
+        "stack_offset": 4016,
+        "native": {
+          "median_ns": 107569167.0,
+          "min_ns": 105823490,
+          "max_ns": 116427031,
+          "samples": 8
+        },
+        "engine": {
+          "median_ns": 153742344.0,
+          "min_ns": 149802605,
+          "max_ns": 155081458,
+          "samples": 8
+        },
+        "ratio": 1.4292417454529511
+      },
+      {
+        "stack_offset": 4000,
+        "native": {
+          "median_ns": 107563125.5,
+          "min_ns": 102462865,
+          "max_ns": 108346510,
+          "samples": 8
+        },
+        "engine": {
+          "median_ns": 153595052.0,
+          "min_ns": 151439167,
+          "max_ns": 170013489,
+          "samples": 8
+        },
+        "ratio": 1.4279526676639756
+      },
+      {
+        "stack_offset": 3984,
+        "native": {
+          "median_ns": 107829479.5,
+          "min_ns": 106846563,
+          "max_ns": 123770937,
+          "samples": 8
+        },
+        "engine": {
+          "median_ns": 153948724.0,
+          "min_ns": 153347292,
+          "max_ns": 171278073,
+          "samples": 8
+        },
+        "ratio": 1.4277053428603446
+      }
+    ],
+    "验证": {
+      "completed_utc": "2026-10-18T03:46:11.696254+00:00",
+      "metadata": 16,
+      "timings": 160,
+      "source_fnv64": "6a03a0701529369a",
+      "indexed_words": [
+        2384,
+        2384,
+        2384,
+        2384,
+        2384,
+        2384,
+        2384,
+        2384,
+        2384,
+        2384,
+        2384,
+        2384,
+        2384,
+        2384,
+        2384,
+        2384
+      ]
+    },
+    "说明": "页边界Native约256ms，其他预定偏移约108ms，Engine约154ms；不将0.60倍解释为普遍收益；底层微架构原因未定位"
   }
 }

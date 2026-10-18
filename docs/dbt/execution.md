@@ -10,7 +10,7 @@ x86_64 程序由 [Box64](box64.md) 先生成 arm64 代码；Box64 本体、包�
 
 | 项目 | 为什么必须 | 做法 |
 |---|---|---|
-| 地址 | executor 进程里同时住着 ART、Binder 与 Rust 运行时,guest 地址空间不能直接占用宿主地址 | 每个 executor 预留一段宿主窗口,基址为 B。guest 寄存器始终保存逻辑地址 G,访存时由 DBT 把基址寄存器换成 B+G。硬件 SP 保存窗口内的实际地址,故障回译时减去 B |
+| 地址 | executor 进程里同时住着 ART、Binder 与 Rust 运行时，guest 地址空间不能直接占用宿主地址 | 每个executor预留基址为B的宿主窗口。默认寄存器保存逻辑值G，访存时转换为B+G；SP及满足条件的区域内地址寄存器可直接保存B+G，退场和精确故障时恢复逻辑值，见[地址表示](translation.md#区域内的地址表示) |
 | TPIDR_EL0 | 硬件 TLS 寄存器属于宿主(bionic 与 Go 运行时都依赖它) | `mrs/msr tpidr_el0` 改写为读写线程私有现场里的 guest TLS 值 |
 | syscall | guest 的 `svc` 必须交给 gVisor,不能落到宿主内核 | `svc` 结束当前块,把完整现场写回 sysmsg,按上游协议交给 Sentry |
 

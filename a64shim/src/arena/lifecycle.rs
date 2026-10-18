@@ -1011,7 +1011,7 @@ mod tests {
             GuestPc(0x10000),
             &[0x94004000], // bl 0x20000
             &sources,
-            Some(GuestPc(0x20000)),
+            crate::translate::block::RegionGoal::Trace(Some(GuestPc(0x20000))),
             EntryContract::canonical(None),
             geometry,
             false,

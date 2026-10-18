@@ -61,6 +61,8 @@ class IsolatedRun:
                         metadata = [item for item in values if item['suite'] == 'box64_isolated_metadata']
                         if len(samples) != 2 * (args.passes + 1) or len(metadata) != 1 or not metadata[0]['stable']:
                             raise ValueError('incomplete independent measurement: ' + tag)
+                        if metadata[0]['contract_scope'] != 'all' or metadata[0]['stable_batches'] != 64 or not 64 <= metadata[0]['warmups'] <= 320:
+                            raise ValueError('all entry contracts must be stable: ' + tag)
                         for value in values:
                             value.update(kernel=case['name'], round=round_index)
                             records.append(value)

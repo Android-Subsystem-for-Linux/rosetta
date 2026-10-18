@@ -154,10 +154,10 @@ class Measurement:
                 remote = ['taskset', format(1 << cpu, 'x'), *remote]
             remote = ['nice', '-n', str(self.nice), *remote]
             command = ['adb', '-s', self.args.device, 'shell', '-T', shlex.join(remote)]
-        started = time.monotonic()
         lines, before, after, first_output = [], [], [], None
         print('START', label, flush=True)
         with (directory / 'stderr').open('wb') as errors, (directory / 'stdout').open('wb') as output:
+            started = time.monotonic()
             with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=errors, env=self.env, bufsize=0) as process:
                 deadline = started + 1800
@@ -168,10 +168,10 @@ class Measurement:
                         line = process.stdout.readline()
                         if not line:
                             break
-                        output.write(line)
-                        output.flush()
                         if first_output is None:
                             first_output = time.monotonic() - started
+                        output.write(line)
+                        output.flush()
                         text = line.decode().strip()
                         lines.append(text)
                         if text.startswith('READY '):
@@ -186,6 +186,7 @@ class Measurement:
                                     raise RuntimeError('execution threads changed during the measurement')
                             process.stdin.write(b'G'); process.stdin.flush()
                     rc = process.wait(timeout=20)
+                    finished = time.monotonic()
                 finally:
                     if process.poll() is None:
                         process.terminate()
@@ -199,7 +200,7 @@ class Measurement:
                                                stderr=subprocess.STDOUT, timeout=20)
         (directory / 'stdout').write_text('\n'.join(lines) + '\n')
         self.save(directory / 'result.json', {'rc': rc, 'command': command, 'first_output_seconds': first_output,
-                  'total_seconds': time.monotonic() - started, 'threads_before': before, 'threads_after': after})
+                  'total_seconds': finished - started, 'threads_before': before, 'threads_after': after})
         if rc:
             raise RuntimeError(label + ': ' + (directory / 'stderr').read_text())
         records = [json.loads(line) for line in lines if line.startswith('{')]

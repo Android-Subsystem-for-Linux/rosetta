@@ -1,6 +1,6 @@
 //! 同一输入的原生/DBT 差分。编码来自仓内保存的 NDK Clang oracle;
 //! 比较全部 GPR/FPSIMD、NZCV/DIT、逻辑写回和 backing 写入。
-use super::{CODE, DATA, DATA_FILE, Harness, STACK};
+use super::{CODE, DATA, DATA_FILE, Harness, STACK, STACK_FILE};
 use a64shim::{
     abi::GuestImage,
     isa::{self, Action, Base, Reg},
@@ -11,14 +11,15 @@ use std::os::unix::fs::FileExt;
 const ATOMICS: u64 = 1 << 8;
 const LRCPC: u64 = 1 << 15;
 const ILRCPC: u64 = 1 << 26;
-const STACK_FILE: u64 = 24 << 20;
 
 #[derive(Clone)]
 struct Case {
     name: &'static str,
     words: Vec<u32>,
     required: u64,
-    base_reg: usize,
+    base_regs: Vec<usize>,
+    pointer_outputs: Vec<usize>,
+    values: Vec<(usize, u64)>,
     compare: bool,
     fault: bool,
     base_offset: u64,
@@ -29,7 +30,9 @@ impl Case {
             name,
             words: words.to_vec(),
             required,
-            base_reg: 1,
+            base_regs: vec![1],
+            pointer_outputs: Vec::new(),
+            values: Vec::new(),
             compare: false,
             fault: false,
             base_offset: 256,
@@ -116,6 +119,37 @@ pub(super) fn run(harness: &Harness, original: &GuestImage) -> Result<Report, St
         &[0xf8408420, 0xd1000442, 0xb5ffffc2],
         0,
     ));
+    for (reg, name, fault_name) in [
+        (3, "mapped_scope_x3", "mapped_scope_fault_x3"),
+        (16, "mapped_scope_x16", "mapped_scope_fault_x16"),
+        (17, "mapped_scope_x17", "mapped_scope_fault_x17"),
+        (28, "mapped_scope_x28", "mapped_scope_fault_x28"),
+    ] {
+        let mov_from = |dst| 0xaa0003e0 | (reg << 16) | dst;
+        let load = |dst| 0xf8408400 | (reg << 5) | dst;
+        let mut normal = Case::new(
+            name,
+            &[
+                mov_from(4),
+                0x91002000 | (reg << 5) | reg,
+                load(0),
+                mov_from(6),
+                0xd1002000 | (reg << 5) | reg,
+                load(2),
+                0xaa0403e0 | reg,
+                0xf9400007 | (reg << 5),
+            ],
+            0,
+        );
+        normal.base_regs = vec![reg as usize];
+        normal.pointer_outputs = vec![4, 6];
+        let mut fault = Case::new(fault_name, &[mov_from(4), load(0), mov_from(6), load(2)], 0);
+        fault.base_regs = normal.base_regs.clone();
+        fault.pointer_outputs = normal.pointer_outputs.clone();
+        fault.base_offset = 4096 - 8;
+        fault.fault = true;
+        cases.extend([normal, fault]);
+    }
     let mut shifted_mirror = Case::new(
         "base_mirror_shifted_fault",
         &[0xf9400020, 0x91400421, 0xf9400023],
@@ -138,7 +172,7 @@ pub(super) fn run(harness: &Harness, original: &GuestImage) -> Result<Report, St
             &[0xf9400c00 | ((reg as u32) << 5)],
             0,
         );
-        case.base_reg = reg;
+        case.base_regs = vec![reg];
         cases.push(case);
     }
     let mut pressure = Case::new("exclusive_all_gpr", &[0xc85f7c20], 0);
@@ -207,6 +241,166 @@ pub(super) fn run(harness: &Harness, original: &GuestImage) -> Result<Report, St
         case.base_offset = 4096;
         cases.push(case);
     }
+    for (name, word) in [
+        ("window_indexed_ldr_x", 0xf94000b0),
+        ("window_indexed_str_x", 0xf90000b1),
+        ("window_indexed_ldr_w", 0xb94000b0),
+        ("window_indexed_str_w", 0xb90000b1),
+        ("window_indexed_ldrb", 0x394000b0),
+        ("window_indexed_strb", 0x390000b1),
+        ("window_indexed_ldrh", 0x794000b0),
+        ("window_indexed_strh", 0x790000b1),
+        ("window_indexed_ldrsb_x", 0x398000b0),
+        ("window_indexed_ldrsb_w", 0x39c000b0),
+        ("window_indexed_ldrsh_x", 0x798000b1),
+        ("window_indexed_ldrsh_w", 0x79c000b1),
+        ("window_indexed_ldrsw", 0xb98000b0),
+        ("window_indexed_ldr_q", 0x3dc000a2),
+        ("window_indexed_str_q", 0x3d8000a2),
+        ("window_indexed_ldr_b", 0x3d4000a1),
+        ("window_indexed_str_b", 0x3d0000a1),
+        ("window_indexed_ldr_h", 0x7d4000a2),
+        ("window_indexed_str_h", 0x7d0000a2),
+        ("window_indexed_ldr_s", 0xbd4000a2),
+        ("window_indexed_str_s", 0xbd0000a2),
+        ("window_indexed_ldr_d", 0xfd4000a2),
+        ("window_indexed_str_d", 0xfd0000a2),
+    ] {
+        for fault in [false, true] {
+            let mut words = vec![0xf9400020, 0xf9400083]; // LDR x0,[x1]; LDR x3,[x4].
+            if fault {
+                words.push(0x914004a5);
+            } // ADD x5,x5,#4096.
+            words.push(word);
+            let mut case = Case::new(name, &words, 0);
+            case.base_regs = vec![1, 4, 5];
+            case.fault = fault;
+            cases.push(case);
+        }
+    }
+    for fault in [false, true] {
+        let mut words = vec![0xf9400200, 0xf9400224]; // LDR x0,[x16]; LDR x4,[x17].
+        if fault {
+            words.push(0x9140079c); // ADD x28,x28,#4096.
+        }
+        words.extend([0xf9400385, 0xf94003e9]); // LDR x5,[x28]; LDR x9,[SP].
+        let mut case = Case::new("window_indexed_engine_bases_sp", &words, 0);
+        case.base_regs = vec![16, 17, 28];
+        case.fault = fault;
+        cases.push(case);
+    }
+    for (name, base, update, v4, v5, sign) in [
+        ("mapped_var_add_lsl", 3, 0x8b040c63, 1_u64, 0_u64, 1),
+        ("mapped_var_sub_lsr", 3, 0xcb440463, 16_u64, 0_u64, -1),
+        (
+            "mapped_var_add_asr",
+            3,
+            0x8b840c63,
+            18446744073709551552_u64,
+            0_u64,
+            -1,
+        ),
+        ("mapped_var_add_uxtw", 3, 0x8b244863, 2_u64, 0_u64, 1),
+        (
+            "mapped_var_sub_sxtw",
+            3,
+            0xcb24c463,
+            4294967292_u64,
+            0_u64,
+            1,
+        ),
+        ("mapped_var_madd", 3, 0x9b050c83, 2_u64, 4_u64, 1),
+        ("mapped_var_msub", 3, 0x9b058c83, 2_u64, 4_u64, -1),
+        ("mapped_var_add_imm", 3, 0x91002063, 0_u64, 0_u64, 1),
+        ("mapped_var_add_lsl", 16, 0x8b040e10, 1_u64, 0_u64, 1),
+        ("mapped_var_sub_lsr", 16, 0xcb440610, 16_u64, 0_u64, -1),
+        (
+            "mapped_var_add_asr",
+            16,
+            0x8b840e10,
+            18446744073709551552_u64,
+            0_u64,
+            -1,
+        ),
+        ("mapped_var_add_uxtw", 16, 0x8b244a10, 2_u64, 0_u64, 1),
+        (
+            "mapped_var_sub_sxtw",
+            16,
+            0xcb24c610,
+            4294967292_u64,
+            0_u64,
+            1,
+        ),
+        ("mapped_var_madd", 16, 0x9b054090, 2_u64, 4_u64, 1),
+        ("mapped_var_msub", 16, 0x9b05c090, 2_u64, 4_u64, -1),
+        ("mapped_var_add_imm", 16, 0x91002210, 0_u64, 0_u64, 1),
+        ("mapped_var_add_lsl", 17, 0x8b040e31, 1_u64, 0_u64, 1),
+        ("mapped_var_sub_lsr", 17, 0xcb440631, 16_u64, 0_u64, -1),
+        (
+            "mapped_var_add_asr",
+            17,
+            0x8b840e31,
+            18446744073709551552_u64,
+            0_u64,
+            -1,
+        ),
+        ("mapped_var_add_uxtw", 17, 0x8b244a31, 2_u64, 0_u64, 1),
+        (
+            "mapped_var_sub_sxtw",
+            17,
+            0xcb24c631,
+            4294967292_u64,
+            0_u64,
+            1,
+        ),
+        ("mapped_var_madd", 17, 0x9b054491, 2_u64, 4_u64, 1),
+        ("mapped_var_msub", 17, 0x9b05c491, 2_u64, 4_u64, -1),
+        ("mapped_var_add_imm", 17, 0x91002231, 0_u64, 0_u64, 1),
+        ("mapped_var_add_lsl", 28, 0x8b040f9c, 1_u64, 0_u64, 1),
+        ("mapped_var_sub_lsr", 28, 0xcb44079c, 16_u64, 0_u64, -1),
+        (
+            "mapped_var_add_asr",
+            28,
+            0x8b840f9c,
+            18446744073709551552_u64,
+            0_u64,
+            -1,
+        ),
+        ("mapped_var_add_uxtw", 28, 0x8b244b9c, 2_u64, 0_u64, 1),
+        (
+            "mapped_var_sub_sxtw",
+            28,
+            0xcb24c79c,
+            4294967292_u64,
+            0_u64,
+            1,
+        ),
+        ("mapped_var_madd", 28, 0x9b05709c, 2_u64, 4_u64, 1),
+        ("mapped_var_msub", 28, 0x9b05f09c, 2_u64, 4_u64, -1),
+        ("mapped_var_add_imm", 28, 0x9100239c, 0_u64, 0_u64, 1),
+    ] {
+        for fault in [false, true] {
+            let words = [
+                0xaa0003e7 | (base << 16),
+                update,
+                0xf9400000 | (base << 5),
+                0xaa0003e9 | (base << 16),
+                update,
+                0xf9400002 | (base << 5),
+            ];
+            let mut case = Case::new(name, &words, 0);
+            case.base_regs = vec![base as usize];
+            case.pointer_outputs = vec![7, 9];
+            case.values = vec![(4, v4), (5, v5)];
+            case.base_offset = if fault {
+                if sign > 0 { 4096 - 16 } else { 8 }
+            } else {
+                256
+            };
+            case.fault = fault;
+            cases.push(case);
+        }
+    }
     let capabilities = sys::hardware_capabilities();
     let (base, capacity) = harness.engine.probe_window();
     let bytes: Vec<u8> = (0..4096)
@@ -225,8 +419,13 @@ pub(super) fn run(harness: &Harness, original: &GuestImage) -> Result<Report, St
         let mut input = original.clone();
         input.pc = CODE;
         input.sp = STACK + 512;
-        input.regs[case.base_reg] = DATA + case.base_offset;
         input.regs[2] = 16;
+        for &(reg, value) in &case.values {
+            input.regs[reg] = value;
+        }
+        for &reg in &case.base_regs {
+            input.regs[reg] = DATA + case.base_offset;
+        }
         if case.compare {
             let lo = u64::from_ne_bytes(bytes[256..264].try_into().unwrap());
             let hi = u64::from_ne_bytes(bytes[264..272].try_into().unwrap());
@@ -246,19 +445,25 @@ pub(super) fn run(harness: &Harness, original: &GuestImage) -> Result<Report, St
         let mut native_input = input.clone();
         // CRC 等纯算术也使用 x1；只有访存基址才投影到宿主窗口。
         // 无条件偏置会让原生参照与 DBT 消费不同的数值输入。
-        let mapped_base = case.words.iter().any(|word| matches!(
-            isa::decode(*word, CODE).action,
-            Action::Memory(memory) if memory.base == Base::Gpr(Reg::new(case.base_reg as u8).unwrap())
-        ));
-        if mapped_base {
-            native_input.regs[case.base_reg] += base.0;
+        let mapped_bases: Vec<_> = case
+            .base_regs
+            .iter()
+            .copied()
+            .filter(|reg| {
+                case.words.iter().any(|word| matches!(
+                isa::decode(*word, CODE).action,
+                Action::Memory(memory) if memory.base == Base::Gpr(Reg::new(*reg as u8).unwrap())
+            ))
+            })
+            .collect();
+        for &reg in &mapped_bases {
+            native_input.regs[reg] += base.0;
         }
         let mut native =
             crate::reference::run_outcome(native_input, case.words.clone(), base, capacity)
                 .map_err(|error| format!("{} 原生参照: {error}", case.name))?;
-        if mapped_base {
-            native.image.regs[case.base_reg] =
-                native.image.regs[case.base_reg].wrapping_sub(base.0);
+        for &reg in mapped_bases.iter().chain(&case.pointer_outputs) {
+            native.image.regs[reg] = native.image.regs[reg].wrapping_sub(base.0);
         }
         let native_signo = i32::from_ne_bytes(native.signal_info[..4].try_into().unwrap());
         if (!case.fault && native_signo != libc::SIGTRAP)

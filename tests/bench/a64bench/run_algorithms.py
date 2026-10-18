@@ -6,12 +6,15 @@ import argparse
 import hashlib
 import json
 import statistics
+import shutil
 import subprocess
 import time
 from pathlib import Path
 
 
 class AlgorithmRun:
+    SUITE_WATCHDOG_SECONDS = 1800
+
     def __init__(self, args: argparse.Namespace):
         self.args = args
         self.adb = ["adb", "-s", args.device]
@@ -29,12 +32,15 @@ class AlgorithmRun:
         args = self.args
         args.out.mkdir(parents=True, exist_ok=False)
         digest = hashlib.sha256(args.binary.read_bytes()).hexdigest()
+        shutil.copy2(args.binary, args.out / "dbt_probe")
+        shutil.copy2(__file__, args.out / "run_algorithms.py")
         remote = f"/data/local/tmp/a64shim-algorithms-{digest[:16]}"
         self.check("push", str(args.binary), remote)
         self.check("shell", "chmod", "755", remote)
         assert self.check("shell", "sha256sum", remote).split()[0] == digest
         identity = {
             "binary_sha256": digest,
+            "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             "profile": args.profile,
             "device": args.device,
             "model": self.check("shell", "getprop", "ro.product.model"),
@@ -43,6 +49,7 @@ class AlgorithmRun:
             "cpus": args.cpu,
             "passes": args.passes,
             "repetitions": args.repetitions,
+            "suite_watchdog_seconds": self.SUITE_WATCHDOG_SECONDS,
             "scope": "standalone product Engine; same-process native pairing; no Sentry or APK installation",
         }
         (args.out / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")
@@ -53,7 +60,9 @@ class AlgorithmRun:
                 prefix = args.out / f"cpu{cpu}-{turn}"
                 print(f"START cpu={cpu} turn={turn}", flush=True)
                 started = time.monotonic()
-                result = self.command("shell", "timeout", "240", remote, "algorithms", str(cpu), str(args.passes))
+                result = self.command("shell", "timeout", str(self.SUITE_WATCHDOG_SECONDS), remote,
+                                      "algorithms", str(cpu), str(args.passes),
+                                      timeout=self.SUITE_WATCHDOG_SECONDS + 60)
                 prefix.with_suffix(".stdout").write_text(result.stdout)
                 prefix.with_suffix(".stderr").write_text(result.stderr)
                 prefix.with_suffix(".result.json").write_text(json.dumps({
@@ -65,8 +74,10 @@ class AlgorithmRun:
                 meta = [r for r in lines if r["suite"] == "algorithm_metadata"]
                 rows = [r for r in lines if r["suite"] == "algorithms"]
                 cases = {(r["kernel"], r["nodes"]): r for r in meta}
-                assert len(cases) == len(meta) == 13
+                assert len(cases) == len(meta) == 16
+                assert all(m["native_pc"] == 0x10000 and m["shared_data_stack"] for m in meta)
                 assert all(m["debug_assertions"] == (args.profile == "debug") for m in meta)
+                assert all(m["contract_scope"] == "all" and m["stable_batches"] == 64 and 64 <= m["warmups"] <= 320 for m in meta)
                 expected = {(k, n, s, phase, p) for k, n in cases for s in ["native", "engine"]
                             for phase, count in [("first", 1), ("steady", args.passes)] for p in range(count)}
                 assert len(rows) == len(expected)
@@ -85,7 +96,7 @@ class AlgorithmRun:
                         checksum *= 4
                     assert r["checksum"] == checksum and r["repeats"] == m["repeats"]
                     minimum = 0 if r["kernel"] == "empty" and r["side"] == "native" else 1
-                    assert r["cpu"] == cpu and r["ns"] >= minimum and r["cpu_ns"] > 0
+                    assert r["cpu"] == cpu and r["ns"] >= minimum and r["cpu_ns"] >= minimum
                     r["turn"] = turn
                 records.extend(rows)
                 (args.out / "records.json").write_text(json.dumps(records, indent=2) + "\n")

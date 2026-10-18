@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod aliases;
 mod hot;
-pub use hot::{RegionCompilation, compile_region};
+pub use hot::{RegionCompilation, RegionGoal, compile_region};
 mod region;
 #[cfg(test)]
 mod tests;
@@ -205,7 +205,7 @@ fn compile_impl(
     };
     compiler.poll(pc, entry.id);
     let body_offset = compiler.code.offset() as u32;
-    compiler.aliases.enter(&mut compiler.code);
+    compiler.enter_aliases();
     let unrolled = !check_source && is_self_loop(pc, &instructions);
     if unrolled {
         compiler.self_loop(&instructions, |compiler, next| compiler.direct(next))?;
@@ -309,7 +309,12 @@ fn compile_impl(
         tier,
         preferred_target: None,
         source_bytes: source.len() as u32,
-        instruction_budget: length as u32 * if unrolled { 2 } else { 1 },
+        instruction_budget: length as u32
+            * if unrolled {
+                Compiler::loop_copies(&instructions) as u32
+            } else {
+                1
+            },
         source_hash: xxhash_rust::xxh3::xxh3_64(&source),
         source_words: words[..length].to_vec(),
         additional_sources: Vec::new(),
@@ -322,6 +327,7 @@ fn compile_impl(
         entry,
         touches,
         vector_dirty,
+        root_loop: false,
     };
     emission.validate().map_err(CompileError::Metadata)?;
     Ok(emission)
@@ -382,6 +388,16 @@ enum Cold {
 }
 
 impl Compiler {
+    fn enter_aliases(&mut self) {
+        self.aliases.enter(&mut self.code);
+        if let Some((reg, page)) = self.aliases.literal_base {
+            self.literal(
+                reg,
+                RelocationKind::MapAddress(page.wrapping_sub(self.pc.0) as i64),
+            );
+        }
+    }
+
     fn loop_end_pin(
         &self,
         instructions: &[Decoded],
@@ -414,14 +430,19 @@ impl Compiler {
         }
         Ok((trial.pin, trial.code.offset()))
     }
-    /// 两次逻辑迭代共用一次区域寄存器准备。每次条件判断仍发生在
-    /// 原 PC,任意一次可正常退出;每两次迭代轮询一次,不省略中断。
+    /// 小循环最多展开64条逻辑指令（2～16份）；大循环保留两份。
+    /// 每份仍判断原条件并单独登记故障，回边轮询不越过这批展开工作。
+    fn loop_copies(instructions: &[Decoded]) -> usize {
+        (64 / instructions.len()).clamp(2, 16)
+    }
     fn self_loop(
         &mut self,
         instructions: &[Decoded],
         next: impl Fn(&mut Self, GuestPc),
     ) -> Result<(), CompileError> {
         let last = instructions.last().ok_or(CompileError::Input)?;
+        let original_aliases = self.aliases.clone();
+        let mut exits = Vec::new();
         let seed = if self.aliases.vectors.is_none() && instructions.iter().any(|instruction|
             matches!(instruction.action, Action::Memory(memory) if matches!(memory.base, Base::Gpr(_)))) {
             let (candidate, ordinary_bytes) = self.loop_end_pin(instructions, None)?;
@@ -438,7 +459,8 @@ impl Compiler {
         let head = self.code.label();
         self.code.bind(head);
         self.region_poll(GuestPc(instructions[0].pc));
-        for iteration in 0..2 {
+        let copies = Self::loop_copies(instructions);
+        for iteration in 0..copies {
             for instruction in &instructions[..instructions.len() - 1] {
                 self.aliases
                     .begin_instruction(&mut self.code, instruction)?;
@@ -457,11 +479,6 @@ impl Compiler {
                 }
                 self.aliases.finish_instruction(&mut self.code);
             }
-            let taken = if iteration == 0 {
-                self.code.label()
-            } else {
-                head
-            };
             let unconditional = matches!(
                 branch,
                 Branch::Direct { link: false, .. }
@@ -470,29 +487,42 @@ impl Compiler {
                         ..
                     }
             );
+            if unconditional {
+                if iteration + 1 == copies {
+                    self.code.branch(head);
+                }
+                continue;
+            }
+            let exit = self.code.label();
+            let invert = iteration + 1 != copies;
+            let target = if invert { exit } else { head };
             match branch {
-                Branch::Direct { link: false, .. }
-                | Branch::Condition {
-                    condition: 14..=15, ..
-                } => self.code.branch(taken),
-                Branch::Condition { condition, .. } => self.code.condition(condition, taken),
+                Branch::Condition { condition, .. } => {
+                    self.code.condition(condition ^ u8::from(invert), target)
+                }
                 Branch::Compare {
                     reg, wide, nonzero, ..
-                } => self.code.zero(self.aliases.reg(reg), wide, nonzero, taken),
+                } => self
+                    .code
+                    .zero(self.aliases.reg(reg), wide, nonzero ^ invert, target),
                 Branch::Test {
                     reg, bit, nonzero, ..
-                } => self.code.bit(self.aliases.reg(reg), bit, nonzero, taken),
+                } => self
+                    .code
+                    .bit(self.aliases.reg(reg), bit, nonzero ^ invert, target),
                 _ => return Err(CompileError::Input),
-            }
-            if !unconditional {
-                next(self, GuestPc(last.pc + 4));
-            }
-            if iteration == 0 {
-                self.code.bind(taken);
-            }
-            // 第一轮的退出代码只在 false 路径执行。true 路径继续
-            // 使用同一份别名分配;其静态 pin 仍由第一轮体决定。
+            };
+            exits.push((exit, self.aliases.clone(), self.pin));
         }
+        let end_pin = self.pin;
+        for (label, aliases, pin) in exits.into_iter().rev() {
+            self.code.bind(label);
+            self.aliases = aliases;
+            self.pin = pin;
+            next(self, GuestPc(last.pc + 4));
+        }
+        self.aliases = original_aliases;
+        self.pin = end_pin;
         debug_assert!(
             seed.is_none() || self.pin == seed,
             "循环出口地址钉与入口不一致"
@@ -628,9 +658,16 @@ impl Compiler {
         self.guest_constant(Reg::X17, pc.0);
         self.code
             .store64(Reg::X17, Base::Gpr(ANCHOR), tlb::REQUESTED_PC);
-        self.code.small(Reg::X17, contract.0);
-        self.code
-            .store32(Reg::X17, Base::Gpr(ANCHOR), tlb::CONTRACT);
+        self.request_contract(contract);
+    }
+    fn request_contract(&mut self, contract: ContractId) {
+        let value = if contract.0 == 0 {
+            Reg::ZERO
+        } else {
+            self.code.small(Reg::X17, contract.0);
+            Reg::X17
+        };
+        self.code.store32(value, Base::Gpr(ANCHOR), tlb::CONTRACT);
     }
     /// 入口轮询。热路径只有一次读取和一条不跳转的 CBNZ,安全点出口放在
     /// 发射物末尾(见 [`Self::cold_paths`])。
@@ -690,9 +727,7 @@ impl Compiler {
                         self.code
                             .store64(Reg::X17, Base::Gpr(ANCHOR), tlb::REQUESTED_PC);
                     }
-                    self.code.small(Reg::X17, 0);
-                    self.code
-                        .store32(Reg::X17, Base::Gpr(ANCHOR), tlb::CONTRACT);
+                    self.request_contract(ContractId(0));
                     self.sample(RuntimeSymbol::RegionMissCounter, None);
                     let offset = self.code.offset() as u32;
                     self.runtime(RuntimeSymbol::Dispatch);
@@ -747,6 +782,13 @@ impl Compiler {
         if self.pin == Some(base) {
             return;
         }
+        if let (Base::Gpr(reg), Some(ValueLocation::Hardware(window))) =
+            (self.base(base), self.aliases.window)
+        {
+            self.code.add(Reg::X16, reg, window);
+            self.pin = Some(base);
+            return;
+        }
         self.aliases.load_window(&mut self.code, Reg::X17);
         match self.base(base) {
             Base::Gpr(reg) => self.code.add(Reg::X16, reg, Reg::X17),
@@ -760,9 +802,21 @@ impl Compiler {
     fn instruction(&mut self, instruction: &Decoded) -> Result<(), CompileError> {
         match instruction.action {
             Action::Memory(memory) => {
-                let indexed = instruction.is_pointer_chase()
+                let mapped =
+                    matches!(memory.base,Base::Gpr(base) if self.aliases.mapped_base==Some(base));
+                // LLVM BaseLoadStoreUI -> LoadStore*RO: size/V/opc 保留，
+                // 零偏移改用无伸展、无缩放的 [B,G]，有效地址仍为 B+G。
+                let indexed = instruction.word & 0x3b3ffc00 == 0x39000000
+                    && memory.base != Base::Sp
+                    && memory.atomic == Atomic::None
+                    && memory.writeback == Writeback::None
                     && matches!(self.aliases.window, Some(ValueLocation::Hardware(_)));
-                let start = if indexed {
+                let start = if mapped {
+                    let start = self.code.offset();
+                    self.code
+                        .raw(rename::rename(instruction.word, &self.aliases.map)?);
+                    start
+                } else if indexed {
                     let Some(ValueLocation::Hardware(window)) = self.aliases.window else {
                         unreachable!()
                     };
@@ -770,8 +824,14 @@ impl Compiler {
                         unreachable!()
                     };
                     let start = self.code.offset();
+                    let word = rename::rename(instruction.word, &self.aliases.map)?;
                     let base = self.aliases.reg(base);
-                    self.code.load64_indexed(base, window, base);
+                    self.code.raw(
+                        (word & 0xfec0001f)
+                            | 0x00206800
+                            | (base.bits() << 16)
+                            | (window.bits() << 5),
+                    );
                     start
                 } else {
                     if memory.base != Base::Sp {
@@ -795,9 +855,13 @@ impl Compiler {
                     // 硬件在异常入口留下什么写回值,就还原什么值;
                     // 不假定所有 CPU 的中止都发生在写回之前。
                     self.recipes.last_mut().expect("访存现场").registers[base.index() as usize] =
-                        ValueLocation::Mapped(Reg::X16);
+                        ValueLocation::Mapped(if mapped {
+                            self.aliases.reg(base)
+                        } else {
+                            Reg::X16
+                        });
                 }
-                match if memory.base == Base::Sp {
+                match if memory.base == Base::Sp || mapped {
                     Writeback::None
                 } else {
                     memory.writeback
@@ -818,9 +882,9 @@ impl Compiler {
                         }
                     }
                 }
-                if memory.base == Base::Sp
+                if (memory.base == Base::Sp || mapped)
                     && memory.writeback != Writeback::None
-                    && self.pin == Some(Base::Sp)
+                    && self.pin == Some(memory.base)
                 {
                     self.pin = None;
                 }
@@ -839,10 +903,18 @@ impl Compiler {
                 vector,
                 signed,
             } => {
-                self.literal(
-                    Reg::X16,
-                    RelocationKind::MapAddress(address.wrapping_sub(self.pc.0) as i64),
-                );
+                let (base, offset) = if let Some((reg, page)) = self.aliases.literal_base
+                    && address & !4095 == page
+                    && address.is_multiple_of(u64::from(bytes))
+                {
+                    (reg, ((address - page) / u64::from(bytes)) as u32)
+                } else {
+                    self.literal(
+                        Reg::X16,
+                        RelocationKind::MapAddress(address.wrapping_sub(self.pc.0) as i64),
+                    );
+                    (Reg::X16, 0)
+                };
                 let opcode = if vector {
                     match bytes {
                         4 => 0xbd400000,
@@ -860,7 +932,7 @@ impl Compiler {
                 let target = if vector { rt } else { self.aliases.reg(rt) };
                 let start = self.code.offset();
                 self.code
-                    .raw(opcode | (Reg::X16.bits() << 5) | target.bits());
+                    .raw(opcode | (offset << 10) | (base.bits() << 5) | target.bits());
                 self.memory_site(instruction, start, false);
                 self.pin = None;
             }
@@ -955,7 +1027,23 @@ impl Compiler {
             Action::Verbatim => {
                 let word = rename::rename(instruction.word, &self.aliases.map)?;
                 let start = self.code.offset();
-                self.code.raw(word);
+                if let Some(base) = self.aliases.mapped_base
+                    && let Some((dst, src)) = Aliases::plain_move(instruction.word)
+                    && dst != src
+                    && (dst == base || src == base)
+                {
+                    // MOV 穿过地址表示边界时只投影这一份值，基址继续保留 B+G。
+                    self.aliases.load_window(&mut self.code, Reg::X17);
+                    let native_dst = self.aliases.reg(dst);
+                    let native_src = self.aliases.reg(src);
+                    if dst == base {
+                        self.code.add(native_dst, native_src, Reg::X17);
+                    } else {
+                        self.code.sub(native_dst, native_src, Reg::X17);
+                    }
+                } else {
+                    self.code.raw(word);
+                }
                 self.memory_site(instruction, start, false);
                 if !self.mirror_immediate(instruction) {
                     self.clobber(instruction);
@@ -1172,7 +1260,7 @@ impl Compiler {
         self.code.bind(pad);
         if let Some(continuation) = continuation {
             self.poll(next, ContractId(0));
-            self.aliases.enter(&mut self.code);
+            self.enter_aliases();
             self.code.branch(continuation);
         } else {
             self.exit_direct(next);
@@ -1242,17 +1330,13 @@ impl Compiler {
         }
         self.aliases.leave(&mut self.code);
         if !deferred {
-            self.code.small(Reg::X17, 0);
-            self.code
-                .store32(Reg::X17, Base::Gpr(ANCHOR), tlb::CONTRACT);
+            self.request_contract(ContractId(0));
         }
         if deferred && self.tier == CodeTier::Profiling {
             self.indirect_target(reg, true);
             self.code
                 .store64(Reg::X17, Base::Gpr(ANCHOR), tlb::REQUESTED_PC);
-            self.code.small(Reg::X17, 0);
-            self.code
-                .store32(Reg::X17, Base::Gpr(ANCHOR), tlb::CONTRACT);
+            self.request_contract(ContractId(0));
             self.sample(RuntimeSymbol::ProfileCounter, None);
         }
         let offset = self.code.offset() as u32;
@@ -1334,9 +1418,7 @@ impl Compiler {
             self.indirect_target(reg, true);
             self.code
                 .store64(Reg::X17, Base::Gpr(ANCHOR), tlb::REQUESTED_PC);
-            self.code.small(Reg::X17, 0);
-            self.code
-                .store32(Reg::X17, Base::Gpr(ANCHOR), tlb::CONTRACT);
+            self.request_contract(ContractId(0));
         }
         self.runtime(RuntimeSymbol::Dispatch);
         self.exits.push(Exit {

@@ -49,6 +49,8 @@ python3 tests/bench/box64bench/run.py --device <真机序列号> --native-only \
 | business | 32768个独立malloc节点，随机二叉搜索树插入、遍历与free | 保留分配/释放与校验成本；原生ARM64是musl，x64的Box64路径使用glibc，不能把分配器差异全部归因于翻译 |
 | startup | 启动、打印STARTED、退出 | 外部墙钟记录首输出与总退出；容器含Mac runsc/Provider/AMS/装载与回收，原生含adb启动；不称为纯ELF装载成本 |
 
+进程外计时从宿主启动命令前开始，首行读取后立即记录首输出，进程退出后立即停止总计时；创建日志文件和退出后的结果序列化在计时外。`startup`不经过`READY`检查等待，首行就是`STARTED`；完整业务另用`--skip-thread-inspection`，不把前后线程检查的等待混入总耗时。
+
 每次报告的首轮单列，汇总使用pass≥1的样本，不删除异常值；原始范围一并保存。首次调用可能命中既有共享磁盘缓存，因此不是强制清缓存的冷翻译成绩。
 
 这组计算结果是APK集成环境中的无syscall热区间，不替代独立产品Engine的固定核、同源机器码与代码版本稳定性验证。相同x64 ELF在原生Box64与产品上的比较能控制第一阶段编译输入；墙钟倍数不能拆成互斥的Box64、a64shim、Sentry占比。程序的`cpu_ns`来自该路径的CLOCK_THREAD_CPUTIME_ID，guest值由虚拟内核维护，不当作宿主执行TID的逐函数CPU时间。
@@ -102,6 +104,26 @@ python3 tests/bench/box64bench/run_isolated.py --device <设备> \
 
 debug按相同命令去掉`--release`，选择debug二进制与独立输出目录，`--passes 4`。同进程原生与Engine使用同一memfd的数据和代码字节，各自严格核对固定CPU与nice=0；设置失败直接退出。原生通过地址提示建立映射并核对精确地址，不覆盖已有宿主映射。该ELF读取和驱动只存在于既有设备探针，不参与产品ELF装载、框架API或APK资源路径。
 
-每个输入创建新Engine且无共享磁盘缓存，首先记录首次原生/Engine批次，再预热24批，最后逐批交替两条路径；两轮反转CPU与输入顺序。每次计时后核对checksum并比较完整数据段，Engine另核对应保留的寄存器、向量、NZCV、SP、TLS和FP现场；稳态前后核对同一批发射对象。墙钟和实际宿主执行TID的CPU时间分别记录，不使用guest虚拟时钟。仅在批末通过一次本地SVC结束，不经过Sentry。
+每个输入创建新Engine且无共享磁盘缓存，首先记录首次原生/Engine批次，再预热至少24批，并要求连续64整批的全部入口契约版本不变，最多320批，达不到则失败。最后逐批交替两条路径，两轮反转CPU与输入顺序。每次计时后核对checksum并比较完整数据段，Engine另核对应保留的寄存器、向量、NZCV、SP、TLS和FP现场；稳态前后再次核对全部发射对象。实际预热数及 `contract_scope=all` 写入元数据，不能用只检查canonical入口的旧结果替代。墙钟和实际宿主执行TID的CPU时间分别记录，不使用guest虚拟时钟。仅在批末通过一次本地SVC结束，不经过Sentry。
 
-包含空返回、整数、读改写、排序、递归和解析六项。空返回包含同一驱动和原版返回/跳转表序列，单列成本而不从算法成绩中机械扣减。`manifest.json`保留源ELF、转储、提取器、各输入ELF与原始指令哈希；runner保留二进制、全部原始stdout/stderr、记录、范围和汇总。`indexed_bytes`只统计当前索引的唯一发射对象，包括驱动，不代表arena/RSS/PSS。
+包含空返回、整数、读改写、排序、递归和解析六项。空返回包含同一驱动和原版返回/跳转表序列，单列成本而不从算法成绩中机械扣减。`manifest.json`保留源ELF、转储、提取器、各输入ELF与原始指令哈希；runner保留二进制、全部原始stdout/stderr、记录、范围和汇总。`indexed_bytes`统计全部入口契约当前索引的发射对象，包括驱动，不代表arena/RSS/PSS。
+
+诊断可设置 `A64SHIM_PROBE_EMISSIONS=<目录>`，在计时外导出可重定位模板、持有代码租约的实际发布指令及 `native.map`。`A64SHIM_PROBE_PROFILE_WAIT=1` 在稳态前输出真实进程/原生/Engine TID，收到标准输入的一个 `G` 后继续；可让单事件PMU先启动。采样时间与正式延迟样本分开，按实际代码区间过滤，不能把调用者重置和校验的样本算进算法。
+
+例如对已推送的树输入运行40批，checksum取自同一份`manifest.json`：
+
+```sh
+adb -s <设备> shell -T 'env TMPDIR=<设备临时目录> \
+ A64SHIM_PROBE_PROFILE_WAIT=1 A64SHIM_PROBE_EMISSIONS=<设备导出目录> \
+ <探针路径> box64 <tree.elf路径> 7 40 <checksum>'
+```
+
+保留该会话，在另一终端按`PROFILE_READY`报告的两个真实TID开始采样：
+
+```sh
+adb -s <设备> shell 'simpleperf record --no-inherit --no-dump-kernel-symbols \
+ --no-dump-symbols -e cpu-cycles:u -c 1000000 -t <原生TID>,<EngineTID> \
+ --duration 30 -o <perf.data路径> --start_profiling_fd 3 3><启动回执路径>'
+```
+
+启动回执出现`STARTED`后，向第一个会话发送`G`。完整批次结束后停止采样，确认`Samples lost: 0`；一次只采一种事件，退休指令另以`instructions:u`重跑，不用复用计数器的未校正数值。拉取`perf.data`及导出文件，用`simpleperf dump`的IP/TID/period按`native.map`全部入口的真实地址范围聚合；原生范围由输入ELF的代码段确定。`*.native.S`是实际发布后的指令，可用固定NDK汇编和反汇编逐条核对。保留原始数据、事件、周期、批次数与二进制指纹，不把PC采样归因成单条指令的精确耗时。

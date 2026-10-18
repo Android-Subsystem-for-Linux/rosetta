@@ -1,4 +1,8 @@
 //! 使用产品 Engine、原版 sysmsg 与 syscall 页的执行级探针。
+mod algorithms;
+mod box64;
+mod branches;
+mod cache;
 mod matrix;
 use a64shim::{
     abi::{
@@ -14,6 +18,10 @@ use a64shim::{
         sys,
     },
 };
+use algorithms::AlgorithmPerformance;
+use box64::Box64Performance;
+use branches::BranchPerformance;
+use cache::CachePerformance;
 use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
 use std::{
     fs::File,
@@ -30,6 +38,7 @@ const STACK: u64 = 0x800000;
 const DATA: u64 = 2 << 30;
 const CODE_FILE: u64 = 22 << 20;
 const DATA_FILE: u64 = 23 << 20;
+const STACK_FILE: u64 = 24 << 20;
 const QUEUE_FILE: u64 = 0;
 const CONTEXT_FILE: u64 = 1 << 20;
 const SYSCALL_FILE: u64 = 20 << 20;
@@ -79,6 +88,512 @@ struct Harness {
     interrupts: [Option<OwnedFd>; 3],
 }
 impl Harness {
+    fn check_fp_writeback(&self, original: &GuestImage) -> Result<(), String> {
+        for (reg, control, value) in [
+            (0_usize, true, 1_u64 << 24),
+            (17, true, 1 << 24),
+            (0, false, 1),
+            (17, false, 1),
+        ] {
+            let word = if control { 0xd51b4400 } else { 0xd51b4420 } | reg as u32;
+            self.code(&[word, 0xd4000001])?;
+            let mut input = original.clone();
+            input.regs[reg] = value;
+            let mut expected = input.clone();
+            expected.pc = CODE + 8;
+            if control {
+                expected.fpcr = value as u32;
+            } else {
+                expected.fpsr = value as u32;
+            }
+            let (state, actual, _) = self.run(&input);
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err(format!(
+                    "FP control writeback failed: {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+            self.code(&[0xd4000001, word, 0xd4000001])?;
+            let mut warm = input.clone();
+            warm.pc = CODE + 4;
+            if self.run(&warm).0 != SYSCALL {
+                return Err("FP handoff warmup failed".into());
+            }
+            let (state, waiting, _) = self.run(&input);
+            if state != SYSCALL || waiting.pc != CODE + 4 {
+                return Err("FP handoff initial SVC failed".into());
+            }
+            let before = self.engine.probe_syscall_paths().0;
+            let (state, actual, _) = self.run(&waiting);
+            let mut expected = waiting;
+            expected.pc = CODE + 12;
+            if control {
+                expected.fpcr = value as u32;
+            } else {
+                expected.fpsr = value as u32;
+            }
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+                || self.engine.probe_syscall_paths().0 <= before
+            {
+                return Err(format!(
+                    "FP control update after native handoff failed: {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+        }
+        self.code(&[0xd4000001, 0x6e201c00, 0xd4000001])?;
+        let mut warm = original.clone();
+        warm.pc = CODE + 4;
+        if self.run(&warm).0 != SYSCALL {
+            return Err("FP vector handoff warmup failed".into());
+        }
+        let (state, waiting, _) = self.run(original);
+        if state != SYSCALL || waiting.pc != CODE + 4 {
+            return Err("FP vector handoff first SVC failed".into());
+        }
+        let before = self.engine.probe_syscall_paths().0;
+        let (state, actual, _) = self.run(&waiting);
+        let mut expected = waiting;
+        expected.pc = CODE + 12;
+        expected.vectors[0] = [0; 16];
+        if state != SYSCALL
+            || actual.regs != expected.regs
+            || !actual.can_resume_same(&expected)
+            || self.engine.probe_syscall_paths().0 <= before
+        {
+            return Err(format!(
+                "FP vector update after native handoff failed: {}",
+                image_difference(&actual, &expected)
+            ));
+        }
+        self.code(&[0xd53b4400, 0xd53b4421, 0xd4000001])?;
+        let mut input = original.clone();
+        input.fpcr = 0x80000000;
+        input.fpsr = 0x80000000;
+        let (state, actual, _) = self.run(&input);
+        let mut expected = input.clone();
+        expected.pc = CODE + 12;
+        expected.regs[0] = actual.regs[0];
+        expected.regs[1] = actual.regs[1];
+        expected.fpcr = actual.regs[0] as u32;
+        expected.fpsr = actual.regs[1] as u32;
+        if state != SYSCALL || actual.regs != expected.regs || !actual.can_resume_same(&expected) {
+            return Err(format!(
+                "FP input canonicalization failed: {}",
+                image_difference(&actual, &expected)
+            ));
+        }
+        self.code(&[
+            0x14000004, 0xd4000001, 0xd503201f, 0xd503201f, 0x6e201c00, 0x17fffffc,
+        ])?;
+        for pc in [CODE + 16, CODE, CODE] {
+            let mut input = original.clone();
+            input.pc = pc;
+            let mut expected = input.clone();
+            expected.pc = CODE + 8;
+            expected.vectors[0] = [0; 16];
+            let (state, actual, _) = self.run(&input);
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err(format!(
+                    "cross-block FP writeback failed: {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+        }
+        eprintln!("PASS fp_writeback clean_context control_writes cold_and_raw_link full_context");
+        Ok(())
+    }
+
+    fn check_mapped_loop_interrupt(&self, original: &GuestImage) -> Result<(), String> {
+        // 两个地址基址：x3仅作写回读取，x5发布已执行标记。
+        // 稀疏memfd提供有界长流，不分配整段物理内存。
+        ftruncate(&self.file, 128 << 20).map_err(|e| e.to_string())?;
+        self.map(DATA, 64 << 20, 3, 64 << 20)?;
+        self.map(DATA - 4096, 4096, 3, DATA_FILE)?;
+        self.file
+            .write_all_at(&0_u64.to_le_bytes(), DATA_FILE)
+            .map_err(|e| e.to_string())?;
+        self.code(&[0xf8408460, 0xf90000a1, 0xf1000421, 0x54ffffa1, 0xd4000001])?;
+        let mut input = original.clone();
+        input.regs[1] = u64::MAX;
+        input.regs[3] = DATA;
+        input.regs[5] = DATA - 4096;
+        self.producer.publish(1, &input);
+        self.wait_taken(1)?;
+        let deadline = Instant::now();
+        loop {
+            let mut marker = [0_u8; 8];
+            self.file
+                .read_exact_at(&mut marker, DATA_FILE)
+                .map_err(|e| e.to_string())?;
+            if u64::from_le_bytes(marker) != 0 {
+                break;
+            }
+            if deadline.elapsed() > Duration::from_secs(1) {
+                return Err("映射写回循环未发布执行标记".into());
+            }
+            std::thread::yield_now();
+        }
+        self.interrupt_context(1)?;
+        let (state, actual, info) = self.bounded_result("映射写回循环中断")?;
+        let progressed = actual.regs[3]
+            .checked_sub(DATA)
+            .filter(|bytes| bytes % 8 == 0)
+            .ok_or("写回循环没有还原逻辑指针")?
+            / 8;
+        let mut expected = input;
+        expected.pc = CODE;
+        expected.regs[0] = 0;
+        expected.regs[1] = u64::MAX - progressed;
+        expected.regs[3] = DATA + progressed * 8;
+        expected.pstate = 0xa0000000;
+        if state != FAULT
+            || progressed == 0
+            || actual.regs != expected.regs
+            || !actual.can_resume_same(&expected)
+            || i32::from_ne_bytes(info[..4].try_into().unwrap()) != libc::SIGCHLD
+        {
+            return Err(format!(
+                "映射写回循环中断现场: {}",
+                image_difference(&actual, &expected)
+            ));
+        }
+        if self.sender.call(
+            libc::SYS_munmap as u64,
+            [DATA - 4096, (64 << 20) + 4096, 0, 0, 0, 0],
+        ) != 0
+        {
+            return Err("映射循环夹具回收失败".into());
+        }
+        self.map(DATA, 4096, 3, DATA_FILE)?;
+        eprintln!("PASS mapped_loop_interrupt progressed={progressed} full_context logical_base");
+        Ok(())
+    }
+
+    fn check_literal_base(&self, original: &GuestImage) -> Result<(), String> {
+        let build = |targets: &[u64], regs: &[u32]| {
+            let mut words: Vec<_> = targets
+                .iter()
+                .zip(regs)
+                .enumerate()
+                .map(|(index, (target, reg))| {
+                    let delta = (*target as i64 - (CODE + index as u64 * 4) as i64) / 4;
+                    0x58000000 | ((delta as u32 & 0x7ffff) << 5) | reg
+                })
+                .collect();
+            words.push(0xd4000001);
+            words
+        };
+        let regs = [16, 17, 28, 0];
+        let targets = [CODE + 32, CODE + 40, CODE + 48, CODE + 56];
+        let mut words = build(&targets, &regs);
+        words.resize(16, 0xd503201f);
+        for (index, value) in [11_u64, 12, 13, 14].into_iter().enumerate() {
+            words[8 + index * 2] = value as u32;
+            words[9 + index * 2] = (value >> 32) as u32;
+        }
+        self.code(&words)?;
+        let mut expected = original.clone();
+        expected.pc = CODE + 20;
+        for (reg, value) in regs.into_iter().zip([11, 12, 13, 14]) {
+            expected.regs[reg as usize] = value;
+        }
+        let (state, actual, _) = self.run(original);
+        if state != SYSCALL || actual.regs != expected.regs || !actual.can_resume_same(&expected) {
+            return Err(format!(
+                "字面量基址完整现场: {}",
+                image_difference(&actual, &expected)
+            ));
+        }
+        let old = self.engine.probe_emission(CODE).ok_or("字面量入口未发布")?;
+        // FD写入改变数据而不执行IC/ISB。只缓存地址，必须立即读到新值，
+        // 且无需撤销代码；不得把RX页里的普通数据错误地常量折叠。
+        for (index, value) in [21_u64, 22, 23, 24].into_iter().enumerate() {
+            self.file
+                .write_all_at(&value.to_le_bytes(), CODE_FILE + 32 + index as u64 * 8)
+                .map_err(|e| e.to_string())?;
+            expected.regs[regs[index] as usize] = value;
+        }
+        let (state, actual, _) = self.run(original);
+        if state != SYSCALL
+            || actual.regs != expected.regs
+            || !actual.can_resume_same(&expected)
+            || self
+                .engine
+                .probe_emission(CODE)
+                .is_none_or(|current| !Arc::ptr_eq(&old, &current))
+        {
+            return Err("字面量数据写入后仍读旧值或无故重译".into());
+        }
+        let targets = [CODE + 64, CODE + 68, CODE + 68, CODE + 80, CODE + 96];
+        let opcodes = [
+            0x18000000_u32,
+            0x98000011,
+            0x5c00001c,
+            0x9c000010,
+            0x58000003,
+        ];
+        let mut mixed: Vec<_> = targets
+            .iter()
+            .zip(opcodes)
+            .enumerate()
+            .map(|(index, (target, opcode))| {
+                opcode | ((((*target - (CODE + index as u64 * 4)) / 4) as u32) << 5)
+            })
+            .collect();
+        mixed.push(0xd4000001);
+        mixed.resize(28, 0);
+        mixed[16] = 0x89abcdef;
+        mixed[17] = u32::MAX;
+        mixed[18] = 0x05060708;
+        mixed[19] = 0x01020304;
+        for (index, chunk) in (1_u8..=16)
+            .collect::<Vec<_>>()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            mixed[20 + index] = u32::from_le_bytes(*chunk);
+        }
+        mixed[24] = 0x44332211;
+        mixed[25] = 0x88776655;
+        self.code(&mixed)?;
+        let bytes: Vec<_> = mixed.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let mut expected = original.clone();
+        expected.pc = CODE + 24;
+        expected.regs[0] = 0x89abcdef;
+        expected.regs[17] = u64::MAX;
+        expected.regs[3] = 0x8877665544332211;
+        expected.vectors[28] = [0; 16];
+        expected.vectors[28][..8].copy_from_slice(&bytes[68..76]);
+        expected.vectors[16].copy_from_slice(&bytes[80..96]);
+        let (state, actual, _) = self.run(original);
+        if state != SYSCALL || actual.regs != expected.regs || !actual.can_resume_same(&expected) {
+            return Err(format!(
+                "字面量基址标量/符号/SIMD/非对齐差分: {}",
+                image_difference(&actual, &expected)
+            ));
+        }
+        if self
+            .sender
+            .call(libc::SYS_munmap as u64, [CODE + 4096, 4096, 0, 0, 0, 0])
+            != 0
+        {
+            return Err("字面量故障页解除映射失败".into());
+        }
+        for early in [true, false] {
+            let targets = if early {
+                vec![CODE + 4096, CODE + 4104, CODE + 4112, CODE + 4120]
+            } else {
+                vec![
+                    CODE + 4080,
+                    CODE + 4088,
+                    CODE + 4096,
+                    CODE + 4104,
+                    CODE + 4112,
+                    CODE + 4120,
+                ]
+            };
+            let registers = if early {
+                vec![16, 17, 28, 0]
+            } else {
+                vec![16, 17, 28, 0, 1, 2]
+            };
+            self.code(&build(&targets, &registers))?;
+            self.file
+                .write_all_at(&31_u64.to_le_bytes(), CODE_FILE + 4080)
+                .map_err(|e| e.to_string())?;
+            self.file
+                .write_all_at(&32_u64.to_le_bytes(), CODE_FILE + 4088)
+                .map_err(|e| e.to_string())?;
+            let mut expected = original.clone();
+            expected.pc = CODE + if early { 0 } else { 8 };
+            if !early {
+                expected.regs[16] = 31;
+                expected.regs[17] = 32;
+            }
+            let (state, actual, info) = self.run(original);
+            if state != FAULT
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+                || i32::from_ne_bytes(info[..4].try_into().unwrap()) != libc::SIGSEGV
+                || u64::from_ne_bytes(info[16..24].try_into().unwrap()) != CODE + 4096
+            {
+                return Err(format!(
+                    "字面量基址故障 early={early}: {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+        }
+        eprintln!("PASS literal_base live_fd_data no_recompile first_late_fault full_context");
+        Ok(())
+    }
+
+    fn pin(cpu: usize, tid: i32) -> Result<(), String> {
+        if cpu >= libc::CPU_SETSIZE {
+            return Err("CPU 编号超出亲和性集合".into());
+        }
+        unsafe {
+            let mut set: libc::cpu_set_t = core::mem::zeroed();
+            libc::CPU_ZERO(&mut set);
+            libc::CPU_SET(cpu, &mut set);
+            if libc::sched_setaffinity(tid, core::mem::size_of_val(&set), &set) != 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            let mut actual: libc::cpu_set_t = core::mem::zeroed();
+            if libc::sched_getaffinity(tid, core::mem::size_of_val(&actual), &mut actual) != 0
+                || libc::CPU_COUNT(&actual) != 1
+                || !libc::CPU_ISSET(cpu, &actual)
+                || libc::getpriority(libc::PRIO_PROCESS, tid as u32) != 0
+            {
+                return Err("实际 CPU 亲和性或 nice 与测量条件不符".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn cpu_ns(tid: i32) -> Result<u64, String> {
+        // Linux CPUCLOCK_SCHED | CPUCLOCK_PERTHREAD_MASK，按实际TID读线程CPU时间。
+        // 编码同固定上游 pkg/abi/linux/time.go；不用进程CPU时间冒充执行线程。
+        let clock = (!tid).wrapping_shl(3) | 6;
+        let mut value: libc::timespec = unsafe { core::mem::zeroed() };
+        if unsafe { libc::clock_gettime(clock, &mut value) } != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(value.tv_sec as u64 * 1_000_000_000 + value.tv_nsec as u64)
+    }
+
+    fn check_static_loop_region(&self, original: &GuestImage) -> Result<(), String> {
+        let mut words = vec![
+            0xf8408410, // LDR x16,[x0],#8.
+            0x8b100231, // ADD x17,x17,x16.
+            0xf1000421, // SUBS x1,x1,#1.
+            0xb4000061, // CBZ x1,done.
+            0x3607ff81, // TBZ x1,#0,head: multi-block backward edge.
+            0x17fffffb, // B head.
+            0xaa1103e0, // done: MOV x0,x17.
+            0xd4000001,
+        ];
+        self.code(&words)?;
+        self.file
+            .write_all_at(
+                &(1..=8_u64).flat_map(u64::to_le_bytes).collect::<Vec<_>>(),
+                DATA_FILE,
+            )
+            .map_err(|e| e.to_string())?;
+        for count in [1_u64, 2, 3, 7, 8] {
+            let mut input = original.clone();
+            input.pc = CODE;
+            input.sp = STACK + 4096;
+            input.regs[0] = DATA;
+            input.regs[1] = count;
+            input.regs[17] = 0;
+            let mut expected = input.clone();
+            expected.pc = CODE + 32;
+            expected.regs[0] = count * (count + 1) / 2;
+            expected.regs[1] = 0;
+            expected.regs[16] = count;
+            expected.regs[17] = expected.regs[0];
+            expected.pstate = 0x60000000;
+            let (state, actual, _) = self.run(&input);
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err(format!(
+                    "静态循环{count}次: {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+        }
+        // 普通连边可带地址钉契约；另以 canonical 现场从回边入场，
+        // 核对探针所查询的 canonical 发射物确实经过静态区域选型。
+        let mut backedge = original.clone();
+        backedge.pc = CODE + 16;
+        backedge.sp = STACK + 4096;
+        backedge.regs[0] = DATA + 8;
+        backedge.regs[1] = 7;
+        backedge.regs[16] = 1;
+        backedge.regs[17] = 1;
+        backedge.pstate = 0x20000000;
+        let mut expected_backedge = backedge.clone();
+        expected_backedge.pc = CODE + 32;
+        expected_backedge.regs[0] = 36;
+        expected_backedge.regs[1] = 0;
+        expected_backedge.regs[16] = 8;
+        expected_backedge.regs[17] = 36;
+        expected_backedge.pstate = 0x60000000;
+        let (state, actual, _) = self.run(&backedge);
+        if state != SYSCALL
+            || actual.regs != expected_backedge.regs
+            || !actual.can_resume_same(&expected_backedge)
+        {
+            return Err(format!(
+                "静态回边入口: {}",
+                image_difference(&actual, &expected_backedge)
+            ));
+        }
+        if self
+            .engine
+            .probe_emission(CODE + 16)
+            .is_none_or(|emission| emission.tier != a64shim::translate::CodeTier::Region)
+        {
+            return Err("多块循环没有形成区域".into());
+        }
+        self.file
+            .write_all_at(
+                &[11_u64, 12]
+                    .into_iter()
+                    .flat_map(u64::to_le_bytes)
+                    .collect::<Vec<_>>(),
+                DATA_FILE + 4096 - 16,
+            )
+            .map_err(|e| e.to_string())?;
+        let mut input = original.clone();
+        input.pc = CODE;
+        input.sp = STACK + 4096;
+        input.regs[0] = DATA + 4096 - 16;
+        input.regs[1] = 4;
+        input.regs[17] = 0;
+        let mut expected = input.clone();
+        expected.pc = CODE;
+        expected.regs[0] = DATA + 4096;
+        expected.regs[1] = 2;
+        expected.regs[16] = 12;
+        expected.regs[17] = 23;
+        expected.pstate = 0x20000000;
+        let (state, actual, info) = self.run(&input);
+        if state != FAULT
+            || i32::from_ne_bytes(info[..4].try_into().unwrap()) != libc::SIGSEGV
+            || actual.regs != expected.regs
+            || !actual.can_resume_same(&expected)
+        {
+            return Err(format!(
+                "静态循环故障现场: {}",
+                image_difference(&actual, &expected)
+            ));
+        }
+        words[1] = 0xcb100231; // Rewrite an auxiliary source used by the loop region.
+        self.code(&words)?;
+        input.regs[0] = DATA;
+        input.regs[1] = 8;
+        let (state, actual, _) = self.run(&input);
+        if state != SYSCALL || actual.regs[0] != 0_u64.wrapping_sub(36) {
+            return Err("静态循环区域复用了改写前的辅助源码".into());
+        }
+        eprintln!("PASS static_loop_region odd_even full_context precise_fault rewritten_source");
+        Ok(())
+    }
+
     fn check_region_self_loop(&self, original: &GuestImage) -> Result<(), String> {
         use a64shim::{
             abi::GuestPc,
@@ -100,7 +615,7 @@ impl Harness {
             GuestPc(CODE),
             &words[..1],
             &sources,
-            None,
+            a64shim::translate::block::RegionGoal::Trace(None),
             EntryContract::canonical(None),
             Geometry::for_capacity(self.engine.ready().capacity).map_err(|e| e.to_string())?,
             false,
@@ -114,11 +629,11 @@ impl Harness {
             .map_err(|e| e.to_string())?;
         self.file
             .write_all_at(
-                &(1..=8_u64).flat_map(u64::to_le_bytes).collect::<Vec<_>>(),
+                &(1..=64_u64).flat_map(u64::to_le_bytes).collect::<Vec<_>>(),
                 DATA_FILE,
             )
             .map_err(|e| e.to_string())?;
-        for count in [1_u64, 2, 3, 4, 7, 8] {
+        for count in 1..=33_u64 {
             let mut input = original.clone();
             input.pc = CODE;
             input.sp = STACK + 4096;
@@ -145,14 +660,14 @@ impl Harness {
         }
         self.file
             .write_all_at(
-                &[11_u64, 12]
-                    .into_iter()
-                    .flat_map(u64::to_le_bytes)
-                    .collect::<Vec<_>>(),
-                DATA_FILE + 4096 - 16,
+                &(1..=32_u64).flat_map(u64::to_le_bytes).collect::<Vec<_>>(),
+                DATA_FILE + 4096 - 256,
             )
             .map_err(|e| e.to_string())?;
-        for (count, offset, sum) in [(2, 4096 - 8, 12), (3, 4096 - 16, 23)] {
+        for count in 2..=33_u64 {
+            let completed = count - 1;
+            let offset = 4096 - completed * 8;
+            let sum = (33 - completed + 32) * completed / 2;
             let mut input = original.clone();
             input.pc = CODE;
             input.sp = STACK + 4096;
@@ -161,7 +676,7 @@ impl Harness {
             let mut expected = input.clone();
             expected.regs[0] = sum;
             expected.regs[1] = 1;
-            expected.regs[2] = 12;
+            expected.regs[2] = 32;
             expected.regs[3] = DATA + 4096;
             expected.regs[30] = CODE + 4;
             expected.pc = CODE + 136;
@@ -179,7 +694,7 @@ impl Harness {
                 ));
             }
         }
-        eprintln!("PASS region_self_loop odd_even_internal_exit first_second_fault full_context");
+        eprintln!("PASS region_self_loop odd_even_internal_exit every_unrolled_fault full_context");
         Ok(())
     }
 
@@ -245,7 +760,7 @@ impl Harness {
         result.map_anon(config.sysmsg_stack + 32768, 32768)?;
         result.map(CODE, 4096, 5, CODE_FILE)?;
         result.map(DATA, 4096, 3, DATA_FILE)?;
-        result.map(STACK, 4096, 3, 24 << 20)?;
+        result.map(STACK, 4096, 3, STACK_FILE)?;
         result.create_executor(1)?;
         result.engine.start_thread(1).map_err(|e| e.to_string())?;
         Ok(result)
@@ -846,6 +1361,30 @@ impl Harness {
         words.push(0xd65f03c0);
         self.code(&words)?;
         self.map(CODE, 8192, 5, CODE_FILE)?;
+        // 单独从调用点入场，让每次真实BL都被根采样器观察。
+        // 循环的静态区域可以更早形成，但不能代替本项的64次调用证据。
+        let mut call = original.clone();
+        call.pc = CODE + 8;
+        call.regs[0] = 0;
+        call.regs[19] = 1;
+        let mut expected_call = call.clone();
+        expected_call.regs[0] = 1;
+        expected_call.regs[19] = 0;
+        expected_call.regs[30] = CODE + 12;
+        expected_call.pc = CODE + 24;
+        expected_call.pstate = 0x60000000;
+        for _ in 0..65 {
+            let (state, actual, _) = self.run(&call);
+            if state != SYSCALL
+                || actual.regs != expected_call.regs
+                || !actual.can_resume_same(&expected_call)
+            {
+                return Err(format!(
+                    "根调用采样现场错误: {}",
+                    image_difference(&actual, &expected_call)
+                ));
+            }
+        }
         let mut expected = original.clone();
         expected.regs[0] = 256;
         expected.regs[19] = 0;
@@ -1085,6 +1624,96 @@ impl Harness {
         Ok(())
     }
 
+    fn check_indirect_call_loop(&self, original: &GuestImage) -> Result<(), String> {
+        use a64shim::{abi::GuestPc, translate::CodeTier};
+        for monomorphic in [false, true] {
+            let mut words = vec![0xd503201f; 80];
+            words[..8].copy_from_slice(&[
+                0xaa1f03e3, 0xf8408449, 0xd63f0120, 0x8b000063, 0xf1000421, 0x54ffff81, 0xaa0303e0,
+                0xd4000001,
+            ]);
+            if monomorphic {
+                // This is a genuinely new call-site version, not a reset of
+                // the terminal decision made for the polymorphic source.
+                words[1] = 0xf840844a; // LDR x10,[x2],#8.
+                words[2] = 0xd63f0140; // BLR x10.
+            }
+            for n in 0..4 {
+                words[64 + n * 4] = 0xd2800000 | ((n as u32 + 1) << 5);
+                words[65 + n * 4] = 0xd65f03c0;
+            }
+            self.code(&words)?;
+            let addresses: Vec<_> = (0..128)
+                .map(|i| CODE + 256 + if monomorphic { 0 } else { (i % 4) * 16 })
+                .collect();
+            self.file
+                .write_all_at(
+                    &addresses
+                        .iter()
+                        .flat_map(|v| v.to_le_bytes())
+                        .collect::<Vec<_>>(),
+                    DATA_FILE,
+                )
+                .map_err(|e| e.to_string())?;
+            let mut input = original.clone();
+            input.regs[1] = 128;
+            input.regs[2] = DATA;
+            input.regs[3] = 0;
+            self.producer.publish(1, &input);
+            let (state, actual, _) = self.bounded_result("unresolved call loop")?;
+            let mut expected = input;
+            expected.regs[0] = if monomorphic { 128 } else { 320 };
+            expected.regs[3] = expected.regs[0];
+            expected.regs[1] = 0;
+            expected.regs[2] = DATA + 1024;
+            expected.regs[if monomorphic { 10 } else { 9 }] = *addresses.last().unwrap();
+            expected.regs[30] = CODE + 12;
+            expected.pc = CODE + 32;
+            expected.pstate = (expected.pstate & !0xf0000000) | 0x60000000;
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err(format!(
+                    "call-loop mono={monomorphic}: {}",
+                    image_difference(&actual, &expected)
+                ));
+            }
+            if !monomorphic
+                && self.engine.probe_blocks().iter().any(|b| {
+                    b.emission.guest_pc == GuestPc(CODE + 12) && b.emission.tier == CodeTier::Region
+                })
+            {
+                return Err("unresolved BLR created a static loop region".into());
+            }
+            if monomorphic
+                && self.engine.probe_blocks().iter().all(|b| {
+                    b.emission.tier != CodeTier::Region
+                        || (b.emission.guest_pc != GuestPc(CODE + 4)
+                            && !(b.emission.guest_pc == GuestPc(CODE + 256)
+                                && b.emission.preferred_target == Some(GuestPc(CODE + 12))))
+                })
+            {
+                return Err(format!(
+                    "real monomorphic BLR evidence did not form a trace: {:?}",
+                    self.engine
+                        .probe_blocks()
+                        .iter()
+                        .map(|b| (
+                            b.emission.guest_pc.0,
+                            b.emission.tier,
+                            b.emission.preferred_target.map(|p| p.0)
+                        ))
+                        .collect::<Vec<_>>()
+                ));
+            }
+        }
+        eprintln!(
+            "PASS indirect_call_loop polymorphic_plain monomorphic_trace real_calls full_context"
+        );
+        Ok(())
+    }
+
     fn check_hot_callee(&self, original: &GuestImage) -> Result<(), String> {
         use a64shim::{
             abi::GuestPc,
@@ -1144,7 +1773,7 @@ impl Harness {
             GuestPc(CODE),
             &words[..1],
             &sources,
-            None,
+            a64shim::translate::block::RegionGoal::Trace(None),
             EntryContract::canonical(None),
             Geometry::for_capacity(capacity).map_err(str::to_owned)?,
             false,
@@ -1191,6 +1820,7 @@ impl Harness {
             .probe_emission(CODE + CALLEE as u64 * 4)
             .ok_or("热callee canonical入口缺失")?;
         if callee.tier != CodeTier::Region
+            || callee.preferred_target != Some(GuestPc(CODE + CALLER_B as u64 * 4 + 4))
             || callee.entry.id.0 != 0
             || !callee.source_overlaps(GuestPc(CODE + HELPER as u64 * 4), 4)
             || self
@@ -1485,7 +2115,7 @@ impl Harness {
             GuestPc(CODE),
             &words[..1],
             &[SourceRange::new(GuestPc(CODE + 4), words[1..].to_vec())],
-            None,
+            a64shim::translate::block::RegionGoal::Trace(None),
             EntryContract::canonical(None),
             Geometry::for_capacity(self.engine.ready().capacity).unwrap(),
             false,
@@ -1510,6 +2140,209 @@ impl Harness {
                 image_difference(&actual, &expected)
             ));
         }
+        self.file
+            .write_all_at(
+                &[11_u64, 12, 13]
+                    .into_iter()
+                    .flat_map(u64::to_le_bytes)
+                    .collect::<Vec<_>>(),
+                DATA_FILE,
+            )
+            .map_err(|e| e.to_string())?;
+        self.file
+            .write_all_at(&11_u64.to_le_bytes(), DATA_FILE + 4096 - 8)
+            .map_err(|e| e.to_string())?;
+        for join in [false, true] {
+            let words = if join {
+                vec![
+                    0xf9400030, 0xb4000062, 0xf9400051, 0x14000001, 0xf940043c, 0xd4000001,
+                ]
+            } else {
+                vec![0xf9400030, 0xb4000042, 0xf9400431, 0xd4000001]
+            };
+            self.code(&words)?;
+            let block::RegionCompilation::Ready(emission) = block::compile_region(
+                GuestPc(CODE),
+                &words[..2],
+                &[SourceRange::new(GuestPc(CODE + 8), words[2..].to_vec())],
+                a64shim::translate::block::RegionGoal::Trace(None),
+                EntryContract::canonical(None),
+                Geometry::for_capacity(self.engine.ready().capacity).unwrap(),
+                false,
+            )
+            .map_err(|e| e.to_string())?
+            else {
+                return Err("地址钉区域未生成".into());
+            };
+            self.engine
+                .probe_publication(vec![*emission], true, || Ok(()))?;
+            for taken in [false, true] {
+                for fault in [false, true] {
+                    if !join && taken && fault {
+                        continue;
+                    } // 跳过第二次读取时不触发故障。
+                    let mut input = original.clone();
+                    input.regs[1] = if fault { DATA + 4096 - 8 } else { DATA };
+                    input.regs[2] = if taken { 0 } else { DATA + 16 };
+                    let mut expected = input.clone();
+                    expected.regs[16] = 11;
+                    if join && !taken {
+                        expected.regs[17] = 13;
+                    }
+                    if !fault {
+                        if join {
+                            expected.regs[28] = 12;
+                        } else if !taken {
+                            expected.regs[17] = 12;
+                        }
+                    }
+                    expected.pc = CODE
+                        + if fault {
+                            if join { 16 } else { 8 }
+                        } else {
+                            words.len() as u64 * 4
+                        };
+                    let (state, actual, info) = self.run(&input);
+                    if state != if fault { FAULT } else { SYSCALL }
+                        || actual.regs != expected.regs
+                        || !actual.can_resume_same(&expected)
+                        || (fault
+                            && i32::from_ne_bytes(info[..4].try_into().unwrap()) != libc::SIGSEGV)
+                    {
+                        return Err(format!(
+                            "区域地址钉 join={join} taken={taken} fault={fault}: {}",
+                            image_difference(&actual, &expected)
+                        ));
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "PASS region_addresses unique_fallthrough merge taken precise_fault full_context"
+        );
+        Ok(())
+    }
+
+    fn check_return_trace(&self, original: &GuestImage) -> Result<(), String> {
+        use a64shim::{
+            abi::GuestPc,
+            arena::table::Geometry,
+            translate::{EntryContract, SourceRange, block},
+        };
+        let caller = CODE + 4096;
+        let other = CODE + 8192;
+        for reg in [30_u32, 16, 17, 28] {
+            let ret = 0xd65f0000 | (reg << 5);
+            let mut words = vec![0xd503201f; 2050];
+            words[..3].copy_from_slice(&[0x91000400, 0x910043ff, ret]);
+            words[1023] = 0x94000000 | (0x04000000 - 1023);
+            words[1024..1026].copy_from_slice(&[0x91000800, 0xd4000001]);
+            words[2048..].copy_from_slice(&[0x91001000, 0xd4000001]);
+            self.code(&words)?;
+            self.map(CODE, 12288, 5, CODE_FILE)?;
+            let block::RegionCompilation::Ready(emission) = block::compile_region(
+                GuestPc(CODE),
+                &words[..3],
+                &[SourceRange::new(
+                    GuestPc(caller),
+                    words[1024..1026].to_vec(),
+                )],
+                block::RegionGoal::Return(GuestPc(caller)),
+                EntryContract::canonical(None),
+                Geometry::for_capacity(self.engine.ready().capacity).unwrap(),
+                false,
+            )
+            .map_err(|e| e.to_string())?
+            else {
+                return Err("return trace did not compile".into());
+            };
+            self.engine
+                .probe_publication(vec![*emission], true, || Ok(()))?;
+            for sp in [STACK + 1024, STACK + 2048] {
+                let mut input = original.clone();
+                input.pc = CODE + 4092;
+                input.sp = sp;
+                input.regs[reg as usize] = caller;
+                self.producer.publish(1, &input);
+                let (state, actual, _) =
+                    self.bounded_result("return trace with a real BL frame")?;
+                let mut expected = input;
+                expected.regs[0] += 3;
+                expected.regs[30] = caller;
+                expected.sp += 16;
+                expected.pc = caller + 8;
+                if state != SYSCALL
+                    || actual.regs != expected.regs
+                    || !actual.can_resume_same(&expected)
+                {
+                    return Err(format!(
+                        "real BL to RET x{reg}, changed SP: {}",
+                        image_difference(&actual, &expected)
+                    ));
+                }
+            }
+            for target in [caller, other, caller + 1, self.engine.ready().capacity + 4] {
+                for sp in [STACK + 1024, STACK + 2048] {
+                    let mut input = original.clone();
+                    input.pc = CODE;
+                    input.sp = sp;
+                    input.regs[reg as usize] = target;
+                    let (state, actual, info) = self.run(&input);
+                    let fault = target != caller && target != other;
+                    let mut expected = input;
+                    expected.regs[0] += if target == caller {
+                        3
+                    } else if target == other {
+                        5
+                    } else {
+                        1
+                    };
+                    expected.sp += 16;
+                    expected.pc = if fault { target } else { target + 8 };
+                    if state != if fault { FAULT } else { SYSCALL }
+                        || actual.regs != expected.regs
+                        || !actual.can_resume_same(&expected)
+                        || (fault
+                            && i32::from_ne_bytes(info[..4].try_into().unwrap())
+                                != if target & 3 != 0 {
+                                    libc::SIGBUS
+                                } else {
+                                    libc::SIGSEGV
+                                })
+                    {
+                        return Err(format!(
+                            "RET x{reg} target={target:x} SP={sp:x}: {}",
+                            image_difference(&actual, &expected)
+                        ));
+                    }
+                }
+            }
+            self.file
+                .write_all_at(&0x91000c00_u32.to_le_bytes(), CODE_FILE + 4096)
+                .map_err(|e| e.to_string())?;
+            self.map(caller, 4096, 5, CODE_FILE + 4096)?;
+            if self.engine.probe_emission(CODE).is_some() {
+                return Err("caller rewrite left a dependent callee trace".into());
+            }
+            let mut input = original.clone();
+            input.pc = CODE;
+            input.sp = STACK + 1024;
+            input.regs[reg as usize] = caller;
+            let (state, actual, _) = self.run(&input);
+            let mut expected = input;
+            expected.regs[0] += 4;
+            expected.sp += 16;
+            expected.pc = caller + 8;
+            if state != SYSCALL
+                || actual.regs != expected.regs
+                || !actual.can_resume_same(&expected)
+            {
+                return Err("rewritten return continuation produced stale state".into());
+            }
+        }
+        eprintln!(
+            "PASS return_trace real_target other_target misaligned outside_window changed_SP caller_rewrite full_context"
+        );
         Ok(())
     }
 
@@ -1556,7 +2389,7 @@ impl Harness {
                 GuestPc(CODE),
                 &words[..1],
                 &[SourceRange::new(GuestPc(CODE + 4), words[1..].to_vec())],
-                None,
+                a64shim::translate::block::RegionGoal::Trace(None),
                 EntryContract::canonical(None),
                 geometry,
                 false,
@@ -1694,7 +2527,7 @@ impl Harness {
                 GuestPc(CODE + 40),
                 &words[10..11],
                 &[SourceRange::new(GuestPc(CODE + 44), words[11..13].to_vec())],
-                None,
+                a64shim::translate::block::RegionGoal::Trace(None),
                 EntryContract::canonical(pin),
                 geometry,
                 false,
@@ -2620,7 +3453,7 @@ impl Harness {
                 GuestPc(CODE + 64),
                 &root,
                 &sources,
-                None,
+                a64shim::translate::block::RegionGoal::Trace(None),
                 EntryContract::canonical(None),
                 geometry,
                 true,
@@ -2972,794 +3805,8 @@ pub fn region_loop_check() -> Result<(), String> {
     for (i, vector) in input.vectors.iter_mut().enumerate() {
         *vector = [i as u8 + 1; 16];
     }
-    harness.check_region_self_loop(&input)
-}
-
-core::arch::global_asm!(
-    r#"
-    .text
-
-    .macro shim_algorithm_driver target
-        stp x29, x30, [sp, #-64]!
-        stp x19, x20, [sp, #16]
-        stp x21, x22, [sp, #32]
-        mov x29, sp
-        mov x19, x0
-        mov x20, x1
-        mov x21, x2
-        mov x22, xzr
-    9:
-        mov x0, x19
-        mov x1, x20
-        bl \target
-        add x22, x22, x0
-        subs x21, x21, #1
-        b.ne 9b
-        mov x0, x22
-        ldp x19, x20, [sp, #16]
-        ldp x21, x22, [sp, #32]
-        ldp x29, x30, [sp], #64
-        ret
-    .endm
-    .p2align 4
-    .global shim_bench_empty
-    .type shim_bench_empty,%function
-shim_bench_empty:
-    mov x0, #0
-    ret
-    .global shim_bench_empty_end
-shim_bench_empty_end:
-    .size shim_bench_empty, .-shim_bench_empty
-
-    .p2align 4
-    .global shim_bench_tree
-    .type shim_bench_tree,%function
-shim_bench_tree:
-    stp x29, x30, [sp, #-64]!
-    stp x19, x20, [sp, #16]
-    stp x21, x22, [sp, #32]
-    mov x29, sp
-    mov x19, x0
-    mov x20, x1
-    mov x21, x2
-    mov x22, xzr
-1:
-    mov x0, x19
-    mov x1, x20
-    mov x2, xzr
-    bl 2f
-    add x22, x22, x0
-    subs x21, x21, #1
-    b.ne 1b
-    mov x0, x22
-    ldp x19, x20, [sp, #16]
-    ldp x21, x22, [sp, #32]
-    ldp x29, x30, [sp], #64
-    ret
-2:
-    // a64bench::traverse 的完整140字节；直接BL相对位置不变。
-    .inst 0xa9bc7bfd,0xa9015ff8,0xa90257f6,0xa9034ff4,0x910003fd,0xeb01005f,0x540002c2
-    .inst 0xaa0203f4,0xaa0103f3,0xaa0003f5,0xaa1f03f6,0x52800317,0x9b175688,0xaa1503e0
-    .inst 0xaa1303e1,0xa9400918,0xf9400914,0x97ffffef,0x8b160308,0xeb13029f,0x8b000116
-    .inst 0x54fffee3,0xaa1603e0,0xa9434ff4,0xa94257f6,0xa9415ff8,0xa8c47bfd,0xd65f03c0
-    .inst 0xaa1f03f6,0xaa1603e0,0xa9434ff4,0xa94257f6,0xa9415ff8,0xa8c47bfd,0xd65f03c0
-    .global shim_bench_tree_end
-shim_bench_tree_end:
-    .size shim_bench_tree, .-shim_bench_tree
-
-    .p2align 4
-    .global shim_bench_walk
-    .type shim_bench_walk,%function
-shim_bench_walk:
-    shim_algorithm_driver 7f
-7:
-    mov x3, xzr
-    mov x4, xzr
-    mov x5, x1
-    mov x7, #24
-3:
-    madd x6, x3, x7, x0
-    ldp x8, x3, [x6]
-    add x4, x4, x8
-    subs x5, x5, #1
-    b.ne 3b
-    mov x0, x4
-    ret
-    .global shim_bench_walk_end
-shim_bench_walk_end:
-    .size shim_bench_walk, .-shim_bench_walk
-
-    .p2align 4
-    .global shim_bench_quad
-    .type shim_bench_quad,%function
-shim_bench_quad:
-    shim_algorithm_driver 8f
-8:
-    mov x3, #0
-    mov x4, #1
-    mov x5, #2
-    mov x6, #3
-    mov x7, #24
-    mov x10, xzr
-    mov x12, x1
-6:
-    madd x8, x3, x7, x0
-    ldp x9, x3, [x8]
-    add x10, x10, x9
-    madd x8, x4, x7, x0
-    ldp x9, x4, [x8]
-    add x10, x10, x9
-    madd x8, x5, x7, x0
-    ldp x9, x5, [x8]
-    add x10, x10, x9
-    madd x8, x6, x7, x0
-    ldp x9, x6, [x8]
-    add x10, x10, x9
-    subs x12, x12, #1
-    b.ne 6b
-    mov x0, x10
-    ret
-    .global shim_bench_quad_end
-shim_bench_quad_end:
-    .size shim_bench_quad, .-shim_bench_quad
-
-    .p2align 4
-    .global shim_bench_scan
-    .type shim_bench_scan,%function
-shim_bench_scan:
-    shim_algorithm_driver 4f
-4:
-    mov x3, xzr
-    mov x5, x0
-    mov x6, x1
-5:
-    ldr x7, [x5], #24
-    add x3, x3, x7
-    subs x6, x6, #1
-    b.ne 5b
-    mov x0, x3
-    ret
-    .global shim_bench_scan_end
-shim_bench_scan_end:
-    .size shim_bench_scan, .-shim_bench_scan
-    "#
-);
-
-struct AlgorithmKernel {
-    name: &'static str,
-    function: unsafe extern "C" fn(*const u64, usize, usize) -> u64,
-    end: *const u8,
-    clobbered: u32,
-}
-
-struct AlgorithmSample {
-    kernel: &'static str,
-    side: &'static str,
-    phase: &'static str,
-    nodes: usize,
-    repeats: usize,
-    pass: usize,
-    ns: u64,
-    cpu_ns: u64,
-    checksum: u64,
-}
-
-/// 原生和 Engine 使用同一段真实机器码及同一 memfd 数据页。每批只有
-/// 终止标记 SVC，不接入 Sentry；计时立即结束，再校验和检查发射版本。
-struct AlgorithmPerformance;
-impl AlgorithmPerformance {
-    const FILE_OFFSET: u64 = 32 << 20;
-
-    fn kernels() -> [AlgorithmKernel; 5] {
-        unsafe extern "C" {
-            fn shim_bench_empty(data: *const u64, count: usize, repeats: usize) -> u64;
-            fn shim_bench_tree(data: *const u64, count: usize, repeats: usize) -> u64;
-            fn shim_bench_walk(data: *const u64, count: usize, repeats: usize) -> u64;
-            fn shim_bench_quad(data: *const u64, count: usize, repeats: usize) -> u64;
-            fn shim_bench_scan(data: *const u64, count: usize, repeats: usize) -> u64;
-            static shim_bench_empty_end: u8;
-            static shim_bench_tree_end: u8;
-            static shim_bench_walk_end: u8;
-            static shim_bench_quad_end: u8;
-            static shim_bench_scan_end: u8;
-        }
-        [
-            AlgorithmKernel {
-                name: "empty",
-                function: shim_bench_empty,
-                end: &raw const shim_bench_empty_end,
-                clobbered: 1,
-            },
-            AlgorithmKernel {
-                name: "recursive_tree",
-                function: shim_bench_tree,
-                end: &raw const shim_bench_tree_end,
-                clobbered: (1 << 0) | (1 << 1) | (1 << 2) | (1 << 8),
-            },
-            AlgorithmKernel {
-                name: "pointer_walk",
-                function: shim_bench_walk,
-                end: &raw const shim_bench_walk_end,
-                clobbered: 1 | (0b11_1111 << 3),
-            },
-            AlgorithmKernel {
-                name: "pointer_quad",
-                function: shim_bench_quad,
-                end: &raw const shim_bench_quad_end,
-                clobbered: 1 | (0xff << 3) | (1 << 12),
-            },
-            AlgorithmKernel {
-                name: "linear_scan",
-                function: shim_bench_scan,
-                end: &raw const shim_bench_scan_end,
-                clobbered: 1 | (1 << 3) | (0b111 << 5),
-            },
-        ]
-    }
-
-    fn pin(cpu: usize, tid: i32) -> Result<(), String> {
-        if cpu >= libc::CPU_SETSIZE {
-            return Err("CPU 编号超出亲和性集合".into());
-        }
-        unsafe {
-            let mut set: libc::cpu_set_t = core::mem::zeroed();
-            libc::CPU_ZERO(&mut set);
-            libc::CPU_SET(cpu, &mut set);
-            if libc::sched_setaffinity(tid, core::mem::size_of_val(&set), &set) != 0 {
-                return Err(std::io::Error::last_os_error().to_string());
-            }
-            let mut actual: libc::cpu_set_t = core::mem::zeroed();
-            if libc::sched_getaffinity(tid, core::mem::size_of_val(&actual), &mut actual) != 0
-                || libc::CPU_COUNT(&actual) != 1
-                || !libc::CPU_ISSET(cpu, &actual)
-                || libc::getpriority(libc::PRIO_PROCESS, tid as u32) != 0
-            {
-                return Err("实际 CPU 亲和性或 nice 与测量条件不符".into());
-            }
-        }
-        Ok(())
-    }
-
-    fn cpu_ns(tid: i32) -> Result<u64, String> {
-        // Linux CPUCLOCK_SCHED | CPUCLOCK_PERTHREAD_MASK，按实际TID读线程CPU时间。
-        // 编码同固定上游 pkg/abi/linux/time.go；不用进程CPU时间冒充执行线程。
-        let clock = (!tid).wrapping_shl(3) | 6;
-        let mut value: libc::timespec = unsafe { core::mem::zeroed() };
-        if unsafe { libc::clock_gettime(clock, &mut value) } != 0 {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-        Ok(value.tv_sec as u64 * 1_000_000_000 + value.tv_nsec as u64)
-    }
-
-    fn measure(
-        kernel: &AlgorithmKernel,
-        harness: &Harness,
-        data: &Region,
-        input: &GuestImage,
-        native: bool,
-    ) -> Result<(u64, u64, u64), String> {
-        let tid = if native {
-            unsafe { libc::gettid() }
-        } else {
-            harness.tids[1]
-        };
-        let before = Self::cpu_ns(tid)?;
-        let start = Instant::now();
-        let (sum, image, state, ns) = if native {
-            let sum = unsafe {
-                (kernel.function)(
-                    data.address().0 as *const u64,
-                    input.regs[1] as usize,
-                    input.regs[2] as usize,
-                )
-            };
-            let ns = start.elapsed().as_nanos() as u64;
-            (sum, None, SYSCALL, ns)
-        } else {
-            let (state, actual, _) = harness.run(input);
-            let ns = start.elapsed().as_nanos() as u64;
-            (actual.regs[0], Some(actual), state, ns)
-        };
-        let cpu_ns = Self::cpu_ns(tid)? - before;
-        // 后续所有检查和 Arc/发射物访问均在计时停止之后。
-        if state != SYSCALL {
-            return Err(format!("{} 未到达终止标记，state={state}", kernel.name));
-        }
-        if let Some(actual) = image
-            && (actual.pc != input.regs[30] + 4
-                || actual.sp != input.sp
-                || actual
-                    .regs
-                    .iter()
-                    .zip(&input.regs)
-                    .enumerate()
-                    .any(|(i, (a, b))| kernel.clobbered & (1 << i) == 0 && a != b)
-                || actual.pstate & 0xf0000000
-                    != if kernel.name == "empty" {
-                        input.pstate & 0xf0000000
-                    } else {
-                        0x60000000
-                    }
-                || actual.vectors != input.vectors
-                || actual.tpidr != input.tpidr
-                || actual.fpcr != input.fpcr
-                || actual.fpsr != input.fpsr)
-        {
-            return Err(format!("{} 改变了应保留的 guest 现场", kernel.name));
-        }
-        Ok((ns, cpu_ns, sum))
-    }
-
-    fn run(cpu: usize, passes: usize) -> Result<(), String> {
-        if !(4..=100).contains(&passes) {
-            return Err("轮次须在4..=100".into());
-        }
-        Self::pin(cpu, 0)?;
-        let mut results = Vec::with_capacity(26 * (passes + 1));
-        let mut metadata = Vec::with_capacity(13);
-        for kernel in Self::kernels() {
-            for nodes in [8192_usize, 131072, 262144] {
-                if kernel.name == "empty" && nodes != 8192 {
-                    continue;
-                }
-                let length = (nodes * 24).next_multiple_of(4096);
-                let repeats = match kernel.name {
-                    "empty" => 1,
-                    "pointer_walk" | "pointer_quad" => 1_048_576 / nodes,
-                    "linear_scan" => 4_194_304 / nodes,
-                    _ => 40,
-                };
-                let harness = Harness::create(None)?;
-                Self::pin(cpu, harness.tids[1])?;
-                ftruncate(&harness.file, Self::FILE_OFFSET + length as u64)
-                    .map_err(|e| e.to_string())?;
-                let data = Region::map_file(&harness.file, Self::FILE_OFFSET, length, true)
-                    .map_err(|e| e.to_string())?;
-                let mut bytes = Vec::with_capacity(nodes * 24);
-                for i in 0..nodes {
-                    let left = if kernel.name.starts_with("pointer_") {
-                        (i * 1_664_525 + 1_013_904_223) & (nodes - 1)
-                    } else {
-                        i * 2 + 1
-                    };
-                    for value in [i as u64, left as u64, (i * 2 + 2) as u64] {
-                        bytes.extend_from_slice(&value.to_le_bytes());
-                    }
-                }
-                harness
-                    .file
-                    .write_all_at(&bytes, Self::FILE_OFFSET)
-                    .map_err(|e| e.to_string())?;
-                harness.map(DATA, length as u64, 3, Self::FILE_OFFSET)?;
-                let start = kernel.function as *const u8;
-                let code_length = kernel.end as usize - start as usize;
-                if code_length == 0 || code_length > 4092 || !code_length.is_multiple_of(4) {
-                    return Err("原生函数边界不合法".into());
-                }
-                let source = unsafe { core::slice::from_raw_parts(start, code_length) };
-                let mut words: Vec<_> = source
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|w| u32::from_le_bytes(*w))
-                    .collect();
-                words.push(0xd4000001); // 每批一次终止标记；不执行任何gVisor syscall。
-                harness.code(&words)?;
-                let mut input = GuestImage {
-                    pc: CODE,
-                    sp: STACK + 4096,
-                    tpidr: 0x123456789abc,
-                    pstate: 0xa0000000,
-                    ..Default::default()
-                };
-                for (i, reg) in input.regs.iter_mut().enumerate() {
-                    *reg = 0xa000 + i as u64;
-                }
-                for (i, vector) in input.vectors.iter_mut().enumerate() {
-                    *vector = [i as u8 + 1; 16];
-                }
-                input.regs[0] = DATA;
-                input.regs[1] = nodes as u64;
-                input.regs[2] = repeats as u64;
-                input.regs[30] = CODE + code_length as u64;
-                let expected = if kernel.name == "empty" {
-                    0
-                } else {
-                    nodes as u64 * (nodes as u64 - 1) / 2
-                        * repeats as u64
-                        * if kernel.name == "pointer_quad" { 4 } else { 1 }
-                };
-                for native in [true, false] {
-                    let (ns, cpu_ns, checksum) =
-                        Self::measure(&kernel, &harness, &data, &input, native)?;
-                    if checksum != expected {
-                        return Err(format!("{} 首次结果错误", kernel.name));
-                    }
-                    results.push(AlgorithmSample {
-                        kernel: kernel.name,
-                        side: if native { "native" } else { "engine" },
-                        phase: "first",
-                        nodes,
-                        repeats,
-                        pass: 0,
-                        ns,
-                        cpu_ns,
-                        checksum,
-                    });
-                }
-                for _ in 0..24 {
-                    for native in [false, true] {
-                        if Self::measure(&kernel, &harness, &data, &input, native)?.2 != expected {
-                            return Err("预热结果错误".into());
-                        }
-                    }
-                }
-                let versions: Vec<_> = (0..words.len())
-                    .filter_map(|i| {
-                        let pc = CODE + i as u64 * 4;
-                        harness.engine.probe_emission(pc).map(|e| (pc, e))
-                    })
-                    .collect();
-                let mut unique = std::collections::HashSet::new();
-                let indexed_words: usize = versions
-                    .iter()
-                    .filter(|(_, e)| unique.insert(Arc::as_ptr(e)))
-                    .map(|(_, e)| e.code.len())
-                    .sum();
-                let profiling = versions
-                    .iter()
-                    .filter(|(_, e)| e.tier == a64shim::translate::CodeTier::Profiling)
-                    .count();
-                let regions = versions
-                    .iter()
-                    .filter(|(_, e)| e.tier == a64shim::translate::CodeTier::Region)
-                    .count();
-                let source_hash = source.iter().fold(0xcbf29ce484222325_u64, |h, b| {
-                    (h ^ *b as u64).wrapping_mul(0x100000001b3)
-                });
-                metadata.push(format!("{{\"suite\":\"algorithm_metadata\",\"kernel\":\"{}\",\"cpu\":{cpu},\"nodes\":{nodes},\"repeats\":{repeats},\"source_words\":{},\"source_fnv64\":\"{source_hash:016x}\",\"indexed_words\":{indexed_words},\"profiling_entries\":{profiling},\"region_entries\":{regions},\"native_tid\":{},\"engine_tid\":{},\"debug_assertions\":{}}}",kernel.name,code_length/4,unsafe{libc::gettid()},harness.tids[1],cfg!(debug_assertions)));
-                for pass in 0..passes {
-                    for native in if pass % 2 == 0 {
-                        [true, false]
-                    } else {
-                        [false, true]
-                    } {
-                        let (ns, cpu_ns, checksum) =
-                            Self::measure(&kernel, &harness, &data, &input, native)?;
-                        if checksum != expected {
-                            return Err(format!("{} 稳态结果错误", kernel.name));
-                        }
-                        results.push(AlgorithmSample {
-                            kernel: kernel.name,
-                            side: if native { "native" } else { "engine" },
-                            phase: "steady",
-                            nodes,
-                            repeats,
-                            pass,
-                            ns,
-                            cpu_ns,
-                            checksum,
-                        });
-                    }
-                }
-                if versions.iter().any(|(pc, old)| {
-                    harness
-                        .engine
-                        .probe_emission(*pc)
-                        .is_none_or(|new| !Arc::ptr_eq(old, &new))
-                }) {
-                    return Err(format!("{} 测量期发生版本变化，不能记为稳态", kernel.name));
-                }
-            }
-        }
-        // 记录先缓存在内存，所有计时结束后才输出，避免逐轮stdout扰动。
-        for line in metadata {
-            println!("{line}");
-        }
-        for r in results {
-            println!(
-                "{{\"suite\":\"algorithms\",\"kernel\":\"{}\",\"side\":\"{}\",\"phase\":\"{}\",\"cpu\":{cpu},\"nodes\":{},\"repeats\":{},\"pass\":{},\"ns\":{},\"cpu_ns\":{},\"checksum\":{}}}",
-                r.kernel, r.side, r.phase, r.nodes, r.repeats, r.pass, r.ns, r.cpu_ns, r.checksum
-            );
-        }
-        Ok(())
-    }
-}
-
-/// Box64 原始发射码的独立对照；ELF 只来自测试提取器，不接入产品装载路径。
-struct Box64Performance {
-    harness: Harness,
-    mappings: Vec<(usize, usize)>,
-    code_length: usize,
-    data: Vec<u8>,
-    data_offset: u64,
-    data_address: u64,
-}
-impl Drop for Box64Performance {
-    fn drop(&mut self) {
-        for (address, length) in &self.mappings {
-            unsafe { libc::munmap(*address as *mut libc::c_void, *length) };
-        }
-    }
-}
-impl Box64Performance {
-    fn number(bytes: &[u8], offset: usize, size: usize) -> Result<u64, String> {
-        let source = bytes.get(offset..offset + size).ok_or("ELF 字段越界")?;
-        let mut value = [0_u8; 8];
-        value[..size].copy_from_slice(source);
-        Ok(u64::from_le_bytes(value))
-    }
-
-    fn load(path: &str) -> Result<Self, String> {
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        if bytes.get(..6) != Some(b"\x7fELF\x02\x01")
-            || Self::number(&bytes, 16, 2)? != 2
-            || Self::number(&bytes, 18, 2)? != 183
-            || Self::number(&bytes, 24, 8)? != CODE
-            || Self::number(&bytes, 54, 2)? != 56
-            || Self::number(&bytes, 56, 2)? != 2
-        {
-            return Err("输入须为提取器生成的双段 ARM64 ET_EXEC".into());
-        }
-        let harness = Harness::create(None)?;
-        ftruncate(&harness.file, 64 << 20).map_err(|e| e.to_string())?;
-        let mut result = Self {
-            harness,
-            mappings: Vec::new(),
-            code_length: 0,
-            data: Vec::new(),
-            data_offset: 0,
-            data_address: 0,
-        };
-        let phoff = Self::number(&bytes, 32, 8)? as usize;
-        for index in 0..2 {
-            let header = phoff + index * 56;
-            let address = Self::number(&bytes, header + 16, 8)?;
-            let offset = Self::number(&bytes, header + 8, 8)? as usize;
-            let size = Self::number(&bytes, header + 32, 8)? as usize;
-            let memory = Self::number(&bytes, header + 40, 8)? as usize;
-            let flags = Self::number(&bytes, header + 4, 4)?;
-            if Self::number(&bytes, header, 4)? != 1
-                || size != memory
-                || size > 10 << 20
-                || address != [CODE, 0x1000000][index]
-                || flags != [5, 6][index]
-                || !size.is_multiple_of(4)
-            {
-                return Err("提取 ELF 段布局不合法".into());
-            }
-            let source = bytes.get(offset..offset + size).ok_or("ELF 段越界")?;
-            let file_offset = (32 << 20) + index as u64 * (16 << 20);
-            let mut payload = source.to_vec();
-            if index == 0 {
-                result.code_length = size;
-                payload.extend_from_slice(&0xd4000001_u32.to_le_bytes());
-            } else {
-                result.data = payload.clone();
-                result.data_offset = file_offset;
-                result.data_address = address;
-            }
-            let length = payload.len().next_multiple_of(4096);
-            result
-                .harness
-                .file
-                .write_all_at(&payload, file_offset)
-                .map_err(|e| e.to_string())?;
-            result
-                .harness
-                .map(address, length as u64, [5, 3][index], file_offset)?;
-            let pointer = unsafe {
-                libc::mmap(
-                    address as *mut libc::c_void,
-                    length,
-                    if index == 0 {
-                        libc::PROT_READ | libc::PROT_EXEC
-                    } else {
-                        libc::PROT_READ | libc::PROT_WRITE
-                    },
-                    // 只提供地址提示，随后严格核对；不覆盖已有原生映射。
-                    libc::MAP_SHARED,
-                    result.harness.file.as_raw_fd(),
-                    file_offset as libc::off_t,
-                )
-            };
-            if pointer == libc::MAP_FAILED {
-                return Err(std::io::Error::last_os_error().to_string());
-            }
-            result.mappings.push((pointer as usize, length));
-            if pointer as u64 != address {
-                return Err("原生固定映射地址不符".into());
-            }
-        }
-        Ok(result)
-    }
-
-    fn measure(
-        &self,
-        input: &GuestImage,
-        native: bool,
-        expected: u64,
-    ) -> Result<(u64, u64, Vec<u8>), String> {
-        self.harness
-            .file
-            .write_all_at(&self.data, self.data_offset)
-            .map_err(|e| e.to_string())?;
-        let tid = if native {
-            unsafe { libc::gettid() }
-        } else {
-            self.harness.tids[1]
-        };
-        let before = AlgorithmPerformance::cpu_ns(tid)?;
-        let start = Instant::now();
-        let (checksum, actual, ns) = if native {
-            let function: unsafe extern "C" fn() -> u64 =
-                unsafe { core::mem::transmute(CODE as usize) };
-            let checksum = unsafe { function() };
-            let ns = start.elapsed().as_nanos() as u64;
-            (checksum, None, ns)
-        } else {
-            let (state, image, info) = self.harness.run(input);
-            let ns = start.elapsed().as_nanos() as u64;
-            if state != SYSCALL {
-                return Err(format!(
-                    "Box64 原码未到终止标记: state={state}, pc={:#x}, signal={:?}",
-                    image.pc,
-                    &info[..24]
-                ));
-            }
-            (image.regs[0], Some(image), ns)
-        };
-        let cpu_ns = AlgorithmPerformance::cpu_ns(tid)? - before;
-        if checksum != expected {
-            return Err(format!(
-                "Box64 原码 checksum={checksum}, expected={expected}, native={native}"
-            ));
-        }
-        if let Some(actual) = actual {
-            let mut wanted = input.clone();
-            wanted.pc = input.regs[30] + 4;
-            wanted.regs[0] = expected;
-            wanted.pstate = 0x60000000;
-            if actual.regs != wanted.regs || !actual.can_resume_same(&wanted) {
-                return Err(format!(
-                    "Box64 原码现场: {}",
-                    image_difference(&actual, &wanted)
-                ));
-            }
-        }
-        let mut output = vec![0; self.data.len()];
-        self.harness
-            .file
-            .read_exact_at(&mut output, self.data_offset)
-            .map_err(|e| e.to_string())?;
-        Ok((ns, cpu_ns, output))
-    }
-
-    fn run(path: &str, cpu: usize, passes: usize, expected: u64) -> Result<(), String> {
-        if !(4..=100).contains(&passes) {
-            return Err("轮次须在4..=100".into());
-        }
-        AlgorithmPerformance::pin(cpu, 0)?;
-        let fixture = Self::load(path)?;
-        AlgorithmPerformance::pin(cpu, fixture.harness.tids[1])?;
-        let mut input = GuestImage {
-            pc: CODE,
-            sp: STACK + 4096,
-            tpidr: 0x123456789abc,
-            pstate: 0xa0000000,
-            ..Default::default()
-        };
-        for (i, reg) in input.regs.iter_mut().enumerate() {
-            *reg = 0xa000 + i as u64;
-        }
-        for (i, vector) in input.vectors.iter_mut().enumerate() {
-            *vector = [i as u8 + 1; 16];
-        }
-        input.regs[30] = CODE + fixture.code_length as u64;
-        let mut records = Vec::new();
-        let mut native_output: Option<Vec<u8>> = None;
-        for pass in 0..passes + 25 {
-            let phase = if pass == 0 {
-                "first"
-            } else if pass <= 24 {
-                "warmup"
-            } else {
-                "steady"
-            };
-            for native in if pass % 2 == 0 {
-                [true, false]
-            } else {
-                [false, true]
-            } {
-                let (ns, cpu_ns, output) = fixture.measure(&input, native, expected)?;
-                if let Some(wanted) = &native_output {
-                    if &output != wanted {
-                        let at = output.iter().zip(wanted).position(|(a, b)| a != b).unwrap();
-                        return Err(format!(
-                            "Box64 原码数据页不一致: native={native}, address={:#x}, got={}, expected={}",
-                            fixture.data_address + at as u64,
-                            output[at],
-                            wanted[at]
-                        ));
-                    }
-                } else {
-                    native_output = Some(output);
-                }
-                if phase != "warmup" {
-                    records.push(format!("{{\"suite\":\"box64_isolated\",\"phase\":\"{phase}\",\"side\":\"{}\",\"cpu\":{cpu},\"pass\":{pass},\"ns\":{ns},\"cpu_ns\":{cpu_ns},\"checksum\":{expected}}}", if native { "native" } else { "engine" }));
-                }
-            }
-            if pass == 24 {
-                fixture.steady(
-                    &input,
-                    passes,
-                    cpu,
-                    &mut records,
-                    native_output.as_ref().unwrap(),
-                    expected,
-                )?;
-                break;
-            }
-        }
-        for line in records {
-            println!("{line}");
-        }
-        Ok(())
-    }
-
-    fn steady(
-        &self,
-        input: &GuestImage,
-        passes: usize,
-        cpu: usize,
-        records: &mut Vec<String>,
-        output: &[u8],
-        expected: u64,
-    ) -> Result<(), String> {
-        let versions: Vec<_> = (0..self.code_length / 4)
-            .filter_map(|i| {
-                let pc = CODE + i as u64 * 4;
-                self.harness.engine.probe_emission(pc).map(|e| (pc, e))
-            })
-            .collect();
-        let mut unique = std::collections::HashSet::new();
-        let words: usize = versions
-            .iter()
-            .filter(|(_, e)| unique.insert(Arc::as_ptr(e)))
-            .map(|(_, e)| e.code.len())
-            .sum();
-        let profiling = versions
-            .iter()
-            .filter(|(_, e)| e.tier == a64shim::translate::CodeTier::Profiling)
-            .count();
-        let regions = versions
-            .iter()
-            .filter(|(_, e)| e.tier == a64shim::translate::CodeTier::Region)
-            .count();
-        for pass in 0..passes {
-            for native in if pass % 2 == 0 {
-                [false, true]
-            } else {
-                [true, false]
-            } {
-                let (ns, cpu_ns, actual) = self.measure(input, native, expected)?;
-                if actual != output {
-                    return Err("Box64 稳态数据页变化".into());
-                }
-                records.push(format!("{{\"suite\":\"box64_isolated\",\"phase\":\"steady\",\"side\":\"{}\",\"cpu\":{cpu},\"pass\":{pass},\"ns\":{ns},\"cpu_ns\":{cpu_ns},\"checksum\":{expected}}}",if native {"native"}else{"engine"}));
-            }
-        }
-        if versions.iter().any(|(pc, old)| {
-            self.harness
-                .engine
-                .probe_emission(*pc)
-                .is_none_or(|new| !Arc::ptr_eq(old, &new))
-        }) {
-            return Err("Box64 测量期间发射版本变化".into());
-        }
-        records.push(format!("{{\"suite\":\"box64_isolated_metadata\",\"cpu\":{cpu},\"source_bytes\":{},\"indexed_bytes\":{},\"entries\":{},\"profiling_entries\":{profiling},\"region_entries\":{regions},\"native_tid\":{},\"engine_tid\":{},\"debug_assertions\":{},\"verified_data_bytes\":{},\"stable\":true}}",self.code_length,words*4,versions.len(),unsafe{libc::gettid()},self.harness.tids[1],cfg!(debug_assertions),self.data.len()));
-        Ok(())
-    }
+    harness.check_region_self_loop(&input)?;
+    harness.check_static_loop_region(&input)
 }
 
 pub fn box64_performance(
@@ -3771,418 +3818,6 @@ pub fn box64_performance(
     Box64Performance::run(path, cpu, passes, expected)
 }
 
-/// 动态目标来自 guest 内存，经过产品翻译、发布和生成码执行；目标体不同，
-/// 计时后核对完整现场。映射、写源码和预热位于计时外。
-struct BranchPerformance;
-impl BranchPerformance {
-    const TARGETS: u64 = 0x1000000;
-    const FILE_OFFSET: u64 = 32 << 20;
-
-    fn fixture(count: usize, stride: usize) -> Result<Harness, String> {
-        let harness = Harness::create(None)?;
-        ftruncate(&harness.file, 40 << 20).map_err(|e| e.to_string())?;
-        let mut program = vec![0xd503201f; 16];
-        program.extend([
-            0xf8676849, // LDR x9, [x2, x7].
-            0xd61f0120, // BR x9.
-            0x910020e7, // ADD x7, x7, #8.
-            0x8a0300e7, // AND x7, x7, x3.
-            0xf1000421, // SUBS x1, x1, #1.
-            0x54ffff61, // B.NE loop (-5 words).
-            0xd4000001,
-        ]);
-        harness.code(&program)?;
-        let physical_stride = stride.min(4096);
-        let bytes = (count * physical_stride).next_multiple_of(4096);
-        let mut targets = vec![0xd503201fu32; bytes / 4];
-        let mut addresses = Vec::with_capacity(count * 8);
-        for index in 0..count {
-            let pc = Self::TARGETS + (index * stride) as u64;
-            let branch = ((CODE + 72) as i64 - (pc + 4) as i64) / 4;
-            targets[index * physical_stride / 4] = 0x91000000 | (((index + 1) as u32) << 10);
-            targets[index * physical_stride / 4 + 1] = 0x14000000 | (branch as u32 & 0x3ffffff);
-            addresses.extend_from_slice(&pc.to_le_bytes());
-        }
-        harness
-            .file
-            .write_all_at(
-                &targets
-                    .into_iter()
-                    .flat_map(u32::to_le_bytes)
-                    .collect::<Vec<_>>(),
-                Self::FILE_OFFSET,
-            )
-            .map_err(|e| e.to_string())?;
-        if stride < 4096 {
-            harness.map(Self::TARGETS, bytes as u64, 5, Self::FILE_OFFSET)?;
-        } else {
-            for index in 0..count {
-                harness.map(
-                    Self::TARGETS + (index * stride) as u64,
-                    4096,
-                    5,
-                    Self::FILE_OFFSET + index as u64 * 4096,
-                )?;
-            }
-        }
-        harness
-            .file
-            .write_all_at(&addresses, DATA_FILE)
-            .map_err(|e| e.to_string())?;
-        harness.map(
-            DATA,
-            addresses.len().next_multiple_of(4096) as u64,
-            3,
-            DATA_FILE,
-        )?;
-        Ok(harness)
-    }
-
-    fn measure(
-        harness: &Harness,
-        count: usize,
-        stride: usize,
-        iterations: u64,
-    ) -> Result<u64, String> {
-        let mut input = GuestImage {
-            pc: CODE,
-            sp: STACK + 4096,
-            pstate: 0xa0000000,
-            tpidr: 0x123456789abc,
-            ..Default::default()
-        };
-        input.regs[1] = iterations;
-        input.regs[2] = DATA;
-        input.regs[3] = (count as u64 - 1) * 8;
-        let start = Instant::now();
-        let (state, actual, _) = harness.run(&input);
-        let ns = start.elapsed().as_nanos() as u64;
-        let n = count as u64;
-        let remainder = iterations % n;
-        let mut expected = input;
-        expected.pc = CODE + 92;
-        expected.regs[0] = (iterations / n) * (n * (n + 1) / 2) + remainder * (remainder + 1) / 2;
-        expected.regs[1] = 0;
-        expected.regs[7] = remainder * 8;
-        expected.regs[9] = Self::TARGETS + ((iterations - 1) % n) * stride as u64;
-        expected.pstate = 0x60000000;
-        if state != SYSCALL || actual.regs != expected.regs || !actual.can_resume_same(&expected) {
-            return Err(format!(
-                "分支压力 count={count} stride={stride}: state={state}, {}",
-                image_difference(&actual, &expected)
-            ));
-        }
-        Ok(ns)
-    }
-
-    fn run(iterations: u64) -> Result<(), String> {
-        if iterations == 0 || iterations > 100_000_000 {
-            return Err("分支迭代数须在 1..=100000000".into());
-        }
-        for (count, stride) in [
-            (1, 16),
-            (4, 16),
-            (64, 16),
-            (512, 16),
-            (1024, 16),
-            (64, 4096),
-            (256, 4096),
-            (64, 1 << 20),
-        ] {
-            let harness = Self::fixture(count, stride)?;
-            Self::measure(&harness, count, stride, count as u64 * 1024)?;
-            for pass in 0..5 {
-                let ns = Self::measure(&harness, count, stride, iterations)?;
-                println!(
-                    "{{\"suite\":\"branches\",\"count\":{count},\"stride\":{stride},\"pass\":{pass},\"iterations\":{iterations},\"ns\":{ns}}}"
-                );
-            }
-        }
-        Ok(())
-    }
-}
-
-struct CachePerformance;
-impl CachePerformance {
-    fn publication(count: usize, batch: bool) -> Result<u64, String> {
-        use a64shim::{
-            abi::GuestPc,
-            arena::table::Geometry,
-            translate::{EntryContract, block},
-        };
-        let harness = Harness::create(None)?;
-        let mut page = vec![0xd503201f; 1024];
-        let mut emissions = Vec::new();
-        let geometry = Geometry::for_capacity(harness.engine.ready().capacity).unwrap();
-        for index in 0..count {
-            let mut words = vec![0xd503201f; 32];
-            words.extend([0xd2800000 | (((index + 1) as u32) << 5), 0xd4000001]);
-            page[index * 64..index * 64 + words.len()].copy_from_slice(&words);
-            emissions.push(
-                block::compile(
-                    GuestPc(CODE + index as u64 * 256),
-                    &words,
-                    EntryContract::canonical(None),
-                    geometry,
-                )
-                .map_err(|e| e.to_string())?,
-            );
-        }
-        harness.code(&page)?;
-        let elapsed = harness
-            .engine
-            .probe_publication(emissions, batch, || Ok(()))?;
-        for index in 0..count {
-            let input = GuestImage {
-                pc: CODE + index as u64 * 256,
-                sp: STACK + 4096,
-                ..Default::default()
-            };
-            let (state, actual, _) = harness.run(&input);
-            let mut expected = input;
-            expected.regs[0] = (index + 1) as u64;
-            expected.pc += 34 * 4;
-            if state != SYSCALL
-                || actual.regs[0] != expected.regs[0]
-                || !actual.can_resume_same(&expected)
-            {
-                return Err("published batch native execution mismatch".into());
-            }
-        }
-        Ok(elapsed)
-    }
-    fn program(kernel: &str) -> Vec<u32> {
-        let mut words = vec![0xd503201f; 16];
-        let branch = |delta: i32| 0x54000001 | (((delta as u32) & 0x7ffff) << 5);
-        match kernel {
-            "integer" => words.extend([
-                0x91000400,
-                0xca040063,
-                0x91001ca5,
-                0xf1000421,
-                branch(-4),
-                0xd4000001,
-            ]),
-            "load_store" => words.extend([
-                0xf9400043,
-                0x91000463,
-                0xf9000043,
-                0x91000400,
-                0xf1000421,
-                branch(-5),
-                0xd4000001,
-            ]),
-            "indirect" => words.extend([
-                0x10000049,
-                0xd61f0120,
-                0x91000400,
-                0xf1000421,
-                branch(-3),
-                0xd4000001,
-            ]),
-            "indirect_dynamic" => words.extend([
-                0xf9400049, // LDR x9, [x2]: target remains a runtime value.
-                0xd61f0120,
-                0x91000400,
-                0xf1000421,
-                branch(-3),
-                0xd4000001,
-            ]),
-            "indirect_dynamic4" => words.extend([
-                0xd2800007, // MOV x7, #0.
-                0xf8676849, // LDR x9, [x2, x7].
-                0xd61f0120,
-                0x91000400,
-                0x14000006,
-                0x91000400,
-                0x14000004,
-                0x91000400,
-                0x14000002,
-                0x91000400,
-                0x910020e7, // ADD x7, x7, #8.
-                0x927d04e7, // AND x7, x7, #24.
-                0xf1000421,
-                branch(-12),
-                0xd4000001,
-            ]),
-            "call_return" => words.extend([
-                0xf1000421,
-                0x94000005,
-                branch(-2),
-                0xd4000001,
-                0xd503201f,
-                0xd503201f,
-                0x91000400,
-                0xd65f03c0,
-            ]),
-            _ => unreachable!("known performance kernel"),
-        }
-        words
-    }
-    fn measure(harness: &Harness, kernel: &str, iterations: u64) -> Result<u64, String> {
-        let dynamic4_targets = [CODE + 76, CODE + 84, CODE + 92, CODE + 100];
-        let data = if kernel == "indirect_dynamic" {
-            CODE + 72
-        } else {
-            0
-        };
-        harness
-            .file
-            .write_all_at(&data.to_le_bytes(), DATA_FILE)
-            .map_err(|e| e.to_string())?;
-        if kernel == "indirect_dynamic4" {
-            let bytes: Vec<u8> = dynamic4_targets
-                .into_iter()
-                .flat_map(u64::to_le_bytes)
-                .collect();
-            harness
-                .file
-                .write_all_at(&bytes, DATA_FILE)
-                .map_err(|e| e.to_string())?;
-        }
-        let mut input = GuestImage {
-            pc: CODE,
-            sp: STACK + 4096,
-            ..Default::default()
-        };
-        input.regs[1] = iterations;
-        input.regs[2] = DATA;
-        input.regs[4] = 0x12345678;
-        let start = Instant::now();
-        let (state, actual, _) = harness.run(&input);
-        let elapsed = start.elapsed().as_nanos() as u64;
-        let mut expected = input;
-        expected.regs[0] = iterations;
-        expected.regs[1] = 0;
-        expected.pstate = 0x60000000;
-        expected.pc = CODE
-            + if kernel == "call_return" {
-                80
-            } else {
-                Self::program(kernel).len() as u64 * 4
-            };
-        match kernel {
-            "integer" => {
-                expected.regs[3] = if iterations & 1 == 1 {
-                    expected.regs[4]
-                } else {
-                    0
-                };
-                expected.regs[5] = iterations.wrapping_mul(7);
-            }
-            "load_store" => {
-                expected.regs[3] = iterations;
-                let mut value = [0u8; 8];
-                harness
-                    .file
-                    .read_exact_at(&mut value, DATA_FILE)
-                    .map_err(|e| e.to_string())?;
-                if u64::from_le_bytes(value) != iterations {
-                    return Err(format!(
-                        "load/store benchmark data={} expected={iterations} state={state}: {}",
-                        u64::from_le_bytes(value),
-                        image_difference(&actual, &expected)
-                    ));
-                }
-            }
-            "indirect" | "indirect_dynamic" => expected.regs[9] = CODE + 72,
-            "indirect_dynamic4" => {
-                expected.regs[7] = (iterations & 3) * 8;
-                expected.regs[9] = dynamic4_targets[((iterations - 1) & 3) as usize];
-            }
-            "call_return" => expected.regs[30] = CODE + 72,
-            _ => unreachable!(),
-        }
-        if state != SYSCALL
-            || actual.regs[0] != expected.regs[0]
-            || !actual.can_resume_same(&expected)
-        {
-            return Err(format!(
-                "{kernel} performance context mismatch: {}",
-                image_difference(&actual, &expected)
-            ));
-        }
-        Ok(elapsed)
-    }
-    fn sample(
-        directory: &str,
-        kernel: &str,
-        iterations: u64,
-        enabled: bool,
-    ) -> Result<u64, String> {
-        // The fixture intentionally uses the original fixed systrap stub layout.
-        // Keep one Engine alive at a time, as in an actual executor process.
-        let harness = Harness::create(enabled.then(|| directory.into()))?;
-        harness.code(&Self::program(kernel))?;
-        Self::measure(&harness, kernel, 10_000)?;
-        std::thread::sleep(Duration::from_millis(20));
-        let elapsed = Self::measure(&harness, kernel, iterations)?;
-        Ok(elapsed)
-    }
-    fn run(directory: &str) -> Result<(), String> {
-        for kernel in [
-            "integer",
-            "load_store",
-            "indirect",
-            "indirect_dynamic",
-            "indirect_dynamic4",
-            "call_return",
-        ] {
-            // 固定工作量，版本间 A/B 不由各自校准速度改变输入规模。
-            let iterations = 40_000_000;
-            for pair in 0..16 {
-                let (off_ns, on_ns) = if pair & 1 == 0 {
-                    (
-                        Self::sample(directory, kernel, iterations, false)?,
-                        Self::sample(directory, kernel, iterations, true)?,
-                    )
-                } else {
-                    let on_ns = Self::sample(directory, kernel, iterations, true)?;
-                    (Self::sample(directory, kernel, iterations, false)?, on_ns)
-                };
-                eprintln!(
-                    "CACHE_PERF {{\"kernel\":\"{kernel}\",\"pair\":{pair},\"iterations\":{iterations},\"off_ns\":{off_ns},\"on_ns\":{on_ns},\"checksum\":{iterations}}}"
-                );
-            }
-        }
-        for kind in ["integer", "memory"] {
-            for count in [2usize, 4, 8, 16, 32, 64] {
-                let mut words: Vec<_> = (0..count - 1)
-                    .map(|i| {
-                        if kind == "integer" {
-                            0x91000400
-                        } else {
-                            [0xf9400043, 0x91000463, 0xf9000043][i % 3]
-                        }
-                    })
-                    .collect();
-                words.push(0xd4000001);
-                let (compile, decode, candidate, bytes, faults) =
-                    a64shim::runtime::cache::CacheRuntime::probe_costs(&words, 1000);
-                eprintln!(
-                    "CACHE_COST {{\"kind\":\"{kind}\",\"words\":{count},\"compile_ns\":{compile},\"decode_ns\":{decode},\"candidate_ns\":{candidate},\"bytes\":{bytes},\"faults\":{faults}}}"
-                );
-            }
-        }
-        for count in [2usize, 8, 16] {
-            for pair in 0..16 {
-                let (single, batch) = if pair & 1 == 0 {
-                    (
-                        Self::publication(count, false)?,
-                        Self::publication(count, true)?,
-                    )
-                } else {
-                    let batch = Self::publication(count, true)?;
-                    (Self::publication(count, false)?, batch)
-                };
-                eprintln!(
-                    "CACHE_PUBLICATION {{\"blocks\":{count},\"pair\":{pair},\"single_ns\":{single},\"batch_ns\":{batch}}}"
-                );
-            }
-        }
-        Ok(())
-    }
-}
 impl Drop for Harness {
     fn drop(&mut self) {
         self.engine.stop();
@@ -4251,6 +3886,9 @@ pub fn run_with_writer(
     harness.check_indirect_registers(&original)?;
     log::info!("check=translation_optimizations");
     harness.check_translation_optimizations(&original)?;
+    harness.check_literal_base(&original)?;
+    harness.check_mapped_loop_interrupt(&original)?;
+    harness.check_fp_writeback(&original)?;
     log::info!("check=hot_regions");
     harness.check_hot_regions(&original)?;
     harness.check_hot_region_interrupt(&original)?;
@@ -4258,8 +3896,10 @@ pub fn run_with_writer(
     log::info!("check=profile_sampling");
     harness.check_profile_sampling(&original)?;
     log::info!("check=hot_callee");
+    harness.check_indirect_call_loop(&original)?;
     harness.check_hot_callee(&original)?;
     log::info!("check=native_continuations");
+    harness.check_return_trace(&original)?;
     harness.check_native_continuations(&original)?;
     harness.check_return_copies(&original)?;
     log::info!("check=call_return_shapes");

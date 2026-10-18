@@ -13,6 +13,8 @@ pub(super) struct Aliases {
     pub(super) tls: Option<Reg>,
     pub(super) vectors: Option<[u8; 4]>,
     pub(super) window: Option<ValueLocation>,
+    pub(super) literal_base: Option<(Reg, u64)>,
+    pub(super) mapped_base: Option<Reg>,
 }
 
 impl Aliases {
@@ -29,7 +31,7 @@ impl Aliases {
     pub(super) fn allocate_gpr(
         touches: RegSet,
         instructions: &[Decoded],
-        cache_exclusive: bool,
+        block_scope: bool,
     ) -> Result<Self, CompileError> {
         let mut map = rename::identity();
         let mut pairs = Vec::new();
@@ -80,7 +82,7 @@ impl Aliases {
                 pairs.push((guest, native));
             }
         }
-        let exclusive = cache_exclusive && instructions.iter().any(|instruction|
+        let exclusive = block_scope && instructions.iter().any(|instruction|
             matches!(instruction.action, Action::Memory(memory) if memory.atomic == Atomic::LoadExclusive));
         let needs_tls = exclusive
             && instructions.iter().any(|instruction| {
@@ -94,15 +96,44 @@ impl Aliases {
         } else {
             None
         };
-        let chase = cache_exclusive
+        let chase = block_scope
             && instructions.first().is_some_and(|first| {
                 is_self_loop(GuestPc(first.pc), instructions)
                     && instructions.iter().any(Decoded::is_pointer_chase)
+            });
+        let memory_bases = instructions
+            .iter()
+            .fold(RegSet::default(), |mut bases, instruction| {
+                if let Action::Memory(memory) = instruction.action
+                    && let Base::Gpr(base) = memory.base
+                {
+                    bases.insert(base);
+                }
+                bases
             });
         let window = if exclusive || chase {
             Some(ValueLocation::Hardware(
                 available.pop().ok_or(CompileError::Registers)?,
             ))
+        } else if block_scope && memory_bases.bits().count_ones() >= 3 {
+            available.pop().map(ValueLocation::Hardware)
+        } else {
+            None
+        };
+        let literal_base = if block_scope {
+            let mut pages = BTreeMap::<u64, usize>::new();
+            for instruction in instructions {
+                if let Action::Literal { address, bytes, .. } = instruction.action
+                    && address.is_multiple_of(u64::from(bytes))
+                {
+                    *pages.entry(address & !4095).or_default() += 1;
+                }
+            }
+            pages
+                .into_iter()
+                .max_by_key(|(page, count)| (*count, std::cmp::Reverse(*page)))
+                .filter(|(_, count)| *count >= 4)
+                .and_then(|(page, _)| available.pop().map(|reg| (reg, page)))
         } else {
             None
         };
@@ -117,6 +148,99 @@ impl Aliases {
             tls,
             vectors: None,
             window,
+            literal_base,
+            mapped_base: block_scope
+                .then(|| Self::mapped_base(instructions))
+                .flatten(),
+        })
+    }
+    /// 在整个别名作用域维持 p = B + g (mod 2^64)。只接受可逐条证明
+    /// 保持此关系的地址读写、无标志的自增减与64位 MOV；其他数值用途拒绝。
+    fn mapped_base(instructions: &[Decoded]) -> Option<Reg> {
+        if instructions.iter().any(|instruction| {
+            matches!(instruction.action, Action::Memory(memory) if memory.atomic != Atomic::None)
+        }) {
+            return None;
+        }
+        let looping = instructions
+            .first()
+            .is_some_and(|first| is_self_loop(GuestPc(first.pc), instructions));
+        let mut candidates = [0_usize; 31];
+        let mut bases = RegSet::default();
+        for instruction in instructions {
+            if let Action::Memory(memory) = instruction.action
+                && let Base::Gpr(base) = memory.base
+            {
+                bases.insert(base);
+                if memory.writeback != Writeback::None {
+                    candidates[base.index() as usize] += 1;
+                }
+            }
+            if matches!(instruction.action, Action::Verbatim)
+                && let Some(base) = Reg::new((instruction.word & 31) as u8)
+                && Self::address_update(instruction.word, base)
+            {
+                candidates[base.index() as usize] += 1;
+            }
+        }
+        candidates
+            .into_iter()
+            .enumerate()
+            .filter(|(index, count)| {
+                bases.contains(Reg::new(*index as u8).unwrap())
+                    && *count >= if looping { 1 } else { 2 }
+            })
+            .map(|(index, count)| (Reg::new(index as u8).expect("GPR"), count))
+            .filter(|(base, _)| {
+                instructions
+                    .iter()
+                    .all(|instruction| Self::can_map(instruction, *base))
+            })
+            .max_by_key(|(_, count)| *count)
+            .map(|(base, _)| base)
+    }
+    fn can_map(instruction: &Decoded, base: Reg) -> bool {
+        if !instruction.touches.contains(base) {
+            return true;
+        }
+        match instruction.action {
+            Action::Memory(memory) => {
+                memory.base == Base::Gpr(base)
+                    && !memory.data_regs.contains(base)
+                    && !matches!(memory.offset, isa::Offset::Register { reg, .. } if reg == base)
+                    && !matches!(memory.writeback, Writeback::PostRegister(reg) if reg == base)
+            }
+            Action::Verbatim => {
+                Self::address_update(instruction.word, base)
+                    || Self::plain_move(instruction.word).is_some()
+            }
+            _ => false,
+        }
+    }
+    fn address_update(word: u32, base: Reg) -> bool {
+        if word & 31 != base.bits() {
+            return false;
+        }
+        let rn = (word >> 5) & 31;
+        let rm = (word >> 16) & 31;
+        // Xd = Xd +/- shifted-or-extended Xm; never shift the mapped operand.
+        let add_sub = rn == base.bits()
+            && (word & 0xbf800000 == 0x91000000
+                || (word & 0xbf000000 == 0x8b000000 && rm != base.bits()));
+        // MADD/MSUB Xd,Xn,Xm,Xd: B belongs only to the accumulator.
+        let multiply = word & 0xffe00000 == 0x9b000000
+            && (word >> 10) & 31 == base.bits()
+            && rn != base.bits()
+            && rm != base.bits();
+        add_sub || multiply
+    }
+    pub(super) fn plain_move(word: u32) -> Option<(Reg, Reg)> {
+        // ORR Xd,XZR,Xm,LSL #0。W形、扩展、移位和零寄存器赋值不在此集合。
+        (word & 0xffe0ffe0 == 0xaa0003e0 && word & 31 != 31 && (word >> 16) & 31 != 31).then(|| {
+            (
+                Reg::new((word & 31) as u8).expect("MOV Rd"),
+                Reg::new(((word >> 16) & 31) as u8).expect("MOV Rm"),
+            )
         })
     }
     pub(super) fn allocate_vectors(instructions: &[Decoded]) -> Result<Self, CompileError> {
@@ -159,6 +283,8 @@ impl Aliases {
             window: instructions.iter().any(|instruction|
                 matches!(instruction.action, Action::Memory(memory) if memory.atomic == Atomic::LoadExclusive))
                 .then_some(ValueLocation::VectorLane { vector: vectors[3], lane: 1 }),
+            literal_base: None,
+            mapped_base: None,
         })
     }
     pub(super) fn begin_instruction(
@@ -263,6 +389,14 @@ impl Aliases {
             code.store64(reg, Base::Gpr(ANCHOR), tlb::spill(reg.index()));
             code.load64(reg, Base::Gpr(ANCHOR), tlb::WINDOW_BASE);
         }
+        if let Some((reg, _)) = self.literal_base {
+            code.store64(reg, Base::Gpr(ANCHOR), tlb::spill(reg.index()));
+        }
+        if let Some(base) = self.mapped_base {
+            self.load_window(code, Reg::X17);
+            let native = self.reg(base);
+            code.add(native, native, Reg::X17);
+        }
     }
     pub(super) fn leave(&self, code: &mut Encoder) {
         if let Some(vectors) = self.vectors {
@@ -281,6 +415,7 @@ impl Aliases {
             }
             return;
         }
+        self.restore_mapped(code);
         if let Some(reg) = self.tls {
             code.store64(reg, Base::Gpr(ANCHOR), crate::abi::TPIDR_OFFSET as u32);
             code.load64(reg, Base::Gpr(ANCHOR), tlb::spill(reg.index()));
@@ -298,6 +433,9 @@ impl Aliases {
             code.load64(*native, Base::Gpr(ANCHOR), tlb::spill(native.index()));
         }
         if let Some(ValueLocation::Hardware(reg)) = self.window {
+            code.load64(reg, Base::Gpr(ANCHOR), tlb::spill(reg.index()));
+        }
+        if let Some((reg, _)) = self.literal_base {
             code.load64(reg, Base::Gpr(ANCHOR), tlb::spill(reg.index()));
         }
     }
@@ -331,7 +469,21 @@ impl Aliases {
         if let Some(ValueLocation::Hardware(reg)) = self.window {
             locations[reg.index() as usize] = ValueLocation::Image(tlb::spill(reg.index()));
         }
+        if let Some((reg, _)) = self.literal_base {
+            locations[reg.index() as usize] = ValueLocation::Image(tlb::spill(reg.index()));
+        }
+        if let Some(base) = self.mapped_base {
+            locations[base.index() as usize] = ValueLocation::Mapped(self.reg(base));
+        }
         locations
+    }
+
+    pub(super) fn restore_mapped(&self, code: &mut Encoder) {
+        if let Some(base) = self.mapped_base {
+            self.load_window(code, Reg::X17);
+            let native = self.reg(base);
+            code.sub(native, native, Reg::X17);
+        }
     }
     pub(super) fn tls_location(&self) -> ValueLocation {
         if let Some(vectors) = self.vectors {

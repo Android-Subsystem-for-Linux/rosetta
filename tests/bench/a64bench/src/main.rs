@@ -240,12 +240,15 @@ fn main() {
                 let t = Instant::now();
                 unsafe {
                     let pid = sys4(220, 17, 0, 0, 0);
+                    assert!(pid >= 0, "fork 失败: {pid}");
                     if pid == 0 {
                         sys4(93, 0, 0, 0, 0);
                         std::hint::unreachable_unchecked();
                     }
                     let mut st: i64 = 0;
-                    sys4(260, pid as u64, &mut st as *mut i64 as u64, 0, 0);
+                    let waited = sys4(260, pid as u64, &mut st as *mut i64 as u64, 0, 0);
+                    assert_eq!(waited, pid, "wait4 没有回收对应子进程");
+                    assert_eq!(st, 0, "fork 子进程没有成功退出");
                 }
                 samples.push(t.elapsed().as_micros() as u64);
             }

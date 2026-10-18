@@ -75,6 +75,24 @@ impl<'a> DecodedBlock<'a> {
     }
 
     #[cfg(any(target_os = "android", test))]
+    pub(crate) fn has_backward_condition(&self) -> bool {
+        if self.region.exclusive || self.region.length == 0 {
+            return false;
+        }
+        match self.instruction(self.region.length - 1).action {
+            Action::Branch(
+                Branch::Condition {
+                    target,
+                    condition: 0..=13,
+                }
+                | Branch::Compare { target, .. }
+                | Branch::Test { target, .. },
+            ) => target < self.pc.0,
+            _ => false,
+        }
+    }
+
+    #[cfg(any(target_os = "android", test))]
     pub(crate) fn profiling_eligible(&self) -> bool {
         if self.region.exclusive || self.region.length == 0 {
             return false;

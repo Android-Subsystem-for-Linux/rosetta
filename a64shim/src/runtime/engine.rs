@@ -141,7 +141,7 @@ mod tests {
             GuestPc(key.pc),
             &[0xd61f0120],
             &[SourceRange::new(GuestPc(0x40000), vec![0xd4000001])],
-            Some(GuestPc(0x40000)),
+            block::RegionGoal::Trace(Some(GuestPc(0x40000))),
             EntryContract::canonical(None),
             Geometry::for_capacity(1 << 40).unwrap(),
             false,
@@ -219,7 +219,7 @@ mod tests {
                 pc,
                 &[0xd61f0120],
                 &sources,
-                Some(GuestPc(target)),
+                block::RegionGoal::Trace(Some(GuestPc(target))),
                 EntryContract::canonical(None),
                 Geometry::for_capacity(1 << 40).unwrap(),
                 false,
@@ -365,10 +365,16 @@ mod tests {
             SourceRange::new(GuestPc(0x10004), vec![0x91000400, 0xd65f03c0]),
             SourceRange::new(GuestPc(0x10100), vec![0xd65f03c0]),
         ];
-        let block::RegionCompilation::Ready(callee) =
-            block::compile_region(pc, &[0xb4000800], &ranges, None, entry, geometry, false)
-                .unwrap()
-        else {
+        let block::RegionCompilation::Ready(callee) = block::compile_region(
+            pc,
+            &[0xb4000800],
+            &ranges,
+            block::RegionGoal::Trace(None),
+            entry,
+            geometry,
+            false,
+        )
+        .unwrap() else {
             panic!("callee 区域未生成")
         };
         assert!(OptimizationOrigin::from_emission(&callee) == OptimizationOrigin::Callee);
@@ -385,14 +391,67 @@ mod tests {
             SourceRange::new(GuestPc(0x10004), vec![0xd4000001]),
             SourceRange::new(GuestPc(0x10100), vec![0x91000400, 0xd65f03c0]),
         ];
-        let block::RegionCompilation::Ready(exit) =
-            block::compile_region(pc, &[0x94000040], &ranges, None, entry, geometry, false)
-                .unwrap()
-        else {
+        let block::RegionCompilation::Ready(exit) = block::compile_region(
+            pc,
+            &[0x94000040],
+            &ranges,
+            block::RegionGoal::Trace(None),
+            entry,
+            geometry,
+            false,
+        )
+        .unwrap() else {
             panic!("调用点区域未生成")
         };
         assert!(OptimizationOrigin::from_emission(&exit) == OptimizationOrigin::Exit);
         assert_eq!(callee.preferred_target, exit.preferred_target);
+    }
+
+    #[test]
+    fn static_loop_selection_does_not_discard_a_cached_callee_trace() {
+        let pc = GuestPc(0x10000);
+        let entry = EntryContract::canonical(None);
+        let geometry = Geometry::for_capacity(1 << 40).unwrap();
+        let words = [0xd4000001, 0xf1000421, 0x54ffffc1, 0xaa0103e0, 0xd4000001];
+        let source = block::DecodedBlock::new(GuestPc(pc.0 + 4), &words[1..]);
+        let plain = source.compile(entry, geometry, false).unwrap();
+        assert!(Engine::needs_selection(&source, &plain));
+        let block::RegionCompilation::Ready(trace) = block::compile_region(
+            GuestPc(pc.0 + 4),
+            source.words(),
+            &[SourceRange::new(pc, words.to_vec())],
+            block::RegionGoal::Trace(None),
+            entry,
+            geometry,
+            false,
+        )
+        .unwrap() else {
+            panic!("调用入口轨迹未生成");
+        };
+        assert!(!trace.root_loop);
+        assert!(OptimizationOrigin::from_emission(&trace) == OptimizationOrigin::Callee);
+        assert!(!Engine::needs_selection(&source, &trace));
+
+        let words = [
+            0xf8408410, 0x8b100231, 0xf1000421, 0xb4000061, 0x3607ff81, 0x17fffffb, 0xaa1103e0,
+            0xd4000001,
+        ];
+        let source = block::DecodedBlock::new(GuestPc(pc.0 + 16), &words[4..]);
+        let block::RegionCompilation::Ready(region) = block::compile_region(
+            GuestPc(pc.0 + 16),
+            source.words(),
+            &[SourceRange::new(pc, words.to_vec())],
+            block::RegionGoal::Loop,
+            entry,
+            geometry,
+            false,
+        )
+        .unwrap() else {
+            panic!("循环区域未生成");
+        };
+        assert!(region.root_loop);
+        assert!(OptimizationOrigin::from_emission(&region) == OptimizationOrigin::Loop);
+        assert!(!Engine::needs_selection(&source, &region));
     }
 
     #[test]
@@ -530,17 +589,26 @@ impl Optimizations {
 enum OptimizationOrigin {
     Exit,
     Callee,
+    Loop,
 }
 
 impl OptimizationOrigin {
     fn from_emission(emission: &Emission) -> Self {
-        // 持久区域没有执行端选型记录。只有已证明很热的 callee
-        // 可以在原始入口不具备采样出口时生成 Region。
+        // 根带采样出口的区域可重新采样；调用证据或静态循环形成的
+        // 入口区域没有独立计数器，只在真实决策源码变化后重新选型。
         if emission.tier == CodeTier::Region
             && !block::DecodedBlock::new(emission.guest_pc, &emission.source_words)
                 .profiling_eligible()
         {
-            Self::Callee
+            if emission.root_loop
+                && emission.preferred_target.is_none()
+                && block::DecodedBlock::new(emission.guest_pc, &emission.source_words)
+                    .has_backward_condition()
+            {
+                Self::Loop
+            } else {
+                Self::Callee
+            }
         } else {
             Self::Exit
         }
@@ -565,6 +633,17 @@ impl From<FetchError> for BlockError {
 }
 
 impl Optimization {
+    fn goal(&self) -> block::RegionGoal {
+        if self.origin == OptimizationOrigin::Loop {
+            assert!(self.preferred.is_none());
+            block::RegionGoal::Loop
+        } else if self.origin == OptimizationOrigin::Callee && self.preferred.is_some() {
+            block::RegionGoal::Return(self.preferred.unwrap())
+        } else {
+            block::RegionGoal::Trace(self.preferred)
+        }
+    }
+
     fn pages(&self) -> BTreeSet<u64> {
         let sources = self
             .source
@@ -602,15 +681,19 @@ impl Optimization {
     }
     fn accepts(&self, emission: &Emission) -> bool {
         self.selected == emission.tier
-            && (self.selected != CodeTier::Region || self.preferred == emission.preferred_target)
+            && (self.selected != CodeTier::Region
+                || (self.preferred == emission.preferred_target
+                    && (self.origin != OptimizationOrigin::Loop || emission.root_loop)))
     }
     fn reconsider_changed_dependencies(&mut self) -> bool {
         if self.origin == OptimizationOrigin::Exit {
             return false;
         }
-        // 调用方已证明此入口很热；真实决策源码改变才重新尝试。
+        // 入口区域不伪造根出口样本；真实决策源码改变才重新尝试。
         self.selected = CodeTier::Region;
-        self.preferred = None;
+        if self.origin == OptimizationOrigin::Loop {
+            self.preferred = None;
+        }
         self.attempts = 1;
         true
     }
@@ -886,6 +969,12 @@ impl Engine {
             .execution()
             .lookup(BlockKey::new(GuestPc(pc), crate::translate::ContractId(0)))
             .map(|block| Arc::clone(&block.emission))
+    }
+
+    /// 包含全部入口契约；Arc保留代码租约，诊断读取期间不会复用该代码段。
+    #[cfg(feature = "probe")]
+    pub fn probe_blocks(&self) -> Vec<Arc<Block>> {
+        self.cache.execution().blocks()
     }
 
     #[cfg(feature = "probe")]
@@ -1539,7 +1628,6 @@ impl Engine {
         if let (Some(cache), Some(group)) = (&self.persistent, &group) {
             cache.prefetch(group);
         }
-        let geometry = Geometry::for_capacity(self.window.capacity).expect("已建立跳转表");
         let key = BlockKey::new(pc, entry.id);
         let mut optimization = {
             let memory = self.memory.lock().expect("映射簿损坏");
@@ -1584,8 +1672,7 @@ impl Engine {
                             |emission| {
                                 // 动态选型不持久化；旧Plain不能阻止新执行端重新采样。
                                 if optimization.is_none()
-                                    && source.profiling_eligible()
-                                    && emission.tier == CodeTier::Plain
+                                    && Self::needs_selection(&source, emission)
                                 {
                                     return false;
                                 }
@@ -1606,40 +1693,8 @@ impl Engine {
             let imported = prepared.is_some();
             let emission = match if let Some(emission) = prepared {
                 Ok(emission)
-            } else if let Some(plan) = &optimization {
-                if plan.selected == CodeTier::Region {
-                    let decision = self.build_region(
-                        &mut self.memory.lock().expect("映射簿损坏"),
-                        pc,
-                        source.words(),
-                        plan.preferred,
-                        entry,
-                        check_source,
-                    );
-                    match decision {
-                        RegionDecision::Region(emission) => Ok(*emission),
-                        RegionDecision::NoRegion(dependencies) => {
-                            let mut terminal = plan.clone();
-                            terminal.selected = CodeTier::Plain;
-                            terminal.preferred = None;
-                            terminal.dependencies = dependencies;
-                            self.optimizations
-                                .lock()
-                                .expect("区域选型损坏")
-                                .insert(key, terminal.clone());
-                            optimization = Some(terminal);
-                            source.compile(entry, geometry, check_source)
-                        }
-                    }
-                } else {
-                    if plan.selected == CodeTier::Profiling {
-                        source.compile_profiled(entry, geometry, check_source)
-                    } else {
-                        source.compile(entry, geometry, check_source)
-                    }
-                }
             } else {
-                source.compile_profiled(entry, geometry, check_source)
+                self.compile_candidate(&source, pc, entry, check_source, &mut optimization)
             } {
                 Ok(emission) => emission,
                 Err(CompileError::Registers) if source.words().len() > 1 => {
@@ -1694,12 +1749,11 @@ impl Engine {
                         let plans = self.optimizations.lock().expect("区域选型损坏");
                         if plans.get(&key).map_or_else(
                             || {
-                                candidate.tier == CodeTier::Plain
-                                    && block::DecodedBlock::new(
-                                        candidate.guest_pc,
-                                        candidate.source_words.as_slice(),
-                                    )
-                                    .profiling_eligible()
+                                let source = block::DecodedBlock::new(
+                                    candidate.guest_pc,
+                                    candidate.source_words.as_slice(),
+                                );
+                                Self::needs_selection(&source, &candidate)
                             },
                             |plan| !plan.accepts(&candidate),
                         ) {
@@ -1784,6 +1838,91 @@ impl Engine {
         }
     }
 
+    /// 本地发射与选型记录；导入、最终源码复核和发布仍由block编排。
+    fn needs_selection(source: &block::DecodedBlock<'_>, emission: &Emission) -> bool {
+        // 同编译器 group 的区域已带有真实构造目标；无循环的调用入口
+        // 轨迹同样可复用。普通缓存块尚无决策依赖，不能跳过本地选型。
+        emission.tier == CodeTier::Plain
+            && (source.profiling_eligible() || source.has_backward_condition())
+    }
+
+    fn compile_candidate(
+        &self,
+        source: &block::DecodedBlock<'_>,
+        pc: GuestPc,
+        entry: EntryContract,
+        check_source: bool,
+        selection: &mut Option<Optimization>,
+    ) -> Result<Emission, CompileError> {
+        let geometry = Geometry::for_capacity(self.window.capacity).expect("已建立跳转表");
+        let key = BlockKey::new(pc, entry.id);
+        if let Some(plan) = selection.as_ref() {
+            return match plan.selected {
+                CodeTier::Profiling => source.compile_profiled(entry, geometry, check_source),
+                CodeTier::Plain => source.compile(entry, geometry, check_source),
+                CodeTier::Region => {
+                    match self.build_region(
+                        &mut self.memory.lock().expect("映射簿损坏"),
+                        pc,
+                        source.words(),
+                        plan.goal(),
+                        entry,
+                        check_source,
+                    ) {
+                        RegionDecision::Region(emission) => Ok(*emission),
+                        RegionDecision::NoRegion(dependencies) => {
+                            let mut terminal = plan.clone();
+                            terminal.selected = CodeTier::Plain;
+                            terminal.preferred = None;
+                            terminal.dependencies = dependencies;
+                            self.optimizations
+                                .lock()
+                                .expect("区域选型损坏")
+                                .insert(key, terminal.clone());
+                            *selection = Some(terminal);
+                            source.compile(entry, geometry, check_source)
+                        }
+                    }
+                }
+            };
+        }
+        if !source.has_backward_condition() {
+            return source.compile_profiled(entry, geometry, check_source);
+        }
+        let (emission, dependencies) = match self.build_region(
+            &mut self.memory.lock().expect("映射簿损坏"),
+            pc,
+            source.words(),
+            block::RegionGoal::Loop,
+            entry,
+            check_source,
+        ) {
+            RegionDecision::Region(emission) => (Ok(*emission), Vec::new()),
+            RegionDecision::NoRegion(dependencies) => {
+                (source.compile(entry, geometry, check_source), dependencies)
+            }
+        };
+        emission.inspect(|emission| {
+            let plan = Optimization {
+                origin: OptimizationOrigin::Loop,
+                source: Arc::new(emission.clone()),
+                dependencies,
+                preferred: None,
+                selected: emission.tier,
+                attempts: if emission.tier == CodeTier::Region {
+                    1
+                } else {
+                    2
+                },
+            };
+            self.optimizations
+                .lock()
+                .expect("区域选型损坏")
+                .insert(key, plan.clone());
+            *selection = Some(plan);
+        })
+    }
+
     fn entry_matches(&self, block: &Block) -> Result<bool, FetchError> {
         Self::emission_matches(&self.memory.lock().expect("映射簿损坏"), &block.emission)
     }
@@ -1817,7 +1956,7 @@ impl Engine {
         memory: &mut Memory,
         pc: GuestPc,
         words: &[u32],
-        preferred: Option<GuestPc>,
+        goal: block::RegionGoal,
         entry: EntryContract,
         checked: bool,
     ) -> RegionDecision {
@@ -1826,7 +1965,7 @@ impl Engine {
         let mut decision = None;
         let mut checked = checked;
         for _ in 0..MAX_BLOCK_WORDS {
-            match block::compile_region(pc, words, &sources, preferred, entry, geometry, checked) {
+            match block::compile_region(pc, words, &sources, goal, entry, geometry, checked) {
                 Ok(block::RegionCompilation::NeedSource(target)) => {
                     let Ok(words) = memory.fetch(target, MAX_BLOCK_WORDS) else {
                         break;
@@ -1950,7 +2089,10 @@ impl Engine {
         self.cache.mutation().retire(block.key(), block.id);
         if let Some(callee) = Self::sampled_callee(&block.emission, GuestPc(target), samples, hits)
         {
-            self.promote_callee(callee);
+            self.promote_callee(
+                callee,
+                GuestPc(block.emission.guest_pc.0 + u64::from(block.emission.source_bytes)),
+            );
         }
         self.unpause();
     }
@@ -1966,9 +2108,9 @@ impl Engine {
             CodeTier::Profiling if hits >= 58 && attempts < 2 && target & 3 == 0 => {
                 (CodeTier::Region, attempts + 1, Some(GuestPc(target)))
             }
-            // Callee 的普通根没有独立采样出口,不能用内部侧出口
-            // 假装成根指令的样本,也不发布没有计数器的 Profiling。
-            CodeTier::Region if origin == OptimizationOrigin::Callee => (CodeTier::Plain, 2, None),
+            // 入口区域的普通根没有独立采样出口，不能用内部侧出口
+            // 假装成根指令的样本，也不发布没有计数器的 Profiling。
+            CodeTier::Region if origin != OptimizationOrigin::Exit => (CodeTier::Plain, 2, None),
             CodeTier::Region if attempts < 2 => (CodeTier::Profiling, attempts, None),
             _ => (CodeTier::Plain, attempts, None),
         }
@@ -2029,7 +2171,7 @@ impl Engine {
     }
 
     /// 调用者持有 mutation 编排锁且执行者已暂停,覆盖取源至发布。
-    fn promote_callee(&self, target: GuestPc) {
+    fn promote_callee(&self, target: GuestPc, continuation: GuestPc) {
         let key = BlockKey::new(target, EntryContract::canonical(None).id);
         let existing = { self.cache.execution().lookup(key) };
         if existing
@@ -2054,7 +2196,10 @@ impl Engine {
         {
             let mut plans = self.optimizations.lock().expect("区域选型损坏");
             if plans.get(&key).is_some_and(|plan| {
-                plan.matches_primary(source.words()) && Self::decision_matches(&memory, plan)
+                plan.matches_primary(source.words())
+                    && Self::decision_matches(&memory, plan)
+                    && !(plan.origin == OptimizationOrigin::Loop
+                        && plan.selected == CodeTier::Plain)
             }) {
                 return;
             }
@@ -2069,7 +2214,7 @@ impl Engine {
             &mut memory,
             target,
             source.words(),
-            None,
+            block::RegionGoal::Return(continuation),
             EntryContract::canonical(None),
             checked,
         ) {
@@ -2102,7 +2247,7 @@ impl Engine {
                 } else {
                     dependencies
                 },
-                preferred: None,
+                preferred: Some(continuation),
                 selected,
                 attempts: 1,
             },

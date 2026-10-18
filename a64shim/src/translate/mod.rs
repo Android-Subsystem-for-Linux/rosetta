@@ -230,7 +230,7 @@ impl SourceRange {
 pub struct Emission {
     pub guest_pc: GuestPc,
     pub tier: CodeTier,
-    /// 有界区域根出口所采用的采样目标，参与缓存选型及重定位。
+    /// 区域目标：动态根出口的采样目标，或真实调用证据给出的返回提示。
     pub preferred_target: Option<GuestPc>,
     /// Length of the primary entry's snapshot; other ranges have their own PCs.
     pub source_bytes: u32,
@@ -260,6 +260,8 @@ pub struct Emission {
     pub entry: EntryContract,
     pub touches: RegSet,
     pub vector_dirty: bool,
+    /// Region CFG has a path back to its primary entry. Not used by plain blocks.
+    pub root_loop: bool,
 }
 
 impl Emission {
@@ -344,6 +346,10 @@ impl Emission {
 
     /// 发射期完整性核对,与 guest 执行时的地址语义无关。
     pub fn validate(&self) -> Result<(), &'static str> {
+        if self.root_loop && self.tier != CodeTier::Region {
+            return Err("root loop on non-region emission");
+        }
+
         if self.preferred_target.is_some_and(|pc| pc.0 & 3 != 0)
             || (self.tier != CodeTier::Region && self.preferred_target.is_some())
         {

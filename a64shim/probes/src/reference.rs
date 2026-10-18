@@ -174,6 +174,7 @@ pub fn run_outcome(
                 entry: EntryContract::canonical(None),
                 touches: RegSet::default(),
                 vector_dirty: true,
+                root_loop: false,
             };
             let execution = cache.execution();
             let block = execution.publish(emission, &ReferenceSymbols(base.0))
