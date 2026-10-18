@@ -51,7 +51,7 @@ flowchart TB
 | sentry | 一个容器的 gVisor Kernel;持有文件系统前端和地址空间池；文件系统见专题契约 |
 | gofer | 与 sentry 一对一；文件系统中交付挂载 FD，并承担原 LISAFS 保留路径 |
 | executor | 一个 guest 地址空间(对应上游 systrap 的一个 stub 进程);guest 线程在它的原生线程间迁移；a64shim 后台直接读写 App 共享 cache.db 的 BLOB |
-| 空闲 stub | 暂时没有 guest 使用者的 executor,留在所属 sentry 的池里复用,最多 4 个 |
+| 空闲 stub | 暂时没有 guest 使用者的 executor,按[上游 available 策略](../workers/executor-pool.md)留在所属 sentry 复用 |
 
 新角色(例如以后的 GPU)实现 `Role` 和带 `@AutoService(RoleFactory::class)` 的 Factory 即可接入,不需要中央登记。见 [角色与 Factory](../workers/roles.md)。
 

@@ -80,10 +80,9 @@ func (h *stubHost) fetch() (*subprocess, error) {
 }
 
 func (h *stubHost) put(s *subprocess) bool {
-	const maximumIdle = 4
 	h.pool.mu.Lock()
 	defer h.pool.mu.Unlock()
-	if h.closing || !s.alive() || !s.host.initialized.Load() || len(h.pool.available) >= maximumIdle {
+	if h.closing || !s.alive() || !s.host.initialized.Load() {
 		return false
 	}
 	s.host.phase.Store(uint32(executorIdle))

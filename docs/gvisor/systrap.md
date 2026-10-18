@@ -10,7 +10,7 @@ Sentry 使用的 systrap 平台不是直接引用子模块里的包,而是 `core
 
 | 差异 | 上游 stub | executor Worker |
 |---|---|---|
-| 出生 | clone 一个 stub 进程 | Supervisor 分配一个 executor;空闲实例留在本平台的池里,最多 4 个 |
+| 出生 | clone 一个 stub 进程 | Supervisor 按需分配一个 executor;空闲实例沿[available 策略](../workers/executor-pool.md)在本平台复用 |
 | 线程 | ptrace 注入 clone 创建共享地址空间的任务，不设置 CLONE_THREAD；初始化后 detach | 经 attachment 请求 executor 创建同一 Worker 内的原生线程 |
 | stub syscall | 初始化时 ptrace 注入；常规映射使用 syscall 线程的原共享消息与 futex | 共用原版 Go 消息填充、发送和返回值解析；执行端处理地址投影与 DBT 失效，Go 仅补充文件引用管理和死亡取消等待 |
 | 映射 | 直接 mmap Sentry 的 FD | 文件 FD 先经 FilesUpdated 交付并确认,再提交原 mmap,见 [映射文件](../ipc/mapping-files.md) |

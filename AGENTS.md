@@ -54,7 +54,7 @@
 - 两层进程抽象:所有角色共享 WorkerId、WorkerLaunch、WorkerManager、WorkerService、组件池与 workers 公共进程表。ServiceLoader 一次加载 `@AutoService(RoleFactory::class)` 注册的实现并缓存为只读 map,Factory 按需创建 Role;Role 持有 Context、参数与作用域,业务可以自行使用 DB,框架不强制 Room/DAO。
 - Worker 使用普通应用 UID,每个活进程只装一个固定角色(sentry/gofer/executor),角色不混载、不互换。新角色实现 Role 与公开无参 Factory 并标注 AutoService 即可接入;不维护中央角色枚举、创建用的 `when` 或参数/endpoint 联合类型,不复制进程管理链。不使用 isolated 组件、probe 或内存能力服务;不添加 prepared/cancel 地址空间接口。
 - KSP 只生成普通 Service 子类、进程名与索引。统一 WorkerService 组件池上限 512。
-- 空闲 stub 属于原 sentry,仍占 Worker 组件,空闲上限 4;高频借出/归还不写 Room、不调 Binder。sentry 的 gofer 是单个可空引用,executor 是多实例集合。
+- 空闲 stub 属于原 sentry,仍占 Worker 组件;对标上游 available 列表,不设置额外空闲数量上限,只保留按需创建且清理完成的实例。组件压力与容器关闭沿现有路径回收;高频借出/归还不写 Room、不调 Binder。sentry 的 gofer 是单个可空引用,executor 是多实例集合。
 - Supervisor 的启动记录是生命周期身份的权威来源;活进程的角色、归属与启动配置固定。WorkerService 提供共同的 IWorker 连接/自终止,业务走角色专属接口;executor 不接收全局管理或注册 Binder,也不自注册。认养核对原 Binder、固定描述与出生令牌,初始化与重连分开;PID/UID/令牌不作为防御同 UID 恶意代码的凭证。
 
 ### 资源

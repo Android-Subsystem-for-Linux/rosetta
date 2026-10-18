@@ -2,7 +2,9 @@ package com.github.rosetta.app
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.system.Os
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.workers.ExecutorRole
@@ -39,7 +41,7 @@ import org.junit.Test
 
 /** Full reservation pressure with actual active/idle executors, not 512 live processes. */
 class ExecutorPressureTest {
-    @Test fun idlePoolKeepsFourExecutorsAndReusesTheirOriginalWorkers() = runBlocking(
+    @Test fun idlePoolRetainsPeakAndReusesEveryOriginalWorker() = runBlocking(
         Dispatchers.IO,
     ) {
         val fixture = Fixture(this)
@@ -47,28 +49,29 @@ class ExecutorPressureTest {
         try {
             val container = fixture.start()
             val owner = requireNotNull(fixture.call { container.state().sentryId })
-            repeat(6) { sessions += fixture.holdExec(container) }
-            assertEquals(
-                7,
-                fixture.coordinator.listWorkers().count {
+            var original = emptyMap<WorkerId, IBinder>()
+            repeat(3) { round ->
+                val started = SystemClock.elapsedRealtimeNanos()
+                repeat(6) { sessions += fixture.holdExec(container) }
+                val running = fixture.coordinator.listWorkers().filter {
                     it.ownerSentryId == owner && it.usage == ExecutorUsage.ACTIVE
-                },
-            )
-            sessions.forEach { it.second.close() }
-            sessions.forEach { fixture.awaitExit(it.first) }
-            fixture.awaitIdle(owner, count = 4, active = 1)
-            val before = fixture.coordinator.listWorkers().filter {
-                it.ownerSentryId == owner && it.role == RoleKey("executor")
-            }.map { it.id }.toSet()
-            assertEquals(5, before.size)
-            fixture.exec(container)
-            fixture.awaitIdle(owner, count = 4, active = 1)
-            assertEquals(
-                before,
-                fixture.coordinator.listWorkers().filter {
-                    it.ownerSentryId == owner && it.role == RoleKey("executor")
-                }.map { it.id }.toSet(),
-            )
+                }
+                assertEquals(7, running.size)
+                val current = running.associate { it.id to fixture.workerBinder(it.id) }
+                if (round == 0) original = current else assertEquals(original, current)
+                sessions.forEach { it.second.close() }
+                sessions.forEach { fixture.awaitExit(it.first) }
+                sessions.clear()
+                fixture.awaitIdle(owner, count = 6, active = 1)
+                assertTrue(original.values.all { it.isBinderAlive })
+                println(
+                    "STUB_REUSE round=$round executors=${current.size} idle=6 " +
+                        "elapsed_ns=${SystemClock.elapsedRealtimeNanos() - started} " +
+                        "pids=${running.map { it.pid }}",
+                )
+            }
+            fixture.delete(container)
+            assertTrue(original.values.none { it.isBinderAlive })
         } finally {
             sessions.forEach { runCatching { it.second.close() } }
             fixture.close()
@@ -131,28 +134,34 @@ class ExecutorPressureTest {
 
     @Test fun reservationPressureRetiresOnlyIdleAndKeepsPoolUsable() = runBlocking(Dispatchers.IO) {
         val fixture = Fixture(this)
+        val sessions = mutableListOf<Pair<IExecSession, ParcelFileDescriptor>>()
         try {
             val first = fixture.start()
-            fixture.exec(first)
             val owner = requireNotNull(fixture.call { first.state().sentryId })
-            fixture.awaitIdle(owner)
+            repeat(6) { sessions += fixture.holdExec(first) }
+            sessions.forEach { it.second.close() }
+            sessions.forEach { fixture.awaitExit(it.first) }
+            sessions.clear()
+            fixture.awaitIdle(owner, count = 6, active = 1)
             val before = fixture.coordinator.listWorkers().filter { it.ownerSentryId == owner }
             val active = before.single { it.usage == ExecutorUsage.ACTIVE }
-            val idle = before.single { it.usage == ExecutorUsage.IDLE }
+            val idle = before.filter { it.usage == ExecutorUsage.IDLE }
+            assertEquals(6, idle.size)
+            val original = idle.associate { it.id to fixture.workerBinder(it.id) }
             fixture.fillReservations(owner)
 
             val second = fixture.start(run = false)
             val secondOwner = requireNotNull(fixture.call { second.state().sentryId })
-            assertEquals(idle.component, fixture.storeRecord(secondOwner).component)
-            fixture.releaseReservations(2)
+            assertTrue(fixture.storeRecord(secondOwner).component in idle.map { it.component })
             fixture.run(second)
             val after = fixture.coordinator.listWorkers()
-            assertNull(fixture.database.workers().get(idle.id))
+            idle.forEach { assertNull(fixture.database.workers().get(it.id)) }
+            assertTrue(original.values.none { it.isBinderAlive })
             assertEquals(ExecutorUsage.ACTIVE, after.single { it.id == active.id }.usage)
             val replacement = after.single {
                 it.ownerSentryId == secondOwner && it.usage == ExecutorUsage.ACTIVE
             }
-            assertFalse(replacement.id == idle.id)
+            assertTrue(replacement.id !in original)
             assertTrue(replacement.component != null)
             assertEquals(ContainerInfo.STATE_RUNNING, fixture.call { first.state().state })
             fixture.call { first.pause() }
@@ -166,6 +175,7 @@ class ExecutorPressureTest {
                 fixture.coordinator.listWorkers().single { it.id == active.id }.usage,
             )
         } finally {
+            sessions.forEach { runCatching { it.second.close() } }
             fixture.close()
         }
     }

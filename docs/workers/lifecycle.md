@@ -8,7 +8,7 @@ flowchart TB
     M --> S["sentry：容器 Kernel"]
     M --> G["gofer：固定属于 sentry"]
     M --> E["executor：固定属于 sentry"]
-    S --> Pool["原 stub 池 / 空闲上限 4"]
+    S --> Pool["原 stub available 列表 / 空闲复用"]
     Pool --> E
     S --> Stop["关闭角色 / 原实例自终止"]
     G --> Stop
