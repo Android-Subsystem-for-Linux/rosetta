@@ -9,11 +9,10 @@
 | 问题 | 已确认的行为 | 证据与适用条件 |
 |---|---|---|
 | 单块独占融合超过轮询预算 | LDXR、1534条ADD、STXR形成1536条guest指令的单块，只有入口一次PENDING读取 | 原发射物可逐条核对；块间1024条直连预算没有限制该单块。未换算为设备微秒，也未证明无限停顿 |
-| DIT同步故障现场保留入场旧值 | `fault_pstate`只从故障帧合并NZCV，忽略guest执行中改变的DIT | 支持HWCAP_DIT的API36模拟器上，独立真实Engine已重现置位/清位两方向；正常SVC控制正确，其余完整现场正确。模拟器只证明正确性，非APK集成或真机性能证据 |
 | 引导校验不足，错误可能延后至线程TID交付后 | `Bootstrap::validate`未完整核对sysmsg栈、消息局部范围、算术溢出和协议区域重叠 | 直接引用原校验函数的六种非法布局均返回成功；没有把六例均当作完整启动失败重现。正常Go生成布局未见该问题 |
 | 优化选型缺失“目标不可取指”依赖 | 构图读取目标失败时，只保存已读取源码；目标后来可执行不一定重新选型 | 发射器请求与映射失效调用链已核对；完整设备序列待验证。已知影响是丢失优化机会，未确认guest结果改变 |
 
-故障PSTATE只能合并明确支持、guest可修改的字段，不能直接复制宿主内核帧。XZR/WZR与SP的编码语义及设备验证见[地址表示](translation.md#区域内的地址表示)。
+故障PSTATE的字段合并与验证见[执行现场](execution.md#执行线程与-context)，XZR/WZR与SP的编码语义见[地址表示](translation.md#区域内的地址表示)。
 
 [Linux v5.4的信号现场实现](https://github.com/torvalds/linux/blob/v5.4/arch/arm64/kernel/signal.c#L568)把异常时的PSTATE写入ucontext，并在返回时恢复；[有效用户现场检查](https://github.com/torvalds/linux/blob/v5.4/arch/arm64/kernel/ptrace.c#L1749)的正常AArch64路径不清除bit24。这支持核对故障时DIT的方向，但不能替代厂商内核和实际支持DIT硬件上的执行验证。
 

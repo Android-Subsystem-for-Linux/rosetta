@@ -4065,7 +4065,8 @@ pub fn run_with_writer(
             return Err(format!("XZR/WZR算术被错误改写: {word:08x}"));
         }
     }
-    if sys::hardware_capabilities() & (1 << 24) != 0 {
+    let dit_supported = sys::hardware_capabilities() & (1 << 24) != 0;
+    if dit_supported {
         let mut dit = original.clone();
         dit.pstate |= 1 << 24;
         harness.code(&[0xd53b42a0, 0xd4000001])?; // mrs x0,DIT;svc
@@ -4078,7 +4079,54 @@ pub fn run_with_writer(
         if state != SYSCALL || image.pstate & (1 << 24) != 0 {
             return Err("guest 清除 DIT 未写回 PSTATE".into());
         }
+        let fault_address = DATA + 4096;
+        if harness
+            .sender
+            .call(libc::SYS_munmap as u64, [fault_address, 4096, 0, 0, 0, 0])
+            != 0
+        {
+            return Err("DIT故障探针解除数据页失败".into());
+        }
+        for (initial_dit, target_dit) in [(1 << 24, 0), (0, 1 << 24)] {
+            for fault in [false, true] {
+                let mut input = original.clone();
+                input.pstate |= initial_dit;
+                input.fpcr = 0x0100_0000;
+                input.fpsr = 0x0800_0000;
+                input.regs[1] = fault_address;
+                input.regs[2] = target_dit;
+                let words: &[u32] = if fault {
+                    &[0xd51b42a2, 0xd53b42a3, 0xf9400020, 0xd4000001]
+                } else {
+                    &[0xd51b42a2, 0xd53b42a3, 0xd4000001]
+                };
+                harness.code(words)?;
+                let mut expected = input.clone();
+                expected.pc = CODE + if fault { 8 } else { 12 };
+                expected.regs[3] = target_dit;
+                expected.pstate = (expected.pstate & !(1 << 24)) | target_dit;
+                let (state, actual, info) = harness.run(&input);
+                if state != if fault { FAULT } else { SYSCALL }
+                    || actual.regs != expected.regs
+                    || !actual.can_resume_same(&expected)
+                    || (fault
+                        && (i32::from_ne_bytes(info[..4].try_into().unwrap()) != libc::SIGSEGV
+                            || !matches!(
+                                i32::from_ne_bytes(info[8..12].try_into().unwrap()),
+                                1 | 2
+                            )
+                            || u64::from_ne_bytes(info[16..24].try_into().unwrap())
+                                != fault_address))
+                {
+                    return Err(format!(
+                        "DIT完整现场不一致: fault={fault} initial={initial_dit:#x} target={target_dit:#x} state={state} {}",
+                        image_difference(&actual, &expected)
+                    ));
+                }
+            }
+        }
     }
+    let dit_status = if dit_supported { "PASS" } else { "UNAVAILABLE" };
     // 静态出口在窗口外时也必须交回 guest 取指异常,不能在发布
     // radix 槽或装载同字节磁盘缓存时把 worker 终止。
     harness.code(&[0x17ffbfff])?; // 从 CODE 向后跳到 u64::MAX-3。
@@ -4230,7 +4278,7 @@ pub fn run_with_writer(
     log::info!("check=return_overflow");
     Harness::check_return_overflow(directory, &original)?;
     Ok(format!(
-        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"cache_maintenance\":{cache_maintenance},\"ic_fault\":{ic_fault},\"write_aliases\":{write_aliases},\"publication_race\":{publication_race},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"cache_maintenance\",\"ic_fault\",\"guest_code_store\",\"late_rw_alias\",\"ic_publication\",\"jit_reprotection\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"indirect_fetch_faults\",\"indirect_registers\",\"translation_optimizations\",\"hot_regions\",\"hot_region_interrupt\",\"profile_sampling\",\"hot_callee\",\"native_continuations\",\"return_overflow\",\"profile_exclusive\",\"profile_budget\",\"call_return_shapes\",\"late_link\",\"full_state\",\"zero_register_arithmetic\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
+        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"dit_full_state\":\"{dit_status}\",\"cache_maintenance\":{cache_maintenance},\"ic_fault\":{ic_fault},\"write_aliases\":{write_aliases},\"publication_race\":{publication_race},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"cache_maintenance\",\"ic_fault\",\"guest_code_store\",\"late_rw_alias\",\"ic_publication\",\"jit_reprotection\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"indirect_fetch_faults\",\"indirect_registers\",\"translation_optimizations\",\"hot_regions\",\"hot_region_interrupt\",\"profile_sampling\",\"hot_callee\",\"native_continuations\",\"return_overflow\",\"profile_exclusive\",\"profile_budget\",\"call_return_shapes\",\"late_link\",\"full_state\",\"zero_register_arithmetic\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
         harness.engine.ready().capacity,
         harness.engine.probe_publication_mode(),
         differential.cases,

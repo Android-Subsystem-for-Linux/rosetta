@@ -611,6 +611,7 @@ unsafe extern "C" fn dispatch(
             image.pstate = crate::abi::GuestImage::fault_pstate(
                 unsafe { ptr::read(ptr::addr_of!((*state.image.get()).pstate)) },
                 context.uc_mcontext.pstate,
+                state.cpu_flags & crate::abi::engine::CPU_DIT != 0,
             );
             if !unsafe { recover_fp(&mut image, context) } {
                 unsafe {

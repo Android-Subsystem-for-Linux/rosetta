@@ -25,10 +25,12 @@ pub struct GuestImage {
 }
 
 impl GuestImage {
-    /// 宿主故障帧带有内核缓解/模式位;只有 NZCV 取自执行结果。
-    pub fn fault_pstate(guest_pstate: u64, host_pstate: u64) -> u64 {
+    /// 只合并执行线程实际支持的客体状态,保留宿主缓解/模式位边界。
+    pub fn fault_pstate(guest_pstate: u64, host_pstate: u64, dit_supported: bool) -> u64 {
         const NZCV: u64 = 0xf000_0000;
-        (guest_pstate & !NZCV) | (host_pstate & NZCV)
+        const DIT: u64 = 1 << 24;
+        let mask = NZCV | if dit_supported { DIT } else { 0 };
+        (guest_pstate & !mask) | (host_pstate & mask)
     }
 
     /// syscall 同上下文续跑只允许返回值 x0 变化。逐字段精确比较,
@@ -52,12 +54,27 @@ mod resume_tests {
     #[test]
     fn host_mitigation_bits_do_not_replace_guest_pstate() {
         assert_eq!(
-            GuestImage::fault_pstate(0xa000_0000, 0x6000_1000),
+            GuestImage::fault_pstate(0xa000_0000, 0x6000_1000, false),
             0x6000_0000
         );
         assert_eq!(
-            GuestImage::fault_pstate(0xa100_0000, 0x6000_1000),
+            GuestImage::fault_pstate(0xa100_0000, 0x6000_1000, false),
             0x6100_0000
+        );
+    }
+
+    #[test]
+    fn supported_dit_uses_the_fault_value_without_importing_host_mitigations() {
+        for (guest, host, expected) in [
+            (0xa100_0000, 0x6000_1000, 0x6000_0000),
+            (0xa000_0000, 0x6100_1000, 0x6100_0000),
+            (0xa000_1000, 0x6100_0000, 0x6100_1000),
+        ] {
+            assert_eq!(GuestImage::fault_pstate(guest, host, true), expected);
+        }
+        assert_eq!(
+            GuestImage::fault_pstate(0xa000_0000, 0x6100_1000, false),
+            0x6000_0000
         );
     }
 
