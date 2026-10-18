@@ -297,12 +297,15 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
                 var attempted = false
                 try {
                     withContext(Dispatchers.Main) {
+                        val intent = Intent(context, SupervisorService::class.java)
+                        // Keep the normal started-FGS lifetime across test-class bindings.
+                        checkNotNull(context.startForegroundService(intent))
                         attempted = true
                         check(
                             context.bindService(
-                                Intent(context, SupervisorService::class.java),
+                                intent,
                                 connection,
-                                Context.BIND_AUTO_CREATE,
+                                0,
                             ),
                         )
                     }
