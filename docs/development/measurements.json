@@ -4,7 +4,6 @@
     "结论": "../dbt/performance.md",
     "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB",
     "构建": "debug",
-    "当前 APK": "de89f1806d3d875a6dda07a295e590e727ce31c581106201bd92c7ecee5537f5",
     "ARM64 ELF": "ec2fe4e168690a1b64356dd373596c057b54935434d6d349816902c69e48dba0",
     "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
     "输入": [
@@ -31,7 +30,8 @@
       "identity.json": "956118cb5bb2cdd5a830d9a853cd6c77affacd1e5441553c9031f53979d8b583",
       "records.json": "8f6a8ca2e835405df4c116ee9f4a6554d2415a24584358bf065190d91d7a823c",
       "summary.json": "d1ee9fb062721b7594805292832af480ac7f30b6345a2bb391109057c26d9f5f"
-    }
+    },
+    "测量 APK": "de89f1806d3d875a6dda07a295e590e727ce31c581106201bd92c7ecee5537f5"
   },
   "gVisor x64 诊断": {
     "结论": "x64-failures.md",
@@ -429,92 +429,89 @@
     "限制": "无guest代码执行，仅诊断模拟器验收预算；不外推手机性能；完整CLI行包含各ADB阶段，不能重复相加"
   },
   "ARM64 完整 baseline": {
-    "结论": "按上游分片时限完整执行，总251/256；正式上游246/251，补充诊断5/5；sigstop在300秒超时，未达previous250/252零回退要求，验收不通过",
-    "构建": "debug APK；所有目标同一冻结安装与原始输入，未放宽上游时限",
-    "APK": "de89f1806d3d875a6dda07a295e590e727ce31c581106201bd92c7ecee5537f5",
-    "测试 APK": "48e2e38ef487aedff1df9bbf6876a7a5ae6de7683455546dff91992fec3ccdc7",
-    "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
-    "设备": {
-      "device": "emulator-5580",
-      "api": "36",
-      "page_size": 4096,
-      "cpus": 8,
-      "dexopt": "verify"
+    "结论": "当前产物没有完整ARM64 baseline验收结论；已取消的部分执行不作验收，定点通过不替代完整256项与历史通过集合零回退。",
+    "当前产物": {
+      "APK": "3505efe3f6fc37ccf519b8e1f776106fc1c71618f3a7a8b189f0688b639b1b61",
+      "测试 APK": "64a26507c8cc8111ea877bb5d7c1feb785b666857c5ce35970b3f2d20ab9f5b9",
+      "构建": "debug",
+      "完整验收": null
     },
-    "输入": {
-      "release": "release-20261005.0",
-      "commit": "97e8e896904cb364319cd9758241d3f0bd27a6f4",
-      "bazel": "8.3.1",
-      "jobs": 2,
-      "formal_targets": 251,
-      "supplemental_targets": 5,
-      "upstream_shards": 457,
-      "budget_seconds": [
-        60,
-        300,
-        900,
-        3600
-      ]
-    },
-    "结果": {
-      "total": 256,
-      "pass": 251,
-      "failed": [
-        "host_pty_test",
-        "iouring_test",
-        "mmap_test",
-        "sigstop_test",
-        "socket_netlink_netfilter_test"
-      ],
-      "formal_pass": 246,
-      "supplemental_pass": 5,
-      "accepted": false
-    },
-    "覆盖": {
-      "targets": 256,
-      "pass": 251,
-      "failed": [
-        "host_pty_test",
-        "iouring_test",
-        "mmap_test",
-        "sigstop_test",
-        "socket_netlink_netfilter_test"
-      ],
-      "expected": 14044,
-      "terminal": 14042,
-      "terminal_counts": {
-        "OK": 13371,
-        "FAILED": 279,
-        "SKIPPED": 391,
-        "EXIT_SUCCESS": 1
-      },
-      "missing_expected": [],
-      "extra_expected": [],
-      "missing_terminal": [
-        [
+    "最近完成的完整参考": {
+      "APK": "de89f1806d3d875a6dda07a295e590e727ce31c581106201bd92c7ecee5537f5",
+      "测试 APK": "eac4a795ebf3597ed2663671f8ddd710c9bf61626c96fc455f1ec6bf8a31f10b",
+      "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
+      "设备": "API36 / 4KiB / 8CPU / Jobs2 / dexopt verify",
+      "结果": {
+        "total": 256,
+        "pass": 251,
+        "failed": [
+          "host_pty_test",
+          "iouring_test",
+          "mmap_test",
           "sigstop_test",
-          "SigstopTest.RestartSyscall"
+          "socket_netlink_netfilter_test"
         ],
-        [
-          "sigstop_test",
-          "SigstopTest.SIGCONTAbortsSIGSTOP"
-        ]
-      ],
-      "changed_terminal": [],
-      "duplicates": [],
-      "reference_expected": 14044,
-      "reference_terminal": 14044
+        "formal_pass": 246,
+        "supplemental_pass": 5,
+        "accepted": false
+      },
+      "输入": "release-20261005.0原251声明目标457片、5个无声明ELF单列；原14044活动子项；11份规则源码冻结并经Bazel8.3.1 XML逐项核对。",
+      "覆盖": {
+        "scope": "Full raw GTest coverage comparison only; upstream policy and reference acceptance checked separately.",
+        "reference": "/Users/luke/GolandProjects/rosetta/tests/build/upstream/arm64/runs/20261018-night-loop-exits",
+        "current": "/Users/luke/GolandProjects/rosetta/tests/build/upstream/arm64/runs/20261019-api36-policy-fgs",
+        "reference_summary_sha256": "e05879a47b1715eff465050890c1c4c2dd461c7212022ea51585921ca5db38d9",
+        "current_summary_sha256": "4da8aeaa03e7bb6638f7471b8f036c573dc596ec3bc458daae9049e19bbbb0c7",
+        "expected": 14044,
+        "terminal": 14042,
+        "status_counts": {
+          "OK": 13371,
+          "FAILED": 279,
+          "SKIPPED": 391,
+          "EXIT_SUCCESS": 1
+        },
+        "changed_target_inventory": [],
+        "changed_case_inventory": [],
+        "missing_terminal": [
+          "sigstop_test::SigstopTest.RestartSyscall",
+          "sigstop_test::SigstopTest.SIGCONTAbortsSIGSTOP"
+        ],
+        "unexpected_terminal": [],
+        "changed_terminal": [],
+        "duplicates": [],
+        "missing_logs": [],
+        "reference_duplicates": [],
+        "reference_missing_logs": [],
+        "parser_sha256": "d5ca6f4212b5815fb403060faff0b7dbbac114806bcc2de90b6d2ef1c4ca0688"
+      },
+      "冻结文件": {
+        "tests/build/upstream/arm64/runs/20261019-api36-policy-fgs/freeze.json": "9e409f7e1b37f2a24b599215745cdae1a7173db1503198893ca1343af1d7cde9",
+        "tests/build/upstream/arm64/runs/20261019-api36-policy-fgs/staged-elf.json": "21c077869c1bf3da120a90903687d3d1ababee0dbe78cfbfaae474eb38f24300",
+        "tests/build/upstream/arm64/runs/20261019-api36-policy-fgs/summary.json": "4da8aeaa03e7bb6638f7471b8f036c573dc596ec3bc458daae9049e19bbbb0c7",
+        "tests/build/upstream/arm64/runs/20261019-api36-policy-fgs/acceptance.json": "fe33ec1f925969ee11a96ccd200ac99585dc3c174bb67b3b2551e10a07ae00db",
+        "tests/build/upstream/arm64/runs/20261019-api36-policy-fgs/coverage-comparison.json": "ad3314673581b1bd922bd1882791dd77600cb35e459f81165d0064a2f1ce34d6",
+        "tests/build/upstream/arm64/runs/20261019-api36-policy-fgs/baseline-source.json": "85c247c95952045ea87a702bb45893e6a3525a376bcb608ba3c313995817df54",
+        "tests/build/upstream/arm64/runs/20261019-api36-policy-fgs/bazel-policy-verification.json": "6450e4ad35d3d2053987b056cf53723b922b0f30d3e9e8e5059e0037b9f8f6cc",
+        "tests/build/upstream/arm64/runs/20261019-api36-policy-fgs/cleanup.json": "e11e46950ed4796cf59d264e7e359bae0dd7559d670746711ee8d97c7a08676d"
+      }
     },
-    "冻结文件": {
-      "tests/build/upstream/arm64/runs/20261018-upstream-policy/freeze.json": "f65611e60294a904962cf84aad86417b86610fa03bb78679574139bbae0c56d6",
-      "tests/build/upstream/arm64/runs/20261018-upstream-policy/staged-elf.json": "21c077869c1bf3da120a90903687d3d1ababee0dbe78cfbfaae474eb38f24300",
-      "tests/build/upstream/arm64/runs/20261018-upstream-policy/summary.json": "1b0430517e47082a17834b0c9fef4ea5aea98658242a5432ba86c65db9328a7a",
-      "tests/build/upstream/arm64/runs/20261018-upstream-policy/coverage-comparison.json": "513aa5a400db5abf1e15e7492de1744d2a2f8a6bd49264bbfb44fdda89f93075",
-      "tests/build/upstream/arm64/runs/20261018-upstream-policy/acceptance.json": "ba1325be7215e86191de2aef96456aaa626dfb20365a313c462c9deab9514926",
-      "tests/build/upstream/arm64/runs/20261018-upstream-policy/baseline-source.json": "6694fcdad0ab39f6e60ce336e93f5411127bd15473902add4277aa80033defdd",
-      "tests/build/upstream/arm64/runs/20261018-upstream-policy/bazel-policy-verification.json": "6450e4ad35d3d2053987b056cf53723b922b0f30d3e9e8e5059e0037b9f8f6cc"
+    "已取消的部分执行": {
+      "APK": "bd6d5c6ea9eb1ef297bb878d52d5feeeb774f1abeeb20af4ddb07ca5ed06ba69",
+      "测试 APK": "eac4a795ebf3597ed2663671f8ddd710c9bf61626c96fc455f1ec6bf8a31f10b",
+      "状态": "cancelled_by_user",
+      "已完成夹具目标": 7,
+      "已完成CLI分片": 167,
+      "完整验收": null,
+      "回收": "容器和Worker为空；仅移除本轮两个专用reverse；原始日志保留。",
+      "冻结文件": {
+        "tests/build/upstream/arm64/runs/20261019-api36-data-mapping/freeze.json": "dce6ad975a06a2da200a20a7d75c18a5af65c8fe1c89cf554153617274e3d02e",
+        "tests/build/upstream/arm64/runs/20261019-api36-data-mapping/staged-elf.json": "21c077869c1bf3da120a90903687d3d1ababee0dbe78cfbfaae474eb38f24300",
+        "tests/build/upstream/arm64/runs/20261019-api36-data-mapping/preflight-comparison.json": "39d7e8d5137b094ec927ba516ce250a851ad7d3efc2af1df43a80bc96bf53658",
+        "tests/build/upstream/arm64/runs/20261019-api36-data-mapping/baseline-source.json": "8d5d755d2899f6b66cc2f43014d76a587adddf846333d1f1099497d778592b6b",
+        "tests/build/upstream/arm64/runs/20261019-api36-data-mapping/cancellation.json": "a505fdc7c16a7406996a08da0972561c362b0669f264a85935a96a45ed48fe4f"
+      }
     },
-    "边界": "保留全部14044项清单；只有sigstop最后两项无终态，其余终态无变化；旧600秒成绩不得替代当前失败。5个无声明ELF单列，显式900秒是补充诊断预算，不是上游预算。"
+    "预算边界": "显式timeout优先，否则Bazel size默认；每个上游分片分别计时，不给GTest子项重置预算；无声明5个ELF的900秒明确为补充诊断，不能当作上游预算。"
   },
   "隔离目标预算诊断": {
     "结论": "isolated-tests.md",
@@ -608,7 +605,8 @@
     "Go 定点": "每设备700个顶层测试执行，共2100次；覆盖并发退役、先撤销再等死亡、确认错误、引导回执丢失/确认清理、共享页不复用和 syscall 死亡取消",
     "Android 定点": "API26/API36各9项，真机4项，共22项；真实 Binder 重要绑定、原实例死亡、池满/压力退役、失败引导、空闲复用及管理停止后继续执行",
     "质量": "完整 qualityCheck --warning-mode fail 通过；与 APK/测试 APK 构建同次执行",
-    "完整 baseline": "同一 APK：252/256，零超时；历史通过集合及上一冻结252集合零回退；14044子项覆盖和全部终态一致"
+    "完整 baseline": "同一 APK：252/256，零超时；历史通过集合及上一冻结252集合零回退；14044子项覆盖和全部终态一致",
+    "适用范围": "此前退役机制的原始验证记录，保留其原APK；当前空闲保留与生命周期定点结果见stub复用验证。"
   },
   "映射 FD 真机诊断": {
     "结论": "mapping-fd-performance.md",
@@ -724,7 +722,7 @@
     "结论": "x64-validation.md",
     "设备": "22101317C / API34 / 4KiB 真机",
     "构建": "debug",
-    "APK": "de89f1806d3d875a6dda07a295e590e727ce31c581106201bd92c7ecee5537f5",
+    "APK": "bd6d5c6ea9eb1ef297bb878d52d5feeeb774f1abeeb20af4ddb07ca5ed06ba69",
     "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
     "Box64": "c5dcc8f2e83a96e9c7a9d713ac46addbc1b50f33f8366830aad039df97d009a8",
     "上游提交": "e2345d735af36f7915ab861a55b489d69f2350c7",
@@ -732,13 +730,16 @@
     "输入 SHA-256": "637a0f03fdb92255621710c3a8fcf710c43237852e06caeb6dd8c78a47ccae9f",
     "输入指纹算法": "freeze.json 的 inputs 对象按键排序，以紧凑 JSON 编码为 UTF-8 后计算 SHA-256",
     "测试入口 SHA-256": "dcc0c284c667cab020dde6a275fa07996beee265f7223d078e362aca7d92a7c9",
-    "执行": "同一安装 APK，经 Mac runsc、binfmt、APK assets API、Sentry 与 a64shim；每项 600 秒，顺序执行",
+    "执行": "同一安装 APK，经 Mac runsc、binfmt、APK assets API、Sentry 与 a64shim；每项600秒防挂起（Box64入口政策，非gVisor时限），顺序执行",
     "结果": "34/34 通过，零失败、零超时；原退出码为 0，stdout 逐字节匹配上游参考；容器与物理 Worker 均无残留",
     "运行前提": "normal MainActivity opened before the suite; no power policy changes",
     "冻结文件": {
-      "freeze.json": "9a34d2d901ff8fff11d28e157edd96e2dd98d8989d43479b84f714fead077354",
-      "summary.json": "f948ebd3b2ec9b9f738c995bfd52199a62b88eb88c52cef5dd74ebc268d1d701"
-    }
+      "tests/build/box64/runs/20261019-data-mapping/freeze.json": "9d142158f6a5bdf397a013c8aeff137ba3ac91611a9e98cbd4c9c11bb81138e9",
+      "tests/build/box64/runs/20261019-data-mapping/summary.json": "ab198ff9799afe0a0ff5f2f771a8663d24317db45a6a37d0d767220bf239b780",
+      "tests/build/box64/runs/20261019-data-mapping/manifest.json": "0d7a93ea9705e2d704c69aac6d9b2653e55231bb2cfa6bd5e7c134147813994a"
+    },
+    "冻结目录": "tests/build/box64/runs/20261019-data-mapping",
+    "适用范围": "此34项完整结果绑定原bd6数据映射产物；当前3505空闲保留策略产物尚未重跑官方集，不转记为新产物结果。"
   },
   "Box64 分层性能": {
     "结论": "../dbt/x64-performance.md",
@@ -999,12 +1000,12 @@
     "边界": "热计算不含guest syscall；同源C的跨ISA编译及ARM64 musl/x64 glibc差异仍在；首次调用不保证Box64强制冷编译；不将第一层与独立Engine的第二层倍数相乘作为产品成绩；读改写波动较大，保留全部原始范围"
   },
   "a64shim 翻译与现场验证": {
-    "设备": "Redmi 22101317C / SM4375 / API34；API26 ARM64模拟器另作兼容验证",
+    "设备": "Redmi22101317C / SM4375 / API34 / 4KiB；本次独立API26 ARM64实例另作兼容验证",
     "Rust": "宿主90通过；Android136通过、0失败、1个原有子进程helper按设计ignored",
-    "Rust设备测试ELF": "9afb2559c521c87349f4fca7606cdfe75a6cf74f13c69b7bacb3fcfd69e4135f",
+    "Rust设备测试ELF": "f19f75c404d26f1aabf7ac1893a48fde99e765c0f40cf0883a233018f9761bae",
     "产品Engine探针": {
       "debug": {
-        "probe": "799f567c262c83549482d281a0bf7c259365eb9dffe80c0c3b5f125104d28380",
+        "probe": "9acb9ff2b5b304aa28ffd8ab7fd293ff081c7c2ec0151a7a3b79d61a9648e41a",
         "differential_cases": 198,
         "unavailable_cases": [
           "ldapur",
@@ -1052,13 +1053,12 @@
           "setf16_w28"
         ],
         "publication_mode": "membarrier",
-        "logs": {
-          "debug-full.log": "0a30116a6e6a9be8f30e3d19744e85cf98fc5ef34eecaa914f34bc595c6f696d",
-          "debug-loops.log": "1979dd0abba900f7fef7cd66bc6fe9f0cbf09fa9482fecdbd6278b5276d29321"
+        "冻结文件": {
+          "tests/build/a64bench/analysis/20261019-readonly-map/v2/951bc1ce0622.stdout": "8b47395ebae1d150a54aee89758b7913854bc4c9f38f79faa3a479bbbef7d3fb"
         }
       },
       "release": {
-        "probe": "4947a85223b0fa4ceba36928096dae8c8d68269c5eecde7e2c891bc130c3873e",
+        "probe": "073350a5800ed6462a85f3e4a453e6401c8cc4086988354ea96e6ab908efced3",
         "differential_cases": 198,
         "unavailable_cases": [
           "ldapur",
@@ -1106,82 +1106,161 @@
           "setf16_w28"
         ],
         "publication_mode": "membarrier",
-        "logs": {
-          "release-full.log": "c4b0d9f9aff4326b02cd244ccfffd5ea67e4ca087c7d58bf9294ae3ced414229",
-          "release-loops.log": "1979dd0abba900f7fef7cd66bc6fe9f0cbf09fa9482fecdbd6278b5276d29321"
+        "冻结文件": {
+          "tests/build/a64bench/analysis/20261019-readonly-map/v2/release-phone.stdout": "e512c803c0b1ea7999b1173d8eeb2e23cb40591d0b39a92ac2c2a90a9396d544"
         }
       }
     },
     "API26": {
-      "probe": "799f567c262c83549482d281a0bf7c259365eb9dffe80c0c3b5f125104d28380",
-      "differential_cases": 184,
-      "unavailable_cases": [
-        "ldapr",
-        "ldapur",
-        "stlur",
-        "cas",
-        "casp_engine_regs",
-        "swpal",
-        "ldaddal_w",
-        "ldeorl",
-        "fadd_h",
-        "fcvt_h",
-        "fadd_v8h",
-        "sqrdmlah",
-        "sqrdmlsh",
-        "fjcvtzs",
-        "fcmla",
-        "fcadd",
-        "eor3",
-        "bcax",
-        "rax1",
-        "xar",
-        "sm3ss1",
-        "sm3tt1a",
-        "sm4e",
-        "sm4ekey",
-        "sdot",
-        "udot",
-        "sha512h",
-        "sha512su1",
-        "fmlal",
-        "fmlal2",
-        "fmlal_2s",
-        "fmlal2_2s",
-        "fmlsl_2s",
-        "fmlsl_4s",
-        "fmlsl2_2s",
-        "fmlsl2_4s",
-        "fmlal_2s_lane0",
-        "fmlal_2s_lane7",
-        "fmlal_4s_lane0",
-        "fmlal_4s_lane7",
-        "fmlal2_2s_lane0",
-        "fmlal2_2s_lane7",
-        "fmlal2_4s_lane0",
-        "fmlal2_4s_lane7",
-        "fmlsl_2s_lane0",
-        "fmlsl_2s_lane7",
-        "fmlsl_4s_lane0",
-        "fmlsl_4s_lane7",
-        "fmlsl2_2s_lane0",
-        "fmlsl2_2s_lane7",
-        "fmlsl2_4s_lane0",
-        "fmlsl2_4s_lane7",
-        "cfinv",
-        "rmif_x16",
-        "setf8_w17",
-        "setf16_w28",
-        "exclusive_pressure_casp_window"
-      ],
-      "publication_mode": "signal",
-      "logs": {
-        "api26-full.log": "f15d667164b55a3176ac0942219533036266156838da7c8232fc409f566d4a3c",
-        "api26-algorithm.stdout": "ecf0b761911ea05aa15bbb7af5f53fbbe2b8c48a46b1dd9556ba786f49b03c4d",
-        "api26-algorithm.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      "debug": {
+        "probe": "9acb9ff2b5b304aa28ffd8ab7fd293ff081c7c2ec0151a7a3b79d61a9648e41a",
+        "differential_cases": 184,
+        "unavailable_cases": [
+          "ldapr",
+          "ldapur",
+          "stlur",
+          "cas",
+          "casp_engine_regs",
+          "swpal",
+          "ldaddal_w",
+          "ldeorl",
+          "fadd_h",
+          "fcvt_h",
+          "fadd_v8h",
+          "sqrdmlah",
+          "sqrdmlsh",
+          "fjcvtzs",
+          "fcmla",
+          "fcadd",
+          "eor3",
+          "bcax",
+          "rax1",
+          "xar",
+          "sm3ss1",
+          "sm3tt1a",
+          "sm4e",
+          "sm4ekey",
+          "sdot",
+          "udot",
+          "sha512h",
+          "sha512su1",
+          "fmlal",
+          "fmlal2",
+          "fmlal_2s",
+          "fmlal2_2s",
+          "fmlsl_2s",
+          "fmlsl_4s",
+          "fmlsl2_2s",
+          "fmlsl2_4s",
+          "fmlal_2s_lane0",
+          "fmlal_2s_lane7",
+          "fmlal_4s_lane0",
+          "fmlal_4s_lane7",
+          "fmlal2_2s_lane0",
+          "fmlal2_2s_lane7",
+          "fmlal2_4s_lane0",
+          "fmlal2_4s_lane7",
+          "fmlsl_2s_lane0",
+          "fmlsl_2s_lane7",
+          "fmlsl_4s_lane0",
+          "fmlsl_4s_lane7",
+          "fmlsl2_2s_lane0",
+          "fmlsl2_2s_lane7",
+          "fmlsl2_4s_lane0",
+          "fmlsl2_4s_lane7",
+          "cfinv",
+          "rmif_x16",
+          "setf8_w17",
+          "setf16_w28",
+          "exclusive_pressure_casp_window"
+        ],
+        "publication_mode": "signal",
+        "冻结文件": {
+          "tests/build/reports/stub-reuse-20261019/api26-probes/debug.json": "74a5c8b54b71740b1e0dad8875b1fff1f88fc17a2a4cf942e1bdb0e077919140",
+          "tests/build/reports/stub-reuse-20261019/api26-probes/debug.stdout": "7edb2ac9f45db9af05285c2904d0b155ec687cc0f2193e18b3e52f06f64a10e6",
+          "tests/build/reports/stub-reuse-20261019/api26-probes/debug.stderr": "fbb52dfcfe817a0a2772abd014b556807d9191cfe7da0eac39ba722acf0798a4"
+        }
+      },
+      "release": {
+        "probe": "073350a5800ed6462a85f3e4a453e6401c8cc4086988354ea96e6ab908efced3",
+        "differential_cases": 184,
+        "unavailable_cases": [
+          "ldapr",
+          "ldapur",
+          "stlur",
+          "cas",
+          "casp_engine_regs",
+          "swpal",
+          "ldaddal_w",
+          "ldeorl",
+          "fadd_h",
+          "fcvt_h",
+          "fadd_v8h",
+          "sqrdmlah",
+          "sqrdmlsh",
+          "fjcvtzs",
+          "fcmla",
+          "fcadd",
+          "eor3",
+          "bcax",
+          "rax1",
+          "xar",
+          "sm3ss1",
+          "sm3tt1a",
+          "sm4e",
+          "sm4ekey",
+          "sdot",
+          "udot",
+          "sha512h",
+          "sha512su1",
+          "fmlal",
+          "fmlal2",
+          "fmlal_2s",
+          "fmlal2_2s",
+          "fmlsl_2s",
+          "fmlsl_4s",
+          "fmlsl2_2s",
+          "fmlsl2_4s",
+          "fmlal_2s_lane0",
+          "fmlal_2s_lane7",
+          "fmlal_4s_lane0",
+          "fmlal_4s_lane7",
+          "fmlal2_2s_lane0",
+          "fmlal2_2s_lane7",
+          "fmlal2_4s_lane0",
+          "fmlal2_4s_lane7",
+          "fmlsl_2s_lane0",
+          "fmlsl_2s_lane7",
+          "fmlsl_4s_lane0",
+          "fmlsl_4s_lane7",
+          "fmlsl2_2s_lane0",
+          "fmlsl2_2s_lane7",
+          "fmlsl2_4s_lane0",
+          "fmlsl2_4s_lane7",
+          "cfinv",
+          "rmif_x16",
+          "setf8_w17",
+          "setf16_w28",
+          "exclusive_pressure_casp_window"
+        ],
+        "publication_mode": "signal",
+        "冻结文件": {
+          "tests/build/reports/stub-reuse-20261019/api26-probes/release.json": "dabf4f970417cbca7d8c197d5c1d677aea7bde9629c8b1dcb4f1cfea039c6214",
+          "tests/build/reports/stub-reuse-20261019/api26-probes/release.stdout": "c3c0674617fd9e0c80351c4beaf396abdf417300da73a6c6885e349c68abd4f9",
+          "tests/build/reports/stub-reuse-20261019/api26-probes/release.stderr": "f909310a19727a656cbc1971bfba21a31f0176142f550e063379fb6c9f08df57"
+        }
       }
     },
-    "覆盖": "正常与精确故障全GPR/Q/NZCV/SP/TLS/FP现场；地址表示、可变字面量数据、真实调用/返回提示命中失配与SP变化、源码重写、并发发布、独占访问、信号与中断；不转记未提供CPU扩展的用例为通过"
+    "覆盖": "正常与精确故障全GPR/Q/NZCV/SP/TLS/FP现场；地址表示、可变字面量数据、真实调用/返回提示命中失配与SP变化、源码重写、并发发布、独占访问、信号与中断；不转记未提供CPU扩展的用例为通过",
+    "API36": {
+      "probe": "9acb9ff2b5b304aa28ffd8ab7fd293ff081c7c2ec0151a7a3b79d61a9648e41a",
+      "differential_cases": 237,
+      "冻结文件": {
+        "tests/build/a64bench/analysis/20261019-readonly-map/v2/emulator-5580.json": "39d714d5c6a40e9ae1cfca2b5fc6313fa150b1a3d74b00bc408ec9daf080a871",
+        "tests/build/a64bench/analysis/20261019-readonly-map/v2/emulator-5580.stdout": "81f18517690eb9c253c1991ed281b104802e2e922ee84465b5cfac512f3051ec"
+      }
+    },
+    "源码绑定": "独立探针与当前APK中的Engine源码一致，见数据映射维护验证与stub复用验证的源码指纹；Go空闲保留策略不在独立探针内。"
   },
   "a64shim 发射器与探针源码": {
     "基提交": "dcfe951",
@@ -1261,7 +1340,8 @@
           "native_driver_sha256": "add3bcb23c106916c5b8a879621d4c589b570b3df3169ee6caac21636fc3f1f5"
         }
       }
-    }
+    },
+    "适用范围": "夜间发射器及当时探针的原始源码表；本次未改发射器/ABI/缓存格式。当前Engine与探针变化的完整指纹单列在数据映射维护验证。"
   },
   "A55递归栈布局诊断": {
     "构建": "同最终产品src的debug Engine；仅诊断驱动增加输入SP选择，标准BLR/RET",
@@ -1591,5 +1671,457 @@
     },
     "原始记录": "tests/build/upstream/arm64/runs/20261018-release-sigstop-diagnostic/diagnostic.json",
     "限制": "仅为定位debug出生因素的定点诊断，release仍超时，不能据此宣称出生是根因，也不能按单项通过覆盖完整失败。"
+  },
+  "数据映射维护验证": {
+    "构建": "debug APK与优化debug独立产品Engine探针；无发射器/ABI/缓存格式变化，不改变既有编译器指纹源集合",
+    "APK": "3505efe3f6fc37ccf519b8e1f776106fc1c71618f3a7a8b189f0688b639b1b61",
+    "探针": "9acb9ff2b5b304aa28ffd8ab7fd293ff081c7c2ec0151a7a3b79d61a9648e41a",
+    "源码": {
+      "a64shim/src/runtime/engine.rs": "b2b65a480f7c5345334a8e6f1639b8221bf10e10c9a6777900587e3e1651ec72",
+      "a64shim/probes/src/production.rs": "a11cd99f7ea56a6ca55dd0fd75ec4d33852b54c83a133502862b80be0cff94b3"
+    },
+    "设备": {
+      "真机": "22101317C / SM4375 / API34 / 4KiB",
+      "模拟器": "自有API36 / 4KiB / 8CPU"
+    },
+    "结果": {
+      "真机原生差分": 198,
+      "API36原生差分": 237,
+      "Rust真机": "136通过；1个原有helper按设计忽略",
+      "数据操作": "无关guest循环持续执行时64次map、128次protect、64次unmap，DBT暂停0次；源码可写别名变更暂停1次",
+      "其他": "真实backing替换、无效FD错误、旧映射保留与完整GPR/Q/NZCV/SP/PC/TLS/FP现场核对",
+      "Rust宿主": "90通过；0失败",
+      "API26": "debug/release各184项及DATA_MAPPING 0次无关暂停/1次源码别名暂停通过；signal发布回退。"
+    },
+    "质量": "最终完整qualityCheck --warning-mode fail通过；构建与全部实际源文件指纹独立冻结。",
+    "冻结文件": {
+      "tests/build/a64bench/analysis/20261019-readonly-map/v2/probe-identity.json": "d5b5bbed8b4d1dae1a98e01436d4bad16215ea53b62f52f5a1122dd38741c8ee",
+      "tests/build/a64bench/analysis/20261019-readonly-map/v2/emulator-5580.json": "39d714d5c6a40e9ae1cfca2b5fc6313fa150b1a3d74b00bc408ec9daf080a871",
+      "tests/build/a64bench/analysis/20261019-readonly-map/v2/emulator-5580.stdout": "81f18517690eb9c253c1991ed281b104802e2e922ee84465b5cfac512f3051ec",
+      "tests/build/a64bench/analysis/20261019-readonly-map/v2/951bc1ce0622.json": "94eb4eb3876db13cc715228f65d83c6732d63ab0d6593c90864536d88b203b66",
+      "tests/build/a64bench/analysis/20261019-readonly-map/v2/951bc1ce0622.stdout": "8b47395ebae1d150a54aee89758b7913854bc4c9f38f79faa3a479bbbef7d3fb",
+      "tests/build/a64bench/analysis/20261019-readonly-map/v2/rust-device-tests.log": "c31ce482555f5cd83e23a0232fb712e5a6b9935d3f9ba8eb99fcd4f718f7e792",
+      "tests/build/a64bench/analysis/20261019-readonly-map/v2/quality-build.log": "a2f011d8f2ccf4382fb30af1cf33dc79851b6d42ba7e598a9765d205bec37691",
+      "tests/build/a64bench/analysis/20261019-readonly-map/v2/rust-host-tests.log": "6991d2d207d9b38aec98ab4b93c6909e7b9b533a19a3f782687820463e590e11",
+      "tests/build/a64bench/analysis/20261019-readonly-map/v2/rust-test-identity.json": "4b883f0c4626439de5f0676271985707e2b60e29d568f96cbdc2f8797dce6864",
+      "tests/build/a64bench/analysis/20261019-readonly-map/v2/rust-device-tests": "f19f75c404d26f1aabf7ac1893a48fde99e765c0f40cf0883a233018f9761bae",
+      "tests/build/reports/stub-reuse-20261019/identity.json": "2fd19113109fdef879f366bd77c335e5cf0788c3d294943dfa9fdc9fd378fc12",
+      "tests/build/reports/stub-reuse-20261019/quality-build.log": "85dbcf7b981004d4c22c2f7f1759200acc59c5bb18bea57fcc6c49a994050df2",
+      "tests/build/reports/stub-reuse-20261019/quality-final.log": "f3112abc03828383ed844ae131d7248e99af76908b7a94a5412c3afb542978f1"
+    },
+    "release探针": {
+      "binary_sha256": "073350a5800ed6462a85f3e4a453e6401c8cc4086988354ea96e6ab908efced3",
+      "differential_cases": 198,
+      "data_mapping": "DATA_MAPPING remaps=64 protects=128 unmaps=64 data_pauses=0 alias_pauses=1",
+      "冻结文件": {
+        "tests/build/a64bench/analysis/20261019-readonly-map/v2/release-phone.json": "ecd2316a6b68297a11705887101f1d76c3a4e90f6fb9918592d3e36f6cce9718",
+        "tests/build/a64bench/analysis/20261019-readonly-map/v2/release-phone.stdout": "e512c803c0b1ea7999b1173d8eeb2e23cb40591d0b39a92ac2c2a90a9396d544",
+        "tests/build/a64bench/analysis/20261019-readonly-map/v2/release-phone.stderr": "a23f2d50fc33222082e9d7c658bef563537bf8133a27dadb451af5c6ff751f75"
+      }
+    },
+    "独立算法回归": {
+      "profile": "debug优化构建",
+      "source": "同一9ac探针；A78 CPU7/A55 CPU0，nice0，原16输入、每个输入首次成本及4对稳态，全部入口64批稳定，结果/完整现场验证",
+      "结果": "两CPU各160记录完整通过，源码与数据配对未变",
+      "限制": "当前标准探针的A55原生SP=4096对照仍存在布局慢和波动，不用较慢Native宣称加速；4080布局的独立硬件计数见原专用复现记录，不套用不存在的环境参数",
+      "冻结文件": {
+        "tests/build/a64bench/analysis/20261019-readonly-map/v2/algorithms/identity.json": "3afc1f9f5cf9965c3333ad26e3ecb8dbd604265661998d5f2c2faebdc46e37a8",
+        "tests/build/a64bench/analysis/20261019-readonly-map/v2/algorithms/records.json": "fadcd3220993effa2f39da3b759111076c8f5e0d2b6658e7074aed7436877568",
+        "tests/build/a64bench/analysis/20261019-readonly-map/v2/algorithms/summary.json": "2881dc5a8de554c02375a9f1fd5ae5a33d211cfbc1f9456376de95359a143311",
+        "tests/build/a64bench/analysis/20261019-readonly-map/v2/algorithms/cpu7-0.result.json": "57d85897c98bd6d9c1b5463b90109a0b7326a5ac7a379011d881e81a4bc45040",
+        "tests/build/a64bench/analysis/20261019-readonly-map/v2/algorithms/cpu0-0.result.json": "c9841938518d0c222da844abea5dccbc4ac8cce02a1b5cc08363e381d354c16e"
+      }
+    }
+  },
+  "sigstop 原生与产品对照": {
+    "说明": "validation.md；完整原生对照仅原版第4项100线程×10fork，直接glibc loader，原ELF/参数/判断未改；产品完整五项共用上游300秒",
+    "构建": "当前debug APK；单目标诊断，各自串行；真机未锁频，全CPU原工作负载，未改变线程数",
+    "APK": "3505efe3f6fc37ccf519b8e1f776106fc1c71618f3a7a8b189f0688b639b1b61",
+    "原生条件": "相同App UID经run-as；SELinux域/进程树/调度条件与Worker仍不同，整栈差额不能全部归纯ISA翻译",
+    "原生输入ELF": "67b86792f5a29856b3889c450ce122f49cc321b2a9acbfd956e7a4c16a8fb407",
+    "结果": {
+      "API36模拟器": {
+        "native_fourth_ms": [
+          692,
+          733,
+          649
+        ],
+        "product_fourth_ms": 177585,
+        "full_five_shared_budget_seconds": 300,
+        "full_five_completed": 5,
+        "full_five_target_elapsed_seconds": 236.28388637499998,
+        "冻结文件": {
+          "tests/build/upstream/arm64/runs/20261019-api36-unbounded-sigstop/freeze.json": "89217b7c5a631b6e65b78610168e9ce7ea05a1152c34f021d1c4f2177a2bf561",
+          "tests/build/upstream/arm64/runs/20261019-api36-unbounded-sigstop/diagnostic.json": "069308c53426c80a8ed64d72e1eebdf17d530f8e42a6a8ca5213452cb0524207",
+          "tests/build/upstream/arm64/runs/20261019-api36-unbounded-sigstop/summary.json": "855efd6fc00e0e7382bf5a1b4604033986a3bd5fceb63d78bc18dde84a0dcc55",
+          "tests/build/upstream/arm64/runs/20261019-api36-unbounded-sigstop/logs/sigstop_test/shard-0-case-0/output.log": "d3c4aa61e834448699bedccd36e09e6d30f3eab3cd4a1d682e0de4ea4e2a66e9"
+        }
+      },
+      "Redmi真机": {
+        "native_fourth_ms": [
+          3369,
+          3375,
+          3227
+        ],
+        "product_fourth_ms": 75352,
+        "full_five_shared_budget_seconds": 300,
+        "full_five_completed": 5,
+        "full_five_target_elapsed_seconds": 137.429122541,
+        "冻结文件": {
+          "tests/build/upstream/arm64/runs/20261019-phone-unbounded-sigstop/freeze.json": "35553f3ceb2a8f0d0a83cfadfa4e56d4e27623a6c625e29db07af833829f2f37",
+          "tests/build/upstream/arm64/runs/20261019-phone-unbounded-sigstop/diagnostic.json": "6d176310fd79f363007d0f3e23395c43bc291f73834db867922018596eecbd70",
+          "tests/build/upstream/arm64/runs/20261019-phone-unbounded-sigstop/summary.json": "f91116eb3eeaecaa77aed88962a97cdf3f8a34414c8fb612af04ebfa68f06511",
+          "tests/build/upstream/arm64/runs/20261019-phone-unbounded-sigstop/logs/sigstop_test/shard-0-case-0/output.log": "1ec392ce2d419cd9b91b6d8b3076c1d6713c5d60bb183c4320c821b52fdd367b"
+        }
+      }
+    },
+    "原生记录": {
+      "tests/build/upstream/arm64/analysis/20261019-sigstop-native-control/app-uid-identity.json": "5acace93e561751869ab552d3292d51f1b8d4cddd31ef1eaa0bc4cd4583fbd94",
+      "tests/build/upstream/arm64/analysis/20261019-sigstop-native-control/app-uid-results.json": "af47af54f53b85f9e5c0ae911392d7cad753c62136a6a770b978300846371e30",
+      "tests/build/upstream/arm64/analysis/20261019-sigstop-native-control/phone/app-uid-identity.json": "fb5d2835a1c35b44e013ea8390cefb87610aa4f3a9a7e00d3329d42387ef4772",
+      "tests/build/upstream/arm64/analysis/20261019-sigstop-native-control/phone/app-uid-results.json": "b34723a08b9dd2147205a8a4058cd878e553bc32dc20264a2f78430fbe54f736"
+    },
+    "限制": "原生没有等价执行两个exec子项，不能称完整原生5/5；单目标诊断不能代替API36完整Jobs2验收，不把模拟器作为手机DBT性能结论。"
+  },
+  "sigstop CPU诊断": {
+    "说明": "CPU采样权重与阻塞线程时间都不是整目标独占墙钟分解；内核符号未公开，不能作精确内核函数耗时或不可能性证明",
+    "原版诊断": {
+      "APK": "de89f1806d3d875a6dda07a295e590e727ce31c581106201bd92c7ecee5537f5",
+      "设备": "API36自有模拟器",
+      "方法": "原1000fork子项，task-clock+offCPU40秒，原始364461样本、0丢失；官方ReportLib处理原perf.data阻塞权重",
+      "限制": "旧产物根因样本，不作为当前产品成本；不能和另一设备的百分比当同条件A/B",
+      "辅助线程CPU权重": {
+        "total_ns": 15412000000,
+        "parts": [
+          {
+            "name": "DBT暂停信号",
+            "ns": 11432000000,
+            "fraction": 0.7417596677913314
+          },
+          {
+            "name": "futex回复",
+            "ns": 3109000000,
+            "fraction": 0.2017259278484298
+          },
+          {
+            "name": "其他或未分辨",
+            "ns": 265000000,
+            "fraction": 0.017194393978717883
+          },
+          {
+            "name": "宿主映射",
+            "ns": 252000000,
+            "fraction": 0.016350895406177006
+          },
+          {
+            "name": "宿主撤销",
+            "ns": 144000000,
+            "fraction": 0.009343368803529718
+          },
+          {
+            "name": "映射与源码元数据",
+            "ns": 130000000,
+            "fraction": 0.008434985725408772
+          },
+          {
+            "name": "请求等待",
+            "ns": 80000000,
+            "fraction": 0.005190760446405399
+          }
+        ]
+      },
+      "冻结文件": {
+        "tests/build/upstream/arm64/analysis/20261019-sigstop-native-control/kernel-perf.data": "0e4f6a08c931ff474d9d2eac6008d1b28e19e7f94e9a66e999c3d484ff86a9b4",
+        "tests/build/upstream/arm64/analysis/20261019-sigstop-native-control/official-weights.json": "d707523cad9e5575aa2bece78c1f6ae77cfade95e7c9787adcaa3d4615f66bf0",
+        "tests/build/upstream/arm64/analysis/20261019-sigstop-native-control/official-chain-weights.json": "5dbb104cd0f397d5779d8d98ecd0778e24039384a41cc124ffccd02685710e9d",
+        "tests/build/upstream/arm64/analysis/20261019-sigstop-native-control/stack-summary.json": "fa88c6bd121f43c3fc08613b54953f4d8ea01ddcb965cb1300487c7a10e9cdcb",
+        "tests/build/upstream/arm64/analysis/20261019-sigstop-native-control/stack-symbol-identity.json": "ee6d6dc43fcd6cf2c6dd29202497ec3d9800d5083b6e9948693b2050f27ec966",
+        "tests/build/upstream/arm64/analysis/20261019-sigstop-native-control/classified-cpu.json": "4e35291f0cde6e6fca4188a5ea86174f6c836b463a92e142312fef2cdc6efcbb",
+        "tests/build/upstream/arm64/analysis/20261019-sigstop-native-control/signal-request.asm": "c164ddf2b55d8001e5ae6aef448f3a6ff90d1226b9414d61b128948780aed5df"
+      }
+    },
+    "数据映射候选真机": {
+      "APK": "bd6d5c6ea9eb1ef297bb878d52d5feeeb774f1abeeb20af4ddb07ca5ed06ba69",
+      "设备": "Redmi/API34真机",
+      "方法": "正常打开MainActivity后原1000fork子项，task-clock+offCPU20秒，原始356784样本、0丢失；仅诊断",
+      "辅助线程CPU权重": {
+        "total_ns": 9854000000,
+        "parts": [
+          {
+            "name": "DBT暂停信号",
+            "ns": 2176000000,
+            "fraction": 0.22082403085041608
+          },
+          {
+            "name": "映射与源码元数据",
+            "ns": 1837000000,
+            "fraction": 0.1864217576618632
+          },
+          {
+            "name": "宿主映射",
+            "ns": 1416000000,
+            "fraction": 0.14369799066368988
+          },
+          {
+            "name": "futex回复",
+            "ns": 1353000000,
+            "fraction": 0.13730464785873756
+          },
+          {
+            "name": "请求等待",
+            "ns": 1140000000,
+            "fraction": 0.11568906028008931
+          },
+          {
+            "name": "宿主撤销",
+            "ns": 1122000000,
+            "fraction": 0.11386239090724579
+          },
+          {
+            "name": "其他或未分辨",
+            "ns": 810000000,
+            "fraction": 0.08220012177795818
+          }
+        ]
+      },
+      "执行线程CPU权重": {
+        "total_ns": 17985000000,
+        "parts": [
+          {
+            "name": "共享队列交接与等待",
+            "ns": 12931000000,
+            "fraction": 0.7189880455935502
+          },
+          {
+            "name": "其他执行端原生代码",
+            "ns": 2392000000,
+            "fraction": 0.1329997219905477
+          },
+          {
+            "name": "信号处置与返回",
+            "ns": 1629000000,
+            "fraction": 0.09057547956630525
+          },
+          {
+            "name": "未分辨映射（可能含生成码）",
+            "ns": 1033000000,
+            "fraction": 0.05743675284959689
+          }
+        ]
+      },
+      "冻结文件": {
+        "tests/build/upstream/arm64/analysis/20261019-phone-data-map-profile/perf.data": "e0d50d7877aa84208524c7b70cb57801408d7c5a0473c463b51e6fff1f2da3b6",
+        "tests/build/upstream/arm64/analysis/20261019-phone-data-map-profile/record-command.json": "c4a6eb3a9eddde82054b5ba839aaf2e3bf43768387de3a8c90cca69135480627",
+        "tests/build/upstream/arm64/analysis/20261019-phone-data-map-profile/record.stderr": "4fd70703f8c15a17a03184eda521d02e2bc01046d4b5e9233070f3b6d7753ea6",
+        "tests/build/upstream/arm64/analysis/20261019-phone-data-map-profile/official-weights.json": "3a638468003224c9c5f6327c6151edc7d6e143ecb2ec4bb0dc36da9a0e5f61e2",
+        "tests/build/upstream/arm64/analysis/20261019-phone-data-map-profile/stack-summary.json": "f3e3efaf89265573551702069ea0b870704df44a2e0162469542794ac73deb20",
+        "tests/build/upstream/arm64/analysis/20261019-phone-data-map-profile/stack-symbol-identity.json": "8f5672804c3d6e07c7ec2ff9e8e275a15978286ae35305ac8074c047e70252ac",
+        "tests/build/upstream/arm64/analysis/20261019-phone-data-map-profile/classified-cpu.json": "b308e31418dbccfb1cc37fc0746c82848824d42c461d9a61adbae50b6a11fe06"
+      },
+      "适用范围": "bd6数据映射候选的CPU诊断，不能转记为调整空闲保留策略后3505产物的新采样。"
+    }
+  },
+  "stub复用验证": {
+    "结论": "../workers/executor-pool.md",
+    "APK": "3505efe3f6fc37ccf519b8e1f776106fc1c71618f3a7a8b189f0688b639b1b61",
+    "测试 APK": "64a26507c8cc8111ea877bb5d7c1feb785b666857c5ce35970b3f2d20ab9f5b9",
+    "构建": "debug，原版Box64保持不变",
+    "策略": "按需创建的存活实例在原Release清理和最后context引用释放后全部保留；没有额外空闲数量上限或保留期限。",
+    "源码": {
+      "core/pkg/sentry/platform/systrap/stubhost_arm64.go": "be3ba2123b1ecc3ba08ed13a944bc15b62c32f16910e40c17aadf103effa6d82",
+      "app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt": "2b4ffa0aff97f00e9f6993eff28c924fe4fdea389508ad6cbb77e60e447f7f84",
+      "a64shim/src/runtime/engine.rs": "b2b65a480f7c5345334a8e6f1639b8221bf10e10c9a6777900587e3e1651ec72",
+      "a64shim/probes/src/production.rs": "a11cd99f7ea56a6ca55dd0fd75ec4d33852b54c83a133502862b80be0cff94b3"
+    },
+    "覆盖": "三轮六并发exec复用全部原Worker ID/Binder；六个idle占用真实组件；512条组件预留耗尽后回收所有idle，active继续运行和暂停/恢复；删除无残留；失败exec重试、idle停止替换、失败init清理。",
+    "组件压力含义": "测试专用数据库的组件占位；不是512个实际进程，不新增产品占位或管理策略。",
+    "资源成本": "更多空闲进程保留内存/线程/FD和组件；没有单独量化PSS。",
+    "计时边界": "单次功能运行的冷/命中绝对成本，包含管理观察；不是旧四个上限对新策略的统计A/B或整应用加速倍数。",
+    "设备": {
+      "951bc1ce0622": {
+        "api": "34",
+        "通过": 5,
+        "并发轮次": [
+          {
+            "round": 0,
+            "executors": 7,
+            "idle": 6,
+            "elapsed_ns": 4567564790,
+            "pids": [
+              15227,
+              15262,
+              15296,
+              15331,
+              15364,
+              15397,
+              15430
+            ]
+          },
+          {
+            "round": 1,
+            "executors": 7,
+            "idle": 6,
+            "elapsed_ns": 631710989,
+            "pids": [
+              15227,
+              15262,
+              15296,
+              15331,
+              15364,
+              15397,
+              15430
+            ]
+          },
+          {
+            "round": 2,
+            "executors": 7,
+            "idle": 6,
+            "elapsed_ns": 636229322,
+            "pids": [
+              15227,
+              15262,
+              15296,
+              15331,
+              15364,
+              15397,
+              15430
+            ]
+          }
+        ],
+        "冻结文件": {
+          "tests/build/reports/stub-reuse-20261019/951bc1ce0622/result.json": "51c1c69b8558a76773e9722b25d56952226ea657947915bd604076d30dd9d858",
+          "tests/build/reports/stub-reuse-20261019/951bc1ce0622/instrumentation.stdout": "cc0e13a1e4752ddbd449343cc5175a8afa5d2b025862c7e777578197d600207c",
+          "tests/build/reports/stub-reuse-20261019/951bc1ce0622/logcat.txt": "20bd6db32efd9f6096112c0c91e7989151d395069863c32e12ea0a7832be092f"
+        }
+      },
+      "emulator-5580": {
+        "api": "36",
+        "通过": 5,
+        "并发轮次": [
+          {
+            "round": 0,
+            "executors": 7,
+            "idle": 6,
+            "elapsed_ns": 1851199334,
+            "pids": [
+              14130,
+              14157,
+              14184,
+              14211,
+              14238,
+              14264,
+              14290
+            ]
+          },
+          {
+            "round": 1,
+            "executors": 7,
+            "idle": 6,
+            "elapsed_ns": 166313167,
+            "pids": [
+              14130,
+              14157,
+              14184,
+              14211,
+              14238,
+              14264,
+              14290
+            ]
+          },
+          {
+            "round": 2,
+            "executors": 7,
+            "idle": 6,
+            "elapsed_ns": 137851584,
+            "pids": [
+              14130,
+              14157,
+              14184,
+              14211,
+              14238,
+              14264,
+              14290
+            ]
+          }
+        ],
+        "冻结文件": {
+          "tests/build/reports/stub-reuse-20261019/emulator-5580/result.json": "dbe5ba35a16ed417e423f298a141f9752d0a6ae9909329748aeb71e5ac412e41",
+          "tests/build/reports/stub-reuse-20261019/emulator-5580/instrumentation.stdout": "fe31f1da3a80b21790b67b157dc96aa7074743be5de013a7b5609c158bfe5233",
+          "tests/build/reports/stub-reuse-20261019/emulator-5580/logcat.txt": "a6425bd0ae63b17e16226e2808cf6fb993bb90bd29e61580e245f200c7d515f7"
+        }
+      },
+      "emulator-5582": {
+        "api": "26",
+        "通过": 5,
+        "并发轮次": [
+          {
+            "round": 0,
+            "executors": 7,
+            "idle": 6,
+            "elapsed_ns": 549182542,
+            "pids": [
+              4266,
+              4307,
+              4347,
+              4386,
+              4423,
+              4461,
+              4501
+            ]
+          },
+          {
+            "round": 1,
+            "executors": 7,
+            "idle": 6,
+            "elapsed_ns": 95899792,
+            "pids": [
+              4266,
+              4307,
+              4347,
+              4386,
+              4423,
+              4461,
+              4501
+            ]
+          },
+          {
+            "round": 2,
+            "executors": 7,
+            "idle": 6,
+            "elapsed_ns": 121741750,
+            "pids": [
+              4266,
+              4307,
+              4347,
+              4386,
+              4423,
+              4461,
+              4501
+            ]
+          }
+        ],
+        "冻结文件": {
+          "tests/build/reports/stub-reuse-20261019/emulator-5582/result.json": "d122b94027fe3a96304b6dce024a1730f3faaec76897bbfec1967dfc1968a151",
+          "tests/build/reports/stub-reuse-20261019/emulator-5582/instrumentation.stdout": "7753158bd6296301cd8747c956df8e9feba671386fd1995096b2658b498b3d0f",
+          "tests/build/reports/stub-reuse-20261019/emulator-5582/logcat.txt": "9a1e2e4b479785e8007d27ac5b84a066c23b422d04035ad839816d5a7f91bcca"
+        }
+      }
+    },
+    "冻结文件": {
+      "tests/build/reports/stub-reuse-20261019/identity.json": "2fd19113109fdef879f366bd77c335e5cf0788c3d294943dfa9fdc9fd378fc12",
+      "tests/build/reports/stub-reuse-20261019/quality-build.log": "85dbcf7b981004d4c22c2f7f1759200acc59c5bb18bea57fcc6c49a994050df2",
+      "tests/build/reports/stub-reuse-20261019/quality-final.log": "f3112abc03828383ed844ae131d7248e99af76908b7a94a5412c3afb542978f1"
+    },
+    "wait回归": {
+      "APK": "3505efe3f6fc37ccf519b8e1f776106fc1c71618f3a7a8b189f0688b639b1b61",
+      "结果": "原版64/64；保持上游原分片/时限",
+      "elapsed_seconds": 104.171281333,
+      "冻结文件": {
+        "tests/build/upstream/arm64/runs/20261019-phone-unbounded-wait/freeze.json": "735401c9661ae90b6917d7c683eb9026155acd324de2edcee6a67a523ae5204b",
+        "tests/build/upstream/arm64/runs/20261019-phone-unbounded-wait/staged-elf.json": "8779941ae2f202262198f25d15b58dead273f0109117b6c48e157efa0339d353",
+        "tests/build/upstream/arm64/runs/20261019-phone-unbounded-wait/summary.json": "11d86381e37a922128aa3d7fa806ace19fec47dbba2abb93fedeace0c19abf8b"
+      }
+    },
+    "质量": "最终完整qualityCheck --warning-mode fail通过；构建与全部实际源文件指纹独立冻结。"
   }
 }

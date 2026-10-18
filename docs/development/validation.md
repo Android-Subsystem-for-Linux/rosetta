@@ -14,45 +14,39 @@
 | 结果 | 与上一次冻结的通过集合逐项比较,零回退;历史下限为 229 项通过。`tests/upstream/compare.py` 按 `tests/upstream/reference/pass-sets.json` 自动检查 |
 | 绑定 | `freeze.json` 记录 APK、测试 APK、runsc、ELF 指纹、dexopt 状态与设备环境 |
 
-## 已完成的结果
+## 已完成的验证
 
-**当前完整ARM64执行已按上游目标/分片时限完成：上游声明目标246/251通过，另外5个无声明ELF补充诊断均通过；整体251/256。`sigstop_test`在上游300秒预算内超时，未满足上一冻结通过集合零回退要求，当前验收不通过。** 环境为API36、4KiB、debug APK、Jobs2，输入身份见[复现附录](measurements.json)。
+**当前产物尚无完整 ARM64 baseline 验收结论。** 完整参考与部分执行记录分别冻结在[复现附录](measurements.json)；部分分片、定点通过或另一产物的完整结果，都不能替代当前产物的零回退验收。
 
-| 覆盖 | 结果 |
+| 当前验证 | 范围与结果 |
 |---|---|
-| 原版ELF | 全部256个；251个按上游声明、5个补充诊断单列 |
-| 上游分片 | 全部457片；按60/300/900/3600秒独立计时，排队不扣预算 |
-| 活动子项 | 原14,044项清单完整，14,042项有终态；sigstop缺2项终态 |
-| 已完成子项 | 13,371通过、1个按原设计成功退出、279个原有失败、391个原版跳过 |
-| 参考比较 | 原231/240集合零回退；250/252集合仅sigstop回退；已完成子项终态无变化、无重复 |
+| stub 复用与生命周期 | 真机、API26、API36各5项，合计15项通过；六个空闲实例保留，三轮复用全部原Worker ID/Binder |
+| 组件压力 | 测试专用数据库占满512个组件预留，不启动512个进程；回收六个真实idle后可创建另一容器，原active继续运行和暂停/恢复 |
+| 清理与错误 | 容器删除后原Binder全部死亡，无容器/Worker残留；失败exec重试、停止idle后替换、失败init回收通过 |
+| 原版wait | 真机64/64，原分片和时限；约104.17秒，属于当前绝对执行成本 |
+| 原版sigstop | 真机与API36各5/5；每轮五项共用原上游300秒预算，完整保留100线程×10fork与信号/wait检查 |
+| Rust与原生现场 | 宿主90项、Android136项通过（另1个原有helper按设计忽略）；真机debug/release各198项，API36 debug237项，API26 debug/release各184项差分通过 |
 
+差分核对正常及故障路径的GPR、Q、NZCV、SP、PC、TLS与FP现场。数据映射探针在无关guest循环持续执行时完成64次map、128次权限变更、64次unmap，DBT暂停为0；影响源码可写别名时仍暂停。API26使用信号发布回退；硬件缺少的扩展逐项列为不可用，不计为通过。探针和当前安装产物使用同一份Engine源码，完整指纹见复现附录。
 
-同一版本的翻译器还完成宿主90项Rust测试、Android136项（另1项原有子进程helper按设计忽略）、debug/release各198项原生差分及完整现场检查。API26独立探针完成184项及共享数据/栈的原生驱动兼容验证；CPU缺少的扩展逐项列为不可用，不计为通过。输入和两种探针身份同样见[复现附录](measurements.json)。
+### sigstop的原生能力与执行成本
 
-测试完成后，公开容器列表与物理 Worker 进程表均为空；容器记录通过现有 delete 接口清理。下列失败保留原始结果，不通过放宽预算或删项改成绩。
+原版第四项包含100线程×10fork，同一ELF在同App UID下直接原生运行，可在数秒内完成。下表是当前debug APK的单目标诊断，设备未锁频；模拟器只用于正确性与预算核对。
 
-| 保留失败 | 完整覆盖 / 失败 | 原因 |
-|---|---:|---|
-| host_pty_test | 3 / 1 | Termios2 的真实宿主权限拒绝 |
-| iouring_test | 26 / 26 | 实验功能保持关闭 |
-| socket_netlink_netfilter_test | 251 / 251 | nftables 保持关闭，包含参数化子项 |
-| mmap_test | 118 / 1 | 48 TiB MapFixed64 超出当前窗口 |
-| sigstop_test | 原5项，3项完成、2项无终态 | medium默认300秒到期；保留真实超时，不用旧600秒成绩覆盖 |
+| 设备 | 原生第四项，三次 | 产品第四项 | 产品完整五项墙钟 |
+|---|---|---:|---:|
+| Redmi/API34真机 | 3.227～3.375秒 | 75.352秒 | 137.429秒 |
+| API36模拟器 | 0.649～0.733秒 | 177.585秒 | 236.284秒 |
 
+原生通过glibc loader执行原ELF，run-as与实际Worker的SELinux域、进程树及调度条件仍不同；两个exec子项不能用这种方式等价执行。因此这里只对照第四项的原生能力，不能声称原生完整五项通过，也不能把整栈差额全部归入纯ISA翻译。
 
-### 慢目标与预算
+数据映射只在确认原范围及全部backing别名没有已发布源码使用者时省去DBT暂停，仍执行真实宿主操作、权限及错误处理；影响源码的变化保留原维护路径，见[源码一致性](../dbt/consistency.md#数据映射变更)。空闲stub复用减少进程再次出生，不省略映射清理、上下文恢复、Sentry处理和执行通信。
 
-下表是当前debug产物在API36模拟器的执行绝对成本，不代表手机纯DBT性能。分片目标的整目标墙钟可以包含分片排队，验收只按每个上游分片自身的预算。
+### 已知限制
 
-| 目标 | 上游预算 | 当前结果 |
-|---|---|---|
-| cgroup_test | 1片，每片300秒；隔离body顺序执行 | 56/56，约108秒 |
-| socket_inet_loopback_isolated_test | 8片，每片900秒 | 166/166，各片约115～140秒，整目标约518秒 |
-| sigstop_test | 1片，300秒 | 到期终止；含超时收尾约302秒，最后2项无终态 |
+TTY的Termios2宿主权限错误、未开启的io_uring与nftables，以及48TiB的MapFixed64超出当前窗口，仍保留原能力边界。最近完整参考的原始失败和全部子项终态在复现附录中独立绑定其安装产物，不转记为当前产物的完整执行结果。
 
-运行器会核对分片配置、实际截止时间、原子项索引、单Kernel或逐body独立Kernel、完整覆盖和原始退出码。修改报告中的预算字段不能使旧统一600秒记录通过验收。历史旧口径记录只作追溯，当前不引用其成绩替代超时目标。
-
-先复验失败目标,再跑完整 baseline。不能擅自放宽上游时限、减少子项、跳过检查或用另一轮的单跑成绩掩盖失败。运行方法与陷阱见 [上游测试接入](upstream-tests.md) 和 `tests/upstream/README.md`。
+运行器核对分片配置、实际截止时间、原子项索引、单Kernel或逐body独立Kernel、完整覆盖和原始退出码。修改预算字段不能使旧统一600秒记录通过验收。运行方法见[上游测试接入](upstream-tests.md)和`tests/upstream/README.md`。
 
 ### 独立复核暴露的波动
 
@@ -75,13 +69,13 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 | Worker / KSP | 512 组件池、ID/Launch/Manager/Service 的完整链路;所有角色使用普通应用 UID;merged manifest 没有 isolated 字段;不同角色争抢同一槽位时原子互斥 |
 | 角色 | 一个进程一个固定角色;重复绑定返回原引用;不同 launch 被拒绝;Supervisor 不加载 Go/Rust;新角色只加 Role 与 Factory 即可被发现、启动、停止、恢复 |
 | 生命周期 | 并发启动、初始化失败、取消、晚到回调与超时;Binder 确认死亡后才释放组件;Supervisor 更替后的认养;失去 sentry 时级联回收；停止期间保持重要绑定，原 Binder 死亡后解绑，无 AMS 替代进程 |
-| 空闲 stub | 只在本 sentry 复用,最多 4 个;借出与归还不写 Room、不调 Binder |
+| 空闲 stub | 只在本 sentry 复用,不设额外空闲数量上限;超过四个实例的并发峰值仍全部保留并按原 Worker ID/Binder 复用;借出与归还不写 Room、不调 Binder |
 | Mac runsc / Provider | API26/API36 shell 冷启动、共享绑定、gRPC 协商 FGS、死绑定重绑、迟到回调、初始化失败；正常启动一次 content attach、业务 Start 首次发送前后断线边界，接入后只用 gRPC；非法引导/Start、token、专用 reverse 回收、并发 CLI；空参数/EOF、二进制 stdio、背压、退出排空、断连取消 |
 | 原生参数 | 集合与引导消息使用同源 Protobuf;FD 缺项、重复或部分交接失败时全部回收 |
 | 协程 / Room | `lifecycleScope` 为根;WorkerManager 共用父 Job;锁内没有 Binder、I/O 或等待 |
 | memfd | 跨 Worker 共享映射的写回、扩缩、futex、fork 与回收;创建失败直接报错 |
 | 执行端信号 | API26/API36 的 Binder FD 交接;目标线程自绑定、进程强杀绑定;写满合并后恢复、并发关闭、PID/TID 复用、绑定线程退出后强杀;见[信号端点契约](../ipc/executor-signals.md) |
-| executor 最终退役 | 先撤销原实例的终止端点，再等原 Binder 死亡，最后回收共享分配；真实重要绑定、池满/压力、失败引导、空闲复用及管理停止回归见[退役契约](../workers/executor-pool.md#最终退役)，产物与结果见[复现附录](measurements.json) |
+| executor 最终退役 | 先撤销原实例的终止端点，再等原 Binder 死亡，最后回收共享分配；真实重要绑定、关闭/压力、失败引导、空闲复用及管理停止回归见[退役契约](../workers/executor-pool.md#最终退役)，产物与结果见[复现附录](measurements.json) |
 | seccomp | 选定策略安装成功后才发布 TID;复用不叠加;ART/Binder 与辅助线程不安装;实际规则与拒绝行为记录在报告里 |
 | DBT 缓存 | 跨进程/容器兼容复用、不同源码/编译条件不误命中、装载地址重定位；SQLite 事务在 started/written/committed 阶段 SIGKILL 后只见完整包；坏 BLOB 与 SQLITE_FULL 回滚、共享字节/包数配额、索引淘汰、空闲页复用；长读者使 WAL 停止增长，释放后恢复；解码前结束读事务，code_cache 清理不影响 databases/cache.db |
 | 映射 FD | 同数字 RO→RW、同 inode 不同权限、DBT 别名、失败的 mmap、`MAP_FIXED` 与部分 unmap、闲置淘汰后重新交付 |
