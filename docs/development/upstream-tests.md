@@ -86,7 +86,7 @@ stdout/stderr 分开保存，防止混流打断 GTest 标记。固定 arm64 ELF 
 | socket_inet_loopback_isolated_test | 按 one_sandbox=False 完整运行 166 项；隔离固定端口/连接状态后再判断双栈错误 |
 | socket_stress_test | 按上游 8 shard 完整覆盖 33 项，再定位残留端口释放/复用/TIME_WAIT 异常；不修改原 ELF 或端口测试逻辑 |
 | sigstop_test | 完整 5 项；第四项单独与整目标对照，观察 100 线程 × 10 次 fork 的进度、等待、进程/内存与信号状态；区分竞态、等待逻辑和吞吐 |
-| socket_bind_to_device_distribution_test | 原 16 项、每项原 10000 次工作量、单 Kernel，全部在 600 秒内完成；保持 TCP/UDP 分布与内容检查 |
+| socket_bind_to_device_distribution_test | 原16项、每项原10000次工作量、单Kernel，保持TCP/UDP分布与内容检查；该ELF无独立 `syscall_test` 声明，结果仅作补充诊断，不套用600秒作为上游验收要求 |
 
 UDS connect 经 directfs 保留的原 LISAFS 路径交给 Gofer 的同源 FileBackend，真实调用使用 App 身份；guest UID/GID 仍用于原 VFS 授权，不作为宿主切换凭据。接入细节见[内核装配](../runtime/kernel-capabilities.md#宿主-uds-的身份)。Native helper 失败与 guest 失败分开记录，均不得当作通过。
 
