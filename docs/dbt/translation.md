@@ -1,5 +1,7 @@
 # 块翻译
 
+[已知正确性与性能限制](limitations.md)
+
 [文档目录](../README.md) · [执行模型](execution.md) · [源码一致性](consistency.md) · [性能](performance.md)
 
 块编译器在 `a64shim/src/translate/block/`,输入是一段 guest 指令字和入口契约,输出一个 `Emission`:宿主代码、故障回译表(`FaultRecipe`)、出口与重定位。编译器是纯函数,不读 guest 内存、不访问线程状态,所以普通块与热区域的发射物可以写进磁盘缓存（临时采样块不持久化）,在别的进程里重定位后使用。

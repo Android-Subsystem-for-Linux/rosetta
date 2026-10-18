@@ -12,6 +12,7 @@
 | 怎样区分翻译开销与系统调用开销？ | [分层性能研究](development/performance.md) |
 | x64 跑多快，哪些能力仍有限制？ | [x64 性能](dbt/x64-performance.md) · [Box64 能力边界](dbt/box64-assets.md#透明性的范围) |
 | 哪些测试通过，哪些还不能通过？ | [验收结果](development/validation.md) |
+| a64shim有哪些已知缺陷和优化空间？ | [正确性与性能限制](dbt/limitations.md) |
 | TCP 端口复用的波动如何分层定位？ | [TCP 复用诊断方案](development/tcp-reuse.md) |
 | 宿主文件为何能表现为 Linux 文件？ | [文件系统](storage/filesystem/architecture.md) · [所有权与权限](storage/metadata/overview.md) |
 | 如何构建、验证或修改项目？ | [构建](development/building.md) · [质量检查](development/quality.md) · [协作规则](../AGENTS.md) |
@@ -43,6 +44,8 @@
 | [Box64 成品资源](dbt/box64-assets.md) | 固定预编译包、ELF 装载、assets 供给与上游限制 |
 | [性能](dbt/performance.md) | 当前产物的真机收益、回退和空间成本 |
 | [x64 性能对照](dbt/x64-performance.md) | 同算法真机对照、异常复现与测量限制 |
+| [Box64 官方测试性能](dbt/box64-tests-performance.md) | 34项整程序原生对照、重点重复运行与CPU诊断 |
+| [正确性与性能限制](dbt/limitations.md) | 合法指令、故障现场、轮询、缓存及生命周期边界 |
 | [Rust 分配器](dbt/allocator.md) | mimalloc 的范围与独立对照 |
 | [QEMU 与参考实现](dbt/qemu-tcg.md) | 固定源码与本项目的取舍 |
 

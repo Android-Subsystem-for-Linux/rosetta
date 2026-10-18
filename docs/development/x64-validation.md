@@ -37,7 +37,7 @@ flowchart TB
 | 完整集合 | 34/34 通过，零失败、零超时；原退出码为 0，stdout 逐字节匹配上游参考 |
 | 执行 | 原版 Linux x64 ELF、原参数与环境变量，顺序执行；结束后容器与物理 Worker 均无残留 |
 
-APK、runsc、Box64 提交与输入指纹集中在[复现附录](measurements.json)的“Box64 官方测试”。成绩只属于该记录的安装产物；功能测试耗时不作为原生性能对照。
+APK、runsc、Box64 提交与输入指纹集中在[复现附录](measurements.json)的“Box64 官方测试”。成绩只属于该记录的安装产物。同产物的34项原生/产品对照及重点复测见[官方测试性能](../dbt/box64-tests-performance.md)；性能数据仍保留原退出码和参考判定。
 
 ## 运行
 
