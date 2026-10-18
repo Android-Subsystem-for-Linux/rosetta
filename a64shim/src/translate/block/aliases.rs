@@ -178,6 +178,7 @@ impl Aliases {
             }
             if matches!(instruction.action, Action::Verbatim)
                 && let Some(base) = Reg::new((instruction.word & 31) as u8)
+                && base != Reg::ZERO
                 && Self::address_update(instruction.word, base)
             {
                 candidates[base.index() as usize] += 1;

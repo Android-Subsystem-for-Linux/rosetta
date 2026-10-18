@@ -4,6 +4,19 @@ fn geometry() -> Geometry {
 }
 
 #[test]
+fn zero_register_arithmetic_is_not_an_address_candidate() {
+    for word in [0x8b0003ff, 0xcb0003ff, 0x8b5473ff, 0x0b0003ff, 0x4b0003ff] {
+        compile(
+            GuestPc(0x10000),
+            &[word, 0xd4000001],
+            EntryContract::canonical(None),
+            geometry(),
+        )
+        .unwrap_or_else(|error| panic!("legal XZR/WZR arithmetic {word:08x}: {error:?}"));
+    }
+}
+
+#[test]
 fn address_only_writeback_loop_keeps_a_mapped_base_and_rejects_numeric_uses() {
     for base in [3_u32, 16, 17, 28] {
         let load = 0xf8408402 | (base << 5);

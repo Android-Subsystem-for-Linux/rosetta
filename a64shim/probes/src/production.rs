@@ -4025,6 +4025,46 @@ pub fn run_with_writer(
             image.vectors == original.vectors
         ));
     }
+    // 编码31在这些非置标志算术中是XZR/WZR，不能成为地址基址，
+    // 也不能被当作SP写回。完整现场应与只执行SVC时一致。
+    let zero_destinations = [
+        0x8b0003ff, // add xzr,xzr,x0
+        0xcb0003ff, // sub xzr,xzr,x0
+        0x8b5473ff, // add xzr,xzr,x20,lsr #28
+        0x0b0003ff, // add wzr,wzr,w0
+        0x4b0003ff, // sub wzr,wzr,w0
+        0xd4000001,
+    ];
+    harness.code(&zero_destinations)?;
+    let mut expected_zero = original.clone();
+    expected_zero.pc = CODE + zero_destinations.len() as u64 * 4;
+    let (state, actual_zero, _) = harness.run(&original);
+    if state != SYSCALL
+        || actual_zero.regs != expected_zero.regs
+        || !actual_zero.can_resume_same(&expected_zero)
+    {
+        return Err(format!(
+            "XZR/WZR算术改变完整现场: state={state} {}",
+            image_difference(&actual_zero, &expected_zero)
+        ));
+    }
+    let zero_emission = harness
+        .engine
+        .probe_emission(CODE)
+        .ok_or("XZR/WZR算术没有已发布发射物")?;
+    for (index, word) in zero_destinations[..zero_destinations.len() - 1]
+        .iter()
+        .enumerate()
+    {
+        let site = zero_emission
+            .fault_recipes
+            .iter()
+            .find(|site| site.guest_pc.0 == CODE + index as u64 * 4)
+            .ok_or("XZR/WZR算术缺少逐指令位置")?;
+        if !zero_emission.code[site.start as usize / 4..site.end as usize / 4].contains(word) {
+            return Err(format!("XZR/WZR算术被错误改写: {word:08x}"));
+        }
+    }
     if sys::hardware_capabilities() & (1 << 24) != 0 {
         let mut dit = original.clone();
         dit.pstate |= 1 << 24;
@@ -4190,7 +4230,7 @@ pub fn run_with_writer(
     log::info!("check=return_overflow");
     Harness::check_return_overflow(directory, &original)?;
     Ok(format!(
-        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"cache_maintenance\":{cache_maintenance},\"ic_fault\":{ic_fault},\"write_aliases\":{write_aliases},\"publication_race\":{publication_race},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"cache_maintenance\",\"ic_fault\",\"guest_code_store\",\"late_rw_alias\",\"ic_publication\",\"jit_reprotection\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"indirect_fetch_faults\",\"indirect_registers\",\"translation_optimizations\",\"hot_regions\",\"hot_region_interrupt\",\"profile_sampling\",\"hot_callee\",\"native_continuations\",\"return_overflow\",\"profile_exclusive\",\"profile_budget\",\"call_return_shapes\",\"late_link\",\"full_state\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
+        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"cache_maintenance\":{cache_maintenance},\"ic_fault\":{ic_fault},\"write_aliases\":{write_aliases},\"publication_race\":{publication_race},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"cache_maintenance\",\"ic_fault\",\"guest_code_store\",\"late_rw_alias\",\"ic_publication\",\"jit_reprotection\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"indirect_fetch_faults\",\"indirect_registers\",\"translation_optimizations\",\"hot_regions\",\"hot_region_interrupt\",\"profile_sampling\",\"hot_callee\",\"native_continuations\",\"return_overflow\",\"profile_exclusive\",\"profile_budget\",\"call_return_shapes\",\"late_link\",\"full_state\",\"zero_register_arithmetic\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
         harness.engine.ready().capacity,
         harness.engine.probe_publication_mode(),
         differential.cases,

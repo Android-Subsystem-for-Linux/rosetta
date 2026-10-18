@@ -2237,6 +2237,38 @@
       "result": "PASS,33s,257tasks",
       "log": "tests/build/reports/a64shim-design-review-20261019/quality-before-optimization.log",
       "sha256": "7936c4bc092f55d435d8aa56684b4b849d500d707a264aee8699b649d806c11f"
-    }
+    },
+    "适用范围": "优化前3759551评估基线；现行源码修正另列，不能把旧结果转记为新安装产物的验证。"
+  },
+  "XZR/WZR架构语义": {
+    "结论": "../dbt/translation.md#区域内的地址表示",
+    "性质": "现行源码的零寄存器地址候选约束及独立Engine正确性；不是APK集成或真机性能结论",
+    "范围": "Reg编码31仍保留XZR/SP语义；只有真实GPR进入mapped_base候选，不改变其他指令发射规则",
+    "验证": "宿主91项通过；自建API36同源debug Engine完整237差分及XZR/WZR逐指令发射/完整现场通过，4种硬件扩展不可用单列；无组件或输入缩减",
+    "源码": {
+      "a64shim/src/translate/block/aliases.rs": "1d109bce2fbb9e12ac54424556940e9095e0ca7e412fb314b38498751a7e5a18",
+      "a64shim/src/translate/block/tests.rs": "bdf47b56f341bd081247330a3a443a1ce029c6c97f7d3707e84bf1741014fd30",
+      "a64shim/probes/src/production.rs": "6248de97b9b683a3ca7a760b183200f207bd6683143157039d74ca4c702719ad"
+    },
+    "冻结文件": {
+      "tests/build/reports/a64shim-overnight-20261019/xzr/api36-emission/controller-state.json": "a7136f7e115b674d33dc0cc74d1ba47f5cce5b6fdac80fe929f48c9649d70039",
+      "tests/build/reports/a64shim-overnight-20261019/xzr/api36-emission/device/identity.json": "56e0d131b13b0f08a674e47d8643ea99ca93e78b595d3465c2e5a88bdb1780fc",
+      "tests/build/reports/a64shim-overnight-20261019/xzr/api36-emission/device/logs/probe/full/adb.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/build/reports/a64shim-overnight-20261019/xzr/api36-emission/device/logs/probe/full/adb.stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/build/reports/a64shim-overnight-20261019/xzr/api36-emission/device/logs/probe/full/collection.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/build/reports/a64shim-overnight-20261019/xzr/api36-emission/device/logs/probe/full/launcher.json": "e6d0ce94f622bd43c6e5dcc5611e222a50beea8b8722c314d56c6c8041f7c9b1",
+      "tests/build/reports/a64shim-overnight-20261019/xzr/api36-emission/device/logs/probe/full/raw-log-files.tar": "2ca65970aa5416d32e659afed1197e59e9b8ac182cf822187c362a184cd0dc6b",
+      "tests/build/reports/a64shim-overnight-20261019/xzr/api36-emission/device/logs/probe/full/result.json": "0b72f6a624f08d44e483fcd618c38dc440d3c35f18cd259d65e4e22f04a0d2fb",
+      "tests/build/reports/a64shim-overnight-20261019/xzr/api36-emission/device/logs/probe/full/stderr.log": "66e468d65ea79a50319b0560df5ba2c1cfd3eb86e4940ccad57effb8c016bf82",
+      "tests/build/reports/a64shim-overnight-20261019/xzr/api36-emission/device/logs/probe/full/stdout.log": "780df9e9538e94660794964a59c756b108801b9d6191aacbf27ebce4db681b8a",
+      "tests/build/reports/a64shim-overnight-20261019/xzr/api36-emission/device/own-cleanup.jsonl": "6e538b901c62862a4f79952f55d6f08e2f4253b573162a3d37f4daededf570ce",
+      "tests/build/reports/a64shim-overnight-20261019/xzr/api36-emission/identity.json": "74a3c4d57446fc720fda9db172aec8c66155190e6df9d4955138ec2147122ae6",
+      "tests/build/reports/a64shim-overnight-20261019/xzr/api36-emission/observations.json": "ae8b53ebd61241de58b7303cc6201c44148afaa3bca25ad9c453315283a7cb31",
+      "tests/build/reports/a64shim-overnight-20261019/xzr/api36-emission/own-root-cleanup.json": "9a28a0483ca1d917f3e27a9aff0dfc14af6a8d3be236227e9a7dd75483fb3c72",
+      "tests/build/reports/a64shim-overnight-20261019/xzr/api36-emission/probe": "4ce00377141636d3fc6878b2dd2e39d912c80212fdbd539400994a5e45676268",
+      "tests/build/reports/a64shim-design-review-20261019/xzr-host-test.log": "2d8c9d394f672d526de1f62a411fa31ec9852505bc819f775415fe2aac3382ea",
+      "tests/build/reports/a64shim-overnight-20261019/xzr/quality.log": "baefe03daaa7783b2a62f3ae5bcd2856fd25b13b7eab4bb4a1394a049e9bec3e"
+    },
+    "质量检查": "qualityCheck --warning-mode fail PASS,49s"
   }
 }
