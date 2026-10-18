@@ -1418,6 +1418,100 @@
         2384
       ]
     },
-    "说明": "页边界Native约256ms，其他预定偏移约108ms，Engine约154ms；不将0.60倍解释为普遍收益；底层微架构原因未定位"
+    "说明": "页边界Native约256ms，其他预定偏移约108ms，Engine约154ms；不将0.60倍解释为普遍收益；底层微架构原因未定位",
+    "冻结原始数据": "tests/build/a64bench/analysis/20261018-tree-cost/layout"
+  },
+  "A55递归附加指令分析": {
+    "结论": "快栈布局周期1.429倍、退休指令1.442倍；附加60,294,259条指令的逐PC分类闭合，不作独占周期分摊",
+    "构建": "同产品发射器的debug优化独立探针；不是release APK",
+    "设备": "951bc1ce0622，Redmi22101317C/SM4375，API34/4KiB，CPU0/A55，实际TID亲和性及nice0核对，不锁频",
+    "输入": "131072节点x40遍；40个完整Native/Engine配对/单事件；std BLR/RET；连续64批全部入口稳定后开启采样",
+    "产物目录": "tests/build/a64bench/analysis/20261018-tree-cost",
+    "探针SHA256": "12a7e25823419c1a59a9059960a90032303e4738322a3c76507919621a767b0f",
+    "源码身份文件SHA256": "d24231ad674835788a502fdedea35f3025d260178bde6aa6fa94a37763406a60",
+    "原始采样": {
+      "raw/pmu-a55-sp4080-backend": {
+        "identity_sha256": "14209f26c3bbd7862a8e959a06b7bc33bc72306656195f4e750f94878dbe58c0",
+        "analysis_sha256": "90a102b863837780e653f873c780b98c114efc2ff2bb164bed469d5539447821",
+        "event_ratio": 1.5816605839416058
+      },
+      "raw/pmu-a55-sp4080-branch-misses": {
+        "identity_sha256": "41c1efd726c00a00fb0050af8a53129a05e558bcf69b1c5c2179312af291a025",
+        "analysis_sha256": "62041f7bb96a204af69c16b12236a7ceadc9d67a8b5c51902594b6aa90d04b79",
+        "event_ratio": 1.4258050936644917
+      },
+      "raw/pmu-a55-sp4080-cache-misses": {
+        "identity_sha256": "02d2e922807f80896e79e924f2f063795d46545611e3a048e4684bcbe78954ea",
+        "analysis_sha256": "9cf6745dfa2d48839ae0a47844fa1a17052f888d97c2f87cfcc82e1e4a228963",
+        "event_ratio": 1.1601117234090736
+      },
+      "raw/pmu-a55-sp4080-cycles": {
+        "identity_sha256": "61198d8a59cbe3d3baff725e34097ccd21046e4408b00303da45e0cd80be8513",
+        "analysis_sha256": "e0a86cdeb72bf65bf99fbef1af72bc7b3af5c780975bfa6d5f6030c8354ba96f",
+        "event_ratio": 1.4290727493588877
+      },
+      "raw/pmu-a55-sp4080-frontend": {
+        "identity_sha256": "d197c939a85c7d0be76e0ac7ed8b9d35ad8da9201cd7193dac118a1e045df8d3",
+        "analysis_sha256": "d7182078bad177b476404f677bb38a938145f16a54ae262a3637fe485cc61dec",
+        "event_ratio": 1.8692307692307693
+      },
+      "raw/pmu-a55-sp4080-instructions": {
+        "identity_sha256": "687763823d3c4bc1d76852a866dc46a022dca88e085301e81b0c05561762edd4",
+        "analysis_sha256": "b0d1da17abac710ecd80e1f2711b12b334bac49d1fe6b2be382850dbed8f7880",
+        "event_ratio": 1.4424064563462948
+      },
+      "raw/pmu-a55-sp4096-backend": {
+        "identity_sha256": "d1ad08d5a12decb2782b738862010801e6da126ed6f47a6681b8f68f6436e745",
+        "analysis_sha256": "f9a83fd6c947f6d30b22e84b79d9e6ed9dd3e56c322693f10d250e8c2d188655",
+        "event_ratio": 0.452328731776545
+      },
+      "raw/pmu-a55-sp4096-branch-misses": {
+        "identity_sha256": "c0199a89682795a43cc2ec792fdc75558882381f503462b122cc670d8b36d4b0",
+        "analysis_sha256": "ba1085000597ca0e0bb4e991f895a3889015ff5d8d0acce80ad54dc832112cce",
+        "event_ratio": 1.0506792532752414
+      },
+      "raw/pmu-a55-sp4096-cache-misses": {
+        "identity_sha256": "187479241d11dcd44d3bda3d7daad4f373d48ce60c6f6f478261b7c7a55db4ab",
+        "analysis_sha256": "09c767b18056582d514aba3ed1d1c53086ca4cddb9c9f081d7b96017ff13d3cb",
+        "event_ratio": 0.7234335777919968
+      },
+      "raw/pmu-a55-sp4096-cycles": {
+        "identity_sha256": "63f28af8e77a8ab68e0d330786b6e729355191c18c93ce5df0838c12fa282b8e",
+        "analysis_sha256": "84a5f5519e0f0c369ce19a5f2ae8c08e76affd9f79fce00fa3008fa53e664c8f",
+        "event_ratio": 0.924658130824841
+      },
+      "raw/pmu-a55-sp4096-frontend": {
+        "identity_sha256": "2522a251dd8aae8710ecf1b07b791a581b0974ac8730a334dc244386fecc8146",
+        "analysis_sha256": "281f48d624bf94bc4d7156c087f4180accaf88c766df063c2c863dd0e6626c71",
+        "event_ratio": 1.8837209302325582
+      },
+      "raw/pmu-a55-sp4096-instructions": {
+        "identity_sha256": "9799184e2d28593d0935005c3f8415eb5af79b4c3b90ed9f6623d402c516995f",
+        "analysis_sha256": "12755cc3d1c0be4a1bc3841bf0b464317cf88782a9b356beb4d14254f590be09",
+        "event_ratio": 1.4432005872637181
+      }
+    },
+    "原生指令数": 136315893,
+    "Engine指令数": 196610152,
+    "附加指令": {
+      "entry_bti": 349600,
+      "interrupt_poll": 20971760,
+      "window_base_load": 10485801,
+      "memory_address_add": 5242880,
+      "return_record_push": 3844720,
+      "host_call_routing": 1048560,
+      "region_control_branch": 6466240,
+      "return_fallback_lookup": 738,
+      "return_target_guard": 10485880,
+      "return_depth_clear": 1398080
+    },
+    "逐PC计数": {
+      "count-native.json": "b5c36992b01e82d7eb6f9f7687af1d6de72e29cf4eff89cebd820864af343b98",
+      "count-engine.json": "8dafebd95678025527988c9f7b259b0b6c40ef201afb0b84136eb9bcaa60cdbb",
+      "instruction-ledger.json": "fd05797668546be5a58f69dbb1ab13c38142cb23ce695bb9f08271d6fb2cbef8",
+      "report.json": "d9586b72cf6d8b0c51155fcfec395b3c377c381010c00d48284187a749986a41"
+    },
+    "全产物清单SHA256": "b66b7300ba16769d10479edfc13babea0583eda8f54be0adad06d53f1488635f",
+    "限制": "指令分类是净新增指令记账，不是独占周期；离线执行不提供手机时间。相同4096栈偏移在独立进程中原生耗时变化，不跨不同时段推导精确CPI。"
   }
 }
