@@ -2661,5 +2661,56 @@
     "兼容边界": "API26的旧debug/release各184差分记录保留，最新源码API26兼容回归未重新执行；不转记新版本",
     "结论边界": "没有证明递归43%或Box发射码约两倍的旧诊断差距已下降，没有严格不可能性证明；局部State淘汰诊断不等于整程序优化收益",
     "截止": "2026-10-19 10:00北京时间后未启动新优化候选或实验，heartbeat已设PAUSED；只完成既已开始验证的收尾，不把截止视为全部任务成功"
+  },
+  "当前SSE4.2整程序CPU诊断": {
+    "结论": "../dbt/box64-tests-performance.md#sse42的cpu主要花在哪里",
+    "APK": "d9753e3d93476bafab67d8eaba5f3eab9169ca0f65a2ab9cdeb58856545aee06",
+    "构建": "debug APK；Redmi SM4375 API34/4KiB，不固定CPU、不锁频，正常MainActivity前台",
+    "源码": "运行源码仍为2e97f60内容，后续仅文档提交；Box64和原test27未改",
+    "计时": {
+      "采样轮产品秒": 35.289579583,
+      "采样轮原生秒": 1.257733375,
+      "无采样诊断产品秒": 38.580566749999996,
+      "无采样诊断原生秒": 1.247706875,
+      "口径": "同一原件各一次；不混入正式128次，不作优化A/B"
+    },
+    "执行线程CPU秒": 26.485,
+    "生成码CPU秒": 1.984,
+    "非生成码CPU秒": 24.501,
+    "互斥CPU归因": {
+      "decode_graph_emit": 6.618,
+      "code_index_publish_sync": 5.227,
+      "mapping_source_check_invalidation": 4.688,
+      "fault_metadata_or_emission_copy": 2.025,
+      "generated_code": 1.984,
+      "other_engine_dispatch": 1.637,
+      "queue_operations": 1.501,
+      "emission_validation": 1.202,
+      "cache_lookup_import": 1.119,
+      "other_unattributed": 0.484
+    },
+    "后台缓存CPU秒": 12.208,
+    "覆盖": "四个实际Worker独立文件，54546 task-clock样本/1000Hz/零丢失；PID/TID不重叠。就绪时主执行线程3个user tick、0 system tick，CLK_TCK100，初始可能漏采CPU按小于0.05秒估计，其余执行线程随后创建并继承记录",
+    "生成码含义": "同PID同期独立RX a64-code映射中的采样IP，包含Box64/库/测试与守卫；原系统记录缺失命名memfd，原/proc映射快照保留。不是单独SSE算术计时",
+    "符号": "当前Rust完整allocated section与APK一致，Go使用当前APK pclntab，12个地址未解析；系统库和内核符号限制保留，未更改内核策略",
+    "边界": "CPU项不是互斥墙钟分段，后台线程可并行；未证明重译循环或缓存抖动，逐PC次数/真实命中率尚未计数。第一轮--app采样器临时输出冲突导致主记录缺失，完整保留但排除归因和正常计时",
+    "验证": "三个原件双边对共6次原退出及逐字节参考均通过；有效CPU归因只使用第二轮；49 guest输入及19 native资源SHA未变，精确回收两测试根，安装APK/runsc/原件一致",
+    "冻结文件": {
+      "tests/build/reports/sse42-current-20261019/inventory/freeze.json": "91f891ab14bc2dc7082d3744b99a2308e86fcce4d8674d52d5b6fe42dba7d24f",
+      "tests/build/reports/sse42-current-20261019/inventory/manifest.json": "721d78e1b69c197f32c2a8a261d7fef4167e4b6c64046920d2caf962454d69b7",
+      "tests/build/reports/sse42-current-20261019/records.json": "8de093e6ab69d9dc8aea98a57b698d40e7810d5e6c5742479b7e84385cd46cd9",
+      "tests/build/reports/sse42-current-20261019/output-proofs.json": "12c8b651f9b9d3ca808854671be3b5d4c0ced36adb5c0885d04c5ccc6ead44d2",
+      "tests/build/reports/sse42-current-20261019/final-validation.json": "5a1383c8eb5b5c7e26ca7f992ea144335769600b5212e0f44bdca79d598f839a",
+      "tests/build/reports/sse42-current-20261019/evidence-manifest.json": "684c4dd065882e61ad9a07e085ebac8d3e7709b02825fd658136e8dde723574e",
+      "tests/build/reports/sse42-current-20261019/diagnostic/current-attribution.json": "1ae403fcc2ba424081e7646cb160e2b968203b23e6f251d9e882a551e9c40890",
+      "tests/build/reports/sse42-current-20261019/diagnostic/symbol-identity.json": "050e0111f298485f44aaeedc14082218176c512274988d58f4990b8d7d4e21be",
+      "tests/build/reports/sse42-current-20261019/diagnostic/recording-summaries.json": "4a3abffca65b708726d5e551b37ddbd70baa76e389ecabdd742e494847c6f12b",
+      "tests/build/reports/sse42-current-20261019/diagnostic/no-overlap-verification.json": "58f10bdadfefb6430f27e4e05e4f91ca5280ab0aaa48fe09df0349629256104a",
+      "tests/build/reports/sse42-current-20261019/diagnostic/record-results.json": "b861dfe8044c3d2fbf67a3c4ee2a1efb00fc171962a85cd26eac916e78a4b7bb",
+      "tests/build/reports/sse42-current-20261019/diagnostic/timeline.json": "39d0ffc68cb43a963ebe8e44a8e1997bfeac1846fa7718acce2730bb2f517813",
+      "tests/build/reports/sse42-current-20261019/diagnostic-attempt1/failure.json": "051902fcdf33e2d4376db0aed4e594b3028a537721bcaadefb47099523b84d92",
+      "tests/build/reports/sse42-current-20261019/cleanup.json": "7710d156cd2b0ed024dd89d37e46fac66755ad243618bfba64a5e5f665674ee7"
+    },
+    "质量检查": "完整./gradlew qualityCheck --warning-mode fail通过，27秒；运行源码未改"
   }
 }
