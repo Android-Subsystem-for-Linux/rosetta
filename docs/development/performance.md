@@ -1,6 +1,6 @@
 # 性能研究：先分层，再验证整体
 
-[性能结果](../dbt/performance.md) · [控制流研究](../dbt/dispatch/design.md) · [功能验收](validation.md)
+[性能结果](../dbt/performance.md) · [gVisor同机诊断](gvisor-native-dbt.md) · [控制流研究](../dbt/dispatch/design.md) · [功能验收](validation.md)
 
 **a64shim 优化首先回答“同一段机器码翻译后执行得怎样”。系统调用另做 stress，完整程序最后验证。混合负载超过原生两倍，不能直接判定翻译质量差；混合成绩没有变化，也不能直接否定局部收益。**
 

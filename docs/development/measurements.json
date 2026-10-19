@@ -741,10 +741,10 @@
       "tests/build/reports/box64-native-dbt-20261019/manifest.json": "b56089bbad7e1c697b19a2cf814bb01cd13ec919031beed24d3dd82d7ce6d9d1"
     },
     "冻结目录": "tests/build/reports/box64-native-dbt-20261019",
-    "适用范围": "当前安装产物完整原官方集；性能方法与原生条件见“Box64官方测试原生对照”。旧产物记录不转记；失败的独立诊断原样保留，不计通过。"
+    "适用范围": "优化前3505独立冻结产物；不再是当前安装产物成绩。当前最终APK见“Box64官方测试最终产物对照”；旧性能与采样只作独立复现。"
   },
   "Box64官方测试原生对照": {
-    "结论": "../dbt/box64-tests-performance.md",
+    "结论": "../../tests/build/reports/box64-native-dbt-20261019/report.txt",
     "目录": "tests/build/reports/box64-native-dbt-20261019",
     "设备": "951bc1ce0622 / Redmi22101317C / SM4375 / API34 / 4096B / 8CPU",
     "构建": "debug；同一安装产物、原版Box64完整ELF与原34项Linux x64测试",
@@ -785,7 +785,8 @@
       "tests/build/reports/box64-native-dbt-20261019/method-audit/manifest.json": "5570051101016a3b4a20b502a03dc4fc325422eb4fe2ed2025620aa22e55fc13",
       "tests/build/reports/box64-native-dbt-20261019/method-audit/auxv-rc-audit.json": "1a14c1f8133c249c4fe4caa5f85224ddd0b9401fda436e67e63005e248b8c62f"
     },
-    "原始快照": "原manifest覆盖1478文件，主线程逐项重新核对全部一致；方法补充单独manifest，不替换原始记录"
+    "原始快照": "原manifest覆盖1478文件，主线程逐项重新核对全部一致；方法补充单独manifest，不替换原始记录",
+    "性质": "优化前3505独立冻结产物及CPU诊断；不代表当前最终APK或严格匹配的优化A/B。"
   },
   "Box64 分层性能": {
     "结论": "../dbt/x64-performance.md",
@@ -2469,5 +2470,99 @@
     "初次探针诊断": "原768条普通代码经正常执行端被分成256条块，未构造被测单块；原rc1记录保留api36-engine，不作为通过或guest结果错误。改用现有直接编译和发布探针验证完整输入。",
     "完整验收边界": "旧4cd候选的API36全量运行已取消并保留cancellation.json/原夹具，不能计为上游超时或验收通过；最终d975产物在新目录独立从头执行Jobs2，未移用旧候选成绩。",
     "质量检查": "完整qualityCheck --warning-mode fail与APK/test APK构建通过，32秒"
+  },
+  "gVisor原生与产品256目标诊断": {
+    "结论": "gvisor-native-dbt.md",
+    "性质": "优化前独立冻结debug APK、手机Jobs1性能研究；非当前源码性能、非Jobs2正式验收；失败与超时原样保留",
+    "覆盖": "256目标、14044活动子项、27596逐run观测；8839共同OK无重复；严格源码/有效工作量审查150项",
+    "超时": "原release-20261005.0声明、显式timeout优先/否则size默认；251正式目标457片+5补充目标，原每片共享预算，非整目标600秒/非子项重置",
+    "原安装APK": "3505efe3f6fc37ccf519b8e1f776106fc1c71618f3a7a8b189f0688b639b1b61",
+    "分析与事后输入核对": {
+      "tests/build/reports/gvisor-native-dbt-20261019/final-256-review/validation.json": "b66cd33fee194b94246c50c3f82d5222e14b1916c897e43ba41cf22ee5dbc5b0",
+      "tests/build/reports/gvisor-native-dbt-20261019/final-256-review/analysis-identity.json": "3b3818a026744ed000542ded22e2da8b4bcbebc0dc1958bdfd16a1ede9d91cb4",
+      "tests/build/reports/gvisor-native-dbt-20261019/final-256-review/summary.json": "4d09846c16e2c55e6b88040866efad6d2d1d459bd978ae949515e4e18af33db2",
+      "tests/build/reports/gvisor-native-dbt-20261019/final-256-review/targets.csv": "fa81a9f759040f4e56e2a111cf2b809f60d661d540ef1cc99ad481f44c5672cb",
+      "tests/build/reports/gvisor-native-dbt-20261019/final-256-review/cases.csv": "320921b6ea049953f9e9da8e3022eb1efc211469aca8ca39b4f59e9a8a6eec6d",
+      "tests/build/reports/gvisor-native-dbt-20261019/final-256-review/observations.csv": "8607af38c1dae787048021758c3a940d20f677524651f81e36f754aab9b24714",
+      "tests/build/reports/gvisor-native-dbt-20261019/final-256-review/reviewed-main-by-absolute-delta.csv": "8e5a99f579d2dbd45280c9ed0b702f75a3b3f4faff7db34dfb32f0df9599c817",
+      "tests/build/reports/gvisor-native-dbt-20261019/final-256-review/execution-identity/manifest.json": "7cabb6c70c04012b440d6e6c59a8ff674ee5e735ca46db66aedf8f1df5f9db09",
+      "tests/build/reports/gvisor-native-dbt-20261019/final-256-review/source-evidence/manifest.json": "54a624e320851eb833c6ef241e8ee7889e3056cf997af575f883d2d0eb2a3016",
+      "tests/build/reports/gvisor-native-dbt-20261019/final-256-review/snapshot/identity.json": "7da3d11fbcadd2e8fdf764e34ec225fd00015d4c0551305e13f1aa333ac961a7",
+      "tests/build/reports/gvisor-native-dbt-20261019/post-full-input-verification/complete.json": "08b1ba37f856c75866767efd1daefe8a3c435cecb9e8535c224eb4b818face2c",
+      "tests/build/reports/gvisor-native-dbt-20261019/post-full-input-verification/staged-inputs.json": "f233662bba76bf37056f39efb155dbe1d2bd3de8049d2162c238cc306fa56d46",
+      "tests/build/reports/gvisor-native-dbt-20261019/post-full-input-verification/containers.txt": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+    },
+    "独立补采": {
+      "原产物": "沿用3505，不能代表最终d975",
+      "FIFO": "原4项/1MiB、统一1024B helper、三完整对12项双边OK，原300秒共同预算；全方向数据与回收核对",
+      "空片": "原8片/900秒，2–5片0body；两路4个case各一次，无重复；native2SKIP2FAIL/product2SKIP2OK，无共同OK性能对",
+      "一致性": "原final256的5290文件未变，507新输入核对",
+      "指纹": {
+        "tests/build/reports/gvisor-native-dbt-20261019/supplementary-aligned-review/validation.json": "d1d1aae3b33dee190c54387bcfcb35618b70e4ed186f597d63b1d2624a9ca1fa",
+        "tests/build/reports/gvisor-native-dbt-20261019/supplementary-aligned-review/identity.json": "9e0c170201c9c44de9f06ab63f6b71689865b1edc44d081d5cad07a4e27f5946",
+        "tests/build/reports/gvisor-native-dbt-20261019/supplementary-aligned-review/deliverables-identity.json": "7f90735eb90baf6ec6881e1e6601c10ec63ac3021a4ad0c3d0aecb37f26183c9",
+        "tests/build/reports/gvisor-native-dbt-20261019/supplementary-aligned-review/fifo-cases.csv": "2df740664d6baf34debd4273730eace03dadd49f3db09237ffd70062f575c50f",
+        "tests/build/reports/gvisor-native-dbt-20261019/supplementary-aligned-review/fifo-shared-budgets.json": "efb91c2442de2e9630f9c23e0f9405559fe8bb852060721563fb37b25a57995c",
+        "tests/build/reports/gvisor-native-dbt-20261019/supplementary-aligned-review/corrected-empty-shards.json": "9e610ebd5ac5d46c2d130d9614d76677895d2a2a16a4ef77c3806e2cb9db2113"
+      }
+    }
+  },
+  "a64shim真机指令与准备区诊断": {
+    "源码提交": "2e97f60，Prepared源码与b5e1b61一致",
+    "条件": "Redmi SM4375 API34，实际单CPU affinity为A78 CPU7/A55 CPU0；冻结debug/release独立Engine分别验证，不合并计时；淘汰另用独立State诊断，均非APK整程序计时",
+    "指令": "debug、release分别在两核各198个差分通过、43个硬件不支持，实际CPU允许集合逐次核对；完整现场与长独占真实进展、1536条长循环真实执行/中断通过；DIT手机未公布硬件支持，UNAVAILABLE，不称手机DIT通过；API36支持DIT的237差分单独绑定",
+    "淘汰": "固定4096容量、8192次淘汰、5对正反顺序；原/当前Prepared实际源码同一个Record布局；A78中位0.869684270→0.015152292秒，A55中位8.034770570→0.057498437秒；这是State插入淘汰路径A/B，不代表ISA或App提速",
+    "预算": "两路均保留4096条；同样32MiB估算上限；额外索引/Arc计入估算使6979584→7520256字节；不宣称在途对象/进程内存硬上限",
+    "产物": {
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/phone-engine-a78/identity.json": "c163045362198ac48efb985db3bb12955a1243dd2ee3726e40b8b69861360a07",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/phone-engine-a78/observations.json": "db6b2fa8129dad2724b3b8a8ba2527e92d81548e3e4def3083fcf2657bbc5283",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/phone-engine-a78/own-root-cleanup.json": "9a28a0483ca1d917f3e27a9aff0dfc14af6a8d3be236227e9a7dd75483fb3c72",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/phone-engine-a55/identity.json": "733a56ba0c1197f9c3bfdebcc7464562eaf2fbac10abe6dc72cc804589747a0f",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/phone-engine-a55/observations.json": "77fd9d3e59b4c4ee600dc15e38ddc372f8fa40969a5de9f93a0dfc9474736ebb",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/phone-engine-a55/own-root-cleanup.json": "9a28a0483ca1d917f3e27a9aff0dfc14af6a8d3be236227e9a7dd75483fb3c72",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-eviction-a78/identity.json": "735a991cd0250990a48fbca9002093d629873d93788784046d9dcfc47f2c0894",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-eviction-a78/observations.json": "f138d147c3b726c2201c735a17df2f1d712a202f0a87fe943af6d4e3cf54ff2f",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-eviction-a78/own-root-cleanup.json": "9a28a0483ca1d917f3e27a9aff0dfc14af6a8d3be236227e9a7dd75483fb3c72",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-eviction-a55/identity.json": "917c28c02268daede8cff01abc96cc8c2306c348f62176b30e2f68a656784e0c",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-eviction-a55/observations.json": "a460384df6ffd37839d7e444ab586ca134a69968954f228b0b2a773e074d43fd",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-eviction-a55/own-root-cleanup.json": "9a28a0483ca1d917f3e27a9aff0dfc14af6a8d3be236227e9a7dd75483fb3c72",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/phone-release-engine-a78/identity.json": "084f1d12d0e0666c3ed35197593c4c472839608fc1cdcae23011356c964b12b9",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/phone-release-engine-a78/observations.json": "f2e84cce231f49470100434d70524d9edc25d18fb8acdbe849300a55b110671e",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/phone-release-engine-a78/own-root-cleanup.json": "9a28a0483ca1d917f3e27a9aff0dfc14af6a8d3be236227e9a7dd75483fb3c72",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/phone-release-engine-a55/identity.json": "ba90ddbb411acfa3777b27cc7dcaefb62876cb5fe713e5a81b286c4a50e7ea98",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/phone-release-engine-a55/observations.json": "6aa8d14de5018937042f4ca0321a857ee004cd6b53931012ea73c9043d0f117e",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/phone-release-engine-a55/own-root-cleanup.json": "9a28a0483ca1d917f3e27a9aff0dfc14af6a8d3be236227e9a7dd75483fb3c72"
+    }
+  },
+  "Box64官方测试最终产物对照": {
+    "结论": "../dbt/box64-tests-performance.md",
+    "源码提交": "2e97f60",
+    "设备": "Redmi22101317C / SM4375 / API34 / 4KiB真机",
+    "构建": "debug APK；独立release Engine正确性单独绑定，不合并计时",
+    "APK": "d9753e3d93476bafab67d8eaba5f3eab9169ca0f65a2ab9cdeb58856545aee06",
+    "测试APK": "64a26507c8cc8111ea877bb5d7c1feb785b666857c5ce35970b3f2d20ab9f5b9",
+    "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
+    "原Box64提交": "e2345d735af36f7915ab861a55b489d69f2350c7",
+    "结果": "完整34项两路原参考通过，重点同六项各五对复测；64对128次全部退出码/CMake原判定/原stdout逐字节二次核对通过",
+    "条件": "同App UID native glibc loader对照与正常产品rootfs/execve；每次Box64空缓存、App共享a64shim缓存保留；不锁频不固定单核，未逐次采集执行线程affinity/nice；Mac另有独立API36完整baseline运行",
+    "边界": "完整程序含出生/装载/库/Box64/DBT/Sentry/输出/回收和宿主等待，不是纯ISA；最新SSE4.2后续仍约40秒，局部State提速不等于整程序加速；没有严格匹配旧/新APK缓存/调度的A/B结论",
+    "事后核对": "设备49件测试输入与原生Box64/lib/rc资源SHA均未变，原件/参数/参考不变；容器已空。各自专用目录回收与安装SHA核对单独记录",
+    "冻结文件": {
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/inventory/freeze.json": "91f891ab14bc2dc7082d3744b99a2308e86fcce4d8674d52d5b6fe42dba7d24f",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/inventory/manifest.json": "c469dbb121c1f998c0e454bdaa04c1db3a46d05e76cda32a282969e9e2930fa9",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/candidate-identity.json": "5c6c10ffd484003f2ab92f5e3beaa7da5371071e9f5452e53e8c4c4db1011aea",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/records.json": "2931fa32b31d8822ce96e53fa7c669d8fbca442e95bbbe7219dc42807c23d585",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/verified-phase-results.json": "32adee527db3b3cd91944e07cdf9d2ffcb089df3a76cd2b49537c8ce1dd9a341",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/verified-phase-results.csv": "c451c1794d6696f609218d71439be02541c122ffa2cc161e6f649d1ee9eec735",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/verification.json": "c69c87bc38192918c5794eda0fed2dbae9c5a3c1b144deec2b16b13741074f03",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/output-proofs.json": "79c6da57eedb1c228b4768a53281dd339f937d1a66019b1eb127e7c4752a68d9",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/post-input-verification.json": "103dab9408eafd0a81c87523bc3fbc0b1a0627655aedd01a64c3ba97db4faab8",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/guest-staged-sha256-after.txt": "57d5059b11897d128471a9267560e1c6047432ef7ab50479810be5d488acdeff",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/native-staged-sha256-after.txt": "67b355e79225092619f66a012d7c6c9db35052efc16bb5f26f0baeb8d6e7f27a",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/cleanup.json": "0c2a40cb627eef40de4e3b3f63b30d7d522dd9f9a9883b72c9d709c630bf1f9e",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/device-after-cleanup.json": "4db1d4ebf67114f1ee0524b43ae7e4d3f7ff3a1789ec1d91e799643b54763f0a",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-old-run-cleanup.json": "fe63decf80c21aa764ec5eeb1729a4a046aaa6d8847adc0ee6c238f8d6501fa1"
+    },
+    "回收": "本次Box64测试与native参考两个专用目录已回收，安装APK/runsc/原件指纹核对未变；原全矩阵/空片/FIFO六个已记录controller根用FD相对工具回收，原rootfs与App共享缓存保留"
   }
 }
