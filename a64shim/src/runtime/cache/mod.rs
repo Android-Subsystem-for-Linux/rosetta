@@ -63,15 +63,7 @@ impl CacheRuntime {
                 "cache dataDir must be an absolute path without NUL",
             ));
         }
-        let state = Arc::new(Mutex::new(State {
-            records: BTreeMap::new(),
-            requested: HashMap::new(),
-            loaded: HashMap::new(),
-            loaded_count: 0,
-            bytes: 0,
-            count: 0,
-            clock: 0,
-        }));
+        let state = Arc::new(Mutex::new(State::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::sync_channel(PREPARED_RECORDS);
         let queued = Arc::new(AtomicUsize::new(0));
@@ -120,27 +112,26 @@ impl CacheRuntime {
         words: &[u32],
         mut matches: impl FnMut(&Emission) -> bool,
     ) -> Option<Emission> {
-        let mut state = self.state.try_lock().ok()?;
-        state.clock = state.clock.wrapping_add(1);
-        let clock = state.clock;
+        let snapshots = {
+            let state = self.state.try_lock().ok()?;
+            [checked, !checked].map(|policy| {
+                let key = (group.to_owned(), (pc.0 & 4095) as u16, entry.id.0, policy);
+                let records = state.records.get(&key).map_or_else(Vec::new, |entries| {
+                    entries
+                        .iter()
+                        .map(|item| Arc::clone(&item.record))
+                        .collect()
+                });
+                (key, records)
+            })
+        };
         for tier in [CodeTier::Region, CodeTier::Plain] {
-            for policy in [checked, !checked] {
-                if tier == CodeTier::Plain && policy != checked {
+            for (key, records) in &snapshots {
+                if tier == CodeTier::Plain && key.3 != checked {
                     break;
                 }
-                let Some(entries) = state.records.get_mut(&(
-                    group.to_owned(),
-                    (pc.0 & 4095) as u16,
-                    entry.id.0,
-                    policy,
-                )) else {
-                    continue;
-                };
-                for item in entries
-                    .iter_mut()
-                    .filter(|item| item.record.emission.tier == tier)
-                {
-                    let emission = &item.record.emission;
+                for record in records.iter().filter(|record| record.emission.tier == tier) {
+                    let emission = &record.emission;
                     let count = emission.source_words.len();
                     if count > words.len() {
                         continue;
@@ -153,7 +144,9 @@ impl CacheRuntime {
                     if !matches(&emission) {
                         continue;
                     }
-                    item.touched = clock;
+                    if let Ok(mut state) = self.state.try_lock() {
+                        state.touch(key, record);
+                    }
                     return Some(emission);
                 }
             }
@@ -197,31 +190,40 @@ impl CacheRuntime {
         pc: GuestPc,
         mut needed: impl FnMut(GuestPc, ContractId) -> bool,
     ) -> Vec<Emission> {
-        let Ok(state) = self.state.try_lock() else {
-            return Vec::new();
+        let snapshots: Vec<_> = {
+            let Ok(state) = self.state.try_lock() else {
+                return Vec::new();
+            };
+            let start = (group.to_owned(), 0, 0, false);
+            let end = (group.to_owned(), u16::MAX, u32::MAX, true);
+            state
+                .records
+                .range(start..=end)
+                .flat_map(|((_, offset, _, _), entries)| {
+                    entries
+                        .iter()
+                        .map(|item| (*offset, item.bytes, Arc::clone(&item.record)))
+                })
+                .collect()
         };
         let mut result = Vec::new();
         let mut bytes = 0;
-        let start = (group.to_owned(), 0, 0, false);
-        let end = (group.to_owned(), u16::MAX, u32::MAX, true);
         for tier in [CodeTier::Region, CodeTier::Plain] {
-            for ((_, offset, _, _), entries) in state.records.range(start.clone()..=end.clone()) {
-                for item in entries
-                    .iter()
-                    .filter(|item| item.record.emission.tier == tier)
-                {
-                    let target = GuestPc((pc.0 & !4095) + u64::from(*offset));
-                    if !needed(target, item.record.emission.entry.id) {
-                        continue;
-                    }
-                    if result.len() == MAX_RECORDS || bytes + item.bytes > MAX_BYTES {
-                        return result;
-                    }
-                    let mut emission = item.record.emission.clone();
-                    emission.rebase(target);
-                    bytes += item.bytes;
-                    result.push(emission);
+            for (offset, item_bytes, record) in snapshots
+                .iter()
+                .filter(|(_, _, record)| record.emission.tier == tier)
+            {
+                let target = GuestPc((pc.0 & !4095) + u64::from(*offset));
+                if !needed(target, record.emission.entry.id) {
+                    continue;
                 }
+                if result.len() == MAX_RECORDS || bytes + item_bytes > MAX_BYTES {
+                    return result;
+                }
+                let mut emission = record.emission.clone();
+                emission.rebase(target);
+                bytes += item_bytes;
+                result.push(emission);
             }
         }
         result
@@ -233,7 +235,7 @@ impl CacheRuntime {
         {
             return;
         }
-        let bytes = Prepared::emission_size(emission);
+        let bytes = Prepared::emission_size(emission) + 2 * group.len();
         if bytes > PREPARED_BYTES {
             return;
         }
@@ -328,15 +330,7 @@ impl CacheRuntime {
             }],
         };
         let bytes = bundle.encode().unwrap();
-        let state = Arc::new(Mutex::new(State {
-            records: BTreeMap::new(),
-            requested: HashMap::new(),
-            loaded: HashMap::new(),
-            loaded_count: 0,
-            bytes: 0,
-            count: 0,
-            clock: 0,
-        }));
+        let state = Arc::new(Mutex::new(State::default()));
         state
             .lock()
             .unwrap()
@@ -525,10 +519,11 @@ impl CacheRuntime {
                             offset: (emission.guest_pc.0 & 4095) as u16,
                             emission: portable,
                         };
+                        let prepared = record.clone();
                         state
                             .lock()
                             .expect("prepared cache")
-                            .insert(&group, record.clone());
+                            .insert(&group, prepared);
                         records.entry(group).or_default().push(record);
                         queued.fetch_sub(bytes, Ordering::AcqRel);
                     }

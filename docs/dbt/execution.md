@@ -57,6 +57,7 @@ flowchart TB
 
 - 进程级代码区(`arena`)按两级 radix 跳转表索引 guest PC → 宿主入口,入口只有在完整的故障回译索引就绪、指令缓存同步之后才开放。
 - 执行线程从不等待缓存:`try_lock` 失败或后台尚未准备好就当 miss,本地编译。
+- 准备区的查询与访问顺序由同一状态维护；执行侧只在锁内取得不可变引用，深克隆、重定位和源码核对在锁外完成。淘汰、并发快照寿命和估算预算见[缓存并发契约](../storage/cache/concurrency.md#执行进程内的准备区)。
 - 后台缓存线程有工作才唤醒，预取优先，保存合批；按 group 查找完整文件，兼容结果跨容器复用。缓存包格式和回收见[缓存存储](../storage/cache/storage.md)与[并发契约](../storage/cache/concurrency.md)。
 - 同一 executor 被复用时,旧映射、源码页索引、generation 与分支缓存按 [空闲 stub](../workers/executor-pool.md) 的规则清理。
 

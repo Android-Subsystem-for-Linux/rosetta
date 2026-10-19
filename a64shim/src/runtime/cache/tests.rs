@@ -51,15 +51,7 @@ impl Fixture {
         }
     }
     fn state() -> State {
-        State {
-            records: BTreeMap::new(),
-            requested: HashMap::new(),
-            loaded: HashMap::new(),
-            loaded_count: 0,
-            bytes: 0,
-            count: 0,
-            clock: 0,
-        }
+        State::default()
     }
 }
 impl Drop for Fixture {
@@ -163,6 +155,125 @@ fn prepared_records_are_bounded_and_distinguish_entry_policy() {
 }
 
 #[test]
+fn prepared_lru_preserves_variants_after_swap_removal_and_stamp_renumbering() {
+    let mut state = Fixture::state();
+    let key = ("variants".to_owned(), 0, 0, false);
+    let mut record = Fixture::record(0x10000, false);
+    record.emission.tier = CodeTier::Region;
+    for target in [0x2000, 0x2004, 0x2008] {
+        record.emission.preferred_target = Some(GuestPc(target));
+        state.insert("variants", record.clone());
+    }
+    for index in 3..PREPARED_RECORDS {
+        state.insert(&format!("fill-{index}"), Fixture::record(0x10000, false));
+    }
+    let variants: Vec<_> = state.records[&key]
+        .iter()
+        .map(|item| Arc::clone(&item.record))
+        .collect();
+    state.touch(&key, &variants[0]);
+    state.clock = u64::MAX;
+    state.touch(&key, &variants[2]);
+    state.insert("new", Fixture::record(0x10000, false));
+    assert_eq!(state.records[&key].len(), 2);
+    assert!(
+        state.records[&key]
+            .iter()
+            .all(|item| !Arc::ptr_eq(&item.record, &variants[1]))
+    );
+    // C由尾部搬到B的位置，随后touch必须更新同一条记录的顺序。
+    state.touch(&key, &variants[2]);
+    for index in 0..PREPARED_RECORDS {
+        let oldest = state
+            .records
+            .values()
+            .flat_map(|items| items.iter())
+            .min_by_key(|item| item.touched)
+            .unwrap();
+        let oldest = Arc::clone(&oldest.record);
+        state.insert(
+            &format!("replacement-{index}"),
+            Fixture::record(0x10000, false),
+        );
+        assert!(
+            !state
+                .records
+                .values()
+                .flat_map(|items| items.iter())
+                .any(|item| Arc::ptr_eq(&item.record, &oldest))
+        );
+        assert_eq!(state.count, PREPARED_RECORDS);
+        assert_eq!(
+            state.bytes,
+            state
+                .records
+                .values()
+                .flat_map(|items| items.iter())
+                .map(|item| item.bytes)
+                .sum()
+        );
+    }
+}
+
+#[test]
+fn candidate_snapshot_survives_eviction_without_touching_a_replacement() {
+    let fixture = Fixture::new();
+    let cache = fixture.cache();
+    let record = Fixture::record(0x10000, false);
+    let key = ("source".to_owned(), 0, 0, false);
+    cache.state.lock().unwrap().insert("source", record.clone());
+    let original = Arc::clone(&cache.state.lock().unwrap().records[&key][0].record);
+    let imported = cache
+        .candidate(
+            "source",
+            GuestPc(0x20000),
+            EntryContract::canonical(None),
+            false,
+            &record.emission.source_words,
+            |emission| {
+                let mut state = cache
+                    .state
+                    .try_lock()
+                    .expect("source validation must run outside State lock");
+                *state = State::default();
+                state.insert("source", record.clone());
+                assert!(!Arc::ptr_eq(&original, &state.records[&key][0].record));
+                assert_eq!(emission.guest_pc, GuestPc(0x20000));
+                true
+            },
+        )
+        .unwrap();
+    assert_eq!(imported.source_words, record.emission.source_words);
+    // 新旧记录的逻辑键与stamp完全相同，只有Arc身份能区分。
+    assert_eq!(cache.state.lock().unwrap().clock, 1);
+}
+
+#[test]
+fn batch_snapshot_filters_outside_the_lock_before_applying_the_result_limit() {
+    let fixture = Fixture::new();
+    let cache = fixture.cache();
+    for offset in 0..MAX_RECORDS + 8 {
+        cache
+            .state
+            .lock()
+            .unwrap()
+            .insert("batch", Fixture::record(0x10000 + offset as u64 * 4, false));
+    }
+    let candidates = cache.candidates("batch", GuestPc(0x20000), |pc, _| {
+        drop(
+            cache
+                .state
+                .try_lock()
+                .expect("needed callback must run outside State lock"),
+        );
+        pc.0 >= 0x20020
+    });
+    assert_eq!(candidates.len(), MAX_RECORDS);
+    assert_eq!(candidates[0].guest_pc, GuestPc(0x20020));
+    assert_eq!(candidates[MAX_RECORDS - 1].guest_pc, GuestPc(0x2011c));
+}
+
+#[test]
 fn prepared_identity_and_budget_cover_auxiliary_sources_and_tier() {
     let mut state = Fixture::state();
     let plain = Fixture::record(0x10000, false);
@@ -174,7 +285,7 @@ fn prepared_identity_and_budget_cover_auxiliary_sources_and_tier() {
     let mut changed = region.clone();
     changed.emission.additional_sources[0].words[0] ^= 1;
     assert_eq!(
-        Prepared::size(&region) - Prepared::size(&plain),
+        Prepared::size(&region, "source") - Prepared::size(&plain, "source"),
         std::mem::size_of::<SourceRange>() + 17 * 4,
     );
     for record in [&plain, &region, &changed, &region] {
@@ -183,7 +294,9 @@ fn prepared_identity_and_budget_cover_auxiliary_sources_and_tier() {
     assert_eq!(state.count, 3);
     assert_eq!(
         state.bytes,
-        Prepared::size(&plain) + Prepared::size(&region) + Prepared::size(&changed)
+        Prepared::size(&plain, "source")
+            + Prepared::size(&region, "source")
+            + Prepared::size(&changed, "source")
     );
 }
 

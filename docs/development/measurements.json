@@ -2369,5 +2369,60 @@
       "tests/build/reports/a64shim-overnight-20261019/exclusive-host-test.log": "8eed9234c852bc01e893b0a75b32135b9407df1262e73ac148b87536f0b65052"
     },
     "质量检查": "qualityCheck --warning-mode fail PASS,51s"
+  },
+  "准备区访问顺序与快照": {
+    "结论": "../storage/cache/concurrency.md",
+    "源码基点": "346420f；下列缓存源码内容在该基点上构建，按完整SHA核对",
+    "机制": "同一State的访问顺序树消除逐条淘汰全表min扫描；不可变Arc快照缩短状态持锁范围，外部回调与深克隆/重定位出锁，命中touch核对同一对象；新增索引与键计入原估算预算",
+    "正确性验证": "Android实际编译的Rust全量144通过/1既有ignored；真实Engine完整237差分及跨实例缓存导入、多进程8并发发布与三个SIGKILL阶段通过；最终APK的完整34项Box64官方测试原参考通过，容器与输入回收核对。自建API36只证明正确性，不是真机性能或完整Jobs2验收。",
+    "性能边界": "所绑定原/候选State压力诊断为API36模拟器、固定4096容量/8192次淘汰/5对，原件与源码均冻结；仅支持算法路径和预算核对，不转记真机或App加速。原3505 APK的2.208 CPU秒采样不属于本APK。",
+    "保留限制": "大组整组Arc快照、同键变体扫描、尽力touch、短期保活和可能的执行线程释放；State估算预算不是整个进程物理内存硬上限，实际命中/重载/峰值与端到端收益仍待真机验证",
+    "初次环境失败": "未设置TMPDIR的Android单元测试124通过/20失败/1忽略，失败均为宿主临时目录权限错误；原记录保留api36-unit-tests。提供本次自有TMPDIR后全量144通过；没有删失败子项或放宽断言。",
+    "最终APK": {
+      "tests/build/reports/a64shim-overnight-20261019/prepared/apk-final/app-debug.apk": "4cd2ec1d68ad480f95c3c69723d6497e6c6b9e461305b40213f2b47d4c286337",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/apk-final/app-debug-androidTest.apk": "64a26507c8cc8111ea877bb5d7c1feb785b666857c5ce35970b3f2d20ab9f5b9"
+    },
+    "源码": {
+      "a64shim/src/runtime/cache/prepared.rs": "566aa3abf440caaefc9108a0c5bf11a97639ca2f70965a95112e091377acf410",
+      "a64shim/src/runtime/cache/mod.rs": "6607845d996698d866a9efc1709dc6cda42b691712a3c368e88e6de2e8ae21de",
+      "a64shim/src/runtime/cache/tests.rs": "5069635184212fe2f69855f1a7b2866f04238b80cfd449dee1fd308286569305"
+    },
+    "冻结文件": {
+      "tests/build/reports/a64shim-overnight-20261019/prepared/after/prepared.rs": "566aa3abf440caaefc9108a0c5bf11a97639ca2f70965a95112e091377acf410",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-eviction-diagnostic/observations.json": "12fe0dbee9a2e790decdf6c5aa3f2b7ce24bdca5e6ebb63bcbbc03dbd789f5d7",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-box64-official/containers-after.txt": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-box64-official/ctest.log": "001794e6eddacad1cae54ab3b619280487abf804822f525ba65f99b641c8781d",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-box64-official/freeze.json": "1f7d96a08ed0f94cf8db71985120bb32deec26321e97398e0a66f23bbafe6bb6",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-box64-official/junit.xml": "0d39f2f7df1a9bdd3ff8330be8a1e91f94cae91829eee23199598ed2f4f803b0",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-box64-official/summary.json": "8dab04b4fb73d54813743b9935d45dae3b12d845a6bd35b4b61872fe3194502a",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-cache-interop/device/identity.json": "4401f84cf020a98087b1a14434a1a1edaa77aae260c0316dbc2d77497f5f4e88",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-cache-interop/device/logs/probe/full/launcher.json": "c01e1641150afe7d3bc4fa17d50aefda1d7810d1af39274d8b7d50a7214fd7f3",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-cache-interop/device/logs/probe/full/stderr.log": "c0c7113829c9b89fc4d924efbd468bfe468916b78c6c9a4f06f9928e66e2e195",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-cache-interop/device/logs/probe/full/stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-cache-interop/identity.json": "b404a87c156c12826a1285c07be4e95ce085a76bf33e2bb3e78c5ef7edc2d476",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-cache-interop/observations.json": "cde8d758b4354e9c9d52c3eab6eec4ceca13d416a4bef03ff945c46217271c40",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-cache-interop/own-root-cleanup.json": "02562b6303a7c1f015bd616231afea0fb1aad8ee4800fde25eee4a4e4cdc9e71",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-engine/device/identity.json": "e1fed6146d57480d70ed4da97709926fde33f759abf442ba25c1d5720a1bbd24",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-engine/device/logs/probe/full/launcher.json": "cdee271c1b60a6385c34089dd172f3045cbb9edc399977e1c206efc67c8cd09b",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-engine/device/logs/probe/full/stderr.log": "0f09c6682468a55cb8ddf0c40dcd5919813ced6d7ae81a47909315c2fb1215b9",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-engine/device/logs/probe/full/stdout.log": "438abdac5b263e69fa82ebc0c692a3fbdd5fc544375ef66be340528c90215ac6",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-engine/identity.json": "4e5990118cf821ab058375dbebe2a9f8cfcbd802614a9a729bb658235a86e945",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-engine/observations.json": "b70ad09e541a0c63638e8f4f8deb01cc585f41c6c1a5ec3b925d4efb78a1be15",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-engine/own-root-cleanup.json": "9a28a0483ca1d917f3e27a9aff0dfc14af6a8d3be236227e9a7dd75483fb3c72",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-unit-tests/device/identity.json": "804cafb822a5f56ed56d36a64a9b399a949c24eb2e84c1be3d1ee56fabbd7799",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-unit-tests/device/logs/probe/full/launcher.json": "0775ef7a7e71b5efc34ed6f0b092663d912bd2b515f05f6e25667bc8459e2420",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-unit-tests/device/logs/probe/full/stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-unit-tests/device/logs/probe/full/stdout.log": "35ac7a820ee9e02acaccf04552e2a380b61fa1fba06fdea6c6e6444601fc04ee",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-unit-tests/identity.json": "a15074df8449edb165541959db45cc9341005e543f3741d2e060a9c6d15d7eae",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-unit-tests/observations.json": "1d6b391d7501e97d285ac6aaaad85bbba3a9e35232dd458950d1e2467cd0399e",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/api36-final-unit-tests/own-root-cleanup.json": "9a28a0483ca1d917f3e27a9aff0dfc14af6a8d3be236227e9a7dd75483fb3c72",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/apk-final/identity.json": "622945ed542ae395434c16832d266d629a91b4622926292b0f4b40ddf0dd7f79",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/before/prepared.rs": "15831c4f6f544fb5fe72a1ff90d5ddcf126582fed1f6794ad106d3bf76feb0bf",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/eviction-build-fixed.json": "e3deb02085bb9ba992714bc9f3feaa4cb4c2b28920f35b4df4f981960589ecf6",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/eviction.rs": "da01f26e03bdd4d61cef9f603674b9f70c5fcc120bd3a120a827d7a0df55b8ac",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/quality-build-final.log": "0e0d9c4842f5274aee8734d55cb0da99c82b4a2eb046c055aa8c70745a9da469",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/review.md": "cd929c6333566bf01179daee5845d7bddb6eeea309bd5f2ae78283c3bc4ececc"
+    },
+    "质量检查": "完整qualityCheck --warning-mode fail及debug APK/test APK构建通过，63秒"
   }
 }

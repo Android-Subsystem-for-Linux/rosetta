@@ -3,17 +3,24 @@
 
 use super::*;
 
+pub(super) type Key = (String, u16, u32, bool);
+
 pub(super) struct Prepared {
-    pub(super) record: Record,
+    pub(super) record: Arc<Record>,
     pub(super) bytes: usize,
     pub(super) touched: u64,
 }
 impl Prepared {
-    pub(super) fn size(record: &Record) -> usize {
-        Self::emission_size(&record.emission)
+    pub(super) fn size(record: &Record, group: &str) -> usize {
+        // 按每条记录保守计入两份键，组内共享的查询键也不摊薄预算。
+        Self::emission_size(&record.emission) + 2 * group.len()
     }
     pub(super) fn emission_size(e: &Emission) -> usize {
         std::mem::size_of::<Self>()
+            + std::mem::size_of::<Record>()
+            + 2 * std::mem::size_of::<usize>() // Arc计数
+            + std::mem::size_of::<Key>()
+            + std::mem::size_of::<(u64, (Key, usize))>()
             + e.code.len() * 4
             + e.source_word_count() * 4
             + e.additional_sources.len() * std::mem::size_of::<crate::translate::SourceRange>()
@@ -28,8 +35,11 @@ impl Prepared {
                 .sum::<usize>()
     }
 }
+#[derive(Default)]
 pub(super) struct State {
-    pub(super) records: BTreeMap<(String, u16, u32, bool), Vec<Prepared>>,
+    pub(super) records: BTreeMap<Key, Vec<Prepared>>,
+    /// records的派生访问顺序，位置随swap_remove同步；没有第二份发射物。
+    order: BTreeMap<u64, (Key, usize)>,
     pub(super) requested: HashMap<String, Instant>,
     pub(super) loaded: HashMap<String, HashSet<String>>,
     pub(super) loaded_count: usize,
@@ -38,6 +48,34 @@ pub(super) struct State {
     pub(super) clock: u64,
 }
 impl State {
+    fn next_stamp(&mut self) -> u64 {
+        if self.clock == u64::MAX {
+            for (index, (key, slot)) in std::mem::take(&mut self.order).into_values().enumerate() {
+                let stamp = index as u64 + 1;
+                self.records.get_mut(&key).expect("prepared key")[slot].touched = stamp;
+                self.order.insert(stamp, (key, slot));
+            }
+            self.clock = self.order.len() as u64;
+        }
+        self.clock += 1;
+        self.clock
+    }
+
+    pub(super) fn touch(&mut self, key: &Key, record: &Arc<Record>) {
+        let Some((index, stamp)) = self.records.get(key).and_then(|entries| {
+            entries.iter().enumerate().find_map(|(index, entry)| {
+                Arc::ptr_eq(&entry.record, record).then_some((index, entry.touched))
+            })
+        }) else {
+            // 锁外快照可以活过淘汰；不能更新后来占据同一位置的记录。
+            return;
+        };
+        self.order.remove(&stamp).expect("prepared access order");
+        let stamp = self.next_stamp();
+        self.records.get_mut(key).expect("prepared key")[index].touched = stamp;
+        self.order.insert(stamp, (key.clone(), index));
+    }
+
     pub(super) fn is_loaded(&self, group: &str, key: &str) -> bool {
         self.loaded
             .get(group)
@@ -60,7 +98,7 @@ impl State {
         if record.emission.tier == CodeTier::Profiling {
             return;
         }
-        let bytes = Prepared::size(&record);
+        let bytes = Prepared::size(&record, group);
         if bytes > PREPARED_BYTES {
             return;
         }
@@ -82,22 +120,15 @@ impl State {
             return;
         }
         while self.count >= PREPARED_RECORDS || self.bytes + bytes > PREPARED_BYTES {
-            let oldest = self
-                .records
-                .iter()
-                .flat_map(|(key, entries)| {
-                    entries
-                        .iter()
-                        .enumerate()
-                        .map(move |(index, entry)| (key, index, entry.touched))
-                })
-                .min_by_key(|(_, _, touched)| *touched)
-                .map(|(key, index, _)| (key.clone(), index));
-            let Some((key, index)) = oldest else {
-                break;
-            };
+            let (_, (key, index)) = self.order.pop_first().expect("prepared eviction order");
             let entries = self.records.get_mut(&key).unwrap();
             let removed = entries.swap_remove(index);
+            if let Some(moved) = entries.get(index) {
+                self.order
+                    .get_mut(&moved.touched)
+                    .expect("prepared moved entry")
+                    .1 = index;
+            }
             self.bytes -= removed.bytes;
             self.count -= 1;
             if entries.is_empty() {
@@ -107,11 +138,13 @@ impl State {
                 self.loaded_count -= keys.len();
             }
         }
-        self.clock = self.clock.wrapping_add(1);
-        self.records.entry(key).or_default().push(Prepared {
-            record,
+        let stamp = self.next_stamp();
+        let entries = self.records.entry(key.clone()).or_default();
+        self.order.insert(stamp, (key, entries.len()));
+        entries.push(Prepared {
+            record: Arc::new(record),
             bytes,
-            touched: self.clock,
+            touched: stamp,
         });
         self.bytes += bytes;
         self.count += 1;
