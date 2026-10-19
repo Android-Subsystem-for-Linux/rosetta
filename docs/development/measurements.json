@@ -2424,5 +2424,50 @@
       "tests/build/reports/a64shim-overnight-20261019/prepared/review.md": "cd929c6333566bf01179daee5845d7bddb6eeea309bd5f2ae78283c3bc4ececc"
     },
     "质量检查": "完整qualityCheck --warning-mode fail及debug APK/test APK构建通过，63秒"
+  },
+  "单块与展开循环的共同轮询预算": {
+    "结论": "../dbt/translation.md",
+    "机制": "展开份数同时受1024条总工作预算约束；普通与独占超长单块及超长循环单份均有周期轮询，末尾条件分支计入跨度。普通执行端MAX_BLOCK_WORDS仍为256，未扩取码范围或改协议。",
+    "验证": "宿主96项；Android完整145通过/1既有ignored；真实Engine完整237差分、缓存跨实例/多进程互操作通过。直接compile1536条循环并经现有protect_code/matches/publish执行，17轮完整结果正确，实际1534条guest ADD、一份展开及三次pending读取；真实中断恢复完整现场。模拟器只证明正确性。",
+    "产物": {
+      "apk": {
+        "tests/build/reports/a64shim-overnight-20261019/loop-budget/apk-final/app-debug-androidTest.apk": "64a26507c8cc8111ea877bb5d7c1feb785b666857c5ce35970b3f2d20ab9f5b9",
+        "tests/build/reports/a64shim-overnight-20261019/loop-budget/apk-final/app-debug.apk": "d9753e3d93476bafab67d8eaba5f3eab9169ca0f65a2ab9cdeb58856545aee06"
+      },
+      "probe_scope": "Direct compiler1536 loop uses existing protect/matches/publication; normal runtime source fetch remains256, no production read limit change."
+    },
+    "源码": {
+      "a64shim/src/translate/block/mod.rs": "01601ab15783ff850aa7bc47494721b0c0a8a4fdf953dbdbee47b6c2e94f8a03",
+      "a64shim/src/translate/block/tests.rs": "9a982bb16bc0cfaa367dae8002eb78f8980bddfbb027b035f6ae8541ad383af5",
+      "a64shim/probes/src/production.rs": "11e952ceb3818bf0ab261369cc81c39a6753a5b9c9ee0a3767ed8fb0fcb69e14"
+    },
+    "冻结文件": {
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-cache-interop/device/identity.json": "2bbe0f7667a268e5e76250676cfa91c0df1af63d1d06f22479e2ba7964030cec",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-cache-interop/device/logs/probe/full/launcher.json": "67b3b9feb6dc0a1b3c744f1aa02962da14d65675ea36d03d165a2f6f8773a4e1",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-cache-interop/device/logs/probe/full/stderr.log": "c0c7113829c9b89fc4d924efbd468bfe468916b78c6c9a4f06f9928e66e2e195",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-cache-interop/device/logs/probe/full/stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-cache-interop/identity.json": "991579310f0a9ef1c5b921dc1455138ff454674b8abbc98fa87c60bf893b1085",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-cache-interop/observations.json": "85c98ff77951f4e6711546ca0dc5e3a43246c32985c912ea6f8deda81f968d96",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-cache-interop/own-root-cleanup.json": "02562b6303a7c1f015bd616231afea0fb1aad8ee4800fde25eee4a4e4cdc9e71",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-engine-directcompiler/device/identity.json": "9a906d8bfba26bcb71f0d34b936a012f01ed10493c18544b268d6e007d75fb41",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-engine-directcompiler/device/logs/probe/full/launcher.json": "26f663084e58c10eb6de99c39bd2b0d11671fa985c2edda0203aabea815bfdb8",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-engine-directcompiler/device/logs/probe/full/stderr.log": "38a1c20524ae8f3788c38dbfcd5406377bce787757b89400d231e4415dd3dd11",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-engine-directcompiler/device/logs/probe/full/stdout.log": "a71a6598faf5d1b1a3f12337bc8ef577115980efad03687921265ea1672c2ad6",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-engine-directcompiler/identity.json": "8725bcf9403fbe3e45d75607cf2f87e86782170c4ae8bb362fa0f314c32abe95",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-engine-directcompiler/observations.json": "19210a8fac668eb6a206098f5e082aada6aa681f004c48ad2fbe267aaad6f8a1",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-engine-directcompiler/own-root-cleanup.json": "9a28a0483ca1d917f3e27a9aff0dfc14af6a8d3be236227e9a7dd75483fb3c72",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-unit-tests/device/identity.json": "9d8c8a3c7db2f3ad81291d4eca6ea3214db306a78569962f58e33d9b86e6e24e",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-unit-tests/device/logs/probe/full/launcher.json": "542ca5bdd5fe267d78a7c6db397162a5b352e0f3817bc1def295b1f163d9f418",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-unit-tests/device/logs/probe/full/stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-unit-tests/device/logs/probe/full/stdout.log": "bae867e8775d62513759640708dd0154e287214c978cc3978f25e06522841e7b",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-unit-tests/identity.json": "1cd9c5e5eefcc180615147fc22ed201e13a04b96c698aebd75ce3531960f6fac",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-unit-tests/observations.json": "8bb9e7d7269282248f46c15823bfa0be6479b93ed083b65c0a1784758b5109d7",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-unit-tests/own-root-cleanup.json": "9a28a0483ca1d917f3e27a9aff0dfc14af6a8d3be236227e9a7dd75483fb3c72",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/apk-final/identity.json": "2d5a1c60e249d814ad027541e5e3072a0859d8790e7f9c5f8622e8a11d5d2534",
+      "tests/build/reports/a64shim-overnight-20261019/loop-budget/quality-build-probe-final.log": "3b139a4dfe7ea92ba65783d9d76b7e4128441e06a7ad40221aea4f6514f04e8c"
+    },
+    "初次探针诊断": "原768条普通代码经正常执行端被分成256条块，未构造被测单块；原rc1记录保留api36-engine，不作为通过或guest结果错误。改用现有直接编译和发布探针验证完整输入。",
+    "完整验收边界": "旧4cd候选的API36全量运行已取消并保留cancellation.json/原夹具，不能计为上游超时或验收通过；最终d975产物在新目录独立从头执行Jobs2，未移用旧候选成绩。",
+    "质量检查": "完整qualityCheck --warning-mode fail与APK/test APK构建通过，32秒"
   }
 }

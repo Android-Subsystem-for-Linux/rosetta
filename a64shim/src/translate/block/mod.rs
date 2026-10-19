@@ -147,8 +147,7 @@ fn compile_impl(
         tier
     };
     let aliases = Aliases::allocate(touches, &instructions)?;
-    let long_exclusive =
-        region.exclusive && instructions.len() > MAX_UNPOLLED_INSTRUCTIONS as usize;
+    let long_block = instructions.len() > MAX_UNPOLLED_INSTRUCTIONS as usize;
     let mut interval_targets = BTreeSet::new();
     let fused = region.exclusive
         || instructions.iter().any(|instruction| {
@@ -188,7 +187,7 @@ fn compile_impl(
                 if target <= instruction.pc {
                     compiler.back_targets.insert(target);
                 }
-                if long_exclusive {
+                if long_block {
                     interval_targets.insert(target);
                 }
             }
@@ -238,7 +237,7 @@ fn compile_impl(
                 // 每个内部目标都可能有多个前驱,不借用线性扫描的钉状态。
                 compiler.pin = None;
             }
-            if long_exclusive {
+            if long_block {
                 if compiler.back_targets.contains(&instruction.pc) {
                     if check_source {
                         // 顺序前驱跳过上面的回边源码检查，仍须遵守轮询预算。
@@ -450,10 +449,12 @@ impl Compiler {
         }
         Ok((trial.pin, trial.code.offset()))
     }
-    /// 小循环最多展开64条逻辑指令（2～16份）；大循环保留两份。
+    /// 以64条逻辑指令选择展开份数（2～16份），再按轮询预算减份。
     /// 每份仍判断原条件并单独登记故障，回边轮询不越过这批展开工作。
     fn loop_copies(instructions: &[Decoded]) -> usize {
-        (64 / instructions.len()).clamp(2, 16)
+        (64 / instructions.len())
+            .clamp(2, 16)
+            .min((MAX_UNPOLLED_INSTRUCTIONS as usize / instructions.len()).max(1))
     }
     fn self_loop(
         &mut self,
@@ -481,11 +482,18 @@ impl Compiler {
         self.region_poll(GuestPc(instructions[0].pc));
         let copies = Self::loop_copies(instructions);
         for iteration in 0..copies {
-            for instruction in &instructions[..instructions.len() - 1] {
+            for (index, instruction) in instructions[..instructions.len() - 1].iter().enumerate() {
+                if index != 0 && index.is_multiple_of(MAX_UNPOLLED_INSTRUCTIONS as usize) {
+                    self.region_poll(GuestPc(instruction.pc));
+                }
                 self.aliases
                     .begin_instruction(&mut self.code, instruction)?;
                 self.instruction(instruction)?;
                 self.aliases.finish_instruction(&mut self.code);
+            }
+            let last_index = instructions.len() - 1;
+            if last_index != 0 && last_index.is_multiple_of(MAX_UNPOLLED_INSTRUCTIONS as usize) {
+                self.region_poll(GuestPc(last.pc));
             }
             self.aliases.begin_instruction(&mut self.code, last)?;
             let mut branch = match last.action {

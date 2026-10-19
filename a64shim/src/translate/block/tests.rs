@@ -121,6 +121,56 @@ fn checked_exclusive_back_target_also_polls_its_sequential_predecessor() {
 }
 
 #[test]
+fn ordinary_blocks_and_unrolled_loops_share_the_poll_budget() {
+    let pending = 0xb9400000 | ((tlb::PENDING / 4) << 10) | (28 << 5) | 17;
+    for count in [512, 513, 768, 1024, 1025, 1536, 2049] {
+        let mut words = vec![0x91000400; count];
+        words[count - 1] = 0xd4000001;
+        for checked in [false, true] {
+            let compile = if checked { compile_checked } else { compile };
+            let emission = compile(
+                GuestPc(0x10000),
+                &words,
+                EntryContract::canonical(None),
+                geometry(),
+            )
+            .unwrap();
+            assert_eq!(
+                emission
+                    .code
+                    .iter()
+                    .filter(|word| **word == pending)
+                    .count(),
+                1 + (count - 1) / MAX_UNPOLLED_INSTRUCTIONS as usize
+            );
+        }
+        words[count - 1] = 0x54000001 | ((-(count as i32 - 1) as u32 & 0x7ffff) << 5);
+        let emission = compile(
+            GuestPc(0x10000),
+            &words,
+            EntryContract::canonical(None),
+            geometry(),
+        )
+        .unwrap();
+        if count <= MAX_UNPOLLED_INSTRUCTIONS as usize {
+            assert!(emission.instruction_budget <= MAX_UNPOLLED_INSTRUCTIONS);
+            assert_eq!(
+                emission.instruction_budget as usize,
+                if count == 512 { 1024 } else { count }
+            );
+        }
+        assert_eq!(
+            emission
+                .code
+                .iter()
+                .filter(|word| **word == pending)
+                .count(),
+            2 + (count - 1) / MAX_UNPOLLED_INSTRUCTIONS as usize
+        );
+    }
+}
+
+#[test]
 fn address_only_writeback_loop_keeps_a_mapped_base_and_rejects_numeric_uses() {
     for base in [3_u32, 16, 17, 28] {
         let load = 0xf8408402 | (base << 5);

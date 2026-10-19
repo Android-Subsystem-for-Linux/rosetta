@@ -1073,6 +1073,104 @@ impl Harness {
         Ok(())
     }
 
+    fn check_loop_budget(&self, original: &GuestImage) -> Result<(), String> {
+        const SPAN: usize = 1536;
+        const ADDS: u64 = (SPAN - 2) as u64;
+        let mut words = vec![0x91000400_u32; SPAN + 1];
+        words[SPAN - 2] = 0xf1000421;
+        words[SPAN - 1] = 0x54000001 | ((-(SPAN as i32 - 1) as u32 & 0x7ffff) << 5);
+        words[SPAN] = 0xd4000001;
+        let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        self.file
+            .write_all_at(&bytes, CODE_FILE)
+            .map_err(|e| e.to_string())?;
+        self.map(CODE, 8192, 5, CODE_FILE)?;
+        // 普通执行端通常只取256条；直接编译接口也必须独立满足预算。
+        let emission = a64shim::translate::block::compile(
+            a64shim::abi::GuestPc(CODE),
+            &words[..SPAN],
+            a64shim::translate::EntryContract::canonical(None),
+            a64shim::arena::table::Geometry::for_capacity(self.engine.ready().capacity)
+                .map_err(str::to_owned)?,
+        )
+        .map_err(|e| e.to_string())?;
+        self.engine
+            .probe_publication(vec![emission], true, || Ok(()))?;
+        let mut input = original.clone();
+        input.regs[1] = 17;
+        input.pstate = 0x20000000;
+        self.producer.publish(1, &input);
+        let (state, actual, _) = self.bounded_result("长循环预算进展")?;
+        let mut expected = input.clone();
+        expected.regs[0] += 17 * ADDS;
+        expected.regs[1] = 0;
+        expected.pc = CODE + words.len() as u64 * 4;
+        expected.pstate = 0x60000000;
+        if state != SYSCALL || actual.regs != expected.regs || !actual.can_resume_same(&expected) {
+            return Err(format!(
+                "长循环完整现场错误: {}",
+                image_difference(&actual, &expected)
+            ));
+        }
+        let emission = self.engine.probe_emission(CODE).ok_or("长循环没有发射物")?;
+        let pending = 0xb9400000 | ((a64shim::abi::engine::PENDING / 4) << 10) | (28 << 5) | 17;
+        if emission.instruction_budget != SPAN as u32
+            || emission
+                .code
+                .iter()
+                .filter(|word| **word == pending)
+                .count()
+                != 3
+        {
+            return Err(format!("长循环展开超预算: {}", emission.instruction_budget));
+        }
+        // 核对实际发射的全部guest加法；引擎的私有寄存器不占x0。
+        if emission
+            .code
+            .iter()
+            .filter(|word| **word == 0x91000400)
+            .count()
+            != SPAN - 2
+        {
+            return Err("长循环guest加法发射数量错误".into());
+        }
+        input.regs[1] = 1_000_000_000;
+        self.producer.publish(1, &input);
+        self.wait_taken(1)?;
+        self.interrupt_context(1)?;
+        let (state, actual, info) = self.bounded_result("长循环预算中断")?;
+        let completed = input.regs[1]
+            .checked_sub(actual.regs[1])
+            .ok_or("长循环计数倒退")?;
+        let mut expected = input;
+        expected.pc = actual.pc;
+        expected.regs[0] += completed * ADDS + if actual.pc == CODE + 4096 { 1024 } else { 0 };
+        expected.regs[1] -= completed;
+        if state != FAULT
+            || completed == 0
+            || ![CODE, CODE + 4096].contains(&actual.pc)
+            || actual.regs != expected.regs
+            || !actual.can_resume_same(&expected)
+            || i32::from_ne_bytes(info[..4].try_into().unwrap()) != libc::SIGCHLD
+        {
+            return Err(format!(
+                "长循环中断现场错误: {}",
+                image_difference(&actual, &expected)
+            ));
+        }
+        eprintln!(
+            "PASS loop_poll_budget words={SPAN} copies=1 completed={completed} full_context guest_adds={ADDS}"
+        );
+        if self
+            .sender
+            .call(libc::SYS_munmap as u64, [CODE + 4096, 4096, 0, 0, 0, 0])
+            != 0
+        {
+            return Err("长循环额外映射回收失败".into());
+        }
+        Ok(())
+    }
+
     fn check_long_exclusive(&self, original: &GuestImage) -> Result<(), String> {
         const SPAN: usize = 1536;
         const ADDS: u64 = (SPAN - 4) as u64;
@@ -4122,6 +4220,7 @@ pub fn run_with_writer(
     harness.check_sp_destination_pin(&original)?;
     harness.check_general_exclusive(&original)?;
     harness.check_long_exclusive(&original)?;
+    harness.check_loop_budget(&original)?;
     log::info!("check=indirect_fetch_faults");
     harness.check_indirect_fetch_faults(&original)?;
     log::info!("check=indirect_registers");
@@ -4420,7 +4519,7 @@ pub fn run_with_writer(
     log::info!("check=return_overflow");
     Harness::check_return_overflow(directory, &original)?;
     Ok(format!(
-        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"dit_full_state\":\"{dit_status}\",\"cache_maintenance\":{cache_maintenance},\"ic_fault\":{ic_fault},\"write_aliases\":{write_aliases},\"publication_race\":{publication_race},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"cache_maintenance\",\"ic_fault\",\"guest_code_store\",\"late_rw_alias\",\"ic_publication\",\"jit_reprotection\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"long_exclusive\",\"indirect_fetch_faults\",\"indirect_registers\",\"translation_optimizations\",\"hot_regions\",\"hot_region_interrupt\",\"profile_sampling\",\"hot_callee\",\"native_continuations\",\"return_overflow\",\"profile_exclusive\",\"profile_budget\",\"call_return_shapes\",\"late_link\",\"full_state\",\"zero_register_arithmetic\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
+        "{{\"result\":\"PASS\",\"capacity\":{},\"publication_mode\":\"{}\",\"differential_cases\":{},\"unavailable_cases\":{:?},\"interrupt_ns\":{},\"stop_ns\":{},\"cross_process_write\":{},\"dit_full_state\":\"{dit_status}\",\"cache_maintenance\":{cache_maintenance},\"ic_fault\":{ic_fault},\"write_aliases\":{write_aliases},\"publication_race\":{publication_race},\"checks\":[\"return_revalidation\",\"syscall_resume\",\"syscall_handoff\",\"instruction_sync\",\"cache_maintenance\",\"ic_fault\",\"guest_code_store\",\"late_rw_alias\",\"ic_publication\",\"jit_reprotection\",\"exclusive_tls_pressure\",\"exclusive_dynamic\",\"exclusive_cross_page\",\"exclusive_dynamic_cross_page\",\"exclusive_all_gpr_and_q\",\"long_exclusive\",\"loop_poll_budget\",\"indirect_fetch_faults\",\"indirect_registers\",\"translation_optimizations\",\"hot_regions\",\"hot_region_interrupt\",\"profile_sampling\",\"hot_callee\",\"native_continuations\",\"return_overflow\",\"profile_exclusive\",\"profile_budget\",\"call_return_shapes\",\"late_link\",\"full_state\",\"zero_register_arithmetic\",\"fetch_fault\",\"tpidr\",\"low_mapping\",\"migration\",\"publication_signal_sync\",\"stack_fault\",\"remap\",\"interrupt\",\"stop_running\"]}}",
         harness.engine.ready().capacity,
         harness.engine.probe_publication_mode(),
         differential.cases,
