@@ -1,5 +1,5 @@
 {
-  "说明": "文档测量结论的输入附录。这里只保存追溯信息，不保存开发过程；不同记录的成绩不能转记给其他产物。",
+  "说明": "文档测量结论的输入附录。这里只保存追溯信息，不保存开发过程；不同记录的成绩不能转记给其他产物。 最新完整ARM64结果以“ARM64 完整 baseline”的“当前产物”为准；最新Box64结果以“Box64官方测试最终产物对照”为准，其他记录保留各自原身份。",
   "ARM64 性能": {
     "结论": "../dbt/performance.md",
     "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB",
@@ -429,14 +429,31 @@
     "限制": "无guest代码执行，仅诊断模拟器验收预算；不外推手机性能；完整CLI行包含各ADB阶段，不能重复相加"
   },
   "ARM64 完整 baseline": {
-    "结论": "当前产物没有完整ARM64 baseline验收结论；已取消的部分执行不作验收，定点通过不替代完整256项与历史通过集合零回退。",
-    "当前产物": {
+    "结论": "validation.md；最新最终debug APK满足完整原版ARM64 baseline口径，252/256，四个已知失败保留；历史231/240/250/252集合全部零回退。",
+    "已取消的部分执行": {
+      "APK": "bd6d5c6ea9eb1ef297bb878d52d5feeeb774f1abeeb20af4ddb07ca5ed06ba69",
+      "测试 APK": "eac4a795ebf3597ed2663671f8ddd710c9bf61626c96fc455f1ec6bf8a31f10b",
+      "状态": "cancelled_by_user",
+      "已完成夹具目标": 7,
+      "已完成CLI分片": 167,
+      "完整验收": null,
+      "回收": "容器和Worker为空；仅移除本轮两个专用reverse；原始日志保留。",
+      "冻结文件": {
+        "tests/build/upstream/arm64/runs/20261019-api36-data-mapping/freeze.json": "dce6ad975a06a2da200a20a7d75c18a5af65c8fe1c89cf554153617274e3d02e",
+        "tests/build/upstream/arm64/runs/20261019-api36-data-mapping/staged-elf.json": "21c077869c1bf3da120a90903687d3d1ababee0dbe78cfbfaae474eb38f24300",
+        "tests/build/upstream/arm64/runs/20261019-api36-data-mapping/preflight-comparison.json": "39d7e8d5137b094ec927ba516ce250a851ad7d3efc2af1df43a80bc96bf53658",
+        "tests/build/upstream/arm64/runs/20261019-api36-data-mapping/baseline-source.json": "8d5d755d2899f6b66cc2f43014d76a587adddf846333d1f1099497d778592b6b",
+        "tests/build/upstream/arm64/runs/20261019-api36-data-mapping/cancellation.json": "a505fdc7c16a7406996a08da0972561c362b0669f264a85935a96a45ed48fe4f"
+      }
+    },
+    "预算边界": "显式timeout优先，否则Bazel size默认；每个上游分片分别计时，不给GTest子项重置预算；无声明5个ELF的900秒明确为补充诊断，不能当作上游预算。",
+    "较早未完成产物": {
       "APK": "3505efe3f6fc37ccf519b8e1f776106fc1c71618f3a7a8b189f0688b639b1b61",
       "测试 APK": "64a26507c8cc8111ea877bb5d7c1feb785b666857c5ce35970b3f2d20ab9f5b9",
       "构建": "debug",
       "完整验收": null
     },
-    "最近完成的完整参考": {
+    "较早完整参考": {
       "APK": "de89f1806d3d875a6dda07a295e590e727ce31c581106201bd92c7ecee5537f5",
       "测试 APK": "eac4a795ebf3597ed2663671f8ddd710c9bf61626c96fc455f1ec6bf8a31f10b",
       "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
@@ -495,23 +512,91 @@
         "tests/build/upstream/arm64/runs/20261019-api36-policy-fgs/cleanup.json": "e11e46950ed4796cf59d264e7e359bae0dd7559d670746711ee8d97c7a08676d"
       }
     },
-    "已取消的部分执行": {
-      "APK": "bd6d5c6ea9eb1ef297bb878d52d5feeeb774f1abeeb20af4ddb07ca5ed06ba69",
-      "测试 APK": "eac4a795ebf3597ed2663671f8ddd710c9bf61626c96fc455f1ec6bf8a31f10b",
-      "状态": "cancelled_by_user",
-      "已完成夹具目标": 7,
-      "已完成CLI分片": 167,
-      "完整验收": null,
-      "回收": "容器和Worker为空；仅移除本轮两个专用reverse；原始日志保留。",
+    "当前产物": {
+      "APK": "d9753e3d93476bafab67d8eaba5f3eab9169ca0f65a2ab9cdeb58856545aee06",
+      "测试 APK": "64a26507c8cc8111ea877bb5d7c1feb785b666857c5ce35970b3f2d20ab9f5b9",
+      "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
+      "源码内容提交": "2e97f60，收尾仅更新文档，运行源码逐路径复核一致",
+      "设备": "owned API36 emulator-5580 / ARM64 / 4KiB / Jobs2；模拟器只证明正确性与预算，不是物理性能",
+      "构建": "debug",
+      "完整验收": {
+        "completed_utc": "2026-10-19T02:29:27.236225+00:00",
+        "comparison_rc": 0,
+        "baseline_accepted": true,
+        "targets": 256,
+        "passed": 252,
+        "failed": {
+          "host_pty_test": 1,
+          "iouring_test": 1,
+          "mmap_test": 1,
+          "socket_netlink_netfilter_test": 1
+        },
+        "shards": 462,
+        "expected_body_cases": 14044,
+        "completed_body_cases": 14044,
+        "failed_body_cases": 279,
+        "timed_out_shards": [],
+        "histories": {
+          "original231": {
+            "count": 231,
+            "missing": [],
+            "regressed": []
+          },
+          "frozen240": {
+            "count": 240,
+            "missing": [],
+            "regressed": []
+          },
+          "previous250": {
+            "count": 250,
+            "missing": [],
+            "regressed": []
+          },
+          "previous252": {
+            "count": 252,
+            "missing": [],
+            "regressed": []
+          }
+        },
+        "post_device_inputs_checked": 277,
+        "apk_test_apk_runsc_and_local_rootfs_unchanged": true,
+        "runtime_source_matches_2e97f60": true,
+        "scope": "Final debug APK, complete original Jobs2 baseline; emulator correctness only. Nonzero targets remain failures, not converted to PASS."
+      },
+      "上游": {
+        "release": "release-20261005.0",
+        "commit": "97e8e896904cb364319cd9758241d3f0bd27a6f4",
+        "bazel_version": "8.3.1",
+        "timeout_seconds": {
+          "short": 60,
+          "moderate": 300,
+          "long": 900,
+          "eternal": 3600
+        },
+        "原始完整配置": "freeze.json保存完整逐目标声明、源码指纹与原分片配置，正文不复制第二份清单；compare.py已经逐项核对"
+      },
+      "正式与补充": "正式上游247/251，补充5/5；下限229且全部历史集合零回退，compare.py返回0。完整runner仍因四个真实失败返回1，没有把它改写为全通过。",
+      "子项": "14044活动子项均有终态，279失败原样保留；无缺失分片、无超时，不为子项重置预算",
+      "输入事后核对": "设备256 ELF与21库/aux共277冻结输入、安装APK/test APK、Mac runsc均未变；本机256 ELF另行逐份复核",
+      "回收": "最终容器列表为空；物理Worker进程无残留，仅App和Supervisor，已关闭自建5580；用户5564与手机未动",
       "冻结文件": {
-        "tests/build/upstream/arm64/runs/20261019-api36-data-mapping/freeze.json": "dce6ad975a06a2da200a20a7d75c18a5af65c8fe1c89cf554153617274e3d02e",
-        "tests/build/upstream/arm64/runs/20261019-api36-data-mapping/staged-elf.json": "21c077869c1bf3da120a90903687d3d1ababee0dbe78cfbfaae474eb38f24300",
-        "tests/build/upstream/arm64/runs/20261019-api36-data-mapping/preflight-comparison.json": "39d7e8d5137b094ec927ba516ce250a851ad7d3efc2af1df43a80bc96bf53658",
-        "tests/build/upstream/arm64/runs/20261019-api36-data-mapping/baseline-source.json": "8d5d755d2899f6b66cc2f43014d76a587adddf846333d1f1099497d778592b6b",
-        "tests/build/upstream/arm64/runs/20261019-api36-data-mapping/cancellation.json": "a505fdc7c16a7406996a08da0972561c362b0669f264a85935a96a45ed48fe4f"
+        "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-full-baseline/freeze.json": "cc240ed0bc9f73e537010883af26dc1e3a9f0d7edf6ea54c5e46adba12cae650",
+        "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-full-baseline/summary.json": "34f407cc24be99e5c3627998ef7f30c903ff517b724d768f625839889c601f2a",
+        "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-full-baseline/staged-elf.json": "21c077869c1bf3da120a90903687d3d1ababee0dbe78cfbfaae474eb38f24300",
+        "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-full-baseline/final-comparison.txt": "b0b30ebdb8474a227d5407b10945d365f61e64d99fbae5989a1b5f861d5ad10f",
+        "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-full-baseline/final-verification.json": "fc50688d9811afe85e644a90091f53c91286050981a92acfc216ff1032c7a8df",
+        "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-full-baseline/final-evidence-manifest.json": "26da98d622cd757159c1d1cfa71da621faa85277fe29df5ec661a0b9909cf7f6",
+        "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-full-baseline/post-device-inputs-sha256.txt": "f254ed33ae76fca425de51e2228f9ed44a5e76a4400d4103b5d431bb59184ba6",
+        "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-full-baseline/post-local-elf.json": "21c077869c1bf3da120a90903687d3d1ababee0dbe78cfbfaae474eb38f24300",
+        "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-full-baseline/cleanup-verification.json": "df3538633f369f76de2ec4dacce203fc13a9d948e8596129ec233e2a9e93beec",
+        "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-full-baseline/containers-after.txt": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+        "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-full-baseline/processes-after.txt": "c9f92ba224ff808894ead24c903de6a7d54d337e1910e2e8b5927babf91519a9",
+        "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-shutdown.txt": "c8688fc34ee1d36f2e975dad0607555ba84d8951ccb39e69b7ab7a5d159ec81f",
+        "tests/build/reports/a64shim-overnight-20261019/loop-budget/api36-full-baseline.log": "fd334fbc1876b66559473d72389ca4c61199cba89008baf1c77c2935cef2e839",
+        "tests/build/reports/a64shim-overnight-20261019/collect_baseline.py": "4839acaaf883ab4e2c69ed238ecc4c5c7a71b9f133d91c11e4ba570f7a822afc",
+        "tests/upstream/reference/pass-sets.json": "eb8a0d54952896ab04052cae831d1ca07904afdd1c9900b1e833c7776d61b926"
       }
-    },
-    "预算边界": "显式timeout优先，否则Bazel size默认；每个上游分片分别计时，不给GTest子项重置预算；无声明5个ELF的900秒明确为补充诊断，不能当作上游预算。"
+    }
   },
   "隔离目标预算诊断": {
     "结论": "isolated-tests.md",
@@ -1307,7 +1392,8 @@
         "tests/build/a64bench/analysis/20261019-readonly-map/v2/emulator-5580.stdout": "81f18517690eb9c253c1991ed281b104802e2e922ee84465b5cfac512f3051ec"
       }
     },
-    "源码绑定": "独立探针与当前APK中的Engine源码一致，见数据映射维护验证与stub复用验证的源码指纹；Go空闲保留策略不在独立探针内。"
+    "源码绑定": "与该条数据映射/复用产物一致；旧90/136及API26记录不转记最新源码，最新API26兼容尚未重跑。",
+    "性质": "较早数据映射/复用产物的独立冻结机制参考；不是最终源码的新回归。最新两核debug/release结果见“a64shim真机指令与准备区诊断”。"
   },
   "a64shim 发射器与探针源码": {
     "基提交": "dcfe951",
@@ -2468,7 +2554,7 @@
       "tests/build/reports/a64shim-overnight-20261019/loop-budget/quality-build-probe-final.log": "3b139a4dfe7ea92ba65783d9d76b7e4128441e06a7ad40221aea4f6514f04e8c"
     },
     "初次探针诊断": "原768条普通代码经正常执行端被分成256条块，未构造被测单块；原rc1记录保留api36-engine，不作为通过或guest结果错误。改用现有直接编译和发布探针验证完整输入。",
-    "完整验收边界": "旧4cd候选的API36全量运行已取消并保留cancellation.json/原夹具，不能计为上游超时或验收通过；最终d975产物在新目录独立从头执行Jobs2，未移用旧候选成绩。",
+    "完整验收边界": "旧4cd候选API36全量已取消并保留cancellation/原夹具，不计上游超时或通过；最终d975在新目录独立完成256目标、462原片及14044子项，252通过、四类279失败保留，所有历史通过集合零回退、无超时，验收通过。未挪用旧候选成绩。",
     "质量检查": "完整qualityCheck --warning-mode fail与APK/test APK构建通过，32秒"
   },
   "gVisor原生与产品256目标诊断": {
@@ -2510,7 +2596,7 @@
   "a64shim真机指令与准备区诊断": {
     "源码提交": "2e97f60，Prepared源码与b5e1b61一致",
     "条件": "Redmi SM4375 API34，实际单CPU affinity为A78 CPU7/A55 CPU0；冻结debug/release独立Engine分别验证，不合并计时；淘汰另用独立State诊断，均非APK整程序计时",
-    "指令": "debug、release分别在两核各198个差分通过、43个硬件不支持，实际CPU允许集合逐次核对；完整现场与长独占真实进展、1536条长循环真实执行/中断通过；DIT手机未公布硬件支持，UNAVAILABLE，不称手机DIT通过；API36支持DIT的237差分单独绑定",
+    "指令": "debug、release分别在两核各198个差分通过、43项设备能力不可用，实际CPU允许集合逐次核对；完整现场与长独占真实进展、1536条长循环真实执行/中断通过；DIT手机未公布硬件支持，UNAVAILABLE，不称手机DIT通过；API36支持DIT的237差分单独绑定",
     "淘汰": "固定4096容量、8192次淘汰、5对正反顺序；原/当前Prepared实际源码同一个Record布局；A78中位0.869684270→0.015152292秒，A55中位8.034770570→0.057498437秒；这是State插入淘汰路径A/B，不代表ISA或App提速",
     "预算": "两路均保留4096条；同样32MiB估算上限；额外索引/Arc计入估算使6979584→7520256字节；不宣称在途对象/进程内存硬上限",
     "产物": {
@@ -2561,8 +2647,19 @@
       "tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/native-staged-sha256-after.txt": "67b355e79225092619f66a012d7c6c9db35052efc16bb5f26f0baeb8d6e7f27a",
       "tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/cleanup.json": "0c2a40cb627eef40de4e3b3f63b30d7d522dd9f9a9883b72c9d709c630bf1f9e",
       "tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/device-after-cleanup.json": "4db1d4ebf67114f1ee0524b43ae7e4d3f7ff3a1789ec1d91e799643b54763f0a",
-      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-old-run-cleanup.json": "fe63decf80c21aa764ec5eeb1729a4a046aaa6d8847adc0ee6c238f8d6501fa1"
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-old-run-cleanup.json": "fe63decf80c21aa764ec5eeb1729a4a046aaa6d8847adc0ee6c238f8d6501fa1",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/unmatched-program-comparison.json": "0e80a597002443b556c644729eff44fb1842d887d6d55661a656d4cce20534b1",
+      "tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/unmatched-program-comparison.csv": "0a4573e6cc0a5d2039ec21295dff9b2e4a89d5bf5f1a8c9eeb2da547d24db6b7"
     },
-    "回收": "本次Box64测试与native参考两个专用目录已回收，安装APK/runsc/原件指纹核对未变；原全矩阵/空片/FIFO六个已记录controller根用FD相对工具回收，原rootfs与App共享缓存保留"
+    "回收": "本次Box64测试与native参考两个专用目录已回收，安装APK/runsc/原件指纹核对未变；原全矩阵/空片/FIFO六个已记录controller根用FD相对工具回收，原rootfs与App共享缓存保留",
+    "未匹配历史观察": "同六项五轮中位数较3505观察值高约0.04%～9.71%，当前样本未显示整程序加速；两轮缓存组历史、Mac负载、调度和设备状态未匹配，不能据此确认因果回退或收益。原值/身份/边界留独立验证产物，不并入当前与原生正文。"
+  },
+  "最新实现分层测量覆盖": {
+    "结论": "../dbt/performance.md；../dbt/x64-performance.md",
+    "最新结果": "最终debug APK官方Box34及六项五轮共128通过；debug/release独立Engine两核各198差分与设备能力边界；正确性与性能计时不混用；完整ARM64 baseline252/256且全部历史通过集合零回退，剩余性能与API26覆盖缺口不因此消失",
+    "未完成的新测量": "最新源码的ARM64完整16输入及Box64固定发射码完整分层性能未重新测量；最新APK的syscall stress/ARM64完整业务性能未重测，旧表标独立冻结机制诊断",
+    "兼容边界": "API26的旧debug/release各184差分记录保留，最新源码API26兼容回归未重新执行；不转记新版本",
+    "结论边界": "没有证明递归43%或Box发射码约两倍的旧诊断差距已下降，没有严格不可能性证明；局部State淘汰诊断不等于整程序优化收益",
+    "截止": "2026-10-19 10:00北京时间后未启动新优化候选或实验，heartbeat已设PAUSED；只完成既已开始验证的收尾，不把截止视为全部任务成功"
   }
 }
