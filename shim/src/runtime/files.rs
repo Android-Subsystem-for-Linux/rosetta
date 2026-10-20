@@ -162,6 +162,12 @@ pub struct Table {
 }
 
 impl Table {
+    /// 表仍持有的描述符资源数。退役后仅由映射持有的 FD 不在其中，
+    /// 因此该诊断值不能用来替代进程实际 FD 压力。
+    pub fn resource_count(&self) -> usize {
+        self.state.lock().expect("映射资源表锁损坏").resources.len()
+    }
+
     pub fn seeded(source: u64, id: u64, file: Arc<OwnedFd>) -> io::Result<Self> {
         if source > i32::MAX as u64 || id == 0 {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));

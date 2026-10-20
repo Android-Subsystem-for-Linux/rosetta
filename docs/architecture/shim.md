@@ -29,7 +29,8 @@ flowchart LR
 | `runtime::Arena` | 一次建立 memfd 的 RW/RX 双映射，按显式页对齐预算在同一区内追加发布多份产物。对写别名做数据缓存清理，对执行别名做指令缓存失效；不会为每一份产物调用 mmap/mprotect。当前尚无区内回收，满额报错。 |
 | `runtime::Executable` | 持有产物、执行偏移和代码区的共享所有权。Arena 销毁后已发布实例仍有效，最后一个持有者释放两份映射。不与旧运行时共享缓存。 |
 | `runtime::ExecutionThread` | 绑定创建它的原生线程，不能跨线程移动。入口登记当前执行实例，退出清除登记；同步故障恢复 Frame 后返回 `Stop::Fault`，正常退出返回 `Stop::Boundary`。 |
-| `runtime::files::Table` | 沿用[映射文件交付契约](../ipc/mapping-files.md)，只维护一份资源与关联。批次先在锁外导入 FD、取得 dev/inode，再校验关联与退役并原子提交序号；映射取得 Arc 后不持表锁，退役不撤销仍被持有的 FD。它尚未通过新控制服务接入产品。 |
+| `runtime::control::ControlServer` | 拥有一条既定 P2P 控制连接及其压力监测任务。接收映射 FD、主动报告真实 FD 压力；取消时同步打断 socket。调度、执行线程停止与产品构造尚未接入。 |
+| `runtime::files::Table` | 沿用[映射文件交付契约](../ipc/mapping-files.md)，只维护一份资源与关联。控制服务在锁外导入 FD、取得 dev/inode，再校验关联与退役并原子提交序号；映射取得 Arc 后不持表锁，退役不撤销仍被持有的 FD。 |
 | `recovery` | 纯 Rust 的位置解释和架构恢复，基于原生快照与保存帧恢复当前支持的状态；不访问宿主内存、不分配、不等锁。 |
 | `state::Frame` | 独立执行器的寄存器帧。A64 保存全部 GPR、逻辑 SP、NZCV、Q0–Q31、FPCR/FPSR 和虚拟 TLS。x64 当前只保存已实现整数指令所需的 GPR、RFLAGS 与 FS/GS，完整 SIMD、x87 等架构状态尚未完成。 |
 
@@ -45,7 +46,7 @@ flowchart LR
 |---|---|
 | `mimalloc`：全局分配器 | 宿主与 Android 统一使用，不按目标平台切换分配器。 |
 | `android_logger`、`log`：Android 日志 | 已在执行线程冷初始化路径设置日志后端；完整执行器的诊断路径尚须落实。 |
-| `zbus`、`async-io`、`futures-lite`：既定执行端控制通信 | 保留依赖；新运行时的控制端实现尚未完成，不能用省略通信能力代替迁移。 |
+| `zbus`、`async-io`、`futures-lite`：既定执行端控制通信 | P2P 服务、映射资源交付和压力监测已有独立实现；完整执行器的引导、停止与回收仍须接入。 |
 | `uniffi`、`prost` 及生成工具：语言接口与共享消息 | protobuf 已由唯一 schema 生成并用于引导几何校验；UniFFI 产品导出与 Android 交付尚未完成。 |
 | `libc`、`rustix`、`ndk`、`ndk-sys`、`linux-raw-sys`、`zerocopy`：原生 API 与布局 | 当前部分原生路径已使用 libc；其余既定原生接入能力仍须逐项落实。 |
 | `serde`、`postcard`、`xxhash-rust`、`rusqlite`：序列化、身份与持久缓存 | 保留依赖；完整缓存机制及唯一 schema 所有权的切换尚未完成。 |
@@ -61,6 +62,10 @@ flowchart LR
 | `memory.rs` | 有效地址编码、临时寄存器选择和片段内 SP 对齐证明。 |
 | `memory/transfer.rs` | 实际访存、载入结果与基址写回，以及成功后的精确恢复点。 |
 | `control.rs` | 内部跳转、条件分支、调用和冷出口。 |
+
+控制服务按连接、线参数接收、压力监测组织；压力策略、目录清点和事件等待是同一监测器的关联实现，不再各建管理链。`start` 接管 FD 并认证，`run(self)` 消费服务所有权、立即首报；服务须与 Sentry 握手并行，完整执行器的同步构造不能等待认证完成。资源提交并释放表锁后才唤醒监测，反向 RPC 不持资源锁。
+
+监测预开一个 CLOEXEC 目录并复用固定缓冲，耗尽 FD 后仍可清点。服务另持取消用 FD 引用，同步 shutdown 可打断认证和挂起写入；单纯等待 zbus 的异步 close 可能先等待写锁。zbus 默认还有自己的连接驱动线程，shutdown 不等于 join 其内部任务。执行器停止与共享分配的回收仍属于尚未接入的完整生命周期。
 
 ## 生成代码的成本约束
 
@@ -127,3 +132,5 @@ PRFM/PRFUM 是预取提示，保留地址与提示编码，但不做数据访问
 运行 `bash shim/tools/device-tests.sh SERIAL REPORT_DIR [CPU_MASK]` 可交叉编译并执行独立设备测试，取回实际发射物，由 NDK LLVM 逐条反汇编。报告目录保存输入、机器码、恢复位置记录、设备信息与测试日志。恢复测试在每个可达原生指令前插入真实 BRK，从内核现场逐项比较已支持状态；不可达注入点单独列出，不计为通过。报告还保留对应原生现场及恢复后的捕获包。这条命令不安装 APK，也不运行 gVisor baseline。
 
 访存成功矩阵使用与地址相关的数据图案，避免错误地址仍读到相同字节。独立原生对照包括带符号载入边界、基址写回、预取及跨页故障；跨页 store 的已写前缀与同机原生行为比较，不假定失败前绝无部分写入。寄存器偏移、PC 相对载入和索引写回还逐原生指令检查成功前后的架构状态，SP 写回与分支合流则用连续指令验证。
+
+`bash shim/tools/control-tests.sh SERIAL REPORT_DIR [CPU_MASK]` 使用当前新 Rust 服务与未修改的 Go 控制驱动做真实互通，构建独立 release peer，不安装 APK。覆盖认证、首次压力报告、FD 权限与引用、重复批次、退役、真实 EMFILE、零软上限、恢复及断连；临时 stdio 命令只存在于独立测试端，不进入产品协议。库内测试另覆盖首报拒绝/超时、认证/空闲/在途请求取消、真实发送背压，以及反向报告挂起时的正向 FD 交付。这些验证不替代 APK 内执行器生命周期与普通程序验收。
