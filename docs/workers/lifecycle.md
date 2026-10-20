@@ -21,6 +21,8 @@ flowchart TB
 
 Supervisor 持有统一启动记录和管理绑定。存活 sentry 持有自身保活，以及唯一 gofer、活跃/清理/空闲 executor 的真实重要绑定。角色没有自己的 FGS；这些连接不能因 Supervisor 更替而丢失。
 
+Supervisor 在创建时立即确认前台状态，每次 `onStartCommand` 也同步调用同一前台确认逻辑，再返回 `START_STICKY`。已有绑定实例收到新的前台启动请求时不一定再次执行 `onCreate`，因此不能只在创建时调用 `startForeground`。初始化仍由原就绪门协调，不新增启动状态接口。见 [Android 前台服务启动约定](https://developer.android.com/develop/background-work/services/fgs/launch)。
+
 retainSelf 返回同一个同时实现 ServiceConnection 与 AutoCloseable 的绑定对象；关闭该对象即解绑自身保活，不另包装一个关闭接口。协程与 Service 销毁顺序见[生命周期根](management.md#service-的协程树)。
 
 新建使用 BIND_AUTO_CREATE；sentry 的子实例保活连接同时使用 BIND_IMPORTANT，建立后必须匹配同一 IWorker/角色 Binder。[绑定标志](https://developer.android.com/reference/android/content/Context#BIND_AUTO_CREATE)

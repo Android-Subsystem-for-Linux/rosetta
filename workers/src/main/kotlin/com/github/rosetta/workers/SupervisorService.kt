@@ -118,7 +118,11 @@ class SupervisorService : ComponentService() {
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // A bound instance may receive another foreground start without onCreate.
+        startFgs()
+        return START_STICKY
+    }
 
     override fun onDestroy() {
         lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
