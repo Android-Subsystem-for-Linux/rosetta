@@ -4,6 +4,8 @@
 
 Rosetta 在一个普通 Android 应用里运行 Linux 容器:不需要宿主 root、硬件虚拟化或系统修改。gVisor 的 Sentry 提供 Linux 内核语义,纯 Rust 的 DBT(a64shim)让 guest 的 arm64 指令在 Android AMS 管理的普通进程里执行。x86_64 程序先由 Box64 翻译为 arm64，再进入同一执行链。
 
+独立的新执行端见 [shim 双前端执行端](shim.md)，当前尚未切换产品。
+
 ## 设计原则
 
 | 原则 | 含义 |

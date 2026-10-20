@@ -5,8 +5,8 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$repo"
 export GOMODCACHE="${GOMODCACHE:-$repo/.tools/gomodcache}"
 export GOCACHE="${GOCACHE:-$repo/.tools/gocache}"
-# a64shim 是 Cargo workspace（引擎、探针、UniFFI 生成器）；a64bench 是独立的客体程序。
-manifests=(a64shim/Cargo.toml tests/bench/a64bench/Cargo.toml)
+# 新旧引擎分别检查；a64bench 是独立的客体程序。
+manifests=(a64shim/Cargo.toml shim/Cargo.toml tests/bench/a64bench/Cargo.toml)
 
 case "${1:-}" in
   format)
@@ -37,6 +37,7 @@ case "${1:-}" in
     # 宿主只编译纯译码/翻译模块与生成器；探针依赖 Android 运行时。
     cargo clippy --locked --manifest-path a64shim/Cargo.toml --workspace --exclude a64shim-probes \
       --all-targets --features a64shim/probe -- -D warnings
+    cargo clippy --locked --manifest-path shim/Cargo.toml --all-targets -- -D warnings
     sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}
     ndk_version=$(sed -n 's/^ndkVersion=//p' gradle.properties)
     export ANDROID_NDK="$sdk/ndk/$ndk_version"
@@ -46,6 +47,7 @@ case "${1:-}" in
     export AR_aarch64_linux_android="$prebuilt/bin/llvm-ar"
     cargo clippy --locked --manifest-path a64shim/Cargo.toml -p a64shim -p a64shim-probes \
       --target aarch64-linux-android --all-targets -- -D warnings
+    cargo clippy --locked --manifest-path shim/Cargo.toml --target aarch64-linux-android --all-targets -- -D warnings
     cargo clippy --locked --manifest-path tests/bench/a64bench/Cargo.toml --target aarch64-unknown-linux-musl --all-targets -- -D warnings
     ;;
   *) echo "usage: $0 {go|rust|format}" >&2; exit 2 ;;

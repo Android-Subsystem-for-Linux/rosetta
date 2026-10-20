@@ -1,0 +1,246 @@
+//! A64 轻路径：仅把需要虚拟化的效果展开，其他指令保留原编码。
+#![forbid(unsafe_code)]
+
+use super::DecodeError;
+use crate::{ir::*, source::Isa};
+use yaxpeax_arch::{Decoder, U8Reader};
+use yaxpeax_arm::armv8::a64::{InstDecoder, Opcode, Operand};
+
+fn register(bits: u32) -> Register {
+    if bits & 31 == 31 {
+        Register::Zero
+    } else {
+        Register::Gpr((bits & 31) as u8)
+    }
+}
+fn base(bits: u32) -> Register {
+    if bits & 31 == 31 {
+        Register::Sp
+    } else {
+        register(bits)
+    }
+}
+fn target(pc: u64, immediate: u32, bits: u32, shift: u32) -> u64 {
+    pc.wrapping_add_signed(((i64::from(immediate) << (64 - bits)) >> (64 - bits)) << shift)
+}
+
+pub fn decode(bytes: &[u8], pc: u64) -> Result<Instruction, DecodeError> {
+    let encoded: [u8; 4] = bytes
+        .get(..4)
+        .ok_or(DecodeError::Truncated { isa: Isa::A64, pc })?
+        .try_into()
+        .expect("four bytes");
+    let word = u32::from_le_bytes(encoded);
+    let unsupported = || DecodeError::Unsupported {
+        isa: Isa::A64,
+        pc,
+        detail: format!("编码 {word:08x}"),
+    };
+    let rt = register(word);
+    let rn = register(word >> 5);
+    let operation = if word & 0x7c00_0000 == 0x1400_0000 {
+        Operation::Exit {
+            kind: if word >> 31 == 0 {
+                ExitKind::Jump
+            } else {
+                ExitKind::Call
+            },
+            target: Value::Immediate(target(pc, word & 0x3ff_ffff, 26, 2)),
+            condition: None,
+        }
+    } else if word & 0xff00_0010 == 0x5400_0000 {
+        Operation::Exit {
+            kind: ExitKind::Jump,
+            target: Value::Immediate(target(pc, (word >> 5) & 0x7ffff, 19, 2)),
+            condition: Some(Condition::A64((word & 15) as u8)),
+        }
+    } else if word & 0x7e00_0000 == 0x3400_0000 {
+        Operation::Exit {
+            kind: ExitKind::Jump,
+            target: Value::Immediate(target(pc, (word >> 5) & 0x7ffff, 19, 2)),
+            condition: Some(Condition::Zero {
+                register: rt,
+                wide: word >> 31 != 0,
+                nonzero: word & (1 << 24) != 0,
+            }),
+        }
+    } else if word & 0x7e00_0000 == 0x3600_0000 {
+        Operation::Exit {
+            kind: ExitKind::Jump,
+            target: Value::Immediate(target(pc, (word >> 5) & 0x3fff, 14, 2)),
+            condition: Some(Condition::Bit {
+                register: rt,
+                bit: (((word >> 19) & 31) | ((word >> 26) & 32)) as u8,
+                nonzero: word & (1 << 24) != 0,
+            }),
+        }
+    } else if matches!(word & 0xffff_fc1f, 0xd61f_0000 | 0xd63f_0000 | 0xd65f_0000) {
+        Operation::Exit {
+            kind: if word & 0x0040_0000 != 0 {
+                ExitKind::Return
+            } else if word & 0x0020_0000 != 0 {
+                ExitKind::Call
+            } else {
+                ExitKind::Jump
+            },
+            target: Value::Register(rn),
+            condition: None,
+        }
+    } else if word & 0xffe0_001f == 0xd400_0001 {
+        Operation::Exit {
+            kind: ExitKind::Syscall,
+            target: Value::Immediate(pc + 4),
+            condition: None,
+        }
+    } else if word == 0xd503_3fdf {
+        Operation::Exit {
+            kind: ExitKind::InstructionSync,
+            target: Value::Immediate(pc + 4),
+            condition: None,
+        }
+    } else if matches!(word & !31, 0xd53b_d040 | 0xd53b_d060) {
+        Operation::TlsRead {
+            destination: rt,
+            slot: if word & 0x20 == 0 {
+                Tls::Tpidr
+            } else {
+                Tls::TpidrReadOnly
+            },
+        }
+    } else if word & !31 == 0xd51b_d040 {
+        Operation::TlsWrite {
+            source: rt,
+            slot: Tls::Tpidr,
+        }
+    } else if word & 0x1f00_0000 == 0x1000_0000 {
+        let immediate = (((word >> 5) & 0x7ffff) << 2) | ((word >> 29) & 3);
+        let value = if word >> 31 != 0 {
+            target(pc & !4095, immediate, 21, 12)
+        } else {
+            target(pc, immediate, 21, 0)
+        };
+        Operation::Move {
+            destination: rt,
+            source: Value::Immediate(value),
+            width: Width::Double,
+        }
+    } else if word & 0x1f80_0000 == 0x1100_0000 {
+        let set_flags = word & (1 << 29) != 0;
+        Operation::Binary {
+            kind: if word & (1 << 30) == 0 {
+                Binary::Add
+            } else {
+                Binary::Sub
+            },
+            destination: Some(if set_flags { rt } else { base(word) }),
+            left: Value::Register(base(word >> 5)),
+            right: Value::Immediate(
+                u64::from((word >> 10) & 4095) << if word & (1 << 22) != 0 { 12 } else { 0 },
+            ),
+            width: if word >> 31 == 0 {
+                Width::Word
+            } else {
+                Width::Double
+            },
+            flags: if set_flags {
+                Flags::A64
+            } else {
+                Flags::Preserve
+            },
+        }
+    } else if word & 0x3b00_0000 == 0x3900_0000 && word & (1 << 26) == 0 {
+        let width = match word >> 30 {
+            0 => Width::Byte,
+            1 => Width::Half,
+            2 => Width::Word,
+            _ => Width::Double,
+        };
+        let address = Address {
+            base: Value::Register(base(word >> 5)),
+            index: None,
+            displacement: i64::from((word >> 10) & 4095) << (word >> 30),
+            address32: false,
+            segment: None,
+        };
+        match (word >> 22) & 3 {
+            0 => Operation::Store {
+                source: Value::Register(rt),
+                address,
+                width,
+                ordering: Ordering::A64,
+            },
+            1 => Operation::Load {
+                destination: rt,
+                address,
+                width,
+                ordering: Ordering::A64,
+            },
+            _ => return Err(unsupported()),
+        }
+    } else {
+        let instruction = InstDecoder::default()
+            .decode(&mut U8Reader::new(&encoded))
+            .map_err(|_| DecodeError::Invalid { isa: Isa::A64, pc })?;
+        if matches!(instruction.opcode, Opcode::Invalid | Opcode::UDF) {
+            return Err(DecodeError::Invalid { isa: Isa::A64, pc });
+        }
+        let group = (word >> 25) & 15;
+        // 仅数据处理组可直通。分支/系统/访存即使解码成功也必须显式实现。
+        if !matches!(group, 8 | 9 | 5 | 13 | 7 | 15) {
+            if word == 0xd503_201f {
+                return Ok(Instruction {
+                    pc,
+                    length: 4,
+                    operation: Operation::Nop,
+                });
+            }
+            return Err(unsupported());
+        }
+        let mut touches = 0u32;
+        let mut sp = false;
+        for operand in instruction.operands {
+            match operand {
+                Operand::Register(_, n) | Operand::RegShift(_, _, _, n) => {
+                    if n < 31 {
+                        touches |= 1 << n;
+                    }
+                }
+                Operand::RegisterOrSP(_, n) => {
+                    if n == 31 {
+                        sp = true;
+                    } else {
+                        touches |= 1 << n;
+                    }
+                }
+                Operand::RegisterPair(_, n) => {
+                    if n < 30 {
+                        touches |= 3 << n;
+                    } else {
+                        return Err(unsupported());
+                    }
+                }
+                Operand::SIMDRegister(..)
+                | Operand::SIMDRegisterElements(..)
+                | Operand::SIMDRegisterElementsLane(..)
+                | Operand::SIMDRegisterElementsMultipleLane(..)
+                | Operand::SIMDRegisterGroup(..)
+                | Operand::SIMDRegisterGroupLane(..)
+                | Operand::Immediate(..)
+                | Operand::ImmediateDouble(..)
+                | Operand::ImmShift(..)
+                | Operand::ImmShiftMSL(..)
+                | Operand::Imm64(..)
+                | Operand::Imm16(..)
+                | Operand::Nothing
+                | Operand::ConditionCode(..) => {}
+                _ => return Err(unsupported()),
+            }
+        }
+        Operation::A64 { word, touches, sp }
+    };
+    Ok(Instruction {
+        pc,
+        length: 4,
+        operation,
+    })
+}

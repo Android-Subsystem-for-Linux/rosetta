@@ -85,6 +85,7 @@ tasks.register("qualityCheck") {
     group = "verification"
     description = "Check architecture, Kotlin/Android, Go and Rust; no device baseline."
     dependsOn("detekt", "ktlintCheck", "goLint", "rustLint")
+    dependsOn(":shim:check")
     dependsOn(
         ":app:lintDebug",
         ":workers:lintDebug",

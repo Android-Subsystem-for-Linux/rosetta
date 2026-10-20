@@ -1,0 +1,122 @@
+use shim::{
+    backend::{CompileError, Compiler},
+    frontend::{self, DecodeError},
+    ir::*,
+    source::{Isa, Source},
+    state::Frame,
+};
+
+#[test]
+fn source_identity_is_isa_and_exact_bytes() {
+    let source = Source::new(Isa::X64, 4095, &[0x66, 0xb8, 0x34, 0x12][..]).unwrap();
+    assert_eq!(source.end(), 4099);
+    assert!(source.matches(&[0x66, 0xb8, 0x34, 0x12]));
+    assert!(!source.matches(&[0x66, 0xb8, 0x34, 0x13]));
+    assert!(Source::new(Isa::A64, 4095, &[0; 4][..]).is_err());
+    assert!(Source::new(Isa::A64, 4096, &[0; 3][..]).is_err());
+}
+
+#[test]
+fn variable_length_instruction_can_cross_a_page() {
+    let instruction =
+        frontend::decode(Isa::X64, &[0x48, 0xb8, 1, 2, 3, 4, 5, 6, 7, 8], 4095).unwrap();
+    assert_eq!(instruction.length, 10);
+    assert_eq!(instruction.next_pc(), 4105);
+    assert!(matches!(
+        instruction.operation,
+        Operation::Move {
+            source: Value::Immediate(0x0807_0605_0403_0201),
+            ..
+        }
+    ));
+    assert!(matches!(
+        frontend::decode(Isa::X64, &[0x48, 0xb8, 1], 4095),
+        Err(DecodeError::Truncated { .. })
+    ));
+}
+
+#[test]
+fn x64_tls_and_rip_relative_addresses_are_logical() {
+    let instruction =
+        frontend::decode(Isa::X64, &[0x64, 0x48, 0x8b, 0x05, 1, 0, 0, 0], 0x1000).unwrap();
+    let Operation::Load { address, .. } = instruction.operation else {
+        panic!("not load")
+    };
+    assert_eq!(address.base, Value::Immediate(0x1008));
+    assert_eq!(address.segment, Some(Tls::Fs));
+    assert_eq!(address.displacement, 1);
+}
+
+#[test]
+fn unknown_legal_instructions_do_not_silently_fall_back() {
+    assert!(matches!(
+        frontend::decode(Isa::X64, &[0xf3, 0xa4], 0),
+        Err(DecodeError::Unsupported { .. })
+    ));
+    // 原始 SVC 不得进入 A64 直通路径。
+    assert!(matches!(
+        frontend::decode(Isa::A64, &0xd400_0001u32.to_le_bytes(), 0)
+            .unwrap()
+            .operation,
+        Operation::Exit {
+            kind: ExitKind::Syscall,
+            ..
+        }
+    ));
+    let source = Source::new(Isa::A64, 0, &0x8b01_0210u32.to_le_bytes()[..]).unwrap();
+    assert!(matches!(
+        Compiler::compile(source),
+        Err(CompileError::RegisterContract { .. })
+    ));
+}
+
+#[test]
+fn a64_retains_simple_words_and_x64_branches_are_direct() {
+    let source = Source::new(Isa::A64, 0x1000, &0x8b01_0000u32.to_le_bytes()[..]).unwrap();
+    let artifact = Compiler::compile(source).unwrap();
+    assert_eq!(&artifact.code()[..4], &0x8b01_0000u32.to_le_bytes());
+    let source = Source::new(
+        Isa::X64,
+        0x1000,
+        &[0x48, 0x01, 0xd8, 0x48, 0x83, 0xe9, 1, 0x75, 0xf7][..],
+    )
+    .unwrap();
+    let artifact = Compiler::compile(source).unwrap();
+    assert_eq!(artifact.instruction_count(), 3);
+    // 没有 BL/BLR/SVC；回边直接留在这份发射物里。
+    for word in artifact.code().as_chunks::<4>().0 {
+        let word = u32::from_le_bytes(*word);
+        assert_ne!(word & 0xfc00_0000, 0x9400_0000);
+        assert_ne!(word & 0xffff_fc1f, 0xd63f_0000);
+        assert_ne!(word & 0xffe0_001f, 0xd400_0001);
+    }
+}
+
+#[test]
+fn deferred_flags_preserve_control_bits() {
+    let mut state = Frame::new(Isa::X64);
+    state.flags = 0x202;
+    for (left, right, result, tag, expected) in [
+        (u64::MAX, 1, 0, 9, 0x257),
+        (0, 1, u64::MAX, 10, 0x297),
+        (0x7fff_ffff, 1, 0x8000_0000, 1, 0xa96),
+        (1, 1, 0, 2, 0x246),
+    ] {
+        state.deferred = [left, right, result, tag];
+        state.materialize_flags();
+        assert_eq!(state.flags, expected);
+        assert_eq!(state.deferred, [0; 4]);
+    }
+}
+
+#[test]
+fn a64_simple_arithmetic_and_addressing_do_not_add_moves() {
+    for (word, expected_bytes) in [(0xf100_0442u32, 4), (0xf940_0420, 8)] {
+        let source = Source::new(Isa::A64, 0, &word.to_le_bytes()[..]).unwrap();
+        let code = Compiler::compile(source).unwrap();
+        assert_eq!(
+            code.state_points()[0].end - code.state_points()[0].start,
+            expected_bytes
+        );
+    }
+}
