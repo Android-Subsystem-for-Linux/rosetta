@@ -26,8 +26,10 @@ fn main() {
     hash_field(&mut compiler, b"proto/rosetta/hosted/executor.proto");
     hash_field(&mut compiler, &protocol);
     for (name, path) in configuration_inputs(&root) {
-        println!("cargo:rerun-if-changed={}", path.display());
         if path.exists() {
+            // 不存在的路径会让 Cargo 每次都判 stale；实际配置变化同时
+            // 由 Cargo 自身跟踪，已有配置的内容也明确纳入此身份。
+            println!("cargo:rerun-if-changed={}", path.display());
             hash_field(&mut compiler, name.as_bytes());
             hash_field(&mut compiler, &fs::read(path).expect("Cargo configuration"));
         }
