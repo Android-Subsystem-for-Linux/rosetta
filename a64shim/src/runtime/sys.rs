@@ -913,6 +913,9 @@ mod tests {
                 "--exact",
                 "runtime::sys::tests::signal_pipe_kill_child",
                 "--nocapture",
+                // Keep the readiness marker on its own line even when CPU
+                // affinity makes libtest choose one child test thread.
+                "--format=terse",
             ])
             .env("ROSETTA_SIGNAL_KILL_CHILD", "1")
             .stdin(Stdio::from(reader))
