@@ -2712,5 +2712,28 @@
       "tests/build/reports/sse42-current-20261019/cleanup.json": "7710d156cd2b0ed024dd89d37e46fac66755ad243618bfba64a5e5f665674ee7"
     },
     "质量检查": "完整./gradlew qualityCheck --warning-mode fail通过，27秒；运行源码未改"
+  },
+  "A64跨进程代码发布观察": {
+    "结论": "../dbt/consistency.md#跨进程代码发布的已知缺口",
+    "性质": "正确性诊断；不是性能测量或修复完成证明",
+    "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB",
+    "构建": "debug",
+    "APK": "d9753e3d93476bafab67d8eaba5f3eab9169ca0f65a2ab9cdeb58856545aee06",
+    "runsc": "4df3c656751b3f104d8dc49ca7ea0a78759396ba116b783913c35528f1a24b96",
+    "ELF": "5a9f53ef10d0265720b4ce2f6436330f238cb54a8bcf1d39b23d560b105daf69",
+    "输入": "子进程通过同一共享memfd的FD pwrite改写源码并执行缓存发布；父进程读取实际新opcode，执行ISB或pipe后ISB，再调用其他页的已有函数；每模式16轮，每轮512调用；保留目标IC和同App UID原生控制",
+    "结果": "原生四模式和产品目标IC两模式通过；产品ISB与pipe后ISB在源码读回已新时仍执行旧值；现行源码尚未修复跨页观察",
+    "冻结文件": {
+      "tests/build/reports/a64shim-prestudy-20261020/cse-v2/probe.c": "9b27759272c234ab2163a4f832f7150a04aab3affe99f9895e06108d136d32fc",
+      "tests/build/reports/a64shim-prestudy-20261020/cse-v2/reader.S": "a54184eba577e7e5b9bd4ff2de8fe17c83ebc80e9b0a4b87076f8bf3f202bec3",
+      "tests/build/reports/a64shim-prestudy-20261020/cse-v2/out/cse-probe": "5a9f53ef10d0265720b4ce2f6436330f238cb54a8bcf1d39b23d560b105daf69",
+      "tests/build/reports/a64shim-prestudy-20261020/cse-v2/device-run/identity.json": "36132ff146e6475294f4a0fe615486142a41489d3e5b4003a83109256235f7d3",
+      "tests/build/reports/a64shim-prestudy-20261020/cse-v2/device-run/results.json": "a93ef488aa974b4733692bfa46e52ee11658eebc465e124f7547a4a67e8237d1",
+      "tests/build/reports/a64shim-prestudy-20261020/cse-v2/device-run/isb-product/stdout": "ac38f040866091f3e3b7107ecaed13425f749a0e42273618b15f8dbd13516cc3",
+      "tests/build/reports/a64shim-prestudy-20261020/cse-v2/device-run/pipe-isb-product/stdout": "424513e5663ae3b59983ca6a5f72dff1a1e5c7ec8a8e611c3b04abed6bb7b739",
+      "tests/build/reports/a64shim-prestudy-20261020/cse-v2/device-run/ic-product/stdout": "8d4402958178a990174609758329cc37e32cc7b8ed3b260dc3cdfc9702a0ad74",
+      "tests/build/reports/a64shim-prestudy-20261020/cse-v2/device-run/isb-native-app/stdout": "6e295fac682b2b0e1f7434972fdba696c2f937f01e2fc887f008523bb494aaab",
+      "tests/build/reports/a64shim-prestudy-20261020/cse-v2/device-run/pipe-isb-native-app/stdout": "726b39115cbc3876f97503fb90f1e6b7ac2d4f210dfabfefa3fc2b78028037e4"
+    }
   }
 }
