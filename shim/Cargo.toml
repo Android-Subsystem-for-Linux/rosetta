@@ -11,12 +11,40 @@ publish = false
 
 [dependencies]
 yaxpeax-x86 = { version = "=2.2.0", default-features = false, features = ["std", "behavior"] }
+libc = "0.2"
+uniffi = "=0.32.2"
+thiserror = "2"
+log = "0.4"
+mimalloc = { version = "=0.1.52", default-features = false }
 yaxpeax-arm = "=0.5.0"
 yaxpeax-arch = "0.3"
-thiserror = "2"
-libc = "0.2"
+rustix = { version = "1", features = ["fs", "mm", "net", "event", "process", "thread"] }
+zerocopy = { version = "0.8", features = ["derive"] }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 dynasm = "=5.1.0"
 dynasmrt = "=5.1.0"
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "=1.1.3", default-features = false, features = ["use-std"] }
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "p2p"] }
+async-io = "=2.6.0"
+futures-lite = "=2.6.1"
+rusqlite = { version = "=0.40.2", features = ["bundled"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+prost = "=0.14.4"
+android_logger = { version = "0.14", default-features = false }
+ndk = { version = "0.9", default-features = false, features = ["api-level-26"] }
+# NDK 低层声明与高级 ndk API 配套，不能以自行复制声明替代。
+ndk-sys = "0.6"
+# 复用 Android libc 缺失的 Linux UAPI 常量，不重复生成已有定义。
+linux-raw-sys = { version = "0.12", features = ["ptrace"] }
+
+# 接口和共享消息生成工具保留；新执行端的完整生成接入仍须落实。
+[build-dependencies]
+prost-build = "=0.14.4"
+protoc-bin-vendored = "=3.2.0"
+bindgen = "0.72"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [profile.dev]
 opt-level = 2

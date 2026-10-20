@@ -1,4 +1,4 @@
-//! 双前端、共享 A64 后端的执行端；与旧 a64shim 没有代码或运行时依赖。
+//! Rust 独立实现的双前端 DBT；研究参照不成为执行端的运行时依赖。
 #![deny(unsafe_code)]
 
 pub mod backend;
@@ -7,6 +7,9 @@ pub mod ir;
 pub mod recovery;
 pub mod source;
 pub mod state;
+
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[cfg(all(
     target_arch = "aarch64",

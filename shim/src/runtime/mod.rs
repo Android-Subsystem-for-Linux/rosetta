@@ -156,6 +156,12 @@ pub struct ExecutionThread {
 
 impl ExecutionThread {
     pub fn new() -> io::Result<Self> {
+        #[cfg(target_os = "android")]
+        android_logger::init_once(
+            android_logger::Config::default()
+                .with_tag("shim")
+                .with_max_level(log::LevelFilter::Info),
+        );
         Ok(Self {
             registration: signal::Registration::new()?,
         })

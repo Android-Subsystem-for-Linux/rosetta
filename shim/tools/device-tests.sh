@@ -11,6 +11,8 @@ sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}
 ndk_version=$(sed -n 's/^ndkVersion=//p' "$repo/gradle.properties")
 prebuilt=$(find "$sdk/ndk/$ndk_version/toolchains/llvm/prebuilt" -mindepth 1 -maxdepth 1 -type d | head -1)
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$prebuilt/bin/aarch64-linux-android26-clang"
+export CC_aarch64_linux_android="$prebuilt/bin/aarch64-linux-android26-clang"
+export AR_aarch64_linux_android="$prebuilt/bin/llvm-ar"
 cargo test --locked --manifest-path "$repo/shim/Cargo.toml" --target aarch64-linux-android \
     --lib --no-run --message-format=json-render-diagnostics > "$report/build.jsonl"
 binary=$(python3 -c 'import json,sys; print(next(r["executable"] for line in open(sys.argv[1]) if (r:=json.loads(line)).get("executable")))' "$report/build.jsonl")
