@@ -146,6 +146,9 @@ stp q24, q25, [x28, #{q}+384]
 stp q26, q27, [x28, #{q}+416]
 stp q28, q29, [x28, #{q}+448]
 stp q30, q31, [x28, #{q}+480]
+.global shim_restore_host
+.hidden shim_restore_host
+shim_restore_host:
 ldr x16, [x28, #{host_sp}]
 mov sp, x16
 ldr x16, [sp, #104]
@@ -173,9 +176,14 @@ host_sp = const Frame::HOST_SP, entry = const Frame::ENTRY, fpcr = const Frame::
 
 unsafe extern "C" {
     fn shim_enter(frame: *mut Frame, code: u64);
+    fn shim_restore_host();
 }
 
-pub(super) unsafe fn enter(frame: &mut Frame, code: u64) {
+pub(super) fn fault_return_address() -> u64 {
+    shim_restore_host as *const () as u64
+}
+
+pub(super) unsafe fn enter(frame: *mut Frame, code: u64) {
     unsafe {
         shim_enter(frame, code);
     }

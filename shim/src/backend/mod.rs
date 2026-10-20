@@ -4,19 +4,21 @@
 use crate::{
     frontend::{self, DecodeError},
     ir::*,
+    recovery::{BinaryCompletion, Binding, Layout, Location, NativeState, Pc, RecoveryError},
     source::{Isa, Source},
     state::Frame,
 };
 use dynasm::dynasm;
 use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi, VecAssembler, aarch64::Aarch64Relocation};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatePoint {
     pub start: u32,
     pub end: u32,
-    pub guest_pc: u64,
-    /// 这些区间内保留原来架构值的硬件位置；不是完整故障恢复表。
+    pub pc: Pc,
+    pub layout: u32,
+    /// 只标记真正的 guest 访存指令，不包含读取内部状态帧的前导代码。
     pub memory: bool,
 }
 
@@ -25,9 +27,27 @@ pub struct Artifact {
     code: Vec<u8>,
     points: Vec<StatePoint>,
     instruction_count: usize,
+    layouts: Vec<Layout>,
 }
 
 impl Artifact {
+    #[cfg(all(
+        test,
+        target_arch = "aarch64",
+        any(target_os = "android", target_os = "linux")
+    ))]
+    pub(crate) fn with_trap(&self, offset: usize) -> Self {
+        assert!(offset.is_multiple_of(4) && offset + 4 <= self.code.len());
+        let mut code = self.code.clone();
+        code[offset..offset + 4].copy_from_slice(&0xd420_0000u32.to_le_bytes());
+        Self {
+            source: self.source.clone(),
+            code,
+            points: self.points.clone(),
+            instruction_count: self.instruction_count,
+            layouts: self.layouts.clone(),
+        }
+    }
     pub fn source(&self) -> &Source {
         &self.source
     }
@@ -36,6 +56,29 @@ impl Artifact {
     }
     pub fn state_points(&self) -> &[StatePoint] {
         &self.points
+    }
+    pub fn layouts(&self) -> &[Layout] {
+        &self.layouts
+    }
+    pub fn recover(
+        &self,
+        offset: u32,
+        native: &NativeState,
+        saved: &Frame,
+    ) -> Result<Frame, RecoveryError> {
+        if saved.isa() != self.source.isa() {
+            return Err(RecoveryError::Isa);
+        }
+        let index = self
+            .points
+            .partition_point(|point| point.start <= offset)
+            .checked_sub(1)
+            .ok_or(RecoveryError::Pc)?;
+        let point = &self.points[index];
+        if offset >= point.end {
+            return Err(RecoveryError::Pc);
+        }
+        self.layouts[point.layout as usize].recover(point.pc, native, saved)
     }
     pub fn instruction_count(&self) -> usize {
         self.instruction_count
@@ -46,8 +89,6 @@ impl Artifact {
 pub enum CompileError {
     #[error(transparent)]
     Decode(#[from] DecodeError),
-    #[error("{pc:#x}: 当前寄存器契约不能直接发射 {word:08x}")]
-    RegisterContract { pc: u64, word: u32 },
     #[error("不合法的共享操作寄存器")]
     Register,
     #[error("当前后端尚未实现此操作: {0}")]
@@ -63,6 +104,11 @@ pub struct Compiler {
     isa: Isa,
     stop: DynamicLabel,
     known_flags: Option<Binary>,
+    layouts: HashMap<Layout, u32>,
+    active_pc: Pc,
+    active_layout: u32,
+    active_memory: bool,
+    active_start: u32,
 }
 
 #[expect(
@@ -84,9 +130,25 @@ impl Compiler {
         }
         let mut code = VecAssembler::new(0);
         let stop = code.new_dynamic_label();
-        let labels = instructions
+        let targets: BTreeSet<_> = instructions
             .iter()
-            .map(|i| (i.pc, code.new_dynamic_label()))
+            .filter_map(|instruction| match instruction.operation {
+                Operation::Exit {
+                    kind: ExitKind::Jump,
+                    target: Value::Immediate(target),
+                    ..
+                } if instructions
+                    .binary_search_by_key(&target, |instruction| instruction.pc)
+                    .is_ok() =>
+                {
+                    Some(target)
+                }
+                _ => None,
+            })
+            .collect();
+        let labels = targets
+            .into_iter()
+            .map(|pc| (pc, code.new_dynamic_label()))
             .collect();
         let mut compiler = Self {
             code,
@@ -95,41 +157,32 @@ impl Compiler {
             isa: source.isa(),
             stop,
             known_flags: None,
+            layouts: HashMap::from([(Layout::default(), 0)]),
+            active_pc: Pc::Guest(source.start()),
+            active_layout: 0,
+            active_memory: false,
+            active_start: 0,
         };
-        // 从多条边进入的地方不能假定标志位由某个静态前驱产生。
-        let mut incoming = BTreeMap::<u64, usize>::new();
         for instruction in &instructions {
-            if let Operation::Exit {
-                target: Value::Immediate(target),
-                ..
-            } = instruction.operation
-            {
-                *incoming.entry(target).or_default() += 1;
-            }
-        }
-        for instruction in &instructions {
-            let label = compiler.labels[&instruction.pc];
-            compiler.code.dynamic_label(label);
-            if incoming.contains_key(&instruction.pc) {
+            // 只为真实块内分支目标创建标签，不为每条普通指令建树节点。
+            if let Some(label) = compiler.labels.get(&instruction.pc).copied() {
+                compiler.code.dynamic_label(label);
                 compiler.known_flags = None;
             }
-            let start = compiler.offset();
+            compiler.checkpoint(Pc::Guest(instruction.pc), 0, false);
             compiler.emit(instruction)?;
-            compiler.points.push(StatePoint {
-                start,
-                end: compiler.offset(),
-                guest_pc: instruction.pc,
-                memory: matches!(
-                    instruction.operation,
-                    Operation::Load { .. } | Operation::Store { .. }
-                ),
-            });
         }
-        compiler.exit(ExitKind::Fallthrough, Value::Immediate(source.end()))?;
+        compiler.checkpoint(Pc::Guest(source.end()), 0, false);
+        compiler.exit(ExitKind::Fallthrough, Value::Immediate(source.end()), 0)?;
+        compiler.checkpoint(Pc::Exit, 0, false);
         compiler.code.dynamic_label(stop);
         let entry = Frame::ENTRY;
         // 原生返回地址在 Frame，不从 guest LR 或地址高位猜测。
         dynasm!(compiler.code; .arch aarch64; ldr x17, [x28, entry]; br x17);
+        compiler.flush();
+        let mut layouts: Vec<_> = compiler.layouts.into_iter().collect();
+        layouts.sort_unstable_by_key(|(_, index)| *index);
+        let layouts = layouts.into_iter().map(|(layout, _)| layout).collect();
         let code = compiler
             .code
             .finalize()
@@ -139,11 +192,41 @@ impl Compiler {
             code,
             points: compiler.points,
             instruction_count: instructions.len(),
+            layouts,
         })
     }
 
     fn offset(&self) -> u32 {
         self.code.offset().0 as u32
+    }
+
+    fn flush(&mut self) {
+        let end = self.offset();
+        if end > self.active_start {
+            self.points.push(StatePoint {
+                start: self.active_start,
+                end,
+                pc: self.active_pc,
+                layout: self.active_layout,
+                memory: self.active_memory,
+            });
+        }
+        self.active_start = end;
+    }
+
+    fn checkpoint(&mut self, pc: Pc, layout: u32, memory: bool) {
+        if self.active_pc == pc && self.active_layout == layout && self.active_memory == memory {
+            return;
+        }
+        self.flush();
+        self.active_pc = pc;
+        self.active_layout = layout;
+        self.active_memory = memory;
+    }
+
+    fn layout(&mut self, layout: Layout) -> u32 {
+        let next = self.layouts.len() as u32;
+        *self.layouts.entry(layout).or_insert(next)
     }
 
     fn reserved(index: u8) -> bool {
@@ -279,18 +362,12 @@ impl Compiler {
     fn emit(&mut self, instruction: &Instruction) -> Result<(), CompileError> {
         match instruction.operation {
             Operation::Nop => {}
-            Operation::A64 { word, touches, sp } => {
-                let reserved = [16, 17, 18, 27, 28]
-                    .iter()
-                    .fold(0, |mask, index| mask | (1 << index));
-                if touches & reserved != 0 || sp {
-                    return Err(CompileError::RegisterContract {
-                        pc: instruction.pc,
-                        word,
-                    });
-                }
-                self.code.push_u32(word);
-            }
+            Operation::A64 {
+                word,
+                registers,
+                reads,
+                writes,
+            } => self.native(instruction, word, registers, reads, writes)?,
             Operation::Move {
                 destination,
                 source,
@@ -337,6 +414,7 @@ impl Compiler {
                 if ordering == Ordering::X64Tso {
                     dynasm!(self.code; .arch aarch64; dmb ish);
                 }
+                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
                 match width {
                     Width::Byte => dynasm!(self.code; .arch aarch64; ldrb W(target), [x16, offset]),
                     Width::Half => dynasm!(self.code; .arch aarch64; ldrh W(target), [x16, offset]),
@@ -345,6 +423,15 @@ impl Compiler {
                         dynasm!(self.code; .arch aarch64; ldr X(target), [x16, offset])
                     }
                 }
+                self.checkpoint(
+                    Pc::Guest(if target == 17 {
+                        instruction.pc
+                    } else {
+                        instruction.next_pc()
+                    }),
+                    0,
+                    false,
+                );
                 if ordering == Ordering::X64Tso {
                     dynasm!(self.code; .arch aarch64; dmb ish);
                 }
@@ -363,6 +450,7 @@ impl Compiler {
                 if ordering == Ordering::X64Tso {
                     dynasm!(self.code; .arch aarch64; dmb ish);
                 }
+                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
                 match width {
                     Width::Byte => dynasm!(self.code; .arch aarch64; strb W(source), [x16, offset]),
                     Width::Half => dynasm!(self.code; .arch aarch64; strh W(source), [x16, offset]),
@@ -371,6 +459,7 @@ impl Compiler {
                         dynasm!(self.code; .arch aarch64; str X(source), [x16, offset])
                     }
                 }
+                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
                 if ordering == Ordering::X64Tso {
                     dynasm!(self.code; .arch aarch64; dmb ish);
                 }
@@ -382,7 +471,21 @@ impl Compiler {
                 right,
                 width,
                 flags,
-            } => self.binary(kind, destination, left, right, width, flags)?,
+            } => {
+                let layout = self.layout(Layout {
+                    bindings: Vec::new(),
+                    complete_binary: Some(BinaryCompletion {
+                        kind,
+                        destination,
+                        left,
+                        right,
+                        width,
+                        flags,
+                    }),
+                });
+                self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
+                self.binary(kind, destination, left, right, width, flags)?;
+            }
             Operation::Exit {
                 kind,
                 target,
@@ -417,15 +520,127 @@ impl Compiler {
                 } else if kind == ExitKind::Call {
                     let target = self.read(target, 16)?;
                     self.store64(target, Frame::PC);
+                    let layout = self.layout(Layout {
+                        bindings: vec![Binding {
+                            register: Register::Gpr(30),
+                            location: Location::Constant(instruction.next_pc()),
+                        }],
+                        complete_binary: None,
+                    });
+                    self.checkpoint(Pc::Target, layout, false);
                     self.constant(30, instruction.next_pc());
-                    self.exit_saved(kind);
+                    self.exit_saved(kind, instruction.length);
                 } else {
-                    self.exit(kind, target)?;
+                    self.exit(kind, target, instruction.length)?;
                 }
                 self.code.dynamic_label(fallthrough);
             }
         }
         Ok(())
+    }
+
+    fn native(
+        &mut self,
+        instruction: &Instruction,
+        word: u32,
+        registers: [Option<Register>; 4],
+        reads: u8,
+        writes: u8,
+    ) -> Result<(), CompileError> {
+        let mut mappings = Vec::<(Register, u8, bool, bool)>::new();
+        let touched = registers
+            .iter()
+            .flatten()
+            .fold(0u32, |mask, register| match register {
+                Register::Gpr(index) if !Self::reserved(*index) => mask | (1 << index),
+                _ => mask,
+            });
+        let mut candidates = [
+            16, 17, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 19, 20, 21, 22, 23, 24,
+            25, 26, 29, 30,
+        ]
+        .into_iter()
+        .filter(|index| touched & (1 << index) == 0);
+        let mut patched = word;
+        for (slot, register) in registers.into_iter().enumerate() {
+            let Some(register) = register else {
+                continue;
+            };
+            if !matches!(register, Register::Sp)
+                && !matches!(register,Register::Gpr(index) if Self::reserved(index))
+            {
+                continue;
+            }
+            let index = if let Some(index) = mappings
+                .iter()
+                .position(|(logical, _, _, _)| *logical == register)
+            {
+                index
+            } else {
+                let physical = candidates.next().ok_or(CompileError::Register)?;
+                mappings.push((register, physical, false, false));
+                mappings.len() - 1
+            };
+            mappings[index].2 |= reads & (1 << slot) != 0;
+            mappings[index].3 |= writes & (1 << slot) != 0;
+            let shift = [0, 5, 16, 10][slot];
+            patched = (patched & !(31 << shift)) | (u32::from(mappings[index].1) << shift);
+        }
+        if mappings.is_empty() {
+            self.code.push_u32(word);
+            return Ok(());
+        }
+        let mut before = Layout::default();
+        for (_, physical, _, _) in &mappings {
+            if !Self::reserved(*physical) {
+                self.store64(*physical, Frame::register_offset(*physical));
+                before.bindings.push(Binding {
+                    register: Register::Gpr(*physical),
+                    location: Location::Frame(Register::Gpr(*physical)),
+                });
+                let layout = self.layout(before.clone());
+                self.checkpoint(Pc::Guest(instruction.pc), layout, false);
+            }
+        }
+        for (register, physical, read, _) in &mappings {
+            if *read {
+                self.load64(*physical, Self::home(*register)?);
+            }
+        }
+        self.code.push_u32(patched);
+        let mut after = before.clone();
+        for (register, physical, _, write) in &mappings {
+            if *write {
+                after.bindings.push(Binding {
+                    register: *register,
+                    location: Location::Hardware(*physical),
+                });
+            }
+        }
+        let layout = self.layout(after);
+        self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
+        for (register, physical, _, write) in &mappings {
+            if *write {
+                self.store64(*physical, Self::home(*register)?);
+            }
+        }
+        let layout = self.layout(before);
+        self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
+        for (_, physical, _, _) in &mappings {
+            if !Self::reserved(*physical) {
+                self.load64(*physical, Frame::register_offset(*physical));
+            }
+        }
+        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        Ok(())
+    }
+
+    fn home(register: Register) -> Result<u32, CompileError> {
+        match register {
+            Register::Gpr(index) if index < 31 => Ok(Frame::register_offset(index)),
+            Register::Sp => Ok(Frame::SP),
+            _ => Err(CompileError::Register),
+        }
     }
 
     fn binary(
@@ -656,16 +871,17 @@ impl Compiler {
         Ok(())
     }
 
-    fn exit(&mut self, kind: ExitKind, target: Value) -> Result<(), CompileError> {
+    fn exit(&mut self, kind: ExitKind, target: Value, length: u8) -> Result<(), CompileError> {
         let target = self.read(target, 16)?;
         self.store64(target, Frame::PC);
-        self.exit_saved(kind);
+        self.exit_saved(kind, length);
         Ok(())
     }
 
-    fn exit_saved(&mut self, kind: ExitKind) {
-        self.constant(17, kind as u64);
-        self.store64(17, Frame::EXIT_KIND);
+    fn exit_saved(&mut self, kind: ExitKind, length: u8) {
+        self.constant(17, kind.encode(length));
+        self.store64(17, Frame::EXIT);
+        self.checkpoint(Pc::Exit, 0, false);
         let stop = self.stop;
         dynasm!(self.code; .arch aarch64; b =>stop);
     }

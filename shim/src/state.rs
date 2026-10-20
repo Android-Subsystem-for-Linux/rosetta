@@ -18,7 +18,7 @@ pub struct Frame {
     pub fpcr: u64,
     pub fpsr: u64,
     pub(crate) window_base: u64,
-    pub(crate) exit_kind: u64,
+    pub(crate) exit: u64,
     pub(crate) host_sp: u64,
     pub(crate) entry: u64,
     pub(crate) isa: u64,
@@ -37,7 +37,7 @@ impl Frame {
             fpsr: 0,
             deferred: [0; 4],
             window_base: 0,
-            exit_kind: 0,
+            exit: 0,
             host_sp: 0,
             entry: 0,
             isa: if isa == Isa::A64 { 0 } else { 1 },
@@ -59,16 +59,19 @@ impl Frame {
     pub const FPSR: u32 = core::mem::offset_of!(Self, fpsr) as u32;
     pub const DEFERRED: u32 = core::mem::offset_of!(Self, deferred) as u32;
     pub const WINDOW_BASE: u32 = core::mem::offset_of!(Self, window_base) as u32;
-    pub const EXIT_KIND: u32 = core::mem::offset_of!(Self, exit_kind) as u32;
+    pub const EXIT: u32 = core::mem::offset_of!(Self, exit) as u32;
     pub const HOST_SP: u32 = core::mem::offset_of!(Self, host_sp) as u32;
     pub const ENTRY: u32 = core::mem::offset_of!(Self, entry) as u32;
     pub const ISA: u32 = core::mem::offset_of!(Self, isa) as u32;
 
     /// 与生成代码相同的延迟操作编号。只在退出或完整状态观察时物化。
-    pub fn materialize_flags(&mut self) {
+    pub fn materialize_flags(&mut self) -> Result<(), InvalidFlags> {
         let [left, right, result, tag] = self.deferred;
         if tag == 0 {
-            return;
+            return Ok(());
+        }
+        if !matches!(tag,1..=5 | 9..=13) {
+            return Err(InvalidFlags);
         }
         let bits = if tag & 8 == 0 { 32 } else { 64 };
         let mask = if bits == 64 {
@@ -90,7 +93,7 @@ impl Frame {
                 (a ^ b ^ r) & 16 != 0,
             ),
             3..=5 => (false, false, false),
-            _ => panic!("invalid deferred flag tag {tag}"),
+            _ => unreachable!("validated deferred flag tag"),
         };
         let flags = u64::from(carry)
             | (u64::from((r as u8).count_ones().is_multiple_of(2)) << 2)
@@ -100,5 +103,10 @@ impl Frame {
             | (u64::from(overflow) << 11);
         self.flags = (self.flags & !0x8d5) | flags;
         self.deferred = [0; 4];
+        Ok(())
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("非法的延迟标志位记录")]
+pub struct InvalidFlags;

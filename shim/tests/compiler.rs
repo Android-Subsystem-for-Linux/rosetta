@@ -1,5 +1,5 @@
 use shim::{
-    backend::{CompileError, Compiler},
+    backend::Compiler,
     frontend::{self, DecodeError},
     ir::*,
     source::{Isa, Source},
@@ -63,10 +63,10 @@ fn unknown_legal_instructions_do_not_silently_fall_back() {
             ..
         }
     ));
-    let source = Source::new(Isa::A64, 0, &0x8b01_0210u32.to_le_bytes()[..]).unwrap();
+    // 原生认证密钥不能借给 guest。
     assert!(matches!(
-        Compiler::compile(source),
-        Err(CompileError::RegisterContract { .. })
+        frontend::decode(Isa::A64, &0xdac1_0230u32.to_le_bytes(), 0),
+        Err(DecodeError::Unsupported { .. })
     ));
 }
 
@@ -103,7 +103,7 @@ fn deferred_flags_preserve_control_bits() {
         (1, 1, 0, 2, 0x246),
     ] {
         state.deferred = [left, right, result, tag];
-        state.materialize_flags();
+        state.materialize_flags().unwrap();
         assert_eq!(state.flags, expected);
         assert_eq!(state.deferred, [0; 4]);
     }
@@ -111,12 +111,31 @@ fn deferred_flags_preserve_control_bits() {
 
 #[test]
 fn a64_simple_arithmetic_and_addressing_do_not_add_moves() {
-    for (word, expected_bytes) in [(0xf100_0442u32, 4), (0xf940_0420, 8)] {
+    for (word, expected) in [
+        (0xf100_0442u32, vec![0xf100_0442]),
+        (0xf940_0420, vec![0x8b01_0370, 0xf940_0600]),
+    ] {
         let source = Source::new(Isa::A64, 0, &word.to_le_bytes()[..]).unwrap();
         let code = Compiler::compile(source).unwrap();
-        assert_eq!(
-            code.state_points()[0].end - code.state_points()[0].start,
-            expected_bytes
-        );
+        let words: Vec<_> = code
+            .code()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .take(expected.len())
+            .map(|word| u32::from_le_bytes(*word))
+            .collect();
+        assert_eq!(words, expected);
     }
+}
+
+#[test]
+fn exit_descriptor_rejects_unknown_bits_and_keeps_instruction_length() {
+    let value = ExitKind::Syscall.encode(4);
+    assert_eq!(ExitKind::decode(value).unwrap(), (ExitKind::Syscall, 4));
+    assert_eq!(ExitKind::recover_pc(value, 0x1004).unwrap(), 0x1000);
+    assert!(ExitKind::decode(value | (1 << 48)).is_err());
+    assert!(ExitKind::decode(255).is_err());
+    assert!(ExitKind::decode(ExitKind::Syscall.encode(0)).is_err());
+    assert!(ExitKind::decode(ExitKind::Jump.encode(16)).is_err());
 }

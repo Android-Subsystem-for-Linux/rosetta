@@ -20,7 +20,9 @@ fn executable(isa: Isa, bytes: &[u8]) -> Executable {
     for point in artifact.state_points() {
         assert!(point.start <= point.end);
         assert!(point.end as usize <= artifact.code().len());
-        assert!(point.guest_pc >= 0x1000);
+        if let crate::recovery::Pc::Guest(pc) = point.pc {
+            assert!(pc >= 0x1000);
+        }
     }
     if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
         static INDEX: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -57,7 +59,7 @@ fn a64_loop_preserves_full_frame_and_returns_syscall() {
     state.gpr[2] = 100;
     let before = state.clone();
     assert_eq!(
-        unsafe { code.run(&mut state, 0) }.unwrap(),
+        unsafe { run(&code, &mut state, 0) }.unwrap(),
         ExitKind::Syscall
     );
     assert_eq!(state.gpr[0], 307);
@@ -83,7 +85,7 @@ fn a64_virtual_tls_and_reserved_register_memory() {
     let mut memory = [0u8; 64];
     let before = state.clone();
     assert_eq!(
-        unsafe { code.run(&mut state, memory.as_mut_ptr() as u64) }.unwrap(),
+        unsafe { run(&code, &mut state, memory.as_mut_ptr() as u64) }.unwrap(),
         ExitKind::Fallthrough
     );
     assert_eq!(state.gpr[16], before.tls[0]);
@@ -111,7 +113,7 @@ fn x64_loop_executes_final_a64_without_runtime_backedges() {
     state.flags = 0x202;
     let before = state.clone();
     assert_eq!(
-        unsafe { code.run(&mut state, 0) }.unwrap(),
+        unsafe { run(&code, &mut state, 0) }.unwrap(),
         ExitKind::Fallthrough
     );
     assert_eq!(state.gpr[0], 307);
@@ -141,7 +143,7 @@ fn x64_virtual_segments_allow_unaligned_memory() {
     memory[17..25].copy_from_slice(&0xfedc_ba98_7654_3210u64.to_le_bytes());
     let before = state.clone();
     assert_eq!(
-        unsafe { code.run(&mut state, memory.as_mut_ptr() as u64) }.unwrap(),
+        unsafe { run(&code, &mut state, memory.as_mut_ptr() as u64) }.unwrap(),
         ExitKind::Fallthrough
     );
     assert_eq!(state.gpr[0], 0xfedc_ba98_7654_3210);
@@ -161,7 +163,7 @@ fn x64_subregister_writes_follow_x86_rules() {
         let code = executable(Isa::X64, bytes);
         let mut state = frame(Isa::X64);
         assert_eq!(
-            unsafe { code.run(&mut state, 0) }.unwrap(),
+            unsafe { run(&code, &mut state, 0) }.unwrap(),
             ExitKind::Fallthrough
         );
         assert_eq!(state.gpr[0], expected);
@@ -173,7 +175,10 @@ fn a64_indirect_call_reads_old_lr_before_writing_return_address() {
     let code = executable(Isa::A64, &0xd63f_03c0u32.to_le_bytes());
     let mut state = frame(Isa::A64);
     let target = state.gpr[30];
-    assert_eq!(unsafe { code.run(&mut state, 0) }.unwrap(), ExitKind::Call);
+    assert_eq!(
+        unsafe { run(&code, &mut state, 0) }.unwrap(),
+        ExitKind::Call
+    );
     assert_eq!(state.pc, target);
     assert_eq!(state.gpr[30], 0x1004);
 }
@@ -185,7 +190,7 @@ fn a64_vector_data_processing_uses_native_instruction() {
     let mut state = frame(Isa::A64);
     let before = state.clone();
     assert_eq!(
-        unsafe { code.run(&mut state, 0) }.unwrap(),
+        unsafe { run(&code, &mut state, 0) }.unwrap(),
         ExitKind::Fallthrough
     );
     for i in 0..16 {
@@ -209,7 +214,7 @@ fn a64_integer_loads_preserve_other_registers() {
             let mut expected = [0u8; 8];
             expected[..width].copy_from_slice(&memory[7..7 + width]);
             assert_eq!(
-                unsafe { code.run(&mut state, memory.as_ptr() as u64) }.unwrap(),
+                unsafe { run(&code, &mut state, memory.as_ptr() as u64) }.unwrap(),
                 ExitKind::Fallthrough
             );
             for index in 0..31 {
@@ -246,7 +251,7 @@ fn arena_keeps_multiple_published_artifacts_alive_across_threads() {
         for (value, code) in executables {
             let mut state = frame(Isa::A64);
             assert_eq!(
-                unsafe { code.run(&mut state, 0) }.unwrap(),
+                unsafe { run(&code, &mut state, 0) }.unwrap(),
                 ExitKind::Fallthrough
             );
             assert_eq!(state.gpr[0], u64::from(value));
@@ -272,4 +277,485 @@ fn arena_budget_failure_does_not_consume_space_or_recompile() {
         .expect("budget must reject oversized code");
     assert_eq!(error.kind(), std::io::ErrorKind::OutOfMemory);
     assert_eq!(arena.remaining(), 65536);
+}
+
+unsafe fn run(code: &Executable, state: &mut Frame, window: u64) -> io::Result<ExitKind> {
+    let result = unsafe { ExecutionThread::new()?.run(code, state, window) }?;
+    match result {
+        Stop::Boundary(kind) => Ok(kind),
+        Stop::Fault(fault) => Err(io::Error::other(format!("unexpected fault {fault:?}"))),
+    }
+}
+
+#[test]
+fn protected_register_combinations_match_full_a64_state() {
+    let mut arena = Arena::new(4 * 1024 * 1024).unwrap();
+    let mut thread = ExecutionThread::new().unwrap();
+    let bank = [0u32, 1, 16, 17, 18, 27, 28, 30, 31];
+    let mut emitted = Vec::new();
+    let mut original = Vec::new();
+    let mut tested = 0;
+    for destination in bank {
+        for left in bank {
+            for right in bank {
+                for addend in bank {
+                    let word =
+                        0x9b00_0000 | destination | (left << 5) | (right << 16) | (addend << 10);
+                    let source = Source::new(Isa::A64, 0x1000, &word.to_le_bytes()[..]).unwrap();
+                    let artifact = Arc::new(Compiler::compile(source).unwrap());
+                    if std::env::var_os("SHIM_EMIT_DIR").is_some() {
+                        emitted.extend_from_slice(artifact.code());
+                        original.extend_from_slice(&word.to_le_bytes());
+                    }
+                    let code = arena.publish(artifact).unwrap();
+                    let mut state = frame(Isa::A64);
+                    let before = state.clone();
+                    let value = |index: u32| {
+                        if index == 31 {
+                            0
+                        } else {
+                            before.gpr[index as usize]
+                        }
+                    };
+                    let expected = value(left)
+                        .wrapping_mul(value(right))
+                        .wrapping_add(value(addend));
+                    assert_eq!(
+                        unsafe { thread.run(&code, &mut state, 0) }.unwrap(),
+                        Stop::Boundary(ExitKind::Fallthrough)
+                    );
+                    for index in 0..31 {
+                        assert_eq!(
+                            state.gpr[index],
+                            if index == destination as usize {
+                                expected
+                            } else {
+                                before.gpr[index]
+                            },
+                            "source {word:08x} guest x{index}"
+                        );
+                    }
+                    assert_eq!(state.q, before.q);
+                    assert_eq!(state.flags, before.flags);
+                    assert_eq!(state.sp, before.sp);
+                    assert_eq!(state.tls, before.tls);
+                    tested += 1;
+                }
+            }
+        }
+    }
+    if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
+        let directory = std::path::Path::new(&directory);
+        std::fs::create_dir_all(directory).unwrap();
+        std::fs::write(directory.join("register-matrix.code"), emitted).unwrap();
+        std::fs::write(directory.join("register-matrix.source"), original).unwrap();
+    }
+    println!(
+        "MADD complete state: combinations={tested}; code_bytes={}",
+        4 * 1024 * 1024 - arena.remaining()
+    );
+}
+
+#[test]
+fn synchronous_fault_returns_to_caller_and_thread_can_run_again() {
+    let code = executable(Isa::A64, &0xf940_0020u32.to_le_bytes());
+    let mut thread = ExecutionThread::new().unwrap();
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+    let memory = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            page,
+            libc::PROT_NONE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+    };
+    assert_ne!(memory, libc::MAP_FAILED);
+    let mut state = frame(Isa::A64);
+    state.gpr[1] = 0;
+    let before = state.clone();
+    #[cfg(target_os = "android")]
+    unsafe {
+        *libc::__errno() = libc::ENOENT;
+    }
+    let stop = unsafe { thread.run(&code, &mut state, memory as u64) }.unwrap();
+    let Stop::Fault(fault) = stop else {
+        panic!("expected recovered fault")
+    };
+    #[cfg(target_os = "android")]
+    assert_eq!(unsafe { *libc::__errno() }, libc::ENOENT);
+    assert_eq!(fault.signal, libc::SIGSEGV);
+    assert_eq!(fault.address, 0);
+    assert_eq!(state.pc, 0x1000);
+    assert_eq!(state.gpr, before.gpr);
+    assert_eq!(state.q, before.q);
+    assert_eq!(state.sp, before.sp);
+    assert_eq!(state.tls, before.tls);
+    assert_eq!(state.flags, before.flags);
+    assert_eq!(
+        unsafe { libc::mprotect(memory, page, libc::PROT_READ | libc::PROT_WRITE) },
+        0
+    );
+    unsafe {
+        memory.cast::<u64>().write(0xfeed_beef_1234_5678);
+    }
+    assert_eq!(
+        unsafe { thread.run(&code, &mut state, memory as u64) }.unwrap(),
+        Stop::Boundary(ExitKind::Fallthrough)
+    );
+    assert_eq!(state.gpr[0], 0xfeed_beef_1234_5678);
+    assert_eq!(unsafe { libc::munmap(memory, page) }, 0);
+}
+
+#[test]
+fn unrelated_host_signal_child() {
+    let Ok(mode) = std::env::var("SHIM_SIGNAL_CHILD") else {
+        return;
+    };
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    unsafe extern "C" fn previous(_signal: i32) {
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    unsafe extern "C" fn previous_breakpoint(
+        _signal: i32,
+        _info: *mut libc::siginfo_t,
+        raw: *mut libc::c_void,
+    ) {
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        unsafe {
+            (*raw.cast::<libc::ucontext_t>()).uc_mcontext.pc += 4;
+        }
+    }
+    if mode == "unregistered" {
+        let mut action: libc::sigaction = unsafe { core::mem::zeroed() };
+        action.sa_sigaction = previous_breakpoint as *const () as usize;
+        action.sa_flags = libc::SA_SIGINFO;
+        unsafe {
+            libc::sigemptyset(&mut action.sa_mask);
+            assert_eq!(
+                libc::sigaction(libc::SIGTRAP, &action, std::ptr::null_mut()),
+                0
+            );
+        }
+        let _thread = ExecutionThread::new().unwrap();
+        std::thread::spawn(|| unsafe { core::arch::asm!("brk #0") })
+            .join()
+            .unwrap();
+        assert_eq!(CALLS.load(std::sync::atomic::Ordering::Relaxed), 1);
+        return;
+    }
+    if mode == "custom" {
+        let mut action: libc::sigaction = unsafe { core::mem::zeroed() };
+        action.sa_sigaction = previous as *const () as usize;
+        unsafe {
+            libc::sigemptyset(&mut action.sa_mask);
+            assert_eq!(
+                libc::sigaction(libc::SIGTRAP, &action, std::ptr::null_mut()),
+                0
+            );
+        }
+        let _thread = ExecutionThread::new().unwrap();
+        assert_eq!(unsafe { libc::raise(libc::SIGTRAP) }, 0);
+        assert_eq!(CALLS.load(std::sync::atomic::Ordering::Relaxed), 1);
+    } else {
+        let _thread = ExecutionThread::new().unwrap();
+        unsafe {
+            libc::raise(libc::SIGILL);
+        }
+        panic!("default fatal disposition was swallowed");
+    }
+}
+
+#[test]
+fn unrelated_host_signals_keep_original_dispositions() {
+    use std::os::unix::process::ExitStatusExt;
+    for mode in ["custom", "default", "unregistered"] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "runtime::tests::unrelated_host_signal_child",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env("SHIM_SIGNAL_CHILD", mode)
+            .output()
+            .unwrap();
+        if mode != "default" {
+            assert!(
+                output.status.success(),
+                "{:?} {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        } else {
+            assert_eq!(output.status.signal(), Some(libc::SIGILL));
+        }
+    }
+}
+
+#[test]
+fn execution_thread_registration_rejects_duplicates_and_clears_tls_on_drop() {
+    let first = ExecutionThread::new().unwrap();
+    assert!(ExecutionThread::new().is_err());
+    drop(first);
+    let second = ExecutionThread::new().unwrap();
+    assert!(ExecutionThread::new().is_err());
+    drop(second);
+    let _third = ExecutionThread::new().unwrap();
+}
+
+#[test]
+fn running_host_signal_child() {
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+    let Ok(mode) = std::env::var("SHIM_RUNNING_SIGNAL_CHILD") else {
+        return;
+    };
+    static ENTRY: AtomicU64 = AtomicU64::new(0);
+    static INSIDE: AtomicUsize = AtomicUsize::new(0);
+    static CODE: AtomicI32 = AtomicI32::new(0);
+    static FATAL: AtomicBool = AtomicBool::new(false);
+    unsafe extern "C" fn previous(
+        _signal: i32,
+        info: *mut libc::siginfo_t,
+        raw: *mut libc::c_void,
+    ) {
+        let context = unsafe { &mut *raw.cast::<libc::ucontext_t>() };
+        if context.uc_mcontext.pc == ENTRY.load(Ordering::Relaxed) {
+            CODE.store(unsafe { (*info).si_code }, Ordering::Relaxed);
+            INSIDE.fetch_add(1, Ordering::Relaxed);
+            if FATAL.load(Ordering::Relaxed) {
+                // SIGILL 在本 handler 的 mask 中，返回生成码时才递送。
+                // 这保证默认终止同样在生成码内接受检验。
+                unsafe {
+                    libc::raise(libc::SIGILL);
+                }
+            } else {
+                context.uc_mcontext.regs[0] = 0;
+            }
+        }
+    }
+    let signals = [
+        libc::SIGSEGV,
+        libc::SIGBUS,
+        libc::SIGILL,
+        libc::SIGFPE,
+        libc::SIGTRAP,
+    ];
+    for signal in signals {
+        if mode == "default" && signal != libc::SIGTRAP {
+            continue;
+        }
+        let mut action: libc::sigaction = unsafe { core::mem::zeroed() };
+        action.sa_sigaction = previous as *const () as usize;
+        action.sa_flags = libc::SA_SIGINFO;
+        unsafe {
+            libc::sigemptyset(&mut action.sa_mask);
+            for blocked in signals {
+                libc::sigaddset(&mut action.sa_mask, blocked);
+            }
+            assert_eq!(libc::sigaction(signal, &action, std::ptr::null_mut()), 0);
+        }
+    }
+    FATAL.store(mode == "default", Ordering::Relaxed);
+    // cbnz x0, .; svc #0。原 handler 修改原生 x0 后才会离开循环。
+    let bytes: Vec<_> = [0xb500_0000u32, 0xd400_0001]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let code = executable(Isa::A64, &bytes);
+    ENTRY.store(
+        code.mapping.execute.as_ptr() as u64 + code.offset as u64,
+        Ordering::Relaxed,
+    );
+    let mut thread = ExecutionThread::new().unwrap();
+    let owner = unsafe { libc::pthread_self() };
+    for signal in signals {
+        if mode == "default" && signal != libc::SIGTRAP {
+            continue;
+        }
+        INSIDE.store(0, Ordering::Relaxed);
+        let done = Arc::new(AtomicBool::new(false));
+        let sender_done = Arc::clone(&done);
+        let sender = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            while !sender_done.load(Ordering::Acquire) {
+                assert_eq!(unsafe { libc::pthread_kill(owner, signal) }, 0);
+                if started.elapsed() > std::time::Duration::from_secs(5) {
+                    std::process::abort();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        });
+        let mut state = frame(Isa::A64);
+        state.gpr[0] = 1;
+        let before = state.clone();
+        let stop = unsafe { thread.run(&code, &mut state, 0) };
+        done.store(true, Ordering::Release);
+        sender.join().unwrap();
+        assert_eq!(stop.unwrap(), Stop::Boundary(ExitKind::Syscall));
+        assert_eq!(INSIDE.load(Ordering::Relaxed), 1);
+        assert_eq!(CODE.load(Ordering::Relaxed), libc::SI_TKILL);
+        assert_eq!(state.gpr[0], 0);
+        assert_eq!(state.gpr[1..], before.gpr[1..]);
+        assert_eq!(state.q, before.q);
+        assert_eq!(state.flags, before.flags);
+        assert_eq!(state.pc, 0x1008);
+        println!("host signal={signal} reached original handler inside translated loop");
+    }
+}
+
+#[test]
+fn host_async_signals_during_translated_loop_keep_original_dispositions() {
+    use std::os::unix::process::ExitStatusExt;
+    for mode in ["custom", "default"] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "runtime::tests::running_host_signal_child",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env("SHIM_RUNNING_SIGNAL_CHILD", mode)
+            .output()
+            .unwrap();
+        if mode == "custom" {
+            assert!(
+                output.status.success(),
+                "{:?} {} {}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            print!("{}", String::from_utf8_lossy(&output.stdout));
+        } else {
+            assert_eq!(output.status.signal(), Some(libc::SIGILL));
+        }
+    }
+}
+
+#[test]
+fn x64_fault_materializes_flags_and_resumes_without_repeating_arithmetic() {
+    let code = executable(Isa::X64, &[0x48, 0x01, 0xd8, 0x48, 0x8b, 0x11, 0x0f, 0x05]);
+    let mut thread = ExecutionThread::new().unwrap();
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+    let memory = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            page,
+            libc::PROT_NONE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+            -1,
+            0,
+        )
+    };
+    assert_ne!(memory, libc::MAP_FAILED);
+    let mut state = frame(Isa::X64);
+    state.gpr[0] = u64::MAX;
+    state.gpr[3] = 1;
+    state.gpr[1] = 0;
+    state.flags = 0x202;
+    let before = state.clone();
+    let Stop::Fault(fault) = unsafe { thread.run(&code, &mut state, memory as u64) }.unwrap()
+    else {
+        panic!("expected x64 fault")
+    };
+    assert_eq!(fault.signal, libc::SIGSEGV);
+    assert_eq!(fault.address, 0);
+    assert_eq!(state.pc, 0x1003);
+    assert_eq!(state.gpr[0], 0);
+    assert_eq!(state.flags, 0x257);
+    assert_eq!(state.gpr[1], 0);
+    assert_eq!(state.gpr[11], before.gpr[11]);
+    assert_eq!(state.q, before.q);
+    assert_eq!(
+        unsafe { libc::mprotect(memory, page, libc::PROT_READ | libc::PROT_WRITE) },
+        0
+    );
+    unsafe {
+        memory.cast::<u64>().write(0x1234);
+    }
+    let source = Source::new(Isa::X64, state.pc, &[0x48, 0x8b, 0x11, 0x0f, 0x05][..]).unwrap();
+    let resume = Arena::new(65536)
+        .unwrap()
+        .publish(Arc::new(Compiler::compile(source).unwrap()))
+        .unwrap();
+    assert_eq!(
+        unsafe { thread.run(&resume, &mut state, memory as u64) }.unwrap(),
+        Stop::Boundary(ExitKind::Syscall)
+    );
+    assert_eq!(state.gpr[0], 0);
+    assert_eq!(state.gpr[2], 0x1234);
+    assert_eq!(state.flags, 0x257);
+    assert_eq!(state.pc, 0x1008);
+    assert_eq!(state.gpr[1], 0x1008);
+    assert_eq!(state.gpr[11], 0x257);
+    assert_eq!(unsafe { libc::munmap(memory, page) }, 0);
+}
+
+#[test]
+fn concurrent_faults_keep_thread_identity_and_reuse_registry_slots() {
+    let source = Source::new(Isa::A64, 0x1000, &0x9b1b_7230u32.to_le_bytes()[..]).unwrap();
+    let artifact = Compiler::compile(source).unwrap();
+    let position = artifact
+        .code()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .position(|word| u32::from_le_bytes(*word) & 0xff00_0000 == 0x9b00_0000)
+        .unwrap()
+        * 4;
+    let artifact = Arc::new(artifact.with_trap(position));
+    if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
+        let directory = std::path::Path::new(&directory);
+        std::fs::create_dir_all(directory).unwrap();
+        std::fs::write(directory.join("concurrent-signal.code"), artifact.code()).unwrap();
+        std::fs::write(
+            directory.join("concurrent-signal.points"),
+            format!("{:#?}", artifact.state_points()),
+        )
+        .unwrap();
+    }
+    let code = Arc::new(Arena::new(65536).unwrap().publish(artifact).unwrap());
+    let mut high_water = 0;
+    for wave in 0..2 {
+        let barrier = Arc::new(std::sync::Barrier::new(130));
+        let mut threads = Vec::new();
+        for index in 0..129 {
+            let code = Arc::clone(&code);
+            let barrier = Arc::clone(&barrier);
+            threads.push(std::thread::spawn(move || {
+                let mut thread = ExecutionThread::new().unwrap();
+                let mut state = frame(Isa::A64);
+                state.gpr[0] = index + wave * 1000;
+                state.gpr[1] = !state.gpr[0];
+                let before = state.clone();
+                barrier.wait();
+                let Stop::Fault(fault) = unsafe { thread.run(&code, &mut state, 0) }.unwrap()
+                else {
+                    panic!("expected breakpoint")
+                };
+                assert_eq!(fault.signal, libc::SIGTRAP);
+                assert_eq!(state.pc, 0x1000);
+                assert_eq!(state.gpr, before.gpr);
+                assert_eq!(state.q, before.q);
+                assert_eq!(state.flags, before.flags);
+                assert_eq!(state.sp, before.sp);
+            }));
+        }
+        barrier.wait();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        let count = signal::Registration::slot_count();
+        if wave == 0 {
+            assert!(count >= 129);
+            high_water = count;
+        } else {
+            assert_eq!(count, high_water);
+        }
+    }
+    println!(
+        "concurrent native fault owners=129 registry_high_water={high_water}; second wave reused slots"
+    );
 }

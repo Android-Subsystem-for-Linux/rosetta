@@ -196,29 +196,54 @@ pub fn decode(bytes: &[u8], pc: u64) -> Result<Instruction, DecodeError> {
             }
             return Err(unsupported());
         }
-        let mut touches = 0u32;
-        let mut sp = false;
-        for operand in instruction.operands {
-            match operand {
-                Operand::Register(_, n) | Operand::RegShift(_, _, _, n) => {
-                    if n < 31 {
-                        touches |= 1 << n;
-                    }
-                }
-                Operand::RegisterOrSP(_, n) => {
+        // 这些指令依赖宿主认证密钥或 tag 状态，不能借用 Android 的状态。
+        if matches!(
+            instruction.opcode,
+            Opcode::PACIA
+                | Opcode::PACIB
+                | Opcode::PACDA
+                | Opcode::PACDB
+                | Opcode::AUTIA
+                | Opcode::AUTIB
+                | Opcode::AUTDA
+                | Opcode::AUTDB
+                | Opcode::PACIZA
+                | Opcode::PACIZB
+                | Opcode::PACDZA
+                | Opcode::PACDZB
+                | Opcode::AUTIZA
+                | Opcode::AUTIZB
+                | Opcode::AUTDZA
+                | Opcode::AUTDZB
+                | Opcode::XPACI
+                | Opcode::XPACD
+                | Opcode::PACGA
+                | Opcode::IRG
+                | Opcode::GMI
+        ) {
+            return Err(unsupported());
+        }
+        let mut registers = [None; 4];
+        let mut reads = 0u8;
+        let mut writes = 0u8;
+        for (index, operand) in instruction.operands.into_iter().enumerate() {
+            let (number, register) = match operand {
+                Operand::Register(_, n) | Operand::RegShift(_, _, _, n) => (
+                    n,
                     if n == 31 {
-                        sp = true;
+                        Register::Zero
                     } else {
-                        touches |= 1 << n;
-                    }
-                }
-                Operand::RegisterPair(_, n) => {
-                    if n < 30 {
-                        touches |= 3 << n;
+                        Register::Gpr(n as u8)
+                    },
+                ),
+                Operand::RegisterOrSP(_, n) => (
+                    n,
+                    if n == 31 {
+                        Register::Sp
                     } else {
-                        return Err(unsupported());
-                    }
-                }
+                        Register::Gpr(n as u8)
+                    },
+                ),
                 Operand::SIMDRegister(..)
                 | Operand::SIMDRegisterElements(..)
                 | Operand::SIMDRegisterElementsLane(..)
@@ -232,11 +257,47 @@ pub fn decode(bytes: &[u8], pc: u64) -> Result<Instruction, DecodeError> {
                 | Operand::Imm64(..)
                 | Operand::Imm16(..)
                 | Operand::Nothing
-                | Operand::ConditionCode(..) => {}
+                | Operand::ConditionCode(..) => continue,
                 _ => return Err(unsupported()),
+            };
+            let readonly = matches!(
+                instruction.opcode,
+                Opcode::CCMP | Opcode::CCMN | Opcode::RMIF | Opcode::SETF8 | Opcode::SETF16
+            );
+            let slot = if matches!(instruction.opcode, Opcode::CCMP | Opcode::CCMN) {
+                match index {
+                    0 => 1,
+                    1 => 2,
+                    _ => return Err(unsupported()),
+                }
+            } else if readonly {
+                if index != 0 {
+                    return Err(unsupported());
+                }
+                1
+            } else {
+                index
+            };
+            let shift = [0, 5, 16, 10][slot];
+            if number > 31 || ((word >> shift) & 31) != u32::from(number) {
+                return Err(unsupported());
+            }
+            registers[slot] = Some(register);
+            if index == 0 && !readonly {
+                writes |= 1 << slot;
+                if matches!(instruction.opcode, Opcode::MOVK | Opcode::BFM) {
+                    reads |= 1 << slot;
+                }
+            } else {
+                reads |= 1 << slot;
             }
         }
-        Operation::A64 { word, touches, sp }
+        Operation::A64 {
+            word,
+            registers,
+            reads,
+            writes,
+        }
     };
     Ok(Instruction {
         pc,

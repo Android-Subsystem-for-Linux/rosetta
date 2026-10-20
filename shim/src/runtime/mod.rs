@@ -9,6 +9,9 @@ use std::{
 };
 
 mod asm;
+pub mod context;
+mod signal;
+pub use signal::Fault;
 
 struct Mapping {
     write: NonNull<libc::c_void>,
@@ -139,39 +142,63 @@ impl Executable {
     pub fn artifact(&self) -> &Artifact {
         &self.artifact
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    Boundary(ExitKind),
+    Fault(Fault),
+}
+
+pub struct ExecutionThread {
+    registration: signal::Registration,
+}
+
+impl ExecutionThread {
+    pub fn new() -> io::Result<Self> {
+        Ok(Self {
+            registration: signal::Registration::new()?,
+        })
+    }
 
     /// 执行已编译代码，冷边界完整保存当前支持的架构现场。
     ///
     /// # Safety
     /// window_base 必须指向调用方独占并保持存活的 guest 地址窗口。所有
-    /// guest 访存和取指在该窗口内有效；代码不并发修改，程序必须终止。
-    /// 当前尚未接入故障恢复、异步信号和 systrap，不能用作产品执行入口。
-    pub unsafe fn run(&self, frame: &mut Frame, window_base: u64) -> io::Result<ExitKind> {
-        if frame.isa() != self.artifact.source().isa() {
+    /// guest 地址只能访问该窗口或产生宿主故障，不能指向宿主对象；代码不并发修改，程序必须终止。
+    /// 同步故障返回 Stop::Fault；异步中断与 systrap 尚未接入，不能用作产品执行入口。
+    pub unsafe fn run(
+        &mut self,
+        executable: &Executable,
+        frame: &mut Frame,
+        window_base: u64,
+    ) -> io::Result<Stop> {
+        if frame.isa() != executable.artifact.source().isa() {
             return Err(io::Error::other("frame ISA differs from artifact"));
         }
         frame.window_base = window_base;
-        frame.pc = self.artifact.source().start();
-        let address = unsafe { self.mapping.execute.as_ptr().cast::<u8>().add(self.offset) };
-        unsafe {
-            asm::enter(frame, address as u64);
+        frame.pc = executable.artifact.source().start();
+        let address = unsafe {
+            executable
+                .mapping
+                .execute
+                .as_ptr()
+                .cast::<u8>()
+                .add(executable.offset)
+        };
+        let fault = unsafe { self.registration.execute(executable, frame, address as u64) };
+        frame.host_sp = 0;
+        frame.entry = 0;
+        if let Some(fault) = fault? {
+            return Ok(Stop::Fault(fault));
         }
-        frame.materialize_flags();
-        if frame.isa() == crate::source::Isa::X64 && frame.exit_kind == ExitKind::Syscall as u64 {
+        frame.materialize_flags().map_err(io::Error::other)?;
+        let (kind, _) = ExitKind::decode(frame.exit).map_err(io::Error::other)?;
+        if frame.isa() == crate::source::Isa::X64 && kind == ExitKind::Syscall {
             frame.gpr[1] = frame.pc;
             frame.gpr[11] = frame.flags;
         }
-        frame.host_sp = 0;
-        frame.entry = 0;
-        match frame.exit_kind {
-            0 => Ok(ExitKind::Fallthrough),
-            1 => Ok(ExitKind::Jump),
-            2 => Ok(ExitKind::Call),
-            3 => Ok(ExitKind::Return),
-            4 => Ok(ExitKind::Syscall),
-            5 => Ok(ExitKind::InstructionSync),
-            _ => Err(io::Error::other("invalid generated exit kind")),
-        }
+        Ok(Stop::Boundary(kind))
     }
 }
 
@@ -184,5 +211,7 @@ impl Drop for Mapping {
     }
 }
 
+#[cfg(test)]
+mod recovery_tests;
 #[cfg(test)]
 mod tests;

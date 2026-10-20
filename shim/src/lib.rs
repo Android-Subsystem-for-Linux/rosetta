@@ -4,6 +4,7 @@
 pub mod backend;
 pub mod frontend;
 pub mod ir;
+pub mod recovery;
 pub mod source;
 pub mod state;
 

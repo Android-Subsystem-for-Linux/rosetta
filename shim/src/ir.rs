@@ -1,7 +1,7 @@
 //! 两种前端真正共享的操作；A64 普通指令保留编码，不展开成 SSA。
 #![forbid(unsafe_code)]
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Width {
     Byte,
     Half,
@@ -20,20 +20,20 @@ impl Width {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Register {
     Gpr(u8),
     Sp,
     Zero,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Value {
     Register(Register),
     Immediate(u64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tls {
     Tpidr,
     TpidrReadOnly,
@@ -41,7 +41,7 @@ pub enum Tls {
     Gs,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Address {
     pub base: Value,
     pub index: Option<(Register, u8)>,
@@ -50,13 +50,13 @@ pub struct Address {
     pub segment: Option<Tls>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Ordering {
     A64,
     X64Tso,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Binary {
     Add,
     Sub,
@@ -65,14 +65,14 @@ pub enum Binary {
     Xor,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Flags {
     Preserve,
     A64,
     X64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Condition {
     A64(u8),
     Zero {
@@ -88,7 +88,7 @@ pub enum Condition {
     X64(u8),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ExitKind {
     Fallthrough,
     Jump,
@@ -98,13 +98,54 @@ pub enum ExitKind {
     InstructionSync,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("非法的执行出口描述")]
+pub struct InvalidExit;
+
+impl ExitKind {
+    /// 一个对齐的 64 位发布同时包含出口种类和原指令长度；后者用于
+    /// 信号打断未提交的 syscall/ISB 时重试，不能猜测 x64 前缀数量。
+    pub const fn encode(self, length: u8) -> u64 {
+        (self as u64) | ((length as u64) << 8)
+    }
+    pub fn decode(value: u64) -> Result<(Self, u8), InvalidExit> {
+        if value >> 16 != 0 {
+            return Err(InvalidExit);
+        }
+        let kind = match value & 255 {
+            0 => Self::Fallthrough,
+            1 => Self::Jump,
+            2 => Self::Call,
+            3 => Self::Return,
+            4 => Self::Syscall,
+            5 => Self::InstructionSync,
+            _ => return Err(InvalidExit),
+        };
+        let length = (value >> 8) as u8;
+        if length > 15 || (matches!(kind, Self::Syscall | Self::InstructionSync) && length == 0) {
+            return Err(InvalidExit);
+        }
+        Ok((kind, length))
+    }
+    pub fn recover_pc(value: u64, next: u64) -> Result<u64, InvalidExit> {
+        let (kind, length) = Self::decode(value)?;
+        Ok(if matches!(kind, Self::Syscall | Self::InstructionSync) {
+            next.wrapping_sub(u64::from(length))
+        } else {
+            next
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Operation {
     /// 前端确认无访存/控制流/系统效果；寄存器仍由后端核对。
     A64 {
         word: u32,
-        touches: u32,
-        sp: bool,
+        /// 槽位依次对应编码中的 Rd、Rn、Rm、Ra；不是立即数或 SIMD 字段。
+        registers: [Option<Register>; 4],
+        reads: u8,
+        writes: u8,
     },
     Move {
         destination: Register,
@@ -152,7 +193,7 @@ pub enum Operation {
     Nop,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Instruction {
     pub pc: u64,
     pub length: u8,
