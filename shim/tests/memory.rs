@@ -7,9 +7,14 @@ use shim::{
 };
 
 fn decode(word: u32) -> Operation {
-    frontend::decode(Isa::A64, &word.to_le_bytes(), 0x1000)
-        .unwrap()
-        .operation
+    frontend::decode(
+        Isa::A64,
+        &word.to_le_bytes(),
+        0x1000,
+        A64Features::new(false),
+    )
+    .unwrap()
+    .operation
 }
 
 #[test]
@@ -157,7 +162,7 @@ fn illegal_memory_encodings_and_unimplemented_families_are_explicit() {
     for word in [0xb9c0_0020u32, 0xf9c0_0020, 0xf862_0820, 0xf880_0c20] {
         assert!(
             matches!(
-                frontend::decode(Isa::A64, &word.to_le_bytes(), 0),
+                frontend::decode(Isa::A64, &word.to_le_bytes(), 0, A64Features::new(false)),
                 Err(DecodeError::Invalid { .. })
             ),
             "{word:08x}"
@@ -166,7 +171,7 @@ fn illegal_memory_encodings_and_unimplemented_families_are_explicit() {
     for word in [0xf840_0820u32, 0xa840_0420, 0x4c40_0020, 0xc85f_7c20] {
         assert!(
             matches!(
-                frontend::decode(Isa::A64, &word.to_le_bytes(), 0),
+                frontend::decode(Isa::A64, &word.to_le_bytes(), 0, A64Features::new(false)),
                 Err(DecodeError::Unsupported { .. })
             ),
             "{word:08x}"

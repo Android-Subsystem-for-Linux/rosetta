@@ -1,6 +1,7 @@
 //! 普通执行矩阵同时比较完整架构现场和整个可访问数据页。
 
 use super::*;
+use crate::runtime::tests::target;
 
 fn execute(harness: &mut Harness, window: &mut Window, case: Case) {
     window.reset();
@@ -151,7 +152,12 @@ fn duplicate_load_pair_destinations_are_explicit_invalid_instructions() {
                     let case = Case::pair(simd, size, Access::Load, [register, register], 1, mode);
                     assert!(
                         matches!(
-                            crate::frontend::decode(Isa::A64, &case.word.to_le_bytes(), PC),
+                            crate::frontend::decode(
+                                Isa::A64,
+                                &case.word.to_le_bytes(),
+                                PC,
+                                target().guest_a64()
+                            ),
                             Err(crate::frontend::DecodeError::Invalid { .. })
                         ),
                         "{case:?}"

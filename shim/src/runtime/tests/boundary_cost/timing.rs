@@ -88,13 +88,15 @@ impl Case<'_> {
         base: u64,
         expected_cpu: i32,
     ) -> Measurement {
+        // ISA 与 flags 输入选择在计时外完成，计时内仍逐次复位真实 API 输入。
+        let input_flags = self.input_flags();
         let mut output = self.observations();
         let cpu_before = Measurement::cpu(expected_cpu);
         let started = Instant::now();
         for value in &mut output {
             frame.gpr[0] = SEED;
             frame.gpr[1] = self.count;
-            frame.flags = 0;
+            frame.flags = input_flags;
             value.boundary = matches!(
                 unsafe { thread.run(self.executable, frame, base) },
                 Ok(Stop::Boundary(ExitKind::Fallthrough))
@@ -113,13 +115,17 @@ impl Case<'_> {
                 self.count
             }
         );
-        assert!(frame.gpr[2..].iter().all(|value| *value == 0));
+        let registers = match self.isa() {
+            Isa::A64 => 31,
+            Isa::X64 => 16,
+        };
+        assert!(frame.gpr[2..registers].iter().all(|value| *value == 0));
         assert_eq!(
             frame.flags,
             if self.kernel == Kernel::Loop {
                 0x6000_0000
             } else {
-                0
+                input_flags
             }
         );
         assert_eq!(frame.sp, 0);

@@ -22,6 +22,17 @@ struct Case<'a> {
 }
 
 impl Case<'_> {
+    fn isa(&self) -> Isa {
+        self.executable.artifact().source().isa()
+    }
+
+    fn input_flags(&self) -> u64 {
+        match self.isa() {
+            Isa::A64 => 0,
+            Isa::X64 => 0x202,
+        }
+    }
+
     fn expected(&self) -> u64 {
         SEED.wrapping_add(if self.kernel == Kernel::Loop {
             self.count
@@ -32,11 +43,12 @@ impl Case<'_> {
 
     fn warmup(&self, thread: &mut ExecutionThread, frame: &mut Frame, base: u64) {
         let call = self.kernel.function();
+        let flags = self.input_flags();
         for _ in 0..(self.repetitions / 16).max(16) {
             assert_eq!(unsafe { call(SEED, self.count) }, self.expected());
             frame.gpr[0] = SEED;
             frame.gpr[1] = self.count;
-            frame.flags = 0;
+            frame.flags = flags;
             assert_eq!(
                 unsafe { thread.run(self.executable, frame, base) }.unwrap(),
                 Stop::Boundary(ExitKind::Fallthrough)
@@ -47,7 +59,8 @@ impl Case<'_> {
 
     fn row(&self, sample: usize, order: usize, runner: &str, value: Measurement) -> String {
         format!(
-            "{{\"record\":\"sample\",\"workload\":\"{}\",\"count\":{},\"repetitions\":{},\"sample\":{},\"order\":{},\"runner\":\"{}\",\"cpu_before\":{},\"cpu_after\":{},\"elapsed_ns\":{},\"ns_per_call\":{:.6},\"checksum\":\"{:016x}\"}}\n",
+            "{{\"record\":\"sample\",\"isa\":\"{:?}\",\"workload\":\"{}\",\"count\":{},\"repetitions\":{},\"sample\":{},\"order\":{},\"runner\":\"{}\",\"cpu_before\":{},\"cpu_after\":{},\"elapsed_ns\":{},\"ns_per_call\":{:.6},\"checksum\":\"{:016x}\"}}\n",
+            self.isa(),
             self.kernel.name(),
             self.count,
             self.repetitions,
@@ -86,8 +99,9 @@ fn boundary_cost_probe() {
     let directory = std::path::Path::new(&directory);
     std::fs::create_dir_all(directory).unwrap();
     let mut arena = Arena::new(65536).unwrap();
-    let empty = Kernel::Nop.publish(&mut arena, directory);
-    let loop_code = Kernel::Loop.publish(&mut arena, directory);
+    let empty = Kernel::Nop.publish(Isa::A64, &mut arena, directory);
+    let loop_code = Kernel::Loop.publish(Isa::A64, &mut arena, directory);
+    let x64_empty = Kernel::Nop.publish(Isa::X64, &mut arena, directory);
     let cases = [
         Case {
             kernel: Kernel::Nop,
@@ -113,6 +127,12 @@ fn boundary_cost_probe() {
             repetitions: 256,
             executable: &loop_code,
         },
+        Case {
+            kernel: Kernel::Nop,
+            count: 0,
+            repetitions: 131072,
+            executable: &x64_empty,
+        },
     ];
     let mut thread = ExecutionThread::new().unwrap();
     let mut frame = Frame::new(Isa::A64);
@@ -120,12 +140,13 @@ fn boundary_cost_probe() {
     let base = window.0.as_mut_ptr() as u64;
     let mut rows = String::new();
     rows.push_str(&format!(
-        "{{\"record\":\"method\",\"artifact\":\"standalone_native_test\",\"debug_assertions\":{},\"compiler_fingerprint\":\"{}\",\"expected_cpu\":{expected_cpu},\"cpus_allowed_list\":\"{allowed}\",\"frame_address\":\"{:#018x}\",\"window_base\":\"{base:#018x}\",\"aslr_layout_fixed\":false,\"seed\":\"{SEED:016x}\",\"samples_per_case\":{SAMPLES},\"timer\":\"Instant_per_batch_no_subtraction\",\"inputs\":\"same_seed_and_count_reset_each_call\",\"engine_reset\":\"Frame_x0_x1_flags_included\",\"native_collection\":\"u64_and_true_boundary_per_call_included\",\"engine_collection\":\"Result_Stop_classification_and_u64_per_call_included\",\"return_buffer\":\"same_value_boundary_shape_initialized_and_black_boxed_before_timer\",\"outside_timing\":\"compile_publish_arena_thread_frame_buffer_allocation_initialization_warmup_cpu_checks_checksum_export\"}}\n",
+        "{{\"record\":\"method\",\"artifact\":\"standalone_native_test\",\"debug_assertions\":{},\"compiler_fingerprint\":\"{}\",\"expected_cpu\":{expected_cpu},\"cpus_allowed_list\":\"{allowed}\",\"frame_address\":\"{:#018x}\",\"window_base\":\"{base:#018x}\",\"aslr_layout_fixed\":false,\"seed\":\"{SEED:016x}\",\"samples_per_case\":{SAMPLES},\"timer\":\"Instant_per_batch_no_subtraction\",\"inputs\":\"same_seed_and_count_reset_each_call\",\"engine_reset\":\"Frame_x0_x1_flags_included\",\"native_collection\":\"u64_and_true_boundary_per_call_included\",\"engine_collection\":\"Result_Stop_classification_and_u64_per_call_included\",\"return_buffer\":\"same_value_boundary_shape_initialized_and_black_boxed_before_timer\",\"x64_scope\":\"framework_shared_abi_diagnostic\",\"x64_native_reference_isa\":\"A64\",\"x64_same_isa_machine_code\":false,\"x64_box64_reference\":false,\"product_ratio_supported\":false,\"probe_driver_changed_for_both_comparison_builds\":true,\"outside_timing\":\"compile_publish_arena_thread_frame_buffer_allocation_initialization_warmup_cpu_checks_checksum_export\"}}\n",
         cfg!(debug_assertions),
         Compiler::FINGERPRINT,
         &frame as *const Frame as usize,
     ));
     for case in cases {
+        frame = Frame::new(case.isa());
         case.warmup(&mut thread, &mut frame, base);
         for sample in 0..SAMPLES {
             let (native, engine) = if sample.is_multiple_of(2) {

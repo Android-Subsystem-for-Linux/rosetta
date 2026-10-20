@@ -9,10 +9,17 @@ use shim::{
     frontend::{self, DecodeError},
     ir::*,
     source::Isa,
+    target::A64Features,
 };
 
 fn decode(word: u32) -> Operation {
-    let instruction = frontend::decode(Isa::A64, &word.to_le_bytes(), 0x1000).unwrap();
+    let instruction = frontend::decode(
+        Isa::A64,
+        &word.to_le_bytes(),
+        0x1000,
+        A64Features::new(false),
+    )
+    .unwrap();
     assert_eq!(instruction.length, 4);
     instruction.operation
 }
@@ -159,7 +166,12 @@ fn duplicate_pair_load_destinations_choose_undef_including_zero() {
             let word = opcode | (rt << 10) | (1 << 5) | rt;
             assert!(
                 matches!(
-                    frontend::decode(Isa::A64, &word.to_le_bytes(), 0x1000),
+                    frontend::decode(
+                        Isa::A64,
+                        &word.to_le_bytes(),
+                        0x1000,
+                        A64Features::new(false)
+                    ),
                     Err(DecodeError::Invalid { .. })
                 ),
                 "{word:08x}"
@@ -179,7 +191,12 @@ fn unrelated_memory_families_are_not_misdecoded() {
     ] {
         assert!(
             matches!(
-                frontend::decode(Isa::A64, &word.to_le_bytes(), 0x1000),
+                frontend::decode(
+                    Isa::A64,
+                    &word.to_le_bytes(),
+                    0x1000,
+                    A64Features::new(false)
+                ),
                 Err(DecodeError::Unsupported { .. })
             ),
             "{word:08x}"
@@ -197,7 +214,12 @@ fn unrelated_memory_families_are_not_misdecoded() {
     ] {
         assert!(
             matches!(
-                frontend::decode(Isa::A64, &word.to_le_bytes(), 0x1000),
+                frontend::decode(
+                    Isa::A64,
+                    &word.to_le_bytes(),
+                    0x1000,
+                    A64Features::new(false)
+                ),
                 Err(DecodeError::Invalid { .. })
             ),
             "{word:08x}"
@@ -210,7 +232,13 @@ fn unrelated_memory_families_are_not_misdecoded() {
         0xe000_0000,    // SME load group
     ] {
         assert!(
-            frontend::decode(Isa::A64, &word.to_le_bytes(), 0x1000).is_err(),
+            frontend::decode(
+                Isa::A64,
+                &word.to_le_bytes(),
+                0x1000,
+                A64Features::new(false)
+            )
+            .is_err(),
             "{word:08x}"
         );
     }

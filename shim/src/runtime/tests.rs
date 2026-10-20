@@ -8,6 +8,7 @@ use crate::{
 mod arena;
 mod boundary_cost;
 mod context_faults;
+mod dit;
 mod execution;
 mod faults;
 mod host_signals;
@@ -17,6 +18,7 @@ mod recovery;
 mod registers;
 mod sp_alignment;
 mod target;
+mod undefined;
 
 #[repr(align(32))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

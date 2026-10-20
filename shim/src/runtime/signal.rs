@@ -140,6 +140,7 @@ impl Registration {
         })
     }
 
+    #[inline]
     pub(super) unsafe fn execute(
         &mut self,
         executable: &Executable,
@@ -155,7 +156,9 @@ impl Registration {
         self.slot
             .active
             .store((&active as *const Active).cast_mut(), Ordering::Release);
-        let nzcv = unsafe { asm::enter(active.frame, address) };
+        let target = executable.artifact.target();
+        let dit = frame.isa() == crate::source::Isa::A64 && target.guest_a64().dit();
+        let pstate = unsafe { asm::enter(active.frame, address, dit) };
         self.slot
             .active
             .store(std::ptr::null_mut(), Ordering::Release);
@@ -164,7 +167,7 @@ impl Registration {
         }
         let fault = unsafe { *active.fault.get() };
         if fault.is_none() && frame.isa() == crate::source::Isa::A64 {
-            frame.merge_nzcv(nzcv);
+            frame.merge_a64_pstate(pstate, target.a64_pstate_mask());
         }
         Ok(fault)
     }

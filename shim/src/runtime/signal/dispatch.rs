@@ -123,7 +123,9 @@ impl Registration {
                         *active.failed.get() = Some(error);
                     }
                 }
-                context.redirect(asm::fault_return_address(), active.frame as u64);
+                let dit = saved.isa() == crate::source::Isa::A64
+                    && executable.artifact.target().guest_a64().dit();
+                context.redirect(asm::fault_return_address(dit), active.frame as u64);
                 return;
             }
         }

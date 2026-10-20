@@ -19,8 +19,13 @@ fn source_identity_is_isa_and_exact_bytes() {
 
 #[test]
 fn variable_length_instruction_can_cross_a_page() {
-    let instruction =
-        frontend::decode(Isa::X64, &[0x48, 0xb8, 1, 2, 3, 4, 5, 6, 7, 8], 4095).unwrap();
+    let instruction = frontend::decode(
+        Isa::X64,
+        &[0x48, 0xb8, 1, 2, 3, 4, 5, 6, 7, 8],
+        4095,
+        A64Features::new(false),
+    )
+    .unwrap();
     assert_eq!(instruction.length, 10);
     assert_eq!(instruction.next_pc(), 4105);
     assert!(matches!(
@@ -31,15 +36,20 @@ fn variable_length_instruction_can_cross_a_page() {
         }
     ));
     assert!(matches!(
-        frontend::decode(Isa::X64, &[0x48, 0xb8, 1], 4095),
+        frontend::decode(Isa::X64, &[0x48, 0xb8, 1], 4095, A64Features::new(false)),
         Err(DecodeError::Truncated { .. })
     ));
 }
 
 #[test]
 fn x64_tls_and_rip_relative_addresses_are_logical() {
-    let instruction =
-        frontend::decode(Isa::X64, &[0x64, 0x48, 0x8b, 0x05, 1, 0, 0, 0], 0x1000).unwrap();
+    let instruction = frontend::decode(
+        Isa::X64,
+        &[0x64, 0x48, 0x8b, 0x05, 1, 0, 0, 0],
+        0x1000,
+        A64Features::new(false),
+    )
+    .unwrap();
     let Operation::Load { address, .. } = instruction.operation else {
         panic!("not load")
     };
@@ -54,14 +64,19 @@ fn x64_tls_and_rip_relative_addresses_are_logical() {
 #[test]
 fn unknown_legal_instructions_do_not_silently_fall_back() {
     assert!(matches!(
-        frontend::decode(Isa::X64, &[0xf3, 0xa4], 0),
+        frontend::decode(Isa::X64, &[0xf3, 0xa4], 0, A64Features::new(false)),
         Err(DecodeError::Unsupported { .. })
     ));
     // 原始 SVC 不得进入 A64 直通路径。
     assert!(matches!(
-        frontend::decode(Isa::A64, &0xd400_0001u32.to_le_bytes(), 0)
-            .unwrap()
-            .operation,
+        frontend::decode(
+            Isa::A64,
+            &0xd400_0001u32.to_le_bytes(),
+            0,
+            A64Features::new(false)
+        )
+        .unwrap()
+        .operation,
         Operation::Exit {
             kind: ExitKind::Syscall,
             ..
@@ -69,7 +84,12 @@ fn unknown_legal_instructions_do_not_silently_fall_back() {
     ));
     // 原生认证密钥不能借给 guest。
     assert!(matches!(
-        frontend::decode(Isa::A64, &0xdac1_0230u32.to_le_bytes(), 0),
+        frontend::decode(
+            Isa::A64,
+            &0xdac1_0230u32.to_le_bytes(),
+            0,
+            A64Features::new(false)
+        ),
         Err(DecodeError::Unsupported { .. })
     ));
 }

@@ -4,7 +4,7 @@
 pub mod a64;
 pub mod x64;
 
-use crate::{ir::Instruction, source::Isa};
+use crate::{ir::Instruction, source::Isa, target::A64Features};
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DecodeError {
@@ -16,9 +16,14 @@ pub enum DecodeError {
     Unsupported { isa: Isa, pc: u64, detail: String },
 }
 
-pub fn decode(isa: Isa, bytes: &[u8], pc: u64) -> Result<Instruction, DecodeError> {
+pub fn decode(
+    isa: Isa,
+    bytes: &[u8],
+    pc: u64,
+    features: A64Features,
+) -> Result<Instruction, DecodeError> {
     match isa {
-        Isa::A64 => a64::decode(bytes, pc),
+        Isa::A64 => a64::decode(bytes, pc, features),
         Isa::X64 => x64::decode(bytes, pc),
     }
 }

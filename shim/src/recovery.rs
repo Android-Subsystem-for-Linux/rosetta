@@ -1,7 +1,7 @@
 //! 原生 PC 对应的架构位置与冷恢复；不读取宿主内存，不分配执行期缓存。
 #![forbid(unsafe_code)]
 
-use crate::{ir::*, source::Isa, state::Frame};
+use crate::{ir::*, source::Isa, state::Frame, target::Target};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeState {
@@ -121,8 +121,14 @@ impl Layout {
         pc: Pc,
         native: &NativeState,
         saved: &Frame,
+        target: Target,
     ) -> Result<Frame, RecoveryError> {
         let mut result = saved.clone();
+        if saved.isa() == Isa::A64 {
+            // DIT 可能已由前面的 guest 指令改变；先接收当前托管现场，
+            // 后面的软件整数完成只能覆盖 NZCV，不能恢复成入口旧 DIT。
+            result.merge_a64_pstate(native.flags, target.a64_pstate_mask());
+        }
         let registers = if saved.isa() == Isa::A64 { 31 } else { 16 };
         for index in 0..registers {
             if !matches!(index, 16 | 17 | 18 | 27 | 28) {
@@ -151,7 +157,7 @@ impl Layout {
                 Self::write(destination, value, operation.width, &mut result)?;
             }
             match operation.flags {
-                Flags::Preserve if saved.isa() == Isa::A64 => result.merge_nzcv(native.flags),
+                Flags::Preserve if saved.isa() == Isa::A64 => {}
                 Flags::Preserve => {
                     result.deferred = [
                         native.gpr[19],
@@ -171,9 +177,7 @@ impl Layout {
                         .map_err(|_| RecoveryError::Flags)?;
                 }
             }
-        } else if saved.isa() == Isa::A64 {
-            result.merge_nzcv(native.flags);
-        } else {
+        } else if saved.isa() == Isa::X64 {
             result.deferred = [
                 native.gpr[19],
                 native.gpr[20],

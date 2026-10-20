@@ -56,9 +56,6 @@ impl Compiler {
     pub const FINGERPRINT: &str = env!("SHIM_COMPILER_FINGERPRINT");
 
     pub fn compile(source: Source, target: Target) -> Result<Artifact, CompileError> {
-        if target.guest_a64().dit() {
-            return Err(CompileError::Unsupported("guest DIT execution"));
-        }
         let mut instructions = Vec::new();
         let mut offset = 0usize;
         while offset < source.bytes().len() {
@@ -66,6 +63,7 @@ impl Compiler {
                 source.isa(),
                 &source.bytes()[offset..],
                 source.start() + offset as u64,
+                target.guest_a64(),
             )?;
             offset += usize::from(instruction.length);
             instructions.push(instruction);

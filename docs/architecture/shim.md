@@ -33,13 +33,13 @@ flowchart LR
 | `runtime::control::ControlServer` | 拥有一条既定 P2P 控制连接及其压力监测任务。接收映射 FD、主动报告真实 FD 压力；取消时同步打断 socket。调度、执行线程停止与产品构造尚未接入。 |
 | `runtime::files::Table` | 沿用[映射文件交付契约](../ipc/mapping-files.md)，只维护一份资源与关联。控制服务在锁外导入 FD、取得 dev/inode，再校验关联与退役并原子提交序号；映射取得 Arc 后不持表锁，退役不撤销仍被持有的 FD。 |
 | `recovery` | 纯 Rust 的位置解释和架构恢复，基于原生快照与保存帧恢复当前支持的状态；不访问宿主内存、不分配、不等锁。 |
-| `state::Frame` | 独立执行器的寄存器帧。A64 保存全部 GPR、逻辑 SP、完整 guest PSTATE、Q0–Q31、FPCR/FPSR 和虚拟 TLS；当前实际托管到硬件的 PSTATE 位只有 NZCV。x64 当前只保存已实现整数指令所需的 GPR、RFLAGS 与 FS/GS，完整 SIMD、x87 等架构状态尚未完成。 |
+| `state::Frame` | 独立执行器的寄存器帧。A64 保存全部 GPR、逻辑 SP、完整 guest PSTATE、Q0–Q31、FPCR/FPSR 和虚拟 TLS；按 Target 托管 NZCV 和可选 DIT。x64 当前只保存已实现整数指令所需的 GPR、RFLAGS 与 FS/GS，完整 SIMD、x87 等架构状态尚未完成。 |
 
 原生交互和 `unsafe` 只在 `runtime`。源码、操作、解码、发射和恢复层禁止 `unsafe`。`ExecutionThread::run` 仍有明确的原生前提：调用方保证 guest 地址只能访问它拥有的地址窗口或产生故障，不能指向宿主对象，且源码不并发修改、程序能够终止。窗口基址须按 32 字节对齐，入口在改变 Frame 前校验；产品的页对齐窗口满足此条件。地址平移因此保留当前最宽 SIMD Q pair 的天然对齐和对齐块边界，包括 Arm FEAT_LS64WB 的 32 字节访问条件，不在每次访存前检查。独立同步故障返回已经接入；systrap、异步中断和完整程序生命周期尚未接入，因此还不能替代产品入口。
 
 后端代码按发射职责组织，所有发射方法共享同一个 `Compiler`，不复制代码缓冲、标签、恢复布局或 SP 对齐证明。访存的执行与成功后恢复点放在同一处维护。
 
-`Target` 不含当前 Frame、CPU 编号或进程地址，也没有默认条件或自动降级构造。离线主机可以显式构造要求原生 DIT 的目标，这表示执行要求，并非已经探测到了该主机的能力。guest 承诺 DIT 而原生目标没有 DIT 时构造失败；guest DIT 的发射、入退场与恢复尚未完成，因此当前编译器对这项承诺明确返回未实现错误，不能只保存 PSTATE 位就接受它。
+`Target` 不含当前 Frame、CPU 编号或进程地址，也没有默认条件或自动降级构造。离线主机可以显式构造要求原生 DIT 的目标，这表示执行要求，并非已经探测到了该主机的能力。guest 承诺 DIT 而原生目标没有 DIT 时构造失败；编译器按 guest 条件译码，发布再校验实际宿主。当前 DIT 值属于执行现场，不进入编译条件或缓存身份。
 
 `runtime/execution.rs` 维护同一 `ExecutionThread` 的活动登记、现场和退出，代码区所有权由 Arena 管理。实际宿主能力在发布冷路径由 `getauxval(AT_HWCAP)` 读取并作为进程级不可变结果保留，不采用构建时 `+dit` 假设或试执行非法指令。系统 HWCAP 是跨核迁移可依赖的用户态 ABI，见 [Linux A64 HWCAP](https://www.kernel.org/doc/html/latest/arch/arm64/elf_hwcaps.html)。`Arena::publish` 是 Executable 的唯一构造口，从 Artifact 读取条件并校验实际宿主；不满足时返回 `Unsupported`，不消耗代码区，也不改写请求条件。产物、系统能力与已发布代码均不可变，因此校验一次即覆盖该进程内的共享与执行，不在每次 `run` 或每条 guest 指令里重复检查。Arena、Executable 和 Frame 不复制一份 Target。
 
@@ -105,9 +105,20 @@ flowchart LR
 
 ## 同步故障与精确恢复
 
-`Frame.flags` 对 A64 承载完整 guest PSTATE。当前托管的 NZCV 只替换位 31:28，其余位保留调用方的 guest 值；普通故障恢复、保持标志位的整数完成、计算标志位的整数完成均使用同一合并方法，不能导入宿主 PSTATE 的其他位。保存字段并不代表已经执行 DIT、单步、BTYPE 或 TCO 的语义，这些能力仍须各自实现。
+`Frame.flags` 对 A64 承载完整 guest PSTATE。NZCV 占位 31:28，DIT 占位 24；`Target::a64_pstate_mask` 是托管掩码的唯一派生处，其余位保留调用方的 guest 值，不导入宿主状态。单步、BTYPE、TCO 等执行语义仍须各自实现。
 
-正常 A64 离场先保存 guest x0，再通过原生返回寄存器 x0 交付当前 NZCV；`Registration` 清除活动实例并检查内部错误、故障后，才将正常结果合并回唯一的 Frame。故障路径直接恢复宿主，不提供有效的 NZCV 返回值，不能再次覆盖已恢复的现场。x64 仍由独立的 RFLAGS/deferred 规则处理。原生跳板在正常与故障返回时均恢复入口保存的宿主 NZCV；[AAPCS64](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst#general-purpose-registers) 不要求普通 C 调用保持 NZCV，完整宿主 PSTATE 管理也尚未完成。
+| guest DIT 条件 | 执行边界 | guest DIT 指令 |
+|---|---|---|
+| 未提供 | 只托管 NZCV，不读取或改变宿主 DIT；Frame 位 24 只作不透明保存。 | 在原 PC 返回软件构造的 `SIGILL/ILL_ILLOPC`，不发射宿主 DIT 指令。 |
+| 已提供且宿主满足要求 | 保存宿主 DIT，装入 Frame 的 DIT；离场读取当前值，正常与故障返回均恢复宿主。 | MRS、MSR 寄存器形式和 MSR 立即数形式保留真实原生效果；保护 GPR 沿用既有重命名。 |
+
+MSR 立即数形式接受完整 imm4，即 0–15，按最低位决定开关；寄存器形式只取输入位 24，MRS 只返回该位。编码和行为见 [Arm A64 指令手册 MSR immediate（印刷页 658–660）](https://documentation-service.arm.com/static/67e40f3398aa3c3b6eea6a85)。无特性异常的地址和 Frame.PC 均为原指令位置，`native_pc`、`syndrome` 为 `None`，不能伪造宿主 SIGILL 或 ESR。
+
+正常 A64 离场先保存 guest x0，再通过原生返回寄存器 x0 交付当前托管 PSTATE；`Registration` 清除活动实例并检查内部错误、故障后，才将正常结果按 Target 合并回唯一的 Frame。故障路径直接恢复宿主，不提供有效的 PSTATE 返回值，不能再次覆盖已恢复的现场。恢复器从被打断的原生现场取得当前 DIT；纯整数完成先合并该值，再仅覆盖软件计算的 NZCV，不能退回入口旧 DIT。x64 仍由独立的 RFLAGS/deferred 规则处理，不把 RFLAGS 位 24 当作 DIT。
+
+原生跳板按已发布产物和 ISA 选择普通或 DIT 入口、出口，共享 guest 装入和宿主恢复主体。宿主与 guest 的保存序列分别由同一汇编宏展开，不用内部函数调用覆盖 guest 链接寄存器，也不在普通路径加入模式判断。DIT 入口仅在既有 272 字节宿主栈帧末尾保存宿主 DIT，没有模式槽或第二份 guest 状态。普通入口不访问 DIT，故障返回也选择对应的宿主恢复入口。guest 保存完成才恢复宿主 DIT，随后恢复宿主寄存器；不逐指令查询硬件。原生跳板在正常与故障返回时均恢复入口保存的宿主 NZCV；[AAPCS64](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst#general-purpose-registers) 不要求普通 C 调用保持 NZCV，完整宿主 PSTATE 管理也尚未完成。
+
+DIT 的时序约束针对架构定义的适用序列及其数据值，不能推导任意含数据相关分支或地址的程序恒时，见 [Arm 架构勘误 D23813（PDF 页 142–147）](https://documentation-service.arm.com/static/690b6d106f7db8243c22d513)。这里实现真实状态与指令效果，功能测试不构成整程序时序证明。
 
 每个原生区间指向一份共享位置描述，记录的是恢复规则和逻辑 PC，不在每个区间复制完整寄存器数组。普通状态按固定入口契约恢复；只有借用寄存器、临时结果和多条展开的中间状态需要额外位置记录。真正的 guest load/store 单独标记，内部状态帧的访问故障不会伪装成 guest 访存故障。
 
@@ -146,6 +157,7 @@ PRFM/PRFUM 是预取提示，保留地址与提示编码，但不做数据访问
 | A64 数据处理、SIMD 原编码 | 已支持保留 GPR、SP、借用寄存器及 GPR/SIMD 搬运的重命名；无冲突形态直接发射。认证密钥、tag 状态等不能借用宿主；仍非完整 A64 覆盖。 |
 | A64 地址、TLS、整数单寄存器访存、控制流 | 支持上述偏移、前后索引、带符号载入、literal 与预取；非特权 LDTR/STTR、原子和其他系统指令仍不完整。 |
 | A64 GPR 成对、SIMD/FP 单寄存器与成对访存 | 支持上述宽度和寻址；LDNP/STNP、STGP、structure/lane、SVE/SME 等尚未实现，明确报错。 |
+| A64 DIT 系统访问与状态 | 按显式 Target 支持三种访问形式、入退场及同步故障恢复；缺席时精确报软件 SIGILL。NZCV、DAIF、SSBS、TCO 等其他系统寄存器访问未因此放开；DIT 之外的完整 PSTATE 执行仍未完成。 |
 | x64 MOV、LEA、部分整数运算、Jcc、syscall 边界 | 已有直接 A64 发射。高字节寄存器、复杂操作数、完整入口标志位契约等不完整，遇到未实现指令报错。 |
 | PC 区间与同步故障 | 已为当前支持的操作生成逐点恢复记录，能从真实信号现场恢复并返回调用方；不能推及尚未实现的指令或完整 guest 信号语义。 |
 | 完整指令、Linux 程序执行、ABI、回调与信号能力 | 必须由本项目独立实现，Box64 只作功能与原版运行对照；当前尚未完成，不以整数子集替代。 |
@@ -162,7 +174,9 @@ PRFM/PRFUM 是预取提示，保留地址与提示编码，但不做数据访问
 
 运行 `bash shim/tools/device-tests.sh SERIAL REPORT_DIR [CPU_MASK]` 可交叉编译并执行独立设备测试，取回实际发射物，由 NDK LLVM 逐条反汇编。报告目录保存输入、机器码、恢复位置记录、设备信息与测试日志。恢复测试在每个可达原生指令前插入真实 BRK，从内核现场逐项比较已支持状态；不可达注入点单独列出，不计为通过。报告还保留对应原生现场及恢复后的捕获包。这条命令不安装 APK，也不运行 gVisor baseline。
 
-库内 `boundary_cost_probe` 是默认忽略的边界计时诊断。将交叉编译的库测试二进制放到设备后，用 `SHIM_EMIT_DIR=REPORT SHIM_BENCH_CPU=7 taskset 80 TEST_BINARY runtime::tests::boundary_cost::boundary_cost_probe --exact --ignored --test-threads=1 --nocapture` 显式执行；CPU 编号与亲和掩码必须对应。它比较同一段 NOP 或加减分支循环的 Native C ABI 调用与真实 `ExecutionThread::run`，复用已编译和发布的代码。两路使用相同形状的结果缓冲区，在计时外完成分配与初始化；输入复位、返回分类及收集、完整 Engine 入退场计入批次，编译、预热和校验在外。两路 API 与返回分类仍有差异，不能把时间相减当成纯翻译成本。报告记录线程亲和性、批次前后 CPU、地址布局和原始样本；地址仍受 ASLR 影响。此诊断不运行 APK、syscall 或完整程序，不能代替产品分层性能验收。
+库内 `boundary_cost_probe` 是默认忽略的边界计时诊断。将交叉编译的库测试二进制放到设备后，用 `SHIM_EMIT_DIR=REPORT SHIM_BENCH_CPU=7 taskset 80 TEST_BINARY runtime::tests::boundary_cost::boundary_cost_probe --exact --ignored --test-threads=1 --nocapture` 显式执行；CPU 编号与亲和掩码必须对应。A64 比较同一段 NOP 或加减分支循环的 Native C ABI 调用与真实 `ExecutionThread::run`，复用已编译和发布的代码；另以 x64 NOP 检查共用入退场路径，其原生参照仍是 A64 NOP，不能作为 x64 原生或 Box64 性能对照。两路使用相同形状的结果缓冲区，在计时外完成分配与初始化；输入复位、返回分类及收集、完整 Engine 入退场计入批次，编译、预热和校验在外。两路 API 与返回分类仍有差异，不能把时间相减当成纯翻译成本。报告记录 ISA、线程亲和性、批次前后 CPU、地址布局和原始样本；地址仍受 ASLR 影响。此诊断不运行 APK、syscall 或完整程序，不能代替产品分层性能验收。
+
+DIT 正向测试默认忽略，须在真实 HWCAP 提供 DIT 的环境显式运行 `SHIM_EMIT_DIR=REPORT taskset MASK TEST_BINARY runtime::tests::dit --ignored --test-threads=1 --nocapture`；硬件前置断言不满足即失败。它覆盖所有 Rt、imm4、真实页故障、保护源装入阶段及各恢复点、宿主与 guest 的相反状态，以及正常与故障后宿主恢复。默认设备测试另覆盖特性缺席的软件异常、前序结果和跳过分支；不能把忽略的正向项记为已执行。模拟器的正向结果只证明功能，不能推广到未提供 DIT 的手机或用作性能成绩。
 
 访存成功矩阵使用与地址相关的数据图案，避免错误地址仍读到相同字节。独立原生对照包括带符号载入边界、基址写回、预取、成对/SIMD 访存及跨页故障；跨页 store 的整个可访问页与同机原生行为比较，不假定失败前绝无部分写入。成对/SIMD 夹具用页对齐窗口，原生 oracle 不经过 Compiler，保持访问宽度、逻辑页偏移和对齐条件。寄存器偏移、PC 相对载入和索引写回还逐原生指令检查成功前后的架构状态，提交时机依据未插桩发射物的实际访存区间，不能用恢复后的 PC 自证；SP 写回与分支合流则用连续指令验证。
 

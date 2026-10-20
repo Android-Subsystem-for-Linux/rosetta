@@ -78,7 +78,7 @@ impl Artifact {
         if offset >= point.end {
             return Err(RecoveryError::Pc);
         }
-        self.layouts[point.layout as usize].recover(point.pc, native, saved)
+        self.layouts[point.layout as usize].recover(point.pc, native, saved, self.target)
     }
     pub fn instruction_count(&self) -> usize {
         self.instruction_count

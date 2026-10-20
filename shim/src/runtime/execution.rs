@@ -67,14 +67,23 @@ impl ExecutionThread {
         }
         frame.materialize_flags().map_err(io::Error::other)?;
         let (kind, _) = ExitKind::decode(frame.exit).map_err(io::Error::other)?;
-        if kind == ExitKind::StackAlignment {
+        let software_fault = match kind {
+            ExitKind::StackAlignment => Some((libc::SIGBUS, libc::BUS_ADRALN, frame.sp)),
+            ExitKind::UndefinedInstruction => Some((
+                libc::SIGILL,
+                linux_raw_sys::general::ILL_ILLOPC as i32,
+                frame.pc,
+            )),
+            _ => None,
+        };
+        if let Some((signal, code, address)) = software_fault {
             if frame.isa() != crate::source::Isa::A64 {
-                return Err(io::Error::other("SP alignment exit requires A64"));
+                return Err(io::Error::other("A64 software fault requires an A64 frame"));
             }
             return Ok(Stop::Fault(Fault {
-                signal: libc::SIGBUS,
-                code: libc::BUS_ADRALN,
-                address: frame.sp,
+                signal,
+                code,
+                address,
                 native_pc: None,
                 syndrome: None,
             }));

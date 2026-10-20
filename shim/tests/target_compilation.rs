@@ -1,6 +1,6 @@
 //! 编译目标是产物身份；离线编译不把构造的目标当作当前宿主能力。
 use shim::{
-    backend::{CompileError, Compiler},
+    backend::Compiler,
     source::{Isa, Source},
     target::{A64Features, Target},
 };
@@ -26,16 +26,16 @@ fn equal_code_does_not_erase_distinct_native_target_conditions() {
 }
 
 #[test]
-fn guest_dit_is_explicitly_unimplemented_until_all_execution_boundaries_support_it() {
+fn offline_guest_dit_compilation_retains_its_native_execution_requirement() {
     let target = Target::new(A64Features::new(true), A64Features::new(true)).unwrap();
     for (isa, bytes) in [
         (Isa::A64, &0xd503_201fu32.to_le_bytes()[..]),
         (Isa::X64, &[0x90][..]),
     ] {
         let source = Source::new(isa, 0x1000, bytes).unwrap();
-        assert!(matches!(
-            Compiler::compile(source, target),
-            Err(CompileError::Unsupported("guest DIT execution"))
-        ));
+        let artifact = Compiler::compile(source, target).unwrap();
+        assert_eq!(artifact.target(), target);
+        assert!(artifact.target().native().dit());
+        assert!(artifact.target().guest_a64().dit());
     }
 }

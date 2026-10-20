@@ -2,6 +2,8 @@
 //! 当前只跟踪 DIT，不能据此声称已经校验全部 A64 扩展。
 #![forbid(unsafe_code)]
 
+use crate::state::Frame;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct A64Features {
     dit: bool,
@@ -49,6 +51,16 @@ impl Target {
 
     pub const fn guest_a64(self) -> A64Features {
         self.guest_a64
+    }
+
+    /// 只同步 guest 已获承诺并由执行端托管的位，不导入其余宿主 PSTATE。
+    pub const fn a64_pstate_mask(self) -> u64 {
+        Frame::NZCV_MASK
+            | if self.guest_a64.dit {
+                Frame::DIT_MASK
+            } else {
+                0
+            }
     }
 
     /// 执行前核对实际宿主；失败不撤销 guest 承诺或改写目标条件。

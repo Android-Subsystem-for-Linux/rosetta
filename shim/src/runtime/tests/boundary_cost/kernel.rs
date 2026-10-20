@@ -68,7 +68,12 @@ impl Kernel {
         }
     }
 
-    pub(super) fn publish(self, arena: &mut Arena, directory: &std::path::Path) -> Executable {
+    pub(super) fn publish(
+        self,
+        isa: Isa,
+        arena: &mut Arena,
+        directory: &std::path::Path,
+    ) -> Executable {
         let (start, end): (unsafe extern "C" fn(), unsafe extern "C" fn()) = match self {
             Self::Nop => (shim_test_boundary_nop_source, shim_test_boundary_nop_end),
             Self::Loop => (shim_test_boundary_loop_source, shim_test_boundary_loop_end),
@@ -93,9 +98,14 @@ impl Kernel {
             .collect();
         assert_eq!(words, expected);
         assert_eq!(bytes.len(), expected.len() * 4);
+        let guest_bytes = match (isa, self) {
+            (Isa::A64, _) => bytes,
+            (Isa::X64, Self::Nop) => &[0x90],
+            (Isa::X64, Self::Loop) => panic!("x64 boundary diagnostic only supports NOP"),
+        };
         let artifact =
-            Compiler::compile(Source::new(Isa::A64, 0x1000, bytes).unwrap(), target()).unwrap();
-        let stem = format!("boundary-{}", self.name());
+            Compiler::compile(Source::new(isa, 0x1000, guest_bytes).unwrap(), target()).unwrap();
+        let stem = format!("boundary-{isa:?}-{}", self.name());
         let function = self.function() as *const () as usize;
         assert_eq!(start.checked_sub(function), Some(4));
         let native_length = end
@@ -104,7 +114,7 @@ impl Kernel {
             .expect("native ABI return label");
         let native = unsafe { std::slice::from_raw_parts(function as *const u8, native_length) };
         std::fs::write(directory.join(format!("{stem}.native-code")), native).unwrap();
-        std::fs::write(directory.join(format!("{stem}.source")), bytes).unwrap();
+        std::fs::write(directory.join(format!("{stem}.source")), guest_bytes).unwrap();
         std::fs::write(directory.join(format!("{stem}.code")), artifact.code()).unwrap();
         std::fs::write(
             directory.join(format!("{stem}.points")),
@@ -122,8 +132,9 @@ impl Kernel {
         std::fs::write(
             directory.join(format!("{stem}.identity")),
             format!(
-                "target={:?}\nsource_xxh3={:032x}\ncode_xxh3={:032x}\nnative_function={function:#018x}\nnative_source={start:#018x}\nnative_source_end={end:#018x}\nguest_pc={:#018x}\nguest_source_bytes={:#018x}\nfinal_rx_entry={rx_entry:#018x}\naslr_layout_fixed=false\n",
+                "target={:?}\nguest_isa={isa:?}\nnative_reference_isa=A64\nsource_xxh3={:032x}\nnative_source_xxh3={:032x}\ncode_xxh3={:032x}\nnative_function={function:#018x}\nnative_source={start:#018x}\nnative_source_end={end:#018x}\nguest_pc={:#018x}\nguest_source_bytes={:#018x}\nfinal_rx_entry={rx_entry:#018x}\naslr_layout_fixed=false\n",
                 artifact.target(),
+                xxhash_rust::xxh3::xxh3_128(guest_bytes),
                 xxhash_rust::xxh3::xxh3_128(bytes),
                 xxhash_rust::xxh3::xxh3_128(artifact.code()),
                 source.start(),

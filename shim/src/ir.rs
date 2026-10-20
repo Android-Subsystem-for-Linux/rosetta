@@ -89,6 +89,8 @@ pub enum ExitKind {
     InstructionSync,
     /// A64 访存使用未按 16 字节对齐的逻辑 SP，冷出口转为 SIGBUS。
     StackAlignment,
+    /// A64 guest 不具备源指令要求的特性，保留原 PC 并报告 SIGILL。
+    UndefinedInstruction = 7,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -101,6 +103,7 @@ impl ExitKind {
     pub const fn encode(self, length: u8) -> u64 {
         (self as u64) | ((length as u64) << 8)
     }
+    #[inline]
     pub fn decode(value: u64) -> Result<(Self, u8), InvalidExit> {
         if value >> 16 != 0 {
             return Err(InvalidExit);
@@ -113,12 +116,13 @@ impl ExitKind {
             4 => Self::Syscall,
             5 => Self::InstructionSync,
             6 => Self::StackAlignment,
+            7 => Self::UndefinedInstruction,
             _ => return Err(InvalidExit),
         };
         let length = (value >> 8) as u8;
         if length > 15
             || (matches!(kind, Self::Syscall | Self::InstructionSync) && length == 0)
-            || (kind == Self::StackAlignment && length != 4)
+            || (matches!(kind, Self::StackAlignment | Self::UndefinedInstruction) && length != 4)
         {
             return Err(InvalidExit);
         }
@@ -136,7 +140,9 @@ impl ExitKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Operation {
-    /// 前端确认无访存/控制流/系统效果；寄存器仍由后端核对。
+    /// 前端确认无访存或控制流，只允许普通数据处理及显式实现的
+    /// guest 托管 PSTATE 访问（当前为 DIT）；不能借用其他宿主系统状态。
+    /// 寄存器仍由后端核对，托管状态由 Target 对应的执行边界维护。
     A64 {
         word: u32,
         /// 槽位依次对应编码中的 Rd、Rn、Rm、Ra；不是立即数或 SIMD 字段。

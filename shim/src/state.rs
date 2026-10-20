@@ -9,7 +9,7 @@ pub struct Frame {
     pub gpr: [u64; 31],
     pub sp: u64,
     pub pc: u64,
-    /// A64 承载完整 guest PSTATE，当前只将 NZCV 托管到原生现场；
+    /// A64 承载完整 guest PSTATE，按 Target 同步 NZCV 与可选 DIT；
     /// 其余位保留为 guest 状态，不表示已实现对应执行效果。x64 为 RFLAGS。
     pub flags: u64,
     pub tls: [u64; 4],
@@ -27,6 +27,7 @@ pub struct Frame {
 
 impl Frame {
     pub const NZCV_MASK: u64 = 0xf000_0000;
+    pub const DIT_MASK: u64 = 1 << 24;
 
     pub fn new(isa: Isa) -> Self {
         Self {
@@ -51,9 +52,14 @@ impl Frame {
         if self.isa == 0 { Isa::A64 } else { Isa::X64 }
     }
 
-    /// A64 冷边界只接收托管的 NZCV，不能从宿主 PSTATE 导入其他位。
+    /// 软件整数完成只合并计算出的 NZCV，保留已恢复的 DIT 和其他 guest 状态。
     pub(crate) fn merge_nzcv(&mut self, value: u64) {
-        self.flags = (self.flags & !Self::NZCV_MASK) | (value & Self::NZCV_MASK);
+        self.merge_a64_pstate(value, Self::NZCV_MASK);
+    }
+
+    /// mask 取自 Target 的托管条件；软件整数完成只用 merge_nzcv。
+    pub(crate) fn merge_a64_pstate(&mut self, value: u64, mask: u64) {
+        self.flags = (self.flags & !mask) | (value & mask);
     }
 
     pub const fn register_offset(index: u8) -> u32 {

@@ -61,7 +61,12 @@ fn simd_pair_preserves_register_file_and_byte_scaled_addressing() {
             let word = 0x2d40_0000u32 | (opc << 30) | (rt << 10) | (1 << 5) | rt;
             assert!(
                 matches!(
-                    frontend::decode(Isa::A64, &word.to_le_bytes(), 0x1000),
+                    frontend::decode(
+                        Isa::A64,
+                        &word.to_le_bytes(),
+                        0x1000,
+                        A64Features::new(false)
+                    ),
                     Err(DecodeError::Invalid { .. })
                 ),
                 "{word:08x}"

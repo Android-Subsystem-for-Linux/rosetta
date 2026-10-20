@@ -4,9 +4,10 @@
 mod memory;
 mod pair;
 mod simd;
+mod system;
 
 use super::DecodeError;
-use crate::{ir::*, source::Isa};
+use crate::{ir::*, source::Isa, target::A64Features};
 use yaxpeax_arch::{Decoder, U8Reader};
 use yaxpeax_arm::armv8::a64::{InstDecoder, Opcode, Operand};
 
@@ -65,7 +66,7 @@ fn address_index(word: u32, scale: u8) -> Option<AddressIndex> {
     })
 }
 
-pub fn decode(bytes: &[u8], pc: u64) -> Result<Instruction, DecodeError> {
+pub fn decode(bytes: &[u8], pc: u64, features: A64Features) -> Result<Instruction, DecodeError> {
     let encoded: [u8; 4] = bytes
         .get(..4)
         .ok_or(DecodeError::Truncated { isa: Isa::A64, pc })?
@@ -139,6 +140,8 @@ pub fn decode(bytes: &[u8], pc: u64) -> Result<Instruction, DecodeError> {
             target: Value::Immediate(pc + 4),
             condition: None,
         }
+    } else if let Some(operation) = system::decode(word, pc, features) {
+        operation
     } else if matches!(word & !31, 0xd53b_d040 | 0xd53b_d060) {
         Operation::TlsRead {
             destination: rt,
