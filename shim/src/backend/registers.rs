@@ -1,0 +1,114 @@
+//! 寄存器驻留契约、帧装入/写回与常数物化。
+
+use super::{CompileError, Compiler};
+use crate::{
+    ir::{Register, Value, Width},
+    source::Isa,
+    state::Frame,
+};
+use dynasm::dynasm;
+use dynasmrt::DynasmApi;
+
+#[expect(
+    clippy::useless_conversion,
+    reason = "dynasm dynamic register operands generate conversions"
+)]
+impl Compiler {
+    pub(super) fn reserved(index: u8) -> bool {
+        matches!(index, 16 | 17 | 18 | 27 | 28)
+    }
+
+    pub(super) fn load64(&mut self, destination: u8, offset: u32) {
+        dynasm!(self.code; .arch aarch64; ldr X(destination), [x28, offset]);
+    }
+
+    pub(super) fn store64(&mut self, source: u8, offset: u32) {
+        dynasm!(self.code; .arch aarch64; str X(source), [x28, offset]);
+    }
+
+    pub(super) fn constant(&mut self, destination: u8, value: u64) {
+        dynasm!(self.code; .arch aarch64; movz X(destination), (value & 65535) as u32);
+        for shift in [16, 32, 48] {
+            let part = ((value >> shift) & 65535) as u32;
+            if part != 0 {
+                dynasm!(self.code; .arch aarch64; movk X(destination), part, LSL shift);
+            }
+        }
+    }
+
+    pub(super) fn read(&mut self, value: Value, scratch: u8) -> Result<u8, CompileError> {
+        Ok(match value {
+            Value::Immediate(0) | Value::Register(Register::Zero) => 31,
+            Value::Immediate(value) => {
+                self.constant(scratch, value);
+                scratch
+            }
+            Value::Register(Register::Sp) => {
+                self.load64(scratch, Frame::SP);
+                scratch
+            }
+            Value::Register(Register::Gpr(index))
+                if index < 31 && (self.isa != Isa::X64 || index < 16) =>
+            {
+                if Self::reserved(index) {
+                    self.load64(scratch, Frame::register_offset(index));
+                    scratch
+                } else {
+                    index
+                }
+            }
+            _ => return Err(CompileError::Register),
+        })
+    }
+
+    pub(super) fn write(
+        &mut self,
+        destination: Register,
+        source: u8,
+        width: Width,
+    ) -> Result<(), CompileError> {
+        let offset = match destination {
+            Register::Zero => return Ok(()),
+            Register::Sp => Some(Frame::SP),
+            Register::Gpr(index) if index < 31 && (self.isa != Isa::X64 || index < 16) => {
+                if Self::reserved(index) {
+                    Some(Frame::register_offset(index))
+                } else {
+                    None
+                }
+            }
+            _ => return Err(CompileError::Register),
+        };
+        if let Some(offset) = offset {
+            if width == Width::Word {
+                dynasm!(self.code; .arch aarch64; mov w17, W(source));
+                self.store64(17, offset);
+            } else {
+                self.store64(source, offset);
+            }
+        } else if let Register::Gpr(index) = destination {
+            match width {
+                Width::Byte | Width::Half if self.isa == Isa::X64 => {
+                    let bits = u32::from(width.bits());
+                    dynasm!(self.code; .arch aarch64; bfi X(index), X(source), 0, bits);
+                }
+                Width::Byte | Width::Half | Width::Word => {
+                    dynasm!(self.code; .arch aarch64; mov W(index), W(source))
+                }
+                Width::Double if index != source => {
+                    dynasm!(self.code; .arch aarch64; mov X(index), X(source))
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn home(register: Register) -> Result<u32, CompileError> {
+        match register {
+            Register::Gpr(index) if index < 31 => Ok(Frame::register_offset(index)),
+            Register::Sp => Ok(Frame::SP),
+            _ => Err(CompileError::Register),
+        }
+    }
+}

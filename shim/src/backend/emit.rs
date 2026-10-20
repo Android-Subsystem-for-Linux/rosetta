@@ -1,0 +1,90 @@
+//! 共享操作分派；各发射职责直接使用同一 Compiler。
+
+use super::{CompileError, Compiler};
+use crate::{
+    ir::*,
+    recovery::{BinaryCompletion, Layout, Pc},
+    state::Frame,
+};
+
+impl Compiler {
+    pub(super) fn emit(&mut self, instruction: &Instruction) -> Result<(), CompileError> {
+        match instruction.operation {
+            Operation::Nop => {}
+            Operation::A64 {
+                word,
+                registers,
+                reads,
+                writes,
+            } => self.native(instruction, word, registers, reads, writes)?,
+            Operation::Move {
+                destination,
+                source,
+                width,
+            } => {
+                let source = self.read(source, 16)?;
+                self.write(destination, source, width)?;
+            }
+            Operation::Address {
+                destination,
+                address,
+                width,
+            } => {
+                let base = self.read(address.base, 16)?;
+                self.address(address, base)?;
+                self.write(destination, 16, width)?;
+            }
+            Operation::TlsRead { destination, slot } => {
+                self.load64(16, Frame::TLS + slot as u32 * 8);
+                self.write(destination, 16, Width::Double)?;
+            }
+            Operation::TlsWrite { source, slot } => {
+                let source = self.read(Value::Register(source), 16)?;
+                self.store64(source, Frame::TLS + slot as u32 * 8);
+            }
+            Operation::Load {
+                destination,
+                address,
+                width,
+                ordering,
+            } => self.load(instruction, destination, address, width, ordering)?,
+            Operation::Store {
+                source,
+                address,
+                width,
+                ordering,
+            } => self.store(instruction, source, address, width, ordering)?,
+            Operation::Binary {
+                kind,
+                destination,
+                left,
+                right,
+                width,
+                flags,
+            } => {
+                let layout = self.layout(Layout {
+                    bindings: Vec::new(),
+                    complete_binary: Some(BinaryCompletion {
+                        kind,
+                        destination,
+                        left,
+                        right,
+                        width,
+                        flags,
+                    }),
+                });
+                self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
+                self.binary(kind, destination, left, right, width, flags)?;
+            }
+            Operation::Exit {
+                kind,
+                target,
+                condition,
+            } => {
+                self.branch(instruction, kind, target, condition)?;
+            }
+        }
+        self.sp_alignment_after(&instruction.operation);
+        Ok(())
+    }
+}

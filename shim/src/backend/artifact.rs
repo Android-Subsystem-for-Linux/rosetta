@@ -1,0 +1,80 @@
+//! 不可变机器码、来源与精确恢复记录；不持有执行映射。
+
+use crate::{
+    recovery::{Layout, NativeState, Pc, RecoveryError},
+    source::Source,
+    state::Frame,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatePoint {
+    pub start: u32,
+    pub end: u32,
+    pub pc: Pc,
+    pub layout: u32,
+    /// 只标记真正的 guest 访存指令，不包含读取内部状态帧的前导代码。
+    pub memory: bool,
+}
+
+pub struct Artifact {
+    pub(super) source: Source,
+    pub(super) code: Vec<u8>,
+    pub(super) points: Vec<StatePoint>,
+    pub(super) instruction_count: usize,
+    pub(super) layouts: Vec<Layout>,
+}
+
+impl Artifact {
+    #[cfg(all(
+        test,
+        target_arch = "aarch64",
+        any(target_os = "android", target_os = "linux")
+    ))]
+    pub(crate) fn with_trap(&self, offset: usize) -> Self {
+        assert!(offset.is_multiple_of(4) && offset + 4 <= self.code.len());
+        let mut code = self.code.clone();
+        code[offset..offset + 4].copy_from_slice(&0xd420_0000u32.to_le_bytes());
+        Self {
+            source: self.source.clone(),
+            code,
+            points: self.points.clone(),
+            instruction_count: self.instruction_count,
+            layouts: self.layouts.clone(),
+        }
+    }
+    pub fn source(&self) -> &Source {
+        &self.source
+    }
+    pub fn code(&self) -> &[u8] {
+        &self.code
+    }
+    pub fn state_points(&self) -> &[StatePoint] {
+        &self.points
+    }
+    pub fn layouts(&self) -> &[Layout] {
+        &self.layouts
+    }
+    pub fn recover(
+        &self,
+        offset: u32,
+        native: &NativeState,
+        saved: &Frame,
+    ) -> Result<Frame, RecoveryError> {
+        if saved.isa() != self.source.isa() {
+            return Err(RecoveryError::Isa);
+        }
+        let index = self
+            .points
+            .partition_point(|point| point.start <= offset)
+            .checked_sub(1)
+            .ok_or(RecoveryError::Pc)?;
+        let point = &self.points[index];
+        if offset >= point.end {
+            return Err(RecoveryError::Pc);
+        }
+        self.layouts[point.layout as usize].recover(point.pc, native, saved)
+    }
+    pub fn instruction_count(&self) -> usize {
+        self.instruction_count
+    }
+}
