@@ -109,6 +109,8 @@ pub struct Compiler {
     active_layout: u32,
     active_memory: bool,
     active_start: u32,
+    sp_aligned: bool,
+    sp_faults: Vec<(DynamicLabel, u64, u8)>,
 }
 
 #[expect(
@@ -162,18 +164,26 @@ impl Compiler {
             active_layout: 0,
             active_memory: false,
             active_start: 0,
+            sp_aligned: false,
+            sp_faults: Vec::new(),
         };
         for instruction in &instructions {
             // 只为真实块内分支目标创建标签，不为每条普通指令建树节点。
             if let Some(label) = compiler.labels.get(&instruction.pc).copied() {
                 compiler.code.dynamic_label(label);
                 compiler.known_flags = None;
+                compiler.sp_aligned = false;
             }
             compiler.checkpoint(Pc::Guest(instruction.pc), 0, false);
             compiler.emit(instruction)?;
         }
         compiler.checkpoint(Pc::Guest(source.end()), 0, false);
         compiler.exit(ExitKind::Fallthrough, Value::Immediate(source.end()), 0)?;
+        for (label, pc, length) in std::mem::take(&mut compiler.sp_faults) {
+            compiler.checkpoint(Pc::Guest(pc), 0, false);
+            compiler.code.dynamic_label(label);
+            compiler.exit(ExitKind::StackAlignment, Value::Immediate(pc), length)?;
+        }
         compiler.checkpoint(Pc::Exit, 0, false);
         compiler.code.dynamic_label(stop);
         let entry = Frame::ENTRY;
@@ -317,8 +327,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn address(&mut self, address: Address) -> Result<(), CompileError> {
-        let base = self.read(address.base, 16)?;
+    fn address(&mut self, address: Address, base: u8) -> Result<(), CompileError> {
         if base != 16 {
             dynasm!(self.code; .arch aarch64; mov x16, X(base));
         }
@@ -341,7 +350,21 @@ impl Compiler {
     }
 
     /// 普通 B+G 访存把可编码偏移留在 LDR/STR 中，避免先复制 base 再加常数。
-    fn mapped_address(&mut self, address: Address, width: Width) -> Result<u32, CompileError> {
+    fn mapped_address(
+        &mut self,
+        address: Address,
+        width: Width,
+        instruction: &Instruction,
+    ) -> Result<u32, CompileError> {
+        let base = self.read(address.base, 16)?;
+        if address.base == Value::Register(Register::Sp) && !self.sp_aligned {
+            let fault = self.code.new_dynamic_label();
+            // 保留 NZCV，检查原始逻辑 SP，而不是加位移后的有效地址。
+            dynasm!(self.code; .arch aarch64; and x17, X(base), 15; cbnz x17, =>fault);
+            self.sp_faults
+                .push((fault, instruction.pc, instruction.length));
+            self.sp_aligned = true;
+        }
         let scale = u32::from(width.bits() / 8);
         if address.index.is_none()
             && !address.address32
@@ -350,11 +373,10 @@ impl Compiler {
             && offset.is_multiple_of(scale)
             && offset / scale < 4096
         {
-            let base = self.read(address.base, 16)?;
             dynasm!(self.code; .arch aarch64; add x16, x27, X(base));
             return Ok(offset);
         }
-        self.address(address)?;
+        self.address(address, base)?;
         dynasm!(self.code; .arch aarch64; add x16, x27, x16);
         Ok(0)
     }
@@ -381,7 +403,8 @@ impl Compiler {
                 address,
                 width,
             } => {
-                self.address(address)?;
+                let base = self.read(address.base, 16)?;
+                self.address(address, base)?;
                 self.write(destination, 16, width)?;
             }
             Operation::TlsRead { destination, slot } => {
@@ -398,7 +421,7 @@ impl Compiler {
                 width,
                 ordering,
             } => {
-                let offset = self.mapped_address(address, width)?;
+                let offset = self.mapped_address(address, width, instruction)?;
                 let target = match destination {
                     Register::Gpr(index)
                         if index < 31
@@ -464,7 +487,7 @@ impl Compiler {
                 width,
                 ordering,
             } => {
-                let offset = self.mapped_address(address, width)?;
+                let offset = self.mapped_address(address, width, instruction)?;
                 let source = self.read(source, 17)?;
                 if ordering == Ordering::X64Tso {
                     dynasm!(self.code; .arch aarch64; dmb ish);
@@ -555,7 +578,57 @@ impl Compiler {
                 self.code.dynamic_label(fallthrough);
             }
         }
+        self.sp_alignment_after(&instruction.operation);
         Ok(())
+    }
+
+    fn sp_alignment_after(&mut self, operation: &Operation) {
+        match operation {
+            Operation::Binary {
+                destination: Some(Register::Sp),
+                kind: Binary::Add | Binary::Sub,
+                left: Value::Register(Register::Sp),
+                right: Value::Immediate(value),
+                ..
+            } if value.is_multiple_of(16) => {}
+            Operation::Move {
+                destination: Register::Sp,
+                source,
+                ..
+            } => {
+                self.sp_aligned = match source {
+                    Value::Immediate(value) => value.is_multiple_of(16),
+                    Value::Register(Register::Zero) => true,
+                    Value::Register(Register::Sp) => self.sp_aligned,
+                    _ => false,
+                };
+            }
+            Operation::Binary {
+                destination: Some(Register::Sp),
+                ..
+            }
+            | Operation::Address {
+                destination: Register::Sp,
+                ..
+            }
+            | Operation::Load {
+                destination: Register::Sp,
+                ..
+            }
+            | Operation::TlsRead {
+                destination: Register::Sp,
+                ..
+            } => self.sp_aligned = false,
+            Operation::A64 {
+                registers, writes, ..
+            } if registers.iter().enumerate().any(|(index, register)| {
+                *register == Some(Register::Sp) && writes & (1 << index) != 0
+            }) =>
+            {
+                self.sp_aligned = false
+            }
+            _ => {}
+        }
     }
 
     fn native(

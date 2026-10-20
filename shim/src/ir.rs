@@ -96,6 +96,8 @@ pub enum ExitKind {
     Return,
     Syscall,
     InstructionSync,
+    /// A64 访存使用未按 16 字节对齐的逻辑 SP，冷出口转为 SIGBUS。
+    StackAlignment,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -119,10 +121,14 @@ impl ExitKind {
             3 => Self::Return,
             4 => Self::Syscall,
             5 => Self::InstructionSync,
+            6 => Self::StackAlignment,
             _ => return Err(InvalidExit),
         };
         let length = (value >> 8) as u8;
-        if length > 15 || (matches!(kind, Self::Syscall | Self::InstructionSync) && length == 0) {
+        if length > 15
+            || (matches!(kind, Self::Syscall | Self::InstructionSync) && length == 0)
+            || (kind == Self::StackAlignment && length != 4)
+        {
             return Err(InvalidExit);
         }
         Ok((kind, length))

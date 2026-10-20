@@ -17,7 +17,8 @@ pub struct Fault {
     pub signal: i32,
     pub code: i32,
     pub address: u64,
-    pub native_pc: u64,
+    /// 软件复刻的 guest 异常没有内核故障 PC，不能伪造一个地址。
+    pub native_pc: Option<u64>,
 }
 
 struct Slot {
@@ -298,7 +299,7 @@ impl Registration {
                                 signal,
                                 code: (*info).si_code,
                                 address,
-                                native_pc: native.pc,
+                                native_pc: Some(native.pc),
                             });
                         }
                     }

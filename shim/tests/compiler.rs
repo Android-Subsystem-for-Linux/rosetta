@@ -138,4 +138,33 @@ fn exit_descriptor_rejects_unknown_bits_and_keeps_instruction_length() {
     assert!(ExitKind::decode(255).is_err());
     assert!(ExitKind::decode(ExitKind::Syscall.encode(0)).is_err());
     assert!(ExitKind::decode(ExitKind::Jump.encode(16)).is_err());
+    assert_eq!(
+        ExitKind::recover_pc(ExitKind::StackAlignment.encode(4), 0x1000).unwrap(),
+        0x1000
+    );
+    assert!(ExitKind::decode(ExitKind::StackAlignment.encode(0)).is_err());
+}
+
+#[test]
+fn sp_alignment_proof_is_local_to_actual_control_flow() {
+    for (words, guards) in [
+        (vec![0xf940_03e0, 0x9100_43ff, 0xf940_03e2], 1),
+        (vec![0xf940_03e0, 0x1100_43ff, 0xf940_03e2], 1),
+        (vec![0xf940_03e0, 0x9100_07ff, 0xf940_03e2], 2),
+        (vec![0xf940_03e0, 0x9100_003f, 0xf940_03e2], 2),
+        (vec![0xf940_03e0, 0x8b30_63ff, 0xf940_03e2], 2),
+        (vec![0xb500_0040, 0xf940_03e0, 0xf900_03e1], 2),
+        (vec![0xf940_0020, 0xf900_0020], 0),
+    ] {
+        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        let artifact = Compiler::compile(Source::new(Isa::A64, 0x1000, bytes).unwrap()).unwrap();
+        let actual = artifact
+            .code()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|word| u32::from_le_bytes(**word) & 0xff00_001f == 0xb500_0011)
+            .count();
+        assert_eq!(actual, guards);
+    }
 }

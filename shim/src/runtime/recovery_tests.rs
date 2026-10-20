@@ -90,6 +90,7 @@ fn source(case: usize) -> Source {
             (Isa::X64, bytes)
         }
         26 => (Isa::A64, 0x7940_003bu32.to_le_bytes().to_vec()),
+        27 => (Isa::A64, 0xf940_03f0u32.to_le_bytes().to_vec()),
         _ => panic!("case"),
     };
     Source::new(isa, BASE, bytes).unwrap()
@@ -273,6 +274,9 @@ fn expected(case: usize, pc: u64) -> Frame {
             frame.gpr[3] = 8;
         }
     }
+    if case == 27 {
+        frame.sp = 8;
+    }
     match case {
         0 => {
             if pc >= BASE + 4 {
@@ -435,6 +439,7 @@ fn expected(case: usize, pc: u64) -> Frame {
                 frame.gpr[0] = (frame.gpr[0] & !255) | (LOADED & 255);
             }
         }
+        27 => {}
         _ => unreachable!(),
     }
     frame
@@ -475,6 +480,9 @@ fn capture_child() {
         } else {
             state.gpr[3] = 8;
         }
+    }
+    if case == 27 {
+        state.sp = 8;
     }
     if case == 15 {
         state.sp = 0x0102_0304_1234_abf0;
@@ -517,7 +525,7 @@ fn every_reachable_native_instruction_recovers_full_supported_state() {
     let directory = binary.parent().unwrap();
     let mut captured = 0;
     let mut unreachable = 0;
-    for case in (0..27).filter(|case| *case != 3) {
+    for case in (0..28).filter(|case| *case != 3) {
         let artifact = Compiler::compile(source(case)).unwrap();
         for offset in (0..artifact.code().len()).step_by(4) {
             let path = directory.join(format!("recovery-{}-{case}-{offset}", std::process::id()));
@@ -539,7 +547,7 @@ fn every_reachable_native_instruction_recovers_full_supported_state() {
             assert_eq!(words[0], MAGIC);
             assert_eq!(words[1], libc::SIGTRAP as u64);
             assert_eq!(words[2], offset as u64);
-            if case >= 18 {
+            if (18..=26).contains(&case) {
                 let memory = artifact
                     .state_points()
                     .iter()

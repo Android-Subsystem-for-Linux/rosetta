@@ -194,6 +194,17 @@ impl ExecutionThread {
         }
         frame.materialize_flags().map_err(io::Error::other)?;
         let (kind, _) = ExitKind::decode(frame.exit).map_err(io::Error::other)?;
+        if kind == ExitKind::StackAlignment {
+            if frame.isa() != crate::source::Isa::A64 {
+                return Err(io::Error::other("SP alignment exit requires A64"));
+            }
+            return Ok(Stop::Fault(Fault {
+                signal: libc::SIGBUS,
+                code: libc::BUS_ADRALN,
+                address: frame.sp,
+                native_pc: None,
+            }));
+        }
         if frame.isa() == crate::source::Isa::X64 && kind == ExitKind::Syscall {
             frame.gpr[1] = frame.pc;
             frame.gpr[11] = frame.flags;
