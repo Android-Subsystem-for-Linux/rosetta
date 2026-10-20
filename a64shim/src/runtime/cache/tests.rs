@@ -82,6 +82,10 @@ fn immutable_bundle_retains_complete_rebaseable_emissions() {
         original.emission.fault_recipes
     );
     assert_eq!(
+        decoded.records[0].emission.recovery_states,
+        original.emission.recovery_states
+    );
+    assert_eq!(
         decoded.records[0].emission.relocations,
         original.emission.relocations
     );
@@ -121,23 +125,77 @@ fn immutable_bundle_retains_complete_rebaseable_emissions() {
 fn compact_register_locations_reconstruct_all_registers() {
     use crate::{isa::Reg, translate::ValueLocation};
     let mut record = Fixture::record(0x10000, false);
-    let recipe = record.emission.fault_recipes.first_mut().unwrap();
-    recipe.registers[0] = ValueLocation::Constant(0xfedcba9876543210);
-    recipe.registers[1] = ValueLocation::VectorLane {
+    let state = record.emission.recovery_states.first_mut().unwrap();
+    state.registers[0] = ValueLocation::Constant(0xfedcba9876543210);
+    state.registers[1] = ValueLocation::VectorLane {
         vector: 31,
         lane: 1,
     };
-    recipe.registers[2] = ValueLocation::Image(24);
-    recipe.registers[3] = ValueLocation::NativeStack(-32);
-    recipe.registers[4] = ValueLocation::Biased {
+    state.registers[2] = ValueLocation::Image(24);
+    state.registers[3] = ValueLocation::NativeStack(-32);
+    state.registers[4] = ValueLocation::Biased {
         reg: Reg::X17,
         delta: -8192,
     };
-    recipe.registers[5] = ValueLocation::Mapped(Reg::X16);
-    recipe.registers[30] = ValueLocation::Hardware(Reg::X17);
-    let bytes = postcard::to_stdvec(recipe).unwrap();
-    let decoded: crate::translate::FaultRecipe = postcard::from_bytes(&bytes).unwrap();
-    assert_eq!(decoded, *recipe);
+    state.registers[5] = ValueLocation::Mapped(Reg::X16);
+    state.registers[30] = ValueLocation::Hardware(Reg::X17);
+    let bytes = postcard::to_stdvec(state).unwrap();
+    let decoded: crate::translate::RecoveryState = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!(decoded, *state);
+}
+
+#[test]
+fn cache_retains_shared_recovery_and_rejects_invalid_state_indices_and_locations() {
+    let mut emission = block::compile(
+        GuestPc(0x10000),
+        &[0xf9400020; 64],
+        EntryContract::canonical(None),
+        Geometry::for_capacity(1 << 40).unwrap(),
+    )
+    .unwrap();
+    emission.rebase(GuestPc(0));
+    assert_eq!(emission.fault_recipes.len(), 64);
+    assert_eq!(emission.recovery_states.len(), 1);
+    let original = Record {
+        offset: 0,
+        emission,
+    };
+    let encode = |record| {
+        Bundle {
+            records: vec![record],
+        }
+        .encode()
+        .unwrap()
+    };
+    let decoded = Bundle::decode(&encode(original.clone())).unwrap();
+    assert_eq!(decoded.records[0].emission.recovery_states.len(), 1);
+    assert_eq!(
+        decoded.records[0].emission.fault_recipes,
+        original.emission.fault_recipes
+    );
+    for variation in 0..5 {
+        let mut invalid = original.clone();
+        match variation {
+            0 => invalid.emission.fault_recipes[63].state_index = 1,
+            1 => invalid.emission.recovery_states.clear(),
+            2 => {
+                invalid.emission.recovery_states[0].sp =
+                    crate::translate::ValueLocation::VectorLane {
+                        vector: 32,
+                        lane: 0,
+                    };
+            }
+            3 => {
+                invalid.emission.recovery_states[0].registers[0] =
+                    crate::translate::ValueLocation::Mapped(crate::isa::Reg::ZERO);
+            }
+            4 => {
+                invalid.emission.recovery_states[0].vector_spills = vec![(0, 0), (0, 16)];
+            }
+            _ => unreachable!(),
+        }
+        assert!(Bundle::decode(&encode(invalid)).is_err());
+    }
 }
 #[test]
 fn prepared_records_are_bounded_and_distinguish_entry_policy() {

@@ -1652,9 +1652,9 @@ impl Harness {
             return Err("调用区域未晋升或仍保留临时采样".into());
         }
         if !emission
-            .fault_recipes
+            .recovery_states
             .iter()
-            .any(|recipe| !recipe.vector_spills.is_empty())
+            .any(|state| !state.vector_spills.is_empty())
         {
             return Err("全GPR压力夹具没有覆盖区域向量别名".into());
         }
@@ -2638,9 +2638,9 @@ impl Harness {
                 return Err("外部调用没有形成原生续点区域".into());
             };
             if !region
-                .fault_recipes
+                .recovery_states
                 .iter()
-                .any(|recipe| !recipe.vector_spills.is_empty())
+                .any(|state| !state.vector_spills.is_empty())
             {
                 return Err("续点夹具没有覆盖向量别名".into());
             }

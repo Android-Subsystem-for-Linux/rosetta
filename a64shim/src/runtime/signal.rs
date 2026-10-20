@@ -592,14 +592,15 @@ unsafe extern "C" fn dispatch(
                 .lookup(HostAddress(context.uc_mcontext.pc))
         {
             let state = unsafe { &*tlb };
+            let recovery = recipe.recovery();
             // 先在 altstack 的局部现场完成回译。不能一边持有
             // &mut GuestImage,一边通过 Image 槽回读同一块内存。
             let mut image = crate::abi::GuestImage::default();
-            for (index, location) in recipe.registers.iter().enumerate() {
+            for (index, location) in recovery.registers.iter().enumerate() {
                 image.regs[index] = unsafe { recover(*location, state, context) };
             }
-            image.sp = unsafe { recover(recipe.sp, state, context) };
-            image.tpidr = unsafe { recover(recipe.tpidr, state, context) };
+            image.sp = unsafe { recover(recovery.sp, state, context) };
+            image.tpidr = unsafe { recover(recovery.tpidr, state, context) };
             image.pc = if recipe.instruction_fetch {
                 recipe.fetch_target.map_or_else(
                     || state.requested_pc.load(Ordering::Relaxed),
@@ -618,7 +619,7 @@ unsafe extern "C" fn dispatch(
                     fatal();
                 }
             }
-            for (vector, offset) in &recipe.vector_spills {
+            for (vector, offset) in &recovery.vector_spills {
                 image.vectors[*vector as usize] = unsafe {
                     ptr::read_unaligned(
                         (state as *const EngineTlb)

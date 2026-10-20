@@ -4,6 +4,97 @@ fn geometry() -> Geometry {
 }
 
 #[test]
+fn repeated_fault_sites_share_recovery_without_merging_guest_pcs() {
+    let emission = compile(
+        GuestPc(0x10000),
+        &[0xf9400020; 64],
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    assert_eq!(emission.fault_recipes.len(), 64);
+    assert_eq!(emission.recovery_states.len(), 1);
+    for (index, site) in emission.fault_recipes.iter().enumerate() {
+        assert_eq!(site.guest_pc, GuestPc(0x10000 + index as u64 * 4));
+        assert_eq!(site.state_index, 0);
+    }
+    let states = emission.recovery_states.clone();
+    let mut rebased = emission.clone();
+    rebased.rebase(GuestPc(0x20000));
+    assert_eq!(rebased.recovery_states, states);
+    assert_eq!(rebased.fault_recipes[63].guest_pc, GuestPc(0x200fc));
+    rebased.validate().unwrap();
+}
+
+#[test]
+fn temporary_logical_sp_does_not_change_shared_mapped_sp_recovery() {
+    let emission = compile(
+        GuestPc(0x10000),
+        &[0xf94003e0, 0x910023e0, 0xf94003e0, 0xd4000001],
+        EntryContract::canonical(None),
+        geometry(),
+    )
+    .unwrap();
+    let sites: Vec<_> = [0x10000, 0x10004, 0x10008]
+        .into_iter()
+        .map(|pc| {
+            emission
+                .fault_recipes
+                .iter()
+                .find(|site| site.guest_pc == GuestPc(pc))
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(sites[0].state_index, sites[2].state_index);
+    assert_ne!(sites[0].state_index, sites[1].state_index);
+    assert_eq!(
+        emission.recovery_states[sites[0].state_index as usize].sp,
+        ValueLocation::MappedSp
+    );
+    assert_eq!(
+        emission.recovery_states[sites[1].state_index as usize].sp,
+        ValueLocation::HardwareSp
+    );
+    emission.validate().unwrap();
+}
+
+#[test]
+fn recovery_interning_compares_colliding_states_exactly() {
+    let instruction = isa::decode(0xf9400020, 0x10000);
+    let mut compiler = Compiler {
+        code: Encoder::new(),
+        literals: Vec::new(),
+        relocations: Vec::new(),
+        recipes: Vec::new(),
+        recovery_states: Vec::new(),
+        recovery_index: HashMap::new(),
+        exits: Vec::new(),
+        entry: EntryContract::canonical(None),
+        pin: None,
+        aliases: Aliases::allocate(instruction.touches, &[instruction]).unwrap(),
+        pc: GuestPc(0x10000),
+        geometry: geometry(),
+        region_end: 0,
+        internal: BTreeMap::new(),
+        back_targets: BTreeSet::new(),
+        cold: Vec::new(),
+        tier: CodeTier::Plain,
+    };
+    let original = compiler.recovery();
+    assert_eq!(compiler.intern_recovery(original.clone()), 0);
+    assert_eq!(compiler.intern_recovery(original.clone()), 0);
+    let mut different = original.clone();
+    different.registers[0] = ValueLocation::Constant(0x123456789abcdef0);
+    let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+    different.hash(&mut hasher);
+    // 强制把不相等的状态放进待查 hash 桶,独立于散列算法的碰撞概率。
+    compiler.recovery_index.insert(hasher.digest(), vec![0]);
+    assert_eq!(compiler.intern_recovery(different.clone()), 1);
+    assert_eq!(compiler.intern_recovery(different.clone()), 1);
+    assert_eq!(compiler.recovery_states, [original, different]);
+}
+
+#[test]
 fn zero_register_arithmetic_is_not_an_address_candidate() {
     for word in [0x8b0003ff, 0xcb0003ff, 0x8b5473ff, 0x0b0003ff, 0x4b0003ff] {
         compile(
@@ -189,7 +280,9 @@ fn address_only_writeback_loop_keeps_a_mapped_base_and_rejects_numeric_uses() {
             .collect();
         assert_eq!(reads.len(), 16);
         for site in reads {
-            let ValueLocation::Mapped(native) = site.registers[base as usize] else {
+            let ValueLocation::Mapped(native) =
+                emission.recovery_states[site.state_index as usize].registers[base as usize]
+            else {
                 panic!("writeback base must remain mapped in the loop")
             };
             let emitted = emission.code[site.start as usize / 4];
@@ -210,7 +303,11 @@ fn address_only_writeback_loop_keeps_a_mapped_base_and_rejects_numeric_uses() {
                 .fault_recipes
                 .iter()
                 .filter(|site| site.guest_pc == GuestPc(0x10000))
-                .all(|site| site.registers[base as usize] == ValueLocation::Mapped(Reg::X16))
+                .all(
+                    |site| emission.recovery_states[site.state_index as usize].registers
+                        [base as usize]
+                        == ValueLocation::Mapped(Reg::X16)
+                )
         );
     }
 }
@@ -236,7 +333,9 @@ fn mapped_scope_projects_copies_and_keeps_the_pointer_in_each_fault_recipe() {
             if site.guest_pc.0 >= 0x10010 {
                 continue;
             }
-            let ValueLocation::Mapped(native) = site.registers[base as usize] else {
+            let ValueLocation::Mapped(native) =
+                emission.recovery_states[site.state_index as usize].registers[base as usize]
+            else {
                 panic!("scoped pointer must stay mapped");
             };
             if site.guest_pc.0 == 0x10000 || site.guest_pc.0 == 0x10008 {
@@ -800,9 +899,10 @@ fn all_gpr_pressure_does_not_insert_stores_inside_the_exclusive_pair() {
         .iter()
         .find(|recipe| recipe.guest_pc.0 == 0x10080)
         .unwrap();
-    assert_eq!(first.vector_spills.len(), 4);
+    let recovery = &emission.recovery_states[first.state_index as usize];
+    assert_eq!(recovery.vector_spills.len(), 4);
     assert!(matches!(
-        first.registers[16],
+        recovery.registers[16],
         ValueLocation::VectorLane { lane: 0, .. }
     ));
     for word in &emission.code[first.end as usize / 4..last.start as usize / 4] {
@@ -831,7 +931,10 @@ fn virtual_tls_with_all_gpr_pressure_keeps_the_exclusive_monitor_path_store_free
         .iter()
         .find(|recipe| recipe.guest_pc == GuestPc(0x10000 + 34 * 4))
         .unwrap();
-    assert!(matches!(last.tpidr, ValueLocation::VectorLane { .. }));
+    assert!(matches!(
+        emission.recovery_states[last.state_index as usize].tpidr,
+        ValueLocation::VectorLane { .. }
+    ));
     for word in &emission.code[first.end as usize / 4..last.start as usize / 4] {
         assert!(
             !matches!(isa::decode(*word, 0).action, Action::Memory(_)),
@@ -886,7 +989,10 @@ fn exclusive_different_base_and_read_only_tls_do_not_load_private_memory() {
         .iter()
         .find(|site| site.guest_pc == GuestPc(0x1000c))
         .unwrap();
-    assert!(matches!(last.tpidr, ValueLocation::Hardware(_)));
+    assert!(matches!(
+        emission.recovery_states[last.state_index as usize].tpidr,
+        ValueLocation::Hardware(_)
+    ));
     for word in &emission.code[first.end as usize / 4..last.start as usize / 4] {
         assert!(
             !matches!(isa::decode(*word, 0).action, Action::Memory(_)),

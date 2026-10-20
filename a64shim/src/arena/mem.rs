@@ -3,7 +3,7 @@
 
 use crate::{
     abi::HostAddress,
-    translate::{Emission, FaultRecipe},
+    translate::{Emission, FaultRecipe, RecoveryState},
 };
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
@@ -671,9 +671,17 @@ impl FaultIndex {
                     .get(index)
                     .filter(|recipe| recipe.start <= offset && offset < recipe.end)
                 {
+                    let Some(state) = current
+                        .emission
+                        .recovery_states
+                        .get(recipe.state_index as usize)
+                    else {
+                        break;
+                    };
                     return Some(FaultLookup {
                         owner: self,
                         recipe: NonNull::from(recipe),
+                        state: NonNull::from(state),
                     });
                 }
                 break;
@@ -776,12 +784,16 @@ mod fault_tests {
         let old_root = index.buckets[bucket].load(Ordering::SeqCst);
         let borrowed = index.lookup(target_fault).unwrap();
         let original_pc = borrowed.guest_pc;
+        let original_state = borrowed.recovery().clone();
+        let state_address = borrowed.recovery() as *const RecoveryState;
         index.retire(&BTreeMap::from([(
             target.address().0,
             target.length() as u64,
         )]));
         assert!(index.lookup(target_fault).is_none());
         assert_eq!(borrowed.guest_pc, original_pc);
+        assert_eq!(borrowed.recovery(), &original_state);
+        assert_eq!(borrowed.recovery() as *const RecoveryState, state_address);
         assert!(index.lookup(neighbor_fault).is_some());
         assert!(index.lookup(unrelated_fault).is_some());
         assert_eq!(index.buckets[bucket].load(Ordering::SeqCst), old_root);
@@ -806,6 +818,13 @@ mod fault_tests {
 pub struct FaultLookup<'a> {
     owner: &'a FaultIndex,
     recipe: NonNull<FaultRecipe>,
+    state: NonNull<RecoveryState>,
+}
+impl FaultLookup<'_> {
+    pub fn recovery(&self) -> &RecoveryState {
+        // SAFETY: 和站点一样,恢复状态由读者计数保护的 Emission 拥有。
+        unsafe { self.state.as_ref() }
+    }
 }
 impl core::ops::Deref for FaultLookup<'_> {
     type Target = FaultRecipe;

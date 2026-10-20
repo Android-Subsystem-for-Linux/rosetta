@@ -26,11 +26,12 @@ impl Prepared {
             + e.additional_sources.len() * std::mem::size_of::<crate::translate::SourceRange>()
             + e.relocations.len() * std::mem::size_of::<crate::translate::Relocation>()
             + e.exits.len() * std::mem::size_of::<crate::translate::Exit>()
-            + e.fault_recipes
+            + e.fault_recipes.len() * std::mem::size_of::<crate::translate::FaultRecipe>()
+            + e.recovery_states
                 .iter()
-                .map(|recipe| {
-                    std::mem::size_of::<crate::translate::FaultRecipe>()
-                        + recipe.vector_spills.len() * std::mem::size_of::<(u8, u32)>()
+                .map(|state| {
+                    std::mem::size_of::<crate::translate::RecoveryState>()
+                        + state.vector_spills.len() * std::mem::size_of::<(u8, u32)>()
                 })
                 .sum::<usize>()
     }

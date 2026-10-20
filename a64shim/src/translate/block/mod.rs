@@ -15,7 +15,10 @@ use crate::{
         rename::{self, RenameError},
     },
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    hash::Hash,
+};
 
 mod aliases;
 mod hot;
@@ -159,6 +162,8 @@ fn compile_impl(
         literals: Vec::new(),
         relocations: Vec::new(),
         recipes: Vec::new(),
+        recovery_states: Vec::new(),
+        recovery_index: HashMap::new(),
         exits: Vec::new(),
         entry,
         pin: entry.pin.map(|pin| pin.logical_base),
@@ -342,6 +347,7 @@ fn compile_impl(
         source_check_resume,
         relocations: compiler.relocations,
         fault_recipes: compiler.recipes,
+        recovery_states: compiler.recovery_states,
         exits: compiler.exits,
         entry,
         touches,
@@ -357,6 +363,9 @@ struct Compiler {
     literals: Vec<(Label, RelocationKind)>,
     relocations: Vec<Relocation>,
     recipes: Vec<FaultRecipe>,
+    recovery_states: Vec<RecoveryState>,
+    /// 桶中只存状态索引,命中后精确核对,不复制完整恢复状态作键。
+    recovery_index: HashMap<u64, Vec<u32>>,
     exits: Vec<Exit>,
     entry: EntryContract,
     pin: Option<Base>,
@@ -428,6 +437,8 @@ impl Compiler {
             literals: Vec::new(),
             relocations: Vec::new(),
             recipes: Vec::new(),
+            recovery_states: Vec::new(),
+            recovery_index: HashMap::new(),
             exits: Vec::new(),
             entry: self.entry,
             pin,
@@ -786,18 +797,54 @@ impl Compiler {
             }
         }
     }
+    fn intern_recovery(&mut self, state: RecoveryState) -> u32 {
+        if let Some((index, last)) = self.recovery_states.iter().enumerate().next_back()
+            && *last == state
+        {
+            return u32::try_from(index).expect("recovery index capacity");
+        }
+        let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+        state.hash(&mut hasher);
+        let indices = self.recovery_index.entry(hasher.digest()).or_default();
+        if let Some(index) = indices
+            .iter()
+            .copied()
+            .find(|index| self.recovery_states[*index as usize] == state)
+        {
+            return index;
+        }
+        let index = u32::try_from(self.recovery_states.len()).expect("故障恢复状态索引容量");
+        self.recovery_states.push(state);
+        indices.push(index);
+        index
+    }
+    fn recovery(&self) -> RecoveryState {
+        RecoveryState {
+            registers: self.aliases.locations(),
+            sp: ValueLocation::MappedSp,
+            tpidr: self.aliases.tls_location(),
+            vector_spills: self.aliases.vector_spills(),
+        }
+    }
     fn memory_site(&mut self, instruction: &Decoded, start: usize, write: bool) {
+        self.memory_site_with_recovery(instruction, start, write, self.recovery());
+    }
+    fn memory_site_with_recovery(
+        &mut self,
+        instruction: &Decoded,
+        start: usize,
+        write: bool,
+        recovery: RecoveryState,
+    ) {
+        let state_index = self.intern_recovery(recovery);
         self.recipes.push(FaultRecipe {
             start: start as u32,
             end: self.code.offset() as u32,
             guest_pc: GuestPc(instruction.pc),
-            registers: self.aliases.locations(),
-            sp: ValueLocation::MappedSp,
-            tpidr: self.aliases.tls_location(),
+            state_index,
             write,
             instruction_fetch: false,
             fetch_target: None,
-            vector_spills: self.aliases.vector_spills(),
         });
     }
     fn base(&self, base: Base) -> Base {
@@ -876,19 +923,19 @@ impl Compiler {
                     self.code.raw(word);
                     start
                 };
-                self.memory_site(instruction, start, memory.write);
+                let mut recovery = self.recovery();
                 if memory.writeback != Writeback::None
                     && let Base::Gpr(base) = memory.base
                 {
                     // 硬件在异常入口留下什么写回值,就还原什么值;
                     // 不假定所有 CPU 的中止都发生在写回之前。
-                    self.recipes.last_mut().expect("访存现场").registers[base.index() as usize] =
-                        ValueLocation::Mapped(if mapped {
-                            self.aliases.reg(base)
-                        } else {
-                            Reg::X16
-                        });
+                    recovery.registers[base.index() as usize] = ValueLocation::Mapped(if mapped {
+                        self.aliases.reg(base)
+                    } else {
+                        Reg::X16
+                    });
                 }
+                self.memory_site_with_recovery(instruction, start, memory.write, recovery);
                 match if memory.base == Base::Sp || mapped {
                     Writeback::None
                 } else {
@@ -1044,8 +1091,9 @@ impl Compiler {
                 let word = rename::rename(instruction.word, &self.aliases.map)?;
                 let start = self.code.offset();
                 self.code.raw(word);
-                self.memory_site(instruction, start, false);
-                self.recipes.last_mut().expect("刚生成的现场").sp = ValueLocation::HardwareSp;
+                let mut recovery = self.recovery();
+                recovery.sp = ValueLocation::HardwareSp;
+                self.memory_site_with_recovery(instruction, start, false, recovery);
                 self.code.add_immediate(Base::Gpr(Reg::X16), Base::Sp, 0);
                 self.aliases.load_window(&mut self.code, Reg::X17);
                 self.code.add(Reg::X16, Reg::X16, Reg::X17);
@@ -1501,17 +1549,20 @@ impl Compiler {
                 ValueLocation::Hardware(Reg::new(index as u8).expect("现场寄存器"))
             }
         });
+        let state_index = self.intern_recovery(RecoveryState {
+            registers,
+            sp: ValueLocation::MappedSp,
+            tpidr: ValueLocation::Image(crate::abi::TPIDR_OFFSET as u32),
+            vector_spills: Vec::new(),
+        });
         self.recipes.push(FaultRecipe {
             start: start as u32,
             end: self.code.offset() as u32,
             guest_pc: source,
-            registers,
-            sp: ValueLocation::MappedSp,
-            tpidr: ValueLocation::Image(crate::abi::TPIDR_OFFSET as u32),
+            state_index,
             write: false,
             instruction_fetch: true,
             fetch_target: target,
-            vector_spills: Vec::new(),
         });
     }
     fn branch(&mut self, instruction: &Decoded, branch: Branch, continuation: Option<Label>) {

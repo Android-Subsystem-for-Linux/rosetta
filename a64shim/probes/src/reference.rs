@@ -5,7 +5,9 @@ use a64shim::{
     arena::lifecycle::{ExecutableCache, Symbols},
     isa::{self, Action, Base, Reg, RegSet, encode::Encoder},
     runtime::{asm, signal, sys},
-    translate::{Emission, EntryContract, FaultRecipe, RuntimeSymbol, ValueLocation},
+    translate::{
+        Emission, EntryContract, FaultRecipe, RecoveryState, RuntimeSymbol, ValueLocation,
+    },
 };
 use std::sync::Arc;
 
@@ -145,15 +147,10 @@ pub fn run_outcome(
                     start,
                     end: code.offset() as u32,
                     guest_pc: GuestPc(image.pc + index as u64 * 4),
-                    registers: core::array::from_fn(|index| {
-                        ValueLocation::Hardware(Reg::new(index as u8).unwrap())
-                    }),
-                    sp: ValueLocation::MappedSp,
-                    tpidr: ValueLocation::Image(a64shim::abi::TPIDR_OFFSET as u32),
+                    state_index: 0,
                     write: matches!(isa::decode(word, 0).action, Action::Memory(memory) if memory.write),
                     instruction_fetch: false,
                     fetch_target: None,
-                    vector_spills: Vec::new(),
                 });
             }
             let emission = Emission {
@@ -170,6 +167,14 @@ pub fn run_outcome(
                 source_check_resume: None,
                 relocations: Vec::new(),
                 fault_recipes: recipes,
+                recovery_states: vec![RecoveryState {
+                    registers: core::array::from_fn(|index| {
+                        ValueLocation::Hardware(Reg::new(index as u8).unwrap())
+                    }),
+                    sp: ValueLocation::MappedSp,
+                    tpidr: ValueLocation::Image(a64shim::abi::TPIDR_OFFSET as u32),
+                    vector_spills: Vec::new(),
+                }],
                 exits: Vec::new(),
                 entry: EntryContract::canonical(None),
                 touches: RegSet::default(),

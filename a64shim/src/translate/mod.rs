@@ -50,7 +50,7 @@ pub struct EntryContract {
     pub homes: [Option<u32>; 31],
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ValueLocation {
     Hardware(Reg),
     VectorLane {
@@ -73,28 +73,34 @@ pub enum ValueLocation {
     Constant(u64),
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FaultRecipe {
     pub start: u32,
     pub end: u32,
     pub guest_pc: GuestPc,
-    #[serde(
-        serialize_with = "FaultRecipe::serialize_registers",
-        deserialize_with = "FaultRecipe::deserialize_registers"
-    )]
-    pub registers: [ValueLocation; 31],
-    pub sp: ValueLocation,
-    pub tpidr: ValueLocation,
+    /// 同一发射物内共享的不可变恢复状态,不合并不同 guest PC 的故障点。
+    pub state_index: u32,
     pub write: bool,
     pub instruction_fetch: bool,
     /// 无 link 的动态出口保留原 guest 目标寄存器，热命中无需写
     /// requested_pc。取指故障从回译后的 guest 寄存器恢复目标。
     pub fetch_target: Option<Reg>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RecoveryState {
+    #[serde(
+        serialize_with = "RecoveryState::serialize_registers",
+        deserialize_with = "RecoveryState::deserialize_registers"
+    )]
+    pub registers: [ValueLocation; 31],
+    pub sp: ValueLocation,
+    pub tpidr: ValueLocation,
     /// 临时 Q 寄存器的 guest 原值在引擎私有槽中。
     pub vector_spills: Vec<(u8, u32)>,
 }
 
-impl FaultRecipe {
+impl RecoveryState {
     fn serialize_registers<S: serde::Serializer>(
         registers: &[ValueLocation; 31],
         serializer: S,
@@ -259,6 +265,7 @@ pub struct Emission {
     pub source_check_resume: Option<u32>,
     pub relocations: Vec<Relocation>,
     pub fault_recipes: Vec<FaultRecipe>,
+    pub recovery_states: Vec<RecoveryState>,
     pub exits: Vec<Exit>,
     pub entry: EntryContract,
     pub touches: RegSet,
@@ -402,8 +409,14 @@ impl Emission {
             {
                 return Err("取指目标寄存器元数据无效");
             }
-            let tlb_bytes = core::mem::size_of::<crate::abi::engine::EngineTlb>() as u32;
-            for location in recipe.registers.iter().chain([&recipe.sp, &recipe.tpidr]) {
+            if recipe.state_index as usize >= self.recovery_states.len() {
+                return Err("故障回译状态索引超出发射物");
+            }
+            previous = recipe.end;
+        }
+        let tlb_bytes = core::mem::size_of::<crate::abi::engine::EngineTlb>() as u32;
+        for state in &self.recovery_states {
+            for location in state.registers.iter().chain([&state.sp, &state.tpidr]) {
                 match location {
                     ValueLocation::VectorLane { vector, lane } if *vector >= 32 || *lane >= 2 => {
                         return Err("向量现场槽无效");
@@ -422,7 +435,7 @@ impl Emission {
                 }
             }
             let mut seen = 0u32;
-            for (vector, offset) in &recipe.vector_spills {
+            for (vector, offset) in &state.vector_spills {
                 if *vector >= 32
                     || seen & (1 << vector) != 0
                     || *offset % 16 != 0
@@ -432,7 +445,6 @@ impl Emission {
                 }
                 seen |= 1 << vector;
             }
-            previous = recipe.end;
         }
         for relocation in &self.relocations {
             if relocation.offset as usize + 8 > bytes || relocation.offset % 8 != 0 {
