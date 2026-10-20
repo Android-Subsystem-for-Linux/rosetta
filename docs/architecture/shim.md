@@ -32,7 +32,7 @@ flowchart LR
 | `runtime::control::ControlServer` | 拥有一条既定 P2P 控制连接及其压力监测任务。接收映射 FD、主动报告真实 FD 压力；取消时同步打断 socket。调度、执行线程停止与产品构造尚未接入。 |
 | `runtime::files::Table` | 沿用[映射文件交付契约](../ipc/mapping-files.md)，只维护一份资源与关联。控制服务在锁外导入 FD、取得 dev/inode，再校验关联与退役并原子提交序号；映射取得 Arc 后不持表锁，退役不撤销仍被持有的 FD。 |
 | `recovery` | 纯 Rust 的位置解释和架构恢复，基于原生快照与保存帧恢复当前支持的状态；不访问宿主内存、不分配、不等锁。 |
-| `state::Frame` | 独立执行器的寄存器帧。A64 保存全部 GPR、逻辑 SP、NZCV、Q0–Q31、FPCR/FPSR 和虚拟 TLS。x64 当前只保存已实现整数指令所需的 GPR、RFLAGS 与 FS/GS，完整 SIMD、x87 等架构状态尚未完成。 |
+| `state::Frame` | 独立执行器的寄存器帧。A64 保存全部 GPR、逻辑 SP、完整 guest PSTATE、Q0–Q31、FPCR/FPSR 和虚拟 TLS；当前实际托管到硬件的 PSTATE 位只有 NZCV。x64 当前只保存已实现整数指令所需的 GPR、RFLAGS 与 FS/GS，完整 SIMD、x87 等架构状态尚未完成。 |
 
 原生交互和 `unsafe` 只在 `runtime`。源码、操作、解码、发射和恢复层禁止 `unsafe`。`ExecutionThread::run` 仍有明确的原生前提：调用方保证 guest 地址只能访问它拥有的地址窗口或产生故障，不能指向宿主对象，且源码不并发修改、程序能够终止。窗口基址须按 32 字节对齐，入口在改变 Frame 前校验；产品的页对齐窗口满足此条件。地址平移因此保留当前最宽 SIMD Q pair 的天然对齐和对齐块边界，包括 Arm FEAT_LS64WB 的 32 字节访问条件，不在每次访存前检查。独立同步故障返回已经接入；systrap、异步中断和完整程序生命周期尚未接入，因此还不能替代产品入口。
 
@@ -96,6 +96,10 @@ flowchart LR
 
 ## 同步故障与精确恢复
 
+`Frame.flags` 对 A64 承载完整 guest PSTATE。当前托管的 NZCV 只替换位 31:28，其余位保留调用方的 guest 值；普通故障恢复、保持标志位的整数完成、计算标志位的整数完成均使用同一合并方法，不能导入宿主 PSTATE 的其他位。保存字段并不代表已经执行 DIT、单步、BTYPE 或 TCO 的语义，这些能力仍须各自实现。
+
+正常 A64 离场先保存 guest x0，再通过原生返回寄存器 x0 交付当前 NZCV；`Registration` 清除活动实例并检查内部错误、故障后，才将正常结果合并回唯一的 Frame。故障路径直接恢复宿主，不提供有效的 NZCV 返回值，不能再次覆盖已恢复的现场。x64 仍由独立的 RFLAGS/deferred 规则处理。原生跳板在正常与故障返回时均恢复入口保存的宿主 NZCV；[AAPCS64](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst#general-purpose-registers) 不要求普通 C 调用保持 NZCV，完整宿主 PSTATE 管理也尚未完成。
+
 每个原生区间指向一份共享位置描述，记录的是恢复规则和逻辑 PC，不在每个区间复制完整寄存器数组。普通状态按固定入口契约恢复；只有借用寄存器、临时结果和多条展开的中间状态需要额外位置记录。真正的 guest load/store 单独标记，内部状态帧的访问故障不会伪装成 guest 访存故障。
 
 load 指令成功后立即进入下一条 guest PC 的恢复阶段，不能为了补齐尚未写回的结果重新读取 guest 内存。保留目的寄存器的载入结果从临时硬件寄存器取得；x64 8/16 位载入与故障现场中目的寄存器的高位合并，32 位载入清零高位。这里的原目的值来自当前硬件现场，不能拿可能已过时的入口帧替代。恢复记录的变化不增加正常执行的机器码。
@@ -148,6 +152,8 @@ PRFM/PRFUM 是预取提示，保留地址与提示编码，但不做数据访问
 独立真机测试覆盖实际机器码执行，尚不代表 APK 内产品验收。与产品共用设备时仍遵守不得在容器或 baseline 运行中安装 APK 的规则。
 
 运行 `bash shim/tools/device-tests.sh SERIAL REPORT_DIR [CPU_MASK]` 可交叉编译并执行独立设备测试，取回实际发射物，由 NDK LLVM 逐条反汇编。报告目录保存输入、机器码、恢复位置记录、设备信息与测试日志。恢复测试在每个可达原生指令前插入真实 BRK，从内核现场逐项比较已支持状态；不可达注入点单独列出，不计为通过。报告还保留对应原生现场及恢复后的捕获包。这条命令不安装 APK，也不运行 gVisor baseline。
+
+库内 `boundary_cost_probe` 是默认忽略的边界计时诊断。将交叉编译的库测试二进制放到设备后，用 `SHIM_EMIT_DIR=REPORT SHIM_BENCH_CPU=7 taskset 80 TEST_BINARY runtime::tests::boundary_cost::boundary_cost_probe --exact --ignored --test-threads=1 --nocapture` 显式执行；CPU 编号与亲和掩码必须对应。它比较同一段 NOP 或加减分支循环的 Native C ABI 调用与真实 `ExecutionThread::run`，复用已编译和发布的代码。两路使用相同形状的结果缓冲区，在计时外完成分配与初始化；输入复位、返回分类及收集、完整 Engine 入退场计入批次，编译、预热和校验在外。两路 API 与返回分类仍有差异，不能把时间相减当成纯翻译成本。报告记录线程亲和性、批次前后 CPU、地址布局和原始样本；地址仍受 ASLR 影响。此诊断不运行 APK、syscall 或完整程序，不能代替产品分层性能验收。
 
 访存成功矩阵使用与地址相关的数据图案，避免错误地址仍读到相同字节。独立原生对照包括带符号载入边界、基址写回、预取、成对/SIMD 访存及跨页故障；跨页 store 的整个可访问页与同机原生行为比较，不假定失败前绝无部分写入。成对/SIMD 夹具用页对齐窗口，原生 oracle 不经过 Compiler，保持访问宽度、逻辑页偏移和对齐条件。寄存器偏移、PC 相对载入和索引写回还逐原生指令检查成功前后的架构状态，提交时机依据未插桩发射物的实际访存区间，不能用恢复后的 PC 自证；SP 写回与分支合流则用连续指令验证。
 

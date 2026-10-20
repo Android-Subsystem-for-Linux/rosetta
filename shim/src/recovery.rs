@@ -151,9 +151,7 @@ impl Layout {
                 Self::write(destination, value, operation.width, &mut result)?;
             }
             match operation.flags {
-                Flags::Preserve if saved.isa() == Isa::A64 => {
-                    result.flags = native.flags & 0xf000_0000
-                }
+                Flags::Preserve if saved.isa() == Isa::A64 => result.merge_nzcv(native.flags),
                 Flags::Preserve => {
                     result.deferred = [
                         native.gpr[19],
@@ -165,7 +163,7 @@ impl Layout {
                         .materialize_flags()
                         .map_err(|_| RecoveryError::Flags)?;
                 }
-                Flags::A64 => result.flags = operation.nzcv(left, right, value),
+                Flags::A64 => result.merge_nzcv(operation.nzcv(left, right, value)),
                 Flags::X64 => {
                     result.deferred = [left, right, value, operation.tag()];
                     result
@@ -174,7 +172,7 @@ impl Layout {
                 }
             }
         } else if saved.isa() == Isa::A64 {
-            result.flags = native.flags & 0xf000_0000;
+            result.merge_nzcv(native.flags);
         } else {
             result.deferred = [
                 native.gpr[19],

@@ -9,7 +9,8 @@ pub struct Frame {
     pub gpr: [u64; 31],
     pub sp: u64,
     pub pc: u64,
-    /// A64 为 NZCV；x64 为 RFLAGS。后端不混用两者的位定义。
+    /// A64 承载完整 guest PSTATE，当前只将 NZCV 托管到原生现场；
+    /// 其余位保留为 guest 状态，不表示已实现对应执行效果。x64 为 RFLAGS。
     pub flags: u64,
     pub tls: [u64; 4],
     /// x64 延迟标志位的操作数/结果/类型；冷边界才计算 RFLAGS。
@@ -25,6 +26,8 @@ pub struct Frame {
 }
 
 impl Frame {
+    pub const NZCV_MASK: u64 = 0xf000_0000;
+
     pub fn new(isa: Isa) -> Self {
         Self {
             gpr: [0; 31],
@@ -47,6 +50,12 @@ impl Frame {
     pub fn isa(&self) -> Isa {
         if self.isa == 0 { Isa::A64 } else { Isa::X64 }
     }
+
+    /// A64 冷边界只接收托管的 NZCV，不能从宿主 PSTATE 导入其他位。
+    pub(crate) fn merge_nzcv(&mut self, value: u64) {
+        self.flags = (self.flags & !Self::NZCV_MASK) | (value & Self::NZCV_MASK);
+    }
+
     pub const fn register_offset(index: u8) -> u32 {
         core::mem::offset_of!(Self, gpr) as u32 + index as u32 * 8
     }

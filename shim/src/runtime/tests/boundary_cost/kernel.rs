@@ -1,0 +1,134 @@
+//! Native C ABI 的入口/返回在 source 外，算法区字节直接交给新编译器。
+
+use super::*;
+
+core::arch::global_asm!(
+    ".text",
+    ".p2align 4",
+    ".global shim_test_boundary_nop",
+    ".hidden shim_test_boundary_nop",
+    ".type shim_test_boundary_nop,%function",
+    "shim_test_boundary_nop:",
+    "hint #38",
+    ".global shim_test_boundary_nop_source",
+    ".hidden shim_test_boundary_nop_source",
+    "shim_test_boundary_nop_source:",
+    "nop",
+    ".global shim_test_boundary_nop_end",
+    ".hidden shim_test_boundary_nop_end",
+    "shim_test_boundary_nop_end:",
+    "ret",
+    ".size shim_test_boundary_nop,.-shim_test_boundary_nop",
+    ".p2align 4",
+    ".global shim_test_boundary_loop",
+    ".hidden shim_test_boundary_loop",
+    ".type shim_test_boundary_loop,%function",
+    "shim_test_boundary_loop:",
+    "hint #38",
+    ".global shim_test_boundary_loop_source",
+    ".hidden shim_test_boundary_loop_source",
+    "shim_test_boundary_loop_source:",
+    "1: add x0,x0,#1",
+    "subs x1,x1,#1",
+    "b.ne 1b",
+    ".global shim_test_boundary_loop_end",
+    ".hidden shim_test_boundary_loop_end",
+    "shim_test_boundary_loop_end:",
+    "ret",
+    ".size shim_test_boundary_loop,.-shim_test_boundary_loop",
+);
+
+unsafe extern "C" {
+    fn shim_test_boundary_nop(value: u64, count: u64) -> u64;
+    fn shim_test_boundary_nop_source();
+    fn shim_test_boundary_nop_end();
+    fn shim_test_boundary_loop(value: u64, count: u64) -> u64;
+    fn shim_test_boundary_loop_source();
+    fn shim_test_boundary_loop_end();
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kernel {
+    Nop,
+    Loop,
+}
+
+impl Kernel {
+    pub(super) fn function(self) -> unsafe extern "C" fn(u64, u64) -> u64 {
+        match self {
+            Self::Nop => shim_test_boundary_nop,
+            Self::Loop => shim_test_boundary_loop,
+        }
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Nop => "nop",
+            Self::Loop => "add_sub_branch",
+        }
+    }
+
+    pub(super) fn publish(self, arena: &mut Arena, directory: &std::path::Path) -> Executable {
+        let (start, end): (unsafe extern "C" fn(), unsafe extern "C" fn()) = match self {
+            Self::Nop => (shim_test_boundary_nop_source, shim_test_boundary_nop_end),
+            Self::Loop => (shim_test_boundary_loop_source, shim_test_boundary_loop_end),
+        };
+        let start = start as *const () as usize;
+        let end = end as *const () as usize;
+        let expected: &[u32] = match self {
+            Self::Nop => &[0xd503_201f],
+            Self::Loop => &[0x9100_0400, 0xf100_0421, 0x54ff_ffc1],
+        };
+        let length = end
+            .checked_sub(start)
+            .expect("ordered native source labels");
+        assert_eq!(length, expected.len() * 4);
+        let bytes = unsafe { std::slice::from_raw_parts(start as *const u8, length) };
+        let words: Vec<_> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(u32::from_le_bytes)
+            .collect();
+        assert_eq!(words, expected);
+        assert_eq!(bytes.len(), expected.len() * 4);
+        let artifact = Compiler::compile(Source::new(Isa::A64, 0x1000, bytes).unwrap()).unwrap();
+        let stem = format!("boundary-{}", self.name());
+        let function = self.function() as *const () as usize;
+        assert_eq!(start.checked_sub(function), Some(4));
+        let native_length = end
+            .checked_add(4)
+            .and_then(|end| end.checked_sub(function))
+            .expect("native ABI return label");
+        let native = unsafe { std::slice::from_raw_parts(function as *const u8, native_length) };
+        std::fs::write(directory.join(format!("{stem}.native-code")), native).unwrap();
+        std::fs::write(directory.join(format!("{stem}.source")), bytes).unwrap();
+        std::fs::write(directory.join(format!("{stem}.code")), artifact.code()).unwrap();
+        std::fs::write(
+            directory.join(format!("{stem}.points")),
+            format!(
+                "{:#?}\n{:#?}\n",
+                artifact.state_points(),
+                artifact.layouts()
+            ),
+        )
+        .unwrap();
+        let executable = arena.publish(Arc::new(artifact)).unwrap();
+        let artifact = executable.artifact();
+        let source = artifact.source();
+        let rx_entry = executable.mapping.execute.as_ptr() as usize + executable.offset;
+        std::fs::write(
+            directory.join(format!("{stem}.identity")),
+            format!(
+                "source_xxh3={:032x}\ncode_xxh3={:032x}\nnative_function={function:#018x}\nnative_source={start:#018x}\nnative_source_end={end:#018x}\nguest_pc={:#018x}\nguest_source_bytes={:#018x}\nfinal_rx_entry={rx_entry:#018x}\naslr_layout_fixed=false\n",
+                xxhash_rust::xxh3::xxh3_128(bytes),
+                xxhash_rust::xxh3::xxh3_128(artifact.code()),
+                source.start(),
+                source.bytes().as_ptr() as usize,
+            ),
+        )
+        .unwrap();
+        executable
+    }
+}

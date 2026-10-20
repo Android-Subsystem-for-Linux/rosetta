@@ -6,11 +6,13 @@ use crate::{
 };
 
 mod arena;
+mod boundary_cost;
 mod context_faults;
 mod execution;
 mod faults;
 mod host_signals;
 mod memory;
+mod pstate;
 mod recovery;
 mod registers;
 mod sp_alignment;

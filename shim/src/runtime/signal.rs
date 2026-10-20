@@ -155,16 +155,18 @@ impl Registration {
         self.slot
             .active
             .store((&active as *const Active).cast_mut(), Ordering::Release);
-        unsafe {
-            asm::enter(active.frame, address);
-        }
+        let nzcv = unsafe { asm::enter(active.frame, address) };
         self.slot
             .active
             .store(std::ptr::null_mut(), Ordering::Release);
         if let Some(error) = unsafe { *active.failed.get() } {
             return Err(io::Error::other(error));
         }
-        Ok(unsafe { *active.fault.get() })
+        let fault = unsafe { *active.fault.get() };
+        if fault.is_none() && frame.isa() == crate::source::Isa::A64 {
+            frame.merge_nzcv(nzcv);
+        }
+        Ok(fault)
     }
 
     fn install() -> Result<(), i32> {

@@ -119,8 +119,7 @@ str x29, [x28, #232]
 str x30, [x28, #240]
 ldr x16, [x28, #{isa}]
 cbnz x16, 2f
-mrs x16, nzcv
-str x16, [x28, #{flags}]
+mrs x0, nzcv
 b 3f
 2:
 stp x19, x20, [x28, #{deferred}]
@@ -175,7 +174,7 @@ host_sp = const Frame::HOST_SP, entry = const Frame::ENTRY, fpcr = const Frame::
 );
 
 unsafe extern "C" {
-    fn shim_enter(frame: *mut Frame, code: u64);
+    fn shim_enter(frame: *mut Frame, code: u64) -> u64;
     fn shim_restore_host();
 }
 
@@ -183,10 +182,10 @@ pub(super) fn fault_return_address() -> u64 {
     shim_restore_host as *const () as u64
 }
 
-pub(super) unsafe fn enter(frame: *mut Frame, code: u64) {
-    unsafe {
-        shim_enter(frame, code);
-    }
+/// 只在正常 A64 离场时返回当前 NZCV。故障恢复入口跳过 guest 保存，
+/// 其返回位模式不得当作 guest 状态；调用方须先检查故障结果。
+pub(super) unsafe fn enter(frame: *mut Frame, code: u64) -> u64 {
+    unsafe { shim_enter(frame, code) }
 }
 
 pub(super) unsafe fn publish(write: *mut u8, execute: *mut u8, length: usize) {
