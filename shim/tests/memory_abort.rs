@@ -30,6 +30,7 @@ fn data_abort_restores_current_guest_base_after_native_rn_is_remapped() {
         q: saved.q,
         fpcr: 0,
         fpsr: 0,
+        syndrome: None,
     };
     native.gpr[0] = 0x4990_db22_6db4_ff46; // A55 实测第一项可在 abort 时可见。
     native.gpr[16] = 0xff8; // 本纯恢复测试 B=0，真实设备另验证非零 B。

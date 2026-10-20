@@ -1,5 +1,8 @@
 //! 执行线程登记与进程信号处置。信号侧只读稳定节点和不可变产物，不分配、不等锁。
-use super::{Executable, asm, context::SignalContext};
+mod dispatch;
+mod forwarding;
+
+use super::{Executable, asm};
 use crate::state::Frame;
 use std::{
     cell::UnsafeCell,
@@ -19,6 +22,8 @@ pub struct Fault {
     pub address: u64,
     /// 软件复刻的 guest 异常没有内核故障 PC，不能伪造一个地址。
     pub native_pc: Option<u64>,
+    /// 原生信号帧实际携带的 A64 ESR；软件异常或缺席记录为 None。
+    pub syndrome: Option<u64>,
 }
 
 struct Slot {
@@ -42,39 +47,6 @@ enum SignalFailure {
     Recovery(#[from] crate::recovery::RecoveryError),
     #[error("内部状态访问产生原生故障: signal={signal}, pc={pc:#x}")]
     Internal { signal: i32, pc: u64 },
-}
-
-struct Errno {
-    address: *mut i32,
-    value: i32,
-    restore: bool,
-}
-
-impl Errno {
-    fn save() -> Self {
-        #[cfg(target_os = "android")]
-        let address = unsafe { libc::__errno() };
-        #[cfg(target_os = "linux")]
-        let address = unsafe { libc::__errno_location() };
-        Self {
-            address,
-            value: unsafe { *address },
-            restore: true,
-        }
-    }
-    fn restore(&self) {
-        unsafe {
-            *self.address = self.value;
-        }
-    }
-}
-
-impl Drop for Errno {
-    fn drop(&mut self) {
-        if self.restore {
-            self.restore();
-        }
-    }
 }
 
 struct Previous {
@@ -230,143 +202,6 @@ impl Registration {
             }
         }
         Err(error)
-    }
-
-    unsafe extern "C" fn handle(signal: i32, info: *mut libc::siginfo_t, raw: *mut libc::c_void) {
-        let mut errno = Errno::save();
-        // 用户投递的信号可能恰好打断生成码，但不是该指令产生的故障。
-        // 它们的 siginfo union 也不包含同步访存的 si_addr。
-        if unsafe { (*info).si_code } <= 0 {
-            errno.restore();
-            errno.restore = false;
-            unsafe {
-                Self::forward(signal, info, raw);
-            }
-            return;
-        }
-        // Bionic 的 pthread_getspecific 只查询已存在的线程数据，不分配、
-        // 不加锁；未登记的宿主线程得到空指针。这里不能用会惰性初始化
-        // 的 Rust thread_local!，也不依赖 Bionic 私有 TLS 槽位。
-        let key = OWNER.get().and_then(|result| result.as_ref().ok());
-        if let Some(slot) =
-            key.and_then(|key| unsafe { libc::pthread_getspecific(*key).cast::<Slot>().as_ref() })
-            && let Some(active) = unsafe { slot.active.load(Ordering::Acquire).as_ref() }
-        {
-            let executable = unsafe { &*active.executable };
-            let context = unsafe { &mut *raw.cast::<libc::ucontext_t>() };
-            let base = executable.mapping.execute.as_ptr() as u64 + executable.offset as u64;
-            if let Some(offset) = context.uc_mcontext.pc.checked_sub(base)
-                && offset < executable.artifact.code().len() as u64
-            {
-                // 同线程恢复期间不允许递归使用正在改写的记录。
-                slot.active.store(std::ptr::null_mut(), Ordering::Release);
-                let mut context = SignalContext::new(context);
-                let saved = unsafe { &mut *active.frame };
-                let result = context
-                    .capture()
-                    .map_err(SignalFailure::from)
-                    .and_then(|native| {
-                        executable
-                            .artifact
-                            .recover(offset as u32, &native, saved)
-                            .map_err(SignalFailure::from)
-                            .map(|frame| (native, frame))
-                    });
-                if let Ok((native, recovered)) = result {
-                    let points = executable.artifact.state_points();
-                    let index = points
-                        .partition_point(|point| point.start <= offset as u32)
-                        .checked_sub(1);
-                    let point = index
-                        .and_then(|index| points.get(index))
-                        .filter(|point| (offset as u32) < point.end);
-                    let guest_memory = point.is_some_and(|point| point.memory);
-                    let address = if guest_memory {
-                        (unsafe { (*info).si_addr() } as u64).wrapping_sub(saved.window_base)
-                    } else {
-                        recovered.pc
-                    };
-                    if !guest_memory && matches!(signal, libc::SIGSEGV | libc::SIGBUS) {
-                        unsafe {
-                            *active.failed.get() = Some(SignalFailure::Internal {
-                                signal,
-                                pc: native.pc,
-                            });
-                        }
-                    } else {
-                        unsafe {
-                            *active.fault.get() = Some(Fault {
-                                signal,
-                                code: (*info).si_code,
-                                address,
-                                native_pc: Some(native.pc),
-                            });
-                        }
-                    }
-                    *saved = recovered;
-                } else if let Err(error) = result {
-                    unsafe {
-                        *active.failed.get() = Some(error);
-                    }
-                }
-                context.redirect(asm::fault_return_address(), active.frame as u64);
-                return;
-            }
-        }
-        errno.restore();
-        errno.restore = false;
-        unsafe {
-            Self::forward(signal, info, raw);
-        }
-    }
-
-    unsafe fn forward(signal: i32, info: *mut libc::siginfo_t, raw: *mut libc::c_void) {
-        let Some(index) = SIGNALS.iter().position(|candidate| *candidate == signal) else {
-            return;
-        };
-        let Some(old) = (unsafe { OLD[index].load(Ordering::Acquire).as_ref() }) else {
-            return;
-        };
-        let handler = old.action.sa_sigaction;
-        if handler == libc::SIG_IGN {
-            return;
-        }
-        if handler == libc::SIG_DFL
-            || (old.action.sa_flags & libc::SA_RESETHAND != 0
-                && old.reset.swap(true, Ordering::AcqRel))
-        {
-            let mut action: libc::sigaction = unsafe { core::mem::zeroed() };
-            action.sa_sigaction = libc::SIG_DFL;
-            unsafe {
-                libc::sigemptyset(&mut action.sa_mask);
-                libc::sigaction(signal, &action, std::ptr::null_mut());
-            }
-            // 同步故障返回后由内核在原位置重发，保留真实 fault address。
-            // 用户发送的异步信号需要显式重新递送，不能吞掉默认终止。
-            if unsafe { (*info).si_code } <= 0 {
-                unsafe {
-                    libc::syscall(
-                        libc::SYS_tgkill,
-                        libc::getpid(),
-                        libc::syscall(libc::SYS_gettid),
-                        signal,
-                    );
-                }
-            }
-            return;
-        }
-        if old.action.sa_flags & libc::SA_SIGINFO != 0 {
-            let handler: unsafe extern "C" fn(i32, *mut libc::siginfo_t, *mut libc::c_void) =
-                unsafe { core::mem::transmute(handler) };
-            unsafe {
-                handler(signal, info, raw);
-            }
-        } else {
-            let handler: unsafe extern "C" fn(i32) = unsafe { core::mem::transmute(handler) };
-            unsafe {
-                handler(signal);
-            }
-        }
     }
 }
 

@@ -19,7 +19,7 @@ unsafe extern "C" fn capture(signal: i32, info: *mut libc::siginfo_t, raw: *mut 
         unsafe { libc::_exit(91) }
     };
     let base = BASE.load(Ordering::Relaxed);
-    let mut header = [0u64; 14];
+    let mut header = [0u64; 16];
     header[..8].copy_from_slice(&[
         MAGIC,
         signal as u64,
@@ -39,6 +39,8 @@ unsafe extern "C" fn capture(signal: i32, info: *mut libc::siginfo_t, raw: *mut 
     }
     header[12] = native.pc;
     header[13] = INSTRUCTION.load(Ordering::Relaxed);
+    header[14] = native.syndrome.unwrap_or(0);
+    header[15] = u64::from(native.syndrome.is_some());
     let fd = OUTPUT.load(Ordering::Relaxed);
     let header_size = core::mem::size_of_val(&header);
     let page = PAGE.load(Ordering::Relaxed) as usize;
@@ -141,8 +143,8 @@ pub(super) fn reference(
         )
         .unwrap();
     }
-    assert_eq!(bytes.len(), 112 + page);
-    let words: Vec<_> = bytes[..112]
+    assert_eq!(bytes.len(), 128 + page);
+    let words: Vec<_> = bytes[..128]
         .as_chunks::<8>()
         .0
         .iter()
@@ -155,5 +157,5 @@ pub(super) fn reference(
         "native fault must occur at the intended memory instruction"
     );
     assert!(matches!(words[1] as i32, libc::SIGSEGV | libc::SIGBUS));
-    (words, bytes[112..].to_vec())
+    (words, bytes[128..].to_vec())
 }

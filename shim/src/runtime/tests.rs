@@ -6,6 +6,7 @@ use crate::{
 };
 
 mod arena;
+mod context_faults;
 mod execution;
 mod faults;
 mod host_signals;

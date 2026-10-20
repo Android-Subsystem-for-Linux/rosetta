@@ -219,6 +219,7 @@ impl ExecutionThread {
                 code: libc::BUS_ADRALN,
                 address: frame.sp,
                 native_pc: None,
+                syndrome: None,
             }));
         }
         if frame.isa() == crate::source::Isa::X64 && kind == ExitKind::Syscall {

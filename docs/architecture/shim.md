@@ -116,9 +116,15 @@ PRFM/PRFUM 是预取提示，保留地址与提示编码，但不做数据访问
 
 原生层复用 libc 的 `ucontext_t` 布局，按 Linux A64 UAPI 的扩展记录查找 FPSIMD，取得 Q0–Q31、FPCR/FPSR。恢复完成后通过专门的宿主返回入口恢复原生栈、callee-save 和浮点环境，跳过普通的 guest 保存步骤，避免覆盖已经恢复的帧。调用方可以处理映射错误后，从返回的逻辑 PC 继续执行。
 
+`SignalContext` 在 4096 字节 reserved 区单次遍历到合法终止，同时取得 FPSIMD 与实际存在的 ESR（异常综合寄存器），不假定记录顺序，也不在找到 FPSIMD 后提前返回。已知记录校验尺寸与重复，未知有效记录跳过；extra 描述符只校验本地关系，不解引用外区指针。Linux UAPI 要求 FPSIMD 和 ESR 位于 reserved，二者不能借 extra 区补齐。[Linux A64 sigcontext UAPI](https://github.com/torvalds/linux/blob/master/arch/arm64/include/uapi/asm/sigcontext.h)
+
+`NativeState.syndrome` 和 `Fault.syndrome` 保存真实内核 ESR；`None` 表示记录缺席，区别于 `Some(0)`，软件构造的 SP 对齐异常没有原生 ESR。此值属于最终原生指令，不能把其中的寄存器编号直接当作 guest 编号，也不能用 `si_code` 合成或替代它。Sentry 用 ESR 区分读、写和取指访问；完整 guest ESR 转换、软件取指故障和共享现场回交仍须接入。
+
 首次执行线程登记时安装进程级同步故障处置。先检查信号来源：`kill`、`pthread_kill`、排队通知等宿主异步信号即使打断生成码，也交给原处置，不能读作 guest 访存地址。内核同步故障才按原生 PC 判断是否归当前执行实例；非本实例的信号同样转交原处置，保留宿主默认终止和原处理函数。信号处理过程保持 errno，不分配、不取锁。
 
 当前线程身份通过一个进程期内常驻的 pthread key 查询，执行期间只发布或清空当前 Active，不反复设置 TLS。未登记的宿主线程查询结果为空。登记节点只在冷路径分配和复用，地址稳定、数量按并发登记高水位增长；注销先清 Active 和 TLS，再归还节点。信号侧不调用 gettid、不遍历其他线程。Box64 的 `thread_get_emu_no_create` 同样使用 `pthread_getspecific`；[Bionic 的实现](https://android.googlesource.com/platform/bionic/+/main/libc/bionic/pthread_key.cpp)是固定次数的线程局部读，没有分配、锁或系统调用。这是 Android 平台实现的依据，不是 POSIX 对所有平台的保证，也不能代替完整故障路径的真机耗时对照。当前验证在独立 Android 原生进程完成，ART 内的处置链和完整 Linux guest 信号路径仍须产品接入验证。
+
+信号文件按同一个 `Registration` 的职责组织：`signal.rs` 维护登记和生命周期，`signal/dispatch.rs` 处理当前执行实例的同步故障与恢复，`signal/forwarding.rs` 保留宿主处置链。它们共享唯一登记节点与活动实例，不增加第二份线程身份或管理器。
 
 ## 当前能力边界
 
@@ -146,5 +152,7 @@ PRFM/PRFUM 是预取提示，保留地址与提示编码，但不做数据访问
 访存成功矩阵使用与地址相关的数据图案，避免错误地址仍读到相同字节。独立原生对照包括带符号载入边界、基址写回、预取、成对/SIMD 访存及跨页故障；跨页 store 的整个可访问页与同机原生行为比较，不假定失败前绝无部分写入。成对/SIMD 夹具用页对齐窗口，原生 oracle 不经过 Compiler，保持访问宽度、逻辑页偏移和对齐条件。寄存器偏移、PC 相对载入和索引写回还逐原生指令检查成功前后的架构状态，提交时机依据未插桩发射物的实际访存区间，不能用恢复后的 PC 自证；SP 写回与分支合流则用连续指令验证。
 
 成对/SIMD 原生参考把基址、数据和索引重定位到独立 ABI 寄存器，避免破坏 Android x18 和宿主 SP。它不验证硬件 SP 对齐异常，也不保持全部别名拓扑；写回别名和基址等于索引的策略由独立模型及逐字 BRK 检验，不能算作对应原生别名对照。原生故障 PC 必须等于被测指令地址；BRK 必须到达实际访存字，未命中的注入点仍校验完整正常结果。
+
+ESR 验证包含合成 UAPI 记录链和真实 `PROT_NONE` 读写错误；后者核对内核交付的 EC、WnR 等适用字段、故障原生 PC、逻辑地址与完整已定义现场，再修改映射权限并由同一线程重试。报告保留源字、最终机器字、原始 ESR 和 si_code，不从 `SEGV_ACCERR` 猜测页表故障层级，也不读取 ISV 无效时的访问宽度或寄存器字段。
 
 `bash shim/tools/control-tests.sh SERIAL REPORT_DIR [CPU_MASK]` 使用当前新 Rust 服务与未修改的 Go 控制驱动做真实互通，构建独立 release peer，不安装 APK。覆盖认证、首次压力报告、FD 权限与引用、重复批次、退役、真实 EMFILE、零软上限、恢复及断连；临时 stdio 命令只存在于独立测试端，不进入产品协议。库内测试另覆盖首报拒绝/超时、认证/空闲/在途请求取消、真实发送背压，以及反向报告挂起时的正向 FD 交付。这些验证不替代 APK 内执行器生命周期与普通程序验收。

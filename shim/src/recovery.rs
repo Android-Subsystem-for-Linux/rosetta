@@ -12,6 +12,8 @@ pub struct NativeState {
     pub q: [[u8; 16]; 32],
     pub fpcr: u64,
     pub fpsr: u64,
+    /// Linux A64 信号帧中的真实 ESR；缺席不同于值为零，不用于恢复 guest 寄存器。
+    pub syndrome: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
