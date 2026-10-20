@@ -29,6 +29,7 @@ flowchart LR
 | `runtime::Arena` | 一次建立 memfd 的 RW/RX 双映射，按显式页对齐预算在同一区内追加发布多份产物。对写别名做数据缓存清理，对执行别名做指令缓存失效；不会为每一份产物调用 mmap/mprotect。当前尚无区内回收，满额报错。 |
 | `runtime::Executable` | 持有产物、执行偏移和代码区的共享所有权。Arena 销毁后已发布实例仍有效，最后一个持有者释放两份映射。不与旧运行时共享缓存。 |
 | `runtime::ExecutionThread` | 绑定创建它的原生线程，不能跨线程移动。入口登记当前执行实例，退出清除登记；同步故障恢复 Frame 后返回 `Stop::Fault`，正常退出返回 `Stop::Boundary`。 |
+| `runtime::files::Table` | 沿用[映射文件交付契约](../ipc/mapping-files.md)，只维护一份资源与关联。批次先在锁外导入 FD、取得 dev/inode，再校验关联与退役并原子提交序号；映射取得 Arc 后不持表锁，退役不撤销仍被持有的 FD。它尚未通过新控制服务接入产品。 |
 | `recovery` | 纯 Rust 的位置解释和架构恢复，基于原生快照与保存帧恢复当前支持的状态；不访问宿主内存、不分配、不等锁。 |
 | `state::Frame` | 独立执行器的寄存器帧。A64 保存全部 GPR、逻辑 SP、NZCV、Q0–Q31、FPCR/FPSR 和虚拟 TLS。x64 当前只保存已实现整数指令所需的 GPR、RFLAGS 与 FS/GS，完整 SIMD、x87 等架构状态尚未完成。 |
 

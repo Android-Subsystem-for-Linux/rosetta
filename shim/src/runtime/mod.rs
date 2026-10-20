@@ -10,6 +10,7 @@ use std::{
 
 mod asm;
 pub mod context;
+pub mod files;
 mod signal;
 pub use signal::Fault;
 
