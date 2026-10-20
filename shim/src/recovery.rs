@@ -26,6 +26,8 @@ pub enum Pc {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Location {
     Hardware(u8),
+    /// 原生 pre/post-index 已完成访存；scratch 中是更新后的映射地址。
+    GuestAddress(u8),
     /// x64 部分寄存器 load 已完成，目的的高位仍在其原硬件寄存器。
     Low {
         hardware: u8,
@@ -86,6 +88,9 @@ impl Location {
                 .get(usize::from(index))
                 .copied()
                 .ok_or(RecoveryError::Register),
+            Self::GuestAddress(index) => Ok(Self::Hardware(index)
+                .read(native, frame)?
+                .wrapping_sub(frame.window_base)),
             Self::Low {
                 hardware,
                 original,

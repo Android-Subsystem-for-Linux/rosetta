@@ -112,10 +112,11 @@ pub fn decode(bytes: &[u8], pc: u64) -> Result<Instruction, DecodeError> {
         };
         let index = index
             .map(|(reg, scale)| {
-                Ok((
-                    register(reg).ok_or_else(unsupported)?,
-                    scale.trailing_zeros() as u8,
-                ))
+                Ok(AddressIndex {
+                    register: register(reg).ok_or_else(unsupported)?,
+                    extend: Extend::Lsl,
+                    shift: scale.trailing_zeros() as u8,
+                })
             })
             .transpose()?;
         Ok(Address {
@@ -140,15 +141,16 @@ pub fn decode(bytes: &[u8], pc: u64) -> Result<Instruction, DecodeError> {
             if instruction.operand(0).is_memory() {
                 Operation::Store {
                     source: value(instruction.operand(1)).ok_or_else(unsupported)?,
-                    address: address(0, true)?,
+                    address: MemoryAddress::Offset(address(0, true)?),
                     width: operand_width(0)?,
                     ordering: Ordering::X64Tso,
                 }
             } else if instruction.operand(1).is_memory() {
                 Operation::Load {
                     destination: destination()?,
-                    address: address(1, true)?,
+                    address: MemoryAddress::Offset(address(1, true)?),
                     width: operand_width(0)?,
+                    extension: LoadExtension::Zero,
                     ordering: Ordering::X64Tso,
                 }
             } else {

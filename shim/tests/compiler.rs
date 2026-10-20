@@ -42,6 +42,9 @@ fn x64_tls_and_rip_relative_addresses_are_logical() {
     let Operation::Load { address, .. } = instruction.operation else {
         panic!("not load")
     };
+    let MemoryAddress::Offset(address) = address else {
+        panic!("not offset")
+    };
     assert_eq!(address.base, Value::Immediate(0x1008));
     assert_eq!(address.segment, Some(Tls::Fs));
     assert_eq!(address.displacement, 1);

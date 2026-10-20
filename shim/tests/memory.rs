@@ -1,0 +1,194 @@
+use shim::{
+    backend::Compiler,
+    frontend::{self, DecodeError},
+    ir::*,
+    source::{Isa, Source},
+};
+
+fn decode(word: u32) -> Operation {
+    frontend::decode(Isa::A64, &word.to_le_bytes(), 0x1000)
+        .unwrap()
+        .operation
+}
+
+#[test]
+fn integer_address_modes_preserve_their_commit_semantics() {
+    for (mode, expected) in [(1, IndexMode::Post), (3, IndexMode::Pre)] {
+        let Operation::Load { address, .. } = decode(0xf840_0020 | (0x1ff << 12) | (mode << 10))
+        else {
+            panic!("not load")
+        };
+        assert_eq!(
+            address,
+            MemoryAddress::Indexed {
+                base: Register::Gpr(1),
+                offset: -1,
+                mode: expected
+            }
+        );
+    }
+    for (option, extend) in [
+        (2, Extend::Uxtw),
+        (3, Extend::Lsl),
+        (6, Extend::Sxtw),
+        (7, Extend::Sxtx),
+    ] {
+        let Operation::Load {
+            address: MemoryAddress::Offset(address),
+            ..
+        } = decode(0xf862_1820 | (option << 13))
+        else {
+            panic!("not register load")
+        };
+        assert_eq!(
+            address.index,
+            Some(AddressIndex {
+                register: Register::Gpr(2),
+                extend,
+                shift: 3
+            })
+        );
+    }
+    // 在没有原生执行的宿主上，编码结果仍必须匹配已知 A64 指令。
+    for (source, expected) in [
+        (0xf85f_f020u32, vec![0x8b01_0370, 0xf85f_f200]), // ldur x0,[x1,#-1]
+        (0xf862_6820, vec![0x8b01_0370, 0xf862_6a00]),    // ldr x0,[x1,x2]
+        (0xf862_d820, vec![0x8b01_0370, 0xf862_da00]),    // ldr x0,[x1,w2,sxtw #3]
+        (0xf840_8c20, vec![0x8b01_0370, 0xf840_8e00, 0xcb1b_0201]), // pre-index
+        (0xf840_8420, vec![0x8b01_0370, 0xf840_8600, 0xcb1b_0201]), // post-index
+    ] {
+        let artifact =
+            Compiler::compile(Source::new(Isa::A64, 0x1000, &source.to_le_bytes()[..]).unwrap())
+                .unwrap();
+        let actual: Vec<_> = artifact
+            .code()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .take(expected.len())
+            .map(|word| u32::from_le_bytes(*word))
+            .collect();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn signed_destination_width_and_literal_pc_are_explicit() {
+    for (word, width, extension) in [
+        (
+            0x3980_0020u32,
+            Width::Byte,
+            LoadExtension::Sign(Width::Double),
+        ),
+        (0x39c0_0020, Width::Byte, LoadExtension::Sign(Width::Word)),
+        (0x7980_0020, Width::Half, LoadExtension::Sign(Width::Double)),
+        (0x79c0_0020, Width::Half, LoadExtension::Sign(Width::Word)),
+        (0xb980_0020, Width::Word, LoadExtension::Sign(Width::Double)),
+    ] {
+        assert!(
+            matches!(decode(word), Operation::Load { width: w, extension: e, .. } if w == width && e == extension)
+        );
+    }
+    for (word, expected) in [
+        (0x1800_0040u32, 0x1008),
+        (0x58ff_ffc0, 0xff8),
+        (0x9800_0040, 0x1008),
+    ] {
+        assert!(
+            matches!(decode(word), Operation::Load { address: MemoryAddress::Offset(Address { base: Value::Immediate(pc), .. }), .. } if pc == expected)
+        );
+    }
+    assert!(matches!(
+        decode(0xd800_0040),
+        Operation::Prefetch {
+            address: Address {
+                base: Value::Immediate(0x1008),
+                ..
+            },
+            hint: 0
+        }
+    ));
+}
+
+#[test]
+fn writeback_alias_policy_distinguishes_sp_and_zero() {
+    // LDR x1,[x1,#8]! chooses WBSUPPRESS; data wins and base is not also updated.
+    assert!(matches!(
+        decode(0xf840_8c21),
+        Operation::Load {
+            address: MemoryAddress::Offset(Address {
+                displacement: 8,
+                ..
+            }),
+            ..
+        }
+    ));
+    // LDR xzr,[sp,#8]! still writes SP: SP and ZR are different architectural values.
+    assert!(matches!(
+        decode(0xf840_8fff),
+        Operation::Load {
+            destination: Register::Zero,
+            address: MemoryAddress::Indexed {
+                base: Register::Sp,
+                ..
+            },
+            ..
+        }
+    ));
+    // STR x1,[x1],#8 keeps the original source (allowed NONE constraint).
+    assert!(matches!(
+        decode(0xf800_8421),
+        Operation::Store {
+            source: Value::Register(Register::Gpr(1)),
+            address: MemoryAddress::Indexed {
+                base: Register::Gpr(1),
+                ..
+            },
+            ..
+        }
+    ));
+}
+
+#[test]
+fn illegal_memory_encodings_and_unimplemented_families_are_explicit() {
+    for word in [0xb9c0_0020u32, 0xf9c0_0020, 0xf862_0820, 0xf880_0c20] {
+        assert!(
+            matches!(
+                frontend::decode(Isa::A64, &word.to_le_bytes(), 0),
+                Err(DecodeError::Invalid { .. })
+            ),
+            "{word:08x}"
+        );
+    }
+    for word in [0xf840_0820u32, 0xa940_0420, 0x3dc0_0020, 0xc85f_7c20] {
+        assert!(
+            matches!(
+                frontend::decode(Isa::A64, &word.to_le_bytes(), 0),
+                Err(DecodeError::Unsupported { .. })
+            ),
+            "{word:08x}"
+        );
+    }
+}
+
+#[test]
+fn indexed_sp_writeback_invalidates_alignment_proof_when_needed() {
+    for (offset, guards) in [(16, 1), (-16, 1), (1, 2), (-1, 2)] {
+        let words = [
+            0xf840_07e0u32 | (((offset as u32) & 511) << 12),
+            0xf940_03e1,
+        ];
+        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        let artifact = Compiler::compile(Source::new(Isa::A64, 0x1000, bytes).unwrap()).unwrap();
+        assert_eq!(
+            artifact
+                .code()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|word| u32::from_le_bytes(**word) & 0xff00_001f == 0xb500_0011)
+                .count(),
+            guards
+        );
+    }
+}

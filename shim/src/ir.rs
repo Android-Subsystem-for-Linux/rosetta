@@ -44,10 +44,47 @@ pub enum Tls {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Address {
     pub base: Value,
-    pub index: Option<(Register, u8)>,
+    pub index: Option<AddressIndex>,
     pub displacement: i64,
     pub address32: bool,
     pub segment: Option<Tls>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Extend {
+    Uxtw,
+    Lsl,
+    Sxtw,
+    Sxtx,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AddressIndex {
+    pub register: Register,
+    pub extend: Extend,
+    pub shift: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IndexMode {
+    Pre,
+    Post,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MemoryAddress {
+    Offset(Address),
+    Indexed {
+        base: Register,
+        offset: i16,
+        mode: IndexMode,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LoadExtension {
+    Zero,
+    Sign(Width),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -173,15 +210,20 @@ pub enum Operation {
     },
     Load {
         destination: Register,
-        address: Address,
+        address: MemoryAddress,
         width: Width,
+        extension: LoadExtension,
         ordering: Ordering,
     },
     Store {
         source: Value,
-        address: Address,
+        address: MemoryAddress,
         width: Width,
         ordering: Ordering,
+    },
+    Prefetch {
+        address: Address,
+        hint: u8,
     },
     TlsRead {
         destination: Register,

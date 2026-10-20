@@ -1,6 +1,8 @@
 //! A64 轻路径：仅把需要虚拟化的效果展开，其他指令保留原编码。
 #![forbid(unsafe_code)]
 
+mod memory;
+
 use super::DecodeError;
 use crate::{ir::*, source::Isa};
 use yaxpeax_arch::{Decoder, U8Reader};
@@ -148,35 +150,8 @@ pub fn decode(bytes: &[u8], pc: u64) -> Result<Instruction, DecodeError> {
                 Flags::Preserve
             },
         }
-    } else if word & 0x3b00_0000 == 0x3900_0000 && word & (1 << 26) == 0 {
-        let width = match word >> 30 {
-            0 => Width::Byte,
-            1 => Width::Half,
-            2 => Width::Word,
-            _ => Width::Double,
-        };
-        let address = Address {
-            base: Value::Register(base(word >> 5)),
-            index: None,
-            displacement: i64::from((word >> 10) & 4095) << (word >> 30),
-            address32: false,
-            segment: None,
-        };
-        match (word >> 22) & 3 {
-            0 => Operation::Store {
-                source: Value::Register(rt),
-                address,
-                width,
-                ordering: Ordering::A64,
-            },
-            1 => Operation::Load {
-                destination: rt,
-                address,
-                width,
-                ordering: Ordering::A64,
-            },
-            _ => return Err(unsupported()),
-        }
+    } else if let Some(operation) = memory::decode(word, pc)? {
+        operation
     } else {
         let instruction = InstDecoder::default()
             .decode(&mut U8Reader::new(&encoded))
