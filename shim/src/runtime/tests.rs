@@ -29,14 +29,12 @@ fn executable(isa: Isa, bytes: &[u8]) -> Executable {
         let index = INDEX.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::path::Path::new(&directory);
         std::fs::create_dir_all(path).unwrap();
+        // 子进程也继承报告目录，进程内计数不能防止它覆盖父进程发射物。
+        let stem = format!("{}-{index:02}-{isa:?}", std::process::id());
+        std::fs::write(path.join(format!("{stem}.code")), artifact.code()).unwrap();
+        std::fs::write(path.join(format!("{stem}.source")), bytes).unwrap();
         std::fs::write(
-            path.join(format!("{index:02}-{isa:?}.code")),
-            artifact.code(),
-        )
-        .unwrap();
-        std::fs::write(path.join(format!("{index:02}-{isa:?}.source")), bytes).unwrap();
-        std::fs::write(
-            path.join(format!("{index:02}-{isa:?}.points")),
+            path.join(format!("{stem}.points")),
             format!("{:#?}", artifact.state_points()),
         )
         .unwrap();

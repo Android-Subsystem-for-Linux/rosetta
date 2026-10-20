@@ -18,6 +18,8 @@ static CODE: AtomicU64 = AtomicU64::new(0);
 static OUTPUT: AtomicI32 = AtomicI32::new(-1);
 const BASE: u64 = 0x1234_5678_9000;
 const MAGIC: u64 = 0x5348_494d_4650_5431;
+const LOADED: u64 = 0xa5f0_abcd_9876_3210;
+const CHANGED: u64 = 0xfedc_ba98_7654_32ef;
 
 fn initial(isa: Isa) -> Frame {
     let mut frame = Frame::new(isa);
@@ -74,6 +76,20 @@ fn source(case: usize) -> Source {
         ),
         16 => (Isa::A64, 0xfa51_0a09u32.to_le_bytes().to_vec()),
         17 => (Isa::X64, vec![0x66, 0x48, 0x0f, 0x05]),
+        18 => (Isa::A64, 0xf940_0030u32.to_le_bytes().to_vec()),
+        19 => (Isa::A64, 0x3940_0032u32.to_le_bytes().to_vec()),
+        20 => (Isa::X64, vec![0x8a, 0x03]),
+        21 => (Isa::X64, vec![0x66, 0x8b, 0x03]),
+        22 => (Isa::X64, vec![0x8b, 0x03]),
+        23 => (Isa::A64, 0xb940_0030u32.to_le_bytes().to_vec()),
+        24 => (Isa::A64, 0xf940_0252u32.to_le_bytes().to_vec()),
+        25 => {
+            let mut bytes = vec![0x48, 0xb8];
+            bytes.extend_from_slice(&CHANGED.to_le_bytes());
+            bytes.extend_from_slice(&[0x8a, 0x03]);
+            (Isa::X64, bytes)
+        }
+        26 => (Isa::A64, 0x7940_003bu32.to_le_bytes().to_vec()),
         _ => panic!("case"),
     };
     Source::new(isa, BASE, bytes).unwrap()
@@ -250,6 +266,13 @@ fn expected(case: usize, pc: u64) -> Frame {
     if case == 16 {
         frame.flags = 0x4000_0000;
     }
+    if case >= 18 {
+        if isa == Isa::A64 {
+            frame.gpr[if case == 24 { 18 } else { 1 }] = 8;
+        } else {
+            frame.gpr[3] = 8;
+        }
+    }
     match case {
         0 => {
             if pc >= BASE + 4 {
@@ -381,6 +404,37 @@ fn expected(case: usize, pc: u64) -> Frame {
             }
         }
         17 => {}
+        18 | 19 | 23 | 24 | 26 => {
+            if pc > BASE {
+                let (index, value) = match case {
+                    18 => (16, LOADED),
+                    19 => (18, u64::from(LOADED as u8)),
+                    23 => (16, u64::from(LOADED as u32)),
+                    24 => (18, LOADED),
+                    26 => (27, u64::from(LOADED as u16)),
+                    _ => unreachable!(),
+                };
+                frame.gpr[index] = value;
+            }
+        }
+        20..=22 => {
+            if pc > BASE {
+                frame.gpr[0] = match case {
+                    20 => (frame.gpr[0] & !255) | (LOADED & 255),
+                    21 => (frame.gpr[0] & !65535) | (LOADED & 65535),
+                    22 => u64::from(LOADED as u32),
+                    _ => unreachable!(),
+                };
+            }
+        }
+        25 => {
+            if pc >= BASE + 10 {
+                frame.gpr[0] = CHANGED;
+            }
+            if pc >= BASE + 12 {
+                frame.gpr[0] = (frame.gpr[0] & !255) | (LOADED & 255);
+            }
+        }
         _ => unreachable!(),
     }
     frame
@@ -412,6 +466,16 @@ fn capture_child() {
         .publish(Arc::clone(&artifact))
         .unwrap();
     let mut state = initial(artifact.source().isa());
+    let mut memory = [0u8; 64];
+    if case >= 18 {
+        memory[8..16].copy_from_slice(&LOADED.to_le_bytes());
+        state.window_base = memory.as_mut_ptr() as u64;
+        if state.isa() == Isa::A64 {
+            state.gpr[if case == 24 { 18 } else { 1 }] = 8;
+        } else {
+            state.gpr[3] = 8;
+        }
+    }
     if case == 15 {
         state.sp = 0x0102_0304_1234_abf0;
     }
@@ -453,7 +517,7 @@ fn every_reachable_native_instruction_recovers_full_supported_state() {
     let directory = binary.parent().unwrap();
     let mut captured = 0;
     let mut unreachable = 0;
-    for case in (0..18).filter(|case| *case != 3) {
+    for case in (0..27).filter(|case| *case != 3) {
         let artifact = Compiler::compile(source(case)).unwrap();
         for offset in (0..artifact.code().len()).step_by(4) {
             let path = directory.join(format!("recovery-{}-{case}-{offset}", std::process::id()));
@@ -475,6 +539,22 @@ fn every_reachable_native_instruction_recovers_full_supported_state() {
             assert_eq!(words[0], MAGIC);
             assert_eq!(words[1], libc::SIGTRAP as u64);
             assert_eq!(words[2], offset as u64);
+            if case >= 18 {
+                let memory = artifact
+                    .state_points()
+                    .iter()
+                    .find(|point| point.memory)
+                    .unwrap();
+                if offset as u32 >= memory.end {
+                    // 独立于恢复器返回的 PC 判断提交边界，不能让旧 PC 和
+                    // 旧结果同时错误时仍被“按返回 PC 选预期值”掩盖。
+                    assert_eq!(
+                        words[35],
+                        source(case).end(),
+                        "load committed: case {case} offset {offset}"
+                    );
+                }
+            }
             if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
                 let directory = std::path::Path::new(&directory);
                 std::fs::create_dir_all(directory).unwrap();

@@ -26,6 +26,12 @@ pub enum Pc {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Location {
     Hardware(u8),
+    /// x64 部分寄存器 load 已完成，目的的高位仍在其原硬件寄存器。
+    Low {
+        hardware: u8,
+        original: u8,
+        width: Width,
+    },
     Frame(Register),
     Constant(u64),
 }
@@ -80,6 +86,22 @@ impl Location {
                 .get(usize::from(index))
                 .copied()
                 .ok_or(RecoveryError::Register),
+            Self::Low {
+                hardware,
+                original,
+                width,
+            } => {
+                if frame.isa() != Isa::X64
+                    || original >= 16
+                    || !matches!(width, Width::Byte | Width::Half)
+                {
+                    return Err(RecoveryError::Operation);
+                }
+                let high = native.gpr[usize::from(original)];
+                let low = Self::Hardware(hardware).read(native, frame)?;
+                let mask = (1u64 << width.bits()) - 1;
+                Ok((high & !mask) | (low & mask))
+            }
             Self::Frame(register) => Layout::read(Value::Register(register), frame),
             Self::Constant(value) => Ok(value),
         }

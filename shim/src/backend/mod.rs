@@ -423,20 +423,39 @@ impl Compiler {
                         dynasm!(self.code; .arch aarch64; ldr X(target), [x16, offset])
                     }
                 }
-                self.checkpoint(
-                    Pc::Guest(if target == 17 {
-                        instruction.pc
-                    } else {
-                        instruction.next_pc()
-                    }),
-                    0,
-                    false,
-                );
+                // 真正的访存已经成功，不能通过重读 guest 内存恢复。
+                // 保留/部分目的尚未写回时，结果仍在 scratch x17。
+                let layout = if target == 17 {
+                    let location =
+                        if self.isa == Isa::X64 && matches!(width, Width::Byte | Width::Half) {
+                            let Register::Gpr(original) = destination else {
+                                return Err(CompileError::Register);
+                            };
+                            Location::Low {
+                                hardware: target,
+                                original,
+                                width,
+                            }
+                        } else {
+                            Location::Hardware(target)
+                        };
+                    self.layout(Layout {
+                        bindings: vec![Binding {
+                            register: destination,
+                            location,
+                        }],
+                        complete_binary: None,
+                    })
+                } else {
+                    0
+                };
+                self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
                 if ordering == Ordering::X64Tso {
                     dynasm!(self.code; .arch aarch64; dmb ish);
                 }
                 if target == 17 {
                     self.write(destination, target, width)?;
+                    self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
                 }
             }
             Operation::Store {
