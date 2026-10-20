@@ -2,6 +2,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <application android:icon="@android:drawable/stat_notify_more" android:label="DBT 产品路径探针">
+        <activity android:name=".ProbeActivity" android:exported="true" />
         <service android:name=".DbtProbeService$A" android:process=":worker_a" android:exported="true" android:permission="android.permission.DUMP" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="验证真实客体执行、现场与宿主信号共存" />
         </service>

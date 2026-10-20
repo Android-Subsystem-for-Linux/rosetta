@@ -65,48 +65,55 @@ def main():
         raise RuntimeError("Installed APK differs from the recorded APK; rebuild/install the intended version")
     (args.output / "environment.json").write_text(json.dumps(environment, indent=2) + "\n")
     results = []
-    # Sequential: the other Service serves only as the writer in each round.
-    for role in args.roles:
-        for order in args.orders:
-            run_id = str(uuid.uuid4())
-            name = f"{role}-{order}"
-            log_path = args.output / f"{name}-logcat.txt"
-            with log_path.open("wb") as output:
-                capture = subprocess.Popen([*adb, "logcat", "-v", "threadtime", "-T", "1"], stdout=output, stderr=subprocess.STDOUT)
-                try:
-                    component = f"com.github.rosetta.dbtprobe/.DbtProbeService${role}"
-                    command = " ".join(shlex.quote(part) for part in [
-                        "am", "start-foreground-service", "-n", component,
-                        "--es", "signal_order", order, "--es", "run_id", run_id,
-                        "--ez", "cross_process", str(args.cross_process).lower(),
-                    ])
-                    (args.output / f"{name}-start.txt").write_text(call("shell", command) + "\n")
-                    start = time.monotonic()
-                    while True:
-                        lines = log_path.read_text(errors="replace").splitlines()
-                        own = [line for line in lines if "RosettaDbtProbe" in line and f"run_id={run_id}" in line]
-                        completed = next((line for line in own if 'art_activity=PASS {"result":' in line), None)
-                        if completed:
-                            result = json.loads(completed[completed.index('{"result":'):])
-                            if result["result"] != "PASS" or result["cross_process_write"] != args.cross_process:
-                                raise RuntimeError(f"Unexpected result: {result}")
-                            results.append({"role": role, "signal_order": order, "run_id": run_id, "result": result, "line": completed})
-                            (args.output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
-                            print(f"{name}: PASS ({result['differential_cases']} differential cases, cross_process={args.cross_process})", flush=True)
-                            break
-                        if any("探针异常" in line for line in own):
-                            raise RuntimeError(f"{name} failed; see {log_path}")
-                        if capture.poll() is not None or time.monotonic() - start > args.timeout:
-                            call("shell", "am force-stop com.github.rosetta.dbtprobe")
-                            raise RuntimeError(f"{name} exited or timed out; see {log_path}")
-                        time.sleep(0.2)
-                finally:
-                    capture.terminate()
+    # Foreground UI makes the start valid even with per-app background limits.
+    try:
+        (args.output / "activity-start.txt").write_text(call(
+            "shell", "am start -W -n com.github.rosetta.dbtprobe/.ProbeActivity") + "\n")
+        # Sequential: the other Service serves only as the writer in each round.
+        for role in args.roles:
+            for order in args.orders:
+                run_id = str(uuid.uuid4())
+                name = f"{role}-{order}"
+                log_path = args.output / f"{name}-logcat.txt"
+                with log_path.open("wb") as output:
+                    capture = subprocess.Popen([*adb, "logcat", "-v", "threadtime", "-T", "1"], stdout=output, stderr=subprocess.STDOUT)
                     try:
-                        capture.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        capture.kill()
-                        capture.wait()
+                        component = f"com.github.rosetta.dbtprobe/.DbtProbeService${role}"
+                        command = " ".join(shlex.quote(part) for part in [
+                            "am", "start-foreground-service", "-n", component,
+                            "--es", "signal_order", order, "--es", "run_id", run_id,
+                            "--ez", "cross_process", str(args.cross_process).lower(),
+                        ])
+                        (args.output / f"{name}-start.txt").write_text(call("shell", command) + "\n")
+                        start = time.monotonic()
+                        while True:
+                            lines = log_path.read_text(errors="replace").splitlines()
+                            own = [line for line in lines if "RosettaDbtProbe" in line and f"run_id={run_id}" in line]
+                            completed = next((line for line in own if 'art_activity=PASS {"result":' in line), None)
+                            if completed:
+                                result = json.loads(completed[completed.index('{"result":'):])
+                                if result["result"] != "PASS" or result["cross_process_write"] != args.cross_process:
+                                    raise RuntimeError(f"Unexpected result: {result}")
+                                results.append({"role": role, "signal_order": order, "run_id": run_id, "result": result, "line": completed})
+                                (args.output / "results.json").write_text(json.dumps(results, indent=2) + "\n")
+                                print(f"{name}: PASS ({result['differential_cases']} differential cases, cross_process={args.cross_process})", flush=True)
+                                break
+                            if any("探针异常" in line for line in own):
+                                raise RuntimeError(f"{name} failed; see {log_path}")
+                            if capture.poll() is not None or time.monotonic() - start > args.timeout:
+                                call("shell", "am force-stop com.github.rosetta.dbtprobe")
+                                raise RuntimeError(f"{name} exited or timed out; see {log_path}")
+                            time.sleep(0.2)
+                    finally:
+                        capture.terminate()
+                        try:
+                            capture.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            capture.kill()
+                            capture.wait()
+    finally:
+        (args.output / "stop.txt").write_text(call(
+            "shell", "am force-stop com.github.rosetta.dbtprobe") + "\n")
 
 
 if __name__ == "__main__":

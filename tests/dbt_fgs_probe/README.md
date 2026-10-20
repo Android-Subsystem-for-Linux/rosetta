@@ -10,4 +10,6 @@ Go 驱动 `control-probe <Rust探针路径> performance` 可启用缓存性能�
 
 这是独立诊断应用，不是产品角色；产品没有probe/MemoryProbeService。普通Worker的executor加载a64shim，角色库装载、统一管理链、执行线程过滤和stub复用的验证要求见 [验收](../../docs/development/validation.md)。
 
+驱动先打开本诊断应用的前台 Activity，再启动测试 Service，以覆盖启用后台限制的真机；不修改后台执行或自启动设置。Activity 只维持诊断应用的前台身份，不参与原生执行、计时或服务间通信。测试结束或失败后停止整个诊断包。
+
 探针 Service 导出供 adb shell 启动，要求 `android.permission.DUMP`；应用自身的双进程调用仍可用，不向普通第三方应用开放。此为独立诊断 APK，不属于产品角色接口。
