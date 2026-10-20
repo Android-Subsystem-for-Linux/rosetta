@@ -51,6 +51,9 @@ pub struct Compiler {
 }
 
 impl Compiler {
+    /// 由源码、依赖、目标及编译条件共同决定；不含进程地址或运行帧。
+    pub const FINGERPRINT: &str = env!("SHIM_COMPILER_FINGERPRINT");
+
     pub fn compile(source: Source) -> Result<Artifact, CompileError> {
         let mut instructions = Vec::new();
         let mut offset = 0usize;

@@ -2,6 +2,7 @@
 #![deny(unsafe_code)]
 
 pub mod backend;
+pub mod bootstrap;
 pub mod frontend;
 pub mod ir;
 pub mod recovery;
