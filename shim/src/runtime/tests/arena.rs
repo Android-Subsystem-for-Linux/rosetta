@@ -7,7 +7,8 @@ fn arena_keeps_multiple_published_artifacts_alive_across_threads() {
     for value in [1, 2, 0xffff] {
         let bytes = (0xd280_0000u32 | (value << 5)).to_le_bytes();
         let artifact = Arc::new(
-            Compiler::compile(Source::new(Isa::A64, 0x1000, &bytes[..]).unwrap()).unwrap(),
+            Compiler::compile(Source::new(Isa::A64, 0x1000, &bytes[..]).unwrap(), target())
+                .unwrap(),
         );
         executables.push((value, arena.publish(artifact).unwrap()));
     }
@@ -35,8 +36,9 @@ fn arena_budget_failure_does_not_consume_space_or_recompile() {
         .into_iter()
         .flat_map(u32::to_le_bytes)
         .collect();
-    let artifact =
-        Arc::new(Compiler::compile(Source::new(Isa::A64, 0, &bytes[..]).unwrap()).unwrap());
+    let artifact = Arc::new(
+        Compiler::compile(Source::new(Isa::A64, 0, &bytes[..]).unwrap(), target()).unwrap(),
+    );
     assert!(artifact.code().len() > 65536);
     let error = arena
         .publish(artifact)

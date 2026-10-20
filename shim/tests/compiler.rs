@@ -1,3 +1,4 @@
+use shim::target::{A64Features, Target};
 use shim::{
     backend::Compiler,
     frontend::{self, DecodeError},
@@ -76,7 +77,11 @@ fn unknown_legal_instructions_do_not_silently_fall_back() {
 #[test]
 fn a64_retains_simple_words_and_x64_branches_are_direct() {
     let source = Source::new(Isa::A64, 0x1000, &0x8b01_0000u32.to_le_bytes()[..]).unwrap();
-    let artifact = Compiler::compile(source).unwrap();
+    let artifact = Compiler::compile(
+        source,
+        Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+    )
+    .unwrap();
     assert_eq!(&artifact.code()[..4], &0x8b01_0000u32.to_le_bytes());
     let source = Source::new(
         Isa::X64,
@@ -84,7 +89,11 @@ fn a64_retains_simple_words_and_x64_branches_are_direct() {
         &[0x48, 0x01, 0xd8, 0x48, 0x83, 0xe9, 1, 0x75, 0xf7][..],
     )
     .unwrap();
-    let artifact = Compiler::compile(source).unwrap();
+    let artifact = Compiler::compile(
+        source,
+        Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+    )
+    .unwrap();
     assert_eq!(artifact.instruction_count(), 3);
     // 没有 BL/BLR/SVC；回边直接留在这份发射物里。
     for word in artifact.code().as_chunks::<4>().0 {
@@ -119,7 +128,11 @@ fn a64_simple_arithmetic_and_addressing_do_not_add_moves() {
         (0xf940_0420, vec![0x8b01_0370, 0xf940_0600]),
     ] {
         let source = Source::new(Isa::A64, 0, &word.to_le_bytes()[..]).unwrap();
-        let code = Compiler::compile(source).unwrap();
+        let code = Compiler::compile(
+            source,
+            Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+        )
+        .unwrap();
         let words: Vec<_> = code
             .code()
             .as_chunks::<4>()
@@ -160,7 +173,11 @@ fn sp_alignment_proof_is_local_to_actual_control_flow() {
         (vec![0xf940_0020, 0xf900_0020], 0),
     ] {
         let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-        let artifact = Compiler::compile(Source::new(Isa::A64, 0x1000, bytes).unwrap()).unwrap();
+        let artifact = Compiler::compile(
+            Source::new(Isa::A64, 0x1000, bytes).unwrap(),
+            Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+        )
+        .unwrap();
         let actual = artifact
             .code()
             .as_chunks::<4>()

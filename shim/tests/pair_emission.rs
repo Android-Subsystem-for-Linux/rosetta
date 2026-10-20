@@ -1,3 +1,4 @@
+use shim::target::{A64Features, Target};
 use shim::{
     backend::Compiler,
     recovery::Pc,
@@ -14,9 +15,11 @@ fn ordinary_pairs_keep_one_native_access_and_direct_writeback() {
         (0x69ff_0440, vec![0x8b02_0370, 0x69ff_0600, 0xcb1b_0202]),
         (0xad41_7c5e, vec![0x8b02_0370, 0xad41_7e1e]),
     ] {
-        let artifact =
-            Compiler::compile(Source::new(Isa::A64, 0, source.to_le_bytes().as_slice()).unwrap())
-                .unwrap();
+        let artifact = Compiler::compile(
+            Source::new(Isa::A64, 0, source.to_le_bytes().as_slice()).unwrap(),
+            Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+        )
+        .unwrap();
         let words: Vec<_> = artifact
             .code()
             .as_chunks::<4>()
@@ -48,9 +51,11 @@ fn ordinary_pairs_keep_one_native_access_and_direct_writeback() {
 #[test]
 fn duplicate_protected_store_source_does_not_borrow_an_unrelated_register() {
     // stp x16,x16,[x2]：两个项共享同一个架构输入。
-    let artifact =
-        Compiler::compile(Source::new(Isa::A64, 0, &0xa900_4050u32.to_le_bytes()[..]).unwrap())
-            .unwrap();
+    let artifact = Compiler::compile(
+        Source::new(Isa::A64, 0, &0xa900_4050u32.to_le_bytes()[..]).unwrap(),
+        Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+    )
+    .unwrap();
     let memory = artifact
         .state_points()
         .iter()
@@ -79,7 +84,11 @@ fn sp_alignment_proof_accounts_for_pair_and_simd_writeback_widths() {
             .into_iter()
             .flat_map(u32::to_le_bytes)
             .collect();
-        let artifact = Compiler::compile(Source::new(Isa::A64, 0, source).unwrap()).unwrap();
+        let artifact = Compiler::compile(
+            Source::new(Isa::A64, 0, source).unwrap(),
+            Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+        )
+        .unwrap();
         let guards = artifact
             .code()
             .as_chunks::<4>()

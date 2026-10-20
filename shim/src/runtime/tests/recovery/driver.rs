@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::tests::target;
 
 #[test]
 fn every_reachable_native_instruction_recovers_full_supported_state() {
@@ -7,7 +8,7 @@ fn every_reachable_native_instruction_recovers_full_supported_state() {
     let mut captured = 0;
     let mut unreachable = 0;
     for case in (0..28).filter(|case| *case != 3) {
-        let artifact = Compiler::compile(source(case)).unwrap();
+        let artifact = Compiler::compile(source(case), target()).unwrap();
         for offset in (0..artifact.code().len()).step_by(4) {
             let path = directory.join(format!("recovery-{}-{case}-{offset}", std::process::id()));
             let result = run_child(&binary, case, offset as isize, &path);

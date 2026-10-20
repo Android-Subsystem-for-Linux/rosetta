@@ -1,10 +1,11 @@
 //! 新访存族写回 SP 后，连续执行与分支入口都重新建立对齐事实。
 
 use super::*;
+use crate::runtime::tests::target;
 
 fn program(harness: &mut Harness, words: &[u32]) -> Executable {
     let source: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-    let artifact = Compiler::compile(Source::new(Isa::A64, PC, source).unwrap()).unwrap();
+    let artifact = Compiler::compile(Source::new(Isa::A64, PC, source).unwrap(), target()).unwrap();
     let executable = harness.publish(words[0], artifact);
     harness
         .source

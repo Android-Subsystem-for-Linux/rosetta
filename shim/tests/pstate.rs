@@ -5,6 +5,7 @@ mod completion;
 #[path = "pstate/x64.rs"]
 mod x64;
 
+use shim::target::{A64Features, Target};
 use shim::{
     backend::{Artifact, Compiler},
     recovery::NativeState,
@@ -13,7 +14,11 @@ use shim::{
 };
 
 fn artifact(isa: Isa, bytes: &[u8]) -> Artifact {
-    Compiler::compile(Source::new(isa, 0x1000, bytes).unwrap()).unwrap()
+    Compiler::compile(
+        Source::new(isa, 0x1000, bytes).unwrap(),
+        Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+    )
+    .unwrap()
 }
 
 fn native(saved: &Frame, flags: u64) -> NativeState {

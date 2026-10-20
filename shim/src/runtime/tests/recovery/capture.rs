@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::tests::target;
 use std::{
     fs::OpenOptions,
     os::fd::AsRawFd,
@@ -78,7 +79,7 @@ fn capture_child() {
         .create_new(true)
         .open(std::env::var("SHIM_RECOVERY_FILE").unwrap())
         .unwrap();
-    let artifact = Compiler::compile(source(case)).unwrap();
+    let artifact = Compiler::compile(source(case), target()).unwrap();
     let artifact = Arc::new(if offset >= 0 {
         artifact.with_trap(offset as usize)
     } else {

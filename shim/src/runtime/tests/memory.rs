@@ -9,6 +9,7 @@ mod precise;
 mod prefetch;
 mod writeback;
 
+use crate::runtime::tests::target;
 use crate::runtime::*;
 use crate::{
     backend::Compiler,
@@ -79,7 +80,11 @@ impl Harness {
     }
 
     fn artifact(&self, word: u32) -> Artifact {
-        Compiler::compile(Source::new(Isa::A64, PC, &word.to_le_bytes()[..]).unwrap()).unwrap()
+        Compiler::compile(
+            Source::new(Isa::A64, PC, &word.to_le_bytes()[..]).unwrap(),
+            target(),
+        )
+        .unwrap()
     }
 
     fn publish(&mut self, word: u32, artifact: Artifact) -> Executable {

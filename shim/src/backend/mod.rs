@@ -17,6 +17,7 @@ use crate::{
     recovery::{Layout, Pc},
     source::{Isa, Source},
     state::Frame,
+    target::Target,
 };
 use dynasm::dynasm;
 use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi, VecAssembler, aarch64::Aarch64Relocation};
@@ -54,7 +55,10 @@ impl Compiler {
     /// 由源码、依赖、目标及编译条件共同决定；不含进程地址或运行帧。
     pub const FINGERPRINT: &str = env!("SHIM_COMPILER_FINGERPRINT");
 
-    pub fn compile(source: Source) -> Result<Artifact, CompileError> {
+    pub fn compile(source: Source, target: Target) -> Result<Artifact, CompileError> {
+        if target.guest_a64().dit() {
+            return Err(CompileError::Unsupported("guest DIT execution"));
+        }
         let mut instructions = Vec::new();
         let mut offset = 0usize;
         while offset < source.bytes().len() {
@@ -135,6 +139,7 @@ impl Compiler {
             .map_err(|e| CompileError::Relocation(e.to_string()))?;
         Ok(Artifact {
             source,
+            target,
             code,
             points: compiler.points,
             instruction_count: instructions.len(),

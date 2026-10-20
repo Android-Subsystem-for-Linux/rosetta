@@ -1,18 +1,22 @@
 //! 原生执行、映射与指令缓存维护；本模块是新引擎唯一的 unsafe 边界。
 
-use crate::{backend::Artifact, ir::ExitKind, state::Frame};
+use crate::{backend::Artifact, target::A64Features};
+#[cfg(test)]
+use crate::{ir::ExitKind, state::Frame};
 use std::{
     io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     ptr::NonNull,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 mod asm;
 pub mod context;
 pub mod control;
+mod execution;
 pub mod files;
 mod signal;
+pub use execution::{ExecutionThread, Stop};
 pub use signal::Fault;
 
 struct Mapping {
@@ -40,6 +44,15 @@ pub struct Executable {
 }
 
 impl Arena {
+    fn host_features() -> A64Features {
+        static FEATURES: OnceLock<A64Features> = OnceLock::new();
+        *FEATURES.get_or_init(|| {
+            // 系统 HWCAP 跨核有效，不采用 target-feature=+dit 的编译期假设。
+            let hwcap = unsafe { libc::getauxval(libc::AT_HWCAP) };
+            A64Features::new(hwcap & libc::HWCAP_DIT != 0)
+        })
+    }
+
     pub fn new(budget: usize) -> io::Result<Self> {
         let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         let page_size =
@@ -112,6 +125,12 @@ impl Arena {
     }
 
     pub fn publish(&mut self, artifact: Arc<Artifact>) -> io::Result<Executable> {
+        // Executable 的唯一构造口。条件、系统 HWCAP 和发布后的产物均不变，
+        // 因而无需在每次 run 或每条 guest 指令里重复校验。
+        artifact
+            .target()
+            .validate_host(Self::host_features())
+            .map_err(|error| io::Error::new(io::ErrorKind::Unsupported, error))?;
         let length = artifact.code().len();
         let consumed = length
             .checked_add(15)
@@ -143,90 +162,6 @@ impl Arena {
 impl Executable {
     pub fn artifact(&self) -> &Artifact {
         &self.artifact
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stop {
-    Boundary(ExitKind),
-    Fault(Fault),
-}
-
-pub struct ExecutionThread {
-    registration: signal::Registration,
-}
-
-impl ExecutionThread {
-    pub fn new() -> io::Result<Self> {
-        #[cfg(target_os = "android")]
-        android_logger::init_once(
-            android_logger::Config::default()
-                .with_tag("shim")
-                .with_max_level(log::LevelFilter::Info),
-        );
-        Ok(Self {
-            registration: signal::Registration::new()?,
-        })
-    }
-
-    /// 执行已编译代码，冷边界完整保存当前支持的架构现场。
-    ///
-    /// # Safety
-    /// window_base 必须按 32 字节对齐，指向调用方独占并保持存活的 guest 地址窗口。所有
-    /// guest 地址只能访问该窗口或产生宿主故障，不能指向宿主对象；代码不并发修改，程序必须终止。
-    /// 同步故障返回 Stop::Fault；异步中断与 systrap 尚未接入，不能用作产品执行入口。
-    pub unsafe fn run(
-        &mut self,
-        executable: &Executable,
-        frame: &mut Frame,
-        window_base: u64,
-    ) -> io::Result<Stop> {
-        if frame.isa() != executable.artifact.source().isa() {
-            return Err(io::Error::other("frame ISA differs from artifact"));
-        }
-        // 当前 SIMD Q pair 最宽为 32 字节。平移必须保留天然对齐及
-        // 对齐块边界，不能因窗口基址改变原生访存的原子性条件。
-        if !window_base.is_multiple_of(32) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "guest address window must be 32-byte aligned",
-            ));
-        }
-        frame.window_base = window_base;
-        frame.pc = executable.artifact.source().start();
-        let address = unsafe {
-            executable
-                .mapping
-                .execute
-                .as_ptr()
-                .cast::<u8>()
-                .add(executable.offset)
-        };
-        let fault = unsafe { self.registration.execute(executable, frame, address as u64) };
-        frame.host_sp = 0;
-        frame.entry = 0;
-        if let Some(fault) = fault? {
-            return Ok(Stop::Fault(fault));
-        }
-        frame.materialize_flags().map_err(io::Error::other)?;
-        let (kind, _) = ExitKind::decode(frame.exit).map_err(io::Error::other)?;
-        if kind == ExitKind::StackAlignment {
-            if frame.isa() != crate::source::Isa::A64 {
-                return Err(io::Error::other("SP alignment exit requires A64"));
-            }
-            return Ok(Stop::Fault(Fault {
-                signal: libc::SIGBUS,
-                code: libc::BUS_ADRALN,
-                address: frame.sp,
-                native_pc: None,
-                syndrome: None,
-            }));
-        }
-        if frame.isa() == crate::source::Isa::X64 && kind == ExitKind::Syscall {
-            frame.gpr[1] = frame.pc;
-            frame.gpr[11] = frame.flags;
-        }
-        Ok(Stop::Boundary(kind))
     }
 }
 

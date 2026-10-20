@@ -93,7 +93,8 @@ impl Kernel {
             .collect();
         assert_eq!(words, expected);
         assert_eq!(bytes.len(), expected.len() * 4);
-        let artifact = Compiler::compile(Source::new(Isa::A64, 0x1000, bytes).unwrap()).unwrap();
+        let artifact =
+            Compiler::compile(Source::new(Isa::A64, 0x1000, bytes).unwrap(), target()).unwrap();
         let stem = format!("boundary-{}", self.name());
         let function = self.function() as *const () as usize;
         assert_eq!(start.checked_sub(function), Some(4));
@@ -121,7 +122,8 @@ impl Kernel {
         std::fs::write(
             directory.join(format!("{stem}.identity")),
             format!(
-                "source_xxh3={:032x}\ncode_xxh3={:032x}\nnative_function={function:#018x}\nnative_source={start:#018x}\nnative_source_end={end:#018x}\nguest_pc={:#018x}\nguest_source_bytes={:#018x}\nfinal_rx_entry={rx_entry:#018x}\naslr_layout_fixed=false\n",
+                "target={:?}\nsource_xxh3={:032x}\ncode_xxh3={:032x}\nnative_function={function:#018x}\nnative_source={start:#018x}\nnative_source_end={end:#018x}\nguest_pc={:#018x}\nguest_source_bytes={:#018x}\nfinal_rx_entry={rx_entry:#018x}\naslr_layout_fixed=false\n",
+                artifact.target(),
                 xxhash_rust::xxh3::xxh3_128(bytes),
                 xxhash_rust::xxh3::xxh3_128(artifact.code()),
                 source.start(),

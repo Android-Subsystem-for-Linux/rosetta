@@ -4,6 +4,7 @@ use crate::{
     recovery::{Layout, NativeState, Pc, RecoveryError},
     source::Source,
     state::Frame,
+    target::Target,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,6 +19,7 @@ pub struct StatePoint {
 
 pub struct Artifact {
     pub(super) source: Source,
+    pub(super) target: Target,
     pub(super) code: Vec<u8>,
     pub(super) points: Vec<StatePoint>,
     pub(super) instruction_count: usize,
@@ -36,6 +38,7 @@ impl Artifact {
         code[offset..offset + 4].copy_from_slice(&0xd420_0000u32.to_le_bytes());
         Self {
             source: self.source.clone(),
+            target: self.target,
             code,
             points: self.points.clone(),
             instruction_count: self.instruction_count,
@@ -44,6 +47,9 @@ impl Artifact {
     }
     pub fn source(&self) -> &Source {
         &self.source
+    }
+    pub fn target(&self) -> Target {
+        self.target
     }
     pub fn code(&self) -> &[u8] {
         &self.code

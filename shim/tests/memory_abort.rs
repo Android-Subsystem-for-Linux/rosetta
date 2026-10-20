@@ -1,3 +1,4 @@
+use shim::target::{A64Features, Target};
 use shim::{
     backend::Compiler,
     recovery::{NativeState, Pc},
@@ -13,7 +14,11 @@ fn data_abort_restores_current_guest_base_after_native_rn_is_remapped() {
         .into_iter()
         .flat_map(u32::to_le_bytes)
         .collect();
-    let artifact = Compiler::compile(Source::new(Isa::A64, 0x1000, source).unwrap()).unwrap();
+    let artifact = Compiler::compile(
+        Source::new(Isa::A64, 0x1000, source).unwrap(),
+        Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+    )
+    .unwrap();
     let point = artifact
         .state_points()
         .iter()

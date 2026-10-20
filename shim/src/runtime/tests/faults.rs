@@ -97,7 +97,7 @@ fn x64_fault_materializes_flags_and_resumes_without_repeating_arithmetic() {
     let source = Source::new(Isa::X64, state.pc, &[0x48, 0x8b, 0x11, 0x0f, 0x05][..]).unwrap();
     let resume = Arena::new(65536)
         .unwrap()
-        .publish(Arc::new(Compiler::compile(source).unwrap()))
+        .publish(Arc::new(Compiler::compile(source, target()).unwrap()))
         .unwrap();
     assert_eq!(
         unsafe { thread.run(&resume, &mut state, memory as u64) }.unwrap(),
@@ -126,7 +126,7 @@ fn execution_thread_registration_rejects_duplicates_and_clears_tls_on_drop() {
 #[test]
 fn concurrent_faults_keep_thread_identity_and_reuse_registry_slots() {
     let source = Source::new(Isa::A64, 0x1000, &0x9b1b_7230u32.to_le_bytes()[..]).unwrap();
-    let artifact = Compiler::compile(source).unwrap();
+    let artifact = Compiler::compile(source, target()).unwrap();
     let position = artifact
         .code()
         .as_chunks::<4>()

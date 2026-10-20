@@ -1,6 +1,7 @@
 //! PC 相对载入与非故障 Prefetch 的独立验证。
 
 use super::*;
+use crate::runtime::tests::target;
 
 #[test]
 fn literal_and_prefetch_use_logical_pc_without_data_register_effects() {
@@ -64,7 +65,8 @@ fn prefetch_does_not_prove_sp_alignment_for_a_later_data_access() {
             .into_iter()
             .flat_map(u32::to_le_bytes)
             .collect();
-        let artifact = Compiler::compile(Source::new(Isa::A64, PC, bytes).unwrap()).unwrap();
+        let artifact =
+            Compiler::compile(Source::new(Isa::A64, PC, bytes).unwrap(), target()).unwrap();
         let mut arena = Arena::new(65536).unwrap();
         let code = arena.publish(Arc::new(artifact)).unwrap();
         let mut thread = ExecutionThread::new().unwrap();

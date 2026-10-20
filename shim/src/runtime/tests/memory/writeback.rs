@@ -1,6 +1,7 @@
 //! 连续访存与分支合流后的 SP 写回和对齐证明。
 
 use super::*;
+use crate::runtime::tests::target;
 
 #[test]
 fn indexed_sp_writeback_is_visible_before_a_later_alignment_fault() {
@@ -15,7 +16,7 @@ fn indexed_sp_writeback_is_visible_before_a_later_alignment_fault() {
                     .flat_map(u32::to_le_bytes)
                     .collect();
                 let artifact =
-                    Compiler::compile(Source::new(Isa::A64, PC, bytes).unwrap()).unwrap();
+                    Compiler::compile(Source::new(Isa::A64, PC, bytes).unwrap(), target()).unwrap();
                 let mut arena = Arena::new(65536).unwrap();
                 let code = arena.publish(Arc::new(artifact)).unwrap();
                 let mut thread = ExecutionThread::new().unwrap();
@@ -57,7 +58,7 @@ fn branch_into_a_block_cannot_reuse_skipped_writeback_alignment_proof() {
         .into_iter()
         .flat_map(u32::to_le_bytes)
         .collect();
-    let artifact = Compiler::compile(Source::new(Isa::A64, PC, bytes).unwrap()).unwrap();
+    let artifact = Compiler::compile(Source::new(Isa::A64, PC, bytes).unwrap(), target()).unwrap();
     let mut arena = Arena::new(65536).unwrap();
     let code = arena.publish(Arc::new(artifact)).unwrap();
     let mut thread = ExecutionThread::new().unwrap();

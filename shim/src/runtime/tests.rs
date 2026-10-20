@@ -16,6 +16,7 @@ mod pstate;
 mod recovery;
 mod registers;
 mod sp_alignment;
+mod target;
 
 #[repr(align(32))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +35,11 @@ impl<const N: usize> std::ops::DerefMut for Bytes<N> {
     }
 }
 
+fn target() -> crate::target::Target {
+    let features = crate::target::A64Features::new(false);
+    crate::target::Target::new(features, features).unwrap()
+}
+
 fn frame(isa: Isa) -> Frame {
     let mut frame = Frame::new(isa);
     frame.gpr = core::array::from_fn(|i| 0x1234_5678_0000_0000 | (i as u64 * 0x10101));
@@ -45,7 +51,7 @@ fn frame(isa: Isa) -> Frame {
 
 fn executable(isa: Isa, bytes: &[u8]) -> Executable {
     let source = Source::new(isa, 0x1000, bytes).unwrap();
-    let artifact = Compiler::compile(source).unwrap();
+    let artifact = Compiler::compile(source, target()).unwrap();
     assert!(artifact.code().len().is_multiple_of(4));
     for point in artifact.state_points() {
         assert!(point.start <= point.end);

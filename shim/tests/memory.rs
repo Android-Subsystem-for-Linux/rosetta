@@ -1,3 +1,4 @@
+use shim::target::{A64Features, Target};
 use shim::{
     backend::Compiler,
     frontend::{self, DecodeError},
@@ -57,9 +58,11 @@ fn integer_address_modes_preserve_their_commit_semantics() {
         (0xf840_8c20, vec![0x8b01_0370, 0xf840_8e00, 0xcb1b_0201]), // pre-index
         (0xf840_8420, vec![0x8b01_0370, 0xf840_8600, 0xcb1b_0201]), // post-index
     ] {
-        let artifact =
-            Compiler::compile(Source::new(Isa::A64, 0x1000, &source.to_le_bytes()[..]).unwrap())
-                .unwrap();
+        let artifact = Compiler::compile(
+            Source::new(Isa::A64, 0x1000, &source.to_le_bytes()[..]).unwrap(),
+            Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+        )
+        .unwrap();
         let actual: Vec<_> = artifact
             .code()
             .as_chunks::<4>()
@@ -179,7 +182,11 @@ fn indexed_sp_writeback_invalidates_alignment_proof_when_needed() {
             0xf940_03e1,
         ];
         let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-        let artifact = Compiler::compile(Source::new(Isa::A64, 0x1000, bytes).unwrap()).unwrap();
+        let artifact = Compiler::compile(
+            Source::new(Isa::A64, 0x1000, bytes).unwrap(),
+            Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             artifact
                 .code()

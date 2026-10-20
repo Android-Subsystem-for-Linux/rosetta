@@ -47,7 +47,7 @@ fn protected_register_combinations_match_full_a64_state() {
                     let word =
                         0x9b00_0000 | destination | (left << 5) | (right << 16) | (addend << 10);
                     let source = Source::new(Isa::A64, 0x1000, &word.to_le_bytes()[..]).unwrap();
-                    let artifact = Arc::new(Compiler::compile(source).unwrap());
+                    let artifact = Arc::new(Compiler::compile(source, target()).unwrap());
                     if std::env::var_os("SHIM_EMIT_DIR").is_some() {
                         emitted.extend_from_slice(artifact.code());
                         original.extend_from_slice(&word.to_le_bytes());

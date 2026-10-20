@@ -8,6 +8,7 @@ pub mod ir;
 pub mod recovery;
 pub mod source;
 pub mod state;
+pub mod target;
 
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
