@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn a64_sp_memory_alignment_matches_native_without_changing_flags_or_storing_on_fault() {
-    #[repr(align(16))]
+    #[repr(align(32))]
     struct Memory([u8; 128]);
     for word in [0xf940_03e0u32, 0xf900_03e0, 0xf940_07e0] {
         let code = executable(Isa::A64, &word.to_le_bytes());
@@ -81,7 +81,7 @@ fn a64_sp_alignment_proof_rechecks_writes_and_branch_entries() {
     ] {
         let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
         let code = executable(Isa::A64, &bytes);
-        let mut memory = [0x5au8; 128];
+        let mut memory = Bytes([0x5au8; 128]);
         let mut state = frame(Isa::A64);
         state.sp = sp;
         state.gpr[0] = x0;
@@ -102,7 +102,7 @@ fn a64_sp_alignment_proof_rechecks_writes_and_branch_entries() {
         assert_eq!(state.pc, expected_pc);
         assert_eq!(state.sp, expected_sp);
         assert_eq!(state.flags, 0xa000_0000);
-        assert_eq!(memory, [0x5a; 128]);
+        assert_eq!(&*memory, &[0x5a; 128]);
     }
     // 对齐只约束语义上的 SP。普通 GPR=8 以及暂时不齐后恢复 SP 都合法。
     for (words, sp, final_sp) in [
@@ -113,7 +113,7 @@ fn a64_sp_alignment_proof_rechecks_writes_and_branch_entries() {
     ] {
         let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
         let code = executable(Isa::A64, &bytes);
-        let mut memory = [0x5au8; 128];
+        let mut memory = Bytes([0x5au8; 128]);
         let mut state = frame(Isa::A64);
         state.sp = sp;
         state.gpr[1] = 8;

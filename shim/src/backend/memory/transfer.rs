@@ -17,47 +17,6 @@ impl MemoryOperand {
 }
 
 impl Compiler {
-    fn memory_checkpoint(&mut self, instruction: &Instruction, bindings: &[Binding]) {
-        let layout = if bindings.is_empty() {
-            0
-        } else {
-            self.layout(Layout {
-                bindings: bindings.to_vec(),
-                complete_binary: None,
-            })
-        };
-        self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-    }
-
-    fn commit_base(
-        &mut self,
-        instruction: &Instruction,
-        base: Option<Register>,
-        bindings: &mut Vec<Binding>,
-    ) -> Result<(), CompileError> {
-        let Some(base) = base else { return Ok(()) };
-        // 原生访存已成功，x16 为更新后的映射地址。只转换一次并提交；
-        // 中断恢复也只读寄存器，不重新访问可能变化的 guest 内存。
-        if let Register::Gpr(index) = base
-            && !Self::reserved(index)
-        {
-            // SUB Xn, X16, X27 直接提交逻辑基址，不先算入临时值再 MOV。
-            self.code.push_u32(0xcb1b_0200 | u32::from(index));
-        } else {
-            dynasm!(self.code; .arch aarch64; sub x16, x16, x27);
-            bindings
-                .iter_mut()
-                .find(|binding| binding.register == base)
-                .expect("writeback recovery binding")
-                .location = Location::Hardware(16);
-            self.memory_checkpoint(instruction, bindings);
-            self.write(base, 16, Width::Double)?;
-        }
-        bindings.retain(|binding| binding.register != base);
-        self.memory_checkpoint(instruction, bindings);
-        Ok(())
-    }
-
     pub(in crate::backend) fn load(
         &mut self,
         instruction: &Instruction,
@@ -75,7 +34,16 @@ impl Compiler {
             (Width::Byte | Width::Half, LoadExtension::Sign(Width::Word)) => (3, Width::Word),
             _ => return Err(CompileError::Unsupported("load extension")),
         };
-        let operand = self.mapped_address(address, width, instruction, Access::Read)?;
+        let operand = self.mapped_address(address, width.bits() / 8, instruction, Access::Read)?;
+        let fault_bindings = self.load_fault_bindings(&[destination], address, &operand);
+        let fault_layout = if fault_bindings.is_empty() {
+            0
+        } else {
+            self.layout(Layout {
+                bindings: fault_bindings,
+                complete_binary: None,
+            })
+        };
         let partial = self.isa == Isa::X64
             && extension == LoadExtension::Zero
             && matches!(width, Width::Byte | Width::Half);
@@ -87,7 +55,7 @@ impl Compiler {
         if ordering == Ordering::X64Tso {
             dynasm!(self.code; .arch aarch64; dmb ish);
         }
-        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+        self.checkpoint(Pc::Guest(instruction.pc), fault_layout, true);
         self.code.push_u32(operand.encode(target, width, opc));
         let mut bindings = Vec::new();
         if let Some(base) = operand.writeback {
@@ -134,7 +102,12 @@ impl Compiler {
         width: Width,
         ordering: Ordering,
     ) -> Result<(), CompileError> {
-        let operand = self.mapped_address(address, width, instruction, Access::Write(source))?;
+        let operand = self.mapped_address(
+            address,
+            width.bits() / 8,
+            instruction,
+            Access::Write(source),
+        )?;
         let source = self.read(source, 17)?;
         if ordering == Ordering::X64Tso {
             dynasm!(self.code; .arch aarch64; dmb ish);
@@ -167,7 +140,7 @@ impl Compiler {
         }
         let operand = self.mapped_address(
             MemoryAddress::Offset(address),
-            Width::Double,
+            8,
             instruction,
             Access::Prefetch,
         )?;

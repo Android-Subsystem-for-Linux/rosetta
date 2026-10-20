@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 mod memory;
+mod pair;
+mod simd;
 
 use super::DecodeError;
 use crate::{ir::*, source::Isa};
@@ -24,6 +26,43 @@ fn base(bits: u32) -> Register {
 }
 fn target(pc: u64, immediate: u32, bits: u32, shift: u32) -> u64 {
     pc.wrapping_add_signed(((i64::from(immediate) << (64 - bits)) >> (64 - bits)) << shift)
+}
+
+fn offset(base: Value, displacement: i64) -> Address {
+    Address {
+        base,
+        index: None,
+        displacement,
+        address32: false,
+        segment: None,
+    }
+}
+
+fn immediate_address(base: Register, offset_bytes: i16, mode: Option<IndexMode>) -> MemoryAddress {
+    if let Some(mode) = mode {
+        MemoryAddress::Indexed {
+            base,
+            offset: offset_bytes,
+            mode,
+        }
+    } else {
+        MemoryAddress::Offset(offset(Value::Register(base), i64::from(offset_bytes)))
+    }
+}
+
+fn address_index(word: u32, scale: u8) -> Option<AddressIndex> {
+    let extend = match (word >> 13) & 7 {
+        2 => Extend::Uxtw,
+        3 => Extend::Lsl,
+        6 => Extend::Sxtw,
+        7 => Extend::Sxtx,
+        _ => return None,
+    };
+    Some(AddressIndex {
+        register: register(word >> 16),
+        extend,
+        shift: if word & (1 << 12) != 0 { scale } else { 0 },
+    })
 }
 
 pub fn decode(bytes: &[u8], pc: u64) -> Result<Instruction, DecodeError> {
@@ -151,6 +190,10 @@ pub fn decode(bytes: &[u8], pc: u64) -> Result<Instruction, DecodeError> {
             },
         }
     } else if let Some(operation) = memory::decode(word, pc)? {
+        operation
+    } else if let Some(operation) = pair::decode(word, pc)? {
+        operation
+    } else if let Some(operation) = simd::decode(word, pc)? {
         operation
     } else {
         let instruction = InstDecoder::default()

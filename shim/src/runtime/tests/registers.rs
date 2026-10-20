@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn a64_integer_loads_preserve_other_registers() {
-    let memory: [u8; 64] = core::array::from_fn(|i| (i * 13 + 3) as u8);
+    let memory = Bytes::<64>(core::array::from_fn(|i| (i * 13 + 3) as u8));
     for (size, width) in [(0, 1), (1, 2), (2, 4), (3, 8)] {
         for target in [0, 1, 16, 17, 18, 27, 28, 31] {
             let word = 0x3940_0020u32 | (size << 30) | target;

@@ -1,0 +1,88 @@
+//! 有效地址、访存宽度与提交语义；不复用整数 ALU 宽度表达向量。
+
+use super::{Register, Tls, Value, Width};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Address {
+    pub base: Value,
+    pub index: Option<AddressIndex>,
+    pub displacement: i64,
+    pub address32: bool,
+    pub segment: Option<Tls>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Extend {
+    Uxtw,
+    Lsl,
+    Sxtw,
+    Sxtx,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AddressIndex {
+    pub register: Register,
+    pub extend: Extend,
+    pub shift: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IndexMode {
+    Pre,
+    Post,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MemoryAddress {
+    Offset(Address),
+    Indexed {
+        base: Register,
+        offset: i16,
+        mode: IndexMode,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LoadExtension {
+    Zero,
+    Sign(Width),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Ordering {
+    A64,
+    X64Tso,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SimdWidth {
+    Byte,
+    Half,
+    Word,
+    Double,
+    Quad,
+}
+
+impl SimdWidth {
+    pub const fn bytes(self) -> u8 {
+        match self {
+            Self::Byte => 1,
+            Self::Half => 2,
+            Self::Word => 4,
+            Self::Double => 8,
+            Self::Quad => 16,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SimdRegisters {
+    Single(u8),
+    Pair(u8, u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MemoryDirection {
+    Load,
+    Store,
+}

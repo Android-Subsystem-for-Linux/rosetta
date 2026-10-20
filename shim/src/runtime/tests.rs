@@ -14,6 +14,23 @@ mod recovery;
 mod registers;
 mod sp_alignment;
 
+#[repr(align(32))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Bytes<const N: usize>([u8; N]);
+
+impl<const N: usize> std::ops::Deref for Bytes<N> {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl<const N: usize> std::ops::DerefMut for Bytes<N> {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
+}
+
 fn frame(isa: Isa) -> Frame {
     let mut frame = Frame::new(isa);
     frame.gpr = core::array::from_fn(|i| 0x1234_5678_0000_0000 | (i as u64 * 0x10101));

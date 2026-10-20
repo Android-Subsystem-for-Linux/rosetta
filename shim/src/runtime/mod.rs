@@ -172,7 +172,7 @@ impl ExecutionThread {
     /// 执行已编译代码，冷边界完整保存当前支持的架构现场。
     ///
     /// # Safety
-    /// window_base 必须指向调用方独占并保持存活的 guest 地址窗口。所有
+    /// window_base 必须按 32 字节对齐，指向调用方独占并保持存活的 guest 地址窗口。所有
     /// guest 地址只能访问该窗口或产生宿主故障，不能指向宿主对象；代码不并发修改，程序必须终止。
     /// 同步故障返回 Stop::Fault；异步中断与 systrap 尚未接入，不能用作产品执行入口。
     pub unsafe fn run(
@@ -183,6 +183,14 @@ impl ExecutionThread {
     ) -> io::Result<Stop> {
         if frame.isa() != executable.artifact.source().isa() {
             return Err(io::Error::other("frame ISA differs from artifact"));
+        }
+        // 当前 SIMD Q pair 最宽为 32 字节。平移必须保留天然对齐及
+        // 对齐块边界，不能因窗口基址改变原生访存的原子性条件。
+        if !window_base.is_multiple_of(32) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "guest address window must be 32-byte aligned",
+            ));
         }
         frame.window_base = window_base;
         frame.pc = executable.artifact.source().start();

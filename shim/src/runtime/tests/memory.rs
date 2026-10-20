@@ -1,6 +1,7 @@
 //! 整数访存的设备矩阵；源编码、发射码和恢复布局随报告保留。
 
 mod address_recovery;
+mod families;
 mod faults;
 mod matrix;
 mod native;
@@ -18,8 +19,10 @@ const PC: u64 = 0x1000;
 const BANK: [u32; 8] = [0, 1, 16, 17, 18, 27, 28, 31];
 
 // 与地址相关的数据用于发现落在窗口内的错误寻址，不能用重复字节自证。
-fn memory<const N: usize>() -> [u8; N] {
-    core::array::from_fn(|i| ((i * 73) ^ (i >> 3) ^ (i >> 11)) as u8)
+fn memory<const N: usize>() -> super::Bytes<N> {
+    super::Bytes(core::array::from_fn(|i| {
+        ((i * 73) ^ (i >> 3) ^ (i >> 11)) as u8
+    }))
 }
 
 fn initial() -> Frame {

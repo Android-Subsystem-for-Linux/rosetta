@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn address_window_preserves_native_alignment_before_touching_the_frame() {
+    let code = executable(Isa::A64, &0xd503_201fu32.to_le_bytes()); // NOP
+    let mut thread = ExecutionThread::new().unwrap();
+    let mut memory = Bytes([0u8; 64]);
+    let base = memory.as_mut_ptr() as u64;
+    assert!(base.is_multiple_of(32));
+    for offset in [1, 8, 16, 31] {
+        let mut state = frame(Isa::A64);
+        let before = state.clone();
+        let error = unsafe { thread.run(&code, &mut state, base + offset) }.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(state, before);
+    }
+    for window in [0, base] {
+        let mut state = frame(Isa::A64);
+        assert_eq!(
+            unsafe { thread.run(&code, &mut state, window) }.unwrap(),
+            Stop::Boundary(ExitKind::Fallthrough),
+        );
+    }
+}
+
+#[test]
 fn a64_loop_preserves_full_frame_and_returns_syscall() {
     // add x0,x0,x1; subs x2,x2,#1; b.ne -8; svc #0
     let words = [0x8b01_0000u32, 0xf100_0442, 0x54ff_ffc1, 0xd400_0001];
@@ -35,7 +58,7 @@ fn a64_virtual_tls_and_reserved_register_memory() {
     let code = executable(Isa::A64, &bytes);
     let mut state = frame(Isa::A64);
     state.gpr[1] = 7;
-    let mut memory = [0u8; 64];
+    let mut memory = Bytes([0u8; 64]);
     let before = state.clone();
     assert_eq!(
         unsafe { run(&code, &mut state, memory.as_mut_ptr() as u64) }.unwrap(),
@@ -92,7 +115,7 @@ fn x64_virtual_segments_allow_unaligned_memory() {
     state.gpr[2] = 3;
     state.tls[2] = 16;
     state.tls[3] = 64;
-    let mut memory = [0u8; 128];
+    let mut memory = Bytes([0u8; 128]);
     memory[17..25].copy_from_slice(&0xfedc_ba98_7654_3210u64.to_le_bytes());
     let before = state.clone();
     assert_eq!(

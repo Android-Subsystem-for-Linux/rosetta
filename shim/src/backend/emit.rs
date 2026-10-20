@@ -62,6 +62,38 @@ impl Compiler {
                 width,
                 ordering,
             } => self.store(instruction, source, address, width, ordering)?,
+            Operation::LoadPair {
+                destinations,
+                address,
+                width,
+                extension,
+            } => self.memory_pair(
+                instruction,
+                MemoryDirection::Load,
+                destinations,
+                address,
+                width,
+                extension,
+            )?,
+            Operation::StorePair {
+                sources,
+                address,
+                width,
+            } => self.memory_pair(
+                instruction,
+                MemoryDirection::Store,
+                sources,
+                address,
+                width,
+                LoadExtension::Zero,
+            )?,
+            Operation::SimdMemory {
+                direction,
+                registers,
+                address,
+                width,
+                ordering,
+            } => self.simd_memory(instruction, direction, registers, address, width, ordering)?,
             Operation::Prefetch { address, hint } => self.prefetch(instruction, address, hint)?,
             Operation::Binary {
                 kind,

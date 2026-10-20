@@ -1,17 +1,7 @@
 //! A64 整数单寄存器访存；编码字段保留其寻址和扩展语义。
 
-use super::{DecodeError, base, register, target};
+use super::{DecodeError, address_index, base, immediate_address, offset, register, target};
 use crate::{ir::*, source::Isa};
-
-fn offset(base: Value, displacement: i64) -> Address {
-    Address {
-        base,
-        index: None,
-        displacement,
-        address32: false,
-        segment: None,
-    }
-}
 
 pub(super) fn decode(word: u32, pc: u64) -> Result<Option<Operation>, DecodeError> {
     if word & (1 << 26) != 0 {
@@ -67,32 +57,14 @@ pub(super) fn decode(word: u32, pc: u64) -> Result<Option<Operation>, DecodeErro
         let immediate = (((word >> 12) & 511) as i16) << 7 >> 7;
         let mode = (word >> 10) & 3;
         match mode {
-            0 => MemoryAddress::Offset(offset(Value::Register(base), i64::from(immediate))),
-            1 | 3 => MemoryAddress::Indexed {
-                base,
-                offset: immediate,
-                mode: if mode == 1 {
-                    IndexMode::Post
-                } else {
-                    IndexMode::Pre
-                },
-            },
+            0 => immediate_address(base, immediate, None),
+            1 => immediate_address(base, immediate, Some(IndexMode::Post)),
+            3 => immediate_address(base, immediate, Some(IndexMode::Pre)),
             _ => return Err(unsupported()), // LDTR/STTR 的非特权访问尚未实现。
         }
     } else if word & 0x3b20_0c00 == 0x3820_0800 {
-        let extend = match (word >> 13) & 7 {
-            2 => Extend::Uxtw,
-            3 => Extend::Lsl,
-            6 => Extend::Sxtw,
-            7 => Extend::Sxtx,
-            _ => return Err(invalid()),
-        };
         MemoryAddress::Offset(Address {
-            index: Some(AddressIndex {
-                register: register(word >> 16),
-                extend,
-                shift: if word & (1 << 12) != 0 { size as u8 } else { 0 },
-            }),
+            index: Some(address_index(word, size as u8).ok_or_else(invalid)?),
             ..offset(Value::Register(base), 0)
         })
     } else {

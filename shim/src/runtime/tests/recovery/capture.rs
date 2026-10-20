@@ -89,7 +89,7 @@ fn capture_child() {
         .publish(Arc::clone(&artifact))
         .unwrap();
     let mut state = initial(artifact.source().isa());
-    let mut memory = [0u8; 64];
+    let mut memory = super::super::Bytes([0u8; 64]);
     if case >= 18 {
         memory[8..16].copy_from_slice(&LOADED.to_le_bytes());
         state.window_base = memory.as_mut_ptr() as u64;

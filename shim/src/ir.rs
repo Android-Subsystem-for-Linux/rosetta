@@ -1,6 +1,12 @@
 //! 两种前端真正共享的操作；A64 普通指令保留编码，不展开成 SSA。
 #![forbid(unsafe_code)]
 
+mod memory;
+pub use memory::{
+    Address, AddressIndex, Extend, IndexMode, LoadExtension, MemoryAddress, MemoryDirection,
+    Ordering, SimdRegisters, SimdWidth,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Width {
     Byte,
@@ -39,58 +45,6 @@ pub enum Tls {
     TpidrReadOnly,
     Fs,
     Gs,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Address {
-    pub base: Value,
-    pub index: Option<AddressIndex>,
-    pub displacement: i64,
-    pub address32: bool,
-    pub segment: Option<Tls>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Extend {
-    Uxtw,
-    Lsl,
-    Sxtw,
-    Sxtx,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct AddressIndex {
-    pub register: Register,
-    pub extend: Extend,
-    pub shift: u8,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum IndexMode {
-    Pre,
-    Post,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MemoryAddress {
-    Offset(Address),
-    Indexed {
-        base: Register,
-        offset: i16,
-        mode: IndexMode,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum LoadExtension {
-    Zero,
-    Sign(Width),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Ordering {
-    A64,
-    X64Tso,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -219,6 +173,25 @@ pub enum Operation {
         source: Value,
         address: MemoryAddress,
         width: Width,
+        ordering: Ordering,
+    },
+    LoadPair {
+        destinations: [Register; 2],
+        address: MemoryAddress,
+        width: Width,
+        extension: LoadExtension,
+    },
+    StorePair {
+        sources: [Register; 2],
+        address: MemoryAddress,
+        width: Width,
+    },
+    /// SIMD load 写完整 128 位目标，小宽度访问将高位清零。
+    SimdMemory {
+        direction: MemoryDirection,
+        registers: SimdRegisters,
+        address: MemoryAddress,
+        width: SimdWidth,
         ordering: Ordering,
     },
     Prefetch {
