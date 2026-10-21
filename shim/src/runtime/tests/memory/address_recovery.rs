@@ -85,7 +85,7 @@ fn register_and_literal_accesses_recover_the_committed_address_and_result() {
             .unwrap();
             match stop {
                 Stop::Fault(fault) => {
-                    assert_eq!(fault.signal, libc::SIGTRAP, "{word:08x} native {offset}");
+                    assert_eq!(fault.signal(), libc::SIGTRAP, "{word:08x} native {offset}");
                     let committed = offset >= memory_end;
                     architectural_eq(&state, if committed { &after } else { &before });
                     assert_eq!(

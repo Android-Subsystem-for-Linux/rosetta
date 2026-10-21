@@ -47,7 +47,7 @@ fn register_msr_recovers_before_preload_at_commit_and_after_commit() {
                 );
                 match stop {
                     Stop::Fault(fault) => {
-                        assert_eq!(fault.signal, libc::SIGTRAP);
+                        assert_eq!(fault.signal(), libc::SIGTRAP);
                         assert_eq!(fault.native_pc, Some(native_address(&code, offset)));
                         assert_frame(&state, if offset < commit { &before } else { &after });
                         captured += 1;

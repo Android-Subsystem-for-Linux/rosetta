@@ -216,9 +216,9 @@ fn negative_index_register_literal_and_cross_page_faults_match_native() {
         };
         assert_eq!(
             [
-                fault.signal as u64,
-                fault.code as u64,
-                fault.address,
+                fault.signal() as u64,
+                fault.code() as u64,
+                fault.address(),
                 memory.prefix()
             ],
             native,

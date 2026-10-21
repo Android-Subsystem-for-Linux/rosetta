@@ -56,7 +56,8 @@ impl Registration {
         }
         // 在读取和恢复 ucontext 前取得本次内核交付的同步 siginfo 值。
         // 用户投递的信号不进入此处，不能读其 union 为访存地址。
-        let native_address = unsafe { (*info).si_addr() } as u64;
+        let captured = unsafe { SignalInfo::from_kernel(info) };
+        let native_address = captured.address();
         // Bionic 的 pthread_getspecific 只查询已存在的线程数据，不分配、
         // 不加锁；未登记的宿主线程得到空指针。这里不能用会惰性初始化
         // 的 Rust thread_local!，也不依赖 Bionic 私有 TLS 槽位。
@@ -99,23 +100,22 @@ impl Registration {
                     } else {
                         recovered.pc
                     };
-                    if !guest_memory && matches!(signal, libc::SIGSEGV | libc::SIGBUS) {
+                    match captured.with_fault_address(address) {
+                        None => unsafe {
+                            *active.failed.get() = Some(SignalFailure::SignalInfo { signal, code });
+                        },
+                        Some(_)
+                            if !guest_memory && matches!(signal, libc::SIGSEGV | libc::SIGBUS) =>
                         unsafe {
                             *active.failed.get() = Some(SignalFailure::Internal {
                                 signal,
                                 pc: native.pc,
                             });
-                        }
-                    } else {
-                        unsafe {
-                            *active.fault.get() = Some(Fault {
-                                signal,
-                                code,
-                                address,
-                                native_pc: Some(native.pc),
-                                syndrome: native.syndrome,
-                            });
-                        }
+                        },
+                        Some(captured) => unsafe {
+                            *active.fault.get() =
+                                Some(Fault::native(captured, native.pc, native.syndrome));
+                        },
                     }
                     *saved = recovered;
                 } else if let Err(error) = result {

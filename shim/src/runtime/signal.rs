@@ -1,6 +1,9 @@
 //! 执行线程登记与进程信号处置。信号侧只读稳定节点和不可变产物，不分配、不等锁。
 mod dispatch;
 mod forwarding;
+mod info;
+
+pub use info::{Fault, SignalInfo};
 
 use super::{Executable, asm};
 use crate::state::Frame;
@@ -14,17 +17,6 @@ use std::{
         atomic::{AtomicBool, AtomicPtr, Ordering},
     },
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Fault {
-    pub signal: i32,
-    pub code: i32,
-    pub address: u64,
-    /// 软件复刻的 guest 异常没有内核故障 PC，不能伪造一个地址。
-    pub native_pc: Option<u64>,
-    /// 原生信号帧实际携带的 A64 ESR；软件异常或缺席记录为 None。
-    pub syndrome: Option<u64>,
-}
 
 struct Slot {
     next: *mut Slot,
@@ -47,6 +39,8 @@ enum SignalFailure {
     Recovery(#[from] crate::recovery::RecoveryError),
     #[error("内部状态访问产生原生故障: signal={signal}, pc={pc:#x}")]
     Internal { signal: i32, pc: u64 },
+    #[error("不支持的同步 siginfo: signal={signal}, code={code}")]
+    SignalInfo { signal: i32, code: i32 },
 }
 
 struct Previous {

@@ -80,13 +80,7 @@ impl ExecutionThread {
             if frame.isa() != crate::source::Isa::A64 {
                 return Err(io::Error::other("A64 software fault requires an A64 frame"));
             }
-            return Ok(Stop::Fault(Fault {
-                signal,
-                code,
-                address,
-                native_pc: None,
-                syndrome: None,
-            }));
+            return Ok(Stop::Fault(Fault::software(signal, code, address)));
         }
         if frame.isa() == crate::source::Isa::X64 && kind == ExitKind::Syscall {
             frame.gpr[1] = frame.pc;

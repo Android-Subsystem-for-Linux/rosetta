@@ -72,7 +72,7 @@ fn each_native_memory_step_recovers_without_repeating_guest_access() {
             .unwrap();
             match result {
                 Stop::Fault(fault) => {
-                    assert_eq!(fault.signal, libc::SIGTRAP, "{word:08x} native {offset}");
+                    assert_eq!(fault.signal(), libc::SIGTRAP, "{word:08x} native {offset}");
                     let committed = offset >= memory_end;
                     assert_eq!(frame.pc, if committed { PC + 4 } else { PC });
                     let mut expected = if committed {
@@ -157,7 +157,7 @@ fn failed_pre_post_index_access_does_not_update_base_or_data() {
                     panic!("fault suppressed {word:08x}")
                 };
                 assert_eq!(
-                    (fault.signal, fault.address),
+                    (fault.signal(), fault.address()),
                     (libc::SIGSEGV, page as u64),
                     "{word:08x}"
                 );

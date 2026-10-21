@@ -79,7 +79,12 @@ fn pair_and_simd_sp_writeback_is_checked_before_a_following_memory_family() {
                     panic!("unaligned written SP must fault before next access")
                 };
                 assert_eq!(
-                    (fault.signal, fault.code, fault.address, fault.native_pc),
+                    (
+                        fault.signal(),
+                        fault.code(),
+                        fault.address(),
+                        fault.native_pc
+                    ),
                     (libc::SIGBUS, libc::BUS_ADRALN, expected.sp, None)
                 );
                 expected.pc = PC + 4;
@@ -119,7 +124,12 @@ fn pair_and_simd_branch_entries_do_not_inherit_skipped_sp_proofs() {
                 panic!("branch target must check actual incoming SP")
             };
             assert_eq!(
-                (fault.signal, fault.code, fault.address, fault.native_pc),
+                (
+                    fault.signal(),
+                    fault.code(),
+                    fault.address(),
+                    fault.native_pc
+                ),
                 (libc::SIGBUS, libc::BUS_ADRALN, 513, None)
             );
             architectural_eq(&state, &expected);

@@ -29,9 +29,9 @@ fn synchronous_fault_returns_to_caller_and_thread_can_run_again() {
     };
     #[cfg(target_os = "android")]
     assert_eq!(unsafe { *libc::__errno() }, libc::ENOENT);
-    assert_eq!(fault.signal, libc::SIGSEGV);
+    assert_eq!(fault.signal(), libc::SIGSEGV);
     assert!(fault.native_pc.is_some());
-    assert_eq!(fault.address, 0);
+    assert_eq!(fault.address(), 0);
     assert_eq!(state.pc, 0x1000);
     assert_eq!(state.gpr, before.gpr);
     assert_eq!(state.q, before.q);
@@ -79,8 +79,8 @@ fn x64_fault_materializes_flags_and_resumes_without_repeating_arithmetic() {
     else {
         panic!("expected x64 fault")
     };
-    assert_eq!(fault.signal, libc::SIGSEGV);
-    assert_eq!(fault.address, 0);
+    assert_eq!(fault.signal(), libc::SIGSEGV);
+    assert_eq!(fault.address(), 0);
     assert_eq!(state.pc, 0x1003);
     assert_eq!(state.gpr[0], 0);
     assert_eq!(state.flags, 0x257);
@@ -165,7 +165,7 @@ fn concurrent_faults_keep_thread_identity_and_reuse_registry_slots() {
                 else {
                     panic!("expected breakpoint")
                 };
-                assert_eq!(fault.signal, libc::SIGTRAP);
+                assert_eq!(fault.signal(), libc::SIGTRAP);
                 assert_eq!(state.pc, 0x1000);
                 assert_eq!(state.gpr, before.gpr);
                 assert_eq!(state.q, before.q);

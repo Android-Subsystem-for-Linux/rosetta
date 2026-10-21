@@ -19,8 +19,8 @@ fn guest_accesses_fault_at_both_guards_and_after_reset_without_losing_the_window
         let Stop::Fault(fault) = unsafe { thread.run(&code, &mut state, base) }.unwrap() else {
             panic!("reserved PROT_NONE memory must fault")
         };
-        assert_eq!(fault.signal, libc::SIGSEGV);
-        assert_eq!(fault.address, logical);
+        assert_eq!(fault.signal(), libc::SIGSEGV);
+        assert_eq!(fault.address(), logical);
         let memory_pc = code
             .artifact()
             .state_points()

@@ -124,7 +124,7 @@ fn load_store_faults_keep_changed_dit_and_allow_same_thread_retry() {
             let Stop::Fault(fault) = result.unwrap() else {
                 panic!("PROT_NONE must fault")
             };
-            assert_eq!((fault.signal, fault.address), (libc::SIGSEGV, 32));
+            assert_eq!((fault.signal(), fault.address()), (libc::SIGSEGV, 32));
             assert_eq!(fault.native_pc, Some(native_pc));
             assert_eq!(error, libc::ENOENT);
             assert_frame(&state, &expected);

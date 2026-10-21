@@ -82,7 +82,7 @@ fn prefetch_does_not_prove_sp_alignment_for_a_later_data_access() {
             panic!("data access after prefetch must check SP")
         };
         assert_eq!(
-            (fault.signal, fault.code, fault.address),
+            (fault.signal(), fault.code(), fault.address()),
             (libc::SIGBUS, libc::BUS_ADRALN, 513)
         );
         architectural_eq(&state, &expected);

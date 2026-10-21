@@ -116,7 +116,7 @@ fn every_reachable_word_recovers_current_dit_across_completion_and_cold_exits() 
                 );
                 match result {
                     Stop::Fault(fault) => {
-                        assert_eq!(fault.signal, libc::SIGTRAP, "{name}");
+                        assert_eq!(fault.signal(), libc::SIGTRAP, "{name}");
                         assert_eq!(
                             fault.native_pc,
                             Some(native_address(&code, offset)),

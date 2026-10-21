@@ -65,7 +65,7 @@ fn every_pair_and_simd_native_word_recovers_without_repeating_access() {
             .unwrap();
             match result {
                 Stop::Fault(fault) => {
-                    assert_eq!(fault.signal, libc::SIGTRAP, "{case:?} native {offset}");
+                    assert_eq!(fault.signal(), libc::SIGTRAP, "{case:?} native {offset}");
                     assert_eq!(
                         fault.native_pc,
                         Some(

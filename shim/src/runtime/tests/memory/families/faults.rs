@@ -39,7 +39,7 @@ fn pair_and_simd_protected_page_faults_match_native_state_and_partial_stores() {
             panic!("expected protected page fault: {case:?}")
         };
         assert_eq!(
-            [fault.signal as u64, fault.code as u64, fault.address],
+            [fault.signal() as u64, fault.code() as u64, fault.address()],
             native[1..4],
             "{case:?}"
         );

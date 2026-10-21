@@ -207,7 +207,7 @@ fn real_fault_callback_restores_both_host_dit_values_before_rust_returns() {
                 let Stop::Fault(fault) = result.unwrap() else {
                     panic!("expected real PROT_NONE fault")
                 };
-                assert_eq!((fault.signal, fault.address), (libc::SIGSEGV, 32));
+                assert_eq!((fault.signal(), fault.address()), (libc::SIGSEGV, 32));
                 assert_eq!(fault.native_pc, Some(memory_pc));
                 assert_frame(&state, &expected);
                 assert_eq!(state.window_base, page.base());

@@ -55,8 +55,8 @@ fn generated_guest_load_uses_the_projection_and_faults_precisely_after_unmap() {
     let native = super::context_faults::native::reference(false, host as *mut u8, 0).unwrap();
     assert_eq!(native.pc, native.expected_pc);
     assert_eq!(native.address, host);
-    assert_eq!((fault.signal, fault.code), (native.signal, native.code));
-    assert_eq!(fault.address, logical);
+    assert_eq!((fault.signal(), fault.code()), (native.signal, native.code));
+    assert_eq!(fault.address(), logical);
     let memory_points: Vec<_> = code
         .artifact()
         .state_points()

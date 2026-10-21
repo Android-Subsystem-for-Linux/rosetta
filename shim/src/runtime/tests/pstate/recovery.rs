@@ -76,7 +76,7 @@ fn native_brk_recovery_keeps_opaque_pstate_for_default_binary_and_cold_exit_layo
             let mut state = before.clone();
             match unsafe { thread.run(&instrumented, &mut state, 0) }.unwrap() {
                 Stop::Fault(fault) => {
-                    assert_eq!(fault.signal, libc::SIGTRAP);
+                    assert_eq!(fault.signal(), libc::SIGTRAP);
                     assert_eq!(
                         fault.native_pc,
                         Some(

@@ -31,9 +31,9 @@ fn a64_sp_memory_alignment_matches_native_without_changing_flags_or_storing_on_f
                 let Stop::Fault(fault) = stop else {
                     panic!("unaligned SP must fault before access")
                 };
-                assert_eq!(fault.signal, libc::SIGBUS);
-                assert_eq!(fault.code, libc::BUS_ADRALN);
-                assert_eq!(fault.address, offset);
+                assert_eq!(fault.signal(), libc::SIGBUS);
+                assert_eq!(fault.code(), libc::BUS_ADRALN);
+                assert_eq!(fault.address(), offset);
                 assert_eq!(fault.native_pc, None);
                 assert_eq!(state.pc, 0x1000);
                 assert_eq!(state.gpr, before.gpr);
@@ -97,8 +97,8 @@ fn a64_sp_alignment_proof_rechecks_writes_and_branch_entries() {
         let Stop::Fault(fault) = stop else {
             panic!("expected SP alignment fault")
         };
-        assert_eq!(fault.signal, libc::SIGBUS);
-        assert_eq!(fault.address, expected_sp);
+        assert_eq!(fault.signal(), libc::SIGBUS);
+        assert_eq!(fault.address(), expected_sp);
         assert_eq!(state.pc, expected_pc);
         assert_eq!(state.sp, expected_sp);
         assert_eq!(state.flags, 0xa000_0000);

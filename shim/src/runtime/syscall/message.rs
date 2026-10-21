@@ -33,27 +33,25 @@ impl Message {
         offset: u64,
     ) -> io::Result<Self> {
         let invalid = || io::Error::from_raw_os_error(libc::EINVAL);
-        let end = offset.checked_add(2 * PAGE).ok_or_else(invalid)?;
+        offset.checked_add(2 * PAGE).ok_or_else(invalid)?;
         if !address.is_multiple_of(PAGE) || !offset.is_multiple_of(PAGE) {
             return Err(invalid());
         }
-        let stat = rustix::fs::fstat(file.file())?;
-        if stat.st_size < 0 || (stat.st_size as u64) < end {
-            return Err(invalid());
-        }
-        Self::page(space, address, file, offset, libc::PROT_READ)?;
-        let reply_address = address.checked_add(PAGE).ok_or_else(invalid)?;
-        Self::page(
+        let request = crate::runtime::shared::mapping(
             space,
-            reply_address,
+            address..address.checked_add(PAGE).ok_or_else(invalid)?,
             file,
-            offset + PAGE,
+            Some(offset),
+            libc::PROT_READ,
+        )?;
+        let reply_address = address.checked_add(PAGE).ok_or_else(invalid)?;
+        let reply = crate::runtime::shared::mapping(
+            space,
+            reply_address..address.checked_add(2 * PAGE).ok_or_else(invalid)?,
+            file,
+            Some(offset + PAGE),
             libc::PROT_READ | libc::PROT_WRITE,
         )?;
-        let request =
-            NonNull::new(space.host_address(address, PAGE)? as *mut u8).ok_or_else(invalid)?;
-        let reply = NonNull::new(space.host_address(reply_address, PAGE)? as *mut u8)
-            .ok_or_else(invalid)?;
         if !(request.as_ptr().addr() + SYSCALL_SENTRY_MESSAGE_STATE_OFFSET)
             .is_multiple_of(SYSCALL_SENTRY_MESSAGE_STATE_ALIGN)
             || !(reply.as_ptr().addr() + SYSCALL_STUB_MESSAGE_RET_OFFSET)
@@ -70,37 +68,6 @@ impl Message {
             return Err(invalid());
         }
         Ok(view)
-    }
-
-    fn page(
-        space: &AddressSpace,
-        address: u64,
-        file: &FileResource,
-        offset: u64,
-        protection: i32,
-    ) -> io::Result<()> {
-        let end = address
-            .checked_add(PAGE)
-            .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
-        let mut next = address;
-        while next < end {
-            let entry = space
-                .mapping(next)?
-                .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
-            if entry.protection != protection
-                || entry.flags & (libc::MAP_SHARED | libc::MAP_PRIVATE) != libc::MAP_SHARED
-                || entry.flags & libc::MAP_ANONYMOUS != 0
-                || entry
-                    .resource
-                    .is_none_or(|actual| actual.identity() != file.identity())
-                || entry.offset.checked_add(next - entry.range.start)
-                    != offset.checked_add(next - address)
-            {
-                return Err(io::Error::from_raw_os_error(libc::EINVAL));
-            }
-            next = entry.range.end.min(end);
-        }
-        Ok(())
     }
 
     pub(super) fn state(&self) -> &AtomicU32 {

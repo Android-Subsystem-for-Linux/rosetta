@@ -111,7 +111,7 @@ fn real_load_store_faults_retain_native_esr_and_allow_same_thread_retry() {
         let second_result = unsafe { thread.run(&code, &mut second_state, mapping as u64) };
         let second_errno = unsafe { *errno };
         let after_map = mapping_at(address as u64);
-        let reported_far = state.window_base.wrapping_add(fault.address);
+        let reported_far = state.window_base.wrapping_add(fault.address());
         let far_map = mapping_at(reported_far);
         let native_pc =
             code.mapping.execute.as_ptr() as u64 + code.offset as u64 + u64::from(point.start);
@@ -157,13 +157,13 @@ fn real_load_store_faults_retain_native_esr_and_allow_same_thread_retry() {
             assert_eq!(error, libc::ENOENT);
             assert_eq!(frame.window_base, mapping as u64);
             assert_eq!(architecture(frame), architecture(&before));
-            assert_eq!((observed.signal, observed.address), (libc::SIGSEGV, 32));
+            assert_eq!((observed.signal(), observed.address()), (libc::SIGSEGV, 32));
             assert_eq!(observed.native_pc, Some(native_pc));
             assert_eq!(
                 (
-                    observed.signal,
-                    observed.code,
-                    frame.window_base.wrapping_add(observed.address)
+                    observed.signal(),
+                    observed.code(),
+                    frame.window_base.wrapping_add(observed.address())
                 ),
                 (native.signal, native.code, native.address)
             );

@@ -29,13 +29,11 @@ fn all_dit_accesses_without_the_guest_feature_return_precise_software_sigill() {
             let before = state.clone();
             assert_eq!(
                 unsafe { thread.run(&code, &mut state, 0) }.unwrap(),
-                Stop::Fault(Fault {
-                    signal: libc::SIGILL,
-                    code: linux_raw_sys::general::ILL_ILLOPC as i32,
-                    address: 0x1000,
-                    native_pc: None,
-                    syndrome: None,
-                })
+                Stop::Fault(Fault::software(
+                    libc::SIGILL,
+                    linux_raw_sys::general::ILL_ILLOPC as i32,
+                    0x1000,
+                ))
             );
             assert_architecture(&state, &before);
         }
@@ -59,7 +57,7 @@ fn undefined_instruction_preserves_prior_results_and_does_not_execute_following_
     else {
         panic!("expected guest undefined instruction")
     };
-    assert_eq!((fault.signal, fault.address), (libc::SIGILL, 0x1004));
+    assert_eq!((fault.signal(), fault.address()), (libc::SIGILL, 0x1004));
     assert_eq!((fault.native_pc, fault.syndrome), (None, None));
     assert_architecture(&state, &expected);
 }
@@ -109,7 +107,7 @@ fn every_reachable_word_in_the_undefined_exit_recovers_the_original_guest_pc() {
             panic!("undefined exit cannot fall through")
         };
         assert_architecture(&state, &expected);
-        if fault.signal == libc::SIGTRAP {
+        if fault.signal() == libc::SIGTRAP {
             assert_eq!(
                 fault.native_pc,
                 Some(
@@ -120,7 +118,7 @@ fn every_reachable_word_in_the_undefined_exit_recovers_the_original_guest_pc() {
             );
             captured += 1;
         } else {
-            assert_eq!(fault.signal, libc::SIGILL);
+            assert_eq!(fault.signal(), libc::SIGILL);
             assert_eq!((fault.native_pc, fault.syndrome), (None, None));
             unreachable += 1;
         }

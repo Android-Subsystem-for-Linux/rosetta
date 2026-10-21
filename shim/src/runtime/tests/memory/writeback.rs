@@ -43,7 +43,10 @@ fn indexed_sp_writeback_is_visible_before_a_later_alignment_fault() {
                     let Stop::Fault(fault) = stop else {
                         panic!("unaligned written SP must fault")
                     };
-                    assert_eq!((fault.signal, fault.address), (libc::SIGBUS, expected.sp));
+                    assert_eq!(
+                        (fault.signal(), fault.address()),
+                        (libc::SIGBUS, expected.sp)
+                    );
                 }
                 architectural_eq(&state, &expected);
                 assert_eq!(data, expected_memory);
@@ -74,7 +77,7 @@ fn branch_into_a_block_cannot_reuse_skipped_writeback_alignment_proof() {
     else {
         panic!("branch target must check its own incoming SP")
     };
-    assert_eq!((fault.signal, fault.address), (libc::SIGBUS, 513));
+    assert_eq!((fault.signal(), fault.address()), (libc::SIGBUS, 513));
     architectural_eq(&state, &expected);
     assert_eq!(data, before_memory);
 }

@@ -16,6 +16,8 @@ pub mod control;
 mod execution;
 pub mod files;
 pub mod memory;
+pub mod queue;
+mod shared;
 mod signal;
 pub mod syscall;
 
@@ -25,7 +27,7 @@ pub(crate) mod abi {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/abi/hosted_arm64.rs"));
 }
 pub use execution::{ExecutionThread, Stop};
-pub use signal::Fault;
+pub use signal::{Fault, SignalInfo};
 
 struct Mapping {
     write: NonNull<libc::c_void>,

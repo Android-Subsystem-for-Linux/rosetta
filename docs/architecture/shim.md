@@ -35,6 +35,8 @@ flowchart LR
 | `runtime::memory::Reservation` | 独占一段精确容量的原生预留区，两端各保留一个实际宿主页大小的保护带。替换、保护及清空仅限内部范围，清空以 PROT_NONE 固定映射替换；只管理原生区域，不保存 guest 映射记录或协议状态。 |
 | `runtime::memory::AddressSpace` | 独占 guest/stub 两个预留区、复用同一文件资源表，并维护一份区间簿。支持映射、权限与解除映射的逻辑地址投影、FD 引用及分段偏移；原生失败只在证明重新取得范围后恢复所有者，否则返回不可继续的错误。完整 Hosted 和源码缓存同步尚未接入。 |
 | `runtime::syscall::Message` | 借用 AddressSpace 中实际的 R 请求页和 RW 回复页，执行上游序号与 futex 握手；不另建映射或修改 Sentry 的 state。关闭唤醒受已交付序号约束。调用方负责唯一服务、稳定映射、映射操作同步和停止后 join；产品生命周期尚未接入。 |
+| `runtime::queue::{Queue, Thread, Context}` | Queue 借用原共享队列和全部 context 槽；Thread 绑定一个原生线程的 Msg 与 active 计数义务；槽 CAS 产生唯一 Context token，其 Frame 是唯一执行现场，完成消耗 token。实现取票、计数、spinning 与 futex 等待；完整产品的启动闸、运行中中断和退出联动仍须接入。 |
+| `runtime::SignalInfo`、`Fault` | 完整 128 字节 siginfo 是 signal/code/errno/address 的唯一信息源。真实同步故障保留其它 union 字段，仅重写对应的逻辑故障地址；软件异常自行构造。原生 PC 与可选 ESR 单独保留，不用零伪造缺席的 ESR。 |
 | `recovery` | 纯 Rust 的位置解释和架构恢复，基于原生快照与保存帧恢复当前支持的状态；不访问宿主内存、不分配、不等锁。 |
 | `state::Frame` | 独立执行器的寄存器帧。A64 保存全部 GPR、逻辑 SP、完整 guest PSTATE、Q0–Q31、FPCR/FPSR 和虚拟 TLS；按 Target 托管 NZCV 和可选 DIT。x64 当前只保存已实现整数指令所需的 GPR、RFLAGS 与 FS/GS，完整 SIMD、x87 等架构状态尚未完成。 |
 
@@ -120,7 +122,36 @@ sequenceDiagram
 
 关闭者设置本地 stop 后，重复 `FUTEX_CMP_REQUEUE(state, wake=1, requeue=0, target=stop, cmp=已交付序号)`，直到真实服务线程退出再 join。已交付序号只在真实 ret 已写、正常 wake 返回 1 后推进；新请求发布后比较失败，关闭者不唤醒其回复等待。比较与 wake 由内核按同一 futex 锁排序，不改两个用户字段，也不搬移等待者；有效对齐的本地 stop 只是所需的第二地址。[Linux futex 实现](https://github.com/torvalds/linux/blob/v5.4/kernel/futex.c)与 [FUTEX_CMP_REQUEUE 语义](https://man7.org/linux/man-pages/man2/FUTEX_CMP_REQUEUE.2const.html)提供该条件唤醒机制。
 
-正常等待没有周期超时；关闭期重复唤醒封住检查 stop 后才入睡的窗口。停止标记不表示映射可以释放：futex 真错、原生操作阻塞或服务失败时，必须保持所有者到线程退出，或走既定执行器终止和死亡确认。被中止的请求由 Sentry 现有 attachment 死亡确认取消；控制断连不能冒充进程死亡。目前独立调用端已经执行实际 mmap/mprotect/munmap/membarrier 分派，产品的完整 Hosted、queue 和死亡联动仍未接入。
+正常等待没有周期超时；关闭期重复唤醒封住检查 stop 后才入睡的窗口。停止标记不表示映射可以释放：futex 真错、原生操作阻塞或服务失败时，必须保持所有者到线程退出，或走既定执行器终止和死亡确认。被中止的请求由 Sentry 现有 attachment 死亡确认取消；控制断连不能冒充进程死亡。目前独立调用端已经执行实际 mmap/mprotect/munmap/membarrier 分派，产品的完整 Hosted 和死亡联动仍未接入。
+
+## Context 调度与现场回交
+
+Queue 保留上游共享控制字、64 位槽值和 32 位票号。Sentry 先增加 end，再发布完整槽值，因此消费者看到 end 不等于 start、槽内票号却未匹配时，必须等待本次发布；不能把它跳过或当成损坏。匹配槽的 CAS 将它替换为 invalid，才取得该 CID 的唯一 payload 所有权，再递增 start、写逻辑 Msg.Context、ThreadID 与 AckedTime。票号和计数按原生 u32 环绕，不以 debug 溢出或额外 wake 预算改变协议。
+
+协议视图复用同一个 AddressSpace 映射校验，检查完整覆盖、精确权限、文件来源和偏移连续性。队列、context 和 Msg 的逻辑区间不能重叠，同一文件的 backing 范围也不能别名覆盖。Thread 在初始化 State 的 Acquire 之后核验 Self/ID；构造失败不改变 Msg 或 active 计数。所有视图不拥有第二份映射，调用者须保持其映射与 backing 长度稳定直到读者退出。
+
+```mermaid
+flowchart LR
+    P[Sentry 发布槽] --> C[CAS 认领 Context]
+    C --> F[导入唯一 Frame]
+    F --> I{待处理中断}
+    I -->|有| R[构造既定中断事件]
+    I -->|无| E[执行最终 A64 代码]
+    E --> R
+    R --> S[导出 payload 与完成元数据]
+    S --> T[Release 发布 State]
+    T --> W[条件归还 ThreadID 并按需 wake]
+```
+
+A64 GP、逻辑 SP/PC、完整 PSTATE 和 TLS 对应 Frame 的架构字段。TC.FPState 是 Linux FPSIMD **去除 header** 后的 520 字节有效载荷，顺序为 FPSR、FPCR、32 个 Q；其余数组容量不被覆盖。Android 偏移从现有 NDK UAPI 类型派生，不另写 C 结构。Frame 每次全量导入导出，不另设 FP owner、GuestImage 或上次线程寄存器缓存。源语义来自固定 gVisor release 的 `sysmsg/sighandler_arm64.c`，可从子模块 Git 对象核对；该 C 实现不进入新模块构建或运行。
+
+DBT 的 SVC 没有经过宿主内核 SIGSYS 回卷，回交使用已有 `ContextStateSyscallTrap`，PC 已在下一条 guest 指令。误用内核信号路径的 `ContextStateSyscall` 会让 Sentry 在 x0 低 32 位等于 -513 时再加一次 PC。系统调用 siginfo 按 Linux UAPI 填写调用地址、编号和 AArch64 audit arch。真正故障交付完整 siginfo；SIGSEGV 缺失 ESR 时明确拒绝完成，不用零误导 Sentry 的取指/读/写分类。软件取指异常的 syndrome 构造仍须落实。
+
+完成先写全部 payload，归还 activeContexts、写 LastThreadID 和 CNTVCT_EL0 时间戳，再 Release 发布终态。此后只访问协议原子字，不再读写 payload。ThreadID 的清理使用强 CAS：仅当前值仍是旧线程 ID 时改为 invalid；如果另一线程已取得同一 CID，则保留新 ID。这样保留上游 State 在前、ThreadID 清理在后的可见性，同时避免迟到 store 覆盖新所有者。该保证依赖逻辑线程 ID 在旧线程退出并 join 前不复用。未完成 token 的 Drop 发布 UnexpectedDeath；Go 先判断该状态，不消费未导出的现场。唤醒错误保留诊断，不能当作执行器已死亡或可以提前释放映射。
+
+Thread 的 active 标记只记录它实际承担的共享计数义务，防止停止和析构重复减数。等待保留睡眠前第二次领取，封住 Sentry 因 active 充足而不 kick 的窗口；没有任务才进入原 wake-token/futex 路径。spinning FIFO 是 Rust 执行端私有状态，Go 不观察其内存布局；它按原算法管理超时及再排队，不增加共享 schema。关闭只唤醒 numThreadsToWakeup 这个 worker 等待 key，重复到真实退出再 join；不修改共享预算或伪造 Context 完成。
+
+当前独立调用端已用真实 Go producer、kick 决策和 SleepOnState 驱动上述路径。它不等于完整产品入口：原生线程启动闸、执行过滤、独立信号栈、运行中中断、Msg 的执行阶段切换和执行器死亡联动仍须一起接入；仅在进入代码前消费 Interrupt 不能使无限循环 guest 可被打断。
 
 ## 生成代码的成本约束
 
@@ -191,7 +222,7 @@ PRFM/PRFUM 是预取提示，保留地址与提示编码，但不做数据访问
 
 当前线程身份通过一个进程期内常驻的 pthread key 查询，执行期间只发布或清空当前 Active，不反复设置 TLS。未登记的宿主线程查询结果为空。登记节点只在冷路径分配和复用，地址稳定、数量按并发登记高水位增长；注销先清 Active 和 TLS，再归还节点。信号侧不调用 gettid、不遍历其他线程。Box64 的 `thread_get_emu_no_create` 同样使用 `pthread_getspecific`；[Bionic 的实现](https://android.googlesource.com/platform/bionic/+/main/libc/bionic/pthread_key.cpp)是固定次数的线程局部读，没有分配、锁或系统调用。这是 Android 平台实现的依据，不是 POSIX 对所有平台的保证，也不能代替完整故障路径的真机耗时对照。当前验证在独立 Android 原生进程完成，ART 内的处置链和完整 Linux guest 信号路径仍须产品接入验证。
 
-信号文件按同一个 `Registration` 的职责组织：`signal.rs` 维护登记和生命周期，`signal/dispatch.rs` 处理当前执行实例的同步故障与恢复，`signal/forwarding.rs` 保留宿主处置链。它们共享唯一登记节点与活动实例，不增加第二份线程身份或管理器。
+信号文件按同一个 `Registration` 的职责组织：`signal.rs` 维护登记和生命周期，`signal/dispatch.rs` 处理当前执行实例的同步故障与恢复，`signal/forwarding.rs` 保留宿主处置链，`signal/info.rs` 管理完整 siginfo 值及 Fault。它们共享唯一登记节点与活动实例，不增加第二份线程身份或管理器。
 
 ## 当前能力边界
 
@@ -216,6 +247,10 @@ PRFM/PRFUM 是预取提示，保留地址与提示编码，但不做数据访问
 独立真机测试覆盖实际机器码执行，尚不代表 APK 内产品验收。与产品共用设备时仍遵守不得在容器或 baseline 运行中安装 APK 的规则。
 
 共享 ABI 更新运行 `python3 shim/tools/abi/generate.py`；`--check` 只核对现有仓库输入，不调用 Go。生成文件不手工修改，不格式化。
+
+`bash shim/tools/queue-tests.sh SERIAL REPORT_DIR [CPU_MASK] [released|state] [ROUNDS] [syscall|read|write|interrupt]` 用原 Go contextQueue 和真实 Compiler/Arena/ExecutionThread 回交完整 A64 现场。默认 syscall 事件、16390 轮，自原 q.init 起点自然跨越 u32 票号回绕；released 轮转合法 CID 并等 ThreadID 归还，state 固定 CID、看到完成即复用且不整块清零。保留每八轮一次的 syscall restart 低 32 位特例、完整寄存器/FP/TLS、未使用 FP 尾部、源码整页和计数校验，以及实际发射物。
+
+read/write 事件执行真实访存故障，用原 Go 的 syndrome 解析区分读写，检查逻辑地址、故障 PC 和已定义的完整现场，并保留内核实际 siginfo/ESR；这不代替同条件原生信号逐字节对照。interrupt 事件在发布前调用原 Context.setInterrupt，验证取得 pending 中断时不执行 guest 前缀并清除标记；运行中的异步中断另需完整线程生命周期支持。单消费者复用压力不能代替多消费者的确定性交错、完整 Hosted、普通程序或性能验收。
 
 `bash shim/tools/syscall-tests.sh SERIAL REPORT_DIR [CPU_MASK]` 在设备运行新 Rust 双页服务与当前原 Go `syscallThread.syscall`/hosted `waitSyscall`。测试通过 Go overlay 加入独立入口，原生产源码不变；保留真实参数、errno、同机原生 membarrier query 对照，并双向核验整页共享数据。30 秒是这个独立互通会话的诊断期限，不改变上游 gVisor baseline 时限。测试 peer 的 stdin/FD 约定不进入产品控制协议。
 

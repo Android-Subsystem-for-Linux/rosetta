@@ -37,7 +37,7 @@ fn defined_memory_fault_state_preserves_full_guest_pstate_on_public_entry() {
             else {
                 panic!("expected PROT_NONE access fault")
             };
-            assert_eq!((fault.signal, fault.address), (libc::SIGSEGV, 32));
+            assert_eq!((fault.signal(), fault.address()), (libc::SIGSEGV, 32));
             assert_eq!(
                 fault.native_pc,
                 Some(
