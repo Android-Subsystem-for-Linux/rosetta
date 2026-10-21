@@ -2,6 +2,7 @@
 mod dispatch;
 mod forwarding;
 mod info;
+mod stack;
 
 pub use info::{Fault, SignalInfo};
 
@@ -11,16 +12,15 @@ use std::{
     cell::UnsafeCell,
     io,
     marker::PhantomData,
+    ptr::NonNull,
     rc::Rc,
     sync::{
-        Mutex, OnceLock,
+        OnceLock,
         atomic::{AtomicBool, AtomicPtr, Ordering},
     },
 };
 
 struct Slot {
-    next: *mut Slot,
-    claimed: AtomicBool,
     active: AtomicPtr<Active>,
 }
 
@@ -59,27 +59,17 @@ static OLD: [AtomicPtr<Previous>; 5] = [const { AtomicPtr::new(std::ptr::null_mu
 static INSTALLED: OnceLock<Result<(), i32>> = OnceLock::new();
 // handler 只 get，不初始化。进程级 handler 存活期间不能删除或复用 key。
 static OWNER: OnceLock<Result<libc::pthread_key_t, i32>> = OnceLock::new();
-static HEAD: AtomicPtr<Slot> = AtomicPtr::new(std::ptr::null_mut());
-static REGISTRATION: Mutex<()> = Mutex::new(());
 
 /// 绑定当前原生线程；guest Frame 可以在不同执行线程之间交接。
 pub struct Registration {
-    slot: &'static Slot,
+    // 清 TLS 失败时必须留下这一个 inactive 节点；不能让 key 指向已释放内存。
+    slot: NonNull<Slot>,
     key: libc::pthread_key_t,
+    _stack: stack::Stack,
     _owner: PhantomData<Rc<()>>,
 }
 
 impl Registration {
-    #[cfg(test)]
-    pub(super) fn slot_count() -> usize {
-        let mut count = 0;
-        let mut node = HEAD.load(Ordering::Acquire);
-        while let Some(slot) = unsafe { node.as_ref() } {
-            count += 1;
-            node = slot.next;
-        }
-        count
-    }
     pub fn new() -> io::Result<Self> {
         let key = match *OWNER.get_or_init(|| {
             let mut key = 0;
@@ -89,47 +79,29 @@ impl Registration {
             Ok(key) => key,
             Err(error) => return Err(io::Error::from_raw_os_error(error)),
         };
+        if !unsafe { libc::pthread_getspecific(key) }.is_null() {
+            return Err(io::Error::other("execution thread already registered"));
+        }
+        let stack = stack::Stack::install()?;
         match *INSTALLED.get_or_init(Self::install) {
             Ok(()) => {}
             Err(error) => return Err(io::Error::from_raw_os_error(error)),
         }
-        if !unsafe { libc::pthread_getspecific(key) }.is_null() {
-            return Err(io::Error::other("execution thread already registered"));
-        }
-        let _guard = REGISTRATION
-            .lock()
-            .map_err(|_| io::Error::other("signal registry lock poisoned"))?;
-        let mut node = HEAD.load(Ordering::Acquire);
-        while let Some(slot) = unsafe { node.as_ref() } {
-            if slot
-                .claimed
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                return Self::bind(slot, key);
-            }
-            node = slot.next;
-        }
-        // 节点地址在信号读者存活时不失效；空节点复用，空间只随并发执行
-        // 线程的高水位增长，不为历次线程创建持续分配，也没有固定数量上限。
-        let slot = Box::leak(Box::new(Slot {
-            next: HEAD.load(Ordering::Acquire),
-            claimed: AtomicBool::new(true),
+        // handler 只读本线程 TLS，没有跨线程读者或回收期，不需要永久链表。
+        // 裸指针发布前即交出 Box 的活期借用；整个 TLS 活期不再经过 Box
+        // Deref/可变借用，detach 成功后才还原 Box 并释放。
+        let slot = Box::into_raw(Box::new(Slot {
             active: AtomicPtr::new(std::ptr::null_mut()),
         }));
-        HEAD.store(slot, Ordering::Release);
-        Self::bind(slot, key)
-    }
-
-    fn bind(slot: &'static Slot, key: libc::pthread_key_t) -> io::Result<Self> {
-        let error = unsafe { libc::pthread_setspecific(key, (slot as *const Slot).cast()) };
+        let error = unsafe { libc::pthread_setspecific(key, slot.cast()) };
         if error != 0 {
-            slot.claimed.store(false, Ordering::Release);
+            unsafe { drop(Box::from_raw(slot)) };
             return Err(io::Error::from_raw_os_error(error));
         }
         Ok(Self {
-            slot,
+            slot: NonNull::new(slot).expect("Box allocation is non-null"),
             key,
+            _stack: stack,
             _owner: PhantomData,
         })
     }
@@ -147,13 +119,13 @@ impl Registration {
             fault: UnsafeCell::new(None),
             failed: UnsafeCell::new(None),
         };
-        self.slot
+        unsafe { self.slot.as_ref() }
             .active
             .store((&active as *const Active).cast_mut(), Ordering::Release);
         let target = executable.artifact.target();
         let dit = frame.isa() == crate::source::Isa::A64 && target.guest_a64().dit();
         let pstate = unsafe { asm::enter(active.frame, address, dit) };
-        self.slot
+        unsafe { self.slot.as_ref() }
             .active
             .store(std::ptr::null_mut(), Ordering::Release);
         if let Some(error) = unsafe { *active.failed.get() } {
@@ -174,6 +146,9 @@ impl Registration {
             }
             let mut action = old;
             action.sa_sigaction = Self::handle as *const () as usize;
+            // SA_ONSTACK 也影响未登记的 ART/宿主线程，必须保留原选择。
+            // 当前生成码始终使用有效 host SP，不能为未来 native-SP 候选
+            // 提前改变全进程的旧 handler 栈语义。
             action.sa_flags = (action.sa_flags & !libc::SA_RESETHAND) | libc::SA_SIGINFO;
             OLD[index].store(
                 Box::into_raw(Box::new(Previous {
@@ -206,13 +181,15 @@ impl Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        self.slot
+        unsafe { self.slot.as_ref() }
             .active
             .store(std::ptr::null_mut(), Ordering::Release);
-        // key 在进程期内始终有效。清 TLS 失败时不能复用该槽，否则当前
-        // 线程的旧指针可能访问另一线程的新 Active。
+        // 同线程信号要先返回，Drop 才能继续；TLS 清成功后 handler 不再
+        // 能取得节点。不存在跨线程扫描者，因此立即释放即可。
         if unsafe { libc::pthread_setspecific(self.key, std::ptr::null()) } == 0 {
-            self.slot.claimed.store(false, Ordering::Release);
+            unsafe { drop(Box::from_raw(self.slot.as_ptr())) };
+        } else {
+            log::error!("failed to clear signal TLS; retaining inactive registration node");
         }
     }
 }

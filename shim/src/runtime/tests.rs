@@ -20,6 +20,7 @@ mod recovery;
 mod registers;
 mod reservation;
 mod signal_info;
+mod signal_stack;
 mod sp_alignment;
 mod syscall;
 mod target;

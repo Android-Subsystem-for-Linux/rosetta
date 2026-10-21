@@ -151,7 +151,7 @@ DBT 的 SVC 没有经过宿主内核 SIGSYS 回卷，回交使用已有 `Context
 
 Thread 的 active 标记只记录它实际承担的共享计数义务，防止停止和析构重复减数。等待保留睡眠前第二次领取，封住 Sentry 因 active 充足而不 kick 的窗口；没有任务才进入原 wake-token/futex 路径。spinning FIFO 是 Rust 执行端私有状态，Go 不观察其内存布局；它按原算法管理超时及再排队，不增加共享 schema。关闭只唤醒 numThreadsToWakeup 这个 worker 等待 key，重复到真实退出再 join；不修改共享预算或伪造 Context 完成。
 
-当前独立调用端已用真实 Go producer、kick 决策和 SleepOnState 驱动上述路径。它不等于完整产品入口：原生线程启动闸、执行过滤、独立信号栈、运行中中断、Msg 的执行阶段切换和执行器死亡联动仍须一起接入；仅在进入代码前消费 Interrupt 不能使无限循环 guest 可被打断。
+当前独立调用端已用真实 Go producer、kick 决策和 SleepOnState 驱动上述路径。它不等于完整产品入口：原生线程启动闸、执行过滤、运行中中断、Msg 的执行阶段切换和执行器死亡联动仍须一起接入；仅在进入代码前消费 Interrupt 不能使无限循环 guest 可被打断。
 
 ## 生成代码的成本约束
 
@@ -220,9 +220,13 @@ PRFM/PRFUM 是预取提示，保留地址与提示编码，但不做数据访问
 
 首次执行线程登记时安装进程级同步故障处置。先检查信号来源：`kill`、`pthread_kill`、排队通知等宿主异步信号即使打断生成码，也交给原处置，不能读作 guest 访存地址。内核同步故障才按原生 PC 判断是否归当前执行实例；非本实例的信号同样转交原处置，保留宿主默认终止和原处理函数。信号处理过程保持 errno，不分配、不取锁。
 
-当前线程身份通过一个进程期内常驻的 pthread key 查询，执行期间只发布或清空当前 Active，不反复设置 TLS。未登记的宿主线程查询结果为空。登记节点只在冷路径分配和复用，地址稳定、数量按并发登记高水位增长；注销先清 Active 和 TLS，再归还节点。信号侧不调用 gettid、不遍历其他线程。Box64 的 `thread_get_emu_no_create` 同样使用 `pthread_getspecific`；[Bionic 的实现](https://android.googlesource.com/platform/bionic/+/main/libc/bionic/pthread_key.cpp)是固定次数的线程局部读，没有分配、锁或系统调用。这是 Android 平台实现的依据，不是 POSIX 对所有平台的保证，也不能代替完整故障路径的真机耗时对照。当前验证在独立 Android 原生进程完成，ART 内的处置链和完整 Linux guest 信号路径仍须产品接入验证。
+当前线程身份通过一个进程期内常驻的 pthread key 查询，执行期间只发布或清空当前 Active，不反复设置 TLS。未登记的宿主线程查询结果为空。Registration 独占一个由 Box 分配的稳定节点，发布 TLS 前转成原始所有权，活期持 NonNull，不让 Box 的独占借用与 handler 裸指针交错；没有全局节点链、登记锁或池。handler 只读取本线程节点。注销先清 Active 和 TLS，成功后才还原 Box 并释放。同线程信号返回后注销才继续，因此没有跨线程回收期；清 TLS 失败时保留该 inactive 节点并记录错误，防止 key 指向已释放内存。信号侧不调用 gettid、不遍历其他线程。Box64 的 `thread_get_emu_no_create` 同样使用 `pthread_getspecific`；[Bionic 的实现](https://android.googlesource.com/platform/bionic/+/main/libc/bionic/pthread_key.cpp)是固定次数的线程局部读，没有分配、锁或系统调用。这是 Android 平台实现的依据，不是 POSIX 对所有平台的保证，也不能代替完整故障路径的真机耗时对照。
 
-信号文件按同一个 `Registration` 的职责组织：`signal.rs` 维护登记和生命周期，`signal/dispatch.rs` 处理当前执行实例的同步故障与恢复，`signal/forwarding.rs` 保留宿主处置链，`signal/info.rs` 管理完整 siginfo 值及 Fault。它们共享唯一登记节点与活动实例，不增加第二份线程身份或管理器。
+Registration 同时独占该线程的独立信号栈，复用 Reservation 提供两端 PROT_NONE 保护带和按需提交的 RW 内部，不占用 guest 栈。容量至少 128 KiB，并覆盖两份内核最小帧及 64 KiB handler 工作区；内核最小帧优先读取 AT_MINSIGSTKSZ，较老内核缺席时使用平台 UAPI 静态最小值，再按实际宿主页对齐。栈机制在正常登记时各调用一次 mmap、mprotect、sigaltstack，正常注销时调用 sigaltstack 和 munmap；不在每次 run 分配或重装。注销恢复原 sigaltstack，成功后才释放映射；恢复失败时记录错误并保留映射，不能让内核引用悬空的 ss_sp。该容量不是任意深度嵌套信号的保证。
+
+SA_ONSTACK 是进程全局的 action 标记，dispatcher 保留每个原 action 的该位；只有原来要求信号栈的信号才由内核选择本线程当前 altstack，未登记线程的选择不变。当前生成码的硬件 SP 始终是有效 host SP，因此此策略满足当前执行前提。不能直接把硬件 SP 换成 guest SP：届时须先解决强制选栈与宿主链透明转交，不能只开 SA_ONSTACK 后直接调用旧 handler。[DynamoRIO 的原生信号递送](https://github.com/DynamoRIO/dynamorio/blob/d8c05b4db67be9edc11152a563da692a2fa83837/core/unix/signal.c#L6594)包含完整帧重建，涉及不同职责范围；[Frida 的直接转交](https://github.com/frida/frida-gum/blob/d496938af399b9048dd6b0c44849f97d5a943799/gum/backend-posix/gumexceptor-posix.c#L498)也不保证原 handler 的栈选择，不能照搬为透明性依据。线程附着期间替换了该线程的 altstack，ART 内的处置链和完整 Linux guest 信号路径仍须产品接入验证。
+
+信号文件按同一个 `Registration` 的职责组织：`signal.rs` 维护登记和生命周期，`signal/stack.rs` 拥有并恢复本线程信号栈，`signal/dispatch.rs` 处理当前执行实例的同步故障与恢复，`signal/forwarding.rs` 保留宿主处置链，`signal/info.rs` 管理完整 siginfo 值及 Fault。它们共享唯一登记节点与活动实例，不增加第二份线程身份或管理器。
 
 ## 当前能力边界
 
