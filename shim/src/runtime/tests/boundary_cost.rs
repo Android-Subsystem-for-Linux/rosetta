@@ -1,6 +1,6 @@
 //! 显式设备计时：独立 Native C ABI 与真实 Engine 入退场，不代表产品耗时。
 
-mod kernel;
+pub(in crate::runtime::tests) mod kernel;
 mod timing;
 
 use super::*;

@@ -1,5 +1,6 @@
 //! ring CAS 后的唯一现场所有者；完成消耗 token，发布后不再触碰 payload。
 
+mod execute;
 mod payload;
 
 use super::{Thread, ticks};
@@ -80,7 +81,9 @@ impl<'a, 'q> Context<'a, 'q> {
                     fault.syndrome.unwrap_or(0),
                 )
             }
-            Stop::Boundary(_) => return Err(io::Error::from_raw_os_error(libc::EINVAL)),
+            Stop::Boundary(_) | Stop::Interrupted => {
+                return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            }
         };
         let context = ManuallyDrop::new(self);
         context.store(&info, syndrome);

@@ -1,8 +1,16 @@
 //! 执行线程登记与进程信号处置。信号侧只读稳定节点和不可变产物，不分配、不等锁。
+mod control;
 mod dispatch;
 mod forwarding;
 mod info;
+mod install;
+mod mask;
+pub(in crate::runtime) mod pipe;
+mod recovery;
+mod run;
 mod stack;
+
+pub(super) use run::Entry;
 
 pub use info::{Fault, SignalInfo};
 
@@ -16,12 +24,15 @@ use std::{
     rc::Rc,
     sync::{
         OnceLock,
-        atomic::{AtomicBool, AtomicPtr, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, Ordering},
     },
 };
 
 struct Slot {
     active: AtomicPtr<Active>,
+    receiver: UnsafeCell<Option<pipe::ThreadReceiver>>,
+    pending: AtomicU32,
+    error: AtomicI32,
 }
 
 struct Active {
@@ -48,14 +59,15 @@ struct Previous {
     reset: AtomicBool,
 }
 
-const SIGNALS: [i32; 5] = [
+const SIGNALS: [i32; 6] = [
     libc::SIGSEGV,
     libc::SIGBUS,
     libc::SIGILL,
     libc::SIGFPE,
     libc::SIGTRAP,
+    libc::SIGCHLD,
 ];
-static OLD: [AtomicPtr<Previous>; 5] = [const { AtomicPtr::new(std::ptr::null_mut()) }; 5];
+static OLD: [AtomicPtr<Previous>; 6] = [const { AtomicPtr::new(std::ptr::null_mut()) }; 6];
 static INSTALLED: OnceLock<Result<(), i32>> = OnceLock::new();
 // handler 只 get，不初始化。进程级 handler 存活期间不能删除或复用 key。
 static OWNER: OnceLock<Result<libc::pthread_key_t, i32>> = OnceLock::new();
@@ -66,6 +78,7 @@ pub struct Registration {
     slot: NonNull<Slot>,
     key: libc::pthread_key_t,
     _stack: stack::Stack,
+    previous_blocked: Option<bool>,
     _owner: PhantomData<Rc<()>>,
 }
 
@@ -92,6 +105,9 @@ impl Registration {
         // Deref/可变借用，detach 成功后才还原 Box 并释放。
         let slot = Box::into_raw(Box::new(Slot {
             active: AtomicPtr::new(std::ptr::null_mut()),
+            receiver: UnsafeCell::new(None),
+            pending: AtomicU32::new(0),
+            error: AtomicI32::new(0),
         }));
         let error = unsafe { libc::pthread_setspecific(key, slot.cast()) };
         if error != 0 {
@@ -102,80 +118,9 @@ impl Registration {
             slot: NonNull::new(slot).expect("Box allocation is non-null"),
             key,
             _stack: stack,
+            previous_blocked: None,
             _owner: PhantomData,
         })
-    }
-
-    #[inline]
-    pub(super) unsafe fn execute(
-        &mut self,
-        executable: &Executable,
-        frame: &mut Frame,
-        address: u64,
-    ) -> io::Result<Option<Fault>> {
-        let active = Active {
-            executable,
-            frame,
-            fault: UnsafeCell::new(None),
-            failed: UnsafeCell::new(None),
-        };
-        unsafe { self.slot.as_ref() }
-            .active
-            .store((&active as *const Active).cast_mut(), Ordering::Release);
-        let target = executable.artifact.target();
-        let dit = frame.isa() == crate::source::Isa::A64 && target.guest_a64().dit();
-        let pstate = unsafe { asm::enter(active.frame, address, dit) };
-        unsafe { self.slot.as_ref() }
-            .active
-            .store(std::ptr::null_mut(), Ordering::Release);
-        if let Some(error) = unsafe { *active.failed.get() } {
-            return Err(io::Error::other(error));
-        }
-        let fault = unsafe { *active.fault.get() };
-        if fault.is_none() && frame.isa() == crate::source::Isa::A64 {
-            frame.merge_a64_pstate(pstate, target.a64_pstate_mask());
-        }
-        Ok(fault)
-    }
-
-    fn install() -> Result<(), i32> {
-        for (index, signal) in SIGNALS.into_iter().enumerate() {
-            let mut old: libc::sigaction = unsafe { core::mem::zeroed() };
-            if unsafe { libc::sigaction(signal, std::ptr::null(), &mut old) } != 0 {
-                return Self::rollback(index);
-            }
-            let mut action = old;
-            action.sa_sigaction = Self::handle as *const () as usize;
-            // SA_ONSTACK 也影响未登记的 ART/宿主线程，必须保留原选择。
-            // 当前生成码始终使用有效 host SP，不能为未来 native-SP 候选
-            // 提前改变全进程的旧 handler 栈语义。
-            action.sa_flags = (action.sa_flags & !libc::SA_RESETHAND) | libc::SA_SIGINFO;
-            OLD[index].store(
-                Box::into_raw(Box::new(Previous {
-                    action: old,
-                    reset: AtomicBool::new(false),
-                })),
-                Ordering::Release,
-            );
-            if unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) } != 0 {
-                return Self::rollback(index);
-            }
-        }
-        Ok(())
-    }
-
-    fn rollback(installed: usize) -> Result<(), i32> {
-        let error = io::Error::last_os_error()
-            .raw_os_error()
-            .unwrap_or(libc::EIO);
-        for (index, signal) in SIGNALS.into_iter().enumerate().take(installed) {
-            if let Some(old) = unsafe { OLD[index].load(Ordering::Acquire).as_ref() } {
-                unsafe {
-                    libc::sigaction(signal, &old.action, std::ptr::null_mut());
-                }
-            }
-        }
-        Err(error)
     }
 }
 
@@ -190,6 +135,11 @@ impl Drop for Registration {
             unsafe { drop(Box::from_raw(self.slot.as_ptr())) };
         } else {
             log::error!("failed to clear signal TLS; retaining inactive registration node");
+        }
+        if let Some(blocked) = self.previous_blocked
+            && let Err(error) = mask::Mask::set(blocked)
+        {
+            log::error!("failed to restore control signal mask: {error}");
         }
     }
 }

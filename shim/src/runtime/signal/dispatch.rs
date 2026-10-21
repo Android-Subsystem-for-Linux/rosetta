@@ -37,12 +37,32 @@ impl Drop for Errno {
 }
 
 impl Registration {
+    unsafe fn forward_pending(signal: i32, info: *mut libc::siginfo_t, raw: *mut libc::c_void) {
+        unsafe { Self::forward(signal, info, raw) };
+        // 控制信号可能嵌套在旧 handler 内：它当时不能跳出 Rust，只留下
+        // sticky pending。旧 handler 返回后，必须用外层真实 guest 现场
+        // 再检查，不能因为 pipe 已由内层读空而回到无限 guest 循环。
+        let _after_handler_errno = Errno::save();
+        unsafe { Self::control(raw) };
+    }
+
     pub(super) unsafe extern "C" fn handle(
         signal: i32,
         info: *mut libc::siginfo_t,
         raw: *mut libc::c_void,
     ) {
         let mut errno = Errno::save();
+        if signal == libc::SIGCHLD {
+            // Linux 对有专属 code 的信号用 SI_SIGIO 区分 fasync；普通 child
+            // 通知仍转交原链。标准信号可合并，所以转交后也须读控制 pipe。
+            if unsafe { (*info).si_code } == libc::SI_SIGIO && unsafe { Self::control(raw) } {
+                return;
+            }
+            errno.restore();
+            errno.restore = false;
+            unsafe { Self::forward_pending(signal, info, raw) };
+            return;
+        }
         let code = unsafe { (*info).si_code };
         // 用户投递的信号可能恰好打断生成码，但不是该指令产生的故障。
         // 它们的 siginfo union 也不包含同步访存的 si_addr。
@@ -50,7 +70,7 @@ impl Registration {
             errno.restore();
             errno.restore = false;
             unsafe {
-                Self::forward(signal, info, raw);
+                Self::forward_pending(signal, info, raw);
             }
             return;
         }
@@ -61,78 +81,56 @@ impl Registration {
         // Bionic 的 pthread_getspecific 只查询已存在的线程数据，不分配、
         // 不加锁；未登记的宿主线程得到空指针。这里不能用会惰性初始化
         // 的 Rust thread_local!，也不依赖 Bionic 私有 TLS 槽位。
-        let key = OWNER.get().and_then(|result| result.as_ref().ok());
-        if let Some(slot) =
-            key.and_then(|key| unsafe { libc::pthread_getspecific(*key).cast::<Slot>().as_ref() })
+        if let Some(slot) = unsafe { Self::current().as_ref() }
             && let Some(active) = unsafe { slot.active.load(Ordering::Acquire).as_ref() }
         {
-            let executable = unsafe { &*active.executable };
             let context = unsafe { &mut *raw.cast::<libc::ucontext_t>() };
-            let base = executable.mapping.execute.as_ptr() as u64 + executable.offset as u64;
-            if let Some(offset) = context.uc_mcontext.pc.checked_sub(base)
-                && offset < executable.artifact.code().len() as u64
-            {
+            if let Some(offset) = unsafe { active.offset(context.uc_mcontext.pc) } {
                 // 同线程恢复期间不允许递归使用正在改写的记录。
                 slot.active.store(std::ptr::null_mut(), Ordering::Release);
                 let mut context = SignalContext::new(context);
-                let saved = unsafe { &mut *active.frame };
-                let result = context
-                    .capture()
-                    .map_err(SignalFailure::from)
-                    .and_then(|native| {
-                        executable
-                            .artifact
-                            .recover(offset as u32, &native, saved)
-                            .map_err(SignalFailure::from)
-                            .map(|frame| (native, frame))
-                    });
-                if let Ok((native, recovered)) = result {
-                    let points = executable.artifact.state_points();
-                    let index = points
-                        .partition_point(|point| point.start <= offset as u32)
-                        .checked_sub(1);
-                    let point = index
-                        .and_then(|index| points.get(index))
-                        .filter(|point| (offset as u32) < point.end);
-                    let guest_memory = point.is_some_and(|point| point.memory);
-                    let address = if guest_memory {
+                let result = unsafe { active.recover(&mut context, offset) };
+                if let Ok(recovered) = result {
+                    let saved = unsafe { &*active.frame };
+                    let address = if recovered.memory {
                         native_address.wrapping_sub(saved.window_base)
                     } else {
-                        recovered.pc
+                        saved.pc
                     };
                     match captured.with_fault_address(address) {
                         None => unsafe {
                             *active.failed.get() = Some(SignalFailure::SignalInfo { signal, code });
                         },
                         Some(_)
-                            if !guest_memory && matches!(signal, libc::SIGSEGV | libc::SIGBUS) =>
+                            if !recovered.memory
+                                && matches!(signal, libc::SIGSEGV | libc::SIGBUS) =>
                         unsafe {
                             *active.failed.get() = Some(SignalFailure::Internal {
                                 signal,
-                                pc: native.pc,
+                                pc: recovered.native_pc,
                             });
                         },
                         Some(captured) => unsafe {
-                            *active.fault.get() =
-                                Some(Fault::native(captured, native.pc, native.syndrome));
+                            *active.fault.get() = Some(Fault::native(
+                                captured,
+                                recovered.native_pc,
+                                recovered.syndrome,
+                            ));
                         },
                     }
-                    *saved = recovered;
                 } else if let Err(error) = result {
                     unsafe {
                         *active.failed.get() = Some(error);
                     }
                 }
-                let dit = saved.isa() == crate::source::Isa::A64
-                    && executable.artifact.target().guest_a64().dit();
-                context.redirect(asm::fault_return_address(dit), active.frame as u64);
+                unsafe { active.redirect(&mut context, false) };
                 return;
             }
         }
         errno.restore();
         errno.restore = false;
         unsafe {
-            Self::forward(signal, info, raw);
+            Self::forward_pending(signal, info, raw);
         }
     }
 }

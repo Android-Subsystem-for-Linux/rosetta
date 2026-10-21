@@ -35,10 +35,7 @@ pub(super) fn run() -> io::Result<()> {
                     unsafe { Thread::new(queue, space, STUB + layout.message, 7, resource) }?;
                 ready_tx.send(()).map_err(io::Error::other)?;
                 while let Some(mut context) = consumer.wait(stop)? {
-                    let event = match context.take_interrupt() {
-                        Some(event) => event,
-                        None => unsafe { execution.run(code, context.frame_mut(), base) }?,
-                    };
+                    let event = unsafe { context.execute(&mut execution, code, base) }?;
                     context.complete(event)?;
                 }
                 Ok(())

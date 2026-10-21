@@ -2735,5 +2735,140 @@
       "tests/build/reports/a64shim-prestudy-20261020/cse-v2/device-run/isb-native-app/stdout": "6e295fac682b2b0e1f7434972fdba696c2f937f01e2fc887f008523bb494aaab",
       "tests/build/reports/a64shim-prestudy-20261020/cse-v2/device-run/pipe-isb-native-app/stdout": "726b39115cbc3876f97503fb90f1e6b7ac2d4f210dfabfefa3fc2b78028037e4"
     }
+  },
+  "shim原生线程控制与入场": {
+    "结论": "../architecture/shim.md",
+    "性质": "新shim独立原生控制、现场和NOP API绝对成本；非APK、普通程序、Box64倍率或纯翻译性能验收",
+    "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB；A78 CPU7 mask80、A55 CPU0 mask1；不锁频",
+    "构建": {
+      "dev": {
+        "测试二进制": "083a722c2ac40861a98cee2d35863afeb978892272d1f0c581ec844b5f014c31",
+        "编译器指纹": "8a3aaba968fd4a67cb7f9528d47fa6a6",
+        "构建": "standalone Android dev opt2; no APK",
+        "源清单": {
+          "路径": "tests/build/reports/shim-hosted-thread-20261021/build-manifest.json",
+          "SHA256": "23d2a9c2018a437f9a12efed85c57e8536439634a6b1dddd4d33560aa5cf4911"
+        },
+        "实际构建记录": {
+          "路径": "tests/build/reports/shim-hosted-thread-20261021/build-final.jsonl",
+          "SHA256": "2f92cb9f1ac8ceb18735bd5f242469aead5e5c67446942d181d8d0687caba783"
+        },
+        "默认库回归": "A78/A55各194通过、14显式忽略；独立库，不是产品baseline",
+        "默认日志": {
+          "tests/build/reports/shim-hosted-thread-20261021/verified-cpu7/device.log": "69f645d6bfa69363c8c1a1463ef645c64e528b4761a419620ed6c70a51f82381",
+          "tests/build/reports/shim-hosted-thread-20261021/verified-cpu0/device.log": "86c8cf528e8c82f425bfd80c00ca2b918086552b59c5b6bd0cf95cdb578ac93b"
+        }
+      },
+      "release": {
+        "测试二进制": "248bea24266dc31198ab3d966de07b8cdd2afa015f74069add3d1df7beea6c73",
+        "编译器指纹": "318a8d8aac6762e24867b6fc0a8ee2cc",
+        "构建": "standalone Android release opt3 LTO codegen1; no APK",
+        "源清单": {
+          "路径": "tests/build/reports/shim-hosted-thread-20261021/release/build-manifest.json",
+          "SHA256": "52e83fb0a642536820209f21bdbd398ca486f9ee55113342d5b70401762d7b46"
+        },
+        "实际构建记录": {
+          "路径": "tests/build/reports/shim-hosted-thread-20261021/release/build-final.jsonl",
+          "SHA256": "7ce59fd7b559caad8728c2743dee7af9b37c896a1856ac5bb1b95996f398ff5a"
+        },
+        "默认库回归": "A78/A55各194通过、14显式忽略；独立库，不是产品baseline",
+        "默认日志": {
+          "tests/build/reports/shim-hosted-thread-20261021/release/verified-cpu7/device.log": "73b5b0be68d87ea976d9cac7d56bb68b76050d65b58b9b32898a673fd641f599",
+          "tests/build/reports/shim-hosted-thread-20261021/release/verified-cpu0/device.log": "aca7644027c6a1b477d7496bb213bff32a6a700e7abc4af6bc553f5de285b0b1"
+        }
+      }
+    },
+    "输入": "真实单一Queue Context token、A64 NOP、x0=0x2468ace013579bdf、x1=0、flags=0；每调用重置入口PC；每层8批各131072次，四层轮转后倒序轮转",
+    "计时范围": "Native C ABI或完整run/Context.execute及Frame输入复位、结果分类/同形缓冲收集；编译、发布、映射、认领、绑定、预热、首触页、完整Msg快照和校验在外；最终真实SVC消费token并核Frame/TC/SIGSYS",
+    "指令与控制": "普通原始text每核342次ISA/相对PC投递尝试：335个组合实际捕获、7个不可达；不是335个互异物理PC。旧166默认通过及655source/code/points、177native参考保留；实际global ASM289词经逐字解码及ELF PT_LOAD核验",
+    "DIT": "自有API36.1 arm64模拟器dev两虚核各旧8正向；控制每核384次状态/相对PC组合尝试、372个组合捕获、12个不可达，非372个互异物理PC。host/guest四组合；release仅vCPU0同样通过。手机DIT缺席，模拟器只证明功能；专用fault/abortadapter未逐PC覆盖",
+    "Go队列互通": [
+      {
+        "cpu": 7,
+        "event": "syscall",
+        "rounds": 16390,
+        "Rust": "7eb540fb0299591e756785b8294b2fd8be0e2e8bb35550379549d4e2874cd6f2",
+        "Go": "eaac6d0fd423faa5e99c11e41fdb174faed92e69072773b9a0e93435215bf892",
+        "log_sha256": "8749e66e8af7d49c535399f8a0775633d414cdbeae54b459087e7a6dc6a553e1"
+      },
+      {
+        "cpu": 7,
+        "event": "read",
+        "rounds": 128,
+        "Rust": "7eb540fb0299591e756785b8294b2fd8be0e2e8bb35550379549d4e2874cd6f2",
+        "Go": "eaac6d0fd423faa5e99c11e41fdb174faed92e69072773b9a0e93435215bf892",
+        "log_sha256": "b36516f21a64e836238f92720ed3359abcff2e32a09e5c36286d32bfda319c94"
+      },
+      {
+        "cpu": 7,
+        "event": "write",
+        "rounds": 128,
+        "Rust": "7eb540fb0299591e756785b8294b2fd8be0e2e8bb35550379549d4e2874cd6f2",
+        "Go": "eaac6d0fd423faa5e99c11e41fdb174faed92e69072773b9a0e93435215bf892",
+        "log_sha256": "c59a8e8dcc9d00f37b150b740381636dda43c3bd5901badec2be536942a2be55"
+      },
+      {
+        "cpu": 7,
+        "event": "interrupt",
+        "rounds": 128,
+        "Rust": "7eb540fb0299591e756785b8294b2fd8be0e2e8bb35550379549d4e2874cd6f2",
+        "Go": "eaac6d0fd423faa5e99c11e41fdb174faed92e69072773b9a0e93435215bf892",
+        "log_sha256": "5bf729cf58934e64c2a3342a05e3ac532a4b267507fee19c538381fb24a741f6"
+      },
+      {
+        "cpu": 0,
+        "event": "syscall",
+        "rounds": 16390,
+        "Rust": "7eb540fb0299591e756785b8294b2fd8be0e2e8bb35550379549d4e2874cd6f2",
+        "Go": "eaac6d0fd423faa5e99c11e41fdb174faed92e69072773b9a0e93435215bf892",
+        "log_sha256": "8749e66e8af7d49c535399f8a0775633d414cdbeae54b459087e7a6dc6a553e1"
+      },
+      {
+        "cpu": 0,
+        "event": "read",
+        "rounds": 128,
+        "Rust": "7eb540fb0299591e756785b8294b2fd8be0e2e8bb35550379549d4e2874cd6f2",
+        "Go": "eaac6d0fd423faa5e99c11e41fdb174faed92e69072773b9a0e93435215bf892",
+        "log_sha256": "b36516f21a64e836238f92720ed3359abcff2e32a09e5c36286d32bfda319c94"
+      },
+      {
+        "cpu": 0,
+        "event": "write",
+        "rounds": 128,
+        "Rust": "7eb540fb0299591e756785b8294b2fd8be0e2e8bb35550379549d4e2874cd6f2",
+        "Go": "eaac6d0fd423faa5e99c11e41fdb174faed92e69072773b9a0e93435215bf892",
+        "log_sha256": "c59a8e8dcc9d00f37b150b740381636dda43c3bd5901badec2be536942a2be55"
+      },
+      {
+        "cpu": 0,
+        "event": "interrupt",
+        "rounds": 128,
+        "Rust": "7eb540fb0299591e756785b8294b2fd8be0e2e8bb35550379549d4e2874cd6f2",
+        "Go": "eaac6d0fd423faa5e99c11e41fdb174faed92e69072773b9a0e93435215bf892",
+        "log_sha256": "5bf729cf58934e64c2a3342a05e3ac532a4b267507fee19c538381fb24a741f6"
+      }
+    ],
+    "质量": "完整./gradlew qualityCheck --warning-mode fail成功，46秒；Android全目标Clippy与rustfmt通过",
+    "尚缺": "完整Hosted Create/Start/Ready、出生mask/过滤Caller、取消join及协议页生命周期、源码/JIT/AOT缓存、完整ISA/x64LinuxABI、UniFFI/APK与普通程序/完整baseline/端到端性能",
+    "冻结文件": {
+      "tests/build/reports/shim-hosted-thread-20261021/entry-cost-summary.json": "e96d52b30c4bab15164a3264eaa70304168a1b492fa31b9303a74db375653884",
+      "tests/build/reports/shim-hosted-thread-20261021/profile-environment.json": "26c8a9cfedc2c935a5a1ee07a970c76eba6a5d48901d9c50770d6b320f6b0a6e",
+      "tests/build/reports/shim-hosted-thread-20261021/source-and-regression.json": "47a3517985a4c2174f37446444ecd66dd16b379b2ebd84f99a1bcacde71d657d",
+      "tests/build/reports/shim-hosted-thread-20261021/quality-final.log": "c1bf234ef05a52cc3624268b69296398214f32e21241c7ab88ab138be32a9098",
+      "tests/build/reports/shim-hosted-thread-20261021/clippy-final.log": "9c340892ace228c8783c74980cbbd5370fc98c5cf445009b14d1a37dfe8d1d56",
+      "tests/build/reports/shim-hosted-thread-20261021/fmt-final.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tests/build/reports/shim-hosted-thread-20261021/boundary-driver-source-proof.json": "f6e6f40dae08e76302ed8f52aaa02e8d61a5da7c9a8489b00eb0887957120244",
+      "tests/build/reports/shim-hosted-thread-20261021/entry-cost-cpu7/emission/queue-entry-cost/entry-cost.jsonl": "ef78b064fe1be352f624b69b271f1d05b1b2e9b98c6a181b6101488d6f012434",
+      "tests/build/reports/shim-hosted-thread-20261021/entry-cost-cpu7/device.log": "768a3bd77a1e9a05ea8e09af600d9ada682aa6a5d1058a4b59bb1e1ff09137d0",
+      "tests/build/reports/shim-hosted-thread-20261021/entry-cost-cpu0/emission/queue-entry-cost/entry-cost.jsonl": "a9b96a12d2cfd599d6c88b0b5dd34b3466c8457ffe10dda8fe6d1829d60b0ed7",
+      "tests/build/reports/shim-hosted-thread-20261021/entry-cost-cpu0/device.log": "f49812c388dfa0878376145efae5f01a82c1b12581be4a0443fedaa28719041f",
+      "tests/build/reports/shim-hosted-thread-20261021/release/entry-cost-cpu7/emission/queue-entry-cost/entry-cost.jsonl": "bc21919fac7dc642013d6cb9ead30e8eaf4986522d07763f7a79a17cae8894ae",
+      "tests/build/reports/shim-hosted-thread-20261021/release/entry-cost-cpu7/device.log": "5efd32ec3879735e688b560da430574a5f148d6d33ac1d3090b4d619929e9676",
+      "tests/build/reports/shim-hosted-thread-20261021/release/entry-cost-cpu0/emission/queue-entry-cost/entry-cost.jsonl": "06cee2147e6efa9fa59582ed4f692e63120819402de7ef2eb4196a28d647c2c0",
+      "tests/build/reports/shim-hosted-thread-20261021/release/entry-cost-cpu0/device.log": "c9afe715b86d09ae37cc07b0a3312219d9f3a4688ad2c8d413ddd9cd426f39bb",
+      "tests/build/reports/shim-hosted-thread-20261021/release-and-entry-cost.json": "5f7d3b007553320441bf033b6a6da81746d7c53fc0c90ca29302165bb1dd1db9",
+      "tests/build/reports/shim-hosted-thread-20261021/go-interop.json": "f5c477d659499ac37905f226bd3efdaaa0975884fd9bd1ed7042f96e9cb1183e",
+      "tests/build/reports/shim-hosted-thread-20261021/boundary-comparison-summary.json": "c3d617d5331a024cc28efce96c639f4bc1884e32b004d5135d2a4faf1a71f143"
+    }
   }
 }

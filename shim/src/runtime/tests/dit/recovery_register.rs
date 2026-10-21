@@ -46,6 +46,9 @@ fn register_msr_recovers_before_preload_at_commit_and_after_commit() {
                     &format!("commit={commit} stop={stop:?}\nframe={state:#?}"),
                 );
                 match stop {
+                    Stop::Interrupted => {
+                        panic!("unexpected control notice in unbound recovery test")
+                    }
                     Stop::Fault(fault) => {
                         assert_eq!(fault.signal(), libc::SIGTRAP);
                         assert_eq!(fault.native_pc, Some(native_address(&code, offset)));

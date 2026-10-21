@@ -134,6 +134,7 @@ fn capture_child() {
             state_pointer,
             executable.mapping.execute.as_ptr() as u64 + executable.offset as u64,
             false,
+            std::ptr::null(),
         );
     }
     std::process::exit(3); // 此处表示注入点不可达，不算捕获通过。

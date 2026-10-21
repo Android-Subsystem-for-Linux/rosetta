@@ -9,11 +9,18 @@ mod address_space;
 mod arena;
 mod boundary_cost;
 mod context_faults;
+mod control_drain;
+mod control_mask;
+mod control_nested;
+mod control_signals;
 mod dit;
 mod execution;
 mod faults;
+mod filter;
 mod host_signals;
+mod interrupt;
 mod memory;
+mod pipe;
 mod pstate;
 mod queue;
 mod recovery;
@@ -94,5 +101,9 @@ unsafe fn run(code: &Executable, state: &mut Frame, window: u64) -> io::Result<E
     match result {
         Stop::Boundary(kind) => Ok(kind),
         Stop::Fault(fault) => Err(io::Error::other(format!("unexpected fault {fault:?}"))),
+        Stop::Interrupted => Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "unexpected native control notice",
+        )),
     }
 }

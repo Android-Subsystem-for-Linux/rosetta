@@ -48,13 +48,13 @@ unsafe extern "C" {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kernel {
+pub(in crate::runtime::tests) enum Kernel {
     Nop,
     Loop,
 }
 
 impl Kernel {
-    pub(super) fn function(self) -> unsafe extern "C" fn(u64, u64) -> u64 {
+    pub(in crate::runtime::tests) fn function(self) -> unsafe extern "C" fn(u64, u64) -> u64 {
         match self {
             Self::Nop => shim_test_boundary_nop,
             Self::Loop => shim_test_boundary_loop,
@@ -68,7 +68,7 @@ impl Kernel {
         }
     }
 
-    pub(super) fn publish(
+    pub(in crate::runtime::tests) fn publish(
         self,
         isa: Isa,
         arena: &mut Arena,

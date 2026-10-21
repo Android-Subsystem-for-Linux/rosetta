@@ -1,6 +1,7 @@
 //! 独立 Rust queue API 验证；手工 producer 不代替原 Go peer 互通。
 mod claims;
 mod completion;
+mod entry_cost;
 mod fixture;
 mod lifecycle;
 mod peer;

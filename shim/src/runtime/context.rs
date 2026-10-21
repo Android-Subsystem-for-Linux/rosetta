@@ -24,6 +24,9 @@ pub enum ContextError {
 }
 
 impl<'a> SignalContext<'a> {
+    pub(super) fn set_return(&mut self, value: u64) {
+        self.context.uc_mcontext.regs[0] = value;
+    }
     pub(super) fn redirect(&mut self, pc: u64, frame: u64) {
         self.context.uc_mcontext.pc = pc;
         self.context.uc_mcontext.regs[28] = frame;

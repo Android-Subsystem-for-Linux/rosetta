@@ -2,11 +2,14 @@
 use super::{Executable, Fault, signal};
 use crate::{ir::ExitKind, state::Frame};
 use std::io;
+use std::{os::fd::OwnedFd, sync::atomic::AtomicU32};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
     Boundary(ExitKind),
     Fault(Fault),
+    /// 原生控制通知；调用者确认当前共享 Interrupt/停止条件后决定动作。
+    Interrupted,
 }
 
 pub struct ExecutionThread {
@@ -14,6 +17,16 @@ pub struct ExecutionThread {
 }
 
 impl ExecutionThread {
+    /// 在实际执行线程中接管并绑定 Sentry 的非阻塞控制 pipe。
+    /// 成功后该线程将 SIGCHLD 专用于控制，注销时恢复原 mask 这一位。
+    pub fn bind_interrupt(&mut self, fd: OwnedFd) -> io::Result<()> {
+        self.registration.bind_interrupt(fd)
+    }
+
+    /// 先确认旧通知，再读取当前 Context 的共享 Interrupt。不能反序。
+    pub fn acknowledge_interrupt(&mut self) -> io::Result<bool> {
+        self.registration.acknowledge_interrupt()
+    }
     pub fn new() -> io::Result<Self> {
         #[cfg(target_os = "android")]
         android_logger::init_once(
@@ -30,13 +43,25 @@ impl ExecutionThread {
     ///
     /// # Safety
     /// window_base 必须按 32 字节对齐，指向调用方独占并保持存活的 guest 地址窗口。所有
-    /// guest 地址只能访问该窗口或产生宿主故障，不能指向宿主对象；代码不并发修改，程序必须终止。
-    /// 同步故障返回 Stop::Fault；异步中断与 systrap 尚未接入，不能用作产品执行入口。
+    /// guest 地址只能访问该窗口或产生宿主故障，不能指向宿主对象；代码不并发修改。
+    /// 程序须能终止，或已绑定控制 pipe 且有外部通知来源。受控执行线程须屏蔽本模块
+    /// 未托管的异步信号，避免通知藏在不受控宿主 handler 内后直接返回 guest。
+    /// 同步故障返回 Fault，原生控制返回 Interrupted；完整 Hosted 生命周期仍未接入。
     pub unsafe fn run(
         &mut self,
         executable: &Executable,
         frame: &mut Frame,
         window_base: u64,
+    ) -> io::Result<Stop> {
+        unsafe { self.execute(executable, frame, window_base, None) }
+    }
+
+    pub(super) unsafe fn execute(
+        &mut self,
+        executable: &Executable,
+        frame: &mut Frame,
+        window_base: u64,
+        message: Option<&AtomicU32>,
     ) -> io::Result<Stop> {
         if frame.isa() != executable.artifact.source().isa() {
             return Err(io::Error::other("frame ISA differs from artifact"));
@@ -59,11 +84,14 @@ impl ExecutionThread {
                 .cast::<u8>()
                 .add(executable.offset)
         };
-        let fault = unsafe { self.registration.execute(executable, frame, address as u64) };
+        let stop = unsafe {
+            self.registration
+                .execute(executable, frame, address as u64, message)
+        };
         frame.host_sp = 0;
         frame.entry = 0;
-        if let Some(fault) = fault? {
-            return Ok(Stop::Fault(fault));
+        if let Some(stop) = stop? {
+            return Ok(stop);
         }
         frame.materialize_flags().map_err(io::Error::other)?;
         let (kind, _) = ExitKind::decode(frame.exit).map_err(io::Error::other)?;

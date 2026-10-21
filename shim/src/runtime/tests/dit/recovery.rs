@@ -115,6 +115,9 @@ fn every_reachable_word_recovers_current_dit_across_completion_and_cold_exits() 
                     &format!("offset={offset} stop={result:?}\nframe={state:#?}"),
                 );
                 match result {
+                    Stop::Interrupted => {
+                        panic!("unexpected control notice in unbound recovery test")
+                    }
                     Stop::Fault(fault) => {
                         assert_eq!(fault.signal(), libc::SIGTRAP, "{name}");
                         assert_eq!(
