@@ -16,6 +16,7 @@ mod memory;
 mod pstate;
 mod recovery;
 mod registers;
+mod reservation;
 mod sp_alignment;
 mod target;
 mod undefined;

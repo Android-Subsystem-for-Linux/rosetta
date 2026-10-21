@@ -32,10 +32,15 @@ flowchart LR
 | `runtime::ExecutionThread` | 绑定创建它的原生线程，不能跨线程移动。入口登记当前执行实例，退出清除登记；同步故障恢复 Frame 后返回 `Stop::Fault`，正常退出返回 `Stop::Boundary`。 |
 | `runtime::control::ControlServer` | 拥有一条既定 P2P 控制连接及其压力监测任务。接收映射 FD、主动报告真实 FD 压力；取消时同步打断 socket。调度、执行线程停止与产品构造尚未接入。 |
 | `runtime::files::Table` | 沿用[映射文件交付契约](../ipc/mapping-files.md)，只维护一份资源与关联。控制服务在锁外导入 FD、取得 dev/inode，再校验关联与退役并原子提交序号；映射取得 Arc 后不持表锁，退役不撤销仍被持有的 FD。 |
+| `runtime::memory::Reservation` | 独占一段精确容量的原生预留区，两端各保留一个实际宿主页大小的保护带。替换、保护及清空仅限内部范围，清空以 PROT_NONE 固定映射替换，最后销毁才释放预留区。完整地址投影、映射簿和 Hosted 生命周期尚未接入。 |
 | `recovery` | 纯 Rust 的位置解释和架构恢复，基于原生快照与保存帧恢复当前支持的状态；不访问宿主内存、不分配、不等锁。 |
 | `state::Frame` | 独立执行器的寄存器帧。A64 保存全部 GPR、逻辑 SP、完整 guest PSTATE、Q0–Q31、FPCR/FPSR 和虚拟 TLS；按 Target 托管 NZCV 和可选 DIT。x64 当前只保存已实现整数指令所需的 GPR、RFLAGS 与 FS/GS，完整 SIMD、x87 等架构状态尚未完成。 |
 
 原生交互和 `unsafe` 只在 `runtime`。源码、操作、解码、发射和恢复层禁止 `unsafe`。`ExecutionThread::run` 仍有明确的原生前提：调用方保证 guest 地址只能访问它拥有的地址窗口或产生故障，不能指向宿主对象，且源码不并发修改、程序能够终止。窗口基址须按 32 字节对齐，入口在改变 Frame 前校验；产品的页对齐窗口满足此条件。地址平移因此保留当前最宽 SIMD Q pair 的天然对齐和对齐块边界，包括 Arm FEAT_LS64WB 的 32 字节访问条件，不在每次访存前检查。独立同步故障返回已经接入；systrap、异步中断和完整程序生命周期尚未接入，因此还不能替代产品入口。
+
+预留区采用 Linux 的匿名 PROT_NONE、MAP_NORESERVE 映射，不自动缩小请求容量或建立全局基址镜像。QEMU 的 [reserved_va 解除映射路径](https://github.com/qemu/qemu/blob/v10.0.0/linux-user/mmap.c#L254)同样用 MAP_FIXED 的 PROT_NONE 替换保留地址。这里的严格范围接口不接受上游全空间清扫参数；后续地址空间层须先投影到实际 guest 窗口或 stub 私有区域。空闲 stub 归还时保留执行器地址空间，最终停止且所有执行线程、信号和共享视图读者退出以后才能销毁预留区。
+
+会扩张映射范围的 MAP_GROWSDOWN、MAP_HUGETLB 和 hugetlbfs 文件不接受；普通文件替换在冷路径用 fstatfs 核对文件系统类型，该成本不计为免费。参数检查失败不触碰映射；真正的 MAP_FIXED、mprotect 失败沿用原生错误，不能宣称旧 VMA 已回滚。完整映射簿仍须处理这项一致性边界，不能以元数据未提交代替内核回滚。预留区使用实际宿主页粒度，但这不表示 Hosted 已支持 16KiB 页：现行共享消息要求两个独立 4KiB 页、不同 RO/RW 权限，不能通过扩大映射冒充相同协议。
 
 后端代码按发射职责组织，所有发射方法共享同一个 `Compiler`，不复制代码缓冲、标签、恢复布局或 SP 对齐证明。访存的执行与成功后恢复点放在同一处维护。
 

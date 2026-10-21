@@ -15,6 +15,7 @@ pub mod context;
 pub mod control;
 mod execution;
 pub mod files;
+pub mod memory;
 mod signal;
 pub use execution::{ExecutionThread, Stop};
 pub use signal::Fault;
