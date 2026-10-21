@@ -1,0 +1,153 @@
+//! 唯一地址空间：低位 guest 窗口、高位 stub 私有投影与映射记录。
+mod projection;
+mod update;
+
+use super::{
+    Reservation,
+    ledger::{Entry, Ledger},
+};
+use crate::runtime::files::{FileResource, Table};
+use std::{io, ops::Range, sync::Arc};
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug, thiserror::Error)]
+pub enum MappingError {
+    #[error(transparent)]
+    System(#[from] io::Error),
+    #[error("address space cannot continue: {original}; recovery: {recovery}")]
+    Unusable {
+        #[source]
+        original: io::Error,
+        recovery: io::Error,
+    },
+}
+
+impl MappingError {
+    pub fn original(&self) -> &io::Error {
+        match self {
+            Self::System(error)
+            | Self::Unusable {
+                original: error, ..
+            } => error,
+        }
+    }
+}
+
+/// 借用真实映射记录；不复制资源所有者或建立第二份区间状态。
+pub struct Mapping<'a> {
+    pub range: Range<u64>,
+    pub offset: u64,
+    pub protection: i32,
+    pub flags: i32,
+    pub resource: Option<&'a Arc<FileResource>>,
+}
+
+impl<'a> Mapping<'a> {
+    fn from_entry(start: u64, entry: &'a Entry) -> Self {
+        Self {
+            range: start..entry.end,
+            offset: entry.offset,
+            protection: entry.protection,
+            flags: entry.flags,
+            resource: entry.resource.as_ref(),
+        }
+    }
+}
+
+pub struct AddressSpace {
+    // None 表示已放弃不能再证明归属的原生区域，绝不再整区 Drop 它。
+    guest: Option<Reservation>,
+    stub: Option<Reservation>,
+    stub_start: u64,
+    files: Arc<Table>,
+    // None 表示真实原生失败后无法再提供可信的权限/来源记录。
+    ledger: Option<Ledger>,
+}
+
+impl AddressSpace {
+    /// 容量必须已满足调用方的 minimum_capacity 承诺，不自动缩小。
+    /// 此地址空间承接既定的 4KiB guest/shared ABI，不能在 16KiB 宿主页上
+    /// 静默扩大两个权限不同的 4KiB 共享页。
+    pub fn new(capacity: usize, stub: Range<u64>, files: Arc<Table>) -> io::Result<Self> {
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if page_size < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if page_size != 4096 {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "hosted address space requires 4KiB host pages",
+            ));
+        }
+        if capacity == 0
+            || !capacity.is_multiple_of(4096)
+            || stub.start < capacity as u64
+            || stub.start >= stub.end
+            || !stub.start.is_multiple_of(4096)
+            || !stub.end.is_multiple_of(4096)
+        {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        let stub_bytes = usize::try_from(stub.end - stub.start)
+            .map_err(|_| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
+        Ok(Self {
+            guest: Some(Reservation::new(capacity)?),
+            stub: Some(Reservation::new(stub_bytes)?),
+            stub_start: stub.start,
+            files,
+            ledger: Some(Ledger::new()),
+        })
+    }
+
+    pub fn window_base(&self) -> io::Result<u64> {
+        self.live()?;
+        Ok(self.guest.as_ref().expect("live guest").base())
+    }
+
+    pub fn capacity(&self) -> io::Result<u64> {
+        self.live()?;
+        Ok(self.guest.as_ref().expect("live guest").capacity() as u64)
+    }
+
+    pub fn mapping(&self, address: u64) -> io::Result<Option<Mapping<'_>>> {
+        self.live()?;
+        Ok(self
+            .ledger
+            .as_ref()
+            .expect("live ledger")
+            .get(address)
+            .map(|(start, entry)| Mapping::from_entry(start, entry)))
+    }
+
+    pub fn mappings(&self) -> io::Result<impl Iterator<Item = Mapping<'_>>> {
+        self.live()?;
+        Ok(self
+            .ledger
+            .as_ref()
+            .expect("live ledger")
+            .iter()
+            .map(|(start, entry)| Mapping::from_entry(start, entry)))
+    }
+
+    fn live(&self) -> io::Result<()> {
+        if self.guest.is_none() || self.stub.is_none() || self.ledger.is_none() {
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "address space is no longer usable",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn ledger_error(error: super::ledger::LedgerError) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidInput, error)
+    }
+
+    fn native_protection(protection: i32) -> i32 {
+        // 原始 guest 执行权限留在区间簿；宿主只执行 Arena 的产物。
+        protection & !libc::PROT_EXEC
+    }
+}

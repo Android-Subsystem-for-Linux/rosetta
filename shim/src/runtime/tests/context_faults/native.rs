@@ -3,12 +3,12 @@
 use std::io;
 
 mod parent;
-pub(super) use parent::reference;
+pub(in crate::runtime::tests) use parent::reference;
 
 const MAGIC: u64 = 0x4e41_5449_5645_4553;
 
 #[derive(Debug)]
-pub(super) struct Observation {
+pub(in crate::runtime::tests) struct Observation {
     pub signal: i32,
     pub code: i32,
     pub address: u64,

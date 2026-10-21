@@ -59,7 +59,7 @@ unsafe extern "C" fn capture(signal: i32, info: *mut libc::siginfo_t, raw: *mut 
     unsafe { (*raw.cast::<libc::ucontext_t>()).uc_mcontext.pc = packet[4] + 4 };
 }
 
-pub(in super::super) fn reference(
+pub(in crate::runtime::tests) fn reference(
     store: bool,
     address: *mut u8,
     value: u64,

@@ -30,7 +30,7 @@ pub(super) fn run(table: Arc<Table>) -> io::Result<()> {
             }
             ["WRITE", identity] => {
                 let resource = table.get(identity.parse().map_err(invalid)?)?;
-                let result = rustix::io::pwrite(resource.file.as_ref(), b"o", 0)
+                let result = rustix::io::pwrite(resource.file().as_ref(), b"o", 0)
                     .map(|_| 0)
                     .unwrap_or_else(|error| error.raw_os_error());
                 writeln!(output, "WRITE {result}")?;
@@ -72,7 +72,7 @@ fn invalid(error: impl std::fmt::Display) -> io::Error {
 
 fn mapping(output: &mut impl Write, resource: &FileResource) -> io::Result<()> {
     let mut bytes = [0u8; 64];
-    let count = rustix::io::pread(resource.file.as_ref(), &mut bytes, 0)?;
+    let count = rustix::io::pread(resource.file().as_ref(), &mut bytes, 0)?;
     writeln!(
         output,
         "MAPPING 0 {}",

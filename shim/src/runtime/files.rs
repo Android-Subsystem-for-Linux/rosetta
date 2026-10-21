@@ -8,21 +8,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-pub struct FileResource {
-    pub file: Arc<OwnedFd>,
-    /// 内容别名使用 dev/inode；同一 inode 的不同打开描述仍是不同资源。
-    pub identity: (u64, u64),
-}
-
-impl FileResource {
-    fn new(file: Arc<OwnedFd>) -> io::Result<Self> {
-        let stat = rustix::fs::fstat(&file)?;
-        Ok(Self {
-            file,
-            identity: (stat.st_dev as u64, stat.st_ino as u64),
-        })
-    }
-}
+mod resource;
+pub use resource::FileResource;
 
 #[derive(Debug, zbus::DBusError)]
 #[zbus(prefix = "com.github.rosetta.Executor.Error")]
@@ -199,7 +186,7 @@ impl Table {
                 return Ok(applied);
             }
         }
-        // fstat、分配和失败 FD 回收不占表锁；提交前重新核对序号，避免
+        // fstat/fcntl、分配和失败 FD 回收不占表锁；提交前重新核对序号，避免
         // 准备期间另一批已提交后覆盖其结果。Sentry 原本串行发送更新。
         let batch = update.prepare()?;
         let mut released = Vec::with_capacity(batch.retired.len());

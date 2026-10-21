@@ -5,6 +5,10 @@ use std::{
     os::fd::{AsRawFd, BorrowedFd},
 };
 
+mod error;
+mod recovery;
+pub use error::FixedError;
+
 /// 由调用方明确指定容量的宿主地址区间，两端各保留一个真实宿主页的保护带。
 /// 不产生 Rust 内存引用；访问其中的字节仍由原生执行者承担同步及有效性责任。
 pub struct Reservation {
@@ -95,7 +99,8 @@ impl Reservation {
     /// 空洞；返回后不能无条件重试或 Drop。
     /// 若无法在排他的地址空间操作环境中证明并恢复完整所有权，调用方必须
     /// 放弃本对象（例如 mem::forget）且不再使用其地址，或直接结束原生进程。
-    /// 仅用户态参数检查失败不改变所有权；不能仅凭 errno 推断失败阶段。
+    /// BeforeUpdate 表示尚未调用 MAP_FIXED；NativeUpdate 表示已调用并失败，
+    /// 不能仅凭 errno 推断失败阶段或所有权。
     pub unsafe fn replace(
         &mut self,
         offset: usize,
@@ -104,24 +109,32 @@ impl Reservation {
         flags: i32,
         file: Option<BorrowedFd<'_>>,
         file_offset: u64,
-    ) -> io::Result<()> {
-        let address = self.address(offset, length)?;
+    ) -> Result<(), FixedError> {
+        let address = self
+            .address(offset, length)
+            .map_err(FixedError::BeforeUpdate)?;
         if flags & libc::MAP_FIXED == 0
             || flags & linux_raw_sys::general::MAP_FIXED_NOREPLACE as i32 != 0
             || flags & libc::MAP_GROWSDOWN != 0
             || flags & libc::MAP_HUGETLB != 0
             || !file_offset.is_multiple_of(self.page_size as u64)
         {
-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            return Err(FixedError::BeforeUpdate(io::Error::from_raw_os_error(
+                libc::EINVAL,
+            )));
         }
         let native_offset = libc::off_t::try_from(file_offset)
-            .map_err(|_| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
+            .map_err(|_| FixedError::BeforeUpdate(io::Error::from_raw_os_error(libc::EOVERFLOW)))?;
         if flags & libc::MAP_ANONYMOUS == 0
             && let Some(file) = file
-            && rustix::fs::fstatfs(file)?.f_type as u64
+            && rustix::fs::fstatfs(file)
+                .map_err(|error| FixedError::BeforeUpdate(error.into()))?
+                .f_type as u64
                 == u64::from(linux_raw_sys::general::HUGETLBFS_MAGIC)
         {
-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            return Err(FixedError::BeforeUpdate(io::Error::from_raw_os_error(
+                libc::EINVAL,
+            )));
         }
         let result = unsafe {
             libc::mmap(
@@ -134,7 +147,7 @@ impl Reservation {
             )
         };
         if result == libc::MAP_FAILED {
-            return Err(io::Error::last_os_error());
+            return Err(FixedError::NativeUpdate(io::Error::last_os_error()));
         }
         Ok(())
     }
@@ -152,7 +165,7 @@ impl Reservation {
     ///
     /// # Safety
     /// 与 [`Self::replace`] 相同；匿名 MAP_FIXED 失败也不能假定预留仍完整。
-    pub unsafe fn reset(&mut self, offset: usize, length: usize) -> io::Result<()> {
+    pub unsafe fn reset(&mut self, offset: usize, length: usize) -> Result<(), FixedError> {
         unsafe {
             self.replace(
                 offset,

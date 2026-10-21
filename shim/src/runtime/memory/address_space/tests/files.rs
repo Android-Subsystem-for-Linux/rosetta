@@ -1,0 +1,85 @@
+use super::*;
+
+#[test]
+fn split_offsets_and_retired_fd_live_exactly_until_the_last_mapping_drops() {
+    let file = Fixture::opened(4, &[rustix::fs::OFlags::RDWR])
+        .pop()
+        .unwrap();
+    let table = Fixture::table(file);
+    let resource = table.get(10).unwrap();
+    let weak = Arc::downgrade(&resource);
+    let fd = resource.file().as_raw_fd();
+    drop(resource);
+    let mut space = Fixture::space(Arc::clone(&table));
+    let base = space.window_base().unwrap();
+    unsafe { space.map(Fixture::arguments(0, 3 * PAGE, RW, SHARED, PAGE)) }.unwrap();
+    unsafe { space.protect(PAGE, PAGE, libc::PROT_READ) }.unwrap();
+    assert_eq!(
+        Fixture::entries(&space),
+        vec![
+            (0..PAGE, PAGE, RW),
+            (PAGE..2 * PAGE, 2 * PAGE, libc::PROT_READ),
+            (2 * PAGE..3 * PAGE, 3 * PAGE, RW)
+        ]
+    );
+    for index in 0..3 {
+        assert_eq!(Fixture::byte(base + index * PAGE), index as u8 + 2);
+    }
+    Fixture::anonymous(&mut space, PAGE, PAGE, RW);
+    Fixture::retired(&table);
+    assert_eq!(table.resource_count(), 0);
+    assert_eq!(
+        table.get(10).err().unwrap().raw_os_error(),
+        Some(libc::EBADF)
+    );
+    for address in [0, 2 * PAGE] {
+        let mapping = space.mapping(address).unwrap().unwrap();
+        assert_eq!(mapping.offset, address + PAGE);
+        assert!(Arc::ptr_eq(
+            mapping.resource.unwrap(),
+            &weak.upgrade().unwrap()
+        ));
+    }
+    assert!(space.mapping(PAGE).unwrap().unwrap().resource.is_none());
+    unsafe { space.unmap(0, PAGE) }.unwrap();
+    assert!(weak.upgrade().is_some());
+    assert_eq!(Fixture::byte(base + 2 * PAGE), 4);
+    unsafe { space.unmap(2 * PAGE, PAGE) }.unwrap();
+    assert!(weak.upgrade().is_none());
+    assert_eq!(unsafe { libc::fcntl(fd, libc::F_GETFD) }, -1);
+    assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EBADF));
+    assert_eq!(Fixture::byte(base + PAGE), 0);
+}
+
+#[test]
+fn shared_writes_change_the_file_while_private_dirty_pages_remain_private() {
+    let file = Fixture::opened(3, &[rustix::fs::OFlags::RDWR])
+        .pop()
+        .unwrap();
+    let table = Fixture::table(file);
+    let mut space = Fixture::space(Arc::clone(&table));
+    let base = space.window_base().unwrap();
+    unsafe { space.map(Fixture::arguments(0, PAGE, RW, PRIVATE, PAGE)) }.unwrap();
+    unsafe { space.map(Fixture::arguments(PAGE, PAGE, RW, SHARED, PAGE)) }.unwrap();
+    Fixture::store(base + 11, 0xa1);
+    assert_eq!(Fixture::byte(base + PAGE + 11), 2);
+    Fixture::store(base + PAGE + 11, 0xb2);
+    assert_eq!(Fixture::byte(base + 11), 0xa1);
+    let mut expected: Vec<u8> = (1..=3)
+        .flat_map(|value| vec![value; PAGE as usize])
+        .collect();
+    expected[PAGE as usize + 11] = 0xb2;
+    let mut actual = vec![0; expected.len()];
+    let resource = table.get(10).unwrap();
+    assert_eq!(
+        rustix::io::pread(resource.file(), &mut actual, 0).unwrap(),
+        actual.len()
+    );
+    assert_eq!(actual, expected);
+    assert_eq!(Fixture::permissions(base).as_deref(), Some("rw-p"));
+    assert_eq!(Fixture::permissions(base + PAGE).as_deref(), Some("rw-s"));
+    drop(resource);
+    drop(table);
+    assert_eq!(Fixture::byte(base + 11), 0xa1);
+    assert_eq!(Fixture::byte(base + PAGE + 11), 0xb2);
+}

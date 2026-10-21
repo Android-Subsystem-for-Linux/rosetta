@@ -29,7 +29,7 @@ impl Fixture {
         });
     }
 
-    fn must_succeed<T>(result: io::Result<T>) -> T {
+    fn must_succeed<T, E>(result: Result<T, E>) -> T {
         match result {
             Ok(value) => value,
             Err(_) => {
@@ -61,8 +61,8 @@ impl Fixture {
         unsafe { std::ptr::write_volatile((base as usize + offset) as *mut u8, value) }
     }
 
-    fn errno<T>(result: io::Result<T>, expected: i32) {
-        assert_eq!(result.err().unwrap().raw_os_error(), Some(expected));
+    fn errno<T, E: Into<io::Error>>(result: Result<T, E>, expected: i32) {
+        assert_eq!(result.err().unwrap().into().raw_os_error(), Some(expected));
     }
 
     fn permissions(address: u64) -> Option<String> {

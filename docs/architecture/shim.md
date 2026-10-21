@@ -31,8 +31,9 @@ flowchart LR
 | `runtime::Executable` | 持有产物、执行偏移和代码区的共享所有权。Arena 销毁后已发布实例仍有效，最后一个持有者释放两份映射。不与旧运行时共享缓存。 |
 | `runtime::ExecutionThread` | 绑定创建它的原生线程，不能跨线程移动。入口登记当前执行实例，退出清除登记；同步故障恢复 Frame 后返回 `Stop::Fault`，正常退出返回 `Stop::Boundary`。 |
 | `runtime::control::ControlServer` | 拥有一条既定 P2P 控制连接及其压力监测任务。接收映射 FD、主动报告真实 FD 压力；取消时同步打断 socket。调度、执行线程停止与产品构造尚未接入。 |
-| `runtime::files::Table` | 沿用[映射文件交付契约](../ipc/mapping-files.md)，只维护一份资源与关联。控制服务在锁外导入 FD、取得 dev/inode，再校验关联与退役并原子提交序号；映射取得 Arc 后不持表锁，退役不撤销仍被持有的 FD。 |
-| `runtime::memory::Reservation` | 独占一段精确容量的原生预留区，两端各保留一个实际宿主页大小的保护带。替换、保护及清空仅限内部范围，清空以 PROT_NONE 固定映射替换，最后销毁才释放预留区。完整地址投影、映射簿和 Hosted 生命周期尚未接入。 |
+| `runtime::files::Table` | 沿用[映射文件交付契约](../ipc/mapping-files.md)，只维护一份资源与关联。控制服务在锁外导入 FD、取得 dev/inode 与不可变访问模式，再校验关联与退役并原子提交序号；映射取得 Arc 后不持表锁，退役不撤销仍被持有的 FD。O_PATH 不被误认成可读映射，不缓存可变 seals 或状态标志。 |
+| `runtime::memory::Reservation` | 独占一段精确容量的原生预留区，两端各保留一个实际宿主页大小的保护带。替换、保护及清空仅限内部范围，清空以 PROT_NONE 固定映射替换；只管理原生区域，不保存 guest 映射记录或协议状态。 |
+| `runtime::memory::AddressSpace` | 独占 guest/stub 两个预留区、复用同一文件资源表，并维护一份区间簿。支持映射、权限与解除映射的逻辑地址投影、FD 引用及分段偏移；原生失败只在证明重新取得范围后恢复所有者，否则返回不可继续的错误。完整 Hosted、源码缓存同步和共享协议视图尚未接入。 |
 | `recovery` | 纯 Rust 的位置解释和架构恢复，基于原生快照与保存帧恢复当前支持的状态；不访问宿主内存、不分配、不等锁。 |
 | `state::Frame` | 独立执行器的寄存器帧。A64 保存全部 GPR、逻辑 SP、完整 guest PSTATE、Q0–Q31、FPCR/FPSR 和虚拟 TLS；按 Target 托管 NZCV 和可选 DIT。x64 当前只保存已实现整数指令所需的 GPR、RFLAGS 与 FS/GS，完整 SIMD、x87 等架构状态尚未完成。 |
 
@@ -45,6 +46,12 @@ flowchart LR
 MAP_FIXED 错误可能已解除旧映射，空洞可被宿主其他分配者占用，因此 `replace` 和 `reset` 是原生层的 unsafe 接口：调用方负责与执行者和内存读者同步，不能使仍存活的 Rust 引用或协议视图失效；失败后若不能证明并恢复完整所有权，就必须放弃对象及其地址或结束原生进程，不能无条件重试、panic 展开后整区 Drop，也不能用 MAP_FIXED 覆盖未知映射补洞。完整地址空间层尚须处理恢复、失败和停止语义，unsafe 标注本身没有解决这一级问题。[Linux v5.4 mmap_region](https://github.com/torvalds/linux/blob/v5.4/mm/mmap.c#L1706) 在解除旧映射后仍会调用可失败的文件映射方法；[mprotect](https://github.com/torvalds/linux/blob/v5.4/mm/mprotect.c#L450) 也可能部分提交。
 
 预留区使用实际宿主页粒度，但这不表示 Hosted 已支持 16KiB 页：现行共享消息要求两个独立 4KiB 页、不同 RO/RW 权限，不能通过扩大映射冒充相同协议。
+
+`AddressSpace` 使用显式容量和 stub 逻辑范围构造，当前要求 4KiB 宿主页。guest 地址投影为 `B + G`；高位 stub 地址投影为独立原生区域的 `S + (G - stub_start)`，不能直接加到 guest 基址。全空间解除映射先与两个实际拥有的逻辑区间相交；映射与保护不能跨投影边界或裁剪后成功。最终返回的 mmap 地址仍是请求的逻辑值。Native EXEC 被去除，原 guest 权限留在区间簿；完整取指、execute-only 与私有脏页的来源读取仍需后续接入验证。
+
+区间簿以起点为唯一索引，拆分保留文件偏移及同一 Arc 资源。只在修改完成后检查受影响范围与相邻项，合并地址、偏移连续、权限/flags 相同且资源 Arc 相同的记录；不把同 inode 的不同打开描述合并，也不跨真实空洞。权限更新依逻辑映射顺序提交，遇到后段只读资源或缺口时保留已成功的前缀；不把一次原生 mprotect 失败当作整段未改变。
+
+固定更新在调用原生函数前即用 ManuallyDrop 暂停该所有者的析构。`FixedError::BeforeUpdate` 才能无条件回装原所有者；`NativeUpdate` 仅尝试一次整段 PROT_NONE 的 MAP_FIXED_NOREPLACE，且不带 MAP_FIXED。精确返回原地址才证明重新取得整段 VA，此时移除旧逻辑映射并保留原 errno；这没有恢复旧内容。EEXIST 可能是旧映射、部分映射或宿主抢入，不能推断归属，也不覆盖补洞。无法恢复时放弃该预留区、使地址空间不可用，未知区间不再整区析构；调用方必须停止执行并结束该执行器，不能无限空闲复用。原生保护出现无法确定的部分失败时，同样禁止后续使用映射簿，但仍连续拥有的区域可正常析构。该失败路径不增加逐访存检查或常驻 VMA 轮询；完整执行器的停止和死亡确认仍须接入。
 
 后端代码按发射职责组织，所有发射方法共享同一个 `Compiler`，不复制代码缓冲、标签、恢复布局或 SP 对齐证明。访存的执行与成功后恢复点放在同一处维护。
 

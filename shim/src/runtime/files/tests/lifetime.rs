@@ -57,14 +57,18 @@ fn equal_inodes_keep_distinct_open_descriptions_and_permissions() {
         .unwrap();
     let read = fixture.table.get(20).unwrap();
     let write = fixture.table.get(21).unwrap();
-    assert_eq!(read.identity, write.identity);
+    assert_eq!(read.identity(), write.identity());
+    assert!(read.readable());
+    assert!(!read.writable());
+    assert!(write.readable());
+    assert!(write.writable());
     assert!(!Arc::ptr_eq(&read, &write));
-    assert_ne!(read.file.as_raw_fd(), write.file.as_raw_fd());
+    assert_ne!(read.file().as_raw_fd(), write.file().as_raw_fd());
     assert_eq!(
-        rustix::io::pwrite(&read.file, b"X", 0).unwrap_err(),
+        rustix::io::pwrite(read.file(), b"X", 0).unwrap_err(),
         rustix::io::Errno::BADF
     );
-    assert_eq!(rustix::io::pwrite(&write.file, b"X", 0).unwrap(), 1);
+    assert_eq!(rustix::io::pwrite(write.file(), b"X", 0).unwrap(), 1);
     Fixture::bytes(&read, b"Xame inode");
 }
 

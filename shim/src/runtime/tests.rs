@@ -5,6 +5,7 @@ use crate::{
     source::{Isa, Source},
 };
 
+mod address_space;
 mod arena;
 mod boundary_cost;
 mod context_faults;

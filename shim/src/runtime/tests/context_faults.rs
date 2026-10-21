@@ -1,7 +1,7 @@
 //! 真实数据访问错误保留内核 ESR；本测试不声称完成 guest ESR 转换或取指故障。
 
 use super::*;
-mod native;
+pub(super) mod native;
 
 fn mapping_at(address: u64) -> io::Result<Option<String>> {
     let maps = std::fs::read_to_string("/proc/self/maps")?;

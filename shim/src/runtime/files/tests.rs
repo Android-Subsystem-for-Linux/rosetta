@@ -7,6 +7,7 @@ use std::{
 };
 
 mod lifetime;
+mod rights;
 mod transaction;
 
 struct Fixture {
@@ -22,6 +23,15 @@ impl Fixture {
     }
 
     fn opened_pair(bytes: &[u8]) -> (File, File) {
+        let mut files = Self::opened(
+            bytes,
+            &[rustix::fs::OFlags::RDWR, rustix::fs::OFlags::RDONLY],
+        )
+        .into_iter();
+        (files.next().unwrap().into(), files.next().unwrap().into())
+    }
+
+    fn opened(bytes: &[u8], modes: &[rustix::fs::OFlags]) -> Vec<OwnedFd> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
             "shim-resource-test-{}-{}",
@@ -34,10 +44,20 @@ impl Fixture {
             .create_new(true)
             .open(&path)
             .unwrap();
-        let read = File::open(&path).unwrap();
-        std::fs::remove_file(path).unwrap();
         write.write_all(bytes).unwrap();
-        (write, read)
+        let files = modes
+            .iter()
+            .map(|mode| {
+                rustix::fs::open(
+                    &path,
+                    *mode | rustix::fs::OFlags::CLOEXEC,
+                    rustix::fs::Mode::empty(),
+                )
+                .unwrap()
+            })
+            .collect();
+        std::fs::remove_file(path).unwrap();
+        files
     }
 
     fn content(bytes: &[u8]) -> OwnedFd {
@@ -57,7 +77,7 @@ impl Fixture {
     fn bytes(resource: &FileResource, expected: &[u8]) {
         let mut bytes = vec![0; expected.len()];
         assert_eq!(
-            rustix::io::pread(&resource.file, &mut bytes, 0).unwrap(),
+            rustix::io::pread(resource.file(), &mut bytes, 0).unwrap(),
             expected.len()
         );
         assert_eq!(&bytes, expected);

@@ -66,7 +66,7 @@ fn initial_pressure_and_real_fd_rpc_follow_the_existing_contract() {
             let mapping = mappings.get(42).unwrap();
             let mut bytes = [0; 18];
             assert_eq!(
-                rustix::io::pread(&mapping.file, &mut bytes, 0).unwrap(),
+                rustix::io::pread(mapping.file(), &mut bytes, 0).unwrap(),
                 bytes.len()
             );
             assert_eq!(&bytes, b"received ownership");
@@ -114,7 +114,7 @@ fn initial_pressure_and_real_fd_rpc_follow_the_existing_contract() {
             assert_eq!(reply.body().deserialize::<u64>().unwrap(), 2);
             assert_eq!(mappings.resource_count(), 0);
             assert_eq!(
-                rustix::io::pread(&mapping.file, &mut bytes, 0).unwrap(),
+                rustix::io::pread(mapping.file(), &mut bytes, 0).unwrap(),
                 bytes.len()
             );
             client.clone().close().await.unwrap();
