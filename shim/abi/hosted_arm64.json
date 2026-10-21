@@ -1,0 +1,796 @@
+{
+  "constants": {
+    "sysmsg.AllocatedSizeofThreadContextStruct": {
+      "go_type": "uintptr",
+      "underlying": "uintptr",
+      "value": "4096"
+    },
+    "sysmsg.ContextStateFault": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.ContextState",
+      "underlying": "uint32",
+      "value": "2"
+    },
+    "sysmsg.ContextStateInvalid": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.ContextState",
+      "underlying": "uint32",
+      "value": "6"
+    },
+    "sysmsg.ContextStateNone": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.ContextState",
+      "underlying": "uint32",
+      "value": "0"
+    },
+    "sysmsg.ContextStateSyscall": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.ContextState",
+      "underlying": "uint32",
+      "value": "1"
+    },
+    "sysmsg.ContextStateSyscallCanBePatched": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.ContextState",
+      "underlying": "uint32",
+      "value": "4"
+    },
+    "sysmsg.ContextStateSyscallTrap": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.ContextState",
+      "underlying": "uint32",
+      "value": "3"
+    },
+    "sysmsg.ContextStateUnexpectedDeath": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.ContextState",
+      "underlying": "uint32",
+      "value": "5"
+    },
+    "sysmsg.GuardSize": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "4096"
+    },
+    "sysmsg.MaxFPStateLen": {
+      "go_type": "uint32",
+      "underlying": "uint32",
+      "value": "3584"
+    },
+    "sysmsg.MsgOffsetFromSharedStack": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "12288"
+    },
+    "sysmsg.PerThreadMemSize": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "32768"
+    },
+    "sysmsg.PerThreadPrivateStackOffset": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "4096"
+    },
+    "sysmsg.PerThreadPrivateStackSize": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "8192"
+    },
+    "sysmsg.PerThreadSharedStackOffset": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "16384"
+    },
+    "sysmsg.PerThreadSharedStackSize": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "16384"
+    },
+    "sysmsg.SpinningQueueMemSize": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "4096"
+    },
+    "sysmsg.StubErrorArchPrctl": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.StubError",
+      "underlying": "int32",
+      "value": "195887107"
+    },
+    "sysmsg.StubErrorBadContextID": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.StubError",
+      "underlying": "int32",
+      "value": "195887109"
+    },
+    "sysmsg.StubErrorBadSpinningQueueDecref": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.StubError",
+      "underlying": "int32",
+      "value": "195887106"
+    },
+    "sysmsg.StubErrorBadSysmsg": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.StubError",
+      "underlying": "int32",
+      "value": "195887104"
+    },
+    "sysmsg.StubErrorBadThreadState": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.StubError",
+      "underlying": "int32",
+      "value": "195887105"
+    },
+    "sysmsg.StubErrorFpStateBadHeader": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.StubError",
+      "underlying": "int32",
+      "value": "195887110"
+    },
+    "sysmsg.StubErrorFutex": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.StubError",
+      "underlying": "int32",
+      "value": "195887108"
+    },
+    "sysmsg.ThreadStateAsleep": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.ThreadState",
+      "underlying": "uint32",
+      "value": "3"
+    },
+    "sysmsg.ThreadStateDone": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.ThreadState",
+      "underlying": "uint32",
+      "value": "1"
+    },
+    "sysmsg.ThreadStateInitializing": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.ThreadState",
+      "underlying": "uint32",
+      "value": "4"
+    },
+    "sysmsg.ThreadStateNone": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.ThreadState",
+      "underlying": "uint32",
+      "value": "0"
+    },
+    "sysmsg.ThreadStatePrep": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.ThreadState",
+      "underlying": "uint32",
+      "value": "2"
+    },
+    "systrap.ERESTARTNOHAND": {
+      "go_type": "golang.org/x/sys/unix.Errno",
+      "underlying": "uintptr",
+      "value": "514"
+    },
+    "systrap.ERESTARTNOINTR": {
+      "go_type": "golang.org/x/sys/unix.Errno",
+      "underlying": "uintptr",
+      "value": "513"
+    },
+    "systrap.ERESTARTSYS": {
+      "go_type": "golang.org/x/sys/unix.Errno",
+      "underlying": "uintptr",
+      "value": "512"
+    },
+    "systrap.ERESTART_RESTARTBLOCK": {
+      "go_type": "golang.org/x/sys/unix.Errno",
+      "underlying": "uintptr",
+      "value": "516"
+    },
+    "systrap._NEW_STUB": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "1"
+    },
+    "systrap._RUN_SECCOMP_LOOP": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "6"
+    },
+    "systrap._RUN_SYSCALL_LOOP": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "5"
+    },
+    "systrap.ackReset": {
+      "go_type": "uint64",
+      "underlying": "uint64",
+      "value": "0"
+    },
+    "systrap.bucketIncrements": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "2048"
+    },
+    "systrap.contextCheckupTimeout": {
+      "go_type": "time.Duration",
+      "underlying": "int64",
+      "value": "5000000000"
+    },
+    "systrap.contextPreemptTimeout": {
+      "go_type": "time.Duration",
+      "underlying": "int64",
+      "value": "10000000"
+    },
+    "systrap.contextQueueIndexShift": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "32"
+    },
+    "systrap.deepSleepTimeoutNS": {
+      "go_type": "uint64",
+      "underlying": "uint64",
+      "value": "20000"
+    },
+    "systrap.executorActive": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap.executorPhase",
+      "underlying": "uint32",
+      "value": "0"
+    },
+    "systrap.executorCleaning": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap.executorPhase",
+      "underlying": "uint32",
+      "value": "1"
+    },
+    "systrap.executorIdle": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap.executorPhase",
+      "underlying": "uint32",
+      "value": "2"
+    },
+    "systrap.executorRetiring": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap.executorPhase",
+      "underlying": "uint32",
+      "value": "3"
+    },
+    "systrap.fastPathBackoffMin": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "2"
+    },
+    "systrap.handshakeTimeoutNS": {
+      "go_type": "uint64",
+      "underlying": "uint64",
+      "value": "500"
+    },
+    "systrap.initRegsRipAdjustment": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "4"
+    },
+    "systrap.invalidContextID": {
+      "go_type": "uint32",
+      "underlying": "uint32",
+      "value": "4278124286"
+    },
+    "systrap.invalidThreadID": {
+      "go_type": "uint32",
+      "underlying": "uint32",
+      "value": "4278124286"
+    },
+    "systrap.killed": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap.waitOutcome",
+      "underlying": "int",
+      "value": "1"
+    },
+    "systrap.maxContextQueueEntries": {
+      "go_type": "uint32",
+      "underlying": "uint32",
+      "value": "4096"
+    },
+    "systrap.maxErrno": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "4095"
+    },
+    "systrap.maxGuestContexts": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "4095"
+    },
+    "systrap.maxRecentFPFailures": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "9"
+    },
+    "systrap.minNecessaryRecordings": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "5"
+    },
+    "systrap.numConsecutiveFailsToDisableFP": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "2"
+    },
+    "systrap.numLatencyBuckets": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "80"
+    },
+    "systrap.recordingPeriod": {
+      "go_type": "time.Duration",
+      "underlying": "int64",
+      "value": "400000"
+    },
+    "systrap.sharedContextDispatch": {
+      "go_type": "gvisor.dev/gvisor/pkg/syncevent.Set",
+      "underlying": "uint64",
+      "value": "8"
+    },
+    "systrap.sharedContextKicked": {
+      "go_type": "gvisor.dev/gvisor/pkg/syncevent.Set",
+      "underlying": "uint64",
+      "value": "2"
+    },
+    "systrap.sharedContextReady": {
+      "go_type": "gvisor.dev/gvisor/pkg/syncevent.Set",
+      "underlying": "uint64",
+      "value": "1"
+    },
+    "systrap.sharedContextSlowPath": {
+      "go_type": "gvisor.dev/gvisor/pkg/syncevent.Set",
+      "underlying": "uint64",
+      "value": "4"
+    },
+    "systrap.stateChangedReset": {
+      "go_type": "uint64",
+      "underlying": "uint64",
+      "value": "0"
+    },
+    "systrap.stopped": {
+      "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap.waitOutcome",
+      "underlying": "int",
+      "value": "0"
+    },
+    "systrap.stuckContextTimeout": {
+      "go_type": "time.Duration",
+      "underlying": "int64",
+      "value": "30000000000"
+    },
+    "systrap.syscallEvent": {
+      "go_type": "golang.org/x/sys/unix.Signal",
+      "underlying": "int",
+      "value": "128"
+    },
+    "systrap.syscallStubMessageOffset": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "4096"
+    },
+    "systrap.syscallThreadMessageSize": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "8192"
+    },
+    "systrap.typicalCNTFRQ": {
+      "go_type": "untyped int",
+      "underlying": "untyped int",
+      "value": "24000000"
+    }
+  },
+  "schema_version": 1,
+  "target": {
+    "android_api": 26,
+    "cgo_enabled": true,
+    "goarch": "arm64",
+    "goos": "android",
+    "ndk_version": "30.0.16248370",
+    "tags": [
+      "rosetta_mobile_assets"
+    ]
+  },
+  "types": {
+    "Msg": {
+      "align": 8,
+      "fields": {
+        "AppStack": {
+          "align": 8,
+          "go_type": "uint64",
+          "offset": 32,
+          "size": 8,
+          "underlying": "uint64"
+        },
+        "Context": {
+          "align": 8,
+          "go_type": "uint64",
+          "offset": 48,
+          "size": 8,
+          "underlying": "uint64"
+        },
+        "Debug": {
+          "align": 8,
+          "go_type": "uint64",
+          "offset": 72,
+          "size": 8,
+          "underlying": "uint64"
+        },
+        "Err": {
+          "align": 4,
+          "go_type": "int32",
+          "offset": 60,
+          "size": 4,
+          "underlying": "int32"
+        },
+        "ErrAdditional": {
+          "align": 4,
+          "go_type": "int32",
+          "offset": 64,
+          "size": 4,
+          "underlying": "int32"
+        },
+        "FaultJump": {
+          "align": 4,
+          "go_type": "int32",
+          "offset": 56,
+          "size": 4,
+          "underlying": "int32"
+        },
+        "Line": {
+          "align": 4,
+          "go_type": "int32",
+          "offset": 68,
+          "size": 4,
+          "underlying": "int32"
+        },
+        "RetAddr": {
+          "align": 8,
+          "go_type": "uint64",
+          "offset": 8,
+          "size": 8,
+          "underlying": "uint64"
+        },
+        "Self": {
+          "align": 8,
+          "go_type": "uint64",
+          "offset": 0,
+          "size": 8,
+          "underlying": "uint64"
+        },
+        "State": {
+          "align": 4,
+          "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.ThreadState",
+          "offset": 44,
+          "size": 4,
+          "underlying": "uint32"
+        },
+        "Syshandler": {
+          "align": 8,
+          "go_type": "uint64",
+          "offset": 16,
+          "size": 8,
+          "underlying": "uint64"
+        },
+        "SyshandlerStack": {
+          "align": 8,
+          "go_type": "uint64",
+          "offset": 24,
+          "size": 8,
+          "underlying": "uint64"
+        },
+        "ThreadID": {
+          "align": 4,
+          "go_type": "uint32",
+          "offset": 80,
+          "size": 4,
+          "underlying": "uint32"
+        },
+        "interrupt": {
+          "align": 4,
+          "go_type": "uint32",
+          "offset": 40,
+          "size": 4,
+          "underlying": "uint32"
+        }
+      },
+      "size": 88
+    },
+    "ThreadContext": {
+      "align": 8,
+      "fields": {
+        "AckedTime": {
+          "align": 8,
+          "go_type": "uint64",
+          "offset": 4024,
+          "size": 8,
+          "underlying": "uint64"
+        },
+        "Debug": {
+          "align": 8,
+          "go_type": "uint64",
+          "offset": 4048,
+          "size": 8,
+          "underlying": "uint64"
+        },
+        "FPState": {
+          "align": 1,
+          "array_len": 3584,
+          "element_size": 1,
+          "go_type": "[3584]byte",
+          "offset": 0,
+          "size": 3584,
+          "underlying": "[3584]byte"
+        },
+        "FPStateChanged": {
+          "align": 8,
+          "go_type": "uint64",
+          "offset": 3584,
+          "size": 8,
+          "underlying": "uint64"
+        },
+        "Interrupt": {
+          "align": 4,
+          "go_type": "uint32",
+          "offset": 4004,
+          "size": 4,
+          "underlying": "uint32"
+        },
+        "LastThreadID": {
+          "align": 4,
+          "go_type": "uint32",
+          "offset": 4012,
+          "size": 4,
+          "underlying": "uint32"
+        },
+        "Regs": {
+          "align": 8,
+          "go_type": "gvisor.dev/gvisor/pkg/abi/linux.PtraceRegs",
+          "offset": 3592,
+          "size": 272,
+          "underlying": "struct{_ structs.HostLayout; Regs [31]uint64; Sp uint64; Pc uint64; Pstate uint64}"
+        },
+        "Regs.Pc": {
+          "align": 8,
+          "go_type": "uint64",
+          "offset": 3848,
+          "size": 8,
+          "underlying": "uint64"
+        },
+        "Regs.Pstate": {
+          "align": 8,
+          "go_type": "uint64",
+          "offset": 3856,
+          "size": 8,
+          "underlying": "uint64"
+        },
+        "Regs.Regs": {
+          "align": 8,
+          "array_len": 31,
+          "element_size": 8,
+          "go_type": "[31]uint64",
+          "offset": 3592,
+          "size": 248,
+          "underlying": "[31]uint64"
+        },
+        "Regs.Sp": {
+          "align": 8,
+          "go_type": "uint64",
+          "offset": 3840,
+          "size": 8,
+          "underlying": "uint64"
+        },
+        "SentryFastPath": {
+          "align": 4,
+          "go_type": "uint32",
+          "offset": 4016,
+          "size": 4,
+          "underlying": "uint32"
+        },
+        "SigError": {
+          "align": 8,
+          "go_type": "uint64",
+          "offset": 4056,
+          "size": 8,
+          "underlying": "uint64"
+        },
+        "SignalInfo": {
+          "align": 4,
+          "go_type": "gvisor.dev/gvisor/pkg/abi/linux.SignalInfo",
+          "offset": 3864,
+          "size": 128,
+          "underlying": "struct{_ structs.HostLayout; Signo int32; Errno int32; Code int32; _ uint32; Fields [112]byte}"
+        },
+        "SignalInfo.Code": {
+          "align": 4,
+          "go_type": "int32",
+          "offset": 3872,
+          "size": 4,
+          "underlying": "int32"
+        },
+        "SignalInfo.Errno": {
+          "align": 4,
+          "go_type": "int32",
+          "offset": 3868,
+          "size": 4,
+          "underlying": "int32"
+        },
+        "SignalInfo.Fields": {
+          "align": 1,
+          "array_len": 112,
+          "element_size": 1,
+          "go_type": "[112]byte",
+          "offset": 3880,
+          "size": 112,
+          "underlying": "[112]byte"
+        },
+        "SignalInfo.Signo": {
+          "align": 4,
+          "go_type": "int32",
+          "offset": 3864,
+          "size": 4,
+          "underlying": "int32"
+        },
+        "Signo": {
+          "align": 8,
+          "go_type": "int64",
+          "offset": 3992,
+          "size": 8,
+          "underlying": "int64"
+        },
+        "State": {
+          "align": 4,
+          "go_type": "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap/sysmsg.ContextState",
+          "offset": 4000,
+          "size": 4,
+          "underlying": "uint32"
+        },
+        "StateChangedTime": {
+          "align": 8,
+          "go_type": "uint64",
+          "offset": 4032,
+          "size": 8,
+          "underlying": "uint64"
+        },
+        "TLS": {
+          "align": 8,
+          "go_type": "uint64",
+          "offset": 4040,
+          "size": 8,
+          "underlying": "uint64"
+        },
+        "ThreadID": {
+          "align": 4,
+          "go_type": "uint32",
+          "offset": 4008,
+          "size": 4,
+          "underlying": "uint32"
+        }
+      },
+      "size": 4064
+    },
+    "contextQueue": {
+      "align": 8,
+      "fields": {
+        "end": {
+          "align": 4,
+          "go_type": "uint32",
+          "offset": 0,
+          "size": 4,
+          "underlying": "uint32"
+        },
+        "fastPathDisabled": {
+          "align": 4,
+          "go_type": "uint32",
+          "offset": 128,
+          "size": 4,
+          "underlying": "uint32"
+        },
+        "numActiveContexts": {
+          "align": 4,
+          "go_type": "uint32",
+          "offset": 320,
+          "size": 4,
+          "underlying": "uint32"
+        },
+        "numActiveThreads": {
+          "align": 4,
+          "go_type": "uint32",
+          "offset": 192,
+          "size": 4,
+          "underlying": "uint32"
+        },
+        "numAwakeContexts": {
+          "align": 4,
+          "go_type": "uint32",
+          "offset": 132,
+          "size": 4,
+          "underlying": "uint32"
+        },
+        "numSpinningThreads": {
+          "align": 4,
+          "go_type": "uint32",
+          "offset": 196,
+          "size": 4,
+          "underlying": "uint32"
+        },
+        "numThreadsToWakeup": {
+          "align": 4,
+          "go_type": "uint32",
+          "offset": 256,
+          "size": 4,
+          "underlying": "uint32"
+        },
+        "ringbuffer": {
+          "align": 8,
+          "array_len": 4096,
+          "element_size": 8,
+          "go_type": "[4096]uint64",
+          "offset": 384,
+          "size": 32768,
+          "underlying": "[4096]uint64"
+        },
+        "start": {
+          "align": 4,
+          "go_type": "uint32",
+          "offset": 64,
+          "size": 4,
+          "underlying": "uint32"
+        },
+        "usedFastPath": {
+          "align": 4,
+          "go_type": "uint32",
+          "offset": 324,
+          "size": 4,
+          "underlying": "uint32"
+        }
+      },
+      "size": 33152
+    },
+    "queuedContext": {
+      "align": 4,
+      "fields": {
+        "contextID": {
+          "align": 4,
+          "go_type": "uint32",
+          "offset": 0,
+          "size": 4,
+          "underlying": "uint32"
+        },
+        "threadID": {
+          "align": 4,
+          "go_type": "uint32",
+          "offset": 4,
+          "size": 4,
+          "underlying": "uint32"
+        }
+      },
+      "size": 8
+    },
+    "syscallSentryMessage": {
+      "align": 8,
+      "fields": {
+        "args": {
+          "align": 8,
+          "array_len": 6,
+          "element_size": 8,
+          "go_type": "[6]uint64",
+          "offset": 16,
+          "size": 48,
+          "underlying": "[6]uint64"
+        },
+        "state": {
+          "align": 4,
+          "go_type": "uint32",
+          "offset": 0,
+          "size": 4,
+          "underlying": "uint32"
+        },
+        "sysno": {
+          "align": 8,
+          "go_type": "uint64",
+          "offset": 8,
+          "size": 8,
+          "underlying": "uint64"
+        },
+        "unused": {
+          "align": 4,
+          "go_type": "uint32",
+          "offset": 4,
+          "size": 4,
+          "underlying": "uint32"
+        }
+      },
+      "size": 64
+    },
+    "syscallStubMessage": {
+      "align": 8,
+      "fields": {
+        "ret": {
+          "align": 8,
+          "go_type": "uint64",
+          "offset": 0,
+          "size": 8,
+          "underlying": "uint64"
+        }
+      },
+      "size": 8
+    }
+  }
+}

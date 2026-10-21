@@ -19,6 +19,7 @@ mod recovery;
 mod registers;
 mod reservation;
 mod sp_alignment;
+mod syscall;
 mod target;
 mod undefined;
 

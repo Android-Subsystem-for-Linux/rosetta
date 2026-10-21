@@ -33,11 +33,12 @@ flowchart LR
 | `runtime::control::ControlServer` | 拥有一条既定 P2P 控制连接及其压力监测任务。接收映射 FD、主动报告真实 FD 压力；取消时同步打断 socket。调度、执行线程停止与产品构造尚未接入。 |
 | `runtime::files::Table` | 沿用[映射文件交付契约](../ipc/mapping-files.md)，只维护一份资源与关联。控制服务在锁外导入 FD、取得 dev/inode 与不可变访问模式，再校验关联与退役并原子提交序号；映射取得 Arc 后不持表锁，退役不撤销仍被持有的 FD。O_PATH 不被误认成可读映射，不缓存可变 seals 或状态标志。 |
 | `runtime::memory::Reservation` | 独占一段精确容量的原生预留区，两端各保留一个实际宿主页大小的保护带。替换、保护及清空仅限内部范围，清空以 PROT_NONE 固定映射替换；只管理原生区域，不保存 guest 映射记录或协议状态。 |
-| `runtime::memory::AddressSpace` | 独占 guest/stub 两个预留区、复用同一文件资源表，并维护一份区间簿。支持映射、权限与解除映射的逻辑地址投影、FD 引用及分段偏移；原生失败只在证明重新取得范围后恢复所有者，否则返回不可继续的错误。完整 Hosted、源码缓存同步和共享协议视图尚未接入。 |
+| `runtime::memory::AddressSpace` | 独占 guest/stub 两个预留区、复用同一文件资源表，并维护一份区间簿。支持映射、权限与解除映射的逻辑地址投影、FD 引用及分段偏移；原生失败只在证明重新取得范围后恢复所有者，否则返回不可继续的错误。完整 Hosted 和源码缓存同步尚未接入。 |
+| `runtime::syscall::Message` | 借用 AddressSpace 中实际的 R 请求页和 RW 回复页，执行上游序号与 futex 握手；不另建映射或修改 Sentry 的 state。关闭唤醒受已交付序号约束。调用方负责唯一服务、稳定映射、映射操作同步和停止后 join；产品生命周期尚未接入。 |
 | `recovery` | 纯 Rust 的位置解释和架构恢复，基于原生快照与保存帧恢复当前支持的状态；不访问宿主内存、不分配、不等锁。 |
 | `state::Frame` | 独立执行器的寄存器帧。A64 保存全部 GPR、逻辑 SP、完整 guest PSTATE、Q0–Q31、FPCR/FPSR 和虚拟 TLS；按 Target 托管 NZCV 和可选 DIT。x64 当前只保存已实现整数指令所需的 GPR、RFLAGS 与 FS/GS，完整 SIMD、x87 等架构状态尚未完成。 |
 
-原生交互和 `unsafe` 只在 `runtime`。源码、操作、解码、发射和恢复层禁止 `unsafe`。`ExecutionThread::run` 仍有明确的原生前提：调用方保证 guest 地址只能访问它拥有的地址窗口或产生故障，不能指向宿主对象，且源码不并发修改、程序能够终止。窗口基址须按 32 字节对齐，入口在改变 Frame 前校验；产品的页对齐窗口满足此条件。地址平移因此保留当前最宽 SIMD Q pair 的天然对齐和对齐块边界，包括 Arm FEAT_LS64WB 的 32 字节访问条件，不在每次访存前检查。独立同步故障返回已经接入；systrap、异步中断和完整程序生命周期尚未接入，因此还不能替代产品入口。
+原生交互和 `unsafe` 只在 `runtime`。源码、操作、解码、发射和恢复层禁止 `unsafe`。`ExecutionThread::run` 仍有明确的原生前提：调用方保证 guest 地址只能访问它拥有的地址窗口或产生故障，不能指向宿主对象，且源码不并发修改、程序能够终止。窗口基址须按 32 字节对齐，入口在改变 Frame 前校验；产品的页对齐窗口满足此条件。地址平移因此保留当前最宽 SIMD Q pair 的天然对齐和对齐块边界，包括 Arm FEAT_LS64WB 的 32 字节访问条件，不在每次访存前检查。独立同步故障返回已经接入；systrap 执行调度、异步中断和完整程序生命周期尚未接入，因此还不能替代产品入口。
 
 预留区采用 Linux 的匿名 PROT_NONE、MAP_NORESERVE 映射，不自动缩小请求容量或建立全局基址镜像。QEMU 的 [reserved_va 解除映射路径](https://github.com/qemu/qemu/blob/v10.0.0/linux-user/mmap.c#L254)同样用 MAP_FIXED 的 PROT_NONE 替换保留地址。这里的严格范围接口不接受上游全空间清扫参数；后续地址空间层须先投影到实际 guest 窗口或 stub 私有区域。空闲 stub 归还时保留执行器地址空间，最终停止且所有执行线程、信号和共享视图读者退出以后才能销毁预留区。
 
@@ -94,6 +95,32 @@ MAP_FIXED 错误可能已解除旧映射，空洞可被宿主其他分配者占�
 控制服务按连接、线参数接收、压力监测组织；压力策略、目录清点和事件等待是同一监测器的关联实现，不再各建管理链。`start` 接管 FD 并认证，`run(self)` 消费服务所有权、立即首报；服务须与 Sentry 握手并行，完整执行器的同步构造不能等待认证完成。资源提交并释放表锁后才唤醒监测，反向 RPC 不持资源锁。
 
 监测预开一个 CLOEXEC 目录并复用固定缓冲，耗尽 FD 后仍可清点。服务另持取消用 FD 引用，同步 shutdown 可打断认证和挂起写入；单纯等待 zbus 的异步 close 可能先等待写锁。zbus 默认还有自己的连接驱动线程，shutdown 不等于 join 其内部任务。执行器停止与共享分配的回收仍属于尚未接入的完整生命周期。
+
+## 共享 ABI 与 syscall 服务
+
+共享布局的权威是当前 `core/pkg/sentry/platform/systrap` 的 Go 声明。`shim/tools/abi` 从实际字段生成只含 `unsafe.Sizeof/Alignof/Offsetof` 查询的 Go overlay，以产品的 android/arm64、CGO=1、NDK/API26 和 `rosetta_mobile_assets` 条件编译求值，并与 `go/types` 读取的实际编译依赖逐字段互验。overlay 不修改原包，不另写结构声明；Rust 只使用 `shim/abi` 生成的偏移、尺寸、对齐、数组维度和状态常量。旧模块的手写 C 头不作为当前布局来源。
+
+生成输入清单覆盖实际仓库编译闭包及目录文件清单，记录 Go/compile/asm 身份、目标与外部依赖。Cargo 校验源码内容和文件增删，过期即拒绝构建，再将实际输入纳入编译器指纹；Cargo 不调用 Go。清单的 FNV 校验只用于过期检测，完整复现身份同时保留 SHA256。更换 Go 工具链、依赖或相关 Go 源码后须显式重新生成；仅检查仓库清单不会证明外部工具链未改变。完整产品仍须把同一次构建的 Go 与 Rust 产物一起验收。
+
+双页服务只借用唯一 AddressSpace 的现有映射。构造时逐段校验两整页的覆盖、精确 R/RW 权限、MAP_SHARED、文件 dev/inode、文件偏移和实际文件长度，拒绝非零初始 state；几何地址不能代替来源和权限证明。raw view 不拥有区域，调用方必须让映射、权限、文件长度持续有效到所有服务与关闭调用退出，禁止请求破坏仍在使用的协议页。服务对象一生只能启动一次，同一个本地 stop 不可复位。
+
+```mermaid
+sequenceDiagram
+    participant S as Sentry
+    participant W as 原生 syscall 服务
+    S->>S: 写 sysno/args，原子增加 state
+    S->>W: FUTEX_WAKE(state,1)
+    S->>S: FUTEX_WAIT(state,本次序号)
+    W->>W: Acquire state，执行 dispatch，Release 写 ret
+    W->>S: 重复 FUTEX_WAKE，直到确实唤醒一人
+    W->>W: 更新本地已交付序号，等待下一请求
+```
+
+请求页只由 Sentry 写，回复页没有 response state。正常回复须保留上游的 wake-until-one：首次 wake 可能早于 Sentry 入睡，返回 0 不能视为已交付。普通停止 wake 也不能复用，因为它可能唤醒正在等待回复的 Sentry，让旧 ret 被误读为本次结果。
+
+关闭者设置本地 stop 后，重复 `FUTEX_CMP_REQUEUE(state, wake=1, requeue=0, target=stop, cmp=已交付序号)`，直到真实服务线程退出再 join。已交付序号只在真实 ret 已写、正常 wake 返回 1 后推进；新请求发布后比较失败，关闭者不唤醒其回复等待。比较与 wake 由内核按同一 futex 锁排序，不改两个用户字段，也不搬移等待者；有效对齐的本地 stop 只是所需的第二地址。[Linux futex 实现](https://github.com/torvalds/linux/blob/v5.4/kernel/futex.c)与 [FUTEX_CMP_REQUEUE 语义](https://man7.org/linux/man-pages/man2/FUTEX_CMP_REQUEUE.2const.html)提供该条件唤醒机制。
+
+正常等待没有周期超时；关闭期重复唤醒封住检查 stop 后才入睡的窗口。停止标记不表示映射可以释放：futex 真错、原生操作阻塞或服务失败时，必须保持所有者到线程退出，或走既定执行器终止和死亡确认。被中止的请求由 Sentry 现有 attachment 死亡确认取消；控制断连不能冒充进程死亡。目前独立调用端已经执行实际 mmap/mprotect/munmap/membarrier 分派，产品的完整 Hosted、queue 和死亡联动仍未接入。
 
 ## 生成代码的成本约束
 
@@ -187,6 +214,10 @@ PRFM/PRFUM 是预取提示，保留地址与提示编码，但不做数据访问
 `./gradlew :shim:check --warning-mode fail` 运行宿主纯翻译测试；根 `qualityCheck` 已包含新模块的宿主测试和宿主/Android Clippy。新模块没有修改旧模块或重新打包旧模块的入口。
 
 独立真机测试覆盖实际机器码执行，尚不代表 APK 内产品验收。与产品共用设备时仍遵守不得在容器或 baseline 运行中安装 APK 的规则。
+
+共享 ABI 更新运行 `python3 shim/tools/abi/generate.py`；`--check` 只核对现有仓库输入，不调用 Go。生成文件不手工修改，不格式化。
+
+`bash shim/tools/syscall-tests.sh SERIAL REPORT_DIR [CPU_MASK]` 在设备运行新 Rust 双页服务与当前原 Go `syscallThread.syscall`/hosted `waitSyscall`。测试通过 Go overlay 加入独立入口，原生产源码不变；保留真实参数、errno、同机原生 membarrier query 对照，并双向核验整页共享数据。30 秒是这个独立互通会话的诊断期限，不改变上游 gVisor baseline 时限。测试 peer 的 stdin/FD 约定不进入产品控制协议。
 
 运行 `bash shim/tools/device-tests.sh SERIAL REPORT_DIR [CPU_MASK]` 可交叉编译并执行独立设备测试，取回实际发射物，由 NDK LLVM 逐条反汇编。报告目录保存输入、机器码、恢复位置记录、设备信息与测试日志。恢复测试在每个可达原生指令前插入真实 BRK，从内核现场逐项比较已支持状态；不可达注入点单独列出，不计为通过。报告还保留对应原生现场及恢复后的捕获包。这条命令不安装 APK，也不运行 gVisor baseline。
 

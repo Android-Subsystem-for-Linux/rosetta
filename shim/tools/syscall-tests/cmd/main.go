@@ -1,0 +1,24 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap"
+)
+
+func main() {
+	timeout := flag.Duration("timeout", 30*time.Second, "deadline for the complete peer session")
+	flag.Parse()
+	if flag.NArg() != 1 {
+		fmt.Fprintln(os.Stderr, "usage: syscall-probe [-timeout=30s] RUST_PEER")
+		os.Exit(2)
+	}
+	if err := systrap.ShimProbeRun(flag.Arg(0), *timeout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fmt.Println("actual Go syscallThread interoperation: PASS")
+}
