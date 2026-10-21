@@ -27,7 +27,7 @@ fn mutations_validate_whole_ranges_and_never_accept_either_guard() {
         (page, size, libc::EINVAL),
         (usize::MAX / page * page, page, libc::EOVERFLOW),
     ] {
-        Fixture::errno(reservation.reset(offset, length), expected);
+        Fixture::errno(unsafe { reservation.reset(offset, length) }, expected);
         Fixture::errno(
             reservation.protect(offset, length, libc::PROT_READ),
             expected,
@@ -53,7 +53,7 @@ fn replacement_requires_fixed_and_rejects_growth_or_hugepage_flags() {
         flags | libc::MAP_FIXED | libc::MAP_HUGETLB,
     ] {
         Fixture::errno(
-            reservation.replace(0, page, libc::PROT_READ, flags, None, 0),
+            unsafe { reservation.replace(0, page, libc::PROT_READ, flags, None, 0) },
             libc::EINVAL,
         );
     }
@@ -70,7 +70,7 @@ fn replacement_checks_file_alignment_and_off_t_without_limiting_native_extent() 
         (u64::MAX / page as u64 * page as u64, libc::EOVERFLOW),
     ] {
         Fixture::errno(
-            reservation.replace(0, page, libc::PROT_READ, flags, None, offset),
+            unsafe { reservation.replace(0, page, libc::PROT_READ, flags, None, offset) },
             expected,
         );
     }
@@ -80,8 +80,8 @@ fn replacement_checks_file_alignment_and_off_t_without_limiting_native_extent() 
     );
     // 匿名 MAP_PRIVATE 的 pgoff 由内核覆盖；可表示的 offset 不能因
     // offset+length 超出 off_t 而被额外拒绝。
-    reservation
-        .replace(
+    Fixture::must_succeed(unsafe {
+        reservation.replace(
             0,
             page,
             libc::PROT_READ,
@@ -89,7 +89,7 @@ fn replacement_checks_file_alignment_and_off_t_without_limiting_native_extent() 
             None,
             libc::off_t::MAX as u64 / page as u64 * page as u64,
         )
-        .unwrap();
+    });
     assert_eq!(Fixture::read(reservation.base(), 0), 0);
     Fixture::guarded(&reservation);
 }

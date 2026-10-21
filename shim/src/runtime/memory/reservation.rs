@@ -88,7 +88,15 @@ impl Reservation {
     /// 拒绝 NOREPLACE、自动增长及显式大页，避免越出所有权范围。非匿名文件
     /// 每次做一次 fstatfs 冷路径校验，拒绝会令内核扩大长度的 hugetlbfs。
     /// 原生失败原样返回，不承诺失败原子性、回滚或旧映射仍可访问。
-    pub fn replace(
+    ///
+    /// # Safety
+    /// 调用方负责与执行者及内存读者同步，不能使仍存活的 Rust 引用或协议
+    /// 视图失效。MAP_FIXED 失败可能已解除旧映射，使其他宿主分配者占用
+    /// 空洞；返回后不能无条件重试或 Drop。
+    /// 若无法在排他的地址空间操作环境中证明并恢复完整所有权，调用方必须
+    /// 放弃本对象（例如 mem::forget）且不再使用其地址，或直接结束原生进程。
+    /// 仅用户态参数检查失败不改变所有权；不能仅凭 errno 推断失败阶段。
+    pub unsafe fn replace(
         &mut self,
         offset: usize,
         length: usize,
@@ -141,15 +149,20 @@ impl Reservation {
     }
 
     /// 恢复无访问权限的匿名预留；成功后原文件映射及脏页已被替换。
-    pub fn reset(&mut self, offset: usize, length: usize) -> io::Result<()> {
-        self.replace(
-            offset,
-            length,
-            libc::PROT_NONE,
-            libc::MAP_FIXED | libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
-            None,
-            0,
-        )
+    ///
+    /// # Safety
+    /// 与 [`Self::replace`] 相同；匿名 MAP_FIXED 失败也不能假定预留仍完整。
+    pub unsafe fn reset(&mut self, offset: usize, length: usize) -> io::Result<()> {
+        unsafe {
+            self.replace(
+                offset,
+                length,
+                libc::PROT_NONE,
+                libc::MAP_FIXED | libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                None,
+                0,
+            )
+        }
     }
 }
 

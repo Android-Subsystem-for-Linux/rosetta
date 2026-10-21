@@ -17,8 +17,8 @@ impl Fixture {
     }
 
     fn anonymous(reservation: &mut Reservation, offset: usize, length: usize) {
-        reservation
-            .replace(
+        Self::must_succeed(unsafe {
+            reservation.replace(
                 offset,
                 length,
                 libc::PROT_READ | libc::PROT_WRITE,
@@ -26,7 +26,21 @@ impl Fixture {
                 None,
                 0,
             )
-            .unwrap();
+        });
+    }
+
+    fn must_succeed<T>(result: io::Result<T>) -> T {
+        match result {
+            Ok(value) => value,
+            Err(_) => {
+                // 意外原生失败可能留下空洞；不能 panic 展开后无条件 Drop。
+                let message = b"unexpected fixed mapping failure\n";
+                unsafe {
+                    libc::write(2, message.as_ptr().cast(), message.len());
+                    libc::_exit(96)
+                }
+            }
+        }
     }
 
     fn file(pages: usize) -> File {

@@ -40,8 +40,8 @@ fn guest_accesses_fault_at_both_guards_and_after_reset_without_losing_the_window
     check_fault(&mut thread, 0u64.wrapping_sub(page as u64));
     check_fault(&mut thread, window.capacity() as u64);
     check_fault(&mut thread, 0);
-    window
-        .replace(
+    if let Err(error) = unsafe {
+        window.replace(
             0,
             page,
             libc::PROT_READ | libc::PROT_WRITE,
@@ -49,7 +49,10 @@ fn guest_accesses_fault_at_both_guards_and_after_reset_without_losing_the_window
             None,
             0,
         )
-        .unwrap();
+    } {
+        std::mem::forget(window);
+        panic!("mapping failed without a safe Drop guarantee: {error}");
+    }
     unsafe { (base as *mut u64).write(0x5a1e_9d63_7b04_28cf) };
     let mut state = frame(Isa::A64);
     state.gpr[1] = 0;
@@ -62,7 +65,10 @@ fn guest_accesses_fault_at_both_guards_and_after_reset_without_losing_the_window
         Stop::Boundary(ExitKind::Fallthrough)
     );
     assert_eq!(state, expected);
-    window.reset(0, page).unwrap();
+    if let Err(error) = unsafe { window.reset(0, page) } {
+        std::mem::forget(window);
+        panic!("reset failed without a safe Drop guarantee: {error}");
+    }
     assert_eq!(window.base(), base);
     check_fault(&mut thread, 0);
     check_fault(&mut thread, 0u64.wrapping_sub(page as u64));

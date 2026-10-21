@@ -11,8 +11,8 @@ fn file_offset_shared_and_private_mappings_keep_real_kernel_semantics() {
         rustix::io::pwrite(&file, b"second", page as u64).unwrap(),
         6
     );
-    reservation
-        .replace(
+    Fixture::must_succeed(unsafe {
+        reservation.replace(
             0,
             page,
             libc::PROT_READ | libc::PROT_WRITE,
@@ -20,9 +20,9 @@ fn file_offset_shared_and_private_mappings_keep_real_kernel_semantics() {
             Some(file.as_fd()),
             page as u64,
         )
-        .unwrap();
-    reservation
-        .replace(
+    });
+    Fixture::must_succeed(unsafe {
+        reservation.replace(
             page,
             page,
             libc::PROT_READ | libc::PROT_WRITE,
@@ -30,7 +30,7 @@ fn file_offset_shared_and_private_mappings_keep_real_kernel_semantics() {
             Some(file.as_fd()),
             0,
         )
-        .unwrap();
+    });
     for (offset, value) in b"second".iter().enumerate() {
         assert_eq!(Fixture::read(base, offset), *value);
     }
@@ -76,26 +76,32 @@ fn native_descriptor_permission_and_protection_errno_are_preserved() {
     let mut reservation = Fixture::reservation(1);
     let page = reservation.page_size();
     file.set_len(page as u64).unwrap();
+    // 只读共享写与无 FD 都在 Linux mmap_region 解除旧映射以前拒绝；
+    // 与 seal 的文件 mmap 回调失败不同，这两项原生错误不交出地址所有权。
     Fixture::errno(
-        reservation.replace(
-            0,
-            page,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_FIXED | libc::MAP_SHARED,
-            Some(read_only.as_fd()),
-            0,
-        ),
+        unsafe {
+            reservation.replace(
+                0,
+                page,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_FIXED | libc::MAP_SHARED,
+                Some(read_only.as_fd()),
+                0,
+            )
+        },
         libc::EACCES,
     );
     Fixture::errno(
-        reservation.replace(
-            0,
-            page,
-            libc::PROT_READ,
-            libc::MAP_FIXED | libc::MAP_PRIVATE,
-            None,
-            0,
-        ),
+        unsafe {
+            reservation.replace(
+                0,
+                page,
+                libc::PROT_READ,
+                libc::MAP_FIXED | libc::MAP_PRIVATE,
+                None,
+                0,
+            )
+        },
         libc::EBADF,
     );
     Fixture::anonymous(&mut reservation, 0, page);

@@ -40,7 +40,11 @@ flowchart LR
 
 预留区采用 Linux 的匿名 PROT_NONE、MAP_NORESERVE 映射，不自动缩小请求容量或建立全局基址镜像。QEMU 的 [reserved_va 解除映射路径](https://github.com/qemu/qemu/blob/v10.0.0/linux-user/mmap.c#L254)同样用 MAP_FIXED 的 PROT_NONE 替换保留地址。这里的严格范围接口不接受上游全空间清扫参数；后续地址空间层须先投影到实际 guest 窗口或 stub 私有区域。空闲 stub 归还时保留执行器地址空间，最终停止且所有执行线程、信号和共享视图读者退出以后才能销毁预留区。
 
-会扩张映射范围的 MAP_GROWSDOWN、MAP_HUGETLB 和 hugetlbfs 文件不接受；普通文件替换在冷路径用 fstatfs 核对文件系统类型，该成本不计为免费。参数检查失败不触碰映射；真正的 MAP_FIXED、mprotect 失败沿用原生错误，不能宣称旧 VMA 已回滚。完整映射簿仍须处理这项一致性边界，不能以元数据未提交代替内核回滚。预留区使用实际宿主页粒度，但这不表示 Hosted 已支持 16KiB 页：现行共享消息要求两个独立 4KiB 页、不同 RO/RW 权限，不能通过扩大映射冒充相同协议。
+会扩张映射范围的 MAP_GROWSDOWN、MAP_HUGETLB 和 hugetlbfs 文件不接受；普通文件替换在冷路径用 fstatfs 核对文件系统类型，该成本不计为免费。参数检查失败不触碰映射；真正的 MAP_FIXED、mprotect 失败沿用原生错误，不能宣称旧 VMA 已回滚。
+
+MAP_FIXED 错误可能已解除旧映射，空洞可被宿主其他分配者占用，因此 `replace` 和 `reset` 是原生层的 unsafe 接口：调用方负责与执行者和内存读者同步，不能使仍存活的 Rust 引用或协议视图失效；失败后若不能证明并恢复完整所有权，就必须放弃对象及其地址或结束原生进程，不能无条件重试、panic 展开后整区 Drop，也不能用 MAP_FIXED 覆盖未知映射补洞。完整地址空间层尚须处理恢复、失败和停止语义，unsafe 标注本身没有解决这一级问题。[Linux v5.4 mmap_region](https://github.com/torvalds/linux/blob/v5.4/mm/mmap.c#L1706) 在解除旧映射后仍会调用可失败的文件映射方法；[mprotect](https://github.com/torvalds/linux/blob/v5.4/mm/mprotect.c#L450) 也可能部分提交。
+
+预留区使用实际宿主页粒度，但这不表示 Hosted 已支持 16KiB 页：现行共享消息要求两个独立 4KiB 页、不同 RO/RW 权限，不能通过扩大映射冒充相同协议。
 
 后端代码按发射职责组织，所有发射方法共享同一个 `Compiler`，不复制代码缓冲、标签、恢复布局或 SP 对齐证明。访存的执行与成功后恢复点放在同一处维护。
 

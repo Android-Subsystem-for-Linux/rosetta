@@ -23,7 +23,7 @@ fn anonymous_replacement_is_real_memory_and_reset_reclaims_zero_pages() {
     for offset in 0..page {
         assert_eq!(Fixture::read(base, page + offset), (offset % 251 + 1) as u8);
     }
-    reservation.reset(page, page).unwrap();
+    Fixture::must_succeed(unsafe { reservation.reset(page, page) });
     assert_eq!(
         Fixture::permissions(base + page as u64).as_deref(),
         Some("---p")
@@ -69,7 +69,7 @@ fn reservation_moves_threads_and_drop_releases_only_its_whole_allocation() {
     Fixture::write(base, 0, 0x91);
     let reservation = std::thread::spawn(move || {
         assert_eq!(Fixture::read(reservation.base(), 0), 0x91);
-        reservation.reset(0, page).unwrap();
+        Fixture::must_succeed(unsafe { reservation.reset(0, page) });
         Fixture::anonymous(&mut reservation, page * 2, page);
         Fixture::write(reservation.base(), page * 3 - 1, 0x37);
         reservation
