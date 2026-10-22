@@ -9,6 +9,8 @@ use crate::{
 pub(super) enum Entry {
     Code(Arc<Executable>, u64),
     Event(Stop),
+    Retry,
+    Changed(u64),
 }
 
 impl State {
@@ -20,9 +22,9 @@ impl State {
                 pc,
             ))));
         }
-        let (cached, target) = {
+        let (cached, target, revision) = {
             let code = self.code.lock().expect("hosted code poisoned");
-            (code.get(pc), code.target)
+            (code.get(pc), code.target, code.revision())
         };
         let space = self.space.lock().expect("hosted address space poisoned");
         let base = space.window_base()?;
@@ -69,10 +71,20 @@ impl State {
             }
             Err(error) => return Err(error),
         };
-        if let Some(cached) = cached
-            && cached.artifact().source().matches(&bytes)
-        {
-            return Ok(Entry::Code(cached, base));
+        let mut code = self.code.lock().expect("hosted code poisoned");
+        // IC 可能在快照复制后、产物发布前完成，即使当时还没有缓存条目。
+        // 不允许把同步之前取得的源码在同步之后重新发布。
+        if code.revision() != revision {
+            return Ok(Entry::Retry);
+        }
+        if let Some(current) = code.get(pc) {
+            return Ok(if current.artifact().source().matches(&bytes) {
+                Entry::Code(current, base)
+            } else {
+                // 当前条目之外还可能有线程持旧 Arc 正在执行。先排空真实
+                // 读许可再替换，不能只比较 entries 的最新版本就遗忘它们。
+                Entry::Changed(pc)
+            });
         }
         let source = match Code::source(pc, &bytes, target) {
             Ok(source) => source,
@@ -85,10 +97,6 @@ impl State {
             }
             Err(error) => return Err(io::Error::new(io::ErrorKind::Unsupported, error)),
         };
-        self.code
-            .lock()
-            .expect("hosted code poisoned")
-            .publish(source)
-            .map(|code| Entry::Code(code, base))
+        code.publish(source).map(|code| Entry::Code(code, base))
     }
 }

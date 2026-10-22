@@ -101,6 +101,7 @@ MAP_FIXED 错误可能已解除旧映射，空洞可被宿主其他分配者占�
 | `memory/pair.rs` | GPR 成对访存、双结果提交及必要的寄存器借用。 |
 | `memory/simd.rs` | SIMD/FP 单寄存器与成对访存。 |
 | `control.rs` | 内部跳转、条件分支、调用和冷出口。 |
+| `cache.rs` | A64 地址型 cache 指令、原生 barrier 和 typed IC/ISB 出口。 |
 
 控制服务按连接、线参数接收、压力监测组织；压力策略、目录清点和事件等待是同一监测器的关联实现，不再各建管理链。`start` 同步接管 FD、核对 UID 并返回认证 future，`run(self)` 消费服务所有权、立即首报；Hosted 在辅助线程运行该 future，构造不等待 Sentry 认证。资源提交并释放表锁后才唤醒监测，反向 RPC 不持资源锁。
 

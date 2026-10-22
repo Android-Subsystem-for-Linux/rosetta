@@ -1,7 +1,9 @@
+mod coherence;
+
 use crate::{
     backend::Compiler,
     frontend::{self, DecodeError},
-    ir::Operation,
+    ir::{BarrierOp, CacheOp, Operation},
     runtime::{Arena, Executable, memory::AddressSpace},
     source::{Isa, Source},
     target::Target,
@@ -14,6 +16,7 @@ pub(super) struct Code {
     arena: Arena,
     entries: BTreeMap<u64, Arc<Executable>>,
     fetch: Arc<Executable>,
+    revision: u64,
 }
 
 impl Code {
@@ -32,6 +35,7 @@ impl Code {
             arena,
             entries: BTreeMap::new(),
             fetch,
+            revision: 0,
         })
     }
 
@@ -87,6 +91,12 @@ impl Code {
                 instruction.operation,
                 Operation::Exit {
                     condition: None,
+                    ..
+                } | Operation::Cache {
+                    kind: CacheOp::InvalidateInstruction,
+                    ..
+                } | Operation::Barrier {
+                    kind: BarrierOp::Isb,
                     ..
                 }
             ) {

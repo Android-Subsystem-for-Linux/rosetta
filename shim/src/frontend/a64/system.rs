@@ -1,9 +1,15 @@
-//! 显式允许的 guest DIT 访问；不将其他系统寄存器交给宿主执行。
+//! 显式实现的 EL0 系统操作；不放行任意 SYS/MRS/MSR。
+
+mod barrier;
+mod cache;
 
 use super::register;
 use crate::{ir::*, target::A64Features};
 
 pub(super) fn decode(word: u32, pc: u64, features: A64Features) -> Option<Operation> {
+    if let Some(operation) = cache::decode(word, pc).or_else(|| barrier::decode(word)) {
+        return Some(operation);
+    }
     let (registers, reads, writes) = match word & !31 {
         0xd53b_42a0 => ([Some(register(word)), None, None, None], 0, 1),
         0xd51b_42a0 => ([Some(register(word)), None, None, None], 1, 0),

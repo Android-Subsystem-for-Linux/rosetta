@@ -54,9 +54,10 @@ impl ExecutionThread {
     /// # Safety
     /// window_base 必须按 32 字节对齐，指向调用方独占并保持存活的 guest 地址窗口。所有
     /// guest 地址只能访问该窗口或产生宿主故障，不能指向宿主对象；代码不并发修改。
+    /// 含 cache 指令时，平移须保留 CTR_EL0 的缓存行及 DCZID_EL0 的清零块对齐。
     /// 程序须能终止，或已绑定控制 pipe 且有外部通知来源。受控执行线程须屏蔽本模块
     /// 未托管的异步信号，避免通知藏在不受控宿主 handler 内后直接返回 guest。
-    /// 同步故障返回 Fault，原生控制返回 Interrupted；完整 Hosted 生命周期仍未接入。
+    /// 同步故障返回 Fault，原生控制返回 Interrupted。
     pub unsafe fn run(
         &mut self,
         executable: &Executable,

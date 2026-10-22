@@ -4,6 +4,7 @@
 mod a64;
 mod arithmetic;
 mod artifact;
+mod cache;
 mod control;
 mod emit;
 mod memory;

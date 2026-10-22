@@ -68,18 +68,32 @@ AddressSpace 从当前 guest 投影取得有界字节，先核逻辑 EXEC，再�
 
 | 当前复用策略 | 成本与限制 |
 |---|---|
-| A64 单页 Source | 冷路径读到当前页尾，扫描到无条件出口或实际可用前缀。不跨页；不因预读到后续未实现指令拒绝有效前缀。x64 Hosted 入口尚未实现。 |
+| A64 单页 Source | 冷路径读到当前页尾，扫描到无条件出口、IC/ISB 边界或实际可用前缀。不跨页；不因预读到后续未实现指令拒绝有效前缀。x64 Hosted 入口尚未实现。 |
 | 精确字节复用 | Code 以实际 PC 找入口；入场核对当前 EXEC 并读取原 Source 长度，完全相等才复用。字节变化才重新读至当前页尾、确定新边界。编译发布在同一临界区去重，当前没有跳过读码的 clean 快路径。 |
 | 映射变更 | 暂停保证没有旧 native 调用跨越编辑；恢复后的权限与字节核对决定能否复用。当前产物不含来源 FD 或映射指针依赖，因此不再叠加无条件映射失效，避免相同权限操作触发重编译。 |
 | Arena | 每实例 64MiB RW/RX 追加代码区。入口撤销不立即复用旧代码空间；尚无区内回收，预算耗尽明确报错。 |
 | 控制流 | 按实际 Frame.PC 编译或复用；片段内回边直接执行，片段外仍返回 Rust并保存完整现场。尚无跨产物原生直链。 |
 
-当前每个片段入场仍有取码与完整边界成本。该策略使真实执行链可以测量，但不是已经达到工程性能目标。更重要的是，入场核对不能保证正在执行的 RWX、自修改或共享别名源码的一致性；本 AS 的映射暂停也不能观察 Sentry 或另一个 AS 原地写同一 backing。源码写监视、实际 DC/IC/ISB 语义和相关恢复边界仍须实现，不能凭 RO 或 O_RDWR 推导永远不变。
+## Cache 维护与源码变更
+
+DC CVAU/CVAC/CIVAC/ZVA 使用 `B + guest` 地址执行真实原生指令；ZVA 保留自然清零块及权限故障。CTR_EL0/DCZID_EL0 提供真实 cache 几何，Hosted 在冷构造时核对页对齐平移能够保留行与清零块边界。DMB/DSB 原样执行，无额外退场。IC IVAU 成功后交付包含原 Rt 的出口；维护地址从完整 Frame 读取，不另存副本。ISB 执行真实指令后结束片段，接续取码。EL0 的 IC IALLU/IALLUIS 返回 guest SIGILL。
+
+| 事件 | 当前处理 |
+|---|---|
+| IC 的源码候选 | 按实际行地址及映射的 dev/ino/偏移查找本 AS 的执行别名；Private/COW 各自读真实字节，不共用内容版本。维护期间的 RW 来源可以比较字节，真正入场仍要求 EXEC。 |
+| 字节未变或没有缓存 owner | 推进发布同步序号，不暂停全部执行者、不删除产物。序号防止 IC 之前取得的旧快照在 IC 之后才发布。 |
+| 实际字节改变 | 归还当前执行许可，暂停并通知正在执行的线程；取得独占许可后重新比较，只撤销仍然改变的入口。 |
+| 入场发现相同 PC 的旧产物改变 | 先排空持旧 Arc 的实际执行者，再撤销和重译，避免最新入口覆盖仍在执行的旧版本。重试与刷新前先检查真实共享中断。 |
+| ISB | 当前每片段仍读真实来源，因此结束片段后正常接续；不为每次 ISB 无条件全局暂停。它不证明可以启用免读源码的 clean 快路径。 |
+
+维护指令的真实访存点可以恢复数据故障地址；SIGILL/SIGTRAP 的地址是 guest 指令 PC，不能当作数据地址减窗口基址。IC 已执行但运行时尚未接收出口时，精确恢复仍停在原 IC；重复维护允许重试。相关架构依据见 [Arm 的 cache 维护序列](https://developer.arm.com/community/arm-community-blogs/b/architectures-and-processors-blog/posts/caches-self-modifying-code-implementing-clear-cache)及[多线程自修改代码同步](https://developer.arm.com/community/arm-community-blogs/b/architectures-and-processors-blog/posts/caches-self-modifying-code-working-with-threads)。
+
+当前每个片段入场仍有取码与完整边界成本。该策略使真实执行链可以测量，但不是已经达到工程性能目标。本地写监视、免读源码的快速入口、跨 AS 的发布与回收仍未完成；不能凭 RO 或 O_RDWR 推导永远不变，也不能把当前 IC 候选处理当作全部并发自修改语义已验收。
 
 Box64 的 [DBGetBlock](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/dynablock.c)区分 clean 与待验证入口；[my_mmap64](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/wrapped/wrappedlibc.c)对部分共享可写来源设置 NEVERCLEAN。可借鉴条件化验证和本地写保护，不能把 gVisor 抹去 private/COW 信息后的宿主 MAP_SHARED 当作原 guest 来源分类，也不能据此为当前实现背书。
 
 ## 验证范围
 
-统一库测试中的 `runtime::tests::hosted` 只通过公开 Executor 与独立 Sentry 侧映射驱动：真实双页服务、External P2P/首报、FilesUpdated、半初始化 Msg 前的 Create、Start 后跨 Source 全现场回交、实际无限循环的映射替换与关闭、截短 backing 的 SIGBUS，以及默认窗口最高页访存。它验证独立原生进程的机制，未覆盖真实 Binder/PFD/ART/Worker、完整普通程序、全 ISA 或完整并发代码发布。
+统一库测试中的 `runtime::tests::hosted` 通过公开 Executor 与独立 Sentry 侧映射驱动，覆盖真实服务、线程出生与关闭、跨 Source 全现场、真实故障和窗口尾页；另以 guest RW alias 修改已执行过的 RX 代码，再运行 DC/IC/DSB/ISB 并接续新代码，重复维护及无 owner 数据页维护均保留正确现场。cache 设备验证还包含原生指令对照、全部 Rt、自然清零块、真实非法地址及逐词 BRK 恢复。这些测试未覆盖完整并发代码发布。
 
 测试二进制、编译条件与证据指纹集中于[复现附录](../development/measurements.json)。功能耗时不能当作完整程序性能。下一阶段验收仍须遵循[性能归因标准](../development/performance.md#优化分析的必需证据)，给出当前产物与同条件原生的完整成本和覆盖缺口。

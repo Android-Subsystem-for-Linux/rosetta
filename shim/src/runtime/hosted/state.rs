@@ -1,6 +1,7 @@
 mod mapping;
 mod run;
 mod source;
+mod synchronization;
 
 use super::code::Code;
 use crate::{
@@ -24,6 +25,7 @@ pub(super) struct State {
     pub files: Arc<Table>,
     pub control: RunControl,
     pub code: Mutex<Code>,
+    instruction_line: u64,
     // 只用于唤醒；生命周期强引用归 Executor 的实际线程句柄。
     pub wakes: Mutex<Vec<Weak<Wake>>>,
     // 持久缓存的输入保留在唯一状态中；后台 SQLite 服务尚未接入。
@@ -47,6 +49,7 @@ impl State {
             files,
             control: RunControl::default(),
             code: Mutex::new(Code::new(target)?),
+            instruction_line: Self::cache_geometry()?,
             wakes: Mutex::new(Vec::new()),
             data_dir,
         })

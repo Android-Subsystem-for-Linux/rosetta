@@ -183,6 +183,13 @@ impl Compiler {
         target: Value,
         length: u8,
     ) -> Result<(), CompileError> {
+        if let ExitKind::CacheInvalidate { address } = kind
+            && (self.isa != Isa::A64
+                || !matches!(address, Register::Gpr(0..=30) | Register::Zero)
+                || length != 4)
+        {
+            return Err(CompileError::Unsupported("IC IVAU exit operand"));
+        }
         let target = self.read(target, 16)?;
         self.store64(target, Frame::PC);
         self.exit_saved(kind, length);

@@ -92,11 +92,12 @@ impl Registration {
                 let result = unsafe { active.recover(&mut context, offset) };
                 if let Ok(recovered) = result {
                     let saved = unsafe { &*active.frame };
-                    let address = if recovered.memory {
-                        native_address.wrapping_sub(saved.window_base)
-                    } else {
-                        saved.pc
-                    };
+                    let address =
+                        if recovered.memory && matches!(signal, libc::SIGSEGV | libc::SIGBUS) {
+                            native_address.wrapping_sub(saved.window_base)
+                        } else {
+                            saved.pc
+                        };
                     match captured.with_fault_address(address) {
                         None => unsafe {
                             *active.failed.get() = Some(SignalFailure::SignalInfo { signal, code });

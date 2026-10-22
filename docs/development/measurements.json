@@ -2816,7 +2816,7 @@
   },
   "shim A64 Hosted独立运行": {
     "结论": "../architecture/shim-hosted.md",
-    "性质": "当前独立Android原生进程功能与发射验证；无APK/ART/Binder验收、普通程序原生性能对照或产品baseline",
+    "性质": "历史冻结独立Android原生进程功能与发射验证；只属于所列旧指纹，当前cache维护验证见“shim A64缓存维护”",
     "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB；adb shell UID",
     "核心": [
       "A78 CPU7 / mask80",
@@ -2879,5 +2879,48 @@
       "全ISA与x64 Hosted Linux ABI",
       "APK绑定交付、普通程序、完整baseline与端到端性能"
     ]
+  },
+  "shim A64缓存维护": {
+    "结论": "../architecture/shim-hosted.md#cache-维护与源码变更",
+    "性质": "当前独立Android库功能/原生指令/发射验证；不是APK、完整普通程序或分层性能验收",
+    "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB；adb shell UID；A78 CPU7/mask80，A55 CPU0/mask1；DIT=false",
+    "构建": {
+      "dev": {
+        "ELF_SHA256": "02b4f1ef58b1d78731a17f99df365afa2d79ae738a0b8715cb741a69821d0886",
+        "Compiler指纹": "e828f9478d0b9375360975a30241f908",
+        "profile": {
+          "opt_level": "2",
+          "debuginfo": 2,
+          "debug_assertions": true,
+          "overflow_checks": true,
+          "test": true
+        }
+      },
+      "release": {
+        "ELF_SHA256": "59ab0ac5c8a9ac0eb8b95654c6a70a7422ee5923e686ef1f340d17daef9901b2",
+        "Compiler指纹": "aeb634c4cdbcc1ab7a4f5f4f4d283857",
+        "profile": {
+          "opt_level": "3",
+          "debuginfo": 0,
+          "debug_assertions": false,
+          "overflow_checks": false,
+          "test": true
+        }
+      }
+    },
+    "实际Go_ABI_SHA256": "82b5ec97791f53fe51b986a4ad4cc734dc38c84ba23e269ee421d2b1e5fd4429",
+    "回归": "dev/release × A78/A55 各242通过、14按原规则忽略；旧232通过与14忽略的名字集合保留。未重跑显式全PC、DIT与Go queue/syscall独立互通。",
+    "发射": "每套1068次实际code捕获。旧703次中688次相同；15次旧ISB及其trap捕获由实际ISB发射替换。新增/变化278种2923词，163种不同native词经NDK LLVM解码并人工审读。",
+    "cache几何": "两核native CTR_EL0=0x9444c004，DCZID_EL0=0x4；I/D line=64B，ZVA=64B。",
+    "覆盖": [
+      "128个维护Rt与64个MRS Rt的原生/全Frame对照",
+      "94个ZVA自然块、周围字节及原生对照",
+      "DMB/DSB/ISB实际执行、35个坏地址Rt/原生fault对照、EL0两种IC-all SIGILL",
+      "IC x28/ISB共19个实际BRK捕获；全Frame与未交付原PC恢复",
+      "guest RW alias写已执行RX来源后DC/IC/DSB/ISB接续；重复不变与无owner数据页IC",
+      "真实Shared/Private COW字节与文件偏移候选，RW维护读不放宽EXEC"
+    ],
+    "复现入口": "shim/tools/device-tests.sh；库内runtime::tests::{cache,hosted::coherence}及runtime::memory::address_space::tests::source::coherence",
+    "限制": "没有确定性IC风暴/多执行者重译交错专项；本地write-watch、clean入口、跨AS一致性、原生跨块链接和持久缓存尚未完成。"
   }
 }

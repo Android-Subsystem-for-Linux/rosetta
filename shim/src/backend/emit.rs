@@ -95,6 +95,8 @@ impl Compiler {
                 ordering,
             } => self.simd_memory(instruction, direction, registers, address, width, ordering)?,
             Operation::Prefetch { address, hint } => self.prefetch(instruction, address, hint)?,
+            Operation::Cache { kind, address } => self.cache(instruction, kind, address)?,
+            Operation::Barrier { kind, option } => self.barrier(instruction, kind, option)?,
             Operation::Binary {
                 kind,
                 destination,

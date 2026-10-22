@@ -8,6 +8,7 @@ use crate::{
 mod address_space;
 mod arena;
 mod boundary_cost;
+mod cache;
 mod context_faults;
 mod control_drain;
 mod control_mask;

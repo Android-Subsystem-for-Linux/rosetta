@@ -134,12 +134,6 @@ pub fn decode(bytes: &[u8], pc: u64, features: A64Features) -> Result<Instructio
             target: Value::Immediate(pc + 4),
             condition: None,
         }
-    } else if word == 0xd503_3fdf {
-        Operation::Exit {
-            kind: ExitKind::InstructionSync,
-            target: Value::Immediate(pc + 4),
-            condition: None,
-        }
     } else if let Some(operation) = system::decode(word, pc, features) {
         operation
     } else if matches!(word & !31, 0xd53b_d040 | 0xd53b_d060) {

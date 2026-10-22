@@ -1,6 +1,7 @@
 use super::*;
 
 mod backing;
+mod coherence;
 mod faults;
 
 const RX: i32 = libc::PROT_READ | libc::PROT_EXEC;

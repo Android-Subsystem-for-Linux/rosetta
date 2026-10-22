@@ -1,7 +1,7 @@
 use super::source::Entry;
 use super::*;
 use crate::{
-    ir::ExitKind,
+    ir::{ExitKind, Register},
     runtime::{ExecutionThread, Stop, queue::Thread},
 };
 
@@ -17,6 +17,18 @@ impl State {
                     return Ok(());
                 };
                 let stop = match self.entry(execution, context.frame().pc) {
+                    Ok(entry @ (Entry::Retry | Entry::Changed(_))) => {
+                        match context.poll_interrupt(execution, &self.control)? {
+                            Some(stop) => stop,
+                            None => {
+                                drop(permit);
+                                if let Entry::Changed(pc) = entry {
+                                    self.refresh_instruction(pc)?;
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     Ok(Entry::Code(code, base)) => {
                         unsafe { context.execute(execution, &code, base, &self.control) }?
                     }
@@ -43,9 +55,15 @@ impl State {
                             break;
                         }
                     }
-                    Stop::Boundary(ExitKind::InstructionSync) => {
-                        // 当前阶段重新验证实际字节；让其它执行者退出旧产物后重入。
-                        self.control.suspend(|| self.notify())?.resume()?;
+                    Stop::Boundary(ExitKind::CacheInvalidate { address }) => {
+                        let address = match address {
+                            Register::Gpr(index @ 0..=30) => context.frame().gpr[index as usize],
+                            Register::Zero => 0,
+                            _ => {
+                                return Err(io::Error::other("invalid cache maintenance register"));
+                            }
+                        };
+                        self.invalidate_instruction(address)?;
                     }
                     Stop::Boundary(_) => (),
                 }
