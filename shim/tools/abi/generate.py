@@ -21,23 +21,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--report", type=Path)
-    parser.add_argument("--check", action="store_true", help="check repository sources with the Rust build validator; do not invoke Go")
+    parser.add_argument("--check", action="store_true", help="regenerate from Go and compare the ABI definitions without updating them")
     args = parser.parse_args()
     tools = Path(__file__).resolve().parent
     repo = tools.parents[2]
     output = args.output or repo / "shim/abi"
     report = args.report or repo / "tests/build/reports/shim-abi-generation"
     report.mkdir(parents=True, exist_ok=True)
-    if args.check:
-        inputs.check_generated(repo, output, report)
-        print("ABI repository source closure matches")
-        return
     work = Path(tempfile.mkdtemp(prefix="generation-", dir=report.resolve()))
     base = os.environ.copy()
     for key in ("GOOS", "GOARCH", "GOARM", "GOARM64", "GOFLAGS", "CGO_ENABLED"):
         base.pop(key, None)
     base["GOTOOLCHAIN"] = "local"
-    base.setdefault("GOCACHE", "/private/tmp/rosetta-shim-abi-go-cache")
+    base.setdefault("GOCACHE", str(Path(tempfile.gettempdir()) / "rosetta-shim-abi-go-cache"))
     commands = []
 
     def run(command, label, env=base):
@@ -64,7 +60,6 @@ def main():
     closure = run(["go", "list", "-export", "-deps", "-json", tags, package], "closure", target)[0]
     closure_path = work / "closure.jsonl"
     closure_path.write_text(closure)
-    packages = list(inputs.objects(closure))
     run(["go", "run", str(tools / "overlay/main.go"), str(repo), str(work)], "overlay")
     run(["go", "run", str(tools / "types/main.go"), str(closure_path), str(work / "types.json")], "types")
     flags = [
@@ -78,14 +73,17 @@ def main():
     actual_header = re.findall(r"-asmhdr(?:=| )(\S+)", compiler)[-1].replace("$WORK", str(actual_work))
     shutil.copyfile(actual_header, work / "systrap.h")
     model = emit.collect(json.loads((work / "types.json").read_text()), {key: emit.header(work / (key + ".h")) for key in ("sysmsg", "systrap")}, conditions)
-    manifest = inputs.capture(repo, packages, tools, identity, conditions)
-    output.mkdir(parents=True, exist_ok=True)
     inputs.write(work / "hosted_arm64.json", model)
-    inputs.write(work / "hosted_arm64.sources.json", manifest)
-    (output / "hosted_arm64.rs").write_text(emit.rust(model))
-    (output / "hosted_arm64_sources.rs").write_text(emit.sources_rust(manifest))
-    inputs.write(work / "outputs.json", {name: inputs.digest(output / name) for name in ("hosted_arm64.rs", "hosted_arm64_sources.rs")})
-    inputs.check(repo, manifest)
+    inputs.write(work / "compiler.json", identity)
+    generated = emit.rust(model).encode()
+    (work / "hosted_arm64.rs").write_bytes(generated)
+    if args.check:
+        if (output / "hosted_arm64.rs").read_bytes() != generated:
+            raise RuntimeError(f"stale hosted ABI; run shim/tools/abi/generate.py; evidence: {work}")
+        print(f"ABI definitions match current Go layout; evidence: {work}")
+        return
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "hosted_arm64.rs").write_bytes(generated)
     print(f"Generated {len(model['types'])} types and {len(model['constants'])} constants; evidence: {work}")
 
 

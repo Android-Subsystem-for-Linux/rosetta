@@ -108,7 +108,7 @@ MAP_FIXED 错误可能已解除旧映射，空洞可被宿主其他分配者占�
 
 共享布局的权威是当前 `core/pkg/sentry/platform/systrap` 的 Go 声明。`shim/tools/abi` 从实际字段生成只含 `unsafe.Sizeof/Alignof/Offsetof` 查询的 Go overlay，以产品的 android/arm64、CGO=1、NDK/API26 和 `rosetta_mobile_assets` 条件编译求值，并与 `go/types` 读取的实际编译依赖逐字段互验。overlay 不修改原包，不另写结构声明；Rust 只使用 `shim/abi` 生成的偏移、尺寸、对齐、数组维度和状态常量。旧模块的手写 C 头不作为当前布局来源。
 
-源码中只保留运行时使用的 Rust 布局定义，以及构建过期检查实际使用的 Rust 源码/目录清单。Cargo 校验源码内容和文件增删，过期即拒绝构建，再将实际输入纳入编译器指纹；Cargo 不调用 Go。显式 `--check` 复用同一份 Rust 校验实现，不另读 JSON 清单。清单的 FNV 校验只用于过期检测；结构中间模型、Go/compile/asm 与 NDK 身份、外部依赖和完整 SHA256 来源记录只写入忽略提交的生成报告，不作为运行时资源或独立缓存身份。更换 Go 工具链、依赖或相关 Go 源码后须显式重新生成；仅检查仓库清单不会证明外部工具链未改变。完整产品仍须把同一次构建的 Go 与 Rust 产物一起验收。
+源码中只保留运行时使用的 Rust 布局定义，不保存 Go 依赖文件或目录的指纹快照。`--check` 使用当前 Go 工具链与产品目标条件重新计算 ABI，并与现有定义逐字比较；改变无关实现而布局不变时不要求再生。该校验接入 `:shim:check` 和根 `qualityCheck`。Cargo 只把实际 Rust ABI 定义纳入编译器指纹，不调用 Go、不枚举 Go 工程。生成中间模型、编译器身份和命令只写入忽略提交的诊断报告。完整产品仍须把同一次构建的 Go 与 Rust 产物一起验收。
 
 双页服务只借用唯一 AddressSpace 的现有映射。构造时逐段校验两整页的覆盖、精确 R/RW 权限、MAP_SHARED、文件 dev/inode、文件偏移和实际文件长度，拒绝非零初始 state，全部通过后才固定两页；几何地址不能代替来源和权限证明。raw view 不拥有区域，调用方必须让地址空间和文件长度持续有效到所有服务与关闭调用退出。服务对象一生只能启动一次，同一个本地 stop 不可复位。
 
@@ -278,7 +278,7 @@ SA_ONSTACK 是进程全局的 action 标记，dispatcher 保留每个原 action 
 
 独立真机测试覆盖实际机器码执行，尚不代表 APK 内产品验收。与产品共用设备时仍遵守不得在容器或 baseline 运行中安装 APK 的规则。
 
-共享 ABI 更新运行 `python3 shim/tools/abi/generate.py`；`--check` 只核对现有仓库输入，不调用 Go。生成文件不手工修改，不格式化。
+共享 ABI 更新运行 `python3 shim/tools/abi/generate.py`；`--check` 重新生成并比较实际 ABI，不改写已提交定义。生成文件不手工修改，不格式化。
 
 `bash shim/tools/queue-tests.sh SERIAL REPORT_DIR [CPU_MASK] [released|state] [ROUNDS] [syscall|read|write|interrupt]` 用原 Go contextQueue 和真实 Compiler/Arena/ExecutionThread 回交完整 A64 现场。默认 syscall 事件、16390 轮，自原 q.init 起点自然跨越 u32 票号回绕；released 轮转合法 CID 并等 ThreadID 归还，state 固定 CID、看到完成即复用且不整块清零。保留每八轮一次的 syscall restart 低 32 位特例、完整寄存器/FP/TLS、未使用 FP 尾部、源码整页和计数校验，以及实际发射物。
 
