@@ -1,12 +1,15 @@
 //! 已生成 Go ABI 的源码校验；源码不放入 Gradle 会清理的 build 目录。
 use std::{fs, path::Path, path::PathBuf};
 
-include!("../abi/hosted_arm64_sources.rs");
-
-pub fn verify(root: &Path) -> Vec<PathBuf> {
+pub fn verify(
+    root: &Path,
+    files: &[(&str, u64)],
+    directories: &[(&str, &[&str])],
+    suffixes: &[&str],
+) -> Vec<PathBuf> {
     let repository = root.parent().expect("repository root");
     let mut inputs = Vec::new();
-    for &(relative, expected) in REPO_FILES {
+    for &(relative, expected) in files {
         let path = repository.join(relative);
         println!("cargo:rerun-if-changed={}", path.display());
         let bytes = fs::read(&path).expect("read ABI source; regenerate shim/abi");
@@ -21,7 +24,7 @@ pub fn verify(root: &Path) -> Vec<PathBuf> {
         );
         inputs.push(path);
     }
-    for &(relative, expected) in REPO_DIRECTORIES {
+    for &(relative, expected) in directories {
         let path = repository.join(relative);
         println!("cargo:rerun-if-changed={}", path.display());
         let mut names: Vec<_> = fs::read_dir(&path)
@@ -35,11 +38,7 @@ pub fn verify(root: &Path) -> Vec<PathBuf> {
                     .into_string()
                     .expect("UTF-8 ABI source name")
             })
-            .filter(|name| {
-                DIRECTORY_SUFFIXES
-                    .iter()
-                    .any(|suffix| name.ends_with(suffix))
-            })
+            .filter(|name| suffixes.iter().any(|suffix| name.ends_with(suffix)))
             .collect();
         names.sort();
         assert_eq!(

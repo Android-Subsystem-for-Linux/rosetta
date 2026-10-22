@@ -22,3 +22,7 @@ captures/
 # uniffi 生成的 Kotlin 绑定(构建期产物;该模块 Kotlin 面全部生成,无手写)
 /a64shim/src/main/kotlin/
 gradle/gradle-daemon-jvm.properties
+
+# ABI 的中间模型和生成来源报告只放在 tests/build/reports，不作为源码提交。
+/shim/abi/hosted_arm64.json
+/shim/abi/hosted_arm64.sources.json

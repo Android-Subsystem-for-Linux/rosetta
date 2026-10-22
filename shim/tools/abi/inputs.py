@@ -2,7 +2,10 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
+import tempfile
 
 SUFFIXES = (".go", ".c", ".cc", ".cpp", ".cxx", ".m", ".f", ".F", ".for", ".f90", ".s", ".S", ".sx", ".h", ".hh", ".hpp", ".hxx", ".syso")
 FILE_GROUPS = ("GoFiles", "CgoFiles", "CFiles", "CXXFiles", "MFiles", "FFiles", "SFiles", "HFiles", "SysoFiles", "EmbedFiles")
@@ -79,6 +82,33 @@ def check(repo, manifest):
         actual = sorted(p.name for p in (repo / name).iterdir() if p.is_file() and p.suffix in suffixes)
         if actual != expected:
             raise ValueError(f"stale ABI directory: {name}")
+
+
+def check_generated(repo, output, report):
+    """Use the same Rust validator as Cargo, without a second source manifest."""
+    work = Path(tempfile.mkdtemp(prefix="check-", dir=report.resolve()))
+    source = work / "check.rs"
+    def literal(path):
+        value, marks = str(path.resolve()), "#"
+        while '"' + marks in value:
+            marks += "#"
+        return f'r{marks}"{value}"{marks}'
+    validator = literal(repo / "shim/build_support/abi.rs")
+    metadata = literal(output / "hosted_arm64_sources.rs")
+    source.write_text(f"#[path = {validator}] mod abi;\n"
+                      f"mod sources {{ include!({metadata}); }}\n"
+                      "fn main() { let root = std::env::args_os().nth(1).expect(\"shim path\"); "
+                      "abi::verify(std::path::Path::new(&root), "
+                      "sources::REPO_FILES, sources::REPO_DIRECTORIES, sources::DIRECTORY_SUFFIXES); }\n")
+    commands = [[os.environ.get("RUSTC", "rustc"), "--edition=2024", str(source), "-o", str(work / "check")],
+                [str(work / "check"), str((repo / "shim").resolve())]]
+    write(work / "commands.json", commands)
+    for index, command in enumerate(commands):
+        result = subprocess.run(command, capture_output=True, text=True)
+        (work / f"{index}.stdout").write_text(result.stdout)
+        (work / f"{index}.stderr").write_text(result.stderr)
+        if result.returncode:
+            raise RuntimeError(f"ABI source check failed: {result.stderr}; evidence: {work}")
 
 
 def write(path, value):

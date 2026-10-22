@@ -21,17 +21,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--report", type=Path)
-    parser.add_argument("--check", action="store_true", help="check repository sources without invoking Go")
+    parser.add_argument("--check", action="store_true", help="check repository sources with the Rust build validator; do not invoke Go")
     args = parser.parse_args()
     tools = Path(__file__).resolve().parent
     repo = tools.parents[2]
     output = args.output or repo / "shim/abi"
-    if args.check:
-        inputs.check(repo, json.loads((output / "hosted_arm64.sources.json").read_text()))
-        print("ABI repository source closure matches")
-        return
     report = args.report or repo / "tests/build/reports/shim-abi-generation"
     report.mkdir(parents=True, exist_ok=True)
+    if args.check:
+        inputs.check_generated(repo, output, report)
+        print("ABI repository source closure matches")
+        return
     work = Path(tempfile.mkdtemp(prefix="generation-", dir=report.resolve()))
     base = os.environ.copy()
     for key in ("GOOS", "GOARCH", "GOARM", "GOARM64", "GOFLAGS", "CGO_ENABLED"):
@@ -80,11 +80,11 @@ def main():
     model = emit.collect(json.loads((work / "types.json").read_text()), {key: emit.header(work / (key + ".h")) for key in ("sysmsg", "systrap")}, conditions)
     manifest = inputs.capture(repo, packages, tools, identity, conditions)
     output.mkdir(parents=True, exist_ok=True)
-    inputs.write(output / "hosted_arm64.json", model)
-    inputs.write(output / "hosted_arm64.sources.json", manifest)
+    inputs.write(work / "hosted_arm64.json", model)
+    inputs.write(work / "hosted_arm64.sources.json", manifest)
     (output / "hosted_arm64.rs").write_text(emit.rust(model))
     (output / "hosted_arm64_sources.rs").write_text(emit.sources_rust(manifest))
-    inputs.write(work / "outputs.json", {path.name: inputs.digest(path) for path in sorted(output.glob("hosted_arm64*"))})
+    inputs.write(work / "outputs.json", {name: inputs.digest(output / name) for name in ("hosted_arm64.rs", "hosted_arm64_sources.rs")})
     inputs.check(repo, manifest)
     print(f"Generated {len(model['types'])} types and {len(model['constants'])} constants; evidence: {work}")
 

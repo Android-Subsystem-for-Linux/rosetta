@@ -5,6 +5,10 @@ use std::{collections::BTreeSet, env, fs, path::Path, path::PathBuf};
 #[path = "build_support/abi.rs"]
 mod abi;
 
+mod abi_sources {
+    include!("abi/hosted_arm64_sources.rs");
+}
+
 fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("crate directory"));
     let schemas = root.join("../proto/src/main/proto");
@@ -22,12 +26,15 @@ fn main() {
         root.join("Cargo.toml"),
         root.join("Cargo.lock"),
         root.join("build.rs"),
-        root.join("abi/hosted_arm64.json"),
-        root.join("abi/hosted_arm64.sources.json"),
     ];
     collect_sources(&root.join("build_support"), &mut paths);
     collect_sources(&root.join("abi"), &mut paths);
-    let abi_sources = abi::verify(&root);
+    let abi_sources = abi::verify(
+        &root,
+        abi_sources::REPO_FILES,
+        abi_sources::REPO_DIRECTORIES,
+        abi_sources::DIRECTORY_SUFFIXES,
+    );
     collect_sources(&root.join("src"), &mut paths);
     paths.sort();
     let mut compiler = xxhash_rust::xxh3::Xxh3::new();
