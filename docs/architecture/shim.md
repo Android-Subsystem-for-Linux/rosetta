@@ -22,27 +22,29 @@ flowchart LR
 |---|---|
 | `source::Source` | 保存 ISA、逻辑地址和精确原始字节。A64 要求四字节对齐；x64 保留可变长度及跨页指令，不转换成 A64 字序列。字节相等才是相等证明。它本身不观察并发写入。 |
 | `target::Target` | 显式区分代码的原生特性条件与 A64 guest 已获承诺的特性，不探测编译主机、不自动取交集。当前只跟踪 DIT，不能代表所有 A64 扩展均已校验。 |
-| `bootstrap` | 从唯一 `proto/` 生成既定引导配置与回执。校验布局的地址关系、线程槽位和整数溢出；各共享协议区的真实结构尺寸仍须在映射时核对，不能据此宣布引导或产品入口完成。 |
+| `bootstrap` | 从唯一 `proto/` 生成既定引导配置与回执。Hosted 构造按生成的 Go ABI 核对完整协议区、槽位及算术；初次容量为零时采用明确的预留策略。 |
 | `frontend` | 区分截断、非法、合法但未实现的指令。普通 A64 数据处理可保留编码，需要虚拟化的效果变成共享操作。x64 直接产生共享操作，不调用 Box64 dynarec。 |
 | `ir` | 表达逻辑寄存器、有效地址、TLS、访存次序、运算、标志位及控制转移。A64 不强迫展开成通用 SSA。 |
 | `backend::Compiler` | `compile(source, target)` 显式接收全部当前编译条件，生成进程地址无关的机器码与逻辑 PC 区间。片段内跳转直接链接；片段外跳转、调用、返回、syscall、ISB 返回调用方。 |
 | `backend::Artifact` | 单一不可变编译结果，持有源码、Target、机器码、原生 PC 区间及去重的位置描述，不含可执行映射、宿主指针或数据库连接。 |
 | `runtime::Arena` | 一次建立 memfd 的 RW/RX 双映射，按显式页对齐预算在同一区内追加发布多份产物。对写别名做数据缓存清理，对执行别名做指令缓存失效；不会为每一份产物调用 mmap/mprotect。当前尚无区内回收，满额报错。 |
 | `runtime::Executable` | 持有产物、执行偏移和代码区的共享所有权。Arena 销毁后已发布实例仍有效，最后一个持有者释放两份映射。不与旧运行时共享缓存。 |
+| `runtime::hosted::Executor`、内部 `State` | 通过既定 UniFFI/Bootstrap 入口拥有一个 A64 Hosted 实例，组合真实服务、启动闸、取码/产物复用与停止回收；当前限制见[Hosted 执行](shim-hosted.md)。 |
+| `runtime::RunControl` | 一份本地命令字及执行许可，暂停映射编辑时先发布状态并通知，再等待所有执行者归还许可；不修改共享 systrap 协议。 |
 | `runtime::ExecutionThread` | 绑定创建它的原生线程，不能跨线程移动。入口登记当前执行实例，退出清除登记；同步故障返回 `Stop::Fault`，正常退出返回 `Stop::Boundary`，原生控制通知返回内部 `Stop::Interrupted`。独占本线程的外部 pipe、内部唤醒接收端及信号栈。 |
 | `runtime::Wake` | 只向目标原生线程发送内部通知，内核持有原 task 身份；不保存待复用的数字 TID。由控制者持有至该线程真实退出并 join，不代表停止条件或暂停确认。 |
-| `runtime::filter` | 在实际 a64-exec 原生线程启动时安装一次附加 seccomp 策略，不使用 TSYNC，不在每次 run 安装。产品线程构造、安装失败退役与 TID 发布尚未接入。 |
-| `runtime::control::ControlServer` | 拥有一条既定 P2P 控制连接及其压力监测任务。接收映射 FD、主动报告真实 FD 压力；取消时同步打断 socket。调度、执行线程停止与产品构造尚未接入。 |
+| `runtime::filter` | 在 Hosted 的实际 a64-exec 线程启动时安装一次策略，成功后才发布 TID；不使用 TSYNC，不向辅助线程安装，不在每次 run 安装。 |
+| `runtime::control::ControlServer` | 同步接管并核对端点，异步完成既定 P2P 认证并运行压力监测。Hosted 拥有服务线程与取消端点，Ready 不等待认证。 |
 | `runtime::files::Table` | 沿用[映射文件交付契约](../ipc/mapping-files.md)，只维护一份资源与关联。控制服务在锁外导入 FD、取得 dev/inode 与不可变访问模式，再校验关联与退役并原子提交序号；映射取得 Arc 后不持表锁，退役不撤销仍被持有的 FD。O_PATH 不被误认成可读映射，不缓存可变 seals 或状态标志。 |
 | `runtime::memory::Reservation` | 独占一段精确容量的原生预留区，两端各保留一个实际宿主页大小的保护带。替换、保护及清空仅限内部范围，清空以 PROT_NONE 固定映射替换；只管理原生区域，不保存 guest 映射记录或协议状态。 |
-| `runtime::memory::AddressSpace` | 独占 guest/stub 两个预留区、复用同一文件资源表，并维护一份区间簿。支持映射、权限与解除映射的逻辑地址投影、FD 引用及分段偏移；已发布协议视图的完整页不可重映射、改权限或解除。原生失败只在证明重新取得范围后恢复所有者，否则返回不可继续的错误。完整 Hosted 和源码缓存同步尚未接入。 |
-| `runtime::syscall::Message` | 校验并固定 AddressSpace 中实际的 R 请求页和 RW 回复页，借用原映射执行上游序号与 futex 握手；不另建映射或修改 Sentry 的 state。关闭唤醒受已交付序号约束。调用方负责唯一服务、地址空间与 backing 活期、映射操作同步和停止后 join；产品生命周期尚未接入。 |
-| `runtime::queue::{Queue, Thread, Context}` | Queue 借用原共享队列和全部 context 槽；Thread 绑定一个原生线程的 Msg 与 active 计数义务；槽 CAS 产生唯一 Context token，其 Frame 是唯一执行现场，完成消耗 token。实现取票、计数、spinning 与 futex 等待；完整产品的启动闸、运行中中断和退出联动仍须接入。 |
+| `runtime::memory::AddressSpace` | 独占 guest/stub 两个预留区、复用同一文件资源表，并维护一份区间簿。支持映射、权限与解除映射的逻辑地址投影、FD 引用及分段偏移；已发布协议视图的完整页不可重映射、改权限或解除。原生失败只在证明重新取得范围后恢复所有者，否则返回不可继续的错误。Hosted 用同一执行许可同步映射编辑与取码/执行；源码写监视尚未完成。 |
+| `runtime::syscall::Message` | 校验并固定 AddressSpace 中实际的 R 请求页和 RW 回复页，借用原映射执行上游序号与 futex 握手；不另建映射或修改 Sentry 的 state。关闭唤醒受已交付序号约束。调用方负责唯一服务、地址空间与 backing 活期、映射操作同步和停止后 join；Hosted 拥有实际服务线程并在停止后 join；APK 调用方仍未切换。 |
+| `runtime::queue::{Queue, Thread, Context}` | Queue 借用原共享队列和全部 context 槽；Thread 绑定一个原生线程的 Msg 与 active 计数义务；槽 CAS 产生唯一 Context token，其 Frame 是唯一执行现场，完成消耗 token。实现取票、计数、spinning 与 futex 等待；已由 Hosted 接入 Create/Start、实际 Frame.PC 调度、内部暂停/停止和 join；完整程序与 APK 验收仍未完成。 |
 | `runtime::SignalInfo`、`Fault` | 完整 128 字节 siginfo 是 signal/code/errno/address 的唯一信息源。真实同步故障保留其它 union 字段，仅重写对应的逻辑故障地址；软件异常自行构造。原生 PC 与可选 ESR 单独保留，不用零伪造缺席的 ESR。 |
 | `recovery` | 纯 Rust 的位置解释和架构恢复，基于原生快照与保存帧恢复当前支持的状态；不访问宿主内存、不分配、不等锁。 |
 | `state::Frame` | 独立执行器的寄存器帧。A64 保存全部 GPR、逻辑 SP、完整 guest PSTATE、Q0–Q31、FPCR/FPSR 和虚拟 TLS；按 Target 托管 NZCV 和可选 DIT。x64 当前只保存已实现整数指令所需的 GPR、RFLAGS 与 FS/GS，完整 SIMD、x87 等架构状态尚未完成。 |
 
-原生交互和 `unsafe` 只在 `runtime`。源码、操作、解码、发射和恢复层禁止 `unsafe`。`ExecutionThread::run` 仍有明确的原生前提：调用方保证 guest 地址只能访问它拥有的地址窗口或产生故障，不能指向宿主对象，且源码不并发修改。程序须能终止，或已绑定控制 pipe 并有外部通知来源；受控线程须屏蔽未托管的异步信号。窗口基址须按 32 字节对齐，入口在改变 Frame 前校验；产品的页对齐窗口满足此条件。地址平移因此保留当前最宽 SIMD Q pair 的天然对齐和对齐块边界，包括 Arm FEAT_LS64WB 的 32 字节访问条件，不在每次访存前检查。独立同步故障与控制返回已实现，systrap 完整执行调度和程序生命周期尚未接入，因此还不能替代产品入口。
+原生交互和 `unsafe` 只在 `runtime`。源码、操作、解码、发射和恢复层禁止 `unsafe`。`ExecutionThread::run` 仍有明确的原生前提：调用方保证 guest 地址只能访问它拥有的地址窗口或产生故障，不能指向宿主对象，已发布机器码保持不可变。独立调用方仍须提供源码一致性保证；Hosted 的入场字节核对不代替完整并发写入语义，详见[取码与产物复用](shim-hosted.md#取码与产物复用)。程序须能终止，或已绑定控制 pipe 并有外部通知来源；受控线程须屏蔽未托管的异步信号。窗口基址须按 32 字节对齐，入口在改变 Frame 前校验；产品的页对齐窗口满足此条件。地址平移因此保留当前最宽 SIMD Q pair 的天然对齐和对齐块边界，包括 Arm FEAT_LS64WB 的 32 字节访问条件，不在每次访存前检查。独立同步故障、控制返回和 A64 Hosted 调度已实现；源码一致性、完整指令和产品验收尚缺，因此还不能替代现有产品。
 
 预留区采用 Linux 的匿名 PROT_NONE、MAP_NORESERVE 映射，不自动缩小请求容量或建立全局基址镜像。QEMU 的 [reserved_va 解除映射路径](https://github.com/qemu/qemu/blob/v10.0.0/linux-user/mmap.c#L254)同样用 MAP_FIXED 的 PROT_NONE 替换保留地址。这里的严格范围接口不接受上游全空间清扫参数；后续地址空间层须先投影到实际 guest 窗口或 stub 私有区域。空闲 stub 归还时保留执行器地址空间，最终停止且所有执行线程、信号和共享视图读者退出以后才能销毁预留区。
 
@@ -52,7 +54,7 @@ MAP_FIXED 错误可能已解除旧映射，空洞可被宿主其他分配者占�
 
 预留区使用实际宿主页粒度，但这不表示 Hosted 已支持 16KiB 页：现行共享消息要求两个独立 4KiB 页、不同 RO/RW 权限，不能通过扩大映射冒充相同协议。
 
-`AddressSpace` 使用显式容量和 stub 逻辑范围构造，当前要求 4KiB 宿主页。guest 地址投影为 `B + G`；高位 stub 地址投影为独立原生区域的 `S + (G - stub_start)`，不能直接加到 guest 基址。全空间解除映射先与两个实际拥有的逻辑区间相交；映射与保护不能跨投影边界或裁剪后成功。最终返回的 mmap 地址仍是请求的逻辑值。Native EXEC 被去除，原 guest 权限留在区间簿；完整取指、execute-only 与私有脏页的来源读取仍需后续接入验证。
+`AddressSpace` 使用显式容量和 stub 逻辑范围构造，当前要求 4KiB 宿主页。guest 地址投影为 `B + G`；高位 stub 地址投影为独立原生区域的 `S + (G - stub_start)`，不能直接加到 guest 基址。全空间解除映射先与两个实际拥有的逻辑区间相交；映射与保护不能跨投影边界或裁剪后成功。最终返回的 mmap 地址仍是请求的逻辑值。Native EXEC 被去除，原 guest 权限留在区间簿；`read_code` 从实际可读投影取有界快照，保留私有 COW 和 EOF 尾页；原始 execute-only 的不可读投影明确返回 Unsupported，不改读原文件。快照不提供并发写入一致性。
 
 区间簿以起点为唯一索引，拆分保留文件偏移、同一 Arc 资源及协议固定性质。只在修改完成后检查受影响范围与相邻项，合并地址、偏移连续、权限/flags/固定性质相同且资源 Arc 相同的记录；不把同 inode 的不同打开描述合并，也不跨真实空洞。权限更新依逻辑映射顺序提交，遇到后段只读资源或缺口时保留已成功的前缀；不把一次原生 mprotect 失败当作整段未改变。
 
@@ -60,7 +62,7 @@ MAP_FIXED 错误可能已解除旧映射，空洞可被宿主其他分配者占�
 
 固定性质持续到整个 AddressSpace 退役，不提供局部解除固定。原 Go 的成功 sysmsg 槽、queue 和 context backing 同样保留到执行器死亡，context 复用只重新初始化 payload；Start 以前的 Msg 准备映射仍可完成 RO→RW，最终 Thread 构造时才固定。固定页仍可按原权限读写 payload；它不防止 Sentry 违反既定契约而截短来源文件，也不代替所有 view、服务、关闭调用和原生线程退出后的真实 join。协议页拒绝须作为普通 Linux 错误回复，不能让 syscall 服务直接退出而使 Sentry 永久等待。
 
-固定更新在调用原生函数前即用 ManuallyDrop 暂停该所有者的析构。`FixedError::BeforeUpdate` 才能无条件回装原所有者；`NativeUpdate` 仅尝试一次整段 PROT_NONE 的 MAP_FIXED_NOREPLACE，且不带 MAP_FIXED。精确返回原地址才证明重新取得整段 VA，此时移除旧逻辑映射并保留原 errno；这没有恢复旧内容。EEXIST 可能是旧映射、部分映射或宿主抢入，不能推断归属，也不覆盖补洞。无法恢复时放弃该预留区、使地址空间不可用，未知区间不再整区析构；调用方必须停止执行并结束该执行器，不能无限空闲复用。原生保护出现无法确定的部分失败时，同样禁止后续使用映射簿，但仍连续拥有的区域可正常析构。该失败路径不增加逐访存检查或常驻 VMA 轮询；完整执行器的停止和死亡确认仍须接入。
+固定更新在调用原生函数前即用 ManuallyDrop 暂停该所有者的析构。`FixedError::BeforeUpdate` 才能无条件回装原所有者；`NativeUpdate` 仅尝试一次整段 PROT_NONE 的 MAP_FIXED_NOREPLACE，且不带 MAP_FIXED。精确返回原地址才证明重新取得整段 VA，此时移除旧逻辑映射并保留原 errno；这没有恢复旧内容。EEXIST 可能是旧映射、部分映射或宿主抢入，不能推断归属，也不覆盖补洞。无法恢复时放弃该预留区、使地址空间不可用，未知区间不再整区析构；调用方必须停止执行并结束该执行器，不能无限空闲复用。原生保护出现无法确定的部分失败时，同样禁止后续使用映射簿，但仍连续拥有的区域可正常析构。该失败路径不增加逐访存检查或常驻 VMA 轮询；Hosted 在解除暂停前先置停止，服务错误使角色真实退役。
 
 后端代码按发射职责组织，所有发射方法共享同一个 `Compiler`，不复制代码缓冲、标签、恢复布局或 SP 对齐证明。访存的执行与成功后恢复点放在同一处维护。
 
@@ -78,8 +80,8 @@ MAP_FIXED 错误可能已解除旧映射，空洞可被宿主其他分配者占�
 |---|---|
 | `mimalloc`：全局分配器 | 宿主与 Android 统一使用，不按目标平台切换分配器。 |
 | `android_logger`、`log`：Android 日志 | 已在执行线程冷初始化路径设置日志后端；完整执行器的诊断路径尚须落实。 |
-| `zbus`、`async-io`、`futures-lite`：既定执行端控制通信 | P2P 服务、映射资源交付和压力监测已有独立实现；完整执行器的引导、停止与回收仍须接入。 |
-| `uniffi`、`prost` 及生成工具：语言接口与共享消息 | protobuf 已由唯一 schema 生成并用于引导几何校验；UniFFI 产品导出与 Android 交付尚未完成。 |
+| `zbus`、`async-io`、`futures-lite`：既定执行端控制通信 | 已接入 Hosted 的认证、首报、映射交付、取消和服务线程 join；APK 内验证尚缺。 |
+| `uniffi`、`prost` 及生成工具：语言接口与共享消息 | 已导出 Executor 对象并使用唯一 schema 的引导/回执；Android 绑定交付与 Worker 切换尚未完成。 |
 | `libc`、`rustix`、`ndk`、`ndk-sys`、`linux-raw-sys`、`zerocopy`：原生 API 与布局 | 当前部分原生路径已使用 libc；其余既定原生接入能力仍须逐项落实。 |
 | `serde`、`postcard`、`xxhash-rust`、`rusqlite`：序列化、身份与持久缓存 | 保留依赖；完整缓存机制及唯一 schema 所有权的切换尚未完成。 |
 
@@ -100,9 +102,9 @@ MAP_FIXED 错误可能已解除旧映射，空洞可被宿主其他分配者占�
 | `memory/simd.rs` | SIMD/FP 单寄存器与成对访存。 |
 | `control.rs` | 内部跳转、条件分支、调用和冷出口。 |
 
-控制服务按连接、线参数接收、压力监测组织；压力策略、目录清点和事件等待是同一监测器的关联实现，不再各建管理链。`start` 接管 FD 并认证，`run(self)` 消费服务所有权、立即首报；服务须与 Sentry 握手并行，完整执行器的同步构造不能等待认证完成。资源提交并释放表锁后才唤醒监测，反向 RPC 不持资源锁。
+控制服务按连接、线参数接收、压力监测组织；压力策略、目录清点和事件等待是同一监测器的关联实现，不再各建管理链。`start` 同步接管 FD、核对 UID 并返回认证 future，`run(self)` 消费服务所有权、立即首报；Hosted 在辅助线程运行该 future，构造不等待 Sentry 认证。资源提交并释放表锁后才唤醒监测，反向 RPC 不持资源锁。
 
-监测预开一个 CLOEXEC 目录并复用固定缓冲，耗尽 FD 后仍可清点。服务另持取消用 FD 引用，同步 shutdown 可打断认证和挂起写入；单纯等待 zbus 的异步 close 可能先等待写锁。zbus 默认还有自己的连接驱动线程，shutdown 不等于 join 其内部任务。执行器停止与共享分配的回收仍属于尚未接入的完整生命周期。
+监测预开一个 CLOEXEC 目录并复用固定缓冲，耗尽 FD 后仍可清点。服务另持取消用 FD 引用，同步 shutdown 可打断认证和挂起写入；单纯等待 zbus 的异步 close 可能先等待写锁。zbus 默认还有自己的连接驱动线程，shutdown 不等于 join 其内部任务。Hosted 停止时 shutdown 取消端点并 join 自己拥有的服务线程；协议映射保留到全部原生读者和服务退出。它不宣称独占 zbus 内部任务的 join 权威。
 
 ## 共享 ABI 与 syscall 服务
 
@@ -151,25 +153,25 @@ flowchart LR
 
 A64 GP、逻辑 SP/PC、完整 PSTATE 和 TLS 对应 Frame 的架构字段。TC.FPState 是 Linux FPSIMD **去除 header** 后的 520 字节有效载荷，顺序为 FPSR、FPCR、32 个 Q；其余数组容量不被覆盖。Android 偏移从现有 NDK UAPI 类型派生，不另写 C 结构。Frame 每次全量导入导出，不另设 FP owner、GuestImage 或上次线程寄存器缓存。源语义来自固定 gVisor release 的 `sysmsg/sighandler_arm64.c`，可从子模块 Git 对象核对；该 C 实现不进入新模块构建或运行。
 
-DBT 的 SVC 没有经过宿主内核 SIGSYS 回卷，回交使用已有 `ContextStateSyscallTrap`，PC 已在下一条 guest 指令。误用内核信号路径的 `ContextStateSyscall` 会让 Sentry 在 x0 低 32 位等于 -513 时再加一次 PC。系统调用 siginfo 按 Linux UAPI 填写调用地址、编号和 AArch64 audit arch。真正故障交付完整 siginfo；SIGSEGV 缺失 ESR 时明确拒绝完成，不用零误导 Sentry 的取指/读/写分类。软件取指异常的 syndrome 构造仍须落实。
+DBT 的 SVC 没有经过宿主内核 SIGSYS 回卷，回交使用已有 `ContextStateSyscallTrap`，PC 已在下一条 guest 指令。误用内核信号路径的 `ContextStateSyscall` 会让 Sentry 在 x0 低 32 位等于 -513 时再加一次 PC。系统调用 siginfo 按 Linux UAPI 填写调用地址、编号和 AArch64 audit arch。真正故障交付完整 siginfo；SIGSEGV 缺失 ESR 时明确拒绝完成，不用零误导 Sentry 的取指/读/写分类。软件取指异常明确构造虚拟 IABT，真实读码故障保留 siginfo 并在已知 Data Abort 时转换其取指分类，详见[Hosted 取码](shim-hosted.md#取码与产物复用)。
 
 完成先写全部 payload，归还 activeContexts、写 LastThreadID 和 CNTVCT_EL0 时间戳，再 Release 发布终态。此后只访问协议原子字，不再读写 payload。ThreadID 的清理使用强 CAS：仅当前值仍是旧线程 ID 时改为 invalid；如果另一线程已取得同一 CID，则保留新 ID。这样保留上游 State 在前、ThreadID 清理在后的可见性，同时避免迟到 store 覆盖新所有者。该保证依赖逻辑线程 ID 在旧线程退出并 join 前不复用。未完成 token 的 Drop 发布 UnexpectedDeath；Go 先判断该状态，不消费未导出的现场。唤醒错误保留诊断，不能当作执行器已死亡或可以提前释放映射。
 
 Thread 的 active 标记只记录它实际承担的共享计数义务，防止停止和析构重复减数。等待保留睡眠前第二次领取，封住 Sentry 因 active 充足而不 kick 的窗口；没有任务才进入原 wake-token/futex 路径。spinning FIFO 是 Rust 执行端私有状态，Go 不观察其内存布局；它按原算法管理超时及再排队，不增加共享 schema。关闭只唤醒 numThreadsToWakeup 这个 worker 等待 key，重复到真实退出再 join；不修改共享预算或伪造 Context 完成。
 
-当前独立调用端已用真实 Go producer、kick 决策和 SleepOnState 驱动上述路径。`Context::execute` 先确认本地旧通知，再读取并清除当前 TC.Interrupt；没有共享中断才进入代码，且产物起始 PC 必须等于当前 Frame.PC。精确恢复后必须按恢复 PC 选取或编译入口，不能直接重跑原片段。完整 dispatcher、原生线程启动闸和执行器死亡联动尚未接入。
+当前独立调用端已用真实 Go producer、kick 决策和 SleepOnState 驱动上述路径。`Context::execute` 在最后一次确认通知之后检查 RunControl，再读取并清除当前 TC.Interrupt；没有本地暂停/停止及共享中断才进入代码，且产物起始 PC 必须等于当前 Frame.PC。Hosted 按精确恢复 PC 重新选取或编译入口，保留未完成 token，不重跑原片段的前缀。
 
 ## 原生控制与执行阶段
 
-既定控制 pipe 的只读端由实际执行线程自行绑定 `F_OWNER_TID` 和 `SIGCHLD`；强制终止读端由进程自行绑定 `F_OWNER_PID` 和 `SIGKILL`。FD 必须是只读、NONBLOCK、CLOEXEC 的 FIFO，声明复用现有 NDK/Linux UAPI。绑定后立即检查旧数据或 EOF，因为开启 O_ASYNC 不重放之前的事件。`KillReceiver` 的已有数据或 EOF 会立即请求本进程 SIGKILL；正常实例必须由未来实际进程所有者保留到退役，不能随创建线程退出而丢弃。当前产品所有者尚未接线。
+既定控制 pipe 的只读端由实际执行线程自行绑定 `F_OWNER_TID` 和 `SIGCHLD`；强制终止读端由进程自行绑定 `F_OWNER_PID` 和 `SIGKILL`。FD 必须是只读、NONBLOCK、CLOEXEC 的 FIFO，声明复用现有 NDK/Linux UAPI。绑定后立即检查旧数据或 EOF，因为开启 O_ASYNC 不重放之前的事件。`KillReceiver` 的已有数据或 EOF 会立即请求本进程 SIGKILL；正常实例由 Hosted Executor 持有至退役，不能随创建线程退出而丢弃。
 
-控制绑定期间临时屏蔽会读取接收器的六个托管信号，发布稳定接收器后恢复原来五个故障信号的 mask 位并启用 SIGCHLD；失败恢复六位，其他位始终不覆盖。多来源绑定只保存最初附着前的 SIGCHLD 位，不用第二次绑定时已经启用的值覆盖它。受控执行线程还须在出生时屏蔽未托管的异步信号，防止控制通知嵌套在未知宿主 handler 中后直接返回 guest；此出生流程尚未接入，不能把独立 Runtime 探针当成已完成产品安装。
+控制绑定期间临时屏蔽会读取接收器的六个托管信号，发布稳定接收器后恢复原来五个故障信号的 mask 位并启用 SIGCHLD；失败恢复六位，其他位始终不覆盖。多来源绑定只保存最初附着前的 SIGCHLD 位，不用第二次绑定时已经启用的值覆盖它。受控执行线程还须在出生时屏蔽未托管的异步信号，防止控制通知嵌套在未知宿主 handler 中后直接返回 guest；Hosted 在创建 pthread 前临时屏蔽创建者的 CHLD，新线程继承后设置执行 mask；仍须 APK 验收，独立进程不代表产品安装。
 
 `ExecutionThread::new_with_wake` 供专用原生线程使用，附着前 SIGCHLD 必须已屏蔽，否则构造失败。内部创建两端 NONBLOCK/CLOEXEC 的 Unix stream socketpair，接收端在目标线程内绑定 F_OWNER_TID/SIGCHLD，写端成为交给控制者的 `Wake`；外部 pipe 入口仍只接受原只读 FIFO。注册后回读 ASYNC/NONBLOCK，再补读旧数据或 EOF，确认完成后才可向控制者发布线程就绪。回读用于检查 [Linux socket fasync 注册](https://github.com/torvalds/linux/blob/v5.4/net/socket.c#L1283)可能隐藏的底层注册失败，不在每次 run 查询。
 
 控制者先发布真实 stop/pause 条件，再调用 `Wake::notify` 发送一个字节。它不携带命令；EINTR、EAGAIN、EPIPE 保留原错误，发送成功不表示已经停车，关闭仍须重复通知并实际 join。MSG_NOSIGNAL 避免读端退役后的晚通知触发控制者 SIGPIPE。MSG_DONTWAIT 只排除缓冲等待，Unix GC 和内核分配仍可能等待；通知只在普通控制路径使用。内核的 fasync owner 保留原 pid 对象，目标退出以后不会误投数字 TID 相同的新线程；它不保活原线程，也不代替 join。
 
-带内部来源的 Registration 注销前先屏蔽 SIGCHLD，再清 TLS 和关闭接收端，恢复后仍保持原来的 blocked 状态到内核线程退出。它防止 TLS 已删除、原线程仍活着的尾窗把迟到 SI_SIGIO 转给宿主旧 callback。屏蔽或 TLS 清除失败时记录错误并保留 inactive 节点及 FD，不能把 Drop 当成已经完全回收。普通外部 pipe 登记仍恢复最初的 SIGCHLD 位。专用线程的出生、最终退出和控制者 join 编排仍须由完整 Hosted 接入。
+带内部来源的 Registration 注销前先屏蔽 SIGCHLD，再清 TLS 和关闭接收端，恢复后仍保持原来的 blocked 状态到内核线程退出。它防止 TLS 已删除、原线程仍活着的尾窗把迟到 SI_SIGIO 转给宿主旧 callback。屏蔽或 TLS 清除失败时记录错误并保留 inactive 节点及 FD，不能把 Drop 当成已经完全回收。普通外部 pipe 登记仍恢复最初的 SIGCHLD 位。专用线程由 Hosted 编排出生、最终退出和控制者 join，Wake 强引用保持到 join 完成。
 
 同一登记节点只保留一个 pending 字，表示待确认通知或尚未完成的排空义务。无 pending 的确认路径不读取来源；有 pending 时先交换清零，再对每个已绑定来源各做一次至多 4096 字节的非阻塞读取。不能按一个 si_fd 只选一个来源，因为标准 SIGCHLD 会合并。读到数据、EINTR 或错误会重新置 pending，只有各来源均实际 EAGAIN 才不再置位，读后没有清零操作。大容量或 packet pipe 因而分批继续，最终 EOF 不会因标准信号合并而永久滞留；持续写入也不能延长单次 handler。每次读取使用独立栈缓冲，允许同线程重入。EOF 保留为 EPIPE，其他错误保留实际 errno，不能假装没有通知。
 
@@ -179,7 +181,7 @@ Thread 的 active 标记只记录它实际承担的共享计数义务，防止�
 
 SIGCHLD 的 FASYNC 通知使用 Linux 的 SI_SIGIO；普通 child/user 通知仍先走宿主原处置链，再检查控制 pipe，以容纳标准信号合并。默认忽略不卸载全局 dispatcher；显式 SIG_IGN 保留自动回收子进程的语义，一次性 handler 保留 Linux SA_NOCLDWAIT 行为，依据分别是 [Linux fasync 递送](https://github.com/torvalds/linux/blob/v5.4/fs/fcntl.c#L749)与[信号处置和子进程回收](https://github.com/torvalds/linux/blob/v5.4/kernel/signal.c)。其他五个托管信号转交原 handler 后，同样用外层原始 ucontext 检查 sticky pending，防止内层控制 handler 已读空 pipe、外层却重新进入无限 guest 循环。恢复处理不分配、不取锁。
 
-附加过滤使用 33 条栈上 cBPF：拒绝 execve、execveat、clone、clone3、ptrace、process_vm_writev、kill、tkill；process_vm_readv 与 tgkill 的目标限当前进程，futex 走较短允许路径，其余由既有宿主策略继续判定。先设置 NO_NEW_PRIVS，再安装无 TSYNC 的策略；仅 EINVAL/ENOSYS 尝试同程序的 prctl 安装，该路径不保留 SPEC_ALLOW 的推测执行策略。安装失败必须退役该线程，不能发布 TID；辅助线程须由未过滤控制线程创建。这些原语已能独立运行，完整 CreateThread → 映射/初始化 Msg → StartThread、Ready 前 syscall 服务与取消/join 生命周期仍未接线。
+附加过滤使用 33 条栈上 cBPF：拒绝 execve、execveat、clone、clone3、ptrace、process_vm_writev、kill、tkill；process_vm_readv 与 tgkill 的目标限当前进程，futex 走较短允许路径，其余由既有宿主策略继续判定。先设置 NO_NEW_PRIVS，再安装无 TSYNC 的策略；仅 EINVAL/ENOSYS 尝试同程序的 prctl 安装，该路径不保留 SPEC_ALLOW 的推测执行策略。安装失败必须退役该线程，不能发布 TID；辅助线程须由未过滤控制线程创建。这些机制已用于 Hosted 的 CreateThread → 映射/初始化 Msg → StartThread，Ready 前 syscall 服务及取消/join；其真实 Worker/ART 环境仍需产品验收。
 
 ## 生成代码的成本约束
 
@@ -244,7 +246,7 @@ PRFM/PRFUM 是预取提示，保留地址与提示编码，但不做数据访问
 
 `SignalContext` 在 4096 字节 reserved 区单次遍历到合法终止，同时取得 FPSIMD 与实际存在的 ESR（异常综合寄存器），不假定记录顺序，也不在找到 FPSIMD 后提前返回。已知记录校验尺寸与重复，未知有效记录跳过；extra 描述符只校验本地关系，不解引用外区指针。Linux UAPI 要求 FPSIMD 和 ESR 位于 reserved，二者不能借 extra 区补齐。[Linux A64 sigcontext UAPI](https://github.com/torvalds/linux/blob/master/arch/arm64/include/uapi/asm/sigcontext.h)
 
-`NativeState.syndrome` 和 `Fault.syndrome` 保存真实内核 ESR；`None` 表示记录缺席，区别于 `Some(0)`，软件构造的 SP 对齐异常没有原生 ESR。此值属于最终原生指令，不能把其中的寄存器编号直接当作 guest 编号，也不能用 `si_code` 合成或替代它。Sentry 用 ESR 区分读、写和取指访问；完整 guest ESR 转换、软件取指故障和共享现场回交仍须接入。
+`NativeState.syndrome` 保存真实内核 ESR，`None` 区别于 `Some(0)`。普通 `Fault.syndrome` 保留该值，软件 SP 对齐异常没有原生 ESR；Hosted 的软件取指事件则明确使用虚拟 IABT。真实取码 Data Abort 仅以已知异常类别及 FSC 转换取指分类，不从 `si_code` 猜页表层级，也不把临时读码 Frame 写入 guest。Sentry 用该类别区分读、写和取指，原生寄存器编号不能直接当作 guest 编号。
 
 首次执行线程登记时安装进程级同步故障处置。先检查信号来源：`kill`、`pthread_kill`、排队通知等宿主异步信号即使打断生成码，也交给原处置，不能读作 guest 访存地址。内核同步故障才按原生 PC 判断是否归当前执行实例；非本实例的信号同样转交原处置，保留宿主默认终止和原处理函数。信号处理过程保持 errno，不分配、不取锁。
 
@@ -296,16 +298,7 @@ read/write 事件执行真实访存故障，用原 Go 的 syndrome 解析区分�
 
 同样的环境变量可显式执行 `runtime::tests::queue::entry_cost::real_context_entry_cost_probe`。它在同一个真实 Queue Context token 上比较 Native C ABI NOP、原始 run、未绑定与绑定空闲控制 pipe 的 Context.execute；后两路包含真实通知确认、TC.Interrupt 检查和 Msg 阶段发布。每层八批轮换顺序，三条 engine 路径逐次复位相同的 x0、x1、flags、入口 PC，结果缓冲形状一致。创建、绑定、认领、预热、完整 Msg 快照与校验在计时外；最后用真实 SVC 完成 token 并核验回交。该实验定位当前 NOP API 固定成本，不代表完整程序倍率、纯翻译差值或 Box64 性能。
 
-当前独立库在 Redmi 22101317C（SM4375、API34、4KiB 页）的结果如下，单位 ns/调用，值为八批中位数，括号为最小至最大值。每批 131072 次，固定 A78 CPU7 或 A55 CPU0，不锁频；这是 Cargo dev opt2 与 release opt3/LTO 的独立产物，没有安装 APK，不能对应成 debug/release APK 的进程启动成本。输入与[复现指纹](../development/measurements.json)单独记录。
-
-| Cargo 构建 / 核心 | Native C ABI | 原始 run | Context，无 pipe | Context，空闲外部 FIFO |
-|---|---:|---:|---:|---:|
-| dev / A78 | 3.9（2.4–4.7） | 94.3（93.8–95.0） | 122.4（122.0–122.9） | 122.1（121.7–122.7） |
-| dev / A55 | 11.7（5.9–14.0） | 252.8（251.1–261.0） | 305.2（303.3–432.8） | 305.2（303.0–312.3） |
-| release / A78 | 3.7（2.3–4.9） | 90.1（89.3–90.7） | 121.1（120.6–121.6） | 121.0（120.6–122.5） |
-| release / A55 | 10.9（8.7–14.7） | 257.2（254.4–259.7） | 294.5（292.1–298.1） | 294.4（293.7–305.5） |
-
-这些时间包含完整现场入退场、输入复位、检查、返回分类及结果收集；Native C ABI 使用参数直接传入，没有同样的 Frame API。源码读取、编译、发布和完整程序不在计时范围，不能将两列相减解释成纯翻译成本。绑定与未绑定的少量差异也不能单独归因为绑定收益，频率和代码布局未固定。定向内核错误测试另外证明静默确认不执行 pipe read；这项正确性证据不能推出入场零成本。
+当前 Hosted 构建尚无完整普通程序的同条件原生性能对照，不能据独立 NOP API 或生命周期功能测试宣称接近原生。取码、编译、发布、跨片段现场保存与完整程序的归因仍须完成；历史指纹保留在[复现附录](../development/measurements.json)，不转记为当前产物成绩。
 
 DIT 正向测试默认忽略，须在真实 HWCAP 提供 DIT 的环境显式运行 `SHIM_EMIT_DIR=REPORT taskset MASK TEST_BINARY runtime::tests::dit --ignored --test-threads=1 --nocapture`；硬件前置断言不满足即失败。它覆盖所有 Rt、imm4、真实页故障、保护源装入阶段及各恢复点、宿主与 guest 的相反状态，以及正常与故障后宿主恢复。默认设备测试另覆盖特性缺席的软件异常、前序结果和跳过分支；不能把忽略的正向项记为已执行。模拟器的正向结果只证明功能，不能推广到未提供 DIT 的手机或用作性能成绩。
 

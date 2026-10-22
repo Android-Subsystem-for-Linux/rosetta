@@ -1,6 +1,7 @@
 //! 唯一地址空间：低位 guest 窗口、高位 stub 私有投影与映射记录。
 mod projection;
 mod protocol;
+mod source;
 mod update;
 
 use super::{

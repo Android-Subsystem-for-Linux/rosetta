@@ -11,7 +11,7 @@ fn dispatch_failure_keeps_the_reply_uncompleted_and_preserves_the_owner() {
     {
         let message = fixture.message().unwrap();
         let peer = fixture.peer;
-        let stop = AtomicU32::new(0);
+        let stop = RunControl::default();
         thread::scope(|scope| {
             let worker = scope.spawn(|| unsafe {
                 message.serve(&stop, |number, arguments| {

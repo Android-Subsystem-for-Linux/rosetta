@@ -10,7 +10,7 @@ mod validation;
 use crate::{
     ir::ExitKind,
     runtime::{
-        Stop,
+        RunControl, Stop,
         abi::*,
         files::{FileResource, Table},
         memory::AddressSpace,

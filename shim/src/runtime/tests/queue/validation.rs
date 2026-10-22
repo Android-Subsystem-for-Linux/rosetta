@@ -117,7 +117,7 @@ fn invalid_queued_ids_and_nonrunnable_state_return_errors_without_fake_completio
             }
             let index = fixture.peer.enqueue(if invalid_id { COUNT } else { 3 });
             let mut worker = fixture.thread(&queue, 1).unwrap();
-            let stop = AtomicU32::new(0);
+            let stop = RunControl::default();
             let error = worker.wait(&stop).err().unwrap();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             assert_eq!(

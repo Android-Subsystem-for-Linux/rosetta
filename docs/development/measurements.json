@@ -2738,7 +2738,7 @@
   },
   "shim原生线程控制与入场": {
     "结论": "../architecture/shim.md",
-    "性质": "新shim独立原生控制、现场和NOP API绝对成本；非APK、普通程序、Box64倍率或纯翻译性能验收",
+    "性质": "历史冻结的新shim独立控制/现场及NOP API诊断；不转记为当前Hosted源码或APK、普通程序、Box64倍率与纯翻译结论。当前Hosted功能记录见“shim A64 Hosted独立运行”。",
     "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB；A78 CPU7 mask80、A55 CPU0 mask1；不锁频",
     "构建": {
       "dev": {
@@ -2813,5 +2813,71 @@
       },
       "本批范围": "本批未重跑。原报告只属于所列Rust/Go指纹；完整Hosted接入仍须重新验收。"
     }
+  },
+  "shim A64 Hosted独立运行": {
+    "结论": "../architecture/shim-hosted.md",
+    "性质": "当前独立Android原生进程功能与发射验证；无APK/ART/Binder验收、普通程序原生性能对照或产品baseline",
+    "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB；adb shell UID",
+    "核心": [
+      "A78 CPU7 / mask80",
+      "A55 CPU0 / mask1"
+    ],
+    "构建": {
+      "dev": {
+        "ELF_SHA256": "8ad5b4cb81f53178e2530c4a52eb600d314efba9d8cbe3b28e21ac5f482dd6bd",
+        "Compiler指纹": "e35e3cc9c28f94ce23d7eea91e2888aa",
+        "profile": {
+          "opt_level": "2",
+          "debuginfo": 2,
+          "debug_assertions": true,
+          "overflow_checks": true,
+          "test": true
+        }
+      },
+      "release": {
+        "ELF_SHA256": "9935bf721a728dc0e71d3c716d1a56776c97bf112f2ce96e589a1d3be4252707",
+        "Compiler指纹": "63afe05e0f1ab05b168e4492f7710484",
+        "profile": {
+          "opt_level": "3",
+          "debuginfo": 0,
+          "debug_assertions": false,
+          "overflow_checks": false,
+          "test": true
+        }
+      }
+    },
+    "实际Go_ABI_SHA256": "82b5ec97791f53fe51b986a4ad4cc734dc38c84ba23e269ee421d2b1e5fd4429",
+    "回归": "dev/release × A78/A55 各232通过、14按原规则忽略；旧214通过及14忽略字面集合全部保留",
+    "发射": "每套703个实际code捕获；旧688个带可选sidecar的多重集保留，新增15次/10种/107词逐条解码；177原生参考与289词公共跳板不变",
+    "Hosted覆盖": [
+      "真实双页序号/futex与External认证/首报/FilesUpdated",
+      "Create/原映射与Msg.Init/Start、执行过滤成功后TID",
+      "跨Source全Frame回交与同PC增长源码复用",
+      "真实无限循环的映射暂停、恢复PC续跑与关闭/join/资源释放",
+      "预置TC.Interrupt优先于取码失败",
+      "截短EXEC backing实际SIGBUS、缺映射/无EXEC虚拟IABT",
+      "实际256GiB预留及最后页native store"
+    ],
+    "发布复用": "每套同一workloads子进程中，8字节原来源和12字节增长来源各只有1次真实编译后捕获；重复执行与不变RX权限请求均回交完整预期Frame。捕获在publish前，发布/复用另由实际执行证实。",
+    "UniFFI": {
+      "release_cdylib_SHA256": "68af40a6c591a9f6b2990ba42ff3f69cf0e486f780828bc18ebd1336ed339083",
+      "生成Kotlin_SHA256": "2030a81b084a105c8d81909a02b7e03b6d7c0be569be733051f09f073c7d5267",
+      "范围": "实际动态库元数据生成既定四方法及对象destroy/close；生成到诊断目录，未编译入APK或验证Android销毁调用"
+    },
+    "证据SHA256": {
+      "build-manifest.json": "9be6a0ca2c2fbe13e84a0e930d5506eb83084d6b4449a02c35b0b6691b2d61ea",
+      "source-and-regression.json": "ee2efb6d236117db164f05b28b882cb0440dde1c0bd6c4a6555d58d4a276efc0",
+      "evidence-review.md": "3bba937cb72de63dd05cdfaea67c6d27059eff2a87b8545e52ee745c44dc1ee8",
+      "final-code-review.md": "422b7957c86afe1fca420b3e457ecc02f2715a93bda0ad3804deb03662d80dff",
+      "quality-final.log": "d44be4fa474c0588ada80c05488908f4ce7e52f4c69320779773a7dfefaf33b1",
+      "clippy-final.log": "409516abee2cf6b6ede0b8d76d6f34095cc1c354a386efdbca9d3e176f46ed1e",
+      "root-emission-inspection.md": "317a77711b2408f44fd2d23fc036c3c1c603b17f4698d983f43d6be355832b3d"
+    },
+    "未覆盖": [
+      "完整RWX/外写与跨AS源码一致性",
+      "跨产物原生直连、区内回收和SQLite持久缓存",
+      "全ISA与x64 Hosted Linux ABI",
+      "APK绑定交付、普通程序、完整baseline与端到端性能"
+    ]
   }
 }

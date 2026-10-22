@@ -16,8 +16,10 @@ pub mod control;
 mod execution;
 pub mod files;
 pub mod filter;
+pub mod hosted;
 pub mod memory;
 pub mod queue;
+mod run_control;
 mod shared;
 mod signal;
 pub mod syscall;
@@ -28,6 +30,7 @@ pub(crate) mod abi {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/abi/hosted_arm64.rs"));
 }
 pub use execution::{ExecutionThread, Stop};
+pub use run_control::{ExecutionPermit, RunControl, Suspension};
 pub use signal::pipe::KillReceiver;
 pub use signal::wake::Wake;
 pub use signal::{Fault, SignalInfo};

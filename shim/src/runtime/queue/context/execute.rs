@@ -1,8 +1,21 @@
 //! 当前 Context 的入场门；共享 Interrupt 和原 Msg 是唯一协议状态。
 use super::*;
-use crate::runtime::{Executable, ExecutionThread};
+use crate::runtime::{Executable, ExecutionThread, RunControl};
 
 impl Context<'_, '_> {
+    /// 原生入场与冷取码失败共用顺序；内部通知不消费真实的共享中断。
+    pub fn poll_interrupt(
+        &mut self,
+        execution: &mut ExecutionThread,
+        control: &RunControl,
+    ) -> io::Result<Option<Stop>> {
+        execution.acknowledge_interrupt()?;
+        if control.is_paused_or_stopping() {
+            return Ok(Some(Stop::Interrupted));
+        }
+        Ok(self.take_interrupt())
+    }
+
     /// 完成编译后、每次真实入场前调用；内部控制通知不能冒充 Linux 事件。
     ///
     /// # Safety
@@ -13,9 +26,11 @@ impl Context<'_, '_> {
         execution: &mut ExecutionThread,
         code: &Executable,
         window_base: u64,
+        control: &RunControl,
     ) -> io::Result<Stop> {
-        execution.acknowledge_interrupt()?;
-        if let Some(stop) = self.take_interrupt() {
+        // 本地条件必须在最后一次 ack 后检查，后面不再清 pending。
+        // 内部暂停/停止不能消费真正的 TC.Interrupt 或冒充 guest 事件。
+        if let Some(stop) = self.poll_interrupt(execution, control)? {
             return Ok(stop);
         }
         if code.artifact().source().start() != self.frame.pc {

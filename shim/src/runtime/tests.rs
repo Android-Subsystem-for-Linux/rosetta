@@ -18,6 +18,7 @@ mod execution;
 mod faults;
 mod filter;
 mod host_signals;
+mod hosted;
 mod interrupt;
 mod local_wake;
 mod memory;
@@ -69,12 +70,20 @@ fn frame(isa: Isa) -> Frame {
 fn executable(isa: Isa, bytes: &[u8]) -> Executable {
     let source = Source::new(isa, 0x1000, bytes).unwrap();
     let artifact = Compiler::compile(source, target()).unwrap();
+    capture(&artifact);
+    Arena::new(65536)
+        .unwrap()
+        .publish(Arc::new(artifact))
+        .unwrap()
+}
+
+pub(super) fn capture(artifact: &Artifact) {
     assert!(artifact.code().len().is_multiple_of(4));
     for point in artifact.state_points() {
         assert!(point.start <= point.end);
         assert!(point.end as usize <= artifact.code().len());
         if let crate::recovery::Pc::Guest(pc) = point.pc {
-            assert!(pc >= 0x1000);
+            assert!(pc >= artifact.source().start() && pc <= artifact.source().end());
         }
     }
     if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
@@ -83,19 +92,23 @@ fn executable(isa: Isa, bytes: &[u8]) -> Executable {
         let path = std::path::Path::new(&directory);
         std::fs::create_dir_all(path).unwrap();
         // 子进程也继承报告目录，进程内计数不能防止它覆盖父进程发射物。
-        let stem = format!("{}-{index:02}-{isa:?}", std::process::id());
+        let stem = format!(
+            "{}-{index:02}-{:?}",
+            std::process::id(),
+            artifact.source().isa()
+        );
         std::fs::write(path.join(format!("{stem}.code")), artifact.code()).unwrap();
-        std::fs::write(path.join(format!("{stem}.source")), bytes).unwrap();
+        std::fs::write(
+            path.join(format!("{stem}.source")),
+            artifact.source().bytes(),
+        )
+        .unwrap();
         std::fs::write(
             path.join(format!("{stem}.points")),
             format!("{:#?}", artifact.state_points()),
         )
         .unwrap();
     }
-    Arena::new(65536)
-        .unwrap()
-        .publish(Arc::new(artifact))
-        .unwrap()
 }
 
 unsafe fn run(code: &Executable, state: &mut Frame, window: u64) -> io::Result<ExitKind> {

@@ -71,7 +71,8 @@ impl Pair {
                 server.into(),
                 rustix::process::getuid().as_raw(),
                 Arc::clone(&mappings),
-            ),
+            )
+            .unwrap(),
             client.build(),
         )
         .await;

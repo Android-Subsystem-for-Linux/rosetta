@@ -10,6 +10,8 @@ pub mod source;
 pub mod state;
 pub mod target;
 
+uniffi::setup_scaffolding!();
+
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -19,3 +21,9 @@ static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 ))]
 #[allow(unsafe_code)]
 pub mod runtime;
+
+#[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "android", target_os = "linux")
+))]
+pub use runtime::hosted::Executor;

@@ -33,7 +33,7 @@ fn self_destructive_requests_reply_ebusy_and_keep_the_service_alive() {
     {
         let message = fixture.message().unwrap(); // 真实构造成功后，两协议页已固定。
         let peer = fixture.peer;
-        let stop = AtomicU32::new(0);
+        let stop = RunControl::default();
         let requests = Request::destructive();
         let count = requests.len();
         Snapshot::take(&fixture.space);

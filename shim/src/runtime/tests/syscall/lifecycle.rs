@@ -10,7 +10,7 @@ fn idle_stop_joins_before_the_address_space_is_released() {
         let mut fixture = Fixture::new();
         {
             let message = fixture.message().unwrap();
-            let stop = AtomicU32::new(0);
+            let stop = RunControl::default();
             thread::scope(|scope| {
                 let worker = scope.spawn(|| unsafe {
                     message.serve(&stop, |_, _| panic!("no Sentry request was published"))
@@ -38,7 +38,7 @@ fn stop_during_dispatch_does_not_forge_a_sentry_completion() {
     {
         let message = fixture.message().unwrap();
         let peer = fixture.peer;
-        let stop = AtomicU32::new(0);
+        let stop = RunControl::default();
         thread::scope(|scope| {
             let (entered_tx, entered_rx) = mpsc::channel();
             let (release_tx, release_rx) = mpsc::channel();

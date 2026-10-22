@@ -12,7 +12,9 @@ fn shared_aliases_preserve_all_payload_fields_and_response_before_wait() {
     {
         let message = fixture.message().unwrap();
         let peer = fixture.peer;
-        let stop = AtomicU32::new(0);
+        let stop = RunControl::default();
+        // 暂停 guest 执行时，双页辅助服务仍须完成原请求及回复握手。
+        let suspension = stop.suspend(|| Ok(())).unwrap();
         let cases = [
             (
                 0xf0ed_a3b2_4455_6677,
@@ -60,6 +62,8 @@ fn shared_aliases_preserve_all_payload_fields_and_response_before_wait() {
             }
             worker.join().unwrap().unwrap();
         });
+        suspension.resume().unwrap();
+        assert!(stop.is_stopping());
         assert_eq!(peer.state().load(Ordering::Acquire), 2);
     }
     drop(fixture);

@@ -12,6 +12,7 @@ mod permissions;
 mod projection;
 mod protocol;
 mod recovery;
+mod source;
 
 const PAGE: u64 = 4096;
 const CAPACITY: u64 = 6 * PAGE;

@@ -25,6 +25,7 @@ const TID: u32 = 1;
 
 struct Probe<'a> {
     code: &'a Executable,
+    control: &'a RunControl,
     base: u64,
     cpu: i32,
 }
@@ -48,11 +49,13 @@ fn real_context_entry_cost_probe() {
     fixture.peer.seed(CID, &initial);
     fixture.peer.enqueue(CID);
     let mut worker = fixture.thread(&queue, TID).unwrap();
-    let mut context = worker.wait(&AtomicU32::new(0)).unwrap().unwrap();
+    let control = RunControl::default();
+    let mut context = worker.wait(&control).unwrap().unwrap();
     assert_eq!(context.id(), CID);
     assert_eq!(context.frame(), &initial);
     let probe = Probe {
         code: &code,
+        control: &control,
         base: fixture.space.lock().unwrap().window_base().unwrap(),
         cpu,
     };
@@ -80,7 +83,7 @@ fn real_context_entry_cost_probe() {
     }
     let mut execution = ExecutionThread::new().unwrap();
     context.frame_mut().pc = finish.artifact().source().start();
-    let event = unsafe { context.execute(&mut execution, &finish, probe.base) }.unwrap();
+    let event = unsafe { context.execute(&mut execution, &finish, probe.base, &control) }.unwrap();
     assert_eq!(event, Stop::Boundary(ExitKind::Syscall));
     let expected = context.frame().clone();
     context.complete(event).unwrap();

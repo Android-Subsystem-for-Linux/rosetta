@@ -9,6 +9,9 @@ edition = "2024"
 license = "GPL-3.0-only"
 publish = false
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 yaxpeax-x86 = { version = "=2.2.0", default-features = false, features = ["std", "behavior"] }
 libc = "0.2"

@@ -5,7 +5,7 @@ mod spinning;
 mod thread;
 mod wait;
 
-use super::{abi::*, files::FileResource, memory::AddressSpace, shared};
+use super::{RunControl, abi::*, files::FileResource, memory::AddressSpace, shared};
 pub use context::Context;
 use spinning::Spinners;
 use std::{
@@ -113,11 +113,11 @@ impl Queue {
         unsafe { &*self.queue.as_ptr().add(offset).cast() }
     }
 
-    /// 设置共享停止请求并唤醒等待队列的执行线程。仅 worker 等待这个 key；
+    /// 设置本地停止请求并唤醒等待队列的执行线程。仅 worker 等待这个 key；
     /// Sentry 的 reply/state 等待不在这里，唤醒不会伪造 Context 完成。
     /// 控制者重复调用直至所有线程真实退出并 join，再释放协议区。
-    pub fn wake_for_shutdown(&self, stop: &AtomicU32) -> io::Result<()> {
-        stop.store(1, Ordering::Release);
+    pub fn wake_for_shutdown(&self, control: &RunControl) -> io::Result<()> {
+        control.request_stop()?;
         let result = unsafe {
             libc::syscall(
                 libc::SYS_futex,

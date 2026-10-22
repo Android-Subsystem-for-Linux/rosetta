@@ -15,7 +15,7 @@ fn an_unpublished_stamp_is_never_skipped_and_shutdown_joins_the_actual_waiter() 
             let input = Fixture::frame(0x8ac7);
             fixture.peer.seed(4, &input);
             let index = fixture.peer.reserve(); // end可见，slot仍是旧stamp。
-            let stop = AtomicU32::new(0);
+            let stop = RunControl::default();
             thread::scope(|scope| {
                 let worker = scope.spawn(|| {
                     let mut worker = fixture.thread(&queue, 1).unwrap();
@@ -92,7 +92,7 @@ fn sleeping_workers_wake_only_with_real_tokens_and_stop_without_leaked_active_co
                 .store(awake, Ordering::Release);
             {
                 let queue = fixture.queue().unwrap();
-                let stop = AtomicU32::new(0);
+                let stop = RunControl::default();
                 let (ready_tx, ready_rx) = mpsc::channel();
                 thread::scope(|scope| {
                     let worker = scope.spawn(|| {
@@ -146,7 +146,7 @@ fn an_idle_worker_claims_a_real_context_after_sentry_enqueues_and_kicks() {
     let fixture = Fixture::new();
     {
         let queue = fixture.queue().unwrap();
-        let stop = AtomicU32::new(0);
+        let stop = RunControl::default();
         let input = Fixture::frame(0x1b84);
         fixture.peer.seed(7, &input);
         let (ready_tx, ready_rx) = mpsc::channel();

@@ -1,0 +1,85 @@
+# shim 的 Hosted 执行
+
+新 `shim` 已能在独立 Android 原生进程中，通过既定引导、共享消息和控制连接运行 A64 Context：真实取码、编译或复用产物、按恢复 PC 接续、回交 syscall/故障，并停止和回收线程。当前 APK 仍使用旧 `a64shim`。完整指令、并发源码一致性、跨产物原生直连、持久缓存和产品验收尚未完成，因此不能切换产品，也没有完整程序的当前性能结论。
+
+## 所有权与生命周期
+
+```mermaid
+flowchart TB
+    E[Executor：对外生命周期] --> J[实际线程句柄与 Start 闸]
+    E --> C[控制 socket 取消端与进程终止接收端]
+    E --> S[唯一 Arc State]
+    J --> S
+    S --> A[唯一 AddressSpace 与文件资源表]
+    S --> M[原双页 Message 与 OnceLock Queue]
+    S --> R[RunControl：本地命令与执行许可]
+    S --> B[Code：来源、产物及 Arena]
+```
+
+`Executor` 本身承担控制者职责，没有第二层 Controller/Manager。它拥有原生线程的 join、一次性 Start sender、Wake 强引用以及两个服务线程。线程只持 `Arc<State>`，不反向持有 Executor，避免外部引用释放后仍自保活或自 join。State 的 Wake 弱引用列表只服务通知，不拥有线程生命期。
+
+| 对象 | 发布、活期与失败 |
+|---|---|
+| Attach 的三个 FD | 入口接管 memoryFile、控制 socket、kill FIFO；负值、重复数字、配置失败均释放已交付的独特副本。Go 原件不归 Rust。一个进程只允许一次成功 Attach。 |
+| Bootstrap | 只用 `proto/` 生成结构。冷构造使用生成的 Go ABI 核对完整 queue、全部 TC、spinning 区、双页 syscall、线程槽与固定偏移；普通线程不得占 syscall 槽。 |
+| 地址容量 | 初次 minimum 为零时申请 256GiB 连续 VA；已有承诺则精确申请该容量。两端另有保护带。申请失败返回实际错误，不降档、重试或提前全局预留；VA 容量不等于 RAM 用量。当前要求 4KiB 宿主页。 |
+| syscall 服务 | 先建立实际 R 请求页/RW 回复页并固定，服务线程报告自己的 TID，再返回实际 PID、TID 与容量。请求仍使用上游序号/futex；映射维护请求不变成 guest syscall 的宿主直通。 |
+| 控制服务 | Ready 前同步核对 socket 和创建 UID，异步执行 External 认证及实际压力首报；Go 在 Ready 后才打开其端点，构造不能等待认证。FilesUpdated 继续使用原参数与同一资源表。 |
+| 执行线程 | Create 从未过滤的调用线程创建 pthread。出生继承屏蔽的 CHLD，在线程内设置 mask、Registration、外部 FIFO、内部 Wake、优先级与单次过滤；过滤成功才返回真实 TID。Create 不读 Msg。 |
+| Start | Go 完成原共享栈 R→RW、私有栈和 Msg.Init 之后才打开一次性闸。线程内核对并固定 Queue/Msg，成功回执后才领取 Context。重复、未知、停止后的调用报错。 |
+| 基础设施失败 | 固定 executor 角色的服务意外结束或运行失败会真实终止角色，使 Sentry 获得死亡确认；不保留假活 TID，不把请求伪装成成功。通用 ExecutionThread 原语不采用此进程级策略。 |
+
+构造保留 dataDir 作为 Rust 缓存的输入，但当前没有启动 SQLite 服务；依赖存在和输入已接收都不代表持久缓存已实现。UniFFI 已导出 Executor 和既定四个方法；Rust close 与 Drop 共用停止/join，close 不另行导出。Android 对象销毁触发 Drop 的实际路径尚未验收，绑定尚未交付到 Worker；不增加新的 Binder/D-Bus 或测试程序专用入口。
+
+## 暂停、入场与关闭
+
+RunControl 只有一个本地原子命令字，分别表示不可撤销的停止和临时暂停。原 Queue/Message 仅把停止视为退出条件，暂停不使辅助服务退场，也不修改共享协议。映射编辑按以下顺序执行：
+
+```mermaid
+sequenceDiagram
+    participant S as syscall 服务
+    participant R as RunControl
+    participant T as 执行线程
+    participant A as AddressSpace / Code
+    S->>R: 串行编辑，发布 PAUSE
+    S->>T: 通知实际 Wake
+    T->>T: 精确恢复 Frame / PC
+    T->>R: 归还执行读许可
+    S->>R: 取得唯一写许可
+    S->>A: 编辑映射；入场核对当前权限与字节
+    S->>R: 释放写许可，清 PAUSE，唤醒等待者
+    T->>R: 重新取得执行许可
+    T->>T: 按实际恢复 PC 取码继续
+```
+
+暂停等待使用同一个命令字上的本地 futex，状态已变就不会再按旧值睡眠，没有正常路径的周期超时。映射/取码和 native run 都由真实执行许可覆盖；AS 锁只用于映射或快照，不带入编译、native run、队列等待、RPC 或 join。地址空间发生不可恢复的原生编辑错误时，解除暂停以前先设置停止。
+
+每次 Context 真正入场的最后顺序是：确认旧通知 → 检查本地暂停/停止 → 取得真实 TC.Interrupt → native 入口。后面不再清通知。通知晚于本地检查时由 sticky pending、入口汇编检查及精确恢复接住；不能只在外层检查后，再让内部 ack 清掉通知。内部 Interrupted 保留 Context token；已经形成的真实 syscall/故障仍回交。
+
+关闭与 Create/Start 使用同一冷生命周期串行锁。关闭先置停止、取消尚未消费的 Start sender、shutdown 控制端点，再重复原双页/队列的条件唤醒和内部通知，直到实际线程退出后逐一 join。重复唤醒封住 stop 检查与原 FUTEX_WAIT 之间的窗口，仅用于关闭冷路径。Wake 强引用保留到对应 join 后，kill 接收端保留到整个 Executor 退役。无法兑现停止且仍有活读者时真实终止角色，不无限等候，也不释放活线程正在使用的映射。
+
+## 取码与产物复用
+
+AddressSpace 从当前 guest 投影取得有界字节，先核逻辑 EXEC，再用同 PID `process_vm_readv` 读取实际页。私有 COW 和 EOF 尾部修改由实际映射保留，不用 FD pread、原文件重开或另建别名代替。跨后续空洞/权限边界只保留有效前缀，不提前生成尚未到达的故障；原始不可读 X-only 投影返回明确能力错误，不放宽权限。
+
+首字节真实 EFAULT 或不足一条 A64 指令时，冷路径用同一 ExecutionThread 执行本引擎编译的一条 `LDR W0,[X0]`。它使用独立临时 Frame 和相同地址窗口，不另设 Registration、临时 signal handler 或跨 Rust 栈跳转。若读取成功，只用实际得到的四字节继续编译；若实际访存返回 SIGBUS/SIGSEGV，则保留真实 siginfo、地址和故障证据。只接受本次读地址上的真实内存故障，其它 helper 故障是基础设施错误。被控制通知打断时保留原 Context，确认通知并重新检查权威条件。
+
+无逻辑映射/无 EXEC 产生明确的软件取指异常。真实读取的 Data Abort 仅在已知类别下，保留 FSC 并转换成虚拟 IABT；SIGBUS 不伪造 ESR。虚拟 IABT 含 A64 指令长度位，不能当作宿主实际取指 ESR。原 guest Frame 始终保持，临时读码寄存器不导出。异常字段依据 [Linux A64 ESR 定义](https://github.com/torvalds/linux/blob/v6.12/arch/arm64/include/asm/esr.h)，回交分类沿用原 gVisor 的 ESRAccessType。
+
+| 当前复用策略 | 成本与限制 |
+|---|---|
+| A64 单页 Source | 冷路径读到当前页尾，扫描到无条件出口或实际可用前缀。不跨页；不因预读到后续未实现指令拒绝有效前缀。x64 Hosted 入口尚未实现。 |
+| 精确字节复用 | Code 以实际 PC 找入口；入场核对当前 EXEC 并读取原 Source 长度，完全相等才复用。字节变化才重新读至当前页尾、确定新边界。编译发布在同一临界区去重，当前没有跳过读码的 clean 快路径。 |
+| 映射变更 | 暂停保证没有旧 native 调用跨越编辑；恢复后的权限与字节核对决定能否复用。当前产物不含来源 FD 或映射指针依赖，因此不再叠加无条件映射失效，避免相同权限操作触发重编译。 |
+| Arena | 每实例 64MiB RW/RX 追加代码区。入口撤销不立即复用旧代码空间；尚无区内回收，预算耗尽明确报错。 |
+| 控制流 | 按实际 Frame.PC 编译或复用；片段内回边直接执行，片段外仍返回 Rust并保存完整现场。尚无跨产物原生直链。 |
+
+当前每个片段入场仍有取码与完整边界成本。该策略使真实执行链可以测量，但不是已经达到工程性能目标。更重要的是，入场核对不能保证正在执行的 RWX、自修改或共享别名源码的一致性；本 AS 的映射暂停也不能观察 Sentry 或另一个 AS 原地写同一 backing。源码写监视、实际 DC/IC/ISB 语义和相关恢复边界仍须实现，不能凭 RO 或 O_RDWR 推导永远不变。
+
+Box64 的 [DBGetBlock](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/dynablock.c)区分 clean 与待验证入口；[my_mmap64](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/wrapped/wrappedlibc.c)对部分共享可写来源设置 NEVERCLEAN。可借鉴条件化验证和本地写保护，不能把 gVisor 抹去 private/COW 信息后的宿主 MAP_SHARED 当作原 guest 来源分类，也不能据此为当前实现背书。
+
+## 验证范围
+
+统一库测试中的 `runtime::tests::hosted` 只通过公开 Executor 与独立 Sentry 侧映射驱动：真实双页服务、External P2P/首报、FilesUpdated、半初始化 Msg 前的 Create、Start 后跨 Source 全现场回交、实际无限循环的映射替换与关闭、截短 backing 的 SIGBUS，以及默认窗口最高页访存。它验证独立原生进程的机制，未覆盖真实 Binder/PFD/ART/Worker、完整普通程序、全 ISA 或完整并发代码发布。
+
+测试二进制、编译条件与证据指纹集中于[复现附录](../development/measurements.json)。功能耗时不能当作完整程序性能。下一阶段验收仍须遵循[性能归因标准](../development/performance.md#优化分析的必需证据)，给出当前产物与同条件原生的完整成本和覆盖缺口。

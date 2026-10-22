@@ -1,5 +1,6 @@
 //! 独立设备互通端：FD 3 由 Go 测试驱动显式交付，不进入产品协议。
 use shim::runtime::{
+    RunControl,
     files::Table,
     memory::{AddressSpace, MappingError},
     syscall::Message,
@@ -7,7 +8,7 @@ use shim::runtime::{
 use std::{
     io::{self, Read, Write},
     os::fd::{FromRawFd, OwnedFd},
-    sync::{Arc, atomic::AtomicU32, mpsc},
+    sync::{Arc, mpsc},
     thread,
     time::Duration,
 };
@@ -38,7 +39,7 @@ pub(super) fn run() -> io::Result<()> {
         .map_err(io::Error::other)?;
     }
     let message = unsafe { Message::new(&mut space, STUB, &resource, 0) }?;
-    let stop = AtomicU32::new(0);
+    let stop = RunControl::default();
     thread::scope(|scope| -> io::Result<()> {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let service_message = &message;

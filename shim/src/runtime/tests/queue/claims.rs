@@ -14,7 +14,7 @@ fn dropped_claim_returns_unexpected_death_once_and_preserves_unexported_payload(
         fixture.peer.seed(1, &input);
         fixture.peer.enqueue(1);
         let mut worker = fixture.thread(&queue, 1).unwrap();
-        let mut context = worker.wait(&AtomicU32::new(0)).unwrap().unwrap();
+        let mut context = worker.wait(&RunControl::default()).unwrap().unwrap();
         context.frame_mut().gpr[8] ^= 0x19ff;
         drop(context);
         fixture.peer.counts(1, 0, 0);
@@ -43,7 +43,7 @@ fn queue_claims_cross_u32_wrap_without_consuming_extra_wakeup_tokens() {
     {
         let queue = fixture.queue().unwrap();
         let mut worker = fixture.thread(&queue, 1).unwrap();
-        let stop = AtomicU32::new(0);
+        let stop = RunControl::default();
         for id in [0, 1, COUNT - 1] {
             let input = Fixture::frame(u64::from(id) + 1);
             fixture.peer.seed(id, &input);

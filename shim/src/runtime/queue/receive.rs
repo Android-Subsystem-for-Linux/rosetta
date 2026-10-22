@@ -1,12 +1,12 @@
 use super::*;
 
 impl Thread<'_> {
-    pub(super) fn take_id(&mut self, stop: &AtomicU32) -> io::Result<Option<u32>> {
+    pub(super) fn take_id(&mut self, control: &RunControl) -> io::Result<Option<u32>> {
         let queue = self.queue;
         let start = queue.word(CONTEXT_QUEUE_START_OFFSET);
         let end = queue.word(CONTEXT_QUEUE_END_OFFSET);
         loop {
-            if stop.load(Ordering::Acquire) != 0 {
+            if control.is_stopping() {
                 return Ok(None);
             }
             let index = start.load(Ordering::Acquire);

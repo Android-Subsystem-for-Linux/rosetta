@@ -83,7 +83,7 @@ impl Probe<'_> {
                 for value in &mut output {
                     self.reset(context.frame_mut());
                     value.boundary = matches!(
-                        unsafe { context.execute(execution, self.code, self.base) },
+                        unsafe { context.execute(execution, self.code, self.base, self.control) },
                         Ok(Stop::Boundary(ExitKind::Fallthrough))
                     );
                     value.value = context.frame().gpr[0];

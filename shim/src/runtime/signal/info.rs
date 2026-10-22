@@ -31,7 +31,8 @@ pub struct Fault {
     info: SignalInfo,
     /// 软件复刻的 guest 异常没有内核故障 PC，不能伪造一个地址。
     pub native_pc: Option<u64>,
-    /// 原生信号帧实际携带的 A64 ESR；软件异常或缺席记录为 None。
+    /// 原生故障保留实际 A64 ESR；虚拟取指异常使用明确构造的 IABT。
+    /// 未提供对应异常信息的软件事件或缺席记录为 None。
     pub syndrome: Option<u64>,
 }
 

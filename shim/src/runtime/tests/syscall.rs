@@ -7,7 +7,7 @@ mod peer;
 mod protection;
 mod validation;
 
-use crate::runtime::abi;
+use crate::runtime::{RunControl, abi};
 use fixture::Fixture;
 use peer::Peer;
 use std::{

@@ -1,5 +1,7 @@
 use super::*;
 
+mod control;
+
 #[test]
 fn claim_and_completion_transfer_the_full_frame_across_distinct_aliases() {
     if Fixture::child(
@@ -18,7 +20,7 @@ fn claim_and_completion_transfer_the_full_frame_across_distinct_aliases() {
         peer.write(3, THREAD_CONTEXT_FP_STATE_OFFSET + FP_BYTES, tail);
         let index = peer.enqueue(3);
         let mut worker = fixture.thread(&queue, 1).unwrap();
-        let stop = AtomicU32::new(0);
+        let stop = RunControl::default();
         let mut context = worker.wait(&stop).unwrap().unwrap();
         assert_eq!(context.id(), 3);
         assert_eq!(context.frame(), &input);
@@ -109,7 +111,7 @@ fn pending_interrupt_returns_fault_without_exporting_an_executed_guest_frame() {
             .store(1, Ordering::Release);
         fixture.peer.enqueue(2);
         let mut worker = fixture.thread(&queue, 1).unwrap();
-        let mut context = worker.wait(&AtomicU32::new(0)).unwrap().unwrap();
+        let mut context = worker.wait(&RunControl::default()).unwrap().unwrap();
         let event = context
             .take_interrupt()
             .expect("queued interrupt must precede guest entry");

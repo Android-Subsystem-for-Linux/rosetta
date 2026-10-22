@@ -4,11 +4,7 @@ use super::*;
 fn wrong_creator_uid_closes_the_transferred_endpoint() {
     let (server, mut client) = UnixStream::pair().unwrap();
     let uid = rustix::process::getuid().as_raw().wrapping_add(1);
-    let result = futures_lite::future::block_on(ControlServer::start(
-        server.into(),
-        uid,
-        Arc::new(Table::default()),
-    ));
+    let result = ControlServer::start(server.into(), uid, Arc::new(Table::default()));
     assert_eq!(result.err().unwrap().raw_os_error(), Some(libc::EACCES));
     use std::io::Read;
     assert_eq!(client.read(&mut [0]).unwrap(), 0);
@@ -25,6 +21,7 @@ fn cancelling_unfinished_handshake_closes_the_endpoint() {
                     rustix::process::getuid().as_raw(),
                     Arc::new(Table::default()),
                 )
+                .unwrap()
                 .await;
                 panic!("peer has not started authentication")
             },

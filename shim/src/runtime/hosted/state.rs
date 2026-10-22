@@ -1,0 +1,74 @@
+mod mapping;
+mod run;
+mod source;
+
+use super::code::Code;
+use crate::{
+    bootstrap::Bootstrap,
+    runtime::{
+        RunControl, Wake, files::Table, memory::AddressSpace, queue::Queue, syscall::Message,
+    },
+    target::Target,
+};
+use std::{
+    io,
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock, Weak},
+};
+
+pub(super) struct State {
+    pub config: Bootstrap,
+    pub space: Mutex<AddressSpace>,
+    pub message: Message,
+    pub queue: OnceLock<Queue>,
+    pub files: Arc<Table>,
+    pub control: RunControl,
+    pub code: Mutex<Code>,
+    // 只用于唤醒；生命周期强引用归 Executor 的实际线程句柄。
+    pub wakes: Mutex<Vec<Weak<Wake>>>,
+    // 持久缓存的输入保留在唯一状态中；后台 SQLite 服务尚未接入。
+    pub data_dir: PathBuf,
+}
+
+impl State {
+    pub(super) fn new(
+        config: Bootstrap,
+        space: AddressSpace,
+        message: Message,
+        files: Arc<Table>,
+        target: Target,
+        data_dir: PathBuf,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            config,
+            space: Mutex::new(space),
+            message,
+            queue: OnceLock::new(),
+            files,
+            control: RunControl::default(),
+            code: Mutex::new(Code::new(target)?),
+            wakes: Mutex::new(Vec::new()),
+            data_dir,
+        })
+    }
+
+    pub(super) fn notify(&self) -> io::Result<()> {
+        let mut wakes = self.wakes.lock().expect("native wake list poisoned");
+        wakes.retain(|wake| wake.strong_count() != 0);
+        for wake in wakes.iter().filter_map(Weak::upgrade) {
+            let result = loop {
+                match wake.notify() {
+                    Err(error) if error.raw_os_error() == Some(libc::EINTR) => continue,
+                    result => break result,
+                }
+            };
+            match result {
+                Ok(()) => (),
+                // EAGAIN 表示通知已积压；EPIPE 表示原 receiver 已退出。
+                Err(error) if matches!(error.raw_os_error(), Some(libc::EAGAIN | libc::EPIPE)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+}

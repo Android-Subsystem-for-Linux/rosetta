@@ -1,11 +1,11 @@
 use super::layout::{Layout, STUB};
 use shim::runtime::{
-    ExecutionThread,
+    ExecutionThread, RunControl, Stop,
     queue::{Queue, Thread},
 };
 use std::{
     io::{self, Read, Write},
-    sync::{atomic::AtomicU32, mpsc},
+    sync::mpsc,
     thread,
     time::Duration,
 };
@@ -23,7 +23,7 @@ pub(super) fn run() -> io::Result<()> {
         )
     }?;
     let base = space.window_base()?;
-    let stop = AtomicU32::new(0);
+    let stop = RunControl::default();
     thread::scope(|scope| -> io::Result<()> {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let inputs = (&queue, &mut space, &resource, &code, &layout, &stop);
@@ -35,8 +35,18 @@ pub(super) fn run() -> io::Result<()> {
                     unsafe { Thread::new(queue, space, STUB + layout.message, 7, resource) }?;
                 ready_tx.send(()).map_err(io::Error::other)?;
                 while let Some(mut context) = consumer.wait(stop)? {
-                    let event = unsafe { context.execute(&mut execution, code, base) }?;
-                    context.complete(event)?;
+                    loop {
+                        let Some(permit) = stop.enter()? else {
+                            return Ok(());
+                        };
+                        let event = unsafe { context.execute(&mut execution, code, base, stop) }?;
+                        drop(permit);
+                        if event == Stop::Interrupted {
+                            continue;
+                        }
+                        context.complete(event)?;
+                        break;
+                    }
                 }
                 Ok(())
             })();

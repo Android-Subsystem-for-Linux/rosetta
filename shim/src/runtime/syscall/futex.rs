@@ -1,3 +1,4 @@
+use crate::runtime::RunControl;
 use std::{io, ptr, sync::atomic::AtomicU32};
 
 pub(super) fn wait(state: &AtomicU32, expected: u32) -> io::Result<()> {
@@ -18,7 +19,11 @@ pub(super) fn wake(state: &AtomicU32) -> io::Result<usize> {
     outcome(result)
 }
 
-pub(super) fn wake_if(state: &AtomicU32, stop: &AtomicU32, delivered: u32) -> io::Result<usize> {
+pub(super) fn wake_if(
+    state: &AtomicU32,
+    control: &RunControl,
+    delivered: u32,
+) -> io::Result<usize> {
     // 非 PI CMP_REQUEUE 的比较与 wake 在同一 futex 锁内。requeue 数为零，
     // 第二地址仍须有效且对齐；两个用户 word 均只读，不改变任何协议状态。
     let result = unsafe {
@@ -28,7 +33,7 @@ pub(super) fn wake_if(state: &AtomicU32, stop: &AtomicU32, delivered: u32) -> io
             libc::FUTEX_CMP_REQUEUE,
             1u32,
             0usize,
-            stop.as_ptr(),
+            control.word().as_ptr(),
             delivered,
         )
     };

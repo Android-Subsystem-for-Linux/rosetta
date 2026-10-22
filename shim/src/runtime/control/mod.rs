@@ -6,7 +6,7 @@ mod pressure;
 
 use super::files::Table;
 use pressure::{PressureMonitor, PressureWake};
-use std::{io, os::fd::OwnedFd, sync::Arc, time::Duration};
+use std::{future::Future, io, os::fd::OwnedFd, sync::Arc, time::Duration};
 
 pub struct ControlServer {
     socket: ShutdownSocket,
@@ -25,8 +25,13 @@ impl Drop for ShutdownSocket {
 }
 
 impl ControlServer {
-    /// 接管控制端点。握手必须与 Sentry 的 OpenFD 并行，不能阻塞地址空间构造。
-    pub async fn start(fd: OwnedFd, trusted_uid: u32, mappings: Arc<Table>) -> io::Result<Self> {
+    /// 同步接管并核对端点，返回异步握手；Ready 前即可拒绝非法 FD/UID。
+    /// 握手必须与 Sentry 的 OpenFD 并行，不能阻塞地址空间构造。
+    pub fn start(
+        fd: OwnedFd,
+        trusted_uid: u32,
+        mappings: Arc<Table>,
+    ) -> io::Result<impl Future<Output = io::Result<Self>>> {
         let credentials = rustix::net::sockopt::socket_peercred(&fd)?;
         if credentials.uid.as_raw() != trusted_uid {
             return Err(io::Error::from_raw_os_error(libc::EACCES));
@@ -48,18 +53,20 @@ impl ControlServer {
             interface::ExecutorControl::new(mappings, wake),
         )
         .map_err(io::Error::other)?;
-        let connection = futures_lite::future::race(
-            async { builder.build().await.map_err(io::Error::other) },
-            async {
-                async_io::Timer::after(Duration::from_secs(5)).await;
-                Err(io::Error::from_raw_os_error(libc::ETIMEDOUT))
-            },
-        )
-        .await?;
-        Ok(Self {
-            socket,
-            connection,
-            monitor,
+        Ok(async move {
+            let connection = futures_lite::future::race(
+                async { builder.build().await.map_err(io::Error::other) },
+                async {
+                    async_io::Timer::after(Duration::from_secs(5)).await;
+                    Err(io::Error::from_raw_os_error(libc::ETIMEDOUT))
+                },
+            )
+            .await?;
+            Ok(Self {
+                socket,
+                connection,
+                monitor,
+            })
         })
     }
 

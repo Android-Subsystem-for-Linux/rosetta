@@ -2,8 +2,8 @@ use super::*;
 
 impl<'q> Thread<'q> {
     /// 按原计数规则取得一次 Context；停止只表示本线程可以退出，不代替 join。
-    pub fn wait(&mut self, stop: &AtomicU32) -> io::Result<Option<Context<'_, 'q>>> {
-        if stop.load(Ordering::Acquire) != 0 {
+    pub fn wait(&mut self, control: &RunControl) -> io::Result<Option<Context<'_, 'q>>> {
+        if control.is_stopping() {
             return Ok(None);
         }
         if !self.active {
@@ -18,7 +18,7 @@ impl<'q> Thread<'q> {
         self.state(SYSMSG__THREAD_STATE_PREP);
         let mut deactivated = None;
         let result = (|| {
-            if let Some(id) = self.take_id(stop)? {
+            if let Some(id) = self.take_id(control)? {
                 return Ok(Some(id));
             }
             if self
@@ -27,7 +27,7 @@ impl<'q> Thread<'q> {
                 .load(Ordering::Acquire)
                 == 0
             {
-                return self.fast(stop, &mut deactivated);
+                return self.fast(control, &mut deactivated);
             }
             Ok(None)
         })();
@@ -44,12 +44,16 @@ impl<'q> Thread<'q> {
             .fetch_sub(1, Ordering::AcqRel);
         let id = match result? {
             Some(id) => Some(id),
-            None => self.sleep(remaining, stop)?,
+            None => self.sleep(remaining, control)?,
         };
         Ok(id.map(|id| unsafe { Context::from_slot(self, id) }))
     }
 
-    fn fast(&mut self, stop: &AtomicU32, deactivated: &mut Option<u32>) -> io::Result<Option<u32>> {
+    fn fast(
+        &mut self,
+        control: &RunControl,
+        deactivated: &mut Option<u32>,
+    ) -> io::Result<Option<u32>> {
         if !self.queue.spinners.push(0) {
             return Ok(None);
         }
@@ -57,7 +61,7 @@ impl<'q> Thread<'q> {
             .word(CONTEXT_QUEUE_USED_FAST_PATH_OFFSET)
             .store(1, Ordering::Release);
         loop {
-            match self.take_id(stop) {
+            match self.take_id(control) {
                 Ok(Some(id)) => {
                     self.queue.spinners.pop();
                     return Ok(Some(id));
@@ -68,7 +72,7 @@ impl<'q> Thread<'q> {
                 }
                 Ok(None) => (),
             }
-            if stop.load(Ordering::Acquire) != 0
+            if control.is_stopping()
                 || self
                     .queue
                     .word(CONTEXT_QUEUE_FAST_PATH_DISABLED_OFFSET)
@@ -106,7 +110,7 @@ impl<'q> Thread<'q> {
         }
     }
 
-    fn sleep(&mut self, remaining: u32, stop: &AtomicU32) -> io::Result<Option<u32>> {
+    fn sleep(&mut self, remaining: u32, control: &RunControl) -> io::Result<Option<u32>> {
         self.state(SYSMSG__THREAD_STATE_ASLEEP);
         // 不能只观察一次空队列：Sentry 可能刚因 active>=contexts 而不 kick。
         if remaining
@@ -114,17 +118,17 @@ impl<'q> Thread<'q> {
                 .queue
                 .word(CONTEXT_QUEUE_NUM_ACTIVE_CONTEXTS_OFFSET)
                 .load(Ordering::Acquire)
-            && let Some(id) = self.take_id(stop)?
+            && let Some(id) = self.take_id(control)?
         {
             self.activate();
             return Ok(Some(id));
         }
         loop {
-            if stop.load(Ordering::Acquire) != 0 {
+            if control.is_stopping() {
                 return Ok(None);
             }
             if self.decrement_wakeup() {
-                if let Some(id) = self.take_id(stop)? {
+                if let Some(id) = self.take_id(control)? {
                     self.activate();
                     return Ok(Some(id));
                 }

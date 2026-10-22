@@ -85,8 +85,15 @@ impl Probe<'_> {
                     Stop::Boundary(ExitKind::Fallthrough)
                 ),
                 Layer::ContextUnbound | Layer::ContextBound => assert_eq!(
-                    unsafe { context.execute(execution.as_mut().unwrap(), self.code, self.base) }
-                        .unwrap(),
+                    unsafe {
+                        context.execute(
+                            execution.as_mut().unwrap(),
+                            self.code,
+                            self.base,
+                            self.control,
+                        )
+                    }
+                    .unwrap(),
                     Stop::Boundary(ExitKind::Fallthrough)
                 ),
             }
