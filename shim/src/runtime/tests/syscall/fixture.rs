@@ -53,9 +53,9 @@ impl Fixture {
         }
     }
 
-    pub fn message(&self) -> io::Result<Message> {
+    pub fn message(&mut self) -> io::Result<Message> {
         // 每个成功构造的 view 都先于 self.space 释放；测试中不改协议页。
-        unsafe { Message::new(&self.space, STUB, &self.resource, 0) }
+        unsafe { Message::new(&mut self.space, STUB, &self.resource, 0) }
     }
 
     pub fn map(&mut self, address: u64, protection: i32, flags: i32, offset: u64) {

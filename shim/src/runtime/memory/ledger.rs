@@ -1,6 +1,8 @@
 //! 已确认原生映射结果的区间簿；不推断系统调用是否原子提交。
 #![forbid(unsafe_code)]
 
+mod edit;
+
 use crate::runtime::files::FileResource;
 use std::{
     collections::BTreeMap,
@@ -13,6 +15,7 @@ pub(super) struct Entry {
     pub end: u64,
     pub offset: u64,
     pub protection: i32,
+    pub protocol: bool,
     pub flags: i32,
     pub resource: Option<Arc<FileResource>>,
 }
@@ -22,6 +25,7 @@ impl Entry {
         self.end == next
             && self.offset.checked_add(self.end - start) == Some(right.offset)
             && self.protection == right.protection
+            && self.protocol == right.protocol
             && self.flags == right.flags
             && match (&self.resource, &right.resource) {
                 (Some(left), Some(right)) => Arc::ptr_eq(left, right),
@@ -37,6 +41,12 @@ pub(super) enum LedgerError {
     InvalidRange,
     #[error("mapping resource offset overflows")]
     OffsetOverflow,
+}
+
+#[derive(Clone, Copy)]
+enum Change {
+    Protection(i32),
+    Protocol,
 }
 
 /// 起点只作为 key 保存；区间互不重叠，且资源偏移覆盖整个区间。
@@ -103,68 +113,27 @@ impl Ledger {
 
     /// 只修改已有映射；缺口本身不产生或推断原生错误。
     pub fn protect(&mut self, range: Range<u64>, protection: i32) -> Result<(), LedgerError> {
-        self.edit(range.clone(), Some(protection))?;
+        self.edit(range.clone(), Some(Change::Protection(protection)))?;
         self.normalize(range);
         Ok(())
     }
 
-    fn edit(&mut self, range: Range<u64>, protection: Option<i32>) -> Result<(), LedgerError> {
-        if range.start > range.end {
-            return Err(LedgerError::InvalidRange);
-        }
-        for (start, entry) in self.overlapping(range.clone()) {
-            self.entries.remove(&start);
-            if start < range.start {
-                let mut left = entry.clone();
-                left.end = range.start;
-                self.entries.insert(start, left);
-            }
-            if let Some(protection) = protection {
-                let begin = start.max(range.start);
-                let mut middle = entry.clone();
-                middle.offset += begin - start;
-                middle.end = entry.end.min(range.end);
-                middle.protection = protection;
-                self.entries.insert(begin, middle);
-            }
-            if range.end < entry.end {
-                let mut right = entry;
-                // 子段始终位于已校验的原区间内，偏移加法不会溢出。
-                right.offset += range.end - start;
-                self.entries.insert(range.end, right);
-            }
-        }
+    /// 调用方已验证完整覆盖；此处只标记已有区间，不填补缺口。
+    pub fn pin_protocol(&mut self, range: Range<u64>) -> Result<(), LedgerError> {
+        self.edit(range.clone(), Some(Change::Protocol))?;
+        self.normalize(range);
         Ok(())
     }
 
-    fn normalize(&mut self, range: Range<u64>) {
-        if range.start >= range.end {
-            return;
-        }
-        let Some((&mut_start, _)) = self
-            .entries
-            .range(..range.start)
-            .next_back()
-            .or_else(|| self.entries.range(range.start..).next())
-        else {
-            return;
-        };
-        let mut start = mut_start;
-        while let Some((&next, right)) = self
-            .entries
-            .range((Bound::Excluded(start), Bound::Unbounded))
-            .next()
-        {
-            if self.entries[&start].joins(start, next, right) {
-                let end = right.end;
-                self.entries.remove(&next);
-                self.entries.get_mut(&start).unwrap().end = end;
-            } else if next >= range.end {
-                break;
-            } else {
-                start = next;
-            }
-        }
+    /// 不克隆资源或分配临时区间；在任何原生编辑开始之前检查。
+    pub fn protocol_overlaps(&self, range: Range<u64>) -> bool {
+        range.start < range.end
+            && self
+                .entries
+                .range(..range.end)
+                .rev()
+                .take_while(|(_, entry)| entry.end > range.start)
+                .any(|(_, entry)| entry.protocol)
     }
 }
 

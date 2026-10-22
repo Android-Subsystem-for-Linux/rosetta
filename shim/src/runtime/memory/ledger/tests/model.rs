@@ -36,6 +36,7 @@ fn pointwise_oracle_checks_mixed_edits_after_every_operation() {
                             end: end as u64,
                             offset,
                             protection,
+                            protocol: false,
                             flags,
                             resource: Some(resources[resource].clone()),
                         },

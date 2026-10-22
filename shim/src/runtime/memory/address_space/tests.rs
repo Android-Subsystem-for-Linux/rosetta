@@ -10,6 +10,7 @@ use std::{
 mod files;
 mod permissions;
 mod projection;
+mod protocol;
 mod recovery;
 
 const PAGE: u64 = 4096;

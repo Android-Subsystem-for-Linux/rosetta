@@ -7,7 +7,7 @@ fn idle_stop_joins_before_the_address_space_is_released() {
         return;
     }
     for _ in 0..24 {
-        let fixture = Fixture::new();
+        let mut fixture = Fixture::new();
         {
             let message = fixture.message().unwrap();
             let stop = AtomicU32::new(0);
@@ -34,7 +34,7 @@ fn stop_during_dispatch_does_not_forge_a_sentry_completion() {
     if Fixture::child("lifecycle::stop_during_dispatch_does_not_forge_a_sentry_completion") {
         return;
     }
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
     {
         let message = fixture.message().unwrap();
         let peer = fixture.peer;

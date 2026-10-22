@@ -37,7 +37,7 @@ pub(super) fn run() -> io::Result<()> {
         }
         .map_err(io::Error::other)?;
     }
-    let message = unsafe { Message::new(&space, STUB, &resource, 0) }?;
+    let message = unsafe { Message::new(&mut space, STUB, &resource, 0) }?;
     let stop = AtomicU32::new(0);
     thread::scope(|scope| -> io::Result<()> {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
@@ -90,17 +90,6 @@ pub(super) fn run() -> io::Result<()> {
 
 fn dispatch(space: &mut AddressSpace, number: u64, args: [u64; 6]) -> io::Result<i64> {
     let native = number as libc::c_long;
-    if matches!(
-        native,
-        libc::SYS_mmap | libc::SYS_mprotect | libc::SYS_munmap
-    ) {
-        let Some(end) = args[0].checked_add(args[1]) else {
-            return Ok(-i64::from(libc::EINVAL));
-        };
-        if args[0] < STUB + 2 * PAGE && end > STUB {
-            return Ok(-i64::from(libc::EBUSY));
-        }
-    }
     let result = match native {
         libc::SYS_mmap => unsafe { space.map(args) }.map(|address| address as i64),
         libc::SYS_mprotect => match i32::try_from(args[2]) {

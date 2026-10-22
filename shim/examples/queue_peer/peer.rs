@@ -12,10 +12,10 @@ use std::{
 
 pub(super) fn run() -> io::Result<()> {
     let layout = Layout::parse()?;
-    let (space, resource, code) = layout.prepare()?;
+    let (mut space, resource, code) = layout.prepare()?;
     let queue = unsafe {
         Queue::new(
-            &space,
+            &mut space,
             STUB + layout.queue,
             STUB + layout.contexts,
             &resource,
@@ -26,7 +26,7 @@ pub(super) fn run() -> io::Result<()> {
     let stop = AtomicU32::new(0);
     thread::scope(|scope| -> io::Result<()> {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-        let inputs = (&queue, &space, &resource, &code, &layout, &stop);
+        let inputs = (&queue, &mut space, &resource, &code, &layout, &stop);
         let worker = scope.spawn(move || {
             let (queue, space, resource, code, layout, stop) = inputs;
             let result = (|| -> io::Result<()> {

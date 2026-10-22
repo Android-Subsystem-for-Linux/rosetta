@@ -7,7 +7,7 @@ fn dispatch_failure_keeps_the_reply_uncompleted_and_preserves_the_owner() {
     ) {
         return;
     }
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
     {
         let message = fixture.message().unwrap();
         let peer = fixture.peer;

@@ -2,7 +2,10 @@ use super::*;
 
 impl AddressSpace {
     pub(super) fn range(start: u64, length: u64) -> io::Result<Range<u64>> {
-        if length == 0 || !start.is_multiple_of(4096) || !length.is_multiple_of(4096) {
+        if length == 0
+            || !start.is_multiple_of(Self::PAGE_SIZE)
+            || !length.is_multiple_of(Self::PAGE_SIZE)
+        {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
         Ok(start
@@ -60,6 +63,10 @@ impl AddressSpace {
                     ..self.stub_start + self.stub.as_ref().expect("live stub").capacity() as u64,
             ),
         ];
+        // 两个实际投影先全部预检，不能清完 guest 后才发现后半命中协议页。
+        for (_, span) in &spans {
+            self.ensure_not_protocol(range.start.max(span.start)..range.end.min(span.end))?;
+        }
         for (stub, span) in spans {
             let lo = range.start.max(span.start);
             let hi = range.end.min(span.end);

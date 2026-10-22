@@ -1,8 +1,11 @@
 use super::*;
-use std::process::{Command, Stdio};
+use std::{
+    process::{Command, Stdio},
+    sync::Mutex,
+};
 
 pub(super) struct Fixture {
-    pub space: AddressSpace,
+    pub space: Mutex<AddressSpace>,
     pub resource: Arc<FileResource>,
     pub peer: Peer,
 }
@@ -32,7 +35,7 @@ impl Fixture {
         let peer = Peer::at(space.host_address(0, TOTAL).unwrap());
         peer.initialize();
         Self {
-            space,
+            space: Mutex::new(space),
             resource,
             peer,
         }
@@ -40,11 +43,27 @@ impl Fixture {
 
     pub fn queue(&self) -> io::Result<Queue> {
         // 所有视图/原生线程均在 Fixture 前销毁；没有并行更改协议映射。
-        unsafe { Queue::new(&self.space, Q_LOGICAL, CTX_LOGICAL, &self.resource, 100_000) }
+        unsafe {
+            Queue::new(
+                &mut self.space.lock().unwrap(),
+                Q_LOGICAL,
+                CTX_LOGICAL,
+                &self.resource,
+                100_000,
+            )
+        }
     }
 
     pub fn thread<'q>(&self, queue: &'q Queue, id: u32) -> io::Result<QueueThread<'q>> {
-        unsafe { QueueThread::new(queue, &self.space, Self::msg(id), id, &self.resource) }
+        unsafe {
+            QueueThread::new(
+                queue,
+                &mut self.space.lock().unwrap(),
+                Self::msg(id),
+                id,
+                &self.resource,
+            )
+        }
     }
 
     pub fn msg(id: u32) -> u64 {
@@ -53,7 +72,7 @@ impl Fixture {
 
     pub fn remap(&mut self, start: u64, length: u64, offset: u64, protection: i32, flags: i32) {
         unsafe {
-            self.space.map([
+            self.space.get_mut().unwrap().map([
                 start,
                 length,
                 protection as u64,
@@ -67,6 +86,23 @@ impl Fixture {
 
     pub fn invalid<T>(result: io::Result<T>) {
         assert_eq!(result.err().unwrap().raw_os_error(), Some(libc::EINVAL));
+    }
+
+    pub fn initialize_message(&self, address: u64, id: u32) -> u64 {
+        let host = self
+            .space
+            .lock()
+            .unwrap()
+            .host_address(address, MSG_SIZE as u64)
+            .unwrap();
+        unsafe {
+            (host as *mut u8).write_bytes(0, MSG_SIZE);
+            ((host + MSG_SELF_OFFSET as u64) as *mut u64).write_volatile(address);
+            ((host + MSG_THREAD_ID_OFFSET as u64) as *mut u32).write_volatile(id);
+            (&*((host + MSG_STATE_OFFSET as u64) as *const AtomicU32))
+                .store(SYSMSG__THREAD_STATE_INITIALIZING, Ordering::Release);
+        }
+        host
     }
 
     pub fn frame(seed: u64) -> Frame {

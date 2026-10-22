@@ -22,6 +22,11 @@ impl Peer {
         }
     }
 
+    pub fn bytes(&self) -> [u8; 2 * PAGE as usize] {
+        // 无服务线程、无新请求时核完整页，不读取正在更新的普通 payload。
+        unsafe { (self.base as *const [u8; 2 * PAGE as usize]).read_volatile() }
+    }
+
     pub fn publish(&self, number: u64, arguments: [u64; 6]) -> u32 {
         unsafe {
             ((self.base as usize + abi::SYSCALL_SENTRY_MESSAGE_SYSNO_OFFSET) as *mut u64)

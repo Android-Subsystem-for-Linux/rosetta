@@ -53,7 +53,7 @@ fn real_context_entry_cost_probe() {
     assert_eq!(context.frame(), &initial);
     let probe = Probe {
         code: &code,
-        base: fixture.space.window_base().unwrap(),
+        base: fixture.space.lock().unwrap().window_base().unwrap(),
         cpu,
     };
     let mut rows = probe.method(&context);

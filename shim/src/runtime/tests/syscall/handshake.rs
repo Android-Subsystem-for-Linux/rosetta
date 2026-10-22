@@ -8,7 +8,7 @@ fn shared_aliases_preserve_all_payload_fields_and_response_before_wait() {
     ) {
         return;
     }
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
     {
         let message = fixture.message().unwrap();
         let peer = fixture.peer;

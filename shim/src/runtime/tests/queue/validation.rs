@@ -1,13 +1,16 @@
+mod pins;
+mod threads;
+
 use super::*;
 
 #[test]
 fn queue_rejects_geometry_permissions_sources_holes_and_backing_aliases() {
-    for case in 0..7 {
+    for case in 0..8 {
         let mut fixture = Fixture::new();
         match case {
             0 => Fixture::invalid(unsafe {
                 Queue::new(
-                    &fixture.space,
+                    &mut fixture.space.lock().unwrap(),
                     Q_LOGICAL + 1,
                     CTX_LOGICAL,
                     &fixture.resource,
@@ -15,10 +18,22 @@ fn queue_rejects_geometry_permissions_sources_holes_and_backing_aliases() {
                 )
             }),
             1 => Fixture::invalid(unsafe {
-                Queue::new(&fixture.space, Q_LOGICAL, Q_LOGICAL, &fixture.resource, 1)
+                Queue::new(
+                    &mut fixture.space.lock().unwrap(),
+                    Q_LOGICAL,
+                    Q_LOGICAL,
+                    &fixture.resource,
+                    1,
+                )
             }),
             2 => Fixture::invalid(unsafe {
-                Queue::new(&fixture.space, Q_LOGICAL, CTX_LOGICAL, &fixture.resource, 0)
+                Queue::new(
+                    &mut fixture.space.lock().unwrap(),
+                    Q_LOGICAL,
+                    CTX_LOGICAL,
+                    &fixture.resource,
+                    0,
+                )
             }),
             3 => {
                 fixture.remap(Q_LOGICAL, PAGE, 0, libc::PROT_READ, libc::MAP_SHARED);
@@ -27,11 +42,24 @@ fn queue_rejects_geometry_permissions_sources_holes_and_backing_aliases() {
             4 => {
                 let other = Fixture::new();
                 Fixture::invalid(unsafe {
-                    Queue::new(&fixture.space, Q_LOGICAL, CTX_LOGICAL, &other.resource, 1)
+                    Queue::new(
+                        &mut fixture.space.lock().unwrap(),
+                        Q_LOGICAL,
+                        CTX_LOGICAL,
+                        &other.resource,
+                        1,
+                    )
                 });
             }
             5 => {
-                unsafe { fixture.space.unmap(CTX_LOGICAL + CTX_BYTES - PAGE, PAGE) }.unwrap();
+                unsafe {
+                    fixture
+                        .space
+                        .lock()
+                        .unwrap()
+                        .unmap(CTX_LOGICAL + CTX_BYTES - PAGE, PAGE)
+                }
+                .unwrap();
                 Fixture::invalid(fixture.queue());
             }
             6 => {
@@ -44,85 +72,27 @@ fn queue_rejects_geometry_permissions_sources_holes_and_backing_aliases() {
                 );
                 Fixture::invalid(fixture.queue());
             }
+            7 => {
+                Fixture::invalid(unsafe {
+                    Queue::new(
+                        &mut fixture.space.lock().unwrap(),
+                        Q_LOGICAL,
+                        Q_BYTES,
+                        &fixture.resource,
+                        1,
+                    )
+                });
+                // 第二段不在 stub，不能让第一段被提前 pin。
+                fixture.remap(
+                    Q_LOGICAL,
+                    PAGE,
+                    0,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                );
+            }
             _ => unreachable!(),
         }
-        fixture.peer.counts(0, 0, 0);
-    }
-}
-
-#[test]
-fn invalid_thread_initialization_never_changes_message_or_active_count() {
-    for case in 0..4 {
-        let fixture = Fixture::new();
-        let queue = fixture.queue().unwrap();
-        let address = Fixture::msg(1);
-        let peer = fixture.peer;
-        match case {
-            0 => peer
-                .msg_word(1, MSG_STATE_OFFSET)
-                .store(SYSMSG__THREAD_STATE_NONE, Ordering::Release),
-            1 => peer
-                .msg_word(1, MSG_THREAD_ID_OFFSET)
-                .store(9, Ordering::Release),
-            2 => unsafe {
-                let host = fixture
-                    .space
-                    .host_address(address, MSG_SIZE as u64)
-                    .unwrap();
-                ((host + MSG_SELF_OFFSET as u64) as *mut u64).write_volatile(address + PAGE);
-            },
-            3 => (),
-            _ => unreachable!(),
-        }
-        let before = peer.msg_bytes(address);
-        let id = if case == 3 {
-            SYSTRAP_INVALID_THREAD_ID
-        } else {
-            1
-        };
-        Fixture::invalid(unsafe {
-            QueueThread::new(&queue, &fixture.space, address, id, &fixture.resource)
-        });
-        assert_eq!(peer.msg_bytes(address), before);
-        peer.counts(0, 0, 0);
-        assert_eq!(
-            peer.word(CONTEXT_QUEUE_NUM_THREADS_TO_WAKEUP_OFFSET)
-                .load(Ordering::Acquire),
-            1
-        );
-    }
-}
-
-#[test]
-fn thread_rejects_aliased_backing_before_writing_asleep_or_registering() {
-    for source in [0, Q_BYTES] {
-        let mut fixture = Fixture::new();
-        let address = Fixture::msg(1);
-        fixture.remap(
-            address,
-            PAGE,
-            source,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_SHARED,
-        );
-        let queue = fixture.queue().unwrap();
-        let host = fixture
-            .space
-            .host_address(address, MSG_SIZE as u64)
-            .unwrap();
-        unsafe {
-            (host as *mut u8).write_bytes(0, MSG_SIZE);
-            ((host + MSG_SELF_OFFSET as u64) as *mut u64).write_volatile(address);
-            ((host + MSG_THREAD_ID_OFFSET as u64) as *mut u32).write_volatile(1);
-            (&*((host + MSG_STATE_OFFSET as u64) as *const AtomicU32))
-                .store(SYSMSG__THREAD_STATE_INITIALIZING, Ordering::Release);
-        }
-        let before = unsafe { (host as *const [u8; MSG_SIZE]).read_volatile() };
-        Fixture::invalid(fixture.thread(&queue, 1));
-        assert_eq!(
-            unsafe { (host as *const [u8; MSG_SIZE]).read_volatile() },
-            before
-        );
         fixture.peer.counts(0, 0, 0);
     }
 }

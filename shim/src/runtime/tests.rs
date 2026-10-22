@@ -21,6 +21,7 @@ mod host_signals;
 mod interrupt;
 mod memory;
 mod pipe;
+mod protocol_geometry;
 mod pstate;
 mod queue;
 mod recovery;

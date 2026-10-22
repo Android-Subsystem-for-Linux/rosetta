@@ -2,6 +2,19 @@
 use super::{files::FileResource, memory::AddressSpace};
 use std::{io, ops::Range, ptr::NonNull};
 
+/// 协议字节范围所覆盖的完整 ABI 页；空/反向及向上取整溢出都报错。
+pub(super) fn pages(range: Range<u64>) -> io::Result<Range<u64>> {
+    if range.start >= range.end {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    let mask = AddressSpace::PAGE_SIZE - 1;
+    let end = range
+        .end
+        .checked_add(mask)
+        .ok_or_else(|| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
+    Ok((range.start & !mask)..(end & !mask))
+}
+
 pub(super) fn mapping(
     space: &AddressSpace,
     range: Range<u64>,

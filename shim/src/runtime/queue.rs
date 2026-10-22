@@ -47,13 +47,14 @@ pub struct Thread<'q> {
 impl Queue {
     /// 队列与 context 区必须是指定 memory file 的连续共享 RW 来源。
     /// context 区完整包含全部上游 slot，不能只映射当前测试用到的几个。
+    /// 校验成功后固定覆盖页至 AS 退役；不延长 AS 或 backing 的生命期。
     ///
     /// # Safety
     /// 所有 Queue/Thread/Context 及关闭调用结束前，调用者保持唯一 AS、映射、
     /// 权限和 backing 长度稳定；Sentry 独占 producer，每个 CID 最多一次
     /// 在队/执行；所有消费者只经本队列认领。deep_sleep 使用 CNTVCT tick。
     pub unsafe fn new(
-        space: &AddressSpace,
+        space: &mut AddressSpace,
         queue_address: u64,
         context_address: u64,
         memory: &FileResource,
@@ -101,6 +102,10 @@ impl Queue {
         if queue_source.start < context_source.end && context_source.start < queue_source.end {
             return Err(invalid());
         }
+        space.pin_protocol(&[
+            shared::pages(queue_address..queue_end)?,
+            shared::pages(context_address..context_end)?,
+        ])?;
         Ok(view)
     }
 

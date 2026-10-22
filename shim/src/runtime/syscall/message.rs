@@ -21,13 +21,14 @@ const _: () = {
 
 impl Message {
     /// 核对真实映射、来源、完整页覆盖和 ABI 尺寸。初始 state 必须为 0。
+    /// 成功后两页固定至 AS 退役；不延长 AS 或来源文件的生命期。
     ///
     /// # Safety
     /// 调用方必须保证直到本对象及其使用者全部销毁，这两页不被重映射、
     /// 改权限或解除映射，来源文件不缩短。Sentry 是 state/sysno/args 的唯一
     /// 写者，串行请求；一个服务线程是 ret 的唯一写者。不保留 payload 引用。
     pub unsafe fn new(
-        space: &AddressSpace,
+        space: &mut AddressSpace,
         address: u64,
         file: &FileResource,
         offset: u64,
@@ -67,6 +68,10 @@ impl Message {
         if view.state().load(Ordering::Acquire) != 0 {
             return Err(invalid());
         }
+        space.pin_protocol(&[
+            address..reply_address,
+            reply_address..address.checked_add(2 * PAGE).ok_or_else(invalid)?,
+        ])?;
         Ok(view)
     }
 

@@ -2,13 +2,14 @@ use super::*;
 
 impl<'q> Thread<'q> {
     /// 在 Start 闸已由 Sentry 初始化 Msg 后、实际执行线程内绑定。
+    /// 校验成功后固定 Msg 覆盖页至 AS 退役，不把 AS 借用带到运行期。
     ///
     /// # Safety
     /// 与 Queue::new 的稳定映射要求相同；逻辑线程 ID 全活期唯一，
     /// 仅在旧 Thread 真正退出并 join 后才能复用。不跨线程移动该对象。
     pub unsafe fn new(
         queue: &'q Queue,
-        space: &AddressSpace,
+        space: &mut AddressSpace,
         address: u64,
         id: u32,
         memory: &FileResource,
@@ -51,6 +52,8 @@ impl<'q> Thread<'q> {
                 return Err(invalid());
             }
         }
+        // 必须在构造 Self 前完成：即使 active=false，Drop 仍会写 Asleep。
+        space.pin_protocol(&[shared::pages(address..end)?])?;
         // 从这里开始恰承担一次 active 计数；所有错误必须在此前返回。
         let mut thread = Self {
             queue,

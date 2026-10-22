@@ -1,5 +1,6 @@
 //! 唯一地址空间：低位 guest 窗口、高位 stub 私有投影与映射记录。
 mod projection;
+mod protocol;
 mod update;
 
 use super::{
@@ -66,7 +67,12 @@ pub struct AddressSpace {
     ledger: Option<Ledger>,
 }
 
+const _: () = assert!(AddressSpace::PAGE_SIZE == 4096);
+
 impl AddressSpace {
+    pub(in crate::runtime) const PAGE_SIZE: u64 =
+        crate::runtime::abi::SYSTRAP_SYSCALL_STUB_MESSAGE_OFFSET as u64;
+
     /// 容量必须已满足调用方的 minimum_capacity 承诺，不自动缩小。
     /// 此地址空间承接既定的 4KiB guest/shared ABI，不能在 16KiB 宿主页上
     /// 静默扩大两个权限不同的 4KiB 共享页。
@@ -75,18 +81,18 @@ impl AddressSpace {
         if page_size < 0 {
             return Err(io::Error::last_os_error());
         }
-        if page_size != 4096 {
+        if page_size as u64 != Self::PAGE_SIZE {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "hosted address space requires 4KiB host pages",
             ));
         }
         if capacity == 0
-            || !capacity.is_multiple_of(4096)
+            || !capacity.is_multiple_of(Self::PAGE_SIZE as usize)
             || stub.start < capacity as u64
             || stub.start >= stub.end
-            || !stub.start.is_multiple_of(4096)
-            || !stub.end.is_multiple_of(4096)
+            || !stub.start.is_multiple_of(Self::PAGE_SIZE)
+            || !stub.end.is_multiple_of(Self::PAGE_SIZE)
         {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }

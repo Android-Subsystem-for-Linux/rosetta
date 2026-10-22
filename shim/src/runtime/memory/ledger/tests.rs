@@ -5,6 +5,7 @@ mod boundaries;
 mod coalesce;
 mod edits;
 mod model;
+mod protocol;
 mod resources;
 
 struct Fixture;
@@ -15,6 +16,7 @@ impl Fixture {
             end,
             offset,
             protection: 3,
+            protocol: false,
             flags: 0x12,
             resource: None,
         }

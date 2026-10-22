@@ -49,6 +49,7 @@ impl AddressSpace {
         let [start, length, protection, flags, fd, offset] = arguments;
         let range = Self::range(start, length)?;
         let (stub, relative) = self.select(start, length)?;
+        self.ensure_not_protocol(range.clone())?;
         let protection =
             i32::try_from(protection).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
         let flags = i32::try_from(flags).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
@@ -81,6 +82,7 @@ impl AddressSpace {
             end: range.end,
             offset: if resource.is_some() { offset } else { 0 },
             protection,
+            protocol: false,
             flags,
             resource,
         };
@@ -122,6 +124,7 @@ impl AddressSpace {
     ) -> Result<(), MappingError> {
         let range = Self::range(start, length)?;
         self.select(start, length)?;
+        self.ensure_not_protocol(range.clone())?;
         if protection & !(libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC) != 0 {
             return Err(io::Error::from_raw_os_error(libc::EINVAL).into());
         }
