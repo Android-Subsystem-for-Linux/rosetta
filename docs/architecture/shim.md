@@ -29,7 +29,8 @@ flowchart LR
 | `backend::Artifact` | 单一不可变编译结果，持有源码、Target、机器码、原生 PC 区间及去重的位置描述，不含可执行映射、宿主指针或数据库连接。 |
 | `runtime::Arena` | 一次建立 memfd 的 RW/RX 双映射，按显式页对齐预算在同一区内追加发布多份产物。对写别名做数据缓存清理，对执行别名做指令缓存失效；不会为每一份产物调用 mmap/mprotect。当前尚无区内回收，满额报错。 |
 | `runtime::Executable` | 持有产物、执行偏移和代码区的共享所有权。Arena 销毁后已发布实例仍有效，最后一个持有者释放两份映射。不与旧运行时共享缓存。 |
-| `runtime::ExecutionThread` | 绑定创建它的原生线程，不能跨线程移动。入口登记当前执行实例，退出清除登记；同步故障返回 `Stop::Fault`，正常退出返回 `Stop::Boundary`，原生控制通知返回内部 `Stop::Interrupted`。独占本线程的控制 pipe 登记与信号栈。 |
+| `runtime::ExecutionThread` | 绑定创建它的原生线程，不能跨线程移动。入口登记当前执行实例，退出清除登记；同步故障返回 `Stop::Fault`，正常退出返回 `Stop::Boundary`，原生控制通知返回内部 `Stop::Interrupted`。独占本线程的外部 pipe、内部唤醒接收端及信号栈。 |
+| `runtime::Wake` | 只向目标原生线程发送内部通知，内核持有原 task 身份；不保存待复用的数字 TID。由控制者持有至该线程真实退出并 join，不代表停止条件或暂停确认。 |
 | `runtime::filter` | 在实际 a64-exec 原生线程启动时安装一次附加 seccomp 策略，不使用 TSYNC，不在每次 run 安装。产品线程构造、安装失败退役与 TID 发布尚未接入。 |
 | `runtime::control::ControlServer` | 拥有一条既定 P2P 控制连接及其压力监测任务。接收映射 FD、主动报告真实 FD 压力；取消时同步打断 socket。调度、执行线程停止与产品构造尚未接入。 |
 | `runtime::files::Table` | 沿用[映射文件交付契约](../ipc/mapping-files.md)，只维护一份资源与关联。控制服务在锁外导入 FD、取得 dev/inode 与不可变访问模式，再校验关联与退役并原子提交序号；映射取得 Arc 后不持表锁，退役不撤销仍被持有的 FD。O_PATH 不被误认成可读映射，不缓存可变 seals 或状态标志。 |
@@ -162,9 +163,15 @@ Thread 的 active 标记只记录它实际承担的共享计数义务，防止�
 
 既定控制 pipe 的只读端由实际执行线程自行绑定 `F_OWNER_TID` 和 `SIGCHLD`；强制终止读端由进程自行绑定 `F_OWNER_PID` 和 `SIGKILL`。FD 必须是只读、NONBLOCK、CLOEXEC 的 FIFO，声明复用现有 NDK/Linux UAPI。绑定后立即检查旧数据或 EOF，因为开启 O_ASYNC 不重放之前的事件。`KillReceiver` 的已有数据或 EOF 会立即请求本进程 SIGKILL；正常实例必须由未来实际进程所有者保留到退役，不能随创建线程退出而丢弃。当前产品所有者尚未接线。
 
-控制绑定期间临时屏蔽会读取接收器的六个托管信号，发布稳定接收器后恢复原来五个故障信号的 mask 位并启用 SIGCHLD；失败恢复六位，其他位始终不覆盖。Registration 注销先解除 TLS，关闭 FD，再只恢复附着前的 SIGCHLD 位。受控执行线程还须在出生时屏蔽未托管的异步信号，防止控制通知嵌套在未知宿主 handler 中后直接返回 guest；此出生流程尚未接入，不能把独立 Runtime 探针当成已完成产品安装。
+控制绑定期间临时屏蔽会读取接收器的六个托管信号，发布稳定接收器后恢复原来五个故障信号的 mask 位并启用 SIGCHLD；失败恢复六位，其他位始终不覆盖。多来源绑定只保存最初附着前的 SIGCHLD 位，不用第二次绑定时已经启用的值覆盖它。受控执行线程还须在出生时屏蔽未托管的异步信号，防止控制通知嵌套在未知宿主 handler 中后直接返回 guest；此出生流程尚未接入，不能把独立 Runtime 探针当成已完成产品安装。
 
-同一登记节点只保留一个 pending 字，表示待确认通知或尚未完成的 pipe 排空义务。无 pending 的确认路径不读 pipe；有 pending 时先交换清零，再做一次至多 4096 字节的非阻塞读取。读到数据、EINTR 或错误会重新置 pending，只有实际 EAGAIN 才不再置位，读后没有清零操作。大容量或 packet pipe 因而分批继续，最终 EOF 不会因标准信号合并而永久滞留；持续写入也不能延长单次 handler。每次读取使用独立栈缓冲，允许同线程重入。EOF 保留为 EPIPE，其他错误保留实际 errno，不能假装没有通知。
+`ExecutionThread::new_with_wake` 供专用原生线程使用，附着前 SIGCHLD 必须已屏蔽，否则构造失败。内部创建两端 NONBLOCK/CLOEXEC 的 Unix stream socketpair，接收端在目标线程内绑定 F_OWNER_TID/SIGCHLD，写端成为交给控制者的 `Wake`；外部 pipe 入口仍只接受原只读 FIFO。注册后回读 ASYNC/NONBLOCK，再补读旧数据或 EOF，确认完成后才可向控制者发布线程就绪。回读用于检查 [Linux socket fasync 注册](https://github.com/torvalds/linux/blob/v5.4/net/socket.c#L1283)可能隐藏的底层注册失败，不在每次 run 查询。
+
+控制者先发布真实 stop/pause 条件，再调用 `Wake::notify` 发送一个字节。它不携带命令；EINTR、EAGAIN、EPIPE 保留原错误，发送成功不表示已经停车，关闭仍须重复通知并实际 join。MSG_NOSIGNAL 避免读端退役后的晚通知触发控制者 SIGPIPE。MSG_DONTWAIT 只排除缓冲等待，Unix GC 和内核分配仍可能等待；通知只在普通控制路径使用。内核的 fasync owner 保留原 pid 对象，目标退出以后不会误投数字 TID 相同的新线程；它不保活原线程，也不代替 join。
+
+带内部来源的 Registration 注销前先屏蔽 SIGCHLD，再清 TLS 和关闭接收端，恢复后仍保持原来的 blocked 状态到内核线程退出。它防止 TLS 已删除、原线程仍活着的尾窗把迟到 SI_SIGIO 转给宿主旧 callback。屏蔽或 TLS 清除失败时记录错误并保留 inactive 节点及 FD，不能把 Drop 当成已经完全回收。普通外部 pipe 登记仍恢复最初的 SIGCHLD 位。专用线程的出生、最终退出和控制者 join 编排仍须由完整 Hosted 接入。
+
+同一登记节点只保留一个 pending 字，表示待确认通知或尚未完成的排空义务。无 pending 的确认路径不读取来源；有 pending 时先交换清零，再对每个已绑定来源各做一次至多 4096 字节的非阻塞读取。不能按一个 si_fd 只选一个来源，因为标准 SIGCHLD 会合并。读到数据、EINTR 或错误会重新置 pending，只有各来源均实际 EAGAIN 才不再置位，读后没有清零操作。大容量或 packet pipe 因而分批继续，最终 EOF 不会因标准信号合并而永久滞留；持续写入也不能延长单次 handler。每次读取使用独立栈缓冲，允许同线程重入。EOF 保留为 EPIPE，其他错误保留实际 errno，不能假装没有通知。
 
 原生入口在保存宿主现场并建立有效 Frame 返回地址后，先发布原共享 Msg.None，再检查 pending。通知落在此前的入口前缀只置 pending，随后由入口门检查；落在可放弃的入口装载段直接恢复宿主，尚未执行 guest 的 Frame 保持原值；落在 Artifact 内则通过同一份逐 PC 恢复记录重建 Frame。退出开始及故障/中断恢复入口发布 Msg.Prep。退出中的迟到通知保留到下一次确认，当前已经形成的 syscall 等事件继续完成，不能被覆盖为中断。
 
@@ -291,12 +298,12 @@ read/write 事件执行真实访存故障，用原 Go 的 syndrome 解析区分�
 
 当前独立库在 Redmi 22101317C（SM4375、API34、4KiB 页）的结果如下，单位 ns/调用，值为八批中位数，括号为最小至最大值。每批 131072 次，固定 A78 CPU7 或 A55 CPU0，不锁频；这是 Cargo dev opt2 与 release opt3/LTO 的独立产物，没有安装 APK，不能对应成 debug/release APK 的进程启动成本。输入与[复现指纹](../development/measurements.json)单独记录。
 
-| Cargo 构建 / 核心 | Native C ABI | 原始 run | Context，无 pipe | Context，空闲 pipe |
+| Cargo 构建 / 核心 | Native C ABI | 原始 run | Context，无 pipe | Context，空闲外部 FIFO |
 |---|---:|---:|---:|---:|
-| dev / A78 | 3.7（2.8–5.2） | 93.7（93.0–94.9） | 132.0（130.4–132.9） | 131.4（130.1–132.8） |
-| dev / A55 | 9.0（8.5–12.8） | 254.4（252.5–255.8） | 322.0（320.2–330.7） | 320.3（319.4–326.2） |
-| release / A78 | 4.0（2.4–4.8） | 89.6（88.4–90.5） | 121.9（120.9–122.1） | 121.6（121.2–122.8） |
-| release / A55 | 10.7（8.1–13.2） | 253.2（252.0–255.6） | 291.3（289.7–297.3） | 290.4（288.8–293.2） |
+| dev / A78 | 3.9（2.4–4.7） | 94.3（93.8–95.0） | 122.4（122.0–122.9） | 122.1（121.7–122.7） |
+| dev / A55 | 11.7（5.9–14.0） | 252.8（251.1–261.0） | 305.2（303.3–432.8） | 305.2（303.0–312.3） |
+| release / A78 | 3.7（2.3–4.9） | 90.1（89.3–90.7） | 121.1（120.6–121.6） | 121.0（120.6–122.5） |
+| release / A55 | 10.9（8.7–14.7） | 257.2（254.4–259.7） | 294.5（292.1–298.1） | 294.4（293.7–305.5） |
 
 这些时间包含完整现场入退场、输入复位、检查、返回分类及结果收集；Native C ABI 使用参数直接传入，没有同样的 Frame API。源码读取、编译、发布和完整程序不在计时范围，不能将两列相减解释成纯翻译成本。绑定与未绑定的少量差异也不能单独归因为绑定收益，频率和代码布局未固定。定向内核错误测试另外证明静默确认不执行 pipe read；这项正确性证据不能推出入场零成本。
 

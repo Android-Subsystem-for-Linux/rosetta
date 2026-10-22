@@ -1,5 +1,5 @@
 //! 单线程原生执行边界：活动登记、现场与冷退出由同一个执行者负责。
-use super::{Executable, Fault, signal};
+use super::{Executable, Fault, Wake, signal};
 use crate::{ir::ExitKind, state::Frame};
 use std::io;
 use std::{os::fd::OwnedFd, sync::atomic::AtomicU32};
@@ -37,6 +37,16 @@ impl ExecutionThread {
         Ok(Self {
             registration: signal::Registration::new()?,
         })
+    }
+
+    /// 在专用原生线程内创建执行端及其内部唤醒端，后者交给控制者持有。
+    /// 当前线程的 SIGCHLD 必须在出生时已屏蔽，否则 EINVAL。附着期间
+    /// 启用它；Drop 在注销前重新屏蔽且不再打开，调用者随后退出本线程。
+    /// 此时尚不需要 Msg/Queue，可等 Sentry 初始化以后再 bind/Start。
+    pub fn new_with_wake() -> io::Result<(Self, Wake)> {
+        let mut execution = Self::new()?;
+        let wake = execution.registration.create_wake()?;
+        Ok((execution, wake))
     }
 
     /// 执行已编译代码，冷边界完整保存当前支持的架构现场。

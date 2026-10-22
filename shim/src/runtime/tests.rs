@@ -19,6 +19,7 @@ mod faults;
 mod filter;
 mod host_signals;
 mod interrupt;
+mod local_wake;
 mod memory;
 mod pipe;
 mod protocol_geometry;

@@ -47,6 +47,18 @@ impl ThreadReceiver {
         })
     }
 
+    /// 只接本进程 private factory 创建的 socketpair 端，不扩展外部 FIFO 契约。
+    /// 与 pipe 一样在目标线程内 arm；socket 不使用 F_GETPIPE_SZ。
+    pub(super) fn bind_local(fd: OwnedFd) -> io::Result<Self> {
+        let flags = rustix::fs::fcntl_getfl(&fd)?;
+        Recipient::Thread.bind(&fd, flags)?;
+        Ok(Self {
+            fd,
+            capacity: 4096,
+            _thread: PhantomData,
+        })
+    }
+
     /// 只做一次 min(capacity, 4096) 大小的 nonblocking read，消费一批通知，
     /// 不保证排空；大于 4096 字节或 packet pipe 可能剩余。持续 producer
     /// 不能延长本次 handler，每次调用独立栈 buffer，允许同线程信号重入。
@@ -148,6 +160,12 @@ impl Recipient {
             return Err(io::Error::last_os_error());
         }
         rustix::fs::fcntl_setfl(fd, flags | OFlags::ASYNC)?;
+        // Linux socket fasync 可能忽略底层注册分配失败并返回成功；真正
+        // 插入通知链以后才置 ASYNC。发布可唤醒身份前必须确认实际 flags。
+        let actual = rustix::fs::fcntl_getfl(fd)?;
+        if !actual.contains(OFlags::ASYNC | OFlags::NONBLOCK) {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
         Ok(())
     }
 }

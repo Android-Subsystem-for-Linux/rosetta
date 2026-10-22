@@ -29,6 +29,7 @@ pub(crate) mod abi {
 }
 pub use execution::{ExecutionThread, Stop};
 pub use signal::pipe::KillReceiver;
+pub use signal::wake::Wake;
 pub use signal::{Fault, SignalInfo};
 
 struct Mapping {

@@ -5,24 +5,30 @@ use std::os::fd::OwnedFd;
 
 impl Slot {
     fn receive(&self) -> bool {
-        let Some(receiver) = (unsafe { &*self.receiver.get() }) else {
-            return false;
-        };
-        let error = match receiver.drain() {
-            pipe::Drain::Empty => return false,
-            pipe::Drain::Read(_) | pipe::Drain::Interrupted => 0,
-            pipe::Drain::Closed => libc::EPIPE,
-            pipe::Drain::Error(error) => error.raw_os_error(),
-        };
-        if error != 0 {
-            let _ = self
-                .error
-                .compare_exchange(0, error, Ordering::Release, Ordering::Relaxed);
+        let mut received = false;
+        // 标准 SIGCHLD 会合并多个来源，不能按一个 si_fd 只读其中一边。
+        // 每个来源各一次有界 read；没有通知的入场不会调用本方法。
+        for receiver in [self.receiver.get(), self.local.get()] {
+            let Some(receiver) = (unsafe { &*receiver }) else {
+                continue;
+            };
+            let error = match receiver.drain() {
+                pipe::Drain::Empty => continue,
+                pipe::Drain::Read(_) | pipe::Drain::Interrupted => 0,
+                pipe::Drain::Closed => libc::EPIPE,
+                pipe::Drain::Error(error) => error.raw_os_error(),
+            };
+            if error != 0 {
+                let _ = self
+                    .error
+                    .compare_exchange(0, error, Ordering::Release, Ordering::Relaxed);
+            }
+            // Read 不证明排空。保留后续一批的义务，直到实际 AGAIN；
+            // 读完不能清 pending，避免覆盖嵌套通知。
+            self.pending.store(1, Ordering::Release);
+            received = true;
         }
-        // Read 不证明排空：大容量/packet pipe 可能仍有数据或尚未读到 EOF。
-        // 下一次 ack 须继续一批，直到实际 AGAIN；不靠未来信号重放旧边沿。
-        self.pending.store(1, Ordering::Release);
-        true
+        received
     }
 }
 
@@ -37,7 +43,7 @@ impl Registration {
         // 六个可能读取 receiver 的托管信号均已屏蔽；此后 receiver 在
         // TLS 活期内不移动/替换，其余五位在冷绑定结束时恢复原状态。
         unsafe { *slot.receiver.get() = Some(receiver) };
-        self.previous_blocked = Some(mask.was_blocked());
+        self.previous_blocked.get_or_insert(mask.was_blocked());
         slot.receive(); // arm 不重放旧边沿，发布后补读绑定前的数据/EOF。
         let error = slot.error.load(Ordering::Acquire);
         if error != 0 {
@@ -45,6 +51,30 @@ impl Registration {
         }
         // 专用执行线程在附着期明确启用控制信号，Drop 只恢复这一位。
         mask.unblock()
+    }
+
+    pub(in crate::runtime) fn create_wake(&mut self) -> io::Result<wake::Wake> {
+        let slot = unsafe { self.slot.as_ref() };
+        if unsafe { &*slot.local.get() }.is_some() {
+            return Err(io::Error::from_raw_os_error(libc::EALREADY));
+        }
+        let mask = mask::Mask::block()?;
+        // 目标是专用原生线程。原 mask 必须在出生时就屏蔽 CHLD，保证
+        // 注销恢复后仍屏蔽，晚通知不能在 TLS 退出尾窗调用宿主旧 handler。
+        if !mask.was_blocked() || self.previous_blocked == Some(false) {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        let (writer, reader) = wake::Wake::pair()?;
+        let receiver = pipe::ThreadReceiver::bind_local(reader)?;
+        unsafe { *slot.local.get() = Some(receiver) };
+        self.previous_blocked.get_or_insert(true);
+        slot.receive();
+        let error = slot.error.load(Ordering::Acquire);
+        if error != 0 {
+            return Err(io::Error::from_raw_os_error(error));
+        }
+        mask.unblock()?;
+        Ok(writer)
     }
 
     /// 必须在读取当前 Context.Interrupt 之前确认旧通知；run 本身不清
@@ -76,7 +106,7 @@ impl Registration {
         let Some(slot) = (unsafe { Self::current().as_ref() }) else {
             return false;
         };
-        if unsafe { &*slot.receiver.get() }.is_none() {
+        if unsafe { &*slot.receiver.get() }.is_none() && unsafe { &*slot.local.get() }.is_none() {
             return false;
         }
         if !slot.receive() && slot.pending.load(Ordering::Acquire) == 0 {

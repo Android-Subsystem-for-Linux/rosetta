@@ -9,6 +9,7 @@ pub(in crate::runtime) mod pipe;
 mod recovery;
 mod run;
 mod stack;
+pub(in crate::runtime) mod wake;
 
 pub(super) use run::Entry;
 
@@ -31,6 +32,7 @@ use std::{
 struct Slot {
     active: AtomicPtr<Active>,
     receiver: UnsafeCell<Option<pipe::ThreadReceiver>>,
+    local: UnsafeCell<Option<pipe::ThreadReceiver>>,
     pending: AtomicU32,
     error: AtomicI32,
 }
@@ -106,6 +108,7 @@ impl Registration {
         let slot = Box::into_raw(Box::new(Slot {
             active: AtomicPtr::new(std::ptr::null_mut()),
             receiver: UnsafeCell::new(None),
+            local: UnsafeCell::new(None),
             pending: AtomicU32::new(0),
             error: AtomicI32::new(0),
         }));
@@ -129,6 +132,17 @@ impl Drop for Registration {
         unsafe { self.slot.as_ref() }
             .active
             .store(std::ptr::null_mut(), Ordering::Release);
+        // 专用线程的内部 sender 可与注销竞争；清 TLS 前屏蔽，并保持到
+        // kernel thread 退出，不能让迟到 SI_SIGIO 转交旧宿主 callback。
+        // new_with_wake 要求原 CHLD 已 blocked，后面的恢复也不会打开它。
+        if unsafe { &*self.slot.as_ref().local.get() }.is_some()
+            && let Err(error) = mask::Mask::set(true)
+        {
+            log::error!(
+                "failed to block local wake during retirement; retaining inactive signal TLS: {error}"
+            );
+            return;
+        }
         // 同线程信号要先返回，Drop 才能继续；TLS 清成功后 handler 不再
         // 能取得节点。不存在跨线程扫描者，因此立即释放即可。
         if unsafe { libc::pthread_setspecific(self.key, std::ptr::null()) } == 0 {
