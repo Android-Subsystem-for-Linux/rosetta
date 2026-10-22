@@ -96,4 +96,8 @@ Box64 的 [DBGetBlock](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915a
 
 统一库测试中的 `runtime::tests::hosted` 通过公开 Executor 与独立 Sentry 侧映射驱动，覆盖真实服务、线程出生与关闭、跨 Source 全现场、真实故障和窗口尾页；另以 guest RW alias 修改已执行过的 RX 代码，再运行 DC/IC/DSB/ISB 并接续新代码，重复维护及无 owner 数据页维护均保留正确现场。cache 设备验证还包含原生指令对照、全部 Rt、自然清零块、真实非法地址及逐词 BRK 恢复。这些测试未覆盖完整并发代码发布。
 
+`shim/tools/hosted-tests.sh` 在独立 Go Sentry、Gofer 和 Rust Executor 进程中运行调用方提供的普通 rootfs/ELF，使用原来的 `Kernel.CreateProcess`、MapFile、共享 syscall/Context、D-Bus 和终止 pipe。测试 transport 只替代 Binder 的参数与 FD 交付；不替代装载器或执行器。rootfs 以标准 tar 保留链接和权限。测试进程的 exec 继承 FD 在接收后恢复 CLOEXEC，产品交付契约不变。
+
+原始 A64 BusyBox 的 `true` 已完成该链路并以 0 退出；同一二进制的 shell 工作负载当前在 LDAXR 因尚未实现而失败。该失败保留原编码、PC 和真实角色死亡，不回退到另一个执行器。尚无 APK/ART/Binder、完整普通工作负载、全 ISA、baseline 或当前完整性能验收。
+
 测试二进制、编译条件与证据指纹集中于[复现附录](../development/measurements.json)。功能耗时不能当作完整程序性能。下一阶段验收仍须遵循[性能归因标准](../development/performance.md#优化分析的必需证据)，给出当前产物与同条件原生的完整成本和覆盖缺口。

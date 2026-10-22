@@ -2922,5 +2922,21 @@
     ],
     "复现入口": "shim/tools/device-tests.sh；库内runtime::tests::{cache,hosted::coherence}及runtime::memory::address_space::tests::source::coherence",
     "限制": "没有确定性IC风暴/多执行者重译交错专项；本地write-watch、clean入口、跨AS一致性、原生跨块链接和持久缓存尚未完成。"
+  },
+  "shim 普通ELF独立诊断": {
+    "结论": "../architecture/shim-hosted.md#验证范围",
+    "性质": "release 独立 Go Sentry/Gofer + Rust Executor，正常 rootfs/ELF 路径；功能诊断，不是 APK 或完整普通工作负载/性能验收",
+    "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB；adb shell UID；A78 CPU7/mask80 与 A55 CPU0/mask1；执行线程 nice1",
+    "Rust_ELF_SHA256": "9312ee542feefd32a0a5885021ef6e53b3c645b543811f4f4084e87a7a90c7e5",
+    "Compiler指纹": "aeb634c4cdbcc1ab7a4f5f4f4d283857",
+    "Go_ELF_SHA256": "d5459cc24aae2df2ef2c50baef250baa3dcecab9b4f4c443ab01dbaf5e557363",
+    "Go构建HEAD": "a637af10cc7ef07dab0570851167277cdfab2db6",
+    "Go_core_patch_SHA256": "93a99b2e03ffe53ce22627254da8f381d61f55a3308a16be1be66b639aa12f05",
+    "BusyBox_ELF_SHA256": "f83aa5afa7ea458a57a5ee1e1d2c80a4f2754e11221b12236e18500426cce7b4",
+    "输入": "仓库 BusyBox v1.36.1 原字节；/bin/busybox true；rootfs 保留标准 applet 符号链接，不改ELF或参数",
+    "结果": "两核 guest exit0；Gofer正常退出，原Attachment kill pipe使Rust真实死亡，driver wait确认两child退出。该正常退役不等同于调用Executor.close逐线程join的库验证。原生同ELF/nice1/同核true也exit0，仅作正确性对照。",
+    "失败": "同Rust产物的原始BusyBox shell/文件/子程序输入在0x4c9de8的885ffc03（LDAXR w3,[x0]）明确Unsupported并exit137；未缩减输入或回退执行器。",
+    "复现入口": "bash shim/tools/hosted-tests.sh SERIAL REPORT ROOTFS CPU_MASK -- /bin/busybox true；原生按相同ELF、nice和CPU执行",
+    "计时限制": "start_ms含初始化且guest可在Start返回前执行；wait_ms不是全部真正执行。当前尚无编译/发布/执行/等待的完整归因，不据single true报告性能倍率。默认60秒为child取消和guest等待期限，不保证整个同步调用硬期限。"
   }
 }

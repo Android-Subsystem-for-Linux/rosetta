@@ -504,7 +504,9 @@ func (s *subprocess) mapPrivateRegions() {
 // This will panic on failure (which should never happen).
 func (s *subprocess) unmap() {
 	s.Unmap(0, uint64(stubStart))
-	if maximumUserAddress != stubEnd {
+	// Hosted 的固定高位 stub 标签是独立投影，不受原生地址上限约束。
+	// 它只拥有低位 guest 窗口；初始化与归还时都不能计算下溢的高端范围。
+	if s.host == nil && maximumUserAddress != stubEnd {
 		s.Unmap(hostarch.Addr(stubEnd), uint64(maximumUserAddress-stubEnd))
 	}
 }

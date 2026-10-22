@@ -22,6 +22,8 @@ Sentry 使用的 systrap 平台不是直接引用子模块里的包,而是 `core
 - `deepSleepTimeout` 设为 200 µs(上游原生 stub 是 20 µs),覆盖 DBT 往返里多出的入口检查与现场交接,让上游的自适应轮询有时间命中。
 - 地址空间上限取 executor 承诺的窗口容量。ARM64 上游的 syscall patching 本身未实现，不额外设置禁用开关。
 
+Hosted 的固定高位 stub 地址是独立投影的逻辑标签。初始化和归还地址空间时只清扫低位 guest 窗口；原生 stub 才清扫 `stubEnd` 到原生用户地址上限的区域。两者不能混算，否则在原生地址上限低于 stub 标签的设备上会发生长度下溢。消息、映射顺序与原生 stub 的清扫行为保持原样。
+
 ## ptrace 与 hosted 接缝
 
 非父子进程关系不禁止 ptrace。同 UID 进程满足 dumpable、SELinux 和设备内核权限检查时可以 attach；非 debug executor 可自行设置 `PR_SET_DUMPABLE`，不要求把 APK 改成 debuggable。[Linux 权限检查](https://man7.org/linux/man-pages/man2/ptrace.2.html)
