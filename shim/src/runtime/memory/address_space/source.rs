@@ -56,7 +56,34 @@ impl AddressSpace {
         self.read_source(start, maximum, libc::PROT_READ)
     }
 
-    fn read_source(&self, start: u64, maximum: usize, required: i32) -> io::Result<Vec<u8>> {
+    /// 无分配的热入场核对；不把可能故障的 guest 内存构造成 Rust 引用。
+    ///
+    /// # Safety
+    /// 调用线程已安装 runtime 信号处置并放行同步 SIGSEGV/SIGBUS，且整个
+    /// 调用期间持有映射的执行许可/编辑排他权。源码本身可以被外部写入或
+    /// 截断：精确 source-load PC 将读取故障正常返回，随后沿冷路径重建。
+    pub(in crate::runtime) unsafe fn matches_code(&self, start: u64, expected: &[u8]) -> bool {
+        let Ok((address, length)) =
+            self.source_range(start, expected.len(), libc::PROT_READ | libc::PROT_EXEC)
+        else {
+            return false;
+        };
+        length == expected.len()
+            && unsafe { crate::runtime::asm::source_matches(address, expected) }
+    }
+
+    /// 与 matches_code 相同的信号/同步前提；完整读取四字节后才算可取。
+    ///
+    /// # Safety
+    /// 已安装信号处置、放行同步 SIGSEGV/SIGBUS，并保持映射的执行或编辑权。
+    pub(in crate::runtime) unsafe fn code_readable(&self, pc: u64) -> bool {
+        let Ok((address, 4)) = self.source_range(pc, 4, libc::PROT_READ | libc::PROT_EXEC) else {
+            return false;
+        };
+        unsafe { crate::runtime::asm::source_readable(address) }
+    }
+
+    fn source_range(&self, start: u64, maximum: usize, required: i32) -> io::Result<(u64, usize)> {
         self.live()?;
         if maximum == 0 {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
@@ -93,13 +120,18 @@ impl AddressSpace {
             end = entry.end.min(limit);
         }
         let length = (end - start) as usize;
+        Ok((guest.base() + start, length))
+    }
+
+    fn read_source(&self, start: u64, maximum: usize, required: i32) -> io::Result<Vec<u8>> {
+        let (address, length) = self.source_range(start, maximum, required)?;
         let mut bytes = Vec::<u8>::with_capacity(length);
         let local = libc::iovec {
             iov_base: bytes.as_mut_ptr().cast(),
             iov_len: length,
         };
         let remote = libc::iovec {
-            iov_base: (guest.base() + start) as *mut libc::c_void,
+            iov_base: address as *mut libc::c_void,
             iov_len: length,
         };
         // 唯一远端是当前进程；内核读取实际页，包括 Private COW 和 EOF 尾页，

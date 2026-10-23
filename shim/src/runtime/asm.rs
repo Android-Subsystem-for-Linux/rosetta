@@ -10,6 +10,7 @@ core::arch::global_asm!(concat!(include_str!("asm/macros.S"), include_str!("asm/
 host_sp = const Frame::HOST_SP, entry = const Frame::ENTRY, fpcr = const Frame::FPCR, fpsr = const Frame::FPSR, flags = const Frame::FLAGS, q = const Frame::Q, isa = const Frame::ISA, deferred = const Frame::DEFERRED, window_base = const Frame::WINDOW_BASE,
 control_pending = const super::signal::Entry::PENDING, control_message = const super::signal::Entry::MESSAGE, message_prep = const super::abi::SYSMSG__THREAD_STATE_PREP,
 );
+core::arch::global_asm!(include_str!("asm/source.S"));
 
 unsafe extern "C" {
     fn shim_enter(frame: *mut Frame, code: u64, control: *const Entry) -> u64;
@@ -18,6 +19,37 @@ unsafe extern "C" {
     fn shim_entry_end();
     fn shim_restore_host();
     fn shim_restore_host_dit();
+    fn shim_source_compare(source: *const u8, expected: *const u8, length: usize) -> i32;
+    fn shim_source_probe(source: *const u8) -> i32;
+    fn shim_source_load16();
+    fn shim_source_load4();
+    fn shim_source_load1();
+    fn shim_source_probe4();
+    fn shim_source_unreadable();
+}
+
+/// Signal actions must be installed and synchronous SEGV/BUS deliverable on this
+/// thread. Only actual source loads can fault; the expected slice stays valid.
+#[inline]
+pub(super) unsafe fn source_matches(source: u64, expected: &[u8]) -> bool {
+    unsafe { shim_source_compare(source as *const u8, expected.as_ptr(), expected.len()) == 0 }
+}
+
+/// Same signal and lifetime contract as source_matches; reads exactly four bytes.
+#[inline]
+pub(super) unsafe fn source_readable(source: u64) -> bool {
+    unsafe { shim_source_probe(source as *const u8) == 0 }
+}
+
+pub(super) fn source_read_fixup(pc: u64) -> Option<u64> {
+    [
+        shim_source_load16 as *const () as u64,
+        shim_source_load4 as *const () as u64,
+        shim_source_load1 as *const () as u64,
+        shim_source_probe4 as *const () as u64,
+    ]
+    .contains(&pc)
+    .then_some(shim_source_unreadable as *const () as u64)
 }
 
 pub(super) fn entry_abortable(pc: u64) -> bool {

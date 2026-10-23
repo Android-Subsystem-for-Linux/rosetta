@@ -48,6 +48,7 @@ fn words(space: &AddressSpace, pc: u64, words: &[u32]) {
 
 #[test]
 fn executable_fragments_across_an_unmapped_page_are_independent_dependencies() {
+    let _execution = source_thread();
     let space = space(&[0x1000, 0x3000]);
     words(&space, 0x1000, &[LOAD, 0x1400_07ff]);
     words(&space, 0x3000, &[STORE, RET]);
@@ -66,17 +67,18 @@ fn executable_fragments_across_an_unmapped_page_are_independent_dependencies() {
     };
     let mut code = Code::new(Target::new(features, features).unwrap()).unwrap();
     let executable = code.publish(block).unwrap();
-    assert!(Code::runnable(&space, &executable));
+    assert!(unsafe { Code::runnable(&space, &executable) });
     assert!(code.changed(&space, 0x2000..0x2004).is_empty());
     words(&space, 0x3000, &[0xd503_201f]);
-    assert!(!Code::runnable(&space, &executable));
+    assert!(!unsafe { Code::runnable(&space, &executable) });
     assert_eq!(code.changed(&space, 0x3000..0x3004), [0x1000]);
-    code.refresh(0x1000, &space);
+    unsafe { code.refresh(0x1000, &space) };
     assert!(code.get(0x1000).is_none());
 }
 
 #[test]
 fn skipped_literal_data_does_not_refresh_or_consume_another_publication() {
+    let _execution = source_thread();
     let mut space = space(&[0x1000]);
     words(&space, 0x1000, &[LOAD, 0x1400_0004, 1, 2, 3, STORE, RET]);
     let features = A64Features::new(false);
@@ -90,22 +92,23 @@ fn skipped_literal_data_does_not_refresh_or_consume_another_publication() {
     let remaining = code.arena.remaining();
     for value in 4..8 {
         words(&space, 0x1008, &[value]);
-        assert!(Code::runnable(&space, &executable));
+        assert!(unsafe { Code::runnable(&space, &executable) });
         assert!(code.changed(&space, 0x1008..0x100c).is_empty());
-        code.refresh(0x1000, &space);
+        unsafe { code.refresh(0x1000, &space) };
         assert!(Arc::ptr_eq(&executable, &code.get(0x1000).unwrap()));
         assert_eq!(code.arena.remaining(), remaining);
     }
     // IC 核字节允许真实 RW 阶段；执行入场仍必须检查 EXEC。
     unsafe { space.protect(0x1000, PAGE, libc::PROT_READ | libc::PROT_WRITE) }.unwrap();
     assert!(code.changed(&space, 0x1000..0x1004).is_empty());
-    assert!(!Code::runnable(&space, &executable));
+    assert!(!unsafe { Code::runnable(&space, &executable) });
     words(&space, 0x1000, &[0xd503_201f]);
     assert_eq!(code.changed(&space, 0x1000..0x1004), [0x1000]);
 }
 
 #[test]
 fn a_newly_mapped_deferred_page_invalidates_only_the_partial_entry() {
+    let _execution = source_thread();
     let mut space = space(&[0x1000]);
     words(&space, 0x1ffc, &[LOAD]);
     let features = A64Features::new(false);
@@ -113,10 +116,10 @@ fn a_newly_mapped_deferred_page_invalidates_only_the_partial_entry() {
     let block = Block::partial(0x1ffc, input, features).unwrap();
     let mut code = Code::new(Target::new(features, features).unwrap()).unwrap();
     let executable = code.publish(block).unwrap();
-    assert!(Code::runnable(&space, &executable));
+    assert!(unsafe { Code::runnable(&space, &executable) });
     map(&mut space, 0x2000);
     words(&space, 0x2000, &[STORE, RET]);
-    assert!(!Code::runnable(&space, &executable));
-    code.refresh(0x1ffc, &space);
+    assert!(!unsafe { Code::runnable(&space, &executable) });
+    unsafe { code.refresh(0x1ffc, &space) };
     assert!(code.get(0x1ffc).is_none());
 }

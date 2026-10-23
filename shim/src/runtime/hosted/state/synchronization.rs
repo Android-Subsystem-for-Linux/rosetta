@@ -5,7 +5,8 @@ impl State {
         let pause = self.control.suspend(|| self.notify())?;
         let space = self.space.lock().expect("hosted address space poisoned");
         let mut code = self.code.lock().expect("hosted code poisoned");
-        code.refresh(pc, &space);
+        // 同一已登记 native 线程；writer 已排空所有旧执行许可。
+        unsafe { code.refresh(pc, &space) };
         drop(code);
         drop(space);
         pause.resume()

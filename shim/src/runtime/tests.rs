@@ -34,6 +34,7 @@ mod registers;
 mod reservation;
 mod signal_info;
 mod signal_stack;
+mod source_compare;
 mod sp_alignment;
 mod syscall;
 mod target;

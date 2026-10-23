@@ -1,0 +1,170 @@
+//! 热源码叶比较与安全冷读取的边界；真实故障只在隔离子进程中执行。
+mod fixture;
+mod signals;
+
+use super::*;
+use fixture::{Memory, Outcome, SyncMask, child, complete, errno_checked, pattern};
+
+#[test]
+fn every_byte_mismatch_and_guard_page_tails_preserve_exact_bounds() {
+    if child(
+        "every_byte_mismatch_and_guard_page_tails_preserve_exact_bounds",
+        "run",
+        Outcome::Code(73),
+    ) {
+        return;
+    }
+    let _mask = SyncMask::new(false);
+    let _execution = ExecutionThread::new().unwrap();
+    let memory = Memory::new();
+    let end = memory.end();
+    assert!(errno_checked(|| unsafe { asm::source_matches(end, &[]) }));
+    for length in 1..=129 {
+        let offset = memory.page() - length;
+        let mut expected = pattern(offset, length);
+        let address = memory.base() + offset as u64;
+        assert!(errno_checked(|| unsafe {
+            asm::source_matches(address, &expected)
+        }));
+        for byte in 0..length {
+            expected[byte] ^= 0x5a;
+            assert!(
+                !errno_checked(|| unsafe { asm::source_matches(address, &expected) }),
+                "length={length} byte={byte}"
+            );
+            expected[byte] ^= 0x5a;
+        }
+        assert!(errno_checked(|| unsafe {
+            asm::source_matches(address, &expected)
+        }));
+    }
+    assert!(errno_checked(|| unsafe { asm::source_readable(end - 4) }));
+    assert!(!errno_checked(|| unsafe { asm::source_readable(end - 3) }));
+    eprintln!(
+        "source compare: exact equality, every-byte mismatch, lengths 1..129 ending at a real guard, probe4 boundary"
+    );
+    complete();
+}
+
+#[test]
+fn three_source_load_widths_and_probe_return_from_real_segv_and_bus() {
+    if child(
+        "three_source_load_widths_and_probe_return_from_real_segv_and_bus",
+        "run",
+        Outcome::Code(73),
+    ) {
+        return;
+    }
+    let _mask = SyncMask::new(false);
+    signals::reject_forwarded_faults();
+    let _execution = ExecutionThread::new().unwrap();
+    let memory = Memory::new();
+    for length in [16, 4, 1] {
+        let expected = vec![0x61; length];
+        assert!(!errno_checked(|| unsafe {
+            asm::source_matches(memory.end(), &expected)
+        }));
+    }
+    assert!(!errno_checked(|| unsafe {
+        asm::source_readable(memory.end())
+    }));
+    for (length, readable) in [(32, 16), (8, 4), (2, 1)] {
+        let mut expected = pattern(memory.page() - readable, readable);
+        expected.resize(length, 0x61);
+        assert!(!errno_checked(|| unsafe {
+            asm::source_matches(memory.end() - readable as u64, &expected)
+        }));
+    }
+    rustix::fs::ftruncate(&memory.fd, 0).unwrap();
+    for length in [16, 4, 1] {
+        let expected = vec![0x61; length];
+        assert!(!errno_checked(|| unsafe {
+            asm::source_matches(memory.base(), &expected)
+        }));
+    }
+    assert!(!errno_checked(|| unsafe {
+        asm::source_readable(memory.base())
+    }));
+    eprintln!(
+        "source compare: 16/4/1 source faults, late-loop faults and probe4; actual SEGV and truncated-memfd BUS returned with errno intact"
+    );
+    complete();
+}
+
+#[test]
+fn warm_as_compares_actual_private_cow_and_external_shared_alias() {
+    if child(
+        "warm_as_compares_actual_private_cow_and_external_shared_alias",
+        "run",
+        Outcome::Code(73),
+    ) {
+        return;
+    }
+    let _mask = SyncMask::new(false);
+    let _execution = ExecutionThread::new().unwrap();
+    let memory = Memory::new();
+    let mut space = memory.space();
+    memory.map(&mut space, 0x1000, false);
+    memory.map(&mut space, 0x3000, true);
+    let original = pattern(0, 16);
+    let mut private = original.clone();
+    private[0] ^= 0x5a;
+    unsafe { ((space.window_base().unwrap() + 0x1000) as *mut u8).write_volatile(private[0]) };
+    for pc in [0x1000, 0x3000] {
+        unsafe { space.protect(pc, 4096, libc::PROT_READ | libc::PROT_EXEC) }.unwrap();
+    }
+    assert!(unsafe { space.matches_code(0x1000, &private) });
+    assert!(unsafe { space.matches_code(0x3000, &original) });
+    let mut external = original.clone();
+    external[0] ^= 0xa5;
+    std::thread::scope(|scope| {
+        scope.spawn(|| memory.store(0, external[0])).join().unwrap();
+    });
+    assert!(unsafe { space.matches_code(0x1000, &private) });
+    assert!(!unsafe { space.matches_code(0x3000, &original) });
+    assert!(unsafe { space.matches_code(0x3000, &external) });
+    assert!(unsafe { space.code_readable(0x3000) });
+    assert!(!unsafe { space.matches_code(0x3ffe, &[0; 4]) });
+    assert!(!unsafe { space.code_readable(0x3ffe) });
+    assert!(!unsafe { space.matches_code(0x3000, &[]) });
+    unsafe { space.protect(0x3000, 4096, libc::PROT_READ) }.unwrap();
+    assert!(!unsafe { space.matches_code(0x3000, &external) });
+    assert!(!unsafe { space.code_readable(0x3000) });
+    unsafe { space.protect(0x3000, 4096, libc::PROT_READ | libc::PROT_EXEC) }.unwrap();
+    rustix::fs::ftruncate(&memory.fd, 0).unwrap();
+    assert!(!errno_checked(|| unsafe {
+        space.matches_code(0x3000, &external)
+    }));
+    assert!(!errno_checked(|| unsafe { space.code_readable(0x3000) }));
+    eprintln!(
+        "warm AS: private COW, another-thread shared alias, EXEC/complete range and real truncated-backing fault"
+    );
+    complete();
+}
+
+#[test]
+fn safe_cold_read_works_without_registration_and_with_sync_signals_blocked() {
+    if child(
+        "safe_cold_read_works_without_registration_and_with_sync_signals_blocked",
+        "run",
+        Outcome::Code(73),
+    ) {
+        return;
+    }
+    // 此子进程没有创建 ExecutionThread；public API 保持原内核读取语义。
+    let _mask = SyncMask::new(true);
+    let memory = Memory::new();
+    let mut space = memory.space();
+    memory.map(&mut space, 0x1000, true);
+    unsafe { space.protect(0x1000, 4096, libc::PROT_READ | libc::PROT_EXEC) }.unwrap();
+    assert_eq!(space.read_code(0x1000, 32).unwrap(), pattern(0, 32));
+    rustix::fs::ftruncate(&memory.fd, 0).unwrap();
+    assert_eq!(
+        space.read_code(0x1000, 32).unwrap_err().raw_os_error(),
+        Some(libc::EFAULT)
+    );
+    eprintln!(
+        "safe cold PV: no Registration, SEGV/BUS blocked, readable bytes correct and truncated backing returned EFAULT"
+    );
+    complete();
+}

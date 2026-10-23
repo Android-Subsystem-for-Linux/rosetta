@@ -60,7 +60,7 @@ sequenceDiagram
 
 ## 取码与产物复用
 
-AddressSpace 从当前 guest 投影取得有界字节，先核逻辑 EXEC，再用同 PID `process_vm_readv` 读取实际页。私有 COW 和 EOF 尾部修改由实际映射保留，不用 FD pread、原文件重开或另建别名代替。跨后续空洞/权限边界只保留有效前缀，不提前生成尚未到达的故障；原始不可读 X-only 投影返回明确能力错误，不放宽权限。
+AddressSpace 冷取码先核逻辑 EXEC，再用同 PID `process_vm_readv` 读取当前 guest 投影的有界字节。私有 COW 和 EOF 尾部修改由实际映射保留，不用 FD pread、原文件重开或另建别名代替。跨后续空洞/权限边界只保留有效前缀，不提前生成尚未到达的故障；原始不可读 X-only 投影返回明确能力错误，不放宽权限。安全的冷读 API 不要求调用线程登记或放行同步信号。
 
 首字节真实 EFAULT 或不足一条 A64 指令时，冷路径用同一 ExecutionThread 执行本引擎编译的一条 `LDR W0,[X0]`。它使用独立临时 Frame 和相同地址窗口，不另设 Registration、临时 signal handler 或跨 Rust 栈跳转。若读取成功，只用实际得到的四字节继续编译；若实际访存返回 SIGBUS/SIGSEGV，则保留真实 siginfo、地址和故障证据。只接受本次读地址上的真实内存故障，其它 helper 故障是基础设施错误。被控制通知打断时保留原 Context，确认通知并重新检查权威条件。
 
@@ -70,10 +70,16 @@ AddressSpace 从当前 guest 投影取得有界字节，先核逻辑 EXEC，再�
 |---|---|
 | A64 来源收集 | 普通前缀先读到当前页尾；独占区域按可达 PC 扩取真正需要的页。每次扩取在同一 AS 锁下重读整批实际页，允许代码之间存在空洞；发布 Source 仅包含实际译码的相邻指令段。当前冷区域的地址跨度预算为 16KiB，x64 Hosted 入口尚未实现。 |
 | 尚不可取的后继 | 发布已知子图并记录缺边，未执行的缺页不提前交付。真正走到缺边时按原取码路径处理；目标变为可读后撤销旧前缀并重建完整区域。其它真实 I/O 错误原样返回，不能一概吞成缺页。 |
-| 精确字节复用 | Code 以实际入口 PC 为键；入口可位于来源中部。逐个实际代码段核对 EXEC 和精确字节，跳过的数据及空洞权限不参与。编译发布在同一临界区去重，当前每段仍有一次 `process_vm_readv` 读取，没有免读源码的 clean 快路径。 |
+| 精确字节复用 | Code 以实际入口 PC 为键；入口可位于来源中部。逐个实际段核对 READ/EXEC 和精确字节，跳过的数据及空洞权限不参与。热命中直接比较原映射与产物已有字节，无临时分配、复制或系统调用；仍每次读取来源，没有免读源码的 clean 快路径。 |
 | 映射变更 | 暂停保证没有旧 native 调用跨越编辑；恢复后的权限与字节核对决定能否复用。当前产物不含来源 FD 或映射指针依赖，因此不再叠加无条件映射失效，避免相同权限操作触发重编译。 |
 | Arena | 每实例 64MiB RW/RX 追加代码区。入口撤销不立即复用旧代码空间；尚无区内回收，预算耗尽明确报错。 |
 | 控制流 | 按实际 Frame.PC 编译或复用；[同一独占区域](shim.md#a64-独占访问)的内部回边原生执行，片段外仍返回 Rust 并保存完整现场。尚无跨产物原生直链。 |
+
+热比较是内部原生接口，调用方须保证同步 SIGSEGV/SIGBUS 可交付、现有 runtime 信号处置已安装，以及映射受执行许可或编辑排他权保护。生产调用来自已经完成 `BirthMask::execution` 和 `ExecutionThread` 登记的 native 循环；不在每次命中时查询 mask 或初始化第二套读者。权限和范围检查与冷读共用同一实现，不把可能故障的 guest 内存构造成 Rust slice。
+
+`runtime/asm/source.S` 以 C ABI 进行 16 字节 NEON 精确比较，余量按 4/1 字节处理，不越过段尾；四字节原生 probe 还检查缺边的实际可读性，包括 EOF。它只借 caller-saved 寄存器，不变更栈或 guest Frame。普通 SEGV 的 MAPERR/ACCERR、BUS 的 ADRALN/ADRERR/OBJERR 只有落在四个明确的来源 load PC 才跳到正常失败返回；其后仍走现有撤销、冷读和真实取指故障路径，不跨 Rust 栈跳转。产物字节、其它宿主访问和用户信号沿原处置链。正 `si_code` 也可能属于[异步 MTE 报告](https://www.kernel.org/doc/html/latest/arch/arm64/memory-tagging-extension.html#tag-check-faults)，不能仅凭正值把它当作当前 load 的故障。
+
+比较期间的控制通知仍留下 sticky pending，由原 Context 门处理。直接比较与原冷快照都不是对外部并发写入的原子快照；compare→execute 窗口、执行期间写码及跨 AS 一致性没有因此完成。
 
 ## Cache 维护与源码变更
 

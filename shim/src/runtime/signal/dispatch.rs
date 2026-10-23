@@ -74,6 +74,25 @@ impl Registration {
             }
             return;
         }
+        // Only ordinary source access faults belong to the leaf. A positive
+        // si_code alone also includes asynchronous MTE/machine-check reports.
+        let source_fault = match signal {
+            libc::SIGSEGV => matches!(
+                code as u32,
+                linux_raw_sys::general::SEGV_MAPERR | linux_raw_sys::general::SEGV_ACCERR
+            ),
+            libc::SIGBUS => matches!(code, libc::BUS_ADRALN | libc::BUS_ADRERR | libc::BUS_OBJERR),
+            _ => false,
+        };
+        if source_fault {
+            let context = unsafe { &mut *raw.cast::<libc::ucontext_t>() };
+            if let Some(resume) = asm::source_read_fixup(context.uc_mcontext.pc) {
+                // This leaf has no Rust frame or guest state to unwind. Return
+                // through its normal C ABI; unrelated host loads still forward.
+                context.uc_mcontext.pc = resume;
+                return;
+            }
+        }
         // 在读取和恢复 ucontext 前取得本次内核交付的同步 siginfo 值。
         // 用户投递的信号不进入此处，不能读其 union 为访存地址。
         let captured = unsafe { SignalInfo::from_kernel(info) };

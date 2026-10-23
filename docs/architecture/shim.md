@@ -38,7 +38,7 @@ flowchart LR
 | `runtime::control::ControlServer` | 同步接管并核对端点，异步完成既定 P2P 认证并运行压力监测。Hosted 拥有服务线程与取消端点，Ready 不等待认证。 |
 | `runtime::files::Table` | 沿用[映射文件交付契约](../ipc/mapping-files.md)，只维护一份资源与关联。控制服务在锁外导入 FD、取得 dev/inode 与不可变访问模式，再校验关联与退役并原子提交序号；映射取得 Arc 后不持表锁，退役不撤销仍被持有的 FD。O_PATH 不被误认成可读映射，不缓存可变 seals 或状态标志。 |
 | `runtime::memory::Reservation` | 独占一段精确容量的原生预留区，两端各保留一个实际宿主页大小的保护带。替换、保护及清空仅限内部范围，清空以 PROT_NONE 固定映射替换；只管理原生区域，不保存 guest 映射记录或协议状态。 |
-| `runtime::memory::AddressSpace` | 独占 guest/stub 两个预留区、复用同一文件资源表，并维护一份区间簿。支持映射、权限与解除映射的逻辑地址投影、FD 引用及分段偏移；已发布协议视图的完整页不可重映射、改权限或解除。原生失败只在证明重新取得范围后恢复所有者，否则返回不可继续的错误。Hosted 用同一执行许可同步映射编辑与取码/执行；源码写监视尚未完成。 |
+| `runtime::memory::AddressSpace` | 独占 guest/stub 两个预留区、复用同一文件资源表，并维护一份区间簿。支持映射、权限与解除映射的逻辑地址投影、FD 引用及分段偏移；已发布协议视图的完整页不可重映射、改权限或解除。原生失败只在证明重新取得范围后恢复所有者，否则返回不可继续的错误。冷读与内部热比较共用范围规则，热比较的信号及许可前提见[取码与复用](shim-hosted.md#取码与产物复用)；源码写监视尚未完成。 |
 | `runtime::syscall::Message` | 校验并固定 AddressSpace 中实际的 R 请求页和 RW 回复页，借用原映射执行上游序号与 futex 握手；不另建映射或修改 Sentry 的 state。关闭唤醒受已交付序号约束。调用方负责唯一服务、地址空间与 backing 活期、映射操作同步和停止后 join；Hosted 拥有实际服务线程并在停止后 join；APK 调用方仍未切换。 |
 | `runtime::queue::{Queue, Thread, Context}` | Queue 借用原共享队列和全部 context 槽；Thread 绑定一个原生线程的 Msg 与 active 计数义务；槽 CAS 产生唯一 Context token，其 Frame 是唯一执行现场，完成消耗 token。实现取票、计数、spinning 与 futex 等待；已由 Hosted 接入 Create/Start、实际 Frame.PC 调度、内部暂停/停止和 join；完整程序与 APK 验收仍未完成。 |
 | `runtime::SignalInfo`、`Fault` | 完整 128 字节 siginfo 是 signal/code/errno/address 的唯一信息源。真实同步故障保留其它 union 字段，仅重写对应的逻辑故障地址；软件异常自行构造。原生 PC 与可选 ESR 单独保留，不用零伪造缺席的 ESR。 |

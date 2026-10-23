@@ -39,7 +39,8 @@ impl State {
         }
         let code = self.code.lock().expect("hosted code poisoned");
         if let Some(current) = code.get(pc) {
-            return Ok(if Code::runnable(&space, &current) {
+            // native 已放行同步信号并登记执行线程；permit 与 AS 锁稳定映射。
+            return Ok(if unsafe { Code::runnable(&space, &current) } {
                 Entry::Code(current, base)
             } else {
                 Entry::Changed(pc)
@@ -87,7 +88,7 @@ impl State {
             return Ok(Entry::Retry);
         }
         if let Some(current) = code.get(pc) {
-            return Ok(if Code::runnable(&space, &current) {
+            return Ok(if unsafe { Code::runnable(&space, &current) } {
                 Entry::Code(current, base)
             } else {
                 Entry::Changed(pc)

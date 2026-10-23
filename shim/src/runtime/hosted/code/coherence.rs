@@ -9,20 +9,31 @@ impl Code {
             .any(|&pc| space.read_code(pc, 4).is_ok_and(|bytes| bytes.len() == 4))
     }
 
-    pub(in super::super) fn runnable(space: &AddressSpace, code: &Executable) -> bool {
-        code.artifact().source().segments().iter().all(|segment| {
-            space
-                .read_code(segment.start(), segment.bytes().len())
-                .is_ok_and(|bytes| segment.bytes() == bytes)
-        }) && !Self::deferred_ready(space, code.artifact().deferred())
+    /// # Safety
+    /// 与 AddressSpace::matches_code 相同；生产调用来自已完成 BirthMask::execution
+    /// 和 ExecutionThread 登记的 native 循环，持有执行许可或暂停编辑权。
+    pub(in super::super) unsafe fn runnable(space: &AddressSpace, code: &Executable) -> bool {
+        code.artifact()
+            .source()
+            .segments()
+            .iter()
+            .all(|segment| unsafe { space.matches_code(segment.start(), segment.bytes()) })
+            && !code
+                .artifact()
+                .deferred()
+                .iter()
+                .any(|&pc| unsafe { space.code_readable(pc) })
     }
 
     /// 入场发现依赖失效后，在 writer 下重验当前 entry；保留已替换的正确产物。
-    pub(in super::super) fn refresh(&mut self, entry: u64, space: &AddressSpace) {
+    ///
+    /// # Safety
+    /// 与 runnable 相同的信号和同步前提。
+    pub(in super::super) unsafe fn refresh(&mut self, entry: u64, space: &AddressSpace) {
         if self
             .entries
             .get(&entry)
-            .is_some_and(|code| !Self::runnable(space, code))
+            .is_some_and(|code| !unsafe { Self::runnable(space, code) })
         {
             self.entries.remove(&entry);
         }

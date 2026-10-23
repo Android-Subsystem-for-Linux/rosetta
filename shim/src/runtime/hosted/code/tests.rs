@@ -3,6 +3,18 @@ mod segments;
 use super::*;
 use crate::target::A64Features;
 
+fn source_thread() -> crate::runtime::ExecutionThread {
+    let mut mask = unsafe { std::mem::zeroed() };
+    assert_eq!(
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut mask) },
+        0
+    );
+    for signal in [libc::SIGSEGV, libc::SIGBUS] {
+        assert_eq!(unsafe { libc::sigismember(&mask, signal) }, 0);
+    }
+    crate::runtime::ExecutionThread::new().unwrap()
+}
+
 #[test]
 fn reuse_requires_the_actual_source_bytes_and_pc() {
     let features = A64Features::new(false);
