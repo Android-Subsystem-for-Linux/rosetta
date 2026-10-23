@@ -39,6 +39,7 @@ impl Block {
             entry,
             instructions,
             deferred: Vec::new(),
+            continuations: Vec::new(),
         })
     }
 }

@@ -24,6 +24,8 @@ pub struct Block {
     entry: u64,
     instructions: Vec<Instruction>,
     deferred: Vec<u64>,
+    /// 仅可达普通扫描已确认的区域内直接调用续点；linear 不推断调用闭包。
+    continuations: Vec<u64>,
 }
 
 #[derive(Debug)]
@@ -112,8 +114,17 @@ impl Block {
     pub fn deferred(&self) -> &[u64] {
         &self.deferred
     }
-    pub fn into_parts(self) -> (Source, u64, Vec<Instruction>, Vec<u64>) {
-        (self.source, self.entry, self.instructions, self.deferred)
+    pub fn continuations(&self) -> &[u64] {
+        &self.continuations
+    }
+    pub fn into_parts(self) -> (Source, u64, Vec<Instruction>, Vec<u64>, Vec<u64>) {
+        (
+            self.source,
+            self.entry,
+            self.instructions,
+            self.deferred,
+            self.continuations,
+        )
     }
 }
 
@@ -129,4 +140,5 @@ struct Scanner {
     seen: BTreeSet<(u64, bool)>,
     pending: Vec<(u64, bool)>,
     deferred: BTreeSet<u64>,
+    continuations: BTreeSet<u64>,
 }

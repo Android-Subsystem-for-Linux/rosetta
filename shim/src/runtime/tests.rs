@@ -10,6 +10,7 @@ mod arena;
 mod atomic;
 mod boundary_cost;
 mod cache;
+mod call_region;
 mod context_faults;
 mod control_drain;
 mod control_mask;

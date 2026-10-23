@@ -7,6 +7,7 @@ use shim::{
 
 mod block {
     mod boundaries;
+    mod calls;
     mod exclusive;
     mod ordinary;
     mod ordinary_boundaries;

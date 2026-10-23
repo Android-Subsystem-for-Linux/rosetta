@@ -8,6 +8,7 @@ impl Block {
         entry: u64,
         instructions: Vec<Instruction>,
         deferred: Vec<u64>,
+        continuations: Vec<u64>,
     ) -> Result<Self, DecodeError> {
         if instructions.is_empty() {
             return Err(DecodeError::Truncated {
@@ -45,6 +46,7 @@ impl Block {
             entry,
             instructions,
             deferred,
+            continuations,
         })
     }
 }

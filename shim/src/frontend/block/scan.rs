@@ -24,6 +24,7 @@ impl Scanner {
             seen: BTreeSet::new(),
             pending: vec![(entry, false)],
             deferred: BTreeSet::new(),
+            continuations: BTreeSet::new(),
         }
     }
 
@@ -136,11 +137,17 @@ impl Scanner {
     pub(super) fn finish(mut self) -> Result<Block, DecodeError> {
         self.nodes
             .retain(|pc, _| self.seen.contains(&(*pc, false)) || self.seen.contains(&(*pc, true)));
+        let continuations = self
+            .continuations
+            .into_iter()
+            .filter(|next| self.nodes.contains_key(next))
+            .collect();
         Block::from_nodes(
             self.source,
             self.entry,
             self.nodes.into_values().collect(),
             self.deferred.into_iter().collect(),
+            continuations,
         )
     }
 }

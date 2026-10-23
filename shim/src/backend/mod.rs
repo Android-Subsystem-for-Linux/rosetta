@@ -40,6 +40,7 @@ pub enum CompileError {
 pub struct Compiler {
     code: VecAssembler<Aarch64Relocation>,
     labels: BTreeMap<u64, DynamicLabel>,
+    local_returns: control::ReturnLabels,
     points: Vec<StatePoint>,
     isa: Isa,
     stop: DynamicLabel,

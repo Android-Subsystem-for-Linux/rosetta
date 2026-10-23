@@ -1,9 +1,11 @@
 //! 内部跳转、条件分支和发布完整状态的冷出口。
 
+mod calls;
 mod condition;
 mod native;
 mod range;
 
+pub(super) use calls::ReturnLabels;
 pub(super) use native::NativeLabels;
 pub(super) use range::{BranchLayout, BranchSite};
 
@@ -27,6 +29,19 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         if self.isa == Isa::X64 && matches!(kind, ExitKind::Call | ExitKind::Return) {
             return Err(CompileError::Unsupported("x64 call/ret"));
+        }
+        if self.isa == Isa::A64 && condition.is_none() {
+            if kind == ExitKind::Call
+                && self.local_returns.contains(instruction.next_pc())
+                && let Value::Immediate(pc) = target
+                && let Some(label) = self.labels.get(&pc).copied()
+            {
+                self.local_call(instruction, pc, label);
+                return Ok(());
+            }
+            if kind == ExitKind::Return && self.local_return(target)? {
+                return Ok(());
+            }
         }
         if kind == ExitKind::Jump
             && let Value::Immediate(target_pc) = target

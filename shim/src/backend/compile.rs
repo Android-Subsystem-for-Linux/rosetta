@@ -10,25 +10,33 @@ impl Compiler {
         block: frontend::Block,
         target: Target,
     ) -> Result<Artifact, CompileError> {
-        let (source, entry_pc, instructions, deferred) = block.into_parts();
+        let (source, entry_pc, instructions, deferred, continuations) = block.into_parts();
         let aliases = aliases::Aliases::plan(&instructions, source.isa())?;
         let chainable = source.isa() == Isa::A64 && !aliases.is_exclusive() && deferred.is_empty();
         let mut targets: BTreeSet<_> = instructions
             .iter()
             .filter_map(|instruction| match instruction.operation {
                 Operation::Exit {
-                    kind: ExitKind::Jump,
+                    kind: ExitKind::Jump | ExitKind::Call,
                     target: Value::Immediate(target),
                     ..
-                } if instructions
-                    .binary_search_by_key(&target, |instruction| instruction.pc)
-                    .is_ok() =>
+                } if (matches!(
+                    instruction.operation,
+                    Operation::Exit {
+                        kind: ExitKind::Jump,
+                        ..
+                    }
+                ) || continuations.binary_search(&instruction.next_pc()).is_ok())
+                    && instructions
+                        .binary_search_by_key(&target, |instruction| instruction.pc)
+                        .is_ok() =>
                 {
                     Some(target)
                 }
                 _ => None,
             })
             .collect();
+        targets.extend(continuations.iter().copied());
         if instructions
             .first()
             .is_some_and(|first| first.pc != entry_pc)
@@ -40,6 +48,7 @@ impl Compiler {
             entry_pc,
             &instructions,
             &targets,
+            &continuations,
             aliases,
             control::BranchLayout::Short,
             chainable,
@@ -53,6 +62,7 @@ impl Compiler {
                 entry_pc,
                 &instructions,
                 &targets,
+                &continuations,
                 aliases,
                 control::BranchLayout::Long,
                 chainable,
@@ -68,6 +78,7 @@ impl Compiler {
                     entry_pc,
                     &instructions,
                     &targets,
+                    &continuations,
                     aliases,
                     control::BranchLayout::Compact(long),
                     chainable,
@@ -95,11 +106,16 @@ impl Compiler {
         })
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each layout pass consumes the same source, CFG labels, return continuations and alias plan"
+    )]
     fn assemble(
         source: &Source,
         entry_pc: u64,
         instructions: &[Instruction],
         targets: &BTreeSet<u64>,
+        continuations: &[u64],
         aliases: aliases::Aliases,
         branch_layout: control::BranchLayout,
         chainable: bool,
@@ -107,13 +123,15 @@ impl Compiler {
         let mut code = VecAssembler::new(0);
         let stop = code.new_dynamic_label();
         let native = chainable.then(|| control::NativeLabels::new(&mut code));
-        let labels = targets
+        let labels: BTreeMap<_, _> = targets
             .iter()
             .map(|&pc| (pc, code.new_dynamic_label()))
             .collect();
+        let local_returns = control::ReturnLabels::new(continuations, &labels, &mut code);
         let mut compiler = Self {
             code,
             labels,
+            local_returns,
             points: Vec::new(),
             isa: source.isa(),
             stop,
@@ -166,6 +184,7 @@ impl Compiler {
             compiler.code.dynamic_label(label);
             compiler.exit(ExitKind::StackAlignment, Value::Immediate(pc), length)?;
         }
+        compiler.finish_returns();
         compiler.finish_native(entry_pc);
         compiler.flush();
         Ok(compiler)
