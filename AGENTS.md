@@ -1,152 +1,174 @@
 # 仓库协作约定
 
-本文件约束在这个仓库里工作的人与自动化代理。`CLAUDE.md` 是指向本文件的符号链接。架构背景见 [docs/architecture/overview.md](docs/architecture/overview.md)。
+本文件约束在这个仓库里工作的人与自动化代理，`CLAUDE.md` 是指向它的符号链接。架构背景见 [docs/architecture/overview.md](docs/architecture/overview.md)。
 
 ## 1. 工作方式
 
-- 严格按用户明确批准的范围实施。需要扩大范围时,先报告具体模块/文件、必要性、影响与最小方案,取得确认后再改。顺带重构、构建修复、测试通过或总体计划获批,都不等于扩项授权;尤其不得借业务重构改变 KSP 生成机制、构建链或依赖架构。
-- 架构调整先出方案,经用户 review 后实施,并同步全部相关文档。未知的信息缺口不能当作授权。
-- 架构与优化以已经实际落地的成熟工程为参考,说明适用条件和差异;设计必须可实现、职责清楚、易于理解和维护。Rosetta 2 等未公开的内部实现不凭猜测补齐。接近原生是目标,不能为过度设计、正确性妥协或不公平对照背书;既有优化同样接受简化、撤回与重新验证。
-- 工程方案以正确性、性能和可维护性为准,不能为了少改代码、减少实现难度或规避责任而采用过度防御式编程。额外校验、同步、状态、副本、包装和回退必须对应明确的契约或实际问题,并说明必要性与成本;能在构造或发布时解决的,不重复放进执行热路径。已有冗余机制应删除,不能以继续加校验代替解决设计问题。
-- 在授权范围内诚实研究、主动探索,提出并实际尝试有工程依据的创造性方案,允许选择激进路线并犯可纠正的错误。区分事实、推断和假设;发现错误或方向偏差时及时承认、说明原因、纠正实现并复验。不能用模糊汇报、推责、隐藏问题或堆叠防御机制来规避困难与责任。
-- 新增文件先确认真实职责与仓库固定位置。源码、实际使用的生成绑定、构建中间产物、实验与日志分别归位;不得把项目或依赖闭包的文件枚举、目录快照、批量指纹记录伪装成生产源码提交。
-- 拿不准会不会越界的改动,先问。
-- 按任务需要使用子代理并行调研、独立审查或实现。主代理负责整合与最终验收;并行修改先明确文件归属和接口,不让多个代理同时修改同一处代码。子代理同样遵守已批准的范围与架构边界。
-- 不提议 Worker 进程的预创建、预加载或进程池。进程内的机制(线程池规模、缓存、延迟初始化等)可以正常优化。
-- 未经明确要求,不推送任何分支,也不发布第三方分支。
-- 允许破坏性重构。部署方式是卸载重装、从空数据开始:不写数据迁移、旧接口/旧表适配或旧目录清理。已移除的 System/Sandbox、isolated、probe、内存降级等机制不得恢复。
-- 不做任何向后兼容。所有组件同一次构建同时发布,不存在新旧版本混跑:proto 删字段直接重新编号,不写 `reserved`;改接口时直接改全部调用方,不留旧参数、旧名字、别名或"未知值按旧行为处理"的回退,未知或非法值一律报错。
-- 跨语言共享的契约只定义一处。Protobuf schema 只在 `proto/`;`filesystem.db` 的表只在 `core/assets/files/schema/filesystem.sql`,只由 Go 执行;`supervisor.db` 只归 Room;`cache.db` 的表只在 `a64shim/src/runtime/sys/cache.sql`,只由 Rust 执行。不在两种语言里各写一份。
+### 范围与授权
+
+- 严格按用户明确批准的范围实施。需要扩大范围时，先报告具体模块/文件、必要性、影响与最小方案，取得确认后再改。顺带重构、构建修复、测试通过或总体计划获批，都不等于扩项授权；尤其不得借业务重构改变 KSP 生成机制、构建链或依赖架构。
+- 架构调整先出方案，经用户 review 后实施，并同步全部相关文档。未知的信息缺口不能当作授权；拿不准会不会越界的改动，先问。
+- 未经明确要求，不推送任何分支，也不发布第三方分支。
+- 不提议 Worker 进程的预创建、预加载或进程池。进程内的机制（线程池规模、缓存、延迟初始化等）可以正常优化。
+
+### 工程原则
+
+- 以已经落地的成熟工程为参照，说明适用条件和差异；设计必须可实现、职责清楚、易于维护。Rosetta 2 等未公开的内部实现不凭猜测补齐。
+- 正确性、性能与可维护性共同决定方案。接近原生是目标，但不能成为过度设计、正确性妥协或不公平对照的理由；既有优化同样接受简化、撤回与重新验证。
+- 不做过度防御式编程。额外的校验、同步、状态、副本、包装和回退必须对应明确的契约或实际问题，并说明必要性与成本；能在构造或发布时解决的，不放进执行热路径。已有的冗余机制应删除，不以继续加校验代替解决设计问题。
+- 诚实研究、主动尝试有依据的创造性方案，允许选择激进路线并犯可纠正的错误。区分事实、推断和假设；发现错误时承认、说明原因、纠正并复验，不用模糊汇报、推责、隐藏问题或堆叠防御机制回避困难。
+- 允许破坏性重构。部署方式是卸载重装、从空数据开始：不写数据迁移、旧接口/旧表适配或旧目录清理。已移除的 System/Sandbox、isolated、probe、内存降级等机制不得恢复。
+- 不做向后兼容。所有组件同一次构建同时发布：proto 删字段直接重新编号，不写 `reserved`；改接口时直接改全部调用方，不留旧参数、旧名字、别名或“未知值按旧行为处理”的回退，未知或非法值一律报错。
+- 跨语言共享的契约只定义一处：Protobuf schema 只在 `proto/`；`filesystem.db` 的表只在 `core/assets/files/schema/filesystem.sql`，只由 Go 执行；`supervisor.db` 只归 Room；`cache.db` 的表只在 `a64shim/src/runtime/sys/cache.sql`，只由 Rust 执行。
+- 可以使用子代理并行调研、独立审查或实现；主代理负责整合与验收，并行修改先划清文件归属，不让多个代理同时改同一处代码。
+
+### 仓库卫生
+
+- 新增文件先确认真实职责与固定位置。源码、实际使用的生成绑定、构建中间产物、实验与日志分别归位；实验和日志放在被忽略的 `tests/build/reports/` 等目录。
+- 不得把项目或依赖闭包的文件枚举、目录快照、批量指纹记录伪装成生产源码提交。
 
 ### 框架与应用的职责边界
 
-- 项目首先是通用执行框架,App 是建立在框架之上的调用方。所有设计必须有清楚的职责、抽象、生命周期与错误语义,不能以“能用就行”、单个示例跑通或测试通过代替设计审查。
-- 依赖方向只能由 App 指向框架。workers/core/a64shim 的运行时库不得依赖 App 模块的业务类、资源或默认业务配置,也不得通过目录约定、资源名或程序名间接耦合 App。业务输入由调用方通过通用契约显式提供;既定 Supervisor 组件和 runsc 接入契约不因这项检查扩大重构。
-- workers/core 负责进程、角色、IPC、文件系统与执行机制;App 负责界面、默认选择和业务流程。示例镜像、测试软件及其制备属于调用方或测试工具,不放进 Gofer/Sentry 的启动、挂载或文件操作流程。
-- 普通软件必须走已有的 rootfs、文件操作、execve/ELF 装载路径。不得为某个 App 功能或具体测试程序新增专用 Go/Rust 绑定、RPC、路径识别或自动安装入口;不能把专用实现改成泛化名字后保留。
-- 设计 API 时先核对能否复用标准机制。确需新增时,明确它服务的通用机制、调用方提供的信息、参数/结果类型、FD/内存所有权、失败及取消语义;调用方更换应用、目录或普通程序时不应要求修改框架。架构/API 契约调整仍须先 review。
-- 框架化不等于增加无职责的接口、包装层、注册表或配置镜像。抽象必须对应真实共性;机制与业务分离,同一职责只保留一套实现。删除特例时同时清理仅为它存在的绑定、分支、辅助方法、测试与文档,不保留备用入口。
+- 项目首先是通用执行框架，App 是建立在框架之上的调用方。设计必须有清楚的职责、抽象、生命周期与错误语义，不能以“能用就行”、单个示例跑通或测试通过代替设计审查。
+- 依赖方向只能由 App 指向框架。workers、core 与执行端的运行时库不得依赖 App 模块的业务类、资源或默认业务配置，也不得通过目录约定、资源名或程序名间接耦合 App。业务输入由调用方通过通用契约显式提供；既定 Supervisor 组件和 runsc 接入契约不因这项检查扩大重构。
+- workers/core 负责进程、角色、IPC、文件系统与执行机制；App 负责界面、默认选择和业务流程。示例镜像、测试软件及其制备属于调用方或测试工具，不放进 Gofer/Sentry 的启动、挂载或文件操作流程。
+- 普通软件必须走已有的 rootfs、文件操作、execve/ELF 装载路径。不得为某个 App 功能或具体测试程序新增专用 Go/Rust 绑定、RPC、路径识别或自动安装入口；不能把专用实现改成泛化名字后保留。
+- 设计 API 时先核对能否复用标准机制。确需新增时，明确它服务的通用机制、调用方提供的信息、参数/结果类型、FD/内存所有权、失败及取消语义；调用方更换应用、目录或普通程序时不应要求修改框架。
+- 框架化不等于增加无职责的接口、包装层、注册表或配置镜像。抽象必须对应真实共性；机制与业务分离，同一职责只保留一套实现。删除特例时同时清理仅为它存在的绑定、分支、辅助方法、测试与文档。
 - 审查与验收必须核对模块边界、标准路径和设计意图。性能收益、编译成功、测试通过或总体任务批准都不能为 App 耦合、专用捷径或扩大范围提供豁免。
 
 ## 2. 提交
 
-- 一个提交一个主题。标题 `范围: 做了什么`;说明写清原因、改动、验证方式,并逐项列出实际修改范围,不用笼统标题掩盖额外改动。提交前向用户汇报全部实际修改范围。
-- 只暂存本次要提交的路径,提交前用 `git diff --cached --stat` 核对。
-- 每次提交必须审查暂存区全部实际内容及必要性,不能只看文件数、统计或测试通过。逐项核对目录归属、复杂度、性能影响及生成物用途,排除临时文件、日志、缓存、验证中间件、本机路径和无职责的防御机制;未审查不得提交。
-- 提交前运行 `./gradlew qualityCheck --warning-mode fail`(只跑 `ci/checks/native-quality.sh` 不够)。
+- 一个提交一个主题。标题 `范围: 做了什么`；说明写清原因、改动、验证方式，并逐项列出实际修改范围。提交前向用户汇报全部实际修改范围。
+- 只暂存本次要提交的路径，用 `git diff --cached --stat` 核对，并审查暂存区的全部实际内容：目录归属、复杂度、性能影响与生成物用途，排除临时文件、日志、缓存、验证中间件、本机路径和无职责的防御机制；未审查不得提交。
+- 提交前运行 `./gradlew qualityCheck --warning-mode fail`（只跑 `ci/checks/native-quality.sh` 不够）。
 - gVisor 子模块里的提交用英文、遵循上游风格。
 
 ## 3. 架构边界
 
 ### gVisor
 
-- 以 gVisor `go` 分支上最新 release 的合并点为基,在子模块的 `rosetta` 分支上维护补丁。补丁保持最小,按主题分别提交;能在树外实现的(binfmt、xattr/元数据等)放在树外。
-- 宿主兼容包 `pkg/hostcompat` 是例外:放在树内,调用点只替换包前缀。
+- 以 gVisor `go` 分支上最新 release 的合并点为基，在子模块的 `rosetta` 分支上维护补丁。补丁保持最小，按主题分别提交；能在树外实现的（binfmt、xattr/元数据等）放在树外。
+- 宿主兼容包 `pkg/hostcompat` 是例外：放在树内，调用点只替换包前缀。
 - LISAFS 的消息、布局、编解码与协商保持上游。
 - 升级流程见 [docs/gvisor/fork.md](docs/gvisor/fork.md)。
 
 ### systrap
 
-- `core/pkg/sentry/platform/systrap` 是有意保留的上游副本,用于在 hosted 接缝上定制,其余部分必须贴近上游。用 `tools/systrap-sync.sh diff` 审计偏离,用 `merge` 同步上游。
-- 消息、寄存器布局、Context、队列、futex 与映射顺序保持上游,不自建替代协议。与原生 stub 的映射 FD 差异用 D-Bus(ExecutorControl)补齐;中断与强制终止使用线程创建/引导时交付、由 executor 自行绑定线程/进程身份的信号 pipe。
-- a64shim 在 AMS 创建的 executor 进程里复刻上游 stub 的执行环境,让 Sentry 尽量运行原版代码;bug 优先隔离在 a64shim。
-- DBT 的代码缓存一致性由执行端承担,不添加内核通知、systrap 写入协调或替代协议。
-- 考虑任何内核或 systrap 功能扩展前,先认真核对能否在用户态实现;仍然必要时,先向用户提交依据与方案,取得明确授权后才修改。不得以"可选接口""树外协调"或重命名绕过这条边界。
+- `core/pkg/sentry/platform/systrap` 是有意保留的上游副本，只在 hosted 接缝上定制，其余部分（包括轮询与休眠参数）贴近上游。用 `tools/systrap-sync.sh diff` 审计偏离，用 `merge` 同步上游。
+- 消息、寄存器布局、Context、队列、futex 与映射顺序保持上游，不自建替代协议。与原生 stub 的映射 FD 差异用 D-Bus（ExecutorControl）补齐；中断与强制终止使用线程创建/引导时交付、由 executor 自行绑定线程/进程身份的信号 pipe。
+- 执行端在 AMS 创建的 executor 进程里复刻上游 stub 的执行环境，让 Sentry 尽量运行原版代码；bug 优先隔离在执行端。
+- DBT 的代码缓存一致性由执行端承担，不添加内核通知、systrap 写入协调或替代协议。
+- 考虑任何内核或 systrap 功能扩展前，先核对能否在用户态实现；仍然必要时，向用户提交依据与方案，取得明确授权后才修改。不得以“可选接口”“树外协调”或重命名绕过这条边界。
 
 ### 进程与 Worker
 
-- SupervisorService 是唯一 FGS,位于 `:supervisor`。workers 的 RunscEdgeProvider 同处该进程,只通过公开 AIDL 工作,不依赖 Supervisor 内部对象或私有作用域。content 只触发 gRPC 接入;Provider 与 Mac 经 gRPC 协商 FGS 启动和绑定,由 Mac 执行 adb shell am start-foreground-service。Provider 使用 Application Context 维护唯一共享绑定,不使用 BIND_AUTO_CREATE,死绑定先解除后重绑。启动重试有总期限;业务 Start 首次尝试发送为提交边界,之后不重放。Supervisor 内部初始化沿用原管理调用的等待,不新增状态 AIDL。命令、参数和 stdio 统一走 gRPC,不在 Provider 复制命令方法,不增加 runsc status 子命令。组件选择只在 Kotlin 里做;Go/Rust 不理解 Worker 槽位。sentry 分别持有到 gofer 与 executor(含空闲 stub)的重要绑定。
-- 两层进程抽象:所有角色共享 WorkerId、WorkerLaunch、WorkerManager、WorkerService、组件池与 workers 公共进程表。ServiceLoader 一次加载 `@AutoService(RoleFactory::class)` 注册的实现并缓存为只读 map,Factory 按需创建 Role;Role 持有 Context、参数与作用域,业务可以自行使用 DB,框架不强制 Room/DAO。
-- Worker 使用普通应用 UID,每个活进程只装一个固定角色(sentry/gofer/executor),角色不混载、不互换。新角色实现 Role 与公开无参 Factory 并标注 AutoService 即可接入;不维护中央角色枚举、创建用的 `when` 或参数/endpoint 联合类型,不复制进程管理链。不使用 isolated 组件、probe 或内存能力服务;不添加 prepared/cancel 地址空间接口。
+- SupervisorService 是唯一 FGS，位于 `:supervisor`。workers 的 RunscEdgeProvider 同处该进程，只通过公开 AIDL 工作，不依赖 Supervisor 内部对象或私有作用域。
+- content 只触发 gRPC 接入；Provider 与 Mac 经 gRPC 协商 FGS 启动和绑定，由 Mac 执行 `adb shell am start-foreground-service`。Provider 用 Application Context 维护唯一共享绑定，不使用 BIND_AUTO_CREATE，死绑定先解除后重绑。启动重试有总期限；业务 Start 的首次发送是提交边界，之后不重放。
+- Supervisor 内部初始化沿用原管理调用的等待，不新增状态 AIDL。命令、参数和 stdio 统一走 gRPC，不在 Provider 复制命令方法，不增加 runsc status 子命令。
+- 组件选择只在 Kotlin 里做；Go/Rust 不理解 Worker 槽位。sentry 分别持有到 gofer 与 executor（含空闲 stub）的重要绑定。
+- 两层进程抽象：所有角色共享 WorkerId、WorkerLaunch、WorkerManager、WorkerService、组件池与 workers 公共进程表。ServiceLoader 一次加载 `@AutoService(RoleFactory::class)` 注册的实现并缓存为只读 map，Factory 按需创建 Role；Role 持有 Context、参数与作用域，业务可以自行使用 DB，框架不强制 Room/DAO。
+- Worker 使用普通应用 UID，每个活进程只装一个固定角色（sentry/gofer/executor），角色不混载、不互换。新角色实现 Role 与公开无参 Factory 并标注 AutoService 即可接入；不维护中央角色枚举、创建用的 `when` 或参数/endpoint 联合类型，不复制进程管理链。不使用 isolated 组件、probe 或内存能力服务；不添加 prepared/cancel 地址空间接口。
 - KSP 只生成普通 Service 子类、进程名与索引。统一 WorkerService 组件池上限 512。
-- 空闲 stub 属于原 sentry,仍占 Worker 组件;对标上游 available 列表,不设置额外空闲数量上限,只保留按需创建且清理完成的实例。组件压力与容器关闭沿现有路径回收;高频借出/归还不写 Room、不调 Binder。sentry 的 gofer 是单个可空引用,executor 是多实例集合。
-- Supervisor 的启动记录是生命周期身份的权威来源;活进程的角色、归属与启动配置固定。WorkerService 提供共同的 IWorker 连接/自终止,业务走角色专属接口;executor 不接收全局管理或注册 Binder,也不自注册。认养核对原 Binder、固定描述与出生令牌,初始化与重连分开;PID/UID/令牌不作为防御同 UID 恶意代码的凭证。
+- 空闲 stub 属于原 sentry，仍占 Worker 组件；对标上游 available 列表，不设置额外空闲数量上限，只保留按需创建且清理完成的实例。组件压力与容器关闭沿现有路径回收；高频借出/归还不写 Room、不调 Binder。sentry 的 gofer 是单个可空引用，executor 是多实例集合。
+- Supervisor 的启动记录是生命周期身份的权威来源；活进程的角色、归属与启动配置固定。WorkerService 提供共同的 IWorker 连接/自终止，业务走角色专属接口；executor 不接收全局管理或注册 Binder，也不自注册。认养核对原 Binder、固定描述与出生令牌，初始化与重连分开；PID/UID/令牌不作为防御同 UID 恶意代码的凭证。
 
 ### 资源
 
-- assets 资源统一由 `core/assets` 的 Resources 抽象与 ResourceManager 管理;业务层只访问抽象,不识别或直接引用 mobile/embed 后端。后端由构建或入口明确选择,不按 GOOS 或读取错误猜测。
-- Go mobile 产品只经 APK assets API 读取运行时载荷(含 x64loader),禁止解包或复制成宿主资源文件、禁止从副本目录读取。运行资源用内存 blob 或独立的只读 guest tmpfs 提供,随容器 Kernel 回收,不恢复 rootfs COW 上层。必要的宿主挂载点和文件操作允许;禁止的是把 assets 内容另存为宿主资源文件。
-- 非 Go mobile 的程序与测试使用编译时 `go:embed` 的同源资源;不保留 `ROSETTA_X64LOADER_DIR`/`os.Open` 目录入口,不另设例外。standalone 的 embed 验证不能代替 APK assets API 验证。
-- Introspection XML、文本配置等外部资源保持独立文件与单一资源源目录,不手工内联,不用环境变量或宿主目录 fallback。
-- systrap 生成的执行代码保留上游形态,不纳入 Resources 改造。
-- 资源来源不随内存文件或角色重构改变;任何冲突立即报告并取得确认。
+- assets 资源统一由 `core/assets` 的 Resources 抽象与 ResourceManager 管理；业务层只访问抽象，不识别或直接引用 mobile/embed 后端。后端由构建或入口明确选择，不按 GOOS 或读取错误猜测。
+- Go mobile 产品只经 APK assets API 读取运行时载荷（含 x64loader），禁止解包或复制成宿主资源文件、禁止从副本目录读取。运行资源用内存 blob 或独立的只读 guest tmpfs 提供，随容器 Kernel 回收，不恢复 rootfs COW 上层。必要的宿主挂载点和文件操作允许；禁止的是把 assets 内容另存为宿主资源文件。
+- 非 Go mobile 的程序与测试使用编译时 `go:embed` 的同源资源；不保留 `ROSETTA_X64LOADER_DIR`/`os.Open` 目录入口。standalone 的 embed 验证不能代替 APK assets API 验证。
+- Introspection XML、文本配置等外部资源保持独立文件与单一资源源目录，不手工内联，不用环境变量或宿主目录 fallback。
+- systrap 生成的执行代码保留上游形态，不纳入 Resources 改造。资源来源不随内存文件或角色重构改变；任何冲突立即报告并取得确认。
 
 ### 文件元数据
 
-- 宿主文件的虚拟属性由同源树外 FileBackend 在实际文件操作层访问共享 DB;directfs 位于 Sentry,保留的 LISAFS 后端位于 Gofer,不新增元数据 RPC。树内只有条件性接缝:后端缺席执行原逻辑,后端报错不回退为真实宿主属性写入。
-- 虚拟所有权/xattr 以真实 dev/ino 关联,不含 container_id;跨容器 hardlink/bind/l2s 共享,容器启停和删除不清文件属性。原 inode 仍由名字、FD 或映射持有时属性继续有效;确认新 inode 创建时重置同 ID 旧记录。宿主绕过 FileBackend 的删除重建保留同类限制;不为此增加 generation/btime 检验框架、标记、内核通知、轮询、逐 I/O 查询或进程 abort。
+- 宿主文件的虚拟属性由同源树外 FileBackend 在实际文件操作层访问共享 DB；directfs 位于 Sentry，保留的 LISAFS 后端位于 Gofer，不新增元数据 RPC。树内只有条件性接缝：后端缺席执行原逻辑，后端报错不回退为真实宿主属性写入。
+- 虚拟所有权/xattr 以真实 dev/ino 关联，不含 container_id；跨容器 hardlink/bind/l2s 共享，容器启停和删除不清文件属性。原 inode 仍由名字、FD 或映射持有时属性继续有效；确认新 inode 创建时重置同 ID 旧记录。宿主绕过 FileBackend 的删除重建保留同类限制；不为此增加 generation/btime 检验框架、标记、内核通知、轮询、逐 I/O 查询或进程 abort。
 
 ### 内存
 
-- 动态 MemoryFile 直接使用普通 memfd,创建失败返回错误;没有普通文件降级、后端选择、探测或专用目录/锁/残留清理。
-- DBT 持久缓存由 a64shim 直接管理 App 范围的共享 SQLite BLOB,按源码与编译条件复用;路径由 Rust 根据 Kotlin 提供的 dataDir 拼接到 databases/cache.db。schema 与连接只归 Rust,不经 Sentry、Binder/D-Bus 或 Room,不按容器分区。执行线程不访问 SQLite 或等待存储;后台短事务同时发布完整包、淘汰和更新共享用量,按索引管理预算并限制主库与日志增长,空闲页复用而非日常 VACUUM。动态 MemoryFile 与 JIT arena 的 memfd 保持各自契约。
-- 不删除上游 pgalloc 的通用能力,也不删除独立的 Android statx/membarrier/I/O 兼容。
-- 内存以最后一个 FD/映射释放为准;不承诺只重启 Supervisor 就能全部回收。
+- 动态 MemoryFile 直接使用普通 memfd，创建失败返回错误；没有普通文件降级、后端选择、探测或专用目录/锁/残留清理。
+- DBT 持久缓存由执行端直接管理 App 范围的共享 SQLite BLOB，按源码与编译条件复用；路径由 Rust 根据 Kotlin 提供的 dataDir 拼接到 `databases/cache.db`。schema 与连接只归 Rust，不经 Sentry、Binder/D-Bus 或 Room，不按容器分区。执行线程不访问 SQLite 或等待存储；后台短事务同时发布完整包、淘汰和更新共享用量，按索引管理预算并限制主库与日志增长，空闲页复用而非日常 VACUUM。动态 MemoryFile 与 JIT arena 的 memfd 保持各自契约。
+- 不删除上游 pgalloc 的通用能力，也不删除独立的 Android statx/membarrier/I/O 兼容。
+- 内存以最后一个 FD/映射释放为准；不承诺只重启 Supervisor 就能全部回收。
 
 ### 安全与性能
 
-- 性能第一。安全模型接受普通应用 UID 的权限共享与隔离下降;不宣称等同 isolated,也不承诺 native 被攻破后保护 App 数据或跨容器隔离。
-- 只给 `a64-exec-*` 执行线程安装轻量 seccomp(初始少量危险调用拒绝表);ART/Binder、D-Bus/cache/a64-syscall 辅助线程不装新增过滤。guest syscall 仍由 DBT/gVisor 处理。
-- 过滤策略按性能测量决定,可以减弱或取消,但必须明确报告。选定的策略安装成功后才发布可启动的 TID;安装失败不伪装成性能降级;线程复用不叠加过滤。
+- 性能第一。安全模型接受普通应用 UID 的权限共享与隔离下降；不宣称等同 isolated，也不承诺 native 被攻破后保护 App 数据或跨容器隔离。
+- 只给 `a64-exec-*` 执行线程安装轻量 seccomp（少量危险调用的拒绝表）；ART/Binder、D-Bus/cache/syscall 辅助线程不装新增过滤。guest syscall 仍由 DBT/gVisor 处理。
+- 过滤策略按性能测量决定，可以减弱或取消，但必须明确报告。选定的策略安装成功后才发布可启动的 TID；安装失败不伪装成性能降级；线程复用不叠加过滤。
 - 保留仅限同 PID 的 `process_vm_readv` 源码读取故障回退。
-- DBT 不做逐访存安全检查(对标 Box64);窗口保护带只用于把 guest 越界访存报告为 SIGSEGV。
+- DBT 不做逐访存安全检查（对标 Box64）；窗口保护带只用于把 guest 越界访存报告为 SIGSEGV。
 
 ## 4. 模块规则
 
-- 适用于所有语言:只服务单个类的实现逻辑放在该类内部,不单拆文件,不写非工具性质的顶层函数。
-- 可维护性是持续约束，生产代码和测试代码都必须控制单文件体量，不能把不同职责或不断增加的指令族堆在一个文件中。文件开始明显膨胀时先按真实职责拆分，再继续加功能；保留清楚的入口和单一状态所有权，不用无职责包装类、转发层或重复状态换取表面行数下降。大型类型可以把关联实现按职责组织为模块，不因此另造一套对象或管理链。
+- 所有语言：只服务单个类的实现逻辑放在该类内部，不单拆文件，不写非工具性质的顶层函数。
+- 生产代码和测试代码都控制单文件体量，不把不同职责或不断增加的指令族堆在一个文件中。文件开始膨胀时先按真实职责拆分，再继续加功能；保留清楚的入口和单一状态所有权，不用无职责包装类、转发层或重复状态换取表面行数下降。大型类型可以把关联实现按职责组织为模块，不因此另造一套对象或管理链。
 
-### a64shim(Rust)
+### 执行端（Rust）
 
-- 新顶层 `shim` 必须用 Rust 独立实现 A64/x64 译码后的分析、转换、发射、状态恢复与运行时机制，生成满足虚拟 TPIDR、地址窗口和 syscall 虚拟化契约的最终 A64 指令。Box64、QEMU、Frida、DynamoRIO 与旧 a64shim 只提供研究和工程参照；不能用集成其执行器或兼容层代替自行实现。
-- **禁止把 Box64 集成到新 shim 的运行时。** 不链接或包装其私有执行入口，不复用其装载器、库包装、ABI/信号/回调实现，不以 Box64 helper、解释器或第二轮翻译作缺失能力的回退。Box64 上游只作为只读研究、功能对照与原版测试/性能对照；新 shim 必须自己实现对应能力。
-- 新 shim 的替换范围包含完整框架运行能力，不能把可执行指令骨架当成已完成重构。旧模块中承担真实职责的依赖与能力必须逐项核对并落实，包括 mimalloc 分配器、android_logger/log 日志、zbus 控制通信、UniFFI 语言接口、NDK/Linux 基础 API、序列化与 SQLite 缓存；不能为代码量少或尽快交付而省略，不能只以编译或少量测试通过代替完整性验收。
-- 新 `shim` 的全局分配器统一使用 mimalloc，不限定 Android；日志和 NDK 等确有平台语义的能力才按目标平台配置。文件树按真实职责归属，架构专属指令族归对应前端，运行时测试通过统一入口组织；不为外观统一增加无职责层级。
-- 新实现必须实际研究成熟 DBT 与旧遗产的机制、适用条件、生成代码和完整运行成本；每项设计说明职责、生命周期、正确性及性能依据。不得用“参考”偷换成依赖或集成，不以漂亮局部成绩掩盖整体不可用。按真实职责组织文件，避免大型混合职责源文件。
+现行产品使用 `a64shim`。新一代执行端是顶层 `shim`，目标是承接全部产品执行；切换并完成验收以前两者并存。
 
-- `a64shim` 负责直接的原生交互:guest 指令经纯 Rust DBT 翻译,在 AMS 管理的 executor Worker 的原生线程上执行。
-- 优先构建和验证 arm64。x64 相关工作须取得用户明确授权。
-- `isa`/`translate` 禁止 unsafe;原生效果集中在 `arena::mem`、`abi::shm`、`runtime::{asm,signal,sys}`。
-- 原生基础 API 优先复用 libc/rustix,NDK API 优先 ndk/ndk-sys;只有缺失的声明才扩展现有 bindgen,不重复生成已有定义。对宿主语言的接口由 UniFFI 生成。Binder 传代理引用,不传原生堆指针。
-- `a64dbt` 只作只读参考,正确性须独立核对。
-- `build.rs` 的编译器指纹决定磁盘缓存 group:新增或移动发射器相关源码时,确认它们仍被指纹覆盖。
+**新一代 shim**
+
+- 用 Rust 独立实现 A64/x64 译码后的分析、转换、发射、状态恢复与运行时机制，生成满足虚拟 TPIDR、地址窗口和 syscall 虚拟化契约的最终 A64 指令。Box64、QEMU、Frida、DynamoRIO 与旧 a64shim 只提供研究和工程参照。
+- **禁止把 Box64 集成到新 shim 的运行时**：不链接或包装其私有执行入口，不复用其装载器、库包装、ABI/信号/回调实现，不以 Box64 helper、解释器或第二轮翻译作缺失能力的回退。原版 Box64 保持不变，只作只读研究、功能对照与原版测试/性能对照；对照时不得关闭其功能、缩减输入或静默回退，新 shim 做不到的能力如实报告。
+- 替换范围包含完整框架运行能力，不能把可执行指令骨架当成已完成重构。旧模块中承担真实职责的依赖与能力必须逐项核对并落实，包括 mimalloc 分配器、android_logger/log 日志、zbus 控制通信、UniFFI 语言接口、NDK/Linux 基础 API、序列化与 SQLite 缓存；不能为代码量少或尽快交付而省略，不能只以编译或少量测试通过代替完整性验收。
+- 全局分配器统一使用 mimalloc，不限定 Android；日志和 NDK 等确有平台语义的能力才按目标平台配置。架构专属指令族归对应前端，运行时测试通过统一入口组织；不为外观统一增加无职责层级。
+- 源码、操作、解码、发射与恢复层禁止 `unsafe`；原生效果只在 `runtime`。
+- 每项设计说明职责、生命周期、正确性及性能依据，并对照成熟 DBT 与旧遗产的实际机制、生成代码和完整运行成本。不得用“参考”偷换成依赖或集成，不以漂亮局部成绩掩盖整体不可用。
+- 旧 `a64shim` 在新 shim 正式切换前保持原状，只读参考：不修改、优化或修补，不继续迭代旧架构候选。新实现与实验放在 `shim/` 或独立验证目录。新 shim 验证完成并切换后，再删除旧模块及仅为它存在的接入代码和过时文档。
+
+**两个执行端共同遵守**
+
+- 优先构建和验证 arm64。x64 只在新 shim 中实现。
+- 原生基础 API 优先复用 libc/rustix，NDK API 优先 ndk/ndk-sys；只有缺失的声明才扩展现有 bindgen，不重复生成已有定义。对宿主语言的接口由 UniFFI 生成。Binder 传代理引用，不传原生堆指针。
+- `build.rs` 的编译器指纹决定磁盘缓存 group：新增或移动发射器相关源码时，确认它们仍被指纹覆盖；只服务测试的代码放在 `tests` 目录，不进入指纹。
 - 热路径改动必须有能逐条检查翻译结果并实际执行的设备探针。
+- 同级仓库 `../a64dbt` 只作只读参考，正确性须独立核对。
 
-### core(Go)
+**现行 a64shim**
 
-- `core` 负责 Go 与 gVisor 接入。Go mobile 已有的 API 沿用上游;`github.com/AndroidGoLab/ndk` 只作为 Go mobile 未覆盖的 NDK API 补充,不要求替换已有调用。不自行编写 cgo 封装,不 fork 该库;已授权用 cgo 读取设备 API 级别并在启动时缓存。
+- guest 指令经纯 Rust DBT 翻译，在 AMS 管理的 executor Worker 的原生线程上执行。
+- `isa`/`translate` 禁止 `unsafe`；原生效果集中在 `arena::mem`、`abi::shm`、`runtime::{asm,signal,sys}`。
 
-### workers 与 app(Kotlin)
+### core（Go）
 
-- `workers` 负责 Android Service 进程。原生交互优先 Android SDK 公开 API;没有合适的公开接口时使用已授权的 JNA,不访问隐藏 API。
-- compileSdk 与 targetSdk 为 37,minSdk 26,三者在 `gradle.properties` 集中声明,通过 `providers.gradleProperty` 读取。
-- SupervisorService 与 WorkerService 继承 ComponentService,以 `lifecycleScope` 为生命周期根;WorkerManager 直接使用父 Scope 的 Job,不另建管理器 Job。确需独立关闭的子作用域必须显式挂到父 Job;同步 Binder/gomobile 桥接不剥离父 Job。
+- `core` 负责 Go 与 gVisor 接入。Go mobile 已有的 API 沿用上游；`github.com/AndroidGoLab/ndk` 只作为 Go mobile 未覆盖的 NDK API 补充，不要求替换已有调用。不自行编写 cgo 封装，不 fork 该库；已授权用 cgo 读取设备 API 级别并在启动时缓存。
+
+### workers 与 app（Kotlin）
+
+- `workers` 负责 Android Service 进程。原生交互优先 Android SDK 公开 API；没有合适的公开接口时使用已授权的 JNA，不访问隐藏 API。
+- compileSdk 与 targetSdk 为 37，minSdk 26，三者在 `gradle.properties` 集中声明，通过 `providers.gradleProperty` 读取。
+- SupervisorService 与 WorkerService 继承 ComponentService，以 `lifecycleScope` 为生命周期根；WorkerManager 直接使用父 Scope 的 Job，不另建管理器 Job。确需独立关闭的子作用域必须显式挂到父 Job；同步 Binder/gomobile 桥接不剥离父 Job。
 - 每个 `.kt` 文件只有一个同名顶层类型。
-- 管理链、DAO、事务与等待使用挂起函数与协程 Mutex。`runBlocking` 只用于同步 Binder/gomobile/测试入口,进入挂起领域后不再嵌套。Binder 的 UID/PID 在进入协程前捕获。
-- Parcelable 只用于 IPC,不把 Parcel 字节持久化;Worker 参数由 Factory 提供 KSerializer,用 kotlinx.serialization 存为 JSON。
+- 管理链、DAO、事务与等待使用挂起函数与协程 Mutex。`runBlocking` 只用于同步 Binder/gomobile/测试入口，进入挂起领域后不再嵌套。Binder 的 UID/PID 在进入协程前捕获。
+- Parcelable 只用于 IPC，不把 Parcel 字节持久化；Worker 参数由 Factory 提供 KSerializer，用 kotlinx.serialization 存为 JSON。
 
 ## 5. 质量
 
-- `./gradlew qualityCheck --warning-mode fail`:Go 用 golangci-lint,Rust 用 rustfmt/Clippy,Kotlin 用 ktlint/detekt/Android Lint。
-- 手写源码与 Gradle Kotlin DSL 的编译警告必须修复;不得用 baseline 文件或大范围抑制清空质量问题,局部例外就地写明原因。
+- `./gradlew qualityCheck --warning-mode fail`：Go 用 golangci-lint，Rust 用 rustfmt/Clippy，Kotlin 用 ktlint/detekt/Android Lint。
+- 手写源码与 Gradle Kotlin DSL 的编译警告必须修复；不得用 baseline 文件或大范围抑制清空质量问题，局部例外就地写明原因。
 - 生成代码与 `third_party` 不格式化、不手改。
 
 ## 6. 测试与验收
 
-- 开发期间做针对性的诊断测试与编译检查;一组改动全部完成后,统一执行差分、性能与完整 baseline。
-- ARM64 baseline:256 个 gVisor 上游目标,Jobs2;超时、分片与隔离口径对标同一固定 release 的上游声明:显式 timeout 优先,否则按 size 取 Bazel 默认时限,每个上游 shard 分别计时,不再统一限制整目标 600 秒,也不为每个 GTest 子项重置预算。冻结实际解析出的目标/分片配置;未对齐的执行器结果只能作诊断,不能当作新口径验收。与上一次冻结的通过集合(及历史 231 项通过集合)逐项零回退,至少 229 项通过;结果绑定同一安装产物与输入。不能擅自放宽上游时限、减少子项或用另一轮单跑成绩掩盖失败。
-- x64 验收使用与当前 Box64 成品对应的官方测试集,保留原测试件、参数、参考输出和判定规则;不以 gVisor 的 256 项作为 x64 验收标准。保留 x64 gVisor baseline 的主动诊断能力,但不纳入默认验收或自动队列。
-- 正在跑 baseline 或容器时不要安装 APK:包管理器会重启应用,所有容器随之终止。
-- 性能结论要在真机上得出,并注明 APK 是 debug 还是 release(debuggable 的 Worker 出生约慢一倍)。模拟器只证明正确性。
-- 所有性能优化分析遵守 [性能研究的归因与验收标准](docs/development/performance.md#优化分析的必需证据):先定位当前产物的完整成本,再用同层实验验证原因和候选;保留覆盖缺口与未归因部分,不得以局部提速代替整程序收益,也不得把尚未找到方案说成已证明的性能下界。
-- 性能优化以项目整体实用为验收前提:完整普通程序的可靠性、端到端时间、资源占用与可维护性共同判断。单项基准只用于定位和验证机制,不能替代完整工作负载和回归;整体不可用或仍有未解决回退时,不得凭漂亮单项宣称优化完成。
-- TTY 降级暂不做;真实的宿主错误原样保留。
+- 开发期间做针对性的诊断测试与编译检查；一组改动全部完成后，统一执行差分、性能与完整 baseline。
+- ARM64 baseline：256 个 gVisor 上游目标，Jobs2。超时、分片与隔离口径对标同一固定 release 的上游声明：显式 timeout 优先，否则按 size 取 Bazel 默认时限，每个上游 shard 分别计时；不统一限制整目标 600 秒，也不为每个 GTest 子项重置预算。冻结实际解析出的目标/分片配置；未对齐的执行器结果只能作诊断。与上一次冻结的通过集合（及历史 231 项通过集合）逐项零回退，至少 229 项通过；结果绑定同一安装产物与输入。不能放宽上游时限、减少子项或用另一轮单跑成绩掩盖失败。
+- x64 验收使用与当前 Box64 成品对应的官方测试集，保留原测试件、参数、参考输出和判定规则；不以 gVisor 的 256 项作为 x64 验收标准。保留 x64 gVisor baseline 的主动诊断能力，但不纳入默认验收或自动队列。
+- 正在跑 baseline 或容器时不要安装 APK：包管理器会重启应用，所有容器随之终止。设备实验串行执行。
+- 性能结论要在真机上得出，并注明 APK 是 debug 还是 release（debuggable 的 Worker 出生约慢一倍）。模拟器只证明正确性。
+- 绑定单个 CPU 时，上游 systrap 按 `NumCPU()==1` 永久关闭 Sentry 与 stub 的快速路径。DBT 层的同核对照可以单核；syscall 与整程序结论必须给出多核配置，单核结果只作诊断并注明。
+- 所有性能优化分析遵守[性能研究的归因与验收标准](docs/development/performance.md#优化分析的必需证据)：先定位当前产物的完整成本，再用同层实验验证原因和候选；保留覆盖缺口与未归因部分，不以局部提速代替整程序收益，不把尚未找到方案说成已证明的性能下界。
+- 性能优化以项目整体实用为验收前提：完整普通程序的可靠性、端到端时间、资源占用与可维护性共同判断。单项基准只用于定位和验证机制；整体不可用或仍有未解决回退时，不得凭漂亮单项宣称优化完成。
+- TTY 降级暂不做；真实的宿主错误原样保留。
 
 ## 7. 文档
 
-- 文档是读者理解和维护项目的入口,用中文放在 `docs/`。正文描述现行设计、接口、性能和限制,不写开发日记、任务状态、review 往返或工具操作过程。
-- 开篇先回答读者关心的问题。结构与流程优先画图,职责和数据对比优先用表;术语首次出现要解释,不自创没有定义的抽象名词。
-- 架构契约、测量结论和操作说明分开。一个事实只在一处维护,其他页面链接引用;删除过时和重复内容,不堆叠历轮方案与成绩。
-- 性能正文只呈现当前版本与原生的对比,写清设备、debug/release、方法、成本和限制;没有原生对照时明确标为当前绝对成本。历次改前/改后 A/B 留在验证产物,不作为项目介绍。完整哈希和输入指纹集中到单一复现附录,不散落在正文。
-- 不把临时调研产物(`.tools/` 或临时目录)作为正式文档依赖。过时性能成绩从正文移除;独立诊断明确其性质,不得转记为当前产物的结果。
-- 改动行为、接口或边界时,同一提交里更新对应文档。
+- 文档用中文放在 `docs/`，描述现行设计、接口、性能和限制，不写开发日记、任务状态、review 往返或工具操作过程。
+- 开篇先回答读者关心的问题。结构与流程优先画图，职责和数据对比优先用表；术语首次出现要解释，不自创没有定义的抽象名词。
+- 架构契约、测量结论和操作说明分开。一个事实只在一处维护，其他页面链接引用；删除过时和重复内容，不堆叠历轮方案与成绩。
+- 性能正文只呈现当前版本与原生的对比，写清设备、debug/release、方法、成本和限制；没有原生对照时明确标为当前绝对成本。历次 A/B 留在验证产物，完整哈希和输入指纹集中到单一复现附录。
+- 不把临时调研产物（`.tools/` 或临时目录）作为正式文档依赖。独立诊断明确其性质，不得转记为当前产物的结果。
+- 改动行为、接口或边界时，同一提交里更新对应文档。
