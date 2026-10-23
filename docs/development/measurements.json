@@ -3011,6 +3011,30 @@
           "路径": "tests/build/reports/shim-session-20261024/final/getpid-single/summary.json",
           "SHA256": "6f5009ce6b13d4a3698c99ba75e7b40df6f51cc0fcda471486f4fb9e41e9525b"
         }
+      },
+      "CPU采样（c0）": {
+        "方法": "simpleperf record -e cpu-clock -f 4000 -g --clockid monotonic，taskset c0；同一 hosted-peer 与 20µs 驱动；采样使每次约 2.17 µs，只取比例。",
+        "脚本": {
+          "路径": "tests/build/reports/shim-session-20261024/syscall-profile/run.sh",
+          "SHA256": "aa14fa991067259f26ebe806c4fb9f88c4c9edd2b697d7064b81318577283802"
+        },
+        "perf.data": {
+          "路径": "tests/build/reports/shim-session-20261024/syscall-profile/c0-1/perf.data",
+          "SHA256": "3e55fd41e347e1eb8dfb0610f3deaddb2050d965d476d1adeb9db8f668c927dc"
+        },
+        "threads.txt": {
+          "路径": "tests/build/reports/shim-session-20261024/syscall-profile/c0-1/threads.txt",
+          "SHA256": "f0b5d7a6c9c1de9399278db564810723c6d9fa1713eab4fc801dceee12a3131b"
+        },
+        "symbols.txt": {
+          "路径": "tests/build/reports/shim-session-20261024/syscall-profile/c0-1/symbols.txt",
+          "SHA256": "ebe33e91243a89a1f4f1841f848fdde8eca3653408081b39488fe97a73a22e28"
+        },
+        "执行线程逐地址": {
+          "路径": "tests/build/reports/shim-session-20261024/syscall-profile/c0-1/exec-vaddr-all.txt",
+          "SHA256": "f2ebd3e68031cf51e2290f20ed95533af1dd17fddb0bcdaf4a0076850f33afaf"
+        },
+        "归类": "执行线程：State::run 内联快路径自旋区间 0x10696c–0x106afc 与 take_id 计为等待（4575/8320），其余用户态计为执行端工作（3391）；Sentry 按符号归入分派器/读时钟、Go runtime、systrap 其它、任务路径。"
       }
     },
     "端到端层": {
