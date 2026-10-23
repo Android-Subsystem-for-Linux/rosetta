@@ -34,7 +34,7 @@ impl NativeCache {
 
     /// 仅在同一 Code 冷锁内、Arena 完成真实新机器码发布后调用。
     pub(in crate::runtime) fn record_publication(&self) {
-        // 64MiB 追加 arena 每次至少消耗16B，生命周期内至多4194304次发布。
+        // 每次发布至多加一；u64 在进程期内不会回绕。
         self.epoch.fetch_add(1, Ordering::Release);
     }
 

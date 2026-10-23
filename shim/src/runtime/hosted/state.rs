@@ -48,7 +48,7 @@ impl State {
             queue: OnceLock::new(),
             files,
             control: RunControl::default(),
-            code: Mutex::new(Code::new(target)?),
+            code: Mutex::new(Code::new(target, Code::ARENA_BYTES)?),
             instruction_line: Self::cache_geometry()?,
             wakes: Mutex::new(Vec::new()),
             data_dir,

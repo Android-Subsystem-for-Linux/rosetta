@@ -17,13 +17,15 @@ impl State {
                     return Ok(());
                 };
                 let stop = match self.entry(execution, context.frame().pc) {
-                    Ok(entry @ (Entry::Retry | Entry::Changed(_))) => {
+                    Ok(entry @ (Entry::Retry | Entry::Changed(_) | Entry::Full)) => {
                         match context.poll_interrupt(execution, &self.control)? {
                             Some(stop) => stop,
                             None => {
                                 drop(permit);
-                                if let Entry::Changed(pc) = entry {
-                                    self.refresh_instruction(pc)?;
+                                match entry {
+                                    Entry::Changed(pc) => self.refresh_instruction(pc)?,
+                                    Entry::Full => self.flush_code()?,
+                                    _ => {}
                                 }
                                 continue;
                             }

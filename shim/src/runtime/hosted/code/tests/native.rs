@@ -15,7 +15,7 @@ impl Catalog {
         Self {
             _execution: source_thread(),
             space: segments::space(&[0x1000, 0x2000]),
-            code: Code::new(Target::new(features, features).unwrap()).unwrap(),
+            code: Code::new(Target::new(features, features).unwrap(), Code::ARENA_BYTES).unwrap(),
             control: RunControl::default(),
         }
     }

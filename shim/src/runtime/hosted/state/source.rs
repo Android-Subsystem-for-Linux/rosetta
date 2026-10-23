@@ -13,6 +13,8 @@ pub(super) enum Entry {
     Event(Stop),
     Retry,
     Changed(u64),
+    /// 代码区满额：在写许可下整体回收后重试。
+    Full,
 }
 
 impl State {
@@ -99,7 +101,12 @@ impl State {
         }
         // permit 已阻止映射编辑；编译不持 AS，Code 发布不再反取 AS。
         drop(space);
-        let executable = code.publish(block)?;
+        let executable = match code.publish(block) {
+            Err(error) if error.kind() == io::ErrorKind::OutOfMemory && !code.is_empty() => {
+                return Ok(Entry::Full);
+            }
+            result => result?,
+        };
         code.admit_native(&executable);
         Ok(Entry::Code(executable, base, code.native_cache()))
     }

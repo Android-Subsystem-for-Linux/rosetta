@@ -23,7 +23,7 @@ fn reuse_requires_the_actual_source_bytes_and_pc() {
     segments::words(&space, 0x1ffc, &[0xd503_201f, 0xd503_201f]);
     let control = crate::runtime::RunControl::default();
     let features = A64Features::new(false, false);
-    let mut code = Code::new(Target::new(features, features).unwrap()).unwrap();
+    let mut code = Code::new(Target::new(features, features).unwrap(), Code::ARENA_BYTES).unwrap();
     let nop = 0xd503_201fu32.to_le_bytes();
     let source = Source::new(Isa::A64, 0x1ffc, nop.as_slice()).unwrap();
     let original = code
@@ -99,7 +99,7 @@ fn reuse_requires_the_actual_source_bytes_and_pc() {
 #[test]
 fn entry_in_the_middle_is_the_cache_key() {
     let features = A64Features::new(false, false);
-    let mut code = Code::new(Target::new(features, features).unwrap()).unwrap();
+    let mut code = Code::new(Target::new(features, features).unwrap(), Code::ARENA_BYTES).unwrap();
     // Entry LDAXR at +8, followed by a direct backward branch to RET at +0.
     let words = [0xd65f_03c0u32, 0xd503_201f, 0x885f_fc03, 0x17ff_fffd];
     let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
@@ -121,7 +121,7 @@ fn entry_in_the_middle_is_the_cache_key() {
 #[test]
 fn partial_source_keeps_missing_edges_in_the_published_artifact() {
     let features = A64Features::new(false, false);
-    let mut code = Code::new(Target::new(features, features).unwrap()).unwrap();
+    let mut code = Code::new(Target::new(features, features).unwrap(), Code::ARENA_BYTES).unwrap();
     let block = Block::partial(
         0x1ffc,
         Source::new(Isa::A64, 0x1ffc, 0x885f_fc03u32.to_le_bytes().as_slice()).unwrap(),
@@ -131,4 +131,35 @@ fn partial_source_keeps_missing_edges_in_the_published_artifact() {
     let executable = code.publish(block).unwrap();
     assert_eq!(executable.artifact().deferred(), [0x2000]);
     assert!(Arc::ptr_eq(&executable, &code.get(0x1ffc).unwrap()));
+}
+
+#[test]
+fn a_full_arena_is_flushed_back_to_the_resident_fetch_probe() {
+    let _execution = source_thread();
+    let features = A64Features::new(false, false);
+    // One page: the resident fetch probe plus a few small blocks.
+    let mut code = Code::new(Target::new(features, features).unwrap(), 4096).unwrap();
+    assert!(code.is_empty());
+    let fetch = code.fetch();
+    let mut published = 0u64;
+    let full = loop {
+        let pc = 0x1000 + published * 4;
+        let source = Source::new(Isa::A64, pc, 0xd503_201fu32.to_le_bytes().as_slice()).unwrap();
+        match code.publish(Block::linear(source, features).unwrap()) {
+            Ok(_) => published += 1,
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(full.kind(), std::io::ErrorKind::OutOfMemory);
+    assert!(published > 0 && !code.is_empty());
+    unsafe { code.flush() };
+    assert!(code.is_empty());
+    assert!(code.get(0x1000).is_none());
+    assert!(
+        Arc::ptr_eq(&fetch, &code.fetch()),
+        "the probe stays resident"
+    );
+    let source = Source::new(Isa::A64, 0x1000, 0xd503_201fu32.to_le_bytes().as_slice()).unwrap();
+    code.publish(Block::linear(source, features).unwrap())
+        .unwrap();
 }

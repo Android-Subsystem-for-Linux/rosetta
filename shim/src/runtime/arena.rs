@@ -19,8 +19,8 @@ pub(super) struct Mapping {
 unsafe impl Send for Mapping {}
 unsafe impl Sync for Mapping {}
 
-/// 有界、追加发布的双映射代码区；一个代码区服务多份产物。
-/// 尚未实现区内回收，满额明确返回错误，不重启编译管线。
+/// 有界、追加发布的双映射代码区；一个代码区服务多份产物。满额返回
+/// `OutOfMemory`，由所有者决定是否整体回收（见 `rewind`）。
 pub struct Arena {
     mapping: Arc<Mapping>,
     used: usize,
@@ -108,6 +108,22 @@ impl Arena {
 
     pub fn remaining(&self) -> usize {
         self.mapping.bytes - self.used
+    }
+
+    /// 已发布字节的末尾，供所有者记录回收点。
+    pub(super) fn used(&self) -> usize {
+        self.used
+    }
+
+    /// 把分配点退回 `mark`，此后的空间被新产物覆盖。
+    ///
+    /// # Safety
+    /// 在 `mark` 之后发布的 Executable 不得再被执行或读取机器码：调用方
+    /// 已撤销它们的全部入口与索引，且没有执行者处在原生代码中。仍存活的
+    /// Executable 句柄只保持映射，不得再交给执行线程。
+    pub(super) unsafe fn rewind(&mut self, mark: usize) {
+        assert!(mark <= self.used, "rewind beyond the published end");
+        self.used = mark;
     }
 
     pub fn publish(&mut self, artifact: Arc<Artifact>) -> io::Result<Executable> {

@@ -1,6 +1,16 @@
 use super::*;
 
 impl State {
+    /// 代码区满额：暂停并排空所有执行线程后整体回收，再恢复执行。
+    pub(super) fn flush_code(&self) -> io::Result<()> {
+        let pause = self.control.suspend(|| self.notify())?;
+        let mut code = self.code.lock().expect("hosted code poisoned");
+        // 写许可已排空所有执行者；它们的 Executable 句柄随许可一同释放。
+        unsafe { code.flush() };
+        drop(code);
+        pause.resume()
+    }
+
     pub(super) fn refresh_instruction(&self, pc: u64) -> io::Result<()> {
         let pause = self.control.suspend(|| self.notify())?;
         let space = self.space.lock().expect("hosted address space poisoned");
