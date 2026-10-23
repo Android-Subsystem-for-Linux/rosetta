@@ -2,11 +2,13 @@
 use super::*;
 use crate::frontend::{Block, Scan};
 
-const TARGET: [u32; 7] = [
+const TARGET: [u32; 9] = [
     0x1400_0002, // B payload; this real data gap is not a code dependency.
     0xffff_ffff,
     0x9100_2400, // ADD x0,#9.
     0x9100_1c21, // ADD x1,#7.
+    0xd503_201f,
+    0xd503_201f,
     0xd503_201f,
     0xd503_201f,
     SVC,
@@ -30,6 +32,8 @@ impl Program {
             panic!("ordinary test target must be complete")
         };
         assert_eq!(block.source().segments().len(), 2);
+        assert_eq!(block.source().segments()[0].bytes().len(), 4);
+        assert_eq!(block.source().segments()[1].bytes().len(), 28); // 16 + 8 + 4.
         Compiler::compile_block(block, target()).unwrap()
     }
 

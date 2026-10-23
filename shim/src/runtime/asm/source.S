@@ -12,34 +12,42 @@
 shim_source_compare:
     hint #34
     cmp x2, #16
-    b.lo 2f
+    b.lo 6f
 .global shim_source_load16
 .hidden shim_source_load16
 shim_source_load16:
-    ldr q0, [x0]
-    ldr q1, [x1]
-    cmeq v0.16b, v0.16b, v1.16b
-    uminv b0, v0.16b
-    umov w3, v0.b[0]
-    cmp w3, #255
-    b.ne 5f
-    add x0, x0, #16
-    add x1, x1, #16
+    ldr q0, [x0], #16
+    ldr q1, [x1], #16
+    eor v0.16b, v0.16b, v1.16b
+    // Low eight result bytes cover every pair of the original sixteen bytes.
+    // They are all zero iff the whole XOR is zero: exact equality, no hash.
+    umaxp v0.16b, v0.16b, v0.16b
+    fmov x3, d0
+    cbnz x3, 5f
     sub x2, x2, #16
     cmp x2, #16
     b.hs shim_source_load16
+6:
+    cmp x2, #8
+    b.lo 2f
+.global shim_source_load8
+.hidden shim_source_load8
+shim_source_load8:
+    ldr x3, [x0], #8
+    ldr x4, [x1], #8
+    cmp x3, x4
+    b.ne 5f
+    sub x2, x2, #8
 2:
     cmp x2, #4
     b.lo 3f
 .global shim_source_load4
 .hidden shim_source_load4
 shim_source_load4:
-    ldr w3, [x0]
-    ldr w4, [x1]
+    ldr w3, [x0], #4
+    ldr w4, [x1], #4
     cmp w3, w4
     b.ne 5f
-    add x0, x0, #4
-    add x1, x1, #4
     sub x2, x2, #4
     cmp x2, #4
     b.hs shim_source_load4
@@ -48,12 +56,10 @@ shim_source_load4:
 .global shim_source_load1
 .hidden shim_source_load1
 shim_source_load1:
-    ldrb w3, [x0]
-    ldrb w4, [x1]
+    ldrb w3, [x0], #1
+    ldrb w4, [x1], #1
     cmp w3, w4
     b.ne 5f
-    add x0, x0, #1
-    add x1, x1, #1
     subs x2, x2, #1
     b.ne shim_source_load1
 4:

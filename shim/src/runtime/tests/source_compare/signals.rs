@@ -8,8 +8,8 @@ static USER: AtomicBool = AtomicBool::new(false);
 static CALLS: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "C" {
-    fn shim_source_compare(source: *const u8, expected: *const u8, length: usize) -> i32;
     fn shim_source_load16();
+    fn shim_source_load8();
 }
 
 fn install(signal: i32, handler: usize, masked: &[i32]) {
@@ -44,7 +44,7 @@ unsafe extern "C" fn previous(signal: i32, info: *mut libc::siginfo_t, raw: *mut
     if signal == SIGNAL.load(Ordering::Relaxed) {
         if USER.load(Ordering::Relaxed) {
             let pc = unsafe { (*raw.cast::<libc::ucontext_t>()).uc_mcontext.pc };
-            if code == libc::SI_TKILL && pc == shim_source_load16 as *const () as u64 {
+            if code == libc::SI_TKILL && pc == ADDRESS.load(Ordering::Relaxed) {
                 CALLS.fetch_add(1, Ordering::Relaxed);
                 return;
             }
@@ -62,9 +62,7 @@ unsafe extern "C" fn queue_at_source(_: i32, _: *mut libc::siginfo_t, raw: *mut 
     if unsafe { libc::raise(SIGNAL.load(Ordering::Relaxed)) } != 0 {
         unsafe { libc::_exit(87) };
     }
-    unsafe {
-        (*raw.cast::<libc::ucontext_t>()).uc_mcontext.pc = shim_source_load16 as *const () as u64
-    };
+    unsafe { (*raw.cast::<libc::ucontext_t>()).uc_mcontext.pc = ADDRESS.load(Ordering::Relaxed) };
 }
 
 #[unsafe(naked)]
@@ -78,12 +76,15 @@ fn only_actual_source_faults_fix_up_and_other_signals_keep_their_chain() {
     let test = "signals::only_actual_source_faults_fix_up_and_other_signals_keep_their_chain";
     for case in [
         "snapshot16",
+        "snapshot8",
         "snapshot4",
         "snapshot1",
         "host",
         "default",
         "user-segv",
         "user-bus",
+        "user8-segv",
+        "user8-bus",
     ] {
         let expected = if case == "default" {
             Outcome::Signal(libc::SIGSEGV)
@@ -96,15 +97,24 @@ fn only_actual_source_faults_fix_up_and_other_signals_keep_their_chain() {
         let _mask = SyncMask::new(false);
         let memory = Memory::new();
         SIGNAL.store(
-            if case == "user-bus" {
+            if case.ends_with("-bus") {
                 libc::SIGBUS
             } else {
                 libc::SIGSEGV
             },
             Ordering::Relaxed,
         );
-        ADDRESS.store(memory.end(), Ordering::Relaxed);
-        USER.store(case.starts_with("user-"), Ordering::Relaxed);
+        let user = case.starts_with("user-") || case.starts_with("user8-");
+        let width = if case.starts_with("user8-") { 8 } else { 16 };
+        let address = if !user {
+            memory.end()
+        } else if width == 8 {
+            shim_source_load8 as *const () as u64
+        } else {
+            shim_source_load16 as *const () as u64
+        };
+        ADDRESS.store(address, Ordering::Relaxed);
+        USER.store(user, Ordering::Relaxed);
         install(
             SIGNAL.load(Ordering::Relaxed),
             if case == "default" {
@@ -123,7 +133,7 @@ fn only_actual_source_faults_fix_up_and_other_signals_keep_their_chain() {
         }
         let _execution = ExecutionThread::new().unwrap();
         if USER.load(Ordering::Relaxed) {
-            let snapshot = pattern(0, 16);
+            let snapshot = pattern(0, width);
             assert_eq!(
                 unsafe { enter_at_source(memory.base(), snapshot.as_ptr(), snapshot.len()) },
                 0
@@ -134,7 +144,7 @@ fn only_actual_source_faults_fix_up_and_other_signals_keep_their_chain() {
         if let Some(length) = case.strip_prefix("snapshot") {
             // 原始 C 指针刻意无效；不构造违反 Rust 引用契约的 &[u8]。
             unsafe {
-                shim_source_compare(
+                asm::shim_source_compare(
                     memory.base() as *const u8,
                     memory.end() as *const u8,
                     length.parse().unwrap(),

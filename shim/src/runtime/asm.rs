@@ -37,6 +37,7 @@ unsafe extern "C" {
     -> i32;
     pub(super) fn shim_source_probe(source: *const u8) -> i32;
     fn shim_source_load16();
+    fn shim_source_load8();
     fn shim_source_load4();
     fn shim_source_load1();
     fn shim_source_probe4();
@@ -64,6 +65,7 @@ pub(super) unsafe fn source_readable(source: u64) -> bool {
 pub(super) fn source_read_fixup(pc: u64) -> Option<u64> {
     [
         shim_source_load16 as *const () as u64,
+        shim_source_load8 as *const () as u64,
         shim_source_load4 as *const () as u64,
         shim_source_load1 as *const () as u64,
         shim_source_probe4 as *const () as u64,

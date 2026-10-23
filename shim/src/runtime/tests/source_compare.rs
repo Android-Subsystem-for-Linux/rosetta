@@ -27,12 +27,14 @@ fn every_byte_mismatch_and_guard_page_tails_preserve_exact_bounds() {
             asm::source_matches(address, &expected)
         }));
         for byte in 0..length {
-            expected[byte] ^= 0x5a;
-            assert!(
-                !errno_checked(|| unsafe { asm::source_matches(address, &expected) }),
-                "length={length} byte={byte}"
-            );
-            expected[byte] ^= 0x5a;
+            for difference in [0x01, 0x80, 0xff] {
+                expected[byte] ^= difference;
+                assert!(
+                    !errno_checked(|| unsafe { asm::source_matches(address, &expected) }),
+                    "length={length} byte={byte} difference={difference:#x}"
+                );
+                expected[byte] ^= difference;
+            }
         }
         assert!(errno_checked(|| unsafe {
             asm::source_matches(address, &expected)
@@ -88,6 +90,34 @@ fn three_source_load_widths_and_probe_return_from_real_segv_and_bus() {
     eprintln!(
         "source compare: 16/4/1 source faults, late-loop faults and probe4; actual SEGV and truncated-memfd BUS returned with errno intact"
     );
+    complete();
+}
+
+#[test]
+fn eight_byte_source_load_and_late_tail_return_from_real_segv_and_bus() {
+    if child(
+        "eight_byte_source_load_and_late_tail_return_from_real_segv_and_bus",
+        "run",
+        Outcome::Code(73),
+    ) {
+        return;
+    }
+    let _mask = SyncMask::new(false);
+    signals::reject_forwarded_faults();
+    let _execution = ExecutionThread::new().unwrap();
+    let memory = Memory::new();
+    for readable in [0, 16] {
+        let mut expected = pattern(memory.page() - readable, readable);
+        expected.resize(readable + 8, 0x61);
+        assert!(!errno_checked(|| unsafe {
+            asm::source_matches(memory.end() - readable as u64, &expected)
+        }));
+    }
+    rustix::fs::ftruncate(&memory.fd, 0).unwrap();
+    assert!(!errno_checked(|| unsafe {
+        asm::source_matches(memory.base(), &[0x61; 8])
+    }));
+    eprintln!("source compare: first and post-16B 8B SEGV, truncated-memfd 8B BUS; errno intact");
     complete();
 }
 

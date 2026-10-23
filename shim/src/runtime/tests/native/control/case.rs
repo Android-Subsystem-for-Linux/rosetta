@@ -75,6 +75,24 @@ impl Case {
         asm::shim_source_compare as *const () as u64..asm::shim_source_probe as *const () as u64
     }
 
+    pub fn source_load_offsets() -> [u64; 3] {
+        unsafe extern "C" {
+            fn shim_source_load16();
+            fn shim_source_load8();
+            fn shim_source_load4();
+        }
+        let range = Self::compare();
+        [
+            shim_source_load16 as *const () as u64,
+            shim_source_load8 as *const () as u64,
+            shim_source_load4 as *const () as u64,
+        ]
+        .map(|pc| {
+            assert!(range.contains(&pc));
+            pc - range.start
+        })
+    }
+
     pub fn leave() -> u64 {
         asm::transition_ranges()[1].1
     }

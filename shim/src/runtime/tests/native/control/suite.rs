@@ -27,6 +27,7 @@ impl Case {
         let owner = Self::word(Mode::Hit, Segment::Helper, 0xffff_fc00, 0xc89f_fc00);
         let restore = Self::word(Mode::Hit, Segment::Helper, u32::MAX, 0xf940_2be0);
         let sync = Self::word(Mode::Epoch, Segment::Helper, u32::MAX, 0xd503_3fdf);
+        let [load16, load8, load4] = Self::source_load_offsets();
         let target = Program::target();
         let store = Program::exit_store(&target);
         vec![
@@ -41,8 +42,9 @@ impl Case {
                 Segment::Helper,
                 Self::helper().end - Self::helper().start - 4,
             ),
-            Self::word(Mode::Hit, Segment::Compare, u32::MAX, 0x3dc0_0000),
-            Self::word(Mode::Hit, Segment::Compare, u32::MAX, 0xb940_0003),
+            make(Mode::Hit, Segment::Compare, load16),
+            make(Mode::Hit, Segment::Compare, load8),
+            make(Mode::Hit, Segment::Compare, load4),
             sync,
             make(Mode::Epoch, Segment::Helper, sync.offset + 4),
             make(Mode::Hit, Segment::Prefix, store - 16),

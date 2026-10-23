@@ -41,7 +41,7 @@ shim_native_dispatch:
     ldr x2, [x17, #{segment_length}]
     add x0, x27, x0
     // The exact hand-written leaf preserves x16/x17. General C ABI callees
-    // do not. Source faults use its existing four-PC fixup and return -1.
+    // do not. Source faults use the exact source-load PC fixup and return -1.
     bl shim_source_compare
     cbnz w0, .Lnative_miss
     add x17, x17, #{segment_size}
