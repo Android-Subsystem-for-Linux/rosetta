@@ -10,10 +10,13 @@ flowchart LR
     XF --> O
     O --> B[A64 后端]
     B --> P[不可变 Artifact]
-    P --> E[独立 Executable 映射]
+    P --> E[Executable：Arena 中的执行视图]
     F[调用方独占的 Frame] --> T[ExecutionThread]
     T --> E
     E --> R[边界或同步故障及架构状态]
+    E --> D[普通 A64 原生分派]
+    D -->|目标命中| E
+    D -->|未命中| R
 ```
 
 ## 职责与所有权
@@ -26,13 +29,14 @@ flowchart LR
 | `frontend` | 区分截断、非法、合法但未实现的指令。普通 A64 数据处理可保留编码，需要虚拟化的效果变成共享操作。x64 直接产生共享操作，不调用 Box64 dynarec。 |
 | `frontend::Block` | 临时拥有唯一的来源、实际入口与已译码指令。A64 普通区域沿本次已取源码收集可达控制流，独占区域可请求缺失来源；发布来源只保留实际译码的相邻指令段。后端直接消费它，避免整块重译码；独占区域的 SIMD 使用归集目前还会单独解析原始操作数。 |
 | `ir` | 表达逻辑寄存器、有效地址、TLS、访存次序、运算、标志位及控制转移。A64 不强迫展开成通用 SSA。 |
-| `backend::Compiler` | `compile(source, target)` 显式接收全部当前编译条件，生成进程地址无关的机器码与逻辑 PC 区间。片段内跳转直接链接；片段外跳转、调用、返回、syscall、ISB 返回调用方。 |
-| `backend::Artifact` | 单一不可变编译结果，持有来源、独立的实际入口、未取得的静态后继、Target、机器码、原生 PC 区间及去重的位置描述。来源起点可以低于实际入口；不含可执行映射、宿主指针或数据库连接。 |
+| `backend::Compiler` | `compile(source, target)` 显式接收全部当前编译条件，生成进程地址无关的机器码与逻辑 PC 区间。区域内部边直接链接；符合条件的普通 A64 区外跳转、调用、返回和顺序接续经固定原生分派器衔接，其余出口返回调用方。 |
+| `backend::Artifact` | 单一不可变编译结果，持有来源、独立的实际入口、未取得的静态后继、Target、机器码、原生 PC 区间及去重的位置描述。普通 A64 可带相对的衔接前缀偏移；来源起点可以低于实际入口，不含可执行映射、宿主指针或数据库连接。 |
 | `runtime::Arena` | 一次建立 memfd 的 RW/RX 双映射，按显式页对齐预算在同一区内追加发布多份产物。对写别名做数据缓存清理，对执行别名做指令缓存失效；不会为每一份产物调用 mmap/mprotect。当前尚无区内回收，满额报错。 |
-| `runtime::Executable` | 持有产物、执行偏移和代码区的共享所有权。Arena 销毁后已发布实例仍有效，最后一个持有者释放两份映射。不与旧运行时共享缓存。 |
+| `runtime::Executable` | 持有产物、执行偏移和代码区的共享所有权；原生入口描述与段表只引用该产物已有的 Source 字节。Arena 销毁后已发布实例仍有效，最后一个持有者释放两份映射。不与旧运行时共享缓存。 |
+| `runtime::NativeCache` | 同一 Hosted Code 的有界原生入口索引，保存非拥有的入口描述指针和机器码发布代数。强所有权与准入、退休规则见[原生分派与发布同步](shim-hosted.md#原生分派与发布同步)。 |
 | `runtime::hosted::Executor`、内部 `State` | 通过既定 UniFFI/Bootstrap 入口拥有一个 A64 Hosted 实例，组合真实服务、启动闸、取码/产物复用与停止回收；当前限制见[Hosted 执行](shim-hosted.md)。 |
-| `runtime::RunControl` | 一份本地命令字及执行许可，暂停映射编辑时先发布状态并通知，再等待所有执行者归还许可；不修改共享 systrap 协议。 |
-| `runtime::ExecutionThread` | 绑定创建它的原生线程，不能跨线程移动。入口登记当前执行实例，退出清除登记；同步故障返回 `Stop::Fault`，正常退出返回 `Stop::Boundary`，原生控制通知返回内部 `Stop::Interrupted`。独占本线程的外部 pipe、内部唤醒接收端及信号栈。 |
+| `runtime::RunControl` | 一份本地命令字及执行许可，许可覆盖取码和整条跨产物执行链。暂停映射编辑时先发布状态并通知，再等待所有执行者归还许可；不修改共享 systrap 协议。 |
+| `runtime::ExecutionThread` | 绑定创建它的原生线程，不能跨线程移动。入口登记唯一 Active，原生衔接时更新其当前产物，退出清除登记；同步故障返回 `Stop::Fault`，正常退出返回 `Stop::Boundary`，原生控制通知返回内部 `Stop::Interrupted`。独占本线程的外部 pipe、内部唤醒接收端及信号栈。 |
 | `runtime::Wake` | 只向目标原生线程发送内部通知，内核持有原 task 身份；不保存待复用的数字 TID。由控制者持有至该线程真实退出并 join，不代表停止条件或暂停确认。 |
 | `runtime::filter` | 在 Hosted 的实际 a64-exec 线程启动时安装一次策略，成功后才发布 TID；不使用 TSYNC，不向辅助线程安装，不在每次 run 安装。 |
 | `runtime::control::ControlServer` | 同步接管并核对端点，异步完成既定 P2P 认证并运行压力监测。Hosted 拥有服务线程与取消端点，Ready 不等待认证。 |
@@ -105,6 +109,7 @@ MAP_FIXED 错误可能已解除旧映射，空洞可被宿主其他分配者占�
 | `memory/pair.rs` | GPR 成对访存、双结果提交及必要的寄存器借用。 |
 | `memory/simd.rs` | SIMD/FP 单寄存器与成对访存。 |
 | `control.rs` | 内部跳转、条件分支、调用和冷出口。 |
+| `control/native.rs` | 普通 A64 的原生分派出口、相对衔接前缀及对应恢复区间。 |
 | `cache.rs` | A64 地址型 cache 指令、原生 barrier 和 typed IC/ISB 出口。 |
 
 控制服务按连接、线参数接收、压力监测组织；压力策略、目录清点和事件等待是同一监测器的关联实现，不再各建管理链。`start` 同步接管 FD、核对 UID 并返回认证 future，`run(self)` 消费服务所有权、立即首报；Hosted 在辅助线程运行该 future，构造不等待 Sentry 认证。资源提交并释放表锁后才唤醒监测，反向 RPC 不持资源锁。
@@ -210,11 +215,21 @@ SIGCHLD 的 FASYNC 通知使用 Linux 的 SI_SIGIO；普通 child/user 通知仍
 
 Hosted 首次冷读取得实际入口所在的完整页，供上述扫描选择真实指令；不把页首当作执行入口，也不把整页都保存为依赖。若短读或 EFAULT 未取得入口的完整四字节，仍由实际入口的取码探针交付真实故障，成功时只使用该入口的四字节来源。当前页内映射权限一致，额外读取不会越过另一页或扩大执行权限。
 
-来源外、跨度预算外以及新遇 LDXR 的普通边保留冷分派，不请求新页或登记待补缺边。前缀已经进入的独占区域继续使用下节的整体计划，避免普通扩区扩大其寄存器借用范围。调用、返回、间接跳转、SVC、IC 和 ISB 仍是既定边界。区域内部共享当前恢复 owner 与执行许可，不增加循环轮询；源码修改和映射编辑仍遵守[Hosted 的一致性与暂停契约](shim-hosted.md#取码与产物复用)。
+来源外、跨度预算外以及新遇 LDXR 的普通边保留为区外出口，不请求新页或登记待补缺边。前缀已经进入的独占区域继续使用[独占区域](#a64-独占访问)的整体计划，避免普通扩区扩大其寄存器借用范围。调用、返回和间接跳转结束当前区域，但可经下节的原生分派衔接已有产物；SVC、IC 和 ISB 仍返回 Rust。区域内部共享当前恢复 owner 与执行许可，不增加循环轮询；源码修改和映射编辑遵守[Hosted 的一致性与暂停契约](shim-hosted.md#取码与产物复用)。
 
 条件分支按实际生成码距离编码，不能用 guest 字节数推断 native 位移。通常一遍发射保留短分支；超出 TBZ/TBNZ 的 14 位或 B.cond/CBZ 的 19 位范围时，才发射反条件跳过一条 B。最多以全长布局作为跨度上界，再将安全分支收短；只删除四字节不会增大其余边的绝对位移，前向候选同时扣除自身删除量。IR 与别名计划只生成一次，重发前释放上一遍代码和恢复记录。每条新增指令仍归属原 guest PC，SP 故障分支使用同一距离处理。
 
-Box64 的 [add_next 与内部目标分析](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/dynarec_native.c)提供工程参照：区域包含多个基本块，先确定内部边与状态，再生成代码。本实现复用已有 Source、标签与精确恢复，不引入其 x64 专属缓存图或执行器。跨 Artifact 的原生链接尚未实现，区外仍承担完整入退场成本。
+Box64 的 [add_next 与内部目标分析](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/dynarec_native.c)提供工程参照：区域包含多个基本块，先确定内部边与状态，再生成代码。本实现复用已有 Source、标签与精确恢复，不引入其 x64 专属缓存图或执行器。
+
+### 普通 A64 跨产物衔接
+
+普通 A64 的 Jump、Call、Return 和 Fallthrough 出口可转入固定原生分派器，在同一次执行许可内接续另一份 Artifact。只有不含独占区域、没有待补静态后继的 A64 产物生成衔接前缀（chain prefix）；x64、独占和带缺边的产物保持冷退出。SVC、IC、ISB、非法指令及故障出口也保留原来的退场语义。
+
+Artifact 只保存 `chain_offset` 这个相对偏移。Executable 发布时才结合 Arena 执行映射计算实际入口，并建立引用唯一 Source 字节的原生段表；编译产物仍不含运行时地址。调用出口按原语义捕获目标并提交完整 LR，包括 BLR x30 先取旧 LR 作为目标；别名归位后才交给分派器。Frame 的宿主返回地址始终指向原跳板，未命中时仍沿同一出口完整离场。
+
+分派器只暂存自己使用的 x0–x4、x30、Q0/Q1 和 NZCV，保留其余寄存器驻留。它通过本次调用的 `NativeControl` 访问索引，完成目标与完整来源核对后恢复工作集，再进入目标衔接前缀。prefix 使用该目标真实入口的标准恢复布局；没有 pending 时跳到原入口，包括来源起点低于入口时原有的初始跳转。有 pending 时保留目标 PC，形成普通 Jump 出口并完整离场，不清通知，也不把已执行的调用重新做一遍。
+
+`NativeControl` 是一次原生调用的进程内 ABI，布局只由 Rust 类型定义并向发射器提供偏移；它不增加 guest Frame 或共享 systrap 字段。固定分派器的索引、发布同步、唯一 Active 交付和晚通知处理见[Hosted 原生分派](shim-hosted.md#原生分派与发布同步)。这一机制省去命中时的 Rust 完整入退场，仍承担工作集保存与完整源码比较，完整成本统一见[性能说明](../development/performance.md)。
 
 ### A64 独占访问
 
@@ -285,7 +300,7 @@ PRFM/PRFUM 是预取提示，保留地址与提示编码，但不做数据访问
 
 `NativeState.syndrome` 保存真实内核 ESR，`None` 区别于 `Some(0)`。普通 `Fault.syndrome` 保留该值，软件 SP 对齐异常没有原生 ESR；Hosted 的软件取指事件则明确使用虚拟 IABT。真实取码 Data Abort 仅以已知异常类别及 FSC 转换取指分类，不从 `si_code` 猜页表层级，也不把临时读码 Frame 写入 guest。Sentry 用该类别区分读、写和取指，原生寄存器编号不能直接当作 guest 编号。
 
-首次执行线程登记时安装进程级同步故障处置。先检查信号来源：`kill`、`pthread_kill`、排队通知等宿主异步信号即使打断生成码，也交给原处置，不能读作 guest 访存地址。内核同步故障才按原生 PC 判断是否归当前执行实例；非本实例的信号同样转交原处置，保留宿主默认终止和原处理函数。信号处理过程保持 errno，不分配、不取锁。
+首次执行线程登记时安装进程级同步故障处置。先检查信号来源：`kill`、`pthread_kill`、排队通知等宿主异步信号即使打断生成码，也交给原处置，不能读作 guest 访存地址。内核同步故障按唯一 Active 的当前产物判断原生 PC 归属；原生链在进入目标前交付该 owner，固定分派段中的临时状态不套用 Artifact 恢复规则，详见[Hosted 的交付与通知](shim-hosted.md#原生分派与发布同步)。非本实例的信号仍转交原处置。信号处理过程保持 errno，不分配、不取锁。
 
 当前线程身份通过一个进程期内常驻的 pthread key 查询，执行期间只发布或清空当前 Active，不反复设置 TLS。未登记的宿主线程查询结果为空。Registration 独占一个由 Box 分配的稳定节点，发布 TLS 前转成原始所有权，活期持 NonNull，不让 Box 的独占借用与 handler 裸指针交错；没有全局节点链、登记锁或池。handler 只读取本线程节点。注销先清 Active 和 TLS，成功后才还原 Box 并释放。同线程信号返回后注销才继续，因此没有跨线程回收期；清 TLS 失败时保留该 inactive 节点并记录错误，防止 key 指向已释放内存。信号侧不调用 gettid、不遍历其他线程。Box64 的 `thread_get_emu_no_create` 同样使用 `pthread_getspecific`；[Bionic 的实现](https://android.googlesource.com/platform/bionic/+/main/libc/bionic/pthread_key.cpp)是固定次数的线程局部读，没有分配、锁或系统调用。这是 Android 平台实现的依据，不是 POSIX 对所有平台的保证，也不能代替完整故障路径的真机耗时对照。
 
@@ -293,7 +308,7 @@ Registration 同时独占该线程的独立信号栈，复用 Reservation 提供
 
 SA_ONSTACK 是进程全局的 action 标记，dispatcher 保留每个原 action 的该位；只有原来要求信号栈的信号才由内核选择本线程当前 altstack，未登记线程的选择不变。当前生成码的硬件 SP 始终是有效 host SP，因此此策略满足当前执行前提。不能直接把硬件 SP 换成 guest SP：届时须先解决强制选栈与宿主链透明转交，不能只开 SA_ONSTACK 后直接调用旧 handler。[DynamoRIO 的原生信号递送](https://github.com/DynamoRIO/dynamorio/blob/d8c05b4db67be9edc11152a563da692a2fa83837/core/unix/signal.c#L6594)包含完整帧重建，涉及不同职责范围；[Frida 的直接转交](https://github.com/frida/frida-gum/blob/d496938af399b9048dd6b0c44849f97d5a943799/gum/backend-posix/gumexceptor-posix.c#L498)也不保证原 handler 的栈选择，不能照搬为透明性依据。线程附着期间替换了该线程的 altstack，ART 内的处置链和完整 Linux guest 信号路径仍须产品接入验证。
 
-信号文件按同一个 `Registration` 的职责组织：`signal.rs` 维护登记和生命周期，`stack` 拥有并恢复信号栈，`install` 保存进程原处置，`run` 管理本次执行登记，`control`、`mask`、`pipe` 管理本线程通知，`dispatch` 与 `recovery` 处理归属和现场恢复，`forwarding` 保留宿主处置链，`info` 管理完整 siginfo 与 Fault。它们共享唯一登记节点与活动实例，不增加第二份线程身份或管理器。原生跳板的寄存器宏和入口主体分别放在 `runtime/asm/macros.S` 与 `entry.S`，仍由 Rust global_asm 内联，偏移来自 Rust 布局；两份源文件均计入编译器指纹。
+信号文件按同一个 `Registration` 的职责组织：`signal.rs` 维护登记和生命周期，`stack` 拥有并恢复信号栈，`install` 保存进程原处置，`run` 管理本次执行登记，`control`、`mask`、`pipe` 管理本线程通知，`dispatch` 与 `recovery` 处理归属和现场恢复，`forwarding` 保留宿主处置链，`info` 管理完整 siginfo 与 Fault。它们共享唯一登记节点与活动实例，不增加第二份线程身份或管理器。原生跳板由 `runtime/asm/macros.S` 与 `entry.S` 组织，`source.S` 的精确比较叶与 `dispatch.S` 的固定分派器合为同一输入 text 段，保持私有寄存器调用契约；均由 Rust global_asm 内联并计入编译器指纹，偏移来自唯一 Rust 布局。
 
 ## 当前能力边界
 
@@ -304,6 +319,7 @@ SA_ONSTACK 是进程全局的 action 标记，dispatcher 保留每个原 action 
 | A64 GPR 成对、SIMD/FP 单寄存器与成对访存 | 支持上述宽度和寻址；LDNP/STNP、STGP、structure/lane、SVE/SME 等尚未实现，明确报错。 |
 | A64 单寄存器独占与有序访存 | 支持上述原生区域、字节至双字宽度、CLREX、LDAR/STLR；成对独占、LSE、跨冷边界进展与寄存器完全饱和仍有缺口。 |
 | A64 只读计数器与 BRK | CNTFRQ/CNTVCT 沿真实原生指令执行，BRK 使用真实信号恢复；未放开任意系统寄存器。 |
+| 普通 A64 跨产物衔接 | 已实现固定原生分派、完整来源校验、相对目标前缀和唯一 Active 交付；x64、独占和带缺边的产物仍冷退出。 |
 | A64 DIT 系统访问与状态 | 按显式 Target 支持三种访问形式、入退场及同步故障恢复；缺席时精确报软件 SIGILL。NZCV、DAIF、SSBS、TCO 等其他系统寄存器访问未因此放开；DIT 之外的完整 PSTATE 执行仍未完成。 |
 | x64 MOV、LEA、部分整数运算、Jcc、syscall 边界 | 已有直接 A64 发射。高字节寄存器、复杂操作数、完整入口标志位契约等不完整，遇到未实现指令报错。 |
 | PC 区间与同步故障 | 已为当前支持的操作生成逐点恢复记录，能从真实信号现场恢复并返回调用方；不能推及尚未实现的指令或完整 guest 信号语义。 |

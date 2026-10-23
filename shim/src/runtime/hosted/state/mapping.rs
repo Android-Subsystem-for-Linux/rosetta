@@ -44,6 +44,12 @@ impl State {
             libc::SYS_munmap => unsafe { space.unmap(args[0], args[1]) }.map(|()| 0),
             _ => unreachable!(),
         };
+        // 失败也可能已提交前缀或移除旧投影。writer 已排空 native 读者，
+        // resume 前撤掉所有曾验证的 EXEC 准入；产物本身仍按实际字节保留。
+        self.code
+            .lock()
+            .expect("hosted code poisoned")
+            .clear_native();
         if matches!(result, Err(MappingError::Unusable { .. })) {
             self.control.request_stop()?;
             self.notify()?;

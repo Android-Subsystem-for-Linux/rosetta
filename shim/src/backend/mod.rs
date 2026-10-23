@@ -19,7 +19,6 @@ use crate::{
     ir::*,
     recovery::{Layout, Pc},
     source::{Isa, Source},
-    state::Frame,
     target::Target,
 };
 use dynasm::dynasm;
@@ -44,6 +43,7 @@ pub struct Compiler {
     points: Vec<StatePoint>,
     isa: Isa,
     stop: DynamicLabel,
+    native: Option<control::NativeLabels>,
     known_flags: Option<Binary>,
     layouts: HashMap<Layout, u32>,
     active_pc: Pc,

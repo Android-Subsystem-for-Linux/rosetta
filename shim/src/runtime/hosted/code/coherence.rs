@@ -28,13 +28,15 @@ impl Code {
     /// 入场发现依赖失效后，在 writer 下重验当前 entry；保留已替换的正确产物。
     ///
     /// # Safety
-    /// 与 runnable 相同的信号和同步前提。
+    /// 与 runnable 相同的信号前提；调用方必须持 RunControl 暂停 writer，
+    /// 已排空全部执行许可，清槽后才可释放 native header 的强 owner。
     pub(in super::super) unsafe fn refresh(&mut self, entry: u64, space: &AddressSpace) {
         if self
             .entries
             .get(&entry)
             .is_some_and(|code| !unsafe { Self::runnable(space, code) })
         {
+            self.clear_native();
             self.entries.remove(&entry);
         }
     }
@@ -85,8 +87,13 @@ impl Code {
             .collect()
     }
 
+    /// 调用方处于已有 RunControl writer；原生读者排空后才能清槽并退休 owner。
     pub(in super::super) fn retire_changed(&mut self, space: &AddressSpace, range: Range<u64>) {
-        for pc in self.changed(space, range) {
+        let changed = self.changed(space, range);
+        if !changed.is_empty() {
+            self.clear_native();
+        }
+        for pc in changed {
             self.entries.remove(&pc);
         }
     }

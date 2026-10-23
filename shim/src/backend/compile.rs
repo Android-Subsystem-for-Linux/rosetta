@@ -12,6 +12,7 @@ impl Compiler {
     ) -> Result<Artifact, CompileError> {
         let (source, entry_pc, instructions, deferred) = block.into_parts();
         let aliases = aliases::Aliases::plan(&instructions, source.isa())?;
+        let chainable = source.isa() == Isa::A64 && !aliases.is_exclusive() && deferred.is_empty();
         let mut targets: BTreeSet<_> = instructions
             .iter()
             .filter_map(|instruction| match instruction.operation {
@@ -41,6 +42,7 @@ impl Compiler {
             &targets,
             aliases,
             control::BranchLayout::Short,
+            chainable,
         )?;
         if !compiler.branches_fit()? {
             let aliases = std::mem::take(&mut compiler.aliases);
@@ -53,6 +55,7 @@ impl Compiler {
                 &targets,
                 aliases,
                 control::BranchLayout::Long,
+                chainable,
             )?;
             // 全长布局是任意短/长组合的跨度上界。缩短分支只移除四字节，
             // 不会增加原分支 PC 到原目标 label 的绝对距离；至多三次发射。
@@ -67,9 +70,11 @@ impl Compiler {
                     &targets,
                     aliases,
                     control::BranchLayout::Compact(long),
+                    chainable,
                 )?;
             }
         }
+        let chain_offset = compiler.chain_offset()?;
         let mut layouts: Vec<_> = compiler.layouts.into_iter().collect();
         layouts.sort_unstable_by_key(|(_, index)| *index);
         let layouts = layouts.into_iter().map(|(layout, _)| layout).collect();
@@ -86,6 +91,7 @@ impl Compiler {
             points: compiler.points,
             instruction_count: instructions.len(),
             layouts,
+            chain_offset,
         })
     }
 
@@ -96,9 +102,11 @@ impl Compiler {
         targets: &BTreeSet<u64>,
         aliases: aliases::Aliases,
         branch_layout: control::BranchLayout,
+        chainable: bool,
     ) -> Result<Self, CompileError> {
         let mut code = VecAssembler::new(0);
         let stop = code.new_dynamic_label();
+        let native = chainable.then(|| control::NativeLabels::new(&mut code));
         let labels = targets
             .iter()
             .map(|&pc| (pc, code.new_dynamic_label()))
@@ -109,6 +117,7 @@ impl Compiler {
             points: Vec::new(),
             isa: source.isa(),
             stop,
+            native,
             known_flags: None,
             layouts: HashMap::from([(Layout::default(), 0)]),
             active_pc: Pc::Guest(entry_pc),
@@ -123,6 +132,9 @@ impl Compiler {
             recovery_base: Layout::default(),
             recovery_base_id: 0,
         };
+        if let Some(native) = &compiler.native {
+            compiler.code.dynamic_label(native.entry);
+        }
         compiler.enter_aliases(entry_pc)?;
         if instructions
             .first()
@@ -154,11 +166,7 @@ impl Compiler {
             compiler.code.dynamic_label(label);
             compiler.exit(ExitKind::StackAlignment, Value::Immediate(pc), length)?;
         }
-        compiler.checkpoint(Pc::Exit, 0, false);
-        compiler.code.dynamic_label(stop);
-        let entry = Frame::ENTRY;
-        // 原生返回地址在 Frame，不从 guest LR 或地址高位猜测。
-        dynasm!(compiler.code; .arch aarch64; ldr x17, [x28, entry]; br x17);
+        compiler.finish_native(entry_pc);
         compiler.flush();
         Ok(compiler)
     }

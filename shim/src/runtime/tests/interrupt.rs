@@ -10,7 +10,7 @@ use std::{
 
 mod case;
 mod child;
-mod mask;
+pub(super) mod mask;
 mod process;
 mod trace;
 mod wire;

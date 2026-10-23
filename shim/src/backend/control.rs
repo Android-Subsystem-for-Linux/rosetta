@@ -1,8 +1,10 @@
 //! 内部跳转、条件分支和发布完整状态的冷出口。
 
 mod condition;
+mod native;
 mod range;
 
+pub(super) use native::NativeLabels;
 pub(super) use range::{BranchLayout, BranchSite};
 
 use super::{CompileError, Compiler};
@@ -88,7 +90,6 @@ impl Compiler {
         self.store64(17, Frame::EXIT);
         self.leave_aliases();
         self.checkpoint(Pc::Exit, 0, false);
-        let stop = self.stop;
-        dynasm!(self.code; .arch aarch64; b =>stop);
+        self.native_exit(kind);
     }
 }

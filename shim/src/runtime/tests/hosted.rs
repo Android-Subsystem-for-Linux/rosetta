@@ -7,6 +7,7 @@ mod faults;
 mod fixture;
 mod fragmented;
 mod memory;
+mod native;
 mod regions;
 mod workloads;
 

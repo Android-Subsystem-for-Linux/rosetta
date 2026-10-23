@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::{files::Table, memory::AddressSpace};
+use crate::runtime::{RunControl, files::Table, memory::AddressSpace};
 
 const PAGE: u64 = 4096;
 const RWX: i32 = libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC;
@@ -7,7 +7,7 @@ const LOAD: u32 = 0x885f_fc03;
 const STORE: u32 = 0x8804_fc02;
 const RET: u32 = 0xd65f_03c0;
 
-fn space(pages: &[u64]) -> AddressSpace {
+pub(super) fn space(pages: &[u64]) -> AddressSpace {
     let mut space = AddressSpace::new(
         6 * PAGE as usize,
         1 << 47..(1 << 47) + 2 * PAGE,
@@ -34,7 +34,7 @@ fn map(space: &mut AddressSpace, page: u64) {
     .unwrap();
 }
 
-fn words(space: &AddressSpace, pc: u64, words: &[u32]) {
+pub(super) fn words(space: &AddressSpace, pc: u64, words: &[u32]) {
     let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     // 调用方已经在这些 guest 页建立真实可写映射，不跨映射编辑保留引用。
     unsafe {
@@ -49,6 +49,7 @@ fn words(space: &AddressSpace, pc: u64, words: &[u32]) {
 #[test]
 fn executable_fragments_across_an_unmapped_page_are_independent_dependencies() {
     let _execution = source_thread();
+    let control = RunControl::default();
     let space = space(&[0x1000, 0x3000]);
     words(&space, 0x1000, &[LOAD, 0x1400_07ff]);
     words(&space, 0x3000, &[STORE, RET]);
@@ -72,13 +73,16 @@ fn executable_fragments_across_an_unmapped_page_are_independent_dependencies() {
     words(&space, 0x3000, &[0xd503_201f]);
     assert!(!unsafe { Code::runnable(&space, &executable) });
     assert_eq!(code.changed(&space, 0x3000..0x3004), [0x1000]);
+    let pause = control.suspend(|| Ok(())).unwrap();
     unsafe { code.refresh(0x1000, &space) };
     assert!(code.get(0x1000).is_none());
+    pause.resume().unwrap();
 }
 
 #[test]
 fn skipped_literal_data_does_not_refresh_or_consume_another_publication() {
     let _execution = source_thread();
+    let control = RunControl::default();
     let mut space = space(&[0x1000]);
     words(&space, 0x1000, &[LOAD, 0x1400_0004, 1, 2, 3, STORE, RET]);
     let features = A64Features::new(false);
@@ -94,7 +98,9 @@ fn skipped_literal_data_does_not_refresh_or_consume_another_publication() {
         words(&space, 0x1008, &[value]);
         assert!(unsafe { Code::runnable(&space, &executable) });
         assert!(code.changed(&space, 0x1008..0x100c).is_empty());
+        let pause = control.suspend(|| Ok(())).unwrap();
         unsafe { code.refresh(0x1000, &space) };
+        pause.resume().unwrap();
         assert!(Arc::ptr_eq(&executable, &code.get(0x1000).unwrap()));
         assert_eq!(code.arena.remaining(), remaining);
     }
@@ -109,6 +115,7 @@ fn skipped_literal_data_does_not_refresh_or_consume_another_publication() {
 #[test]
 fn a_newly_mapped_deferred_page_invalidates_only_the_partial_entry() {
     let _execution = source_thread();
+    let control = RunControl::default();
     let mut space = space(&[0x1000]);
     words(&space, 0x1ffc, &[LOAD]);
     let features = A64Features::new(false);
@@ -117,9 +124,11 @@ fn a_newly_mapped_deferred_page_invalidates_only_the_partial_entry() {
     let mut code = Code::new(Target::new(features, features).unwrap()).unwrap();
     let executable = code.publish(block).unwrap();
     assert!(unsafe { Code::runnable(&space, &executable) });
+    let pause = control.suspend(|| Ok(())).unwrap();
     map(&mut space, 0x2000);
     words(&space, 0x2000, &[STORE, RET]);
     assert!(!unsafe { Code::runnable(&space, &executable) });
     unsafe { code.refresh(0x1ffc, &space) };
     assert!(code.get(0x1ffc).is_none());
+    pause.resume().unwrap();
 }

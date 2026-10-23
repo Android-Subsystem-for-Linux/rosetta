@@ -2,6 +2,8 @@
 // Return 0 when equal, 1 when different, -1 when a source load faults.
 // Only the named source loads may use the signal fixup; expected-byte faults
 // remain host faults. Caller-saved registers only, no stack or guest Frame.
+// Private dispatcher ABI also relies on preserving x16/x17. This exact leaf
+// clobbers x0..x4, q0/q1 and NZCV; it does not change FPCR/FPSR/DIT.
 .text
 .p2align 4
 .global shim_source_compare

@@ -26,6 +26,7 @@ pub struct Artifact {
     pub(super) points: Vec<StatePoint>,
     pub(super) instruction_count: usize,
     pub(super) layouts: Vec<Layout>,
+    pub(super) chain_offset: Option<u32>,
 }
 
 impl Artifact {
@@ -47,6 +48,7 @@ impl Artifact {
             points: self.points.clone(),
             instruction_count: self.instruction_count,
             layouts: self.layouts.clone(),
+            chain_offset: self.chain_offset,
         }
     }
     pub fn source(&self) -> &Source {
@@ -54,6 +56,22 @@ impl Artifact {
     }
     pub fn entry(&self) -> u64 {
         self.entry
+    }
+    #[cfg_attr(
+        all(
+            not(test),
+            not(all(
+                target_arch = "aarch64",
+                any(target_os = "android", target_os = "linux")
+            ))
+        ),
+        expect(
+            dead_code,
+            reason = "relative native entry is consumed by the A64 Linux/Android runtime"
+        )
+    )]
+    pub(crate) fn chain_offset(&self) -> Option<u32> {
+        self.chain_offset
     }
     pub fn deferred(&self) -> &[u64] {
         &self.deferred

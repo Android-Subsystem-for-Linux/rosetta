@@ -67,6 +67,10 @@ impl Place {
 }
 
 impl Aliases {
+    pub(in crate::backend) fn is_exclusive(&self) -> bool {
+        self.exclusive
+    }
+
     fn get(&self, slot: Slot) -> Option<Place> {
         self.values
             .iter()

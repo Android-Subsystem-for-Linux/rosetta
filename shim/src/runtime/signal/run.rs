@@ -1,17 +1,9 @@
 //! 当前调用的 native 门；控制字指针只借用到宿主现场恢复完成。
 use super::*;
-use crate::runtime::Stop;
-
-#[repr(C)]
-pub(in crate::runtime) struct Entry {
-    pending: *const AtomicU32,
-    message: *const AtomicU32,
-}
-
-impl Entry {
-    pub(in crate::runtime) const PENDING: usize = std::mem::offset_of!(Self, pending);
-    pub(in crate::runtime) const MESSAGE: usize = std::mem::offset_of!(Self, message);
-}
+use crate::{
+    runtime::{NativeCache, Stop},
+    state::NativeControl,
+};
 
 impl Registration {
     #[inline]
@@ -21,21 +13,27 @@ impl Registration {
         frame: &mut Frame,
         address: u64,
         message: Option<&AtomicU32>,
+        native: Option<&NativeCache>,
     ) -> io::Result<Option<Stop>> {
         let slot = unsafe { self.slot.as_ref() };
         let error = slot.error.load(Ordering::Acquire);
         if error != 0 {
             return Err(io::Error::from_raw_os_error(error));
         }
-        let entry = Entry {
-            pending: &slot.pending,
-            message: message.map_or(std::ptr::null(), |message| message as *const _),
-        };
         let active = Active {
-            executable,
+            executable: AtomicPtr::new(std::ptr::from_ref(executable).cast_mut()),
             frame,
             fault: UnsafeCell::new(None),
             failed: UnsafeCell::new(None),
+        };
+        let entry = NativeControl {
+            pending: &slot.pending,
+            message: message.map_or(std::ptr::null(), std::ptr::from_ref),
+            dispatch: native.map_or(0, |_| asm::dispatch_address()),
+            cache: native.map_or(std::ptr::null(), |cache| std::ptr::from_ref(cache).cast()),
+            current: std::ptr::from_ref(&active.executable).cast(),
+            // 读取先于 shim_enter 的 ISB；并发新发布最多再同步一次。
+            seen: UnsafeCell::new(native.map_or(0, NativeCache::publication_epoch)),
         };
         slot.active
             .store((&active as *const Active).cast_mut(), Ordering::Release);

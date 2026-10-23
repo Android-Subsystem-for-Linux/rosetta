@@ -1,3 +1,4 @@
+mod native;
 mod segments;
 
 use super::*;
@@ -17,6 +18,10 @@ fn source_thread() -> crate::runtime::ExecutionThread {
 
 #[test]
 fn reuse_requires_the_actual_source_bytes_and_pc() {
+    let _execution = source_thread();
+    let space = segments::space(&[0x1000, 0x2000]);
+    segments::words(&space, 0x1ffc, &[0xd503_201f, 0xd503_201f]);
+    let control = crate::runtime::RunControl::default();
     let features = A64Features::new(false);
     let mut code = Code::new(Target::new(features, features).unwrap()).unwrap();
     let nop = 0xd503_201fu32.to_le_bytes();
@@ -41,6 +46,27 @@ fn reuse_requires_the_actual_source_bytes_and_pc() {
         .unwrap();
     assert!(!Arc::ptr_eq(&original, &elsewhere));
     let add = 0x9100_0400u32.to_le_bytes();
+    let remaining = code.arena.remaining();
+    let epoch = code.native_cache().publication_epoch();
+    let replacement = Block::linear(
+        Source::new(Isa::A64, 0x1ffc, add.as_slice()).unwrap(),
+        features,
+    )
+    .unwrap();
+    assert_eq!(
+        code.publish(replacement).err().unwrap().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert!(Arc::ptr_eq(&original, &code.get(0x1ffc).unwrap()));
+    assert_eq!(code.arena.remaining(), remaining);
+    assert_eq!(code.native_cache().publication_epoch(), epoch);
+
+    // 真实暂停权已排空执行许可，再改来源/退休；不能在 reader 中替换 owner。
+    let pause = control.suspend(|| Ok(())).unwrap();
+    segments::words(&space, 0x1ffc, &[0x9100_0400]);
+    unsafe { code.refresh(0x1ffc, &space) };
+    assert!(code.get(0x1ffc).is_none());
+    pause.resume().unwrap();
     let changed = code
         .publish(
             Block::linear(
@@ -54,6 +80,11 @@ fn reuse_requires_the_actual_source_bytes_and_pc() {
     assert!(Arc::ptr_eq(&changed, &code.get(0x1ffc).unwrap()));
     assert_eq!(original.artifact().source().segments()[0].bytes(), nop);
     assert_eq!(changed.artifact().source().segments()[0].bytes(), add);
+    let pause = control.suspend(|| Ok(())).unwrap();
+    segments::words(&space, 0x1ffc, &[0xd503_201f]);
+    unsafe { code.refresh(0x1ffc, &space) };
+    assert!(code.get(0x1ffc).is_none());
+    pause.resume().unwrap();
     let crossing = Source::new(Isa::A64, 0x1ffc, [nop, nop].concat()).unwrap();
     let crossing = code
         .publish(Block::linear(crossing, features).unwrap())

@@ -91,6 +91,7 @@ impl Probe<'_> {
                             self.code,
                             self.base,
                             self.control,
+                            None,
                         )
                     }
                     .unwrap(),

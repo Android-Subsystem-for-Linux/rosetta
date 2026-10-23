@@ -15,7 +15,7 @@ impl Active {
         offset: u32,
     ) -> Result<Recovered, SignalFailure> {
         let native = context.capture()?;
-        let executable = unsafe { &*self.executable };
+        let executable = unsafe { &*self.executable.load(Ordering::Acquire) };
         let saved = unsafe { &mut *self.frame };
         let recovered = executable.artifact.recover(offset, &native, saved)?;
         let points = executable.artifact.state_points();
@@ -33,7 +33,7 @@ impl Active {
     }
 
     pub(super) unsafe fn redirect(&self, context: &mut SignalContext<'_>, interrupted: bool) {
-        let executable = unsafe { &*self.executable };
+        let executable = unsafe { &*self.executable.load(Ordering::Acquire) };
         let saved = unsafe { &*self.frame };
         let dit = saved.isa() == crate::source::Isa::A64
             && executable.artifact.target().guest_a64().dit();
@@ -44,7 +44,7 @@ impl Active {
     }
 
     pub(super) unsafe fn offset(&self, pc: u64) -> Option<u32> {
-        let executable = unsafe { &*self.executable };
+        let executable = unsafe { &*self.executable.load(Ordering::Acquire) };
         let base = executable.mapping.execute.as_ptr() as u64 + executable.offset as u64;
         pc.checked_sub(base)
             .filter(|offset| *offset < executable.artifact.code().len() as u64)

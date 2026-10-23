@@ -1,5 +1,5 @@
 //! 单线程原生执行边界：活动登记、现场与冷退出由同一个执行者负责。
-use super::{Executable, Fault, Wake, signal};
+use super::{Executable, Fault, NativeCache, Wake, signal};
 use crate::{ir::ExitKind, state::Frame};
 use std::io;
 use std::{os::fd::OwnedFd, sync::atomic::AtomicU32};
@@ -64,7 +64,7 @@ impl ExecutionThread {
         frame: &mut Frame,
         window_base: u64,
     ) -> io::Result<Stop> {
-        unsafe { self.execute(executable, frame, window_base, None) }
+        unsafe { self.execute(executable, frame, window_base, None, None) }
     }
 
     pub(super) unsafe fn execute(
@@ -73,6 +73,7 @@ impl ExecutionThread {
         frame: &mut Frame,
         window_base: u64,
         message: Option<&AtomicU32>,
+        native: Option<&NativeCache>,
     ) -> io::Result<Stop> {
         if frame.isa() != executable.artifact.source().isa() {
             return Err(io::Error::other("frame ISA differs from artifact"));
@@ -97,7 +98,7 @@ impl ExecutionThread {
         };
         let stop = unsafe {
             self.registration
-                .execute(executable, frame, address as u64, message)
+                .execute(executable, frame, address as u64, message, native)
         };
         frame.host_sp = 0;
         frame.entry = 0;

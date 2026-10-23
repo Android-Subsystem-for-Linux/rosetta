@@ -11,8 +11,6 @@ mod run;
 mod stack;
 pub(in crate::runtime) mod wake;
 
-pub(super) use run::Entry;
-
 pub use info::{Fault, SignalInfo};
 
 use super::{Executable, asm};
@@ -38,7 +36,8 @@ struct Slot {
 }
 
 struct Active {
-    executable: *const Executable,
+    // 只有执行线程在固定分派段内切换；handler 取得实际 PC 所属的产物。
+    executable: AtomicPtr<Executable>,
     frame: *mut Frame,
     fault: UnsafeCell<Option<Fault>>,
     failed: UnsafeCell<Option<SignalFailure>>,

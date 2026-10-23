@@ -39,7 +39,8 @@ pub(super) fn run() -> io::Result<()> {
                         let Some(permit) = stop.enter()? else {
                             return Ok(());
                         };
-                        let event = unsafe { context.execute(&mut execution, code, base, stop) }?;
+                        let event =
+                            unsafe { context.execute(&mut execution, code, base, stop, None) }?;
                         drop(permit);
                         if event == Stop::Interrupted {
                             continue;

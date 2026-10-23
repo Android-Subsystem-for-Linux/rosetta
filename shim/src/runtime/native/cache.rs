@@ -1,0 +1,57 @@
+use super::NativeEntry;
+use crate::runtime::Executable;
+use std::sync::{
+    Arc,
+    atomic::{AtomicPtr, AtomicU64, Ordering},
+};
+
+/// 同一 Code 的有界加速索引，不拥有目标 Arc，也不是完整产物目录。
+#[repr(C)]
+pub struct NativeCache {
+    epoch: AtomicU64,
+    slots: [AtomicPtr<NativeEntry>; 1024],
+}
+
+impl Default for NativeCache {
+    fn default() -> Self {
+        Self {
+            epoch: AtomicU64::new(0),
+            slots: [const { AtomicPtr::new(std::ptr::null_mut()) }; 1024],
+        }
+    }
+}
+
+impl NativeCache {
+    pub(crate) const EPOCH: usize = core::mem::offset_of!(Self, epoch);
+    pub(crate) const SLOTS: usize = core::mem::offset_of!(Self, slots);
+    pub(crate) const SLOT_MASK: usize = 1023;
+
+    pub(crate) fn publication_epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
+    }
+
+    /// 仅在同一 Code 冷锁内、Arena 完成真实新机器码发布后调用。
+    pub(in crate::runtime) fn record_publication(&self) {
+        // 64MiB 追加 arena 每次至少消耗16B，生命周期内至多4194304次发布。
+        self.epoch.fetch_add(1, Ordering::Release);
+    }
+
+    /// # Safety
+    /// executable 的 Arc 地址稳定，目录所有者持有它到所有读者退出且清槽；
+    /// Hosted 中该 owner 唯一归对应 Code.entries。来源/映射权限已验证，
+    /// 任意读者的执行许可结束前不得删除 owner。槽碰撞不释放旧 owner。
+    pub(in crate::runtime) unsafe fn admit(&self, executable: &Arc<Executable>) {
+        if executable.artifact().chain_offset().is_none() {
+            return;
+        }
+        let index = ((executable.native.guest_pc >> 2) as usize) & Self::SLOT_MASK;
+        self.slots[index].store(executable.native_entry(), Ordering::Release);
+    }
+
+    /// 映射 writer/退休路径先清槽，再释放 entries 的 owner；不改变发布 epoch。
+    pub(in crate::runtime) fn clear(&self) {
+        for slot in &self.slots {
+            slot.store(std::ptr::null_mut(), Ordering::Relaxed);
+        }
+    }
+}

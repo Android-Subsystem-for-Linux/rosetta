@@ -32,7 +32,7 @@ fn local_pause_and_stop_never_consume_a_real_context_interrupt() {
             }
             let base = fixture.space.lock().unwrap().window_base().unwrap();
             assert_eq!(
-                unsafe { context.execute(&mut execution, &code, base, &control) }.unwrap(),
+                unsafe { context.execute(&mut execution, &code, base, &control, None) }.unwrap(),
                 Stop::Interrupted
             );
             assert_eq!(context.frame(), &input);
@@ -47,13 +47,14 @@ fn local_pause_and_stop_never_consume_a_real_context_interrupt() {
             assert_eq!(control.is_stopping(), stopping);
             let event = if stopping {
                 assert_eq!(
-                    unsafe { context.execute(&mut execution, &code, base, &control) }.unwrap(),
+                    unsafe { context.execute(&mut execution, &code, base, &control, None) }
+                        .unwrap(),
                     Stop::Interrupted
                 );
                 context.take_interrupt().unwrap()
             } else {
                 let _permit = control.enter().unwrap().unwrap();
-                unsafe { context.execute(&mut execution, &code, base, &control) }.unwrap()
+                unsafe { context.execute(&mut execution, &code, base, &control, None) }.unwrap()
             };
             assert!(matches!(event, Stop::Fault(ref fault) if fault.signal() == libc::SIGCHLD));
             assert_eq!(context.frame(), &input);

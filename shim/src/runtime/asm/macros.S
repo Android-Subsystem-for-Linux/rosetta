@@ -84,7 +84,7 @@ stp q30, q31, [x28, #{q}+480]
 // 不改变 NZCV 或尚未保存的 guest GPR；x16/x17 是固定 scratch。
 .macro shim_publish_prep
 ldr x16, [x28, #{host_sp}]
-ldr x16, [x16, #264]
+ldr x16, [x16, #{control_slot}]
 cbz x16, .Lprep_done\@
 ldr x16, [x16, #{control_message}]
 cbz x16, .Lprep_done\@

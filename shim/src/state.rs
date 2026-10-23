@@ -1,6 +1,10 @@
 //! 共享后端的寄存器帧；这是独立执行器的状态，不冒充 Box64 的完整 x64emu。
 #![forbid(unsafe_code)]
 
+mod control;
+
+pub(crate) use control::NativeControl;
+
 use crate::source::Isa;
 
 #[repr(C, align(16))]

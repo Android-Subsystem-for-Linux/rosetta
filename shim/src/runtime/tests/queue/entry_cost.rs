@@ -83,7 +83,8 @@ fn real_context_entry_cost_probe() {
     }
     let mut execution = ExecutionThread::new().unwrap();
     context.frame_mut().pc = finish.artifact().source().start();
-    let event = unsafe { context.execute(&mut execution, &finish, probe.base, &control) }.unwrap();
+    let event =
+        unsafe { context.execute(&mut execution, &finish, probe.base, &control, None) }.unwrap();
     assert_eq!(event, Stop::Boundary(ExitKind::Syscall));
     let expected = context.frame().clone();
     context.complete(event).unwrap();

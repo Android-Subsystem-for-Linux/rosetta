@@ -29,8 +29,8 @@ impl State {
                             }
                         }
                     }
-                    Ok(Entry::Code(code, base)) => {
-                        unsafe { context.execute(execution, &code, base, &self.control) }
+                    Ok(Entry::Code(code, base, native)) => {
+                        unsafe { context.execute(execution, &code, base, &self.control, Some(&native)) }
                             .inspect_err(|error| log::error!("hosted execution failed before context release: cid={} pc={:#x} syscall={} error={error:?}", context.id(), context.frame().pc, context.frame().gpr[8]))?
                     }
                     Ok(Entry::Event(stop)) => context

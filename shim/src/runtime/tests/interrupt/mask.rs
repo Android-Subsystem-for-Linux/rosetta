@@ -10,7 +10,7 @@ const MANAGED: [i32; 6] = [
     libc::SIGCHLD,
 ];
 
-pub(super) fn install() -> u64 {
+pub(in crate::runtime::tests) fn install() -> u64 {
     let mut desired: libc::sigset_t = unsafe { std::mem::zeroed() };
     assert_eq!(unsafe { libc::sigfillset(&mut desired) }, 0);
     for signal in MANAGED.into_iter().chain([libc::SIGKILL, libc::SIGSTOP]) {
@@ -26,7 +26,7 @@ pub(super) fn install() -> u64 {
     bits(&desired)
 }
 
-pub(super) fn verify(requested: u64) -> (u64, i32) {
+pub(in crate::runtime::tests) fn verify(requested: u64) -> (u64, i32) {
     let mut current: libc::sigset_t = unsafe { std::mem::zeroed() };
     let error = unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut current) };
     assert_eq!(error, 0);

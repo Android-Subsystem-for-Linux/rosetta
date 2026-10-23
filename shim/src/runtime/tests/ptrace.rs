@@ -1,11 +1,8 @@
-use super::*;
+//! 原始线程状态的只读查询与 ptrace 控制；不改寄存器、siginfo 或代码。
+use linux_raw_sys::ptrace as api;
+use std::io;
 
-pub(in crate::runtime::tests::interrupt) fn request(
-    operation: u32,
-    tid: i32,
-    address: usize,
-    data: usize,
-) -> io::Result<()> {
+pub(super) fn request(operation: u32, tid: i32, address: usize, data: usize) -> io::Result<()> {
     let value = unsafe {
         libc::ptrace(
             operation as _,
@@ -28,7 +25,7 @@ pub(super) fn registers(tid: i32) -> io::Result<api::user_pt_regs> {
         iov_len: std::mem::size_of::<api::user_pt_regs>(),
     };
     // NT_PRSTATUS from Linux elf.h is absent from libc's Android constants.
-    // The payload type itself is the existing linux-raw-sys A64 UAPI type.
+    // The payload is the existing linux-raw-sys A64 UAPI type.
     request(
         api::PTRACE_GETREGSET,
         tid,
@@ -47,9 +44,7 @@ pub(super) fn message(tid: i32, address: u64) -> io::Result<u32> {
     let errno = unsafe { libc::__errno() };
     #[cfg(target_os = "linux")]
     let errno = unsafe { libc::__errno_location() };
-    unsafe {
-        *errno = 0;
-    }
+    unsafe { *errno = 0 };
     let value = unsafe {
         libc::ptrace(
             api::PTRACE_PEEKDATA as _,

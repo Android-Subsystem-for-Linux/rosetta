@@ -4,7 +4,7 @@
 shim_enter:
 hint #38
 shim_save_host
-str x2, [sp, #264]
+str x2, [sp, #{control_slot}]
 adr x2, shim_leave
 shim_load_guest:
 mov x28, x0
@@ -14,7 +14,7 @@ str x2, [x28, #{entry}]
 .global shim_entry_abortable
 .hidden shim_entry_abortable
 shim_entry_abortable:
-ldr x16, [sp, #264]
+ldr x16, [sp, #{control_slot}]
 cbz x16, .Lentry_ready
 ldr x3, [x16, #{control_message}]
 cbz x3, .Lentry_no_message
@@ -143,7 +143,7 @@ b shim_restore_saved_host_dit
 shim_enter_dit:
 hint #38
 shim_save_host
-str x2, [sp, #264]
+str x2, [sp, #{control_slot}]
 mrs x16, S3_3_C4_C2_5
 str x16, [sp, #256]
 ldr x16, [x0, #{flags}]

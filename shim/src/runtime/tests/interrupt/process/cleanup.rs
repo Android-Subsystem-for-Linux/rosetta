@@ -90,7 +90,7 @@ impl Process {
                     self.log
                         .push_str(&format!("cleanup verified tid={tid} status={status:#x}\n"));
                     if libc::WIFSTOPPED(status) {
-                        trace::request(
+                        crate::runtime::tests::ptrace::request(
                             linux_raw_sys::ptrace::PTRACE_CONT,
                             tid,
                             0,

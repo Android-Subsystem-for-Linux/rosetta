@@ -4,12 +4,12 @@ mod fault;
 use super::*;
 use crate::{
     frontend::{Block, DecodeError, Scan},
-    runtime::{Executable, ExecutionThread, Fault, Stop},
+    runtime::{Executable, ExecutionThread, Fault, NativeCache, Stop},
     source::{Isa, Source},
 };
 
 pub(super) enum Entry {
-    Code(Arc<Executable>, u64),
+    Code(Arc<Executable>, u64, Arc<NativeCache>),
     Event(Stop),
     Retry,
     Changed(u64),
@@ -41,7 +41,8 @@ impl State {
         if let Some(current) = code.get(pc) {
             // native 已放行同步信号并登记执行线程；permit 与 AS 锁稳定映射。
             return Ok(if unsafe { Code::runnable(&space, &current) } {
-                Entry::Code(current, base)
+                code.admit_native(&current);
+                Entry::Code(current, base, code.native_cache())
             } else {
                 Entry::Changed(pc)
             });
@@ -90,13 +91,16 @@ impl State {
         }
         if let Some(current) = code.get(pc) {
             return Ok(if unsafe { Code::runnable(&space, &current) } {
-                Entry::Code(current, base)
+                code.admit_native(&current);
+                Entry::Code(current, base, code.native_cache())
             } else {
                 Entry::Changed(pc)
             });
         }
         // permit 已阻止映射编辑；编译不持 AS，Code 发布不再反取 AS。
         drop(space);
-        code.publish(block).map(|code| Entry::Code(code, base))
+        let executable = code.publish(block)?;
+        code.admit_native(&executable);
+        Ok(Entry::Code(executable, base, code.native_cache()))
     }
 }

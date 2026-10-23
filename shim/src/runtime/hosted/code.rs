@@ -3,7 +3,7 @@ mod coherence;
 use crate::{
     backend::Compiler,
     frontend::{Block, MAX_SOURCE_BYTES},
-    runtime::{Arena, Executable},
+    runtime::{Arena, Executable, NativeCache},
     source::{Isa, Source},
     target::Target,
 };
@@ -15,6 +15,7 @@ pub(super) struct Code {
     arena: Arena,
     entries: BTreeMap<u64, Arc<Executable>>,
     fetch: Arc<Executable>,
+    native: Arc<NativeCache>,
     revision: u64,
 }
 
@@ -29,11 +30,14 @@ impl Code {
         #[cfg(test)]
         crate::runtime::tests::capture(&fetch);
         let fetch = Arc::new(arena.publish(Arc::new(fetch))?);
+        let native = Arc::new(NativeCache::default());
+        native.record_publication();
         Ok(Self {
             target,
             arena,
             entries: BTreeMap::new(),
             fetch,
+            native,
             revision: 0,
         })
     }
@@ -46,6 +50,19 @@ impl Code {
         Arc::clone(&self.fetch)
     }
 
+    pub(super) fn native_cache(&self) -> Arc<NativeCache> {
+        Arc::clone(&self.native)
+    }
+
+    /// 调用方已验证实际 EXEC/Source；目标由本 entries 持有到 writer 排空退休。
+    pub(super) fn admit_native(&self, executable: &Arc<Executable>) {
+        unsafe { self.native.admit(executable) };
+    }
+
+    pub(super) fn clear_native(&self) {
+        self.native.clear();
+    }
+
     pub(super) fn publish(&mut self, block: Block) -> io::Result<Arc<Executable>> {
         let source = block.source();
         if source.end() - source.start() > MAX_SOURCE_BYTES as u64 {
@@ -54,11 +71,15 @@ impl Code {
                 "Hosted source exceeds its compilation span budget",
             ));
         }
-        if let Some(code) = self.entries.get(&block.entry())
-            && code.artifact().source() == source
-            && code.artifact().deferred() == block.deferred()
-        {
-            return Ok(Arc::clone(code));
+        if let Some(code) = self.entries.get(&block.entry()) {
+            if code.artifact().source() == source && code.artifact().deferred() == block.deferred()
+            {
+                return Ok(Arc::clone(code));
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "changed source entry must retire under the writer before publication",
+            ));
         }
         let artifact = Compiler::compile_block(block, self.target).map_err(io::Error::other)?;
         #[cfg(test)]
@@ -66,6 +87,7 @@ impl Code {
         let executable = Arc::new(self.arena.publish(Arc::new(artifact))?);
         self.entries
             .insert(executable.artifact().entry(), Arc::clone(&executable));
+        self.native.record_publication();
         Ok(executable)
     }
 }

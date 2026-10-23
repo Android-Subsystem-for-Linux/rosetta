@@ -51,7 +51,7 @@ pub(super) fn run(case: Case) -> ! {
     )
     .unwrap();
     metadata.flush().unwrap();
-    trace::request(linux_raw_sys::ptrace::PTRACE_TRACEME, 0, 0, 0).unwrap();
+    crate::runtime::tests::ptrace::request(linux_raw_sys::ptrace::PTRACE_TRACEME, 0, 0, 0).unwrap();
     assert_eq!(
         unsafe {
             libc::syscall(

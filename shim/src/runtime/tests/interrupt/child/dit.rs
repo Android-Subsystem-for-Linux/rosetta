@@ -47,7 +47,7 @@ unsafe extern "C" fn invoke(argument: *mut libc::c_void) {
     let call = unsafe { &mut *argument.cast::<Call<'_>>() };
     call.result = Some(unsafe {
         call.thread
-            .execute(call.code, call.state, 0, Some(call.message))
+            .execute(call.code, call.state, 0, Some(call.message), None)
     });
 }
 
@@ -68,7 +68,7 @@ pub(super) fn execute(
     label: &str,
 ) -> Stop {
     let Mode::Dit { host, .. } = case.mode else {
-        return unsafe { thread.execute(code, state, 0, Some(message)) }.unwrap();
+        return unsafe { thread.execute(code, state, 0, Some(message), None) }.unwrap();
     };
     let birth = read();
     let host = if host { case::DIT } else { 0 };

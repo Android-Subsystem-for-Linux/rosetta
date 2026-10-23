@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::tests::ptrace::{message, registers, request};
 use linux_raw_sys::ptrace as api;
 use std::fmt::Write as _;
 
@@ -7,10 +8,6 @@ pub(super) enum Outcome {
     Captured,
     Unreached,
 }
-
-mod native;
-pub(super) use native::request;
-use native::{message, registers};
 
 pub(super) fn run(case: Case) -> Outcome {
     let mut process = Process::spawn(case).unwrap();
