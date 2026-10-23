@@ -6,13 +6,8 @@ use crate::{
     recovery::{Binding, Layout, Location, Pc},
     source::Isa,
 };
-use dynasm::dynasm;
 use dynasmrt::DynasmApi;
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     #[expect(
         clippy::too_many_arguments,
@@ -34,8 +29,7 @@ impl Compiler {
         let direct = self.atomic_register(expected)?;
         let result = direct.unwrap_or(17);
         let data = self.atomic_register(desired)?;
-        let hardware = self.memory_base(Value::Register(base), instruction, Access::Read)?;
-        dynasm!(self.code; .arch aarch64; add x16, x27, X(hardware));
+        let rn = self.register_base(Value::Register(base), instruction, Access::Read)?;
 
         let mut bindings = Vec::new();
         let mut temporary = None;
@@ -85,7 +79,7 @@ impl Compiler {
                 | (u32::from(acquire) << 22)
                 | (u32::from(result) << 16)
                 | (u32::from(release) << 15)
-                | (16 << 5)
+                | (rn << 5)
                 | u32::from(data),
         );
         if direct.is_none() {

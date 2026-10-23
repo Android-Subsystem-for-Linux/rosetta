@@ -9,7 +9,7 @@ fn source_stub_and_target_prefix_only_touch_scratch_and_keep_pending_sticky() {
     assert_eq!(code.code().len() as u32, prefix + 32);
     let source = prefix - 28;
     let expected = [
-        ldr(16, 31, NativeControl::HOST_SLOT), // Hardware SP is the host frame.
+        ldr(16, 28, Frame::CONTROL),
         0xb400_0090,
         ldr(17, 16, NativeControl::DISPATCH as u32),
         0xb400_0051,
@@ -53,10 +53,13 @@ fn every_prefix_word_recovers_the_destination_live_bank_with_raw_layout_zero() {
     saved.tls = [1, 2, 3, 4];
     saved.pc = 0x1000;
     saved.sp = 0x8800;
+    saved.window_base = 0x7f00_0000_0000;
     saved.exit = ExitKind::Call.encode(4); // 源边残留的 Call 不属于目标前缀。
     saved.flags = 0x8000_0000_0000_0201;
     for nzcv in 0..16 {
         let mut state = native(&saved, nzcv << 28);
+        // A64 generated code runs with the hardware SP at window base + guest SP.
+        state.sp = saved.window_base + saved.sp;
         state.gpr = core::array::from_fn(|index| 0x2000_0000_0000_0000 | index as u64);
         state.q = core::array::from_fn(|index| [index as u8 + 1; 16]);
         state.fpcr = 0x400000;

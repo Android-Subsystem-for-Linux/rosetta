@@ -66,6 +66,8 @@ impl Fixture {
         if self.saved.isa() == Isa::A64 {
             expected.flags =
                 (self.saved.flags & !Frame::NZCV_MASK) | (self.native.flags & Frame::NZCV_MASK);
+            // The hardware SP carries window base + guest SP.
+            expected.sp = self.native.sp.wrapping_sub(self.saved.window_base);
         }
         expected.fpcr = self.native.fpcr;
         expected.fpsr = self.native.fpsr;

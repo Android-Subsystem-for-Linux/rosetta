@@ -18,8 +18,8 @@ impl Aliases {
                     return Ok(());
                 }
             }
-            Register::Sp => {}
-            Register::Zero => return Ok(()),
+            // A64 SP stays in the hardware SP for the whole native call.
+            Register::Sp | Register::Zero => return Ok(()),
             _ => return Err(CompileError::Register),
         }
         let slot = Slot::Register(register);

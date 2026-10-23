@@ -5,13 +5,8 @@ use crate::{
     recovery::{Binding, Layout, Location, Pc},
     source::Isa,
 };
-use dynasm::dynasm;
 use dynasmrt::DynasmApi;
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     pub(in crate::backend) fn exclusive_load(
         &mut self,
@@ -24,12 +19,11 @@ impl Compiler {
         if self.isa != Isa::A64 {
             return Err(CompileError::Unsupported("non-A64 exclusive load"));
         }
-        let hardware = self.memory_base(Value::Register(base), instruction, Access::Read)?;
-        dynasm!(self.code; .arch aarch64; add x16, x27, X(hardware));
+        let rn = self.register_base(Value::Register(base), instruction, Access::Read)?;
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         let size = width.bits().trailing_zeros() - 3;
         self.code
-            .push_u32(0x085f_7c00 | (size << 30) | (u32::from(acquire) << 15) | (16 << 5) | 17);
+            .push_u32(0x085f_7c00 | (size << 30) | (u32::from(acquire) << 15) | (rn << 5) | 17);
         // 固定 scratch 目的使 guest Rn/Rt 别名在真实 Data Abort 时仍有原值。
         // 已完成的 load 从硬件结果恢复，不重新读取可能变化的 guest 内存。
         let bindings = if destination == Register::Zero {
@@ -58,12 +52,11 @@ impl Compiler {
         if self.isa != Isa::A64 {
             return Err(CompileError::Unsupported("non-A64 exclusive store"));
         }
-        let hardware = self.memory_base(
+        let rn = self.register_base(
             Value::Register(base),
             instruction,
             Access::Write(Value::Register(source)),
         )?;
-        dynasm!(self.code; .arch aarch64; add x16, x27, X(hardware));
         let data = self.read(Value::Register(source), 17)?;
         let direct = match status {
             Register::Zero => Some(31),
@@ -102,7 +95,7 @@ impl Compiler {
                 | (size << 30)
                 | (u32::from(release) << 15)
                 | (u32::from(result) << 16)
-                | (16 << 5)
+                | (rn << 5)
                 | u32::from(data),
         );
         let mut after = before.clone();

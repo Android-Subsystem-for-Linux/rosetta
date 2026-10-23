@@ -5,13 +5,8 @@ use crate::{
     recovery::{Binding, Layout, Location, Pc},
     source::Isa,
 };
-use dynasm::dynasm;
 use dynasmrt::DynasmApi;
 
-#[expect(
-    clippy::useless_conversion,
-    reason = "dynasm dynamic register operands generate conversions"
-)]
 impl Compiler {
     #[expect(
         clippy::too_many_arguments,
@@ -37,8 +32,7 @@ impl Compiler {
             Register::Zero => 31,
             _ => return Err(CompileError::Register),
         };
-        let hardware = self.memory_base(Value::Register(base), instruction, Access::Read)?;
-        dynasm!(self.code; .arch aarch64; add x16, x27, X(hardware));
+        let rn = self.register_base(Value::Register(base), instruction, Access::Read)?;
         let data = self.read(Value::Register(source), 17)?;
         // Window projection replaces native Rn. If guest Rt is also Rn, a Data
         // Abort must recover that input from the unchanged projected address.
@@ -62,7 +56,7 @@ impl Compiler {
                 | (u32::from(release) << 22)
                 | (u32::from(data) << 16)
                 | ((kind as u32) << 12)
-                | (16 << 5)
+                | (rn << 5)
                 | u32::from(result),
         );
         let bindings = if result == 17 {

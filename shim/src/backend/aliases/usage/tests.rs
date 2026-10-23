@@ -68,7 +68,6 @@ fn all_address_condition_and_tls_inputs_contribute_in_stable_slot_order() {
         slots,
         [
             Slot::Register(Register::Gpr(16)),
-            Slot::Register(Register::Sp),
             Slot::Register(Register::Gpr(28)),
             Slot::Register(Register::Gpr(17)),
             Slot::Register(Register::Gpr(18)),
@@ -111,13 +110,7 @@ fn actual_simd_operands_include_wrapping_groups_and_scalar_aliases_only() {
     let (gpr, q, slots) = Aliases::usage(&instructions).unwrap();
     assert_eq!(gpr, 1 << 16);
     assert_eq!(q, (1 << 31) | (1 << 5) | (1 << 3) | (1 << 2) | 1);
-    assert_eq!(
-        slots,
-        [
-            Slot::Register(Register::Gpr(16)),
-            Slot::Register(Register::Sp)
-        ]
-    );
+    assert_eq!(slots, [Slot::Register(Register::Gpr(16))]);
 }
 
 #[test]

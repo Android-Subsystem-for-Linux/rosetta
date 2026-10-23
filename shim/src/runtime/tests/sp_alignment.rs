@@ -34,7 +34,8 @@ fn a64_sp_memory_alignment_matches_native_without_changing_flags_or_storing_on_f
                 assert_eq!(fault.signal(), libc::SIGBUS);
                 assert_eq!(fault.code(), libc::BUS_ADRALN);
                 assert_eq!(fault.address(), offset);
-                assert_eq!(fault.native_pc, None);
+                // The hardware SP (window base + SP) takes the real SP alignment fault.
+                assert!(fault.native_pc.is_some());
                 assert_eq!(state.pc, 0x1000);
                 assert_eq!(state.gpr, before.gpr);
                 assert_eq!(memory.0, [0x5a; 128]);

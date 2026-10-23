@@ -205,16 +205,20 @@ fn exit_descriptor_rejects_unknown_bits_and_keeps_instruction_length() {
 }
 
 #[test]
-fn sp_alignment_proof_is_local_to_actual_control_flow() {
-    for (words, guards) in [
-        (vec![0xf940_03e0, 0x9100_43ff, 0xf940_03e2], 1),
-        (vec![0xf940_03e0, 0x1100_43ff, 0xf940_03e2], 1),
-        (vec![0xf940_03e0, 0x9100_07ff, 0xf940_03e2], 2),
-        (vec![0xf940_03e0, 0x9100_003f, 0xf940_03e2], 2),
-        (vec![0xf940_03e0, 0x8b30_63ff, 0xf940_03e2], 2),
-        (vec![0xb500_0040, 0xf940_03e0, 0xf900_03e1], 2),
-        (vec![0xf940_0020, 0xf900_0020], 0),
+fn sp_based_accesses_keep_their_original_encoding_and_hardware_alignment_check() {
+    // The hardware SP carries window base + guest SP for the whole native call,
+    // so SP-based accesses stay verbatim; SCTLR_EL1.SA0 checks the original SP.
+    for words in [
+        vec![0xf940_03e0, 0x9100_43ff, 0xf940_03e2], // ldr; add sp,#16; ldr
+        vec![0xf940_03e0, 0x9100_07ff, 0xf940_03e2], // ldr; add sp,#1; ldr
+        vec![0xf940_03e0, 0x8b30_63ff, 0xf940_03e2], // ldr; add sp,sp,x16; ldr
+        vec![0xb500_0040, 0xf940_03e0, 0xf900_03e1], // cbnz; ldr; str
     ] {
+        let accesses: Vec<u32> = words
+            .iter()
+            .copied()
+            .filter(|word| word & 0xffc0_03e0 == 0xf940_03e0 || word & 0xffc0_03e0 == 0xf900_03e0)
+            .collect();
         let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
         let artifact = Compiler::compile(
             Source::new(Isa::A64, 0x1000, bytes).unwrap(),
@@ -225,13 +229,19 @@ fn sp_alignment_proof_is_local_to_actual_control_flow() {
             .unwrap(),
         )
         .unwrap();
-        let actual = artifact
+        let emitted: Vec<_> = artifact
             .code()
             .as_chunks::<4>()
             .0
             .iter()
-            .filter(|word| u32::from_le_bytes(**word) & 0xff00_001f == 0xb500_0011)
-            .count();
-        assert_eq!(actual, guards);
+            .map(|word| u32::from_le_bytes(*word))
+            .collect();
+        assert!(
+            !emitted.iter().any(|word| word & 0xff00_001f == 0xb500_0011),
+            "no software SP alignment guard"
+        );
+        for access in accesses {
+            assert!(emitted.contains(&access), "{access:08x} kept verbatim");
+        }
     }
 }

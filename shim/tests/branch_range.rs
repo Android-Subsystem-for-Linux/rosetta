@@ -171,42 +171,26 @@ fn x64_parity_uses_the_same_real_distance_and_preserves_its_prefix() {
 }
 
 #[test]
-fn expanded_conditional_and_sp_fault_targets_can_exceed_one_megabyte() {
-    for branch in [0x5400_0000, 0x3400_0005, 0xf940_03e5] {
+fn expanded_conditional_targets_can_exceed_one_megabyte() {
+    // Plain SP-based accesses use the hardware SP alignment check and have no
+    // software fault branch; B.cond and CBZ cover the long-branch expansion.
+    for branch in [0x5400_0000, 0x3400_0005] {
         let mut input = vec![0xf940_0630; 70002]; // ldr x16,[x17,#8]：保留寄存器展开。
-        input[0] = if branch == 0xf940_03e5 {
-            branch
-        } else {
-            branch | (70001 << 5)
-        };
+        input[0] = branch | (70001 << 5);
         input[70001] = FILL;
         let code = a64(&input);
-        let offset = if branch == 0xf940_03e5 {
-            code.code()
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .position(|bytes| {
-                    u32::from_le_bytes(*bytes) == 0xb400_0051 // cbz x17,+8
-                })
-                .unwrap()
-                * 4
-        } else {
-            0
-        };
         let inverse = match branch {
             0x5400_0000 => 0x5400_0041,
-            0x3400_0005 => 0x3500_0045,
-            _ => 0xb400_0051,
+            _ => 0x3500_0045,
         };
-        assert_eq!(word(&code, offset), inverse);
-        let destination = target(&code, offset + 4);
-        assert!(destination - offset >= 1 << 20);
+        assert_eq!(word(&code, 0), inverse);
+        let destination = target(&code, 4);
+        assert!(destination >= 1 << 20);
         assert!(
             code.state_points()
                 .iter()
                 .any(|point| point.start as usize == destination && !point.memory)
         );
-        recovery(&code, offset, 0);
+        recovery(&code, 0, 0);
     }
 }

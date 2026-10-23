@@ -27,6 +27,9 @@ pub struct Frame {
     pub(crate) host_sp: u64,
     pub(crate) entry: u64,
     pub(crate) isa: u64,
+    /// 本次原生调用的 NativeControl，入场写入、返回 Rust 后清零。A64 生成码
+    /// 运行时硬件 SP 是 guest 栈，只能经 x28 找到它。
+    pub(crate) control: u64,
 }
 
 impl Frame {
@@ -49,6 +52,7 @@ impl Frame {
             host_sp: 0,
             entry: 0,
             isa: if isa == Isa::A64 { 0 } else { 1 },
+            control: 0,
         }
     }
 
@@ -82,6 +86,7 @@ impl Frame {
     pub const HOST_SP: u32 = core::mem::offset_of!(Self, host_sp) as u32;
     pub const ENTRY: u32 = core::mem::offset_of!(Self, entry) as u32;
     pub const ISA: u32 = core::mem::offset_of!(Self, isa) as u32;
+    pub const CONTROL: u32 = core::mem::offset_of!(Self, control) as u32;
 
     /// 与生成代码相同的延迟操作编号。只在退出或完整状态观察时物化。
     pub fn materialize_flags(&mut self) -> Result<(), InvalidFlags> {

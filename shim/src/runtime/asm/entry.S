@@ -4,7 +4,7 @@
 shim_enter:
 hint #38
 shim_save_host
-str x2, [sp, #{control_slot}]
+str x2, [x0, #{control}]
 adr x2, shim_leave
 shim_load_guest:
 mov x28, x0
@@ -14,7 +14,7 @@ str x2, [x28, #{entry}]
 .global shim_entry_abortable
 .hidden shim_entry_abortable
 shim_entry_abortable:
-ldr x16, [sp, #{control_slot}]
+ldr x16, [x28, #{control}]
 cbz x16, .Lentry_ready
 ldr x3, [x16, #{control_message}]
 cbz x3, .Lentry_no_message
@@ -73,12 +73,19 @@ ldr x25, [x28, #200]
 ldr x26, [x28, #208]
 ldr x29, [x28, #232]
 ldr x30, [x28, #240]
+ldr x27, [x28, #{window_base}]
 ldr x16, [x28, #{isa}]
-cbz x16, 1f
+cbnz x16, 1f
+// A64 guest SP lives in the hardware SP as B+SP for the whole native call:
+// stack accesses keep their original encoding, writeback and alignment check.
+// Abort and fault paths restore the host stack from Frame.host_sp.
+ldr x16, [x28, #{sp}]
+add sp, x16, x27
+b 2f
+1:
 ldp x19, x20, [x28, #{deferred}]
 ldp x21, x22, [x28, #{deferred}+16]
-1:
-ldr x27, [x28, #{window_base}]
+2:
 clrex
 isb
 br x17
@@ -143,7 +150,7 @@ b shim_restore_saved_host_dit
 shim_enter_dit:
 hint #38
 shim_save_host
-str x2, [sp, #{control_slot}]
+str x2, [x0, #{control}]
 mrs x16, S3_3_C4_C2_5
 str x16, [sp, #256]
 ldr x16, [x0, #{flags}]

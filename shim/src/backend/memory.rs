@@ -25,6 +25,23 @@ struct MemoryOperand {
     native_index: Option<Register>,
 }
 
+impl MemoryOperand {
+    /// 访存编码即全部效果：没有待提交的写回。
+    fn direct(fields: u32) -> Self {
+        Self {
+            fields,
+            writeback: None,
+            original_base: true,
+            native_index: None,
+        }
+    }
+
+    /// 访存编码中的 Rn 字段：x16 中的映射地址，或 A64 硬件 SP。
+    fn base_field(&self) -> u32 {
+        self.fields & (31 << 5)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Access {
     Read,
@@ -109,6 +126,22 @@ impl Compiler {
         Ok(())
     }
 
+    /// 普通寄存器基址的 Rn：A64 的硬件 SP 就是 B + guest SP，直接作基址并由
+    /// 硬件完成 SP 对齐检查；其他值装入 x16 作为映射地址。
+    fn register_base(
+        &mut self,
+        value: Value,
+        instruction: &Instruction,
+        access: Access,
+    ) -> Result<u32, CompileError> {
+        if value == Value::Register(Register::Sp) && self.isa == crate::source::Isa::A64 {
+            return Ok(31);
+        }
+        let hardware = self.memory_base(value, instruction, access)?;
+        dynasm!(self.code; .arch aarch64; add x16, x27, X(hardware));
+        Ok(16)
+    }
+
     fn mapped_address(
         &mut self,
         address: MemoryAddress,
@@ -122,21 +155,17 @@ impl Compiler {
                 if self.isa != crate::source::Isa::A64 || !(-256..=255).contains(&offset) {
                     return Err(CompileError::Unsupported("indexed memory address"));
                 }
-                let value = Value::Register(base);
-                let hardware = self.memory_base(value, instruction, access)?;
-                dynasm!(self.code; .arch aarch64; add x16, x27, X(hardware));
+                let imm9 = (u32::from(offset as u16) & 511) << 12;
+                let indexed = (if mode == IndexMode::Pre { 3 } else { 1 }) << 10;
+                let rn = self.register_base(Value::Register(base), instruction, access)?;
+                // SP: the native writeback is the commit. Other bases: native
+                // writeback into x16, committed to the guest register afterwards.
                 return Ok(MemoryOperand {
-                    fields: 0x3800_0000
-                        | ((u32::from(offset as u16) & 511) << 12)
-                        | ((if mode == IndexMode::Pre { 3 } else { 1 }) << 10)
-                        | (16 << 5),
-                    writeback: Some(base),
-                    original_base: true,
-                    native_index: None,
+                    writeback: (rn == 16).then_some(base),
+                    ..MemoryOperand::direct(0x3800_0000 | imm9 | indexed | (rn << 5))
                 });
             }
         };
-        let base = self.memory_base(address.base, instruction, access)?;
         let plain = !address.address32 && address.segment.is_none();
         let scale = u32::from(bytes);
         let fields = if plain
@@ -152,13 +181,8 @@ impl Compiler {
             None
         };
         if let Some(fields) = fields {
-            dynasm!(self.code; .arch aarch64; add x16, x27, X(base));
-            return Ok(MemoryOperand {
-                fields: fields | (16 << 5),
-                writeback: None,
-                original_base: true,
-                native_index: None,
-            });
+            let rn = self.register_base(address.base, instruction, access)?;
+            return Ok(MemoryOperand::direct(fields | (rn << 5)));
         }
         if plain
             && address.displacement == 0
@@ -168,26 +192,25 @@ impl Compiler {
                 || !matches!(index.register, Register::Sp)
                     && !matches!(index.register, Register::Gpr(i) if Self::reserved(i)))
         {
-            dynasm!(self.code; .arch aarch64; add x16, x27, X(base));
+            let rn = self.register_base(address.base, instruction, access)?;
             let register = self.read(Value::Register(index.register), 17)?;
             return Ok(MemoryOperand {
-                fields: 0x3820_0800
-                    | (u32::from(register) << 16)
-                    | (index.extend.encoding() << 13)
-                    | (u32::from(index.shift != 0) << 12)
-                    | (16 << 5),
-                writeback: None,
-                original_base: true,
                 native_index: Some(index.register),
+                ..MemoryOperand::direct(
+                    0x3820_0800
+                        | (u32::from(register) << 16)
+                        | (index.extend.encoding() << 13)
+                        | (u32::from(index.shift != 0) << 12)
+                        | (rn << 5),
+                )
             });
         }
+        let base = self.memory_base(address.base, instruction, access)?;
         self.address(address, base)?;
         dynasm!(self.code; .arch aarch64; add x16, x27, x16);
         Ok(MemoryOperand {
-            fields: 0x3900_0000 | (16 << 5),
-            writeback: None,
             original_base: false,
-            native_index: None,
+            ..MemoryOperand::direct(0x3900_0000 | (16 << 5))
         })
     }
 
@@ -198,14 +221,8 @@ impl Compiler {
         instruction: &Instruction,
     ) -> Result<MemoryOperand, CompileError> {
         let scale = i64::from(bytes);
-        let encode = |offset: i64, mode: u32, writeback, original_base| MemoryOperand {
-            fields: 0x2800_0000
-                | (mode << 23)
-                | (((offset / scale) as u32 & 127) << 15)
-                | (16 << 5),
-            writeback,
-            original_base,
-            native_index: None,
+        let fields = |offset: i64, mode: u32, rn: u32| {
+            0x2800_0000 | (mode << 23) | (((offset / scale) as u32 & 127) << 15) | (rn << 5)
         };
         let address = match address {
             MemoryAddress::Indexed { base, offset, mode } => {
@@ -215,30 +232,30 @@ impl Compiler {
                 {
                     return Err(CompileError::Unsupported("indexed pair memory address"));
                 }
-                let hardware =
-                    self.memory_base(Value::Register(base), instruction, Access::Read)?;
-                dynasm!(self.code; .arch aarch64; add x16, x27, X(hardware));
-                return Ok(encode(
-                    i64::from(offset),
-                    if mode == IndexMode::Pre { 3 } else { 1 },
-                    Some(base),
-                    true,
-                ));
+                let indexed = if mode == IndexMode::Pre { 3 } else { 1 };
+                let rn = self.register_base(Value::Register(base), instruction, Access::Read)?;
+                return Ok(MemoryOperand {
+                    writeback: (rn == 16).then_some(base),
+                    ..MemoryOperand::direct(fields(i64::from(offset), indexed, rn))
+                });
             }
             MemoryAddress::Offset(address) => address,
         };
-        let base = self.memory_base(address.base, instruction, Access::Read)?;
         if !address.address32
             && address.segment.is_none()
             && address.index.is_none()
             && address.displacement % scale == 0
             && (-64..=63).contains(&(address.displacement / scale))
         {
-            dynasm!(self.code; .arch aarch64; add x16, x27, X(base));
-            return Ok(encode(address.displacement, 2, None, true));
+            let rn = self.register_base(address.base, instruction, Access::Read)?;
+            return Ok(MemoryOperand::direct(fields(address.displacement, 2, rn)));
         }
+        let base = self.memory_base(address.base, instruction, Access::Read)?;
         self.address(address, base)?;
         dynasm!(self.code; .arch aarch64; add x16, x27, x16);
-        Ok(encode(0, 2, None, false))
+        Ok(MemoryOperand {
+            original_base: false,
+            ..MemoryOperand::direct(fields(0, 2, 16))
+        })
     }
 }

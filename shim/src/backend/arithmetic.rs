@@ -22,6 +22,9 @@ impl Compiler {
         if !matches!(width, Width::Word | Width::Double) {
             return Err(CompileError::Unsupported("narrow ALU"));
         }
+        if self.stack_arithmetic(kind, destination, left, right, width, flags)? {
+            return Ok(());
+        }
         if flags != Flags::X64
             && matches!(kind, Binary::Add | Binary::Sub)
             && let Value::Immediate(immediate) = right
@@ -127,5 +130,76 @@ impl Compiler {
             self.write(destination, result, width)?;
         }
         Ok(())
+    }
+
+    /// 64 位、不设标志的 SP 加减：B + SP 的仿射关系不变，SP 自身直接加减，
+    /// 与普通 GPR 之间只换算一次。设标志或 32 位形式必须用逻辑值，走通用路径。
+    fn stack_arithmetic(
+        &mut self,
+        kind: Binary,
+        destination: Option<Register>,
+        left: Value,
+        right: Value,
+        width: Width,
+        flags: Flags,
+    ) -> Result<bool, CompileError> {
+        let (Value::Immediate(immediate), Width::Double, Flags::Preserve, Some(destination)) =
+            (right, width, flags, destination)
+        else {
+            return Ok(false);
+        };
+        let sp_source = left == Value::Register(Register::Sp);
+        if destination != Register::Sp && !sp_source {
+            return Ok(false);
+        }
+        let (imm12, shift) = if immediate < 4096 {
+            (immediate as u32, 0)
+        } else if immediate.is_multiple_of(4096) && immediate >> 12 < 4096 {
+            ((immediate >> 12) as u32, 1)
+        } else {
+            return Ok(false);
+        };
+        let operation = match kind {
+            Binary::Add => 0x9100_0000,
+            Binary::Sub => 0xd100_0000,
+            _ => return Ok(false),
+        } | (shift << 22)
+            | (imm12 << 10);
+        if sp_source && destination == Register::Sp {
+            // ADD/SUB SP, SP, #imm keeps its original single instruction.
+            self.code.push_u32(operation | (31 << 5) | 31);
+        } else if sp_source {
+            let target = match destination {
+                Register::Gpr(index)
+                    if !Self::reserved(index) && self.aliased(destination).is_none() =>
+                {
+                    index
+                }
+                _ => 16,
+            };
+            // ADD/SUB Xt, SP, #imm yields B + result; one SUB returns it to logical.
+            if immediate != 0 {
+                self.code
+                    .push_u32(operation | (31 << 5) | u32::from(target));
+                dynasm!(self.code; .arch aarch64; sub X(target), X(target), x27);
+            } else {
+                self.read(left, target)?;
+            }
+            self.write(destination, target, Width::Double)?;
+        } else {
+            let mut source = self.read(left, 16)?;
+            if source == 31 {
+                // Rn=31 would encode SP, not XZR.
+                self.constant(16, 0);
+                source = 16;
+            }
+            if immediate != 0 {
+                self.code
+                    .push_u32(operation | (u32::from(source) << 5) | 16);
+                source = 16;
+            }
+            self.write(Register::Sp, source, Width::Double)?;
+        }
+        Ok(true)
     }
 }

@@ -120,10 +120,22 @@ fn capture_child() {
         Ordering::Relaxed,
     );
     OUTPUT.store(output.as_raw_fd(), Ordering::Relaxed);
+    // Generated A64 code runs with the hardware SP at window base + guest SP;
+    // like the runtime dispatcher, this raw capture handler needs its own stack.
+    let mut stack = vec![0u8; 256 * 1024];
+    let alternate = libc::stack_t {
+        ss_sp: stack.as_mut_ptr().cast(),
+        ss_flags: 0,
+        ss_size: stack.len(),
+    };
+    assert_eq!(
+        unsafe { libc::sigaltstack(&alternate, std::ptr::null_mut()) },
+        0
+    );
     for signal in [libc::SIGTRAP, libc::SIGSEGV, libc::SIGBUS, libc::SIGILL] {
         let mut action: libc::sigaction = unsafe { core::mem::zeroed() };
         action.sa_sigaction = capture as *const () as usize;
-        action.sa_flags = libc::SA_SIGINFO;
+        action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
         unsafe {
             libc::sigfillset(&mut action.sa_mask);
             assert_eq!(libc::sigaction(signal, &action, std::ptr::null_mut()), 0);

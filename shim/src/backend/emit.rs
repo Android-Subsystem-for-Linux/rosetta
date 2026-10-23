@@ -179,7 +179,6 @@ impl Compiler {
                 self.branch(instruction, kind, target, condition)?;
             }
         }
-        self.sp_alignment_after(&instruction.operation);
         Ok(())
     }
 }

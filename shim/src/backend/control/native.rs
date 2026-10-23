@@ -58,19 +58,18 @@ impl Compiler {
 
     pub(in crate::backend) fn finish_native(&mut self, entry_pc: u64) {
         let stop = self.stop;
-        let host_slot = NativeControl::HOST_SLOT;
+        let control = Frame::CONTROL;
         let host_entry = Frame::ENTRY;
         self.checkpoint_raw(Pc::Exit, 0, false);
         if let Some(native) = &self.native {
             let exit = native.exit;
             let dispatch = NativeControl::DISPATCH as u32;
             self.code.dynamic_label(exit);
-            // Generated code never moves the hardware SP: it is the host save
-            // frame. Raw entry probes may supply no Control; a zero dispatcher
-            // is the explicit no-catalog path and Frame.ENTRY stays shim_leave.
-            // The dispatcher receives this call's Control in x16.
+            // Raw entry probes may supply no Control; a zero dispatcher is the
+            // explicit no-catalog path and Frame.ENTRY stays shim_leave. The
+            // dispatcher receives this call's Control in x16.
             dynasm!(self.code; .arch aarch64;
-                ldr x16, [sp, host_slot]; cbz x16, =>stop;
+                ldr x16, [x28, control]; cbz x16, =>stop;
                 ldr x17, [x16, dispatch]; cbz x17, =>stop; br x17);
         }
         self.code.dynamic_label(stop);

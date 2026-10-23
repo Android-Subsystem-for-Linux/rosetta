@@ -56,9 +56,12 @@ fn native_breakpoints_with_normal_and_bad_sp_reach_the_requested_altstack() {
 }
 
 #[test]
-fn an_original_handler_without_onstack_keeps_the_native_ordinary_stack_selection() {
+fn an_original_handler_without_onstack_runs_on_the_execution_signal_stack() {
+    // A64 generated code runs with the hardware SP on the guest stack, so the
+    // dispatcher always asks for the alternate stack. A forwarded handler that
+    // did not request it therefore runs on the registered execution stack.
     if Fixture::child(
-        "on_stack::an_original_handler_without_onstack_keeps_the_native_ordinary_stack_selection",
+        "on_stack::an_original_handler_without_onstack_runs_on_the_execution_signal_stack",
     ) {
         return;
     }
@@ -88,19 +91,18 @@ fn an_original_handler_without_onstack_keeps_the_native_ordinary_stack_selection
                 unsafe { libc::sigaction(libc::SIGTRAP, std::ptr::null(), &mut action) },
                 0
             );
-            assert_eq!(action.sa_flags & libc::SA_ONSTACK, 0);
+            assert_ne!(action.sa_flags & libc::SA_ONSTACK, 0);
             let forwarded = probe.trap(None);
             assert_eq!(forwarded.calls, 1);
             assert_eq!(
                 (forwarded.signal, forwarded.code),
                 (native.signal, native.code)
             );
-            assert!(ordinary.contains(&forwarded.handler_sp));
-            assert!(!installed.contains(forwarded.handler_sp));
+            assert!(installed.contains(forwarded.handler_sp));
             assert!(!foreign.contains(forwarded.handler_sp));
             assert_eq!(Snapshot::query(), installed);
             eprintln!(
-                "signal-stack dispatcher !ONSTACK observed={forwarded:?} installed={installed:?} ordinary={ordinary:?}"
+                "signal-stack dispatcher ONSTACK for !ONSTACK original observed={forwarded:?} installed={installed:?} ordinary={ordinary:?}"
             );
         }
         assert_eq!(Snapshot::query(), foreign);

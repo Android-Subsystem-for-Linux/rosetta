@@ -142,7 +142,6 @@ impl Compiler {
             active_layout: 0,
             active_memory: false,
             active_start: 0,
-            sp_aligned: false,
             sp_faults: Vec::new(),
             branch_sites: Vec::new(),
             branch_layout,
@@ -171,7 +170,6 @@ impl Compiler {
             if let Some(label) = compiler.labels.get(&instruction.pc).copied() {
                 compiler.code.dynamic_label(label);
                 compiler.known_flags = None;
-                compiler.sp_aligned = false;
             }
             compiler.checkpoint(Pc::Guest(instruction.pc), 0, false);
             compiler.emit(instruction)?;

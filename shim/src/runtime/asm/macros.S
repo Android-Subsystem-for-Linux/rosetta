@@ -52,6 +52,8 @@ str x30, [x28, #240]
 ldr x16, [x28, #{isa}]
 cbnz x16, 2f
 mrs x0, nzcv
+sub x17, sp, x27
+str x17, [x28, #{sp}]
 b 3f
 2:
 stp x19, x20, [x28, #{deferred}]
@@ -83,8 +85,7 @@ stp q30, q31, [x28, #{q}+480]
 
 // 不改变 NZCV 或尚未保存的 guest GPR；x16/x17 是固定 scratch。
 .macro shim_publish_prep
-ldr x16, [x28, #{host_sp}]
-ldr x16, [x16, #{control_slot}]
+ldr x16, [x28, #{control}]
 cbz x16, .Lprep_done\@
 ldr x16, [x16, #{control_message}]
 cbz x16, .Lprep_done\@

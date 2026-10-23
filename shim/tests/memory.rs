@@ -203,15 +203,16 @@ fn illegal_memory_encodings_and_unimplemented_families_are_explicit() {
 }
 
 #[test]
-fn indexed_sp_writeback_invalidates_alignment_proof_when_needed() {
-    for (offset, guards) in [(16, 1), (-16, 1), (1, 2), (-1, 2)] {
-        let words = [
-            0xf840_07e0u32 | (((offset as u32) & 511) << 12),
-            0xf940_03e1,
-        ];
-        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+fn indexed_sp_writeback_is_the_native_instruction() {
+    // ldr x0,[sp],#8 / #16 followed by ldr x2,[sp]: the hardware SP is window
+    // base + guest SP, so both keep their encoding and the hardware alignment
+    // check; no software guard or Frame SP commit is emitted.
+    for offset in [8u32, 16] {
+        let first = 0xf840_07e0 | (offset << 12);
+        let words = [first, 0xf940_03e2];
+        let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         let artifact = Compiler::compile(
-            Source::new(Isa::A64, 0x1000, bytes).unwrap(),
+            Source::new(Isa::A64, 0x1000, &bytes[..]).unwrap(),
             Target::new(
                 A64Features::new(false, false),
                 A64Features::new(false, false),
@@ -219,15 +220,14 @@ fn indexed_sp_writeback_invalidates_alignment_proof_when_needed() {
             .unwrap(),
         )
         .unwrap();
-        assert_eq!(
-            artifact
-                .code()
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .filter(|word| u32::from_le_bytes(**word) & 0xff00_001f == 0xb500_0011)
-                .count(),
-            guards
-        );
+        let emitted: Vec<_> = artifact
+            .code()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| u32::from_le_bytes(*word))
+            .collect();
+        assert_eq!(&emitted[..2], &words);
+        assert!(!emitted.iter().any(|word| word & 0xff00_001f == 0xb500_0011));
     }
 }

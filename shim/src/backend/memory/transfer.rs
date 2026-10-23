@@ -60,7 +60,7 @@ impl Compiler {
         self.code.push_u32(if ordering == Ordering::Acquire {
             0x08df_fc00
                 | ((width.bits().trailing_zeros() - 3) << 30)
-                | (16 << 5)
+                | operand.base_field()
                 | u32::from(target)
         } else {
             operand.encode(target, width, opc)
@@ -124,7 +124,7 @@ impl Compiler {
         self.code.push_u32(if ordering == Ordering::Release {
             0x089f_fc00
                 | ((width.bits().trailing_zeros() - 3) << 30)
-                | (16 << 5)
+                | operand.base_field()
                 | u32::from(source)
         } else {
             operand.encode(source, width, 0)

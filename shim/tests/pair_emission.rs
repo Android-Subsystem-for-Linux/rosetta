@@ -77,23 +77,20 @@ fn duplicate_protected_store_source_does_not_borrow_an_unrelated_register() {
 }
 
 #[test]
-fn sp_alignment_proof_accounts_for_pair_and_simd_writeback_widths() {
+fn sp_writeback_pairs_and_simd_stay_single_native_instructions() {
     // LDP W0,W1,[SP],#4; LDP X0,X1,[SP],#16; LDP D0,D1,[SP],#8;
-    // LDP Q0,Q1,[SP],#16; LDR B0,[SP],#1; LDR Q0,[SP],#16.
-    for (first, expected_guards) in [
-        (0x28c0_87e0u32, 2),
-        (0xa8c1_07e0, 1),
-        (0x6cc0_87e0, 2),
-        (0xacc0_87e0, 1),
-        (0x3c40_17e0, 2),
-        (0x3cc1_07e0, 1),
+    // LDP Q0,Q1,[SP],#16; LDR B0,[SP],#1; LDR Q0,[SP],#16. The hardware SP
+    // writeback is the commit and the hardware checks the original SP.
+    for first in [
+        0x28c0_87e0u32,
+        0xa8c1_07e0,
+        0x6cc0_87e0,
+        0xacc0_87e0,
+        0x3c40_17e0,
+        0x3cc1_07e0,
     ] {
-        let source: Vec<_> = [first, 0xf940_03e2]
-            .into_iter()
-            .flat_map(u32::to_le_bytes)
-            .collect();
         let artifact = Compiler::compile(
-            Source::new(Isa::A64, 0, source).unwrap(),
+            Source::new(Isa::A64, 0, first.to_le_bytes().as_slice()).unwrap(),
             Target::new(
                 A64Features::new(false, false),
                 A64Features::new(false, false),
@@ -101,13 +98,16 @@ fn sp_alignment_proof_accounts_for_pair_and_simd_writeback_widths() {
             .unwrap(),
         )
         .unwrap();
-        let guards = artifact
-            .code()
-            .as_chunks::<4>()
-            .0
+        assert_eq!(
+            u32::from_le_bytes(artifact.code()[..4].try_into().unwrap()),
+            first,
+            "{first:08x}"
+        );
+        let memory: Vec<_> = artifact
+            .state_points()
             .iter()
-            .filter(|word| u32::from_le_bytes(**word) & 0xff00_001f == 0xb500_0011)
-            .count();
-        assert_eq!(guards, expected_guards, "{first:08x}");
+            .filter(|point| point.memory)
+            .collect();
+        assert_eq!((memory.len(), memory[0].start, memory[0].end), (1, 0, 4));
     }
 }

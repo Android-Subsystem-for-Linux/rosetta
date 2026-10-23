@@ -1,4 +1,5 @@
 use super::*;
+use crate::state::NativeControl;
 
 impl Case {
     fn word(mode: Mode, segment: Segment, mask: u32, value: u32) -> Self {
@@ -24,10 +25,16 @@ impl Case {
             segment,
             offset,
         };
-        // STR x1,[x0] publishes the owner; the first LDP x0,x1,[sp],#16 is the
-        // hit restore, LDR x17,[x28,#ENTRY] the shared miss path.
+        // STR x1,[x0] publishes the owner; the first LDP x0,x1,[x16,#scratch]
+        // is the hit restore, LDR x17,[x28,#ENTRY] the shared miss path.
         let owner = Self::word(Mode::Hit, Segment::Helper, u32::MAX, 0xf900_0001);
-        let restore = Self::word(Mode::Hit, Segment::Helper, u32::MAX, 0xa8c1_07e0);
+        let scratch = (NativeControl::SCRATCH / 8) as u32;
+        let restore = Self::word(
+            Mode::Hit,
+            Segment::Helper,
+            u32::MAX,
+            0xa940_0000 | (scratch << 15) | (1 << 10) | (16 << 5),
+        );
         let entry = 0xf940_0000 | ((Frame::ENTRY / 8) << 10) | (28 << 5) | 17;
         let miss = Self::word(Mode::TagMiss, Segment::Helper, u32::MAX, entry);
         let sync = Self::word(Mode::Epoch, Segment::Helper, u32::MAX, 0xd503_3fdf);

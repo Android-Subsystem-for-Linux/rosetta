@@ -106,6 +106,8 @@ impl Layout {
             // DIT 可能已由前面的 guest 指令改变；先接收当前托管现场，
             // 后面的软件整数完成只能覆盖 NZCV，不能恢复成入口旧 DIT。
             result.merge_a64_pstate(native.flags, target.a64_pstate_mask());
+            // 生成码运行期间硬件 SP 恒为窗口基址加 guest SP。
+            result.sp = native.sp.wrapping_sub(saved.window_base);
         }
         let registers = if saved.isa() == Isa::A64 { 31 } else { 16 };
         for index in 0..registers {

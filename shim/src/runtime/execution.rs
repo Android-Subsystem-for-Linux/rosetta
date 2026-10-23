@@ -109,6 +109,7 @@ impl ExecutionThread {
         };
         frame.host_sp = 0;
         frame.entry = 0;
+        frame.control = 0;
         if let Some(stop) = stop? {
             return Ok(stop);
         }

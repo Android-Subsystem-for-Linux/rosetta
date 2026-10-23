@@ -27,6 +27,14 @@ fn every_reachable_native_instruction_recovers_full_supported_state() {
                 .collect();
             assert_eq!(words.len(), 207);
             assert_eq!(words[0], MAGIC);
+            if case == 27 && words[1] == libc::SIGBUS as u64 {
+                // The unaligned-SP load takes the real hardware SP alignment
+                // fault before any later injected BRK; it still recovers the
+                // complete state at the load, but the BRK point is unreached.
+                assert_eq!(&words[3..107], &frame_words(&expected(case, BASE)));
+                unreachable += 1;
+                continue;
+            }
             assert_eq!(words[1], libc::SIGTRAP as u64);
             assert_eq!(words[2], offset as u64);
             if (18..=26).contains(&case) {

@@ -40,6 +40,7 @@ impl Registration {
             seen: UnsafeCell::new(cache.map_or(0, NativeCache::publication_epoch)),
             stamps,
             session,
+            scratch: UnsafeCell::new([0; 13]),
         };
         slot.active
             .store((&active as *const Active).cast_mut(), Ordering::Release);

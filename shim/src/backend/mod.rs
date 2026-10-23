@@ -51,7 +51,6 @@ pub struct Compiler {
     active_layout: u32,
     active_memory: bool,
     active_start: u32,
-    sp_aligned: bool,
     sp_faults: Vec<(DynamicLabel, u64, u8)>,
     branch_sites: Vec<control::BranchSite>,
     branch_layout: control::BranchLayout,

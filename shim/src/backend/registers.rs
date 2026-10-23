@@ -48,8 +48,9 @@ impl Compiler {
                 self.constant(scratch, value);
                 scratch
             }
-            Value::Register(Register::Sp) => {
-                self.load64(scratch, Frame::SP);
+            Value::Register(Register::Sp) if self.isa == Isa::A64 => {
+                // 硬件 SP 承载 B + guest SP；逻辑值只在作为普通数值使用时换算。
+                self.code.push_u32(0xcb3b_63e0 | u32::from(scratch)); // SUB Xs, SP, X27.
                 scratch
             }
             Value::Register(Register::Gpr(index))
@@ -78,7 +79,16 @@ impl Compiler {
         }
         let offset = match destination {
             Register::Zero => return Ok(()),
-            Register::Sp => Some(Frame::SP),
+            Register::Sp if self.isa == Isa::A64 => {
+                if width == Width::Word {
+                    dynasm!(self.code; .arch aarch64; mov w17, W(source));
+                    self.code.push_u32(0x8b3b_623f); // ADD SP, X17, X27.
+                } else {
+                    // ADD SP, Xs, X27（扩展寄存器形式可写 SP）。
+                    self.code.push_u32(0x8b3b_601f | (u32::from(source) << 5));
+                }
+                return Ok(());
+            }
             Register::Gpr(index) if index < 31 && (self.isa != Isa::X64 || index < 16) => {
                 if Self::reserved(index) {
                     Some(Frame::register_offset(index))
@@ -116,7 +126,6 @@ impl Compiler {
     pub(super) fn home(register: Register) -> Result<u32, CompileError> {
         match register {
             Register::Gpr(index) if index < 31 => Ok(Frame::register_offset(index)),
-            Register::Sp => Ok(Frame::SP),
             _ => Err(CompileError::Register),
         }
     }

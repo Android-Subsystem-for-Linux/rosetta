@@ -10,10 +10,12 @@ impl Registration {
             }
             let mut action = old;
             action.sa_sigaction = Self::handle as *const () as usize;
-            // SA_ONSTACK 也影响未登记的 ART/宿主线程，必须保留原选择。
-            // 当前生成码始终使用有效 host SP，不能为未来 native-SP 候选
-            // 提前改变全进程的旧 handler 栈语义。
-            action.sa_flags = (action.sa_flags & !libc::SA_RESETHAND) | libc::SA_SIGINFO;
+            // A64 生成码运行时硬件 SP 指向 guest 栈，内核必须改用本线程登记的
+            // 信号栈，不能把信号帧写进 guest 内存或因 guest SP 无效而失败。
+            // 这对其他线程的影响是：它们若有 sigaltstack（Bionic 线程默认
+            // 有），这六个信号的处理也在其上运行；没有时不受影响。
+            action.sa_flags =
+                (action.sa_flags & !libc::SA_RESETHAND) | libc::SA_SIGINFO | libc::SA_ONSTACK;
             // Linux 的显式 SIG_IGN 与默认忽略在 waitpid 语义上不同。
             // 换成 dispatcher 后仍须保留显式忽略的自动回收行为。
             if signal == libc::SIGCHLD && old.sa_sigaction == libc::SIG_IGN {
