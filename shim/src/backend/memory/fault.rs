@@ -35,6 +35,9 @@ impl Compiler {
             if Self::reserved(hardware) {
                 continue; // 原值已经在 canonical Frame，不读取可能部分更新的 scratch。
             }
+            if base == Some(register) && operand.native_base {
+                continue; // 故障的访存不改 Rm，原值仍在同号硬件寄存器。
+            }
             let location = if base == Some(register) && operand.original_base {
                 Location::GuestAddress(16)
             } else if base == Some(register)

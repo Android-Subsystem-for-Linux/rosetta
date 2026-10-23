@@ -3,7 +3,7 @@
 use super::{CompileError, Compiler};
 use crate::{
     ir::*,
-    recovery::{Binding, Layout, Location, Pc},
+    recovery::{Binding, Location, Pc},
     source::Isa,
 };
 use dynasm::dynasm;
@@ -39,7 +39,8 @@ impl Compiler {
             }
         }
         // SP 故障出口使用 canonical 状态，必须在借用普通寄存器前检查。
-        let operand = self.pair_address(address, width.bits() / 8, instruction)?;
+        let sources: &[Register] = if load { &[] } else { &registers };
+        let operand = self.pair_address(address, width.bits() / 8, instruction, sources)?;
         let protected = registers
             .map(|register| matches!(register, Register::Gpr(index) if Self::reserved(index)));
         let two_protected = protected == [true, true] && registers[0] != registers[1];
@@ -59,15 +60,7 @@ impl Compiler {
         if load {
             fault_bindings.extend(self.load_fault_bindings(&registers, address, &operand)?);
         }
-        let before_layout = if fault_bindings.is_empty() {
-            0
-        } else {
-            self.layout(Layout {
-                bindings: fault_bindings,
-                complete_binary: None,
-                ..Layout::default()
-            })
-        };
+        let before_layout = self.access_layout(fault_bindings, &operand);
         self.checkpoint(Pc::Guest(instruction.pc), before_layout, false);
         let mut targets = [0u8; 2];
         for slot in 0..2 {
@@ -102,12 +95,7 @@ impl Compiler {
                 | u32::from(targets[0]),
         );
         let mut after = before;
-        if let Some(base) = operand.writeback {
-            after.push(Binding {
-                register: base,
-                location: Location::GuestAddress(16),
-            });
-        }
+        after.extend(operand.committed_bindings());
         if load {
             for slot in 0..2 {
                 if protected[slot] {
@@ -119,7 +107,7 @@ impl Compiler {
             }
         }
         self.memory_checkpoint(instruction, &after);
-        self.commit_base(instruction, operand.writeback, &mut after)?;
+        self.commit_base(instruction, &operand, &mut after)?;
         if load {
             for slot in 0..2 {
                 if protected[slot] {

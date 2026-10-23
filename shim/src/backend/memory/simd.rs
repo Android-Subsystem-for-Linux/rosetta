@@ -1,10 +1,7 @@
 //! SIMD/FP 访存直接使用原生 Q 寄存器；恢复只补充尚未提交的基址写回。
 
 use super::{Access, CompileError, Compiler};
-use crate::{
-    ir::*,
-    recovery::{Binding, Location, Pc},
-};
+use crate::{ir::*, recovery::Pc};
 use dynasm::dynasm;
 use dynasmrt::DynasmApi;
 
@@ -32,7 +29,8 @@ impl Compiler {
                     (bytes.trailing_zeros(), load)
                 };
                 // store 的源在 Q 中，不占用地址计算需要的 x17。
-                let operand = self.mapped_address(address, bytes, instruction, Access::Read)?;
+                let operand =
+                    self.mapped_address(address, bytes, instruction, Access::Read, true)?;
                 let fields = (1 << 26) | (size << 30) | (opc << 22) | u32::from(register);
                 (operand, fields)
             }
@@ -53,7 +51,8 @@ impl Compiler {
                         return Err(CompileError::Unsupported("SIMD pair transfer width"));
                     }
                 };
-                let operand = self.pair_address(address, bytes, instruction)?;
+                // Q 数据寄存器不可能与 GPR 基址重合。
+                let operand = self.pair_address(address, bytes, instruction, &[])?;
                 let fields = (1 << 26)
                     | (size << 30)
                     | (load << 22)
@@ -65,23 +64,17 @@ impl Compiler {
         if ordering == Ordering::X64Tso {
             dynasm!(self.code; .arch aarch64; dmb ish);
         }
-        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+        let layout = self.access_layout(Vec::new(), &operand);
+        self.checkpoint(Pc::Guest(instruction.pc), layout, true);
         // 成对指令保留一次原生 LDP/STP，不拆成两次独立 guest 访存。
         self.code.push_u32(operand.fields | fields);
         // Q 寄存器就是当前架构值；原生 scalar load 同时清零目标高位，
         // 不另造向量 shadow。成功后的信号恢复不重新读取 guest 内存。
-        let mut bindings: Vec<_> = operand
-            .writeback
-            .into_iter()
-            .map(|register| Binding {
-                register,
-                location: Location::GuestAddress(16),
-            })
-            .collect();
+        let mut bindings: Vec<_> = operand.committed_bindings().collect();
         self.memory_checkpoint(instruction, &bindings);
         if ordering == Ordering::X64Tso {
             dynasm!(self.code; .arch aarch64; dmb ish);
         }
-        self.commit_base(instruction, operand.writeback, &mut bindings)
+        self.commit_base(instruction, &operand, &mut bindings)
     }
 }

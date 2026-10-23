@@ -63,7 +63,11 @@ fn real_load_store_faults_retain_native_esr_and_allow_same_thread_retry() {
             frame.fpsr,
         )
     };
-    for (store, source) in [(false, 0xf940_0021u32), (true, 0xf900_0020)] {
+    // LDR X1,[X1] / STR X0,[X1] become LDR X1,[X27,X1] / STR X0,[X27,X1].
+    for (store, source, native) in [
+        (false, 0xf940_0021u32, 0xf861_6b61u32),
+        (true, 0xf900_0020, 0xf821_6b60),
+    ] {
         // LDR X1,[X1] 的目的也是基址，错误时原值属于架构 defined 状态；
         // 不将其他 load 目的的 UNKNOWN 值误写成“必须不变”的断言。
         let code = executable(Isa::A64, &source.to_le_bytes());
@@ -81,11 +85,7 @@ fn real_load_store_faults_retain_native_esr_and_allow_same_thread_retry() {
                 .try_into()
                 .unwrap(),
         );
-        assert_eq!(
-            native_word & !(31 << 5),
-            source & !(31 << 5),
-            "only native address Rn changes for this fixture"
-        );
+        assert_eq!(native_word, native, "one register-offset access");
         unsafe { std::ptr::copy_nonoverlapping(original.as_ptr(), mapping.cast::<u8>(), page) };
         assert_eq!(unsafe { libc::mprotect(mapping, page, libc::PROT_NONE) }, 0);
         let mut state = frame(Isa::A64);

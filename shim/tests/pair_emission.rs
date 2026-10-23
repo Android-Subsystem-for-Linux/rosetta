@@ -8,13 +8,15 @@ use shim::{
 #[test]
 fn ordinary_pairs_keep_one_native_access_and_direct_writeback() {
     // NDK assembler: ldp x0,x1,[x2,#16]; stp w0,w1,[x2],#8;
-    // ldpsw x0,x1,[x2,#-8]!; ldp q30,q31,[x2,#32].
+    // ldpsw x0,x1,[x2,#-8]!; ldp q30,q31,[x2,#32]. Indexed forms advance x2
+    // first (add/sub x2,x2,#8), then access the original mapping in x16.
     for (source, expected) in [
         (0xa941_0440u32, vec![0x8b02_0370, 0xa941_0600]),
-        (0x2881_0440, vec![0x8b02_0370, 0x2881_0600, 0xcb1b_0202]),
-        (0x69ff_0440, vec![0x8b02_0370, 0x69ff_0600, 0xcb1b_0202]),
+        (0x2881_0440, vec![0x8b02_0370, 0x9100_2042, 0x2900_0600]),
+        (0x69ff_0440, vec![0x8b02_0370, 0xd100_2042, 0x697f_0600]),
         (0xad41_7c5e, vec![0x8b02_0370, 0xad41_7e1e]),
     ] {
+        let access = (expected.len() as u32 - 1) * 4;
         let artifact = Compiler::compile(
             Source::new(Isa::A64, 0, source.to_le_bytes().as_slice()).unwrap(),
             Target::new(
@@ -41,13 +43,15 @@ fn ordinary_pairs_keep_one_native_access_and_direct_writeback() {
         assert_eq!(memory.len(), 1);
         assert_eq!(
             (memory[0].start, memory[0].end, memory[0].pc),
-            (4, 8, Pc::Guest(0))
+            (access, access + 4, Pc::Guest(0))
         );
         assert!(
             artifact
                 .state_points()
                 .iter()
-                .any(|point| point.start == 8 && point.pc == Pc::Guest(4) && !point.memory)
+                .any(|point| point.start == access + 4
+                    && point.pc == Pc::Guest(4)
+                    && !point.memory)
         );
     }
 }

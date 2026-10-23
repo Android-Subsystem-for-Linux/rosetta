@@ -30,8 +30,13 @@ pub enum Pc {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Location {
     Hardware(u8),
-    /// 原生 pre/post-index 已完成访存；scratch 中是更新后的映射地址。
+    /// 寄存器中是映射地址（窗口基址 + guest 地址），恢复时减去窗口基址。
     GuestAddress(u8),
+    /// 寄存器已按常数推进（或尚未推进），恢复值为硬件值加 delta。
+    Displaced {
+        hardware: u8,
+        delta: i64,
+    },
     /// 虚拟寄存器驻留在原生 Q 的 64 位 lane；读取目标的原始小端字节。
     VectorLane {
         vector: u8,

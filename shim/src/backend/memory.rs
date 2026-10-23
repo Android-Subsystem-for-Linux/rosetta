@@ -11,7 +11,10 @@ mod simd;
 mod transfer;
 
 use super::{CompileError, Compiler};
-use crate::ir::*;
+use crate::{
+    ir::*,
+    recovery::{Binding, Layout, Location, Pc},
+};
 use dynasm::dynasm;
 use dynasmrt::DynasmApi;
 
@@ -23,22 +26,67 @@ struct MemoryOperand {
     original_base: bool,
     /// 真正留在访存编码中的逻辑索引；保留其原生 abort 别名约束。
     native_index: Option<Register>,
+    /// guest 基址寄存器本身是访存的 Rm（`[X27, Xn]`），故障时原值仍在硬件中。
+    native_base: bool,
+    /// 访存前已推进的普通 GPR 基址及其原值的位置，访存完成前（含故障）有效。
+    advanced: Option<Binding>,
+    /// 后索引：访存完成后才把普通 GPR 基址推进 delta。
+    advance_after: Option<(u8, i16)>,
+}
+
+impl Compiler {
+    /// 访存指令本身的恢复布局：调用方的故障绑定加上已推进基址的原值。
+    fn access_layout(&mut self, mut bindings: Vec<Binding>, operand: &MemoryOperand) -> u32 {
+        bindings.extend(operand.pending_bindings());
+        if bindings.is_empty() {
+            0
+        } else {
+            self.layout(Layout {
+                bindings,
+                ..Layout::default()
+            })
+        }
+    }
 }
 
 impl MemoryOperand {
-    /// 访存编码即全部效果：没有待提交的写回。
+    /// 访存编码即全部效果：没有待提交的写回或推进中的基址。
     fn direct(fields: u32) -> Self {
         Self {
             fields,
             writeback: None,
             original_base: true,
             native_index: None,
+            native_base: false,
+            advanced: None,
+            advance_after: None,
         }
     }
 
     /// 访存编码中的 Rn 字段：x16 中的映射地址，或 A64 硬件 SP。
     fn base_field(&self) -> u32 {
         self.fields & (31 << 5)
+    }
+
+    /// 访存完成以前（含同步故障）基址的恢复绑定。
+    fn pending_bindings(&self) -> impl Iterator<Item = Binding> {
+        self.advanced.into_iter()
+    }
+
+    /// 访存刚完成、基址尚未提交时的恢复绑定。
+    fn committed_bindings(&self) -> impl Iterator<Item = Binding> {
+        let writeback = self.writeback.map(|register| Binding {
+            register,
+            location: Location::GuestAddress(16),
+        });
+        let advance = self.advance_after.map(|(index, delta)| Binding {
+            register: Register::Gpr(index),
+            location: Location::Displaced {
+                hardware: index,
+                delta: i64::from(delta),
+            },
+        });
+        writeback.into_iter().chain(advance)
     }
 }
 
@@ -142,12 +190,14 @@ impl Compiler {
         Ok(16)
     }
 
+    /// `register_form` 为假时（LDAR/STLR 只有 `[Xn]` 形式）不使用寄存器偏移编码。
     fn mapped_address(
         &mut self,
         address: MemoryAddress,
         bytes: u8,
         instruction: &Instruction,
         access: Access,
+        register_form: bool,
     ) -> Result<MemoryOperand, CompileError> {
         let address = match address {
             MemoryAddress::Offset(address) => address,
@@ -155,11 +205,19 @@ impl Compiler {
                 if self.isa != crate::source::Isa::A64 || !(-256..=255).contains(&offset) {
                     return Err(CompileError::Unsupported("indexed memory address"));
                 }
+                let stored =
+                    matches!(access, Access::Write(Value::Register(source)) if source == base);
+                if let Some(operand) = register_form
+                    .then(|| self.register_offset_index(instruction, base, offset, mode, stored))
+                    .flatten()
+                {
+                    return Ok(operand);
+                }
                 let imm9 = (u32::from(offset as u16) & 511) << 12;
                 let indexed = (if mode == IndexMode::Pre { 3 } else { 1 }) << 10;
                 let rn = self.register_base(Value::Register(base), instruction, access)?;
-                // SP: the native writeback is the commit. Other bases: native
-                // writeback into x16, committed to the guest register afterwards.
+                // SP: the native writeback is the commit. Reserved bases: native
+                // writeback into x16, committed to the Frame afterwards.
                 return Ok(MemoryOperand {
                     writeback: (rn == 16).then_some(base),
                     ..MemoryOperand::direct(0x3800_0000 | imm9 | indexed | (rn << 5))
@@ -181,6 +239,18 @@ impl Compiler {
             None
         };
         if let Some(fields) = fields {
+            // [Xn] 用 [X27, Xn] 一条指令访存；SP 与保留寄存器仍按基址映射。
+            if register_form
+                && address.displacement == 0
+                && let Value::Register(base @ Register::Gpr(index)) = address.base
+                && !Self::reserved(index)
+                && self.aliased(base).is_none()
+            {
+                return Ok(MemoryOperand {
+                    native_base: true,
+                    ..MemoryOperand::direct(0x3820_6800 | (u32::from(index) << 16) | (27 << 5))
+                });
+            }
             let rn = self.register_base(address.base, instruction, access)?;
             return Ok(MemoryOperand::direct(fields | (rn << 5)));
         }
@@ -214,11 +284,97 @@ impl Compiler {
         })
     }
 
+    /// 单寄存器访存的普通 GPR 前/后索引改用 `[X27, Xn]` 寄存器偏移：前索引先
+    /// 推进 Xn 再访存，后索引访存后再推进，下一次地址只依赖一条 ADD，不等待
+    /// 访存写回。推进与访存之间的基址由 `Displaced` 恢复。前索引 store 的源
+    /// 等于基址时必须存原值，保留原生写回路径。
+    fn register_offset_index(
+        &mut self,
+        instruction: &Instruction,
+        base: Register,
+        offset: i16,
+        mode: IndexMode,
+        stored: bool,
+    ) -> Option<MemoryOperand> {
+        let Register::Gpr(index) = base else {
+            return None;
+        };
+        if Self::reserved(index) || self.aliased(base).is_some() || stored && mode == IndexMode::Pre
+        {
+            return None;
+        }
+        // LDR/STR (register): option=LSL (011), S=0, Rn=X27, Rm=guest base.
+        let fields = 0x3820_6800 | (u32::from(index) << 16) | (27 << 5);
+        if mode == IndexMode::Post {
+            return Some(MemoryOperand {
+                advance_after: (offset != 0).then_some((index, offset)),
+                ..MemoryOperand::direct(fields)
+            });
+        }
+        let original = Binding {
+            register: base,
+            location: Location::Displaced {
+                hardware: index,
+                delta: -i64::from(offset),
+            },
+        };
+        if offset != 0 {
+            // The ADD itself still recovers the untouched base; only the words
+            // after it see the advanced register.
+            self.code.push_u32(Self::add_immediate(index, offset));
+            let layout = self.layout(Layout {
+                bindings: vec![original],
+                ..Layout::default()
+            });
+            self.checkpoint(Pc::Guest(instruction.pc), layout, false);
+        }
+        Some(MemoryOperand {
+            advanced: (offset != 0).then_some(original),
+            ..MemoryOperand::direct(fields)
+        })
+    }
+
+    /// `ADD/SUB Xn, Xn, #|delta|`，|delta| < 4096。
+    fn add_immediate(index: u8, delta: i16) -> u32 {
+        let operation = if delta < 0 { 0xd100_0000 } else { 0x9100_0000 };
+        operation
+            | (u32::from(delta.unsigned_abs()) << 10)
+            | (u32::from(index) << 5)
+            | u32::from(index)
+    }
+
+    /// 成对访存没有寄存器偏移形式：普通 GPR 的前/后索引先推进基址，再用 x16
+    /// 中的原映射地址访存。访存完成前（含同步故障）原基址仍可由 x16 减窗口
+    /// 基址恢复。保留寄存器的基址不在硬件 GPR 中，继续使用原生写回与提交。
+    fn advance_base(&mut self, instruction: &Instruction, base: Register, offset: i16) -> bool {
+        let Register::Gpr(index) = base else {
+            return false;
+        };
+        if Self::reserved(index) {
+            return false;
+        }
+        if offset == 0 {
+            return true;
+        }
+        let layout = self.layout(Layout {
+            bindings: vec![Binding {
+                register: base,
+                location: Location::GuestAddress(16),
+            }],
+            ..Layout::default()
+        });
+        self.checkpoint(Pc::Guest(instruction.pc), layout, false);
+        self.code.push_u32(Self::add_immediate(index, offset));
+        true
+    }
+
+    /// `sources` 是成对 store 的数据；与基址重合时保留原生写回的原值语义。
     fn pair_address(
         &mut self,
         address: MemoryAddress,
         bytes: u8,
         instruction: &Instruction,
+        sources: &[Register],
     ) -> Result<MemoryOperand, CompileError> {
         let scale = i64::from(bytes);
         let fields = |offset: i64, mode: u32, rn: u32| {
@@ -234,9 +390,26 @@ impl Compiler {
                 }
                 let indexed = if mode == IndexMode::Pre { 3 } else { 1 };
                 let rn = self.register_base(Value::Register(base), instruction, Access::Read)?;
+                if rn == 31 {
+                    return Ok(MemoryOperand::direct(fields(
+                        i64::from(offset),
+                        indexed,
+                        31,
+                    )));
+                }
+                if !sources.contains(&base) && self.advance_base(instruction, base, offset) {
+                    let offset = if mode == IndexMode::Pre { offset } else { 0 };
+                    return Ok(MemoryOperand {
+                        advanced: Some(Binding {
+                            register: base,
+                            location: Location::GuestAddress(16),
+                        }),
+                        ..MemoryOperand::direct(fields(i64::from(offset), 2, 16))
+                    });
+                }
                 return Ok(MemoryOperand {
-                    writeback: (rn == 16).then_some(base),
-                    ..MemoryOperand::direct(fields(i64::from(offset), indexed, rn))
+                    writeback: Some(base),
+                    ..MemoryOperand::direct(fields(i64::from(offset), indexed, 16))
                 });
             }
             MemoryAddress::Offset(address) => address,

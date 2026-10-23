@@ -3,7 +3,7 @@
 use super::{Access, CompileError, Compiler, MemoryOperand};
 use crate::{
     ir::*,
-    recovery::{Binding, Layout, Location, Pc},
+    recovery::{Binding, Location, Pc},
     source::Isa,
 };
 use dynasm::dynasm;
@@ -34,17 +34,15 @@ impl Compiler {
             (Width::Byte | Width::Half, LoadExtension::Sign(Width::Word)) => (3, Width::Word),
             _ => return Err(CompileError::Unsupported("load extension")),
         };
-        let operand = self.mapped_address(address, width.bits() / 8, instruction, Access::Read)?;
+        let operand = self.mapped_address(
+            address,
+            width.bits() / 8,
+            instruction,
+            Access::Read,
+            ordering != Ordering::Acquire,
+        )?;
         let fault_bindings = self.load_fault_bindings(&[destination], address, &operand)?;
-        let fault_layout = if fault_bindings.is_empty() {
-            0
-        } else {
-            self.layout(Layout {
-                bindings: fault_bindings,
-                complete_binary: None,
-                ..Layout::default()
-            })
-        };
+        let fault_layout = self.access_layout(fault_bindings, &operand);
         let partial = self.isa == Isa::X64
             && extension == LoadExtension::Zero
             && matches!(width, Width::Byte | Width::Half);
@@ -65,13 +63,7 @@ impl Compiler {
         } else {
             operand.encode(target, width, opc)
         });
-        let mut bindings = Vec::new();
-        if let Some(base) = operand.writeback {
-            bindings.push(Binding {
-                register: base,
-                location: Location::GuestAddress(16),
-            });
-        }
+        let mut bindings: Vec<_> = operand.committed_bindings().collect();
         if target == 17 {
             let location = if partial {
                 let Register::Gpr(original) = destination else {
@@ -94,7 +86,7 @@ impl Compiler {
         if ordering == Ordering::X64Tso {
             dynasm!(self.code; .arch aarch64; dmb ish);
         }
-        self.commit_base(instruction, operand.writeback, &mut bindings)?;
+        self.commit_base(instruction, &operand, &mut bindings)?;
         if target == 17 {
             self.write(destination, target, destination_width)?;
             self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
@@ -115,12 +107,14 @@ impl Compiler {
             width.bits() / 8,
             instruction,
             Access::Write(source),
+            ordering != Ordering::Release,
         )?;
         let source = self.read(source, 17)?;
         if ordering == Ordering::X64Tso {
             dynasm!(self.code; .arch aarch64; dmb ish);
         }
-        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+        let layout = self.access_layout(Vec::new(), &operand);
+        self.checkpoint(Pc::Guest(instruction.pc), layout, true);
         self.code.push_u32(if ordering == Ordering::Release {
             0x089f_fc00
                 | ((width.bits().trailing_zeros() - 3) << 30)
@@ -129,19 +123,12 @@ impl Compiler {
         } else {
             operand.encode(source, width, 0)
         });
-        let mut bindings: Vec<_> = operand
-            .writeback
-            .into_iter()
-            .map(|register| Binding {
-                register,
-                location: Location::GuestAddress(16),
-            })
-            .collect();
+        let mut bindings: Vec<_> = operand.committed_bindings().collect();
         self.memory_checkpoint(instruction, &bindings);
         if ordering == Ordering::X64Tso {
             dynasm!(self.code; .arch aarch64; dmb ish);
         }
-        self.commit_base(instruction, operand.writeback, &mut bindings)
+        self.commit_base(instruction, &operand, &mut bindings)
     }
 
     pub(in crate::backend) fn prefetch(
@@ -158,6 +145,7 @@ impl Compiler {
             8,
             instruction,
             Access::Prefetch,
+            true,
         )?;
         // PRFM/PRFUM 保留 hint；不是会读取数据或更新状态的 Load。
         self.code.push_u32(operand.encode(hint, Width::Double, 2));

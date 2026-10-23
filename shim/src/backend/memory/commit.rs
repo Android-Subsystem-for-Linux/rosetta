@@ -1,6 +1,6 @@
 //! 已成功访存的寄存器提交；每个中间状态都能直接恢复，不重读 guest 内存。
 
-use super::{CompileError, Compiler};
+use super::{CompileError, Compiler, MemoryOperand};
 use crate::{
     ir::*,
     recovery::{Binding, Layout, Location, Pc},
@@ -25,10 +25,19 @@ impl Compiler {
     pub(super) fn commit_base(
         &mut self,
         instruction: &Instruction,
-        base: Option<Register>,
+        operand: &MemoryOperand,
         bindings: &mut Vec<Binding>,
     ) -> Result<(), CompileError> {
-        let Some(base) = base else { return Ok(()) };
+        if let Some((index, delta)) = operand.advance_after {
+            // 后索引：访存已完成，Displaced 绑定持续到这条 ADD 执行为止。
+            self.code.push_u32(Self::add_immediate(index, delta));
+            bindings.retain(|binding| binding.register != Register::Gpr(index));
+            self.memory_checkpoint(instruction, bindings);
+            return Ok(());
+        }
+        let Some(base) = operand.writeback else {
+            return Ok(());
+        };
         // 原生访存已成功，x16 为更新后的映射地址。只转换一次并提交；
         // 中断恢复也只读寄存器，不重新访问可能变化的 guest 内存。
         if let Register::Gpr(index) = base

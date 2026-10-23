@@ -57,11 +57,14 @@ fn integer_address_modes_preserve_their_commit_semantics() {
     }
     // 在没有原生执行的宿主上，编码结果仍必须匹配已知 A64 指令。
     for (source, expected) in [
-        (0xf85f_f020u32, vec![0x8b01_0370, 0xf85f_f200]), // ldur x0,[x1,#-1]
-        (0xf862_6820, vec![0x8b01_0370, 0xf862_6a00]),    // ldr x0,[x1,x2]
-        (0xf862_d820, vec![0x8b01_0370, 0xf862_da00]),    // ldr x0,[x1,w2,sxtw #3]
-        (0xf840_8c20, vec![0x8b01_0370, 0xf840_8e00, 0xcb1b_0201]), // pre-index
-        (0xf840_8420, vec![0x8b01_0370, 0xf840_8600, 0xcb1b_0201]), // post-index
+        (0xf940_0020u32, vec![0xf861_6b60]), // ldr x0,[x1] -> ldr x0,[x27,x1]
+        (0xf85f_f020, vec![0x8b01_0370, 0xf85f_f200]), // ldur x0,[x1,#-1]
+        (0xf862_6820, vec![0x8b01_0370, 0xf862_6a00]), // ldr x0,[x1,x2]
+        (0xf862_d820, vec![0x8b01_0370, 0xf862_da00]), // ldr x0,[x1,w2,sxtw #3]
+        // Indexed forms use [x27, x1] and a separate ADD of x1, so the next
+        // address depends on one ADD instead of the load writeback.
+        (0xf840_8c20, vec![0x9100_2021, 0xf861_6b60]), // pre-index: add; ldr
+        (0xf840_8420, vec![0xf861_6b60, 0x9100_2021]), // post-index: ldr; add
     ] {
         let artifact = Compiler::compile(
             Source::new(Isa::A64, 0x1000, &source.to_le_bytes()[..]).unwrap(),

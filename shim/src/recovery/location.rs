@@ -12,6 +12,9 @@ impl Location {
             Self::GuestAddress(index) => Ok(Self::Hardware(index)
                 .read(native, frame)?
                 .wrapping_sub(frame.window_base)),
+            Self::Displaced { hardware, delta } => Ok(Self::Hardware(hardware)
+                .read(native, frame)?
+                .wrapping_add_signed(delta)),
             Self::VectorLane { vector, lane } => native
                 .q
                 .get(usize::from(vector))
