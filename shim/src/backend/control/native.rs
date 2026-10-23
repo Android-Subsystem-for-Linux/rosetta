@@ -58,7 +58,6 @@ impl Compiler {
 
     pub(in crate::backend) fn finish_native(&mut self, entry_pc: u64) {
         let stop = self.stop;
-        let host_sp = Frame::HOST_SP;
         let host_slot = NativeControl::HOST_SLOT;
         let host_entry = Frame::ENTRY;
         self.checkpoint_raw(Pc::Exit, 0, false);
@@ -66,11 +65,12 @@ impl Compiler {
             let exit = native.exit;
             let dispatch = NativeControl::DISPATCH as u32;
             self.code.dynamic_label(exit);
-            // Raw entry probes may supply no Control. A zero dispatcher is the
-            // explicit no-catalog path; Frame.ENTRY remains the real shim_leave.
-            // Both local CBZ targets are within this fixed, bounded stub.
+            // Generated code never moves the hardware SP: it is the host save
+            // frame. Raw entry probes may supply no Control; a zero dispatcher
+            // is the explicit no-catalog path and Frame.ENTRY stays shim_leave.
+            // The dispatcher receives this call's Control in x16.
             dynasm!(self.code; .arch aarch64;
-                ldr x16, [x28, host_sp]; ldr x16, [x16, host_slot]; cbz x16, =>stop;
+                ldr x16, [sp, host_slot]; cbz x16, =>stop;
                 ldr x17, [x16, dispatch]; cbz x17, =>stop; br x17);
         }
         self.code.dynamic_label(stop);
@@ -84,9 +84,10 @@ impl Compiler {
             self.checkpoint_raw(Pc::Guest(entry_pc), 0, false);
             self.code.dynamic_label(prefix);
             self.code.push_u32(0xd503_24df); // hint #38 / BTI jc, target of BR.
+            // x16 is the dispatcher's Control. Only this thread's signal handler
+            // sets pending, so program order already orders the plain load.
             dynasm!(self.code; .arch aarch64;
-                ldr x16, [x28, host_sp]; ldr x16, [x16, host_slot];
-                ldr x16, [x16, pending_offset]; ldar w16, [x16];
+                ldr x16, [x16, pending_offset]; ldr w16, [x16];
                 cbnz w16, =>pending; b =>entry; =>pending);
             // Frame.pc already contains the captured destination; preserve it
             // and the sticky pending word, then let shim_leave save the full bank.

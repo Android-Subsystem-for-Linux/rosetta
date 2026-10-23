@@ -6,6 +6,7 @@ mod fixture;
 mod misses;
 mod publication;
 mod recovery;
+mod session;
 
 use super::*;
 use crate::runtime::{NativeCache, files::Table, memory::AddressSpace};

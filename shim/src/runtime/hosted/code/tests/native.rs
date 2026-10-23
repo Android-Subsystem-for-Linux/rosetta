@@ -34,7 +34,7 @@ impl Catalog {
 
     fn slot(&self, pc: u64) -> *mut NativeEntry {
         let cache = self.code.native_cache();
-        let index = ((pc >> 2) as usize) & NativeCache::SLOT_MASK;
+        let index = NativeCache::slot(pc);
         // 按固定 dispatcher 使用的真实 ABI 读取原子槽，不增加测试生产入口。
         let slots = unsafe {
             (Arc::as_ptr(&cache).cast::<u8>().add(NativeCache::SLOTS))

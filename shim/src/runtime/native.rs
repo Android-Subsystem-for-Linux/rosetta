@@ -1,8 +1,10 @@
 //! 原生分派只读目录头；真实所有权仍在 Hosted Code.entries。
 mod cache;
 mod executable;
+mod session;
 
 pub use cache::NativeCache;
+pub(in crate::runtime) use session::NativeSession;
 
 #[repr(C)]
 pub(crate) struct NativeEntry {

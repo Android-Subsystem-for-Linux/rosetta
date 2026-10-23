@@ -1,5 +1,5 @@
 //! 单线程原生执行边界：活动登记、现场与冷退出由同一个执行者负责。
-use super::{Executable, Fault, NativeCache, Wake, signal};
+use super::{Executable, Fault, NativeCache, Wake, native::NativeSession, signal};
 use crate::{ir::ExitKind, state::Frame};
 use std::io;
 use std::{os::fd::OwnedFd, sync::atomic::AtomicU32};
@@ -14,6 +14,7 @@ pub enum Stop {
 
 pub struct ExecutionThread {
     registration: signal::Registration,
+    native: NativeSession,
 }
 
 impl ExecutionThread {
@@ -36,6 +37,7 @@ impl ExecutionThread {
         );
         Ok(Self {
             registration: signal::Registration::new()?,
+            native: NativeSession::default(),
         })
     }
 
@@ -97,8 +99,13 @@ impl ExecutionThread {
                 .add(executable.offset)
         };
         let stop = unsafe {
-            self.registration
-                .execute(executable, frame, address as u64, message, native)
+            self.registration.execute(
+                executable,
+                frame,
+                address as u64,
+                message,
+                native.map(|cache| (cache, &mut self.native)),
+            )
         };
         frame.host_sp = 0;
         frame.entry = 0;

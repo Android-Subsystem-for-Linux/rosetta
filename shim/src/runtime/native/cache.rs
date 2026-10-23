@@ -9,14 +9,14 @@ use std::sync::{
 #[repr(C)]
 pub struct NativeCache {
     epoch: AtomicU64,
-    slots: [AtomicPtr<NativeEntry>; 1024],
+    slots: [AtomicPtr<NativeEntry>; NativeCache::SLOT_COUNT],
 }
 
 impl Default for NativeCache {
     fn default() -> Self {
         Self {
             epoch: AtomicU64::new(0),
-            slots: [const { AtomicPtr::new(std::ptr::null_mut()) }; 1024],
+            slots: [const { AtomicPtr::new(std::ptr::null_mut()) }; Self::SLOT_COUNT],
         }
     }
 }
@@ -24,7 +24,9 @@ impl Default for NativeCache {
 impl NativeCache {
     pub(crate) const EPOCH: usize = core::mem::offset_of!(Self, epoch);
     pub(crate) const SLOTS: usize = core::mem::offset_of!(Self, slots);
-    pub(crate) const SLOT_MASK: usize = 1023;
+    /// 槽号是 guest PC 的 [2, 2 + SLOT_BITS) 位；会话戳表使用同一槽号。
+    pub(crate) const SLOT_BITS: usize = 10;
+    pub(crate) const SLOT_COUNT: usize = 1 << Self::SLOT_BITS;
 
     pub(crate) fn publication_epoch(&self) -> u64 {
         self.epoch.load(Ordering::Acquire)
@@ -44,8 +46,12 @@ impl NativeCache {
         if executable.artifact().chain_offset().is_none() {
             return;
         }
-        let index = ((executable.native.guest_pc >> 2) as usize) & Self::SLOT_MASK;
-        self.slots[index].store(executable.native_entry(), Ordering::Release);
+        self.slots[Self::slot(executable.native.guest_pc)]
+            .store(executable.native_entry(), Ordering::Release);
+    }
+
+    pub(in crate::runtime) fn slot(pc: u64) -> usize {
+        ((pc >> 2) as usize) & (Self::SLOT_COUNT - 1)
     }
 
     /// 映射 writer/退休路径先清槽，再释放 entries 的 owner；不改变发布 epoch。

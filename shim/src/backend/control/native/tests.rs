@@ -111,7 +111,7 @@ fn control_edges_chain_but_syscall_ic_isb_keep_the_real_stop() {
             .unwrap();
         assert_eq!(
             branch_target(&code, first),
-            prefix - if chain { 32 } else { 8 },
+            prefix - if chain { 28 } else { 8 },
             "{instruction:08x}"
         );
         assert_eq!(word(&code, prefix - 8), ldr(17, 28, Frame::ENTRY));
@@ -124,9 +124,9 @@ fn control_edges_chain_but_syscall_ic_isb_keep_the_real_stop() {
         .iter()
         .filter(|point| point.pc == Pc::Exit)
         .flat_map(|point| (point.start..point.end).step_by(4))
-        .find(|&offset| offset < prefix - 32 && word(&code, offset) & 0xfc00_0000 == 0x1400_0000)
+        .find(|&offset| offset < prefix - 28 && word(&code, offset) & 0xfc00_0000 == 0x1400_0000)
         .unwrap();
-    assert_eq!(branch_target(&code, last_body), prefix - 32);
+    assert_eq!(branch_target(&code, last_body), prefix - 28);
 }
 
 #[test]
@@ -171,7 +171,7 @@ fn middle_guest_entry_returns_to_the_original_prologue_not_source_minimum() {
     assert_eq!(code.source().start(), 0x1000);
     assert_eq!(code.entry(), 0x1004);
     let prefix = code.chain_offset().unwrap();
-    assert_eq!(branch_target(&code, prefix + 24), 0);
+    assert_eq!(branch_target(&code, prefix + 16), 0);
     assert_eq!(branch_target(&code, 0), 8);
     assert!(
         code.state_points()

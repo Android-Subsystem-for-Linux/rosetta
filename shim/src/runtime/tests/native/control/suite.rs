@@ -24,24 +24,25 @@ impl Case {
             segment,
             offset,
         };
-        let owner = Self::word(Mode::Hit, Segment::Helper, 0xffff_fc00, 0xc89f_fc00);
-        let restore = Self::word(Mode::Hit, Segment::Helper, u32::MAX, 0xf940_2be0);
+        // STR x1,[x0] publishes the owner; the first LDP x0,x1,[sp],#16 is the
+        // hit restore, LDR x17,[x28,#ENTRY] the shared miss path.
+        let owner = Self::word(Mode::Hit, Segment::Helper, u32::MAX, 0xf900_0001);
+        let restore = Self::word(Mode::Hit, Segment::Helper, u32::MAX, 0xa8c1_07e0);
+        let entry = 0xf940_0000 | ((Frame::ENTRY / 8) << 10) | (28 << 5) | 17;
+        let miss = Self::word(Mode::TagMiss, Segment::Helper, u32::MAX, entry);
         let sync = Self::word(Mode::Epoch, Segment::Helper, u32::MAX, 0xd503_3fdf);
         let [load16, load8, load4] = Self::source_load_offsets();
         let target = Program::target();
         let store = Program::exit_store(&target);
         vec![
             make(Mode::Hit, Segment::Helper, 0),
-            make(Mode::Hit, Segment::Helper, 12), // partly spilled GP bank.
+            make(Mode::Hit, Segment::Helper, 4), // x0/x1 spilled, slot not read.
+            // The first hit of a session takes the full source check.
             Self::word(Mode::Hit, Segment::Helper, 0xfc00_0000, 0x9400_0000),
             owner,
             make(Mode::Hit, Segment::Helper, owner.offset + 4),
             restore,
-            make(
-                Mode::Hit,
-                Segment::Helper,
-                Self::helper().end - Self::helper().start - 4,
-            ),
+            make(Mode::Hit, Segment::Helper, restore.offset + 4),
             make(Mode::Hit, Segment::Compare, load16),
             make(Mode::Hit, Segment::Compare, load8),
             make(Mode::Hit, Segment::Compare, load4),
@@ -51,9 +52,15 @@ impl Case {
             make(Mode::Hit, Segment::Prefix, store - 8),
             make(Mode::Hit, Segment::PendingPrefix, store),
             make(Mode::Hit, Segment::PendingPrefix, store + 4),
-            make(Mode::TagMiss, Segment::Helper, restore.offset),
-            make(Mode::GuardMiss, Segment::Helper, restore.offset),
-            make(Mode::ReturnGuardMiss, Segment::Helper, restore.offset),
+            miss,
+            make(Mode::GuardMiss, Segment::Helper, miss.offset),
+            make(Mode::ReturnGuardMiss, Segment::Helper, miss.offset),
+            // Last helper word: the failed source check rejoining the miss path.
+            make(
+                Mode::GuardMiss,
+                Segment::Helper,
+                Self::helper().end - Self::helper().start - 4,
+            ),
         ]
     }
 

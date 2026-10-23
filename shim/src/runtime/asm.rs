@@ -15,10 +15,11 @@ control_pending = const NativeControl::PENDING, control_message = const NativeCo
 // One input text section keeps the private compare call in range without a
 // linker veneer that could overwrite its x16/x17 descriptor/cursor contract.
 core::arch::global_asm!(concat!(include_str!("asm/source.S"), include_str!("asm/dispatch.S")),
-frame_pc = const Frame::PC, frame_host_sp = const Frame::HOST_SP, frame_entry = const Frame::ENTRY,
-control_slot = const NativeControl::HOST_SLOT, control_cache = const NativeControl::CACHE,
-control_current = const NativeControl::CURRENT, control_seen = const NativeControl::SEEN,
-cache_slot_mask = const NativeCache::SLOT_MASK, cache_slots = const NativeCache::SLOTS,
+frame_pc = const Frame::PC, frame_entry = const Frame::ENTRY,
+control_cache = const NativeControl::CACHE, control_current = const NativeControl::CURRENT,
+control_seen = const NativeControl::SEEN, control_stamps = const NativeControl::STAMPS,
+control_session = const NativeControl::SESSION,
+cache_slot_bits = const NativeCache::SLOT_BITS, cache_slots = const NativeCache::SLOTS,
 cache_epoch = const NativeCache::EPOCH, native_pc = const NativeEntry::PC,
 native_chain_pc = const NativeEntry::CHAIN_PC, native_segments = const NativeEntry::SEGMENTS,
 native_count = const NativeEntry::COUNT, segment_size = const NativeSegment::SIZE,
