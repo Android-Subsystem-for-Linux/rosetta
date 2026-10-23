@@ -30,6 +30,7 @@ mod protocol_geometry;
 mod pstate;
 mod queue;
 mod recovery;
+mod regions;
 mod registers;
 mod reservation;
 mod signal_info;

@@ -12,8 +12,6 @@ impl Compiler {
     ) -> Result<Artifact, CompileError> {
         let (source, entry_pc, instructions, deferred) = block.into_parts();
         let aliases = aliases::Aliases::plan(&instructions, source.isa())?;
-        let mut code = VecAssembler::new(0);
-        let stop = code.new_dynamic_label();
         let mut targets: BTreeSet<_> = instructions
             .iter()
             .filter_map(|instruction| match instruction.operation {
@@ -36,9 +34,74 @@ impl Compiler {
         {
             targets.insert(entry_pc);
         }
+        let mut compiler = Self::assemble(
+            &source,
+            entry_pc,
+            &instructions,
+            &targets,
+            aliases,
+            control::BranchLayout::Short,
+        )?;
+        if !compiler.branches_fit()? {
+            let aliases = std::mem::take(&mut compiler.aliases);
+            // 丢弃上一遍的字节/恢复记录后再发射，不叠加两份产物的峰值占用。
+            drop(compiler);
+            compiler = Self::assemble(
+                &source,
+                entry_pc,
+                &instructions,
+                &targets,
+                aliases,
+                control::BranchLayout::Long,
+            )?;
+            // 全长布局是任意短/长组合的跨度上界。缩短分支只移除四字节，
+            // 不会增加原分支 PC 到原目标 label 的绝对距离；至多三次发射。
+            let long = compiler.required_long_branches()?;
+            if long.len() < compiler.branch_sites.len() {
+                let aliases = std::mem::take(&mut compiler.aliases);
+                drop(compiler);
+                compiler = Self::assemble(
+                    &source,
+                    entry_pc,
+                    &instructions,
+                    &targets,
+                    aliases,
+                    control::BranchLayout::Compact(long),
+                )?;
+            }
+        }
+        let mut layouts: Vec<_> = compiler.layouts.into_iter().collect();
+        layouts.sort_unstable_by_key(|(_, index)| *index);
+        let layouts = layouts.into_iter().map(|(layout, _)| layout).collect();
+        let code = compiler
+            .code
+            .finalize()
+            .map_err(|e| CompileError::Relocation(e.to_string()))?;
+        Ok(Artifact {
+            source,
+            entry: entry_pc,
+            deferred,
+            target,
+            code,
+            points: compiler.points,
+            instruction_count: instructions.len(),
+            layouts,
+        })
+    }
+
+    fn assemble(
+        source: &Source,
+        entry_pc: u64,
+        instructions: &[Instruction],
+        targets: &BTreeSet<u64>,
+        aliases: aliases::Aliases,
+        branch_layout: control::BranchLayout,
+    ) -> Result<Self, CompileError> {
+        let mut code = VecAssembler::new(0);
+        let stop = code.new_dynamic_label();
         let labels = targets
-            .into_iter()
-            .map(|pc| (pc, code.new_dynamic_label()))
+            .iter()
+            .map(|&pc| (pc, code.new_dynamic_label()))
             .collect();
         let mut compiler = Self {
             code,
@@ -54,6 +117,8 @@ impl Compiler {
             active_start: 0,
             sp_aligned: false,
             sp_faults: Vec::new(),
+            branch_sites: Vec::new(),
+            branch_layout,
             aliases,
             recovery_base: Layout::default(),
             recovery_base_id: 0,
@@ -67,7 +132,7 @@ impl Compiler {
             dynasm!(compiler.code; .arch aarch64; b =>label);
         }
         let mut next_pc = instructions.first().map_or(entry_pc, |first| first.pc);
-        for instruction in &instructions {
+        for instruction in instructions {
             if instruction.pc != next_pc {
                 compiler.checkpoint(Pc::Guest(next_pc), 0, false);
                 compiler.exit(ExitKind::Fallthrough, Value::Immediate(next_pc), 0)?;
@@ -95,22 +160,6 @@ impl Compiler {
         // 原生返回地址在 Frame，不从 guest LR 或地址高位猜测。
         dynasm!(compiler.code; .arch aarch64; ldr x17, [x28, entry]; br x17);
         compiler.flush();
-        let mut layouts: Vec<_> = compiler.layouts.into_iter().collect();
-        layouts.sort_unstable_by_key(|(_, index)| *index);
-        let layouts = layouts.into_iter().map(|(layout, _)| layout).collect();
-        let code = compiler
-            .code
-            .finalize()
-            .map_err(|e| CompileError::Relocation(e.to_string()))?;
-        Ok(Artifact {
-            source,
-            entry: entry_pc,
-            deferred,
-            target,
-            code,
-            points: compiler.points,
-            instruction_count: instructions.len(),
-            layouts,
-        })
+        Ok(compiler)
     }
 }

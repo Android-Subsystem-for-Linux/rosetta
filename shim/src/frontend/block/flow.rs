@@ -2,6 +2,25 @@ use super::*;
 use crate::ir::{BarrierOp, CacheOp, Condition, ExitKind, Operation, Register, Value};
 
 impl Scanner {
+    pub(super) fn constant_condition(condition: Option<Condition>) -> Option<bool> {
+        match condition {
+            None | Some(Condition::A64(14 | 15)) => Some(true),
+            Some(
+                Condition::Zero {
+                    register: Register::Zero,
+                    nonzero,
+                    ..
+                }
+                | Condition::Bit {
+                    register: Register::Zero,
+                    nonzero,
+                    ..
+                },
+            ) => Some(!nonzero),
+            _ => None,
+        }
+    }
+
     pub(super) fn edges(&mut self, instruction: &Instruction, active: bool) {
         let next = instruction.next_pc();
         match instruction.operation {
@@ -14,26 +33,11 @@ impl Scanner {
                 target,
                 condition,
             } => {
-                let constant = match condition {
-                    None | Some(Condition::A64(14 | 15)) => Some(true),
-                    Some(
-                        Condition::Zero {
-                            register: Register::Zero,
-                            nonzero,
-                            ..
-                        }
-                        | Condition::Bit {
-                            register: Register::Zero,
-                            nonzero,
-                            ..
-                        },
-                    ) => Some(!nonzero),
-                    _ => None,
-                };
+                let constant = Self::constant_condition(condition);
                 if constant != Some(false)
                     && kind == ExitKind::Jump
                     && let Value::Immediate(target) = target
-                    && (active || self.nodes.contains_key(&target))
+                    && (active || !self.exclusive || self.nodes.contains_key(&target))
                 {
                     self.pending.push((target, active));
                 }

@@ -1,4 +1,4 @@
-//! 唯一的临时编译输入；普通前缀线性扫描，独占区域分析真实片段中的 CFG。
+//! 唯一的临时编译输入；普通区域沿已取源码扩 CFG，独占路径可请求真实缺页。
 mod finish;
 mod flow;
 mod linear;
@@ -29,7 +29,7 @@ pub struct Block {
 #[derive(Debug)]
 pub enum Scan {
     Complete(Block),
-    /// 实际可达但尚未取得的指令；调用者只扩取其所在页。
+    /// 独占路径实际可达但尚未取得的指令；调用者只扩取其所在页。
     More {
         pc: u64,
     },
@@ -76,31 +76,28 @@ impl Block {
             let instruction = match decode(Isa::A64, bytes, pc, features) {
                 Ok(instruction) => instruction,
                 Err(error) if instructions.is_empty() => return Err(error),
-                Err(_) => break,
+                Err(error) => Scanner::decode_failure(pc, error),
             };
             pc = instruction.next_pc();
             let opens = Scanner::opens(&instruction);
             let terminal = Scanner::terminal(&instruction);
             instructions.push(instruction);
-            if opens {
-                let mut scanner = Scanner::new(
-                    entry,
-                    source,
-                    features,
-                    MAX_SOURCE_BYTES,
-                    partial,
-                    instructions,
-                );
-                if let Some(pc) = scanner.run()? {
-                    return Ok(Scan::More { pc });
-                }
-                return scanner.finish().map(Scan::Complete);
-            }
-            if terminal {
+            if opens || terminal {
                 break;
             }
         }
-        Self::from_nodes(source, entry, instructions, Vec::new()).map(Scan::Complete)
+        let mut scanner = Scanner::new(
+            entry,
+            source,
+            features,
+            MAX_SOURCE_BYTES,
+            partial,
+            instructions,
+        );
+        if let Some(pc) = scanner.run()? {
+            return Ok(Scan::More { pc });
+        }
+        scanner.finish().map(Scan::Complete)
     }
 
     pub fn source(&self) -> &Source {
@@ -126,6 +123,8 @@ struct Scanner {
     features: A64Features,
     budget: usize,
     partial: bool,
+    /// 原前缀已开启的独占区域；不同于 worklist 中动态的 monitor 状态。
+    exclusive: bool,
     nodes: BTreeMap<u64, Instruction>,
     seen: BTreeSet<(u64, bool)>,
     pending: Vec<(u64, bool)>,

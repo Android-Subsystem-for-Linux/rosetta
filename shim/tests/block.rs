@@ -8,6 +8,8 @@ use shim::{
 mod block {
     mod boundaries;
     mod exclusive;
+    mod ordinary;
+    mod ordinary_boundaries;
     mod partial;
     mod segments;
 }
@@ -34,10 +36,17 @@ fn complete(pc: u64, words: &[u32]) -> Block {
 }
 
 #[test]
-fn ordinary_prefix_preserves_first_error_and_stops_before_future_error() {
+fn ordinary_entry_errors_stay_real_and_future_errors_are_typed_nodes() {
     let block = complete(0x1000, &[NOP, 0xffff_ffff]);
-    assert_eq!(block.source().segments()[0].bytes(), NOP.to_le_bytes());
-    assert_eq!(block.instructions().len(), 1);
+    assert_eq!(block.source().byte_len(), 8);
+    assert_eq!(block.instructions().len(), 2);
+    assert!(matches!(
+        block.instructions()[1].operation,
+        Operation::Exit {
+            kind: ExitKind::UndefinedInstruction,
+            ..
+        }
+    ));
     assert!(
         Block::scan(
             0x1000,
@@ -50,6 +59,16 @@ fn ordinary_prefix_preserves_first_error_and_stops_before_future_error() {
         Block::scan(0x1000, source(0x1004, &[NOP]), A64Features::new(false)),
         Err(DecodeError::Truncated { pc: 0x1000, .. })
     ));
+}
+
+#[test]
+fn linear_keeps_the_complete_explicit_input_after_control_boundaries() {
+    let input = source(0x1000, &[RET, NOP]);
+    let linear = Block::linear(input.clone(), A64Features::new(false)).unwrap();
+    assert_eq!(linear.source(), &input);
+    assert_eq!(linear.instructions().len(), 2);
+    assert_eq!(complete(0x1000, &[RET, NOP]).instructions().len(), 1);
+    assert!(Block::linear(source(0x1000, &[RET, 0xffff_ffff]), A64Features::new(false)).is_err());
 }
 
 #[test]

@@ -3,7 +3,7 @@
 use super::Compiler;
 use crate::ir::*;
 use dynasm::dynasm;
-use dynasmrt::{DynasmApi, DynasmLabelApi};
+use dynasmrt::DynasmApi;
 
 #[expect(
     clippy::useless_conversion,
@@ -14,7 +14,8 @@ impl Compiler {
         if base == Value::Register(Register::Sp) && !self.sp_aligned {
             let fault = self.code.new_dynamic_label();
             // 原始逻辑 SP 必须对齐；位移后的有效地址不参与本项检查。
-            dynasm!(self.code; .arch aarch64; and x17, X(hardware), 15; cbnz x17, =>fault);
+            dynasm!(self.code; .arch aarch64; and x17, X(hardware), 15);
+            self.zero_condition(17, true, true, fault);
             self.sp_faults
                 .push((fault, instruction.pc, instruction.length));
             self.sp_aligned = true;

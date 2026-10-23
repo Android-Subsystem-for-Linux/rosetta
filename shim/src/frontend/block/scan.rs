@@ -16,6 +16,7 @@ impl Scanner {
             features,
             budget,
             partial,
+            exclusive: instructions.iter().any(Self::opens),
             nodes: instructions
                 .into_iter()
                 .map(|instruction| (instruction.pc, instruction))
@@ -31,19 +32,18 @@ impl Scanner {
     }
 
     pub(super) fn terminal(instruction: &Instruction) -> bool {
-        matches!(
-            instruction.operation,
-            Operation::Exit {
-                condition: None,
-                ..
-            } | Operation::Cache {
+        match instruction.operation {
+            Operation::Exit { condition, .. } => Self::constant_condition(condition) == Some(true),
+            Operation::Cache {
                 kind: CacheOp::InvalidateInstruction,
                 ..
-            } | Operation::Barrier {
+            }
+            | Operation::Barrier {
                 kind: BarrierOp::Isb,
                 ..
-            }
-        )
+            } => true,
+            _ => false,
+        }
     }
 
     pub(super) fn unsupported(&self, pc: u64, detail: impl Into<String>) -> DecodeError {
@@ -51,6 +51,22 @@ impl Scanner {
             isa: Isa::A64,
             pc,
             detail: detail.into(),
+        }
+    }
+
+    pub(super) fn decode_failure(pc: u64, error: DecodeError) -> Instruction {
+        Instruction {
+            pc,
+            length: 4,
+            operation: Operation::Exit {
+                kind: if matches!(error, DecodeError::Invalid { .. }) {
+                    ExitKind::UndefinedInstruction
+                } else {
+                    ExitKind::UnsupportedInstruction
+                },
+                target: Value::Immediate(pc),
+                condition: None,
+            },
         }
     }
 
@@ -102,22 +118,15 @@ impl Scanner {
             } else {
                 match decode(Isa::A64, bytes, pc, self.features) {
                     Ok(instruction) => instruction,
-                    Err(error) => Instruction {
-                        pc,
-                        length: 4,
-                        operation: Operation::Exit {
-                            kind: if matches!(error, DecodeError::Invalid { .. }) {
-                                ExitKind::UndefinedInstruction
-                            } else {
-                                ExitKind::UnsupportedInstruction
-                            },
-                            target: Value::Immediate(pc),
-                            condition: None,
-                        },
-                    },
+                    Err(error) => Self::decode_failure(pc, error),
                 }
             };
             self.seen.insert((pc, active));
+            if !self.exclusive && Self::opens(&instruction) {
+                // 普通扩图在新 LDXR 前冷切，不扩大整个产物的别名借用范围。
+                // 记录 seen 防止重复译码，但不发布节点、字节或 ready deferred。
+                continue;
+            }
             self.edges(&instruction, active);
             self.nodes.insert(pc, instruction);
         }
