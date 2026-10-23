@@ -32,7 +32,10 @@ impl Arena {
         *FEATURES.get_or_init(|| {
             // 系统 HWCAP 跨核有效，不采用 target-feature=+dit 的编译期假设。
             let hwcap = unsafe { libc::getauxval(libc::AT_HWCAP) };
-            A64Features::new(hwcap & libc::HWCAP_DIT != 0)
+            A64Features::new(
+                hwcap & libc::HWCAP_DIT != 0,
+                hwcap & libc::HWCAP_ATOMICS != 0,
+            )
         })
     }
 

@@ -7,6 +7,7 @@ use crate::{
 
 mod address_space;
 mod arena;
+mod atomic;
 mod boundary_cost;
 mod cache;
 mod context_faults;
@@ -35,6 +36,7 @@ mod recovery;
 mod regions;
 mod registers;
 mod reservation;
+mod rmw;
 mod signal_info;
 mod signal_stack;
 mod source_compare;
@@ -61,7 +63,7 @@ impl<const N: usize> std::ops::DerefMut for Bytes<N> {
 }
 
 fn target() -> crate::target::Target {
-    let features = crate::target::A64Features::new(false);
+    let features = crate::target::A64Features::new(false, false);
     crate::target::Target::new(features, features).unwrap()
 }
 

@@ -16,7 +16,11 @@ fn data_abort_restores_current_guest_base_after_native_rn_is_remapped() {
         .collect();
     let artifact = Compiler::compile(
         Source::new(Isa::A64, 0x1000, source).unwrap(),
-        Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+        Target::new(
+            A64Features::new(false, false),
+            A64Features::new(false, false),
+        )
+        .unwrap(),
     )
     .unwrap();
     let point = artifact

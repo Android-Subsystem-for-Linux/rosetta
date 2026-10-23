@@ -65,7 +65,7 @@ fn simd_pair_preserves_register_file_and_byte_scaled_addressing() {
                         Isa::A64,
                         &word.to_le_bytes(),
                         0x1000,
-                        A64Features::new(false)
+                        A64Features::new(false, false)
                     ),
                     Err(DecodeError::Invalid { .. })
                 ),

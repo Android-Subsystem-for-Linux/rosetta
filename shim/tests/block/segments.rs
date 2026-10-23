@@ -11,7 +11,7 @@ fn a_closed_monitor_uses_readable_code_on_both_sides_of_a_hole() {
     )
     .unwrap();
     let Scan::Complete(block) =
-        Block::scan(0x1000, input.clone(), A64Features::new(false)).unwrap()
+        Block::scan(0x1000, input.clone(), A64Features::new(false, false)).unwrap()
     else {
         panic!("both actual code fragments are present");
     };
@@ -61,7 +61,7 @@ fn an_available_fragment_is_not_deferred_with_another_edge_still_missing() {
         ],
     )
     .unwrap();
-    let block = Block::partial(0x1000, input.clone(), A64Features::new(false)).unwrap();
+    let block = Block::partial(0x1000, input.clone(), A64Features::new(false, false)).unwrap();
     assert_eq!(block.source(), &input);
     assert_eq!(block.deferred(), [0x2000]);
     assert!(

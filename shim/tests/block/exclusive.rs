@@ -3,7 +3,12 @@ use super::super::*;
 #[test]
 fn cross_page_monitor_requires_only_reachable_source_extension() {
     assert!(matches!(
-        Block::scan(0x1ffc, source(0x1ffc, &[LOAD]), A64Features::new(false)).unwrap(),
+        Block::scan(
+            0x1ffc,
+            source(0x1ffc, &[LOAD]),
+            A64Features::new(false, false)
+        )
+        .unwrap(),
         Scan::More { pc: 0x2000 }
     ));
     let block = complete(0x1ffc, &[LOAD, STORE, RET]);
@@ -85,7 +90,7 @@ fn closed_linear_source_does_not_require_ordinary_bytes_past_its_end() {
         vec![LOAD, 0x2a03_0042, STORE, 0x35ff_ffa4],
     ] {
         let source = Source::new(Isa::A64, 0x1000, bytes(&words)).unwrap();
-        let block = Block::linear(source, A64Features::new(false)).unwrap();
+        let block = Block::linear(source, A64Features::new(false, false)).unwrap();
         assert_eq!(block.instructions().len(), words.len());
         assert!(block.deferred().is_empty());
     }

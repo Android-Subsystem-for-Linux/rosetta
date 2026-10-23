@@ -104,8 +104,11 @@ impl Layout {
         // 测试调用者冻结该代码页直到本会话退出；经真实Source/Compiler发射，
         // 不在peer中手算 guest 运算或调用原生函数代替翻译。
         let bytes = unsafe { std::slice::from_raw_parts(host as *const u8, 16) };
-        let target = Target::new(A64Features::new(false), A64Features::new(false))
-            .map_err(io::Error::other)?;
+        let target = Target::new(
+            A64Features::new(false, false),
+            A64Features::new(false, false),
+        )
+        .map_err(io::Error::other)?;
         let artifact = Compiler::compile(
             Source::new(Isa::A64, PC, bytes).map_err(io::Error::other)?,
             target,

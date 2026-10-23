@@ -7,7 +7,7 @@ mod system;
 pub use control::{Condition, ExitKind, InvalidExit};
 pub use memory::{
     Address, AddressIndex, Extend, IndexMode, LoadExtension, MemoryAddress, MemoryDirection,
-    Ordering, SimdRegisters, SimdWidth,
+    Ordering, Rmw, SimdRegisters, SimdWidth,
 };
 pub use system::{BarrierOp, CacheOp};
 
@@ -109,6 +109,25 @@ pub enum Operation {
         address: MemoryAddress,
         width: Width,
         ordering: Ordering,
+    },
+    /// 单寄存器 CAS：expected 同时是比较输入和旧内存值的输出；不改变标志位。
+    CompareSwap {
+        expected: Register,
+        desired: Register,
+        base: Register,
+        width: Width,
+        acquire: bool,
+        release: bool,
+    },
+    /// LSE 标量读改写：destination 返回原值，ZR 保留 store 别名语义。
+    AtomicRmw {
+        kind: Rmw,
+        source: Register,
+        destination: Register,
+        base: Register,
+        width: Width,
+        acquire: bool,
+        release: bool,
     },
     /// 原生独占区间的开始；byte/half/word 结果均零扩展到 64 位。
     ExclusiveLoad {

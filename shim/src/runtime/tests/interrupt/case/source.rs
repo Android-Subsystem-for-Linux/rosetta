@@ -33,7 +33,8 @@ impl Case {
     }
 
     fn build(self, pc: u64, bytes: &[u8]) -> Executable {
-        let features = crate::target::A64Features::new(matches!(self.mode, Mode::Dit { .. }));
+        let features =
+            crate::target::A64Features::new(matches!(self.mode, Mode::Dit { .. }), false);
         let target = crate::target::Target::new(features, features).unwrap();
         let artifact =
             Compiler::compile(Source::new(self.isa, pc, bytes).unwrap(), target).unwrap();

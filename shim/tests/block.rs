@@ -29,7 +29,7 @@ fn source(pc: u64, words: &[u32]) -> Source {
 }
 
 fn complete(pc: u64, words: &[u32]) -> Block {
-    match Block::scan(pc, source(pc, words), A64Features::new(false)).unwrap() {
+    match Block::scan(pc, source(pc, words), A64Features::new(false, false)).unwrap() {
         Scan::Complete(block) => block,
         Scan::More { pc } => panic!("unexpected missing source: {pc:#x}"),
     }
@@ -51,12 +51,16 @@ fn ordinary_entry_errors_stay_real_and_future_errors_are_typed_nodes() {
         Block::scan(
             0x1000,
             source(0x1000, &[0xffff_ffff]),
-            A64Features::new(false)
+            A64Features::new(false, false)
         )
         .is_err()
     );
     assert!(matches!(
-        Block::scan(0x1000, source(0x1004, &[NOP]), A64Features::new(false)),
+        Block::scan(
+            0x1000,
+            source(0x1004, &[NOP]),
+            A64Features::new(false, false)
+        ),
         Err(DecodeError::Truncated { pc: 0x1000, .. })
     ));
 }
@@ -64,23 +68,29 @@ fn ordinary_entry_errors_stay_real_and_future_errors_are_typed_nodes() {
 #[test]
 fn linear_keeps_the_complete_explicit_input_after_control_boundaries() {
     let input = source(0x1000, &[RET, NOP]);
-    let linear = Block::linear(input.clone(), A64Features::new(false)).unwrap();
+    let linear = Block::linear(input.clone(), A64Features::new(false, false)).unwrap();
     assert_eq!(linear.source(), &input);
     assert_eq!(linear.instructions().len(), 2);
     assert_eq!(complete(0x1000, &[RET, NOP]).instructions().len(), 1);
-    assert!(Block::linear(source(0x1000, &[RET, 0xffff_ffff]), A64Features::new(false)).is_err());
+    assert!(
+        Block::linear(
+            source(0x1000, &[RET, 0xffff_ffff]),
+            A64Features::new(false, false)
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn hosted_budget_does_not_limit_general_linear_compilation() {
     let words = vec![NOP; MAX_SOURCE_BYTES / 4 + 1];
     let source = Source::new(Isa::A64, 0x1000, bytes(&words)).unwrap();
-    let linear = Block::linear(source, A64Features::new(false)).unwrap();
+    let linear = Block::linear(source, A64Features::new(false, false)).unwrap();
     assert_eq!(linear.instructions().len(), words.len());
     let hosted = complete(0x1000, &words);
     assert_eq!(hosted.source().byte_len(), MAX_SOURCE_BYTES);
     let x64 = Source::new(Isa::X64, 0x1000, vec![0x90; MAX_SOURCE_BYTES + 1]).unwrap();
-    let x64 = Block::linear(x64, A64Features::new(false)).unwrap();
+    let x64 = Block::linear(x64, A64Features::new(false, false)).unwrap();
     assert_eq!(x64.instructions().len(), MAX_SOURCE_BYTES + 1);
 }
 

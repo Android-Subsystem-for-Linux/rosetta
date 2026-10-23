@@ -180,7 +180,7 @@ pub fn decode(bytes: &[u8], pc: u64, features: A64Features) -> Result<Instructio
                 Flags::Preserve
             },
         }
-    } else if let Some(operation) = memory::decode(word, pc)? {
+    } else if let Some(operation) = memory::decode(word, pc, features)? {
         operation
     } else if let Some(operation) = pair::decode(word, pc)? {
         operation

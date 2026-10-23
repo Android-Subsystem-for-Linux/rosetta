@@ -4,16 +4,20 @@ use shim::target::{A64Features, Target, TargetError};
 use std::collections::HashMap;
 
 // 常量求值阶段不能读取 HWCAP；要求 DIT 的离线构造不依赖测试机器。
-const OFFLINE_DIT: Target = match Target::new(A64Features::new(true), A64Features::new(true)) {
-    Ok(target) => target,
-    Err(_) => panic!("valid offline DIT target"),
-};
+const OFFLINE_DIT: Target =
+    match Target::new(A64Features::new(true, false), A64Features::new(true, false)) {
+        Ok(target) => target,
+        Err(_) => panic!("valid offline DIT target"),
+    };
 
 #[test]
 fn construction_checks_all_native_and_guest_dit_combinations() {
     for native in [false, true] {
         for guest in [false, true] {
-            let result = Target::new(A64Features::new(native), A64Features::new(guest));
+            let result = Target::new(
+                A64Features::new(native, false),
+                A64Features::new(guest, false),
+            );
             if guest && !native {
                 assert_eq!(result, Err(TargetError::GuestDitRequiresNative));
             } else {
@@ -28,10 +32,14 @@ fn construction_checks_all_native_and_guest_dit_combinations() {
 #[test]
 fn host_validation_neither_downgrades_nor_enables_target_features() {
     for (native, guest) in [(false, false), (true, false), (true, true)] {
-        let target = Target::new(A64Features::new(native), A64Features::new(guest)).unwrap();
+        let target = Target::new(
+            A64Features::new(native, false),
+            A64Features::new(guest, false),
+        )
+        .unwrap();
         for actual in [false, true] {
             let before = target;
-            let result = target.validate_host(A64Features::new(actual));
+            let result = target.validate_host(A64Features::new(actual, false));
             assert_eq!(
                 result,
                 if native && !actual {
@@ -52,17 +60,24 @@ fn offline_dit_request_remains_explicit_until_actual_host_validation() {
     assert!(OFFLINE_DIT.native().dit());
     assert!(OFFLINE_DIT.guest_a64().dit());
     assert_eq!(
-        OFFLINE_DIT.validate_host(A64Features::new(false)),
+        OFFLINE_DIT.validate_host(A64Features::new(false, false)),
         Err(TargetError::HostDitUnavailable)
     );
-    assert_eq!(OFFLINE_DIT.validate_host(A64Features::new(true)), Ok(()));
+    assert_eq!(
+        OFFLINE_DIT.validate_host(A64Features::new(true, false)),
+        Ok(())
+    );
 }
 
 #[test]
 fn identity_keeps_native_and_guest_conditions_distinct() {
     let mut entries = HashMap::new();
     for (native, guest) in [(false, false), (true, false), (true, true)] {
-        let target = Target::new(A64Features::new(native), A64Features::new(guest)).unwrap();
+        let target = Target::new(
+            A64Features::new(native, false),
+            A64Features::new(guest, false),
+        )
+        .unwrap();
         assert_eq!(entries.insert(target, (native, guest)), None);
     }
     assert_eq!(entries.len(), 3);

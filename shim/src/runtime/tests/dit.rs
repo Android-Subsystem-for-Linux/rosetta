@@ -54,7 +54,7 @@ fn assert_frame(actual: &Frame, expected: &Frame) {
 }
 
 fn compile(words: &[u32]) -> Artifact {
-    let features = A64Features::new(true);
+    let features = A64Features::new(true, false);
     let target = Target::new(features, features).unwrap();
     let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     Compiler::compile(Source::new(Isa::A64, PC, bytes).unwrap(), target).unwrap()

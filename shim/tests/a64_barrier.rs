@@ -9,7 +9,7 @@ use shim::{
 
 #[test]
 fn barriers_keep_all_crm_options_and_real_native_instructions() {
-    let features = A64Features::new(false);
+    let features = A64Features::new(false, false);
     let target = Target::new(features, features).unwrap();
     for (base, kind) in [
         (0xd503_30bfu32, BarrierOp::Dmb),
@@ -66,7 +66,7 @@ fn dc_and_data_barriers_do_not_insert_maintenance_exits_between_operations() {
     .into_iter()
     .flat_map(u32::to_le_bytes)
     .collect();
-    let features = A64Features::new(false);
+    let features = A64Features::new(false, false);
     let artifact = Compiler::compile(
         Source::new(Isa::A64, 0x1000, bytes).unwrap(),
         Target::new(features, features).unwrap(),

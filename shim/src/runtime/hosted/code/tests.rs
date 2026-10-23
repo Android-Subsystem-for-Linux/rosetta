@@ -22,7 +22,7 @@ fn reuse_requires_the_actual_source_bytes_and_pc() {
     let space = segments::space(&[0x1000, 0x2000]);
     segments::words(&space, 0x1ffc, &[0xd503_201f, 0xd503_201f]);
     let control = crate::runtime::RunControl::default();
-    let features = A64Features::new(false);
+    let features = A64Features::new(false, false);
     let mut code = Code::new(Target::new(features, features).unwrap()).unwrap();
     let nop = 0xd503_201fu32.to_le_bytes();
     let source = Source::new(Isa::A64, 0x1ffc, nop.as_slice()).unwrap();
@@ -98,7 +98,7 @@ fn reuse_requires_the_actual_source_bytes_and_pc() {
 
 #[test]
 fn entry_in_the_middle_is_the_cache_key() {
-    let features = A64Features::new(false);
+    let features = A64Features::new(false, false);
     let mut code = Code::new(Target::new(features, features).unwrap()).unwrap();
     // Entry LDAXR at +8, followed by a direct backward branch to RET at +0.
     let words = [0xd65f_03c0u32, 0xd503_201f, 0x885f_fc03, 0x17ff_fffd];
@@ -120,7 +120,7 @@ fn entry_in_the_middle_is_the_cache_key() {
 
 #[test]
 fn partial_source_keeps_missing_edges_in_the_published_artifact() {
-    let features = A64Features::new(false);
+    let features = A64Features::new(false, false);
     let mut code = Code::new(Target::new(features, features).unwrap()).unwrap();
     let block = Block::partial(
         0x1ffc,

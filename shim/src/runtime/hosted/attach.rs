@@ -77,7 +77,10 @@ impl Executor {
         }?;
         let target = Target::new(
             Arena::host_features(),
-            A64Features::new(config.hwcap1 & libc::HWCAP_DIT != 0),
+            A64Features::new(
+                config.hwcap1 & libc::HWCAP_DIT != 0,
+                config.hwcap1 & libc::HWCAP_ATOMICS != 0,
+            ),
         )
         .map_err(io::Error::other)?;
         let state = Arc::new(State::new(config, space, message, files, target, data_dir)?);

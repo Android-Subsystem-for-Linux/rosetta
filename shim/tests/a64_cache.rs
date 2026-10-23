@@ -20,7 +20,7 @@ const CACHE: [(u32, CacheOp); 5] = [
 
 #[test]
 fn cache_operands_are_gprs_or_xzr_and_only_actual_access_is_marked_memory() {
-    let features = A64Features::new(false);
+    let features = A64Features::new(false, false);
     let target = Target::new(features, features).unwrap();
     for (base, kind) in CACHE {
         for rt in 0..32u8 {
@@ -86,7 +86,7 @@ fn privileged_ic_all_is_a_guest_undefined_instruction() {
         for rt in 0..32 {
             let word = base | rt;
             assert_eq!(
-                frontend::a64::decode(&word.to_le_bytes(), PC, A64Features::new(false))
+                frontend::a64::decode(&word.to_le_bytes(), PC, A64Features::new(false, false))
                     .unwrap()
                     .operation,
                 Operation::Exit {
@@ -110,7 +110,7 @@ fn only_explicit_read_only_cache_geometry_registers_are_enabled() {
                 Register::Gpr(rt as u8)
             };
             assert_eq!(
-                frontend::a64::decode(&word.to_le_bytes(), PC, A64Features::new(false))
+                frontend::a64::decode(&word.to_le_bytes(), PC, A64Features::new(false, false))
                     .unwrap()
                     .operation,
                 Operation::A64 {
@@ -125,7 +125,7 @@ fn only_explicit_read_only_cache_geometry_registers_are_enabled() {
     // CTR/DCZID 写入、SCTLR_EL1 读取及 DC IVAC 均不获得普通 SYS 直通。
     for word in [0xd51b_0020u32, 0xd51b_00e0, 0xd538_1000, 0xd508_7620] {
         assert!(matches!(
-            frontend::a64::decode(&word.to_le_bytes(), PC, A64Features::new(false)),
+            frontend::a64::decode(&word.to_le_bytes(), PC, A64Features::new(false, false)),
             Err(DecodeError::Unsupported { .. } | DecodeError::Invalid { .. })
         ));
     }

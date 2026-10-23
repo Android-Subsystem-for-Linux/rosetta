@@ -11,7 +11,11 @@ use shim::{
 
 fn targets() -> [Target; 3] {
     [(false, false), (true, false), (true, true)].map(|(native, guest)| {
-        Target::new(A64Features::new(native), A64Features::new(guest)).unwrap()
+        Target::new(
+            A64Features::new(native, false),
+            A64Features::new(guest, false),
+        )
+        .unwrap()
     })
 }
 

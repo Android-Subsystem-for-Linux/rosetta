@@ -2,6 +2,21 @@
 
 use super::{Register, Tls, Value, Width};
 
+/// 标量原子读改写；判别值对应 A64 LSE 的操作字段。
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Rmw {
+    Add = 0,
+    Clear = 1,
+    Xor = 2,
+    Set = 3,
+    SignedMax = 4,
+    SignedMin = 5,
+    UnsignedMax = 6,
+    UnsignedMin = 7,
+    Swap = 8,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Address {
     pub base: Value,

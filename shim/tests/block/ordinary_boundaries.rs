@@ -8,14 +8,14 @@ fn source_scope_and_span_budget_cuts_never_become_ready_deferred_edges() {
     ] {
         let input = source(entry, &[instruction]);
         let Scan::Complete(block) =
-            Block::scan(entry, input.clone(), A64Features::new(false)).unwrap()
+            Block::scan(entry, input.clone(), A64Features::new(false, false)).unwrap()
         else {
             panic!("ordinary scope cuts cannot ask for new pages");
         };
         assert_eq!(block.source(), &input);
         assert!(block.deferred().is_empty());
         assert!(
-            Block::partial(entry, input, A64Features::new(false))
+            Block::partial(entry, input, A64Features::new(false, false))
                 .unwrap()
                 .deferred()
                 .is_empty()
@@ -31,7 +31,7 @@ fn source_scope_and_span_budget_cuts_never_become_ready_deferred_edges() {
     )
     .unwrap();
     let Scan::Complete(block) =
-        Block::scan(0x1000, input.clone(), A64Features::new(false)).unwrap()
+        Block::scan(0x1000, input.clone(), A64Features::new(false, false)).unwrap()
     else {
         panic!("ordinary budget cuts cannot request another read");
     };
@@ -39,7 +39,7 @@ fn source_scope_and_span_budget_cuts_never_become_ready_deferred_edges() {
     assert_eq!(block.source().byte_len(), 4);
     assert!(block.deferred().is_empty());
     assert!(
-        Block::partial(0x1000, input, A64Features::new(false))
+        Block::partial(0x1000, input, A64Features::new(false, false))
             .unwrap()
             .deferred()
             .is_empty()
@@ -61,7 +61,7 @@ fn a_new_atomic_target_starts_its_own_original_exclusive_region() {
         ],
     );
     let Scan::Complete(ordinary) =
-        Block::scan(0x1000, input.clone(), A64Features::new(false)).unwrap()
+        Block::scan(0x1000, input.clone(), A64Features::new(false, false)).unwrap()
     else {
         panic!("ordinary scanning must stop before the new LDXR");
     };
@@ -69,7 +69,8 @@ fn a_new_atomic_target_starts_its_own_original_exclusive_region() {
     assert_eq!(ordinary.source().byte_len(), 4);
     assert!(ordinary.deferred().is_empty());
 
-    let Scan::Complete(exclusive) = Block::scan(0x1010, input, A64Features::new(false)).unwrap()
+    let Scan::Complete(exclusive) =
+        Block::scan(0x1010, input, A64Features::new(false, false)).unwrap()
     else {
         panic!("the original exclusive region is fully supplied");
     };

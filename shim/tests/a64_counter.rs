@@ -15,7 +15,7 @@ fn counter_reads_use_the_actual_rt_including_reserved_gprs_and_xzr() {
                 Register::Gpr(rt as u8)
             };
             assert_eq!(
-                frontend::a64::decode(&word.to_le_bytes(), 0x1000, A64Features::new(false))
+                frontend::a64::decode(&word.to_le_bytes(), 0x1000, A64Features::new(false, false))
                     .unwrap()
                     .operation,
                 Operation::A64 {
@@ -39,7 +39,7 @@ fn counter_support_does_not_enable_writes_timer_control_or_pmu_access() {
         0xd53b_9d00,
     ] {
         assert!(matches!(
-            frontend::a64::decode(&word.to_le_bytes(), 0x1000, A64Features::new(false)),
+            frontend::a64::decode(&word.to_le_bytes(), 0x1000, A64Features::new(false, false)),
             Err(DecodeError::Unsupported { .. } | DecodeError::Invalid { .. })
         ));
     }

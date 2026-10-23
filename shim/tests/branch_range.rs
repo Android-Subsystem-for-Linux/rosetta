@@ -11,7 +11,7 @@ const FILL: u32 = 0x8b01_0000; // add x0,x0,x1：一条 native 指令。
 const LOAD: u32 = 0xf940_0420; // ldr x0,[x1,#8]：地址平移后两条 native 指令。
 
 fn compile(isa: Isa, bytes: Vec<u8>) -> Artifact {
-    let features = A64Features::new(false);
+    let features = A64Features::new(false, false);
     Compiler::compile(
         Source::new(isa, 0, bytes).unwrap(),
         Target::new(features, features).unwrap(),

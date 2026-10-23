@@ -20,7 +20,7 @@ fn original_guest_exception_boundaries_are_not_engine_failures() {
         let mut scanner = Scanner::new(
             0x1000,
             Source::new(Isa::A64, 0x1000, 0xd503_201fu32.to_le_bytes().as_slice()).unwrap(),
-            A64Features::new(false),
+            A64Features::new(false, false),
             MAX_SOURCE_BYTES,
             false,
             Vec::new(),

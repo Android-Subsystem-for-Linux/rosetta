@@ -29,7 +29,7 @@ fn variable_length_instruction_can_cross_a_page() {
         Isa::X64,
         &[0x48, 0xb8, 1, 2, 3, 4, 5, 6, 7, 8],
         4095,
-        A64Features::new(false),
+        A64Features::new(false, false),
     )
     .unwrap();
     assert_eq!(instruction.length, 10);
@@ -42,7 +42,12 @@ fn variable_length_instruction_can_cross_a_page() {
         }
     ));
     assert!(matches!(
-        frontend::decode(Isa::X64, &[0x48, 0xb8, 1], 4095, A64Features::new(false)),
+        frontend::decode(
+            Isa::X64,
+            &[0x48, 0xb8, 1],
+            4095,
+            A64Features::new(false, false)
+        ),
         Err(DecodeError::Truncated { .. })
     ));
 }
@@ -53,7 +58,7 @@ fn x64_tls_and_rip_relative_addresses_are_logical() {
         Isa::X64,
         &[0x64, 0x48, 0x8b, 0x05, 1, 0, 0, 0],
         0x1000,
-        A64Features::new(false),
+        A64Features::new(false, false),
     )
     .unwrap();
     let Operation::Load { address, .. } = instruction.operation else {
@@ -70,7 +75,7 @@ fn x64_tls_and_rip_relative_addresses_are_logical() {
 #[test]
 fn unknown_legal_instructions_do_not_silently_fall_back() {
     assert!(matches!(
-        frontend::decode(Isa::X64, &[0xf3, 0xa4], 0, A64Features::new(false)),
+        frontend::decode(Isa::X64, &[0xf3, 0xa4], 0, A64Features::new(false, false)),
         Err(DecodeError::Unsupported { .. })
     ));
     // 原始 SVC 不得进入 A64 直通路径。
@@ -79,7 +84,7 @@ fn unknown_legal_instructions_do_not_silently_fall_back() {
             Isa::A64,
             &0xd400_0001u32.to_le_bytes(),
             0,
-            A64Features::new(false)
+            A64Features::new(false, false)
         )
         .unwrap()
         .operation,
@@ -94,7 +99,7 @@ fn unknown_legal_instructions_do_not_silently_fall_back() {
             Isa::A64,
             &0xdac1_0230u32.to_le_bytes(),
             0,
-            A64Features::new(false)
+            A64Features::new(false, false)
         ),
         Err(DecodeError::Unsupported { .. })
     ));
@@ -105,7 +110,11 @@ fn a64_retains_simple_words_and_x64_branches_are_direct() {
     let source = Source::new(Isa::A64, 0x1000, &0x8b01_0000u32.to_le_bytes()[..]).unwrap();
     let artifact = Compiler::compile(
         source,
-        Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+        Target::new(
+            A64Features::new(false, false),
+            A64Features::new(false, false),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(&artifact.code()[..4], &0x8b01_0000u32.to_le_bytes());
@@ -117,7 +126,11 @@ fn a64_retains_simple_words_and_x64_branches_are_direct() {
     .unwrap();
     let artifact = Compiler::compile(
         source,
-        Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+        Target::new(
+            A64Features::new(false, false),
+            A64Features::new(false, false),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(artifact.instruction_count(), 3);
@@ -156,7 +169,11 @@ fn a64_simple_arithmetic_and_addressing_do_not_add_moves() {
         let source = Source::new(Isa::A64, 0, &word.to_le_bytes()[..]).unwrap();
         let code = Compiler::compile(
             source,
-            Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+            Target::new(
+                A64Features::new(false, false),
+                A64Features::new(false, false),
+            )
+            .unwrap(),
         )
         .unwrap();
         let words: Vec<_> = code
@@ -201,7 +218,11 @@ fn sp_alignment_proof_is_local_to_actual_control_flow() {
         let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
         let artifact = Compiler::compile(
             Source::new(Isa::A64, 0x1000, bytes).unwrap(),
-            Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+            Target::new(
+                A64Features::new(false, false),
+                A64Features::new(false, false),
+            )
+            .unwrap(),
         )
         .unwrap();
         let actual = artifact

@@ -12,7 +12,7 @@ use crate::{
 };
 
 fn target() -> Target {
-    let features = A64Features::new(false);
+    let features = A64Features::new(false, false);
     Target::new(features, features).unwrap()
 }
 

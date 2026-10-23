@@ -11,7 +11,7 @@ struct Catalog {
 
 impl Catalog {
     fn new() -> Self {
-        let features = A64Features::new(false);
+        let features = A64Features::new(false, false);
         Self {
             _execution: source_thread(),
             space: segments::space(&[0x1000, 0x2000]),
@@ -23,7 +23,7 @@ impl Catalog {
     fn publish(&mut self, pc: u64, word: u32) -> Arc<Executable> {
         segments::words(&self.space, pc, &[word]);
         let source = Source::new(Isa::A64, pc, self.space.read_code(pc, 4).unwrap()).unwrap();
-        let block = Block::linear(source, A64Features::new(false)).unwrap();
+        let block = Block::linear(source, A64Features::new(false, false)).unwrap();
         self.code.publish(block).unwrap()
     }
 
@@ -126,7 +126,7 @@ fn exclusive_artifacts_do_not_enter_the_native_directory() {
     .unwrap();
     let executable = catalog
         .code
-        .publish(Block::linear(source, A64Features::new(false)).unwrap())
+        .publish(Block::linear(source, A64Features::new(false, false)).unwrap())
         .unwrap();
     let permit = catalog.control.enter().unwrap().unwrap();
     catalog.admit(&executable);

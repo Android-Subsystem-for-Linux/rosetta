@@ -104,7 +104,7 @@ fn register_forms_retain_exact_words_and_all_rt_dependencies() {
                 Isa::A64,
                 &word.to_le_bytes(),
                 0x1000,
-                A64Features::new(true),
+                A64Features::new(true, false),
             )
             .unwrap();
             assert_eq!((instruction.pc, instruction.length), (0x1000, 4));
@@ -133,7 +133,7 @@ fn immediate_forms_keep_all_sixteen_architectural_encodings() {
             Isa::A64,
             &word.to_le_bytes(),
             0x1000,
-            A64Features::new(true),
+            A64Features::new(true, false),
         )
         .unwrap();
         assert_eq!(
@@ -152,9 +152,13 @@ fn immediate_forms_keep_all_sixteen_architectural_encodings() {
 fn absent_guest_dit_exits_at_the_original_pc_for_every_form() {
     for word in MRS.into_iter().chain(MSR).chain(IMMEDIATE) {
         for pc in [0x1000, 0x1_0000_1000] {
-            let instruction =
-                frontend::decode(Isa::A64, &word.to_le_bytes(), pc, A64Features::new(false))
-                    .unwrap();
+            let instruction = frontend::decode(
+                Isa::A64,
+                &word.to_le_bytes(),
+                pc,
+                A64Features::new(false, false),
+            )
+            .unwrap();
             assert_eq!((instruction.pc, instruction.length), (pc, 4));
             assert_eq!(
                 instruction.operation,
@@ -170,7 +174,11 @@ fn absent_guest_dit_exits_at_the_original_pc_for_every_form() {
 
 #[test]
 fn absent_guest_dit_never_reaches_native_emission() {
-    let target = Target::new(A64Features::new(false), A64Features::new(false)).unwrap();
+    let target = Target::new(
+        A64Features::new(false, false),
+        A64Features::new(false, false),
+    )
+    .unwrap();
     for word in MRS.into_iter().chain(MSR).chain(IMMEDIATE) {
         let source = Source::new(Isa::A64, 0x1000, word.to_le_bytes().as_slice()).unwrap();
         let artifact = Compiler::compile(source, target).unwrap();
@@ -200,7 +208,12 @@ fn adjacent_unimplemented_system_effects_remain_unsupported() {
         for dit in [false, true] {
             assert!(
                 matches!(
-                    frontend::decode(Isa::A64, &word.to_le_bytes(), 0x1000, A64Features::new(dit)),
+                    frontend::decode(
+                        Isa::A64,
+                        &word.to_le_bytes(),
+                        0x1000,
+                        A64Features::new(dit, false)
+                    ),
                     Err(DecodeError::Unsupported { .. })
                 ),
                 "{word:08x}, dit={dit}"
@@ -216,8 +229,13 @@ fn malformed_immediate_fixed_fields_are_not_accepted_as_dit() {
     for word in [0xd503_505fu32, 0xffff_ff5f, 0xd503_405e, 0xd503_4040] {
         for dit in [false, true] {
             assert!(
-                frontend::decode(Isa::A64, &word.to_le_bytes(), 0x1000, A64Features::new(dit))
-                    .is_err(),
+                frontend::decode(
+                    Isa::A64,
+                    &word.to_le_bytes(),
+                    0x1000,
+                    A64Features::new(dit, false)
+                )
+                .is_err(),
                 "{word:08x}, dit={dit}"
             );
         }

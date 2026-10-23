@@ -71,12 +71,24 @@ impl Aliases {
                     Self::use_register(base, &mut gpr, &mut slots)?;
                 }
                 Operation::ExclusiveStore {
-                    status,
-                    source,
+                    status: first,
+                    source: second,
+                    base,
+                    ..
+                }
+                | Operation::CompareSwap {
+                    expected: first,
+                    desired: second,
+                    base,
+                    ..
+                }
+                | Operation::AtomicRmw {
+                    source: first,
+                    destination: second,
                     base,
                     ..
                 } => {
-                    for register in [status, source, base] {
+                    for register in [first, second, base] {
                         Self::use_register(register, &mut gpr, &mut slots)?;
                     }
                 }

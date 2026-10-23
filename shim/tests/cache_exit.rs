@@ -46,7 +46,7 @@ fn typed_cache_exit_preserves_each_rt_and_retries_uncommitted_ic() {
 
 #[test]
 fn protected_address_registers_survive_the_ic_preparation_and_access() {
-    let features = A64Features::new(false);
+    let features = A64Features::new(false, false);
     let target = Target::new(features, features).unwrap();
     for rt in [0, 16, 17, 18, 27, 28, 30] {
         let word = 0xd50b_7520u32 | rt;

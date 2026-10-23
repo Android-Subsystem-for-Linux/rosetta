@@ -125,7 +125,7 @@ fn already_supplied_segments_can_reach_before_the_actual_entry() {
     )
     .unwrap();
     let Scan::Complete(block) =
-        Block::scan(0x1010, input.clone(), A64Features::new(false)).unwrap()
+        Block::scan(0x1010, input.clone(), A64Features::new(false, false)).unwrap()
     else {
         panic!("all reachable instructions were supplied");
     };

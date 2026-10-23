@@ -61,7 +61,7 @@ fn executable_fragments_across_an_unmapped_page_are_independent_dependencies() {
         ],
     )
     .unwrap();
-    let features = A64Features::new(false);
+    let features = A64Features::new(false, false);
     let crate::frontend::Scan::Complete(block) = Block::scan(0x1000, input, features).unwrap()
     else {
         panic!("both executable fragments are available");
@@ -85,7 +85,7 @@ fn skipped_literal_data_does_not_refresh_or_consume_another_publication() {
     let control = RunControl::default();
     let mut space = space(&[0x1000]);
     words(&space, 0x1000, &[LOAD, 0x1400_0004, 1, 2, 3, STORE, RET]);
-    let features = A64Features::new(false);
+    let features = A64Features::new(false, false);
     let input = Source::new(Isa::A64, 0x1000, space.read_code(0x1000, 28).unwrap()).unwrap();
     let crate::frontend::Scan::Complete(block) = Block::scan(0x1000, input, features).unwrap()
     else {
@@ -118,7 +118,7 @@ fn a_newly_mapped_deferred_page_invalidates_only_the_partial_entry() {
     let control = RunControl::default();
     let mut space = space(&[0x1000]);
     words(&space, 0x1ffc, &[LOAD]);
-    let features = A64Features::new(false);
+    let features = A64Features::new(false, false);
     let input = Source::new(Isa::A64, 0x1ffc, LOAD.to_le_bytes().as_slice()).unwrap();
     let block = Block::partial(0x1ffc, input, features).unwrap();
     let mut code = Code::new(Target::new(features, features).unwrap()).unwrap();

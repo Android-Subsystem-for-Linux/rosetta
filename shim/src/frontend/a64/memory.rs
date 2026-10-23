@@ -1,11 +1,23 @@
 //! A64 整数单寄存器访存；编码字段保留其寻址和扩展语义。
 
+mod atomic;
 mod exclusive;
+mod rmw;
 
 use super::{DecodeError, address_index, base, immediate_address, offset, register, target};
-use crate::{ir::*, source::Isa};
+use crate::{ir::*, source::Isa, target::A64Features};
 
-pub(super) fn decode(word: u32, pc: u64) -> Result<Option<Operation>, DecodeError> {
+pub(super) fn decode(
+    word: u32,
+    pc: u64,
+    features: A64Features,
+) -> Result<Option<Operation>, DecodeError> {
+    if let Some(operation) = atomic::decode(word, pc, features) {
+        return Ok(Some(operation));
+    }
+    if let Some(operation) = rmw::decode(word, pc, features) {
+        return Ok(Some(operation));
+    }
     if let Some(operation) = exclusive::decode(word, pc)? {
         return Ok(Some(operation));
     }

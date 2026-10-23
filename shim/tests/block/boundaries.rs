@@ -61,7 +61,7 @@ fn budget_and_guest_address_overflow_remain_explicit_boundaries() {
         Block::scan(
             0x1000,
             source(0x1000, &[LOAD, 0x1400_1000]),
-            A64Features::new(false)
+            A64Features::new(false, false)
         ),
         Err(DecodeError::Unsupported { .. })
     ));

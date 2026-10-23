@@ -9,7 +9,7 @@ use shim::{
 };
 
 fn decode(word: u32) -> Result<Operation, DecodeError> {
-    frontend::a64::decode(&word.to_le_bytes(), 0x1000, A64Features::new(false))
+    frontend::a64::decode(&word.to_le_bytes(), 0x1000, A64Features::new(false, false))
         .map(|instruction| instruction.operation)
 }
 
@@ -159,7 +159,7 @@ fn clrex_preserves_all_legal_crm_options() {
 
 #[test]
 fn exclusive_pairs_and_other_atomic_families_remain_explicitly_unsupported() {
-    // LDXP/LDAXP/STXP/STLXP W/X; CAS and CASP; LDLAR and STLLR.
+    // LDXP/LDAXP/STXP/STLXP W/X; CASP; LDLAR and STLLR.
     for word in [
         0x887f_0400,
         0x887f_8400,
@@ -169,7 +169,6 @@ fn exclusive_pairs_and_other_atomic_families_remain_explicitly_unsupported() {
         0xc87f_8400,
         0xc822_0400,
         0xc822_8400,
-        0x88a0_7c41,
         0x0820_7c82,
         0x88df_7c41,
         0x889f_7c41,

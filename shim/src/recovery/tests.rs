@@ -40,7 +40,7 @@ impl Fixture {
         if isa == Isa::X64 {
             native.gpr[19..23].fill(0);
         }
-        let features = A64Features::new(false);
+        let features = A64Features::new(false, false);
         Self {
             saved,
             native,

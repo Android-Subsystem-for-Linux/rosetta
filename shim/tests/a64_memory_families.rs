@@ -17,7 +17,7 @@ fn decode(word: u32) -> Operation {
         Isa::A64,
         &word.to_le_bytes(),
         0x1000,
-        A64Features::new(false),
+        A64Features::new(false, false),
     )
     .unwrap();
     assert_eq!(instruction.length, 4);
@@ -170,7 +170,7 @@ fn duplicate_pair_load_destinations_choose_undef_including_zero() {
                         Isa::A64,
                         &word.to_le_bytes(),
                         0x1000,
-                        A64Features::new(false)
+                        A64Features::new(false, false)
                     ),
                     Err(DecodeError::Invalid { .. })
                 ),
@@ -195,7 +195,7 @@ fn unrelated_memory_families_are_not_misdecoded() {
                     Isa::A64,
                     &word.to_le_bytes(),
                     0x1000,
-                    A64Features::new(false)
+                    A64Features::new(false, false)
                 ),
                 Err(DecodeError::Unsupported { .. })
             ),
@@ -218,7 +218,7 @@ fn unrelated_memory_families_are_not_misdecoded() {
                     Isa::A64,
                     &word.to_le_bytes(),
                     0x1000,
-                    A64Features::new(false)
+                    A64Features::new(false, false)
                 ),
                 Err(DecodeError::Invalid { .. })
             ),
@@ -236,7 +236,7 @@ fn unrelated_memory_families_are_not_misdecoded() {
                 Isa::A64,
                 &word.to_le_bytes(),
                 0x1000,
-                A64Features::new(false)
+                A64Features::new(false, false)
             )
             .is_err(),
             "{word:08x}"

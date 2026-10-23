@@ -1,10 +1,12 @@
 //! 各访存族共享的有效地址编码；对齐证明和成功提交各自归属子模块。
 
 mod alignment;
+mod atomic;
 mod commit;
 mod exclusive;
 mod fault;
 mod pair;
+mod rmw;
 mod simd;
 mod transfer;
 

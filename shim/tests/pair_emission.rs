@@ -17,7 +17,11 @@ fn ordinary_pairs_keep_one_native_access_and_direct_writeback() {
     ] {
         let artifact = Compiler::compile(
             Source::new(Isa::A64, 0, source.to_le_bytes().as_slice()).unwrap(),
-            Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+            Target::new(
+                A64Features::new(false, false),
+                A64Features::new(false, false),
+            )
+            .unwrap(),
         )
         .unwrap();
         let words: Vec<_> = artifact
@@ -53,7 +57,11 @@ fn duplicate_protected_store_source_does_not_borrow_an_unrelated_register() {
     // stp x16,x16,[x2]：两个项共享同一个架构输入。
     let artifact = Compiler::compile(
         Source::new(Isa::A64, 0, &0xa900_4050u32.to_le_bytes()[..]).unwrap(),
-        Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+        Target::new(
+            A64Features::new(false, false),
+            A64Features::new(false, false),
+        )
+        .unwrap(),
     )
     .unwrap();
     let memory = artifact
@@ -86,7 +94,11 @@ fn sp_alignment_proof_accounts_for_pair_and_simd_writeback_widths() {
             .collect();
         let artifact = Compiler::compile(
             Source::new(Isa::A64, 0, source).unwrap(),
-            Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+            Target::new(
+                A64Features::new(false, false),
+                A64Features::new(false, false),
+            )
+            .unwrap(),
         )
         .unwrap();
         let guards = artifact

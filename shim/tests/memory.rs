@@ -11,7 +11,7 @@ fn decode(word: u32) -> Operation {
         Isa::A64,
         &word.to_le_bytes(),
         0x1000,
-        A64Features::new(false),
+        A64Features::new(false, false),
     )
     .unwrap()
     .operation
@@ -65,7 +65,11 @@ fn integer_address_modes_preserve_their_commit_semantics() {
     ] {
         let artifact = Compiler::compile(
             Source::new(Isa::A64, 0x1000, &source.to_le_bytes()[..]).unwrap(),
-            Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+            Target::new(
+                A64Features::new(false, false),
+                A64Features::new(false, false),
+            )
+            .unwrap(),
         )
         .unwrap();
         let actual: Vec<_> = artifact
@@ -162,7 +166,12 @@ fn illegal_memory_encodings_and_unimplemented_families_are_explicit() {
     for word in [0xb9c0_0020u32, 0xf9c0_0020, 0xf862_0820, 0xf880_0c20] {
         assert!(
             matches!(
-                frontend::decode(Isa::A64, &word.to_le_bytes(), 0, A64Features::new(false)),
+                frontend::decode(
+                    Isa::A64,
+                    &word.to_le_bytes(),
+                    0,
+                    A64Features::new(false, false)
+                ),
                 Err(DecodeError::Invalid { .. })
             ),
             "{word:08x}"
@@ -171,7 +180,12 @@ fn illegal_memory_encodings_and_unimplemented_families_are_explicit() {
     for word in [0xf840_0820u32, 0xa840_0420, 0x4c40_0020] {
         assert!(
             matches!(
-                frontend::decode(Isa::A64, &word.to_le_bytes(), 0, A64Features::new(false)),
+                frontend::decode(
+                    Isa::A64,
+                    &word.to_le_bytes(),
+                    0,
+                    A64Features::new(false, false)
+                ),
                 Err(DecodeError::Unsupported { .. })
             ),
             "{word:08x}"
@@ -198,7 +212,11 @@ fn indexed_sp_writeback_invalidates_alignment_proof_when_needed() {
         let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
         let artifact = Compiler::compile(
             Source::new(Isa::A64, 0x1000, bytes).unwrap(),
-            Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+            Target::new(
+                A64Features::new(false, false),
+                A64Features::new(false, false),
+            )
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(

@@ -16,7 +16,11 @@ use shim::{
 fn artifact(isa: Isa, bytes: &[u8]) -> Artifact {
     Compiler::compile(
         Source::new(isa, 0x1000, bytes).unwrap(),
-        Target::new(A64Features::new(false), A64Features::new(false)).unwrap(),
+        Target::new(
+            A64Features::new(false, false),
+            A64Features::new(false, false),
+        )
+        .unwrap(),
     )
     .unwrap()
 }
