@@ -17,7 +17,10 @@ fn public_executor_runs_cross_source_context_pauses_infinite_code_and_joins() {
     expected.gpr[2] = input.tls[0];
     expected.pc = SECOND + 12;
     fixture.enqueue(&input, false);
-    fixture.completed(SYSMSG__CONTEXT_STATE_SYSCALL_TRAP);
+    assert_eq!(
+        fixture.completed(Duration::from_secs(3)),
+        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+    );
     assert_eq!(
         fixture.read_frame(),
         expected,
@@ -40,7 +43,10 @@ fn public_executor_runs_cross_source_context_pauses_infinite_code_and_joins() {
         0
     );
     fixture.enqueue(&input, false);
-    fixture.completed(SYSMSG__CONTEXT_STATE_SYSCALL_TRAP);
+    assert_eq!(
+        fixture.completed(Duration::from_secs(3)),
+        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+    );
     assert_eq!(fixture.read_frame(), expected);
     // 同一 PC 从原八字节短块改为十二字节，不能沿用旧源码长度。
     fixture
@@ -52,7 +58,10 @@ fn public_executor_runs_cross_source_context_pauses_infinite_code_and_joins() {
     grown.pc = FIRST + 12;
     for _ in 0..2 {
         fixture.enqueue(&input, false);
-        fixture.completed(SYSMSG__CONTEXT_STATE_SYSCALL_TRAP);
+        assert_eq!(
+            fixture.completed(Duration::from_secs(3)),
+            SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+        );
         assert_eq!(fixture.read_frame(), grown);
         assert_eq!(
             fixture.request(libc::SYS_mprotect, [FIRST, PAGE, RX as u64, 0, 0, 0]),
@@ -71,7 +80,10 @@ fn public_executor_runs_cross_source_context_pauses_infinite_code_and_joins() {
     // mmap 必须先让真正的 B.self 归还执行许可，再替换其取码页。
     // 恢复 PC 是 LOOP+4；若错误地重跑块首，replacement ADD 会污染 x3。
     fixture.map(LOOP, PAGE, RX, 11, 3 * PAGE, false);
-    fixture.completed(SYSMSG__CONTEXT_STATE_SYSCALL_TRAP);
+    assert_eq!(
+        fixture.completed(Duration::from_secs(3)),
+        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+    );
     let mut resumed = looping.clone();
     resumed.pc = LOOP + 8;
     assert_eq!(

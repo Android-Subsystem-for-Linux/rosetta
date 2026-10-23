@@ -11,7 +11,10 @@ fn instruction_cache_boundary_reenters_changed_code_and_keeps_unchanged_sources(
     let tid = fixture.start();
     let input = Fixture::frame(SECOND);
     fixture.enqueue(&input, false);
-    fixture.completed(SYSMSG__CONTEXT_STATE_SYSCALL_TRAP);
+    assert_eq!(
+        fixture.completed(Duration::from_secs(3)),
+        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+    );
     let mut primed = input.clone();
     primed.gpr[1] = input.gpr[0] + 9;
     primed.gpr[2] = input.tls[0];
@@ -45,7 +48,10 @@ fn instruction_cache_boundary_reenters_changed_code_and_keeps_unchanged_sources(
     expected.pc = SECOND + 12;
     for _ in 0..3 {
         fixture.enqueue(&input, false);
-        fixture.completed(SYSMSG__CONTEXT_STATE_SYSCALL_TRAP);
+        assert_eq!(
+            fixture.completed(Duration::from_secs(3)),
+            SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+        );
         assert_eq!(fixture.read_frame(), expected);
     }
     // 没有任何已编译 owner 的正常数据页同样可以执行 IC；不能把地址
@@ -53,7 +59,10 @@ fn instruction_cache_boundary_reenters_changed_code_and_keeps_unchanged_sources(
     input.gpr[16] = DATA;
     expected.gpr[16] = DATA;
     fixture.enqueue(&input, false);
-    fixture.completed(SYSMSG__CONTEXT_STATE_SYSCALL_TRAP);
+    assert_eq!(
+        fixture.completed(Duration::from_secs(3)),
+        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+    );
     assert_eq!(fixture.read_frame(), expected);
     eprintln!(
         "Hosted: guest RW/RX alias store and IC, repeated unchanged IC, ownerless data IC, DSB/ISB, cross-source branch and complete Frame"

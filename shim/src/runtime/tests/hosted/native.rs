@@ -17,7 +17,10 @@ impl Fixture {
 
     fn native_call(&self, input: &Frame, step: u64) {
         self.enqueue(input, false);
-        self.completed(SYSMSG__CONTEXT_STATE_SYSCALL_TRAP);
+        assert_eq!(
+            self.completed(Duration::from_secs(3)),
+            SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+        );
         let mut expected = input.clone();
         expected.gpr[0] += step;
         expected.gpr[30] = FIRST + 4;
@@ -27,7 +30,10 @@ impl Fixture {
 
     fn native_fetch_fault(&self, input: &Frame, signal: i32, code: i32) {
         self.enqueue(input, false);
-        self.completed(SYSMSG__CONTEXT_STATE_FAULT);
+        assert_eq!(
+            self.completed(Duration::from_secs(3)),
+            SYSMSG__CONTEXT_STATE_FAULT
+        );
         let mut expected = input.clone();
         expected.gpr[30] = FIRST + 4;
         expected.pc = CALLEE;

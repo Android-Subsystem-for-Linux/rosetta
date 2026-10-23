@@ -45,7 +45,10 @@ fn ordinary_loop_keeps_complete_state_after_literal_and_instruction_changes() {
         expected.flags = (expected.flags & !Frame::NZCV_MASK) | 0x6000_0000;
         expected.pc = FIRST + 28;
         fixture.enqueue(&input, false);
-        fixture.completed(SYSMSG__CONTEXT_STATE_SYSCALL_TRAP);
+        assert_eq!(
+            fixture.completed(Duration::from_secs(3)),
+            SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+        );
         assert_eq!(
             fixture.read_frame(),
             expected,
@@ -90,7 +93,10 @@ fn conditional_stack_join_checks_the_executed_path_at_the_true_load_pc() {
         if misaligned {
             expected.sp += 1;
             expected.pc = FIRST + 12;
-            fixture.completed(SYSMSG__CONTEXT_STATE_FAULT);
+            assert_eq!(
+                fixture.completed(Duration::from_secs(3)),
+                SYSMSG__CONTEXT_STATE_FAULT
+            );
             assert_eq!(
                 fixture.tc_read::<i64>(THREAD_CONTEXT_SIGNO_OFFSET),
                 i64::from(libc::SIGBUS)
@@ -102,7 +108,10 @@ fn conditional_stack_join_checks_the_executed_path_at_the_true_load_pc() {
         } else {
             expected.gpr[2] = value;
             expected.pc = FIRST + 20;
-            fixture.completed(SYSMSG__CONTEXT_STATE_SYSCALL_TRAP);
+            assert_eq!(
+                fixture.completed(Duration::from_secs(3)),
+                SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+            );
         }
         assert_eq!(
             fixture.read_frame(),

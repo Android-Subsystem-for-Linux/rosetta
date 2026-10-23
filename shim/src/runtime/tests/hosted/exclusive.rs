@@ -39,7 +39,10 @@ fn deferred_exclusive_fetch_faults_only_when_taken_then_promotes_after_mapping()
     expected.pc = finish + 4;
     for _ in 0..3 {
         fixture.enqueue(&input, false);
-        fixture.completed(SYSMSG__CONTEXT_STATE_SYSCALL_TRAP);
+        assert_eq!(
+            fixture.completed(Duration::from_secs(3)),
+            SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+        );
         assert_eq!(
             fixture.read_frame(),
             expected,
@@ -48,7 +51,10 @@ fn deferred_exclusive_fetch_faults_only_when_taken_then_promotes_after_mapping()
     }
     input.gpr[1] = 0;
     fixture.enqueue(&input, false);
-    fixture.completed(SYSMSG__CONTEXT_STATE_FAULT);
+    assert_eq!(
+        fixture.completed(Duration::from_secs(3)),
+        SYSMSG__CONTEXT_STATE_FAULT
+    );
     let mut faulted = input.clone();
     faulted.gpr[2] = 0x37;
     faulted.pc = target;
@@ -73,7 +79,10 @@ fn deferred_exclusive_fetch_faults_only_when_taken_then_promotes_after_mapping()
     fixture.map(target, PAGE, RX, 11, 3 * PAGE, false);
     expected.gpr[1] = 0;
     fixture.enqueue(&faulted, false);
-    fixture.completed(SYSMSG__CONTEXT_STATE_SYSCALL_TRAP);
+    assert_eq!(
+        fixture.completed(Duration::from_secs(3)),
+        SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+    );
     assert_eq!(
         fixture.read_frame(),
         expected,
@@ -81,7 +90,10 @@ fn deferred_exclusive_fetch_faults_only_when_taken_then_promotes_after_mapping()
     );
     for _ in 0..2 {
         fixture.enqueue(&input, false);
-        fixture.completed(SYSMSG__CONTEXT_STATE_SYSCALL_TRAP);
+        assert_eq!(
+            fixture.completed(Duration::from_secs(3)),
+            SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+        );
         assert_eq!(
             fixture.read_frame(),
             expected,

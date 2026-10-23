@@ -41,7 +41,10 @@ fn exclusive_region_crosses_an_unmapped_hole_and_keeps_running_after_data_mappin
         }
         fixture.extra.write(PAGE, 0xffff_ffff_0000_0000u64 ^ round);
         fixture.enqueue(&input, false);
-        fixture.completed(SYSMSG__CONTEXT_STATE_SYSCALL_TRAP);
+        assert_eq!(
+            fixture.completed(Duration::from_secs(3)),
+            SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+        );
         assert_eq!(fixture.read_frame(), expected, "fragment round {round}");
     }
     assert_eq!(fixture.extra.read::<u64>(2 * PAGE), 0x37);
@@ -88,7 +91,10 @@ fn changing_skipped_literal_data_does_not_change_the_instruction_dependency() {
             .memory
             .write(CODE_FILE + 8, 0xffff_ffff_0000_0000u64 ^ round);
         fixture.enqueue(&input, false);
-        fixture.completed(SYSMSG__CONTEXT_STATE_SYSCALL_TRAP);
+        assert_eq!(
+            fixture.completed(Duration::from_secs(3)),
+            SYSMSG__CONTEXT_STATE_SYSCALL_TRAP
+        );
         assert_eq!(fixture.read_frame(), expected, "literal round {round}");
     }
     fixture.executor.close().unwrap();

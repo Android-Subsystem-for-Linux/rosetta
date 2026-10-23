@@ -18,7 +18,10 @@ fn truncated_exec_backing_returns_real_sigbus_and_virtual_fetch_faults_keep_the_
     // 真实 TC.Interrupt 在发布前已存在，不能先把尚未执行的取码错误回交。
     let interrupted = Fixture::frame(unmapped);
     fixture.enqueue(&interrupted, true);
-    fixture.completed(SYSMSG__CONTEXT_STATE_FAULT);
+    assert_eq!(
+        fixture.completed(Duration::from_secs(3)),
+        SYSMSG__CONTEXT_STATE_FAULT
+    );
     assert_eq!(
         fixture.tc_read::<i64>(THREAD_CONTEXT_SIGNO_OFFSET),
         i64::from(libc::SIGCHLD)
@@ -55,7 +58,10 @@ fn truncated_exec_backing_returns_real_sigbus_and_virtual_fetch_faults_keep_the_
     ] {
         let input = Fixture::frame(pc);
         fixture.enqueue(&input, false);
-        fixture.completed(SYSMSG__CONTEXT_STATE_FAULT);
+        assert_eq!(
+            fixture.completed(Duration::from_secs(3)),
+            SYSMSG__CONTEXT_STATE_FAULT
+        );
         assert_eq!(
             fixture.read_frame(),
             input,

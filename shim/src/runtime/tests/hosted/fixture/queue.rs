@@ -64,9 +64,9 @@ impl Fixture {
         );
     }
 
-    pub fn completed(&self, expected: u32) {
+    pub fn completed(&self, timeout: Duration) -> u32 {
         let state = self.tc_word(THREAD_CONTEXT_STATE_OFFSET);
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + timeout;
         while state.load(Ordering::Acquire) == SYSMSG__CONTEXT_STATE_NONE {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let timeout = libc::timespec {
@@ -90,7 +90,7 @@ impl Fixture {
                 );
             }
         }
-        assert_eq!(state.load(Ordering::Acquire), expected);
+        state.load(Ordering::Acquire)
     }
 
     pub fn loop_started(&self, value: u64) {
