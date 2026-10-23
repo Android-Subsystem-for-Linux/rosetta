@@ -2,8 +2,10 @@
 mod child;
 mod coherence;
 mod defaults;
+mod exclusive;
 mod faults;
 mod fixture;
+mod fragmented;
 mod memory;
 mod workloads;
 

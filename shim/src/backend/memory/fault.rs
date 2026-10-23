@@ -1,11 +1,10 @@
 //! 同步 Data Abort 必须恢复原指令的基址/索引别名；其他 load 目的为 UNKNOWN。
 
-use super::{Compiler, MemoryOperand};
+use super::{CompileError, Compiler, MemoryOperand};
 use crate::{
     ir::*,
     recovery::{Binding, Location},
     source::Isa,
-    state::Frame,
 };
 
 impl Compiler {
@@ -14,9 +13,9 @@ impl Compiler {
         destinations: &[Register],
         address: MemoryAddress,
         operand: &MemoryOperand,
-    ) -> Vec<Binding> {
+    ) -> Result<Vec<Binding>, CompileError> {
         if self.isa != Isa::A64 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let (base, index) = match address {
             MemoryAddress::Offset(address) => (
@@ -43,13 +42,12 @@ impl Compiler {
             {
                 // 合成地址丢失了原生 Rn/Rm 别名。保存原值，而不是在故障
                 // 恢复时重读内存或从可能截断的完整有效地址猜回输入。
-                self.store64(hardware, Frame::register_offset(hardware));
-                Location::Frame(register)
+                self.preserve_temporary(hardware, bindings.len() as u8)?
             } else {
                 continue;
             };
             bindings.push(Binding { register, location });
         }
-        bindings
+        Ok(bindings)
     }
 }

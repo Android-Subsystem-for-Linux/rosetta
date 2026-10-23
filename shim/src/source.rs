@@ -1,4 +1,4 @@
-//! 源码是带 ISA 和地址的原始字节；不把 x64 强制转换成 A64 指令字。
+//! 源码持有带 ISA 的真实字节片段；地址空洞和跳过的数据不属于代码依赖。
 #![forbid(unsafe_code)]
 
 use std::sync::Arc;
@@ -12,6 +12,11 @@ pub enum Isa {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
     isa: Isa,
+    segments: Vec<Segment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Segment {
     start: u64,
     bytes: Arc<[u8]>,
 }
@@ -24,11 +29,95 @@ pub enum SourceError {
     Overflow,
     #[error("A64 源码地址或长度没有四字节对齐")]
     Alignment,
+    #[error("源码片段没有按地址升序排列或发生重叠")]
+    Order,
 }
 
 impl Source {
     pub fn new(isa: Isa, start: u64, bytes: impl Into<Arc<[u8]>>) -> Result<Self, SourceError> {
-        let bytes = bytes.into();
+        Ok(Self {
+            isa,
+            segments: vec![Segment::new(isa, start, bytes.into())?],
+        })
+    }
+
+    pub fn from_segments(isa: Isa, segments: Vec<(u64, Arc<[u8]>)>) -> Result<Self, SourceError> {
+        if segments.is_empty() {
+            return Err(SourceError::Empty);
+        }
+        let mut validated: Vec<Segment> = Vec::with_capacity(segments.len());
+        for (start, bytes) in segments {
+            let segment = Segment::new(isa, start, bytes)?;
+            if validated.last().is_some_and(|last| last.end() > start) {
+                return Err(SourceError::Order);
+            }
+            validated.push(segment);
+        }
+        if validated.len() == 1 {
+            return Ok(Self {
+                isa,
+                segments: validated,
+            });
+        }
+        // 每个连续 run 只复制一次；逐指令送入片段时也不反复复制已有前缀。
+        let mut result = Vec::with_capacity(validated.len());
+        let mut remaining = validated.into_iter().peekable();
+        while let Some(mut segment) = remaining.next() {
+            if remaining
+                .peek()
+                .is_some_and(|next| next.start == segment.end())
+            {
+                let mut end = segment.end();
+                let mut joined = segment.bytes.to_vec();
+                while remaining.peek().is_some_and(|next| next.start == end) {
+                    let next = remaining.next().expect("adjacent source segment");
+                    end = next.end();
+                    joined.extend_from_slice(&next.bytes);
+                }
+                segment.bytes = joined.into();
+            }
+            result.push(segment);
+        }
+        Ok(Self {
+            isa,
+            segments: result,
+        })
+    }
+
+    pub fn isa(&self) -> Isa {
+        self.isa
+    }
+    pub fn start(&self) -> u64 {
+        self.segments[0].start()
+    }
+    pub fn end(&self) -> u64 {
+        self.segments.last().expect("nonempty source").end()
+    }
+    pub fn byte_len(&self) -> usize {
+        self.segments
+            .iter()
+            .map(|segment| segment.bytes.len())
+            .sum()
+    }
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments
+    }
+    pub fn bytes_at(&self, pc: u64) -> Option<&[u8]> {
+        let index = self
+            .segments
+            .partition_point(|segment| segment.start <= pc)
+            .checked_sub(1)?;
+        let segment = &self.segments[index];
+        let offset = usize::try_from(pc - segment.start).ok()?;
+        segment
+            .bytes
+            .get(offset..)
+            .filter(|bytes| !bytes.is_empty())
+    }
+}
+
+impl Segment {
+    fn new(isa: Isa, start: u64, bytes: Arc<[u8]>) -> Result<Self, SourceError> {
         if bytes.is_empty() {
             return Err(SourceError::Empty);
         }
@@ -38,12 +127,9 @@ impl Source {
         if isa == Isa::A64 && (!start.is_multiple_of(4) || !bytes.len().is_multiple_of(4)) {
             return Err(SourceError::Alignment);
         }
-        Ok(Self { isa, start, bytes })
+        Ok(Self { start, bytes })
     }
 
-    pub fn isa(&self) -> Isa {
-        self.isa
-    }
     pub fn start(&self) -> u64 {
         self.start
     }
@@ -52,10 +138,5 @@ impl Source {
     }
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
-    }
-
-    /// 精确字节相等；hash 只能用于索引，不能作为一致性证明。
-    pub fn matches(&self, observed: &[u8]) -> bool {
-        self.bytes.as_ref() == observed
     }
 }

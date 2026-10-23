@@ -5,11 +5,15 @@ use crate::{
     ir::*,
     recovery::{Binding, Layout, Location, Pc},
     source::Isa,
-    state::Frame,
 };
+use dynasm::dynasm;
 use dynasmrt::DynasmApi;
 
 impl Compiler {
+    #[expect(
+        clippy::useless_conversion,
+        reason = "dynasm dynamic register operands generate conversions"
+    )]
     pub(in crate::backend) fn memory_pair(
         &mut self,
         instruction: &Instruction,
@@ -42,16 +46,18 @@ impl Compiler {
         let borrow = (two_protected && (!load || operand.writeback.is_some()))
             .then(|| self.pair_scratch(registers, address));
         let mut before = Vec::new();
+        let mut saved_borrow = None;
         if let Some(index) = borrow {
-            self.store64(index, Frame::register_offset(index));
+            let location = self.preserve_temporary(index, 0)?;
+            saved_borrow = Some(location);
             before.push(Binding {
                 register: Register::Gpr(index),
-                location: Location::Frame(Register::Gpr(index)),
+                location,
             });
         }
         let mut fault_bindings = before.clone();
         if load {
-            fault_bindings.extend(self.load_fault_bindings(&registers, address, &operand));
+            fault_bindings.extend(self.load_fault_bindings(&registers, address, &operand)?);
         }
         let before_layout = if fault_bindings.is_empty() {
             0
@@ -59,6 +65,7 @@ impl Compiler {
             self.layout(Layout {
                 bindings: fault_bindings,
                 complete_binary: None,
+                ..Layout::default()
             })
         };
         self.checkpoint(Pc::Guest(instruction.pc), before_layout, false);
@@ -79,7 +86,11 @@ impl Compiler {
                 _ => 17,
             };
             if !load && protected[slot] && (slot == 0 || registers[slot] != registers[0]) {
-                self.load64(targets[slot], Self::home(registers[slot])?);
+                let source = self.read(Value::Register(registers[slot]), targets[slot])?;
+                if source != targets[slot] {
+                    let target = targets[slot];
+                    dynasm!(self.code; .arch aarch64; mov X(target), X(source));
+                }
             }
         }
         self.checkpoint(Pc::Guest(instruction.pc), before_layout, true);
@@ -121,7 +132,7 @@ impl Compiler {
             }
         }
         if let Some(index) = borrow {
-            self.load64(index, Frame::register_offset(index));
+            self.restore_temporary(index, saved_borrow.expect("saved pair temporary"));
             after.retain(|binding| binding.register != Register::Gpr(index));
             self.memory_checkpoint(instruction, &after);
         }
@@ -150,7 +161,11 @@ impl Compiler {
                 _ => mask,
             });
         (0..31)
-            .find(|index| !Self::reserved(*index) && mask & (1 << index) == 0)
+            .find(|index| {
+                !Self::reserved(*index)
+                    && mask & (1 << index) == 0
+                    && !self.aliases.occupied(*index)
+            })
             .expect("two data registers and one address cannot exhaust ordinary GPRs")
     }
 }

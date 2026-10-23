@@ -90,7 +90,7 @@ fn every_reachable_word_in_the_undefined_exit_recovers_the_original_guest_pc() {
         if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
             let stem = std::path::Path::new(&directory).join(format!("undefined-{offset:04}"));
             std::fs::write(stem.with_extension("code"), artifact.code()).unwrap();
-            std::fs::write(stem.with_extension("source"), artifact.source().bytes()).unwrap();
+            capture_source(artifact.source(), &stem);
             std::fs::write(
                 stem.with_extension("points"),
                 format!("{:#?}\n{:#?}", artifact.state_points(), artifact.layouts()),

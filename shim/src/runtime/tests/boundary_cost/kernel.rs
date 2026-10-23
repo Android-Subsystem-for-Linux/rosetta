@@ -138,7 +138,7 @@ impl Kernel {
                 xxhash_rust::xxh3::xxh3_128(bytes),
                 xxhash_rust::xxh3::xxh3_128(artifact.code()),
                 source.start(),
-                source.bytes().as_ptr() as usize,
+                source.segments()[0].bytes().as_ptr() as usize,
             ),
         )
         .unwrap();

@@ -42,13 +42,7 @@ impl Compiler {
             self.condition(condition, taken)?;
             dynasm!(self.code; .arch aarch64; b =>fallthrough; =>taken);
         }
-        if matches!(kind, ExitKind::Jump)
-            && let Value::Immediate(target_pc) = target
-            && let Some(label) = self.labels.get(&target_pc)
-        {
-            let label = *label;
-            dynasm!(self.code; .arch aarch64; b =>label);
-        } else if kind == ExitKind::Call {
+        if kind == ExitKind::Call {
             let target = self.read(target, 16)?;
             self.store64(target, Frame::PC);
             let layout = self.layout(Layout {
@@ -57,6 +51,7 @@ impl Compiler {
                     location: Location::Constant(instruction.next_pc()),
                 }],
                 complete_binary: None,
+                ..Layout::default()
             });
             self.checkpoint(Pc::Target, layout, false);
             self.constant(30, instruction.next_pc());
@@ -199,6 +194,7 @@ impl Compiler {
     fn exit_saved(&mut self, kind: ExitKind, length: u8) {
         self.constant(17, kind.encode(length));
         self.store64(17, Frame::EXIT);
+        self.leave_aliases();
         self.checkpoint(Pc::Exit, 0, false);
         let stop = self.stop;
         dynasm!(self.code; .arch aarch64; b =>stop);

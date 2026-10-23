@@ -4,8 +4,9 @@ use super::{CompileError, Compiler};
 use crate::{
     ir::*,
     recovery::{BinaryCompletion, Layout, Pc},
-    state::Frame,
 };
+
+use dynasmrt::DynasmApi;
 
 impl Compiler {
     pub(super) fn emit(&mut self, instruction: &Instruction) -> Result<(), CompileError> {
@@ -35,12 +36,12 @@ impl Compiler {
                 self.write(destination, 16, width)?;
             }
             Operation::TlsRead { destination, slot } => {
-                self.load64(16, Frame::TLS + slot as u32 * 8);
-                self.write(destination, 16, Width::Double)?;
+                let source = self.read_tls(slot, 16);
+                self.write(destination, source, Width::Double)?;
             }
             Operation::TlsWrite { source, slot } => {
                 let source = self.read(Value::Register(source), 16)?;
-                self.store64(source, Frame::TLS + slot as u32 * 8);
+                self.write_tls(slot, source);
             }
             Operation::Load {
                 destination,
@@ -95,6 +96,22 @@ impl Compiler {
                 ordering,
             } => self.simd_memory(instruction, direction, registers, address, width, ordering)?,
             Operation::Prefetch { address, hint } => self.prefetch(instruction, address, hint)?,
+            Operation::ExclusiveLoad {
+                destination,
+                base,
+                width,
+                acquire,
+            } => self.exclusive_load(instruction, destination, base, width, acquire)?,
+            Operation::ExclusiveStore {
+                status,
+                source,
+                base,
+                width,
+                release,
+            } => self.exclusive_store(instruction, status, source, base, width, release)?,
+            Operation::ClearExclusive { option } => {
+                self.code.push_u32(0xd503_305f | (u32::from(option) << 8))
+            }
             Operation::Cache { kind, address } => self.cache(instruction, kind, address)?,
             Operation::Barrier { kind, option } => self.barrier(instruction, kind, option)?,
             Operation::Binary {
@@ -115,6 +132,7 @@ impl Compiler {
                         width,
                         flags,
                     }),
+                    ..Layout::default()
                 });
                 self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
                 self.binary(kind, destination, left, right, width, flags)?;

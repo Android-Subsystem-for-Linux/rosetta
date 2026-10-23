@@ -65,11 +65,7 @@ fn record(name: &str, artifact: &Artifact, observation: &str) {
         let directory = std::path::Path::new(&directory);
         std::fs::create_dir_all(directory).unwrap();
         let stem = format!("dit-{}-{name}", std::process::id());
-        std::fs::write(
-            directory.join(format!("{stem}.source")),
-            artifact.source().bytes(),
-        )
-        .unwrap();
+        capture_source(artifact.source(), &directory.join(&stem));
         std::fs::write(directory.join(format!("{stem}.code")), artifact.code()).unwrap();
         std::fs::write(
             directory.join(format!("{stem}.points")),

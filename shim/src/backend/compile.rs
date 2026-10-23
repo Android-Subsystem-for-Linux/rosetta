@@ -1,0 +1,116 @@
+//! 直接消费唯一已译码输入，建立真实标签、代码与恢复布局。
+use super::*;
+
+impl Compiler {
+    pub fn compile(source: Source, target: Target) -> Result<Artifact, CompileError> {
+        Self::compile_block(frontend::Block::linear(source, target.guest_a64())?, target)
+    }
+
+    pub(crate) fn compile_block(
+        block: frontend::Block,
+        target: Target,
+    ) -> Result<Artifact, CompileError> {
+        let (source, entry_pc, instructions, deferred) = block.into_parts();
+        let aliases = aliases::Aliases::plan(&instructions, source.isa())?;
+        let mut code = VecAssembler::new(0);
+        let stop = code.new_dynamic_label();
+        let mut targets: BTreeSet<_> = instructions
+            .iter()
+            .filter_map(|instruction| match instruction.operation {
+                Operation::Exit {
+                    kind: ExitKind::Jump,
+                    target: Value::Immediate(target),
+                    ..
+                } if instructions
+                    .binary_search_by_key(&target, |instruction| instruction.pc)
+                    .is_ok() =>
+                {
+                    Some(target)
+                }
+                _ => None,
+            })
+            .collect();
+        if instructions
+            .first()
+            .is_some_and(|first| first.pc != entry_pc)
+        {
+            targets.insert(entry_pc);
+        }
+        let labels = targets
+            .into_iter()
+            .map(|pc| (pc, code.new_dynamic_label()))
+            .collect();
+        let mut compiler = Self {
+            code,
+            labels,
+            points: Vec::new(),
+            isa: source.isa(),
+            stop,
+            known_flags: None,
+            layouts: HashMap::from([(Layout::default(), 0)]),
+            active_pc: Pc::Guest(entry_pc),
+            active_layout: 0,
+            active_memory: false,
+            active_start: 0,
+            sp_aligned: false,
+            sp_faults: Vec::new(),
+            aliases,
+            recovery_base: Layout::default(),
+            recovery_base_id: 0,
+        };
+        compiler.enter_aliases(entry_pc)?;
+        if instructions
+            .first()
+            .is_some_and(|first| first.pc != entry_pc)
+        {
+            let label = compiler.labels[&entry_pc];
+            dynasm!(compiler.code; .arch aarch64; b =>label);
+        }
+        let mut next_pc = instructions.first().map_or(entry_pc, |first| first.pc);
+        for instruction in &instructions {
+            if instruction.pc != next_pc {
+                compiler.checkpoint(Pc::Guest(next_pc), 0, false);
+                compiler.exit(ExitKind::Fallthrough, Value::Immediate(next_pc), 0)?;
+            }
+            // 只为真实块内分支目标创建标签，不为每条普通指令建树节点。
+            if let Some(label) = compiler.labels.get(&instruction.pc).copied() {
+                compiler.code.dynamic_label(label);
+                compiler.known_flags = None;
+                compiler.sp_aligned = false;
+            }
+            compiler.checkpoint(Pc::Guest(instruction.pc), 0, false);
+            compiler.emit(instruction)?;
+            next_pc = instruction.next_pc();
+        }
+        compiler.checkpoint(Pc::Guest(source.end()), 0, false);
+        compiler.exit(ExitKind::Fallthrough, Value::Immediate(source.end()), 0)?;
+        for (label, pc, length) in std::mem::take(&mut compiler.sp_faults) {
+            compiler.checkpoint(Pc::Guest(pc), 0, false);
+            compiler.code.dynamic_label(label);
+            compiler.exit(ExitKind::StackAlignment, Value::Immediate(pc), length)?;
+        }
+        compiler.checkpoint(Pc::Exit, 0, false);
+        compiler.code.dynamic_label(stop);
+        let entry = Frame::ENTRY;
+        // 原生返回地址在 Frame，不从 guest LR 或地址高位猜测。
+        dynasm!(compiler.code; .arch aarch64; ldr x17, [x28, entry]; br x17);
+        compiler.flush();
+        let mut layouts: Vec<_> = compiler.layouts.into_iter().collect();
+        layouts.sort_unstable_by_key(|(_, index)| *index);
+        let layouts = layouts.into_iter().map(|(layout, _)| layout).collect();
+        let code = compiler
+            .code
+            .finalize()
+            .map_err(|e| CompileError::Relocation(e.to_string()))?;
+        Ok(Artifact {
+            source,
+            entry: entry_pc,
+            deferred,
+            target,
+            code,
+            points: compiler.points,
+            instruction_count: instructions.len(),
+            layouts,
+        })
+    }
+}

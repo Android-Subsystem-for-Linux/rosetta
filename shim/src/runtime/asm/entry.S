@@ -79,6 +79,7 @@ ldp x19, x20, [x28, #{deferred}]
 ldp x21, x22, [x28, #{deferred}+16]
 1:
 ldr x27, [x28, #{window_base}]
+clrex
 isb
 br x17
 .global shim_entry_end

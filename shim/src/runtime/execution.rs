@@ -86,7 +86,7 @@ impl ExecutionThread {
             ));
         }
         frame.window_base = window_base;
-        frame.pc = executable.artifact.source().start();
+        frame.pc = executable.artifact.entry();
         let address = unsafe {
             executable
                 .mapping

@@ -35,13 +35,14 @@ impl Compiler {
             _ => return Err(CompileError::Unsupported("load extension")),
         };
         let operand = self.mapped_address(address, width.bits() / 8, instruction, Access::Read)?;
-        let fault_bindings = self.load_fault_bindings(&[destination], address, &operand);
+        let fault_bindings = self.load_fault_bindings(&[destination], address, &operand)?;
         let fault_layout = if fault_bindings.is_empty() {
             0
         } else {
             self.layout(Layout {
                 bindings: fault_bindings,
                 complete_binary: None,
+                ..Layout::default()
             })
         };
         let partial = self.isa == Isa::X64
@@ -56,7 +57,14 @@ impl Compiler {
             dynasm!(self.code; .arch aarch64; dmb ish);
         }
         self.checkpoint(Pc::Guest(instruction.pc), fault_layout, true);
-        self.code.push_u32(operand.encode(target, width, opc));
+        self.code.push_u32(if ordering == Ordering::Acquire {
+            0x08df_fc00
+                | ((width.bits().trailing_zeros() - 3) << 30)
+                | (16 << 5)
+                | u32::from(target)
+        } else {
+            operand.encode(target, width, opc)
+        });
         let mut bindings = Vec::new();
         if let Some(base) = operand.writeback {
             bindings.push(Binding {
@@ -113,7 +121,14 @@ impl Compiler {
             dynasm!(self.code; .arch aarch64; dmb ish);
         }
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        self.code.push_u32(operand.encode(source, width, 0));
+        self.code.push_u32(if ordering == Ordering::Release {
+            0x089f_fc00
+                | ((width.bits().trailing_zeros() - 3) << 30)
+                | (16 << 5)
+                | u32::from(source)
+        } else {
+            operand.encode(source, width, 0)
+        });
         let mut bindings: Vec<_> = operand
             .writeback
             .into_iter()

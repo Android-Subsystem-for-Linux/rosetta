@@ -30,14 +30,18 @@ impl State {
                         }
                     }
                     Ok(Entry::Code(code, base)) => {
-                        unsafe { context.execute(execution, &code, base, &self.control) }?
+                        unsafe { context.execute(execution, &code, base, &self.control) }
+                            .inspect_err(|error| log::error!("hosted execution failed before context release: cid={} pc={:#x} syscall={} error={error:?}", context.id(), context.frame().pc, context.frame().gpr[8]))?
                     }
                     Ok(Entry::Event(stop)) => context
                         .poll_interrupt(execution, &self.control)?
                         .unwrap_or(stop),
                     Err(error) => match context.poll_interrupt(execution, &self.control)? {
                         Some(stop) => stop,
-                        None => return Err(error),
+                        None => {
+                            log::error!("hosted source failed before context release: cid={} pc={:#x} syscall={} error={error:?}", context.id(), context.frame().pc, context.frame().gpr[8]);
+                            return Err(error);
+                        }
                     },
                 };
                 drop(permit);
@@ -64,6 +68,21 @@ impl State {
                             }
                         };
                         self.invalidate_instruction(address)?;
+                    }
+                    Stop::Boundary(ExitKind::UnsupportedInstruction) => {
+                        let error = io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            format!(
+                                "unimplemented instruction reached at {:#x}",
+                                context.frame().pc
+                            ),
+                        );
+                        log::error!(
+                            "hosted instruction failed before context release: cid={} pc={:#x} error={error}",
+                            context.id(),
+                            context.frame().pc
+                        );
+                        return Err(error);
                     }
                     Stop::Boundary(_) => (),
                 }

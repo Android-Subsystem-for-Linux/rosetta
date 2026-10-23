@@ -1,9 +1,14 @@
 //! A64 整数单寄存器访存；编码字段保留其寻址和扩展语义。
 
+mod exclusive;
+
 use super::{DecodeError, address_index, base, immediate_address, offset, register, target};
 use crate::{ir::*, source::Isa};
 
 pub(super) fn decode(word: u32, pc: u64) -> Result<Option<Operation>, DecodeError> {
+    if let Some(operation) = exclusive::decode(word, pc)? {
+        return Ok(Some(operation));
+    }
     if word & (1 << 26) != 0 {
         return Ok(None); // SIMD 访存不属于整数单寄存器编码。
     }

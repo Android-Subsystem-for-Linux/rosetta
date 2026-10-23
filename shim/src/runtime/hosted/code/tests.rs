@@ -1,3 +1,5 @@
+mod segments;
+
 use super::*;
 use crate::target::A64Features;
 
@@ -7,23 +9,83 @@ fn reuse_requires_the_actual_source_bytes_and_pc() {
     let mut code = Code::new(Target::new(features, features).unwrap()).unwrap();
     let nop = 0xd503_201fu32.to_le_bytes();
     let source = Source::new(Isa::A64, 0x1ffc, nop.as_slice()).unwrap();
-    let original = code.publish(source.clone()).unwrap();
-    assert!(Arc::ptr_eq(&original, &code.publish(source).unwrap()));
+    let original = code
+        .publish(Block::linear(source.clone(), features).unwrap())
+        .unwrap();
+    assert!(Arc::ptr_eq(
+        &original,
+        &code
+            .publish(Block::linear(source, features).unwrap())
+            .unwrap()
+    ));
     let elsewhere = code
-        .publish(Source::new(Isa::A64, 0x2000, nop.as_slice()).unwrap())
+        .publish(
+            Block::linear(
+                Source::new(Isa::A64, 0x2000, nop.as_slice()).unwrap(),
+                features,
+            )
+            .unwrap(),
+        )
         .unwrap();
     assert!(!Arc::ptr_eq(&original, &elsewhere));
     let add = 0x9100_0400u32.to_le_bytes();
     let changed = code
-        .publish(Source::new(Isa::A64, 0x1ffc, add.as_slice()).unwrap())
+        .publish(
+            Block::linear(
+                Source::new(Isa::A64, 0x1ffc, add.as_slice()).unwrap(),
+                features,
+            )
+            .unwrap(),
+        )
         .unwrap();
     assert!(!Arc::ptr_eq(&original, &changed));
     assert!(Arc::ptr_eq(&changed, &code.get(0x1ffc).unwrap()));
-    assert_eq!(original.artifact().source().bytes(), nop);
-    assert_eq!(changed.artifact().source().bytes(), add);
+    assert_eq!(original.artifact().source().segments()[0].bytes(), nop);
+    assert_eq!(changed.artifact().source().segments()[0].bytes(), add);
     let crossing = Source::new(Isa::A64, 0x1ffc, [nop, nop].concat()).unwrap();
+    let crossing = code
+        .publish(Block::linear(crossing, features).unwrap())
+        .unwrap();
+    assert_eq!(crossing.artifact().source().end(), 0x2004);
     assert_eq!(
-        code.publish(crossing).err().unwrap().kind(),
-        io::ErrorKind::InvalidInput
+        crossing.artifact().source().segments()[0].bytes(),
+        [nop, nop].concat()
     );
+}
+
+#[test]
+fn entry_in_the_middle_is_the_cache_key() {
+    let features = A64Features::new(false);
+    let mut code = Code::new(Target::new(features, features).unwrap()).unwrap();
+    // Entry LDAXR at +8, followed by a direct backward branch to RET at +0.
+    let words = [0xd65f_03c0u32, 0xd503_201f, 0x885f_fc03, 0x17ff_fffd];
+    let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+    let crate::frontend::Scan::Complete(block) = Block::scan(
+        0x1008,
+        Source::new(Isa::A64, 0x1000, bytes).unwrap(),
+        features,
+    )
+    .unwrap() else {
+        panic!("the provided source covers its backward branch");
+    };
+    let executable = code.publish(block).unwrap();
+    assert_eq!(executable.artifact().source().start(), 0x1000);
+    assert_eq!(executable.artifact().entry(), 0x1008);
+    assert!(code.get(0x1000).is_none());
+    assert!(Arc::ptr_eq(&executable, &code.get(0x1008).unwrap()));
+}
+
+#[test]
+fn partial_source_keeps_missing_edges_in_the_published_artifact() {
+    let features = A64Features::new(false);
+    let mut code = Code::new(Target::new(features, features).unwrap()).unwrap();
+    let block = Block::partial(
+        0x1ffc,
+        Source::new(Isa::A64, 0x1ffc, 0x885f_fc03u32.to_le_bytes().as_slice()).unwrap(),
+        features,
+    )
+    .unwrap();
+    let executable = code.publish(block).unwrap();
+    assert_eq!(executable.artifact().deferred(), [0x2000]);
+    assert!(Arc::ptr_eq(&executable, &code.get(0x1ffc).unwrap()));
 }

@@ -34,6 +34,8 @@ pub enum ExitKind {
     CacheInvalidate {
         address: Register,
     },
+    /// 真正到达尚未实现的合法指令时报告能力错误；不是 guest SIGILL。
+    UnsupportedInstruction,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -53,6 +55,7 @@ impl ExitKind {
             Self::InstructionSync => (5, 0),
             Self::StackAlignment => (6, 0),
             Self::UndefinedInstruction => (7, 0),
+            Self::UnsupportedInstruction => (9, 0),
             Self::CacheInvalidate { address } => (
                 8,
                 match address {
@@ -86,6 +89,7 @@ impl ExitKind {
                     index => Register::Gpr(index),
                 },
             },
+            9 => Self::UnsupportedInstruction,
             _ => return Err(InvalidExit),
         };
         let length = (value >> 8) as u8;
@@ -93,7 +97,10 @@ impl ExitKind {
             || (matches!(kind, Self::Syscall | Self::InstructionSync) && length == 0)
             || (matches!(
                 kind,
-                Self::StackAlignment | Self::UndefinedInstruction | Self::CacheInvalidate { .. }
+                Self::StackAlignment
+                    | Self::UndefinedInstruction
+                    | Self::CacheInvalidate { .. }
+                    | Self::UnsupportedInstruction
             ) && length != 4)
         {
             return Err(InvalidExit);

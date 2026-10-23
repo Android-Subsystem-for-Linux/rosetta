@@ -2816,7 +2816,7 @@
   },
   "shim A64 Hosted独立运行": {
     "结论": "../architecture/shim-hosted.md",
-    "性质": "历史冻结独立Android原生进程功能与发射验证；只属于所列旧指纹，当前cache维护验证见“shim A64缓存维护”",
+    "性质": "历史冻结独立 Android 原生进程功能与发射验证；只属于所列旧指纹。当前功能、回归与普通程序成本见“shim 普通ELF独立诊断”。",
     "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB；adb shell UID",
     "核心": [
       "A78 CPU7 / mask80",
@@ -2882,7 +2882,7 @@
   },
   "shim A64缓存维护": {
     "结论": "../architecture/shim-hosted.md#cache-维护与源码变更",
-    "性质": "当前独立Android库功能/原生指令/发射验证；不是APK、完整普通程序或分层性能验收",
+    "性质": "历史冻结独立 Android 库功能、原生指令与发射验证；仅属于所列旧指纹，当前回归和完整成本见“shim 普通ELF独立诊断”。",
     "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB；adb shell UID；A78 CPU7/mask80，A55 CPU0/mask1；DIT=false",
     "构建": {
       "dev": {
@@ -2924,19 +2924,141 @@
     "限制": "没有确定性IC风暴/多执行者重译交错专项；本地write-watch、clean入口、跨AS一致性、原生跨块链接和持久缓存尚未完成。"
   },
   "shim 普通ELF独立诊断": {
-    "结论": "../architecture/shim-hosted.md#验证范围",
-    "性质": "release 独立 Go Sentry/Gofer + Rust Executor，正常 rootfs/ELF 路径；功能诊断，不是 APK 或完整普通工作负载/性能验收",
-    "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB；adb shell UID；A78 CPU7/mask80 与 A55 CPU0/mask1；执行线程 nice1",
-    "Rust_ELF_SHA256": "9312ee542feefd32a0a5885021ef6e53b3c645b543811f4f4084e87a7a90c7e5",
-    "Compiler指纹": "aeb634c4cdbcc1ab7a4f5f4f4d283857",
+    "结论": "performance.md#新-shim-普通程序的完整成本",
+    "性质": "当前 release 独立 Go Sentry/Gofer + Rust Executor 的普通 ELF 功能、完整原生对照与独立采样；不是 APK 或完整替换验收",
+    "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB；adb shell UID；A78 CPU7/mask80，A55 CPU0/mask1；DIT=false",
+    "构建": {
+      "dev库": {
+        "ELF_SHA256": "d491d8491ab4083b067c8c7fff8abed5168fafcc157bbd25e6298603dfc6684a",
+        "Compiler指纹": "5ef902ec5ee67afcb9dc00b3ec2cd385"
+      },
+      "release库": {
+        "ELF_SHA256": "dbd224fe80d81d33a15b0636d8111d1bb59b92fba9f00f0c77140eb3ff239fa2",
+        "Compiler指纹": "34355c81c4650819715040be69a07752"
+      },
+      "release独立执行器": {
+        "ELF_SHA256": "8b7dd40c058d529278d2301059eae6604dfd8d4d99c12a7648685c53e146040e",
+        "Compiler指纹": "34355c81c4650819715040be69a07752"
+      },
+      "profile": "模块Cargo dev优化2，release优化3/LTO；release无debug assertions和overflow checks。测试库test=true，独立执行器test=false。"
+    },
     "Go_ELF_SHA256": "d5459cc24aae2df2ef2c50baef250baa3dcecab9b4f4c443ab01dbaf5e557363",
     "Go构建HEAD": "a637af10cc7ef07dab0570851167277cdfab2db6",
     "Go_core_patch_SHA256": "93a99b2e03ffe53ce22627254da8f381d61f55a3308a16be1be66b639aa12f05",
-    "BusyBox_ELF_SHA256": "f83aa5afa7ea458a57a5ee1e1d2c80a4f2754e11221b12236e18500426cce7b4",
-    "输入": "仓库 BusyBox v1.36.1 原字节；/bin/busybox true；rootfs 保留标准 applet 符号链接，不改ELF或参数",
-    "结果": "两核 guest exit0；Gofer正常退出，原Attachment kill pipe使Rust真实死亡，driver wait确认两child退出。该正常退役不等同于调用Executor.close逐线程join的库验证。原生同ELF/nice1/同核true也exit0，仅作正确性对照。",
-    "失败": "同Rust产物的原始BusyBox shell/文件/子程序输入在0x4c9de8的885ffc03（LDAXR w3,[x0]）明确Unsupported并exit137；未缩减输入或回退执行器。",
-    "复现入口": "bash shim/tools/hosted-tests.sh SERIAL REPORT ROOTFS CPU_MASK -- /bin/busybox true；原生按相同ELF、nice和CPU执行",
-    "计时限制": "start_ms含初始化且guest可在Start返回前执行；wait_ms不是全部真正执行。当前尚无编译/发布/执行/等待的完整归因，不据single true报告性能倍率。默认60秒为child取消和guest等待期限，不保证整个同步调用硬期限。"
+    "实际Go_ABI_SHA256": "82b5ec97791f53fe51b986a4ad4cc734dc38c84ba23e269ee421d2b1e5fd4429",
+    "BusyBox": {
+      "来源": "app/src/main/assets/rootfs/busybox-aarch64",
+      "ELF_SHA256": "f83aa5afa7ea458a57a5ee1e1d2c80a4f2754e11221b12236e18500426cce7b4"
+    },
+    "测量源码归档_SHA256": "25e87f3f5ad89fc638995a27f663a4a0e693015f91e00a598eca304de7f4c8ea",
+    "功能与回归": {
+      "完整库": "dev/release × A78/A55 各267通过、14按原规则忽略；旧242通过和14忽略的字面名字集合全部保留。忽略包含DIT/内核能力和须显式运行的独立诊断，不能一概称硬件缺席。",
+      "原生独占": "80种宽度/次序/寄存器组合、SP/ZR、CLREX及未配对失败、有序访问、GPR/Q压力与整页内存；独立native asm与完整Frame对照。",
+      "逐词恢复": "每套独占区域真实BRK捕获175个，其中96个有独立PC边界、79个只受较宽源码状态模型约束；26个注入点不可达，不计捕获。",
+      "原生入退场": "最终dev/release在A78分别显式验证337个真实entry/leave捕获、7个不可达；未改写runtime text。DIT硬件路径未执行。",
+      "发射": "最终A78实捕1481份code；旧1068份code及可选来源段的多重集全留；新增413次、220种不同A64词经NDK解码及审读。",
+      "分段来源": "真实代码跨未映射页与跳过可变literal；故障PC续跑及补映射后进展。六次数据变化不重复发布相同指令来源。",
+      "只读计数器": "64个Rt/CNTFRQ/CNTVCT真实原生对照；频率19200000，动态值由同机原生前后读数夹取。",
+      "原绝对路径脚本": "A78/A55均完整输出、空stderr、guest exit0，Gofer及3个Rust角色实际Wait；该单次功能耗时不混入性能矩阵。"
+    },
+    "完整程序对照": {
+      "重复与边界": "每组3次，共24样本；串行反转核心及模式次序。设备CLOCK_MONOTONIC从fork前至实际wait4，含冷启动、guest与全部角色回收；传输/解包/ADB往返在外。",
+      "调度": "C launcher nice0；原生child set/get核对nice1；Hosted原Sentry nice0、每次Bootstrap执行nice1且实际设置成功。辅助线程保留原调度；profile另核真实a64-exec nice与亲和性。",
+      "shell": "./bin/busybox sh whole-program-shell.sh；set -eu，完整printf/mkdir/写文件/cat/ls/true；环境PATH=/bin:/usr/bin、HOME=/root、LANG=C；stdout为hosted shell、ordinary files、input三行，stderr空。",
+      "SHA256": {
+        "命令": "./bin/busybox sha256sum whole-program-sha256.bin",
+        "字节数": 16777216,
+        "内容": "0..255字节重复",
+        "输入_SHA256": "341aacac661ccb210720bedaa9ead5d668fe5ea41a73532fc147c71e34040df1"
+      },
+      "完整shell_SHA256": "6a706330af0918aadb4b7afef644ee854a6ce0ca15cdbec2982579c583f5dde5",
+      "rootfs归档_SHA256": "a8add5d5bab73bd5463faa4725eed1fae44d19b039a86866aab013d330cb994c",
+      "C计时器_ELF_SHA256": "fe61e830674822e235bdd16e1885856c6188bb784f12b1efbbfce7dae5ba2aca",
+      "C计时器源码_SHA256": "3c763eb82b839143e81f3b751a9be8cb5b6cb3696f00655979c2702fe9b538df",
+      "中位墙钟_ms": {
+        "shell-cpu7": {
+          "native": 3.25026,
+          "hosted": 427.497917
+        },
+        "shell-cpu0": {
+          "native": 7.189948,
+          "hosted": 1092.497031
+        },
+        "sha256-cpu7": {
+          "native": 105.284687,
+          "hosted": 33847.739154
+        },
+        "sha256-cpu0": {
+          "native": 310.667135,
+          "hosted": 98863.828608
+        }
+      },
+      "原始结果": {
+        "路径": "tests/build/reports/shim-exclusive-20261023/whole-program/final-02/validated-runs.json",
+        "SHA256": "ba2ad9123c346f859ec1160f2838634a566d4004ef042061662b2dedca5ba432"
+      },
+      "汇总": {
+        "路径": "tests/build/reports/shim-exclusive-20261023/whole-program/final-02/summary.json",
+        "SHA256": "ea3a98d66fc4cfe855d0ad143758f15ca2648e3a630c0e64b3eea8a7c8ad6f77"
+      },
+      "方法": {
+        "路径": "tests/build/reports/shim-exclusive-20261023/whole-program/final-02/method.json",
+        "SHA256": "70f22281f09a1a79e9bfff2a462ccf5f1a04baffbc6eaa9f29866a5f2575bf20"
+      },
+      "限制": "未锁频或强制清宿主页缓存。完整差额含框架/syscall/通信，不是纯DBT倍率。wait4的maxrss是最大单个后代高水位，不能说进程树同时峰值。逐列中位不能相加还原一个样本。"
+    },
+    "复现入口": "shim/tools/device-tests.sh 运行统一库；shim/tools/hosted-tests.sh SERIAL REPORT ROOTFS MASK -- /bin/busybox sh -c 后接完整普通脚本；完整成本按上述同ELF/输入/环境/CPU/nice与fork→wait4边界，原始参数和样本见本附录证据。",
+    "质量检查": {
+      "路径": "tests/build/reports/shim-exclusive-20261023/quality-precommit.log",
+      "SHA256": "16c8a18ba77b1dd4452739e6ec6fcc7728f61cb841582fa82b4bf2f792988d47"
+    },
+    "尚缺": [
+      "精确entry/源码读取/命中/编译/发布调用次数与按块成本计数",
+      "本地write-watch、免读源码入口、跨Artifact原生链接、区内回收与SQLite持久缓存",
+      "跨冷调用/间接分支的独占监视器进展、成对独占/LSE及全ISA",
+      "完整x64 Hosted Linux ABI、APK接入与完整gVisor/Box64验收",
+      "完整跨地址空间、外写及并发代码发布的一致性验收"
+    ],
+    "独立完整采样": {
+      "输入与条件": "同一冻结 release 执行器、Go 驱动、原 BusyBox 和完整16MiB；A78 CPU7/mask80，原native目标nice1、Sentry0、实际执行TID1。采样及一次只读maps观察不进入24主样本。",
+      "命令": "simpleperf record -e cpu-clock -f 1000 --clockid monotonic -g -o perf.data -- 原完整Hosted命令",
+      "墙钟_ms": 36330.436444,
+      "样本": {
+        "cpu-clock": {
+          "samples": 34569,
+          "period": 34569000000,
+          "period_unit": "ns"
+        }
+      },
+      "记录丢失": {
+        "sample_record_count": 34569,
+        "kernelspace_lost_records": 0,
+        "userspace_lost_samples": 0,
+        "userspace_lost_non_samples": 0,
+        "userspace_cut_stack_samples": 0
+      },
+      "互斥CPU周期": {
+        "路径": "tests/build/reports/shim-exclusive-20261023/whole-program/final-03-profile/sha256-cpu7-r0-hosted-profile/cpu-analysis/exclusive.json",
+        "SHA256": "950fc14454b837432b00fafdcd8fd511900d7e9ef29dfbba6ad7f90ec41885c6"
+      },
+      "样本元数据": {
+        "路径": "tests/build/reports/shim-exclusive-20261023/whole-program/final-03-profile/sha256-cpu7-r0-hosted-profile/cpu-analysis/metadata.json",
+        "SHA256": "e448ba15e2dbcc7cfa095bb65ed1621285c4c31547631680511c2ac1164a6d31"
+      },
+      "原始perf": {
+        "路径": "tests/build/reports/shim-exclusive-20261023/whole-program/final-03-profile/sha256-cpu7-r0-hosted-profile/perf.data",
+        "SHA256": "45b896670f06ed90a72c705efc92006d308233e29bb595659b211bd3792d8e9a"
+      },
+      "原生执行器现场": {
+        "路径": "tests/build/reports/shim-exclusive-20261023/whole-program/final-03-profile/sha256-cpu7-r0-hosted-profile/native-snapshot.json",
+        "SHA256": "937ab71a308f13d4a665d276602be4f61398369854b3e4fa05ab08a103f2371e"
+      },
+      "实际动态代码归属": "559个用户样本IP处于同profile、同PID的EXEC memfd:shim-code；Arena在该进程活期内固定映射且只追加，不能按unknown符号或地址形状推测。",
+      "完整PV校验调用链_CPU_ns": 20136000000,
+      "源码内核部分链_CPU_ns": 7000000,
+      "allocator且有runnable调用方_CPU_ns": 1723000000,
+      "覆盖限制": "内核符号不可读，4个内核样本没有命名用户调用方。少量或没有编译样本不等于精确次数或零成本；生成A64包含插入码，不能直接除以原生墙钟称纯翻译倍率。",
+      "取图方法": "设备children接口不存在；以本任务独有peer命令锚定匹配，核cmdline及PPID链回到本任务timer后才读取maps/stat/线程，绑定相同PID/starttime和monotonic区间。"
+    }
   }
 }

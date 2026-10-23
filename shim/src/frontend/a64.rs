@@ -1,6 +1,7 @@
 //! A64 轻路径：仅把需要虚拟化的效果展开，其他指令保留原编码。
 #![forbid(unsafe_code)]
 
+mod data;
 mod memory;
 mod pair;
 mod simd;
@@ -8,8 +9,6 @@ mod system;
 
 use super::DecodeError;
 use crate::{ir::*, source::Isa, target::A64Features};
-use yaxpeax_arch::{Decoder, U8Reader};
-use yaxpeax_arm::armv8::a64::{InstDecoder, Opcode, Operand};
 
 fn register(bits: u32) -> Register {
     if bits & 31 == 31 {
@@ -73,11 +72,6 @@ pub fn decode(bytes: &[u8], pc: u64, features: A64Features) -> Result<Instructio
         .try_into()
         .expect("four bytes");
     let word = u32::from_le_bytes(encoded);
-    let unsupported = || DecodeError::Unsupported {
-        isa: Isa::A64,
-        pc,
-        detail: format!("编码 {word:08x}"),
-    };
     let rt = register(word);
     let rn = register(word >> 5);
     let operation = if word & 0x7c00_0000 == 0x1400_0000 {
@@ -193,126 +187,7 @@ pub fn decode(bytes: &[u8], pc: u64, features: A64Features) -> Result<Instructio
     } else if let Some(operation) = simd::decode(word, pc)? {
         operation
     } else {
-        let instruction = InstDecoder::default()
-            .decode(&mut U8Reader::new(&encoded))
-            .map_err(|_| DecodeError::Invalid { isa: Isa::A64, pc })?;
-        if matches!(instruction.opcode, Opcode::Invalid | Opcode::UDF) {
-            return Err(DecodeError::Invalid { isa: Isa::A64, pc });
-        }
-        let group = (word >> 25) & 15;
-        // 仅数据处理组可直通。分支/系统/访存即使解码成功也必须显式实现。
-        if !matches!(group, 8 | 9 | 5 | 13 | 7 | 15) {
-            if word == 0xd503_201f {
-                return Ok(Instruction {
-                    pc,
-                    length: 4,
-                    operation: Operation::Nop,
-                });
-            }
-            return Err(unsupported());
-        }
-        // 这些指令依赖宿主认证密钥或 tag 状态，不能借用 Android 的状态。
-        if matches!(
-            instruction.opcode,
-            Opcode::PACIA
-                | Opcode::PACIB
-                | Opcode::PACDA
-                | Opcode::PACDB
-                | Opcode::AUTIA
-                | Opcode::AUTIB
-                | Opcode::AUTDA
-                | Opcode::AUTDB
-                | Opcode::PACIZA
-                | Opcode::PACIZB
-                | Opcode::PACDZA
-                | Opcode::PACDZB
-                | Opcode::AUTIZA
-                | Opcode::AUTIZB
-                | Opcode::AUTDZA
-                | Opcode::AUTDZB
-                | Opcode::XPACI
-                | Opcode::XPACD
-                | Opcode::PACGA
-                | Opcode::IRG
-                | Opcode::GMI
-        ) {
-            return Err(unsupported());
-        }
-        let mut registers = [None; 4];
-        let mut reads = 0u8;
-        let mut writes = 0u8;
-        for (index, operand) in instruction.operands.into_iter().enumerate() {
-            let (number, register) = match operand {
-                Operand::Register(_, n) | Operand::RegShift(_, _, _, n) => (
-                    n,
-                    if n == 31 {
-                        Register::Zero
-                    } else {
-                        Register::Gpr(n as u8)
-                    },
-                ),
-                Operand::RegisterOrSP(_, n) => (
-                    n,
-                    if n == 31 {
-                        Register::Sp
-                    } else {
-                        Register::Gpr(n as u8)
-                    },
-                ),
-                Operand::SIMDRegister(..)
-                | Operand::SIMDRegisterElements(..)
-                | Operand::SIMDRegisterElementsLane(..)
-                | Operand::SIMDRegisterElementsMultipleLane(..)
-                | Operand::SIMDRegisterGroup(..)
-                | Operand::SIMDRegisterGroupLane(..)
-                | Operand::Immediate(..)
-                | Operand::ImmediateDouble(..)
-                | Operand::ImmShift(..)
-                | Operand::ImmShiftMSL(..)
-                | Operand::Imm64(..)
-                | Operand::Imm16(..)
-                | Operand::Nothing
-                | Operand::ConditionCode(..) => continue,
-                _ => return Err(unsupported()),
-            };
-            let readonly = matches!(
-                instruction.opcode,
-                Opcode::CCMP | Opcode::CCMN | Opcode::RMIF | Opcode::SETF8 | Opcode::SETF16
-            );
-            let slot = if matches!(instruction.opcode, Opcode::CCMP | Opcode::CCMN) {
-                match index {
-                    0 => 1,
-                    1 => 2,
-                    _ => return Err(unsupported()),
-                }
-            } else if readonly {
-                if index != 0 {
-                    return Err(unsupported());
-                }
-                1
-            } else {
-                index
-            };
-            let shift = [0, 5, 16, 10][slot];
-            if number > 31 || ((word >> shift) & 31) != u32::from(number) {
-                return Err(unsupported());
-            }
-            registers[slot] = Some(register);
-            if index == 0 && !readonly {
-                writes |= 1 << slot;
-                if matches!(instruction.opcode, Opcode::MOVK | Opcode::BFM) {
-                    reads |= 1 << slot;
-                }
-            } else {
-                reads |= 1 << slot;
-            }
-        }
-        Operation::A64 {
-            word,
-            registers,
-            reads,
-            writes,
-        }
+        data::decode(word, pc)?
     };
     Ok(Instruction {
         pc,

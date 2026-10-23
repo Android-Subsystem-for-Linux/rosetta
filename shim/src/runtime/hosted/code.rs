@@ -2,9 +2,8 @@ mod coherence;
 
 use crate::{
     backend::Compiler,
-    frontend::{self, DecodeError},
-    ir::{BarrierOp, CacheOp, Operation},
-    runtime::{Arena, Executable, memory::AddressSpace},
+    frontend::{Block, MAX_SOURCE_BYTES},
+    runtime::{Arena, Executable},
     source::{Isa, Source},
     target::Target,
 };
@@ -47,66 +46,27 @@ impl Code {
         Arc::clone(&self.fetch)
     }
 
-    pub(super) fn publish(&mut self, source: Source) -> io::Result<Arc<Executable>> {
-        if source.start() / AddressSpace::PAGE_SIZE != (source.end() - 1) / AddressSpace::PAGE_SIZE
-        {
+    pub(super) fn publish(&mut self, block: Block) -> io::Result<Arc<Executable>> {
+        let source = block.source();
+        if source.end() - source.start() > MAX_SOURCE_BYTES as u64 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Hosted source crosses a guest page",
+                "Hosted source exceeds its compilation span budget",
             ));
         }
-        if let Some(code) = self.entries.get(&source.start())
-            && code.artifact().source() == &source
+        if let Some(code) = self.entries.get(&block.entry())
+            && code.artifact().source() == source
+            && code.artifact().deferred() == block.deferred()
         {
             return Ok(Arc::clone(code));
         }
-        let artifact = Compiler::compile(source, self.target).map_err(io::Error::other)?;
+        let artifact = Compiler::compile_block(block, self.target).map_err(io::Error::other)?;
         #[cfg(test)]
         crate::runtime::tests::capture(&artifact);
         let executable = Arc::new(self.arena.publish(Arc::new(artifact))?);
-        self.entries.insert(
-            executable.artifact().source().start(),
-            Arc::clone(&executable),
-        );
+        self.entries
+            .insert(executable.artifact().entry(), Arc::clone(&executable));
         Ok(executable)
-    }
-
-    /// 不因预读到下一条非法/未实现指令而拒绝已经可执行的前缀。
-    /// 无条件出口结束扫描，保留块内条件回边；不跨本次取得的实际字节。
-    pub(super) fn source(pc: u64, bytes: &[u8], target: Target) -> Result<Source, DecodeError> {
-        let mut length = 0;
-        while length < bytes.len() {
-            let instruction = match frontend::decode(
-                Isa::A64,
-                &bytes[length..],
-                pc + length as u64,
-                target.guest_a64(),
-            ) {
-                Ok(instruction) => instruction,
-                Err(error) if length == 0 => return Err(error),
-                Err(_) => break,
-            };
-            length += usize::from(instruction.length);
-            if matches!(
-                instruction.operation,
-                Operation::Exit {
-                    condition: None,
-                    ..
-                } | Operation::Cache {
-                    kind: CacheOp::InvalidateInstruction,
-                    ..
-                } | Operation::Barrier {
-                    kind: BarrierOp::Isb,
-                    ..
-                }
-            ) {
-                break;
-            }
-        }
-        if length == 0 {
-            return Err(DecodeError::Truncated { isa: Isa::A64, pc });
-        }
-        Ok(Source::new(Isa::A64, pc, &bytes[..length]).expect("aligned bounded A64 source"))
     }
 }
 

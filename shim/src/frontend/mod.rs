@@ -2,7 +2,10 @@
 #![forbid(unsafe_code)]
 
 pub mod a64;
+mod block;
 pub mod x64;
+
+pub use block::{Block, MAX_SOURCE_BYTES, Scan};
 
 use crate::{ir::Instruction, source::Isa, target::A64Features};
 

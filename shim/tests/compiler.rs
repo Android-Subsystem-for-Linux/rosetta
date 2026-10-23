@@ -11,8 +11,14 @@ use shim::{
 fn source_identity_is_isa_and_exact_bytes() {
     let source = Source::new(Isa::X64, 4095, &[0x66, 0xb8, 0x34, 0x12][..]).unwrap();
     assert_eq!(source.end(), 4099);
-    assert!(source.matches(&[0x66, 0xb8, 0x34, 0x12]));
-    assert!(!source.matches(&[0x66, 0xb8, 0x34, 0x13]));
+    assert_eq!(
+        source.bytes_at(4095),
+        Some([0x66, 0xb8, 0x34, 0x12].as_slice())
+    );
+    assert_ne!(
+        source.bytes_at(4095),
+        Some([0x66, 0xb8, 0x34, 0x13].as_slice())
+    );
     assert!(Source::new(Isa::A64, 4095, &[0; 4][..]).is_err());
     assert!(Source::new(Isa::A64, 4096, &[0; 3][..]).is_err());
 }

@@ -19,6 +19,8 @@ pub struct StatePoint {
 
 pub struct Artifact {
     pub(super) source: Source,
+    pub(super) entry: u64,
+    pub(super) deferred: Vec<u64>,
     pub(super) target: Target,
     pub(super) code: Vec<u8>,
     pub(super) points: Vec<StatePoint>,
@@ -38,6 +40,8 @@ impl Artifact {
         code[offset..offset + 4].copy_from_slice(&0xd420_0000u32.to_le_bytes());
         Self {
             source: self.source.clone(),
+            entry: self.entry,
+            deferred: self.deferred.clone(),
             target: self.target,
             code,
             points: self.points.clone(),
@@ -47,6 +51,12 @@ impl Artifact {
     }
     pub fn source(&self) -> &Source {
         &self.source
+    }
+    pub fn entry(&self) -> u64 {
+        self.entry
+    }
+    pub fn deferred(&self) -> &[u64] {
+        &self.deferred
     }
     pub fn target(&self) -> Target {
         self.target

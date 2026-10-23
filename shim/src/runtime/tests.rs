@@ -14,7 +14,9 @@ mod control_drain;
 mod control_mask;
 mod control_nested;
 mod control_signals;
+mod counter;
 mod dit;
+mod exclusive;
 mod execution;
 mod faults;
 mod filter;
@@ -99,16 +101,29 @@ pub(super) fn capture(artifact: &Artifact) {
             artifact.source().isa()
         );
         std::fs::write(path.join(format!("{stem}.code")), artifact.code()).unwrap();
-        std::fs::write(
-            path.join(format!("{stem}.source")),
-            artifact.source().bytes(),
-        )
-        .unwrap();
+        capture_source(artifact.source(), &path.join(&stem));
         std::fs::write(
             path.join(format!("{stem}.points")),
             format!("{:#?}", artifact.state_points()),
         )
         .unwrap();
+    }
+}
+
+fn capture_source(source: &Source, stem: &std::path::Path) {
+    let bytes: Vec<_> = source
+        .segments()
+        .iter()
+        .flat_map(|segment| segment.bytes().iter().copied())
+        .collect();
+    std::fs::write(stem.with_extension("source"), bytes).unwrap();
+    if source.segments().len() > 1 {
+        let positions: String = source
+            .segments()
+            .iter()
+            .map(|segment| format!("{:#x} {}\n", segment.start(), segment.bytes().len()))
+            .collect();
+        std::fs::write(stem.with_extension("segments"), positions).unwrap();
     }
 }
 

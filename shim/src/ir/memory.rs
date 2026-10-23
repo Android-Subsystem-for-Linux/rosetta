@@ -52,6 +52,10 @@ pub enum LoadExtension {
 pub enum Ordering {
     A64,
     X64Tso,
+    /// A64 LDAR 家族的 RCsc acquire，不创建独占监视器。
+    Acquire,
+    /// A64 STLR 家族的 release，不是 store-exclusive。
+    Release,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

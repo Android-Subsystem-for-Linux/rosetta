@@ -3,12 +3,16 @@
 use super::{CompileError, Compiler};
 use crate::{
     ir::{Instruction, Register},
+    ir::{Value, Width},
     recovery::{Binding, Layout, Location, Pc},
-    state::Frame,
 };
 use dynasmrt::DynasmApi;
 
 impl Compiler {
+    #[expect(
+        clippy::useless_conversion,
+        reason = "dynasm dynamic register operands generate conversions"
+    )]
     pub(super) fn native(
         &mut self,
         instruction: &Instruction,
@@ -25,17 +29,29 @@ impl Compiler {
                 Register::Gpr(index) if !Self::reserved(*index) => mask | (1 << index),
                 _ => mask,
             });
+        let occupied = (0..31u8).fold(0u32, |mask, index| {
+            mask | if self.aliases.occupied(index) {
+                1 << index
+            } else {
+                0
+            }
+        });
         let mut candidates = [
             16, 17, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 19, 20, 21, 22, 23, 24,
             25, 26, 29, 30,
         ]
         .into_iter()
-        .filter(|index| touched & (1 << index) == 0);
+        .filter(|index| touched & (1 << index) == 0 && occupied & (1 << index) == 0);
         let mut patched = word;
         for (slot, register) in registers.into_iter().enumerate() {
             let Some(register) = register else {
                 continue;
             };
+            if let Some(super::aliases::Place::Gpr(physical)) = self.aliased(register) {
+                let shift = [0, 5, 16, 10][slot];
+                patched = (patched & !(31 << shift)) | (u32::from(physical) << shift);
+                continue;
+            }
             if !matches!(register, Register::Sp)
                 && !matches!(register,Register::Gpr(index) if Self::reserved(index))
             {
@@ -57,16 +73,18 @@ impl Compiler {
             patched = (patched & !(31 << shift)) | (u32::from(mappings[index].1) << shift);
         }
         if mappings.is_empty() {
-            self.code.push_u32(word);
+            self.code.push_u32(patched);
             return Ok(());
         }
         let mut before = Layout::default();
+        let mut saved = Vec::new();
         for (_, physical, _, _) in &mappings {
             if !Self::reserved(*physical) {
-                self.store64(*physical, Frame::register_offset(*physical));
+                let location = self.preserve_temporary(*physical, saved.len() as u8)?;
+                saved.push((*physical, location));
                 before.bindings.push(Binding {
                     register: Register::Gpr(*physical),
-                    location: Location::Frame(Register::Gpr(*physical)),
+                    location,
                 });
                 let layout = self.layout(before.clone());
                 self.checkpoint(Pc::Guest(instruction.pc), layout, false);
@@ -74,7 +92,11 @@ impl Compiler {
         }
         for (register, physical, read, _) in &mappings {
             if *read {
-                self.load64(*physical, Self::home(*register)?);
+                let source = self.read(Value::Register(*register), *physical)?;
+                if source != *physical {
+                    use dynasm::dynasm;
+                    dynasm!(self.code; .arch aarch64; mov X(*physical), X(source));
+                }
             }
         }
         self.code.push_u32(patched);
@@ -91,15 +113,13 @@ impl Compiler {
         self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
         for (register, physical, _, write) in &mappings {
             if *write {
-                self.store64(*physical, Self::home(*register)?);
+                self.write(*register, *physical, Width::Double)?;
             }
         }
         let layout = self.layout(before);
         self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-        for (_, physical, _, _) in &mappings {
-            if !Self::reserved(*physical) {
-                self.load64(*physical, Frame::register_offset(*physical));
-            }
+        for (physical, location) in saved {
+            self.restore_temporary(physical, location);
         }
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         Ok(())

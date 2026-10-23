@@ -1,7 +1,33 @@
 use super::*;
+use crate::runtime::memory::AddressSpace;
 use std::ops::Range;
 
 impl Code {
+    pub(in super::super) fn deferred_ready(space: &AddressSpace, deferred: &[u64]) -> bool {
+        deferred
+            .iter()
+            .any(|&pc| space.read_code(pc, 4).is_ok_and(|bytes| bytes.len() == 4))
+    }
+
+    pub(in super::super) fn runnable(space: &AddressSpace, code: &Executable) -> bool {
+        code.artifact().source().segments().iter().all(|segment| {
+            space
+                .read_code(segment.start(), segment.bytes().len())
+                .is_ok_and(|bytes| segment.bytes() == bytes)
+        }) && !Self::deferred_ready(space, code.artifact().deferred())
+    }
+
+    /// 入场发现依赖失效后，在 writer 下重验当前 entry；保留已替换的正确产物。
+    pub(in super::super) fn refresh(&mut self, entry: u64, space: &AddressSpace) {
+        if self
+            .entries
+            .get(&entry)
+            .is_some_and(|code| !Self::runnable(space, code))
+        {
+            self.entries.remove(&entry);
+        }
+    }
+
     pub(in super::super) fn revision(&self) -> u64 {
         self.revision
     }
@@ -14,19 +40,35 @@ impl Code {
         Ok(())
     }
 
-    /// 单页来源使 PC 有序表本身就是区间索引，不再维护第二份页表。
+    /// entry 可处在来源中间；按同一跨度预算查两侧，不扫描整表或另建页表。
     pub(in super::super) fn changed(&self, space: &AddressSpace, range: Range<u64>) -> Vec<u64> {
-        let page = range.start / AddressSpace::PAGE_SIZE * AddressSpace::PAGE_SIZE;
+        if range.start >= range.end {
+            return Vec::new();
+        }
+        let first = range.start.saturating_sub(MAX_SOURCE_BYTES as u64);
+        let last = range.end.saturating_add(MAX_SOURCE_BYTES as u64);
         self.entries
-            .range(page..range.end)
+            .range(first..last)
             .filter_map(|(&pc, code)| {
                 let source = code.artifact().source();
-                if source.end() <= range.start {
+                let overlaps = source
+                    .segments()
+                    .iter()
+                    .any(|segment| segment.start() < range.end && segment.end() > range.start);
+                let deferred = code.artifact().deferred();
+                if !overlaps
+                    && !deferred
+                        .iter()
+                        .any(|&pc| pc < range.end && pc.saturating_add(4) > range.start)
+                {
                     return None;
                 }
-                let unchanged = space
-                    .read_source_bytes(pc, source.bytes().len())
-                    .is_ok_and(|bytes| source.matches(&bytes));
+                // IC 是字节一致性维护；合法 RW 阶段不等于来源已变化。
+                let unchanged = source.segments().iter().all(|segment| {
+                    space
+                        .read_source_bytes(segment.start(), segment.bytes().len())
+                        .is_ok_and(|bytes| segment.bytes() == bytes)
+                }) && !Self::deferred_ready(space, deferred);
                 (!unchanged).then_some(pc)
             })
             .collect()

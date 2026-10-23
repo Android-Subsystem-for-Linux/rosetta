@@ -1,0 +1,42 @@
+//! 从原生寄存器与 canonical home 读取恢复值；不访问 guest 内存。
+use super::*;
+
+impl Location {
+    pub(super) fn read(self, native: &NativeState, frame: &Frame) -> Result<u64, RecoveryError> {
+        match self {
+            Self::Hardware(index) => native
+                .gpr
+                .get(usize::from(index))
+                .copied()
+                .ok_or(RecoveryError::Register),
+            Self::GuestAddress(index) => Ok(Self::Hardware(index)
+                .read(native, frame)?
+                .wrapping_sub(frame.window_base)),
+            Self::VectorLane { vector, lane } => native
+                .q
+                .get(usize::from(vector))
+                .and_then(|vector| vector.as_chunks::<8>().0.get(usize::from(lane)))
+                .copied()
+                .map(u64::from_le_bytes)
+                .ok_or(RecoveryError::Register),
+            Self::Low {
+                hardware,
+                original,
+                width,
+            } => {
+                if frame.isa() != Isa::X64
+                    || original >= 16
+                    || !matches!(width, Width::Byte | Width::Half)
+                {
+                    return Err(RecoveryError::Operation);
+                }
+                let high = native.gpr[usize::from(original)];
+                let low = Self::Hardware(hardware).read(native, frame)?;
+                let mask = (1u64 << width.bits()) - 1;
+                Ok((high & !mask) | (low & mask))
+            }
+            Self::Frame(register) => Layout::read(Value::Register(register), frame),
+            Self::Constant(value) => Ok(value),
+        }
+    }
+}

@@ -110,6 +110,25 @@ pub enum Operation {
         width: Width,
         ordering: Ordering,
     },
+    /// 原生独占区间的开始；byte/half/word 结果均零扩展到 64 位。
+    ExclusiveLoad {
+        destination: Register,
+        base: Register,
+        width: Width,
+        acquire: bool,
+    },
+    /// status 是 W 寄存器，成功或失败均清零其高 32 位；同步异常不提交结果。
+    ExclusiveStore {
+        status: Register,
+        source: Register,
+        base: Register,
+        width: Width,
+        release: bool,
+    },
+    ClearExclusive {
+        /// CLREX 的 CRm 全部合法，原样保留四位编码。
+        option: u8,
+    },
     LoadPair {
         destinations: [Register; 2],
         address: MemoryAddress,

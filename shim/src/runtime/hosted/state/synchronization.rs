@@ -5,7 +5,7 @@ impl State {
         let pause = self.control.suspend(|| self.notify())?;
         let space = self.space.lock().expect("hosted address space poisoned");
         let mut code = self.code.lock().expect("hosted code poisoned");
-        code.retire_changed(&space, pc..pc + 4);
+        code.refresh(pc, &space);
         drop(code);
         drop(space);
         pause.resume()

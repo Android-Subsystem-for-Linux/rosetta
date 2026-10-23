@@ -2,13 +2,14 @@
 
 mod alignment;
 mod commit;
+mod exclusive;
 mod fault;
 mod pair;
 mod simd;
 mod transfer;
 
 use super::{CompileError, Compiler};
-use crate::{ir::*, state::Frame};
+use crate::ir::*;
 use dynasm::dynasm;
 use dynasmrt::DynasmApi;
 
@@ -100,8 +101,8 @@ impl Compiler {
             dynasm!(self.code; .arch aarch64; mov w16, w16);
         }
         if let Some(slot) = address.segment {
-            self.load64(17, Frame::TLS + slot as u32 * 8);
-            dynasm!(self.code; .arch aarch64; add x16, x16, x17);
+            let tls = self.read_tls(slot, 17);
+            dynasm!(self.code; .arch aarch64; add x16, x16, X(tls));
         }
         Ok(())
     }

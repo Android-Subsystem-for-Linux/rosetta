@@ -1,6 +1,8 @@
 //! 原生 PC 对应的架构位置与冷恢复；不读取宿主内存，不分配执行期缓存。
 #![forbid(unsafe_code)]
 
+mod location;
+
 use crate::{ir::*, source::Isa, state::Frame, target::Target};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +32,11 @@ pub enum Location {
     Hardware(u8),
     /// 原生 pre/post-index 已完成访存；scratch 中是更新后的映射地址。
     GuestAddress(u8),
+    /// 虚拟寄存器驻留在原生 Q 的 64 位 lane；读取目标的原始小端字节。
+    VectorLane {
+        vector: u8,
+        lane: u8,
+    },
     /// x64 部分寄存器 load 已完成，目的的高位仍在其原硬件寄存器。
     Low {
         hardware: u8,
@@ -62,6 +69,10 @@ pub struct BinaryCompletion {
 pub struct Layout {
     /// 未列出的寄存器按 ISA 的固定入口契约恢复，避免每点存 31 项。
     pub bindings: Vec<Binding>,
+    /// 实际驻留在其它位置的 TLS slot；未列出的 slot 保留 canonical home。
+    pub tls: Vec<(Tls, Location)>,
+    /// 位 n 表示 Qn 被借用，其 guest 值已保存到同一 Frame.q[n]。
+    pub saved_vectors: u32,
     pub complete_binary: Option<BinaryCompletion>,
 }
 
@@ -80,39 +91,6 @@ pub enum RecoveryError {
     Pc,
     #[error("非法的执行出口描述")]
     Exit,
-}
-
-impl Location {
-    fn read(self, native: &NativeState, frame: &Frame) -> Result<u64, RecoveryError> {
-        match self {
-            Self::Hardware(index) => native
-                .gpr
-                .get(usize::from(index))
-                .copied()
-                .ok_or(RecoveryError::Register),
-            Self::GuestAddress(index) => Ok(Self::Hardware(index)
-                .read(native, frame)?
-                .wrapping_sub(frame.window_base)),
-            Self::Low {
-                hardware,
-                original,
-                width,
-            } => {
-                if frame.isa() != Isa::X64
-                    || original >= 16
-                    || !matches!(width, Width::Byte | Width::Half)
-                {
-                    return Err(RecoveryError::Operation);
-                }
-                let high = native.gpr[usize::from(original)];
-                let low = Self::Hardware(hardware).read(native, frame)?;
-                let mask = (1u64 << width.bits()) - 1;
-                Ok((high & !mask) | (low & mask))
-            }
-            Self::Frame(register) => Layout::read(Value::Register(register), frame),
-            Self::Constant(value) => Ok(value),
-        }
-    }
 }
 
 impl Layout {
@@ -135,13 +113,23 @@ impl Layout {
                 result.gpr[index] = native.gpr[index];
             }
         }
-        result.q = native.q;
-        result.fpcr = native.fpcr;
-        result.fpsr = native.fpsr;
+        // lane 始终来自未修改的 native；不能从即将恢复 guest Q 的 result 取值。
         for binding in &self.bindings {
             let value = binding.location.read(native, saved)?;
             Self::write(binding.register, value, Width::Double, &mut result)?;
         }
+        for &(slot, location) in &self.tls {
+            result.tls[slot as usize] = location.read(native, saved)?;
+        }
+        result.q = native.q;
+        let mut saved_vectors = self.saved_vectors;
+        while saved_vectors != 0 {
+            let index = saved_vectors.trailing_zeros() as usize;
+            result.q[index] = saved.q[index];
+            saved_vectors &= saved_vectors - 1;
+        }
+        result.fpcr = native.fpcr;
+        result.fpsr = native.fpsr;
         if let Some(operation) = self.complete_binary {
             if !matches!(operation.width, Width::Word | Width::Double)
                 || (operation.flags == Flags::A64 && saved.isa() != Isa::A64)
@@ -282,3 +270,6 @@ impl BinaryCompletion {
             | (u64::from(overflow) << 28)
     }
 }
+
+#[cfg(test)]
+mod tests;

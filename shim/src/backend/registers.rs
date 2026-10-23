@@ -37,6 +37,11 @@ impl Compiler {
     }
 
     pub(super) fn read(&mut self, value: Value, scratch: u8) -> Result<u8, CompileError> {
+        if let Value::Register(register) = value
+            && let Some(place) = self.aliased(register)
+        {
+            return Ok(self.read_place(place, scratch));
+        }
         Ok(match value {
             Value::Immediate(0) | Value::Register(Register::Zero) => 31,
             Value::Immediate(value) => {
@@ -67,6 +72,10 @@ impl Compiler {
         source: u8,
         width: Width,
     ) -> Result<(), CompileError> {
+        if let Some(place) = self.aliased(destination) {
+            self.write_place(place, source, width);
+            return Ok(());
+        }
         let offset = match destination {
             Register::Zero => return Ok(()),
             Register::Sp => Some(Frame::SP),

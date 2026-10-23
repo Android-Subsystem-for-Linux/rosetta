@@ -53,6 +53,7 @@ fn binary(kind: Binary, width: Width, flags: Flags) -> Layout {
             width,
             flags,
         }),
+        ..Layout::default()
     }
 }
 

@@ -8,7 +8,7 @@ impl Probe<'_> {
             Compiler::FINGERPRINT,
             self.cpu,
             self.code.artifact().source().start(),
-            self.code.artifact().source().bytes().len(),
+            self.code.artifact().source().byte_len(),
             context.frame() as *const Frame as usize,
             self.base,
         )

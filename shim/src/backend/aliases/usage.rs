@@ -1,0 +1,151 @@
+//! 整个来源的实际操作数使用；仅在独占区域的冷编译分配时执行。
+
+mod operands;
+#[cfg(test)]
+mod tests;
+
+use super::{Aliases, CompileError, Slot};
+use crate::ir::*;
+
+impl Aliases {
+    pub(super) fn usage(
+        instructions: &[Instruction],
+    ) -> Result<(u32, u32, Vec<Slot>), CompileError> {
+        let (mut gpr, mut vectors, mut slots) = (0, 0, Vec::new());
+        for instruction in instructions {
+            match instruction.operation {
+                Operation::A64 {
+                    word, registers, ..
+                } => {
+                    for register in registers.into_iter().flatten() {
+                        Self::use_register(register, &mut gpr, &mut slots)?;
+                    }
+                    vectors |= Self::instruction_vectors(word, instruction.pc)?;
+                }
+                Operation::Move {
+                    destination,
+                    source,
+                    ..
+                } => {
+                    Self::use_register(destination, &mut gpr, &mut slots)?;
+                    Self::use_value(source, &mut gpr, &mut slots)?;
+                }
+                Operation::Binary {
+                    destination,
+                    left,
+                    right,
+                    ..
+                } => {
+                    if let Some(register) = destination {
+                        Self::use_register(register, &mut gpr, &mut slots)?;
+                    }
+                    Self::use_value(left, &mut gpr, &mut slots)?;
+                    Self::use_value(right, &mut gpr, &mut slots)?;
+                }
+                Operation::Address {
+                    destination,
+                    address,
+                    ..
+                } => {
+                    Self::use_register(destination, &mut gpr, &mut slots)?;
+                    Self::use_address(address, &mut gpr, &mut slots)?;
+                }
+                Operation::Load {
+                    destination,
+                    address,
+                    ..
+                } => {
+                    Self::use_register(destination, &mut gpr, &mut slots)?;
+                    Self::use_memory(address, &mut gpr, &mut slots)?;
+                }
+                Operation::Store {
+                    source, address, ..
+                } => {
+                    Self::use_value(source, &mut gpr, &mut slots)?;
+                    Self::use_memory(address, &mut gpr, &mut slots)?;
+                }
+                Operation::ExclusiveLoad {
+                    destination, base, ..
+                } => {
+                    Self::use_register(destination, &mut gpr, &mut slots)?;
+                    Self::use_register(base, &mut gpr, &mut slots)?;
+                }
+                Operation::ExclusiveStore {
+                    status,
+                    source,
+                    base,
+                    ..
+                } => {
+                    for register in [status, source, base] {
+                        Self::use_register(register, &mut gpr, &mut slots)?;
+                    }
+                }
+                Operation::LoadPair {
+                    destinations: registers,
+                    address,
+                    ..
+                }
+                | Operation::StorePair {
+                    sources: registers,
+                    address,
+                    ..
+                } => {
+                    for register in registers {
+                        Self::use_register(register, &mut gpr, &mut slots)?;
+                    }
+                    Self::use_memory(address, &mut gpr, &mut slots)?;
+                }
+                Operation::SimdMemory {
+                    registers, address, ..
+                } => {
+                    vectors |= match registers {
+                        SimdRegisters::Single(index) => Self::vector_mask(index.into(), 1)?,
+                        SimdRegisters::Pair(first, second) => {
+                            Self::vector_mask(first.into(), 1)?
+                                | Self::vector_mask(second.into(), 1)?
+                        }
+                    };
+                    Self::use_memory(address, &mut gpr, &mut slots)?;
+                }
+                Operation::Prefetch { address, .. } => {
+                    Self::use_address(address, &mut gpr, &mut slots)?;
+                }
+                Operation::Cache { address, .. } => {
+                    Self::use_register(address, &mut gpr, &mut slots)?;
+                }
+                Operation::TlsRead { destination, slot } => {
+                    Self::use_register(destination, &mut gpr, &mut slots)?;
+                    Self::use_tls(slot, &mut slots);
+                }
+                Operation::TlsWrite { source, slot } => {
+                    Self::use_register(source, &mut gpr, &mut slots)?;
+                    Self::use_tls(slot, &mut slots);
+                }
+                Operation::Exit {
+                    kind,
+                    target,
+                    condition,
+                } => {
+                    Self::use_value(target, &mut gpr, &mut slots)?;
+                    match kind {
+                        ExitKind::Call => {
+                            Self::use_register(Register::Gpr(30), &mut gpr, &mut slots)?;
+                        }
+                        ExitKind::CacheInvalidate { address } => {
+                            Self::use_register(address, &mut gpr, &mut slots)?;
+                        }
+                        _ => {}
+                    }
+                    if let Some(
+                        Condition::Zero { register, .. } | Condition::Bit { register, .. },
+                    ) = condition
+                    {
+                        Self::use_register(register, &mut gpr, &mut slots)?;
+                    }
+                }
+                Operation::ClearExclusive { .. } | Operation::Barrier { .. } | Operation::Nop => {}
+            }
+        }
+        Ok((gpr, vectors, slots))
+    }
+}

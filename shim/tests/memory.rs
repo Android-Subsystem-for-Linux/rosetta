@@ -168,7 +168,7 @@ fn illegal_memory_encodings_and_unimplemented_families_are_explicit() {
             "{word:08x}"
         );
     }
-    for word in [0xf840_0820u32, 0xa840_0420, 0x4c40_0020, 0xc85f_7c20] {
+    for word in [0xf840_0820u32, 0xa840_0420, 0x4c40_0020] {
         assert!(
             matches!(
                 frontend::decode(Isa::A64, &word.to_le_bytes(), 0, A64Features::new(false)),
@@ -177,6 +177,15 @@ fn illegal_memory_encodings_and_unimplemented_families_are_explicit() {
             "{word:08x}"
         );
     }
+    assert!(matches!(
+        decode(0xc85f_7c20),
+        Operation::ExclusiveLoad {
+            destination: Register::Gpr(0),
+            base: Register::Gpr(1),
+            width: Width::Double,
+            acquire: false
+        }
+    ));
 }
 
 #[test]

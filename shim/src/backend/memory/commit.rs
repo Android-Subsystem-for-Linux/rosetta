@@ -16,6 +16,7 @@ impl Compiler {
             self.layout(Layout {
                 bindings: bindings.to_vec(),
                 complete_binary: None,
+                ..Layout::default()
             })
         };
         self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);

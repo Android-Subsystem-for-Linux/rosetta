@@ -52,11 +52,7 @@ impl Case {
                 std::process::id(),
                 self.file_tag()
             );
-            std::fs::write(
-                path.join(format!("{stem}.source")),
-                code.artifact().source().bytes(),
-            )
-            .unwrap();
+            capture_source(code.artifact().source(), &path.join(&stem));
             std::fs::write(path.join(format!("{stem}.code")), code.artifact().code()).unwrap();
             std::fs::write(
                 path.join(format!("{stem}.points")),
