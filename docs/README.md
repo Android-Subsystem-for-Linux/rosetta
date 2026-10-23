@@ -29,7 +29,15 @@
 | [生命周期](workers/lifecycle.md) | 出生、认养、死亡、设备重启 |
 | [空闲 stub](workers/executor-pool.md) | 同 sentry 内使用后的 executor 复用 |
 
-## DBT（a64shim）
+## 新一代执行端（shim，开发中）
+
+| 文档 | 内容 |
+|---|---|
+| [shim 执行端](architecture/shim.md) | 双前端与共享后端、寄存器契约、区域与原生分派、源码一致性、能力边界 |
+| [Hosted 执行](architecture/shim-hosted.md) | 引导、生命周期、暂停与映射编辑、取码复用、分派同步 |
+| [分层成本](development/performance.md#新-shim-的分层成本) | DBT、syscall 与整程序的当前原生对照 |
+
+## DBT（a64shim，现行产品）
 
 | 文档 | 内容 |
 |---|---|
