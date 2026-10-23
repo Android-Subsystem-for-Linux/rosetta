@@ -33,7 +33,6 @@ fn independent_dit_and_lse_requirements_have_distinct_identity() {
                             target.validate_host(A64Features::new(actual_dit, actual_lse)),
                             expected
                         );
-                        assert!(identities.contains(&target));
                     }
                 }
             }

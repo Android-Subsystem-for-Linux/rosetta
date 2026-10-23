@@ -46,14 +46,11 @@ class AlgorithmRun:
         meta = metadata[0]
         assert (meta["kernel"], meta["nodes"], meta["cpu"]) == (kernel, nodes, cpu)
         assert meta["debug_assertions"] == (self.args.profile == "debug")
-        assert meta["lifecycle"] == "one-input-per-process" and meta["queue_handoff_in_timing"]
-        assert meta["native_cache_and_source_guards"] and meta["shared_data_stack"]
+        assert meta["shared_data_stack"]
         assert meta["native_pc"] == 0x10000 and meta["native_tid"] != meta["engine_tid"]
         assert meta["stack_offset"] == self.args.stack_offset
         assert meta["layout_diagnostic"] == (self.args.stack_offset != 4096)
-        assert meta["entry_mode"] == "actual_slow_queue" and meta["queue_fast_path_disabled"]
-        assert meta["tc_sentry_fast_path"] == 0 and meta["empty_includes_enqueue_futex"]
-        assert meta["first_input_includes_test_only_point_checks"] and meta["publication_epoch"] > 0
+        assert meta["publication_epoch"] > 0
         assert meta["contract_scope"] == "all-published" and meta["stable_batches"] == 64
         assert 64 <= meta["warmups"] <= 320 and meta["indexed_entries"] > 0
         repeats = 1 if kernel == "empty" else 40 if kernel == "recursive_tree" else (

@@ -7,6 +7,16 @@ mod rmw;
 use super::{DecodeError, address_index, base, immediate_address, offset, register, target};
 use crate::{ir::*, source::Isa, target::A64Features};
 
+/// 整数访存编码 bits 31:30 的 size 字段。
+fn size_width(word: u32) -> Width {
+    match word >> 30 {
+        0 => Width::Byte,
+        1 => Width::Half,
+        2 => Width::Word,
+        _ => Width::Double,
+    }
+}
+
 pub(super) fn decode(
     word: u32,
     pc: u64,
@@ -33,12 +43,7 @@ pub(super) fn decode(
     let rt = register(word);
     let size = word >> 30;
     let opc = (word >> 22) & 3;
-    let width = match size {
-        0 => Width::Byte,
-        1 => Width::Half,
-        2 => Width::Word,
-        _ => Width::Double,
-    };
+    let width = size_width(word);
     if word & 0x3b00_0000 == 0x1800_0000 {
         let opc = word >> 30;
         let address = offset(

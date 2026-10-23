@@ -1,6 +1,6 @@
 //! 单寄存器独占/有序访存与 CLREX；不把 pair 或 LSE 编码降成普通访存。
 
-use super::{DecodeError, base, offset, register};
+use super::{DecodeError, base, offset, register, size_width};
 use crate::{ir::*, source::Isa};
 
 pub(super) fn decode(word: u32, pc: u64) -> Result<Option<Operation>, DecodeError> {
@@ -27,12 +27,7 @@ pub(super) fn decode(word: u32, pc: u64) -> Result<Option<Operation>, DecodeErro
             "LSE 原子访存尚未实现"
         }));
     }
-    let width = match size {
-        0 => Width::Byte,
-        1 => Width::Half,
-        2 => Width::Word,
-        _ => Width::Double,
-    };
+    let width = size_width(word);
     let data = register(word);
     let base = base(word >> 5);
     let acquire_release = word & (1 << 15) != 0;

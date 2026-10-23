@@ -1,6 +1,4 @@
 mod coherence;
-#[cfg(test)]
-pub(super) mod observation;
 
 use crate::{
     backend::Compiler,
@@ -120,4 +118,4 @@ impl Code {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

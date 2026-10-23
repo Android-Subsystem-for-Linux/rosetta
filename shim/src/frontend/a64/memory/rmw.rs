@@ -1,5 +1,5 @@
 //! SWP 与八种 LSE 标量运算；保留原始 A/R 和 ZR，不展开成 load/store。
-use super::{base, register};
+use super::{base, register, size_width};
 use crate::{ir::*, target::A64Features};
 
 pub(super) fn decode(word: u32, pc: u64, features: A64Features) -> Option<Operation> {
@@ -24,12 +24,7 @@ pub(super) fn decode(word: u32, pc: u64, features: A64Features) -> Option<Operat
             source: register(word >> 16),
             destination: register(word),
             base: base(word >> 5),
-            width: match word >> 30 {
-                0 => Width::Byte,
-                1 => Width::Half,
-                2 => Width::Word,
-                _ => Width::Double,
-            },
+            width: size_width(word),
             acquire: word & (1 << 23) != 0,
             release: word & (1 << 22) != 0,
         }

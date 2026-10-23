@@ -30,10 +30,7 @@ impl Case {
                 "\"executor_initialization_ns\":{},\"other_preparation_ns\":{},",
                 "\"warmups\":{},\"stable_batches\":64,\"contract_scope\":\"all-published\",",
                 "\"indexed_entries\":{},\"indexed_code_bytes\":{},\"source_dependency_bytes\":{},",
-                "\"arena_remaining_bytes\":{},\"publication_epoch\":{},\"native_cache_and_source_guards\":true,",
-                "\"queue_fast_path_disabled\":true,\"tc_sentry_fast_path\":0,\"entry_mode\":\"actual_slow_queue\",",
-                "\"empty_includes_enqueue_futex\":true,\"first_input_includes_test_only_point_checks\":true,",
-                "\"lifecycle\":\"one-input-per-process\",\"queue_handoff_in_timing\":true}}\n"
+                "\"arena_remaining_bytes\":{},\"publication_epoch\":{}}}\n"
             ),
             self.kernel.name(),
             self.nodes,

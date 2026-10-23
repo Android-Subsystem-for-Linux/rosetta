@@ -1,4 +1,5 @@
 mod native;
+pub(in crate::runtime) mod observation;
 mod segments;
 
 use super::*;

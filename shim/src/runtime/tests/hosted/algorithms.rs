@@ -65,7 +65,7 @@ fn actual_engine_algorithm_probe() {
         let current = case.fixture.executor.observed_code();
         stable = if current == versions { stable + 1 } else { 0 };
         versions = current;
-        if batch >= 24 && stable >= 64 {
+        if stable >= 64 {
             warmups = batch;
             break;
         }

@@ -48,9 +48,8 @@ shim_source_load4:
     ldr w4, [x1], #4
     cmp w3, w4
     b.ne 5f
+    // After the 8-byte step fewer than 8 bytes remain: at most one 4-byte step.
     sub x2, x2, #4
-    cmp x2, #4
-    b.hs shim_source_load4
 3:
     cbz x2, 4f
 .global shim_source_load1
