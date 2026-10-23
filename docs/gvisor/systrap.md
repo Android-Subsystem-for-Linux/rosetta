@@ -17,10 +17,9 @@ Sentry 使用的 systrap 平台不是直接引用子模块里的包,而是 `core
 | 中断 | Sentry 直接 tgkill | 线程创建时交付绑定原身份的 pipe,写入触发内核 SIGCHLD;独立 pipe 触发 SIGKILL,见 [执行端信号](../ipc/executor-signals.md) |
 | 存活与回收 | 父子关系与 wait4 | 会话断开取消执行等待；复用沿原引用计数；最终退役等待原 Worker Binder 死亡后才回收共享分配 |
 
-此外有两处参数调整,同样只在 hosted 构造函数里:
+此外 hosted 构造函数取 executor 承诺的窗口容量作为地址空间上限；ARM64 上游的 syscall patching 本身未实现，不额外设置禁用开关。`deepSleepTimeout` 等轮询参数保持上游（20 µs），并经 Bootstrap 交给执行端的队列等待使用：同机 A/B 中 200 µs 对 getpid 往返的延迟和 CPU 都没有可分辨的改善，见[性能说明](../development/performance.md#系统调用层)。
 
-- `deepSleepTimeout` 设为 200 µs(上游原生 stub 是 20 µs),覆盖 DBT 往返里多出的入口检查与现场交接,让上游的自适应轮询有时间命中。
-- 地址空间上限取 executor 承诺的窗口容量。ARM64 上游的 syscall patching 本身未实现，不额外设置禁用开关。
+单核绑定时上游按 `NumCPU()==1` 永久关闭 Sentry 与 stub 两条快速路径，每次往返都经 futex 唤醒；这是上游的单 CPU 选择，测量和部署时须分开报告。
 
 Hosted 的固定高位 stub 地址是独立投影的逻辑标签。初始化和归还地址空间时只清扫低位 guest 窗口；原生 stub 才清扫 `stubEnd` 到原生用户地址上限的区域。两者不能混算，否则在原生地址上限低于 stub 标签的设备上会发生长度下溢。消息、映射顺序与原生 stub 的清扫行为保持原样。
 

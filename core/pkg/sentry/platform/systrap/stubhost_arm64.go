@@ -181,11 +181,6 @@ func NewHosted(opts platform.Options, host *hostedhost.Host, nativeThreads int, 
 	maxChildThreads = nativeThreads + 1
 	neverEnableFastPath = opts.DisableFastPath || min(runtime.NumCPU(), runtime.GOMAXPROCS(0)) == 1
 	initSleepTimeouts()
-	// The DBT round trip includes translation entry checks and state handoff.
-	// Give the existing adaptive paths time to cover it before parking. The
-	// native stub constructor retains its original timeout.
-	const dbtSpinTimeoutNS uint64 = 200000
-	deepSleepTimeout = max(1, cputicksFreq()*dbtSpinTimeoutNS/1000000000)
 	initSysmsgThreadPriority()
 	initHostedLayout()
 	memory, err := host.NewMemoryFile("systrap-memory")
