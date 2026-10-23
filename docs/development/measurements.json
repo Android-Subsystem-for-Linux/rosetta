@@ -2929,16 +2929,16 @@
     "设备": "Redmi 22101317C / SM4375 / API34 / 4KiB；adb shell UID；A78 CPU7/mask80，A55 CPU0/mask1；DIT=false",
     "构建": {
       "dev库": {
-        "ELF_SHA256": "b4e617962f1f131eb17f5d1cbdd6a8e0f8b5016ab105b84031edacbf7e2ad23e",
-        "Compiler指纹": "425648b1098eff4514676c4674dd4f9e"
+        "ELF_SHA256": "618fb30d4df4cab59be4629b70ab8270be22937866518f14b6cc7aad469e7c32",
+        "Compiler指纹": "55dacf44d455aef6fb42e56a52cf2a5f"
       },
       "release库": {
-        "ELF_SHA256": "307ccadaf95a9ebcdb540fbca2b16434ad5ec46d0e7bf58f06da792b193818ea",
-        "Compiler指纹": "45ba4019e13d152b613f3e1a087b2874"
+        "ELF_SHA256": "1540815c90caad2f0a3475863ed81131b413c40391fb309261e2c189c7682a8d",
+        "Compiler指纹": "321135440f92af1ab1c96d91e4b20d61"
       },
       "release独立执行器": {
-        "ELF_SHA256": "c183e61b678309f4b16f2759b27fe1486c2ddcb26dee64064c6e936dc5b65459",
-        "Compiler指纹": "45ba4019e13d152b613f3e1a087b2874"
+        "ELF_SHA256": "646e44ac2d1a2a96a71a34ffa76b8cca7e846e0432b41d56587155d98ec27f16",
+        "Compiler指纹": "321135440f92af1ab1c96d91e4b20d61"
       },
       "profile": "模块Cargo dev优化2，release优化3/LTO；release无debug assertions和overflow checks。测试库test=true，独立执行器test=false。"
     },
@@ -2950,18 +2950,18 @@
       "来源": "app/src/main/assets/rootfs/busybox-aarch64",
       "ELF_SHA256": "f83aa5afa7ea458a57a5ee1e1d2c80a4f2754e11221b12236e18500426cce7b4"
     },
-    "测量源码归档_SHA256": "1629516174f82d7b1e91b51976b16f695875d3d3752ed1f5e95ad459c21f3693",
+    "测量源码归档_SHA256": "46cc3c5dedd4870c2a45e04ef3621db675c2155719171d5ef3c4fd4f2e3f7369",
     "功能与回归": {
-      "完整库": "dev/release × A78/A55 各278通过、14按原规则忽略；旧272通过与14忽略字面集合保留。忽略包含DIT/内核能力及须显式运行的独立诊断。",
+      "完整库": "dev/release × A78/A55 各278通过、14按原规则忽略；父产物292个测试名字全集原样，完整外层结果均零失败。忽略包含DIT/内核能力及须显式运行的独立诊断。",
       "原生独占": "80种宽度/次序/寄存器组合、SP/ZR、CLREX及未配对失败、有序访问、GPR/Q压力与整页内存；独立native asm与完整Frame对照。",
       "逐词恢复": "每套独占区域真实BRK捕获175个，其中96个有独立PC边界、79个只受较宽源码状态模型约束；26个注入点不可达，不计捕获。",
       "原生入退场": "当前四套库执行默认代表点；runtime入口/出口汇编未改变，完整逐PC显式诊断本轮未重新执行，DIT硬件路径未执行。",
-      "发射": "A78当前1536份code与可选source/segments/points多重集包含父产物全部1481份原字节，新增55份。实际65560字节TBZ扩展区验证两条路径的完整Frame，逐词检查反条件+B、4094组真实body和冷出口。",
+      "发射": "四套各1537份code/source/optional segments/points多重集完全相同；父产物1536中1535份逐字不变，旧一份区域由两份实际入口+16的循环body版本替代。两份新机器码各88B，逐词检查真实初始entry跳转、B.NE到更早body及完整恢复点。",
       "分段来源": "真实代码跨未映射页与跳过可变literal；故障PC续跑及补映射后进展。六次数据变化不重复发布相同指令来源。",
       "只读计数器": "64个Rt/CNTFRQ/CNTVCT真实原生对照；频率19200000，动态值由同机原生前后读数夹取。",
       "原绝对路径脚本": "同一当前peer在A78/A55均完整输出、空stderr、guest exit0，Gofer及3个Rust角色实际Wait；该功能耗时不混入性能矩阵。",
       "热源码比较": "新增5组隔离探针：长度1..129逐字节差异/真实guard尾；16/4/1与probe4实际SEGV/截断BUS；私有COW/外部shared alias/EXEC；expected/宿主/default/精确source PC用户信号转交；无Registration且同步信号blocked的安全冷PV。",
-      "普通区域": "单次原生入场完成前跳/回跳循环，43种寄存器组合及三种迭代数对照独立native结果/NZCV和完整Frame；源间隙/入口前目标、未来Unsupported、四类恒真条件跳过死LDXR、真实SP合流故障及源码/字面量修改。",
+      "普通区域": "单次原生入场完成前跳/回跳循环，43种寄存器组合及三种迭代数对照独立native结果/NZCV和完整Frame；保留源间隙/入口前目标、未来Unsupported、恒真跳过死LDXR及SP合流。Hosted从+16实际入场，修改早于入口的body和无关literal后均核完整Frame；页中+128截断仍按真实pc返回SIGBUS。",
       "关闭观察": "生产仍执行真实JoinHandle::join；线程/proc项移除是随后发生的内核行为，测试独立等待最终可见性并保留超时失败，资源/FD/映射验证保留。"
     },
     "完整程序对照": {
@@ -2980,47 +2980,47 @@
       "C计时器源码_SHA256": "3c763eb82b839143e81f3b751a9be8cb5b6cb3696f00655979c2702fe9b538df",
       "中位墙钟_ms": {
         "shell-cpu7": {
-          "native": 2.767969,
-          "hosted": 447.380833
+          "native": 2.767813,
+          "hosted": 445.317604
         },
         "shell-cpu0": {
-          "native": 6.350312,
-          "hosted": 1055.195885
+          "native": 8.258593,
+          "hosted": 1017.573801
         },
         "sha256-cpu7": {
-          "native": 104.464218,
-          "hosted": 745.511093
+          "native": 104.826771,
+          "hosted": 649.297551
         },
         "sha256-cpu0": {
-          "native": 316.391718,
-          "hosted": 2328.428749
+          "native": 317.347916,
+          "hosted": 2118.092499
         }
       },
       "原始结果": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/scope-fix/whole-program/current/validated-runs.json",
-        "SHA256": "50418c80cdd924f02f07a009e2aaaddb3ec818c61cfc1ca6f9227209018d4668"
+        "路径": "tests/build/reports/shim-page-region-20261023/whole-program/validated-runs.json",
+        "SHA256": "bc860eafefeabda34b5c3576b17ff0a454ca23848a64f7fc0c583343498e1041"
       },
       "汇总": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/scope-fix/whole-program/current/summary.json",
-        "SHA256": "5dcdb54b16e0d588635817cf20b3138e3c4a232b3929fad9b033ccb7a2238d38"
+        "路径": "tests/build/reports/shim-page-region-20261023/whole-program/summary.json",
+        "SHA256": "cb5be65eaa5b8e0cbc0cb8200143fa7680de444ae8913d4871784b771e7a2bc4"
       },
       "方法": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/scope-fix/whole-program/current/method.json",
-        "SHA256": "c47a2660a28a4d227567b4ec2090ce7306e53cfed4385c1ba269713afdd07f7f"
+        "路径": "tests/build/reports/shim-page-region-20261023/whole-program/method.json",
+        "SHA256": "c8c4ff2197c7eebde7f17a502351636c0b3cb9692dd4f933a814e7787a595484"
       },
-      "限制": "未锁频或强制清宿主页缓存。完整差额含框架/syscall/通信，不是纯DBT倍率。wait4的maxrss是最大单个后代高水位，不能说进程树同时峰值。逐列中位不能相加还原一个样本。",
+      "限制": "未锁频或强制清宿主页缓存；A55短shell原生样本6.048..20.523ms波动大，不据小幅中位变化断言收益。完整差额含框架/syscall/通信，不是纯DBT倍率。wait4 maxrss是最大单个后代高水位，非全树同时峰值；逐列中位不能相加还原样本。",
       "输入清单": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/scope-fix/whole-program/current/input-manifest.json",
-        "SHA256": "6eba2ab1275d7246c5dd32bcab59adf31ef7ce262f90aaffc5a6d0ee20e08f2f"
+        "路径": "tests/build/reports/shim-page-region-20261023/whole-program/input-manifest.json",
+        "SHA256": "5aa5956ae0b7983bc7a6ade4e3c9b993690c573d3c152f372b7381a28a790d3e"
       }
     },
     "复现入口": "shim/tools/device-tests.sh 运行统一库；shim/tools/hosted-tests.sh SERIAL REPORT ROOTFS MASK -- /bin/busybox sh -c 后接完整普通脚本；完整成本按上述同ELF/输入/环境/CPU/nice与fork→wait4边界，原始参数和样本见本附录证据。",
     "质量检查": {
-      "路径": "tests/build/reports/shim-ordinary-region-20261023/scope-fix/quality.log",
-      "SHA256": "f6c134bbc3c250c9c241e50d4a267ea9fb37c0aafe562083869e88b48ff406ba"
+      "路径": "tests/build/reports/shim-page-region-20261023/quality.log",
+      "SHA256": "1ed444b940759f65741fa7ab5920c9ed92c46588908575db54c2433ff17360b5"
     },
     "尚缺": [
-      "纯算法的同层原生对照；分派中的内联查询和各阶段更细归因，剩余Jump尚未细分direct/indirect",
+      "纯算法的同层原生对照；分派中的内联查询和各阶段更细归因。真实高频调用/返回已定位，尚未原生连续执行。",
       "本地write-watch、免读源码入口、跨Artifact原生链接、区内回收与SQLite持久缓存",
       "跨冷调用/间接分支的独占监视器进展、成对独占/LSE及全ISA",
       "完整x64 Hosted Linux ABI、APK接入与完整gVisor/Box64验收",
@@ -3029,48 +3029,48 @@
     "独立完整采样": {
       "输入与条件": "相同冻结release peer、Go驱动、原BusyBox/完整16MiB；A78 CPU7/mask80，Sentry0、实际执行TID nice1。独立采样及CPU6同级观察不进入24主样本。",
       "命令": "simpleperf record -e cpu-clock -f 1000 --clockid monotonic -g -o perf.data -- 原完整Hosted命令",
-      "墙钟_ms": 1301.649115,
+      "墙钟_ms": 1218.1575,
       "样本": {
         "cpu-clock": {
-          "samples": 707,
-          "period": 707000000,
+          "samples": 637,
+          "period": 637000000,
           "period_unit": "ns"
         }
       },
       "记录丢失": {
-        "sample_record_count": 707,
+        "sample_record_count": 637,
         "kernelspace_lost_records": 0,
         "userspace_lost_samples": 0,
         "userspace_lost_non_samples": 0,
         "userspace_cut_stack_samples": 0
       },
       "互斥CPU周期": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/scope-fix/fast-profile-batch/run-01/cpu-analysis/exclusive.json",
-        "SHA256": "688a9624147751f6dfeb903be0b9176f11aaf7fff4ab5e22adc4d2bf12acc70c"
+        "路径": "tests/build/reports/shim-page-region-20261023/profile/cpu-analysis/exclusive.json",
+        "SHA256": "2c671282160eb89b9f1233b61a56065d5c95d0c754f18d89dd398c2d4288ef96"
       },
       "样本元数据": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/scope-fix/fast-profile-batch/run-01/cpu-analysis/metadata.json",
-        "SHA256": "6299c777dcdf6f63010a7873fec4d11fa7e8b9d744e5fe6d65c536861878e851"
+        "路径": "tests/build/reports/shim-page-region-20261023/profile/cpu-analysis/metadata.json",
+        "SHA256": "04ac4a259b61bb6d07dc0c355cfaffacad38c7b372883736def8dd2bd6497479"
       },
       "分析器": {
         "路径": "tests/build/reports/shim-ordinary-region-20261023/scope-fix/analyze-profile.py",
         "SHA256": "419cde88fe2852046dc2e888561a6d8949b820ea7e27ed92e2e7e8ac5c83e794"
       },
       "原始perf": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/scope-fix/fast-profile-batch/run-01/sha256-cpu7-r0-hosted-profile/perf.data",
-        "SHA256": "e8c05d4949100814545d22043acddd0af795e0f9886145377bcbe191238a4c76"
+        "路径": "tests/build/reports/shim-page-region-20261023/profile/sha256-cpu7-r0-hosted-profile/perf.data",
+        "SHA256": "3f57ada62992ec78e3b80f21f35141ffe23cfe7fe19b1f1138afed417c9f2332"
       },
       "真实映射与调度": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/scope-fix/fast-profile-batch/run-01/sha256-cpu7-r0-hosted-profile/native-snapshot.json",
-        "SHA256": "ec33ef940eb4d1b140544f543da737cf1f0a8f482ebdfcce2b4bb0aa4c153a7d"
+        "路径": "tests/build/reports/shim-page-region-20261023/profile/sha256-cpu7-r0-hosted-profile/native-snapshot.json",
+        "SHA256": "0b8a034852bfc10ebbda51d58abea9c5ddb2902cf01557e4830a80915ee36237"
       },
       "原始proc快照": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/scope-fix/fast-profile-batch/run-01/sha256-cpu7-r0-hosted-profile/native-capture.proc",
-        "SHA256": "b6413d3562a326b78c0625f5d7b854a01fe246137f167afc35e01719c2d4610c"
+        "路径": "tests/build/reports/shim-page-region-20261023/profile/sha256-cpu7-r0-hosted-profile/native-capture.proc",
+        "SHA256": "f616d0104b7c09c28c06ab9961b29025ccb9ca78d94953d37abbfded83ebef5a"
       },
       "观测方法": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/scope-fix/fast-profile-batch/run-01/method.json",
-        "SHA256": "5fa436f69d4558b7794cc5b608bbb1b3d5f68d537843d8bf8075a26135a5781d"
+        "路径": "tests/build/reports/shim-page-region-20261023/profile/method.json",
+        "SHA256": "db5fc44aca605c83c8e11a62cab321915c842a5d89b2c0a0f45ae5a70cdcf7f9"
       },
       "观测源码": {
         "runner.py": "1871054462f38cff01e130835a9bc5109e5dee6e5a4ec155be4e870772cd1a08",
@@ -3080,58 +3080,58 @@
         "capture.sh": "c79bfaa9e6e47e7945e69392ad7aeb71f38fcc4c016d7c82f8671a7bd25d851e",
         "inputs.py": "42e3a496a57c2e194e824c0fc5e46f0f2d3dd416372deb9f68e8141e176f90e4"
       },
-      "归属": "全部137个匿名用户地址样本按同PID/starttime/记录的真实EXEC arena归属生成A64；无剩余未知用户地址或缺失命名用户调用方的内核样本。生成区包含插入指令及guest库，不能与另一轮原生墙钟相除。",
+      "归属": "全部145个匿名用户地址样本按同PID22675/starttime/记录的真实EXEC arena归属生成A64；实际TID22686的nice1/CPU7已核。无剩余未知用户地址或缺失命名用户调用方的内核样本。生成区含插入指令及guest库，不能与另一轮原生墙钟相除。",
       "观测": "设备内一次固定顺序批量读取十个proc文件，身份/线程/时钟前后验证；observer sibling固定CPU6并在计时器退出后wait，未暂停或放大guest。",
       "范围": "诊断含采样/观测干扰，非主墙钟成绩；当前内联成本未完全拆分，不能把少量编译样本当次数。"
     },
     "独立调用计数": {
-      "性质": "当前生产源码只加计数的release副本，耗时不进入性能表；单PID/TID连续274行至exit_group(0)回交之前，全摘要/退出/角色回收同时验证。Relaxed字段不是并发原子快照。",
-      "基线_ELF_SHA256": "c183e61b678309f4b16f2759b27fe1486c2ddcb26dee64064c6e936dc5b65459",
-      "诊断_ELF_SHA256": "dc1c98a03a618a3eb432737224fa2f4ddd2c59a6346a723f4f67a94e991cb4b1",
-      "诊断_Compiler指纹": "bb2517b6442aa55ef6a34c52339e2e12",
-      "诊断patch_SHA256": "a5bb368191438dd37721ca49f2c5488e6937f294902a551bec79ebdf981fdb91",
+      "性质": "当前生产源码仅增加48计数、真实冷边标记及成功发布元数据的release副本，耗时不进入性能表；单PID23484/TID23490连续274次回交至exit_group(0)前，完整摘要/退出/角色回收同时验证。Relaxed字段不是并发原子快照。",
+      "基线_ELF_SHA256": "646e44ac2d1a2a96a71a34ffa76b8cca7e846e0432b41d56587155d98ec27f16",
+      "诊断_ELF_SHA256": "58246b2f425b7d353d6bc9fd387965bd55b4399391cc40f42f363048f32d553a",
+      "诊断_Compiler指纹": "92723dc24d822776a4709d4e35af841f",
+      "诊断patch_SHA256": "f1f8d819bf156115b2b2fa86707ad6c6342e091cd07dcccd31655164a161c631",
       "源码清单": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/counted/source-manifest.json",
-        "SHA256": "95c8ef4996bfe5b8e0d81edf24b3746e4084169f7137460dc06f25e4fdd74c7a"
+        "路径": "tests/build/reports/shim-page-region-20261023/counted/source-manifest.json",
+        "SHA256": "d27612456cebd32a5b0f5b738c67a2f154ad4f854dfd356418aa7390036c936e"
       },
       "构建": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/counted/build-manifest.json",
-        "SHA256": "da713a6b5acf7bf9f3db94cc83031d3f6a3c6f592e7c1ddcff7d5e41f7681af7"
+        "路径": "tests/build/reports/shim-page-region-20261023/counted/build-manifest.json",
+        "SHA256": "c766a34d9b5a125d08a36bde46644eed88ec1dcc8ba4ddb142e206c1c75ffef2"
       },
       "最终计数": {
-        "entry": 1315038,
-        "code_lookups": 1315311,
-        "lookup_hits": 1314763,
-        "runnable_checks": 1314763,
-        "runnable_true": 1314763,
+        "entry": 1052243,
+        "code_lookups": 1052478,
+        "lookup_hits": 1052006,
+        "runnable_checks": 1052006,
+        "runnable_true": 1052006,
         "runnable_false": 0,
-        "runnable_segment_reads": 2627656,
-        "runnable_segment_bytes_requested": 254033288,
+        "runnable_segment_reads": 2627606,
+        "runnable_segment_bytes_requested": 254041588,
         "deferred_probes": 0,
         "ic_segment_reads": 0,
         "ic_segment_bytes_requested": 0,
-        "pv_calls": 274,
-        "pv_bytes_requested": 545796,
-        "pv_bytes_copied": 545796,
+        "pv_calls": 236,
+        "pv_bytes_requested": 966656,
+        "pv_bytes_copied": 966656,
         "pv_errors": 0,
         "pv_short_reads": 0,
         "bootstrap_compile_attempts": 1,
         "bootstrap_publish_ok": 1,
-        "guest_compile_attempts": 274,
-        "guest_compile_ok": 274,
-        "guest_publish_attempts": 274,
-        "guest_publish_ok": 274,
+        "guest_compile_attempts": 236,
+        "guest_compile_ok": 236,
+        "guest_publish_attempts": 236,
+        "guest_publish_ok": 236,
         "guest_publish_reuse": 0,
         "guest_publish_replacements": 0,
         "refresh_removed": 0,
         "ic_removed": 0,
         "entry_changed": 0,
         "entry_retry": 0,
-        "native_enter_attempts": 1315037,
-        "native_returns": 1315037,
+        "native_enter_attempts": 1052242,
+        "native_returns": 1052242,
         "source_fetch_attempts": 0,
         "stop_fallthrough": 11,
-        "stop_jump": 263094,
+        "stop_jump": 299,
         "stop_call": 525833,
         "stop_return": 525826,
         "stop_syscall": 270,
@@ -3142,46 +3142,52 @@
         "stop_unsupported": 0,
         "stop_stack_alignment": 0,
         "stop_undefined": 0,
-        "guest_published_source_bytes": 27492,
-        "guest_published_source_segments": 467,
-        "guest_published_source_span_bytes": 52252,
-        "guest_published_ir_instructions": 6873,
-        "guest_published_native_bytes": 79336
+        "guest_published_source_bytes": 31372,
+        "guest_published_source_segments": 480,
+        "guest_published_source_span_bytes": 60644,
+        "guest_published_ir_instructions": 7843,
+        "guest_published_native_bytes": 95004
       },
       "原始回交": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/counted/run-cpu7/counter-rows.jsonl",
-        "SHA256": "4037cf58090e9f4bfa528ec963503b1fef6f2514867745c5755cf38f363a7309"
+        "路径": "tests/build/reports/shim-page-region-20261023/counted/run-cpu7/sha256-cpu7-r1-hosted/hosted.log",
+        "SHA256": "a6d7307c4d00813a0efcba7e6fa7e7fb513468dfb45bcdf0cfacb7066147a086"
       },
-      "闭合记录": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/counted/run-cpu7/final-counts.json",
-        "SHA256": "bfafea1028868a3b80f1857d9611f69e4b4f7a18ec2bdeb9c6994d16cf5d9e4d"
+      "控制边与发布区域": {
+        "路径": "tests/build/reports/shim-page-region-20261023/counted/run-cpu7/control-edges.json",
+        "SHA256": "45cc39e8a7f32da6219d6eb1727fd8a20ac38191cbc02464560d1ea2b54be045"
       },
       "完整程序判定": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/counted/run-cpu7/validated.json",
-        "SHA256": "de63b3ec887d722553c3211c6ef0d110be68db7f0d24a456075298e90d1e113f"
+        "路径": "tests/build/reports/shim-page-region-20261023/counted/run-cpu7/validated-diagnostic.json",
+        "SHA256": "79fe305b8c2f10b8b5ea81483cbcbe310a53c3cc4cb9b7f4861c84b8bcf68962"
       },
-      "发布量定义": "新增五项仅在guest Arena.publish成功后累计实际source bytes/segments/span、IR节点与native bytes；入口重叠分别计入，不是唯一代码体积，native不含Arena padding。"
+      "实际工作量": {
+        "unique_entries": 236,
+        "repeat_entry_publications": [],
+        "unique_source_address_bytes": 19476,
+        "repeated_source_address_bytes": 11896
+      },
+      "发布量定义": "五项仅在guest Arena.publish成功后累计source bytes/segments/span、IR节点和诊断native bytes；逐区域片段与五项总量闭合。地址并集为真实片段并集，跨入口重叠不等于同入口重译。native含边标记、不含Arena padding，不能冒充无探针机器码长度。"
     },
     "补充证据": {
-      "通过集合": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/scope-fix/name-regression.json",
-        "SHA256": "4fccd3baa381e356a0f307e3dbe955b47bf5e8b20d8e9bb5cd90bbb6b308b1b8"
+      "通过集合与逐字发射回归": {
+        "路径": "tests/build/reports/shim-page-region-20261023/regression.json",
+        "SHA256": "3b681684befc87bc31ab2128d780207b7e0dafd7bedb907d0f541a7455a6f9fe"
       },
-      "逐字发射回归": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/scope-fix/guest-emission-comparison.json",
-        "SHA256": "98ca40c9da4758873cd1bcf28a7ad49512717ed7a905d7b757c115e0d60655b4"
+      "入口前循环实际机器码": {
+        "路径": "tests/build/reports/shim-page-region-20261023/earlier-loop-emission.json",
+        "SHA256": "c40320095ec3d3c627eba88c0351923f2ba2bb55f5a15d9984db508c71791812"
       },
-      "实际长分支": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/scope-fix/far-branch-review.json",
-        "SHA256": "dc05e2e534e4a4c80808872f8f1b812407e670240fc085fd841cb8408458bf85"
+      "入口前循环逐词检查": {
+        "路径": "tests/build/reports/shim-page-region-20261023/earlier-loop.disasm",
+        "SHA256": "ed22c4440ed7b9d7cb7a0316d10b3a5d3a987a6c503944523e502b4d2e38f986"
       },
       "绝对路径普通程序": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/scope-fix/absolute-programs/validated.json",
-        "SHA256": "25e2acc15e1ade7205ba4291901aad028a40cd9a1c8a58b3659cf0225af2310d"
+        "路径": "tests/build/reports/shim-page-region-20261023/absolute-programs/validated.json",
+        "SHA256": "fda9050b0d568a412d0b48003ededb9817a5d0a38526ebe1bc43f16716cd0fa3"
       },
-      "区域及位移独立复审": {
-        "路径": "tests/build/reports/shim-ordinary-region-20261023/candidate-review-scope-fix.md",
-        "SHA256": "3aaedcc0ecff739589902028d9319484937461f8a2ec1b24a737fc41877c5aa7"
+      "整页冷读独立审查": {
+        "路径": "tests/build/reports/shim-page-region-20261023/counted/production-review.md",
+        "SHA256": "7a5e52c3ef0765cae56cf701f623cb3571d3f6c68a6e8f3ddf0464e8b9e6a325"
       },
       "关闭契约核对": {
         "路径": "tests/build/reports/shim-ordinary-region-20261023/threads-join-review.md",

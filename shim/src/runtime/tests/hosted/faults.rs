@@ -35,6 +35,12 @@ fn truncated_exec_backing_returns_real_sigbus_and_virtual_fetch_faults_keep_the_
     for (pc, signal, code, fsc) in [
         (truncated, libc::SIGBUS, linux::BUS_ADRERR as i32, None),
         (
+            truncated + 128,
+            libc::SIGBUS,
+            linux::BUS_ADRERR as i32,
+            None,
+        ),
+        (
             unmapped,
             libc::SIGSEGV,
             linux::SEGV_MAPERR as i32,
@@ -85,7 +91,7 @@ fn truncated_exec_backing_returns_real_sigbus_and_virtual_fetch_faults_keep_the_
     fixture.stopped_counts();
     fixture.finish(Some(tid));
     eprintln!(
-        "Hosted: real truncated EXEC backing -> SIGBUS/BUS_ADRERR; absent/non-EXEC -> virtual IABT; three full guest Frames unchanged; actual close/join"
+        "Hosted: real truncated EXEC backing -> SIGBUS/BUS_ADRERR at page start and later entry; absent/non-EXEC -> virtual IABT; four full guest Frames unchanged; actual close/join"
     );
     Fixture::complete();
 }

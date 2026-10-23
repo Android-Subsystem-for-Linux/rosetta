@@ -22,7 +22,10 @@ fn ordinary_loop_keeps_complete_state_after_literal_and_instruction_changes() {
             0xd400_0001,
         ],
     );
-    for (round, count) in [1, 2, 257, 4097].into_iter().enumerate() {
+    for (round, (entry, count)) in [(0, 1), (16, 2), (16, 257), (16, 4097)]
+        .into_iter()
+        .enumerate()
+    {
         // A literal mutation is not a code mutation. Change an actual emitted
         // instruction last, so the same entry must observe its new semantics.
         fixture.memory.write(CODE_FILE + 12, round as u32);
@@ -32,7 +35,9 @@ fn ordinary_loop_keeps_complete_state_after_literal_and_instruction_changes() {
         } else {
             3
         };
-        let mut input = Fixture::frame(FIRST);
+        // 后三轮直接从 test 入场：body 早于真实入口，仍须参与同一区域，
+        // 并在其指令改变时失效；跳过的 literal 不成为源码依赖。
+        let mut input = Fixture::frame(FIRST + entry);
         input.gpr[0] = count;
         let mut expected = input.clone();
         expected.gpr[0] = 0;

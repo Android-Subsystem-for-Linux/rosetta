@@ -48,25 +48,26 @@ impl State {
         }
         let (target, revision) = (code.target, code.revision());
         drop(code);
-        let budget = (AddressSpace::PAGE_SIZE - pc % AddressSpace::PAGE_SIZE) as usize;
-        let bytes = space.read_code(pc, budget);
+        // 当前页中早于入口的分支目标同样可以组成区域；页边界仍是冷取码边界。
+        let page = pc / AddressSpace::PAGE_SIZE * AddressSpace::PAGE_SIZE;
+        let bytes = space.read_code(page, AddressSpace::PAGE_SIZE as usize);
         drop(space);
-        let mut bytes = match bytes {
-            Ok(bytes) if bytes.len() >= 4 => bytes,
-            Ok(_) => match self.fetch_fault(execution, pc, base)? {
-                Ok(word) => word,
-                Err(stop) => return Ok(Entry::Event(stop)),
-            },
-            Err(error) if error.raw_os_error() == Some(libc::EFAULT) => {
-                match self.fetch_fault(execution, pc, base)? {
-                    Ok(word) => word,
-                    Err(stop) => return Ok(Entry::Event(stop)),
-                }
-            }
+        let bytes = match bytes {
+            Ok(bytes) => bytes,
+            Err(error) if error.raw_os_error() == Some(libc::EFAULT) => Vec::new(),
             Err(error) => return Err(error),
         };
+        let (start, mut bytes) = if bytes.len() >= (pc - page) as usize + 4 {
+            (page, bytes)
+        } else {
+            // 短读未到真实入口时，只用入口的实际故障探针；不能把它标成页首。
+            match self.fetch_fault(execution, pc, base)? {
+                Ok(word) => (pc, word),
+                Err(stop) => return Ok(Entry::Event(stop)),
+            }
+        };
         bytes.truncate(bytes.len() & !3);
-        let source = Source::new(Isa::A64, pc, bytes).expect("complete A64 source prefix");
+        let source = Source::new(Isa::A64, start, bytes).expect("complete A64 source prefix");
         let block = match self.source_block(pc, source, target) {
             Ok(Some(block)) => block,
             Ok(None) => return Ok(Entry::Retry),
