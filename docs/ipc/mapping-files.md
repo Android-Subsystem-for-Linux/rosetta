@@ -30,7 +30,7 @@ Sentry 维护映射资源与确认状态；executor 维护关联和实际 FD。�
 
 [原 AddressSpace.MapFile 约定](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/pkg/sentry/platform/platform.go#L365)要求：映射存在期间，调用方持续持有对应页引用。[DataFD](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/pkg/sentry/memmap/memmap.go#L516)的就绪等待原样保留。hosted 不额外 IncRef 页、不增加树内生命周期钩子。
 
-当前提供者的 FD 在对象生命周期内固定。例外是 [Gofer 共享句柄升级](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/pkg/sentry/fsimpl/gofer/gofer.go#L2194)：保留数字、由只读升级为同一文件的可读写打开描述；默认模式下上游明确允许并发只读映射继续使用旧描述。
+当前提供者的 FD 在对象生命周期内固定。例外可参照[上游 Gofer 共享句柄升级](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/pkg/sentry/fsimpl/gofer/gofer.go#L2194)：保留数字、由只读升级为同一文件的可读写打开描述；默认模式下上游明确允许并发只读映射继续使用旧描述。
 
 因此，关联复用需要证明的是“此引用仍能完成本次映射”，无须复制每次等价的打开描述替换。相同 FileKey 的只读映射可以继续使用已交付只读引用；首次可写映射发现能力不足时，固定当前 FD 并更新关联。后续使用已确认可读写引用。
 
@@ -48,7 +48,7 @@ Sentry 维护映射资源与确认状态；executor 维护关联和实际 FD。�
 
 ### 成立边界
 
-当前 root/bind 的 Gofer 装配没有启用 overlayfs_stale_read，沿上游的默认文件一致性假设，不改变挂载选项。该选项处理的是**宿主 overlayfs 只读旧句柄与新句柄内容可能不同**，与 guest 是否存在 overlay 挂载不同。
+当前 root/bind 的 appfs 装配没有启用 overlayfs_stale_read，沿上游的默认文件一致性假设，不改变挂载选项。该选项处理的是**宿主 overlayfs 只读旧句柄与新句柄内容可能不同**，与 guest 是否存在 overlay 挂载不同。
 
 活连接不执行 checkpoint/restore 或替换 Kernel。未来若引入上述选项、原地换成无关文件的来源或新的设备映射语义，须单独 review 来源适配；当前方案不声称覆盖未接入的语义，也不自行添加 fallback。
 
@@ -172,4 +172,4 @@ LRU 优先近期访问；LIRS（Low Inter-reference Recency Set）保留重复�
 
 映射只有这一条交付路径:没有逐 mmap 的单次 FD 交付、待用槽、逐映射 fstat,也不按 inode 合并实际 FD。DBT 的别名判断使用独立的底层内容身份,同一文件不同权限的引用之间仍保留代码失效关联。
 
-实现只在 hosted 接入与执行端里；gVisor 树内、LISAFS 与 systrap ABI 不变（[systrap 规则](../gvisor/systrap.md#规则)）。
+实现只在 hosted 接入与执行端里；gVisor 公共接口、appfs 与 systrap ABI 不因此改变（[systrap 规则](../gvisor/systrap.md#规则)）。

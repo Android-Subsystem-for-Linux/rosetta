@@ -8,7 +8,7 @@
 flowchart TB
     Proto["顶层 proto 模块<br/>src/main/proto/rosetta"] --> Buf["Buf / Go plugins"]
     Buf --> Go["core/api/rosetta<br/>Go PB / gRPC"]
-    Go --> Core["CLI / sentry / gofer"]
+    Go --> Core["CLI / sentry"]
     Proto --> Gradle[":proto · Android library<br/>Protobuf Gradle plugin / protoc"]
     Gradle --> JVM["proto/build<br/>Java PB / gRPC Java / grpc-kotlin"]
     JVM --> Workers["workers · 角色 / AIDL<br/>RunscEdgeProvider 会话"]

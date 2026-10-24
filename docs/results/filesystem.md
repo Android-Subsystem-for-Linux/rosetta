@@ -1,6 +1,8 @@
-# FileBackend 原语成本
+# 历史 FileBackend 原语成本（appfs 迁移前）
 
 [文档目录](../README.md) · [宿主文件系统](../storage/filesystem/architecture.md) · [写事务与 FD 成本](../storage/hardlinks/architecture.md#成本)
+
+**本页保留 appfs 迁移前 directfs/FileBackend/Gofer 架构的历史绝对成本，不是当前 appfs 或同条件对照成绩。**
 
 条件：[测量设备](../development/performance.md#条件)；源码提交 1a004e8；独立 Android/arm64 Go 测试 ELF，以 App UID 运行，使用同源 embed 资源后端；GOMAXPROCS=8，每个基准约一秒、五组取中位数。不是容器或 APK 成绩；没有同条件原生文件系统对照，只报告绝对成本。
 

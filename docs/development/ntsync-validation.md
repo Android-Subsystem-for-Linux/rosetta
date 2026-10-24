@@ -38,7 +38,7 @@ RUNSC_DEVICE=<设备> python3 tests/ntsync/run.py
 
 默认输出独立的 `tests/build/ntsync/runs/<编号>/`；`TEST_RESULT_DIR` 可显式指定新目录。输出保留原始日志、逐项结果、实际 OCI 输入、已安装 APK 和测试 ELF 摘要。`ntsync-results.json` 记录原测试覆盖、skip 和性能探针的原始数字。
 
-Go 测试按[Go 设备测试脚本](../../ci/checks/go-device-tests.sh)在 Android ARM64 上执行。boot 集成测试经 gofer 创建目录并调整属主，需要 userdebug 设备的 root 权限；扩展自身的 Go 状态测试不需要 root。Go 测试使用 embed 后端，不能替代安装 APK 后的 assets API 与 guest ioctl 验证。
+Go 测试按[Go 设备测试脚本](../../ci/checks/go-device-tests.sh)在 Android ARM64 上执行。boot/appfs 集成测试创建目录并调整属主，需要 userdebug 设备的 root 权限；扩展自身的 Go 状态测试不需要 root。Go 测试使用 embed 后端，不能替代安装 APK 后的 assets API 与 guest ioctl 验证。
 
 ## 性能读法
 

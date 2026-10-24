@@ -12,7 +12,7 @@ flowchart TB
     Files["单一资源源目录"] --> Mobile
     Files --> Embed
     Runtime["Runtime 资源装载"] -->|"Resources.Open / ReadFile"| Manager
-    Schema["FileBackend schema"] -->|"Resources.ReadFile"| Manager
+    Schema["appfs schema"] -->|"Resources.ReadFile"| Manager
     Other["其他资源消费者"] -->|"同一抽象"| Manager
 ```
 
@@ -34,13 +34,13 @@ type Resources interface {
 
 Open 每次返回独立的读取位置，Close 只关闭本次句柄；资源内容不可写。ReadFile 返回调用者拥有的字节副本，修改结果不影响后续读取。两后端保持同一资源名、读取/seek/EOF/关闭语义和错误契约。目录清单由消费类从独立清单资源解析，不为某个后端向业务暴露目录扫描或平台类型。
 
-Go 业务层仅使用 Resources。例如文件元数据组件读取 schema/filesystem.sql，Runtime 读取 x64loader/SHA256SUMS 或打开 loader/lib 的流。上层接口不出现 AssetManager、embed.FS、后端枚举、构建标签或 Android Context；不允许按“是否 Android/是否 embed”分支。
+Go 业务层仅使用 Resources。例如 appfs 读取 schema/filesystem.sql，Runtime 读取 x64loader/SHA256SUMS 或打开 loader/lib 的流。上层接口不出现 AssetManager、embed.FS、后端枚举、构建标签或 Android Context；不允许按“是否 Android/是否 embed”分支。
 
 资源不存在、读取失败、后端未初始化通过同一错误契约返回，不吞错或改走宿主路径。大载荷使用 Open 流式读取；文本由消费组件按生命周期处理。Manager 不在后台扫描、不解包，不无条件缓存全部 blob。清单与文本解析留在各自消费类内，统一管理负责供给。
 
 | 资源 | 消费者 | 供给 |
 |---|---|---|
-| schema/filesystem.sql | FileBackend 文件后端 | filesystem.db 的表定义；只由 Go 经 Resources 读取 |
+| schema/filesystem.sql | appfs 原生 VFS | filesystem.db 的表定义；只由 Go 经 Resources 读取 |
 | x64loader/* | Runtime | 读取后在独立 guest tmpfs 装载，只读发布 |
 | 其他 XML / 配置 / 静态文本 | 所属组件 | 统一 Resources 供给，由 ResourceManager 管理后端；业务不识别后端 |
 
@@ -77,7 +77,7 @@ flowchart TB
     Attach --> Guest["允许guest启动"]
 ```
 
-复用上游kernfs合成挂载点能力，不改sysfs/LISAFS/systrap协议。未声明/sys时补guest sysfs；声明为其他文件系统时明确报错。资源节点不在共享宿主rootfs创建，不全局切换Gofer缓存策略。
+复用上游kernfs合成挂载点能力，不改 sysfs/systrap 协议或 appfs 接口。未声明/sys时补guest sysfs；声明为其他文件系统时明确报错。资源节点不在共享宿主rootfs创建，不全局切换 appfs 缓存策略。
 
 ```mermaid
 sequenceDiagram
@@ -96,6 +96,6 @@ sequenceDiagram
 
 失败时不发布半成品、不改用宿主资源副本。OCI不能覆盖资源子树；普通/proc、/sys等挂载准备遵循原行为，x64loader节点在本容器sysfs构造阶段完成。
 
-/var/cache/x64loader是普通rootfs路径，不挂专用tmpfs，不自动mkdir或设置权限，不绕过只读限制。默认真实数据由Gofer访问，持久性服从底层rootfs；用户声明的普通OCI挂载仍生效。该目录不成为assets来源。
+/var/cache/x64loader是普通rootfs路径，不挂专用tmpfs，不自动mkdir或设置权限，不绕过只读限制。默认真实数据由 appfs 访问，持久性服从底层rootfs；用户声明的普通OCI挂载仍生效。该目录不成为assets来源。
 
 产品assets API与standalone embed分别验证；embed成绩不替代APK环境。检查原树/只读/退出回收、只读rootfs、冲突和加载失败，以及无直接后端调用/宿主载荷复制。资源供给验证与 [x64 程序验证](../development/x64-validation.md)分别记分；x64 实验同样不得复制 assets 到宿主。

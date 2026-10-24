@@ -40,18 +40,14 @@ flowchart TB
         SupService --> M["WorkerManager<br/>出生快照 / 512 组件池"]
     end
     M --> S
-    M --> G
     M --> E
     subgraph Workers["Worker"]
-        S["sentry<br/>Go / gVisor Kernel"]
-        G["gofer<br/>Go / LISAFS 文件服务"]
+        S["sentry<br/>Go / gVisor Kernel + appfs"]
         E["executor ×N<br/>Rust 执行端"]
     end
-    S <-->|"上游 LISAFS"| G
     S <-->|"上游 systrap 共享内存 + D-Bus"| E
     Supervisor --> SupDB[("supervisor.db<br/>进程 / 容器")]
-    S --> Files["FileBackend 文件后端<br/>directfs / LISAFS 保留操作"]
-    G --> Files
+    S --> Files["appfs 原生 VFS<br/>宿主 FD / 元数据 / l2s"]
     Files --> FsDB[("filesystem.db<br/>文件元数据")]
     E --> Cache[("cache.db<br/>DBT 持久缓存")]
 ```
@@ -60,8 +56,7 @@ flowchart TB
 |---|---|
 | Supervisor | 容器编排、Worker 出生与回收;通用管理 AIDL 与 FGS |
 | RunscEdgeProvider | workers 框架的 CLI 接入组件，位于 :supervisor；只绑定并使用公开 AIDL，无独立 FGS |
-| sentry | 一个容器的 gVisor Kernel;持有文件系统前端和地址空间池；文件系统见专题契约 |
-| gofer | 与 sentry 一对一；文件系统中交付挂载 FD，并承担原 LISAFS 保留路径 |
+| sentry | 一个容器的 gVisor Kernel；在同一进程运行 appfs 原生 VFS，并持有 executor 地址空间集合 |
 | executor | 一个 guest 地址空间(对应上游 systrap 的一个 stub 进程);guest 线程在它的原生线程间迁移 |
 | 空闲 stub | 暂时没有 guest 使用者的 executor,按[上游 available 策略](../workers/executor-pool.md)留在所属 sentry 复用 |
 
@@ -110,7 +105,7 @@ Protobuf schema 只在顶层 `proto/` 定义一次,Go、JVM、Rust 都从它生�
 | Worker | [角色与 Factory](../workers/roles.md) · [管理与身份](../workers/management.md) · [生命周期](../workers/lifecycle.md) · [空闲 stub](../workers/executor-pool.md) |
 | 内存 | [动态 memfd 与 JIT arena](../runtime/memory.md) |
 | 内核装配 | [root mount、虚拟 cgroup/NIC、PTY](../runtime/kernel-capabilities.md) |
-| 宿主文件系统 | [统一架构](../storage/filesystem/architecture.md) · [directfs/后端](../storage/filesystem/backend.md) · [所有权与权限](../storage/metadata/overview.md) · [link2symlink](../storage/hardlinks/architecture.md) · [固定桶并发](../storage/hardlinks/locking.md) · [验收](../development/validation.md#宿主文件系统验收) |
+| 宿主文件系统 | [统一架构](../storage/filesystem/architecture.md) · [appfs 宿主操作](../storage/filesystem/backend.md) · [所有权与权限](../storage/metadata/overview.md) · [link2symlink](../storage/hardlinks/architecture.md) · [固定桶并发](../storage/hardlinks/locking.md) · [验收](../development/validation.md#宿主文件系统验收) |
 | 资源 | [APK assets / embed 与只读 guest 挂载](../runtime/assets.md) |
 | 数据库 | [Room 与表所有权](../storage/database.md) |
 

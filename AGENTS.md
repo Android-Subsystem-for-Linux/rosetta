@@ -31,7 +31,7 @@
 
 - 项目首先是通用执行框架，App 是建立在框架之上的调用方。设计必须有清楚的职责、抽象、生命周期与错误语义，不能以“能用就行”、单个示例跑通或测试通过代替设计审查。
 - 依赖方向只能由 App 指向框架。workers、core 与执行端的运行时库不得依赖 App 模块的业务类、资源或默认业务配置，也不得通过目录约定、资源名或程序名间接耦合 App。业务输入由调用方通过通用契约显式提供；既定 Supervisor 组件和 runsc 接入契约不因这项检查扩大重构。
-- workers/core 负责进程、角色、IPC、文件系统与执行机制；App 负责界面、默认选择和业务流程。示例镜像、测试软件及其制备属于调用方或测试工具，不放进 Gofer/Sentry 的启动、挂载或文件操作流程。
+- workers/core 负责进程、角色、IPC、文件系统与执行机制；App 负责界面、默认选择和业务流程。示例镜像、测试软件及其制备属于调用方或测试工具，不放进 Sentry/appfs 的启动、挂载或文件操作流程。
 - 普通软件必须走已有的 rootfs、文件操作、execve/ELF 装载路径。不得为某个 App 功能或具体测试程序新增专用 Go/Rust 绑定、RPC、路径识别或自动安装入口；不能把专用实现改成泛化名字后保留。
 - 设计 API 时先核对能否复用标准机制。确需新增时，明确它服务的通用机制、调用方提供的信息、参数/结果类型、FD/内存所有权、失败及取消语义；调用方更换应用、目录或普通程序时不应要求修改框架。
 - 框架化不等于增加无职责的接口、包装层、注册表或配置镜像。抽象必须对应真实共性；机制与业务分离，同一职责只保留一套实现。删除特例时同时清理仅为它存在的绑定、分支、辅助方法、测试与文档。
@@ -50,7 +50,7 @@
 
 - 以 gVisor `go` 分支上最新 release 的合并点为基，在子模块的 `rosetta` 分支上维护补丁。补丁保持最小，按主题分别提交；能在树外实现的（binfmt、xattr/元数据等）放在树外。
 - 宿主兼容包 `pkg/hostcompat` 是例外：放在树内，调用点只替换包前缀。
-- LISAFS 的消息、布局、编解码与协商保持上游。
+- 上游 Gofer/LISAFS 包保持上游原样，不作为产品文件路径或 appfs 回退；appfs 在树外直接实现 VFS。
 - 升级流程见 [docs/gvisor/fork.md](docs/gvisor/fork.md)。
 
 ### systrap
@@ -66,11 +66,11 @@
 - SupervisorService 是唯一 FGS，位于 `:supervisor`。workers 的 RunscEdgeProvider 同处该进程，只通过公开 AIDL 工作，不依赖 Supervisor 内部对象或私有作用域。
 - content 只触发 gRPC 接入；Provider 与 Mac 经 gRPC 协商 FGS 启动和绑定，由 Mac 执行 `adb shell am start-foreground-service`。Provider 用 Application Context 维护唯一共享绑定，不使用 BIND_AUTO_CREATE，死绑定先解除后重绑。启动重试有总期限；业务 Start 的首次发送是提交边界，之后不重放。
 - Supervisor 内部初始化沿用原管理调用的等待，不新增状态 AIDL。命令、参数和 stdio 统一走 gRPC，不在 Provider 复制命令方法，不增加 runsc status 子命令。
-- 组件选择只在 Kotlin 里做；Go/Rust 不理解 Worker 槽位。sentry 分别持有到 gofer 与 executor（含空闲 stub）的重要绑定。
+- 组件选择只在 Kotlin 里做；Go/Rust 不理解 Worker 槽位。sentry 持有到 executor（含空闲 stub）的重要绑定；宿主文件系统在同一 Sentry 进程内。
 - 两层进程抽象：所有角色共享 WorkerId、WorkerLaunch、WorkerManager、WorkerService、组件池与 workers 公共进程表。ServiceLoader 一次加载 `@AutoService(RoleFactory::class)` 注册的实现并缓存为只读 map，Factory 按需创建 Role；Role 持有 Context、参数与作用域，业务可以自行使用 DB，框架不强制 Room/DAO。
-- Worker 使用普通应用 UID，每个活进程只装一个固定角色（sentry/gofer/executor），角色不混载、不互换。新角色实现 Role 与公开无参 Factory 并标注 AutoService 即可接入；不维护中央角色枚举、创建用的 `when` 或参数/endpoint 联合类型，不复制进程管理链。不使用 isolated 组件、probe 或内存能力服务；不添加 prepared/cancel 地址空间接口。
+- Worker 使用普通应用 UID，每个活进程只装一个固定角色（当前容器使用 sentry/executor），角色不混载、不互换。新角色实现 Role 与公开无参 Factory 并标注 AutoService 即可接入；不维护中央角色枚举、创建用的 `when` 或参数/endpoint 联合类型，不复制进程管理链。不使用 isolated 组件、probe 或内存能力服务；不添加 prepared/cancel 地址空间接口。
 - KSP 只生成普通 Service 子类、进程名与索引。统一 WorkerService 组件池上限 512。
-- 空闲 stub 属于原 sentry，仍占 Worker 组件；对标上游 available 列表，不设置额外空闲数量上限，只保留按需创建且清理完成的实例。组件压力与容器关闭沿现有路径回收；高频借出/归还不写 Room、不调 Binder。sentry 的 gofer 是单个可空引用，executor 是多实例集合。
+- 空闲 stub 属于原 sentry，仍占 Worker 组件；对标上游 available 列表，不设置额外空闲数量上限，只保留按需创建且清理完成的实例。组件压力与容器关闭沿现有路径回收；高频借出/归还不写 Room、不调 Binder。sentry 只保存 executor 多实例集合。
 - Supervisor 的启动记录是生命周期身份的权威来源；活进程的角色、归属与启动配置固定。WorkerService 提供共同的 IWorker 连接/自终止，业务走角色专属接口；executor 不接收全局管理或注册 Binder，也不自注册。认养核对原 Binder、固定描述与出生令牌，初始化与重连分开；PID/UID/令牌不作为防御同 UID 恶意代码的凭证。
 
 ### 资源
@@ -83,8 +83,8 @@
 
 ### 文件元数据
 
-- 宿主文件的虚拟属性由同源树外 FileBackend 在实际文件操作层访问共享 DB；directfs 位于 Sentry，保留的 LISAFS 后端位于 Gofer，不新增元数据 RPC。树内只有条件性接缝：后端缺席执行原逻辑，后端报错不回退为真实宿主属性写入。
-- 虚拟所有权/xattr 以真实 dev/ino 关联，不含 container_id；跨容器 hardlink/bind/l2s 共享，容器启停和删除不清文件属性。原 inode 仍由名字、FD 或映射持有时属性继续有效；确认新 inode 创建时重置同 ID 旧记录。宿主绕过 FileBackend 的删除重建保留同类限制；不为此增加 generation/btime 检验框架、标记、内核通知、轮询、逐 I/O 查询或进程 abort。
+- 宿主文件由 Sentry 进程内的 appfs 原生 VFS 实现；宿主 FD 保存真实内容、inode、mode、大小和时间，appfs 内部以共享 DB 保存稀疏 owner、guest xattr、l2s 与恢复信息。没有独立 FileBackend、Gofer 文件进程、LISAFS 文件通道或树内可选后端回退。
+- 虚拟所有权/xattr 以真实 dev/ino 关联，不含 container_id；跨容器 hardlink/bind/l2s 共享，容器启停和删除不清文件属性。原 inode 仍由名字、FD 或映射持有时属性继续有效；确认新 inode 创建时重置同 ID 旧记录。宿主绕过 appfs 的删除重建保留同类限制；不为此增加 generation/btime 检验框架、标记、内核通知、轮询、逐 I/O 查询或进程 abort。
 
 ### 内存
 

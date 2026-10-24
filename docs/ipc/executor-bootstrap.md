@@ -50,7 +50,7 @@ flowchart TB
 | Rust → Kotlin `ready` | `ExecutorReady` PB bytes，Kotlin 解析为原 PB 类型 |
 | Kotlin → Go `AddressSpaceProxy.Ready` | 同一 `ExecutorReady` PB bytes |
 
-gomobile 与 UniFFI 的 bytes 是生成消息的传输编码，业务层仍访问明确字段。Kotlin Parcelable 只包装生成消息，不重复声明字段；其序列化沿用 MountDelivery 已使用的 PB Serializable 支持。Go 与 Rust 内部直接使用生成类型，不反复编解码。
+gomobile 与 UniFFI 的 bytes 是生成消息的传输编码，业务层仍访问明确字段。Kotlin Parcelable 只包装生成消息，不重复声明字段；其序列化使用生成 PB 类型的 Serializable 支持。Go 与 Rust 内部直接使用生成类型，不反复编解码。
 
 dataDir 只来自 Kotlin 的 Context，由执行端拼出缓存路径，不进入 Go 构造的 PB。缓存身份由源码与编译条件决定，不进入 Worker 出生参数。
 
@@ -74,7 +74,7 @@ PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执�
 | 结构 | 处理 |
 |---|---|
 | 引导配置与就绪结果 | 各只有一份生成类型 ExecutorBootstrap / ExecutorReady;Parcelable 只做包装 |
-| MountBatchMetadata / LocalMountDelivery / ExecutorUsage / ExecRequest | 已使用单源 PB，保持现有边界 |
+| ExecutorUsage / ExecRequest | 使用单源 PB；OCI root/bind 不再定义挂载批次消息 |
 | StateSnapshot / SentryState / ContainerInfo | 分别是 Go 内核运行状态、Binder 管理状态和持久化展示状态；现有代码执行状态语义转换，并非相同消息的镜像，不混为一份 |
-| systrap 共享结构、LISAFS、FilesUpdated 参数 | 保持原协议与类型化参数，不改为 PB 字节容器 |
+| systrap 共享结构与 FilesUpdated 参数 | 保持原协议与类型化参数，不改为 PB 字节容器 |
 | WorkerLaunch 与角色参数 | Kotlin 管理模型；数据库继续 JSON，不因本次引导消息调整持久化 |

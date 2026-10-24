@@ -6,8 +6,8 @@
 
 ```mermaid
 flowchart TB
-    A["容器 A / FileBackend"] --> Key["真实 host_dev + host_ino"]
-    B["容器 B / FileBackend"] --> Key
+    A["容器 A / appfs"] --> Key["真实 host_dev + host_ino"]
+    B["容器 B / appfs"] --> Key
     Alias["hardlink / bind / l2s 名字"] --> Key
     Key --> DB[("同一份 file_ownership / file_xattrs")]
     DB --> Read["后续元数据调用读取共享值"]
@@ -16,7 +16,7 @@ flowchart TB
 
 ## 统一协调
 
-FileBackend 的名字、计数、属性和临时权限使用[固定 256 桶的协调规则](../hardlinks/locking.md)。普通文件和父目录按原 dev/ino 选桶，即使不在承载目录内也一样；l2s 别名不使用软链接自身身份。元数据读走 SH，修改走 EX，多个参与者按桶号排序去重，名字在锁内重查。SQL 事务不包文件 I/O、RPC 或锁等待。
+appfs 的名字、计数、属性和临时权限使用[固定 256 桶的协调规则](../hardlinks/locking.md)。普通文件和父目录按原 dev/ino 选桶，即使不在承载目录内也一样；l2s 别名不使用软链接自身身份。元数据读走 SH，修改走 EX，多个参与者按桶号排序去重，名字在锁内重查。SQL 事务不包文件 I/O、RPC 或锁等待。
 
 已有数据 FD 的普通 read/mmap 不新增桶锁或 DB 查询;write 在修改前执行已有共享 capability 检查,没有 capability 时不取得 SQLite 写锁。
 
@@ -47,7 +47,7 @@ DB 的提交顺序决定共享属性变更的顺序。并发修改同一个字�
 
 它保存文件执行时可授予的 guest 能力。虚拟值在 DB，宿主数据写入不会替我们清除该值；真实宿主 SUID/SGID 清除仍保留原路径。
 
-清除语义来自 Linux:普通写入路径先执行 [file_remove_privs](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/mm/filemap.c#3730),[commoncap](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/security/commoncap.c#279) 检查并移除 `security.capability`。每次写入查询 SQLite 是 FileBackend 存储虚拟属性的实现选择,不是 Linux 要求使用数据库。
+清除语义来自 Linux:普通写入路径先执行 [file_remove_privs](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/mm/filemap.c#3730),[commoncap](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/security/commoncap.c#279) 检查并移除 `security.capability`。每次写入查询 SQLite 是 appfs 存储虚拟属性的实现选择,不是 Linux 要求使用数据库。
 
 ```mermaid
 sequenceDiagram
@@ -62,9 +62,9 @@ sequenceDiagram
     B-->>B: 返回原写入结果 / 属性错误
 ```
 
-原版 Gofer 的宿主属性来自真实文件系统；其 security namespace 不允许 guest 直接写入，宿主写入的权限清理由宿主内核负责。上游 tmpfs 的写入则调用 inode.xattrs.KillPriv，直接操作该 inode 的共同 xattr 存储，不以某个 FD 曾经看到的空值作为跳过依据。
+真实宿主文件的 security namespace 不允许 guest 直接写入，宿主自身写入的权限清理由宿主内核负责。上游 tmpfs 的写入调用 inode.xattrs.KillPriv，直接操作共同 xattr 存储，不以某个 FD 曾经看到的空值作为跳过依据；appfs 的共享 DB 也必须遵守同一语义。
 
-FileBackend 保留既有虚拟 capability 的设置能力，因此相应清除必须操作共享 DB，在数据变化前完成必要清除;chown 的 owner 和 capability 使用同一事务。A 完成设置后，B 的旧 FD 再写入，也要看到并清除该值；不把错误的负缓存列为可接受行为。
+appfs 保留既有虚拟 capability 的设置能力，因此相应清除必须操作共享 DB，在数据变化前完成必要清除;chown 的 owner 和 capability 使用同一事务。A 完成设置后，B 的旧 FD 再写入，也要看到并清除该值；不把错误的负缓存列为可接受行为。
 
 | 路径 | 实现约束 |
 |---|---|
@@ -80,6 +80,6 @@ FileBackend 保留既有虚拟 capability 的设置能力，因此相应清除�
 
 ## 验证
 
-两个独立 FileBackend 实例及两个真实容器交错验证：所有权、xattr、单字段 chown、CREATE/REPLACE 竞争、容器删除保留属性、打开后由另一容器删除，以及 capability 后置设置。普通数据路径单独核对 SQL/RPC 数量。
+两个独立 appfs 实例及两个真实容器交错验证：所有权、xattr、单字段 chown、CREATE/REPLACE 竞争、容器删除保留属性、打开后由另一容器删除，以及 capability 后置设置。普通数据路径单独核对 SQL 数量与宿主 I/O 路径。
 
 宿主文件 ACL 的收窄与共享范围无关。原 posix_acl_test 使用 tmpfs/测试自行创建的 overlay；保留其完整覆盖，并另行验证宿主文件的不支持边界。
