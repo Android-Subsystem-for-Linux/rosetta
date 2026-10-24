@@ -142,6 +142,18 @@ pub enum StringKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CompareStringKind {
+    Compare,
+    Scan,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CompareRepeat {
+    Equal,
+    NotEqual,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MultiplyKind {
     Unsigned,
     Signed,
@@ -275,6 +287,13 @@ pub enum Operation {
     /// CLD/STD 只更新 RFLAGS.DF，不改变已有延迟算术记录。
     X64DirectionFlag {
         set: bool,
+    },
+    /// CMPS/SCAS；repeat 为 REPE 或 REPNE，按 SUB 语义物化最后一次比较的 RFLAGS。
+    X64CompareString {
+        kind: CompareStringKind,
+        repeat: Option<CompareRepeat>,
+        address32: bool,
+        width: Width,
     },
     /// destination=None 是单操作数隐含 AX/DX:AX 形式；否则只写指定目的。
     /// 两操作数形式把原目的放在 left，三操作数形式把立即数放在 right。

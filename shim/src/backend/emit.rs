@@ -39,6 +39,12 @@ impl Compiler {
                 width,
             } => self.x64_double_shift(instruction, kind, destination, source, count, width)?,
             Operation::X64DirectionFlag { set } => self.x64_direction_flag(instruction, set)?,
+            Operation::X64CompareString {
+                kind,
+                repeat,
+                address32,
+                width,
+            } => self.x64_compare_string(instruction, kind, repeat, address32, width)?,
             Operation::X64String {
                 kind,
                 repeat,

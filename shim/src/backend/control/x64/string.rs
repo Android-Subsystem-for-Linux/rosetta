@@ -43,7 +43,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn x64_string_step(&mut self, width: Width) {
+    pub(in crate::backend) fn x64_string_step(&mut self, width: Width) {
         let forward = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
         self.load64(16, Frame::FLAGS);
@@ -120,7 +120,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn x64_string_address(
+    pub(in crate::backend) fn x64_string_address(
         &mut self,
         instruction: &Instruction,
         base: u8,

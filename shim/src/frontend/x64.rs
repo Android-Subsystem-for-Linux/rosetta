@@ -59,10 +59,12 @@ fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruct
         decoder.instruction.opcode(),
         Opcode::POPCNT | Opcode::LZCNT | Opcode::TZCNT
     );
-    let string_prefix = matches!(
+    let string_prefix = (matches!(
         decoder.instruction.opcode(),
         Opcode::MOVS | Opcode::STOS | Opcode::LODS
-    ) && prefixes.rep();
+    ) && prefixes.rep())
+        || (matches!(decoder.instruction.opcode(), Opcode::CMPS | Opcode::SCAS)
+            && prefixes.rep_any());
     if prefixes.lock()
         || prefixes.rep_any()
             && decoder.instruction.opcode() != Opcode::RETURN
@@ -272,6 +274,22 @@ impl X64 {
                 },
                 destination: self.operand(0)?,
                 count: self.value(1)?,
+                width: self.width(0)?,
+            },
+            Opcode::CMPS | Opcode::SCAS => Operation::X64CompareString {
+                kind: if self.instruction.opcode() == Opcode::CMPS {
+                    CompareStringKind::Compare
+                } else {
+                    CompareStringKind::Scan
+                },
+                repeat: if self.instruction.prefixes.rep() {
+                    Some(CompareRepeat::Equal)
+                } else if self.instruction.prefixes.repnz() {
+                    Some(CompareRepeat::NotEqual)
+                } else {
+                    None
+                },
+                address32: self.instruction.prefixes.address_size(),
                 width: self.width(0)?,
             },
             Opcode::MOVS | Opcode::STOS | Opcode::LODS => Operation::X64String {
