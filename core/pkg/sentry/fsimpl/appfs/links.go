@@ -9,7 +9,6 @@ import (
 
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/hostcompat"
-	"gvisor.dev/gvisor/pkg/sentry/fsimpl/gofer"
 )
 
 func (f *File) sourceName() (*nameRef, error) {
@@ -66,7 +65,7 @@ func (f *File) sourceName() (*nameRef, error) {
 	}
 }
 
-func (f *File) linkAttempt(source *File, name string, origin *nameRef) (gofer.BackendFile, error, bool) {
+func (f *File) linkAttempt(source *File, name string, origin *nameRef) (*File, error, bool) {
 	dest := nameRef{parent: f, name: name}
 	names := []*nameRef{&dest}
 	if origin != nil {
@@ -124,7 +123,7 @@ func (f *File) linkAttempt(source *File, name string, origin *nameRef) (gofer.Ba
 	return child, err, false
 }
 
-func (f *File) linkAliasLocked(row linkCount, name string) (gofer.BackendFile, error) {
+func (f *File) linkAliasLocked(row linkCount, name string) (*File, error) {
 	if row.count >= int64(^uint32(0))-1 {
 		return nil, unix.EMLINK
 	}
@@ -147,7 +146,7 @@ func (f *File) linkAliasLocked(row linkCount, name string) (gofer.BackendFile, e
 	return f.linkResultLocked(name)
 }
 
-func (f *File) linkResultLocked(name string) (gofer.BackendFile, error) {
+func (f *File) linkResultLocked(name string) (*File, error) {
 	var child *File
 	err := f.tryAccessLocked(unix.S_IXUSR, func() error {
 		var err error
@@ -163,7 +162,7 @@ func (f *File) linkResultLocked(name string) (gofer.BackendFile, error) {
 // convertLinkLocked moves, rather than copies, the original inode. Only this
 // first conversion changes its host pathname; subsequent names point directly
 // to the fixed backing file and use a single shared count row.
-func (f *File) convertLinkLocked(source *File, origin *nameRef, name string) (gofer.BackendFile, error) {
+func (f *File) convertLinkLocked(source *File, origin *nameRef, name string) (*File, error) {
 	parent, oldName := origin.parent, origin.name
 	if origin.file == nil || origin.file.id != source.id || origin.file.alias {
 		return nil, unix.ESTALE
@@ -181,7 +180,7 @@ func (f *File) convertLinkLocked(source *File, origin *nameRef, name string) (go
 		return nil, err
 	}
 	row := op.row()
-	fail := func(cause error) (gofer.BackendFile, error) { return nil, op.fail(f.fs, cause, f, parent, source) }
+	fail := func(cause error) (*File, error) { return nil, op.fail(f.fs, cause, f, parent, source) }
 	err = parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
 		return unix.Renameat2(parent.FD(), oldName, unix.AT_FDCWD, f.fs.body(row), unix.RENAME_NOREPLACE)
 	})

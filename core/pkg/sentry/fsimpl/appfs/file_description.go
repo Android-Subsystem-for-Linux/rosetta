@@ -84,7 +84,7 @@ func (fd *fileDescription) RemoveXattr(ctx context.Context, name string) error {
 // LockBSD implements vfs.FileDescriptionImpl.LockBSD.
 func (fd *fileDescription) LockBSD(ctx context.Context, uid fslock.UniqueID, ownerPID int32, t fslock.LockType, block bool) error {
 	fd.lockLogging.Do(func() {
-		log.Infof("File lock using gofer file handled internally.")
+		log.Infof("File lock using appfs file handled internally.")
 	})
 	return fd.LockFD.LockBSD(ctx, uid, ownerPID, t, block)
 }
@@ -92,7 +92,7 @@ func (fd *fileDescription) LockBSD(ctx context.Context, uid fslock.UniqueID, own
 // LockPOSIX implements vfs.FileDescriptionImpl.LockPOSIX.
 func (fd *fileDescription) LockPOSIX(ctx context.Context, uid fslock.UniqueID, ownerPID int32, t fslock.LockType, r fslock.LockRange, block bool) error {
 	fd.lockLogging.Do(func() {
-		log.Infof("Range lock using gofer file handled internally.")
+		log.Infof("Range lock using appfs file handled internally.")
 	})
 	return fd.Locks().LockPOSIX(ctx, uid, ownerPID, t, r, block)
 }

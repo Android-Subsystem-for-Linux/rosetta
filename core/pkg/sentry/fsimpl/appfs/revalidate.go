@@ -90,7 +90,7 @@ func (fs *filesystem) revalidateOne(ctx context.Context, vfsObj *vfs.VirtualFile
 
 // revalidate revalidates path components in rp until done returns true, or
 // until a mount point or symlink is reached. It may send multiple MultiGetAttr
-// calls to the gofer to handle ".." in the path.
+// calls to appfs to handle ".." in the path.
 //
 // Preconditions:
 //   - fs.renameMu must be locked.
@@ -312,9 +312,8 @@ type revalidateState struct {
 	// be refreshed.
 	refreshStart bool
 
-	// names is just a slice of names which can be used while making LISAFS RPCs.
-	// This exists to avoid the cost of repeated string slice allocation to make
-	// RPCs.
+	// names holds the path components being revalidated. Reusing the slice
+	// avoids repeated allocations while walking the dentry chain.
 	names []string
 
 	// dentries is the list of dentries that need to be revalidated. The first

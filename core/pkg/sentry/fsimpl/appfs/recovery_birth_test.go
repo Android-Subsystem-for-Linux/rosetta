@@ -33,7 +33,7 @@ func TestBirthRecoveryAtEveryPublicationBoundary(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer file.Close()
-					stat := f.stat(file.(*File))
+					stat := f.stat(file)
 					if stat.Uid != 42 || stat.Gid != 43 {
 						t.Fatalf("incomplete ownership: %+v", stat)
 					}
@@ -85,7 +85,7 @@ func TestConversionRecoveryAndRepeatedRecovery(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer b.Close()
-					if b.(*File).id != a.id || f.stat(a).Nlink != 2 {
+					if b.id != a.id || f.stat(a).Nlink != 2 {
 						t.Fatal("committed aliases disagree")
 					}
 				} else if err != unix.ENOENT {

@@ -19,7 +19,7 @@ package appfs
 import "slices"
 
 // xattrOverlayOpaque is the name of the overlayfs opaque xattr. Note that
-// gofer does not support the trusted xattr namespace.
+// appfs does not support the trusted xattr namespace.
 const xattrOverlayOpaque = "user.overlay.opaque"
 
 type xattrCache struct {

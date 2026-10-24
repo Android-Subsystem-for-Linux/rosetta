@@ -48,7 +48,7 @@ import (
 // Precondition: i.handleMu must be locked.
 func (i *inode) isReadHandleOk() bool {
 	switch it := i.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return it.readFD.RacyLoad() >= 0
 	case nil: // synthetic inode
 		return false
@@ -60,7 +60,7 @@ func (i *inode) isReadHandleOk() bool {
 // Precondition: i.handleMu must be locked.
 func (i *inode) isWriteHandleOk() bool {
 	switch i.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return i.writeFD.RacyLoad() >= 0
 	case nil: // synthetic inode
 		return false
@@ -72,7 +72,7 @@ func (i *inode) isWriteHandleOk() bool {
 // Precondition: i.handleMu must be locked.
 func (i *inode) readHandle() handle {
 	switch i.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return handle{fd: i.readFD.RacyLoad()}
 	case nil: // synthetic dentry
 		return noHandle
@@ -84,7 +84,7 @@ func (i *inode) readHandle() handle {
 // Precondition: i.handleMu must be locked.
 func (i *inode) writeHandle() handle {
 	switch i.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return handle{fd: i.writeFD.RacyLoad()}
 	case nil: // synthetic inode
 		return noHandle
@@ -112,7 +112,7 @@ func (d *dentry) openHandle(ctx context.Context, read, write, trunc bool) (handl
 		flags |= unix.O_TRUNC
 	}
 	switch it := d.inode.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return it.openHandle(ctx, flags, d)
 	default:
 		panic("unknown inode implementation")
@@ -124,7 +124,7 @@ func (d *dentry) openHandle(ctx context.Context, read, write, trunc bool) (handl
 //   - !d.isSynthetic().
 func (i *inode) updateHandles(ctx context.Context, h handle, readable, writable bool) {
 	switch i.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		// No update needed.
 	default:
 		panic("unknown inode implementation")
@@ -152,7 +152,7 @@ func (i *inode) closeHostFDs() {
 	i.mmapFile.MappableRelease() // eventually closes realMmapFD
 
 	switch it := i.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		if it.controlFD >= 0 {
 			_ = unix.Close(it.controlFD)
 			it.controlFD = -1
@@ -174,7 +174,7 @@ func (i *inode) updateMetadataLocked(ctx context.Context, h handle) error {
 	// i.impl.(*dentryImpl).dentry == d. It can't know that the right metadataMu
 	// is already locked.
 	switch it := i.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return it.updateMetadataLocked(h) // +checklocksforce: acquired by precondition.
 	default:
 		panic("unknown inode implementation")
@@ -186,7 +186,7 @@ func (i *inode) updateMetadataLocked(ctx context.Context, h handle) error {
 //   - fs.renameMu is locked.
 func (d *dentry) prepareSetStat(ctx context.Context, stat *linux.Statx) error {
 	switch it := d.inode.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return it.prepareSetStat(ctx, stat, d)
 	default:
 		panic("unknown inode implementation")
@@ -196,7 +196,7 @@ func (d *dentry) prepareSetStat(ctx context.Context, stat *linux.Statx) error {
 // Precondition: fs.renameMu is locked if d is a socket.
 func (d *dentry) chmod(ctx context.Context, mode uint16) error {
 	switch it := d.inode.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return it.chmod(ctx, mode, d)
 	default:
 		panic("unknown inode implementation")
@@ -209,7 +209,7 @@ func (d *dentry) chmod(ctx context.Context, mode uint16) error {
 //   - fs.renameMu is locked.
 func (d *dentry) setStatLocked(ctx context.Context, stat *linux.Statx, clearPrivs bool) (uint32, error, error) {
 	switch it := d.inode.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		failureMask, failureErr := it.setStatLocked(ctx, stat, clearPrivs, d)
 		return failureMask, failureErr, nil
 	default:
@@ -217,8 +217,8 @@ func (d *dentry) setStatLocked(ctx context.Context, stat *linux.Statx, clearPriv
 	}
 }
 
-func (i *inode) backendFile() BackendFile {
-	if impl, ok := i.impl.(*directfsInode); ok {
+func (i *inode) backendFile() *File {
+	if impl, ok := i.impl.(*hostInode); ok {
 		return impl.backendFile
 	}
 	return nil
@@ -247,7 +247,7 @@ func (i *inode) dropHostCapability() error {
 // Precondition: i.handleMu must be locked.
 func (i *inode) destroyImpl(ctx context.Context, d *dentry) {
 	switch i := i.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		i.destroy(ctx)
 	case nil: // synthetic dentry
 	default:
@@ -260,7 +260,7 @@ func (i *inode) destroyImpl(ctx context.Context, d *dentry) {
 // +checklocksread:d.opMu
 func (d *dentry) getRemoteChild(ctx context.Context, name string) (*dentry, error) {
 	switch it := d.inode.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return it.getHostChild(name)
 	default:
 		panic("unknown inode implementation")
@@ -278,7 +278,7 @@ func (d *dentry) getRemoteChild(ctx context.Context, name string) (*dentry, erro
 // +checklocksread:d.opMu
 func (i *inode) getRemoteChildAndWalkPathLocked(ctx context.Context, rp resolvingPath, ds **[]*dentry, d *dentry) (*dentry, error) {
 	switch i.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		// We need to check for races because opMu is read locked which allows
 		// concurrent walks to occur.
 		return i.fs.getRemoteChildLocked(ctx, d, rp.Component(), true /* checkForRace */, ds)
@@ -290,7 +290,7 @@ func (i *inode) getRemoteChildAndWalkPathLocked(ctx context.Context, rp resolvin
 // Precondition: !d.isSynthetic().
 func (d *dentry) listXattrImpl(ctx context.Context, size uint64) ([]string, error) {
 	switch it := d.inode.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return it.listXattr(ctx, size, d)
 	default:
 		panic("unknown inode implementation")
@@ -300,7 +300,7 @@ func (d *dentry) listXattrImpl(ctx context.Context, size uint64) ([]string, erro
 // Precondition: !d.isSynthetic().
 func (d *dentry) getXattrImpl(ctx context.Context, opts *vfs.GetXattrOptions) (string, error) {
 	switch it := d.inode.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return it.getXattr(ctx, opts.Name, opts.Size, d)
 	default:
 		panic("unknown inode implementation")
@@ -310,7 +310,7 @@ func (d *dentry) getXattrImpl(ctx context.Context, opts *vfs.GetXattrOptions) (s
 // Precondition: !d.isSynthetic().
 func (d *dentry) setXattrImpl(ctx context.Context, opts *vfs.SetXattrOptions) error {
 	switch it := d.inode.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return it.setXattr(ctx, opts, d)
 	default:
 		panic("unknown inode implementation")
@@ -320,7 +320,7 @@ func (d *dentry) setXattrImpl(ctx context.Context, opts *vfs.SetXattrOptions) er
 // Precondition: !d.isSynthetic().
 func (d *dentry) removeXattrImpl(ctx context.Context, name string) error {
 	switch it := d.inode.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return it.removeXattr(ctx, name, d)
 	default:
 		panic("unknown inode implementation")
@@ -330,7 +330,7 @@ func (d *dentry) removeXattrImpl(ctx context.Context, name string) error {
 // Precondition: !d.isSynthetic().
 func (d *dentry) mknod(ctx context.Context, name string, creds *auth.Credentials, opts *vfs.MknodOptions) (*dentry, error) {
 	switch it := d.inode.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return it.mknod(ctx, name, creds, opts, d)
 	default:
 		panic("unknown inode implementation")
@@ -343,7 +343,7 @@ func (d *dentry) mknod(ctx context.Context, name string, creds *auth.Credentials
 //   - i.fs.renameMu must be locked.
 func (d *dentry) link(ctx context.Context, target *dentry, name string) (*dentry, error) {
 	switch it := d.inode.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return it.link(target, name, d)
 	default:
 		panic("unknown inode implementation")
@@ -353,7 +353,7 @@ func (d *dentry) link(ctx context.Context, target *dentry, name string) (*dentry
 // Precondition: !d.isSynthetic().
 func (d *dentry) mkdir(ctx context.Context, name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, createDentry bool) (*dentry, error) {
 	switch it := d.inode.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return it.mkdir(name, mode, uid, gid, createDentry, d)
 	default:
 		panic("unknown inode implementation")
@@ -363,7 +363,7 @@ func (d *dentry) mkdir(ctx context.Context, name string, mode linux.FileMode, ui
 // Precondition: !d.isSynthetic().
 func (d *dentry) symlink(ctx context.Context, name, target string, creds *auth.Credentials) (*dentry, error) {
 	switch it := d.inode.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return it.symlink(name, target, creds, d)
 	default:
 		panic("unknown inode implementation")
@@ -373,7 +373,7 @@ func (d *dentry) symlink(ctx context.Context, name, target string, creds *auth.C
 // Precondition: !d.isSynthetic().
 func (d *dentry) openCreate(ctx context.Context, name string, accessFlags uint32, mode linux.FileMode, uid auth.KUID, gid auth.KGID, createDentry bool) (*dentry, handle, error) {
 	switch it := d.inode.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return it.openCreate(name, accessFlags, mode, uid, gid, createDentry, d)
 	default:
 		panic("unknown inode implementation")
@@ -386,7 +386,7 @@ func (d *dentry) openCreate(ctx context.Context, name string, accessFlags uint32
 //   - !d.isSynthetic().
 func (d *dentry) getDirentsLocked(ctx context.Context, recordDirent func(name string, key inoKey, dType uint8)) error {
 	switch it := d.inode.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return it.getDirentsLocked(recordDirent, d)
 	default:
 		panic("unknown inode implementation")
@@ -398,7 +398,7 @@ func (i *inode) flush(ctx context.Context) error {
 	i.handleMu.RLock()
 	defer i.handleMu.RUnlock()
 	switch i.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		// Nothing to do here.
 		return nil
 	default:
@@ -415,7 +415,7 @@ func (i *inode) allocate(ctx context.Context, mode, offset, length uint64) error
 	i.handleMu.RLock()
 	defer i.handleMu.RUnlock()
 	switch i.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return unix.Fallocate(int(i.writeFD.RacyLoad()), uint32(mode), int64(offset), int64(length))
 	default:
 		panic("unknown inode implementation")
@@ -427,7 +427,7 @@ func (i *inode) allocate(ctx context.Context, mode, offset, length uint64) error
 //   - fs.renameMu is locked.
 func (d *dentry) connect(ctx context.Context, sockType linux.SockType) (int, error) {
 	switch it := d.inode.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return it.connect(ctx, sockType, d)
 	default:
 		panic("unknown inode implementation")
@@ -437,7 +437,7 @@ func (d *dentry) connect(ctx context.Context, sockType linux.SockType) (int, err
 // Precondition: !d.isSynthetic().
 func (i *inode) readlinkImpl(ctx context.Context) (string, error) {
 	switch it := i.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return it.readlink()
 	default:
 		panic("unknown inode implementation")
@@ -447,7 +447,7 @@ func (i *inode) readlinkImpl(ctx context.Context) (string, error) {
 // Precondition: !d.isSynthetic().
 func (i *inode) unlink(ctx context.Context, name string, flags uint32) error {
 	switch it := i.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		if it.backendFile != nil {
 			return it.backendFile.Unlink(name, flags)
 		}
@@ -460,11 +460,11 @@ func (i *inode) unlink(ctx context.Context, name string, flags uint32) error {
 // Precondition: !d.isSynthetic().
 func (i *inode) rename(ctx context.Context, oldName string, newParent *dentry, newName string, flags uint32) error {
 	switch it := i.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		if it.backendFile != nil {
-			return it.backendFile.Rename(oldName, newParent.inode.impl.(*directfsInode).backendFile, newName, flags)
+			return it.backendFile.Rename(oldName, newParent.inode.impl.(*hostInode).backendFile, newName, flags)
 		}
-		return fsutil.RenameAt2(it.controlFD, oldName, newParent.inode.impl.(*directfsInode).controlFD, newName, flags)
+		return fsutil.RenameAt2(it.controlFD, oldName, newParent.inode.impl.(*hostInode).controlFD, newName, flags)
 	default:
 		panic("unknown inode implementation")
 	}
@@ -473,7 +473,7 @@ func (i *inode) rename(ctx context.Context, oldName string, newParent *dentry, n
 // Precondition: !d.isSynthetic().
 func (i *inode) statfs(ctx context.Context) (linux.Statfs, error) {
 	switch it := i.impl.(type) {
-	case *directfsInode:
+	case *hostInode:
 		return it.statfs()
 	default:
 		panic("unknown inode implementation")
@@ -493,8 +493,8 @@ func (r *revalidateState) doRevalidation(ctx context.Context, vfsObj *vfs.Virtua
 		return nil
 	}
 	switch r.start.inode.impl.(type) {
-	case *directfsInode:
-		return doRevalidationDirectfs(ctx, vfsObj, r, ds)
+	case *hostInode:
+		return doHostRevalidation(ctx, vfsObj, r, ds)
 	default:
 		panic("unknown inode implementation")
 	}

@@ -8,10 +8,16 @@ import (
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/fsutil"
 	"gvisor.dev/gvisor/pkg/hostcompat"
-	"gvisor.dev/gvisor/pkg/sentry/fsimpl/gofer"
 )
 
-func (f *File) ReadDir() ([]gofer.BackendDirent, error) {
+type hostDirent struct {
+	Name string
+	Dev  uint64
+	Ino  uint64
+	Type uint8
+}
+
+func (f *File) ReadDir() ([]hostDirent, error) {
 	var names []string
 	err := f.access(false, unix.S_IRUSR|unix.S_IXUSR, func() error {
 		fd, err := f.openLocked(unix.O_RDONLY | unix.O_DIRECTORY)
@@ -29,7 +35,7 @@ func (f *File) ReadDir() ([]gofer.BackendDirent, error) {
 	if err != nil {
 		return nil, err
 	}
-	entries := make([]gofer.BackendDirent, 0, len(names))
+	entries := make([]hostDirent, 0, len(names))
 	for _, name := range names {
 		child, err := f.Lookup(name)
 		if err == unix.ENOENT {
@@ -38,16 +44,16 @@ func (f *File) ReadDir() ([]gofer.BackendDirent, error) {
 		if err != nil {
 			return nil, err
 		}
-		file := child.(*File)
-		entries = append(entries, gofer.BackendDirent{Name: name, Dev: file.id.dev, Ino: file.id.ino, Type: uint8(file.fileType >> 12)})
+		file := child
+		entries = append(entries, hostDirent{Name: name, Dev: file.id.dev, Ino: file.id.ino, Type: uint8(file.fileType >> 12)})
 		file.Close()
 	}
 	return entries, nil
 }
 
-func (f *File) Link(target gofer.BackendFile, name string) (gofer.BackendFile, error) {
-	source, ok := target.(*File)
-	if !ok || source.fs != f.fs {
+func (f *File) Link(target *File, name string) (*File, error) {
+	source := target
+	if source == nil || source.fs != f.fs {
 		return nil, unix.EXDEV
 	}
 	if f.readonly {
@@ -181,9 +187,9 @@ func (f *File) unlink(name string, flags uint32, expected *fileID) error {
 	return op.finish(f.fs)
 }
 
-func (f *File) Rename(oldName string, newParent gofer.BackendFile, newName string, flags uint32) error {
-	dest, ok := newParent.(*File)
-	if !ok || f.fs != dest.fs {
+func (f *File) Rename(oldName string, newParent *File, newName string, flags uint32) error {
+	dest := newParent
+	if dest == nil || f.fs != dest.fs {
 		return unix.EXDEV
 	}
 	if f.readonly || dest.readonly {

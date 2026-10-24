@@ -8,12 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	"github.com/LukeXeon/rosetta/core/assets"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
-	"golang.org/x/sys/unix"
-	"google.golang.org/protobuf/proto"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
@@ -21,82 +18,35 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 
-	"github.com/LukeXeon/rosetta/core/pkg/roles/gofer"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/x64loader"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/appfs"
 )
 
-// TestStageGoferThroughAttachMounts 验证新 gofer 的 attachMounts 全链:
-// 挂载类型、统一元数据、运行资源只读绑定与宿主数据写入。
-func TestStageGoferThroughAttachMounts(t *testing.T) {
+// TestStageAppFS 验证 appfs root/bind、共享元数据与运行资源。
+func TestStageAppFS(t *testing.T) {
 	root := t.TempDir()
 	filePath := root + "/hello"
 	if err := os.WriteFile(filePath, []byte("rosetta"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	dataDir := t.TempDir()
-	service, err := gofer.Boot(dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer service.Stop()
 	spec := &specs.Spec{
 		Version: "1.0.2",
 		Process: &specs.Process{User: specs.User{UID: 0, GID: 0}, Cwd: "/", Args: []string{"/hello"}},
 		Root:    &specs.Root{Path: root},
 		Mounts:  []specs.Mount{{Type: "bind", Source: filePath, Destination: "/bound-hello"}},
 	}
-	sources := []*hostedpb.MountSource{{Path: root}}
-	for _, mount := range spec.Mounts {
-		if mount.Type == "bind" {
-			sources = append(sources, &hostedpb.MountSource{Path: mount.Source, ReadOnly: mount.Destination != "/bound-hello"})
-		}
-	}
-	encoded, err := proto.Marshal(&hostedpb.MountBatchRequest{Sources: sources})
+	mountOptions, err := MountOptionsForSpec(spec)
 	if err != nil {
 		t.Fatal(err)
-	}
-	reply, err := service.AttachMounts(encoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var delivery hostedpb.LocalMountDelivery
-	decodeErr := proto.Unmarshal(reply, &delivery)
-	for _, fd := range delivery.LocalFd {
-		defer func() { _ = unix.Close(int(fd)) }()
-	}
-	if decodeErr != nil {
-		t.Fatal(decodeErr)
-	}
-	metadataReply := delivery.GetMetadata()
-	if len(delivery.LocalFd) != 2 || len(metadataReply.GetMounts()) != 2 ||
-		metadataReply.Mounts[0].GetIsFile() || !metadataReply.Mounts[1].GetIsFile() {
-		t.Fatalf("gofer mount types: %+v", metadataReply)
-	}
-	mounts := make([]GoferMount, 0, len(delivery.LocalFd))
-	for index, fd := range delivery.LocalFd {
-		mounts = append(mounts, GoferMount{FD: int(fd), IsFile: metadataReply.Mounts[index].GetIsFile()})
 	}
 	dbFile := dataDir + "/databases/filesystem.db"
-	files, err := appfs.Open(dataDir, assets.New())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = files.Close() }()
-	runtime, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(), files)
+	runtime, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(), dataDir, mountOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer runtime.Close()
-	var stdio [3]int
-	for i := range stdio {
-		stdio[i], err = unix.Open("/dev/null", unix.O_RDWR|unix.O_CLOEXEC, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = unix.Close(stdio[i]) }()
-	}
-	if err := runtime.Stage("boot-c", mounts, stdio); err != nil {
+	stdio := bootProbeStdio(t)
+	if err := runtime.Stage("boot-c", stdio); err != nil {
 		t.Fatal(err)
 	}
 	kctx := vfs.WithMountNamespace(runtime.Kernel.SupervisorContext(), runtime.rootMount)
@@ -118,12 +68,12 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 	}
 	xattrPath := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/bound-hello")}
 	if err := runtime.Kernel.VFS().SetXattrAt(kctx, runtime.SetupCreds, xattrPath,
-		&vfs.SetXattrOptions{Name: "user.rosetta", Value: "through-gofer"}); err != nil {
+		&vfs.SetXattrOptions{Name: "user.rosetta", Value: "through-appfs"}); err != nil {
 		t.Fatalf("树外 xattr 写入失败: %v", err)
 	}
 	value, err := runtime.Kernel.VFS().GetXattrAt(kctx, runtime.SetupCreds, xattrPath,
 		&vfs.GetXattrOptions{Name: "user.rosetta", Size: 128})
-	if err != nil || value != "through-gofer" {
+	if err != nil || value != "through-appfs" {
 		t.Fatalf("树外 xattr 读回失败: %q %v", value, err)
 	}
 	maximum := strings.Repeat("x", linux.XATTR_SIZE_MAX)
@@ -212,32 +162,29 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 	if err := runtime.Kernel.VFS().SetXattrAt(kctx, runtime.SetupCreds, replacement, &vfs.SetXattrOptions{Name: "user.open", Value: "retained"}); err != nil {
 		t.Fatal(err)
 	}
-	// Another backend changes names without touching this Sentry's cache.
+	// Another appfs Kernel changes names without touching this Sentry's cache.
 	// A caller asking only for NLINK must still observe the shared value.
-	other, err := appfs.Open(dataDir, assets.New())
+	other, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(), dataDir, mountOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = other.Close() }()
-	otherRoot, err := other.ResolveMount(root, false)
-	if err != nil {
+	defer other.Close()
+	if err := other.Stage("boot-other", bootProbeStdio(t)); err != nil {
 		t.Fatal(err)
 	}
-	defer otherRoot.Close()
-	original, err := otherRoot.Lookup("renamed")
-	if err != nil {
+	otherCtx := vfs.WithMountNamespace(other.Kernel.SupervisorContext(), other.rootMount)
+	otherRoot := other.rootMount.Root(otherCtx)
+	defer otherRoot.DecRef(otherCtx)
+	otherVFS := other.Kernel.VFS()
+	otherOriginal := &vfs.PathOperation{Root: otherRoot, Start: otherRoot, Path: fspath.Parse("/renamed")}
+	otherExternal := &vfs.PathOperation{Root: otherRoot, Start: otherRoot, Path: fspath.Parse("/external-hardlink")}
+	if err := otherVFS.LinkAt(otherCtx, other.SetupCreds, otherOriginal, otherExternal); err != nil {
 		t.Fatal(err)
 	}
-	defer original.Close()
-	external, err := otherRoot.Link(original, "external-hardlink")
-	if err != nil {
-		t.Fatal(err)
-	}
-	external.Close()
 	if stat, err := created.Stat(kctx, vfs.StatOptions{Mask: linux.STATX_NLINK}); err != nil || stat.Nlink != 2 {
 		t.Fatalf("NLINK-only stat did not refresh external link: %+v %v", stat, err)
 	}
-	if err := otherRoot.Unlink("external-hardlink", 0); err != nil {
+	if err := otherVFS.UnlinkAt(otherCtx, other.SetupCreds, otherExternal); err != nil {
 		t.Fatal(err)
 	}
 	if stat, err := created.Stat(kctx, vfs.StatOptions{Mask: linux.STATX_NLINK}); err != nil || stat.Nlink != 1 {

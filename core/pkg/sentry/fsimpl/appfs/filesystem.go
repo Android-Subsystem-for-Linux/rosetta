@@ -2,9 +2,7 @@
 
 // Package appfs provides a native host-backed filesystem for the Sentry VFS.
 //
-// The legacy directfs and LISAFS adapters below remain only until their callers
-// are switched to the native appfs implementation.
-// LISAFS service. Real modes/data stay on the original inode; only ownership,
+// Real modes and data stay on the original host inode; only ownership,
 // guest xattrs and emulated-link counts use the shared database.
 package appfs
 
@@ -21,14 +19,13 @@ import (
 	"github.com/LukeXeon/rosetta/core/assets"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/log"
-	"gvisor.dev/gvisor/pkg/sentry/fsimpl/gofer"
 )
 
 const bucketCount = 256
 
 // bucket coordinates real inodes hashed to one persistent directory inode.
 // The directory is also the backing-file directory; flock does not lock its
-// children automatically. Each Backend opens its own file description.
+// children automatically. Each hostFS opens its own file description.
 type bucket struct {
 	path    string
 	file    *os.File
@@ -73,7 +70,7 @@ func (b *bucket) open() error {
 	if err != nil {
 		return err
 	}
-	b.file = os.NewFile(uintptr(fd), "filebackend-bucket")
+	b.file = os.NewFile(uintptr(fd), "appfs-bucket")
 	return nil
 }
 
@@ -126,9 +123,9 @@ func (b *bucket) flock(operation int) error {
 	}
 }
 
-// Backend supplies a process-local view of shared host inode attributes.
+// hostFS supplies a process-local view of shared host inode attributes.
 // Neither the stored attributes nor link groups are partitioned by container.
-type Backend struct {
+type hostFS struct {
 	store      *store
 	linkRoot   string
 	hostUID    uint32
@@ -142,11 +139,11 @@ type Backend struct {
 	closeError error
 }
 
-func Open(dataDir string, resources assets.Resources) (*Backend, error) {
-	return (&Backend{}).open(dataDir, resources)
+func openHostFS(dataDir string, resources assets.Resources) (*hostFS, error) {
+	return (&hostFS{}).open(dataDir, resources)
 }
 
-func (fs *Backend) open(dataDir string, resources assets.Resources) (*Backend, error) {
+func (fs *hostFS) open(dataDir string, resources assets.Resources) (*hostFS, error) {
 	if !filepath.IsAbs(dataDir) || resources == nil {
 		return nil, unix.EINVAL
 	}
@@ -184,7 +181,7 @@ func (fs *Backend) open(dataDir string, resources assets.Resources) (*Backend, e
 	return fs, nil
 }
 
-func (fs *Backend) Close() error {
+func (fs *hostFS) Close() error {
 	fs.closeOnce.Do(func() {
 		// Every lock set holds a read lease, including while waiting for flock.
 		// Closing cannot invalidate a lock carrier still used by an operation.
@@ -204,9 +201,8 @@ func (fs *Backend) Close() error {
 	return fs.closeError
 }
 
-// Root implements gofer.FileBackend.Root and consumes the donated root FD.
-// A fixed FD retains its identity after unlink; import never requires a name.
-func (fs *Backend) Root(fd int, readonly bool) (gofer.BackendFile, error) {
+// importRoot imports an already pinned host FD without reopening its name.
+func (fs *hostFS) importRoot(fd int, readonly bool) (*File, error) {
 	f, err := fs.newFile(fd, readonly)
 	if err != nil {
 		return nil, err
@@ -220,18 +216,18 @@ func (fs *Backend) Root(fd int, readonly bool) (gofer.BackendFile, error) {
 	return f, nil
 }
 
-func (fs *Backend) procPath(fd int) string {
+func (fs *hostFS) procPath(fd int) string {
 	return "/proc/self/fd/" + strconv.Itoa(fd)
 }
 
-func (fs *Backend) private(path string) bool {
+func (fs *hostFS) private(path string) bool {
 	path = filepath.Clean(path)
 	return path == fs.linkRoot || strings.HasPrefix(path, fs.linkRoot+"/")
 }
 
 // ResolveMount pins the actual source before releasing namespace coordination.
 // The returned reference is owned by the caller, including across path removal.
-func (fs *Backend) ResolveMount(path string, readonly bool) (*File, error) {
+func (fs *hostFS) ResolveMount(path string, readonly bool) (*File, error) {
 	fs.lifetime.RLock()
 	defer fs.lifetime.RUnlock()
 	if fs.closed {
@@ -278,13 +274,13 @@ func (fs *Backend) ResolveMount(path string, readonly bool) (*File, error) {
 	return file, nil
 }
 
-func (fs *Backend) body(row linkCount) string {
+func (fs *hostFS) body(row linkCount) string {
 	return filepath.Join(fs.buckets[row.id.bucket()].path, row.object)
 }
 
 // failure preserves cleanup diagnostics while returning the concrete errno
-// required by the original VFS and LISAFS error boundaries.
-func (fs *Backend) failure(failures ...error) error {
+// required by the VFS and host syscall error boundaries.
+func (fs *hostFS) failure(failures ...error) error {
 	err := errors.Join(failures...)
 	if err == nil {
 		return nil
@@ -297,17 +293,17 @@ func (fs *Backend) failure(failures ...error) error {
 	return unix.EIO
 }
 
-func (fs *Backend) step(point string, op *operation) {
+func (fs *hostFS) step(point string, op *operation) {
 	if fs.onStep != nil {
 		fs.onStep(point, op)
 	}
 }
 
-func (fs *Backend) lockFiles(write bool, files ...*File) (func(), error) {
+func (fs *hostFS) lockFiles(write bool, files ...*File) (func(), error) {
 	return fs.lockSet(write, false, files...)
 }
 
-func (fs *Backend) lockSet(write, exclusive bool, files ...*File) (func(), error) {
+func (fs *hostFS) lockSet(write, exclusive bool, files ...*File) (func(), error) {
 	var indices []uint8
 	var ids []fileID
 	seen := make(map[fileID]struct{}, len(files))
@@ -365,7 +361,7 @@ func (fs *Backend) lockSet(write, exclusive bool, files ...*File) (func(), error
 	}
 }
 
-func (fs *Backend) lockBuckets(write bool, indices ...uint8) (func(), error) {
+func (fs *hostFS) lockBuckets(write bool, indices ...uint8) (func(), error) {
 	fs.lifetime.RLock()
 	if fs.closed {
 		fs.lifetime.RUnlock()
@@ -379,7 +375,7 @@ func (fs *Backend) lockBuckets(write bool, indices ...uint8) (func(), error) {
 	return func() { release(); fs.lifetime.RUnlock() }, nil
 }
 
-func (fs *Backend) acquireBuckets(write bool, indices ...uint8) (func(), error) {
+func (fs *hostFS) acquireBuckets(write bool, indices ...uint8) (func(), error) {
 	sort.Slice(indices, func(i, j int) bool { return indices[i] < indices[j] })
 	var ordered []*bucket
 	for i, index := range indices {
@@ -403,7 +399,7 @@ func (fs *Backend) acquireBuckets(write bool, indices ...uint8) (func(), error) 
 	return unlock, nil
 }
 
-func (fs *Backend) recover(ids []fileID, files ...*File) error {
+func (fs *hostFS) recover(ids []fileID, files ...*File) error {
 	fs.lifetime.RLock()
 	defer fs.lifetime.RUnlock()
 	if fs.closed {
@@ -419,7 +415,7 @@ func (fs *Backend) recover(ids []fileID, files ...*File) error {
 // The namespace lease drains live readers and writers before recovery.
 // Locator traversal can temporarily adjust ancestor modes, so fixed inode
 // readers participate too even when that ancestor has no recovery record yet.
-func (fs *Backend) recoverLocked(ids []fileID, files ...*File) error {
+func (fs *hostFS) recoverLocked(ids []fileID, files ...*File) error {
 	pending, err := fs.store.operations(ids...)
 	if err != nil {
 		return err
@@ -447,7 +443,7 @@ func (fs *Backend) recoverLocked(ids []fileID, files ...*File) error {
 
 // Recovery walks canonical native locators with temporary access handled by
 // the same journal. It does not register roots or scan for inode numbers.
-func (fs *Backend) openRecoveryPath(path string) (*File, error) {
+func (fs *hostFS) openRecoveryPath(path string) (*File, error) {
 	if !filepath.IsAbs(path) {
 		return nil, unix.EINVAL
 	}
@@ -487,7 +483,7 @@ func (fs *Backend) openRecoveryPath(path string) (*File, error) {
 // lockNames observes entries under their parent locks, then takes only the
 // participating buckets in a common order and revalidates the pinned names.
 // An unconverted inode participates too; absence of a DB row is not a bypass.
-func (fs *Backend) lockNames(write, moveDirs bool, extra []*File, names ...*nameRef) (func(), error) {
+func (fs *hostFS) lockNames(write, moveDirs bool, extra []*File, names ...*nameRef) (func(), error) {
 	for _, n := range names {
 		if !n.parent.validName(n.name) || n.parent.hidden(n.name) {
 			return nil, unix.EINVAL
@@ -567,5 +563,3 @@ func (fs *Backend) lockNames(write, moveDirs bool, extra []*File, names ...*name
 		release()
 	}
 }
-
-var _ gofer.FileBackend = (*Backend)(nil)

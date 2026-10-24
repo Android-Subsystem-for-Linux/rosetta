@@ -124,7 +124,7 @@ func (fs *filesystem) StatFSAt(ctx context.Context, rp *vfs.ResolvingPath) (linu
 	if statfs.NameLength == 0 || statfs.NameLength > MaxFilenameLen {
 		statfs.NameLength = MaxFilenameLen
 	}
-	// This is primarily for distinguishing a gofer file system in
+	// This is primarily for distinguishing a appfs file system in
 	// tests. Testing is important, so instead of defining
 	// something completely random, use a standard value.
 	statfs.Type = linux.V9FS_MAGIC
@@ -194,7 +194,7 @@ func (fs *filesystem) GetPosixACLAt(ctx context.Context, rp *vfs.ResolvingPath, 
 	var ds *[]*dentry
 	fs.renameMu.RLock()
 	defer fs.renameMuRUnlockAndCheckCaching(ctx, &ds)
-	// gofer does not currently support POSIX ACLs.
+	// appfs does not currently support POSIX ACLs.
 	_, err := fs.resolveLocked(ctx, rp, &ds)
 	return nil, err
 }
@@ -208,7 +208,7 @@ func (fs *filesystem) SetPosixACLAt(ctx context.Context, rp *vfs.ResolvingPath, 
 	if err != nil {
 		return nil, 0, err
 	}
-	// gofer does not currently support POSIX ACLs.
+	// appfs does not currently support POSIX ACLs.
 	return nil, 0, linuxerr.EOPNOTSUPP
 }
 

@@ -1,5 +1,5 @@
--- filesystem.db 中由同源 FileBackend 写入的表；属性按真实 inode 共享。
--- 只由 FileBackend(Go 文件后端)执行;语句幂等。
+-- filesystem.db 中由 appfs 写入的表；属性按真实 inode 共享。
+-- 只由 Sentry 进程内的 appfs 执行;语句幂等。
 -- 每条语句以行尾分号结束,
 -- 以 "--" 开头的行是注释。
 
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS file_links (
     UNIQUE (host_dev, host_ino)
 );
 
--- 未完成文件操作的恢复记录。仅 FileBackend 解释内容,完成后删除。
+-- 未完成文件操作的恢复记录。仅 appfs 解释内容,完成后删除。
 CREATE TABLE IF NOT EXISTS file_operations (
     operation_id TEXT NOT NULL PRIMARY KEY,
     kind INTEGER NOT NULL CHECK (kind >= 1 AND kind <= 6),

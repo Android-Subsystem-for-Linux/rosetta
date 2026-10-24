@@ -442,7 +442,7 @@ func (fs *filesystem) evictCachedDentryLocked(ctx context.Context) {
 		return
 	}
 
-	// The dentry cache is shared between all gofer filesystems and the victim is
+	// The dentry cache is shared between all appfs filesystems and the victim is
 	// from another filesystem. Have that filesystem do the work. We unlock
 	// fs.renameMu to prevent deadlock: two filesystems could otherwise wait on
 	// each others' renameMu.

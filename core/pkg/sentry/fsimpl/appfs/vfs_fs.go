@@ -80,7 +80,7 @@ type dentryCache struct {
 	dentriesLen uint64
 }
 
-// SetDentryCacheSize sets the size of the global gofer dentry cache.
+// SetDentryCacheSize sets the size of the global appfs dentry cache.
 func SetDentryCacheSize(size int) {
 	if size < 0 {
 		return
@@ -100,7 +100,7 @@ var globalDentryCache *dentryCache
 //
 // +stateify savable
 type FilesystemType struct {
-	backend *Backend
+	backend *hostFS
 }
 
 // filesystem implements vfs.FilesystemImpl.
@@ -116,8 +116,7 @@ type filesystem struct {
 	// Immutable options.
 	opts filesystemOptions
 
-	// client is the LISAFS client used for communicating with the server. client
-	// is immutable.
+	// Host special-file policies are immutable.
 	hostUDS  config.HostUDS  `state:"nosave"`
 	hostFIFO config.HostFifo `state:"nosave"`
 

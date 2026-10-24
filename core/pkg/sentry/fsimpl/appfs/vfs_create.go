@@ -242,7 +242,7 @@ func (fs *filesystem) MknodAt(ctx context.Context, rp *vfs.ResolvingPath, opts v
 			return nil, err
 		}
 
-		// EPERM means that gofer does not allow creating a socket or pipe. Fallback
+		// EPERM means that appfs does not allow creating a socket or pipe. Fallback
 		// to creating a synthetic one, i.e. one that is kept entirely in memory.
 
 		// Check that we're not overriding an existing file with a synthetic one.
@@ -274,7 +274,7 @@ func (fs *filesystem) MknodAt(ctx context.Context, rp *vfs.ResolvingPath, opts v
 				pipe: pipe.NewVFSPipe(true /* isNamed */, pipe.DefaultPipeSize),
 			}), nil
 		}
-		// Retain error from gofer if synthetic file cannot be created internally.
+		// Retain error from appfs if synthetic file cannot be created internally.
 		return nil, linuxerr.EPERM
 	}, nil)
 }

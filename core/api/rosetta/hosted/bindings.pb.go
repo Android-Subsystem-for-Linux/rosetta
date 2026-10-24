@@ -273,261 +273,6 @@ func (x *ExecutorUsageEntry) GetPhase() ExecutorPhase {
 	return ExecutorPhase_UNSPECIFIED
 }
 
-type MountBatchRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Sources       []*MountSource         `protobuf:"bytes,1,rep,name=sources,proto3" json:"sources,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *MountBatchRequest) Reset() {
-	*x = MountBatchRequest{}
-	mi := &file_rosetta_hosted_bindings_proto_msgTypes[3]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *MountBatchRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*MountBatchRequest) ProtoMessage() {}
-
-func (x *MountBatchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_rosetta_hosted_bindings_proto_msgTypes[3]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use MountBatchRequest.ProtoReflect.Descriptor instead.
-func (*MountBatchRequest) Descriptor() ([]byte, []int) {
-	return file_rosetta_hosted_bindings_proto_rawDescGZIP(), []int{3}
-}
-
-func (x *MountBatchRequest) GetSources() []*MountSource {
-	if x != nil {
-		return x.Sources
-	}
-	return nil
-}
-
-type MountSource struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	ReadOnly      bool                   `protobuf:"varint,2,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
-	HostUds       string                 `protobuf:"bytes,3,opt,name=host_uds,json=hostUds,proto3" json:"host_uds,omitempty"`
-	HostFifo      string                 `protobuf:"bytes,4,opt,name=host_fifo,json=hostFifo,proto3" json:"host_fifo,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *MountSource) Reset() {
-	*x = MountSource{}
-	mi := &file_rosetta_hosted_bindings_proto_msgTypes[4]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *MountSource) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*MountSource) ProtoMessage() {}
-
-func (x *MountSource) ProtoReflect() protoreflect.Message {
-	mi := &file_rosetta_hosted_bindings_proto_msgTypes[4]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use MountSource.ProtoReflect.Descriptor instead.
-func (*MountSource) Descriptor() ([]byte, []int) {
-	return file_rosetta_hosted_bindings_proto_rawDescGZIP(), []int{4}
-}
-
-func (x *MountSource) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-func (x *MountSource) GetReadOnly() bool {
-	if x != nil {
-		return x.ReadOnly
-	}
-	return false
-}
-
-func (x *MountSource) GetHostUds() string {
-	if x != nil {
-		return x.HostUds
-	}
-	return ""
-}
-
-func (x *MountSource) GetHostFifo() string {
-	if x != nil {
-		return x.HostFifo
-	}
-	return ""
-}
-
-type MountBatchMetadata struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Mounts        []*MountMetadata       `protobuf:"bytes,1,rep,name=mounts,proto3" json:"mounts,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *MountBatchMetadata) Reset() {
-	*x = MountBatchMetadata{}
-	mi := &file_rosetta_hosted_bindings_proto_msgTypes[5]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *MountBatchMetadata) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*MountBatchMetadata) ProtoMessage() {}
-
-func (x *MountBatchMetadata) ProtoReflect() protoreflect.Message {
-	mi := &file_rosetta_hosted_bindings_proto_msgTypes[5]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use MountBatchMetadata.ProtoReflect.Descriptor instead.
-func (*MountBatchMetadata) Descriptor() ([]byte, []int) {
-	return file_rosetta_hosted_bindings_proto_rawDescGZIP(), []int{5}
-}
-
-func (x *MountBatchMetadata) GetMounts() []*MountMetadata {
-	if x != nil {
-		return x.Mounts
-	}
-	return nil
-}
-
-type MountMetadata struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	IsFile        bool                   `protobuf:"varint,1,opt,name=is_file,json=isFile,proto3" json:"is_file,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *MountMetadata) Reset() {
-	*x = MountMetadata{}
-	mi := &file_rosetta_hosted_bindings_proto_msgTypes[6]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *MountMetadata) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*MountMetadata) ProtoMessage() {}
-
-func (x *MountMetadata) ProtoReflect() protoreflect.Message {
-	mi := &file_rosetta_hosted_bindings_proto_msgTypes[6]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use MountMetadata.ProtoReflect.Descriptor instead.
-func (*MountMetadata) Descriptor() ([]byte, []int) {
-	return file_rosetta_hosted_bindings_proto_rawDescGZIP(), []int{6}
-}
-
-func (x *MountMetadata) GetIsFile() bool {
-	if x != nil {
-		return x.IsFile
-	}
-	return false
-}
-
-// This envelope is only exchanged between Go and Kotlin in the same process.
-// Binder carries typed metadata and transports real ParcelFileDescriptors.
-type LocalMountDelivery struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Separate fields preserve complete handles when a later field is truncated.
-	LocalFd       []int32             `protobuf:"varint,1,rep,name=local_fd,json=localFd,proto3" json:"local_fd,omitempty"`
-	Metadata      *MountBatchMetadata `protobuf:"bytes,2,opt,name=metadata,proto3" json:"metadata,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *LocalMountDelivery) Reset() {
-	*x = LocalMountDelivery{}
-	mi := &file_rosetta_hosted_bindings_proto_msgTypes[7]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *LocalMountDelivery) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*LocalMountDelivery) ProtoMessage() {}
-
-func (x *LocalMountDelivery) ProtoReflect() protoreflect.Message {
-	mi := &file_rosetta_hosted_bindings_proto_msgTypes[7]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use LocalMountDelivery.ProtoReflect.Descriptor instead.
-func (*LocalMountDelivery) Descriptor() ([]byte, []int) {
-	return file_rosetta_hosted_bindings_proto_rawDescGZIP(), []int{7}
-}
-
-func (x *LocalMountDelivery) GetLocalFd() []int32 {
-	if x != nil {
-		return x.LocalFd
-	}
-	return nil
-}
-
-func (x *LocalMountDelivery) GetMetadata() *MountBatchMetadata {
-	if x != nil {
-		return x.Metadata
-	}
-	return nil
-}
-
 var File_rosetta_hosted_bindings_proto protoreflect.FileDescriptor
 
 const file_rosetta_hosted_bindings_proto_rawDesc = "" +
@@ -539,21 +284,7 @@ const file_rosetta_hosted_bindings_proto_rawDesc = "" +
 	"\texecutors\x18\x01 \x03(\v2\".rosetta.hosted.ExecutorUsageEntryR\texecutors\"f\n" +
 	"\x12ExecutorUsageEntry\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x123\n" +
-	"\x05phase\x18\x02 \x01(\x0e2\x1d.rosetta.hosted.ExecutorPhaseR\x05phase\"J\n" +
-	"\x11MountBatchRequest\x125\n" +
-	"\asources\x18\x01 \x03(\v2\x1b.rosetta.hosted.MountSourceR\asources\"v\n" +
-	"\vMountSource\x12\x12\n" +
-	"\x04path\x18\x01 \x01(\tR\x04path\x12\x1b\n" +
-	"\tread_only\x18\x02 \x01(\bR\breadOnly\x12\x19\n" +
-	"\bhost_uds\x18\x03 \x01(\tR\ahostUds\x12\x1b\n" +
-	"\thost_fifo\x18\x04 \x01(\tR\bhostFifo\"K\n" +
-	"\x12MountBatchMetadata\x125\n" +
-	"\x06mounts\x18\x01 \x03(\v2\x1d.rosetta.hosted.MountMetadataR\x06mounts\"(\n" +
-	"\rMountMetadata\x12\x17\n" +
-	"\ais_file\x18\x01 \x01(\bR\x06isFile\"s\n" +
-	"\x12LocalMountDelivery\x12\x1d\n" +
-	"\blocal_fd\x18\x01 \x03(\x05B\x02\x10\x00R\alocalFd\x12>\n" +
-	"\bmetadata\x18\x02 \x01(\v2\".rosetta.hosted.MountBatchMetadataR\bmetadata*R\n" +
+	"\x05phase\x18\x02 \x01(\x0e2\x1d.rosetta.hosted.ExecutorPhaseR\x05phase*R\n" +
 	"\rExecutorPhase\x12\x0f\n" +
 	"\vUNSPECIFIED\x10\x00\x12\n" +
 	"\n" +
@@ -582,30 +313,22 @@ func file_rosetta_hosted_bindings_proto_rawDescGZIP() []byte {
 }
 
 var file_rosetta_hosted_bindings_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_rosetta_hosted_bindings_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_rosetta_hosted_bindings_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_rosetta_hosted_bindings_proto_goTypes = []any{
 	(ExecutorPhase)(0),            // 0: rosetta.hosted.ExecutorPhase
 	(ContainerStatus)(0),          // 1: rosetta.hosted.ContainerStatus
 	(*ExecRequest)(nil),           // 2: rosetta.hosted.ExecRequest
 	(*ExecutorUsageSnapshot)(nil), // 3: rosetta.hosted.ExecutorUsageSnapshot
 	(*ExecutorUsageEntry)(nil),    // 4: rosetta.hosted.ExecutorUsageEntry
-	(*MountBatchRequest)(nil),     // 5: rosetta.hosted.MountBatchRequest
-	(*MountSource)(nil),           // 6: rosetta.hosted.MountSource
-	(*MountBatchMetadata)(nil),    // 7: rosetta.hosted.MountBatchMetadata
-	(*MountMetadata)(nil),         // 8: rosetta.hosted.MountMetadata
-	(*LocalMountDelivery)(nil),    // 9: rosetta.hosted.LocalMountDelivery
 }
 var file_rosetta_hosted_bindings_proto_depIdxs = []int32{
 	4, // 0: rosetta.hosted.ExecutorUsageSnapshot.executors:type_name -> rosetta.hosted.ExecutorUsageEntry
 	0, // 1: rosetta.hosted.ExecutorUsageEntry.phase:type_name -> rosetta.hosted.ExecutorPhase
-	6, // 2: rosetta.hosted.MountBatchRequest.sources:type_name -> rosetta.hosted.MountSource
-	8, // 3: rosetta.hosted.MountBatchMetadata.mounts:type_name -> rosetta.hosted.MountMetadata
-	7, // 4: rosetta.hosted.LocalMountDelivery.metadata:type_name -> rosetta.hosted.MountBatchMetadata
-	5, // [5:5] is the sub-list for method output_type
-	5, // [5:5] is the sub-list for method input_type
-	5, // [5:5] is the sub-list for extension type_name
-	5, // [5:5] is the sub-list for extension extendee
-	0, // [0:5] is the sub-list for field type_name
+	2, // [2:2] is the sub-list for method output_type
+	2, // [2:2] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_rosetta_hosted_bindings_proto_init() }
@@ -619,7 +342,7 @@ func file_rosetta_hosted_bindings_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_rosetta_hosted_bindings_proto_rawDesc), len(file_rosetta_hosted_bindings_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   8,
+			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

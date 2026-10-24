@@ -13,7 +13,7 @@ import (
 )
 
 type File struct {
-	fs       *Backend
+	fs       *hostFS
 	id       fileID
 	fd       atomic.Int32
 	readonly bool
@@ -21,7 +21,7 @@ type File struct {
 	alias    bool // This reference was obtained through a managed l2s name.
 }
 
-func (fs *Backend) newFile(fd int, readonly bool) (*File, error) {
+func (fs *hostFS) newFile(fd int, readonly bool) (*File, error) {
 	var stat unix.Statx_t
 	if err := hostcompat.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat); err != nil {
 		_ = unix.Close(fd)

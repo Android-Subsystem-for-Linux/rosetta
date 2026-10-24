@@ -17,37 +17,37 @@ import (
 // The child dies at an actual native/SQL boundary. No Go defer or compensation
 // runs; the next independent backend must repair the persisted operation.
 func TestRecoverySubprocess(t *testing.T) {
-	action := os.Getenv("FILEBACKEND_RECOVERY_ACTION")
+	action := os.Getenv("APPFS_RECOVERY_ACTION")
 	if action == "" {
 		return
 	}
-	kind, err := strconv.Atoi(os.Getenv("FILEBACKEND_RECOVERY_KIND"))
+	kind, err := strconv.Atoi(os.Getenv("APPFS_RECOVERY_KIND"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	hook := func(point string, op *operation) {
-		if op.Kind == kind && point == os.Getenv("FILEBACKEND_RECOVERY_POINT") {
+		if op.Kind == kind && point == os.Getenv("APPFS_RECOVERY_POINT") {
 			if err := unix.Kill(os.Getpid(), unix.SIGKILL); err != nil {
 				t.Fatal(err)
 			}
 			os.Exit(99)
 		}
 	}
-	backend := &Backend{onStep: hook}
-	if _, err := backend.open(os.Getenv("FILEBACKEND_RECOVERY_DATA"), assets.New()); err != nil {
+	backend := &hostFS{onStep: hook}
+	if _, err := backend.open(os.Getenv("APPFS_RECOVERY_DATA"), assets.New()); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = backend.Close() }()
-	fd, err := unix.Open(os.Getenv("FILEBACKEND_RECOVERY_ROOT"), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open(os.Getenv("APPFS_RECOVERY_ROOT"), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, err := backend.Root(fd, false)
+	root, err := backend.importRoot(fd, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	parent := root.(*File)
+	parent := root
 	switch action {
 	case "create", "ancestor-create":
 		if action == "ancestor-create" {
@@ -64,7 +64,7 @@ func TestRecoverySubprocess(t *testing.T) {
 			if err := ancestor.Chmod(0); err != nil {
 				t.Fatal(err)
 			}
-			parent = nested.(*File)
+			parent = nested
 		}
 		file, dataFD, err := parent.Create("new", unix.O_RDWR, 0o400, 42, 43)
 		if err != nil {
@@ -92,12 +92,12 @@ func TestRecoverySubprocess(t *testing.T) {
 		defer original.Close()
 		from := nameRef{parent: parent, name: "a"}
 		to := nameRef{parent: parent, name: "b"}
-		unlock, err := backend.lockNames(true, false, []*File{original.(*File)}, &from, &to)
+		unlock, err := backend.lockNames(true, false, []*File{original}, &from, &to)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer unlock()
-		file, err := parent.convertLinkLocked(original.(*File), &from, "b")
+		file, err := parent.convertLinkLocked(original, &from, "b")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -109,12 +109,12 @@ func TestRecoverySubprocess(t *testing.T) {
 		}
 		defer original.Close()
 		to := nameRef{parent: parent, name: "c"}
-		unlock, err := backend.lockNames(true, false, []*File{original.(*File)}, &to)
+		unlock, err := backend.lockNames(true, false, []*File{original}, &to)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer unlock()
-		row, found, err := backend.store.findLink(original.(*File).id)
+		row, found, err := backend.store.findLink(original.id)
 		if err != nil || !found {
 			t.Fatalf("missing object: %v", err)
 		}
@@ -149,7 +149,7 @@ func TestRecoverySubprocess(t *testing.T) {
 		}
 		file.Close()
 	case "fd-dac":
-		original, err := backend.Root(3, false)
+		original, err := backend.importRoot(3, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -166,7 +166,7 @@ func TestRecoverySubprocess(t *testing.T) {
 	default:
 		t.Fatalf("unknown action %q", action)
 	}
-	t.Fatalf("checkpoint was not reached: %s/%d/%s", action, kind, os.Getenv("FILEBACKEND_RECOVERY_POINT"))
+	t.Fatalf("checkpoint was not reached: %s/%d/%s", action, kind, os.Getenv("APPFS_RECOVERY_POINT"))
 }
 
 type crashCase struct {
@@ -179,7 +179,7 @@ type crashCase struct {
 func (c *crashCase) kill(action string, kind int, point string) {
 	c.t.Helper()
 	command := exec.Command(os.Args[0], "-test.run=^TestRecoverySubprocess$", "-test.v")
-	command.Env = append(os.Environ(), "FILEBACKEND_RECOVERY_ACTION="+action, "FILEBACKEND_RECOVERY_KIND="+strconv.Itoa(kind), "FILEBACKEND_RECOVERY_POINT="+point, "FILEBACKEND_RECOVERY_DATA="+c.data, "FILEBACKEND_RECOVERY_ROOT="+c.path)
+	command.Env = append(os.Environ(), "APPFS_RECOVERY_ACTION="+action, "APPFS_RECOVERY_KIND="+strconv.Itoa(kind), "APPFS_RECOVERY_POINT="+point, "APPFS_RECOVERY_DATA="+c.data, "APPFS_RECOVERY_ROOT="+c.path)
 	command.ExtraFiles = c.extra
 	output, err := command.CombinedOutput()
 	exit, ok := err.(*exec.ExitError)
@@ -207,7 +207,7 @@ func (c *crashCase) clean(f *fixture) {
 		c.t.Fatal(err)
 	}
 	for _, name := range names {
-		if strings.HasPrefix(name.Name(), ".filebackend-") {
+		if strings.HasPrefix(name.Name(), ".appfs-") {
 			c.t.Fatalf("staging entry retained: %s", name.Name())
 		}
 	}

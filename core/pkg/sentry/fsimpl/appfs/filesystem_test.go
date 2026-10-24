@@ -15,21 +15,20 @@ import (
 	"github.com/LukeXeon/rosetta/core/assets"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
-	"gvisor.dev/gvisor/pkg/sentry/fsimpl/gofer"
 )
 
 type fixture struct {
 	t       testing.TB
 	dataDir string
 	path    string
-	fs      *Backend
+	fs      *hostFS
 	root    *File
 }
 
 func (f *fixture) open(t testing.TB, dataDir, path string) {
 	t.Helper()
 	f.t, f.dataDir, f.path = t, dataDir, path
-	fs, err := Open(dataDir, assets.New())
+	fs, err := openHostFS(dataDir, assets.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,11 +37,11 @@ func (f *fixture) open(t testing.TB, dataDir, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, err := fs.Root(fd, false)
+	root, err := fs.importRoot(fd, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.root = root.(*File)
+	f.root = root
 	t.Cleanup(func() {
 		f.root.Close()
 		if err := fs.Close(); err != nil {
@@ -57,7 +56,7 @@ func (f *fixture) lookup(name string) *File {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	result := file.(*File)
+	result := file
 	f.t.Cleanup(result.Close)
 	return result
 }
@@ -313,7 +312,7 @@ func TestManagedLinksPreserveOriginalInodeAndOpenAttributes(t *testing.T) {
 	if stat := f.stat(mounted); stat.Ino != original.id.ino || stat.Nlink != 2 {
 		t.Fatalf("bind root lost managed identity: %+v", stat)
 	}
-	if stat := f.stat(alias.(*File)); stat.Ino != original.id.ino || stat.Nlink != 2 || stat.Mode&unix.S_IFMT != unix.S_IFREG {
+	if stat := f.stat(alias); stat.Ino != original.id.ino || stat.Nlink != 2 || stat.Mode&unix.S_IFMT != unix.S_IFREG {
 		t.Fatalf("managed alias identity: %+v", stat)
 	}
 	if err := f.root.Rename("b", f.root, "c", unix.RENAME_NOREPLACE); err != nil {
@@ -336,7 +335,7 @@ func TestManagedLinksPreserveOriginalInodeAndOpenAttributes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	imported, err := f.fs.Root(importFD, false)
+	imported, err := f.fs.importRoot(importFD, false)
 	if err != nil {
 		t.Fatalf("deleted original FD import: %v", err)
 	}
@@ -349,7 +348,7 @@ func TestManagedLinksPreserveOriginalInodeAndOpenAttributes(t *testing.T) {
 	}
 }
 
-func (f *fixture) convert(original *File, oldName, newName string) (gofer.BackendFile, error) {
+func (f *fixture) convert(original *File, oldName, newName string) (*File, error) {
 	origin := nameRef{parent: f.root, name: oldName}
 	dest := nameRef{parent: f.root, name: newName}
 	unlock, err := f.fs.lockNames(true, false, []*File{original}, &origin, &dest)

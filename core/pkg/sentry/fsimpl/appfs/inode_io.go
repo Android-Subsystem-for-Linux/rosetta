@@ -283,7 +283,7 @@ func (d *dentry) decLinks() {
 	d.inode.nlink.Add(^uint32(0))
 }
 
-// fileDescription is embedded by gofer implementations of
+// fileDescription is embedded by appfs implementation of
 // vfs.FileDescriptionImpl.
 //
 // +stateify savable

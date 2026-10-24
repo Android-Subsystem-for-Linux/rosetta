@@ -29,7 +29,6 @@ import com.github.rosetta.workers.parcel.WorkerId
         RosettaDatabase.ContainerRow::class,
         RosettaDatabase.WorkerRow::class,
         RosettaDatabase.SentryRow::class,
-        RosettaDatabase.GoferRow::class,
         RosettaDatabase.ExecutorRow::class,
     ],
     version = 1,
@@ -85,29 +84,6 @@ abstract class RosettaDatabase : RoomDatabase() {
     data class SentryRow(
         @PrimaryKey @ColumnInfo(name = "worker_id") val id: WorkerId,
         @ColumnInfo(name = "container_id") val containerId: String,
-    )
-
-    @Entity(
-        tableName = "gofers",
-        indices = [Index(value = ["sentry_id"], unique = true)],
-        foreignKeys = [
-            ForeignKey(
-                entity = WorkerRow::class,
-                parentColumns = ["worker_id"],
-                childColumns = ["worker_id"],
-                onDelete = ForeignKey.RESTRICT,
-            ),
-            ForeignKey(
-                entity = SentryRow::class,
-                parentColumns = ["worker_id"],
-                childColumns = ["sentry_id"],
-                onDelete = ForeignKey.RESTRICT,
-            ),
-        ],
-    )
-    data class GoferRow(
-        @PrimaryKey @ColumnInfo(name = "worker_id") val id: WorkerId,
-        @ColumnInfo(name = "sentry_id") val ownerSentryId: WorkerId,
     )
 
     @Entity(
@@ -267,23 +243,6 @@ abstract class RosettaDatabase : RoomDatabase() {
     }
 
     @Dao
-    interface GoferDao {
-        @Query("SELECT * FROM gofers WHERE worker_id=:id")
-        suspend fun get(id: WorkerId): GoferRow?
-
-        @Query("SELECT * FROM gofers WHERE sentry_id=:owner")
-        suspend fun forSentry(owner: WorkerId): GoferRow?
-
-        @Insert suspend fun insert(row: GoferRow)
-
-        @Query("DELETE FROM gofers WHERE worker_id=:id")
-        suspend fun delete(id: WorkerId)
-
-        @Query("DELETE FROM gofers")
-        suspend fun clear()
-    }
-
-    @Dao
     interface ExecutorDao {
         @Query("SELECT * FROM executors WHERE worker_id=:id")
         suspend fun get(id: WorkerId): ExecutorRow?
@@ -315,7 +274,6 @@ abstract class RosettaDatabase : RoomDatabase() {
     abstract fun containers(): Containers
     abstract fun workers(): WorkerDao
     abstract fun sentries(): SentryDao
-    abstract fun gofers(): GoferDao
     abstract fun executors(): ExecutorDao
     abstract fun supervisorState(): SupervisorStateDao
 
@@ -325,7 +283,6 @@ abstract class RosettaDatabase : RoomDatabase() {
     suspend fun retireWorker(id: WorkerId) = transaction {
         val row = workers().get(id) ?: return@transaction
         check(row.state == ProcessState.DEAD)
-        gofers().delete(id)
         executors().delete(id)
         sentries().delete(id)
         check(workers().deleteDead(id) == 1)
@@ -339,7 +296,6 @@ abstract class RosettaDatabase : RoomDatabase() {
         if (changed) {
             state.stopContainers(ContainerInfo.STATE_STOPPED, -1)
             executors().clear()
-            gofers().clear()
             sentries().clear()
             workers().clear()
         }

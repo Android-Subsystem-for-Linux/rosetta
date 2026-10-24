@@ -245,9 +245,8 @@ func (d *dentry) open(ctx context.Context, rp *vfs.ResolvingPath, opts *vfs.Open
 		return fd, err
 	case linux.S_IFBLK:
 		// This should be unreachable: block devices are rejected at walk time
-		// by both the gofer (fsgofer checkSupportedFileType) and directfs
-		// (appfs checkSupportedFileType), and cannot be created via
-		// mknod. Handle the case anyway, for defense in depth: never fall
+		// by host lookup and checkSupportedFileType, and cannot be created
+		// via mknod. Handle the case anyway, for defense in depth: never fall
 		// through to openSpecialFile (host passthrough). The sentry implements
 		// no block devices (nothing registers vfs.BlockDevice), so fail with
 		// ENXIO like the device registry would; this also matches Linux for a
@@ -290,7 +289,7 @@ func (d *dentry) openSpecialFile(ctx context.Context, mnt *vfs.Mount, opts *vfs.
 		return nil, linuxerr.EINVAL
 	}
 	// We assume that the server silently inserts O_NONBLOCK in the open flags
-	// for all named pipes (because all existing gofers do this).
+	// for all named pipes (because all appfs host mounts do this).
 	//
 	// NOTE(b/133875563): This makes named pipe opens racy, because the
 	// mechanisms for translating nonblocking to blocking opens can only detect

@@ -15,7 +15,6 @@ import com.github.rosetta.workers.parcel.ExecutorUsage
 import com.github.rosetta.workers.parcel.RoleKey
 import com.github.rosetta.workers.parcel.SentryChildren
 import com.github.rosetta.workers.parcel.SentryState
-import com.github.rosetta.workers.parcel.WorkerId
 import com.google.auto.service.AutoService
 import go.Seq
 import java.util.concurrent.atomic.AtomicBoolean
@@ -67,7 +66,6 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         host,
         children,
         { Log.w(TAG, "Waiting for Supervisor adoption") },
-        { native?.peerLost("gofer") },
         scope,
     )
 
@@ -149,7 +147,6 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         }
 
         override fun trimIdleExecutors() = fromBinder { requireNative().trimIdleExecutors() }
-        override fun releaseGofer(id: WorkerId) = fromBinder { children.releaseGofer(id) }
 
         override fun start(stdio: Array<ParcelFileDescriptor?>) = fromBinder {
             requireNative().start(fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))

@@ -101,7 +101,7 @@ androidComponents {
                     "-javapkg", "com.github.rosetta.gobind",
                     "-ldflags", linkerFlags,
                     "-o", aarFile.get().asFile,
-                    "./bind", "./pkg/hosted/proxy", "./pkg/roles/sentry", "./pkg/roles/gofer",
+                    "./bind", "./pkg/hosted/proxy", "./pkg/roles/sentry",
                 )
             }
         }

@@ -29,21 +29,20 @@ type Sentry struct {
 	containerID string
 	session     proxy.SentryHostProxy
 	spec        specs.Spec
-	sources     []*hostedpb.MountSource
+	sources     []appfs.MountOptions
 	host        *hostedhost.Host
 	platform    *systrap.Systrap
 
-	mu           sync.Mutex
-	runtime      *boot.Runtime
-	resources    assets.Resources
-	fileBackend  *appfs.Backend
-	status       hostedpb.ContainerStatus
-	exitCode     int32
-	done         chan struct{}
-	doneOnce     sync.Once
-	peerLostOnce sync.Once
-	stopping     bool
-	starting     bool
+	mu        sync.Mutex
+	runtime   *boot.Runtime
+	resources assets.Resources
+	dataDir   string
+	status    hostedpb.ContainerStatus
+	exitCode  int32
+	done      chan struct{}
+	doneOnce  sync.Once
+	stopping  bool
+	starting  bool
 }
 
 func closeFDs(fds []int) {
@@ -59,34 +58,8 @@ func closeFDs(fds []int) {
 	}
 }
 
-func sources(spec *specs.Spec) ([]*hostedpb.MountSource, error) {
-	if spec == nil || spec.Root == nil || !filepath.IsAbs(spec.Root.Path) {
-		return nil, fmt.Errorf("sentry: OCI 根路径须为绝对路径")
-	}
-	result := []*hostedpb.MountSource{{Path: spec.Root.Path, ReadOnly: spec.Root.Readonly}}
-	for _, mount := range spec.Mounts {
-		if mount.Type != "bind" {
-			continue
-		}
-		if !filepath.IsAbs(mount.Source) {
-			return nil, fmt.Errorf("sentry: bind 源路径须为绝对路径")
-		}
-		readOnly := false
-		for _, option := range mount.Options {
-			switch option {
-			case "ro":
-				readOnly = true
-			case "rw":
-				readOnly = false
-			}
-		}
-		result = append(result, &hostedpb.MountSource{Path: mount.Source, ReadOnly: readOnly})
-	}
-	for i := range result {
-		result[i].HostUds = spec.Annotations["dev.gvisor.flag.host-uds"]
-		result[i].HostFifo = spec.Annotations["dev.gvisor.flag.host-fifo"]
-	}
-	return result, nil
+func sources(spec *specs.Spec) ([]appfs.MountOptions, error) {
+	return boot.MountOptionsForSpec(spec)
 }
 
 // Boot 是 attach 握手的首启语义:按 fixed OCI spec 准备平台与
@@ -109,15 +82,11 @@ func Boot(containerID, dataDir, specJSON string, session proxy.SentryHostProxy) 
 	if err != nil {
 		return nil, err
 	}
-	fileBackend, err := appfs.Open(dataDir, resources)
-	if err != nil {
-		return nil, err
-	}
 	// 向客体暴露宿主 HWCAP(白名单见 cpuid.AllowedHWCap1/2)。
 	cpuid.Initialize()
 	return &Sentry{
-		containerID: containerID,
-		session:     session, spec: spec, sources: srcs, host: host, resources: resources, fileBackend: fileBackend,
+		containerID: containerID, dataDir: dataDir,
+		session: session, spec: spec, sources: srcs, host: host, resources: resources,
 		status: hostedpb.ContainerStatus_CONTAINER_CREATED, done: make(chan struct{}),
 	}, nil
 }
@@ -136,14 +105,7 @@ func (s *Sentry) SwapHost(session proxy.SentryHostProxy) error {
 	return nil
 }
 
-// sessionSnapshot 取当前会话;SwapHost 与在途调用不混用同一会话。
-func (s *Sentry) sessionSnapshot() proxy.SentryHostProxy {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.session
-}
-
-// Start 启动容器 init:gofer 挂载 + 内核引导 + stdio 落位。
+// Start 启动容器 init:appfs 挂载 + 内核引导 + stdio 落位。
 func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
 	stdio := []int{int(stdinFD), int(stdoutFD), int(stderrFD)}
 	defer closeFDs(stdio)
@@ -159,25 +121,11 @@ func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
 		s.starting = false
 		s.mu.Unlock()
 	}()
-	goferProxy, err := s.sessionSnapshot().SpawnGofer()
-	if err != nil {
-		return err
-	}
-	mounts, err := s.attachMounts(goferProxy)
-	if err != nil {
-		return err
-	}
-	// Stage 自己复制连接,入向 Binder/gomobile 移交的原件在所有路径
-	// 归还;错误时也让 gofer 及时观察到最后一份连接关闭。
-	mountFDs := make([]int, 0, len(mounts))
-	for _, mount := range mounts {
-		mountFDs = append(mountFDs, mount.FD)
-	}
-	defer closeFDs(mountFDs)
 	// platform 在锁内发布:Supervisor 可经 Binder 并发调用 TrimIdleExecutors。
 	s.mu.Lock()
 	hosted := s.platform
 	s.mu.Unlock()
+	var err error
 	if hosted == nil {
 		hosted, err = systrap.NewHosted(platform.Options{}, s.host, hostedhost.NativeThreadPoolSize(), 0)
 		if err != nil {
@@ -191,11 +139,11 @@ func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
 	if err != nil {
 		return err
 	}
-	runtime, err := boot.New(hosted, &s.spec, 0, memory, s.resources, s.fileBackend)
+	runtime, err := boot.New(hosted, &s.spec, 0, memory, s.resources, s.dataDir, s.sources)
 	if err != nil {
 		return err
 	}
-	if err := runtime.Stage(s.containerID, mounts, [3]int{stdio[0], stdio[1], stdio[2]}); err != nil {
+	if err := runtime.Stage(s.containerID, [3]int{stdio[0], stdio[1], stdio[2]}); err != nil {
 		runtime.Close()
 		return err
 	}
@@ -208,7 +156,7 @@ func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
 	s.runtime, s.status = runtime, hostedpb.ContainerStatus_CONTAINER_CREATED
 	s.mu.Unlock()
 	if _, err := runtime.Start(); err != nil {
-		// Stage 已发布的 runtime 不能永远挂在 created。gofer 连接
+		// Stage 已发布的 runtime 不能永远挂在 created。appfs 连接
 		// 和地址空间在当前 sentry 生命周期内清理,由宿主观察终态。
 		s.mu.Lock()
 		s.status, s.exitCode = hostedpb.ContainerStatus_CONTAINER_STOPPED, -1
@@ -240,55 +188,6 @@ func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
 		s.doneOnce.Do(func() { close(s.done) })
 	}()
 	return nil
-}
-
-// attachMounts 把根与 OCI bind 源换成 boot 挂载。
-func (s *Sentry) attachMounts(goferProxy proxy.GoferProxy) ([]boot.GoferMount, error) {
-	request, err := proto.Marshal(&hostedpb.MountBatchRequest{Sources: s.sources})
-	if err != nil {
-		return nil, fmt.Errorf("sentry: gofer 挂载请求: %w", err)
-	}
-	reply, err := goferProxy.AttachMounts(request)
-	if err != nil {
-		return nil, err
-	}
-	var delivery hostedpb.LocalMountDelivery
-	decodeErr := proto.Unmarshal(reply, &delivery)
-	fds := make([]int, 0, len(delivery.LocalFd))
-	for _, fd := range delivery.LocalFd {
-		fds = append(fds, int(fd))
-	}
-	delivered := false
-	defer func() {
-		if !delivered {
-			closeFDs(fds)
-		}
-	}()
-	if decodeErr != nil {
-		return nil, fmt.Errorf("sentry: gofer 挂载回包: %w", decodeErr)
-	}
-	if len(fds) != len(s.sources) {
-		return nil, fmt.Errorf("sentry: gofer 挂载 FD 数量改变: got=%d want=%d", len(fds), len(s.sources))
-	}
-	metadata := delivery.GetMetadata().GetMounts()
-	if len(metadata) != len(s.sources) {
-		return nil, fmt.Errorf("sentry: gofer 挂载 metadata 数量改变: got=%d want=%d", len(metadata), len(s.sources))
-	}
-	mounts := make([]boot.GoferMount, 0, len(fds))
-	seen := make(map[int]struct{}, len(fds))
-	for index, fd := range fds {
-		if fd < 0 {
-			return nil, fmt.Errorf("sentry: gofer 挂载缺少有效 FD")
-		}
-		if _, duplicate := seen[fd]; duplicate {
-			return nil, fmt.Errorf("sentry: gofer 挂载重复移交 FD")
-		}
-		seen[fd] = struct{}{}
-		mount := boot.GoferMount{FD: fd, IsFile: metadata[index].GetIsFile()}
-		mounts = append(mounts, mount)
-	}
-	delivered = true
-	return mounts, nil
 }
 
 func (s *Sentry) current() (*boot.Runtime, error) {
@@ -461,18 +360,7 @@ func (s *Sentry) Stop() {
 	if hosted != nil {
 		hosted.FinishHostedShutdown()
 	}
-	if s.fileBackend != nil {
-		_ = s.fileBackend.Close()
-	}
 	s.doneOnce.Do(func() { close(s.done) })
-}
-
-// PeerLost 只处理业务上不可替代的文件服务故障。执行端故障由 systrap
-// 对应的 subprocess 接收,让 gVisor 决定受影响的客体任务范围。
-func (s *Sentry) PeerLost(role string) {
-	if role == "gofer" {
-		s.peerLostOnce.Do(s.Stop)
-	}
 }
 
 // WaitDone 阻塞至容器停止或 Stop(gomobile 同步调用,Kotlin 在 IO 协程等待)。

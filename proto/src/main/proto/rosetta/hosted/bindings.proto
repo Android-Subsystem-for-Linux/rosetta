@@ -36,30 +36,3 @@ enum ContainerStatus {
   CONTAINER_PAUSED = 3;
   CONTAINER_STOPPED = 4;
 }
-
-message MountBatchRequest {
-  repeated MountSource sources = 1;
-}
-
-message MountSource {
-  string path = 1;
-  bool read_only = 2;
-  string host_uds = 3;
-  string host_fifo = 4;
-}
-
-message MountBatchMetadata {
-  repeated MountMetadata mounts = 1;
-}
-
-message MountMetadata {
-  bool is_file = 1;
-}
-
-// This envelope is only exchanged between Go and Kotlin in the same process.
-// Binder carries typed metadata and transports real ParcelFileDescriptors.
-message LocalMountDelivery {
-  // Separate fields preserve complete handles when a later field is truncated.
-  repeated int32 local_fd = 1 [packed = false];
-  MountBatchMetadata metadata = 2;
-}

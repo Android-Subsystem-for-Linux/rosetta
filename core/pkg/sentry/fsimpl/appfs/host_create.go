@@ -7,11 +7,10 @@ import (
 
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
-	"gvisor.dev/gvisor/pkg/sentry/fsimpl/gofer"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 )
 
-func (f *File) birth(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, create func(string) (int, error)) (gofer.BackendFile, int, error) {
+func (f *File) birth(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, create func(string) (int, error)) (*File, int, error) {
 	if uint32(uid) == ^uint32(0) || uint32(gid) == ^uint32(0) {
 		return nil, -1, unix.EINVAL
 	}
@@ -36,9 +35,9 @@ func (f *File) birth(name string, mode linux.FileMode, uid auth.KUID, gid auth.K
 	if err := op.start(f.fs, f); err != nil {
 		return nil, -1, err
 	}
-	staged := ".filebackend-" + op.ID
+	staged := ".appfs-" + op.ID
 	dataFD := -1
-	fail := func(cause error, child *File) (gofer.BackendFile, int, error) {
+	fail := func(cause error, child *File) (*File, int, error) {
 		if dataFD >= 0 {
 			_ = unix.Close(dataFD)
 		}
@@ -103,22 +102,22 @@ func (f *File) birth(name string, mode linux.FileMode, uid auth.KUID, gid auth.K
 	return child, dataFD, nil
 }
 
-func (f *File) Create(name string, flags uint32, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (gofer.BackendFile, int, error) {
+func (f *File) Create(name string, flags uint32, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (*File, int, error) {
 	return f.birth(name, linux.ModeRegular|mode, uid, gid, func(staged string) (int, error) {
 		return unix.Openat(f.FD(), staged, int(flags)|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, uint32(mode)&0o7777)
 	})
 }
 
-func (f *File) makeNode(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, create func(string) error) (gofer.BackendFile, error) {
+func (f *File) makeNode(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, create func(string) error) (*File, error) {
 	child, _, err := f.birth(name, mode, uid, gid, func(staged string) (int, error) { return -1, create(staged) })
 	return child, err
 }
 
-func (f *File) Mkdir(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (gofer.BackendFile, error) {
+func (f *File) Mkdir(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (*File, error) {
 	return f.makeNode(name, linux.ModeDirectory|mode, uid, gid, func(staged string) error { return unix.Mkdirat(f.FD(), staged, uint32(mode)&0o7777) })
 }
 
-func (f *File) Mknod(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, minor, major uint32) (gofer.BackendFile, error) {
+func (f *File) Mknod(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, minor, major uint32) (*File, error) {
 	if mode.FileType() != linux.S_IFREG && mode.FileType() != linux.S_IFIFO && !(mode.FileType() == linux.S_IFCHR && minor == 0 && major == 0) {
 		return nil, unix.EPERM
 	}
@@ -127,7 +126,7 @@ func (f *File) Mknod(name string, mode linux.FileMode, uid auth.KUID, gid auth.K
 	})
 }
 
-func (f *File) Symlink(name, target string, uid auth.KUID, gid auth.KGID) (gofer.BackendFile, error) {
+func (f *File) Symlink(name, target string, uid auth.KUID, gid auth.KGID) (*File, error) {
 	if f.fs.private(target) {
 		return nil, unix.EACCES
 	}

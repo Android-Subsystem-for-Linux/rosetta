@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/sentry/fsimpl/gofer"
 )
 
 func TestGlobalLinksAcrossImportedDirectories(t *testing.T) {
@@ -40,7 +39,7 @@ func TestGlobalLinksAcrossImportedDirectories(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		imported, err := b.fs.Root(fd, false)
+		imported, err := b.fs.importRoot(fd, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -55,7 +54,7 @@ func TestGlobalLinksAcrossImportedDirectories(t *testing.T) {
 	if original.id != native.id {
 		t.Fatal("native link changed inode")
 	}
-	var alias gofer.BackendFile
+	var alias *File
 	var err error
 	if nativeCreated {
 		alias, err = a.convert(original, "original", "alias")
@@ -76,7 +75,7 @@ func TestGlobalLinksAcrossImportedDirectories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dest, err := a.fs.Root(fd, false)
+	dest, err := a.fs.importRoot(fd, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +219,7 @@ func TestFirstConversionCoordinatesWithNameOperations(t *testing.T) {
 				go func() {
 					defer workers.Done()
 					<-start
-					var alias gofer.BackendFile
+					var alias *File
 					var err error
 					if operation == "public-rename" || operation == "public-unlink" {
 						alias, err = a.root.Link(original, aliasName)
@@ -263,7 +262,7 @@ func TestFirstConversionCoordinatesWithNameOperations(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if file.(*File).id != original.id {
+					if file.id != original.id {
 						t.Fatal("name points at another inode")
 					}
 					file.Close()
@@ -452,7 +451,7 @@ func TestAdditionalLinkFailureOnlyRemovesItsOwnName(t *testing.T) {
 		// A host with real hardlinks needs no simulated-count update. Both
 		// outcomes are exercised: App SELinux denies linking; shell permits it.
 		defer added.Close()
-		if added.(*File).alias || f.stat(original).Nlink != 3 {
+		if added.alias || f.stat(original).Nlink != 3 {
 			t.Fatal("native hardlink changed simulated count")
 		}
 		row, found, err := f.fs.store.findLink(original.id)
@@ -497,7 +496,7 @@ func TestFirstConversionWithRestrictedSourceParent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dest, err := f.fs.Root(fd, false)
+	dest, err := f.fs.importRoot(fd, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +509,7 @@ func TestFirstConversionWithRestrictedSourceParent(t *testing.T) {
 	if stat := f.stat(f.root); stat.Mode&0o7777 != 0 {
 		t.Fatalf("first conversion retained temporary parent permissions: %#o", stat.Mode)
 	}
-	if linked.(*File).id != original.id || f.stat(original).Nlink != 2 {
+	if linked.id != original.id || f.stat(original).Nlink != 2 {
 		t.Fatal("first conversion changed the original inode")
 	}
 }

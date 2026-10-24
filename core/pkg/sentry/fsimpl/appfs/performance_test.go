@@ -14,10 +14,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func BenchmarkFileBackendInitialize(b *testing.B) {
+func BenchmarkAppFSInitialize(b *testing.B) {
 	data := b.TempDir()
 	for range b.N {
-		fs, err := Open(data, assets.New())
+		fs, err := openHostFS(data, assets.New())
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -27,7 +27,7 @@ func BenchmarkFileBackendInitialize(b *testing.B) {
 	}
 }
 
-func BenchmarkFileBackendNames(b *testing.B) {
+func BenchmarkAppFSNames(b *testing.B) {
 	var f fixture
 	f.open(b, b.TempDir(), b.TempDir())
 	if err := os.WriteFile(filepath.Join(f.path, "source"), []byte("source"), 0o600); err != nil {
@@ -56,12 +56,12 @@ func BenchmarkFileBackendNames(b *testing.B) {
 	b.ReportMetric(float64(b.N)*2/b.Elapsed().Seconds(), "names/s")
 }
 
-func BenchmarkFileBackendBucketWait(b *testing.B) {
+func BenchmarkAppFSBucketWait(b *testing.B) {
 	data := b.TempDir()
 	workers := runtime.GOMAXPROCS(0)
-	filesystems := make([]*Backend, workers)
+	filesystems := make([]*hostFS, workers)
 	for i := range filesystems {
-		fs, err := Open(data, assets.New())
+		fs, err := openHostFS(data, assets.New())
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -91,7 +91,7 @@ func BenchmarkFileBackendBucketWait(b *testing.B) {
 	b.ReportMetric(float64(waiting.Load())/float64(b.N), "acquire-ns/op")
 }
 
-func BenchmarkFileBackendMetadata(b *testing.B) {
+func BenchmarkAppFSMetadata(b *testing.B) {
 	var f fixture
 	f.open(b, b.TempDir(), b.TempDir())
 	if err := os.WriteFile(filepath.Join(f.path, "source"), make([]byte, 4096), 0o600); err != nil {
@@ -117,7 +117,7 @@ func BenchmarkFileBackendMetadata(b *testing.B) {
 	})
 }
 
-func BenchmarkFileBackendDataFD(b *testing.B) {
+func BenchmarkAppFSDataFD(b *testing.B) {
 	var f fixture
 	f.open(b, b.TempDir(), b.TempDir())
 	if err := os.WriteFile(filepath.Join(f.path, "source"), make([]byte, 4096), 0o600); err != nil {
@@ -154,7 +154,7 @@ func BenchmarkFileBackendDataFD(b *testing.B) {
 // A second SQLite connection models the shared single-statement writer while
 // the file backend continuously changes names; it is not a Room/Worker latency
 // measurement. Both variants use the same probe table, query and native UID.
-func BenchmarkFileBackendSharedWriter(b *testing.B) {
+func BenchmarkAppFSSharedWriter(b *testing.B) {
 	for _, names := range []bool{false, true} {
 		label := "Idle"
 		if names {
@@ -176,18 +176,18 @@ func BenchmarkFileBackendSharedWriter(b *testing.B) {
 			if err := f.root.Unlink("warmup", 0); err != nil {
 				b.Fatal(err)
 			}
-			writer, err := Open(data, assets.New())
+			writer, err := openHostFS(data, assets.New())
 			if err != nil {
 				b.Fatal(err)
 			}
 			defer func() { _ = writer.Close() }()
-			if _, err := writer.store.db.Exec("CREATE TABLE filebackend_writer_probe(value INTEGER NOT NULL)"); err != nil {
+			if _, err := writer.store.db.Exec("CREATE TABLE appfs_writer_probe(value INTEGER NOT NULL)"); err != nil {
 				b.Fatal(err)
 			}
-			if _, err := writer.store.db.Exec("INSERT INTO filebackend_writer_probe VALUES(0)"); err != nil {
+			if _, err := writer.store.db.Exec("INSERT INTO appfs_writer_probe VALUES(0)"); err != nil {
 				b.Fatal(err)
 			}
-			statement, err := writer.store.db.Prepare("UPDATE filebackend_writer_probe SET value=value+1")
+			statement, err := writer.store.db.Prepare("UPDATE appfs_writer_probe SET value=value+1")
 			if err != nil {
 				b.Fatal(err)
 			}

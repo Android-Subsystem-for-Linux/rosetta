@@ -57,21 +57,6 @@ func (s *session) SpawnAddressSpace(config []byte, memory, control, kill int64) 
 	return &addressSpace{process: p, id: id, ready: ready}, nil
 }
 
-func (s *session) SpawnGofer() (proxy.GoferProxy, error) {
-	binary, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
-	p, err := spawn(s.ctx, binary, []string{"-role=gofer", "-data-dir=" + s.dataDir, "-log=" + s.logPath}, nil)
-	if err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	s.children = append(s.children, p)
-	s.mu.Unlock()
-	return &goferProxy{process: p}, nil
-}
-
 func (s *session) ContainerExited(code int64) { s.exited <- code }
 
 func (s *session) close() []childResult {

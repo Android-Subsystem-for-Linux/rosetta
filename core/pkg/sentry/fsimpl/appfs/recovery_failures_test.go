@@ -54,12 +54,12 @@ func TestTemporaryPermissionRecoveryWithAndWithoutNames(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				imported, err := f.fs.Root(fd, false)
+				imported, err := f.fs.importRoot(fd, false)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer imported.Close()
-				file = imported.(*File)
+				file = imported
 			} else if action == "directory-dac" {
 				file = f.root
 			} else {
@@ -161,7 +161,7 @@ func TestReadonlyTruncateDoesNotRemoveCapability(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	imported, err := f.fs.Root(fd, true)
+	imported, err := f.fs.importRoot(fd, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +401,7 @@ func TestBirthRecoveryThroughUnsearchableAncestors(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer parentFile.Close()
-			parent := parentFile.(*File)
+			parent := parentFile
 			child, err := parent.Lookup("new")
 			if point == "staged" {
 				if child != nil {
@@ -415,7 +415,7 @@ func TestBirthRecoveryThroughUnsearchableAncestors(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer child.Close()
-				stat := f.stat(child.(*File))
+				stat := f.stat(child)
 				if stat.Uid != 42 || stat.Gid != 43 || uint32(stat.Mode)&0o7777 != 0o400 {
 					t.Fatalf("committed attributes incomplete: %+v", stat)
 				}

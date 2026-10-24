@@ -6,7 +6,7 @@
 |---|---|
 | `./gradlew :shim:check --warning-mode fail` | 宿主 `cargo test` 与 ABI 一致性检查；根 `qualityCheck` 另含 Android Clippy |
 | `bash shim/tools/device-tests.sh SERIAL REPORT [MASK]` | 交叉编译库测试并在真机执行，取回发射物，用 `inspect-emission.py` 逐条反汇编 |
-| `bash shim/tools/hosted-tests.sh SERIAL REPORT ROOTFS [MASK] -- PROG ARGS` | 原 Go Sentry/Gofer 与 shim Executor 运行调用方提供的普通 rootfs 程序，见 [hosted-tests](hosted-tests/README.md) |
+| `bash shim/tools/hosted-tests.sh SERIAL REPORT ROOTFS [MASK] -- PROG ARGS` | Go Sentry/appfs 与 shim Executor 运行调用方提供的普通 rootfs 程序，见 [hosted-tests](hosted-tests/README.md) |
 | `bash shim/tools/queue-tests.sh`、`syscall-tests.sh`、`control-tests.sh` | 与未修改的 Go contextQueue、syscall 线程、控制驱动真实互通，见 [queue-tests](queue-tests/README.md)、[syscall-tests](syscall-tests/README.md) |
 | `python3 shim/tools/abi/generate.py [--check]` | 从 Go systrap 声明重新生成 `runtime::abi` 共享布局 |
 

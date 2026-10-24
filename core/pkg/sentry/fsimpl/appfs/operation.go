@@ -22,7 +22,7 @@ const (
 	operationDAC
 )
 
-var errUnlocated = errors.New("filebackend: recovery requires an original inode reference")
+var errUnlocated = errors.New("appfs: recovery requires an original inode reference")
 
 // operationName describes a directory entry while its parent is coordinated.
 // Paths are locators; the parent and entry identities are always verified.
@@ -87,7 +87,7 @@ func (op *operation) validate() error {
 	return nil
 }
 
-func (op *operation) start(b *Backend, files ...*File) error {
+func (op *operation) start(b *hostFS, files ...*File) error {
 	var random [16]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return err
@@ -118,7 +118,7 @@ func (op *operation) start(b *Backend, files ...*File) error {
 	return nil
 }
 
-func (op *operation) commit(b *Backend, keep bool, action func(*sql.Conn) error) error {
+func (op *operation) commit(b *hostFS, keep bool, action func(*sql.Conn) error) error {
 	err := b.store.commitOperation(op, keep, action)
 	if err != nil {
 		current, found, checkErr := b.store.operation(op.ID)
@@ -135,7 +135,7 @@ func (op *operation) commit(b *Backend, keep bool, action func(*sql.Conn) error)
 	return nil
 }
 
-func (op *operation) finish(b *Backend) error {
+func (op *operation) finish(b *hostFS) error {
 	err := b.store.finishOperation(op.ID)
 	if err != nil {
 		_, found, checkErr := b.store.operation(op.ID)
@@ -150,7 +150,7 @@ func (op *operation) finish(b *Backend) error {
 	return nil
 }
 
-func (op *operation) fail(b *Backend, cause error, files ...*File) error {
+func (op *operation) fail(b *hostFS, cause error, files ...*File) error {
 	current, found, err := b.store.operation(op.ID)
 	if err != nil {
 		return b.failure(cause, err)
@@ -161,7 +161,7 @@ func (op *operation) fail(b *Backend, cause error, files ...*File) error {
 	return b.failure(cause, current.recover(b, files...))
 }
 
-func (op *operation) parent(b *Backend, n operationName, files ...*File) (*File, error) {
+func (op *operation) parent(b *hostFS, n operationName, files ...*File) (*File, error) {
 	for _, f := range files {
 		if f.id == n.Parent {
 			fd, err := unix.FcntlInt(uintptr(f.FD()), unix.F_DUPFD_CLOEXEC, 0)
@@ -226,7 +226,7 @@ func (op *operation) alias(parent *File, name string, create bool) error {
 	return parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error { return unix.Symlinkat(parent.fs.body(op.row()), parent.FD(), name) })
 }
 
-func (op *operation) checkBody(b *Backend) error {
+func (op *operation) checkBody(b *hostFS) error {
 	body, err := b.openRecoveryPath(b.body(op.row()))
 	if err != nil {
 		return err
@@ -238,7 +238,7 @@ func (op *operation) checkBody(b *Backend) error {
 	return nil
 }
 
-func (op *operation) cleanupBody(b *Backend) error {
+func (op *operation) cleanupBody(b *hostFS) error {
 	if op.Count != 1 {
 		return nil
 	}
@@ -258,7 +258,7 @@ func (op *operation) cleanupBody(b *Backend) error {
 	return err
 }
 
-func (op *operation) recover(b *Backend, files ...*File) error {
+func (op *operation) recover(b *hostFS, files ...*File) error {
 	if err := op.validate(); err != nil {
 		return err
 	}
@@ -307,7 +307,7 @@ func (op *operation) recover(b *Backend, files ...*File) error {
 	return op.finish(b)
 }
 
-func (op *operation) recoverDAC(b *Backend, files ...*File) error {
+func (op *operation) recoverDAC(b *hostFS, files ...*File) error {
 	var original *File
 	for _, f := range files {
 		if f.id == op.Original {
@@ -345,8 +345,8 @@ func (op *operation) recoverDAC(b *Backend, files ...*File) error {
 	return op.finish(b)
 }
 
-func (op *operation) recoverCreate(b *Backend, parent *File) error {
-	staged := ".filebackend-" + op.ID
+func (op *operation) recoverCreate(b *hostFS, parent *File) error {
+	staged := ".appfs-" + op.ID
 	file, err := op.entry(parent, staged)
 	if !op.Committed {
 		if err == unix.ENOENT {
@@ -395,7 +395,7 @@ func (op *operation) recoverCreate(b *Backend, parent *File) error {
 	return err
 }
 
-func (op *operation) recoverConvert(b *Backend, source, target *File) error {
+func (op *operation) recoverConvert(b *hostFS, source, target *File) error {
 	// Validate the original data before withdrawing any names. A damaged or
 	// replaced anchor is evidence to preserve, not permission to remove names.
 	bodyState := op.checkBody(b)

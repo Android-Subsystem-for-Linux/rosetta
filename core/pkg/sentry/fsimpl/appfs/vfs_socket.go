@@ -45,7 +45,7 @@ func isSocketTypeSupported(sockType linux.SockType) bool {
 	}
 }
 
-// endpoint is a Gofer-backed transport.BoundEndpoint.
+// endpoint is an appfs-backed transport.BoundEndpoint.
 //
 // An endpoint's lifetime is the time between when filesystem.BoundEndpointAt()
 // is called and either BoundEndpoint.BidirectionalConnect or
@@ -164,9 +164,9 @@ func (s *hostBoundSocket) Accept(ctx context.Context) (int, error) {
 	return fd, err
 }
 
-func bindSocket(parent BackendFile, policy config.HostUDS, name string, sockType linux.SockType, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (*File, transport.BoundSocketFD, error) {
-	file, ok := parent.(*File)
-	if !ok || file == nil || !policy.AllowCreate() {
+func bindSocket(parent *File, policy config.HostUDS, name string, sockType linux.SockType, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (*File, transport.BoundSocketFD, error) {
+	file := parent
+	if file == nil || !policy.AllowCreate() {
 		return nil, nil, unix.EPERM
 	}
 	if !isSocketTypeSupported(sockType) {
@@ -183,7 +183,7 @@ func bindSocket(parent BackendFile, policy config.HostUDS, name string, sockType
 		_ = unix.Close(listener)
 		return nil, nil, err
 	}
-	child := created.(*File)
+	child := created
 	fail := func(cause error) (*File, transport.BoundSocketFD, error) {
 		child.Close()
 		_ = unix.Close(listener)
@@ -200,9 +200,9 @@ func bindSocket(parent BackendFile, policy config.HostUDS, name string, sockType
 	return child, &hostBoundSocket{fd: listener, file: privateFile}, nil
 }
 
-func connectSocket(backend BackendFile, policy config.HostUDS, sockType linux.SockType) (int, error) {
-	file, ok := backend.(*File)
-	if !ok || file == nil || !policy.AllowOpen() {
+func connectSocket(backend *File, policy config.HostUDS, sockType linux.SockType) (int, error) {
+	file := backend
+	if file == nil || !policy.AllowOpen() {
 		return -1, unix.EPERM
 	}
 	if !isSocketTypeSupported(sockType) {

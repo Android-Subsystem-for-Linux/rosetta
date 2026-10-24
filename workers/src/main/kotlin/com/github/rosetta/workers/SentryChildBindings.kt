@@ -5,7 +5,6 @@ import android.content.Intent
 import com.github.rosetta.workers.parcel.ExecutorBinding
 import com.github.rosetta.workers.parcel.ExecutorSnapshot
 import com.github.rosetta.workers.parcel.ExecutorUsage
-import com.github.rosetta.workers.parcel.GoferBinding
 import com.github.rosetta.workers.parcel.SentryChildren
 import com.github.rosetta.workers.parcel.WorkerId
 import kotlinx.coroutines.CoroutineScope
@@ -17,73 +16,15 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** The sentry holds one gofer and its executor address spaces, including idle instances. */
+/** The sentry holds its executor address spaces, including idle instances. */
 class SentryChildBindings(private val context: Context, parentScope: CoroutineScope) {
-    private class GoferChild(val value: GoferBinding, val connection: ServiceBinding)
     private class ExecutorChild(val value: ExecutorBinding, val connection: ServiceBinding)
     private val scope = CoroutineScope(
         parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job),
     )
     private val mutex = Mutex()
-    private var gofer: GoferChild? = null
     private val executors = mutableMapOf<WorkerId, ExecutorChild>()
     private var closed = false
-
-    suspend fun retainGofer(value: GoferBinding, onDeath: () -> Unit) {
-        lateinit var candidate: GoferChild
-        val intent = Intent().setClassName(context, value.worker.component)
-            .putExtra(WorkerManager.EXTRA_LAUNCH, value.worker.launch)
-        val binding = ServiceBinding(
-            context,
-            intent,
-            Context.BIND_IMPORTANT or Context.BIND_AUTO_CREATE,
-            value.id,
-            {
-                val removed = mutex.withLock {
-                    if (gofer === candidate) {
-                        gofer = null
-                        true
-                    } else {
-                        false
-                    }
-                }
-                if (removed) {
-                    try {
-                        onDeath()
-                    } finally {
-                        candidate.connection.close()
-                    }
-                }
-            },
-            scope,
-        )
-        candidate = GoferChild(value, binding)
-        val child = mutex.withLock {
-            check(!closed)
-            gofer ?: candidate.also { gofer = it }
-        }
-        if (child !== candidate) {
-            binding.close()
-            check(child.value.id == value.id && child.value.worker.binder == value.worker.binder)
-            child.connection.awaitConnected()
-            return
-        }
-        var retained = false
-        try {
-            check(binding.connect().asBinder() == value.worker.binder)
-            mutex.withLock {
-                check(!closed && gofer === child && value.worker.binder.isBinderAlive)
-            }
-            retained = true
-        } finally {
-            if (!retained) {
-                withContext(NonCancellable) {
-                    mutex.withLock { if (gofer === child) gofer = null }
-                    binding.close()
-                }
-            }
-        }
-    }
 
     suspend fun retainExecutor(value: ExecutorBinding) {
         lateinit var candidate: ExecutorChild
@@ -131,17 +72,10 @@ class SentryChildBindings(private val context: Context, parentScope: CoroutineSc
 
     suspend fun snapshot(usage: Map<String, ExecutorUsage>): SentryChildren = mutex.withLock {
         SentryChildren(
-            gofer?.value?.takeIf { it.worker.binder.isBinderAlive },
             executors.values.filter { it.value.worker.binder.isBinderAlive }.map {
                 ExecutorSnapshot(it.value, usage[it.value.id.value] ?: ExecutorUsage.RETIRING)
             },
         )
-    }
-
-    suspend fun releaseGofer(id: WorkerId) {
-        mutex.withLock {
-            gofer?.takeIf { it.value.id == id }?.also { gofer = null }
-        }?.connection?.close()
     }
 
     suspend fun awaitExecutorDeath(value: ExecutorBinding) {
@@ -159,10 +93,7 @@ class SentryChildBindings(private val context: Context, parentScope: CoroutineSc
     suspend fun close() {
         val bindings = mutex.withLock {
             closed = true
-            listOfNotNull(gofer?.connection) + executors.values.map { it.connection }.also {
-                gofer = null
-                executors.clear()
-            }
+            executors.values.map { it.connection }.also { executors.clear() }
         }
         bindings.forEach { it.close() }
         scope.coroutineContext.job.cancelAndJoin()

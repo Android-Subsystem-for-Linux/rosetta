@@ -141,7 +141,7 @@ func TestLookupPinsIdentityWhileChildAttributesRemainCoordinated(t *testing.T) {
 			lookupFailure <- err
 			return
 		}
-		lookedUp <- file.(*File)
+		lookedUp <- file
 	}()
 	var child *File
 	select {
@@ -212,7 +212,7 @@ func TestCreateThroughDirectoryFDWithUnsearchableAncestor(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer parentFile.Close()
-	parent := parentFile.(*File)
+	parent := parentFile
 	if err := ancestor.Chmod(0); err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestCreateThroughDirectoryFDWithUnsearchableAncestor(t *testing.T) {
 	}
 	defer child.Close()
 	defer func() { _ = unix.Close(dataFD) }()
-	if stat := f.stat(child.(*File)); stat.Uid != 42 || stat.Gid != 43 {
+	if stat := f.stat(child); stat.Uid != 42 || stat.Gid != 43 {
 		t.Fatalf("new attributes incomplete: %+v", stat)
 	}
 }
@@ -258,7 +258,7 @@ func TestDirectoryLocatorDistinguishesDeletedSuffixFromUnlinkedInode(t *testing.
 					t.Fatal(err)
 				}
 				defer parentFile.Close()
-				parent := parentFile.(*File)
+				parent := parentFile
 				if removed {
 					if err := os.Remove(parentPath); err != nil {
 						t.Fatal(err)
@@ -301,7 +301,7 @@ func TestDirectoryLocatorDistinguishesDeletedSuffixFromUnlinkedInode(t *testing.
 					if nativeErr != nil || backendErr != nil {
 						t.Fatalf("live directory: native=%v backend=%v", nativeErr, backendErr)
 					}
-					if stat := f.stat(child.(*File)); stat.Uid != 42 || stat.Gid != 43 {
+					if stat := f.stat(child); stat.Uid != 42 || stat.Gid != 43 {
 						t.Fatalf("incomplete birth attributes: %+v", stat)
 					}
 				}

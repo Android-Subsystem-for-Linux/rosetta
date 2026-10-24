@@ -37,7 +37,7 @@ type PreparedMount struct {
 
 // NewFilesystemType creates the appfs instance shared by all mounts in a Kernel.
 func NewFilesystemType(dataDir string, resources assets.Resources) (*FilesystemType, error) {
-	backend, err := Open(dataDir, resources)
+	backend, err := openHostFS(dataDir, resources)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +155,7 @@ func (ft *FilesystemType) GetFilesystem(ctx context.Context, vfsObj *vfs.Virtual
 		fs.dentryCache = &dentryCache{maxCachedDentries: fsopts.dcache}
 	}
 	fs.vfsfs.Init(vfsObj, ft, fs)
-	root, err := fs.newDirectfsDentryWithFile(file.FD(), file)
+	root, err := fs.newHostDentryWithFile(file.FD(), file)
 	transferred = true
 	if err != nil {
 		fs.vfsfs.DecRef(ctx)

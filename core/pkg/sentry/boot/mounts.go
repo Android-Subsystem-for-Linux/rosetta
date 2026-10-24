@@ -7,42 +7,47 @@ import (
 	"path"
 	"strings"
 
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/appfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
-	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
 	cgroup2fs "gvisor.dev/gvisor/pkg/sentry/fsimpl/cgroup2fs"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devpts"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devtmpfs"
-	"gvisor.dev/gvisor/pkg/sentry/fsimpl/gofer"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/mqfs"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/proc"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/sys"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
-	"gvisor.dev/gvisor/runsc/config"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
 )
 
-// GoferMount 是与根和每个 OCI bind 项一一对应的连接。
-// IsFile 决定目标挂载点应创建为目录还是普通文件。
-type GoferMount struct {
-	FD     int
-	IsFile bool
-}
-
-func (r *Runtime) goferData(fd int) (string, error) {
-	var fifo config.HostFifo
-	if err := fifo.Set(r.Spec.Annotations["dev.gvisor.flag.host-fifo"]); err != nil {
-		return "", err
+// MountOptionsForSpec converts OCI root and bind sources into appfs inputs.
+func MountOptionsForSpec(spec *specs.Spec) ([]appfs.MountOptions, error) {
+	if spec == nil || spec.Root == nil || !path.IsAbs(spec.Root.Path) {
+		return nil, fmt.Errorf("boot: OCI root path must be absolute")
 	}
-	data := fmt.Sprintf("trans=fd,rfdno=%d,wfdno=%d,directfs,cache=remote_revalidating", fd, fd)
-	if !fifo.AllowOpen() {
-		data += ",disable_fifo_open"
+	result := []appfs.MountOptions{{
+		Source: spec.Root.Path, ReadOnly: spec.Root.Readonly, RequireDirectory: true,
+		HostUDS:  spec.Annotations["dev.gvisor.flag.host-uds"],
+		HostFIFO: spec.Annotations["dev.gvisor.flag.host-fifo"],
+	}}
+	for _, mount := range spec.Mounts {
+		if mount.Type != "bind" {
+			continue
+		}
+		if !path.IsAbs(mount.Source) {
+			return nil, fmt.Errorf("boot: bind source must be absolute: %q", mount.Source)
+		}
+		result = append(result, appfs.MountOptions{
+			Source: mount.Source, ReadOnly: readOnly(mount.Options),
+			HostUDS:  spec.Annotations["dev.gvisor.flag.host-uds"],
+			HostFIFO: spec.Annotations["dev.gvisor.flag.host-fifo"],
+		})
 	}
-	return data, nil
+	return result, nil
 }
 
 func readOnly(options []string) bool {
@@ -56,30 +61,6 @@ func readOnly(options []string) bool {
 		}
 	}
 	return value
-}
-
-func (r *Runtime) duplicateGoferMounts(sources []GoferMount) ([]GoferMount, error) {
-	needed := 1
-	for _, mount := range r.Spec.Mounts {
-		if mount.Type == "bind" {
-			needed++
-		}
-	}
-	if len(sources) != needed || sources[0].IsFile {
-		return nil, fmt.Errorf("boot: 根与 bind gofer 连接数不符")
-	}
-	result := make([]GoferMount, 0, len(sources))
-	for _, source := range sources {
-		fd, err := unix.Dup(source.FD)
-		if err != nil {
-			for _, held := range result {
-				_ = unix.Close(held.FD)
-			}
-			return nil, err
-		}
-		result = append(result, GoferMount{FD: fd, IsFile: source.IsFile})
-	}
-	return result, nil
 }
 
 func (r *Runtime) ensureMountTarget(mns *vfs.MountNamespace, destination string) error {
@@ -127,7 +108,7 @@ func mountData(mount specs.Mount) string {
 	return strings.Join(options, ",")
 }
 
-func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *GoferMount) error {
+func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *appfs.PreparedMount) error {
 	if err := r.ensureMountTarget(mns, mount.Destination); err != nil {
 		return fmt.Errorf("boot: 准备挂载点 %q: %w", mount.Destination, err)
 	}
@@ -144,14 +125,9 @@ func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *G
 		if mount.Source == "" {
 			return fmt.Errorf("boot: bind 挂载缺源路径")
 		}
-		name = gofer.Name
-		data, err := r.goferData(source.FD)
-		if err != nil {
-			return err
-		}
+		name = appfs.Name
 		options.GetFilesystemOptions = vfs.GetFilesystemOptions{
-			InternalMount: true, Data: data,
-			InternalData: gofer.InternalFilesystemOptions{FileBackend: r.fileBackend, HostReadonly: readOnly(mount.Options)},
+			InternalMount: true, InternalData: source,
 		}
 	} else {
 		var err error
@@ -194,21 +170,49 @@ func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *G
 	return nil
 }
 
-func (r *Runtime) mountRoot(id string, sources []GoferMount) (*vfs.MountNamespace, []GoferMount, error) {
-	held, err := r.duplicateGoferMounts(sources)
-	if err != nil {
-		return nil, nil, err
+func (r *Runtime) prepareMounts() ([]*appfs.PreparedMount, error) {
+	if r.appfs == nil {
+		return nil, fmt.Errorf("boot: appfs 未初始化")
 	}
-	closeHeld := func() {
-		for _, source := range held {
-			_ = unix.Close(source.FD)
+	needed := 1
+	for _, mount := range r.Spec.Mounts {
+		if mount.Type == "bind" {
+			needed++
 		}
 	}
-	ctx := r.Kernel.SupervisorContext()
-	mns, err := r.newRootMountNamespace(held[0].FD)
+	if len(r.mountOptions) != needed {
+		return nil, fmt.Errorf("boot: appfs 挂载源数量不符: got=%d want=%d", len(r.mountOptions), needed)
+	}
+	result := make([]*appfs.PreparedMount, 0, needed)
+	for _, options := range r.mountOptions {
+		prepared, err := r.appfs.PrepareMount(options)
+		if err != nil {
+			for _, held := range result {
+				held.Close()
+			}
+			return nil, err
+		}
+		result = append(result, prepared)
+	}
+	return result, nil
+}
+
+func closePreparedMounts(sources []*appfs.PreparedMount) {
+	for _, source := range sources {
+		source.Close()
+	}
+}
+
+func (r *Runtime) mountRoot(id string) (*vfs.MountNamespace, error) {
+	sources, err := r.prepareMounts()
 	if err != nil {
-		closeHeld()
-		return nil, nil, fmt.Errorf("boot: 根文件系统: %w", err)
+		return nil, err
+	}
+	ctx := r.Kernel.SupervisorContext()
+	mns, err := r.newRootMountNamespace(sources[0])
+	if err != nil {
+		closePreparedMounts(sources)
+		return nil, fmt.Errorf("boot: 根文件系统: %w", err)
 	}
 	bindIndex := 1
 	hasSysfs := false
@@ -216,8 +220,8 @@ func (r *Runtime) mountRoot(id string, sources []GoferMount) (*vfs.MountNamespac
 		if path.Clean(mount.Destination) == "/sys" {
 			if mount.Type != "sysfs" {
 				mns.DecRef(ctx)
-				closeHeld()
-				return nil, nil, fmt.Errorf("boot: /sys must be the guest sysfs")
+				closePreparedMounts(sources)
+				return nil, fmt.Errorf("boot: /sys must be the guest sysfs")
 			}
 			hasSysfs = true
 		}
@@ -227,14 +231,14 @@ func (r *Runtime) mountRoot(id string, sources []GoferMount) (*vfs.MountNamespac
 	if !hasSysfs {
 		if err := r.mountOne(mns, specs.Mount{Type: "sysfs", Destination: "/sys"}, nil); err != nil {
 			mns.DecRef(ctx)
-			closeHeld()
-			return nil, nil, err
+			closePreparedMounts(sources)
+			return nil, err
 		}
 	}
 	for _, mount := range r.Spec.Mounts {
-		var source *GoferMount
+		var source *appfs.PreparedMount
 		if mount.Type == "bind" {
-			source = &held[bindIndex]
+			source = sources[bindIndex]
 			bindIndex++
 		}
 		var mountErr error
@@ -245,14 +249,14 @@ func (r *Runtime) mountRoot(id string, sources []GoferMount) (*vfs.MountNamespac
 		}
 		if mountErr != nil {
 			mns.DecRef(ctx)
-			closeHeld()
-			return nil, nil, mountErr
+			closePreparedMounts(sources)
+			return nil, mountErr
 		}
 	}
 	if err := r.installSystemRuntime(mns); err != nil {
 		mns.DecRef(ctx)
-		closeHeld()
-		return nil, nil, fmt.Errorf("boot: runtime resources: %w", err)
+		closePreparedMounts(sources)
+		return nil, fmt.Errorf("boot: runtime resources: %w", err)
 	}
 	if r.Spec.Root.Readonly {
 		root := mns.Root(ctx)
@@ -260,14 +264,12 @@ func (r *Runtime) mountRoot(id string, sources []GoferMount) (*vfs.MountNamespac
 		root.DecRef(ctx)
 		if err != nil {
 			mns.DecRef(ctx)
-			closeHeld()
-			return nil, nil, err
+			closePreparedMounts(sources)
+			return nil, err
 		}
 	}
-
-	return mns, held, nil
+	return mns, nil
 }
-
 func (r *Runtime) mountCgroups(mns *vfs.MountNamespace, mount specs.Mount, id string) (resultErr error) {
 	if err := r.ensureMountTarget(mns, mount.Destination); err != nil {
 		return err

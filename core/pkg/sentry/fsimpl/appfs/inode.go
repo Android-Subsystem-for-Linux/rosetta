@@ -172,7 +172,7 @@ type inode struct {
 	// because dentries corresponding to the same file have separate inotify
 	// watches when they should share the same set. This is the case because it is
 	// impossible for us to know for sure whether two dentries correspond to the
-	// same underlying file (see the gofer filesystem section fo vfs/inotify.md for
+	// same underlying file (see the appfs filesystem section fo vfs/inotify.md for
 	// a more in-depth discussion on this matter).
 	watches vfs.Watches
 
@@ -295,7 +295,7 @@ func (d *dentry) statTo(stat *linux.Statx) {
 	stat.Mask = linux.STATX_TYPE | linux.STATX_MODE | linux.STATX_NLINK | linux.STATX_UID | linux.STATX_GID | linux.STATX_ATIME | linux.STATX_MTIME | linux.STATX_CTIME | linux.STATX_INO | linux.STATX_SIZE | linux.STATX_BLOCKS
 	stat.Blksize = d.inode.blockSize.Load()
 	stat.Nlink = d.inode.nlink.Load()
-	// FileBackend supplies a real link count, including zero for a live FD
+	// AppFS supplies a real link count, including zero for a live FD
 	// or mapping after the last name is removed.
 	if stat.Nlink == 0 && d.inode.backendFile() == nil {
 		// The remote filesystem doesn't support link count; just make
@@ -461,10 +461,14 @@ func (d *dentry) setStat(ctx context.Context, creds *auth.Credentials, opts *vfs
 			if d.inode.backendFile() != nil && failureErr != nil {
 				return failureErr
 			}
-			// There's no point to updating d's metadata in this case since
-			// it'll be overwritten by revalidation before the next time it's
-			// used anyway. (InteropModeShared inhibits client caching of
-			// regular file data, so there's no cache to truncate either.)
+			// A successful host mutation must be visible before the next
+			// operation. In particular, write/truncate privilege clearing
+			// depends on the current mode rather than a later revalidation.
+			if d.inode.backendFile() != nil {
+				if err := d.inode.updateMetadataLocked(ctx, noHandle); err != nil {
+					return err
+				}
+			}
 			return nil
 		}
 	}
@@ -511,7 +515,7 @@ func (d *dentry) checkXattrPermissions(creds *auth.Credentials, name string, ats
 	if strings.HasPrefix(name, linux.XATTR_SYSTEM_PREFIX) {
 		return linuxerr.EOPNOTSUPP
 	}
-	// Disallow the "trusted" namespace because neither the gofer nor the sentry
+	// Disallow the "trusted" namespace because neither appfs nor the sentry
 	// processes have the capability to set these. It requires CAP_SYS_ADMIN in
 	// the host's root user namespace.
 	if d.inode.backendFile() == nil && strings.HasPrefix(name, linux.XATTR_TRUSTED_PREFIX) {

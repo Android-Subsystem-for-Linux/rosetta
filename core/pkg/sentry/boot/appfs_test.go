@@ -27,16 +27,10 @@ func mountAppFSProbe(t *testing.T, source string, readonly, requireDirectory boo
 func mountAppFSProbePolicies(t *testing.T, source string, readonly, requireDirectory bool, hostUDS, hostFIFO string, beforeMount func(), verify func(*Runtime)) {
 	t.Helper()
 	resources := assets.New()
-	runtime := newBootProbeRuntime(t, bootProbePlatform{}, source, readonly, resources, nil)
+	runtime := newBootProbeRuntime(t, bootProbePlatform{}, source, readonly, resources, t.TempDir())
 	defer runtime.Close()
 	fs := runtime.Kernel.VFS()
-	ft, err := appfs.NewFilesystemType(t.TempDir(), resources)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := fs.RegisterFilesystemType(appfs.Name, ft, &vfs.RegisterFilesystemTypeOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	ft := runtime.appfs
 	prepared, err := ft.PrepareMount(appfs.MountOptions{
 		Source: source, ReadOnly: readonly, RequireDirectory: requireDirectory,
 		HostUDS: hostUDS, HostFIFO: hostFIFO,

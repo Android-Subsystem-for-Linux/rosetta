@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/sentry/fsimpl/gofer"
 )
 
 func (f *File) validName(name string) bool {
@@ -87,7 +86,7 @@ func (f *File) lookupLocked(name string) (*File, error) {
 // mutable child attributes: Stat/Open and the other inode operations coordinate
 // that inode before using them. A managed alias stays counted while its parent
 // is locked, so another name operation cannot retire its backing entry.
-func (f *File) Lookup(name string) (gofer.BackendFile, error) {
+func (f *File) Lookup(name string) (*File, error) {
 	if !f.validName(name) || f.hidden(name) {
 		return nil, unix.EINVAL
 	}

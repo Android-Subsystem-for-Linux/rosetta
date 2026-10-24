@@ -12,14 +12,13 @@ import (
 	"sync/atomic"
 
 	"github.com/LukeXeon/rosetta/core/assets"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/appfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
-	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/cpuid"
 	"gvisor.dev/gvisor/pkg/memutil"
 	"gvisor.dev/gvisor/pkg/rand"
 	cgroup2fs "gvisor.dev/gvisor/pkg/sentry/fsimpl/cgroup2fs"
-	"gvisor.dev/gvisor/pkg/sentry/fsimpl/gofer"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/limits"
@@ -57,28 +56,28 @@ func initProcessGlobals() error {
 }
 
 type Runtime struct {
-	ID          string
-	Kernel      *kernel.Kernel
-	Spec        *specs.Spec
-	RootCreds   *auth.Credentials
-	SetupCreds  *auth.Credentials
-	TaskCreds   *auth.Credentials
-	UserNS      *auth.UserNamespace
-	closed      atomic.Bool
-	closeMu     sync.Mutex
-	mu          sync.Mutex
-	staged      bool
-	started     bool
-	paused      bool
-	exited      bool
-	exitCode    int32
-	rootMount   *vfs.MountNamespace
-	fdTable     *kernel.FDTable
-	limits      *limits.LimitSet
-	goferFDs    []int
-	resources   assets.Resources
-	fileBackend gofer.FileBackend
-	initTG      *kernel.ThreadGroup
+	ID           string
+	Kernel       *kernel.Kernel
+	Spec         *specs.Spec
+	RootCreds    *auth.Credentials
+	SetupCreds   *auth.Credentials
+	TaskCreds    *auth.Credentials
+	UserNS       *auth.UserNamespace
+	closed       atomic.Bool
+	closeMu      sync.Mutex
+	mu           sync.Mutex
+	staged       bool
+	started      bool
+	paused       bool
+	exited       bool
+	exitCode     int32
+	rootMount    *vfs.MountNamespace
+	fdTable      *kernel.FDTable
+	limits       *limits.LimitSet
+	mountOptions []appfs.MountOptions
+	appfs        *appfs.FilesystemType
+	resources    assets.Resources
+	initTG       *kernel.ThreadGroup
 }
 
 func newMemoryFile() (*pgalloc.MemoryFile, error) {
@@ -131,7 +130,7 @@ func containerCredentials(spec *specs.Spec) (*auth.UserNamespace, *auth.Credenti
 }
 
 // New 只装配内核对象；Stage 与 Start 使用同一 Runtime 完成 OCI 生命周期。
-func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.MemoryFile, resources assets.Resources, fileBackend gofer.FileBackend) (result *Runtime, resultErr error) {
+func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, mountOptions []appfs.MountOptions) (result *Runtime, resultErr error) {
 	defer func() {
 		if resultErr != nil && memory != nil {
 			memory.Destroy()
@@ -211,7 +210,16 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	}); err != nil {
 		return nil, fmt.Errorf("boot: Kernel.Init: %w", err)
 	}
-	formats, err := registerFilesystems(k, taskCreds)
+	appfsType, err := appfs.NewFilesystemType(dataDir, resources)
+	if err != nil {
+		return nil, fmt.Errorf("boot: 创建 appfs: %w", err)
+	}
+	defer func() {
+		if resultErr != nil {
+			appfsType.Release(k.SupervisorContext())
+		}
+	}()
+	formats, err := registerFilesystems(k, taskCreds, appfsType)
 	if err != nil {
 		// Kernel.Release 要求所有断开挂载均已建立；部分装配状态
 		// 不能安全调用它。角色引导失败时宿主进程监督者负责退出。
@@ -222,7 +230,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	}
 	r := &Runtime{
 		Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: setupCreds, TaskCreds: taskCreds,
-		UserNS: userNS, resources: resources, fileBackend: fileBackend,
+		UserNS: userNS, resources: resources, appfs: appfsType, mountOptions: mountOptions,
 	}
 	for _, mount := range spec.Mounts {
 		if mount.Type == "cgroup" {
@@ -273,8 +281,5 @@ func (r *Runtime) Close() {
 			r.rootMount.DecRef(ctx)
 		}
 		r.Kernel.Release()
-		for _, fd := range r.goferFDs {
-			_ = unix.Close(fd)
-		}
 	}
 }
