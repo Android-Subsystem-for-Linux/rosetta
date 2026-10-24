@@ -25,7 +25,7 @@
 
 运行前的发现阶段冻结完整原始GTest索引；禁用子项仍占据索引位置，选取上游分片后才排除不执行的body。每次正式分片从获得执行许可开始计时，并在该预算内重新枚举、核对清单、创建与执行容器、收集输出及回收。隔离目标的同一分片内按原Go运行器顺序执行子项；最多两个分片并发，排队不消耗预算。
 
-`freeze.json`冻结源码指纹和每目标策略，`logs/<target>/plan.json`冻结原枚举及各分片清单，每个分片结果保留实际开始时间、截止时间、预算和覆盖。`compare.py`核对两轮证据、完整原ELF清单、安装身份及历史通过集合，并通过强制的`--reference-run`逐target、shard、GTest body检查零回退；body通过集合为`completed-failed`，参考中已通过但本轮未计划执行的覆盖也判失败。它拒绝旧统一600秒结果、缺失目标或分片、重置预算或被覆盖的上游配置。`TEST_TIMEOUT`不能覆盖上游策略。历史成绩保留原始计时口径，不能仅改报告字段冒充新验收。
+`freeze.json`冻结源码指纹和每目标策略，`logs/<target>/plan.json`冻结原枚举及各分片清单，每个分片结果保留实际开始时间、截止时间、预算和覆盖。`compare.py`核对两轮证据、完整原ELF清单、安装身份及历史通过集合，要求两轮原 ELF 与 rootfs 输入指纹一致，并通过强制的`--reference-run`逐target、shard、GTest body检查零回退；body通过集合为`completed-failed`，参考中已通过但本轮未计划执行的覆盖也判失败。它拒绝旧统一600秒结果、缺失目标或分片、重置预算或被覆盖的上游配置。`TEST_TIMEOUT`不能覆盖上游策略。历史成绩保留原始计时口径，不能仅改报告字段冒充新验收。
 
 ## x86_64 诊断
 
@@ -123,13 +123,13 @@ stdout/stderr 分开保存，防止混流打断 GTest 标记。固定 arm64 ELF 
 | socket_bind_to_device_test | 初始 netstack 预置虚拟 eth1；不操纵 Android 网卡；完整 16 项 |
 | socket_bind_to_device_sequence_test | 预置 eth0…eth4，满足四个不同 device_id 对 eth1…eth4 的需求；GetDevice 不进入创建宿主 Tunnel 分支；完整 42 项 |
 | cgroup_test | 上游 7 个 v1 controller 的内部登记、容器挂载与初始成员；逐子项新 Kernel，完整 56 项；验证控制文件、proc、迁移与管理语义 |
-| mount_test / MountMax | 正式 Gofer 根通过原 VFS 连接计数；对齐 proc mounts 与 mount-max，保持原整目标与现有上游 skip |
+| mount_test / MountMax | 正式 appfs 根通过原 VFS 连接计数；对齐 proc mounts 与 mount-max，保持原整目标与现有上游 skip |
 | socket_inet_loopback_isolated_test | 按 one_sandbox=False 完整运行 166 项；隔离固定端口/连接状态后再判断双栈错误 |
 | socket_stress_test | 按上游 8 shard 完整覆盖 33 项，再定位残留端口释放/复用/TIME_WAIT 异常；不修改原 ELF 或端口测试逻辑 |
 | sigstop_test | 完整 5 项；第四项单独与整目标对照，观察 100 线程 × 10 次 fork 的进度、等待、进程/内存与信号状态；区分竞态、等待逻辑和吞吐 |
 | socket_bind_to_device_distribution_test | 原16项、每项原10000次工作量、单Kernel，保持TCP/UDP分布与内容检查；该ELF无独立 `syscall_test` 声明，结果仅作补充诊断，不套用600秒作为上游验收要求 |
 
-UDS connect 经 directfs 保留的原 LISAFS 路径交给 Gofer 的同源 FileBackend，真实调用使用 App 身份；guest UID/GID 仍用于原 VFS 授权，不作为宿主切换凭据。接入细节见[内核装配](../runtime/kernel-capabilities.md#宿主-uds-的身份)。Native helper 失败与 guest 失败分开记录，均不得当作通过。
+UDS connect 由 Sentry 内 appfs 直接连接固定宿主 socket，真实调用使用 App 身份；guest UID/GID 仍用于 VFS 授权，不作为宿主切换凭据。接入细节见[内核装配](../runtime/kernel-capabilities.md#宿主-uds-的身份)。Native helper 失败与 guest 失败分开记录，均不得当作通过。
 
 ## 定位与性能
 

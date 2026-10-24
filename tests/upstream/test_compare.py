@@ -47,6 +47,14 @@ class CompareRunsTest(unittest.TestCase):
         self.assertEqual([('open_test', 0)], diffs['shard']['regressed'])
         self.assertEqual([('open_test', 'OpenTest.Write')], diffs['body']['regressed'])
 
+    def test_unexpected_output_is_not_a_passing_body(self):
+        before = summary(report('mmap_test', ['MMapTest.Read']))
+        after = summary(report('mmap_test', ['MMapTest.Read', 'MMapTest.Unexpected', 'MMapTest.Fixed64'],
+                               ['MMapTest.Fixed64'], ['MMapTest.Read', 'MMapTest.Fixed64']))
+        diffs = compare_runs(before, after)
+        self.assertEqual([], diffs['body']['new'])
+        self.assertEqual([], diffs['body']['regressed'])
+
     def test_missing_coverage_is_not_a_new_failure(self):
         before = summary(report('open_test', ['OpenTest.Read', 'OpenTest.Write']))
         after = summary(report('open_test', ['OpenTest.Read'], expected=['OpenTest.Read']))

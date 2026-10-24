@@ -28,7 +28,7 @@ def targets(summary):
 
 def body_passes(report):
     failed = set(report['failed'])
-    return set(report['completed']) - failed
+    return set(report['expected']) & (set(report['completed']) - failed)
 
 
 def layer_diff(reference_passed, current_passed, current_coverage):
@@ -99,8 +99,11 @@ def main() -> int:
     reference_summary = json.loads(args.reference_run.read_text())
     policy = UpstreamPolicy(Path(__file__).resolve().parents[2] / 'third_party/gvisor')
     try:
-        policy.verify_run(args.summary.parent, summary)
-        policy.verify_run(args.reference_run.parent, reference_summary)
+        frozen = policy.verify_run(args.summary.parent, summary)
+        reference_frozen = policy.verify_run(args.reference_run.parent, reference_summary)
+        for field in ('elf', 'rootfs_inputs'):
+            if frozen[field] != reference_frozen[field]:
+                raise ValueError('reference and current runs differ in ' + field)
     except (ValueError, KeyError, OSError) as error:
         print('上游执行口径核验失败: ' + str(error))
         return 1
