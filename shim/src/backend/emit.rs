@@ -50,6 +50,13 @@ impl Compiler {
                 source,
                 width,
             } => self.x64_bit_count(instruction, kind, destination, source, width)?,
+            Operation::X64Bmi {
+                kind,
+                destination,
+                first,
+                source,
+                width,
+            } => self.x64_bmi(instruction, kind, destination, first, source, width)?,
             Operation::X64Set {
                 condition,
                 destination,

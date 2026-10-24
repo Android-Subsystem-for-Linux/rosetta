@@ -269,20 +269,27 @@ impl Compiler {
     }
 
     fn x64_bitcount_carry(&mut self, condition: u8, taken: DynamicLabel) {
-        let source = self.code.new_dynamic_label();
+        let zero = self.code.new_dynamic_label();
+        let nonzero = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
         dynasm!(self.code; .arch aarch64;
             and w16, w22, 0xe0;
             cmp w16, 0x20;
-            b.eq =>source;
+            b.eq =>zero;
             cmp w16, 0x40;
-            b.eq =>source
+            b.eq =>zero;
+            cmp w16, 0xc0;
+            b.eq =>nonzero;
+            cmp w16, 0xe0;
+            b.eq =>zero
         );
         if condition == 3 {
             dynasm!(self.code; .arch aarch64; b =>taken);
         }
-        dynasm!(self.code; .arch aarch64; b =>done; =>source);
+        dynasm!(self.code; .arch aarch64; b =>done; =>zero);
         self.zero_condition(19, true, condition == 3, taken);
+        dynasm!(self.code; .arch aarch64; b =>done; =>nonzero);
+        self.zero_condition(19, true, condition == 2, taken);
         self.code.dynamic_label(done);
     }
 
@@ -292,11 +299,12 @@ impl Compiler {
         let done = self.code.new_dynamic_label();
         dynasm!(self.code; .arch aarch64; and w16, w22, 0xe0);
         self.zero_condition(16, false, false, source);
-        dynasm!(self.code; .arch aarch64; cmp w16, 0x40; b.ls =>result);
-        self.code.dynamic_label(source);
-        self.zero_condition(19, true, nonzero, taken);
-        dynasm!(self.code; .arch aarch64; b =>done; =>result);
+        dynasm!(self.code; .arch aarch64; cmp w16, 0x60; b.ls =>result);
+        dynasm!(self.code; .arch aarch64; cmp w16, 0x80; b.ls =>source);
+        self.code.dynamic_label(result);
         self.zero_condition(21, true, nonzero, taken);
+        dynasm!(self.code; .arch aarch64; b =>done; =>source);
+        self.zero_condition(19, true, nonzero, taken);
         self.code.dynamic_label(done);
     }
 

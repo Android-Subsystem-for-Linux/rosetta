@@ -107,6 +107,23 @@ impl Aliases {
                         }
                     }
                 }
+                Operation::X64Bmi {
+                    destination,
+                    first,
+                    source,
+                    ..
+                } => {
+                    Self::use_register(destination, &mut gpr, &mut slots)?;
+                    if let Some(first) = first {
+                        Self::use_register(first, &mut gpr, &mut slots)?;
+                    }
+                    match source {
+                        Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
+                        Operand::Memory(address) => {
+                            Self::use_address(address, &mut gpr, &mut slots)?
+                        }
+                    }
+                }
                 Operation::X64Set { destination, .. } => match destination {
                     Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
                     Operand::Memory(address) => Self::use_address(address, &mut gpr, &mut slots)?,

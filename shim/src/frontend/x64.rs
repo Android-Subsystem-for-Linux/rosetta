@@ -136,6 +136,33 @@ impl X64 {
                     },
                 }
             }
+            Opcode::ANDN | Opcode::BLSI | Opcode::BLSMSK | Opcode::BLSR => {
+                let kind = match self.instruction.opcode() {
+                    Opcode::ANDN => BmiKind::Andn,
+                    Opcode::BLSI => BmiKind::Blsi,
+                    Opcode::BLSMSK => BmiKind::BlsMask,
+                    _ => BmiKind::BlsReset,
+                };
+                let first = if kind == BmiKind::Andn {
+                    let Value::Register(register) = self.value(1)? else {
+                        return Err(self.unsupported());
+                    };
+                    Some(register)
+                } else {
+                    None
+                };
+                Operation::X64Bmi {
+                    kind,
+                    destination: self.destination()?,
+                    first,
+                    source: if kind == BmiKind::Andn {
+                        self.operand(2)?
+                    } else {
+                        self.operand(1)?
+                    },
+                    width: self.width(0)?,
+                }
+            }
             Opcode::BSWAP => Operation::X64Byteswap {
                 destination: self.destination()?,
                 width: if self.instruction.prefixes.rex().is_some_and(|rex| rex.w()) {

@@ -261,7 +261,7 @@ fn undefined_deferred_tags_fail_without_modifying_the_frame() {
         8,
         0x100,
         0x101,
-        0x1a0,
+        0x1a8,
         0x200,
         16,
         24,

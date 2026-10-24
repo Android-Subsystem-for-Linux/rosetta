@@ -133,6 +133,25 @@ impl BitCountKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BmiKind {
+    Andn,
+    Blsi,
+    BlsMask,
+    BlsReset,
+}
+
+impl BmiKind {
+    pub const fn flag_tag(self, width: Width) -> u64 {
+        let kind = match self {
+            Self::Andn => 5,
+            Self::Blsi => 6,
+            Self::BlsMask | Self::BlsReset => 7,
+        };
+        0x100 | ((width as u64) << 3) | (kind << 5)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Flags {
     Preserve,
     A64,
@@ -197,6 +216,13 @@ pub enum Operation {
     X64BitCount {
         kind: BitCountKind,
         destination: Register,
+        source: Operand,
+        width: Width,
+    },
+    X64Bmi {
+        kind: BmiKind,
+        destination: Register,
+        first: Option<Register>,
         source: Operand,
         width: Width,
     },
