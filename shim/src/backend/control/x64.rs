@@ -3,6 +3,7 @@ mod bitcount;
 mod bmi;
 mod byteswap;
 mod carry;
+mod direction;
 mod divide;
 mod double_shift;
 mod memory;

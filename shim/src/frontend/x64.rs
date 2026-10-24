@@ -114,6 +114,8 @@ impl X64 {
     fn operation(&self) -> Result<Operation, DecodeError> {
         Ok(match self.instruction.opcode() {
             Opcode::NOP => Operation::Nop,
+            Opcode::CLD => Operation::X64DirectionFlag { set: false },
+            Opcode::STD => Operation::X64DirectionFlag { set: true },
             Opcode::MOV => self.mov()?,
             Opcode::MOVZX | Opcode::MOVSX | Opcode::MOVSXD => self.extend()?,
             Opcode::LEA => Operation::Address {

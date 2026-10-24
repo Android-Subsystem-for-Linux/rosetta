@@ -272,6 +272,10 @@ pub enum Operation {
         address32: bool,
         width: Width,
     },
+    /// CLD/STD 只更新 RFLAGS.DF，不改变已有延迟算术记录。
+    X64DirectionFlag {
+        set: bool,
+    },
     /// destination=None 是单操作数隐含 AX/DX:AX 形式；否则只写指定目的。
     /// 两操作数形式把原目的放在 left，三操作数形式把立即数放在 right。
     X64Multiply {

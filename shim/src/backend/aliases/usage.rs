@@ -82,6 +82,7 @@ impl Aliases {
                     Self::use_register(source, &mut gpr, &mut slots)?;
                     Self::use_value(count, &mut gpr, &mut slots)?;
                 }
+                Operation::X64DirectionFlag { .. } => {}
                 Operation::X64String { kind, repeat, .. } => {
                     Self::use_register(Register::Gpr(1), &mut gpr, &mut slots)?;
                     match kind {

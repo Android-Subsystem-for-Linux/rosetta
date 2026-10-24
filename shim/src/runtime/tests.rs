@@ -53,6 +53,7 @@ mod x64_byteswap;
 mod x64_carry;
 mod x64_conditions;
 mod x64_control;
+mod x64_direction;
 mod x64_divide;
 mod x64_double_shift;
 mod x64_fixture;
