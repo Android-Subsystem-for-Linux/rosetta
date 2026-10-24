@@ -180,7 +180,7 @@ fn illegal_memory_encodings_and_unimplemented_families_are_explicit() {
             "{word:08x}"
         );
     }
-    for word in [0xf840_0820u32, 0xa840_0420, 0x4c40_0020] {
+    for word in [0xf840_0820u32, 0xa840_0420] {
         assert!(
             matches!(
                 frontend::decode(

@@ -129,6 +129,12 @@ impl Compiler {
                 width,
                 ordering,
             } => self.simd_memory(instruction, direction, registers, address, width, ordering)?,
+            Operation::SimdStructure {
+                word,
+                base,
+                advance,
+                ..
+            } => self.simd_structure(instruction, word, base, advance)?,
             Operation::Prefetch { address, hint } => self.prefetch(instruction, address, hint)?,
             Operation::ExclusiveLoad {
                 destination,

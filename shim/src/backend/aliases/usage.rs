@@ -119,6 +119,19 @@ impl Aliases {
                     };
                     Self::use_memory(address, &mut gpr, &mut slots)?;
                 }
+                Operation::SimdStructure {
+                    base,
+                    advance,
+                    first,
+                    count,
+                    ..
+                } => {
+                    vectors |= Self::vector_mask(first.into(), count)?;
+                    Self::use_register(base, &mut gpr, &mut slots)?;
+                    if let Some(advance) = advance {
+                        Self::use_value(advance, &mut gpr, &mut slots)?;
+                    }
+                }
                 Operation::Prefetch { address, .. } => {
                     Self::use_address(address, &mut gpr, &mut slots)?;
                 }

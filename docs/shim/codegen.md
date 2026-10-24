@@ -31,7 +31,7 @@ guest 的 x16/x17/x18/x27/x28 称为保留寄存器：用到时从 Frame 装入�
 | 普通 GPR 基址 + 立即数/寄存器偏移 | `ADD X16, X27, Xn` 后保留原寻址编码，共两条 |
 | 前/后索引写回（普通 GPR 基址） | 先 `ADD/SUB Xn, Xn, #imm` 推进基址，再经 X16 中的原映射地址访存；访存完成前的故障或通知从 X16 恢复原基址 |
 | SP 基址 | 原编码直接以硬件 SP 为基址，写回即提交 |
-| LDP/STP、LDPSW、SIMD 单/成对 | 保留一条原生指令及其部分写入、原子性条件 |
+| LDP/STP、LDPSW、SIMD 单/成对与 structure/lane | 保留一条原生指令及其部分写入、原子性条件；LD1–LD4/ST1–ST4 和 LDnR 只替换映射基址与实际索引寄存器 |
 | LSE CAS、SWP、LDADD 等九族 | 地址映射加一条原生原子指令；要求宿主 LSE，无软件展开 |
 | LDXR/STXR、LDAR/STLR | 原生指令；含独占 load 的区域整体留在一个 Artifact，见[独占访问](#独占访问) |
 | x64 访存 | 保守 DMB 排序，尚无屏障分析 |
@@ -48,6 +48,7 @@ DBT 不做逐访存检查（对标 Box64）；窗口两端的保护页只把越�
 | IC IALLU/IALLUIS | EL0 不可用，交付 SIGILL |
 | DMB、DSB | 原样执行 |
 | CNTFRQ_EL0、CNTVCT_EL0 读取 | 原样执行，与 Sentry 的 vDSO 使用同一宿主计数域 |
+| MRS/MSR NZCV、FPCR、FPSR | 原样执行，只重命名 Rt；这些寄存器在整个原生调用期间就是 guest 值 |
 | BRK | 真实陷阱，经精确恢复交付 |
 | DIT 的三种访问 | 目标声明 DIT 时支持 |
 

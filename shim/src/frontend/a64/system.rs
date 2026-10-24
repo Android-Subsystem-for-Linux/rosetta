@@ -7,6 +7,13 @@ use super::register;
 use crate::{ir::*, target::A64Features};
 
 pub(super) fn decode(word: u32, pc: u64, features: A64Features) -> Option<Operation> {
+    if word & 0xffff_f01f == 0xd503_201f {
+        // HINT 空间：NOP、YIELD、WFE/WFI、SEV、PAuth 的 SP/1716 形式、BTI、CSDB 等。
+        // Sentry 不向 guest 提供 PAuth、BTI 与 GCS（cpuid.AllowedHWCap1/2），按架构
+        // 这些编码都是 NOP。不能原样执行：宿主启用 PAuth 时 PACIASP 会用 Android
+        // 的密钥改写 LR。等待类提示按 NOP 执行也合法，guest 的等待循环照常轮询。
+        return Some(Operation::Nop);
+    }
     if word & 0xffe0_001f == 0xd420_0000 {
         // BRK 的真实 EL0 陷阱交给现有精确恢复，不能当作未实现系统操作。
         return Some(Operation::A64 {
@@ -24,6 +31,21 @@ pub(super) fn decode(word: u32, pc: u64, features: A64Features) -> Option<Operat
             registers: [Some(register(word)), None, None, None],
             reads: 0,
             writes: 1,
+        });
+    }
+    // NZCV、FPCR、FPSR 在整个原生调用期间就是 guest 值（入场装入、离场保存），
+    // 原样执行，只重命名 Rt。
+    let transfer = match word & !31 {
+        0xd53b_4200 | 0xd53b_4400 | 0xd53b_4420 => Some((0, 1)),
+        0xd51b_4200 | 0xd51b_4400 | 0xd51b_4420 => Some((1, 0)),
+        _ => None,
+    };
+    if let Some((reads, writes)) = transfer {
+        return Some(Operation::A64 {
+            word,
+            registers: [Some(register(word)), None, None, None],
+            reads,
+            writes,
         });
     }
     if let Some(operation) = cache::decode(word, pc).or_else(|| barrier::decode(word)) {

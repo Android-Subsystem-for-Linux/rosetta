@@ -100,3 +100,38 @@ fn protected_register_combinations_match_full_a64_state() {
         4 * 1024 * 1024 - arena.remaining()
     );
 }
+
+#[test]
+fn nzcv_fpcr_and_fpsr_transfers_read_and_write_the_guest_values() {
+    // mrs x0,fpcr; mrs x16,fpsr; mrs x2,nzcv; msr fpcr,x3; msr fpsr,x17; msr nzcv,x5
+    let words = [
+        0xd53b_4400u32,
+        0xd53b_4430,
+        0xd53b_4202,
+        0xd51b_4403,
+        0xd51b_4431,
+        0xd51b_4205,
+    ];
+    let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+    let code = executable(Isa::A64, &bytes);
+    let mut state = frame(Isa::A64);
+    state.fpcr = 0x0280_0000; // DN, RMode=RM
+    state.fpsr = 0x0800_0011; // QC, IXC, IOC
+    state.flags = 0x9000_0000; // N, V
+    state.gpr[3] = 0x0100_0000; // FZ
+    state.gpr[17] = 0x0000_0004; // DZC
+    state.gpr[5] = 0x6000_0000; // Z, C
+    let before = state.clone();
+    assert_eq!(
+        unsafe { run(&code, &mut state, 0) }.unwrap(),
+        ExitKind::Fallthrough
+    );
+    let mut expected = before.gpr;
+    expected[0] = 0x0280_0000;
+    expected[16] = 0x0800_0011;
+    expected[2] = 0x9000_0000;
+    assert_eq!(state.gpr, expected);
+    assert_eq!((state.fpcr, state.fpsr), (0x0100_0000, 0x0000_0004));
+    assert_eq!(state.flags & Frame::NZCV_MASK, 0x6000_0000);
+    assert_eq!(state.q, before.q);
+}

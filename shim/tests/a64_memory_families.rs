@@ -226,9 +226,7 @@ fn unrelated_memory_families_are_not_misdecoded() {
         );
     }
     for word in [
-        0x4c40_7020u32, // LD1 structure
-        0x0d40_0020,    // LD1 lane
-        0xa400_a020,    // SVE LD1B
+        0xa400_a020u32, // SVE LD1B
         0xe000_0000,    // SME load group
     ] {
         assert!(

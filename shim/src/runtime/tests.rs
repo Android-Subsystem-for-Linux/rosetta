@@ -42,6 +42,7 @@ mod signal_info;
 mod signal_stack;
 mod source_compare;
 mod sp_alignment;
+mod structure;
 mod syscall;
 mod target;
 mod undefined;

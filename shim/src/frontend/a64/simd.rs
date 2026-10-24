@@ -1,4 +1,4 @@
-//! Advanced SIMD/FP 单寄存器、成对及 literal 访存；不接收 structure/lane。
+//! Advanced SIMD/FP 单寄存器、成对及 literal 访存；结构访存见 structure.rs。
 
 use super::{DecodeError, address_index, base, immediate_address, offset, target};
 use crate::{ir::*, source::Isa};

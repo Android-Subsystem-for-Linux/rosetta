@@ -5,6 +5,7 @@ mod data;
 mod memory;
 mod pair;
 mod simd;
+mod structure;
 mod system;
 
 use super::DecodeError;
@@ -185,6 +186,8 @@ pub fn decode(bytes: &[u8], pc: u64, features: A64Features) -> Result<Instructio
     } else if let Some(operation) = pair::decode(word, pc)? {
         operation
     } else if let Some(operation) = simd::decode(word, pc)? {
+        operation
+    } else if let Some(operation) = structure::decode(word, pc)? {
         operation
     } else {
         data::decode(word, pc)?

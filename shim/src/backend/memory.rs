@@ -8,6 +8,7 @@ mod fault;
 mod pair;
 mod rmw;
 mod simd;
+mod structure;
 mod transfer;
 
 use super::{CompileError, Compiler};

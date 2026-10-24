@@ -21,9 +21,6 @@ pub(super) fn decode(word: u32, pc: u64) -> Result<Operation, DecodeError> {
     let group = (word >> 25) & 15;
     // 仅数据处理组可直通。分支/系统/访存即使解码成功也必须显式实现。
     if !matches!(group, 8 | 9 | 5 | 13 | 7 | 15) {
-        if word == 0xd503_201f {
-            return Ok(Operation::Nop);
-        }
         return Err(unsupported());
     }
     // 这些指令依赖宿主认证密钥或 tag 状态，不能借用 Android 的状态。

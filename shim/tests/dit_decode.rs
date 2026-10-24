@@ -195,9 +195,7 @@ fn absent_guest_dit_never_reaches_native_emission() {
 #[test]
 fn adjacent_unimplemented_system_effects_remain_unsupported() {
     for word in [
-        0xd53b_4200u32, // MRS x0,NZCV
-        0xd51b_4200,    // MSR NZCV,x0
-        0xd53b_4220,    // MRS x0,DAIF
+        0xd53b_4220u32, // MRS x0,DAIF
         0xd51b_4220,    // MSR DAIF,x0
         0xd53b_42c0,    // MRS x0,SSBS
         0xd51b_42c0,    // MSR SSBS,x0

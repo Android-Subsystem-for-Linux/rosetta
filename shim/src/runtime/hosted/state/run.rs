@@ -72,12 +72,15 @@ impl State {
                         self.invalidate_instruction(address)?;
                     }
                     Stop::Boundary(ExitKind::UnsupportedInstruction) => {
+                        let pc = context.frame().pc;
+                        let word = self
+                            .space
+                            .lock()
+                            .expect("hosted address space poisoned")
+                            .read_code(pc, 4)?;
                         let error = io::Error::new(
                             io::ErrorKind::Unsupported,
-                            format!(
-                                "unimplemented instruction reached at {:#x}",
-                                context.frame().pc
-                            ),
+                            format!("unimplemented instruction reached at {pc:#x}: {word:02x?}"),
                         );
                         log::error!(
                             "hosted instruction failed before context release: cid={} pc={:#x} error={error}",

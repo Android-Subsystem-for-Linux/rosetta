@@ -167,6 +167,17 @@ pub enum Operation {
         width: SimdWidth,
         ordering: Ordering,
     },
+    /// Advanced SIMD 结构访存：LD1–LD4/ST1–ST4 的多结构、单 lane 与 LDnR。
+    /// 保留原编码，后端只替换 Rn/Rm；数据为从 first 起按 32 回绕的 count 个 Q。
+    SimdStructure {
+        word: u32,
+        direction: MemoryDirection,
+        base: Register,
+        /// 后索引推进量：编码给出的传输字节数，或 Rm。
+        advance: Option<Value>,
+        first: u8,
+        count: u8,
+    },
     Prefetch {
         address: Address,
         hint: u8,

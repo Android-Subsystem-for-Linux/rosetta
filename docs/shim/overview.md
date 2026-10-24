@@ -61,7 +61,7 @@ x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前�
 | 范围 | 状态 |
 |---|---|
 | A64 数据处理、SIMD 原编码 | 支持保留寄存器与 SP 的重命名；认证密钥、MTE tag 等不借用宿主状态。不是完整 A64 覆盖 |
-| A64 访存 | 整数单寄存器、成对、SIMD 单/成对、literal、预取、独占、有序、LSE 原子。SIMD structure/lane（LD1–LD4/ST1–ST4）实现中；LDNP/STNP、STGP、SVE/SME、LDTR/STTR、CASP 未实现，明确报错 |
+| A64 访存 | 整数单寄存器、成对、SIMD 单/成对与 structure/lane（LD1–LD4/ST1–ST4、LDnR）、literal、预取、独占、有序、LSE 原子。LDNP/STNP、STGP、SVE/SME、LDTR/STTR、CASP 未实现，明确报错 |
 | A64 控制流 | 区域、调用区域、跨产物原生分派。跨冷边界的独占进展未解决 |
 | A64 系统指令 | 显式白名单，见[系统指令](codegen.md#系统指令) |
 | x64 前端 | MOV、LEA、部分整数运算、Jcc、syscall 边界；没有 CALL/RET、完整标志、SIMD/x87、原子、自修改代码检测，不能运行普通 Linux 程序 |
