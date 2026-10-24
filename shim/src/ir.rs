@@ -169,6 +169,16 @@ pub enum Operation {
         destination: Operand,
         width: Width,
     },
+    X64Byteswap {
+        destination: Register,
+        width: Width,
+    },
+    /// MOVBE 的一个操作数必须是内存；RFLAGS 不变。
+    X64Movbe {
+        destination: Operand,
+        source: Operand,
+        width: Width,
+    },
     /// SETcc 无论条件真假都写入一个字节，保留寄存器目的的高位。
     X64Set {
         condition: u8,

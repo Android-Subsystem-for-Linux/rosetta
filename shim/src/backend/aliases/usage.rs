@@ -77,6 +77,23 @@ impl Aliases {
                     Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
                     Operand::Memory(address) => Self::use_address(address, &mut gpr, &mut slots)?,
                 },
+                Operation::X64Byteswap { destination, .. } => {
+                    Self::use_register(destination, &mut gpr, &mut slots)?;
+                }
+                Operation::X64Movbe {
+                    destination,
+                    source,
+                    ..
+                } => {
+                    for operand in [destination, source] {
+                        match operand {
+                            Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
+                            Operand::Memory(address) => {
+                                Self::use_address(address, &mut gpr, &mut slots)?
+                            }
+                        }
+                    }
+                }
                 Operation::X64Set { destination, .. } => match destination {
                     Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
                     Operand::Memory(address) => Self::use_address(address, &mut gpr, &mut slots)?,

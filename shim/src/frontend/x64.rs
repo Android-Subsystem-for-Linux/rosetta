@@ -108,6 +108,19 @@ impl X64 {
                 address: self.address(1, false)?,
                 width: self.width(0)?,
             },
+            Opcode::BSWAP => Operation::X64Byteswap {
+                destination: self.destination()?,
+                width: if self.instruction.prefixes.rex().is_some_and(|rex| rex.w()) {
+                    Width::Double
+                } else {
+                    Width::Word
+                },
+            },
+            Opcode::MOVBE => Operation::X64Movbe {
+                destination: self.operand(0)?,
+                source: self.operand(1)?,
+                width: self.width(0)?,
+            },
             Opcode::NOT | Opcode::NEG | Opcode::INC | Opcode::DEC => Operation::X64Unary {
                 kind: match self.instruction.opcode() {
                     Opcode::NOT => UnaryKind::Not,

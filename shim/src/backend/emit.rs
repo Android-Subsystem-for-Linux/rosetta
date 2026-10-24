@@ -36,6 +36,14 @@ impl Compiler {
                 destination,
                 width,
             } => self.x64_unary(instruction, kind, destination, width)?,
+            Operation::X64Byteswap { destination, width } => {
+                self.x64_byteswap(instruction, destination, width)?
+            }
+            Operation::X64Movbe {
+                destination,
+                source,
+                width,
+            } => self.x64_movbe(instruction, destination, source, width)?,
             Operation::X64Set {
                 condition,
                 destination,

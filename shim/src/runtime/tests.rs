@@ -47,6 +47,7 @@ mod structure;
 mod syscall;
 mod target;
 mod undefined;
+mod x64_byteswap;
 mod x64_conditions;
 mod x64_control;
 mod x64_divide;
