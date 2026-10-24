@@ -7,12 +7,12 @@
 | 工具 | 版本 | 说明 |
 |---|---|---|
 | JDK | 17 及以上 | Gradle 与 AGP |
-| Android SDK | compileSdk / targetSdk 37,minSdk 26 | 在 `gradle.properties` 集中声明 |
+| Android SDK | compileSdk / targetSdk 37,minSdk 26 | `gradle.properties` 的 `androidCompileSdk`、`androidTargetSdk`、`androidMinSdk`，各模块经 `providers.gradleProperty` 读取 |
 | Android NDK | 30.0.16248370 | `gradle.properties` 的 `ndkVersion` |
 | Go | 1.26.3 | `core/go.mod`;gomobile 与 Protobuf 工具由构建自动编译 |
 | Rust | 1.98.1 | `rust-toolchain.toml` 固定版本、组件与 `aarch64-linux-android`、`aarch64-unknown-linux-musl` 目标 |
 | CMake | 3.22 及以上 | 经 Corrosion 驱动 Cargo |
-| Docker | 任意近期版本，支持 Linux ARM64 容器 | 制备上游 syscall 测试件；APK 构建不编译 Box64 |
+| Docker | 任意近期版本，支持 Linux ARM64 容器 | 制备上游 syscall 测试件 |
 
 获取源码时带上子模块:
 
@@ -22,21 +22,22 @@ git clone --recursive <仓库地址>
 git submodule update --init --recursive
 ```
 
-子模块统一放在 `third_party/`：`gvisor` 是 gVisor 分支，`corrosion` 是 CMake 的 Cargo 集成，`box64` 固定当前成品对应的上游测试与源码。Box64 产品仍使用固定预编译资源；子模块不参与 APK 编译，测试方法见[Box64 官方测试](x64-validation.md)。
+子模块统一放在 `third_party/`：`gvisor` 是 gVisor 分支，`corrosion` 是 CMake 的 Cargo 集成，`box64` 是 Box64 成品对应的上游测试与源码，不参与 APK 编译。
 
 ## 常用命令
 
 ```sh
 ./gradlew :app:assembleDebug                 # 调试 APK
 ./gradlew :app:assembleRelease               # 发布 APK(未签名)
-./gradlew qualityCheck --warning-mode fail   # 全部格式与静态检查
+./gradlew qualityCheck --warning-mode fail   # 全部格式与静态检查（含 :shim:check）
+./gradlew :shim:check --warning-mode fail    # 只检查 shim：宿主 cargo test 与 ABI 一致性
 ./gradlew qualityFormat                      # 自动格式化
 
 # runsc CLI(在 Mac 运行，经 adb 连接指定设备)
 (cd core && go build -o ../tests/build/runsc ./cmd/runsc)
 ```
 
-安装后执行一次 `adb shell cmd package compile -m speed -f com.github.rosetta.app`,让 Worker 进程不必在出生时现场处理 dex。正在运行容器时不要 `installDebug`:包管理器会重启应用,所有容器随之终止。
+安装后执行一次 `adb shell cmd package compile -m speed -f com.github.rosetta.app`（dexopt）：`adb install` 安装的包处于 `run-from-apk` 状态，每个 Worker 出生时都要现场处理 dex；调试包编译后落到 `verify`，与正式安装后的状态一致。安装时机的限制见[测试](testing.md#设备规则)。
 
 ## 构建链
 
@@ -47,8 +48,10 @@ flowchart TB
     Buf --> GoApi["core/api(随源码提交)"]
     GoApi --> Gomobile["gomobile bind<br/>core/build/gomobile/&lt;variant&gt;"]
     Proto --> JvmProto[":proto<br/>Java / gRPC Kotlin"]
-    Proto --> Prost["a64shim build.rs<br/>prost-build"]
+    Proto --> Prost["执行端 build.rs<br/>prost-build"]
     Cargo["a64shim(Cargo workspace)"] --> Corrosion["CMake + Corrosion<br/>liba64shim.so"]
+    Shim["shim(独立 Cargo workspace)"] --> ShimCheck[":shim:check<br/>尚未进入 APK"]
+    Proto --> Shim
     Prost --> Cargo
     Corrosion --> UniFFI["uniffi-bindgen<br/>Kotlin 绑定"]
     KSP["annotations + ksp"] --> Services["512 个 Worker Service<br/>+ manifest"]
@@ -64,11 +67,12 @@ flowchart TB
 |---|---|---|
 | Go 工具 | `tools/protogen`、`tools/golangci` | 独立 Go 模块固定 buf、protoc 插件与 golangci-lint 版本,不污染 `core/go.mod`;编译到 `core/build/go-tools` |
 | gomobile | `:core` 的 `bind<Variant>Gomobile` | 每个变体生成一份 AAR 与源码 Jar;Java、JNI 与 consumer ProGuard 由 AGP 公开 API 接入 |
-| Rust | `a64shim/Cargo.toml` | workspace 包含产品 crate `a64shim`、设备探针 `probes` 与 `tools/uniffi-bindgen`,共用一份 `Cargo.lock` 与 profile |
+| Rust（APK 现行） | `a64shim/Cargo.toml` | workspace 包含产品 crate `a64shim`、设备探针 `probes` 与 `tools/uniffi-bindgen`,共用一份 `Cargo.lock` 与 profile |
+| Rust（shim） | `shim/Cargo.toml`、`shim/build.gradle.kts` | `settings.gradle.kts` 包含 `:shim`；`check` 运行宿主 `cargo test` 与 `tools/abi/generate.py --check`。dev profile `opt-level = 2`，release `lto = true`、`codegen-units = 1`。APK 切换前不打包进 APK |
 | UniFFI | `a64shim/CMakeLists.txt` | 从同一个 `liba64shim.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源,见 [Protobuf 生成](protobuf.md) |
-| Box64 / assets | `core/assets/files` | 直接打包固定预编译资源；没有 Box64 编译任务、Docker 镜像或构建时资源生成 |
+| assets | `core/assets/files` | 直接打包固定预编译资源（含 [Box64](../x64/box64.md#成品与固定版本)）；没有构建时资源生成 |
 
 ## 发布构建
 
@@ -79,9 +83,7 @@ flowchart TB
 
 两种变体都按 arm64、API 26、`rosetta_mobile_assets` 标签和 16 KiB ELF 对齐构建。CMake/Corrosion 按 Android 变体选择 Cargo profile;AGP 的 RelWithDebInfo 名称不影响 Rust 的 release 配置。
 
-Box64 是 guest Linux 程序，使用通用 ARM64/glibc 预编译成品；两种 APK 变体共用同一静态资源目录。[Box64 成品资源](../dbt/box64-assets.md)记录固定版本、运行库与装载契约。资源更新脚本仅在开发机手动使用，不属于 APK 构建链。
-
-debuggable 的 APK 里 ART 不使用 AOT 代码,每个 Worker 进程出生约慢一倍(真机 debug 约 720 ms,release 约 335 ms)。测量启动或 fork 性能时要注明用的是哪种包。
+debuggable 的 APK 里 ART 不使用 AOT 代码,每个 Worker 进程出生约慢一倍(真机 debug 约 720 ms,release 约 335 ms)。测量启动或 fork 性能时要注明用的是哪种包。真机上 dexopt 可把单个容器的启动从约 4.7 秒降到约 3.1 秒（debug 包）。
 
 ## 仓库里的生成物
 

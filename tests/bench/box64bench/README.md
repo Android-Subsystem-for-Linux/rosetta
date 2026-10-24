@@ -57,7 +57,7 @@ python3 tests/bench/box64bench/run.py --device <真机序列号> --native-only \
 
 原生Box64对照直接运行在同一Android内核上，使用独立原包的Linux glibc，不是完整Linux发行版；shell与App的UID/SELinux环境不同。这控制了设备、执行优先级、原Box64和库字节，仍不是每项宿主条件均相同的独立Engine实验。
 
-`identity.json`冻结源码、ELF、APK、runsc、原始包、库与构建参数。各子目录保留OCI、stdout/stderr、首输出/总退出、实际线程前后快照；`records.json`与`summary.json`保留完整样本与中位数/范围。结果和限制见[x64分层性能](../../../docs/dbt/x64-performance.md)。
+`identity.json`冻结源码、ELF、APK、runsc、原始包、库与构建参数。各子目录保留OCI、stdout/stderr、首输出/总退出、实际线程前后快照；`records.json`与`summary.json`保留完整样本与中位数/范围。第一层结果见[Box64 原生成本](../../../docs/results/box64-native.md)。
 
 ## 独立DBT：真实Box64发射码
 

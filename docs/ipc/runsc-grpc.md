@@ -34,15 +34,13 @@ flowchart LR
     R --> Start["Start / stdio / Exit"]
 ```
 
-Provider 连接 gRPC 不依赖 Supervisor 已运行。暖路径复用 Binder；冷路径通过 gRPC 请求 Mac 执行 shell am，再等待绑定。启动协商和错误处理集中在[握手与重绑](runsc-control.md)，不靠反复 content 查询推进。
-
-Supervisor 的内部初始化沿用原管理调用的 readyGate 等待，不增加 AIDL 方法或进度查询。只使用原 Attach 双向流：新增三个启动协商消息，取得 Binder 后才发送唯一业务命令 Start，随后为既定输入/输出和终态。OCI 与 argv 仍走 PB，不放进 shell 引导参数。
+启动协商、绑定与重绑见[握手与重绑](runsc-control.md)；OCI 与 argv 走 Protobuf，不放进 shell 引导参数。
 
 ## 命令与路径
 
-公开命令保留现有标准子集：`run / exec / kill / state / delete / pause / resume / list`。就绪检查是接入内部逻辑，不增加 `runsc status`。`runsc workers` 删除；框架的 `ISupervisor.listWorkers()` 和进程池测试继续保留。
+公开命令保留现有标准子集：`run / exec / kill / state / delete / pause / resume / list`。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
-bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路径仍按原契约解释，宿主文件路径指向 Android，CLI 不猜测或自动改写成本机路径。信号名和数值采用 **Linux ABI**，不使用 Darwin 的信号编号。CLI、runner 与被测产物同次发布，不保留设备版 CLI 或旧门铃入口。
+bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路径仍按原契约解释，宿主文件路径指向 Android，CLI 不猜测或自动改写成本机路径。信号名和数值采用 **Linux ABI**，不使用 Darwin 的信号编号。CLI、runner 与被测产物同次发布，没有设备版 CLI。
 
 ## 模块边界
 
@@ -55,21 +53,6 @@ bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路
 | 既有测试工具 | upstream runner、a64bench 调用本机 CLI，OCI 文件留本机；普通测试 ELF 与 rootfs 交付到设备 |
 | 质量与文档 | `ci/checks/native-quality.sh` 同时检查宿主 CLI 与 Android 框架；接口、模块与验收说明保持一致 |
 
-不新增 Service、FGS、模块、库或构建机制；不改 Gradle/CMake/KSP 的生成与产物接入，不改 Worker 角色、gVisor、systrap/LISAFS、DBT 或资源供给。
-
 rootfs 和普通程序由调用方按[标准输入契约](../runtime/rootfs.md)提供。验证使用同一冻结产物，先做定点功能和完整 qualityCheck，再按仓库约定验收 baseline。
 
-## 验证边界
-
-同一 debug 产品 APK 已在 API26/API36 完成定点验证：
-
-| 验证层 | 结果与边界 |
-|---|---|
-| 真实 AMS / 容器 | shell 冷启动、暖 Binder 复用、并发 CLI、exec/信号、Supervisor 进程死亡后的管理恢复通过 |
-| 字节与退出码 | 空输入、17 字节、1MiB 二进制逐字节一致；stdout/stderr 分离，Exit=37 |
-| 取消与回收 | 8MiB 输入背压时仍能取消；本次容器和 reverse 释放 |
-| 绑定状态机 | 用产品 Provider 注入 SDK 回调，验证共享绑定、普通断连、死绑定重绑、迟到回调、拒绝与空 Binder |
-| 启动 ACK 丢失 | 实际 gRPC 注入一次 ACK 丢失，两个系统均恢复：两条流，只发送一次业务 Start |
-| 框架边界 | 预制普通 rootfs 正常执行；App/Supervisor 不加载 Go，不安装或覆盖程序 |
-
-回调注入证明 Provider 的状态处理；真实冷启动和进程死亡验证 AMS 接入。API26 没有 SDK 的 onNullBinding 回调，该错误路径直接调用产品自身 override 验证。模拟器结果用于正确性，不能据此报告真机性能；定点结果不代替完整 baseline。产物与输入身份集中于[复现附录](../development/measurements.json)。
+验证结果见[验收结果](../results/acceptance.md#定点验证)。

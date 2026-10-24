@@ -66,4 +66,4 @@ owner 更新与必要的 capability 清除使用同一事务。write、truncate 
 
 显式 guest fsync 同步真实 FD 和虚拟属性 DB;fdatasync 保持数据同步范围。数据库同步使用 FULL checkpoint,忙或 I/O 错误必须返回。同步前先恢复临时权限,不能只把临时 mode 刷盘后报告完成。
 
-宿主绕过 FileBackend 的修改仍有既有 inode 复用和模拟计数限制。容器删除不清理共享属性或承载对象;最后名字消失也不删除仍可经 FD／映射访问的 owner/xattr。恢复只处理已记录的本次操作,没有全树扫描、后台恢复 Worker、旧表迁移或旧目录清理。
+宿主绕过 FileBackend 的修改仍有既有 inode 复用和模拟计数限制。恢复只处理已记录的本次操作,没有全树扫描或后台恢复 Worker。

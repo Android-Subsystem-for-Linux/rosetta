@@ -55,7 +55,7 @@ ISentry.releaseGofer 是同步 void 管理方法，返回前完成该 gofer 的�
 
 executor 只获得执行引导 FD、原 systrap 和 native D-Bus，不接收 ISupervisor、ISentryHost 或注册 Binder。WorkerService 向管理端提供自身 IWorker，不等于向 executor 交付其他 Worker 的管理能力。
 
-gofer 一次 attachMounts 交付原 LISAFS 文件源；无数据库引导或元数据 RPC。文件属性由两侧同源 FileBackend 在实际文件操作层访问同一 DB。AIDL 只负责低频管理/引导；执行使用原 systrap，信号使用绑定原身份的 pipe，映射 FD 交付使用 native D-Bus。缓存后台直接读写 App 共享文件，不经过 Binder 或 Go。没有内存后端选择接口或 probe AIDL。
+gofer 一次 attachMounts 交付原 LISAFS 文件源；无数据库引导或元数据 RPC。文件属性由两侧同源 FileBackend 在实际文件操作层访问同一 DB。AIDL 只负责低频管理/引导；执行使用原 systrap，信号使用绑定原身份的 pipe，映射 FD 交付使用 native D-Bus。持久缓存由执行端自己读写，不经过 Binder 或 Go。
 
 Provider 维护共享绑定并在失效时按 SDK 规则重绑；FGS 由 Mac 按 gRPC 请求启动，见[启动握手](runsc-control.md)。AIDL 方法保持现有集合。RunscEdge 的 gRPC 方向与全部消息见[CLI 接入](runsc-grpc.md)。Kotlin ↔ Go 的直接参数、批量 PB 和 JSON 例外见[原生参数边界](native-bindings.md)；PB 的数字 FD 只在同进程 FFI 交接，跨 Binder 使用 ParcelFileDescriptor。
 
@@ -79,21 +79,21 @@ RoleFactoryRegistry按RoleKey查已缓存Factory；在进程创建/连接边界�
 
 ## 角色资源与结果
 
-Role 从 Context 取得 dataDir；ISentry.initialize 只接收 ISentryHost，不另传目录配置或 SentryBootstrap。文件属性按真实 inode 共享，Gofer 的出生参数不含文件属性分区身份。全部调用方同次构建修改，无旧签名兼容。
+Role 从 Context 取得 dataDir；ISentry.initialize 只接收 ISentryHost，不另传目录配置。文件属性按真实 inode 共享，Gofer 的出生参数不含文件属性分区身份。
 
 | 类型 | 字段 / 用途 |
 |---|---|
 | ExecutorBootstrap | configuration：原生成 ExecutorBootstrap PB 对象；只作 Parcelable 包装，不镜像消息字段；[全部字段与类型](executor-bootstrap.md) |
 | ExecutorReady | metadata：原生成 ExecutorReady PB 对象；容量、PID/TID 在同源 schema 定义 |
 | MountDelivery | metadata：生成的 MountBatchMetadata；descriptors：ParcelFileDescriptor 数组，按请求源顺序一一对应；Parcelize 使用 PB 的 java.io.Serializable 支持，业务字段仅在顶层 proto 定义 |
-| SentryState | 状态、退出码、已协商容量；无MemoryBackend |
+| SentryState | 状态、退出码、已协商容量 |
 | GoferBinding | worker：WorkerRef；service：IGofer；唯一子引用 |
 | ExecutorBinding | worker：WorkerRef；service：IExecutor；ready：ExecutorReady |
 | ExecutorSnapshot | binding：ExecutorBinding；usage：Active/Cleaning/Idle/Retiring |
 | SentryChildren | gofer：可空GoferBinding；executors：ExecutorSnapshot数组 |
 | WorkerInfo | id：WorkerId；role：RoleKey；component/状态/归属摘要；可空executor usage |
 
-ExecutorRole 从 Context 读取 dataDir，在本进程 UniFFI 初始化时直接传给 Rust。缓存路径不进入 WorkerLaunch、ExecutorBootstrap PB 或 Binder 资源参数。
+ExecutorRole 从 Context 读取 dataDir，在本进程 UniFFI 初始化时直接传给执行端；它不进入 WorkerLaunch、ExecutorBootstrap PB 或 Binder 资源参数。
 
 出生线程配置固定，专属Bootstrap不重配。createThread/startThread的sysmsgId传输为有符号64位整数，取值限原无符号32位共享栈ID；createThread返回有符号32位TID，startThread返回void。memory/control/kill/interrupt均为ParcelFileDescriptor。信号 FD 的绑定和所有权见[执行端信号](executor-signals.md)。
 

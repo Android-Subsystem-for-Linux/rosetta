@@ -1,6 +1,6 @@
 # 控制流区域
 
-[执行模型](execution.md) · [块翻译](translation.md) · [采样](sampling.md) · [返回续点](returns.md) · [真机性能](performance.md)
+[执行模型](execution.md) · [块翻译](translation.md) · [采样](sampling.md) · [返回续点](returns.md) · [真机性能](../development/performance.md)
 
 **用有界区域减少多块循环、调用、返回和稳定间接跳转的成本。正确性与虚拟化透明性是硬条件：guest 的寄存器、内存副作用、控制流、故障位置、信号和源码变化语义必须保持。**
 
@@ -72,7 +72,7 @@ flowchart LR
 
 优化版本替换与真实源码失效是两条不同路径，见[一致性与回收](consistency.md#失效)。区域沿用编译器指纹、重定位和缓存发布；统计不持久化，不增加 gVisor、systrap 或 LISAFS 接口。
 
-优化先按[分层性能研究](../development/performance.md)验证无 guest syscall 的产品 Engine；原有12项指令微基准、完整算法与 baseline 验证集成和整体回退。冷翻译、稳态、内存和正确性分别报告，见[性能](performance.md)与[统一验收](../development/validation.md)。
+优化先按[分层性能研究](../development/performance.md)验证无 guest syscall 的产品 Engine；原有12项指令微基准、完整算法与 baseline 验证集成和整体回退。冷翻译、稳态、内存和正确性分别报告，见[性能](../development/performance.md)与[统一验收](../development/validation.md)。
 
 ## 研究依据
 

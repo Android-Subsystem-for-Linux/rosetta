@@ -1,6 +1,6 @@
 # rootfs 是执行输入
 
-[总体架构](../architecture/overview.md) · [文件后端](../storage/filesystem/backend.md) · [运行资源](../resources/assets.md)
+[总体架构](../architecture/overview.md) · [文件后端](../storage/filesystem/backend.md) · [运行资源](assets.md)
 
 **调用方提供已经准备好的 rootfs 和 OCI 配置。workers/core 不安装软件、不识别示例目录，也不为 BusyBox 或其他普通程序提供专用接口。**
 
@@ -11,7 +11,7 @@ flowchart TB
     OCI --> Gofer["Gofer：固定并交付挂载源"]
     Gofer --> VFS["Sentry：guest 文件系统"]
     VFS --> ELF["标准 execve / ELF 装载"]
-    ELF --> DBT["a64shim：翻译并执行"]
+    ELF --> DBT["执行端：翻译并执行"]
 ```
 
 | 层次 | 职责 |
@@ -25,4 +25,4 @@ App 示例使用 `<filesDir>/rootfs` 中事先准备的程序。空数据下不�
 
 进入 guest 后，安装工具通过普通 create/write/chmod/rename 等操作管理文件，沿用 FileBackend 的创建、属性与名称语义。完整内容替换由创建临时文件、写入、rename 完成，不增加整文件字节参数或软件专用 FFI。
 
-rootfs 中的程序是调用方提供的文件系统输入。APK 的只读运行资源仍遵守[assets 供给](../resources/assets.md)：在内存与独立 guest tmpfs 中装载，不复制为宿主资源文件。框架不把默认示例转换成资源落盘的例外。
+rootfs 中的程序是调用方提供的文件系统输入。APK 的只读运行资源仍遵守[assets 供给](assets.md)：在内存与独立 guest tmpfs 中装载，不复制为宿主资源文件。框架不把默认示例转换成资源落盘的例外。

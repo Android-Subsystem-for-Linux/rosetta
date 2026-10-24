@@ -8,8 +8,10 @@
 
 Go 驱动 `control-probe <Rust探针路径> performance` 可启用缓存性能诊断；驱动向原生探针传入控制 FD、可信 UID、dataDir 和可选 `performance` 参数。使用 arm64 release 构建，在同一 CPU 上交替测试缓存关闭/开启，每类核 16 对样本并检查完整现场；输出 `CACHE_PERF` 与 `CACHE_COST` JSON。探针沿用固定 systrap stub 地址，每次只保留一个 Engine。该结果覆盖原生执行端缓存帮助线程，不替代 AMS 生命周期和完整容器性能验收；模拟器用于正确性，性能结论在指定真机上获得。
 
-这是独立诊断应用，不是产品角色；产品没有probe/MemoryProbeService。普通Worker的executor加载a64shim，角色库装载、统一管理链、执行线程过滤和stub复用的验证要求见 [验收](../../docs/development/validation.md)。
+这是独立诊断应用，不是产品角色。普通Worker的executor加载a64shim，角色库装载、统一管理链、执行线程过滤和stub复用的验证要求见 [验收](../../docs/development/validation.md)。
 
 驱动先打开本诊断应用的前台 Activity，再启动测试 Service，以覆盖启用后台限制的真机；不修改后台执行或自启动设置。Activity 只维持诊断应用的前台身份，不参与原生执行、计时或服务间通信。测试结束或失败后停止整个诊断包。
 
 探针 Service 导出供 adb shell 启动，要求 `android.permission.DUMP`；应用自身的双进程调用仍可用，不向普通第三方应用开放。此为独立诊断 APK，不属于产品角色接口。
+
+故障对照须匹配进程、线程与地址空间共享条件，记录 VMA 权限及页是否已经触碰；优先在同一进程、同一线程访问同一地址，fork 出来的单线程参考不能自动视为相同条件。内核可能按地址空间是否由多个线程共享选择不同缺页路径并给出不同的原始 `si_code`（[厂商内核的推测缺页入口](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/sunstone-u-oss/include/linux/mm.h)），不能把这种差异归因于 DBT，也不能改写错误值后再比较。

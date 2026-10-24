@@ -60,7 +60,7 @@ abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
 
 SentryRole可直接使用带Arguments/WorkerEnvironment的构造器。其内部公开、非inner的Factory标注AutoService并实现RoleFactory；create普通调用SentryRole(arguments, environment)，不反射构造Role。Arguments、Factory、业务Binder与专用实现都留在SentryRole同名文件的类内部。
 
-Role不再承担无参提供者/工厂职责，不保留Role.Runtime层。运行中的Role可通过Context访问Android能力，并按业务需要使用Room、SQLite或其他存储；框架既不强制数据库依赖，也不禁止它。
+运行中的Role可通过Context访问Android能力，并按业务需要使用Room、SQLite或其他存储；框架既不强制数据库依赖，也不禁止它。
 
 ## 角色与资源引导
 
@@ -127,12 +127,8 @@ flowchart TB
 
 新增角色不修改中央枚举、注册名单、参数/endpoint联合或数据库角色恢复分派；不假设GPU需要Room表。当前容器关系及一个sentry对应一个gofer的规则由Supervisor业务层维护，不成为注册条件。
 
-## 构建、性能与验收
+## 构建边界
 
-Google auto-service/auto-service-annotations保持；Android采用AGP官方legacy-kapt，JVM处理器保持原kapt。Room KSP和普通Service组件生成各自独立。生成标准META-INF/services元数据，不手写第二份SPI文件。[AGP兼容说明](https://developer.android.com/build/migrate-to-built-in-kotlin)
+Google auto-service 生成标准 META-INF/services 元数据，Android 模块使用 AGP 官方 legacy-kapt，不手写第二份 SPI 文件；Room KSP 与普通 Service 组件生成各自独立。[AGP兼容说明](https://developer.android.com/build/migrate-to-built-in-kotlin) release 只为 RoleFactory 提供者及其无参构造器保留混淆规则；普通 Role 由 Factory 直接构造，不需要 keep 规则。
 
-各Factory可以是角色类内部的公开非inner嵌套类；release使用精确RoleFactory提供者及无参构造器规则，验证SPI合并/混淆。普通Role由Factory正常调用构造器，不要求无参，也不要求提供者keep规则。
-
-ServiceLoader使用API26可用的load/iterator、显式APK ClassLoader；一次单线程枚举完成后共享只读map，不共享可变ServiceLoader迭代器。后续按需查map，guest执行/stub借还/native缓存访问不做发现或反射创建。
-
-验收：新增不使用DB的测试Role及其Factory后即可发现/启动/停止/恢复；另验证可使用Context/业务DB的角色、公开嵌套Factory、重复ID、参数错配、并发初始化、角色不共享、枚举不装native、取消/关闭、release SPI打包与冷启动成本。
+ServiceLoader 使用 API26 可用的 load/iterator 与显式 APK ClassLoader；一次单线程枚举后共享只读 map，不共享可变迭代器。guest 执行、stub 借还与原生缓存访问不做发现或反射创建。验收项见[测试](../development/testing.md#worker-与空闲-stub)。

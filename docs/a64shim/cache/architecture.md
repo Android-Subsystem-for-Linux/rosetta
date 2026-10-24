@@ -19,7 +19,7 @@ flowchart TB
 
 Kotlin 将 `Context.dataDir.absolutePath` 传给 `Executor`。路径只在 Rust 定义，不增加 Worker 出生字段、PB 字段或 Room DAO。每个 executor 的后台线程按需打开一个长期连接，退出时关闭；数据库不可用不阻止 guest 本地翻译。
 
-`cache.db` 的 schema 只在 `a64shim/src/runtime/sys/cache.sql` 定义，由 Rust 的 bundled SQLite 执行。Room 只打开 supervisor.db，Go 只打开 filesystem.db；三种引擎不打开彼此的文件。[数据库职责](../database.md)
+`cache.db` 的 schema 只在 `a64shim/src/runtime/sys/cache.sql` 定义，由 Rust 的 bundled SQLite 执行。Room 只打开 supervisor.db，Go 只打开 filesystem.db；三种引擎不打开彼此的文件。[数据库职责](../../storage/database.md)
 
 ## 访问流程
 

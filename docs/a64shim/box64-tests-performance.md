@@ -1,10 +1,10 @@
 # Box64 官方测试的整体执行成本
 
-[分层性能](x64-performance.md) · [官方测试契约](../development/x64-validation.md) · [复现附录](../development/measurements.json)
+[旧执行端文档](README.md) · [官方测试契约](../development/x64-validation.md)
 
 **当前debug APK的官方短程序完整路径通常约7～8秒，SSE4.2后续运行约40秒；原生同机Box64明显更快。** 全部34项双边原参考通过，共128次正式执行；重点六项各有首轮一对和后续五对，其余各一对。本页全部时间来自同一个最终安装产物，不沿用优化前APK的成绩。
 
-这张表回答完整程序等待多久。纯计算、同一Box64发射码在原生和Engine中的执行差额，以及syscall往返，分别见[四层测量](x64-performance.md)。这里没有把完整差额分摊给翻译器。
+这张表回答完整程序等待多久。纯计算、同一Box64发射码在原生和Engine中的执行差额，以及syscall往返，分别见[四层测量](../results/box64-native.md)。这里没有把完整差额分摊给翻译器。
 
 ## 设备与计时范围
 
@@ -99,13 +99,13 @@
 
 该证据将主要CPU开销定位到代码准备、发布和映射/源码维护。是否同一PC被重复翻译、为何重建或核对、实际缓存命中与失效次数还缺逐块计数，不能直接断言存在重译循环。
 
-采样频率1000Hz，四个Worker各自独立记录，54,546个样本、零丢失，PID/TID集合无重复。采样就绪时主执行线程累计约0.03 CPU秒，其他执行线程随后创建；开头可能未覆盖的CPU按小于约0.05秒估计。Rust符号逐allocated section核对当前APK，生成码按同期独立RX映射识别。原数据、完整栈、覆盖与限制见[当前诊断](../../tests/build/reports/sse42-current-20261019/报告.md)，身份集中在[复现附录](../development/measurements.json)。
+采样频率1000Hz，四个Worker各自独立记录，54,546个样本、零丢失，PID/TID集合无重复。采样就绪时主执行线程累计约0.03 CPU秒，其他执行线程随后创建；开头可能未覆盖的CPU按小于约0.05秒估计。Rust符号逐allocated section核对当前APK，生成码按同期独立RX映射识别。
 
 ## 已确认的成本与剩余空间
 
 SSE4.2原件包含大量比较和格式化，完整输出为30,247行、2,240,820字节（约2.14MiB）；两路完整收集并按原参考核对。C++线程测试创建十个线程，以atomic自旋门控后写入stringstream。它们同时包含运行库、同步、翻译和输出，原件工作量没有缩减。
 
-当前准备区使用[访问顺序索引与锁外快照](../storage/cache/concurrency.md#执行进程内的准备区)，独立真机诊断确认同预算的插入淘汰路径成本下降。该诊断没有覆盖整程序；本页仍显示数秒至数十秒的实际差额，不能由局部结果宣称整App加速。
+当前准备区使用[访问顺序索引与锁外快照](cache/concurrency.md#执行进程内的准备区)，独立真机诊断确认同预算的插入淘汰路径成本下降。该诊断没有覆盖整程序；本页仍显示数秒至数十秒的实际差额，不能由局部结果宣称整App加速。
 
 执行端的深克隆、发射物校验、构图、源码检查和发布已有上述CPU归因，大组候选仍需整组快照，调用方可能持Memory锁。逐块触发次数、命中与失效仍需计数；CPU占用不等于可直接节省的墙钟。旧APK采样只保留其独立身份，不转记当前结果。
 
@@ -113,6 +113,6 @@ SSE4.2原件包含大量比较和格式化，完整输出为30,247行、2,240,82
 
 Box64本体、原测试ELF、库和RC内容按文件核对。显式loader使原生/proc/self/exe指向loader；启用原件未发现self-exec、readlink或argv[0]依赖，且34项均通过原参考。这不扩展为一般self-exec程序的等价保证。
 
-两路保留相同上游参数与Box64选项，路径按环境映射。Box64也会依据ARM64 auxv选择代码；本轮未采集双方cpuext和逐块发射字节，因此不能声明实际ARM64发射逐字节相同。严格同码翻译比较仍使用[独立Engine层](x64-performance.md#2-a64shim重新翻译box64发射码的成本)。runas_app与Worker的安全域、cgroup和进程入口也不同。
+两路保留相同上游参数与Box64选项，路径按环境映射。Box64也会依据ARM64 auxv选择代码；本轮未采集双方cpuext和逐块发射字节，因此不能声明实际ARM64发射逐字节相同。严格同码翻译比较仍使用[独立Engine层](../results/box64-native.md)。runas_app与Worker的安全域、cgroup和进程入口也不同。
 
-[完整当前样本](../../tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/records.json)、[分阶段结果](../../tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/verified-phase-results.csv)和[原参考核对](../../tests/build/reports/a64shim-overnight-20261019/prepared/phone-box64-pairs/output-proofs.json)保留每次顺序、耗时、命令、输出与判定；身份统一见[复现附录](../development/measurements.json)。
+原始样本、分阶段结果与参考核对保留在被忽略的验证产物目录。

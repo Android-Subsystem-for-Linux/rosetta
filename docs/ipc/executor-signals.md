@@ -28,7 +28,7 @@ sequenceDiagram
 | 端点 | 建立时机与接收者 | 信号 | 释放 |
 |---|---|---|---|
 | 执行线程中断 | 每次 createThread 交付读端，由新 a64-exec 线程绑定自己 | SIGCHLD | 原生线程退出时释放读端；Sentry 地址空间回收时释放写端 |
-| 强制终止 | attach 交付读端，由 Engine 绑定 executor 自身进程（F_OWNER_PID） | SIGKILL，终结整个 executor 进程 | Engine 对象回收时释放读端，stop 不提前关闭；Sentry 地址空间回收时释放写端 |
+| 强制终止 | attach 交付读端，由执行端绑定 executor 自身进程（F_OWNER_PID） | SIGKILL，终结整个 executor 进程 | 执行端对象回收时释放读端，stop 不提前关闭；Sentry 地址空间回收时释放写端 |
 
 Sentry 创建 pipe，保留写端；本地 Kotlin 用 fromFd 复制读端，Binder 再复制到接收进程。ExecutorRole 用 detachFd 向 UniFFI 移交，Rust 在验证参数之前接收 OwnedFd 所有权。每一侧的临时副本在成功和失败路径均关闭。启动失败不发布 TID，不降级为数字 tgkill 或远程代发。地址空间最终退役关闭终止端点，再通过[原 Worker Binder 死亡确认](../workers/executor-pool.md#最终退役)完成回收；空闲借出/归还保留端点。
 

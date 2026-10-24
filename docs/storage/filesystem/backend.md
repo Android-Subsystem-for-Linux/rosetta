@@ -63,11 +63,7 @@ flowchart LR
 
 这些接缝的目标是完整拦住文件操作，不是逐个扩大 VFS 的元数据模型。无需适配的 statfs、锁和数据 FD 行为仍复用原实现；热数据读写不引入通用代理层。
 
-| 树内保留 | 树内撤掉 |
-|---|---|
-| 原 VFS 权限、sticky/SGID、inode 缓存及 FD 生命周期 | 完整 GuestMetadata 权限快照与 DB 变更代理 |
-| 文件操作到可选后端的接缝 | 虚拟 mode、ACL、持久 ctime/revision 的覆盖逻辑 |
-| guest xattr namespace 授权及必要 capability 清除接入 | 只更新 DB 的 chmod、固定 0600/0700 创建替代 |
+树内保留原 VFS 权限、sticky/SGID、inode 缓存及 FD 生命周期，只增加文件操作到可选后端的接缝，以及 guest xattr namespace 授权与必要 capability 清除的接入；没有虚拟 mode、ACL 或持久 revision。
 
 trusted.* 与 security.capability 的 guest 授权及清除规则仍须覆盖；移动存储层不意味着这些语义自动由普通宿主 FD 完成。写入的必要权限清除读取共享 capability 状态，不用进程内空值跳过；不存在时不发起 SQLite 写事务，不加载其他 xattr。普通读取与映射的数据路径不进入属性存储。
 
@@ -82,6 +78,6 @@ guest xattr 的本地后端也处理 symlink/socket 的 inode 属性，不因原
 - DB 事务保持短小，不包文件 I/O、RPC 或等待；计数与必要属性使用同一存储实现，通过[操作日志](recovery.md)恢复中断,读者在交付前恢复相关未完成状态。
 - 宿主挂载采用上游 InteropModeShared（cache=remote_revalidating）；文件属性读取从共享 DB 取得，不把进程内副本当永久权威。不增加持久 revision、数据库通知或轮询。具体一致性约束见[共享属性](../metadata/concurrency.md)。
 
-Stat 按所需字段组合属性；Getdents 的类型/inode 处理不为每项加载虚拟 owner/xattr。普通数据 FD 的读写和 mmap 继续原路径，不经过通用数据代理;必要 KillPriv 使用已有共享属性查询。元数据路径的 DB 成本与减少的 RPC 必须分别测量，不能提前宣称净收益。
+Stat 按所需字段组合属性；Getdents 的类型/inode 处理不为每项加载虚拟 owner/xattr。数据 FD 路径见[共享属性](../metadata/concurrency.md#统一协调)。元数据路径的 DB 成本与减少的 RPC 必须分别测量，不能提前宣称净收益。
 
 独立 tmpfs、proc、sysfs 等继续使用原文件系统，不接 FileBackend DB。assets 的只读运行挂载也不转为宿主资源文件。

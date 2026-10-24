@@ -33,7 +33,7 @@ unix.Statx(...) // → hostcompat.Statx(...)
 | `Statx` / 树外 FileBackend | FD 属性兼容，转换真实 BasicStats；不伪造 btime | 根导入、属性刷新和路径重验证经既有 BackendFile 接缝调用；无后端分支保留原 unix.Statx |
 | `Statx` / host、directfs 大小刷新与恢复 | 未经 FileBackend 的原 FD 属性调用兼容 | 仅保留这些独立调用处的前缀替换 |
 | `Syscall6` / hostfd.iovecsReadWrite | `preadv2/pwritev2` 的零 flags 兼容；偏移为 -1 时用当前位置 I/O | 恢复 hostfd 原优化/转换逻辑，在既有 syscall 边界替换前缀；不复制 iovec 或新增缓冲 |
-| `Syscall` / `RawSyscall` / hostmm | membarrier 许可判断；禁止查询时返回 ENOSYS，让原 Probe 得到能力不可用 | 保留上游 Probe、HostMemBarrier 和命令注册；替换底层调用前缀，删除外层 Android 判断 |
+| `Syscall` / `RawSyscall` / hostmm | membarrier 许可判断；禁止查询时返回 ENOSYS，让原 Probe 得到能力不可用 | 保留上游 Probe、HostMemBarrier 和命令注册；只替换底层调用前缀 |
 
 原 `hostsyscall` 的 raw 汇编与低栈职责保持上游。兼容包装不混入其 KVM/systrap 专用调用链；原调用区分 scheduler-aware 与 raw 的行为必须保留，raw 路径不做初始化、分配、日志或等待。
 
@@ -82,9 +82,9 @@ flowchart LR
     Upstream --> Original["原 unix.Statx / unix.Openat2"]
 ```
 
-产品 Gofer 使用 FileBackend.Connection；复用 fsgofer 的 Config、ConnectionOpts 与 SupportedMessages 不会进入其文件操作实现。`runsc/fsgofer/lisafs.go` 保持上游，不在 hostcompat 中保留 Openat2 包装、平台开关或逐段遍历实现。Android 挂载测试使用产品后端；Linux 测试继续覆盖未注入后端的默认路径。
+产品 Gofer 使用 FileBackend.Connection；复用 fsgofer 的 Config、ConnectionOpts 与 SupportedMessages 不会进入其文件操作实现。`runsc/fsgofer/lisafs.go` 保持上游，hostcompat 不提供 Openat2 包装。Android 挂载测试使用产品后端；Linux 测试继续覆盖未注入后端的默认路径。
 
-directfs 的根导入、属性刷新、路径重验证在后端存在时走 BackendFile；缺席时走上游原调用。O_APPEND 的最小 size 查询、checkpoint 恢复及 host 文件系统的 stdio/PTY 导入仍保留独立 Statx 兼容。无需为了撤掉这些前缀替换而新增后端 API，或让大小查询加载 DB 属性。
+directfs 的根导入、属性刷新、路径重验证在后端存在时走 BackendFile；缺席时走上游原调用。O_APPEND 的最小 size 查询、checkpoint 恢复及 host 文件系统的 stdio/PTY 导入使用独立 Statx 兼容，大小查询不加载 DB 属性。
 
 ## 其他宿主差异
 
@@ -93,9 +93,9 @@ directfs 的根导入、属性刷新、路径重验证在后端存在时走 Back
 | mmap_min_addr | SystemMMapMinAddr 的读取与 Android 不可读处理集中在 hostcompat；原 platform 类型/API 保留，Linux 原错误行为保留 |
 | CPU / auxv | 复用上游 cpuid/hostos，Android 的 Linux ABI 接入不等同于 syscall 版本回退；不为测试更改 guest CPU 数量 |
 | Rust seccomp 安装 | 原生边界内保留 seccomp SPEC_ALLOW → EINVAL/ENOSYS 时 prctl 安装同一策略；不经 Go/ART 转发 |
-| 源码读取故障 | a64shim 保留仅同 PID 的 process_vm_readv 回退；不并入 Go 的版本框架 |
+| 源码读取故障 | 执行端保留仅同 PID 的 process_vm_readv 回退；不并入 Go 的版本框架 |
 | TTY | [真实 PTY FD](../runtime/kernel-capabilities.md#真实-pty-fd) 使用原 host TTY 导入与 ioctl；暂不做降级，保留真实宿主错误，不修改 SELinux 或伪造 ioctl 结果 |
-| memfd | 固定原生路径，创建失败报错；不恢复普通文件/ashmem 降级 |
+| memfd | 固定原生路径，创建失败报错，没有普通文件/ashmem 降级 |
 
 不以 EPERM/EACCES、只读或 I/O 错误触发功能替代，不用 SIGSYS 模拟，不改 LISAFS/systrap 的协议与共享布局。
 

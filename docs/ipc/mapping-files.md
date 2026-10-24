@@ -28,9 +28,9 @@ Sentry 维护映射资源与确认状态；executor 维护关联和实际 FD。�
 
 ## 复用为什么成立
 
-[原 AddressSpace.MapFile 约定](../../third_party/gvisor/pkg/sentry/platform/platform.go#L365)要求：映射存在期间，调用方持续持有对应页引用。[DataFD](../../third_party/gvisor/pkg/sentry/memmap/memmap.go#L516)的就绪等待原样保留。hosted 不额外 IncRef 页、不增加树内生命周期钩子。
+[原 AddressSpace.MapFile 约定](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/pkg/sentry/platform/platform.go#L365)要求：映射存在期间，调用方持续持有对应页引用。[DataFD](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/pkg/sentry/memmap/memmap.go#L516)的就绪等待原样保留。hosted 不额外 IncRef 页、不增加树内生命周期钩子。
 
-当前提供者的 FD 在对象生命周期内固定。例外是 [Gofer 共享句柄升级](../../third_party/gvisor/pkg/sentry/fsimpl/gofer/gofer.go#L2252)：保留数字、由只读升级为同一文件的可读写打开描述；默认模式下上游明确允许并发只读映射继续使用旧描述。
+当前提供者的 FD 在对象生命周期内固定。例外是 [Gofer 共享句柄升级](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/pkg/sentry/fsimpl/gofer/gofer.go#L2194)：保留数字、由只读升级为同一文件的可读写打开描述；默认模式下上游明确允许并发只读映射继续使用旧描述。
 
 因此，关联复用需要证明的是“此引用仍能完成本次映射”，无须复制每次等价的打开描述替换。相同 FileKey 的只读映射可以继续使用已交付只读引用；首次可写映射发现能力不足时，固定当前 FD 并更新关联。后续使用已确认可读写引用。
 
@@ -133,7 +133,7 @@ Sentry 管理身份、使用量和确认状态；实际 FD 只由 executor 的 O
 
 ### 容量与保留集合如何自适应
 
-初始目标为64份闲置引用，真实上限来自 [ResourcePressureChanged](executor-control.md#resourcepressurechanged)。上限计算为 `max(0, 当前闲置数 + FD软上限 − 实际打开FD数 − fd_reserve)`；余量由 a64shim 在通知中声明。快照包含活跃、待退役、ART 等进程内 FD，也包含资源表退役后仍被 Arc 持有的 FD；不能用资源表条目数代替实际占用。采样是余量提示，实际 dup/mmap 仍返回真实宿主错误。
+初始目标为64份闲置引用，真实上限来自 [ResourcePressureChanged](executor-control.md#resourcepressurechanged)。上限计算为 `max(0, 当前闲置数 + FD软上限 − 实际打开FD数 − fd_reserve)`；余量由执行端在通知中声明。快照包含活跃、待退役、ART 等进程内 FD，也包含资源表退役后仍被 Arc 持有的 FD；不能用资源表条目数代替实际占用。采样是余量提示，实际 dup/mmap 仍返回真实宿主错误。
 
 | 状态 | 职责与边界 |
 |---|---|
@@ -162,14 +162,14 @@ LRU 优先近期访问；LIRS（Low Inter-reference Recency Set）保留重复�
 | Release | 原 unmap 后排空全部非引导闲置引用并确认，不把它们带入空闲 stub |
 | 断连 / 最终关闭 | 撤销原连接和执行端，按既有死亡确认顺序清空引用与索引 |
 
-回收协程以100ms定时复核年龄；100ms是开始安排的阈值，实际完成还受调度、原 syscallThreadMu 竞争和控制往返影响。a64shim 主动推送显著压力变化，接收端只合并最新快照并唤醒该协程；协程持原锁应用预算与退役，不进行定时资源查询。压力收缩产生的待退役批次立即安排，不等待数量或年龄门槛。必要交付和退役确认继续与原 mmap 串行化，未知结果关闭原连接，不猜测接管状态。
+回收协程以100ms定时复核年龄；100ms是开始安排的阈值，实际完成还受调度、原 syscallThreadMu 竞争和控制往返影响。执行端主动推送显著压力变化，接收端只合并最新快照并唤醒该协程；协程持原锁应用预算与退役，不进行定时资源查询。压力收缩产生的待退役批次立即安排，不等待数量或年龄门槛。必要交付和退役确认继续与原 mmap 串行化，未知结果关闭原连接，不猜测接管状态。
 
-接收端只有在 retired 非空时才检查现有关联是否仍指向待退役资源。最后引用可能继续由映射或 DBT 读取者持有；表中退役并不等同于立即关闭 FD。[DBT 共享缓存数据库](../storage/cache/architecture.md)独立管理生命周期。
+接收端只有在 retired 非空时才检查现有关联是否仍指向待退役资源。最后引用可能继续由映射或 DBT 读取者持有；表中退役并不等同于立即关闭 FD。
 
-实际 AMS Worker 的命中率、首次交付与锁等待见[真机诊断](../development/mapping-fd-performance.md)。自适应目标是避免固定预算循环的全未命中退化并控制资源开销。较大候选的采样噪声和较长观测跨度可能使目标容量偏大；实际 FD 按需保留，不预留目标数量的 FD。有界预测、阶段切换和并发资源变化仍有成本，不承诺所有输入最优。
+自适应目标是避免固定预算循环的全未命中退化并控制资源开销。较大候选的采样噪声和较长观测跨度可能使目标容量偏大；实际 FD 按需保留，不预留目标数量的 FD。有界预测、阶段切换和并发资源变化仍有成本，不承诺所有输入最优。
 
 ## 边界
 
 映射只有这一条交付路径:没有逐 mmap 的单次 FD 交付、待用槽、逐映射 fstat,也不按 inode 合并实际 FD。DBT 的别名判断使用独立的底层内容身份,同一文件不同权限的引用之间仍保留代码失效关联。
 
-改动只在 hosted / a64shim 接入里。gVisor 树内、LISAFS、systrap ABI、暂停与代码失效策略、W^X、assets 来源、普通 UID 与 512 Worker、真实宿主错误都保持既定边界。
+实现只在 hosted 接入与执行端里；gVisor 树内、LISAFS 与 systrap ABI 不变（[systrap 规则](../gvisor/systrap.md#规则)）。

@@ -19,13 +19,13 @@ tests/upstream/compare.py <结果目录>/summary.json
 
 `SUPPLEMENTAL_TIMEOUT=900`仅给没有上游测试声明的5个ELF设置补充诊断预算，不覆盖任何上游目标。缺少该显式值时停止运行并报告来源缺口；完整名单与预算来源见[时限规则](../../docs/development/upstream-tests.md#超时口径)。
 
-`compare.py`先核对实际分片、截止时间和固定release策略，再按 `reference/pass-sets.json` 中的历史通过集合(原 231 项、冻结 240 项、250 项及上一冻结 252 项)逐项检查回退和未运行的目标,并检查至少 229 项通过;不满足时以非零退出。设备 `/data` 剩余空间低于约 500 MB 时,系统会回收应用缓存目录,跑之前先用 `adb shell df -h /data` 确认。
+`compare.py`先核对实际分片、截止时间和固定release策略，再按 `reference/pass-sets.json` 中的历史通过集合(原 231 项、冻结 240 项、250 项及上一冻结 252 项)逐项检查回退和未运行的目标,并检查至少 229 项通过;不满足时以非零退出。
 
 runsc 是 Mac 本机程序，通过指定 serial 的 adb content/反向 gRPC 隧道接入 Android。runner 在本机保留 OCI bundle；测试 ELF、rootfs 和宿主 bind 源仍交付到设备。不推送或运行设备版 runsc。接口与启动逻辑见[CLI 接入](../../docs/ipc/runsc-grpc.md)。
 
-真机依照授权使用应用自身 UID 清数据，再 `adb install -r` 覆盖安装，不卸载；同样从空数据开始。运行容器或 baseline 时禁止安装。
+设备规则（清数据、安装时机、前台条件）见[测试](../../docs/development/testing.md#设备规则)。
 
-`adb install` 安装的调试包处于 `run-from-apk` 状态,每个 Worker 进程出生时都要现场处理 dex;安装后执行一次 `cmd package compile`(调试包会落到 `verify`),与正式安装后的状态一致,真机上可把单个容器的启动从约 4.7 秒降到约 3.1 秒。`freeze.json` 记录实际的 `dexopt` 状态。已有固定 ELF 时无需再次 `fetch_build.sh`。`TARGETS='mount_test cgroup_test'` 选择目标；`GTEST_FILTER` 仅用于定点诊断，结果记录过滤条件，不能冒充完整目标。`TEST_RESULT_DIR` 指向新的结果目录；缺省使用 `tests/build/upstream/arm64/runs/<时间>`，已冻结目录不能覆盖。
+安装后的 dexopt 见[构建](../../docs/development/building.md#常用命令)；`freeze.json` 记录实际的 `dexopt` 状态。已有固定 ELF 时无需再次 `fetch_build.sh`。`TARGETS='mount_test cgroup_test'` 选择目标；`GTEST_FILTER` 仅用于定点诊断，结果记录过滤条件，不能冒充完整目标。`TEST_RESULT_DIR` 指向新的结果目录；缺省使用 `tests/build/upstream/arm64/runs/<时间>`，已冻结目录不能覆盖。
 
 ## 执行与覆盖
 
@@ -58,4 +58,4 @@ TEST_KIND=probe TEST_BIN_DIR="$PWD/tests/build/probes/arm64/bin" \
   RUNSC_DEVICE=<设备> tests/upstream/runner.sh
 ```
 
-隔离目标通过测试APK的公开AIDL执行器运行，每子项独立Kernel；两个执行入口共用由上游解析的分片清单与独立时限。普通目标继续走Mac CLI。CLI 超时先 SIGTERM 有界收尾，再必要时强杀，结果仍记超时。详见[隔离测试执行边界](../../docs/development/isolated-tests.md)。
+隔离目标通过测试APK的公开AIDL执行器运行，每子项独立Kernel；两个执行入口共用由上游解析的分片清单与独立时限。普通目标继续走Mac CLI。CLI 超时先 SIGTERM 有界收尾，再必要时强杀，结果仍记超时。详见[隔离目标的执行](../../docs/development/upstream-tests.md#隔离目标的执行)。

@@ -55,9 +55,46 @@ flowchart TB
 
 宿主 UDS、connector、FIFO 和 PTY 使用 App 内 Android SDK/JNA 夹具。普通 `run-as` helper 的 UID 相同不等于 SELinux 域相同，不能代替实际 App 夹具。
 
-宿主夹具和隔离目标共用一次 instrumentation，结束并确认回收后再开始 CLI 阶段。隔离目标通过公开 AIDL 运行，最多两个活动 Kernel；每子项仍创建并删除独立容器，计时包含枚举、创建、执行和收尾。实现边界见[隔离测试执行边界](isolated-tests.md)。禁止在正在运行的 CLI 目标之间反复启动 instrumentation，因为 AMS 会在 instrumentation 起止时终止目标包进程。夹具只存在于 Android 测试 APK，不进入产品角色、Service 或协议。
+宿主夹具和隔离目标共用一次 instrumentation，结束并确认回收后再开始 CLI 阶段。隔离目标通过公开 AIDL 运行，最多两个活动 Kernel；每子项仍创建并删除独立容器，计时包含枚举、创建、执行和收尾。执行结构见[隔离目标的执行](#隔离目标的执行)。禁止在正在运行的 CLI 目标之间反复启动 instrumentation，因为 AMS 会在 instrumentation 起止时终止目标包进程。夹具只存在于 Android 测试 APK，不进入产品角色、Service 或协议。
 
-两阶段之间先打开已安装 App 的主界面，恢复部分真机 ROM 对后台前台服务门铃的启动条件。此步骤不安装 APK、不更改系统后台策略，也不改变 guest 输入或目标计时预算。
+两阶段之间先打开已安装 App 的主界面：部分真机 ROM 在 instrumentation 结束后拒绝 shell 从后台启动前台服务，打开界面恢复正常启动条件（见[测试](testing.md#设备规则)）。此步骤不安装 APK、不更改系统后台策略，也不改变 guest 输入或目标计时预算。
+
+## 隔离目标的执行
+
+```mermaid
+flowchart TB
+    R["Mac 上游运行器<br/>固定 ELF / OCI / 子项清单"] --> A["一次 Android instrumentation"]
+    A --> T["隔离测试运行器<br/>公开 AIDL / 最多两个活动 Kernel"]
+    T --> S["Supervisor"]
+    S --> K["每子项新容器、新 Kernel<br/>同上游 shard 的子项共用时限"]
+    K --> O["原始 stdout / stderr / 退出码<br/>完整覆盖与冻结结果"]
+    R --> C["普通目标：Mac CLI 原执行链"]
+    V["独立 CLI 验证"] --> P["content / gRPC / AIDL<br/>冷暖启动、并发、stdio、取消与故障"]
+```
+
+| 验证对象 | 入口与约束 |
+|---|---|
+| 上游声明隔离的目标 | `cgroup_test`、`proc_isolated_test`、`socket_inet_loopback_isolated_test`；按原声明每子项新Kernel，Jobs2 |
+| 外部宿主夹具 | 原 PTY/UDS/FIFO 测试继续在 App 域运行，复用同一份通用 guest 执行逻辑 |
+| 其余上游目标 | 继续由Mac CLI执行；全部分片数来自固定release配置 |
+| Mac CLI | API26/API36 原产品集成测试；增加连续命令验证，单独报告启动成本 |
+
+验收按[上游超时口径](upstream-tests.md#超时口径)为每次目标/分片执行设置时限；同 shard 内包含每个 Kernel 的创建、运行、输出和删除，不为单个子项重新计时。预算由Mac运行器解析上游后随测试输入传入，Android不另设默认时限。每个分片获得许可时开始计时，同分片内顺序创建和运行隔离子项。
+
+### 实现边界
+
+| 文件范围 | 职责 |
+|---|---|
+| App 的 Android 测试代码 | UpstreamTarget管理分片许可、截止时间与覆盖；UpstreamGuest统一执行和回收，宿主夹具与隔离运行器复用公开AIDL、退出监听与输出管道 |
+| `tests/upstream/case_config.py` 与测试 | 统一选择测试入口、传递既有 OCI、冻结输入、汇总原始结果；保持固定隔离与分片规则 |
+
+运行器使用协程和两个分片许可；每个分片单独启动上游预算，包含清单复核、创建、执行和收尾，取消会关闭本次 FD、删除本次容器并等待收尾。沿用既有OCI输入与公开AIDL。运行器仅存在于测试APK，生产的Go/Rust绑定、RPC、FGS、Worker和构建机制保持原设计。
+
+CLI超时先发SIGTERM，给现有清理路径一个有界收尾机会，再在确实不退出时SIGKILL；结果仍记超时，收尾时间不能改为测试通过。SIGKILL不能执行CLI的finally，不能保证自动移除adbd中的reverse；回收仅作用于本次拥有的映射，不使用remove-all。
+
+外部夹具和隔离阶段先完成，再启动 CLI 阶段；运行中的容器之间不插入 instrumentation。原始 ELF、参数、子项、跳过规则和参考输出保持上游。
+
+测试绑定Supervisor前，按App正常入口显式启动既定前台服务，再以普通绑定取得公开AIDL。服务的started生命周期覆盖不同测试类之间的解绑与重绑，避免仅靠自动绑定创建的服务在前一类结束时销毁。测试结束释放自己的绑定，前台服务仍沿用产品生命周期；不改变Worker启动方式或系统后台策略。
 
 ## 子项隔离与分片
 

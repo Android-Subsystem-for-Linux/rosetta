@@ -20,8 +20,8 @@ Go 主进程直接调用现有 `roles/sentry.Boot/Start/WaitDone/Stop`，内部�
 python3 shim/tools/hosted-tests/build.py tests/build/reports/shim-hosted-build
 ```
 
-构建直接复用 `core/go.mod`，不需要 overlay、单独的 Go module 或生产源码改动。standalone 使用既有 `go:embed` 资源后端，保留框架正常装配；没有 APK assets 副本目录入口。当前命令只用于 A64；原版 Box64 没有被集成到新 shim。
+构建直接复用 `core/go.mod`，不需要 overlay、单独的 Go module 或生产源码改动。standalone 使用既有 `go:embed` 资源后端，保留框架正常装配；没有 APK assets 副本目录入口。本工具当前验收 shim 的 A64 路径；rootfs 中的 x86_64 ELF 会由既有 binfmt 选择原版 Box64，这种运行不能作为 shim 自带 x64 前端的验证。
 
 报告目录保存实际二进制哈希、构建命令、设备属性、原执行参数、guest stdout/stderr、完整诊断日志和退出状态。Go 构建同时记录 HEAD 与实际 `core.patch`，绑定实际编译的接缝修改。Go mobile 初始化可能重定向原 stderr，因此驱动显式恢复到 `hosted.log`；Rust peer 的测试 logger 同样写 stderr，保留具体 DecodeError、guest PC 和真实进程退出信息。解码或执行失败不会用另一个程序、解释器或缩减输入代替。
 
-`result.json` 的 `start_ms` 包含普通角色、文件系统、内核与初始 ELF 装配；`wait_ms` 是 `Start` 返回后等待 guest init 退出的时间；`shutdown_ms` 是 `WaitDone/Stop` 的调用成本；`total_ms` 还包括子进程回收等收尾。这些字段是工具内的阶段时间，不能把 `wait_ms` 当成全部生成代码的执行时间。当前普通程序的原生对照见[性能说明](../../../docs/development/performance.md#新-shim-的分层成本)；仍未验证 APK 产品或原版 gVisor 的同层差额。
+`result.json` 的 `start_ms` 包含普通角色、文件系统、内核与初始 ELF 装配；`wait_ms` 是 `Start` 返回后等待 guest init 退出的时间；`shutdown_ms` 是 `WaitDone/Stop` 的调用成本；`total_ms` 还包括子进程回收等收尾。这些字段是工具内的阶段时间，不能把 `wait_ms` 当成全部生成代码的执行时间。当前普通程序的原生对照见[分层成本](../../../docs/results/shim.md)。

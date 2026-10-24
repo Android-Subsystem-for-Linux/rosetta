@@ -1,10 +1,10 @@
 # DBT 执行模型
 
-[文档目录](../README.md) · [块翻译](translation.md) · [源码一致性](consistency.md) · [性能](performance.md)
+[文档目录](../README.md) · [块翻译](translation.md) · [源码一致性](consistency.md) · [性能](../development/performance.md)
 
 executor 进程里的 a64shim 扮演上游 systrap 的 stub:Sentry 照常通过 sysmsg 与 context queue 派发 guest 线程,a64shim 的原生线程取到 context 后翻译并执行 guest 的 arm64 代码,遇到 syscall、缺页或信号再把 context 交回 Sentry。guest 是 arm64、宿主也是 arm64,所以绝大多数指令原样发射,DBT 只处理三件必须虚拟化的事。
 
-x86_64 程序由 [Box64](box64.md) 先生成 arm64 代码；Box64 本体、包装库和生成的代码都经过 a64shim，执行端并不直接解释 x86 指令。
+x86_64 程序由 [Box64](../x64/box64.md) 先生成 arm64 代码；Box64 本体、包装库和生成的代码都经过 a64shim，执行端并不直接解释 x86 指令。
 
 ## 三项虚拟化
 
@@ -35,7 +35,7 @@ sequenceDiagram
 
 guest 线程与原生线程解绑:同一个 context 下次可能被另一个 a64-exec 线程领取。GPR、Q 寄存器、NZCV、FPCR/FPSR、TLS 与逻辑 PC/SP/LR 在交接时完整写回,Sentry 看到的现场与上游 stub 一致。
 
-执行线程支持HWCAP_DIT时，DIT也属于客体现场：正常出口保存执行后的值，同步故障从故障帧合并当前DIT与NZCV。字段选择使用该线程既有CPU能力标记，其余PSTATE沿用客体影像，不把宿主缓解或模式位复制进来。不支持DIT的线程保留原字段边界。置位/清位、正常出口与真实故障的完整现场验证见[测量附录](../development/measurements.json)的“DIT故障现场”。
+执行线程支持HWCAP_DIT时，DIT也属于客体现场：正常出口保存执行后的值，同步故障从故障帧合并当前DIT与NZCV。字段选择使用该线程既有CPU能力标记，其余PSTATE沿用客体影像，不把宿主缓解或模式位复制进来。不支持DIT的线程保留原字段边界。
 
 执行线程的宿主 nice 沿用上游 systrap 初始化线程 nice+1 的规则，经 ExecutorBootstrap 交给 Rust，在原生线程出生时设置。guest 的 nice 由虚拟内核维护。宿主调度属于独立执行条件，不能用混合负载的波动评价翻译质量，见[分层性能研究](../development/performance.md)。
 
@@ -57,8 +57,8 @@ flowchart TB
 
 - 进程级代码区(`arena`)按两级 radix 跳转表索引 guest PC → 宿主入口,入口只有在完整的故障回译索引就绪、指令缓存同步之后才开放。
 - 执行线程从不等待缓存:`try_lock` 失败或后台尚未准备好就当 miss,本地编译。
-- 准备区的查询与访问顺序由同一状态维护；执行侧只在锁内取得不可变引用，深克隆、重定位和源码核对在锁外完成。淘汰、并发快照寿命和估算预算见[缓存并发契约](../storage/cache/concurrency.md#执行进程内的准备区)。
-- 后台缓存线程有工作才唤醒，预取优先，保存合批；按 group 查找完整文件，兼容结果跨容器复用。缓存包格式和回收见[缓存存储](../storage/cache/storage.md)与[并发契约](../storage/cache/concurrency.md)。
+- 准备区的查询与访问顺序由同一状态维护；执行侧只在锁内取得不可变引用，深克隆、重定位和源码核对在锁外完成。淘汰、并发快照寿命和估算预算见[缓存并发契约](cache/concurrency.md#执行进程内的准备区)。
+- 后台缓存线程有工作才唤醒，预取优先，保存合批；按 group 查找完整文件，兼容结果跨容器复用。缓存包格式和回收见[缓存存储](cache/storage.md)与[并发契约](cache/concurrency.md)。
 - 同一 executor 被复用时,旧映射、源码页索引、generation 与分支缓存按 [空闲 stub](../workers/executor-pool.md) 的规则清理。
 
 ## 原生边界

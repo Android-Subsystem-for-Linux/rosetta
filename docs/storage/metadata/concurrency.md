@@ -39,7 +39,7 @@ DB 的提交顺序决定共享属性变更的顺序。并发修改同一个字�
 
 最后名字删除与最后打开引用释放是两个不同事件。所有权/xattr 不在 unlink 时立即删除；仍有原 FD 的进程继续通过同一 dev/ino 读写 DB。容器退出、删除或新建都不重置旧 inode 的属性。
 
-确认创建新 inode 时先清同 ID 的旧记录，防止编号复用继承旧属性。无需全局 FD 引用表，代价是销毁后的残留行可能保留到 ID 再次使用，见[生命周期](overview.md#inode-生命周期)。不把残留行称为活 inode，也不承诺立即释放所有 DB 空间。
+新 inode 的旧记录重置与残留行见[生命周期](overview.md#inode-生命周期)。
 
 所核对的 [fakeroot 1.25.3 process_unlink](https://sources.debian.org/src/fakeroot/1.25.3-1.1/faked.c)依据最后名字计数删除节点，并未因此提供完整的跨进程 FD 属性生命周期。这不能作为更强保证的依据。
 

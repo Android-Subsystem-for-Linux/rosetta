@@ -1,6 +1,6 @@
 # QEMU TCG 与参考实现
 
-[块翻译](translation.md) · [控制流区域](control-flow.md) · [性能测量](performance.md)
+[块翻译](translation.md) · [控制流区域](control-flow.md) · [性能测量](../development/performance.md)
 
 **借鉴编译期分析、直接链接和快慢路径组织，保留 a64shim 的同 ISA 直接发射。其他项目的跑分不能转记为本项目收益。**
 
@@ -39,4 +39,4 @@ flowchart LR
 
 目标表索引、寄存器压力和重复轮询仍有研究空间，但需先测真实负载中的占比。扩容、增加地址计算或省掉一次检查，都不自动带来净收益；中断上限、源码一致性与精确故障现场必须保持。
 
-MAMBO、Frida Stalker、Box64 与 DynamoRIO 的对应源码见[参考实现](translation.md#参考实现)。当前真机成绩、冷成本和仍超过两倍的情况集中在[性能](performance.md)，不在各架构页重复保存历史跑分。
+MAMBO、Frida Stalker、Box64 与 DynamoRIO 的对应源码见[参考实现](translation.md#参考实现)。当前真机成绩、冷成本和仍超过两倍的情况集中在[性能](../development/performance.md)，不在各架构页重复保存历史跑分。

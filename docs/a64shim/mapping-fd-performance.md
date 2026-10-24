@@ -1,6 +1,6 @@
 # 映射 FD 的真机诊断
 
-[映射契约](../ipc/mapping-files.md) · [验收](validation.md) · [产物与输入](measurements.json)
+[映射契约](../ipc/mapping-files.md) · [验收](../development/validation.md)
 
 **自适应缓存下，128文件逐个循环的完整执行闲置复用率为90.05%，512文件循环为89.86%；这包含冷启动与学习期。128文件循环的映射锁等待 p50 为0.89µs。首次交付 FD 的 p50 约1.50～2.79ms，仍属于冷路径成本。** 本页为实际 AMS Worker 的 debug 诊断 APK 绝对成本，没有原生对照。
 

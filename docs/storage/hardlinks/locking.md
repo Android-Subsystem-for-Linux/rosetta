@@ -15,7 +15,7 @@ flowchart LR
     C --> A
 ```
 
-- 目录打开标志固定为 `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`；不使用 O_PATH，不创建锁文件。API26/API36 的 App UID 独立进程探针已验证目录互斥、共享读者及退出/SIGKILL 释放；同一 FD 的本地读者生命周期也由产品测试覆盖，见[成本与验证](../filesystem/performance.md)。
+- 目录打开标志固定为 `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`；不使用 O_PATH，不创建锁文件。API26/API36 的 App UID 独立进程探针已验证目录互斥、共享读者及退出/SIGKILL 释放；同一 FD 的本地读者生命周期也由产品测试覆盖。
 - 每个 Backend 用固定 256 槽保存按需打开的桶 FD。l2s 根目录另承载名称屏障,共最多 257 个协调目录 FD。没有逐文件锁对象表、根注册表或动态分裂。
 - 单桶使用进程内 RWMutex：排他访问持有写锁和 `LOCK_EX`；首个共享读者取得 `LOCK_SH`，最后一个读者才 `LOCK_UN`。读者计数由独立 Mutex 保护，不能每个读者各自提前解锁同一 FD。
 - 活跃操作持有实例锁租约；Close 停止新租约，等已有租约结束后关闭目录 FD。实例管理 Mutex 不跨 flock 等待或文件操作持有。

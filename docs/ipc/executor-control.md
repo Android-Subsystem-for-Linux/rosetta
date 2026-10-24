@@ -2,11 +2,11 @@
 
 [文档目录](../README.md) · [映射文件参数](mapping-files.md)
 
-**同一条预连接 D-Bus P2P 连接承载双向控制：Sentry 调用 FilesUpdated 交付映射资源，a64shim 反向调用 ResourcePressureChanged 通知进程资源压力。中断和强制终止使用[执行端信号 pipe](executor-signals.md)。DBT 持久缓存由 a64shim 后台直接访问共享 cache.db。**
+**同一条预连接 D-Bus P2P 连接承载双向控制：Sentry 调用 FilesUpdated 交付映射资源，执行端反向调用 ResourcePressureChanged 通知进程资源压力。中断和强制终止使用[执行端信号 pipe](executor-signals.md)。**
 
 ```mermaid
 flowchart LR
-    S["Sentry · Go"] -->|"ExecutorControl.FilesUpdated<br/>导入 / 关联 / 退役"| E["executor · a64shim"]
+    S["Sentry · Go"] -->|"ExecutorControl.FilesUpdated<br/>导入 / 关联 / 退役"| E["executor · 执行端"]
     E -->|"SentryControl.ResourcePressureChanged<br/>初始快照 / 显著压力变化"| S
     S -->|"成功收件回复"| E
     E -->|"确认文件更新序号"| S
@@ -14,28 +14,26 @@ flowchart LR
 
 | 方向 | 对象路径 | 接口 / 方法 |
 |---|---|---|
-| Sentry → a64shim | `/com/github/rosetta/Executor` | `com.github.rosetta.ExecutorControl.FilesUpdated` |
-| a64shim → Sentry | `/com/github/rosetta/Sentry` | `com.github.rosetta.SentryControl.ResourcePressureChanged` |
+| Sentry → 执行端| `/com/github/rosetta/Executor` | `com.github.rosetta.ExecutorControl.FilesUpdated` |
+| 执行端→ Sentry | `/com/github/rosetta/Sentry` | `com.github.rosetta.SentryControl.ResourcePressureChanged` |
 
 两端复用原 Unix socketpair、EXTERNAL 认证与 UNIX_FD 协商，不依赖总线 daemon。接口生命周期与原控制连接一致，同一 Sentry 内借出/归还不重新 attach。资源压力反馈不会自行删除 Sentry 仍认为存在的 FD 关联。
 
 ## FilesUpdated
 
-原子应用源 FD 关联增删、打开描述导入/退役；[全部参数](mapping-files.md#filesupdated-参数)。新 FD 按标准 UNIX_FD 交付，已有资源只改关联。完整更新确认后才提交依赖它的原 mmap。
-
-冷路径在 Sentry dup 固定当前借用 FD，持有到确认或失败关闭；executor 用标准 OwnedFd / Arc 管理收到的引用，关联表和现有映射共享引用，不为入表再 dup。重复批次不重复接管 FD，失败释放本批资源，不能留下半批状态。引用回收见[映射文件](mapping-files.md#引用与回收)。
+原子应用源 FD 关联增删与打开描述导入/退役；参数、顺序与引用回收见[映射文件](mapping-files.md#filesupdated-参数)。
 
 ## ResourcePressureChanged
 
-a64shim 主动调用，D-Bus 原生签名为 `uuu → 空回复`。三个 `UINT32` 输入依次为软上限、实际打开数和保留余量。普通成功回复仅确认快照已收件；预算应用及资源退役由原映射回收协程执行。
+执行端主动调用，D-Bus 原生签名为 `uuu → 空回复`。三个 `UINT32` 输入依次为软上限、实际打开数和保留余量。普通成功回复仅确认快照已收件；预算应用及资源退役由原映射回收协程执行。
 
 | 字段 | 含义 |
 |---|---|
 | fd_soft_limit | 当前进程 RLIMIT_NOFILE 软上限，按 FD 整数域截到 INT32_MAX；支持合法的0软上限 |
 | open_fd_count | `/proc/self/fd` 的实际打开数，包括监测器长期持有的目录 FD；降低软上限后允许超过软上限 |
-| fd_reserve | a64shim 声明的交付与其他原生打开操作余量，当前为64；Sentry 使用消息中的值 |
+| fd_reserve | 执行端声明的交付与其他原生打开操作余量，当前为64；Sentry 使用消息中的值 |
 
-Sentry 在认证前注册接收端。连接就绪后，a64shim 首先推送快照；Sentry 等待该推送初始化预算。此后只在显著变化时通知，Sentry 不定时查询。D-Bus 负责类型检查及请求与回复匹配。上限或数量超出 INT32_MAX、保留余量为0或超出 INT32_MAX 时拒绝收件；方法失败、通知超时或连接关闭沿现有失败路径终止原连接，不原地重连或猜测状态。通知不携带或转移 FD。
+Sentry 在认证前注册接收端。连接就绪后，执行端首先推送快照；Sentry 等待该推送初始化预算。此后只在显著变化时通知，Sentry 不定时查询。D-Bus 负责类型检查及请求与回复匹配。上限或数量超出 INT32_MAX、保留余量为0或超出 INT32_MAX 时拒绝收件；方法失败、通知超时或连接关闭沿现有失败路径终止原连接，不原地重连或猜测状态。通知不携带或转移 FD。
 
 ### 压力检测与合并
 
@@ -56,8 +54,8 @@ Sentry 在认证前注册接收端。连接就绪后，a64shim 首先推送快�
 ```mermaid
 sequenceDiagram
     participant M as Sentry 映射线程
-    participant E as a64shim 文件表
-    participant P as a64shim 监测器
+    participant E as 执行端文件表
+    participant P as 执行端监测器
     participant R as Sentry 通知接收端
     participant C as Sentry 回收协程
     M->>E: FilesUpdated（持原映射锁）
@@ -77,6 +75,6 @@ sequenceDiagram
 
 ## 生命周期与边界
 
-控制连接关闭使 subprocess 不可继续执行，并唤醒原等待路径；它不确认原生线程已经停止。最终退役先撤销终止 pipe，再等待[原 Worker Binder 死亡](../workers/executor-pool.md#最终退役)，随后回收共享分配与长期文件引用。同步帧和临时 FD 按调用所有权释放。不引入活进程原地重连、courier、reset/clear/epoch 方法或原共享字段。
+控制连接关闭使 subprocess 不可继续执行，并唤醒原等待路径；它不确认原生线程已经停止。最终退役先撤销终止 pipe，再等待[原 Worker Binder 死亡](../workers/executor-pool.md#最终退役)，随后回收共享分配与长期文件引用。同步帧和临时 FD 按调用所有权释放。不做活进程原地重连。
 
-使用上游公开 godbus/zbus API，不 fork 库。原 systrap/LISAFS 消息、布局、寄存器和 futex 不变。磁盘缓存不导出控制方法、不传内容 FD、不与映射关联共用状态、队列或回收器，见[缓存架构](../storage/cache/architecture.md)。
+使用上游公开 godbus/zbus API，不 fork 库；systrap 边界见 [systrap 规则](../gvisor/systrap.md#规则)。持久缓存不导出控制方法、不传内容 FD，也不与映射关联共用状态。

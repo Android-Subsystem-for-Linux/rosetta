@@ -25,7 +25,7 @@ flowchart TB
 | RosettaDatabase / WorkerDao | Supervisor公共出生/参数快照与容器关系的原子预留、条件状态更新和FK删除 |
 | RunscEdgeProvider | 框架的[CLI 接入组件](../ipc/runsc-grpc.md)；共享绑定、启动协商、必要重绑与会话，通过公开 AIDL 使用管理服务 |
 
-WorkerManager/Service通过RoleFactoryRegistry查询已缓存Factory，创建一个带Context的Role。框架不强制数据库接口，业务Role可按需要自行使用DB，公共出生/快照由Supervisor的WorkerStore保存。新增角色不复制manager、ServiceConnection、死亡等待或公共存储算法。Supervisor 不加载 Go/a64shim，不执行内存探测。
+WorkerManager/Service通过RoleFactoryRegistry查询已缓存Factory，创建一个带Context的Role。框架不强制数据库接口，业务Role可按需要自行使用DB，公共出生/快照由Supervisor的WorkerStore保存。新增角色不复制manager、ServiceConnection、死亡等待或公共存储算法。Supervisor 不加载 Go 或执行端。
 
 ```mermaid
 flowchart TB
@@ -104,7 +104,7 @@ WorkerId 表示一次 Android 进程出生，guest PID/task 属于 gVisor。固�
 |---|---|
 | sentry | 本容器子实例申请/退出上报、子实例重要绑定；文件系统中以本地 FileBackend 执行文件操作 |
 | gofer | 固定文件源、上游 LISAFS；文件系统中使用同源 FileBackend 保留路径；无全局管理引用 |
-| executor | 一次执行资源、原 systrap、控制 D-Bus；a64shim 后台直接访问 App 共享 cache.db；执行线程附加过滤 |
+| executor | 一次执行资源、原 systrap、控制 D-Bus；执行线程附加过滤 |
 | gpu | 按具体角色功能交付专属资源，复用共同生命周期 |
 
 executor 不接收 ISupervisor、ISentryHost 或 Registry，不自注册；停止只针对原出生实例，不依据它自报的 PID 操作其他进程。普通 UID 的权限共享与 seccomp 边界见[安全模型](../architecture/security.md)。

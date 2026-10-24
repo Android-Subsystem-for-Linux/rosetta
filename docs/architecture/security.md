@@ -8,7 +8,7 @@
 flowchart TB
     subgraph W["executor Worker"]
         ART["ART / Binder"]
-        Helper["D-Bus / cache / a64-syscall"]
+        Helper["D-Bus / 缓存 / syscall 辅助线程"]
         Guest["guest翻译代码"] --> Exec["a64-exec-*"]
         Exec --> Filter["轻量seccomp"]
     end
@@ -16,7 +16,7 @@ flowchart TB
     Exec --> Queue["原systrap"] --> S["gVisor guest syscall"]
 ```
 
-ART与辅助线程不安装新增过滤；缓存后台以普通应用 UID 直接读写 App 共享 cache.db。兼容结果可跨容器复用；源码与编译条件用于正确性匹配，不构成容器间的安全凭证。Android原有策略保留。同UID共享应用权限，seccomp不提供路径、Binder目标或进程内存隔离；DBT/native被攻破后的App数据、其他Worker及跨容器隔离不作保证。[Android应用沙箱](https://source.android.com/docs/security/app-sandbox)、[seccomp边界](https://www.kernel.org/doc/html/latest/userspace-api/seccomp_filter.html)
+ART与辅助线程不安装新增过滤；持久缓存以普通应用 UID 读写，源码与编译条件用于正确性匹配，不构成容器间的安全凭证。Android原有策略保留。同UID共享应用权限，seccomp不提供路径、Binder目标或进程内存隔离；DBT/native被攻破后的App数据、其他Worker及跨容器隔离不作保证。[Android应用沙箱](https://source.android.com/docs/security/app-sandbox)、[seccomp边界](https://www.kernel.org/doc/html/latest/userspace-api/seccomp_filter.html)
 
 guest SVC仍由DBT交给gVisor，guest exec/fork/文件/网络功能不使用执行线程的同名宿主调用。不增加逐访存指针校验、代理线程、内核通知或新的syscall虚拟化协议。
 
@@ -60,7 +60,7 @@ sequenceDiagram
     M->>E: 打开原执行闸
 ```
 
-ExecutionFilter及BPF构造留在runtime::sys的该类型内部；isa/translate无unsafe。Linux/Android基础API和ABI结构优先使用现有libc；NDK公共能力优先ndk，未封装时ndk-sys；只有所需声明在这些crate确实缺失时才扩展现有bindgen，不重复生成已有定义，不手写extern或Go cgo封装。
+过滤器及 BPF 构造只在执行端的 runtime 层（shim 的 `runtime::filter`），源码、解码与发射层无 unsafe。Linux/Android基础API和ABI结构优先使用现有libc；NDK公共能力优先ndk，未封装时ndk-sys；只有所需声明在这些crate确实缺失时才扩展现有bindgen，不重复生成已有定义，不手写extern或Go cgo封装。
 
 libc已有prctl、sock_filter、sock_fprog、seccomp_data和主要seccomp常量，可直接用于安装和结构偏移。个别缺失常量先核对现有crate覆盖，再用最小补充；不是重新生成一套NDK绑定。
 

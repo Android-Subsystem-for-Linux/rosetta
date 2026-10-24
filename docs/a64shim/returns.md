@@ -1,6 +1,6 @@
 # 调用后继续执行原区域
 
-[控制流区域](control-flow.md) · [性能证据](performance.md)
+[控制流区域](control-flow.md) · [性能证据](../development/performance.md)
 
 **函数返回后，直接继续调用者区域里尚未执行的代码。** guest 的 LR、SP、栈内容与异常语义保持原样。这里的“原生续点”就是调用者翻译代码中，函数调用之后继续执行的位置。
 
@@ -50,7 +50,7 @@ flowchart TB
 
 ## 成本
 
-返回栈增加深度、边界、SP 和完整目标检查；冷调度与 syscall 丢弃预测。后继纳入区域还增加翻译成本、代码体积和源码依赖。实际收益与回退集中记录在[性能](performance.md)，不按静态指令数推导加速。
+返回栈增加深度、边界、SP 和完整目标检查；冷调度与 syscall 丢弃预测。后继纳入区域还增加翻译成本、代码体积和源码依赖。实际收益与回退集中记录在[性能](../development/performance.md)，不按静态指令数推导加速。
 
 验收覆盖同调用点多副本、128 条溢出、LR/SP 改写、非标准 RET、BLR X30、返回提示命中与失配、完整 GPR/Q/NZCV/TLS、调用后继源码失效、syscall、信号与线程交接。对应发射检查位于 `translate/block/tests.rs`，设备执行位于 `probes/src/production.rs`。
 
@@ -58,4 +58,4 @@ flowchart TB
 
 实际 APK 的 RX 快照中，同一逻辑返回地址对应不同翻译副本的原生落点。直接映射表只保留最近写入的落点；它能保持 guest 地址语义，却不能为嵌套调用保留逐次配对关系。现有原生落点还要重新查找逻辑后继，不能直接继续原区域。
 
-[MAMBO 的调用与返回研究](https://research.spec.org/icpe_proceedings/2018/proceedings/p28.pdf)讨论了翻译副本与硬件返回预测的关系；[Box64 的 ARM64 返回实现](https://github.com/ptitSeb/box64/blob/d58d619e84e03282326e8a26c2cbfe749931b5f8/src/dynarec/arm64/dynarec_arm64_helper.c#L391)用栈记录调用对应的返回信息。本方案使用线程私有存储，保留 guest SP 的既有投影。当前 APK 的收益与剩余差距见[真机测量](performance.md)，独立引擎成绩不转记为产品成绩。
+[MAMBO 的调用与返回研究](https://research.spec.org/icpe_proceedings/2018/proceedings/p28.pdf)讨论了翻译副本与硬件返回预测的关系；[Box64 的 ARM64 返回实现](https://github.com/ptitSeb/box64/blob/d58d619e84e03282326e8a26c2cbfe749931b5f8/src/dynarec/arm64/dynarec_arm64_helper.c#L391)用栈记录调用对应的返回信息。本方案使用线程私有存储，保留 guest SP 的既有投影。当前 APK 的收益与剩余差距见[真机测量](../development/performance.md)，独立引擎成绩不转记为产品成绩。

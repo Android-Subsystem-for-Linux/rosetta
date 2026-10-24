@@ -40,11 +40,11 @@ Go 业务层仅使用 Resources。例如文件元数据组件读取 schema/files
 
 | 资源 | 消费者 | 供给 |
 |---|---|---|
-| schema/filesystem.sql | FileBackend 文件后端 | filesystem.db 的表定义；只由 Go 经 Resources 读取，Room 不再执行它 |
+| schema/filesystem.sql | FileBackend 文件后端 | filesystem.db 的表定义；只由 Go 经 Resources 读取 |
 | x64loader/* | Runtime | 读取后在独立 guest tmpfs 装载，只读发布 |
 | 其他 XML / 配置 / 静态文本 | 所属组件 | 统一 Resources 供给，由 ResourceManager 管理后端；业务不识别后端 |
 
-资源文件集中在 core/assets/files，包含 schema 与 x64loader；Resources、ResourceManager 与私有后端位于 core/assets。[文件系统 schema](../../core/assets/files/schema/filesystem.sql)只有一份源文件。APK 构建直接打包该静态资源树；[Box64 成品资源](../dbt/box64-assets.md)只在开发机维护，更新时记录版本与校验清单。standalone 的 go:embed 使用同一个 files 子树。不维护 Go 内联文本或第二份手写资源。
+资源文件集中在 core/assets/files，包含 schema 与 x64loader；Resources、ResourceManager 与私有后端位于 core/assets。[文件系统 schema](../../core/assets/files/schema/filesystem.sql)只有一份源文件。APK 构建直接打包该静态资源树；Box64 成品的来源与更新见 [Box64](../x64/box64.md#成品与固定版本)。standalone 的 go:embed 使用同一个 files 子树。不维护 Go 内联文本或第二份手写资源。
 
 | 环境 | 后端选择与失败行为 |
 |---|---|
@@ -65,9 +65,7 @@ AndroidGoLab/ndk 是 Go mobile 已有 API 的补充；mobile 后端沿用 x/mobi
 | box64rc | /sys/kernel/x64loader/lib/box64rc | 原路径，只读 |
 | licenses / REVISION / SHA256SUMS | /sys/kernel/x64loader下对应原目录/文件 | 原assets文件树，只读 |
 
-Box64 的 ELF interpreter 与 `DT_RPATH` 都固定指向本资源树的 `lib`。原生依赖不依靠向 guest 环境注入 `LD_LIBRARY_PATH`；Box64 以空环境重新 exec 自身时也能装载附带 glibc，guest 自己的库搜索变量保留原值。资源制备使用[固定预编译成品](../dbt/box64-assets.md)，只调整 ELF 装载元数据并校验依赖闭包；APK 构建不编译 Box64，不复制资源到 Android 宿主文件系统。
-
-原生库闭包包含 glibc 延迟装载的 ARM64 `libgcc_s.so.1`，用于 pthread 退出、取消与展开；它与许可证一起作为固定版本、固定校验和的资产供给。x64 测试 rootfs 里的 x86_64 libgcc 不能替代这个原生库。
+Box64 的装载适配（interpreter、`DT_RPATH`、空环境 exec）与原生库闭包见 [Box64](../x64/box64.md#装载适配)。
 
 ```mermaid
 flowchart TB
@@ -100,6 +98,4 @@ sequenceDiagram
 
 /var/cache/x64loader是普通rootfs路径，不挂专用tmpfs，不自动mkdir或设置权限，不绕过只读限制。默认真实数据由Gofer访问，持久性服从底层rootfs；用户声明的普通OCI挂载仍生效。该目录不成为assets来源。
 
-产品assets API与standalone embed分别验证；embed成绩不替代APK环境。检查原树/只读/退出回收、只读rootfs、冲突和加载失败，以及无直接后端调用/宿主载荷复制。资源供给验证与[x64 程序验证](../dbt/box64.md)分别记分；x64 实验同样不得复制 assets 到宿主。
-
-旧应用数据通过卸载重装移除，无目录迁移/扫描/启动清理。
+产品assets API与standalone embed分别验证；embed成绩不替代APK环境。检查原树/只读/退出回收、只读rootfs、冲突和加载失败，以及无直接后端调用/宿主载荷复制。资源供给验证与 [x64 程序验证](../development/x64-validation.md)分别记分；x64 实验同样不得复制 assets 到宿主。

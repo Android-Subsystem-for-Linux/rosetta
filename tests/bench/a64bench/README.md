@@ -39,13 +39,13 @@ CPU、流式 RMW/SIMD、表驱动间接跳转及跨调用 NZCV/LR 载荷按参�
 
 `run_device.py --apk APK --device SERIAL --out OUTPUT` 在已有安装时先经 `run-as` 以 debug 应用自身 UID 执行 `pm clear`，再用 `adb install -r` 覆盖安装，不卸载包；无安装时直接安装。每次显式指定 APK 都从空数据开始，避免 A/B 复用上一产物的持久缓存。清数据和安装前必须确认没有运行中的容器或 baseline。
 
-安装后先打开主界面并核实 Supervisor 可连接。厂商 ROM 的门铃拒绝或历史 bad-process 状态属于接入失败，guest 未执行时不记为耗时；确认没有活动负载后可 force-stop 并重新打开。保留失败记录，恢复后另开结果目录，不修改产品启动策略来换成绩。
+安装后先打开主界面并核实 Supervisor 可连接。厂商 ROM 拒绝从后台启动前台服务或历史 bad-process 状态属于接入失败，guest 未执行时不记为耗时；确认没有活动负载后可 force-stop 并重新打开。保留失败记录，恢复后另开结果目录，不修改产品启动策略来换成绩。
 
 `spinidle` 是生命周期集成输入：作为 OCI init 运行零 syscall 循环，外部在同一 sentry 中执行第二个程序，再 Pause/Resume/Stop，用于检查 Host Exec 的 task 启动和整个 Kernel 的退出闸。它用于实际 run/exec、Pause/Resume、Supervisor 更替、停止删除与同名重建验收；运行证据须绑定 APK、设备和容器记录。
 
 `dbt-cold [块数] [热轮重复数]` 单独定位多入口调用，默认 64 个入口、热轮重复 1000 次。首轮每入口只调用一次；后三轮重复并报告实际调用总数及累计校验值。该子命令的四轮迭代数不同，应逐轮对照相同 ELF 的 native/guest 记录，不能交给要求完整十二核且所有轮次等迭代数的 compare_dbt.py。
 
-当前分层结果见[ARM64 性能](../../../docs/dbt/performance.md)。fork 指标分别报告首次 Worker/executor 出生与同 sentry 空闲 stub 命中；复用前清理、最终回收和 PSS 成本单列，不能把 Android 进程池命中称为原生 fork 性能。
+fork 指标分别报告首次 Worker/executor 出生与同 sentry 空闲 stub 命中；复用前清理、最终回收和 PSS 成本单列，不能把 Android 进程池命中称为原生 fork 性能。
 
 ## 完整算法与执行条件
 
@@ -64,6 +64,8 @@ CPU、流式 RMW/SIMD、表驱动间接跳转及跨调用 NZCV/LR 载荷按参�
 ## 纯 DBT：产品 Engine 与原生算法
 
 `dbt_probe algorithms <CPU> [轮次]` 不启动 Sentry，不安装 APK。原生与 Engine 在同一进程交替执行相同机器码，共享同一 memfd 数据页；两条执行线程均确认指定单核亲和性和 nice=0。使用产品 workspace 对应的 debug/release Cargo profile 与项目固定 NDK 构建，不用独立 Cargo 包的默认配置代替。
+
+当前输入集为空任务加五种算法各三个规模，共 16 种输入。原生原字节放在固定代码地址，两路共用数据和栈的虚拟、物理地址；原生跳板以标准 BLR/RET 配对调用计算体，驱动成本保留。不能混用此前布局的原生对照。
 
 | 输入 | 工作量 |
 |---|---|

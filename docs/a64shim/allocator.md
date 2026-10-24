@@ -1,6 +1,6 @@
 # Rust 引擎分配器
 
-[当前性能](performance.md) · [执行模型](execution.md)
+[当前性能](../development/performance.md) · [执行模型](execution.md)
 
 **Android 的 a64shim 使用 mimalloc 管理 Rust 对象。它负责翻译、缓存等管理代码的分配，不接管 guest、Go 或 ART 的分配器。**
 
@@ -25,4 +25,4 @@ flowchart LR
 
 分配器可保留页供后续分配复用，释放对象不保证 RSS 立即下降。当前 APK 尚未单独拆出分配器的内存占用；不沿用其他产物的 PSS 数字。
 
-热态生成代码的指令数不会因为换分配器而减少。项目当前与原生的对比统一见[ARM64 性能](performance.md)，不在本页保存历次切换跑分。[crate 文档](https://docs.rs/mimalloc/0.1.52/mimalloc/)说明其分配接口与特性。
+热态生成代码的指令数不会因为换分配器而减少。项目当前与原生的对比统一见[ARM64 性能](../development/performance.md)，不在本页保存历次切换跑分。[crate 文档](https://docs.rs/mimalloc/0.1.52/mimalloc/)说明其分配接口与特性。

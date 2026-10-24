@@ -1,6 +1,6 @@
 # systrap 副本
 
-[文档目录](../README.md) · [gVisor 分支](fork.md) · [DBT 执行模型](../dbt/execution.md)
+[文档目录](../README.md) · [gVisor 分支](fork.md) · [Hosted 执行](../shim/hosted.md)
 
 Sentry 使用的 systrap 平台不是直接引用子模块里的包,而是 `core/pkg/sentry/platform/systrap` 下的一份 arm64 副本。保留副本是为了能在 hosted 接缝上定制,同时让其余部分逐字跟随上游:消息、寄存器布局、context queue、futex 序号、调度与快速路径控制器都是上游代码。
 
@@ -17,9 +17,11 @@ Sentry 使用的 systrap 平台不是直接引用子模块里的包,而是 `core
 | 中断 | Sentry 直接 tgkill | 线程创建时交付绑定原身份的 pipe,写入触发内核 SIGCHLD;独立 pipe 触发 SIGKILL,见 [执行端信号](../ipc/executor-signals.md) |
 | 存活与回收 | 父子关系与 wait4 | 会话断开取消执行等待；复用沿原引用计数；最终退役等待原 Worker Binder 死亡后才回收共享分配 |
 
-此外 hosted 构造函数取 executor 承诺的窗口容量作为地址空间上限；ARM64 上游的 syscall patching 本身未实现，不额外设置禁用开关。`deepSleepTimeout` 等轮询参数保持上游（20 µs），并经 Bootstrap 交给执行端的队列等待使用：同机 A/B 中 200 µs 对 getpid 往返的延迟和 CPU 都没有可分辨的改善，见[性能说明](../development/performance.md#系统调用层)。
+此外 hosted 构造函数取 executor 承诺的窗口容量作为地址空间上限；ARM64 上游的 syscall patching 本身未实现，不额外设置禁用开关。轮询与休眠参数（含 `deepSleepTimeout` 20 µs）保持上游，并经 Bootstrap 交给执行端的队列等待使用。
 
-单核绑定时上游按 `NumCPU()==1` 永久关闭 Sentry 与 stub 两条快速路径，每次往返都经 futex 唤醒；这是上游的单 CPU 选择，测量和部署时须分开报告。
+### 单核配置
+
+可用 CPU 只有一个时，上游按 `NumCPU()==1` 永久关闭 Sentry 与 stub 两条快速路径，每次往返都经 futex 唤醒和同核调度切换。这是上游的单 CPU 选择；syscall 与整程序结论必须用多核配置，单核结果只作诊断并注明。
 
 Hosted 的固定高位 stub 地址是独立投影的逻辑标签。初始化和归还地址空间时只清扫低位 guest 窗口；原生 stub 才清扫 `stubEnd` 到原生用户地址上限的区域。两者不能混算，否则在原生地址上限低于 stub 标签的设备上会发生长度下溢。消息、映射顺序与原生 stub 的清扫行为保持原样。
 
@@ -46,7 +48,7 @@ tools/systrap-sync.sh diff
 - 导入行因 gofmt 排序产生的位置移动;
 - 副本自带的 ABI、上下文和 hosted syscall 测试，以及 `testutil`。
 
-出现其他偏离就是越界修改,应当移回 a64shim 或接缝文件。sighandler 二进制(`sysmsg/sighandler.built-in.arm64.bin`)必须与上游逐字节一致。
+出现其他偏离就是越界修改,应当移回执行端或接缝文件。sighandler 二进制(`sysmsg/sighandler.built-in.arm64.bin`)必须与上游逐字节一致。
 
 ## 升级
 
@@ -59,7 +61,7 @@ tools/systrap-sync.sh merge <旧合并点> <新合并点>
 ## 规则
 
 - 消息、寄存器、Context、队列、futex 与映射顺序保持上游;不自建替代协议。
-- bug 优先在 a64shim 里隔离修复;只有 executor 无法复刻的行为才进入接缝。
-- 不新增内核通知、systrap 写入协调、共享字段或重置 RPC。DBT 的代码一致性由执行端自己承担,见 [源码一致性](../dbt/consistency.md)。
-- 需要扩展 systrap 功能时,先确认能否在用户态(a64shim)实现;仍然必要的,先提出方案与依据,经同意再改。
+- bug 优先在执行端里隔离修复;只有 executor 无法复刻的行为才进入接缝。
+- 不新增内核通知、systrap 写入协调、共享字段或重置 RPC。DBT 的代码一致性与 executor 复用前的清理由执行端自己承担（shim 见[源码一致性](../shim/hosted.md#源码一致性)）；清理不完整时 executor 直接退役。
+- 需要扩展 systrap 功能时,先确认能否在用户态(执行端)实现;仍然必要的,先提出方案与依据,经同意再改。
 - 附加 seccomp 只装在 `a64-exec-*` 线程上,不改上游 stub 的过滤与 SIGSYS 处理,见 [安全模型](../architecture/security.md)。

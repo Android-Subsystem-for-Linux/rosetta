@@ -1,6 +1,8 @@
-# 宿主硬链接兼容
+# 宿主硬链接兼容（link2symlink）
 
 [文件系统架构](../filesystem/architecture.md) · [桶与并发](locking.md) · [生命周期](lifecycle.md) · [表结构](../metadata/storage.md#file_links)
+
+Android 的 App 数据目录不允许创建真实硬链接；FileBackend 用 link2symlink（l2s）兼容：把原 inode 移入私有桶目录的固定名字下，每个 guest 名字成为指向它的内部软链接，呈现为原文件。
 
 **App 共享固定 256 个桶。每个桶目录既存放承载对象，也直接充当跨进程锁载体。对象按原 inode 选桶，不按容器、rootfs 或挂载源分区。** 文件呈现对标 PRoot；名字直接指向原 inode，DB 保存对象计数。未完成的跨存储操作由同一 FileBackend 在访问时收尾，不建立后台恢复服务或永久逐路径账本。
 
@@ -48,7 +50,7 @@ flowchart LR
 
 guest nlink = `真实 nlink - 1 个承载目录项 + link_count`。原生与模拟硬链接可以混用。名字和父目录 rename 不改变对象 ID；覆盖其他对象、删除最后模拟名字的规则见[生命周期](lifecycle.md)。
 
-App、Supervisor 不增加管理接口；容器启停、删除和 Supervisor 更替均不清除共享承载对象、计数、所有权或 xattr。普通已打开 FD 的 read/write/mmap 不新增桶锁或 DB 查询，已有 KillPriv 行为保留。
+App、Supervisor 不增加管理接口；容器启停、删除和 Supervisor 更替均不清除共享承载对象或计数。
 
 PRoot 的[原 inode 移动与名字呈现](https://github.com/termux/proot/blob/a179d3e8a4e045aaa1fb8cc3284f23509d96d353/src/extension/link2symlink/link2symlink.c)用于语义参考；FileBackend 使用 Go 实现与共享 DB，不增加 ptrace 或 LISAFS 消息。
 
@@ -56,10 +58,20 @@ PRoot 的[原 inode 移动与名字呈现](https://github.com/termux/proot/blob/
 
 256 个桶继续按原 dev/ino 协调。l2s 的共享顶层目录另提供一个名称屏障，用于目录定位和未完成操作恢复；它不是挂载根注册表，也不按容器或 rootfs 分区。加锁顺序与共享/排他规则见[锁规则](locking.md)，操作阶段见[恢复协议](../filesystem/recovery.md)。
 
-## 成本与验证
+## 成本
 
-桶 FD 按需打开，初始为零；每实例另持有一个名称屏障目录 FD，最多 257 个协调目录 FD。Root 导入已删除文件的原 FD 只选自身 inode 的桶，不锁全部桶。目录为空也不删除重建；Close 等已进入的操作完成后释放 FD。
+**256 是指定值，不宣称最优。** 名字、属性和恢复操作承担协调成本；数据路径不进入这套协调（[共享属性](../metadata/concurrency.md#统一协调)）。实测原语成本见 [FileBackend 原语成本](../../results/filesystem.md)。
 
-**256 是指定值，不宣称最优。** 名字、属性和恢复操作承担协调成本；已打开 FD 的 read/mmap 不新增这套锁或查询，write 保留必要的共享 capability 检查。
+| 操作 | 典型写事务数 |
+|---|---:|
+| 新生 inode / 完整内容替换 | 3：意图、属性与提交决定、发布后的日志清理 |
+| 首次 l2s 转换 / 增加模拟名字 | 2：意图、计数与日志清理 |
+| 删除非最后模拟名字 | 2 |
+| 删除或覆盖最后模拟名字 | 3：意图、计数与提交决定、承载对象收尾后的日志清理 |
+| 虚拟 owner 与必要 capability 清除 | 同一事务 1 次 |
+| 普通原生 unlink / 无模拟覆盖的 rename | 不新增写事务；若需临时 DAC 则另计 |
+| 一次临时 DAC 增补与恢复 | 2 |
 
-真机原语对照、初始化与锁竞争边界统一见[性能与成本](../filesystem/performance.md)；完整功能覆盖见[验收](../../development/validation.md#宿主文件系统验收)。
+干净的名称/属性访问按索引查询是否有未完成操作，不写恢复日志。纯 Lookup 在父目录保护下只做一次这类检查；返回属性和打开数据 FD 时再按该 inode 自身协调。SQL 语句复用执行计划，不缓存属性值或属性缺失。
+
+初始化打开 1 个名称屏障 FD，桶 FD 初始为 0 并按需增加，每实例最多 257 个协调目录 FD。Root 导入一个已删除文件的 FD 只打开其自身桶。Close 等活跃锁租约结束后关闭目录 FD；目录即使为空也保留原 inode，后续 Open 复用它。功能覆盖见[验收](../../development/validation.md#宿主文件系统验收)。

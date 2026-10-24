@@ -24,7 +24,7 @@ python3 tests/ntsync/build.py
 
 ## 运行
 
-先与其他开发会话协调设备占用。确认没有容器或 baseline 运行后构建、安装同一产物；运行期间不得重新安装。使用应用支持的空数据部署流程，见[统一验收](validation.md)。
+安装与设备规则见[测试](testing.md#设备规则)。
 
 ```sh
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail
@@ -42,11 +42,11 @@ Go 测试按[Go 设备测试脚本](../../ci/checks/go-device-tests.sh)在 Andro
 
 ## 性能读法
 
-性能探针在 guest 内计时，wait/release 的每对耗时包含两次 guest ioctl、DBT/Sentry 切换、FD 查找、用户内存复制和同步逻辑；它不是 Go 对象状态函数的单独成本。多线程结果还包含线程创建和调度成本。必须记录设备及 APK 的 debug/release 类型。
+性能探针在 guest 内计时，wait/release 的每对耗时包含两次 guest ioctl、DBT/Sentry 切换、FD 查找、用户内存复制和同步逻辑；它不是 Go 对象状态函数的单独成本。多线程结果还包含线程创建和调度成本。
 
-没有宿主原生 `/dev/ntsync` 的设备只能报告当前绝对成本，不能据此声称相对原生的倍数或 Wine 游戏收益。模拟器只用于正确性。完整 syscall baseline 仍独立按统一验收规定运行，并绑定同一安装 APK。
+没有宿主原生 `/dev/ntsync` 的设备只能报告当前绝对成本，不能据此声称相对原生的倍数或 Wine 游戏收益。
 
-## 复现附录
+## 测试输入来源
 
 - Linux 提交及每个原文件的完整 SHA-256 唯一维护在 [linux-source.json](../../tests/ntsync/linux-source.json)。
 - 构建后的 ELF 摘要在 `tests/build/ntsync/elf-sha256.json`；运行输入由结果目录的 `freeze.json` 与 `staged-elf.json` 绑定。

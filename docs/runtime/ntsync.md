@@ -28,7 +28,7 @@ flowchart LR
 
 ## 同步语义
 
-实现以 Linux 官方 `drivers/misc/ntsync.c`、UAPI 和原版 selftests 为依据；固定来源与输入指纹集中在[测试复现附录](../development/ntsync-validation.md#复现附录)。
+实现以 Linux 官方 `drivers/misc/ntsync.c`、UAPI 和原版 selftests 为依据；固定来源见[测试输入来源](../development/ntsync-validation.md#测试输入来源)。
 
 | 接口 | 行为 |
 |---|---|
@@ -48,6 +48,6 @@ flowchart LR
 
 普通对象操作仅取得对象锁。对象上存在 `WAIT_ALL` 时，相关操作进入实例的多对象协调锁；协调者通过对象锁交接取得状态访问权，按原子获胜标记确保一次等待只能完成一次。唤醒方在锁内直接取得对象并提交状态，再通知 Task；因此 pulse 后的 reset 不会让已经完成的获取丢失。所有 guest 内存复制和 Task 睡眠均在同步锁外进行。
 
-扩展只使用 gVisor 公开的 VFS、匿名 FD、Task、时钟和用户内存接口，不修改 gVisor 子模块、systrap 协议或 Worker 角色。对象属于当前 Sentry 的 guest 内核，不访问宿主 ntsync，也不向宿主或另一容器导出同步对象。
+扩展只使用 gVisor 公开的 VFS、匿名 FD、Task、时钟和用户内存接口，不修改 gVisor 子模块。对象属于当前 Sentry 的 guest 内核，不访问宿主 ntsync，也不向宿主或另一容器导出同步对象。
 
 时间命名空间仍取决于 gVisor：当前上游没有 `CLONE_NEWTIME` 和 `/proc/self/ns/time`，本扩展不增加该能力。官方时间命名空间子项会按原测试规则跳过；其余超时使用当前 guest 时钟。该设备不提供额外的持久化或检查点恢复协议。

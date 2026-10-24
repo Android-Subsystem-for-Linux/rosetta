@@ -1,4 +1,4 @@
-# l2s 生命周期
+# link2symlink 生命周期
 
 [架构](architecture.md) · [桶与并发](locking.md) · [共享属性](../metadata/overview.md#inode-生命周期) · [验收](../../development/validation.md#宿主文件系统验收)
 
@@ -48,7 +48,7 @@ flowchart LR
     R --> End["最后真实引用释放<br/>宿主内核回收"]
 ```
 
-所有权与 xattr 跟随原 inode，不因最后模拟名字或所有容器消失而删除。容器启停、删除、Supervisor 更替均不清共享对象；确认新的真实 inode 创建时才重置同 ID 的旧记录。
+所有权与 xattr 跟随原 inode，见[inode 生命周期](../metadata/overview.md#inode-生命周期)。
 
 ## 普通失败与异常退出
 
@@ -56,6 +56,6 @@ flowchart LR
 
 路径作为定位使用前核对父目录和原 inode。目录移动前排空并恢复未完成名字操作。未知目录项和真实 I/O 错误不触发覆盖或无条件删除。最后名字删除仍保留原 inode 的 owner/xattr,已有真实硬链接、FD 和映射继续使用它们。
 
-WAL/NORMAL 的保证范围是进程崩溃,没有逐操作的掉电持久化承诺。宿主绕行的删除/重建和计数限制保留;不新增全树扫描、恢复 Worker、旧表迁移或旧目录清理。
+持久化边界见[操作恢复](../filesystem/recovery.md#同步与范围)。
 
 验证覆盖真实多进程、同桶碰撞、首次转换竞争、混用链接、覆盖/exchange、无名字 FD、SQL 失败及每个步骤 SIGKILL 后的重复恢复,见[验收](../../development/validation.md#宿主文件系统验收)。

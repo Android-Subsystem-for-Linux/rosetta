@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [文件系统架构](filesystem/architecture.md)
 
-**三个库分别管理进程、文件属性和翻译缓存：Supervisor 用 Room 管 supervisor.db，FileBackend 用 Go 管 filesystem.db，a64shim 用 Rust 管 cache.db。卸载重装、空库创建，无迁移或旧表适配。**
+**三个库分别管理进程、文件属性和翻译缓存：Supervisor 用 Room 管 supervisor.db，FileBackend 用 Go 管 filesystem.db，执行端用 Rust 管 cache.db。卸载重装、空库创建，无迁移或旧表适配。**
 
 文件系统表由同源 FileBackend 维护,职责与操作恢复见[统一架构](filesystem/architecture.md)和[恢复协议](filesystem/recovery.md)。管理表及 Worker 生命周期保持既有职责。
 
@@ -10,14 +10,14 @@
 flowchart TB
     K["Supervisor · Kotlin / Room<br/>AndroidSQLiteDriver / 系统 SQLite"] --> SDB[("supervisor.db / WAL")]
     F["FileBackend 属性存储<br/>本地 / Gofer 同源实现<br/>modernc SQLite"] --> FDB[("filesystem.db / WAL")]
-    R["a64shim 后台<br/>rusqlite / bundled SQLite"] --> CDB[("cache.db / WAL")]
+    R["执行端<br/>rusqlite / bundled SQLite"] --> CDB[("cache.db / WAL")]
     CDB --> Cache["翻译 BLOB / 索引 / 共享用量"]
     SDB --> M["管理表<br/>containers / workers<br/>sentries / gofers / executors<br/>supervisor_state"]
     FDB --> Meta["文件表<br/>file_ownership / file_xattrs<br/>file_links"]
     FDB --> Recovery["操作记录<br/>file_operations<br/>file_operation_scopes"]
 ```
 
-三个数据库均位于 `<app.dataDir>/databases/`；备份与设备迁移排除整个 database 域。Supervisor 保留系统 SQLite 的 AndroidSQLiteDriver，Go 保留 modernc 引擎，a64shim 使用自己的 bundled SQLite。各引擎只打开自己负责的文件，不共享连接池。
+三个数据库均位于 `<app.dataDir>/databases/`；备份与设备迁移排除整个 database 域。Supervisor 使用系统 SQLite 的 AndroidSQLiteDriver，Go 使用 modernc 引擎，执行端使用自己的 bundled SQLite。各引擎只打开自己负责的文件，不共享连接池。
 
 | 表 | 所在库 | 正常业务写入者 |
 |---|---|---|
@@ -26,7 +26,7 @@ flowchart TB
 | file_links | filesystem.db | FileBackend 名称操作维护；按原 inode 共享，不随容器删除 |
 | file_operations / file_operation_scopes | filesystem.db | FileBackend 操作恢复；完成后删除,Supervisor 不解释或清理 |
 | Room 内部元数据 | supervisor.db | Room |
-| packages / usage | cache.db | a64shim 的后台缓存线程 |
+| 翻译缓存表 | cache.db | 执行端 |
 
 这是业务所有权，不是同 UID 内核访问隔离；executor 即使未获 DB 业务接口，也不具备 isolated UID 的目录权限限制。威胁边界见[安全](../architecture/security.md)。
 
@@ -40,11 +40,17 @@ flowchart LR
 
 WorkerDao处理公共生命周期与出生参数快照；容器领域的DAO处理sentry/gofer/executor关系，同一短事务提交。角色Factory/Role不被强制注入Room/DAO；真实Role可通过Context按业务使用数据库，未来角色无需增加表才能注册。组件唯一约束在 workers，所有角色共享；状态热路径不入 DB。管理器锁不包住数据库等待，事务不获取管理器锁。
 
-全部连接使用 [WAL](https://www.sqlite.org/wal.html) / [NORMAL 同步策略](https://www.sqlite.org/pragma.html#pragma_synchronous)；管理与属性存储 busy timeout 5s。Room SQL 使用 API26 系统 SQLite 支持的语法；Go 和 Rust 各自核对其自有引擎。缓存连接的短等待、配额和日志边界见[缓存并发](cache/concurrency.md)。[系统 SQLite](https://developer.android.com/reference/android/database/sqlite/package-summary)、[Room driver](https://developer.android.com/kotlin/multiplatform/room#select-a-sqlite-driver)
+全部连接使用 [WAL](https://www.sqlite.org/wal.html) / [NORMAL 同步策略](https://www.sqlite.org/pragma.html#pragma_synchronous)；管理与属性存储 busy timeout 5s。Room SQL 使用 API26 系统 SQLite 支持的语法；Go 和 Rust 各自核对其自有引擎。[系统 SQLite](https://developer.android.com/reference/android/database/sqlite/package-summary)、[Room driver](https://developer.android.com/kotlin/multiplatform/room#select-a-sqlite-driver)
 
-WorkerStore 是直接使用 Room 的具体类,负责出生记录编解码与事务,不为假设的后端替换另拆接口;DAO 由 Room 生成实现。Room 建库只创建管理表。文件后端的属性/计数表(file_ownership、file_xattrs、file_links)和恢复表(file_operations、file_operation_scopes)只在 `core/assets/files/schema/filesystem.sql` 定义一次,只由 Go 的 `core/pkg/database` 经 Resources 执行,语句幂等;无旧表复制、双写或兼容版本。两边不再读写同一个文件,Room 跨实例失效不通知 Go 写入,生命周期仍由 Binder 驱动,不新增通用数据库通知框架。
+WorkerStore 是直接使用 Room 的具体类,负责出生记录编解码与事务,不为假设的后端替换另拆接口;DAO 由 Room 生成实现。Room 建库只创建管理表。文件后端的属性/计数表(file_ownership、file_xattrs、file_links)和恢复表(file_operations、file_operation_scopes)只在 `core/assets/files/schema/filesystem.sql` 定义一次,只由 Go 的 `core/pkg/database` 经 Resources 执行,语句幂等。Room 与 Go 不读写同一个文件，生命周期由 Binder 驱动，没有通用数据库通知。
 
-DBT 持久缓存由 a64shim 直接读写 cache.db，BLOB、索引与用量表只在 `a64shim/src/runtime/sys/cache.sql` 定义，由 Rust 执行。Room 和 Go 不解释或清理它，见[缓存架构](cache/architecture.md)。容器删除只清理容器自身管理记录；所有权、xattr、l2s 和翻译缓存均不按容器清除。文件属性由 FileBackend 按原 inode 生命周期管理。
+## cache.db 的所有权
+
+- 表只在执行端的一份 SQL 文件中定义（a64shim 为 `a64shim/src/runtime/sys/cache.sql`；shim 的缓存尚未实现），只由 Rust 执行；路径由 Rust 用 Kotlin 提供的 dataDir 拼成 `databases/cache.db`。
+- 连接只在执行端的后台线程，不经 Sentry、Binder/D-Bus 或 Room，不按容器分区；执行线程不访问 SQLite、不等待存储。
+- Room 与 Go 不解释或清理它；容器删除不清除它。a64shim 的实现见[旧缓存文档](../a64shim/cache/architecture.md)。
+
+容器删除只清理容器自身管理记录；所有权、xattr 和 link2symlink 对象不按容器清除，由 FileBackend 按原 inode 生命周期管理。
 
 ## Worker 出生记录
 
@@ -63,7 +69,7 @@ RoleKey来自自己的注册定义，是稳定字符串，无中央枚举。argu
 
 快照恢复限定同一安装、同一次设备启动；部署卸载重装，BOOT_COUNT改变先退役旧Worker，不做数据迁移。FD、Binder、运行窗口地址和native堆指针不进入快照。容器关系与worker出生公共行在Supervisor同一短事务登记。
 
-gofers.sentry_id的UNIQUE保持一个sentry至多一个gofer；运行Kernel为一对一。多个executor可属于同一sentry。nativeThreads从固定ExecutorRole参数快照取得，不再另存一份出生线程参数。容器从当前业务关系推导，不给所有Worker添加无类型parent_worker_id。
+gofers.sentry_id的UNIQUE保持一个sentry至多一个gofer；运行Kernel为一对一。多个executor可属于同一sentry。nativeThreads从固定ExecutorRole参数快照取得。容器从当前业务关系推导，不给所有Worker添加无类型parent_worker_id。
 
 ```mermaid
 flowchart LR
@@ -81,7 +87,7 @@ flowchart LR
 
 设备启动次数的事务处理与同次启动认养见[生命周期](../workers/lifecycle.md#设备重启边界)。
 
-文件恢复记录由同源 FileBackend 独占解释,Supervisor 不参与恢复和属性清理。显式 guest fsync 经后端同步原 FD 并对 filesystem.db 执行 SQLite FULL checkpoint,不再顺带刷 supervisor.db,错误原样返回;普通操作继续 WAL/NORMAL,进程恢复与掉电持久化的边界见[操作恢复](filesystem/recovery.md)。
+文件恢复记录由同源 FileBackend 独占解释,Supervisor 不参与恢复和属性清理。显式 guest fsync 与掉电持久化的边界见[操作恢复](filesystem/recovery.md#同步与范围)。
 
 ## 各自进程的 SQLite 引擎
 

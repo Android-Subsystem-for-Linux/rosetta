@@ -23,12 +23,12 @@ flowchart TB
 | 参数 | Go 类型 / Kotlin 类型 | 含义 |
 |---|---|---|
 | containerID | string / String | 容器生命周期身份；不作为文件属性的分区键 |
-| dataDir | string / String | Role 从 Context 取得的 App 数据目录；FileBackend 自行定位 l2s 与共享 DB |
+| dataDir | string / String | Role 从 Context 取得的 App 数据目录；FileBackend 自行定位 link2symlink 目录与共享 DB |
 | specJSON | string / String | 原始 OCI 配置；保留 JSON |
 | session | proxy.SentryHostProxy / 生成接口 | 本容器宿主回调对象 |
 | 返回结果 | *sentry.Sentry，error / 生成对象，异常 | 已创建的 Go 角色对象 |
 
-一次调用传入以上参数，不再包一层 JSON 或 PB。
+一次调用传入以上参数，不包一层 JSON 或 PB。
 
 目录契约见[文件系统架构](../storage/filesystem/architecture.md)。GoferBoot 为 `GoferBoot(dataDir string) → (*gofer.Gofer, error)`；GoferRole 从 Context 取得目录，不接收文件属性分区身份。不引入跨语言 FileBackend 配置副本。
 
@@ -49,7 +49,7 @@ flowchart TB
 
 ## 批量方法
 
-唯一源文件为顶层 proto 模块的 `proto/src/main/proto/rosetta/hosted/bindings.proto`。生成的 Go/JVM 类型定义字段，业务不再另写 JSON 键或镜像 DTO。
+唯一源文件为顶层 proto 模块的 `proto/src/main/proto/rosetta/hosted/bindings.proto`。生成的 Go/JVM 类型定义字段，业务不另写 JSON 键或镜像 DTO。
 
 | 方法 | 参数 | 返回结果 | 调用方向 |
 |---|---|---|---|

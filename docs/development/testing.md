@@ -1,0 +1,46 @@
+# 测试
+
+[文档目录](../README.md) · [构建](building.md) · [验收契约](validation.md) · [测量方法](performance.md)
+
+本页是设备操作规则、测试层次和工具入口的唯一位置。要验证什么见[验收契约](validation.md)，结果见[验收结果](../results/acceptance.md)。
+
+## 设备规则
+
+- 正在运行容器或 baseline 时不安装 APK：包管理器会重启应用，所有容器随之终止。
+- 安装后执行一次 dexopt（`cmd package compile -m speed -f com.github.rosetta.app`），原因见[构建](building.md#常用命令)。
+- 需要从空数据开始时，真机用应用自身 UID `run-as … pm clear` 后 `adb install -r` 覆盖安装，不卸载。
+- 测试入口先正常打开已安装 App 的主界面并保持前台。部分真机 ROM 在 instrumentation 结束或覆盖安装后会拒绝 shell 从后台启动前台服务，或使后台执行线程停滞且不消耗 CPU；打开主界面后恢复，根因未定位。不修改电源或后台策略；停滞或超时的原记录不改写为通过。
+- 设备实验串行执行，不同时运行 baseline 或其他 CPU 压力程序。
+- 模拟器只证明正确性；性能结论在真机得出，条件见[测量方法](performance.md#条件)。
+- 设备 `/data` 剩余空间低于约 500 MB 时系统会回收应用缓存目录，运行前用 `adb shell df -h /data` 确认。
+
+## 测试层次
+
+| 层次 | 入口 |
+|---|---|
+| 静态检查与宿主测试 | `./gradlew qualityCheck --warning-mode fail`（含 Kotlin 单元测试与 `:shim:check`），见[质量检查](quality.md) |
+| Rust 设备测试 | shim：[shim/tools](../../shim/tools/README.md)；a64shim：`ci/checks/rust-device-tests.sh <设备>` |
+| Go 设备测试 | `GO_TEST_ROOT=1 ci/checks/go-device-tests.sh <userdebug 设备>`：大部分包依赖 linux/android 的 gVisor 代码，交叉编译后在设备上运行；boot 包里经 gofer 建目录的测试需要 root |
+| 执行级探针 | DBT 热路径改动必须有能逐条检查翻译结果并实际执行的探针，只看反汇编不够 |
+| ARM64 baseline | 256 个 gVisor 原版目标，见[上游测试接入](upstream-tests.md)与 [tests/upstream](../../tests/upstream/README.md) |
+| x64 | Box64 官方测试集，见 [Box64 官方测试](x64-validation.md) |
+| 性能 | 分层测量，见[测量方法](performance.md) |
+
+### Worker 与空闲 stub
+
+[ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 连续三轮创建六个并发 exec，核对全部原 Worker ID 与 Binder 复用、六个空闲实例保留、容器删除后原 Binder 全部死亡。压力验证占满启动记录的组件预留，保留一个 active 和六个 idle executor，再启动另一容器；全部 idle 死亡后其组件可被新实例使用，原 active 继续运行、暂停/恢复。预留压力不等同于同时运行组件池上限数量的进程。空闲复用还需测首次出生、池命中、unmap/失效与回收阶段，验证同 PC 新代码、旧映射/FD 不可用、停止无残留，再复验 wait/sigstop。
+
+角色框架的验收：新增不使用 DB 的测试 Role 及其 Factory 后即可发现、启动、停止、恢复；另验证使用 Context/业务 DB 的角色、公开嵌套 Factory、重复 ID、参数错配、并发初始化、角色不共享、枚举不装 native、取消/关闭、release SPI 打包与冷启动成本。
+
+## 工具说明
+
+| 工具 | 内容 |
+|---|---|
+| [shim/tools](../../shim/tools/README.md) | shim 的库测试、设备测试与 ABI 生成；[hosted-tests](../../shim/tools/hosted-tests/README.md)、[queue-tests](../../shim/tools/queue-tests/README.md)、[syscall-tests](../../shim/tools/syscall-tests/README.md) |
+| [tests/upstream](../../tests/upstream/README.md) | gVisor 原版 syscall 测试 runner |
+| [tests/bench/a64bench](../../tests/bench/a64bench/README.md) | ARM64 原生/容器与纯 DBT 基准 |
+| [tests/bench/box64bench](../../tests/bench/box64bench/README.md) | Box64 分层性能输入 |
+| [tests/bench/a64dispatch](../../tests/bench/a64dispatch/README.md) | 控制流候选的独立汇编实验 |
+| [tests/ntsync](../../tests/ntsync/README.md) | ntsync 官方 selftests 与契约测试 |
+| [tests/dbt_fgs_probe](../../tests/dbt_fgs_probe/README.md) | a64shim 产品路径探针 |
+| `tests/box64/runner.py` | Box64 官方测试，见 [Box64 官方测试](x64-validation.md#运行) |

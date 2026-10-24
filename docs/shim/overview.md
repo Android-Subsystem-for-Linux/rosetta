@@ -1,0 +1,84 @@
+# shim：新一代执行端
+
+[文档目录](../README.md) · [代码生成](codegen.md) · [Hosted 执行](hosted.md) · [分层成本](../results/shim.md)
+
+`shim/` 是用 Rust 独立实现的执行端：解码 guest 指令，经同一个 A64 后端生成满足地址窗口、虚拟 TLS 和 syscall 虚拟化契约的机器码，在 executor 的原生线程上执行，并按上游 systrap 协议把 syscall、故障和中断交回 Sentry。它将替换旧执行端 a64shim，切换状态只在[总体架构](../architecture/overview.md#执行端)维护。
+
+| 问题 | 现状 |
+|---|---|
+| 能运行什么 | 原始 A64 程序经未修改的 Go Sentry/Gofer 运行：BusyBox shell、文件操作、子程序 exec、16 MiB sha256sum。验证在独立 Android 原生进程中完成（[hosted-tests](../../shim/tools/hosted-tests/README.md)），尚未进入 APK |
+| 多快 | A78 上计算密集代码为原生的 1.00–1.08 倍；getpid 往返约 1.8 µs（原生 0.13 µs）；见[分层成本](../results/shim.md) |
+| x86_64 | 由 shim 自带的 x64 前端直接译码并生成 A64，不依赖 Box64；目前只有整数子集，见[下文](#x86_64-前端) |
+
+```mermaid
+flowchart LR
+    A[A64 原始字节] --> AF[A64 前端]
+    X[x64 原始字节] --> XF[x64 前端]
+    AF --> B[Block：可达区域与已译码指令]
+    XF --> B
+    B --> C[A64 后端 Compiler]
+    C --> P[不可变 Artifact]
+    P --> E[Executable：Arena 中的执行视图]
+    E --> T[ExecutionThread 执行]
+    T -->|跨产物| D[固定原生分派器]
+    D -->|命中| E
+    T --> R[边界 / 同步故障 / 控制通知]
+```
+
+Artifact 是一次编译的产物：进程地址无关的机器码、逐原生 PC 的恢复记录和衔接偏移。Executable 是它在本进程代码区（Arena）中发布后的可执行视图。
+
+## 模块
+
+| 模块 | 职责 |
+|---|---|
+| `source` | 唯一的原始来源：ISA 与按地址排序的真实字节段。逐段字节相等才算同源 |
+| `target` | 编译条件：guest 承诺的 A64 特性与原生代码要求的特性（DIT、LSE），显式构造，不探测编译主机 |
+| `frontend` | A64 轻路径保留可直接执行的原编码，只把需要虚拟化的效果（访存、TLS、控制流、系统指令）变成共享操作；x64 用 yaxpeax-x86 产生共享操作。`Block` 沿本次来源收集可达区域 |
+| `ir` | 共享操作：逻辑寄存器、有效地址、TLS、访存次序、运算与标志、控制转移。A64 不强制展开成 SSA |
+| `backend` | `Compiler::compile(source, target)` 生成机器码、恢复记录与衔接偏移，产出 `Artifact` |
+| `recovery` | 纯 Rust 的位置解释：从原生信号现场与入口 Frame 重建 guest 架构状态，不读宿主内存、不分配 |
+| `state` | guest `Frame`（GPR、SP、PC、PSTATE、Q、FPCR/FPSR、TLS）与一次原生调用的 `NativeControl` |
+| `bootstrap` | 由 `proto/` 生成的引导与就绪消息 |
+| `runtime` | 唯一允许 `unsafe` 的层：Arena、执行线程登记、信号、原生分派、地址空间、systrap 协议视图、Hosted Executor；`runtime::abi` 是从 Go systrap 声明生成的共享布局常量（`shim/tools/abi`） |
+
+## x86_64 前端
+
+```mermaid
+flowchart LR
+    X["x86_64 原始字节"] --> F["yaxpeax-x86 译码"]
+    F --> I["共享 IR：寄存器、标志、访存与控制流"]
+    I --> B["A64 后端"]
+    B --> S["shim 执行与精确恢复"]
+    S <-->|"syscall / 故障"| K["Sentry"]
+```
+
+x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前只覆盖 MOV、LEA、部分整数运算、Jcc 和 syscall 边界；CALL/RET、完整标志、SIMD/x87、原子与自修改代码检测尚未实现，不能运行普通 Linux 程序。Box64 官方测试通过只能记为 Box64 自身或旧产品的结果，不能记为这个前端的结果。
+
+现行 a64shim 产品的 Box64 路径见 [Box64](../x64/box64.md)。
+
+## 能力边界
+
+| 范围 | 状态 |
+|---|---|
+| A64 数据处理、SIMD 原编码 | 支持保留寄存器与 SP 的重命名；认证密钥、MTE tag 等不借用宿主状态。不是完整 A64 覆盖 |
+| A64 访存 | 整数单寄存器、成对、SIMD 单/成对、literal、预取、独占、有序、LSE 原子。SIMD structure/lane（LD1–LD4/ST1–ST4）实现中；LDNP/STNP、STGP、SVE/SME、LDTR/STTR、CASP 未实现，明确报错 |
+| A64 控制流 | 区域、调用区域、跨产物原生分派。跨冷边界的独占进展未解决 |
+| A64 系统指令 | 显式白名单，见[系统指令](codegen.md#系统指令) |
+| x64 前端 | MOV、LEA、部分整数运算、Jcc、syscall 边界；没有 CALL/RET、完整标志、SIMD/x87、原子、自修改代码检测，不能运行普通 Linux 程序 |
+| 代码缓存 | 进程内追加发布，满额整体回收后按需重编译（[Arena](hosted.md#取码与产物复用)），没有按热度的局部淘汰。持久 SQLite/AOT 缓存未实现 |
+| 线程与进程 | Hosted 的 Create/Start/停止已实现；fork/clone/vfork/exec 的完整生命周期、线程迁移与非局部跳转未验收 |
+| 产品 | APK/Worker 未切换；完整 gVisor baseline 与产品普通软件均未在 shim 上运行 |
+
+## 依赖
+
+| 依赖 | 职责与状态 |
+|---|---|
+| `mimalloc` | 全局分配器，宿主与 Android 统一 |
+| `log`、`android_logger` | 执行线程冷路径初始化 Android 日志后端 |
+| `zbus`、`async-io`、`futures-lite` | 执行端控制服务（认证、首报、映射 FD 交付、取消）；Hosted 已接入，APK 内未验收 |
+| `uniffi`、`prost` | 导出 Executor 对象；引导与回执消息只来自 `proto/`。Worker 侧 Kotlin 绑定尚未接入 |
+| `libc`、`rustix`、`ndk`、`ndk-sys`、`linux-raw-sys`、`zerocopy` | 原生 API 与布局 |
+| `dynasm`、`yaxpeax-arm`、`yaxpeax-x86` | 机器码汇编与两种 ISA 的解码 |
+| `serde`、`postcard`、`xxhash-rust`、`rusqlite` | 持久缓存的序列化、身份与 SQLite；缓存服务尚未实现，Kotlin 提供的 dataDir 已保留为其输入 |
+
+测试与诊断工具见 [shim/tools](../../shim/tools/README.md)。

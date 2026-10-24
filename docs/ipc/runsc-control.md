@@ -94,9 +94,3 @@ Mac 只有在 content 接受接入、gRPC 认证通过并收到 SupervisorConnec
 - 绑定、权限、组件与启动拒绝通过既有 EdgeError 及非零 Exit 返回；未知消息、错误阶段的消息或提前 EOF 都不能当作成功。
 - Supervisor 与 Provider 同进程，整个进程死亡会终止当前流。未尝试发送业务 Start 时，Mac 可在原期限内重新触发 Provider；已提交业务时立即失败，不自动续跑旧命令。
 - 每次 CLI 只建立自己的 reverse；冲突只在业务提交前处理。结束只移除自己创建的映射，不使用 remove-all，不重启 ADB server。ADB 不可用时明确失败，不伪装完成。
-
-## 验证
-
-API26/API36 均覆盖冷启动、暖连接、普通断连、死绑定重绑、迟到回调、并发 CLI、启动方取消、权限拒绝、空 Binder、ACK 丢失和总期限；还要覆盖业务 Start 首次发送前后断线的不同处理。独立 SDK 探针只验证启动顺序，不能代替产品协程、重试、命令所有权与 baseline 验收。
-
-产品 APK 的 API26/API36 验证区分真实 AMS 启动、受控 SDK 回调和 gRPC 故障注入，结果见[验证边界](runsc-grpc.md#验证边界)。启动 ACK 丢失后两条流恢复为一次业务 Start；Supervisor 在业务提交后死亡则原命令失败，新 CLI 通过原公开 AIDL 管理，不重放旧命令。

@@ -25,7 +25,7 @@ flowchart TB
 | 新建文件 | 原内核计算创建者、umask、SGID；真实文件由 App 身份创建，mode 真实应用，仅非默认 owner 入库 |
 | guest 进程身份 | 沿原虚拟初始 namespace、子 namespace、credentials 与 capabilities；不变成宿主线程身份 |
 
-默认投影固定，不随执行 stat 的 guest 用户改变。所有权覆盖只按真实 host_dev/host_ino 关联；跨容器 hardlink、bind 别名和同一 rootfs 共用。l2s 移动原 inode 不更换关联；容器身份不是文件属性的键。
+默认投影固定，不随执行 stat 的 guest 用户改变。所有权覆盖、xattr 与 link2symlink（l2s）计数只按真实 host_dev/host_ino 关联，表中没有 container_id；跨容器 hardlink、bind 别名和同一 rootfs 共用，容器删除不清除它们。l2s 移动原 inode 不更换关联。
 
 ## chmod 与 ACL
 
@@ -34,10 +34,10 @@ flowchart TB
 | chmod/fchmod | 原 guest 授权通过后真实修改宿主 mode；实际失败返回错误，不用虚拟 mode 伪造成功 |
 | mode / 特殊位 | 真实文件是来源；恢复原 Gofer 的真实 chmod 与 SUID/SGID 清除路径 |
 | 真实宿主 ACL | 宿主内核决定实际访问；chmod 对其关联权限和 mask 的修改由宿主内核完成 |
-| guest access/default POSIX ACL | 采用上游 Gofer 边界：ACL 接口读取为空、设置返回 EOPNOTSUPP；system.posix_acl_* xattr 按原不支持规则处理，不再保存/继承虚拟 ACL |
+| guest access/default POSIX ACL | 采用上游 Gofer 边界：ACL 接口读取为空、设置返回 EOPNOTSUPP；system.posix_acl_* xattr 按原不支持规则处理，不保存或继承虚拟 ACL |
 | tmpfs ACL | 保留原 gVisor 实现，不删除通用 ACL helper |
 
-这项 ACL 收窄意味着宿主文件不再提供完整 guest named/default ACL；这是能力范围收窄。named ACL 指给指定用户或组单独授权，default ACL 指目录对新建子项的继承规则。普通 user.*、trusted.*、security.capability 的现有字节值、权限、size/flags 语义保留在文件后端，ACL 名称按上述专门契约处理。
+因此宿主文件不提供完整 guest named/default ACL。named ACL 指给指定用户或组单独授权，default ACL 指目录对新建子项的继承规则。普通 user.*、trusted.*、security.capability 的现有字节值、权限、size/flags 语义保留在文件后端，ACL 名称按上述专门契约处理。
 
 现有宿主 ACL 不被搬进 DB，也不将其中的宿主身份当 guest named UID/GID 导出。[Linux ACL 与 mode 的对应规则](https://www.man7.org/linux/man-pages/man5/acl.5.html)仍由实际 chmod 触发。
 
