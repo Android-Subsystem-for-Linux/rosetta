@@ -30,6 +30,23 @@ impl Aliases {
                         }
                     }
                 }
+                Operation::X64Set { destination, .. } => match destination {
+                    Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
+                    Operand::Memory(address) => Self::use_address(address, &mut gpr, &mut slots)?,
+                },
+                Operation::X64Cmov {
+                    destination,
+                    source,
+                    ..
+                } => {
+                    Self::use_register(destination, &mut gpr, &mut slots)?;
+                    match source {
+                        Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
+                        Operand::Memory(address) => {
+                            Self::use_address(address, &mut gpr, &mut slots)?
+                        }
+                    }
+                }
                 Operation::X64Leave { .. } => {
                     Self::use_register(Register::Gpr(4), &mut gpr, &mut slots)?;
                     Self::use_register(Register::Gpr(5), &mut gpr, &mut slots)?;

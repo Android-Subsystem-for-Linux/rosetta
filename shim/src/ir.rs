@@ -98,6 +98,18 @@ pub enum Operation {
     X64Leave {
         width: Width,
     },
+    /// SETcc 无论条件真假都写入一个字节，保留寄存器目的的高位。
+    X64Set {
+        condition: u8,
+        destination: Operand,
+    },
+    /// CMOVcc 仅在条件成立时读取源并提交目的，不改变 RFLAGS。
+    X64Cmov {
+        condition: u8,
+        destination: Register,
+        source: Operand,
+        width: Width,
+    },
     /// 先捕获旧操作数的目标，再把完整返回地址压入 guest RSP。
     X64Call {
         target: Operand,

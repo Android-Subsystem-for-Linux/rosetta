@@ -119,6 +119,16 @@ impl X64 {
             Opcode::RETURN => self.ret()?,
             Opcode::PUSH => self.push()?,
             Opcode::POP => self.pop()?,
+            opcode if opcode.is_setcc() => Operation::X64Set {
+                condition: self.condition_code(),
+                destination: self.operand(0)?,
+            },
+            opcode if opcode.is_cmovcc() => Operation::X64Cmov {
+                condition: self.condition_code(),
+                destination: self.destination()?,
+                source: self.operand(1)?,
+                width: self.width(0)?,
+            },
             Opcode::LEAVE => Operation::X64Leave {
                 width: self.stack_width(),
             },
@@ -128,29 +138,35 @@ impl X64 {
                 condition: None,
             },
             Opcode::JMP => self.jump(None)?,
-            opcode if opcode.is_jcc() => {
-                let condition = match opcode.condition().expect("Jcc condition") {
-                    ConditionCode::O => 0,
-                    ConditionCode::NO => 1,
-                    ConditionCode::B => 2,
-                    ConditionCode::AE => 3,
-                    ConditionCode::Z => 4,
-                    ConditionCode::NZ => 5,
-                    ConditionCode::BE => 6,
-                    ConditionCode::A => 7,
-                    ConditionCode::S => 8,
-                    ConditionCode::NS => 9,
-                    ConditionCode::P => 10,
-                    ConditionCode::NP => 11,
-                    ConditionCode::L => 12,
-                    ConditionCode::GE => 13,
-                    ConditionCode::LE => 14,
-                    ConditionCode::G => 15,
-                };
-                self.jump(Some(Condition::X64(condition)))?
-            }
+            opcode if opcode.is_jcc() => self.jump(Some(Condition::X64(self.condition_code())))?,
             _ => return Err(self.unsupported()),
         })
+    }
+
+    fn condition_code(&self) -> u8 {
+        match self
+            .instruction
+            .opcode()
+            .condition()
+            .expect("x64 condition")
+        {
+            ConditionCode::O => 0,
+            ConditionCode::NO => 1,
+            ConditionCode::B => 2,
+            ConditionCode::AE => 3,
+            ConditionCode::Z => 4,
+            ConditionCode::NZ => 5,
+            ConditionCode::BE => 6,
+            ConditionCode::A => 7,
+            ConditionCode::S => 8,
+            ConditionCode::NS => 9,
+            ConditionCode::P => 10,
+            ConditionCode::NP => 11,
+            ConditionCode::L => 12,
+            ConditionCode::GE => 13,
+            ConditionCode::LE => 14,
+            ConditionCode::G => 15,
+        }
     }
 
     fn mov(&self) -> Result<Operation, DecodeError> {
