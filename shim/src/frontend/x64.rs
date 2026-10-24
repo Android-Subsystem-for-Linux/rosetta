@@ -56,6 +56,7 @@ impl X64 {
         Ok(match self.instruction.opcode() {
             Opcode::NOP => Operation::Nop,
             Opcode::MOV => self.mov()?,
+            Opcode::MOVZX | Opcode::MOVSX | Opcode::MOVSXD => self.extend()?,
             Opcode::LEA => Operation::Address {
                 destination: self.destination()?,
                 address: self.address(1, false)?,
@@ -128,9 +129,6 @@ impl X64 {
 
     fn binary(&self) -> Result<Operation, DecodeError> {
         let width = self.width(0)?;
-        if !matches!(width, Width::Word | Width::Double) {
-            return Err(self.unsupported());
-        }
         let opcode = self.instruction.opcode();
         Ok(Operation::Binary {
             kind: match opcode {
@@ -161,6 +159,62 @@ impl X64 {
             target: Value::Immediate(self.next_pc().wrapping_add(offset)),
             condition,
         })
+    }
+
+    fn extend(&self) -> Result<Operation, DecodeError> {
+        let (from, to) = self.extension_widths()?;
+        if from.bits() > to.bits() {
+            return Err(self.unsupported());
+        }
+        let signed = self.instruction.opcode() != Opcode::MOVZX;
+        let destination = self.destination()?;
+        Ok(if self.instruction.operand(1).is_memory() {
+            Operation::Load {
+                destination,
+                address: MemoryAddress::Offset(self.address(1, true)?),
+                width: from,
+                extension: if from == to {
+                    LoadExtension::Zero
+                } else if signed {
+                    LoadExtension::Sign(to)
+                } else {
+                    LoadExtension::ZeroExtend(to)
+                },
+                ordering: Ordering::X64Tso,
+            }
+        } else if from == to {
+            Operation::Move {
+                destination,
+                source: self.value(1)?,
+                width: to,
+            }
+        } else {
+            Operation::Extend {
+                destination,
+                source: self.value(1)?,
+                from,
+                to,
+                signed,
+            }
+        })
+    }
+
+    fn extension_widths(&self) -> Result<(Width, Width), DecodeError> {
+        if self.instruction.opcode() != Opcode::MOVSXD {
+            return Ok((self.width(1)?, self.width(0)?));
+        }
+        // yaxpeax 2.2 的 Gdq_Ed 固定给 Q/D；63/r 的实际宽度仍由前缀决定。
+        if self.instruction.prefixes.rex().is_some_and(|rex| rex.w()) {
+            return Ok((Width::Word, Width::Double));
+        }
+        if self.instruction.prefixes.operand_size() {
+            // Intel 读16位、AMD读32位；未选择guest厂商时不能猜测故障范围。
+            if self.instruction.operand(1).is_memory() {
+                return Err(self.unsupported());
+            }
+            return Ok((Width::Half, Width::Half));
+        }
+        Ok((Width::Word, Width::Word))
     }
 
     fn call(&self) -> Result<Operation, DecodeError> {

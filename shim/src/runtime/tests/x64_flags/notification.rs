@@ -4,13 +4,17 @@ use crate::runtime::tests::{interrupt::mask, notice};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 const PREP: u32 = crate::runtime::abi::SYSMSG__THREAD_STATE_PREP;
-const INPUTS: [&str; 6] = [
+const INPUTS: [&str; 10] = [
     "materialized clear",
     "materialized set",
     "add32 carry and zero",
     "add64 signed overflow",
     "sub32 borrow",
     "and64 negative",
+    "add8 signed overflow",
+    "sub16 borrow",
+    "or8 negative",
+    "and16 negative",
 ];
 
 struct Scenario {

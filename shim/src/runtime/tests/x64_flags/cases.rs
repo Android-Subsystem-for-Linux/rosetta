@@ -119,10 +119,20 @@ pub(super) struct DeferredCase {
 impl DeferredCase {
     pub fn prefix(self, merge: bool) -> Vec<u8> {
         let mut bytes = Vec::new();
-        if self.record[3] & 8 != 0 {
-            bytes.push(0x48);
-        }
-        bytes.extend([self.opcode, 0xd8]);
+        let opcode = match self.record[3] >> 3 {
+            0 => self.opcode & !1,
+            1 => {
+                bytes.push(0x66);
+                self.opcode
+            }
+            2 => self.opcode,
+            3 => {
+                bytes.push(0x48);
+                self.opcode
+            }
+            width => panic!("invalid deferred case width {width}"),
+        };
+        bytes.extend([opcode, 0xd8]);
         if merge {
             bytes.extend([0xeb, 0]);
         }
@@ -130,112 +140,208 @@ impl DeferredCase {
     }
 }
 
-pub(super) const DEFERRED: [DeferredCase; 18] = [
+pub(super) const DEFERRED: [DeferredCase; 34] = [
     DeferredCase {
-        name: "add32 carry and zero",
-        record: [0xffff_ffff, 1, 0, 1],
+        name: "add8 carry and zero",
+        record: [0xff, 1, 0, 1],
         flags: 0x55,
         opcode: 0x01,
     },
     DeferredCase {
-        name: "add64 carry and zero",
-        record: [u64::MAX, 1, 0, 9],
+        name: "add16 carry and zero",
+        record: [0xffff, 1, 0, 9],
         flags: 0x55,
         opcode: 0x01,
     },
     DeferredCase {
-        name: "add32 signed overflow",
-        record: [0x7fff_ffff, 1, 0x8000_0000, 1],
+        name: "add8 signed overflow",
+        record: [0x7f, 1, 0x80, 1],
+        flags: 0x890,
+        opcode: 0x01,
+    },
+    DeferredCase {
+        name: "add16 signed overflow",
+        record: [0x7fff, 1, 0x8000, 9],
         flags: 0x894,
         opcode: 0x01,
     },
     DeferredCase {
-        name: "add64 signed overflow",
-        record: [0x7fff_ffff_ffff_ffff, 1, 0x8000_0000_0000_0000, 9],
-        flags: 0x894,
+        name: "add8 negative carry and overflow",
+        record: [0x80, 0x80, 0, 1],
+        flags: 0x845,
         opcode: 0x01,
     },
     DeferredCase {
-        name: "add32 ordinary",
-        record: [1, 1, 2, 1],
-        flags: 0,
+        name: "add16 negative carry and overflow",
+        record: [0x8000, 0x8000, 0, 9],
+        flags: 0x845,
         opcode: 0x01,
     },
     DeferredCase {
-        name: "add64 carry without zero",
-        record: [u64::MAX, 2, 1, 9],
-        flags: 0x11,
-        opcode: 0x01,
-    },
-    DeferredCase {
-        name: "sub32 borrow",
-        record: [0, 1, 0xffff_ffff, 2],
+        name: "sub8 borrow",
+        record: [0, 1, 0xff, 2],
         flags: 0x95,
         opcode: 0x29,
     },
     DeferredCase {
-        name: "sub64 borrow",
-        record: [0, 1, u64::MAX, 10],
+        name: "sub16 borrow",
+        record: [0, 1, 0xffff, 10],
         flags: 0x95,
         opcode: 0x29,
     },
     DeferredCase {
-        name: "sub32 signed overflow",
-        record: [0x8000_0000, 1, 0x7fff_ffff, 2],
+        name: "sub8 signed overflow",
+        record: [0x80, 1, 0x7f, 2],
+        flags: 0x810,
+        opcode: 0x29,
+    },
+    DeferredCase {
+        name: "sub16 signed overflow",
+        record: [0x8000, 1, 0x7fff, 10],
         flags: 0x814,
         opcode: 0x29,
     },
     DeferredCase {
-        name: "sub64 signed overflow",
-        record: [0x8000_0000_0000_0000, 1, 0x7fff_ffff_ffff_ffff, 10],
-        flags: 0x814,
-        opcode: 0x29,
-    },
-    DeferredCase {
-        name: "sub32 equal",
-        record: [7, 7, 0, 2],
-        flags: 0x44,
-        opcode: 0x29,
-    },
-    DeferredCase {
-        name: "sub64 positive",
-        record: [7, 6, 1, 10],
-        flags: 0,
-        opcode: 0x29,
-    },
-    DeferredCase {
-        name: "and32 zero",
+        name: "and8 zero",
         record: [1, 2, 0, 3],
         flags: 0x44,
         opcode: 0x21,
     },
     DeferredCase {
-        name: "and64 negative",
-        record: [u64::MAX, 0x8000_0000_0000_0000, 0x8000_0000_0000_0000, 11],
+        name: "and16 negative",
+        record: [0xffff, 0x8000, 0x8000, 11],
         flags: 0x84,
         opcode: 0x21,
     },
     DeferredCase {
-        name: "or32 negative",
-        record: [0x8000_0000, 1, 0x8000_0001, 4],
-        flags: 0x80,
+        name: "or8 negative",
+        record: [0x80, 1, 0x81, 4],
+        flags: 0x84,
         opcode: 0x09,
     },
     DeferredCase {
-        name: "or64 zero",
+        name: "or16 zero",
         record: [0, 0, 0, 12],
         flags: 0x44,
         opcode: 0x09,
     },
     DeferredCase {
-        name: "xor32 even parity",
+        name: "xor8 even parity and negative",
         record: [0xaa, 0x55, 0xff, 5],
+        flags: 0x84,
+        opcode: 0x31,
+    },
+    DeferredCase {
+        name: "xor16 negative",
+        record: [0x8000, 1, 0x8001, 13],
+        flags: 0x80,
+        opcode: 0x31,
+    },
+    DeferredCase {
+        name: "add32 carry and zero",
+        record: [0xffff_ffff, 1, 0, 17],
+        flags: 0x55,
+        opcode: 0x01,
+    },
+    DeferredCase {
+        name: "add64 carry and zero",
+        record: [u64::MAX, 1, 0, 25],
+        flags: 0x55,
+        opcode: 0x01,
+    },
+    DeferredCase {
+        name: "add32 signed overflow",
+        record: [0x7fff_ffff, 1, 0x8000_0000, 17],
+        flags: 0x894,
+        opcode: 0x01,
+    },
+    DeferredCase {
+        name: "add64 signed overflow",
+        record: [0x7fff_ffff_ffff_ffff, 1, 0x8000_0000_0000_0000, 25],
+        flags: 0x894,
+        opcode: 0x01,
+    },
+    DeferredCase {
+        name: "add32 ordinary",
+        record: [1, 1, 2, 17],
+        flags: 0,
+        opcode: 0x01,
+    },
+    DeferredCase {
+        name: "add64 carry without zero",
+        record: [u64::MAX, 2, 1, 25],
+        flags: 0x11,
+        opcode: 0x01,
+    },
+    DeferredCase {
+        name: "sub32 borrow",
+        record: [0, 1, 0xffff_ffff, 18],
+        flags: 0x95,
+        opcode: 0x29,
+    },
+    DeferredCase {
+        name: "sub64 borrow",
+        record: [0, 1, u64::MAX, 26],
+        flags: 0x95,
+        opcode: 0x29,
+    },
+    DeferredCase {
+        name: "sub32 signed overflow",
+        record: [0x8000_0000, 1, 0x7fff_ffff, 18],
+        flags: 0x814,
+        opcode: 0x29,
+    },
+    DeferredCase {
+        name: "sub64 signed overflow",
+        record: [0x8000_0000_0000_0000, 1, 0x7fff_ffff_ffff_ffff, 26],
+        flags: 0x814,
+        opcode: 0x29,
+    },
+    DeferredCase {
+        name: "sub32 equal",
+        record: [7, 7, 0, 18],
+        flags: 0x44,
+        opcode: 0x29,
+    },
+    DeferredCase {
+        name: "sub64 positive",
+        record: [7, 6, 1, 26],
+        flags: 0,
+        opcode: 0x29,
+    },
+    DeferredCase {
+        name: "and32 zero",
+        record: [1, 2, 0, 19],
+        flags: 0x44,
+        opcode: 0x21,
+    },
+    DeferredCase {
+        name: "and64 negative",
+        record: [u64::MAX, 0x8000_0000_0000_0000, 0x8000_0000_0000_0000, 27],
+        flags: 0x84,
+        opcode: 0x21,
+    },
+    DeferredCase {
+        name: "or32 negative",
+        record: [0x8000_0000, 1, 0x8000_0001, 20],
+        flags: 0x80,
+        opcode: 0x09,
+    },
+    DeferredCase {
+        name: "or64 zero",
+        record: [0, 0, 0, 28],
+        flags: 0x44,
+        opcode: 0x09,
+    },
+    DeferredCase {
+        name: "xor32 even parity",
+        record: [0xaa, 0x55, 0xff, 21],
         flags: 4,
         opcode: 0x31,
     },
     DeferredCase {
         name: "xor64 negative",
-        record: [0x8000_0000_0000_0000, 1, 0x8000_0000_0000_0001, 13],
+        record: [0x8000_0000_0000_0000, 1, 0x8000_0000_0000_0001, 29],
         flags: 0x80,
         opcode: 0x31,
     },

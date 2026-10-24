@@ -174,7 +174,7 @@ fn all_x64_flag_paths_ignore_the_a64_dit_mask_and_native_pstate() {
             let mut saved = Frame::new(Isa::X64);
             saved.flags = 0x0100_0202;
             let mut host = native(&saved, current | !Frame::DIT_MASK);
-            host.gpr[19..23].copy_from_slice(&[u64::MAX, 1, 0, 9]);
+            host.gpr[19..23].copy_from_slice(&[u64::MAX, 1, 0, 25]);
             let result = Layout::default()
                 .recover(Pc::Guest(0x1004), &host, &saved, target)
                 .unwrap();

@@ -12,6 +12,10 @@ impl Aliases {
         slots: &mut Vec<Slot>,
     ) -> Result<(), CompileError> {
         match register {
+            Register::HighByte(index) if index < 4 => {
+                *gpr |= 1 << index;
+                return Ok(());
+            }
             Register::Gpr(index) if index < 31 => {
                 *gpr |= 1 << index;
                 if !Compiler::reserved(index) {

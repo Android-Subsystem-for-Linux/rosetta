@@ -33,23 +33,23 @@ impl Compiler {
     }
 
     fn x64_deferred_zero(&mut self, nonzero: bool, taken: DynamicLabel) {
-        let narrow = self.code.new_dynamic_label();
-        let done = self.code.new_dynamic_label();
-        self.x64_bit_condition(22, 3, false, narrow);
-        self.zero_condition(21, true, nonzero, taken);
-        dynasm!(self.code; .arch aarch64; b =>done; =>narrow);
-        self.zero_condition(21, false, nonzero, taken);
-        self.code.dynamic_label(done);
+        self.x64_deferred_width(|compiler, width| match width {
+            Width::Byte => {
+                dynasm!(compiler.code; .arch aarch64; and w16, w21, 0xff);
+                compiler.zero_condition(16, false, nonzero, taken);
+            }
+            Width::Half => {
+                dynasm!(compiler.code; .arch aarch64; and w16, w21, 0xffff);
+                compiler.zero_condition(16, false, nonzero, taken);
+            }
+            _ => compiler.zero_condition(21, width == Width::Double, nonzero, taken),
+        });
     }
 
     fn x64_deferred_sign(&mut self, register: u8, nonzero: bool, taken: DynamicLabel) {
-        let narrow = self.code.new_dynamic_label();
-        let done = self.code.new_dynamic_label();
-        self.x64_bit_condition(22, 3, false, narrow);
-        self.x64_bit_condition(register, 63, nonzero, taken);
-        dynasm!(self.code; .arch aarch64; b =>done; =>narrow);
-        self.x64_bit_condition(register, 31, nonzero, taken);
-        self.code.dynamic_label(done);
+        self.x64_deferred_width(|compiler, width| {
+            compiler.x64_bit_condition(register, width.bits() - 1, nonzero, taken);
+        });
     }
 
     fn x64_deferred_overflow(&mut self, condition: u8, taken: DynamicLabel) {
@@ -97,13 +97,35 @@ impl Compiler {
         reason = "dynasm dynamic register operands generate conversions"
     )]
     fn x64_deferred_compare(&mut self, left: u8, right: u8, condition: u8, taken: DynamicLabel) {
+        self.x64_deferred_width(|compiler, width| {
+            match width {
+                Width::Double => dynasm!(compiler.code; .arch aarch64; cmp X(left), X(right)),
+                Width::Word => dynasm!(compiler.code; .arch aarch64; cmp W(left), W(right)),
+                _ => {
+                    let mask = (1u32 << width.bits()) - 1;
+                    dynasm!(compiler.code; .arch aarch64;
+                        and w16, W(left), mask; and w17, W(right), mask; cmp w16, w17);
+                }
+            }
+            compiler.native_condition(if condition == 2 { 3 } else { 2 }, taken);
+        });
+    }
+
+    fn x64_deferred_width(&mut self, mut emit: impl FnMut(&mut Self, Width)) {
         let narrow = self.code.new_dynamic_label();
+        let word = self.code.new_dynamic_label();
+        let byte = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
-        self.x64_bit_condition(22, 3, false, narrow);
-        dynasm!(self.code; .arch aarch64; cmp X(left), X(right));
-        self.native_condition(if condition == 2 { 3 } else { 2 }, taken);
-        dynasm!(self.code; .arch aarch64; b =>done; =>narrow; cmp W(left), W(right));
-        self.native_condition(if condition == 2 { 3 } else { 2 }, taken);
+        self.x64_bit_condition(22, 4, false, narrow);
+        self.x64_bit_condition(22, 3, false, word);
+        emit(self, Width::Double);
+        dynasm!(self.code; .arch aarch64; b =>done; =>word);
+        emit(self, Width::Word);
+        dynasm!(self.code; .arch aarch64; b =>done; =>narrow);
+        self.x64_bit_condition(22, 3, false, byte);
+        emit(self, Width::Half);
+        dynasm!(self.code; .arch aarch64; b =>done; =>byte);
+        emit(self, Width::Byte);
         self.code.dynamic_label(done);
     }
 }

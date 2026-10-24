@@ -20,13 +20,14 @@
 | `runtime::tests::atomic`、`runtime::tests::rmw` 中标注的项 | 需要真实 LSE |
 | `runtime::tests::hosted::algorithms::actual_engine_algorithm_probe` | DBT 层算法测量，方法见 [a64bench](../../tests/bench/a64bench/README.md#纯-dbt产品-engine-与原生算法) |
 
-x64 控制流与入口标志的真实通知：
+x64 控制流、入口标志与操作数提交的真实通知：
 
 ```bash
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_control::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_flags::notification --ignored
+bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_operands::notification --ignored
 ```
 
-`--release` 或 `--binary PATH` 放在测试过滤参数前。两条命令必须串行；硬件执行断点只定位原代码PC，再送达真实pipe通知，不修改通用寄存器或指令。无法到达的词单独记录，不计为通过。`--binary` 用于让多核与不同测试集复用同一个已保存产物，报告仍记录实际二进制SHA。
+`--release` 或 `--binary PATH` 放在测试过滤参数前。这些命令必须串行；硬件执行断点只定位原代码PC，再送达真实pipe通知，不修改通用寄存器或指令。无法到达的词单独记录，不计为通过。`--binary` 用于让多核与不同测试集复用同一个已保存产物，报告仍记录实际二进制SHA。
 
 默认测试中的逐词 BRK 恢复把不可达注入点单独计数，不算通过。

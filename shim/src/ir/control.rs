@@ -74,7 +74,7 @@ impl ExitKind {
                     Register::Gpr(index) if index < 31 => index as u64,
                     Register::Zero => 31,
                     // 非法 IR 操作数不能截断为另一个 GPR；decode 必定拒绝。
-                    Register::Gpr(_) | Register::Sp => 32,
+                    Register::Gpr(_) | Register::HighByte(_) | Register::Sp => 32,
                 },
             ),
         };

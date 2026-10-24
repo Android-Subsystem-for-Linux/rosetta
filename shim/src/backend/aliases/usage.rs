@@ -15,6 +15,14 @@ impl Aliases {
         let (mut gpr, mut vectors, mut slots) = (0, 0, Vec::new());
         for instruction in instructions {
             match instruction.operation {
+                Operation::Extend {
+                    destination,
+                    source,
+                    ..
+                } => {
+                    Self::use_register(destination, &mut gpr, &mut slots)?;
+                    Self::use_value(source, &mut gpr, &mut slots)?;
+                }
                 Operation::X64Call { target } => {
                     Self::use_register(Register::Gpr(4), &mut gpr, &mut slots)?;
                     match target {

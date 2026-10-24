@@ -1,5 +1,7 @@
 //! 共享整数运算与延迟标志位发射。
 
+mod x64;
+
 use super::{CompileError, Compiler};
 use crate::ir::{Binary, Flags, Register, Value, Width};
 use dynasm::dynasm;
@@ -19,14 +21,39 @@ impl Compiler {
         width: Width,
         flags: Flags,
     ) -> Result<(), CompileError> {
-        if !matches!(width, Width::Word | Width::Double) {
-            return Err(CompileError::Unsupported("narrow ALU"));
+        if !matches!(width, Width::Word | Width::Double) && flags != Flags::X64 {
+            return Err(CompileError::Unsupported("narrow non-x64 ALU"));
         }
         if self.stack_arithmetic(kind, destination, left, right, width, flags)? {
             return Ok(());
         }
         if flags != Flags::X64
-            && matches!(kind, Binary::Add | Binary::Sub)
+            && self.immediate_binary(kind, destination, left, right, width, flags)?
+        {
+            return Ok(());
+        }
+        let left = self.read(left, 16)?;
+        let right = self.read(right, 17)?;
+        if flags == Flags::X64 {
+            return self.x64_binary(kind, destination, left, right, width);
+        }
+        self.register_binary(kind, 16, left, right, width, flags != Flags::Preserve);
+        if let Some(destination) = destination {
+            self.write(destination, 16, width)?;
+        }
+        Ok(())
+    }
+
+    fn immediate_binary(
+        &mut self,
+        kind: Binary,
+        destination: Option<Register>,
+        left: Value,
+        right: Value,
+        width: Width,
+        flags: Flags,
+    ) -> Result<bool, CompileError> {
+        if matches!(kind, Binary::Add | Binary::Sub)
             && let Value::Immediate(immediate) = right
             && immediate < 4096
             && let Some(Register::Gpr(destination)) = destination
@@ -66,23 +93,13 @@ impl Compiler {
                 }
                 _ => unreachable!("matched add/sub width"),
             }
-            return Ok(());
+            return Ok(true);
         }
-        let left = self.read(left, 16)?;
-        let right = self.read(right, 17)?;
+        Ok(false)
+    }
+
+    fn register_binary(&mut self, kind: Binary, result: u8, a: u8, b: u8, width: Width, set: bool) {
         let wide = width == Width::Double;
-        let result = if flags == Flags::X64 {
-            dynasm!(self.code; .arch aarch64; mov x19, X(left); mov x20, X(right));
-            21
-        } else {
-            16
-        };
-        let (a, b) = if flags == Flags::X64 {
-            (19, 20)
-        } else {
-            (left, right)
-        };
-        let set = flags != Flags::Preserve;
         match (kind, wide, set) {
             (Binary::Add, true, true) => {
                 dynasm!(self.code; .arch aarch64; adds X(result), X(a), X(b))
@@ -122,14 +139,6 @@ impl Compiler {
                 dynasm!(self.code; .arch aarch64; tst W(result), W(result));
             }
         }
-        if flags == Flags::X64 {
-            self.constant(22, (kind as u64 + 1) | if wide { 8 } else { 0 });
-            self.known_flags = Some(kind);
-        }
-        if let Some(destination) = destination {
-            self.write(destination, result, width)?;
-        }
-        Ok(())
     }
 
     /// 64 位、不设标志的 SP 加减：B + SP 的仿射关系不变，SP 自身直接加减，

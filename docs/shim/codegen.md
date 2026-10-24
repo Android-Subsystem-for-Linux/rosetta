@@ -36,9 +36,26 @@ guest 的 x16/x17/x18/x27/x28 称为保留寄存器：用到时从 Frame 装入�
 | LDP/STP、LDPSW、SIMD 单/成对与 structure/lane | 保留一条原生指令及其部分写入、原子性条件；LD1–LD4/ST1–ST4 和 LDnR 只替换映射基址与实际索引寄存器 |
 | LSE CAS、SWP、LDADD 等九族 | 地址映射加一条原生原子指令；要求宿主 LSE，无软件展开 |
 | LDXR/STXR、LDAR/STLR | 原生指令；含独占 load 的区域整体留在一个 Artifact，见[独占访问](#独占访问) |
-| x64 访存 | 保守 DMB 排序，尚无屏障分析 |
+| x64 访存 | 保守 DMB 排序，尚无屏障分析；load 的目标若不是实际原生地址寄存器，先读 scratch，再提交 guest 目标 |
 
 DBT 不做逐访存检查（对标 Box64）；窗口两端的保护页只把越界访问报告为 SIGSEGV。
+
+x64 load 必须在故障时保留旧目标值。[Armv8-A 手册 DDI0487A.k，D1-1551](https://www.bitsavers.org/components/arm/ARM_Architecture_Reference_Manual_ARMv8_Rev_A.k_201609.pdf) 允许同步 Data Abort 把非实际基址/索引的 load 目的置为 UNKNOWN，因此这些 load 经 x17 暂存，成功后才写 guest；`LDR x0,[x27,x0]` 这类目标恰是实际地址索引的形式仍直接执行。该选择在编译时完成，没有逐次检查或额外 Frame 保存。8/16 位与高字节 load 的恢复布局同时保留目标的未写位。
+
+## x64 部分寄存器与整数
+
+| 写入形式 | 状态效果 |
+|---|---|
+| AL–R15B、AX–R15W | 只替换低8/16位，保留其余位 |
+| AH/CH/DH/BH | 替换RAX/RCX/RDX/RBX的位8–15；有效REX前缀下对应编码是SPL/BPL/SIL/DIL |
+| EAX–R15D | 写低32位并清零高32位 |
+| MOVZX/MOVSX、MOVSXD | 按源宽度零扩展或符号扩展，再按目标宽度提交；寄存器到32/64位目标直接用一条UBFX/SBFX，16位目标额外BFI保留高位 |
+
+ADD/SUB/CMP、AND/OR/XOR/TEST支持8/16/32/64位的寄存器与立即数操作数；内存算术操作数尚未实现。8/16位先将左操作数移到W寄存器高端，右操作数移位并入ALU指令，使NZCV直接表达窄运算的符号、零、进位和溢出；结果右移归位后写入目标。AND/TEST用ANDS，OR/XOR再TST。中间阶段由整数完成记录恢复，不能将尚未右移的结果当成已提交值。
+
+延迟记录仍只有左右操作数、结果和tag四个值；tag低三位是运算种类，其后两位选择8/16/32/64位。记录中的宽度外高位不参与条件和RFLAGS计算。逻辑运算未定义的AF在物化时取零。
+
+无REX.W的MOVSXD按32位复制处理；66的寄存器形式按16位复制。66+MOVSXD内存形式因Intel与AMD的实际读取宽度不同而明确报Unsupported。66的同宽MOVZX/MOVSX仍读取真实16位源并保留目的高位，不省略可能故障的访存；编码依据见[Intel XED](https://raw.githubusercontent.com/intelxed/xed/main/datafiles/xed-isa.txt)。
 
 ## 系统指令
 
@@ -83,7 +100,7 @@ CALL/RET不改变RFLAGS。当前均经过完整的冷出口，尚无x64跨产物
 
 跨页路径会增加原子访问，也可能触发COW；不承诺与普通栈槽等价的吞吐。精确写故障依赖本次调用内映射、权限及后备范围稳定，外部并发截短文件仍未解决。此机制目前只用于CALL，其他x64跨页store尚未覆盖。访存故障保留真实宿主siginfo和ESR，不能将其冒充完整x64 Linux页故障ABI。
 
-Jcc在同一直线片段内已知标志来源时保留直接NZCV快路。任意入口与合流处不信任宿主NZCV：延迟记录为空时读取Frame.flags，否则按实际运算和32/64位宽度仅计算该条件需要的CF、OF、ZF、SF、PF。生成码只使用x16/x17作临时值，不改写延迟记录、不调用宿主helper、不为一次Jcc物化全部RFLAGS。未知路径之后仍保持未知，直到下一条guest整数运算重新确立标志来源。
+Jcc在同一直线片段内已知标志来源时保留直接NZCV快路。任意入口与合流处不信任宿主NZCV：延迟记录为空时读取Frame.flags，否则按实际运算和8/16/32/64位宽度仅计算该条件需要的CF、OF、ZF、SF、PF。生成码只使用x16/x17作临时值，不改写延迟记录、不调用宿主helper、不为一次Jcc物化全部RFLAGS。未知路径之后仍保持未知，直到下一条guest整数运算重新确立标志来源。
 
 x64编译目标必须显式选择48位或57位线性地址模型，与宿主A64地址宽度及窗口容量无关。直接CALL常数目标及不含索引、FS/GS的常数内存地址在编译时判断；内存中加载的调用目标仍在运行时检查。动态控制目标不满足canonical形式（最高有效位的符号扩展）时，在栈副作用提交前产生本指令的#GP。隐含栈访问或默认SS的RSP/RBP内存目标产生#SS。它们分别报告Linux的SIGSEGV/SIGBUS、SI_KERNEL，不伪造故障地址或A64 ESR；canonical但不可执行的目标属于转移完成后的取指故障。
 

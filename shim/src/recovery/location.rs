@@ -22,21 +22,23 @@ impl Location {
                 .copied()
                 .map(u64::from_le_bytes)
                 .ok_or(RecoveryError::Register),
-            Self::Low {
+            Self::Partial {
                 hardware,
                 original,
+                shift,
                 width,
             } => {
                 if frame.isa() != Isa::X64
                     || original >= 16
                     || !matches!(width, Width::Byte | Width::Half)
+                    || (shift != 0 && (shift != 8 || width != Width::Byte))
                 {
                     return Err(RecoveryError::Operation);
                 }
                 let high = native.gpr[usize::from(original)];
                 let low = Self::Hardware(hardware).read(native, frame)?;
-                let mask = (1u64 << width.bits()) - 1;
-                Ok((high & !mask) | (low & mask))
+                let mask = width.mask();
+                Ok((high & !(mask << shift)) | ((low & mask) << shift))
             }
             Self::Frame(register) => Layout::read(Value::Register(register), frame),
             Self::Constant(value) => Ok(value),

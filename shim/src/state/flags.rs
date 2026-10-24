@@ -1,0 +1,58 @@
+//! A64 托管位合并与 x64 唯一延迟记录的冷边界物化。
+use super::Frame;
+
+impl Frame {
+    /// 软件整数完成只合并计算出的 NZCV，保留已恢复的 DIT 和其他 guest 状态。
+    pub(crate) fn merge_nzcv(&mut self, value: u64) {
+        self.merge_a64_pstate(value, Self::NZCV_MASK);
+    }
+
+    /// mask 取自 Target 的托管条件；软件整数完成只用 merge_nzcv。
+    pub(crate) fn merge_a64_pstate(&mut self, value: u64, mask: u64) {
+        self.flags = (self.flags & !mask) | (value & mask);
+    }
+
+    /// tag 低三位是 Binary + 1，随后两位是 Width；零表示已物化。
+    pub fn materialize_flags(&mut self) -> Result<(), InvalidFlags> {
+        let [left, right, result, tag] = self.deferred;
+        if tag == 0 {
+            return Ok(());
+        }
+        if tag >> 3 > 3 || !matches!(tag & 7, 1..=5) {
+            return Err(InvalidFlags { tag });
+        }
+        let bits = 8u32 << (tag >> 3);
+        let mask = u64::MAX >> (64 - bits);
+        let sign = 1u64 << (bits - 1);
+        let (a, b, r) = (left & mask, right & mask, result & mask);
+        let (carry, overflow, auxiliary) = match tag & 7 {
+            1 => (
+                (u128::from(a) + u128::from(b)) > u128::from(mask),
+                (!(a ^ b) & (a ^ r) & sign) != 0,
+                (a ^ b ^ r) & 16 != 0,
+            ),
+            2 => (
+                a < b,
+                ((a ^ b) & (a ^ r) & sign) != 0,
+                (a ^ b ^ r) & 16 != 0,
+            ),
+            3..=5 => (false, false, false),
+            _ => unreachable!("validated deferred flag tag"),
+        };
+        let flags = u64::from(carry)
+            | (u64::from((r as u8).count_ones().is_multiple_of(2)) << 2)
+            | (u64::from(auxiliary) << 4)
+            | (u64::from(r == 0) << 6)
+            | (u64::from(r & sign != 0) << 7)
+            | (u64::from(overflow) << 11);
+        self.flags = (self.flags & !0x8d5) | flags;
+        self.deferred = [0; 4];
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("非法的延迟标志位类型: {tag:#x}")]
+pub struct InvalidFlags {
+    tag: u64,
+}

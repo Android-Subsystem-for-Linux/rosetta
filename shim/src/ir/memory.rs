@@ -77,6 +77,8 @@ pub enum MemoryAddress {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LoadExtension {
     Zero,
+    /// 零扩展到比访存更宽的目标；x64 的目标写入宽度决定是否保留高位。
+    ZeroExtend(Width),
     Sign(Width),
 }
 

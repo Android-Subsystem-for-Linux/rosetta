@@ -49,6 +49,7 @@ mod target;
 mod undefined;
 mod x64_control;
 mod x64_flags;
+mod x64_operands;
 
 #[repr(align(32))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

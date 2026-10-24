@@ -1,0 +1,48 @@
+//! x64 唯一延迟记录与窄整数运算；已知条件仍消费真实 NZCV。
+use super::*;
+
+#[expect(
+    clippy::useless_conversion,
+    reason = "dynasm dynamic register operands generate conversions"
+)]
+impl Compiler {
+    pub(super) fn x64_binary(
+        &mut self,
+        kind: Binary,
+        destination: Option<Register>,
+        left: u8,
+        right: u8,
+        width: Width,
+    ) -> Result<(), CompileError> {
+        dynasm!(self.code; .arch aarch64; mov x19, X(left); mov x20, X(right));
+        if matches!(width, Width::Byte | Width::Half) {
+            self.x64_narrow(kind, width);
+        } else {
+            self.register_binary(kind, 21, 19, 20, width, true);
+        }
+        self.constant(22, kind.flag_tag(width));
+        self.known_flags = Some(kind);
+        if let Some(destination) = destination {
+            self.write(destination, 21, width)?;
+        }
+        Ok(())
+    }
+
+    fn x64_narrow(&mut self, kind: Binary, width: Width) {
+        let shift = 32 - u32::from(width.bits());
+        // 对齐到 bit31 后的 N/Z/C/V 正好对应窄操作；第二次移位折入 ALU。
+        // 此阶段始终受 BinaryCompletion 覆盖，x21 右移归位以前不得提交。
+        dynasm!(self.code; .arch aarch64; lsl w16, w19, shift);
+        match kind {
+            Binary::Add => dynasm!(self.code; .arch aarch64; adds w21, w16, w20, LSL shift),
+            Binary::Sub => dynasm!(self.code; .arch aarch64; subs w21, w16, w20, LSL shift),
+            Binary::And => dynasm!(self.code; .arch aarch64; ands w21, w16, w20, LSL shift),
+            Binary::Or => dynasm!(self.code; .arch aarch64; orr w21, w16, w20, LSL shift),
+            Binary::Xor => dynasm!(self.code; .arch aarch64; eor w21, w16, w20, LSL shift),
+        }
+        if matches!(kind, Binary::Or | Binary::Xor) {
+            dynasm!(self.code; .arch aarch64; tst w21, w21);
+        }
+        dynasm!(self.code; .arch aarch64; lsr w21, w21, shift);
+    }
+}

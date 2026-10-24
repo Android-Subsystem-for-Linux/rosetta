@@ -28,11 +28,17 @@ impl Width {
             Self::Double => 64,
         }
     }
+
+    pub const fn mask(self) -> u64 {
+        u64::MAX >> (64 - self.bits())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Register {
     Gpr(u8),
+    /// x64 AH/CH/DH/BH：同号 GPR 的位 8..15。
+    HighByte(u8),
     Sp,
     Zero,
 }
@@ -58,6 +64,12 @@ pub enum Binary {
     And,
     Or,
     Xor,
+}
+
+impl Binary {
+    pub const fn flag_tag(self, width: Width) -> u64 {
+        (self as u64 + 1) | ((width as u64) << 3)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -91,6 +103,13 @@ pub enum Operation {
         destination: Register,
         source: Value,
         width: Width,
+    },
+    Extend {
+        destination: Register,
+        source: Value,
+        from: Width,
+        to: Width,
+        signed: bool,
     },
     Binary {
         kind: Binary,

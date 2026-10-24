@@ -53,6 +53,10 @@ impl Compiler {
                 self.code.push_u32(0xcb3b_63e0 | u32::from(scratch)); // SUB Xs, SP, X27.
                 scratch
             }
+            Value::Register(Register::HighByte(index)) if self.isa == Isa::X64 && index < 4 => {
+                dynasm!(self.code; .arch aarch64; ubfx X(scratch), X(index), 8, 8);
+                scratch
+            }
             Value::Register(Register::Gpr(index))
                 if index < 31 && (self.isa != Isa::X64 || index < 16) =>
             {
@@ -79,6 +83,12 @@ impl Compiler {
         }
         let offset = match destination {
             Register::Zero => return Ok(()),
+            Register::HighByte(index)
+                if self.isa == Isa::X64 && index < 4 && width == Width::Byte =>
+            {
+                dynasm!(self.code; .arch aarch64; bfi X(index), X(source), 8, 8);
+                return Ok(());
+            }
             Register::Sp if self.isa == Isa::A64 => {
                 if width == Width::Word {
                     dynasm!(self.code; .arch aarch64; mov w17, W(source));
@@ -128,5 +138,55 @@ impl Compiler {
             Register::Gpr(index) if index < 31 => Ok(Frame::register_offset(index)),
             _ => Err(CompileError::Register),
         }
+    }
+
+    pub(super) fn extend_value(
+        &mut self,
+        destination: Register,
+        source: Value,
+        from: Width,
+        to: Width,
+        signed: bool,
+    ) -> Result<(), CompileError> {
+        if from.bits() >= to.bits() {
+            return Err(CompileError::Unsupported("register extension width"));
+        }
+        let (source, shift) = match source {
+            Value::Register(Register::HighByte(index))
+                if self.isa == Isa::X64 && index < 4 && from == Width::Byte =>
+            {
+                (index, 8)
+            }
+            _ => (self.read(source, 16)?, 0),
+        };
+        let bits = u32::from(from.bits());
+        let result = match destination {
+            Register::Gpr(index)
+                if index < if self.isa == Isa::X64 { 16 } else { 31 }
+                    && !Self::reserved(index)
+                    && self.aliased(destination).is_none()
+                    && matches!(to, Width::Word | Width::Double) =>
+            {
+                index
+            }
+            _ => 16,
+        };
+        let opcode = match (signed, to == Width::Double) {
+            (true, true) => 0x9340_0000,
+            (true, false) => 0x1300_0000,
+            (false, true) => 0xd340_0000,
+            (false, false) => 0x5300_0000,
+        };
+        self.code.push_u32(
+            opcode
+                | (shift << 16)
+                | ((shift + bits - 1) << 10)
+                | (u32::from(source) << 5)
+                | u32::from(result),
+        );
+        if result == 16 {
+            self.write(destination, result, to)?;
+        }
+        Ok(())
     }
 }

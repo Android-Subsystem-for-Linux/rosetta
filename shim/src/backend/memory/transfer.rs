@@ -28,10 +28,14 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         let (opc, destination_width) = match (width, extension) {
             (_, LoadExtension::Zero) => (1, width),
+            (_, LoadExtension::ZeroExtend(destination)) if destination.bits() > width.bits() => {
+                (1, destination)
+            }
             (Width::Byte | Width::Half | Width::Word, LoadExtension::Sign(Width::Double)) => {
                 (2, Width::Double)
             }
             (Width::Byte | Width::Half, LoadExtension::Sign(Width::Word)) => (3, Width::Word),
+            (Width::Byte, LoadExtension::Sign(Width::Half)) => (3, Width::Half),
             _ => return Err(CompileError::Unsupported("load extension")),
         };
         let operand = self.mapped_address(
@@ -43,14 +47,9 @@ impl Compiler {
         )?;
         let fault_bindings = self.load_fault_bindings(&[destination], address, &operand)?;
         let fault_layout = self.access_layout(fault_bindings, &operand);
-        let partial = self.isa == Isa::X64
-            && extension == LoadExtension::Zero
-            && matches!(width, Width::Byte | Width::Half);
-        let target = match destination {
-            Register::Gpr(index) if index < 31 && !Self::reserved(index) && !partial => index,
-            Register::Zero => 31,
-            _ => 17,
-        };
+        let partial =
+            self.isa == Isa::X64 && matches!(destination_width, Width::Byte | Width::Half);
+        let target = self.load_target(destination, address, &operand, partial);
         if ordering == Ordering::X64Tso {
             dynasm!(self.code; .arch aarch64; dmb ish);
         }
@@ -65,22 +64,7 @@ impl Compiler {
         });
         let mut bindings: Vec<_> = operand.committed_bindings().collect();
         if target == 17 {
-            let location = if partial {
-                let Register::Gpr(original) = destination else {
-                    return Err(CompileError::Register);
-                };
-                Location::Low {
-                    hardware: target,
-                    original,
-                    width,
-                }
-            } else {
-                Location::Hardware(target)
-            };
-            bindings.push(Binding {
-                register: destination,
-                location,
-            });
+            bindings.push(self.load_result_binding(destination, destination_width, partial)?);
         }
         self.memory_checkpoint(instruction, &bindings);
         if ordering == Ordering::X64Tso {
@@ -92,6 +76,63 @@ impl Compiler {
             self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         }
         Ok(())
+    }
+
+    fn load_target(
+        &self,
+        destination: Register,
+        address: MemoryAddress,
+        operand: &MemoryOperand,
+        partial: bool,
+    ) -> u8 {
+        let preserves_input = match address {
+            MemoryAddress::Offset(address) => {
+                operand.native_base && address.base == Value::Register(destination)
+                    || operand.native_index == Some(destination)
+            }
+            MemoryAddress::Indexed { .. } => false,
+        };
+        // A64 Data Abort 可把非基址/索引的 load 目的置 UNKNOWN；x64 必须保留旧值。
+        // 只有真实原生地址别名能直接写 guest，其余用 scratch 在成功后提交。
+        match destination {
+            Register::Gpr(index)
+                if index < 31
+                    && !Self::reserved(index)
+                    && !partial
+                    && (self.isa != Isa::X64 || preserves_input) =>
+            {
+                index
+            }
+            Register::Zero => 31,
+            _ => 17,
+        }
+    }
+
+    fn load_result_binding(
+        &self,
+        destination: Register,
+        width: Width,
+        partial: bool,
+    ) -> Result<Binding, CompileError> {
+        let (register, location) = if partial {
+            let (original, shift) = match destination {
+                Register::Gpr(index @ 0..=15) => (index, 0),
+                Register::HighByte(index @ 0..=3) if width == Width::Byte => (index, 8),
+                _ => return Err(CompileError::Register),
+            };
+            (
+                Register::Gpr(original),
+                Location::Partial {
+                    hardware: 17,
+                    original,
+                    shift,
+                    width,
+                },
+            )
+        } else {
+            (destination, Location::Hardware(17))
+        };
+        Ok(Binding { register, location })
     }
 
     pub(in crate::backend) fn store(

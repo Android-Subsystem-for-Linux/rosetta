@@ -13,11 +13,14 @@ impl X64 {
             register_class::RB,
         ]
         .contains(&class)
-            || class == register_class::B && reg.num() >= 4
         {
             return Err(self.unsupported());
         }
-        Ok(Register::Gpr(reg.num()))
+        Ok(if class == register_class::B && reg.num() >= 4 {
+            Register::HighByte(reg.num() - 4)
+        } else {
+            Register::Gpr(reg.num())
+        })
     }
 
     pub(super) fn value(&self, index: u8) -> Result<Value, DecodeError> {

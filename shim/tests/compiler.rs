@@ -149,10 +149,10 @@ fn deferred_flags_preserve_control_bits() {
     let mut state = Frame::new(Isa::X64);
     state.flags = 0x202;
     for (left, right, result, tag, expected) in [
-        (u64::MAX, 1, 0, 9, 0x257),
-        (0, 1, u64::MAX, 10, 0x297),
-        (0x7fff_ffff, 1, 0x8000_0000, 1, 0xa96),
-        (1, 1, 0, 2, 0x246),
+        (u64::MAX, 1, 0, 25, 0x257),
+        (0, 1, u64::MAX, 26, 0x297),
+        (0x7fff_ffff, 1, 0x8000_0000, 17, 0xa96),
+        (1, 1, 0, 18, 0x246),
     ] {
         state.deferred = [left, right, result, tag];
         state.materialize_flags().unwrap();

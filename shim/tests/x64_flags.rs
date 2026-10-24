@@ -103,7 +103,7 @@ fn unknown_conditions_recover_flags_from_the_single_deferred_record() {
             fpsr: saved.fpsr,
             syndrome: None,
         };
-        native.gpr[19..23].copy_from_slice(&[u64::MAX, 1, 0, 9]);
+        native.gpr[19..23].copy_from_slice(&[u64::MAX, 1, 0, 25]);
         for point in artifact
             .state_points()
             .iter()

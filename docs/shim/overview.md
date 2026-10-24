@@ -14,7 +14,7 @@
 flowchart LR
     A[A64 原始字节] --> AF[A64 前端]
     X[x64 原始字节] --> XF[x64 前端]
-    AF --> B[Block：可达区域与已译码指令]
+    AF --> B[Block：A64可达区域 / x64线性片段]
     XF --> B
     B --> C[A64 后端 Compiler]
     C --> P[不可变 Artifact]
@@ -33,7 +33,7 @@ Artifact 是一次编译的产物：进程地址无关的机器码、逐原生 P
 |---|---|
 | `source` | 唯一的原始来源：ISA 与按地址排序的真实字节段。逐段字节相等才算同源 |
 | `target` | 编译条件：guest 承诺的 A64 特性与原生代码要求的特性（DIT、LSE），显式构造，不探测编译主机 |
-| `frontend` | A64 轻路径保留可直接执行的原编码，只把需要虚拟化的效果（访存、TLS、控制流、系统指令）变成共享操作；x64 用 yaxpeax-x86 产生共享操作。`Block` 沿本次来源收集可达区域 |
+| `frontend` | A64 轻路径保留可直接执行的原编码，只把需要虚拟化的效果（访存、TLS、控制流、系统指令）变成共享操作，并沿来源收集可达区域；x64 用 yaxpeax-x86 译码线性片段，尚无完整可达区域扫描 |
 | `ir` | 共享操作：逻辑寄存器、有效地址、TLS、访存次序、运算与标志、控制转移。A64 不强制展开成 SSA |
 | `backend` | `Compiler::compile(source, target)` 生成机器码、恢复记录与衔接偏移，产出 `Artifact` |
 | `recovery` | 纯 Rust 的位置解释：从原生信号现场与入口 Frame 重建 guest 架构状态，不读宿主内存、不分配 |
@@ -52,7 +52,7 @@ flowchart LR
     S --> R["Frame 与执行边界：Stop"]
 ```
 
-x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前覆盖 MOV、LEA、部分整数运算、near CALL/RET、全部16种Jcc条件和 syscall 边界。CALL/RET 使用真实 guest 栈；Jcc 可以读取任意入口或控制流合流的 RFLAGS，见[控制流与标志](codegen.md#x64-控制流与标志)。完整指令、SIMD/x87、原子、自修改代码检测和 Linux Hosted ABI 尚未实现，不能运行普通 Linux 程序。
+x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前覆盖 MOV及零/符号扩展、LEA、8/16/32/64位寄存器与立即数整数子集（含高字节寄存器）、near CALL/RET、全部16种Jcc条件和 syscall 边界。操作数范围见[部分寄存器与整数](codegen.md#x64-部分寄存器与整数)。CALL/RET 使用真实 guest 栈；Jcc 可以读取任意入口或控制流合流的 RFLAGS，见[控制流与标志](codegen.md#x64-控制流与标志)。完整指令、SIMD/x87、原子、自修改代码检测和 Linux Hosted ABI 尚未实现，不能运行普通 Linux 程序。
 
 原版Box64作为普通A64输入运行的官方测试只证明A64覆盖，不能记为新shim直接执行x64的结果。
 

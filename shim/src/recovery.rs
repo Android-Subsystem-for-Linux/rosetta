@@ -43,9 +43,10 @@ pub enum Location {
         lane: u8,
     },
     /// x64 部分寄存器 load 已完成，目的的高位仍在其原硬件寄存器。
-    Low {
+    Partial {
         hardware: u8,
         original: u8,
+        shift: u8,
         width: Width,
     },
     Frame(Register),
@@ -166,7 +167,7 @@ impl Layout {
         result: &mut Frame,
     ) -> Result<(), RecoveryError> {
         if let Some(operation) = self.complete_binary {
-            if !matches!(operation.width, Width::Word | Width::Double)
+            if (saved.isa() == Isa::A64 && !matches!(operation.width, Width::Word | Width::Double))
                 || (operation.flags == Flags::A64 && saved.isa() != Isa::A64)
                 || (operation.flags == Flags::X64 && saved.isa() != Isa::X64)
             {
@@ -219,6 +220,12 @@ impl Layout {
             Value::Immediate(value) => Ok(value),
             Value::Register(Register::Zero) => Ok(0),
             Value::Register(Register::Sp) => Ok(frame.sp),
+            Value::Register(Register::HighByte(index)) => {
+                if frame.isa() != Isa::X64 || index >= 4 {
+                    return Err(RecoveryError::Register);
+                }
+                Ok((frame.gpr[usize::from(index)] >> 8) & 255)
+            }
             Value::Register(Register::Gpr(index)) => frame
                 .gpr
                 .get(usize::from(index))
@@ -233,19 +240,28 @@ impl Layout {
         width: Width,
         frame: &mut Frame,
     ) -> Result<(), RecoveryError> {
-        let value = if width == Width::Word {
-            u64::from(value as u32)
-        } else {
-            value
-        };
+        let value = value & width.mask();
         match register {
             Register::Zero => {}
             Register::Sp => frame.sp = value,
+            Register::HighByte(index) => {
+                if frame.isa() != Isa::X64 || index >= 4 || width != Width::Byte {
+                    return Err(RecoveryError::Register);
+                }
+                let original = &mut frame.gpr[usize::from(index)];
+                *original = (*original & !0xff00) | (value << 8);
+            }
             Register::Gpr(index) => {
-                *frame
+                let partial = frame.isa() == Isa::X64 && matches!(width, Width::Byte | Width::Half);
+                let original = frame
                     .gpr
                     .get_mut(usize::from(index))
-                    .ok_or(RecoveryError::Register)? = value
+                    .ok_or(RecoveryError::Register)?;
+                *original = if partial {
+                    (*original & !width.mask()) | value
+                } else {
+                    value
+                };
             }
         }
         Ok(())
@@ -261,24 +277,16 @@ impl BinaryCompletion {
             Binary::Or => left | right,
             Binary::Xor => left ^ right,
         };
-        if self.width == Width::Word {
-            u64::from(result as u32)
-        } else {
-            result
-        }
+        result & self.width.mask()
     }
 
     pub fn tag(self) -> u64 {
-        (self.kind as u64 + 1) | if self.width == Width::Double { 8 } else { 0 }
+        self.kind.flag_tag(self.width)
     }
 
     fn nzcv(self, left: u64, right: u64, result: u64) -> u64 {
         let bits = self.width.bits();
-        let mask = if bits == 64 {
-            u64::MAX
-        } else {
-            u64::from(u32::MAX)
-        };
+        let mask = self.width.mask();
         let (left, right) = (left & mask, right & mask);
         let sign = 1u64 << (bits - 1);
         let (carry, overflow) = match self.kind {

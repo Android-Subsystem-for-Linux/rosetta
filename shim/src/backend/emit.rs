@@ -29,6 +29,15 @@ impl Compiler {
                 let source = self.read(source, 16)?;
                 self.write(destination, source, width)?;
             }
+            Operation::Extend {
+                destination,
+                source,
+                from,
+                to,
+                signed,
+            } => {
+                self.extend_value(destination, source, from, to, signed)?;
+            }
             Operation::Address {
                 destination,
                 address,

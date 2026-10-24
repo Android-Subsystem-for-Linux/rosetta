@@ -2,8 +2,10 @@
 #![forbid(unsafe_code)]
 
 mod control;
+mod flags;
 
 pub(crate) use control::NativeControl;
+pub use flags::InvalidFlags;
 
 use crate::source::Isa;
 
@@ -17,7 +19,7 @@ pub struct Frame {
     /// 其余位保留为 guest 状态，不表示已实现对应执行效果。x64 为 RFLAGS。
     pub flags: u64,
     pub tls: [u64; 4],
-    /// x64 延迟标志位的操作数/结果/类型；冷边界才计算 RFLAGS。
+    /// x64 延迟标志位的操作数/结果/类型与位宽；冷边界才计算 RFLAGS。
     pub deferred: [u64; 4],
     pub q: [[u8; 16]; 32],
     pub fpcr: u64,
@@ -60,16 +62,6 @@ impl Frame {
         if self.isa == 0 { Isa::A64 } else { Isa::X64 }
     }
 
-    /// 软件整数完成只合并计算出的 NZCV，保留已恢复的 DIT 和其他 guest 状态。
-    pub(crate) fn merge_nzcv(&mut self, value: u64) {
-        self.merge_a64_pstate(value, Self::NZCV_MASK);
-    }
-
-    /// mask 取自 Target 的托管条件；软件整数完成只用 merge_nzcv。
-    pub(crate) fn merge_a64_pstate(&mut self, value: u64, mask: u64) {
-        self.flags = (self.flags & !mask) | (value & mask);
-    }
-
     pub const fn register_offset(index: u8) -> u32 {
         core::mem::offset_of!(Self, gpr) as u32 + index as u32 * 8
     }
@@ -87,50 +79,4 @@ impl Frame {
     pub const ENTRY: u32 = core::mem::offset_of!(Self, entry) as u32;
     pub const ISA: u32 = core::mem::offset_of!(Self, isa) as u32;
     pub const CONTROL: u32 = core::mem::offset_of!(Self, control) as u32;
-
-    /// 与生成代码相同的延迟操作编号。只在退出或完整状态观察时物化。
-    pub fn materialize_flags(&mut self) -> Result<(), InvalidFlags> {
-        let [left, right, result, tag] = self.deferred;
-        if tag == 0 {
-            return Ok(());
-        }
-        if !matches!(tag,1..=5 | 9..=13) {
-            return Err(InvalidFlags);
-        }
-        let bits = if tag & 8 == 0 { 32 } else { 64 };
-        let mask = if bits == 64 {
-            u64::MAX
-        } else {
-            u64::from(u32::MAX)
-        };
-        let sign = 1u64 << (bits - 1);
-        let (a, b, r) = (left & mask, right & mask, result & mask);
-        let (carry, overflow, auxiliary) = match tag & 7 {
-            1 => (
-                (u128::from(a) + u128::from(b)) > u128::from(mask),
-                (!(a ^ b) & (a ^ r) & sign) != 0,
-                (a ^ b ^ r) & 16 != 0,
-            ),
-            2 => (
-                a < b,
-                ((a ^ b) & (a ^ r) & sign) != 0,
-                (a ^ b ^ r) & 16 != 0,
-            ),
-            3..=5 => (false, false, false),
-            _ => unreachable!("validated deferred flag tag"),
-        };
-        let flags = u64::from(carry)
-            | (u64::from((r as u8).count_ones().is_multiple_of(2)) << 2)
-            | (u64::from(auxiliary) << 4)
-            | (u64::from(r == 0) << 6)
-            | (u64::from(r & sign != 0) << 7)
-            | (u64::from(overflow) << 11);
-        self.flags = (self.flags & !0x8d5) | flags;
-        self.deferred = [0; 4];
-        Ok(())
-    }
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("非法的延迟标志位记录")]
-pub struct InvalidFlags;

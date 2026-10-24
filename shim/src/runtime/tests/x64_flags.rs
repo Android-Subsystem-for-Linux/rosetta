@@ -68,13 +68,14 @@ fn all_conditions_observe_incoming_deferred_operands_without_host_nzcv() {
     for condition in CONDITIONS {
         let code = executable(Isa::X64, &condition.bytes(&[]));
         for case in DEFERRED {
-            for upper_bits in [0, 0xdead_beef_0000_0000] {
+            for noisy in [false, true] {
                 let mut state = frame(Isa::X64);
                 state.flags = OPAQUE | 0x8d5;
                 state.deferred = case.record;
-                if case.record[3] & 8 == 0 {
+                let bits = 8 << (case.record[3] >> 3);
+                if noisy && bits < 64 {
                     for value in &mut state.deferred[..3] {
-                        *value |= upper_bits;
+                        *value |= u64::MAX << bits;
                     }
                 }
                 condition.execute(&code, &state, 0, OPAQUE | case.flags);
@@ -95,7 +96,12 @@ fn flags_from_real_arithmetic_survive_a_merge_and_a_cold_boundary() {
                 let prefix = case.prefix(merge);
                 let code = executable(Isa::X64, &condition.bytes(&prefix));
                 let mut expected = state.clone();
-                expected.gpr[0] = case.record[2];
+                let bits = 8 << (case.record[3] >> 3);
+                expected.gpr[0] = if bits < 32 {
+                    (state.gpr[0] & (u64::MAX << bits)) | case.record[2]
+                } else {
+                    case.record[2]
+                };
                 let (expected, exit) =
                     condition.expected(&expected, prefix.len(), OPAQUE | case.flags);
                 let mut actual = state.clone();
