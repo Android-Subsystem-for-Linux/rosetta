@@ -237,13 +237,36 @@ fn multiply_deferred_records_distinguish_signed_and_unsigned_high_halves() {
 }
 
 #[test]
+fn inc_dec_deferred_records_use_the_captured_not_computed_carry() {
+    for kind in [Binary::Add, Binary::Sub] {
+        for captured in [false, true] {
+            let mut frame = Frame::new(Isa::X64);
+            frame.flags = 0x202;
+            frame.deferred = [
+                u64::from(u32::MAX),
+                1,
+                0,
+                kind.flag_tag(Width::Word) | 0x20 | (u64::from(captured) << 6),
+            ];
+            frame.materialize_flags().unwrap();
+            assert_eq!(frame.flags & 1, u64::from(captured), "{kind:?}");
+            assert_eq!(frame.deferred, [0; 4]);
+        }
+    }
+}
+
+#[test]
 fn undefined_deferred_tags_fail_without_modifying_the_frame() {
     for tag in [
         8,
         16,
         24,
         32,
-        33,
+        35,
+        36,
+        37,
+        65,
+        66,
         71,
         79,
         87,

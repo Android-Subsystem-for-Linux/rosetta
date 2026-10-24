@@ -108,6 +108,16 @@ impl X64 {
                 address: self.address(1, false)?,
                 width: self.width(0)?,
             },
+            Opcode::NOT | Opcode::NEG | Opcode::INC | Opcode::DEC => Operation::X64Unary {
+                kind: match self.instruction.opcode() {
+                    Opcode::NOT => UnaryKind::Not,
+                    Opcode::NEG => UnaryKind::Neg,
+                    Opcode::INC => UnaryKind::Inc,
+                    _ => UnaryKind::Dec,
+                },
+                destination: self.operand(0)?,
+                width: self.width(0)?,
+            },
             Opcode::CBW | Opcode::CWDE | Opcode::CDQE => {
                 let (from, to) = match self.instruction.opcode() {
                     Opcode::CBW => (Width::Byte, Width::Half),

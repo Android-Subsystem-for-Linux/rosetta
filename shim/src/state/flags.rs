@@ -81,10 +81,15 @@ impl Frame {
             self.deferred = [0; 4];
             return Ok(());
         }
-        if tag >> 3 > 3 || !matches!(tag & 7, 1..=5) {
+        let preserve_carry = tag & 0x20 != 0;
+        if tag >> 7 != 0
+            || !matches!(tag & 7, 1..=5)
+            || preserve_carry && !matches!(tag & 7, 1 | 2)
+            || !preserve_carry && tag & 0x40 != 0
+        {
             return Err(InvalidFlags { tag });
         }
-        let bits = 8u32 << (tag >> 3);
+        let bits = 8u32 << ((tag >> 3) & 3);
         let mask = u64::MAX >> (64 - bits);
         let sign = 1u64 << (bits - 1);
         let (a, b, r) = (left & mask, right & mask, result & mask);
@@ -101,6 +106,11 @@ impl Frame {
             ),
             3..=5 => (false, false, false),
             _ => unreachable!("validated deferred flag tag"),
+        };
+        let carry = if preserve_carry {
+            tag & 0x40 != 0
+        } else {
+            carry
         };
         let flags = u64::from(carry)
             | (u64::from((r as u8).count_ones().is_multiple_of(2)) << 2)

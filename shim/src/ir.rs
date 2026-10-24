@@ -110,6 +110,14 @@ pub enum DivideKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UnaryKind {
+    Not,
+    Neg,
+    Inc,
+    Dec,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Flags {
     Preserve,
     A64,
@@ -153,6 +161,12 @@ pub enum Operation {
     },
     /// 将 RAX 的符号位填满 RDX 的指定位宽；RAX 与 RFLAGS 不变。
     X64SignFill {
+        width: Width,
+    },
+    /// 普通非锁定一元读改写；内存目的保持真实读、写和故障边界。
+    X64Unary {
+        kind: UnaryKind,
+        destination: Operand,
         width: Width,
     },
     /// SETcc 无论条件真假都写入一个字节，保留寄存器目的的高位。

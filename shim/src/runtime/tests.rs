@@ -57,6 +57,7 @@ mod x64_operands;
 mod x64_shifts;
 mod x64_sign_extension;
 mod x64_stack;
+mod x64_unary;
 
 #[repr(align(32))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

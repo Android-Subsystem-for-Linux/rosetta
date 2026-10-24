@@ -115,18 +115,23 @@ impl Compiler {
         let shift = self.code.new_dynamic_label();
         let multiply = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
+        let preserve = self.code.new_dynamic_label();
         dynasm!(self.code; .arch aarch64;
             and w16, w22, 7;
             cmp w16, 7;
             b.eq =>multiply;
             cmp w16, 6;
-            b.eq =>shift
+            b.eq =>shift;
+            and w16, w22, 0x20
         );
+        self.zero_condition(16, false, true, preserve);
         self.x64_arithmetic_carry(condition, taken);
         dynasm!(self.code; .arch aarch64; b =>done; =>shift);
         self.x64_shift_carry(condition, taken);
         dynasm!(self.code; .arch aarch64; b =>done; =>multiply);
         self.x64_multiply_condition(condition, taken);
+        dynasm!(self.code; .arch aarch64; b =>done; =>preserve);
+        self.x64_bit_condition(22, 6, condition == 2, taken);
         self.code.dynamic_label(done);
     }
 

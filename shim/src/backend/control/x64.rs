@@ -6,6 +6,7 @@ mod select;
 mod shift;
 mod signfill;
 mod stack;
+mod unary;
 use crate::{
     backend::{CompileError, Compiler},
     ir::*,
