@@ -12,6 +12,11 @@ impl Compiler {
     // IR 到发射职责的穷举分派表；保持同一 Compiler，不复制发射或恢复状态。
     pub(super) fn emit(&mut self, instruction: &Instruction) -> Result<(), CompileError> {
         match instruction.operation {
+            Operation::X64Push { source, width } => self.x64_push(instruction, source, width)?,
+            Operation::X64Pop { destination, width } => {
+                self.x64_pop(instruction, destination, width)?
+            }
+            Operation::X64Leave { width } => self.x64_leave(instruction, width)?,
             Operation::X64Call { target } => self.x64_call(instruction, target)?,
             Operation::X64Return { pop_bytes } => self.x64_return(instruction, pop_bytes)?,
             Operation::Nop => {}

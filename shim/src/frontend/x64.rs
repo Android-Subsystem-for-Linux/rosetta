@@ -2,28 +2,58 @@
 #![forbid(unsafe_code)]
 
 mod operand;
+mod stack;
 
 use super::DecodeError;
 use crate::{ir::*, source::Isa};
 use yaxpeax_arch::{Decoder, LengthedInstruction, U8Reader};
-use yaxpeax_x86::long_mode::{ConditionCode, InstDecoder, Instruction as Decoded, Opcode, Operand};
+use yaxpeax_x86::long_mode::{
+    ConditionCode, InstDecoder, Instruction as Decoded, Opcode, Operand as DecodedOperand,
+};
 
 struct X64 {
     instruction: Decoded,
     pc: u64,
+    length: u8,
 }
 
 pub fn decode(bytes: &[u8], pc: u64) -> Result<Instruction, DecodeError> {
-    let instruction = InstDecoder::default()
-        .decode(&mut U8Reader::new(bytes))
-        .map_err(|error| {
-            if error == yaxpeax_x86::long_mode::DecodeError::ExhaustedInput {
-                DecodeError::Truncated { isa: Isa::X64, pc }
-            } else {
-                DecodeError::Invalid { isa: Isa::X64, pc }
+    decode_with_extra_length(bytes, pc, 0)
+}
+
+fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruction, DecodeError> {
+    let instruction = match InstDecoder::default().decode(&mut U8Reader::new(bytes)) {
+        Ok(instruction) => instruction,
+        Err(error) => {
+            if error == yaxpeax_x86::long_mode::DecodeError::TooLong
+                && extra == 0
+                && let Some(index) = redundant_prefix(bytes)
+            {
+                // yaxpeax 2.2 在慢速循环中先检查已读取字节数，再解释第 15 个
+                // 字节，因而拒绝 14 个前缀加一字节操作码的合法指令。只删除
+                // 一个相同前缀；原长度和 RIP 基准仍由 extra 补回。
+                let mut normalized = bytes.to_vec();
+                normalized.remove(index);
+                return decode_with_extra_length(&normalized, pc, 1);
             }
-        })?;
-    let decoder = X64 { instruction, pc };
+            return Err(
+                if error == yaxpeax_x86::long_mode::DecodeError::ExhaustedInput {
+                    DecodeError::Truncated { isa: Isa::X64, pc }
+                } else {
+                    DecodeError::Invalid { isa: Isa::X64, pc }
+                },
+            );
+        }
+    };
+    let length = instruction.len().to_const() as u8 + extra;
+    if length > 15 {
+        return Err(DecodeError::Invalid { isa: Isa::X64, pc });
+    }
+    let decoder = X64 {
+        instruction,
+        pc,
+        length,
+    };
     let prefixes = &decoder.instruction.prefixes;
     if prefixes.lock() || prefixes.rep_any() && decoder.instruction.opcode() != Opcode::RETURN {
         return Err(decoder.unsupported());
@@ -35,9 +65,25 @@ pub fn decode(bytes: &[u8], pc: u64) -> Result<Instruction, DecodeError> {
     })
 }
 
+fn redundant_prefix(bytes: &[u8]) -> Option<usize> {
+    fn prefix(byte: u8) -> bool {
+        matches!(byte, 0x26 | 0x2e | 0x36 | 0x3e | 0x40..=0x4f | 0x64..=0x67 | 0xf0 | 0xf2 | 0xf3)
+    }
+
+    let count = bytes
+        .iter()
+        .take(16)
+        .take_while(|byte| prefix(**byte))
+        .count();
+    if count != 14 {
+        return None;
+    }
+    (1..14).find_map(|index| (0..index).find(|previous| bytes[*previous] == bytes[index]))
+}
+
 impl X64 {
     fn length(&self) -> u8 {
-        self.instruction.len().to_const() as u8
+        self.length
     }
 
     fn next_pc(&self) -> u64 {
@@ -71,6 +117,11 @@ impl X64 {
             | Opcode::TEST => self.binary()?,
             Opcode::CALL => self.call()?,
             Opcode::RETURN => self.ret()?,
+            Opcode::PUSH => self.push()?,
+            Opcode::POP => self.pop()?,
+            Opcode::LEAVE => Operation::X64Leave {
+                width: self.stack_width(),
+            },
             Opcode::SYSCALL => Operation::Exit {
                 kind: ExitKind::Syscall,
                 target: Value::Immediate(self.next_pc()),
@@ -223,9 +274,9 @@ impl X64 {
             return Err(self.unsupported());
         }
         let target = if self.instruction.operand(0).is_memory() {
-            ControlTarget::Memory(self.address(0, true)?)
+            Operand::Memory(self.address(0, true)?)
         } else {
-            ControlTarget::Value(match self.value(0)? {
+            Operand::Value(match self.value(0)? {
                 Value::Immediate(offset) => Value::Immediate(self.next_pc().wrapping_add(offset)),
                 register if self.width(0)? == Width::Double => register,
                 _ => return Err(self.unsupported()),
@@ -236,15 +287,34 @@ impl X64 {
 
     fn ret(&self) -> Result<Operation, DecodeError> {
         if self.instruction.prefixes.operand_size()
-            || self.instruction.prefixes.rep() && self.instruction.operand(0) != Operand::Nothing
+            || self.instruction.prefixes.rep()
+                && self.instruction.operand(0) != DecodedOperand::Nothing
         {
             return Err(self.unsupported());
         }
         let pop_bytes = match self.instruction.operand(0) {
-            Operand::Nothing => 0,
-            Operand::ImmediateU16 { imm } => imm,
+            DecodedOperand::Nothing => 0,
+            DecodedOperand::ImmediateU16 { imm } => imm,
             _ => return Err(self.unsupported()),
         };
         Ok(Operation::X64Return { pop_bytes })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redundant_prefix;
+
+    #[test]
+    fn only_an_actual_duplicate_can_be_removed() {
+        let mut duplicate = [0x66; 15];
+        duplicate[14] = 0x50;
+        assert_eq!(redundant_prefix(&duplicate), Some(0));
+        let unique = [
+            0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x66, 0x67, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45,
+            0x50,
+        ];
+        assert_eq!(redundant_prefix(&unique), None);
+        assert_eq!(redundant_prefix(&[0x66; 16]), None);
     }
 }

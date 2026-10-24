@@ -3,14 +3,14 @@ use crate::runtime::tests::context_faults::native::{self, Access, Observation};
 use std::os::fd::{AsFd, OwnedFd};
 
 #[derive(Clone, Copy, Debug)]
-pub(super) enum FaultPage {
+pub(in crate::runtime::tests) enum FaultPage {
     ReadOnly,
     NoAccess,
     EndOfFile,
 }
 
 #[derive(Debug)]
-pub(super) enum Guard {
+pub(in crate::runtime::tests) enum Guard {
     Permission {
         offset: usize,
         page: usize,
@@ -24,8 +24,8 @@ pub(super) enum Guard {
 }
 
 impl Guard {
-    pub fn new(fixture: &mut Fixture, offset: usize, kind: FaultPage) -> Self {
-        let page = fixture.memory.page_size();
+    pub fn new(memory: &mut Reservation, offset: usize, kind: FaultPage) -> Self {
+        let page = memory.page_size();
         match kind {
             FaultPage::ReadOnly | FaultPage::NoAccess => Self::Permission {
                 offset,
@@ -46,7 +46,7 @@ impl Guard {
                 // SAFETY: Guest execution is stopped and no Rust reference aliases this
                 // owned page. A native replacement failure terminates before unsafe Drop.
                 let result = unsafe {
-                    fixture.memory.replace(
+                    memory.replace(
                         offset,
                         page,
                         libc::PROT_READ | libc::PROT_WRITE,
@@ -70,21 +70,20 @@ impl Guard {
         }
     }
 
-    pub fn arm(&self, fixture: &mut Fixture) {
+    pub fn arm(&self, memory: &mut Reservation) {
         match self {
             Self::Permission {
                 offset,
                 page,
                 protection,
-            } => fixture.memory.protect(*offset, *page, *protection).unwrap(),
+            } => memory.protect(*offset, *page, *protection).unwrap(),
             Self::EndOfFile { file, .. } => rustix::fs::ftruncate(file, 0).unwrap(),
         }
     }
 
-    pub fn restore(&self, fixture: &mut Fixture, expected: &mut [u8]) {
+    pub fn restore(&self, memory: &mut Reservation, expected: &mut [u8]) {
         match self {
-            Self::Permission { offset, page, .. } => fixture
-                .memory
+            Self::Permission { offset, page, .. } => memory
                 .protect(*offset, *page, libc::PROT_READ | libc::PROT_WRITE)
                 .unwrap(),
             Self::EndOfFile { offset, page, file } => {
@@ -95,9 +94,9 @@ impl Guard {
         }
     }
 
-    pub fn mappings(&self, fixture: &Fixture) -> String {
-        let start = fixture.memory.base();
-        let end = start + fixture.memory.capacity() as u64;
+    pub fn mappings(&self, memory: &Reservation) -> String {
+        let start = memory.base();
+        let end = start + memory.capacity() as u64;
         let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
         let lines: Vec<_> = maps
             .lines()
@@ -119,17 +118,25 @@ impl Guard {
         )
     }
 
-    pub fn write_fault_reference(&self, fixture: &Fixture, slot: u64) -> Observation {
+    pub fn write_fault_reference(&self, memory: &Reservation, slot: u64) -> Observation {
         let offset = match self {
             Self::Permission { offset, .. } | Self::EndOfFile { offset, .. } => *offset as u64,
         };
-        let address = fixture.memory.base() + slot.max(offset);
+        let address = memory.base() + slot.max(offset);
         // SAFETY: This byte lies in the fixture's retained guarded mapping. Guest
         // execution is stopped and the serial test owns all access and oracle slots.
         unsafe { native::reference(Access::StoreByte, address as *mut u8, 0) }.unwrap()
     }
 
-    pub fn check(&self, fault: &Fault, native: &Observation, slot: u64, case: &str, maps: &str) {
+    pub fn check(
+        &self,
+        fault: &Fault,
+        native: &Observation,
+        slot: u64,
+        width: usize,
+        case: &str,
+        maps: &str,
+    ) {
         let signal = match self {
             Self::Permission { .. } => libc::SIGSEGV,
             Self::EndOfFile { .. } => libc::SIGBUS,
@@ -157,7 +164,10 @@ impl Guard {
             fault.native_pc.is_some(),
             "probe must be a real hardware access: {details}"
         );
-        assert!((slot..slot + 8).contains(&fault.address()), "{details}");
+        assert!(
+            (slot..slot + width as u64).contains(&fault.address()),
+            "{details}"
+        );
         assert_eq!(
             fault.syndrome.is_some(),
             native.syndrome.is_some(),

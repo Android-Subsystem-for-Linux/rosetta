@@ -27,6 +27,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CompileError {
+    #[error("非法的 x64 栈操作: isa={isa:?}, pc={pc:#x}, width={width:?}")]
+    X64Stack { isa: Isa, pc: u64, width: Width },
     #[error(transparent)]
     Decode(#[from] DecodeError),
     #[error("不合法的共享操作寄存器")]

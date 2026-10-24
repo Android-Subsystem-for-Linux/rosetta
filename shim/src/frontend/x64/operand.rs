@@ -3,6 +3,14 @@ use super::*;
 use yaxpeax_x86::long_mode::{RegSpec, Segment, register_class};
 
 impl X64 {
+    pub(super) fn operand(&self, index: u8) -> Result<Operand, DecodeError> {
+        if self.instruction.operand(index).is_memory() {
+            Ok(Operand::Memory(self.address(index, true)?))
+        } else {
+            self.value(index).map(Operand::Value)
+        }
+    }
+
     fn register(&self, reg: RegSpec) -> Result<Register, DecodeError> {
         let class = reg.class();
         if ![
@@ -25,28 +33,28 @@ impl X64 {
 
     pub(super) fn value(&self, index: u8) -> Result<Value, DecodeError> {
         Ok(match self.instruction.operand(index) {
-            Operand::Register { reg } => Value::Register(self.register(reg)?),
-            Operand::ImmediateI8 { imm } => Value::Immediate(imm as u64),
-            Operand::ImmediateU8 { imm } => Value::Immediate(u64::from(imm)),
-            Operand::ImmediateI16 { imm } => Value::Immediate(imm as u64),
-            Operand::ImmediateU16 { imm } => Value::Immediate(u64::from(imm)),
-            Operand::ImmediateI32 { imm } => Value::Immediate(imm as u64),
-            Operand::ImmediateU32 { imm } => Value::Immediate(u64::from(imm)),
-            Operand::ImmediateI64 { imm } => Value::Immediate(imm as u64),
-            Operand::ImmediateU64 { imm } => Value::Immediate(imm),
+            DecodedOperand::Register { reg } => Value::Register(self.register(reg)?),
+            DecodedOperand::ImmediateI8 { imm } => Value::Immediate(imm as u64),
+            DecodedOperand::ImmediateU8 { imm } => Value::Immediate(u64::from(imm)),
+            DecodedOperand::ImmediateI16 { imm } => Value::Immediate(imm as u64),
+            DecodedOperand::ImmediateU16 { imm } => Value::Immediate(u64::from(imm)),
+            DecodedOperand::ImmediateI32 { imm } => Value::Immediate(imm as u64),
+            DecodedOperand::ImmediateU32 { imm } => Value::Immediate(u64::from(imm)),
+            DecodedOperand::ImmediateI64 { imm } => Value::Immediate(imm as u64),
+            DecodedOperand::ImmediateU64 { imm } => Value::Immediate(imm),
             _ => return Err(self.unsupported()),
         })
     }
 
     pub(super) fn destination(&self) -> Result<Register, DecodeError> {
         match self.instruction.operand(0) {
-            Operand::Register { reg } => self.register(reg),
+            DecodedOperand::Register { reg } => self.register(reg),
             _ => Err(self.unsupported()),
         }
     }
 
     pub(super) fn width(&self, index: u8) -> Result<Width, DecodeError> {
-        let size = if let Operand::Register { reg } = self.instruction.operand(index) {
+        let size = if let DecodedOperand::Register { reg } = self.instruction.operand(index) {
             Some(reg.width())
         } else {
             self.instruction
@@ -64,18 +72,26 @@ impl X64 {
 
     pub(super) fn address(&self, index: u8, segment: bool) -> Result<Address, DecodeError> {
         let (base, index, displacement) = match self.instruction.operand(index) {
-            Operand::AbsoluteU32 { addr } => (None, None, i64::from(addr)),
-            Operand::AbsoluteU64 { addr } => (None, None, addr as i64),
-            Operand::MemDeref { base } => (Some(base), None, 0),
-            Operand::Disp { base, disp } => (Some(base), None, i64::from(disp)),
-            Operand::MemIndexScale { index, scale } => (None, Some((index, scale)), 0),
-            Operand::MemIndexScaleDisp { index, scale, disp } => {
+            DecodedOperand::AbsoluteU32 { addr } => {
+                // 无基址 SIB 在 64 位地址模式仍使用有符号 disp32；67 才是零扩展地址。
+                let displacement = if self.instruction.prefixes.address_size() {
+                    i64::from(addr)
+                } else {
+                    i64::from(addr as i32)
+                };
+                (None, None, displacement)
+            }
+            DecodedOperand::AbsoluteU64 { addr } => (None, None, addr as i64),
+            DecodedOperand::MemDeref { base } => (Some(base), None, 0),
+            DecodedOperand::Disp { base, disp } => (Some(base), None, i64::from(disp)),
+            DecodedOperand::MemIndexScale { index, scale } => (None, Some((index, scale)), 0),
+            DecodedOperand::MemIndexScaleDisp { index, scale, disp } => {
                 (None, Some((index, scale)), i64::from(disp))
             }
-            Operand::MemBaseIndexScale { base, index, scale } => {
+            DecodedOperand::MemBaseIndexScale { base, index, scale } => {
                 (Some(base), Some((index, scale)), 0)
             }
-            Operand::MemBaseIndexScaleDisp {
+            DecodedOperand::MemBaseIndexScaleDisp {
                 base,
                 index,
                 scale,

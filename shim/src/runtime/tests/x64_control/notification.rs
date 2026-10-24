@@ -72,7 +72,7 @@ impl Scenario {
             }
         } else {
             fixture.write(STACK, 0x4321);
-            let before = fixture.state(PC);
+            let before = fixture.state(PC, STACK);
             let after = Fixture::returned(&before, 0x4321, 0xffff);
             Transfer {
                 before,
@@ -84,7 +84,7 @@ impl Scenario {
     }
 
     fn reachable(self, artifact: &Artifact) -> Vec<usize> {
-        let mut fixture = Fixture::new();
+        let mut fixture = Fixture::new(65536);
         let mut offsets = Vec::new();
         for offset in (0..artifact.code().len()).step_by(4) {
             let transfer = self.prepare(&mut fixture);
@@ -175,7 +175,7 @@ fn real_pipe_notice_at_each_control_word_keeps_one_stack_commit() {
 fn child(scenario: Scenario, offset: usize) -> ! {
     let requested_mask = mask::install();
     let (receiver, mut output) = notice::child_io();
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new(65536);
     fixture.thread.bind_interrupt(receiver).unwrap();
     mask::verify(requested_mask);
     assert!(!fixture.thread.acknowledge_interrupt().unwrap());

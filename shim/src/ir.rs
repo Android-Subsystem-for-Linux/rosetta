@@ -4,7 +4,7 @@
 mod control;
 mod memory;
 mod system;
-pub use control::{Condition, ControlTarget, ExitKind, InvalidExit};
+pub use control::{Condition, ExitKind, InvalidExit};
 pub use memory::{
     Address, AddressIndex, Extend, IndexMode, LoadExtension, MemoryAddress, MemoryDirection,
     Ordering, Rmw, SimdRegisters, SimdWidth,
@@ -50,6 +50,12 @@ pub enum Value {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Operand {
+    Value(Value),
+    Memory(Address),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tls {
     Tpidr,
     TpidrReadOnly,
@@ -81,9 +87,20 @@ pub enum Flags {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Operation {
+    X64Push {
+        source: Operand,
+        width: Width,
+    },
+    X64Pop {
+        destination: Operand,
+        width: Width,
+    },
+    X64Leave {
+        width: Width,
+    },
     /// 先捕获旧操作数的目标，再把完整返回地址压入 guest RSP。
     X64Call {
-        target: ControlTarget,
+        target: Operand,
     },
     /// 从 guest RSP 读取目标，并弹出返回地址与无符号立即数字节数。
     X64Return {

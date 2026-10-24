@@ -1,12 +1,6 @@
 //! 条件与可精确重试的冷出口；维护地址由完整现场中的原 Xt 取得。
 
-use super::{Address, Register, Value};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ControlTarget {
-    Value(Value),
-    Memory(Address),
-}
+use super::Register;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Condition {

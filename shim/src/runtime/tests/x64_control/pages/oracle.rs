@@ -68,7 +68,7 @@ const CASES: [Case; 5] = [
 #[test]
 #[ignore = "Android diagnostic: bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_control::pages::oracle --ignored"]
 fn actual_native_and_shim_faults_share_the_same_mapping_and_signal_entry() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new(65536);
     for case in CASES {
         compare(&mut fixture, case);
     }
@@ -82,9 +82,9 @@ fn compare(fixture: &mut Fixture, case: Case) {
     } else {
         boundary - fixture.memory.page_size() as u64
     };
-    let guard = Guard::new(fixture, offset as usize, case.page);
+    let guard = Guard::new(&mut fixture.memory, offset as usize, case.page);
     fixture.write(slot, if case.call { 0 } else { 0x4321 });
-    let mut state = fixture.state(PC);
+    let mut state = fixture.state(PC, STACK);
     let bytes: &[u8] = if case.call {
         state.gpr[4] = slot + 8;
         &[0xe8, 0x10, 0, 0, 0]
@@ -95,8 +95,8 @@ fn compare(fixture: &mut Fixture, case: Case) {
     let code = fixture.code(PC, bytes);
     let before = state.clone();
     let mut memory = fixture.bytes();
-    guard.arm(fixture);
-    let maps = guard.mappings(fixture);
+    guard.arm(&mut fixture.memory);
+    let maps = guard.mappings(&fixture.memory);
     let mask = thread_mask();
     let stop = fixture.execute(&code, &mut state);
     let address = (fixture.memory.base() + slot) as *mut u8;
@@ -105,7 +105,7 @@ fn compare(fixture: &mut Fixture, case: Case) {
     let native = unsafe { native::reference(case.access, address, 0) }.unwrap();
     let mut repeat = before.clone();
     let repeated = fixture.execute(&code, &mut repeat);
-    guard.restore(fixture, &mut memory);
+    guard.restore(&mut fixture.memory, &mut memory);
     let Stop::Fault(fault) = stop else {
         panic!("{case:?} shim={stop:?}")
     };

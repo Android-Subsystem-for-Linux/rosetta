@@ -1,8 +1,7 @@
 //! 跨页 CALL 的写权限与 backing 故障；所有可观察字节与完整 Frame 保持独立预期。
-mod guard;
 mod oracle;
 use super::*;
-use guard::{FaultPage, Guard};
+use crate::runtime::tests::x64_fixture::guard::{FaultPage, Guard};
 
 #[derive(Clone, Copy, Debug)]
 enum Call {
@@ -21,7 +20,7 @@ impl Call {
     }
 
     fn prepare(self, fixture: &mut Fixture, slot: u64) -> (Frame, u64) {
-        let mut state = fixture.state(PC);
+        let mut state = fixture.state(PC, STACK);
         state.gpr[4] = slot + 8;
         let destination = match self {
             Self::Relative => PC + 21,
@@ -54,7 +53,7 @@ fn lse_cross_page_push_checks_both_pages_before_committing() {
 }
 
 fn fault_matrix(lse: bool) {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new(65536);
     let boundary = fixture.memory.page_size() as u64 * 2;
     let mut count = 0;
     for call in [Call::Relative, Call::Register, Call::Memory] {
@@ -69,7 +68,7 @@ fn fault_matrix(lse: bool) {
             FaultPage::EndOfFile,
         ] {
             for offset in [boundary - fixture.memory.page_size() as u64, boundary] {
-                let guard = Guard::new(&mut fixture, offset as usize, kind);
+                let guard = Guard::new(&mut fixture.memory, offset as usize, kind);
                 for prefix in 1..8 {
                     for value in [0, MARKER] {
                         verify_fault(&mut fixture, &code, call, &guard, boundary - prefix, value);
@@ -96,11 +95,11 @@ fn verify_fault(
     let (mut state, destination) = call.prepare(fixture, slot);
     let before = state.clone();
     let mut memory = fixture.bytes();
-    guard.arm(fixture);
-    let maps = guard.mappings(fixture);
+    guard.arm(&mut fixture.memory);
+    let maps = guard.mappings(&fixture.memory);
     let stop = fixture.execute(code, &mut state);
-    let native = guard.write_fault_reference(fixture, slot);
-    guard.restore(fixture, &mut memory);
+    let native = guard.write_fault_reference(&fixture.memory, slot);
+    guard.restore(&mut fixture.memory, &mut memory);
     let Stop::Fault(fault) = stop else {
         panic!("call={call:?} slot={slot:#x} value={value:#x}: {stop:?}")
     };
@@ -109,6 +108,7 @@ fn verify_fault(
         &fault,
         &native,
         slot,
+        8,
         &format!(
             "{call:?} value={value:#x} native_start={native_start:#x} lse={}",
             code.artifact().target().native().lse()
@@ -144,7 +144,7 @@ fn verify_fault(
 }
 
 fn success_matrix(lse: bool) {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new(65536);
     let boundary = fixture.memory.page_size() as u64 * 2;
     let mut count = 0;
     for call in [Call::Relative, Call::Register, Call::Memory] {
@@ -181,7 +181,7 @@ fn success_matrix(lse: bool) {
 
 #[test]
 fn cross_page_target_reads_and_returns_fault_before_changing_guest_state() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new(65536);
     let boundary = fixture.memory.page_size() as u64 * 2;
     for returning in [false, true] {
         let bytes: &[u8] = if returning {
@@ -192,7 +192,7 @@ fn cross_page_target_reads_and_returns_fault_before_changing_guest_state() {
         let code = fixture.code(PC, bytes);
         for kind in [FaultPage::NoAccess, FaultPage::EndOfFile] {
             for offset in [boundary - fixture.memory.page_size() as u64, boundary] {
-                let guard = Guard::new(&mut fixture, offset as usize, kind);
+                let guard = Guard::new(&mut fixture.memory, offset as usize, kind);
                 for prefix in 1..8 {
                     read_fault(&mut fixture, &code, returning, &guard, boundary - prefix);
                 }
@@ -205,7 +205,7 @@ fn read_fault(fixture: &mut Fixture, code: &Executable, returning: bool, guard: 
     let destination = 0x4321;
     fixture.write(slot, destination);
     fixture.write(STACK - 8, MARKER);
-    let mut state = fixture.state(PC);
+    let mut state = fixture.state(PC, STACK);
     if returning {
         state.gpr[4] = slot
     } else {
@@ -213,8 +213,8 @@ fn read_fault(fixture: &mut Fixture, code: &Executable, returning: bool, guard: 
     };
     let before = state.clone();
     let mut memory = fixture.bytes();
-    guard.arm(fixture);
-    let maps = guard.mappings(fixture);
+    guard.arm(&mut fixture.memory);
+    let maps = guard.mappings(&fixture.memory);
     let stop = fixture.execute(code, &mut state);
     // SAFETY: The full load lies in the fixture's live reservation, with deliberate
     // protection/EOF faults; the serial test has no active guest or other oracle.
@@ -226,7 +226,7 @@ fn read_fault(fixture: &mut Fixture, code: &Executable, returning: bool, guard: 
         )
     }
     .unwrap();
-    guard.restore(fixture, &mut memory);
+    guard.restore(&mut fixture.memory, &mut memory);
     let Stop::Fault(fault) = stop else {
         panic!("returning={returning} slot={slot:#x}: {stop:?}")
     };
@@ -235,6 +235,7 @@ fn read_fault(fixture: &mut Fixture, code: &Executable, returning: bool, guard: 
         &fault,
         &native,
         slot,
+        8,
         &format!("returning={returning} native_start={native_start:#x}"),
         &maps,
     );

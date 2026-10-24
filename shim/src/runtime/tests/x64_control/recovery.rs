@@ -10,7 +10,7 @@ enum FaultStage {
 
 #[test]
 fn real_memory_faults_preserve_the_instruction_pc_and_old_stack_pointer() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new(65536);
     for stage in [
         FaultStage::TargetRead,
         FaultStage::StackWrite,
@@ -31,7 +31,7 @@ fn fault(fixture: &mut Fixture, stage: FaultStage) {
         &[0xff, 0x10]
     };
     let code = fixture.code(PC, bytes);
-    let mut state = fixture.state(PC);
+    let mut state = fixture.state(PC, STACK);
     state.gpr[0] = target_slot;
     fixture.write(target_slot, target);
     fixture.write(STACK - 8, MARKER);
@@ -90,7 +90,7 @@ fn fault(fixture: &mut Fixture, stage: FaultStage) {
 
 #[test]
 fn every_reachable_call_word_recovers_before_or_after_the_actual_stack_store() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new(65536);
     let mut captured = 0;
     let mut unreached = 0;
     for case in [
@@ -135,14 +135,14 @@ fn every_reachable_call_word_recovers_before_or_after_the_actual_stack_store() {
 
 #[test]
 fn every_reachable_ret_word_recovers_one_complete_architectural_state() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new(65536);
     let mut captured = 0;
     let mut unreached = 0;
     for (bytes, pop) in [(vec![0xc3], 0), (vec![0xc2, 0xff, 0xff], 0xffff)] {
         let artifact = Fixture::artifact(PC, &bytes, target());
         for offset in (0..artifact.code().len()).step_by(4) {
             fixture.write(STACK, 0x7fff_9876_4321);
-            let mut state = fixture.state(PC);
+            let mut state = fixture.state(PC, STACK);
             let before = state.clone();
             let after = Fixture::returned(&before, 0x7fff_9876_4321, pop);
             let memory = fixture.bytes();
@@ -174,7 +174,7 @@ fn every_reachable_ret_word_recovers_one_complete_architectural_state() {
 
 #[test]
 fn cross_page_stack_store_fault_preserves_the_complete_writable_prefix() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new(65536);
     let code = fixture.code(PC, &[0xff, 0xd0]);
     let page = fixture.memory.page_size();
     let boundary = page as u64 * 2;
@@ -182,7 +182,7 @@ fn cross_page_stack_store_fault_preserves_the_complete_writable_prefix() {
         let slot = boundary - prefix;
         fixture.write(slot, MARKER);
         let before_memory = fixture.bytes();
-        let mut state = fixture.state(PC);
+        let mut state = fixture.state(PC, STACK);
         state.gpr[0] = 0x4321;
         state.gpr[4] = slot + 8;
         let before = state.clone();

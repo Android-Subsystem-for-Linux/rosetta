@@ -1,64 +1,163 @@
-//! 跨页压栈在写入返回地址以前完成两页权限检查；普通栈槽不进入探测路径。
+//! 普通 x64 栈操作的访存与寄存器提交；x23只保存本指令捕获的数据。
 use super::*;
-use crate::backend::control::range::ConditionalBranch;
 
+#[expect(
+    clippy::useless_conversion,
+    reason = "dynasm dynamic register operands generate conversions"
+)]
 impl Compiler {
-    pub(super) fn x64_stack_write_probe(&mut self, instruction: &Instruction) {
-        let ready = self.code.new_dynamic_label();
-        dynasm!(self.code; .arch aarch64;
-            add x17, x16, 7; eor x17, x17, x16);
-        // A64 Linux 最小页粒度是4KiB。按映射地址判断，允许调用方的窗口仅32字节对齐。
-        self.conditional_branch(
-            ConditionalBranch::Bit {
-                register: 17,
-                bit: 12,
-                nonzero: false,
-            },
-            ready,
-        );
-        if self.native_lse {
-            dynasm!(self.code; .arch aarch64; add x16, x16, 7);
-            self.x64_cas_probe_byte(instruction);
-            dynasm!(self.code; .arch aarch64; sub x16, x16, 7);
-            self.x64_cas_probe_byte(instruction);
-        } else {
-            self.x64_exclusive_write_probe(instruction);
+    pub(in crate::backend) fn x64_push(
+        &mut self,
+        instruction: &Instruction,
+        source: Operand,
+        width: Width,
+    ) -> Result<(), CompileError> {
+        let bytes = self.x64_stack_bytes(instruction, width)?;
+        if let Operand::Memory(address) = source {
+            if !self.x64_memory_address(instruction, address, bytes)? {
+                return Ok(());
+            }
+            self.x64_stack_read(instruction, bytes);
         }
-        self.code.dynamic_label(ready);
-    }
-
-    fn x64_cas_probe_byte(&mut self, instruction: &Instruction) {
-        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        // CASB WZR,WZR,[X16]；匹配时0写回0，不匹配时也必须通过写权限检查。
-        self.code.push_u32(0x08bf_7e1f);
-        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
-    }
-
-    fn x64_exclusive_write_probe(&mut self, instruction: &Instruction) {
-        self.store64(0, Frame::register_offset(0));
-        let layout = self.layout(Layout {
-            bindings: vec![Binding {
-                register: Register::Gpr(0),
-                location: Location::Frame(Register::Gpr(0)),
+        self.x64_stack_address(instruction, 4, true, bytes);
+        self.x64_stack_write_probe(instruction, bytes);
+        let data = match source {
+            Operand::Memory(_) => 23,
+            Operand::Value(Value::Immediate(value)) => {
+                self.read(Value::Immediate(value & width.mask()), 17)?
+            }
+            Operand::Value(value) => self.read(value, 17)?,
+        };
+        self.x64_stack_store(instruction, bytes, data);
+        self.x64_stack_checkpoint(
+            instruction,
+            vec![Binding {
+                register: Register::Gpr(4),
+                location: Location::GuestAddress(16),
             }],
+        );
+        dynasm!(self.code; .arch aarch64; dmb ish; sub x4, x16, x27);
+        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        Ok(())
+    }
+
+    pub(in crate::backend) fn x64_pop(
+        &mut self,
+        instruction: &Instruction,
+        destination: Operand,
+        width: Width,
+    ) -> Result<(), CompileError> {
+        let bytes = self.x64_stack_bytes(instruction, width)?;
+        match destination {
+            Operand::Value(Value::Register(register @ Register::Gpr(0..=15))) => {
+                self.x64_pop_register(instruction, register, width, 4)
+            }
+            Operand::Memory(mut address) => {
+                self.x64_stack_address(instruction, 4, false, bytes);
+                self.x64_stack_read(instruction, bytes);
+                // RSP不能作为SIB索引；位移合并在32位截断与FS/GS叠加以前进行。
+                if address.base == Value::Register(Register::Gpr(4)) {
+                    address.displacement = address.displacement.wrapping_add(i64::from(bytes));
+                }
+                if !self.x64_memory_address(instruction, address, bytes)? {
+                    return Ok(());
+                }
+                self.x64_stack_write_probe(instruction, bytes);
+                self.x64_stack_store(instruction, bytes, 23);
+                self.x64_stack_checkpoint(
+                    instruction,
+                    vec![Binding {
+                        register: Register::Gpr(4),
+                        location: Location::Displaced {
+                            hardware: 4,
+                            delta: i64::from(bytes),
+                        },
+                    }],
+                );
+                dynasm!(self.code; .arch aarch64; dmb ish; add x4, x4, u32::from(bytes));
+                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                Ok(())
+            }
+            _ => Err(CompileError::Register),
+        }
+    }
+
+    pub(in crate::backend) fn x64_leave(
+        &mut self,
+        instruction: &Instruction,
+        width: Width,
+    ) -> Result<(), CompileError> {
+        self.x64_stack_bytes(instruction, width)?;
+        self.x64_pop_register(instruction, Register::Gpr(5), width, 5)
+    }
+
+    fn x64_pop_register(
+        &mut self,
+        instruction: &Instruction,
+        destination: Register,
+        width: Width,
+        base: u8,
+    ) -> Result<(), CompileError> {
+        let bytes = width.bits() / 8;
+        self.x64_stack_address(instruction, base, false, bytes);
+        self.x64_stack_read(instruction, bytes);
+        dynasm!(self.code; .arch aarch64; add x16, XSP(base), u32::from(bytes));
+        let mut bindings = vec![Binding {
+            register: Register::Gpr(4),
+            location: Location::Hardware(16),
+        }];
+        if destination == Register::Gpr(4) {
+            if width == Width::Half {
+                // 高48位来自推进后的指针，包括低16位的进位。
+                dynasm!(self.code; .arch aarch64; bfi x16, x23, 0, 16);
+            } else {
+                dynasm!(self.code; .arch aarch64; mov x16, x23);
+            }
+        } else {
+            let Register::Gpr(original) = destination else {
+                return Err(CompileError::Register);
+            };
+            bindings.push(Binding {
+                register: destination,
+                location: if width == Width::Half {
+                    Location::Partial {
+                        hardware: 23,
+                        original,
+                        shift: 0,
+                        width,
+                    }
+                } else {
+                    Location::Hardware(23)
+                },
+            });
+        }
+        self.x64_stack_checkpoint(instruction, bindings.clone());
+        dynasm!(self.code; .arch aarch64; mov x4, x16);
+        bindings.remove(0);
+        self.x64_stack_checkpoint(instruction, bindings);
+        if destination != Register::Gpr(4) {
+            self.write(destination, 23, width)?;
+            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        }
+        Ok(())
+    }
+
+    fn x64_stack_checkpoint(&mut self, instruction: &Instruction, bindings: Vec<Binding>) {
+        let layout = self.layout(Layout {
+            bindings,
             ..Layout::default()
         });
-        self.checkpoint(Pc::Guest(instruction.pc), layout, false);
-        dynasm!(self.code; .arch aarch64; add x16, x16, 7);
-        self.x64_probe_byte(instruction, layout);
-        dynasm!(self.code; .arch aarch64; sub x16, x16, 7);
-        self.x64_probe_byte(instruction, layout);
-        self.load64(0, Frame::register_offset(0));
-        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+        self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
     }
 
-    fn x64_probe_byte(&mut self, instruction: &Instruction, layout: u32) {
-        let retry = self.code.new_dynamic_label();
-        self.code.dynamic_label(retry);
-        self.checkpoint(Pc::Guest(instruction.pc), layout, true);
-        // 成功写回的值始终等于独占读取值；并发修改使STXR失败，不能覆盖别人的新值。
-        dynasm!(self.code; .arch aarch64; ldxrb w0, [x16]; stxrb w17, w0, [x16]);
-        self.checkpoint(Pc::Guest(instruction.pc), layout, false);
-        self.zero_condition(17, false, true, retry);
+    fn x64_stack_bytes(&self, instruction: &Instruction, width: Width) -> Result<u8, CompileError> {
+        if self.isa != Isa::X64 || !matches!(width, Width::Half | Width::Double) {
+            return Err(CompileError::X64Stack {
+                isa: self.isa,
+                pc: instruction.pc,
+                width,
+            });
+        }
+        Ok(width.bits() / 8)
     }
 }

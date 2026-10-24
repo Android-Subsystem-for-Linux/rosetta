@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn near_calls_capture_old_operands_and_push_the_real_return_address() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new(65536);
     for case in CallCase::registers().into_iter().chain(CallCase::memory()) {
         let code = fixture.code(case.pc, &case.bytes);
         for flags in [0x202, 0x246, 0xa96, 0xed7] {
@@ -28,7 +28,7 @@ fn near_calls_capture_old_operands_and_push_the_real_return_address() {
 
 #[test]
 fn near_returns_read_real_stack_and_zero_extend_the_unsigned_adjustment() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new(65536);
     for (bytes, pop_bytes) in [
         (vec![0xc3], 0),
         (vec![0xc2, 0, 0], 0),
@@ -42,7 +42,7 @@ fn near_returns_read_real_stack_and_zero_extend_the_unsigned_adjustment() {
         let code = fixture.code(PC, &bytes);
         for (rsp, destination) in [(STACK, 0x7fff_1234_abcd), (STACK + 3, 0x1234)] {
             fixture.write(rsp, destination);
-            let mut state = fixture.state(PC);
+            let mut state = fixture.state(PC, STACK);
             state.gpr[4] = rsp;
             let memory = fixture.bytes();
             let expected = Fixture::boundary(
@@ -62,7 +62,7 @@ fn near_returns_read_real_stack_and_zero_extend_the_unsigned_adjustment() {
 
 #[test]
 fn guest_store_replaces_the_return_address_without_a_private_return_stack() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new(65536);
     fixture.write(STACK, 0x1111);
     // MOV RAX,imm64; MOV [RSP],RAX; RET.
     let destination = 0x7fff_abcd_9876u64;
@@ -70,7 +70,7 @@ fn guest_store_replaces_the_return_address_without_a_private_return_stack() {
     bytes.extend_from_slice(&destination.to_le_bytes());
     bytes.extend_from_slice(&[0x48, 0x89, 0x04, 0x24, 0xc3]);
     let code = fixture.code(PC, &bytes);
-    let mut state = fixture.state(PC);
+    let mut state = fixture.state(PC, STACK);
     let mut expected = Fixture::returned(&state, destination, 0);
     expected.gpr[0] = destination;
     expected = Fixture::boundary(expected, ExitKind::Return, 1);
@@ -84,11 +84,11 @@ fn guest_store_replaces_the_return_address_without_a_private_return_stack() {
 
 #[test]
 fn call_and_return_preserve_deferred_arithmetic_flags() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new(65536);
     let call = fixture.code(PC, &[0x48, 0x01, 0xd8, 0xff, 0xd1]);
     let ret = fixture.code(0x2001, &[0xc3]);
     fixture.write(STACK - 8, MARKER);
-    let mut state = fixture.state(PC);
+    let mut state = fixture.state(PC, STACK);
     state.flags = 0x202;
     state.gpr[0] = u64::MAX;
     state.gpr[3] = 1;
@@ -131,7 +131,7 @@ fn drive(fixture: &mut Fixture, snippets: &[Executable], state: &mut Frame, boun
 
 #[test]
 fn nested_direct_and_indirect_calls_use_only_the_guest_stack() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new(65536);
     let mut direct = vec![0xe8];
     direct.extend_from_slice(&(0x2001i32 - (PC as i32 + 5)).to_le_bytes());
     let snippets = [
@@ -141,7 +141,7 @@ fn nested_direct_and_indirect_calls_use_only_the_guest_stack() {
         fixture.code(0x2003, &[0xc3]),
         fixture.code(0x3001, &[0xb8, 42, 0, 0, 0, 0xc3]),
     ];
-    let mut state = fixture.state(PC);
+    let mut state = fixture.state(PC, STACK);
     state.gpr[1] = 0x3001;
     let mut expected = state.clone();
     expected.gpr[0] = 42;
@@ -154,7 +154,7 @@ fn nested_direct_and_indirect_calls_use_only_the_guest_stack() {
 
 #[test]
 fn recursive_calls_unwind_real_stack_slots_across_cold_entries() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new(65536);
     let body = [
         0x48, 0x83, 0xf8, 0, // CMP RAX,0.
         0x74, 10, // JE the base RET.
@@ -168,7 +168,7 @@ fn recursive_calls_unwind_real_stack_slots_across_cold_entries() {
         fixture.code(0x5003, &[0x90]),
     ];
     fixture.write(STACK, 0x5003);
-    let mut state = fixture.state(PC);
+    let mut state = fixture.state(PC, STACK);
     state.gpr[0] = 4;
     state.flags = 0x202;
     let mut expected = state.clone();

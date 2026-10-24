@@ -2,7 +2,7 @@
 use shim::{
     backend::Compiler,
     frontend,
-    ir::{Address, AddressIndex, ControlTarget, Extend, Operation, Register, Tls, Value},
+    ir::{Address, AddressIndex, Extend, Operand, Operation, Register, Tls, Value},
     recovery::Pc,
     source::{Isa, Source},
     target::{A64Features, Target, X64AddressWidth},
@@ -28,7 +28,7 @@ fn relative_and_register_calls_keep_their_actual_instruction_lengths() {
         assert_eq!(
             instruction.operation,
             Operation::X64Call {
-                target: ControlTarget::Value(target)
+                target: Operand::Value(target)
             }
         );
     }
@@ -98,7 +98,7 @@ fn memory_calls_keep_effective_addresses_in_the_multi_effect_operation() {
         assert_eq!(
             instruction.operation,
             Operation::X64Call {
-                target: ControlTarget::Memory(address)
+                target: Operand::Memory(address)
             }
         );
     }

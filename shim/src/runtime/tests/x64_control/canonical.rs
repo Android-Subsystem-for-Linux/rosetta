@@ -36,7 +36,7 @@ fn fault(fixture: &mut Fixture, code: &Executable, before: &Frame, kind: ExitKin
 
 #[test]
 fn both_guest_address_widths_distinguish_canonical_call_and_ret_targets() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new(65536);
     for width in [X64AddressWidth::Bits48, X64AddressWidth::Bits57] {
         let low_end = 1u64 << (width.bits() - 1);
         let high_start = 0u64.wrapping_sub(low_end);
@@ -53,7 +53,7 @@ fn both_guest_address_widths_distinguish_canonical_call_and_ret_targets() {
             ] {
                 fixture.write(STACK - 8, MARKER);
                 fixture.write(STACK, target);
-                let mut state = fixture.state(PC);
+                let mut state = fixture.state(PC, STACK);
                 state.gpr[0] = target;
                 if !valid {
                     fault(
@@ -83,7 +83,7 @@ fn both_guest_address_widths_distinguish_canonical_call_and_ret_targets() {
 
 #[test]
 fn whole_stack_slots_and_memory_targets_are_checked_before_host_access() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new(65536);
     for width in [X64AddressWidth::Bits48, X64AddressWidth::Bits57] {
         let edge = 1u64 << (width.bits() - 1);
         let high = 0u64.wrapping_sub(edge);
@@ -91,7 +91,7 @@ fn whole_stack_slots_and_memory_targets_are_checked_before_host_access() {
         let indirect = code(&mut fixture, &[0xff, 0x10], width);
         let ret = code(&mut fixture, &[0xc3], width);
         for address in [edge, edge - 4, high - 4] {
-            let mut before = fixture.state(PC);
+            let mut before = fixture.state(PC, STACK);
             before.gpr[0] = 0x4321;
             before.gpr[4] = address.wrapping_add(8);
             fault(&mut fixture, &call, &before, ExitKind::X64StackFault, 2);
@@ -112,7 +112,7 @@ fn whole_stack_slots_and_memory_targets_are_checked_before_host_access() {
 
 #[test]
 fn constant_memory_calls_check_static_slots_and_loaded_dynamic_targets() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new(65536);
     for width in [X64AddressWidth::Bits48, X64AddressWidth::Bits57] {
         let edge = 1u64 << (width.bits() - 1);
         for (pc, displacement) in [
@@ -124,7 +124,7 @@ fn constant_memory_calls_check_static_slots_and_loaded_dynamic_targets() {
             bytes.extend(displacement.to_le_bytes());
             let artifact = Fixture::artifact(pc, &bytes, target().with_x64_address_width(width));
             let code = fixture.publish(artifact);
-            let before = fixture.state(pc);
+            let before = fixture.state(pc, STACK);
             fault(
                 &mut fixture,
                 &code,

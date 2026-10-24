@@ -1,0 +1,94 @@
+//! x64 指令设备测试的执行者与独占地址窗口，不包含指令族语义。
+pub(super) mod guard;
+
+use super::*;
+use crate::runtime::memory::Reservation;
+
+pub(super) struct Fixture {
+    pub memory: Reservation,
+    pub arena: Arena,
+    pub thread: ExecutionThread,
+}
+
+impl Fixture {
+    pub fn new(capacity: usize) -> Self {
+        let mut memory = Reservation::new(capacity).unwrap();
+        memory
+            .protect(0, capacity, libc::PROT_READ | libc::PROT_WRITE)
+            .unwrap();
+        Self {
+            memory,
+            arena: Arena::new(4 << 20).unwrap(),
+            thread: ExecutionThread::new().unwrap(),
+        }
+    }
+
+    pub fn artifact(pc: u64, bytes: &[u8], target: crate::target::Target) -> Artifact {
+        let artifact = Compiler::compile(Source::new(Isa::X64, pc, bytes).unwrap(), target)
+            .unwrap_or_else(|error| panic!("pc={pc:#x} bytes={bytes:02x?}: {error}"));
+        capture(&artifact);
+        artifact
+    }
+
+    pub fn publish(&mut self, artifact: Artifact) -> Executable {
+        self.arena.publish(Arc::new(artifact)).unwrap()
+    }
+
+    pub fn code(&mut self, pc: u64, bytes: &[u8]) -> Executable {
+        self.publish(Self::artifact(pc, bytes, target()))
+    }
+
+    pub fn x64_target(lse: bool) -> crate::target::Target {
+        let features = crate::target::A64Features::new(false, lse);
+        crate::target::Target::new(features, features)
+            .unwrap()
+            .with_x64_address_width(crate::target::X64AddressWidth::Bits48)
+    }
+
+    pub fn state(&self, pc: u64, stack: u64) -> Frame {
+        let mut state = frame(Isa::X64);
+        state.pc = pc;
+        state.gpr[4] = stack;
+        state.flags = 0xed7;
+        state.fpcr = 0x0040_0000;
+        state.fpsr = 0x0800_0001;
+        state.window_base = self.memory.base();
+        state
+    }
+
+    pub fn write(&mut self, offset: u64, value: u64) {
+        self.write_bytes(offset as usize, &value.to_le_bytes());
+    }
+
+    pub fn write_bytes(&mut self, offset: usize, bytes: &[u8]) {
+        assert!(offset <= self.memory.capacity() && bytes.len() <= self.memory.capacity() - offset);
+        // SAFETY: Callers keep the owned window writable and execution stopped;
+        // bytes is independent input storage, not a reference into the window.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                (self.memory.base() as usize + offset) as *mut u8,
+                bytes.len(),
+            )
+        };
+    }
+
+    pub fn read(&self, offset: u64) -> u64 {
+        assert!(offset <= self.memory.capacity() as u64 - 8);
+        // SAFETY: Callers keep this owned slot readable and guest execution stopped.
+        unsafe { ((self.memory.base() + offset) as *const u64).read_unaligned() }
+    }
+
+    pub fn bytes(&self) -> Vec<u8> {
+        // SAFETY: Callers restore page permissions/backing before observing the window.
+        unsafe {
+            std::slice::from_raw_parts(self.memory.base() as *const u8, self.memory.capacity())
+        }
+        .to_vec()
+    }
+
+    pub fn execute(&mut self, code: &Executable, state: &mut Frame) -> Stop {
+        // SAFETY: The fixture owns the aligned window and every snippet is finite.
+        unsafe { self.thread.run(code, state, self.memory.base()) }.unwrap()
+    }
+}

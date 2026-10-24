@@ -162,8 +162,18 @@ impl Compiler {
             );
         }
         if address.displacement != 0 {
-            self.constant(17, address.displacement as u64);
-            dynasm!(self.code; .arch aarch64; add x16, x16, x17);
+            let amount = address.displacement.unsigned_abs();
+            if amount < 4096 {
+                let immediate = amount as u32;
+                if address.displacement < 0 {
+                    dynasm!(self.code; .arch aarch64; sub x16, x16, immediate);
+                } else {
+                    dynasm!(self.code; .arch aarch64; add x16, x16, immediate);
+                }
+            } else {
+                self.constant(17, address.displacement as u64);
+                dynasm!(self.code; .arch aarch64; add x16, x16, x17);
+            }
         }
         if address.address32 {
             dynasm!(self.code; .arch aarch64; mov w16, w16);
