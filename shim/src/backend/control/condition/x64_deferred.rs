@@ -6,7 +6,10 @@ impl Compiler {
     pub(super) fn x64_deferred_condition(&mut self, condition: u8, taken: DynamicLabel) {
         let rotate = self.code.new_dynamic_label();
         let carry = self.code.new_dynamic_label();
+        let double_shift = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64; and w16, w22, 0x800);
+        self.zero_condition(16, false, true, double_shift);
         dynasm!(self.code; .arch aarch64; and w16, w22, 0x400);
         self.zero_condition(16, false, true, carry);
         dynasm!(self.code; .arch aarch64; and w16, w22, 0x200);
@@ -17,6 +20,9 @@ impl Compiler {
         self.x64_materialized_condition(condition, taken);
         dynasm!(self.code; .arch aarch64; b =>done; =>carry);
         self.x64_carry_deferred_flags();
+        self.x64_materialized_condition(condition, taken);
+        dynasm!(self.code; .arch aarch64; b =>done; =>double_shift);
+        self.x64_double_shift_deferred_flags();
         self.x64_materialized_condition(condition, taken);
         self.code.dynamic_label(done);
     }

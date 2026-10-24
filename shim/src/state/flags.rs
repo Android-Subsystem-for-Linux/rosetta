@@ -81,6 +81,35 @@ impl Frame {
             self.deferred = [0; 4];
             return Ok(());
         }
+        if tag & 0x800 != 0 {
+            if tag & !0x838 != 0 || tag & 0x18 == 0 {
+                return Err(InvalidFlags { tag });
+            }
+            let direction_right = tag & 0x20 != 0;
+            let bits = 8u32 << ((tag >> 3) & 3);
+            let mask = u64::MAX >> (64 - bits);
+            let count = (right & 0x3f).min(u64::from(bits)) as u32;
+            if count == 0 {
+                self.deferred = [0; 4];
+                return Ok(());
+            }
+            let (a, r) = (left & mask, result & mask);
+            let carry = if direction_right {
+                (a >> (count - 1)) & 1 != 0
+            } else {
+                (a >> (bits - count)) & 1 != 0
+            };
+            let sign = 1u64 << (bits - 1);
+            let overflow = count == 1 && (a ^ r) & sign != 0;
+            let flags = u64::from(carry)
+                | (u64::from((r as u8).count_ones().is_multiple_of(2)) << 2)
+                | (u64::from(r == 0) << 6)
+                | (u64::from(r & sign != 0) << 7)
+                | (u64::from(overflow) << 11);
+            self.flags = (self.flags & !0x8d5) | flags;
+            self.deferred = [0; 4];
+            return Ok(());
+        }
         if tag & 0x400 != 0 {
             if tag & !0x478 != 0 {
                 return Err(InvalidFlags { tag });

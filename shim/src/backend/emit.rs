@@ -31,6 +31,13 @@ impl Compiler {
                 right,
                 width,
             } => self.x64_carry_binary(instruction, kind, destination, left, right, width)?,
+            Operation::X64DoubleShift {
+                kind,
+                destination,
+                source,
+                count,
+                width,
+            } => self.x64_double_shift(instruction, kind, destination, source, count, width)?,
             Operation::X64Multiply {
                 kind,
                 destination,

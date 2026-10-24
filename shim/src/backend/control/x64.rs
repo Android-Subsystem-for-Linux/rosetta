@@ -4,6 +4,7 @@ mod bmi;
 mod byteswap;
 mod carry;
 mod divide;
+mod double_shift;
 mod memory;
 mod multiply;
 mod mulx;

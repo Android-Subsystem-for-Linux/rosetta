@@ -122,6 +122,19 @@ impl CarryBinaryKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DoubleShiftKind {
+    Left,
+    Right,
+}
+
+impl DoubleShiftKind {
+    /// bit11 是 SHLD/SHRD 记录；bit5 区分右移，x20 保存夹取后的有效计数。
+    pub const fn flag_tag(self, width: Width) -> u64 {
+        0x800 | ((width as u64) << 3) | ((self as u64) << 5)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MultiplyKind {
     Unsigned,
     Signed,
@@ -235,6 +248,14 @@ pub enum Operation {
         destination: Operand,
         left: Operand,
         right: Operand,
+        width: Width,
+    },
+    /// SHLD/SHRD：源寄存器只提供移入位，目的和标志独立精确提交。
+    X64DoubleShift {
+        kind: DoubleShiftKind,
+        destination: Operand,
+        source: Register,
+        count: Value,
         width: Width,
     },
     /// destination=None 是单操作数隐含 AX/DX:AX 形式；否则只写指定目的。

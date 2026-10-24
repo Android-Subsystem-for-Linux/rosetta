@@ -54,6 +54,7 @@ mod x64_carry;
 mod x64_conditions;
 mod x64_control;
 mod x64_divide;
+mod x64_double_shift;
 mod x64_fixture;
 mod x64_flags;
 mod x64_multiply;

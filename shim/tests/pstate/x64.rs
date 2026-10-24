@@ -1,7 +1,9 @@
 //! A64 的 NZCV 合并不能改变独立的 x64 RFLAGS 物化路径。
 
 use super::*;
-use shim::ir::{Binary, CarryBinaryKind, MultiplyKind, RotateKind, ShiftKind, Width};
+use shim::ir::{
+    Binary, CarryBinaryKind, DoubleShiftKind, MultiplyKind, RotateKind, ShiftKind, Width,
+};
 
 #[test]
 fn x64_binary_completion_preserves_control_flags_and_ignores_host_pstate() {
@@ -268,6 +270,9 @@ fn undefined_deferred_tags_fail_without_modifying_the_frame() {
         0x401,
         0x480,
         0x500,
+        0x800,
+        0x801,
+        0x900,
         16,
         24,
         32,
@@ -320,6 +325,18 @@ fn carry_tags_cover_add_subtract_and_both_old_carry_values() {
         for old_carry in [0, 1] {
             let mut frame = Frame::new(Isa::X64);
             frame.deferred = [0x7f, 1, 0x80, kind.flag_tag(Width::Byte) | (old_carry << 6)];
+            frame.materialize_flags().unwrap();
+            assert_eq!(frame.deferred, [0; 4]);
+        }
+    }
+}
+
+#[test]
+fn double_shift_tags_reject_byte_and_cover_real_widths() {
+    for kind in [DoubleShiftKind::Left, DoubleShiftKind::Right] {
+        for width in [Width::Half, Width::Word, Width::Double] {
+            let mut frame = Frame::new(Isa::X64);
+            frame.deferred = [0x8001, 1, 0xdead_beef, kind.flag_tag(width)];
             frame.materialize_flags().unwrap();
             assert_eq!(frame.deferred, [0; 4]);
         }

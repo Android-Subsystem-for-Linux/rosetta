@@ -267,6 +267,22 @@ impl X64 {
                 count: self.value(1)?,
                 width: self.width(0)?,
             },
+            Opcode::SHLD | Opcode::SHRD => {
+                let Value::Register(source) = self.value(1)? else {
+                    return Err(self.unsupported());
+                };
+                Operation::X64DoubleShift {
+                    kind: if self.instruction.opcode() == Opcode::SHLD {
+                        DoubleShiftKind::Left
+                    } else {
+                        DoubleShiftKind::Right
+                    },
+                    destination: self.operand(0)?,
+                    source,
+                    count: self.value(2)?,
+                    width: self.width(0)?,
+                }
+            }
             Opcode::ROL | Opcode::ROR | Opcode::RCL | Opcode::RCR => Operation::X64Rotate {
                 kind: match self.instruction.opcode() {
                     Opcode::ROL => RotateKind::Left,
