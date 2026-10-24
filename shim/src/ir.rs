@@ -242,6 +242,13 @@ pub enum Operation {
         count: Value,
         width: Width,
     },
+    /// MULX：无标志无符号乘法，RDX 为隐含乘数，high/low 分写两个目的。
+    X64Mulx {
+        high: Register,
+        low: Register,
+        source: Operand,
+        width: Width,
+    },
     /// SETcc 无论条件真假都写入一个字节，保留寄存器目的的高位。
     X64Set {
         condition: u8,

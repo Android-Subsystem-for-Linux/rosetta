@@ -64,6 +64,12 @@ impl Compiler {
                 count,
                 width,
             } => self.x64_shiftx(instruction, kind, destination, source, count, width)?,
+            Operation::X64Mulx {
+                high,
+                low,
+                source,
+                width,
+            } => self.x64_mulx(instruction, high, low, source, width)?,
             Operation::X64Set {
                 condition,
                 destination,

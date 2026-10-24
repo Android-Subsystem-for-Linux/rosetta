@@ -136,6 +136,18 @@ impl X64 {
                     },
                 }
             }
+            Opcode::MULX => {
+                let high = self.destination()?;
+                let Value::Register(low) = self.value(1)? else {
+                    return Err(self.unsupported());
+                };
+                Operation::X64Mulx {
+                    high,
+                    low,
+                    source: self.operand(2)?,
+                    width: self.width(0)?,
+                }
+            }
             Opcode::RORX | Opcode::SHLX | Opcode::SHRX | Opcode::SARX => Operation::X64ShiftX {
                 kind: match self.instruction.opcode() {
                     Opcode::RORX => ShiftXKind::RotateRight,
