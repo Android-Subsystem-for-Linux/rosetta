@@ -267,6 +267,17 @@ impl X64 {
                 count: self.value(1)?,
                 width: self.width(0)?,
             },
+            Opcode::ROL | Opcode::ROR | Opcode::RCL | Opcode::RCR => Operation::X64Rotate {
+                kind: match self.instruction.opcode() {
+                    Opcode::ROL => RotateKind::Left,
+                    Opcode::ROR => RotateKind::Right,
+                    Opcode::RCL => RotateKind::CarryLeft,
+                    _ => RotateKind::CarryRight,
+                },
+                destination: self.operand(0)?,
+                count: self.value(1)?,
+                width: self.width(0)?,
+            },
             Opcode::ADD
             | Opcode::SUB
             | Opcode::AND

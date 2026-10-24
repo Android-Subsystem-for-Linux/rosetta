@@ -81,6 +81,37 @@ impl Frame {
             self.deferred = [0; 4];
             return Ok(());
         }
+        if tag & 0x200 != 0 {
+            // 旋转记录的 x20：有效计数、原始计数为一位，以及旧 PF/AF/ZF/SF/CF。
+            if tag & !0x278 != 0 {
+                return Err(InvalidFlags { tag });
+            }
+            let kind = (tag >> 5) & 3;
+            let bits = 8u32 << ((tag >> 3) & 3);
+            let mask = u64::MAX >> (64 - bits);
+            let count = (right & 0x3f) as u32;
+            let old = (right >> 8) & 0xd5;
+            let (a, r) = (left & mask, result & mask);
+            let carry = match kind {
+                0 => r & 1 != 0,
+                1 => r & (1u64 << (bits - 1)) != 0,
+                2 if count > 0 && count <= bits => (a >> (bits - count)) & 1 != 0,
+                3 if count > 0 && count <= bits => (a >> (count - 1)) & 1 != 0,
+                _ => old & 1 != 0,
+            };
+            let overflow = if right & 0x40 == 0 {
+                false
+            } else {
+                match kind {
+                    0 | 2 => (r & (1u64 << (bits - 1)) != 0) ^ carry,
+                    _ => ((r >> (bits - 1)) ^ (r >> (bits - 2))) & 1 != 0,
+                }
+            };
+            let flags = (old & 0xd4) | u64::from(carry) | (u64::from(overflow) << 11);
+            self.flags = (self.flags & !0x8d5) | flags;
+            self.deferred = [0; 4];
+            return Ok(());
+        }
         if tag & 0x100 != 0 {
             let kind = (tag >> 5) & 7;
             if tag >> 9 != 0

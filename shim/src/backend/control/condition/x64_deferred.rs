@@ -4,6 +4,18 @@ use dynasmrt::DynasmApi;
 
 impl Compiler {
     pub(super) fn x64_deferred_condition(&mut self, condition: u8, taken: DynamicLabel) {
+        let rotate = self.code.new_dynamic_label();
+        let done = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64; and w16, w22, 0x200);
+        self.zero_condition(16, false, true, rotate);
+        self.x64_deferred_regular(condition, taken);
+        dynasm!(self.code; .arch aarch64; b =>done; =>rotate);
+        self.x64_rotate_deferred_flags();
+        self.x64_materialized_condition(condition, taken);
+        self.code.dynamic_label(done);
+    }
+
+    fn x64_deferred_regular(&mut self, condition: u8, taken: DynamicLabel) {
         match condition {
             0 | 1 | 12 | 13 => self.x64_deferred_overflow(condition, taken),
             2 | 3 => self.x64_deferred_carry(condition, taken),

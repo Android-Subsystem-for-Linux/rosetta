@@ -1,7 +1,7 @@
 //! A64 的 NZCV 合并不能改变独立的 x64 RFLAGS 物化路径。
 
 use super::*;
-use shim::ir::{Binary, MultiplyKind, ShiftKind, Width};
+use shim::ir::{Binary, MultiplyKind, RotateKind, ShiftKind, Width};
 
 #[test]
 fn x64_binary_completion_preserves_control_flags_and_ignores_host_pstate() {
@@ -262,7 +262,9 @@ fn undefined_deferred_tags_fail_without_modifying_the_frame() {
         0x100,
         0x101,
         0x1a8,
-        0x200,
+        0x201,
+        0x280,
+        0x300,
         16,
         24,
         32,
@@ -289,6 +291,23 @@ fn undefined_deferred_tags_fail_without_modifying_the_frame() {
         let before = frame.clone();
         assert!(frame.materialize_flags().is_err(), "tag={tag:#x}");
         assert_eq!(frame, before);
+    }
+}
+
+#[test]
+fn rotate_tags_cover_all_directions_and_widths() {
+    for kind in [
+        RotateKind::Left,
+        RotateKind::Right,
+        RotateKind::CarryLeft,
+        RotateKind::CarryRight,
+    ] {
+        for width in [Width::Byte, Width::Half, Width::Word, Width::Double] {
+            let mut frame = Frame::new(Isa::X64);
+            frame.deferred = [0x81, 1 | 0x40 | (0xd5 << 8), 3, kind.flag_tag(width)];
+            frame.materialize_flags().unwrap();
+            assert_eq!(frame.deferred, [0; 4], "{kind:?} {width:?}");
+        }
     }
 }
 

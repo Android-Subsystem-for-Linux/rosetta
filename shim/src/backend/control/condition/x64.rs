@@ -69,7 +69,7 @@ impl Compiler {
         }
     }
 
-    fn x64_materialized_condition(&mut self, condition: u8, taken: DynamicLabel) {
+    pub(super) fn x64_materialized_condition(&mut self, condition: u8, taken: DynamicLabel) {
         let bit = match condition / 2 {
             0 => 11,
             1 => 0,

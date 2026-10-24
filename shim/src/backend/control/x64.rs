@@ -7,6 +7,7 @@ mod memory;
 mod multiply;
 mod mulx;
 mod permute;
+mod rotate;
 mod select;
 mod shift;
 mod shiftx;

@@ -18,6 +18,12 @@ impl Compiler {
                 count,
                 width,
             } => self.x64_shift(instruction, kind, destination, count, width)?,
+            Operation::X64Rotate {
+                kind,
+                destination,
+                count,
+                width,
+            } => self.x64_rotate(instruction, kind, destination, count, width)?,
             Operation::X64Multiply {
                 kind,
                 destination,

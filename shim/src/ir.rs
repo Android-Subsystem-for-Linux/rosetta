@@ -91,6 +91,23 @@ impl ShiftKind {
     }
 }
 
+/// x64 旋转方向；Carry 形式把旧 CF 作为环的一位。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RotateKind {
+    Left,
+    Right,
+    CarryLeft,
+    CarryRight,
+}
+
+impl RotateKind {
+    /// bit9 是旋转记录；x20 低六位保存有效计数，bit6 保存原始计数是否为一，
+    /// bit8..15 保存需要跨延迟记录保留的 PF/AF/ZF/SF（以及 Carry 形式的旧 CF）。
+    pub const fn flag_tag(self, width: Width) -> u64 {
+        0x200 | ((width as u64) << 3) | ((self as u64) << 5)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MultiplyKind {
     Unsigned,
@@ -188,6 +205,13 @@ pub enum Operation {
     /// 普通寄存器或内存移位；计数为零时不提交目的或新的延迟标志。
     X64Shift {
         kind: ShiftKind,
+        destination: Operand,
+        count: Value,
+        width: Width,
+    },
+    /// 普通/通过 CF 的旋转；只延迟提交 CF/OF，PF/AF/ZF/SF 从旧记录捕获。
+    X64Rotate {
+        kind: RotateKind,
         destination: Operand,
         count: Value,
         width: Width,
