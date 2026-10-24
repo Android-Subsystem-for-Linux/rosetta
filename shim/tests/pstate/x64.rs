@@ -1,7 +1,7 @@
 //! A64 的 NZCV 合并不能改变独立的 x64 RFLAGS 物化路径。
 
 use super::*;
-use shim::ir::{Binary, ShiftKind, Width};
+use shim::ir::{Binary, MultiplyKind, ShiftKind, Width};
 
 #[test]
 fn x64_binary_completion_preserves_control_flags_and_ignores_host_pstate() {
@@ -210,22 +210,50 @@ fn shift_deferred_records_apply_architectural_count_masks() {
 }
 
 #[test]
+fn multiply_deferred_records_distinguish_signed_and_unsigned_high_halves() {
+    for width in [Width::Byte, Width::Half, Width::Word, Width::Double] {
+        let sign = 1u64 << (width.bits() - 1);
+        for (kind, high, low, overflow) in [
+            (MultiplyKind::Unsigned, 0, 0, false),
+            (MultiplyKind::Unsigned, 1, 0, true),
+            (MultiplyKind::Signed, 0, 1, false),
+            (MultiplyKind::Signed, u64::MAX, sign, false),
+            (MultiplyKind::Signed, 0, sign, true),
+            (MultiplyKind::Signed, u64::MAX, 0, true),
+        ] {
+            let mut frame = Frame::new(Isa::X64);
+            frame.flags = 0x202;
+            frame.deferred = [high, 0, low, kind.flag_tag(width)];
+            frame.materialize_flags().unwrap();
+            assert_eq!(frame.flags & 1, u64::from(overflow), "{kind:?} {width:?}");
+            assert_eq!(
+                frame.flags & 0x800,
+                u64::from(overflow) << 11,
+                "{kind:?} {width:?}"
+            );
+            assert_eq!(frame.deferred, [0; 4]);
+        }
+    }
+}
+
+#[test]
 fn undefined_deferred_tags_fail_without_modifying_the_frame() {
     for tag in [
-        7,
         8,
-        15,
         16,
-        23,
         24,
-        31,
         32,
         33,
+        71,
+        79,
+        87,
+        95,
         102,
         110,
         118,
         126,
         134,
+        135,
         u64::MAX,
     ] {
         let mut frame = Frame::new(Isa::X64);

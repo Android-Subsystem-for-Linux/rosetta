@@ -94,21 +94,39 @@ impl Compiler {
 
     fn x64_deferred_overflow(&mut self, condition: u8, taken: DynamicLabel) {
         let shift = self.code.new_dynamic_label();
-        dynasm!(self.code; .arch aarch64; and w16, w22, 7; cmp w16, 6; b.eq =>shift);
-        self.x64_arithmetic_overflow(condition, taken);
+        let multiply = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64;
+            and w16, w22, 7;
+            cmp w16, 7;
+            b.eq =>multiply;
+            cmp w16, 6;
+            b.eq =>shift
+        );
+        self.x64_arithmetic_overflow(condition, taken);
         dynasm!(self.code; .arch aarch64; b =>done; =>shift);
         self.x64_shift_overflow(condition, taken);
+        dynasm!(self.code; .arch aarch64; b =>done; =>multiply);
+        self.x64_multiply_condition(condition, taken);
         self.code.dynamic_label(done);
     }
 
     fn x64_deferred_carry(&mut self, condition: u8, taken: DynamicLabel) {
         let shift = self.code.new_dynamic_label();
-        dynasm!(self.code; .arch aarch64; and w16, w22, 7; cmp w16, 6; b.eq =>shift);
-        self.x64_arithmetic_carry(condition, taken);
+        let multiply = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64;
+            and w16, w22, 7;
+            cmp w16, 7;
+            b.eq =>multiply;
+            cmp w16, 6;
+            b.eq =>shift
+        );
+        self.x64_arithmetic_carry(condition, taken);
         dynasm!(self.code; .arch aarch64; b =>done; =>shift);
         self.x64_shift_carry(condition, taken);
+        dynasm!(self.code; .arch aarch64; b =>done; =>multiply);
+        self.x64_multiply_condition(condition, taken);
         self.code.dynamic_label(done);
     }
 
@@ -171,6 +189,40 @@ impl Compiler {
         self.x64_bit_condition(22, 6, false, done);
         dynasm!(self.code; .arch aarch64; lsr x16, x19, u32::from(bits - 1); and x16, x16, 1);
         self.code.dynamic_label(done);
+    }
+
+    #[expect(
+        clippy::identity_op,
+        reason = "dynasm SBFX with a dynamic width expands the fixed zero lsb"
+    )]
+    fn x64_multiply_condition(&mut self, condition: u8, taken: DynamicLabel) {
+        self.x64_deferred_width(|compiler, width| {
+            let unsigned = compiler.code.new_dynamic_label();
+            let done = compiler.code.new_dynamic_label();
+            let bits = width.bits();
+            dynasm!(compiler.code; .arch aarch64; and w16, w22, 0x20);
+            compiler.zero_condition(16, false, false, unsigned);
+            dynasm!(compiler.code; .arch aarch64;
+                sbfx x16, x21, 0, u32::from(bits);
+                asr x16, x16, 63;
+                eor x16, x19, x16;
+                cmp x16, 0;
+                cset x16, ne;
+                b =>done;
+                =>unsigned;
+                cmp x19, 0;
+                cset x16, ne;
+                =>done
+            );
+            if condition >= 12 {
+                dynasm!(compiler.code; .arch aarch64;
+                    lsr x17, x21, u32::from(bits - 1);
+                    eor x16, x16, x17;
+                    and x16, x16, 1
+                );
+            }
+            compiler.x64_bit_condition(16, 0, condition & 1 == 0, taken);
+        });
     }
 
     #[expect(

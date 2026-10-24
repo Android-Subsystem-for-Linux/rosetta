@@ -92,6 +92,18 @@ impl ShiftKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MultiplyKind {
+    Unsigned,
+    Signed,
+}
+
+impl MultiplyKind {
+    pub const fn flag_tag(self, width: Width) -> u64 {
+        7 | ((width as u64) << 3) | ((self as u64) << 5)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Flags {
     Preserve,
     A64,
@@ -116,6 +128,15 @@ pub enum Operation {
         kind: ShiftKind,
         destination: Operand,
         count: Value,
+        width: Width,
+    },
+    /// destination=None 是单操作数隐含 AX/DX:AX 形式；否则只写指定目的。
+    /// 两操作数形式把原目的放在 left，三操作数形式把立即数放在 right。
+    X64Multiply {
+        kind: MultiplyKind,
+        destination: Option<Register>,
+        left: Operand,
+        right: Operand,
         width: Width,
     },
     /// SETcc 无论条件真假都写入一个字节，保留寄存器目的的高位。

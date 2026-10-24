@@ -108,6 +108,8 @@ impl X64 {
                 address: self.address(1, false)?,
                 width: self.width(0)?,
             },
+            Opcode::MUL => self.multiply(MultiplyKind::Unsigned)?,
+            Opcode::IMUL => self.multiply(MultiplyKind::Signed)?,
             Opcode::SHL | Opcode::SHR | Opcode::SAR => Operation::X64Shift {
                 kind: match self.instruction.opcode() {
                     Opcode::SHL => ShiftKind::Left,
@@ -150,6 +152,37 @@ impl X64 {
             Opcode::JMP => self.jump(None)?,
             opcode if opcode.is_jcc() => self.jump(Some(Condition::X64(self.condition_code())))?,
             _ => return Err(self.unsupported()),
+        })
+    }
+
+    fn multiply(&self, kind: MultiplyKind) -> Result<Operation, DecodeError> {
+        let (destination, left, right) = match self.instruction.operand_count() {
+            1 => (
+                None,
+                self.operand(0)?,
+                Operand::Value(Value::Register(Register::Gpr(0))),
+            ),
+            2 if kind == MultiplyKind::Signed => {
+                let destination = self.destination()?;
+                (
+                    Some(destination),
+                    Operand::Value(Value::Register(destination)),
+                    self.operand(1)?,
+                )
+            }
+            3 if kind == MultiplyKind::Signed => (
+                Some(self.destination()?),
+                self.operand(1)?,
+                Operand::Value(self.value(2)?),
+            ),
+            _ => return Err(self.unsupported()),
+        };
+        Ok(Operation::X64Multiply {
+            kind,
+            destination,
+            left,
+            right,
+            width: self.width(0)?,
         })
     }
 

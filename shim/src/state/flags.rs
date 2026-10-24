@@ -58,6 +58,29 @@ impl Frame {
             self.deferred = [0; 4];
             return Ok(());
         }
+        if tag & 7 == 7 {
+            if tag >> 6 != 0 {
+                return Err(InvalidFlags { tag });
+            }
+            let bits = 8u32 << ((tag >> 3) & 3);
+            let mask = u64::MAX >> (64 - bits);
+            let sign = 1u64 << (bits - 1);
+            let (high, low) = (left, result & mask);
+            let overflow = if tag & 0x20 != 0 {
+                high != if low & sign != 0 { u64::MAX } else { 0 }
+            } else {
+                high != 0
+            };
+            // x86 未定义的 PF/ZF/SF 选择由低半积确定；AF 保持原值。
+            let flags = u64::from(overflow)
+                | (u64::from((low as u8).count_ones().is_multiple_of(2)) << 2)
+                | (u64::from(low == 0) << 6)
+                | (u64::from(low & sign != 0) << 7)
+                | (u64::from(overflow) << 11);
+            self.flags = (self.flags & !0x8d5) | flags;
+            self.deferred = [0; 4];
+            return Ok(());
+        }
         if tag >> 3 > 3 || !matches!(tag & 7, 1..=5) {
             return Err(InvalidFlags { tag });
         }

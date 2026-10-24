@@ -51,6 +51,7 @@ mod x64_conditions;
 mod x64_control;
 mod x64_fixture;
 mod x64_flags;
+mod x64_multiply;
 mod x64_operands;
 mod x64_shifts;
 mod x64_stack;
