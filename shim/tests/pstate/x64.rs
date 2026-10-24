@@ -259,6 +259,10 @@ fn inc_dec_deferred_records_use_the_captured_not_computed_carry() {
 fn undefined_deferred_tags_fail_without_modifying_the_frame() {
     for tag in [
         8,
+        0x100,
+        0x101,
+        0x1a0,
+        0x200,
         16,
         24,
         32,
@@ -299,5 +303,6 @@ fn incoming_sign_condition_tests_all_four_architectural_sign_bits() {
         }
     }
     bits.sort_unstable();
+    bits.dedup();
     assert_eq!(bits, [7, 15, 31, 63]);
 }

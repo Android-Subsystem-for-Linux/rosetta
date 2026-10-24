@@ -118,6 +118,21 @@ pub enum UnaryKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BitCountKind {
+    Popcount,
+    LeadingZero,
+    TrailingZero,
+    ScanForward,
+    ScanBackward,
+}
+
+impl BitCountKind {
+    pub const fn flag_tag(self, width: Width) -> u64 {
+        0x100 | ((width as u64) << 3) | ((self as u64) << 5)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Flags {
     Preserve,
     A64,
@@ -176,6 +191,12 @@ pub enum Operation {
     /// MOVBE 的一个操作数必须是内存；RFLAGS 不变。
     X64Movbe {
         destination: Operand,
+        source: Operand,
+        width: Width,
+    },
+    X64BitCount {
+        kind: BitCountKind,
+        destination: Register,
         source: Operand,
         width: Width,
     },

@@ -44,6 +44,12 @@ impl Compiler {
                 source,
                 width,
             } => self.x64_movbe(instruction, destination, source, width)?,
+            Operation::X64BitCount {
+                kind,
+                destination,
+                source,
+                width,
+            } => self.x64_bit_count(instruction, kind, destination, source, width)?,
             Operation::X64Set {
                 condition,
                 destination,

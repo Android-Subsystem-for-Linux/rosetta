@@ -33,6 +33,10 @@ impl Compiler {
     }
 
     fn x64_deferred_zero(&mut self, nonzero: bool, taken: DynamicLabel) {
+        let bitcount = self.code.new_dynamic_label();
+        let done = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64; and w16, w22, 0x100);
+        self.zero_condition(16, false, true, bitcount);
         self.x64_deferred_width(|compiler, width| match width {
             Width::Byte => {
                 dynasm!(compiler.code; .arch aarch64; and w16, w21, 0xff);
@@ -44,12 +48,22 @@ impl Compiler {
             }
             _ => compiler.zero_condition(21, width == Width::Double, nonzero, taken),
         });
+        dynasm!(self.code; .arch aarch64; b =>done; =>bitcount);
+        self.x64_bitcount_zero(nonzero, taken);
+        self.code.dynamic_label(done);
     }
 
     fn x64_deferred_sign(&mut self, register: u8, nonzero: bool, taken: DynamicLabel) {
+        let bitcount = self.code.new_dynamic_label();
+        let done = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64; and w16, w22, 0x100);
+        self.zero_condition(16, false, true, bitcount);
         self.x64_deferred_width(|compiler, width| {
             compiler.x64_bit_condition(register, width.bits() - 1, nonzero, taken);
         });
+        dynasm!(self.code; .arch aarch64; b =>done; =>bitcount);
+        self.x64_bitcount_sign(register, nonzero, taken);
+        self.code.dynamic_label(done);
     }
 
     fn x64_arithmetic_overflow(&mut self, condition: u8, taken: DynamicLabel) {
@@ -96,6 +110,9 @@ impl Compiler {
         let shift = self.code.new_dynamic_label();
         let multiply = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
+        let bitcount = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64; and w16, w22, 0x100);
+        self.zero_condition(16, false, true, bitcount);
         dynasm!(self.code; .arch aarch64;
             and w16, w22, 7;
             cmp w16, 7;
@@ -108,6 +125,8 @@ impl Compiler {
         self.x64_shift_overflow(condition, taken);
         dynasm!(self.code; .arch aarch64; b =>done; =>multiply);
         self.x64_multiply_condition(condition, taken);
+        dynasm!(self.code; .arch aarch64; b =>done; =>bitcount);
+        self.x64_bitcount_condition(condition, taken);
         self.code.dynamic_label(done);
     }
 
@@ -115,7 +134,10 @@ impl Compiler {
         let shift = self.code.new_dynamic_label();
         let multiply = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
+        let bitcount = self.code.new_dynamic_label();
         let preserve = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64; and w16, w22, 0x100);
+        self.zero_condition(16, false, true, bitcount);
         dynasm!(self.code; .arch aarch64;
             and w16, w22, 7;
             cmp w16, 7;
@@ -132,6 +154,8 @@ impl Compiler {
         self.x64_multiply_condition(condition, taken);
         dynasm!(self.code; .arch aarch64; b =>done; =>preserve);
         self.x64_bit_condition(22, 6, condition == 2, taken);
+        dynasm!(self.code; .arch aarch64; b =>done; =>bitcount);
+        self.x64_bitcount_condition(condition, taken);
         self.code.dynamic_label(done);
     }
 
@@ -228,6 +252,80 @@ impl Compiler {
             }
             compiler.x64_bit_condition(16, 0, condition & 1 == 0, taken);
         });
+    }
+
+    fn x64_bitcount_condition(&mut self, condition: u8, taken: DynamicLabel) {
+        match condition {
+            0 | 1 | 12 | 13 => {
+                if condition >= 12 {
+                    self.x64_bitcount_sign(21, condition == 12, taken);
+                } else if condition == 1 {
+                    dynasm!(self.code; .arch aarch64; b =>taken);
+                }
+            }
+            2 | 3 => self.x64_bitcount_carry(condition, taken),
+            _ => unreachable!("bit count overflow/carry condition"),
+        }
+    }
+
+    fn x64_bitcount_carry(&mut self, condition: u8, taken: DynamicLabel) {
+        let source = self.code.new_dynamic_label();
+        let done = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64;
+            and w16, w22, 0xe0;
+            cmp w16, 0x20;
+            b.eq =>source;
+            cmp w16, 0x40;
+            b.eq =>source
+        );
+        if condition == 3 {
+            dynasm!(self.code; .arch aarch64; b =>taken);
+        }
+        dynasm!(self.code; .arch aarch64; b =>done; =>source);
+        self.zero_condition(19, true, condition == 3, taken);
+        self.code.dynamic_label(done);
+    }
+
+    fn x64_bitcount_zero(&mut self, nonzero: bool, taken: DynamicLabel) {
+        let source = self.code.new_dynamic_label();
+        let result = self.code.new_dynamic_label();
+        let done = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64; and w16, w22, 0xe0);
+        self.zero_condition(16, false, false, source);
+        dynasm!(self.code; .arch aarch64; cmp w16, 0x40; b.ls =>result);
+        self.code.dynamic_label(source);
+        self.zero_condition(19, true, nonzero, taken);
+        dynasm!(self.code; .arch aarch64; b =>done; =>result);
+        self.zero_condition(21, true, nonzero, taken);
+        self.code.dynamic_label(done);
+    }
+
+    fn x64_bitcount_sign(&mut self, register: u8, nonzero: bool, taken: DynamicLabel) {
+        let result = self.code.new_dynamic_label();
+        let done = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64; and w16, w22, 0xe0);
+        self.zero_condition(16, false, true, result);
+        if !nonzero {
+            dynasm!(self.code; .arch aarch64; b =>taken);
+        }
+        dynasm!(self.code; .arch aarch64; b =>done; =>result);
+        self.x64_deferred_width(|compiler, width| {
+            compiler.x64_bit_condition(register, width.bits() - 1, nonzero, taken);
+        });
+        self.code.dynamic_label(done);
+    }
+
+    pub(super) fn x64_bitcount_parity(&mut self, condition: u8, taken: DynamicLabel) {
+        let result = self.code.new_dynamic_label();
+        let done = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64; and w16, w22, 0xe0);
+        self.zero_condition(16, false, true, result);
+        if condition == 11 {
+            dynasm!(self.code; .arch aarch64; b =>taken);
+        }
+        dynasm!(self.code; .arch aarch64; b =>done; =>result);
+        self.x64_native_parity_condition(condition, taken);
+        self.code.dynamic_label(done);
     }
 
     #[expect(

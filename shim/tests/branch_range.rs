@@ -48,6 +48,12 @@ fn target(code: &Artifact, offset: usize) -> usize {
     usize::try_from(offset as i64 + delta).unwrap()
 }
 
+fn cbz_target(instruction: u32, offset: usize) -> usize {
+    assert_eq!(instruction & 0x7e00_0000, 0x3400_0000);
+    let delta = ((instruction << 8) as i32 >> 13) as i64 * 4;
+    usize::try_from(offset as i64 + delta).unwrap()
+}
+
 fn recovery(code: &Artifact, offset: usize, pc: u64) {
     let mut saved = Frame::new(Isa::A64);
     saved.gpr = core::array::from_fn(|index| 0x1020_3040_5060_0000 | index as u64);
@@ -143,9 +149,10 @@ fn shortening_a_forward_branch_accounts_for_its_own_removed_word() {
 #[test]
 fn x64_parity_uses_the_same_real_distance_and_preserves_its_prefix() {
     for parity in [0x8a, 0x8b] {
-        let mut prefix = None;
+        let mut prefix: Option<Vec<u8>> = None;
         for far in [false, true] {
-            let count = if far { 8191 } else { 8190 };
+            let jnp = usize::from(parity == 0x8b);
+            let count = if far { 8183 - jnp } else { 8182 - jnp };
             let mut bytes = vec![0x48, 0x01, 0xd8, 0x0f, parity]; // add rax,rbx; jp/jnp
             bytes.extend((count as i32 * 3).to_le_bytes());
             for _ in 0..=count {
@@ -161,9 +168,17 @@ fn x64_parity_uses_the_same_real_distance_and_preserves_its_prefix() {
                 .unwrap()
                 * 4;
             if far {
-                assert_eq!(&code.code()[..offset], prefix.as_ref().unwrap());
+                let prefix: &[u8] = prefix.as_deref().unwrap();
+                // 长形奇偶分支多占一个字，后续位计数标签也随之后移；
+                // 前面的 CBNZ 只改变对应重定位，其他前缀字节必须完全相同。
+                assert_eq!(&code.code()[..24], &prefix[..24]);
+                assert_eq!(&code.code()[28..offset], &prefix[28..]);
+                let marker = u32::from_le_bytes(prefix[24..28].try_into().unwrap());
+                let near_target = cbz_target(marker, 24);
+                let far_target = cbz_target(word(&code, 24), 24);
+                assert_eq!(far_target, near_target + 4);
                 assert_eq!(word(&code, offset), bit(16, 0, parity == 0x8a, 8));
-                assert_eq!(target(&code, offset + 4), offset + 8 + count * 4);
+                assert_eq!(target(&code, offset + 4), offset + 40 + count * 4 + jnp * 4);
             } else {
                 prefix = Some(code.code()[..offset].to_vec());
                 assert_eq!(word(&code, offset), bit(16, 0, parity == 0x8b, 32764));

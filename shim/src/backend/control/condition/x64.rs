@@ -94,6 +94,17 @@ impl Compiler {
     }
 
     pub(super) fn x64_parity_condition(&mut self, condition: u8, taken: DynamicLabel) {
+        let bitcount = self.code.new_dynamic_label();
+        let done = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64; and w16, w22, 0x100);
+        self.zero_condition(16, false, true, bitcount);
+        self.x64_native_parity_condition(condition, taken);
+        dynasm!(self.code; .arch aarch64; b =>done; =>bitcount);
+        self.x64_bitcount_parity(condition, taken);
+        self.code.dynamic_label(done);
+    }
+
+    pub(super) fn x64_native_parity_condition(&mut self, condition: u8, taken: DynamicLabel) {
         dynasm!(self.code; .arch aarch64; eor x16, x21, x21, LSR 4; eor x16, x16, x16, LSR 2; eor x16, x16, x16, LSR 1);
         self.x64_bit_condition(16, 0, condition == 11, taken);
     }

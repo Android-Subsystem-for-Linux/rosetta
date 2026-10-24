@@ -81,6 +81,39 @@ impl Frame {
             self.deferred = [0; 4];
             return Ok(());
         }
+        if tag & 0x100 != 0 {
+            let kind = (tag >> 5) & 7;
+            if tag >> 9 != 0 || tag & 7 != 0 || tag & 0x1f == 0 || kind > 4 {
+                return Err(InvalidFlags { tag });
+            }
+            let bits = 8u32 << ((tag >> 3) & 3);
+            let mask = u64::MAX >> (64 - bits);
+            let source = left & mask;
+            let result = result & mask;
+            let (carry, zero, sign, parity) = match kind {
+                0 => (false, source == 0, false, false),
+                1 | 2 => (
+                    source == 0,
+                    result == 0,
+                    result & (1u64 << (bits - 1)) != 0,
+                    (result as u8).count_ones().is_multiple_of(2),
+                ),
+                3 | 4 => (
+                    false,
+                    source == 0,
+                    result & (1u64 << (bits - 1)) != 0,
+                    (result as u8).count_ones().is_multiple_of(2),
+                ),
+                _ => unreachable!("validated bit count tag"),
+            };
+            let flags = u64::from(carry)
+                | (u64::from(parity) << 2)
+                | (u64::from(zero) << 6)
+                | (u64::from(sign) << 7);
+            self.flags = (self.flags & !0x8d5) | flags;
+            self.deferred = [0; 4];
+            return Ok(());
+        }
         let preserve_carry = tag & 0x20 != 0;
         if tag >> 7 != 0
             || !matches!(tag & 7, 1..=5)

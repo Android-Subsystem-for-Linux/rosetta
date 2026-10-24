@@ -55,7 +55,15 @@ fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruct
         length,
     };
     let prefixes = &decoder.instruction.prefixes;
-    if prefixes.lock() || prefixes.rep_any() && decoder.instruction.opcode() != Opcode::RETURN {
+    let mandatory_count_prefix = matches!(
+        decoder.instruction.opcode(),
+        Opcode::POPCNT | Opcode::LZCNT | Opcode::TZCNT
+    );
+    if prefixes.lock()
+        || prefixes.rep_any()
+            && decoder.instruction.opcode() != Opcode::RETURN
+            && !mandatory_count_prefix
+    {
         return Err(decoder.unsupported());
     }
     Ok(Instruction {
@@ -108,6 +116,26 @@ impl X64 {
                 address: self.address(1, false)?,
                 width: self.width(0)?,
             },
+            Opcode::POPCNT | Opcode::LZCNT | Opcode::TZCNT | Opcode::BSF | Opcode::BSR => {
+                Operation::X64BitCount {
+                    kind: match self.instruction.opcode() {
+                        Opcode::POPCNT => BitCountKind::Popcount,
+                        Opcode::LZCNT => BitCountKind::LeadingZero,
+                        Opcode::TZCNT => BitCountKind::TrailingZero,
+                        Opcode::BSF => BitCountKind::ScanForward,
+                        _ => BitCountKind::ScanBackward,
+                    },
+                    destination: self.destination()?,
+                    source: self.operand(1)?,
+                    width: if self.instruction.prefixes.rex().is_some_and(|rex| rex.w()) {
+                        Width::Double
+                    } else if self.instruction.prefixes.operand_size() {
+                        Width::Half
+                    } else {
+                        Width::Word
+                    },
+                }
+            }
             Opcode::BSWAP => Operation::X64Byteswap {
                 destination: self.destination()?,
                 width: if self.instruction.prefixes.rex().is_some_and(|rex| rex.w()) {
