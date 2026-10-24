@@ -25,7 +25,6 @@ type options struct {
 
 func main() {
 	var o options
-	role := flag.String("role", "sentry", "test process role: sentry or gofer")
 	output := flag.String("result", "", "JSON diagnostic report")
 	flag.StringVar(&o.peer, "peer", "", "standalone Rust Executor executable")
 	flag.StringVar(&o.rootfs, "rootfs", "", "existing ordinary guest rootfs")
@@ -44,7 +43,7 @@ func main() {
 			panic(err)
 		}
 		// Go mobile package init may have redirected the original descriptors to
-		// logcat; restore diagnostics before Sentry/Gofer or Rust child startup.
+		// logcat; restore diagnostics before Sentry/appfs or Rust child startup.
 		for _, fd := range []int{1, 2} {
 			if err := unix.Dup3(int(file.Fd()), fd, 0); err != nil {
 				panic(err)
@@ -52,14 +51,7 @@ func main() {
 		}
 		_ = file.Close()
 	}
-	if *role == "gofer" {
-		if err := runGofer(o.dataDir); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		return
-	}
-	if *role != "sentry" || o.peer == "" || o.rootfs == "" || o.dataDir == "" || flag.NArg() == 0 || o.timeout <= 0 {
+	if o.peer == "" || o.rootfs == "" || o.dataDir == "" || flag.NArg() == 0 || o.timeout <= 0 {
 		fmt.Fprintln(os.Stderr, "usage: hosted-probe -peer FILE -rootfs DIR -data-dir DIR [options] -- /guest/program [args]")
 		os.Exit(2)
 	}

@@ -11,7 +11,7 @@ flowchart TB
     C --> WM["WorkerManager<br/>统一出生 / 绑定 / 认养 / 回收"]
     WM --> DB[("Room / supervisor.db")]
     WM --> WS["WorkerService"]
-    C --> Session["每容器一个运行引用<br/>sentry + 唯一 gofer + executor 集合"]
+    C --> Session["每容器一个运行引用<br/>sentry + executor 集合"]
     Session --> Host["本容器 ISentryHost"]
     Host --> WM
 ```
@@ -21,7 +21,7 @@ flowchart TB
 | SupervisorService | FGS、公开 AIDL 和启动恢复后的就绪门 |
 | SupervisorCoordinator | 容器状态、容量、退出回放、删除与统一池压力处理 |
 | WorkerManager | 共同生命周期和组件池；持有各 Worker 的原管理连接；角色初始化通过类型明确的调用者动作注入 |
-| 每容器运行引用 | 一个 sentry；gofer 单个可空引用；executor 确有多个实例，使用集合 |
+| 每容器运行引用 | 一个 sentry；executor 可有多个活跃、清理或空闲实例，使用集合 |
 | RosettaDatabase / WorkerDao | Supervisor公共出生/参数快照与容器关系的原子预留、条件状态更新和FK删除 |
 | RunscEdgeProvider | 框架的[CLI 接入组件](../ipc/runsc-grpc.md)；共享绑定、启动协商、必要重绑与会话，通过公开 AIDL 使用管理服务 |
 
@@ -102,8 +102,7 @@ WorkerId 表示一次 Android 进程出生，guest PID/task 属于 gVisor。固�
 
 | 角色 | 正常业务交付的能力 |
 |---|---|
-| sentry | 本容器子实例申请/退出上报、子实例重要绑定；文件系统中以本地 FileBackend 执行文件操作 |
-| gofer | 固定文件源、上游 LISAFS；文件系统中使用同源 FileBackend 保留路径；无全局管理引用 |
+| sentry | 本容器子实例申请/退出上报、子实例重要绑定；在同一 Sentry 进程以 appfs 原生 VFS 执行文件操作 |
 | executor | 一次执行资源、原 systrap、控制 D-Bus；执行线程附加过滤 |
 | gpu | 按具体角色功能交付专属资源，复用共同生命周期 |
 

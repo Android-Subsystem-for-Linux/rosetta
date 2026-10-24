@@ -6,12 +6,10 @@
 flowchart TB
     C["Supervisor"] --> M["WorkerManager<br/>统一组件池"]
     M --> S["sentry：容器 Kernel"]
-    M --> G["gofer：固定属于 sentry"]
     M --> E["executor：固定属于 sentry"]
     S --> Pool["原 stub available 列表 / 空闲复用"]
     Pool --> E
     S --> Stop["关闭角色 / 原实例自终止"]
-    G --> Stop
     E --> Stop
     Stop --> Keep["清理期间<br/>保持重要绑定"]
     Keep --> Death["原 IWorker Binder 死亡"]
@@ -19,7 +17,7 @@ flowchart TB
     Unbind --> Free["WorkerDao 释放组件"]
 ```
 
-Supervisor 持有统一启动记录和管理绑定。存活 sentry 持有自身保活，以及唯一 gofer、活跃/清理/空闲 executor 的真实重要绑定。角色没有自己的 FGS；这些连接不能因 Supervisor 更替而丢失。
+Supervisor 持有统一启动记录和管理绑定。存活 sentry 持有自身保活，以及活跃/清理/空闲 executor 的真实重要绑定。角色没有自己的 FGS；这些连接不能因 Supervisor 更替而丢失。
 
 Supervisor 在创建时立即确认前台状态，每次 `onStartCommand` 也同步调用同一前台确认逻辑，再返回 `START_STICKY`。已有绑定实例收到新的前台启动请求时不一定再次执行 `onCreate`，因此不能只在创建时调用 `startForeground`。初始化仍由原就绪门协调，不新增启动状态接口。见 [Android 前台服务启动约定](https://developer.android.com/develop/background-work/services/fgs/launch)。
 
@@ -37,8 +35,8 @@ sequenceDiagram
     C->>M: 从 workers/角色记录接回原 sentry
     M->>S: IWorker.connect，匹配固定描述与出生令牌
     C->>S: reconnectHost，本容器 ISentryHost
-    S-->>C: 原状态、唯一GoferBinding、ExecutorSnapshot[]
-    C->>M: 按原 WorkerRef 接续 gofer 与全部 executor
+    S-->>C: 原状态、ExecutorSnapshot[]
+    C->>M: 按原 WorkerRef 接续全部 executor
     M->>M: 核对原 Binder、组件、ID、固定归属
     C->>M: 回收无存活所有者或未完成引导的实例
     C->>C: 恢复完成后打开就绪门
@@ -46,7 +44,7 @@ sequenceDiagram
 
 认养只接回仍存活的原实例；绑定不使用 AUTO_CREATE，不重复 initialize/attach，不把 AMS 重建当原实例。STARTING 的不完整引导回收后新建；READY 只有原角色资源和所有者仍存在时才可认养。Sentry 的原池与控制 D-Bus 保留。
 
-instanceToken 用来区别进程出生，不能替代原 Binder/固定归属匹配，也不作恶意 executor 的授权凭证。失去 sentry 时其 gofer 和全部 executor 都回收，包括 idle；不把它们转交给新 sentry。
+instanceToken 用来区别进程出生，不能替代原 Binder/固定归属匹配，也不作恶意 executor 的授权凭证。失去 sentry 时全部 executor 都回收，包括 idle；不把它们转交给新 sentry。
 
 ## 停止与删除
 
@@ -60,7 +58,7 @@ flowchart TB
     Rows --> Release["释放容器 ID"]
 ```
 
-停止先关闭新申请，管理端持有原 IWorker 引用发起自终止并保留重要绑定。gofer 的所有者绑定可先释放；executor 的 Sentry 绑定保持到原 Binder 死亡，用于[最终退役的共享页回收确认](executor-pool.md#最终退役)。IWorker.stop 是异步请求；在原 Binder 确认死亡前释放全部重要绑定，可能让 Android 将仍在清理的 Worker 冻结。死亡处理先立即解绑，再执行记录退役与组件释放，避免 AUTO_CREATE 留存并重建进程；Sentry 自身保活在角色关闭时释放。关闭和解绑幂等，先到的死亡与迟到连接统一归入原操作。
+停止先关闭新申请，管理端持有原 IWorker 引用发起自终止并保留重要绑定。executor 的 Sentry 绑定保持到原 Binder 死亡，用于[最终退役的共享页回收确认](executor-pool.md#最终退役)。IWorker.stop 是异步请求；在原 Binder 确认死亡前释放全部重要绑定，可能让 Android 将仍在清理的 Worker 冻结。死亡处理先立即解绑，再执行记录退役与组件释放，避免 AUTO_CREATE 留存并重建进程；Sentry 自身保活在角色关闭时释放。关闭和解绑幂等，先到的死亡与迟到连接统一归入原操作。
 
 stopSelf、解绑、空闲或超时不能当作死亡；尚未取得 Binder 的绑定失败也需取消创建、处理晚到连接，未确认终结保留组件占用。不能根据 executor 自报 PID 杀其他进程。[ServiceConnection 语义](https://developer.android.com/reference/android/content/ServiceConnection)
 
@@ -72,7 +70,7 @@ stopSelf、解绑、空闲或超时不能当作死亡；尚未取得 Binder 的�
 
 认养先用不含AUTO_CREATE的绑定观察已有实例，核对原Binder及出生描述后，再在原ServiceConnection上补充AUTO_CREATE保活。旧管理端解绑时，新管理端已有保活；观察阶段不创建替代进程。
 
-stopWorker(sentry) 由 SupervisorCoordinator 编排整个容器停止；手动停止正在使用的 gofer/executor 也需告知所属 Sentry，沿原错误/资源回收流程处理，不能只删除公共行。WorkerManager 的共同回收动作接收所有者释放步骤，不自行复制角色依赖规则。
+stopWorker(sentry) 由 SupervisorCoordinator 编排整个容器停止；手动停止 executor 也沿同一 Worker 死亡与资源回收流程处理，Sentry 通过原绑定观察死亡，不能把实例转交给另一个 Sentry。WorkerManager 的共同回收不自行复制角色归属，Coordinator 负责 Sentry 死亡后的 executor 级联。
 
 并发停止/删除共用一个受控操作；退出订阅支持晚到回放。旧回调与 endpoint 固定属于原 WorkerId/容器实例，不能操作同名新容器。失败保留 ID 与待回收记录，不删除别的容器共享的 rootfs 源。
 

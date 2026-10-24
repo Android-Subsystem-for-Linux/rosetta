@@ -3,7 +3,6 @@ package com.github.rosetta.workers
 import android.os.ParcelFileDescriptor
 import com.github.rosetta.workers.parcel.ExecutorBinding
 import com.github.rosetta.workers.parcel.ExecutorBootstrap
-import com.github.rosetta.workers.parcel.GoferBinding
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 
@@ -33,6 +32,5 @@ class SentryHostStub(
             }
         }
     }
-    override fun spawnGofer(): GoferBinding = fromBinder { session.spawnGofer() }
     override fun containerExited(code: Int) = fromBinder { session.containerExited(code) }
 }

@@ -1,17 +1,15 @@
-/* sentry 进程的反向绑定实现:binder 对象(IExecutor/IGofer/
+/* sentry 进程的反向绑定实现:binder 对象(IExecutor/
  * ISentryHost)的包装,供 Go 经 gomobile 反向调用。
  * fd 以 Long 穿越(边界 fromFd=dup/detachFd=移交 交接所有权)。
- * session 死亡通知 Android 宿主恢复绑定;gofer 死亡只通知 Go。
+ * session 死亡通知 Android 宿主恢复绑定。
  * executor 的故障交给地址空间的原生死亡哨兵。 */
 package com.github.rosetta.workers
 
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.github.rosetta.gobind.proxy.AddressSpaceProxy
-import com.github.rosetta.gobind.proxy.GoferProxy
 import com.github.rosetta.gobind.proxy.SentryHostProxy
 import com.github.rosetta.proto.hosted.ExecutorBootstrap as BootstrapConfiguration
-import com.github.rosetta.proto.hosted.LocalMountDelivery
 import com.github.rosetta.workers.parcel.ExecutorBinding
 import com.github.rosetta.workers.parcel.ExecutorBootstrap
 import kotlinx.coroutines.CoroutineScope
@@ -21,7 +19,6 @@ class SentryHostBinderAdapter(
     private val session: ISentryHost,
     private val children: SentryChildBindings,
     onSupervisorLost: () -> Unit,
-    private val onGoferDead: () -> Unit,
     private val scope: CoroutineScope,
 ) : SentryHostProxy {
     init {
@@ -59,19 +56,6 @@ class SentryHostBinderAdapter(
         AddressSpaceProxyImpl(info, children, scope)
     }
 
-    override fun spawnGofer(): GoferProxy = runBlocking(scope.coroutineContext) {
-        val info = session.spawnGofer()
-        val proxy = info.service
-        var retained = false
-        try {
-            children.retainGofer(info, onGoferDead)
-            retained = true
-        } finally {
-            if (!retained) onGoferDead()
-        }
-        GoferProxyImpl(proxy)
-    }
-
     private companion object {
         const val TAG = "SentryHostBinderAdapter"
     }
@@ -96,28 +80,5 @@ class SentryHostBinderAdapter(
                 info.service.createThread(sysmsgID, interrupt).toLong()
             }
         override fun startThread(sysmsgID: Long) = info.service.startThread(sysmsgID)
-    }
-
-    private class GoferProxyImpl(private val gofer: IGofer) : GoferProxy {
-        override fun attachMounts(request: ByteArray): ByteArray {
-            val mounts = gofer.attachMounts(request)
-            val detached = mutableListOf<Int>()
-            var delivered = false
-            try {
-                val reply = LocalMountDelivery.newBuilder()
-                    .setMetadata(mounts.metadata)
-                mounts.descriptors.forEach { detached += it.detachFd() }
-                val bytes = reply.addAllLocalFd(detached).build().toByteArray()
-                delivered = true
-                return bytes
-            } finally {
-                mounts.descriptors.forEach { runCatching { it.close() } }
-                if (!delivered) {
-                    detached.asSequence().filter { it >= 0 }.distinct().forEach { fd ->
-                        runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
-                    }
-                }
-            }
-        }
     }
 }

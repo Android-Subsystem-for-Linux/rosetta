@@ -6,7 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.workers.GoferRole
+import com.github.rosetta.workers.ExecutorRole
 import com.github.rosetta.workers.RoleFactory
 import com.github.rosetta.workers.RoleFactoryRegistry
 import com.github.rosetta.workers.RosettaDatabase
@@ -37,10 +37,10 @@ class RoleFactoryTest {
             RoleFactory::class.java.classLoader,
         ).toList()
         assertEquals(
-            setOf(RoleKey("sentry"), RoleKey("gofer"), RoleKey("executor")),
+            setOf(RoleKey("sentry"), RoleKey("executor")),
             factories.map { it.key }.toSet(),
         )
-        assertEquals(3, factories.size)
+        assertEquals(2, factories.size)
         assertTrue(factories.all { it.javaClass.enclosingClass != null })
         assertEquals(factories.map { it.key }.toSet(), RoleFactoryRegistry.keys())
         val after = File("/proc/self/maps").readText()
@@ -56,11 +56,11 @@ class RoleFactoryTest {
         val context = DatabaseContext(app, directory)
         val database = RosettaDatabase.open(context)
         val manager = WorkerManager(context, database.workerStore(), this)
-        val factory = RoleFactoryRegistry.get(GoferRole.Factory::class.java)
+        val factory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             factory.key,
-            GoferRole.Arguments(WorkerId(UUID.randomUUID().toString())),
+            ExecutorRole.Arguments(WorkerId(UUID.randomUUID().toString()), 2),
         )
         try {
             manager.reserve(launch)
@@ -68,7 +68,7 @@ class RoleFactoryTest {
             manager.ready(launch.id)
             assertEquals(launch, connected.description.launch)
             assertEquals(Process.myUid(), connected.description.uid)
-            assertNull(database.gofers().get(launch.id))
+            assertNull(database.executors().get(launch.id))
             assertTrue(database.containers().all().isEmpty())
             val reference = manager.reference(launch.id)
             assertTrue(reference.binder.isBinderAlive)
@@ -92,11 +92,11 @@ class RoleFactoryTest {
         val database = RosettaDatabase.open(DatabaseContext(app, directory))
         val original = WorkerManager(app, database.workerStore(), this)
         val replacement = WorkerManager(app, database.workerStore(), this)
-        val factory = RoleFactoryRegistry.get(GoferRole.Factory::class.java)
+        val factory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             factory.key,
-            GoferRole.Arguments(WorkerId(UUID.randomUUID().toString())),
+            ExecutorRole.Arguments(WorkerId(UUID.randomUUID().toString()), 2),
         )
         try {
             original.reserve(launch)
@@ -127,11 +127,11 @@ class RoleFactoryTest {
         val context = DatabaseContext(app, directory, loseBinding = true)
         val database = RosettaDatabase.open(context)
         val manager = WorkerManager(context, database.workerStore(), this)
-        val factory = RoleFactoryRegistry.get(GoferRole.Factory::class.java)
+        val factory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             factory.key,
-            GoferRole.Arguments(WorkerId(UUID.randomUUID().toString())),
+            ExecutorRole.Arguments(WorkerId(UUID.randomUUID().toString()), 2),
         )
         val retired = CompletableDeferred<Unit>()
         manager.onDeath = { id ->

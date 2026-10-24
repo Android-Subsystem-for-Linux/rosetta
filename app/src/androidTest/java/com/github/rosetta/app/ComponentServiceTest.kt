@@ -13,7 +13,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.proto.hosted.ExecutorReady as ReadyMetadata
 import com.github.rosetta.workers.ComponentService
 import com.github.rosetta.workers.ExecutorRole
-import com.github.rosetta.workers.GoferRole
 import com.github.rosetta.workers.RoleFactoryRegistry
 import com.github.rosetta.workers.RosettaDatabase
 import com.github.rosetta.workers.SentryChildBindings
@@ -146,11 +145,11 @@ class ComponentServiceTest {
             CoroutineScope(service.lifecycleScope.coroutineContext + Dispatchers.IO)
         }
         val manager = WorkerManager(context, database.workerStore(), root)
-        val factory = RoleFactoryRegistry.get(GoferRole.Factory::class.java)
+        val factory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             factory.key,
-            GoferRole.Arguments(WorkerId(UUID.randomUUID().toString())),
+            ExecutorRole.Arguments(WorkerId(UUID.randomUUID().toString()), 2),
         )
         manager.reserve(launch)
         val pending = async { manager.connect(launch) }
@@ -184,7 +183,7 @@ class ComponentServiceTest {
         val database = RosettaDatabase.open(context)
         val store = database.workerStore()
         val manager = WorkerManager(context, store, this)
-        val factory = RoleFactoryRegistry.get(GoferRole.Factory::class.java)
+        val factory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)
         val births = mutableSetOf<String>()
         val components = mutableSetOf<String>()
         var active: WorkerId? = null
@@ -193,7 +192,7 @@ class ComponentServiceTest {
                 val launch = WorkerLaunch(
                     WorkerId(UUID.randomUUID().toString()),
                     factory.key,
-                    GoferRole.Arguments(WorkerId(UUID.randomUUID().toString())),
+                    ExecutorRole.Arguments(WorkerId(UUID.randomUUID().toString()), 2),
                 )
                 val component = manager.reserve(launch)
                 active = launch.id

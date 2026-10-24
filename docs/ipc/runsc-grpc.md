@@ -13,7 +13,7 @@ flowchart LR
         P["workers：RunscEdgeProvider<br/>共享绑定 / CLI 会话"] -->|"公开 AIDL"| S["workers：SupervisorService<br/>唯一 FGS / 容器管理"]
     end
     UI["App UI"] -->|"同一公开 AIDL"| S
-    S --> W["sentry / gofer / executor"]
+    S --> W["sentry / executor"]
 ```
 
 | 层 | 负责什么 |

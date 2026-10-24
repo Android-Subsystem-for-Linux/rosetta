@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [systrap 副本](systrap.md) · [hostcompat](hostcompat.md)
 
-`third_party/gvisor` 是 gVisor 的分支,子模块跟踪它的 `rosetta` 分支。分支以 gVisor `go` 分支上某个 release 的合并点为基,上面只放无法在树外实现的接入点。
+`third_party/gvisor` 是 gVisor 的分支,本子模块工作分支为 `appfs-rosetta`。分支以 gVisor `go` 分支上某个 release 的合并点为基,上面只放无法在树外实现的接入点。
 
 ## 当前基线
 
@@ -10,7 +10,7 @@
 |---|---|
 | 上游 release | `release-20261005.0`(master `97e8e896`) |
 | go 分支合并点 | `d1302ad8f` |
-| 补丁系列 | 7 个提交,见下表 |
+| 补丁系列 | 6 个提交,见下表 |
 | 上游测试件 | 与基线同一 release,见 [上游测试接入](../development/upstream-tests.md) |
 
 ## 补丁系列
@@ -19,17 +19,16 @@
 
 | 提交 | 内容 | 为什么在树内 |
 |---|---|---|
-| `hostcompat: add Android/Linux host syscall compatibility package` | 新包 `pkg/hostcompat`:statx、preadv2/pwritev2、membarrier、mmap_min_addr 的 Android 许可与回退 | 例外:宿主兼容放在树内,树外 FileBackend 与必要树内调用点共用,见 [hostcompat](hostcompat.md) |
-| `sentry: route Android-sensitive host calls through hostcompat` | host FD、向量 I/O、内存屏障、mmap_min_addr 及 directfs 大小刷新/恢复调用只替换包前缀 | 这些路径不经 FileBackend；fsgofer 保持上游，FileBackend 已接管的默认分支不再替换 |
+| `hostcompat: add Android/Linux host syscall compatibility package` | 新包 `pkg/hostcompat`:statx、preadv2/pwritev2、membarrier、mmap_min_addr 的 Android 许可与回退 | 例外:宿主兼容放在树内,树外 appfs 与必要树内调用点共用,见 [hostcompat](hostcompat.md) |
+| `sentry: route Android-sensitive host calls through hostcompat` | host VFS、向量 I/O、内存屏障与 mmap_min_addr 调用只替换包前缀 | 保留独立宿主兼容职责；appfs 自己的调用位于树外 |
 | `cpuid: read host auxv and cpuinfo on Android` | Android 上也读取 auxv 与 cpuinfo,guest 才能看到 HWCAP | 上游以 `GOOS != linux` 早退 |
 | `mm: only advertise [vsyscall] in maps and smaps on amd64` | arm64 不输出 `[vsyscall]` | 与 Linux 行为对齐 |
 | `loader: add a kernel-scoped binary format handler` | Kernel 级的二进制格式处理器接缝 | 具体的 binfmt 实现在树外 |
 | `procfs: add the /proc/sys/fs/binfmt_misc mountpoint` | 挂载点 | 同上 |
-| `gofer: add an optional file backend` | directfs 条件性接缝、修改前权限清除、同步错误传播及 nlink=0 保持；缺席时原逻辑 | DB/l2s/DAC 与恢复在树外，见[文件后端](../storage/filesystem/backend.md) |
 
-文件系统扩展集中在可选后端主题，具体实现留在[树外 FileBackend](../storage/filesystem/backend.md)。撤销或收窄已有变更时重做原主题提交，不追加反向补丁；其余主题保持独立。
+文件系统实现全部留在[树外 appfs](../storage/filesystem/backend.md)。`pkg/sentry/fsimpl/gofer` 相对上游零定制，不删除上游包，也不作为产品回退；`hostcompat` 保留独立宿主兼容职责。撤销或收窄已有变更时重做原主题提交，不追加反向补丁。
 
-LISAFS 的消息、布局、编解码与协商保持上游不变。systrap 平台不在这个分支里修改,它的副本在主仓 `core/`,见 [systrap 副本](systrap.md)。
+上游 Gofer/LISAFS 的消息、布局、编解码与协商保持原样，产品不经过该通道。systrap 平台不在这个分支里修改,它的副本在主仓 `core/`,见 [systrap 副本](systrap.md)。
 
 ## 升级到新的 release
 
@@ -43,7 +42,7 @@ LISAFS 的消息、布局、编解码与协商保持上游不变。systrap 平�
    ```
 
 4. 更新 `tests/upstream/fetch_build.sh` 里的 release tag 与 commit,重新构建测试件。
-5. 编译 `core`(`GOOS=android GOARCH=arm64`,默认与 `rosetta_mobile_assets` 两种标签),跑完整 baseline,与上一轮通过集合逐项对照。
+5. 编译 `core`(`GOOS=android GOARCH=arm64`,默认与 `rosetta_mobile_assets` 两种标签),跑完整 baseline，用 compare.py 与上一轮逐 target/shard/body 对照。
 6. 子模块指针、systrap 副本与测试件版本放在同一个主仓提交里;旧分支在子模块里保留为 `backup/*`。
 
 ## 规则
@@ -51,4 +50,4 @@ LISAFS 的消息、布局、编解码与协商保持上游不变。systrap 平�
 - 新补丁先确认无法在树外实现。能用接口、钩子或树外包解决的,不改树内代码。
 - 一个提交一个主题,提交说明用英文、遵循上游风格。撤销或收窄已有补丁时重做该主题提交，不追加反向补丁；不自动推送改写后的历史。
 - 不在补丁里顺带格式化或重构上游代码。
-- 不修改 systrap 与 LISAFS 的协议。
+- 不修改 systrap，也不为产品接入修改上游 Gofer/LISAFS。

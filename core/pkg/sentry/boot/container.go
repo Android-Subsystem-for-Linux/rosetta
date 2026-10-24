@@ -114,9 +114,8 @@ func (r *Runtime) credentialsFor(process *specs.Process) (*auth.Credentials, err
 	return auth.NewUserCredentials(kuid, kgid, extra, caps, r.UserNS), nil
 }
 
-// Stage 接收根与各 bind 挂载的 LISAFS 连接以及三路 stdio。
-// GoferMount 的顺序是根连接在前，之后按 OCI mounts 中 bind 项的顺序。
-func (r *Runtime) Stage(id string, gofers []GoferMount, stdio [3]int) error {
+// Stage 在 Sentry 内准备并挂载 appfs root/bind，再导入三路 stdio。
+func (r *Runtime) Stage(id string, stdio [3]int) error {
 	if id == "" || r == nil || r.Kernel == nil {
 		return fmt.Errorf("boot: 容器未装配")
 	}
@@ -128,16 +127,13 @@ func (r *Runtime) Stage(id string, gofers []GoferMount, stdio [3]int) error {
 	if len(r.Spec.Process.Args) == 0 || r.Spec.Root.Path == "" {
 		return fmt.Errorf("boot: OCI 根或启动命令缺失")
 	}
-	mns, held, err := r.mountRoot(id, gofers)
+	mns, err := r.mountRoot(id)
 	if err != nil {
 		return err
 	}
 	ctx := r.Kernel.SupervisorContext()
 	cleanupMount := func() {
 		mns.DecRef(ctx)
-		for _, source := range held {
-			_ = unix.Close(source.FD)
-		}
 	}
 	limitSet, err := r.processLimits()
 	if err != nil {
@@ -153,10 +149,6 @@ func (r *Runtime) Stage(id string, gofers []GoferMount, stdio [3]int) error {
 	r.rootMount = mns
 	r.fdTable = table
 	r.limits = limitSet
-	r.goferFDs = make([]int, 0, len(held))
-	for _, source := range held {
-		r.goferFDs = append(r.goferFDs, source.FD)
-	}
 	r.staged = true
 	return nil
 }

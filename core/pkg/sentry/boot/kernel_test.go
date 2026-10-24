@@ -5,11 +5,9 @@ package boot
 import (
 	"fmt"
 	"os"
-	goruntime "runtime"
 	"testing"
 
 	"github.com/LukeXeon/rosetta/core/assets"
-	"github.com/LukeXeon/rosetta/core/pkg/filebackend"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
@@ -17,15 +15,11 @@ import (
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/fspath"
 	"gvisor.dev/gvisor/pkg/hostarch"
-	"gvisor.dev/gvisor/pkg/lisafs"
-	"gvisor.dev/gvisor/pkg/sentry/fsimpl/gofer"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
-	"gvisor.dev/gvisor/pkg/unet"
 	"gvisor.dev/gvisor/pkg/usermem"
-	"gvisor.dev/gvisor/runsc/fsgofer"
 )
 
 type bootProbePlatform struct {
@@ -59,10 +53,7 @@ func TestKernelInitialization(t *testing.T) {
 		},
 		Root: &specs.Root{Path: "/tmp"},
 	}
-	runtime, err := New(bootProbePlatform{}, spec, 1, nil, assets.New(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtime := newBootProbeRuntime(t, bootProbePlatform{}, spec.Root.Path, false, assets.New(), t.TempDir())
 	if runtime.Kernel == nil || runtime.Kernel.MemoryFile() == nil || runtime.Kernel.VFS() == nil ||
 		runtime.UserNS.MapFromKUID(runtime.TaskCreds.EffectiveKUID) != 0 {
 		t.Fatal("内核、VFS 或虚拟 root 身份未装配")
@@ -102,7 +93,7 @@ func TestInitialNetworkInterfaces(t *testing.T) {
 }
 
 func TestStageCgroupControllers(t *testing.T) {
-	bootProbePlatform{}.stageGoferRoot(t, false, func(r *Runtime, _ string) {
+	bootProbePlatform{}.stageAppFSRoot(t, false, func(r *Runtime, _ string) {
 		groups, err := r.initialCgroups()
 		if err != nil || len(groups) != len(kernel.CgroupCtrls) {
 			t.Fatalf("initial controller membership: %v %v", groups, err)
@@ -127,16 +118,16 @@ func TestStageCgroupControllers(t *testing.T) {
 	}, specs.Mount{Type: "cgroup", Destination: "/sys/fs/cgroup", Options: []string{"ro"}})
 }
 
-func TestStageGoferRoot(t *testing.T) {
-	bootProbePlatform{}.stageGoferRoot(t, false, nil)
+func TestStageAppFSRoot(t *testing.T) {
+	bootProbePlatform{}.stageAppFSRoot(t, false, nil)
 }
 
-func TestStageReadonlyGoferRoot(t *testing.T) {
-	bootProbePlatform{}.stageGoferRoot(t, true, nil)
+func TestStageReadonlyAppFSRoot(t *testing.T) {
+	bootProbePlatform{}.stageAppFSRoot(t, true, nil)
 }
 
 func TestFailedInitKeepsRuntimeMountReference(t *testing.T) {
-	bootProbePlatform{}.stageGoferRoot(t, false, func(runtime *Runtime, _ string) {
+	bootProbePlatform{}.stageAppFSRoot(t, false, func(runtime *Runtime, _ string) {
 		for _, path := range []string{"/missing", "/hello", "/missing"} {
 			runtime.Spec.Process.Args = []string{path}
 			if _, err := runtime.Start(); err == nil {
@@ -148,54 +139,8 @@ func TestFailedInitKeepsRuntimeMountReference(t *testing.T) {
 	})
 }
 
-func (p bootProbePlatform) stageGoferRoot(t *testing.T, readonly bool, verify func(*Runtime, string), extraMounts ...specs.Mount) {
+func newBootProbeRuntime(t *testing.T, p platform.Platform, root string, readonly bool, resources assets.Resources, dataDir string, extraMounts ...specs.Mount) *Runtime {
 	t.Helper()
-	root := t.TempDir()
-	if err := os.WriteFile(root+"/hello", []byte("rosetta"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := fsgofer.OpenProcSelfFD("/proc/self/fd"); err != nil {
-		t.Fatal(err)
-	}
-	client, serverSocket, err := unet.SocketPair(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := lisafs.NewServer()
-	config := &fsgofer.Config{DonateMountPointFD: true, RUID: os.Getuid(), EUID: os.Geteuid(), RGID: os.Getgid(), EGID: os.Getegid()}
-	resources := assets.New()
-	var fileBackend gofer.FileBackend
-	connectionImpl := fsgofer.NewConnectionImpl(config)
-	if goruntime.GOOS == "android" {
-		// Android mounts use the product backend; Linux also exercises the
-		// upstream default without an injected FileBackend.
-		files, err := filebackend.Open(t.TempDir(), resources)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = files.Close() }()
-		fileBackend = files
-		source, err := files.ResolveMount(root, readonly)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer source.Close()
-		connectionImpl = files.Connection(config, source)
-	}
-	connection, err := server.CreateConnection(serverSocket, root, fsgofer.ConnectionOpts(readonly), connectionImpl)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server.StartConnection(connection)
-	var runtime *Runtime
-	defer func() {
-		if runtime != nil {
-			runtime.Close()
-		}
-		_ = client.Close()
-		server.Wait()
-		server.Destroy()
-	}()
 	spec := &specs.Spec{
 		Version: "1.0.2",
 		Process: &specs.Process{
@@ -211,32 +156,57 @@ func (p bootProbePlatform) stageGoferRoot(t *testing.T, readonly bool, verify fu
 		},
 	}
 	spec.Mounts = append(spec.Mounts, extraMounts...)
-	runtime, err = New(p, spec, 1, nil, resources, fileBackend)
+	mountOptions, err := MountOptionsForSpec(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stdio := [3]int{}
+	runtime, err := New(p, spec, 1, nil, resources, dataDir, mountOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runtime
+}
+
+func bootProbeStdio(t *testing.T) [3]int {
+	t.Helper()
+	var stdio [3]int
 	for i := range stdio {
-		stdio[i], err = unix.Open("/dev/null", unix.O_RDWR|unix.O_CLOEXEC, 0)
+		fd, err := unix.Open("/dev/null", unix.O_RDWR|unix.O_CLOEXEC, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = unix.Close(stdio[i]) }()
+		stdio[i] = fd
+		t.Cleanup(func() { _ = unix.Close(fd) })
 	}
-	if err := runtime.Stage("boot-probe", []GoferMount{{FD: client.FD()}}, stdio); err != nil {
+	return stdio
+}
+
+func (p bootProbePlatform) stageAppFSRoot(t *testing.T, readonly bool, verify func(*Runtime, string), extraMounts ...specs.Mount) {
+	t.Helper()
+	p.stageAppFSRootWithDataDir(t, t.TempDir(), readonly, verify, extraMounts...)
+}
+
+func (p bootProbePlatform) stageAppFSRootWithDataDir(t *testing.T, dataDir string, readonly bool, verify func(*Runtime, string), extraMounts ...specs.Mount) {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.WriteFile(root+"/hello", []byte("rosetta"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resources := assets.New()
+	runtime := newBootProbeRuntime(t, p, root, readonly, resources, dataDir, extraMounts...)
+	defer runtime.Close()
+	stdio := bootProbeStdio(t)
+	if err := runtime.Stage("boot-probe", stdio); err != nil {
 		t.Fatal(err)
 	}
 	if runtime.rootMount == nil || runtime.fdTable == nil {
-		t.Fatal("根 gofer 或 stdio FDTable 未装配")
+		t.Fatal("appfs 根或 stdio FDTable 未装配")
 	}
 	ctx := runtime.Kernel.SupervisorContext()
 	rootDentry := runtime.rootMount.Root(ctx)
 	defer rootDentry.DecRef(ctx)
-	operation := &vfs.PathOperation{
-		Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/hello"),
-	}
-	file, err := runtime.Kernel.VFS().OpenAt(ctx, runtime.SetupCreds, operation,
-		&vfs.OpenOptions{Flags: linux.O_RDONLY})
+	operation := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/hello")}
+	file, err := runtime.Kernel.VFS().OpenAt(ctx, runtime.SetupCreds, operation, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,12 +214,10 @@ func (p bootProbePlatform) stageGoferRoot(t *testing.T, readonly bool, verify fu
 	var contents [7]byte
 	n, err := file.PRead(ctx, usermem.BytesIOSequence(contents[:]), 0, vfs.ReadOptions{})
 	if err != nil || n != int64(len(contents)) || string(contents[:]) != "rosetta" {
-		t.Fatalf("gofer 根文件读取失败: %q n=%d err=%v", contents, n, err)
+		t.Fatalf("appfs 根文件读取失败: %q n=%d err=%v", contents, n, err)
 	}
-	statusPath := &vfs.PathOperation{Root: rootDentry, Start: rootDentry,
-		Path: fspath.Parse("/proc/sys/fs/binfmt_misc/status")}
-	status, err := runtime.Kernel.VFS().OpenAt(ctx, runtime.SetupCreds, statusPath,
-		&vfs.OpenOptions{Flags: linux.O_RDONLY})
+	statusPath := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/proc/sys/fs/binfmt_misc/status")}
+	status, err := runtime.Kernel.VFS().OpenAt(ctx, runtime.SetupCreds, statusPath, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 	if err != nil {
 		t.Fatalf("binfmt_misc 管理文件未挂载: %v", err)
 	}
@@ -287,7 +255,7 @@ func TestInitialNamespaceAndOCIIdentity(t *testing.T) {
 }
 
 func TestNTSyncDeviceInDevtmpfs(t *testing.T) {
-	bootProbePlatform{}.stageGoferRoot(t, false, func(r *Runtime, _ string) {
+	bootProbePlatform{}.stageAppFSRoot(t, false, func(r *Runtime, _ string) {
 		ctx := r.Kernel.SupervisorContext()
 		root := r.rootMount.Root(ctx)
 		defer root.DecRef(ctx)

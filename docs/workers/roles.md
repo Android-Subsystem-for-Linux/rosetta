@@ -7,7 +7,6 @@
 ```mermaid
 flowchart TB
     S["SentryRole.Factory"] --> A["@AutoService(RoleFactory::class)"]
-    G["GoferRole.Factory"] --> A
     E["ExecutorRole.Factory"] --> A
     GPU["后续GpuRole.Factory"] --> A
     A --> Gen["Google AutoService / kapt"]
@@ -66,8 +65,7 @@ SentryRole可直接使用带Arguments/WorkerEnvironment的构造器。其内部�
 
 | 角色 | 出生参数 | 资源引导 |
 |---|---|---|
-| sentry | containerId、specJson | ISentryHost，Go Kernel；文件系统由 Context 提供目录给 FileBackend |
-| gofer | 固定所属sentry | attachMounts交付原LISAFS源；Context 提供文件后端目录 |
+| sentry | containerId、specJson | ISentryHost，Go Kernel；文件系统由 Context 提供目录给 appfs |
 | executor | 所属sentry、nativeThreads | 原ExecutorBootstrap与共享/control FD |
 | 后续gpu | 由自己的Arguments定义 | 专属AIDL/资源，存储按业务需要 |
 
@@ -104,7 +102,7 @@ flowchart TB
     Call["调用者：类型明确的Factory + Arguments"] --> Launch["WorkerLaunch<br/>ID / RoleKey / Parcelable值参数"]
     Launch --> Common["IWorker / WorkerConnection"]
     Common --> Adapter["选定Factory.asInterface"]
-    Adapter --> Typed["ISentry / IGofer / IExecutor / 后续专属接口"]
+    Adapter --> Typed["ISentry / IExecutor / 后续专属接口"]
 ```
 
 共同WorkerLaunch/Connection不增加每种角色的sealed分支。参数由角色自己的类型定义，只包含不可变值；FD/Binder/原生指针在专用资源引导方法交付。创建边界核对参数类型，业务热路径不重复扫描注册表。
@@ -125,7 +123,7 @@ flowchart TB
     Registry --> Life["直接使用共同Worker生命周期"]
 ```
 
-新增角色不修改中央枚举、注册名单、参数/endpoint联合或数据库角色恢复分派；不假设GPU需要Room表。当前容器关系及一个sentry对应一个gofer的规则由Supervisor业务层维护，不成为注册条件。
+新增角色不修改中央枚举、注册名单、参数/endpoint联合或数据库角色恢复分派；不假设GPU需要Room表。当前容器关系及 sentry 与多个 executor 的归属由 Supervisor 业务层维护，不成为注册条件。
 
 ## 构建边界
 

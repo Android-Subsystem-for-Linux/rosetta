@@ -1,0 +1,565 @@
+//go:build linux || android
+
+// Package appfs provides a native host-backed filesystem for the Sentry VFS.
+//
+// Real modes and data stay on the original host inode; only ownership,
+// guest xattrs and emulated-link counts use the shared database.
+package appfs
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/LukeXeon/rosetta/core/assets"
+	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/log"
+)
+
+const bucketCount = 256
+
+// bucket coordinates real inodes hashed to one persistent directory inode.
+// The directory is also the backing-file directory; flock does not lock its
+// children automatically. Each hostFS opens its own file description.
+type bucket struct {
+	path    string
+	file    *os.File
+	openMu  sync.Mutex
+	gate    sync.RWMutex
+	readMu  sync.Mutex
+	readers int
+}
+
+type nameRef struct {
+	parent *File
+	name   string
+	file   *File // Original inode, including through an l2s name.
+	entry  *File // Actual directory entry, pinned until revalidation finishes.
+}
+
+func (n *nameRef) close() {
+	if n.entry != nil && n.entry != n.file {
+		n.entry.Close()
+	}
+	if n.file != nil {
+		n.file.Close()
+	}
+	n.file, n.entry = nil, nil
+}
+
+func (n *nameRef) matches(other *nameRef) bool {
+	if n.file == nil || other.file == nil {
+		return n.file == nil && other.file == nil
+	}
+	return n.entry.id == other.entry.id && n.entry.fileType == other.entry.fileType &&
+		n.file.id == other.file.id && n.file.fileType == other.file.fileType && n.file.alias == other.file.alias
+}
+
+func (b *bucket) open() error {
+	b.openMu.Lock()
+	defer b.openMu.Unlock()
+	if b.file != nil {
+		return nil
+	}
+	fd, err := unix.Open(b.path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	b.file = os.NewFile(uintptr(fd), "appfs-bucket")
+	return nil
+}
+
+func (b *bucket) lock(write bool) error {
+	if err := b.open(); err != nil {
+		return err
+	}
+	if write {
+		b.gate.Lock()
+		if err := b.flock(unix.LOCK_EX); err != nil {
+			b.gate.Unlock()
+			return err
+		}
+		return nil
+	}
+	b.gate.RLock()
+	b.readMu.Lock()
+	defer b.readMu.Unlock()
+	if b.readers == 0 {
+		if err := b.flock(unix.LOCK_SH); err != nil {
+			b.gate.RUnlock()
+			return err
+		}
+	}
+	b.readers++
+	return nil
+}
+
+func (b *bucket) unlock(write bool) {
+	if write {
+		_ = b.flock(unix.LOCK_UN)
+		b.gate.Unlock()
+		return
+	}
+	b.readMu.Lock()
+	b.readers--
+	if b.readers == 0 {
+		_ = b.flock(unix.LOCK_UN)
+	}
+	b.readMu.Unlock()
+	b.gate.RUnlock()
+}
+
+func (b *bucket) flock(operation int) error {
+	for {
+		err := unix.Flock(int(b.file.Fd()), operation)
+		if err != unix.EINTR {
+			return err
+		}
+	}
+}
+
+// hostFS supplies a process-local view of shared host inode attributes.
+// Neither the stored attributes nor link groups are partitioned by container.
+type hostFS struct {
+	store      *store
+	linkRoot   string
+	hostUID    uint32
+	hostGID    uint32
+	lifetime   sync.RWMutex
+	buckets    [bucketCount]bucket
+	namespace  bucket
+	onStep     func(string, *operation)
+	closed     bool
+	closeOnce  sync.Once
+	closeError error
+}
+
+func openHostFS(dataDir string, resources assets.Resources) (*hostFS, error) {
+	return (&hostFS{}).open(dataDir, resources)
+}
+
+func (fs *hostFS) open(dataDir string, resources assets.Resources) (*hostFS, error) {
+	if !filepath.IsAbs(dataDir) || resources == nil {
+		return nil, unix.EINVAL
+	}
+	// Android may spell the same App directory as /data/user/0 or /data/data.
+	// Native FD paths and private-path checks must use the same physical root.
+	canonical, err := filepath.EvalSymlinks(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	dataDir = canonical
+	dbDir := filepath.Join(dataDir, "databases")
+	if err := os.MkdirAll(dbDir, 0o700); err != nil {
+		return nil, err
+	}
+	s, err := openStore(filepath.Join(dbDir, "filesystem.db"), resources)
+	if err != nil {
+		return nil, err
+	}
+	fs.store = s
+	fs.linkRoot = filepath.Join(dataDir, "files", "l2s")
+	fs.hostUID, fs.hostGID = uint32(os.Geteuid()), uint32(os.Getegid())
+	fs.namespace.path = fs.linkRoot
+	for i := range fs.buckets {
+		fs.buckets[i].path = filepath.Join(fs.linkRoot, fmt.Sprintf("%03d", i+1))
+		// Keep these directories forever, even empty: replacing their inode
+		// would let different processes hold different locks for one bucket.
+		if err := os.MkdirAll(fs.buckets[i].path, 0o700); err != nil {
+			_ = s.close()
+			return nil, err
+		}
+	}
+	if err := fs.recover(nil); err != nil {
+		log.Warningf("appfs deferred recovery: %v", err)
+	}
+	return fs, nil
+}
+
+func (fs *hostFS) Close() error {
+	fs.closeOnce.Do(func() {
+		// Every lock set holds a read lease, including while waiting for flock.
+		// Closing cannot invalidate a lock carrier still used by an operation.
+		fs.lifetime.Lock()
+		defer fs.lifetime.Unlock()
+		fs.closed = true
+		for i := range fs.buckets {
+			if f := fs.buckets[i].file; f != nil {
+				fs.closeError = errors.Join(fs.closeError, f.Close())
+			}
+		}
+		if fs.namespace.file != nil {
+			fs.closeError = errors.Join(fs.closeError, fs.namespace.file.Close())
+		}
+		fs.closeError = errors.Join(fs.closeError, fs.store.close())
+	})
+	return fs.closeError
+}
+
+// importRoot imports an already pinned host FD without reopening its name.
+func (fs *hostFS) importRoot(fd int, readonly bool) (*File, error) {
+	f, err := fs.newFile(fd, readonly)
+	if err != nil {
+		return nil, err
+	}
+	unlock, err := fs.lockFiles(false, f)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	unlock()
+	return f, nil
+}
+
+func (fs *hostFS) procPath(fd int) string {
+	return "/proc/self/fd/" + strconv.Itoa(fd)
+}
+
+func (fs *hostFS) private(path string) bool {
+	path = filepath.Clean(path)
+	return path == fs.linkRoot || strings.HasPrefix(path, fs.linkRoot+"/")
+}
+
+// ResolveMount pins the actual source before releasing namespace coordination.
+// The returned reference is owned by the caller, including across path removal.
+func (fs *hostFS) ResolveMount(path string, readonly bool) (*File, error) {
+	fs.lifetime.RLock()
+	defer fs.lifetime.RUnlock()
+	if fs.closed {
+		return nil, unix.EBADF
+	}
+	if !filepath.IsAbs(path) || fs.private(path) {
+		return nil, unix.EACCES
+	}
+	if err := fs.namespace.lock(true); err != nil {
+		return nil, err
+	}
+	defer fs.namespace.unlock(true)
+	if err := fs.recoverLocked(nil); err != nil {
+		return nil, err
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	var managed *linkCount
+	if fs.private(resolved) {
+		target, err := os.Readlink(path)
+		if err != nil || filepath.Clean(target) != resolved {
+			return nil, unix.EACCES
+		}
+		row, err := fs.store.findObject(filepath.Base(target))
+		if err != nil {
+			return nil, err
+		}
+		if fs.body(row) != resolved {
+			return nil, unix.EACCES
+		}
+		managed = &row
+	}
+	file, err := fs.openRecoveryPath(resolved)
+	if err != nil {
+		return nil, err
+	}
+	if managed != nil && file.id != managed.id {
+		file.Close()
+		return nil, unix.ESTALE
+	}
+	file.readonly = readonly
+	return file, nil
+}
+
+func (fs *hostFS) body(row linkCount) string {
+	return filepath.Join(fs.buckets[row.id.bucket()].path, row.object)
+}
+
+// failure preserves cleanup diagnostics while returning the concrete errno
+// required by the VFS and host syscall error boundaries.
+func (fs *hostFS) failure(failures ...error) error {
+	err := errors.Join(failures...)
+	if err == nil {
+		return nil
+	}
+	log.Warningf("appfs operation or cleanup failed: %v", err)
+	var errno unix.Errno
+	if errors.As(err, &errno) {
+		return errno
+	}
+	return unix.EIO
+}
+
+func (fs *hostFS) step(point string, op *operation) {
+	if fs.onStep != nil {
+		fs.onStep(point, op)
+	}
+}
+
+func (fs *hostFS) lockFiles(write bool, files ...*File) (func(), error) {
+	return fs.lockSet(write, false, files...)
+}
+
+func (fs *hostFS) lockSet(write, exclusive bool, files ...*File) (func(), error) {
+	var indices []uint8
+	var ids []fileID
+	seen := make(map[fileID]struct{}, len(files))
+	for _, f := range files {
+		if f.fs != fs {
+			return nil, unix.EXDEV
+		}
+		if _, duplicate := seen[f.id]; duplicate {
+			continue
+		}
+		seen[f.id] = struct{}{}
+		indices = append(indices, f.id.bucket())
+		ids = append(ids, f.id)
+	}
+	for {
+		fs.lifetime.RLock()
+		if fs.closed {
+			fs.lifetime.RUnlock()
+			return nil, unix.EBADF
+		}
+		if err := fs.namespace.lock(exclusive); err != nil {
+			fs.lifetime.RUnlock()
+			return nil, err
+		}
+		if exclusive {
+			if err := fs.recoverLocked(nil, files...); err != nil {
+				fs.namespace.unlock(exclusive)
+				fs.lifetime.RUnlock()
+				return nil, err
+			}
+		}
+		release, err := fs.acquireBuckets(write, indices...)
+		if err != nil {
+			fs.namespace.unlock(exclusive)
+			fs.lifetime.RUnlock()
+			return nil, err
+		}
+		unlock := func() {
+			release()
+			fs.namespace.unlock(exclusive)
+			fs.lifetime.RUnlock()
+		}
+		pending, err := fs.store.hasOperations(ids...)
+		if err != nil {
+			unlock()
+			return nil, err
+		}
+		if !pending {
+			return unlock, nil
+		}
+		unlock()
+		if err := fs.recover(ids, files...); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func (fs *hostFS) lockBuckets(write bool, indices ...uint8) (func(), error) {
+	fs.lifetime.RLock()
+	if fs.closed {
+		fs.lifetime.RUnlock()
+		return nil, unix.EBADF
+	}
+	release, err := fs.acquireBuckets(write, indices...)
+	if err != nil {
+		fs.lifetime.RUnlock()
+		return nil, err
+	}
+	return func() { release(); fs.lifetime.RUnlock() }, nil
+}
+
+func (fs *hostFS) acquireBuckets(write bool, indices ...uint8) (func(), error) {
+	sort.Slice(indices, func(i, j int) bool { return indices[i] < indices[j] })
+	var ordered []*bucket
+	for i, index := range indices {
+		if i == 0 || index != indices[i-1] {
+			ordered = append(ordered, &fs.buckets[index])
+		}
+	}
+	locked := 0
+	unlock := func() {
+		for i := locked - 1; i >= 0; i-- {
+			ordered[i].unlock(write)
+		}
+	}
+	for _, b := range ordered {
+		if err := b.lock(write); err != nil {
+			unlock()
+			return nil, err
+		}
+		locked++
+	}
+	return unlock, nil
+}
+
+func (fs *hostFS) recover(ids []fileID, files ...*File) error {
+	fs.lifetime.RLock()
+	defer fs.lifetime.RUnlock()
+	if fs.closed {
+		return unix.EBADF
+	}
+	if err := fs.namespace.lock(true); err != nil {
+		return err
+	}
+	defer fs.namespace.unlock(true)
+	return fs.recoverLocked(ids, files...)
+}
+
+// The namespace lease drains live readers and writers before recovery.
+// Locator traversal can temporarily adjust ancestor modes, so fixed inode
+// readers participate too even when that ancestor has no recovery record yet.
+func (fs *hostFS) recoverLocked(ids []fileID, files ...*File) error {
+	pending, err := fs.store.operations(ids...)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, op := range pending {
+		var indices []uint8
+		for _, id := range []fileID{op.Source.Parent, op.Target.Parent, op.Original, op.Created} {
+			if id.ino != 0 {
+				indices = append(indices, id.bucket())
+			}
+		}
+		release, err := fs.acquireBuckets(true, indices...)
+		if err != nil {
+			return err
+		}
+		err = op.recover(fs, files...)
+		release()
+		if !errors.Is(err, errUnlocated) {
+			failures = append(failures, err)
+		}
+	}
+	return fs.failure(failures...)
+}
+
+// Recovery walks canonical native locators with temporary access handled by
+// the same journal. It does not register roots or scan for inode numbers.
+func (fs *hostFS) openRecoveryPath(path string) (*File, error) {
+	if !filepath.IsAbs(path) {
+		return nil, unix.EINVAL
+	}
+	fd, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	current, err := fs.newFile(fd, false)
+	if err != nil {
+		return nil, err
+	}
+	for _, part := range strings.Split(strings.TrimPrefix(filepath.Clean(path), "/"), "/") {
+		if part == "" {
+			continue
+		}
+		next := -1
+		err = current.tryAccessLocked(unix.S_IXUSR, func() error {
+			var err error
+			next, err = unix.Openat(current.FD(), part, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+			return err
+		})
+		current.Close()
+		if err != nil {
+			if next >= 0 {
+				_ = unix.Close(next)
+			}
+			return nil, err
+		}
+		current, err = fs.newFile(next, false)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return current, nil
+}
+
+// lockNames observes entries under their parent locks, then takes only the
+// participating buckets in a common order and revalidates the pinned names.
+// An unconverted inode participates too; absence of a DB row is not a bypass.
+func (fs *hostFS) lockNames(write, moveDirs bool, extra []*File, names ...*nameRef) (func(), error) {
+	for _, n := range names {
+		if !n.parent.validName(n.name) || n.parent.hidden(n.name) {
+			return nil, unix.EINVAL
+		}
+	}
+	closeNames := func() {
+		for _, n := range names {
+			n.close()
+		}
+	}
+	for {
+		files := append([]*File(nil), extra...)
+		for _, n := range names {
+			err := n.parent.access(false, unix.S_IXUSR, func() error {
+				var err error
+				n.file, n.entry, err = n.parent.lookupEntryLocked(n.name)
+				return err
+			})
+			if err != nil && err != unix.ENOENT {
+				closeNames()
+				return nil, err
+			}
+			files = append(files, n.parent)
+			if n.file != nil {
+				files = append(files, n.file)
+			}
+		}
+		exclusive := false
+		if moveDirs {
+			for _, n := range names {
+				if n.file != nil && n.file.fileType == unix.S_IFDIR {
+					exclusive = true
+				}
+			}
+		}
+		unlock, err := fs.lockSet(write, exclusive, files...)
+		if err != nil {
+			closeNames()
+			return nil, err
+		}
+		release := func() {
+			closeNames()
+			unlock()
+		}
+		changed := false
+		for _, n := range names {
+			current := nameRef{parent: n.parent, name: n.name}
+			observe := func() error {
+				var err error
+				current.file, current.entry, err = n.parent.lookupEntryLocked(n.name)
+				return err
+			}
+			if write {
+				err = n.parent.tryAccessLocked(unix.S_IXUSR, observe)
+			} else {
+				err = observe()
+			}
+			if !write && (err == unix.EACCES || err == unix.EPERM) {
+				// Temporary permission changes need EX on the whole set.
+				// Release SH first; never upgrade or append a held bucket.
+				write, changed = true, true
+			} else if err != nil && err != unix.ENOENT {
+				current.close()
+				release()
+				return nil, err
+			} else if !n.matches(&current) {
+				changed = true
+			}
+			current.close()
+			if changed {
+				break
+			}
+		}
+		if !changed {
+			return release, nil
+		}
+		release()
+	}
+}

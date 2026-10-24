@@ -14,12 +14,12 @@ adb -s <设备> shell cmd package compile -m speed -f com.github.rosetta.app
 (cd core && go build -o ../tests/build/runsc ./cmd/runsc)
 tests/upstream/fetch_build.sh
 RUNSC_DEVICE=<设备> JOBS=2 SUPPLEMENTAL_TIMEOUT=900 tests/upstream/runner.sh
-tests/upstream/compare.py <结果目录>/summary.json
+tests/upstream/compare.py <本轮>/summary.json --reference-run <参考轮>/summary.json
 ```
 
 `SUPPLEMENTAL_TIMEOUT=900`仅给没有上游测试声明的5个ELF设置补充诊断预算，不覆盖任何上游目标。缺少该显式值时停止运行并报告来源缺口；完整名单与预算来源见[时限规则](../../docs/development/upstream-tests.md#超时口径)。
 
-`compare.py`先核对实际分片、截止时间和固定release策略，再按 `reference/pass-sets.json` 中的历史通过集合(原 231 项、冻结 240 项、250 项及上一冻结 252 项)逐项检查回退和未运行的目标,并检查至少 229 项通过;不满足时以非零退出。
+`compare.py`先核对两轮的实际分片、截止时间和固定 release 策略，并要求原 ELF 与 rootfs 输入指纹一致，再以 `--reference-run` 指定的上一轮完整结果为参考，逐 target、shard、GTest body 检查零回退。body 通过集合是 `completed-failed`，所以参考目标或 shard 已失败时，其中原先通过的 body 也不能回退；参考中已通过但本轮未计划执行的覆盖同样不通过。另按 `reference/pass-sets.json` 中的历史通过集合(原 231 项、冻结 240 项、250 项及上一冻结 252 项)检查目标，并要求至少 229 项通过；不满足时以非零退出。
 
 runsc 是 Mac 本机程序，通过指定 serial 的 adb content/反向 gRPC 隧道接入 Android。runner 在本机保留 OCI bundle；测试 ELF、rootfs 和宿主 bind 源仍交付到设备。不推送或运行设备版 runsc。接口与启动逻辑见[CLI 接入](../../docs/ipc/runsc-grpc.md)。
 

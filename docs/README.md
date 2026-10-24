@@ -51,7 +51,7 @@
 | 文档 | 内容 |
 |---|---|
 | [数据库](storage/database.md) | 三个库的归属，含 cache.db |
-| [宿主文件系统](storage/filesystem/architecture.md) | [FileBackend 与 directfs/LISAFS](storage/filesystem/backend.md) · [操作恢复](storage/filesystem/recovery.md) |
+| [宿主文件系统](storage/filesystem/architecture.md) | [appfs 宿主操作与元数据](storage/filesystem/backend.md) · [操作恢复](storage/filesystem/recovery.md) |
 | [所有权与权限](storage/metadata/overview.md) | UID/GID、真实 mode、ACL、inode 生命周期 |
 | [文件属性表](storage/metadata/storage.md) | file_ownership、file_xattrs、file_links |
 | [共享属性一致性](storage/metadata/concurrency.md) | 跨容器、已有 FD、capability 清除 |
@@ -94,7 +94,7 @@
 | [验收结果](results/acceptance.md) | baseline、定点验证、Box64 官方测试 |
 | [shim 分层成本](results/shim.md) | DBT、系统调用、端到端与原生对照 |
 | [Box64 原生成本](results/box64-native.md) | 原版 Box64 相对原生 ARM64 |
-| [FileBackend 原语成本](results/filesystem.md) | 名字、属性与数据路径的绝对成本 |
+| [宿主文件系统原语成本](results/filesystem.md) | 名字、属性与数据路径的绝对成本 |
 
 ## 旧执行端 a64shim（切换后删除）
 

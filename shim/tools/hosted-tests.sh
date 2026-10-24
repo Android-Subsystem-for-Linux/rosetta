@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 原 Go Sentry/Gofer + 新 Rust Executor，正常 rootfs/ELF 路径；不安装 APK。
+# Go Sentry/appfs + 新 Rust Executor，正常 rootfs/ELF 路径；不安装 APK。
 set -euo pipefail
 device=${1:?usage: hosted-tests.sh SERIAL REPORT_DIR ROOTFS_DIR [CPU_MASK] -- /guest/program [args]}
 report=${2:?usage: hosted-tests.sh SERIAL REPORT_DIR ROOTFS_DIR [CPU_MASK] -- /guest/program [args]}

@@ -2,13 +2,13 @@
 
 [架构](architecture.md) · [桶与并发](locking.md) · [共享属性](../metadata/overview.md#inode-生命周期) · [验收](../../development/validation.md#宿主文件系统验收)
 
-**承载名字固定，计数属于原 inode。操作由 FileBackend 的桶锁和名称屏障协调;未完成步骤由[恢复协议](../filesystem/recovery.md)修复,没有永久逐路径账本。**
+**承载名字固定，计数属于原 inode。操作由 appfs 的桶锁和名称屏障协调;未完成步骤由[恢复协议](../filesystem/recovery.md)修复,没有永久逐路径账本。**
 
 ## 首次转换
 
 ```mermaid
 sequenceDiagram
-    participant H as FileBackend
+    participant H as appfs
     participant L as 对象与父目录桶
     participant F as 宿主文件系统
     participant D as 共享 DB

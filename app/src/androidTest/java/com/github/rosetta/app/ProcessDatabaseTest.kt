@@ -6,14 +6,12 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.ServiceConnection
-import android.database.sqlite.SQLiteConstraintException
 import android.database.sqlite.SQLiteDatabase
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.workers.ExecutorRole
-import com.github.rosetta.workers.GoferRole
 import com.github.rosetta.workers.IContainerListener
 import com.github.rosetta.workers.ISupervisor
 import com.github.rosetta.workers.RosettaDatabase
@@ -40,7 +38,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 
 class ProcessDatabaseTest {
@@ -51,7 +48,6 @@ class ProcessDatabaseTest {
         val context = DatabaseContext(app, directory)
         var database = RosettaDatabase.open(context)
         val owner = WorkerId(UUID.randomUUID().toString())
-        val gofer = WorkerId(UUID.randomUUID().toString())
         val executor = WorkerId(UUID.randomUUID().toString())
         val births = listOf(
             WorkerLaunch(
@@ -59,7 +55,6 @@ class ProcessDatabaseTest {
                 RoleKey("sentry"),
                 SentryRole.Arguments("test", "{\"args\":[\"quote\\\"\",\"snowman\\u2603\"]}"),
             ),
-            WorkerLaunch(gofer, RoleKey("gofer"), GoferRole.Arguments(owner)),
             WorkerLaunch(executor, RoleKey("executor"), ExecutorRole.Arguments(owner, 2)),
         )
         try {
@@ -68,17 +63,16 @@ class ProcessDatabaseTest {
                 database.containers().insert(RosettaDatabase.ContainerRow("test", "{}"))
                 births.forEach { store.reserve(it, listOf("worker0", "worker1", "worker2")) }
                 database.sentries().insert(RosettaDatabase.SentryRow(owner, "test"))
-                database.gofers().insert(RosettaDatabase.GoferRow(gofer, owner))
                 database.executors().insert(RosettaDatabase.ExecutorRow(executor, owner))
             }
             assertEquals(births, store.all().map { it.launch })
             assertJsonEncoding(database, births)
-            rejectSecondGofer(database, owner)
-            assertEquals(3, store.all().size)
+            assertEquals(2, store.all().size)
 
-            val description = WorkerDescription(births[2], "birth", 1234, 10000)
+            val description = WorkerDescription(births[1], "birth", 1234, 10000)
             store.describe(description)
-            store.ready(executor, "worker2")
+            val executorComponent = requireNotNull(store.get(executor)?.component)
+            store.ready(executor, executorComponent)
             database.close()
             database = RosettaDatabase.open(context)
             store = database.workerStore()
@@ -88,16 +82,15 @@ class ProcessDatabaseTest {
             assertEquals(owner, database.executors().get(executor)?.ownerSentryId)
 
             store.stopping(executor)
-            assertTrue(store.dead(executor, "worker2"))
+            assertTrue(store.dead(executor, executorComponent))
             store.retire(executor)
             val generic = WorkerLaunch(
                 WorkerId(UUID.randomUUID().toString()),
-                RoleKey("gofer"),
-                GoferRole.Arguments(owner),
+                RoleKey("executor"),
+                ExecutorRole.Arguments(owner, 2),
             )
             assertEquals("worker2", store.reserve(generic, listOf("worker2")))
             assertEquals(generic, store.get(generic.id)?.launch)
-            assertNull(database.gofers().get(generic.id))
             assertNull(database.executors().get(generic.id))
         } finally {
             database.close()
@@ -113,29 +106,12 @@ class ProcessDatabaseTest {
             sentryJson.getString("specJson"),
         )
         val executorJson =
-            JSONObject(requireNotNull(database.workers().get(births[2].id)).argumentsJson)
+            JSONObject(requireNotNull(database.workers().get(births[1].id)).argumentsJson)
         assertEquals(2, executorJson.getInt("nativeThreads"))
         assertEquals(
             births[0].id.value,
             executorJson.getJSONObject("ownerSentryId").getString("value"),
         )
-    }
-
-    private suspend fun rejectSecondGofer(database: RosettaDatabase, owner: WorkerId) {
-        try {
-            database.transaction {
-                val duplicate = WorkerLaunch(
-                    WorkerId(UUID.randomUUID().toString()),
-                    RoleKey("gofer"),
-                    GoferRole.Arguments(owner),
-                )
-                database.workerStore().reserve(duplicate, listOf("worker3"))
-                database.gofers().insert(RosettaDatabase.GoferRow(duplicate.id, owner))
-            }
-            fail("Second gofer unexpectedly accepted")
-        } catch (_: SQLiteConstraintException) {
-            // The public birth row must roll back with the conflicting gofer relationship.
-        }
     }
 
     @Test
@@ -169,7 +145,8 @@ class ProcessDatabaseTest {
             ).use {
                 it.rawQuery(
                     "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN " +
-                        "('file_ownership','file_xattrs','file_links','file_operations','file_operation_scopes')",
+                        "('file_ownership','file_xattrs','file_links','file_operations'," +
+                        "'file_operation_scopes','gofers')",
                     null,
                 ).use { cursor ->
                     assertTrue(cursor.moveToFirst())
@@ -207,16 +184,10 @@ class ProcessDatabaseTest {
                         it.processName == app.packageName + ":supervisor"
                     }.pid
                 assertNoGoRuntime(supervisorPid)
-                val id = "filebackend-rootfs-" + UUID.randomUUID()
-                val spec = JSONObject()
-                    .put("ociVersion", "1.0.2")
-                    .put("root", JSONObject().put("path", root.absolutePath))
-                    .put(
-                        "process",
-                        JSONObject().put("cwd", "/")
-                            .put("args", JSONArray(listOf("/bin/busybox", "true"))),
-                    )
-                val container = supervisor.createContainer(ContainerParams(id, spec.toString()))
+                val id = "appfs-rootfs-" + UUID.randomUUID()
+                val container = supervisor.createContainer(
+                    ContainerParams(id, appFSRootSpec(root)),
+                )
                 val database = RosettaDatabase.open(app)
                 try {
                     val exit = CompletableDeferred<Int>()
@@ -240,6 +211,7 @@ class ProcessDatabaseTest {
                     }
                     assertEquals(0, withTimeout(60.seconds) { exit.await() })
                     assertNotNull(database.containers().get(id))
+                    assertOnlyContainerWorkers(supervisor)
                     assertNoGoRuntime(Process.myPid())
                     assertNoGoRuntime(supervisorPid)
                 } finally {
@@ -250,11 +222,28 @@ class ProcessDatabaseTest {
             assertTrue(original.contentEquals(program.readBytes()))
             assertEquals(hostname, File(root, "etc/hostname").exists())
             assertEquals(motd, File(root, "etc/motd").exists())
-            assertFileBackendDatabases(app)
+            assertAppFSDatabases(app)
         }
 
+    private fun appFSRootSpec(root: File): String = JSONObject()
+        .put("ociVersion", "1.0.2")
+        .put("root", JSONObject().put("path", root.absolutePath))
+        .put(
+            "process",
+            JSONObject().put("cwd", "/")
+                .put("args", JSONArray(listOf("/bin/busybox", "true"))),
+        ).toString()
+
+    private fun assertOnlyContainerWorkers(supervisor: ISupervisor) {
+        val workers = supervisor.listWorkers()
+        assertTrue(workers.isNotEmpty())
+        assertTrue(
+            workers.all { it.role == RoleKey("sentry") || it.role == RoleKey("executor") },
+        )
+    }
+
     private fun assertRootfsLocationDoesNotPrepareFiles(app: Context) {
-        val directory = File(app.filesDir, "filebackend-layout-" + UUID.randomUUID())
+        val directory = File(app.filesDir, "appfs-layout-" + UUID.randomUUID())
             .apply { mkdirs() }
         try {
             val location = RootfsManager.location(RootfsContext(app, directory))
@@ -266,7 +255,7 @@ class ProcessDatabaseTest {
         }
     }
 
-    private fun assertFileBackendDatabases(app: Context) {
+    private fun assertAppFSDatabases(app: Context) {
         SQLiteDatabase.openDatabase(
             app.getDatabasePath("filesystem.db").path,
             null,
@@ -295,7 +284,8 @@ class ProcessDatabaseTest {
         ).use { database ->
             database.rawQuery(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN " +
-                    "('file_ownership','file_xattrs','file_links','file_operations','file_operation_scopes')",
+                    "('file_ownership','file_xattrs','file_links','file_operations'," +
+                    "'file_operation_scopes','gofers')",
                 null,
             ).use { cursor ->
                 assertTrue(cursor.moveToFirst())

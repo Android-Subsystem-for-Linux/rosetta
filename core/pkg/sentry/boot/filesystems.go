@@ -8,6 +8,7 @@ import (
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/ntsync"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/appfs"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/devices/memdev"
 	"gvisor.dev/gvisor/pkg/sentry/devices/ttydev"
@@ -18,7 +19,6 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devpts"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/devtmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/fuse"
-	"gvisor.dev/gvisor/pkg/sentry/fsimpl/gofer"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/host"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/mqfs"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/overlay"
@@ -30,7 +30,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
-func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials) (*binfmt.Registry, error) {
+func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, appfsType *appfs.FilesystemType) (*binfmt.Registry, error) {
 	vfsObj := k.VFS()
 	userMount := &vfs.RegisterFilesystemTypeOptions{AllowUserMount: true, AllowUserList: true}
 	vfsObj.MustRegisterFilesystemType(cgroupfs.Name, &cgroupfs.FilesystemType{}, userMount)
@@ -39,7 +39,7 @@ func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials) (*binfmt.Reg
 	vfsObj.MustRegisterFilesystemType(dev.Name, &dev.FilesystemType{}, &vfs.RegisterFilesystemTypeOptions{})
 	vfsObj.MustRegisterFilesystemType(devtmpfs.Name, &devtmpfs.FilesystemType{}, userMount)
 	vfsObj.MustRegisterFilesystemType(fuse.Name, &fuse.FilesystemType{}, userMount)
-	vfsObj.MustRegisterFilesystemType(gofer.Name, &gofer.FilesystemType{}, &vfs.RegisterFilesystemTypeOptions{AllowUserList: true})
+	vfsObj.MustRegisterFilesystemType(appfs.Name, appfsType, &vfs.RegisterFilesystemTypeOptions{AllowUserList: true})
 	vfsObj.MustRegisterFilesystemType(mqfs.Name, &mqfs.FilesystemType{}, userMount)
 	vfsObj.MustRegisterFilesystemType(overlay.Name, &overlay.FilesystemType{}, userMount)
 	vfsObj.MustRegisterFilesystemType(proc.Name, &proc.FilesystemType{}, userMount)
@@ -64,12 +64,12 @@ func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials) (*binfmt.Reg
 	if err != nil {
 		return nil, fmt.Errorf("boot: 注册 binfmt_misc: %w", err)
 	}
-	fileBackend, err := host.NewFilesystem(vfsObj)
+	hostFS, err := host.NewFilesystem(vfsObj)
 	if err != nil {
 		return nil, fmt.Errorf("boot: 创建 host FD 文件系统: %w", err)
 	}
-	defer fileBackend.DecRef(k.SupervisorContext())
-	k.SetHostMount(vfsObj.NewDisconnectedMount(fileBackend, nil, &vfs.MountOptions{}))
+	defer hostFS.DecRef(k.SupervisorContext())
+	k.SetHostMount(vfsObj.NewDisconnectedMount(hostFS, nil, &vfs.MountOptions{}))
 	return formats, nil
 }
 

@@ -10,7 +10,6 @@ import com.github.rosetta.workers.parcel.ExecutorBinding
 import com.github.rosetta.workers.parcel.ExecutorBootstrap
 import com.github.rosetta.workers.parcel.ExecutorReady
 import com.github.rosetta.workers.parcel.ExecutorUsage
-import com.github.rosetta.workers.parcel.GoferBinding
 import com.github.rosetta.workers.parcel.ProcessState
 import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerInfo
@@ -50,14 +49,12 @@ class SupervisorCoordinator(
     private val store = database.workerStore()
     private val containerDao = database.containers()
     private val sentries = database.sentries()
-    private val gofers = database.gofers()
     private val executors = database.executors()
     private val scope = CoroutineScope(
         parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job) + dispatcher,
     )
     private val containers = ConcurrentHashMap<String, ContainerBinder>()
     private val sentryFactory = RoleFactoryRegistry.get(SentryRole.Factory::class.java)
-    private val goferFactory = RoleFactoryRegistry.get(GoferRole.Factory::class.java)
     private val executorFactory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)
 
     init {
@@ -116,11 +113,6 @@ class SupervisorCoordinator(
         if (state.state == ContainerInfo.STATE_STOPPED) container.notifyExit(state.exitCode)
         val claimed = mutableSetOf(record.id)
         val children = workers.call(record.id, sentryFactory) { it.children() }
-        children.gofer?.let { child ->
-            check(gofers.get(child.id)?.ownerSentryId == record.id)
-            workers.adopt(child.worker)
-            claimed.add(child.id)
-        }
         children.executors.forEach { child ->
             val value = child.binding
             check(executors.get(value.id)?.ownerSentryId == record.id)
@@ -215,8 +207,7 @@ class SupervisorCoordinator(
         }
         return store.all().map { record ->
             val sentry = sentries.get(record.id)
-            val owner = gofers.get(record.id)?.ownerSentryId
-                ?: executors.get(record.id)?.ownerSentryId
+            val owner = executors.get(record.id)?.ownerSentryId
             WorkerInfo(
                 record.id, record.launch.role, record.component, record.state,
                 sentry?.containerId ?: owner?.let { sentries.get(it)?.containerId },
@@ -230,15 +221,8 @@ class SupervisorCoordinator(
             stopOwned(id)
             return
         }
-        releaseOwnerBinding(id)
         workers.stop(id)
         workers.awaitDeath(id)
-    }
-
-    private suspend fun releaseOwnerBinding(id: WorkerId) {
-        gofers.get(id)?.ownerSentryId?.let { owner ->
-            runCatching { workers.call(owner, sentryFactory) { it.releaseGofer(id) } }
-        }
     }
 
     private suspend fun reserveWithPressure(action: suspend () -> Unit) {
@@ -322,39 +306,6 @@ class SupervisorCoordinator(
             }
         }
 
-        suspend fun spawnGofer(): GoferBinding {
-            val launch = WorkerLaunch(
-                WorkerId(UUID.randomUUID().toString()),
-                goferFactory.key,
-                GoferRole.Arguments(owner),
-            )
-            reserveWithPressure {
-                transaction {
-                    requireOwner()
-                    workers.reserve(launch)
-                    gofers.insert(RosettaDatabase.GoferRow(launch.id, owner))
-                }
-            }
-            var connected = false
-            try {
-                val value = workers.connect(launch)
-                workers.ready(launch.id)
-                val binding = GoferBinding(
-                    workers.reference(launch.id),
-                    goferFactory.asInterface(value.roleEndpoint),
-                )
-                connected = true
-                return binding
-            } finally {
-                if (!connected) {
-                    withContext(NonCancellable) {
-                        workers.stop(launch.id)
-                        workers.awaitDeath(launch.id)
-                    }
-                }
-            }
-        }
-
         suspend fun containerExited(code: Int) {
             if (containerDao.state(
                     containerId,
@@ -385,10 +336,8 @@ class SupervisorCoordinator(
     }
 
     private suspend fun stopChildren(owner: WorkerId) {
-        val children = executors.forSentry(owner).map { it.id } +
-            listOfNotNull(gofers.forSentry(owner)?.id)
+        val children = executors.forSentry(owner).map { it.id }
         for (id in children) {
-            releaseOwnerBinding(id)
             workers.stop(id)
         }
         for (id in children) workers.awaitDeath(id)

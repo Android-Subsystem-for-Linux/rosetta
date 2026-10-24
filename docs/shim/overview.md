@@ -6,7 +6,7 @@
 
 | 问题 | 现状 |
 |---|---|
-| 能运行什么 | 原始 A64 程序经未修改的 Go Sentry/Gofer 运行：BusyBox shell、文件操作、子程序 exec、16 MiB sha256sum。验证在独立 Android 原生进程中完成（[hosted-tests](../../shim/tools/hosted-tests/README.md)），尚未进入 APK |
+| 能运行什么 | 原始 A64 程序经Go Sentry/appfs 运行：BusyBox shell、文件操作、子程序 exec、16 MiB sha256sum。验证在独立 Android 原生进程中完成（[hosted-tests](../../shim/tools/hosted-tests/README.md)），尚未进入 APK |
 | 多快 | A78 上计算密集代码为原生的 1.00–1.08 倍；getpid 往返约 1.8 µs（原生 0.13 µs）；见[分层成本](../results/shim.md) |
 | x86_64 | 由 shim 自带的 x64 前端直接译码并生成 A64，不依赖 Box64；目前只有整数子集，见[下文](#x86_64-前端) |
 

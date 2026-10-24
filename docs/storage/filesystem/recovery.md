@@ -1,8 +1,8 @@
-# FileBackend 的操作恢复
+# appfs 的操作恢复
 
 [文件系统架构](architecture.md) · [并发协调](../hardlinks/locking.md) · [存储结构](../metadata/storage.md)
 
-FileBackend 在实际文件操作层协调宿主 inode、虚拟属性和模拟链接计数。正常错误、Worker 被杀和 App 进程崩溃后,未完成操作由后续实例或受影响访问恢复。普通文件数据仍采用 Linux 的部分写入语义。
+appfs 在实际文件操作层协调宿主 inode、虚拟属性和模拟链接计数。正常错误、Worker 被杀和 App 进程崩溃后,未完成操作由后续实例或受影响访问恢复。普通文件数据仍采用 Linux 的部分写入语义。
 
 ## 稳定状态与操作记录
 
@@ -15,14 +15,14 @@ FileBackend 在实际文件操作层协调宿主 inode、虚拟属性和模拟�
 ## 新 inode 创建
 
 1. 在父目录及已存在目标的桶锁内复核名字。
-2. 提交出生意图,在父目录创建 `.filebackend-<操作ID>` 暂存 inode。
+2. 提交出生意图,在父目录创建 `.appfs-<操作ID>` 暂存 inode。
 3. 恢复临时父目录权限,完成真实 mode 设置。
 4. 在同一短事务中清理该新 inode ID 的旧属性、登记必要 owner,并保存提交决定和新 inode 身份。
 5. 原子发布最终名字,删除操作记录。
 
 提交前中断时删除本次暂存节点。提交后中断时发布已经登记的新 inode。创建不覆盖现有名字。读者先处理父目录未完成操作,不向 guest 暴露暂存名字。
 
-普通程序通过 create/write/chmod/rename 完成内容替换；已有 inode、打开 FD 与其他链接保持各自生命周期。FileBackend 不提供安装软件或整文件字节替换接口。[rootfs 的提供](../../runtime/rootfs.md)不耦合到 Gofer 初始化。
+普通程序通过 create/write/chmod/rename 完成内容替换；已有 inode、打开 FD 与其他链接保持各自生命周期。appfs 不提供安装软件或整文件字节替换接口。[rootfs 的提供](../../runtime/rootfs.md)不耦合到任何独立文件进程。
 
 ## l2s
 
@@ -46,11 +46,11 @@ FileBackend 在实际文件操作层协调宿主 inode、虚拟属性和模拟�
 
 共享属性每次读取当前 DB 状态,只复用 SQL 语句的执行计划,不缓存 inode 属性或属性缺失。干净访问仅按参与 inode 的索引判断是否有未完成操作,有记录时才进入恢复并读取内容;登记参与者时去重 inode,插入语句在同一短事务内复用。
 
-目录移动前恢复未完成名字操作,保证其父目录定位不会被祖先改名破坏。跨系统 SQL 事务仍只包含数据库语句,不包宿主 I/O、RPC 或锁等待。RPC 客户端不持后端锁等待服务端。
+目录移动前恢复未完成名字操作,保证其父目录定位不会被祖先改名破坏。跨系统 SQL 事务仍只包含数据库语句，不包宿主 I/O 或锁等待。
 
 socket 出生后的失败清理在相同名字锁内核对原 dev/ino;名字被并发替换时返回 ESTALE,不能删除替换文件。
 
-Root 导入已有 FD 时保持原身份,不依赖路径。挂载源解析先固定实际 FD,Gofer 在连接生存期持有这个引用,LISAFS Mount 从引用复制 FD,不重新按路径打开。
+PreparedMount 固定已有 FD 时保持原身份，不依赖路径。挂载源解析后直接把这个引用交给 VFS 根 inode，源名字随后改变也不重新按路径打开。
 
 ## 临时权限与无名字 inode
 
@@ -66,4 +66,4 @@ owner 更新与必要的 capability 清除使用同一事务。write、truncate 
 
 显式 guest fsync 同步真实 FD 和虚拟属性 DB;fdatasync 保持数据同步范围。数据库同步使用 FULL checkpoint,忙或 I/O 错误必须返回。同步前先恢复临时权限,不能只把临时 mode 刷盘后报告完成。
 
-宿主绕过 FileBackend 的修改仍有既有 inode 复用和模拟计数限制。恢复只处理已记录的本次操作,没有全树扫描或后台恢复 Worker。
+宿主绕过 appfs 的修改仍有既有 inode 复用和模拟计数限制。恢复只处理已记录的本次操作,没有全树扫描或后台恢复 Worker。
