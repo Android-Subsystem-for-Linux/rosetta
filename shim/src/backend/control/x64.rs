@@ -7,6 +7,7 @@ mod memory;
 mod multiply;
 mod select;
 mod shift;
+mod shiftx;
 mod signfill;
 mod stack;
 mod unary;

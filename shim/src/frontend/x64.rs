@@ -136,6 +136,18 @@ impl X64 {
                     },
                 }
             }
+            Opcode::RORX | Opcode::SHLX | Opcode::SHRX | Opcode::SARX => Operation::X64ShiftX {
+                kind: match self.instruction.opcode() {
+                    Opcode::RORX => ShiftXKind::RotateRight,
+                    Opcode::SHLX => ShiftXKind::Left,
+                    Opcode::SHRX => ShiftXKind::Right,
+                    _ => ShiftXKind::Arithmetic,
+                },
+                destination: self.destination()?,
+                source: self.operand(1)?,
+                count: self.value(2)?,
+                width: self.width(0)?,
+            },
             Opcode::ANDN | Opcode::BLSI | Opcode::BLSMSK | Opcode::BLSR => {
                 let kind = match self.instruction.opcode() {
                     Opcode::ANDN => BmiKind::Andn,

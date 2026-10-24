@@ -140,6 +140,14 @@ pub enum BmiKind {
     BlsReset,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShiftXKind {
+    Left,
+    Right,
+    Arithmetic,
+    RotateRight,
+}
+
 impl BmiKind {
     pub const fn flag_tag(self, width: Width) -> u64 {
         let kind = match self {
@@ -224,6 +232,14 @@ pub enum Operation {
         destination: Register,
         first: Option<Register>,
         source: Operand,
+        width: Width,
+    },
+    /// BMI2 的无标志移位；RFLAGS 与旧延迟记录保持不变。
+    X64ShiftX {
+        kind: ShiftXKind,
+        destination: Register,
+        source: Operand,
+        count: Value,
         width: Width,
     },
     /// SETcc 无论条件真假都写入一个字节，保留寄存器目的的高位。

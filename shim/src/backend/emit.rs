@@ -57,6 +57,13 @@ impl Compiler {
                 source,
                 width,
             } => self.x64_bmi(instruction, kind, destination, first, source, width)?,
+            Operation::X64ShiftX {
+                kind,
+                destination,
+                source,
+                count,
+                width,
+            } => self.x64_shiftx(instruction, kind, destination, source, count, width)?,
             Operation::X64Set {
                 condition,
                 destination,
