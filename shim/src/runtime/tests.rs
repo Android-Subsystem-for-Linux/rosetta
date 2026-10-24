@@ -55,6 +55,7 @@ mod x64_flags;
 mod x64_multiply;
 mod x64_operands;
 mod x64_shifts;
+mod x64_sign_extension;
 mod x64_stack;
 
 #[repr(align(32))]

@@ -151,6 +151,10 @@ pub enum Operation {
         source: Operand,
         width: Width,
     },
+    /// 将 RAX 的符号位填满 RDX 的指定位宽；RAX 与 RFLAGS 不变。
+    X64SignFill {
+        width: Width,
+    },
     /// SETcc 无论条件真假都写入一个字节，保留寄存器目的的高位。
     X64Set {
         condition: u8,

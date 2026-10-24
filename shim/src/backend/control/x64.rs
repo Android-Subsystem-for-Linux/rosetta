@@ -4,6 +4,7 @@ mod memory;
 mod multiply;
 mod select;
 mod shift;
+mod signfill;
 mod stack;
 use crate::{
     backend::{CompileError, Compiler},

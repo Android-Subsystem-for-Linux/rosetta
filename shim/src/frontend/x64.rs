@@ -108,6 +108,25 @@ impl X64 {
                 address: self.address(1, false)?,
                 width: self.width(0)?,
             },
+            Opcode::CBW | Opcode::CWDE | Opcode::CDQE => {
+                let (from, to) = match self.instruction.opcode() {
+                    Opcode::CBW => (Width::Byte, Width::Half),
+                    Opcode::CWDE => (Width::Half, Width::Word),
+                    _ => (Width::Word, Width::Double),
+                };
+                Operation::Extend {
+                    destination: Register::Gpr(0),
+                    source: Value::Register(Register::Gpr(0)),
+                    from,
+                    to,
+                    signed: true,
+                }
+            }
+            Opcode::CWD => Operation::X64SignFill { width: Width::Half },
+            Opcode::CDQ => Operation::X64SignFill { width: Width::Word },
+            Opcode::CQO => Operation::X64SignFill {
+                width: Width::Double,
+            },
             Opcode::DIV => Operation::X64Divide {
                 kind: DivideKind::Unsigned,
                 source: self.operand(0)?,
