@@ -11,7 +11,7 @@
 | 输入 | 固定 release 的原版 arm64 ELF(当前 256 个目标),不修改 ELF、子项或循环次数 |
 | 设备 | API 36、4 KiB 页;arm64/API 26 另做兼容验证 |
 | 参数 | Jobs2；超时、分片与隔离按固定上游 release 声明，覆盖全部子项与分片；[时限规则](upstream-tests.md#超时口径) |
-| 结果 | 与上一次冻结的通过集合逐项比较,零回退;历史下限为 229 项通过。`tests/upstream/compare.py` 按 `tests/upstream/reference/pass-sets.json` 自动检查 |
+| 结果 | 与上一轮完整 baseline 逐 target、shard、GTest body 比较，所有原通过项零回退且没有覆盖缺口；参考目标/shard 已失败也保护其中的原通过 body。`tests/upstream/compare.py` 强制要求 `--reference-run`，并按 `tests/upstream/reference/pass-sets.json` 检查历史目标集合；历史下限为 229 项通过 |
 | 绑定 | `freeze.json` 记录 APK、测试 APK、runsc、ELF 指纹、dexopt 状态与设备环境 |
 
 运行器核对分片配置、实际截止时间、原子项索引、单 Kernel 或逐 body 独立 Kernel、完整覆盖和原始退出码；旧的统一 600 秒记录不能通过验收。运行方法见 [tests/upstream](../../tests/upstream/README.md)。
@@ -45,7 +45,7 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 | 映射 FD | 同数字 RO→RW、同 inode 不同权限、DBT 别名、失败的 mmap、`MAP_FIXED` 与部分 unmap、闲置淘汰后重新交付 |
 | DBT / systrap | 完整 GPR/Q/NZCV/FPCR/TLS 与故障 PC;ART/Go/信号共存;独占语义、W^X、I-cache、自修改代码、迁移、中断与回收;共享 ABI 与映射顺序保持上游 |
 | 宿主兼容 | statx/membarrier/零 flags I/O 回退在 API 26 与 36 的实际路径;TTY 保留真实错误 |
-| 宿主文件系统 | [完整文件后端验收](#宿主文件系统验收)：directfs/保留后端、共享属性、真实权限、固定桶与 inode/FD 生命周期 |
+| 宿主文件系统 | [完整 appfs 验收](#宿主文件系统验收)：原生 VFS、共享属性、真实权限、固定桶与 inode/FD 生命周期 |
 | 资源 | APK assets API 与同源 embed 分别验证;assets 原树只读挂在 `/sys/kernel/x64loader`,没有宿主副本 |
 
 独立的原生测试不能代替真实的 AMS/OCI 链路。
