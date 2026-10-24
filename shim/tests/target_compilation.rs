@@ -27,7 +27,9 @@ fn equal_code_does_not_erase_distinct_native_target_conditions() {
 
 #[test]
 fn offline_guest_dit_compilation_retains_its_native_execution_requirement() {
-    let target = Target::new(A64Features::new(true, false), A64Features::new(true, false)).unwrap();
+    let target = Target::new(A64Features::new(true, false), A64Features::new(true, false))
+        .unwrap()
+        .with_x64_address_width(shim::target::X64AddressWidth::Bits48);
     for (isa, bytes) in [
         (Isa::A64, &0xd503_201fu32.to_le_bytes()[..]),
         (Isa::X64, &[0x90][..]),

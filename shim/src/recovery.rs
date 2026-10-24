@@ -21,7 +21,7 @@ pub struct NativeState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Pc {
     Guest(u64),
-    /// A64 call 的目标已捕获，LR 可以从下一条逻辑 PC 重建。
+    /// 控制转移已提交；目标在 Frame.pc，其余已提交效果由布局恢复。
     Target,
     /// 冷出口的目标已发布；尚未提交的 syscall/ISB 必须重新到达原指令。
     Exit,
@@ -107,6 +107,25 @@ impl Layout {
         target: Target,
     ) -> Result<Frame, RecoveryError> {
         let mut result = saved.clone();
+        self.recover_registers(native, saved, target, &mut result)?;
+        self.complete_operation(native, saved, &mut result)?;
+        result.pc = match pc {
+            Pc::Guest(pc) => pc,
+            Pc::Target => saved.pc,
+            Pc::Exit => {
+                ExitKind::recover_pc(saved.exit, saved.pc).map_err(|_| RecoveryError::Exit)?
+            }
+        };
+        Ok(result)
+    }
+
+    fn recover_registers(
+        &self,
+        native: &NativeState,
+        saved: &Frame,
+        target: Target,
+        result: &mut Frame,
+    ) -> Result<(), RecoveryError> {
         if saved.isa() == Isa::A64 {
             // DIT 可能已由前面的 guest 指令改变；先接收当前托管现场，
             // 后面的软件整数完成只能覆盖 NZCV，不能恢复成入口旧 DIT。
@@ -123,7 +142,7 @@ impl Layout {
         // lane 始终来自未修改的 native；不能从即将恢复 guest Q 的 result 取值。
         for binding in &self.bindings {
             let value = binding.location.read(native, saved)?;
-            Self::write(binding.register, value, Width::Double, &mut result)?;
+            Self::write(binding.register, value, Width::Double, result)?;
         }
         for &(slot, location) in &self.tls {
             result.tls[slot as usize] = location.read(native, saved)?;
@@ -137,6 +156,15 @@ impl Layout {
         }
         result.fpcr = native.fpcr;
         result.fpsr = native.fpsr;
+        Ok(())
+    }
+
+    fn complete_operation(
+        &self,
+        native: &NativeState,
+        saved: &Frame,
+        result: &mut Frame,
+    ) -> Result<(), RecoveryError> {
         if let Some(operation) = self.complete_binary {
             if !matches!(operation.width, Width::Word | Width::Double)
                 || (operation.flags == Flags::A64 && saved.isa() != Isa::A64)
@@ -145,11 +173,11 @@ impl Layout {
                 return Err(RecoveryError::Operation);
             }
             // 输入 GPR 尚未被 guest 结果覆盖；不依赖正在改写的 x19–x22。
-            let left = Self::read(operation.left, &result)?;
-            let right = Self::read(operation.right, &result)?;
+            let left = Self::read(operation.left, result)?;
+            let right = Self::read(operation.right, result)?;
             let value = operation.evaluate(left, right);
             if let Some(destination) = operation.destination {
-                Self::write(destination, value, operation.width, &mut result)?;
+                Self::write(destination, value, operation.width, result)?;
             }
             match operation.flags {
                 Flags::Preserve if saved.isa() == Isa::A64 => {}
@@ -183,14 +211,7 @@ impl Layout {
                 .materialize_flags()
                 .map_err(|_| RecoveryError::Flags)?;
         }
-        result.pc = match pc {
-            Pc::Guest(pc) => pc,
-            Pc::Target => saved.pc,
-            Pc::Exit => {
-                ExitKind::recover_pc(saved.exit, saved.pc).map_err(|_| RecoveryError::Exit)?
-            }
-        };
-        Ok(result)
+        Ok(())
     }
 
     fn read(value: Value, frame: &Frame) -> Result<u64, RecoveryError> {

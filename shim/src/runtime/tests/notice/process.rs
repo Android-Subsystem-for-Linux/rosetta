@@ -1,52 +1,43 @@
-//! 只拥有本次通知探针的子进程、控制写端和元数据读端。
-mod wait;
 use super::*;
 use std::{
-    fs::File,
+    io::Read,
     os::unix::process::CommandExt,
     process::{Child as Process, Command, Stdio},
+    time::{Duration, Instant},
 };
 
 pub(super) struct Child {
-    process: Process,
+    pub process: Process,
     pub writer: OwnedFd,
     metadata: File,
     pub tid: Option<i32>,
-    pub deadline: Instant,
+    deadline: Instant,
     pub trace: String,
-    reaped_thread: bool,
-    complete: bool,
+    pub reaped_thread: bool,
+    pub complete: bool,
 }
 
 impl Child {
-    pub fn new(variant: u8) -> Self {
-        let pair = || {
-            let mut fds = [-1; 2];
-            assert_eq!(
-                unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) },
-                0
-            );
-            unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
-        };
-        let (reader, writer) = pair();
-        let (metadata, output) = pair();
-        let passed_reader = rustix::io::fcntl_dupfd_cloexec(&reader, 200).unwrap();
-        let passed_output = rustix::io::fcntl_dupfd_cloexec(&output, 200).unwrap();
-        let input_fd = passed_reader.as_raw_fd();
-        let output_fd = passed_output.as_raw_fd();
+    pub fn new(test: &str, case: &str) -> Self {
+        let (reader, writer) = Self::pipe();
+        let (metadata, output) = Self::pipe();
+        let input = rustix::io::fcntl_dupfd_cloexec(&reader, 200).unwrap();
+        let output = rustix::io::fcntl_dupfd_cloexec(&output, 200).unwrap();
+        let (input_fd, output_fd) = (input.as_raw_fd(), output.as_raw_fd());
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
             .args([
                 "--exact",
-                HELPER,
+                test,
                 "--ignored",
                 "--test-threads=1",
                 "--nocapture",
             ])
-            .env(CHILD, variant.to_string())
-            .env("SHIM_CAS_NOTICE_PARENT", std::process::id().to_string())
+            .env(CASE, case)
+            .env(PARENT, std::process::id().to_string())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // SAFETY: The child closure only performs async-signal-safe dup2 on inherited FDs.
         unsafe {
             command.pre_exec(move || {
                 if libc::dup2(input_fd, CONTROL) < 0 || libc::dup2(output_fd, METADATA) < 0 {
@@ -56,23 +47,33 @@ impl Child {
                 }
             });
         }
-        let process = command.spawn().unwrap();
         Self {
-            process,
+            process: command.spawn().unwrap(),
             writer,
             metadata: File::from(metadata),
             tid: None,
             deadline: Instant::now() + Duration::from_secs(30),
-            trace: format!("variant={variant}\n"),
+            trace: format!("test={test} case={case}\n"),
             reaped_thread: false,
             complete: false,
         }
     }
 
+    fn pipe() -> (OwnedFd, OwnedFd) {
+        let mut fds = [-1; 2];
+        // SAFETY: fds has exactly the two writable slots required by pipe2.
+        assert_eq!(
+            unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) },
+            0
+        );
+        // SAFETY: Successful pipe2 transferred both distinct FDs to this owner.
+        unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
+    }
+
     pub fn deadline(&self) {
         assert!(
             Instant::now() < self.deadline,
-            "CAS trace deadline: {}",
+            "notice deadline: {}",
             self.trace
         );
     }
@@ -83,7 +84,7 @@ impl Child {
             self.deadline();
             let mut byte = [0];
             match self.metadata.read(&mut byte) {
-                Ok(0) => panic!("CAS child ended before metadata"),
+                Ok(0) => panic!("notice child ended before metadata"),
                 Ok(_) if byte[0] == b'\n' => break,
                 Ok(_) => line.push(byte[0]),
                 Err(error)
@@ -92,9 +93,9 @@ impl Child {
                         io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
                     ) =>
                 {
-                    std::thread::sleep(Duration::from_micros(50))
+                    std::thread::sleep(Duration::from_micros(50));
                 }
-                Err(error) => panic!("CAS metadata: {error}"),
+                Err(error) => panic!("notice metadata: {error}"),
             }
         }
         let fields: Vec<u64> = std::str::from_utf8(&line)
@@ -108,10 +109,11 @@ impl Child {
         fields
     }
 
-    pub fn capture(&self, variant: u8) {
+    pub fn capture(&self, module: &str, function: &str, case: &str) {
         if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
+            let name = format!("{module}-{function}-{case}").replace("::", "-");
             std::fs::write(
-                std::path::Path::new(&directory).join(format!("cas-notice-{variant}.capture")),
+                std::path::Path::new(&directory).join(format!("{name}.capture")),
                 &self.trace,
             )
             .unwrap();
@@ -128,15 +130,14 @@ impl Drop for Child {
         if let Some(tid) = self.tid.filter(|_| !self.reaped_thread) {
             let _ = ptrace::request(api::PTRACE_CONT, tid, 0, libc::SIGKILL as usize);
             let mut status = 0;
-            unsafe {
-                libc::waitpid(tid, &mut status, libc::__WALL);
-            }
+            // SAFETY: tid is this object's ptraced child thread; status is writable.
+            unsafe { libc::waitpid(tid, &mut status, libc::__WALL) };
         }
         let _ = self.process.wait();
         let mut stderr = String::new();
         if let Some(output) = self.process.stderr.as_mut() {
             let _ = output.read_to_string(&mut stderr);
         }
-        eprint!("CAS notification child failure: {stderr}");
+        eprint!("notice child failure: {stderr}");
     }
 }

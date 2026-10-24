@@ -11,8 +11,67 @@ impl Compiler {
         target: Target,
     ) -> Result<Artifact, CompileError> {
         let (source, entry_pc, instructions, deferred, continuations) = block.into_parts();
+        if source.isa() == Isa::X64 && target.x64_address_width().is_none() {
+            return Err(CompileError::Unsupported(
+                "x64 target has no linear address width",
+            ));
+        }
         let aliases = aliases::Aliases::plan(&instructions, source.isa())?;
         let chainable = source.isa() == Isa::A64 && !aliases.is_exclusive() && deferred.is_empty();
+        let targets = Self::control_targets(&instructions, entry_pc, &continuations);
+        let mut compiler = Self::assemble(
+            &source,
+            target,
+            entry_pc,
+            &instructions,
+            &targets,
+            &continuations,
+            aliases,
+            control::BranchLayout::Short,
+            chainable,
+        )?;
+        if !compiler.branches_fit()? {
+            let aliases = std::mem::take(&mut compiler.aliases);
+            // 丢弃上一遍的字节/恢复记录后再发射，不叠加两份产物的峰值占用。
+            drop(compiler);
+            compiler = Self::assemble(
+                &source,
+                target,
+                entry_pc,
+                &instructions,
+                &targets,
+                &continuations,
+                aliases,
+                control::BranchLayout::Long,
+                chainable,
+            )?;
+            // 全长布局是任意短/长组合的跨度上界。缩短分支只移除四字节，
+            // 不会增加原分支 PC 到原目标 label 的绝对距离；至多三次发射。
+            let long = compiler.required_long_branches()?;
+            if long.len() < compiler.branch_sites.len() {
+                let aliases = std::mem::take(&mut compiler.aliases);
+                drop(compiler);
+                compiler = Self::assemble(
+                    &source,
+                    target,
+                    entry_pc,
+                    &instructions,
+                    &targets,
+                    &continuations,
+                    aliases,
+                    control::BranchLayout::Compact(long),
+                    chainable,
+                )?;
+            }
+        }
+        compiler.into_artifact(source, target, entry_pc, instructions.len(), deferred)
+    }
+
+    fn control_targets(
+        instructions: &[Instruction],
+        entry_pc: u64,
+        continuations: &[u64],
+    ) -> BTreeSet<u64> {
         let mut targets: BTreeSet<_> = instructions
             .iter()
             .filter_map(|instruction| match instruction.operation {
@@ -43,53 +102,22 @@ impl Compiler {
         {
             targets.insert(entry_pc);
         }
-        let mut compiler = Self::assemble(
-            &source,
-            entry_pc,
-            &instructions,
-            &targets,
-            &continuations,
-            aliases,
-            control::BranchLayout::Short,
-            chainable,
-        )?;
-        if !compiler.branches_fit()? {
-            let aliases = std::mem::take(&mut compiler.aliases);
-            // 丢弃上一遍的字节/恢复记录后再发射，不叠加两份产物的峰值占用。
-            drop(compiler);
-            compiler = Self::assemble(
-                &source,
-                entry_pc,
-                &instructions,
-                &targets,
-                &continuations,
-                aliases,
-                control::BranchLayout::Long,
-                chainable,
-            )?;
-            // 全长布局是任意短/长组合的跨度上界。缩短分支只移除四字节，
-            // 不会增加原分支 PC 到原目标 label 的绝对距离；至多三次发射。
-            let long = compiler.required_long_branches()?;
-            if long.len() < compiler.branch_sites.len() {
-                let aliases = std::mem::take(&mut compiler.aliases);
-                drop(compiler);
-                compiler = Self::assemble(
-                    &source,
-                    entry_pc,
-                    &instructions,
-                    &targets,
-                    &continuations,
-                    aliases,
-                    control::BranchLayout::Compact(long),
-                    chainable,
-                )?;
-            }
-        }
-        let chain_offset = compiler.chain_offset()?;
-        let mut layouts: Vec<_> = compiler.layouts.into_iter().collect();
+        targets
+    }
+
+    fn into_artifact(
+        self,
+        source: Source,
+        target: Target,
+        entry_pc: u64,
+        instruction_count: usize,
+        deferred: Vec<u64>,
+    ) -> Result<Artifact, CompileError> {
+        let chain_offset = self.chain_offset()?;
+        let mut layouts: Vec<_> = self.layouts.into_iter().collect();
         layouts.sort_unstable_by_key(|(_, index)| *index);
         let layouts = layouts.into_iter().map(|(layout, _)| layout).collect();
-        let code = compiler
+        let code = self
             .code
             .finalize()
             .map_err(|e| CompileError::Relocation(e.to_string()))?;
@@ -99,8 +127,8 @@ impl Compiler {
             deferred,
             target,
             code,
-            points: compiler.points,
-            instruction_count: instructions.len(),
+            points: self.points,
+            instruction_count,
             layouts,
             chain_offset,
         })
@@ -112,6 +140,7 @@ impl Compiler {
     )]
     fn assemble(
         source: &Source,
+        target: Target,
         entry_pc: u64,
         instructions: &[Instruction],
         targets: &BTreeSet<u64>,
@@ -134,6 +163,8 @@ impl Compiler {
             local_returns,
             points: Vec::new(),
             isa: source.isa(),
+            x64_address_width: target.x64_address_width(),
+            native_lse: target.native().lse(),
             stop,
             native,
             known_flags: None,
@@ -143,6 +174,7 @@ impl Compiler {
             active_memory: false,
             active_start: 0,
             sp_faults: Vec::new(),
+            x64_faults: Vec::new(),
             branch_sites: Vec::new(),
             branch_layout,
             aliases,
@@ -153,28 +185,7 @@ impl Compiler {
             compiler.code.dynamic_label(native.entry);
         }
         compiler.enter_aliases(entry_pc)?;
-        if instructions
-            .first()
-            .is_some_and(|first| first.pc != entry_pc)
-        {
-            let label = compiler.labels[&entry_pc];
-            dynasm!(compiler.code; .arch aarch64; b =>label);
-        }
-        let mut next_pc = instructions.first().map_or(entry_pc, |first| first.pc);
-        for instruction in instructions {
-            if instruction.pc != next_pc {
-                compiler.checkpoint(Pc::Guest(next_pc), 0, false);
-                compiler.exit(ExitKind::Fallthrough, Value::Immediate(next_pc), 0)?;
-            }
-            // 只为真实块内分支目标创建标签，不为每条普通指令建树节点。
-            if let Some(label) = compiler.labels.get(&instruction.pc).copied() {
-                compiler.code.dynamic_label(label);
-                compiler.known_flags = None;
-            }
-            compiler.checkpoint(Pc::Guest(instruction.pc), 0, false);
-            compiler.emit(instruction)?;
-            next_pc = instruction.next_pc();
-        }
+        compiler.emit_instructions(instructions, entry_pc)?;
         compiler.checkpoint(Pc::Guest(source.end()), 0, false);
         compiler.exit(ExitKind::Fallthrough, Value::Immediate(source.end()), 0)?;
         for (label, pc, length) in std::mem::take(&mut compiler.sp_faults) {
@@ -183,8 +194,39 @@ impl Compiler {
             compiler.exit(ExitKind::StackAlignment, Value::Immediate(pc), length)?;
         }
         compiler.finish_returns();
+        compiler.finish_x64_faults()?;
         compiler.finish_native(entry_pc);
         compiler.flush();
         Ok(compiler)
+    }
+
+    fn emit_instructions(
+        &mut self,
+        instructions: &[Instruction],
+        entry_pc: u64,
+    ) -> Result<(), CompileError> {
+        if instructions
+            .first()
+            .is_some_and(|first| first.pc != entry_pc)
+        {
+            let label = self.labels[&entry_pc];
+            dynasm!(self.code; .arch aarch64; b =>label);
+        }
+        let mut next_pc = instructions.first().map_or(entry_pc, |first| first.pc);
+        for instruction in instructions {
+            if instruction.pc != next_pc {
+                self.checkpoint(Pc::Guest(next_pc), 0, false);
+                self.exit(ExitKind::Fallthrough, Value::Immediate(next_pc), 0)?;
+            }
+            // 只为真实块内分支目标创建标签，不为每条普通指令建树节点。
+            if let Some(label) = self.labels.get(&instruction.pc).copied() {
+                self.code.dynamic_label(label);
+                self.known_flags = None;
+            }
+            self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+            self.emit(instruction)?;
+            next_pc = instruction.next_pc();
+        }
+        Ok(())
     }
 }

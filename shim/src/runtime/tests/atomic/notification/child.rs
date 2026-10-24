@@ -1,43 +1,25 @@
 use super::*;
-use std::fs::File;
 
 pub(super) fn run(variant: u8) -> ! {
     assert!(variant < 2);
-    let parent: i32 = std::env::var("SHIM_CAS_NOTICE_PARENT")
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert_eq!(
-        unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) },
-        0
-    );
-    assert_eq!(unsafe { libc::getppid() }, parent);
     let mask = mask::install();
-    let receiver = unsafe { OwnedFd::from_raw_fd(CONTROL) };
-    rustix::io::fcntl_setfd(&receiver, rustix::io::FdFlags::CLOEXEC).unwrap();
-    let mut output = unsafe { File::from_raw_fd(METADATA) };
+    let (receiver, mut output) = notice::child_io();
     let mut fixture = Fixture::new();
     fixture.thread.bind_interrupt(receiver).unwrap();
     assert!(!fixture.thread.acknowledge_interrupt().unwrap());
     super::mask::verify(mask);
-    let case = if variant == 0 {
-        Case {
-            size: 3,
-            acquire: true,
-            release: true,
-            expected: 0,
-            desired: 1,
-            base: 2,
-        }
+    let (expected, desired, base) = if variant == 0 {
+        (0, 1, 2)
     } else {
-        Case {
-            size: 3,
-            acquire: true,
-            release: true,
-            expected: 16,
-            desired: 17,
-            base: 28,
-        }
+        (16, 17, 28)
+    };
+    let case = Case {
+        size: 3,
+        acquire: true,
+        release: true,
+        expected,
+        desired,
+        base,
     };
     let code = fixture.publish(Fixture::artifact(&[case.word()]));
     let probe = fixture.publish(
@@ -49,7 +31,7 @@ pub(super) fn run(variant: u8) -> ! {
     );
     fixture.reset(INITIAL);
     let mut state = case.input();
-    let before = state.clone();
+    let expected = fixture.completed(case.after(&state, INITIAL), PC + 4);
     let message = AtomicU32::new(PREP);
     let start = code.mapping.execute.as_ptr() as u64 + code.offset as u64;
     let access = code
@@ -59,29 +41,8 @@ pub(super) fn run(variant: u8) -> ! {
         .find(|point| point.memory)
         .unwrap();
     let target = start + u64::from(access.end);
-    writeln!(
-        output,
-        "{} {} {} {}",
-        std::process::id(),
-        unsafe { libc::syscall(libc::SYS_gettid) },
-        target,
-        &message as *const AtomicU32 as usize
-    )
-    .unwrap();
-    output.flush().unwrap();
-    // All allocation, Arc operations and pipe binding finish before single-step.
-    ptrace::request(api::PTRACE_TRACEME, 0, 0, 0).unwrap();
-    assert_eq!(
-        unsafe {
-            libc::syscall(
-                libc::SYS_tgkill,
-                libc::getpid(),
-                libc::syscall(libc::SYS_gettid),
-                libc::SIGSTOP,
-            )
-        },
-        0
-    );
+    notice::stop(&mut output, target, &message);
+    // SAFETY: The fixture owns the aligned window, live message, code and interrupt pipe.
     assert_eq!(
         unsafe {
             fixture.thread.execute(
@@ -95,57 +56,57 @@ pub(super) fn run(variant: u8) -> ! {
         .unwrap(),
         Stop::Interrupted
     );
-    let mut expected = fixture.completed(case.after(&before, INITIAL), PC + 4);
-    assert_eq!(
-        state, expected,
-        "committed CAS must not be rolled back or executed twice"
-    );
+    assert_eq!(state, expected);
     assert_eq!(message.load(Ordering::Acquire), PREP);
-    let memory = unsafe { ((fixture.window.base() + OFFSET) as *const u64).read() };
-    assert_eq!(memory, DESIRED);
+    verify_pending(&mut fixture, &probe, &mut state, &message, expected);
+    drop(fixture);
+    notice::finish(&format!(
+        "CAS variant={variant} target={target:#x}: full Frame/memory/Msg/pending/ack"
+    ));
+}
+
+fn verify_pending(
+    fixture: &mut Fixture,
+    probe: &Executable,
+    state: &mut Frame,
+    message: &AtomicU32,
+    mut expected: Frame,
+) {
+    // SAFETY: OFFSET is a readable u64 within the fixture's stopped guest window.
+    assert_eq!(
+        unsafe { ((fixture.window.base() + OFFSET) as *const u64).read() },
+        DESIRED
+    );
+    // SAFETY: The same live window and message remain owned while the notice is pending.
     assert_eq!(
         unsafe {
-            fixture.thread.execute(
-                &probe,
-                &mut state,
-                fixture.window.base(),
-                Some(&message),
-                None,
-            )
+            fixture
+                .thread
+                .execute(probe, state, fixture.window.base(), Some(message), None)
         }
         .unwrap(),
         Stop::Interrupted
     );
     expected.pc = 0x2000;
-    assert_eq!(
-        state, expected,
-        "pending control notice must stop the next entry"
-    );
+    assert_eq!(state, &expected);
     assert!(fixture.thread.acknowledge_interrupt().unwrap());
+    // SAFETY: The acknowledged pipe leaves this finite NOP probe free to terminate.
     assert_eq!(
         unsafe {
-            fixture.thread.execute(
-                &probe,
-                &mut state,
-                fixture.window.base(),
-                Some(&message),
-                None,
-            )
+            fixture
+                .thread
+                .execute(probe, state, fixture.window.base(), Some(message), None)
         }
         .unwrap(),
         Stop::Boundary(ExitKind::Fallthrough)
     );
     expected.pc = 0x2004;
-    assert_eq!(state, expected);
+    assert_eq!(state, &expected);
     assert_eq!(message.load(Ordering::Acquire), PREP);
     assert!(!fixture.thread.acknowledge_interrupt().unwrap());
+    // SAFETY: Execution is stopped and OFFSET still identifies the owned readable u64.
     assert_eq!(
         unsafe { ((fixture.window.base() + OFFSET) as *const u64).read() },
         DESIRED
     );
-    drop(fixture);
-    eprintln!(
-        "CAS_NOTICE_OK variant={variant} target={target:#x}: full Frame/memory/Msg/pending/ack"
-    );
-    unsafe { libc::_exit(73) }
 }

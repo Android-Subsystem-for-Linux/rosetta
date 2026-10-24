@@ -4,6 +4,7 @@ mod calls;
 mod condition;
 mod native;
 mod range;
+mod x64;
 
 pub(super) use calls::ReturnLabels;
 pub(super) use native::NativeLabels;
@@ -28,7 +29,9 @@ impl Compiler {
         condition: Option<Condition>,
     ) -> Result<(), CompileError> {
         if self.isa == Isa::X64 && matches!(kind, ExitKind::Call | ExitKind::Return) {
-            return Err(CompileError::Unsupported("x64 call/ret"));
+            return Err(CompileError::Unsupported(
+                "x64 CALL/RET require explicit guest stack effects",
+            ));
         }
         if self.isa == Isa::A64 && condition.is_none() {
             if kind == ExitKind::Call

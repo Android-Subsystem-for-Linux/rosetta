@@ -23,7 +23,9 @@ fn generated_guest_load_uses_the_projection_and_faults_precisely_after_unmap() {
         u64::MAX,
         0,
     ];
+    // SAFETY: This test exclusively owns the reserved page and has no active execution.
     assert_eq!(unsafe { space.map(arguments) }.unwrap(), 4096);
+    // SAFETY: host is an aligned writable u64 in the newly mapped owned page.
     unsafe { (host as *mut u64).write(0xf92a_47c5_36e1_b08d) };
     let initial = || {
         let mut state = frame(Isa::A64);
@@ -36,23 +38,56 @@ fn generated_guest_load_uses_the_projection_and_faults_precisely_after_unmap() {
     expected.gpr[0] = 0xf92a_47c5_36e1_b08d;
     expected.pc = 0x1004;
     expected.window_base = base;
+    // SAFETY: The live AddressSpace owns the aligned window and finite load snippet.
     assert_eq!(
         unsafe { thread.run(&code, &mut state, base) }.unwrap(),
         Stop::Boundary(ExitKind::Fallthrough)
     );
     assert_eq!(state, expected);
+    // SAFETY: The preceding guest access has stopped and no Rust reference aliases the page.
     unsafe { space.unmap(4096, 4096) }.unwrap();
     assert!(space.mapping(logical).unwrap().is_none());
     state = initial();
     expected = state.clone();
     expected.pc = 0x1000;
     expected.window_base = base;
+    // SAFETY: AddressSpace retains the inaccessible reservation for the deliberate fault.
     let Stop::Fault(fault) = unsafe { thread.run(&code, &mut state, base) }.unwrap() else {
         panic!("unmapped logical memory must fault on the actual generated load")
     };
+    // SAFETY: The same inaccessible reservation remains owned; no other oracle runs.
+    unsafe { check_unmapped_fault(&code, &fault, host, logical) };
+    assert_eq!(state, expected);
+    assert_eq!(space.window_base().unwrap(), base);
+    assert_eq!(space.host_address(logical, 8).unwrap(), host);
+    // SAFETY: The faulting access has stopped and the address space owns the whole range.
+    assert_eq!(unsafe { space.map(arguments) }.unwrap(), 4096);
+    state = initial();
+    expected = state.clone();
+    expected.gpr[0] = 0;
+    expected.pc = 0x1004;
+    expected.window_base = base;
+    // SAFETY: The fresh anonymous mapping is readable and the snippet terminates.
+    assert_eq!(
+        unsafe { thread.run(&code, &mut state, base) }.unwrap(),
+        Stop::Boundary(ExitKind::Fallthrough)
+    );
+    assert_eq!(state, expected);
+}
+
+unsafe fn check_unmapped_fault(code: &Executable, fault: &Fault, host: u64, logical: u64) {
     // 同进程、同线程、同 VA 的原生参照；厂商 SPF 内核对 PROT_NONE
     // 也可能报告 MAPERR，不能把 ACCERR 当成所有内核的固定答案。
-    let native = super::context_faults::native::reference(false, host as *mut u8, 0).unwrap();
+    // SAFETY: AddressSpace retains this inaccessible reservation after unmap;
+    // execution is stopped and this serial test is the sole oracle caller.
+    let native = unsafe {
+        super::context_faults::native::reference(
+            super::context_faults::native::Access::Load,
+            host as *mut u8,
+            0,
+        )
+    }
+    .unwrap();
     assert_eq!(native.pc, native.expected_pc);
     assert_eq!(native.address, host);
     assert_eq!((fault.signal(), fault.code()), (native.signal, native.code));
@@ -72,18 +107,4 @@ fn generated_guest_load_uses_the_projection_and_faults_precisely_after_unmap() {
                 + u64::from(memory_points[0].start)
         )
     );
-    assert_eq!(state, expected);
-    assert_eq!(space.window_base().unwrap(), base);
-    assert_eq!(space.host_address(logical, 8).unwrap(), host);
-    assert_eq!(unsafe { space.map(arguments) }.unwrap(), 4096);
-    state = initial();
-    expected = state.clone();
-    expected.gpr[0] = 0;
-    expected.pc = 0x1004;
-    expected.window_base = base;
-    assert_eq!(
-        unsafe { thread.run(&code, &mut state, base) }.unwrap(),
-        Stop::Boundary(ExitKind::Fallthrough)
-    );
-    assert_eq!(state, expected);
 }

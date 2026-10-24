@@ -60,6 +60,10 @@ impl ExecutionThread {
     /// 程序须能终止，或已绑定控制 pipe 且有外部通知来源。受控执行线程须屏蔽本模块
     /// 未托管的异步信号，避免通知藏在不受控宿主 handler 内后直接返回 guest。
     /// 同步故障返回 Fault，原生控制返回 Interrupted。
+    /// x64 当前保留 RFLAGS.TF/AC 的值，但尚未实现单步与 alignment-check 事件；
+    /// 调用方不能依赖这些事件。本入口不提供 CET、MPX 或 Linux x64 Hosted ABI。
+    /// x64 跨页写要求调用期间映射、权限和后备文件长度稳定；数据可以并发改变，
+    /// 但外部并发截短文件造成的精确写故障尚不支持。
     pub unsafe fn run(
         &mut self,
         executable: &Executable,
@@ -113,8 +117,27 @@ impl ExecutionThread {
         if let Some(stop) = stop? {
             return Ok(stop);
         }
+        Self::boundary(frame)
+    }
+
+    fn boundary(frame: &mut Frame) -> io::Result<Stop> {
         frame.materialize_flags().map_err(io::Error::other)?;
         let (kind, _) = ExitKind::decode(frame.exit).map_err(io::Error::other)?;
+        if matches!(
+            kind,
+            ExitKind::X64GeneralProtection | ExitKind::X64StackFault
+        ) {
+            if frame.isa() != crate::source::Isa::X64 {
+                return Err(io::Error::other("x64 software fault requires an x64 frame"));
+            }
+            return Ok(Stop::Fault(Fault::kernel(
+                if kind == ExitKind::X64StackFault {
+                    libc::SIGBUS
+                } else {
+                    libc::SIGSEGV
+                },
+            )));
+        }
         let software_fault = match kind {
             ExitKind::StackAlignment => Some((libc::SIGBUS, libc::BUS_ADRALN, frame.sp)),
             ExitKind::UndefinedInstruction => Some((

@@ -83,3 +83,44 @@ fn identity_keeps_native_and_guest_conditions_distinct() {
     assert_eq!(entries.len(), 3);
     assert_eq!(entries.get(&OFFLINE_DIT), Some(&(true, true)));
 }
+
+#[test]
+fn x64_address_model_is_explicit_and_part_of_the_artifact_target() {
+    use shim::{
+        backend::Compiler,
+        source::{Isa, Source},
+        target::X64AddressWidth,
+    };
+    let features = A64Features::new(false, false);
+    let base = Target::new(features, features).unwrap();
+    let source = Source::new(Isa::X64, 0x1000, &[0x90][..]).unwrap();
+    assert!(Compiler::compile(source.clone(), base).is_err());
+    let narrow = base.with_x64_address_width(X64AddressWidth::Bits48);
+    let wide = base.with_x64_address_width(X64AddressWidth::Bits57);
+    assert_ne!(narrow, wide);
+    for target in [narrow, wide] {
+        assert_eq!(
+            Compiler::compile(source.clone(), target).unwrap().target(),
+            target
+        );
+    }
+    for (width, low, high) in [
+        (
+            X64AddressWidth::Bits48,
+            0x0000_7fff_ffff_ffff,
+            0xffff_8000_0000_0000,
+        ),
+        (
+            X64AddressWidth::Bits57,
+            0x00ff_ffff_ffff_ffff,
+            0xff00_0000_0000_0000,
+        ),
+    ] {
+        for address in [0, low, high, u64::MAX] {
+            assert!(width.is_canonical(address));
+        }
+        for address in [low + 1, high - 1] {
+            assert!(!width.is_canonical(address));
+        }
+    }
+}

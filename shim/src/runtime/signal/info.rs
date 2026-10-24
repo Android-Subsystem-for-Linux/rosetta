@@ -37,6 +37,15 @@ pub struct Fault {
 }
 
 impl Fault {
+    pub(crate) fn kernel(signal: i32) -> Self {
+        let mut info = SignalInfo::event(signal);
+        info.bytes[CODE..CODE + 4].copy_from_slice(&libc::SI_KERNEL.to_ne_bytes());
+        Self {
+            info,
+            native_pc: None,
+            syndrome: None,
+        }
+    }
     pub fn info(&self) -> &SignalInfo {
         &self.info
     }

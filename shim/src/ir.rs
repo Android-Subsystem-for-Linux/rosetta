@@ -4,7 +4,7 @@
 mod control;
 mod memory;
 mod system;
-pub use control::{Condition, ExitKind, InvalidExit};
+pub use control::{Condition, ControlTarget, ExitKind, InvalidExit};
 pub use memory::{
     Address, AddressIndex, Extend, IndexMode, LoadExtension, MemoryAddress, MemoryDirection,
     Ordering, Rmw, SimdRegisters, SimdWidth,
@@ -69,6 +69,14 @@ pub enum Flags {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Operation {
+    /// 先捕获旧操作数的目标，再把完整返回地址压入 guest RSP。
+    X64Call {
+        target: ControlTarget,
+    },
+    /// 从 guest RSP 读取目标，并弹出返回地址与无符号立即数字节数。
+    X64Return {
+        pop_bytes: u16,
+    },
     /// 前端确认无访存或控制流，只允许普通数据处理及显式实现的
     /// guest 托管 PSTATE 访问（当前为 DIT）；不能借用其他宿主系统状态。
     /// 寄存器仍由后端核对，托管状态由 Target 对应的执行边界维护。

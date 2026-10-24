@@ -1,6 +1,12 @@
 //! 条件与可精确重试的冷出口；维护地址由完整现场中的原 Xt 取得。
 
-use super::Register;
+use super::{Address, Register, Value};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ControlTarget {
+    Value(Value),
+    Memory(Address),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Condition {
@@ -36,6 +42,10 @@ pub enum ExitKind {
     },
     /// 真正到达尚未实现的合法指令时报告能力错误；不是 guest SIGILL。
     UnsupportedInstruction,
+    /// x64 非 canonical 控制目标或数据地址；保留本指令 PC。
+    X64GeneralProtection,
+    /// x64 隐含栈访问越过 canonical 线性地址范围。
+    X64StackFault,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -56,6 +66,8 @@ impl ExitKind {
             Self::StackAlignment => (6, 0),
             Self::UndefinedInstruction => (7, 0),
             Self::UnsupportedInstruction => (9, 0),
+            Self::X64GeneralProtection => (10, 0),
+            Self::X64StackFault => (11, 0),
             Self::CacheInvalidate { address } => (
                 8,
                 match address {
@@ -90,11 +102,14 @@ impl ExitKind {
                 },
             },
             9 => Self::UnsupportedInstruction,
+            10 => Self::X64GeneralProtection,
+            11 => Self::X64StackFault,
             _ => return Err(InvalidExit),
         };
         let length = (value >> 8) as u8;
         if length > 15
             || (matches!(kind, Self::Syscall | Self::InstructionSync) && length == 0)
+            || (matches!(kind, Self::X64GeneralProtection | Self::X64StackFault) && length == 0)
             || (matches!(
                 kind,
                 Self::StackAlignment

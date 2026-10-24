@@ -41,7 +41,7 @@ ndk = { version = "0.9", default-features = false, features = ["api-level-26"] }
 ndk-sys = "0.6"
 [target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
 # 复用 libc 未覆盖的 Linux UAPI 常量，不重复生成已有定义。
-linux-raw-sys = { version = "0.12", features = ["ptrace"] }
+linux-raw-sys = { version = "0.12", features = ["ptrace", "elf_uapi"] }
 
 # 接口和共享消息生成工具保留；新执行端的完整生成接入仍须落实。
 [build-dependencies]

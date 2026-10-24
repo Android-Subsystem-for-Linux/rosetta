@@ -49,10 +49,12 @@ flowchart LR
     F --> I["共享 IR：寄存器、标志、访存与控制流"]
     I --> B["A64 后端"]
     B --> S["shim 执行与精确恢复"]
-    S <-->|"syscall / 故障"| K["Sentry"]
+    S --> R["Frame 与执行边界：Stop"]
 ```
 
-x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前只覆盖 MOV、LEA、部分整数运算、Jcc 和 syscall 边界；CALL/RET、完整标志、SIMD/x87、原子与自修改代码检测尚未实现，不能运行普通 Linux 程序。Box64 官方测试通过只能记为 Box64 自身或旧产品的结果，不能记为这个前端的结果。
+x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前覆盖 MOV、LEA、部分整数运算、near CALL/RET、全部16种Jcc条件和 syscall 边界。CALL/RET 使用真实 guest 栈；Jcc 可以读取任意入口或控制流合流的 RFLAGS，见[控制流与标志](codegen.md#x64-控制流与标志)。完整指令、SIMD/x87、原子、自修改代码检测和 Linux Hosted ABI 尚未实现，不能运行普通 Linux 程序。
+
+原版Box64作为普通A64输入运行的官方测试只证明A64覆盖，不能记为新shim直接执行x64的结果。
 
 现行 a64shim 产品的 Box64 路径见 [Box64](../x64/box64.md)。
 
@@ -64,7 +66,7 @@ x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前�
 | A64 访存 | 整数单寄存器、成对、SIMD 单/成对与 structure/lane（LD1–LD4/ST1–ST4、LDnR）、literal、预取、独占、有序、LSE 原子。LDNP/STNP、STGP、SVE/SME、LDTR/STTR、CASP 未实现，明确报错 |
 | A64 控制流 | 区域、调用区域、跨产物原生分派。跨冷边界的独占进展未解决 |
 | A64 系统指令 | 显式白名单，见[系统指令](codegen.md#系统指令) |
-| x64 前端 | MOV、LEA、部分整数运算、Jcc、syscall 边界；没有 CALL/RET、完整标志、SIMD/x87、原子、自修改代码检测，不能运行普通 Linux 程序 |
+| x64 前端 | MOV、LEA、部分整数运算、near CALL/RET、任意入口Jcc和syscall边界；仍缺完整指令/标志行为、SIMD/x87、原子、自修改代码检测及Linux Hosted ABI，不能运行普通 Linux 程序 |
 | 代码缓存 | 进程内追加发布，满额整体回收后按需重编译（[Arena](hosted.md#取码与产物复用)），没有按热度的局部淘汰。持久 SQLite/AOT 缓存未实现 |
 | 线程与进程 | Hosted 的 Create/Start/停止已实现；fork/clone/vfork/exec 的完整生命周期、线程迁移与非局部跳转未验收 |
 | 产品 | APK/Worker 未切换；完整 gVisor baseline 与产品普通软件均未在 shim 上运行 |

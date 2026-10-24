@@ -8,12 +8,27 @@ use super::{Aliases, CompileError, Slot};
 use crate::ir::*;
 
 impl Aliases {
+    // 穷举操作到寄存器使用的映射表：新增 IR 变体必须在同一 match 补齐。
     pub(super) fn usage(
         instructions: &[Instruction],
     ) -> Result<(u32, u32, Vec<Slot>), CompileError> {
         let (mut gpr, mut vectors, mut slots) = (0, 0, Vec::new());
         for instruction in instructions {
             match instruction.operation {
+                Operation::X64Call { target } => {
+                    Self::use_register(Register::Gpr(4), &mut gpr, &mut slots)?;
+                    match target {
+                        ControlTarget::Value(value) => {
+                            Self::use_value(value, &mut gpr, &mut slots)?
+                        }
+                        ControlTarget::Memory(address) => {
+                            Self::use_address(address, &mut gpr, &mut slots)?
+                        }
+                    }
+                }
+                Operation::X64Return { .. } => {
+                    Self::use_register(Register::Gpr(4), &mut gpr, &mut slots)?;
+                }
                 Operation::A64 {
                     word, registers, ..
                 } => {

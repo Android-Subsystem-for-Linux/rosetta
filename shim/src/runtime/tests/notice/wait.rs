@@ -1,4 +1,5 @@
 use super::*;
+use std::{io::Read, time::Duration};
 
 impl Child {
     pub fn wait_stop(&mut self) -> i32 {
@@ -6,6 +7,7 @@ impl Child {
         loop {
             self.deadline();
             let mut status = 0;
+            // SAFETY: tid is the traced child thread; status is writable for waitpid.
             let waited = unsafe { libc::waitpid(tid, &mut status, libc::__WALL | libc::WNOHANG) };
             if waited == tid {
                 self.trace.push_str(&format!("wait={status:#x}\n"));
@@ -13,17 +15,17 @@ impl Child {
                     return libc::WSTOPSIG(status);
                 }
                 self.reaped_thread = true;
-                panic!("CAS child ended before selected notification: {status:#x}");
+                panic!("notice child ended before selected notification: {status:#x}");
             }
             if waited < 0 {
                 let error = io::Error::last_os_error();
                 if error.raw_os_error() != Some(libc::EINTR)
                     && error.raw_os_error() != Some(libc::ECHILD)
                 {
-                    panic!("CAS wait: {error}");
+                    panic!("notice wait: {error}");
                 }
                 if let Some(status) = self.process.try_wait().unwrap() {
-                    panic!("CAS child: {status}");
+                    panic!("notice child: {status}");
                 }
             }
             std::thread::sleep(Duration::from_micros(50));
@@ -35,24 +37,7 @@ impl Child {
         while !self.reaped_thread || exited.is_none() {
             self.deadline();
             if !self.reaped_thread {
-                let mut status = 0;
-                let result = unsafe {
-                    libc::waitpid(self.tid.unwrap(), &mut status, libc::__WALL | libc::WNOHANG)
-                };
-                if result == self.tid.unwrap() {
-                    assert!(
-                        !libc::WIFSTOPPED(status),
-                        "unexpected completion stop={status:#x}"
-                    );
-                    self.reaped_thread = true;
-                } else if result < 0 {
-                    let error = io::Error::last_os_error();
-                    if error.raw_os_error() == Some(libc::ECHILD) {
-                        self.reaped_thread = true;
-                    } else {
-                        assert_eq!(error.raw_os_error(), Some(libc::EINTR));
-                    }
-                }
+                self.reap_thread();
             }
             if exited.is_none() {
                 exited = self.process.try_wait().unwrap();
@@ -69,7 +54,27 @@ impl Child {
         self.trace.push_str(&stderr);
         self.complete = true;
         assert_eq!(exited.unwrap().code(), Some(73), "{}", self.trace);
-        assert!(stderr.contains("CAS_NOTICE_OK"), "{}", self.trace);
         eprint!("{stderr}");
+    }
+
+    fn reap_thread(&mut self) {
+        let tid = self.tid.unwrap();
+        let mut status = 0;
+        // SAFETY: tid is the traced child thread; status is writable for waitpid.
+        let result = unsafe { libc::waitpid(tid, &mut status, libc::__WALL | libc::WNOHANG) };
+        if result == tid {
+            assert!(
+                !libc::WIFSTOPPED(status),
+                "unexpected completion stop={status:#x}"
+            );
+            self.reaped_thread = true;
+        } else if result < 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ECHILD) {
+                self.reaped_thread = true;
+            } else {
+                assert_eq!(error.raw_os_error(), Some(libc::EINTR));
+            }
+        }
     }
 }

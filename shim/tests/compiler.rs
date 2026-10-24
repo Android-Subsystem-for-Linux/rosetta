@@ -130,7 +130,8 @@ fn a64_retains_simple_words_and_x64_branches_are_direct() {
             A64Features::new(false, false),
             A64Features::new(false, false),
         )
-        .unwrap(),
+        .unwrap()
+        .with_x64_address_width(shim::target::X64AddressWidth::Bits48),
     )
     .unwrap();
     assert_eq!(artifact.instruction_count(), 3);

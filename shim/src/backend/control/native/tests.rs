@@ -13,7 +13,9 @@ use crate::{
 
 fn target() -> Target {
     let features = A64Features::new(false, false);
-    Target::new(features, features).unwrap()
+    Target::new(features, features)
+        .unwrap()
+        .with_x64_address_width(crate::target::X64AddressWidth::Bits48)
 }
 
 fn artifact(start: u64, words: &[u32]) -> Artifact {

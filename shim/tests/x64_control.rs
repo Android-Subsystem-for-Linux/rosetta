@@ -1,0 +1,270 @@
+//! x86 near 控制转移的独立编码向量；执行与故障验证由 runtime 设备测试完成。
+use shim::{
+    backend::Compiler,
+    frontend,
+    ir::{Address, AddressIndex, ControlTarget, Extend, Operation, Register, Tls, Value},
+    recovery::Pc,
+    source::{Isa, Source},
+    target::{A64Features, Target, X64AddressWidth},
+};
+
+const PC: u64 = 0x1003;
+
+fn decode(bytes: &[u8]) -> shim::ir::Instruction {
+    frontend::decode(Isa::X64, bytes, PC, A64Features::new(false, false)).unwrap()
+}
+
+#[test]
+fn relative_and_register_calls_keep_their_actual_instruction_lengths() {
+    for (bytes, target) in [
+        (vec![0xe8, 0x10, 0, 0, 0], Value::Immediate(PC + 21)),
+        (vec![0xe8, 0xfb, 0xff, 0xff, 0xff], Value::Immediate(PC)),
+        (vec![0xff, 0xd0], Value::Register(Register::Gpr(0))),
+        (vec![0xff, 0xd4], Value::Register(Register::Gpr(4))),
+        (vec![0x41, 0xff, 0xd7], Value::Register(Register::Gpr(15))),
+    ] {
+        let instruction = decode(&bytes);
+        assert_eq!(instruction.length as usize, bytes.len());
+        assert_eq!(
+            instruction.operation,
+            Operation::X64Call {
+                target: ControlTarget::Value(target)
+            }
+        );
+    }
+}
+
+#[test]
+fn memory_calls_keep_effective_addresses_in_the_multi_effect_operation() {
+    let cases = [
+        (
+            vec![0xff, 0x54, 0x24, 0xf8],
+            Address {
+                base: Value::Register(Register::Gpr(4)),
+                index: None,
+                displacement: -8,
+                address32: false,
+                segment: None,
+            },
+        ),
+        (
+            vec![0xff, 0x54, 0x4c, 8],
+            Address {
+                base: Value::Register(Register::Gpr(4)),
+                index: Some(AddressIndex {
+                    register: Register::Gpr(1),
+                    extend: Extend::Lsl,
+                    shift: 1,
+                }),
+                displacement: 8,
+                address32: false,
+                segment: None,
+            },
+        ),
+        (
+            vec![0xff, 0x15, 0xf0, 0xff, 0xff, 0xff],
+            Address {
+                base: Value::Immediate(PC + 6),
+                index: None,
+                displacement: -16,
+                address32: false,
+                segment: None,
+            },
+        ),
+        (
+            vec![0x64, 0x67, 0xff, 0x50, 0x10],
+            Address {
+                base: Value::Register(Register::Gpr(0)),
+                index: None,
+                displacement: 16,
+                address32: true,
+                segment: Some(Tls::Fs),
+            },
+        ),
+        (
+            vec![0x65, 0xff, 0x10],
+            Address {
+                base: Value::Register(Register::Gpr(0)),
+                index: None,
+                displacement: 0,
+                address32: false,
+                segment: Some(Tls::Gs),
+            },
+        ),
+    ];
+    for (bytes, address) in cases {
+        let instruction = decode(&bytes);
+        assert_eq!(instruction.length as usize, bytes.len());
+        assert_eq!(
+            instruction.operation,
+            Operation::X64Call {
+                target: ControlTarget::Memory(address)
+            }
+        );
+    }
+}
+
+#[test]
+fn returns_keep_an_unsigned_stack_adjustment() {
+    for (bytes, pop_bytes) in [
+        (vec![0xc3], 0),
+        (vec![0xc2, 0, 0], 0),
+        (vec![0xc2, 0, 0x80], 0x8000),
+        (vec![0xc2, 0xff, 0xff], 0xffff),
+        (vec![0x67, 0xc3], 0),
+        (vec![0xf3, 0xc3], 0),
+        (vec![0xf2, 0xc3], 0),
+        (vec![0xf2, 0xc2, 0xff, 0xff], 0xffff),
+    ] {
+        let instruction = decode(&bytes);
+        assert_eq!(instruction.length as usize, bytes.len());
+        assert_eq!(instruction.operation, Operation::X64Return { pop_bytes });
+    }
+}
+
+#[test]
+fn far_operand_size_and_lock_forms_do_not_silently_become_near_transfers() {
+    for bytes in [
+        &[0xff, 0x18][..],
+        &[0x9a, 0, 0, 0, 0, 0, 0][..],
+        &[0xcb][..],
+        &[0xca, 8, 0][..],
+        &[0x66, 0xff, 0xd0][..],
+        &[0x66, 0xc3][..],
+        &[0xf0, 0xff, 0xd0][..],
+        &[0xf0, 0xc3][..],
+        &[0xf3, 0xc2, 8, 0][..],
+    ] {
+        assert!(
+            frontend::decode(Isa::X64, bytes, PC, A64Features::new(false, false)).is_err(),
+            "bytes={bytes:02x?}"
+        );
+    }
+}
+
+#[test]
+fn call_and_return_emit_recoverable_guest_memory_effects_without_native_bl() {
+    for lse in [false, true] {
+        let features = A64Features::new(false, lse);
+        let target = Target::new(features, features)
+            .unwrap()
+            .with_x64_address_width(X64AddressWidth::Bits48);
+        for (bytes, accesses, call) in [
+            (&[0xe8, 0x10, 0, 0, 0][..], 1, true),
+            (&[0xff, 0xd4][..], 1, true),
+            (&[0xff, 0x54, 0x24, 0xf8][..], 2, true),
+            (&[0xc3][..], 1, false),
+            (&[0xc2, 0xff, 0xff][..], 1, false),
+        ] {
+            let artifact =
+                Compiler::compile(Source::new(Isa::X64, PC, bytes).unwrap(), target).unwrap();
+            inspect_memory(&artifact, accesses, call, lse);
+            for word in artifact.code().as_chunks::<4>().0 {
+                let word = u32::from_le_bytes(*word);
+                assert_ne!(word & 0xfc00_0000, 0x9400_0000, "native BL {word:08x}");
+                assert_ne!(word & 0xffff_fc1f, 0xd63f_0000, "native BLR {word:08x}");
+            }
+        }
+    }
+}
+
+fn inspect_memory(artifact: &shim::backend::Artifact, accesses: usize, call: bool, lse: bool) {
+    let mut data = 0;
+    let mut probes = 0;
+    let mut push_end = None;
+    for point in artifact.state_points().iter().filter(|point| point.memory) {
+        assert_eq!(point.pc, Pc::Guest(PC));
+        let words: Vec<_> = artifact.code()[point.start as usize..point.end as usize]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| u32::from_le_bytes(*word))
+            .collect();
+        match words.as_slice() {
+            [0xf900_0211] => {
+                data += 1;
+                push_end = Some(point.end);
+            } // STR X17,[X16].
+            [0xf940_0211] => data += 1,          // LDR X17,[X16].
+            [0x08bf_7e1f] if lse => probes += 1, // CASB WZR,WZR,[X16].
+            [0x085f_7e00, 0x0811_7e00] if !lse => probes += 1, // LDXRB; STXRB same byte.
+            other => panic!("unaccounted memory sequence {other:08x?}"),
+        }
+    }
+    assert_eq!(data, accesses);
+    assert_eq!(probes, if call { 2 } else { 0 });
+    let commit = artifact
+        .state_points()
+        .iter()
+        .find(|point| point.pc == Pc::Target)
+        .unwrap();
+    if call {
+        assert_eq!(
+            Some(commit.start),
+            push_end,
+            "only the real return-address STR commits CALL"
+        );
+    } else {
+        assert_eq!(push_end, None);
+    }
+}
+
+#[test]
+fn constant_memory_call_addresses_have_no_runtime_calculation_or_range_branch() {
+    let features = A64Features::new(false, false);
+    let target = Target::new(features, features)
+        .unwrap()
+        .with_x64_address_width(X64AddressWidth::Bits48);
+    for (pc, bytes) in [
+        (PC, vec![0xff, 0x15, 0xf7, 0xf3, 0xff, 0xff]),
+        (PC, vec![0xff, 0x14, 0x25, 0, 4, 0, 0]),
+        (
+            0x1_0000_1003,
+            vec![0x67, 0xff, 0x15, 0xf6, 0xf3, 0xff, 0xff],
+        ),
+    ] {
+        let artifact =
+            Compiler::compile(Source::new(Isa::X64, pc, bytes).unwrap(), target).unwrap();
+        let load = artifact
+            .state_points()
+            .iter()
+            .find(|point| point.memory)
+            .unwrap();
+        // MOV X16,#0x400; ADD X16,X27,X16; DMB ISH; LDR X17,[X16].
+        let expected = [0xd280_8010u32, 0x8b10_0370, 0xd503_3bbf, 0xf940_0211];
+        let words: Vec<_> = artifact.code()[..load.end as usize]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| u32::from_le_bytes(*word))
+            .collect();
+        assert_eq!(words, expected, "constant target slot at pc={pc:#x}");
+    }
+}
+
+#[test]
+fn noncanonical_constant_memory_call_never_emits_a_guest_access() {
+    let features = A64Features::new(false, false);
+    for width in [X64AddressWidth::Bits48, X64AddressWidth::Bits57] {
+        let target = Target::new(features, features)
+            .unwrap()
+            .with_x64_address_width(width);
+        let edge = 1u64 << (width.bits() - 1);
+        for (pc, displacement) in [
+            (edge - 8, 2i32),
+            (edge - 8, -2),
+            (0u64.wrapping_sub(edge), -10),
+        ] {
+            let mut bytes = vec![0xff, 0x15];
+            bytes.extend(displacement.to_le_bytes());
+            let artifact =
+                Compiler::compile(Source::new(Isa::X64, pc, bytes).unwrap(), target).unwrap();
+            assert!(
+                artifact
+                    .state_points()
+                    .iter()
+                    .all(|point| !point.memory && point.pc != Pc::Target)
+            );
+        }
+    }
+}

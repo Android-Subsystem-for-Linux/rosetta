@@ -26,6 +26,23 @@ pub struct Address {
     pub segment: Option<Tls>,
 }
 
+impl Address {
+    pub(crate) fn constant(self) -> Option<u64> {
+        let Value::Immediate(base) = self.base else {
+            return None;
+        };
+        if self.index.is_some() || self.segment.is_some() {
+            return None;
+        }
+        let address = base.wrapping_add(self.displacement as u64);
+        Some(if self.address32 {
+            u64::from(address as u32)
+        } else {
+            address
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Extend {
     Uxtw,

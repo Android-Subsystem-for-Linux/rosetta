@@ -39,6 +39,8 @@ str x12, [x28, #96]
 str x13, [x28, #104]
 str x14, [x28, #112]
 str x15, [x28, #120]
+ldr x16, [x28, #{isa}]
+cbnz x16, 2f
 str x19, [x28, #152]
 str x20, [x28, #160]
 str x21, [x28, #168]
@@ -49,8 +51,6 @@ str x25, [x28, #200]
 str x26, [x28, #208]
 str x29, [x28, #232]
 str x30, [x28, #240]
-ldr x16, [x28, #{isa}]
-cbnz x16, 2f
 mrs x0, nzcv
 sub x17, sp, x27
 str x17, [x28, #{sp}]

@@ -1,8 +1,28 @@
 //! 显式的编译与执行条件，不探测构建主机，也不代表指令已获实现。
-//! 当前跟踪 DIT 与原生 LSE 条件，不代表已实现或校验全部 A64 扩展。
+//! A64 跟踪 DIT/LSE；x64 显式选择线性地址宽度，不借用宿主地址模型。
 #![forbid(unsafe_code)]
 
 use crate::state::Frame;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum X64AddressWidth {
+    Bits48,
+    Bits57,
+}
+
+impl X64AddressWidth {
+    pub const fn bits(self) -> u8 {
+        match self {
+            Self::Bits48 => 48,
+            Self::Bits57 => 57,
+        }
+    }
+
+    pub const fn is_canonical(self, address: u64) -> bool {
+        let shift = 64 - self.bits();
+        (((address << shift) as i64) >> shift) as u64 == address
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct A64Features {
@@ -31,6 +51,7 @@ pub struct Target {
     native: A64Features,
     /// A64 guest 已获承诺的特性，与宿主可用特性分别描述。
     guest_a64: A64Features,
+    x64_address_width: Option<X64AddressWidth>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -54,7 +75,21 @@ impl Target {
         if guest_a64.lse && !native.lse {
             return Err(TargetError::GuestLseRequiresNative);
         }
-        Ok(Self { native, guest_a64 })
+        Ok(Self {
+            native,
+            guest_a64,
+            x64_address_width: None,
+        })
+    }
+
+    /// guest 线性地址模型，与宿主 VA 宽度和窗口容量无关。
+    pub const fn with_x64_address_width(mut self, width: X64AddressWidth) -> Self {
+        self.x64_address_width = Some(width);
+        self
+    }
+
+    pub const fn x64_address_width(self) -> Option<X64AddressWidth> {
+        self.x64_address_width
     }
 
     pub const fn native(self) -> A64Features {

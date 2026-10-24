@@ -14,7 +14,9 @@ fn compile(isa: Isa, bytes: Vec<u8>) -> Artifact {
     let features = A64Features::new(false, false);
     Compiler::compile(
         Source::new(isa, 0, bytes).unwrap(),
-        Target::new(features, features).unwrap(),
+        Target::new(features, features)
+            .unwrap()
+            .with_x64_address_width(shim::target::X64AddressWidth::Bits48),
     )
     .unwrap()
 }

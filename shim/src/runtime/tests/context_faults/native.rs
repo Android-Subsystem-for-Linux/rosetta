@@ -6,6 +6,48 @@ mod parent;
 pub(in crate::runtime::tests) use parent::reference;
 
 const MAGIC: u64 = 0x4e41_5449_5645_4553;
+const PACKET_BYTES: usize = 200;
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::runtime::tests) enum Access {
+    Load,
+    Store,
+    StoreByte,
+    ExclusiveByte,
+}
+
+impl Access {
+    fn site(self) -> u64 {
+        match self {
+            Self::Load => shim_esr_control_load_site as *const () as u64,
+            Self::Store => shim_esr_control_store as *const () as u64,
+            Self::StoreByte => shim_esr_control_store_byte as *const () as u64,
+            Self::ExclusiveByte => shim_esr_control_exclusive_site as *const () as u64,
+        }
+    }
+
+    fn resume(self) -> u64 {
+        self.site()
+            + if matches!(self, Self::ExclusiveByte) {
+                8
+            } else {
+                4
+            }
+    }
+
+    unsafe fn enter(self, address: *mut u8, value: u64) {
+        // SAFETY: The caller owns the mapping and has installed the matching fault
+        // capture handler. Every native routine uses only volatile ABI registers.
+        unsafe {
+            match self {
+                Self::Load => shim_esr_control_load(address),
+                Self::Store => shim_esr_control_store(value, address),
+                Self::StoreByte => shim_esr_control_store_byte(value, address),
+                Self::ExclusiveByte => shim_esr_control_exclusive_byte(value, address),
+            }
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(in crate::runtime::tests) struct Observation {
@@ -16,10 +58,12 @@ pub(in crate::runtime::tests) struct Observation {
     pub expected_pc: u64,
     pub syndrome: Option<u64>,
     pub base: u64,
+    pub mask: u64,
+    pub siginfo: [u8; 128],
 }
 
-fn decode(bytes: [u8; 64], store: bool) -> io::Result<Observation> {
-    let packet: [u64; 8] =
+fn decode(bytes: [u8; PACKET_BYTES], access: Access) -> io::Result<Observation> {
+    let packet: [u64; 9] =
         core::array::from_fn(|i| u64::from_ne_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap()));
     if packet[0] != MAGIC || packet[6] > 1 {
         return Err(io::Error::other(format!(
@@ -31,28 +75,12 @@ fn decode(bytes: [u8; 64], store: bool) -> io::Result<Observation> {
         code: packet[2] as i32,
         address: packet[3],
         pc: packet[4],
-        expected_pc: expected_pc(store),
+        expected_pc: access.site(),
         syndrome: (packet[6] != 0).then_some(packet[5]),
         base: packet[7],
+        mask: packet[8],
+        siginfo: bytes[72..].try_into().unwrap(),
     })
-}
-
-fn expected_pc(store: bool) -> u64 {
-    if store {
-        shim_esr_control_store as *const () as u64
-    } else {
-        shim_esr_control_load_site as *const () as u64
-    }
-}
-
-unsafe fn enter(store: bool, address: *mut u8, value: u64) {
-    unsafe {
-        if store {
-            shim_esr_control_store(value, address);
-        } else {
-            shim_esr_control_load(address);
-        }
-    }
 }
 
 core::arch::global_asm!(
@@ -68,45 +96,80 @@ core::arch::global_asm!(
     ".hidden shim_esr_control_store",
     "shim_esr_control_store: str x0,[x1]",
     "ret",
+    ".global shim_esr_control_store_byte",
+    ".hidden shim_esr_control_store_byte",
+    "shim_esr_control_store_byte: strb w0,[x1]",
+    "ret",
+    ".global shim_esr_control_exclusive_byte",
+    ".hidden shim_esr_control_exclusive_byte",
+    "shim_esr_control_exclusive_byte: ldxrb w0,[x1]",
+    ".global shim_esr_control_exclusive_site",
+    ".hidden shim_esr_control_exclusive_site",
+    "shim_esr_control_exclusive_site: stxrb w2,w0,[x1]",
+    "cbnz w2,shim_esr_control_exclusive_byte",
+    "ret",
 );
 
 unsafe extern "C" {
     fn shim_esr_control_load(address: *mut u8);
     fn shim_esr_control_load_site();
     fn shim_esr_control_store(value: u64, address: *mut u8);
+    fn shim_esr_control_store_byte(value: u64, address: *mut u8);
+    fn shim_esr_control_exclusive_byte(value: u64, address: *mut u8);
+    fn shim_esr_control_exclusive_site();
 }
 
-unsafe fn snapshot(signal: i32, info: *mut libc::siginfo_t, raw: *mut libc::c_void) -> [u64; 8] {
-    let code = unsafe { (*info).si_code };
-    let address = unsafe { (*info).si_addr() } as u64;
-    let context = unsafe { &*raw.cast::<libc::ucontext_t>() };
+unsafe fn snapshot(
+    signal: i32,
+    info: *mut libc::siginfo_t,
+    raw: *mut libc::c_void,
+) -> [u8; PACKET_BYTES] {
+    // SAFETY: The kernel's SA_SIGINFO callback supplies initialized siginfo/ucontext.
+    let (code, address, context) = unsafe {
+        (
+            (*info).si_code,
+            (*info).si_addr() as u64,
+            &*raw.cast::<libc::ucontext_t>(),
+        )
+    };
     let machine = &context.uc_mcontext;
     const START: usize = (core::mem::offset_of!(libc::mcontext_t, pstate) + 8).next_multiple_of(16);
     const _: () = assert!(core::mem::size_of::<libc::mcontext_t>() >= START + 4096);
-    // 独立按 Linux UAPI esr_context 查记录，不调用本次被验证的 context parser。
+    // SAFETY: START identifies the fixed 4096-byte Linux arm64 extension area.
     let records = unsafe { (machine as *const libc::mcontext_t).cast::<u8>().add(START) };
-    let mut offset = 0;
-    let mut esr = 0;
-    let mut present = 0;
+    let (mut offset, mut esr, mut present) = (0, 0, 0);
     while offset + 8 <= 4096 {
-        let magic = unsafe { records.add(offset).cast::<u32>().read_unaligned() };
-        let size = unsafe { records.add(offset + 4).cast::<u32>().read_unaligned() } as usize;
+        // SAFETY: The loop bounds cover both u32 header fields.
+        let (magic, size) = unsafe {
+            (
+                records.add(offset).cast::<u32>().read_unaligned(),
+                records.add(offset + 4).cast::<u32>().read_unaligned() as usize,
+            )
+        };
         if magic == 0 && size == 0 {
             break;
         }
         if size < 16 || !size.is_multiple_of(16) || size > 4096 - offset {
+            // SAFETY: This fatal test-handler path performs no Rust unwinding.
             unsafe { libc::_exit(94) };
         }
         if magic == 0x4553_5201 {
             if size != 16 || present != 0 {
+                // SAFETY: Invalid kernel record terminates this isolated test process.
                 unsafe { libc::_exit(95) };
             }
+            // SAFETY: ESR_MAGIC has the validated 16-byte record size.
             esr = unsafe { records.add(offset + 8).cast::<u64>().read_unaligned() };
             present = 1;
         }
         offset += size;
     }
-    [
+    let mask = (1..=64).fold(0u64, |mask, signal| {
+        // SAFETY: uc_sigmask is the live kernel-supplied pre-handler signal mask.
+        mask | (u64::from(unsafe { libc::sigismember(&context.uc_sigmask, signal) } == 1)
+            << (signal - 1))
+    });
+    let words = [
         MAGIC,
         signal as u64,
         code as u64,
@@ -115,5 +178,14 @@ unsafe fn snapshot(signal: i32, info: *mut libc::siginfo_t, raw: *mut libc::c_vo
         esr,
         present,
         machine.regs[1],
-    ]
+        mask,
+    ];
+    let mut packet = [0; PACKET_BYTES];
+    for (word, bytes) in words.iter().zip(packet[..72].as_chunks_mut::<8>().0) {
+        bytes.copy_from_slice(&word.to_ne_bytes());
+    }
+    // SAFETY: Linux initializes the full 128-byte siginfo passed to the handler;
+    // the destination slice has that exact size and does not overlap the source.
+    unsafe { std::ptr::copy_nonoverlapping(info.cast::<u8>(), packet[72..].as_mut_ptr(), 128) };
+    packet
 }

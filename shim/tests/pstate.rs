@@ -20,7 +20,8 @@ fn artifact(isa: Isa, bytes: &[u8]) -> Artifact {
             A64Features::new(false, false),
             A64Features::new(false, false),
         )
-        .unwrap(),
+        .unwrap()
+        .with_x64_address_width(shim::target::X64AddressWidth::Bits48),
     )
     .unwrap()
 }

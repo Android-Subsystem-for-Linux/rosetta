@@ -28,6 +28,7 @@ mod interrupt;
 mod local_wake;
 mod memory;
 mod native;
+mod notice;
 mod pipe;
 mod protocol_geometry;
 mod pstate;
@@ -46,6 +47,8 @@ mod structure;
 mod syscall;
 mod target;
 mod undefined;
+mod x64_control;
+mod x64_flags;
 
 #[repr(align(32))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +69,9 @@ impl<const N: usize> std::ops::DerefMut for Bytes<N> {
 
 fn target() -> crate::target::Target {
     let features = crate::target::A64Features::new(false, false);
-    crate::target::Target::new(features, features).unwrap()
+    crate::target::Target::new(features, features)
+        .unwrap()
+        .with_x64_address_width(crate::target::X64AddressWidth::Bits48)
 }
 
 fn frame(isa: Isa) -> Frame {

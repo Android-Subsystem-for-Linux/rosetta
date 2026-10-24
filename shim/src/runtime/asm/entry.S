@@ -63,6 +63,9 @@ ldr x12, [x28, #96]
 ldr x13, [x28, #104]
 ldr x14, [x28, #112]
 ldr x15, [x28, #120]
+ldr x27, [x28, #{window_base}]
+ldr x16, [x28, #{isa}]
+cbnz x16, 1f
 ldr x19, [x28, #152]
 ldr x20, [x28, #160]
 ldr x21, [x28, #168]
@@ -73,9 +76,6 @@ ldr x25, [x28, #200]
 ldr x26, [x28, #208]
 ldr x29, [x28, #232]
 ldr x30, [x28, #240]
-ldr x27, [x28, #{window_base}]
-ldr x16, [x28, #{isa}]
-cbnz x16, 1f
 // A64 guest SP lives in the hardware SP as B+SP for the whole native call:
 // stack accesses keep their original encoding, writeback and alignment check.
 // Abort and fault paths restore the host stack from Frame.host_sp.
