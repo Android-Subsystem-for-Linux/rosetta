@@ -6,6 +6,7 @@ mod divide;
 mod memory;
 mod multiply;
 mod mulx;
+mod permute;
 mod select;
 mod shift;
 mod shiftx;

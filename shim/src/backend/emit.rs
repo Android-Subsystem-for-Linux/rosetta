@@ -70,6 +70,13 @@ impl Compiler {
                 source,
                 width,
             } => self.x64_mulx(instruction, high, low, source, width)?,
+            Operation::X64BitPermute {
+                kind,
+                destination,
+                source,
+                mask,
+                width,
+            } => self.x64_permute(instruction, kind, destination, source, mask, width)?,
             Operation::X64Set {
                 condition,
                 destination,

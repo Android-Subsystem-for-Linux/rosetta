@@ -141,6 +141,12 @@ pub enum BmiKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BitPermuteKind {
+    Deposit,
+    Extract,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShiftXKind {
     Left,
     Right,
@@ -247,6 +253,13 @@ pub enum Operation {
         high: Register,
         low: Register,
         source: Operand,
+        width: Width,
+    },
+    X64BitPermute {
+        kind: BitPermuteKind,
+        destination: Register,
+        source: Register,
+        mask: Operand,
         width: Width,
     },
     /// SETcc 无论条件真假都写入一个字节，保留寄存器目的的高位。

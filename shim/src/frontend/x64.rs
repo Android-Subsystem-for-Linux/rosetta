@@ -136,6 +136,22 @@ impl X64 {
                     },
                 }
             }
+            Opcode::PDEP | Opcode::PEXT => {
+                let Value::Register(source) = self.value(1)? else {
+                    return Err(self.unsupported());
+                };
+                Operation::X64BitPermute {
+                    kind: if self.instruction.opcode() == Opcode::PDEP {
+                        BitPermuteKind::Deposit
+                    } else {
+                        BitPermuteKind::Extract
+                    },
+                    destination: self.destination()?,
+                    source,
+                    mask: self.operand(2)?,
+                    width: self.width(0)?,
+                }
+            }
             Opcode::MULX => {
                 let high = self.destination()?;
                 let Value::Register(low) = self.value(1)? else {
