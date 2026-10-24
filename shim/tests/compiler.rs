@@ -75,7 +75,12 @@ fn x64_tls_and_rip_relative_addresses_are_logical() {
 #[test]
 fn unknown_legal_instructions_do_not_silently_fall_back() {
     assert!(matches!(
-        frontend::decode(Isa::X64, &[0xf3, 0xa4], 0, A64Features::new(false, false)),
+        frontend::decode(
+            Isa::X64,
+            &[0x0f, 0xae, 0x00],
+            0,
+            A64Features::new(false, false)
+        ),
         Err(DecodeError::Unsupported { .. })
     ));
     // 原始 SVC 不得进入 A64 直通路径。

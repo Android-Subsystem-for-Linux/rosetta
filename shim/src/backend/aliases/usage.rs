@@ -82,6 +82,26 @@ impl Aliases {
                     Self::use_register(source, &mut gpr, &mut slots)?;
                     Self::use_value(count, &mut gpr, &mut slots)?;
                 }
+                Operation::X64String { kind, repeat, .. } => {
+                    Self::use_register(Register::Gpr(1), &mut gpr, &mut slots)?;
+                    match kind {
+                        StringKind::Move => {
+                            Self::use_register(Register::Gpr(6), &mut gpr, &mut slots)?;
+                            Self::use_register(Register::Gpr(7), &mut gpr, &mut slots)?;
+                        }
+                        StringKind::Store => {
+                            Self::use_register(Register::Gpr(0), &mut gpr, &mut slots)?;
+                            Self::use_register(Register::Gpr(7), &mut gpr, &mut slots)?;
+                        }
+                        StringKind::Load => {
+                            Self::use_register(Register::Gpr(0), &mut gpr, &mut slots)?;
+                            Self::use_register(Register::Gpr(6), &mut gpr, &mut slots)?;
+                        }
+                    }
+                    if repeat {
+                        Self::use_register(Register::Gpr(1), &mut gpr, &mut slots)?;
+                    }
+                }
                 Operation::X64Multiply {
                     destination,
                     left,

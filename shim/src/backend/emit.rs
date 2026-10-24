@@ -38,6 +38,12 @@ impl Compiler {
                 count,
                 width,
             } => self.x64_double_shift(instruction, kind, destination, source, count, width)?,
+            Operation::X64String {
+                kind,
+                repeat,
+                address32,
+                width,
+            } => self.x64_string(instruction, kind, repeat, address32, width)?,
             Operation::X64Multiply {
                 kind,
                 destination,

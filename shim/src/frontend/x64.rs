@@ -59,10 +59,15 @@ fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruct
         decoder.instruction.opcode(),
         Opcode::POPCNT | Opcode::LZCNT | Opcode::TZCNT
     );
+    let string_prefix = matches!(
+        decoder.instruction.opcode(),
+        Opcode::MOVS | Opcode::STOS | Opcode::LODS
+    ) && prefixes.rep();
     if prefixes.lock()
         || prefixes.rep_any()
             && decoder.instruction.opcode() != Opcode::RETURN
             && !mandatory_count_prefix
+            && !string_prefix
     {
         return Err(decoder.unsupported());
     }
@@ -265,6 +270,16 @@ impl X64 {
                 },
                 destination: self.operand(0)?,
                 count: self.value(1)?,
+                width: self.width(0)?,
+            },
+            Opcode::MOVS | Opcode::STOS | Opcode::LODS => Operation::X64String {
+                kind: match self.instruction.opcode() {
+                    Opcode::MOVS => StringKind::Move,
+                    Opcode::STOS => StringKind::Store,
+                    _ => StringKind::Load,
+                },
+                repeat: self.instruction.prefixes.rep(),
+                address32: self.instruction.prefixes.address_size(),
                 width: self.width(0)?,
             },
             Opcode::SHLD | Opcode::SHRD => {

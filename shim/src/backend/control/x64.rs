@@ -15,6 +15,7 @@ mod shift;
 mod shiftx;
 mod signfill;
 mod stack;
+mod string;
 mod unary;
 use crate::{
     backend::{CompileError, Compiler},

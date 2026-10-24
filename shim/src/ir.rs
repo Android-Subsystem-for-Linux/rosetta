@@ -135,6 +135,13 @@ impl DoubleShiftKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StringKind {
+    Move,
+    Store,
+    Load,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MultiplyKind {
     Unsigned,
     Signed,
@@ -256,6 +263,13 @@ pub enum Operation {
         destination: Operand,
         source: Register,
         count: Value,
+        width: Width,
+    },
+    /// MOVS/STOS/LODS；repeat 表示 F3 REP，地址宽度影响计数与指针更新。
+    X64String {
+        kind: StringKind,
+        repeat: bool,
+        address32: bool,
         width: Width,
     },
     /// destination=None 是单操作数隐含 AX/DX:AX 形式；否则只写指定目的。
