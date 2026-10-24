@@ -24,6 +24,13 @@ impl Compiler {
                 count,
                 width,
             } => self.x64_rotate(instruction, kind, destination, count, width)?,
+            Operation::X64CarryBinary {
+                kind,
+                destination,
+                left,
+                right,
+                width,
+            } => self.x64_carry_binary(instruction, kind, destination, left, right, width)?,
             Operation::X64Multiply {
                 kind,
                 destination,

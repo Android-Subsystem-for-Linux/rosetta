@@ -2,6 +2,7 @@
 mod bitcount;
 mod bmi;
 mod byteswap;
+mod carry;
 mod divide;
 mod memory;
 mod multiply;

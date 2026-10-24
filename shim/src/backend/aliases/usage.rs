@@ -52,6 +52,21 @@ impl Aliases {
                     }
                     Self::use_value(count, &mut gpr, &mut slots)?;
                 }
+                Operation::X64CarryBinary {
+                    destination,
+                    left,
+                    right,
+                    ..
+                } => {
+                    for operand in [destination, left, right] {
+                        match operand {
+                            Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
+                            Operand::Memory(address) => {
+                                Self::use_address(address, &mut gpr, &mut slots)?
+                            }
+                        }
+                    }
+                }
                 Operation::X64Multiply {
                     destination,
                     left,

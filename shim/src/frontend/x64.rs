@@ -278,6 +278,7 @@ impl X64 {
                 count: self.value(1)?,
                 width: self.width(0)?,
             },
+            Opcode::ADC | Opcode::SBB => self.carry_binary()?,
             Opcode::ADD
             | Opcode::SUB
             | Opcode::AND
@@ -392,6 +393,21 @@ impl X64 {
                 source: self.value(1)?,
                 width: self.width(0)?,
             }
+        })
+    }
+
+    fn carry_binary(&self) -> Result<Operation, DecodeError> {
+        let destination = self.operand(0)?;
+        Ok(Operation::X64CarryBinary {
+            kind: if self.instruction.opcode() == Opcode::ADC {
+                CarryBinaryKind::Add
+            } else {
+                CarryBinaryKind::Subtract
+            },
+            destination,
+            left: destination,
+            right: self.operand(1)?,
+            width: self.width(0)?,
         })
     }
 

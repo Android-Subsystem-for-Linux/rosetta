@@ -109,6 +109,19 @@ impl RotateKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CarryBinaryKind {
+    Add,
+    Subtract,
+}
+
+impl CarryBinaryKind {
+    /// bit10 是 ADC/SBB 记录；bit5 区分减法，bit6 保存计算时读入的旧 CF。
+    pub const fn flag_tag(self, width: Width) -> u64 {
+        0x400 | ((width as u64) << 3) | ((self as u64) << 5)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MultiplyKind {
     Unsigned,
     Signed,
@@ -214,6 +227,14 @@ pub enum Operation {
         kind: RotateKind,
         destination: Operand,
         count: Value,
+        width: Width,
+    },
+    /// ADC/SBB：左右操作数先捕获，旧 CF 同时参与结果和新的延迟标志。
+    X64CarryBinary {
+        kind: CarryBinaryKind,
+        destination: Operand,
+        left: Operand,
+        right: Operand,
         width: Width,
     },
     /// destination=None 是单操作数隐含 AX/DX:AX 形式；否则只写指定目的。

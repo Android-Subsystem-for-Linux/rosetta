@@ -50,6 +50,7 @@ mod undefined;
 mod x64_bitcount;
 mod x64_bmi;
 mod x64_byteswap;
+mod x64_carry;
 mod x64_conditions;
 mod x64_control;
 mod x64_divide;

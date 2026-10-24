@@ -81,6 +81,37 @@ impl Frame {
             self.deferred = [0; 4];
             return Ok(());
         }
+        if tag & 0x400 != 0 {
+            if tag & !0x478 != 0 {
+                return Err(InvalidFlags { tag });
+            }
+            let subtract = tag & 0x20 != 0;
+            let old_carry = (tag >> 6) & 1;
+            let bits = 8u32 << ((tag >> 3) & 3);
+            let mask = u64::MAX >> (64 - bits);
+            let sign = 1u64 << (bits - 1);
+            let (a, b, r) = (left & mask, right & mask, result & mask);
+            let (carry, overflow) = if subtract {
+                (
+                    u128::from(a) < u128::from(b) + u128::from(old_carry),
+                    ((a ^ b) & (a ^ r) & sign) != 0,
+                )
+            } else {
+                (
+                    u128::from(a) + u128::from(b) + u128::from(old_carry) > u128::from(mask),
+                    (!(a ^ b) & (a ^ r) & sign) != 0,
+                )
+            };
+            let flags = u64::from(carry)
+                | (u64::from((r as u8).count_ones().is_multiple_of(2)) << 2)
+                | (u64::from((a ^ b ^ r) & 16 != 0) << 4)
+                | (u64::from(r == 0) << 6)
+                | (u64::from(r & sign != 0) << 7)
+                | (u64::from(overflow) << 11);
+            self.flags = (self.flags & !0x8d5) | flags;
+            self.deferred = [0; 4];
+            return Ok(());
+        }
         if tag & 0x200 != 0 {
             // 旋转记录的 x20：有效计数、原始计数为一位，以及旧 PF/AF/ZF/SF/CF。
             if tag & !0x278 != 0 {

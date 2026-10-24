@@ -119,7 +119,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn x64_capture_carry(&mut self) -> Result<(), CompileError> {
+    pub(in crate::backend) fn x64_capture_carry(&mut self) -> Result<(), CompileError> {
         let set = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
         dynasm!(self.code; .arch aarch64; mov x26, xzr);
