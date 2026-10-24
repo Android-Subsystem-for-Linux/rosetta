@@ -27,6 +27,14 @@ DB 连接出现在哪个进程，取决于文件操作在哪执行：directfs �
 
 Gofer 与 Sentry 是一对一的固定角色，交付挂载根 FD，并处理原 LISAFS 保留的 socket/根节点操作。
 
+## appfs 原生 VFS
+
+`core/pkg/sentry/fsimpl/appfs` 直接实现 `vfs.FilesystemType` 与 `vfs.FilesystemImpl`，与 tmpfs 同级运行在 Sentry 中，不是 directfs 或 Gofer 的包装。宿主文件系统保存内容、真实 inode、mode、大小和时间；appfs 内部使用 SQLite、固定桶与宿主 FD 实现 owner、xattr、l2s、DAC 和恢复。Sentry 通用 VFS 不接触 SQL。
+
+每个 Kernel 的 `FilesystemType` 持有共享元数据存储与协调目录。`PrepareMount` 在 Sentry 内解析并固定源引用、校验类型和 HostUDS/HostFIFO 策略，再把唯一所有权交给根 inode；不需要 Gofer 挂载 FD 或全局 FD 注册表。dentry/inode 管理路径、缓存、锁和映射，`MmapCachedFile` 继续提供 `memmap.File.DataFD`。UDS 通过 gVisor transport，FIFO、设备、synthetic 节点和重验证保留各自语义。
+
+当前产品仍由 directfs/Gofer 装配宿主挂载，appfs 的原生 VFS 与定点测试已经存在，但产品切换、旧角色清理和完整验收不是同一事实；后续以切换后的完整验证为准。
+
 ## directfs 与普通 App UID
 
 上游 directfs 通过目录 FD 减少 Gofer 往返，但创建、chown、stat、getdents 等直接使用宿主属性。FileBackend 在这些操作边界适配 guest 所有权、l2s 和 DAC；原 VFS 权限算法、缓存及数据 FD 路径继续使用上游。

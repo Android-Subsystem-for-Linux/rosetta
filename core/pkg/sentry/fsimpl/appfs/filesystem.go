@@ -1,6 +1,9 @@
 //go:build linux || android
 
-// Package appfs supplies one host-file backend to directfs and its retained
+// Package appfs provides a native host-backed filesystem for the Sentry VFS.
+//
+// The legacy directfs and LISAFS adapters below remain only until their callers
+// are switched to the native appfs implementation.
 // LISAFS service. Real modes/data stay on the original inode; only ownership,
 // guest xattrs and emulated-link counts use the shared database.
 package appfs
@@ -176,7 +179,7 @@ func (fs *Backend) open(dataDir string, resources assets.Resources) (*Backend, e
 		}
 	}
 	if err := fs.recover(nil); err != nil {
-		log.Warningf("FileBackend deferred recovery: %v", err)
+		log.Warningf("appfs deferred recovery: %v", err)
 	}
 	return fs, nil
 }
@@ -286,7 +289,7 @@ func (fs *Backend) failure(failures ...error) error {
 	if err == nil {
 		return nil
 	}
-	log.Warningf("FileBackend operation or cleanup failed: %v", err)
+	log.Warningf("appfs operation or cleanup failed: %v", err)
 	var errno unix.Errno
 	if errors.As(err, &errno) {
 		return errno

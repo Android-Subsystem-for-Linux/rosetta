@@ -148,6 +148,44 @@ func TestFailedInitKeepsRuntimeMountReference(t *testing.T) {
 	})
 }
 
+func newBootProbeRuntime(t *testing.T, p platform.Platform, root string, readonly bool, resources assets.Resources, backend gofer.FileBackend, extraMounts ...specs.Mount) *Runtime {
+	t.Helper()
+	spec := &specs.Spec{
+		Version: "1.0.2",
+		Process: &specs.Process{
+			User: specs.User{UID: 0, GID: 0},
+			Cwd:  "/", Args: []string{"/hello"},
+		},
+		Root: &specs.Root{Path: root, Readonly: readonly},
+		Mounts: []specs.Mount{
+			{Type: "proc", Source: "proc", Destination: "/proc"},
+			{Type: "devtmpfs", Source: "devtmpfs", Destination: "/dev"},
+			{Type: "devpts", Source: "devpts", Destination: "/dev/pts"},
+			{Type: "tmpfs", Source: "tmpfs", Destination: "/tmp"},
+		},
+	}
+	spec.Mounts = append(spec.Mounts, extraMounts...)
+	runtime, err := New(p, spec, 1, nil, resources, backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runtime
+}
+
+func bootProbeStdio(t *testing.T) [3]int {
+	t.Helper()
+	var stdio [3]int
+	for i := range stdio {
+		fd, err := unix.Open("/dev/null", unix.O_RDWR|unix.O_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdio[i] = fd
+		t.Cleanup(func() { _ = unix.Close(fd) })
+	}
+	return stdio
+}
+
 func (p bootProbePlatform) stageGoferRoot(t *testing.T, readonly bool, verify func(*Runtime, string), extraMounts ...specs.Mount) {
 	t.Helper()
 	root := t.TempDir()
@@ -196,33 +234,8 @@ func (p bootProbePlatform) stageGoferRoot(t *testing.T, readonly bool, verify fu
 		server.Wait()
 		server.Destroy()
 	}()
-	spec := &specs.Spec{
-		Version: "1.0.2",
-		Process: &specs.Process{
-			User: specs.User{UID: 0, GID: 0},
-			Cwd:  "/", Args: []string{"/hello"},
-		},
-		Root: &specs.Root{Path: root, Readonly: readonly},
-		Mounts: []specs.Mount{
-			{Type: "proc", Source: "proc", Destination: "/proc"},
-			{Type: "devtmpfs", Source: "devtmpfs", Destination: "/dev"},
-			{Type: "devpts", Source: "devpts", Destination: "/dev/pts"},
-			{Type: "tmpfs", Source: "tmpfs", Destination: "/tmp"},
-		},
-	}
-	spec.Mounts = append(spec.Mounts, extraMounts...)
-	runtime, err = New(p, spec, 1, nil, resources, fileBackend)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdio := [3]int{}
-	for i := range stdio {
-		stdio[i], err = unix.Open("/dev/null", unix.O_RDWR|unix.O_CLOEXEC, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = unix.Close(stdio[i]) }()
-	}
+	runtime = newBootProbeRuntime(t, p, root, readonly, resources, fileBackend, extraMounts...)
+	stdio := bootProbeStdio(t)
 	if err := runtime.Stage("boot-probe", []GoferMount{{FD: client.FD()}}, stdio); err != nil {
 		t.Fatal(err)
 	}

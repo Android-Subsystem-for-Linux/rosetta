@@ -329,7 +329,7 @@ func (s *store) err(err error) error {
 			return unix.ENOSPC
 		}
 	}
-	log.Warningf("FileBackend database failed: %v", err)
+	log.Warningf("appfs database failed: %v", err)
 	return unix.EIO
 }
 
