@@ -18,6 +18,46 @@ impl Frame {
         if tag == 0 {
             return Ok(());
         }
+        if tag & 7 == 6 {
+            let direction = (tag >> 5) & 3;
+            if tag >> 7 != 0 || direction == 3 {
+                return Err(InvalidFlags { tag });
+            }
+            let bits = 8u32 << ((tag >> 3) & 3);
+            let mask = u64::MAX >> (64 - bits);
+            let count_mask = if bits == 64 { 63 } else { 31 };
+            let count = (right & count_mask) as u32;
+            if count == 0 {
+                self.deferred = [0; 4];
+                return Ok(());
+            }
+            let sign = 1u64 << (bits - 1);
+            let (a, r) = (left & mask, result & mask);
+            let carry = match direction {
+                0 if count <= bits => (a >> (bits - count)) & 1 != 0,
+                1 if count <= bits => (a >> (count - 1)) & 1 != 0,
+                2 if count < bits => (a >> (count - 1)) & 1 != 0,
+                2 => a & sign != 0,
+                _ => false,
+            };
+            let overflow = if count != 1 {
+                false
+            } else {
+                match direction {
+                    0 => (r & sign != 0) ^ carry,
+                    1 => a & sign != 0,
+                    _ => false,
+                }
+            };
+            let flags = u64::from(carry)
+                | (u64::from((r as u8).count_ones().is_multiple_of(2)) << 2)
+                | (u64::from(r == 0) << 6)
+                | (u64::from(r & sign != 0) << 7)
+                | (u64::from(overflow) << 11);
+            self.flags = (self.flags & !0x8d5) | flags;
+            self.deferred = [0; 4];
+            return Ok(());
+        }
         if tag >> 3 > 3 || !matches!(tag & 7, 1..=5) {
             return Err(InvalidFlags { tag });
         }

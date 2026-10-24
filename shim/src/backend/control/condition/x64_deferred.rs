@@ -52,7 +52,7 @@ impl Compiler {
         });
     }
 
-    fn x64_deferred_overflow(&mut self, condition: u8, taken: DynamicLabel) {
+    fn x64_arithmetic_overflow(&mut self, condition: u8, taken: DynamicLabel) {
         let logical = self.code.new_dynamic_label();
         let sub = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
@@ -75,7 +75,7 @@ impl Compiler {
         self.code.dynamic_label(done);
     }
 
-    fn x64_deferred_carry(&mut self, condition: u8, taken: DynamicLabel) {
+    fn x64_arithmetic_carry(&mut self, condition: u8, taken: DynamicLabel) {
         let logical = self.code.new_dynamic_label();
         let sub = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
@@ -89,6 +89,87 @@ impl Compiler {
         if condition == 3 {
             dynasm!(self.code; .arch aarch64; b =>taken);
         }
+        self.code.dynamic_label(done);
+    }
+
+    fn x64_deferred_overflow(&mut self, condition: u8, taken: DynamicLabel) {
+        let shift = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64; and w16, w22, 7; cmp w16, 6; b.eq =>shift);
+        self.x64_arithmetic_overflow(condition, taken);
+        let done = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64; b =>done; =>shift);
+        self.x64_shift_overflow(condition, taken);
+        self.code.dynamic_label(done);
+    }
+
+    fn x64_deferred_carry(&mut self, condition: u8, taken: DynamicLabel) {
+        let shift = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64; and w16, w22, 7; cmp w16, 6; b.eq =>shift);
+        self.x64_arithmetic_carry(condition, taken);
+        let done = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64; b =>done; =>shift);
+        self.x64_shift_carry(condition, taken);
+        self.code.dynamic_label(done);
+    }
+
+    fn x64_shift_overflow(&mut self, condition: u8, taken: DynamicLabel) {
+        self.x64_deferred_width(|compiler, width| {
+            let right = compiler.code.new_dynamic_label();
+            let zero = compiler.code.new_dynamic_label();
+            let evaluate = compiler.code.new_dynamic_label();
+            let bits = width.bits();
+            dynasm!(compiler.code; .arch aarch64; cmp w20, 1; b.ne =>zero);
+            dynasm!(compiler.code; .arch aarch64; and w16, w22, 0x60);
+            compiler.zero_condition(16, false, true, right);
+            compiler.x64_shift_carry_value(width);
+            dynasm!(compiler.code; .arch aarch64;
+                lsr x17, x21, u32::from(bits - 1);
+                eor x16, x16, x17;
+                and x16, x16, 1;
+                b =>evaluate;
+                =>right
+            );
+            compiler.x64_bit_condition(22, 6, true, zero);
+            dynasm!(compiler.code; .arch aarch64;
+                lsr x16, x19, u32::from(bits - 1);
+                and x16, x16, 1;
+                b =>evaluate;
+                =>zero;
+                mov w16, wzr;
+                =>evaluate
+            );
+            if condition >= 12 {
+                dynasm!(compiler.code; .arch aarch64;
+                    lsr x17, x21, u32::from(bits - 1);
+                    eor x16, x16, x17;
+                    and x16, x16, 1
+                );
+            }
+            compiler.x64_bit_condition(16, 0, condition & 1 == 0, taken);
+        });
+    }
+
+    fn x64_shift_carry(&mut self, condition: u8, taken: DynamicLabel) {
+        self.x64_deferred_width(|compiler, width| {
+            compiler.x64_shift_carry_value(width);
+            compiler.x64_bit_condition(16, 0, condition == 2, taken);
+        });
+    }
+
+    fn x64_shift_carry_value(&mut self, width: Width) {
+        let right = self.code.new_dynamic_label();
+        let overflow = self.code.new_dynamic_label();
+        let done = self.code.new_dynamic_label();
+        let bits = width.bits();
+        dynasm!(self.code; .arch aarch64; mov w16, wzr; and w17, w22, 0x60);
+        self.zero_condition(17, false, true, right);
+        dynasm!(self.code; .arch aarch64; cmp w20, u32::from(bits); b.hs =>done);
+        dynasm!(self.code; .arch aarch64; mov w17, u32::from(bits); sub w17, w17, w20; lsrv x16, x19, x17; and x16, x16, 1);
+        dynasm!(self.code; .arch aarch64; b =>done; =>right);
+        dynasm!(self.code; .arch aarch64; cmp w20, u32::from(bits); b.hs =>overflow);
+        dynasm!(self.code; .arch aarch64; sub w17, w20, 1; lsrv x16, x19, x17; and x16, x16, 1; b =>done; =>overflow);
+        self.x64_bit_condition(22, 6, false, done);
+        dynasm!(self.code; .arch aarch64; lsr x16, x19, u32::from(bits - 1); and x16, x16, 1);
         self.code.dynamic_label(done);
     }
 

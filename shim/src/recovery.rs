@@ -80,6 +80,9 @@ pub struct Layout {
     /// 位 n 表示 Qn 被借用，其 guest 值已保存到同一 Frame.q[n]。
     pub saved_vectors: u32,
     pub complete_binary: Option<BinaryCompletion>,
+    /// 原始 PC 表示该操作尚未提交；保留调用方保存的旧延迟记录，不接受
+    /// 原生执行到一半的新记录。成功提交点仍使用原生记录。
+    pub preserve_deferred: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -201,7 +204,7 @@ impl Layout {
                         .map_err(|_| RecoveryError::Flags)?;
                 }
             }
-        } else if saved.isa() == Isa::X64 {
+        } else if saved.isa() == Isa::X64 && !self.preserve_deferred {
             result.deferred = [
                 native.gpr[19],
                 native.gpr[20],

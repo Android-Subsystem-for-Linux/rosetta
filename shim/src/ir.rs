@@ -79,6 +79,19 @@ impl Binary {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShiftKind {
+    Left,
+    Right,
+    Arithmetic,
+}
+
+impl ShiftKind {
+    pub const fn flag_tag(self, width: Width) -> u64 {
+        6 | ((width as u64) << 3) | ((self as u64) << 5)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Flags {
     Preserve,
     A64,
@@ -96,6 +109,13 @@ pub enum Operation {
         width: Width,
     },
     X64Leave {
+        width: Width,
+    },
+    /// 普通寄存器或内存移位；计数为零时不提交目的或新的延迟标志。
+    X64Shift {
+        kind: ShiftKind,
+        destination: Operand,
+        count: Value,
         width: Width,
     },
     /// SETcc 无论条件真假都写入一个字节，保留寄存器目的的高位。

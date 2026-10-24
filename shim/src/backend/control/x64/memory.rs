@@ -77,6 +77,19 @@ impl Compiler {
     }
 
     pub(super) fn x64_stack_write_probe(&mut self, instruction: &Instruction, bytes: u8) {
+        self.x64_write_probe(instruction, bytes, false);
+    }
+
+    pub(super) fn x64_write_probe(
+        &mut self,
+        instruction: &Instruction,
+        bytes: u8,
+        preserve_deferred: bool,
+    ) {
+        let preserved = self.layout(Layout {
+            preserve_deferred,
+            ..Layout::default()
+        });
         let last = u32::from(bytes - 1);
         let ready = self.code.new_dynamic_label();
         dynasm!(self.code; .arch aarch64;
@@ -92,29 +105,36 @@ impl Compiler {
         );
         if self.native_lse {
             dynasm!(self.code; .arch aarch64; add x16, x16, last);
-            self.x64_cas_probe_byte(instruction);
+            self.x64_cas_probe_byte(instruction, preserved);
             dynasm!(self.code; .arch aarch64; sub x16, x16, last);
-            self.x64_cas_probe_byte(instruction);
+            self.x64_cas_probe_byte(instruction, preserved);
         } else {
-            self.x64_exclusive_write_probe(instruction, last);
+            self.x64_exclusive_write_probe(instruction, last, preserved, preserve_deferred);
         }
         self.code.dynamic_label(ready);
     }
 
-    fn x64_cas_probe_byte(&mut self, instruction: &Instruction) {
-        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+    fn x64_cas_probe_byte(&mut self, instruction: &Instruction, layout: u32) {
+        self.checkpoint(Pc::Guest(instruction.pc), layout, true);
         // CASB WZR,WZR,[X16]；匹配时0写回0，不匹配时也必须通过写权限检查。
         self.code.push_u32(0x08bf_7e1f);
-        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+        self.checkpoint(Pc::Guest(instruction.pc), layout, false);
     }
 
-    fn x64_exclusive_write_probe(&mut self, instruction: &Instruction, last: u32) {
+    fn x64_exclusive_write_probe(
+        &mut self,
+        instruction: &Instruction,
+        last: u32,
+        preserved: u32,
+        preserve_deferred: bool,
+    ) {
         self.store64(0, Frame::register_offset(0));
         let layout = self.layout(Layout {
             bindings: vec![Binding {
                 register: Register::Gpr(0),
                 location: Location::Frame(Register::Gpr(0)),
             }],
+            preserve_deferred,
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.pc), layout, false);
@@ -123,7 +143,7 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; sub x16, x16, last);
         self.x64_probe_byte(instruction, layout);
         self.load64(0, Frame::register_offset(0));
-        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+        self.checkpoint(Pc::Guest(instruction.pc), preserved, false);
     }
 
     fn x64_probe_byte(&mut self, instruction: &Instruction, layout: u32) {

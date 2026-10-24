@@ -1,6 +1,7 @@
 //! x64 near CALL/RET：真实 guest 栈副作用与精确提交，目标不借用 A64 LR。
 mod memory;
 mod select;
+mod shift;
 mod stack;
 use crate::{
     backend::{CompileError, Compiler},

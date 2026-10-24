@@ -1,7 +1,7 @@
 //! A64 的 NZCV 合并不能改变独立的 x64 RFLAGS 物化路径。
 
 use super::*;
-use shim::ir::{Binary, Width};
+use shim::ir::{Binary, ShiftKind, Width};
 
 #[test]
 fn x64_binary_completion_preserves_control_flags_and_ignores_host_pstate() {
@@ -191,8 +191,43 @@ fn narrow_deferred_records_match_independent_boundary_flags() {
 }
 
 #[test]
+fn shift_deferred_records_apply_architectural_count_masks() {
+    for width in [Width::Byte, Width::Half, Width::Word, Width::Double] {
+        for kind in [ShiftKind::Left, ShiftKind::Right, ShiftKind::Arithmetic] {
+            let mut frame = Frame::new(Isa::X64);
+            frame.flags = 0x1_0000_0202;
+            frame.deferred = [
+                u64::MAX,
+                if width == Width::Double { 64 } else { 32 },
+                u64::MAX,
+                kind.flag_tag(width),
+            ];
+            frame.materialize_flags().unwrap();
+            assert_eq!(frame.flags, 0x1_0000_0202, "{kind:?} {width:?}");
+            assert_eq!(frame.deferred, [0; 4], "{kind:?} {width:?}");
+        }
+    }
+}
+
+#[test]
 fn undefined_deferred_tags_fail_without_modifying_the_frame() {
-    for tag in [6, 7, 8, 14, 15, 16, 22, 23, 24, 30, 31, 32, 33, u64::MAX] {
+    for tag in [
+        7,
+        8,
+        15,
+        16,
+        23,
+        24,
+        31,
+        32,
+        33,
+        102,
+        110,
+        118,
+        126,
+        134,
+        u64::MAX,
+    ] {
         let mut frame = Frame::new(Isa::X64);
         frame.flags = 0x1_0000_0202;
         frame.deferred = [0xff, 1, 0, tag];

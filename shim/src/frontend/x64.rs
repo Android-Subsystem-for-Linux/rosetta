@@ -108,6 +108,16 @@ impl X64 {
                 address: self.address(1, false)?,
                 width: self.width(0)?,
             },
+            Opcode::SHL | Opcode::SHR | Opcode::SAR => Operation::X64Shift {
+                kind: match self.instruction.opcode() {
+                    Opcode::SHL => ShiftKind::Left,
+                    Opcode::SHR => ShiftKind::Right,
+                    _ => ShiftKind::Arithmetic,
+                },
+                destination: self.operand(0)?,
+                count: self.value(1)?,
+                width: self.width(0)?,
+            },
             Opcode::ADD
             | Opcode::SUB
             | Opcode::AND
