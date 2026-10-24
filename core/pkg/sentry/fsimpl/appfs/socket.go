@@ -1,6 +1,6 @@
 //go:build linux || android
 
-package filebackend
+package appfs
 
 import (
 	"golang.org/x/sys/unix"

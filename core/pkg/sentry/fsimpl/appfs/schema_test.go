@@ -1,4 +1,4 @@
-package database
+package appfs
 
 import (
 	"context"

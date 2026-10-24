@@ -42,7 +42,7 @@ WorkerDao处理公共生命周期与出生参数快照；容器领域的DAO处�
 
 全部连接使用 [WAL](https://www.sqlite.org/wal.html) / [NORMAL 同步策略](https://www.sqlite.org/pragma.html#pragma_synchronous)；管理与属性存储 busy timeout 5s。Room SQL 使用 API26 系统 SQLite 支持的语法；Go 和 Rust 各自核对其自有引擎。[系统 SQLite](https://developer.android.com/reference/android/database/sqlite/package-summary)、[Room driver](https://developer.android.com/kotlin/multiplatform/room#select-a-sqlite-driver)
 
-WorkerStore 是直接使用 Room 的具体类,负责出生记录编解码与事务,不为假设的后端替换另拆接口;DAO 由 Room 生成实现。Room 建库只创建管理表。文件后端的属性/计数表(file_ownership、file_xattrs、file_links)和恢复表(file_operations、file_operation_scopes)只在 `core/assets/files/schema/filesystem.sql` 定义一次,只由 Go 的 `core/pkg/database` 经 Resources 执行,语句幂等。Room 与 Go 不读写同一个文件，生命周期由 Binder 驱动，没有通用数据库通知。
+WorkerStore 是直接使用 Room 的具体类,负责出生记录编解码与事务,不为假设的后端替换另拆接口;DAO 由 Room 生成实现。Room 建库只创建管理表。文件后端的属性/计数表(file_ownership、file_xattrs、file_links)和恢复表(file_operations、file_operation_scopes)只在 `core/assets/files/schema/filesystem.sql` 定义一次,只由 Go 的 `core/pkg/sentry/fsimpl/appfs` 经 Resources 执行,语句幂等。Room 与 Go 不读写同一个文件，生命周期由 Binder 驱动，没有通用数据库通知。
 
 ## cache.db 的所有权
 

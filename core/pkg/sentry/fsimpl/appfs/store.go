@@ -1,6 +1,6 @@
 //go:build linux || android
 
-package filebackend
+package appfs
 
 import (
 	"context"
@@ -13,7 +13,6 @@ import (
 	"sync"
 
 	"github.com/LukeXeon/rosetta/core/assets"
-	"github.com/LukeXeon/rosetta/core/pkg/database"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/log"
@@ -71,7 +70,7 @@ func openStore(path string, resources assets.Resources) (*store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(4)
-	if err := database.Apply(context.Background(), db, resources); err != nil {
+	if err := Apply(context.Background(), db, resources); err != nil {
 		_ = db.Close()
 		return nil, err
 	}

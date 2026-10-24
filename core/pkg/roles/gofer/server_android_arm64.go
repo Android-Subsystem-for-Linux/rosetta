@@ -13,7 +13,7 @@ import (
 
 	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	"github.com/LukeXeon/rosetta/core/assets"
-	"github.com/LukeXeon/rosetta/core/pkg/filebackend"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/appfs"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 	"gvisor.dev/gvisor/pkg/lisafs"
@@ -33,13 +33,13 @@ func openProcFD() error {
 
 type Gofer struct {
 	lisa        *lisafs.Server
-	fileBackend *filebackend.Backend
+	fileBackend *appfs.Backend
 
 	mu         sync.Mutex
 	hasConns   *sync.Cond
 	closed     bool
 	sockets    []*unet.Socket
-	mountRoots []*filebackend.File
+	mountRoots []*appfs.File
 	done       chan struct{}
 	doneOnce   sync.Once
 }
@@ -49,7 +49,7 @@ func Boot(dataDir string) (*Gofer, error) {
 	if err := openProcFD(); err != nil {
 		return nil, err
 	}
-	files, err := filebackend.Open(dataDir, assets.New())
+	files, err := appfs.Open(dataDir, assets.New())
 	if err != nil {
 		return nil, err
 	}

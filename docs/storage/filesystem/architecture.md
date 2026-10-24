@@ -21,7 +21,7 @@ flowchart TB
     Proxy --> DB
 ```
 
-FileBackend 是 `core/pkg/filebackend` 中的文件后端，不是新进程或新的 VFS。它在实际读取/修改文件属性的同一层访问 DB。Sentry 的 VFS 不直接查询 SQL，也不维护另一份覆盖真实 mode/ACL 的完整元数据模型。
+FileBackend 是 `core/pkg/sentry/fsimpl/appfs` 中的文件后端，不是新进程或新的 VFS。它在实际读取/修改文件属性的同一层访问 DB。Sentry 的 VFS 不直接查询 SQL，也不维护另一份覆盖真实 mode/ACL 的完整元数据模型。
 
 DB 连接出现在哪个进程，取决于文件操作在哪执行：directfs 的后端在 Sentry，保留的 LISAFS 后端在 Gofer。两边共用代码、schema 和文件身份规则，不各写一套元数据实现。
 

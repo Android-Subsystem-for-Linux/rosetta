@@ -1,9 +1,9 @@
 //go:build linux || android
 
-// Package filebackend supplies one host-file backend to directfs and its retained
+// Package appfs supplies one host-file backend to directfs and its retained
 // LISAFS service. Real modes/data stay on the original inode; only ownership,
 // guest xattrs and emulated-link counts use the shared database.
-package filebackend
+package appfs
 
 import (
 	"errors"

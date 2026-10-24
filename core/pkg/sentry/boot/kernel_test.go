@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/LukeXeon/rosetta/core/assets"
-	"github.com/LukeXeon/rosetta/core/pkg/filebackend"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/appfs"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
@@ -169,7 +169,7 @@ func (p bootProbePlatform) stageGoferRoot(t *testing.T, readonly bool, verify fu
 	if goruntime.GOOS == "android" {
 		// Android mounts use the product backend; Linux also exercises the
 		// upstream default without an injected FileBackend.
-		files, err := filebackend.Open(t.TempDir(), resources)
+		files, err := appfs.Open(t.TempDir(), resources)
 		if err != nil {
 			t.Fatal(err)
 		}

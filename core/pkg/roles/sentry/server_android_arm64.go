@@ -13,10 +13,10 @@ import (
 
 	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
 	"github.com/LukeXeon/rosetta/core/assets"
-	"github.com/LukeXeon/rosetta/core/pkg/filebackend"
 	hostedhost "github.com/LukeXeon/rosetta/core/pkg/hosted/host"
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/proxy"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/boot"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/appfs"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
@@ -36,7 +36,7 @@ type Sentry struct {
 	mu           sync.Mutex
 	runtime      *boot.Runtime
 	resources    assets.Resources
-	fileBackend  *filebackend.Backend
+	fileBackend  *appfs.Backend
 	status       hostedpb.ContainerStatus
 	exitCode     int32
 	done         chan struct{}
@@ -109,7 +109,7 @@ func Boot(containerID, dataDir, specJSON string, session proxy.SentryHostProxy) 
 	if err != nil {
 		return nil, err
 	}
-	fileBackend, err := filebackend.Open(dataDir, resources)
+	fileBackend, err := appfs.Open(dataDir, resources)
 	if err != nil {
 		return nil, err
 	}

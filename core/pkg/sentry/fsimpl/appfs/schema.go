@@ -1,6 +1,6 @@
-// Package database applies the filesystem.db schema for the tables the
+// Package appfs applies the filesystem.db schema for the tables the
 // Sentry writes. The table definitions exist in exactly one place.
-package database
+package appfs
 
 import (
 	"context"

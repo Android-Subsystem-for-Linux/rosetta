@@ -21,9 +21,9 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 
-	"github.com/LukeXeon/rosetta/core/pkg/filebackend"
 	"github.com/LukeXeon/rosetta/core/pkg/roles/gofer"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/x64loader"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/appfs"
 )
 
 // TestStageGoferThroughAttachMounts 验证新 gofer 的 attachMounts 全链:
@@ -78,7 +78,7 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 		mounts = append(mounts, GoferMount{FD: int(fd), IsFile: metadataReply.Mounts[index].GetIsFile()})
 	}
 	dbFile := dataDir + "/databases/filesystem.db"
-	files, err := filebackend.Open(dataDir, assets.New())
+	files, err := appfs.Open(dataDir, assets.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func TestStageGoferThroughAttachMounts(t *testing.T) {
 	}
 	// Another backend changes names without touching this Sentry's cache.
 	// A caller asking only for NLINK must still observe the shared value.
-	other, err := filebackend.Open(dataDir, assets.New())
+	other, err := appfs.Open(dataDir, assets.New())
 	if err != nil {
 		t.Fatal(err)
 	}
