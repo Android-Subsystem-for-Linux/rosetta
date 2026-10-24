@@ -108,6 +108,16 @@ impl X64 {
                 address: self.address(1, false)?,
                 width: self.width(0)?,
             },
+            Opcode::DIV => Operation::X64Divide {
+                kind: DivideKind::Unsigned,
+                source: self.operand(0)?,
+                width: self.width(0)?,
+            },
+            Opcode::IDIV => Operation::X64Divide {
+                kind: DivideKind::Signed,
+                source: self.operand(0)?,
+                width: self.width(0)?,
+            },
             Opcode::MUL => self.multiply(MultiplyKind::Unsigned)?,
             Opcode::IMUL => self.multiply(MultiplyKind::Signed)?,
             Opcode::SHL | Opcode::SHR | Opcode::SAR => Operation::X64Shift {

@@ -138,6 +138,16 @@ impl ExecutionThread {
                 },
             )));
         }
+        if kind == ExitKind::X64DivideError {
+            if frame.isa() != crate::source::Isa::X64 {
+                return Err(io::Error::other("x64 divide fault requires an x64 frame"));
+            }
+            return Ok(Stop::Fault(Fault::software(
+                libc::SIGFPE,
+                linux_raw_sys::general::FPE_INTDIV as i32,
+                frame.pc,
+            )));
+        }
         let software_fault = match kind {
             ExitKind::StackAlignment => Some((libc::SIGBUS, libc::BUS_ADRALN, frame.sp)),
             ExitKind::UndefinedInstruction => Some((

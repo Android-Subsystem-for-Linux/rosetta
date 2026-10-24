@@ -98,7 +98,7 @@ impl Compiler {
         self.x64_bit_condition(16, 0, condition == 11, taken);
     }
 
-    pub(super) fn x64_bit_condition(
+    pub(in crate::backend) fn x64_bit_condition(
         &mut self,
         register: u8,
         bit: u8,

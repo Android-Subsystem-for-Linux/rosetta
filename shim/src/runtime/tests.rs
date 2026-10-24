@@ -49,6 +49,7 @@ mod target;
 mod undefined;
 mod x64_conditions;
 mod x64_control;
+mod x64_divide;
 mod x64_fixture;
 mod x64_flags;
 mod x64_multiply;

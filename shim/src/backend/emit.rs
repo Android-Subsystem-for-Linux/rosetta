@@ -25,6 +25,11 @@ impl Compiler {
                 right,
                 width,
             } => self.x64_multiply(instruction, kind, destination, left, right, width)?,
+            Operation::X64Divide {
+                kind,
+                source,
+                width,
+            } => self.x64_divide(instruction, kind, source, width)?,
             Operation::X64Set {
                 condition,
                 destination,

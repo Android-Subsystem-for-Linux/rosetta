@@ -104,6 +104,12 @@ impl MultiplyKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DivideKind {
+    Unsigned,
+    Signed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Flags {
     Preserve,
     A64,
@@ -137,6 +143,12 @@ pub enum Operation {
         destination: Option<Register>,
         left: Operand,
         right: Operand,
+        width: Width,
+    },
+    /// 隐含被除数为 AX、DX:AX、EDX:EAX 或 RDX:RAX；RFLAGS 保持不变。
+    X64Divide {
+        kind: DivideKind,
+        source: Operand,
         width: Width,
     },
     /// SETcc 无论条件真假都写入一个字节，保留寄存器目的的高位。
