@@ -27,21 +27,31 @@ impl Compiler {
     }
 
     fn x64_known_condition(&mut self, kind: Binary, condition: u8, taken: DynamicLabel) {
+        if let Some(native) = Self::x64_nzcv_condition(kind, condition) {
+            self.native_condition(native, taken);
+            return;
+        }
         match condition {
-            0 => self.native_condition(6, taken),
-            1 => self.native_condition(7, taken),
             2 | 3 | 6 | 7 => self.x64_known_unsigned(kind, condition, taken),
-            4 => self.native_condition(0, taken),
-            5 => self.native_condition(1, taken),
-            8 => self.native_condition(4, taken),
-            9 => self.native_condition(5, taken),
             10 | 11 => self.x64_native_parity_condition(condition, taken),
-            12 => self.native_condition(11, taken),
-            13 => self.native_condition(10, taken),
-            14 => self.native_condition(13, taken),
-            15 => self.native_condition(12, taken),
             _ => unreachable!("validated x64 condition"),
         }
+    }
+
+    /// 仅返回一条 A64 条件即可表达的谓词；ADD 的 CF|ZF 和 PF 仍需组合求值。
+    pub(in crate::backend) fn x64_nzcv_condition(kind: Binary, condition: u8) -> Option<u8> {
+        let arithmetic = matches!(kind, Binary::Add | Binary::Sub);
+        Some(match condition {
+            0 | 1 => 6 | (condition & 1),
+            2 | 3 if arithmetic => (if kind == Binary::Sub { 3 } else { 2 }) ^ (condition & 1),
+            4 | 5 => condition & 1,
+            6 | 7 if kind == Binary::Sub => 9 ^ (condition & 1),
+            6 | 7 if !arithmetic => condition & 1,
+            8 | 9 => 4 | (condition & 1),
+            12 | 13 => 11 ^ (condition & 1),
+            14 | 15 => 13 ^ (condition & 1),
+            _ => return None,
+        })
     }
 
     fn x64_known_unsigned(&mut self, kind: Binary, condition: u8, taken: DynamicLabel) {

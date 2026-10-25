@@ -43,6 +43,32 @@ impl Location {
                 let high = native.gpr[usize::from(original)];
                 Ok((high & !(mask << shift)) | ((low & mask) << shift))
             }
+            Self::X64Conditional {
+                predicate,
+                value,
+                original,
+                width,
+            } => {
+                if frame.isa() != Isa::X64 || original >= 16 || width == Width::Byte {
+                    return Err(RecoveryError::Operation);
+                }
+                let hardware = if Self::Hardware(predicate).read(native, frame)? != 0 {
+                    value
+                } else {
+                    original
+                };
+                if width == Width::Double {
+                    Self::Hardware(hardware).read(native, frame)
+                } else {
+                    Self::Partial {
+                        hardware,
+                        original,
+                        shift: 0,
+                        width,
+                    }
+                    .read(native, frame)
+                }
+            }
             Self::Frame(register) => Layout::read(Value::Register(register), frame),
             Self::Constant(value) => Ok(value),
         }

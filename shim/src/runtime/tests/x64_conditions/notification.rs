@@ -181,7 +181,12 @@ fn child(case: Case, offset: usize) -> ! {
     ));
 }
 
-fn pending(fixture: &mut Fixture, probe: &Executable, state: &mut Frame, message: &AtomicU32) {
+pub(super) fn pending(
+    fixture: &mut Fixture,
+    probe: &Executable,
+    state: &mut Frame,
+    message: &AtomicU32,
+) {
     let mut expected = state.clone();
     expected.pc = probe.artifact().entry();
     // SAFETY: The live pipe has an unacknowledged notice; entry must stop before this NOP.

@@ -1,4 +1,5 @@
 //! SETcc/CMOVcc 的条件、宽度、内存访问与完整现场。
+mod cmov;
 mod faults;
 mod model;
 mod notification;

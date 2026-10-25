@@ -57,6 +57,8 @@ ADD/SUB/CMP、AND/OR/XOR/TEST支持8/16/32/64位的寄存器与立即数操作�
 
 POPCNT、BSF、BSR 的 ZF 取决于源是否为零；LZCNT/TZCNT 的 ZF 取决于计数结果是否为零。当前 BSF/BSR 在零源时保留原目的值，不能用这个目的值或内部计数结果判断 ZF。指令语义见 [Intel 指令手册](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf)。
 
+CMOV 的内存源在条件真假两条路径上都必须读取；32 位形式即使条件为假也清除目的高 32 位，16 位形式保留其余位。依据见 [Intel SDM 的 CMOVcc 定义](https://cdrdv2-public.intel.com/868140/253666-089-sdm-vol-2a.pdf#page=277)。已知且可由单一 NZCV 条件表示的寄存器形式直接使用 CSEL；内存形式先以 CSET 捕获条件，再读取真实源，地址形成和访存保持 NZCV。任意入口或组合条件沿同一延迟标志求值路径捕获布尔值。读取故障保留本指令开始时的目的值；读取成功后，恢复布局从捕获条件、已读值和旧目的值完成选择并前进到下一条，不能重读内存或重新执行前序指令。CMOV 不改写 RFLAGS 或延迟记录。
+
 无REX.W的MOVSXD按32位复制处理；66的寄存器形式按16位复制。66+MOVSXD内存形式因Intel与AMD的实际读取宽度不同而明确报Unsupported。66的同宽MOVZX/MOVSX仍读取真实16位源并保留目的高位，不省略可能故障的访存；编码依据见[Intel XED](https://raw.githubusercontent.com/intelxed/xed/main/datafiles/xed-isa.txt)。
 
 ## 系统指令

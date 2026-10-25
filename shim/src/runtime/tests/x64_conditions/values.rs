@@ -47,60 +47,47 @@ fn setcc_covers_all_conditions_and_preserves_register_high_bytes() {
 }
 
 #[test]
-fn cmovcc_respects_width_and_skips_false_memory_reads() {
+fn cmovcc_covers_all_conditions_widths_and_source_forms() {
     let mut fixture = Fixture::new(CAPACITY);
     let mut count = 0;
     for code in 0..16 {
         for &flags in model::FLAGS {
-            for form in 0..4 {
-                let prefix: &[u8] = match form {
-                    0 | 1 => &[],
-                    2 => &[0x66],
-                    _ => &[0x48],
-                };
-                let mut bytes = prefix.to_vec();
-                bytes.extend([0x0f, 0x40 | code, if form == 3 { 0x02 } else { 0xc2 }]);
-                let width = if form == 2 {
-                    2
-                } else if form < 2 {
-                    4
-                } else {
-                    8
-                };
-                let executable = fixture.code(PC, &bytes);
-                let mut before = fixture.state(PC, STACK);
-                before.flags = flags;
-                before.gpr[0] = DATA;
-                before.gpr[2] = if form == 3 { 0x4000 } else { SOURCE };
-                let mut memory = fixture.bytes();
-                memory[0x4000..0x4008].copy_from_slice(&SOURCE.to_le_bytes());
-                fixture.write_bytes(0, &memory);
-                let mut expected = before.clone();
-                if condition(flags, code) {
+            for width in [2, 4, 8] {
+                for memory_source in [false, true] {
+                    let mut bytes = match width {
+                        2 => vec![0x66],
+                        4 => vec![],
+                        _ => vec![0x48],
+                    };
+                    bytes.extend([0x0f, 0x40 | code, if memory_source { 0x02 } else { 0xc2 }]);
+                    let executable = fixture.code(PC, &bytes);
+                    let mut before = fixture.state(PC, STACK);
+                    before.flags = flags;
+                    before.gpr[0] = DATA;
+                    before.gpr[2] = if memory_source { 0x4000 } else { SOURCE };
+                    fixture.write(0x4000, SOURCE);
+                    let memory = fixture.bytes();
+                    let mut expected = before.clone();
+                    let value = if condition(flags, code) { SOURCE } else { DATA };
                     if width == 4 {
-                        expected.gpr[0] = (SOURCE as u32) as u64;
+                        expected.gpr[0] = u64::from(value as u32);
                     } else {
-                        write_width(&mut expected, 0, SOURCE, width);
+                        write_width(&mut expected, 0, value, width);
                     }
+                    expected = finish(expected, bytes.len());
+                    let mut state = before;
+                    assert_eq!(
+                        fixture.execute(&executable, &mut state),
+                        Stop::Boundary(ExitKind::Fallthrough),
+                        "cmov={code} flags={flags:#x} width={width} memory={memory_source}"
+                    );
+                    assert_eq!(
+                        state, expected,
+                        "cmov={code} flags={flags:#x} width={width} memory={memory_source}"
+                    );
+                    assert_eq!(fixture.bytes(), memory);
+                    count += 1;
                 }
-                expected = finish(expected, bytes.len());
-                let guard = (form == 3 && !condition(flags, code))
-                    .then(|| Guard::new(&mut fixture.memory, 0x4000, FaultPage::NoAccess));
-                if let Some(guard) = &guard {
-                    guard.arm(&mut fixture.memory);
-                }
-                let mut state = before;
-                assert_eq!(
-                    fixture.execute(&executable, &mut state),
-                    Stop::Boundary(ExitKind::Fallthrough),
-                    "cmov={code} flags={flags:#x} form={form}"
-                );
-                if let Some(guard) = &guard {
-                    guard.restore(&mut fixture.memory, &mut memory);
-                }
-                assert_eq!(state, expected, "cmov={code} flags={flags:#x} form={form}");
-                assert_eq!(fixture.bytes(), memory);
-                count += 1;
             }
         }
     }
@@ -146,6 +133,110 @@ fn conditions_use_and_preserve_the_preceding_deferred_record() {
                 state, expected,
                 "deferred condition={code} add={left:#x}+{right:#x}"
             );
+        }
+    }
+}
+
+#[test]
+fn cmov_uses_the_known_native_predicate_for_each_integer_flag_source() {
+    let mut fixture = Fixture::new(CAPACITY);
+    // name、AL 操作码、左右值、结果、架构算术 flags；逻辑运算未定义的 AF 取零。
+    let cases = [
+        ("add-carry-zero", 0x00, 0xff, 1, 0, 0x55),
+        ("add-overflow", 0x00, 0x7f, 1, 0x80, 0x890),
+        ("sub-borrow", 0x28, 0, 1, 0xff, 0x95),
+        ("sub-zero", 0x28, 1, 1, 0, 0x44),
+        ("sub-overflow", 0x28, 0x80, 1, 0x7f, 0x810),
+        ("and-sign", 0x20, 0x80, 0xff, 0x80, 0x80),
+        ("or-zero", 0x08, 0, 0, 0, 0x44),
+        ("xor-parity-sign", 0x30, 0x55, 0xff, 0xaa, 0x84),
+    ];
+    for (name, opcode, left, right, result, flags) in cases {
+        for cc in 0..16 {
+            for width in [2, 4, 8] {
+                for memory in [false, true] {
+                    let mut bytes = vec![opcode, 0xd8];
+                    if width == 2 {
+                        bytes.push(0x66);
+                    }
+                    if width == 8 {
+                        bytes.push(0x48);
+                    }
+                    bytes.extend([0x0f, 0x40 | cc, if memory { 0x11 } else { 0xd1 }]);
+                    bytes.extend([0x41, 0x0f, 0x90 | cc, 0xc0]); // SETcc R8B
+                    let code = fixture.code(PC, &bytes);
+                    let mut initial = fixture.state(PC, STACK);
+                    initial.gpr[0] = (DATA & !255) | left;
+                    initial.gpr[1] = if memory { 0x4000 } else { SOURCE };
+                    initial.gpr[2] = DATA;
+                    initial.gpr[3] = right;
+                    initial.flags = 0x202;
+                    fixture.write(0x4000, SOURCE);
+                    let mut expected = initial.clone();
+                    expected.gpr[0] = (DATA & !255) | result;
+                    expected.flags = 0x202 | flags;
+                    let value = if condition(flags, cc) { SOURCE } else { DATA };
+                    if width == 4 {
+                        expected.gpr[2] = u64::from(value as u32);
+                    } else {
+                        write_width(&mut expected, 2, value, width);
+                    }
+                    write_width(&mut expected, 8, u64::from(condition(flags, cc)), 1);
+                    expected = finish(expected, bytes.len());
+                    assert_eq!(
+                        fixture.execute(&code, &mut initial),
+                        Stop::Boundary(ExitKind::Fallthrough)
+                    );
+                    assert_eq!(
+                        initial, expected,
+                        "{name} cc={cc} width={width} memory={memory}"
+                    );
+                    assert_eq!(fixture.read(0x4000), SOURCE);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cmov_keeps_old_address_and_register_values_when_operands_overlap() {
+    let mut fixture = Fixture::new(CAPACITY);
+    for width in [2, 4, 8] {
+        for flags in [0, 0x40] {
+            for memory in [false, true] {
+                let mut bytes = match width {
+                    2 => vec![0x66],
+                    4 => vec![],
+                    _ => vec![0x48],
+                };
+                bytes.extend([0x0f, 0x44, if memory { 0x00 } else { 0xc0 }]);
+                let code = fixture.code(PC, &bytes);
+                let mut initial = fixture.state(PC, STACK);
+                initial.flags = flags;
+                initial.gpr[0] = if memory { 0x4000 } else { DATA };
+                fixture.write(0x4000, SOURCE);
+                let mut expected = initial.clone();
+                let value = if memory && flags != 0 {
+                    SOURCE
+                } else {
+                    initial.gpr[0]
+                };
+                if width == 4 {
+                    expected.gpr[0] = u64::from(value as u32);
+                } else {
+                    write_width(&mut expected, 0, value, width);
+                }
+                expected = finish(expected, bytes.len());
+                assert_eq!(
+                    fixture.execute(&code, &mut initial),
+                    Stop::Boundary(ExitKind::Fallthrough)
+                );
+                assert_eq!(
+                    initial, expected,
+                    "width={width} flags={flags:#x} memory={memory}"
+                );
+                assert_eq!(fixture.read(0x4000), SOURCE);
+            }
         }
     }
 }

@@ -50,6 +50,13 @@ pub enum Location {
         shift: u8,
         width: Width,
     },
+    /// CMOV 的内存读取已成功，条件已捕获为 0/1；恢复只选择寄存器中的值，不能重读内存。
+    X64Conditional {
+        predicate: u8,
+        value: u8,
+        original: u8,
+        width: Width,
+    },
     Frame(Register),
     Constant(u64),
 }

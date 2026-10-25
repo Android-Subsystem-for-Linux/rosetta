@@ -52,29 +52,118 @@ impl Compiler {
         if width == Width::Byte {
             return Err(CompileError::Unsupported("x64 CMOVcc width"));
         }
-        let yes = self.code.new_dynamic_label();
-        let done = self.code.new_dynamic_label();
-        self.condition(Condition::X64(condition), yes)?;
-        dynasm!(self.code; .arch aarch64; b =>done; =>yes);
+        let (destination, shift) = Self::x64_register_parts(destination)?;
+        if shift != 0 {
+            return Err(CompileError::Register);
+        }
         match source {
             Operand::Value(value) => {
-                let source = self.read(value, 17)?;
-                self.write(destination, source, width)?;
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                let source = self.read(value, 23)?;
+                if let Some(native) = self
+                    .known_flags
+                    .and_then(|kind| Self::x64_nzcv_condition(kind, condition))
+                {
+                    return self.x64_cmov_select(instruction, destination, source, width, native);
+                }
+                let native = self.x64_cmov_predicate(condition)?;
+                self.x64_cmov_select(instruction, destination, source, width, native)?;
             }
             Operand::Memory(address) => {
-                self.load(
-                    instruction,
-                    destination,
-                    MemoryAddress::Offset(address),
-                    width,
-                    LoadExtension::Zero,
-                    Ordering::X64Tso,
-                )?;
+                // 捕获条件供成功读取后的冷恢复；地址形成和 load 都保留 NZCV。
+                let native = self.x64_cmov_predicate(condition)?;
+                if !self.x64_cmov_load(instruction, destination, address, width)? {
+                    return Ok(());
+                }
+                self.x64_cmov_select(instruction, destination, 23, width, native)?;
             }
         }
-        self.code.dynamic_label(done);
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        Ok(())
+    }
+
+    fn x64_cmov_predicate(&mut self, condition: u8) -> Result<u8, CompileError> {
+        if let Some(native) = self
+            .known_flags
+            .and_then(|kind| Self::x64_nzcv_condition(kind, condition))
+        {
+            // CSET X24 是 CSINC X24, XZR, XZR, invert(condition)。
+            self.code
+                .push_u32(0x9a9f_07f8 | (u32::from(native ^ 1) << 12));
+            return Ok(native);
+        }
+        let yes = self.code.new_dynamic_label();
+        let done = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64; mov x24, xzr);
+        self.condition(Condition::X64(condition), yes)?;
+        dynasm!(self.code; .arch aarch64; b =>done; =>yes; mov x24, 1; =>done; cmp x24, 0);
+        self.known_flags = None;
+        Ok(1)
+    }
+
+    fn x64_cmov_load(
+        &mut self,
+        instruction: &Instruction,
+        destination: u8,
+        address: Address,
+        width: Width,
+    ) -> Result<bool, CompileError> {
+        if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
+            return Ok(false);
+        }
+        dynasm!(self.code; .arch aarch64; dmb ish);
+        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+        match width {
+            Width::Half => dynasm!(self.code; .arch aarch64; ldrh w23, [x16]),
+            Width::Word => dynasm!(self.code; .arch aarch64; ldr w23, [x16]),
+            Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
+            Width::Byte => unreachable!("validated CMOV width"),
+        }
+        self.memory_checkpoint(
+            instruction,
+            &[Binding {
+                register: Register::Gpr(destination),
+                location: Location::X64Conditional {
+                    predicate: 24,
+                    value: 23,
+                    original: destination,
+                    width,
+                },
+            }],
+        );
+        dynasm!(self.code; .arch aarch64; dmb ish);
+        Ok(true)
+    }
+
+    fn x64_cmov_select(
+        &mut self,
+        instruction: &Instruction,
+        destination: u8,
+        source: u8,
+        width: Width,
+        condition: u8,
+    ) -> Result<(), CompileError> {
+        let output = if width == Width::Half {
+            23
+        } else {
+            destination
+        };
+        // CSEL 直接写 W 目的，保证假条件的 32 位形式同样零扩展。
+        let opcode = if width == Width::Double {
+            0x9a80_0000
+        } else {
+            0x1a80_0000
+        };
+        self.code.push_u32(
+            opcode
+                | (u32::from(destination) << 16)
+                | (u32::from(condition) << 12)
+                | (u32::from(source) << 5)
+                | u32::from(output),
+        );
+        if width == Width::Half {
+            self.x64_commit(instruction, &[(Register::Gpr(destination), 23, width)])?;
+        } else {
+            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        }
         Ok(())
     }
 }
