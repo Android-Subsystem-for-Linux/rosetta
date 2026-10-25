@@ -132,7 +132,11 @@ fn every_reachable_unary_word_restores_the_correct_commit_side() {
     for case in cases() {
         let bytes = encoding(case.kind, case.width, case.memory);
         let artifact = Fixture::artifact(PC, &bytes, Fixture::x64_target(false));
-        for offset in (0..artifact.code().len()).step_by(4) {
+        for (index, offset) in (0..artifact.code().len()).step_by(4).enumerate() {
+            if index != 0 && index % 16 == 0 {
+                drop(fixture);
+                fixture = Fixture::new(CAPACITY);
+            }
             let (before, after, memory, after_memory) = prepare(&mut fixture, &case);
             let code = fixture.publish(artifact.with_trap(offset));
             let mut state = before.clone();

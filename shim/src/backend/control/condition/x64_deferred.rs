@@ -99,11 +99,12 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; eor x16, x19, x20);
         self.x64_bit_condition(22, 0, false, sub);
         dynasm!(self.code; .arch aarch64; mvn x16, x16; =>sub;
-            eor x17, x19, x21; and x16, x16, x17);
+            eor x17, x19, x21; and x17, x16, x17);
         if condition >= 12 {
-            dynasm!(self.code; .arch aarch64; eor x16, x16, x21);
+            dynasm!(self.code; .arch aarch64; eor x17, x17, x21);
         }
-        self.x64_deferred_sign(16, condition & 1 == 0, taken);
+        // x64_deferred_sign 使用 x16 分派标签；OF 结果必须留在 x17。
+        self.x64_deferred_sign(17, condition & 1 == 0, taken);
         dynasm!(self.code; .arch aarch64; b =>done; =>logical);
         if condition >= 12 {
             self.x64_deferred_sign(21, condition & 1 == 0, taken);

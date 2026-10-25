@@ -12,7 +12,11 @@ fn every_reachable_condition_word_recovers_the_correct_commit_side() {
             _ => &[0x0f, 0x44, 0x01],
         };
         let artifact = Fixture::artifact(PC, bytes, Fixture::x64_target(false));
-        for offset in (0..artifact.code().len()).step_by(4) {
+        for (index, offset) in (0..artifact.code().len()).step_by(4).enumerate() {
+            if index != 0 && index % 16 == 0 {
+                drop(fixture);
+                fixture = Fixture::new(CAPACITY);
+            }
             let mut before = fixture.state(PC, STACK);
             before.flags = 0x40;
             before.gpr[0] = DATA;
