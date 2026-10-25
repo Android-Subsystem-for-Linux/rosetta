@@ -78,7 +78,7 @@ fn protected_address_registers_survive_the_ic_preparation_and_access() {
             .unwrap()
             .start;
         for offset in (0..first_exit).step_by(4) {
-            let restored = artifact.recover(offset, &native, &saved).unwrap();
+            let restored = artifact.recover(offset, &native, &saved, false).unwrap();
             assert_eq!(restored.pc, 0x1000, "Rt={rt} offset={offset}");
             assert_eq!(restored.gpr, saved.gpr);
         }

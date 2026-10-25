@@ -125,6 +125,10 @@ x64编译目标必须显式选择48位或57位线性地址模型，与宿主A64�
 
 写回只在记录确有变化时发生：入场时 x19–x22 与 Frame.deferred 相同，片段内的分支目标保守地视为已变化。
 
+REP 字符串指令在两次迭代之间收到控制通知时恢复到 REP 本身的 PC，RCX、RSI/RDI 与 CMPS/SCAS 的 RFLAGS 是已完成迭代的结果；重新执行继续剩余迭代，计数为零时直接结束。REPE/REPNE 在提交一次迭代以前先判定是否终止，终止的那次迭代提交后恢复到下一条 PC，不会因重新执行而多比较一次。与 [QEMU 的 REP 循环](https://github.com/qemu/qemu/blob/v10.1.0/target/i386/tcg/translate.c) 相同，恢复 PC 与剩余计数共同决定续跑位置。
+
+REPE/REPNE CMPS/SCAS 的**访存故障**有不同的 flags 规则：[Intel 指令手册的 REP 条目](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2b-manual.pdf) 要求保留已推进的指针与计数，但将 RFLAGS 回退到本次指令入口。生成码在入口用 x19 保存 Frame.flags，Frame.deferred 保留入口算术记录；后续迭代只更新当前 flags，tag 为零时其余延迟记录字不再有架构意义。恢复记录只在 REP 的实际访存点标明该快照：SEGV/BUS 使用入口 flags，BRK 与控制通知使用当前迭代 flags，不通过 ESR 是否存在来猜测恢复原因。非 canonical 地址的冷出口同样恢复入口 flags。没有每迭代的完整现场副本，也不改变 A64 的执行热路径。
+
 执行线程首次登记时安装进程级处置：只处理落在本线程当前 Artifact 内的同步故障和控制通知，其余信号（含 `kill`、排队信号）原样转交原处置链。线程身份由常驻 pthread key 查找，信号处理不分配、不取锁。
 
 ## Target 与 CPU 特性

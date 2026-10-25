@@ -108,7 +108,14 @@ impl Registration {
                 // 同线程恢复期间不允许递归使用正在改写的记录。
                 slot.active.store(std::ptr::null_mut(), Ordering::Release);
                 let mut context = SignalContext::new(context);
-                let result = unsafe { active.recover(&mut context, offset) };
+                // SAFETY: 当前线程持有活产物与 Frame；signal 已通过同步故障分类。
+                let result = unsafe {
+                    active.recover(
+                        &mut context,
+                        offset,
+                        matches!(signal, libc::SIGSEGV | libc::SIGBUS),
+                    )
+                };
                 if let Ok(recovered) = result {
                     let saved = unsafe { &*active.frame };
                     let address =

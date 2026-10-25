@@ -81,7 +81,7 @@ fn every_prefix_word_recovers_the_destination_live_bank_with_raw_layout_zero() {
                 (point.pc, point.layout, point.memory),
                 (Pc::Guest(0x1000), 0, false)
             );
-            let recovered = code.recover(offset, &state, &saved).unwrap();
+            let recovered = code.recover(offset, &state, &saved, false).unwrap();
             assert_eq!(recovered.pc, 0x1000);
             assert_eq!(recovered.gpr, expected_gpr);
             assert_eq!(recovered.q, state.q);

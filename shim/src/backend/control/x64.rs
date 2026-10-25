@@ -146,23 +146,38 @@ impl Compiler {
     }
 
     fn x64_fault_label(&mut self, instruction: &Instruction, kind: ExitKind) -> DynamicLabel {
-        if let Some((label, ..)) = self
-            .x64_faults
-            .iter()
-            .find(|(_, pc, _, fault)| *pc == instruction.pc && *fault == kind)
-        {
+        if let Some((label, ..)) = self.x64_faults.iter().find(|(_, pc, _, fault, layout)| {
+            *pc == instruction.pc && *fault == kind && *layout == self.active_layout
+        }) {
             return *label;
         }
         let label = self.code.new_dynamic_label();
-        self.x64_faults
-            .push((label, instruction.pc, instruction.length, kind));
+        self.x64_faults.push((
+            label,
+            instruction.pc,
+            instruction.length,
+            kind,
+            self.active_layout,
+        ));
         label
     }
 
     pub(in crate::backend) fn finish_x64_faults(&mut self) -> Result<(), CompileError> {
-        for (label, pc, length, kind) in std::mem::take(&mut self.x64_faults) {
-            self.checkpoint(Pc::Guest(pc), 0, false);
+        for (label, pc, length, kind, layout_id) in std::mem::take(&mut self.x64_faults) {
+            let fault_flags = self
+                .layouts
+                .iter()
+                .find_map(|(layout, &id)| (id == layout_id).then_some(layout.fault_flags))
+                .expect("fault label has a published recovery layout");
+            self.checkpoint(Pc::Guest(pc), layout_id, false);
             self.code.dynamic_label(label);
+            if let Some(register) = fault_flags {
+                self.store64(register, Frame::FLAGS);
+                for register in 19..23 {
+                    self.load64(register, Frame::DEFERRED + u32::from(register - 19) * 8);
+                }
+                self.checkpoint(Pc::Guest(pc), 0, false);
+            }
             self.exit(kind, Value::Immediate(pc), length)?;
         }
         Ok(())

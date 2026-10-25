@@ -26,6 +26,7 @@ x64 控制流、入口标志与操作数提交的真实通知：
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_control::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_flags::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_operands::notification --ignored
+bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_sequence::notification --ignored
 ```
 
 `--release` 或 `--binary PATH` 放在测试过滤参数前。这些命令必须串行；硬件执行断点只定位原代码PC，再送达真实pipe通知，不修改通用寄存器或指令。无法到达的词单独记录，不计为通过。`--binary` 用于让多核与不同测试集复用同一个已保存产物，报告仍记录实际二进制SHA。

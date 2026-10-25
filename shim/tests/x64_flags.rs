@@ -16,6 +16,64 @@ fn compile(bytes: &[u8]) -> Artifact {
 }
 
 #[test]
+fn materialized_flags_discard_unused_deferred_operands() {
+    let mut state = Frame::new(Isa::X64);
+    state.flags = 0x1_0000_0ed7;
+    let expected = state.clone();
+    state.deferred = [u64::MAX, 17, 0x8000_0000, 0];
+    state.materialize_flags().unwrap();
+    assert_eq!(state, expected);
+}
+
+#[test]
+fn rep_compare_memory_fault_and_interrupt_use_distinct_flags() {
+    let artifact = compile(&[0xf3, 0xa6]);
+    let point = artifact
+        .state_points()
+        .iter()
+        .find(|point| {
+            let layout = &artifact.layouts()[point.layout as usize];
+            point.memory && layout.fault_flags.is_some() && !layout.preserve_deferred
+        })
+        .unwrap();
+    for (deferred, flags) in [([0; 4], 0x202), ([255, 1, 0, 1], 0x257)] {
+        let mut saved = Frame::new(Isa::X64);
+        saved.flags = 0x246;
+        saved.deferred = deferred;
+        let mut native = NativeState {
+            gpr: [0; 31],
+            sp: 0,
+            pc: 0,
+            flags: u64::MAX,
+            q: saved.q,
+            fpcr: 0,
+            fpsr: 0,
+            syndrome: None,
+        };
+        native.gpr[1] = 2;
+        native.gpr[6] = 0x2001;
+        native.gpr[7] = 0x4001;
+        native.gpr[19] = 0x202;
+        native.gpr[21] = 0xff;
+        let interrupted = artifact
+            .recover(point.start, &native, &saved, false)
+            .unwrap();
+        let faulted = artifact
+            .recover(point.start, &native, &saved, true)
+            .unwrap();
+        assert_eq!(interrupted.flags, 0x246);
+        assert_eq!(faulted.flags, flags);
+        assert_eq!(faulted.pc, 0x1000);
+        assert_eq!(
+            (faulted.gpr[1], faulted.gpr[6], faulted.gpr[7]),
+            (2, 0x2001, 0x4001)
+        );
+        assert_eq!(faulted.gpr, interrupted.gpr);
+        assert_eq!(faulted.deferred, [0; 4]);
+    }
+}
+
+#[test]
 fn every_condition_compiles_at_entry_and_at_a_real_control_flow_merge() {
     for condition in 0..16 {
         for prefix in [&[][..], &[0x48, 0x01, 0xd8, 0xeb, 0][..]] {
@@ -113,7 +171,7 @@ fn unknown_conditions_recover_flags_from_the_single_deferred_record() {
             for offset in (point.start..point.end).step_by(4) {
                 native.gpr[16] = u64::from(offset);
                 native.gpr[17] = !u64::from(offset);
-                let recovered = artifact.recover(offset, &native, &saved).unwrap();
+                let recovered = artifact.recover(offset, &native, &saved, false).unwrap();
                 assert_eq!(recovered.gpr, saved.gpr);
                 assert_eq!(recovered.flags, 0x257);
                 assert_eq!(recovered.deferred, [0; 4]);

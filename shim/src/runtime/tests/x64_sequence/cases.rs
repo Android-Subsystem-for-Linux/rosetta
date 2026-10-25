@@ -19,6 +19,8 @@ pub(super) struct Case {
     pub touch: &'static [(u8, u8)],
     pub setup: &'static [(u8, u64)],
     pub data: u64,
+    /// REP：迭代之间被打断时 PC 仍是本指令，RCX 与指针已推进。
+    pub repeat: bool,
 }
 
 const fn case(name: &'static str, bytes: &'static [u8], touch: &'static [(u8, u8)]) -> Case {
@@ -28,12 +30,18 @@ const fn case(name: &'static str, bytes: &'static [u8], touch: &'static [(u8, u8
         touch,
         setup: &[],
         data: 0x8765_4321_0fed_cba9,
+        repeat: false,
     }
 }
 
 const fn with(mut case: Case, setup: &'static [(u8, u64)], data: u64) -> Case {
     case.setup = setup;
     case.data = data;
+    case
+}
+
+const fn repeat(mut case: Case) -> Case {
+    case.repeat = true;
     case
 }
 
@@ -47,6 +55,8 @@ const THREE: &[(u8, u8)] = &[(RCX, WIDE), (RDX, WIDE), (RAX, WIDE)];
 const COMPARE: &[(u8, u8)] = &[(RAX, SMALL), (RCX, WIDE)];
 const DOUBLE: &[(u8, u8)] = &[(RAX, SMALL), (RDX, WIDE), (RCX, WIDE)];
 const COPY: &[(u8, u8)] = &[(RSI, SMALL), (RDI, SMALL)];
+const REPEAT: &[(u8, u8)] = &[(RSI, SMALL), (RDI, SMALL), (RCX, SMALL)];
+const SCAN: &[(u8, u8)] = &[(RDI, SMALL), (RCX, SMALL), (RAX, WIDE)];
 
 pub(super) const CASES: &[Case] = &[
     case("add-register", &[0x83, 0xc1, 0x05], VALUE),
@@ -154,9 +164,27 @@ pub(super) const CASES: &[Case] = &[
     case("cmpxchg8b", &[0x0f, 0xc7, 0x0b], DOUBLE),
     case("lock-cmpxchg16b", &[0xf0, 0x48, 0x0f, 0xc7, 0x0b], DOUBLE),
     case("movsd", &[0xa5], COPY),
+    repeat(case("rep-movsb", &[0xf3, 0xa4], REPEAT)),
+    repeat(case(
+        "rep-stosd",
+        &[0xf3, 0xab],
+        &[(RDI, SMALL), (RCX, SMALL)],
+    )),
+    repeat(case(
+        "rep-lodsw",
+        &[0xf3, 0x66, 0xad],
+        &[(RSI, SMALL), (RCX, SMALL)],
+    )),
     case("stosq", &[0x48, 0xab], &[(RDI, SMALL), (RAX, WIDE)]),
     case("lodsb", &[0xac], &[(RSI, SMALL)]),
     case("cmpsb", &[0xa6], COPY),
+    repeat(case("repe-cmpsb", &[0xf3, 0xa6], REPEAT)),
+    repeat(with(
+        case("repe-cmpsb-equal", &[0xf3, 0xa6], REPEAT),
+        &[(RDI, super::DATA - 8)],
+        0x8765_4321_0fed_cba9,
+    )),
+    repeat(case("repne-scasb", &[0xf2, 0xae], SCAN)),
     case("std", &[0xfd], VALUE),
     case("cld", &[0xfc], VALUE),
 ];

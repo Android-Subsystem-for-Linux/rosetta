@@ -58,7 +58,7 @@ pub struct Compiler {
     active_memory: bool,
     active_start: u32,
     sp_faults: Vec<(DynamicLabel, u64, u8)>,
-    x64_faults: Vec<(DynamicLabel, u64, u8, ExitKind)>,
+    x64_faults: Vec<(DynamicLabel, u64, u8, ExitKind, u32)>,
     branch_sites: Vec<control::BranchSite>,
     branch_layout: control::BranchLayout,
     aliases: aliases::Aliases,

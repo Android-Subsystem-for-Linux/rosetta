@@ -12,10 +12,11 @@ impl Frame {
         self.flags = (self.flags & !mask) | (value & mask);
     }
 
-    /// tag 低三位是 Binary + 1，随后两位是 Width；零表示已物化。
+    /// tag 为零表示已物化，其余三个字无意义；物化后统一清零。
     pub fn materialize_flags(&mut self) -> Result<(), InvalidFlags> {
         let [left, right, result, tag] = self.deferred;
         if tag == 0 {
+            self.deferred = [0; 4];
             return Ok(());
         }
         if tag & 0xf000 != 0 {

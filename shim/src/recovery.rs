@@ -146,6 +146,9 @@ pub struct Layout {
     /// 原始 PC 表示该操作尚未提交；保留调用方保存的旧延迟记录，不接受
     /// 原生执行到一半的新记录。成功提交点仍使用原生记录。
     pub preserve_deferred: bool,
+    /// REP CMPS/SCAS 的访存故障回退到整条指令入口的 RFLAGS：该原生寄存器
+    /// 保存入口 Frame.flags，Frame.deferred 保存入口算术记录。控制通知仍取当前迭代。
+    pub fault_flags: Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

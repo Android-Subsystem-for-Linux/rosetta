@@ -55,7 +55,7 @@ fn ordinary_recovery_keeps_every_unmanaged_guest_bit_without_importing_host_bits
                 let mut saved = Frame::new(Isa::A64);
                 saved.flags = (1u64 << bit) | 0x5000_0000;
                 let host = native(&saved, host_unmanaged | (nzcv << 28));
-                let recovered = code.recover(point.start, &host, &saved).unwrap();
+                let recovered = code.recover(point.start, &host, &saved, false).unwrap();
                 assert_eq!(recovered.flags & Frame::NZCV_MASK, nzcv << 28);
                 assert_eq!(
                     recovered.flags & !Frame::NZCV_MASK,
@@ -70,7 +70,7 @@ fn ordinary_recovery_keeps_every_unmanaged_guest_bit_without_importing_host_bits
     let mut saved = Frame::new(Isa::A64);
     saved.flags = !Frame::NZCV_MASK;
     let recovered = code
-        .recover(point.start, &native(&saved, 0), &saved)
+        .recover(point.start, &native(&saved, 0), &saved, false)
         .unwrap();
     assert_eq!(recovered.flags, saved.flags);
 }

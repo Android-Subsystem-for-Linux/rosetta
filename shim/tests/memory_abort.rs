@@ -43,12 +43,14 @@ fn data_abort_restores_current_guest_base_after_native_rn_is_remapped() {
     };
     native.gpr[0] = 0x4990_db22_6db4_ff46; // A55 实测第一项可在 abort 时可见。
     native.gpr[16] = 0xff8; // 本纯恢复测试 B=0，真实设备另验证非零 B。
-    let recovered = artifact.recover(point.start, &native, &saved).unwrap();
+    let recovered = artifact
+        .recover(point.start, &native, &saved, true)
+        .unwrap();
     assert_eq!(point.pc, Pc::Guest(0x1004));
     assert_eq!(recovered.pc, 0x1004);
     assert_eq!(recovered.gpr[0], 0xff8); // 不得取陈旧 Frame 或已被覆盖的 X0。
     assert_eq!(recovered.gpr[2], 0xff8);
-    let committed = artifact.recover(point.end, &native, &saved).unwrap();
+    let committed = artifact.recover(point.end, &native, &saved, false).unwrap();
     assert_eq!(committed.pc, 0x1008);
     assert_eq!(committed.gpr[0], native.gpr[0]); // 成功后不再恢复旧基址。
 }

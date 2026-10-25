@@ -37,7 +37,7 @@ unsafe extern "C" fn capture(signo: i32, _info: *mut libc::siginfo_t, raw: *mut 
             libc::_exit(93);
         }
     };
-    let Ok(recovered) = artifact.recover(offset, &native, saved) else {
+    let Ok(recovered) = artifact.recover(offset, &native, saved, false) else {
         unsafe {
             libc::_exit(94);
         }

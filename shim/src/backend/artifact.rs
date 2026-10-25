@@ -88,11 +88,14 @@ impl Artifact {
     pub fn layouts(&self) -> &[Layout] {
         &self.layouts
     }
+    /// memory_fault 由同步 SEGV/BUS 交付方明确提供；BRK 与控制通知传 false。
+    /// 仅实际 guest 访存点接受故障专属的 flags 恢复规则。
     pub fn recover(
         &self,
         offset: u32,
         native: &NativeState,
         saved: &Frame,
+        memory_fault: bool,
     ) -> Result<Frame, RecoveryError> {
         if saved.isa() != self.source.isa() {
             return Err(RecoveryError::Isa);
@@ -106,7 +109,22 @@ impl Artifact {
         if offset >= point.end {
             return Err(RecoveryError::Pc);
         }
-        self.layouts[point.layout as usize].recover(point.pc, native, saved, self.target)
+        let layout = &self.layouts[point.layout as usize];
+        let mut result = layout.recover(point.pc, native, saved, self.target)?;
+        if memory_fault
+            && point.memory
+            && let Some(register) = layout.fault_flags
+        {
+            result.flags = *native
+                .gpr
+                .get(usize::from(register))
+                .ok_or(RecoveryError::Register)?;
+            result.deferred = saved.deferred;
+            result
+                .materialize_flags()
+                .map_err(|_| RecoveryError::Flags)?;
+        }
+        Ok(result)
     }
     pub fn instruction_count(&self) -> usize {
         self.instruction_count

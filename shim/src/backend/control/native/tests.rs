@@ -152,7 +152,7 @@ fn blr_x30_captures_the_old_lr_before_partial_new_lr_materialization() {
         for offset in (point.start..point.end).step_by(4) {
             let mut state = native(&saved, 0xa000_0000);
             state.gpr[30] = 0xdddd_eeee_0000_5004;
-            let recovered = code.recover(offset, &state, &saved).unwrap();
+            let recovered = code.recover(offset, &state, &saved, false).unwrap();
             assert_eq!(recovered.pc, 0x7000);
             assert_eq!(recovered.gpr[30], start + 4);
         }

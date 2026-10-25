@@ -71,7 +71,7 @@ fn recovery(code: &Artifact, offset: usize, pc: u64) {
             syndrome: None,
         };
         for offset in [offset, offset + 4] {
-            let result = code.recover(offset as u32, &native, &saved).unwrap();
+            let result = code.recover(offset as u32, &native, &saved, false).unwrap();
             assert_eq!(result.pc, pc);
             assert_eq!(result.gpr, saved.gpr);
             assert_eq!(result.q, saved.q);

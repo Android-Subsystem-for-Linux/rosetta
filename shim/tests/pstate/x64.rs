@@ -20,7 +20,7 @@ fn x64_binary_completion_preserves_control_flags_and_ignores_host_pstate() {
         saved.gpr[0] = u64::MAX;
         saved.gpr[3] = 1;
         let result = code
-            .recover(point.start, &native(&saved, host_flags), &saved)
+            .recover(point.start, &native(&saved, host_flags), &saved, false)
             .unwrap();
         assert_eq!(result.gpr[0], 0);
         assert_eq!(result.flags, 0x257);
@@ -42,7 +42,7 @@ fn ordinary_x64_recovery_uses_native_deferred_operands_not_a64_nzcv() {
     for host_flags in [0, u64::MAX, 0xa120_1000] {
         let mut host = native(&saved, host_flags);
         host.gpr[19..23].copy_from_slice(&[u64::MAX, 1, 0, 25]);
-        let result = code.recover(point.start, &host, &saved).unwrap();
+        let result = code.recover(point.start, &host, &saved, false).unwrap();
         assert_eq!(result.flags, 0x257);
         assert_eq!(result.deferred, [0; 4]);
     }

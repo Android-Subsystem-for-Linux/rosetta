@@ -13,11 +13,14 @@ impl Active {
         &self,
         context: &mut SignalContext<'_>,
         offset: u32,
+        memory_fault: bool,
     ) -> Result<Recovered, SignalFailure> {
         let native = context.capture()?;
         let executable = unsafe { &*self.executable.load(Ordering::Acquire) };
         let saved = unsafe { &mut *self.frame };
-        let recovered = executable.artifact.recover(offset, &native, saved)?;
+        let recovered = executable
+            .artifact
+            .recover(offset, &native, saved, memory_fault)?;
         let points = executable.artifact.state_points();
         let point = points
             .partition_point(|point| point.start <= offset)

@@ -21,7 +21,7 @@ fn non_flag_setting_binary_completion_keeps_host_nzcv_and_guest_other_bits() {
             saved.flags = (1u64 << bit) | 0x5000_0000;
             saved.gpr[1] = 0x7fff_ffff_ffff_ffff;
             let host = native(&saved, !Frame::NZCV_MASK | (nzcv << 28));
-            let result = code.recover(point.start, &host, &saved).unwrap();
+            let result = code.recover(point.start, &host, &saved, false).unwrap();
             assert_eq!(result.gpr[0], 0x8000_0000_0000_0000);
             assert_eq!(result.pc, 0x1004);
             assert_eq!(result.flags & Frame::NZCV_MASK, nzcv << 28);
@@ -69,7 +69,7 @@ fn flag_setting_binary_completion_uses_computed_nzcv_without_erasing_guest_pstat
             saved.gpr[1] = left;
             for flags in [0, u64::MAX, 0x1234_5678_9abc_def0] {
                 let result = code
-                    .recover(point.start, &native(&saved, flags), &saved)
+                    .recover(point.start, &native(&saved, flags), &saved, false)
                     .unwrap();
                 assert_eq!(result.gpr[0], value, "{word:08x}");
                 assert_eq!(result.pc, 0x1004);

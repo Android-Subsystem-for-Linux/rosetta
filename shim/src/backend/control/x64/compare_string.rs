@@ -1,6 +1,20 @@
 //! x64 CMPS/SCAS：REPE/REPNE 提前终止和逐比较精确提交。
 use super::*;
 
+#[derive(Clone, Copy)]
+struct Iteration {
+    kind: CompareStringKind,
+    repeat: Option<CompareRepeat>,
+    address32: bool,
+    width: Width,
+}
+
+#[derive(Clone, Copy)]
+struct Loop {
+    body: DynamicLabel,
+    done: DynamicLabel,
+}
+
 #[expect(
     clippy::useless_conversion,
     reason = "dynasm dynamic register operands generate conversions"
@@ -16,66 +30,61 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         let preserve = self.layout(Layout {
             preserve_deferred: true,
+            fault_flags: repeat.map(|_| 19),
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        let done = self.code.new_dynamic_label();
-        let first = self.code.new_dynamic_label();
-        let body = self.code.new_dynamic_label();
+        let labels = Loop {
+            body: self.code.new_dynamic_label(),
+            done: self.code.new_dynamic_label(),
+        };
         if repeat.is_some() {
-            self.zero_condition(1, !address32, false, done);
+            self.zero_condition(1, !address32, false, labels.done);
         }
         self.x64_string_step(width);
-        self.known_flags = None;
-        self.code.dynamic_label(first);
-        // 第一次比较允许入口存在延迟记录；提交后 tag=0，后续只走物化路径。
-        self.x64_compare_string_body(instruction, kind, repeat, address32, width, preserve, true)?;
-        if let Some(mode) = repeat {
-            self.zero_condition(1, !address32, false, done);
-            self.condition(
-                Condition::X64(if mode == CompareRepeat::Equal { 4 } else { 5 }),
-                body,
-            )?;
-            dynasm!(self.code; .arch aarch64; b =>done);
-            self.code.dynamic_label(body);
-            self.x64_compare_string_body(
-                instruction,
-                kind,
-                repeat,
-                address32,
-                width,
-                preserve,
-                false,
-            )?;
-            self.zero_condition(1, !address32, false, done);
-            self.condition(
-                Condition::X64(if mode == CompareRepeat::Equal { 4 } else { 5 }),
-                body,
-            )?;
+        if repeat.is_some() {
+            // x19 在整个 REP 内保存入口 flags；旧算术记录已由编译器写入 Frame。
+            self.load64(19, Frame::FLAGS);
         }
-        self.code.dynamic_label(done);
+        self.known_flags = None;
+        // 第一次比较允许入口存在延迟记录；提交后 tag=0，后续只走物化路径。
+        let iteration = Iteration {
+            kind,
+            repeat,
+            address32,
+            width,
+        };
+        self.x64_compare_string_body(instruction, iteration, preserve, true, labels)?;
+        if repeat.is_some() {
+            self.code.dynamic_label(labels.body);
+            self.x64_compare_string_body(instruction, iteration, preserve, false, labels)?;
+        }
+        self.code.dynamic_label(labels.done);
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         Ok(())
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "比较迭代需要独立的译码、地址宽度、恢复布局与首迭代状态"
-    )]
     fn x64_compare_string_body(
         &mut self,
         instruction: &Instruction,
-        kind: CompareStringKind,
-        repeat: Option<CompareRepeat>,
-        address32: bool,
-        width: Width,
+        iteration: Iteration,
         preserve: u32,
         first: bool,
+        labels: Loop,
     ) -> Result<(), CompileError> {
+        let Iteration {
+            kind,
+            repeat,
+            address32,
+            width,
+        } = iteration;
         let recovery = if first {
             preserve
         } else {
-            self.layout(Layout::default())
+            self.layout(Layout {
+                fault_flags: repeat.map(|_| 19),
+                ..Layout::default()
+            })
         };
         self.checkpoint(Pc::Guest(instruction.pc), recovery, false);
         if kind == CompareStringKind::Scan {
@@ -99,13 +108,43 @@ impl Compiler {
         self.x64_compare_string_save_old(kind, repeat);
         let layout = self.x64_compare_string_commit_layout(kind, repeat, first);
         self.checkpoint(Pc::Guest(instruction.pc), layout, false);
-        self.x64_compare_string_advance(kind, repeat, address32);
-        // 先清内部暂存，再写新 flags 并进入下一条 PC；首个故障由入口记录恢复，
-        // 后续则直接接受零记录和新 flags。
-        dynasm!(self.code; .arch aarch64; mov x19, xzr; mov x20, xzr; mov x21, xzr; mov x22, xzr);
-        self.store64(16, Frame::FLAGS);
+        if let Some(mode) = repeat {
+            // 提交前先判定是否终止：提交后的恢复 PC 取决于本次是不是最后一次迭代。
+            let finish = self.code.new_dynamic_label();
+            if address32 {
+                dynasm!(self.code; .arch aarch64; sub w23, w1, 1);
+            } else {
+                dynasm!(self.code; .arch aarch64; sub x23, x1, 1);
+            }
+            self.zero_condition(23, !address32, false, finish);
+            self.x64_bit_condition(16, 6, mode == CompareRepeat::NotEqual, finish);
+            self.x64_compare_string_commit(kind, repeat, address32);
+            // 回边仍属于本指令：在此打断时以已推进的计数与指针重新执行 REP。
+            self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+            dynasm!(self.code; .arch aarch64; b =>labels.body);
+            self.code.dynamic_label(finish);
+            self.checkpoint(Pc::Guest(instruction.pc), layout, false);
+        }
+        self.x64_compare_string_commit(kind, repeat, address32);
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        if first && repeat.is_some() {
+            dynasm!(self.code; .arch aarch64; b =>labels.done);
+        }
         Ok(())
+    }
+
+    fn x64_compare_string_commit(
+        &mut self,
+        kind: CompareStringKind,
+        repeat: Option<CompareRepeat>,
+        address32: bool,
+    ) {
+        self.x64_compare_string_advance(kind, repeat, address32);
+        if repeat.is_none() {
+            dynasm!(self.code; .arch aarch64; mov x19, xzr);
+        }
+        dynasm!(self.code; .arch aarch64; mov x20, xzr; mov x21, xzr; mov x22, xzr);
+        self.store64(16, Frame::FLAGS);
     }
 
     fn x64_compare_string_read(
@@ -133,7 +172,7 @@ impl Compiler {
         Ok(true)
     }
 
-    /// 在 x16 形成完整物化 RFLAGS，不覆盖入口的 x19–x22 延迟记录。
+    /// x16 接收新 RFLAGS，x21 暂存差值；提交前的记录由恢复布局从 Frame 取得。
     fn x64_compare_string_value(&mut self, width: Width) {
         dynasm!(self.code; .arch aarch64; mov x26, x23);
         if width == Width::Double {

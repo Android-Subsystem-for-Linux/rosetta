@@ -161,6 +161,7 @@ fn artifact_passes_its_only_target_to_recovery_instead_of_assuming_a_default_mas
                 artifact.state_points()[0].start,
                 &native(&saved, host),
                 &saved,
+                false,
             )
             .unwrap();
         assert_pstate(&result, &saved, host, target, 0x9000_0000);

@@ -126,7 +126,8 @@ impl Registration {
         slot.active.store(std::ptr::null_mut(), Ordering::Release);
         let mut context = SignalContext::new(raw);
         if let Some(offset) = offset
-            && let Err(error) = unsafe { active.recover(&mut context, offset) }
+            // SAFETY: 当前执行者与信号现场在同线程恢复期间保持存活。
+            && let Err(error) = unsafe { active.recover(&mut context, offset, false) }
         {
             unsafe { *active.failed.get() = Some(error) };
         }

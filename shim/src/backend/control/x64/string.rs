@@ -80,7 +80,7 @@ impl Compiler {
                 self.x64_string_advance(kind, repeat, address32);
                 self.checkpoint(Pc::Guest(instruction.pc), layout, true);
                 self.x64_string_store(width);
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                self.x64_string_iterated(instruction, repeat);
                 dynasm!(self.code; .arch aarch64; dmb ish);
             }
             StringKind::Store => {
@@ -94,7 +94,7 @@ impl Compiler {
                 self.x64_string_advance(kind, repeat, address32);
                 self.checkpoint(Pc::Guest(instruction.pc), layout, true);
                 self.x64_string_store(width);
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                self.x64_string_iterated(instruction, repeat);
                 dynasm!(self.code; .arch aarch64; dmb ish);
             }
             StringKind::Load => {
@@ -113,11 +113,22 @@ impl Compiler {
                     Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
                 }
                 self.write(Register::Gpr(0), 23, width)?;
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                self.x64_string_iterated(instruction, repeat);
                 dynasm!(self.code; .arch aarch64; dmb ish);
             }
         }
         Ok(())
+    }
+
+    /// 一次迭代已提交。REP 的回边与剩余迭代仍属于本指令：在此打断时从
+    /// REP 的 PC 以已推进的 RCX/RSI/RDI 继续，计数为零时重新执行即结束。
+    fn x64_string_iterated(&mut self, instruction: &Instruction, repeat: bool) {
+        let pc = if repeat {
+            instruction.pc
+        } else {
+            instruction.next_pc()
+        };
+        self.checkpoint(Pc::Guest(pc), 0, false);
     }
 
     pub(in crate::backend) fn x64_string_address(

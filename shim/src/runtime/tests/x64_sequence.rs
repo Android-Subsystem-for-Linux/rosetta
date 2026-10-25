@@ -1,6 +1,7 @@
 //! 多指令 x64 片段的逐字恢复：前面的指令已改写寄存器与延迟标志时，
 //! 每个原生字都必须恢复到某条 guest 指令边界，边界状态取自前缀片段的实际执行。
 mod cases;
+mod notification;
 
 use super::x64_fixture::Fixture;
 use super::*;
@@ -73,6 +74,30 @@ fn architectural(mut state: Frame) -> Frame {
     state
 }
 
+/// REP 已完成若干次迭代、在下一次之前被打断：从本指令前的边界只执行这些次数，
+/// 再还原剩余计数与 PC。每个线程只能登记一个执行者，因此复用调用方的夹具。
+fn iteration(
+    fixture: &mut Fixture,
+    case: &Case,
+    before: &(Frame, Vec<u8>),
+    remaining: u64,
+) -> (Frame, Vec<u8>) {
+    fixture.write_bytes(0, &before.1);
+    let mut state = before.0.clone();
+    state.window_base = fixture.memory.base();
+    state.gpr[1] -= remaining;
+    let code = fixture.code(state.pc, case.bytes);
+    assert_eq!(
+        fixture.execute(&code, &mut state),
+        Stop::Boundary(ExitKind::Fallthrough),
+        "{} remaining={remaining}",
+        case.name
+    );
+    state.gpr[1] = remaining;
+    state.pc = before.0.pc;
+    (architectural(state), fixture.bytes())
+}
+
 /// 依次执行前 k 条指令组成的片段，得到每个指令边界的寄存器与内存。
 fn boundaries(case: &Case, instructions: &[Vec<u8>]) -> Vec<(Frame, Vec<u8>)> {
     let mut fixture = Fixture::new(CAPACITY);
@@ -94,16 +119,72 @@ fn boundaries(case: &Case, instructions: &[Vec<u8>]) -> Vec<(Frame, Vec<u8>)> {
     result
 }
 
+fn resume(
+    fixture: &mut Fixture,
+    bytes: &[u8],
+    mut state: Frame,
+    memory: &[u8],
+    expected: &(Frame, Vec<u8>),
+) -> Result<(), String> {
+    fixture.write_bytes(0, memory);
+    state.window_base = fixture.memory.base();
+    let offset = (state.pc - PC) as usize;
+    if offset < bytes.len() {
+        let code = fixture.code(state.pc, &bytes[offset..]);
+        let stop = fixture.execute(&code, &mut state);
+        if stop != Stop::Boundary(ExitKind::Fallthrough) {
+            return Err(format!("resume pc={:#x}: {stop:?}", state.pc));
+        }
+    }
+    if architectural(state) != expected.0 || fixture.bytes() != expected.1 {
+        return Err("resumed state or memory differs from uninterrupted execution".into());
+    }
+    Ok(())
+}
+
+fn check_boundary(
+    fixture: &mut Fixture,
+    case: &Case,
+    boundaries: &[(Frame, Vec<u8>)],
+    state: Frame,
+    memory: &[u8],
+) -> Result<Frame, String> {
+    let Some(index) = boundaries
+        .iter()
+        .position(|(boundary, _)| boundary.pc == state.pc)
+    else {
+        return Err(format!("pc={:#x} is not a boundary", state.pc));
+    };
+    let partial;
+    let (expected, expected_memory) = if case.repeat
+        && index + 2 == boundaries.len()
+        && state.gpr[1] != boundaries[index].0.gpr[1]
+    {
+        partial = iteration(fixture, case, &boundaries[index], state.gpr[1]);
+        (&partial.0, &partial.1)
+    } else {
+        (&boundaries[index].0, &boundaries[index].1)
+    };
+    let recovered = architectural(state);
+    if &recovered != expected {
+        return Err(format!("recovered {recovered:x?}, boundary {expected:x?}"));
+    }
+    if memory != expected_memory {
+        return Err(format!("memory differs at pc={:#x}", expected.pc));
+    }
+    Ok(recovered)
+}
+
 /// 返回第一个不在边界上的原生字；同一用例的后续字不再重复报告。
 fn first_mismatch(
     case: &Case,
     lse: bool,
     bytes: &[u8],
     boundaries: &[(Frame, Vec<u8>)],
-) -> Result<usize, String> {
+) -> Result<Vec<usize>, String> {
     let artifact = Fixture::artifact(PC, bytes, Fixture::x64_target(lse));
     let mut fixture = Fixture::new(CAPACITY);
-    let mut captured = 0;
+    let mut captured = Vec::new();
     for (index, offset) in (0..artifact.code().len()).step_by(4).enumerate() {
         if index != 0 && index % 16 == 0 {
             drop(fixture);
@@ -114,25 +195,21 @@ fn first_mismatch(
         let context = format!("{} lse={lse} offset={offset}", case.name);
         match fixture.execute(&code, &mut state) {
             Stop::Fault(fault) if fault.signal() == libc::SIGTRAP => {
-                let Some((expected, memory)) = boundaries
-                    .iter()
-                    .find(|(boundary, _)| boundary.pc == state.pc)
-                else {
-                    return Err(format!("{context}: pc={:#x} is not a boundary", state.pc));
-                };
-                let recovered = architectural(state);
-                if &recovered != expected {
-                    return Err(format!(
-                        "{context}: recovered {recovered:x?}, boundary {expected:x?}"
-                    ));
+                let recovered_memory = fixture.bytes();
+                let recovered =
+                    check_boundary(&mut fixture, case, boundaries, state, &recovered_memory)
+                        .map_err(|error| format!("{context}: {error}"))?;
+                if case.repeat {
+                    resume(
+                        &mut fixture,
+                        bytes,
+                        recovered,
+                        &recovered_memory,
+                        boundaries.last().unwrap(),
+                    )
+                    .map_err(|error| format!("{context}: {error}"))?;
                 }
-                if fixture.bytes() != *memory {
-                    return Err(format!(
-                        "{context}: memory differs at pc={:#x}",
-                        expected.pc
-                    ));
-                }
-                captured += 1;
+                captured.push(offset);
             }
             Stop::Boundary(ExitKind::Fallthrough) => {}
             other => return Err(format!("{context}: {other:?}")),
@@ -149,7 +226,7 @@ fn every_word_recovers_an_instruction_boundary(lse: bool) {
         instructions.push(case.bytes.to_vec());
         let boundaries = boundaries(case, &instructions);
         match first_mismatch(case, lse, &instructions.concat(), &boundaries) {
-            Ok(count) => captured += count,
+            Ok(offsets) => captured += offsets.len(),
             Err(failure) => failures.push(failure),
         }
     }
