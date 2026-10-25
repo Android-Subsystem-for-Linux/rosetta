@@ -59,6 +59,8 @@ POPCNT、BSF、BSR 的 ZF 取决于源是否为零；LZCNT/TZCNT 的 ZF 取决�
 
 CMOV 的内存源在条件真假两条路径上都必须读取；32 位形式即使条件为假也清除目的高 32 位，16 位形式保留其余位。依据见 [Intel SDM 的 CMOVcc 定义](https://cdrdv2-public.intel.com/868140/253666-089-sdm-vol-2a.pdf#page=277)。已知且可由单一 NZCV 条件表示的寄存器形式直接使用 CSEL；内存形式先以 CSET 捕获条件，再读取真实源，地址形成和访存保持 NZCV。任意入口或组合条件沿同一延迟标志求值路径捕获布尔值。读取故障保留本指令开始时的目的值；读取成功后，恢复布局从捕获条件、已读值和旧目的值完成选择并前进到下一条，不能重读内存或重新执行前序指令。CMOV 不改写 RFLAGS 或延迟记录。
 
+MOVS、LODS、CMPS 的源地址保留 FS/GS 段前缀，STOS、SCAS 和字符串目的地址仍使用 ES 的零基址；依据见 [Intel SDM 的字符串地址定义](https://cdrdv2-public.intel.com/868140/253666-089-sdm-vol-2a.pdf#page=299)。32 位地址形式先截断 RSI/ESI 的偏移，再加完整的 64 位 FS/GS 基址；指针更新与恢复仍保存偏移，不把段基址写进 RSI/RDI。字符串复用普通地址生成和真实读取，段选择在编译时确定，没有执行期段分派；RCX 为零的 REP 在取源地址之前结束。迭代与故障恢复规则见[精确异常与恢复](#精确异常与恢复)。
+
 无REX.W的MOVSXD按32位复制处理；66的寄存器形式按16位复制。66+MOVSXD内存形式因Intel与AMD的实际读取宽度不同而明确报Unsupported。66的同宽MOVZX/MOVSX仍读取真实16位源并保留目的高位，不省略可能故障的访存；编码依据见[Intel XED](https://raw.githubusercontent.com/intelxed/xed/main/datafiles/xed-isa.txt)。
 
 ## 系统指令

@@ -158,7 +158,7 @@ fn child(case: Case, offset: usize) -> ! {
         &format!("{} offset={offset}", case.name),
     );
     assert_eq!(message.load(Ordering::Acquire), PREP);
-    pending(&mut fixture, &probe, &mut state, &message);
+    fixture.assert_pending_notice(&probe, &mut state, &message);
     if !committed {
         assert_eq!(
             fixture.execute(&code, &mut state),
@@ -179,28 +179,4 @@ fn child(case: Case, offset: usize) -> ! {
         "x64 condition {} offset={offset}: commit/pending/ack",
         case.name
     ));
-}
-
-pub(super) fn pending(
-    fixture: &mut Fixture,
-    probe: &Executable,
-    state: &mut Frame,
-    message: &AtomicU32,
-) {
-    let mut expected = state.clone();
-    expected.pc = probe.artifact().entry();
-    // SAFETY: The live pipe has an unacknowledged notice; entry must stop before this NOP.
-    assert_eq!(
-        unsafe {
-            fixture
-                .thread
-                .execute(probe, state, fixture.memory.base(), Some(message), None)
-        }
-        .unwrap(),
-        Stop::Interrupted
-    );
-    assert_eq!(state, &expected);
-    assert_eq!(message.load(Ordering::Acquire), PREP);
-    assert!(fixture.thread.acknowledge_interrupt().unwrap());
-    assert!(!fixture.thread.acknowledge_interrupt().unwrap());
 }

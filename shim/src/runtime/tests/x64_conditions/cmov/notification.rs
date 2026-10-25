@@ -97,7 +97,7 @@ fn child(case: Scenario, offset: usize) -> ! {
     states.check(&actual, &format!("{} offset={offset}", case.name()));
     let committed = actual.pc == states.after.pc;
     assert_eq!(message.load(Ordering::Acquire), PREP);
-    super::super::notification::pending(&mut fixture, &probe, &mut actual, &message);
+    fixture.assert_pending_notice(&probe, &mut actual, &message);
     if !committed {
         assert_eq!(
             fixture.execute(&tail, &mut actual),

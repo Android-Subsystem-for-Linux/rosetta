@@ -40,11 +40,28 @@ fn compare_string_forms_decode_repeat_and_address_size() {
                             kind,
                             repeat,
                             address32,
+                            source_segment: None,
                             width
                         }
                     );
                 }
             }
         }
+    }
+}
+
+#[test]
+fn compare_source_segment_override_is_preserved_and_scan_override_is_ignored() {
+    let plain = decode(&[0xa6]).operation;
+    let fs = decode(&[0x64, 0xa6]).operation;
+    let gs = decode(&[0x65, 0xa6]).operation;
+    assert_ne!(fs, plain, "CMPS lost its FS source base");
+    assert_ne!(gs, plain, "CMPS lost its GS source base");
+    assert_ne!(fs, gs, "CMPS requires distinct FS and GS bases");
+    for segment in [0x64, 0x65] {
+        assert_eq!(
+            decode(&[segment, 0xae]).operation,
+            decode(&[0xae]).operation
+        );
     }
 }

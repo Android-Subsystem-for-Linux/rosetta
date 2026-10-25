@@ -6,6 +6,7 @@ struct Iteration {
     kind: CompareStringKind,
     repeat: Option<CompareRepeat>,
     address32: bool,
+    source_segment: Option<Tls>,
     width: Width,
 }
 
@@ -26,6 +27,7 @@ impl Compiler {
         kind: CompareStringKind,
         repeat: Option<CompareRepeat>,
         address32: bool,
+        source_segment: Option<Tls>,
         width: Width,
     ) -> Result<(), CompileError> {
         let preserve = self.layout(Layout {
@@ -52,6 +54,7 @@ impl Compiler {
             kind,
             repeat,
             address32,
+            source_segment,
             width,
         };
         self.x64_compare_string_body(instruction, iteration, preserve, true, labels)?;
@@ -76,6 +79,7 @@ impl Compiler {
             kind,
             repeat,
             address32,
+            source_segment,
             width,
         } = iteration;
         let recovery = if first {
@@ -87,19 +91,21 @@ impl Compiler {
             })
         };
         self.checkpoint(Pc::Guest(instruction.pc), recovery, false);
+        let source = Self::x64_string_address(6, address32, source_segment);
+        let destination = Self::x64_string_address(7, address32, None);
         if kind == CompareStringKind::Scan {
             let accumulator = self.read(Value::Register(Register::Gpr(0)), 23)?;
             if accumulator != 23 {
                 dynasm!(self.code; .arch aarch64; mov x23, X(accumulator));
             }
-            if !self.x64_compare_string_read(instruction, 7, width, address32, recovery, 24)? {
+            if !self.x64_string_read(instruction, destination, width, recovery, 24)? {
                 return Ok(());
             }
         } else {
-            if !self.x64_compare_string_read(instruction, 6, width, address32, recovery, 23)? {
+            if !self.x64_string_read(instruction, source, width, recovery, 23)? {
                 return Ok(());
             }
-            if !self.x64_compare_string_read(instruction, 7, width, address32, recovery, 24)? {
+            if !self.x64_string_read(instruction, destination, width, recovery, 24)? {
                 return Ok(());
             }
         }
@@ -145,31 +151,6 @@ impl Compiler {
         }
         dynasm!(self.code; .arch aarch64; mov x20, xzr; mov x21, xzr; mov x22, xzr);
         self.store64(16, Frame::FLAGS);
-    }
-
-    fn x64_compare_string_read(
-        &mut self,
-        instruction: &Instruction,
-        base: u8,
-        width: Width,
-        address32: bool,
-        preserve: u32,
-        destination: u8,
-    ) -> Result<bool, CompileError> {
-        if !self.x64_string_address(instruction, base, width, address32)? {
-            return Ok(false);
-        }
-        dynasm!(self.code; .arch aarch64; dmb ish);
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-        match width {
-            Width::Byte => dynasm!(self.code; .arch aarch64; ldrb W(destination), [x16]),
-            Width::Half => dynasm!(self.code; .arch aarch64; ldrh W(destination), [x16]),
-            Width::Word => dynasm!(self.code; .arch aarch64; ldr W(destination), [x16]),
-            Width::Double => dynasm!(self.code; .arch aarch64; ldr X(destination), [x16]),
-        }
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        dynasm!(self.code; .arch aarch64; dmb ish);
-        Ok(true)
     }
 
     /// x16 接收新 RFLAGS，x21 暂存差值；提交前的记录由恢复布局从 Frame 取得。

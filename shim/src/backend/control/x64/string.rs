@@ -1,6 +1,15 @@
 //! x64 MOVS/STOS/LODS：普通与 REP、DF、地址宽度和逐迭代精确提交。
 use super::*;
 
+#[derive(Clone, Copy)]
+struct Iteration {
+    kind: StringKind,
+    repeat: bool,
+    address32: bool,
+    source_segment: Option<Tls>,
+    width: Width,
+}
+
 #[expect(
     clippy::useless_conversion,
     reason = "dynasm dynamic register operands generate conversions"
@@ -12,6 +21,7 @@ impl Compiler {
         kind: StringKind,
         repeat: bool,
         address32: bool,
+        source_segment: Option<Tls>,
         width: Width,
     ) -> Result<(), CompileError> {
         let preserve = self.layout(Layout {
@@ -34,7 +44,14 @@ impl Compiler {
         // 字符串不改变 RFLAGS，但地址和循环辅助代码不保留原生 NZCV。
         self.known_flags = None;
         self.code.dynamic_label(body);
-        self.x64_string_body(instruction, kind, repeat, address32, width, preserve)?;
+        let iteration = Iteration {
+            kind,
+            repeat,
+            address32,
+            source_segment,
+            width,
+        };
+        self.x64_string_body(instruction, iteration, preserve)?;
         if repeat {
             self.zero_condition(1, !address32, true, body);
         }
@@ -58,33 +75,27 @@ impl Compiler {
     fn x64_string_body(
         &mut self,
         instruction: &Instruction,
-        kind: StringKind,
-        repeat: bool,
-        address32: bool,
-        width: Width,
+        iteration: Iteration,
         preserve: u32,
     ) -> Result<(), CompileError> {
+        let Iteration {
+            kind,
+            repeat,
+            address32,
+            source_segment,
+            width,
+        } = iteration;
+        let source = Self::x64_string_address(6, address32, source_segment);
+        let destination = Self::x64_string_address(7, address32, None);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         match kind {
-            StringKind::Move => {
-                if !self.x64_string_read(instruction, 6, width, address32, preserve, 23)? {
+            StringKind::Move | StringKind::Store => {
+                if kind == StringKind::Move
+                    && !self.x64_string_read(instruction, source, width, preserve, 23)?
+                {
                     return Ok(());
                 }
-                if !self.x64_string_address(instruction, 7, width, address32)? {
-                    return Ok(());
-                }
-                self.x64_write_probe(instruction, width.bits() / 8, true);
-                self.x64_string_save_old(kind, repeat);
-                let layout = self.x64_string_commit_layout(kind, repeat);
-                self.checkpoint(Pc::Guest(instruction.pc), layout, false);
-                self.x64_string_advance(kind, repeat, address32);
-                self.checkpoint(Pc::Guest(instruction.pc), layout, true);
-                self.x64_string_store(width);
-                self.x64_string_iterated(instruction, repeat);
-                dynasm!(self.code; .arch aarch64; dmb ish);
-            }
-            StringKind::Store => {
-                if !self.x64_string_address(instruction, 7, width, address32)? {
+                if !self.x64_memory_address(instruction, destination, width.bits() / 8)? {
                     return Ok(());
                 }
                 self.x64_write_probe(instruction, width.bits() / 8, true);
@@ -98,7 +109,7 @@ impl Compiler {
                 dynasm!(self.code; .arch aarch64; dmb ish);
             }
             StringKind::Load => {
-                if !self.x64_string_address(instruction, 6, width, address32)? {
+                if !self.x64_memory_address(instruction, source, width.bits() / 8)? {
                     return Ok(());
                 }
                 self.x64_string_save_old(kind, repeat);
@@ -132,35 +143,28 @@ impl Compiler {
     }
 
     pub(in crate::backend) fn x64_string_address(
-        &mut self,
-        instruction: &Instruction,
         base: u8,
-        width: Width,
         address32: bool,
-    ) -> Result<bool, CompileError> {
-        self.x64_memory_address(
-            instruction,
-            Address {
-                base: Value::Register(Register::Gpr(base)),
-                index: None,
-                displacement: 0,
-                address32,
-                segment: None,
-            },
-            width.bits() / 8,
-        )
+        segment: Option<Tls>,
+    ) -> Address {
+        Address {
+            base: Value::Register(Register::Gpr(base)),
+            index: None,
+            displacement: 0,
+            address32,
+            segment,
+        }
     }
 
-    fn x64_string_read(
+    pub(in crate::backend) fn x64_string_read(
         &mut self,
         instruction: &Instruction,
-        base: u8,
+        address: Address,
         width: Width,
-        address32: bool,
         preserve: u32,
         destination: u8,
     ) -> Result<bool, CompileError> {
-        if !self.x64_string_address(instruction, base, width, address32)? {
+        if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
             return Ok(false);
         }
         dynasm!(self.code; .arch aarch64; dmb ish);

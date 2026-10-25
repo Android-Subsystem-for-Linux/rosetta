@@ -3,6 +3,14 @@ use super::*;
 use yaxpeax_x86::long_mode::{RegSpec, Segment, register_class};
 
 impl X64 {
+    pub(super) fn segment(&self) -> Option<Tls> {
+        match self.instruction.prefixes.segment() {
+            Segment::FS => Some(Tls::Fs),
+            Segment::GS => Some(Tls::Gs),
+            _ => None,
+        }
+    }
+
     pub(super) fn operand(&self, index: u8) -> Result<Operand, DecodeError> {
         if self.instruction.operand(index).is_memory() {
             Ok(Operand::Memory(self.address(index, true)?))
@@ -120,15 +128,7 @@ impl X64 {
             index,
             displacement,
             address32: self.instruction.prefixes.address_size(),
-            segment: if segment {
-                match self.instruction.prefixes.segment() {
-                    Segment::FS => Some(Tls::Fs),
-                    Segment::GS => Some(Tls::Gs),
-                    _ => None,
-                }
-            } else {
-                None
-            },
+            segment: if segment { self.segment() } else { None },
         })
     }
 }

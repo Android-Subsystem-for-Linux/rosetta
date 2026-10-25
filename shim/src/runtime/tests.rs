@@ -72,6 +72,7 @@ mod x64_shiftx;
 mod x64_sign_extension;
 mod x64_stack;
 mod x64_string;
+mod x64_string_segments;
 mod x64_unary;
 
 #[repr(align(32))]

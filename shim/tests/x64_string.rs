@@ -37,6 +37,7 @@ fn string_forms_decode_width_repeat_and_address_size() {
                             kind,
                             repeat,
                             address32,
+                            source_segment: None,
                             width
                         }
                     );
@@ -66,4 +67,22 @@ fn repnz_and_lock_are_not_silently_accepted_as_string_rep() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn source_segment_override_is_preserved_and_destination_override_is_ignored() {
+    for opcode in [0xa4, 0xac] {
+        let plain = decode(&[opcode]).operation;
+        let fs = decode(&[0x64, opcode]).operation;
+        let gs = decode(&[0x65, opcode]).operation;
+        assert_ne!(fs, plain, "opcode={opcode:#x}: FS source was lost");
+        assert_ne!(gs, plain, "opcode={opcode:#x}: GS source was lost");
+        assert_ne!(fs, gs, "opcode={opcode:#x}: FS and GS are different bases");
+    }
+    for segment in [0x64, 0x65] {
+        assert_eq!(
+            decode(&[segment, 0xaa]).operation,
+            decode(&[0xaa]).operation
+        );
+    }
 }

@@ -2,9 +2,14 @@
 #![forbid(unsafe_code)]
 
 mod control;
+mod integer;
 mod memory;
 mod system;
 pub use control::{Condition, ExitKind, InvalidExit};
+pub use integer::{
+    Binary, BitCountKind, BitPermuteKind, BitTestKind, BmiKind, CarryBinaryKind, DivideKind,
+    DoubleShiftKind, MultiplyKind, RotateKind, ShiftKind, ShiftXKind, UnaryKind,
+};
 pub use memory::{
     Address, AddressIndex, Extend, IndexMode, LoadExtension, MemoryAddress, MemoryDirection,
     Ordering, Rmw, SimdRegisters, SimdWidth,
@@ -64,85 +69,6 @@ pub enum Tls {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Binary {
-    Add,
-    Sub,
-    And,
-    Or,
-    Xor,
-}
-
-impl Binary {
-    pub const fn flag_tag(self, width: Width) -> u64 {
-        (self as u64 + 1) | ((width as u64) << 3)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ShiftKind {
-    Left,
-    Right,
-    Arithmetic,
-}
-
-impl ShiftKind {
-    pub const fn flag_tag(self, width: Width) -> u64 {
-        6 | ((width as u64) << 3) | ((self as u64) << 5)
-    }
-}
-
-/// x64 旋转方向；Carry 形式把旧 CF 作为环的一位。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum RotateKind {
-    Left,
-    Right,
-    CarryLeft,
-    CarryRight,
-}
-
-impl RotateKind {
-    /// bit9 是旋转记录；x20 低六位保存有效计数，bit6 保存原始计数是否为一，
-    /// bit8..15 保存需要跨延迟记录保留的 PF/AF/ZF/SF（以及 Carry 形式的旧 CF）。
-    pub const fn flag_tag(self, width: Width) -> u64 {
-        0x200 | ((width as u64) << 3) | ((self as u64) << 5)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum CarryBinaryKind {
-    Add,
-    Subtract,
-}
-
-impl CarryBinaryKind {
-    /// bit10 是 ADC/SBB 记录；bit5 区分减法，bit6 保存计算时读入的旧 CF。
-    pub const fn flag_tag(self, width: Width) -> u64 {
-        0x400 | ((width as u64) << 3) | ((self as u64) << 5)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum DoubleShiftKind {
-    Left,
-    Right,
-}
-
-impl DoubleShiftKind {
-    /// bit11 是 SHLD/SHRD 记录；bit5 区分右移，x20 保存夹取后的有效计数。
-    pub const fn flag_tag(self, width: Width) -> u64 {
-        0x800 | ((width as u64) << 3) | ((self as u64) << 5)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum BitTestKind {
-    Test,
-    Set,
-    Reset,
-    Complement,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StringKind {
     Move,
     Store,
@@ -159,80 +85,6 @@ pub enum CompareStringKind {
 pub enum CompareRepeat {
     Equal,
     NotEqual,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MultiplyKind {
-    Unsigned,
-    Signed,
-}
-
-impl MultiplyKind {
-    pub const fn flag_tag(self, width: Width) -> u64 {
-        7 | ((width as u64) << 3) | ((self as u64) << 5)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum DivideKind {
-    Unsigned,
-    Signed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum UnaryKind {
-    Not,
-    Neg,
-    Inc,
-    Dec,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum BitCountKind {
-    Popcount,
-    LeadingZero,
-    TrailingZero,
-    ScanForward,
-    ScanBackward,
-}
-
-impl BitCountKind {
-    pub const fn flag_tag(self, width: Width) -> u64 {
-        0x100 | ((width as u64) << 3) | ((self as u64) << 5)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum BmiKind {
-    Andn,
-    Blsi,
-    BlsMask,
-    BlsReset,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum BitPermuteKind {
-    Deposit,
-    Extract,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ShiftXKind {
-    Left,
-    Right,
-    Arithmetic,
-    RotateRight,
-}
-
-impl BmiKind {
-    pub const fn flag_tag(self, width: Width) -> u64 {
-        let kind = match self {
-            Self::Andn => 5,
-            Self::Blsi => 6,
-            Self::BlsMask | Self::BlsReset => 7,
-        };
-        0x100 | ((width as u64) << 3) | (kind << 5)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -290,6 +142,7 @@ pub enum Operation {
         kind: StringKind,
         repeat: bool,
         address32: bool,
+        source_segment: Option<Tls>,
         width: Width,
     },
     /// CLD/STD 只更新 RFLAGS.DF，不改变已有延迟算术记录。
@@ -301,6 +154,7 @@ pub enum Operation {
         kind: CompareStringKind,
         repeat: Option<CompareRepeat>,
         address32: bool,
+        source_segment: Option<Tls>,
         width: Width,
     },
     /// XADD：内存形式使用原子读改写，源寄存器接收旧目的值。
