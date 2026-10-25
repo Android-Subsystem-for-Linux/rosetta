@@ -67,7 +67,14 @@ fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruct
             && prefixes.rep_any());
     let atomic_prefix = matches!(
         decoder.instruction.opcode(),
-        Opcode::XADD | Opcode::CMPXCHG | Opcode::XCHG
+        Opcode::XADD
+            | Opcode::CMPXCHG
+            | Opcode::XCHG
+            | Opcode::ADD
+            | Opcode::SUB
+            | Opcode::AND
+            | Opcode::OR
+            | Opcode::XOR
     ) && prefixes.lock()
         && decoder.instruction.operand(0).is_memory();
     if prefixes.lock() && !atomic_prefix
@@ -500,14 +507,26 @@ impl X64 {
     fn binary(&self) -> Result<Operation, DecodeError> {
         let width = self.width(0)?;
         let opcode = self.instruction.opcode();
+        let kind = match opcode {
+            Opcode::ADD => Binary::Add,
+            Opcode::SUB | Opcode::CMP => Binary::Sub,
+            Opcode::AND | Opcode::TEST => Binary::And,
+            Opcode::OR => Binary::Or,
+            _ => Binary::Xor,
+        };
+        if self.instruction.prefixes.lock() {
+            let Operand::Memory(address) = self.operand(0)? else {
+                return Err(self.unsupported());
+            };
+            return Ok(Operation::X64LockedBinary {
+                kind,
+                address,
+                right: self.value(1)?,
+                width,
+            });
+        }
         Ok(Operation::Binary {
-            kind: match opcode {
-                Opcode::ADD => Binary::Add,
-                Opcode::SUB | Opcode::CMP => Binary::Sub,
-                Opcode::AND | Opcode::TEST => Binary::And,
-                Opcode::OR => Binary::Or,
-                _ => Binary::Xor,
-            },
+            kind,
             destination: if matches!(opcode, Opcode::CMP | Opcode::TEST) {
                 None
             } else {

@@ -302,6 +302,13 @@ pub enum Operation {
         width: Width,
         locked: bool,
     },
+    /// LOCK ADD/SUB/AND/OR/XOR：只接受内存目的，保留普通 Binary 的 RFLAGS。
+    X64LockedBinary {
+        kind: Binary,
+        address: Address,
+        right: Value,
+        width: Width,
+    },
     /// XCHG：交换目的与源；内存形式无论是否有 F0 都隐含 LOCK。
     X64Xchg {
         destination: Operand,

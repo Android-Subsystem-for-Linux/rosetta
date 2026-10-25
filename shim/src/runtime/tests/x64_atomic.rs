@@ -2,6 +2,9 @@
 mod aliases;
 mod concurrency;
 mod faults;
+mod locked_binary;
+mod locked_binary_faults;
+mod locked_binary_notification;
 mod model;
 mod notification;
 mod recovery;

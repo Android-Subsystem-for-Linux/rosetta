@@ -86,6 +86,7 @@ pub enum X64AtomicKind {
     Xadd { source: Register, old: u8 },
     Cmpxchg { old: u8 },
     Xchg { source: Register, old: u8 },
+    Binary { kind: Binary, right: Value, old: u8 },
 }
 
 /// x64 原子写完成后的冷恢复。生成码可能尚未提交寄存器和 RFLAGS；
@@ -341,6 +342,20 @@ impl X64AtomicCompletion {
                 let value = old.wrapping_add(input) & self.width.mask();
                 Layout::write(source, old, self.width, result)?;
                 result.deferred = [old, input, value, Binary::Add.flag_tag(self.width)];
+            }
+            X64AtomicKind::Binary { kind, right, old } => {
+                let old = read(old)?;
+                let right = Layout::read(right, saved)?;
+                let value = BinaryCompletion {
+                    kind,
+                    destination: None,
+                    left: Value::Register(Register::Gpr(0)),
+                    right: Value::Register(Register::Gpr(1)),
+                    width: self.width,
+                    flags: Flags::X64,
+                }
+                .evaluate(old, right);
+                result.deferred = [old, right, value, kind.flag_tag(self.width)];
             }
             X64AtomicKind::Xchg { source, old } => {
                 // XCHG 不建立新算术记录；后面的统一物化只表示同一组旧 RFLAGS。
