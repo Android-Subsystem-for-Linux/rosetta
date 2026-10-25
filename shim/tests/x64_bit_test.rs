@@ -1,4 +1,4 @@
-//! BTS/BTR/BTC 的寄存器、内存、立即数和 LOCK 译码。
+//! BT/BTS/BTR/BTC 的寄存器、内存、立即数和 LOCK 译码。
 use shim::{frontend, ir::*, source::Isa, target::A64Features};
 
 fn decode(bytes: &[u8]) -> Instruction {
@@ -8,6 +8,7 @@ fn decode(bytes: &[u8]) -> Instruction {
 #[test]
 fn bit_test_forms_decode_width_offset_and_lock() {
     for (opcode, kind) in [
+        (0xa3, BitTestKind::Test),
         (0xab, BitTestKind::Set),
         (0xb3, BitTestKind::Reset),
         (0xbb, BitTestKind::Complement),
@@ -19,7 +20,7 @@ fn bit_test_forms_decode_width_offset_and_lock() {
         ] {
             for memory in [false, true] {
                 for locked in [false, true] {
-                    if locked && !memory {
+                    if locked && (!memory || kind == BitTestKind::Test) {
                         continue;
                     }
                     let mut bytes = Vec::new();
@@ -53,6 +54,7 @@ fn bit_test_forms_decode_width_offset_and_lock() {
         }
     }
     for (modrm, kind) in [
+        (0x23, BitTestKind::Test),
         (0x2b, BitTestKind::Set),
         (0x33, BitTestKind::Reset),
         (0x3b, BitTestKind::Complement),
@@ -74,6 +76,15 @@ fn bit_test_forms_decode_width_offset_and_lock() {
             }
         );
     }
+    assert!(
+        frontend::decode(
+            Isa::X64,
+            &[0xf0, 0x0f, 0xa3, 0x13],
+            0x8000,
+            A64Features::new(false, false)
+        )
+        .is_err()
+    );
     assert!(
         frontend::decode(
             Isa::X64,

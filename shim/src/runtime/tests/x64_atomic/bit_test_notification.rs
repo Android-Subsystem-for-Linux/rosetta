@@ -1,4 +1,4 @@
-//! BTS/BTR/BTC 在真实 pipe 通知下只提交一次，并保留 CF 之外的 RFLAGS。
+//! BT/BTS/BTR/BTC 在真实 pipe 通知下只提交一次，并保留 CF 之外的 RFLAGS。
 use super::*;
 use crate::ir::BitTestKind;
 use crate::runtime::tests::{interrupt::mask, notice};
@@ -16,7 +16,7 @@ struct Case {
     unaligned: bool,
 }
 
-fn cases() -> [Case; 4] {
+fn cases() -> [Case; 6] {
     [
         Case {
             name: "register-bts",
@@ -40,6 +40,20 @@ fn cases() -> [Case; 4] {
             unaligned: false,
         },
         Case {
+            name: "register-bt",
+            kind: BitTestKind::Test,
+            memory: false,
+            lse: false,
+            unaligned: false,
+        },
+        Case {
+            name: "unaligned-bt",
+            kind: BitTestKind::Test,
+            memory: true,
+            lse: false,
+            unaligned: true,
+        },
+        Case {
             name: "unaligned-bts",
             kind: BitTestKind::Set,
             memory: true,
@@ -50,7 +64,12 @@ fn cases() -> [Case; 4] {
 }
 
 fn encoding(case: &Case) -> Vec<u8> {
-    bit_test_encoding(case.kind, 4, case.memory, case.memory)
+    bit_test_encoding(
+        case.kind,
+        4,
+        case.memory,
+        case.memory && case.kind != BitTestKind::Test,
+    )
 }
 
 fn prepare(fixture: &mut Fixture, case: &Case) -> (Frame, Frame, Vec<u8>, Vec<u8>) {
@@ -64,7 +83,7 @@ fn prepare(fixture: &mut Fixture, case: &Case) -> (Frame, Frame, Vec<u8>, Vec<u8
     before.deferred = deferred();
     let bytes = encoding(case);
     let (mut after, result) = expected(&before, case.kind, OLD, 3, 4, bytes.len());
-    if !case.memory {
+    if !case.memory && case.kind != BitTestKind::Test {
         write_width(&mut after, 3, result, 4);
     }
     let memory = fixture.bytes();

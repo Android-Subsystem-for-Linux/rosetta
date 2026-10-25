@@ -3,6 +3,8 @@ mod aliases;
 mod bit_test;
 mod bit_test_faults;
 mod bit_test_notification;
+mod bit_test_read;
+mod bit_test_read_faults;
 mod cmpxchg16b;
 mod cmpxchg16b_faults;
 mod cmpxchg16b_notification;

@@ -24,6 +24,7 @@ pub(super) fn encoding(kind: BitTestKind, width: usize, memory: bool, locked: bo
         bytes.push(0x48);
     }
     let opcode = match kind {
+        BitTestKind::Test => 0xa3,
         BitTestKind::Set => 0xab,
         BitTestKind::Reset => 0xb3,
         BitTestKind::Complement => 0xbb,
@@ -58,6 +59,7 @@ pub(super) fn evaluate(
     let selected = (old >> shift) & 1;
     let bit = 1u64 << shift;
     let result = match kind {
+        BitTestKind::Test => old,
         BitTestKind::Set => old | bit,
         BitTestKind::Reset => old & !bit,
         BitTestKind::Complement => old ^ bit,
@@ -65,7 +67,12 @@ pub(super) fn evaluate(
     (result, (flags & !1) | selected)
 }
 
-fn immediate_encoding(kind: BitTestKind, width: usize, memory: bool, locked: bool) -> Vec<u8> {
+pub(super) fn immediate_encoding(
+    kind: BitTestKind,
+    width: usize,
+    memory: bool,
+    locked: bool,
+) -> Vec<u8> {
     let mut bytes = Vec::new();
     if locked {
         bytes.push(0xf0);
@@ -77,6 +84,7 @@ fn immediate_encoding(kind: BitTestKind, width: usize, memory: bool, locked: boo
         bytes.push(0x48);
     }
     let extension = match kind {
+        BitTestKind::Test => 4,
         BitTestKind::Set => 5,
         BitTestKind::Reset => 6,
         BitTestKind::Complement => 7,

@@ -248,7 +248,7 @@ impl X64 {
                 source: self.operand(1)?,
                 width: self.width(0)?,
             },
-            Opcode::BTS | Opcode::BTR | Opcode::BTC => {
+            Opcode::BT | Opcode::BTS | Opcode::BTR | Opcode::BTC => {
                 let width = if matches!(
                     self.instruction.operand(1),
                     DecodedOperand::ImmediateI8 { .. } | DecodedOperand::ImmediateU8 { .. }
@@ -266,6 +266,7 @@ impl X64 {
                 };
                 Operation::X64BitTest {
                     kind: match self.instruction.opcode() {
+                        Opcode::BT => BitTestKind::Test,
                         Opcode::BTS => BitTestKind::Set,
                         Opcode::BTR => BitTestKind::Reset,
                         _ => BitTestKind::Complement,

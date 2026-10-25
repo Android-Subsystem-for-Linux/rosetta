@@ -1,4 +1,4 @@
-//! BTS/BTR/BTC：寄存器与内存位串，独立 BitTest CF 记录。
+//! BT/BTS/BTR/BTC：寄存器与内存位串，独立 BitTest CF 记录；BT 只读。
 use super::*;
 use crate::recovery::{X64AtomicKind, X64AtomicOutcome};
 
@@ -18,6 +18,9 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         if width == Width::Byte {
             return Err(CompileError::Unsupported("x64 bit test has no byte form"));
+        }
+        if kind == BitTestKind::Test {
+            return self.x64_bit_test_read(instruction, destination, offset, width);
         }
         match destination {
             Operand::Value(Value::Register(destination)) => {
@@ -72,6 +75,7 @@ impl Compiler {
             dynasm!(self.code; .arch aarch64; mov x26, 1; lslv x26, x26, x24);
             self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
             let rmw = match kind {
+                BitTestKind::Test => unreachable!("read-only x64 bit test"),
                 BitTestKind::Set => Rmw::Set,
                 BitTestKind::Reset => Rmw::Clear,
                 BitTestKind::Complement => Rmw::Xor,
@@ -209,6 +213,7 @@ impl Compiler {
             lslv x26, x26, x24
         );
         match kind {
+            BitTestKind::Test => unreachable!("read-only x64 bit test"),
             BitTestKind::Set => dynasm!(self.code; .arch aarch64; orr x26, x25, x26),
             BitTestKind::Reset => {
                 dynasm!(self.code; .arch aarch64; mvn x26, x26; and x26, x25, x26)
@@ -219,6 +224,51 @@ impl Compiler {
             let mask = width.mask();
             dynasm!(self.code; .arch aarch64; and x26, x26, mask);
         }
+        self.x64_bit_test_patch();
+    }
+
+    fn x64_bit_test_read(
+        &mut self,
+        instruction: &Instruction,
+        destination: Operand,
+        offset: Value,
+        width: Width,
+    ) -> Result<(), CompileError> {
+        let preserve = self.layout(Layout {
+            preserve_deferred: true,
+            ..Layout::default()
+        });
+        self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
+        match destination {
+            Operand::Value(Value::Register(destination)) => {
+                let old = self.read(Value::Register(destination), 25)?;
+                if old != 25 {
+                    dynasm!(self.code; .arch aarch64; mov x25, X(old));
+                }
+                self.x64_bit_test_offset(offset, width)?;
+            }
+            Operand::Memory(address) => {
+                self.x64_bit_test_address(instruction, address, offset, width)?;
+                dynasm!(self.code; .arch aarch64; dmb ish);
+                self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+                match width {
+                    Width::Half => dynasm!(self.code; .arch aarch64; ldrh w25, [x16]),
+                    Width::Word => dynasm!(self.code; .arch aarch64; ldr w25, [x16]),
+                    Width::Double => dynasm!(self.code; .arch aarch64; ldr x25, [x16]),
+                    Width::Byte => unreachable!("rejected x64 bit test width"),
+                }
+                self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
+                dynasm!(self.code; .arch aarch64; dmb ish);
+            }
+            _ => return Err(CompileError::Register),
+        }
+        dynasm!(self.code; .arch aarch64; lsr x17, x25, x24; and x17, x17, 1);
+        self.x64_bit_test_patch();
+        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        Ok(())
+    }
+
+    fn x64_bit_test_patch(&mut self) {
         // x19–x21 保留入口记录；bit12 标记 BitTest，bit13 保存新 CF。
         self.constant(16, 0x1000);
         dynasm!(self.code; .arch aarch64;
