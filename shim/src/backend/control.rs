@@ -7,6 +7,7 @@ mod range;
 mod x64;
 
 pub(super) use calls::ReturnLabels;
+pub(super) use condition::DeferredCondition;
 pub(super) use native::NativeLabels;
 pub(super) use range::{BranchLayout, BranchSite};
 

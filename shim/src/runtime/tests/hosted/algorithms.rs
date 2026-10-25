@@ -3,9 +3,9 @@
 mod case;
 mod kernels;
 mod report;
-mod scheduling;
 
 use super::*;
+use crate::runtime::tests::scheduling;
 use case::Case;
 use kernels::Kernel;
 use std::{io::Write, path::PathBuf};

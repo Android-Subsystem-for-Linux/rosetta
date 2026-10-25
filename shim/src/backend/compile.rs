@@ -170,6 +170,7 @@ impl Compiler {
             native,
             known_flags: None,
             x64_deferred_dirty: false,
+            deferred_conditions: Vec::new(),
             layouts: HashMap::from([(Layout::default(), 0)]),
             active_pc: Pc::Guest(entry_pc),
             active_layout: 0,
@@ -196,6 +197,7 @@ impl Compiler {
             compiler.exit(ExitKind::StackAlignment, Value::Immediate(pc), length)?;
         }
         compiler.finish_returns();
+        compiler.finish_x64_conditions();
         compiler.finish_x64_faults()?;
         compiler.finish_native(entry_pc);
         compiler.flush();

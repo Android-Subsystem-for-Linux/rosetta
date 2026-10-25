@@ -1,14 +1,30 @@
 //! 将共享条件降为真实寄存器上的 A64 分支；所有距离处理使用同一发射入口。
 mod x64;
 mod x64_deferred;
+mod x64_extended;
 
 use super::range::ConditionalBranch;
 use crate::{
     backend::{CompileError, Compiler},
     ir::*,
+    recovery::Pc,
 };
 use dynasm::dynasm;
 use dynasmrt::{DynamicLabel, DynasmLabelApi};
+
+const CF: u64 = 1;
+const PF: u64 = 1 << 2;
+const ZF: u64 = 1 << 6;
+const SF: u64 = 1 << 7;
+const OF: u64 = 1 << 11;
+
+pub(in crate::backend) struct DeferredCondition {
+    entry: DynamicLabel,
+    condition: u8,
+    continuation: DynamicLabel,
+    pc: Pc,
+    layout: u32,
+}
 
 impl Compiler {
     pub(super) fn condition(

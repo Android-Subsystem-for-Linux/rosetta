@@ -4,7 +4,7 @@ use crate::runtime::tests::{interrupt::mask, notice};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 const PREP: u32 = crate::runtime::abi::SYSMSG__THREAD_STATE_PREP;
-const INPUTS: [&str; 10] = [
+const INPUTS: [&str; 13] = [
     "materialized clear",
     "materialized set",
     "add32 carry and zero",
@@ -15,6 +15,9 @@ const INPUTS: [&str; 10] = [
     "sub16 borrow",
     "or8 negative",
     "and16 negative",
+    "adc-byte-overflow",
+    "rol-preserves-status",
+    "shrd-word-overflow",
 ];
 
 struct Scenario {
@@ -56,10 +59,19 @@ impl Scenario {
                 before.flags
             }
             name => {
-                let case = DEFERRED.into_iter().find(|case| case.name == name).unwrap();
-                before.flags |= 0x8d5;
-                before.deferred = case.record;
-                OPAQUE | case.flags
+                if let Some(case) = DEFERRED.into_iter().find(|case| case.name == name) {
+                    before.flags |= 0x8d5;
+                    before.deferred = case.record;
+                    OPAQUE | case.flags
+                } else {
+                    let case = records::RECORDS
+                        .iter()
+                        .find(|case| case.name == name)
+                        .unwrap();
+                    before = case.frame();
+                    before.pc = 0x1000;
+                    OPAQUE | case.flags
+                }
             }
         };
         let (expected, _) = self.condition.expected(&before, 0, flags);
@@ -74,21 +86,20 @@ fn real_notice_at_each_reachable_condition_word_keeps_flags_and_pending() {
         let (scenario, offset) = Scenario::parse(&name);
         child(scenario, offset);
     }
-    let mut arena = Arena::new(4 << 20).unwrap();
     let mut thread = ExecutionThread::new().unwrap();
     let mut delivered = 0;
     for condition in CONDITIONS {
         for input in INPUTS {
+            let mut arena = Arena::new(4 << 20).unwrap();
             let scenario = Scenario { condition, input };
             let artifact = scenario.artifact();
             let (before, expected) = scenario.state();
-            let end = artifact
+            let offsets = artifact
                 .state_points()
                 .iter()
-                .find(|point| point.pc == crate::recovery::Pc::Exit)
-                .unwrap()
-                .start as usize;
-            for offset in (0..end).step_by(4) {
+                .filter(|point| matches!(point.pc, crate::recovery::Pc::Guest(_)))
+                .flat_map(|point| (point.start as usize..point.end as usize).step_by(4));
+            for offset in offsets {
                 let trapped = arena.publish(Arc::new(artifact.with_trap(offset))).unwrap();
                 let mut state = before.clone();
                 // SAFETY: The finite Jcc fragment touches no guest memory; BRK uses the managed handler.

@@ -32,3 +32,12 @@ bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_sequence::notification --
 `--release` 或 `--binary PATH` 放在测试过滤参数前。这些命令必须串行；硬件执行断点只定位原代码PC，再送达真实pipe通知，不修改通用寄存器或指令。无法到达的词单独记录，不计为通过。`--binary` 用于让多核与不同测试集复用同一个已保存产物，报告仍记录实际二进制SHA。
 
 默认测试中的逐词 BRK 恢复把不可达注入点单独计数，不算通过。
+
+条件查询的成本与布局诊断：
+
+```bash
+bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_flags::cost::incoming_condition_cost --ignored
+bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_flags::cost::incoming_layout_cost --ignored
+```
+
+成本探针分列编译、发布、每种记录首次进场、稳态墙钟和线程 CPU 时间。每次进场执行64个条件查询，输入复位与入退场包含在执行计时内；空入退场单列，不相减。编译/发布对每个条件只测一次，各记录行中的相同值不能当作重复样本。布局探针只改变恒真分支跳过的 MOV 数量，实际执行的查询与寄存器结果相同。两者都是独立原生测试进程内的机制诊断，没有原生 x64 或 Box64 对照，不代表普通程序性能；`--release` 和 CPU 掩码必须单独记录。

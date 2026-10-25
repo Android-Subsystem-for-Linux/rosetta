@@ -14,7 +14,9 @@ impl Compiler {
         match destination {
             Operand::Value(Value::Register(register)) => {
                 self.write(register, 31, Width::Byte)?;
+                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
                 dynasm!(self.code; .arch aarch64; b =>done; =>yes);
+                self.checkpoint(Pc::Guest(instruction.pc), 0, false);
                 self.constant(17, 1);
                 self.write(register, 17, Width::Byte)?;
                 self.code.dynamic_label(done);

@@ -39,6 +39,7 @@ mod regions;
 mod registers;
 mod reservation;
 mod rmw;
+mod scheduling;
 mod signal_info;
 mod signal_stack;
 mod source_compare;

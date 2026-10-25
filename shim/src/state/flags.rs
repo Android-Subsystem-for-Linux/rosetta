@@ -2,6 +2,33 @@
 use super::Frame;
 
 impl Frame {
+    /// 发射器在零计数时保留旧记录；外部构造的同义记录在入场时折叠，
+    /// 使条件查询只面对实际更新过 flags 的移位记录。补丁仍由唯一物化规则处理。
+    #[cfg_attr(
+        not(all(
+            target_arch = "aarch64",
+            any(target_os = "android", target_os = "linux")
+        )),
+        expect(
+            dead_code,
+            reason = "仅原生 A64 Linux/Android 入场消费记录规范化，其他目标只离线编译"
+        )
+    )]
+    pub(crate) fn resolve_noop_flags(&mut self) -> Result<(), InvalidFlags> {
+        let tag = self.deferred[3] & 0xfff;
+        let mask = if tag & 7 == 6 {
+            if tag & 0x18 == 0x18 { 63 } else { 31 }
+        } else if tag & 0x800 != 0 {
+            63
+        } else {
+            return Ok(());
+        };
+        if self.deferred[1] & mask == 0 {
+            self.materialize_flags()?;
+        }
+        Ok(())
+    }
+
     /// 软件整数完成只合并计算出的 NZCV，保留已恢复的 DIT 和其他 guest 状态。
     pub(crate) fn merge_nzcv(&mut self, value: u64) {
         self.merge_a64_pstate(value, Self::NZCV_MASK);
@@ -89,7 +116,7 @@ impl Frame {
             } else {
                 high != 0
             };
-            // x86 未定义的 PF/ZF/SF 选择由低半积确定；AF 保持原值。
+            // x86 未定义的 PF/ZF/SF 选择由低半积确定，AF 取零。
             let flags = u64::from(overflow)
                 | (u64::from((low as u8).count_ones().is_multiple_of(2)) << 2)
                 | (u64::from(low == 0) << 6)

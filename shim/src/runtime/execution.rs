@@ -92,6 +92,9 @@ impl ExecutionThread {
                 "guest address window must be 32-byte aligned",
             ));
         }
+        if frame.isa() == crate::source::Isa::X64 {
+            frame.resolve_noop_flags().map_err(io::Error::other)?;
+        }
         frame.window_base = window_base;
         frame.pc = executable.artifact.entry();
         let address = unsafe {

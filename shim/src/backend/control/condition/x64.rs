@@ -35,7 +35,7 @@ impl Compiler {
             5 => self.native_condition(1, taken),
             8 => self.native_condition(4, taken),
             9 => self.native_condition(5, taken),
-            10 | 11 => self.x64_parity_condition(condition, taken),
+            10 | 11 => self.x64_native_parity_condition(condition, taken),
             12 => self.native_condition(11, taken),
             13 => self.native_condition(10, taken),
             14 => self.native_condition(13, taken),
@@ -96,8 +96,7 @@ impl Compiler {
     pub(super) fn x64_parity_condition(&mut self, condition: u8, taken: DynamicLabel) {
         let bitcount = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
-        dynasm!(self.code; .arch aarch64; and w16, w22, 0x100);
-        self.zero_condition(16, false, true, bitcount);
+        self.x64_bit_condition(22, 8, true, bitcount);
         self.x64_native_parity_condition(condition, taken);
         dynasm!(self.code; .arch aarch64; b =>done; =>bitcount);
         self.x64_bitcount_parity(condition, taken);
