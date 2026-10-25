@@ -6,6 +6,9 @@ mod model;
 mod notification;
 mod recovery;
 mod values;
+mod xchg;
+mod xchg_faults;
+mod xchg_notification;
 
 use super::x64_fixture::{
     Fixture,

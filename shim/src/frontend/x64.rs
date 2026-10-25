@@ -65,8 +65,10 @@ fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruct
     ) && prefixes.rep())
         || (matches!(decoder.instruction.opcode(), Opcode::CMPS | Opcode::SCAS)
             && prefixes.rep_any());
-    let atomic_prefix = matches!(decoder.instruction.opcode(), Opcode::XADD | Opcode::CMPXCHG)
-        && prefixes.lock()
+    let atomic_prefix = matches!(
+        decoder.instruction.opcode(),
+        Opcode::XADD | Opcode::CMPXCHG | Opcode::XCHG
+    ) && prefixes.lock()
         && decoder.instruction.operand(0).is_memory();
     if prefixes.lock() && !atomic_prefix
         || prefixes.rep_any()
@@ -313,6 +315,16 @@ impl X64 {
                         width: self.width(0)?,
                         locked: self.instruction.prefixes.lock(),
                     }
+                }
+            }
+            Opcode::XCHG => {
+                let Value::Register(source) = self.value(1)? else {
+                    return Err(self.unsupported());
+                };
+                Operation::X64Xchg {
+                    destination: self.operand(0)?,
+                    source,
+                    width: self.width(0)?,
                 }
             }
             Opcode::MOVS | Opcode::STOS | Opcode::LODS => Operation::X64String {

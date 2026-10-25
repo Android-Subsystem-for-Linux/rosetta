@@ -63,6 +63,11 @@ impl Compiler {
                 width,
                 locked,
             } => self.x64_cmpxchg(instruction, destination, source, width, locked)?,
+            Operation::X64Xchg {
+                destination,
+                source,
+                width,
+            } => self.x64_xchg(instruction, destination, source, width)?,
             Operation::X64Multiply {
                 kind,
                 destination,

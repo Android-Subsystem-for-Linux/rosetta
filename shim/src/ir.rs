@@ -302,6 +302,12 @@ pub enum Operation {
         width: Width,
         locked: bool,
     },
+    /// XCHG：交换目的与源；内存形式无论是否有 F0 都隐含 LOCK。
+    X64Xchg {
+        destination: Operand,
+        source: Register,
+        width: Width,
+    },
     /// CMPXCHG：隐含比较值为 RAX；内存比较失败也保留目的写周期。
     X64Cmpxchg {
         destination: Operand,
