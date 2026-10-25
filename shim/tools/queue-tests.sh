@@ -11,6 +11,7 @@ event=${6:-syscall}
 [[ "$rounds" =~ ^[1-9][0-9]*$ ]] || exit 1
 [[ "$event" == syscall || "$event" == read || "$event" == write || "$event" == interrupt ]] || exit 1
 repo=$(cd "$(dirname "$0")/../.." && pwd)
+source "$repo/shim/tools/emission.sh"
 mkdir -p "$report"
 report=$(cd "$report" && pwd)
 sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}
@@ -29,7 +30,8 @@ shasum -a 256 "$peer" "$driver" > "$report/binaries.sha256"
 adb -s "$device" shell getprop > "$report/device-properties.txt"
 remote=$(adb -s "$device" shell mktemp -d /data/local/tmp/rosetta-shim-queue.XXXXXX | tr -d '\r')
 [[ "$remote" == /data/local/tmp/rosetta-shim-queue.* ]] || exit 1
-trap 'adb -s "$device" shell rm -rf "$remote" >/dev/null 2>&1 || true' EXIT
+# 可执行文件与归档已由 SHA-256 记录，报告不保留副本。
+trap 'adb -s "$device" shell rm -rf "$remote" >/dev/null 2>&1 || true; rm -f "$driver"' EXIT
 adb -s "$device" push "$peer" "$remote/queue_peer" > "$report/peer-push.log"
 adb -s "$device" push "$driver" "$remote/queue-probe" > "$report/driver-push.log"
 adb -s "$device" shell mkdir -p "$remote/emission"
@@ -45,6 +47,6 @@ adb -s "$device" shell "$command" > "$report/device.log" 2>&1
 result=$?
 set -e
 printf '%s\n' "$result" > "$report/exit-code.txt"
-adb -s "$device" pull "$remote/emission" "$report/emission" > "$report/pull.log" 2>&1
+retrieve_emission "$device" "$remote" "$report"
 cat "$report/device.log"
 exit "$result"

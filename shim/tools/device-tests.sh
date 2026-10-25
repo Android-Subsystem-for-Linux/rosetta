@@ -15,6 +15,7 @@ elif [[ "${1:-}" == --binary ]]; then
     shift 2
 fi
 repo=$(cd "$(dirname "$0")/../.." && pwd)
+source "$repo/shim/tools/emission.sh"
 mkdir -p "$report"
 report=$(cd "$report" && pwd)
 sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}
@@ -42,7 +43,6 @@ adb -s "$device" shell "SHIM_EMIT_DIR='$remote/emission' $command" > "$report/de
 result=$?
 set -e
 printf '%s\n' "$result" > "$report/exit-code.txt"
-adb -s "$device" pull "$remote/emission" "$report/emission" > "$report/pull.log" 2>&1
-python3 "$repo/shim/tools/inspect-emission.py" "$report/emission" "$prebuilt/bin"
+retrieve_emission "$device" "$remote" "$report" "$prebuilt/bin"
 cat "$report/device.log"
 exit "$result"

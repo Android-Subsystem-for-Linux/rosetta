@@ -36,7 +36,8 @@ shasum -a 256 "$peer" "$driver" > "$report/binaries.sha256"
 adb -s "$device" shell getprop > "$report/device-properties.txt"
 remote=$(adb -s "$device" shell mktemp -d /data/local/tmp/rosetta-shim-hosted.XXXXXX | tr -d '\r')
 [[ "$remote" == /data/local/tmp/rosetta-shim-hosted.* ]] || exit 1
-trap 'adb -s "$device" shell rm -rf "$remote" >/dev/null 2>&1 || true' EXIT
+# 可执行文件与归档已由 SHA-256 记录，报告不保留副本。
+trap 'adb -s "$device" shell rm -rf "$remote" >/dev/null 2>&1 || true; rm -f "$driver" "$report/rootfs.tar"' EXIT
 adb -s "$device" push "$peer" "$remote/hosted_peer" > "$report/peer-push.log"
 adb -s "$device" push "$driver" "$remote/hosted-probe" > "$report/driver-push.log"
 adb -s "$device" push "$report/rootfs.tar" "$remote/rootfs.tar" > "$report/rootfs-push.log" 2>&1
