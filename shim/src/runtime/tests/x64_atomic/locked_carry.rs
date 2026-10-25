@@ -337,3 +337,128 @@ fn straight_line_binary_cf_fast_path_matches_generic_execution() {
         }
     }
 }
+
+#[test]
+fn repeated_generic_capture_traps_keep_flags_and_retry_states_valid() {
+    let kind = CarryBinaryKind::Add;
+    let lse = false;
+    let carry = 1;
+    let bytes = encoding(kind, 4, false);
+    let artifact = Fixture::artifact(PC, &bytes, Fixture::x64_target(lse));
+    for round in 0..100 {
+        let mut fixture = Fixture::new(CAPACITY);
+        for (index, offset) in (0..artifact.code().len()).step_by(4).enumerate() {
+            if index != 0 && index % 16 == 0 {
+                drop(fixture);
+                fixture = Fixture::new(CAPACITY);
+            }
+            fixture.write(SLOT, OLD);
+            let before = input(&fixture, SLOT, SOURCE, carry);
+            let (after, result) = expected(&before, kind, OLD, 4, bytes.len());
+            let original_memory = fixture.bytes();
+            let mut committed_memory = original_memory.clone();
+            committed_memory[SLOT as usize..SLOT as usize + 4]
+                .copy_from_slice(&result.to_le_bytes()[..4]);
+            let code = fixture.publish(artifact.with_trap(offset));
+            let mut state = before.clone();
+            let details = format!("round={round} offset={offset}");
+            match execute(&mut fixture, &code, &mut state, &details) {
+                Stop::Fault(fault) => {
+                    assert_eq!(fault.signal(), libc::SIGTRAP, "{details}");
+                    let committed = state.pc == after.pc;
+                    assert_eq!(
+                        &state,
+                        if committed { &after } else { &before },
+                        "{details}"
+                    );
+                    assert_eq!(
+                        &fixture.bytes(),
+                        if committed {
+                            &committed_memory
+                        } else {
+                            &original_memory
+                        },
+                        "{details}"
+                    );
+                    if !committed {
+                        let normal = fixture.publish(Fixture::artifact(
+                            PC,
+                            &bytes,
+                            Fixture::x64_target(lse),
+                        ));
+                        assert_eq!(
+                            execute(&mut fixture, &normal, &mut state, &details),
+                            Stop::Boundary(ExitKind::Fallthrough),
+                            "{details}"
+                        );
+                        assert_eq!(state, after, "{details}");
+                        assert_eq!(fixture.bytes(), committed_memory, "{details}");
+                    }
+                }
+                Stop::Boundary(ExitKind::Fallthrough) => {
+                    assert_eq!(state, after, "{details}");
+                    assert_eq!(fixture.bytes(), committed_memory, "{details}");
+                }
+                other => panic!("{details}: {other:?}"),
+            }
+        }
+    }
+    eprintln!("x64 generic CF capture: 100 complete trap/retry rounds");
+}
+
+#[test]
+fn real_contention_never_uses_a_previous_carry_tag_as_old_cf() {
+    const THREADS: u64 = 4;
+    const ROUNDS: u64 = 400;
+    for lse in [false, true] {
+        for kind in KINDS {
+            for slot in [SLOT, SLOT + 1] {
+                let mut fixture = Fixture::new(CAPACITY);
+                let code = fixture.publish(Fixture::artifact(
+                    PC,
+                    &encoding(kind, 8, false),
+                    Fixture::x64_target(lse),
+                ));
+                fixture.write(slot, 0);
+                let base = fixture.memory.base();
+                let barrier = std::sync::Barrier::new(THREADS as usize);
+                std::thread::scope(|scope| {
+                    for _ in 0..THREADS {
+                        let code = &code;
+                        let barrier = &barrier;
+                        scope.spawn(move || {
+                            let mut execution = ExecutionThread::new().unwrap();
+                            barrier.wait();
+                            for _ in 0..ROUNDS {
+                                let mut state = frame(Isa::X64);
+                                state.pc = PC;
+                                state.gpr[2] = 1;
+                                state.gpr[3] = slot;
+                                state.gpr[4] = STACK;
+                                state.flags = 0x202;
+                                state.window_base = base;
+                                assert_eq!(
+                                    unsafe { execution.run(code, &mut state, base) }.unwrap(),
+                                    Stop::Boundary(ExitKind::Fallthrough)
+                                );
+                            }
+                        });
+                    }
+                });
+                let expected = if kind == CarryBinaryKind::Add {
+                    THREADS * ROUNDS
+                } else {
+                    (THREADS * ROUNDS).wrapping_neg()
+                };
+                assert_eq!(
+                    fixture.read(slot),
+                    expected,
+                    "lse={lse} {kind:?} slot={slot:#x}"
+                );
+                eprintln!(
+                    "x64 LOCK carry contention lse={lse} {kind:?} slot={slot:#x}: {expected}"
+                );
+            }
+        }
+    }
+}

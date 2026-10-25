@@ -510,8 +510,11 @@ impl Compiler {
         } else {
             let attempt = self.code.new_dynamic_label();
             let success = self.code.new_dynamic_label();
+            // x16 在全部 STLXR 重试中保留旧 CF；x17 只保存本次 store status。
+            dynasm!(self.code; .arch aarch64; mov x16, x22);
             self.code.dynamic_label(attempt);
             self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
+            dynasm!(self.code; .arch aarch64; mov x22, x16);
             self.x64_exclusive_read(instruction, width, preserve, 25)?;
             self.x64_locked_carry_value(kind, width);
             self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
