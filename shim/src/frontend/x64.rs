@@ -75,6 +75,8 @@ fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruct
             | Opcode::AND
             | Opcode::OR
             | Opcode::XOR
+            | Opcode::ADC
+            | Opcode::SBB
     ) && prefixes.lock()
         && decoder.instruction.operand(0).is_memory();
     if prefixes.lock() && !atomic_prefix
@@ -491,12 +493,24 @@ impl X64 {
 
     fn carry_binary(&self) -> Result<Operation, DecodeError> {
         let destination = self.operand(0)?;
+        let kind = if self.instruction.opcode() == Opcode::ADC {
+            CarryBinaryKind::Add
+        } else {
+            CarryBinaryKind::Subtract
+        };
+        if self.instruction.prefixes.lock() {
+            let Operand::Memory(address) = destination else {
+                return Err(self.unsupported());
+            };
+            return Ok(Operation::X64LockedCarry {
+                kind,
+                address,
+                right: self.value(1)?,
+                width: self.width(0)?,
+            });
+        }
         Ok(Operation::X64CarryBinary {
-            kind: if self.instruction.opcode() == Opcode::ADC {
-                CarryBinaryKind::Add
-            } else {
-                CarryBinaryKind::Subtract
-            },
+            kind,
             destination,
             left: destination,
             right: self.operand(1)?,

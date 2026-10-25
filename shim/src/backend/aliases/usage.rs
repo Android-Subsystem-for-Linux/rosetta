@@ -145,6 +145,10 @@ impl Aliases {
                     Self::use_register(source, &mut gpr, &mut slots)?;
                     Self::use_register(Register::Gpr(0), &mut gpr, &mut slots)?;
                 }
+                Operation::X64LockedCarry { address, right, .. } => {
+                    Self::use_address(address, &mut gpr, &mut slots)?;
+                    Self::use_value(right, &mut gpr, &mut slots)?;
+                }
                 Operation::X64LockedBinary { address, right, .. } => {
                     Self::use_address(address, &mut gpr, &mut slots)?;
                     Self::use_value(right, &mut gpr, &mut slots)?;

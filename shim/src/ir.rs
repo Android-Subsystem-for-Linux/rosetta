@@ -302,6 +302,13 @@ pub enum Operation {
         width: Width,
         locked: bool,
     },
+    /// LOCK ADC/SBB：内存目的与旧 CF 共同决定结果和独立延迟 RFLAGS。
+    X64LockedCarry {
+        kind: CarryBinaryKind,
+        address: Address,
+        right: Value,
+        width: Width,
+    },
     /// LOCK ADD/SUB/AND/OR/XOR：只接受内存目的，保留普通 Binary 的 RFLAGS。
     X64LockedBinary {
         kind: Binary,

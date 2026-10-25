@@ -63,6 +63,12 @@ impl Compiler {
                 width,
                 locked,
             } => self.x64_cmpxchg(instruction, destination, source, width, locked)?,
+            Operation::X64LockedCarry {
+                kind,
+                address,
+                right,
+                width,
+            } => self.x64_locked_carry(instruction, kind, address, right, width)?,
             Operation::X64LockedBinary {
                 kind,
                 address,

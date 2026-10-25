@@ -83,10 +83,27 @@ pub enum X64AtomicOutcome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum X64AtomicKind {
-    Xadd { source: Register, old: u8 },
-    Cmpxchg { old: u8 },
-    Xchg { source: Register, old: u8 },
-    Binary { kind: Binary, right: Value, old: u8 },
+    Xadd {
+        source: Register,
+        old: u8,
+    },
+    Cmpxchg {
+        old: u8,
+    },
+    Xchg {
+        source: Register,
+        old: u8,
+    },
+    Binary {
+        kind: Binary,
+        right: Value,
+        old: u8,
+    },
+    Carry {
+        kind: CarryBinaryKind,
+        right: Value,
+        old: u8,
+    },
 }
 
 /// x64 原子写完成后的冷恢复。生成码可能尚未提交寄存器和 RFLAGS；
@@ -342,6 +359,26 @@ impl X64AtomicCompletion {
                 let value = old.wrapping_add(input) & self.width.mask();
                 Layout::write(source, old, self.width, result)?;
                 result.deferred = [old, input, value, Binary::Add.flag_tag(self.width)];
+            }
+            X64AtomicKind::Carry { kind, right, old } => {
+                let old = read(old)?;
+                let right = Layout::read(right, saved)?;
+                let mut original = saved.clone();
+                original
+                    .materialize_flags()
+                    .map_err(|_| RecoveryError::Flags)?;
+                let old_carry = original.flags & 1;
+                let mask = self.width.mask();
+                let value = match kind {
+                    CarryBinaryKind::Add => old.wrapping_add(right).wrapping_add(old_carry),
+                    CarryBinaryKind::Subtract => old.wrapping_sub(right).wrapping_sub(old_carry),
+                } & mask;
+                result.deferred = [
+                    old,
+                    right,
+                    value,
+                    kind.flag_tag(self.width) | (old_carry << 6),
+                ];
             }
             X64AtomicKind::Binary { kind, right, old } => {
                 let old = read(old)?;
