@@ -55,6 +55,8 @@ ADD/SUB/CMP、AND/OR/XOR/TEST支持8/16/32/64位的寄存器与立即数操作�
 
 延迟记录仍只有左右操作数、结果和tag四个值；tag低三位是运算种类，其后两位选择8/16/32/64位。记录中的宽度外高位不参与条件和RFLAGS计算。逻辑运算未定义的AF在物化时取零。
 
+POPCNT、BSF、BSR 的 ZF 取决于源是否为零；LZCNT/TZCNT 的 ZF 取决于计数结果是否为零。当前 BSF/BSR 在零源时保留原目的值，不能用这个目的值或内部计数结果判断 ZF。指令语义见 [Intel 指令手册](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf)。
+
 无REX.W的MOVSXD按32位复制处理；66的寄存器形式按16位复制。66+MOVSXD内存形式因Intel与AMD的实际读取宽度不同而明确报Unsupported。66的同宽MOVZX/MOVSX仍读取真实16位源并保留目的高位，不省略可能故障的访存；编码依据见[Intel XED](https://raw.githubusercontent.com/intelxed/xed/main/datafiles/xed-isa.txt)。
 
 ## 系统指令

@@ -362,7 +362,7 @@ impl Compiler {
         let done = self.code.new_dynamic_label();
         dynasm!(self.code; .arch aarch64; and w16, w22, 0xe0);
         self.zero_condition(16, false, false, source);
-        dynasm!(self.code; .arch aarch64; cmp w16, 0x60; b.ls =>result);
+        dynasm!(self.code; .arch aarch64; cmp w16, 0x60; b.lo =>result);
         dynasm!(self.code; .arch aarch64; cmp w16, 0x80; b.ls =>source);
         self.code.dynamic_label(result);
         self.zero_condition(21, true, nonzero, taken);
