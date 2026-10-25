@@ -120,6 +120,22 @@ impl Compiler {
     }
 
     pub(in crate::backend) fn x64_capture_carry(&mut self) -> Result<(), CompileError> {
+        match self.known_flags {
+            Some(Binary::Add) => {
+                dynasm!(self.code; .arch aarch64; cset x26, cs);
+                return Ok(());
+            }
+            Some(Binary::Sub) => {
+                // A64 SUBS 的 C 表示无借位；x86 CF 恰好相反。
+                dynasm!(self.code; .arch aarch64; cset x26, cc);
+                return Ok(());
+            }
+            Some(Binary::And | Binary::Or | Binary::Xor) => {
+                dynasm!(self.code; .arch aarch64; mov x26, xzr);
+                return Ok(());
+            }
+            None => {}
+        }
         let set = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
         dynasm!(self.code; .arch aarch64; mov x26, xzr);

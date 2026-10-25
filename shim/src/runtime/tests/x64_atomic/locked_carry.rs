@@ -89,6 +89,16 @@ pub(super) fn evaluate(
     (result, flags)
 }
 
+fn execute(fixture: &mut Fixture, code: &Executable, state: &mut Frame, details: &str) -> Stop {
+    // SAFETY: The fixture owns the window and finite code; details preserves the failing offset.
+    unsafe { fixture.thread.run(code, state, fixture.memory.base()) }.unwrap_or_else(|error| {
+        panic!(
+            "{details}: {error:?} pc={:#x} deferred={:x?}",
+            state.pc, state.deferred
+        )
+    })
+}
+
 pub(super) fn expected(
     before: &Frame,
     kind: CarryBinaryKind,
@@ -204,7 +214,14 @@ fn every_reachable_locked_carry_word_commits_once_with_old_cf() {
                             .copy_from_slice(&result.to_le_bytes()[..4]);
                         let code = fixture.publish(artifact.with_trap(offset));
                         let mut state = before.clone();
-                        match fixture.execute(&code, &mut state) {
+                        match execute(
+                            &mut fixture,
+                            &code,
+                            &mut state,
+                            &format!(
+                                "trap lse={lse} {kind:?} unaligned={unaligned} cf={carry} offset={offset}"
+                            ),
+                        ) {
                             Stop::Fault(fault) => {
                                 assert_eq!(fault.signal(), libc::SIGTRAP);
                                 let committed = state.pc == after.pc;
@@ -229,7 +246,14 @@ fn every_reachable_locked_carry_word_commits_once_with_old_cf() {
                                         Fixture::x64_target(lse),
                                     ));
                                     assert_eq!(
-                                        fixture.execute(&normal, &mut state),
+                                        execute(
+                                            &mut fixture,
+                                            &normal,
+                                            &mut state,
+                                            &format!(
+                                                "retry lse={lse} {kind:?} unaligned={unaligned} cf={carry} offset={offset}"
+                                            ),
+                                        ),
                                         Stop::Boundary(ExitKind::Fallthrough),
                                         "retry lse={lse} {kind:?} unaligned={unaligned} cf={carry} offset={offset}"
                                     );
@@ -252,4 +276,64 @@ fn every_reachable_locked_carry_word_commits_once_with_old_cf() {
     }
     assert!(captured > 0);
     eprintln!("x64 LOCK ADC/SBB BRK captured={captured}");
+}
+
+#[test]
+fn straight_line_binary_cf_fast_path_matches_generic_execution() {
+    for lse in [false, true] {
+        for subtract in [false, true] {
+            for kind in KINDS {
+                for carry in [0, 1] {
+                    let old = if subtract {
+                        1 - carry
+                    } else if carry == 0 {
+                        0
+                    } else {
+                        u64::MAX
+                    };
+                    let right = 1;
+                    let mut bytes = vec![if subtract { 0x29 } else { 0x01 }, 0xd1];
+                    bytes.extend(encoding(kind, 4, false));
+                    let code = Fixture::artifact(PC, &bytes, Fixture::x64_target(lse));
+                    let mut fixture = Fixture::new(CAPACITY);
+                    let code = fixture.publish(code);
+                    fixture.write(SLOT, OLD);
+                    let mut before = fixture.state(PC, STACK);
+                    before.gpr[1] = old;
+                    before.gpr[2] = right;
+                    before.gpr[3] = SLOT;
+                    before.flags = 0xed7;
+                    let (first, first_flags) = if subtract {
+                        (
+                            old.wrapping_sub(right) as u32 as u64,
+                            model::sub_flags(old, right, 4, before.flags),
+                        )
+                    } else {
+                        (
+                            old.wrapping_add(right) as u32 as u64,
+                            model::add_flags(old, right, 4, before.flags),
+                        )
+                    };
+                    assert_eq!(first_flags & 1, carry);
+                    let (result, flags) = evaluate(kind, OLD, right, 4, first_flags);
+                    let mut after = before.clone();
+                    after.gpr[1] = first;
+                    after.flags = flags;
+                    after.deferred = [0; 4];
+                    after = finish(after, bytes.len());
+                    let mut expected_memory = fixture.bytes();
+                    expected_memory[SLOT as usize..SLOT as usize + 4]
+                        .copy_from_slice(&result.to_le_bytes()[..4]);
+                    let mut state = before;
+                    assert_eq!(
+                        fixture.execute(&code, &mut state),
+                        Stop::Boundary(ExitKind::Fallthrough),
+                        "lse={lse} subtract={subtract} {kind:?} cf={carry}"
+                    );
+                    assert_eq!(state, after);
+                    assert_eq!(fixture.bytes(), expected_memory);
+                }
+            }
+        }
+    }
 }

@@ -62,3 +62,31 @@ fn locked_carry_decodes_only_for_memory() {
         }
     );
 }
+
+#[test]
+fn known_binary_carry_capture_uses_the_nzcv_fast_path() {
+    use shim::{
+        backend::Compiler,
+        source::Source,
+        target::{Target, X64AddressWidth},
+    };
+    let features = A64Features::new(false, false);
+    let target = Target::new(features, features)
+        .unwrap()
+        .with_x64_address_width(X64AddressWidth::Bits48);
+    let compile = |bytes: &[u8]| {
+        Compiler::compile(
+            Source::new(Isa::X64, 0x8000, bytes.to_vec()).unwrap(),
+            target,
+        )
+        .unwrap()
+        .code()
+        .len()
+    };
+    let standalone = compile(&[0xf0, 0x11, 0x13]);
+    let after_add = compile(&[0x01, 0xd3, 0xf0, 0x11, 0x13]);
+    assert!(
+        after_add < standalone / 4,
+        "standalone={standalone} after_add={after_add}"
+    );
+}
