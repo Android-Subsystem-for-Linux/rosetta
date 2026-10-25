@@ -93,6 +93,13 @@ impl Compiler {
                 width,
             } => self.x64_divide(instruction, kind, source, width)?,
             Operation::X64SignFill { width } => self.x64_sign_fill(instruction, width)?,
+            Operation::X64BitTest {
+                kind,
+                destination,
+                offset,
+                width,
+                locked,
+            } => self.x64_bit_test(instruction, kind, destination, offset, width, locked)?,
             Operation::X64LockedUnary {
                 kind,
                 address,

@@ -81,6 +81,9 @@ fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruct
             | Opcode::NEG
             | Opcode::INC
             | Opcode::DEC
+            | Opcode::BTS
+            | Opcode::BTR
+            | Opcode::BTC
     ) && prefixes.lock()
         && decoder.instruction.operand(0).is_memory();
     if prefixes.lock() && !atomic_prefix
@@ -243,6 +246,34 @@ impl X64 {
                 source: self.operand(1)?,
                 width: self.width(0)?,
             },
+            Opcode::BTS | Opcode::BTR | Opcode::BTC => {
+                let width = if matches!(
+                    self.instruction.operand(1),
+                    DecodedOperand::ImmediateI8 { .. } | DecodedOperand::ImmediateU8 { .. }
+                ) {
+                    // yaxpeax 将 BA 立即数形式默认成 64 位；Intel 默认是 32 位。
+                    if self.instruction.prefixes.rex().is_some_and(|rex| rex.w()) {
+                        Width::Double
+                    } else if self.instruction.prefixes.operand_size() {
+                        Width::Half
+                    } else {
+                        Width::Word
+                    }
+                } else {
+                    self.width(0)?
+                };
+                Operation::X64BitTest {
+                    kind: match self.instruction.opcode() {
+                        Opcode::BTS => BitTestKind::Set,
+                        Opcode::BTR => BitTestKind::Reset,
+                        _ => BitTestKind::Complement,
+                    },
+                    destination: self.operand(0)?,
+                    offset: self.value(1)?,
+                    width,
+                    locked: self.instruction.prefixes.lock(),
+                }
+            }
             Opcode::NOT | Opcode::NEG | Opcode::INC | Opcode::DEC => {
                 let kind = match self.instruction.opcode() {
                     Opcode::NOT => UnaryKind::Not,

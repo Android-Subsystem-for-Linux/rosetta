@@ -1110,7 +1110,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn x64_atomic_store(&mut self, width: Width, source: u8, base: u8) {
+    pub(super) fn x64_atomic_store(&mut self, width: Width, source: u8, base: u8) {
         match width {
             Width::Byte => dynasm!(self.code; .arch aarch64; strb W(source), [X(base)]),
             Width::Half => dynasm!(self.code; .arch aarch64; strh W(source), [X(base)]),
@@ -1119,13 +1119,13 @@ impl Compiler {
         }
     }
 
-    fn x64_atomic_fence(&mut self, locked: bool) {
+    pub(super) fn x64_atomic_fence(&mut self, locked: bool) {
         if locked {
             dynasm!(self.code; .arch aarch64; dmb ish);
         }
     }
 
-    fn x64_atomic_reader_enter(&mut self, instruction: &Instruction, preserve: u32) {
+    pub(super) fn x64_atomic_reader_enter(&mut self, instruction: &Instruction, preserve: u32) {
         let retry = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
         self.code.dynamic_label(retry);
@@ -1144,12 +1144,12 @@ impl Compiler {
         self.known_flags = None;
     }
 
-    fn x64_atomic_reader_exit(&mut self) {
+    pub(super) fn x64_atomic_reader_exit(&mut self) {
         self.x64_atomic_sync_reader(16);
         dynasm!(self.code; .arch aarch64; stlr wzr, [x16]);
     }
 
-    fn x64_atomic_writer_enter(&mut self, instruction: &Instruction, preserve: u32) {
+    pub(super) fn x64_atomic_writer_enter(&mut self, instruction: &Instruction, preserve: u32) {
         let attempt = self.code.new_dynamic_label();
         let scan = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
@@ -1179,7 +1179,7 @@ impl Compiler {
         self.known_flags = None;
     }
 
-    fn x64_atomic_writer_exit(&mut self) {
+    pub(super) fn x64_atomic_writer_exit(&mut self) {
         self.x64_atomic_sync_shared(16);
         dynasm!(self.code; .arch aarch64; stlr wzr, [x16]);
     }
@@ -1198,7 +1198,7 @@ impl Compiler {
         );
     }
 
-    fn x64_atomic_completion(
+    pub(super) fn x64_atomic_completion(
         &mut self,
         instruction: &Instruction,
         kind: X64AtomicKind,
@@ -1226,7 +1226,7 @@ impl Compiler {
         }
     }
 
-    fn x64_atomic_binding(
+    pub(super) fn x64_atomic_binding(
         &self,
         register: Register,
         hardware: u8,
@@ -1299,7 +1299,7 @@ impl Compiler {
         self.known_flags = None;
     }
 
-    fn x64_atomic_read(
+    pub(super) fn x64_atomic_read(
         &mut self,
         instruction: &Instruction,
         width: Width,
@@ -1319,7 +1319,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn x64_exclusive_read(
+    pub(super) fn x64_exclusive_read(
         &mut self,
         instruction: &Instruction,
         width: Width,
@@ -1334,7 +1334,14 @@ impl Compiler {
         Ok(())
     }
 
-    fn x64_locked_rmw(&mut self, kind: Rmw, width: Width, source: u8, destination: u8, base: u8) {
+    pub(super) fn x64_locked_rmw(
+        &mut self,
+        kind: Rmw,
+        width: Width,
+        source: u8,
+        destination: u8,
+        base: u8,
+    ) {
         let size = width.bits().trailing_zeros() - 3;
         self.code.push_u32(
             0x3820_0000
@@ -1375,7 +1382,7 @@ impl Compiler {
         );
     }
 
-    fn x64_exclusive_store(&mut self, width: Width, status: u8, data: u8, base: u8) {
+    pub(super) fn x64_exclusive_store(&mut self, width: Width, status: u8, data: u8, base: u8) {
         let size = width.bits().trailing_zeros() - 3;
         self.code.push_u32(
             0x0800_7c00

@@ -108,6 +108,10 @@ pub enum X64AtomicKind {
         kind: UnaryKind,
         old: u8,
     },
+    BitTest {
+        old: u8,
+        offset: u8,
+    },
 }
 
 /// x64 原子写完成后的冷恢复。生成码可能尚未提交寄存器和 RFLAGS；
@@ -363,6 +367,16 @@ impl X64AtomicCompletion {
                 let value = old.wrapping_add(input) & self.width.mask();
                 Layout::write(source, old, self.width, result)?;
                 result.deferred = [old, input, value, Binary::Add.flag_tag(self.width)];
+            }
+            X64AtomicKind::BitTest { old, offset } => {
+                let old = read(old)?;
+                let offset = read(offset)?;
+                let bits = u64::from(self.width.bits());
+                if offset >= bits {
+                    return Err(RecoveryError::Operation);
+                }
+                result.deferred = saved.deferred;
+                result.deferred[3] |= 0x1000 | (((old >> offset) & 1) << 13);
             }
             X64AtomicKind::Unary { kind, old } => {
                 let old = read(old)?;

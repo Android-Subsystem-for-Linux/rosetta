@@ -135,6 +135,13 @@ impl DoubleShiftKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BitTestKind {
+    Set,
+    Reset,
+    Complement,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StringKind {
     Move,
     Store,
@@ -299,6 +306,14 @@ pub enum Operation {
     X64Xadd {
         destination: Operand,
         source: Register,
+        width: Width,
+        locked: bool,
+    },
+    /// BTS/BTR/BTC：只替换 CF，目的可以是寄存器或内存位串。
+    X64BitTest {
+        kind: BitTestKind,
+        destination: Operand,
+        offset: Value,
         width: Width,
         locked: bool,
     },

@@ -18,6 +18,18 @@ impl Frame {
         if tag == 0 {
             return Ok(());
         }
+        if tag & 0x1000 != 0 {
+            if tag >> 14 != 0 {
+                return Err(InvalidFlags { tag });
+            }
+            let carry = (tag >> 13) & 1;
+            // 先求入口记录的完整 RFLAGS，再只替换 CF。
+            self.deferred = [left, right, result, tag & 0xfff];
+            self.materialize_flags()?;
+            self.flags = (self.flags & !1) | carry;
+            self.deferred = [0; 4];
+            return Ok(());
+        }
         if tag & 7 == 6 {
             let direction = (tag >> 5) & 3;
             if tag >> 7 != 0 || direction == 3 {

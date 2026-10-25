@@ -1,5 +1,8 @@
 //! XADD/CMPXCHG 的寄存器与原子内存操作。
 mod aliases;
+mod bit_test;
+mod bit_test_faults;
+mod bit_test_notification;
 mod concurrency;
 mod faults;
 mod locked_binary;

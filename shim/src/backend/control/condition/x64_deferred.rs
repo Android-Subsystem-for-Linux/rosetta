@@ -1,14 +1,23 @@
 //! 从 x19–x22 的操作数、结果与类型按需求条件；不改写记录或完整物化 RFLAGS。
 use super::*;
+use crate::state::Frame;
 use dynasmrt::DynasmApi;
 
 impl Compiler {
     pub(super) fn x64_deferred_condition(&mut self, condition: u8, taken: DynamicLabel) {
+        let ordinary = self.code.new_dynamic_label();
         let rotate = self.code.new_dynamic_label();
         let carry = self.code.new_dynamic_label();
         let double_shift = self.code.new_dynamic_label();
+        let materialized = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
-        dynasm!(self.code; .arch aarch64; and w16, w22, 0x800);
+        dynasm!(self.code; .arch aarch64; and w16, w22, 0x1000);
+        self.zero_condition(16, false, false, ordinary);
+        dynasm!(self.code; .arch aarch64; and w16, w22, 0xfff);
+        self.zero_condition(16, false, true, ordinary);
+        self.load64(16, Frame::FLAGS);
+        dynasm!(self.code; .arch aarch64; b =>materialized; =>ordinary;
+            and w16, w22, 0x800);
         self.zero_condition(16, false, true, double_shift);
         dynasm!(self.code; .arch aarch64; and w16, w22, 0x400);
         self.zero_condition(16, false, true, carry);
@@ -17,14 +26,26 @@ impl Compiler {
         self.x64_deferred_regular(condition, taken);
         dynasm!(self.code; .arch aarch64; b =>done; =>rotate);
         self.x64_rotate_deferred_flags();
-        self.x64_materialized_condition(condition, taken);
-        dynasm!(self.code; .arch aarch64; b =>done; =>carry);
+        dynasm!(self.code; .arch aarch64; b =>materialized; =>carry);
         self.x64_carry_deferred_flags();
-        self.x64_materialized_condition(condition, taken);
-        dynasm!(self.code; .arch aarch64; b =>done; =>double_shift);
+        dynasm!(self.code; .arch aarch64; b =>materialized; =>double_shift);
         self.x64_double_shift_deferred_flags();
-        self.x64_materialized_condition(condition, taken);
+        self.code.dynamic_label(materialized);
+        self.x64_deferred_materialized_condition(condition, taken);
         self.code.dynamic_label(done);
+    }
+
+    fn x64_deferred_materialized_condition(&mut self, condition: u8, taken: DynamicLabel) {
+        let evaluate = self.code.new_dynamic_label();
+        dynasm!(self.code; .arch aarch64; and w17, w22, 0x1000);
+        self.zero_condition(17, false, false, evaluate);
+        dynasm!(self.code; .arch aarch64;
+            lsr x17, x22, 13;
+            and x17, x17, 1;
+            bfi x16, x17, 0, 1;
+            =>evaluate
+        );
+        self.x64_materialized_condition(condition, taken);
     }
 
     fn x64_deferred_regular(&mut self, condition: u8, taken: DynamicLabel) {
@@ -156,12 +177,16 @@ impl Compiler {
     }
 
     fn x64_deferred_carry(&mut self, condition: u8, taken: DynamicLabel) {
+        let ordinary = self.code.new_dynamic_label();
         let shift = self.code.new_dynamic_label();
         let multiply = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
         let bitcount = self.code.new_dynamic_label();
         let preserve = self.code.new_dynamic_label();
-        dynasm!(self.code; .arch aarch64; and w16, w22, 0x100);
+        dynasm!(self.code; .arch aarch64; and w16, w22, 0x1000);
+        self.zero_condition(16, false, false, ordinary);
+        self.x64_bit_condition(22, 13, condition == 2, taken);
+        dynasm!(self.code; .arch aarch64; b =>done; =>ordinary; and w16, w22, 0x100);
         self.zero_condition(16, false, true, bitcount);
         dynasm!(self.code; .arch aarch64;
             and w16, w22, 7;
