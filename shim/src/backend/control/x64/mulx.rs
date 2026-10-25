@@ -39,22 +39,7 @@ impl Compiler {
             _ => unreachable!(),
         }
         self.known_flags = None;
-        let layout = self.layout(Layout {
-            bindings: [high, low]
-                .into_iter()
-                .map(|register| Binding {
-                    register,
-                    location: Location::Frame(register),
-                })
-                .collect(),
-            preserve_deferred: true,
-            ..Layout::default()
-        });
-        self.checkpoint(Pc::Guest(instruction.pc), layout, false);
-        self.write(high, 25, width)?;
-        self.write(low, 26, width)?;
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-        Ok(())
+        self.x64_commit(instruction, &[(high, 25, width), (low, 26, width)])
     }
 
     fn x64_mulx_source(

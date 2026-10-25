@@ -176,9 +176,12 @@ fn invalid_vector_or_lane_is_rejected_for_gpr_and_tls_bindings() {
 
 #[test]
 fn x64_atomic_retry_outcomes_restore_the_original_instruction() {
+    // 原生 GPR 与入口 Frame 不同：前面的指令已在片段内改写它们。
     let fixture = Fixture::new(Isa::X64);
-    let original = fixture.saved.clone();
-    let next = original.pc + 4;
+    let saved = fixture.saved.clone();
+    let mut original = fixture.expected(0);
+    original.pc = saved.pc;
+    let next = saved.pc + 4;
     for outcome in [
         X64AtomicOutcome::Compare {
             actual: 25,
@@ -205,7 +208,7 @@ fn x64_atomic_retry_outcomes_restore_the_original_instruction() {
         };
         assert_eq!(
             layout
-                .recover(Pc::Guest(next), &native, &original, fixture.target)
+                .recover(Pc::Guest(next), &native, &saved, fixture.target)
                 .unwrap(),
             original,
             "{outcome:?}"
@@ -234,6 +237,7 @@ fn x64_atomic_commit_uses_actual_old_value_for_registers_and_flags() {
         native.gpr[25] = old;
         native.gpr[17] = old;
         native.gpr[16] = 0;
+        let input = native.gpr[2];
         let layout = Layout {
             complete_atomic: Some(X64AtomicCompletion {
                 pc: saved.pc,
@@ -251,8 +255,8 @@ fn x64_atomic_commit_uses_actual_old_value_for_registers_and_flags() {
         expected.gpr[2] = old as u32 as u64;
         expected.deferred = [
             old,
-            saved.gpr[2],
-            old.wrapping_add(saved.gpr[2]) as u32 as u64,
+            input,
+            old.wrapping_add(input) as u32 as u64,
             Binary::Add.flag_tag(Width::Word),
         ];
         expected.materialize_flags().unwrap();
@@ -267,8 +271,9 @@ fn x64_atomic_commit_uses_actual_old_value_for_registers_and_flags() {
     }
 
     let expected_rax = 0x1122_3344_5566_7788;
-    saved.gpr[0] = expected_rax;
+    saved.gpr[0] = !expected_rax;
     fixture.saved = saved.clone();
+    fixture.native.gpr[0] = expected_rax;
     for (old, matches) in [(0xaaaa_aaaa_5566_7788, true), (0x5566_7789, false)] {
         let mut native = fixture.native.clone();
         native.gpr[26] = old;

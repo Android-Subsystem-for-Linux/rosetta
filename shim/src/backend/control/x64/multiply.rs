@@ -44,23 +44,7 @@ impl Compiler {
             (None, Width::Byte) => vec![(Register::Gpr(0), 17, Width::Half)],
             (None, _) => vec![(Register::Gpr(0), 21, width), (Register::Gpr(2), 19, width)],
         };
-        let layout = self.layout(Layout {
-            bindings: writes
-                .iter()
-                .map(|&(register, _, _)| Binding {
-                    register,
-                    location: Location::Frame(register),
-                })
-                .collect(),
-            preserve_deferred: true,
-            ..Layout::default()
-        });
-        self.checkpoint(Pc::Guest(instruction.pc), layout, false);
-        for (destination, source, width) in writes {
-            self.write(destination, source, width)?;
-        }
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-        Ok(())
+        self.x64_commit(instruction, &writes)
     }
 
     fn x64_multiply_operand(

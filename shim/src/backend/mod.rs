@@ -50,6 +50,8 @@ pub struct Compiler {
     stop: DynamicLabel,
     native: Option<control::NativeLabels>,
     known_flags: Option<Binary>,
+    /// x64 的 x19–x22 记录可能已不同于 Frame.deferred；入场时两者相同。
+    x64_deferred_dirty: bool,
     layouts: HashMap<Layout, u32>,
     active_pc: Pc,
     active_layout: u32,

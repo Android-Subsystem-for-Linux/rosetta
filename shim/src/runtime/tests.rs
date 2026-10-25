@@ -65,6 +65,7 @@ mod x64_mulx;
 mod x64_operands;
 mod x64_permute;
 mod x64_rotate;
+mod x64_sequence;
 mod x64_shifts;
 mod x64_shiftx;
 mod x64_sign_extension;

@@ -35,7 +35,7 @@ impl Compiler {
                 }
                 self.x64_bit_test_offset(offset, width)?;
                 self.x64_bit_test_value(kind, width);
-                let bindings = [self.x64_atomic_binding(destination, 26, width)?];
+                let bindings = [Self::x64_result_binding(destination, 26, width)?];
                 self.memory_checkpoint(instruction, &bindings);
                 self.write(destination, 26, width)?;
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);

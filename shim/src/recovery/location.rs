@@ -30,14 +30,17 @@ impl Location {
             } => {
                 if frame.isa() != Isa::X64
                     || original >= 16
-                    || !matches!(width, Width::Byte | Width::Half)
+                    || width == Width::Double
                     || (shift != 0 && (shift != 8 || width != Width::Byte))
                 {
                     return Err(RecoveryError::Operation);
                 }
-                let high = native.gpr[usize::from(original)];
                 let low = Self::Hardware(hardware).read(native, frame)?;
                 let mask = width.mask();
+                if width == Width::Word {
+                    return Ok(low & mask);
+                }
+                let high = native.gpr[usize::from(original)];
                 Ok((high & !(mask << shift)) | ((low & mask) << shift))
             }
             Self::Frame(register) => Layout::read(Value::Register(register), frame),

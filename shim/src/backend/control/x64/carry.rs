@@ -49,17 +49,7 @@ impl Compiler {
                     }
                 }
                 self.x64_carry_value(kind, width);
-                let layout = self.layout(Layout {
-                    bindings: vec![Binding {
-                        register,
-                        location: Location::Frame(register),
-                    }],
-                    preserve_deferred: true,
-                    ..Layout::default()
-                });
-                self.checkpoint(Pc::Guest(instruction.pc), layout, false);
-                self.write(register, 21, width)?;
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                self.x64_commit(instruction, &[(register, 21, width)])?;
             }
             Operand::Memory(address) => {
                 if left != Operand::Memory(address) {

@@ -29,22 +29,13 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; mov x20, xzr);
         self.constant(22, kind.flag_tag(width));
         self.known_flags = None;
-        let layout = self.layout(Layout {
-            bindings: vec![Binding {
-                register: destination,
-                location: Location::Frame(destination),
-            }],
-            preserve_deferred: true,
-            ..Layout::default()
-        });
-        self.checkpoint(Pc::Guest(instruction.pc), layout, false);
         let done = self.code.new_dynamic_label();
         if matches!(kind, BitCountKind::ScanForward | BitCountKind::ScanBackward) {
+            // 零源保留目的；跳转以前仍按未提交恢复，不能把 x21 当作目的。
             self.zero_condition(19, true, false, done);
         }
-        self.write(destination, 21, width)?;
+        self.x64_commit(instruction, &[(destination, 21, width)])?;
         self.code.dynamic_label(done);
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         Ok(())
     }
 

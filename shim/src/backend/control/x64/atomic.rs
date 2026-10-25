@@ -33,9 +33,8 @@ impl Compiler {
                     dynasm!(self.code; .arch aarch64; mov x24, X(source_value));
                 }
                 self.x64_atomic_add_value(width);
-                let (destination_index, destination_shift) =
-                    Self::x64_atomic_register_parts(destination)?;
-                let (source_index, source_shift) = Self::x64_atomic_register_parts(source)?;
+                let (destination_index, destination_shift) = Self::x64_register_parts(destination)?;
+                let (source_index, source_shift) = Self::x64_register_parts(source)?;
                 let bindings = if destination_index == source_index {
                     let original = self.read(Value::Register(Register::Gpr(source_index)), 23)?;
                     if original != 23 {
@@ -49,8 +48,8 @@ impl Compiler {
                     }]
                 } else {
                     vec![
-                        self.x64_atomic_binding(source, 25, width)?,
-                        self.x64_atomic_binding(destination, 21, width)?,
+                        Self::x64_result_binding(source, 25, width)?,
+                        Self::x64_result_binding(destination, 21, width)?,
                     ]
                 };
                 // 纯整数操作可以在任一写回前完成；绑定覆盖所有部分写入状态。
@@ -95,8 +94,7 @@ impl Compiler {
                     dynasm!(self.code; .arch aarch64; mov x24, X(source_value));
                 }
                 self.x64_atomic_sub_pair(26, 25, width);
-                let (destination_index, destination_shift) =
-                    Self::x64_atomic_register_parts(destination)?;
+                let (destination_index, destination_shift) = Self::x64_register_parts(destination)?;
                 // 成功目的按源值和位宽写回；失败目的完整保留，32 位也不能清高。
                 let original = self.read(Value::Register(Register::Gpr(destination_index)), 23)?;
                 if original != 23 {
@@ -178,9 +176,8 @@ impl Compiler {
                     let mask = width.mask();
                     dynasm!(self.code; .arch aarch64; and x25, x25, mask; and x24, x24, mask);
                 }
-                let (destination_index, destination_shift) =
-                    Self::x64_atomic_register_parts(destination)?;
-                let (source_index, source_shift) = Self::x64_atomic_register_parts(source)?;
+                let (destination_index, destination_shift) = Self::x64_register_parts(destination)?;
+                let (source_index, source_shift) = Self::x64_register_parts(source)?;
                 let bindings = if destination_index == source_index {
                     let original = self.read(Value::Register(Register::Gpr(source_index)), 23)?;
                     if original != 23 {
@@ -194,8 +191,8 @@ impl Compiler {
                     }]
                 } else {
                     vec![
-                        self.x64_atomic_binding(source, 25, width)?,
-                        self.x64_atomic_binding(destination, 24, width)?,
+                        Self::x64_result_binding(source, 25, width)?,
+                        Self::x64_result_binding(destination, 24, width)?,
                     ]
                 };
                 self.memory_checkpoint(instruction, &bindings);
@@ -1216,37 +1213,6 @@ impl Compiler {
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-    }
-
-    fn x64_atomic_register_parts(register: Register) -> Result<(u8, u32), CompileError> {
-        match register {
-            Register::Gpr(index) if index < 16 => Ok((index, 0)),
-            Register::HighByte(index) if index < 4 => Ok((index, 8)),
-            _ => Err(CompileError::Register),
-        }
-    }
-
-    pub(super) fn x64_atomic_binding(
-        &self,
-        register: Register,
-        hardware: u8,
-        width: Width,
-    ) -> Result<Binding, CompileError> {
-        let (original, shift) = Self::x64_atomic_register_parts(register)?;
-        let location = match (width, shift) {
-            (Width::Byte | Width::Half, 0) | (Width::Byte, 8) => Location::Partial {
-                hardware,
-                original,
-                shift: shift as u8,
-                width,
-            },
-            (Width::Word | Width::Double, 0) => Location::Hardware(hardware),
-            _ => return Err(CompileError::Register),
-        };
-        Ok(Binding {
-            register: Register::Gpr(original),
-            location,
-        })
     }
 
     fn x64_atomic_insert(&mut self, destination: u8, source: u8, width: Width, shift: u32) {

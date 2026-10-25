@@ -25,18 +25,8 @@ impl Compiler {
                     dynasm!(self.code; .arch aarch64; mov x23, X(source));
                 }
                 self.x64_unary_value(kind, width)?;
-                let layout = self.layout(Layout {
-                    bindings: vec![Binding {
-                        register,
-                        location: Location::Frame(register),
-                    }],
-                    preserve_deferred: true,
-                    ..Layout::default()
-                });
-                self.checkpoint(Pc::Guest(instruction.pc), layout, false);
                 let source = if kind == UnaryKind::Not { 23 } else { 21 };
-                self.write(register, source, width)?;
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                self.x64_commit(instruction, &[(register, source, width)])?;
             }
             Operand::Memory(address) => {
                 if !self.x64_memory_address(instruction, address, width.bits() / 8)? {

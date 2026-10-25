@@ -53,18 +53,8 @@ impl Compiler {
         self.x64_rotate_pack(kind, width);
         self.x64_rotate_value(kind, width);
         self.known_flags = None;
-        let layout = self.layout(Layout {
-            bindings: vec![Binding {
-                register: destination,
-                location: Location::Frame(destination),
-            }],
-            preserve_deferred: true,
-            ..Layout::default()
-        });
-        self.checkpoint(Pc::Guest(instruction.pc), layout, false);
-        self.write(destination, 21, width)?;
+        self.x64_commit(instruction, &[(destination, 21, width)])?;
         self.code.dynamic_label(done);
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         Ok(())
     }
 

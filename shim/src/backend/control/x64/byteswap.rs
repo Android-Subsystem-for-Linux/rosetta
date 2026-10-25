@@ -20,17 +20,7 @@ impl Compiler {
             dynasm!(self.code; .arch aarch64; mov x23, X(source));
         }
         self.x64_reverse(width);
-        let layout = self.layout(Layout {
-            bindings: vec![Binding {
-                register: destination,
-                location: Location::Frame(destination),
-            }],
-            preserve_deferred: true,
-            ..Layout::default()
-        });
-        self.checkpoint(Pc::Guest(instruction.pc), layout, false);
-        self.write(destination, 23, width)?;
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.x64_commit(instruction, &[(destination, 23, width)])?;
         Ok(())
     }
 
@@ -60,17 +50,7 @@ impl Compiler {
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
                 dynasm!(self.code; .arch aarch64; dmb ish);
                 self.x64_reverse(width);
-                let layout = self.layout(Layout {
-                    bindings: vec![Binding {
-                        register: destination,
-                        location: Location::Frame(destination),
-                    }],
-                    preserve_deferred: true,
-                    ..Layout::default()
-                });
-                self.checkpoint(Pc::Guest(instruction.pc), layout, false);
-                self.write(destination, 23, width)?;
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                self.x64_commit(instruction, &[(destination, 23, width)])?;
             }
             (Operand::Memory(address), Operand::Value(Value::Register(source))) => {
                 let preserve = self.layout(Layout {

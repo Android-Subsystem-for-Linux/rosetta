@@ -1,5 +1,6 @@
 //! 直接消费唯一已译码输入，建立真实标签、代码与恢复布局。
 use super::*;
+use crate::state::Frame;
 
 impl Compiler {
     pub fn compile(source: Source, target: Target) -> Result<Artifact, CompileError> {
@@ -168,6 +169,7 @@ impl Compiler {
             stop,
             native,
             known_flags: None,
+            x64_deferred_dirty: false,
             layouts: HashMap::from([(Layout::default(), 0)]),
             active_pc: Pc::Guest(entry_pc),
             active_layout: 0,
@@ -222,11 +224,84 @@ impl Compiler {
             if let Some(label) = self.labels.get(&instruction.pc).copied() {
                 self.code.dynamic_label(label);
                 self.known_flags = None;
+                self.x64_deferred_dirty = true;
             }
             self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+            if self.isa == Isa::X64 {
+                self.x64_publish_deferred(&instruction.operation);
+            }
             self.emit(instruction)?;
+            if self.isa == Isa::X64 && !Self::x64_keeps_deferred(&instruction.operation) {
+                self.x64_deferred_dirty = true;
+            }
             next_pc = instruction.next_pc();
         }
         Ok(())
+    }
+
+    /// 这些指令的未提交恢复点从 Frame.deferred 取指令开始时的记录
+    /// （preserve_deferred 或原子完成记录），因此记录变化后先写回。
+    fn x64_publish_deferred(&mut self, operation: &Operation) {
+        if !self.x64_deferred_dirty
+            || matches!(
+                operation,
+                Operation::Move { .. }
+                    | Operation::Extend { .. }
+                    | Operation::Address { .. }
+                    | Operation::Load { .. }
+                    | Operation::Store { .. }
+                    | Operation::Binary { .. }
+                    | Operation::X64Push { .. }
+                    | Operation::X64Pop { .. }
+                    | Operation::X64Leave { .. }
+                    | Operation::X64Call { .. }
+                    | Operation::X64Return { .. }
+                    | Operation::X64Set { .. }
+                    | Operation::X64Cmov { .. }
+                    | Operation::X64SignFill { .. }
+                    | Operation::X64Byteswap { .. }
+                    | Operation::Exit { .. }
+                    | Operation::Nop
+            )
+        {
+            return;
+        }
+        let offset = Frame::DEFERRED as i32;
+        dynasm!(self.code; .arch aarch64;
+            stp x19, x20, [x28, offset];
+            stp x21, x22, [x28, offset + 16]
+        );
+        self.x64_deferred_dirty = false;
+    }
+
+    /// 不改写 x19–x22 的 x64 操作；未列出的操作按可能写入新记录处理。
+    fn x64_keeps_deferred(operation: &Operation) -> bool {
+        matches!(
+            operation,
+            Operation::Move { .. }
+                | Operation::Extend { .. }
+                | Operation::Address { .. }
+                | Operation::Load { .. }
+                | Operation::Store { .. }
+                | Operation::Nop
+                | Operation::Exit { .. }
+                | Operation::X64Push { .. }
+                | Operation::X64Pop { .. }
+                | Operation::X64Leave { .. }
+                | Operation::X64Call { .. }
+                | Operation::X64Return { .. }
+                | Operation::X64Set { .. }
+                | Operation::X64Cmov { .. }
+                | Operation::X64DirectionFlag { .. }
+                | Operation::X64Divide { .. }
+                | Operation::X64SignFill { .. }
+                | Operation::X64Byteswap { .. }
+                | Operation::X64Movbe { .. }
+                | Operation::X64ShiftX { .. }
+                | Operation::X64Mulx { .. }
+                | Operation::X64BitPermute { .. }
+                | Operation::X64String { .. }
+                | Operation::X64Xchg { .. }
+        )
     }
 }

@@ -45,23 +45,7 @@ impl Compiler {
         } else {
             vec![(Register::Gpr(0), 26, width), (Register::Gpr(2), 25, width)]
         };
-        let layout = self.layout(Layout {
-            bindings: writes
-                .iter()
-                .map(|&(register, _, _)| Binding {
-                    register,
-                    location: Location::Frame(register),
-                })
-                .collect(),
-            preserve_deferred: true,
-            ..Layout::default()
-        });
-        self.checkpoint(Pc::Guest(instruction.pc), layout, false);
-        for (destination, source, width) in writes {
-            self.write(destination, source, width)?;
-        }
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-        Ok(())
+        self.x64_commit(instruction, &writes)
     }
 
     fn x64_divide_source(

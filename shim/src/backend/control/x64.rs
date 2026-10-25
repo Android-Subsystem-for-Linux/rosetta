@@ -7,6 +7,7 @@ mod byteswap;
 mod carry;
 mod cmpxchg16b;
 mod cmpxchg8b;
+mod commit;
 mod compare_string;
 mod direction;
 mod divide;

@@ -38,18 +38,8 @@ impl Compiler {
                 }
                 self.x64_double_shift_value(kind, width);
                 self.known_flags = None;
-                let layout = self.layout(Layout {
-                    bindings: vec![Binding {
-                        register,
-                        location: Location::Frame(register),
-                    }],
-                    preserve_deferred: true,
-                    ..Layout::default()
-                });
-                self.checkpoint(Pc::Guest(instruction.pc), layout, false);
-                self.write(register, 21, width)?;
+                self.x64_commit(instruction, &[(register, 21, width)])?;
                 self.code.dynamic_label(done);
-                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
             }
             Operand::Memory(address) => {
                 self.x64_double_shift_count_value(count, width)?;

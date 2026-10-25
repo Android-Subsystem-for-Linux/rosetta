@@ -42,7 +42,8 @@ pub enum Location {
         vector: u8,
         lane: u8,
     },
-    /// x64 部分寄存器 load 已完成，目的的高位仍在其原硬件寄存器。
+    /// x64 按宽度写入 hardware 中的结果：8/16 位的其余位仍在 original
+    /// 对应的硬件寄存器，32 位按 x64 规则零扩展。
     Partial {
         hardware: u8,
         original: u8,
@@ -185,7 +186,7 @@ impl Layout {
             }
         };
         if let Some(operation) = self.complete_atomic {
-            operation.recover(native, saved, &mut result)?;
+            operation.recover(native, &mut result)?;
         }
         Ok(result)
     }
@@ -339,15 +340,13 @@ impl Layout {
 }
 
 impl X64AtomicCompletion {
-    fn recover(
-        &self,
-        native: &NativeState,
-        saved: &Frame,
-        result: &mut Frame,
-    ) -> Result<(), RecoveryError> {
-        if saved.isa() != Isa::X64 {
+    fn recover(&self, native: &NativeState, result: &mut Frame) -> Result<(), RecoveryError> {
+        if result.isa() != Isa::X64 {
             return Err(RecoveryError::Operation);
         }
+        // 完成区间内 guest 寄存器尚未提交，原生寄存器加 Frame 中的记录即
+        // 本指令开始时的状态；入口 Frame 只在本指令是片段首条时等于它。
+        let original = result.clone();
         let read = |index: u8| {
             native
                 .gpr
@@ -363,14 +362,13 @@ impl X64AtomicCompletion {
             X64AtomicOutcome::Store { status } => read(status)? as u32 == 0,
         };
         if !committed {
-            *result = saved.clone();
             result.pc = self.pc;
             return Ok(());
         }
         match self.kind {
             X64AtomicKind::Xadd { source, old } => {
                 let old = read(old)?;
-                let input = Layout::read(Value::Register(source), saved)?;
+                let input = Layout::read(Value::Register(source), &original)?;
                 let value = old.wrapping_add(input) & self.width.mask();
                 Layout::write(source, old, self.width, result)?;
                 result.deferred = [old, input, value, Binary::Add.flag_tag(self.width)];
@@ -382,31 +380,31 @@ impl X64AtomicCompletion {
                 if offset >= bits {
                     return Err(RecoveryError::Operation);
                 }
-                result.deferred = saved.deferred;
+                result.deferred = original.deferred;
                 result.deferred[3] |= 0x1000 | (((old >> offset) & 1) << 13);
             }
             X64AtomicKind::Cmpxchg8b { old } => {
                 let old = read(old)?;
-                let expected = (saved.gpr[0] & u64::from(u32::MAX))
-                    | ((saved.gpr[2] & u64::from(u32::MAX)) << 32);
+                let expected = (original.gpr[0] & u64::from(u32::MAX))
+                    | ((original.gpr[2] & u64::from(u32::MAX)) << 32);
                 let matches = old == expected;
                 if !matches {
                     result.gpr[0] = u64::from(old as u32);
                     result.gpr[2] = u64::from((old >> 32) as u32);
                 }
-                result.deferred = saved.deferred;
+                result.deferred = original.deferred;
                 result.deferred[3] &= !0x8000;
                 result.deferred[3] |= 0x4000 | (u64::from(matches) << 15);
             }
             X64AtomicKind::Cmpxchg16b { old_low, old_high } => {
                 let old_low = read(old_low)?;
                 let old_high = read(old_high)?;
-                let matches = old_low == saved.gpr[0] && old_high == saved.gpr[2];
+                let matches = old_low == original.gpr[0] && old_high == original.gpr[2];
                 if !matches {
                     result.gpr[0] = old_low;
                     result.gpr[2] = old_high;
                 }
-                result.deferred = saved.deferred;
+                result.deferred = original.deferred;
                 result.deferred[3] &= !0x8000;
                 result.deferred[3] |= 0x4000 | (u64::from(matches) << 15);
             }
@@ -414,17 +412,13 @@ impl X64AtomicCompletion {
                 let old = read(old)?;
                 let mask = self.width.mask();
                 match kind {
-                    UnaryKind::Not => result.deferred = saved.deferred,
+                    UnaryKind::Not => result.deferred = original.deferred,
                     UnaryKind::Neg => {
                         let value = old.wrapping_neg() & mask;
                         result.deferred = [0, old, value, Binary::Sub.flag_tag(self.width)];
                     }
                     UnaryKind::Inc | UnaryKind::Dec => {
-                        let mut original = saved.clone();
-                        original
-                            .materialize_flags()
-                            .map_err(|_| RecoveryError::Flags)?;
-                        let old_carry = original.flags & 1;
+                        let old_carry = Self::carry(&original)?;
                         let binary = if kind == UnaryKind::Inc {
                             Binary::Add
                         } else {
@@ -446,12 +440,8 @@ impl X64AtomicCompletion {
             }
             X64AtomicKind::Carry { kind, right, old } => {
                 let old = read(old)?;
-                let right = Layout::read(right, saved)?;
-                let mut original = saved.clone();
-                original
-                    .materialize_flags()
-                    .map_err(|_| RecoveryError::Flags)?;
-                let old_carry = original.flags & 1;
+                let right = Layout::read(right, &original)?;
+                let old_carry = Self::carry(&original)?;
                 let mask = self.width.mask();
                 let value = match kind {
                     CarryBinaryKind::Add => old.wrapping_add(right).wrapping_add(old_carry),
@@ -466,7 +456,7 @@ impl X64AtomicCompletion {
             }
             X64AtomicKind::Binary { kind, right, old } => {
                 let old = read(old)?;
-                let right = Layout::read(right, saved)?;
+                let right = Layout::read(right, &original)?;
                 let value = BinaryCompletion {
                     kind,
                     destination: None,
@@ -481,11 +471,11 @@ impl X64AtomicCompletion {
             X64AtomicKind::Xchg { source, old } => {
                 // XCHG 不建立新算术记录；后面的统一物化只表示同一组旧 RFLAGS。
                 Layout::write(source, read(old)?, self.width, result)?;
-                result.deferred = saved.deferred;
+                result.deferred = original.deferred;
             }
             X64AtomicKind::Cmpxchg { old } => {
                 let old = read(old)?;
-                let expected = saved.gpr[0];
+                let expected = original.gpr[0];
                 let mask = self.width.mask();
                 result.gpr[0] = if expected & mask == old & mask {
                     expected
@@ -507,6 +497,14 @@ impl X64AtomicCompletion {
             .map_err(|_| RecoveryError::Flags)?;
         result.pc = self.next_pc;
         Ok(())
+    }
+
+    fn carry(original: &Frame) -> Result<u64, RecoveryError> {
+        let mut flags = original.clone();
+        flags
+            .materialize_flags()
+            .map_err(|_| RecoveryError::Flags)?;
+        Ok(flags.flags & 1)
     }
 }
 
