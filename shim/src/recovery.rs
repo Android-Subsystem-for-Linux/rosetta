@@ -71,6 +71,33 @@ pub struct BinaryCompletion {
     pub flags: Flags,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum X64AtomicOutcome {
+    /// CAS 无论比较成功与否都已完成这条 guest 指令。
+    Always,
+    /// XADD 的 CAS 只有写回预读旧值时才提交，否则从原 PC 重试。
+    Compare { actual: u8, expected: u8 },
+    /// STLXR 的 status 为零才提交，否则从原 PC 重试。
+    Store { status: u8 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum X64AtomicKind {
+    Xadd { source: Register, old: u8 },
+    Cmpxchg { old: u8 },
+}
+
+/// x64 原子写完成后的冷恢复。生成码可能尚未提交寄存器和 RFLAGS；
+/// 重试分支也可能尚未执行，因此完成与 PC 必须由同一个记录决定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct X64AtomicCompletion {
+    pub pc: u64,
+    pub next_pc: u64,
+    pub kind: X64AtomicKind,
+    pub outcome: X64AtomicOutcome,
+    pub width: Width,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Layout {
     /// 未列出的寄存器按 ISA 的固定入口契约恢复，避免每点存 31 项。
@@ -80,6 +107,7 @@ pub struct Layout {
     /// 位 n 表示 Qn 被借用，其 guest 值已保存到同一 Frame.q[n]。
     pub saved_vectors: u32,
     pub complete_binary: Option<BinaryCompletion>,
+    pub complete_atomic: Option<X64AtomicCompletion>,
     /// 原始 PC 表示该操作尚未提交；保留调用方保存的旧延迟记录，不接受
     /// 原生执行到一半的新记录。成功提交点仍使用原生记录。
     pub preserve_deferred: bool,
@@ -112,7 +140,9 @@ impl Layout {
     ) -> Result<Frame, RecoveryError> {
         let mut result = saved.clone();
         self.recover_registers(native, saved, target, &mut result)?;
-        self.complete_operation(native, saved, &mut result)?;
+        if self.complete_atomic.is_none() {
+            self.complete_operation(native, saved, &mut result)?;
+        }
         result.pc = match pc {
             Pc::Guest(pc) => pc,
             Pc::Target => saved.pc,
@@ -120,6 +150,9 @@ impl Layout {
                 ExitKind::recover_pc(saved.exit, saved.pc).map_err(|_| RecoveryError::Exit)?
             }
         };
+        if let Some(operation) = self.complete_atomic {
+            operation.recover(native, saved, &mut result)?;
+        }
         Ok(result)
     }
 
@@ -267,6 +300,70 @@ impl Layout {
                 };
             }
         }
+        Ok(())
+    }
+}
+
+impl X64AtomicCompletion {
+    fn recover(
+        &self,
+        native: &NativeState,
+        saved: &Frame,
+        result: &mut Frame,
+    ) -> Result<(), RecoveryError> {
+        if saved.isa() != Isa::X64 {
+            return Err(RecoveryError::Operation);
+        }
+        let read = |index: u8| {
+            native
+                .gpr
+                .get(usize::from(index))
+                .copied()
+                .ok_or(RecoveryError::Register)
+        };
+        let committed = match self.outcome {
+            X64AtomicOutcome::Always => true,
+            X64AtomicOutcome::Compare { actual, expected } => {
+                (read(actual)? ^ read(expected)?) & self.width.mask() == 0
+            }
+            X64AtomicOutcome::Store { status } => read(status)? as u32 == 0,
+        };
+        if !committed {
+            *result = saved.clone();
+            result.pc = self.pc;
+            return Ok(());
+        }
+        match self.kind {
+            X64AtomicKind::Xadd { source, old } => {
+                let old = read(old)?;
+                let input = Layout::read(Value::Register(source), saved)?;
+                let value = old.wrapping_add(input) & self.width.mask();
+                Layout::write(source, old, self.width, result)?;
+                result.deferred = [old, input, value, Binary::Add.flag_tag(self.width)];
+            }
+            X64AtomicKind::Cmpxchg { old } => {
+                let old = read(old)?;
+                let expected = saved.gpr[0];
+                let mask = self.width.mask();
+                result.gpr[0] = if expected & mask == old & mask {
+                    expected
+                } else if matches!(self.width, Width::Byte | Width::Half) {
+                    (expected & !mask) | (old & mask)
+                } else {
+                    old & mask
+                };
+                result.deferred = [
+                    expected,
+                    old,
+                    expected.wrapping_sub(old) & mask,
+                    Binary::Sub.flag_tag(self.width),
+                ];
+            }
+        }
+        result
+            .materialize_flags()
+            .map_err(|_| RecoveryError::Flags)?;
+        result.pc = self.next_pc;
         Ok(())
     }
 }

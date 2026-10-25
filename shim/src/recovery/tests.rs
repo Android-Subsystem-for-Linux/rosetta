@@ -173,3 +173,131 @@ fn invalid_vector_or_lane_is_rejected_for_gpr_and_tls_bindings() {
         }
     }
 }
+
+#[test]
+fn x64_atomic_retry_outcomes_restore_the_original_instruction() {
+    let fixture = Fixture::new(Isa::X64);
+    let original = fixture.saved.clone();
+    let next = original.pc + 4;
+    for outcome in [
+        X64AtomicOutcome::Compare {
+            actual: 25,
+            expected: 17,
+        },
+        X64AtomicOutcome::Store { status: 16 },
+    ] {
+        let mut native = fixture.native.clone();
+        native.gpr[25] = 1;
+        native.gpr[17] = 2;
+        native.gpr[16] = 1;
+        let layout = Layout {
+            complete_atomic: Some(X64AtomicCompletion {
+                pc: original.pc,
+                next_pc: next,
+                kind: X64AtomicKind::Xadd {
+                    source: Register::Gpr(2),
+                    old: 25,
+                },
+                outcome,
+                width: Width::Word,
+            }),
+            ..Layout::default()
+        };
+        assert_eq!(
+            layout
+                .recover(Pc::Guest(next), &native, &original, fixture.target)
+                .unwrap(),
+            original,
+            "{outcome:?}"
+        );
+    }
+}
+
+#[test]
+fn x64_atomic_commit_uses_actual_old_value_for_registers_and_flags() {
+    let mut fixture = Fixture::new(Isa::X64);
+    let mut saved = fixture.saved.clone();
+    saved.gpr[2] = 0x1234_5678_9abc_def0;
+    saved.flags = 0x202;
+    saved.deferred = [0; 4];
+    let next = saved.pc + 4;
+    fixture.saved = saved.clone();
+    let old = 0x8000_0000_dead_beef;
+    for outcome in [
+        X64AtomicOutcome::Compare {
+            actual: 25,
+            expected: 17,
+        },
+        X64AtomicOutcome::Store { status: 16 },
+    ] {
+        let mut native = fixture.native.clone();
+        native.gpr[25] = old;
+        native.gpr[17] = old;
+        native.gpr[16] = 0;
+        let layout = Layout {
+            complete_atomic: Some(X64AtomicCompletion {
+                pc: saved.pc,
+                next_pc: next,
+                kind: X64AtomicKind::Xadd {
+                    source: Register::Gpr(2),
+                    old: 25,
+                },
+                outcome,
+                width: Width::Word,
+            }),
+            ..Layout::default()
+        };
+        let mut expected = fixture.expected(0);
+        expected.gpr[2] = old as u32 as u64;
+        expected.deferred = [
+            old,
+            saved.gpr[2],
+            old.wrapping_add(saved.gpr[2]) as u32 as u64,
+            Binary::Add.flag_tag(Width::Word),
+        ];
+        expected.materialize_flags().unwrap();
+        expected.pc = next;
+        assert_eq!(
+            layout
+                .recover(Pc::Guest(next), &native, &saved, fixture.target)
+                .unwrap(),
+            expected,
+            "{outcome:?}"
+        );
+    }
+
+    let expected_rax = 0x1122_3344_5566_7788;
+    saved.gpr[0] = expected_rax;
+    fixture.saved = saved.clone();
+    for (old, matches) in [(0xaaaa_aaaa_5566_7788, true), (0x5566_7789, false)] {
+        let mut native = fixture.native.clone();
+        native.gpr[26] = old;
+        let layout = Layout {
+            complete_atomic: Some(X64AtomicCompletion {
+                pc: saved.pc,
+                next_pc: next,
+                kind: X64AtomicKind::Cmpxchg { old: 26 },
+                outcome: X64AtomicOutcome::Always,
+                width: Width::Word,
+            }),
+            ..Layout::default()
+        };
+        let mut expected = fixture.expected(0);
+        expected.gpr[0] = if matches { expected_rax } else { old };
+        expected.deferred = [
+            expected_rax,
+            old,
+            expected_rax.wrapping_sub(old) as u32 as u64,
+            Binary::Sub.flag_tag(Width::Word),
+        ];
+        expected.materialize_flags().unwrap();
+        expected.pc = next;
+        assert_eq!(
+            layout
+                .recover(Pc::Guest(next), &native, &saved, fixture.target)
+                .unwrap(),
+            expected,
+            "matches={matches}"
+        );
+    }
+}

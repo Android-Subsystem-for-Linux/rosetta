@@ -80,6 +80,7 @@ pub struct Registration {
     key: libc::pthread_key_t,
     _stack: stack::Stack,
     previous_blocked: Option<bool>,
+    atomic: super::atomic_sync::AtomicSlot,
     _owner: PhantomData<Rc<()>>,
 }
 
@@ -101,6 +102,7 @@ impl Registration {
             Ok(()) => {}
             Err(error) => return Err(io::Error::from_raw_os_error(error)),
         }
+        let atomic = super::atomic_sync::AtomicSlot::acquire()?;
         // handler 只读本线程 TLS，没有跨线程读者或回收期，不需要永久链表。
         // 裸指针发布前即交出 Box 的活期借用；整个 TLS 活期不再经过 Box
         // Deref/可变借用，detach 成功后才还原 Box 并释放。
@@ -121,6 +123,7 @@ impl Registration {
             key,
             _stack: stack,
             previous_blocked: None,
+            atomic,
             _owner: PhantomData,
         })
     }

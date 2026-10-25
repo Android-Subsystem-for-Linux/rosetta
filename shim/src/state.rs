@@ -4,7 +4,12 @@
 mod control;
 mod flags;
 
-pub(crate) use control::NativeControl;
+#[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "android", target_os = "linux")
+))]
+pub(crate) use control::ATOMIC_SLOT_COUNT;
+pub(crate) use control::{AtomicSync, NativeControl};
 pub use flags::InvalidFlags;
 
 use crate::source::Isa;

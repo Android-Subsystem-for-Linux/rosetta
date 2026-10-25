@@ -15,6 +15,7 @@ impl Registration {
         message: Option<&AtomicU32>,
         native: Option<(&NativeCache, &mut NativeSession)>,
     ) -> io::Result<Option<Stop>> {
+        self.atomic.enter();
         let slot = unsafe { self.slot.as_ref() };
         let error = slot.error.load(Ordering::Acquire);
         if error != 0 {
@@ -41,12 +42,16 @@ impl Registration {
             stamps,
             session,
             scratch: UnsafeCell::new([0; 13]),
+            atomic_shared: self.atomic.shared(),
+            atomic_reader: self.atomic.reader(),
+            atomic_owner: self.atomic.owner(),
         };
         slot.active
             .store((&active as *const Active).cast_mut(), Ordering::Release);
         let target = executable.artifact.target();
         let dit = frame.isa() == crate::source::Isa::A64 && target.guest_a64().dit();
         let pstate = unsafe { asm::enter(active.frame, address, dit, &entry) };
+        self.atomic.release();
         slot.active.store(std::ptr::null_mut(), Ordering::Release);
         if let Some(error) = unsafe { *active.failed.get() } {
             return Err(io::Error::other(error));

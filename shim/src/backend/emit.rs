@@ -51,6 +51,18 @@ impl Compiler {
                 address32,
                 width,
             } => self.x64_string(instruction, kind, repeat, address32, width)?,
+            Operation::X64Xadd {
+                destination,
+                source,
+                width,
+                locked,
+            } => self.x64_xadd(instruction, destination, source, width, locked)?,
+            Operation::X64Cmpxchg {
+                destination,
+                source,
+                width,
+                locked,
+            } => self.x64_cmpxchg(instruction, destination, source, width, locked)?,
             Operation::X64Multiply {
                 kind,
                 destination,

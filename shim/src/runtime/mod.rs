@@ -11,6 +11,7 @@ use native::{NativeEntry, NativeSegment};
 
 mod arena;
 mod asm;
+mod atomic_sync;
 pub mod context;
 pub mod control;
 mod execution;

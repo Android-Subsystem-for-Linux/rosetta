@@ -9,7 +9,11 @@ use dynasm::dynasm;
 use dynasmrt::DynasmApi;
 
 impl Compiler {
-    pub(super) fn memory_checkpoint(&mut self, instruction: &Instruction, bindings: &[Binding]) {
+    pub(in crate::backend) fn memory_checkpoint(
+        &mut self,
+        instruction: &Instruction,
+        bindings: &[Binding],
+    ) {
         let layout = if bindings.is_empty() {
             0
         } else {

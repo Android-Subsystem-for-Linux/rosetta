@@ -295,6 +295,20 @@ pub enum Operation {
         address32: bool,
         width: Width,
     },
+    /// XADD：内存形式使用原子读改写，源寄存器接收旧目的值。
+    X64Xadd {
+        destination: Operand,
+        source: Register,
+        width: Width,
+        locked: bool,
+    },
+    /// CMPXCHG：隐含比较值为 RAX；内存比较失败也保留目的写周期。
+    X64Cmpxchg {
+        destination: Operand,
+        source: Register,
+        width: Width,
+        locked: bool,
+    },
     /// destination=None 是单操作数隐含 AX/DX:AX 形式；否则只写指定目的。
     /// 两操作数形式把原目的放在 left，三操作数形式把立即数放在 right。
     X64Multiply {

@@ -118,6 +118,33 @@ impl Aliases {
                         Self::use_register(Register::Gpr(1), &mut gpr, &mut slots)?;
                     }
                 }
+                Operation::X64Xadd {
+                    destination,
+                    source,
+                    ..
+                } => {
+                    match destination {
+                        Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
+                        Operand::Memory(address) => {
+                            Self::use_address(address, &mut gpr, &mut slots)?
+                        }
+                    }
+                    Self::use_register(source, &mut gpr, &mut slots)?;
+                }
+                Operation::X64Cmpxchg {
+                    destination,
+                    source,
+                    ..
+                } => {
+                    match destination {
+                        Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
+                        Operand::Memory(address) => {
+                            Self::use_address(address, &mut gpr, &mut slots)?
+                        }
+                    }
+                    Self::use_register(source, &mut gpr, &mut slots)?;
+                    Self::use_register(Register::Gpr(0), &mut gpr, &mut slots)?;
+                }
                 Operation::X64Multiply {
                     destination,
                     left,
