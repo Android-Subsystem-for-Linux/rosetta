@@ -77,6 +77,10 @@ fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruct
             | Opcode::XOR
             | Opcode::ADC
             | Opcode::SBB
+            | Opcode::NOT
+            | Opcode::NEG
+            | Opcode::INC
+            | Opcode::DEC
     ) && prefixes.lock()
         && decoder.instruction.operand(0).is_memory();
     if prefixes.lock() && !atomic_prefix
@@ -239,16 +243,30 @@ impl X64 {
                 source: self.operand(1)?,
                 width: self.width(0)?,
             },
-            Opcode::NOT | Opcode::NEG | Opcode::INC | Opcode::DEC => Operation::X64Unary {
-                kind: match self.instruction.opcode() {
+            Opcode::NOT | Opcode::NEG | Opcode::INC | Opcode::DEC => {
+                let kind = match self.instruction.opcode() {
                     Opcode::NOT => UnaryKind::Not,
                     Opcode::NEG => UnaryKind::Neg,
                     Opcode::INC => UnaryKind::Inc,
                     _ => UnaryKind::Dec,
-                },
-                destination: self.operand(0)?,
-                width: self.width(0)?,
-            },
+                };
+                if self.instruction.prefixes.lock() {
+                    let Operand::Memory(address) = self.operand(0)? else {
+                        return Err(self.unsupported());
+                    };
+                    Operation::X64LockedUnary {
+                        kind,
+                        address,
+                        width: self.width(0)?,
+                    }
+                } else {
+                    Operation::X64Unary {
+                        kind,
+                        destination: self.operand(0)?,
+                        width: self.width(0)?,
+                    }
+                }
+            }
             Opcode::CBW | Opcode::CWDE | Opcode::CDQE => {
                 let (from, to) = match self.instruction.opcode() {
                     Opcode::CBW => (Width::Byte, Width::Half),

@@ -302,6 +302,12 @@ pub enum Operation {
         width: Width,
         locked: bool,
     },
+    /// LOCK NOT/NEG/INC/DEC：内存目的的一元原子操作。
+    X64LockedUnary {
+        kind: UnaryKind,
+        address: Address,
+        width: Width,
+    },
     /// LOCK ADC/SBB：内存目的与旧 CF 共同决定结果和独立延迟 RFLAGS。
     X64LockedCarry {
         kind: CarryBinaryKind,

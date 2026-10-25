@@ -104,6 +104,10 @@ pub enum X64AtomicKind {
         right: Value,
         old: u8,
     },
+    Unary {
+        kind: UnaryKind,
+        old: u8,
+    },
 }
 
 /// x64 原子写完成后的冷恢复。生成码可能尚未提交寄存器和 RFLAGS；
@@ -359,6 +363,40 @@ impl X64AtomicCompletion {
                 let value = old.wrapping_add(input) & self.width.mask();
                 Layout::write(source, old, self.width, result)?;
                 result.deferred = [old, input, value, Binary::Add.flag_tag(self.width)];
+            }
+            X64AtomicKind::Unary { kind, old } => {
+                let old = read(old)?;
+                let mask = self.width.mask();
+                match kind {
+                    UnaryKind::Not => result.deferred = saved.deferred,
+                    UnaryKind::Neg => {
+                        let value = old.wrapping_neg() & mask;
+                        result.deferred = [0, old, value, Binary::Sub.flag_tag(self.width)];
+                    }
+                    UnaryKind::Inc | UnaryKind::Dec => {
+                        let mut original = saved.clone();
+                        original
+                            .materialize_flags()
+                            .map_err(|_| RecoveryError::Flags)?;
+                        let old_carry = original.flags & 1;
+                        let binary = if kind == UnaryKind::Inc {
+                            Binary::Add
+                        } else {
+                            Binary::Sub
+                        };
+                        let value = if kind == UnaryKind::Inc {
+                            old.wrapping_add(1)
+                        } else {
+                            old.wrapping_sub(1)
+                        } & mask;
+                        result.deferred = [
+                            old,
+                            1,
+                            value,
+                            binary.flag_tag(self.width) | 0x20 | (old_carry << 6),
+                        ];
+                    }
+                }
             }
             X64AtomicKind::Carry { kind, right, old } => {
                 let old = read(old)?;

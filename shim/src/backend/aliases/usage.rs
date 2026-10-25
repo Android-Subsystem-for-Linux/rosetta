@@ -198,6 +198,9 @@ impl Aliases {
                     Self::use_register(Register::Gpr(0), &mut gpr, &mut slots)?;
                     Self::use_register(Register::Gpr(2), &mut gpr, &mut slots)?;
                 }
+                Operation::X64LockedUnary { address, .. } => {
+                    Self::use_address(address, &mut gpr, &mut slots)?;
+                }
                 Operation::X64Unary { destination, .. } => match destination {
                     Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
                     Operand::Memory(address) => Self::use_address(address, &mut gpr, &mut slots)?,
