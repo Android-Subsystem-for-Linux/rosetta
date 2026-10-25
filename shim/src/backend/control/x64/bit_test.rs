@@ -222,6 +222,7 @@ impl Compiler {
         // x19–x21 保留入口记录；bit12 标记 BitTest，bit13 保存新 CF。
         self.constant(16, 0x1000);
         dynasm!(self.code; .arch aarch64;
+            bfi x22, xzr, 13, 1;
             lsl x17, x17, 13;
             orr x22, x22, x16;
             orr x22, x22, x17

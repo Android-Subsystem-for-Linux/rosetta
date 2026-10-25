@@ -154,6 +154,42 @@ fn register_forms_mask_offsets_and_replace_only_cf() {
 }
 
 #[test]
+fn consecutive_bit_tests_replace_the_previous_cf_patch() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let mut bytes = encoding(BitTestKind::Reset, 4, false, false);
+    bytes.extend(encoding(BitTestKind::Set, 4, false, false));
+    bytes.extend([0x0f, 0x92, 0xc2]);
+    let code = fixture.code(PC, &bytes);
+    for original_deferred in [false, true] {
+        let mut before = fixture.state(PC, STACK);
+        before.gpr[2] = 0;
+        before.gpr[3] = 1;
+        before.flags = 0x242;
+        before.deferred = if original_deferred {
+            deferred()
+        } else {
+            [0; 4]
+        };
+        let mut materialized = before.clone();
+        materialized.materialize_flags().unwrap();
+        let (first, first_flags) = evaluate(BitTestKind::Reset, 1, 0, 4, materialized.flags);
+        let (result, flags) = evaluate(BitTestKind::Set, first, 0, 4, first_flags);
+        let mut after = before.clone();
+        write_width(&mut after, 3, result, 4);
+        write_width(&mut after, 2, flags & 1, 1);
+        after.flags = flags;
+        after.deferred = [0; 4];
+        after = finish(after, bytes.len());
+        let mut state = before;
+        assert_eq!(
+            fixture.execute(&code, &mut state),
+            Stop::Boundary(ExitKind::Fallthrough)
+        );
+        assert_eq!(state, after, "deferred={original_deferred}");
+    }
+}
+
+#[test]
 fn memory_forms_cover_signed_offsets_backends_and_lock() {
     for lse in [false, true] {
         for kind in KINDS {
