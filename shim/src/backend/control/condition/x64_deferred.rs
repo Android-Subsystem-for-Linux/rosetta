@@ -11,7 +11,7 @@ impl Compiler {
         let double_shift = self.code.new_dynamic_label();
         let materialized = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
-        dynasm!(self.code; .arch aarch64; and w16, w22, 0x1000);
+        dynasm!(self.code; .arch aarch64; and w16, w22, 0xf000);
         self.zero_condition(16, false, false, ordinary);
         dynasm!(self.code; .arch aarch64; and w16, w22, 0xfff);
         self.zero_condition(16, false, true, ordinary);
@@ -36,13 +36,22 @@ impl Compiler {
     }
 
     fn x64_deferred_materialized_condition(&mut self, condition: u8, taken: DynamicLabel) {
+        let zero = self.code.new_dynamic_label();
         let evaluate = self.code.new_dynamic_label();
         dynasm!(self.code; .arch aarch64; and w17, w22, 0x1000);
-        self.zero_condition(17, false, false, evaluate);
+        self.zero_condition(17, false, false, zero);
         dynasm!(self.code; .arch aarch64;
             lsr x17, x22, 13;
             and x17, x17, 1;
             bfi x16, x17, 0, 1;
+            =>zero;
+            and w17, w22, 0x4000
+        );
+        self.zero_condition(17, false, false, evaluate);
+        dynasm!(self.code; .arch aarch64;
+            lsr x17, x22, 15;
+            and x17, x17, 1;
+            bfi x16, x17, 6, 1;
             =>evaluate
         );
         self.x64_materialized_condition(condition, taken);
@@ -78,9 +87,13 @@ impl Compiler {
     }
 
     fn x64_deferred_zero(&mut self, nonzero: bool, taken: DynamicLabel) {
+        let ordinary = self.code.new_dynamic_label();
         let bitcount = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
-        dynasm!(self.code; .arch aarch64; and w16, w22, 0x100);
+        dynasm!(self.code; .arch aarch64; and w16, w22, 0x4000);
+        self.zero_condition(16, false, false, ordinary);
+        self.x64_bit_condition(22, 15, !nonzero, taken);
+        dynasm!(self.code; .arch aarch64; b =>done; =>ordinary; and w16, w22, 0x100);
         self.zero_condition(16, false, true, bitcount);
         self.x64_deferred_width(|compiler, width| match width {
             Width::Byte => {

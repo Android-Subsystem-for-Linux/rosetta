@@ -1369,7 +1369,7 @@ impl Compiler {
         );
     }
 
-    fn x64_cas(&mut self, width: Width, expected: u8, desired: u8, base: u8) {
+    pub(super) fn x64_cas(&mut self, width: Width, expected: u8, desired: u8, base: u8) {
         let size = width.bits().trailing_zeros() - 3;
         self.code.push_u32(
             0x08a0_7c00

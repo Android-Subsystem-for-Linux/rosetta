@@ -350,6 +350,11 @@ pub enum Operation {
         width: Width,
         locked: bool,
     },
+    /// CMPXCHG8B：比较 EDX:EAX 与 m64，失败零扩展写回，仅替换 ZF。
+    X64Cmpxchg8b {
+        address: Address,
+        locked: bool,
+    },
     /// destination=None 是单操作数隐含 AX/DX:AX 形式；否则只写指定目的。
     /// 两操作数形式把原目的放在 left，三操作数形式把立即数放在 right。
     X64Multiply {

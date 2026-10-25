@@ -443,7 +443,7 @@ fn real_threads_do_not_lose_set_or_reset_updates() {
     }
 }
 
-fn condition(flags: u64, condition: u8) -> bool {
+pub(super) fn condition(flags: u64, condition: u8) -> bool {
     let bit = |index| flags & (1u64 << index) != 0u64;
     match condition {
         0 => bit(11),

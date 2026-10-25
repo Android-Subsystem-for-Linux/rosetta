@@ -18,15 +18,20 @@ impl Frame {
         if tag == 0 {
             return Ok(());
         }
-        if tag & 0x1000 != 0 {
-            if tag >> 14 != 0 {
+        if tag & 0xf000 != 0 {
+            if tag >> 16 != 0 {
                 return Err(InvalidFlags { tag });
             }
-            let carry = (tag >> 13) & 1;
-            // 先求入口记录的完整 RFLAGS，再只替换 CF。
+            let patches = tag & 0xf000;
+            // 先求入口记录的完整 RFLAGS，再应用 CF/ZF 补丁。
             self.deferred = [left, right, result, tag & 0xfff];
             self.materialize_flags()?;
-            self.flags = (self.flags & !1) | carry;
+            if patches & 0x1000 != 0 {
+                self.flags = (self.flags & !1) | ((tag >> 13) & 1);
+            }
+            if patches & 0x4000 != 0 {
+                self.flags = (self.flags & !0x40) | (((tag >> 15) & 1) << 6);
+            }
             self.deferred = [0; 4];
             return Ok(());
         }

@@ -100,6 +100,9 @@ impl Compiler {
                 width,
                 locked,
             } => self.x64_bit_test(instruction, kind, destination, offset, width, locked)?,
+            Operation::X64Cmpxchg8b { address, locked } => {
+                self.x64_cmpxchg8b(instruction, address, locked)?
+            }
             Operation::X64LockedUnary {
                 kind,
                 address,

@@ -5,6 +5,7 @@ mod bitcount;
 mod bmi;
 mod byteswap;
 mod carry;
+mod cmpxchg8b;
 mod compare_string;
 mod direction;
 mod divide;
