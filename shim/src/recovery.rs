@@ -115,6 +115,10 @@ pub enum X64AtomicKind {
     Cmpxchg8b {
         old: u8,
     },
+    Cmpxchg16b {
+        old_low: u8,
+        old_high: u8,
+    },
 }
 
 /// x64 原子写完成后的冷恢复。生成码可能尚未提交寄存器和 RFLAGS；
@@ -389,6 +393,18 @@ impl X64AtomicCompletion {
                 if !matches {
                     result.gpr[0] = u64::from(old as u32);
                     result.gpr[2] = u64::from((old >> 32) as u32);
+                }
+                result.deferred = saved.deferred;
+                result.deferred[3] &= !0x8000;
+                result.deferred[3] |= 0x4000 | (u64::from(matches) << 15);
+            }
+            X64AtomicKind::Cmpxchg16b { old_low, old_high } => {
+                let old_low = read(old_low)?;
+                let old_high = read(old_high)?;
+                let matches = old_low == saved.gpr[0] && old_high == saved.gpr[2];
+                if !matches {
+                    result.gpr[0] = old_low;
+                    result.gpr[2] = old_high;
                 }
                 result.deferred = saved.deferred;
                 result.deferred[3] &= !0x8000;

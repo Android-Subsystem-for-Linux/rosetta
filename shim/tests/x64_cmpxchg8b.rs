@@ -28,6 +28,13 @@ fn cmpxchg8b_decodes_memory_and_lock_only() {
         );
     }
     assert!(decode(&[0x0f, 0xc7, 0xcf]).is_err());
-    assert!(decode(&[0x48, 0x0f, 0xc7, 0x0f]).is_err());
-    assert!(decode(&[0xf0, 0x48, 0x0f, 0xc7, 0x0f]).is_err());
+    for (bytes, locked) in [
+        (vec![0x48, 0x0f, 0xc7, 0x0f], false),
+        (vec![0xf0, 0x48, 0x0f, 0xc7, 0x0f], true),
+    ] {
+        assert!(matches!(
+            decode(&bytes).unwrap().operation,
+            Operation::X64Cmpxchg16b { locked: actual, .. } if actual == locked
+        ));
+    }
 }

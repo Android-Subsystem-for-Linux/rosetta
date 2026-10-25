@@ -355,6 +355,11 @@ pub enum Operation {
         address: Address,
         locked: bool,
     },
+    /// CMPXCHG16B：比较 RDX:RAX 与对齐 m128，失败写回旧值，仅替换 ZF。
+    X64Cmpxchg16b {
+        address: Address,
+        locked: bool,
+    },
     /// destination=None 是单操作数隐含 AX/DX:AX 形式；否则只写指定目的。
     /// 两操作数形式把原目的放在 left，三操作数形式把立即数放在 right。
     X64Multiply {

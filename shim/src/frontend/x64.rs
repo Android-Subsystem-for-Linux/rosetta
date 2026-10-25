@@ -70,6 +70,7 @@ fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruct
         Opcode::XADD
             | Opcode::CMPXCHG
             | Opcode::CMPXCHG8B
+            | Opcode::CMPXCHG16B
             | Opcode::XCHG
             | Opcode::ADD
             | Opcode::SUB
@@ -381,6 +382,15 @@ impl X64 {
                     return Err(self.unsupported());
                 };
                 Operation::X64Cmpxchg8b {
+                    address,
+                    locked: self.instruction.prefixes.lock(),
+                }
+            }
+            Opcode::CMPXCHG16B => {
+                let Operand::Memory(address) = self.operand(0)? else {
+                    return Err(self.unsupported());
+                };
+                Operation::X64Cmpxchg16b {
                     address,
                     locked: self.instruction.prefixes.lock(),
                 }

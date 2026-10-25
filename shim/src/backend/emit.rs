@@ -103,6 +103,9 @@ impl Compiler {
             Operation::X64Cmpxchg8b { address, locked } => {
                 self.x64_cmpxchg8b(instruction, address, locked)?
             }
+            Operation::X64Cmpxchg16b { address, locked } => {
+                self.x64_cmpxchg16b(instruction, address, locked)?
+            }
             Operation::X64LockedUnary {
                 kind,
                 address,

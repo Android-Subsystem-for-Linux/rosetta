@@ -211,7 +211,8 @@ impl Aliases {
                     }
                     Self::use_value(offset, &mut gpr, &mut slots)?;
                 }
-                Operation::X64Cmpxchg8b { address, .. } => {
+                Operation::X64Cmpxchg8b { address, .. }
+                | Operation::X64Cmpxchg16b { address, .. } => {
                     Self::use_address(address, &mut gpr, &mut slots)?;
                     for index in 0..=3 {
                         Self::use_register(Register::Gpr(index), &mut gpr, &mut slots)?;
