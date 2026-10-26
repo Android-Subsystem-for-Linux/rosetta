@@ -1,4 +1,4 @@
-//! x64 near CALL/RET：真实 guest 栈副作用与精确提交，目标不借用 A64 LR。
+//! x64 near 控制转移：完整目标与精确提交，CALL/RET 使用真实 guest 栈。
 mod atomic;
 mod bit_test;
 mod bitcount;
@@ -35,6 +35,35 @@ use dynasm::dynasm;
 use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi};
 
 impl Compiler {
+    pub(in crate::backend) fn x64_jump(
+        &mut self,
+        instruction: &Instruction,
+        target: Operand,
+    ) -> Result<(), CompileError> {
+        if let Operand::Value(Value::Immediate(address)) = target {
+            let canonical = self
+                .x64_address_width
+                .expect("validated x64 target")
+                .is_canonical(address);
+            return self.exit(
+                if canonical {
+                    ExitKind::Jump
+                } else {
+                    ExitKind::X64GeneralProtection
+                },
+                Value::Immediate(if canonical { address } else { instruction.pc }),
+                instruction.length,
+            );
+        }
+        if !self.x64_capture_target(instruction, target)? {
+            return Ok(());
+        }
+        self.x64_canonical(instruction, ExitKind::X64GeneralProtection);
+        self.store64(16, Frame::PC);
+        self.exit_saved(ExitKind::Jump, instruction.length);
+        Ok(())
+    }
+
     pub(in crate::backend) fn x64_call(
         &mut self,
         instruction: &Instruction,

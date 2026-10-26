@@ -290,12 +290,16 @@ pub enum Operation {
         condition: u8,
         destination: Operand,
     },
-    /// CMOVcc 仅在条件成立时读取源并提交目的，不改变 RFLAGS。
+    /// CMOVcc 无条件读源；32 位形式即使条件不成立也清除目的高半，不改变 RFLAGS。
     X64Cmov {
         condition: u8,
         destination: Register,
         source: Operand,
         width: Width,
+    },
+    /// 完整读取并校验跳转目标，不改变 RSP 或 RFLAGS。
+    X64Jump {
+        target: Operand,
     },
     /// 先捕获旧操作数的目标，再把完整返回地址压入 guest RSP。
     X64Call {

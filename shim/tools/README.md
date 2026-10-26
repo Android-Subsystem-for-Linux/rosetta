@@ -30,6 +30,7 @@ bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_sequence::notification --
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_conditions::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_conditions::cmov::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_string_segments::notification --ignored
+bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_jump::notification --ignored
 ```
 
 `--release` 或 `--binary PATH` 放在测试过滤参数前。这些命令必须串行；硬件执行断点只定位原代码PC，再送达真实pipe通知，不修改通用寄存器或指令。无法到达的词单独记录，不计为通过。`--binary` 用于让多核与不同测试集复用同一个已保存产物，报告仍记录实际二进制SHA。

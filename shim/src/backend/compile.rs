@@ -257,6 +257,7 @@ impl Compiler {
                     | Operation::X64Pop { .. }
                     | Operation::X64Leave { .. }
                     | Operation::X64Call { .. }
+                    | Operation::X64Jump { .. }
                     | Operation::X64Return { .. }
                     | Operation::X64Set { .. }
                     | Operation::X64Cmov { .. }
@@ -291,6 +292,7 @@ impl Compiler {
                 | Operation::X64Pop { .. }
                 | Operation::X64Leave { .. }
                 | Operation::X64Call { .. }
+                | Operation::X64Jump { .. }
                 | Operation::X64Return { .. }
                 | Operation::X64Set { .. }
                 | Operation::X64Cmov { .. }

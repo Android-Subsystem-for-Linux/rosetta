@@ -61,6 +61,7 @@ mod x64_divide;
 mod x64_double_shift;
 mod x64_fixture;
 mod x64_flags;
+mod x64_jump;
 mod x64_multiply;
 mod x64_mulx;
 mod x64_operands;

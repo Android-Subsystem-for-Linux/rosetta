@@ -181,6 +181,7 @@ impl Compiler {
                 self.x64_pop(instruction, destination, width)?
             }
             Operation::X64Leave { width } => self.x64_leave(instruction, width)?,
+            Operation::X64Jump { target } => self.x64_jump(instruction, target)?,
             Operation::X64Call { target } => self.x64_call(instruction, target)?,
             Operation::X64Return { pop_bytes } => self.x64_return(instruction, pop_bytes)?,
             Operation::Nop => {}

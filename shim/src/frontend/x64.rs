@@ -282,14 +282,21 @@ impl X64 {
     }
 
     fn jump(&self, condition: Option<Condition>) -> Result<Operation, DecodeError> {
-        let Value::Immediate(offset) = self.value(0)? else {
-            return Err(self.unsupported());
-        };
-        Ok(Operation::Exit {
-            kind: ExitKind::Jump,
-            target: Value::Immediate(self.next_pc().wrapping_add(offset)),
-            condition,
-        })
+        match self.operand(0)? {
+            Operand::Value(Value::Immediate(offset)) => Ok(Operation::Exit {
+                kind: ExitKind::Jump,
+                target: Value::Immediate(self.next_pc().wrapping_add(offset)),
+                condition,
+            }),
+            target
+                if condition.is_none()
+                    && !self.instruction.prefixes.operand_size()
+                    && self.width(0)? == Width::Double =>
+            {
+                Ok(Operation::X64Jump { target })
+            }
+            _ => Err(self.unsupported()),
+        }
     }
 
     fn extend(&self) -> Result<Operation, DecodeError> {

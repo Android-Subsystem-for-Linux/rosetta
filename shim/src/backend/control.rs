@@ -49,6 +49,11 @@ impl Compiler {
         }
         if kind == ExitKind::Jump
             && let Value::Immediate(target_pc) = target
+            && (self.isa == Isa::A64
+                || self
+                    .x64_address_width
+                    .expect("validated x64 target")
+                    .is_canonical(target_pc))
             && let Some(label) = self.labels.get(&target_pc).copied()
         {
             if let Some(condition) = condition {
@@ -78,6 +83,8 @@ impl Compiler {
             self.checkpoint(Pc::Target, layout, false);
             self.constant(30, instruction.next_pc());
             self.exit_saved(kind, instruction.length);
+        } else if self.isa == Isa::X64 && kind == ExitKind::Jump {
+            self.x64_jump(instruction, Operand::Value(target))?;
         } else {
             self.exit(kind, target, instruction.length)?;
         }
