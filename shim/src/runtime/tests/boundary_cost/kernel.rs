@@ -68,12 +68,7 @@ impl Kernel {
         }
     }
 
-    pub(in crate::runtime::tests) fn publish(
-        self,
-        isa: Isa,
-        arena: &mut Arena,
-        directory: &std::path::Path,
-    ) -> Executable {
+    fn native_source(self) -> &'static [u8] {
         let (start, end): (unsafe extern "C" fn(), unsafe extern "C" fn()) = match self {
             Self::Nop => (shim_test_boundary_nop_source, shim_test_boundary_nop_end),
             Self::Loop => (shim_test_boundary_loop_source, shim_test_boundary_loop_end),
@@ -88,6 +83,7 @@ impl Kernel {
             .checked_sub(start)
             .expect("ordered native source labels");
         assert_eq!(length, expected.len() * 4);
+        // SAFETY: 链接器符号包围常驻汇编函数体，长度在此与独立编码逐条核对。
         let bytes = unsafe { std::slice::from_raw_parts(start as *const u8, length) };
         let words: Vec<_> = bytes
             .as_chunks::<4>()
@@ -98,13 +94,34 @@ impl Kernel {
             .collect();
         assert_eq!(words, expected);
         assert_eq!(bytes.len(), expected.len() * 4);
+        bytes
+    }
+
+    pub(in crate::runtime::tests) fn publish(
+        self,
+        isa: Isa,
+        arena: &mut Arena,
+        directory: &std::path::Path,
+    ) -> Executable {
+        let bytes = self.native_source();
+        let start = bytes.as_ptr() as usize;
+        let end = start + bytes.len();
         let guest_bytes = match (isa, self) {
             (Isa::A64, _) => bytes,
             (Isa::X64, Self::Nop) => &[0x90],
-            (Isa::X64, Self::Loop) => panic!("x64 boundary diagnostic only supports NOP"),
+            (Isa::X64, Self::Loop) => &[0x48, 0x83, 0xc0, 1, 0x48, 0x83, 0xe9, 1, 0x75, 0xf6],
         };
-        let artifact =
-            Compiler::compile(Source::new(isa, 0x1000, guest_bytes).unwrap(), target()).unwrap();
+        let source = Source::new(isa, 0x1000, guest_bytes).unwrap();
+        let artifact = if isa == Isa::X64 {
+            let crate::frontend::Scan::Complete(block) =
+                crate::frontend::Block::scan(0x1000, source, target().guest_a64()).unwrap()
+            else {
+                panic!("complete x64 loop");
+            };
+            Compiler::compile_block(block, target()).unwrap()
+        } else {
+            Compiler::compile(source, target()).unwrap()
+        };
         let stem = format!("boundary-{isa:?}-{}", self.name());
         let function = self.function() as *const () as usize;
         assert_eq!(start.checked_sub(function), Some(4));
@@ -112,6 +129,7 @@ impl Kernel {
             .checked_add(4)
             .and_then(|end| end.checked_sub(function))
             .expect("native ABI return label");
+        // SAFETY: 常驻函数由前导HINT、刚核对的算法体和紧随的RET组成。
         let native = unsafe { std::slice::from_raw_parts(function as *const u8, native_length) };
         std::fs::write(directory.join(format!("{stem}.native-code")), native).unwrap();
         std::fs::write(directory.join(format!("{stem}.source")), guest_bytes).unwrap();

@@ -1,4 +1,4 @@
-//! 发布输入只保存实际译码指令的相邻字节 run；跳过的数据没有代码依赖。
+//! 发布输入保存实际译码字节的并集；x64重叠入口共享来源，跳过的数据不属于依赖。
 use super::*;
 use std::sync::Arc;
 
@@ -23,9 +23,12 @@ impl Block {
                 .and_then(|bytes| bytes.get(..usize::from(instruction.length)))
                 .expect("instructions were decoded from this source");
             if let Some((start, run)) = runs.last_mut()
-                && *start + run.len() as u64 == instruction.pc
+                && *start + run.len() as u64 >= instruction.pc
             {
-                run.extend_from_slice(bytes);
+                let overlap = (*start + run.len() as u64 - instruction.pc) as usize;
+                if overlap < bytes.len() {
+                    run.extend_from_slice(&bytes[overlap..]);
+                }
             } else {
                 runs.push((instruction.pc, bytes.to_vec()));
             }

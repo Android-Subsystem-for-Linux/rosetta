@@ -14,6 +14,7 @@ pub(super) struct Measurement {
 
 impl Measurement {
     fn cpu(expected: i32) -> i32 {
+        // SAFETY: sched_getcpu 无指针参数，也不改变当前线程状态。
         let current = unsafe { libc::sched_getcpu() };
         assert!(
             current >= 0,
@@ -68,6 +69,7 @@ impl Case<'_> {
         let cpu_before = Measurement::cpu(expected_cpu);
         let started = Instant::now();
         for value in &mut output {
+            // SAFETY: 常驻汇编核只操作参数寄存器；循环输入计数为正。
             value.value = unsafe { call(SEED, self.count) };
             value.boundary = true;
         }
@@ -97,6 +99,7 @@ impl Case<'_> {
             frame.gpr[0] = SEED;
             frame.gpr[1] = self.count;
             frame.flags = input_flags;
+            // SAFETY: 代码和Frame在批次内存活，窗口不变化，两种核均有限且不访存。
             value.boundary = matches!(
                 unsafe { thread.run(self.executable, frame, base) },
                 Ok(Stop::Boundary(ExitKind::Fallthrough))
@@ -122,10 +125,10 @@ impl Case<'_> {
         assert!(frame.gpr[2..registers].iter().all(|value| *value == 0));
         assert_eq!(
             frame.flags,
-            if self.kernel == Kernel::Loop {
-                0x6000_0000
-            } else {
-                input_flags
+            match (self.kernel, self.isa()) {
+                (Kernel::Loop, Isa::A64) => 0x6000_0000,
+                (Kernel::Loop, Isa::X64) => input_flags | 0x44,
+                (Kernel::Nop, _) => input_flags,
             }
         );
         assert_eq!(frame.sp, 0);

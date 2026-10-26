@@ -1,4 +1,4 @@
-//! 唯一的临时编译输入；普通区域沿已取源码扩 CFG，独占路径可请求真实缺页。
+//! 唯一的临时编译输入；按真实指令入口扩 CFG，仅保留实际译码的字节。
 mod finish;
 mod flow;
 mod linear;
@@ -31,7 +31,8 @@ pub struct Block {
 #[derive(Debug)]
 pub enum Scan {
     Complete(Block),
-    /// 独占路径实际可达但尚未取得的指令；调用者只扩取其所在页。
+    /// 首个缺失字节：A64独占路径的指令入口，或x64入口指令缺少的尾部。
+    /// 调用者扩取该字节所在页，再使用同一快照重新扫描。
     More {
         pc: u64,
     },
@@ -56,14 +57,7 @@ impl Block {
         features: A64Features,
         partial: bool,
     ) -> Result<Scan, DecodeError> {
-        if source.isa() != Isa::A64 {
-            return Err(DecodeError::Unsupported {
-                isa: source.isa(),
-                pc: entry,
-                detail: "可达 CFG 扫描只用于 A64".into(),
-            });
-        }
-        if !entry.is_multiple_of(4) {
+        if source.isa() == Isa::A64 && !entry.is_multiple_of(4) {
             return Err(DecodeError::Invalid {
                 isa: Isa::A64,
                 pc: entry,
@@ -71,7 +65,8 @@ impl Block {
         }
         let mut instructions = Vec::new();
         let mut pc = entry;
-        while pc - entry < MAX_SOURCE_BYTES as u64 {
+        // A64前缀确定是否需要完整独占区域；x64没有这一契约，直接由worklist译码。
+        while source.isa() == Isa::A64 && pc - entry < MAX_SOURCE_BYTES as u64 {
             let Some(bytes) = source.bytes_at(pc) else {
                 break;
             };
@@ -141,4 +136,6 @@ struct Scanner {
     pending: Vec<(u64, bool)>,
     deferred: BTreeSet<u64>,
     continuations: BTreeSet<u64>,
+    /// 已纳入节点与独占缺边的字节范围。x64重叠入口的最后节点不一定结束最晚。
+    bounds: std::ops::Range<u64>,
 }

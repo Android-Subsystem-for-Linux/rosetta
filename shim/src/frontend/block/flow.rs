@@ -62,7 +62,10 @@ impl Scanner {
             | Operation::Barrier {
                 kind: BarrierOp::Isb,
                 ..
-            } => (),
+            }
+            | Operation::X64Call { .. }
+            | Operation::X64Return { .. }
+            | Operation::X64Jump { .. } => (),
             _ => self.pending.push((next, active)),
         }
     }

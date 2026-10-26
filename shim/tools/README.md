@@ -27,6 +27,7 @@ bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_control::notification --i
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_flags::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_operands::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_memory_binary::notification --ignored
+bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_regions::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_sequence::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_conditions::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_conditions::cmov::notification --ignored
@@ -61,4 +62,4 @@ bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_flags::cost::incoming_lay
 bash shim/tools/device-tests.sh SERIAL REPORT 80 --release --env SHIM_BENCH_CPU=7 boundary_cost::boundary_cost_probe --ignored
 ```
 
-CPU编号必须对应显式掩码；`--env`可重复，变量只传给本次设备测试进程。该探针记录原生与执行端的墙钟成本，包含输入复位与入退场，没有从结果扣除空交接；不能替代完整DBT协议、系统调用或整程序测量。
+CPU编号必须对应显式掩码；`--env`可重复，变量只传给本次设备测试进程。该探针分别测A64/x64的空片段与1、64、4096轮加减分支，记录原生与执行端的墙钟成本，包含输入复位与入退场，没有从结果扣除空交接。x64经可达扫描生成区域，参照是同输入的A64算法，未包含原版Box64；不能替代完整DBT协议、系统调用或整程序测量。

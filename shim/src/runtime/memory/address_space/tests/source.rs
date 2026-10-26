@@ -3,6 +3,7 @@ use super::*;
 mod backing;
 mod coherence;
 mod faults;
+mod x64;
 
 const RX: i32 = libc::PROT_READ | libc::PROT_EXEC;
 

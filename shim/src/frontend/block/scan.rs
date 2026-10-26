@@ -10,6 +10,11 @@ impl Scanner {
         partial: bool,
         instructions: Vec<Instruction>,
     ) -> Self {
+        let bounds = instructions
+            .iter()
+            .fold(entry..entry, |range, instruction| {
+                range.start.min(instruction.pc)..range.end.max(instruction.next_pc())
+            });
         Self {
             entry,
             source,
@@ -25,6 +30,7 @@ impl Scanner {
             pending: vec![(entry, false)],
             deferred: BTreeSet::new(),
             continuations: BTreeSet::new(),
+            bounds,
         }
     }
 
@@ -42,14 +48,17 @@ impl Scanner {
             | Operation::Barrier {
                 kind: BarrierOp::Isb,
                 ..
-            } => true,
+            }
+            | Operation::X64Call { .. }
+            | Operation::X64Return { .. }
+            | Operation::X64Jump { .. } => true,
             _ => false,
         }
     }
 
     pub(super) fn unsupported(&self, pc: u64, detail: impl Into<String>) -> DecodeError {
         DecodeError::Unsupported {
-            isa: Isa::A64,
+            isa: self.source.isa(),
             pc,
             detail: detail.into(),
         }
@@ -71,21 +80,16 @@ impl Scanner {
         }
     }
 
-    fn span(&self, pc: u64) -> Result<u64, DecodeError> {
+    fn span(&self, pc: u64, length: u8) -> Result<u64, DecodeError> {
         let end = pc
-            .checked_add(4)
+            .checked_add(u64::from(length))
             .ok_or_else(|| self.unsupported(pc, "源码地址范围溢出"))?;
-        let first = self
-            .nodes
-            .first_key_value()
-            .map_or(self.entry, |(&pc, _)| pc)
-            .min(self.deferred.first().copied().unwrap_or(pc));
-        let last = self
-            .nodes
-            .last_key_value()
-            .map_or(self.entry + 4, |(_, instruction)| instruction.next_pc())
-            .max(self.deferred.last().map_or(end, |pc| pc + 4));
-        Ok(last.max(end) - first.min(pc))
+        Ok(self.bounds.end.max(end) - self.bounds.start.min(pc))
+    }
+
+    fn include(&mut self, pc: u64, length: u8) {
+        self.bounds.start = self.bounds.start.min(pc);
+        self.bounds.end = self.bounds.end.max(pc + u64::from(length));
     }
 
     /// PC 定位真实来源；每个 (PC, monitor 活跃) 状态只分析一次。
@@ -94,11 +98,16 @@ impl Scanner {
             if self.seen.contains(&(pc, active)) {
                 continue;
             }
-            let available = self.source.bytes_at(pc).filter(|bytes| bytes.len() >= 4);
+            let isa = self.source.isa();
+            let minimum = if isa == Isa::A64 { 4 } else { 1 };
+            let available = self
+                .source
+                .bytes_at(pc)
+                .filter(|bytes| bytes.len() >= usize::from(minimum));
             if available.is_none() && !active {
                 continue;
             }
-            if self.span(pc)? > self.budget as u64 {
+            if self.span(pc, minimum)? > self.budget as u64 {
                 if active {
                     return Err(self.unsupported(
                         pc,
@@ -112,23 +121,38 @@ impl Scanner {
                     return Ok(Some(pc));
                 }
                 self.deferred.insert(pc);
+                self.include(pc, minimum);
                 continue;
             };
             let instruction = if let Some(instruction) = self.nodes.get(&pc) {
                 instruction.clone()
             } else {
-                match decode(Isa::A64, bytes, pc, self.features) {
+                match decode(isa, bytes, pc, self.features) {
                     Ok(instruction) => instruction,
+                    Err(error) if isa == Isa::X64 => {
+                        self.seen.insert((pc, active));
+                        if pc != self.entry {
+                            continue; // 后继的截断或未实现指令在实际到达时冷处理。
+                        }
+                        if !self.partial && matches!(error, DecodeError::Truncated { .. }) {
+                            return Ok(Some(pc + bytes.len() as u64));
+                        }
+                        return Err(error);
+                    }
                     Err(error) => Self::decode_failure(pc, error),
                 }
             };
             self.seen.insert((pc, active));
+            if self.span(pc, instruction.length)? > self.budget as u64 {
+                continue;
+            }
             if !self.exclusive && Self::opens(&instruction) {
                 // 普通扩图在新 LDXR 前冷切，不扩大整个产物的别名借用范围。
                 // 记录 seen 防止重复译码，但不发布节点、字节或 ready deferred。
                 continue;
             }
             self.edges(&instruction, active);
+            self.include(pc, instruction.length);
             self.nodes.insert(pc, instruction);
         }
         Ok(None)

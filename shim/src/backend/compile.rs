@@ -7,10 +7,8 @@ impl Compiler {
         Self::compile_block(frontend::Block::linear(source, target.guest_a64())?, target)
     }
 
-    pub(crate) fn compile_block(
-        block: frontend::Block,
-        target: Target,
-    ) -> Result<Artifact, CompileError> {
+    /// 消费前端唯一一次译码的区域，入口可以位于来源中部或重叠指令流中。
+    pub fn compile_block(block: frontend::Block, target: Target) -> Result<Artifact, CompileError> {
         let (source, entry_pc, instructions, deferred, continuations) = block.into_parts();
         if source.isa() == Isa::X64 && target.x64_address_width().is_none() {
             return Err(CompileError::Unsupported(
@@ -97,6 +95,16 @@ impl Compiler {
             })
             .collect();
         targets.extend(continuations.iter().copied());
+        for pair in instructions.windows(2) {
+            let next = pair[0].next_pc();
+            if next != pair[1].pc
+                && instructions
+                    .binary_search_by_key(&next, |instruction| instruction.pc)
+                    .is_ok()
+            {
+                targets.insert(next);
+            }
+        }
         if instructions
             .first()
             .is_some_and(|first| first.pc != entry_pc)
@@ -191,9 +199,8 @@ impl Compiler {
             compiler.code.dynamic_label(native.entry);
         }
         compiler.enter_aliases(entry_pc)?;
-        compiler.emit_instructions(instructions, entry_pc)?;
-        compiler.checkpoint(Pc::Guest(source.end()), 0, false);
-        compiler.exit(ExitKind::Fallthrough, Value::Immediate(source.end()), 0)?;
+        let next_pc = compiler.emit_instructions(instructions, entry_pc)?;
+        compiler.fallthrough(next_pc)?;
         for (label, pc, length) in std::mem::take(&mut compiler.sp_faults) {
             compiler.checkpoint(Pc::Guest(pc), 0, false);
             compiler.code.dynamic_label(label);
@@ -212,7 +219,7 @@ impl Compiler {
         &mut self,
         instructions: &[Instruction],
         entry_pc: u64,
-    ) -> Result<(), CompileError> {
+    ) -> Result<u64, CompileError> {
         if instructions
             .first()
             .is_some_and(|first| first.pc != entry_pc)
@@ -223,8 +230,7 @@ impl Compiler {
         let mut next_pc = instructions.first().map_or(entry_pc, |first| first.pc);
         for instruction in instructions {
             if instruction.pc != next_pc {
-                self.checkpoint(Pc::Guest(next_pc), 0, false);
-                self.exit(ExitKind::Fallthrough, Value::Immediate(next_pc), 0)?;
+                self.fallthrough(next_pc)?;
             }
             // 只为真实块内分支目标创建标签，不为每条普通指令建树节点。
             if let Some(label) = self.labels.get(&instruction.pc).copied() {
@@ -258,6 +264,16 @@ impl Compiler {
                 self.x64_deferred_dirty = true;
             }
             next_pc = instruction.next_pc();
+        }
+        Ok(next_pc)
+    }
+
+    fn fallthrough(&mut self, pc: u64) -> Result<(), CompileError> {
+        self.checkpoint(Pc::Guest(pc), 0, false);
+        if let Some(label) = self.labels.get(&pc).copied() {
+            dynasm!(self.code; .arch aarch64; b =>label);
+        } else {
+            self.exit(ExitKind::Fallthrough, Value::Immediate(pc), 0)?;
         }
         Ok(())
     }

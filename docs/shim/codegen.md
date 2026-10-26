@@ -115,6 +115,12 @@ XADD、CMPXCHG、内存 XCHG、LOCK 整数运算、BTS/BTR/BTC 和 CMPXCHG8B 按
 
 ### x64 控制流与标志
 
+`Block::scan`从任意字节入口沿已取得的来源收集直接JMP/Jcc和顺序后继，按真实的1–15字节指令长度构图。分支可以进入另一指令的内部：各入口独立译码，发布Source只保存所用字节的并集；排序发射时，非连续的顺序后继用原生分支连接，不误入重叠的另一条指令流。循环与区域内条件分支在一次原生会话中完成。16 KiB跨度预算由所有指令的真实末端决定，不按指令数或最后入口估算。
+
+入口指令缺少尾字节时，`Scan::More`返回第一个缺失字节地址，供调用方扩取相应页；完整的页尾单字节指令无需下一页。区域后继缺失、截断或未实现时留给冷分派，只有实际到达该PC才报告取指或能力错误，不伪造四字节x64指令。CALL/RET和间接JMP结束扫描，尚不扩展调用闭包。`Block::linear`保留显式完整输入的诊断用途；两种输入都由`Compiler::compile_block`消费同一份译码结果。底层有界取码和两页拼接已覆盖x64字节，Hosted的Context与取指异常仍遵守现有A64契约。
+
+取码按[Intel指令长度上限](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf#page=54)限制在15字节内；已取得15字节仍无法完成的编码不会继续要求下一页。与[Box64构块时在后继取码故障处截短](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/dynarec_native.c)的原则一致，未执行的后继不应阻止此前可执行区域发布；shim以安全字节切片和明确冷边界实现，不调用Box64。
+
 near CALL是独立的多副作用操作：先从旧寄存器或旧有效地址捕获目标，再把完整的下一条guest PC写入`[RSP-8]`。因此`CALL RSP`、`CALL [RSP]`和目标槽与返回槽重叠的`CALL [RSP-8]`都在压栈前取目标。RET读取真实`[RSP]`，C2的imm16零扩展后加到8字节弹栈量上；没有影子返回栈，也不使用A64 LR代表x64调用。
 
 | 阶段 | 故障或通知恢复 |
@@ -126,7 +132,7 @@ near CALL是独立的多副作用操作：先从旧寄存器或旧有效地址�
 
 near JMP 支持寄存器和 64 位内存目标，包括 RSP、RIP 相对、SIB、32 位有效地址和 FS/GS 覆盖。它读取当前指令现场中的目标，不写 guest 栈、不改变 RFLAGS。目标槽不可访问时保留本条 JMP 的 PC 与完整现场；目标槽或跳转目标不满足声明的线性地址模型时交付 #GP/#SS。直接 JMP/Jcc 同样检查实际跳转的目标，Jcc 未成立时不会因无效目标报错。合法但未映射的目标先完成控制转移，其取指故障属于目标 PC。依据见 [Intel SDM 的 JMP 定义](https://cdrdv2-public.intel.com/868140/253666-089-sdm-vol-2a.pdf#page=614)。
 
-CALL/RET不改变RFLAGS。当前外部JMP、CALL/RET均经过完整的冷出口，尚无x64跨产物原生衔接；`Block::linear`也不是完整的x64可达区域扫描器。区域内已知目标的直接JMP/Jcc仍为原生分支。指令能力通过不代表普通ELF运行能力或接近原版Box64的调用吞吐。
+CALL/RET不改变RFLAGS。当前外部JMP、CALL/RET均经过完整的冷出口，尚无x64跨产物原生衔接。区域内已知目标的直接JMP/Jcc为原生分支。指令能力通过不代表普通ELF运行能力或接近原版Box64的调用吞吐。
 
 未对齐的跨页压栈不能直接依赖一条A64 STR的故障原子性：部分实现会在后页故障以前写入前页。CALL先用3条指令判断映射地址是否跨4KiB边界；普通栈槽仍直接STR。跨页路径先对两端做不改变字节值的原子写权限探测，再执行返回地址的实际写入。有原生LSE时用CASB WZR,WZR；没有LSE时用同值LDXRB/STXRB循环，临时借用的RAX由原Frame位置恢复。比较失配同样检查写权限，LL/SC失败必须重试，不能用普通读或读后写回旧值替代。
 

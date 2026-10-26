@@ -14,7 +14,7 @@
 flowchart LR
     A[A64 原始字节] --> AF[A64 前端]
     X[x64 原始字节] --> XF[x64 前端]
-    AF --> B[Block：A64可达区域 / x64线性片段]
+    AF --> B[Block：按ISA译码的可达区域]
     XF --> B
     B --> C[A64 后端 Compiler]
     C --> P[不可变 Artifact]
@@ -33,9 +33,9 @@ Artifact 是一次编译的产物：进程地址无关的机器码、逐原生 P
 |---|---|
 | `source` | 唯一的原始来源：ISA 与按地址排序的真实字节段。逐段字节相等才算同源 |
 | `target` | 编译条件：guest 承诺的 A64 特性与原生代码要求的特性（DIT、LSE），显式构造，不探测编译主机 |
-| `frontend` | A64 轻路径保留可直接执行的原编码，只把需要虚拟化的效果（访存、TLS、控制流、系统指令）变成共享操作，并沿来源收集可达区域；x64 用 yaxpeax-x86 译码线性片段，尚无完整可达区域扫描 |
+| `frontend` | A64 轻路径保留可直接执行的原编码，只展开需要虚拟化的效果；x64 用 yaxpeax-x86 译码。共享扫描器收集可达指令，支持 x64 变长与重叠入口，详见[代码区域](codegen.md#控制流与代码区域) |
 | `ir` | 共享操作：逻辑寄存器、有效地址、TLS、访存次序、运算与标志、控制转移。A64 不强制展开成 SSA |
-| `backend` | `Compiler::compile(source, target)` 生成机器码、恢复记录与衔接偏移，产出 `Artifact` |
+| `backend` | `Compiler::compile_block(block, target)` 消费已译码区域，生成机器码、恢复记录与衔接偏移，产出 `Artifact`；`compile` 接收显式线性 Source |
 | `recovery` | 纯 Rust 的位置解释：从原生信号现场与入口 Frame 重建 guest 架构状态，不读宿主内存、不分配 |
 | `state` | guest `Frame`（GPR、SP、PC、PSTATE、Q、FPCR/FPSR、TLS）与一次原生调用的 `NativeControl` |
 | `bootstrap` | 由 `proto/` 生成的引导与就绪消息 |

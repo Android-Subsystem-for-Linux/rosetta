@@ -19,7 +19,7 @@ struct X64 {
 }
 
 pub fn decode(bytes: &[u8], pc: u64) -> Result<Instruction, DecodeError> {
-    decode_with_extra_length(bytes, pc, 0)
+    decode_with_extra_length(&bytes[..bytes.len().min(15)], pc, 0)
 }
 
 fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruction, DecodeError> {
@@ -38,7 +38,9 @@ fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruct
                 return decode_with_extra_length(&normalized, pc, 1);
             }
             return Err(
-                if error == yaxpeax_x86::long_mode::DecodeError::ExhaustedInput {
+                if error == yaxpeax_x86::long_mode::DecodeError::ExhaustedInput
+                    && bytes.len() + usize::from(extra) < 15
+                {
                     DecodeError::Truncated { isa: Isa::X64, pc }
                 } else {
                     DecodeError::Invalid { isa: Isa::X64, pc }
