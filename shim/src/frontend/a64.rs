@@ -165,11 +165,15 @@ pub fn decode(bytes: &[u8], pc: u64, features: A64Features) -> Result<Instructio
             } else {
                 Binary::Sub
             },
-            destination: Some(if set_flags { rt } else { base(word) }),
-            left: Value::Register(base(word >> 5)),
-            right: Value::Immediate(
+            destination: Some(BinaryDestination::Register(if set_flags {
+                rt
+            } else {
+                base(word)
+            })),
+            left: Operand::Value(Value::Register(base(word >> 5))),
+            right: Operand::Value(Value::Immediate(
                 u64::from((word >> 10) & 4095) << if word & (1 << 22) != 0 { 12 } else { 0 },
-            ),
+            )),
             width: if word >> 31 == 0 {
                 Width::Word
             } else {

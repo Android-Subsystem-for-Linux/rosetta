@@ -52,8 +52,8 @@ fn binary(kind: Binary, width: Width, flags: Flags) -> Layout {
         complete_binary: Some(BinaryCompletion {
             kind,
             destination: Some(Register::Gpr(0)),
-            left: Value::Register(Register::Gpr(1)),
-            right: Value::Immediate(1),
+            left: Value::Register(Register::Gpr(1)).into(),
+            right: Value::Immediate(1).into(),
             width,
             flags,
         }),

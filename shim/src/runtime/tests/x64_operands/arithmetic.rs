@@ -1,5 +1,5 @@
 use super::*;
-use model::{OPERATIONS, values};
+use x64_integer::{OPERATIONS, values};
 
 fn lanes(bits: u8) -> Vec<(Lane, Lane)> {
     if bits == 16 {
@@ -113,7 +113,7 @@ fn immediate_case(
     short: bool,
     accumulator: bool,
 ) -> usize {
-    let bytes = op.immediate(bits, destination, immediate, short, accumulator);
+    let bytes = op.immediate(bits, destination, u32::from(immediate), short, accumulator);
     let code = executable(Isa::X64, &bytes);
     let right = if short {
         immediate as u8 as i8 as i16 as u16 as u64

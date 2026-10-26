@@ -84,7 +84,7 @@ impl RegisterCase {
     pub fn all() -> Vec<Self> {
         let mut cases = Vec::new();
         for bits in [8, 16] {
-            for op in model::OPERATIONS {
+            for op in x64_integer::OPERATIONS {
                 for (left, right) in [((1u64 << bits) - 1, 1), (1 << (bits - 1), 1)] {
                     cases.push(Self::arithmetic(op, bits, left, right));
                 }

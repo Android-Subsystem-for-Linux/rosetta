@@ -67,14 +67,14 @@ pub struct Binding {
     pub location: Location,
 }
 
-/// 纯整数操作没有 guest 访存或同步异常；在前导指令中恢复时可以完成
-/// 该操作并停在下一条 guest 指令，而不保存即将被覆盖的旧延迟标志位。
+/// 输入已取得且没有待提交访存的整数操作；从捕获值或已经恢复的当前Frame
+/// 完成运算并停在下一条。读源完成后可使用，待写内存的操作在store前不使用。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BinaryCompletion {
     pub kind: Binary,
     pub destination: Option<Register>,
-    pub left: Value,
-    pub right: Value,
+    pub left: Location,
+    pub right: Location,
     pub width: Width,
     pub flags: Flags,
 }
@@ -262,9 +262,9 @@ impl Layout {
                 return Err(RecoveryError::Operation);
             }
             // 输入 GPR 尚未被 guest 结果覆盖；不依赖正在改写的 x19–x22。
-            let left = Self::read(operation.left, result)?;
-            let right = Self::read(operation.right, result)?;
-            let value = operation.evaluate(left, right);
+            let left = operation.left.read(native, result)?;
+            let right = operation.right.read(native, result)?;
+            let value = operation.kind.evaluate(operation.width, left, right);
             if let Some(destination) = operation.destination {
                 Self::write(destination, value, operation.width, result)?;
             }
@@ -484,15 +484,7 @@ impl X64AtomicCompletion {
             X64AtomicKind::Binary { kind, right, old } => {
                 let old = read(old)?;
                 let right = Layout::read(right, &original)?;
-                let value = BinaryCompletion {
-                    kind,
-                    destination: None,
-                    left: Value::Register(Register::Gpr(0)),
-                    right: Value::Register(Register::Gpr(1)),
-                    width: self.width,
-                    flags: Flags::X64,
-                }
-                .evaluate(old, right);
+                let value = kind.evaluate(self.width, old, right);
                 result.deferred = [old, right, value, kind.flag_tag(self.width)];
             }
             X64AtomicKind::Xchg { source, old } => {
@@ -536,17 +528,6 @@ impl X64AtomicCompletion {
 }
 
 impl BinaryCompletion {
-    pub fn evaluate(self, left: u64, right: u64) -> u64 {
-        let result = match self.kind {
-            Binary::Add => left.wrapping_add(right),
-            Binary::Sub => left.wrapping_sub(right),
-            Binary::And => left & right,
-            Binary::Or => left | right,
-            Binary::Xor => left ^ right,
-        };
-        result & self.width.mask()
-    }
-
     pub fn tag(self) -> u64 {
         self.kind.flag_tag(self.width)
     }

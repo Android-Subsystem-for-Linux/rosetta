@@ -26,6 +26,7 @@ x64 控制流、入口标志与操作数提交的真实通知：
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_control::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_flags::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_operands::notification --ignored
+bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_memory_binary::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_sequence::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_conditions::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_conditions::cmov::notification --ignored

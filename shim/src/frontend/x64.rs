@@ -267,15 +267,22 @@ impl X64 {
                 width,
             });
         }
+        let left = self.operand(0)?;
+        let right = self.operand(1)?;
+        let destination = if matches!(opcode, Opcode::CMP | Opcode::TEST) {
+            None
+        } else {
+            Some(match left {
+                Operand::Value(Value::Register(register)) => BinaryDestination::Register(register),
+                Operand::Memory(_) => BinaryDestination::LeftMemory,
+                _ => return Err(self.unsupported()),
+            })
+        };
         Ok(Operation::Binary {
             kind,
-            destination: if matches!(opcode, Opcode::CMP | Opcode::TEST) {
-                None
-            } else {
-                Some(self.destination()?)
-            },
-            left: self.value(0)?,
-            right: self.value(1)?,
+            destination,
+            left,
+            right,
             width,
             flags: Flags::X64,
         })

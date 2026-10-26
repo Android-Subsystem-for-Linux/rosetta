@@ -1,9 +1,13 @@
 //! 共享整数运算与延迟标志位发射。
 
+mod memory;
 mod x64;
 
 use super::{CompileError, Compiler};
-use crate::ir::{Binary, Flags, Register, Value, Width};
+use crate::{
+    ir::*,
+    recovery::{BinaryCompletion, Layout, Pc},
+};
 use dynasm::dynasm;
 use dynasmrt::DynasmApi;
 
@@ -12,7 +16,47 @@ use dynasmrt::DynasmApi;
     reason = "dynasm dynamic register operands generate conversions"
 )]
 impl Compiler {
-    pub(super) fn binary(
+    pub(super) fn binary(&mut self, instruction: &Instruction) -> Result<(), CompileError> {
+        let Operation::Binary {
+            kind,
+            destination,
+            left,
+            right,
+            width,
+            flags,
+        } = instruction.operation
+        else {
+            unreachable!("Binary dispatcher");
+        };
+        if let (Operand::Value(left), Operand::Value(right)) = (left, right) {
+            let destination = match destination {
+                Some(BinaryDestination::Register(register)) => Some(register),
+                None => None,
+                Some(BinaryDestination::LeftMemory) => return Err(CompileError::Register),
+            };
+            let layout = self.layout(Layout {
+                complete_binary: Some(BinaryCompletion {
+                    kind,
+                    destination,
+                    left: left.into(),
+                    right: right.into(),
+                    width,
+                    flags,
+                }),
+                ..Layout::default()
+            });
+            self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
+            return self.binary_values(kind, destination, left, right, width, flags);
+        }
+        if self.isa != crate::source::Isa::X64 || flags != Flags::X64 {
+            return Err(CompileError::Unsupported(
+                "memory ALU requires x64 flag semantics",
+            ));
+        }
+        self.memory_binary(instruction, kind, destination, left, right, width)
+    }
+
+    fn binary_values(
         &mut self,
         kind: Binary,
         destination: Option<Register>,

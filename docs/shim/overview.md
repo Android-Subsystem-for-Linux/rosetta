@@ -7,7 +7,7 @@
 | 问题 | 现状 |
 |---|---|
 | 能运行什么 | 原始 A64 程序经Go Sentry/appfs 运行：BusyBox shell、文件操作、子程序 exec、16 MiB sha256sum。验证在独立 Android 原生进程中完成（[hosted-tests](../../shim/tools/hosted-tests/README.md)），尚未进入 APK |
-| 多快 | A78 上计算密集代码为原生的 1.00–1.08 倍；getpid 往返约 1.8 µs（原生 0.13 µs）；见[分层成本](../results/shim.md) |
+| 多快 | [分层成本](../results/shim.md)记录 A64 独立执行器的测量，结论只对应其中注明的源码与构建；x64 普通程序性能尚未测量 |
 | x86_64 | 由 shim 自带的 x64 前端直接译码并生成 A64，不依赖 Box64；目前只有整数子集，见[下文](#x86_64-前端) |
 
 ```mermaid
@@ -52,7 +52,7 @@ flowchart LR
     S --> R["Frame 与执行边界：Stop"]
 ```
 
-x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前覆盖 MOV及零/符号扩展、LEA、8/16/32/64位寄存器与立即数整数子集（含高字节寄存器）、near JMP/CALL/RET、全部16种Jcc条件、字符串、部分原子读改写和 syscall 边界。操作数范围见[部分寄存器与整数](codegen.md#x64-部分寄存器与整数)。CALL/RET 使用真实 guest 栈；Jcc 可以读取任意入口或控制流合流的 RFLAGS，见[控制流与标志](codegen.md#x64-控制流与标志)。完整指令、SIMD/x87、自修改代码检测和 Linux Hosted ABI 尚未实现，不能运行普通 Linux 程序。[原子访存](codegen.md#x64-原子访存)的跨 16 字节慢路径排空同进程执行会话；外部进程与未登记原生访问者的并发语义仍未解决。
+x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前覆盖 MOV及零/符号扩展、LEA、8/16/32/64位寄存器、立即数与内存整数子集（含高字节寄存器）、near JMP/CALL/RET、全部16种Jcc条件、字符串、部分原子读改写和 syscall 边界。操作数范围见[部分寄存器与整数](codegen.md#x64-部分寄存器与整数)。CALL/RET 使用真实 guest 栈；Jcc 可以读取任意入口或控制流合流的 RFLAGS，见[控制流与标志](codegen.md#x64-控制流与标志)。完整指令、SIMD/x87、自修改代码检测和 Linux Hosted ABI 尚未实现，不能运行普通 Linux 程序。[原子访存](codegen.md#x64-原子访存)的跨 16 字节慢路径排空同进程执行会话；外部进程与未登记原生访问者的并发语义仍未解决。
 
 原版Box64作为普通A64输入运行的官方测试只证明A64覆盖，不能记为新shim直接执行x64的结果。
 

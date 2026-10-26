@@ -19,9 +19,9 @@ fn all_address_condition_and_tls_inputs_contribute_in_stable_slot_order() {
         }),
         instruction(Operation::Binary {
             kind: Binary::Or,
-            destination: Some(Register::Gpr(28)),
-            left: Value::Register(Register::Gpr(17)),
-            right: Value::Register(Register::Gpr(0)),
+            destination: Some(BinaryDestination::Register(Register::Gpr(28))),
+            left: Operand::Value(Value::Register(Register::Gpr(17))),
+            right: Operand::Value(Value::Register(Register::Gpr(0))),
             width: Width::Double,
             flags: Flags::Preserve,
         }),

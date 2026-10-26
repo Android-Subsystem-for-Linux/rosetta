@@ -74,3 +74,12 @@ impl Location {
         }
     }
 }
+
+impl From<Value> for Location {
+    fn from(value: Value) -> Self {
+        match value {
+            Value::Register(register) => Self::Frame(register),
+            Value::Immediate(value) => Self::Constant(value),
+        }
+    }
+}

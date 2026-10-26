@@ -61,6 +61,13 @@ pub enum Operand {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BinaryDestination {
+    Register(Register),
+    /// 写回左侧内存操作数，不重复保存同一有效地址。
+    LeftMemory,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tls {
     Tpidr,
     TpidrReadOnly,
@@ -333,9 +340,9 @@ pub enum Operation {
     },
     Binary {
         kind: Binary,
-        destination: Option<Register>,
-        left: Value,
-        right: Value,
+        destination: Option<BinaryDestination>,
+        left: Operand,
+        right: Operand,
         width: Width,
         flags: Flags,
     },

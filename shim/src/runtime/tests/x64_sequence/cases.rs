@@ -61,6 +61,23 @@ const SCAN: &[(u8, u8)] = &[(RDI, SMALL), (RCX, SMALL), (RAX, WIDE)];
 pub(super) const CASES: &[Case] = &[
     case("add-register", &[0x83, 0xc1, 0x05], VALUE),
     case("mov-load", &[0x8b, 0x0b], VALUE),
+    case("add-load", &[0x03, 0x0b], VALUE),
+    case("add-store", &[0x01, 0x0b], VALUE),
+    case("sub-load", &[0x2b, 0x0b], VALUE),
+    case("cmp-load", &[0x3b, 0x0b], VALUE),
+    case("and-store", &[0x21, 0x0b], VALUE),
+    case("or-load", &[0x0b, 0x0b], VALUE),
+    case("xor-store", &[0x31, 0x0b], VALUE),
+    case("test-memory", &[0x85, 0x0b], VALUE),
+    with(
+        case(
+            "add-store-cross-page",
+            &[0x48, 0x01, 0x0b],
+            &[(RCX, WIDE), (RBX, SMALL)],
+        ),
+        &[(RBX, 0x7000 - 11)],
+        0x8000_0000_dead_beef,
+    ),
     case("mov-store", &[0x89, 0x0b], VALUE),
     case("push", &[0x51], VALUE),
     case("pop-memory", &[0x8f, 0x03], VALUE),

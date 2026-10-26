@@ -1,4 +1,7 @@
-use super::*;
+//! 设备整数测试的独立数学预期与编码；不调用生产标志求值器。
+use super::Frame;
+
+const STATUS: u64 = 0x8d5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Lane {
@@ -141,7 +144,7 @@ impl Alu {
         self,
         bits: u8,
         destination: Lane,
-        value: u16,
+        value: u32,
         short: bool,
         accumulator: bool,
     ) -> Vec<u8> {
@@ -182,17 +185,48 @@ impl Alu {
         }
         if bits == 8 || short {
             bytes.push(value as u8);
+        } else if bits == 16 {
+            bytes.extend((value as u16).to_le_bytes());
         } else {
             bytes.extend(value.to_le_bytes());
         }
         bytes
     }
 
+    pub fn memory_register(self, bits: u8, register: Lane, register_left: bool) -> Vec<u8> {
+        let base = Lane::low(3);
+        let (left, right) = if register_left {
+            (register, base)
+        } else {
+            (base, register)
+        };
+        let mut bytes = self.registers(bits, left, right, register_left);
+        *bytes.last_mut().unwrap() &= 0x3f;
+        bytes
+    }
+
+    pub fn memory_immediate(self, bits: u8, value: u32, short: bool) -> Vec<u8> {
+        let mut bytes = self.immediate(bits, Lane::low(3), value, short, false);
+        let immediate_bytes = if bits == 8 || short {
+            1
+        } else if bits == 16 {
+            2
+        } else {
+            4
+        };
+        let modrm = bytes.len() - immediate_bytes - 1;
+        bytes[modrm] &= 0x3f;
+        bytes
+    }
+
     pub fn outcome(self, bits: u8, left: u64, right: u64, flags: u64) -> (u64, u64) {
-        let modulus = 1i64 << bits;
+        let modulus = 1i128 << bits;
         let half = modulus / 2;
-        let (a, b) = (left as i64, right as i64);
-        let signed = |v: i64| if v >= half { v - modulus } else { v };
+        let (a, b) = (
+            i128::from(left) & (modulus - 1),
+            i128::from(right) & (modulus - 1),
+        );
+        let signed = |v: i128| if v >= half { v - modulus } else { v };
         let (value, carry, overflow, auxiliary) = match self {
             Self::Add => {
                 let unsigned = a + b;
@@ -231,7 +265,7 @@ impl Alu {
 
 pub(super) fn values(bits: u8) -> Vec<(&'static str, u64, u64)> {
     let sign = 1u64 << (bits - 1);
-    let mask = (1u64 << bits) - 1;
+    let mask = u64::MAX >> (64 - bits);
     vec![
         ("zero", 0, 0),
         ("one", 1, 1),

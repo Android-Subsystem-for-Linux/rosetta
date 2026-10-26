@@ -73,12 +73,15 @@ fn narrow_alu_register_and_immediate_forms_retain_precise_width() {
             panic!("byte ALU")
         };
         assert_eq!((actual, width, flags), (kind, Width::Byte, Flags::X64));
-        assert_eq!(destination, writes.then_some(Register::HighByte(0)));
+        assert_eq!(
+            destination,
+            writes.then_some(BinaryDestination::Register(Register::HighByte(0)))
+        );
         assert_eq!(
             (left, right),
             (
-                Value::Register(Register::HighByte(0)),
-                Value::Register(Register::Gpr(3))
+                Operand::Value(Value::Register(Register::HighByte(0))),
+                Operand::Value(Value::Register(Register::Gpr(3)))
             )
         );
         let Operation::Binary {
@@ -89,7 +92,10 @@ fn narrow_alu_register_and_immediate_forms_retain_precise_width() {
         };
         assert_eq!(
             (destination, width),
-            (writes.then_some(Register::Gpr(0)), Width::Half)
+            (
+                writes.then_some(BinaryDestination::Register(Register::Gpr(0))),
+                Width::Half
+            )
         );
         let opcode = if byte_opcode == 0x84 { 0xf6 } else { 0x80 };
         let Operation::Binary { right, width, .. } =
@@ -98,7 +104,7 @@ fn narrow_alu_register_and_immediate_forms_retain_precise_width() {
             panic!("immediate byte ALU")
         };
         assert_eq!(width, Width::Byte);
-        let Value::Immediate(value) = right else {
+        let Operand::Value(Value::Immediate(value)) = right else {
             panic!("immediate operand")
         };
         assert_eq!(value as u8, 0xff);
@@ -114,7 +120,7 @@ fn signed_byte_immediate_keeps_its_sign_before_half_width_arithmetic() {
             panic!("83 half ALU")
         };
         assert_eq!(width, Width::Half);
-        assert_eq!(right, Value::Immediate((-128i64) as u64));
+        assert_eq!(right, Operand::Value(Value::Immediate((-128i64) as u64)));
     }
 }
 

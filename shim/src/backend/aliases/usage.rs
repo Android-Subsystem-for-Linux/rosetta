@@ -380,11 +380,17 @@ impl Aliases {
                     right,
                     ..
                 } => {
-                    if let Some(register) = destination {
+                    if let Some(BinaryDestination::Register(register)) = destination {
                         Self::use_register(register, &mut gpr, &mut slots)?;
                     }
-                    Self::use_value(left, &mut gpr, &mut slots)?;
-                    Self::use_value(right, &mut gpr, &mut slots)?;
+                    for operand in [left, right] {
+                        match operand {
+                            Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
+                            Operand::Memory(address) => {
+                                Self::use_address(address, &mut gpr, &mut slots)?
+                            }
+                        }
+                    }
                 }
                 Operation::Address {
                     destination,

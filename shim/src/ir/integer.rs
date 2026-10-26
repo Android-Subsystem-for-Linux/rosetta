@@ -11,6 +11,17 @@ pub enum Binary {
 }
 
 impl Binary {
+    pub const fn evaluate(self, width: Width, left: u64, right: u64) -> u64 {
+        let result = match self {
+            Self::Add => left.wrapping_add(right),
+            Self::Sub => left.wrapping_sub(right),
+            Self::And => left & right,
+            Self::Or => left | right,
+            Self::Xor => left ^ right,
+        };
+        result & width.mask()
+    }
+
     pub const fn flag_tag(self, width: Width) -> u64 {
         (self as u64 + 1) | ((width as u64) << 3)
     }

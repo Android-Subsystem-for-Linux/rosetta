@@ -1,10 +1,7 @@
 //! 共享操作分派；各发射职责直接使用同一 Compiler。
 
 use super::{CompileError, Compiler};
-use crate::{
-    ir::*,
-    recovery::{BinaryCompletion, Layout, Pc},
-};
+use crate::ir::*;
 
 use dynasmrt::DynasmApi;
 
@@ -336,29 +333,7 @@ impl Compiler {
             }
             Operation::Cache { kind, address } => self.cache(instruction, kind, address)?,
             Operation::Barrier { kind, option } => self.barrier(instruction, kind, option)?,
-            Operation::Binary {
-                kind,
-                destination,
-                left,
-                right,
-                width,
-                flags,
-            } => {
-                let layout = self.layout(Layout {
-                    bindings: Vec::new(),
-                    complete_binary: Some(BinaryCompletion {
-                        kind,
-                        destination,
-                        left,
-                        right,
-                        width,
-                        flags,
-                    }),
-                    ..Layout::default()
-                });
-                self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-                self.binary(kind, destination, left, right, width, flags)?;
-            }
+            Operation::Binary { .. } => self.binary(instruction)?,
             Operation::Exit {
                 kind,
                 target,

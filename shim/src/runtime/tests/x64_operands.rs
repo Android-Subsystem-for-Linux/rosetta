@@ -2,16 +2,14 @@
 mod arithmetic;
 mod extension;
 mod memory;
-mod model;
 mod notification;
 mod recovery;
 mod registers;
 
+use super::x64_integer::{self, Alu, Lane};
 use super::*;
-use model::{Alu, Lane};
 
 const PC: u64 = 0x1000;
-const STATUS: u64 = 0x8d5;
 
 fn initial() -> Frame {
     let mut state = frame(Isa::X64);

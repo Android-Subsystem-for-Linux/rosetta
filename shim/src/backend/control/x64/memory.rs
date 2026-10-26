@@ -8,7 +8,7 @@ use crate::backend::control::range::ConditionalBranch;
 )]
 impl Compiler {
     /// false 表示常数地址已发射必然发生的原指令异常，没有后续访存。
-    pub(super) fn x64_memory_address(
+    pub(in crate::backend) fn x64_memory_address(
         &mut self,
         instruction: &Instruction,
         address: Address,
@@ -80,7 +80,7 @@ impl Compiler {
         self.x64_write_probe(instruction, bytes, false);
     }
 
-    pub(super) fn x64_write_probe(
+    pub(in crate::backend) fn x64_write_probe(
         &mut self,
         instruction: &Instruction,
         bytes: u8,

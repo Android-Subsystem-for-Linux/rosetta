@@ -273,7 +273,11 @@ impl Compiler {
                     | Operation::Address { .. }
                     | Operation::Load { .. }
                     | Operation::Store { .. }
-                    | Operation::Binary { .. }
+                    | Operation::Binary {
+                        left: Operand::Value(_),
+                        right: Operand::Value(_),
+                        ..
+                    }
                     | Operation::X64Push { .. }
                     | Operation::X64Pop { .. }
                     | Operation::X64Leave { .. }
