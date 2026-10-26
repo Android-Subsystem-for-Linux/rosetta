@@ -31,6 +31,7 @@ bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_regions::notification --i
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_simd::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_simd::faults::lse --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_simd::lanes::notification --ignored
+bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_simd::shifts::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_sequence::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_conditions::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_conditions::cmov::notification --ignored

@@ -16,7 +16,7 @@ pub use memory::{
     Ordering, Rmw, SimdRegisters, SimdWidth,
 };
 pub use system::{BarrierOp, CacheOp};
-pub use vector::{VectorBinary, VectorOp, VectorShuffle, VectorSource};
+pub use vector::{VectorBinary, VectorCount, VectorOp, VectorShift, VectorShuffle, VectorSource};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Width {

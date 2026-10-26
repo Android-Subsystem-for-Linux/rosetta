@@ -5,6 +5,7 @@ mod faults;
 mod lanes;
 mod notification;
 mod recovery;
+mod shifts;
 mod values;
 
 use super::x64_fixture::Fixture;

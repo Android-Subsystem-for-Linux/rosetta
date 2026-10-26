@@ -97,12 +97,16 @@ x64的XMM0–15固定驻留在原生V0–15，Frame.q的其余16个槽用于A64�
 | MOVD、MOVQ | GPR/XMM与32/64位内存之间搬运；写XMM时清零传输宽度以上的位，写32位GPR时清零高32位；XMM间MOVQ也清零高64位 |
 | PAND/PANDN/POR/PXOR及AND/ANDN/OR/XOR的PS/PD形式 | 位运算，寄存器形式对应一条NEON；PANDN是左操作数取反后与右操作数相与 |
 | PADDB/W/D/Q、PSUBB/W/D/Q | 按8/16/32/64位lane做模加减，寄存器形式对应一条NEON，不产生跨lane进位 |
+| PSLLW/D/Q、PSRLW/D/Q、PSRAW/D | 各lane共用完整低64位计数，立即数保留全部8位；逻辑移位超宽归零，算术右移超宽按符号填充。有效非零立即数对应一条NEON，变量计数先限幅再USHL/SSHL |
+| PSLLDQ、PSRLDQ | 按字节移动整个XMM；零计数不发射数据指令，1–15字节用零向量与EXT，至少16字节归零 |
 | PCMPEQB/W/D/Q、PCMPGTB/W/D/Q | 逐元素相等或有符号大于比较，真为全1、假为全0；对应CMEQ/CMGT，不修改RFLAGS。Q形式分别属于SSE4.1和SSE4.2 |
 | PUNPCKL/H BW、WD、DQ、QDQ | 交错排列两输入的低半或高半元素，对应一条ZIP1/ZIP2 |
 | PMOVMSKB、MOVMSKPS/PD | 将各字节、32位或64位元素的最高位压成GPR掩码，高位清零；7/5/4条原生指令，无常量池或helper |
 | PSHUFD、PSHUFLW/HW | 完整保留源数据中未重排的部分；立即数在编译时选择复制、广播、REV/EXT或DUP/INS序列 |
 
 掩码发射先用USHR提取符号位，再以USRA逐级归并两个64位组中的位，最后提取并拼接两个低字节。立即数重排的源与目的相同时，原始输入保留在源寄存器或V16中，逐PC恢复记录随实际位置更新；不会从部分改写的目的再次求值。寄存器上的纯操作可在冷恢复中完成，内存源仍以一次完整128位读取成功为提交边界，即使控制字只选用其中一个元素也不缩减读取宽度。
+
+变量移位经UMOV提取低64位，用LSR与CBZ判断是否超出lane宽度，限幅后DUP为NEON计数。CBZ不修改NZCV，所用指令也不修改FPSR；因此之前整数运算的快条件和延迟标志记录保持有效。有效计数的寄存器路径左移5条、右移6条，超宽计数各多1条，不含访存与入退场。冷恢复始终读取原始数据和原始计数，不能用已限幅的临时值替代。[Intel指令手册](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2b-manual.pdf#page=449)规定内存计数源读取128位、只用低64位计算；读取成功后的恢复不再取内存。
 
 上述操作不改变RFLAGS、FPCR或FPSR；后两者尚不表示完整x64 MXCSR。浮点算术、其余SSE指令、MMX、AVX与x87明确报未实现，不借解释器或外部helper回退。数据通路采用与[Box64的NEON整数发射](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/arm64/dynarec_arm64_660f.c)相同的直接指令映射原则，代码与状态管理由shim独立实现。
 

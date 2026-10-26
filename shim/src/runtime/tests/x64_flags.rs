@@ -1,5 +1,5 @@
 //! Jcc 的期望直接取自 Intel SDM 条件定义与手算算术向量，覆盖真实入口及合流。
-mod cases;
+pub(in crate::runtime::tests) mod cases;
 mod cost;
 mod notification;
 mod records;

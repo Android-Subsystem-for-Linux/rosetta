@@ -1,5 +1,5 @@
 #[derive(Clone, Copy)]
-pub(super) struct Condition {
+pub(in crate::runtime::tests) struct Condition {
     pub name: &'static str,
     pub opcode: u8,
     pub predicate: fn(u64) -> bool,
@@ -11,7 +11,7 @@ const ZF: u64 = 1 << 6;
 const SF: u64 = 1 << 7;
 const OF: u64 = 1 << 11;
 
-pub(super) const CONDITIONS: [Condition; 16] = [
+pub(in crate::runtime::tests) const CONDITIONS: [Condition; 16] = [
     Condition {
         name: "O",
         opcode: 0x70,

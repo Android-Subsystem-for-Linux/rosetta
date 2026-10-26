@@ -8,7 +8,7 @@
 |---|---|
 | 能运行什么 | 原始 A64 程序经Go Sentry/appfs 运行：BusyBox shell、文件操作、子程序 exec、16 MiB sha256sum。验证在独立 Android 原生进程中完成（[hosted-tests](../../shim/tools/hosted-tests/README.md)），尚未进入 APK |
 | 多快 | [分层成本](../results/shim.md)记录 A64 独立执行器的测量，结论只对应其中注明的源码与构建；x64 普通程序性能尚未测量 |
-| x86_64 | 由 shim 自带的 x64 前端直接译码并生成 A64，不依赖 Box64；目前只有整数子集，见[下文](#x86_64-前端) |
+| x86_64 | 由 shim 自带的 x64 前端直接译码并生成 A64，不依赖 Box64；覆盖整数、控制流、字符串、原子和基础SIMD子集，见[下文](#x86_64-前端) |
 
 ```mermaid
 flowchart LR

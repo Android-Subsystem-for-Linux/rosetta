@@ -1,9 +1,14 @@
 //! 向量与掩码的冷提交；只使用捕获现场，不重读guest内存。
-use super::{Frame, Layout, NativeState, RecoveryError};
-use crate::ir::{Register, VectorBinary, VectorShuffle, Width};
+use super::{Frame, Layout, Location, NativeState, RecoveryError};
+use crate::ir::{Register, VectorBinary, VectorShift, VectorShuffle, Width};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VectorCompletion {
+    Shift {
+        kind: VectorShift,
+        destination: u8,
+        count: Location,
+    },
     Mask {
         destination: Register,
         source: u8,
@@ -49,6 +54,14 @@ impl VectorCompletion {
                 .ok_or(RecoveryError::Register)
         };
         let (destination, value) = match self {
+            Self::Shift {
+                kind,
+                destination,
+                count,
+            } => (
+                destination,
+                kind.evaluate(read(destination)?, count.read(native, result)?),
+            ),
             Self::Mask { .. } => unreachable!("scalar result handled above"),
             Self::Shuffle {
                 kind,

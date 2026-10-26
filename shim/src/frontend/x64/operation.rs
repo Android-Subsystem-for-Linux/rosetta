@@ -17,6 +17,16 @@ impl X64 {
             Opcode::MOVD | Opcode::MOVQ => self.vector_scalar()?,
             Opcode::PMOVMSKB | Opcode::MOVMSKPS | Opcode::MOVMSKPD => self.vector_mask()?,
             Opcode::PSHUFD | Opcode::PSHUFHW | Opcode::PSHUFLW => self.vector_shuffle()?,
+            Opcode::PSLLW
+            | Opcode::PSLLD
+            | Opcode::PSLLQ
+            | Opcode::PSRLW
+            | Opcode::PSRLD
+            | Opcode::PSRLQ
+            | Opcode::PSRAW
+            | Opcode::PSRAD
+            | Opcode::PSLLDQ
+            | Opcode::PSRLDQ => self.vector_shift()?,
             Opcode::PAND
             | Opcode::PANDN
             | Opcode::POR

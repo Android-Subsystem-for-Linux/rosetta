@@ -1,6 +1,7 @@
 //! 共享128位向量分派与逐元素发射；标量交互、重排和内存提交按职责组织。
 mod general;
 mod memory;
+mod shift;
 mod shuffle;
 
 use super::{CompileError, Compiler};
@@ -19,6 +20,11 @@ impl Compiler {
         operation: VectorOp,
     ) -> Result<(), CompileError> {
         match operation {
+            VectorOp::Shift {
+                kind,
+                destination,
+                count,
+            } => self.vector_shift(instruction, kind, destination, count)?,
             VectorOp::Move {
                 destination,
                 source,

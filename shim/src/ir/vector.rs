@@ -1,6 +1,9 @@
 //! 128位向量数据操作；无浮点求值，不改变整数标志或浮点状态。
 use super::{Address, Register, SimdWidth, Width};
 
+mod shift;
+pub use shift::{VectorCount, VectorShift};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VectorSource {
     Register(u8),
@@ -58,6 +61,11 @@ impl VectorShuffle {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VectorOp {
+    Shift {
+        kind: VectorShift,
+        destination: u8,
+        count: VectorCount,
+    },
     Move {
         destination: u8,
         source: u8,

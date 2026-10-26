@@ -13,6 +13,20 @@ impl Aliases {
         slots: &mut Vec<Slot>,
     ) -> Result<(), CompileError> {
         match operation {
+            VectorOp::Shift {
+                destination, count, ..
+            } => {
+                *vectors |= Self::vector_mask(destination.into(), 1)?;
+                match count {
+                    VectorCount::Immediate(_) => {}
+                    VectorCount::Source(VectorSource::Register(index)) => {
+                        *vectors |= Self::vector_mask(index.into(), 1)?
+                    }
+                    VectorCount::Source(VectorSource::Memory { address, .. }) => {
+                        Self::use_address(address, gpr, slots)?
+                    }
+                }
+            }
             VectorOp::Move {
                 destination,
                 source,

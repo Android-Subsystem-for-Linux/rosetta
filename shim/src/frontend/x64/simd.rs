@@ -3,6 +3,57 @@ use super::*;
 use yaxpeax_x86::long_mode::register_class;
 
 impl X64 {
+    pub(super) fn vector_shift(&self) -> Result<Operation, DecodeError> {
+        let kind = match self.instruction.opcode() {
+            Opcode::PSLLW => VectorShift::Lanes {
+                kind: ShiftKind::Left,
+                width: Width::Half,
+            },
+            Opcode::PSLLD => VectorShift::Lanes {
+                kind: ShiftKind::Left,
+                width: Width::Word,
+            },
+            Opcode::PSLLQ => VectorShift::Lanes {
+                kind: ShiftKind::Left,
+                width: Width::Double,
+            },
+            Opcode::PSRLW => VectorShift::Lanes {
+                kind: ShiftKind::Right,
+                width: Width::Half,
+            },
+            Opcode::PSRLD => VectorShift::Lanes {
+                kind: ShiftKind::Right,
+                width: Width::Word,
+            },
+            Opcode::PSRLQ => VectorShift::Lanes {
+                kind: ShiftKind::Right,
+                width: Width::Double,
+            },
+            Opcode::PSRAW => VectorShift::Lanes {
+                kind: ShiftKind::Arithmetic,
+                width: Width::Half,
+            },
+            Opcode::PSRAD => VectorShift::Lanes {
+                kind: ShiftKind::Arithmetic,
+                width: Width::Word,
+            },
+            Opcode::PSLLDQ => VectorShift::Bytes { left: true },
+            Opcode::PSRLDQ => VectorShift::Bytes { left: false },
+            _ => return Err(self.unsupported()),
+        };
+        let count = match self.instruction.operand(1) {
+            DecodedOperand::ImmediateU8 { imm } => VectorCount::Immediate(imm),
+            DecodedOperand::ImmediateI8 { imm } => VectorCount::Immediate(imm as u8),
+            _ if matches!(kind, VectorShift::Bytes { .. }) => return Err(self.unsupported()),
+            _ => VectorCount::Source(self.vector_source(1)?),
+        };
+        Ok(Operation::Vector(VectorOp::Shift {
+            kind,
+            destination: self.xmm(0)?,
+            count,
+        }))
+    }
+
     fn xmm(&self, index: u8) -> Result<u8, DecodeError> {
         match self.instruction.operand(index) {
             DecodedOperand::Register { reg }
