@@ -208,6 +208,56 @@ pub(super) const CASES: &[Case] = &[
         &[(RBX, super::DATA + 1)],
         0x8765_4321_0fed_cba9,
     ),
+    with(
+        case("split-xadd", &[0xf0, 0x0f, 0xc1, 0x0b], VALUE),
+        &[(RBX, super::DATA + 15)],
+        0x8765_4321_0fed_cba9,
+    ),
+    with(
+        case("split-cmpxchg", &[0xf0, 0x0f, 0xb1, 0x0b], COMPARE),
+        &[(RBX, super::DATA + 15)],
+        0x8765_4321_0fed_cba9,
+    ),
+    with(
+        case("split-xchg", &[0x87, 0x0b], VALUE),
+        &[(RBX, super::DATA + 15)],
+        0x8765_4321_0fed_cba9,
+    ),
+    with(
+        case("split-add", &[0xf0, 0x01, 0x0b], VALUE),
+        &[(RBX, super::DATA + 15)],
+        0x8765_4321_0fed_cba9,
+    ),
+    with(
+        case("split-adc", &[0xf0, 0x11, 0x0b], VALUE),
+        &[(RBX, super::DATA + 15)],
+        0x8765_4321_0fed_cba9,
+    ),
+    with(
+        case("split-inc", &[0xf0, 0xff, 0x03], VALUE),
+        &[(RBX, super::DATA + 15)],
+        0x8765_4321_0fed_cba9,
+    ),
+    with(
+        case("split-neg", &[0xf0, 0xf7, 0x1b], VALUE),
+        &[(RBX, super::DATA + 15)],
+        0x8765_4321_0fed_cba9,
+    ),
+    with(
+        case("split-not", &[0xf0, 0xf7, 0x13], VALUE),
+        &[(RBX, super::DATA + 15)],
+        0x8765_4321_0fed_cba9,
+    ),
+    with(
+        case("split-bts", &[0xf0, 0x0f, 0xab, 0x13], OFFSET),
+        &[(RBX, super::DATA + 15)],
+        0x8765_4321_0fed_cba9,
+    ),
+    with(
+        case("split-cmpxchg8b", &[0xf0, 0x0f, 0xc7, 0x0b], DOUBLE),
+        &[(RBX, super::DATA + 15)],
+        0x8765_4321_0fed_cba9,
+    ),
     case("movsd", &[0xa5], COPY),
     repeat(case("rep-movsb", &[0xf3, 0xa4], REPEAT)),
     repeat(case(

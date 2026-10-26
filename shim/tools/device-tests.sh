@@ -1,19 +1,37 @@
 #!/usr/bin/env bash
 # 新 shim 的独立机器码执行验证；不安装 APK，不启动容器。
 set -euo pipefail
-device=${1:?usage: device-tests.sh SERIAL REPORT_DIR CPU_MASK [--release | --binary PATH] [TEST_ARGS...]}
-report=${2:?usage: device-tests.sh SERIAL REPORT_DIR CPU_MASK [--release | --binary PATH] [TEST_ARGS...]}
-mask=${3:?usage: device-tests.sh SERIAL REPORT_DIR CPU_MASK [--release | --binary PATH] [TEST_ARGS...]}
+device=${1:?usage: device-tests.sh SERIAL REPORT_DIR CPU_MASK [--release | --binary PATH] [--env NAME=VALUE] [TEST_ARGS...]}
+report=${2:?usage: device-tests.sh SERIAL REPORT_DIR CPU_MASK [--release | --binary PATH] [--env NAME=VALUE] [TEST_ARGS...]}
+mask=${3:?usage: device-tests.sh SERIAL REPORT_DIR CPU_MASK [--release | --binary PATH] [--env NAME=VALUE] [TEST_ARGS...]}
 shift 3
 build_flags=(--lib --no-run)
 binary=
-if [[ "${1:-}" == --release ]]; then
-    build_flags+=(--release)
-    shift
-elif [[ "${1:-}" == --binary ]]; then
-    binary=${2:?--binary requires an executable path}
-    shift 2
-fi
+environment=()
+build_mode=
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --release)
+            [[ -z "$build_mode" ]] || exit 1
+            build_mode=release
+            build_flags+=(--release)
+            shift
+            ;;
+        --binary)
+            [[ -z "$build_mode" ]] || exit 1
+            build_mode=binary
+            binary=${2:?--binary requires an executable path}
+            shift 2
+            ;;
+        --env)
+            value=${2:?--env requires NAME=VALUE}
+            [[ "$value" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || exit 1
+            environment+=("$value")
+            shift 2
+            ;;
+        *) break ;;
+    esac
+done
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 source "$repo/shim/tools/emission.sh"
 mkdir -p "$report"
@@ -37,9 +55,10 @@ trap 'adb -s "$device" shell rm -rf "$remote" >/dev/null 2>&1 || true' EXIT
 adb -s "$device" push "$binary" "$remote/tests" > "$report/push.log"
 [[ "$mask" =~ ^[0-9a-fA-F]+$ ]] || exit 1
 command=$(python3 -c 'import shlex,sys; print(shlex.join(sys.argv[1:]))' \
+    env "SHIM_EMIT_DIR=$remote/emission" ${environment[@]+"${environment[@]}"} \
     taskset "$mask" "$remote/tests" --test-threads=1 --nocapture "$@")
 set +e
-adb -s "$device" shell "SHIM_EMIT_DIR='$remote/emission' $command" > "$report/device.log" 2>&1
+adb -s "$device" shell "$command" > "$report/device.log" 2>&1
 result=$?
 set -e
 printf '%s\n' "$result" > "$report/exit-code.txt"

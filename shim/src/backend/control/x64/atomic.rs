@@ -4,10 +4,12 @@
     reason = "dynasm dynamic register operands generate conversions"
 )]
 mod cmpxchg;
+mod exclusive;
 mod locked_binary;
 mod locked_carry;
 mod locked_unary;
-mod sync;
+mod resume;
+pub(in crate::backend) use resume::AtomicResume;
 mod wide;
 mod xadd;
 mod xchg;
@@ -15,7 +17,7 @@ mod xchg;
 use super::*;
 use crate::backend::control::range::ConditionalBranch;
 use crate::recovery::{X64AtomicCompletion, X64AtomicKind, X64AtomicOutcome};
-use crate::state::{AtomicSync, NativeControl};
+use crate::state::NativeControl;
 
 impl Compiler {
     pub(super) fn x64_atomic_store(&mut self, width: Width, source: u8, base: u8) {

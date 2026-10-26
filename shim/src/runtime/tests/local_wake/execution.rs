@@ -4,11 +4,24 @@ use crate::{recovery::Pc, state::Frame};
 #[repr(align(64))]
 struct Marker(AtomicU64);
 
-struct Case {
-    isa: Isa,
-    source: &'static [u8],
-    loop_pc: u64,
+pub(super) struct Case {
+    pub isa: Isa,
+    pub source: &'static [u8],
+    pub loop_pc: u64,
 }
+
+pub(super) const CASES: [Case; 2] = [
+    Case {
+        isa: Isa::A64,
+        source: &[0x01, 0x00, 0x00, 0xf9, 0x00, 0x00, 0x00, 0x14], // str x1,[x0]; b .
+        loop_pc: 0x1004,
+    },
+    Case {
+        isa: Isa::X64,
+        source: &[0x48, 0x89, 0x08, 0xeb, 0xfe], // mov [rax],rcx; jmp .
+        loop_pc: 0x1003,
+    },
+];
 
 impl Case {
     fn execute(&self) {
@@ -85,7 +98,7 @@ impl Case {
         );
     }
 
-    fn initial(&self) -> Frame {
+    pub(super) fn initial(&self) -> Frame {
         let mut state = frame(self.isa);
         state.pc = 0x1000;
         state.gpr[0] = 0;
@@ -111,19 +124,7 @@ fn marked_infinite_a64_and_x64_guests_are_interrupted_and_join_with_full_state()
     let fixture = Fixture::new();
     Fixture::warm();
     let before = Fixture::descriptors();
-    let cases = [
-        Case {
-            isa: Isa::A64,
-            source: &[0x01, 0x00, 0x00, 0xf9, 0x00, 0x00, 0x00, 0x14], // str x1,[x0]; b .
-            loop_pc: 0x1004,
-        },
-        Case {
-            isa: Isa::X64,
-            source: &[0x48, 0x89, 0x08, 0xeb, 0xfe], // mov [rax],rcx; jmp .
-            loop_pc: 0x1003,
-        },
-    ];
-    for case in cases {
+    for case in CASES {
         case.execute();
         assert_eq!(
             Fixture::descriptors(),

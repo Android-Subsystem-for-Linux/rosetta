@@ -76,7 +76,6 @@ class AlgorithmRun:
     def run(self):
         args = self.args
         args.out.mkdir(parents=True, exist_ok=False)
-        shutil.copy2(args.binary, args.out / "shim-tests")
         shutil.copy2(__file__, args.out / "run_shim_algorithms.py")
         digest = hashlib.sha256(args.binary.read_bytes()).hexdigest()
         identity = {"binary_sha256": digest, "profile": args.profile, "device": args.device,

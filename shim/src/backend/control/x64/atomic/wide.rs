@@ -139,7 +139,7 @@ impl Compiler {
         width: Width,
     ) -> Result<(), CompileError> {
         self.x64_atomic_completion(instruction, kind, X64AtomicOutcome::Always, width);
-        self.x64_atomic_reader_exit();
+
         kind = self.x64_wide_commit_flags(instruction, kind, width);
         dynasm!(self.code; .arch aarch64; ldp x0, x1, [x28, Frame::register_offset(0) as i32];
             ldp x2, x3, [x28, Frame::register_offset(2) as i32]);

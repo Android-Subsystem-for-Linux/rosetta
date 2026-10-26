@@ -41,18 +41,35 @@ fn native_pair_alignment() {
 #[test]
 #[ignore = "deterministic interop diagnostic: bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_atomic_interop --ignored"]
 fn paused_rmw_and_plain_store_have_a_valid_atomic_order() {
+    run_scenarios(
+        "paused_rmw_and_plain_store_have_a_valid_atomic_order",
+        Scenario::all(),
+    );
+}
+
+#[test]
+#[ignore = "cross-boundary diagnostic: bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_atomic_interop::crossing_rmw_and_plain_store --ignored"]
+fn crossing_rmw_and_plain_store_have_a_valid_atomic_order() {
+    run_scenarios(
+        "crossing_rmw_and_plain_store_have_a_valid_atomic_order",
+        Scenario::crossing(),
+    );
+}
+
+fn run_scenarios(function: &str, scenarios: Vec<Scenario>) {
     if let Some(name) = notice::child_case() {
-        let scenario = Scenario::all()
+        let scenario = scenarios
             .into_iter()
             .find(|case| case.name() == name)
             .expect("known interop scenario");
         child(scenario);
     }
-    for scenario in Scenario::all() {
+    for scenario in scenarios {
         notice::run_with_peer(
             module_path!(),
-            "paused_rmw_and_plain_store_have_a_valid_atomic_order",
+            function,
             &scenario.name(),
+            scenario.crosses_atomic_range(),
         );
     }
 }
@@ -113,12 +130,15 @@ fn child(scenario: Scenario) -> ! {
             let mut state = frame(Isa::X64);
             state.gpr[3] = slot;
             input.read_exact(&mut [0u8]).unwrap();
+            // SAFETY: gettid 无指针参数，记录实际执行线程供父进程观察等待状态。
+            let tid = unsafe { libc::syscall(libc::SYS_gettid) } as u32;
+            phase.store(tid, Ordering::Release);
             // SAFETY: fixture 持有共享可写窗口至 scope 结束，peer 只写其中一个字节。
             assert_eq!(
                 unsafe { execution.run(&peer, &mut state, base) }.unwrap(),
                 Stop::Boundary(ExitKind::Fallthrough)
             );
-            phase.store(1, Ordering::Release);
+            phase.store(u32::MAX, Ordering::Release);
         });
         let before = scenario.state(&fixture);
         let mut state = before.clone();
@@ -141,7 +161,7 @@ fn wide_atomic_faults_keep_the_original_operand_address_and_state() {
     use crate::runtime::tests::x64_fixture::guard::{FaultPage, Guard};
     for scenario in Scenario::all()
         .into_iter()
-        .filter(|case| case.unaligned && case.peer_inside)
+        .filter(|case| case.offset != 0 && case.peer_inside)
     {
         let mut fixture = Fixture::new(128 * 1024);
         let code = fixture.publish(Fixture::artifact(

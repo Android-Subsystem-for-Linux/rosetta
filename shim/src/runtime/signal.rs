@@ -31,6 +31,7 @@ struct Slot {
     active: AtomicPtr<Active>,
     receiver: UnsafeCell<Option<pipe::ThreadReceiver>>,
     local: UnsafeCell<Option<pipe::ThreadReceiver>>,
+    atomic_receiver: UnsafeCell<Option<pipe::ThreadReceiver>>,
     pending: AtomicU32,
     error: AtomicI32,
 }
@@ -85,15 +86,22 @@ pub struct Registration {
 }
 
 impl Registration {
+    fn slot(&self) -> &Slot {
+        // SAFETY: Registration独占当前线程的节点；只有清除TLS成功后才在Drop中释放。
+        unsafe { self.slot.as_ref() }
+    }
+
     pub fn new() -> io::Result<Self> {
         let key = match *OWNER.get_or_init(|| {
             let mut key = 0;
+            // SAFETY: key指向本栈帧的输出槽；成功创建的进程级key不再删除。
             let error = unsafe { libc::pthread_key_create(&mut key, None) };
             if error == 0 { Ok(key) } else { Err(error) }
         }) {
             Ok(key) => key,
             Err(error) => return Err(io::Error::from_raw_os_error(error)),
         };
+        // SAFETY: key已成功创建；这里只查询当前线程是否已有登记。
         if !unsafe { libc::pthread_getspecific(key) }.is_null() {
             return Err(io::Error::other("execution thread already registered"));
         }
@@ -110,11 +118,14 @@ impl Registration {
             active: AtomicPtr::new(std::ptr::null_mut()),
             receiver: UnsafeCell::new(None),
             local: UnsafeCell::new(None),
+            atomic_receiver: UnsafeCell::new(None),
             pending: AtomicU32::new(0),
             error: AtomicI32::new(0),
         }));
+        // SAFETY: 节点已由Box转交稳定地址，成功后保持到TLS解除之前。
         let error = unsafe { libc::pthread_setspecific(key, slot.cast()) };
         if error != 0 {
+            // SAFETY: setspecific失败未发布节点，Box所有权仍由本构造过程持有。
             unsafe { drop(Box::from_raw(slot)) };
             return Err(io::Error::from_raw_os_error(error));
         }
@@ -131,27 +142,52 @@ impl Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        unsafe { self.slot.as_ref() }
+        self.slot()
             .active
             .store(std::ptr::null_mut(), Ordering::Release);
-        // 专用线程的内部 sender 可与注销竞争；清 TLS 前屏蔽，并保持到
-        // kernel thread 退出，不能让迟到 SI_SIGIO 转交旧宿主 callback。
-        // new_with_wake 要求原 CHLD 已 blocked，后面的恢复也不会打开它。
-        if unsafe { &*self.slot.as_ref().local.get() }.is_some()
-            && let Err(error) = mask::Mask::set(true)
-        {
-            log::error!(
-                "failed to block local wake during retirement; retaining inactive signal TLS: {error}"
-            );
-            return;
-        }
+        let quiesced = if self.slot().has_atomic_receiver() {
+            let result = (|| {
+                let guard = mask::Mask::block()?;
+                let slot = self.slot();
+                for receiver in slot.receivers().into_iter().flatten() {
+                    receiver.disarm()?;
+                }
+                // fasync_remove_entry与kill_fasync使用同一fa_lock；disarm后不会再
+                // 生成本实例的通知。仍保留Slot和FD，让已排队的线程通知先交付。
+                mask::Mask::set(false)?;
+                Ok::<_, io::Error>(guard)
+            })();
+            match result {
+                Ok(guard) => Some(guard),
+                Err(error) => {
+                    log::error!(
+                        "failed to quiesce atomic control sources; retaining inactive signal TLS: {error}"
+                    );
+                    return;
+                }
+            }
+        } else {
+            // SAFETY: Drop尚未释放Slot，当前线程只读已经发布的接收端。
+            if unsafe { &*self.slot.as_ref().local.get() }.is_some()
+                && let Err(error) = mask::Mask::set(true)
+            {
+                log::error!(
+                    "failed to block local wake during retirement; retaining inactive signal TLS: {error}"
+                );
+                return;
+            }
+            None
+        };
         // 同线程信号要先返回，Drop 才能继续；TLS 清成功后 handler 不再
         // 能取得节点。不存在跨线程扫描者，因此立即释放即可。
+        // SAFETY: key属于本Registration，撤下指针后新handler不能取得该节点。
         if unsafe { libc::pthread_setspecific(self.key, std::ptr::null()) } == 0 {
+            // SAFETY: 构造时转出的唯一Box所有权已从TLS收回，没有活跃调用或借用。
             unsafe { drop(Box::from_raw(self.slot.as_ptr())) };
         } else {
             log::error!("failed to clear signal TLS; retaining inactive registration node");
         }
+        drop(quiesced);
         if let Some(blocked) = self.previous_blocked
             && let Err(error) = mask::Mask::set(blocked)
         {

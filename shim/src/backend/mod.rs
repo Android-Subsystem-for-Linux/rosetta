@@ -43,6 +43,7 @@ pub struct Compiler {
     code: VecAssembler<Aarch64Relocation>,
     labels: BTreeMap<u64, DynamicLabel>,
     local_returns: control::ReturnLabels,
+    atomic_resumes: BTreeMap<u64, control::AtomicResume>,
     points: Vec<StatePoint>,
     isa: Isa,
     x64_address_width: Option<crate::target::X64AddressWidth>,

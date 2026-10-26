@@ -26,7 +26,7 @@ impl Compiler {
         let unaligned = self.x64_fault_label(instruction, ExitKind::X64GeneralProtection);
         dynasm!(self.code; .arch aarch64; and x17, x23, 15);
         self.zero_condition(17, true, true, unaligned);
-        self.x64_atomic_reader_enter(instruction, preserve);
+
         self.x64_atomic_fence(locked);
         if self.native_lse {
             self.x64_cmpxchg16b_casp(instruction, preserve)?;
@@ -40,7 +40,7 @@ impl Compiler {
                 Width::Double,
             );
             self.x64_atomic_fence(locked);
-            self.x64_atomic_reader_exit();
+
             self.x64_cmpxchg16b_finish(instruction, X64AtomicOutcome::Always)?;
         } else {
             let attempt = self.code.new_dynamic_label();
@@ -80,7 +80,7 @@ impl Compiler {
                 X64AtomicOutcome::Store { status: 26 },
                 Width::Double,
             );
-            self.x64_atomic_reader_exit();
+
             self.x64_cmpxchg16b_finish(instruction, X64AtomicOutcome::Store { status: 26 })?;
         }
         Ok(())

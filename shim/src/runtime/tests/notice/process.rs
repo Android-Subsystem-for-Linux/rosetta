@@ -156,6 +156,42 @@ impl Child {
         (tid, target, message)
     }
 
+    pub fn wait_for_peer(&mut self, stopped: i32, phase: u64, excluded: bool) {
+        loop {
+            let peer = ptrace::message(stopped, phase).unwrap();
+            if peer == u32::MAX {
+                assert!(
+                    !excluded,
+                    "ordinary writer completed while exclusive owner stayed stopped"
+                );
+                return;
+            }
+            if excluded && peer != 0 {
+                let observation = std::fs::read_to_string(format!("/proc/{peer}/syscall")).unwrap();
+                let fields: Vec<_> = observation.split_whitespace().collect();
+                if fields.first().and_then(|field| field.parse::<i64>().ok())
+                    == Some(libc::SYS_futex)
+                {
+                    let hex = |index: usize| {
+                        u64::from_str_radix(fields[index].trim_start_matches("0x"), 16).unwrap()
+                    };
+                    let operation = hex(2);
+                    assert_eq!(
+                        operation,
+                        (libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG) as u64
+                    );
+                    assert_ne!(hex(3), 0, "peer must wait for a published writer");
+                    assert_eq!(u64::from(ptrace::message(stopped, hex(1)).unwrap()), hex(3));
+                    self.trace
+                        .push_str(&format!("peer={peer} wait={observation}"));
+                    return;
+                }
+            }
+            self.deadline();
+            std::thread::sleep(std::time::Duration::from_micros(50));
+        }
+    }
+
     pub fn capture(&self, module: &str, function: &str, case: &str) {
         if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
             let name = format!("{module}-{function}-{case}").replace("::", "-");

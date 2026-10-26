@@ -59,6 +59,13 @@ impl ThreadReceiver {
         })
     }
 
+    /// 注销前停止生成新的FASYNC通知；FD仍存活，已排队通知仍由原Slot消费。
+    pub(super) fn disarm(&self) -> io::Result<()> {
+        let flags = rustix::fs::fcntl_getfl(&self.fd)?;
+        rustix::fs::fcntl_setfl(&self.fd, flags & !OFlags::ASYNC)?;
+        Ok(())
+    }
+
     /// 只做一次 min(capacity, 4096) 大小的 nonblocking read，消费一批通知，
     /// 不保证排空；大于 4096 字节或 packet pipe 可能剩余。持续 producer
     /// 不能延长本次 handler，每次调用独立栈 buffer，允许同线程信号重入。

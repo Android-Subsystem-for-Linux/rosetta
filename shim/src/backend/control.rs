@@ -10,6 +10,7 @@ pub(super) use calls::ReturnLabels;
 pub(super) use condition::DeferredCondition;
 pub(super) use native::NativeLabels;
 pub(super) use range::{BranchLayout, BranchSite};
+pub(super) use x64::AtomicResume;
 
 use super::{CompileError, Compiler};
 use crate::{

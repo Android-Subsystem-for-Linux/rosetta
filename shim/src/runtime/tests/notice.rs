@@ -71,8 +71,8 @@ pub(super) fn child_io() -> (OwnedFd, File) {
     (receiver, output)
 }
 
-/// 诊断交错：停住被测原生词，让同进程 peer 完成一次访存后继续；不送控制通知。
-pub(super) fn run_with_peer(module: &str, function: &str, case: &str) {
+/// 诊断交错：停住被测原生词，观察peer完成或等待排他状态后继续；不送控制通知。
+pub(super) fn run_with_peer(module: &str, function: &str, case: &str, excluded: bool) {
     let module = module.split_once("::").unwrap().1;
     let mut child = Child::new(&format!("{module}::{function}"), case);
     let (tid, target, phase) = child.stop_at_instruction();
@@ -83,12 +83,14 @@ pub(super) fn run_with_peer(module: &str, function: &str, case: &str) {
         unsafe { libc::write(child.writer.as_raw_fd(), byte.as_ptr().cast(), 1) },
         1
     );
-    while ptrace::message(tid, phase).unwrap() != 1 {
-        child.deadline();
-        std::thread::sleep(std::time::Duration::from_micros(50));
-    }
+    child.wait_for_peer(tid, phase, excluded);
     child.trace.push_str(&format!(
-        "peer completed while target={target:#x} stayed stopped\n"
+        "peer {} while target={target:#x} stayed stopped\n",
+        if excluded {
+            "blocked before guest store"
+        } else {
+            "completed"
+        }
     ));
     ptrace::request(api::PTRACE_CONT, tid, 0, 0).unwrap();
     child.finish();

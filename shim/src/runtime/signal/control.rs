@@ -4,14 +4,27 @@ use crate::runtime::context::SignalContext;
 use std::os::fd::OwnedFd;
 
 impl Slot {
+    pub(super) fn receivers(&self) -> [Option<&pipe::ThreadReceiver>; 3] {
+        // SAFETY: 接收端只归当前线程，替换时屏蔽全部托管信号；handler只读已发布值。
+        unsafe {
+            [
+                (&*self.receiver.get()).as_ref(),
+                (&*self.local.get()).as_ref(),
+                (&*self.atomic_receiver.get()).as_ref(),
+            ]
+        }
+    }
+
+    pub(super) fn has_atomic_receiver(&self) -> bool {
+        // SAFETY: 同receivers，只有本线程在屏蔽区间改变该Option。
+        unsafe { (&*self.atomic_receiver.get()).is_some() }
+    }
+
     fn receive(&self) -> bool {
         let mut received = false;
         // 标准 SIGCHLD 会合并多个来源，不能按一个 si_fd 只读其中一边。
         // 每个来源各一次有界 read；没有通知的入场不会调用本方法。
-        for receiver in [self.receiver.get(), self.local.get()] {
-            let Some(receiver) = (unsafe { &*receiver }) else {
-                continue;
-            };
+        for receiver in self.receivers().into_iter().flatten() {
             let error = match receiver.drain() {
                 pipe::Drain::Empty => continue,
                 pipe::Drain::Read(_) | pipe::Drain::Interrupted => 0,
@@ -34,18 +47,18 @@ impl Slot {
 
 impl Registration {
     pub(in crate::runtime) fn bind_interrupt(&mut self, fd: OwnedFd) -> io::Result<()> {
-        let slot = unsafe { self.slot.as_ref() };
+        let slot = self.slot();
+        // SAFETY: 当前线程仅查询已发布接收端，替换发生在后面的屏蔽区间。
         if unsafe { &*slot.receiver.get() }.is_some() {
             return Err(io::Error::from_raw_os_error(libc::EALREADY));
         }
         let mask = mask::Mask::block()?;
         let receiver = pipe::ThreadReceiver::bind(fd)?;
-        // 六个可能读取 receiver 的托管信号均已屏蔽；此后 receiver 在
-        // TLS 活期内不移动/替换，其余五位在冷绑定结束时恢复原状态。
+        // SAFETY: 六个托管信号均被Mask屏蔽，且当前线程拥有唯一写入权。
         unsafe { *slot.receiver.get() = Some(receiver) };
-        self.previous_blocked.get_or_insert(mask.was_blocked());
         slot.receive(); // arm 不重放旧边沿，发布后补读绑定前的数据/EOF。
         let error = slot.error.load(Ordering::Acquire);
+        self.previous_blocked.get_or_insert(mask.was_blocked());
         if error != 0 {
             return Err(io::Error::from_raw_os_error(error));
         }
@@ -54,7 +67,8 @@ impl Registration {
     }
 
     pub(in crate::runtime) fn create_wake(&mut self) -> io::Result<wake::Wake> {
-        let slot = unsafe { self.slot.as_ref() };
+        let slot = self.slot();
+        // SAFETY: 当前线程仅查询已经发布的local接收端。
         if unsafe { &*slot.local.get() }.is_some() {
             return Err(io::Error::from_raw_os_error(libc::EALREADY));
         }
@@ -66,10 +80,11 @@ impl Registration {
         }
         let (writer, reader) = wake::Wake::pair()?;
         let receiver = pipe::ThreadReceiver::bind_local(reader)?;
+        // SAFETY: 当前线程已屏蔽全部会读取接收端的托管信号。
         unsafe { *slot.local.get() = Some(receiver) };
-        self.previous_blocked.get_or_insert(true);
         slot.receive();
         let error = slot.error.load(Ordering::Acquire);
+        self.previous_blocked.get_or_insert(true);
         if error != 0 {
             return Err(io::Error::from_raw_os_error(error));
         }
@@ -77,10 +92,39 @@ impl Registration {
         Ok(writer)
     }
 
+    fn install_atomic_wake(&mut self) -> io::Result<()> {
+        let slot = self.slot();
+        let (writer, reader) = wake::Wake::pair()?;
+        let receiver = pipe::ThreadReceiver::bind_local(reader)?;
+        // SAFETY: 调用者在登记/替换接收端期间屏蔽所有托管信号，Slot仍由本线程持有。
+        unsafe {
+            *slot.atomic_receiver.get() = Some(receiver);
+        }
+        self.atomic.set_wake(writer);
+        Ok(())
+    }
+
+    pub(super) fn prepare_atomic_process(&mut self) -> io::Result<()> {
+        let forked = self.atomic.reset_after_fork();
+        let slot = self.slot();
+        // SAFETY: 公共控制源只在本线程的屏蔽区间发布，此处没有并发写入者。
+        let bound = unsafe { (&*slot.receiver.get()).is_some() || (&*slot.local.get()).is_some() };
+        if bound && (forked || !slot.has_atomic_receiver()) {
+            let _mask = mask::Mask::block()?;
+            // SAFETY: 托管信号已屏蔽；fork继承的OFD仍归父线程，必须创建新接收端，
+            // 不能通过修改继承OFD的owner重定向父进程通知。
+            unsafe {
+                *slot.atomic_receiver.get() = None;
+            }
+            self.install_atomic_wake()?;
+        }
+        Ok(())
+    }
+
     /// 必须在读取当前 Context.Interrupt 之前确认旧通知；run 本身不清
     /// pending，否则会丢掉最后一次共享检查与 native entry 之间的通知。
     pub(in crate::runtime) fn acknowledge_interrupt(&mut self) -> io::Result<bool> {
-        let slot = unsafe { self.slot.as_ref() };
+        let slot = self.slot();
         let pending = slot.pending.swap(0, Ordering::AcqRel) != 0;
         // 静默路径不进内核。真实 Read 会重新置 pending，下一次再消费一批，
         // 只有读到 AGAIN 才保持清零；读后不能再清，避免覆盖嵌套新通知。
@@ -97,26 +141,35 @@ impl Registration {
         let Some(key) = OWNER.get().and_then(|result| result.as_ref().ok()) else {
             return std::ptr::null_mut();
         };
+        // SAFETY: 成功创建的key在进程生命周期内保持有效，不会被删除或复用。
         unsafe { libc::pthread_getspecific(*key).cast() }
     }
 
     /// 已绑定的执行线程把 SIGCHLD 留给既定控制用途；未绑定宿主线程
     /// 仍走原生 handler 链。这里只读一批，不依赖 si_code 的异步 union。
     pub(super) unsafe fn control(raw: *mut libc::c_void) -> bool {
+        // SAFETY: TLS在节点释放前清除；清除失败时保留inactive节点。
         let Some(slot) = (unsafe { Self::current().as_ref() }) else {
             return false;
         };
-        if unsafe { &*slot.receiver.get() }.is_none() && unsafe { &*slot.local.get() }.is_none() {
+        if slot
+            .receivers()
+            .into_iter()
+            .all(|receiver| receiver.is_none())
+        {
             return false;
         }
         if !slot.receive() && slot.pending.load(Ordering::Acquire) == 0 {
             return true;
         }
+        // SAFETY: 当前线程被信号暂停，已发布Active的栈帧在本handler返回前存活。
         let Some(active) = (unsafe { slot.active.load(Ordering::Acquire).as_ref() }) else {
             return true;
         };
+        // SAFETY: raw来自本次SA_SIGINFO回调，handler独占内核提供的ucontext。
         let raw = unsafe { &mut *raw.cast::<libc::ucontext_t>() };
         let pc = raw.uc_mcontext.pc;
+        // SAFETY: 活产物由暂停的调用保留；这里只有同线程只读查询。
         let offset = unsafe { active.offset(pc) };
         if offset.is_none() && !asm::entry_abortable(pc) {
             // Rust/prefix/leave 都继续正常执行；prefix 检查 sticky pending，
@@ -129,8 +182,10 @@ impl Registration {
             // SAFETY: 当前执行者与信号现场在同线程恢复期间保持存活。
             && let Err(error) = unsafe { active.recover(&mut context, offset, false) }
         {
+            // SAFETY: active已经撤下，当前handler独占本次调用的错误槽。
             unsafe { *active.failed.get() = Some(error) };
         }
+        // SAFETY: host保存区仍归被暂停的调用，按同一Frame重定向至固定离场入口。
         unsafe { active.redirect(&mut context, true) };
         true
     }

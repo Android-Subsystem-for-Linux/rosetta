@@ -1,4 +1,5 @@
 //! 内部 FASYNC 唤醒的真实执行、双源合并与退出；不使用数字 TID 发信号。
+mod atomic;
 mod coalescing;
 mod execution;
 mod fixture;

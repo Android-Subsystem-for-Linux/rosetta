@@ -25,7 +25,7 @@ impl Compiler {
             return Ok(());
         }
         dynasm!(self.code; .arch aarch64; mov x23, x16);
-        self.x64_atomic_reader_enter(instruction, preserve);
+
         self.x64_atomic_fence(locked);
         let unaligned = self.code.new_dynamic_label();
         let finish = self.code.new_dynamic_label();
@@ -38,8 +38,8 @@ impl Compiler {
         self.x64_wide_rmw(instruction, Width::Double, locked, fallback)?;
         dynasm!(self.code; .arch aarch64; b =>finish; =>fallback);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        self.x64_atomic_reader_exit();
-        self.x64_atomic_writer_enter(instruction, preserve);
+
+        self.x64_atomic_begin_exclusive(instruction, preserve)?;
         dynasm!(self.code; .arch aarch64; mov x16, x23);
         self.x64_write_probe(instruction, 8, true);
         self.x64_atomic_read(instruction, Width::Double, preserve, 25)?;
@@ -53,7 +53,7 @@ impl Compiler {
             Width::Double,
         );
         self.x64_atomic_fence(locked);
-        self.x64_atomic_writer_exit();
+
         self.x64_cmpxchg8b_finish(instruction, X64AtomicOutcome::Always)?;
         self.code.dynamic_label(finish);
         Ok(())
@@ -76,7 +76,7 @@ impl Compiler {
                 Width::Double,
             );
             self.x64_atomic_fence(locked);
-            self.x64_atomic_reader_exit();
+
             dynasm!(self.code; .arch aarch64; mov x17, x26);
             self.x64_atomic_completion(
                 instruction,
@@ -111,7 +111,7 @@ impl Compiler {
                 X64AtomicOutcome::Store { status: 17 },
                 Width::Double,
             );
-            self.x64_atomic_reader_exit();
+
             self.x64_cmpxchg8b_finish(instruction, X64AtomicOutcome::Store { status: 17 })?;
         }
         Ok(())

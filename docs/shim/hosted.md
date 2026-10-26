@@ -59,7 +59,7 @@ sequenceDiagram
 
 暂停等待使用命令字上的 futex，没有周期超时。任何映射结果（包括部分失败）都在恢复前清空原生索引；地址空间不可继续时先置不可撤销的停止。
 
-每次从 Rust 入场的顺序是：确认旧通知 → 检查暂停/停止 → 读取并清除 ThreadContext.Interrupt → 原生入口。晚于检查到达的通知由待处理标记接住；内部的 Interrupted 保留 Context token，已形成的 syscall/故障照常回交。
+每次从 Rust 入场的顺序是：确认旧通知 → 检查暂停/停止 → 读取并清除 ThreadContext.Interrupt → 原生入口。原生调用另持有[进程内原子排他](codegen.md#x64-原子访存)的会话许可；它覆盖普通访存，外层 RunControl 继续负责取码与映射稳定性，两者不修改共享 ThreadContext 协议。晚于检查到达的通知由待处理标记接住；内部的 Interrupted 保留 Context token，已形成的 syscall/故障照常回交。
 
 关闭先置停止、取消未消费的 Start、shutdown 控制端点，再重复条件唤醒和内部通知，直到所有线程真实退出后逐一 join。无法兑现停止且仍有活读者时真实终止角色，不释放活线程正在使用的映射。
 

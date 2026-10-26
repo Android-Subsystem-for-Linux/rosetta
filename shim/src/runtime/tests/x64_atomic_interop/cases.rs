@@ -19,20 +19,22 @@ struct OperationCase {
     registers: &'static [RegisterCase],
 }
 
+const XADD: OperationCase = OperationCase {
+    name: "xadd",
+    bytes: &[0xf0, 0x48, 0xf, 0xc1, 0x13],
+    source: 1,
+    flags: 0x202,
+    results: [1, PEER_VALUE + 1],
+    result_flags: [0x202, 0x202],
+    registers: &[RegisterCase {
+        index: 2,
+        input: 1,
+        results: [0, PEER_VALUE],
+    }],
+};
+
 const OPERATIONS: &[OperationCase] = &[
-    OperationCase {
-        name: "xadd",
-        bytes: &[0xf0, 0x48, 0xf, 0xc1, 0x13],
-        source: 1,
-        flags: 0x202,
-        results: [1, PEER_VALUE + 1],
-        result_flags: [0x202, 0x202],
-        registers: &[RegisterCase {
-            index: 2,
-            input: 1,
-            results: [0, PEER_VALUE],
-        }],
-    },
+    XADD,
     OperationCase {
         name: "add",
         bytes: &[0xf0, 0x48, 0x1, 0x13],
@@ -276,7 +278,7 @@ const OPERATIONS: &[OperationCase] = &[
 pub(super) struct Scenario {
     operation: &'static OperationCase,
     pub lse: bool,
-    pub unaligned: bool,
+    pub offset: u64,
     pub peer_inside: bool,
 }
 
@@ -286,11 +288,11 @@ impl Scenario {
             .iter()
             .flat_map(|operation| {
                 [false, true].into_iter().flat_map(move |lse| {
-                    [false, true].into_iter().flat_map(move |unaligned| {
+                    [0, 1].into_iter().flat_map(move |offset| {
                         [false, true].into_iter().map(move |peer_inside| Self {
                             operation,
                             lse,
-                            unaligned,
+                            offset,
                             peer_inside,
                         })
                     })
@@ -298,14 +300,27 @@ impl Scenario {
             })
             .collect()
     }
+    pub fn crossing() -> Vec<Self> {
+        [false, true]
+            .into_iter()
+            .flat_map(|lse| {
+                [15, 63, 4093].into_iter().map(move |offset| Self {
+                    operation: &XADD,
+                    lse,
+                    offset,
+                    peer_inside: true,
+                })
+            })
+            .collect()
+    }
     pub fn name(&self) -> String {
         format!(
             "{}-{}-{}-{}",
-            self.operation.name, self.lse, self.unaligned, self.peer_inside
+            self.operation.name, self.lse, self.offset, self.peer_inside
         )
     }
     pub fn slot(&self) -> u64 {
-        0x4000 + u64::from(self.unaligned)
+        0x4000 + self.offset
     }
     pub fn bytes(&self) -> &[u8] {
         self.operation.bytes
@@ -320,6 +335,9 @@ impl Scenario {
             state.gpr[register.index] = register.input;
         }
         state
+    }
+    pub fn crosses_atomic_range(&self) -> bool {
+        (self.slot() & 15) + 8 > 16
     }
     pub fn peer_displacement(&self) -> u8 {
         if self.peer_inside {

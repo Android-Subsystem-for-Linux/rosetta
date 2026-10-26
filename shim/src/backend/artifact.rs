@@ -27,6 +27,7 @@ pub struct Artifact {
     pub(super) instruction_count: usize,
     pub(super) layouts: Vec<Layout>,
     pub(super) chain_offset: Option<u32>,
+    pub(super) atomic_resumes: Vec<(u64, u32)>,
 }
 
 impl Artifact {
@@ -49,6 +50,7 @@ impl Artifact {
             instruction_count: self.instruction_count,
             layouts: self.layouts.clone(),
             chain_offset: self.chain_offset,
+            atomic_resumes: self.atomic_resumes.clone(),
         }
     }
     pub fn source(&self) -> &Source {
@@ -72,6 +74,22 @@ impl Artifact {
     )]
     pub(crate) fn chain_offset(&self) -> Option<u32> {
         self.chain_offset
+    }
+    #[cfg_attr(
+        not(all(
+            target_arch = "aarch64",
+            any(target_os = "android", target_os = "linux")
+        )),
+        expect(
+            dead_code,
+            reason = "atomic continuations are consumed by the native runtime"
+        )
+    )]
+    pub(crate) fn atomic_resume(&self, pc: u64) -> Option<u32> {
+        self.atomic_resumes
+            .binary_search_by_key(&pc, |(pc, _)| *pc)
+            .ok()
+            .map(|index| self.atomic_resumes[index].1)
     }
     pub fn deferred(&self) -> &[u64] {
         &self.deferred

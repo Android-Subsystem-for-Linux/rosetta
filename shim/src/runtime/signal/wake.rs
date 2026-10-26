@@ -1,5 +1,8 @@
 //! 进程内的线程唤醒端；内核保存接收 task 身份，不发送到缓存的数字 TID。
-use std::{io, os::fd::OwnedFd};
+use std::{
+    io,
+    os::fd::{AsFd, BorrowedFd, OwnedFd},
+};
 
 /// 只交给控制端持有，接收端仅由目标原生线程的 Registration 拥有。
 /// 最后关闭会使接收端观察到 EOF；它是控制来源失败，不是 guest 中断。
@@ -27,13 +30,23 @@ impl Wake {
     /// socket 缓冲等待，不能保证内核分配或 Unix GC 的绝对最长延迟。
     /// 此方法只在普通控制线程调用，不在 handler 或每次 guest 入场调用。
     pub fn notify(&self) -> io::Result<()> {
+        Self::notify_descriptor(self.fd.as_fd())
+    }
+
+    pub(in crate::runtime) fn notify_descriptor(fd: BorrowedFd<'_>) -> io::Result<()> {
         let flags = rustix::net::SendFlags::DONTWAIT | rustix::net::SendFlags::NOSIGNAL;
-        match rustix::net::send(&self.fd, &[1], flags)? {
+        match rustix::net::send(fd, &[1], flags)? {
             1 => Ok(()),
             _ => Err(io::Error::new(
                 io::ErrorKind::WriteZero,
                 "empty control notification",
             )),
         }
+    }
+}
+
+impl AsFd for Wake {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
     }
 }

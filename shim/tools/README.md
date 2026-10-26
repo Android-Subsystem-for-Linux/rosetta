@@ -5,7 +5,7 @@
 | 命令 | 内容 |
 |---|---|
 | `./gradlew :shim:check --warning-mode fail` | 宿主 `cargo test` 与 ABI 一致性检查；根 `qualityCheck` 另含 Android Clippy |
-| `bash shim/tools/device-tests.sh SERIAL REPORT MASK [--release \| --binary PATH] [TEST_ARGS...]` | 构建库测试或复用指定的冻结二进制，在真机执行并取回发射物，用 `inspect-emission.py` 逐条反汇编；测试参数原样传给测试二进制。报告保留原始发射物 `emission.tar.gz` 与检查结论 `emission-inspection.json`，反汇编在临时目录展开、检查后删除 |
+| `bash shim/tools/device-tests.sh SERIAL REPORT MASK [--release \| --binary PATH] [--env NAME=VALUE] [TEST_ARGS...]` | 构建库测试或复用指定的冻结二进制，在真机执行并取回发射物，用 `inspect-emission.py` 检查全部实际发射字节，完全相同的机器码复用解码结果，原始发射文件全部保留；测试参数原样传给测试二进制。报告保留原始发射物 `emission.tar.gz` 与检查结论 `emission-inspection.json`，反汇编在临时目录展开、检查后删除 |
 | `bash shim/tools/hosted-tests.sh SERIAL REPORT ROOTFS [MASK] -- PROG ARGS` | Go Sentry/appfs 与 shim Executor 运行调用方提供的普通 rootfs 程序，见 [hosted-tests](hosted-tests/README.md) |
 | `bash shim/tools/queue-tests.sh`、`syscall-tests.sh`、`control-tests.sh` | 与未修改的 Go contextQueue、syscall 线程、控制驱动真实互通，见 [queue-tests](queue-tests/README.md)、[syscall-tests](syscall-tests/README.md) |
 | `python3 shim/tools/abi/generate.py [--check]` | 从 Go systrap 声明重新生成 `runtime::abi` 共享布局 |
@@ -43,7 +43,7 @@ x64 原子操作的完整设备诊断：
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_atomic --include-ignored
 ```
 
-包括各指令族的真实通知、`x64_atomic_interop` 的原生 CASPAL 对齐检查，以及硬件断点控制的普通 MOV 竞争：在实际提交词前暂停原子线程，让另一个执行线程完成字段内或邻接字节的普通写入，再检查两种合法串行顺序与完整 Frame。该交错要求普通写者能在原子线程暂停期间完成；不能用它的等待超时证明未来排他慢路径错误。跨 16 字节的已知限制见[原子访存](../../docs/shim/codegen.md#x64-原子访存)。
+包括各指令族的真实通知、`x64_atomic_interop` 的原生 CASPAL 对齐检查，以及硬件断点控制的普通 MOV 竞争：在实际提交词前暂停原子线程，让另一个执行线程完成字段内或邻接字节的普通写入，再检查两种合法串行顺序与完整 Frame。同一原生原子范围内，普通写者先完成；跨范围时，确认普通写者已经等待运行时发布的排他状态，再恢复原子线程，普通写者随后完成。等待超时不能当作原子语义通过。跨 16 字节的已知限制见[原子访存](../../docs/shim/codegen.md#x64-原子访存)。
 
 条件查询的成本与布局诊断：
 
@@ -53,3 +53,11 @@ bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_flags::cost::incoming_lay
 ```
 
 成本探针分列编译、发布、每种记录首次进场、稳态墙钟和线程 CPU 时间。每次进场执行64个条件查询，输入复位与入退场包含在执行计时内；空入退场单列，不相减。编译/发布对每个条件只测一次，各记录行中的相同值不能当作重复样本。布局探针只改变恒真分支跳过的 MOV 数量，实际执行的查询与寄存器结果相同。两者都是独立原生测试进程内的机制诊断，没有原生 x64 或 Box64 对照，不代表普通程序性能；`--release` 和 CPU 掩码必须单独记录。
+
+原生C ABI与执行端入退场的独立成本诊断（单核、非整程序）：
+
+```bash
+bash shim/tools/device-tests.sh SERIAL REPORT 80 --release --env SHIM_BENCH_CPU=7 boundary_cost::boundary_cost_probe --ignored
+```
+
+CPU编号必须对应显式掩码；`--env`可重复，变量只传给本次设备测试进程。该探针记录原生与执行端的墙钟成本，包含输入复位与入退场，没有从结果扣除空交接；不能替代完整DBT协议、系统调用或整程序测量。

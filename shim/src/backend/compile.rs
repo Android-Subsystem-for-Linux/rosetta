@@ -115,6 +115,7 @@ impl Compiler {
         deferred: Vec<u64>,
     ) -> Result<Artifact, CompileError> {
         let chain_offset = self.chain_offset()?;
+        let atomic_resumes = self.atomic_resume_offsets()?;
         let mut layouts: Vec<_> = self.layouts.into_iter().collect();
         layouts.sort_unstable_by_key(|(_, index)| *index);
         let layouts = layouts.into_iter().map(|(layout, _)| layout).collect();
@@ -132,6 +133,7 @@ impl Compiler {
             instruction_count,
             layouts,
             chain_offset,
+            atomic_resumes,
         })
     }
 
@@ -162,6 +164,7 @@ impl Compiler {
             code,
             labels,
             local_returns,
+            atomic_resumes: BTreeMap::new(),
             points: Vec::new(),
             isa: source.isa(),
             x64_address_width: target.x64_address_width(),
@@ -197,6 +200,7 @@ impl Compiler {
             compiler.exit(ExitKind::StackAlignment, Value::Immediate(pc), length)?;
         }
         compiler.finish_returns();
+        compiler.finish_atomic_resumes()?;
         compiler.finish_x64_conditions();
         compiler.finish_x64_faults()?;
         compiler.finish_native(entry_pc);
@@ -229,10 +233,27 @@ impl Compiler {
                 self.x64_deferred_dirty = true;
             }
             self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+            let atomic =
+                self.isa == Isa::X64 && Self::needs_atomic_exclusion(&instruction.operation);
+            if atomic {
+                let carry = match instruction.operation {
+                    Operation::X64LockedCarry { .. }
+                    | Operation::X64LockedUnary {
+                        kind: UnaryKind::Inc | UnaryKind::Dec,
+                        ..
+                    } => self.known_flags,
+                    _ => None,
+                };
+                self.atomic_resume_at(instruction.pc, carry);
+            }
             if self.isa == Isa::X64 {
                 self.x64_publish_deferred(&instruction.operation);
             }
             self.emit(instruction)?;
+            if atomic {
+                self.x64_atomic_complete(instruction)?;
+                self.atomic_resume_at(instruction.next_pc(), None);
+            }
             if self.isa == Isa::X64 && !Self::x64_keeps_deferred(&instruction.operation) {
                 self.x64_deferred_dirty = true;
             }

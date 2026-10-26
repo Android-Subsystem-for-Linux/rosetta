@@ -6,20 +6,30 @@ use crate::{
 };
 
 impl Registration {
+    pub(in crate::runtime) fn exclusive(&self) -> io::Result<super::super::atomic_sync::Exclusive> {
+        self.atomic.exclusive()
+    }
+
+    /// # Safety
+    /// 产物、Frame、窗口和可选目录须保持存活；exclusive只由持有排他许可的调用传入。
     #[inline]
     pub(in crate::runtime) unsafe fn execute(
         &mut self,
         executable: &Executable,
         frame: &mut Frame,
         address: u64,
+        exclusive: bool,
         message: Option<&AtomicU32>,
         native: Option<(&NativeCache, &mut NativeSession)>,
     ) -> io::Result<Option<Stop>> {
-        self.atomic.enter();
-        let slot = unsafe { self.slot.as_ref() };
-        let error = slot.error.load(Ordering::Acquire);
+        let error = self.slot().error.load(Ordering::Acquire);
         if error != 0 {
             return Err(io::Error::from_raw_os_error(error));
+        }
+        self.prepare_atomic_process()?;
+        let slot = self.slot();
+        if !exclusive {
+            self.atomic.enter()?;
         }
         let active = Active {
             executable: AtomicPtr::new(std::ptr::from_ref(executable).cast_mut()),
@@ -42,17 +52,19 @@ impl Registration {
             stamps,
             session,
             scratch: UnsafeCell::new([0; 13]),
-            atomic_shared: self.atomic.shared(),
-            atomic_reader: self.atomic.reader(),
-            atomic_owner: self.atomic.owner(),
+            atomic_exclusive: u64::from(exclusive),
         };
         slot.active
             .store((&active as *const Active).cast_mut(), Ordering::Release);
         let target = executable.artifact.target();
         let dit = frame.isa() == crate::source::Isa::A64 && target.guest_a64().dit();
+        // SAFETY: 本栈帧保留Active和NativeControl，发布产物已核对目标特性；同步信号可恢复。
         let pstate = unsafe { asm::enter(active.frame, address, dit, &entry) };
-        self.atomic.release();
+        if !exclusive {
+            self.atomic.release();
+        }
         slot.active.store(std::ptr::null_mut(), Ordering::Release);
+        // SAFETY: native已返回且active已撤下，同线程handler不再改写本次结果。
         if let Some(error) = unsafe { *active.failed.get() } {
             return Err(io::Error::other(error));
         }
@@ -60,6 +72,7 @@ impl Registration {
         if error != 0 {
             return Err(io::Error::from_raw_os_error(error));
         }
+        // SAFETY: 与failed相同，当前线程独占已经停止的调用结果。
         if let Some(fault) = unsafe { *active.fault.get() } {
             return Ok(Some(Stop::Fault(fault)));
         }

@@ -1,5 +1,6 @@
 //! x64 near 控制转移：完整目标与精确提交，CALL/RET 使用真实 guest 栈。
 mod atomic;
+pub(in crate::backend) use atomic::AtomicResume;
 mod bit_test;
 mod bitcount;
 mod bmi;

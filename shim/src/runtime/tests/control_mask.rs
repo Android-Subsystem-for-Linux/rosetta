@@ -27,6 +27,7 @@ fn all_managed_mask_combinations_bind_and_restore_only_the_control_bit() {
         return;
     }
     let original = Snapshot::query();
+    let code = executable(Isa::A64, &0xd503_201fu32.to_le_bytes());
     for combination in 0..32 {
         for blocked in [false, true] {
             let before = original.configured(combination, blocked);
@@ -41,6 +42,13 @@ fn all_managed_mask_combinations_bind_and_restore_only_the_control_bit() {
                 "combination={combination} CHLD={blocked} after bind"
             );
             assert!(!execution.acknowledge_interrupt().unwrap());
+            let mut state = frame(Isa::A64);
+            // SAFETY: 已发布的NOP不访问guest内存；所有Frame和代码都保持存活。
+            assert_eq!(
+                unsafe { execution.run(&code, &mut state, 0) }.unwrap(),
+                Stop::Boundary(ExitKind::Fallthrough)
+            );
+            assert_eq!(Snapshot::query().bits(), expected.bits());
             drop(execution);
             assert_eq!(
                 Snapshot::query().bits(),
@@ -94,12 +102,19 @@ fn dropping_a_bound_owner_preserves_later_caller_changes_outside_control() {
         return;
     }
     let original = Snapshot::query();
+    let code = executable(Isa::A64, &0xd503_201fu32.to_le_bytes());
     for blocked in [false, true] {
         let before = original.configured(0b10101, blocked);
         before.apply();
         let mut execution = ExecutionThread::new().unwrap();
         let (reader, writer) = Fixture::pipe(true);
         execution.bind_interrupt(reader).unwrap();
+        let mut state = frame(Isa::A64);
+        // SAFETY: 已发布的NOP无guest访存，首次执行建立私有排他通知源。
+        assert_eq!(
+            unsafe { execution.run(&code, &mut state, 0) }.unwrap(),
+            Stop::Boundary(ExitKind::Fallthrough)
+        );
         let changed = before
             .configured(0b01010, false)
             .with(libc::SIGUSR1, false)

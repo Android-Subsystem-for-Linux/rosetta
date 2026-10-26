@@ -22,7 +22,7 @@ impl Compiler {
             return Ok(());
         }
         dynasm!(self.code; .arch aarch64; mov x23, x16);
-        self.x64_atomic_reader_enter(instruction, preserve);
+
         self.x64_atomic_fence(true);
         let unaligned = self.code.new_dynamic_label();
         let finish = self.code.new_dynamic_label();
@@ -43,8 +43,8 @@ impl Compiler {
             self.x64_wide_rmw(instruction, width, true, fallback)?;
             dynasm!(self.code; .arch aarch64; b =>finish; =>fallback);
             self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-            self.x64_atomic_reader_exit();
-            self.x64_atomic_writer_enter(instruction, preserve);
+
+            self.x64_atomic_begin_exclusive(instruction, preserve)?;
             dynasm!(self.code; .arch aarch64; mov x16, x23);
             self.x64_write_probe(instruction, width.bits() / 8, true);
             self.x64_atomic_read(instruction, width, preserve, 25)?;
@@ -58,7 +58,7 @@ impl Compiler {
                 width,
             );
             self.x64_atomic_fence(true);
-            self.x64_atomic_writer_exit();
+
             self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
             self.code.dynamic_label(finish);
         }
@@ -94,7 +94,7 @@ impl Compiler {
             self.x64_atomic_fence(true);
             dynasm!(self.code; .arch aarch64; cmp x25, x17);
             self.conditional_branch(ConditionalBranch::Flags(1), retry);
-            self.x64_atomic_reader_exit();
+
             self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
             dynasm!(self.code; .arch aarch64; b =>done; =>retry);
             self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
@@ -121,7 +121,7 @@ impl Compiler {
             );
             self.x64_atomic_fence(true);
             self.x64_locked_unary_value(kind, width, 16);
-            self.x64_atomic_reader_exit();
+
             self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         }
 
@@ -162,7 +162,7 @@ impl Compiler {
             X64AtomicOutcome::Store { status: 17 },
             width,
         );
-        self.x64_atomic_reader_exit();
+
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
 
         Ok(())

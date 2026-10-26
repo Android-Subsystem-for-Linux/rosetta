@@ -42,6 +42,9 @@ pub enum ExitKind {
     X64StackFault,
     /// x64 除零或商超出目的位宽；保留本指令 PC 并报告 SIGFPE。
     X64DivideError,
+    /// shim 内部的排他单指令请求与完成，不交给 Sentry。
+    AtomicBegin,
+    AtomicComplete,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -65,6 +68,8 @@ impl ExitKind {
             Self::X64GeneralProtection => (10, 0),
             Self::X64StackFault => (11, 0),
             Self::X64DivideError => (12, 0),
+            Self::AtomicBegin => (13, 0),
+            Self::AtomicComplete => (14, 0),
             Self::CacheInvalidate { address } => (
                 8,
                 match address {
@@ -102,6 +107,8 @@ impl ExitKind {
             10 => Self::X64GeneralProtection,
             11 => Self::X64StackFault,
             12 => Self::X64DivideError,
+            13 => Self::AtomicBegin,
+            14 => Self::AtomicComplete,
             _ => return Err(InvalidExit),
         };
         let length = (value >> 8) as u8;

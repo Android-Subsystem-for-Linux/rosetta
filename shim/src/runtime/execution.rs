@@ -19,7 +19,7 @@ pub struct ExecutionThread {
 
 impl ExecutionThread {
     /// 在实际执行线程中接管并绑定 Sentry 的非阻塞控制 pipe。
-    /// 成功后该线程将 SIGCHLD 专用于控制，注销时恢复原 mask 这一位。
+    /// 成功后该线程将SIGCHLD专用于控制，注销时恢复原mask这一位。
     pub fn bind_interrupt(&mut self, fd: OwnedFd) -> io::Result<()> {
         self.registration.bind_interrupt(fd)
     }
@@ -59,7 +59,8 @@ impl ExecutionThread {
     /// 含 cache 指令时，平移须保留 CTR_EL0 的缓存行及 DCZID_EL0 的清零块对齐。
     /// 程序须能终止，或已绑定控制 pipe 且有外部通知来源。受控执行线程须屏蔽本模块
     /// 未托管的异步信号，避免通知藏在不受控宿主 handler 内后直接返回 guest。
-    /// 同步故障返回 Fault，原生控制返回 Interrupted。
+    /// 同步故障返回Fault，原生控制及排他协调的暂停返回Interrupted；调用方按恢复PC续跑。
+    /// 未绑定控制源的有限片段可执行，但排他操作须等待它自然返回。
     /// x64 当前保留 RFLAGS.TF/AC 的值，但尚未实现单步与 alignment-check 事件；
     /// 调用方不能依赖这些事件。本入口不提供 CET、MPX 或 Linux x64 Hosted ABI。
     /// x64 跨页写要求调用期间映射、权限和后备文件长度稳定；数据可以并发改变，
@@ -105,27 +106,69 @@ impl ExecutionThread {
                 .cast::<u8>()
                 .add(executable.offset)
         };
-        let stop = unsafe {
-            self.registration.execute(
-                executable,
-                frame,
-                address as u64,
-                message,
-                native.map(|cache| (cache, &mut self.native)),
-            )
-        };
-        frame.host_sp = 0;
-        frame.entry = 0;
-        frame.control = 0;
-        if let Some(stop) = stop? {
-            return Ok(stop);
-        }
-        Self::boundary(frame)
+        // SAFETY: 与外层run相同的产物/窗口活期，所有后续入口均来自该已发布产物。
+        unsafe { self.execute_native(executable, frame, address as u64, message, native) }
     }
 
-    fn boundary(frame: &mut Frame) -> io::Result<Stop> {
+    unsafe fn execute_native(
+        &mut self,
+        executable: &Executable,
+        frame: &mut Frame,
+        base: u64,
+        message: Option<&AtomicU32>,
+        native: Option<&NativeCache>,
+    ) -> io::Result<Stop> {
+        let original_exit = frame.exit;
+        let mut address = base;
+        let mut exclusive = None;
+        loop {
+            // SAFETY: 外层调用保留同一产物、Frame和窗口；备用入口由该产物生成。
+            let result = unsafe {
+                self.registration.execute(
+                    executable,
+                    frame,
+                    address,
+                    exclusive.is_some(),
+                    message,
+                    native.map(|cache| (cache, &mut self.native)),
+                )
+            };
+            frame.host_sp = 0;
+            frame.entry = 0;
+            frame.control = 0;
+            if let Some(stop) = result? {
+                if matches!(
+                    ExitKind::decode(frame.exit),
+                    Ok((ExitKind::AtomicBegin | ExitKind::AtomicComplete, _))
+                ) {
+                    frame.exit = original_exit;
+                }
+                return Ok(stop);
+            }
+            let (kind, _) = ExitKind::decode(frame.exit).map_err(io::Error::other)?;
+            match kind {
+                ExitKind::AtomicBegin => {
+                    frame.exit = original_exit;
+                    exclusive = Some(self.registration.exclusive()?);
+                }
+                ExitKind::AtomicComplete => {
+                    frame.exit = original_exit;
+                    drop(exclusive.take());
+                }
+                _ => return Self::boundary(frame, kind),
+            }
+            let offset = executable
+                .artifact()
+                .atomic_resume(frame.pc)
+                .ok_or_else(|| {
+                    io::Error::other(format!("missing atomic continuation: pc={:#x}", frame.pc))
+                })?;
+            address = base + u64::from(offset);
+        }
+    }
+
+    fn boundary(frame: &mut Frame, kind: ExitKind) -> io::Result<Stop> {
         frame.materialize_flags().map_err(io::Error::other)?;
-        let (kind, _) = ExitKind::decode(frame.exit).map_err(io::Error::other)?;
         if matches!(
             kind,
             ExitKind::X64GeneralProtection | ExitKind::X64StackFault
