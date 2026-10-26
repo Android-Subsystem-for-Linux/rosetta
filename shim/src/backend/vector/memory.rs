@@ -27,15 +27,13 @@ impl Compiler {
         match direction {
             MemoryDirection::Load => {
                 self.vector_load(instruction, width);
-                let layout = self.layout(Layout {
-                    complete_vector: Some(VectorCompletion::Move {
+                self.vector_capture(
+                    instruction,
+                    VectorCompletion::Move {
                         destination: register,
                         source: 16,
-                    }),
-                    ..Layout::default()
-                });
-                self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
+                    },
+                );
                 self.vector_move(register, 16, SimdWidth::Quad)?;
             }
             MemoryDirection::Store => {
@@ -98,5 +96,18 @@ impl Compiler {
             _ => unreachable!("validated transfer width"),
         };
         self.code.push_u32(word);
+    }
+
+    pub(super) fn vector_capture(
+        &mut self,
+        instruction: &Instruction,
+        completion: VectorCompletion,
+    ) {
+        let layout = self.layout(Layout {
+            complete_vector: Some(completion),
+            ..Layout::default()
+        });
+        self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
+        dynasm!(self.code; .arch aarch64; dmb ish);
     }
 }

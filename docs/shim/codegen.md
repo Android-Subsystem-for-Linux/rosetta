@@ -87,7 +87,7 @@ XADD、CMPXCHG、内存 XCHG、LOCK 整数运算、BTS/BTR/BTC 和 CMPXCHG8B 按
 
 **保证范围是同进程、经 shim 登记的原生执行会话。** 外部进程和未参与执行许可的原生访问者不受此排他机制约束，跨进程共享的跨范围原子仍未解决。单个原生原子范围内的 CAS/独占操作保持硬件原子性；不能据此宣称完整跨进程 LOCK 语义已经验收。
 
-## x64 SSE/SSE2 数据路径
+## x64 SIMD 数据路径
 
 x64的XMM0–15固定驻留在原生V0–15，Frame.q的其余16个槽用于A64的Q16–31，不在x64执行时装入或写回。V16–31供x64发射器暂用；故障恢复只接收16个XMM的架构值，不能把临时向量暴露成guest状态。A64仍装入、保存和恢复全部32个Q；两种ISA复用现有入退场分支，没有新增向量缓存或寄存器副本。
 
@@ -97,6 +97,12 @@ x64的XMM0–15固定驻留在原生V0–15，Frame.q的其余16个槽用于A64�
 | MOVD、MOVQ | GPR/XMM与32/64位内存之间搬运；写XMM时清零传输宽度以上的位，写32位GPR时清零高32位；XMM间MOVQ也清零高64位 |
 | PAND/PANDN/POR/PXOR及AND/ANDN/OR/XOR的PS/PD形式 | 位运算，寄存器形式对应一条NEON；PANDN是左操作数取反后与右操作数相与 |
 | PADDB/W/D/Q、PSUBB/W/D/Q | 按8/16/32/64位lane做模加减，寄存器形式对应一条NEON，不产生跨lane进位 |
+| PCMPEQB/W/D/Q、PCMPGTB/W/D/Q | 逐元素相等或有符号大于比较，真为全1、假为全0；对应CMEQ/CMGT，不修改RFLAGS。Q形式分别属于SSE4.1和SSE4.2 |
+| PUNPCKL/H BW、WD、DQ、QDQ | 交错排列两输入的低半或高半元素，对应一条ZIP1/ZIP2 |
+| PMOVMSKB、MOVMSKPS/PD | 将各字节、32位或64位元素的最高位压成GPR掩码，高位清零；7/5/4条原生指令，无常量池或helper |
+| PSHUFD、PSHUFLW/HW | 完整保留源数据中未重排的部分；立即数在编译时选择复制、广播、REV/EXT或DUP/INS序列 |
+
+掩码发射先用USHR提取符号位，再以USRA逐级归并两个64位组中的位，最后提取并拼接两个低字节。立即数重排的源与目的相同时，原始输入保留在源寄存器或V16中，逐PC恢复记录随实际位置更新；不会从部分改写的目的再次求值。寄存器上的纯操作可在冷恢复中完成，内存源仍以一次完整128位读取成功为提交边界，即使控制字只选用其中一个元素也不缩减读取宽度。
 
 上述操作不改变RFLAGS、FPCR或FPSR；后两者尚不表示完整x64 MXCSR。浮点算术、其余SSE指令、MMX、AVX与x87明确报未实现，不借解释器或外部helper回退。数据通路采用与[Box64的NEON整数发射](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/arm64/dynarec_arm64_660f.c)相同的直接指令映射原则，代码与状态管理由shim独立实现。
 

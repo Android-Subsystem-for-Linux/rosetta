@@ -102,7 +102,10 @@ impl X64 {
                 | Opcode::BTC
         ) && prefixes.lock()
             && self.instruction.operand(0).is_memory();
-        let simd_prefix = matches!(self.instruction.opcode(), Opcode::MOVDQU | Opcode::MOVQ);
+        let simd_prefix = matches!(
+            self.instruction.opcode(),
+            Opcode::MOVDQU | Opcode::MOVQ | Opcode::PSHUFHW | Opcode::PSHUFLW
+        );
         if prefixes.lock() && !atomic_prefix
             || prefixes.rep_any()
                 && self.instruction.opcode() != Opcode::RETURN

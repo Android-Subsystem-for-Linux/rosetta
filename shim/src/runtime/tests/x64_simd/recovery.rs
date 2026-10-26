@@ -26,8 +26,42 @@ pub(super) struct Snapshot {
 
 impl Probe {
     // 编码、宽度与数学效果绑定在同一用例表，供真实故障和逐词通知共同使用。
-    pub fn all() -> [Self; 10] {
+    pub fn all() -> [Self; 14] {
         [
+            Self {
+                name: "pcmpeqb-memory",
+                bytes: &[0x66, 0x0f, 0x74, 0x13],
+                width: 16,
+                aligned: true,
+                effect: Effect::Binary(Kind::Equal(8)),
+            },
+            Self {
+                name: "pcmpgtq-memory",
+                bytes: &[0x66, 0x0f, 0x38, 0x37, 0x13],
+                width: 16,
+                aligned: true,
+                effect: Effect::Binary(Kind::Greater(64)),
+            },
+            Self {
+                name: "punpcklbw-memory",
+                bytes: &[0x66, 0x0f, 0x60, 0x13],
+                width: 16,
+                aligned: true,
+                effect: Effect::Binary(Kind::Interleave {
+                    bits: 8,
+                    high: false,
+                }),
+            },
+            Self {
+                name: "punpckhqdq-memory",
+                bytes: &[0x66, 0x0f, 0x6d, 0x13],
+                width: 16,
+                aligned: true,
+                effect: Effect::Binary(Kind::Interleave {
+                    bits: 64,
+                    high: true,
+                }),
+            },
             Self {
                 name: "movdqa-load",
                 bytes: &[0x66, 0x0f, 0x6f, 0x13],
@@ -142,8 +176,6 @@ impl Probe {
     }
 
     pub fn snapshot(self, fixture: &mut Fixture, prefix: bool, slot: u64) -> Snapshot {
-        let input = vector(8, 0x37);
-        fixture.write_bytes(slot as usize, &input);
         let mut ready = state(fixture);
         ready.gpr[0] = 3;
         ready.gpr[3] = slot;
@@ -157,6 +189,22 @@ impl Probe {
             ready.pc += 3;
             trace.push(ready.clone());
         }
+        let input = match self.effect {
+            Effect::Binary(Kind::Equal(_)) => {
+                let mut input = ready.q[2];
+                input[0] ^= 1;
+                input
+            }
+            Effect::Binary(Kind::Greater(bits)) => {
+                let mut input = ready.q[2];
+                for lane in input.chunks_exact_mut(usize::from(bits / 8)) {
+                    *lane.last_mut().unwrap() ^= 128;
+                }
+                input
+            }
+            _ => vector(8, 0x37),
+        };
+        fixture.write_bytes(slot as usize, &input);
         let memory = fixture.bytes();
         Snapshot {
             after: self.apply(&ready, input),

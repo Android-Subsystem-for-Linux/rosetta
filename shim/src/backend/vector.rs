@@ -1,5 +1,7 @@
-//! 共享128位向量发射；寄存器操作直接对应一条NEON，内存提交由memory负责。
+//! 共享128位向量分派与逐元素发射；标量交互、重排和内存提交按职责组织。
+mod general;
 mod memory;
+mod shuffle;
 
 use super::{CompileError, Compiler};
 use crate::{
@@ -31,49 +33,26 @@ impl Compiler {
                 source,
                 width,
             } => {
-                let destination = self.vector_index(destination)?;
-                let source = self.read(Value::Register(source), 16)?;
-                let word = match width {
-                    Width::Word => 0x1e27_0000,
-                    Width::Double => 0x9e67_0000,
-                    _ => return Err(CompileError::Unsupported("GPR to vector width")),
-                };
-                self.code
-                    .push_u32(word | (u32::from(source) << 5) | destination);
+                self.vector_from_general(destination, source, width)?;
             }
             VectorOp::ToGeneral {
                 destination,
                 source,
                 width,
             } => {
-                let source = self.vector_index(source)?;
-                let word = match width {
-                    Width::Word => 0x1e26_0000,
-                    Width::Double => 0x9e66_0000,
-                    _ => return Err(CompileError::Unsupported("vector to GPR width")),
-                };
-                let native = match destination {
-                    Register::Gpr(index)
-                        if index < if self.isa == Isa::X64 { 16 } else { 31 }
-                            && !Self::reserved(index)
-                            && self.aliased(destination).is_none() =>
-                    {
-                        index
-                    }
-                    _ => 16,
-                };
-                self.code.push_u32(word | (source << 5) | u32::from(native));
-                if native == 16 {
-                    self.memory_checkpoint(
-                        instruction,
-                        &[crate::recovery::Binding {
-                            register: destination,
-                            location: crate::recovery::Location::Hardware(16),
-                        }],
-                    );
-                    self.write(destination, 16, width)?;
-                }
+                self.vector_to_general(instruction, destination, source, width)?;
             }
+            VectorOp::Mask {
+                destination,
+                source,
+                width,
+            } => self.vector_mask(instruction, destination, source, width)?,
+            VectorOp::Shuffle {
+                kind,
+                destination,
+                source,
+                control,
+            } => self.vector_shuffle(instruction, kind, destination, source, control)?,
             VectorOp::Binary {
                 kind,
                 destination,
@@ -132,17 +111,15 @@ impl Compiler {
                     return Ok(());
                 }
                 self.vector_load(instruction, SimdWidth::Quad);
-                let layout = self.layout(Layout {
-                    complete_vector: Some(VectorCompletion::Binary {
+                self.vector_capture(
+                    instruction,
+                    VectorCompletion::Binary {
                         kind,
                         destination,
                         left,
                         right: 16,
-                    }),
-                    ..Layout::default()
-                });
-                self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
+                    },
+                );
                 16
             }
         };
@@ -161,13 +138,27 @@ impl Compiler {
             VectorBinary::AndNot => 0x4e60_1c00,
             VectorBinary::Or => 0x4ea0_1c00,
             VectorBinary::Xor => 0x6e20_1c00,
-            VectorBinary::Add(width) | VectorBinary::Sub(width) => {
+            VectorBinary::Add(width)
+            | VectorBinary::Sub(width)
+            | VectorBinary::Equal(width)
+            | VectorBinary::GreaterSigned(width)
+            | VectorBinary::Interleave { width, .. } => {
                 let size = width.bits().trailing_zeros() - 3;
-                (if matches!(kind, VectorBinary::Add(_)) {
-                    0x4e20_8400
-                } else {
-                    0x6e20_8400
-                }) | (size << 22)
+                let opcode = match kind {
+                    VectorBinary::Add(_) => 0x4e20_8400,
+                    VectorBinary::Sub(_) => 0x6e20_8400,
+                    VectorBinary::Equal(_) => 0x6e20_8c00,
+                    VectorBinary::GreaterSigned(_) => 0x4e20_3400,
+                    VectorBinary::Interleave { high, .. } => {
+                        if high {
+                            0x4e00_7800
+                        } else {
+                            0x4e00_3800
+                        }
+                    }
+                    _ => unreachable!("lane operation"),
+                };
+                opcode | (size << 22)
             }
         };
         self.code.push_u32(

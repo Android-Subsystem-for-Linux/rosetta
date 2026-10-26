@@ -2,6 +2,7 @@
 mod addresses;
 mod cases;
 mod faults;
+mod lanes;
 mod notification;
 mod recovery;
 mod values;
@@ -16,7 +17,7 @@ const CAPACITY: usize = 128 * 1024;
 
 fn encoding(
     prefix: Option<u8>,
-    opcode: u8,
+    opcode: u16,
     vector: u8,
     other: u8,
     memory: bool,
@@ -27,9 +28,12 @@ fn encoding(
     if rex != 0x40 {
         bytes.push(rex);
     }
+    bytes.push(0x0f);
+    if opcode > 255 {
+        bytes.push((opcode >> 8) as u8);
+    }
     bytes.extend([
-        0x0f,
-        opcode,
+        opcode as u8,
         (if memory { 0 } else { 0xc0 }) | ((vector & 7) << 3) | (other & 7),
     ]);
     bytes

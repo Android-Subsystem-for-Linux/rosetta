@@ -15,6 +15,45 @@ pub enum VectorBinary {
     Xor,
     Add(Width),
     Sub(Width),
+    Equal(Width),
+    GreaterSigned(Width),
+    Interleave { width: Width, high: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VectorShuffle {
+    Dwords,
+    LowWords,
+    HighWords,
+}
+
+impl VectorShuffle {
+    pub const fn width(self) -> Width {
+        match self {
+            Self::Dwords => Width::Word,
+            Self::LowWords | Self::HighWords => Width::Half,
+        }
+    }
+
+    pub const fn first(self) -> u8 {
+        if matches!(self, Self::HighWords) {
+            4
+        } else {
+            0
+        }
+    }
+
+    pub fn evaluate(self, source: [u8; 16], control: u8) -> [u8; 16] {
+        let bytes = usize::from(self.width().bits() / 8);
+        let first = usize::from(self.first());
+        let mut result = source;
+        for lane in 0..4 {
+            let from = first + usize::from((control >> (lane * 2)) & 3);
+            result[(first + lane) * bytes..(first + lane + 1) * bytes]
+                .copy_from_slice(&source[from * bytes..(from + 1) * bytes]);
+        }
+        result
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -34,6 +73,17 @@ pub enum VectorOp {
         source: u8,
         width: Width,
     },
+    Mask {
+        destination: Register,
+        source: u8,
+        width: Width,
+    },
+    Shuffle {
+        kind: VectorShuffle,
+        destination: u8,
+        source: VectorSource,
+        control: u8,
+    },
     Binary {
         kind: VectorBinary,
         destination: u8,
@@ -45,7 +95,11 @@ pub enum VectorOp {
 impl VectorBinary {
     pub fn evaluate(self, left: [u8; 16], right: [u8; 16]) -> [u8; 16] {
         let width = match self {
-            Self::Add(width) | Self::Sub(width) => width,
+            Self::Interleave { width, high } => return Self::interleave(left, right, width, high),
+            Self::Add(width)
+            | Self::Sub(width)
+            | Self::Equal(width)
+            | Self::GreaterSigned(width) => width,
             _ => {
                 return core::array::from_fn(|i| match self {
                     Self::And => left[i] & right[i],
@@ -64,12 +118,41 @@ impl VectorBinary {
             a[..bytes].copy_from_slice(&left[start..start + bytes]);
             b[..bytes].copy_from_slice(&right[start..start + bytes]);
             let (a, b) = (u64::from_le_bytes(a), u64::from_le_bytes(b));
-            let value = if matches!(self, Self::Add(_)) {
-                a.wrapping_add(b)
-            } else {
-                a.wrapping_sub(b)
+            let value = match self {
+                Self::Add(_) => a.wrapping_add(b),
+                Self::Sub(_) => a.wrapping_sub(b),
+                Self::Equal(_) => {
+                    if a == b {
+                        u64::MAX
+                    } else {
+                        0
+                    }
+                }
+                Self::GreaterSigned(_) => {
+                    let shift = 64 - width.bits();
+                    if ((a << shift) as i64) > ((b << shift) as i64) {
+                        u64::MAX
+                    } else {
+                        0
+                    }
+                }
+                _ => unreachable!("lane arithmetic and comparison"),
             };
             result[start..start + bytes].copy_from_slice(&value.to_le_bytes()[..bytes]);
+        }
+        result
+    }
+
+    fn interleave(left: [u8; 16], right: [u8; 16], width: Width, high: bool) -> [u8; 16] {
+        let bytes = usize::from(width.bits() / 8);
+        let first = if high { 8 } else { 0 };
+        let mut result = [0; 16];
+        for lane in 0..8 / bytes {
+            let source = first + lane * bytes;
+            let destination = lane * bytes * 2;
+            result[destination..destination + bytes].copy_from_slice(&left[source..source + bytes]);
+            result[destination + bytes..destination + bytes * 2]
+                .copy_from_slice(&right[source..source + bytes]);
         }
         result
     }

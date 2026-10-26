@@ -30,6 +30,7 @@ bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_memory_binary::notificati
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_regions::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_simd::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_simd::faults::lse --ignored
+bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_simd::lanes::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_sequence::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_conditions::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_conditions::cmov::notification --ignored
@@ -65,3 +66,11 @@ bash shim/tools/device-tests.sh SERIAL REPORT 80 --release --env SHIM_BENCH_CPU=
 ```
 
 CPU编号必须对应显式掩码；`--env`可重复，变量只传给本次设备测试进程。该探针分别测A64/x64的空片段与1、64、4096轮加减分支，记录原生与执行端的墙钟成本，包含输入复位与入退场，没有从结果扣除空交接。x64经可达扫描生成区域，参照是同输入的A64算法，未包含原版Box64；不能替代完整DBT协议、系统调用或整程序测量。
+
+向量掩码组合内核的同地址输入对照：
+
+```bash
+bash shim/tools/device-tests.sh SERIAL REPORT MASK --release --env SHIM_BENCH_CPU=CPU x64_simd::lanes::cost --ignored
+```
+
+内核逐轮提取掩码、累计校验并翻转向量，结果绑定真实迭代数。原生A64与shim x64共用输入的实际地址，24批预热后交替采16批；编译、发布、分配、校验和导出在计时外，输入复位与调用边界仍计时。该诊断没有Box64或整程序对照，不能用它宣布项目整体接近原生。

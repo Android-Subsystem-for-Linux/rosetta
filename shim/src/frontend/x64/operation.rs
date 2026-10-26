@@ -15,6 +15,8 @@ impl X64 {
             | Opcode::MOVAPD
             | Opcode::MOVUPD => self.vector_transfer()?,
             Opcode::MOVD | Opcode::MOVQ => self.vector_scalar()?,
+            Opcode::PMOVMSKB | Opcode::MOVMSKPS | Opcode::MOVMSKPD => self.vector_mask()?,
+            Opcode::PSHUFD | Opcode::PSHUFHW | Opcode::PSHUFLW => self.vector_shuffle()?,
             Opcode::PAND
             | Opcode::PANDN
             | Opcode::POR
@@ -34,7 +36,23 @@ impl X64 {
             | Opcode::PSUBB
             | Opcode::PSUBW
             | Opcode::PSUBD
-            | Opcode::PSUBQ => self.vector_binary()?,
+            | Opcode::PSUBQ
+            | Opcode::PCMPEQB
+            | Opcode::PCMPEQW
+            | Opcode::PCMPEQD
+            | Opcode::PCMPEQQ
+            | Opcode::PCMPGTB
+            | Opcode::PCMPGTW
+            | Opcode::PCMPGTD
+            | Opcode::PCMPGTQ
+            | Opcode::PUNPCKLBW
+            | Opcode::PUNPCKLWD
+            | Opcode::PUNPCKLDQ
+            | Opcode::PUNPCKLQDQ
+            | Opcode::PUNPCKHBW
+            | Opcode::PUNPCKHWD
+            | Opcode::PUNPCKHDQ
+            | Opcode::PUNPCKHQDQ => self.vector_binary()?,
             Opcode::MOVZX | Opcode::MOVSX | Opcode::MOVSXD => self.extend()?,
             Opcode::LEA => Operation::Address {
                 destination: self.destination()?,

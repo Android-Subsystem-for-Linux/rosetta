@@ -33,9 +33,27 @@ impl Aliases {
                 destination,
                 source,
                 ..
+            }
+            | VectorOp::Mask {
+                destination,
+                source,
+                ..
             } => {
                 Self::use_register(destination, gpr, slots)?;
                 *vectors |= Self::vector_mask(source.into(), 1)?;
+            }
+            VectorOp::Shuffle {
+                destination,
+                source,
+                ..
+            } => {
+                *vectors |= Self::vector_mask(destination.into(), 1)?;
+                match source {
+                    VectorSource::Register(source) => {
+                        *vectors |= Self::vector_mask(source.into(), 1)?
+                    }
+                    VectorSource::Memory { address, .. } => Self::use_address(address, gpr, slots)?,
+                }
             }
             VectorOp::Binary {
                 destination,

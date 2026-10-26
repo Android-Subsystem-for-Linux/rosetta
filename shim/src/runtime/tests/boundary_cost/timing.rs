@@ -5,7 +5,7 @@ use super::*;
 use std::time::Instant;
 
 #[derive(Clone, Copy)]
-pub(super) struct Measurement {
+pub(in crate::runtime::tests) struct Measurement {
     pub(super) elapsed: Duration,
     pub(super) checksum: u64,
     pub(super) cpu_before: i32,
@@ -13,7 +13,7 @@ pub(super) struct Measurement {
 }
 
 impl Measurement {
-    fn cpu(expected: i32) -> i32 {
+    pub(in crate::runtime::tests) fn cpu(expected: i32) -> i32 {
         // SAFETY: sched_getcpu 无指针参数，也不改变当前线程状态。
         let current = unsafe { libc::sched_getcpu() };
         assert!(

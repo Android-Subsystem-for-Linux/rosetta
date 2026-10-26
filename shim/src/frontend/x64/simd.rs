@@ -1,4 +1,4 @@
-//! SSE/SSE2位搬运、逻辑和逐lane整数操作；MMX与AVX不借此入口回退。
+//! x64整数SIMD数据操作；MMX与AVX不借此入口回退。
 use super::*;
 use yaxpeax_x86::long_mode::register_class;
 
@@ -114,21 +114,97 @@ impl X64 {
             Opcode::PSUBW => VectorBinary::Sub(Width::Half),
             Opcode::PSUBD => VectorBinary::Sub(Width::Word),
             Opcode::PSUBQ => VectorBinary::Sub(Width::Double),
+            Opcode::PCMPEQB => VectorBinary::Equal(Width::Byte),
+            Opcode::PCMPEQW => VectorBinary::Equal(Width::Half),
+            Opcode::PCMPEQD => VectorBinary::Equal(Width::Word),
+            Opcode::PCMPEQQ => VectorBinary::Equal(Width::Double),
+            Opcode::PCMPGTB => VectorBinary::GreaterSigned(Width::Byte),
+            Opcode::PCMPGTW => VectorBinary::GreaterSigned(Width::Half),
+            Opcode::PCMPGTD => VectorBinary::GreaterSigned(Width::Word),
+            Opcode::PCMPGTQ => VectorBinary::GreaterSigned(Width::Double),
+            Opcode::PUNPCKLBW => VectorBinary::Interleave {
+                width: Width::Byte,
+                high: false,
+            },
+            Opcode::PUNPCKLWD => VectorBinary::Interleave {
+                width: Width::Half,
+                high: false,
+            },
+            Opcode::PUNPCKLDQ => VectorBinary::Interleave {
+                width: Width::Word,
+                high: false,
+            },
+            Opcode::PUNPCKLQDQ => VectorBinary::Interleave {
+                width: Width::Double,
+                high: false,
+            },
+            Opcode::PUNPCKHBW => VectorBinary::Interleave {
+                width: Width::Byte,
+                high: true,
+            },
+            Opcode::PUNPCKHWD => VectorBinary::Interleave {
+                width: Width::Half,
+                high: true,
+            },
+            Opcode::PUNPCKHDQ => VectorBinary::Interleave {
+                width: Width::Word,
+                high: true,
+            },
+            Opcode::PUNPCKHQDQ => VectorBinary::Interleave {
+                width: Width::Double,
+                high: true,
+            },
             _ => return Err(self.unsupported()),
         };
-        let right = if self.instruction.operand(1).is_memory() {
-            VectorSource::Memory {
-                address: self.address(1, true)?,
-                aligned: true,
-            }
-        } else {
-            VectorSource::Register(self.xmm(1)?)
-        };
+        let right = self.vector_source(1)?;
         Ok(Operation::Vector(VectorOp::Binary {
             kind,
             destination,
             left: destination,
             right,
+        }))
+    }
+
+    fn vector_source(&self, index: u8) -> Result<VectorSource, DecodeError> {
+        Ok(if self.instruction.operand(index).is_memory() {
+            VectorSource::Memory {
+                address: self.address(index, true)?,
+                aligned: true,
+            }
+        } else {
+            VectorSource::Register(self.xmm(index)?)
+        })
+    }
+
+    pub(super) fn vector_mask(&self) -> Result<Operation, DecodeError> {
+        let width = match self.instruction.opcode() {
+            Opcode::PMOVMSKB => Width::Byte,
+            Opcode::MOVMSKPS => Width::Word,
+            Opcode::MOVMSKPD => Width::Double,
+            _ => return Err(self.unsupported()),
+        };
+        Ok(Operation::Vector(VectorOp::Mask {
+            destination: self.destination()?,
+            source: self.xmm(1)?,
+            width,
+        }))
+    }
+
+    pub(super) fn vector_shuffle(&self) -> Result<Operation, DecodeError> {
+        let kind = match self.instruction.opcode() {
+            Opcode::PSHUFD => VectorShuffle::Dwords,
+            Opcode::PSHUFLW => VectorShuffle::LowWords,
+            Opcode::PSHUFHW => VectorShuffle::HighWords,
+            _ => return Err(self.unsupported()),
+        };
+        let Value::Immediate(control) = self.value(2)? else {
+            return Err(self.unsupported());
+        };
+        Ok(Operation::Vector(VectorOp::Shuffle {
+            kind,
+            destination: self.xmm(0)?,
+            source: self.vector_source(1)?,
+            control: control as u8,
         }))
     }
 }
