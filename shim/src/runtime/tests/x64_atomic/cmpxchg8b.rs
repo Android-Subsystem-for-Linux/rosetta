@@ -53,7 +53,7 @@ fn memory_values_cover_success_failure_alignment_and_both_backends() {
             let artifact = Fixture::artifact(PC, &bytes, Fixture::x64_target(lse));
             let mut fixture = Fixture::new(CAPACITY);
             let code = fixture.publish(artifact);
-            for slot in [SLOT, SLOT + 1, 0x7000 - 3] {
+            for slot in (SLOT..SLOT + 32).chain([0x7000 - 3]) {
                 for old in [OLD, 0, u64::MAX, 0x1234_5678_9abc_def0] {
                     for expected_pair in [old, old ^ 1, old ^ (1 << 32), old ^ 0xffff] {
                         fixture.write(slot, old);

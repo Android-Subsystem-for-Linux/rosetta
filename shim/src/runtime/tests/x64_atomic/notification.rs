@@ -15,37 +15,123 @@ struct Case {
     memory: bool,
     lse: bool,
     slot: u64,
+    width: usize,
     delta: u64,
 }
 
 fn cases() -> Vec<Case> {
     [
-        ("register-xadd", true, false, false, SLOT, 0, false),
-        ("memory-xadd", true, true, false, SLOT, 0, true),
-        ("memory-xadd-lse", true, true, true, SLOT, 0, true),
-        ("memory-cmpxchg-success", false, true, true, SLOT, 0, true),
-        ("memory-cmpxchg-failure", false, true, false, SLOT, 1, true),
-        ("unaligned-xadd", true, true, false, SLOT + 1, 0, true),
+        ("register-xadd", true, false, false, SLOT, 4, 0, false),
+        ("memory-xadd", true, true, false, SLOT, 4, 0, true),
+        ("memory-xadd-lse", true, true, true, SLOT, 4, 0, true),
+        (
+            "memory-cmpxchg-success",
+            false,
+            true,
+            true,
+            SLOT,
+            4,
+            0,
+            true,
+        ),
+        (
+            "memory-cmpxchg-failure",
+            false,
+            true,
+            false,
+            SLOT,
+            4,
+            1,
+            true,
+        ),
+        (
+            "wide-cmpxchg-success",
+            false,
+            true,
+            false,
+            SLOT + 7,
+            8,
+            0,
+            true,
+        ),
+        (
+            "wide-cmpxchg-failure",
+            false,
+            true,
+            false,
+            SLOT + 9,
+            4,
+            1,
+            true,
+        ),
+        (
+            "wide-cmpxchg-success-lse",
+            false,
+            true,
+            true,
+            SLOT + 7,
+            8,
+            0,
+            true,
+        ),
+        (
+            "wide-cmpxchg-failure-lse",
+            false,
+            true,
+            true,
+            SLOT + 9,
+            4,
+            1,
+            true,
+        ),
+        ("unaligned-xadd", true, true, false, SLOT + 1, 4, 0, true),
+        ("wide-xadd-lse", true, true, true, SLOT + 1, 4, 0, true),
+        ("upper-half-xadd", true, true, false, SLOT + 13, 2, 0, true),
+        (
+            "upper-half-xadd-lse",
+            true,
+            true,
+            true,
+            SLOT + 13,
+            2,
+            0,
+            true,
+        ),
+        ("cross-word-xadd", true, true, false, SLOT + 7, 8, 0, true),
+        (
+            "cross-word-xadd-lse",
+            true,
+            true,
+            true,
+            SLOT + 7,
+            8,
+            0,
+            true,
+        ),
     ]
     .into_iter()
-    .map(|(name, xadd, memory, lse, slot, delta, locked)| Case {
-        name,
-        bytes: encoding(xadd, 4, memory, locked),
-        xadd,
-        memory,
-        lse,
-        slot,
-        delta,
-    })
+    .map(
+        |(name, xadd, memory, lse, slot, width, delta, locked)| Case {
+            name,
+            bytes: encoding(xadd, width, memory, locked),
+            xadd,
+            memory,
+            lse,
+            slot,
+            width,
+            delta,
+        },
+    )
     .collect()
 }
 
 fn prepare(fixture: &mut Fixture, case: &Case) -> (Frame, Frame, Vec<u8>, Vec<u8>) {
     if case.memory {
-        fixture.write_bytes(case.slot as usize, &OLD.to_le_bytes()[..4]);
+        fixture.write_bytes(case.slot as usize, &OLD.to_le_bytes()[..case.width]);
     }
     let expected = OLD.wrapping_add(case.delta);
-    let matches = expected as u32 == OLD as u32;
+    let mask = u64::MAX >> (64 - case.width * 8);
+    let matches = expected & mask == OLD & mask;
     let mut before = fixture.state(PC, STACK);
     before.gpr[0] = if case.xadd { DATA } else { expected };
     before.gpr[2] = SOURCE;
@@ -60,19 +146,19 @@ fn prepare(fixture: &mut Fixture, case: &Case) -> (Frame, Frame, Vec<u8>, Vec<u8
     let mut old = before.clone();
     old.materialize_flags().unwrap();
     let (result, flags) = if case.xadd {
-        let (result, flags, _) = xadd(OLD, SOURCE, 4, old.flags);
+        let (result, flags, _) = xadd(OLD, SOURCE, case.width, old.flags);
         (result, flags)
     } else {
-        cmpxchg(expected, OLD, SOURCE, 4, old.flags)
+        cmpxchg(expected, OLD, SOURCE, case.width, old.flags)
     };
     let mut after = before.clone();
     if case.xadd {
-        write_width(&mut after, 2, OLD, 4);
+        write_width(&mut after, 2, OLD, case.width);
     } else if !matches {
-        write_width(&mut after, 0, OLD, 4);
+        write_width(&mut after, 0, OLD, case.width);
     }
     if !case.memory && (case.xadd || matches) {
-        write_width(&mut after, 3, result, 4);
+        write_width(&mut after, 3, result, case.width);
     }
     after.flags = flags;
     after.deferred = [0; 4];
@@ -80,8 +166,8 @@ fn prepare(fixture: &mut Fixture, case: &Case) -> (Frame, Frame, Vec<u8>, Vec<u8
     let memory = fixture.bytes();
     let mut after_memory = memory.clone();
     if case.memory && (case.xadd || matches) {
-        after_memory[case.slot as usize..case.slot as usize + 4]
-            .copy_from_slice(&result.to_le_bytes()[..4]);
+        after_memory[case.slot as usize..case.slot as usize + case.width]
+            .copy_from_slice(&result.to_le_bytes()[..case.width]);
     }
     (before, after, memory, after_memory)
 }
@@ -145,6 +231,14 @@ fn reachable(case: &Case, artifact: &Artifact) -> Vec<usize> {
     assert!(!offsets.is_empty());
     eprintln!("{} notification candidates: {}", case.name, offsets.len());
     offsets
+}
+
+#[test]
+fn all_notification_cases_have_complete_word_recovery() {
+    for case in cases() {
+        let artifact = Fixture::artifact(PC, &case.bytes, Fixture::x64_target(case.lse));
+        reachable(&case, &artifact);
+    }
 }
 
 #[test]

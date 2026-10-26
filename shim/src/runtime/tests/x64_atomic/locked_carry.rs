@@ -169,7 +169,7 @@ fn unaligned_locked_carry_preserves_neighbors() {
                 let code = Fixture::artifact(PC, &bytes, Fixture::x64_target(lse));
                 let mut fixture = Fixture::new(CAPACITY);
                 let code = fixture.publish(code);
-                for slot in [0x6101usize, 0x7000 - width + 1] {
+                for slot in (0x6100usize..0x6120).chain([0x7000 - width + 1]) {
                     fixture.write_bytes(slot, &OLD.to_le_bytes()[..width]);
                     let before = input(&fixture, slot as u64, SOURCE, 1);
                     let (after, result) = expected(&before, kind, OLD, width, bytes.len());

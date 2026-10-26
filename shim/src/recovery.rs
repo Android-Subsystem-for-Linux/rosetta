@@ -85,6 +85,13 @@ pub enum X64AtomicOutcome {
     Always,
     /// XADD 的 CAS 只有写回预读旧值时才提交，否则从原 PC 重试。
     Compare { actual: u8, expected: u8 },
+    /// 扩宽 CASP 必须匹配整个128位容器，包含 guest 字段以外的邻接字节。
+    ComparePair {
+        actual_low: u8,
+        actual_high: u8,
+        expected_low: u8,
+        expected_high: u8,
+    },
     /// STLXR 的 status 为零才提交，否则从原 PC 重试。
     Store { status: u8 },
 }
@@ -369,6 +376,15 @@ impl X64AtomicCompletion {
             X64AtomicOutcome::Compare { actual, expected } => {
                 (read(actual)? ^ read(expected)?) & self.width.mask() == 0
             }
+            X64AtomicOutcome::ComparePair {
+                actual_low,
+                actual_high,
+                expected_low,
+                expected_high,
+            } => {
+                read(actual_low)? == read(expected_low)?
+                    && read(actual_high)? == read(expected_high)?
+            }
             X64AtomicOutcome::Store { status } => read(status)? as u32 == 0,
         };
         if !committed {
@@ -391,6 +407,7 @@ impl X64AtomicCompletion {
                     return Err(RecoveryError::Operation);
                 }
                 result.deferred = original.deferred;
+                result.deferred[3] &= !0x2000;
                 result.deferred[3] |= 0x1000 | (((old >> offset) & 1) << 13);
             }
             X64AtomicKind::Cmpxchg8b { old } => {

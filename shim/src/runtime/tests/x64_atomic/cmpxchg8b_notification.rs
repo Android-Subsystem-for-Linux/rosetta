@@ -14,7 +14,7 @@ struct Case {
     success: bool,
 }
 
-fn cases() -> [Case; 4] {
+fn cases() -> [Case; 6] {
     [
         Case {
             name: "lse-success",
@@ -37,6 +37,18 @@ fn cases() -> [Case; 4] {
         Case {
             name: "unaligned-failure",
             lse: false,
+            unaligned: true,
+            success: false,
+        },
+        Case {
+            name: "wide-lse-success",
+            lse: true,
+            unaligned: true,
+            success: true,
+        },
+        Case {
+            name: "wide-lse-failure",
+            lse: true,
             unaligned: true,
             success: false,
         },

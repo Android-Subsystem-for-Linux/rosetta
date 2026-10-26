@@ -71,6 +71,45 @@ impl Compiler {
         let mask = u64::from(width.bits() / 8 - 1);
         dynasm!(self.code; .arch aarch64; and x17, x23, mask);
         self.zero_condition(17, true, true, unaligned);
+        self.x64_bit_test_aligned(instruction, kind, width, locked, preserve)?;
+        dynasm!(self.code; .arch aarch64; b =>finish; =>unaligned);
+        self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
+        let fallback = self.code.new_dynamic_label();
+        self.x64_wide_rmw(instruction, width, locked, fallback)?;
+        dynasm!(self.code; .arch aarch64; b =>finish; =>fallback);
+        self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
+        self.x64_atomic_reader_exit();
+        self.x64_atomic_writer_enter(instruction, preserve);
+        dynasm!(self.code; .arch aarch64; mov x16, x23);
+        self.x64_write_probe(instruction, width.bits() / 8, true);
+        self.x64_atomic_read(instruction, width, preserve, 25)?;
+        self.x64_bit_test_value(kind, width);
+        self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+        self.x64_atomic_store(width, 26, 23);
+        self.x64_atomic_completion(
+            instruction,
+            X64AtomicKind::BitTest {
+                old: 25,
+                offset: 24,
+            },
+            X64AtomicOutcome::Always,
+            width,
+        );
+        self.x64_atomic_fence(locked);
+        self.x64_atomic_writer_exit();
+        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.code.dynamic_label(finish);
+        Ok(())
+    }
+
+    fn x64_bit_test_aligned(
+        &mut self,
+        instruction: &Instruction,
+        kind: BitTestKind,
+        width: Width,
+        locked: bool,
+        preserve: u32,
+    ) -> Result<(), CompileError> {
         if self.native_lse {
             dynasm!(self.code; .arch aarch64; mov x26, 1; lslv x26, x26, x24);
             self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
@@ -128,29 +167,6 @@ impl Compiler {
             self.x64_atomic_reader_exit();
             self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         }
-        dynasm!(self.code; .arch aarch64; b =>finish; =>unaligned);
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        self.x64_atomic_reader_exit();
-        self.x64_atomic_writer_enter(instruction, preserve);
-        dynasm!(self.code; .arch aarch64; mov x16, x23);
-        self.x64_write_probe(instruction, width.bits() / 8, true);
-        self.x64_atomic_read(instruction, width, preserve, 25)?;
-        self.x64_bit_test_value(kind, width);
-        self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-        self.x64_atomic_store(width, 26, 23);
-        self.x64_atomic_completion(
-            instruction,
-            X64AtomicKind::BitTest {
-                old: 25,
-                offset: 24,
-            },
-            X64AtomicOutcome::Always,
-            width,
-        );
-        self.x64_atomic_fence(locked);
-        self.x64_atomic_writer_exit();
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-        self.code.dynamic_label(finish);
         Ok(())
     }
 
@@ -268,7 +284,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn x64_bit_test_patch(&mut self) {
+    pub(in crate::backend::control::x64) fn x64_bit_test_patch(&mut self) {
         // x19–x21 保留入口记录；bit12 标记 BitTest，bit13 保存新 CF。
         self.constant(16, 0x1000);
         dynasm!(self.code; .arch aarch64;

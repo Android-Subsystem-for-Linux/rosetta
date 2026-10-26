@@ -14,15 +14,36 @@ pub(in crate::runtime::tests) enum Access {
     Store,
     StoreByte,
     ExclusiveByte,
+    ComparePair,
 }
 
 impl Access {
+    pub(in crate::runtime::tests) fn capture(self) {
+        let Ok(directory) = std::env::var("SHIM_EMIT_DIR") else {
+            return;
+        };
+        let start = match self {
+            Self::Load => shim_esr_control_load as *const () as usize,
+            Self::Store => shim_esr_control_store as *const () as usize,
+            Self::StoreByte => shim_esr_control_store_byte as *const () as usize,
+            Self::ExclusiveByte => shim_esr_control_exclusive_byte as *const () as usize,
+            Self::ComparePair => shim_esr_control_pair as *const () as usize,
+        };
+        let length = self.resume() as usize + 4 - start;
+        // SAFETY: begin/site/ret 均为同一个存活静态汇编短函数的标签，范围不含外部代码。
+        let code = unsafe { std::slice::from_raw_parts(start as *const u8, length) };
+        let directory = std::path::Path::new(&directory);
+        std::fs::create_dir_all(directory).unwrap();
+        std::fs::write(directory.join(format!("native-{self:?}.code")), code).unwrap();
+    }
+
     fn site(self) -> u64 {
         match self {
             Self::Load => shim_esr_control_load_site as *const () as u64,
             Self::Store => shim_esr_control_store as *const () as u64,
             Self::StoreByte => shim_esr_control_store_byte as *const () as u64,
             Self::ExclusiveByte => shim_esr_control_exclusive_site as *const () as u64,
+            Self::ComparePair => shim_esr_control_pair_site as *const () as u64,
         }
     }
 
@@ -35,15 +56,19 @@ impl Access {
             }
     }
 
-    unsafe fn enter(self, address: *mut u8, value: u64) {
-        // SAFETY: The caller owns the mapping and has installed the matching fault
-        // capture handler. Every native routine uses only volatile ABI registers.
+    /// # Safety
+    /// 调用方持有访存范围；ComparePair 需要16个可读写字节和真实LSE。
+    /// 预期可能故障时必须已安装与该指令匹配的捕获处置。
+    pub(in crate::runtime::tests) unsafe fn enter(self, address: *mut u8, value: u64) {
+        // SAFETY: 调用方保证映射活期与有效访问，或已安装预期故障的捕获处置；
+        // 每个原生短函数只使用 ABI 易失寄存器。
         unsafe {
             match self {
                 Self::Load => shim_esr_control_load(address),
                 Self::Store => shim_esr_control_store(value, address),
                 Self::StoreByte => shim_esr_control_store_byte(value, address),
                 Self::ExclusiveByte => shim_esr_control_exclusive_byte(value, address),
+                Self::ComparePair => shim_esr_control_pair(address),
             }
         }
     }
@@ -108,6 +133,17 @@ core::arch::global_asm!(
     "shim_esr_control_exclusive_site: stxrb w2,w0,[x1]",
     "cbnz w2,shim_esr_control_exclusive_byte",
     "ret",
+    ".global shim_esr_control_pair",
+    ".hidden shim_esr_control_pair",
+    "shim_esr_control_pair: mov x4,x0",
+    "mov x0,xzr",
+    "mov x1,xzr",
+    "mov x2,xzr",
+    "mov x3,xzr",
+    ".global shim_esr_control_pair_site",
+    ".hidden shim_esr_control_pair_site",
+    "shim_esr_control_pair_site: .inst 0x4860fc82", // CASPAL X0,X1,X2,X3,[X4].
+    "ret",
 );
 
 unsafe extern "C" {
@@ -117,6 +153,8 @@ unsafe extern "C" {
     fn shim_esr_control_store_byte(value: u64, address: *mut u8);
     fn shim_esr_control_exclusive_byte(value: u64, address: *mut u8);
     fn shim_esr_control_exclusive_site();
+    fn shim_esr_control_pair(address: *mut u8);
+    fn shim_esr_control_pair_site();
 }
 
 unsafe fn snapshot(

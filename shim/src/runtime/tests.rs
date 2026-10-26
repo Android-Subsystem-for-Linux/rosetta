@@ -49,6 +49,7 @@ mod syscall;
 mod target;
 mod undefined;
 mod x64_atomic;
+mod x64_atomic_interop;
 mod x64_bitcount;
 mod x64_bmi;
 mod x64_byteswap;

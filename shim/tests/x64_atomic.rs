@@ -1,4 +1,7 @@
 //! XADD/CMPXCHG 的操作数、宽度和 LOCK 译码。
+#[path = "support/atomic.rs"]
+mod atomic_emission;
+
 use shim::{frontend, ir::*, source::Isa, target::A64Features};
 
 fn decode(bytes: &[u8]) -> Instruction {
@@ -90,42 +93,24 @@ fn lock_on_a_register_destination_is_rejected() {
 }
 
 #[test]
-fn lock_adds_exactly_the_pre_and_post_memory_fences() {
+fn lock_places_fences_before_access_and_after_every_commit_primitive() {
     use shim::{
         backend::Compiler,
         source::Source,
         target::{Target, X64AddressWidth},
     };
-
     for lse in [false, true] {
         for opcode in [0xc1, 0xb1] {
             let features = A64Features::new(false, lse);
             let target = Target::new(features, features)
                 .unwrap()
                 .with_x64_address_width(X64AddressWidth::Bits48);
-            let fences = |locked| {
-                let mut bytes = Vec::new();
-                if locked {
-                    bytes.push(0xf0);
-                }
-                bytes.extend([0x0f, opcode, 0x13]);
-                let artifact =
-                    Compiler::compile(Source::new(Isa::X64, 0x8000, bytes).unwrap(), target)
-                        .unwrap();
-                artifact
-                    .code()
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .filter(|word| u32::from_le_bytes(**word) == 0xd503_3bbf)
-                    .count()
-            };
-            // 一条前置围栏；对齐与未对齐两个互斥产物路径各有一条后置围栏。
-            assert_eq!(
-                fences(true),
-                fences(false) + 3,
-                "lse={lse} opcode={opcode:#x}"
-            );
+            let artifact = Compiler::compile(
+                Source::new(Isa::X64, 0x8000, vec![0xf0, 0x0f, opcode, 0x13]).unwrap(),
+                target,
+            )
+            .unwrap();
+            atomic_emission::ordered_memory_updates(&artifact);
         }
     }
 }

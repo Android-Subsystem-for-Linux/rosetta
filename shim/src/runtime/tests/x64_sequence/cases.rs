@@ -163,6 +163,51 @@ pub(super) const CASES: &[Case] = &[
     case("lock-not", &[0xf0, 0xf7, 0x13], VALUE),
     case("cmpxchg8b", &[0x0f, 0xc7, 0x0b], DOUBLE),
     case("lock-cmpxchg16b", &[0xf0, 0x48, 0x0f, 0xc7, 0x0b], DOUBLE),
+    with(
+        case("wide-bts", &[0xf0, 0x0f, 0xab, 0x13], OFFSET),
+        &[(RBX, super::DATA + 1)],
+        0x8765_4321_0fed_cba9,
+    ),
+    with(
+        case("wide-cmpxchg", &[0xf0, 0x0f, 0xb1, 0x0b], COMPARE),
+        &[(RBX, super::DATA + 1)],
+        0x8765_4321_0fed_cba9,
+    ),
+    with(
+        case("wide-xchg", &[0x87, 0x0b], VALUE),
+        &[(RBX, super::DATA + 1)],
+        0x8765_4321_0fed_cba9,
+    ),
+    with(
+        case("wide-add", &[0xf0, 0x01, 0x0b], VALUE),
+        &[(RBX, super::DATA + 1)],
+        0x8765_4321_0fed_cba9,
+    ),
+    with(
+        case("wide-adc", &[0xf0, 0x11, 0x0b], VALUE),
+        &[(RBX, super::DATA + 1)],
+        0x8765_4321_0fed_cba9,
+    ),
+    with(
+        case("wide-inc", &[0xf0, 0xff, 0x03], VALUE),
+        &[(RBX, super::DATA + 1)],
+        0x8765_4321_0fed_cba9,
+    ),
+    with(
+        case("wide-neg", &[0xf0, 0xf7, 0x1b], VALUE),
+        &[(RBX, super::DATA + 1)],
+        0x8765_4321_0fed_cba9,
+    ),
+    with(
+        case("wide-not", &[0xf0, 0xf7, 0x13], VALUE),
+        &[(RBX, super::DATA + 1)],
+        0x8765_4321_0fed_cba9,
+    ),
+    with(
+        case("wide-cmpxchg8b", &[0xf0, 0x0f, 0xc7, 0x0b], DOUBLE),
+        &[(RBX, super::DATA + 1)],
+        0x8765_4321_0fed_cba9,
+    ),
     case("movsd", &[0xa5], COPY),
     repeat(case("rep-movsb", &[0xf3, 0xa4], REPEAT)),
     repeat(case(

@@ -109,6 +109,53 @@ impl Child {
         fields
     }
 
+    pub fn stop_at_instruction(&mut self) -> (i32, u64, u64) {
+        let [_, tid, target, message] = self.metadata();
+        let tid = i32::try_from(tid).unwrap();
+        assert_eq!(self.wait_stop(), libc::SIGSTOP);
+        ptrace::request(
+            api::PTRACE_SETOPTIONS,
+            tid,
+            0,
+            api::PTRACE_O_EXITKILL as usize,
+        )
+        .unwrap();
+        let original = ptrace::breakpoint_state(tid).unwrap();
+        let mut armed = original;
+        armed.dbg_regs[0].addr = target;
+        // Linux arm64 encode_ctrl_reg: four byte lanes, execute, EL0, enabled.
+        armed.dbg_regs[0].ctrl = (0xf << 5) | (2 << 1) | 1;
+        ptrace::set_breakpoint_slot(tid, &armed).unwrap();
+        ptrace::request(api::PTRACE_CONT, tid, 0, 0).unwrap();
+        assert_eq!(self.wait_stop(), libc::SIGTRAP);
+        let breakpoint = ptrace::signal_info(tid).unwrap();
+        assert_eq!(
+            breakpoint.si_code,
+            linux_raw_sys::general::TRAP_HWBKPT as i32
+        );
+        let stopped = ptrace::registers(tid).unwrap();
+        assert_eq!(stopped.pc, target);
+        ptrace::set_breakpoint_slot(tid, &original).unwrap();
+        let restored = ptrace::breakpoint_state(tid).unwrap();
+        assert_eq!(restored.dbg_regs[0].addr, original.dbg_regs[0].addr);
+        if original.dbg_regs[0].ctrl & 1 == 0 {
+            // Linux retains a created perf event's len/type while disabling it.
+            assert_eq!(restored.dbg_regs[0].ctrl & 1, 0);
+        } else {
+            assert_eq!(restored.dbg_regs[0].ctrl, original.dbg_regs[0].ctrl);
+        }
+        let unchanged = ptrace::registers(tid).unwrap();
+        assert_eq!(
+            (unchanged.regs, unchanged.sp, unchanged.pc, unchanged.pstate),
+            (stopped.regs, stopped.sp, stopped.pc, stopped.pstate)
+        );
+        self.trace.push_str(&format!(
+            "hardware-breakpoint target={target:#x} code={} info={:#x} original_ctrl={:#x} restored_ctrl={:#x}\n",
+            breakpoint.si_code, original.dbg_info, original.dbg_regs[0].ctrl, restored.dbg_regs[0].ctrl
+        ));
+        (tid, target, message)
+    }
+
     pub fn capture(&self, module: &str, function: &str, case: &str) {
         if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
             let name = format!("{module}-{function}-{case}").replace("::", "-");

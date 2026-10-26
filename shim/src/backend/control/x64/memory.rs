@@ -146,7 +146,11 @@ impl Compiler {
         self.checkpoint(Pc::Guest(instruction.pc), preserved, false);
     }
 
-    fn x64_probe_byte(&mut self, instruction: &Instruction, layout: u32) {
+    pub(in crate::backend::control::x64) fn x64_probe_byte(
+        &mut self,
+        instruction: &Instruction,
+        layout: u32,
+    ) {
         let retry = self.code.new_dynamic_label();
         self.code.dynamic_label(retry);
         self.checkpoint(Pc::Guest(instruction.pc), layout, true);

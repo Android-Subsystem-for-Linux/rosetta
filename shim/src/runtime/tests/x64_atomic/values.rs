@@ -145,6 +145,57 @@ fn memory_atomic_forms_cover_success_failure_and_both_backends() {
 }
 
 #[test]
+fn xadd_all_offsets_preserve_neighbor_bytes_and_partial_registers() {
+    for lse in [false, true] {
+        let mut fixture = Fixture::new(CAPACITY);
+        for width in [2, 4, 8] {
+            let bytes = encoding(true, width, true, true);
+            let code = fixture.publish(Fixture::artifact(PC, &bytes, Fixture::x64_target(lse)));
+            for offset in 0..32 {
+                let slot = SLOT + offset;
+                for old in [0, 0x80ff_7fff_00aa_55ff, u64::MAX] {
+                    for source in [1, 0x1234_5678_9abc_def0] {
+                        let mut memory = vec![0xa5; CAPACITY];
+                        for (index, byte) in memory[SLOT as usize..SLOT as usize + 48]
+                            .iter_mut()
+                            .enumerate()
+                        {
+                            *byte = 0x80 ^ (index as u8).wrapping_mul(17);
+                        }
+                        memory[slot as usize..slot as usize + width]
+                            .copy_from_slice(&old.to_le_bytes()[..width]);
+                        fixture.write_bytes(0, &memory);
+                        let mut actual = fixture.state(PC, STACK);
+                        actual.gpr[2] = source;
+                        actual.gpr[3] = slot;
+                        let (result, flags, previous) = xadd(old, source, width, actual.flags);
+                        let mut expected = actual.clone();
+                        write_width(&mut expected, 2, previous, width);
+                        expected.flags = flags;
+                        expected = finish(expected, bytes.len());
+                        memory[slot as usize..slot as usize + width]
+                            .copy_from_slice(&result.to_le_bytes()[..width]);
+                        assert_eq!(
+                            fixture.execute(&code, &mut actual),
+                            Stop::Boundary(ExitKind::Fallthrough)
+                        );
+                        assert_eq!(
+                            actual, expected,
+                            "lse={lse} width={width} offset={offset} old={old:#x} source={source:#x}"
+                        );
+                        assert_eq!(
+                            fixture.bytes(),
+                            memory,
+                            "neighbor bytes: lse={lse} width={width} offset={offset}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn unaligned_and_cross_page_memory_forms_preserve_neighbors() {
     for lse in [false, true] {
         for xadd_op in [true, false] {
@@ -157,7 +208,7 @@ fn unaligned_and_cross_page_memory_forms_preserve_neighbors() {
                     let code = Fixture::artifact(PC, &bytes, Fixture::x64_target(lse));
                     let mut fixture = Fixture::new(CAPACITY);
                     let code = fixture.publish(code);
-                    for slot in [0x6101usize, 0x7000 - width + 1] {
+                    for slot in (0x6100usize..0x6120).chain([0x7000 - width + 1]) {
                         let old = 0x8000_0000_dead_beefu64;
                         let source = 0x1234_5678_9abc_def0;
                         let expected = if xadd_op {

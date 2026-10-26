@@ -25,49 +25,7 @@ pub(super) fn child_case() -> Option<String> {
 pub(super) fn run(module: &str, function: &str, case: &str) {
     let module = module.split_once("::").unwrap().1;
     let mut child = Child::new(&format!("{module}::{function}"), case);
-    let [_, tid, target, message] = child.metadata();
-    let tid = i32::try_from(tid).unwrap();
-    assert_eq!(child.wait_stop(), libc::SIGSTOP);
-    ptrace::request(
-        api::PTRACE_SETOPTIONS,
-        tid,
-        0,
-        api::PTRACE_O_EXITKILL as usize,
-    )
-    .unwrap();
-    let original = ptrace::breakpoint_state(tid).unwrap();
-    let mut armed = original;
-    armed.dbg_regs[0].addr = target;
-    // Linux arm64 encode_ctrl_reg: four byte lanes, execute, EL0, enabled.
-    armed.dbg_regs[0].ctrl = (0xf << 5) | (2 << 1) | 1;
-    ptrace::set_breakpoint_slot(tid, &armed).unwrap();
-    ptrace::request(api::PTRACE_CONT, tid, 0, 0).unwrap();
-    assert_eq!(child.wait_stop(), libc::SIGTRAP);
-    let breakpoint = ptrace::signal_info(tid).unwrap();
-    assert_eq!(
-        breakpoint.si_code,
-        linux_raw_sys::general::TRAP_HWBKPT as i32
-    );
-    let stopped = ptrace::registers(tid).unwrap();
-    assert_eq!(stopped.pc, target);
-    ptrace::set_breakpoint_slot(tid, &original).unwrap();
-    let restored = ptrace::breakpoint_state(tid).unwrap();
-    assert_eq!(restored.dbg_regs[0].addr, original.dbg_regs[0].addr);
-    if original.dbg_regs[0].ctrl & 1 == 0 {
-        // Linux retains a created perf event's len/type while disabling it.
-        assert_eq!(restored.dbg_regs[0].ctrl & 1, 0);
-    } else {
-        assert_eq!(restored.dbg_regs[0].ctrl, original.dbg_regs[0].ctrl);
-    }
-    let unchanged = ptrace::registers(tid).unwrap();
-    assert_eq!(
-        (unchanged.regs, unchanged.sp, unchanged.pc, unchanged.pstate),
-        (stopped.regs, stopped.sp, stopped.pc, stopped.pstate)
-    );
-    child.trace.push_str(&format!(
-        "hardware-breakpoint target={target:#x} code={} info={:#x} original_ctrl={:#x} restored_ctrl={:#x}\n",
-        breakpoint.si_code, original.dbg_info, original.dbg_regs[0].ctrl, restored.dbg_regs[0].ctrl
-    ));
+    let (tid, target, message) = child.stop_at_instruction();
     assert_eq!(ptrace::message(tid, message).unwrap(), NONE);
     let byte = [1u8];
     // SAFETY: The owned write FD is valid and byte is readable for this call.
@@ -111,6 +69,30 @@ pub(super) fn child_io() -> (OwnedFd, File) {
         unsafe { (OwnedFd::from_raw_fd(CONTROL), File::from_raw_fd(METADATA)) };
     rustix::io::fcntl_setfd(&receiver, rustix::io::FdFlags::CLOEXEC).unwrap();
     (receiver, output)
+}
+
+/// 诊断交错：停住被测原生词，让同进程 peer 完成一次访存后继续；不送控制通知。
+pub(super) fn run_with_peer(module: &str, function: &str, case: &str) {
+    let module = module.split_once("::").unwrap().1;
+    let mut child = Child::new(&format!("{module}::{function}"), case);
+    let (tid, target, phase) = child.stop_at_instruction();
+    assert_eq!(ptrace::message(tid, phase).unwrap(), 0);
+    let byte = [1u8];
+    // SAFETY: writer 是本子进程控制pipe的存活写端，byte 在写入期间可读。
+    assert_eq!(
+        unsafe { libc::write(child.writer.as_raw_fd(), byte.as_ptr().cast(), 1) },
+        1
+    );
+    while ptrace::message(tid, phase).unwrap() != 1 {
+        child.deadline();
+        std::thread::sleep(std::time::Duration::from_micros(50));
+    }
+    child.trace.push_str(&format!(
+        "peer completed while target={target:#x} stayed stopped\n"
+    ));
+    ptrace::request(api::PTRACE_CONT, tid, 0, 0).unwrap();
+    child.finish();
+    child.capture(module, function, case);
 }
 
 pub(super) fn stop(output: &mut File, target: u64, message: &AtomicU32) {

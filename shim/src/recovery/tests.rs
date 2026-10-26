@@ -306,3 +306,32 @@ fn x64_atomic_commit_uses_actual_old_value_for_registers_and_flags() {
         );
     }
 }
+
+#[test]
+fn atomic_bit_test_completion_replaces_an_existing_cf_patch() {
+    let mut fixture = Fixture::new(Isa::X64);
+    fixture.saved.flags = 0x202;
+    fixture.saved.deferred = [1, 1, 0, Binary::Sub.flag_tag(Width::Double) | 0x3000];
+    fixture.native.gpr[24] = 0;
+    fixture.native.gpr[25] = 0;
+    let next = fixture.saved.pc + 4;
+    let layout = Layout {
+        preserve_deferred: true,
+        complete_atomic: Some(X64AtomicCompletion {
+            pc: fixture.saved.pc,
+            next_pc: next,
+            kind: X64AtomicKind::BitTest {
+                old: 25,
+                offset: 24,
+            },
+            outcome: X64AtomicOutcome::Always,
+            width: Width::Double,
+        }),
+        ..Layout::default()
+    };
+    let mut expected = fixture.expected(0);
+    expected.pc = next;
+    expected.flags = 0x246; // SUB 1,1 的 PF/ZF 保留，第二次位测试的 CF 为零。
+    expected.deferred = [0; 4];
+    assert_eq!(fixture.recover(&layout).unwrap(), expected);
+}

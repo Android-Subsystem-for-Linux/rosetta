@@ -207,7 +207,7 @@ fn memory_forms_cover_signed_offsets_backends_and_lock() {
                     let code = Fixture::artifact(PC, &bytes, Fixture::x64_target(lse));
                     let mut fixture = Fixture::new(CAPACITY);
                     let code = fixture.publish(code);
-                    for slot in [0x6101usize, 0x7000 - width + 1] {
+                    for slot in (0x6100usize..0x6120).chain([0x7000 - width + 1]) {
                         for offset in [0, 1, 7, 15, 31, 63, -1, -15, -31, -63] {
                             let (address, bit) = memory_location(slot, offset, width);
                             let old = OLD;

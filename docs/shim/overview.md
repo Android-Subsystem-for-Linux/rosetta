@@ -52,7 +52,7 @@ flowchart LR
     S --> R["Frame 与执行边界：Stop"]
 ```
 
-x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前覆盖 MOV及零/符号扩展、LEA、8/16/32/64位寄存器与立即数整数子集（含高字节寄存器）、near JMP/CALL/RET、全部16种Jcc条件、字符串、部分原子读改写和 syscall 边界。操作数范围见[部分寄存器与整数](codegen.md#x64-部分寄存器与整数)。CALL/RET 使用真实 guest 栈；Jcc 可以读取任意入口或控制流合流的 RFLAGS，见[控制流与标志](codegen.md#x64-控制流与标志)。完整指令、SIMD/x87、自修改代码检测和 Linux Hosted ABI 尚未实现，不能运行普通 Linux 程序。
+x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前覆盖 MOV及零/符号扩展、LEA、8/16/32/64位寄存器与立即数整数子集（含高字节寄存器）、near JMP/CALL/RET、全部16种Jcc条件、字符串、部分原子读改写和 syscall 边界。操作数范围见[部分寄存器与整数](codegen.md#x64-部分寄存器与整数)。CALL/RET 使用真实 guest 栈；Jcc 可以读取任意入口或控制流合流的 RFLAGS，见[控制流与标志](codegen.md#x64-控制流与标志)。完整指令、SIMD/x87、自修改代码检测和 Linux Hosted ABI 尚未实现，不能运行普通 Linux 程序。[原子访存](codegen.md#x64-原子访存)的跨 16 字节软件慢路径仍存在与普通写入并发的正确性缺口。
 
 原版Box64作为普通A64输入运行的官方测试只证明A64覆盖，不能记为新shim直接执行x64的结果。
 

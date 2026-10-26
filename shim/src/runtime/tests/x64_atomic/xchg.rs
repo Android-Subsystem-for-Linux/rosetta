@@ -90,7 +90,7 @@ fn unaligned_and_cross_page_values_preserve_neighbors() {
             let code = fixture_code(lse, &bytes);
             let mut fixture = Fixture::new(CAPACITY);
             let code = fixture.publish(code);
-            for slot in [0x6101usize, 0x7000 - width + 1] {
+            for slot in (0x6100usize..0x6120).chain([0x7000 - width + 1]) {
                 fixture.write_bytes(slot, &OLD.to_le_bytes()[..width]);
                 let mut before = fixture.state(PC, STACK);
                 before.gpr[2] = SOURCE;

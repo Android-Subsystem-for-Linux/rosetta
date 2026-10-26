@@ -37,6 +37,14 @@ bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_jump::notification --igno
 
 默认测试中的逐词 BRK 恢复把不可达注入点单独计数，不算通过。
 
+x64 原子操作的完整设备诊断：
+
+```bash
+bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_atomic --include-ignored
+```
+
+包括各指令族的真实通知、`x64_atomic_interop` 的原生 CASPAL 对齐检查，以及硬件断点控制的普通 MOV 竞争：在实际提交词前暂停原子线程，让另一个执行线程完成字段内或邻接字节的普通写入，再检查两种合法串行顺序与完整 Frame。该交错要求普通写者能在原子线程暂停期间完成；不能用它的等待超时证明未来排他慢路径错误。跨 16 字节的已知限制见[原子访存](../../docs/shim/codegen.md#x64-原子访存)。
+
 条件查询的成本与布局诊断：
 
 ```bash

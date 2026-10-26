@@ -13,83 +13,147 @@ struct Case {
     kind: BitTestKind,
     memory: bool,
     lse: bool,
-    unaligned: bool,
+    slot: u64,
+    width: usize,
+    bit: u8,
 }
 
-fn cases() -> [Case; 6] {
+fn cases() -> Vec<Case> {
     [
-        Case {
-            name: "register-bts",
-            kind: BitTestKind::Set,
-            memory: false,
-            lse: false,
-            unaligned: false,
-        },
-        Case {
-            name: "memory-btr",
-            kind: BitTestKind::Reset,
-            memory: true,
-            lse: false,
-            unaligned: false,
-        },
-        Case {
-            name: "memory-btc-lse",
-            kind: BitTestKind::Complement,
-            memory: true,
-            lse: true,
-            unaligned: false,
-        },
-        Case {
-            name: "register-bt",
-            kind: BitTestKind::Test,
-            memory: false,
-            lse: false,
-            unaligned: false,
-        },
-        Case {
-            name: "unaligned-bt",
-            kind: BitTestKind::Test,
-            memory: true,
-            lse: false,
-            unaligned: true,
-        },
-        Case {
-            name: "unaligned-bts",
-            kind: BitTestKind::Set,
-            memory: true,
-            lse: false,
-            unaligned: true,
-        },
+        ("register-bts", BitTestKind::Set, false, false, SLOT, 4, 3),
+        ("memory-btr", BitTestKind::Reset, true, false, SLOT, 4, 3),
+        (
+            "memory-btc-lse",
+            BitTestKind::Complement,
+            true,
+            true,
+            SLOT,
+            4,
+            3,
+        ),
+        ("register-bt", BitTestKind::Test, false, false, SLOT, 4, 3),
+        (
+            "unaligned-bt",
+            BitTestKind::Test,
+            true,
+            false,
+            SLOT + 1,
+            4,
+            3,
+        ),
+        (
+            "unaligned-bts",
+            BitTestKind::Set,
+            true,
+            false,
+            SLOT + 1,
+            4,
+            3,
+        ),
+        (
+            "wide-clear-cf",
+            BitTestKind::Set,
+            true,
+            false,
+            SLOT + 1,
+            4,
+            4,
+        ),
+        (
+            "wide-clear-cf-lse",
+            BitTestKind::Set,
+            true,
+            true,
+            SLOT + 1,
+            4,
+            4,
+        ),
+        (
+            "upper-btc",
+            BitTestKind::Complement,
+            true,
+            false,
+            SLOT + 13,
+            2,
+            4,
+        ),
+        (
+            "upper-btc-lse",
+            BitTestKind::Complement,
+            true,
+            true,
+            SLOT + 13,
+            2,
+            4,
+        ),
+        (
+            "cross-word-btr",
+            BitTestKind::Reset,
+            true,
+            false,
+            SLOT + 7,
+            8,
+            3,
+        ),
+        (
+            "cross-word-btr-lse",
+            BitTestKind::Reset,
+            true,
+            true,
+            SLOT + 7,
+            8,
+            3,
+        ),
     ]
+    .into_iter()
+    .map(|(name, kind, memory, lse, slot, width, bit)| Case {
+        name,
+        kind,
+        memory,
+        lse,
+        slot,
+        width,
+        bit,
+    })
+    .collect()
 }
 
 fn encoding(case: &Case) -> Vec<u8> {
     bit_test_encoding(
         case.kind,
-        4,
+        case.width,
         case.memory,
         case.memory && case.kind != BitTestKind::Test,
     )
 }
 
 fn prepare(fixture: &mut Fixture, case: &Case) -> (Frame, Frame, Vec<u8>, Vec<u8>) {
-    let slot = if case.unaligned { SLOT + 1 } else { SLOT };
+    let slot = case.slot;
     if case.memory {
-        fixture.write_bytes(slot as usize, &OLD.to_le_bytes()[..4]);
+        fixture.write_bytes(slot as usize, &OLD.to_le_bytes()[..case.width]);
     }
     let mut before = fixture.state(PC, STACK);
-    before.gpr[2] = 3;
+    before.gpr[2] = u64::from(case.bit);
     before.gpr[3] = if case.memory { slot } else { OLD };
     before.deferred = deferred();
+    before.deferred[3] |= 0x3000;
     let bytes = encoding(case);
-    let (mut after, result) = expected(&before, case.kind, OLD, 3, 4, bytes.len());
+    let (mut after, result) = expected(
+        &before,
+        case.kind,
+        OLD,
+        i64::from(case.bit),
+        case.width,
+        bytes.len(),
+    );
     if !case.memory && case.kind != BitTestKind::Test {
-        write_width(&mut after, 3, result, 4);
+        write_width(&mut after, 3, result, case.width);
     }
     let memory = fixture.bytes();
     let mut after_memory = memory.clone();
     if case.memory {
-        after_memory[slot as usize..slot as usize + 4].copy_from_slice(&result.to_le_bytes()[..4]);
+        after_memory[slot as usize..slot as usize + case.width]
+            .copy_from_slice(&result.to_le_bytes()[..case.width]);
     }
     (before, after, memory, after_memory)
 }
@@ -153,6 +217,14 @@ fn reachable(case: &Case, artifact: &Artifact) -> Vec<usize> {
     assert!(!offsets.is_empty());
     eprintln!("{} notification candidates: {}", case.name, offsets.len());
     offsets
+}
+
+#[test]
+fn all_notification_cases_have_complete_word_recovery() {
+    for case in cases() {
+        let artifact = Fixture::artifact(PC, &encoding(&case), Fixture::x64_target(case.lse));
+        reachable(&case, &artifact);
+    }
 }
 
 #[test]

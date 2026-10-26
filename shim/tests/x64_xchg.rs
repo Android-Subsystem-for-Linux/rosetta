@@ -1,4 +1,7 @@
 //! XCHG 的 ModRM、短形式、高字节与内存隐式 LOCK。
+#[path = "support/atomic.rs"]
+mod atomic_emission;
+
 use shim::{
     backend::Compiler,
     frontend,
@@ -92,22 +95,24 @@ fn memory_has_implicit_lock_fences_but_register_has_none() {
         let target = Target::new(features, features)
             .unwrap()
             .with_x64_address_width(X64AddressWidth::Bits48);
-        let fences = |bytes: &[u8]| {
-            let artifact = Compiler::compile(
+        let compile = |bytes: &[u8]| {
+            Compiler::compile(
                 Source::new(Isa::X64, 0x8000, bytes.to_vec()).unwrap(),
                 target,
             )
-            .unwrap();
-            artifact
+            .unwrap()
+        };
+        let register = compile(&[0x87, 0xd3]);
+        assert!(
+            register
                 .code()
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .filter(|word| u32::from_le_bytes(**word) == 0xd503_3bbf)
-                .count()
-        };
-        assert_eq!(fences(&[0x87, 0xd3]), 0, "lse={lse}");
-        assert_eq!(fences(&[0x87, 0x13]), 5, "lse={lse}");
-        assert_eq!(fences(&[0xf0, 0x87, 0x13]), 5, "lse={lse}");
+                .all(|word| u32::from_le_bytes(*word) != 0xd503_3bbf)
+        );
+        for bytes in [&[0x87, 0x13][..], &[0xf0, 0x87, 0x13][..]] {
+            atomic_emission::ordered_memory_updates(&compile(bytes));
+        }
     }
 }

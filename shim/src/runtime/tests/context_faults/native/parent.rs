@@ -82,7 +82,7 @@ unsafe extern "C" fn capture(signal: i32, info: *mut libc::siginfo_t, raw: *mut 
 
 /// # Safety
 /// The caller must keep the addressed mapping or reservation alive until return,
-/// including all eight bytes for Load/Store or one byte for byte accesses. Page
+/// including all sixteen bytes for ComparePair, eight for Load/Store or one for byte accesses. Page
 /// protection and truncated backing may intentionally fault. Any writable bytes
 /// must be exclusively available for this access, without live Rust aliases.
 /// No other oracle or guest execution may run while this call replaces the
