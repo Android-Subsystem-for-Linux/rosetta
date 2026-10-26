@@ -60,6 +60,14 @@ const SCAN: &[(u8, u8)] = &[(RDI, SMALL), (RCX, SMALL), (RAX, WIDE)];
 
 pub(super) const CASES: &[Case] = &[
     case("add-register", &[0x83, 0xc1, 0x05], VALUE),
+    case(
+        "add-immediate64",
+        &[0x48, 0x81, 0xc1, 0x78, 0x56, 0x34, 0x12],
+        VALUE,
+    ),
+    case("sub-negative64", &[0x48, 0x83, 0xe9, 0xff], VALUE),
+    case("add-high-alias", &[0x00, 0xe0], &[(RAX, WIDE)]),
+    case("sub-high-alias", &[0x28, 0xe4], &[(RAX, WIDE)]),
     case("mov-load", &[0x8b, 0x0b], VALUE),
     case("add-load", &[0x03, 0x0b], VALUE),
     case("add-store", &[0x01, 0x0b], VALUE),

@@ -76,8 +76,14 @@ impl Compiler {
         {
             return Ok(());
         }
-        let left = self.read(left, 16)?;
-        let right = self.read(right, 17)?;
+        // 纯寄存器运算由BinaryCompletion完成冷恢复，不需要保留旧延迟记录。
+        let (left_scratch, right_scratch) = if flags == Flags::X64 {
+            (19, 20)
+        } else {
+            (16, 17)
+        };
+        let left = self.read(left, left_scratch)?;
+        let right = self.read(right, right_scratch)?;
         if flags == Flags::X64 {
             return self.x64_binary(kind, destination, left, right, width);
         }

@@ -16,8 +16,8 @@ enum Scenario {
 impl Scenario {
     fn all() -> Vec<Self> {
         let mut cases: Vec<_> = [
-            RegisterCase::arithmetic(Alu::Add, 8, 255, 1),
-            RegisterCase::arithmetic(Alu::Sub, 16, 0x8000, 1),
+            RegisterCase::arithmetic(Alu::Add, 8, Lane::high(0), Lane::low(3), 255, 1),
+            RegisterCase::arithmetic(Alu::Sub, 16, Lane::low(0), Lane::low(3), 0x8000, 1),
             RegisterCase::high_move(0, true),
             RegisterCase::extending(
                 Extension {
@@ -47,6 +47,11 @@ impl Scenario {
         .into_iter()
         .map(|case| Self::Register(Box::new(case)))
         .collect();
+        cases.extend(
+            RegisterCase::materialized()
+                .into_iter()
+                .map(|case| Self::Register(Box::new(case))),
+        );
         cases.extend(
             MemoryCase::all()
                 .into_iter()

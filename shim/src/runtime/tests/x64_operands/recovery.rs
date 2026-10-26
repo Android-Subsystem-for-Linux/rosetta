@@ -11,30 +11,103 @@ pub(super) struct RegisterCase {
 }
 
 impl RegisterCase {
-    pub fn arithmetic(op: Alu, bits: u8, left: u64, right: u64) -> Self {
-        let destination = if bits == 8 {
-            Lane::high(0)
-        } else {
-            Lane::low(0)
-        };
-        let source = Lane::low(3);
+    pub fn arithmetic(
+        op: Alu,
+        bits: u8,
+        destination: Lane,
+        source: Lane,
+        left: u64,
+        right: u64,
+    ) -> Self {
         let bytes = op.registers(bits, destination, source, false);
         let mut before = initial();
         destination.write(&mut before, bits, left);
         source.write(&mut before, bits, right);
-        let (result, flags) = op.outcome(bits, left, right, before.flags);
+        let (result, flags) = op.outcome(
+            bits,
+            destination.read(&before, bits),
+            source.read(&before, bits),
+            before.flags,
+        );
         let mut expected = after(&before, &bytes);
         if op.writes() {
             destination.write(&mut expected, bits, result);
         }
         expected.flags = flags;
         Self {
-            name: format!("alu-{op:?}-{bits}-{left:x}-{right:x}"),
+            name: format!(
+                "alu-{op:?}-{bits}-{}{}-{}{}-{left:x}-{right:x}",
+                destination.register,
+                if destination.high { "h" } else { "l" },
+                source.register,
+                if source.high { "h" } else { "l" }
+            ),
             bytes,
             before,
             expected,
             undefined: op.undefined_flags(),
         }
+    }
+
+    pub fn immediate(op: Alu, bits: u8, left: u64, right: i32) -> Self {
+        let destination = if bits == 8 {
+            Lane::high(0)
+        } else {
+            Lane::low(0)
+        };
+        let bytes = op.immediate(bits, destination, right as u32, false, false);
+        let mut before = initial();
+        destination.write(&mut before, bits, left);
+        let (result, flags) = op.outcome(
+            bits,
+            destination.read(&before, bits),
+            right as i64 as u64,
+            before.flags,
+        );
+        let mut expected = after(&before, &bytes);
+        if op.writes() {
+            destination.write(&mut expected, bits, result);
+        }
+        expected.flags = flags;
+        Self {
+            name: format!("imm-{op:?}-{bits}-{left:x}-{right:x}"),
+            bytes,
+            before,
+            expected,
+            undefined: op.undefined_flags(),
+        }
+    }
+
+    pub fn materialized() -> Vec<Self> {
+        let mut cases = Vec::new();
+        for bits in [8, 16, 32, 64] {
+            cases.push(Self::immediate(Alu::Add, bits, u64::MAX, 1));
+            cases.push(Self::immediate(Alu::Sub, bits, 0, -1));
+        }
+        cases.push(Self::immediate(
+            Alu::Xor,
+            64,
+            0xaaaa_aaaa_5555_5555,
+            0x1234_5678,
+        ));
+        cases.push(Self::immediate(Alu::Compare, 64, u64::MAX, 0));
+        cases.push(Self::arithmetic(
+            Alu::Add,
+            8,
+            Lane::low(0),
+            Lane::high(0),
+            0xff,
+            0x81,
+        ));
+        cases.push(Self::arithmetic(
+            Alu::Sub,
+            8,
+            Lane::high(0),
+            Lane::high(0),
+            0xff,
+            0x81,
+        ));
+        cases
     }
 
     pub fn high_move(register: u8, high_destination: bool) -> Self {
@@ -86,10 +159,23 @@ impl RegisterCase {
         for bits in [8, 16] {
             for op in x64_integer::OPERATIONS {
                 for (left, right) in [((1u64 << bits) - 1, 1), (1 << (bits - 1), 1)] {
-                    cases.push(Self::arithmetic(op, bits, left, right));
+                    let destination = if bits == 8 {
+                        Lane::high(0)
+                    } else {
+                        Lane::low(0)
+                    };
+                    cases.push(Self::arithmetic(
+                        op,
+                        bits,
+                        destination,
+                        Lane::low(3),
+                        left,
+                        right,
+                    ));
                 }
             }
         }
+        cases.extend(Self::materialized());
         for register in 0..4 {
             for high in [false, true] {
                 cases.push(Self::high_move(register, high));
@@ -132,7 +218,9 @@ fn every_reachable_register_word_recovers_a_complete_before_or_after_instruction
     for case in RegisterCase::all() {
         let artifact = artifact(&case.bytes);
         for offset in (0..artifact.code().len()).step_by(4) {
-            let code = arena.publish(Arc::new(artifact.with_trap(offset))).unwrap();
+            let trapped = artifact.with_trap(offset);
+            capture(&trapped);
+            let code = arena.publish(Arc::new(trapped)).unwrap();
             let mut state = case.before.clone();
             // SAFETY: Only the finite register fragment contains BRK; there is no guest memory.
             match unsafe { thread.run(&code, &mut state, 0) }.unwrap() {

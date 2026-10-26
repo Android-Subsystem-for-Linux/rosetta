@@ -14,7 +14,12 @@ impl Compiler {
         right: u8,
         width: Width,
     ) -> Result<(), CompileError> {
-        dynasm!(self.code; .arch aarch64; mov x19, X(left); mov x20, X(right));
+        if left != 19 {
+            dynasm!(self.code; .arch aarch64; mov x19, X(left));
+        }
+        if right != 20 {
+            dynasm!(self.code; .arch aarch64; mov x20, X(right));
+        }
         if matches!(width, Width::Byte | Width::Half) {
             self.x64_narrow(kind, width);
         } else {

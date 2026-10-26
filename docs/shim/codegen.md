@@ -59,6 +59,8 @@ ADD/SUB/CMP、AND/OR/XOR/TEST支持8/16/32/64位的寄存器、立即数和内�
 
 延迟记录只有三个运算值和tag四个字；tag区分运算族、8/16/32/64位宽度和CF/ZF局部改写。各运算值的含义由指令族决定，宽度外的无关高位不参与计算。逻辑运算未定义的AF在物化时取零。
 
+纯寄存器运算中的立即数和高字节输入直接物化到x19/x20记录槽，不再先经x16/x17复制；常驻guest GPR仍只做必要的输入捕获。整段受BinaryCompletion覆盖，通知恢复从尚未改写的逻辑输入完成本次运算。内存ALU在真实读取成功前保留旧延迟记录，继续使用独立的捕获寄存器；这一调整不改变记录格式、标志求值或A64发射。
+
 POPCNT、BSF、BSR 的 ZF 取决于源是否为零；LZCNT/TZCNT 的 ZF 取决于计数结果是否为零。当前 BSF/BSR 在零源时保留原目的值，不能用这个目的值或内部计数结果判断 ZF。指令语义见 [Intel 指令手册](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf)。
 
 CMOV 的内存源在条件真假两条路径上都必须读取；32 位形式即使条件为假也清除目的高 32 位，16 位形式保留其余位。依据见 [Intel SDM 的 CMOVcc 定义](https://cdrdv2-public.intel.com/868140/253666-089-sdm-vol-2a.pdf#page=277)。已知且可由单一 NZCV 条件表示的寄存器形式直接使用 CSEL；内存形式先以 CSET 捕获条件，再读取真实源，地址形成和访存保持 NZCV。任意入口或组合条件沿同一延迟标志求值路径捕获布尔值。读取故障保留本指令开始时的目的值；读取成功后，恢复布局从捕获条件、已读值和旧目的值完成选择并前进到下一条，不能重读内存或重新执行前序指令。CMOV 不改写 RFLAGS 或延迟记录。
