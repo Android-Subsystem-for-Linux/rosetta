@@ -1,0 +1,272 @@
+use super::*;
+use cases::Kind;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Effect {
+    Load,
+    Store,
+    Binary(Kind),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Probe {
+    pub name: &'static str,
+    pub bytes: &'static [u8],
+    pub width: usize,
+    pub aligned: bool,
+    pub effect: Effect,
+}
+
+pub(super) struct Snapshot {
+    pub trace: Vec<Frame>,
+    pub after: Frame,
+    pub memory: Vec<u8>,
+    pub after_memory: Vec<u8>,
+}
+
+impl Probe {
+    // 编码、宽度与数学效果绑定在同一用例表，供真实故障和逐词通知共同使用。
+    pub fn all() -> [Self; 10] {
+        [
+            Self {
+                name: "movdqa-load",
+                bytes: &[0x66, 0x0f, 0x6f, 0x13],
+                width: 16,
+                aligned: true,
+                effect: Effect::Load,
+            },
+            Self {
+                name: "movdqu-load",
+                bytes: &[0xf3, 0x0f, 0x6f, 0x13],
+                width: 16,
+                aligned: false,
+                effect: Effect::Load,
+            },
+            Self {
+                name: "movdqa-store",
+                bytes: &[0x66, 0x0f, 0x7f, 0x13],
+                width: 16,
+                aligned: true,
+                effect: Effect::Store,
+            },
+            Self {
+                name: "movdqu-store",
+                bytes: &[0xf3, 0x0f, 0x7f, 0x13],
+                width: 16,
+                aligned: false,
+                effect: Effect::Store,
+            },
+            Self {
+                name: "movd-load",
+                bytes: &[0x66, 0x0f, 0x6e, 0x13],
+                width: 4,
+                aligned: false,
+                effect: Effect::Load,
+            },
+            Self {
+                name: "movd-store",
+                bytes: &[0x66, 0x0f, 0x7e, 0x13],
+                width: 4,
+                aligned: false,
+                effect: Effect::Store,
+            },
+            Self {
+                name: "movq-load",
+                bytes: &[0xf3, 0x0f, 0x7e, 0x13],
+                width: 8,
+                aligned: false,
+                effect: Effect::Load,
+            },
+            Self {
+                name: "movq-store",
+                bytes: &[0x66, 0x0f, 0xd6, 0x13],
+                width: 8,
+                aligned: false,
+                effect: Effect::Store,
+            },
+            Self {
+                name: "paddq-memory",
+                bytes: &[0x66, 0x0f, 0xd4, 0x13],
+                width: 16,
+                aligned: true,
+                effect: Effect::Binary(Kind::Add(64)),
+            },
+            Self {
+                name: "pandn-memory",
+                bytes: &[0x66, 0x0f, 0xdf, 0x13],
+                width: 16,
+                aligned: true,
+                effect: Effect::Binary(Kind::AndNot),
+            },
+        ]
+    }
+
+    pub fn slot(self) -> u64 {
+        if self.aligned {
+            SLOT
+        } else {
+            0x6000 - self.width as u64 + 1
+        }
+    }
+
+    pub fn program(self, prefix: bool) -> Vec<u8> {
+        let mut bytes = if prefix {
+            vec![0x66, 0x0f, 0x6f, 0xd5, 0x83, 0xc0, 1]
+        } else {
+            vec![]
+        };
+        bytes.extend(self.bytes);
+        bytes
+    }
+
+    pub fn apply(self, ready: &Frame, input: [u8; 16]) -> Frame {
+        let mut after = finish(ready, self.bytes.len());
+        match self.effect {
+            Effect::Load => {
+                after.q[2] = [0; 16];
+                after.q[2][..self.width].copy_from_slice(&input[..self.width]);
+            }
+            Effect::Store => {}
+            Effect::Binary(kind) => after.q[2] = kind.apply(ready.q[2], input),
+        }
+        after
+    }
+
+    pub fn memory_after(self, ready: &Frame, slot: u64, memory: &[u8]) -> Vec<u8> {
+        let mut result = memory.to_vec();
+        if matches!(self.effect, Effect::Store) {
+            result[slot as usize..slot as usize + self.width]
+                .copy_from_slice(&ready.q[2][..self.width]);
+        }
+        result
+    }
+
+    pub fn snapshot(self, fixture: &mut Fixture, prefix: bool, slot: u64) -> Snapshot {
+        let input = vector(8, 0x37);
+        fixture.write_bytes(slot as usize, &input);
+        let mut ready = state(fixture);
+        ready.gpr[0] = 3;
+        ready.gpr[3] = slot;
+        let mut trace = vec![ready.clone()];
+        if prefix {
+            ready.q[2] = ready.q[5];
+            ready.pc += 4;
+            trace.push(ready.clone());
+            ready.gpr[0] = 4;
+            ready.flags &= !0x8d5;
+            ready.pc += 3;
+            trace.push(ready.clone());
+        }
+        let memory = fixture.bytes();
+        Snapshot {
+            after: self.apply(&ready, input),
+            after_memory: self.memory_after(&ready, slot, &memory),
+            trace,
+            memory,
+        }
+    }
+
+    pub fn reachable(self, artifact: &Artifact, prefix: bool) -> Vec<usize> {
+        let mut fixture = Fixture::new(CAPACITY);
+        let mut reached = Vec::new();
+        let commit = self.commit_offset(artifact);
+        for offset in (0..artifact.code().len()).step_by(4) {
+            if fixture.arena.remaining() < artifact.code().len().next_multiple_of(16) {
+                fixture.arena = Arena::new(4 << 20).unwrap();
+            }
+            let snapshot = self.snapshot(&mut fixture, prefix, self.slot());
+            let trapped = artifact.with_trap(offset);
+            capture(&trapped);
+            let code = fixture.publish(trapped);
+            let mut state = snapshot.trace[0].clone();
+            match fixture.execute(&code, &mut state) {
+                Stop::Fault(fault) => {
+                    assert_eq!(
+                        fault.signal(),
+                        libc::SIGTRAP,
+                        "{} prefix={prefix} offset={offset}",
+                        self.name
+                    );
+                    let committed = snapshot.check(&fixture, &state, self.name);
+                    assert_eq!(
+                        committed,
+                        offset >= commit,
+                        "{} offset={offset} commit={commit}",
+                        self.name
+                    );
+                    reached.push(offset);
+                }
+                Stop::Boundary(ExitKind::Fallthrough) => {
+                    assert_eq!(state, snapshot.after);
+                    assert_eq!(fixture.bytes(), snapshot.after_memory);
+                }
+                other => panic!("{} prefix={prefix} offset={offset}: {other:?}", self.name),
+            }
+        }
+        assert!(!reached.is_empty());
+        reached
+    }
+
+    pub fn commit_offset(self, artifact: &Artifact) -> usize {
+        let store = matches!(self.effect, Effect::Store);
+        let word = match self.width {
+            4 => 0xbd00_0000,
+            8 => 0xfd00_0000,
+            16 => 0x3d80_0000,
+            _ => unreachable!("SSE transfer width"),
+        } | if store { 0 } else { 1 << 22 };
+        let offsets: Vec<_> = artifact
+            .code()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .filter_map(|(i, bytes)| {
+                (u32::from_le_bytes(*bytes) & 0xffc0_0000 == word).then_some(i * 4 + 4)
+            })
+            .collect();
+        assert_eq!(
+            offsets.len(),
+            1,
+            "{}: one architectural memory access",
+            self.name
+        );
+        offsets[0]
+    }
+}
+
+impl Snapshot {
+    pub fn check(&self, fixture: &Fixture, state: &Frame, name: &str) -> bool {
+        let committed = state.pc == self.after.pc;
+        assert!(
+            self.trace
+                .iter()
+                .chain([&self.after])
+                .any(|expected| expected == state),
+            "{name}: {state:#x?}"
+        );
+        assert_eq!(
+            fixture.bytes(),
+            if committed {
+                &self.after_memory
+            } else {
+                &self.memory
+            }
+            .as_slice(),
+            "{name}"
+        );
+        committed
+    }
+}
+
+#[test]
+fn every_reachable_word_preserves_xmm_flags_and_one_memory_commit_with_a_changed_prefix() {
+    let mut reached = 0;
+    for probe in Probe::all() {
+        for prefix in [false, true] {
+            let code = Fixture::artifact(PC, &probe.program(prefix), target());
+            reached += probe.reachable(&code, prefix).len();
+        }
+    }
+    eprintln!("SSE2 reachable BRK points={reached}");
+}

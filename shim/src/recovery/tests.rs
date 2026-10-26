@@ -57,7 +57,8 @@ impl Fixture {
             }
         }
         expected.q = std::array::from_fn(|index| {
-            if saved_vectors & (1u32 << index) != 0 {
+            if saved_vectors & (1u32 << index) != 0 || (self.saved.isa() == Isa::X64 && index >= 16)
+            {
                 self.saved.q[index]
             } else {
                 self.native.q[index]
@@ -77,6 +78,41 @@ impl Fixture {
 
     fn recover(&self, layout: &Layout) -> Result<Frame, RecoveryError> {
         layout.recover(Pc::Guest(Self::PC), &self.native, &self.saved, self.target)
+    }
+}
+
+#[test]
+fn x64_vector_completion_uses_captured_values_and_keeps_the_scratch_bank_private() {
+    let mut fixture = Fixture::new(Isa::X64);
+    fixture.saved.q[2] = [0xff; 16];
+    fixture.native.q[2] = [0x0f; 16];
+    fixture.native.q[16] = [0xa5; 16];
+    for (completion, value) in [
+        (
+            VectorCompletion::Move {
+                destination: 2,
+                source: 16,
+            },
+            [0xa5; 16],
+        ),
+        (
+            VectorCompletion::Binary {
+                kind: VectorBinary::AndNot,
+                destination: 2,
+                left: 2,
+                right: 16,
+            },
+            [0xa0; 16],
+        ),
+    ] {
+        let layout = Layout {
+            complete_vector: Some(completion),
+            ..Layout::default()
+        };
+        let mut expected = fixture.expected(0);
+        expected.q[2] = value;
+        assert_eq!(fixture.recover(&layout).unwrap(), expected);
+        assert_eq!(expected.q[16..], fixture.saved.q[16..]);
     }
 }
 

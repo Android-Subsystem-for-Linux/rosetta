@@ -284,7 +284,9 @@ impl Compiler {
         if !self.x64_deferred_dirty
             || matches!(
                 operation,
-                Operation::Move { .. }
+                Operation::Vector(_)
+                    | Operation::SimdMemory { .. }
+                    | Operation::Move { .. }
                     | Operation::Extend { .. }
                     | Operation::Address { .. }
                     | Operation::Load { .. }
@@ -322,7 +324,9 @@ impl Compiler {
     fn x64_keeps_deferred(operation: &Operation) -> bool {
         matches!(
             operation,
-            Operation::Move { .. }
+            Operation::Vector(_)
+                | Operation::SimdMemory { .. }
+                | Operation::Move { .. }
                 | Operation::Extend { .. }
                 | Operation::Address { .. }
                 | Operation::Load { .. }

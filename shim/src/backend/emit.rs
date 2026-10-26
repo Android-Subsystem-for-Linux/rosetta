@@ -301,12 +301,17 @@ impl Compiler {
                 width,
                 LoadExtension::Zero,
             )?,
+            Operation::Vector(operation) => self.vector(instruction, operation)?,
+            Operation::SimdMemory { .. } if self.isa == crate::source::Isa::X64 => {
+                self.x64_vector_memory(instruction)?;
+            }
             Operation::SimdMemory {
                 direction,
                 registers,
                 address,
                 width,
                 ordering,
+                aligned: _,
             } => self.simd_memory(instruction, direction, registers, address, width, ordering)?,
             Operation::SimdStructure {
                 word,

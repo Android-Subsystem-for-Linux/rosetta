@@ -15,6 +15,9 @@ impl Aliases {
         let (mut gpr, mut vectors, mut slots) = (0, 0, Vec::new());
         for instruction in instructions {
             match instruction.operation {
+                Operation::Vector(operation) => {
+                    Self::use_vector_operation(operation, &mut gpr, &mut vectors, &mut slots)?;
+                }
                 Operation::X64Push {
                     source: operand, ..
                 }

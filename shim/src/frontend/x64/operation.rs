@@ -8,6 +8,33 @@ impl X64 {
             Opcode::CLD => Operation::X64DirectionFlag { set: false },
             Opcode::STD => Operation::X64DirectionFlag { set: true },
             Opcode::MOV => self.mov()?,
+            Opcode::MOVDQA
+            | Opcode::MOVDQU
+            | Opcode::MOVAPS
+            | Opcode::MOVUPS
+            | Opcode::MOVAPD
+            | Opcode::MOVUPD => self.vector_transfer()?,
+            Opcode::MOVD | Opcode::MOVQ => self.vector_scalar()?,
+            Opcode::PAND
+            | Opcode::PANDN
+            | Opcode::POR
+            | Opcode::PXOR
+            | Opcode::ANDPS
+            | Opcode::ANDPD
+            | Opcode::ANDNPS
+            | Opcode::ANDNPD
+            | Opcode::ORPS
+            | Opcode::ORPD
+            | Opcode::XORPS
+            | Opcode::XORPD
+            | Opcode::PADDB
+            | Opcode::PADDW
+            | Opcode::PADDD
+            | Opcode::PADDQ
+            | Opcode::PSUBB
+            | Opcode::PSUBW
+            | Opcode::PSUBD
+            | Opcode::PSUBQ => self.vector_binary()?,
             Opcode::MOVZX | Opcode::MOVSX | Opcode::MOVSXD => self.extend()?,
             Opcode::LEA => Operation::Address {
                 destination: self.destination()?,

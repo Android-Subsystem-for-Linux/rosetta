@@ -87,6 +87,23 @@ XADD、CMPXCHG、内存 XCHG、LOCK 整数运算、BTS/BTR/BTC 和 CMPXCHG8B 按
 
 **保证范围是同进程、经 shim 登记的原生执行会话。** 外部进程和未参与执行许可的原生访问者不受此排他机制约束，跨进程共享的跨范围原子仍未解决。单个原生原子范围内的 CAS/独占操作保持硬件原子性；不能据此宣称完整跨进程 LOCK 语义已经验收。
 
+## x64 SSE/SSE2 数据路径
+
+x64的XMM0–15固定驻留在原生V0–15，Frame.q的其余16个槽用于A64的Q16–31，不在x64执行时装入或写回。V16–31供x64发射器暂用；故障恢复只接收16个XMM的架构值，不能把临时向量暴露成guest状态。A64仍装入、保存和恢复全部32个Q；两种ISA复用现有入退场分支，没有新增向量缓存或寄存器副本。
+
+| 指令 | 数据语义与发射 |
+|---|---|
+| MOVDQA/MOVDQU、MOVAPS/MOVUPS、MOVAPD/MOVUPD | 完整128位寄存器复制或访存；带A的形式检查16字节对齐，其余允许未对齐 |
+| MOVD、MOVQ | GPR/XMM与32/64位内存之间搬运；写XMM时清零传输宽度以上的位，写32位GPR时清零高32位；XMM间MOVQ也清零高64位 |
+| PAND/PANDN/POR/PXOR及AND/ANDN/OR/XOR的PS/PD形式 | 位运算，寄存器形式对应一条NEON；PANDN是左操作数取反后与右操作数相与 |
+| PADDB/W/D/Q、PSUBB/W/D/Q | 按8/16/32/64位lane做模加减，寄存器形式对应一条NEON，不产生跨lane进位 |
+
+上述操作不改变RFLAGS、FPCR或FPSR；后两者尚不表示完整x64 MXCSR。浮点算术、其余SSE指令、MMX、AVX与x87明确报未实现，不借解释器或外部helper回退。数据通路采用与[Box64的NEON整数发射](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/arm64/dynarec_arm64_660f.c)相同的直接指令映射原则，代码与状态管理由shim独立实现。
+
+内存源先读入临时V16，读取成功后，恢复记录可从捕获值完成向量计算和写回，不重新读取guest内存；故障时旧XMM保持不变。内存目的使用普通STR，跨页写沿共用的同值字节探测确保静态映射下的故障提交边界，不把128位普通访存声明为原子操作。地址窗口、canonical地址、FS/GS、地址大小和TSO围栏沿已有机制处理。
+
+[Intel的SSE2规则](https://www.intel.com/content/dam/doc/manual/64-ia-32-architectures-optimization-manual.pdf)要求传统128位整数运算的内存源按16字节对齐；对齐错误在访存前交付#GP。MOVDQU等允许未对齐的形式不加此限制。[MOVD/MOVQ](https://cdrdv2-public.intel.com/868141/253667-089-sdm-vol-2b.pdf)的位宽与高位清零按实际编码处理，不依赖译码库的助记符猜测。寄存器单指令发射不代表整程序性能；向量访存仍承担地址适配、围栏和故障恢复所需的成本。
+
 ## 系统指令
 
 | 指令 | 处理 |

@@ -11,6 +11,7 @@ mod control;
 mod emit;
 mod memory;
 mod registers;
+mod vector;
 
 pub use artifact::{Artifact, StatePoint};
 

@@ -84,6 +84,7 @@ fn simd_single_width_and_byte_offsets_match_assembler() {
                 address,
                 width,
                 ordering: Ordering::A64,
+                aligned: false,
             }
         );
     }
@@ -156,6 +157,7 @@ fn simd_register_offsets_preserve_extension_and_zero_index() {
                 registers: SimdRegisters::Single(target),
                 width,
                 ordering: Ordering::A64,
+                aligned: false,
                 address: MemoryAddress::Offset(Address {
                     base: Value::Register(base),
                     index: Some(AddressIndex {

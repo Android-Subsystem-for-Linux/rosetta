@@ -21,6 +21,7 @@ pub struct Frame {
     pub tls: [u64; 4],
     /// x64 延迟标志位的操作数/结果/类型与位宽；冷边界才计算 RFLAGS。
     pub deferred: [u64; 4],
+    /// A64为Q0–31；x64为XMM0–15，其余槽不属于当前x64寄存器文件。
     pub q: [[u8; 16]; 32],
     pub fpcr: u64,
     pub fpsr: u64,

@@ -31,6 +31,7 @@ pub(super) fn decode(word: u32, pc: u64) -> Result<Option<Operation>, DecodeErro
             )),
             width: width(opc + 2),
             ordering: Ordering::A64,
+            aligned: false,
         }
     } else if word & 0x3e00_0000 == 0x2c00_0000 {
         let opc = word >> 30;
@@ -70,6 +71,7 @@ pub(super) fn decode(word: u32, pc: u64) -> Result<Option<Operation>, DecodeErro
             address: immediate_address(base(word >> 5), offset_bytes, index),
             width: width(opc + 2),
             ordering: Ordering::A64,
+            aligned: false,
         }
     } else if word & 0x3f00_0000 == 0x3d00_0000
         || word & 0x3f20_0000 == 0x3c00_0000
@@ -112,6 +114,7 @@ pub(super) fn decode(word: u32, pc: u64) -> Result<Option<Operation>, DecodeErro
             address,
             width: width(scale),
             ordering: Ordering::A64,
+            aligned: false,
         }
     } else {
         return Ok(None);

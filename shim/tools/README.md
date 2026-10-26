@@ -28,6 +28,8 @@ bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_flags::notification --ign
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_operands::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_memory_binary::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_regions::notification --ignored
+bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_simd::notification --ignored
+bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_simd::faults::lse --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_sequence::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_conditions::notification --ignored
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_conditions::cmov::notification --ignored

@@ -175,7 +175,11 @@ impl Compiler {
         self.checkpoint(Pc::Target, layout, false);
     }
 
-    fn x64_fault_label(&mut self, instruction: &Instruction, kind: ExitKind) -> DynamicLabel {
+    pub(in crate::backend) fn x64_fault_label(
+        &mut self,
+        instruction: &Instruction,
+        kind: ExitKind,
+    ) -> DynamicLabel {
         if let Some((label, ..)) = self.x64_faults.iter().find(|(_, pc, _, fault, layout)| {
             *pc == instruction.pc && *fault == kind && *layout == self.active_layout
         }) {

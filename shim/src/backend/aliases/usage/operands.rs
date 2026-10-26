@@ -6,6 +6,56 @@ use yaxpeax_arch::{Decoder, U8Reader};
 use yaxpeax_arm::armv8::a64::{InstDecoder, Operand};
 
 impl Aliases {
+    pub(super) fn use_vector_operation(
+        operation: VectorOp,
+        gpr: &mut u32,
+        vectors: &mut u32,
+        slots: &mut Vec<Slot>,
+    ) -> Result<(), CompileError> {
+        match operation {
+            VectorOp::Move {
+                destination,
+                source,
+                ..
+            } => {
+                *vectors |=
+                    Self::vector_mask(destination.into(), 1)? | Self::vector_mask(source.into(), 1)?
+            }
+            VectorOp::FromGeneral {
+                destination,
+                source,
+                ..
+            } => {
+                Self::use_register(source, gpr, slots)?;
+                *vectors |= Self::vector_mask(destination.into(), 1)?;
+            }
+            VectorOp::ToGeneral {
+                destination,
+                source,
+                ..
+            } => {
+                Self::use_register(destination, gpr, slots)?;
+                *vectors |= Self::vector_mask(source.into(), 1)?;
+            }
+            VectorOp::Binary {
+                destination,
+                left,
+                right,
+                ..
+            } => {
+                *vectors |=
+                    Self::vector_mask(destination.into(), 1)? | Self::vector_mask(left.into(), 1)?;
+                match right {
+                    VectorSource::Register(register) => {
+                        *vectors |= Self::vector_mask(register.into(), 1)?
+                    }
+                    VectorSource::Memory { address, .. } => Self::use_address(address, gpr, slots)?,
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn use_register(
         register: Register,
         gpr: &mut u32,

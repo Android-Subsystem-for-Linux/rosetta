@@ -54,6 +54,14 @@ str x30, [x28, #240]
 mrs x0, nzcv
 sub x17, sp, x27
 str x17, [x28, #{sp}]
+stp q16, q17, [x28, #{q}+256]
+stp q18, q19, [x28, #{q}+288]
+stp q20, q21, [x28, #{q}+320]
+stp q22, q23, [x28, #{q}+352]
+stp q24, q25, [x28, #{q}+384]
+stp q26, q27, [x28, #{q}+416]
+stp q28, q29, [x28, #{q}+448]
+stp q30, q31, [x28, #{q}+480]
 b 3f
 2:
 stp x19, x20, [x28, #{deferred}]
@@ -73,14 +81,6 @@ stp q8, q9, [x28, #{q}+128]
 stp q10, q11, [x28, #{q}+160]
 stp q12, q13, [x28, #{q}+192]
 stp q14, q15, [x28, #{q}+224]
-stp q16, q17, [x28, #{q}+256]
-stp q18, q19, [x28, #{q}+288]
-stp q20, q21, [x28, #{q}+320]
-stp q22, q23, [x28, #{q}+352]
-stp q24, q25, [x28, #{q}+384]
-stp q26, q27, [x28, #{q}+416]
-stp q28, q29, [x28, #{q}+448]
-stp q30, q31, [x28, #{q}+480]
 .endm
 
 // 不改变 NZCV 或尚未保存的 guest GPR；x16/x17 是固定 scratch。

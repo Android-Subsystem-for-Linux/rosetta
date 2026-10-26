@@ -3,6 +3,7 @@
 
 mod operand;
 mod operation;
+mod simd;
 mod stack;
 
 use super::DecodeError;
@@ -57,53 +58,62 @@ fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruct
         pc,
         length,
     };
-    let prefixes = &decoder.instruction.prefixes;
-    let mandatory_count_prefix = matches!(
-        decoder.instruction.opcode(),
-        Opcode::POPCNT | Opcode::LZCNT | Opcode::TZCNT
-    );
-    let string_prefix = (matches!(
-        decoder.instruction.opcode(),
-        Opcode::MOVS | Opcode::STOS | Opcode::LODS
-    ) && prefixes.rep())
-        || (matches!(decoder.instruction.opcode(), Opcode::CMPS | Opcode::SCAS)
-            && prefixes.rep_any());
-    let atomic_prefix = matches!(
-        decoder.instruction.opcode(),
-        Opcode::XADD
-            | Opcode::CMPXCHG
-            | Opcode::CMPXCHG8B
-            | Opcode::CMPXCHG16B
-            | Opcode::XCHG
-            | Opcode::ADD
-            | Opcode::SUB
-            | Opcode::AND
-            | Opcode::OR
-            | Opcode::XOR
-            | Opcode::ADC
-            | Opcode::SBB
-            | Opcode::NOT
-            | Opcode::NEG
-            | Opcode::INC
-            | Opcode::DEC
-            | Opcode::BTS
-            | Opcode::BTR
-            | Opcode::BTC
-    ) && prefixes.lock()
-        && decoder.instruction.operand(0).is_memory();
-    if prefixes.lock() && !atomic_prefix
-        || prefixes.rep_any()
-            && decoder.instruction.opcode() != Opcode::RETURN
-            && !mandatory_count_prefix
-            && !string_prefix
-    {
-        return Err(decoder.unsupported());
-    }
+    decoder.validate_prefixes()?;
     Ok(Instruction {
         pc,
         length: decoder.length(),
         operation: decoder.operation()?,
     })
+}
+
+impl X64 {
+    fn validate_prefixes(&self) -> Result<(), DecodeError> {
+        let prefixes = &self.instruction.prefixes;
+        let mandatory_count_prefix = matches!(
+            self.instruction.opcode(),
+            Opcode::POPCNT | Opcode::LZCNT | Opcode::TZCNT
+        );
+        let string_prefix = (matches!(
+            self.instruction.opcode(),
+            Opcode::MOVS | Opcode::STOS | Opcode::LODS
+        ) && prefixes.rep())
+            || (matches!(self.instruction.opcode(), Opcode::CMPS | Opcode::SCAS)
+                && prefixes.rep_any());
+        let atomic_prefix = matches!(
+            self.instruction.opcode(),
+            Opcode::XADD
+                | Opcode::CMPXCHG
+                | Opcode::CMPXCHG8B
+                | Opcode::CMPXCHG16B
+                | Opcode::XCHG
+                | Opcode::ADD
+                | Opcode::SUB
+                | Opcode::AND
+                | Opcode::OR
+                | Opcode::XOR
+                | Opcode::ADC
+                | Opcode::SBB
+                | Opcode::NOT
+                | Opcode::NEG
+                | Opcode::INC
+                | Opcode::DEC
+                | Opcode::BTS
+                | Opcode::BTR
+                | Opcode::BTC
+        ) && prefixes.lock()
+            && self.instruction.operand(0).is_memory();
+        let simd_prefix = matches!(self.instruction.opcode(), Opcode::MOVDQU | Opcode::MOVQ);
+        if prefixes.lock() && !atomic_prefix
+            || prefixes.rep_any()
+                && self.instruction.opcode() != Opcode::RETURN
+                && !mandatory_count_prefix
+                && !string_prefix
+                && !simd_prefix
+        {
+            return Err(self.unsupported());
+        }
+        Ok(())
+    }
 }
 
 fn redundant_prefix(bytes: &[u8]) -> Option<usize> {

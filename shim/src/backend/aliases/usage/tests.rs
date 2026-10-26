@@ -105,6 +105,7 @@ fn actual_simd_operands_include_wrapping_groups_and_scalar_aliases_only() {
             },
             width: SimdWidth::Quad,
             ordering: Ordering::A64,
+            aligned: false,
         }),
     ];
     let (gpr, q, slots) = Aliases::usage(&instructions).unwrap();

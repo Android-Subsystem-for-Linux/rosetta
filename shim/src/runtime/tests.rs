@@ -75,6 +75,7 @@ mod x64_sequence;
 mod x64_shifts;
 mod x64_shiftx;
 mod x64_sign_extension;
+mod x64_simd;
 mod x64_stack;
 mod x64_string;
 mod x64_string_segments;

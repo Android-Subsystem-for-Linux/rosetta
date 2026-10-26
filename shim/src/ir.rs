@@ -5,6 +5,7 @@ mod control;
 mod integer;
 mod memory;
 mod system;
+mod vector;
 pub use control::{Condition, ExitKind, InvalidExit};
 pub use integer::{
     Binary, BitCountKind, BitPermuteKind, BitTestKind, BmiKind, CarryBinaryKind, DivideKind,
@@ -15,6 +16,7 @@ pub use memory::{
     Ordering, Rmw, SimdRegisters, SimdWidth,
 };
 pub use system::{BarrierOp, CacheOp};
+pub use vector::{VectorBinary, VectorOp, VectorSource};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Width {
@@ -103,6 +105,7 @@ pub enum Flags {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Operation {
+    Vector(VectorOp),
     X64Push {
         source: Operand,
         width: Width,
@@ -420,6 +423,8 @@ pub enum Operation {
         address: MemoryAddress,
         width: SimdWidth,
         ordering: Ordering,
+        /// SSE要求按传输宽度对齐；A64普通SIMD访存没有这一要求。
+        aligned: bool,
     },
     /// Advanced SIMD 结构访存：LD1–LD4/ST1–ST4 的多结构、单 lane 与 LDnR。
     /// 保留原编码，后端只替换 Rn/Rm；数据为从 first 起按 32 回绕的 count 个 Q。
