@@ -87,7 +87,6 @@ impl Compiler {
     }
 
     pub(super) fn vector_load(&mut self, instruction: &Instruction, width: SimdWidth) {
-        dynasm!(self.code; .arch aarch64; dmb ish);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         let word = match width {
             SimdWidth::Word => 0xbd40_0210,
@@ -108,6 +107,6 @@ impl Compiler {
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-        dynasm!(self.code; .arch aarch64; dmb ish);
+        self.x64_read_barrier();
     }
 }

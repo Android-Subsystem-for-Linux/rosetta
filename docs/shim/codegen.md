@@ -36,7 +36,9 @@ guest 的 x16/x17/x18/x27/x28 称为保留寄存器：用到时从 Frame 装入�
 | LDP/STP、LDPSW、SIMD 单/成对与 structure/lane | 保留一条原生指令及其部分写入、原子性条件；LD1–LD4/ST1–ST4 和 LDnR 只替换映射基址与实际索引寄存器 |
 | LSE CAS、SWP、LDADD 等九族 | 地址映射加一条原生原子指令；要求宿主 LSE，无软件展开 |
 | LDXR/STXR、LDAR/STLR | 原生指令；含独占 load 的区域整体留在一个 Artifact，见[独占访问](#独占访问) |
-| x64 访存 | 保守 DMB 排序，尚无屏障分析；load 的目标若不是实际原生地址寄存器，先读 scratch，再提交 guest 目标 |
+| x64 访存 | 共享标量/向量 load 成功后 `DMB ISHLD`；store/RMW/LOCK 与专用读路径保留各自的排序；load 的目标若不是实际原生地址寄存器，先读 scratch，再提交 guest 目标 |
+
+普通 x64 load 不要求 Store→Load 顺序，因此共享标量和 SSE 路径不在读取前加完整围栏；读取成功后的 `DMB ISHLD` 约束后续 load/store。每次 x64 原生调用的入口和出口各执行一次完整 `DMB ISH`：同步故障或控制通知可以在 load 成功后、读后围栏执行前恢复并前滚 PC，退出围栏必须补齐这个被跳过的顺序，并在释放原子执行许可前完成。栈、字符串、内存 ALU 等专用读取路径没有统一弱化。
 
 DBT 不做逐访存检查（对标 Box64）；窗口两端的保护页只把越界访问报告为 SIGSEGV。
 

@@ -50,9 +50,6 @@ impl Compiler {
         let partial =
             self.isa == Isa::X64 && matches!(destination_width, Width::Byte | Width::Half);
         let target = self.load_target(destination, address, &operand, partial);
-        if ordering == Ordering::X64Tso {
-            dynasm!(self.code; .arch aarch64; dmb ish);
-        }
         self.checkpoint(Pc::Guest(instruction.pc), fault_layout, true);
         self.code.push_u32(if ordering == Ordering::Acquire {
             0x08df_fc00
@@ -68,7 +65,7 @@ impl Compiler {
         }
         self.memory_checkpoint(instruction, &bindings);
         if ordering == Ordering::X64Tso {
-            dynasm!(self.code; .arch aarch64; dmb ish);
+            self.x64_read_barrier();
         }
         self.commit_base(instruction, &operand, &mut bindings)?;
         if target == 17 {

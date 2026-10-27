@@ -57,9 +57,17 @@ impl Registration {
         slot.active
             .store((&active as *const Active).cast_mut(), Ordering::Release);
         let target = executable.artifact.target();
-        let dit = frame.isa() == crate::source::Isa::A64 && target.guest_a64().dit();
+        let x64 = frame.isa() == crate::source::Isa::X64;
+        let dit = !x64 && target.guest_a64().dit();
+        if x64 {
+            asm::memory_barrier();
+        }
         // SAFETY: 本栈帧保留Active和NativeControl，发布产物已核对目标特性；同步信号可恢复。
         let pstate = unsafe { asm::enter(active.frame, address, dit, &entry) };
+        if x64 {
+            // 普通退出、故障、通知和内部原子出口都先完成顺序，再释放执行许可。
+            asm::memory_barrier();
+        }
         if !exclusive {
             self.atomic.release();
         }
@@ -79,7 +87,7 @@ impl Registration {
         if pstate == asm::INTERRUPTED {
             return Ok(Some(Stop::Interrupted));
         }
-        if frame.isa() == crate::source::Isa::A64 {
+        if !x64 {
             frame.merge_a64_pstate(pstate, target.a64_pstate_mask());
         }
         Ok(None)

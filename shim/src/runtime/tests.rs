@@ -79,6 +79,7 @@ mod x64_simd;
 mod x64_stack;
 mod x64_string;
 mod x64_string_segments;
+mod x64_tso;
 mod x64_unary;
 
 #[repr(align(32))]

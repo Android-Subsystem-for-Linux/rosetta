@@ -1,0 +1,283 @@
+//! x64 Load→Load/Load→Store 的多核可观察顺序；A64 无围栏序列只作负对照。
+use super::*;
+use crate::runtime::tests::x64_fixture::Fixture;
+use std::sync::{
+    Barrier,
+    atomic::{AtomicU64, Ordering},
+    mpsc,
+};
+
+const CAPACITY: usize = 128 * 1024;
+const X: u64 = 0x4000;
+const Y: u64 = 0x8000;
+const STACK: u64 = 0x10000;
+const ROUNDS: usize = 20_000;
+const NEGATIVE_ROUNDS: usize = 200_000;
+
+#[derive(Clone, Copy)]
+struct Program {
+    pc: u64,
+    bytes: &'static [u8],
+}
+
+impl Program {
+    const fn new(pc: u64, bytes: &'static [u8]) -> Self {
+        Self { pc, bytes }
+    }
+
+    fn compile(self, fixture: &mut Fixture) -> Executable {
+        let artifact = Compiler::compile(
+            Source::new(Isa::X64, self.pc, self.bytes.to_vec()).unwrap(),
+            target(),
+        )
+        .unwrap_or_else(|error| panic!("pc={:#x}: {error}", self.pc));
+        capture(&artifact);
+        fixture.publish(artifact)
+    }
+
+    fn initial(self, base: u64) -> Frame {
+        let mut state = frame(Isa::X64);
+        state.pc = self.pc;
+        state.sp = STACK;
+        state.gpr[4] = STACK;
+        state.gpr[6] = Y;
+        state.gpr[7] = X;
+        state.window_base = base;
+        state
+    }
+}
+
+struct Scenario {
+    name: &'static str,
+    programs: &'static [Program],
+    forbidden: fn(&[(u64, u64)]) -> bool,
+}
+
+const WRITE_XY: Program = Program::new(
+    0x5000,
+    &[
+        0xc7, 0x07, 1, 0, 0, 0, // MOV dword [RDI],1；x=1。
+        0xc7, 0x06, 1, 0, 0, 0, // MOV dword [RSI],1；y=1。
+    ],
+);
+const READ_YX: Program = Program::new(0x5100, &[0x8b, 0x06, 0x8b, 0x0f]);
+const READ_XY: Program = Program::new(0x5200, &[0x8b, 0x07, 0x8b, 0x0e]);
+const LOAD_X_STORE_Y: Program = Program::new(
+    0x5300,
+    &[
+        0x8b, 0x07, // MOV EAX,[RDI]。
+        0xc7, 0x06, 1, 0, 0, 0,
+    ],
+);
+const LOAD_Y_STORE_X: Program = Program::new(
+    0x5400,
+    &[
+        0x8b, 0x06, // MOV EAX,[RSI]。
+        0xc7, 0x07, 1, 0, 0, 0,
+    ],
+);
+const WRITE_X: Program = Program::new(0x5500, &[0xc7, 0x07, 1, 0, 0, 0]);
+const WRITE_Y: Program = Program::new(0x5600, &[0xc7, 0x06, 1, 0, 0, 0]);
+
+const MP: &[Program] = &[WRITE_XY, READ_YX];
+const LB: &[Program] = &[LOAD_X_STORE_Y, LOAD_Y_STORE_X];
+const IRIW: &[Program] = &[WRITE_X, WRITE_Y, READ_XY, READ_YX];
+
+const SCENARIOS: &[Scenario] = &[
+    Scenario {
+        name: "MP",
+        programs: MP,
+        forbidden: |results| results[1] == (1, 0),
+    },
+    Scenario {
+        name: "LB",
+        programs: LB,
+        forbidden: |results| results[0].0 == 1 && results[1].0 == 1,
+    },
+    Scenario {
+        name: "IRIW",
+        programs: IRIW,
+        forbidden: |results| results[2] == (1, 0) && results[3] == (1, 0),
+    },
+];
+
+fn forbidden_observations(scenario: &Scenario, rounds: usize) -> usize {
+    let mut fixture = Fixture::new(CAPACITY);
+    let code: Vec<_> = scenario
+        .programs
+        .iter()
+        .map(|program| program.compile(&mut fixture))
+        .collect();
+    let base = fixture.memory.base();
+    let barrier = Barrier::new(code.len());
+    let mut forbidden = 0;
+    std::thread::scope(|scope| {
+        let (done_tx, done_rx) = mpsc::channel();
+        let mut starts = Vec::new();
+        let mut workers = Vec::new();
+        for (index, program) in code.iter().enumerate() {
+            let (start_tx, start_rx) = mpsc::channel();
+            starts.push(start_tx);
+            let done = done_tx.clone();
+            let barrier = &barrier;
+            let source = scenario.programs[index];
+            workers.push(scope.spawn(move || {
+                let mut execution = ExecutionThread::new().unwrap();
+                while start_rx.recv().is_ok() {
+                    barrier.wait();
+                    let mut state = source.initial(base);
+                    // SAFETY: 父scope保留代码和可写窗口；每段程序有限且只访问X/Y。
+                    assert_eq!(
+                        unsafe { execution.run(program, &mut state, base) }.unwrap(),
+                        Stop::Boundary(ExitKind::Fallthrough)
+                    );
+                    done.send((index, (state.gpr[0], state.gpr[1]))).unwrap();
+                }
+            }));
+        }
+        drop(done_tx);
+        for _ in 0..rounds {
+            fixture.write(X, 0);
+            fixture.write(Y, 0);
+            for start in &starts {
+                start.send(()).unwrap();
+            }
+            let mut results = vec![(0, 0); code.len()];
+            for _ in 0..code.len() {
+                let (index, result) = done_rx.recv().unwrap();
+                results[index] = result;
+            }
+            forbidden += usize::from((scenario.forbidden)(&results));
+        }
+        drop(starts);
+        for worker in workers {
+            worker.join().unwrap();
+        }
+    });
+    forbidden
+}
+
+#[test]
+fn x64_sequences_do_not_expose_forbidden_mp_lb_or_iriw_results() {
+    for scenario in SCENARIOS {
+        let forbidden = forbidden_observations(scenario, ROUNDS);
+        assert_eq!(forbidden, 0, "{} exposed TSO violations", scenario.name);
+        eprintln!("x64 TSO {}: {ROUNDS} rounds, forbidden=0", scenario.name);
+    }
+}
+
+#[test]
+#[ignore = "多核弱序负对照: bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_tso::native_a64 --ignored"]
+fn native_a64_without_fences_reports_load_buffering_outcomes() {
+    const LEFT: &[u32] = &[
+        0xd280_0022,
+        0xd281_a80e,
+        0xf2a0_006e,
+        0xf900_01e2,
+        0xb940_020d,
+        0x34ff_ffed,
+        0xf841_0520,
+        0xf801_0542,
+        0xf801_0560,
+        0xf100_05ce,
+        0x54ff_ff81,
+        0xd503_201f,
+    ];
+    const RIGHT: &[u32] = &[
+        0xd280_0022,
+        0xd281_a80e,
+        0xf2a0_006e,
+        0xf900_01e2,
+        0xb940_020d,
+        0x34ff_ffed,
+        0xf841_0540,
+        0xf801_0522,
+        0xf801_0560,
+        0xf100_05ce,
+        0x54ff_ff81,
+        0xd503_201f,
+    ];
+    const GATE: u64 = 0x1000;
+    const READY_LEFT: u64 = 0x2000;
+    const READY_RIGHT: u64 = 0x2008;
+    const X: u64 = 0x10000;
+    const Y: u64 = 0x400000;
+    const OUT_LEFT: u64 = 0x800000;
+    const OUT_RIGHT: u64 = 0xc00000;
+
+    let mut fixture = Fixture::new(16 * 1024 * 1024);
+    let compile = |fixture: &mut Fixture, pc, words: &[u32]| {
+        let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let artifact =
+            Compiler::compile(Source::new(Isa::A64, pc, bytes).unwrap(), target()).unwrap();
+        capture(&artifact);
+        fixture.publish(artifact)
+    };
+    let left = compile(&mut fixture, 0x6000, LEFT);
+    let right = compile(&mut fixture, 0x6100, RIGHT);
+    let base = fixture.memory.base();
+    let initial = |pc, output, ready| {
+        let mut state = frame(Isa::A64);
+        state.pc = pc;
+        state.sp = 0xf00000;
+        state.gpr[9] = X;
+        state.gpr[10] = Y;
+        state.gpr[11] = output;
+        state.gpr[15] = ready;
+        state.gpr[16] = GATE;
+        state.window_base = base;
+        state
+    };
+    std::thread::scope(|scope| {
+        let left_worker = scope.spawn(|| {
+            let mut execution = ExecutionThread::new().unwrap();
+            let mut state = initial(0x6000, OUT_LEFT, READY_LEFT);
+            // SAFETY: 父scope保留代码和整个窗口；独立结果槽，gate终止自旋。
+            assert_eq!(
+                unsafe { execution.run(&left, &mut state, base) }.unwrap(),
+                Stop::Boundary(ExitKind::Fallthrough)
+            );
+        });
+        let right_worker = scope.spawn(|| {
+            let mut execution = ExecutionThread::new().unwrap();
+            let mut state = initial(0x6100, OUT_RIGHT, READY_RIGHT);
+            // SAFETY: 与left_worker相同；两个结果数组互不重叠。
+            assert_eq!(
+                unsafe { execution.run(&right, &mut state, base) }.unwrap(),
+                Stop::Boundary(ExitKind::Fallthrough)
+            );
+        });
+        // SAFETY: 三个控制槽均按8字节对齐且仍在活窗口内，guest只写一次ready。
+        let (left_ready, right_ready, gate) = unsafe {
+            (
+                &*(base.wrapping_add(READY_LEFT) as *const AtomicU64),
+                &*(base.wrapping_add(READY_RIGHT) as *const AtomicU64),
+                &*(base.wrapping_add(GATE) as *const AtomicU64),
+            )
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while left_ready.load(Ordering::Acquire) == 0 || right_ready.load(Ordering::Acquire) == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "native workers did not reach the start gate"
+            );
+            std::thread::yield_now();
+        }
+        gate.store(1, Ordering::Release);
+        left_worker.join().unwrap();
+        right_worker.join().unwrap();
+    });
+    let mut forbidden = 0;
+    let mut outcomes = [0usize; 4];
+    for index in 0..NEGATIVE_ROUNDS as u64 {
+        let left = fixture.read(OUT_LEFT + index * 16);
+        let right = fixture.read(OUT_RIGHT + index * 16);
+        assert!(left <= 1 && right <= 1, "unexpected input: {left}/{right}");
+        outcomes[(left * 2 + right) as usize] += 1;
+        forbidden += usize::from(left == 1 && right == 1);
+    }
+    // 仅报告当前微架构实际暴露的弱序；零计数不构成任何一侧的TSO证明。
+    eprintln!(
+        "native A64 negative LB: {NEGATIVE_ROUNDS} rounds, forbidden={forbidden}, outcomes={outcomes:?}"
+    );
+}

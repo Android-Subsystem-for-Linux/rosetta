@@ -40,6 +40,14 @@ bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_string_segments::notifica
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_jump::notification --ignored
 ```
 
+x64 普通读写的多核顺序与无围栏负对照：
+
+```bash
+bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_tso:: --include-ignored
+```
+
+正对照分别检查 MP、LB、IRIW 的禁止结果。负对照在原生 A64 紧循环中执行 LB，只报告四种观察结果的计数；微架构未暴露弱序时计数可以为零，不能据此证明 x64 或宿主提供 TSO。
+
 `--release` 或 `--binary PATH` 放在测试过滤参数前。这些命令必须串行；硬件执行断点只定位原代码PC，再送达真实pipe通知，不修改通用寄存器或指令。无法到达的词单独记录，不计为通过。`--binary` 用于让多核与不同测试集复用同一个已保存产物，报告仍记录实际二进制SHA。
 
 默认测试中的逐词 BRK 恢复把不可达注入点单独计数，不算通过。
