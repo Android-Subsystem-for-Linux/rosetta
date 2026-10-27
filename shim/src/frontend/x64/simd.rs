@@ -54,6 +54,34 @@ impl X64 {
         }))
     }
 
+    pub(super) fn fx_state(&self) -> Result<Operation, DecodeError> {
+        if !self.instruction.operand(0).is_memory() {
+            return Err(self.unsupported());
+        }
+        Ok(Operation::X64FxState {
+            restore: self.instruction.opcode() == Opcode::FXRSTOR,
+            wide: self.instruction.prefixes.rex().is_some_and(|rex| rex.w()),
+            address: self.address(0, true)?,
+        })
+    }
+
+    pub(super) fn vector_partial_transfer(&self) -> Result<Operation, DecodeError> {
+        let high = matches!(self.instruction.opcode(), Opcode::MOVHPS | Opcode::MOVHPD);
+        let (direction, register, memory) = if self.instruction.operand(0).is_memory() {
+            (MemoryDirection::Store, 1, 0)
+        } else if self.instruction.operand(1).is_memory() {
+            (MemoryDirection::Load, 0, 1)
+        } else {
+            return Err(self.unsupported());
+        };
+        Ok(Operation::Vector(VectorOp::PartialMemory {
+            direction,
+            register: self.xmm(register)?,
+            address: self.address(memory, true)?,
+            high,
+        }))
+    }
+
     fn xmm(&self, index: u8) -> Result<u8, DecodeError> {
         match self.instruction.operand(index) {
             DecodedOperand::Register { reg }
@@ -254,6 +282,8 @@ impl X64 {
             Opcode::PSHUFD => VectorShuffle::Dwords,
             Opcode::PSHUFLW => VectorShuffle::LowWords,
             Opcode::PSHUFHW => VectorShuffle::HighWords,
+            Opcode::SHUFPS => VectorShuffle::PackedSingles,
+            Opcode::SHUFPD => VectorShuffle::PackedDoubles,
             _ => return Err(self.unsupported()),
         };
         let Value::Immediate(control) = self.value(2)? else {

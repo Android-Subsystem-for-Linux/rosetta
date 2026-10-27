@@ -61,7 +61,7 @@ fn every_shuffle_control_covers_aliases_high_registers_and_actual_memory() {
     let input = vector(8, 0x37);
     fixture.write_bytes(SLOT as usize, &input);
     let memory = fixture.bytes();
-    for group in [Group::Dwords, Group::LowWords, Group::HighWords] {
+    for group in Group::ALL {
         for (destination, source) in [
             (0, Input::Register(0)),
             (0, Input::Register(1)),

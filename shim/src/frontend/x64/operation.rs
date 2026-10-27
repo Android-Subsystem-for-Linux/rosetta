@@ -4,10 +4,16 @@ use super::*;
 impl X64 {
     pub(super) fn operation(&self) -> Result<Operation, DecodeError> {
         Ok(match self.instruction.opcode() {
-            Opcode::NOP => Operation::Nop,
+            Opcode::NOP | Opcode::ENDBR64 => Operation::Nop,
+            Opcode::RDTSC => Operation::X64Rdtsc,
+            Opcode::CPUID => Operation::X64Cpuid,
+            Opcode::FXSAVE | Opcode::FXRSTOR => self.fx_state()?,
             Opcode::CLD => Operation::X64DirectionFlag { set: false },
             Opcode::STD => Operation::X64DirectionFlag { set: true },
             Opcode::MOV => self.mov()?,
+            Opcode::MOVLPS | Opcode::MOVHPS | Opcode::MOVLPD | Opcode::MOVHPD => {
+                self.vector_partial_transfer()?
+            }
             Opcode::MOVDQA
             | Opcode::MOVDQU
             | Opcode::MOVAPS
@@ -16,7 +22,11 @@ impl X64 {
             | Opcode::MOVUPD => self.vector_transfer()?,
             Opcode::MOVD | Opcode::MOVQ => self.vector_scalar()?,
             Opcode::PMOVMSKB | Opcode::MOVMSKPS | Opcode::MOVMSKPD => self.vector_mask()?,
-            Opcode::PSHUFD | Opcode::PSHUFHW | Opcode::PSHUFLW => self.vector_shuffle()?,
+            Opcode::PSHUFD
+            | Opcode::PSHUFHW
+            | Opcode::PSHUFLW
+            | Opcode::SHUFPS
+            | Opcode::SHUFPD => self.vector_shuffle()?,
             Opcode::PSLLW
             | Opcode::PSLLD
             | Opcode::PSLLQ

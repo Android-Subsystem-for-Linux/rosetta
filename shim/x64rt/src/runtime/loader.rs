@@ -1,5 +1,6 @@
-//! x64 ELF 的真实 guest 文件映射、bss 与最终页权限。
+//! x64 ELF 的真实 guest 文件映射、load bias、bss 与最终页权限。
 use crate::elf::{Image, LoadSegment};
+use goblin::elf::header::ET_DYN;
 use std::{fs::File, io::Read, os::fd::AsRawFd, path::Path};
 
 pub struct Loader {
@@ -12,6 +13,8 @@ pub struct MappedImage {
     pub phdr: u64,
     pub phent: u16,
     pub phnum: u16,
+    pub load_bias: u64,
+    pub interpreter: Option<String>,
 }
 
 impl Loader {
@@ -25,24 +28,136 @@ impl Loader {
         Ok(Self { file, image })
     }
 
-    pub fn map(self) -> Result<MappedImage, String> {
+    pub fn map(self, allow_uninterpreted: bool) -> Result<MappedImage, String> {
+        if !allow_uninterpreted && self.image.kind == ET_DYN && self.image.interpreter.is_none() {
+            return Err("ET_DYN without PT_INTERP is not implemented".into());
+        }
+        let (first, last, alignment) = self.image.span()?;
+        let base = if self.image.kind == ET_DYN {
+            self.reserve_dynamic(first, last, alignment)?
+        } else {
+            self.reserve_fixed(first, last)?
+        };
+        let bias = base
+            .checked_sub(first)
+            .ok_or_else(|| format!("ET_DYN base {base:#x} is below {first:#x}"))?;
         for segment in &self.image.segments {
-            self.map_segment(segment)?;
+            self.map_segment(segment, bias)?;
         }
         Ok(MappedImage {
-            entry: self.image.entry,
-            phdr: self.image.phdr,
+            entry: self
+                .image
+                .entry
+                .checked_add(bias)
+                .ok_or("entry overflows")?,
+            phdr: self.image.phdr.checked_add(bias).ok_or("phdr overflows")?,
             phent: self.image.phent,
             phnum: self.image.phnum,
+            load_bias: bias,
+            interpreter: self.image.interpreter.clone(),
         })
     }
 
-    fn map_segment(&self, segment: &LoadSegment) -> Result<(), String> {
+    fn reserve_fixed(&self, first: u64, last: u64) -> Result<u64, String> {
+        let length =
+            usize::try_from(last - first).map_err(|_| "ELF span is too large".to_string())?;
+        // SAFETY: ET_EXEC要求精确地址；NOREPLACE只预留不覆盖已有映射。
+        let mapped = unsafe {
+            libc::mmap(
+                first as *mut libc::c_void,
+                length,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE,
+                -1,
+                0,
+            )
+        };
+        if mapped == libc::MAP_FAILED {
+            return Err(format!(
+                "reserve ET_EXEC {first:#x}: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if mapped as u64 != first {
+            return Err(format!(
+                "ET_EXEC address changed: requested={first:#x} actual={:#x}",
+                mapped as u64
+            ));
+        }
+        Ok(first)
+    }
+
+    fn reserve_dynamic(&self, first: u64, last: u64, alignment: u64) -> Result<u64, String> {
+        let length = (last - first)
+            .checked_add(alignment - 1)
+            .ok_or("dynamic reservation overflows")?;
+        let length = usize::try_from(length).map_err(|_| "ELF span is too large".to_string())?;
+        // SAFETY: 先由内核选择完整连续区域，再按ELF最大对齐裁剪，不覆盖其他映射。
+        let raw = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                length,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if raw == libc::MAP_FAILED {
+            return Err(format!(
+                "reserve ET_DYN span {first:#x}: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let raw = raw as u64;
+        let start = Self::align_to(raw, alignment)?;
+        let end = start
+            .checked_add(last - first)
+            .ok_or("dynamic load end overflows")?;
+        let raw_end = raw
+            .checked_add(length as u64)
+            .ok_or("dynamic reservation end overflows")?;
+        if start > raw {
+            Self::unmap(raw, start - raw)?;
+        }
+        if end < raw_end {
+            Self::unmap(end, raw_end - end)?;
+        }
+        Ok(start)
+    }
+
+    fn align_to(value: u64, alignment: u64) -> Result<u64, String> {
+        value
+            .checked_add(alignment - 1)
+            .map(|value| value & !(alignment - 1))
+            .ok_or_else(|| format!("load alignment overflows at {value:#x}"))
+    }
+
+    fn unmap(address: u64, length: u64) -> Result<(), String> {
+        // SAFETY: 仅裁剪刚取得的动态预留区的前后页，范围来自实际mmap返回值。
+        if unsafe { libc::munmap(address as *mut libc::c_void, length as usize) } != 0 {
+            return Err(format!(
+                "munmap reservation {address:#x}+{length:#x}: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+
+    fn map_segment(&self, segment: &LoadSegment, bias: u64) -> Result<(), String> {
         if segment.memsz == 0 {
             return Ok(());
         }
-        let start = Image::align_down(segment.vaddr);
-        let end = Image::align_up(segment.vaddr + segment.memsz)?;
+        let vaddr = segment
+            .vaddr
+            .checked_add(bias)
+            .ok_or("segment address overflows")?;
+        let start = Image::align_down(vaddr);
+        let end = Image::align_up(
+            vaddr
+                .checked_add(segment.memsz)
+                .ok_or("segment end overflows")?,
+        )?;
         let length =
             usize::try_from(end - start).map_err(|_| "PT_LOAD is too large".to_string())?;
         let file_offset = Image::align_down(segment.offset);
@@ -62,18 +177,14 @@ impl Loader {
             protection
         };
         let anonymous = segment.filesz == 0;
-        let flags = libc::MAP_PRIVATE
-            | if anonymous {
-                libc::MAP_ANONYMOUS
-            } else {
-                libc::MAP_FIXED_NOREPLACE
-            };
-        let (flags, fd, offset) = if anonymous {
-            (flags | libc::MAP_FIXED_NOREPLACE, -1, 0)
+        let flags =
+            libc::MAP_PRIVATE | libc::MAP_FIXED | if anonymous { libc::MAP_ANONYMOUS } else { 0 };
+        let (fd, offset) = if anonymous {
+            (-1, 0)
         } else {
-            (flags, self.file.as_raw_fd(), file_offset as libc::off_t)
+            (self.file.as_raw_fd(), file_offset as libc::off_t)
         };
-        // SAFETY: start/end来自已校验的ELF范围；匿名bss不引用FD，文件映射使用打开的FD。
+        // SAFETY: 预留区已由本Loader独占；文件映射使用打开的FD，匿名bss不引用FD。
         let mapped = unsafe {
             libc::mmap(
                 start as *mut libc::c_void,
@@ -96,7 +207,9 @@ impl Loader {
                 mapped as u64
             ));
         }
-        let data_end = segment.vaddr + segment.filesz;
+        let data_end = vaddr
+            .checked_add(segment.filesz)
+            .ok_or("segment data end overflows")?;
         let zero_start = Image::align_up(data_end)?;
         if zero_start < end {
             let zero_length = usize::try_from(end - zero_start).unwrap();

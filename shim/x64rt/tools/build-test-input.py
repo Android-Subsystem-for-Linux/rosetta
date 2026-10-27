@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""构建 x64rt 静态 Hosted 验证输入；产物归 tests/build，不进入资源或产品。"""
+"""构建 x64rt 静态与动态 Hosted 验证输入；产物归 tests/build，不进入资源或产品。"""
 import argparse
 import hashlib
 import json
@@ -13,6 +13,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
     parser.add_argument("--zig", default="zig")
+    parser.add_argument(
+        "--x64-runtime",
+        type=Path,
+        default=Path("tests/build/upstream/x86_64"),
+        help="原始 x64 ld-linux/libc 运行库目录",
+    )
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[3]
     output = args.output.resolve()
@@ -76,6 +82,15 @@ def main():
             cwd=repo,
         )
     shutil.copy2(repo / "third_party/box64/tests/test01", rootfs / "dynamic")
+    runtime = (repo / args.x64_runtime).resolve()
+    if not runtime.is_dir():
+        raise FileNotFoundError(f"x64 runtime input not found: {runtime}")
+    shutil.copytree(runtime / "lib64", rootfs / "lib64", dirs_exist_ok=True)
+    shutil.copytree(
+        runtime / "lib/x86_64-linux-gnu",
+        rootfs / "lib/x86_64-linux-gnu",
+        dirs_exist_ok=True,
+    )
 
     def sha256(path):
         return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -88,8 +103,8 @@ def main():
         "zig": subprocess.check_output([args.zig, "version"], text=True).strip(),
         "rustc": subprocess.check_output(["rustc", "--version"], text=True).strip(),
         "files": {
-            path.name: {"sha256": sha256(path), "bytes": path.stat().st_size}
-            for path in sorted(rootfs.iterdir())
+            path.relative_to(rootfs).as_posix(): {"sha256": sha256(path), "bytes": path.stat().st_size}
+            for path in sorted(rootfs.rglob("*"))
             if path.is_file()
         },
     }

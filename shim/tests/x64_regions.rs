@@ -123,7 +123,7 @@ fn entry_requests_only_the_first_missing_byte_and_page_tail_nop_needs_no_more() 
 
 #[test]
 fn future_bad_or_partial_instructions_are_cold_cuts_but_entry_errors_are_real() {
-    for tail in [&[0x06][..], &[0x0f, 0xa2], &[0x48, 0xb8, 1]] {
+    for tail in [&[0x06][..], &[0x0f, 0xae, 0x10], &[0x48, 0xb8, 1]] {
         let mut bytes = vec![0x90];
         bytes.extend(tail);
         let region = block(PC, &bytes);
@@ -131,7 +131,7 @@ fn future_bad_or_partial_instructions_are_cold_cuts_but_entry_errors_are_real() 
         assert_eq!(region.source().byte_len(), 1);
         assert!(region.deferred().is_empty());
     }
-    for bytes in [&[0x06][..], &[0x0f, 0xa2]] {
+    for bytes in [&[0x06][..], &[0x0f, 0xae, 0x10]] {
         assert!(Block::scan(PC, Source::new(Isa::X64, PC, bytes).unwrap(), features()).is_err());
     }
 }

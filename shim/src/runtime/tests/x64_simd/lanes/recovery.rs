@@ -110,7 +110,7 @@ fn every_lane_operation_word_recovers_live_inputs_and_complete_results() {
 
 #[test]
 fn shuffle_reads_the_full_operand_and_keeps_prefix_on_real_memory_faults() {
-    for group in [Group::Dwords, Group::LowWords, Group::HighWords] {
+    for group in Group::ALL {
         for control in [0, 0xe4, 0x1b] {
             for protection in [
                 FaultPage::NoAccess,

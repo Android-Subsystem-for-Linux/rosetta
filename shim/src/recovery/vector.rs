@@ -17,12 +17,18 @@ pub enum VectorCompletion {
     Shuffle {
         kind: VectorShuffle,
         destination: u8,
+        left: u8,
         source: u8,
         control: u8,
     },
     Move {
         destination: u8,
         source: u8,
+    },
+    Insert {
+        destination: u8,
+        source: u8,
+        high: bool,
     },
     Binary {
         kind: VectorBinary,
@@ -53,6 +59,22 @@ impl VectorCompletion {
                 .copied()
                 .ok_or(RecoveryError::Register)
         };
+        if let Self::Insert {
+            destination,
+            source,
+            high,
+        } = self
+        {
+            let mut value = read(destination)?;
+            let source = read(source)?;
+            let start = if high { 8 } else { 0 };
+            value[start..start + 8].copy_from_slice(&source[..8]);
+            *result
+                .q
+                .get_mut(usize::from(destination))
+                .ok_or(RecoveryError::Register)? = value;
+            return Ok(());
+        }
         let (destination, value) = match self {
             Self::Shift {
                 kind,
@@ -66,9 +88,13 @@ impl VectorCompletion {
             Self::Shuffle {
                 kind,
                 destination,
+                left,
                 source,
                 control,
-            } => (destination, kind.evaluate(read(source)?, control)),
+            } => (
+                destination,
+                kind.evaluate(read(left)?, read(source)?, control),
+            ),
             Self::Move {
                 destination,
                 source,
@@ -79,6 +105,7 @@ impl VectorCompletion {
                 left,
                 right,
             } => (destination, kind.evaluate(read(left)?, read(right)?)),
+            Self::Insert { .. } => unreachable!("partial vector handled above"),
         };
         *result
             .q

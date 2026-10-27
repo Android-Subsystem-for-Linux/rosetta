@@ -77,7 +77,7 @@ fn unknown_legal_instructions_do_not_silently_fall_back() {
     assert!(matches!(
         frontend::decode(
             Isa::X64,
-            &[0x0f, 0xae, 0x00],
+            &[0x0f, 0xae, 0x10],
             0,
             A64Features::new(false, false)
         ),

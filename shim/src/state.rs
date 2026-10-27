@@ -35,6 +35,16 @@ pub struct Frame {
     pub(crate) control: u64,
     /// 当前 x64rt 控制块的 guest 地址；不作为 Sentry 载荷导出。
     pub(crate) x64rt: u64,
+    /// x64 FCW[0..15]、FSW[16..31]、完整FTW[32..47]、FOP[48..63]。
+    pub x87_status: u64,
+    /// x64 FCS[0..15]与FDS[16..31]；FXSAVE64不导出这两个selector。
+    pub x87_selectors: u64,
+    pub x87_ip: u64,
+    pub x87_dp: u64,
+    /// x64 MXCSR的低32位；保留位掩码由当前目标特性决定。
+    pub mxcsr: u64,
+    /// x64 ST0–7/MM0–7的FXSAVE槽；低10字节是值，其余6字节不导出。
+    pub x87: [[u8; 16]; 8],
 }
 
 impl Frame {
@@ -49,6 +59,16 @@ impl Frame {
             flags: if isa == Isa::X64 { 2 } else { 0 },
             tls: [0; 4],
             q: [[0; 16]; 32],
+            x87_status: if isa == Isa::X64 {
+                0x037f | (0xffff_u64 << 32)
+            } else {
+                0
+            },
+            x87_selectors: 0,
+            x87_ip: 0,
+            x87_dp: 0,
+            mxcsr: if isa == Isa::X64 { 0x1f80 } else { 0 },
+            x87: [[0; 16]; 8],
             fpcr: 0,
             fpsr: 0,
             deferred: [0; 4],
@@ -74,6 +94,12 @@ impl Frame {
     pub const FLAGS: u32 = core::mem::offset_of!(Self, flags) as u32;
     pub const TLS: u32 = core::mem::offset_of!(Self, tls) as u32;
     pub const Q: u32 = core::mem::offset_of!(Self, q) as u32;
+    pub const X87_STATUS: u32 = core::mem::offset_of!(Self, x87_status) as u32;
+    pub const X87_SELECTORS: u32 = core::mem::offset_of!(Self, x87_selectors) as u32;
+    pub const X87_IP: u32 = core::mem::offset_of!(Self, x87_ip) as u32;
+    pub const X87_DP: u32 = core::mem::offset_of!(Self, x87_dp) as u32;
+    pub const MXCSR: u32 = core::mem::offset_of!(Self, mxcsr) as u32;
+    pub const X87: u32 = core::mem::offset_of!(Self, x87) as u32;
     pub const FPCR: u32 = core::mem::offset_of!(Self, fpcr) as u32;
     pub const FPSR: u32 = core::mem::offset_of!(Self, fpsr) as u32;
     pub const DEFERRED: u32 = core::mem::offset_of!(Self, deferred) as u32;

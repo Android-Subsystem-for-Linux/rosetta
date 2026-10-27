@@ -15,14 +15,17 @@ pub struct LoadSegment {
     pub filesz: u64,
     pub memsz: u64,
     pub flags: u32,
+    pub align: u64,
 }
 
 #[derive(Clone, Debug)]
 pub struct Image {
+    pub kind: u16,
     pub entry: u64,
     pub phdr: u64,
     pub phent: u16,
     pub phnum: u16,
+    pub interpreter: Option<String>,
     pub segments: Vec<LoadSegment>,
 }
 
@@ -32,11 +35,11 @@ impl Image {
         if !elf.is_64 || !elf.little_endian || elf.header.e_machine != EM_X86_64 {
             return Err("expected a little-endian x86_64 ELF".into());
         }
-        if elf.header.e_type == ET_DYN || elf.interpreter.is_some() {
-            return Err("ET_DYN/PT_INTERP dynamic x64 loading is not implemented".into());
+        if elf.header.e_type != ET_EXEC && elf.header.e_type != ET_DYN {
+            return Err("expected x86_64 ET_EXEC or ET_DYN".into());
         }
-        if elf.header.e_type != ET_EXEC || elf.header.e_ehsize != HEADER_SIZE {
-            return Err("expected an x86_64 ET_EXEC ELF".into());
+        if elf.header.e_ehsize != HEADER_SIZE {
+            return Err("expected a 64-byte x86_64 ELF header".into());
         }
         let phent = elf.header.e_phentsize;
         let phnum = elf.header.e_phnum;
@@ -55,9 +58,7 @@ impl Image {
         let mut phdr = None;
         for (index, program) in elf.program_headers.iter().enumerate() {
             match program.p_type {
-                PT_INTERP => {
-                    return Err("PT_INTERP dynamic x64 loading is not implemented".into());
-                }
+                PT_INTERP => {}
                 PT_PHDR => phdr = Some(program.p_vaddr),
                 PT_LOAD => {
                     if program.p_filesz > program.p_memsz
@@ -77,6 +78,7 @@ impl Image {
                         filesz: program.p_filesz,
                         memsz: program.p_memsz,
                         flags: program.p_flags,
+                        align: program.p_align,
                     });
                 }
                 _ => {}
@@ -98,12 +100,29 @@ impl Image {
                 .ok_or_else(|| "cannot derive AT_PHDR from PT_LOAD".to_string())?,
         };
         Ok(Self {
+            kind: elf.header.e_type,
             entry: elf.entry,
             phdr,
             phent,
             phnum,
+            interpreter: elf.interpreter.map(str::to_owned),
             segments,
         })
+    }
+
+    pub fn span(&self) -> Result<(u64, u64, u64), String> {
+        let mut first = u64::MAX;
+        let mut last = 0;
+        let mut alignment = 4096;
+        for segment in &self.segments {
+            first = first.min(Self::align_down(segment.vaddr));
+            last = last.max(Self::align_up(segment.vaddr + segment.memsz)?);
+            alignment = alignment.max(segment.align);
+        }
+        if first >= last {
+            return Err("ELF load span is empty".into());
+        }
+        Ok((first, last, alignment))
     }
 
     pub fn align_down(value: u64) -> u64 {
@@ -158,18 +177,29 @@ mod tests {
             (0x400000, 4096, 8192)
         );
         assert_eq!(segment.flags, 5);
+        assert_eq!(image.span().unwrap(), (0x400000, 0x402000, 4096));
         assert_eq!(Image::align_down(0x4123), 0x4000);
         assert_eq!(Image::align_up(0x4123), Ok(0x5000));
     }
 
     #[test]
-    fn dynamic_input_is_rejected_instead_of_running_without_its_interpreter() {
-        let error = Image::parse(&image(PT_INTERP)).unwrap_err();
-        assert!(error.contains("PT_INTERP"), "{error}");
+    fn dynamic_metadata_is_preserved_for_the_loader() {
+        let mut input = image(PT_LOAD);
+        input[56..58].copy_from_slice(&2u16.to_le_bytes());
+        input[120..124].copy_from_slice(&PT_INTERP.to_le_bytes());
+        input[128..136].copy_from_slice(&0x200u64.to_le_bytes());
+        input[136..144].copy_from_slice(&0x400000u64.to_le_bytes());
+        input[152..160].copy_from_slice(&7u64.to_le_bytes());
+        input[160..168].copy_from_slice(&7u64.to_le_bytes());
+        input[168..176].copy_from_slice(&0x1000u64.to_le_bytes());
+        input[0x200..0x207].copy_from_slice(b"/ld.so\0");
+        let dynamic = Image::parse(&input).unwrap();
+        assert_eq!(dynamic.kind, ET_EXEC);
+        assert_eq!(dynamic.interpreter.as_deref(), Some("/ld.so"));
         let mut pie = image(PT_LOAD);
         pie[16..18].copy_from_slice(&3u16.to_le_bytes());
-        let error = Image::parse(&pie).unwrap_err();
-        assert!(error.contains("ET_DYN"), "{error}");
+        let dynamic = Image::parse(&pie).unwrap();
+        assert_eq!(dynamic.kind, ET_DYN);
     }
 
     #[test]

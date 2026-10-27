@@ -201,6 +201,19 @@ impl Aliases {
                     Self::use_register(Register::Gpr(0), &mut gpr, &mut slots)?;
                     Self::use_register(Register::Gpr(2), &mut gpr, &mut slots)?;
                 }
+                Operation::X64Rdtsc => {
+                    Self::use_register(Register::Gpr(0), &mut gpr, &mut slots)?;
+                    Self::use_register(Register::Gpr(2), &mut gpr, &mut slots)?;
+                }
+                Operation::X64Cpuid => {
+                    for index in 0..=3 {
+                        Self::use_register(Register::Gpr(index), &mut gpr, &mut slots)?;
+                    }
+                }
+                Operation::X64FxState { address, .. } => {
+                    Self::use_address(address, &mut gpr, &mut slots)?;
+                    vectors |= Self::vector_mask(0, 16)?;
+                }
                 Operation::X64BitTest {
                     destination,
                     offset,

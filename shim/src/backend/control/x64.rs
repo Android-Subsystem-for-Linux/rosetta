@@ -10,9 +10,11 @@ mod cmpxchg16b;
 mod cmpxchg8b;
 mod commit;
 mod compare_string;
+mod cpuid;
 mod direction;
 mod divide;
 mod double_shift;
+mod fx;
 mod memory;
 mod multiply;
 mod mulx;
@@ -24,6 +26,7 @@ mod shiftx;
 mod signfill;
 mod stack;
 mod string;
+mod tsc;
 mod unary;
 use crate::{
     backend::{CompileError, Compiler},

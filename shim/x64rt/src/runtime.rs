@@ -2,11 +2,15 @@
 mod gate;
 mod loader;
 mod stack;
+mod syscall;
 
 use crate::abi::{X64RT_RSP, X64rtControl};
 use loader::Loader;
 use stack::GuestStack;
-use std::{ffi::OsString, path::PathBuf};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 pub struct Rosetta {
     program: PathBuf,
@@ -40,13 +44,21 @@ impl Rosetta {
     }
 
     pub fn run(self) -> Result<(), String> {
-        let image = Loader::open(&self.program)?.map()?;
-        let stack = GuestStack::new()?.finish(&self.arguments, &self.environment, &image)?;
+        let image = Loader::open(&self.program)?.map(false)?;
+        let interpreter = match image.interpreter.as_deref() {
+            Some(path) => Some(Loader::open(Path::new(path))?.map(true)?),
+            None => None,
+        };
+        let entry = interpreter
+            .as_ref()
+            .map_or(image.entry, |image| image.entry);
+        let base = interpreter.as_ref().map_or(0, |image| image.load_bias);
+        let stack = GuestStack::new()?.finish(&self.arguments, &self.environment, &image, base)?;
         let mut control = Box::new(X64rtControl::new(
             gate::syscall_gate as *const () as u64,
             gate::fault_gate as *const () as u64,
         ));
-        control.x64.pc = image.entry;
+        control.x64.pc = entry;
         control.x64.gpr[X64RT_RSP] = stack;
         control.x64.flags = 0x202;
         gate::enter(control.as_mut())

@@ -88,6 +88,15 @@ impl Case {
                 after_add: false,
             },
             Self {
+                name: "bnd-rip-slot",
+                jump: &[0xf2, 0xff, 0x25, 0xf6, 0x1f, 0, 0],
+                registers: &[],
+                tls: &[],
+                slot: Some(0x4000),
+                target: DESTINATION,
+                after_add: false,
+            },
+            Self {
                 name: "fs32-slot",
                 jump: &[0x64, 0x67, 0xff, 0x60, 0x10],
                 registers: &[(0, 0x1234_5678_0000_1000)],

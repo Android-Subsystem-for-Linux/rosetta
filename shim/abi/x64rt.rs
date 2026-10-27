@@ -38,6 +38,14 @@ pub struct X64State {
     pub q: [[u8; 16]; 16],
     pub fpcr: u64,
     pub fpsr: u64,
+    pub x87_status: u64,
+    pub x87_selectors: u64,
+    pub x87_ip: u64,
+    pub x87_dp: u64,
+    pub mxcsr: u64,
+    pub x87: [[u8; 16]; 8],
+    /// 使包含该状态的16字节对齐控制块没有隐式尾部填充。
+    pub padding: u64,
 }
 
 #[derive(Clone, Debug, FromBytes, Immutable, IntoBytes, KnownLayout)]
@@ -55,6 +63,11 @@ pub struct X64rtControl {
 
 impl X64rtControl {
     pub fn new(syscall_gate: u64, fault_gate: u64) -> Self {
+        let x64 = X64State {
+            x87_status: 0x037f | (0xffff_u64 << 32),
+            mxcsr: 0x1f80,
+            ..X64State::default()
+        };
         Self {
             magic: X64RT_MAGIC,
             version: X64RT_VERSION,
@@ -63,7 +76,7 @@ impl X64rtControl {
             control_size: size_of::<Self>() as u64,
             active: X64RT_ACTIVE_A64,
             a64: A64State::default(),
-            x64: X64State::default(),
+            x64,
         }
     }
 }

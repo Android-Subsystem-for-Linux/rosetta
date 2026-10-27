@@ -16,6 +16,12 @@ impl Compiler {
             ));
         }
         self.vector_index(destination)?;
+        if matches!(
+            kind,
+            VectorShuffle::PackedSingles | VectorShuffle::PackedDoubles
+        ) {
+            return self.packed_shuffle(instruction, kind, destination, source, control);
+        }
         let memory = matches!(source, VectorSource::Memory { .. });
         let source = match source {
             VectorSource::Register(source) => {
@@ -33,6 +39,7 @@ impl Compiler {
         let completion = VectorCompletion::Shuffle {
             kind,
             destination,
+            left: source,
             source,
             control,
         };
@@ -48,6 +55,54 @@ impl Compiler {
             self.shuffle_dwords(destination, source, control)?;
         } else {
             self.shuffle_words(instruction, kind, destination, source, control)?;
+        }
+        Ok(())
+    }
+
+    fn packed_shuffle(
+        &mut self,
+        instruction: &Instruction,
+        kind: VectorShuffle,
+        destination: u8,
+        source: VectorSource,
+        control: u8,
+    ) -> Result<(), CompileError> {
+        self.vector_move(17, destination, SimdWidth::Quad)?;
+        let memory = matches!(source, VectorSource::Memory { .. });
+        let source = match source {
+            VectorSource::Register(source) => {
+                self.vector_index(source)?;
+                if source == destination { 17 } else { source }
+            }
+            VectorSource::Memory { address, aligned } => {
+                if !self.vector_address(instruction, address, 16, aligned)? {
+                    return Ok(());
+                }
+                self.vector_load(instruction, SimdWidth::Quad);
+                16
+            }
+        };
+        let completion = VectorCompletion::Shuffle {
+            kind,
+            destination,
+            left: 17,
+            source,
+            control,
+        };
+        if memory {
+            self.vector_capture(instruction, completion);
+        } else {
+            self.shuffle_checkpoint(instruction, completion);
+        }
+        let (lanes, bits, size) = if kind == VectorShuffle::PackedSingles {
+            (4, 2, 2)
+        } else {
+            (2, 1, 3)
+        };
+        for lane in 0..lanes {
+            let input = if lane < lanes / 2 { 17 } else { source };
+            let from = (control >> (lane * bits)) & ((1 << bits) - 1);
+            self.vector_insert(destination, lane, input, from, size);
         }
         Ok(())
     }
@@ -115,6 +170,7 @@ impl Compiler {
                 VectorCompletion::Shuffle {
                     kind,
                     destination,
+                    left: 16,
                     source: 16,
                     control,
                 },

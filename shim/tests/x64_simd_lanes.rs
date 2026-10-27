@@ -142,13 +142,15 @@ fn masks_are_scalar_outputs_and_shuffles_keep_all_control_bits() {
             );
         }
     }
-    for (prefix, kind) in [
-        (0x66, VectorShuffle::Dwords),
-        (0xf2, VectorShuffle::LowWords),
-        (0xf3, VectorShuffle::HighWords),
+    for (prefix, opcode, kind) in [
+        (Some(0x66), 0x70, VectorShuffle::Dwords),
+        (Some(0xf2), 0x70, VectorShuffle::LowWords),
+        (Some(0xf3), 0x70, VectorShuffle::HighWords),
+        (None, 0xc6, VectorShuffle::PackedSingles),
+        (Some(0x66), 0xc6, VectorShuffle::PackedDoubles),
     ] {
         for control in 0..=255 {
-            let mut input = bytes(Some(prefix), 0x70, 15, 8, false);
+            let mut input = bytes(prefix, opcode, 15, 8, false);
             input.push(control);
             assert_eq!(
                 decode(&input),

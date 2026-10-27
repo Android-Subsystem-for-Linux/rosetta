@@ -60,6 +60,12 @@ impl Compiler {
                 source,
                 control,
             } => self.vector_shuffle(instruction, kind, destination, source, control)?,
+            VectorOp::PartialMemory {
+                direction,
+                register,
+                address,
+                high,
+            } => self.vector_partial_memory(instruction, direction, register, address, high)?,
             VectorOp::Binary {
                 kind,
                 destination,

@@ -242,6 +242,16 @@ pub enum Operation {
         source: Operand,
         width: Width,
     },
+    /// CPUID：按运行时 EAX/ECX 返回当前实现的 x64 特性，RFLAGS 不变。
+    X64Cpuid,
+    /// RDTSC：以同一 CNTVCT_EL0 计数域写入 EDX:EAX，RFLAGS 不变。
+    X64Rdtsc,
+    /// FXSAVE/FXRSTOR的512字节映像；wide选择64位FIP/FDP格式。
+    X64FxState {
+        restore: bool,
+        wide: bool,
+        address: Address,
+    },
     /// 将 RAX 的符号位填满 RDX 的指定位宽；RAX 与 RFLAGS 不变。
     X64SignFill {
         width: Width,

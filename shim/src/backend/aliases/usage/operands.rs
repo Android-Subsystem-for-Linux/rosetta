@@ -69,6 +69,12 @@ impl Aliases {
                     VectorSource::Memory { address, .. } => Self::use_address(address, gpr, slots)?,
                 }
             }
+            VectorOp::PartialMemory {
+                register, address, ..
+            } => {
+                *vectors |= Self::vector_mask(register.into(), 1)?;
+                Self::use_address(address, gpr, slots)?;
+            }
             VectorOp::Binary {
                 destination,
                 left,

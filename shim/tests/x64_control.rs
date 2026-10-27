@@ -15,6 +15,39 @@ fn decode(bytes: &[u8]) -> shim::ir::Instruction {
 }
 
 #[test]
+fn cpuid_decodes_to_the_runtime_feature_operation() {
+    assert_eq!(decode(&[0x0f, 0xa2]).operation, Operation::X64Cpuid);
+}
+
+#[test]
+fn rdtsc_decodes_to_the_shared_counter_operation() {
+    assert_eq!(decode(&[0x0f, 0x31]).operation, Operation::X64Rdtsc);
+}
+
+#[test]
+fn endbr64_is_a_nop_when_cet_is_not_exposed() {
+    assert_eq!(decode(&[0xf3, 0x0f, 0x1e, 0xfa]).operation, Operation::Nop);
+}
+
+#[test]
+fn disabled_shadow_stack_reads_are_nops_but_other_f3_forms_are_rejected() {
+    for bytes in [
+        &[0xf3, 0x48, 0x0f, 0x1e, 0xc9][..],
+        &[0xf3, 0x0f, 0x1e, 0xc9][..],
+    ] {
+        assert_eq!(decode(bytes).operation, Operation::Nop);
+    }
+    for bytes in [
+        &[0xf3, 0x0f, 0x1e, 0x09][..],
+        &[0xf3, 0x0f, 0x1e, 0xc0][..],
+        &[0xf3, 0x0f, 0x1e, 0xd1][..],
+        &[0xf3, 0x66, 0x0f, 0x1e, 0xc9][..],
+    ] {
+        assert!(frontend::decode(Isa::X64, bytes, PC, A64Features::new(false, false)).is_err());
+    }
+}
+
+#[test]
 fn relative_and_register_calls_keep_their_actual_instruction_lengths() {
     for (bytes, target) in [
         (vec![0xe8, 0x10, 0, 0, 0], Value::Immediate(PC + 21)),
@@ -102,6 +135,30 @@ fn memory_calls_keep_effective_addresses_in_the_multi_effect_operation() {
             }
         );
     }
+}
+
+#[test]
+fn branch_prefixes_preserve_indirect_jump_and_call_targets() {
+    let instruction = decode(&[0xf2, 0xff, 0x25, 0xf0, 0xff, 0xff, 0xff]);
+    assert_eq!(instruction.length, 7);
+    assert_eq!(
+        instruction.operation,
+        Operation::X64Jump {
+            target: Operand::Memory(Address {
+                base: Value::Immediate(PC + 7),
+                index: None,
+                displacement: -16,
+                address32: false,
+                segment: None,
+            })
+        }
+    );
+    assert_eq!(
+        decode(&[0xf3, 0xff, 0xd0]).operation,
+        Operation::X64Call {
+            target: Operand::Value(Value::Register(Register::Gpr(0)))
+        }
+    );
 }
 
 #[test]

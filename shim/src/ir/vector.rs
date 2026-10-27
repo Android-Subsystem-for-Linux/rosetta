@@ -31,13 +31,16 @@ pub enum VectorShuffle {
     Dwords,
     LowWords,
     HighWords,
+    PackedSingles,
+    PackedDoubles,
 }
 
 impl VectorShuffle {
     pub const fn width(self) -> Width {
         match self {
-            Self::Dwords => Width::Word,
+            Self::Dwords | Self::PackedSingles => Width::Word,
             Self::LowWords | Self::HighWords => Width::Half,
+            Self::PackedDoubles => Width::Double,
         }
     }
 
@@ -49,8 +52,23 @@ impl VectorShuffle {
         }
     }
 
-    pub fn evaluate(self, source: [u8; 16], control: u8) -> [u8; 16] {
+    pub fn evaluate(self, left: [u8; 16], source: [u8; 16], control: u8) -> [u8; 16] {
         let bytes = usize::from(self.width().bits() / 8);
+        if matches!(self, Self::PackedSingles | Self::PackedDoubles) {
+            let (lanes, bits) = if self == Self::PackedSingles {
+                (4, 2)
+            } else {
+                (2, 1)
+            };
+            let mut result = [0; 16];
+            for lane in 0..lanes {
+                let input = if lane < lanes / 2 { left } else { source };
+                let from = usize::from((control >> (lane * bits)) & ((1 << bits) - 1));
+                result[lane * bytes..(lane + 1) * bytes]
+                    .copy_from_slice(&input[from * bytes..(from + 1) * bytes]);
+            }
+            return result;
+        }
         let first = usize::from(self.first());
         let mut result = source;
         for lane in 0..4 {
@@ -100,6 +118,12 @@ pub enum VectorOp {
         destination: u8,
         left: u8,
         right: VectorSource,
+    },
+    PartialMemory {
+        direction: super::MemoryDirection,
+        register: u8,
+        address: Address,
+        high: bool,
     },
 }
 

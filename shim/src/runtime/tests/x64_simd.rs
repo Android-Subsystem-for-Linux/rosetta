@@ -5,6 +5,7 @@ mod faults;
 mod lanes;
 mod multiply;
 mod notification;
+mod partial;
 mod recovery;
 mod shifts;
 mod values;

@@ -55,6 +55,46 @@ impl Compiler {
         Ok(())
     }
 
+    pub(super) fn vector_partial_memory(
+        &mut self,
+        instruction: &Instruction,
+        direction: MemoryDirection,
+        register: u8,
+        address: Address,
+        high: bool,
+    ) -> Result<(), CompileError> {
+        self.vector_index(register)?;
+        if !self.vector_address(instruction, address, 8, false)? {
+            return Ok(());
+        }
+        match direction {
+            MemoryDirection::Load => {
+                self.vector_load(instruction, SimdWidth::Double);
+                self.vector_capture(
+                    instruction,
+                    VectorCompletion::Insert {
+                        destination: register,
+                        source: 16,
+                        high,
+                    },
+                );
+                self.code
+                    .push_u32(0x6e08_0600 | (u32::from(high) << 20) | u32::from(register));
+            }
+            MemoryDirection::Store => {
+                self.code
+                    .push_u32(0x5e08_0410 | (u32::from(high) << 20) | (u32::from(register) << 5));
+                self.x64_write_probe(instruction, 8, false);
+                dynasm!(self.code; .arch aarch64; dmb ish);
+                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                self.code.push_u32(0xfd00_0210);
+                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                dynasm!(self.code; .arch aarch64; dmb ish);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn vector_address(
         &mut self,
         instruction: &Instruction,
@@ -76,11 +116,7 @@ impl Compiler {
                     return Ok(false);
                 }
             } else {
-                // 窗口基址按32字节对齐，平移保留SSE的自然对齐条件。
-                let fault = self.x64_fault_label(instruction, ExitKind::X64GeneralProtection);
-                self.code
-                    .push_u32(0x9240_0000 | ((bytes.trailing_zeros() - 1) << 10) | (16 << 5) | 17);
-                self.zero_condition(17, true, true, fault);
+                self.x64_alignment(instruction, bytes);
             }
         }
         Ok(true)

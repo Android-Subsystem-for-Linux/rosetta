@@ -115,11 +115,22 @@ x64的XMM0–15固定驻留在原生V0–15，Frame.q的其余16个槽用于A64�
 
 乘法的中间积保存在V17/V18，原输入和内存读取值V16保持到最终写回；寄存器形式的中断可恢复到原指令，内存形式在读取成功后仍按捕获输入完成。高位乘积与乘加各3条数据指令；偶数32位乘法通常3条，同源时共用一次选位、为2条。PMULDQ/PMULUDQ只乘第0和第2个32位元素，但内存源仍完整读取128位。PMADDWD按32位回绕，两个输入的相邻16位元素均为0x8000时输出0x80000000，不做饱和处理；语义见[Intel PMADDWD](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2b-manual.pdf#page=304)。
 
-上述操作不改变RFLAGS、FPCR或FPSR；后两者尚不表示完整x64 MXCSR。浮点算术、其余SSE指令、MMX、AVX与x87明确报未实现，不借解释器或外部helper回退。数据通路采用与[Box64的NEON整数发射](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/arm64/dynarec_arm64_660f.c)相同的直接指令映射原则，代码与状态管理由shim独立实现。
+上述操作不改变RFLAGS、A64 FPCR/FPSR或x64 MXCSR。浮点算术、其余SSE指令、MMX、AVX与x87运算明确报未实现，不借解释器或外部helper回退。数据通路采用与[Box64的NEON整数发射](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/arm64/dynarec_arm64_660f.c)相同的直接指令映射原则，代码与状态管理由shim独立实现。
 
 内存源先读入临时V16，读取成功后，恢复记录可从捕获值完成向量计算和写回，不重新读取guest内存；故障时旧XMM保持不变。内存目的使用普通STR，跨页写沿共用的同值字节探测确保静态映射下的故障提交边界，不把128位普通访存声明为原子操作。地址窗口、canonical地址、FS/GS、地址大小和TSO围栏沿已有机制处理。
 
 [Intel的传统SSE异常规则](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf#page=63)要求本节128位整数运算的内存源按16字节对齐；对齐错误在访存前交付#GP。MOVDQU等允许未对齐的形式不加此限制。[MOVD/MOVQ](https://cdrdv2-public.intel.com/868141/253667-089-sdm-vol-2b.pdf)的位宽与高位清零按实际编码处理，不依赖译码库的助记符猜测。寄存器单指令发射不代表整程序性能；向量访存仍承担地址适配、围栏和故障恢复所需的成本。
+
+## x64 系统与 FP 状态
+
+| 指令或状态 | 当前契约 |
+|---|---|
+| `CPUID` | 报告当前实际实现的厂商、基础 SSE/SSE2 等特性；不广告 AVX、XSAVE、RDTSCP、CET 或 MPX。未知叶返回零，不能把该模型当成完整硬件 CPUID |
+| `RDTSC` | 与 Box64 默认 ARM64 路径及 Sentry/vDSO 使用同一 `CNTVCT_EL0` 计数域，只写 EDX:EAX，不改变 RFLAGS |
+| `ENDBR64`、禁用 CET 时的 `RDSSPD/RDSSPQ` | 按当前不暴露 CET 的特性模型执行为 NOP；RDSSP 保持目的寄存器，不伪造 shadow-stack 状态。INCSSP 和真正的 CET 切换未实现 |
+| `FXSAVE/FXRSTOR` | 支持 512 字节、16 字节对齐映像及全部 XMM0–15；无 REX.W 时使用 32 位 FIP/FDP 和 FCS/FDS，REX.W 时使用 64 位 FIP/FDP。内部保留完整 x87 标签、环境、寄存器槽和 MXCSR |
+
+FXSAVE 逐段提交内存，FXRSTOR 逐段提交已读取的寄存器状态；后续访存故障保留原 PC，全部成功才进入下一条。MXCSR 保留位在恢复任何状态前交付 `#GP`，当前掩码为 `0x0000ffbf`。FXSAVE 不写软件可用的 464–511 字节及映像中的保留槽。x87 运算本身尚未实现，保存/恢复能力不能当作 x87 指令覆盖。
 
 ## 系统指令
 
@@ -183,7 +194,7 @@ SHL/SHR/SAR 和 SHLD/SHRD 的发射器在有效计数为零时保留旧记录。
 
 x64编译目标必须显式选择48位或57位线性地址模型，与宿主A64地址宽度及窗口容量无关。直接CALL常数目标及不含索引、FS/GS的常数内存地址在编译时判断；内存中加载的调用目标仍在运行时检查。动态控制目标不满足canonical形式（最高有效位的符号扩展）时，在栈副作用提交前产生本指令的#GP。隐含栈访问或默认SS的RSP/RBP内存目标产生#SS。它们分别报告Linux的SIGSEGV/SIGBUS、SI_KERNEL，不伪造故障地址或A64 ESR；canonical但不可执行的目标属于转移完成后的取指故障。
 
-操作数大小前缀66的near CALL/RET因Intel/AMD语义不同而明确报Unsupported；66的间接near JMP也尚未验收并明确拒绝。67仅改变显式目标地址计算，隐含RSP仍为64位；FS/GS在32位地址截断之后加完整base。支持普通C3/C2、F3 C3及MPX未提供时的F2 RET；F3 C2未实现。TF单步、启用AC的对齐检查事件、CET/MPX，以及多个同时非法条件的完整异常优先级尚未验收。保留RFLAGS中的位不代表已实现这些事件。
+操作数大小前缀66的near CALL/RET因Intel/AMD语义不同而明确报Unsupported；66的间接near JMP也尚未验收并明确拒绝。67仅改变显式目标地址计算，隐含RSP仍为64位；FS/GS在32位地址截断之后加完整base。支持普通C3/C2、F3 C3及MPX未提供时的F2 RET；F3 C2未实现。间接JMP/CALL的F2 BND与F3 NOTRACK前缀在当前不广告MPX/CET时不改变目标。TF单步、启用AC的对齐检查事件、CET/MPX，以及多个同时非法条件的完整异常优先级尚未验收。保留RFLAGS中的位不代表已实现这些事件。
 
 ## 精确异常与恢复
 

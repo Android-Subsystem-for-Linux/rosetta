@@ -5,11 +5,18 @@ use std::ffi::OsString;
 
 const STACK_BYTES: usize = 1024 * 1024;
 const AT_NULL: u64 = 0;
+const AT_BASE: u64 = 2;
 const AT_PHDR: u64 = 3;
 const AT_PHENT: u64 = 4;
 const AT_PHNUM: u64 = 5;
 const AT_PAGESZ: u64 = 6;
 const AT_ENTRY: u64 = 9;
+const AT_UID: u64 = 11;
+const AT_EUID: u64 = 12;
+const AT_GID: u64 = 13;
+const AT_EGID: u64 = 14;
+const AT_CLKTCK: u64 = 17;
+const AT_SECURE: u64 = 23;
 const AT_RANDOM: u64 = 25;
 const AT_EXECFN: u64 = 31;
 
@@ -73,6 +80,7 @@ impl GuestStack {
         arguments: &[OsString],
         environment: &[OsString],
         image: &MappedImage,
+        base: u64,
     ) -> Result<u64, String> {
         let mut argv = Vec::with_capacity(arguments.len());
         for argument in arguments {
@@ -88,12 +96,32 @@ impl GuestStack {
             .map_err(|error| format!("read /dev/urandom for AT_RANDOM: {error}"))?;
         let random = self.push(&random_bytes)?;
         let execfn = *argv.first().ok_or("x64 argv is empty")?;
+        // SAFETY: 这些只读libc查询只返回当前guest任务的标量身份和时钟参数。
+        let (uid, euid, gid, egid, clock) = unsafe {
+            (
+                libc::getuid(),
+                libc::geteuid(),
+                libc::getgid(),
+                libc::getegid(),
+                libc::sysconf(libc::_SC_CLK_TCK),
+            )
+        };
+        if clock <= 0 {
+            return Err(format!("invalid clock tick for auxv: {clock}"));
+        }
         let auxv = [
             (AT_PHDR, image.phdr),
             (AT_PHENT, u64::from(image.phent)),
             (AT_PHNUM, u64::from(image.phnum)),
             (AT_PAGESZ, 4096),
+            (AT_BASE, base),
             (AT_ENTRY, image.entry),
+            (AT_UID, u64::from(uid)),
+            (AT_EUID, u64::from(euid)),
+            (AT_GID, u64::from(gid)),
+            (AT_EGID, u64::from(egid)),
+            (AT_CLKTCK, clock as u64),
+            (AT_SECURE, 0),
             (AT_RANDOM, random),
             (AT_EXECFN, execfn),
             (AT_NULL, 0),

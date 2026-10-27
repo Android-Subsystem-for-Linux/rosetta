@@ -14,6 +14,15 @@ impl Compiler {
         address: Address,
         bytes: u8,
     ) -> Result<bool, CompileError> {
+        self.x64_memory_address_wide(instruction, address, u16::from(bytes))
+    }
+
+    pub(in crate::backend) fn x64_memory_address_wide(
+        &mut self,
+        instruction: &Instruction,
+        address: Address,
+        bytes: u16,
+    ) -> Result<bool, CompileError> {
         if let Some(value) = address.constant() {
             let width = self.x64_address_width.expect("validated x64 target");
             if !width.is_canonical(value)
@@ -37,10 +46,18 @@ impl Compiler {
             } else {
                 ExitKind::X64GeneralProtection
             };
-            self.x64_memory_range(instruction, fault, bytes);
+            self.x64_memory_range_wide(instruction, fault, bytes);
         }
         dynasm!(self.code; .arch aarch64; add x16, x27, x16);
         Ok(true)
+    }
+
+    pub(in crate::backend) fn x64_alignment(&mut self, instruction: &Instruction, bytes: u8) {
+        let fault = self.x64_fault_label(instruction, ExitKind::X64GeneralProtection);
+        // 窗口基址按32字节对齐，平移保留不超过32字节的自然对齐条件。
+        self.code
+            .push_u32(0x9240_0000 | ((bytes.trailing_zeros() - 1) << 10) | (16 << 5) | 17);
+        self.zero_condition(17, true, true, fault);
     }
 
     pub(super) fn x64_stack_address(
@@ -177,6 +194,15 @@ impl Compiler {
         instruction: &Instruction,
         kind: ExitKind,
         bytes: u8,
+    ) {
+        self.x64_memory_range_wide(instruction, kind, u16::from(bytes));
+    }
+
+    pub(in crate::backend) fn x64_memory_range_wide(
+        &mut self,
+        instruction: &Instruction,
+        kind: ExitKind,
+        bytes: u16,
     ) {
         let last = u32::from(bytes - 1);
         self.x64_canonical(instruction, kind);

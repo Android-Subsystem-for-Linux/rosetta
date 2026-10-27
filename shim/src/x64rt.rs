@@ -14,6 +14,12 @@ impl Frame {
         frame.tls = state.tls;
         frame.deferred = state.deferred;
         frame.q[..16].copy_from_slice(&state.q);
+        frame.x87_status = state.x87_status;
+        frame.x87_selectors = state.x87_selectors;
+        frame.x87_ip = state.x87_ip;
+        frame.x87_dp = state.x87_dp;
+        frame.mxcsr = state.mxcsr;
+        frame.x87 = state.x87;
         frame.fpcr = state.fpcr;
         frame.fpsr = state.fpsr;
         frame.window_base = window_base;
@@ -44,8 +50,15 @@ impl Frame {
             tls: self.tls,
             deferred: self.deferred,
             q: core::array::from_fn(|index| self.q[index]),
+            x87_status: self.x87_status,
+            x87_selectors: self.x87_selectors,
+            x87_ip: self.x87_ip,
+            x87_dp: self.x87_dp,
+            mxcsr: self.mxcsr,
+            x87: self.x87,
             fpcr: self.fpcr,
             fpsr: self.fpsr,
+            padding: 0,
         }
     }
 
@@ -118,6 +131,12 @@ mod tests {
         original.q[..16].copy_from_slice(&core::array::from_fn::<[u8; 16], 16, _>(|index| {
             [index as u8; 16]
         }));
+        original.x87_status = 0x1234_5678_9abc_def0;
+        original.x87_selectors = 0x3456_789a;
+        original.x87_ip = 0x1122_3344_5566_7788;
+        original.x87_dp = 0x8877_6655_4433_2211;
+        original.mxcsr = 0x9fc0;
+        original.x87 = core::array::from_fn(|index| [0xa0 + index as u8; 16]);
         original.fpcr = 0x9000;
         original.fpsr = 0xa000;
         let restored = Frame::from_x64rt(&original.export_x64rt(), 0xb000, 0xc000);
@@ -127,6 +146,12 @@ mod tests {
         assert_eq!(restored.tls, original.tls);
         assert_eq!(restored.deferred, original.deferred);
         assert_eq!(restored.q, original.q);
+        assert_eq!(restored.x87_status, original.x87_status);
+        assert_eq!(restored.x87_selectors, original.x87_selectors);
+        assert_eq!(restored.x87_ip, original.x87_ip);
+        assert_eq!(restored.x87_dp, original.x87_dp);
+        assert_eq!(restored.mxcsr, original.mxcsr);
+        assert_eq!(restored.x87, original.x87);
         assert_eq!(restored.fpcr, original.fpcr);
         assert_eq!(restored.fpsr, original.fpsr);
         assert_eq!(restored.window_base, 0xb000);

@@ -106,16 +106,30 @@ impl X64 {
             self.instruction.opcode(),
             Opcode::MOVDQU | Opcode::MOVQ | Opcode::PSHUFHW | Opcode::PSHUFLW
         );
+        let branch_prefix =
+            matches!(self.instruction.opcode(), Opcode::JMP | Opcode::CALL) && prefixes.rep_any();
+        let endbr_prefix = self.instruction.opcode() == Opcode::ENDBR64;
+        let rdssp_prefix = prefixes.rep() && self.rdssp();
         if prefixes.lock() && !atomic_prefix
             || prefixes.rep_any()
                 && self.instruction.opcode() != Opcode::RETURN
                 && !mandatory_count_prefix
                 && !string_prefix
                 && !simd_prefix
+                && !branch_prefix
+                && !endbr_prefix
+                && !rdssp_prefix
         {
             return Err(self.unsupported());
         }
         Ok(())
+    }
+
+    fn rdssp(&self) -> bool {
+        self.instruction.opcode() == Opcode::NOP
+            && !self.instruction.prefixes.operand_size()
+            && matches!(self.instruction.operand(0), DecodedOperand::Register { .. })
+            && matches!(self.instruction.operand(1), DecodedOperand::Register { reg } if reg.num() == 1)
     }
 }
 

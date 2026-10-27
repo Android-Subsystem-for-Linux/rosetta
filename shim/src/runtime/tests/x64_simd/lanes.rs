@@ -11,22 +11,54 @@ enum Group {
     Dwords,
     LowWords,
     HighWords,
+    PackedSingles,
+    PackedDoubles,
 }
 
 impl Group {
-    fn prefix(self) -> u8 {
+    const ALL: [Self; 5] = [
+        Self::Dwords,
+        Self::LowWords,
+        Self::HighWords,
+        Self::PackedSingles,
+        Self::PackedDoubles,
+    ];
+
+    fn encoding(self) -> (Option<u8>, u16) {
         match self {
-            Self::Dwords => 0x66,
-            Self::LowWords => 0xf2,
-            Self::HighWords => 0xf3,
+            Self::Dwords => (Some(0x66), 0x70),
+            Self::LowWords => (Some(0xf2), 0x70),
+            Self::HighWords => (Some(0xf3), 0x70),
+            Self::PackedSingles => (None, 0xc6),
+            Self::PackedDoubles => (Some(0x66), 0xc6),
         }
     }
 
-    fn apply(self, source: [u8; 16], control: u8) -> [u8; 16] {
+    fn apply(self, destination: [u8; 16], source: [u8; 16], control: u8) -> [u8; 16] {
+        if matches!(self, Self::PackedSingles | Self::PackedDoubles) {
+            let (size, lanes, bits) = if matches!(self, Self::PackedSingles) {
+                (4, 4, 2)
+            } else {
+                (8, 2, 1)
+            };
+            let mut result = [0; 16];
+            for lane in 0..lanes {
+                let input = if lane < lanes / 2 {
+                    &destination
+                } else {
+                    &source
+                };
+                let from = usize::from((control >> (lane * bits)) & ((1 << bits) - 1));
+                result[lane * size..(lane + 1) * size]
+                    .copy_from_slice(&input[from * size..(from + 1) * size]);
+            }
+            return result;
+        }
         let (size, start) = match self {
             Self::Dwords => (4, 0),
             Self::LowWords => (2, 0),
             Self::HighWords => (2, 8),
+            Self::PackedSingles | Self::PackedDoubles => unreachable!("packed lanes handled above"),
         };
         let choices: Vec<_> = source[start..start + 4 * size].chunks_exact(size).collect();
         let selected: Vec<_> = (0..4)
@@ -89,14 +121,8 @@ impl Case {
                     Input::Register(index) => (index, false),
                     Input::Memory => (3, true),
                 };
-                let mut bytes = encoding(
-                    Some(group.prefix()),
-                    0x70,
-                    destination,
-                    other,
-                    memory,
-                    false,
-                );
+                let (prefix, opcode) = group.encoding();
+                let mut bytes = encoding(prefix, opcode, destination, other, memory, false);
                 bytes.push(control);
                 bytes
             }
@@ -130,7 +156,8 @@ impl Case {
                     Input::Register(index) => before.q[index as usize],
                     Input::Memory => memory,
                 };
-                after.q[destination as usize] = group.apply(source, control);
+                after.q[destination as usize] =
+                    group.apply(before.q[destination as usize], source, control);
             }
         }
         after
@@ -164,7 +191,7 @@ impl Case {
                 source: 3,
             },
         ];
-        for group in [Group::Dwords, Group::LowWords, Group::HighWords] {
+        for group in Group::ALL {
             for source in [Input::Register(3), Input::Register(7), Input::Memory] {
                 cases.push(Self::Shuffle {
                     group,

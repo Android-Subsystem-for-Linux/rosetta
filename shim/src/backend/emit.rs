@@ -98,6 +98,13 @@ impl Compiler {
                 source,
                 width,
             } => self.x64_divide(instruction, kind, source, width)?,
+            Operation::X64Cpuid => self.x64_cpuid(instruction)?,
+            Operation::X64Rdtsc => self.x64_rdtsc(instruction)?,
+            Operation::X64FxState {
+                restore,
+                wide,
+                address,
+            } => self.x64_fx_state(instruction, restore, wide, address)?,
             Operation::X64SignFill { width } => self.x64_sign_fill(instruction, width)?,
             Operation::X64BitTest {
                 kind,

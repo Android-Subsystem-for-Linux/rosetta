@@ -20,7 +20,7 @@ Go 主进程直接调用现有 `roles/sentry.Boot/Start/WaitDone/Stop`，内部�
 python3 shim/tools/hosted-tests/build.py tests/build/reports/shim-hosted-build
 ```
 
-构建直接复用 `core/go.mod`，不需要 overlay、单独的 Go module 或生产源码改动。standalone 使用既有 `go:embed` 资源后端，保留框架正常装配；没有 APK assets 副本目录入口。本工具当前验收 shim 的 A64 路径；rootfs 中的 x86_64 ELF 会由既有 binfmt 选择原版 Box64，这种运行不能作为 shim 自带 x64 前端的验证。
+构建直接复用 `core/go.mod`，不需要 overlay、单独的 Go module 或生产源码改动。standalone 使用既有 `go:embed` 资源后端，保留框架正常装配；没有 APK assets 副本目录入口。工具既可验收 shim 的 A64 路径，也可用验证 rootfs 中的独立 `/rosetta` 启动新 x64rt；普通 x86_64 ELF 若直接经既有 binfmt 启动仍选择原版 Box64，不能作为 shim 自带 x64 前端的验证。
 
 报告目录保存实际二进制哈希、构建命令、设备属性、原执行参数、guest stdout/stderr、完整诊断日志和退出状态。Go 构建同时记录 HEAD 与实际 `core.patch`，绑定实际编译的接缝修改。Go mobile 初始化可能重定向原 stderr，因此驱动显式恢复到 `hosted.log`；Rust peer 的测试 logger 同样写 stderr，保留具体 DecodeError、guest PC 和真实进程退出信息。解码或执行失败不会用另一个程序、解释器或缩减输入代替。
 

@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn disabled_shadow_stack_reads_preserve_the_destination_and_full_frame() {
+    let mut fixture = Fixture::new(65536);
+    for bytes in [
+        &[0xf3, 0x48, 0x0f, 0x1e, 0xc9][..],
+        &[0xf3, 0x0f, 0x1e, 0xc9][..],
+    ] {
+        let code = fixture.code(PC, bytes);
+        let mut actual = fixture.state(PC, STACK);
+        actual.gpr[1] = MARKER;
+        let mut expected = actual.clone();
+        expected.pc += bytes.len() as u64;
+        assert_eq!(
+            fixture.execute(&code, &mut actual),
+            Stop::Boundary(ExitKind::Fallthrough)
+        );
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
 fn near_calls_capture_old_operands_and_push_the_real_return_address() {
     let mut fixture = Fixture::new(65536);
     for case in CallCase::registers().into_iter().chain(CallCase::memory()) {
