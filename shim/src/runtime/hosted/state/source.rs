@@ -18,8 +18,13 @@ pub(super) enum Entry {
 }
 
 impl State {
-    pub(super) fn entry(&self, execution: &mut ExecutionThread, pc: u64) -> io::Result<Entry> {
-        if !pc.is_multiple_of(4) {
+    pub(super) fn entry(
+        &self,
+        execution: &mut ExecutionThread,
+        pc: u64,
+        isa: Isa,
+    ) -> io::Result<Entry> {
+        if isa == Isa::A64 && !pc.is_multiple_of(4) {
             return Ok(Entry::Event(Stop::Fault(Fault::software(
                 libc::SIGBUS,
                 libc::BUS_ADRALN,
@@ -40,7 +45,7 @@ impl State {
             ))));
         }
         let code = self.code.lock().expect("hosted code poisoned");
-        if let Some(current) = code.get(pc) {
+        if let Some(current) = code.get(pc, isa) {
             // native 已放行同步信号并登记执行线程；permit 与 AS 锁稳定映射。
             return Ok(if unsafe { Code::runnable(&space, &current) } {
                 code.admit_native(&current);
@@ -60,7 +65,8 @@ impl State {
             Err(error) if error.raw_os_error() == Some(libc::EFAULT) => Vec::new(),
             Err(error) => return Err(error),
         };
-        let (start, mut bytes) = if bytes.len() >= (pc - page) as usize + 4 {
+        let instruction_bytes = if isa == Isa::A64 { 4 } else { 1 };
+        let (start, mut bytes) = if bytes.len() >= (pc - page) as usize + instruction_bytes {
             (page, bytes)
         } else {
             // 短读未到真实入口时，只用入口的实际故障探针；不能把它标成页首。
@@ -69,8 +75,10 @@ impl State {
                 Err(stop) => return Ok(Entry::Event(stop)),
             }
         };
-        bytes.truncate(bytes.len() & !3);
-        let source = Source::new(Isa::A64, start, bytes).expect("complete A64 source prefix");
+        if isa == Isa::A64 {
+            bytes.truncate(bytes.len() & !3);
+        }
+        let source = Source::new(isa, start, bytes).expect("complete guest source prefix");
         let block = match self.source_block(pc, source, target) {
             Ok(Some(block)) => block,
             Ok(None) => return Ok(Entry::Retry),
@@ -91,7 +99,7 @@ impl State {
         if code.revision() != revision {
             return Ok(Entry::Retry);
         }
-        if let Some(current) = code.get(pc) {
+        if let Some(current) = code.get(pc, isa) {
             return Ok(if unsafe { Code::runnable(&space, &current) } {
                 code.admit_native(&current);
                 Entry::Code(current, base, code.native_cache())

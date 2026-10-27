@@ -132,6 +132,7 @@ x64的XMM0–15固定驻留在原生V0–15，Frame.q的其余16个槽用于A64�
 | DMB、DSB | 原样执行 |
 | CNTFRQ_EL0、CNTVCT_EL0 读取 | 原样执行，与 Sentry 的 vDSO 使用同一宿主计数域 |
 | MRS/MSR NZCV、FPCR、FPSR | 原样执行，只重命名 Rt；这些寄存器在整个原生调用期间就是 guest 值 |
+| x64rt 的 `HLT #0x724/#0x725` | 仅作为暂定 ISA gate 产生内部冷出口，由 Hosted 校验控制块并切换现场；不作为原生陷阱或 Sentry syscall |
 | BRK | 真实陷阱，经精确恢复交付 |
 | DIT 的三种访问 | 目标声明 DIT 时支持 |
 

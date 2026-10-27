@@ -51,6 +51,7 @@ flowchart TB
     Proto --> Prost["执行端 build.rs<br/>prost-build"]
     Cargo["a64shim(Cargo workspace)"] --> Corrosion["CMake + Corrosion<br/>liba64shim.so"]
     Shim["shim(独立 Cargo workspace)"] --> ShimCheck[":shim:check<br/>尚未进入 APK"]
+    X64rt["shim/x64rt(独立 guest crate)"] --> X64rtCheck[":shim:x64rtTest<br/>静态 Hosted 验证"]
     Proto --> Shim
     Prost --> Cargo
     Corrosion --> UniFFI["uniffi-bindgen<br/>Kotlin 绑定"]
@@ -69,6 +70,7 @@ flowchart TB
 | gomobile | `:core` 的 `bind<Variant>Gomobile` | 每个变体生成一份 AAR 与源码 Jar;Java、JNI 与 consumer ProGuard 由 AGP 公开 API 接入 |
 | Rust（APK 现行） | `a64shim/Cargo.toml` | workspace 包含产品 crate `a64shim`、设备探针 `probes` 与 `tools/uniffi-bindgen`,共用一份 `Cargo.lock` 与 profile |
 | Rust（shim） | `shim/Cargo.toml`、`shim/build.gradle.kts` | `settings.gradle.kts` 包含 `:shim`；`check` 运行宿主 `cargo test` 与 `tools/abi/generate.py --check`。dev profile `opt-level = 2`，release `lto = true`、`codegen-units = 1`。APK 切换前不打包进 APK |
+| Rust（x64rt） | `shim/x64rt/Cargo.toml` | 独立 guest crate，使用 musl 静态 A64 构建、mimalloc 和 goblin ELF 解析；`:shim:x64rtTest` 跑宿主元数据测试，`tools/build-test-input.py` 生成静态 Hosted 输入。尚未进入 APK 资源或 binfmt 产品入口 |
 | UniFFI | `a64shim/CMakeLists.txt` | 从同一个 `liba64shim.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源,见 [Protobuf 生成](protobuf.md) |

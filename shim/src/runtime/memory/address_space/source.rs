@@ -123,6 +123,19 @@ impl AddressSpace {
         Ok((guest.base() + start, length))
     }
 
+    pub(in crate::runtime) fn write_private(&self, start: u64, bytes: &[u8]) -> io::Result<()> {
+        let (address, length) = self.source_range(start, bytes.len(), libc::PROT_WRITE)?;
+        if length != bytes.len() {
+            return Err(io::Error::from_raw_os_error(libc::EFAULT));
+        }
+        // SAFETY: 调用方持有执行许可或编辑权，source_range已验证完整可写映射；
+        // bytes是独立输入，目标范围在本调用期间保持存活。
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), address as *mut u8, bytes.len());
+        }
+        Ok(())
+    }
+
     fn read_source(&self, start: u64, maximum: usize, required: i32) -> io::Result<Vec<u8>> {
         let (address, length) = self.source_range(start, maximum, required)?;
         let mut bytes = Vec::<u8>::with_capacity(length);

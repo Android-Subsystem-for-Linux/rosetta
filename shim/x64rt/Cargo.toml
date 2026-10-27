@@ -1,0 +1,20 @@
+[workspace]
+
+[package]
+name = "x64rt"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+libc = "0.2"
+goblin = { version = "=0.8.2", default-features = false, features = ["std", "elf32", "elf64", "endian_fd"] }
+mimalloc = { version = "=0.1.52", default-features = false }
+zerocopy = { version = "0.8", features = ["derive"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

@@ -33,6 +33,8 @@ pub struct Frame {
     /// 本次原生调用的 NativeControl，入场写入、返回 Rust 后清零。A64 生成码
     /// 运行时硬件 SP 是 guest 栈，只能经 x28 找到它。
     pub(crate) control: u64,
+    /// 当前 x64rt 控制块的 guest 地址；不作为 Sentry 载荷导出。
+    pub(crate) x64rt: u64,
 }
 
 impl Frame {
@@ -56,6 +58,7 @@ impl Frame {
             entry: 0,
             isa: if isa == Isa::A64 { 0 } else { 1 },
             control: 0,
+            x64rt: 0,
         }
     }
 

@@ -82,7 +82,10 @@ fn verified_collision_keeps_owners_and_publication_epoch_is_not_admission_count(
     let permit = catalog.control.enter().unwrap().unwrap();
     catalog.admit(&second); // 两个不同完整 tag 恰好落同一槽。
     assert_eq!(catalog.slot(0x1000), second.native_entry());
-    assert!(Arc::ptr_eq(&first, &catalog.code.get(0x1000).unwrap()));
+    assert!(Arc::ptr_eq(
+        &first,
+        &catalog.code.get(0x1000, Isa::A64).unwrap()
+    ));
     assert_eq!(unsafe { (*header).guest_pc }, 0x1000);
     catalog.admit(&first);
     assert_eq!(catalog.slot(0x1000), first.native_entry());
@@ -93,10 +96,13 @@ fn verified_collision_keeps_owners_and_publication_epoch_is_not_admission_count(
     catalog.code.retire_changed(&catalog.space, 0x1000..0x1004);
     assert_eq!(catalog.slot(0x1000), first.native_entry()); // unchanged IC。
     segments::words(&catalog.space, 0x1000, &[0x9100_0800]);
-    unsafe { catalog.code.refresh(0x1000, &catalog.space) };
+    unsafe { catalog.code.refresh(0x1000, Isa::A64, &catalog.space) };
     assert!(catalog.slot(0x2000).is_null());
-    assert!(catalog.code.get(0x1000).is_none());
-    assert!(Arc::ptr_eq(&second, &catalog.code.get(0x2000).unwrap()));
+    assert!(catalog.code.get(0x1000, Isa::A64).is_none());
+    assert!(Arc::ptr_eq(
+        &second,
+        &catalog.code.get(0x2000, Isa::A64).unwrap()
+    ));
     assert_eq!(cache.publication_epoch(), 3);
     pause.resume().unwrap();
     assert_eq!(source.bytes(), 0xd503_201fu32.to_le_bytes());
@@ -108,7 +114,7 @@ fn verified_collision_keeps_owners_and_publication_epoch_is_not_admission_count(
     segments::words(&catalog.space, 0x2000, &[0xd503_201f]);
     catalog.code.retire_changed(&catalog.space, 0x2000..0x2004);
     assert!(catalog.slot(0x2000).is_null());
-    assert!(catalog.code.get(0x2000).is_none());
+    assert!(catalog.code.get(0x2000, Isa::A64).is_none());
     assert_eq!(cache.publication_epoch(), 3);
     pause.resume().unwrap();
 }

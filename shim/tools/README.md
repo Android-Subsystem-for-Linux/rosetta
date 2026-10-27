@@ -87,3 +87,18 @@ bash shim/tools/device-tests.sh SERIAL REPORT MASK --release --env SHIM_BENCH_CP
 掩码内核逐轮提取掩码、累计校验并翻转向量，结果绑定真实迭代数。原生A64与shim x64共用输入的实际地址，24批预热后交替采16批；编译、发布、分配、校验和导出在计时外，输入复位与调用边界仍计时。
 
 点积内核读取两组实际数组，执行PMADDWD/PADDD并写回结果。8批预热后轮换采集16批原生A64、插入DMB的原生对照模型和shim x64，三路输入地址与数据相同；输出反值初始化和校验在计时外。模型每轮插入4条DMB，输出另有2条，只用于检查围栏成本，不能直接相减作为shim各段的精确归因。两项诊断都没有Box64或整程序对照，不能据此宣布项目整体接近原生。
+
+## x64rt 静态启动纵切片
+
+先构建独立的静态 A64 x64rt 与原始 x64 测试输入，再用普通 Hosted rootfs/execve 路径运行：
+
+```bash
+python3 shim/x64rt/tools/build-test-input.py tests/build/x64rt
+bash shim/tools/hosted-tests.sh SERIAL REPORT_A tests/build/x64rt/rootfs MASK -- /rosetta /guest
+bash shim/tools/hosted-tests.sh SERIAL REPORT_B tests/build/x64rt/rootfs MASK -- /rosetta /bss
+bash shim/tools/hosted-tests.sh SERIAL REPORT_C tests/build/x64rt/rootfs MASK -- /rosetta /dynamic
+```
+
+`/guest` 预期退出 37 并输出 `x64rt static write: ok`；`/bss` 预期退出 38 并输出 `x64rt bss write: ok`；`/dynamic` 是原 Box64 动态 test01，预期退出 127 并明确报告 `PT_INTERP` 未实现。输入不改变 Box64 官方测试件或判定规则，不能把这些静态结果折算为官方 34 项通过。
+
+x64rt 负责 ELF/初始栈和 syscall ABI，shim 负责翻译与暂定 ISA gate；当前产品 binfmt 入口仍保留 Box64，不进入 APK。动态链接、完整信号、回调、线程和完整生命周期仍未验收。

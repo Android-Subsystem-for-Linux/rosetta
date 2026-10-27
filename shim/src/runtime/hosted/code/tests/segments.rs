@@ -72,10 +72,10 @@ fn executable_fragments_across_an_unmapped_page_are_independent_dependencies() {
     assert!(code.changed(&space, 0x2000..0x2004).is_empty());
     words(&space, 0x3000, &[0xd503_201f]);
     assert!(!unsafe { Code::runnable(&space, &executable) });
-    assert_eq!(code.changed(&space, 0x3000..0x3004), [0x1000]);
+    assert_eq!(code.changed(&space, 0x3000..0x3004), [(0x1000, Isa::A64)]);
     let pause = control.suspend(|| Ok(())).unwrap();
-    unsafe { code.refresh(0x1000, &space) };
-    assert!(code.get(0x1000).is_none());
+    unsafe { code.refresh(0x1000, Isa::A64, &space) };
+    assert!(code.get(0x1000, Isa::A64).is_none());
     pause.resume().unwrap();
 }
 
@@ -99,9 +99,12 @@ fn skipped_literal_data_does_not_refresh_or_consume_another_publication() {
         assert!(unsafe { Code::runnable(&space, &executable) });
         assert!(code.changed(&space, 0x1008..0x100c).is_empty());
         let pause = control.suspend(|| Ok(())).unwrap();
-        unsafe { code.refresh(0x1000, &space) };
+        unsafe { code.refresh(0x1000, Isa::A64, &space) };
         pause.resume().unwrap();
-        assert!(Arc::ptr_eq(&executable, &code.get(0x1000).unwrap()));
+        assert!(Arc::ptr_eq(
+            &executable,
+            &code.get(0x1000, Isa::A64).unwrap()
+        ));
         assert_eq!(code.arena.remaining(), remaining);
     }
     // IC 核字节允许真实 RW 阶段；执行入场仍必须检查 EXEC。
@@ -109,7 +112,7 @@ fn skipped_literal_data_does_not_refresh_or_consume_another_publication() {
     assert!(code.changed(&space, 0x1000..0x1004).is_empty());
     assert!(!unsafe { Code::runnable(&space, &executable) });
     words(&space, 0x1000, &[0xd503_201f]);
-    assert_eq!(code.changed(&space, 0x1000..0x1004), [0x1000]);
+    assert_eq!(code.changed(&space, 0x1000..0x1004), [(0x1000, Isa::A64)]);
 }
 
 #[test]
@@ -128,7 +131,7 @@ fn a_newly_mapped_deferred_page_invalidates_only_the_partial_entry() {
     map(&mut space, 0x2000);
     words(&space, 0x2000, &[STORE, RET]);
     assert!(!unsafe { Code::runnable(&space, &executable) });
-    unsafe { code.refresh(0x1ffc, &space) };
-    assert!(code.get(0x1ffc).is_none());
+    unsafe { code.refresh(0x1ffc, Isa::A64, &space) };
+    assert!(code.get(0x1ffc, Isa::A64).is_none());
     pause.resume().unwrap();
 }

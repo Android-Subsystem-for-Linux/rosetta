@@ -4,7 +4,11 @@ mod barrier;
 mod cache;
 
 use super::register;
-use crate::{ir::*, target::A64Features};
+use crate::{
+    ir::*,
+    target::A64Features,
+    x64rt::{X64RT_ENTER_HLT, X64RT_RESUME_HLT},
+};
 
 pub(super) fn decode(word: u32, pc: u64, features: A64Features) -> Option<Operation> {
     if word & 0xffff_f01f == 0xd503_201f {
@@ -13,6 +17,18 @@ pub(super) fn decode(word: u32, pc: u64, features: A64Features) -> Option<Operat
         // 这些编码都是 NOP。不能原样执行：宿主启用 PAuth 时 PACIASP 会用 Android
         // 的密钥改写 LR。等待类提示按 NOP 执行也合法，guest 的等待循环照常轮询。
         return Some(Operation::Nop);
+    }
+    if word & 0xffe0_001f == 0xd440_0000 {
+        let kind = match (word >> 5) as u16 {
+            X64RT_ENTER_HLT => ExitKind::X64rtEnter,
+            X64RT_RESUME_HLT => ExitKind::X64rtResume,
+            _ => return None,
+        };
+        return Some(Operation::Exit {
+            kind,
+            target: Value::Immediate(pc + 4),
+            condition: None,
+        });
     }
     if word & 0xffe0_001f == 0xd420_0000 {
         // BRK 的真实 EL0 陷阱交给现有精确恢复，不能当作未实现系统操作。

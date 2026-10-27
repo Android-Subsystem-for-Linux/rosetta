@@ -8,7 +8,7 @@
 |---|---|
 | 能运行什么 | 原始 A64 程序经Go Sentry/appfs 运行：BusyBox shell、文件操作、子程序 exec、16 MiB sha256sum。验证在独立 Android 原生进程中完成（[hosted-tests](../../shim/tools/hosted-tests/README.md)），尚未进入 APK |
 | 多快 | [分层成本](../results/shim.md)记录 A64 独立执行器的测量，结论只对应其中注明的源码与构建；x64 普通程序性能尚未测量 |
-| x86_64 | 由 shim 自带的 x64 前端直接译码并生成 A64，不依赖 Box64；覆盖整数、控制流、字符串、原子和基础SIMD子集，见[下文](#x86_64-前端) |
+| x86_64 | 由 shim 自带的 x64 前端直接译码并生成 A64，不依赖 Box64；覆盖整数、控制流、字符串、原子和基础SIMD子集。独立 x64rt 已跑通静态 ET_EXEC 的装载、缺页恢复、write/exit；动态 ELF 与普通 Linux 程序仍未完成 |
 
 ```mermaid
 flowchart LR
@@ -52,11 +52,19 @@ flowchart LR
     S --> R["Frame 与执行边界：Stop"]
 ```
 
-x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前覆盖 MOV及零/符号扩展、LEA、8/16/32/64位寄存器、立即数与内存整数子集（含高字节寄存器）、near JMP/CALL/RET、全部16种Jcc条件、字符串、部分原子读改写、SIMD整数数据操作和 syscall 边界。操作数范围见[部分寄存器与整数](codegen.md#x64-部分寄存器与整数)及[SIMD数据路径](codegen.md#x64-simd-数据路径)。CALL/RET 使用真实 guest 栈；Jcc 可以读取任意入口或控制流合流的 RFLAGS，见[控制流与标志](codegen.md#x64-控制流与标志)。完整指令、SIMD浮点算术与其余向量指令、x87、自修改代码检测和 Linux Hosted ABI 尚未实现，不能运行普通 Linux 程序。[原子访存](codegen.md#x64-原子访存)的跨 16 字节慢路径排空同进程执行会话；外部进程与未登记原生访问者的并发语义仍未解决。
+x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前覆盖 MOV及零/符号扩展、LEA、8/16/32/64位寄存器、立即数与内存整数子集（含高字节寄存器）、near JMP/CALL/RET、全部16种Jcc条件、字符串、部分原子读改写、SIMD整数数据操作和 syscall 边界。操作数范围见[部分寄存器与整数](codegen.md#x64-部分寄存器与整数)及[SIMD数据路径](codegen.md#x64-simd-数据路径)。CALL/RET 使用真实 guest 栈；Jcc 可以读取任意入口或控制流合流的 RFLAGS，见[控制流与标志](codegen.md#x64-控制流与标志)。完整指令、SIMD浮点算术与其余向量指令、x87、自修改代码检测和 Linux Hosted ABI 尚未实现，不能运行普通动态 Linux 程序。[原子访存](codegen.md#x64-原子访存)的跨 16 字节慢路径排空同进程执行会话；外部进程与未登记原生访问者的并发语义仍未解决。
 
 原版Box64作为普通A64输入运行的官方测试只证明A64覆盖，不能记为新shim直接执行x64的结果。
 
 现行 a64shim 产品的 Box64 路径见 [Box64](../x64/box64.md)。
+
+## x64rt 与 ISA 切换
+
+`shim/x64rt` 是独立的 A64 Linux guest 组件，负责 x64 ELF 元数据、用户态栈和 Linux/x64 ABI；shim 仍负责全部指令翻译、执行现场和缓存。两者不是两个 DBT，也不经过 Binder 或 Sentry RPC 切换 ISA。最终 guest 入口名为 `/sys/kernel/x64rt/rosetta`，但当前产品资源里的该文件仍是 Box64，独立 x64rt 只在验证 rootfs 中使用，尚未替换产品入口。
+
+当前 `ENTER/RESUME` gate 是**暂定的可替换方案**，不是最终冻结的 ISA 契约：A64 的保留 `HLT` 编码产生内部冷出口，Hosted 在映射许可下读取并写回显式控制块，再切换 Frame 和取码 ISA。控制块保存两套架构现场及活动状态；A64 活跃时仍使用原来的 Sentry Context，x64 现场保存在控制块中，因此不会把 x64 状态绑定到宿主 TID。Sentry 永远只接收 A64 Context。具体交接见 [Hosted 执行](hosted.md#x64rt-与 isa-切换)。
+
+静态 ET_EXEC 的文件映射、bss、初始栈/auxv、x64 `write` 和 `exit_group` 已有真实 Hosted 验证；缺页先经 A64 fault gate 交回 Sentry，再恢复原 x64 PC。`PT_INTERP`、ET_DYN、重定位、动态库 wrapping、完整 syscall/信号 ABI、嵌套回调、线程与完整生命周期仍未实现。静态样例不能折算为 Box64 官方测试或普通动态程序通过。
 
 ## 能力边界
 
@@ -66,7 +74,7 @@ x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前�
 | A64 访存 | 整数单寄存器、成对、SIMD 单/成对与 structure/lane（LD1–LD4/ST1–ST4、LDnR）、literal、预取、独占、有序、LSE 原子。LDNP/STNP、STGP、SVE/SME、LDTR/STTR、CASP 未实现，明确报错 |
 | A64 控制流 | 区域、调用区域、跨产物原生分派。跨冷边界的独占进展未解决 |
 | A64 系统指令 | 显式白名单，见[系统指令](codegen.md#系统指令) |
-| x64 前端 | 整数、控制流、字符串、部分原子与基础SSE/SSE2数据操作；仍缺完整指令/标志行为、SIMD浮点算术、x87、自修改代码检测及Linux Hosted ABI，不能运行普通 Linux 程序 |
+| x64 前端 | 整数、控制流、字符串、部分原子与基础SSE/SSE2数据操作；仍缺完整指令/标志行为、SIMD浮点算术、x87、自修改代码检测及Linux Hosted ABI，不能运行普通动态 Linux 程序 |
 | 代码缓存 | 进程内追加发布，满额整体回收后按需重编译（[Arena](hosted.md#取码与产物复用)），没有按热度的局部淘汰。持久 SQLite/AOT 缓存未实现 |
 | 线程与进程 | Hosted 的 Create/Start/停止已实现；fork/clone/vfork/exec 的完整生命周期、线程迁移与非局部跳转未验收 |
 | 产品 | APK/Worker 未切换；完整 gVisor baseline 与产品普通软件均未在 shim 上运行 |
@@ -84,3 +92,5 @@ x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前�
 | `serde`、`postcard`、`xxhash-rust`、`rusqlite` | 持久缓存的序列化、身份与 SQLite；缓存服务尚未实现，Kotlin 提供的 dataDir 已保留为其输入 |
 
 测试与诊断工具见 [shim/tools](../../shim/tools/README.md)。
+
+`shim/x64rt` 的 ELF 头与程序头解析使用 `goblin` 0.8.2，不维护手写的二进制字段读取器；运行时只负责映射、权限、初始执行状态和 ABI 语义。

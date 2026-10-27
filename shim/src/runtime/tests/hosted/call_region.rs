@@ -36,7 +36,7 @@ impl Fixture {
             .iter()
             .find(|entry| entry.0 == SECOND)
             .unwrap();
-        assert_eq!(owner.3, 24, "one real Source includes the continuation");
+        assert_eq!(owner.4, 24, "one real Source includes the continuation");
         assert!(
             !observed.entries.iter().any(|entry| entry.0 == SECOND + 12),
             "RET must stay in its Artifact"

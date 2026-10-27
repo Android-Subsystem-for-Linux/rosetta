@@ -3,7 +3,7 @@ pub(in crate::runtime) mod observation;
 mod segments;
 
 use super::*;
-use crate::target::A64Features;
+use crate::target::{A64Features, X64AddressWidth};
 
 fn source_thread() -> crate::runtime::ExecutionThread {
     let mut mask = unsafe { std::mem::zeroed() };
@@ -58,15 +58,15 @@ fn reuse_requires_the_actual_source_bytes_and_pc() {
         code.publish(replacement).err().unwrap().kind(),
         io::ErrorKind::AlreadyExists
     );
-    assert!(Arc::ptr_eq(&original, &code.get(0x1ffc).unwrap()));
+    assert!(Arc::ptr_eq(&original, &code.get(0x1ffc, Isa::A64).unwrap()));
     assert_eq!(code.arena.remaining(), remaining);
     assert_eq!(code.native_cache().publication_epoch(), epoch);
 
     // 真实暂停权已排空执行许可，再改来源/退休；不能在 reader 中替换 owner。
     let pause = control.suspend(|| Ok(())).unwrap();
     segments::words(&space, 0x1ffc, &[0x9100_0400]);
-    unsafe { code.refresh(0x1ffc, &space) };
-    assert!(code.get(0x1ffc).is_none());
+    unsafe { code.refresh(0x1ffc, Isa::A64, &space) };
+    assert!(code.get(0x1ffc, Isa::A64).is_none());
     pause.resume().unwrap();
     let changed = code
         .publish(
@@ -78,13 +78,13 @@ fn reuse_requires_the_actual_source_bytes_and_pc() {
         )
         .unwrap();
     assert!(!Arc::ptr_eq(&original, &changed));
-    assert!(Arc::ptr_eq(&changed, &code.get(0x1ffc).unwrap()));
+    assert!(Arc::ptr_eq(&changed, &code.get(0x1ffc, Isa::A64).unwrap()));
     assert_eq!(original.artifact().source().segments()[0].bytes(), nop);
     assert_eq!(changed.artifact().source().segments()[0].bytes(), add);
     let pause = control.suspend(|| Ok(())).unwrap();
     segments::words(&space, 0x1ffc, &[0xd503_201f]);
-    unsafe { code.refresh(0x1ffc, &space) };
-    assert!(code.get(0x1ffc).is_none());
+    unsafe { code.refresh(0x1ffc, Isa::A64, &space) };
+    assert!(code.get(0x1ffc, Isa::A64).is_none());
     pause.resume().unwrap();
     let crossing = Source::new(Isa::A64, 0x1ffc, [nop, nop].concat()).unwrap();
     let crossing = code
@@ -115,8 +115,41 @@ fn entry_in_the_middle_is_the_cache_key() {
     let executable = code.publish(block).unwrap();
     assert_eq!(executable.artifact().source().start(), 0x1000);
     assert_eq!(executable.artifact().entry(), 0x1008);
-    assert!(code.get(0x1000).is_none());
-    assert!(Arc::ptr_eq(&executable, &code.get(0x1008).unwrap()));
+    assert!(code.get(0x1000, Isa::A64).is_none());
+    assert!(Arc::ptr_eq(
+        &executable,
+        &code.get(0x1008, Isa::A64).unwrap()
+    ));
+}
+
+#[test]
+fn the_same_pc_has_distinct_isa_owners() {
+    let features = A64Features::new(false, false);
+    let target = Target::new(features, features)
+        .unwrap()
+        .with_x64_address_width(X64AddressWidth::Bits48);
+    let mut code = Code::new(target, Code::ARENA_BYTES).unwrap();
+    let a64 = code
+        .publish(
+            Block::linear(
+                Source::new(Isa::A64, 0x1000, 0xd503_201fu32.to_le_bytes().as_slice()).unwrap(),
+                features,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let x64 = code
+        .publish(
+            Block::linear(
+                Source::new(Isa::X64, 0x1000, [0x90].as_slice()).unwrap(),
+                features,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert!(!Arc::ptr_eq(&a64, &x64));
+    assert!(Arc::ptr_eq(&a64, &code.get(0x1000, Isa::A64).unwrap()));
+    assert!(Arc::ptr_eq(&x64, &code.get(0x1000, Isa::X64).unwrap()));
 }
 
 #[test]
@@ -131,7 +164,10 @@ fn partial_source_keeps_missing_edges_in_the_published_artifact() {
     .unwrap();
     let executable = code.publish(block).unwrap();
     assert_eq!(executable.artifact().deferred(), [0x2000]);
-    assert!(Arc::ptr_eq(&executable, &code.get(0x1ffc).unwrap()));
+    assert!(Arc::ptr_eq(
+        &executable,
+        &code.get(0x1ffc, Isa::A64).unwrap()
+    ));
 }
 
 #[test]
@@ -155,7 +191,7 @@ fn a_full_arena_is_flushed_back_to_the_resident_fetch_probe() {
     assert!(published > 0 && !code.is_empty());
     unsafe { code.flush() };
     assert!(code.is_empty());
-    assert!(code.get(0x1000).is_none());
+    assert!(code.get(0x1000, Isa::A64).is_none());
     assert!(
         Arc::ptr_eq(&fetch, &code.fetch()),
         "the probe stays resident"

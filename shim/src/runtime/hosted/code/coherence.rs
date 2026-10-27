@@ -30,14 +30,14 @@ impl Code {
     /// # Safety
     /// 与 runnable 相同的信号前提；调用方必须持 RunControl 暂停 writer，
     /// 已排空全部执行许可，清槽后才可释放 native header 的强 owner。
-    pub(in super::super) unsafe fn refresh(&mut self, entry: u64, space: &AddressSpace) {
+    pub(in super::super) unsafe fn refresh(&mut self, entry: u64, isa: Isa, space: &AddressSpace) {
         if self
             .entries
-            .get(&entry)
+            .get(&(entry, isa))
             .is_some_and(|code| !unsafe { Self::runnable(space, code) })
         {
             self.clear_native();
-            self.entries.remove(&entry);
+            self.entries.remove(&(entry, isa));
         }
     }
 
@@ -54,15 +54,19 @@ impl Code {
     }
 
     /// entry 可处在来源中间；按同一跨度预算查两侧，不扫描整表或另建页表。
-    pub(in super::super) fn changed(&self, space: &AddressSpace, range: Range<u64>) -> Vec<u64> {
+    pub(in super::super) fn changed(
+        &self,
+        space: &AddressSpace,
+        range: Range<u64>,
+    ) -> Vec<(u64, Isa)> {
         if range.start >= range.end {
             return Vec::new();
         }
         let first = range.start.saturating_sub(MAX_SOURCE_BYTES as u64);
         let last = range.end.saturating_add(MAX_SOURCE_BYTES as u64);
         self.entries
-            .range(first..last)
-            .filter_map(|(&pc, code)| {
+            .range((first, Isa::A64)..(last, Isa::A64))
+            .filter_map(|(&(pc, isa), code)| {
                 let source = code.artifact().source();
                 let overlaps = source
                     .segments()
@@ -82,7 +86,7 @@ impl Code {
                         .read_source_bytes(segment.start(), segment.bytes().len())
                         .is_ok_and(|bytes| segment.bytes() == bytes)
                 }) && !Self::deferred_ready(space, deferred);
-                (!unchanged).then_some(pc)
+                (!unchanged).then_some((pc, isa))
             })
             .collect()
     }
@@ -93,8 +97,8 @@ impl Code {
         if !changed.is_empty() {
             self.clear_native();
         }
-        for pc in changed {
-            self.entries.remove(&pc);
+        for key in changed {
+            self.entries.remove(&key);
         }
     }
 }

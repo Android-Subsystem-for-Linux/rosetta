@@ -70,7 +70,7 @@ sequenceDiagram
 | 策略 | 内容 |
 |---|---|
 | 区域来源 | 冷入口读取入口所在的完整页，入口之前的同页循环也能纳入；独占区域按可达 PC 扩取所需的页。跨度上限见[代码区域](codegen.md#控制流与代码区域)；发布的 Source 只含实际译码的指令段 |
-| 复用键 | `Code.entries` 以实际入口 PC 为键，入口可位于来源中部 |
+| 复用键 | `Code.entries` 以 `(入口 PC, ISA)` 为键，入口可位于来源中部；同一 PC 的 A64/x64 产物分别有 owner |
 | 准入 | 从 Rust 入场时逐段核对 READ/EXEC 与精确字节，然后写入原生索引 |
 | 缺边 | 独占活动路径可发布已知子图并记录缺边；缺边变为可读时撤销并重建。普通区域不登记缺边 |
 | Arena | 每实例 64 MiB 双映射代码区，追加发布。满额时取得写许可、排空执行者，清空索引与 entries，把分配点退回常驻取码探针之后，再按需重新编译（与 QEMU 的 tb_flush 相同）；单个产物超过整个代码区才报错 |
@@ -122,6 +122,22 @@ flowchart TD
 这一契约对 A64 足够；跨 Executor（另一进程共享映射）的写入同样只在下一次会话可见。x64 程序不执行 IC，自修改代码需要写保护与脏页跟踪，尚未实现。
 
 对照：Box64 的 [DBGetBlock](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/dynablock.c) 只对需要检测的块做 hash，clean 块直接走跳表；QEMU 用编译页写保护，并在 A64 `IC IVAU` 上为双映射 JIT 补失效。shim 对 A64 采用架构同步事件加会话首用核对，不做写保护。
+
+## x64rt 与 ISA 切换
+
+`x64rt` 是 A64 Linux guest 兼容层，不是另一个翻译器。它准备 x64 现场并调用保留的 A64 `HLT` gate；shim 的前端把这些编码变成内部冷出口，Hosted 才更换活动 ISA。当前 gate 是暂定方案，未冻结为最终跨 ISA ABI，也不改变 Sentry/systrap 的消息格式。
+
+| 阶段 | 当前实现 |
+|---|---|
+| 进入 x64 | Hosted 验证控制块的 magic、版本、尺寸和活动状态，保存 A64 全现场，恢复 x64 Frame，再以 X64 ISA 取码 |
+| x64 syscall | 保存 x64 全现场，恢复控制块中的 A64 现场，把 PC 改为 x64rt 的 syscall dispatcher，并把控制块地址放入 A64 `x0` |
+| Sentry 交接 | dispatcher 用普通 A64 SVC；`Context.complete` 仍只接受 A64 Frame，x64 PC 不作为 Sentry Context 导出 |
+| 返回 x64 | dispatcher 写回 x64 返回值，A64 return gate 保存当前 A64 现场并恢复 x64 的下一条 PC |
+| 缺页 | 保存 x64 现场，把原始 siginfo/ESR 经 A64 fault gate 交给 Sentry；Sentry 完成映射后返回 gate，再恢复原 x64 PC。真实 x64 信号帧和异常 ABI 尚未实现 |
+
+控制块是显式、版本化的 guest ABI，包含两套架构现场和活动状态，不是 Rust `Frame` 的私有内存布局。Hosted 在持有执行许可和 AddressSpace 锁时读取/写回，先验证映射，不能把控制块地址当作任意宿主指针使用。A64 活跃时的现场继续沿原 Sentry Context 迁移，x64 现场留在控制块中，因此 gate 不依赖宿主 TID。
+
+取码入口使用当前 `Frame.isa()`；`Code.entries` 的键是 `(入口 PC, ISA)`，同地址的两种 ISA 产物不会互相复用。x64 目标显式使用 48 位线性地址模型。当前 gate 走 Rust 冷路径和实际控制块读写，尚未做原生跨 ISA bridge 的性能验收。
 
 ## 验证覆盖
 

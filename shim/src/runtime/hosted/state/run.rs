@@ -3,6 +3,7 @@ use super::*;
 use crate::{
     ir::{ExitKind, Register},
     runtime::{ExecutionThread, Stop, queue::Thread},
+    source::Isa,
 };
 
 impl State {
@@ -16,14 +17,14 @@ impl State {
                 let Some(permit) = self.control.enter()? else {
                     return Ok(());
                 };
-                let stop = match self.entry(execution, context.frame().pc) {
+                let stop = match self.entry(execution, context.frame().pc, context.frame().isa()) {
                     Ok(entry @ (Entry::Retry | Entry::Changed(_) | Entry::Full)) => {
                         match context.poll_interrupt(execution, &self.control)? {
                             Some(stop) => stop,
                             None => {
                                 drop(permit);
                                 match entry {
-                                    Entry::Changed(pc) => self.refresh_instruction(pc)?,
+                                    Entry::Changed(pc) => self.refresh_instruction(pc, context.frame().isa())?,
                                     Entry::Full => self.flush_code()?,
                                     _ => {}
                                 }
@@ -48,6 +49,27 @@ impl State {
                 };
                 drop(permit);
                 match stop {
+                    Stop::Boundary(ExitKind::Syscall) if context.frame().isa() == Isa::X64 => {
+                        self.x64rt_syscall(context.frame_mut())?;
+                    }
+                    Stop::Boundary(kind @ (ExitKind::X64rtEnter | ExitKind::X64rtResume)) => {
+                        self.x64rt_transition(context.frame_mut(), kind)?;
+                    }
+                    Stop::Fault(fault) if context.frame().isa() != Isa::A64 => {
+                        if !matches!(fault.signal(), libc::SIGSEGV | libc::SIGBUS) {
+                            return Err(io::Error::new(
+                                io::ErrorKind::Unsupported,
+                                format!(
+                                    "x64 signal ABI is not implemented: pc={:#x} signal={}",
+                                    context.frame().pc,
+                                    fault.signal()
+                                ),
+                            ));
+                        }
+                        self.x64rt_fault(context.frame_mut())?;
+                        context.complete(Stop::Fault(fault))?;
+                        break;
+                    }
                     Stop::Boundary(ExitKind::Syscall) | Stop::Fault(_) => {
                         context.complete(stop)?;
                         break;

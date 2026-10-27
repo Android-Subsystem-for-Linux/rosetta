@@ -1,7 +1,7 @@
 use shim::{
     backend::Compiler,
     frontend,
-    ir::Operation,
+    ir::{ExitKind, Operation, Value},
     source::{Isa, Source},
     target::{A64Features, Target},
 };
@@ -32,6 +32,27 @@ fn every_hint_encoding_compiles_exactly_like_nop() {
         );
         // PACIASP、BTI c 等的原编码不能进入宿主代码。
         assert_eq!(compile(word), nop, "hint #{immediate}");
+    }
+}
+
+#[test]
+fn x64rt_hlt_gates_are_internal_exits_not_native_traps() {
+    let features = A64Features::new(false, false);
+    for (immediate, expected) in [
+        (0x724, ExitKind::X64rtEnter),
+        (0x725, ExitKind::X64rtResume),
+    ] {
+        let word = 0xd440_0000u32 | (immediate << 5);
+        assert!(matches!(
+            frontend::a64::decode(&word.to_le_bytes(), 0x1000, features)
+                .unwrap()
+                .operation,
+            Operation::Exit {
+                kind,
+                target: Value::Immediate(0x1004),
+                condition: None,
+            } if kind == expected
+        ));
     }
 }
 

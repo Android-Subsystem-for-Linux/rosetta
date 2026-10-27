@@ -1,0 +1,180 @@
+//! x86_64 ELF 元数据与装载约束；二进制解析复用 goblin。
+use goblin::elf::{
+    Elf,
+    header::{EM_X86_64, ET_DYN, ET_EXEC},
+    program_header::{PT_INTERP, PT_LOAD, PT_PHDR},
+};
+
+const HEADER_SIZE: u16 = 64;
+const PROGRAM_SIZE: u16 = 56;
+
+#[derive(Clone, Debug)]
+pub struct LoadSegment {
+    pub offset: u64,
+    pub vaddr: u64,
+    pub filesz: u64,
+    pub memsz: u64,
+    pub flags: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Image {
+    pub entry: u64,
+    pub phdr: u64,
+    pub phent: u16,
+    pub phnum: u16,
+    pub segments: Vec<LoadSegment>,
+}
+
+impl Image {
+    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let elf = Elf::parse(bytes).map_err(|error| error.to_string())?;
+        if !elf.is_64 || !elf.little_endian || elf.header.e_machine != EM_X86_64 {
+            return Err("expected a little-endian x86_64 ELF".into());
+        }
+        if elf.header.e_type == ET_DYN || elf.interpreter.is_some() {
+            return Err("ET_DYN/PT_INTERP dynamic x64 loading is not implemented".into());
+        }
+        if elf.header.e_type != ET_EXEC || elf.header.e_ehsize != HEADER_SIZE {
+            return Err("expected an x86_64 ET_EXEC ELF".into());
+        }
+        let phent = elf.header.e_phentsize;
+        let phnum = elf.header.e_phnum;
+        if phent != PROGRAM_SIZE || phnum == 0 || phnum > 128 {
+            return Err(format!(
+                "unsupported ELF program table: phent={phent} phnum={phnum}"
+            ));
+        }
+        let table_bytes = u64::from(phnum) * u64::from(PROGRAM_SIZE);
+        let table_end = elf
+            .header
+            .e_phoff
+            .checked_add(table_bytes)
+            .ok_or_else(|| "ELF program table overflows".to_string())?;
+        let mut segments = Vec::new();
+        let mut phdr = None;
+        for (index, program) in elf.program_headers.iter().enumerate() {
+            match program.p_type {
+                PT_INTERP => {
+                    return Err("PT_INTERP dynamic x64 loading is not implemented".into());
+                }
+                PT_PHDR => phdr = Some(program.p_vaddr),
+                PT_LOAD => {
+                    if program.p_filesz > program.p_memsz
+                        || program.p_vaddr.checked_add(program.p_memsz).is_none()
+                        || (program.p_align > 1 && !program.p_align.is_power_of_two())
+                        || program.p_vaddr % 4096 != program.p_offset % 4096
+                    {
+                        return Err(format!("invalid PT_LOAD at program index {index}"));
+                    }
+                    let file_range = program.file_range();
+                    if file_range.start > file_range.end || file_range.end > bytes.len() {
+                        return Err(format!("PT_LOAD file range exceeds file at index {index}"));
+                    }
+                    segments.push(LoadSegment {
+                        offset: program.p_offset,
+                        vaddr: program.p_vaddr,
+                        filesz: program.p_filesz,
+                        memsz: program.p_memsz,
+                        flags: program.p_flags,
+                    });
+                }
+                _ => {}
+            }
+        }
+        if segments.is_empty() {
+            return Err("x64 ELF has no PT_LOAD".into());
+        }
+        let phdr = match phdr {
+            Some(address) => address,
+            None => segments
+                .iter()
+                .find(|segment| {
+                    segment.offset == 0
+                        && segment.filesz >= table_end
+                        && segment.vaddr.checked_add(elf.header.e_phoff).is_some()
+                })
+                .map(|segment| segment.vaddr + elf.header.e_phoff)
+                .ok_or_else(|| "cannot derive AT_PHDR from PT_LOAD".to_string())?,
+        };
+        Ok(Self {
+            entry: elf.entry,
+            phdr,
+            phent,
+            phnum,
+            segments,
+        })
+    }
+
+    pub fn align_down(value: u64) -> u64 {
+        value & !4095
+    }
+
+    pub fn align_up(value: u64) -> Result<u64, String> {
+        value
+            .checked_add(4095)
+            .map(Self::align_down)
+            .ok_or_else(|| format!("page alignment overflows at {value:#x}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image(kind: u32) -> Vec<u8> {
+        let mut bytes = vec![0u8; 4096];
+        bytes[..8].copy_from_slice(b"\x7fELF\x02\x01\x01\x00");
+        bytes[16..18].copy_from_slice(&2u16.to_le_bytes());
+        bytes[18..20].copy_from_slice(&EM_X86_64.to_le_bytes());
+        bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
+        bytes[24..32].copy_from_slice(&0x401000u64.to_le_bytes());
+        bytes[32..40].copy_from_slice(&64u64.to_le_bytes());
+        bytes[52..54].copy_from_slice(&64u16.to_le_bytes());
+        bytes[54..56].copy_from_slice(&56u16.to_le_bytes());
+        bytes[56..58].copy_from_slice(&1u16.to_le_bytes());
+        bytes[64..68].copy_from_slice(&kind.to_le_bytes());
+        bytes[68..72].copy_from_slice(&5u32.to_le_bytes());
+        if kind == PT_LOAD {
+            bytes[80..88].copy_from_slice(&0x400000u64.to_le_bytes());
+            bytes[96..104].copy_from_slice(&4096u64.to_le_bytes());
+            bytes[104..112].copy_from_slice(&8192u64.to_le_bytes());
+            bytes[112..120].copy_from_slice(&4096u64.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn static_exec_derives_program_headers_and_load_ranges() {
+        let image = Image::parse(&image(PT_LOAD)).unwrap();
+        assert_eq!(image.entry, 0x401000);
+        assert_eq!(image.phdr, 0x400040);
+        assert_eq!(image.phent, 56);
+        assert_eq!(image.phnum, 1);
+        assert_eq!(image.segments.len(), 1);
+        let segment = &image.segments[0];
+        assert_eq!(
+            (segment.vaddr, segment.filesz, segment.memsz),
+            (0x400000, 4096, 8192)
+        );
+        assert_eq!(segment.flags, 5);
+        assert_eq!(Image::align_down(0x4123), 0x4000);
+        assert_eq!(Image::align_up(0x4123), Ok(0x5000));
+    }
+
+    #[test]
+    fn dynamic_input_is_rejected_instead_of_running_without_its_interpreter() {
+        let error = Image::parse(&image(PT_INTERP)).unwrap_err();
+        assert!(error.contains("PT_INTERP"), "{error}");
+        let mut pie = image(PT_LOAD);
+        pie[16..18].copy_from_slice(&3u16.to_le_bytes());
+        let error = Image::parse(&pie).unwrap_err();
+        assert!(error.contains("ET_DYN"), "{error}");
+    }
+
+    #[test]
+    fn truncated_tables_are_not_accepted() {
+        let error = Image::parse(&image(PT_LOAD)[..96]).unwrap_err();
+        assert!(!error.is_empty(), "parser must report truncated input");
+    }
+}

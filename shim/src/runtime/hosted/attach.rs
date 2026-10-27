@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     bootstrap::Bootstrap,
     runtime::{Arena, control::ControlServer, files::Table, memory::AddressSpace, syscall},
-    target::{A64Features, Target},
+    target::{A64Features, Target, X64AddressWidth},
 };
 use std::{path::PathBuf, thread};
 
@@ -82,7 +82,8 @@ impl Executor {
                 config.hwcap1 & libc::HWCAP_ATOMICS != 0,
             ),
         )
-        .map_err(io::Error::other)?;
+        .map_err(io::Error::other)?
+        .with_x64_address_width(X64AddressWidth::Bits48);
         let state = Arc::new(State::new(config, space, message, files, target, data_dir)?);
         let control = ControlServer::start(control_fd, trusted_uid, Arc::clone(&state.files))?;
         log::debug!(

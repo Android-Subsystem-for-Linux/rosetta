@@ -13,7 +13,7 @@ use std::{collections::BTreeMap, io, sync::Arc};
 pub(super) struct Code {
     pub target: Target,
     arena: Arena,
-    entries: BTreeMap<u64, Arc<Executable>>,
+    entries: BTreeMap<(u64, Isa), Arc<Executable>>,
     fetch: Arc<Executable>,
     /// 常驻取码探针之后的 Arena 位置；整体回收退回到这里。
     reusable: usize,
@@ -67,8 +67,8 @@ impl Code {
         unsafe { self.arena.rewind(self.reusable) };
     }
 
-    pub(super) fn get(&self, pc: u64) -> Option<Arc<Executable>> {
-        self.entries.get(&pc).cloned()
+    pub(super) fn get(&self, pc: u64, isa: Isa) -> Option<Arc<Executable>> {
+        self.entries.get(&(pc, isa)).cloned()
     }
 
     pub(super) fn fetch(&self) -> Arc<Executable> {
@@ -90,13 +90,14 @@ impl Code {
 
     pub(super) fn publish(&mut self, block: Block) -> io::Result<Arc<Executable>> {
         let source = block.source();
+        let isa = source.isa();
         if source.end() - source.start() > MAX_SOURCE_BYTES as u64 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Hosted source exceeds its compilation span budget",
             ));
         }
-        if let Some(code) = self.entries.get(&block.entry()) {
+        if let Some(code) = self.entries.get(&(block.entry(), isa)) {
             if code.artifact().source() == source && code.artifact().deferred() == block.deferred()
             {
                 return Ok(Arc::clone(code));
@@ -110,8 +111,10 @@ impl Code {
         #[cfg(test)]
         crate::runtime::tests::capture(&artifact);
         let executable = Arc::new(self.arena.publish(Arc::new(artifact))?);
-        self.entries
-            .insert(executable.artifact().entry(), Arc::clone(&executable));
+        self.entries.insert(
+            (executable.artifact().entry(), isa),
+            Arc::clone(&executable),
+        );
         self.native.record_publication();
         Ok(executable)
     }

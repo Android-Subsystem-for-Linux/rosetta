@@ -11,12 +11,12 @@ impl State {
         pause.resume()
     }
 
-    pub(super) fn refresh_instruction(&self, pc: u64) -> io::Result<()> {
+    pub(super) fn refresh_instruction(&self, pc: u64, isa: crate::source::Isa) -> io::Result<()> {
         let pause = self.control.suspend(|| self.notify())?;
         let space = self.space.lock().expect("hosted address space poisoned");
         let mut code = self.code.lock().expect("hosted code poisoned");
         // 同一已登记 native 线程；writer 已排空所有旧执行许可。
-        unsafe { code.refresh(pc, &space) };
+        unsafe { code.refresh(pc, isa, &space) };
         drop(code);
         drop(space);
         pause.resume()

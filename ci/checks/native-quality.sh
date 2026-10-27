@@ -6,7 +6,7 @@ cd "$repo"
 export GOMODCACHE="${GOMODCACHE:-$repo/.tools/gomodcache}"
 export GOCACHE="${GOCACHE:-$repo/.tools/gocache}"
 # 新旧引擎分别检查；a64bench 是独立的客体程序。
-manifests=(a64shim/Cargo.toml shim/Cargo.toml tests/bench/a64bench/Cargo.toml)
+manifests=(a64shim/Cargo.toml shim/Cargo.toml shim/x64rt/Cargo.toml tests/bench/a64bench/Cargo.toml)
 
 case "${1:-}" in
   format)
@@ -38,6 +38,7 @@ case "${1:-}" in
     cargo clippy --locked --manifest-path a64shim/Cargo.toml --workspace --exclude a64shim-probes \
       --all-targets --features a64shim/probe -- -D warnings
     cargo clippy --locked --manifest-path shim/Cargo.toml --all-targets -- -D warnings
+    cargo clippy --locked --manifest-path shim/x64rt/Cargo.toml --all-targets -- -D warnings
     sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}
     ndk_version=$(sed -n 's/^ndkVersion=//p' gradle.properties)
     export ANDROID_NDK="$sdk/ndk/$ndk_version"
@@ -49,6 +50,12 @@ case "${1:-}" in
       --target aarch64-linux-android --all-targets -- -D warnings
     cargo clippy --locked --manifest-path shim/Cargo.toml --target aarch64-linux-android --all-targets -- -D warnings
     cargo clippy --locked --manifest-path tests/bench/a64bench/Cargo.toml --target aarch64-unknown-linux-musl --all-targets -- -D warnings
+    musl_host=$(rustc -vV | sed -n 's/^host: //p')
+    musl_sysroot=$(rustc --print sysroot)
+    export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$musl_sysroot/lib/rustlib/$musl_host/bin/rust-lld"
+    export CC_aarch64_unknown_linux_musl="$repo/shim/x64rt/tools/musl-cc.sh"
+    export AR_aarch64_unknown_linux_musl="zig ar"
+    cargo clippy --locked --manifest-path shim/x64rt/Cargo.toml --target aarch64-unknown-linux-musl --all-targets -- -D warnings
     ;;
   *) echo "usage: $0 {go|rust|format}" >&2; exit 2 ;;
 esac

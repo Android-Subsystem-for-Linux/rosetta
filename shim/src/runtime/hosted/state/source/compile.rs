@@ -18,6 +18,7 @@ impl State {
         target: Target,
     ) -> Result<Option<Block>, Error> {
         let features = target.guest_a64();
+        let isa = source.isa();
         let missing = match Block::scan(entry, source, features)? {
             Scan::Complete(block) => return Ok(Some(block)),
             Scan::More { pc } => pc,
@@ -27,7 +28,7 @@ impl State {
         loop {
             let fresh = {
                 let space = self.space.lock().expect("hosted address space poisoned");
-                Self::read_source_pages(&space, entry, &requested)?
+                Self::read_source_pages(&space, entry, &requested, isa)?
             };
             let Some(fresh) = fresh else { return Ok(None) };
             let block = Block::partial(entry, fresh, features)?;
@@ -43,16 +44,21 @@ impl State {
         space: &AddressSpace,
         entry: u64,
         requested: &BTreeSet<u64>,
+        isa: Isa,
     ) -> Result<Option<Source>, Error> {
         let mut segments = Vec::new();
         let mut entry_available = false;
         for &page in requested {
             match space.read_code(page, AddressSpace::PAGE_SIZE as usize) {
                 Ok(mut bytes) => {
-                    // A64 只发布完整指令；未读到的尾字节仍由实际缺边处理。
-                    bytes.truncate(bytes.len() & !3);
+                    if isa == Isa::A64 {
+                        // A64 只发布完整指令；x64 保留页尾的全部真实字节。
+                        bytes.truncate(bytes.len() & !3);
+                    }
+                    let instruction_bytes = if isa == Isa::A64 { 4 } else { 1 };
                     if !bytes.is_empty() {
-                        entry_available |= page <= entry && page + bytes.len() as u64 >= entry + 4;
+                        entry_available |=
+                            page <= entry && page + bytes.len() as u64 >= entry + instruction_bytes;
                         segments.push((page, Arc::from(bytes)));
                     }
                 }
@@ -67,7 +73,7 @@ impl State {
             return Ok(None);
         }
         Ok(Some(
-            Source::from_segments(Isa::A64, segments).expect("ordered whole A64 page prefixes"),
+            Source::from_segments(isa, segments).expect("ordered guest page prefixes"),
         ))
     }
 }

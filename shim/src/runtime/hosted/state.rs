@@ -2,6 +2,7 @@ mod mapping;
 mod run;
 mod source;
 mod synchronization;
+mod x64rt;
 
 use super::code::Code;
 use crate::{

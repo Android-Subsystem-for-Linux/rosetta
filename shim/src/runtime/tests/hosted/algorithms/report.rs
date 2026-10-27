@@ -17,8 +17,8 @@ impl Case {
             })
         };
         let source = self.kernel.source();
-        let indexed_bytes: usize = versions.entries.iter().map(|entry| entry.2).sum();
-        let dependency_bytes: usize = versions.entries.iter().map(|entry| entry.3).sum();
+        let indexed_bytes: usize = versions.entries.iter().map(|entry| entry.3).sum();
+        let dependency_bytes: usize = versions.entries.iter().map(|entry| entry.4).sum();
         let mut rows = format!(
             concat!(
                 "{{\"suite\":\"shim_algorithm_metadata\",\"kernel\":\"{}\",",
