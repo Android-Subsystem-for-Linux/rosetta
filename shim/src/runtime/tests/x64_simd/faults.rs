@@ -83,9 +83,8 @@ fn run(probe: Probe, prefix: bool, slot: u64, page: u64, protection: FaultPage, 
 #[test]
 #[ignore = "Android LSE: bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_simd::faults::lse --ignored"]
 fn lse_write_probes_preserve_the_vector_and_prefix_at_either_faulting_page() {
-    for probe in Probe::all()
-        .into_iter()
-        .filter(|probe| !probe.aligned && matches!(probe.effect, Effect::Store))
+    for probe in
+        Probe::all().filter(|probe| !probe.aligned && matches!(probe.effect, Effect::Store))
     {
         let slot = probe.slot();
         for page in [slot & !4095, (slot + probe.width as u64 - 1) & !4095] {

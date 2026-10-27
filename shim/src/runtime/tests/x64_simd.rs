@@ -3,6 +3,7 @@ mod addresses;
 mod cases;
 mod faults;
 mod lanes;
+mod multiply;
 mod notification;
 mod recovery;
 mod shifts;

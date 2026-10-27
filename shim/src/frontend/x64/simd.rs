@@ -150,6 +150,7 @@ impl X64 {
         }
     }
 
+    // 指令到运算的单一译码表按编码族保留在一起，避免多处分派同一Opcode。
     pub(super) fn vector_binary(&self) -> Result<Operation, DecodeError> {
         let destination = self.xmm(0)?;
         let kind = match self.instruction.opcode() {
@@ -165,6 +166,13 @@ impl X64 {
             Opcode::PSUBW => VectorBinary::Sub(Width::Half),
             Opcode::PSUBD => VectorBinary::Sub(Width::Word),
             Opcode::PSUBQ => VectorBinary::Sub(Width::Double),
+            Opcode::PMULLW => VectorBinary::Multiply(VectorMultiply::Low16),
+            Opcode::PMULLD => VectorBinary::Multiply(VectorMultiply::Low32),
+            Opcode::PMULHW => VectorBinary::Multiply(VectorMultiply::HighSigned16),
+            Opcode::PMULHUW => VectorBinary::Multiply(VectorMultiply::HighUnsigned16),
+            Opcode::PMULDQ => VectorBinary::Multiply(VectorMultiply::EvenSigned32),
+            Opcode::PMULUDQ => VectorBinary::Multiply(VectorMultiply::EvenUnsigned32),
+            Opcode::PMADDWD => VectorBinary::Multiply(VectorMultiply::PairAddSigned16),
             Opcode::PCMPEQB => VectorBinary::Equal(Width::Byte),
             Opcode::PCMPEQW => VectorBinary::Equal(Width::Half),
             Opcode::PCMPEQD => VectorBinary::Equal(Width::Word),

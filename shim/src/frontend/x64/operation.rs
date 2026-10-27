@@ -47,6 +47,13 @@ impl X64 {
             | Opcode::PSUBW
             | Opcode::PSUBD
             | Opcode::PSUBQ
+            | Opcode::PMULLW
+            | Opcode::PMULLD
+            | Opcode::PMULHW
+            | Opcode::PMULHUW
+            | Opcode::PMULDQ
+            | Opcode::PMULUDQ
+            | Opcode::PMADDWD
             | Opcode::PCMPEQB
             | Opcode::PCMPEQW
             | Opcode::PCMPEQD

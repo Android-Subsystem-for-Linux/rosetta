@@ -26,7 +26,7 @@ pub(super) struct Snapshot {
 
 impl Probe {
     // 编码、宽度与数学效果绑定在同一用例表，供真实故障和逐词通知共同使用。
-    pub fn all() -> [Self; 14] {
+    pub fn all() -> impl Iterator<Item = Self> {
         [
             Self {
                 name: "pcmpeqb-memory",
@@ -133,6 +133,8 @@ impl Probe {
                 effect: Effect::Binary(Kind::AndNot),
             },
         ]
+        .into_iter()
+        .chain(Self::products())
     }
 
     pub fn slot(self) -> u64 {

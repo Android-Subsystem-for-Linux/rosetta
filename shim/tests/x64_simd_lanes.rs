@@ -1,3 +1,6 @@
+#[path = "x64_simd_lanes/multiply.rs"]
+mod multiply;
+
 use shim::{
     backend::Compiler,
     frontend,
@@ -180,6 +183,15 @@ fn hot_instruction_counts_do_not_depend_on_vector_contents() {
         (bytes(Some(0x66), 0xd7, 5, 3, false), 7),
         (bytes(None, 0x50, 5, 3, false), 5),
         (bytes(Some(0x66), 0x50, 5, 3, false), 4),
+        (bytes(Some(0x66), 0xd5, 2, 3, false), 1),
+        (bytes(Some(0x66), 0x3840, 2, 3, false), 1),
+        (bytes(Some(0x66), 0xe5, 2, 3, false), 3),
+        (bytes(Some(0x66), 0xe4, 2, 3, false), 3),
+        (bytes(Some(0x66), 0x3828, 2, 3, false), 3),
+        (bytes(Some(0x66), 0xf4, 2, 3, false), 3),
+        (bytes(Some(0x66), 0xf5, 2, 3, false), 3),
+        (bytes(Some(0x66), 0x3828, 2, 2, false), 2),
+        (bytes(Some(0x66), 0xf4, 2, 2, false), 2),
     ] {
         let artifact =
             Compiler::compile(Source::new(Isa::X64, 0x8000, input).unwrap(), target).unwrap();

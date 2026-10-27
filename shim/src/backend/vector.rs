@@ -1,6 +1,7 @@
 //! 共享128位向量分派与逐元素发射；标量交互、重排和内存提交按职责组织。
 mod general;
 mod memory;
+mod multiply;
 mod shift;
 mod shuffle;
 
@@ -129,17 +130,26 @@ impl Compiler {
                 16
             }
         };
-        self.vector_binary_word(kind, destination, left, right);
+        self.vector_binary_word(kind, destination, left, right)?;
         Ok(())
     }
 
-    fn vector_binary_word(&mut self, kind: VectorBinary, destination: u8, left: u8, right: u8) {
+    fn vector_binary_word(
+        &mut self,
+        kind: VectorBinary,
+        destination: u8,
+        left: u8,
+        right: u8,
+    ) -> Result<(), CompileError> {
         let (left, right) = if kind == VectorBinary::AndNot {
             (right, left)
         } else {
             (left, right)
         };
         let word = match kind {
+            VectorBinary::Multiply(kind) => {
+                return self.vector_multiply(kind, destination, left, right);
+            }
             VectorBinary::And => 0x4e20_1c00,
             VectorBinary::AndNot => 0x4e60_1c00,
             VectorBinary::Or => 0x4ea0_1c00,
@@ -167,6 +177,11 @@ impl Compiler {
                 opcode | (size << 22)
             }
         };
+        self.vector_three_registers(word, destination, left, right);
+        Ok(())
+    }
+
+    fn vector_three_registers(&mut self, word: u32, destination: u8, left: u8, right: u8) {
         self.code.push_u32(
             word | (u32::from(right) << 16) | (u32::from(left) << 5) | u32::from(destination),
         );

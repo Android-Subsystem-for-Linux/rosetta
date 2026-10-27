@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn aligned_moves_and_legacy_arithmetic_fault_before_any_unaligned_memory_access() {
-    for probe in Probe::all().into_iter().filter(|p| p.aligned) {
+    for probe in Probe::all().filter(|p| p.aligned) {
         let mut fixture = Fixture::new(CAPACITY);
         let code = fixture.code(PC, probe.bytes);
         for offset in 1..16 {

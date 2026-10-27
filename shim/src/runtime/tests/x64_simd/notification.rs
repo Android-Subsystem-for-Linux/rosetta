@@ -9,7 +9,7 @@ fn real_notice_at_each_sse_word_keeps_capture_commit_and_prefix_once() {
     if let Some(case) = notice::child_case() {
         let (name, offset) = case.rsplit_once(':').unwrap();
         child(
-            Probe::all().into_iter().find(|p| p.name == name).unwrap(),
+            Probe::all().find(|p| p.name == name).unwrap(),
             offset.parse().unwrap(),
         );
     }

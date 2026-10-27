@@ -10,10 +10,14 @@ pub(super) enum Kind {
     Equal(u8),
     Greater(u8),
     Interleave { bits: u8, high: bool },
+    Multiply(super::multiply::Product),
 }
 
 impl Kind {
     pub fn apply(self, left: [u8; 16], right: [u8; 16]) -> [u8; 16] {
+        if let Self::Multiply(kind) = self {
+            return kind.apply(left, right);
+        }
         if let Self::Interleave { bits, high } = self {
             let start = if high { 8 } else { 0 };
             let bytes = usize::from(bits / 8);
@@ -63,6 +67,7 @@ impl Kind {
                     }
                 }
                 Self::Interleave { .. } => unreachable!("handled before lane arithmetic"),
+                Self::Multiply(_) => unreachable!("handled before lane arithmetic"),
             };
             for byte in 0..length {
                 result[lane * length + byte] = (value >> (byte * 8)) as u8;
@@ -180,6 +185,7 @@ impl OperationCase {
                 });
             }
         }
+        cases.extend(Self::products());
         cases
     }
 }

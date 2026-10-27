@@ -1,7 +1,9 @@
 //! 128位向量数据操作；无浮点求值，不改变整数标志或浮点状态。
 use super::{Address, Register, SimdWidth, Width};
 
+mod multiply;
 mod shift;
+pub use multiply::VectorMultiply;
 pub use shift::{VectorCount, VectorShift};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -21,6 +23,7 @@ pub enum VectorBinary {
     Equal(Width),
     GreaterSigned(Width),
     Interleave { width: Width, high: bool },
+    Multiply(VectorMultiply),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -103,6 +106,7 @@ pub enum VectorOp {
 impl VectorBinary {
     pub fn evaluate(self, left: [u8; 16], right: [u8; 16]) -> [u8; 16] {
         let width = match self {
+            Self::Multiply(kind) => return kind.evaluate(left, right),
             Self::Interleave { width, high } => return Self::interleave(left, right, width, high),
             Self::Add(width)
             | Self::Sub(width)
