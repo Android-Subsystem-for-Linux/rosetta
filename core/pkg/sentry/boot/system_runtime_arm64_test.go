@@ -14,7 +14,7 @@ import (
 
 	"github.com/LukeXeon/rosetta/core/assets"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/x64loader"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/x64rt"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -32,7 +32,7 @@ func TestRuntimeResourceMounts(t *testing.T) {
 				fs := runtime.Kernel.VFS()
 				root := runtime.rootMount.Root(ctx)
 				defer root.DecRef(ctx)
-				manifest, err := runtime.resources.ReadFile("x64loader/SHA256SUMS")
+				manifest, err := runtime.resources.ReadFile("x64rt/SHA256SUMS")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -43,12 +43,12 @@ func TestRuntimeResourceMounts(t *testing.T) {
 					}
 				}
 				for _, name := range names {
-					original, err := runtime.resources.ReadFile("x64loader/" + name)
+					original, err := runtime.resources.ReadFile("x64rt/" + name)
 					if err != nil {
 						t.Fatal(err)
 					}
 					target := &vfs.PathOperation{Root: root, Start: root,
-						Path: fspath.Parse(x64loader.BasePath + "/" + name)}
+						Path: fspath.Parse(x64rt.BasePath + "/" + name)}
 					file, err := fs.OpenAt(ctx, runtime.SetupCreds, target, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 					if err != nil {
 						t.Fatal(err)
@@ -60,7 +60,7 @@ func TestRuntimeResourceMounts(t *testing.T) {
 						t.Fatalf("resource tree differs at %s: n=%d err=%v", name, n, err)
 					}
 				}
-				for _, name := range []string{x64loader.Box64Path, x64loader.LibrariesPath + "/libc.so.6", x64loader.LibrariesPath + "/ld-linux-aarch64.so.1"} {
+				for _, name := range []string{x64rt.RosettaPath, x64rt.LibrariesPath + "/libc.so.6", x64rt.LibrariesPath + "/ld-linux-aarch64.so.1"} {
 					target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(name), FollowFinalSymlink: true}
 					file, err := fs.OpenAt(ctx, runtime.SetupCreds, target, &vfs.OpenOptions{Flags: linux.O_RDONLY})
 					if err != nil {
@@ -91,10 +91,10 @@ func TestRuntimeResourceMounts(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if _, err := os.Stat(hostRoot + x64loader.CachePath); !os.IsNotExist(err) {
+				if _, err := os.Stat(hostRoot + x64rt.Box64CachePath); !os.IsNotExist(err) {
 					t.Fatalf("runtime prepared cache path: %v", err)
 				}
-				err = fs.MkdirAllAt(ctx, x64loader.CachePath, root, runtime.SetupCreds,
+				err = fs.MkdirAllAt(ctx, x64rt.Box64CachePath, root, runtime.SetupCreds,
 					&vfs.MkdirOptions{Mode: 0o755}, true)
 				if readonly {
 					if !errors.Is(err, linuxerr.EROFS) {
@@ -105,7 +105,7 @@ func TestRuntimeResourceMounts(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				cache := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(x64loader.CachePath + "/probe")}
+				cache := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(x64rt.Box64CachePath + "/probe")}
 				file, err := fs.OpenAt(ctx, runtime.SetupCreds, cache, &vfs.OpenOptions{Flags: linux.O_WRONLY | linux.O_CREAT | linux.O_EXCL, Mode: 0o600})
 				if err != nil {
 					t.Fatal(err)
@@ -116,7 +116,7 @@ func TestRuntimeResourceMounts(t *testing.T) {
 				if err != nil || n != int64(len(content)) {
 					t.Fatalf("cache write: n=%d err=%v", n, err)
 				}
-				hostCache = hostRoot + x64loader.CachePath + "/probe"
+				hostCache = hostRoot + x64rt.Box64CachePath + "/probe"
 			}, specs.Mount{Type: "sysfs", Destination: "/sys", Options: []string{"ro"}})
 			if !readonly {
 				content, err := os.ReadFile(hostCache)
@@ -129,7 +129,7 @@ func TestRuntimeResourceMounts(t *testing.T) {
 }
 
 func TestBox64InterpreterAndLoadSegments(t *testing.T) {
-	data, err := assets.New().ReadFile("x64loader/box64")
+	data, err := assets.New().ReadFile("x64rt/rosetta")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestBox64InterpreterAndLoadSegments(t *testing.T) {
 		t.Fatalf("unexpected asset architecture: %v", file.Machine)
 	}
 	paths, err := file.DynString(elf.DT_RPATH)
-	if err != nil || len(paths) != 1 || paths[0] != x64loader.LibrariesPath {
+	if err != nil || len(paths) != 1 || paths[0] != x64rt.LibrariesPath {
 		t.Fatalf("native runtime path: %q err=%v", paths, err)
 	}
 	paths, err = file.DynString(elf.DT_RUNPATH)
@@ -154,12 +154,12 @@ func TestBox64InterpreterAndLoadSegments(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range dependencies {
-		if _, err := assets.New().ReadFile("x64loader/lib/" + name); err != nil {
+		if _, err := assets.New().ReadFile("x64rt/lib/" + name); err != nil {
 			t.Fatalf("missing native runtime dependency %q: %v", name, err)
 		}
 	}
 	// glibc 在首次 pthread_exit/取消时才 dlopen,不会出现在 Box64 的 NEEDED 中。
-	if _, err := assets.New().ReadFile("x64loader/lib/libgcc_s.so.1"); err != nil {
+	if _, err := assets.New().ReadFile("x64rt/lib/libgcc_s.so.1"); err != nil {
 		t.Fatalf("missing native pthread unwind runtime: %v", err)
 	}
 	var end uint64
@@ -167,7 +167,7 @@ func TestBox64InterpreterAndLoadSegments(t *testing.T) {
 		switch program.Type {
 		case elf.PT_INTERP:
 			value, err := io.ReadAll(program.Open())
-			if err != nil || strings.TrimRight(string(value), "\x00") != x64loader.LibrariesPath+"/ld-linux-aarch64.so.1" {
+			if err != nil || strings.TrimRight(string(value), "\x00") != x64rt.LibrariesPath+"/ld-linux-aarch64.so.1" {
 				t.Fatalf("interpreter: %q err=%v", value, err)
 			}
 		case elf.PT_LOAD:
@@ -189,7 +189,7 @@ func TestBox64SystemRulePreservesGuestLibrarySearchEnvironment(t *testing.T) {
 	copy(header, []byte{0x7f, 'E', 'L', 'F', 2, 1, 1})
 	header[16], header[18] = 2, 0x3e
 	match, err := registry.Match(nil, header, "/bin/guest", []string{"guest"}, nil)
-	if err != nil || match == nil || match.Interpreter != x64loader.Box64Path {
+	if err != nil || match == nil || match.Interpreter != x64rt.RosettaPath {
 		t.Fatalf("x64 format: %+v, %v", match, err)
 	}
 	for _, addition := range match.EnvAdd {

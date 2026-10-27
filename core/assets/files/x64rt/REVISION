@@ -1,7 +1,7 @@
 box64 0.4.3-3+dfsg-1 (Debian arm64 预编译成品; 官方源码 e2345d735af36f7915ab861a55b489d69f2350c7)
 package=https://deb.debian.org/debian/pool/main/b/box64/box64_0.4.3-3+dfsg-1_arm64.deb
 package-sha256=136cf47a54345d180cdcdb61ac320717d50047d6c0d13ca5e3f6335cd7e1bdbf
-interpreter=/sys/kernel/x64loader/lib/ld-linux-aarch64.so.1; DT_RPATH=/sys/kernel/x64loader/lib
+interpreter=/sys/kernel/x64rt/lib/ld-linux-aarch64.so.1; DT_RPATH=/sys/kernel/x64rt/lib
 仅调整 ELF 装载元数据，不维护 Box64 源码或构建。
 glibc 2.44-2 (Debian arm64 libc6 闭包; ELF 自包含装载,不注入 LD_LIBRARY_PATH)
 libgcc-s1 16.2.0-3 (Debian arm64; glibc pthread 退出/取消的延迟依赖)

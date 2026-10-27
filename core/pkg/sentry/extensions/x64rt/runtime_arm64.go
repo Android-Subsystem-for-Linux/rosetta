@@ -1,7 +1,7 @@
 //go:build (linux || android) && arm64
 
-// Package x64loader provides assets-backed runtime resources to guest tmpfs.
-package x64loader
+// Package x64rt provides assets-backed runtime resources to guest tmpfs.
+package x64rt
 
 import (
 	"fmt"
@@ -13,11 +13,11 @@ import (
 )
 
 const (
-	BasePath      = "/sys/kernel/x64loader"
-	Box64Path     = BasePath + "/box64"
-	LibrariesPath = BasePath + "/lib"
-	CachePath     = "/var/cache/x64loader"
-	LicensesPath  = BasePath + "/licenses"
+	BasePath       = "/sys/kernel/x64rt"
+	RosettaPath    = BasePath + "/rosetta"
+	LibrariesPath  = BasePath + "/lib"
+	Box64CachePath = "/var/cache/x64loader"
+	LicensesPath   = BasePath + "/licenses"
 )
 
 // Loader parses its own resource manifest; the underlying backend stays opaque.
@@ -26,13 +26,13 @@ type Loader struct{ resources assets.Resources }
 func New(resources assets.Resources) *Loader { return &Loader{resources: resources} }
 
 func (l *Loader) Open(name string) (io.ReadSeekCloser, error) {
-	return l.resources.Open("x64loader/" + name)
+	return l.resources.Open("x64rt/" + name)
 }
 
 func (l *Loader) ReadDir(dir string) ([]string, error) {
-	sums, err := l.resources.ReadFile("x64loader/SHA256SUMS")
+	sums, err := l.resources.ReadFile("x64rt/SHA256SUMS")
 	if err != nil {
-		return nil, fmt.Errorf("x64loader: manifest: %w", err)
+		return nil, fmt.Errorf("x64rt: manifest: %w", err)
 	}
 	prefix := dir + "/"
 	var names []string

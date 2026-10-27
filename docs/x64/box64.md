@@ -2,12 +2,12 @@
 
 [文档目录](../README.md) · [运行资源](../runtime/assets.md) · [Box64 官方测试](../development/x64-validation.md)
 
-容器里的 x86_64 ELF 由原版 Box64 成品运行。Box64 本身是普通的 A64 Linux 程序：既有 binfmt 规则识别 x86_64 ELF，交给 `/sys/kernel/x64loader/box64`；Box64 把 x64 代码翻译成 A64，再由执行端像其他 A64 guest 一样执行。项目不维护 Box64 fork、补丁或产品编译任务。
+容器里的 x86_64 ELF 由原版 Box64 成品运行。Box64 本身是普通的 A64 Linux 程序：既有 binfmt 规则识别 x86_64 ELF，交给 `/sys/kernel/x64rt/rosetta`；Box64 把 x64 代码翻译成 A64，再由执行端像其他 A64 guest 一样执行。项目不维护 Box64 fork、补丁或产品编译任务。
 
 ```mermaid
 flowchart LR
     X["x86_64 ELF"] --> F["binfmt"]
-    F --> B["/sys/kernel/x64loader/box64<br/>只读 guest tmpfs"]
+    F --> B["/sys/kernel/x64rt/rosetta<br/>只读 guest tmpfs"]
     B --> J["Box64 运行时生成的 A64 代码"]
     B --> E["执行端<br/>地址 / TLS / syscall 虚拟化"]
     J --> E
@@ -23,10 +23,10 @@ Box64 属于现行 a64shim 产品路径（[执行端状态](../architecture/over
 ```mermaid
 flowchart TB
     Package["固定版本预编译包"] --> Prepare["下载 / SHA-256 校验<br/>适配 ELF 装载元数据"]
-    Prepare --> Assets["core/assets/files/x64loader<br/>Box64 / 运行库 / 配置 / 许可证"]
+    Prepare --> Assets["core/assets/files/x64rt<br/>Box64 / 运行库 / 配置 / 许可证"]
     Assets --> APK["AGP 直接打包静态 assets"]
     APK --> API["运行时 APK assets API"]
-    API --> Guest["只读 guest tmpfs<br/>/sys/kernel/x64loader"]
+    API --> Guest["只读 guest tmpfs<br/>/sys/kernel/x64rt"]
     Assets --> Embed["standalone 同源 go:embed"]
 ```
 
@@ -41,7 +41,7 @@ flowchart TB
 
 ## 装载适配
 
-从原始包开始，只改 ELF 装载元数据：interpreter 设为 `/sys/kernel/x64loader/lib/ld-linux-aarch64.so.1`，`DT_RPATH` 设为同目录；不改可执行代码。Box64 包装 x64 `execve` 时会直接以空环境重启 A64 Box64，内核不再匹配 x64 binfmt；因此原生库必须在空环境下也能装载，不靠注入 guest 的 `LD_LIBRARY_PATH`。guest 自己的库搜索变量保留原值。
+从原始包开始，只改 ELF 装载元数据：interpreter 设为 `/sys/kernel/x64rt/lib/ld-linux-aarch64.so.1`，`DT_RPATH` 设为同目录；不改可执行代码。Box64 包装 x64 `execve` 时会直接以空环境重启 A64 Box64，内核不再匹配 x64 binfmt；因此原生库必须在空环境下也能装载，不靠注入 guest 的 `LD_LIBRARY_PATH`。guest 自己的库搜索变量保留原值。
 
 Box64 把生成代码与管理数据放进同一块可执行分配（[布局](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/dynarec_native.c#L759-L784)、[RWX 分配](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/custommem.c#L1780-L1838)）。修改同页数据不等于修改指令；执行端按 guest 的 cache 维护与源码一致性契约处理，不信任或跳过 Box64 身份。
 

@@ -18,7 +18,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/x64loader"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/x64rt"
 )
 
 // TestStageAppFS 验证 appfs root/bind、共享元数据与运行资源。
@@ -248,7 +248,7 @@ func TestStageAppFS(t *testing.T) {
 		}
 	}
 	box64 := &vfs.PathOperation{Root: rootDentry, Start: rootDentry,
-		Path: fspath.Parse(x64loader.Box64Path)}
+		Path: fspath.Parse(x64rt.RosettaPath)}
 	if stat, err := runtime.Kernel.VFS().StatAt(kctx, runtime.SetupCreds, box64,
 		&vfs.StatOptions{Mask: linux.STATX_TYPE | linux.STATX_SIZE}); err != nil || stat.Size == 0 {
 		t.Fatalf("内嵌 Box64 未在 guest 可见: %+v, %v", stat, err)
@@ -256,11 +256,11 @@ func TestStageAppFS(t *testing.T) {
 	if _, err := os.Stat(root + "/renamed"); !os.IsNotExist(err) {
 		t.Fatalf("unlink did not reach original host inode: %v", err)
 	}
-	if info, err := os.Stat(root + x64loader.Box64Path); err == nil {
+	if info, err := os.Stat(root + x64rt.RosettaPath); err == nil {
 		if !info.IsDir() {
 			t.Fatal("resource bytes reached the host root")
 		}
-		entries, err := os.ReadDir(root + x64loader.Box64Path)
+		entries, err := os.ReadDir(root + x64rt.RosettaPath)
 		if err != nil || len(entries) != 0 {
 			t.Fatalf("host mountpoint is not empty: %v %v", entries, err)
 		}

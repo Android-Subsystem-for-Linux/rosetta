@@ -52,7 +52,7 @@ class Runner:
         return subprocess.check_output([str(self.runsc), 'list'], env=self.environment, timeout=20).decode()
 
     def inventory(self):
-        revision = (self.repo / 'core/assets/files/x64loader/REVISION').read_text()
+        revision = (self.repo / 'core/assets/files/x64rt/REVISION').read_text()
         expected = re.search(r'官方源码 ([0-9a-f]{40})', revision).group(1)
         actual = subprocess.check_output(['git', '-C', str(self.source), 'rev-parse', 'HEAD']).decode().strip()
         if actual != expected:
@@ -109,11 +109,11 @@ class Runner:
                            stdout=stream, check=True, timeout=120)
         if self.digest(apk) != self.apk_hash:
             raise ValueError('installed APK changed while freezing')
-        assets = self.repo / 'core/assets/files/x64loader'
+        assets = self.repo / 'core/assets/files/x64rt'
         with zipfile.ZipFile(apk) as archive:
             for path in assets.rglob('*'):
                 if path.is_file():
-                    name = 'assets/x64loader/' + path.relative_to(assets).as_posix()
+                    name = 'assets/x64rt/' + path.relative_to(assets).as_posix()
                     if hashlib.sha256(archive.read(name)).hexdigest() != self.digest(path):
                         raise ValueError('installed Box64 assets differ from product inputs: ' + name)
         package_info = self.shell('dumpsys', 'package', self.PACKAGE).decode()

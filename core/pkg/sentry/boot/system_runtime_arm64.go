@@ -9,7 +9,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/x64loader"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/x64rt"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/fspath"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
@@ -23,7 +23,7 @@ func (r *Runtime) installSystemRuntime(namespace *vfs.MountNamespace) error {
 		if destination == "/sys" && mount.Type == "sysfs" {
 			continue
 		}
-		target := x64loader.BasePath
+		target := x64rt.BasePath
 		if destination == target || strings.HasPrefix(target, destination+"/") || strings.HasPrefix(destination, target+"/") {
 			return fmt.Errorf("boot: OCI mount %q overlaps runtime resource %q", destination, target)
 		}
@@ -38,10 +38,10 @@ func (r *Runtime) installSystemRuntime(namespace *vfs.MountNamespace) error {
 	}
 	defer mount.DecRef(ctx)
 	root := vfs.MakeVirtualDentry(mount, mount.Root())
-	loader := x64loader.New(r.resources)
-	for _, name := range []string{"box64", "REVISION", "SHA256SUMS"} {
+	loader := x64rt.New(r.resources)
+	for _, name := range []string{"rosetta", "REVISION", "SHA256SUMS"} {
 		mode := uint16(0o444)
-		if name == "box64" {
+		if name == "rosetta" {
 			mode = 0o555
 		}
 		if err := r.installSystemFile(root, loader, name, name, mode); err != nil {
@@ -69,7 +69,7 @@ func (r *Runtime) installSystemRuntime(namespace *vfs.MountNamespace) error {
 	namespaceRoot := namespace.Root(ctx)
 	defer namespaceRoot.DecRef(ctx)
 	return fs.ConnectMountAt(ctx, r.SetupCreds, mount, &vfs.PathOperation{
-		Root: namespaceRoot, Start: namespaceRoot, Path: fspath.Parse(x64loader.BasePath),
+		Root: namespaceRoot, Start: namespaceRoot, Path: fspath.Parse(x64rt.BasePath),
 	})
 }
 
@@ -77,10 +77,10 @@ func (r *Runtime) installSystemRuntime(namespace *vfs.MountNamespace) error {
 // made readonly. kernfs already supports synthetic mountpoints; no tree patch.
 func (r *Runtime) prepareSystemRuntimeMountpoint(root vfs.VirtualDentry) error {
 	return r.Kernel.VFS().MakeSyntheticMountpoint(r.Kernel.SupervisorContext(),
-		strings.TrimPrefix(x64loader.BasePath, "/sys"), root, r.SetupCreds)
+		strings.TrimPrefix(x64rt.BasePath, "/sys"), root, r.SetupCreds)
 }
 
-func (r *Runtime) installSystemFile(root vfs.VirtualDentry, loader *x64loader.Loader, destination, name string, mode uint16) error {
+func (r *Runtime) installSystemFile(root vfs.VirtualDentry, loader *x64rt.Loader, destination, name string, mode uint16) error {
 	input, err := loader.Open(name)
 	if err != nil {
 		return err

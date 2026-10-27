@@ -65,7 +65,7 @@ func TestResourceStreamsAndOwnership(t *testing.T) {
 
 func TestResourceNamesAndExistingLoader(t *testing.T) {
 	resources := New()
-	for _, name := range []string{".", "../x64loader/box64", "/x64loader/box64", "x64loader/../box64"} {
+	for _, name := range []string{".", "../x64rt/rosetta", "/x64rt/rosetta", "x64rt/../rosetta"} {
 		if _, err := resources.Open(name); !errors.Is(err, fs.ErrInvalid) {
 			t.Fatalf("name %q: %v", name, err)
 		}
@@ -73,7 +73,7 @@ func TestResourceNamesAndExistingLoader(t *testing.T) {
 	if _, err := resources.Open("missing/resource"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("missing: %v", err)
 	}
-	loader, err := resources.Open("x64loader/box64")
+	loader, err := resources.Open("x64rt/rosetta")
 	if err != nil {
 		t.Fatal(err)
 	}
