@@ -145,7 +145,7 @@ x64的XMM0–15固定驻留在原生V0–15，YMM0–15的高128位持久保存�
 | `ENDBR64`、禁用 CET 时的 `RDSSPD/RDSSPQ` | 按当前不暴露 CET 的特性模型执行为 NOP；RDSSP 保持目的寄存器，不伪造 shadow-stack 状态。INCSSP 和真正的 CET 切换未实现 |
 | `FXSAVE/FXRSTOR` | 支持 512 字节、16 字节对齐映像及全部 XMM0–15；无 REX.W 时使用 32 位 FIP/FDP 和 FCS/FDS，REX.W 时使用 64 位 FIP/FDP。内部保留完整 x87 标签、环境、寄存器槽和 MXCSR |
 
-FXSAVE 逐段提交内存，FXRSTOR 逐段提交已读取的寄存器状态；后续访存故障保留原 PC，全部成功才进入下一条。MXCSR 保留位在恢复任何状态前交付 `#GP`，当前掩码为 `0x0000ffbf`。FXSAVE 不写软件可用的 464–511 字节及映像中的保留槽。x87 运算本身尚未实现，保存/恢复能力不能当作 x87 指令覆盖。
+FXSAVE 逐段提交内存，FXRSTOR 逐段提交已读取的寄存器状态；后续访存故障保留原 PC，全部成功才进入下一条。MXCSR 保留位在恢复任何状态前交付 `#GP`，当前掩码为 `0x0000ffbf`。FXSAVE 不写软件可用的 464–511 字节及映像中的保留槽。x87 运算已覆盖当前前端支持的指令族；未映射的形式明确报未实现，保存/恢复能力不等于完整 x87 覆盖。
 
 ## 系统指令
 
@@ -158,7 +158,7 @@ FXSAVE 逐段提交内存，FXRSTOR 逐段提交已读取的寄存器状态；�
 | DMB、DSB | 原样执行 |
 | CNTFRQ_EL0、CNTVCT_EL0 读取 | 原样执行，与 Sentry 的 vDSO 使用同一宿主计数域 |
 | MRS/MSR NZCV、FPCR、FPSR | 原样执行，只重命名 Rt；这些寄存器在整个原生调用期间就是 guest 值 |
-| x64rt 的 `HLT #0x724/#0x725` | 仅作为暂定 ISA gate 产生内部冷出口，由 Hosted 校验控制块并切换现场；不作为原生陷阱或 Sentry syscall |
+| x64rt 的 `HLT #0x724` | 仅作为暂定 ISA gate 产生内部冷出口，由 Hosted 按生成的 `x64emu_t` 布局切换现场；不作为原生陷阱或 Sentry syscall |
 | BRK | 真实陷阱，经精确恢复交付 |
 | DIT 的三种访问 | 目标声明 DIT 时支持 |
 

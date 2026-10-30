@@ -11,7 +11,7 @@
 | Android NDK | 30.0.16248370 | `gradle.properties` 的 `ndkVersion` |
 | Go | 1.26.3 | `core/go.mod`;gomobile 与 Protobuf 工具由构建自动编译 |
 | Rust | 1.98.1 | `rust-toolchain.toml` 固定版本、组件与 `aarch64-linux-android`、`aarch64-unknown-linux-musl` 目标 |
-| CMake | 3.22 及以上 | 经 Corrosion 驱动 Cargo |
+| CMake / Ninja / Zig / patchelf | 近期版本 | 经 Corrosion 驱动 Cargo；Zig 交叉编译 x64rt 的 A64 glibc 兼容层，patchelf 设置 guest 解释器路径 |
 | Docker | 任意近期版本，支持 Linux ARM64 容器 | 制备上游 syscall 测试件 |
 
 获取源码时带上子模块:
@@ -22,7 +22,7 @@ git clone --recursive <仓库地址>
 git submodule update --init --recursive
 ```
 
-子模块统一放在 `third_party/`：`gvisor` 是 gVisor 分支，`corrosion` 是 CMake 的 Cargo 集成，`box64` 是 Box64 成品对应的上游测试与源码，不参与 APK 编译。
+子模块统一放在 `third_party/`：`gvisor` 是 gVisor 分支，`corrosion` 是 CMake 的 Cargo 集成，`box64` 同时提供原版对照和新 x64rt 的兼容层源码；新 x64rt 只复用其 `mainobj`，不构建解释器或 dynarec，原版 Box64 仍不参与新 shim 的运行时。
 
 ## 常用命令
 
@@ -51,7 +51,7 @@ flowchart TB
     Proto --> Prost["执行端 build.rs<br/>prost-build"]
     Cargo["a64shim(Cargo workspace)"] --> Corrosion["CMake + Corrosion<br/>liba64shim.so"]
     Shim["shim(独立 Cargo workspace)"] --> ShimCheck[":shim:check<br/>尚未进入 APK"]
-    X64rt["shim/x64rt(独立 guest crate)"] --> X64rtCheck[":shim:x64rtTest<br/>静态 Hosted 验证"]
+    X64rt["shim/x64rt(Box64 兼容层 + gate)"] --> X64rtCheck[":shim:x64rtTest<br/>C 构建与布局一致性"]
     Proto --> Shim
     Prost --> Cargo
     Corrosion --> UniFFI["uniffi-bindgen<br/>Kotlin 绑定"]
@@ -70,7 +70,7 @@ flowchart TB
 | gomobile | `:core` 的 `bind<Variant>Gomobile` | 每个变体生成一份 AAR 与源码 Jar;Java、JNI 与 consumer ProGuard 由 AGP 公开 API 接入 |
 | Rust（APK 现行） | `a64shim/Cargo.toml` | workspace 包含产品 crate `a64shim`、设备探针 `probes` 与 `tools/uniffi-bindgen`,共用一份 `Cargo.lock` 与 profile |
 | Rust（shim） | `shim/Cargo.toml`、`shim/build.gradle.kts` | `settings.gradle.kts` 包含 `:shim`；`check` 运行宿主 `cargo test` 与 `tools/abi/generate.py --check`。dev profile `opt-level = 2`，release `lto = true`、`codegen-units = 1`。APK 切换前不打包进 APK |
-| Rust（x64rt） | `shim/x64rt/Cargo.toml` | 独立 guest crate，使用 musl 静态 A64 构建、mimalloc 和 goblin ELF 解析；`:shim:x64rtTest` 跑宿主元数据测试，`tools/build-test-input.py` 生成静态 Hosted 输入。尚未进入 APK 资源或 binfmt 产品入口 |
+| C（x64rt） | `shim/x64rt/tools/build.py`、`cmake/` | 复制只读 Box64 源码到构建目录，复用其 CMake 的 `mainobj`，链接 `src/gate.c` 生成动态 A64 glibc `rosetta`；`:shim:x64rtTest` 检查实际 C 构建和 bindgen 布局，`tools/build-test-input.py` 生成 Hosted 输入。尚未进入 APK 资源或 binfmt 产品入口 |
 | UniFFI | `a64shim/CMakeLists.txt` | 从同一个 `liba64shim.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源,见 [Protobuf 生成](protobuf.md) |

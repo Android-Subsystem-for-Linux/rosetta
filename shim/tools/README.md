@@ -92,10 +92,11 @@ bash shim/tools/device-tests.sh SERIAL REPORT MASK --release --env SHIM_BENCH_CP
 
 ## x64rt 静态与动态启动纵切片
 
-先构建独立的静态 A64 x64rt 与原始 x64 测试输入，再用普通 Hosted rootfs/execve 路径运行：
+先构建 Box64 兼容层加 shim gate 的动态 A64 glibc `rosetta` 与原始 x64 测试输入，再用普通 Hosted rootfs/execve 路径运行。A64 运行库只放在 `/sys/kernel/x64rt/lib/`，不复制 x64 运行库：
 
 ```bash
 python3 shim/x64rt/tools/build-test-input.py tests/build/x64rt
+bash shim/tools/hosted-tests.sh SERIAL REPORT_D tests/build/x64rt/rootfs MASK -- /rosetta /dynamic
 bash shim/tools/hosted-tests.sh SERIAL REPORT_A tests/build/x64rt/rootfs MASK -- /rosetta /guest
 bash shim/tools/hosted-tests.sh SERIAL REPORT_B tests/build/x64rt/rootfs MASK -- /rosetta /bss
 bash shim/tools/hosted-tests.sh SERIAL REPORT_BRK tests/build/x64rt/rootfs MASK -- /rosetta /brk
@@ -103,8 +104,8 @@ bash shim/tools/hosted-tests.sh SERIAL REPORT_CLONE tests/build/x64rt/rootfs MAS
 bash shim/tools/hosted-tests.sh SERIAL REPORT_YMM tests/build/x64rt/rootfs MASK -- /rosetta /signal-ymm
 ```
 
-`/guest` 预期退出 37 并输出 `x64rt static write: ok`；`/bss` 预期退出 38 并输出 `x64rt bss write: ok`；`/brk` 预期退出 39 并输出 `x64rt brk: ok`，覆盖初始 program break、映射冲突、扩展/收缩和零页语义；`/clone-stack` 预期退出 42，依次输出 `x64rt clone stack: ok` 与 `x64rt clone3 stack: ok`，覆盖 `CLONE_NEWNS` 的自定义子栈、clone3 栈顶与 `CLONE_SETTLS` 的 x64 FS 恢复；`/signal-ymm` 预期退出 40 并输出 `x64rt signal ymm: ok`，handler 清空整个 YMM0 后由 `rt_sigreturn` 恢复。
+`/dynamic` 是 Box64 原版动态 `test01`，预期退出 0 并输出 `Hello x86_64 World!`；`/guest` 预期退出 37 并输出 `x64rt static write: ok`；`/bss` 预期退出 38 并输出 `x64rt bss write: ok`；`/brk` 用于诊断 Box64 原生 program break 与旧 x64rt ELF 尾页规则的差异，当前不能记为通过；`/clone-stack` 的普通 clone 自定义栈已通过；clone3 当前由 Box64 返回 ENOSYS，不能记为通过。`/signal-ymm` 在新 gate 与原版 Box64 解释器对照中均失败，保留为诊断输入，不记为信号验收。
 
-x64rt 负责 ELF/初始栈和当前 syscall ABI 子集，shim 负责翻译与暂定 ISA gate；当前产品 binfmt 入口仍保留 Box64，不进入 APK。A64 Linux 库 wrapping 未实现；完整信号、回调、线程和生命周期均未验收。
+x64rt 使用 Box64 的装载、A64 库 wrapping 和 Linux ABI 兼容层，shim 负责全部 x64/A64 指令执行；当前产品 binfmt 入口仍保留原版 Box64，不进入 APK。动态 `test01` 已验证，完整官方测试、信号、回调、线程和生命周期均未验收。
 
 `hosted-tests.sh --emission` 额外启用 Artifact 捕获并在报告中保存 `emission.tar.gz`；每份 `.address` 记录入口、实际执行地址和代码长度，用于把 simpleperf 的匿名生成码热点映射回 `.code/.source/.points`。该模式改变冷编译与 I/O 成本，只用于归属分析，不用于性能计时。

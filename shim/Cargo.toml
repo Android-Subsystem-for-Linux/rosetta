@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "tools/uniffi-bindgen"]
+members = [".", "tools/uniffi-bindgen", "tools/x64rt-bindings"]
 resolver = "3"
 
 [package]

@@ -1,155 +1,42 @@
-// x64rt 与 shim 的暂定 guest 控制 ABI；只描述真实切换现场，不是稳定兼容承诺。
-// 两侧由同一构建发布；改动时直接更新全部调用方，不保留旧布局。
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
+// x64rt 与 shim 的 ISA gate 契约，只在此定义；x64rt 的 C 头文件由
+// shim/tools/x64rt-bindings 经 cbindgen 生成。两侧同一构建发布，不保留旧布局。
+//
+// x64rt 以 x0 = x64emu_t 的 guest 地址执行 A64 `HLT #X64RT_ENTER_HLT`。shim 从
+// x64emu_t 装入 x64 现场并执行；遇到下列事件时把精确现场写回 x64emu_t，从 HLT
+// 的下一条 A64 指令返回 X64rtEvent（x0 = exit，x1 = detail）。返回后只有 SP、
+// TPIDR 和 PSTATE 保持进入前的值，其余 A64 寄存器由调用方保存。
 
-pub const X64RT_MAGIC: u64 = 0x5254_5458_3634_5254;
-pub const X64RT_VERSION: u64 = 7;
-pub const X64_SIGNAL_COUNT: usize = 64;
-pub const X64_SS_ONSTACK: u32 = 1;
-pub const X64_SS_DISABLE: u32 = 2;
+/// A64 HLT 的保留立即数；Sentry 与原生执行都不使用这个编码。
 pub const X64RT_ENTER_HLT: u16 = 0x724;
-pub const X64RT_RESUME_HLT: u16 = 0x725;
-pub const X64RT_RAX: usize = 0;
-pub const X64RT_RSP: usize = 4;
-pub const X64RT_RDI: usize = 7;
-pub const X64RT_RSI: usize = 6;
-pub const X64RT_RDX: usize = 2;
-pub const X64RT_ACTIVE_A64: u64 = 0;
-pub const X64RT_ACTIVE_X64: u64 = 1;
 
-#[derive(Clone, Debug, Default, FromBytes, Immutable, IntoBytes, KnownLayout)]
+/// 返回 x64rt 的原因；RIP 的位置与 Box64 解释器处理同一事件时一致。
+#[repr(u64)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum X64rtExit {
+    /// 内存故障或异步中断已交给 Sentry 处理；x64rt 直接重新进入。
+    Retry = 0,
+    /// SYSCALL；RIP 指向下一条指令。
+    Syscall = 1,
+    /// INT3；RIP 指向 0xCC 之后，与 Box64 的 bridge 签名约定一致。
+    Breakpoint = 2,
+    /// INT n（n 不为 3）；RIP 指向本指令，detail 低 8 位为向量、8..15 位为指令长度。
+    Interrupt = 3,
+    /// #GP(0)：非 canonical 地址或特权操作；RIP 指向本指令。
+    GeneralProtection = 4,
+    /// #SS：隐含栈访问越过 canonical 范围；RIP 指向本指令。
+    StackFault = 5,
+    /// #DE：除零或商溢出；RIP 指向本指令。
+    DivideError = 6,
+    /// 未屏蔽的 x87/SSE 浮点异常；detail 为 Linux 的 FPE_* si_code。
+    FloatingPoint = 7,
+    /// shim 尚未实现的合法 x64 指令；RIP 指向本指令。
+    Unsupported = 8,
+}
+
+/// x64rt gate 的返回值，按 AAPCS64 由 x0/x1 返回。
 #[repr(C)]
-pub struct A64State {
-    pub gpr: [u64; 31],
-    pub sp: u64,
-    pub pc: u64,
-    pub flags: u64,
-    pub tls: [u64; 4],
-    pub q: [[u8; 16]; 32],
-    pub fpcr: u64,
-    pub fpsr: u64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct X64rtEvent {
+    pub exit: X64rtExit,
+    pub detail: u64,
 }
-
-#[derive(Clone, Debug, Default, FromBytes, Immutable, IntoBytes, KnownLayout)]
-#[repr(C)]
-pub struct X64State {
-    pub gpr: [u64; 16],
-    pub pc: u64,
-    pub flags: u64,
-    pub tls: [u64; 4],
-    pub deferred: [u64; 4],
-    /// XMM0–15 与 YMM0–15 的高 128 位。
-    pub q: [[u8; 16]; 32],
-    pub fpcr: u64,
-    pub fpsr: u64,
-    pub x87_status: u64,
-    pub x87_selectors: u64,
-    pub x87_ip: u64,
-    pub x87_dp: u64,
-    pub mxcsr: u64,
-    pub x87: [[u8; 16]; 8],
-    /// 使包含该状态的16字节对齐控制块没有隐式尾部填充。
-    pub padding: [u64; 3],
-}
-
-#[derive(Clone, Copy, Debug, Default, FromBytes, Immutable, IntoBytes, KnownLayout)]
-#[repr(C)]
-pub struct X64SignalAction {
-    pub handler: u64,
-    pub flags: u64,
-    pub restorer: u64,
-    pub mask: u64,
-}
-
-#[derive(Clone, Copy, Debug, FromBytes, Immutable, IntoBytes, KnownLayout)]
-#[repr(C)]
-pub struct X64SignalStack {
-    pub sp: u64,
-    pub flags: u32,
-    pub padding: u32,
-    pub size: u64,
-}
-
-impl Default for X64SignalStack {
-    fn default() -> Self {
-        Self {
-            sp: 0,
-            flags: X64_SS_DISABLE,
-            padding: 0,
-            size: 0,
-        }
-    }
-}
-
-impl X64SignalStack {
-    pub fn top(&self) -> u64 {
-        self.sp.wrapping_add(self.size)
-    }
-
-    pub fn contains(&self, address: u64) -> bool {
-        self.flags & X64_SS_DISABLE == 0 && self.sp < address && address <= self.top()
-    }
-}
-
-#[derive(Clone, Debug, FromBytes, Immutable, IntoBytes, KnownLayout)]
-#[repr(C)]
-pub struct X64Fault {
-    pub info: [u8; 128],
-    pub trap_number: u64,
-    pub error_code: u64,
-    pub pending: u64,
-    pub oldmask: u64,
-}
-
-impl Default for X64Fault {
-    fn default() -> Self {
-        Self {
-            info: [0; 128],
-            trap_number: 0,
-            error_code: 0,
-            pending: 0,
-            oldmask: 0,
-        }
-    }
-}
-
-#[derive(Clone, Debug, FromBytes, Immutable, IntoBytes, KnownLayout)]
-#[repr(C, align(16))]
-pub struct X64rtControl {
-    pub magic: u64,
-    pub version: u64,
-    pub syscall_gate: u64,
-    pub fault_gate: u64,
-    pub control_size: u64,
-    pub active: u64,
-    pub syscall_active: u64,
-    pub a64: A64State,
-    pub x64: X64State,
-    pub fault: X64Fault,
-    pub signal_stack: X64SignalStack,
-}
-
-impl X64rtControl {
-    pub fn new(syscall_gate: u64, fault_gate: u64) -> Self {
-        let x64 = X64State {
-            x87_status: 0x037f | (0xffff_u64 << 32),
-            mxcsr: 0x1f80,
-            ..X64State::default()
-        };
-        Self {
-            magic: X64RT_MAGIC,
-            version: X64RT_VERSION,
-            syscall_gate,
-            fault_gate,
-            control_size: size_of::<Self>() as u64,
-            active: X64RT_ACTIVE_A64,
-            syscall_active: 0,
-            a64: A64State::default(),
-            x64,
-            fault: X64Fault::default(),
-            signal_stack: X64SignalStack::default(),
-        }
-    }
-}
-
-const _: () = assert!(size_of::<X64rtControl>().is_multiple_of(16));

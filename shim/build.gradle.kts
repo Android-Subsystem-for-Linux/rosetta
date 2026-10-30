@@ -95,10 +95,36 @@ val cargoTest = tasks.register<Exec>("cargoTest") {
     commandLine("cargo", "test", "--locked", "--manifest-path", "Cargo.toml")
 }
 
+val x64rtBuild = tasks.register<Exec>("x64rtBuild") {
+    group = "verification"
+    description = "Build the Box64 compatibility layer with the shim gate."
+    commandLine(
+        "python3",
+        "x64rt/tools/build.py",
+        layout.buildDirectory.dir("x64rt").get().asFile.absolutePath,
+    )
+}
+
 val x64rtTest = tasks.register<Exec>("x64rtTest") {
     group = "verification"
-    description = "Test the x64rt guest runtime on the host."
-    commandLine("cargo", "test", "--locked", "--manifest-path", "x64rt/Cargo.toml")
+    description = "Check the generated x64emu_t layout against the x64rt build."
+    dependsOn(x64rtBuild)
+    if (file("/Library/Developer/CommandLineTools/usr/lib").exists()) {
+        environment("LIBCLANG_PATH", "/Library/Developer/CommandLineTools/usr/lib")
+    }
+    val x64rtDirectory = layout.buildDirectory.dir("x64rt").get().asFile.absolutePath
+    commandLine(
+        "cargo",
+        "run",
+        "--locked",
+        "--manifest-path",
+        "tools/x64rt-bindings/Cargo.toml",
+        "--",
+        "layout",
+        "$x64rtDirectory/build/compile_commands.json",
+        "abi/x64emu.rs",
+        "--check",
+    )
 }
 
 val checkHostedAbi = tasks.register<Exec>("checkHostedAbi") {

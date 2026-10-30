@@ -97,13 +97,7 @@ A55 的递归树在默认布局下原生异常慢。同一产物只把栈顶下�
 
 ## x64 普通程序
 
-条件：同一真机（序列号 951bc1ce0622），源码 269e9e2 加当前工作树，Cargo release 独立 Executor 与 x64rt，CPU 掩码 `ff`；原生 A64、原生 Box64 为进程外墙钟，Hosted 为 Sentry 启动、guest 运行与关闭的 `total_ms`，括号内为 `wait_ms`。三种原生对照各 3 次；Hosted 冷/暖各 3 对并复用同一 dataDir，表内为中位数；不是 APK 成绩，原始样本与产物指纹留在被忽略的报告目录。
-
-| 16 MiB 负载 | 原生 A64 墙钟 ms | 原生 Box64 墙钟 ms | 新 x64 Hosted 冷 total（wait）ms | 新 x64 Hosted 暖 total（wait）ms |
-|---|---:|---:|---:|---:|
-| sha256sum | 175.0 | 319.5 | 2,366.9（2,096.7） | 2,270.0（2,096.7） |
-
-新 x64 的无 deferred 区域经 PC+ISA 校验跨产物原生衔接，暖启动复用持久 Artifact；暖启动仍明显慢于同机原生 Box64，当前主要剩余成本在计算密集的 x64 生成码/执行路径，而不是这 16 MiB 的文件 I/O。原生 A64 BusyBox 为 1.36.1，x64 输入为 1.35.0，A64 列只作绝对参照，不用于消除版本差异。原生 Box64 使用原 Debian 成品与 glibc，Hosted 对照使用同 BuildID 的产品资源，没有关闭 dynarec 或缩减输入。
+旧 Rust x64rt 的 SHA 测量不再代表当前 Box64 兼容层加 shim gate 的产物。当前已完成原版动态 `test01` 的正确性验证，但尚未完成同一输入、同一 BuildID、同一构建条件下的原版 Box64 与新 shim 分层性能对照；不能用旧数据或单项生成码大小推断当前整程序性能。
 
 ## 覆盖缺口
 

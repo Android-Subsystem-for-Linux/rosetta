@@ -135,22 +135,18 @@ flowchart TD
 
 ## x64rt 与 ISA 切换
 
-`x64rt` 是 A64 Linux guest 兼容层，不是另一个翻译器。它准备 x64 现场并调用保留的 A64 `HLT` gate；shim 的前端把这些编码变成内部冷出口，Hosted 才更换活动 ISA。当前 gate 是暂定方案，未冻结为最终跨 ISA ABI，也不改变 Sentry/systrap 的消息格式。
+x64rt 由 Box64 兼容层和 `src/gate.c` 组成。Box64 的 `mainobj` 保留 ELF、wrapping、ABI、回调、信号和线程职责；`Run` 只在 gate 中实现，Box64 的解释器/dynarec 不参与构建。它动态链接 A64 glibc，wrapped A64 库由 shim 的 A64 前端执行。
 
 | 阶段 | 当前实现 |
 |---|---|
-| 进入 x64 | Hosted 验证控制块的 magic、版本、尺寸和活动状态，保存 A64 全现场，恢复 x64 Frame，再以 X64 ISA 取码 |
-| x64 syscall | 保存 x64 全现场，恢复控制块中的 A64 现场，把 PC 改为 x64rt 的 syscall dispatcher，并把控制块地址放入 A64 `x0` |
-| Sentry 交接 | dispatcher 用普通 A64 SVC；`Context.complete` 仍只接受 A64 Frame，x64 PC 不作为 Sentry Context 导出 |
-| 返回 x64 | dispatcher 写回 x64 返回值，A64 return gate 保存当前 A64 现场并恢复 x64 的下一条 PC。控制块只保留首次 dispatcher 栈顶，不把上次 HLT 的废弃调用帧叠加到下一次入口 |
-| 缺页 | 保存 x64 现场，把原始 siginfo/ESR 经 A64 fault gate 交给 Sentry；Sentry 完成合法映射后只恢复执行，不把该内部故障交给 guest handler。真实 guest 信号由原生 signal gate 另行交付 |
-| 信号 | 标准 x86_64 rt 帧包含 restorer、ucontext、siginfo 和 FXSAVE；支持 64 项进程共享 disposition、嵌套 handler、`rt_sigreturn`、实时信号与 `SA_ONSTACK` |
+| 进入 x64 | A64 `HLT #0x724` 产生内部出口，`x0` 是 guest `x64emu_t*`；Hosted 按 bindgen 布局读取状态，Frame 保存当前 A64 gate 的 PC、SP、TLS、PSTATE 后切换 ISA |
+| x64 syscall | 以 `X64rtEvent::Syscall` 写回 `x64emu_t`，恢复 A64 gate，C 调用 Box64 的 `EmuX64Syscall`；不经过 shim 的 Rust syscall 表 |
+| INT3/bridge | 以 `Breakpoint` 返回，C 调用 Box64 `EmuInt3`；wrapped A64 函数和回调都在同一 executor 内继续经 A64 前端执行 |
+| 软件异常 | `#GP/#SS/#DE/FP` 和未实现指令作为事件返回给 Box64 的 `EmitSignal`/`UnimpOpcode`；当前 Context 不完成，保留 token 继续执行 A64 |
+| 真实故障 | 原生取指/访存故障先 `Context.complete(Stop::Fault)` 交 Sentry，随后以 `Retry` 返回 gate；合法映射重试与 Box64 原生信号 handler 分开处理 |
+| 返回 | 写回 `x64emu_t` 的架构状态，恢复 A64 gate 现场，以 `x0/x1` 返回事件；A64 的被调用方保存寄存器由 gate 的汇编 prologue/epilogue 保存 |
 
-控制块是显式、版本化的 guest ABI，包含两套架构现场和活动状态，不是 Rust `Frame` 的私有内存布局。Hosted 在持有执行许可和 AddressSpace 锁时读取/写回，先验证映射，不能把控制块地址当作任意宿主指针使用。控制块按 A64 TID 注册：普通 fork/vfork 子任务取得独立副本，pthread 取得独立 A64 原生线程和槽位，父子不会覆盖彼此的恢复现场。A64 活跃时的现场继续沿原 Sentry Context 迁移，x64 现场留在控制块中，因此 gate 不依赖宿主 TID。
-
-A64 gate 在 HLT 后不会返回其调用帧。首次进入时确定的 dispatcher 栈顶用于后续入口；普通 syscall、缺页重试和信号返回都不能把上次的死帧叠加为长期栈增长。clone/vfork 只在子任务返回时显式传递新的 resume 指针，普通 syscall 不需要查询注册表。
-
-取码入口使用当前 `Frame.isa()`；`Code.entries` 的键是 `(入口 PC, ISA)`，同地址的两种 ISA 产物不会互相复用。x64 目标显式使用 48 位线性地址模型。当前 gate 走 Rust 冷路径和实际控制块读写，尚未做原生跨 ISA bridge 的性能验收。
+`x64emu_t` 的布局和 gate 类型分别由 bindgen/cbindgen 生成。`Frame` 只保存当前 gate 的 A64 恢复点，不建立第二个 x64 控制块；`Code.entries` 仍以 `(入口 PC, ISA)` 区分两种产物。当前 gate 是暂定 ISA 接缝，最终方案需要单独复审；尚未做生成码内联 bridge 的性能验收。
 
 ## 验证覆盖
 

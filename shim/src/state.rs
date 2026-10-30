@@ -7,6 +7,17 @@ mod flags;
 pub(crate) use control::NativeControl;
 pub use flags::InvalidFlags;
 
+#[repr(C)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct X64rtResume {
+    pub pc: u64,
+    pub sp: u64,
+    pub flags: u64,
+    pub tls: [u64; 4],
+    pub fpcr: u64,
+    pub fpsr: u64,
+}
+
 use crate::source::Isa;
 
 #[repr(C, align(16))]
@@ -33,8 +44,10 @@ pub struct Frame {
     /// 本次原生调用的 NativeControl，入场写入、返回 Rust 后清零。A64 生成码
     /// 运行时硬件 SP 是 guest 栈，只能经 x28 找到它。
     pub(crate) control: u64,
-    /// 当前 x64rt 控制块的 guest 地址；不作为 Sentry 载荷导出。
+    /// 当前 x64rt gate 的 x64emu_t guest 地址；不作为 Sentry 载荷导出。
     pub(crate) x64rt: u64,
+    /// x64 执行期间暂存 A64 gate 的恢复点，嵌套 bridge 逐次完整往返。
+    pub(crate) x64rt_resume: X64rtResume,
     /// x64 FCW[0..15]、FSW[16..31]、完整FTW[32..47]、FOP[48..63]。
     pub x87_status: u64,
     /// x64 FCS[0..15]与FDS[16..31]；FXSAVE64不导出这两个selector。
@@ -79,6 +92,7 @@ impl Frame {
             isa: if isa == Isa::A64 { 0 } else { 1 },
             control: 0,
             x64rt: 0,
+            x64rt_resume: X64rtResume::default(),
         }
     }
 

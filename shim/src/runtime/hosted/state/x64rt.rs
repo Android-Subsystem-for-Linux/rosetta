@@ -4,164 +4,97 @@ use crate::{
     runtime::signal::Fault as ExecutionFault,
     source::Isa,
     state::Frame,
-    x64rt::{
-        X64Fault, X64RT_ACTIVE_A64, X64RT_ACTIVE_X64, X64RT_MAGIC, X64RT_VERSION, X64rtControl,
-    },
+    x64rt::{X64EMU_STATE_SIZE, X64rtEvent, X64rtExit, layout::x64emu_s},
 };
-use zerocopy::{FromBytes, IntoBytes};
 
 impl State {
     pub(super) fn x64rt_transition(&self, frame: &mut Frame, kind: ExitKind) -> io::Result<()> {
-        if frame.isa() != Isa::A64 {
-            return Err(io::Error::other("x64rt gate requires an A64 frame"));
+        if frame.isa() != Isa::A64 || kind != ExitKind::X64rtEnter {
+            return Err(io::Error::other("invalid x64rt gate transition"));
         }
         let pointer = frame.gpr[0];
-        let saved = frame.export_a64rt();
-        let next = self.update_x64rt(pointer, |control, base| {
-            Self::require_x64rt_active(control, X64RT_ACTIVE_A64)?;
-            // HLT 后的 A64 调用帧不再返回；只保留首次 dispatcher 栈顶，避免死帧叠加。
-            let dispatcher_sp = if control.a64.sp == 0 {
-                saved.sp
-            } else {
-                control.a64.sp
-            };
-            control.a64 = saved;
-            control.a64.sp = dispatcher_sp;
-            control.active = X64RT_ACTIVE_X64;
-            match kind {
-                ExitKind::X64rtEnter | ExitKind::X64rtResume => {
-                    Ok(Frame::from_x64rt(&control.x64, base, pointer))
-                }
-                _ => Err(io::Error::other("invalid x64rt transition")),
-            }
-        })?;
-        *frame = next;
+        let bytes = self.read_x64emu(pointer)?;
+        frame.enter_x64emu(&bytes, pointer);
         Ok(())
     }
 
     pub(super) fn x64rt_syscall(&self, frame: &mut Frame) -> io::Result<()> {
+        self.x64rt_return(
+            frame,
+            X64rtEvent {
+                exit: X64rtExit::Syscall,
+                detail: 0,
+            },
+        )
+    }
+
+    pub(super) fn x64rt_return(&self, frame: &mut Frame, event: X64rtEvent) -> io::Result<()> {
         if frame.isa() != Isa::X64 || frame.x64rt == 0 {
-            return Err(io::Error::other("x64 syscall has no x64rt control block"));
+            return Err(io::Error::other("x64 gate return has no x64emu_t"));
         }
         let pointer = frame.x64rt;
-        let saved = frame.export_x64rt();
-        let next = self.update_x64rt(pointer, |control, base| {
-            Self::require_x64rt_active(control, X64RT_ACTIVE_X64)?;
-            control.x64 = saved;
-            control.syscall_active = 1;
-            control.active = X64RT_ACTIVE_A64;
-            let mut a64 = Frame::from_a64rt(&control.a64, base, pointer);
-            a64.pc = control.syscall_gate;
-            a64.gpr[0] = pointer;
-            Ok(a64)
-        })?;
-        *frame = next;
+        let mut bytes = self.read_x64emu(pointer)?;
+        frame.export_x64emu(&mut bytes);
+        self.space
+            .lock()
+            .expect("hosted address space poisoned")
+            .write_private(pointer, &bytes)?;
+        frame.resume_x64rt(event);
         Ok(())
     }
 
-    pub(super) fn x64rt_fault(&self, frame: &mut Frame, fault: ExecutionFault) -> io::Result<()> {
-        if frame.isa() != Isa::X64 || frame.x64rt == 0 {
-            return Err(io::Error::other("x64 fault has no x64rt control block"));
+    /// 返回 Some 表示 shim 已识别的 x64 软件事件，不能再交给 Sentry 变成宿主信号。
+    /// None 是实际内存/原生故障，仍由 Sentry 完成后回到 Box64 的原生信号处理器。
+    pub(super) fn x64rt_fault_event(fault: &ExecutionFault) -> Option<X64rtEvent> {
+        if fault.native_pc.is_some() || fault.signal() == libc::SIGCHLD {
+            return None;
         }
-        let pointer = frame.x64rt;
-        let saved = frame.export_x64rt();
-        let metadata = self.x64_fault_metadata(frame, &fault)?;
-        let next = self.update_x64rt(pointer, |control, base| {
-            Self::require_x64rt_active(control, X64RT_ACTIVE_X64)?;
-            control.x64 = saved;
-            control.fault = metadata;
-            control.active = X64RT_ACTIVE_A64;
-            let mut a64 = Frame::from_a64rt(&control.a64, base, pointer);
-            a64.pc = control.fault_gate;
-            a64.gpr[0] = pointer;
-            Ok(a64)
-        })?;
-        *frame = next;
-        Ok(())
-    }
-
-    fn x64_fault_metadata(&self, frame: &Frame, fault: &ExecutionFault) -> io::Result<X64Fault> {
-        let mut metadata = X64Fault {
-            info: *fault.info().bytes(),
-            pending: 1,
-            ..X64Fault::default()
+        let exit = match fault.signal() {
+            libc::SIGTRAP if fault.code() == libc::SI_KERNEL => X64rtExit::Breakpoint,
+            libc::SIGBUS if fault.code() == libc::SI_KERNEL => X64rtExit::StackFault,
+            libc::SIGSEGV
+                if fault.code() == libc::SI_KERNEL
+                    || fault.syndrome == Some(crate::runtime::execution::X64_SOFTWARE_GP_ESR) =>
+            {
+                X64rtExit::GeneralProtection
+            }
+            libc::SIGFPE if fault.code() == linux_raw_sys::general::FPE_INTDIV as i32 => {
+                X64rtExit::DivideError
+            }
+            libc::SIGFPE => X64rtExit::FloatingPoint,
+            _ => return None,
         };
-        match fault.signal() {
-            libc::SIGTRAP => metadata.trap_number = 3,
-            libc::SIGBUS => metadata.trap_number = 12,
-            libc::SIGSEGV if fault.code() == libc::SI_KERNEL => {
-                let bytes = self
-                    .space
-                    .lock()
-                    .expect("hosted address space poisoned")
-                    .read_source_bytes(frame.pc, 2)?;
-                if bytes.len() == 2 && bytes[0] == 0xcd {
-                    let vector = u64::from(bytes[1]);
-                    metadata.trap_number = 13;
-                    metadata.error_code = (vector << 3) | 2;
-                } else {
-                    metadata.trap_number = 13;
-                }
-            }
-            libc::SIGSEGV => {
-                metadata.trap_number = 14;
-                let instruction_abort = fault
-                    .syndrome
-                    .is_some_and(|esr| matches!((esr >> 26) & 0x3f, 0x20 | 0x21));
-                metadata.error_code = if instruction_abort { 20 } else { 4 };
-            }
-            _ => {}
-        }
-        Ok(metadata)
+        Some(X64rtEvent {
+            exit,
+            detail: if exit == X64rtExit::FloatingPoint {
+                fault.code() as u64
+            } else {
+                0
+            },
+        })
     }
 
-    fn update_x64rt(
-        &self,
-        pointer: u64,
-        update: impl FnOnce(&mut X64rtControl, u64) -> io::Result<Frame>,
-    ) -> io::Result<Frame> {
-        let space = self.space.lock().expect("hosted address space poisoned");
-        let base = space.window_base()?;
-        let bytes = space.read_source_bytes(pointer, size_of::<X64rtControl>())?;
-        if bytes.len() != size_of::<X64rtControl>() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("short x64rt control read at {pointer:#x}: {}", bytes.len()),
-            ));
+    fn read_x64emu(&self, pointer: u64) -> io::Result<Vec<u8>> {
+        if pointer == 0 {
+            return Err(io::Error::other("null x64emu_t gate pointer"));
         }
-        let mut control = X64rtControl::read_from_bytes(bytes.as_slice()).map_err(|error| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("invalid x64rt control at {pointer:#x}: {error}"),
-            )
-        })?;
-        if control.magic != X64RT_MAGIC
-            || control.version != X64RT_VERSION
-            || control.control_size != size_of::<X64rtControl>() as u64
-        {
+        let bytes = self
+            .space
+            .lock()
+            .expect("hosted address space poisoned")
+            .read_source_bytes(pointer, X64EMU_STATE_SIZE)?;
+        if bytes.len() != X64EMU_STATE_SIZE {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "x64rt control identity at {pointer:#x}: magic={:#x} version={} size={}",
-                    control.magic, control.version, control.control_size
+                    "short x64emu_t read at {pointer:#x}: expected={} actual={}",
+                    X64EMU_STATE_SIZE,
+                    bytes.len()
                 ),
             ));
         }
-        let next = update(&mut control, base)?;
-        space.write_private(pointer, control.as_bytes())?;
-        Ok(next)
-    }
-
-    fn require_x64rt_active(control: &X64rtControl, expected: u64) -> io::Result<()> {
-        if control.active != expected {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "x64rt active state: expected={expected} actual={}",
-                    control.active
-                ),
-            ));
-        }
-        Ok(())
+        Ok(bytes)
     }
 }
+
+const _: () = assert!(size_of::<x64emu_s>() >= X64EMU_STATE_SIZE);

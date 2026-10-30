@@ -8,7 +8,7 @@
 |---|---|
 | 能运行什么 | 原始 A64 程序经Go Sentry/appfs 运行：BusyBox shell、文件操作、子程序 exec、16 MiB sha256sum。验证在独立 Android 原生进程中完成（[hosted-tests](../../shim/tools/hosted-tests/README.md)），尚未进入 APK |
 | 多快 | [分层成本](../results/shim.md)记录 A64 独立执行器的测量，结论只对应其中注明的源码与构建；x64 普通程序性能尚未测量 |
-| x86_64 | 由 shim 自带的 x64 前端直接译码并生成 A64，不依赖 Box64；独立 x64rt 不加载 x64 动态链接器或 x64 运行库，没有 A64 Linux 库 wrapping，引用外部符号的动态程序明确报错 |
+| x86_64 | shim 的 x64 前端直接译码并生成 A64；x64rt 由 Box64 兼容层加 shim gate 构成，动态 `test01` 已在 Hosted 真机通过，完整官方测试与产品切换尚未完成 |
 
 ```mermaid
 flowchart LR
@@ -60,30 +60,21 @@ x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前�
 
 ## x64rt 与 ISA 切换
 
-`shim/x64rt` 是独立的 A64 Linux guest 组件，负责 x64 ELF 元数据、用户态栈和 Linux/x64 ABI；shim 仍负责全部指令翻译、执行现场和缓存。两者不是两个 DBT，也不经过 Binder 或 Sentry RPC 切换 ISA。最终 guest 入口名为 `/sys/kernel/x64rt/rosetta`，但当前产品资源里的该文件仍是 Box64，独立 x64rt 只在验证 rootfs 中使用，尚未替换产品入口。
+`shim/x64rt` 是 A64 Linux guest 兼容层，不是第二个 DBT。构建时保留 Box64 的 `mainobj`：ELF 装载器、动态符号解析、A64 库 wrapping、x64 syscall ABI、回调、信号和线程；只把 Box64 的执行入口 `Run` 替换为本项目的 gate。Box64 的解释器和 dynarec 不进入 `rosetta`，原版 Box64 子模块保持只读并继续用于完整对照。
 
-当前 `ENTER/RESUME` gate 是**暂定的可替换方案**，不是最终冻结的 ISA 契约：A64 的保留 `HLT` 编码产生内部冷出口，Hosted 在映射许可下读取并写回显式控制块，再切换 Frame 和取码 ISA。控制块保存两套架构现场及活动状态，并按 A64 TID 注册到各执行任务的独立槽位；fork/vfork 子任务和 pthread 不共享待恢复现场。A64 活跃时仍使用原来的 Sentry Context，x64 现场保存在控制块中，因此不会把 x64 状态绑定到宿主 TID。A64 dispatcher 只在首次进入时保存栈顶，后续 HLT 返回不再嵌套已废弃的调用帧。Sentry 永远只接收 A64 Context。具体交接见 [Hosted 执行](hosted.md#x64rt-与-isa-切换)。
+`rosetta` 是动态链接 A64 glibc 的普通 A64 程序，`PT_INTERP` 和 `DT_RPATH` 指向 `/sys/kernel/x64rt/lib/`。Box64  wrapped 的 A64 glibc 等库由 shim 的 A64 前端执行；应用自带且未 wrap 的 x64 库由 Box64 装载器装载并经 shim 的 x64 前端执行。不使用 x64 `ld-linux` 或 x64 glibc。
 
-ET_EXEC 与 ET_DYN 的文件映射、load bias、bss、初始栈/auxv 已有真实 Hosted 验证。x64rt 自己完成 `RELATIVE`、`GLOB_DAT`、`JUMP_SLOT`、`64` 与 `PC32` 动态重定位，未定义强符号无法解析时明确报错；带 `PT_INTERP` 的输入也不加载 x64 解释器，主程序直接从自身入口启动，`AT_BASE=0`。`AT_EXECFN` 与原始 argv 分离，`execve` 与 `execveat` 通过当前 x64rt 重新执行目标，由 Sentry 完成旧地址空间销毁和 CLOEXEC，不使用旧 Box64 回退。`execveat` 的 `AT_EMPTY_PATH` 与 `AT_SYMLINK_NOFOLLOW` 以独立打开的 FD 传入新实例，保持目标文件身份并支持 `/dev/fd` 形式的 `AT_EXECFN`；未知 flags 返回 EINVAL，空路径未指定 `AT_EMPTY_PATH` 时返回 ENOENT。
-
-x64 与 A64 原生运行库必须各自拥有 program break，不能共用 Sentry 为 `/rosetta` 建立的原生 `brk`。x64 的初始 break 取主程序最后一个 `PT_LOAD` 的页尾；扩展使用 `MAP_FIXED_NOREPLACE` 匿名读写页，遇到已有映射时返回当前 break，收缩按页解除映射。状态由 x64rt 地址空间内的互斥对象持有，因此线程与 `CLONE_VM` 共享、普通 fork 随地址空间复制、exec 重新初始化；A64 musl/C 运行库的内部分配不会改写 x64 程序的堆映射。
-
-没有 A64 Linux 库 wrapping：未解析的强符号在装载时报错，弱符号解析为 0，不能宣称已对齐 Box64 的原生库调用机制。
-
-需要自定义子栈或虚拟 TLS/信号处置的非共享 `clone/clone3` 使用独立 A64 运行时栈和子入口，A64 Rust 不直接在 x64 子栈上执行；x64 子栈、FS 与 disposition 只写入 guest 控制状态。原生 `clone3` 参数由子启动块持有到 syscall 完成，非 `CLONE_VM` 父进程立即回收自己的启动块与 A64 栈副本，共享地址空间的实例仍按等待路径回收。
-
-syscall 转换覆盖启动、映射、FD/管道/ioctl/sendfile、路径 namespace、权限与文件时间、基本元数据、身份、时钟、TLS、信号、fork/clone/clone3/vfork、execve/execveat 与 wait4 等当前所需子集，不是完整 Linux ABI。`F_GETFL/F_SETFL` 双向转换 x64/A64 文件状态标志，包括内核 ABI 的 `O_LARGEFILE`；FD 的 CLOEXEC 仍由 `F_GETFD/F_SETFD` 处理。pthread 使用独立 A64 原生线程和 x64 控制块；`CHILD_CLEARTID` 清零与 futex 唤醒支持 join。vfork 子任务使用独立 A64 栈，运行时栈在对应 `wait4` 成功后回收。更多 syscall、A64 动态库 wrapping 和完整生命周期仍未完成，当前不能宣称完整官方测试通过。
-
-## 信号与进程状态
-
-| 机制 | 当前契约 |
+| 阶段 | 当前机制 |
 |---|---|
-| 故障与信号分离 | Sentry 先处理原始 x64 故障；可重试的合法映射只恢复执行，只有实际进入原生 signal gate 的事件才构造 x64 handler 帧。内部 `SIGCHLD/si_code=0` 中断不作为 guest 信号交付。真正 syscall 分派期间先暂存异步信号，取得并写回真实返回值后再交付，避免 `rt_sigreturn` 把 syscall 编号留在 RAX；A64 故障门不使用该延迟标志 |
-| disposition | 进程共享 64 项 action，线程间不复制。musl 保留的 32–34 号和信号掩码使用真实 A64 kernel ABI，避免 libc 包装拒绝或过滤。exec 启动只从原生状态恢复 `SIG_IGN`，捕获项保持默认，符合捕获重置、忽略保留的内核语义 |
-| 信号帧 | 按 x86_64 rt 布局保存 restorer、304 字节 ucontext、128 字节 siginfo 和独立非压缩 XSAVE 映像；包含 GPR/RFLAGS、TRAPNO/ERR/CR2、XMM/x87、YMM 高半部与交付前 mask。支持嵌套 handler 和 `rt_sigreturn` |
-| 备用栈 | 每线程 `sigaltstack`、`SA_ONSTACK`、`SS_ONSTACK` 与 sigreturn 恢复；`MINSIGSTKSZ=2048` |
-| 等待与非法帧 | `rt_sigpending` 与 `rt_sigsuspend` 已有验证；非法 `rt_sigreturn` 恢复默认 SIGSEGV disposition、解除阻塞并强制当前任务终止 |
-| 未完成 | 更多等待/排队信号、全部标志与异步生命周期尚未覆盖 |
+| 进入 | x64rt 以 `x0 = x64emu_t*` 执行唯一的 `HLT #0x724`；shim 读取 bindgen 生成的 `x64emu_t` 布局，装入 x64 Frame，保存当前 A64 gate 恢复点 |
+| x64 事件 | SYSCALL、INT3、INT n、软件异常和未实现指令作为 `X64rtEvent` 返回；C gate 调用 Box64 的 `EmuX64Syscall`、`EmuInt3`、`EmitSignal` 等既有入口 |
+| bridge 与回调 | INT3 的 RIP 遵循 Box64 `CC 'S' 'C'` bridge 约定，A64 wrapper 经 A64 前端执行；嵌套回调再次经过同一 gate，不写专用符号 wrapper |
+| 返回 | shim 把精确 x64 状态写回 `x64emu_t`，恢复原 A64 PC/SP/TLS/PSTATE，以 `x0/x1` 返回事件；当前 Context 在软件事件后继续持有，避免伪造 Sentry 事件 |
+| 原生故障 | 真实取指/访存故障先交 Sentry；重试或原生信号完成后返回 gate，Box64 的原生信号处理器继续使用 `x64emu_t` |
+
+`x64emu_t` 是兼容层唯一的 x64 状态容器。Rust/C 两侧布局由 bindgen 从 Box64 的实际编译命令生成，gate 常量与事件由 cbindgen 从 `shim/abi/x64rt.rs` 生成；没有手写 FFI 镜像结构。转换只读写架构状态，Box64 的 context、线程和信号字段不被 shim 复制或另建所有者。
+
+当前证据：静态 write、bss 和原版动态 `test01` 已在真机 Hosted 通过；动态路径实际经过 A64 glibc、`__libc_start_main` bridge、init/fini 与 x64 write。普通 clone 的自定义栈探针通过。Box64 上游没有 clone3（435）实现，当前返回 ENOSYS；静态 `signal-ymm` 在新旧两种执行入口下都失败，不能记为信号验收通过。完整官方测试、完整信号/线程/回调矩阵、普通软件全集、产品切换和性能验收仍未完成。
 
 ## 能力边界
 
@@ -96,7 +87,7 @@ syscall 转换覆盖启动、映射、FD/管道/ioctl/sendfile、路径 namespac
 | x64 前端 | 整数、控制流、字符串、原子、x87/MMX、SSE/SSE2/SSSE3/SSE4、VEX 128 位、已映射 lane-wise 256 位 YMM、movemask/VPTEST 合并、widening、标量与 128 位广播、F/I 128 位跨 lane 排列/插入/提取、64 位立即数与 32 位动态跨 lane 排列、变量半部内排列、立即数 blend、逐 lane 变量移位、标量与打包精度转换、重复装载、MOVNT 对齐读写、掩码读写、VZERO、FXSAVE/FXRSTOR 与 XSAVE（x87|SSE|YMM）；完整 AVX/AVX2、更多 XSAVE 扩展、自修改代码检测和完整 Linux Hosted ABI 未实现 |
 | 代码缓存 | 进程内追加发布，满额整体回收后按需重编译（[Arena](hosted.md#取码与产物复用)），没有按热度的局部淘汰。持久层按编译器指纹、Target、入口 PC、完整 Source 与 deferred 记录保存 Artifact；Executor 后台异步载入本组，执行线程只查有界内存索引。当前可重定位无普通绝对数据地址依赖的 Artifact，控制出口与 CALL 目标、LR、本地 RET 续点、ADR/ADRP 和指令相对数据的 MOVZ/MOVK 序列随基址修补；普通绝对内存地址仍要求精确 PC，多块 bundle 尚未实现 |
 | 线程与进程 | Hosted Create/Start/停止、fork、clone/clone3、pthread、vfork、execve 已有验证；线程迁移、全部 clone 选项、信号/生命周期完整语义与非局部跳转未验收 |
-| 产品 | APK/Worker 未切换，仍使用 a64shim；产品 x64 入口仍是原版 Box64；完整 gVisor baseline 与产品普通软件均未在 shim 上验收 |
+| 产品 | Worker 已加载 `libshim.so`，API26 模拟器的 A64 BusyBox/executor 用例通过；产品 x64 资源入口仍是 Box64，真机安装受 MIUI 用户限制，尚未完成正式切换、完整 baseline 与产品普通软件验收 |
 
 ## 依赖
 
@@ -112,4 +103,4 @@ syscall 转换覆盖启动、映射、FD/管道/ioctl/sendfile、路径 namespac
 
 测试与诊断工具见 [shim/tools](../../shim/tools/README.md)。
 
-`shim/x64rt` 的 ELF 头与程序头解析使用 `goblin` 0.8.2，不维护手写的二进制字段读取器；运行时只负责映射、权限、初始执行状态和 ABI 语义。
+x64rt 的 ELF 解析、动态重定位、A64 库 wrapping 与 Linux ABI 由 Box64 的成熟实现提供；`src/gate.c` 只负责把这些事件交给 shim，不维护第二套装载器或符号表。

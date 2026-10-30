@@ -36,6 +36,11 @@ pub enum ExitKind {
     },
     /// 真正到达尚未实现的合法指令时报告能力错误；不是 guest SIGILL。
     UnsupportedInstruction,
+    /// x64 INT n（n 不为 3）；向量和指令长度随冷出口传递。
+    X64Interrupt {
+        vector: u8,
+        length: u8,
+    },
     /// x64 INT3 已保存下一条 RIP；报告 SIGTRAP/TRAP_BRKPT。
     X64Breakpoint,
     /// x64 非 canonical 控制目标或数据地址；保留本指令 PC。
@@ -56,9 +61,8 @@ pub enum ExitKind {
     /// shim 内部的排他单指令请求与完成，不交给 Sentry。
     AtomicBegin,
     AtomicComplete,
-    /// x64rt 的暂定 A64 进入/恢复门；由 Hosted 在同一任务内完成 ISA 切换。
+    /// x64rt 的暂定 A64 进入门；由 Hosted 在同一任务内完成 ISA 切换。
     X64rtEnter,
-    X64rtResume,
 }
 
 #[derive(
@@ -83,6 +87,7 @@ impl ExitKind {
             Self::UnsupportedInstruction => (9, 0),
             Self::X64GeneralProtection => (10, 0),
             Self::X64Breakpoint => (23, 0),
+            Self::X64Interrupt { vector, .. } => (24, vector as u64),
             Self::X64StackFault => (11, 0),
             Self::X64DivideError => (12, 0),
             Self::X64InvalidOperation => (17, 0),
@@ -94,7 +99,6 @@ impl ExitKind {
             Self::AtomicBegin => (13, 0),
             Self::AtomicComplete => (14, 0),
             Self::X64rtEnter => (15, 0),
-            Self::X64rtResume => (16, 0),
             Self::CacheInvalidate { address } => (
                 8,
                 match address {
@@ -110,7 +114,10 @@ impl ExitKind {
 
     #[inline]
     pub fn decode(value: u64) -> Result<(Self, u8), InvalidExit> {
-        if value >> 21 != 0 || (value & 255 != 8 && value >> 16 != 0) {
+        if (value & 255 == 24 && value >> 24 != 0)
+            || (value & 255 != 24 && value >> 21 != 0)
+            || (!matches!(value & 255, 8 | 24) && value >> 16 != 0)
+        {
             return Err(InvalidExit);
         }
         let kind = match value & 255 {
@@ -130,6 +137,10 @@ impl ExitKind {
             },
             9 => Self::UnsupportedInstruction,
             23 => Self::X64Breakpoint,
+            24 => Self::X64Interrupt {
+                vector: (value >> 16) as u8,
+                length: (value >> 8) as u8,
+            },
             10 => Self::X64GeneralProtection,
             11 => Self::X64StackFault,
             12 => Self::X64DivideError,
@@ -142,7 +153,6 @@ impl ExitKind {
             13 => Self::AtomicBegin,
             14 => Self::AtomicComplete,
             15 => Self::X64rtEnter,
-            16 => Self::X64rtResume,
             _ => return Err(InvalidExit),
         };
         let length = (value >> 8) as u8;
@@ -160,6 +170,7 @@ impl ExitKind {
                     | Self::X64Overflow
                     | Self::X64Underflow
                     | Self::X64DenormalOperand
+                    | Self::X64Interrupt { .. }
             ) && length == 0)
             || (matches!(
                 kind,
@@ -168,7 +179,6 @@ impl ExitKind {
                     | Self::CacheInvalidate { .. }
                     | Self::UnsupportedInstruction
                     | Self::X64rtEnter
-                    | Self::X64rtResume
             ) && length != 4)
         {
             return Err(InvalidExit);

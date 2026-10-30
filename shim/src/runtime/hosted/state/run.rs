@@ -52,15 +52,29 @@ impl State {
                 };
                 drop(permit);
                 match stop {
+                    Stop::Boundary(ExitKind::X64Interrupt { vector, length })
+                        if context.frame().isa() == Isa::X64 =>
+                    {
+                        self.x64rt_return(
+                            context.frame_mut(),
+                            crate::x64rt::X64rtEvent {
+                                exit: crate::x64rt::X64rtExit::Interrupt,
+                                detail: u64::from(vector) | (u64::from(length) << 8),
+                            },
+                        )?;
+                    }
                     Stop::Boundary(ExitKind::Syscall) if context.frame().isa() == Isa::X64 => {
                         self.x64rt_syscall(context.frame_mut())?;
                     }
-                    Stop::Boundary(kind @ (ExitKind::X64rtEnter | ExitKind::X64rtResume)) => {
+                    Stop::Boundary(kind @ ExitKind::X64rtEnter) => {
                         self.x64rt_transition(context.frame_mut(), kind)?;
                     }
                     Stop::Fault(fault) => {
-                        self.complete_fault(context, fault)?;
-                        break;
+                        if let Some(resumed) = self.complete_fault(context, fault)? {
+                            context = resumed;
+                        } else {
+                            break;
+                        }
                     }
                     Stop::Boundary(ExitKind::Syscall) => {
                         context.complete(stop)?;
@@ -71,8 +85,11 @@ impl State {
                         if let Some(stop) = context.poll_interrupt(execution, &self.control)? {
                             match stop {
                                 Stop::Fault(fault) => {
-                                    self.complete_fault(context, fault)?;
-                                    break;
+                                    if let Some(resumed) = self.complete_fault(context, fault)? {
+                                        context = resumed;
+                                    } else {
+                                        break;
+                                    }
                                 }
                                 Stop::Interrupted => {}
                                 Stop::Boundary(kind) => {
@@ -94,6 +111,16 @@ impl State {
                         self.invalidate_instruction(address)?;
                     }
                     Stop::Boundary(ExitKind::UnsupportedInstruction) => {
+                        if context.frame().isa() == Isa::X64 && context.frame().x64rt != 0 {
+                            self.x64rt_return(
+                                context.frame_mut(),
+                                crate::x64rt::X64rtEvent {
+                                    exit: crate::x64rt::X64rtExit::Unsupported,
+                                    detail: 0,
+                                },
+                            )?;
+                            continue;
+                        }
                         let pc = context.frame().pc;
                         let word = self
                             .space
@@ -118,23 +145,42 @@ impl State {
         Ok(())
     }
 
-    fn complete_fault(&self, mut context: Context<'_, '_>, fault: Fault) -> io::Result<()> {
+    /// Some 表示仅完成 ISA 切换并返回原 token；None 表示 Context 已完成。
+    fn complete_fault<'a, 'q>(
+        &self,
+        mut context: Context<'a, 'q>,
+        fault: Fault,
+    ) -> io::Result<Option<Context<'a, 'q>>> {
         if context.frame().isa() != Isa::A64 {
+            if let Some(event) = Self::x64rt_fault_event(&fault) {
+                self.x64rt_return(context.frame_mut(), event)?;
+                return Ok(Some(context));
+            }
             let control_interrupt = fault.signal() == libc::SIGCHLD && fault.code() == 0;
             if !control_interrupt
-                && !matches!(fault.signal(), libc::SIGSEGV | libc::SIGBUS | libc::SIGTRAP)
+                && !matches!(
+                    fault.signal(),
+                    libc::SIGSEGV | libc::SIGBUS | libc::SIGTRAP | libc::SIGILL | libc::SIGFPE
+                )
             {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
                     format!(
-                        "x64 signal ABI is not implemented: pc={:#x} signal={}",
+                        "x64 native signal cannot enter gate: pc={:#x} signal={}",
                         context.frame().pc,
                         fault.signal()
                     ),
                 ));
             }
-            self.x64rt_fault(context.frame_mut(), fault)?;
+            self.x64rt_return(
+                context.frame_mut(),
+                crate::x64rt::X64rtEvent {
+                    exit: crate::x64rt::X64rtExit::Retry,
+                    detail: 0,
+                },
+            )?;
         }
-        context.complete(Stop::Fault(fault))
+        context.complete(Stop::Fault(fault))?;
+        Ok(None)
     }
 }

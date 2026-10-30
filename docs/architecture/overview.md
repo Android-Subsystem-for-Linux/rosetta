@@ -2,7 +2,7 @@
 
 [文档目录](../README.md)
 
-Rosetta 在一个普通 Android 应用里运行 Linux 容器：不需要宿主 root、硬件虚拟化或系统修改。gVisor 的 Sentry 提供 Linux 内核语义，Rust 执行端让 guest 的 arm64 指令在 Android AMS 管理的普通进程里执行。x86_64 程序由原版 Box64 翻译为 arm64，再进入同一执行链。
+Rosetta 在一个普通 Android 应用里运行 Linux 容器：不需要宿主 root、硬件虚拟化或系统修改。gVisor 的 Sentry 提供 Linux 内核语义，Rust 执行端让 guest 的 arm64 指令在 Android AMS 管理的普通进程里执行。现行产品的 x86_64 路径仍由原版 Box64 提供；新 shim 的 x64rt 则把 Box64 的兼容层接到 shim 的单一 x64 执行引擎上。
 
 ## 执行端
 
@@ -14,7 +14,7 @@ Rosetta 在一个普通 Android 应用里运行 Linux 容器：不需要宿主 r
 | 文档 | [旧执行端文档](../a64shim/README.md) | [shim 概览](../shim/overview.md) |
 | 结束条件 | 切换并验收后，模块与文档一起删除 | 承接全部产品执行 |
 
-新 shim 的 x86_64 路径由自身 x64 前端译码并生成 A64，不经过 Box64；独立 x64rt 不加载 x64 动态链接器或 x64 运行库，没有 A64 Linux 库 wrapping，引用外部符号的动态程序在装载时明确报错，不能宣称官方测试通过。Box64 只属于现行 a64shim 产品路径，并作为新 shim 的只读功能与性能对照，见 [Box64](../x64/box64.md)。
+新 shim 的 x86_64 指令由自身 x64 前端直接译码并生成 A64。`shim/x64rt` 使用 Box64 的兼容层（装载器、A64 库 wrapping、ABI、回调、信号和线程），但不构建 Box64 的解释器或 dynarec；每次 x64 执行都经唯一的 HLT gate 交给 shim。`/sys/kernel/x64rt/rosetta` 动态链接 A64 glibc，wrapped 库也由 shim 的 A64 前端执行，不使用 x64 动态链接器或 x64 glibc。原版 Box64 仍是产品旧路径和完整功能/性能对照，见 [Box64](../x64/box64.md)。
 
 ## 设计原则
 

@@ -31,7 +31,10 @@ impl X64 {
                     kind: if vector == 3 {
                         ExitKind::X64Breakpoint
                     } else {
-                        ExitKind::X64GeneralProtection
+                        ExitKind::X64Interrupt {
+                            vector: vector as u8,
+                            length: self.instruction.len().to_const() as u8,
+                        }
                     },
                     target: Value::Immediate(if vector == 3 { self.next_pc() } else { self.pc }),
                     condition: None,

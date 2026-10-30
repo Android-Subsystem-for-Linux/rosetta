@@ -1,0 +1,170 @@
+//! x64rt 与 shim 之间的双向绑定生成，契约各自只在一处定义：
+//! - `header`：shim/abi/x64rt.rs 的 gate 常量与类型经 cbindgen 生成 x64rt 使用的 C 头文件；
+//! - `layout`：Box64 的 x64emu_t 按 x64rt 的实际编译命令预处理后经 bindgen 生成 Rust 布局。
+
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const USAGE: &str =
+    "usage: x64rt-bindings header OUTPUT.h | layout COMPILE_COMMANDS.json OUTPUT.rs [--check]";
+
+fn main() -> Result<()> {
+    let arguments: Vec<String> = env::args().skip(1).collect();
+    match arguments
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["header", output] => header(Path::new(output)),
+        ["layout", commands, output] => layout(Path::new(commands), Path::new(output), false),
+        ["layout", commands, output, "--check"] => {
+            layout(Path::new(commands), Path::new(output), true)
+        }
+        _ => bail!(USAGE),
+    }
+}
+
+fn header(output: &Path) -> Result<()> {
+    let abi = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../abi/x64rt.rs");
+    let config = cbindgen::Config {
+        language: cbindgen::Language::C,
+        include_guard: Some("X64RT_GATE_H".into()),
+        autogen_warning: Some(
+            "/* 由 shim/tools/x64rt-bindings 从 shim/abi/x64rt.rs 生成，不要手改。 */".into(),
+        ),
+        no_includes: true,
+        sys_includes: vec!["stdint.h".into()],
+        enumeration: cbindgen::EnumConfig {
+            prefix_with_name: true,
+            ..Default::default()
+        },
+        // gate 由 HLT 而不是导出函数连接，类型需要显式列出。
+        export: cbindgen::ExportConfig {
+            include: vec!["X64rtExit".into(), "X64rtEvent".into()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let bindings = cbindgen::Builder::new()
+        .with_config(config)
+        .with_src(&abi)
+        .generate()
+        .with_context(|| format!("cbindgen {}", abi.display()))?;
+    if let Some(parent) = output.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    bindings.write_to_file(output);
+    Ok(())
+}
+
+fn layout(commands: &Path, output: &Path, check: bool) -> Result<()> {
+    let preprocessed = preprocess(commands)?;
+    let bindings = bindgen::Builder::default()
+        .header_contents("x64emu_private.i", &preprocessed)
+        .clang_arg("--target=aarch64-unknown-linux-gnu")
+        .allowlist_type("x64emu_t")
+        .allowlist_type("siginfo_t")
+        .allowlist_type("reg64_t")
+        .allowlist_type("sse_regs_t")
+        .allowlist_type("mmx87_regs_t")
+        .allowlist_type("longdouble_t")
+        .allowlist_type("x64flags_t")
+        .allowlist_type("x87flags_t")
+        .allowlist_type("x87control_t")
+        .allowlist_type("mmxcontrol_t")
+        // 这些成员只占位，shim 不解释其内容；保留尺寸与对齐即可固定后续偏移。
+        .opaque_type("box64context_t")
+        .opaque_type("siginfo_t")
+        .opaque_type("JUMPBUFF")
+        .opaque_type("tlsdatasize_t")
+        .opaque_type("base_segment_t")
+        .opaque_type("x64test_t")
+        .opaque_type("forkpty_t")
+        .opaque_type("emu_flags_t")
+        // 位域联合体只按整字读写，不生成逐位访问器。
+        .opaque_type("x64flags_t")
+        .opaque_type("x87flags_t")
+        .opaque_type("x87control_t")
+        .opaque_type("mmxcontrol_t")
+        // 转换按生成的字段偏移读取字节，不调用 C union 的访问器。
+        .detect_include_paths(false)
+        .derive_debug(false)
+        .layout_tests(true)
+        .use_core()
+        .raw_line(
+            "// 由 shim/tools/x64rt-bindings 按 x64rt 构建的 x64emu.c 编译命令生成，不要手改。",
+        )
+        .generate()
+        .context("bindgen x64emu_t")?
+        .to_string()
+        // bindgen 为 1 字节对齐 union 生成的 repr(align(1)) 与其 packed 使用者
+        // 在 Rust 中冲突；去掉它不改变该 union 的实际对齐。
+        .replace("#[repr(align(1))]\n", "");
+    if check {
+        let current =
+            fs::read_to_string(output).with_context(|| format!("read {}", output.display()))?;
+        ensure!(
+            current == bindings,
+            "{} 与 x64rt 构建中的 x64emu_t 布局不一致，请重新生成",
+            output.display()
+        );
+        return Ok(());
+    }
+    fs::write(output, bindings).with_context(|| format!("write {}", output.display()))
+}
+
+/// 用 x64emu.c 的真实编译命令只做预处理，得到与 x64rt 相同目标、宏、头文件与包含
+/// 顺序的翻译单元；输出不含 #include，bindgen 不需要宿主系统头文件。
+fn preprocess(commands: &Path) -> Result<String> {
+    let entries: Vec<serde_json::Value> = serde_json::from_slice(
+        &fs::read(commands).with_context(|| format!("read {}", commands.display()))?,
+    )?;
+    let entry = entries
+        .iter()
+        .find(|entry| {
+            entry["file"]
+                .as_str()
+                .is_some_and(|file| file.ends_with("/src/emu/x64emu.c"))
+        })
+        .with_context(|| format!("{} 中没有 src/emu/x64emu.c", commands.display()))?;
+    let source = PathBuf::from(entry["file"].as_str().context("file")?);
+    let directory = entry["directory"].as_str().context("directory")?;
+    let mut words = match (&entry["arguments"], entry["command"].as_str()) {
+        (serde_json::Value::Array(values), _) => values
+            .iter()
+            .map(|value| value.as_str().map(str::to_owned).context("argument"))
+            .collect::<Result<Vec<_>>>()?,
+        (_, Some(command)) => shlex::split(command).context("parse compile command")?,
+        _ => bail!("compile command for {} is missing", source.display()),
+    };
+    let mut arguments = Vec::with_capacity(words.len());
+    let mut skip_output = false;
+    for word in words.drain(1..) {
+        if skip_output {
+            skip_output = false;
+        } else if word == "-o" {
+            skip_output = true;
+        } else if word != "-c" {
+            arguments.push(word);
+        }
+    }
+    let result = Command::new(&words[0])
+        .args(&arguments)
+        .args(["-E", "-P"])
+        .current_dir(directory)
+        .output()
+        .with_context(|| format!("spawn {}", words[0]))?;
+    ensure!(
+        result.status.success(),
+        "preprocess {}: {}\n{}",
+        source.display(),
+        result.status,
+        String::from_utf8_lossy(&result.stderr)
+    );
+    Ok(String::from_utf8(result.stdout)?)
+}

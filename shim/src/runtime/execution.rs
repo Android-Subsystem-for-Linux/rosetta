@@ -171,6 +171,9 @@ impl ExecutionThread {
 
     fn boundary(frame: &mut Frame, kind: ExitKind) -> io::Result<Stop> {
         frame.materialize_flags().map_err(io::Error::other)?;
+        if matches!(kind, ExitKind::X64Interrupt { .. }) {
+            return Ok(Stop::Boundary(kind));
+        }
         if kind == ExitKind::X64Breakpoint {
             if frame.isa() != crate::source::Isa::X64 {
                 return Err(io::Error::other("x64 breakpoint requires an x64 frame"));
