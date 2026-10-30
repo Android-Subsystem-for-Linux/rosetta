@@ -185,36 +185,28 @@ class ExecutorPressureTest {
     ) {
         val fixture = Fixture(this)
         try {
-            assertTrue(fixture.codeCache.deleteRecursively())
+            fixture.clearPersistentCache()
+            assertTrue(fixture.platformCache.deleteRecursively())
             val first = fixture.start()
-            val original = awaitCacheFiles(fixture.codeCache)
+            val original = awaitCacheFile(fixture.cacheDatabase)
             val second = fixture.start()
             fixture.exec(second)
             fixture.delete(first)
-            assertTrue("Container deletion removed shared cache", original.all { it.isFile })
-            assertTrue(
-                fixture.codeCache.listFiles().orEmpty().all {
-                    it.isDirectory && it.name.length == 32
-                },
-            )
-            assertTrue(fixture.codeCache.deleteRecursively())
+            assertTrue("Container deletion removed shared cache", original.isFile)
+            assertTrue(fixture.platformCache.deleteRecursively())
             fixture.exec(second)
             assertEquals(ContainerInfo.STATE_RUNNING, fixture.call { second.state().state })
             val replacement = fixture.start()
-            awaitCacheFiles(fixture.codeCache)
+            awaitCacheFile(fixture.cacheDatabase)
             fixture.exec(replacement)
         } finally {
             fixture.close()
         }
     }
 
-    private suspend fun awaitCacheFiles(directory: File): Set<File> = withTimeout(10.seconds) {
-        var files: Set<File>
-        do {
-            files = directory.walkTopDown().filter { it.isFile && it.extension == "cache" }.toSet()
-            if (files.isEmpty()) delay(20.milliseconds)
-        } while (files.isEmpty())
-        files
+    private suspend fun awaitCacheFile(file: File): File = withTimeout(10.seconds) {
+        while (!file.isFile || file.length() == 0L) delay(20.milliseconds)
+        file
     }
 
     @Test fun hostOwnershipIsSharedAndSurvivesContainerDeletion() = runBlocking(Dispatchers.IO) {
@@ -264,7 +256,8 @@ class ExecutorPressureTest {
 
     private class Fixture(scope: CoroutineScope) {
         private val app = InstrumentationRegistry.getInstrumentation().targetContext
-        val codeCache = File(app.codeCacheDir, "a64shim")
+        val cacheDatabase = app.getDatabasePath("cache.db")
+        val platformCache = app.codeCacheDir
         private val directory = File(app.cacheDir, "executor-pressure-" + UUID.randomUUID()).apply {
             mkdirs()
         }
@@ -275,6 +268,15 @@ class ExecutorPressureTest {
         val coordinator = SupervisorCoordinator(context, workers, database, scope)
         private val containers = mutableListOf<IContainer>()
         private val reservations = mutableListOf<Pair<WorkerId, String>>()
+
+        fun clearPersistentCache() {
+            listOf(
+                cacheDatabase,
+                File(cacheDatabase.path + "-wal"),
+                File(cacheDatabase.path + "-shm"),
+            ).forEach { it.deleteRecursively() }
+            check(!cacheDatabase.exists())
+        }
 
         suspend fun start(
             run: Boolean = true,

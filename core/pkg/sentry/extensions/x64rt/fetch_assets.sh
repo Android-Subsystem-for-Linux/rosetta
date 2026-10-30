@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 更新 assets 成品资源：不编译 Box64，下载 URL 与 sha256 钉死。
+# 更新 assets 成品资源：A64 glibc 使用钉死的 Debian 包，x64rt 由 Box64 源码与 shim gate 构建。
 # 构建前维护工具；不是产品运行时解包入口。
 # 用法: bash fetch_assets.sh [输出目录,默认 core/assets/files/x64rt]
 set -euo pipefail
@@ -47,12 +47,15 @@ extract_deb "$work/$GCC_DEB" "$work/libgcc"
 extract_deb "$work/$GCC_BASE_DEB" "$work/gcc-base"
 
 mkdir -p "$out/lib" "$out/licenses"
-cp "$work/box64/usr/bin/box64" "$out/rosetta"
-# 每次从原始成品开始，只适配资源树中的 ELF 装载元数据。
-# 先设置 RPATH 再扩展 interpreter，避免同时扩展导致 LOAD 段重叠。
-patchelf --page-size 65536 --force-rpath --set-rpath /sys/kernel/x64rt/lib "$out/rosetta"
-patchelf --page-size 65536 \
-  --set-interpreter /sys/kernel/x64rt/lib/ld-linux-aarch64.so.1 "$out/rosetta"
+repo=$(cd "$(dirname "$0")/../../../../.." && pwd)
+python3 "$repo/shim/x64rt/tools/build.py" "$work/x64rt-build"
+cp "$work/x64rt-build/build/rosetta" "$out/rosetta"
+# 资源只保留运行时内容；dynsym 必须保留给 Box64 的 wrapped 符号解析。
+sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}
+ndk_version=$(sed -n 's/^ndkVersion=//p' "$repo/gradle.properties")
+prebuilt=$(find "$sdk/ndk/$ndk_version/toolchains/llvm/prebuilt" -mindepth 1 -maxdepth 1 -type d | head -1)
+"$prebuilt/bin/llvm-objcopy" --strip-all "$out/rosetta" "$work/rosetta.stripped"
+mv "$work/rosetta.stripped" "$out/rosetta"
 cp "$work/box64/etc/box64.box64rc" "$out/lib/box64rc"
 cp "$work/box64/usr/share/doc/box64/copyright" "$out/licenses/box64"
 for f in ld-linux-aarch64.so.1 libc.so.6 libdl.so.2 libm.so.6 libmvec.so.1 \
@@ -65,11 +68,10 @@ cp "$work/glibc/usr/share/doc/libc6/copyright" "$out/licenses/libc6"
 cp "$work/gcc-base/usr/share/doc/gcc-16-base/copyright" "$out/licenses/libgcc"
 
 cat > "$out/REVISION" <<'EOF'
-box64 0.4.3-3+dfsg-1 (Debian arm64 预编译成品; 官方源码 e2345d735af36f7915ab861a55b489d69f2350c7)
-package=https://deb.debian.org/debian/pool/main/b/box64/box64_0.4.3-3+dfsg-1_arm64.deb
-package-sha256=136cf47a54345d180cdcdb61ac320717d50047d6c0d13ca5e3f6335cd7e1bdbf
+x64rt=Box64 mainobj + shim HLT gate (source-built; no Box64 interpreter or dynarec)
+box64-source=e2345d735af36f7915ab861a55b489d69f2350c7; 官方源码 e2345d735af36f7915ab861a55b489d69f2350c7
 interpreter=/sys/kernel/x64rt/lib/ld-linux-aarch64.so.1; DT_RPATH=/sys/kernel/x64rt/lib
-仅调整 ELF 装载元数据，不维护 Box64 源码或构建。
+A64 wrapped libraries execute through shim's A64 frontend; no x64 ld-linux or x64 glibc.
 glibc 2.44-2 (Debian arm64 libc6 闭包; ELF 自包含装载,不注入 LD_LIBRARY_PATH)
 libgcc-s1 16.2.0-3 (Debian arm64; glibc pthread 退出/取消的延迟依赖)
 EOF

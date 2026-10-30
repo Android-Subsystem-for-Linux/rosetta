@@ -3,8 +3,8 @@ package com.github.rosetta.workers
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Parcelable
-import com.github.rosetta.a64shim.Executor
 import com.github.rosetta.proto.hosted.ExecutorReady as ReadyMetadata
+import com.github.rosetta.shim.Executor
 import com.github.rosetta.workers.parcel.ExecutorBootstrap
 import com.github.rosetta.workers.parcel.ExecutorReady
 import com.github.rosetta.workers.parcel.RoleKey

@@ -69,8 +69,8 @@ flowchart TB
 | Go 工具 | `tools/protogen`、`tools/golangci` | 独立 Go 模块固定 buf、protoc 插件与 golangci-lint 版本,不污染 `core/go.mod`;编译到 `core/build/go-tools` |
 | gomobile | `:core` 的 `bind<Variant>Gomobile` | 每个变体生成一份 AAR 与源码 Jar;Java、JNI 与 consumer ProGuard 由 AGP 公开 API 接入 |
 | Rust（APK 现行） | `a64shim/Cargo.toml` | workspace 包含产品 crate `a64shim`、设备探针 `probes` 与 `tools/uniffi-bindgen`,共用一份 `Cargo.lock` 与 profile |
-| Rust（shim） | `shim/Cargo.toml`、`shim/build.gradle.kts` | `settings.gradle.kts` 包含 `:shim`；`check` 运行宿主 `cargo test` 与 `tools/abi/generate.py --check`。dev profile `opt-level = 2`，release `lto = true`、`codegen-units = 1`。APK 切换前不打包进 APK |
-| C（x64rt） | `shim/x64rt/tools/build.py`、`cmake/` | 复制只读 Box64 源码到构建目录，复用其 CMake 的 `mainobj`，链接 `src/gate.c` 生成动态 A64 glibc `rosetta`；`:shim:x64rtTest` 检查实际 C 构建和 bindgen 布局，`tools/build-test-input.py` 生成 Hosted 输入。尚未进入 APK 资源或 binfmt 产品入口 |
+| Rust（shim） | `shim/Cargo.toml`、`shim/build.gradle.kts` | `settings.gradle.kts` 包含 `:shim`；`check` 运行宿主 `cargo test` 与 `tools/abi/generate.py --check`。dev profile `opt-level = 2`，release `lto = true`、`codegen-units = 1`。workers 已接入该 Android 库；正式产品验收尚未完成 |
+| C（x64rt） | `shim/x64rt/tools/build.py`、`cmake/` | 复制只读 Box64 源码到构建目录，复用其 CMake 的 `mainobj`，链接 `src/gate.c` 生成动态 A64 glibc `rosetta`；`:shim:x64rtTest` 检查实际 C 构建和 bindgen 布局，`tools/build-test-input.py` 生成 Hosted 输入。已进入试验性 APK 资源与 binfmt 入口，正式切换验收尚未完成 |
 | UniFFI | `a64shim/CMakeLists.txt` | 从同一个 `liba64shim.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源,见 [Protobuf 生成](protobuf.md) |

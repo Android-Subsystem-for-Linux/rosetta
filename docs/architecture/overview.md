@@ -10,7 +10,7 @@ Rosetta 在一个普通 Android 应用里运行 Linux 容器：不需要宿主 r
 
 | | a64shim（旧） | shim（新） |
 |---|---|---|
-| APK 当前使用 | 是 | 否，APK 切换尚未落地 |
+| APK 当前使用 | 否，保留作只读对照 | 是，workers 已接入；完整验收尚未完成 |
 | 文档 | [旧执行端文档](../a64shim/README.md) | [shim 概览](../shim/overview.md) |
 | 结束条件 | 切换并验收后，模块与文档一起删除 | 承接全部产品执行 |
 

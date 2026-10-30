@@ -77,7 +77,7 @@ dependencies {
     /* core 提供 gomobile 生成的 Java 类和唯一 libgojni.so。 */
     implementation(project(":core"))
     api(project(":proto")) // ExecutorReady/Bootstrap expose generated PB types in their public API.
-    implementation(project(":a64shim")) // executor 角色的 rust cdylib 与 uniffi 绑定
+    implementation(project(":shim")) // executor 角色的 rust cdylib 与 uniffi 绑定
     implementation(project(":annotations")) // @RosettaProcess 注解(独立模块)
 
     // UniFFI uses JNA only when an executor initializes its native binding.

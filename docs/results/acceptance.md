@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [验收契约](../development/validation.md) · [Box64 官方测试](../development/x64-validation.md)
 
-除“新 shim 的 Hosted 验证”外，以下结果都属于旧执行端 a64shim 的 debug APK；产品切换到 shim 后需按[验收契约](../development/validation.md)重新执行。
+除“新 shim 的 Hosted 验证”和“新 shim 的产品验证”外，以下结果都属于旧执行端 a64shim 的 debug APK；产品切换到 shim 后需按[验收契约](../development/validation.md)重新执行。
 
 ## 新 shim 的 Hosted 验证
 
@@ -19,6 +19,16 @@
 另有固定 CPU7、Cargo release 的独立库测试：889 个真机执行测试中 805 项通过、84 项按文档条件 ignored、0 失败，含 YMM、XSAVE、BRK 恢复、持久缓存与全部其它指令/运行时测试。本轮使用 `--no-emission`，不记作全量逐指令反汇编，也不构成产品性能结论。
 
 这些结果只说明上述输入在独立 Hosted 环境成立，不能折算为普通软件全集或产品验收完成。原始 stdout、退出码、参考 diff 和产物 SHA-256 保存在被忽略的 `tests/build/reports/`，文档不链接实验中间物。
+
+## 新 shim 的产品验证
+
+条件：API36.1 ARM64 模拟器、debug APK、workers 使用 shim、x64rt 使用 Box64 兼容层加 shim gate；真机安装仍被 MIUI `INSTALL_FAILED_USER_RESTRICTED` 拒绝，因此没有真机 Worker 结果。模拟器只证明正确性，不作为性能结果。
+
+| 范围 | 当前结果 |
+|---|---|
+| 产品 x64 官方测试 | 通过实际安装 APK 与现有产品 runner 执行原版 Box64 CTest，34/34 通过；测试件、参数、参考输出和判定规则未修改 |
+| ExecutorPressure | 7/7 通过：失败 exec 重试、失败 init 回收、共享宿主 inode、idle 复用与替换、组件压力、持久缓存生命周期均通过；缓存测试按 shim 的 `databases/cache.db` 核对 |
+| 未覆盖 | 完整 ARM64 256 项 baseline、普通软件全集、x64 gVisor 诊断、真机 Worker/UniFFI 接缝、正式切换与分层性能 |
 
 ## 新 shim 的 Worker 验证
 

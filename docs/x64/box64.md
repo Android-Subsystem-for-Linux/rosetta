@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [运行资源](../runtime/assets.md) · [Box64 官方测试](../development/x64-validation.md)
 
-容器里的 x86_64 ELF 由原版 Box64 成品运行。Box64 本身是普通的 A64 Linux 程序：既有 binfmt 规则识别 x86_64 ELF，交给 `/sys/kernel/x64rt/rosetta`；Box64 把 x64 代码翻译成 A64，再由执行端像其他 A64 guest 一样执行。项目不维护 Box64 fork、补丁或产品编译任务。
+容器里的 x86_64 ELF 由 `/sys/kernel/x64rt/rosetta` 启动。当前 shim 产品的 rosetta 由 Box64 的 `mainobj` 兼容层加本项目 gate 构成：Box64 负责 ELF、A64 库 wrapping、Linux ABI、回调、信号和线程，shim 直接译码 x64 并生成 A64；不再使用 Box64 的解释器或 dynarec。原版 Box64 成品保留作完整功能与性能对照。
 
 ```mermaid
 flowchart LR
@@ -14,15 +14,15 @@ flowchart LR
     E <-->|"systrap"| K["Sentry"]
 ```
 
-Box64 属于现行 a64shim 产品路径（[执行端状态](../architecture/overview.md#执行端)），也是新 shim 的只读功能与性能对照。新 shim 的 [x64 前端](../shim/overview.md#x86_64-前端)直接译码 x86_64，不把 Box64 作为 guest 接入，也不调用其私有入口或把它当作缺失能力的回退。
+原版 Box64 属于旧 a64shim 产品路径，当前只作只读功能与性能对照。新 shim 的 [x64 前端](../shim/overview.md#x86_64-前端)直接译码 x86_64；x64rt 复用 Box64 的兼容层，但不把它的执行引擎作为回退。
 
-## 成品与固定版本
+## 资源与固定版本
 
-产品使用 Debian 的通用 ARM64 预编译成品 `box64_0.4.3-3+dfsg-1_arm64.deb`。`third_party/box64` 子模块固定到对应的[上游源码](https://github.com/ptitSeb/box64/tree/e2345d735af36f7915ab861a55b489d69f2350c7)，提供原版测试件、参考输出与 CTest 声明，并用于核对版本行为。
+x64rt 的兼容层由 `third_party/box64` 固定到[上游源码](https://github.com/ptitSeb/box64/tree/e2345d735af36f7915ab861a55b489d69f2350c7)构建，A64 glibc 与 libgcc 使用固定 Debian arm64 包。上游同时提供原版测试件、参考输出与 CTest 声明，用于核对兼容行为；原版 Box64 成品不作为 shim 的执行回退。
 
 ```mermaid
 flowchart TB
-    Package["固定版本预编译包"] --> Prepare["下载 / SHA-256 校验<br/>适配 ELF 装载元数据"]
+    Package["固定版本源码与运行库包"] --> Prepare["下载校验 / 构建 mainobj + gate<br/>适配 ELF 装载元数据"]
     Prepare --> Assets["core/assets/files/x64rt<br/>Box64 / 运行库 / 配置 / 许可证"]
     Assets --> APK["AGP 直接打包静态 assets"]
     APK --> API["运行时 APK assets API"]
@@ -32,7 +32,7 @@ flowchart TB
 
 | 项目 | 契约 |
 |---|---|
-| 更新入口 | `fetch_assets.sh` 是开发机手动维护资源的脚本，只下载成品；不接入 APK 构建，不编译 Box64 |
+| 更新入口 | `fetch_assets.sh` 是开发机手动维护资源的脚本：下载并校验 A64 glibc，按固定 Box64 源码构建 mainobj + shim gate；不接入每次 APK 构建 |
 | 包校验 | 原始下载 URL、版本与 SHA-256 固定；资源 `REVISION` 记录来源，`SHA256SUMS` 校验实际载荷 |
 | 运行库 | 固定 glibc `2.44-2`、libgcc-s1 `16.2.0-3`，保留 pthread 退出/取消延迟装载的 `libgcc_s.so.1` 与许可证 |
 | 打包与运行 | Debug、Release 共用同一 `core/assets/files` 源目录；运行时只经 APK assets API 装入 guest 内存文件系统，挂载方式见[运行资源挂载](../runtime/assets.md#运行资源挂载) |
@@ -41,7 +41,7 @@ flowchart TB
 
 ## 装载适配
 
-从原始包开始，只改 ELF 装载元数据：interpreter 设为 `/sys/kernel/x64rt/lib/ld-linux-aarch64.so.1`，`DT_RPATH` 设为同目录；不改可执行代码。Box64 包装 x64 `execve` 时会直接以空环境重启 A64 Box64，内核不再匹配 x64 binfmt；因此原生库必须在空环境下也能装载，不靠注入 guest 的 `LD_LIBRARY_PATH`。guest 自己的库搜索变量保留原值。
+rosetta 的 interpreter 设为 `/sys/kernel/x64rt/lib/ld-linux-aarch64.so.1`，`DT_RPATH` 设为同目录；构建保留 Box64 的兼容层而替换执行入口。wrapped A64 库由 shim 的 A64 前端执行，x64 未 wrapped 库由 Box64 装载器处理，不使用 x64 动态链接器或 x64 glibc。Box64 包装 x64 `execve` 时会直接以空环境重启 A64 rosetta，因此原生库必须在空环境下也能装载，不靠注入 guest 的 `LD_LIBRARY_PATH`。guest 自己的库搜索变量保留原值。
 
 Box64 把生成代码与管理数据放进同一块可执行分配（[布局](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/dynarec_native.c#L759-L784)、[RWX 分配](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/custommem.c#L1780-L1838)）。修改同页数据不等于修改指令；执行端按 guest 的 cache 维护与源码一致性契约处理，不信任或跳过 Box64 身份。
 
