@@ -13,12 +13,6 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
     parser.add_argument("--zig", default="zig")
-    parser.add_argument(
-        "--x64-runtime",
-        type=Path,
-        default=Path("tests/build/upstream/x86_64"),
-        help="原始 x64 ld-linux/libc 运行库目录",
-    )
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[3]
     output = args.output.resolve()
@@ -63,7 +57,13 @@ def main():
         repo / "shim/x64rt/target/aarch64-unknown-linux-musl/release/x64rt",
         rootfs / "rosetta",
     )
-    for name, source in [("guest", "write_exit.s"), ("bss", "bss_exit.s")]:
+    for name, source in [
+        ("guest", "write_exit.s"),
+        ("bss", "bss_exit.s"),
+        ("brk", "brk_exit.s"),
+        ("clone-stack", "clone_stack.s"),
+        ("signal-ymm", "signal_ymm.s"),
+    ]:
         run(
             [
                 args.zig,
@@ -81,17 +81,6 @@ def main():
             ],
             cwd=repo,
         )
-    shutil.copy2(repo / "third_party/box64/tests/test01", rootfs / "dynamic")
-    runtime = (repo / args.x64_runtime).resolve()
-    if not runtime.is_dir():
-        raise FileNotFoundError(f"x64 runtime input not found: {runtime}")
-    shutil.copytree(runtime / "lib64", rootfs / "lib64", dirs_exist_ok=True)
-    shutil.copytree(
-        runtime / "lib/x86_64-linux-gnu",
-        rootfs / "lib/x86_64-linux-gnu",
-        dirs_exist_ok=True,
-    )
-
     def sha256(path):
         return hashlib.sha256(path.read_bytes()).hexdigest()
 

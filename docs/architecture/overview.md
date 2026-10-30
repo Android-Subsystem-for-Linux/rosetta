@@ -14,7 +14,7 @@ Rosetta 在一个普通 Android 应用里运行 Linux 容器：不需要宿主 r
 | 文档 | [旧执行端文档](../a64shim/README.md) | [shim 概览](../shim/overview.md) |
 | 结束条件 | 切换并验收后，模块与文档一起删除 | 承接全部产品执行 |
 
-新 shim 的 x86_64 路径由自身 x64 前端译码并生成 A64，不经过 Box64；独立 x64rt 已跑通静态 ET_EXEC 的装载、缺页恢复和 write/exit，动态 ELF 与普通 Linux 程序仍未完成。Box64 只属于现行 a64shim 产品路径，并作为新 shim 的只读功能与性能对照，见 [Box64](../x64/box64.md)。当前验收结果见[验收结果](../results/acceptance.md)。
+新 shim 的 x86_64 路径由自身 x64 前端译码并生成 A64，不经过 Box64；独立 x64rt 不加载 x64 动态链接器或 x64 运行库，没有 A64 Linux 库 wrapping，引用外部符号的动态程序在装载时明确报错，不能宣称官方测试通过。Box64 只属于现行 a64shim 产品路径，并作为新 shim 的只读功能与性能对照，见 [Box64](../x64/box64.md)。
 
 ## 设计原则
 

@@ -1,5 +1,5 @@
 //! x64 ELF 的真实 guest 文件映射、load bias、bss 与最终页权限。
-use crate::elf::{Image, LoadSegment};
+use crate::elf::{DynamicRelocation, Image, LoadSegment, RelocationValue};
 use goblin::elf::header::ET_DYN;
 use std::{fs::File, io::Read, os::fd::AsRawFd, path::Path};
 
@@ -13,25 +13,25 @@ pub struct MappedImage {
     pub phdr: u64,
     pub phent: u16,
     pub phnum: u16,
-    pub load_bias: u64,
-    pub interpreter: Option<String>,
+    pub program_break: u64,
 }
 
 impl Loader {
     pub fn open(path: &Path) -> Result<Self, String> {
-        let mut file =
-            File::open(path).map_err(|error| format!("open {}: {error}", path.display()))?;
+        let file = File::open(path).map_err(|error| format!("open {}: {error}", path.display()))?;
+        Self::from_file(file, path)
+    }
+
+    pub fn from_file(mut file: File, display: &Path) -> Result<Self, String> {
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)
-            .map_err(|error| format!("read {}: {error}", path.display()))?;
-        let image = Image::parse(&bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+            .map_err(|error| format!("read {}: {error}", display.display()))?;
+        let image =
+            Image::parse(&bytes).map_err(|error| format!("{}: {error}", display.display()))?;
         Ok(Self { file, image })
     }
 
-    pub fn map(self, allow_uninterpreted: bool) -> Result<MappedImage, String> {
-        if !allow_uninterpreted && self.image.kind == ET_DYN && self.image.interpreter.is_none() {
-            return Err("ET_DYN without PT_INTERP is not implemented".into());
-        }
+    pub fn map(self) -> Result<MappedImage, String> {
         let (first, last, alignment) = self.image.span()?;
         let base = if self.image.kind == ET_DYN {
             self.reserve_dynamic(first, last, alignment)?
@@ -41,8 +41,13 @@ impl Loader {
         let bias = base
             .checked_sub(first)
             .ok_or_else(|| format!("ET_DYN base {base:#x} is below {first:#x}"))?;
+        let program_break = last.checked_add(bias).ok_or("program break overflows")?;
         for segment in &self.image.segments {
             self.map_segment(segment, bias)?;
+        }
+        self.apply_relocations(bias)?;
+        for segment in &self.image.segments {
+            self.protect_segment(segment, bias)?;
         }
         Ok(MappedImage {
             entry: self
@@ -53,8 +58,7 @@ impl Loader {
             phdr: self.image.phdr.checked_add(bias).ok_or("phdr overflows")?,
             phent: self.image.phent,
             phnum: self.image.phnum,
-            load_bias: bias,
-            interpreter: self.image.interpreter.clone(),
+            program_break,
         })
     }
 
@@ -161,21 +165,6 @@ impl Loader {
         let length =
             usize::try_from(end - start).map_err(|_| "PT_LOAD is too large".to_string())?;
         let file_offset = Image::align_down(segment.offset);
-        let mut protection = 0;
-        if segment.flags & 4 != 0 {
-            protection |= libc::PROT_READ;
-        }
-        if segment.flags & 2 != 0 {
-            protection |= libc::PROT_WRITE;
-        }
-        if segment.flags & 1 != 0 {
-            protection |= libc::PROT_EXEC;
-        }
-        let initial_protection = if segment.memsz > segment.filesz {
-            libc::PROT_READ | libc::PROT_WRITE
-        } else {
-            protection
-        };
         let anonymous = segment.filesz == 0;
         let flags =
             libc::MAP_PRIVATE | libc::MAP_FIXED | if anonymous { libc::MAP_ANONYMOUS } else { 0 };
@@ -189,7 +178,7 @@ impl Loader {
             libc::mmap(
                 start as *mut libc::c_void,
                 length,
-                initial_protection,
+                libc::PROT_READ | libc::PROT_WRITE,
                 flags,
                 fd,
                 offset,
@@ -242,14 +231,90 @@ impl Loader {
                 );
             }
         }
-        if initial_protection != protection {
-            // SAFETY: 范围仍属于本次PT_LOAD，最终权限与ELF p_flags一致。
-            if unsafe { libc::mprotect(start as *mut libc::c_void, length, protection) } != 0 {
-                return Err(format!(
-                    "mprotect PT_LOAD {start:#x}: {}",
-                    std::io::Error::last_os_error()
-                ));
+        Ok(())
+    }
+
+    fn apply_relocations(&self, bias: u64) -> Result<(), String> {
+        for relocation in &self.image.relocations {
+            match self.image.relocation_value(relocation, bias, |_| None)? {
+                RelocationValue::None => {}
+                RelocationValue::Absolute(value) => {
+                    self.write_relocation(relocation, bias, &value.to_le_bytes())?;
+                }
+                RelocationValue::Relative(value) => {
+                    self.write_relocation(relocation, bias, &value.to_le_bytes())?;
+                }
             }
+        }
+        Ok(())
+    }
+
+    fn write_relocation(
+        &self,
+        relocation: &DynamicRelocation,
+        bias: u64,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let end = relocation
+            .offset
+            .checked_add(bytes.len() as u64)
+            .ok_or("relocation target overflows")?;
+        let mapped = self.image.segments.iter().any(|segment| {
+            relocation.offset >= segment.vaddr
+                && segment
+                    .vaddr
+                    .checked_add(segment.memsz)
+                    .is_some_and(|segment_end| end <= segment_end)
+        });
+        if !mapped {
+            return Err(format!(
+                "relocation target is outside PT_LOAD: offset={:#x} size={}",
+                relocation.offset,
+                bytes.len()
+            ));
+        }
+        let address = relocation
+            .offset
+            .checked_add(bias)
+            .ok_or("relocated address overflows")?;
+        // SAFETY: 目标区间已核对在本次装载的PT_LOAD内；最终页权限恢复前全部映射可写。
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), address as *mut u8, bytes.len());
+        }
+        Ok(())
+    }
+
+    fn protect_segment(&self, segment: &LoadSegment, bias: u64) -> Result<(), String> {
+        if segment.memsz == 0 {
+            return Ok(());
+        }
+        let vaddr = segment
+            .vaddr
+            .checked_add(bias)
+            .ok_or("segment protection address overflows")?;
+        let start = Image::align_down(vaddr);
+        let end = Image::align_up(
+            vaddr
+                .checked_add(segment.memsz)
+                .ok_or("segment protection end overflows")?,
+        )?;
+        let length = usize::try_from(end - start).map_err(|_| "PT_LOAD is too large")?;
+        let mut protection = 0;
+        if segment.flags & 4 != 0 {
+            protection |= libc::PROT_READ;
+        }
+        if segment.flags & 2 != 0 {
+            protection |= libc::PROT_WRITE;
+        }
+        if segment.flags & 1 != 0 {
+            protection |= libc::PROT_EXEC;
+        }
+        // SAFETY: 范围属于本次成功映射的PT_LOAD；重定位已结束，恢复ELF声明的最终权限。
+        if unsafe { libc::mprotect(start as *mut libc::c_void, length, protection) } != 0 {
+            return Err(format!(
+                "mprotect PT_LOAD {start:#x}: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         Ok(())
     }

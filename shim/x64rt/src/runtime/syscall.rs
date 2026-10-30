@@ -1,4 +1,8 @@
 //! x86_64 Linux syscall 到当前 A64 guest 的编号、标志和返回布局转换。
+mod file;
+mod time;
+mod wait;
+
 use crate::abi::{X64RT_RAX, X64rtControl};
 use zerocopy::{Immutable, IntoBytes};
 
@@ -10,23 +14,19 @@ const R8: usize = 8;
 const R9: usize = 9;
 const FS: usize = 2;
 const GS: usize = 3;
-const X64_AT_FDCWD: i32 = -100;
-const X64_AT_SYMLINK_NOFOLLOW: u64 = 0x100;
+pub(super) const X64_AT_FDCWD: i32 = -100;
+pub(super) const X64_AT_SYMLINK_NOFOLLOW: u64 = 0x100;
 const X64_MAP_32BIT: u64 = 0x40;
-const X64_O_DIRECT: u64 = 0x4000;
-const X64_O_LARGEFILE: u64 = 0x8000;
-const X64_O_DIRECTORY: u64 = 0x10000;
-const X64_O_NOFOLLOW: u64 = 0x20000;
 const ARCH_SET_GS: u64 = 0x1001;
 const ARCH_SET_FS: u64 = 0x1002;
 const ARCH_GET_FS: u64 = 0x1003;
 const ARCH_GET_GS: u64 = 0x1004;
 const ARCH_GET_CPUID: u64 = 0x1011;
-const MAX_X64_USER_ADDRESS: u64 = 0x0000_7fff_ffff_ffff;
+pub(super) const MAX_X64_USER_ADDRESS: u64 = 0x0000_7fff_ffff_ffff;
 
-type Result = core::result::Result<u64, i64>;
+pub(super) type Result = core::result::Result<u64, i64>;
 
-fn error_number(number: i32) -> i64 {
+pub(super) fn error_number(number: i32) -> i64 {
     -i64::from(number)
 }
 
@@ -38,43 +38,186 @@ fn direct_number(number: u32) -> Option<libc::c_long> {
         8 => libc::SYS_lseek,
         10 => libc::SYS_mprotect,
         11 => libc::SYS_munmap,
-        12 => libc::SYS_brk,
+        16 => libc::SYS_ioctl,
         17 => libc::SYS_pread64,
         18 => libc::SYS_pwrite64,
         19 => libc::SYS_readv,
         20 => libc::SYS_writev,
         24 => libc::SYS_sched_yield,
         25 => libc::SYS_mremap,
+        26 => libc::SYS_msync,
+        27 => libc::SYS_mincore,
         28 => libc::SYS_madvise,
+        29 => libc::SYS_shmget,
+        30 => libc::SYS_shmat,
+        31 => libc::SYS_shmctl,
         32 => libc::SYS_dup,
         35 => libc::SYS_nanosleep,
+        36 => libc::SYS_getitimer,
+        38 => libc::SYS_setitimer,
         39 => libc::SYS_getpid,
-        60 => libc::SYS_exit,
+        40 => libc::SYS_sendfile,
+        41 => libc::SYS_socket,
+        42 => libc::SYS_connect,
+        44 => libc::SYS_sendto,
+        45 => libc::SYS_recvfrom,
+        46 => libc::SYS_sendmsg,
+        47 => libc::SYS_recvmsg,
+        48 => libc::SYS_shutdown,
+        49 => libc::SYS_bind,
+        50 => libc::SYS_listen,
+        51 => libc::SYS_getsockname,
+        52 => libc::SYS_getpeername,
+        53 => libc::SYS_socketpair,
+        54 => libc::SYS_setsockopt,
+        55 => libc::SYS_getsockopt,
+        62 => libc::SYS_kill,
+        64 => libc::SYS_semget,
+        65 => libc::SYS_semop,
+        66 => libc::SYS_semctl,
+        67 => libc::SYS_shmdt,
+        73 => libc::SYS_flock,
+        74 => libc::SYS_fsync,
+        75 => libc::SYS_fdatasync,
+        76 => libc::SYS_truncate,
+        77 => libc::SYS_ftruncate,
         231 => libc::SYS_exit_group,
+        234 => libc::SYS_tgkill,
         79 => libc::SYS_getcwd,
+        80 => libc::SYS_chdir,
+        81 => libc::SYS_fchdir,
+        91 => libc::SYS_fchmod,
+        93 => libc::SYS_fchown,
+        95 => libc::SYS_umask,
+        96 => libc::SYS_gettimeofday,
+        97 => libc::SYS_getrlimit,
+        98 => libc::SYS_getrusage,
+        99 => libc::SYS_sysinfo,
+        100 => libc::SYS_times,
         102 => libc::SYS_getuid,
         104 => libc::SYS_getgid,
+        105 => libc::SYS_setuid,
+        106 => libc::SYS_setgid,
         107 => libc::SYS_geteuid,
         108 => libc::SYS_getegid,
+        109 => libc::SYS_setpgid,
         110 => libc::SYS_getppid,
+        112 => libc::SYS_setsid,
+        113 => libc::SYS_setreuid,
+        114 => libc::SYS_setregid,
+        115 => libc::SYS_getgroups,
+        116 => libc::SYS_setgroups,
+        117 => libc::SYS_setresuid,
+        118 => libc::SYS_getresuid,
+        119 => libc::SYS_setresgid,
+        120 => libc::SYS_getresgid,
+        121 => libc::SYS_getpgid,
+        122 => libc::SYS_setfsuid,
+        123 => libc::SYS_setfsgid,
+        124 => libc::SYS_getsid,
+        125 => libc::SYS_capget,
+        126 => libc::SYS_capset,
+        129 => libc::SYS_rt_sigqueueinfo,
+        135 => libc::SYS_personality,
+        137 => libc::SYS_statfs,
+        138 => libc::SYS_fstatfs,
+        142 => libc::SYS_sched_setparam,
+        143 => libc::SYS_sched_getparam,
+        144 => libc::SYS_sched_setscheduler,
+        145 => libc::SYS_sched_getscheduler,
+        146 => libc::SYS_sched_get_priority_max,
+        147 => libc::SYS_sched_get_priority_min,
+        148 => libc::SYS_sched_rr_get_interval,
+        149 => libc::SYS_mlock,
+        150 => libc::SYS_munlock,
+        151 => libc::SYS_mlockall,
+        152 => libc::SYS_munlockall,
+        157 => libc::SYS_prctl,
+        160 => libc::SYS_setrlimit,
         186 => libc::SYS_gettid,
+        187 => libc::SYS_readahead,
         202 => libc::SYS_futex,
+        203 => libc::SYS_sched_setaffinity,
+        204 => libc::SYS_sched_getaffinity,
         217 => libc::SYS_getdents64,
+        220 => libc::SYS_semtimedop,
+        221 => libc::SYS_fadvise64,
+        222 => libc::SYS_timer_create,
+        223 => libc::SYS_timer_settime,
+        224 => libc::SYS_timer_gettime,
+        225 => libc::SYS_timer_getoverrun,
+        226 => libc::SYS_timer_delete,
         218 => libc::SYS_set_tid_address,
         228 => libc::SYS_clock_gettime,
+        229 => libc::SYS_clock_getres,
         230 => libc::SYS_clock_nanosleep,
+        240 => libc::SYS_mq_open,
+        241 => libc::SYS_mq_unlink,
+        242 => libc::SYS_mq_timedsend,
+        243 => libc::SYS_mq_timedreceive,
+        244 => libc::SYS_mq_notify,
+        245 => libc::SYS_mq_getsetattr,
+        254 => libc::SYS_inotify_add_watch,
+        255 => libc::SYS_inotify_rm_watch,
+        259 => libc::SYS_mknodat,
         267 => libc::SYS_readlinkat,
         269 => libc::SYS_faccessat,
+        270 => libc::SYS_pselect6,
+        271 => libc::SYS_ppoll,
         273 => libc::SYS_set_robust_list,
+        274 => libc::SYS_get_robust_list,
+        275 => libc::SYS_splice,
+        276 => libc::SYS_tee,
+        277 => libc::SYS_sync_file_range,
+        278 => libc::SYS_vmsplice,
+        280 => libc::SYS_utimensat,
+        283 => libc::SYS_timerfd_create,
+        285 => libc::SYS_fallocate,
+        286 => libc::SYS_timerfd_settime,
+        287 => libc::SYS_timerfd_gettime,
+        288 => libc::SYS_accept4,
+        289 => libc::SYS_signalfd4,
+        290 => libc::SYS_eventfd2,
+        291 => libc::SYS_epoll_create1,
+        293 => libc::SYS_pipe2,
+        294 => libc::SYS_inotify_init1,
+        295 => libc::SYS_preadv,
+        296 => libc::SYS_pwritev,
+        297 => libc::SYS_rt_tgsigqueueinfo,
         302 => libc::SYS_prlimit64,
+        306 => libc::SYS_syncfs,
+        309 => libc::SYS_getcpu,
+        310 => libc::SYS_process_vm_readv,
+        311 => libc::SYS_process_vm_writev,
+        314 => libc::SYS_sched_setattr,
+        315 => libc::SYS_sched_getattr,
+        316 => libc::SYS_renameat2,
         318 => libc::SYS_getrandom,
+        319 => libc::SYS_memfd_create,
+        324 => libc::SYS_membarrier,
+        325 => libc::SYS_mlock2,
+        326 => libc::SYS_copy_file_range,
+        327 => libc::SYS_preadv2,
+        328 => libc::SYS_pwritev2,
+        332 => libc::SYS_statx,
         334 => libc::SYS_rseq,
+        424 => libc::SYS_pidfd_send_signal,
+        434 => libc::SYS_pidfd_open,
+        436 => libc::SYS_close_range,
+        438 => libc::SYS_pidfd_getfd,
+        439 => libc::SYS_faccessat2,
         _ => return None,
     })
 }
 
-pub fn dispatch(control: &mut X64rtControl) {
+pub fn dispatch(control: &mut X64rtControl) -> Option<*mut X64rtControl> {
     let number = control.x64.gpr[X64RT_RAX] as u32;
+    if number == 15 {
+        if let Err(error) = super::signal::rt_sigreturn(control) {
+            super::signal::force_sigsegv(error);
+        }
+        return None;
+    }
     let arguments = [
         control.x64.gpr[RDI],
         control.x64.gpr[RSI],
@@ -83,45 +226,163 @@ pub fn dispatch(control: &mut X64rtControl) {
         control.x64.gpr[R8],
         control.x64.gpr[R9],
     ];
+    if number == 60 {
+        super::thread::exit(arguments[0]);
+    }
+    if number == 56 {
+        return super::thread::clone(control, arguments);
+    }
+    if number == 57 {
+        return super::thread::clone(control, [libc::SIGCHLD as u64, 0, 0, 0, 0, 0]);
+    }
+    if number == 58 {
+        return super::thread::vfork(control);
+    }
+    if number == 435 {
+        return super::thread::clone3(control, arguments[0], arguments[1]);
+    }
     let result = if let Some(host) = direct_number(number) {
         call(host, arguments)
     } else {
         match number {
-            2 => open_at(
+            2 => file::open_at(
                 X64_AT_FDCWD as u64,
                 arguments[0],
                 arguments[1],
                 arguments[2],
             ),
-            4 => stat_at(X64_AT_FDCWD as u64, arguments[0], arguments[1], 0),
-            5 => stat(arguments[0], arguments[1]),
-            6 => stat_at(
+            4 => file::stat_at(X64_AT_FDCWD as u64, arguments[0], arguments[1], 0),
+            5 => file::stat(arguments[0], arguments[1]),
+            6 => file::stat_at(
                 X64_AT_FDCWD as u64,
                 arguments[0],
                 arguments[1],
                 X64_AT_SYMLINK_NOFOLLOW,
             ),
+            7 => wait::poll(arguments),
             9 => mmap(arguments),
+            12 => Ok(super::brk::change(arguments[0])),
+            13 => {
+                super::signal::rt_sigaction(arguments[0], arguments[1], arguments[2], arguments[3])
+            }
+            14 => super::signal::rt_sigprocmask(
+                arguments[0],
+                arguments[1],
+                arguments[2],
+                arguments[3],
+            ),
             21 => call(
                 libc::SYS_faccessat,
                 [X64_AT_FDCWD as u64, arguments[0], arguments[1], 0, 0, 0],
             ),
-            33 => dup2(arguments[0], arguments[1]),
+            22 => call(libc::SYS_pipe2, [arguments[0], 0, 0, 0, 0, 0]),
+            23 => wait::select(arguments),
+            33 => file::dup2(arguments[0], arguments[1]),
+            37 => time::alarm(arguments[0]),
+            43 => call(
+                libc::SYS_accept4,
+                [arguments[0], arguments[1], arguments[2], 0, 0, 0],
+            ),
+            59 => super::exec::execute(arguments[0], arguments[1], arguments[2]),
+            61 => super::thread::wait4(arguments),
             63 => uname(arguments[0]),
-            89 => call(
-                libc::SYS_readlinkat,
-                [
-                    X64_AT_FDCWD as u64,
-                    arguments[0],
-                    arguments[1],
-                    arguments[2],
-                    0,
-                    0,
-                ],
+            72 => file::fcntl(arguments),
+            82 => file::rename_at(
+                X64_AT_FDCWD as u64,
+                arguments[0],
+                X64_AT_FDCWD as u64,
+                arguments[1],
+            ),
+            83 => file::mkdir_at(X64_AT_FDCWD as u64, arguments[0], arguments[1]),
+            84 => file::unlink_at(X64_AT_FDCWD as u64, arguments[0], libc::AT_REMOVEDIR as u64),
+            86 => file::link_at(
+                X64_AT_FDCWD as u64,
+                arguments[0],
+                X64_AT_FDCWD as u64,
+                arguments[1],
+                0,
+            ),
+            85 => file::readlink_at(
+                X64_AT_FDCWD as u64,
+                arguments[0],
+                arguments[1],
+                arguments[2],
+            ),
+            87 => file::unlink_at(X64_AT_FDCWD as u64, arguments[0], 0),
+            88 => file::symlink_at(arguments[0], X64_AT_FDCWD as u64, arguments[1]),
+            89 => file::readlink_at(
+                X64_AT_FDCWD as u64,
+                arguments[0],
+                arguments[1],
+                arguments[2],
+            ),
+            90 => file::chmod_at(X64_AT_FDCWD as u64, arguments[0], arguments[1]),
+            92 => file::chown_at(
+                X64_AT_FDCWD as u64,
+                arguments[0],
+                arguments[1],
+                arguments[2],
+                0,
+            ),
+            94 => file::chown_at(
+                X64_AT_FDCWD as u64,
+                arguments[0],
+                arguments[1],
+                arguments[2],
+                X64_AT_SYMLINK_NOFOLLOW,
+            ),
+            111 => call(libc::SYS_getpgid, [0, 0, 0, 0, 0, 0]),
+            127 => super::signal::rt_sigpending(arguments[0]),
+            130 => super::signal::rt_sigsuspend(control, arguments[0], arguments[1]),
+            131 => super::signal::rt_sigaltstack(control, arguments[0], arguments[1]),
+            132 => file::utime(arguments[0], arguments[1]),
+            133 => file::mknod_at(
+                X64_AT_FDCWD as u64,
+                arguments[0],
+                arguments[1],
+                arguments[2],
             ),
             158 => arch_prctl(control, arguments[0], arguments[1]),
-            257 => open_at(arguments[0], arguments[1], arguments[2], arguments[3]),
-            262 => stat_at(arguments[0], arguments[1], arguments[2], arguments[3]),
+            201 => time::time(arguments[0]),
+            213 => wait::epoll_create(arguments[0]),
+            232 => wait::epoll_wait(arguments),
+            233 => wait::epoll_ctl(arguments),
+            235 => file::utimes_at(X64_AT_FDCWD as u64, arguments[0], arguments[1]),
+            247 => super::thread::waitid(arguments),
+            253 => wait::inotify_init(),
+            257 => file::open_at(arguments[0], arguments[1], arguments[2], arguments[3]),
+            258 => file::mkdir_at(arguments[0], arguments[1], arguments[2]),
+            260 => file::chown_at(
+                arguments[0],
+                arguments[1],
+                arguments[2],
+                arguments[3],
+                arguments[4],
+            ),
+            261 => file::utimes_at(arguments[0], arguments[1], arguments[2]),
+            262 => file::stat_at(arguments[0], arguments[1], arguments[2], arguments[3]),
+            263 => file::unlink_at(arguments[0], arguments[1], arguments[2]),
+            264 => file::rename_at(arguments[0], arguments[1], arguments[2], arguments[3]),
+            265 => file::link_at(
+                arguments[0],
+                arguments[1],
+                arguments[2],
+                arguments[3],
+                arguments[4],
+            ),
+            266 => file::symlink_at(arguments[0], arguments[1], arguments[2]),
+            268 => file::chmod_at(arguments[0], arguments[1], arguments[2]),
+            281 => wait::epoll_pwait(arguments),
+            282 => wait::signalfd(arguments),
+            284 => wait::eventfd(arguments[0]),
+            322 => super::exec::execute_at(
+                arguments[0],
+                arguments[1],
+                arguments[2],
+                arguments[3],
+                arguments[4],
+            ),
+            437 => file::open_at2(arguments),
             _ => {
                 eprintln!(
                     "x64rt: unimplemented syscall number={number} pc={:#x} args={:x?}",
@@ -135,9 +396,10 @@ pub fn dispatch(control: &mut X64rtControl) {
         Ok(value) => value,
         Err(error) => error as u64,
     };
+    None
 }
 
-fn call(number: libc::c_long, arguments: [u64; 6]) -> Result {
+pub(super) fn call(number: libc::c_long, arguments: [u64; 6]) -> Result {
     // SAFETY: 每个number由上方对应ABI分支选择；六个u64按A64 syscall寄存器顺序传递。
     let result = unsafe {
         libc::syscall(
@@ -156,37 +418,6 @@ fn call(number: libc::c_long, arguments: [u64; 6]) -> Result {
     } else {
         Ok(result as u64)
     }
-}
-
-fn dup2(oldfd: u64, newfd: u64) -> Result {
-    if oldfd == newfd {
-        call(libc::SYS_fcntl, [oldfd, libc::F_GETFD as u64, 0, 0, 0, 0])?;
-        return Ok(oldfd);
-    }
-    call(libc::SYS_dup3, [oldfd, newfd, 0, 0, 0, 0])
-}
-
-fn open_at(directory: u64, path: u64, flags: u64, mode: u64) -> Result {
-    call(
-        libc::SYS_openat,
-        [directory, path, open_flags(flags), mode, 0, 0],
-    )
-}
-
-fn open_flags(flags: u64) -> u64 {
-    let changed = X64_O_DIRECT | X64_O_LARGEFILE | X64_O_DIRECTORY | X64_O_NOFOLLOW;
-    let mut result = flags & !changed;
-    for (x64, a64) in [
-        (X64_O_DIRECT, libc::O_DIRECT as u64),
-        (X64_O_LARGEFILE, libc::O_LARGEFILE as u64),
-        (X64_O_DIRECTORY, libc::O_DIRECTORY as u64),
-        (X64_O_NOFOLLOW, libc::O_NOFOLLOW as u64),
-    ] {
-        if flags & x64 != 0 {
-            result |= a64;
-        }
-    }
-    result
 }
 
 fn mmap(arguments: [u64; 6]) -> Result {
@@ -224,43 +455,33 @@ fn uname(address: u64) -> Result {
     Ok(0)
 }
 
-fn stat(fd: u64, address: u64) -> Result {
-    stat_output(address, |output| {
-        call(libc::SYS_fstat, [fd, output, 0, 0, 0, 0])
-    })
-}
-
-fn stat_at(directory: u64, path: u64, address: u64, flags: u64) -> Result {
-    stat_output(address, |output| {
-        call(libc::SYS_newfstatat, [directory, path, output, flags, 0, 0])
-    })
-}
-
-fn stat_output(address: u64, query: impl FnOnce(u64) -> Result) -> Result {
-    // SAFETY: libc::stat的所有字段和填充都允许零位模式；内核成功后初始化该结构。
-    let mut source: libc::stat = unsafe { core::mem::zeroed() };
-    query((&raw mut source) as u64)?;
-    let output = X64Stat {
-        dev: source.st_dev,
-        ino: source.st_ino,
-        nlink: u64::from(source.st_nlink),
-        mode: source.st_mode,
-        uid: source.st_uid,
-        gid: source.st_gid,
-        rdev: source.st_rdev,
-        size: source.st_size,
-        blksize: i64::from(source.st_blksize),
-        blocks: source.st_blocks,
-        atime: [source.st_atime, source.st_atime_nsec],
-        mtime: [source.st_mtime, source.st_mtime_nsec],
-        ctime: [source.st_ctime, source.st_ctime_nsec],
-        ..X64Stat::default()
+pub(super) fn copy_from_user(address: u64, bytes: &mut [u8]) -> Result {
+    let local = libc::iovec {
+        iov_base: bytes.as_mut_ptr() as *mut libc::c_void,
+        iov_len: bytes.len(),
     };
-    copy_to_user(address, output.as_bytes())?;
-    Ok(0)
+    let remote = libc::iovec {
+        iov_base: address as *mut libc::c_void,
+        iov_len: bytes.len(),
+    };
+    let copied = call(
+        libc::SYS_process_vm_readv,
+        [
+            u64::from(std::process::id()),
+            (&raw const local) as u64,
+            1,
+            (&raw const remote) as u64,
+            1,
+            0,
+        ],
+    )?;
+    if copied != bytes.len() as u64 {
+        return Err(error_number(libc::EFAULT));
+    }
+    Ok(copied)
 }
 
-fn copy_to_user(address: u64, bytes: &[u8]) -> Result {
+pub(super) fn copy_to_user(address: u64, bytes: &[u8]) -> Result {
     let local = libc::iovec {
         iov_base: bytes.as_ptr() as *mut libc::c_void,
         iov_len: bytes.len(),
@@ -310,85 +531,36 @@ impl Default for X64Utsname {
     }
 }
 
-#[derive(Default, Immutable, IntoBytes)]
-#[repr(C)]
-struct X64Stat {
-    dev: u64,
-    ino: u64,
-    nlink: u64,
-    mode: u32,
-    uid: u32,
-    gid: u32,
-    pad0: u32,
-    rdev: u64,
-    size: i64,
-    blksize: i64,
-    blocks: i64,
-    atime: [i64; 2],
-    mtime: [i64; 2],
-    ctime: [i64; 2],
-    reserved: [u64; 3],
-}
-
 const _: () = assert!(size_of::<X64Utsname>() == 390);
-const _: () = assert!(size_of::<X64Stat>() == 144);
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn direct_numbers_and_open_flags_follow_the_x64_to_a64_abi() {
+    fn direct_numbers_follow_the_x64_to_a64_abi() {
         assert_eq!(direct_number(0), Some(63));
         assert_eq!(direct_number(1), Some(64));
         assert_eq!(direct_number(202), Some(98));
+        assert_eq!(direct_number(240), Some(libc::SYS_mq_open));
+        assert_eq!(direct_number(241), Some(libc::SYS_mq_unlink));
+        assert_eq!(direct_number(242), Some(libc::SYS_mq_timedsend));
+        assert_eq!(direct_number(243), Some(libc::SYS_mq_timedreceive));
+        assert_eq!(direct_number(244), Some(libc::SYS_mq_notify));
+        assert_eq!(direct_number(245), Some(libc::SYS_mq_getsetattr));
+        assert_eq!(direct_number(129), Some(libc::SYS_rt_sigqueueinfo));
+        assert_eq!(direct_number(297), Some(libc::SYS_rt_tgsigqueueinfo));
         assert_eq!(direct_number(334), Some(293));
         assert_eq!(direct_number(60), Some(93));
         assert_eq!(direct_number(231), Some(94));
         assert_eq!(direct_number(9), None);
         assert_eq!(direct_number(257), None);
-        for flags in [0, 1, 2, 64, 128, 256, 512, 1024, 2048, 4096, 0x80000] {
-            assert_eq!(open_flags(flags), flags);
-        }
-        let input = X64_O_DIRECT
-            | X64_O_LARGEFILE
-            | X64_O_DIRECTORY
-            | X64_O_NOFOLLOW
-            | libc::O_CLOEXEC as u64;
-        let expected = (libc::O_DIRECT
-            | libc::O_LARGEFILE
-            | libc::O_DIRECTORY
-            | libc::O_NOFOLLOW
-            | libc::O_CLOEXEC) as u64;
-        assert_eq!(open_flags(input), expected);
-        assert_eq!(open_flags(input | 0x2000), expected | 0x2000);
     }
 
     #[test]
-    fn stat_and_utsname_have_the_independent_x64_layout() {
-        assert_eq!(core::mem::offset_of!(X64Stat, nlink), 16);
-        assert_eq!(core::mem::offset_of!(X64Stat, mode), 24);
-        assert_eq!(core::mem::offset_of!(X64Stat, uid), 28);
-        assert_eq!(core::mem::offset_of!(X64Stat, gid), 32);
-        assert_eq!(core::mem::offset_of!(X64Stat, rdev), 40);
-        assert_eq!(core::mem::offset_of!(X64Stat, size), 48);
-        assert_eq!(core::mem::offset_of!(X64Stat, blksize), 56);
-        assert_eq!(core::mem::offset_of!(X64Stat, blocks), 64);
-        assert_eq!(core::mem::offset_of!(X64Stat, atime), 72);
-        assert_eq!(core::mem::offset_of!(X64Stat, mtime), 88);
-        assert_eq!(core::mem::offset_of!(X64Stat, ctime), 104);
-        assert_eq!(core::mem::offset_of!(X64Stat, reserved), 120);
+    fn utsname_has_the_independent_x64_layout() {
         assert_eq!(core::mem::offset_of!(X64Utsname, machine), 260);
         assert_eq!(core::mem::offset_of!(X64Utsname, domainname), 325);
-    }
-
-    #[test]
-    fn dup2_checks_same_fd_validity_and_rejects_an_invalid_same_fd() {
-        let path = c"/dev/null";
-        let fd = open_at(X64_AT_FDCWD as u64, path.as_ptr() as u64, 0, 0).unwrap();
-        assert_eq!(dup2(fd, fd), Ok(fd));
-        assert_eq!(dup2(u64::MAX, u64::MAX), Err(error_number(libc::EBADF)));
-        assert_eq!(call(libc::SYS_close, [fd, 0, 0, 0, 0, 0]), Ok(0));
     }
 
     #[test]

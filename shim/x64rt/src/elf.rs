@@ -3,6 +3,12 @@ use goblin::elf::{
     Elf,
     header::{EM_X86_64, ET_DYN, ET_EXEC},
     program_header::{PT_INTERP, PT_LOAD, PT_PHDR},
+    reloc::{
+        R_X86_64_64, R_X86_64_GLOB_DAT, R_X86_64_JUMP_SLOT, R_X86_64_NONE, R_X86_64_PC32,
+        R_X86_64_RELATIVE,
+    },
+    section_header::{SHN_ABS, SHN_UNDEF},
+    sym::STB_WEAK,
 };
 
 const HEADER_SIZE: u16 = 64;
@@ -19,14 +25,38 @@ pub struct LoadSegment {
 }
 
 #[derive(Clone, Debug)]
+pub struct DynamicSymbol {
+    pub name: String,
+    pub value: u64,
+    pub section: usize,
+    pub bind: u8,
+}
+
+#[derive(Clone, Debug)]
+pub struct DynamicRelocation {
+    pub offset: u64,
+    pub addend: i64,
+    pub symbol: usize,
+    pub kind: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RelocationValue {
+    None,
+    Absolute(u64),
+    Relative(i32),
+}
+
+#[derive(Clone, Debug)]
 pub struct Image {
     pub kind: u16,
     pub entry: u64,
     pub phdr: u64,
     pub phent: u16,
     pub phnum: u16,
-    pub interpreter: Option<String>,
     pub segments: Vec<LoadSegment>,
+    pub symbols: Vec<DynamicSymbol>,
+    pub relocations: Vec<DynamicRelocation>,
 }
 
 impl Image {
@@ -99,15 +129,137 @@ impl Image {
                 .map(|segment| segment.vaddr + elf.header.e_phoff)
                 .ok_or_else(|| "cannot derive AT_PHDR from PT_LOAD".to_string())?,
         };
+        let symbols = elf
+            .dynsyms
+            .iter()
+            .enumerate()
+            .map(|(index, symbol)| {
+                let name = elf
+                    .dynstrtab
+                    .get_at(symbol.st_name)
+                    .ok_or_else(|| format!("invalid dynamic symbol name at index {index}"))?;
+                Ok(DynamicSymbol {
+                    name: name.to_owned(),
+                    value: symbol.st_value,
+                    section: symbol.st_shndx,
+                    bind: symbol.st_bind(),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        if elf.dynrels.iter().next().is_some() {
+            return Err("x86_64 REL relocations are not supported; expected RELA".into());
+        }
+        let relocations = elf
+            .dynrelas
+            .iter()
+            .chain(elf.pltrelocs.iter())
+            .map(|relocation| {
+                Ok(DynamicRelocation {
+                    offset: relocation.r_offset,
+                    addend: relocation.r_addend.ok_or_else(|| {
+                        format!("missing RELA addend at {:#x}", relocation.r_offset)
+                    })?,
+                    symbol: relocation.r_sym,
+                    kind: relocation.r_type,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         Ok(Self {
             kind: elf.header.e_type,
             entry: elf.entry,
             phdr,
             phent,
             phnum,
-            interpreter: elf.interpreter.map(str::to_owned),
             segments,
+            symbols,
+            relocations,
         })
+    }
+
+    pub fn relocation_value(
+        &self,
+        relocation: &DynamicRelocation,
+        bias: u64,
+        resolve: impl Fn(&str) -> Option<u64>,
+    ) -> Result<RelocationValue, String> {
+        match relocation.kind {
+            R_X86_64_NONE => Ok(RelocationValue::None),
+            R_X86_64_RELATIVE => Ok(RelocationValue::Absolute(Self::add_signed(
+                bias,
+                relocation.addend,
+            )?)),
+            R_X86_64_GLOB_DAT | R_X86_64_JUMP_SLOT => Ok(RelocationValue::Absolute(
+                self.symbol_value(relocation.symbol, bias, &resolve)?,
+            )),
+            R_X86_64_64 => {
+                let symbol = self.symbol_value(relocation.symbol, bias, &resolve)?;
+                Ok(RelocationValue::Absolute(Self::add_signed(
+                    symbol,
+                    relocation.addend,
+                )?))
+            }
+            R_X86_64_PC32 => {
+                let symbol = self.symbol_value(relocation.symbol, bias, &resolve)?;
+                let place = relocation
+                    .offset
+                    .checked_add(bias)
+                    .ok_or("PC32 relocation place overflows")?;
+                let value = i128::from(symbol) + i128::from(relocation.addend) - i128::from(place);
+                let value = i32::try_from(value).map_err(|_| {
+                    format!(
+                        "PC32 relocation overflows at {:#x}: symbol={symbol:#x} place={place:#x} addend={}",
+                        relocation.offset, relocation.addend
+                    )
+                })?;
+                Ok(RelocationValue::Relative(value))
+            }
+            kind => Err(format!(
+                "unsupported x86_64 relocation type={kind} offset={:#x} symbol={}",
+                relocation.offset, relocation.symbol
+            )),
+        }
+    }
+
+    fn symbol_value(
+        &self,
+        index: usize,
+        bias: u64,
+        resolve: &impl Fn(&str) -> Option<u64>,
+    ) -> Result<u64, String> {
+        if index == 0 {
+            return Ok(0);
+        }
+        let symbol = self
+            .symbols
+            .get(index)
+            .ok_or_else(|| format!("dynamic symbol index {index} is out of range"))?;
+        if symbol.section == SHN_UNDEF as usize {
+            if let Some(address) = resolve(&symbol.name) {
+                return Ok(address);
+            }
+            if symbol.bind == STB_WEAK {
+                return Ok(0);
+            }
+            return Err(format!(
+                "unresolved dynamic symbol index={index} name={:?}",
+                symbol.name
+            ));
+        }
+        if symbol.section == SHN_ABS as usize {
+            Ok(symbol.value)
+        } else {
+            symbol.value.checked_add(bias).ok_or_else(|| {
+                format!(
+                    "dynamic symbol address overflows: index={index} name={:?}",
+                    symbol.name
+                )
+            })
+        }
+    }
+
+    fn add_signed(base: u64, addend: i64) -> Result<u64, String> {
+        u64::try_from(i128::from(base) + i128::from(addend))
+            .map_err(|_| format!("relocation overflows: base={base:#x} addend={addend}"))
     }
 
     pub fn span(&self) -> Result<(u64, u64, u64), String> {
@@ -183,7 +335,7 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_metadata_is_preserved_for_the_loader() {
+    fn dynamic_kind_is_preserved_without_loading_an_interpreter() {
         let mut input = image(PT_LOAD);
         input[56..58].copy_from_slice(&2u16.to_le_bytes());
         input[120..124].copy_from_slice(&PT_INTERP.to_le_bytes());
@@ -195,11 +347,103 @@ mod tests {
         input[0x200..0x207].copy_from_slice(b"/ld.so\0");
         let dynamic = Image::parse(&input).unwrap();
         assert_eq!(dynamic.kind, ET_EXEC);
-        assert_eq!(dynamic.interpreter.as_deref(), Some("/ld.so"));
         let mut pie = image(PT_LOAD);
         pie[16..18].copy_from_slice(&3u16.to_le_bytes());
         let dynamic = Image::parse(&pie).unwrap();
         assert_eq!(dynamic.kind, ET_DYN);
+        assert!(dynamic.symbols.is_empty());
+        assert!(dynamic.relocations.is_empty());
+    }
+
+    #[test]
+    fn relocation_values_distinguish_local_external_weak_and_pc32() {
+        let image = Image {
+            kind: ET_DYN,
+            entry: 0,
+            phdr: 0,
+            phent: PROGRAM_SIZE,
+            phnum: 1,
+            segments: Vec::new(),
+            symbols: vec![
+                DynamicSymbol {
+                    name: String::new(),
+                    value: 0,
+                    section: SHN_UNDEF as usize,
+                    bind: 0,
+                },
+                DynamicSymbol {
+                    name: "write".into(),
+                    value: 0,
+                    section: SHN_UNDEF as usize,
+                    bind: 1,
+                },
+                DynamicSymbol {
+                    name: "local".into(),
+                    value: 0x1200,
+                    section: 1,
+                    bind: 1,
+                },
+                DynamicSymbol {
+                    name: "weak".into(),
+                    value: 0,
+                    section: SHN_UNDEF as usize,
+                    bind: STB_WEAK,
+                },
+            ],
+            relocations: Vec::new(),
+        };
+        let relocation = |kind, symbol, offset, addend| DynamicRelocation {
+            kind,
+            symbol,
+            offset,
+            addend,
+        };
+        let external = |name: &str| (name == "write").then_some(0x4000_0010);
+        assert_eq!(
+            image.relocation_value(
+                &relocation(R_X86_64_JUMP_SLOT, 1, 0x3000, 0),
+                0x400000,
+                external
+            ),
+            Ok(RelocationValue::Absolute(0x4000_0010))
+        );
+        assert_eq!(
+            image.relocation_value(
+                &relocation(R_X86_64_RELATIVE, 0, 0x3000, 0x234),
+                0x400000,
+                external
+            ),
+            Ok(RelocationValue::Absolute(0x400234))
+        );
+        assert_eq!(
+            image.relocation_value(&relocation(R_X86_64_64, 2, 0x3000, 4), 0x400000, external),
+            Ok(RelocationValue::Absolute(0x401204))
+        );
+        assert_eq!(
+            image.relocation_value(
+                &relocation(R_X86_64_PC32, 2, 0x3000, -4),
+                0x400000,
+                external
+            ),
+            Ok(RelocationValue::Relative(0x1200 - 0x3000 - 4))
+        );
+        assert_eq!(
+            image.relocation_value(
+                &relocation(R_X86_64_GLOB_DAT, 3, 0x3000, 0),
+                0x400000,
+                external
+            ),
+            Ok(RelocationValue::Absolute(0))
+        );
+        assert!(
+            image
+                .relocation_value(
+                    &relocation(R_X86_64_GLOB_DAT, 1, 0x3000, 0),
+                    0x400000,
+                    |_| None
+                )
+                .is_err()
+        );
     }
 
     #[test]

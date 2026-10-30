@@ -1,7 +1,10 @@
 //! x64 初始栈：argv/envp、随机数、程序入口和最小 auxv。
 use super::loader::MappedImage;
 use crate::elf::Image;
-use std::ffi::OsString;
+use std::{
+    ffi::{OsStr, OsString},
+    path::Path,
+};
 
 const STACK_BYTES: usize = 1024 * 1024;
 const AT_NULL: u64 = 0;
@@ -63,9 +66,9 @@ impl GuestStack {
         Ok(self.cursor)
     }
 
-    fn string(&mut self, value: &OsString) -> Result<u64, String> {
+    fn string(&mut self, value: &OsStr) -> Result<u64, String> {
         use std::os::unix::ffi::OsStrExt;
-        let bytes = value.as_os_str().as_bytes();
+        let bytes = value.as_bytes();
         if bytes.contains(&0) {
             return Err("x64 argument contains NUL".into());
         }
@@ -80,7 +83,7 @@ impl GuestStack {
         arguments: &[OsString],
         environment: &[OsString],
         image: &MappedImage,
-        base: u64,
+        execfn: &Path,
     ) -> Result<u64, String> {
         let mut argv = Vec::with_capacity(arguments.len());
         for argument in arguments {
@@ -95,7 +98,7 @@ impl GuestStack {
             .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut random_bytes))
             .map_err(|error| format!("read /dev/urandom for AT_RANDOM: {error}"))?;
         let random = self.push(&random_bytes)?;
-        let execfn = *argv.first().ok_or("x64 argv is empty")?;
+        let execfn = self.string(execfn.as_os_str())?;
         // SAFETY: 这些只读libc查询只返回当前guest任务的标量身份和时钟参数。
         let (uid, euid, gid, egid, clock) = unsafe {
             (
@@ -114,7 +117,7 @@ impl GuestStack {
             (AT_PHENT, u64::from(image.phent)),
             (AT_PHNUM, u64::from(image.phnum)),
             (AT_PAGESZ, 4096),
-            (AT_BASE, base),
+            (AT_BASE, 0),
             (AT_ENTRY, image.entry),
             (AT_UID, u64::from(uid)),
             (AT_EUID, u64::from(euid)),
