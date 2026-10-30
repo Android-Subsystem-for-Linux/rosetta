@@ -76,6 +76,20 @@ impl Compiler {
         {
             return Ok(());
         }
+        if flags == Flags::X64
+            && matches!(kind, Binary::And | Binary::Or | Binary::Xor)
+            && matches!(width, Width::Word | Width::Double)
+        {
+            let left = self.read(left, 16)?;
+            let right = self.read(right, 17)?;
+            self.register_binary(kind, 21, left, right, width, true);
+            self.deferred_tag(kind.flag_tag(width));
+            self.known_flags = Some(kind);
+            if let Some(destination) = destination {
+                self.write(destination, 21, width)?;
+            }
+            return Ok(());
+        }
         // 纯寄存器运算由BinaryCompletion完成冷恢复，不需要保留旧延迟记录。
         let (left_scratch, right_scratch) = if flags == Flags::X64 {
             (19, 20)

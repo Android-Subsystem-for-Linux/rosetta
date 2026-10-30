@@ -92,7 +92,7 @@ fn simd_literal_uses_original_guest_pc_including_negative_offset() {
                 ordering: Ordering::A64,
                 aligned: false,
                 address: MemoryAddress::Offset(Address {
-                    base: Value::Immediate(target),
+                    base: Value::GuestPc(target),
                     index: None,
                     displacement: 0,
                     address32: false,

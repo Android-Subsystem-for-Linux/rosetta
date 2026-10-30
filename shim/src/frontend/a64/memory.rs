@@ -46,10 +46,7 @@ pub(super) fn decode(
     let width = size_width(word);
     if word & 0x3b00_0000 == 0x1800_0000 {
         let opc = word >> 30;
-        let address = offset(
-            Value::Immediate(target(pc, (word >> 5) & 0x7ffff, 19, 2)),
-            0,
-        );
+        let address = offset(Value::GuestPc(target(pc, (word >> 5) & 0x7ffff, 19, 2)), 0);
         return Ok(Some(if opc == 3 {
             Operation::Prefetch {
                 address,

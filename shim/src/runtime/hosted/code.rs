@@ -3,7 +3,7 @@ mod coherence;
 use crate::{
     backend::Compiler,
     frontend::{Block, MAX_SOURCE_BYTES},
-    runtime::{Arena, Executable, NativeCache},
+    runtime::{Arena, Cache, Executable, NativeCache},
     source::{Isa, Source},
     target::Target,
 };
@@ -18,6 +18,9 @@ pub(super) struct Code {
     /// 常驻取码探针之后的 Arena 位置；整体回收退回到这里。
     reusable: usize,
     native: Arc<NativeCache>,
+    cache: Cache,
+    #[cfg(test)]
+    test_dir: Option<std::path::PathBuf>,
     revision: u64,
 }
 
@@ -25,18 +28,23 @@ impl Code {
     /// 每个 Hosted 实例的代码区预算。
     pub(super) const ARENA_BYTES: usize = 64 * 1024 * 1024;
 
-    pub(super) fn new(target: Target, arena_bytes: usize) -> io::Result<Self> {
+    pub(super) fn new(
+        target: Target,
+        arena_bytes: usize,
+        data_dir: std::path::PathBuf,
+    ) -> io::Result<Self> {
         let mut arena = Arena::new(arena_bytes)?;
         // 仅供 process_vm_readv 的首字节真实故障冷回退：LDR W0,[X0]。
         // 使用同一执行端的精确恢复，不临时替换 handler 或跨 Rust 栈跳转。
         let source = Source::new(Isa::A64, 0, 0xb940_0000u32.to_le_bytes().as_slice())
             .expect("one A64 load");
         let fetch = Compiler::compile(source, target).map_err(io::Error::other)?;
-        #[cfg(test)]
-        crate::runtime::tests::capture(&fetch);
+        #[cfg(any(test, feature = "emission"))]
+        crate::runtime::emission::capture(&fetch);
         let fetch = Arc::new(arena.publish(Arc::new(fetch))?);
         let native = Arc::new(NativeCache::default());
         native.record_publication();
+        let cache = Cache::start(data_dir.clone(), target)?;
         Ok(Self {
             target,
             reusable: arena.used(),
@@ -44,8 +52,22 @@ impl Code {
             entries: BTreeMap::new(),
             fetch,
             native,
+            cache,
+            #[cfg(test)]
+            test_dir: None,
             revision: 0,
         })
+    }
+
+    #[cfg(test)]
+    fn new_test(
+        target: Target,
+        arena_bytes: usize,
+        data_dir: std::path::PathBuf,
+    ) -> io::Result<Self> {
+        let mut code = Self::new(target, arena_bytes, data_dir.clone())?;
+        code.test_dir = Some(data_dir);
+        Ok(code)
     }
 
     /// 当前是否只剩常驻探针；此时发布仍失败说明单个产物超出整个代码区。
@@ -107,16 +129,48 @@ impl Code {
                 "changed source entry must retire under the writer before publication",
             ));
         }
-        let artifact = Compiler::compile_block(block, self.target).map_err(io::Error::other)?;
-        #[cfg(test)]
-        crate::runtime::tests::capture(&artifact);
-        let executable = Arc::new(self.arena.publish(Arc::new(artifact))?);
+        let deferred = block.deferred();
+        let artifact = if let Some(artifact) = self.cache.candidate(block.entry(), source, deferred)
+        {
+            artifact
+        } else {
+            let artifact =
+                Arc::new(Compiler::compile_block(block, self.target).map_err(io::Error::other)?);
+            self.cache.store(Arc::clone(&artifact));
+            artifact
+        };
+        #[cfg(any(test, feature = "emission"))]
+        crate::runtime::emission::capture(&artifact);
+        let executable = Arc::new(self.arena.publish(artifact)?);
+        #[cfg(any(test, feature = "emission"))]
+        crate::runtime::emission::capture_published(&executable);
         self.entries.insert(
             (executable.artifact().entry(), isa),
             Arc::clone(&executable),
         );
         self.native.record_publication();
         Ok(executable)
+    }
+}
+
+#[cfg(test)]
+fn test_data_dir() -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    std::env::temp_dir().join(format!(
+        "shim-code-test-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+#[cfg(test)]
+impl Drop for Code {
+    fn drop(&mut self) {
+        if let Some(path) = self.test_dir.take() {
+            self.cache.flush();
+            let _ = std::fs::remove_dir_all(path);
+        }
     }
 }
 

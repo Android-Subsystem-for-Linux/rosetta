@@ -2,7 +2,10 @@
 use shim::{
     backend::Compiler,
     frontend,
-    ir::{Address, AddressIndex, Extend, Operand, Operation, Register, Tls, Value},
+    ir::{
+        Address, AddressIndex, Condition, ExitKind, Extend, Operand, Operation, Register, Tls,
+        Value,
+    },
     recovery::Pc,
     source::{Isa, Source},
     target::{A64Features, Target, X64AddressWidth},
@@ -22,6 +25,58 @@ fn cpuid_decodes_to_the_runtime_feature_operation() {
 #[test]
 fn rdtsc_decodes_to_the_shared_counter_operation() {
     assert_eq!(decode(&[0x0f, 0x31]).operation, Operation::X64Rdtsc);
+}
+
+#[test]
+fn x87_environment_decodes_control_status_init_and_wait() {
+    let address = Address {
+        base: Value::Register(Register::Gpr(3)),
+        index: None,
+        displacement: 0,
+        address32: false,
+        segment: None,
+    };
+    for (bytes, store, environment) in [
+        (&[0xd9, 0x3b][..], true, false),
+        (&[0xd9, 0x2b][..], false, false),
+        (&[0xd9, 0x33][..], true, true),
+        (&[0xd9, 0x23][..], false, true),
+    ] {
+        assert_eq!(
+            decode(bytes).operation,
+            Operation::X64FpControl {
+                store,
+                environment,
+                address,
+            }
+        );
+    }
+    for (bytes, store) in [
+        (&[0x0f, 0xae, 0x1b][..], true),
+        (&[0x0f, 0xae, 0x13][..], false),
+    ] {
+        assert_eq!(
+            decode(bytes).operation,
+            Operation::X64Mxcsr { store, address }
+        );
+    }
+    assert_eq!(
+        decode(&[0xdd, 0x3b]).operation,
+        Operation::X64FpStatus {
+            destination: None,
+            address: Some(address),
+        }
+    );
+    assert_eq!(
+        decode(&[0xdf, 0xe0]).operation,
+        Operation::X64FpStatus {
+            destination: Some(Register::Gpr(0)),
+            address: None,
+        }
+    );
+    assert_eq!(decode(&[0xdb, 0xe3]).operation, Operation::X64FpInit);
+    assert_eq!(decode(&[0xd9, 0xd0]).operation, Operation::Nop);
+    assert_eq!(decode(&[0x9b]).operation, Operation::Nop);
 }
 
 #[test]
@@ -97,7 +152,7 @@ fn memory_calls_keep_effective_addresses_in_the_multi_effect_operation() {
         (
             vec![0xff, 0x15, 0xf0, 0xff, 0xff, 0xff],
             Address {
-                base: Value::Immediate(PC + 6),
+                base: Value::GuestPc(PC + 6),
                 index: None,
                 displacement: -16,
                 address32: false,
@@ -138,6 +193,27 @@ fn memory_calls_keep_effective_addresses_in_the_multi_effect_operation() {
 }
 
 #[test]
+fn counter_branches_select_rcx_or_ecx_without_touching_flags() {
+    for (bytes, wide, target) in [
+        (&[0xe3, 0x05][..], true, PC + 7),
+        (&[0x67, 0xe3, 0x05][..], false, PC + 8),
+    ] {
+        assert_eq!(
+            decode(bytes).operation,
+            Operation::Exit {
+                kind: ExitKind::Jump,
+                target: Value::Immediate(target),
+                condition: Some(Condition::Zero {
+                    register: Register::Gpr(1),
+                    wide,
+                    nonzero: false,
+                }),
+            }
+        );
+    }
+}
+
+#[test]
 fn branch_prefixes_preserve_indirect_jump_and_call_targets() {
     let instruction = decode(&[0xf2, 0xff, 0x25, 0xf0, 0xff, 0xff, 0xff]);
     assert_eq!(instruction.length, 7);
@@ -145,7 +221,7 @@ fn branch_prefixes_preserve_indirect_jump_and_call_targets() {
         instruction.operation,
         Operation::X64Jump {
             target: Operand::Memory(Address {
-                base: Value::Immediate(PC + 7),
+                base: Value::GuestPc(PC + 7),
                 index: None,
                 displacement: -16,
                 address32: false,

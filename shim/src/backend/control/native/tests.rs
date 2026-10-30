@@ -57,7 +57,7 @@ fn native(saved: &Frame, flags: u64) -> NativeState {
 }
 
 #[test]
-fn only_ordinary_a64_without_deferred_edges_has_a_native_prefix() {
+fn ordinary_isas_without_deferred_edges_have_a_native_prefix() {
     let ordinary = artifact(0x1000, &[0x8b01_0000]);
     assert!(ordinary.chain_offset().is_some());
     let x64 = Compiler::compile(
@@ -65,7 +65,7 @@ fn only_ordinary_a64_without_deferred_edges_has_a_native_prefix() {
         target(),
     )
     .unwrap();
-    assert_eq!(x64.chain_offset(), None);
+    assert!(x64.chain_offset().is_some());
     // 不使用 reserved GPR 的 LLSC 仍属于 exclusive，不能看空别名表猜资格。
     assert_eq!(
         artifact(0x1000, &[0xc85f_7c20, 0xc802_7c20]).chain_offset(),

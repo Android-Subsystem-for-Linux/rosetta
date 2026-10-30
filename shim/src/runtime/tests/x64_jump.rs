@@ -1,5 +1,6 @@
 //! near JMP 的完整目标、真实读取与精确控制转移；不写 guest 栈。
 mod cases;
+mod counter;
 mod faults;
 mod notification;
 mod recovery;

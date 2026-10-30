@@ -75,6 +75,16 @@ sequenceDiagram
 | 缺边 | 独占活动路径可发布已知子图并记录缺边；缺边变为可读时撤销并重建。普通区域不登记缺边 |
 | Arena | 每实例 64 MiB 双映射代码区，追加发布。满额时取得写许可、排空执行者，清空索引与 entries，把分配点退回常驻取码探针之后，再按需重新编译（与 QEMU 的 tb_flush 相同）；单个产物超过整个代码区才报错 |
 
+持久缓存不改变上述 owner 与准入规则：命中只免编译，仍须在本进程 Arena 重新发布，并逐段核对实际来源。缓存路径由 Rust 从 Executor 的 dataDir 拼成 `databases/cache.db`，不按容器分区，也不经过 Sentry、Binder/D-Bus 或 Room。
+
+| 持久层契约 | 当前实现 |
+|---|---|
+| 兼容身份 | 编译器指纹与完整 Target 决定 group；Source 按首段基址归一化，连同相对入口和 deferred 形成包键。候选先核对相对身份：同址直接复用，跨页平移 Source、入口、deferred、恢复 PC、原子续点和原子完成 PC；控制出口、LR 与 `Value::GuestPc` 的指令相对数据另有 `{代码偏移, 原值}` 记录，用于修补 MOVZ/MOVK 和 `Location::GuestPc`。普通绝对内存地址仍要求精确 PC，不盲目换基址 |
+| 包内容 | 不可变 Artifact 的机器码、来源、Target、恢复点、原子续点与衔接偏移；磁盘负载带 XXH3-128 校验，解码后核对 Target、规范 Source、代码范围和恢复索引。校验或结构失败的包在加载后删除 |
+| 线程与等待 | 后台线程打开 SQLite 并异步装载本组；执行线程只用 `try_lock` 查询有界内存索引，不访问或等待 SQLite。编码、写事务、touch 与淘汰都在后台线程；存储不可用时保留内存复用，不阻止本地编译 |
+| 发布与预算 | 至少 8 条 guest 指令的产物经有界非阻塞队列发送；完整包在单个短事务插入或替换。内存索引上限 4096 项 / 32 MiB，数据库预算 256 MiB / 16384 包，单包上限 1 MiB；按 touched/id 淘汰最旧包并同时更新共享用量 |
+| 验证与缺口 | 两个独立 Hosted 进程已共享同一 dataDir：test01 第二次运行记录 509 次实际命中，16 MiB SHA-256 记录 327 次，退出与输出保持正确；SQLITE_FULL 回滚新包并保持旧包与 usage 一致，事务 started/written/committed 三点 SIGKILL 后重开只见完整包。API36.1 Worker 测试确认容器删除与平台 `codeCacheDir` 清理不移除数据库。无普通绝对数据地址依赖 Artifact 已在新页实际执行，绝对 JMP/CALL、LR、本地 RET 续点、ADR/ADRP 和 LDR literal 均按新基址得到正确结果；同一 A64 gtest 列表的冷/暖两轮也通过。普通绝对内存地址的重定位和多块 bundle 仍未实现 |
+
 热比较与取指探针是汇编叶函数（`runtime/asm/source.S`），只有它们的五个来源 load 点允许把 SEGV/BUS 修正为“不可读”返回；其他宿主访问的故障沿原处置链。
 
 ## 原生分派与发布同步
@@ -95,7 +105,7 @@ flowchart TD
     P -->|无| A[目标 Artifact 原入口]
 ```
 
-`Code.entries` 是原生目标唯一的强所有者，`NativeCache` 是 1024 槽的直接映射索引，保存非拥有的入口描述指针；碰撞覆盖槽不释放旧产物。
+`Code.entries` 是原生目标唯一的强所有者，`NativeCache` 是 1024 槽的直接映射索引，保存非拥有的入口描述指针；碰撞覆盖槽不释放旧产物。命中必须同时匹配完整 guest PC 与 ISA，同址 A64/x64 产物不会互跳；会话戳仍绑定实际入口描述。
 
 | 同步状态 | 职责 |
 |---|---|
@@ -132,10 +142,13 @@ flowchart TD
 | 进入 x64 | Hosted 验证控制块的 magic、版本、尺寸和活动状态，保存 A64 全现场，恢复 x64 Frame，再以 X64 ISA 取码 |
 | x64 syscall | 保存 x64 全现场，恢复控制块中的 A64 现场，把 PC 改为 x64rt 的 syscall dispatcher，并把控制块地址放入 A64 `x0` |
 | Sentry 交接 | dispatcher 用普通 A64 SVC；`Context.complete` 仍只接受 A64 Frame，x64 PC 不作为 Sentry Context 导出 |
-| 返回 x64 | dispatcher 写回 x64 返回值，A64 return gate 保存当前 A64 现场并恢复 x64 的下一条 PC |
-| 缺页 | 保存 x64 现场，把原始 siginfo/ESR 经 A64 fault gate 交给 Sentry；Sentry 完成映射后返回 gate，再恢复原 x64 PC。真实 x64 信号帧和异常 ABI 尚未实现 |
+| 返回 x64 | dispatcher 写回 x64 返回值，A64 return gate 保存当前 A64 现场并恢复 x64 的下一条 PC。控制块只保留首次 dispatcher 栈顶，不把上次 HLT 的废弃调用帧叠加到下一次入口 |
+| 缺页 | 保存 x64 现场，把原始 siginfo/ESR 经 A64 fault gate 交给 Sentry；Sentry 完成合法映射后只恢复执行，不把该内部故障交给 guest handler。真实 guest 信号由原生 signal gate 另行交付 |
+| 信号 | 标准 x86_64 rt 帧包含 restorer、ucontext、siginfo 和 FXSAVE；支持 64 项进程共享 disposition、嵌套 handler、`rt_sigreturn`、实时信号与 `SA_ONSTACK` |
 
-控制块是显式、版本化的 guest ABI，包含两套架构现场和活动状态，不是 Rust `Frame` 的私有内存布局。Hosted 在持有执行许可和 AddressSpace 锁时读取/写回，先验证映射，不能把控制块地址当作任意宿主指针使用。A64 活跃时的现场继续沿原 Sentry Context 迁移，x64 现场留在控制块中，因此 gate 不依赖宿主 TID。
+控制块是显式、版本化的 guest ABI，包含两套架构现场和活动状态，不是 Rust `Frame` 的私有内存布局。Hosted 在持有执行许可和 AddressSpace 锁时读取/写回，先验证映射，不能把控制块地址当作任意宿主指针使用。控制块按 A64 TID 注册：普通 fork/vfork 子任务取得独立副本，pthread 取得独立 A64 原生线程和槽位，父子不会覆盖彼此的恢复现场。A64 活跃时的现场继续沿原 Sentry Context 迁移，x64 现场留在控制块中，因此 gate 不依赖宿主 TID。
+
+A64 gate 在 HLT 后不会返回其调用帧。首次进入时确定的 dispatcher 栈顶用于后续入口；普通 syscall、缺页重试和信号返回都不能把上次的死帧叠加为长期栈增长。clone/vfork 只在子任务返回时显式传递新的 resume 指针，普通 syscall 不需要查询注册表。
 
 取码入口使用当前 `Frame.isa()`；`Code.entries` 的键是 `(入口 PC, ISA)`，同地址的两种 ISA 产物不会互相复用。x64 目标显式使用 48 位线性地址模型。当前 gate 走 Rust 冷路径和实际控制块读写，尚未做原生跨 ISA bridge 的性能验收。
 

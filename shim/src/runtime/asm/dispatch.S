@@ -17,9 +17,8 @@ shim_native_dispatch:
     hint #38
     stp x0, x1, [x16, #{control_scratch}]
     ldr x0, [x28, #{frame_pc}]
-    ldr x17, [x16, #{control_cache}]
+    ldr x17, [x16, #{control_slots}]
     ubfx x1, x0, #2, #{cache_slot_bits}
-    add x17, x17, #{cache_slots}
     add x17, x17, x1, lsl #3
     ldar x17, [x17]
     cbz x17, .Lnative_miss

@@ -4,8 +4,11 @@
 mod control;
 mod integer;
 mod memory;
+mod mmx;
+mod string_compare;
 mod system;
 mod vector;
+mod x87;
 pub use control::{Condition, ExitKind, InvalidExit};
 pub use integer::{
     Binary, BitCountKind, BitPermuteKind, BitTestKind, BmiKind, CarryBinaryKind, DivideKind,
@@ -15,12 +18,20 @@ pub use memory::{
     Address, AddressIndex, Extend, IndexMode, LoadExtension, MemoryAddress, MemoryDirection,
     Ordering, Rmw, SimdRegisters, SimdWidth,
 };
+pub use mmx::MmxOperation;
+pub use string_compare::StringCompareResult;
 pub use system::{BarrierOp, CacheOp};
 pub use vector::{
-    VectorBinary, VectorCount, VectorMultiply, VectorOp, VectorShift, VectorShuffle, VectorSource,
+    VectorBinary, VectorCompare, VectorCount, VectorCryptoBinary, VectorCryptoUnary,
+    VectorDestination, VectorDuplicate, VectorFpBinary, VectorFpUnary, VectorHash, VectorMultiply,
+    VectorOp, VectorPackedConvert, VectorPredicate, VectorShift, VectorShuffle, VectorSource,
+    VectorUnary,
+};
+pub use x87::{
+    X87Binary, X87CompareResult, X87Constant, X87Destination, X87Operation, X87Source, X87Width,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Width {
     Byte,
     Half,
@@ -43,7 +54,7 @@ impl Width {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Register {
     Gpr(u8),
     /// x64 AH/CH/DH/BH：同号 GPR 的位 8..15。
@@ -52,26 +63,27 @@ pub enum Register {
     Zero,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Value {
     Register(Register),
     Immediate(u64),
+    GuestPc(u64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Operand {
     Value(Value),
     Memory(Address),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BinaryDestination {
     Register(Register),
     /// 写回左侧内存操作数，不重复保存同一有效地址。
     LeftMemory,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tls {
     Tpidr,
     TpidrReadOnly,
@@ -79,41 +91,74 @@ pub enum Tls {
     Gs,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StringKind {
     Move,
     Store,
     Load,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CompareStringKind {
     Compare,
     Scan,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CompareRepeat {
     Equal,
     NotEqual,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Flags {
     Preserve,
     A64,
     X64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Operation {
+    Mmx(MmxOperation),
+    X64StringCompare {
+        implicit: bool,
+        result: StringCompareResult,
+        left: u8,
+        right: VectorSource,
+        control: u8,
+    },
     Vector(VectorOp),
+    /// VEX 的 128 位形式清零目的高半部；256 位形式按两个 128 位半部提交。
+    Vex {
+        operation: VectorOp,
+        wide: bool,
+    },
+    VexMemory {
+        direction: MemoryDirection,
+        register: u8,
+        address: Address,
+        width: SimdWidth,
+        aligned: bool,
+        wide: bool,
+    },
+    X64ZeroUpper {
+        all: bool,
+    },
+    X87(X87Operation),
     X64Push {
         source: Operand,
         width: Width,
     },
     X64Pop {
         destination: Operand,
+        width: Width,
+    },
+    /// PUSHF 必须导出完整 RFLAGS；未物化记录先经冷边界计算。
+    X64PushFlags {
+        width: Width,
+    },
+    /// POPF 按用户态权限更新 RFLAGS，并丢弃旧的延迟算术记录。
+    X64PopFlags {
         width: Width,
     },
     X64Leave {
@@ -252,6 +297,31 @@ pub enum Operation {
         wide: bool,
         address: Address,
     },
+    /// 标准 XSAVE/XRSTOR 映像及 EDX:EAX 掩码；当前 XCR0 为 x87|SSE。
+    X64XState {
+        restore: bool,
+        wide: bool,
+        address: Address,
+    },
+    X64Xgetbv,
+    /// STMXCSR/LDMXCSR 的 32 位 MXCSR 内存读写，不改变 RFLAGS 或 x87 状态。
+    X64Mxcsr {
+        store: bool,
+        address: Address,
+    },
+    /// x87 控制字或 legacy 环境的读写，不改变 RFLAGS/MXCSR。
+    X64FpControl {
+        store: bool,
+        environment: bool,
+        address: Address,
+    },
+    /// FNSTSW 写 AX 或内存中的 x87 状态字。
+    X64FpStatus {
+        destination: Option<Register>,
+        address: Option<Address>,
+    },
+    /// FINIT 重置 x87 环境而不清空 ST 寄存器或 MXCSR。
+    X64FpInit,
     /// 将 RAX 的符号位填满 RDX 的指定位宽；RAX 与 RFLAGS 不变。
     X64SignFill {
         width: Width,
@@ -269,6 +339,11 @@ pub enum Operation {
     /// MOVBE 的一个操作数必须是内存；RFLAGS 不变。
     X64Movbe {
         destination: Operand,
+        source: Operand,
+        width: Width,
+    },
+    X64Crc32 {
+        destination: Register,
         source: Operand,
         width: Width,
     },
@@ -478,7 +553,7 @@ pub enum Operation {
     Nop,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Instruction {
     pub pc: u64,
     pub length: u8,

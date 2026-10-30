@@ -4,6 +4,7 @@ mod cost;
 mod notification;
 mod records;
 mod recovery;
+mod rotate;
 
 use super::*;
 use cases::{CONDITIONS, Condition, DEFERRED};

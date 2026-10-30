@@ -6,7 +6,7 @@ fn packed_integer_and_logic_cover_all_registers_aliases_lane_overflow_and_full_f
     for case in OperationCase::all() {
         for destination in 0..16 {
             for source in [destination, (destination + 7) % 16] {
-                let bytes = encoding(case.prefix, case.opcode, destination, source, false, false);
+                let bytes = case.encoding(destination, source, false);
                 let code = fixture.code(PC, &bytes);
                 for (a, b) in [
                     (vector(0, 0x17), vector(1, 0x80)),
@@ -28,7 +28,7 @@ fn packed_integer_and_logic_cover_all_registers_aliases_lane_overflow_and_full_f
                     assert_eq!(actual, expected, "{case:?} dst={destination} src={source}");
                 }
             }
-            let bytes = encoding(case.prefix, case.opcode, destination, 3, true, false);
+            let bytes = case.encoding(destination, 3, true);
             let code = fixture.code(PC, &bytes);
             let input = vector(7, 0xa1);
             fixture.write_bytes(SLOT as usize, &input);

@@ -2,7 +2,10 @@ use super::source::Entry;
 use super::*;
 use crate::{
     ir::{ExitKind, Register},
-    runtime::{ExecutionThread, Stop, queue::Thread},
+    runtime::{
+        ExecutionThread, Fault, Stop,
+        queue::{Context, Thread},
+    },
     source::Isa,
 };
 
@@ -55,32 +58,29 @@ impl State {
                     Stop::Boundary(kind @ (ExitKind::X64rtEnter | ExitKind::X64rtResume)) => {
                         self.x64rt_transition(context.frame_mut(), kind)?;
                     }
-                    Stop::Fault(fault) if context.frame().isa() != Isa::A64 => {
-                        if !matches!(fault.signal(), libc::SIGSEGV | libc::SIGBUS) {
-                            return Err(io::Error::new(
-                                io::ErrorKind::Unsupported,
-                                format!(
-                                    "x64 signal ABI is not implemented: pc={:#x} signal={}",
-                                    context.frame().pc,
-                                    fault.signal()
-                                ),
-                            ));
-                        }
-                        self.x64rt_fault(context.frame_mut())?;
-                        context.complete(Stop::Fault(fault))?;
+                    Stop::Fault(fault) => {
+                        self.complete_fault(context, fault)?;
                         break;
                     }
-                    Stop::Boundary(ExitKind::Syscall) | Stop::Fault(_) => {
+                    Stop::Boundary(ExitKind::Syscall) => {
                         context.complete(stop)?;
                         break;
                     }
                     Stop::Interrupted => {
                         // 冷取码回退也可被内部通知打断；先确认，再检查权威状态。
-                        if let Some(stop @ Stop::Fault(_)) =
-                            context.poll_interrupt(execution, &self.control)?
-                        {
-                            context.complete(stop)?;
-                            break;
+                        if let Some(stop) = context.poll_interrupt(execution, &self.control)? {
+                            match stop {
+                                Stop::Fault(fault) => {
+                                    self.complete_fault(context, fault)?;
+                                    break;
+                                }
+                                Stop::Interrupted => {}
+                                Stop::Boundary(kind) => {
+                                    return Err(io::Error::other(format!(
+                                        "interrupt poll returned boundary: {kind:?}"
+                                    )));
+                                }
+                            }
                         }
                     }
                     Stop::Boundary(ExitKind::CacheInvalidate { address }) => {
@@ -116,5 +116,25 @@ impl State {
             }
         }
         Ok(())
+    }
+
+    fn complete_fault(&self, mut context: Context<'_, '_>, fault: Fault) -> io::Result<()> {
+        if context.frame().isa() != Isa::A64 {
+            let control_interrupt = fault.signal() == libc::SIGCHLD && fault.code() == 0;
+            if !control_interrupt
+                && !matches!(fault.signal(), libc::SIGSEGV | libc::SIGBUS | libc::SIGTRAP)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!(
+                        "x64 signal ABI is not implemented: pc={:#x} signal={}",
+                        context.frame().pc,
+                        fault.signal()
+                    ),
+                ));
+            }
+            self.x64rt_fault(context.frame_mut(), fault)?;
+        }
+        context.complete(Stop::Fault(fault))
     }
 }

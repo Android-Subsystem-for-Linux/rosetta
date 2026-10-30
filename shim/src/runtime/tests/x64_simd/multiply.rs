@@ -14,6 +14,8 @@ pub(super) enum Product {
     High { signed: bool },
     Even { signed: bool },
     Pairs,
+    RoundedHigh,
+    UnsignedSignedPairs,
 }
 
 impl Product {
@@ -21,14 +23,22 @@ impl Product {
         match self {
             Self::Low(bits) => bits,
             Self::Even { .. } => 32,
-            Self::High { .. } | Self::Pairs => 16,
+            Self::High { .. } | Self::Pairs | Self::RoundedHigh | Self::UnsignedSignedPairs => 16,
         }
     }
 
     pub(super) fn apply(self, left: [u8; 16], right: [u8; 16]) -> [u8; 16] {
+        if let Self::RoundedHigh = self {
+            return Self::rounded_high(left, right);
+        }
+        if let Self::UnsignedSignedPairs = self {
+            return Self::unsigned_signed_pairs(left, right);
+        }
         let input = usize::from(self.input_bits() / 8);
         let output = match self {
-            Self::Low(_) | Self::High { .. } => input,
+            Self::Low(_) | Self::High { .. } | Self::RoundedHigh | Self::UnsignedSignedPairs => {
+                input
+            }
             Self::Even { .. } | Self::Pairs => input * 2,
         };
         let signed = matches!(
@@ -68,6 +78,30 @@ impl Product {
         result
     }
 
+    fn rounded_high(left: [u8; 16], right: [u8; 16]) -> [u8; 16] {
+        let mut result = [0; 16];
+        for lane in 0..8 {
+            let read = |value: &[u8; 16]| {
+                i128::from(i16::from_le_bytes([value[lane * 2], value[lane * 2 + 1]]))
+            };
+            let value = ((read(&left) * read(&right) + 0x4000) >> 15).rem_euclid(65536);
+            result[lane * 2..lane * 2 + 2].copy_from_slice(&(value as u16).to_le_bytes());
+        }
+        result
+    }
+
+    fn unsigned_signed_pairs(left: [u8; 16], right: [u8; 16]) -> [u8; 16] {
+        let mut result = [0; 16];
+        for lane in 0..8 {
+            let product = |index| i128::from(left[index]) * i128::from(right[index] as i8);
+            let value = (product(lane * 2) + product(lane * 2 + 1))
+                .clamp(i128::from(i16::MIN), i128::from(i16::MAX))
+                .rem_euclid(65536);
+            result[lane * 2..lane * 2 + 2].copy_from_slice(&(value as u16).to_le_bytes());
+        }
+        result
+    }
+
     fn input(self, rotation: usize) -> [u8; 16] {
         let values: &[u32] = if self.input_bits() == 16 {
             &[0, 1, 0x7fff, 0x8000, 0xffff, 0x8001, 0x5555, 0xaaaa]
@@ -91,7 +125,7 @@ impl Product {
 }
 
 impl OperationCase {
-    pub(super) fn products() -> [Self; 7] {
+    pub(super) fn products() -> [Self; 9] {
         [
             (0xd5, Product::Low(16)),
             (0x3840, Product::Low(32)),
@@ -100,6 +134,8 @@ impl OperationCase {
             (0x3828, Product::Even { signed: true }),
             (0xf4, Product::Even { signed: false }),
             (0xf5, Product::Pairs),
+            (0x380b, Product::RoundedHigh),
+            (0x3804, Product::UnsignedSignedPairs),
         ]
         .map(|(opcode, product)| Self {
             prefix: Some(0x66),
@@ -110,8 +146,8 @@ impl OperationCase {
 }
 
 impl Probe {
-    pub(super) fn products() -> [Self; 7] {
-        let cases: [(&str, &[u8], Product); 7] = [
+    pub(super) fn products() -> [Self; 9] {
+        let cases: [(&str, &[u8], Product); 9] = [
             ("pmullw-memory", &[0x66, 0x0f, 0xd5, 0x13], Product::Low(16)),
             (
                 "pmulld-memory",
@@ -139,6 +175,16 @@ impl Probe {
                 Product::Even { signed: false },
             ),
             ("pmaddwd-memory", &[0x66, 0x0f, 0xf5, 0x13], Product::Pairs),
+            (
+                "pmulhrsw-memory",
+                &[0x66, 0x0f, 0x38, 0x0b, 0x13],
+                Product::RoundedHigh,
+            ),
+            (
+                "pmaddubsw-memory",
+                &[0x66, 0x0f, 0x38, 0x04, 0x13],
+                Product::UnsignedSignedPairs,
+            ),
         ];
         cases.map(|(name, bytes, kind)| Self {
             name,
@@ -168,7 +214,7 @@ fn products_preserve_signedness_lane_selection_wrapping_and_complete_frame() {
                 for a in 0..8 {
                     for b in 0..8 {
                         let mut before = state(&fixture);
-                        before.fpsr = 0x81;
+                        before.fpsr = 0x0800_0081;
                         before.q[destination as usize] = product.input(a);
                         let right = if memory {
                             let right = product.input(b);
@@ -204,7 +250,7 @@ fn adjacent_minimum_signed_words_wrap_the_pair_sum_without_saturation() {
     let mut fixture = Fixture::new(CAPACITY);
     let code = fixture.code(PC, &[0x66, 0x0f, 0xf5, 0xc0]);
     let mut before = state(&fixture);
-    before.fpsr = 0x81;
+    before.fpsr = 0x0800_0081;
     before.q[0] = core::array::from_fn(|i| if i % 2 == 0 { 0 } else { 0x80 });
     let mut expected = finish(&before, 4);
     expected.q[0] = core::array::from_fn(|i| if i % 4 == 3 { 0x80 } else { 0 });

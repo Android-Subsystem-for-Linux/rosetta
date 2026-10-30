@@ -19,14 +19,14 @@ pub(super) fn decode(word: u32, pc: u64, features: A64Features) -> Option<Operat
         return Some(Operation::Nop);
     }
     if word & 0xffe0_001f == 0xd440_0000 {
-        let kind = match (word >> 5) as u16 {
-            X64RT_ENTER_HLT => ExitKind::X64rtEnter,
-            X64RT_RESUME_HLT => ExitKind::X64rtResume,
-            _ => return None,
+        let (kind, target) = match (word >> 5) as u16 {
+            X64RT_ENTER_HLT => (ExitKind::X64rtEnter, pc + 4),
+            X64RT_RESUME_HLT => (ExitKind::X64rtResume, pc + 4),
+            _ => (ExitKind::UndefinedInstruction, pc),
         };
         return Some(Operation::Exit {
             kind,
-            target: Value::Immediate(pc + 4),
+            target: Value::Immediate(target),
             condition: None,
         });
     }

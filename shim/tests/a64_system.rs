@@ -57,6 +57,23 @@ fn x64rt_hlt_gates_are_internal_exits_not_native_traps() {
 }
 
 #[test]
+fn unsupported_el0_instructions_are_guest_undefined() {
+    let features = A64Features::new(false, false);
+    for word in [0xd440_0000u32, 0xdac1_43e0, 0xdac1_03e0, 0xdac1_23e0] {
+        assert!(matches!(
+            frontend::a64::decode(&word.to_le_bytes(), 0x1000, features)
+                .unwrap()
+                .operation,
+            Operation::Exit {
+                kind: ExitKind::UndefinedInstruction,
+                target: Value::Immediate(0x1000),
+                condition: None,
+            }
+        ));
+    }
+}
+
+#[test]
 fn nzcv_fpcr_and_fpsr_transfers_keep_the_original_encoding() {
     let features = A64Features::new(false, false);
     for base in [

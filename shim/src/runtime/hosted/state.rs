@@ -29,7 +29,7 @@ pub(super) struct State {
     instruction_line: u64,
     // 只用于唤醒；生命周期强引用归 Executor 的实际线程句柄。
     pub wakes: Mutex<Vec<Weak<Wake>>>,
-    // 持久缓存的输入保留在唯一状态中；后台 SQLite 服务尚未接入。
+    // 持久缓存的输入保留在唯一状态中；后台 SQLite 服务由 Code 持有。
     pub data_dir: PathBuf,
 }
 
@@ -49,7 +49,7 @@ impl State {
             queue: OnceLock::new(),
             files,
             control: RunControl::default(),
-            code: Mutex::new(Code::new(target, Code::ARENA_BYTES)?),
+            code: Mutex::new(Code::new(target, Code::ARENA_BYTES, data_dir.clone())?),
             instruction_line: Self::cache_geometry()?,
             wakes: Mutex::new(Vec::new()),
             data_dir,

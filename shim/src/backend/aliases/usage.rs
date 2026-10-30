@@ -15,7 +15,57 @@ impl Aliases {
         let (mut gpr, mut vectors, mut slots) = (0, 0, Vec::new());
         for instruction in instructions {
             match instruction.operation {
-                Operation::Vector(operation) => {
+                Operation::Mmx(operation) => match operation {
+                    MmxOperation::Load { source, .. } => match source {
+                        Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
+                        Operand::Memory(address) => {
+                            Self::use_address(address, &mut gpr, &mut slots)?
+                        }
+                    },
+                    MmxOperation::Store { destination, .. } => match destination {
+                        Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
+                        Operand::Memory(address) => {
+                            Self::use_address(address, &mut gpr, &mut slots)?
+                        }
+                    },
+                    MmxOperation::Vector(operation) => {
+                        let saved = vectors;
+                        let result = Self::use_vector_operation(
+                            operation,
+                            &mut gpr,
+                            &mut vectors,
+                            &mut slots,
+                        );
+                        vectors = saved;
+                        result?;
+                    }
+                    MmxOperation::Move { .. } | MmxOperation::Empty => {}
+                },
+                Operation::X64StringCompare {
+                    implicit,
+                    result,
+                    left,
+                    right,
+                    ..
+                } => {
+                    vectors |= Self::vector_mask(left.into(), 1)?;
+                    match right {
+                        VectorSource::Register(register) => {
+                            vectors |= Self::vector_mask(register.into(), 1)?
+                        }
+                        VectorSource::Memory { address, .. } => {
+                            Self::use_address(address, &mut gpr, &mut slots)?
+                        }
+                    }
+                    if !implicit {
+                        Self::use_register(Register::Gpr(0), &mut gpr, &mut slots)?;
+                        Self::use_register(Register::Gpr(2), &mut gpr, &mut slots)?;
+                    }
+                    if result == StringCompareResult::Index {
+                        Self::use_register(Register::Gpr(1), &mut gpr, &mut slots)?;
+                    }
+                }
+                Operation::Vector(operation) | Operation::Vex { operation, .. } => {
                     Self::use_vector_operation(operation, &mut gpr, &mut vectors, &mut slots)?;
                 }
                 Operation::X64Push {
@@ -32,6 +82,9 @@ impl Aliases {
                             Self::use_address(address, &mut gpr, &mut slots)?
                         }
                     }
+                }
+                Operation::X64PushFlags { .. } | Operation::X64PopFlags { .. } => {
+                    Self::use_register(Register::Gpr(4), &mut gpr, &mut slots)?;
                 }
                 Operation::X64Shift {
                     destination, count, ..
@@ -210,10 +263,54 @@ impl Aliases {
                         Self::use_register(Register::Gpr(index), &mut gpr, &mut slots)?;
                     }
                 }
+                Operation::X87(operation) => match operation {
+                    X87Operation::Load {
+                        source:
+                            X87Source::Memory { address, .. } | X87Source::IntegerMemory { address, .. },
+                    }
+                    | X87Operation::Binary {
+                        source:
+                            X87Source::Memory { address, .. } | X87Source::IntegerMemory { address, .. },
+                        ..
+                    } => Self::use_address(address, &mut gpr, &mut slots)?,
+                    X87Operation::Store {
+                        destination: X87Destination::Memory { address, .. },
+                        ..
+                    }
+                    | X87Operation::StoreInteger { address, .. } => {
+                        Self::use_address(address, &mut gpr, &mut slots)?
+                    }
+                    _ => {}
+                },
                 Operation::X64FxState { address, .. } => {
                     Self::use_address(address, &mut gpr, &mut slots)?;
                     vectors |= Self::vector_mask(0, 16)?;
                 }
+                Operation::X64XState { address, .. } => {
+                    Self::use_address(address, &mut gpr, &mut slots)?;
+                    Self::use_register(Register::Gpr(0), &mut gpr, &mut slots)?;
+                    Self::use_register(Register::Gpr(2), &mut gpr, &mut slots)?;
+                    vectors |= Self::vector_mask(0, 16)?;
+                }
+                Operation::X64Xgetbv => {
+                    for index in 0..=2 {
+                        Self::use_register(Register::Gpr(index), &mut gpr, &mut slots)?;
+                    }
+                }
+                Operation::X64FpControl { address, .. } | Operation::X64Mxcsr { address, .. } => {
+                    Self::use_address(address, &mut gpr, &mut slots)?;
+                }
+                Operation::X64FpStatus {
+                    destination,
+                    address,
+                } => {
+                    if let Some(address) = address {
+                        Self::use_address(address, &mut gpr, &mut slots)?;
+                    } else if let Some(destination) = destination {
+                        Self::use_register(destination, &mut gpr, &mut slots)?;
+                    }
+                }
+                Operation::X64FpInit => {}
                 Operation::X64BitTest {
                     destination,
                     offset,
@@ -255,6 +352,19 @@ impl Aliases {
                             Operand::Memory(address) => {
                                 Self::use_address(address, &mut gpr, &mut slots)?
                             }
+                        }
+                    }
+                }
+                Operation::X64Crc32 {
+                    destination,
+                    source,
+                    ..
+                } => {
+                    Self::use_register(destination, &mut gpr, &mut slots)?;
+                    match source {
+                        Operand::Value(value) => Self::use_value(value, &mut gpr, &mut slots)?,
+                        Operand::Memory(address) => {
+                            Self::use_address(address, &mut gpr, &mut slots)?
                         }
                     }
                 }
@@ -485,6 +595,12 @@ impl Aliases {
                     };
                     Self::use_memory(address, &mut gpr, &mut slots)?;
                 }
+                Operation::VexMemory {
+                    register, address, ..
+                } => {
+                    vectors |= Self::vector_mask(register.into(), 1)?;
+                    Self::use_address(address, &mut gpr, &mut slots)?;
+                }
                 Operation::SimdStructure {
                     base,
                     advance,
@@ -534,7 +650,10 @@ impl Aliases {
                         Self::use_register(register, &mut gpr, &mut slots)?;
                     }
                 }
-                Operation::ClearExclusive { .. } | Operation::Barrier { .. } | Operation::Nop => {}
+                Operation::ClearExclusive { .. }
+                | Operation::Barrier { .. }
+                | Operation::X64ZeroUpper { .. }
+                | Operation::Nop => {}
             }
         }
         Ok((gpr, vectors, slots))

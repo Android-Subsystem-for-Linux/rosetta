@@ -23,7 +23,7 @@ pub(super) fn decode(word: u32, pc: u64) -> Result<Operation, DecodeError> {
     if !matches!(group, 8 | 9 | 5 | 13 | 7 | 15) {
         return Err(unsupported());
     }
-    // 这些指令依赖宿主认证密钥或 tag 状态，不能借用 Android 的状态。
+    // 未承诺 PAuth/MTE 时必须交付 guest 的未定义指令异常，不能终止执行端。
     if matches!(
         instruction.opcode,
         Opcode::PACIA
@@ -48,7 +48,11 @@ pub(super) fn decode(word: u32, pc: u64) -> Result<Operation, DecodeError> {
             | Opcode::IRG
             | Opcode::GMI
     ) {
-        return Err(unsupported());
+        return Ok(Operation::Exit {
+            kind: ExitKind::UndefinedInstruction,
+            target: Value::Immediate(pc),
+            condition: None,
+        });
     }
     let mut registers = [None; 4];
     let mut reads = 0u8;

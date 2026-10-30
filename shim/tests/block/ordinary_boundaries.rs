@@ -97,7 +97,7 @@ fn a_new_atomic_target_starts_its_own_original_exclusive_region() {
 fn future_bad_instructions_are_typed_only_at_their_true_pc() {
     for (word, kind) in [
         (0xffff_ffff, ExitKind::UndefinedInstruction),
-        (0xdac1_0230, ExitKind::UnsupportedInstruction),
+        (0xdac1_0230, ExitKind::UndefinedInstruction),
     ] {
         let block = complete(0x1000, &[0x3400_0080, NOP, RET, 0xffff_ffff, word]);
         let future = block.instructions().last().unwrap();

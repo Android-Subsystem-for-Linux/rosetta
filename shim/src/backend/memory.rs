@@ -148,6 +148,11 @@ impl Compiler {
     }
 
     pub(super) fn address(&mut self, address: Address, base: u8) -> Result<(), CompileError> {
+        if let Some((_, relative)) = address.constant()
+            && !relative
+        {
+            self.rebase_safe = false;
+        }
         if base != 16 {
             dynasm!(self.code; .arch aarch64; mov x16, X(base));
         }
@@ -240,6 +245,11 @@ impl Compiler {
                 });
             }
         };
+        if let Some((_, relative)) = address.constant()
+            && !relative
+        {
+            self.rebase_safe = false;
+        }
         let plain = !address.address32 && address.segment.is_none();
         let scale = u32::from(bytes);
         let fields = if plain

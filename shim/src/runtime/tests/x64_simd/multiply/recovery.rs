@@ -52,7 +52,7 @@ impl RegisterCase {
         };
         let mut ready = state(fixture);
         ready.gpr[0] = 3;
-        ready.fpsr = 0x81;
+        ready.fpsr = 0x0800_0081;
         ready.q[2] = product.input(0);
         ready.q[3] = product.input(6);
         ready.q[5] = product.input(3);

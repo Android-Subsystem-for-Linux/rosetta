@@ -1,10 +1,16 @@
 //! x64 原始编码直接译到共享操作，不生成供 A64 前端再次译码的机器码。
 #![forbid(unsafe_code)]
 
+mod avx;
+mod crypto;
+mod hash;
+mod mmx;
 mod operand;
 mod operation;
 mod simd;
 mod stack;
+mod string_compare;
+mod x87;
 
 use super::DecodeError;
 use crate::{ir::*, source::Isa};
@@ -17,6 +23,7 @@ struct X64 {
     instruction: Decoded,
     pc: u64,
     length: u8,
+    vector: avx::VectorEncoding,
 }
 
 pub fn decode(bytes: &[u8], pc: u64) -> Result<Instruction, DecodeError> {
@@ -53,16 +60,19 @@ fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruct
     if length > 15 {
         return Err(DecodeError::Invalid { isa: Isa::X64, pc });
     }
+    let vector = avx::VectorEncoding::new(&instruction);
     let decoder = X64 {
         instruction,
         pc,
         length,
+        vector,
     };
     decoder.validate_prefixes()?;
+    let operation = decoder.operation()?;
     Ok(Instruction {
         pc,
         length: decoder.length(),
-        operation: decoder.operation()?,
+        operation: decoder.vector_operation(operation),
     })
 }
 
@@ -104,7 +114,47 @@ impl X64 {
             && self.instruction.operand(0).is_memory();
         let simd_prefix = matches!(
             self.instruction.opcode(),
-            Opcode::MOVDQU | Opcode::MOVQ | Opcode::PSHUFHW | Opcode::PSHUFLW
+            Opcode::MOVDQU
+                | Opcode::MOVQ
+                | Opcode::PSHUFHW
+                | Opcode::PSHUFLW
+                | Opcode::MOVSS
+                | Opcode::MOVSD
+                | Opcode::MOVDDUP
+                | Opcode::MOVSHDUP
+                | Opcode::MOVSLDUP
+                | Opcode::MOVNTDQ
+                | Opcode::MOVNTDQA
+                | Opcode::MOVNTPD
+                | Opcode::CVTSS2SD
+                | Opcode::CVTSD2SS
+                | Opcode::CVTDQ2PD
+                | Opcode::CVTPD2DQ
+                | Opcode::CVTSI2SS
+                | Opcode::CVTSI2SD
+                | Opcode::CVTSD2SI
+                | Opcode::CVTSS2SI
+                | Opcode::CVTTSD2SI
+                | Opcode::CVTTSS2SI
+                | Opcode::CRC32
+                | Opcode::CVTTPS2DQ
+                | Opcode::CMPSS
+                | Opcode::CMPSD
+                | Opcode::MINSS
+                | Opcode::MINSD
+                | Opcode::MAXSS
+                | Opcode::MAXSD
+                | Opcode::ADDSS
+                | Opcode::ADDSD
+                | Opcode::SUBSS
+                | Opcode::SUBSD
+                | Opcode::MULSS
+                | Opcode::MULSD
+                | Opcode::DIVSS
+                | Opcode::DIVSD
+                | Opcode::SQRTSS
+                | Opcode::SQRTSD
+                | Opcode::HADDPS
         );
         let branch_prefix =
             matches!(self.instruction.opcode(), Opcode::JMP | Opcode::CALL) && prefixes.rep_any();

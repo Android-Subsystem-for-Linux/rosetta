@@ -11,11 +11,13 @@ mod cmpxchg8b;
 mod commit;
 mod compare_string;
 mod cpuid;
+mod crc32;
 mod direction;
 mod divide;
 mod double_shift;
 mod fx;
 mod memory;
+mod mmx;
 mod multiply;
 mod mulx;
 mod permute;
@@ -26,8 +28,11 @@ mod shiftx;
 mod signfill;
 mod stack;
 mod string;
+mod string_compare;
 mod tsc;
 mod unary;
+mod x87;
+mod xsave;
 use crate::{
     backend::{CompileError, Compiler},
     ir::*,
@@ -96,7 +101,7 @@ impl Compiler {
         self.store64(16, Frame::PC);
         self.x64_stack_address(instruction, 4, true, 8);
         self.x64_stack_write_probe(instruction, 8);
-        self.constant(17, instruction.next_pc());
+        self.guest_constant(17, instruction.next_pc());
         dynasm!(self.code; .arch aarch64; dmb ish);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         dynasm!(self.code; .arch aarch64; str x17, [x16]);
@@ -113,6 +118,9 @@ impl Compiler {
         target: Operand,
     ) -> Result<bool, CompileError> {
         match target {
+            Operand::Value(Value::Immediate(value)) => {
+                self.guest_constant(16, value);
+            }
             Operand::Value(value) => {
                 let register = self.read(value, 16)?;
                 if register != 16 {
@@ -201,10 +209,16 @@ impl Compiler {
 
     pub(in crate::backend) fn finish_x64_faults(&mut self) -> Result<(), CompileError> {
         for (label, pc, length, kind, layout_id) in std::mem::take(&mut self.x64_faults) {
-            let fault_flags = self
+            let (fault_flags, fpcr, saved_vectors) = self
                 .layouts
                 .iter()
-                .find_map(|(layout, &id)| (id == layout_id).then_some(layout.fault_flags))
+                .find_map(|(layout, &id)| {
+                    (id == layout_id).then_some((
+                        layout.fault_flags,
+                        layout.fpcr,
+                        layout.saved_vectors,
+                    ))
+                })
                 .expect("fault label has a published recovery layout");
             self.checkpoint(Pc::Guest(pc), layout_id, false);
             self.code.dynamic_label(label);
@@ -214,6 +228,17 @@ impl Compiler {
                     self.load64(register, Frame::DEFERRED + u32::from(register - 19) * 8);
                 }
                 self.checkpoint(Pc::Guest(pc), 0, false);
+            }
+            if let Some(location) = fpcr {
+                let Location::Hardware(register) = location else {
+                    return Err(CompileError::Unsupported("x64 fault FPCR location"));
+                };
+                self.code.push_u32(0xd51b_4400 | u32::from(register));
+            }
+            for index in 0..32u8 {
+                if saved_vectors & (1 << index) != 0 {
+                    self.vector_frame_access(index, index, true);
+                }
             }
             self.exit(kind, Value::Immediate(pc), length)?;
         }

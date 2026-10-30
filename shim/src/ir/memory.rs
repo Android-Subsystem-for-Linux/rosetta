@@ -4,7 +4,7 @@ use super::{Register, Tls, Value, Width};
 
 /// 标量原子读改写；判别值对应 A64 LSE 的操作字段。
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Rmw {
     Add = 0,
     Clear = 1,
@@ -17,7 +17,7 @@ pub enum Rmw {
     Swap = 8,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Address {
     pub base: Value,
     pub index: Option<AddressIndex>,
@@ -27,23 +27,28 @@ pub struct Address {
 }
 
 impl Address {
-    pub(crate) fn constant(self) -> Option<u64> {
-        let Value::Immediate(base) = self.base else {
-            return None;
+    pub(crate) fn constant(self) -> Option<(u64, bool)> {
+        let (base, relative) = match self.base {
+            Value::Immediate(base) => (base, false),
+            Value::GuestPc(base) => (base, true),
+            Value::Register(_) => return None,
         };
         if self.index.is_some() || self.segment.is_some() {
             return None;
         }
         let address = base.wrapping_add(self.displacement as u64);
-        Some(if self.address32 {
-            u64::from(address as u32)
-        } else {
-            address
-        })
+        Some((
+            if self.address32 {
+                u64::from(address as u32)
+            } else {
+                address
+            },
+            relative,
+        ))
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Extend {
     Uxtw,
     Lsl,
@@ -51,20 +56,20 @@ pub enum Extend {
     Sxtx,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AddressIndex {
     pub register: Register,
     pub extend: Extend,
     pub shift: u8,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IndexMode {
     Pre,
     Post,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MemoryAddress {
     Offset(Address),
     Indexed {
@@ -74,7 +79,7 @@ pub enum MemoryAddress {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LoadExtension {
     Zero,
     /// 零扩展到比访存更宽的目标；x64 的目标写入宽度决定是否保留高位。
@@ -82,7 +87,7 @@ pub enum LoadExtension {
     Sign(Width),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Ordering {
     A64,
     X64Tso,
@@ -92,7 +97,7 @@ pub enum Ordering {
     Release,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SimdWidth {
     Byte,
     Half,
@@ -113,13 +118,13 @@ impl SimdWidth {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SimdRegisters {
     Single(u8),
     Pair(u8, u8),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MemoryDirection {
     Load,
     Store,

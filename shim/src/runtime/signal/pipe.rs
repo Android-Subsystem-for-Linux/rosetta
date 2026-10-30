@@ -138,6 +138,10 @@ impl Recipient {
             || !descriptor.contains(FdFlags::CLOEXEC)
             || FileType::from_raw_mode(stat.st_mode) != FileType::Fifo
         {
+            log::error!(
+                "invalid signal pipe: flags={flags:?}, descriptor={descriptor:?}, mode={:#o}",
+                stat.st_mode
+            );
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
         let capacity = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETPIPE_SZ) };

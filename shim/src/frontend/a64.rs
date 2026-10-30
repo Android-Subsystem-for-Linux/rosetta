@@ -154,7 +154,7 @@ pub fn decode(bytes: &[u8], pc: u64, features: A64Features) -> Result<Instructio
         };
         Operation::Move {
             destination: rt,
-            source: Value::Immediate(value),
+            source: Value::GuestPc(value),
             width: Width::Double,
         }
     } else if word & 0x1f80_0000 == 0x1100_0000 {

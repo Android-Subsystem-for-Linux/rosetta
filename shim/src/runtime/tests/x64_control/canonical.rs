@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::execution::X64_SOFTWARE_GP_ESR;
 use crate::target::X64AddressWidth;
 
 fn code(fixture: &mut Fixture, bytes: &[u8], width: X64AddressWidth) -> Executable {
@@ -29,7 +30,13 @@ fn fault(fixture: &mut Fixture, code: &Executable, before: &Frame, kind: ExitKin
         (fault.signal(), fault.code(), fault.address()),
         (signal, libc::SI_KERNEL, 0)
     );
-    assert_eq!((fault.native_pc, fault.syndrome), (None, None));
+    assert_eq!(
+        (fault.native_pc, fault.syndrome),
+        (
+            None,
+            (kind == ExitKind::X64GeneralProtection).then_some(X64_SOFTWARE_GP_ESR)
+        )
+    );
     assert_eq!(state, Fixture::boundary(before.clone(), kind, length));
     assert_eq!(fixture.bytes(), memory);
 }

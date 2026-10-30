@@ -1,4 +1,6 @@
 //! FXSAVE/FXRSTOR的512字节映像、完整FP状态和逐段提交点。
+mod environment;
+
 use super::*;
 
 const IMAGE_BYTES: u16 = 512;
@@ -26,7 +28,12 @@ impl Compiler {
         Ok(())
     }
 
-    fn fx_save(&mut self, instruction: &Instruction, wide: bool) {
+    pub(in crate::backend) fn fx_save(&mut self, instruction: &Instruction, wide: bool) {
+        self.fx_save_x87(instruction, wide);
+        self.fx_save_sse(instruction);
+    }
+
+    pub(in crate::backend) fn fx_save_x87(&mut self, instruction: &Instruction, wide: bool) {
         self.load64(16, Frame::X87_STATUS);
         self.fx_store(instruction, 0, 4);
         dynasm!(self.code; .arch aarch64; lsr x16, x16, 48);
@@ -36,10 +43,6 @@ impl Compiler {
         self.fx_store(instruction, 4, 1);
         self.fx_save_pointer(instruction, wide, Frame::X87_IP, 8);
         self.fx_save_pointer(instruction, wide, Frame::X87_DP, 16);
-        self.load64(16, Frame::MXCSR);
-        self.fx_store(instruction, 24, 4);
-        self.constant(16, MXCSR_MASK);
-        self.fx_store(instruction, 28, 4);
         for index in 0..8u32 {
             self.load64(16, Frame::X87 + index * 16);
             self.fx_store(instruction, 32 + index * 16, 8);
@@ -49,6 +52,13 @@ impl Compiler {
             );
             self.fx_store(instruction, 40 + index * 16, 2);
         }
+    }
+
+    pub(in crate::backend) fn fx_save_sse(&mut self, instruction: &Instruction) {
+        self.load64(16, Frame::MXCSR);
+        self.fx_store(instruction, 24, 4);
+        self.constant(16, MXCSR_MASK);
+        self.fx_store(instruction, 28, 4);
         for index in 0..16u32 {
             self.code
                 .push_u32(0x4ea0_1c00 | (index << 16) | (index << 5) | 16);
@@ -69,8 +79,12 @@ impl Compiler {
         }
     }
 
-    fn fx_restore(&mut self, instruction: &Instruction, wide: bool) {
-        self.fx_restore_mxcsr(instruction);
+    pub(in crate::backend) fn fx_restore(&mut self, instruction: &Instruction, wide: bool) {
+        self.fx_restore_sse(instruction);
+        self.fx_restore_x87(instruction, wide);
+    }
+
+    pub(in crate::backend) fn fx_restore_x87(&mut self, instruction: &Instruction, wide: bool) {
         self.fx_restore_status(instruction);
         self.fx_restore_pointer(instruction, wide, Frame::X87_IP, 8);
         self.fx_restore_pointer(instruction, wide, Frame::X87_DP, 16);
@@ -82,6 +96,10 @@ impl Compiler {
             );
             self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         }
+    }
+
+    pub(in crate::backend) fn fx_restore_sse(&mut self, instruction: &Instruction) {
+        self.fx_restore_mxcsr(instruction);
         for index in 0..16u32 {
             self.fx_read_vector(instruction, 160 + index * 16, index as u8, 1 << index);
         }
@@ -89,14 +107,18 @@ impl Compiler {
 
     fn fx_restore_mxcsr(&mut self, instruction: &Instruction) {
         self.fx_read(instruction, 24, 4);
+        self.validate_mxcsr(instruction);
+        self.store64(16, Frame::MXCSR);
+        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+    }
+
+    fn validate_mxcsr(&mut self, instruction: &Instruction) {
         dynasm!(self.code; .arch aarch64; fmov d17, x16);
-        self.constant(17, 0xffff_0040);
+        self.constant(17, !MXCSR_MASK & 0xffff_ffff);
         dynasm!(self.code; .arch aarch64; and x16, x16, x17);
         let fault = self.x64_fault_label(instruction, ExitKind::X64GeneralProtection);
         self.zero_condition(16, true, true, fault);
         dynasm!(self.code; .arch aarch64; fmov x16, d17);
-        self.store64(16, Frame::MXCSR);
-        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
     }
 
     fn fx_restore_status(&mut self, instruction: &Instruction) {
@@ -149,7 +171,12 @@ impl Compiler {
         }
     }
 
-    fn fx_read(&mut self, instruction: &Instruction, offset: u32, bytes: u8) {
+    pub(in crate::backend) fn fx_read(
+        &mut self,
+        instruction: &Instruction,
+        offset: u32,
+        bytes: u8,
+    ) {
         dynasm!(self.code; .arch aarch64; add x17, x23, offset);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         match bytes {
@@ -163,7 +190,7 @@ impl Compiler {
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
     }
 
-    fn fx_read_vector(
+    pub(in crate::backend) fn fx_read_vector(
         &mut self,
         instruction: &Instruction,
         offset: u32,
@@ -182,7 +209,12 @@ impl Compiler {
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
     }
 
-    fn fx_store(&mut self, instruction: &Instruction, offset: u32, bytes: u8) {
+    pub(in crate::backend) fn fx_store(
+        &mut self,
+        instruction: &Instruction,
+        offset: u32,
+        bytes: u8,
+    ) {
         dynasm!(self.code; .arch aarch64; add x17, x23, offset; dmb ish);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         match bytes {
@@ -195,7 +227,7 @@ impl Compiler {
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
     }
 
-    fn fx_store_vector(&mut self, instruction: &Instruction, offset: u32) {
+    pub(in crate::backend) fn fx_store_vector(&mut self, instruction: &Instruction, offset: u32) {
         dynasm!(self.code; .arch aarch64; add x17, x23, offset; dmb ish);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         dynasm!(self.code; .arch aarch64; str q16, [x17]);

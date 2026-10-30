@@ -1,7 +1,7 @@
 //! 整数运算种类与 x64 延迟记录编码；宽度仍由共享 Width 表达。
 use super::Width;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Binary {
     Add,
     Sub,
@@ -22,12 +22,13 @@ impl Binary {
         result & width.mask()
     }
 
+    /// And/Or/Xor 只消费 result 与 tag；left/right 可以保留前序值。
     pub const fn flag_tag(self, width: Width) -> u64 {
         (self as u64 + 1) | ((width as u64) << 3)
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShiftKind {
     Left,
     Right,
@@ -41,7 +42,7 @@ impl ShiftKind {
 }
 
 /// x64 旋转方向；Carry 形式把旧 CF 作为环的一位。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RotateKind {
     Left,
     Right,
@@ -57,7 +58,7 @@ impl RotateKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CarryBinaryKind {
     Add,
     Subtract,
@@ -70,7 +71,7 @@ impl CarryBinaryKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DoubleShiftKind {
     Left,
     Right,
@@ -83,7 +84,7 @@ impl DoubleShiftKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BitTestKind {
     Test,
     Set,
@@ -91,7 +92,7 @@ pub enum BitTestKind {
     Complement,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MultiplyKind {
     Unsigned,
     Signed,
@@ -103,13 +104,13 @@ impl MultiplyKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DivideKind {
     Unsigned,
     Signed,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UnaryKind {
     Not,
     Neg,
@@ -117,7 +118,7 @@ pub enum UnaryKind {
     Dec,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BitCountKind {
     Popcount,
     LeadingZero,
@@ -132,7 +133,7 @@ impl BitCountKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BmiKind {
     Andn,
     Blsi,
@@ -140,13 +141,13 @@ pub enum BmiKind {
     BlsReset,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BitPermuteKind {
     Deposit,
     Extract,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShiftXKind {
     Left,
     Right,

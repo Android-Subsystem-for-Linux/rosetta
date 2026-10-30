@@ -67,7 +67,7 @@ fn x64_tls_and_rip_relative_addresses_are_logical() {
     let MemoryAddress::Offset(address) = address else {
         panic!("not offset")
     };
-    assert_eq!(address.base, Value::Immediate(0x1008));
+    assert_eq!(address.base, Value::GuestPc(0x1008));
     assert_eq!(address.segment, Some(Tls::Fs));
     assert_eq!(address.displacement, 1);
 }
@@ -77,7 +77,7 @@ fn unknown_legal_instructions_do_not_silently_fall_back() {
     assert!(matches!(
         frontend::decode(
             Isa::X64,
-            &[0x0f, 0xae, 0x10],
+            &[0x0f, 0x01, 0xc1],
             0,
             A64Features::new(false, false)
         ),
@@ -98,15 +98,21 @@ fn unknown_legal_instructions_do_not_silently_fall_back() {
             ..
         }
     ));
-    // 原生认证密钥不能借给 guest。
+    // 未提供 PAuth 时交付 guest SIGILL，不借用宿主认证密钥或杀死执行端。
     assert!(matches!(
         frontend::decode(
             Isa::A64,
             &0xdac1_0230u32.to_le_bytes(),
             0,
             A64Features::new(false, false)
-        ),
-        Err(DecodeError::Unsupported { .. })
+        )
+        .unwrap()
+        .operation,
+        Operation::Exit {
+            kind: ExitKind::UndefinedInstruction,
+            target: Value::Immediate(0),
+            condition: None,
+        }
     ));
 }
 

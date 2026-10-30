@@ -6,7 +6,7 @@ fn original_syscall_and_typed_undefined_instruction_remain_guest_events() {
         (0xd400_0001, ExitKind::Syscall),
         (0x8803_7c03, ExitKind::UndefinedInstruction),
         (0xffff_ffff, ExitKind::UndefinedInstruction),
-        (0xdac1_0230, ExitKind::UnsupportedInstruction),
+        (0xdac1_0230, ExitKind::UndefinedInstruction),
     ] {
         let block = complete(0x1000, &[LOAD, word]);
         assert_eq!(block.instructions().len(), 2);

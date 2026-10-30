@@ -109,7 +109,7 @@ impl X64 {
         };
         let base = match base {
             Some(reg) if reg == RegSpec::rip() || reg == RegSpec::eip() => {
-                Value::Immediate(self.next_pc())
+                Value::GuestPc(self.next_pc())
             }
             Some(reg) => Value::Register(self.register(reg)?),
             None => Value::Immediate(0),

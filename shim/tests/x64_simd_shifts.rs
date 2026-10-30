@@ -6,6 +6,10 @@ use shim::{
     target::{A64Features, Target, X64AddressWidth},
 };
 
+fn decode(bytes: &[u8]) -> Operation {
+    frontend::x64::decode(bytes, 0x8000).unwrap().operation
+}
+
 fn immediate(opcode: u8, group: u8, destination: u8, count: u8) -> Vec<u8> {
     let mut bytes = vec![0x66];
     if destination >= 8 {
@@ -93,6 +97,7 @@ fn immediate_forms_preserve_every_count_and_all_xmm_indices() {
                     Operation::Vector(VectorOp::Shift {
                         kind,
                         destination,
+                        left: destination,
                         count: VectorCount::Immediate(count)
                     })
                 );
@@ -122,16 +127,34 @@ fn variable_count_is_an_xmm_or_full_memory_operand_not_a_scalar_masked_value() {
             })
         ));
     }
-    for bytes in [
-        &[0x0f, 0xf1, 0xc1][..],
-        &[0x66, 0x0f, 0x71, 0x33, 1],
-        &[0xc5, 0xf9, 0x71, 0xf0, 1],
-    ] {
-        assert!(
-            frontend::x64::decode(bytes, 0x8000).is_err(),
-            "{bytes:02x?}"
-        );
-    }
+    assert_eq!(
+        decode(&[0x0f, 0xf1, 0xc1]),
+        Operation::Mmx(MmxOperation::Vector(VectorOp::Shift {
+            kind: VectorShift::Lanes {
+                kind: ShiftKind::Left,
+                width: Width::Half,
+            },
+            destination: 0,
+            left: 0,
+            count: VectorCount::Source(VectorSource::Register(1)),
+        }))
+    );
+    assert!(frontend::x64::decode(&[0x66, 0x0f, 0x71, 0x33, 1], 0x8000).is_err());
+    assert_eq!(
+        decode(&[0xc5, 0xf9, 0x71, 0xf0, 1]),
+        Operation::Vex {
+            operation: VectorOp::Shift {
+                kind: VectorShift::Lanes {
+                    kind: ShiftKind::Left,
+                    width: Width::Half,
+                },
+                destination: 0,
+                left: 0,
+                count: VectorCount::Immediate(1),
+            },
+            wide: false,
+        }
+    );
 }
 
 #[test]

@@ -10,6 +10,8 @@ fn products_keep_signedness_width_even_lane_selection_and_real_memory_source() {
         (0x3828, VectorMultiply::EvenSigned32),
         (0xf4, VectorMultiply::EvenUnsigned32),
         (0xf5, VectorMultiply::PairAddSigned16),
+        (0x380b, VectorMultiply::RoundedHighSigned16),
+        (0x3804, VectorMultiply::PairAddUnsignedSigned8Saturating),
     ] {
         for destination in 0..16 {
             for source in 0..16 {
@@ -29,14 +31,26 @@ fn products_keep_signedness_width_even_lane_selection_and_real_memory_source() {
             );
         }
     }
-    for input in [
-        &[0x0f, 0xd5, 0xc1][..],
-        &[0xc5, 0xf9, 0xd5, 0xc1],
-        &[0xf0, 0x66, 0x0f, 0xf5, 0x03],
-    ] {
-        assert!(
-            frontend::x64::decode(input, 0x8000).is_err(),
-            "{input:02x?}"
-        );
-    }
+    assert_eq!(
+        decode(&[0x0f, 0xd5, 0xc1]),
+        Operation::Mmx(MmxOperation::Vector(VectorOp::Binary {
+            kind: VectorBinary::Multiply(VectorMultiply::Low16),
+            destination: 0,
+            left: 0,
+            right: VectorSource::Register(1),
+        }))
+    );
+    assert_eq!(
+        decode(&[0xc5, 0xf9, 0xd5, 0xc1]),
+        Operation::Vex {
+            operation: VectorOp::Binary {
+                kind: VectorBinary::Multiply(VectorMultiply::Low16),
+                destination: 0,
+                left: 0,
+                right: VectorSource::Register(1),
+            },
+            wide: false,
+        }
+    );
+    assert!(frontend::x64::decode(&[0xf0, 0x66, 0x0f, 0xf5, 0x03], 0x8000).is_err());
 }

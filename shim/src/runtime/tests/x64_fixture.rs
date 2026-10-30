@@ -39,6 +39,17 @@ impl Fixture {
         self.publish(Self::artifact(pc, bytes, target()))
     }
 
+    pub fn crypto_code(&mut self, pc: u64, bytes: &[u8]) -> Executable {
+        let native = crate::target::A64Features::new(false, false)
+            .with_crypto(true, true)
+            .with_crc(true);
+        let guest = crate::target::A64Features::new(false, false);
+        let target = crate::target::Target::new(native, guest)
+            .unwrap()
+            .with_x64_address_width(crate::target::X64AddressWidth::Bits48);
+        self.publish(Self::artifact(pc, bytes, target))
+    }
+
     pub fn x64_target(lse: bool) -> crate::target::Target {
         let features = crate::target::A64Features::new(false, lse);
         crate::target::Target::new(features, features)

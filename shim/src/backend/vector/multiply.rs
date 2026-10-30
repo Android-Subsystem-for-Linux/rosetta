@@ -36,6 +36,10 @@ impl Compiler {
                 };
                 self.vector_three_registers(word, destination, 17, other);
             }
+            VectorMultiply::RoundedHighSigned16 => self.vector_mulhrsw(destination, left, right)?,
+            VectorMultiply::PairAddUnsignedSigned8Saturating => {
+                self.vector_maddubsw(destination, left, right)?
+            }
             VectorMultiply::HighSigned16
             | VectorMultiply::HighUnsigned16
             | VectorMultiply::PairAddSigned16 => {

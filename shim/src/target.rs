@@ -4,7 +4,7 @@
 
 use crate::state::Frame;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum X64AddressWidth {
     Bits48,
     Bits57,
@@ -24,16 +24,48 @@ impl X64AddressWidth {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct A64Features {
     dit: bool,
     lse: bool,
+    aes: bool,
+    pmull: bool,
+    crc: bool,
 }
 
 impl A64Features {
     /// 调用方提供的特性条件；构造不读取当前机器的 HWCAP。
     pub const fn new(dit: bool, lse: bool) -> Self {
-        Self { dit, lse }
+        Self {
+            dit,
+            lse,
+            aes: false,
+            pmull: false,
+            crc: false,
+        }
+    }
+
+    pub const fn with_crypto(mut self, aes: bool, pmull: bool) -> Self {
+        self.aes = aes;
+        self.pmull = pmull;
+        self
+    }
+
+    pub const fn aes(self) -> bool {
+        self.aes
+    }
+
+    pub const fn pmull(self) -> bool {
+        self.pmull
+    }
+
+    pub const fn with_crc(mut self, crc: bool) -> Self {
+        self.crc = crc;
+        self
+    }
+
+    pub const fn crc(self) -> bool {
+        self.crc
     }
 
     pub const fn dit(self) -> bool {
@@ -45,7 +77,7 @@ impl A64Features {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Target {
     /// 生成代码允许采用的宿主特性，执行机器必须满足这些条件。
     native: A64Features,
@@ -54,7 +86,9 @@ pub struct Target {
     x64_address_width: Option<X64AddressWidth>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, thiserror::Error,
+)]
 pub enum TargetError {
     #[error("guest DIT 要求目标提供原生 DIT")]
     GuestDitRequiresNative,
@@ -62,8 +96,20 @@ pub enum TargetError {
     HostDitUnavailable,
     #[error("guest LSE 要求目标提供原生 LSE；尚未实现软件展开")]
     GuestLseRequiresNative,
+    #[error("guest AES 要求目标提供原生 AES")]
+    GuestAesRequiresNative,
+    #[error("guest PMULL 要求目标提供原生 PMULL")]
+    GuestPmullRequiresNative,
+    #[error("guest CRC32 要求目标提供原生 CRC32")]
+    GuestCrcRequiresNative,
     #[error("实际宿主不满足目标要求的原生 LSE")]
     HostLseUnavailable,
+    #[error("实际宿主不满足目标要求的原生 AES")]
+    HostAesUnavailable,
+    #[error("实际宿主不满足目标要求的原生 PMULL")]
+    HostPmullUnavailable,
+    #[error("实际宿主不满足目标要求的原生 CRC32")]
+    HostCrcUnavailable,
 }
 
 impl Target {
@@ -74,6 +120,15 @@ impl Target {
         }
         if guest_a64.lse && !native.lse {
             return Err(TargetError::GuestLseRequiresNative);
+        }
+        if guest_a64.aes && !native.aes {
+            return Err(TargetError::GuestAesRequiresNative);
+        }
+        if guest_a64.pmull && !native.pmull {
+            return Err(TargetError::GuestPmullRequiresNative);
+        }
+        if guest_a64.crc && !native.crc {
+            return Err(TargetError::GuestCrcRequiresNative);
         }
         Ok(Self {
             native,
@@ -117,6 +172,15 @@ impl Target {
         }
         if self.native.lse && !actual.lse {
             return Err(TargetError::HostLseUnavailable);
+        }
+        if self.native.aes && !actual.aes {
+            return Err(TargetError::HostAesUnavailable);
+        }
+        if self.native.pmull && !actual.pmull {
+            return Err(TargetError::HostPmullUnavailable);
+        }
+        if self.native.crc && !actual.crc {
+            return Err(TargetError::HostCrcUnavailable);
         }
         Ok(())
     }

@@ -26,7 +26,7 @@ impl Executor {
         }
         let config = Bootstrap::decode(config.as_slice())
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        config.validate_hosted()?;
+        Self::attach_stage("validate hosted bootstrap", config.validate_hosted())?;
         let capacity = if config.minimum_capacity == 0 {
             DEFAULT_CAPACITY
         } else {
@@ -37,44 +37,65 @@ impl Executor {
         }
         let capacity =
             usize::try_from(capacity).map_err(|_| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
-        let kill = KillReceiver::bind(fds.pop().expect("kill FD"))?;
+        let kill = Self::attach_stage(
+            "bind termination pipe",
+            KillReceiver::bind(fds.pop().expect("kill FD")),
+        )?;
         let control_fd = fds.pop().expect("control FD");
-        let control_cancel = rustix::io::fcntl_dupfd_cloexec(&control_fd, 0)?;
-        let files = Arc::new(Table::seeded(
-            config.memory_file_id as u64,
-            config.memory_descriptor_id,
-            Arc::new(fds.pop().expect("memory FD")),
+        let control_cancel = Self::attach_stage(
+            "duplicate control socket",
+            rustix::io::fcntl_dupfd_cloexec(&control_fd, 0).map_err(Into::into),
+        )?;
+        let files = Arc::new(Self::attach_stage(
+            "seed memory descriptor table",
+            Table::seeded(
+                config.memory_file_id as u64,
+                config.memory_descriptor_id,
+                Arc::new(fds.pop().expect("memory FD")),
+            ),
         )?);
-        let memory = files.get(config.memory_file_id as u64)?;
-        let mut space = AddressSpace::new(
-            capacity,
-            config.stub_start..config.stub_end,
-            Arc::clone(&files),
+        let memory = Self::attach_stage(
+            "resolve memory descriptor",
+            files.get(config.memory_file_id as u64),
+        )?;
+        let mut space = Self::attach_stage(
+            "reserve guest and stub address spaces",
+            AddressSpace::new(
+                capacity,
+                config.stub_start..config.stub_end,
+                Arc::clone(&files),
+            ),
         )?;
         for (page, protection) in [
             (0, libc::PROT_READ),
             (1, libc::PROT_READ | libc::PROT_WRITE),
         ] {
-            unsafe {
-                space.map([
-                    config.syscall_stub_address + page * AddressSpace::PAGE_SIZE,
-                    AddressSpace::PAGE_SIZE,
-                    protection as u64,
-                    (libc::MAP_FIXED | libc::MAP_SHARED) as u64,
-                    config.memory_file_id as u64,
-                    config.syscall_file_offset + page * AddressSpace::PAGE_SIZE,
-                ])
-            }
-            .map_err(io::Error::other)?;
+            Self::attach_stage(
+                &format!(
+                    "map syscall page {page} at {:#x}",
+                    config.syscall_stub_address + page * AddressSpace::PAGE_SIZE
+                ),
+                unsafe {
+                    space.map([
+                        config.syscall_stub_address + page * AddressSpace::PAGE_SIZE,
+                        AddressSpace::PAGE_SIZE,
+                        protection as u64,
+                        (libc::MAP_FIXED | libc::MAP_SHARED) as u64,
+                        config.memory_file_id as u64,
+                        config.syscall_file_offset + page * AddressSpace::PAGE_SIZE,
+                    ])
+                }
+                .map_err(io::Error::other),
+            )?;
         }
-        let message = unsafe {
+        let message = Self::attach_stage("bind syscall message pages", unsafe {
             syscall::Message::new(
                 &mut space,
                 config.syscall_stub_address,
                 &memory,
                 config.syscall_file_offset,
             )
-        }?;
+        })?;
         let target = Target::new(
             Arena::host_features(),
             A64Features::new(
@@ -84,12 +105,15 @@ impl Executor {
         )
         .map_err(io::Error::other)?
         .with_x64_address_width(X64AddressWidth::Bits48);
-        let state = Arc::new(State::new(config, space, message, files, target, data_dir)?);
-        let control = ControlServer::start(control_fd, trusted_uid, Arc::clone(&state.files))?;
-        log::debug!(
-            "hosted attached: dataDir={} (persistent cache not active)",
-            state.data_dir.display()
-        );
+        let state = Arc::new(Self::attach_stage(
+            "initialize executor state",
+            State::new(config, space, message, files, target, data_dir),
+        )?);
+        let control = Self::attach_stage(
+            "start control transport",
+            ControlServer::start(control_fd, trusted_uid, Arc::clone(&state.files)),
+        )?;
+        log::debug!("hosted attached: dataDir={}", state.data_dir.display());
         let mut executor = Self {
             state,
             ready: Ready {
@@ -148,5 +172,9 @@ impl Executor {
             .push(control);
         *attached = true;
         Ok(Arc::new(executor))
+    }
+
+    fn attach_stage<T>(stage: &str, result: io::Result<T>) -> io::Result<T> {
+        result.map_err(|error| io::Error::new(error.kind(), format!("{stage}: {error}")))
     }
 }

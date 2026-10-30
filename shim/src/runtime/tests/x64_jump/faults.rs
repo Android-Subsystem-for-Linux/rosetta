@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::execution::X64_SOFTWARE_GP_ESR;
 use crate::{
     runtime::tests::{
         context_faults::native::{self, Access},
@@ -89,7 +90,10 @@ fn register_and_loaded_targets_use_the_declared_canonical_address_width() {
                         (fault.signal(), fault.code(), fault.address()),
                         (libc::SIGSEGV, libc::SI_KERNEL, 0)
                     );
-                    assert_eq!((fault.native_pc, fault.syndrome), (None, None));
+                    assert_eq!(
+                        (fault.native_pc, fault.syndrome),
+                        (None, Some(X64_SOFTWARE_GP_ESR))
+                    );
                 }
                 assert_eq!(
                     actual, expected,
@@ -175,7 +179,13 @@ fn memory_address_faults_use_ss_only_for_stack_bases() {
                     (fault.signal(), fault.code(), fault.address()),
                     (signal, libc::SI_KERNEL, 0)
                 );
-                assert_eq!((fault.native_pc, fault.syndrome), (None, None));
+                assert_eq!(
+                    (fault.native_pc, fault.syndrome),
+                    (
+                        None,
+                        (kind == ExitKind::X64GeneralProtection).then_some(X64_SOFTWARE_GP_ESR)
+                    )
+                );
                 assert_eq!(actual, expected);
             }
         }
@@ -207,7 +217,10 @@ fn static_noncanonical_slots_do_not_fall_through_after_the_fault_exit() {
                 (fault.signal(), fault.code(), fault.address()),
                 (libc::SIGSEGV, libc::SI_KERNEL, 0)
             );
-            assert_eq!((fault.native_pc, fault.syndrome), (None, None));
+            assert_eq!(
+                (fault.native_pc, fault.syndrome),
+                (None, Some(X64_SOFTWARE_GP_ESR))
+            );
             assert_eq!(actual, expected);
         }
     }

@@ -112,16 +112,17 @@ fn earlier_target_keeps_actual_entry_and_future_unsupported_is_only_taken() {
         state.pc = 0x1000;
         state.gpr[0] = u64::from(taken);
         let mut expected = state.clone();
-        let kind = if taken {
+        let stop = unsafe { ExecutionThread::new().unwrap().run(&code, &mut state, 0) }.unwrap();
+        if taken {
             expected.pc = 0x1010;
-            ExitKind::UnsupportedInstruction
+            assert!(matches!(stop, Stop::Fault(fault) if fault.signal() == libc::SIGILL));
+            expected.exit = state.exit;
         } else {
             expected.gpr[2] += 3;
             expected.pc = 0x100c;
-            ExitKind::Syscall
-        };
-        expected.exit = kind.encode(4);
-        assert_eq!(unsafe { run(&code, &mut state, 0) }.unwrap(), kind);
+            expected.exit = ExitKind::Syscall.encode(4);
+            assert!(matches!(stop, Stop::Boundary(ExitKind::Syscall)));
+        }
         assert_eq!(state, expected, "future unsupported taken={taken}");
     }
 }

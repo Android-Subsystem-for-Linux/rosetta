@@ -55,7 +55,7 @@ impl Compiler {
             }
         }
         dynasm!(self.code; .arch aarch64; mov x20, xzr);
-        self.constant(22, kind.flag_tag(width));
+        self.deferred_tag(kind.flag_tag(width));
         self.known_flags = None;
         self.x64_commit(instruction, &[(destination, 21, width)])?;
         Ok(())

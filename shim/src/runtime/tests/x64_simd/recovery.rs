@@ -1,4 +1,5 @@
 use super::*;
+use crate::ir::Width;
 use cases::Kind;
 
 #[derive(Clone, Copy, Debug)]
@@ -6,6 +7,8 @@ pub(super) enum Effect {
     Load,
     Store,
     Binary(Kind),
+    Reciprocal,
+    InsertGeneral { width: Width, lane: u8 },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -41,6 +44,138 @@ impl Probe {
                 width: 16,
                 aligned: true,
                 effect: Effect::Binary(Kind::Greater(64)),
+            },
+            Self {
+                name: "pshufb-memory",
+                bytes: &[0x66, 0x0f, 0x38, 0x00, 0x13],
+                width: 16,
+                aligned: true,
+                effect: Effect::Binary(Kind::ShuffleBytes),
+            },
+            Self {
+                name: "phaddsw-memory",
+                bytes: &[0x66, 0x0f, 0x38, 0x03, 0x13],
+                width: 16,
+                aligned: true,
+                effect: Effect::Binary(Kind::Horizontal {
+                    bits: 16,
+                    subtract: false,
+                    saturating: true,
+                }),
+            },
+            Self {
+                name: "psignb-memory",
+                bytes: &[0x66, 0x0f, 0x38, 0x08, 0x13],
+                width: 16,
+                aligned: true,
+                effect: Effect::Binary(Kind::Sign(8)),
+            },
+            Self {
+                name: "pabsb-memory",
+                bytes: &[0x66, 0x0f, 0x38, 0x1c, 0x13],
+                width: 16,
+                aligned: true,
+                effect: Effect::Binary(Kind::Abs(8)),
+            },
+            Self {
+                name: "pblendw-memory",
+                bytes: &[0x66, 0x0f, 0x3a, 0x0e, 0x13, 0xaa],
+                width: 16,
+                aligned: true,
+                effect: Effect::Binary(Kind::BlendImmediate(0xaa)),
+            },
+            Self {
+                name: "palignr-memory",
+                bytes: &[0x66, 0x0f, 0x3a, 0x0f, 0x13, 0x07],
+                width: 16,
+                aligned: true,
+                effect: Effect::Binary(Kind::Align(7)),
+            },
+            Self {
+                name: "pminsd-memory",
+                bytes: &[0x66, 0x0f, 0x38, 0x39, 0x13],
+                width: 16,
+                aligned: true,
+                effect: Effect::Binary(Kind::LaneMinMax {
+                    bits: 32,
+                    signed: true,
+                    maximum: false,
+                }),
+            },
+            Self {
+                name: "packuswb-memory",
+                bytes: &[0x66, 0x0f, 0x67, 0x13],
+                width: 16,
+                aligned: true,
+                effect: Effect::Binary(Kind::Pack {
+                    bits: 8,
+                    unsigned: true,
+                }),
+            },
+            Self {
+                name: "rcpps-memory",
+                bytes: &[0x0f, 0x53, 0x13],
+                width: 16,
+                aligned: true,
+                effect: Effect::Reciprocal,
+            },
+            Self {
+                name: "pinsrb-memory",
+                bytes: &[0x66, 0x0f, 0x3a, 0x20, 0x13, 0x03],
+                width: 1,
+                aligned: false,
+                effect: Effect::InsertGeneral {
+                    width: Width::Byte,
+                    lane: 3,
+                },
+            },
+            Self {
+                name: "pinsrw-memory",
+                bytes: &[0x66, 0x0f, 0xc4, 0x13, 0x07],
+                width: 2,
+                aligned: false,
+                effect: Effect::InsertGeneral {
+                    width: Width::Half,
+                    lane: 7,
+                },
+            },
+            Self {
+                name: "pinsrd-memory",
+                bytes: &[0x66, 0x0f, 0x3a, 0x22, 0x13, 0x03],
+                width: 4,
+                aligned: false,
+                effect: Effect::InsertGeneral {
+                    width: Width::Word,
+                    lane: 3,
+                },
+            },
+            Self {
+                name: "pinsrq-memory",
+                bytes: &[0x66, 0x48, 0x0f, 0x3a, 0x22, 0x13, 0x01],
+                width: 8,
+                aligned: false,
+                effect: Effect::InsertGeneral {
+                    width: Width::Double,
+                    lane: 1,
+                },
+            },
+            Self {
+                name: "paddusb-memory",
+                bytes: &[0x66, 0x0f, 0xdc, 0x13],
+                width: 16,
+                aligned: true,
+                effect: Effect::Binary(Kind::Saturating {
+                    bits: 8,
+                    signed: false,
+                    subtract: false,
+                }),
+            },
+            Self {
+                name: "psadbw-memory",
+                bytes: &[0x66, 0x0f, 0xf6, 0x13],
+                width: 16,
+                aligned: true,
+                effect: Effect::Binary(Kind::SumAbsoluteDifference),
             },
             Self {
                 name: "punpcklbw-memory",
@@ -164,6 +299,12 @@ impl Probe {
             }
             Effect::Store => {}
             Effect::Binary(kind) => after.q[2] = kind.apply(ready.q[2], input),
+            Effect::Reciprocal => after.q[2] = super::reciprocal::evaluate(input),
+            Effect::InsertGeneral { width, lane } => {
+                let bytes = usize::from(width.bits() / 8);
+                let start = usize::from(lane) * bytes;
+                after.q[2][start..start + bytes].copy_from_slice(&input[..bytes]);
+            }
         }
         after
     }
@@ -259,12 +400,24 @@ impl Probe {
 
     pub fn commit_offset(self, artifact: &Artifact) -> usize {
         let store = matches!(self.effect, Effect::Store);
-        let word = match self.width {
-            4 => 0xbd00_0000,
-            8 => 0xfd00_0000,
-            16 => 0x3d80_0000,
-            _ => unreachable!("SSE transfer width"),
-        } | if store { 0 } else { 1 << 22 };
+        let insert = matches!(self.effect, Effect::InsertGeneral { .. });
+        let word = if insert {
+            (match self.width {
+                1 => 0x3940_0000,
+                2 => 0x7940_0000,
+                4 => 0xb940_0000,
+                8 => 0xf940_0000,
+                _ => unreachable!("PINSR transfer width"),
+            }) | (16 << 5)
+                | 23
+        } else {
+            (match self.width {
+                4 => 0xbd00_0000,
+                8 => 0xfd00_0000,
+                16 => 0x3d80_0000,
+                _ => unreachable!("SSE transfer width"),
+            }) | if store { 0 } else { 1 << 22 }
+        };
         let offsets: Vec<_> = artifact
             .code()
             .as_chunks::<4>()
@@ -272,7 +425,13 @@ impl Probe {
             .iter()
             .enumerate()
             .filter_map(|(i, bytes)| {
-                (u32::from_le_bytes(*bytes) & 0xffc0_0000 == word).then_some(i * 4 + 4)
+                let actual = u32::from_le_bytes(*bytes);
+                (if insert {
+                    actual == word
+                } else {
+                    actual & 0xffc0_0000 == word
+                })
+                .then_some(i * 4 + 4)
             })
             .collect();
         assert_eq!(

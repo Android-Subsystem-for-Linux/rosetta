@@ -33,12 +33,13 @@ impl Compiler {
             _ => None,
         };
         let store = destination == Some(BinaryDestination::LeftMemory);
-        let Some(preserve) = self.memory_binary_load(instruction, address, other, width, store)?
+        let Some(preserve) =
+            self.memory_binary_load(instruction, address, other, width, store, memory_left)?
         else {
             return Ok(());
         };
         let size = width.bits().trailing_zeros() - 3;
-        let (a, b) = if memory_left { (24, 25) } else { (25, 24) };
+        let (a, b) = (19, 20);
         if store {
             self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
         } else {
@@ -56,7 +57,7 @@ impl Compiler {
             });
             self.checkpoint(Pc::Guest(instruction.next_pc()), completion, false);
         }
-        dynasm!(self.code; .arch aarch64; dmb ish);
+        self.x64_read_barrier();
         self.x64_binary(kind, register, a, b, width)?;
         if store {
             self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
@@ -70,7 +71,7 @@ impl Compiler {
         Ok(())
     }
 
-    /// 成功后x23为映射地址、x24为一次真实读取值、x25为另一个输入。
+    /// 成功后x23为映射地址，x19/x20已按ALU左右输入保存一次捕获值。
     fn memory_binary_load(
         &mut self,
         instruction: &Instruction,
@@ -78,15 +79,17 @@ impl Compiler {
         other: Value,
         width: Width,
         store: bool,
+        memory_left: bool,
     ) -> Result<Option<u32>, CompileError> {
         let preserve = self.layout(Layout {
             preserve_deferred: true,
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        let other = self.read(other, 25)?;
-        if other != 25 {
-            dynasm!(self.code; .arch aarch64; mov x25, X(other));
+        let other_target = if memory_left { 20 } else { 19 };
+        let other = self.read(other, other_target)?;
+        if other != other_target {
+            dynasm!(self.code; .arch aarch64; mov X(other_target), X(other));
         }
         if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
             return Ok(None);
@@ -95,11 +98,11 @@ impl Compiler {
         if store && width != Width::Byte {
             self.x64_write_probe(instruction, width.bits() / 8, true);
         }
-        dynasm!(self.code; .arch aarch64; dmb ish);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
         let size = width.bits().trailing_zeros() - 3;
+        let target = if memory_left { 19 } else { 20 };
         self.code
-            .push_u32(0x3940_0000 | (size << 30) | (23 << 5) | 24);
+            .push_u32(0x3940_0000 | (size << 30) | (23 << 5) | target);
         Ok(Some(preserve))
     }
 }

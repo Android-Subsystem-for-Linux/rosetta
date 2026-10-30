@@ -13,7 +13,7 @@ impl Frame {
         frame.flags = state.flags;
         frame.tls = state.tls;
         frame.deferred = state.deferred;
-        frame.q[..16].copy_from_slice(&state.q);
+        frame.q = state.q;
         frame.x87_status = state.x87_status;
         frame.x87_selectors = state.x87_selectors;
         frame.x87_ip = state.x87_ip;
@@ -58,7 +58,7 @@ impl Frame {
             x87: self.x87,
             fpcr: self.fpcr,
             fpsr: self.fpsr,
-            padding: 0,
+            padding: [0; 3],
         }
     }
 
@@ -128,9 +128,7 @@ mod tests {
         original.flags = 0x202;
         original.tls = [4, 3, 2, 1];
         original.deferred = [5, 6, 7, 8];
-        original.q[..16].copy_from_slice(&core::array::from_fn::<[u8; 16], 16, _>(|index| {
-            [index as u8; 16]
-        }));
+        original.q = core::array::from_fn::<[u8; 16], 32, _>(|index| [index as u8; 16]);
         original.x87_status = 0x1234_5678_9abc_def0;
         original.x87_selectors = 0x3456_789a;
         original.x87_ip = 0x1122_3344_5566_7788;

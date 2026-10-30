@@ -71,18 +71,24 @@ impl Compiler {
             dynasm!(self.code; .arch aarch64; b =>fallthrough; =>taken);
         }
         if kind == ExitKind::Call {
-            let target = self.read(target, 16)?;
+            let target = match target {
+                Value::Immediate(value) => {
+                    self.guest_constant(16, value);
+                    16
+                }
+                target => self.read(target, 16)?,
+            };
             self.store64(target, Frame::PC);
             let layout = self.layout(Layout {
                 bindings: vec![Binding {
                     register: Register::Gpr(30),
-                    location: Location::Constant(instruction.next_pc()),
+                    location: Location::GuestPc(instruction.next_pc()),
                 }],
                 complete_binary: None,
                 ..Layout::default()
             });
             self.checkpoint(Pc::Target, layout, false);
-            self.constant(30, instruction.next_pc());
+            self.guest_constant(30, instruction.next_pc());
             self.exit_saved(kind, instruction.length);
         } else if self.isa == Isa::X64 && kind == ExitKind::Jump {
             self.x64_jump(instruction, Operand::Value(target))?;
@@ -106,7 +112,13 @@ impl Compiler {
         {
             return Err(CompileError::Unsupported("IC IVAU exit operand"));
         }
-        let target = self.read(target, 16)?;
+        let target = match target {
+            Value::Immediate(value) => {
+                self.guest_constant(16, value);
+                16
+            }
+            target => self.read(target, 16)?,
+        };
         self.store64(target, Frame::PC);
         self.exit_saved(kind, length);
         Ok(())

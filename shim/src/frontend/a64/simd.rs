@@ -26,7 +26,7 @@ pub(super) fn decode(word: u32, pc: u64) -> Result<Option<Operation>, DecodeErro
             direction: MemoryDirection::Load,
             registers: SimdRegisters::Single(rt),
             address: MemoryAddress::Offset(offset(
-                Value::Immediate(target(pc, (word >> 5) & 0x7ffff, 19, 2)),
+                Value::GuestPc(target(pc, (word >> 5) & 0x7ffff, 19, 2)),
                 0,
             )),
             width: width(opc + 2),

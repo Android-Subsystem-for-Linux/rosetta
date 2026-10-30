@@ -27,7 +27,7 @@ impl Compiler {
         }
         self.x64_bit_count_value(kind, width);
         dynasm!(self.code; .arch aarch64; mov x20, xzr);
-        self.constant(22, kind.flag_tag(width));
+        self.deferred_tag(kind.flag_tag(width));
         self.known_flags = None;
         let done = self.code.new_dynamic_label();
         if matches!(kind, BitCountKind::ScanForward | BitCountKind::ScanBackward) {

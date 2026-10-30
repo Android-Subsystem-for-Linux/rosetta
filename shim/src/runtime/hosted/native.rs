@@ -174,6 +174,13 @@ impl State {
         if start.reply.send(Ok(())).is_err() {
             return Ok(());
         }
-        self.service(|| self.run(&mut thread, &mut execution))
+        self.service(|| {
+            self.run(&mut thread, &mut execution).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("hosted execution thread id={id}: {error}"),
+                )
+            })
+        })
     }
 }

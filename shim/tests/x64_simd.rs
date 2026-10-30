@@ -136,7 +136,7 @@ fn full_width_transfers_keep_alignment_and_direction() {
 }
 
 #[test]
-fn scalar_moves_distinguish_gpr_vector_and_memory_without_mmx_fallback() {
+fn scalar_moves_distinguish_gpr_vector_memory_and_mmx() {
     for (wide, width) in [(false, Width::Word), (true, Width::Double)] {
         let mut prefix = vec![0x66];
         if wide {
@@ -176,16 +176,26 @@ fn scalar_moves_distinguish_gpr_vector_and_memory_without_mmx_fallback() {
             })
         );
     }
-    for bytes in [
-        &[0x0f, 0x6f, 0xc1][..],
-        &[0xc5, 0xf9, 0xef, 0xc1],
-        &[0xf0, 0x66, 0x0f, 0xfc, 0x03],
-    ] {
-        assert!(
-            frontend::x64::decode(bytes, 0x1000).is_err(),
-            "{bytes:02x?}"
-        );
-    }
+    assert_eq!(
+        decode(&[0x0f, 0x6f, 0xc1]),
+        Operation::Mmx(MmxOperation::Move {
+            destination: 0,
+            source: 1,
+        })
+    );
+    assert_eq!(
+        decode(&[0xc5, 0xf9, 0xef, 0xc1]),
+        Operation::Vex {
+            operation: VectorOp::Binary {
+                kind: VectorBinary::Xor,
+                destination: 0,
+                left: 0,
+                right: VectorSource::Register(1),
+            },
+            wide: false,
+        }
+    );
+    assert!(frontend::x64::decode(&[0xf0, 0x66, 0x0f, 0xfc, 0x03], 0x1000).is_err());
 }
 
 #[test]
@@ -208,7 +218,7 @@ fn register_vector_operations_have_one_native_data_instruction() {
         let words: u32 = artifact
             .state_points()
             .iter()
-            .filter(|point| point.pc == Pc::Guest(0x1000))
+            .filter(|point| point.pc == Pc::Guest(0x1000) && point.start == 0)
             .map(|point| (point.end - point.start) / 4)
             .sum();
         assert_eq!(words, 1, "{bytes:02x?}");

@@ -77,7 +77,7 @@ impl Compiler {
                     dynasm!(self.code; .arch aarch64; and x20, x20, mask);
                 }
                 dynasm!(self.code; .arch aarch64; neg x21, x20);
-                self.constant(22, Binary::Sub.flag_tag(width));
+                self.deferred_tag(Binary::Sub.flag_tag(width));
             }
             UnaryKind::Inc | UnaryKind::Dec => {
                 dynasm!(self.code; .arch aarch64; mov x19, x23);
@@ -96,7 +96,7 @@ impl Compiler {
                 } else {
                     Binary::Sub
                 };
-                self.constant(22, binary.flag_tag(width) | 0x20);
+                self.deferred_tag(binary.flag_tag(width) | 0x20);
                 dynasm!(self.code; .arch aarch64; lsl x26, x26, 6; orr x22, x22, x26);
             }
         }

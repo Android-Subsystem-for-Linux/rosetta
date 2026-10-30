@@ -70,7 +70,7 @@ impl Location {
                 }
             }
             Self::Frame(register) => Layout::read(Value::Register(register), frame),
-            Self::Constant(value) => Ok(value),
+            Self::GuestPc(value) | Self::Constant(value) => Ok(value),
         }
     }
 }
@@ -80,6 +80,7 @@ impl From<Value> for Location {
         match value {
             Value::Register(register) => Self::Frame(register),
             Value::Immediate(value) => Self::Constant(value),
+            Value::GuestPc(value) => Self::GuestPc(value),
         }
     }
 }

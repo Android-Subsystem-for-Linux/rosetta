@@ -36,6 +36,8 @@ impl Arena {
                 hwcap & libc::HWCAP_DIT != 0,
                 hwcap & libc::HWCAP_ATOMICS != 0,
             )
+            .with_crypto(hwcap & libc::HWCAP_AES != 0, hwcap & libc::HWCAP_PMULL != 0)
+            .with_crc(hwcap & libc::HWCAP_CRC32 != 0)
         })
     }
 

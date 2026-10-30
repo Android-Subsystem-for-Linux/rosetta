@@ -12,6 +12,8 @@ pub enum Stop {
     Interrupted,
 }
 
+pub(super) const X64_SOFTWARE_GP_ESR: u64 = (0x24 << 26) | (1 << 25) | 0xf;
+
 pub struct ExecutionThread {
     registration: signal::Registration,
     native: NativeSession,
@@ -169,6 +171,12 @@ impl ExecutionThread {
 
     fn boundary(frame: &mut Frame, kind: ExitKind) -> io::Result<Stop> {
         frame.materialize_flags().map_err(io::Error::other)?;
+        if kind == ExitKind::X64Breakpoint {
+            if frame.isa() != crate::source::Isa::X64 {
+                return Err(io::Error::other("x64 breakpoint requires an x64 frame"));
+            }
+            return Ok(Stop::Fault(Fault::kernel(libc::SIGTRAP)));
+        }
         if matches!(
             kind,
             ExitKind::X64GeneralProtection | ExitKind::X64StackFault
@@ -176,13 +184,16 @@ impl ExecutionThread {
             if frame.isa() != crate::source::Isa::X64 {
                 return Err(io::Error::other("x64 software fault requires an x64 frame"));
             }
-            return Ok(Stop::Fault(Fault::kernel(
-                if kind == ExitKind::X64StackFault {
-                    libc::SIGBUS
-                } else {
-                    libc::SIGSEGV
-                },
-            )));
+            let mut fault = Fault::kernel(if kind == ExitKind::X64StackFault {
+                libc::SIGBUS
+            } else {
+                libc::SIGSEGV
+            });
+            if kind == ExitKind::X64GeneralProtection {
+                // 软件 #GP 使用明确的虚拟数据异常 ESR，不伪造 native PC。
+                fault.syndrome = Some(X64_SOFTWARE_GP_ESR);
+            }
+            return Ok(Stop::Fault(fault));
         }
         if kind == ExitKind::X64DivideError {
             if frame.isa() != crate::source::Isa::X64 {
@@ -193,6 +204,22 @@ impl ExecutionThread {
                 linux_raw_sys::general::FPE_INTDIV as i32,
                 frame.pc,
             )));
+        }
+        let fp_fault = match kind {
+            ExitKind::X64InvalidOperation => Some(linux_raw_sys::general::FPE_FLTINV as i32),
+            ExitKind::X64InexactResult => Some(linux_raw_sys::general::FPE_FLTRES as i32),
+            ExitKind::X64DivideByZero => Some(linux_raw_sys::general::FPE_FLTDIV as i32),
+            ExitKind::X64Overflow => Some(linux_raw_sys::general::FPE_FLTOVF as i32),
+            ExitKind::X64Underflow => Some(linux_raw_sys::general::FPE_FLTUND as i32),
+            // Linux 没有独立的 FPE_FLTDEN，denormal 操作数按无效操作交付。
+            ExitKind::X64DenormalOperand => Some(linux_raw_sys::general::FPE_FLTINV as i32),
+            _ => None,
+        };
+        if let Some(code) = fp_fault {
+            if frame.isa() != crate::source::Isa::X64 {
+                return Err(io::Error::other("x64 FP fault requires an x64 frame"));
+            }
+            return Ok(Stop::Fault(Fault::software(libc::SIGFPE, code, frame.pc)));
         }
         let software_fault = match kind {
             ExitKind::StackAlignment => Some((libc::SIGBUS, libc::BUS_ADRALN, frame.sp)),

@@ -125,7 +125,8 @@ impl Registration {
     /// pending，否则会丢掉最后一次共享检查与 native entry 之间的通知。
     pub(in crate::runtime) fn acknowledge_interrupt(&mut self) -> io::Result<bool> {
         let slot = self.slot();
-        let pending = slot.pending.swap(0, Ordering::AcqRel) != 0;
+        let pending = slot.pending.load(Ordering::Acquire) != 0
+            && slot.pending.swap(0, Ordering::AcqRel) != 0;
         // 静默路径不进内核。真实 Read 会重新置 pending，下一次再消费一批，
         // 只有读到 AGAIN 才保持清零；读后不能再清，避免覆盖嵌套新通知。
         let received = pending && slot.receive();

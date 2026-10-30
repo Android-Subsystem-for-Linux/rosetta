@@ -23,7 +23,13 @@ impl Compiler {
         address: Address,
         bytes: u16,
     ) -> Result<bool, CompileError> {
-        if let Some(value) = address.constant() {
+        if let Some((value, relative)) = address.constant() {
+            if relative {
+                self.guest_constant(16, value);
+            } else {
+                self.rebase_safe = false;
+                self.constant(16, value);
+            }
             let width = self.x64_address_width.expect("validated x64 target");
             if !width.is_canonical(value)
                 || !width.is_canonical(value.wrapping_add(u64::from(bytes - 1)))
@@ -35,7 +41,6 @@ impl Compiler {
                 )?;
                 return Ok(false);
             }
-            self.constant(16, value);
         } else {
             let base = self.read(address.base, 16)?;
             self.address(address, base)?;

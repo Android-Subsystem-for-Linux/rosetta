@@ -16,7 +16,7 @@ impl Compiler {
             ));
         }
         let aliases = aliases::Aliases::plan(&instructions, source.isa())?;
-        let chainable = source.isa() == Isa::A64 && !aliases.is_exclusive() && deferred.is_empty();
+        let chainable = !aliases.is_exclusive() && deferred.is_empty();
         let targets = Self::control_targets(&instructions, entry_pc, &continuations);
         let mut compiler = Self::assemble(
             &source,
@@ -142,6 +142,8 @@ impl Compiler {
             layouts,
             chain_offset,
             atomic_resumes,
+            rebase_safe: self.rebase_safe,
+            guest_pc_relocations: self.guest_pc_relocations,
         })
     }
 
@@ -177,30 +179,52 @@ impl Compiler {
             isa: source.isa(),
             x64_address_width: target.x64_address_width(),
             native_lse: target.native().lse(),
+            native_aes: target.native().aes(),
+            native_pmull: target.native().pmull(),
+            native_crc: target.native().crc(),
+            mmx_pc: None,
             stop,
             native,
             known_flags: None,
+            known_plain_rotate: false,
+            known_shift: None,
             x64_deferred_dirty: false,
             deferred_conditions: Vec::new(),
             layouts: HashMap::from([(Layout::default(), 0)]),
             active_pc: Pc::Guest(entry_pc),
             active_layout: 0,
             active_memory: false,
+            active_clear_vectors: 0,
             active_start: 0,
             sp_faults: Vec::new(),
             x64_faults: Vec::new(),
             branch_sites: Vec::new(),
             branch_layout,
             aliases,
+            vector_state: vector::upper::VectorState::default(),
             recovery_base: Layout::default(),
             recovery_base_id: 0,
+            rebase_safe: true,
+            guest_pc_relocations: Vec::new(),
         };
         if let Some(native) = &compiler.native {
             compiler.code.dynamic_label(native.entry);
         }
         compiler.enter_aliases(entry_pc)?;
         let next_pc = compiler.emit_instructions(instructions, entry_pc)?;
-        compiler.fallthrough(next_pc)?;
+        if instructions.last().is_none_or(|instruction| {
+            !matches!(
+                instruction.operation,
+                Operation::Exit {
+                    kind: ExitKind::Jump | ExitKind::Return,
+                    condition: None,
+                    ..
+                } | Operation::X64Return { .. }
+                    | Operation::X64Jump { .. }
+            )
+        }) {
+            compiler.fallthrough(next_pc)?;
+        }
         for (label, pc, length) in std::mem::take(&mut compiler.sp_faults) {
             compiler.checkpoint(Pc::Guest(pc), 0, false);
             compiler.code.dynamic_label(label);
@@ -236,6 +260,8 @@ impl Compiler {
             if let Some(label) = self.labels.get(&instruction.pc).copied() {
                 self.code.dynamic_label(label);
                 self.known_flags = None;
+                self.known_plain_rotate = false;
+                self.known_shift = None;
                 self.x64_deferred_dirty = true;
             }
             self.checkpoint(Pc::Guest(instruction.pc), 0, false);
@@ -256,6 +282,18 @@ impl Compiler {
                 self.x64_publish_deferred(&instruction.operation);
             }
             self.emit(instruction)?;
+            if self.isa == Isa::X64 {
+                if !matches!(&instruction.operation, Operation::X64Rotate { .. })
+                    && !Self::x64_keeps_deferred(&instruction.operation)
+                {
+                    self.known_plain_rotate = false;
+                }
+                if !matches!(&instruction.operation, Operation::X64Shift { .. })
+                    && !Self::x64_keeps_deferred(&instruction.operation)
+                {
+                    self.known_shift = None;
+                }
+            }
             if atomic {
                 self.x64_atomic_complete(instruction)?;
                 self.atomic_resume_at(instruction.next_pc(), None);
@@ -297,6 +335,7 @@ impl Compiler {
                         ..
                     }
                     | Operation::X64Push { .. }
+                    | Operation::X64PushFlags { .. }
                     | Operation::X64Pop { .. }
                     | Operation::X64Leave { .. }
                     | Operation::X64Call { .. }
@@ -334,6 +373,7 @@ impl Compiler {
                 | Operation::Nop
                 | Operation::Exit { .. }
                 | Operation::X64Push { .. }
+                | Operation::X64PushFlags { .. }
                 | Operation::X64Pop { .. }
                 | Operation::X64Leave { .. }
                 | Operation::X64Call { .. }

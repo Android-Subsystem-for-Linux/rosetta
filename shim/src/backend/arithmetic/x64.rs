@@ -25,7 +25,7 @@ impl Compiler {
         } else {
             self.register_binary(kind, 21, 19, 20, width, true);
         }
-        self.constant(22, kind.flag_tag(width));
+        self.deferred_tag(kind.flag_tag(width));
         self.known_flags = Some(kind);
         if let Some(destination) = destination {
             self.write(destination, 21, width)?;

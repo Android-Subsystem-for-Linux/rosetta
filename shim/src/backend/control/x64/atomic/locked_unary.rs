@@ -197,7 +197,7 @@ impl Compiler {
                     let mask = width.mask();
                     dynasm!(self.code; .arch aarch64; and x21, x21, mask; and x26, x26, mask);
                 }
-                self.constant(22, Binary::Sub.flag_tag(width));
+                self.deferred_tag(Binary::Sub.flag_tag(width));
             }
             UnaryKind::Inc | UnaryKind::Dec => {
                 dynasm!(self.code; .arch aarch64; mov x19, x25);
@@ -222,7 +222,7 @@ impl Compiler {
                     dynasm!(self.code; .arch aarch64; and x21, x21, mask; and x26, x26, mask);
                 }
                 dynasm!(self.code; .arch aarch64; mov x17, X(carry));
-                self.constant(22, binary.flag_tag(width) | 0x20);
+                self.deferred_tag(binary.flag_tag(width) | 0x20);
                 dynasm!(self.code; .arch aarch64; lsl x17, x17, 6; orr x22, x22, x17);
             }
         }

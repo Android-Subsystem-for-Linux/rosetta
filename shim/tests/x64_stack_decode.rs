@@ -31,6 +31,31 @@ fn stack(bytes: &[u8], operand: Operand, width: Width, push: bool) {
 }
 
 #[test]
+fn flags_stack_forms_use_only_the_effective_operand_size() {
+    for (prefix, width) in [
+        (&[][..], Width::Double),
+        (&[0x66][..], Width::Half),
+        (&[0x67][..], Width::Double),
+        (&[0x48][..], Width::Double),
+        (&[0x66, 0x48][..], Width::Double),
+        (&[0x48, 0x66][..], Width::Half),
+    ] {
+        for (opcode, push) in [(0x9c, true), (0x9d, false)] {
+            let mut bytes = prefix.to_vec();
+            bytes.push(opcode);
+            let instruction = decode(&bytes);
+            assert_eq!(usize::from(instruction.length), bytes.len());
+            let expected = if push {
+                Operation::X64PushFlags { width }
+            } else {
+                Operation::X64PopFlags { width }
+            };
+            assert_eq!(instruction.operation, expected, "{bytes:02x?}");
+        }
+    }
+}
+
+#[test]
 fn short_register_forms_use_effective_stack_width_and_rex_b_identity() {
     let prefixes: &[(&[u8], Width, u8)] = &[
         (&[], Width::Double, 0),
@@ -252,7 +277,7 @@ fn rip_relative_and_sib_addresses_use_full_instruction_length_and_actual_prefixe
             stack(
                 &bytes,
                 Operand::Memory(Address {
-                    base: Value::Immediate(PC + bytes.len() as u64),
+                    base: Value::GuestPc(PC + bytes.len() as u64),
                     index: None,
                     displacement: -16,
                     address32,
@@ -388,16 +413,12 @@ fn memory_forms_require_only_their_actual_modrm_sib_and_displacement() {
 }
 
 #[test]
-fn segment_flags_lock_and_repeat_operations_are_not_ordinary_stack_operations() {
+fn segment_lock_and_repeat_operations_are_not_ordinary_stack_operations() {
     for bytes in [
         &[0x0f, 0xa0][..],
         &[0x0f, 0xa1],
         &[0x0f, 0xa8],
         &[0x0f, 0xa9],
-        &[0x9c],
-        &[0x9d],
-        &[0x66, 0x9c],
-        &[0x66, 0x9d],
         &[0xf0, 0x50],
         &[0xf0, 0x8f, 0x04, 0x24],
         &[0xf3, 0x50],

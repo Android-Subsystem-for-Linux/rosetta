@@ -2,7 +2,7 @@
 
 use super::Register;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Condition {
     A64(u8),
     Zero {
@@ -18,7 +18,7 @@ pub enum Condition {
     X64(u8),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ExitKind {
     Fallthrough,
     Jump,
@@ -36,12 +36,23 @@ pub enum ExitKind {
     },
     /// 真正到达尚未实现的合法指令时报告能力错误；不是 guest SIGILL。
     UnsupportedInstruction,
+    /// x64 INT3 已保存下一条 RIP；报告 SIGTRAP/TRAP_BRKPT。
+    X64Breakpoint,
     /// x64 非 canonical 控制目标或数据地址；保留本指令 PC。
     X64GeneralProtection,
     /// x64 隐含栈访问越过 canonical 线性地址范围。
     X64StackFault,
     /// x64 除零或商超出目的位宽；保留本指令 PC 并报告 SIGFPE。
     X64DivideError,
+    /// x64 未屏蔽的浮点无效操作；保留本指令 PC 并报告 SIGFPE/FPE_FLTINV。
+    X64InvalidOperation,
+    /// x64 未屏蔽的浮点不精确结果；保留本指令 PC 并报告 SIGFPE/FPE_FLTRES。
+    X64InexactResult,
+    /// x64 未屏蔽的浮点除零、溢出、下溢和 denormal 操作数。
+    X64DivideByZero,
+    X64Overflow,
+    X64Underflow,
+    X64DenormalOperand,
     /// shim 内部的排他单指令请求与完成，不交给 Sentry。
     AtomicBegin,
     AtomicComplete,
@@ -50,7 +61,9 @@ pub enum ExitKind {
     X64rtResume,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, thiserror::Error,
+)]
 #[error("非法的执行出口描述")]
 pub struct InvalidExit;
 
@@ -69,8 +82,15 @@ impl ExitKind {
             Self::UndefinedInstruction => (7, 0),
             Self::UnsupportedInstruction => (9, 0),
             Self::X64GeneralProtection => (10, 0),
+            Self::X64Breakpoint => (23, 0),
             Self::X64StackFault => (11, 0),
             Self::X64DivideError => (12, 0),
+            Self::X64InvalidOperation => (17, 0),
+            Self::X64InexactResult => (18, 0),
+            Self::X64DivideByZero => (19, 0),
+            Self::X64Overflow => (20, 0),
+            Self::X64Underflow => (21, 0),
+            Self::X64DenormalOperand => (22, 0),
             Self::AtomicBegin => (13, 0),
             Self::AtomicComplete => (14, 0),
             Self::X64rtEnter => (15, 0),
@@ -109,9 +129,16 @@ impl ExitKind {
                 },
             },
             9 => Self::UnsupportedInstruction,
+            23 => Self::X64Breakpoint,
             10 => Self::X64GeneralProtection,
             11 => Self::X64StackFault,
             12 => Self::X64DivideError,
+            17 => Self::X64InvalidOperation,
+            18 => Self::X64InexactResult,
+            19 => Self::X64DivideByZero,
+            20 => Self::X64Overflow,
+            21 => Self::X64Underflow,
+            22 => Self::X64DenormalOperand,
             13 => Self::AtomicBegin,
             14 => Self::AtomicComplete,
             15 => Self::X64rtEnter,
@@ -123,7 +150,16 @@ impl ExitKind {
             || (matches!(kind, Self::Syscall | Self::InstructionSync) && length == 0)
             || (matches!(
                 kind,
-                Self::X64GeneralProtection | Self::X64StackFault | Self::X64DivideError
+                Self::X64GeneralProtection
+                    | Self::X64Breakpoint
+                    | Self::X64StackFault
+                    | Self::X64DivideError
+                    | Self::X64InvalidOperation
+                    | Self::X64InexactResult
+                    | Self::X64DivideByZero
+                    | Self::X64Overflow
+                    | Self::X64Underflow
+                    | Self::X64DenormalOperand
             ) && length == 0)
             || (matches!(
                 kind,

@@ -36,6 +36,17 @@ impl Compiler {
         }
     }
 
+    pub(super) fn guest_constant(&mut self, destination: u8, value: u64) {
+        let offset = self.code.offset().0 as u32;
+        self.constant(destination, value);
+        self.guest_pc_relocations
+            .push(super::GuestPcRelocation { offset, value });
+    }
+
+    pub(super) fn deferred_tag(&mut self, value: u64) {
+        self.constant(22, value);
+    }
+
     pub(super) fn read(&mut self, value: Value, scratch: u8) -> Result<u8, CompileError> {
         if let Value::Register(register) = value
             && let Some(place) = self.aliased(register)
@@ -46,6 +57,10 @@ impl Compiler {
             Value::Immediate(0) | Value::Register(Register::Zero) => 31,
             Value::Immediate(value) => {
                 self.constant(scratch, value);
+                scratch
+            }
+            Value::GuestPc(value) => {
+                self.guest_constant(scratch, value);
                 scratch
             }
             Value::Register(Register::Sp) if self.isa == Isa::A64 => {

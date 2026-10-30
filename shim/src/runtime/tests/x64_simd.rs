@@ -1,24 +1,41 @@
 //! SSE2完整现场验证；整数数学预期与生产向量恢复器独立。
 mod addresses;
 mod cases;
+mod compare;
+mod convert;
+mod dot;
 mod faults;
+mod fp_arithmetic;
+mod fp_binary;
+mod from_integer;
+mod insert;
+mod integer_convert;
 mod lanes;
+mod minmax;
 mod multiply;
 mod notification;
+mod packed;
 mod partial;
+mod predicate;
+mod reciprocal;
 mod recovery;
+mod round;
+mod scalar;
 mod shifts;
+mod shuffle_bytes;
+mod sse41;
+mod ssse3;
 mod values;
 
 use super::x64_fixture::Fixture;
 use super::*;
 use cases::OperationCase;
 
-const PC: u64 = 0x8000;
-const SLOT: u64 = 0x5000;
-const CAPACITY: usize = 128 * 1024;
+pub(super) const PC: u64 = 0x8000;
+pub(super) const SLOT: u64 = 0x5000;
+pub(super) const CAPACITY: usize = 128 * 1024;
 
-fn encoding(
+pub(super) fn encoding(
     prefix: Option<u8>,
     opcode: u16,
     vector: u8,
@@ -51,14 +68,14 @@ fn vector(index: u8, seed: u8) -> [u8; 16] {
     })
 }
 
-fn state(fixture: &Fixture) -> Frame {
+pub(super) fn state(fixture: &Fixture) -> Frame {
     let mut state = fixture.state(PC, 0x10000);
     state.gpr[3] = SLOT;
     state.q = core::array::from_fn(|index| vector(index as u8, 0x91));
     state
 }
 
-fn finish(before: &Frame, length: usize) -> Frame {
+pub(super) fn finish(before: &Frame, length: usize) -> Frame {
     let mut result = before.clone();
     result.pc += length as u64;
     result.exit = ExitKind::Fallthrough.encode(0);

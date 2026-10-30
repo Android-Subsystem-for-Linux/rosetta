@@ -94,7 +94,7 @@ fn read_only_memory_alu_keeps_rip_and_segment_address_rules() {
     else {
         panic!("RIP-relative CMP");
     };
-    assert_eq!(address.base, Value::Immediate(instruction.next_pc()));
+    assert_eq!(address.base, Value::GuestPc(instruction.next_pc()));
     assert_eq!(address.displacement, -16);
     for (segment, expected) in [(0x64, Tls::Fs), (0x65, Tls::Gs)] {
         let Operation::Binary {

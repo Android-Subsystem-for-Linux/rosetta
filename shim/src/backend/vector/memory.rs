@@ -21,7 +21,12 @@ impl Compiler {
         if !matches!(width, SimdWidth::Word | SimdWidth::Double | SimdWidth::Quad) {
             return Err(CompileError::Unsupported("x64 vector transfer width"));
         }
-        if !self.vector_address(instruction, address, width.bytes(), aligned)? {
+        let probe_bytes = if self.vector_state.wide && !self.vector_state.upper_pass {
+            32
+        } else {
+            width.bytes()
+        };
+        if !self.vector_address(instruction, address, probe_bytes, aligned)? {
             return Ok(());
         }
         match direction {
@@ -60,10 +65,12 @@ impl Compiler {
         instruction: &Instruction,
         direction: MemoryDirection,
         register: u8,
+        left: u8,
         address: Address,
         high: bool,
     ) -> Result<(), CompileError> {
         self.vector_index(register)?;
+        self.vector_index(left)?;
         if !self.vector_address(instruction, address, 8, false)? {
             return Ok(());
         }
@@ -74,12 +81,22 @@ impl Compiler {
                     instruction,
                     VectorCompletion::Insert {
                         destination: register,
+                        left,
                         source: 16,
                         high,
                     },
                 );
+                let output = if left == register {
+                    register
+                } else {
+                    self.vector_move(17, left, SimdWidth::Quad)?;
+                    17
+                };
                 self.code
-                    .push_u32(0x6e08_0600 | (u32::from(high) << 20) | u32::from(register));
+                    .push_u32(0x6e08_0600 | (u32::from(high) << 20) | u32::from(output));
+                if output != register {
+                    self.vector_move(register, output, SimdWidth::Quad)?;
+                }
             }
             MemoryDirection::Store => {
                 self.code
@@ -95,18 +112,30 @@ impl Compiler {
         Ok(())
     }
 
-    pub(super) fn vector_address(
+    pub(in crate::backend) fn vector_address(
         &mut self,
         instruction: &Instruction,
-        address: Address,
+        mut address: Address,
         bytes: u8,
         aligned: bool,
     ) -> Result<bool, CompileError> {
+        let (mut bytes, aligned) = if self.mmx_pc.is_some() {
+            (8, false)
+        } else {
+            (bytes, aligned)
+        };
+        if self.vector_state.upper_pass {
+            address.displacement = address
+                .displacement
+                .wrapping_add(i64::from(self.vector_state.memory_offset));
+        } else if self.vector_state.wide && bytes == 16 {
+            bytes = 32;
+        }
         if !self.x64_memory_address(instruction, address, bytes)? {
             return Ok(false);
         }
         if aligned {
-            if let Some(value) = address.constant() {
+            if let Some((value, _)) = address.constant() {
                 if !value.is_multiple_of(u64::from(bytes)) {
                     self.exit(
                         ExitKind::X64GeneralProtection,
@@ -122,13 +151,19 @@ impl Compiler {
         Ok(true)
     }
 
-    pub(super) fn vector_load(&mut self, instruction: &Instruction, width: SimdWidth) {
+    pub(in crate::backend) fn vector_load(&mut self, instruction: &Instruction, width: SimdWidth) {
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+        let width = if self.mmx_pc.is_some() {
+            SimdWidth::Double
+        } else {
+            width
+        };
         let word = match width {
+            SimdWidth::Byte => 0x3d40_0210,
+            SimdWidth::Half => 0x7d40_0210,
             SimdWidth::Word => 0xbd40_0210,
             SimdWidth::Double => 0xfd40_0210,
             SimdWidth::Quad => 0x3dc0_0210,
-            _ => unreachable!("validated transfer width"),
         };
         self.code.push_u32(word);
     }

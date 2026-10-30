@@ -87,6 +87,8 @@ fn x64_vector_completion_uses_captured_values_and_keeps_the_scratch_bank_private
     fixture.saved.q[2] = [0xff; 16];
     fixture.native.q[2] = [0x0f; 16];
     fixture.native.q[16] = [0xa5; 16];
+    let mut packed = [0; 16];
+    packed[..8].fill(0xff);
     for (completion, value) in [
         (
             VectorCompletion::Move {
@@ -104,6 +106,18 @@ fn x64_vector_completion_uses_captured_values_and_keeps_the_scratch_bank_private
             },
             [0xa0; 16],
         ),
+        (
+            VectorCompletion::Binary {
+                kind: VectorBinary::Pack {
+                    to: Width::Byte,
+                    unsigned: true,
+                },
+                destination: 2,
+                left: 2,
+                right: 16,
+            },
+            packed,
+        ),
     ] {
         let layout = Layout {
             complete_vector: Some(completion),
@@ -114,6 +128,39 @@ fn x64_vector_completion_uses_captured_values_and_keeps_the_scratch_bank_private
         assert_eq!(fixture.recover(&layout).unwrap(), expected);
         assert_eq!(expected.q[16..], fixture.saved.q[16..]);
     }
+}
+
+#[test]
+fn x64_reciprocal_completion_uses_the_captured_source_and_rounds_to_nearest() {
+    let mut fixture = Fixture::new(Isa::X64);
+    let lanes: [u32; 4] = [0x3e19_f4cf, 0xd2ad_8863, 0x6641_1cf7, 0xfad5_b08b];
+    let expected_lanes: [u32; 4] = [0x40d4_d6f3, 0xac3c_d433, 0x18a9_aed3, 0x8419_580a];
+    fixture.native.q[16] = core::array::from_fn(|index| lanes[index / 4].to_le_bytes()[index % 4]);
+    let layout = Layout {
+        complete_vector: Some(VectorCompletion::Reciprocal {
+            destination: 2,
+            source: 16,
+        }),
+        ..Layout::default()
+    };
+    let mut expected = fixture.expected(0);
+    expected.q[2] =
+        core::array::from_fn(|index| expected_lanes[index / 4].to_le_bytes()[index % 4]);
+    assert_eq!(fixture.recover(&layout).unwrap(), expected);
+}
+
+#[test]
+fn preserved_fp_environment_uses_saved_locations_instead_of_changed_native_state() {
+    let fixture = Fixture::new(Isa::X64);
+    let layout = Layout {
+        fpcr: Some(Location::Hardware(16)),
+        fpsr: Some(Location::Hardware(17)),
+        ..Layout::default()
+    };
+    let mut expected = fixture.expected(0);
+    expected.fpcr = fixture.native.gpr[16];
+    expected.fpsr = fixture.native.gpr[17];
+    assert_eq!(fixture.recover(&layout).unwrap(), expected);
 }
 
 #[test]

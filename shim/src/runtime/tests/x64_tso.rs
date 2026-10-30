@@ -78,10 +78,50 @@ const LOAD_Y_STORE_X: Program = Program::new(
 );
 const WRITE_X: Program = Program::new(0x5500, &[0xc7, 0x07, 1, 0, 0, 0]);
 const WRITE_Y: Program = Program::new(0x5600, &[0xc7, 0x06, 1, 0, 0, 0]);
+const RMW_WRITE_XY: Program = Program::new(
+    0x5700,
+    &[
+        0x83, 0x07, 1, // ADD dword [RDI],1；非LOCK内存ALU写回。
+        0x83, 0x06, 1,
+    ],
+);
+const RMW_WRITE_X: Program = Program::new(0x5800, &[0x83, 0x07, 1]);
+const RMW_WRITE_Y: Program = Program::new(0x5900, &[0x83, 0x06, 1]);
+const ALU_READ_YX: Program = Program::new(
+    0x5a00,
+    &[
+        0x31, 0xc0, 0x03, 0x06, // XOR EAX,EAX；ADD EAX,[RSI]。
+        0x31, 0xc9, 0x03, 0x0f,
+    ],
+);
+const ALU_READ_XY: Program = Program::new(
+    0x5b00,
+    &[
+        0x31, 0xc0, 0x03, 0x07, // XOR EAX,EAX；ADD EAX,[RDI]。
+        0x31, 0xc9, 0x03, 0x0e,
+    ],
+);
+const ALU_LOAD_X_STORE_Y: Program = Program::new(
+    0x5c00,
+    &[
+        0x31, 0xc0, 0x03, 0x07, // XOR EAX,EAX；ADD EAX,[RDI]。
+        0xc7, 0x06, 1, 0, 0, 0,
+    ],
+);
+const ALU_LOAD_Y_STORE_X: Program = Program::new(
+    0x5d00,
+    &[
+        0x31, 0xc0, 0x03, 0x06, // XOR EAX,EAX；ADD EAX,[RSI]。
+        0xc7, 0x07, 1, 0, 0, 0,
+    ],
+);
 
 const MP: &[Program] = &[WRITE_XY, READ_YX];
 const LB: &[Program] = &[LOAD_X_STORE_Y, LOAD_Y_STORE_X];
 const IRIW: &[Program] = &[WRITE_X, WRITE_Y, READ_XY, READ_YX];
+const ALU_MP: &[Program] = &[RMW_WRITE_XY, ALU_READ_YX];
+const ALU_LB: &[Program] = &[ALU_LOAD_X_STORE_Y, ALU_LOAD_Y_STORE_X];
+const ALU_IRIW: &[Program] = &[RMW_WRITE_X, RMW_WRITE_Y, ALU_READ_XY, ALU_READ_YX];
 
 const SCENARIOS: &[Scenario] = &[
     Scenario {
@@ -97,6 +137,21 @@ const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "IRIW",
         programs: IRIW,
+        forbidden: |results| results[2] == (1, 0) && results[3] == (1, 0),
+    },
+    Scenario {
+        name: "memory ALU MP",
+        programs: ALU_MP,
+        forbidden: |results| results[1] == (1, 0),
+    },
+    Scenario {
+        name: "memory ALU LB",
+        programs: ALU_LB,
+        forbidden: |results| results[0].0 == 1 && results[1].0 == 1,
+    },
+    Scenario {
+        name: "memory ALU IRIW",
+        programs: ALU_IRIW,
         forbidden: |results| results[2] == (1, 0) && results[3] == (1, 0),
     },
 ];

@@ -148,9 +148,6 @@ impl Compiler {
             ordering != Ordering::Release,
         )?;
         let source = self.read(source, 17)?;
-        if ordering == Ordering::X64Tso {
-            dynasm!(self.code; .arch aarch64; dmb ish);
-        }
         let layout = self.access_layout(Vec::new(), &operand);
         self.checkpoint(Pc::Guest(instruction.pc), layout, true);
         self.code.push_u32(if ordering == Ordering::Release {
@@ -164,7 +161,7 @@ impl Compiler {
         let mut bindings: Vec<_> = operand.committed_bindings().collect();
         self.memory_checkpoint(instruction, &bindings);
         if ordering == Ordering::X64Tso {
-            dynasm!(self.code; .arch aarch64; dmb ish);
+            dynasm!(self.code; .arch aarch64; dmb ishst);
         }
         self.commit_base(instruction, &operand, &mut bindings)
     }

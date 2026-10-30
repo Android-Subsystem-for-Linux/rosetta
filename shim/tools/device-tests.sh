@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # 新 shim 的独立机器码执行验证；不安装 APK，不启动容器。
 set -euo pipefail
-device=${1:?usage: device-tests.sh SERIAL REPORT_DIR CPU_MASK [--release | --binary PATH] [--env NAME=VALUE] [TEST_ARGS...]}
-report=${2:?usage: device-tests.sh SERIAL REPORT_DIR CPU_MASK [--release | --binary PATH] [--env NAME=VALUE] [TEST_ARGS...]}
+device=${1:?usage: device-tests.sh SERIAL REPORT_DIR CPU_MASK [--release | --binary PATH] [--no-emission] [--env NAME=VALUE] [TEST_ARGS...]}
+report=${2:?usage: device-tests.sh SERIAL REPORT_DIR CPU_MASK [--release | --binary PATH] [--no-emission] [--env NAME=VALUE] [TEST_ARGS...]}
 mask=${3:?usage: device-tests.sh SERIAL REPORT_DIR CPU_MASK [--release | --binary PATH] [--env NAME=VALUE] [TEST_ARGS...]}
 shift 3
 build_flags=(--lib --no-run)
 binary=
 environment=()
 build_mode=
+capture_emission=1
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --release)
@@ -22,6 +23,10 @@ while [[ $# -gt 0 ]]; do
             build_mode=binary
             binary=${2:?--binary requires an executable path}
             shift 2
+            ;;
+        --no-emission)
+            capture_emission=0
+            shift
             ;;
         --env)
             value=${2:?--env requires NAME=VALUE}
@@ -54,14 +59,21 @@ remote=$(adb -s "$device" shell mktemp -d /data/local/tmp/rosetta-shim-tests.XXX
 trap 'adb -s "$device" shell rm -rf "$remote" >/dev/null 2>&1 || true' EXIT
 adb -s "$device" push "$binary" "$remote/tests" > "$report/push.log"
 [[ "$mask" =~ ^[0-9a-fA-F]+$ ]] || exit 1
+emission_environment=()
+if [[ $capture_emission == 1 ]]; then
+    emission_environment=("SHIM_EMIT_DIR=$remote/emission")
+fi
 command=$(python3 -c 'import shlex,sys; print(shlex.join(sys.argv[1:]))' \
-    env "SHIM_EMIT_DIR=$remote/emission" ${environment[@]+"${environment[@]}"} \
+    env ${emission_environment[@]+"${emission_environment[@]}"} \
+    ${environment[@]+"${environment[@]}"} \
     taskset "$mask" "$remote/tests" --test-threads=1 --nocapture "$@")
 set +e
 adb -s "$device" shell "$command" > "$report/device.log" 2>&1
 result=$?
 set -e
 printf '%s\n' "$result" > "$report/exit-code.txt"
-retrieve_emission "$device" "$remote" "$report" "$prebuilt/bin"
+if [[ $capture_emission == 1 ]]; then
+    retrieve_emission "$device" "$remote" "$report" "$prebuilt/bin"
+fi
 cat "$report/device.log"
 exit "$result"

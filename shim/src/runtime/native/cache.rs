@@ -9,20 +9,21 @@ use std::sync::{
 #[repr(C)]
 pub struct NativeCache {
     epoch: AtomicU64,
-    slots: [AtomicPtr<NativeEntry>; NativeCache::SLOT_COUNT],
+    slots: [AtomicPtr<NativeEntry>; NativeCache::SLOT_COUNT * 2],
 }
 
 impl Default for NativeCache {
     fn default() -> Self {
         Self {
             epoch: AtomicU64::new(0),
-            slots: [const { AtomicPtr::new(std::ptr::null_mut()) }; Self::SLOT_COUNT],
+            slots: [const { AtomicPtr::new(std::ptr::null_mut()) }; Self::SLOT_COUNT * 2],
         }
     }
 }
 
 impl NativeCache {
     pub(crate) const EPOCH: usize = core::mem::offset_of!(Self, epoch);
+    #[cfg(test)]
     pub(crate) const SLOTS: usize = core::mem::offset_of!(Self, slots);
     /// 槽号是 guest PC 的 [2, 2 + SLOT_BITS) 位；会话戳表使用同一槽号。
     pub(crate) const SLOT_BITS: usize = 10;
@@ -46,8 +47,29 @@ impl NativeCache {
         if executable.artifact().chain_offset().is_none() {
             return;
         }
-        self.slots[Self::slot(executable.native.guest_pc)]
-            .store(executable.native_entry(), Ordering::Release);
+        self.slots[Self::slot(executable.native.guest_pc)
+            + if executable.artifact().source().isa() == crate::source::Isa::X64 {
+                Self::SLOT_COUNT
+            } else {
+                0
+            }]
+        .store(executable.native_entry(), Ordering::Release);
+    }
+
+    pub(in crate::runtime) fn slots_for(&self, isa: crate::source::Isa) -> *mut NativeEntry {
+        let offset = if isa == crate::source::Isa::X64 {
+            Self::SLOT_COUNT
+        } else {
+            0
+        };
+        // SAFETY: 两个槽区各含 SLOT_COUNT 项，offset 只取 0 或 SLOT_COUNT。
+        unsafe {
+            self.slots
+                .as_ptr()
+                .add(offset)
+                .cast::<NativeEntry>()
+                .cast_mut()
+        }
     }
 
     pub(in crate::runtime) fn slot(pc: u64) -> usize {

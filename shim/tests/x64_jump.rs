@@ -61,7 +61,7 @@ fn memory_jumps_preserve_stack_rip_index_and_segment_addressing() {
         (
             vec![0xff, 0x25, 0xf0, 0xff, 0xff, 0xff],
             Address {
-                base: Value::Immediate(PC + 6),
+                base: Value::GuestPc(PC + 6),
                 index: None,
                 displacement: -16,
                 address32: false,

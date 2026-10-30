@@ -171,7 +171,7 @@ impl Compiler {
             dynasm!(self.code; .arch aarch64; and x21, x21, mask; and x26, x26, mask);
         }
         dynasm!(self.code; .arch aarch64; mov x17, x22);
-        self.constant(22, kind.flag_tag(width));
+        self.deferred_tag(kind.flag_tag(width));
         dynasm!(self.code; .arch aarch64; lsl x17, x17, 6; orr x22, x22, x17);
         self.known_flags = None;
     }

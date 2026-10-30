@@ -1,6 +1,7 @@
 //! 普通 x64 栈指令：真实内存副作用、双重寄存器提交及完整现场。
 mod cases;
 mod faults;
+mod flags;
 mod model;
 mod notification;
 mod recovery;

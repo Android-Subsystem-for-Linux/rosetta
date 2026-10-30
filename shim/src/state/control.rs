@@ -23,6 +23,7 @@ pub(crate) struct NativeControl {
     /// 分派器的保存区。A64 生成码运行时硬件 SP 指向 guest 栈，分派器不能
     /// 在 SP 下方暂存宿主值。
     pub scratch: UnsafeCell<[u64; 13]>,
+    pub slots: *mut (),
     /// 仅在运行时持有全执行者排他许可的单指令调用中为1。
     pub atomic_exclusive: u64,
 }
@@ -41,6 +42,7 @@ impl NativeControl {
 impl NativeControl {
     pub const MESSAGE: usize = core::mem::offset_of!(Self, message);
     pub const CACHE: usize = core::mem::offset_of!(Self, cache);
+    pub const SLOTS: usize = core::mem::offset_of!(Self, slots);
     pub const CURRENT: usize = core::mem::offset_of!(Self, current);
     pub const SEEN: usize = core::mem::offset_of!(Self, seen);
     pub const STAMPS: usize = core::mem::offset_of!(Self, stamps);

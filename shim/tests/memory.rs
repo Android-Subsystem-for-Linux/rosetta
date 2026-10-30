@@ -110,14 +110,14 @@ fn signed_destination_width_and_literal_pc_are_explicit() {
         (0x9800_0040, 0x1008),
     ] {
         assert!(
-            matches!(decode(word), Operation::Load { address: MemoryAddress::Offset(Address { base: Value::Immediate(pc), .. }), .. } if pc == expected)
+            matches!(decode(word), Operation::Load { address: MemoryAddress::Offset(Address { base: Value::GuestPc(pc), .. }), .. } if pc == expected)
         );
     }
     assert!(matches!(
         decode(0xd800_0040),
         Operation::Prefetch {
             address: Address {
-                base: Value::Immediate(0x1008),
+                base: Value::GuestPc(0x1008),
                 ..
             },
             hint: 0
@@ -232,5 +232,42 @@ fn indexed_sp_writeback_is_the_native_instruction() {
             .collect();
         assert_eq!(&emitted[..2], &words);
         assert!(!emitted.iter().any(|word| word & 0xff00_001f == 0xb500_0011));
+    }
+}
+
+#[test]
+fn x64_prefetch_hints_map_to_prfm_and_register_forms_are_nops() {
+    for (modrm, hint) in [(0x03, 3), (0x0b, 0), (0x13, 2), (0x1b, 4)] {
+        let operation = frontend::decode(
+            Isa::X64,
+            &[0x0f, 0x18, modrm],
+            0x2000,
+            A64Features::new(false, false),
+        )
+        .unwrap()
+        .operation;
+        assert!(matches!(
+            operation,
+            Operation::Prefetch {
+                address: Address {
+                    base: Value::Register(Register::Gpr(3)),
+                    ..
+                },
+                hint: actual
+            } if actual == hint
+        ));
+    }
+    for modrm in [0xc0, 0xc8, 0xd0, 0xd8] {
+        assert_eq!(
+            frontend::decode(
+                Isa::X64,
+                &[0x0f, 0x18, modrm],
+                0x2000,
+                A64Features::new(false, false),
+            )
+            .unwrap()
+            .operation,
+            Operation::Nop
+        );
     }
 }

@@ -1,5 +1,5 @@
 //! 整数向量乘积的取位、偶数lane扩宽和成对加和；所有结果按目标宽度回绕。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VectorMultiply {
     Low16,
     Low32,
@@ -8,12 +8,18 @@ pub enum VectorMultiply {
     EvenSigned32,
     EvenUnsigned32,
     PairAddSigned16,
+    RoundedHighSigned16,
+    PairAddUnsignedSigned8Saturating,
 }
 
 impl VectorMultiply {
     pub fn evaluate(self, left: [u8; 16], right: [u8; 16]) -> [u8; 16] {
         let bytes = match self {
-            Self::Low16 | Self::HighSigned16 | Self::HighUnsigned16 => 2,
+            Self::Low16
+            | Self::HighSigned16
+            | Self::HighUnsigned16
+            | Self::RoundedHighSigned16
+            | Self::PairAddUnsignedSigned8Saturating => 2,
             Self::Low32 | Self::PairAddSigned16 => 4,
             Self::EvenSigned32 | Self::EvenUnsigned32 => 8,
         };
@@ -46,6 +52,15 @@ impl VectorMultiply {
             Self::PairAddSigned16 => Self::signed_product(left, right, lane * 2)
                 .wrapping_add(Self::signed_product(left, right, lane * 2 + 1))
                 as u64,
+            Self::RoundedHighSigned16 => {
+                ((Self::signed_product(left, right, lane) + 0x4000) >> 15) as u64
+            }
+            Self::PairAddUnsignedSigned8Saturating => {
+                let product = |index| i32::from(left[index]) * i32::from(right[index] as i8);
+                let value = (product(lane * 2) + product(lane * 2 + 1))
+                    .clamp(i32::from(i16::MIN), i32::from(i16::MAX));
+                u64::from((value as i16) as u16)
+            }
         }
     }
 

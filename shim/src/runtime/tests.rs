@@ -1,4 +1,5 @@
 //! 原生执行验证的共同夹具；具体测试按执行职责组织。
+pub(super) use super::emission::{capture, capture_source};
 use super::*;
 use crate::{
     backend::Compiler,
@@ -50,6 +51,7 @@ mod target;
 mod undefined;
 mod x64_atomic;
 mod x64_atomic_interop;
+mod x64_avx;
 mod x64_bitcount;
 mod x64_bmi;
 mod x64_byteswap;
@@ -58,15 +60,21 @@ mod x64_compare_string;
 mod x64_conditions;
 mod x64_control;
 mod x64_cpuid;
+mod x64_crc32;
+mod x64_crypto;
 mod x64_direction;
 mod x64_divide;
 mod x64_double_shift;
+mod x64_extract;
 mod x64_fixture;
 mod x64_flags;
+mod x64_fp;
 mod x64_fx;
+mod x64_hash;
 mod x64_integer;
 mod x64_jump;
 mod x64_memory_binary;
+mod x64_mmx;
 mod x64_multiply;
 mod x64_mulx;
 mod x64_operands;
@@ -80,10 +88,20 @@ mod x64_sign_extension;
 mod x64_simd;
 mod x64_stack;
 mod x64_string;
+mod x64_string_compare;
 mod x64_string_segments;
 mod x64_tsc;
 mod x64_tso;
 mod x64_unary;
+mod x64_xsave;
+mod x64_ymm;
+mod x87_arithmetic;
+mod x87_compare;
+mod x87_integer_load;
+mod x87_narrow;
+mod x87_round_integral;
+mod x87_sqrt;
+mod x87_stack;
 
 #[repr(align(32))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,54 +146,11 @@ fn executable(isa: Isa, bytes: &[u8]) -> Executable {
         .unwrap()
 }
 
-pub(super) fn capture(artifact: &Artifact) {
-    assert!(artifact.code().len().is_multiple_of(4));
-    for point in artifact.state_points() {
-        assert!(point.start <= point.end);
-        assert!(point.end as usize <= artifact.code().len());
-        if let crate::recovery::Pc::Guest(pc) = point.pc {
-            assert!(pc >= artifact.source().start() && pc <= artifact.source().end());
-        }
-    }
-    if let Ok(directory) = std::env::var("SHIM_EMIT_DIR") {
-        static INDEX: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let index = INDEX.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::path::Path::new(&directory);
-        std::fs::create_dir_all(path).unwrap();
-        // 子进程也继承报告目录，进程内计数不能防止它覆盖父进程发射物。
-        let stem = format!(
-            "{}-{index:02}-{:?}",
-            std::process::id(),
-            artifact.source().isa()
-        );
-        std::fs::write(path.join(format!("{stem}.code")), artifact.code()).unwrap();
-        capture_source(artifact.source(), &path.join(&stem));
-        std::fs::write(
-            path.join(format!("{stem}.points")),
-            format!("{:#?}", artifact.state_points()),
-        )
-        .unwrap();
-    }
-}
-
-fn capture_source(source: &Source, stem: &std::path::Path) {
-    let bytes: Vec<_> = source
-        .segments()
-        .iter()
-        .flat_map(|segment| segment.bytes().iter().copied())
-        .collect();
-    std::fs::write(stem.with_extension("source"), bytes).unwrap();
-    if source.segments().len() > 1 {
-        let positions: String = source
-            .segments()
-            .iter()
-            .map(|segment| format!("{:#x} {}\n", segment.start(), segment.bytes().len()))
-            .collect();
-        std::fs::write(stem.with_extension("segments"), positions).unwrap();
-    }
-}
-
-unsafe fn run(code: &Executable, state: &mut Frame, window: u64) -> io::Result<ExitKind> {
+pub(in crate::runtime) unsafe fn run(
+    code: &Executable,
+    state: &mut Frame,
+    window: u64,
+) -> io::Result<ExitKind> {
     let result = unsafe { ExecutionThread::new()?.run(code, state, window) }?;
     match result {
         Stop::Boundary(kind) => Ok(kind),
@@ -185,4 +160,99 @@ unsafe fn run(code: &Executable, state: &mut Frame, window: u64) -> io::Result<E
             "unexpected native control notice",
         )),
     }
+}
+
+pub(in crate::runtime) fn kill_now() -> ! {
+    // SAFETY: kill 向当前 PID 发送 SIGKILL；若意外返回，_exit 保证测试不会继续发布。
+    unsafe {
+        libc::kill(libc::getpid(), libc::SIGKILL);
+        libc::_exit(134);
+    }
+}
+
+pub(in crate::runtime) fn assert_cached_load(artifact: Arc<Artifact>, address: u64, value: u64) {
+    let mut arena = Arena::new(65536).unwrap();
+    let executable = arena.publish(artifact).unwrap();
+    let mut window = Bytes::<65536>([0; 65536]);
+    window.0[address as usize..address as usize + 8].copy_from_slice(&value.to_le_bytes());
+    let mut state = Frame::new(Isa::A64);
+    let kind = unsafe { run(&executable, &mut state, window.0.as_ptr() as u64) }.unwrap();
+    assert_eq!(kind, ExitKind::Fallthrough);
+    assert_eq!(state.gpr[0], value);
+}
+
+pub(in crate::runtime) fn assert_cached_x64_call(artifact: Arc<Artifact>, target: u64, link: u64) {
+    let mut arena = Arena::new(65536).unwrap();
+    let executable = arena.publish(artifact).unwrap();
+    let window = Bytes::<65536>([0; 65536]);
+    let mut state = Frame::new(Isa::X64);
+    state.gpr[4] = 0x8000;
+    let kind = unsafe { run(&executable, &mut state, window.0.as_ptr() as u64) }.unwrap();
+    assert_eq!(kind, ExitKind::Call);
+    assert_eq!(state.pc, target);
+    assert_eq!(state.gpr[4], 0x7ff8);
+    assert_eq!(
+        u64::from_le_bytes(window.0[0x7ff8..0x8000].try_into().unwrap()),
+        link
+    );
+}
+
+pub(in crate::runtime) fn assert_cached_call(artifact: Arc<Artifact>, target: u64, link: u64) {
+    let mut arena = Arena::new(65536).unwrap();
+    let executable = arena.publish(artifact).unwrap();
+    let window = Bytes::<64>([0; 64]);
+    let mut state = Frame::new(Isa::A64);
+    let kind = unsafe { run(&executable, &mut state, window.0.as_ptr() as u64) }.unwrap();
+    assert_eq!(kind, ExitKind::Call);
+    assert_eq!(state.pc, target);
+    assert_eq!(state.gpr[30], link);
+}
+
+pub(in crate::runtime) fn assert_cached_jump(artifact: Arc<Artifact>, target: u64) {
+    let mut arena = Arena::new(65536).unwrap();
+    let executable = arena.publish(artifact).unwrap();
+    let window = Bytes::<64>([0; 64]);
+    let mut state = Frame::new(Isa::A64);
+    let kind = unsafe { run(&executable, &mut state, window.0.as_ptr() as u64) }.unwrap();
+    assert_eq!(kind, ExitKind::Jump);
+    assert_eq!(state.pc, target);
+}
+
+pub(in crate::runtime) fn assert_cached_local_return(artifact: Arc<Artifact>, expected_pc: u64) {
+    let mut arena = Arena::new(65536).unwrap();
+    let executable = arena.publish(artifact).unwrap();
+    let window = Bytes::<64>([0; 64]);
+    let mut state = Frame::new(Isa::A64);
+    state.gpr[0] = 1;
+    let kind = unsafe { run(&executable, &mut state, window.0.as_ptr() as u64) }.unwrap();
+    assert_eq!(kind, ExitKind::Syscall);
+    assert_eq!(state.pc, expected_pc);
+}
+
+pub(in crate::runtime) fn assert_cached_return_value(artifact: Arc<Artifact>, expected: u64) {
+    let mut arena = Arena::new(65536).unwrap();
+    let executable = arena.publish(artifact).unwrap();
+    let window = Bytes::<64>([0; 64]);
+    let mut state = Frame::new(Isa::A64);
+    let kind = unsafe { run(&executable, &mut state, window.0.as_ptr() as u64) }.unwrap();
+    assert_eq!(kind, ExitKind::Return);
+    assert_eq!(state.pc, 0);
+    assert_eq!(state.gpr[0], expected);
+}
+
+pub(in crate::runtime) fn assert_cached_return(artifact: Arc<Artifact>) {
+    let mut words = vec![0xd503_201fu32; 8];
+    words.push(0xd65f_03c0);
+    let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+    assert_eq!(
+        artifact.source(),
+        &Source::new(Isa::A64, artifact.entry(), bytes).unwrap()
+    );
+    let mut arena = Arena::new(65536).unwrap();
+    let executable = arena.publish(artifact).unwrap();
+    let window = Bytes::<64>([0; 64]);
+    let mut state = Frame::new(Isa::A64);
+    let kind = unsafe { run(&executable, &mut state, window.0.as_ptr() as u64) }.unwrap();
+    assert_eq!(kind, ExitKind::Return);
+    assert_eq!(state.pc, 0);
 }

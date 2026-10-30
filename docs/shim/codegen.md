@@ -36,9 +36,9 @@ guest 的 x16/x17/x18/x27/x28 称为保留寄存器：用到时从 Frame 装入�
 | LDP/STP、LDPSW、SIMD 单/成对与 structure/lane | 保留一条原生指令及其部分写入、原子性条件；LD1–LD4/ST1–ST4 和 LDnR 只替换映射基址与实际索引寄存器 |
 | LSE CAS、SWP、LDADD 等九族 | 地址映射加一条原生原子指令；要求宿主 LSE，无软件展开 |
 | LDXR/STXR、LDAR/STLR | 原生指令；含独占 load 的区域整体留在一个 Artifact，见[独占访问](#独占访问) |
-| x64 访存 | 共享标量/向量 load 成功后 `DMB ISHLD`；store/RMW/LOCK 与专用读路径保留各自的排序；load 的目标若不是实际原生地址寄存器，先读 scratch，再提交 guest 目标 |
+| x64 访存 | 共享标量/向量 load 成功后 `DMB ISHLD`；普通标量 store 成功后 `DMB ISHST`；RMW/LOCK 与专用读路径保留各自的排序；load 的目标若不是实际原生地址寄存器，先读 scratch，再提交 guest 目标 |
 
-普通 x64 load 不要求 Store→Load 顺序，因此共享标量和 SSE 路径不在读取前加完整围栏；读取成功后的 `DMB ISHLD` 约束后续 load/store。每次 x64 原生调用的入口和出口各执行一次完整 `DMB ISH`：同步故障或控制通知可以在 load 成功后、读后围栏执行前恢复并前滚 PC，退出围栏必须补齐这个被跳过的顺序，并在释放原子执行许可前完成。栈、字符串、内存 ALU 等专用读取路径没有统一弱化。
+普通 x64 load 不要求 Store→Load 顺序，因此共享标量和 SSE 路径不在读取前加完整围栏；读取成功后的 `DMB ISHLD` 约束后续 load/store。普通标量 store 只用一条 `DMB ISHST` 约束 Store→Store，不再在 store 前后各放一条完整 `DMB ISH`。内存 ALU 的读取同样只在成功后执行 `DMB ISHLD`，其写回保留原有排序。每次 x64 原生调用的入口和出口各执行一次完整 `DMB ISH`：同步故障或控制通知可以在 load 成功后、读后围栏执行前恢复并前滚 PC，退出围栏必须补齐这个被跳过的顺序，并在释放原子执行许可前完成。栈、字符串等专用读取路径没有统一弱化。
 
 DBT 不做逐访存检查（对标 Box64）；窗口两端的保护页只把越界访问报告为 SIGSEGV。
 
@@ -61,7 +61,7 @@ ADD/SUB/CMP、AND/OR/XOR/TEST支持8/16/32/64位的寄存器、立即数和内�
 
 延迟记录只有三个运算值和tag四个字；tag区分运算族、8/16/32/64位宽度和CF/ZF局部改写。各运算值的含义由指令族决定，宽度外的无关高位不参与计算。逻辑运算未定义的AF在物化时取零。
 
-纯寄存器运算中的立即数和高字节输入直接物化到x19/x20记录槽，不再先经x16/x17复制；常驻guest GPR仍只做必要的输入捕获。整段受BinaryCompletion覆盖，通知恢复从尚未改写的逻辑输入完成本次运算。内存ALU在真实读取成功前保留旧延迟记录，继续使用独立的捕获寄存器；这一调整不改变记录格式、标志求值或A64发射。
+32/64 位逻辑运算直接用原操作数形成结果和 tag，AND/OR/XOR 的 left/right 不参与后续物化，可以保留前序值；Add/Sub 仍保存真实左右输入。纯寄存器运算中的立即数和高字节输入直接物化到x19/x20记录槽，不再先经x16/x17复制；常驻guest GPR仍只做必要的输入捕获。整段受BinaryCompletion覆盖，通知恢复从尚未改写的逻辑输入完成本次运算。内存ALU在真实读取成功前保留旧延迟记录，加载时已经按ALU左右输入放入x19/x20，不再经过x24/x25中转；这一调整不改变记录格式、标志求值或A64发射。
 
 POPCNT、BSF、BSR 的 ZF 取决于源是否为零；LZCNT/TZCNT 的 ZF 取决于计数结果是否为零。当前 BSF/BSR 在零源时保留原目的值，不能用这个目的值或内部计数结果判断 ZF。指令语义见 [Intel 指令手册](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf)。
 
@@ -93,7 +93,7 @@ XADD、CMPXCHG、内存 XCHG、LOCK 整数运算、BTS/BTR/BTC 和 CMPXCHG8B 按
 
 ## x64 SIMD 数据路径
 
-x64的XMM0–15固定驻留在原生V0–15，Frame.q的其余16个槽用于A64的Q16–31，不在x64执行时装入或写回。V16–31供x64发射器暂用；故障恢复只接收16个XMM的架构值，不能把临时向量暴露成guest状态。A64仍装入、保存和恢复全部32个Q；两种ISA复用现有入退场分支，没有新增向量缓存或寄存器副本。
+x64的XMM0–15固定驻留在原生V0–15，YMM0–15的高128位持久保存在Frame.q16–31，不把整套YMM长期装入另一组原生寄存器。V16–31供x64发射器暂用；宽操作分别计算两个半部，Q28–31保存已用XMM原值，Q24–27保存待提交的高半部结果，恢复记录只发布原始或完整状态。A64仍装入、保存和恢复全部32个Q；两种ISA复用现有入退场分支，没有新增向量缓存或寄存器副本。
 
 | 指令 | 数据语义与发射 |
 |---|---|
@@ -108,6 +108,21 @@ x64的XMM0–15固定驻留在原生V0–15，Frame.q的其余16个槽用于A64�
 | PUNPCKL/H BW、WD、DQ、QDQ | 交错排列两输入的低半或高半元素，对应一条ZIP1/ZIP2 |
 | PMOVMSKB、MOVMSKPS/PD | 将各字节、32位或64位元素的最高位压成GPR掩码，高位清零；7/5/4条原生指令，无常量池或helper |
 | PSHUFD、PSHUFLW/HW | 完整保留源数据中未重排的部分；立即数在编译时选择复制、广播、REV/EXT或DUP/INS序列 |
+| 已映射的 VEX lane-wise 形式 | VEX.128复用对应128位语义并清零目的YMM高半部；VEX.256分别计算低/高半部，movemask与VPTEST合并两个半部结果，widening按实际源宽度选择原XMM切片 |
+| VBROADCASTSS/SD/F128、VPBROADCASTB/W/D/Q、VBROADCASTI128 | 从原XMM最低元素或等宽内存广播；F/I128只接受VEX.256内存形式并复制完整128位。内存读取后的恢复使用捕获值，不重新读取guest内存 |
+| VPERM2F/I128、VINSERTF/I128、VEXTRACTF/I128 | 按立即数选择原始左右源及半部；VPERM2支持逐半部清零，VINSERT保留另一个左源半部，VEXTRACT写XMM时清零其YMM高半部。均要求VEX.L=1 |
+| VPERMQ、VPERMPD | 从原始256位源选择四个64位元素；先固定两个源半部，再按立即数组装目的，支持内存源和源目的同号 |
+| VPERMD、VPERMPS | 动态索引的低3位选择完整256位源中的dword；索引乘0x04040404并加0x03020100得到TBL字节索引，两个连续表寄存器包含原始源半部 |
+| 变量 VPERMILPS、VPERMILPD | PS按每个dword索引低2位、PD按每个qword索引bit1在对应128位半部内选择；单寄存器TBL使用原始源，VEX.128清零目的高半部，VEX.256独立选择两个半部 |
+| PBLENDW、VBLENDPS、VBLENDPD、VPBLENDD | 按16/32/64位lane生成选择掩码；256位上半部使用控制字节的对应部分，执行与冷恢复共享同一移位后的控制 |
+| VPSLLVD/Q、VPSRLVD/Q、VPSRAVD | 每个dword/qword使用独立无符号计数；先限幅再用USHL/SSHL，qword计数先饱和窄化避免大值被当成负位移。逻辑移位超宽归零，VPSRAVD超宽按31位计数保留符号 |
+| CVTSS2SD、CVTSD2SS | 标量精度转换保留左源其它lane和NaN payload；SNaN quiet化并置IE。窄化使用真实MXCSR舍入方向和原生FP状态，原PC恢复入口FPCR，合并后的目的与MXCSR由同一FpResult完成记录发布 |
+| CVTDQ2PS、CVTPS2PD、CVTDQ2PD、CVTPD2PS | 分别用SCVTF、FCVTL(2)、SXTL(2)+SCVTF、FCVTN(2)实现打包转换。PS2PD/DQ2PD的256位上半部读取原XMM高64位；内存第二段已经位于低lane，不重复取高lane。PD2PS只保留两个目的dword并清零其余部分。两半部FP状态合并后在最终PC发布，故障出口恢复保存的Q与入口FPCR |
+| CVTPS2DQ、CVTTPS2DQ、CVTPD2DQ、CVTTPD2DQ | 逐lane按MXCSR或截断语义转换到有符号dword；NaN、超范围和SNaN使用0x80000000 indefinite并置IE，合法非精确结果置PE。宽形式跨两个半部累计状态，只在最终PC提交一次MXCSR |
+| MOVDDUP、MOVSHDUP、MOVSLDUP | 分别重复低qword、奇数dword和偶数dword；DUP与TRN1/TRN2保持每个128位半部独立。DDUP每半部只读取64位，另外两种读取128位，VEX.128清零YMM高半部 |
+| MOVNTPS、MOVNTPD、MOVNTDQ、MOVNTDQA | MOVNT存储只接受内存目的，MOVNTDQA只接受对齐内存源；按16/32字节对齐读写，当前使用普通有序LDR/STR而非NT专用优化。256位存储由两个16字节提交组成，进入下一条指令前必须完整 |
+| VMASKMOVPS/PD、VPMASKMOVD/Q | 按元素符号位决定读写；关闭lane连地址生成和权限检查都不执行，开启lane使用真实LDR/STR及既有故障恢复。装载先组装暂存向量，存储允许按lane部分提交，进入下一条指令前完成全部活动lane |
+| VPTEST、VTESTPS、VTESTPD | 按位计算ZF=(left&right)==0与CF=(~left&right)==0；256位形式合并两个128位半部，保留其它非算术RFLAGS和恢复语义 |
 
 掩码发射先用USHR提取符号位，再以USRA逐级归并两个64位组中的位，最后提取并拼接两个低字节。立即数重排的源与目的相同时，原始输入保留在源寄存器或V16中，逐PC恢复记录随实际位置更新；不会从部分改写的目的再次求值。寄存器上的纯操作可在冷恢复中完成，内存源仍以一次完整128位读取成功为提交边界，即使控制字只选用其中一个元素也不缩减读取宽度。
 
@@ -115,7 +130,7 @@ x64的XMM0–15固定驻留在原生V0–15，Frame.q的其余16个槽用于A64�
 
 乘法的中间积保存在V17/V18，原输入和内存读取值V16保持到最终写回；寄存器形式的中断可恢复到原指令，内存形式在读取成功后仍按捕获输入完成。高位乘积与乘加各3条数据指令；偶数32位乘法通常3条，同源时共用一次选位、为2条。PMULDQ/PMULUDQ只乘第0和第2个32位元素，但内存源仍完整读取128位。PMADDWD按32位回绕，两个输入的相邻16位元素均为0x8000时输出0x80000000，不做饱和处理；语义见[Intel PMADDWD](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2b-manual.pdf#page=304)。
 
-上述操作不改变RFLAGS、A64 FPCR/FPSR或x64 MXCSR。浮点算术、其余SSE指令、MMX、AVX与x87运算明确报未实现，不借解释器或外部helper回退。数据通路采用与[Box64的NEON整数发射](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/arm64/dynarec_arm64_660f.c)相同的直接指令映射原则，代码与状态管理由shim独立实现。
+上述整数与位操作不改变RFLAGS、A64 FPCR/FPSR或x64 MXCSR。未映射的浮点算术、SSE/AVX/AVX2、MMX与x87形式明确报未实现，不借解释器或外部helper回退；当前集合不等于完整AVX/AVX2。数据通路采用与[Box64的NEON整数发射](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/arm64/dynarec_arm64_660f.c)相同的直接指令映射原则，代码与状态管理由shim独立实现。
 
 内存源先读入临时V16，读取成功后，恢复记录可从捕获值完成向量计算和写回，不重新读取guest内存；故障时旧XMM保持不变。内存目的使用普通STR，跨页写沿共用的同值字节探测确保静态映射下的故障提交边界，不把128位普通访存声明为原子操作。地址窗口、canonical地址、FS/GS、地址大小和TSO围栏沿已有机制处理。
 
@@ -153,7 +168,7 @@ FXSAVE 逐段提交内存，FXRSTOR 逐段提交已读取的寄存器状态；�
 
 **区域。** A64 入口沿本次取得的来源收集直接跳转、条件分支与调用可达的指令，组成一个 Artifact；区域内部边直接是原生分支，循环不回 Rust。`BL` 的目标已在区域内时，调用写入完整 LR 后直接跳转，返回点并入区域；区域内的 `RET` 先完整比较 64 位目标与已知返回点（多个返回点共用一棵按 PC 位划分的比较树），不中则沿原 Return 出口离开。没有私有返回栈，guest 改写 LR 或栈上返回地址时按真实值执行。区域跨度上限 16 KiB；SVC、IC、ISB 和未实现指令结束执行路径。
 
-**跨产物。** 区外的 Jump、Call、Return 和顺序接续经固定分派器（`runtime/asm/dispatch.S`）衔接另一份已准入的 Artifact，不回 Rust。命中路径只用 x0、x1、x16、x17，不保存 Q 寄存器或 NZCV。独占区域、带待补缺边的产物和 x64 产物冷退出到 Rust。分派步骤与同步状态见[原生分派](hosted.md#原生分派与发布同步)。
+**跨产物。** 区外的 Jump、Call、Return 和顺序接续经固定分派器（`runtime/asm/dispatch.S`）衔接另一份已准入的 Artifact，不回 Rust。原生目录以 `(PC, ISA)` 完整匹配，同址 A64/x64 不会互跳。无 deferred 边且非独占的 A64/x64 产物均可准入；独占区域和带待补缺边的产物仍冷退出到 Rust。分派步骤与同步状态见[原生分派](hosted.md#原生分派与发布同步)。
 
 ### 独占访问
 
@@ -178,7 +193,7 @@ near CALL是独立的多副作用操作：先从旧寄存器或旧有效地址�
 
 near JMP 支持寄存器和 64 位内存目标，包括 RSP、RIP 相对、SIB、32 位有效地址和 FS/GS 覆盖。它读取当前指令现场中的目标，不写 guest 栈、不改变 RFLAGS。目标槽不可访问时保留本条 JMP 的 PC 与完整现场；目标槽或跳转目标不满足声明的线性地址模型时交付 #GP/#SS。直接 JMP/Jcc 同样检查实际跳转的目标，Jcc 未成立时不会因无效目标报错。合法但未映射的目标先完成控制转移，其取指故障属于目标 PC。依据见 [Intel SDM 的 JMP 定义](https://cdrdv2-public.intel.com/868140/253666-089-sdm-vol-2a.pdf#page=614)。
 
-CALL/RET不改变RFLAGS。当前外部JMP、CALL/RET均经过完整的冷出口，尚无x64跨产物原生衔接。区域内已知目标的直接JMP/Jcc为原生分支。指令能力通过不代表普通ELF运行能力或接近原版Box64的调用吞吐。
+CALL/RET不改变RFLAGS。无 deferred 边的普通 x64 区域在外部 JMP、CALL/RET 后可通过原生分派器衔接目标；未准入或身份不匹配仍完整冷退出。区域内已知目标的直接JMP/Jcc为原生分支。指令能力通过不代表普通ELF运行能力或接近原版Box64的调用吞吐。
 
 未对齐的跨页压栈不能直接依赖一条A64 STR的故障原子性：部分实现会在后页故障以前写入前页。CALL先用3条指令判断映射地址是否跨4KiB边界；普通栈槽仍直接STR。跨页路径先对两端做不改变字节值的原子写权限探测，再执行返回地址的实际写入。有原生LSE时用CASB WZR,WZR；没有LSE时用同值LDXRB/STXRB循环，临时借用的RAX由原Frame位置恢复。比较失配同样检查写权限，LL/SC失败必须重试，不能用普通读或读后写回旧值替代。
 
@@ -191,6 +206,8 @@ Jcc在同一直线片段内已知标志来源时保留直接NZCV快路。任意�
 旋转、带进位与双移位记录的处理排在产物尾部，使已物化和常见整数记录的路径连续排列。编译器为每个使用点记录分支入口、返回标签、guest PC 与恢复布局，发射完成后该队列销毁；执行时只在同一产物内跳转，没有函数调用或额外现场保存。尾部代码使用原使用点的恢复信息，连续 SETcc 或指令内部的条件读取不会继承最后一条指令的 PC。长距离分支仍由同一布局计算处理。
 
 SHL/SHR/SAR 和 SHLD/SHRD 的发射器在有效计数为零时保留旧记录。调用方构造的等价零计数记录在 x64 入场时通过同一物化规则折叠，保留原 RFLAGS 与 CF/ZF 补丁；生成码无需在每次条件读取时再次判断这种表示。其余有效记录仍保持延迟状态，A64 不执行这一步。冷边界与条件求值对未定义位采用相同的既定选择，例如普通移位的计数等于位宽时，CF 读取最后移出的位。
+
+连续普通 ROL/ROR 直接复用前一条记录的 x20 中已打包的 PF/AF/ZF/SF；SHL/SHR/SAR 后的普通旋转则按结果位宽建立 NZCV，复用其结果决定的 PF/ZF/SF 和零 AF，不再逐位展开通用条件树。Carry 旋转与跨块合流仍走通用求值。这些编译期来源只在同一直线且后续指令不改写延迟记录时保留。
 
 x64编译目标必须显式选择48位或57位线性地址模型，与宿主A64地址宽度及窗口容量无关。直接CALL常数目标及不含索引、FS/GS的常数内存地址在编译时判断；内存中加载的调用目标仍在运行时检查。动态控制目标不满足canonical形式（最高有效位的符号扩展）时，在栈副作用提交前产生本指令的#GP。隐含栈访问或默认SS的RSP/RBP内存目标产生#SS。它们分别报告Linux的SIGSEGV/SIGBUS、SI_KERNEL，不伪造故障地址或A64 ESR；canonical但不可执行的目标属于转移完成后的取指故障。
 

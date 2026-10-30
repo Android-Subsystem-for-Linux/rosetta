@@ -13,7 +13,7 @@ mod memory;
 mod registers;
 mod vector;
 
-pub use artifact::{Artifact, StatePoint};
+pub use artifact::{Artifact, GuestPcRelocation, StatePoint};
 
 use crate::{
     frontend::{self, DecodeError},
@@ -49,9 +49,17 @@ pub struct Compiler {
     isa: Isa,
     x64_address_width: Option<crate::target::X64AddressWidth>,
     native_lse: bool,
+    native_aes: bool,
+    native_pmull: bool,
+    native_crc: bool,
+    mmx_pc: Option<u64>,
     stop: DynamicLabel,
     native: Option<control::NativeLabels>,
     known_flags: Option<Binary>,
+    /// 当前直线前驱是普通 ROL/ROR；其记录直接保存后续旋转仍需的 PF/AF/ZF/SF。
+    known_plain_rotate: bool,
+    /// 当前直线前驱是 SHL/SHR/SAR；普通旋转可直接使用其结果派生保留位。
+    known_shift: Option<Width>,
     /// x64 的 x19–x22 记录可能已不同于 Frame.deferred；入场时两者相同。
     x64_deferred_dirty: bool,
     deferred_conditions: Vec<control::DeferredCondition>,
@@ -59,14 +67,18 @@ pub struct Compiler {
     active_pc: Pc,
     active_layout: u32,
     active_memory: bool,
+    active_clear_vectors: u32,
     active_start: u32,
     sp_faults: Vec<(DynamicLabel, u64, u8)>,
     x64_faults: Vec<(DynamicLabel, u64, u8, ExitKind, u32)>,
     branch_sites: Vec<control::BranchSite>,
     branch_layout: control::BranchLayout,
     aliases: aliases::Aliases,
+    vector_state: vector::upper::VectorState,
     recovery_base: Layout,
     recovery_base_id: u32,
+    rebase_safe: bool,
+    guest_pc_relocations: Vec<GuestPcRelocation>,
 }
 
 impl Compiler {
@@ -86,31 +98,47 @@ impl Compiler {
                 pc: self.active_pc,
                 layout: self.active_layout,
                 memory: self.active_memory,
+                clear_vectors: self.active_clear_vectors,
             });
         }
         self.active_start = end;
     }
 
     fn checkpoint(&mut self, pc: Pc, layout: u32, memory: bool) {
+        let (pc, layout) = if let Some(pc) = self.mmx_pc {
+            (Pc::Guest(pc), 0)
+        } else {
+            (pc, layout)
+        };
         let layout = if layout == 0 && pc != Pc::Exit {
             self.recovery_base_id
         } else {
             layout
         };
+        let pc = self.vector_state.checkpoint_pc(pc);
         self.checkpoint_raw(pc, layout, memory);
     }
 
     fn checkpoint_raw(&mut self, pc: Pc, layout: u32, memory: bool) {
-        if self.active_pc == pc && self.active_layout == layout && self.active_memory == memory {
+        let clear_vectors = self.vector_state.clear_vectors(pc);
+        if self.active_pc == pc
+            && self.active_layout == layout
+            && self.active_memory == memory
+            && self.active_clear_vectors == clear_vectors
+        {
             return;
         }
         self.flush();
         self.active_pc = pc;
         self.active_layout = layout;
         self.active_memory = memory;
+        self.active_clear_vectors = clear_vectors;
     }
 
     fn layout(&mut self, mut layout: Layout) -> u32 {
+        if !self.vector_state.publish_completion() {
+            layout.complete_vector = None;
+        }
         for binding in &self.recovery_base.bindings {
             if !layout
                 .bindings
@@ -126,6 +154,12 @@ impl Compiler {
             }
         }
         layout.saved_vectors |= self.recovery_base.saved_vectors;
+        if layout.fpcr.is_none() {
+            layout.fpcr = self.recovery_base.fpcr;
+        }
+        if layout.fpsr.is_none() {
+            layout.fpsr = self.recovery_base.fpsr;
+        }
         self.raw_layout(layout)
     }
 

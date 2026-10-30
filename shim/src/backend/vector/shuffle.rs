@@ -7,6 +7,7 @@ impl Compiler {
         instruction: &Instruction,
         kind: VectorShuffle,
         destination: u8,
+        left: u8,
         source: VectorSource,
         control: u8,
     ) -> Result<(), CompileError> {
@@ -16,11 +17,12 @@ impl Compiler {
             ));
         }
         self.vector_index(destination)?;
+        self.vector_index(left)?;
         if matches!(
             kind,
             VectorShuffle::PackedSingles | VectorShuffle::PackedDoubles
         ) {
-            return self.packed_shuffle(instruction, kind, destination, source, control);
+            return self.packed_shuffle(instruction, kind, destination, left, source, control);
         }
         let memory = matches!(source, VectorSource::Memory { .. });
         let source = match source {
@@ -64,15 +66,16 @@ impl Compiler {
         instruction: &Instruction,
         kind: VectorShuffle,
         destination: u8,
+        left: u8,
         source: VectorSource,
         control: u8,
     ) -> Result<(), CompileError> {
-        self.vector_move(17, destination, SimdWidth::Quad)?;
+        self.vector_move(17, left, SimdWidth::Quad)?;
         let memory = matches!(source, VectorSource::Memory { .. });
         let source = match source {
             VectorSource::Register(source) => {
                 self.vector_index(source)?;
-                if source == destination { 17 } else { source }
+                if source == left { 17 } else { source }
             }
             VectorSource::Memory { address, aligned } => {
                 if !self.vector_address(instruction, address, 16, aligned)? {
@@ -188,17 +191,5 @@ impl Compiler {
             }
         }
         Ok(())
-    }
-
-    fn vector_insert(&mut self, destination: u8, lane: u8, source: u8, from: u8, size: u8) {
-        let imm5 = (1 << size) | (u32::from(lane) << (size + 1));
-        let imm4 = u32::from(from) << size;
-        self.code.push_u32(
-            0x6e00_0400
-                | (imm5 << 16)
-                | (imm4 << 11)
-                | (u32::from(source) << 5)
-                | u32::from(destination),
-        );
     }
 }

@@ -5,10 +5,12 @@
 | 命令 | 内容 |
 |---|---|
 | `./gradlew :shim:check --warning-mode fail` | 宿主 `cargo test` 与 ABI 一致性检查；根 `qualityCheck` 另含 Android Clippy |
-| `bash shim/tools/device-tests.sh SERIAL REPORT MASK [--release \| --binary PATH] [--env NAME=VALUE] [TEST_ARGS...]` | 构建库测试或复用指定的冻结二进制，在真机执行并取回发射物，用 `inspect-emission.py` 检查全部实际发射字节，完全相同的机器码复用解码结果，原始发射文件全部保留；测试参数原样传给测试二进制。报告保留原始发射物 `emission.tar.gz` 与检查结论 `emission-inspection.json`，反汇编在临时目录展开、检查后删除 |
-| `bash shim/tools/hosted-tests.sh SERIAL REPORT ROOTFS [MASK] -- PROG ARGS` | Go Sentry/appfs 与 shim Executor 运行调用方提供的普通 rootfs 程序，见 [hosted-tests](hosted-tests/README.md) |
+| `bash shim/tools/device-tests.sh SERIAL REPORT MASK [--release \| --binary PATH] [--no-emission] [--env NAME=VALUE] [TEST_ARGS...]` | 构建库测试或复用指定的冻结二进制，在真机执行并取回发射物，用 `inspect-emission.py` 检查全部实际发射字节，完全相同的机器码复用解码结果，原始发射文件全部保留；测试参数原样传给测试二进制。报告保留原始发射物 `emission.tar.gz` 与检查结论 `emission-inspection.json`，反汇编在临时目录展开、检查后删除。`--no-emission` 只跳过文件捕获与反汇编，仍执行全部测试及产物结构断言，用于完整 correctness 回归 |
+| `bash shim/tools/hosted-tests.sh SERIAL REPORT ROOTFS [MASK] [--remote-dir PATH] [--env NAME=VALUE ...] -- PROG ARGS` | Go Sentry/appfs 与 shim Executor 运行调用方提供的普通 rootfs 程序，见 [hosted-tests](hosted-tests/README.md)。`--remote-dir` 复用指定的 `/data/local/tmp/rosetta-shim-hosted.*` 目录并保留其中 dataDir，供跨进程暖缓存验证；调用方负责最终回收 |
 | `bash shim/tools/queue-tests.sh`、`syscall-tests.sh`、`control-tests.sh` | 与未修改的 Go contextQueue、syscall 线程、控制驱动真实互通，见 [queue-tests](queue-tests/README.md)、[syscall-tests](syscall-tests/README.md) |
 | `python3 shim/tools/abi/generate.py [--check]` | 从 Go systrap 声明重新生成 `runtime::abi` 共享布局 |
+
+Hosted 需要逐产物分析热点时，用 `cargo build --release --example hosted_peer --features emission` 构建诊断 peer，并在执行环境设置 `SHIM_EMIT_DIR`；默认构建和 `hosted-tests.sh` 不启用该 feature。捕获实现位于测试目录，不进入生产编译指纹，也不会把整棵测试树或第三方测试依赖带入诊断二进制。性能结论必须绑定同轮 maps、发射物和输入 SHA，不能把诊断构建的时间直接当作默认 release 成绩。
 
 库测试中显式忽略（`#[ignore]`）的项需在支持的设备上单独执行：
 

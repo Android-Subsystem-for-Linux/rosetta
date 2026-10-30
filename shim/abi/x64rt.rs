@@ -3,7 +3,10 @@
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 pub const X64RT_MAGIC: u64 = 0x5254_5458_3634_5254;
-pub const X64RT_VERSION: u64 = 1;
+pub const X64RT_VERSION: u64 = 7;
+pub const X64_SIGNAL_COUNT: usize = 64;
+pub const X64_SS_ONSTACK: u32 = 1;
+pub const X64_SS_DISABLE: u32 = 2;
 pub const X64RT_ENTER_HLT: u16 = 0x724;
 pub const X64RT_RESUME_HLT: u16 = 0x725;
 pub const X64RT_RAX: usize = 0;
@@ -35,7 +38,8 @@ pub struct X64State {
     pub flags: u64,
     pub tls: [u64; 4],
     pub deferred: [u64; 4],
-    pub q: [[u8; 16]; 16],
+    /// XMM0–15 与 YMM0–15 的高 128 位。
+    pub q: [[u8; 16]; 32],
     pub fpcr: u64,
     pub fpsr: u64,
     pub x87_status: u64,
@@ -45,7 +49,68 @@ pub struct X64State {
     pub mxcsr: u64,
     pub x87: [[u8; 16]; 8],
     /// 使包含该状态的16字节对齐控制块没有隐式尾部填充。
-    pub padding: u64,
+    pub padding: [u64; 3],
+}
+
+#[derive(Clone, Copy, Debug, Default, FromBytes, Immutable, IntoBytes, KnownLayout)]
+#[repr(C)]
+pub struct X64SignalAction {
+    pub handler: u64,
+    pub flags: u64,
+    pub restorer: u64,
+    pub mask: u64,
+}
+
+#[derive(Clone, Copy, Debug, FromBytes, Immutable, IntoBytes, KnownLayout)]
+#[repr(C)]
+pub struct X64SignalStack {
+    pub sp: u64,
+    pub flags: u32,
+    pub padding: u32,
+    pub size: u64,
+}
+
+impl Default for X64SignalStack {
+    fn default() -> Self {
+        Self {
+            sp: 0,
+            flags: X64_SS_DISABLE,
+            padding: 0,
+            size: 0,
+        }
+    }
+}
+
+impl X64SignalStack {
+    pub fn top(&self) -> u64 {
+        self.sp.wrapping_add(self.size)
+    }
+
+    pub fn contains(&self, address: u64) -> bool {
+        self.flags & X64_SS_DISABLE == 0 && self.sp < address && address <= self.top()
+    }
+}
+
+#[derive(Clone, Debug, FromBytes, Immutable, IntoBytes, KnownLayout)]
+#[repr(C)]
+pub struct X64Fault {
+    pub info: [u8; 128],
+    pub trap_number: u64,
+    pub error_code: u64,
+    pub pending: u64,
+    pub oldmask: u64,
+}
+
+impl Default for X64Fault {
+    fn default() -> Self {
+        Self {
+            info: [0; 128],
+            trap_number: 0,
+            error_code: 0,
+            pending: 0,
+            oldmask: 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, FromBytes, Immutable, IntoBytes, KnownLayout)]
@@ -57,8 +122,11 @@ pub struct X64rtControl {
     pub fault_gate: u64,
     pub control_size: u64,
     pub active: u64,
+    pub syscall_active: u64,
     pub a64: A64State,
     pub x64: X64State,
+    pub fault: X64Fault,
+    pub signal_stack: X64SignalStack,
 }
 
 impl X64rtControl {
@@ -75,8 +143,11 @@ impl X64rtControl {
             fault_gate,
             control_size: size_of::<Self>() as u64,
             active: X64RT_ACTIVE_A64,
+            syscall_active: 0,
             a64: A64State::default(),
             x64,
+            fault: X64Fault::default(),
+            signal_stack: X64SignalStack::default(),
         }
     }
 }

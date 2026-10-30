@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::execution::X64_SOFTWARE_GP_ESR;
 use bit_test::{condition, deferred};
 
 pub(super) const OLD_LOW: u64 = 0xdead_beef_9abc_def0;
@@ -157,7 +158,10 @@ fn unaligned_destinations_raise_gp_before_any_memory_or_register_commit() {
                 (fault.signal(), fault.code(), fault.address()),
                 (libc::SIGSEGV, libc::SI_KERNEL, 0)
             );
-            assert_eq!((fault.native_pc, fault.syndrome), (None, None));
+            assert_eq!(
+                (fault.native_pc, fault.syndrome),
+                (None, Some(X64_SOFTWARE_GP_ESR))
+            );
             let mut after = before;
             after.materialize_flags().unwrap();
             after.exit = ExitKind::X64GeneralProtection.encode(bytes.len() as u8);

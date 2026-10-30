@@ -7,7 +7,7 @@ pub use vector::VectorCompletion;
 
 use crate::{ir::*, source::Isa, state::Frame, target::Target};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct NativeState {
     pub gpr: [u64; 31],
     pub sp: u64,
@@ -20,7 +20,7 @@ pub struct NativeState {
     pub syndrome: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Pc {
     Guest(u64),
     /// 控制转移已提交；目标在 Frame.pc，其余已提交效果由布局恢复。
@@ -29,7 +29,7 @@ pub enum Pc {
     Exit,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Location {
     Hardware(u8),
     /// 寄存器中是映射地址（窗口基址 + guest 地址），恢复时减去窗口基址。
@@ -60,10 +60,11 @@ pub enum Location {
         width: Width,
     },
     Frame(Register),
+    GuestPc(u64),
     Constant(u64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Binding {
     pub register: Register,
     pub location: Location,
@@ -71,7 +72,7 @@ pub struct Binding {
 
 /// 输入已取得且没有待提交访存的整数操作；从捕获值或已经恢复的当前Frame
 /// 完成运算并停在下一条。读源完成后可使用，待写内存的操作在store前不使用。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BinaryCompletion {
     pub kind: Binary,
     pub destination: Option<Register>,
@@ -81,7 +82,7 @@ pub struct BinaryCompletion {
     pub flags: Flags,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum X64AtomicOutcome {
     /// CAS/SWP 或普通完整写入已无条件完成这条 guest 指令。
     Always,
@@ -98,7 +99,7 @@ pub enum X64AtomicOutcome {
     Store { status: u8 },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum X64AtomicKind {
     Xadd {
         source: Register,
@@ -140,7 +141,7 @@ pub enum X64AtomicKind {
 
 /// x64 原子写完成后的冷恢复。生成码可能尚未提交寄存器和 RFLAGS；
 /// 重试分支也可能尚未执行，因此完成与 PC 必须由同一个记录决定。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct X64AtomicCompletion {
     pub pc: u64,
     pub next_pc: u64,
@@ -149,7 +150,13 @@ pub struct X64AtomicCompletion {
     pub width: Width,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MmxCompletion {
+    pub destination: Option<u8>,
+    pub empty: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Layout {
     /// 未列出的寄存器按 ISA 的固定入口契约恢复，避免每点存 31 项。
     pub bindings: Vec<Binding>,
@@ -159,7 +166,11 @@ pub struct Layout {
     pub saved_vectors: u32,
     pub complete_binary: Option<BinaryCompletion>,
     pub complete_vector: Option<VectorCompletion>,
+    pub complete_mmx: Option<MmxCompletion>,
     pub complete_atomic: Option<X64AtomicCompletion>,
+    /// 临时改变宿主浮点环境时，在原始 PC 的冷恢复中还原入口值。
+    pub fpcr: Option<Location>,
+    pub fpsr: Option<Location>,
     /// 原始 PC 表示该操作尚未提交；保留调用方保存的旧延迟记录，不接受
     /// 原生执行到一半的新记录。成功提交点仍使用原生记录。
     pub preserve_deferred: bool,
@@ -168,7 +179,9 @@ pub struct Layout {
     pub fault_flags: Option<u8>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, thiserror::Error,
+)]
 pub enum RecoveryError {
     #[error("恢复现场与产物的 ISA 不一致")]
     Isa,
@@ -197,6 +210,9 @@ impl Layout {
         self.recover_registers(native, saved, target, &mut result)?;
         if let Some(operation) = self.complete_vector {
             operation.recover(native, &mut result)?;
+        }
+        if let Some(operation) = self.complete_mmx {
+            self.complete_mmx_state(native, &mut result, operation)?;
         }
         if self.complete_atomic.is_none() {
             self.complete_operation(native, saved, &mut result)?;
@@ -252,6 +268,35 @@ impl Layout {
         }
         result.fpcr = native.fpcr;
         result.fpsr = native.fpsr;
+        if let Some(location) = self.fpcr {
+            result.fpcr = location.read(native, saved)?;
+        }
+        if let Some(location) = self.fpsr {
+            result.fpsr = location.read(native, saved)?;
+        }
+        Ok(())
+    }
+
+    fn complete_mmx_state(
+        &self,
+        native: &NativeState,
+        result: &mut Frame,
+        operation: MmxCompletion,
+    ) -> Result<(), RecoveryError> {
+        if operation.empty {
+            result.x87_status |= 0xffff_u64 << 32;
+            return Ok(());
+        }
+        result.x87_status &= !((0xffff_u64 << 32) | 0x3800_0000);
+        if let Some(destination) = operation.destination {
+            if destination >= 8 {
+                return Err(RecoveryError::Register);
+            }
+            let value = native.q.get(15).copied().ok_or(RecoveryError::Register)?;
+            let slot = &mut result.x87[usize::from(destination)];
+            slot.fill(0);
+            slot[..8].copy_from_slice(&value[..8]);
+        }
         Ok(())
     }
 
@@ -312,7 +357,7 @@ impl Layout {
 
     fn read(value: Value, frame: &Frame) -> Result<u64, RecoveryError> {
         match value {
-            Value::Immediate(value) => Ok(value),
+            Value::Immediate(value) | Value::GuestPc(value) => Ok(value),
             Value::Register(Register::Zero) => Ok(0),
             Value::Register(Register::Sp) => Ok(frame.sp),
             Value::Register(Register::HighByte(index)) => {

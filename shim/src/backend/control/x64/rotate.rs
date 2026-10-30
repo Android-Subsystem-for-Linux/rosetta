@@ -52,6 +52,7 @@ impl Compiler {
         }
         self.x64_rotate_pack(kind, width);
         self.x64_rotate_value(kind, width);
+        self.known_plain_rotate = matches!(kind, RotateKind::Left | RotateKind::Right);
         self.known_flags = None;
         self.x64_commit(instruction, &[(destination, 21, width)])?;
         self.code.dynamic_label(done);
@@ -93,6 +94,7 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; mov x19, x17);
         self.x64_rotate_pack(kind, width);
         self.x64_rotate_value(kind, width);
+        self.known_plain_rotate = matches!(kind, RotateKind::Left | RotateKind::Right);
         self.known_flags = None;
         dynasm!(self.code; .arch aarch64; mov x16, x23);
         self.x64_write_probe(instruction, width.bits() / 8, true);
@@ -137,6 +139,16 @@ impl Compiler {
 
     /// 将旧 RFLAGS 中旋转仍需要的位捕获到 x26 的架构位位置。
     fn x64_rotate_capture(&mut self, kind: RotateKind) -> Result<(), CompileError> {
+        if self.known_plain_rotate && matches!(kind, RotateKind::Left | RotateKind::Right) {
+            dynasm!(self.code; .arch aarch64; lsr x26, x20, 8);
+            return Ok(());
+        }
+        if let Some(width) = self.known_shift
+            && matches!(kind, RotateKind::Left | RotateKind::Right)
+        {
+            self.x64_rotate_capture_shift(width, kind);
+            return Ok(());
+        }
         if let Some(binary) = self.known_flags {
             self.x64_rotate_capture_known(binary, kind);
             return Ok(());
@@ -157,6 +169,19 @@ impl Compiler {
         self.x64_rotate_capture_auxiliary();
         self.code.dynamic_label(done);
         Ok(())
+    }
+
+    /// 普通移位的 PF/ZF/SF 由结果决定且 AF 为零，按位宽建立与逻辑运算相同的 NZCV。
+    fn x64_rotate_capture_shift(&mut self, width: Width, kind: RotateKind) {
+        match width {
+            Width::Byte | Width::Half => {
+                let shift = 32 - u32::from(width.bits());
+                dynasm!(self.code; .arch aarch64; lsl w16, w21, shift; tst w16, w16);
+            }
+            Width::Word => dynasm!(self.code; .arch aarch64; tst w21, w21),
+            Width::Double => dynasm!(self.code; .arch aarch64; tst x21, x21),
+        }
+        self.x64_rotate_capture_known(Binary::And, kind);
     }
 
     /// 直线 Binary 的原生 NZCV 仍有效时，不必展开四套通用旧记录分派。
@@ -256,7 +281,7 @@ impl Compiler {
             lsl x26, x26, 8;
             orr x20, x20, x26
         );
-        self.constant(22, kind.flag_tag(width));
+        self.deferred_tag(kind.flag_tag(width));
     }
 
     fn x64_rotate_value(&mut self, kind: RotateKind, width: Width) {

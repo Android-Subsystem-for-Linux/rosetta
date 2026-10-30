@@ -59,7 +59,15 @@ impl<'a, 'q> Context<'a, 'q> {
             || self.frame.fpcr > u64::from(u32::MAX)
             || self.frame.fpsr > u64::from(u32::MAX)
         {
-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "invalid A64 completion: isa={:?} fpcr={:#x} fpsr={:#x}",
+                    self.frame.isa(),
+                    self.frame.fpcr,
+                    self.frame.fpsr
+                ),
+            ));
         }
         let (state, info, syndrome) = match stop {
             Stop::Boundary(ExitKind::Syscall) => (
@@ -81,8 +89,17 @@ impl<'a, 'q> Context<'a, 'q> {
                     fault.syndrome.unwrap_or(0),
                 )
             }
-            Stop::Boundary(_) | Stop::Interrupted => {
-                return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            Stop::Boundary(kind) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("invalid boundary completion: {kind:?}"),
+                ));
+            }
+            Stop::Interrupted => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid interrupted completion",
+                ));
             }
         };
         let context = ManuallyDrop::new(self);

@@ -311,7 +311,7 @@ impl Compiler {
             let mask = width.mask();
             dynasm!(self.code; .arch aarch64; and x21, x21, mask);
         }
-        self.constant(22, Binary::Sub.flag_tag(width));
+        self.deferred_tag(Binary::Sub.flag_tag(width));
         self.known_flags = None;
     }
 }

@@ -12,6 +12,7 @@ use native::{NativeEntry, NativeSegment};
 mod arena;
 mod asm;
 mod atomic_sync;
+mod cache;
 pub mod context;
 pub mod control;
 mod execution;
@@ -32,6 +33,7 @@ pub(crate) mod abi {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/abi/hosted_arm64.rs"));
 }
 pub use arena::Arena;
+pub(super) use cache::Cache;
 pub use execution::{ExecutionThread, Stop};
 pub use native::NativeCache;
 pub use run_control::{ExecutionPermit, RunControl, Suspension};
@@ -48,6 +50,10 @@ pub struct Executable {
     native: NativeEntry,
     _native_segments: Box<[NativeSegment]>,
 }
+
+#[cfg(any(test, feature = "emission"))]
+#[path = "tests/emission.rs"]
+mod emission;
 
 #[cfg(test)]
 mod tests;

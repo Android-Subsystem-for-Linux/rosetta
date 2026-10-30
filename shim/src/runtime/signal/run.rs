@@ -46,6 +46,9 @@ impl Registration {
             message: message.map_or(std::ptr::null(), std::ptr::from_ref),
             dispatch: cache.map_or(0, |_| asm::dispatch_address()),
             cache: cache.map_or(std::ptr::null(), |cache| std::ptr::from_ref(cache).cast()),
+            slots: cache.map_or(std::ptr::null_mut(), |cache| {
+                cache.slots_for(frame.isa()).cast()
+            }),
             current: std::ptr::from_ref(&active.executable).cast(),
             // 读取先于 shim_enter 的 ISB；并发新发布最多再同步一次。
             seen: UnsafeCell::new(cache.map_or(0, NativeCache::publication_epoch)),

@@ -42,14 +42,14 @@ impl Compiler {
         let layout = self.layout(Layout {
             bindings: vec![Binding {
                 register: Register::Gpr(30),
-                location: Location::Constant(instruction.next_pc()),
+                location: Location::GuestPc(instruction.next_pc()),
             }],
             ..Layout::default()
         });
         // BL has no memory effect: recovery may complete it before any MOVK,
         // using the full logical target and LR rather than a partial constant.
         self.checkpoint(Pc::Guest(pc), layout, false);
-        self.constant(30, instruction.next_pc());
+        self.guest_constant(30, instruction.next_pc());
         dynasm!(self.code; .arch aarch64; b =>label);
     }
 
@@ -61,7 +61,7 @@ impl Compiler {
         let actual = self.read(target, 16)?;
         if count == 1 {
             let (pc, label) = self.local_returns.targets[0];
-            self.constant(17, pc);
+            self.guest_constant(17, pc);
             self.code.push_u32(0xca11_0011 | (u32::from(actual) << 5)); // EOR X17,Xactual,X17.
             self.zero_condition(17, true, false, label);
             return Ok(false); // The original Return exit is the miss path.
@@ -94,7 +94,7 @@ impl Compiler {
     fn return_tree(&mut self, range: Range<usize>, miss: DynamicLabel) {
         let (first, label) = self.local_returns.targets[range.start];
         if range.len() == 1 {
-            self.constant(17, first);
+            self.guest_constant(17, first);
             dynasm!(self.code; .arch aarch64; eor x17, x16, x17);
             self.zero_condition(17, true, false, label);
             dynasm!(self.code; .arch aarch64; b =>miss);

@@ -100,11 +100,31 @@ impl Compiler {
             } => self.x64_divide(instruction, kind, source, width)?,
             Operation::X64Cpuid => self.x64_cpuid(instruction)?,
             Operation::X64Rdtsc => self.x64_rdtsc(instruction)?,
+            Operation::X87(operation) => self.x64_x87(instruction, operation)?,
             Operation::X64FxState {
                 restore,
                 wide,
                 address,
             } => self.x64_fx_state(instruction, restore, wide, address)?,
+            Operation::X64XState {
+                restore,
+                wide,
+                address,
+            } => self.x64_xstate(instruction, restore, wide, address)?,
+            Operation::X64Xgetbv => self.x64_xgetbv(instruction)?,
+            Operation::X64Mxcsr { store, address } => {
+                self.x64_mxcsr(instruction, store, address)?
+            }
+            Operation::X64FpControl {
+                store,
+                environment,
+                address,
+            } => self.x64_fp_control(instruction, store, environment, address)?,
+            Operation::X64FpStatus {
+                destination,
+                address,
+            } => self.x64_fp_status(instruction, destination, address)?,
+            Operation::X64FpInit => self.x64_fp_init(instruction)?,
             Operation::X64SignFill { width } => self.x64_sign_fill(instruction, width)?,
             Operation::X64BitTest {
                 kind,
@@ -137,6 +157,11 @@ impl Compiler {
                 source,
                 width,
             } => self.x64_movbe(instruction, destination, source, width)?,
+            Operation::X64Crc32 {
+                destination,
+                source,
+                width,
+            } => self.x64_crc32(instruction, destination, source, width)?,
             Operation::X64BitCount {
                 kind,
                 destination,
@@ -184,6 +209,8 @@ impl Compiler {
             Operation::X64Pop { destination, width } => {
                 self.x64_pop(instruction, destination, width)?
             }
+            Operation::X64PushFlags { width } => self.x64_push_flags(instruction, width)?,
+            Operation::X64PopFlags { width } => self.x64_pop_flags(instruction, width)?,
             Operation::X64Leave { width } => self.x64_leave(instruction, width)?,
             Operation::X64Jump { target } => self.x64_jump(instruction, target)?,
             Operation::X64Call { target } => self.x64_call(instruction, target)?,
@@ -308,7 +335,20 @@ impl Compiler {
                 width,
                 LoadExtension::Zero,
             )?,
+            Operation::Mmx(operation) => self.x64_mmx(instruction, operation)?,
+            Operation::X64StringCompare {
+                implicit,
+                result,
+                left,
+                right,
+                control,
+            } => self.x64_string_compare(instruction, implicit, result, left, right, control)?,
             Operation::Vector(operation) => self.vector(instruction, operation)?,
+            Operation::Vex { operation, wide } => self.vector_vex(instruction, operation, wide)?,
+            Operation::X64ZeroUpper { all } => self.x64_zero_upper(instruction, all)?,
+            Operation::VexMemory { .. } => {
+                self.x64_vex_memory(instruction, &instruction.operation)?
+            }
             Operation::SimdMemory { .. } if self.isa == crate::source::Isa::X64 => {
                 self.x64_vector_memory(instruction)?;
             }

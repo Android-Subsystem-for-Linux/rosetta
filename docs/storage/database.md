@@ -46,7 +46,7 @@ WorkerStore 是直接使用 Room 的具体类,负责出生记录编解码与事�
 
 ## cache.db 的所有权
 
-- 表只在执行端的一份 SQL 文件中定义（a64shim 为 `a64shim/src/runtime/sys/cache.sql`；shim 的缓存尚未实现），只由 Rust 执行；路径由 Rust 用 Kotlin 提供的 dataDir 拼成 `databases/cache.db`。
+- 表只在执行端的一份 SQL 文件中定义（`a64shim/src/runtime/sys/cache.sql`；shim 通过 `include_str!` 使用同一文件），只由 Rust 执行；路径由 Rust 用 Kotlin 提供的 dataDir 拼成 `databases/cache.db`。shim 的 Artifact 身份、装载与预算见 [Hosted 产物复用](../shim/hosted.md#取码与产物复用)。
 - 连接只在执行端的后台线程，不经 Sentry、Binder/D-Bus 或 Room，不按容器分区；执行线程不访问 SQLite、不等待存储。
 - Room 与 Go 不解释或清理它；容器删除不清除它。a64shim 的实现见[旧缓存文档](../a64shim/cache/architecture.md)。
 

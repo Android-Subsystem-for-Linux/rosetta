@@ -68,7 +68,7 @@ fn large_call_lr_is_complete_at_every_constant_and_branch_word() {
                 .iter()
                 .any(|binding| {
                     binding.register == crate::ir::Register::Gpr(30)
-                        && binding.location == Location::Constant(pc + 4)
+                        && binding.location == Location::GuestPc(pc + 4)
                 })
         );
     }

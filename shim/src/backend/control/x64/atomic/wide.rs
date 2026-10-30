@@ -108,7 +108,7 @@ impl Compiler {
         };
         if let Some(tag) = carry_tag {
             dynasm!(self.code; .arch aarch64; lsl x17, x22, 6);
-            self.constant(22, tag);
+            self.deferred_tag(tag);
             dynasm!(self.code; .arch aarch64; orr x22, x22, x17);
         }
         match instruction.operation {
@@ -297,7 +297,7 @@ impl Compiler {
             UnaryKind::Not => dynasm!(self.code; .arch aarch64; mvn x21, x19),
             UnaryKind::Neg => {
                 dynasm!(self.code; .arch aarch64; mov x20, x19; mov x19, xzr; neg x21, x20);
-                self.constant(22, Binary::Sub.flag_tag(width));
+                self.deferred_tag(Binary::Sub.flag_tag(width));
             }
             UnaryKind::Inc => dynasm!(self.code; .arch aarch64; add x21, x19, x20),
             UnaryKind::Dec => dynasm!(self.code; .arch aarch64; sub x21, x19, x20),
@@ -312,7 +312,7 @@ impl Compiler {
             Binary::Or => dynasm!(self.code; .arch aarch64; orr x21, x19, x20),
             Binary::Xor => dynasm!(self.code; .arch aarch64; eor x21, x19, x20),
         }
-        self.constant(22, kind.flag_tag(width));
+        self.deferred_tag(kind.flag_tag(width));
     }
 
     fn x64_wide_insert(&mut self, width: Width) {
