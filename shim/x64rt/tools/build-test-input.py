@@ -12,6 +12,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
     parser.add_argument("--zig", default="zig")
+    parser.add_argument("--manifest", type=Path,
+                        help="原始 Box64 CTest manifest；同时复制全部测试件与 Box64 自带的未 wrapped x64 库")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[3]
     output = args.output.resolve()
@@ -28,13 +30,31 @@ def main():
     run(["python3", str(repo / "shim/x64rt/tools/build.py"), str(output / "box64")], cwd=repo)
     shutil.copy2(output / "box64/build/rosetta", rootfs / "rosetta")
 
-    # A64 glibc 与 ld-linux 是唯一随测试提供的运行库；不复制任何 x64 运行库。
+    # A64 glibc 与 ld-linux 随测试提供；不复制 x64 glibc 或 x64 ld-linux。
     libraries = rootfs / "sys/kernel/x64rt/lib"
     libraries.mkdir(parents=True)
     for path in (repo / "core/assets/files/x64rt/lib").iterdir():
         if path.is_file():
             shutil.copy2(path, libraries / path.name)
     shutil.copy2(repo / "third_party/box64/tests/test01", rootfs / "dynamic")
+
+    if args.manifest:
+        manifest = json.loads(args.manifest.read_text())
+        for test in manifest["tests"]:
+            definitions = dict(
+                item.split("=", 1) for item in test["command"]
+                if item.startswith("TEST_") and "=" in item
+            )
+            source = Path(definitions["TEST_ARGS"])
+            destination = rootfs / "box64" / source.relative_to(repo / "third_party/box64")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+        # 这些是 Box64 明确保留为模拟执行的库，不是 x64 glibc 主路径。
+        for source in (repo / "third_party/box64/x64lib").iterdir():
+            if source.is_file():
+                destination = rootfs / "box64/x64lib" / source.name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination)
 
     for name, source in [
         ("guest", "write_exit.s"),

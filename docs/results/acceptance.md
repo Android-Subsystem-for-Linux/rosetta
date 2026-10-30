@@ -10,11 +10,11 @@
 
 | 范围 | 当前结果 |
 |---|---|
-| Box64 原版动态 test01 | 原版 x86_64 `test01` 经 Box64 兼容层、A64 glibc、`__libc_start_main` bridge、init/fini 和 shim 的 x64 前端执行，stdout 为 `Hello x86_64 World!`，exit 0。只证明一个官方测试件，不代表完整 34 项或普通动态程序全集 |
+| Box64 原版 CTest | 按冻结的原版 CTest 清单串行执行 34 项，全部 exit 0 且 stdout 与原始 reference 逐字节一致；覆盖动态装载、A64 glibc wrapping、C++ 线程、fork、contexts、longjmp signals、x87、SSE/AVX、SHA、XSAVE 和 MMX。该结果属于独立 Hosted，不是 APK 或完整 Linux ABI 验收 |
 | 静态 x64 探针 | write、bss 分别 exit 37/38，stdout 逐字节符合预期；普通 clone 自定义栈输出并正常回收。裸 brk 探针显示 Box64 使用自身原生 program break，与旧 Rust x64rt 的 ELF 尾页规则不同，不能记为通过。Box64 对 clone3（435）返回 ENOSYS，不能记为 clone3 通过 |
 | 信号诊断 | 静态 `signal-ymm` 在新 gate 与原版 Box64 解释器对照中均 exit 139，不能记为新 shim 信号通过；需要动态 glibc 信号用例和完整矩阵重新验收 |
 | 执行机制 | 已验证 A64 `HLT` 进入 x64、`x64emu_t` 现场往返、x64 syscall、INT3 bridge、A64 wrapped 库、init/fini 和嵌套 gate；软件事件保留当前 Context，真实原生故障交 Sentry 后重试 |
-| 未覆盖 | 完整 Box64 官方测试、完整信号/回调/线程/生命周期、完整 AVX/AVX2 与 XSAVE、普通软件全集、x64 gVisor 诊断、A64 256 项 baseline、真机 Worker 产品接缝、正式切换和分层性能 |
+| 未覆盖 | 完整普通软件与 Linux 生命周期、更多 AVX/AVX2 与 XSAVE 扩展、x64 gVisor 诊断、A64 256 项 baseline、真机 Worker 产品接缝、正式切换和分层性能 |
 
 另有固定 CPU7、Cargo release 的独立库测试：889 个真机执行测试中 805 项通过、84 项按文档条件 ignored、0 失败，含 YMM、XSAVE、BRK 恢复、持久缓存与全部其它指令/运行时测试。本轮使用 `--no-emission`，不记作全量逐指令反汇编，也不构成产品性能结论。
 

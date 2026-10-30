@@ -23,6 +23,7 @@ struct X64 {
     instruction: Decoded,
     pc: u64,
     length: u8,
+    int3: bool,
     vector: avx::VectorEncoding,
 }
 
@@ -65,6 +66,7 @@ fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruct
         instruction,
         pc,
         length,
+        int3: is_int3(bytes),
         vector,
     };
     decoder.validate_prefixes()?;
@@ -74,6 +76,20 @@ fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruct
         length: decoder.length(),
         operation: decoder.vector_operation(operation),
     })
+}
+
+fn is_int3(bytes: &[u8]) -> bool {
+    let index = bytes
+        .iter()
+        .position(|byte| {
+            !matches!(
+                byte,
+                0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 | 0x66 | 0x67 | 0xf0 | 0xf2 | 0xf3 | 0x40
+                    ..=0x4f
+            )
+        })
+        .unwrap_or(bytes.len());
+    bytes.get(index) == Some(&0xcc)
 }
 
 impl X64 {

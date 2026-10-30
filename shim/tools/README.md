@@ -106,6 +106,20 @@ bash shim/tools/hosted-tests.sh SERIAL REPORT_YMM tests/build/x64rt/rootfs MASK 
 
 `/dynamic` 是 Box64 原版动态 `test01`，预期退出 0 并输出 `Hello x86_64 World!`；`/guest` 预期退出 37 并输出 `x64rt static write: ok`；`/bss` 预期退出 38 并输出 `x64rt bss write: ok`；`/brk` 用于诊断 Box64 原生 program break 与旧 x64rt ELF 尾页规则的差异，当前不能记为通过；`/clone-stack` 的普通 clone 自定义栈已通过；clone3 当前由 Box64 返回 ENOSYS，不能记为通过。`/signal-ymm` 在新 gate 与原版 Box64 解释器对照中均失败，保留为诊断输入，不记为信号验收。
 
-x64rt 使用 Box64 的装载、A64 库 wrapping 和 Linux ABI 兼容层，shim 负责全部 x64/A64 指令执行；当前产品 binfmt 入口仍保留原版 Box64，不进入 APK。动态 `test01` 已验证，完整官方测试、信号、回调、线程和生命周期均未验收。
+x64rt 使用 Box64 的装载、A64 库 wrapping 和 Linux ABI 兼容层，shim 负责全部 x64/A64 指令执行；当前产品 binfmt 入口仍保留原版 Box64，不进入 APK。原版 CTest 34/34 已验证；完整普通软件、信号、回调、线程和生命周期仍未验收。
+
+完整原版 CTest 的清单由现有 `tests/box64/runner.py` 冻结，suite 工具按同一清单和参考输出串行执行：
+
+```bash
+python3 tests/box64/runner.py --list --result-dir tests/build/box64-gate-manifest
+python3 shim/x64rt/tools/build-test-input.py tests/build/x64rt-suite \
+  --manifest tests/build/box64-gate-manifest/manifest.json
+python3 shim/x64rt/tools/run-box64-suite.py --device SERIAL \
+  --manifest tests/build/box64-gate-manifest/manifest.json \
+  --rootfs tests/build/x64rt-suite/rootfs \
+  --output tests/build/reports/box64-official
+```
+
+当前 34 项全部 exit 0 且参考输出逐字节一致。suite 的 `summary.json` 保存每项退出码、参考比较、命令和 rootfs SHA-256；测试使用的 `box64/x64lib` 是 Box64 上游自带的未 wrapped 模拟库，不是 x64 glibc 主路径。
 
 `hosted-tests.sh --emission` 额外启用 Artifact 捕获并在报告中保存 `emission.tar.gz`；每份 `.address` 记录入口、实际执行地址和代码长度，用于把 simpleperf 的匿名生成码热点映射回 `.code/.source/.points`。该模式改变冷编译与 I/O 成本，只用于归属分析，不用于性能计时。

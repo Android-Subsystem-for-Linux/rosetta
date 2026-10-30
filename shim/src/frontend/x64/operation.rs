@@ -28,7 +28,7 @@ impl X64 {
                     return Err(self.unsupported());
                 };
                 Operation::Exit {
-                    kind: if vector == 3 {
+                    kind: if self.int3 {
                         ExitKind::X64Breakpoint
                     } else {
                         ExitKind::X64Interrupt {
@@ -36,7 +36,7 @@ impl X64 {
                             length: self.instruction.len().to_const() as u8,
                         }
                     },
-                    target: Value::Immediate(if vector == 3 { self.next_pc() } else { self.pc }),
+                    target: Value::Immediate(if self.int3 { self.next_pc() } else { self.pc }),
                     condition: None,
                 }
             }

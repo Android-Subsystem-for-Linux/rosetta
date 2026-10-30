@@ -104,7 +104,13 @@ fn layout(commands: &Path, output: &Path, check: bool) -> Result<()> {
         .to_string()
         // bindgen 为 1 字节对齐 union 生成的 repr(align(1)) 与其 packed 使用者
         // 在 Rust 中冲突；去掉它不改变该 union 的实际对齐。
-        .replace("#[repr(align(1))]\n", "");
+        .replace("#[repr(align(1))]\n", "")
+        // Box64 的 SSE union 含 u128，但 C 侧处于 pack(1)；bindgen 不会保留
+        // 这个对齐，必须在生成结果中补回，否则 x64emu_t 的后续字段全部偏移。
+        .replace(
+            "#[repr(C)]\n#[derive(Copy, Clone)]\npub union sse_regs_t",
+            "#[repr(C, packed)]\n#[derive(Copy, Clone)]\npub union sse_regs_t",
+        );
     if check {
         let current =
             fs::read_to_string(output).with_context(|| format!("read {}", output.display()))?;

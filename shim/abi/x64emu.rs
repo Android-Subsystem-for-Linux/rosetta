@@ -2909,7 +2909,7 @@ const _: () = {
     ["Offset of field: mmx87_regs_t::ub"][::core::mem::offset_of!(mmx87_regs_t, ub) - 0usize];
     ["Offset of field: mmx87_regs_t::sb"][::core::mem::offset_of!(mmx87_regs_t, sb) - 0usize];
 };
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Copy, Clone)]
 pub union sse_regs_t {
     pub u128_: sse_regs_t___uint128_t,

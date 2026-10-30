@@ -8,7 +8,7 @@
 |---|---|
 | 能运行什么 | 原始 A64 程序经Go Sentry/appfs 运行：BusyBox shell、文件操作、子程序 exec、16 MiB sha256sum。验证在独立 Android 原生进程中完成（[hosted-tests](../../shim/tools/hosted-tests/README.md)），尚未进入 APK |
 | 多快 | [分层成本](../results/shim.md)记录 A64 独立执行器的测量，结论只对应其中注明的源码与构建；x64 普通程序性能尚未测量 |
-| x86_64 | shim 的 x64 前端直接译码并生成 A64；x64rt 由 Box64 兼容层加 shim gate 构成，动态 `test01` 已在 Hosted 真机通过，完整官方测试与产品切换尚未完成 |
+| x86_64 | shim 的 x64 前端直接译码并生成 A64；x64rt 由 Box64 兼容层加 shim gate 构成，原版 Box64 CTest 34/34 已在 Hosted 真机通过，产品切换与完整系统验收尚未完成 |
 
 ```mermaid
 flowchart LR
@@ -74,7 +74,7 @@ x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前�
 
 `x64emu_t` 是兼容层唯一的 x64 状态容器。Rust/C 两侧布局由 bindgen 从 Box64 的实际编译命令生成，gate 常量与事件由 cbindgen 从 `shim/abi/x64rt.rs` 生成；没有手写 FFI 镜像结构。转换只读写架构状态，Box64 的 context、线程和信号字段不被 shim 复制或另建所有者。
 
-当前证据：静态 write、bss 和原版动态 `test01` 已在真机 Hosted 通过；动态路径实际经过 A64 glibc、`__libc_start_main` bridge、init/fini 与 x64 write。普通 clone 的自定义栈探针通过。Box64 上游没有 clone3（435）实现，当前返回 ENOSYS；静态 `signal-ymm` 在新旧两种执行入口下都失败，不能记为信号验收通过。完整官方测试、完整信号/线程/回调矩阵、普通软件全集、产品切换和性能验收仍未完成。
+当前证据：原版 Box64 CTest 34/34 在真机 Hosted 全部 exit 0 且参考输出逐字节一致，覆盖动态装载、A64 glibc wrapping、线程、fork、contexts、longjmp signals、x87、SSE/AVX、SHA、XSAVE 和 MMX。静态 write、bss 与普通 clone 自定义栈也通过。Box64 上游没有 clone3（435）实现，当前返回 ENOSYS；静态 `signal-ymm` 在新旧两种执行入口下都失败，不能记为额外信号探针通过。完整普通软件、产品切换、完整 gVisor baseline 和性能验收仍未完成。
 
 ## 能力边界
 
