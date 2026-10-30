@@ -15,7 +15,7 @@ flowchart TB
 
 ## 跑什么、怎样算通过
 
-采用与[当前 Box64 成品](../x64/box64.md#成品与固定版本)对应的上游清单，参数以 [CMakeLists.txt](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/CMakeLists.txt#L1587) 为准，判定遵循 [runTest.cmake](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/runTest.cmake)。
+采用与[当前 x64rt 资源](../x64/box64.md#资源与固定版本)对应的上游清单，参数以 [CMakeLists.txt](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/CMakeLists.txt#L1587) 为准，判定遵循 [runTest.cmake](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/runTest.cmake)。
 
 | 项目 | 契约 |
 |---|---|

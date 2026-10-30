@@ -44,7 +44,7 @@ Go 业务层仅使用 Resources。例如 appfs 读取 schema/filesystem.sql，Ru
 | x64rt/* | Runtime | 读取后在独立 guest tmpfs 装载，只读发布 |
 | 其他 XML / 配置 / 静态文本 | 所属组件 | 统一 Resources 供给，由 ResourceManager 管理后端；业务不识别后端 |
 
-资源文件集中在 core/assets/files，包含 schema 与 x64rt；Resources、ResourceManager 与私有后端位于 core/assets。[文件系统 schema](../../core/assets/files/schema/filesystem.sql)只有一份源文件。APK 构建直接打包该静态资源树；Box64 成品的来源与更新见 [Box64](../x64/box64.md#成品与固定版本)。standalone 的 go:embed 使用同一个 files 子树。不维护 Go 内联文本或第二份手写资源。
+资源文件集中在 core/assets/files，包含 schema 与 x64rt；Resources、ResourceManager 与私有后端位于 core/assets。[文件系统 schema](../../core/assets/files/schema/filesystem.sql)只有一份源文件。APK 构建直接打包该静态资源树；Box64 成品的来源与更新见 [Box64](../x64/box64.md#资源与固定版本)。standalone 的 go:embed 使用同一个 files 子树。不维护 Go 内联文本或第二份手写资源。
 
 | 环境 | 后端选择与失败行为 |
 |---|---|
