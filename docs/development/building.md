@@ -50,7 +50,7 @@ flowchart TB
     Proto --> JvmProto[":proto<br/>Java / gRPC Kotlin"]
     Proto --> Prost["执行端 build.rs<br/>prost-build"]
     Cargo["a64shim(Cargo workspace)"] --> Corrosion["CMake + Corrosion<br/>liba64shim.so"]
-    Shim["shim(独立 Cargo workspace)"] --> ShimCheck[":shim:check<br/>尚未进入 APK"]
+    Shim["shim(独立 Cargo workspace)"] --> ShimCheck[":shim:check<br/>Worker 已接入，验收中"]
     X64rt["shim/x64rt(Box64 兼容层 + gate)"] --> X64rtCheck[":shim:x64rtTest<br/>C 构建与布局一致性"]
     Proto --> Shim
     Prost --> Cargo
