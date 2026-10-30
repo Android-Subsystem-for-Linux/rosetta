@@ -1,5 +1,5 @@
 [workspace]
-members = ["."]
+members = [".", "tools/uniffi-bindgen"]
 resolver = "3"
 
 [package]

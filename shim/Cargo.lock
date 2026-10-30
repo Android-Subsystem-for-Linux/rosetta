@@ -1704,6 +1704,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "uniffi-bindgen-local"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "camino",
+ "uniffi_bindgen",
+]
+
+[[package]]
 name = "uniffi_bindgen"
 version = "0.32.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
