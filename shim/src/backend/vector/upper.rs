@@ -66,7 +66,10 @@ impl VectorState {
         });
         let memory_offset = match operation {
             VectorOp::MaskMemory { .. } => 16,
-            VectorOp::Widen { from, to, .. } => 16 * from.bits() / to.bits(),
+            // 16 × 源位宽可超过 u8；按 u16 计算，结果最多 8 字节。
+            VectorOp::Widen { from, to, .. } => {
+                (16 * u16::from(from.bits()) / u16::from(to.bits())) as u8
+            }
             VectorOp::PackedConvert {
                 kind: VectorPackedConvert::DwordsToSingles | VectorPackedConvert::DoublesToSingles,
                 ..

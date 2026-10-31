@@ -44,8 +44,8 @@ fn dword_bytes(values: [u32; 8]) -> [u8; 32] {
 
 #[test]
 fn wide_binary_uses_independent_halves_and_narrow_clears_the_destination_high() {
-    let left_words = core::array::from_fn(|index| (index as u32 + 1) * 0x0102_0304);
-    let right_words = core::array::from_fn(|index| (index as u32 + 9) * 0x1020_3040);
+    let left_words = core::array::from_fn(|index| (index as u32 + 1).wrapping_mul(0x0102_0304));
+    let right_words = core::array::from_fn(|index| (index as u32 + 9).wrapping_mul(0x1020_3040));
     let left = dword_bytes(left_words);
     let right = dword_bytes(right_words);
     let result = add_dwords(left_words, right_words);
@@ -269,8 +269,8 @@ fn every_brk_recovers_original_or_complete(
 
 #[test]
 fn every_wide_brk_recovers_original_or_complete_ymm_state() {
-    let left_words = core::array::from_fn(|index| (index as u32 + 1) * 0x0102_0304);
-    let right_words = core::array::from_fn(|index| (index as u32 + 9) * 0x1020_3040);
+    let left_words = core::array::from_fn(|index| (index as u32 + 1).wrapping_mul(0x0102_0304));
+    let right_words = core::array::from_fn(|index| (index as u32 + 9).wrapping_mul(0x1020_3040));
     let left = dword_bytes(left_words);
     let right = dword_bytes(right_words);
     let result = add_dwords(left_words, right_words);
