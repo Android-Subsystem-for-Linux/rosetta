@@ -68,8 +68,13 @@ impl State {
             };
             match result {
                 Ok(()) => (),
-                // EAGAIN 表示通知已积压；EPIPE 表示原 receiver 已退出。
-                Err(error) if matches!(error.raw_os_error(), Some(libc::EAGAIN | libc::EPIPE)) => {}
+                // EAGAIN 表示通知已积压；EPIPE 表示原 receiver 已退出。receiver
+                // 带着未读通知关闭时，Linux 对下一次 send 先报一次 ECONNRESET。
+                Err(error)
+                    if matches!(
+                        error.raw_os_error(),
+                        Some(libc::EAGAIN | libc::EPIPE | libc::ECONNRESET)
+                    ) => {}
                 Err(error) => return Err(error),
             }
         }

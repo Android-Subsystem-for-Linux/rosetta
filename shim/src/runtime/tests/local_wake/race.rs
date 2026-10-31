@@ -54,7 +54,7 @@ fn sending_during_detach_and_the_live_exit_tail_never_calls_the_old_handler() {
                     Err(error) => assert!(
                         matches!(
                             error.raw_os_error(),
-                            Some(libc::EAGAIN | libc::EINTR | libc::EPIPE)
+                            Some(libc::EAGAIN | libc::EINTR | libc::EPIPE | libc::ECONNRESET)
                         ),
                         "unexpected race send error: {error}"
                     ),
@@ -78,6 +78,9 @@ fn sending_during_detach_and_the_live_exit_tail_never_calls_the_old_handler() {
             !worker.is_finished(),
             "exit-tail gate must still hold the real thread"
         );
+        // 并发发送者可能尚未取走关闭时的一次 ECONNRESET；之后只能是 EPIPE。
+        let first = wake.notify().unwrap_err().raw_os_error();
+        assert!(matches!(first, Some(libc::EPIPE | libc::ECONNRESET)));
         for _ in 0..64 {
             assert_eq!(wake.notify().unwrap_err().raw_os_error(), Some(libc::EPIPE));
         }

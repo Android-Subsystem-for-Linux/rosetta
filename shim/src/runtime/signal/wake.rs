@@ -23,7 +23,8 @@ impl Wake {
     }
 
     /// 发送一次通知。调用方先发布真实 stop/pause 条件，通知不携带命令。
-    /// EINTR/EAGAIN/EPIPE 保留原 errno；发送成功也不是已暂停或已退出证明。
+    /// EINTR/EAGAIN/EPIPE 保留原 errno；接收端带着未读通知关闭后，下一次发送
+    /// 先得到 ECONNRESET，之后才是 EPIPE。发送成功也不是已暂停或已退出证明。
     /// 关闭编排须重复通知并唤醒其它等待点，直到线程真实退出后再 join。
     ///
     /// NOSIGNAL 避免接收端已退出时反向触发 SIGPIPE。DONTWAIT 只排除
