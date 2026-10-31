@@ -69,6 +69,40 @@ shim_source_load1:
     ret
 .size shim_source_compare, .-shim_source_compare
 
+// C ABI: x0 = host destination, x1 = actual source, x2 = length.
+// Return 0 after copying every byte, -1 when a source load faults. Only the
+// named source loads use the fixup; destination stores stay host faults.
+// Clobbers x0..x3, q0 and NZCV.
+.p2align 4
+.global shim_source_copy
+.hidden shim_source_copy
+.type shim_source_copy, %function
+shim_source_copy:
+    hint #34
+    cmp x2, #16
+    b.lo 2f
+.global shim_source_copy16
+.hidden shim_source_copy16
+shim_source_copy16:
+    ldr q0, [x1], #16
+    str q0, [x0], #16
+    sub x2, x2, #16
+    cmp x2, #16
+    b.hs shim_source_copy16
+2:
+    cbz x2, 3f
+.global shim_source_copy1
+.hidden shim_source_copy1
+shim_source_copy1:
+    ldrb w3, [x1], #1
+    strb w3, [x0], #1
+    subs x2, x2, #1
+    b.ne shim_source_copy1
+3:
+    mov w0, #0
+    ret
+.size shim_source_copy, .-shim_source_copy
+
 // Probe a complete A64 instruction, including an EOF/SIGBUS check. No snapshot
 // allocation is needed just to decide whether a deferred edge became readable.
 .p2align 4

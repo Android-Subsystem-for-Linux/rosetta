@@ -74,25 +74,19 @@ impl State {
         })
     }
 
-    fn read_x64emu(&self, pointer: u64) -> io::Result<Vec<u8>> {
+    fn read_x64emu(&self, pointer: u64) -> io::Result<[u8; X64EMU_STATE_SIZE]> {
         if pointer == 0 {
             return Err(io::Error::other("null x64emu_t gate pointer"));
         }
-        let bytes = self
-            .space
-            .lock()
-            .expect("hosted address space poisoned")
-            .read_source_bytes(pointer, X64EMU_STATE_SIZE)?;
-        if bytes.len() != X64EMU_STATE_SIZE {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "short x64emu_t read at {pointer:#x}: expected={} actual={}",
-                    X64EMU_STATE_SIZE,
-                    bytes.len()
-                ),
-            ));
-        }
+        let mut bytes = [0; X64EMU_STATE_SIZE];
+        let space = self.space.lock().expect("hosted address space poisoned");
+        // SAFETY: 执行线程已安装信号处置并放行同步故障；AS 锁在复制期间稳定映射。
+        unsafe { space.read_private(pointer, &mut bytes) }.map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("x64emu_t read at {pointer:#x} size={X64EMU_STATE_SIZE}: {error}"),
+            )
+        })?;
         Ok(bytes)
     }
 }

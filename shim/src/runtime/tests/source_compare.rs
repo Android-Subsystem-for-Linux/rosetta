@@ -122,6 +122,47 @@ fn eight_byte_source_load_and_late_tail_return_from_real_segv_and_bus() {
 }
 
 #[test]
+fn source_copy_fills_exact_bytes_and_returns_from_real_segv_and_bus() {
+    if child(
+        "source_copy_fills_exact_bytes_and_returns_from_real_segv_and_bus",
+        "run",
+        Outcome::Code(73),
+    ) {
+        return;
+    }
+    let _mask = SyncMask::new(false);
+    signals::reject_forwarded_faults();
+    let _execution = ExecutionThread::new().unwrap();
+    let memory = Memory::new();
+    for length in [1, 15, 16, 17, 33] {
+        let offset = memory.page() - length;
+        let mut copied = vec![0; length];
+        assert!(errno_checked(|| unsafe {
+            asm::source_copy(&mut copied, memory.base() + offset as u64)
+        }));
+        assert_eq!(copied, pattern(offset, length), "length={length}");
+    }
+    // 16 字节循环与单字节尾部各自越过真实保护页。
+    for (length, readable) in [(32, 16), (2, 1)] {
+        let mut copied = vec![0; length];
+        assert!(!errno_checked(|| unsafe {
+            asm::source_copy(&mut copied, memory.end() - readable as u64)
+        }));
+    }
+    rustix::fs::ftruncate(&memory.fd, 0).unwrap();
+    for length in [16, 1] {
+        let mut copied = vec![0; length];
+        assert!(!errno_checked(|| unsafe {
+            asm::source_copy(&mut copied, memory.base())
+        }));
+    }
+    eprintln!(
+        "source copy: exact tails, 16B/1B SEGV at a guard and truncated-memfd BUS; errno intact"
+    );
+    complete();
+}
+
+#[test]
 fn warm_as_compares_actual_private_cow_and_external_shared_alias() {
     if child(
         "warm_as_compares_actual_private_cow_and_external_shared_alias",

@@ -21,10 +21,13 @@ unsafe extern "C" {
     pub(super) fn shim_source_compare(source: *const u8, expected: *const u8, length: usize)
     -> i32;
     pub(super) fn shim_source_probe(source: *const u8) -> i32;
+    fn shim_source_copy(destination: *mut u8, source: *const u8, length: usize) -> i32;
     fn shim_source_load16();
     fn shim_source_load8();
     fn shim_source_load4();
     fn shim_source_load1();
+    fn shim_source_copy16();
+    fn shim_source_copy1();
     fn shim_source_probe4();
     fn shim_source_unreadable();
 }
@@ -34,6 +37,18 @@ unsafe extern "C" {
 #[inline]
 pub(super) unsafe fn source_matches(source: u64, expected: &[u8]) -> bool {
     unsafe { shim_source_compare(source as *const u8, expected.as_ptr(), expected.len()) == 0 }
+}
+
+/// Same signal and lifetime contract as source_matches; fills all of destination.
+#[inline]
+pub(super) unsafe fn source_copy(destination: &mut [u8], source: u64) -> bool {
+    unsafe {
+        shim_source_copy(
+            destination.as_mut_ptr(),
+            source as *const u8,
+            destination.len(),
+        ) == 0
+    }
 }
 
 /// Same signal and lifetime contract as source_matches; reads exactly four bytes.
@@ -48,6 +63,8 @@ pub(super) fn source_read_fixup(pc: u64) -> Option<u64> {
         shim_source_load8 as *const () as u64,
         shim_source_load4 as *const () as u64,
         shim_source_load1 as *const () as u64,
+        shim_source_copy16 as *const () as u64,
+        shim_source_copy1 as *const () as u64,
         shim_source_probe4 as *const () as u64,
     ]
     .contains(&pc)

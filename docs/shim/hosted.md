@@ -175,7 +175,7 @@ x64rt 由 Box64 兼容层和 `src/gate.c` 组成。Box64 的 `mainobj` 保留 EL
 | 真实故障 | 原生取指/访存故障先 `Context.complete(Stop::Fault)` 交 Sentry，随后以 `Retry` 返回 gate；合法映射重试与 Box64 原生信号 handler 分开处理 |
 | 返回 | 写回 `x64emu_t` 的架构状态，恢复 A64 gate 现场，以 `x0/x1` 返回事件；A64 的被调用方保存寄存器由 gate 的汇编 prologue/epilogue 保存 |
 
-`x64emu_t` 的布局和 gate 类型分别由 bindgen/cbindgen 生成。`Frame` 只保存当前 gate 的 A64 恢复点，不建立第二个 x64 控制块；`Code.entries` 仍以 `(入口 PC, ISA)` 区分两种产物。当前 gate 是暂定 ISA 接缝，最终方案需要单独复审；尚未做生成码内联 bridge 的性能验收。
+`x64emu_t` 的布局和 gate 类型分别由 bindgen/cbindgen 生成。读写 `x64emu_t` 在执行线程上经窗口直接复制，读取用与热入场核对相同的可故障返回叶，不经过系统调用。`Frame` 只保存当前 gate 的 A64 恢复点，不建立第二个 x64 控制块；`Code.entries` 仍以 `(入口 PC, ISA)` 区分两种产物。当前 gate 是暂定 ISA 接缝，最终方案需要单独复审；尚未做生成码内联 bridge 的性能验收。
 
 ## 验证覆盖
 
