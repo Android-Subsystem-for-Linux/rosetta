@@ -122,7 +122,28 @@ impl JumpTables {
     }
 
     pub(in crate::runtime) fn get(&self, isa: Isa, pc: u64) -> u64 {
-        self.table(isa).get(pc)
+        // SAFETY: 根属于 &self 持有的表。
+        unsafe { Self::lookup(self.root(isa), isa, pc) }
+    }
+
+    /// 与生成码相同的两级查表；root 为 0 或 PC 超出表的范围时返回 0。
+    ///
+    /// # Safety
+    /// root 为 0 或某个仍存活的 JumpTables 中 isa 那张表的根。
+    pub(in crate::runtime) unsafe fn lookup(root: u64, isa: Isa, pc: u64) -> u64 {
+        if root == 0 || pc >> JumpLayout::GUEST_BITS != 0 {
+            return 0;
+        }
+        // SAFETY: 根有 2^ROOT_BITS 项；非零根槽只指向该表持有、与表同寿的叶。
+        unsafe {
+            let leaf = (*(root as *const AtomicU64).add(JumpLayout::root_index(pc)))
+                .load(Ordering::Acquire);
+            if leaf == 0 {
+                return 0;
+            }
+            (*(leaf as *const AtomicU64).add(JumpLayout::leaf_index(isa, pc)))
+                .load(Ordering::Acquire)
+        }
     }
 
     /// 调用方已排空全部执行者。
@@ -190,9 +211,5 @@ impl JumpTable {
             // 失败只说明该项已属于另一产物或已撤下。
             let _ = slot.compare_exchange(entry, 0, Ordering::Release, Ordering::Relaxed);
         }
-    }
-
-    fn get(&self, pc: u64) -> u64 {
-        self.leaf(pc).map_or(0, |slot| slot.load(Ordering::Acquire))
     }
 }

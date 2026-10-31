@@ -52,7 +52,7 @@ impl Case {
 
     /// 调用方产物内出口查表的字节范围。
     pub fn exit(caller: &Artifact) -> Range<u64> {
-        let table = 0xf940_0000 | ((Frame::TABLE / 8) << 10) | (28 << 5) | 17;
+        let table = 0xf940_0000 | ((Frame::TABLES / 8) << 10) | (28 << 5) | 17;
         let words: Vec<_> = caller
             .code()
             .as_chunks::<4>()

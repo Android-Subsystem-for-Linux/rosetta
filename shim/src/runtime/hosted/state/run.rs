@@ -51,6 +51,7 @@ impl State {
                         }
                     }
                     Ok(Entry::Code(code, base, tables)) => {
+                        context.frame_mut().window_size = self.window_size;
                         unsafe { context.execute(execution, &code, base, &self.control, Some(&tables)) }
                             .inspect_err(|error| log::error!("hosted execution failed before context release: cid={} pc={:#x} syscall={} error={error:?}", context.id(), context.frame().pc, context.frame().gpr[8]))?
                     }
@@ -60,7 +61,12 @@ impl State {
                     Err(error) => match context.poll_interrupt(execution, &self.control)? {
                         Some(stop) => stop,
                         None => {
-                            log::error!("hosted source failed before context release: cid={} pc={:#x} syscall={} error={error:?}", context.id(), context.frame().pc, context.frame().gpr[8]);
+                            log::error!(
+                                "hosted source failed before context release: cid={} pc={:#x} syscall={} error={error:?}",
+                                context.id(),
+                                context.frame().pc,
+                                context.frame().gpr[8]
+                            );
                             return Err(error);
                         }
                     },

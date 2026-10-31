@@ -66,7 +66,7 @@ x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前�
 
 | 阶段 | 当前机制 |
 |---|---|
-| 进入 | x64rt 以 `x0 = x64emu_t*` 执行唯一的 `HLT #0x724`；shim 读取 bindgen 生成的 `x64emu_t` 布局，装入 x64 Frame，保存当前 A64 gate 恢复点 |
+| 进入 | x64rt 以 `x0 = x64emu_t*` 执行唯一的 `HLT #0x724`；shim 读取 bindgen 生成的 `x64emu_t` 布局，装入 x64 Frame，保存当前 A64 gate 恢复点。切换在同一原生调用内完成，见 [hosted.md](hosted.md#原生调用内的切换) |
 | x64 事件 | SYSCALL、INT3、INT n、软件异常和未实现指令作为 `X64rtEvent` 返回；C gate 调用 Box64 的 `EmuX64Syscall`、`EmuInt3`、`EmitSignal` 等既有入口 |
 | bridge 与回调 | INT3 的 RIP 遵循 Box64 `CC 'S' 'C'` bridge 约定，A64 wrapper 经 A64 前端执行；嵌套回调再次经过同一 gate，不写专用符号 wrapper |
 | 返回 | shim 把精确 x64 状态写回 `x64emu_t`，恢复原 A64 PC/SP/TLS/PSTATE，以 `x0/x1` 返回事件；当前 Context 在软件事件后继续持有，避免伪造 Sentry 事件 |

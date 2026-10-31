@@ -8,6 +8,7 @@ core::arch::global_asm!(concat!(include_str!("asm/macros.S"), include_str!("asm/
 host_sp = const Frame::HOST_SP, entry = const Frame::ENTRY, fpcr = const Frame::FPCR, fpsr = const Frame::FPSR, flags = const Frame::FLAGS, q = const Frame::Q, isa = const Frame::ISA, deferred = const Frame::DEFERRED, window_base = const Frame::WINDOW_BASE,
 sp = const Frame::SP, control = const Frame::CONTROL, pending = const Frame::PENDING,
 control_message = const NativeControl::MESSAGE, message_prep = const super::abi::SYSMSG__THREAD_STATE_PREP,
+gate = const Frame::GATE, gate_native = sym super::gate::Gate::native, dit_mask = const Frame::DIT_MASK,
 );
 core::arch::global_asm!(include_str!("asm/source.S"));
 
@@ -22,12 +23,15 @@ unsafe extern "C" {
     -> i32;
     pub(super) fn shim_source_probe(source: *const u8) -> i32;
     fn shim_source_copy(destination: *mut u8, source: *const u8, length: usize) -> i32;
+    fn shim_guest_write(destination: *mut u8, source: *const u8, length: usize) -> i32;
     fn shim_source_load16();
     fn shim_source_load8();
     fn shim_source_load4();
     fn shim_source_load1();
     fn shim_source_copy16();
     fn shim_source_copy1();
+    fn shim_guest_write16();
+    fn shim_guest_write1();
     fn shim_source_probe4();
     fn shim_source_unreadable();
 }
@@ -51,6 +55,13 @@ pub(super) unsafe fn source_copy(destination: &mut [u8], source: u64) -> bool {
     }
 }
 
+/// Same signal and lifetime contract as source_matches; destination is the
+/// actual guest projection and receives all of source unless a store faults.
+#[inline]
+pub(super) unsafe fn guest_write(destination: u64, source: &[u8]) -> bool {
+    unsafe { shim_guest_write(destination as *mut u8, source.as_ptr(), source.len()) == 0 }
+}
+
 /// Same signal and lifetime contract as source_matches; reads exactly four bytes.
 #[inline]
 pub(super) unsafe fn source_readable(source: u64) -> bool {
@@ -65,6 +76,8 @@ pub(super) fn source_read_fixup(pc: u64) -> Option<u64> {
         shim_source_load1 as *const () as u64,
         shim_source_copy16 as *const () as u64,
         shim_source_copy1 as *const () as u64,
+        shim_guest_write16 as *const () as u64,
+        shim_guest_write1 as *const () as u64,
         shim_source_probe4 as *const () as u64,
     ]
     .contains(&pc)
@@ -123,8 +136,9 @@ pub(super) fn fault_return_address(dit: bool) -> u64 {
     }
 }
 
-/// 只在正常 A64 离场时返回当前托管 PSTATE；dit=true 还托管真实 DIT。
-/// 调用方保证该模式已经过发布时的实际宿主能力校验，x64 不启用 DIT。
+/// 最终 Frame 为 A64 时返回当前托管 PSTATE；dit=true 还托管真实 DIT，x64 Frame
+/// 入场时 DIT 取 RFLAGS 第 24 位（恒 0），返回值不含 guest 状态。调用方保证该模式
+/// 已经过发布时的实际宿主能力校验。
 /// 故障恢复入口跳过 guest 保存，
 /// 其返回位模式不得当作 guest 状态；调用方须先检查故障结果。
 #[inline]

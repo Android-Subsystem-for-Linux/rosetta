@@ -59,7 +59,7 @@ pub enum ExitKind {
     /// shim 内部的排他单指令请求与完成，不交给 Sentry。
     AtomicBegin,
     AtomicComplete,
-    /// x64rt 的暂定 A64 进入门；由 Hosted 在同一任务内完成 ISA 切换。
+    /// x64rt 的 A64 进入门；ISA 切换由 runtime::gate 在原生调用内完成。
     X64rtEnter,
 }
 

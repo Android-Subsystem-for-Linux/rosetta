@@ -36,9 +36,9 @@ impl Frame {
             fpcr: self.fpcr,
             fpsr: self.fpsr,
         };
-        let window_base = self.window_base;
-        let mut frame = Self::new(Isa::X64);
-        frame.window_base = window_base;
+        let tpidr = [self.tls[0], self.tls[1]];
+        self.reset(Isa::X64);
+        let frame = self;
         frame.x64rt = pointer;
         frame.x64rt_resume = resume;
         for index in 0..16 {
@@ -46,8 +46,8 @@ impl Frame {
         }
         frame.pc = Self::u64_at(bytes, offset_of!(x64emu_s, ip));
         frame.flags = Self::u64_at(bytes, offset_of!(x64emu_s, eflags));
-        frame.tls[0] = self.tls[0];
-        frame.tls[1] = self.tls[1];
+        frame.tls[0] = tpidr[0];
+        frame.tls[1] = tpidr[1];
         frame.tls[2] = Self::u64_at(bytes, offset_of!(x64emu_s, segs_offs) + 4 * 8);
         frame.tls[3] = Self::u64_at(bytes, offset_of!(x64emu_s, segs_offs) + 5 * 8);
         for index in 0..16 {
@@ -86,7 +86,6 @@ impl Frame {
                 frame.x87[index][..8].copy_from_slice(&value.to_le_bytes());
             }
         }
-        *self = frame;
     }
 
     pub fn export_x64emu(&self, bytes: &mut [u8]) {
@@ -167,9 +166,8 @@ impl Frame {
 
     pub fn resume_x64rt(&mut self, event: X64rtEvent) {
         let resume = self.x64rt_resume.clone();
-        let window_base = self.window_base;
-        let mut frame = Self::new(Isa::A64);
-        frame.window_base = window_base;
+        self.reset(Isa::A64);
+        let frame = self;
         frame.pc = resume.pc;
         frame.sp = resume.sp;
         frame.flags = resume.flags;
@@ -178,7 +176,6 @@ impl Frame {
         frame.fpsr = resume.fpsr;
         frame.gpr[0] = event.exit as u64;
         frame.gpr[1] = event.detail;
-        *self = frame;
     }
 
     fn fpcr_from_mxcsr(mxcsr: u64) -> u64 {

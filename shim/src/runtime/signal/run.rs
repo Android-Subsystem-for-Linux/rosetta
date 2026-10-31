@@ -2,6 +2,7 @@
 use super::*;
 use crate::{
     runtime::{JumpTables, Stop},
+    source::Isa,
     state::NativeControl,
 };
 use std::sync::Arc;
@@ -34,10 +35,13 @@ impl Registration {
             self.atomic.enter()?;
         }
         let target = executable.artifact.target();
-        let x64 = frame.isa() == crate::source::Isa::X64;
-        let dit = !x64 && target.guest_a64().dit();
+        // gate 可在本次调用内切换 ISA：入场方式只由 A64 目标的 DIT 决定，x64
+        // 入场时 DIT 取 RFLAGS 第 24 位（恒 0），离场后的 PSTATE 按最终 ISA 合并。
+        let dit = target.guest_a64().dit();
         frame.pending = std::ptr::from_ref(&slot.pending) as u64;
-        frame.table = tables.map_or(0, |tables| tables.root(frame.isa()));
+        frame.tables = tables.map_or([0; 2], |tables| {
+            [Isa::A64, Isa::X64].map(|isa| tables.root(isa))
+        });
         let active = Active {
             mapping: Arc::as_ptr(&executable.mapping),
             dit,
@@ -72,7 +76,7 @@ impl Registration {
         if pstate == asm::INTERRUPTED {
             return Ok(Some(Stop::Interrupted));
         }
-        if !x64 {
+        if frame.isa() == Isa::A64 {
             frame.merge_a64_pstate(pstate, target.a64_pstate_mask());
         }
         Ok(None)

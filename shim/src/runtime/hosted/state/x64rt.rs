@@ -1,21 +1,19 @@
 use super::*;
 use crate::{
     ir::ExitKind,
-    runtime::signal::Fault as ExecutionFault,
-    source::Isa,
+    runtime::{gate::Gate, signal::Fault as ExecutionFault},
     state::Frame,
     x64rt::{X64EMU_STATE_SIZE, X64rtEvent, X64rtExit, layout::x64emu_s},
 };
 
 impl State {
     pub(super) fn x64rt_transition(&self, frame: &mut Frame, kind: ExitKind) -> io::Result<()> {
-        if frame.isa() != Isa::A64 || kind != ExitKind::X64rtEnter {
+        if kind != ExitKind::X64rtEnter {
             return Err(io::Error::other("invalid x64rt gate transition"));
         }
-        let pointer = frame.gpr[0];
-        let bytes = self.read_x64emu(pointer)?;
-        frame.enter_x64emu(&bytes, pointer);
-        Ok(())
+        // SAFETY: Hosted 只在已安装信号处置的执行线程上处理出口；Frame 窗口来自
+        // 本 State 的地址空间。
+        unsafe { Gate::enter(frame) }
     }
 
     pub(super) fn x64rt_syscall(&self, frame: &mut Frame) -> io::Result<()> {
@@ -29,18 +27,8 @@ impl State {
     }
 
     pub(super) fn x64rt_return(&self, frame: &mut Frame, event: X64rtEvent) -> io::Result<()> {
-        if frame.isa() != Isa::X64 || frame.x64rt == 0 {
-            return Err(io::Error::other("x64 gate return has no x64emu_t"));
-        }
-        let pointer = frame.x64rt;
-        let mut bytes = self.read_x64emu(pointer)?;
-        frame.export_x64emu(&mut bytes);
-        self.space
-            .lock()
-            .expect("hosted address space poisoned")
-            .write_private(pointer, &bytes)?;
-        frame.resume_x64rt(event);
-        Ok(())
+        // SAFETY: 与 x64rt_transition 相同。
+        unsafe { Gate::leave(frame, event) }
     }
 
     /// 返回 Some 表示 shim 已识别的 x64 软件事件，不能再交给 Sentry 变成宿主信号。
@@ -72,22 +60,6 @@ impl State {
                 0
             },
         })
-    }
-
-    fn read_x64emu(&self, pointer: u64) -> io::Result<[u8; X64EMU_STATE_SIZE]> {
-        if pointer == 0 {
-            return Err(io::Error::other("null x64emu_t gate pointer"));
-        }
-        let mut bytes = [0; X64EMU_STATE_SIZE];
-        let space = self.space.lock().expect("hosted address space poisoned");
-        // SAFETY: 执行线程已安装信号处置并放行同步故障；AS 锁在复制期间稳定映射。
-        unsafe { space.read_private(pointer, &mut bytes) }.map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("x64emu_t read at {pointer:#x} size={X64EMU_STATE_SIZE}: {error}"),
-            )
-        })?;
-        Ok(bytes)
     }
 }
 

@@ -84,7 +84,7 @@ fn ordinary_isas_without_deferred_edges_chain_to_their_entry() {
 
 #[test]
 fn control_edges_look_up_the_table_but_syscall_and_full_ic_keep_the_real_stop() {
-    let table = ldr(17, 28, Frame::TABLE);
+    let table = ldr(17, 28, Frame::TABLES);
     for (instruction, chain) in [
         (0x1400_0004, true),
         (0x9400_0004, true),

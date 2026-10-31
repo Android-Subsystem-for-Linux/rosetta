@@ -3,7 +3,7 @@ use super::*;
 use crate::state::JumpLayout;
 
 fn lookup(code: &Artifact) -> std::ops::Range<u32> {
-    let table = ldr(17, 28, Frame::TABLE);
+    let table = ldr(17, 28, Frame::TABLES);
     let start = (0..code.code().len() as u32)
         .step_by(4)
         .find(|&offset| word(code, offset) == table)
@@ -23,10 +23,10 @@ fn direct_exits_index_the_table_with_compile_time_offsets() {
         .step_by(4)
         .map(|offset| word(&code, offset))
         .collect();
-    // LDR x17,[x28,#TABLE]; CBZ; 根偏移; LDR x17,[x17,x16]; CBZ; 叶偏移; LDR; CBZ; BR。
+    // LDR x17,[x28,#TABLES]; CBZ; 根偏移; LDR x17,[x17,x16]; CBZ; 叶偏移; LDR; CBZ; BR。
     let root = JumpLayout::root_index(pc) as u32 * 8;
     let leaf = JumpLayout::leaf_index(Isa::A64, pc) as u32 * 8;
-    assert_eq!(words[0], ldr(17, 28, Frame::TABLE));
+    assert_eq!(words[0], ldr(17, 28, Frame::TABLES));
     assert_eq!(words[1] & 0xff00_001f, 0xb400_0011);
     assert!(words.contains(&(0xd280_0010 | ((root & 0xffff) << 5))));
     assert!(words.contains(&(0xd280_0010 | ((leaf & 0xffff) << 5))));

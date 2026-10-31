@@ -17,6 +17,7 @@ pub mod control;
 mod execution;
 pub mod files;
 pub mod filter;
+mod gate;
 pub mod hosted;
 pub mod memory;
 pub(crate) mod native;
@@ -45,7 +46,7 @@ pub struct Executable {
     artifact: Arc<crate::backend::Artifact>,
     mapping: Arc<Mapping>,
     offset: usize,
-    /// 入口前缀的宿主地址；不可衔接的产物为 0。
+    /// 跳转表中的产物入口宿主地址；不可衔接的产物为 0。
     entry: u64,
 }
 

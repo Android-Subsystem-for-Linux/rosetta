@@ -11,6 +11,8 @@ mov x28, x0
 mov x16, sp
 str x16, [x28, #{host_sp}]
 str x2, [x28, #{entry}]
+adr x16, shim_gate_leave
+str x16, [x28, #{gate}]
 .global shim_entry_abortable
 .hidden shim_entry_abortable
 shim_entry_abortable:
@@ -175,3 +177,47 @@ b shim_restore_saved_host
 .global shim_asm_end
 .hidden shim_asm_end
 shim_asm_end:
+// x64rt 的 ISA 切换出口。Frame 保存完整现场后在宿主栈上调用 Gate::native：
+// 返回目标入口时按新的 Frame 原路入场（含待处理检查），返回 0 时与普通
+// 离场相同，x0 取 Frame.flags（Gate::native 已合并 A64 PSTATE）。
+// 本段没有 guest 指令，控制信号只置 pending，由重新入场检查。
+.p2align 4
+.global shim_gate_leave
+.hidden shim_gate_leave
+shim_gate_leave:
+hint #38
+shim_publish_prep
+shim_save_guest
+ldr x16, [x28, #{host_sp}]
+mov sp, x16
+ldr x18, [sp, #96]
+ldr x16, [sp, #120]
+msr fpcr, x16
+mov x1, x0
+mov x2, #0
+ldr x16, [x28, #{entry}]
+adr x17, shim_leave_dit
+cmp x16, x17
+b.ne 1f
+mrs x16, S3_3_C4_C2_5
+orr x1, x1, x16
+mov x2, #{dit_mask}
+1:
+mov x0, x28
+mov x29, #0
+bl {gate_native}
+ldr x2, [x28, #{entry}]
+adr x17, shim_leave_dit
+cbz x0, 2f
+mov x1, x0
+mov x0, x28
+cmp x2, x17
+b.ne shim_load_guest
+ldr x16, [x28, #{flags}]
+msr S3_3_C4_C2_5, x16
+b shim_load_guest
+2:
+ldr x0, [x28, #{flags}]
+cmp x2, x17
+b.eq shim_restore_saved_host_dit
+b shim_restore_saved_host

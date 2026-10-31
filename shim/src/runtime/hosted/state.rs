@@ -27,6 +27,8 @@ pub(super) struct State {
     pub control: RunControl,
     pub code: Mutex<Code>,
     instruction_line: u64,
+    /// guest 窗口的字节数，入场前写入 Frame，供 x64rt gate 限定 x64emu_t 访问。
+    window_size: u64,
     // 只用于唤醒；生命周期强引用归 Executor 的实际线程句柄。
     pub wakes: Mutex<Vec<Weak<Wake>>>,
     // 持久缓存的输入保留在唯一状态中；后台 SQLite 服务由 Code 持有。
@@ -42,6 +44,7 @@ impl State {
         target: Target,
         data_dir: PathBuf,
     ) -> io::Result<Self> {
+        let window_size = space.capacity()?;
         Ok(Self {
             config,
             space: Mutex::new(space),
@@ -51,6 +54,7 @@ impl State {
             control: RunControl::default(),
             code: Mutex::new(Code::new(target, Code::ARENA_BYTES, data_dir.clone())?),
             instruction_line: Self::cache_geometry()?,
+            window_size,
             wakes: Mutex::new(Vec::new()),
             data_dir,
         })

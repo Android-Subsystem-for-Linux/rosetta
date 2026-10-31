@@ -2,7 +2,7 @@ use super::*;
 
 /// 调用方产物内出口查表的字节范围：从读表根到 BR。
 fn exit_lookup(artifact: &Artifact) -> std::ops::Range<u64> {
-    let table = 0xf940_0000 | ((Frame::TABLE / 8) << 10) | (28 << 5) | 17;
+    let table = 0xf940_0000 | ((Frame::TABLES / 8) << 10) | (28 << 5) | 17;
     let words: Vec<_> = artifact
         .code()
         .as_chunks::<4>()

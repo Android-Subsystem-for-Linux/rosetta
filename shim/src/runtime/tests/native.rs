@@ -3,6 +3,7 @@ mod calls;
 mod child;
 mod control;
 mod fixture;
+mod gate;
 mod misses;
 mod owners;
 mod publication;

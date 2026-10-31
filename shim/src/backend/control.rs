@@ -128,6 +128,15 @@ impl Compiler {
         Ok(())
     }
 
+    /// x64rt 的 ISA 切换出口：A64 进入 x64，x64 的 syscall 与 INT3 回到 gate。
+    const fn gate_exit(isa: Isa, kind: ExitKind) -> bool {
+        matches!(
+            (isa, kind),
+            (Isa::A64, ExitKind::X64rtEnter)
+                | (Isa::X64, ExitKind::Syscall | ExitKind::X64Breakpoint)
+        )
+    }
+
     /// 目标已在 Frame.pc；constant 是编译期已知的同一目标。可衔接出口按
     /// Pc::Target 恢复（目标已提交），出口类型只在回 Rust 时写入。
     fn exit_saved(&mut self, kind: ExitKind, length: u8, constant: Option<u64>) {
@@ -150,7 +159,11 @@ impl Compiler {
             self.store64(17, Frame::EXIT);
         }
         self.checkpoint_exit(point);
-        if point == Pc::Exit {
+        if point == Pc::Exit && self.native.is_some() && Self::gate_exit(self.isa, kind) {
+            // x64rt 的 ISA 切换先在原生调用内尝试，见 runtime::gate。
+            let gate = Frame::GATE;
+            dynasm!(self.code; .arch aarch64; ldr x17, [x28, gate]; br x17);
+        } else if point == Pc::Exit {
             let stop = self.stop;
             dynasm!(self.code; .arch aarch64; b =>stop);
         } else {

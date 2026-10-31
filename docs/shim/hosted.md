@@ -168,14 +168,45 @@ x64rt 由 Box64 兼容层和 `src/gate.c` 组成。Box64 的 `mainobj` 保留 EL
 
 | 阶段 | 当前实现 |
 |---|---|
-| 进入 x64 | A64 `HLT #0x724` 产生内部出口，`x0` 是 guest `x64emu_t*`；Hosted 按 bindgen 布局读取状态，Frame 保存当前 A64 gate 的 PC、SP、TLS、PSTATE 后切换 ISA |
+| 进入 x64 | A64 `HLT #0x724` 是切换出口，`x0` 是 guest `x64emu_t*`；按 bindgen 布局读取状态，Frame 保存当前 A64 gate 的 PC、SP、TLS、PSTATE 后切换 ISA |
 | x64 syscall | 以 `X64rtEvent::Syscall` 写回 `x64emu_t`，恢复 A64 gate，C 调用 Box64 的 `EmuX64Syscall`；不经过 shim 的 Rust syscall 表 |
 | INT3/bridge | 以 `Breakpoint` 返回，C 调用 Box64 `EmuInt3`；wrapped A64 函数和回调都在同一 executor 内继续经 A64 前端执行 |
 | 软件异常 | `#GP/#SS/#DE/FP` 和未实现指令作为事件返回给 Box64 的 `EmitSignal`/`UnimpOpcode`；当前 Context 不完成，保留 token 继续执行 A64 |
 | 真实故障 | 原生取指/访存故障先 `Context.complete(Stop::Fault)` 交 Sentry，随后以 `Retry` 返回 gate；合法映射重试与 Box64 原生信号 handler 分开处理 |
 | 返回 | 写回 `x64emu_t` 的架构状态，恢复 A64 gate 现场，以 `x0/x1` 返回事件；A64 的被调用方保存寄存器由 gate 的汇编 prologue/epilogue 保存 |
 
-`x64emu_t` 的布局和 gate 类型分别由 bindgen/cbindgen 生成。读写 `x64emu_t` 在执行线程上经窗口直接复制，读取用与热入场核对相同的可故障返回叶，不经过系统调用。`Frame` 只保存当前 gate 的 A64 恢复点，不建立第二个 x64 控制块；`Code.entries` 仍以 `(入口 PC, ISA)` 区分两种产物。当前 gate 是暂定 ISA 接缝，最终方案需要单独复审；尚未做生成码内联 bridge 的性能验收。
+`x64emu_t` 的布局和 gate 类型分别由 bindgen/cbindgen 生成。`Frame` 只保存当前 gate 的 A64 恢复点，不建立第二个 x64 控制块；`Code.entries` 仍以 `(入口 PC, ISA)` 区分两种产物。
+
+### 原生调用内的切换
+
+A64 `HLT #0x724`、x64 SYSCALL 与 x64 INT3 这三类切换出口不回 Rust 运行循环。生成码把出口类型写入 Frame 后跳到 `Frame.gate`（`shim_gate_leave`），它与普通离场一样把全部寄存器存入 Frame，再在宿主栈上调用 `Gate::native`：
+
+```mermaid
+sequenceDiagram
+    participant G as 生成码（旧 ISA）
+    participant L as shim_gate_leave
+    participant N as Gate::native
+    participant T as 生成码（新 ISA）
+    G->>L: 写 Frame.exit，br Frame.gate
+    L->>L: 保存全部寄存器，恢复宿主 SP/x18/FPCR
+    L->>N: (Frame, PSTATE, DIT 掩码)
+    N->>N: 读写 x64emu_t，切换 Frame 的 ISA 与现场
+    N-->>L: 新 ISA 跳转表中的目标入口
+    L->>T: 按新 Frame 原路入场（含待处理检查）
+```
+
+| 条件 | 处理 |
+|---|---|
+| 切换成功且目标已在新 ISA 的跳转表中 | 在同一原生调用内入场目标，`Frame.tables` 按 ISA 保存两张表的根 |
+| 切换成功但目标未准入 | Frame 已是新 ISA，出口改为 Fallthrough 回 Rust，按普通入场编译 |
+| 有暂存 IC 行、`x64emu_t` 越出窗口或读写故障、出口不是切换类型 | 不切换，与普通离场相同；Hosted 在 Rust 中以同一 `Gate::enter/leave` 完成或报告错误 |
+| 本段执行中到达控制通知 | 信号处理只置 pending，重新入场的待处理检查离场 |
+
+`x64emu_t` 只在 `[0, 窗口大小)` 内经窗口直接复制，读用源码读取叶、写用 guest 写叶，真实 SEGV/BUS 由信号修正返回失败，不经过系统调用，也不取 AS 锁。入场方式只由 A64 目标的 DIT 决定：x64 入场时 DIT 取 RFLAGS 第 24 位（恒为 0），切回 A64 时按 Frame.flags 恢复 guest DIT，离场后的 PSTATE 按最终 ISA 合并。
+
+对照 Box64：dynarec 在 SYSCALL 与 bridge 处把寄存器存入 `x64emu_t` 后直接 `call` 宿主函数，函数返回后重新装载，不离开生成码。shim 的 bridge 目标是 guest A64 代码，必须换成 A64 现场再经 A64 前端执行，因此每次 bridge 仍包含两次切换和 x64rt 的 `x64rt_dispatch → EmuInt3 → x64Int3 → wrapper` A64 路径，但不再返回 Rust 运行循环。
+
+成本（真机 951bc1ce0622、c0、release，LuaJIT x64 binary-trees 16）：切换移入原生调用后 66.97 s → 35.77 s。剖面中生成码占 63.6%，切换路径合计约 30%（`Gate::native` 26.3%，其中 `x64emu_t` 读 8.2%、写 3.5%）。剩余可做的是 bridge 直接调用 wrapper、按字段写回 `x64emu_t` 免去整块读取。
 
 ## 验证覆盖
 

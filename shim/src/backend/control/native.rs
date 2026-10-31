@@ -28,8 +28,8 @@ impl NativeLabels {
 
 impl Compiler {
     /// 可衔接的出口：目标已写入 Frame.pc（target 为编译期已知时同值），
-    /// 规范现场已恢复。按 Frame.table 两级查表，命中直接跳到目标入口；
-    /// 未命中或 Frame.table 为 0 时才写出口类型回 Rust。全程不改写 NZCV 与向量寄存器，
+    /// 规范现场已恢复。按本 ISA 的 Frame.tables 根两级查表，命中直接跳到目标
+    /// 入口；未命中或根为 0 时才写出口类型回 Rust。全程不改写 NZCV 与向量寄存器，
     /// 只用 x16/x17。对应 Box64 jump_to_next 的跳转表查找。
     pub(super) fn native_exit(&mut self, kind: ExitKind, length: u8, target: Option<u64>) {
         let chainable = self.native.is_some()
@@ -45,7 +45,7 @@ impl Compiler {
             return;
         }
         let miss = self.code.new_dynamic_label();
-        self.load64(17, Frame::TABLE);
+        self.load64(17, Frame::TABLES + 8 * Frame::isa_index(self.isa) as u32);
         dynasm!(self.code; .arch aarch64; cbz x17, =>miss);
         match target {
             Some(pc) if pc >> JumpLayout::GUEST_BITS == 0 => {

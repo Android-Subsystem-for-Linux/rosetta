@@ -72,6 +72,17 @@ impl Fixture {
         Compiler::compile(Source::new(Isa::A64, pc, bytes).unwrap(), target()).unwrap()
     }
 
+    pub fn publish_x64(&mut self, pc: u64, bytes: &[u8]) -> Arc<Executable> {
+        assert_eq!(
+            rustix::io::pwrite(&self.file, bytes, pc).unwrap(),
+            bytes.len()
+        );
+        let artifact =
+            Compiler::compile(Source::new(Isa::X64, pc, bytes.to_vec()).unwrap(), target())
+                .unwrap();
+        self.install(artifact)
+    }
+
     pub fn publish(&mut self, pc: u64, words: &[u32]) -> Arc<Executable> {
         let artifact = self.artifact(pc, words);
         self.install(artifact)
@@ -88,9 +99,10 @@ impl Fixture {
         }
         // Fixture owners and the permit implement the same lifetime as Code:
         // no map edits or owner removal can occur during this native call.
+        let isa = executable.artifact().source().isa();
         self.tables
             .insert(
-                Isa::A64,
+                isa,
                 executable.artifact().entry(),
                 executable.native_entry(),
             )

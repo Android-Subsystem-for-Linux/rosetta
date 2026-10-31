@@ -44,11 +44,17 @@ pub struct Frame {
     /// 本次原生调用的 NativeControl，入场写入、返回 Rust 后清零。A64 生成码
     /// 运行时硬件 SP 是 guest 栈，只能经 x28 找到它。
     pub(crate) control: u64,
-    /// 本执行线程粘滞待处理字（`AtomicU32`）的地址；入场写入。产物入口前缀
-    /// 读取它决定是否离场，信号处理只置位不离开生成码。
+    /// 本执行线程粘滞待处理字（`AtomicU32`）的地址；入场写入。入场（含 gate
+    /// 重新入场）读取它决定是否离场，信号处理只置位不离开生成码。
     pub(crate) pending: u64,
-    /// 当前 ISA 跳转表的根（[`JumpLayout`]）；0 表示没有目录，出口一律回 Rust。
-    pub(crate) table: u64,
+    /// 两种 ISA 跳转表的根（[`JumpLayout`]），按 [`Frame::isa_index`] 索引；0 表示
+    /// 没有表，出口一律回 Rust。gate 在同一原生调用内切换 ISA 时查另一张表。
+    pub(crate) tables: [u64; 2],
+    /// `shim_gate_leave` 的宿主地址；x64rt 的 ISA 切换出口经它离场。入场写入。
+    pub(crate) gate: u64,
+    /// guest 窗口的字节数；gate 只在此范围内读写 x64emu_t。0 表示调用方未提供，
+    /// gate 不在原生调用内切换。
+    pub(crate) window_size: u64,
     /// 原子排他出口所在产物内的宿主地址，Rust 据此找回续点所属的产物。
     pub(crate) exit_code: u64,
     /// 当前 x64rt gate 的 x64emu_t guest 地址；不作为 Sentry 载荷导出。
@@ -100,10 +106,12 @@ impl Frame {
             exit: 0,
             host_sp: 0,
             entry: 0,
-            isa: if isa == Isa::A64 { 0 } else { 1 },
+            isa: Self::isa_index(isa) as u64,
             control: 0,
             pending: 0,
-            table: 0,
+            tables: [0; 2],
+            gate: 0,
+            window_size: 0,
             exit_code: 0,
             x64rt: 0,
             x64rt_resume: X64rtResume::default(),
@@ -112,8 +120,33 @@ impl Frame {
         }
     }
 
+    /// 换成 isa 的初始架构现场。窗口与本次原生调用的入场字段（宿主栈、离场
+    /// 入口、控制字、待处理字、跳转表、gate）不变：gate 在原生调用内切换 ISA
+    /// 后仍经同一入场离开。
+    pub(crate) fn reset(&mut self, isa: Isa) {
+        *self = Self {
+            window_base: self.window_base,
+            window_size: self.window_size,
+            host_sp: self.host_sp,
+            entry: self.entry,
+            control: self.control,
+            pending: self.pending,
+            tables: self.tables,
+            gate: self.gate,
+            ..Self::new(isa)
+        };
+    }
+
     pub fn isa(&self) -> Isa {
         if self.isa == 0 { Isa::A64 } else { Isa::X64 }
+    }
+
+    /// Frame.isa 的取值，也是 Frame.tables 的下标。
+    pub(crate) const fn isa_index(isa: Isa) -> usize {
+        match isa {
+            Isa::A64 => 0,
+            Isa::X64 => 1,
+        }
     }
 
     pub const fn register_offset(index: u8) -> u32 {
@@ -140,7 +173,8 @@ impl Frame {
     pub const ISA: u32 = core::mem::offset_of!(Self, isa) as u32;
     pub const CONTROL: u32 = core::mem::offset_of!(Self, control) as u32;
     pub const PENDING: u32 = core::mem::offset_of!(Self, pending) as u32;
-    pub const TABLE: u32 = core::mem::offset_of!(Self, table) as u32;
+    pub const TABLES: u32 = core::mem::offset_of!(Self, tables) as u32;
+    pub const GATE: u32 = core::mem::offset_of!(Self, gate) as u32;
     pub const EXIT_CODE: u32 = core::mem::offset_of!(Self, exit_code) as u32;
     pub const IC_COUNT: u32 = core::mem::offset_of!(Self, ic_count) as u32;
     pub const IC_LINES_OFFSET: u32 = core::mem::offset_of!(Self, ic_lines) as u32;

@@ -103,6 +103,42 @@ shim_source_copy1:
     ret
 .size shim_source_copy, .-shim_source_copy
 
+// C ABI: x0 = actual guest destination, x1 = host source, x2 = length.
+// Return 0 after storing every byte, -1 when a guest store faults; bytes
+// before the faulting store stay written. Only the named stores use the fixup.
+// Clobbers x0..x3, q0 and NZCV.
+.p2align 4
+.global shim_guest_write
+.hidden shim_guest_write
+.type shim_guest_write, %function
+shim_guest_write:
+    hint #34
+    cmp x2, #16
+    b.lo 2f
+1:
+    ldr q0, [x1], #16
+.global shim_guest_write16
+.hidden shim_guest_write16
+shim_guest_write16:
+    str q0, [x0], #16
+    sub x2, x2, #16
+    cmp x2, #16
+    b.hs 1b
+2:
+    cbz x2, 3f
+4:
+    ldrb w3, [x1], #1
+.global shim_guest_write1
+.hidden shim_guest_write1
+shim_guest_write1:
+    strb w3, [x0], #1
+    subs x2, x2, #1
+    b.ne 4b
+3:
+    mov w0, #0
+    ret
+.size shim_guest_write, .-shim_guest_write
+
 // Probe a complete A64 instruction, including an EOF/SIGBUS check. No snapshot
 // allocation is needed just to decide whether a deferred edge became readable.
 .p2align 4

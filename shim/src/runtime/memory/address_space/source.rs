@@ -139,39 +139,6 @@ impl AddressSpace {
         Ok((guest.base() + start, length))
     }
 
-    /// 把当前 guest 投影中可读的完整范围复制到 destination；读取故障返回
-    /// EFAULT，不经过系统调用。
-    ///
-    /// # Safety
-    /// 与 matches_code 相同：已安装信号处置并放行同步 SIGSEGV/SIGBUS，调用期间
-    /// 持有映射的执行许可或编辑排他权。
-    pub(in crate::runtime) unsafe fn read_private(
-        &self,
-        start: u64,
-        destination: &mut [u8],
-    ) -> io::Result<()> {
-        let (address, length) = self.source_range(start, destination.len(), libc::PROT_READ)?;
-        if length != destination.len()
-            || !unsafe { crate::runtime::asm::source_copy(destination, address) }
-        {
-            return Err(io::Error::from_raw_os_error(libc::EFAULT));
-        }
-        Ok(())
-    }
-
-    pub(in crate::runtime) fn write_private(&self, start: u64, bytes: &[u8]) -> io::Result<()> {
-        let (address, length) = self.source_range(start, bytes.len(), libc::PROT_WRITE)?;
-        if length != bytes.len() {
-            return Err(io::Error::from_raw_os_error(libc::EFAULT));
-        }
-        // SAFETY: 调用方持有执行许可或编辑权，source_range已验证完整可写映射；
-        // bytes是独立输入，目标范围在本调用期间保持存活。
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), address as *mut u8, bytes.len());
-        }
-        Ok(())
-    }
-
     fn read_source(&self, start: u64, maximum: usize, required: i32) -> io::Result<Vec<u8>> {
         let (address, length) = self.source_range(start, maximum, required)?;
         let mut bytes = Vec::<u8>::with_capacity(length);
