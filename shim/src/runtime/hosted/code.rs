@@ -3,7 +3,7 @@ mod coherence;
 use crate::{
     backend::Compiler,
     frontend::{Block, MAX_SOURCE_BYTES},
-    runtime::{Arena, Cache, Executable, NativeCache},
+    runtime::{Arena, Cache, Executable, JumpTables},
     source::{Isa, Source},
     target::Target,
 };
@@ -18,7 +18,8 @@ pub(super) struct Code {
     pub target: Target,
     arena: Arena,
     entries: BTreeMap<(u64, Isa), Arc<Executable>>,
-    /// 已撤销、但执行线程可能仍在其机器码或原生头部中的产物。
+    /// 已撤销、但执行线程可能仍在其机器码中的产物，以及只执行一次的产物；
+    /// 写许可排空全部执行者时释放。
     retired: Vec<Arc<Executable>>,
     /// 曾因来源失效撤销过产物的页，即 JIT 一类运行时改写的代码。其产物
     /// 不查询也不写入持久缓存：内容不会在下次运行中重现，写入只增加后台
@@ -27,7 +28,7 @@ pub(super) struct Code {
     fetch: Arc<Executable>,
     /// 常驻取码探针之后的 Arena 位置；整体回收退回到这里。
     reusable: usize,
-    native: Arc<NativeCache>,
+    tables: Arc<JumpTables>,
     cache: Cache,
     #[cfg(test)]
     test_dir: Option<std::path::PathBuf>,
@@ -51,9 +52,8 @@ impl Code {
         let fetch = Compiler::compile(source, target).map_err(io::Error::other)?;
         #[cfg(any(test, feature = "emission"))]
         crate::runtime::emission::capture(&fetch);
-        let fetch = Arc::new(arena.publish(Arc::new(fetch))?);
-        let native = Arc::new(NativeCache::default());
-        native.record_publication();
+        let fetch = arena.publish(Arc::new(fetch))?;
+        let tables = Arc::new(JumpTables::new()?);
         let cache = Cache::start(data_dir.clone(), target)?;
         Ok(Self {
             target,
@@ -63,7 +63,7 @@ impl Code {
             retired: Vec::new(),
             rewritten: BTreeSet::new(),
             fetch,
-            native,
+            tables,
             cache,
             #[cfg(test)]
             test_dir: None,
@@ -93,13 +93,13 @@ impl Code {
     /// # Safety
     /// 调用方持 RunControl 写许可，已排空所有执行者；`entries` 之外没有
     /// 会被执行的 Executable 句柄。
-    pub(super) unsafe fn flush(&mut self) {
-        self.clear_native();
+    pub(super) unsafe fn flush(&mut self) -> io::Result<()> {
+        self.tables.clear()?;
         self.entries.clear();
         self.retired.clear();
-        // 新代码覆盖旧地址：发布时的 cache 维护与 epoch 推进让每个消费
-        // 线程在执行前 ISB。
+        // 新代码覆盖旧地址；每个执行线程重新入场时先执行 ISB。
         unsafe { self.arena.rewind(self.reusable) };
+        Ok(())
     }
 
     pub(super) fn get(&self, pc: u64, isa: Isa) -> Option<Arc<Executable>> {
@@ -110,17 +110,27 @@ impl Code {
         Arc::clone(&self.fetch)
     }
 
-    pub(super) fn native_cache(&self) -> Arc<NativeCache> {
-        Arc::clone(&self.native)
+    pub(super) fn tables(&self) -> Arc<JumpTables> {
+        Arc::clone(&self.tables)
     }
 
-    /// 调用方已验证实际 EXEC/Source；目标由 entries 或 retired 持有到 writer 排空。
-    pub(super) fn admit_native(&self, executable: &Arc<Executable>) {
-        unsafe { self.native.admit(executable) };
+    /// 调用方已验证实际 EXEC/Source；目标由 entries 或 retired 持有到 writer
+    /// 排空。不可衔接的产物不进跳转表，每次都从 Rust 入场核对。
+    pub(super) fn admit_native(&self, executable: &Arc<Executable>) -> io::Result<()> {
+        let entry = executable.native_entry();
+        if entry == 0 {
+            return Ok(());
+        }
+        let artifact = executable.artifact();
+        self.tables
+            .insert(artifact.source().isa(), artifact.entry(), entry)
     }
 
-    pub(super) fn clear_native(&self) {
-        self.native.clear();
+    /// 跳转表仍指向该产物：自准入以来没有撤销或撤下准入的事件，入场不必再核对。
+    pub(super) fn is_admitted(&self, executable: &Executable) -> bool {
+        let entry = executable.native_entry();
+        let artifact = executable.artifact();
+        entry != 0 && self.tables.get(artifact.source().isa(), artifact.entry()) == entry
     }
 
     pub(super) fn publish(&mut self, block: Block) -> io::Result<Arc<Executable>> {
@@ -159,22 +169,22 @@ impl Code {
         };
         #[cfg(any(test, feature = "emission"))]
         crate::runtime::emission::capture(&artifact);
-        let executable = Arc::new(self.arena.publish(artifact)?);
+        let executable = self.arena.publish(artifact)?;
         #[cfg(any(test, feature = "emission"))]
         crate::runtime::emission::capture_published(&executable);
         self.entries.insert(
             (executable.artifact().entry(), isa),
             Arc::clone(&executable),
         );
-        self.native.record_publication();
         Ok(executable)
     }
 
-    /// 只执行一次的产物：不进目录、不准入原生索引，也不写持久缓存。
+    /// 只执行一次的产物：不进目录、不准入跳转表，也不写持久缓存。保留到
+    /// 下一次排空，使代码区登记表中的产物始终存活。
     pub(super) fn publish_transient(&mut self, source: Source) -> io::Result<Arc<Executable>> {
         let artifact = Compiler::compile(source, self.target).map_err(io::Error::other)?;
-        let executable = Arc::new(self.arena.publish(Arc::new(artifact))?);
-        self.native.record_publication();
+        let executable = self.arena.publish(Arc::new(artifact))?;
+        self.retired.push(Arc::clone(&executable));
         Ok(executable)
     }
 }

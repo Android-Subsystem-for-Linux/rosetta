@@ -131,7 +131,12 @@ fn call_and_return_preserve_deferred_arithmetic_flags() {
     assert_eq!(fixture.read(STACK - 8), PC + 5);
 }
 
-fn drive(fixture: &mut Fixture, snippets: &[Executable], state: &mut Frame, boundaries: usize) {
+fn drive(
+    fixture: &mut Fixture,
+    snippets: &[Arc<Executable>],
+    state: &mut Frame,
+    boundaries: usize,
+) {
     for boundary in 0..=boundaries {
         let code = snippets
             .iter()

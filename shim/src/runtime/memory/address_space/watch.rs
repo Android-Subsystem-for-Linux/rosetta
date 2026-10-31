@@ -60,6 +60,11 @@ impl AddressSpace {
         Ok(())
     }
 
+    /// 当前去写的来源页。
+    pub(in crate::runtime) fn watched_pages(&self) -> Vec<u64> {
+        self.watched.iter().copied().collect()
+    }
+
     fn watchable(&self, page: u64) -> Option<i32> {
         let (_, entry) = self.ledger.as_ref()?.get(page)?;
         let required = libc::PROT_WRITE | libc::PROT_EXEC;

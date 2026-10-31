@@ -252,7 +252,7 @@ impl Compiler {
         compiler.finish_atomic_resumes()?;
         compiler.finish_x64_conditions();
         compiler.finish_x64_faults()?;
-        compiler.finish_native(entry_pc);
+        compiler.finish_native();
         compiler.flush();
         Ok(compiler)
     }

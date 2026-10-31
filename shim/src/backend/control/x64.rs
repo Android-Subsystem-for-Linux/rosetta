@@ -69,7 +69,7 @@ impl Compiler {
         }
         self.x64_canonical(instruction, ExitKind::X64GeneralProtection);
         self.store64(16, Frame::PC);
-        self.exit_saved(ExitKind::Jump, instruction.length);
+        self.exit_saved(ExitKind::Jump, instruction.length, None);
         Ok(())
     }
 
@@ -91,10 +91,14 @@ impl Compiler {
                 instruction.length,
             );
         }
+        let constant = match target {
+            Operand::Value(Value::Immediate(address)) => Some(address),
+            _ => None,
+        };
         if !self.x64_capture_target(instruction, target)? {
             return Ok(());
         }
-        if !matches!(target, Operand::Value(Value::Immediate(_))) {
+        if constant.is_none() {
             self.x64_canonical(instruction, ExitKind::X64GeneralProtection);
         }
         // Frame.pc 在 STR 成功以前只是内部暂存；恢复仍返回原 CALL。
@@ -108,7 +112,7 @@ impl Compiler {
         self.x64_write_barrier();
         dynasm!(self.code; .arch aarch64; sub x4, x16, x27);
         self.checkpoint(Pc::Target, 0, false);
-        self.exit_saved(ExitKind::Call, instruction.length);
+        self.exit_saved(ExitKind::Call, instruction.length, constant);
         Ok(())
     }
 
@@ -172,7 +176,7 @@ impl Compiler {
         self.x64_commit_stack(Location::Hardware(16));
         dynasm!(self.code; .arch aarch64; mov x4, x16);
         self.checkpoint(Pc::Target, 0, false);
-        self.exit_saved(ExitKind::Return, instruction.length);
+        self.exit_saved(ExitKind::Return, instruction.length, None);
         Ok(())
     }
 

@@ -20,7 +20,7 @@ use crate::{
     state::Frame,
 };
 use dynasm::dynasm;
-use dynasmrt::DynasmLabelApi;
+use dynasmrt::{DynasmApi, DynasmLabelApi};
 
 impl Compiler {
     pub(super) fn branch(
@@ -71,6 +71,10 @@ impl Compiler {
             dynasm!(self.code; .arch aarch64; b =>fallthrough; =>taken);
         }
         if kind == ExitKind::Call {
+            let constant = match target {
+                Value::Immediate(value) => Some(value),
+                _ => None,
+            };
             let target = match target {
                 Value::Immediate(value) => {
                     self.guest_constant(16, value);
@@ -89,7 +93,7 @@ impl Compiler {
             });
             self.checkpoint(Pc::Target, layout, false);
             self.guest_constant(30, instruction.next_pc());
-            self.exit_saved(kind, instruction.length);
+            self.exit_saved(kind, instruction.length, constant);
         } else if self.isa == Isa::X64 && kind == ExitKind::Jump {
             self.x64_jump(instruction, Operand::Value(target))?;
         } else {
@@ -108,6 +112,10 @@ impl Compiler {
         if kind == ExitKind::CacheSync && (self.isa != Isa::A64 || length != 4) {
             return Err(CompileError::Unsupported("A64 cache synchronization exit"));
         }
+        let constant = match target {
+            Value::Immediate(value) => Some(value),
+            _ => None,
+        };
         let target = match target {
             Value::Immediate(value) => {
                 self.guest_constant(16, value);
@@ -116,15 +124,37 @@ impl Compiler {
             target => self.read(target, 16)?,
         };
         self.store64(target, Frame::PC);
-        self.exit_saved(kind, length);
+        self.exit_saved(kind, length, constant);
         Ok(())
     }
 
-    fn exit_saved(&mut self, kind: ExitKind, length: u8) {
-        self.constant(17, kind.encode(length));
-        self.store64(17, Frame::EXIT);
+    /// 目标已在 Frame.pc；constant 是编译期已知的同一目标。可衔接出口按
+    /// Pc::Target 恢复（目标已提交），出口类型只在回 Rust 时写入。
+    fn exit_saved(&mut self, kind: ExitKind, length: u8, constant: Option<u64>) {
         self.leave_aliases();
-        self.checkpoint(Pc::Exit, 0, false);
-        self.native_exit(kind);
+        let point = if matches!(
+            kind,
+            ExitKind::Jump | ExitKind::Call | ExitKind::Return | ExitKind::Fallthrough
+        ) {
+            Pc::Target
+        } else {
+            Pc::Exit
+        };
+        if point == Pc::Exit {
+            if matches!(kind, ExitKind::AtomicBegin | ExitKind::AtomicComplete) {
+                // 续点属于本产物；跳转表衔接时 Rust 只能按宿主地址找回它。
+                self.code.push_u32(0x1000_0011); // ADR X17, .
+                self.store64(17, Frame::EXIT_CODE);
+            }
+            self.constant(17, kind.encode(length));
+            self.store64(17, Frame::EXIT);
+        }
+        self.checkpoint_exit(point);
+        if point == Pc::Exit {
+            let stop = self.stop;
+            dynasm!(self.code; .arch aarch64; b =>stop);
+        } else {
+            self.native_exit(kind, length, constant);
+        }
     }
 }

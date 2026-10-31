@@ -31,15 +31,15 @@ impl Fixture {
         artifact
     }
 
-    pub fn publish(&mut self, artifact: Artifact) -> Executable {
+    pub fn publish(&mut self, artifact: Artifact) -> Arc<Executable> {
         self.arena.publish(Arc::new(artifact)).unwrap()
     }
 
-    pub fn code(&mut self, pc: u64, bytes: &[u8]) -> Executable {
+    pub fn code(&mut self, pc: u64, bytes: &[u8]) -> Arc<Executable> {
         self.publish(Self::artifact(pc, bytes, target()))
     }
 
-    pub fn crypto_code(&mut self, pc: u64, bytes: &[u8]) -> Executable {
+    pub fn crypto_code(&mut self, pc: u64, bytes: &[u8]) -> Arc<Executable> {
         let native = crate::target::A64Features::new(false, false)
             .with_crypto(true, true)
             .with_crc(true);

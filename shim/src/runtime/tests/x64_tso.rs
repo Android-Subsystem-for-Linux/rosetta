@@ -25,7 +25,7 @@ impl Program {
         Self { pc, bytes }
     }
 
-    fn compile(self, fixture: &mut Fixture) -> Executable {
+    fn compile(self, fixture: &mut Fixture) -> Arc<Executable> {
         let artifact = Compiler::compile(
             Source::new(Isa::X64, self.pc, self.bytes.to_vec()).unwrap(),
             target(),

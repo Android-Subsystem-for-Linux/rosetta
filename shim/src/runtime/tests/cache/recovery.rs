@@ -1,51 +1,5 @@
 //! 对实际 cache 指令及冷通知出口的每个可达 native 词插入真实 BRK。
 use super::*;
-use crate::recovery::Pc;
-
-#[test]
-fn every_reachable_isb_step_recovers_the_uncommitted_guest_instruction() {
-    native::require_support();
-    let window = window();
-    initialize(&window);
-    let mut arena = Arena::new(1 << 20).unwrap();
-    let mut thread = ExecutionThread::new().unwrap();
-    let mut captured = 0;
-    let exit = ExitKind::InstructionSync;
-    let code = executable(Isa::A64, &0xd503_3fdfu32.to_le_bytes());
-    let committed = code
-        .artifact()
-        .state_points()
-        .iter()
-        .find(|point| point.pc == Pc::Exit)
-        .unwrap()
-        .start;
-    for offset in (0..code.artifact().code().len()).step_by(4) {
-        let artifact = code.artifact().with_trap(offset);
-        capture(&artifact);
-        let instrumented = arena.publish(Arc::new(artifact)).unwrap();
-        let mut state = input();
-        let before = state.clone();
-        match unsafe { thread.run(&instrumented, &mut state, window.base()) }.unwrap() {
-            Stop::Fault(fault) => {
-                assert_eq!((fault.signal(), fault.address()), (libc::SIGTRAP, PC));
-                let mut expected = before;
-                expected.window_base = window.base();
-                if offset as u32 >= committed {
-                    expected.exit = exit.encode(4);
-                }
-                assert_eq!(state, expected, "offset={offset}");
-                captured += 1;
-            }
-            Stop::Boundary(kind) => {
-                assert_eq!(kind, exit);
-                assert_eq!(state, completed(&before, &window, exit, 4));
-            }
-            other => panic!("unexpected ISB recovery result: {other:?}"),
-        }
-    }
-    assert!(captured > 4);
-    eprintln!("ISB recovery: {captured} actual BRK captures; full Frame and original PC retained");
-}
 
 /// 任意一词被打断都不能丢失已执行 IC 的行：恢复 PC 越过 IC 时行必已记入；
 /// 仍停在 IC 时可以尚未记入或已记入（重试重复记录无害）。

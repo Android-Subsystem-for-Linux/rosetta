@@ -35,7 +35,7 @@ fn original_control_boundaries_remain_original_operations() {
 fn instruction_maintenance_keeps_its_real_operation_with_an_active_monitor() {
     use shim::ir::{BarrierOp, CacheOp};
 
-    let isb = complete(0x1000, &[LOAD, 0xd503_3fdf]);
+    let isb = complete(0x1000, &[LOAD, 0xd503_3fdf, RET]);
     assert!(matches!(
         isb.instructions()[1].operation,
         Operation::Barrier {
@@ -43,8 +43,8 @@ fn instruction_maintenance_keeps_its_real_operation_with_an_active_monitor() {
             ..
         }
     ));
-    // IC 不结束区域：其行由后续 DSB 交付，ISB 才是边界。
-    let ic = complete(0x1000, &[LOAD, 0xd50b_7520, 0xd503_3fdf]);
+    // IC 与 ISB 都不结束区域：IC 行由后续 DSB 交付。
+    let ic = complete(0x1000, &[LOAD, 0xd50b_7520, 0xd503_3fdf, RET]);
     assert!(matches!(
         ic.instructions()[1].operation,
         Operation::Cache {

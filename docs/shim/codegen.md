@@ -23,7 +23,7 @@ guest 的 x16/x17/x18/x27/x28 称为保留寄存器：用到时从 Frame 装入�
 硬件 SP 指向 guest 栈，由此带来三条约束：
 
 - 执行线程登记独立的信号栈（至少 128 KiB，两端保护页），进程级的六个托管信号（SEGV、BUS、ILL、FPE、TRAP、CHLD）总是带 `SA_ONSTACK` 安装。
-- 分派器与入退场代码不使用 SP 下方的内存：分派器暂存到 `NativeControl.scratch`，生成码经 `Frame.control` 找到本次调用的控制块。
+- 出口查表与入退场代码不使用 SP 下方的内存：查表只用 x16/x17，生成码经 `Frame.table` 找到当前 ISA 的跳转表，经 `Frame.control` 找到本次调用的控制块。
 - 受控执行线程在出生时屏蔽未托管的异步信号。
 
 ## 访存
@@ -154,11 +154,12 @@ FXSAVE 逐段提交内存，FXRSTOR 逐段提交已读取的寄存器状态；�
 | HINT 空间（NOP、YIELD、WFE/WFI、SEV、PAuth 的 `*SP`/`1716` 形式、BTI、CSDB 等） | 按 guest NOP 处理。Sentry 不向 guest 提供 PAuth、BTI、GCS（gVisor `cpuid.AllowedHWCap1/2`），按架构这些编码都是 NOP；不能原样执行，因为宿主启用 PAuth 时 PACIASP 会用 Android 的密钥改写 LR |
 | DC CVAU/CVAC/CIVAC/ZVA | 以 B + guest 地址执行真实指令 |
 | IC IVAU | 执行真实指令，把行地址暂存到 Frame 后继续；暂存满时返回 Rust 交付并重试，见[源码一致性](hosted.md#源码一致性) |
-| ISB | 执行真实指令后返回 Rust |
+| ISB | 原样执行 |
 | IC IALLU/IALLUIS | EL0 不可用，交付 SIGILL |
 | DMB | 原样执行 |
 | DSB | 原样执行；有暂存的 IC 行时随后返回 Rust 交付 |
 | CNTFRQ_EL0、CNTVCT_EL0 读取 | 原样执行，与 Sentry 的 vDSO 使用同一宿主计数域 |
+| CTR_EL0 读取 | 原样执行后清除 DIC，代码修改须经 IC 声明，见[源码一致性](hosted.md#源码一致性) |
 | MRS/MSR NZCV、FPCR、FPSR | 原样执行，只重命名 Rt；这些寄存器在整个原生调用期间就是 guest 值 |
 | x64rt 的 `HLT #0x724` | 仅作为暂定 ISA gate 产生内部冷出口，由 Hosted 按生成的 `x64emu_t` 布局切换现场；不作为原生陷阱或 Sentry syscall |
 | BRK | 真实陷阱，经精确恢复交付 |
@@ -170,7 +171,7 @@ FXSAVE 逐段提交内存，FXRSTOR 逐段提交已读取的寄存器状态；�
 
 **区域。** A64 入口沿本次取得的来源收集直接跳转、条件分支与调用可达的指令，组成一个 Artifact；区域内部边直接是原生分支，循环不回 Rust。`BL` 的目标已在区域内时，调用写入完整 LR 后直接跳转，返回点并入区域；区域内的 `RET` 先完整比较 64 位目标与已知返回点（多个返回点共用一棵按 PC 位划分的比较树），不中则沿原 Return 出口离开。没有私有返回栈，guest 改写 LR 或栈上返回地址时按真实值执行。区域跨度上限 16 KiB；SVC、IC、ISB 和未实现指令结束执行路径。
 
-**跨产物。** 区外的 Jump、Call、Return 和顺序接续经固定分派器（`runtime/asm/dispatch.S`）衔接另一份已准入的 Artifact，不回 Rust。原生目录以 `(PC, ISA)` 完整匹配，同址 A64/x64 不会互跳。无 deferred 边且非独占的 A64/x64 产物均可准入；独占区域和带待补缺边的产物仍冷退出到 Rust。分派步骤与同步状态见[原生分派](hosted.md#原生分派与发布同步)。
+**跨产物。** 区外的 Jump、Call、Return 和顺序接续在出口处内联查当前 ISA 的跳转表，命中直接跳到另一份已准入 Artifact 的入口，不回 Rust。两种 ISA 各有一张表，同址 A64/x64 不会互跳。无 deferred 边且非独占的 A64/x64 产物均可准入；独占区域和带待补缺边的产物仍冷退出到 Rust。查表步骤、撤销与回收见[原生分派](hosted.md#原生分派与发布同步)。
 
 ### 独占访问
 
@@ -180,7 +181,7 @@ FXSAVE 逐段提交内存，FXRSTOR 逐段提交已读取的寄存器状态；�
 
 `Block::scan`从任意字节入口沿已取得的来源收集直接JMP/Jcc和顺序后继，按真实的1–15字节指令长度构图。分支可以进入另一指令的内部：各入口独立译码，发布Source只保存所用字节的并集；排序发射时，非连续的顺序后继用原生分支连接，不误入重叠的另一条指令流。循环与区域内条件分支在一次原生会话中完成。16 KiB跨度预算由所有指令的真实末端决定，不按指令数或最后入口估算。
 
-入口指令缺少尾字节时，`Scan::More`返回第一个缺失字节地址，供调用方扩取相应页；完整的页尾单字节指令无需下一页。区域后继缺失、截断或未实现时留给冷分派，只有实际到达该PC才报告取指或能力错误，不伪造四字节x64指令。CALL/RET和间接JMP结束扫描，尚不扩展调用闭包。`Block::linear`保留显式完整输入的诊断用途；两种输入都由`Compiler::compile_block`消费同一份译码结果。底层有界取码和两页拼接已覆盖x64字节，Hosted的Context与取指异常仍遵守现有A64契约。
+入口指令缺少尾字节时，`Scan::More`返回第一个缺失字节地址，供调用方扩取相应页；完整的页尾单字节指令无需下一页。区域后继缺失、截断或未实现时留给冷取码，只有实际到达该PC才报告取指或能力错误，不伪造四字节x64指令。CALL/RET和间接JMP结束扫描，尚不扩展调用闭包。`Block::linear`保留显式完整输入的诊断用途；两种输入都由`Compiler::compile_block`消费同一份译码结果。底层有界取码和两页拼接已覆盖x64字节，Hosted的Context与取指异常仍遵守现有A64契约。
 
 取码按[Intel指令长度上限](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf#page=54)限制在15字节内；已取得15字节仍无法完成的编码不会继续要求下一页。与[Box64构块时在后继取码故障处截短](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/dynarec_native.c)的原则一致，未执行的后继不应阻止此前可执行区域发布；shim以安全字节切片和明确冷边界实现，不调用Box64。
 
@@ -195,7 +196,7 @@ near CALL是独立的多副作用操作：先从旧寄存器或旧有效地址�
 
 near JMP 支持寄存器和 64 位内存目标，包括 RSP、RIP 相对、SIB、32 位有效地址和 FS/GS 覆盖。它读取当前指令现场中的目标，不写 guest 栈、不改变 RFLAGS。目标槽不可访问时保留本条 JMP 的 PC 与完整现场；目标槽或跳转目标不满足声明的线性地址模型时交付 #GP/#SS。直接 JMP/Jcc 同样检查实际跳转的目标，Jcc 未成立时不会因无效目标报错。合法但未映射的目标先完成控制转移，其取指故障属于目标 PC。依据见 [Intel SDM 的 JMP 定义](https://cdrdv2-public.intel.com/868140/253666-089-sdm-vol-2a.pdf#page=614)。
 
-CALL/RET不改变RFLAGS。无 deferred 边的普通 x64 区域在外部 JMP、CALL/RET 后可通过原生分派器衔接目标；未准入或身份不匹配仍完整冷退出。区域内已知目标的直接JMP/Jcc为原生分支。指令能力通过不代表普通ELF运行能力或接近原版Box64的调用吞吐。
+CALL/RET不改变RFLAGS。无 deferred 边的普通 x64 区域在外部 JMP、CALL/RET 后经跳转表衔接目标；未准入的目标完整冷退出。区域内已知目标的直接JMP/Jcc为原生分支。指令能力通过不代表普通ELF运行能力或接近原版Box64的调用吞吐。
 
 未对齐的跨页压栈不能直接依赖一条A64 STR的故障原子性：部分实现会在后页故障以前写入前页。CALL先用3条指令判断映射地址是否跨4KiB边界；普通栈槽仍直接STR。跨页路径先对两端做不改变字节值的原子写权限探测，再执行返回地址的实际写入。有原生LSE时用CASB WZR,WZR；没有LSE时用同值LDXRB/STXRB循环，临时借用的RAX由原Frame位置恢复。比较失配同样检查写权限，LL/SC失败必须重试，不能用普通读或读后写回旧值替代。
 

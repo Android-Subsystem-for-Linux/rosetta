@@ -136,7 +136,7 @@ fn frame(isa: Isa) -> Frame {
     frame
 }
 
-fn executable(isa: Isa, bytes: &[u8]) -> Executable {
+fn executable(isa: Isa, bytes: &[u8]) -> Arc<Executable> {
     let source = Source::new(isa, 0x1000, bytes).unwrap();
     let artifact = Compiler::compile(source, target()).unwrap();
     capture(&artifact);

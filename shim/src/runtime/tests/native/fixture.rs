@@ -4,7 +4,7 @@ pub(super) struct Fixture {
     pub file: Arc<OwnedFd>,
     pub space: AddressSpace,
     pub arena: Arena,
-    pub cache: Box<NativeCache>,
+    pub tables: JumpTables,
     pub owners: Vec<Arc<Executable>>,
     pub control: RunControl,
     pub thread: ExecutionThread,
@@ -37,7 +37,7 @@ impl Fixture {
             file,
             space,
             arena: Arena::new(4 << 20).unwrap(),
-            cache: Box::default(),
+            tables: JumpTables::new().unwrap(),
             owners: Vec::new(),
             control: RunControl::default(),
             thread: ExecutionThread::new().unwrap(),
@@ -79,8 +79,7 @@ impl Fixture {
 
     pub fn install(&mut self, artifact: Artifact) -> Arc<Executable> {
         capture(&artifact);
-        let executable = Arc::new(self.arena.publish(Arc::new(artifact)).unwrap());
-        self.cache.record_publication();
+        let executable = self.arena.publish(Arc::new(artifact)).unwrap();
         self.owners.push(Arc::clone(&executable));
         let permit = self.control.enter().unwrap().unwrap();
         assert!(executable.artifact().chain_offset().is_some());
@@ -89,7 +88,13 @@ impl Fixture {
         }
         // Fixture owners and the permit implement the same lifetime as Code:
         // no map edits or owner removal can occur during this native call.
-        unsafe { self.cache.admit(&executable) };
+        self.tables
+            .insert(
+                Isa::A64,
+                executable.artifact().entry(),
+                executable.native_entry(),
+            )
+            .unwrap();
         drop(permit);
         executable
     }
@@ -99,7 +104,7 @@ impl Fixture {
         let base = self.base();
         let result = unsafe {
             self.thread
-                .execute(executable, state, base, None, Some(&self.cache))
+                .execute(executable, state, base, None, Some(&self.tables))
         }
         .unwrap();
         drop(permit);
@@ -123,6 +128,6 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         // No execute is alive when its exclusive Fixture borrow is returned.
-        self.cache.clear();
+        self.tables.clear().unwrap();
     }
 }

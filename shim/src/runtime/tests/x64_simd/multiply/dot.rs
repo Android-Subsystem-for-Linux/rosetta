@@ -82,7 +82,7 @@ enum Runner {
 
 struct Dot {
     fixture: Fixture,
-    code: Executable,
+    code: Arc<Executable>,
     initial: Frame,
     state: Frame,
     left: Vec<i16>,

@@ -8,11 +8,23 @@ use crate::{
 };
 use dynasmrt::DynasmApi;
 
+#[expect(
+    clippy::useless_conversion,
+    reason = "dynasm dynamic register operands generate conversions"
+)]
 impl Compiler {
-    #[expect(
-        clippy::useless_conversion,
-        reason = "dynasm dynamic register operands generate conversions"
-    )]
+    /// 原样发射一条已重命名的 A64 指令。guest 读到的 CTR_EL0 清除 DIC：
+    /// 代码修改只在 IC IVAU 处发现，宿主 DIC=1 时 guest 也必须执行 IC。
+    fn push_native(&mut self, word: u32) {
+        self.code.push_u32(word);
+        let target = (word & 31) as u8;
+        if word & !31 == 0xd53b_0020 && target != 31 {
+            use dynasm::dynasm;
+            let mask: u64 = !(1 << 29);
+            dynasm!(self.code; .arch aarch64; and XSP(target), X(target), mask);
+        }
+    }
+
     pub(super) fn native(
         &mut self,
         instruction: &Instruction,
@@ -73,7 +85,7 @@ impl Compiler {
             patched = (patched & !(31 << shift)) | (u32::from(mappings[index].1) << shift);
         }
         if mappings.is_empty() {
-            self.code.push_u32(patched);
+            self.push_native(patched);
             return Ok(());
         }
         let mut before = Layout::default();
@@ -99,7 +111,7 @@ impl Compiler {
                 }
             }
         }
-        self.code.push_u32(patched);
+        self.push_native(patched);
         let mut after = before.clone();
         for (register, physical, _, write) in &mappings {
             if *write {

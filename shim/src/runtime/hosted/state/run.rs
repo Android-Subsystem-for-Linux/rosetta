@@ -16,7 +16,12 @@ impl State {
         thread: &mut Thread<'_>,
         execution: &mut ExecutionThread,
     ) -> io::Result<()> {
+        // 上一次交给 Sentry 的 syscall 可能经 Sentry 自己的映射写入 guest 缓冲。
+        let mut sentry_wrote = false;
         while let Some(mut context) = thread.wait(&self.control)? {
+            if std::mem::take(&mut sentry_wrote) {
+                self.sentry_writes()?;
+            }
             // 写故障后待重试 store 写入的页；见 [`State::entry`]。
             let mut written = None;
             loop {
@@ -45,8 +50,8 @@ impl State {
                             }
                         }
                     }
-                    Ok(Entry::Code(code, base, native)) => {
-                        unsafe { context.execute(execution, &code, base, &self.control, Some(&native)) }
+                    Ok(Entry::Code(code, base, tables)) => {
+                        unsafe { context.execute(execution, &code, base, &self.control, Some(&tables)) }
                             .inspect_err(|error| log::error!("hosted execution failed before context release: cid={} pc={:#x} syscall={} error={error:?}", context.id(), context.frame().pc, context.frame().gpr[8]))?
                     }
                     Ok(Entry::Event(stop)) => context
@@ -98,6 +103,7 @@ impl State {
                         }
                     }
                     Stop::Boundary(ExitKind::Syscall) => {
+                        sentry_wrote = Self::writes_user_buffers(context.frame().gpr[8]);
                         context.complete(stop)?;
                         break;
                     }

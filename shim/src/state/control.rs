@@ -1,36 +1,16 @@
 //! 编译器与执行端共用的进程内入场 ABI；不属于 guest Frame 或共享协议。
-use std::{
-    cell::UnsafeCell,
-    sync::atomic::{AtomicPtr, AtomicU32},
-};
+use crate::source::Isa;
+use std::sync::atomic::AtomicU32;
 
-/// 生命周期限于一次原生调用，地址保存在 Frame.control。cache/current 的
-/// 不透明指针分别指向 NativeCache 和当前 Executable 的 AtomicPtr；实际效果
-/// 与强所有权都由 runtime 管理，后端只消费布局。
+/// 生命周期限于一次原生调用，地址保存在 Frame.control。
 #[repr(C)]
 pub(crate) struct NativeControl {
-    pub pending: *const AtomicU32,
     pub message: *const AtomicU32,
-    pub dispatch: u64,
-    pub cache: *const (),
-    pub current: *const AtomicPtr<()>,
-    /// 只由本次调用的执行线程写；信号处理器不读取。记录取得发布代数后
-    /// 已执行 ISB 的进度，不能在 ISB 后重读并提前确认更晚的发布。
-    pub seen: UnsafeCell<u64>,
-    /// 本线程的会话戳表与本次会话号，语义见 runtime::native::NativeSession。
-    pub stamps: *mut [u64; 2],
-    pub session: u64,
-    /// 分派器的保存区。A64 生成码运行时硬件 SP 指向 guest 栈，分派器不能
-    /// 在 SP 下方暂存宿主值。
-    pub scratch: UnsafeCell<[u64; 13]>,
-    pub slots: *mut (),
     /// 仅在运行时持有全执行者排他许可的单指令调用中为1。
     pub atomic_exclusive: u64,
 }
 
 impl NativeControl {
-    pub const PENDING: usize = core::mem::offset_of!(Self, pending);
-    pub const DISPATCH: usize = core::mem::offset_of!(Self, dispatch);
     pub const ATOMIC_EXCLUSIVE: u32 = core::mem::offset_of!(Self, atomic_exclusive) as u32;
 }
 
@@ -41,18 +21,37 @@ impl NativeControl {
 ))]
 impl NativeControl {
     pub const MESSAGE: usize = core::mem::offset_of!(Self, message);
-    pub const CACHE: usize = core::mem::offset_of!(Self, cache);
-    pub const SLOTS: usize = core::mem::offset_of!(Self, slots);
-    pub const CURRENT: usize = core::mem::offset_of!(Self, current);
-    pub const SEEN: usize = core::mem::offset_of!(Self, seen);
-    pub const STAMPS: usize = core::mem::offset_of!(Self, stamps);
-    pub const SESSION: usize = core::mem::offset_of!(Self, session);
-    pub const SCRATCH: usize = core::mem::offset_of!(Self, scratch);
 }
 
-// The dispatcher stores q0/q1 at SCRATCH+48 with STP Q, a 16-byte scaled offset.
-#[cfg(all(
-    target_arch = "aarch64",
-    any(target_os = "android", target_os = "linux")
-))]
-const _: () = assert!(NativeControl::SCRATCH.is_multiple_of(16));
+/// guest PC 到原生入口的两级跳转表。每种 ISA 一张：根以 PC 的
+/// `[ROOT_SHIFT, GUEST_BITS)` 位索引叶，叶以 ISA 的指令粒度索引入口地址；
+/// 0 表示未准入。生成码在每个出口内联查表（对应 Box64 的 jump table），
+/// 运行时只在 Code 锁内改写，撤销把入口写回 0。
+pub(crate) struct JumpLayout;
+
+impl JumpLayout {
+    /// guest 地址窗口的位宽上限；更高位非零的目标直接回 Rust 交付故障。
+    pub const GUEST_BITS: u32 = 38;
+    pub const ROOT_SHIFT: u32 = 20;
+    pub const ROOT_BITS: u32 = Self::GUEST_BITS - Self::ROOT_SHIFT;
+
+    /// A64 指令四字节对齐；x64 入口可在任意字节。
+    pub const fn leaf_shift(isa: Isa) -> u32 {
+        match isa {
+            Isa::A64 => 2,
+            Isa::X64 => 0,
+        }
+    }
+
+    pub const fn leaf_bits(isa: Isa) -> u32 {
+        Self::ROOT_SHIFT - Self::leaf_shift(isa)
+    }
+
+    pub const fn root_index(pc: u64) -> usize {
+        ((pc >> Self::ROOT_SHIFT) & ((1 << Self::ROOT_BITS) - 1)) as usize
+    }
+
+    pub const fn leaf_index(isa: Isa, pc: u64) -> usize {
+        ((pc >> Self::leaf_shift(isa)) & ((1 << Self::leaf_bits(isa)) - 1)) as usize
+    }
+}

@@ -27,7 +27,7 @@ fn prepare(fixture: &mut Fixture, case: &Case, value: u64) -> (Frame, Vec<u8>) {
     (before, memory)
 }
 
-fn compile(fixture: &mut Fixture, case: &Case, lse: bool) -> Executable {
+fn compile(fixture: &mut Fixture, case: &Case, lse: bool) -> Arc<Executable> {
     fixture.publish(Fixture::artifact(PC, &case.bytes, Fixture::x64_target(lse)))
 }
 

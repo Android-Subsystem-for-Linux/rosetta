@@ -51,7 +51,7 @@ impl Fixture {
         state
     }
 
-    pub fn code(words: &[u32]) -> Executable {
+    pub fn code(words: &[u32]) -> Arc<Executable> {
         let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         executable(Isa::A64, &bytes)
     }

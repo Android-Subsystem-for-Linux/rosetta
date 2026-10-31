@@ -53,7 +53,6 @@ fn reuse_requires_the_actual_source_bytes_and_pc() {
     assert!(!Arc::ptr_eq(&original, &elsewhere));
     let add = 0x9100_0400u32.to_le_bytes();
     let remaining = code.arena.remaining();
-    let epoch = code.native_cache().publication_epoch();
     let replacement = Block::linear(
         Source::new(Isa::A64, 0x1ffc, add.as_slice()).unwrap(),
         features,
@@ -65,7 +64,6 @@ fn reuse_requires_the_actual_source_bytes_and_pc() {
     );
     assert!(Arc::ptr_eq(&original, &code.get(0x1ffc, Isa::A64).unwrap()));
     assert_eq!(code.arena.remaining(), remaining);
-    assert_eq!(code.native_cache().publication_epoch(), epoch);
 
     // 真实暂停权已排空执行许可，再改来源/退休；不能在 reader 中替换 owner。
     let pause = control.suspend(|| Ok(())).unwrap();
@@ -264,7 +262,7 @@ fn a_full_arena_is_flushed_back_to_the_resident_fetch_probe() {
     };
     assert_eq!(full.kind(), std::io::ErrorKind::OutOfMemory);
     assert!(published > 0 && !code.is_empty());
-    unsafe { code.flush() };
+    unsafe { code.flush() }.unwrap();
     assert!(code.is_empty());
     assert!(code.get(0x1000, Isa::A64).is_none());
     assert!(

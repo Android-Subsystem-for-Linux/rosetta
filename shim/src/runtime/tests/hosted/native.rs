@@ -1,6 +1,5 @@
-//! 已暖原生目标仍服从真实映射权限、外部写入和 backing EOF。
+//! 已暖原生目标仍服从真实映射权限。
 mod permissions;
-mod source;
 
 use super::*;
 

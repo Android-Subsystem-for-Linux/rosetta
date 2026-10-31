@@ -25,7 +25,7 @@ struct Case {
 }
 
 impl Case {
-    fn all() -> [Self; 8] {
+    fn all() -> [Self; 7] {
         [
             Self {
                 name: "nop",
@@ -71,14 +71,6 @@ impl Case {
                 name: "svc",
                 word: 0xd400_0001,
                 kind: ExitKind::Syscall,
-                next_pc: PC + 4,
-                adds: false,
-                writes_zero: false,
-            },
-            Self {
-                name: "isb",
-                word: 0xd503_3fdf,
-                kind: ExitKind::InstructionSync,
                 next_pc: PC + 4,
                 adds: false,
                 writes_zero: false,

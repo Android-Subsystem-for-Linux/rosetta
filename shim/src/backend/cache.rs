@@ -84,14 +84,6 @@ impl Compiler {
             BarrierOp::Isb => 0xd503_30df,
         };
         self.code.push_u32(word | (u32::from(option) << 8));
-        if kind == BarrierOp::Isb {
-            self.exit(
-                ExitKind::InstructionSync,
-                Value::Immediate(instruction.next_pc()),
-                instruction.length,
-            )?;
-            return Ok(());
-        }
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         if kind == BarrierOp::Dsb {
             // DSB 完成此前的 IC；只有确有暂存行时才退场，无标志位比较。

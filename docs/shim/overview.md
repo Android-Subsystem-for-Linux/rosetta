@@ -20,7 +20,7 @@ flowchart LR
     C --> P[不可变 Artifact]
     P --> E[Executable：Arena 中的执行视图]
     E --> T[ExecutionThread 执行]
-    T -->|跨产物| D[固定原生分派器]
+    T -->|跨产物| D[出口内联查跳转表]
     D -->|命中| E
     T --> R[边界 / 同步故障 / 控制通知]
 ```
@@ -39,7 +39,7 @@ Artifact 是一次编译的产物：进程地址无关的机器码、逐原生 P
 | `recovery` | 纯 Rust 的位置解释：从原生信号现场与入口 Frame 重建 guest 架构状态，不读宿主内存、不分配 |
 | `state` | guest `Frame`（GPR、SP、PC、PSTATE/RFLAGS、Q、TLS，以及 x64 的 x87/MXCSR 状态）与一次原生调用的 `NativeControl` |
 | `bootstrap` | 由 `proto/` 生成的引导与就绪消息 |
-| `runtime` | 唯一允许 `unsafe` 的层：Arena、执行线程登记、信号、原生分派、地址空间、systrap 协议视图、Hosted Executor；`runtime::abi` 是从 Go systrap 声明生成的共享布局常量（`shim/tools/abi`） |
+| `runtime` | 唯一允许 `unsafe` 的层：Arena、执行线程登记、信号、跳转表、地址空间、systrap 协议视图、Hosted Executor；`runtime::abi` 是从 Go systrap 声明生成的共享布局常量（`shim/tools/abi`） |
 
 ## x86_64 前端
 
@@ -52,7 +52,7 @@ flowchart LR
     S --> R["Frame 与执行边界：Stop"]
 ```
 
-x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前覆盖整数、控制流、字符串、原子、x87/MMX、SSE/SSE2/SSSE3/SSE4 数据操作、VEX 128 位形式、已映射 lane-wise 256 位 YMM 操作、movemask/VPTEST 合并、widening、标量与 128 位广播、VPERM2F/I128、VINSERTF/I128、VEXTRACTF/I128、VPERMQ/VPERMPD、VPERMD/VPERMPS、变量 VPERMILPS/VPERMILPD、VBLENDPS/VBLENDPD、VPBLENDD、VPSLLVD/VPSLLVQ、VPSRLVD/VPSRLVQ、VPSRAVD、CVTSS2SD/CVTSD2SS、CVTDQ2PS/CVTPS2PD/CVTDQ2PD/CVTPD2PS/CVTPD2DQ/CVTTPD2DQ、MOVDDUP/MOVSHDUP/MOVSLDUP、MOVNTPS/MOVNTPD/MOVNTDQ/MOVNTDQA、VMASKMOVPS/VMASKMOVPD、VPMASKMOVD/VPMASKMOVQ、VTESTPS/VTESTPD、VZEROUPPER/VZEROALL、FXSAVE/FXRSTOR、XSAVE（x87|SSE|YMM）和 syscall 边界。操作数范围见[部分寄存器与整数](codegen.md#x64-部分寄存器与整数)及[SIMD数据路径](codegen.md#x64-simd-数据路径)。CALL/RET 使用真实 guest 栈；Jcc 可以读取任意入口或控制流合流的 RFLAGS，见[控制流与标志](codegen.md#x64-控制流与标志)。完整 AVX/AVX2、更多 XSAVE 扩展、自修改代码检测和完整 Linux Hosted ABI 尚未实现；官方测试结果只对应[验收结果](../results/acceptance.md#新-shim-的-hosted-验证)列出的输入，不能推广为普通程序全集。[原子访存](codegen.md#x64-原子访存)的跨 16 字节慢路径排空同进程执行会话；外部进程与未登记原生访问者的并发语义仍未解决。
+x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前覆盖整数、控制流、字符串、原子、x87/MMX、SSE/SSE2/SSSE3/SSE4 数据操作、VEX 128 位形式、已映射 lane-wise 256 位 YMM 操作、movemask/VPTEST 合并、widening、标量与 128 位广播、VPERM2F/I128、VINSERTF/I128、VEXTRACTF/I128、VPERMQ/VPERMPD、VPERMD/VPERMPS、变量 VPERMILPS/VPERMILPD、VBLENDPS/VBLENDPD、VPBLENDD、VPSLLVD/VPSLLVQ、VPSRLVD/VPSRLVQ、VPSRAVD、CVTSS2SD/CVTSD2SS、CVTDQ2PS/CVTPS2PD/CVTDQ2PD/CVTPD2PS/CVTPD2DQ/CVTTPD2DQ、MOVDDUP/MOVSHDUP/MOVSLDUP、MOVNTPS/MOVNTPD/MOVNTDQ/MOVNTDQA、VMASKMOVPS/VMASKMOVPD、VPMASKMOVD/VPMASKMOVQ、VTESTPS/VTESTPD、VZEROUPPER/VZEROALL、FXSAVE/FXRSTOR、XSAVE（x87|SSE|YMM）和 syscall 边界。操作数范围见[部分寄存器与整数](codegen.md#x64-部分寄存器与整数)及[SIMD数据路径](codegen.md#x64-simd-数据路径)。CALL/RET 使用真实 guest 栈；Jcc 可以读取任意入口或控制流合流的 RFLAGS，见[控制流与标志](codegen.md#x64-控制流与标志)。完整 AVX/AVX2、更多 XSAVE 扩展和完整 Linux Hosted ABI 尚未实现；自修改代码由写保护发现，见[x64 自修改代码](hosted.md#x64-自修改代码)；官方测试结果只对应[验收结果](../results/acceptance.md#新-shim-的-hosted-验证)列出的输入，不能推广为普通程序全集。[原子访存](codegen.md#x64-原子访存)的跨 16 字节慢路径排空同进程执行会话；外部进程与未登记原生访问者的并发语义仍未解决。
 
 原版Box64作为普通A64输入运行的官方测试只证明A64覆盖，不能记为新shim直接执行x64的结果。
 
@@ -82,7 +82,7 @@ x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前�
 |---|---|
 | A64 数据处理、SIMD 原编码 | 支持保留寄存器与 SP 的重命名；认证密钥、MTE tag 等不借用宿主状态。不是完整 A64 覆盖 |
 | A64 访存 | 整数单寄存器、成对、SIMD 单/成对与 structure/lane（LD1–LD4/ST1–ST4、LDnR）、literal、预取、独占、有序、LSE 原子。LDNP/STNP、STGP、SVE/SME、LDTR/STTR、CASP 未实现，明确报错 |
-| A64 控制流 | 区域、调用区域、跨产物原生分派。跨冷边界的独占进展未解决 |
+| A64 控制流 | 区域、调用区域、跨产物跳转表衔接。跨冷边界的独占进展未解决 |
 | A64 系统指令 | 显式白名单，见[系统指令](codegen.md#系统指令) |
 | x64 前端 | 整数、控制流、字符串、原子、x87/MMX、SSE/SSE2/SSSE3/SSE4、VEX 128 位、已映射 lane-wise 256 位 YMM、movemask/VPTEST 合并、widening、标量与 128 位广播、F/I 128 位跨 lane 排列/插入/提取、64 位立即数与 32 位动态跨 lane 排列、变量半部内排列、立即数 blend、逐 lane 变量移位、标量与打包精度转换、重复装载、MOVNT 对齐读写、掩码读写、VZERO、FXSAVE/FXRSTOR 与 XSAVE（x87|SSE|YMM）；完整 AVX/AVX2、更多 XSAVE 扩展、自修改代码检测和完整 Linux Hosted ABI 未实现 |
 | 代码缓存 | 进程内追加发布，满额整体回收后按需重编译（[Arena](hosted.md#取码与产物复用)），没有按热度的局部淘汰。持久层按编译器指纹、Target、入口 PC、完整 Source 与 deferred 记录保存 Artifact；Executor 后台异步载入本组，执行线程只查有界内存索引。当前可重定位无普通绝对数据地址依赖的 Artifact，控制出口与 CALL 目标、LR、本地 RET 续点、ADR/ADRP 和指令相对数据的 MOVZ/MOVK 序列随基址修补；普通绝对内存地址仍要求精确 PC，多块 bundle 尚未实现 |

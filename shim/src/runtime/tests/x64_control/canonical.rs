@@ -2,7 +2,7 @@ use super::*;
 use crate::runtime::execution::X64_SOFTWARE_GP_ESR;
 use crate::target::X64AddressWidth;
 
-fn code(fixture: &mut Fixture, bytes: &[u8], width: X64AddressWidth) -> Executable {
+fn code(fixture: &mut Fixture, bytes: &[u8], width: X64AddressWidth) -> Arc<Executable> {
     let artifact = Compiler::compile(
         Source::new(Isa::X64, PC, bytes).unwrap(),
         target().with_x64_address_width(width),

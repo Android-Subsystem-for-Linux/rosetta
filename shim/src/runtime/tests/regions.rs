@@ -5,7 +5,7 @@ use crate::frontend::{Block, Scan};
 mod range;
 mod state;
 
-fn region(entry: u64, words: &[u32]) -> Executable {
+fn region(entry: u64, words: &[u32]) -> Arc<Executable> {
     let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     let source = Source::new(Isa::A64, 0x1000, bytes).unwrap();
     let Scan::Complete(block) = Block::scan(entry, source, target().guest_a64()).unwrap() else {

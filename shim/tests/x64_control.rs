@@ -392,12 +392,19 @@ fn noncanonical_constant_memory_call_never_emits_a_guest_access() {
             bytes.extend(displacement.to_le_bytes());
             let artifact =
                 Compiler::compile(Source::new(Isa::X64, pc, bytes).unwrap(), target).unwrap();
-            assert!(
-                artifact
-                    .state_points()
-                    .iter()
-                    .all(|point| !point.memory && point.pc != Pc::Target)
-            );
+            // 块尾 Fallthrough 也按已提交目标恢复；CALL 本身不访存也不提交。
+            assert!(artifact.state_points().iter().all(|point| !point.memory));
+            let first_target = artifact
+                .state_points()
+                .iter()
+                .find(|point| point.pc == Pc::Target)
+                .map(|point| point.start);
+            let first_exit = artifact
+                .state_points()
+                .iter()
+                .find(|point| point.pc == Pc::Exit)
+                .map(|point| point.start);
+            assert!(first_exit < first_target || first_target.is_none());
         }
     }
 }

@@ -37,8 +37,11 @@ struct Slot {
 }
 
 struct Active {
-    // 只有执行线程在固定分派段内切换；handler 取得实际 PC 所属的产物。
-    executable: AtomicPtr<Executable>,
+    /// 本次调用的代码区；handler 按实际 PC 找回所在产物，生成码跨产物
+    /// 衔接时不记录当前产物。
+    mapping: *const super::arena::Mapping,
+    /// 本次调用经 DIT 入场；同一 Code 的产物共用 Target。
+    dit: bool,
     frame: *mut Frame,
     fault: UnsafeCell<Option<Fault>>,
     failed: UnsafeCell<Option<SignalFailure>>,

@@ -48,7 +48,7 @@ impl Code {
     /// 线程在下一个产物出口回到分派器并错过索引；旧 owner 留到下一次排空。
     pub(in super::super) fn revoke(&mut self, entry: u64, isa: Isa) {
         if let Some(code) = self.entries.remove(&(entry, isa)) {
-            self.native.revoke(&code);
+            self.tables.remove(isa, entry, code.native_entry());
             for segment in code.artifact().source().segments() {
                 let first = segment.start() / AddressSpace::PAGE_SIZE;
                 let last = (segment.end() - 1) / AddressSpace::PAGE_SIZE;
@@ -70,8 +70,8 @@ impl Code {
     /// 映射或写入可能使来源改变时只撤下原生准入，保留产物；下一次从 Rust
     /// 入场时按实际字节与权限重验，未改变的产物直接重新准入。
     pub(in super::super) fn unadmit(&self, range: Range<u64>) {
-        for (_, code) in self.overlapping(range) {
-            self.native.revoke(code);
+        for (&(entry, isa), code) in self.overlapping(range) {
+            self.tables.remove(isa, entry, code.native_entry());
         }
     }
 

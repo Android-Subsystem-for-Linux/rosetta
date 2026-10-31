@@ -104,7 +104,7 @@ impl Registration {
             && let Some(active) = unsafe { slot.active.load(Ordering::Acquire).as_ref() }
         {
             let context = unsafe { &mut *raw.cast::<libc::ucontext_t>() };
-            if let Some(offset) = unsafe { active.offset(context.uc_mcontext.pc) } {
+            if let Some((executable, offset)) = unsafe { active.owner(context.uc_mcontext.pc) } {
                 // 同线程恢复期间不允许递归使用正在改写的记录。
                 slot.active.store(std::ptr::null_mut(), Ordering::Release);
                 let mut context = SignalContext::new(context);
@@ -112,6 +112,7 @@ impl Registration {
                 let result = unsafe {
                     active.recover(
                         &mut context,
+                        executable,
                         offset,
                         matches!(signal, libc::SIGSEGV | libc::SIGBUS),
                     )

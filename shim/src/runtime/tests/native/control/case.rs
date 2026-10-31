@@ -3,19 +3,20 @@ use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
+    /// 目标已在跳转表中。
     Hit,
-    Epoch,
-    TagMiss,
-    GuardMiss,
-    ReturnGuardMiss,
+    /// 目标在读者进入调用方之后才由另一线程发布并准入。
+    Late,
+    /// 目标未准入，查表回 Rust。
+    Miss,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Segment {
-    Helper,
-    Compare,
-    Prefix,
-    PendingPrefix,
+    /// 调用方 BL 出口的内联查表（从读表根到 BR）。
+    Exit,
+    /// 目标产物入口第一词。
+    Entry,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -32,17 +33,13 @@ impl Case {
         Self {
             mode: match parts[0] {
                 "Hit" => Mode::Hit,
-                "Epoch" => Mode::Epoch,
-                "TagMiss" => Mode::TagMiss,
-                "GuardMiss" => Mode::GuardMiss,
-                "ReturnGuardMiss" => Mode::ReturnGuardMiss,
+                "Late" => Mode::Late,
+                "Miss" => Mode::Miss,
                 _ => panic!("unknown native-control mode"),
             },
             segment: match parts[1] {
-                "Helper" => Segment::Helper,
-                "Compare" => Segment::Compare,
-                "Prefix" => Segment::Prefix,
-                "PendingPrefix" => Segment::PendingPrefix,
+                "Exit" => Segment::Exit,
+                "Entry" => Segment::Entry,
                 _ => panic!("unknown native-control segment"),
             },
             offset: parts[2].parse().unwrap(),
@@ -53,60 +50,34 @@ impl Case {
         format!("{:?}:{:?}:{}", self.mode, self.segment, self.offset)
     }
 
-    pub fn range(self) -> Range<u64> {
+    /// 调用方产物内出口查表的字节范围。
+    pub fn exit(caller: &Artifact) -> Range<u64> {
+        let table = 0xf940_0000 | ((Frame::TABLE / 8) << 10) | (28 << 5) | 17;
+        let words: Vec<_> = caller
+            .code()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| u32::from_le_bytes(*bytes))
+            .collect();
+        let start = words.iter().position(|&word| word == table).unwrap();
+        let end = start
+            + words[start..]
+                .iter()
+                .position(|&word| word == 0xd61f_0220)
+                .unwrap();
+        start as u64 * 4..(end as u64 + 1) * 4
+    }
+
+    pub fn range(self, caller: &Artifact) -> Range<u64> {
         match self.segment {
-            Segment::Helper => Self::helper(),
-            Segment::Compare => Self::compare(),
-            Segment::Prefix | Segment::PendingPrefix => {
-                let target = Program::target();
-                0..target.code().len() as u64 - u64::from(target.chain_offset().unwrap())
-            }
+            Segment::Exit => Self::exit(caller),
+            Segment::Entry => 0..4,
         }
-    }
-
-    pub fn helper() -> Range<u64> {
-        unsafe extern "C" {
-            fn shim_native_dispatch_end();
-        }
-        asm::dispatch_address()..shim_native_dispatch_end as *const () as u64
-    }
-
-    pub fn compare() -> Range<u64> {
-        asm::shim_source_compare as *const () as u64..asm::shim_source_probe as *const () as u64
-    }
-
-    pub fn source_load_offsets() -> [u64; 3] {
-        unsafe extern "C" {
-            fn shim_source_load16();
-            fn shim_source_load8();
-            fn shim_source_load4();
-        }
-        let range = Self::compare();
-        [
-            shim_source_load16 as *const () as u64,
-            shim_source_load8 as *const () as u64,
-            shim_source_load4 as *const () as u64,
-        ]
-        .map(|pc| {
-            assert!(range.contains(&pc));
-            pc - range.start
-        })
     }
 
     pub fn leave() -> u64 {
         asm::transition_ranges()[1].1
-    }
-
-    pub fn words(range: Range<u64>) -> &'static [u32] {
-        assert!(range.start.is_multiple_of(4) && range.end.is_multiple_of(4));
-        // The current executable owns its immutable original ELF text for the
-        // whole test process. This view is inspected, never copied/executed.
-        unsafe {
-            std::slice::from_raw_parts(
-                range.start as *const u32,
-                ((range.end - range.start) / 4) as usize,
-            )
-        }
     }
 
     pub fn capture(self, suffix: &str, data: impl std::fmt::Display) {

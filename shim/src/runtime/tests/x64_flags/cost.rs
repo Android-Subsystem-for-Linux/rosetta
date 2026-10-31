@@ -9,7 +9,7 @@ const CALLS: usize = 128;
 const SAMPLES: usize = 16;
 
 struct Probe {
-    code: Executable,
+    code: Arc<Executable>,
     bytes: usize,
     compile_ns: u128,
     publish_ns: u128,

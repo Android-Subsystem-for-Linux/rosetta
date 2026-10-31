@@ -1,5 +1,5 @@
 //! 单线程原生执行边界：活动登记、现场与冷退出由同一个执行者负责。
-use super::{Executable, Fault, NativeCache, Wake, native::NativeSession, signal};
+use super::{Executable, Fault, JumpTables, Wake, signal};
 use crate::{ir::ExitKind, state::Frame};
 use std::io;
 use std::{os::fd::OwnedFd, sync::atomic::AtomicU32};
@@ -16,7 +16,6 @@ pub(super) const X64_SOFTWARE_GP_ESR: u64 = (0x24 << 26) | (1 << 25) | 0xf;
 
 pub struct ExecutionThread {
     registration: signal::Registration,
-    native: NativeSession,
 }
 
 impl ExecutionThread {
@@ -39,7 +38,6 @@ impl ExecutionThread {
         );
         Ok(Self {
             registration: signal::Registration::new()?,
-            native: NativeSession::default(),
         })
     }
 
@@ -82,7 +80,7 @@ impl ExecutionThread {
         frame: &mut Frame,
         window_base: u64,
         message: Option<&AtomicU32>,
-        native: Option<&NativeCache>,
+        tables: Option<&JumpTables>,
     ) -> io::Result<Stop> {
         if frame.isa() != executable.artifact.source().isa() {
             return Err(io::Error::other("frame ISA differs from artifact"));
@@ -109,7 +107,7 @@ impl ExecutionThread {
                 .add(executable.offset)
         };
         // SAFETY: 与外层run相同的产物/窗口活期，所有后续入口均来自该已发布产物。
-        unsafe { self.execute_native(executable, frame, address as u64, message, native) }
+        unsafe { self.execute_native(executable, frame, address as u64, message, tables) }
     }
 
     unsafe fn execute_native(
@@ -118,7 +116,7 @@ impl ExecutionThread {
         frame: &mut Frame,
         base: u64,
         message: Option<&AtomicU32>,
-        native: Option<&NativeCache>,
+        tables: Option<&JumpTables>,
     ) -> io::Result<Stop> {
         let original_exit = frame.exit;
         let mut address = base;
@@ -132,12 +130,15 @@ impl ExecutionThread {
                     address,
                     exclusive.is_some(),
                     message,
-                    native.map(|cache| (cache, &mut self.native)),
+                    tables,
                 )
             };
             frame.host_sp = 0;
             frame.entry = 0;
             frame.control = 0;
+            frame.pending = 0;
+            frame.table = 0;
+            let exit_code = std::mem::take(&mut frame.exit_code);
             if let Some(stop) = result? {
                 if matches!(
                     ExitKind::decode(frame.exit),
@@ -159,13 +160,23 @@ impl ExecutionThread {
                 }
                 _ => return Self::boundary(frame, kind),
             }
-            let offset = executable
-                .artifact()
-                .atomic_resume(frame.pc)
+            // 原子出口可能来自跳转表衔接到的另一产物；按出口的宿主地址找回它。
+            // SAFETY: 出口产物由 Code 持有到本次调用的执行许可结束之后。
+            let owner = unsafe { executable.mapping.owner(exit_code) }.map(|(owner, _)| owner);
+            let offset = owner
+                .and_then(|owner| {
+                    owner
+                        .artifact()
+                        .atomic_resume(frame.pc)
+                        .map(|offset| owner.code_address() + u64::from(offset))
+                })
                 .ok_or_else(|| {
-                    io::Error::other(format!("missing atomic continuation: pc={:#x}", frame.pc))
+                    io::Error::other(format!(
+                        "missing atomic continuation: pc={:#x} exit_code={exit_code:#x}",
+                        frame.pc
+                    ))
                 })?;
-            address = base + u64::from(offset);
+            address = offset;
         }
     }
 

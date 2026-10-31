@@ -1,4 +1,4 @@
-//! 原始 ELF helper/目标 prefix 的真 pipe 通知；ptrace 只读现场、不改代码。
+//! 出口查表与目标入口的真 pipe 通知；ptrace 只读现场、不改代码。
 mod case;
 mod child;
 mod process;
@@ -43,8 +43,8 @@ fn real_pipe_notice_preserves_helper_handoff_and_pending() {
 }
 
 #[test]
-#[ignore = "original helper/compare/prefix every-PC real pipe diagnostic; not performance timing"]
-fn every_reachable_native_dispatch_and_target_prefix_pc_handles_a_real_pipe_notice() {
+#[ignore = "出口查表/目标入口逐 PC 真 pipe 通知诊断: bash shim/tools/device-tests.sh SERIAL REPORT MASK native::control --ignored"]
+fn every_reachable_exit_lookup_and_target_entry_pc_handles_a_real_pipe_notice() {
     let (mut captured, mut unreached) = (0, 0);
     for case in Case::all() {
         if trace::run(case) {
@@ -53,8 +53,8 @@ fn every_reachable_native_dispatch_and_target_prefix_pc_handles_a_real_pipe_noti
             unreached += 1;
         }
     }
-    assert!(captured > 100);
+    assert!(captured > 10);
     eprintln!(
-        "native dispatch real notification: captured={captured}, unreached={unreached}; original ELF only, no register/siginfo/text writes"
+        "native exit lookup real notification: captured={captured}, unreached={unreached}; no register/siginfo/text writes"
     );
 }

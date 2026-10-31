@@ -3,7 +3,7 @@
 use super::*;
 use crate::runtime::tests::target;
 
-fn program(harness: &mut Harness, words: &[u32]) -> Executable {
+fn program(harness: &mut Harness, words: &[u32]) -> Arc<Executable> {
     let source: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     let artifact = Compiler::compile(Source::new(Isa::A64, PC, source).unwrap(), target()).unwrap();
     let executable = harness.publish(words[0], artifact);

@@ -4,7 +4,7 @@
 mod control;
 mod flags;
 
-pub(crate) use control::NativeControl;
+pub(crate) use control::{JumpLayout, NativeControl};
 pub use flags::InvalidFlags;
 
 #[repr(C)]
@@ -44,6 +44,13 @@ pub struct Frame {
     /// 本次原生调用的 NativeControl，入场写入、返回 Rust 后清零。A64 生成码
     /// 运行时硬件 SP 是 guest 栈，只能经 x28 找到它。
     pub(crate) control: u64,
+    /// 本执行线程粘滞待处理字（`AtomicU32`）的地址；入场写入。产物入口前缀
+    /// 读取它决定是否离场，信号处理只置位不离开生成码。
+    pub(crate) pending: u64,
+    /// 当前 ISA 跳转表的根（[`JumpLayout`]）；0 表示没有目录，出口一律回 Rust。
+    pub(crate) table: u64,
+    /// 原子排他出口所在产物内的宿主地址，Rust 据此找回续点所属的产物。
+    pub(crate) exit_code: u64,
     /// 当前 x64rt gate 的 x64emu_t guest 地址；不作为 Sentry 载荷导出。
     pub(crate) x64rt: u64,
     /// x64 执行期间暂存 A64 gate 的恢复点，嵌套 bridge 逐次完整往返。
@@ -95,6 +102,9 @@ impl Frame {
             entry: 0,
             isa: if isa == Isa::A64 { 0 } else { 1 },
             control: 0,
+            pending: 0,
+            table: 0,
+            exit_code: 0,
             x64rt: 0,
             x64rt_resume: X64rtResume::default(),
             ic_count: 0,
@@ -129,6 +139,9 @@ impl Frame {
     pub const ENTRY: u32 = core::mem::offset_of!(Self, entry) as u32;
     pub const ISA: u32 = core::mem::offset_of!(Self, isa) as u32;
     pub const CONTROL: u32 = core::mem::offset_of!(Self, control) as u32;
+    pub const PENDING: u32 = core::mem::offset_of!(Self, pending) as u32;
+    pub const TABLE: u32 = core::mem::offset_of!(Self, table) as u32;
+    pub const EXIT_CODE: u32 = core::mem::offset_of!(Self, exit_code) as u32;
     pub const IC_COUNT: u32 = core::mem::offset_of!(Self, ic_count) as u32;
     pub const IC_LINES_OFFSET: u32 = core::mem::offset_of!(Self, ic_lines) as u32;
     /// 2 的幂：生成码用 TBNZ 检查已满，不改写 guest NZCV。

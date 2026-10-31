@@ -30,7 +30,7 @@ impl Case {
                 "\"executor_initialization_ns\":{},\"other_preparation_ns\":{},",
                 "\"warmups\":{},\"stable_batches\":64,\"contract_scope\":\"all-published\",",
                 "\"indexed_entries\":{},\"indexed_code_bytes\":{},\"source_dependency_bytes\":{},",
-                "\"arena_remaining_bytes\":{},\"publication_epoch\":{}}}\n"
+                "\"arena_remaining_bytes\":{}}}\n"
             ),
             self.kernel.name(),
             self.nodes,
@@ -56,7 +56,6 @@ impl Case {
             indexed_bytes,
             dependency_bytes,
             versions.arena_remaining_bytes,
-            versions.publication_epoch,
         );
         for sample in samples {
             rows.push_str(&format!(

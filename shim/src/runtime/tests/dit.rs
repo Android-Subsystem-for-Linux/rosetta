@@ -80,7 +80,7 @@ fn record(name: &str, artifact: &Artifact, observation: &str) {
     }
 }
 
-fn publish(arena: &mut Arena, name: &str, words: &[u32]) -> Executable {
+fn publish(arena: &mut Arena, name: &str, words: &[u32]) -> Arc<Executable> {
     let artifact = compile(words);
     record(name, &artifact, "");
     arena.publish(Arc::new(artifact)).unwrap()

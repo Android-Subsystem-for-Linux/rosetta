@@ -3,7 +3,6 @@ use shim::{
     backend::Compiler,
     frontend,
     ir::*,
-    recovery::Pc,
     source::{Isa, Source},
     target::{A64Features, Target, X64AddressWidth},
 };
@@ -74,12 +73,7 @@ fn noncanonical_constant_memory_divisor_never_emits_a_guest_access() {
             bytes.extend(displacement.to_le_bytes());
             let artifact =
                 Compiler::compile(Source::new(Isa::X64, pc, bytes).unwrap(), target).unwrap();
-            assert!(
-                artifact
-                    .state_points()
-                    .iter()
-                    .all(|point| !point.memory && point.pc != Pc::Target)
-            );
+            assert!(artifact.state_points().iter().all(|point| !point.memory));
         }
     }
 }

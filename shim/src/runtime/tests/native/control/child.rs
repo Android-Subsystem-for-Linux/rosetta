@@ -21,7 +21,7 @@ pub(super) fn run(case: Case) -> ! {
     mask::verify(requested);
     let mut program = Program::new(&mut fixture, case.mode);
     let message = Box::new(AtomicU32::new(PREP));
-    wire::Metadata::write(&program, &message, &mut metadata);
+    wire::Metadata::write(&program, case.mode, &message, &mut metadata);
     let caller = Arc::clone(&program.caller);
     let mut current = program.input.clone();
     let stopped = program.execute(&mut fixture, &caller, &mut current, &message, true);

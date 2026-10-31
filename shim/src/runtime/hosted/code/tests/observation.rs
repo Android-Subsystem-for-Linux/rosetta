@@ -9,7 +9,6 @@ pub(in crate::runtime) struct CodeObservation {
     // guest入口、owner身份、发射字节、实际来源字节；没有新的强owner。
     pub entries: Vec<(u64, Isa, usize, usize, usize)>,
     pub arena_remaining_bytes: usize,
-    pub publication_epoch: u64,
 }
 
 impl Executor {
@@ -36,7 +35,6 @@ impl Executor {
         CodeObservation {
             entries,
             arena_remaining_bytes: code.arena.remaining(),
-            publication_epoch: code.native.publication_epoch(),
         }
     }
 

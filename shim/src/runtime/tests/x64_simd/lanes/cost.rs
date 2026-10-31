@@ -47,7 +47,7 @@ const BYTES: &[u8] = &[
 
 struct Probe {
     fixture: Fixture,
-    code: Executable,
+    code: Arc<Executable>,
     frame: Frame,
     expected: Frame,
     cpu: i32,

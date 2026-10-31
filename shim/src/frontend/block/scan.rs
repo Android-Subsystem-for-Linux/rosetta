@@ -1,5 +1,5 @@
 use super::*;
-use crate::ir::{BarrierOp, ExitKind, Operation, Value};
+use crate::ir::{ExitKind, Operation, Value};
 
 impl Scanner {
     pub(super) fn new(
@@ -41,14 +41,9 @@ impl Scanner {
     pub(super) fn terminal(instruction: &Instruction) -> bool {
         match instruction.operation {
             Operation::Exit { condition, .. } => Self::constant_condition(condition) == Some(true),
-            // IC IVAU 只暂存行，由其后的 DSB 交付；ISB 仍结束区域。
-            Operation::Barrier {
-                kind: BarrierOp::Isb,
-                ..
+            Operation::X64Call { .. } | Operation::X64Return { .. } | Operation::X64Jump { .. } => {
+                true
             }
-            | Operation::X64Call { .. }
-            | Operation::X64Return { .. }
-            | Operation::X64Jump { .. } => true,
             _ => false,
         }
     }

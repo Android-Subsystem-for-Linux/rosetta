@@ -52,6 +52,11 @@ fn public_executor_runs_cross_source_context_pauses_infinite_code_and_joins() {
     fixture
         .memory
         .words(CODE_FILE, &[0x9100_0400, 0x9100_0821, 0xd400_0001]);
+    // 宿主侧改写不经过 guest IC；按约定由映射编辑通知代码变化。
+    assert_eq!(
+        fixture.request(libc::SYS_mprotect, [FIRST, PAGE, RX as u64, 0, 0, 0]),
+        0
+    );
     let mut grown = input.clone();
     grown.gpr[0] += 1;
     grown.gpr[1] += 2;

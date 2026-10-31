@@ -40,7 +40,7 @@ impl Fixture {
         Compiler::compile(Source::new(Isa::A64, PC, bytes).unwrap(), Self::target()).unwrap()
     }
 
-    pub fn publish(&mut self, artifact: Artifact) -> Executable {
+    pub fn publish(&mut self, artifact: Artifact) -> Arc<Executable> {
         capture(&artifact);
         self.arena.publish(Arc::new(artifact)).unwrap()
     }

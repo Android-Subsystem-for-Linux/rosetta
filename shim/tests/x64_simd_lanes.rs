@@ -531,7 +531,7 @@ fn hot_instruction_counts_do_not_depend_on_vector_contents() {
             artifact
                 .state_points()
                 .iter()
-                .all(|point| matches!(point.pc, Pc::Guest(_) | Pc::Exit))
+                .all(|point| matches!(point.pc, Pc::Guest(_) | Pc::Exit | Pc::Target))
         );
     }
 }

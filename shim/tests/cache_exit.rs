@@ -26,7 +26,6 @@ fn cache_sync_exit_has_no_operand_and_keeps_the_written_target() {
         ExitKind::Call,
         ExitKind::Return,
         ExitKind::Syscall,
-        ExitKind::InstructionSync,
         ExitKind::StackAlignment,
         ExitKind::UndefinedInstruction,
     ] {

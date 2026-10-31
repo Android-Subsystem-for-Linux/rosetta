@@ -5,17 +5,12 @@ pub(super) fn deliver(
     process: &mut Process,
     metadata: &wire::Metadata,
     target: u64,
-    stepping: bool,
 ) -> io::Result<()> {
     let tid = metadata.tid;
     let selected = ptrace::registers(tid)?;
     assert_eq!(selected.pc, target);
     let gate = ptrace::message(tid, metadata.message)?;
-    writeln!(
-        process.log,
-        "selected={selected:?} Msg.state={gate} priming={stepping}"
-    )
-    .unwrap();
+    writeln!(process.log, "selected={selected:?} Msg.state={gate}").unwrap();
     if gate != NONE {
         return Err(io::Error::other(
             "native chain must still own actual Msg.None",
@@ -58,22 +53,7 @@ pub(super) fn deliver(
             "genuine delivery did not preserve selected PC/Msg/SI_SIGIO",
         ));
     }
-    // No SETREGSET, SETSIGINFO, POKETEXT or replacement trampoline. For pending
-    // prefix cases, step the genuine first handler and then the original helper.
-    ptrace::request(
-        if stepping {
-            api::PTRACE_SINGLESTEP
-        } else {
-            api::PTRACE_CONT
-        },
-        tid,
-        0,
-        libc::SIGCHLD as usize,
-    )?;
-    if stepping && process.wait_stop()? != libc::SIGTRAP {
-        return Err(io::Error::other(
-            "primed real signal did not resume single-stepping",
-        ));
-    }
+    // No SETREGSET, SETSIGINFO, POKETEXT or replacement trampoline.
+    ptrace::request(api::PTRACE_CONT, tid, 0, libc::SIGCHLD as usize)?;
     Ok(())
 }

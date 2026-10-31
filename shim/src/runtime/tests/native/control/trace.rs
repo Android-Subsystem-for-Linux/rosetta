@@ -39,19 +39,13 @@ fn observe(process: &mut Process, case: Case) -> io::Result<bool> {
         0,
         api::PTRACE_O_EXITKILL as usize,
     )?;
-    if case.segment == Segment::PendingPrefix {
-        // Prime pending through the real pipe while PC is outside all Artifacts;
-        // the first handler must return normally to the original helper text.
-        if !seek(process, &metadata, metadata.helper.start)? {
-            return Err(io::Error::other("normal hit did not reach its helper"));
-        }
-        notification::deliver(process, &metadata, metadata.helper.start, true)?;
-    }
-    let target = metadata.target(case);
+    let Some(target) = metadata.target(case) else {
+        return Ok(false);
+    };
     if !seek(process, &metadata, target)? {
         return Ok(false);
     }
-    notification::deliver(process, &metadata, target, false)?;
+    notification::deliver(process, &metadata, target)?;
     Ok(true)
 }
 

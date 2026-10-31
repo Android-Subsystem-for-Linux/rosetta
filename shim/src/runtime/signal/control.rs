@@ -171,17 +171,17 @@ impl Registration {
         let raw = unsafe { &mut *raw.cast::<libc::ucontext_t>() };
         let pc = raw.uc_mcontext.pc;
         // SAFETY: 活产物由暂停的调用保留；这里只有同线程只读查询。
-        let offset = unsafe { active.offset(pc) };
-        if offset.is_none() && !asm::entry_abortable(pc) {
-            // Rust/prefix/leave 都继续正常执行；prefix 检查 sticky pending，
+        let owner = unsafe { active.owner(pc) };
+        if owner.is_none() && !asm::entry_abortable(pc) {
+            // Rust/leave 继续正常执行；产物入口前缀检查 sticky pending，
             // leave 完成已形成的事件，不用 SIGCHLD 覆盖 syscall。
             return true;
         }
         slot.active.store(std::ptr::null_mut(), Ordering::Release);
         let mut context = SignalContext::new(raw);
-        if let Some(offset) = offset
+        if let Some((executable, offset)) = owner
             // SAFETY: 当前执行者与信号现场在同线程恢复期间保持存活。
-            && let Err(error) = unsafe { active.recover(&mut context, offset, false) }
+            && let Err(error) = unsafe { active.recover(&mut context, executable, offset, false) }
         {
             // SAFETY: active已经撤下，当前handler独占本次调用的错误槽。
             unsafe { *active.failed.get() = Some(error) };

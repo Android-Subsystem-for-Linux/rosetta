@@ -8,7 +8,8 @@ pub(super) fn decode(word: u32, pc: u64) -> Option<Operation> {
         0xd50b_7e20 => CacheOp::CleanInvalidateToPoc,
         0xd50b_7420 => CacheOp::Zero,
         0xd50b_7520 => CacheOp::InvalidateInstruction,
-        // CTR/DCZID 提供真实 __clear_cache/memset 所需的 line/block 几何。
+        // CTR/DCZID 提供真实 __clear_cache/memset 所需的 line/block 几何；
+        // 后端清除 CTR 的 DIC，代码修改须经 IC 声明。
         0xd53b_0020 | 0xd53b_00e0 => {
             return Some(Operation::A64 {
                 word,

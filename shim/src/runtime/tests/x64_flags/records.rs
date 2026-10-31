@@ -195,7 +195,12 @@ fn outlined_record_paths_keep_each_consumers_pc_and_prior_writes() {
         let first_exit = artifact
             .state_points()
             .iter()
-            .find(|point| point.pc == crate::recovery::Pc::Exit)
+            .find(|point| {
+                matches!(
+                    point.pc,
+                    crate::recovery::Pc::Exit | crate::recovery::Pc::Target
+                )
+            })
             .unwrap()
             .start as usize;
         let mut arena = Arena::new(4 << 20).unwrap();

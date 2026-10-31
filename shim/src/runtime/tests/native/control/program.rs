@@ -1,4 +1,4 @@
-//! 实际共享源码、独立 guest 效果及可选真实晚发布输入。
+//! 实际共享源码、独立 guest 效果及可选的真实晚发布目标。
 use super::*;
 use crate::frontend::{Block, Scan};
 
@@ -17,7 +17,7 @@ const FLAGS: u64 = 0x1e000;
 
 pub(super) struct Program {
     pub caller: Arc<Executable>,
-    pub target: Arc<Executable>,
+    pub target: Option<Arc<Executable>>,
     pub probe: Arc<Executable>,
     pub input: Frame,
     pub late: Option<Artifact>,
@@ -32,14 +32,35 @@ impl Program {
             panic!("ordinary test target must be complete")
         };
         assert_eq!(block.source().segments().len(), 2);
-        assert_eq!(block.source().segments()[0].bytes().len(), 4);
-        assert_eq!(block.source().segments()[1].bytes().len(), 28); // 16 + 8 + 4.
         Compiler::compile_block(block, target()).unwrap()
+    }
+
+    fn caller_words(mode: Mode) -> Vec<u32> {
+        if mode == Mode::Late {
+            vec![
+                0x9100_1400, // ADD x0,#5.
+                0x889f_fe09, // STLR w9,[x16]: entered the caller.
+                0x88df_fe2a, // LDAR w10,[x17]: target not admitted until ready=1.
+                0x34ff_ffea, // CBZ w10, preceding LDAR.
+                Fixture::branch(CALLER + 16, CALLEE, true),
+            ]
+        } else {
+            vec![0x9100_1400, Fixture::branch(CALLER + 4, CALLEE, true)]
+        }
+    }
+
+    /// 父进程与子进程按同一输入编译，得到相同的出口偏移。
+    pub fn caller_artifact(mode: Mode) -> Artifact {
+        let bytes: Vec<_> = Self::caller_words(mode)
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        Compiler::compile(Source::new(Isa::A64, CALLER, bytes).unwrap(), target()).unwrap()
     }
 
     pub fn new(fixture: &mut Fixture, mode: Mode) -> Self {
         let mut input = fixture.input(CALLER);
-        let (words, late) = if mode == Mode::Epoch {
+        if mode == Mode::Late {
             unsafe {
                 fixture.space.map([
                     FLAGS,
@@ -54,34 +75,15 @@ impl Program {
             input.gpr[9] = 1;
             input.gpr[16] = FLAGS;
             input.gpr[17] = FLAGS + 4;
-            (
-                vec![
-                    0x9100_1400,
-                    0x889f_fe09,
-                    0x88df_fe2a,
-                    0x34ff_ffea,
-                    Fixture::branch(CALLER + 16, CALLEE, true),
-                ],
-                Some(fixture.artifact(LAST, &[0xd503_201f, SVC])),
-            )
-        } else {
-            let edge = if mode == Mode::ReturnGuardMiss {
-                input.gpr[30] = CALLEE;
-                RET
-            } else {
-                Fixture::branch(CALLER + 4, CALLEE, true)
-            };
-            (vec![0x9100_1400, edge], None)
-        };
-        let caller = fixture.publish(CALLER, &words);
-        fixture.words(CALLEE, &TARGET);
-        let target = fixture.install(Self::target());
-        let probe = fixture.publish(REMOTE, &[0x9100_1c84, SVC]); // ADD x4,#7.
-        if mode == Mode::TagMiss {
-            fixture.publish(CALLEE + PAGE, &[SVC]);
-        } else if matches!(mode, Mode::GuardMiss | Mode::ReturnGuardMiss) {
-            fixture.words(CALLEE + 8, &[0x9100_3400]);
         }
+        let caller = fixture.publish(CALLER, &Self::caller_words(mode));
+        fixture.words(CALLEE, &TARGET);
+        let (target, late) = match mode {
+            Mode::Hit => (Some(fixture.install(Self::target())), None),
+            Mode::Late => (None, Some(Self::target())),
+            Mode::Miss => (None, None),
+        };
+        let probe = fixture.publish(REMOTE, &[0x9100_1c84, SVC]); // ADD x4,#7.
         Self {
             caller,
             target,
@@ -97,35 +99,16 @@ impl Program {
         (started, ready)
     }
 
+    /// 调用已提交、尚未执行目标任何指令时的完整现场；出口类型保持输入值。
     pub fn at_target(&self, base: u64, mode: Mode) -> Frame {
         let mut expected = self.input.clone();
         expected.gpr[0] += 5;
-        if mode != Mode::ReturnGuardMiss {
-            expected.gpr[30] = CALLER + if mode == Mode::Epoch { 20 } else { 8 };
-        }
-        if mode == Mode::Epoch {
+        expected.gpr[30] = CALLER + if mode == Mode::Late { 20 } else { 8 };
+        if mode == Mode::Late {
             expected.gpr[10] = 1;
         }
         expected.pc = CALLEE;
         expected.window_base = base;
-        expected.exit = if mode == Mode::ReturnGuardMiss {
-            ExitKind::Return
-        } else {
-            ExitKind::Call
-        }
-        .encode(4);
         expected
-    }
-
-    pub fn exit_store(artifact: &Artifact) -> u64 {
-        let prefix = artifact.chain_offset().unwrap() as usize;
-        let store = 0xf900_0000 | ((Frame::EXIT / 8) << 10) | (28 << 5) | 17;
-        let index = artifact.code()[prefix..]
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .position(|bytes| u32::from_le_bytes(*bytes) == store)
-            .unwrap();
-        index as u64 * 4
     }
 }

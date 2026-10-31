@@ -2,17 +2,19 @@
 
 use super::*;
 
+/// 出口目标提交（Pc::Target）或冷出口描述写入（Pc::Exit）开始的偏移。
 fn first_exit_commit(artifact: &Artifact) -> usize {
-    let store = 0xf900_0000 | ((Frame::EXIT / 8) << 10) | (28 << 5) | 17;
     artifact
-        .code()
-        .as_chunks::<4>()
-        .0
+        .state_points()
         .iter()
-        .position(|word| u32::from_le_bytes(*word) == store)
-        .expect("cold exit descriptor has an aligned native STR")
-        * 4
-        + 4
+        .find(|point| {
+            matches!(
+                point.pc,
+                crate::recovery::Pc::Target | crate::recovery::Pc::Exit
+            )
+        })
+        .expect("every artifact has a committed exit")
+        .start as usize
 }
 
 #[test]
@@ -94,7 +96,7 @@ fn native_brk_recovery_keeps_opaque_pstate_for_default_binary_and_cold_exit_layo
                         before.clone()
                     };
                     expected.pc = match case.kind {
-                        ExitKind::Syscall | ExitKind::InstructionSync => PC,
+                        ExitKind::Syscall => PC,
                         ExitKind::Jump if offset < exit_commit => PC,
                         ExitKind::Jump => case.next_pc,
                         _ if case.name == "native-adds" && offset == 0 => PC,

@@ -54,7 +54,7 @@ fn another_core_publishes_the_next_target_after_the_reader_has_entered_its_chain
             0xd61f_0260, // BR x19, the newly published C.
         ],
     );
-    // Only guest source is prepared; C has no native bytes/header/cache slot.
+    // Only guest source is prepared; C has no native bytes or table entry.
     let artifact = fixture.artifact(REMOTE, &[0x9100_4400, SVC]); // ADD x0,#17.
     let mut input = fixture.input(CALLER);
     input.gpr[1] = 1;
@@ -70,17 +70,16 @@ fn another_core_publishes_the_next_target_after_the_reader_has_entered_its_chain
         unsafe { &*(fixture.space.host_address(FLAGS + 4, 4).unwrap() as *const AtomicU32) };
     let reader_cpu = usize::try_from(unsafe { libc::sched_getcpu() }).unwrap();
     let writer_cpu = Fixture::another_cpu(reader_cpu);
-    let before = fixture.cache.publication_epoch();
     let Fixture {
         arena,
-        cache,
+        tables,
         owners,
         space,
         control,
         ..
     } = &mut fixture;
     std::thread::scope(|scope| {
-        let native = &**cache;
+        let native = &*tables;
         let control = &*control;
         let reader = scope.spawn(move || {
             Fixture::pin_current(reader_cpu).unwrap();
@@ -102,21 +101,21 @@ fn another_core_publishes_the_next_target_after_the_reader_has_entered_its_chain
         }
         assert_eq!(unsafe { libc::sched_getcpu() } as usize, writer_cpu);
         capture(&artifact);
-        let target = Arc::new(arena.publish(Arc::new(artifact)).unwrap());
-        native.record_publication();
+        let target = arena.publish(Arc::new(artifact)).unwrap();
         owners.push(Arc::clone(&target));
         let permit = control.enter().unwrap().unwrap();
         for segment in target.artifact().source().segments() {
             assert!(unsafe { space.matches_code(segment.start(), segment.bytes()) });
         }
-        unsafe { native.admit(&target) };
+        native
+            .insert(Isa::A64, target.artifact().entry(), target.native_entry())
+            .unwrap();
         drop(permit);
-        assert_eq!(native.publication_epoch(), before + 1);
         ready.store(1, Ordering::Release);
         assert_eq!(reader.join().unwrap(), expected);
     });
     eprintln!(
-        "native late publication: reader CPU={reader_cpu}, writer CPU={writer_cpu}; entered B before C publication, one native run reaches C/SVC; functional cross-core evidence, not proof that removing ISB would fail"
+        "native late publication: reader CPU={reader_cpu}, writer CPU={writer_cpu}; entered B before C publication, one native run reaches C/SVC through the table; functional cross-core evidence"
     );
     drop(fixture);
     Fixture::complete();

@@ -7,7 +7,6 @@ use std::io;
 use std::sync::Arc;
 
 use arena::Mapping;
-use native::{NativeEntry, NativeSegment};
 
 mod arena;
 mod asm;
@@ -35,20 +34,19 @@ pub(crate) mod abi {
 pub use arena::Arena;
 pub(super) use cache::Cache;
 pub use execution::{ExecutionThread, Stop};
-pub use native::NativeCache;
+pub use native::JumpTables;
 pub use run_control::{ExecutionPermit, RunControl, Suspension};
 pub use signal::pipe::KillReceiver;
 pub use signal::wake::Wake;
 pub use signal::{Fault, SignalInfo};
 
-/// 不可变产物、执行映射和原生只读 header；持有唯一源码字节及其视图。
-#[repr(C)]
+/// 不可变产物与其在执行映射中的位置；持有唯一源码字节。
 pub struct Executable {
     artifact: Arc<crate::backend::Artifact>,
     mapping: Arc<Mapping>,
     offset: usize,
-    native: NativeEntry,
-    _native_segments: Box<[NativeSegment]>,
+    /// 入口前缀的宿主地址；不可衔接的产物为 0。
+    entry: u64,
 }
 
 #[cfg(any(test, feature = "emission"))]

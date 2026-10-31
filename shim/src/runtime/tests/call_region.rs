@@ -51,7 +51,7 @@ fn program(multiple: bool, register: u8, stack_return: bool) -> Vec<u32> {
     }
 }
 
-fn publish(arena: &mut Arena, artifact: Artifact) -> Executable {
+fn publish(arena: &mut Arena, artifact: Artifact) -> Arc<Executable> {
     arena.publish(Arc::new(artifact)).unwrap()
 }
 

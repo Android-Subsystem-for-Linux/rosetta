@@ -1,15 +1,15 @@
-//! 一次原生入场跨真实源码产物；cache 只借用由夹具强持有的目标。
+//! 一次原生入场跨真实源码产物；跳转表只借用由夹具强持有的目标。
 mod calls;
 mod child;
 mod control;
 mod fixture;
 mod misses;
+mod owners;
 mod publication;
 mod recovery;
-mod session;
 
 use super::*;
-use crate::runtime::{NativeCache, files::Table, memory::AddressSpace};
+use crate::runtime::{JumpTables, files::Table, memory::AddressSpace};
 use fixture::Fixture;
 use std::os::fd::OwnedFd;
 

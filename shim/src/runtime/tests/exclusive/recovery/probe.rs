@@ -38,7 +38,7 @@ impl Probe {
         unsafe { (self.address() as *mut u64).write(INITIAL) };
     }
 
-    pub fn publish(&mut self, artifact: Artifact) -> Executable {
+    pub fn publish(&mut self, artifact: Artifact) -> Arc<Executable> {
         self.arena.publish(Arc::new(artifact)).unwrap()
     }
 

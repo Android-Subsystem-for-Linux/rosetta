@@ -5,13 +5,34 @@ use std::{
     io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     ptr::NonNull,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 pub(super) struct Mapping {
     pub(super) write: NonNull<libc::c_void>,
     pub(super) execute: NonNull<libc::c_void>,
     pub(super) bytes: usize,
+    owners: Owners,
+}
+
+/// 已发布产物按起点升序的登记表：信号处理按宿主 PC 二分找回所在产物，
+/// 生成码不在产物间切换时记录当前产物（对应 Box64 的
+/// FindDynablockFromNativeAddress）。只由 Arena 在 &mut 下追加，先写项再以
+/// Release 发布长度；整体回收在排空全部执行者后截断。
+struct Owners {
+    entries: NonNull<Owner>,
+    capacity: usize,
+    len: AtomicUsize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Owner {
+    start: usize,
+    executable: *const Executable,
 }
 
 // 写视图只由唯一 Arena 在 &mut self 下追加访问，执行者只能观察已发布
@@ -98,15 +119,29 @@ impl Arena {
             }
             return Err(error);
         }
+        let owners = match Owners::new(budget / Self::ALIGN) {
+            Ok(owners) => owners,
+            Err(error) => {
+                unsafe {
+                    libc::munmap(write, budget);
+                    libc::munmap(execute, budget);
+                }
+                return Err(error);
+            }
+        };
         Ok(Self {
             mapping: Arc::new(Mapping {
                 write: NonNull::new(write).expect("mmap write address"),
                 execute: NonNull::new(execute).expect("mmap execute address"),
                 bytes: budget,
+                owners,
             }),
             used: 0,
         })
     }
+
+    /// 产物起点对齐；登记表容量按最小产物占用预留。
+    const ALIGN: usize = 16;
 
     pub fn remaining(&self) -> usize {
         self.mapping.bytes - self.used
@@ -125,10 +160,12 @@ impl Arena {
     /// Executable 句柄只保持映射，不得再交给执行线程。
     pub(super) unsafe fn rewind(&mut self, mark: usize) {
         assert!(mark <= self.used, "rewind beyond the published end");
+        self.mapping.owners.truncate(mark);
         self.used = mark;
     }
 
-    pub fn publish(&mut self, artifact: Arc<Artifact>) -> io::Result<Executable> {
+    /// 发布并登记产物；返回的 Arc 地址就是信号处理找回的产物。
+    pub fn publish(&mut self, artifact: Arc<Artifact>) -> io::Result<Arc<Executable>> {
         // Executable 的唯一构造口。条件、系统 HWCAP 和发布后的产物均不变，
         // 因而无需在每次 run 或每条 guest 指令里重复校验。
         artifact
@@ -137,10 +174,10 @@ impl Arena {
             .map_err(|error| io::Error::new(io::ErrorKind::Unsupported, error))?;
         let length = artifact.code().len();
         let consumed = length
-            .checked_add(15)
-            .map(|n| n & !15)
+            .checked_add(Self::ALIGN - 1)
+            .map(|n| n & !(Self::ALIGN - 1))
             .ok_or_else(|| io::Error::other("code size overflow"))?;
-        if consumed > self.remaining() {
+        if consumed > self.remaining() || self.mapping.owners.full() {
             return Err(io::Error::new(
                 io::ErrorKind::OutOfMemory,
                 "code arena exhausted",
@@ -155,7 +192,90 @@ impl Arena {
             asm::publish(write, execute, length);
         }
         self.used += consumed;
-        Ok(Executable::new(artifact, Arc::clone(&self.mapping), offset))
+        let executable = Arc::new(Executable::new(artifact, Arc::clone(&self.mapping), offset));
+        // SAFETY: 只有本 Arena 在 &mut 下追加；起点严格递增。
+        unsafe { self.mapping.owners.push(offset, Arc::as_ptr(&executable)) };
+        Ok(executable)
+    }
+}
+
+impl Mapping {
+    /// 宿主 PC 所在的已发布产物及其代码内偏移。
+    ///
+    /// # Safety
+    /// 调用方正在执行该产物（或持有其 Arc），因而登记的 Executable 仍存活。
+    pub(super) unsafe fn owner(&self, pc: u64) -> Option<(&Executable, u32)> {
+        let offset = usize::try_from(pc.checked_sub(self.execute.as_ptr() as u64)?).ok()?;
+        if offset >= self.bytes {
+            return None;
+        }
+        let owner = self.owners.find(offset)?;
+        // SAFETY: 见函数前提；登记项只指向本映射中的产物。
+        let executable = unsafe { &*owner.executable };
+        let inside = offset - owner.start;
+        (inside < executable.artifact.code().len()).then_some((executable, inside as u32))
+    }
+}
+
+impl Owners {
+    fn new(capacity: usize) -> io::Result<Self> {
+        let address = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                capacity * size_of::<Owner>(),
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                -1,
+                0,
+            )
+        };
+        if address == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            entries: NonNull::new(address.cast()).expect("mmap owners address"),
+            capacity,
+            len: AtomicUsize::new(0),
+        })
+    }
+
+    fn full(&self) -> bool {
+        self.len.load(Ordering::Relaxed) == self.capacity
+    }
+
+    /// # Safety
+    /// 唯一写者，start 大于全部已登记起点，且未满。
+    unsafe fn push(&self, start: usize, executable: *const Executable) {
+        let len = self.len.load(Ordering::Relaxed);
+        assert!(len < self.capacity, "owner table full");
+        // SAFETY: len 之后的项尚未发布，读者看不到这次写入。
+        unsafe {
+            self.entries
+                .as_ptr()
+                .add(len)
+                .write(Owner { start, executable })
+        };
+        self.len.store(len + 1, Ordering::Release);
+    }
+
+    fn published(&self) -> &[Owner] {
+        let len = self.len.load(Ordering::Acquire);
+        // SAFETY: 前 len 项已完整写入并经 Release 发布。
+        unsafe { std::slice::from_raw_parts(self.entries.as_ptr(), len) }
+    }
+
+    fn find(&self, offset: usize) -> Option<Owner> {
+        let owners = self.published();
+        let index = owners
+            .partition_point(|owner| owner.start <= offset)
+            .checked_sub(1)?;
+        Some(owners[index])
+    }
+
+    /// 起点不小于 mark 的产物都已撤销且没有执行者。
+    fn truncate(&self, mark: usize) {
+        let keep = self.published().partition_point(|owner| owner.start < mark);
+        self.len.store(keep, Ordering::Release);
     }
 }
 
@@ -164,6 +284,10 @@ impl Drop for Mapping {
         unsafe {
             libc::munmap(self.write.as_ptr(), self.bytes);
             libc::munmap(self.execute.as_ptr(), self.bytes);
+            libc::munmap(
+                self.owners.entries.as_ptr().cast(),
+                self.owners.capacity * size_of::<Owner>(),
+            );
         }
     }
 }

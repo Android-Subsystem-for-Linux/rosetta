@@ -111,8 +111,8 @@ fn future_bad_instructions_are_typed_only_at_their_true_pc() {
 }
 
 #[test]
-fn calls_indirect_control_and_instruction_sync_stay_cold() {
-    for instruction in [0x9400_0001, 0xd61f_0200, RET, 0xd400_0001, 0xd503_3fdf] {
+fn calls_and_indirect_control_stay_cold() {
+    for instruction in [0x9400_0001, 0xd61f_0200, RET, 0xd400_0001] {
         let block = complete(0x1000, &[instruction, NOP, RET]);
         assert_eq!(block.instructions().len(), 1, "{instruction:08x}");
         assert_eq!(block.source().byte_len(), 4);
@@ -121,8 +121,10 @@ fn calls_indirect_control_and_instruction_sync_stay_cold() {
 }
 
 #[test]
-fn instruction_cache_invalidation_continues_the_region() {
-    let block = complete(0x1000, &[0xd50b_7520, NOP, RET]);
-    assert_eq!(block.instructions().len(), 3);
-    assert_eq!(block.source().byte_len(), 12);
+fn instruction_maintenance_and_synchronization_continue_the_region() {
+    for maintenance in [0xd50b_7520, 0xd503_3fdf] {
+        let block = complete(0x1000, &[maintenance, NOP, RET]);
+        assert_eq!(block.instructions().len(), 3, "{maintenance:08x}");
+        assert_eq!(block.source().byte_len(), 12);
+    }
 }

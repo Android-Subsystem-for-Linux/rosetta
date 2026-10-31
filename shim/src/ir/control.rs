@@ -25,7 +25,6 @@ pub enum ExitKind {
     Call,
     Return,
     Syscall,
-    InstructionSync,
     /// A64 访存使用未按 16 字节对齐的逻辑 SP，冷出口转为 SIGBUS。
     StackAlignment,
     /// A64 guest 不具备源指令要求的特性，保留原 PC 并报告 SIGILL。
@@ -79,7 +78,6 @@ impl ExitKind {
             Self::Call => (2, 0),
             Self::Return => (3, 0),
             Self::Syscall => (4, 0),
-            Self::InstructionSync => (5, 0),
             Self::StackAlignment => (6, 0),
             Self::UndefinedInstruction => (7, 0),
             Self::UnsupportedInstruction => (9, 0),
@@ -116,7 +114,6 @@ impl ExitKind {
             2 => Self::Call,
             3 => Self::Return,
             4 => Self::Syscall,
-            5 => Self::InstructionSync,
             6 => Self::StackAlignment,
             7 => Self::UndefinedInstruction,
             8 => Self::CacheSync,
@@ -142,7 +139,7 @@ impl ExitKind {
         };
         let length = (value >> 8) as u8;
         if length > 15
-            || (matches!(kind, Self::Syscall | Self::InstructionSync) && length == 0)
+            || (kind == Self::Syscall && length == 0)
             || (matches!(
                 kind,
                 Self::X64GeneralProtection
@@ -173,7 +170,7 @@ impl ExitKind {
 
     pub fn recover_pc(value: u64, next: u64) -> Result<u64, InvalidExit> {
         let (kind, length) = Self::decode(value)?;
-        Ok(if matches!(kind, Self::Syscall | Self::InstructionSync) {
+        Ok(if kind == Self::Syscall {
             next.wrapping_sub(u64::from(length))
         } else {
             next

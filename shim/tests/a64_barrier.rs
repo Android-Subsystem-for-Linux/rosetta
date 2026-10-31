@@ -41,14 +41,8 @@ fn barriers_keep_all_crm_options_and_real_native_instructions() {
                 .iter()
                 .find(|point| point.start <= 4 && 4 < point.end)
                 .unwrap();
-            assert_eq!(
-                after.pc,
-                Pc::Guest(if kind == BarrierOp::Isb {
-                    0x1000
-                } else {
-                    0x1004
-                })
-            );
+            // ISB 不再离场：代码修改只在 IC IVAU 处发现。
+            assert_eq!(after.pc, Pc::Guest(0x1004));
         }
     }
 }

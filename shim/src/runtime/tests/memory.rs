@@ -87,7 +87,7 @@ impl Harness {
         .unwrap()
     }
 
-    fn publish(&mut self, word: u32, artifact: Artifact) -> Executable {
+    fn publish(&mut self, word: u32, artifact: Artifact) -> Arc<Executable> {
         use std::fmt::Write;
         writeln!(
             self.points,

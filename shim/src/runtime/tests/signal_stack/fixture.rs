@@ -53,7 +53,7 @@ impl Fixture {
         assert!(contents.iter().all(|byte| *byte == 0x5d));
     }
 
-    pub fn trapping_code() -> Executable {
+    pub fn trapping_code() -> Arc<Executable> {
         let bytes = 0x9b1b_7230u32.to_le_bytes();
         let source = Source::new(Isa::A64, 0x1000, &bytes[..]).unwrap();
         let artifact = Compiler::compile(source, super::super::target()).unwrap();

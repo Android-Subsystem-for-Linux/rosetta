@@ -4,12 +4,12 @@ mod fault;
 use super::*;
 use crate::{
     frontend::{Block, DecodeError, Scan},
-    runtime::{Executable, ExecutionThread, Fault, NativeCache, Stop},
+    runtime::{Executable, ExecutionThread, Fault, JumpTables, Stop},
     source::{Isa, Source},
 };
 
 pub(super) enum Entry {
-    Code(Arc<Executable>, u64, Arc<NativeCache>),
+    Code(Arc<Executable>, u64, Arc<JumpTables>),
     Event(Stop),
     Retry,
     /// 代码区满额：在写许可下整体回收后重试。
@@ -59,12 +59,12 @@ impl State {
             && let Some(step) = self.single_step(&space, &mut code, pc)?
         {
             return Ok(match step {
-                Some(executable) => Entry::Code(executable, base, code.native_cache()),
+                Some(executable) => Entry::Code(executable, base, code.tables()),
                 None => Entry::Full,
             });
         }
         if let Some(current) = Self::admitted(&mut space, &mut code, pc, isa)? {
-            return Ok(Entry::Code(current, base, code.native_cache()));
+            return Ok(Entry::Code(current, base, code.tables()));
         }
         let (target, revision) = (code.target, code.revision());
         drop(code);
@@ -111,7 +111,7 @@ impl State {
             return Ok(Entry::Retry);
         }
         if let Some(current) = Self::admitted(&mut space, &mut code, pc, isa)? {
-            return Ok(Entry::Code(current, base, code.native_cache()));
+            return Ok(Entry::Code(current, base, code.tables()));
         }
         if isa.watches_code_writes() {
             // 先去掉写权限再核对字节：其后的写入必然故障，此前的写入由核对发现。
@@ -135,21 +135,26 @@ impl State {
             }
             result => result?,
         };
-        code.admit_native(&executable);
-        Ok(Entry::Code(executable, base, code.native_cache()))
+        code.admit_native(&executable)?;
+        Ok(Entry::Code(executable, base, code.tables()))
     }
 
-    /// 目录中的产物仍成立时准入并返回。需要写监视的来源页先去掉写权限，
-    /// 再由 validate 核对字节；来源已变的产物在此撤销，其他线程不必等待。
+    /// 目录中的产物仍成立时准入并返回。仍在跳转表中的产物自准入以来没有
+    /// 失效事件，直接使用；其余的先对需要写监视的来源页去写，再由 validate
+    /// 核对字节，来源已变的在此撤销，其他线程不必等待。
     fn admitted(
         space: &mut AddressSpace,
         code: &mut Code,
         pc: u64,
         isa: Isa,
     ) -> io::Result<Option<Arc<Executable>>> {
-        if isa.watches_code_writes()
-            && let Some(current) = code.get(pc, isa)
-        {
+        let Some(current) = code.get(pc, isa) else {
+            return Ok(None);
+        };
+        if code.is_admitted(&current) {
+            return Ok(Some(current));
+        }
+        if isa.watches_code_writes() {
             for segment in current.artifact().source().segments() {
                 space.watch_code(segment.start()..segment.end())?;
             }
@@ -157,7 +162,7 @@ impl State {
         // native 已放行同步信号并登记执行线程；permit 与 AS 锁稳定映射。
         let current = unsafe { code.validate(space, pc, isa) };
         if let Some(current) = &current {
-            code.admit_native(current);
+            code.admit_native(current)?;
         }
         Ok(current)
     }

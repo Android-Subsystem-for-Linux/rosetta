@@ -18,7 +18,7 @@ pub(super) struct Case {
 }
 
 impl Case {
-    pub(super) fn all() -> [Self; 8] {
+    pub(super) fn all() -> [Self; 7] {
         [
             Self {
                 name: "nop",
@@ -64,12 +64,6 @@ impl Case {
                 word: 0xd400_0001,
                 effect: Effect::None,
                 kind: ExitKind::Syscall,
-            },
-            Self {
-                name: "isb",
-                word: 0xd503_3fdf,
-                effect: Effect::None,
-                kind: ExitKind::InstructionSync,
             },
             Self {
                 name: "external-branch",

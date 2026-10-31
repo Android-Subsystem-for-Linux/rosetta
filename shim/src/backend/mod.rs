@@ -122,6 +122,16 @@ impl Compiler {
         self.checkpoint_raw(pc, layout, memory);
     }
 
+    /// 出口在 leave_aliases 之后：现场已是规范 bank，不叠加区域别名的基础布局。
+    fn checkpoint_exit(&mut self, pc: Pc) {
+        let pc = match self.mmx_pc {
+            Some(pc) => Pc::Guest(pc),
+            None => pc,
+        };
+        let pc = self.vector_state.checkpoint_pc(pc);
+        self.checkpoint_raw(pc, 0, false);
+    }
+
     fn checkpoint_raw(&mut self, pc: Pc, layout: u32, memory: bool) {
         let clear_vectors = self.vector_state.clear_vectors(pc);
         if self.active_pc == pc

@@ -102,7 +102,7 @@ impl Kernel {
         isa: Isa,
         arena: &mut Arena,
         directory: &std::path::Path,
-    ) -> Executable {
+    ) -> Arc<Executable> {
         let bytes = self.native_source();
         let start = bytes.as_ptr() as usize;
         let end = start + bytes.len();

@@ -1,33 +1,15 @@
 //! 宿主 ABI 与固定寄存器契约；偏移从 Rust 布局生成。
-use super::native::{NativeCache, NativeEntry, NativeSegment};
 use crate::state::{Frame, NativeControl};
 
-// 正常 A64 仅返回 NZCV/DIT，x64 返回零；此值只表示原生入场被取消。
 pub(super) const INTERRUPTED: u64 = u64::MAX;
 const _: () = assert!(super::abi::SYSMSG__THREAD_STATE_NONE == 0);
-// Dispatcher LDP loads these adjacent fields as one pair.
-const _: () = assert!(NativeSegment::EXPECTED == NativeSegment::START + 8);
 
 core::arch::global_asm!(concat!(include_str!("asm/macros.S"), include_str!("asm/entry.S")),
 host_sp = const Frame::HOST_SP, entry = const Frame::ENTRY, fpcr = const Frame::FPCR, fpsr = const Frame::FPSR, flags = const Frame::FLAGS, q = const Frame::Q, isa = const Frame::ISA, deferred = const Frame::DEFERRED, window_base = const Frame::WINDOW_BASE,
-sp = const Frame::SP, control = const Frame::CONTROL,
-control_pending = const NativeControl::PENDING, control_message = const NativeControl::MESSAGE, message_prep = const super::abi::SYSMSG__THREAD_STATE_PREP,
+sp = const Frame::SP, control = const Frame::CONTROL, pending = const Frame::PENDING,
+control_message = const NativeControl::MESSAGE, message_prep = const super::abi::SYSMSG__THREAD_STATE_PREP,
 );
-// One input text section keeps the private compare call in range without a
-// linker veneer that could overwrite its x16/x17 descriptor/cursor contract.
-core::arch::global_asm!(concat!(include_str!("asm/source.S"), include_str!("asm/dispatch.S")),
-frame_pc = const Frame::PC, frame_entry = const Frame::ENTRY,
-control_cache = const NativeControl::CACHE, control_current = const NativeControl::CURRENT,
-control_seen = const NativeControl::SEEN, control_stamps = const NativeControl::STAMPS,
-control_slots = const NativeControl::SLOTS,
-control_session = const NativeControl::SESSION, control_scratch = const NativeControl::SCRATCH,
-cache_slot_bits = const NativeCache::SLOT_BITS,
-cache_epoch = const NativeCache::EPOCH, native_pc = const NativeEntry::PC,
-native_chain_pc = const NativeEntry::CHAIN_PC, native_segments = const NativeEntry::SEGMENTS,
-native_count = const NativeEntry::COUNT, segment_size = const NativeSegment::SIZE,
-segment_start = const NativeSegment::START, segment_length = const NativeSegment::LENGTH,
-executable_native = const super::Executable::NATIVE_OFFSET,
-);
+core::arch::global_asm!(include_str!("asm/source.S"));
 
 unsafe extern "C" {
     fn shim_enter(frame: *mut Frame, code: u64, control: *const NativeControl) -> u64;
@@ -45,11 +27,6 @@ unsafe extern "C" {
     fn shim_source_load1();
     fn shim_source_probe4();
     fn shim_source_unreadable();
-    fn shim_native_dispatch();
-}
-
-pub(super) fn dispatch_address() -> u64 {
-    shim_native_dispatch as *const () as u64
 }
 
 /// Signal actions must be installed and synchronous SEGV/BUS deliverable on this

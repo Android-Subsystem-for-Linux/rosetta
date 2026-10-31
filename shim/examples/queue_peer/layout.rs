@@ -76,7 +76,7 @@ impl Layout {
         })
     }
 
-    pub fn prepare(&self) -> io::Result<(AddressSpace, Arc<FileResource>, Executable)> {
+    pub fn prepare(&self) -> io::Result<(AddressSpace, Arc<FileResource>, Arc<Executable>)> {
         let file = Arc::new(unsafe { OwnedFd::from_raw_fd(3) });
         let table = Arc::new(Table::seeded(10, 1, file)?);
         let resource = table.get(10)?;

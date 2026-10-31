@@ -1,7 +1,7 @@
 use super::*;
 
 impl Case {
-    pub fn compile(self) -> Executable {
+    pub fn compile(self) -> Arc<Executable> {
         let bytes = match (self.isa, self.segment) {
             (Isa::A64, Segment::Artifact) => 0x1400_0000u32.to_le_bytes().to_vec(),
             (Isa::X64, Segment::Artifact) => vec![0xeb, 0xfe],
@@ -21,7 +21,7 @@ impl Case {
         code
     }
 
-    pub fn nop(self) -> Executable {
+    pub fn nop(self) -> Arc<Executable> {
         let bytes = if self.isa == Isa::A64 {
             0xd503_201fu32.to_le_bytes().to_vec()
         } else {
@@ -32,7 +32,7 @@ impl Case {
         code
     }
 
-    fn build(self, pc: u64, bytes: &[u8]) -> Executable {
+    fn build(self, pc: u64, bytes: &[u8]) -> Arc<Executable> {
         let features =
             crate::target::A64Features::new(matches!(self.mode, Mode::Dit { .. }), false);
         let target = crate::target::Target::new(features, features)

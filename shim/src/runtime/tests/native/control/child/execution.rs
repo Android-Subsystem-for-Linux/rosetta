@@ -15,13 +15,13 @@ impl Program {
         let Fixture {
             thread,
             control,
-            cache,
+            tables,
             arena,
             owners,
             space,
             ..
         } = fixture;
-        let native = &**cache;
+        let native = &*tables;
         let control = &*control;
         let mut invoke = || {
             let permit = control.enter().unwrap().unwrap();
@@ -67,14 +67,15 @@ impl Program {
                     std::thread::yield_now();
                 }
                 capture(&artifact);
-                let target = Arc::new(arena.publish(Arc::new(artifact)).unwrap());
-                native.record_publication();
+                let target = arena.publish(Arc::new(artifact)).unwrap();
                 owners.push(Arc::clone(&target));
                 let permit = control.enter().unwrap().unwrap();
                 for segment in target.artifact().source().segments() {
                     assert!(unsafe { space.matches_code(segment.start(), segment.bytes()) });
                 }
-                unsafe { native.admit(&target) };
+                native
+                    .insert(Isa::A64, target.artifact().entry(), target.native_entry())
+                    .unwrap();
                 drop(permit);
                 ready.store(1, Ordering::Release);
             });

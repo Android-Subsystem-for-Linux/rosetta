@@ -1,9 +1,9 @@
-//! 普通 A64 的跨产物出口与目标 prefix；只保存相对标签，不持运行时指针。
+//! 跨产物出口的内联查表；只保存相对标签，不持运行时指针。
 use crate::{
     backend::{CompileError, Compiler},
     ir::ExitKind,
     recovery::Pc,
-    state::{Frame, NativeControl},
+    state::{Frame, JumpLayout},
 };
 use dynasm::dynasm;
 use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi, VecAssembler, aarch64::Aarch64Relocation};
@@ -11,36 +11,78 @@ use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi, VecAssembler, aarch64::A
 #[cfg(test)]
 mod tests;
 
+/// 跳转表指向产物入口本身：查表命中与 Rust 入场看到同一规范现场。生成码中
+/// 的每个 PC 都在某个产物内，控制通知总能按该产物的恢复点精确离场，入口
+/// 不需要待处理检查。
 pub(in crate::backend) struct NativeLabels {
     pub(in crate::backend) entry: DynamicLabel,
-    exit: DynamicLabel,
-    prefix: DynamicLabel,
 }
 
 impl NativeLabels {
     pub(in crate::backend) fn new(code: &mut VecAssembler<Aarch64Relocation>) -> Self {
         Self {
             entry: code.new_dynamic_label(),
-            exit: code.new_dynamic_label(),
-            prefix: code.new_dynamic_label(),
         }
     }
 }
 
 impl Compiler {
-    pub(super) fn native_exit(&mut self, kind: ExitKind) {
-        let target = match &self.native {
-            Some(native)
-                if matches!(
-                    kind,
-                    ExitKind::Jump | ExitKind::Call | ExitKind::Return | ExitKind::Fallthrough
-                ) =>
-            {
-                native.exit
+    /// 可衔接的出口：目标已写入 Frame.pc（target 为编译期已知时同值），
+    /// 规范现场已恢复。按 Frame.table 两级查表，命中直接跳到目标入口；
+    /// 未命中或 Frame.table 为 0 时才写出口类型回 Rust。全程不改写 NZCV 与向量寄存器，
+    /// 只用 x16/x17。对应 Box64 jump_to_next 的跳转表查找。
+    pub(super) fn native_exit(&mut self, kind: ExitKind, length: u8, target: Option<u64>) {
+        let chainable = self.native.is_some()
+            && matches!(
+                kind,
+                ExitKind::Jump | ExitKind::Call | ExitKind::Return | ExitKind::Fallthrough
+            );
+        if !chainable {
+            self.constant(17, kind.encode(length));
+            self.store64(17, Frame::EXIT);
+            let stop = self.stop;
+            dynasm!(self.code; .arch aarch64; b =>stop);
+            return;
+        }
+        let miss = self.code.new_dynamic_label();
+        self.load64(17, Frame::TABLE);
+        dynasm!(self.code; .arch aarch64; cbz x17, =>miss);
+        match target {
+            Some(pc) if pc >> JumpLayout::GUEST_BITS == 0 => {
+                self.constant(16, JumpLayout::root_index(pc) as u64 * 8);
+                dynasm!(self.code; .arch aarch64; ldr x17, [x17, x16]; cbz x17, =>miss);
+                self.constant(16, JumpLayout::leaf_index(self.isa, pc) as u64 * 8);
+                dynasm!(self.code; .arch aarch64; ldr x17, [x17, x16]; cbz x17, =>miss);
             }
-            _ => self.stop,
-        };
-        dynasm!(self.code; .arch aarch64; b =>target);
+            Some(_) => dynasm!(self.code; .arch aarch64; b =>miss),
+            None => {
+                let (guest, root_shift, root_bits) = (
+                    JumpLayout::GUEST_BITS,
+                    JumpLayout::ROOT_SHIFT,
+                    JumpLayout::ROOT_BITS,
+                );
+                let (leaf_shift, leaf_bits) = (
+                    JumpLayout::leaf_shift(self.isa),
+                    JumpLayout::leaf_bits(self.isa),
+                );
+                // 只有 x16/x17 可用：目标在 Frame.pc，按需重读（转发自刚才的写入）。
+                self.load64(16, Frame::PC);
+                dynasm!(self.code; .arch aarch64; lsr x16, x16, guest; cbnz x16, =>miss);
+                self.load64(16, Frame::PC);
+                dynasm!(self.code; .arch aarch64;
+                    ubfx x16, x16, root_shift, root_bits;
+                    ldr x17, [x17, x16, lsl 3]; cbz x17, =>miss);
+                self.load64(16, Frame::PC);
+                dynasm!(self.code; .arch aarch64;
+                    ubfx x16, x16, leaf_shift, leaf_bits;
+                    ldr x17, [x17, x16, lsl 3]; cbz x17, =>miss);
+            }
+        }
+        dynasm!(self.code; .arch aarch64; br x17; =>miss);
+        self.constant(17, kind.encode(length));
+        self.store64(17, Frame::EXIT);
+        let stop = self.stop;
+        dynasm!(self.code; .arch aarch64; b =>stop);
     }
 
     pub(in crate::backend) fn chain_offset(&self) -> Result<Option<u32>, CompileError> {
@@ -49,50 +91,18 @@ impl Compiler {
             .map(|native| {
                 self.code
                     .labels()
-                    .resolve_dynamic(native.prefix)
+                    .resolve_dynamic(native.entry)
                     .map(|offset| offset.0 as u32)
                     .map_err(|error| CompileError::Relocation(error.to_string()))
             })
             .transpose()
     }
 
-    pub(in crate::backend) fn finish_native(&mut self, entry_pc: u64) {
+    pub(in crate::backend) fn finish_native(&mut self) {
         let stop = self.stop;
-        let control = Frame::CONTROL;
         let host_entry = Frame::ENTRY;
         self.checkpoint_raw(Pc::Exit, 0, false);
-        if let Some(native) = &self.native {
-            let exit = native.exit;
-            let dispatch = NativeControl::DISPATCH as u32;
-            self.code.dynamic_label(exit);
-            // Raw entry probes may supply no Control; a zero dispatcher is the
-            // explicit no-catalog path and Frame.ENTRY stays shim_leave. The
-            // dispatcher receives this call's Control in x16.
-            dynasm!(self.code; .arch aarch64;
-                ldr x16, [x28, control]; cbz x16, =>stop;
-                ldr x17, [x16, dispatch]; cbz x17, =>stop; br x17);
-        }
         self.code.dynamic_label(stop);
         dynasm!(self.code; .arch aarch64; ldr x17, [x28, host_entry]; br x17);
-        if let Some(native) = &self.native {
-            let (entry, prefix) = (native.entry, native.prefix);
-            let pending = self.code.new_dynamic_label();
-            let pending_offset = NativeControl::PENDING as u32;
-            // Dispatcher has published this owner and restored the canonical
-            // live bank. Never merge the source alias recovery layout here.
-            self.checkpoint_raw(Pc::Guest(entry_pc), 0, false);
-            self.code.dynamic_label(prefix);
-            self.code.push_u32(0xd503_24df); // hint #38 / BTI jc, target of BR.
-            // x16 is the dispatcher's Control. Only this thread's signal handler
-            // sets pending, so program order already orders the plain load.
-            dynasm!(self.code; .arch aarch64;
-                ldr x16, [x16, pending_offset]; ldr w16, [x16];
-                cbnz w16, =>pending; b =>entry; =>pending);
-            // Frame.pc already contains the captured destination; preserve it
-            // and the sticky pending word, then let shim_leave save the full bank.
-            self.constant(17, ExitKind::Jump.encode(0));
-            self.store64(17, Frame::EXIT);
-            dynasm!(self.code; .arch aarch64; b =>stop);
-        }
     }
 }

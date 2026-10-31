@@ -88,7 +88,7 @@ fn real_load_store_faults_retain_native_esr_and_allow_same_thread_retry() {
     assert_eq!(unsafe { libc::munmap(mapping, page) }, 0);
 }
 
-fn checked_access(source: u32, expected: u32) -> (Executable, u64) {
+fn checked_access(source: u32, expected: u32) -> (Arc<Executable>, u64) {
     // LDR X1,[X1] keeps its base as the destination, whose value is defined on abort.
     let code = executable(Isa::A64, &source.to_le_bytes());
     let memory: Vec<_> = code

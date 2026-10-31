@@ -9,7 +9,7 @@ impl State {
         let mut space = self.space.lock().expect("hosted address space poisoned");
         let mut code = self.code.lock().expect("hosted code poisoned");
         // 写许可已排空所有执行者；它们的 Executable 句柄随许可一同释放。
-        unsafe { code.flush() };
+        unsafe { code.flush() }?;
         space.unwatch_all()?;
         drop(code);
         drop(space);
@@ -45,6 +45,41 @@ impl State {
         // 正在编译该页来源的线程须按新字节重试。
         code.synchronized()?;
         Ok(Some(page))
+    }
+
+    /// A64 syscall 号：Sentry 经自己的映射把数据写入 guest 给定缓冲，不经过
+    /// 执行端的写保护。x64 syscall 由 x64rt 以同一 A64 号发出。
+    pub(super) fn writes_user_buffers(number: u64) -> bool {
+        matches!(
+            number as libc::c_long,
+            libc::SYS_read
+                | libc::SYS_readv
+                | libc::SYS_pread64
+                | libc::SYS_preadv
+                | libc::SYS_preadv2
+                | libc::SYS_recvfrom
+                | libc::SYS_recvmsg
+                | libc::SYS_recvmmsg
+                | libc::SYS_process_vm_readv
+        )
+    }
+
+    /// Sentry 可能写过 x64 监视页：撤下这些页上产物的准入，下次入场按实际
+    /// 字节重验。A64 程序按架构规则会对写入的代码执行 IC。
+    pub(super) fn sentry_writes(&self) -> io::Result<()> {
+        let pages = self
+            .space
+            .lock()
+            .expect("hosted address space poisoned")
+            .watched_pages();
+        if pages.is_empty() {
+            return Ok(());
+        }
+        let code = self.code.lock().expect("hosted code poisoned");
+        for page in pages {
+            code.unadmit(page..page + AddressSpace::PAGE_SIZE);
+        }
+        Ok(())
     }
 
     /// Guest 与宿主使用相同 cache 几何；页对齐平移须保留所有行/清零块边界。

@@ -31,6 +31,11 @@ fn ordinary_loop_keeps_complete_state_after_literal_and_instruction_changes() {
         fixture.memory.write(CODE_FILE + 12, round as u32);
         let step = if round == 3 {
             fixture.memory.words(CODE_FILE + 4, &[0x9100_1442]); // ADD x2,#5.
+            // 宿主侧改写不经过 guest IC；按约定由映射编辑通知代码变化。
+            assert_eq!(
+                fixture.request(libc::SYS_mprotect, [FIRST, PAGE, RX as u64, 0, 0, 0]),
+                0
+            );
             5
         } else {
             3
