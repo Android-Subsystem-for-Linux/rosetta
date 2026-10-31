@@ -30,11 +30,9 @@ impl Compiler {
                     return Ok(());
                 }
                 self.x64_stack_write_probe(instruction, 1);
-                dynasm!(self.code; .arch aarch64; dmb ish);
                 self.checkpoint(Pc::Guest(instruction.pc), 0, true);
                 dynasm!(self.code; .arch aarch64; strb w23, [x16]);
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
             }
             _ => return Err(CompileError::Register),
         }
@@ -109,7 +107,6 @@ impl Compiler {
         if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
             return Ok(false);
         }
-        dynasm!(self.code; .arch aarch64; dmb ish);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         match width {
             Width::Half => dynasm!(self.code; .arch aarch64; ldrh w23, [x16]),
@@ -129,7 +126,6 @@ impl Compiler {
                 },
             }],
         );
-        dynasm!(self.code; .arch aarch64; dmb ish);
         Ok(true)
     }
 

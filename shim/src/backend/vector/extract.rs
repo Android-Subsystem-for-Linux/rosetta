@@ -63,7 +63,6 @@ impl Compiler {
             return Ok(());
         }
         self.x64_write_probe(instruction, bytes, false);
-        dynasm!(self.code; .arch aarch64; dmb ish);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         match width {
             Width::Byte => dynasm!(self.code; .arch aarch64; strb w23, [x16]),
@@ -72,7 +71,6 @@ impl Compiler {
             Width::Double => dynasm!(self.code; .arch aarch64; str x23, [x16]),
         }
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-        dynasm!(self.code; .arch aarch64; dmb ish);
         Ok(())
     }
 }

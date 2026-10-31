@@ -2,7 +2,6 @@
 
 use super::{Access, CompileError, Compiler};
 use crate::{ir::*, recovery::Pc};
-use dynasm::dynasm;
 use dynasmrt::DynasmApi;
 
 impl Compiler {
@@ -13,7 +12,6 @@ impl Compiler {
         registers: SimdRegisters,
         address: MemoryAddress,
         width: SimdWidth,
-        ordering: Ordering,
     ) -> Result<(), CompileError> {
         let load = u32::from(direction == MemoryDirection::Load);
         let bytes = width.bytes();
@@ -61,9 +59,6 @@ impl Compiler {
                 (operand, fields)
             }
         };
-        if ordering == Ordering::X64Tso {
-            dynasm!(self.code; .arch aarch64; dmb ish);
-        }
         let layout = self.access_layout(Vec::new(), &operand);
         self.checkpoint(Pc::Guest(instruction.pc), layout, true);
         // 成对指令保留一次原生 LDP/STP，不拆成两次独立 guest 访存。
@@ -72,9 +67,6 @@ impl Compiler {
         // 不另造向量 shadow。成功后的信号恢复不重新读取 guest 内存。
         let mut bindings: Vec<_> = operand.committed_bindings().collect();
         self.memory_checkpoint(instruction, &bindings);
-        if ordering == Ordering::X64Tso {
-            dynasm!(self.code; .arch aarch64; dmb ish);
-        }
         self.commit_base(instruction, &operand, &mut bindings)
     }
 }

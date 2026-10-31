@@ -75,8 +75,8 @@ impl Compiler {
         kind: BarrierOp,
         option: u8,
     ) -> Result<(), CompileError> {
-        if self.isa != Isa::A64 || option > 15 {
-            return Err(CompileError::Unsupported("A64 barrier option"));
+        if option > 15 {
+            return Err(CompileError::Unsupported("barrier option"));
         }
         let word = match kind {
             BarrierOp::Dmb => 0xd503_30bf,

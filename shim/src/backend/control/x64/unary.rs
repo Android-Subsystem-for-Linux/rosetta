@@ -32,7 +32,7 @@ impl Compiler {
                 if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
                     return Ok(());
                 }
-                dynasm!(self.code; .arch aarch64; mov x24, x16; dmb ish);
+                dynasm!(self.code; .arch aarch64; mov x24, x16);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
                 match width {
                     Width::Byte => dynasm!(self.code; .arch aarch64; ldrb w23, [x24]),
@@ -41,11 +41,9 @@ impl Compiler {
                     Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x24]),
                 }
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
                 self.x64_unary_value(kind, width)?;
                 dynasm!(self.code; .arch aarch64; mov x16, x24);
                 self.x64_write_probe(instruction, width.bits() / 8, true);
-                dynasm!(self.code; .arch aarch64; dmb ish);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
                 let source = if kind == UnaryKind::Not { 23 } else { 21 };
                 match width {
@@ -55,7 +53,6 @@ impl Compiler {
                     Width::Double => dynasm!(self.code; .arch aarch64; str X(source), [x24]),
                 }
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
             }
             _ => return Err(CompileError::Register),
         }

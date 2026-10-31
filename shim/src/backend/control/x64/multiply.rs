@@ -66,7 +66,6 @@ impl Compiler {
                 if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
                     return Ok(false);
                 }
-                dynasm!(self.code; .arch aarch64; dmb ish);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
                 match width {
                     Width::Byte => dynasm!(self.code; .arch aarch64; ldrb W(scratch), [x16]),
@@ -75,7 +74,6 @@ impl Compiler {
                     Width::Double => dynasm!(self.code; .arch aarch64; ldr X(scratch), [x16]),
                 }
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
             }
         }
         Ok(true)

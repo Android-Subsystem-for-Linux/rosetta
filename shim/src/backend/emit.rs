@@ -357,9 +357,8 @@ impl Compiler {
                 registers,
                 address,
                 width,
-                ordering,
                 aligned: _,
-            } => self.simd_memory(instruction, direction, registers, address, width, ordering)?,
+            } => self.simd_memory(instruction, direction, registers, address, width)?,
             Operation::SimdStructure {
                 word,
                 base,

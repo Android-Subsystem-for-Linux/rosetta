@@ -265,7 +265,6 @@ impl Compiler {
             }
             Operand::Memory(address) => {
                 self.x64_bit_test_address(instruction, address, offset, width)?;
-                dynasm!(self.code; .arch aarch64; dmb ish);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
                 match width {
                     Width::Half => dynasm!(self.code; .arch aarch64; ldrh w25, [x16]),
@@ -274,7 +273,6 @@ impl Compiler {
                     Width::Byte => unreachable!("rejected x64 bit test width"),
                 }
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
             }
             _ => return Err(CompileError::Register),
         }

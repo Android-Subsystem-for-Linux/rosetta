@@ -74,7 +74,7 @@ impl Compiler {
         // x16 在零计数分支前承载计数，不能提前覆盖 x20 的旧延迟记录。
         let count = self.read(count, 16)?;
         let mask = if width == Width::Double { 63 } else { 31 };
-        dynasm!(self.code; .arch aarch64; and w16, W(count), mask; dmb ish);
+        dynasm!(self.code; .arch aarch64; and w16, W(count), mask);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
         match width {
             Width::Byte => dynasm!(self.code; .arch aarch64; ldrb w17, [x23]),
@@ -83,13 +83,11 @@ impl Compiler {
             Width::Double => dynasm!(self.code; .arch aarch64; ldr x17, [x23]),
         }
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        dynasm!(self.code; .arch aarch64; dmb ish);
         self.zero_condition(16, false, false, done);
         dynasm!(self.code; .arch aarch64; mov w20, w16; mov x19, x17);
         self.x64_shift_value(kind, width);
         dynasm!(self.code; .arch aarch64; mov x16, x23);
         self.x64_write_probe(instruction, width.bits() / 8, true);
-        dynasm!(self.code; .arch aarch64; dmb ish);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
         match width {
             Width::Byte => dynasm!(self.code; .arch aarch64; strb w21, [x23]),
@@ -98,7 +96,6 @@ impl Compiler {
             Width::Double => dynasm!(self.code; .arch aarch64; str x21, [x23]),
         }
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-        dynasm!(self.code; .arch aarch64; dmb ish);
         // 零计数仍已完成地址检查和读取，但不写回，也保留旧延迟记录。
         self.code.dynamic_label(done);
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);

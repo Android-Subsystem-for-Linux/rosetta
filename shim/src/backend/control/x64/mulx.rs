@@ -60,7 +60,6 @@ impl Compiler {
                 if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
                     return Ok(false);
                 }
-                dynasm!(self.code; .arch aarch64; dmb ish);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
                 match width {
                     Width::Word => dynasm!(self.code; .arch aarch64; ldr w24, [x16]),
@@ -68,7 +67,6 @@ impl Compiler {
                     _ => unreachable!("validated MULX width"),
                 }
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
             }
         }
         if width == Width::Word {

@@ -50,13 +50,11 @@ impl Compiler {
                             SimdWidth::Double
                         },
                     );
-                    self.x64_read_barrier();
                     self.vector_insert(18, lane, 16, 0, size);
                 }
                 MemoryDirection::Store => {
                     self.vector_insert(16, 0, register, lane, size);
                     self.x64_write_probe(instruction, width.bits() / 8, false);
-                    dynasm!(self.code; .arch aarch64; dmb ish);
                     self.checkpoint(Pc::Guest(instruction.pc), 0, true);
                     let word = if width == Width::Word {
                         0xbd00_0200
@@ -65,7 +63,6 @@ impl Compiler {
                     };
                     self.code.push_u32(word | 16);
                     self.checkpoint(Pc::Guest(instruction.pc), 0, false);
-                    dynasm!(self.code; .arch aarch64; dmb ish);
                 }
             }
             self.code.dynamic_label(skip);

@@ -51,15 +51,8 @@ impl Registration {
         };
         slot.active
             .store((&active as *const Active).cast_mut(), Ordering::Release);
-        if x64 {
-            asm::memory_barrier();
-        }
         // SAFETY: 本栈帧保留Active和NativeControl，发布产物已核对目标特性；同步信号可恢复。
         let pstate = unsafe { asm::enter(active.frame, address, dit, &entry) };
-        if x64 {
-            // 普通退出、故障、通知和内部原子出口都先完成顺序，再释放执行许可。
-            asm::memory_barrier();
-        }
         if !exclusive {
             self.atomic.release();
         }

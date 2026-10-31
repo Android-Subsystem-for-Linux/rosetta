@@ -40,7 +40,7 @@ fn all_address_condition_and_tls_inputs_contribute_in_stable_slot_order() {
             }),
             width: Width::Double,
             extension: LoadExtension::Zero,
-            ordering: Ordering::A64,
+            ordering: Ordering::Plain,
         }),
         instruction(Operation::TlsRead {
             destination: Register::Gpr(16),
@@ -104,7 +104,6 @@ fn actual_simd_operands_include_wrapping_groups_and_scalar_aliases_only() {
                 mode: IndexMode::Post,
             },
             width: SimdWidth::Quad,
-            ordering: Ordering::A64,
             aligned: false,
         }),
     ];

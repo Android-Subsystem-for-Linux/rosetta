@@ -75,7 +75,6 @@ impl Compiler {
                     Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
                     _ => return Err(CompileError::Unsupported("MMX load width")),
                 }
-                self.x64_read_barrier();
                 23
             }
         };
@@ -116,7 +115,6 @@ impl Compiler {
                 }
                 self.x64_write_probe(instruction, bytes, false);
                 self.load64(23, Frame::X87 + u32::from(source) * 16);
-                dynasm!(self.code; .arch aarch64; dmb ish);
                 self.checkpoint(Pc::Guest(instruction.pc), 0, true);
                 match width {
                     Width::Word => dynasm!(self.code; .arch aarch64; str w23, [x16]),
@@ -242,7 +240,6 @@ impl Compiler {
                     return Ok(None);
                 }
                 self.vector_load(instruction, SimdWidth::Double);
-                self.x64_read_barrier();
                 16
             }
         }))

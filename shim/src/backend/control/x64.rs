@@ -109,7 +109,6 @@ impl Compiler {
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         dynasm!(self.code; .arch aarch64; str x17, [x16]);
         self.x64_commit_stack(Location::GuestAddress(16));
-        self.x64_write_barrier();
         dynasm!(self.code; .arch aarch64; sub x4, x16, x27);
         self.checkpoint(Pc::Target, 0, false);
         self.exit_saved(ExitKind::Call, instruction.length, constant);
@@ -141,7 +140,6 @@ impl Compiler {
                 // Rn/Rt 分离：真实 abort 不允许破坏任何 guest 输入。
                 dynasm!(self.code; .arch aarch64; ldr x17, [x16]);
                 self.checkpoint(Pc::Guest(instruction.pc), 0, false);
-                self.x64_read_barrier();
                 dynasm!(self.code; .arch aarch64; mov x16, x17);
             }
         }
@@ -162,7 +160,6 @@ impl Compiler {
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         dynasm!(self.code; .arch aarch64; ldr x17, [x16]);
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
-        self.x64_read_barrier();
         dynasm!(self.code; .arch aarch64; mov x16, x17);
         self.x64_canonical(instruction, ExitKind::X64GeneralProtection);
         self.store64(16, Frame::PC);

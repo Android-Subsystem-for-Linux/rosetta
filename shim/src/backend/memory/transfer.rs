@@ -6,7 +6,6 @@ use crate::{
     recovery::{Binding, Location, Pc},
     source::Isa,
 };
-use dynasm::dynasm;
 use dynasmrt::DynasmApi;
 
 impl MemoryOperand {
@@ -64,9 +63,6 @@ impl Compiler {
             bindings.push(self.load_result_binding(destination, destination_width, partial)?);
         }
         self.memory_checkpoint(instruction, &bindings);
-        if ordering == Ordering::X64Tso {
-            self.x64_read_barrier();
-        }
         self.commit_base(instruction, &operand, &mut bindings)?;
         if target == 17 {
             self.write(destination, target, destination_width)?;
@@ -160,9 +156,6 @@ impl Compiler {
         });
         let mut bindings: Vec<_> = operand.committed_bindings().collect();
         self.memory_checkpoint(instruction, &bindings);
-        if ordering == Ordering::X64Tso {
-            dynasm!(self.code; .arch aarch64; dmb ishst);
-        }
         self.commit_base(instruction, &operand, &mut bindings)
     }
 

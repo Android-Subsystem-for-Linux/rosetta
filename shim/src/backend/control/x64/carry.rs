@@ -41,11 +41,10 @@ impl Compiler {
                         if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
                             return Ok(());
                         }
-                        dynasm!(self.code; .arch aarch64; mov x23, x16; dmb ish);
+                        dynasm!(self.code; .arch aarch64; mov x23, x16);
                         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
                         self.x64_carry_load(width, 20);
                         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-                        dynasm!(self.code; .arch aarch64; dmb ish);
                     }
                 }
                 self.x64_carry_value(kind, width);
@@ -66,15 +65,13 @@ impl Compiler {
                 if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
                     return Ok(());
                 }
-                dynasm!(self.code; .arch aarch64; mov x23, x16; dmb ish);
+                dynasm!(self.code; .arch aarch64; mov x23, x16);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
                 self.x64_carry_load(width, 19);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
                 self.x64_carry_value(kind, width);
                 dynasm!(self.code; .arch aarch64; mov x16, x23);
                 self.x64_write_probe(instruction, width.bits() / 8, true);
-                dynasm!(self.code; .arch aarch64; dmb ish);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
                 match width {
                     Width::Byte => dynasm!(self.code; .arch aarch64; strb w21, [x23]),
@@ -83,7 +80,6 @@ impl Compiler {
                     Width::Double => dynasm!(self.code; .arch aarch64; str x21, [x23]),
                 }
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
             }
             _ => return Err(CompileError::Register),
         }

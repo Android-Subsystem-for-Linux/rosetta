@@ -105,7 +105,6 @@ fn full_width_transfers_keep_alignment_and_direction() {
                     direction: actual,
                     registers,
                     width,
-                    ordering,
                     aligned: alignment,
                     ..
                 } = decode(&encoding(prefix, opcode, vector, 3, true))
@@ -113,12 +112,11 @@ fn full_width_transfers_keep_alignment_and_direction() {
                     panic!("memory transfer");
                 };
                 assert_eq!(
-                    (actual, registers, width, ordering, alignment),
+                    (actual, registers, width, alignment),
                     (
                         direction,
                         SimdRegisters::Single(vector),
                         SimdWidth::Quad,
-                        Ordering::X64Tso,
                         aligned
                     )
                 );

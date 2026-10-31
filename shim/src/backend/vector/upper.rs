@@ -290,7 +290,6 @@ impl Compiler {
                 registers: SimdRegisters::Single(register),
                 address: MemoryAddress::Offset(address),
                 width,
-                ordering: Ordering::X64Tso,
                 aligned,
             },
             ..*instruction

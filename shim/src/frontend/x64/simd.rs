@@ -371,7 +371,6 @@ impl X64 {
             registers: SimdRegisters::Single(self.xmm(register)?),
             address: MemoryAddress::Offset(self.address(memory, true)?),
             width,
-            ordering: Ordering::X64Tso,
             aligned,
         })
     }

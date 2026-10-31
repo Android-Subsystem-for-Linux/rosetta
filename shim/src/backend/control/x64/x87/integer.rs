@@ -23,7 +23,7 @@ impl Compiler {
         self.x87_apply_exceptions(instruction);
         dynasm!(self.code; .arch aarch64; fmov d17, x17; fmov x16, d16);
         self.x64_write_probe(instruction, bytes, false);
-        dynasm!(self.code; .arch aarch64; fmov x16, d16; fmov x17, d17; dmb ish);
+        dynasm!(self.code; .arch aarch64; fmov x16, d16; fmov x17, d17);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         match width {
             Width::Half => dynasm!(self.code; .arch aarch64; strh w17, [x16]),
@@ -32,7 +32,6 @@ impl Compiler {
             _ => return Err(CompileError::Unsupported("x87 integer store width")),
         }
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
-        dynasm!(self.code; .arch aarch64; dmb ish);
         self.x87_pop(instruction);
         Ok(())
     }

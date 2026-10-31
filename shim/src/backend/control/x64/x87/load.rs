@@ -55,17 +55,14 @@ impl Compiler {
         match width {
             X87Width::Single => {
                 dynasm!(self.code; .arch aarch64; ldr w26, [x16]);
-                self.x64_read_barrier();
                 self.x87_convert_narrow(true);
             }
             X87Width::Double => {
                 dynasm!(self.code; .arch aarch64; ldr x26, [x16]);
-                self.x64_read_barrier();
                 self.x87_convert_narrow(false);
             }
             X87Width::Extended => {
                 dynasm!(self.code; .arch aarch64; ldr x17, [x16]; ldrh w18, [x16, 8]);
-                self.x64_read_barrier();
                 self.x87_extended_status();
             }
         }
@@ -209,7 +206,6 @@ impl Compiler {
             Width::Double => dynasm!(self.code; .arch aarch64; ldr x26, [x16]),
             _ => return Err(CompileError::Unsupported("x87 integer load width")),
         }
-        self.x64_read_barrier();
         self.x87_integer_to_extended(width);
         Ok(())
     }

@@ -57,7 +57,6 @@ impl Compiler {
                 if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
                     return Ok(false);
                 }
-                dynasm!(self.code; .arch aarch64; dmb ish);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
                 match width {
                     Width::Half => dynasm!(self.code; .arch aarch64; ldrh w19, [x16]),
@@ -66,7 +65,6 @@ impl Compiler {
                     Width::Byte => unreachable!("validated bit count width"),
                 }
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
             }
         }
         if width != Width::Double {

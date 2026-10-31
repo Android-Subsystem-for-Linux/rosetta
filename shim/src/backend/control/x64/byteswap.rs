@@ -44,11 +44,9 @@ impl Compiler {
                 if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
                     return Ok(());
                 }
-                dynasm!(self.code; .arch aarch64; dmb ish);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
                 self.x64_movbe_load(width);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
                 self.x64_reverse(width);
                 self.x64_commit(instruction, &[(destination, 23, width)])?;
             }
@@ -68,11 +66,9 @@ impl Compiler {
                 }
                 dynasm!(self.code; .arch aarch64; mov x24, x16);
                 self.x64_write_probe(instruction, width.bits() / 8, true);
-                dynasm!(self.code; .arch aarch64; dmb ish);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
                 self.x64_movbe_store(width);
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
             }
             _ => return Err(CompileError::Unsupported("x64 MOVBE operands")),
         }

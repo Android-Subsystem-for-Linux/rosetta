@@ -262,7 +262,6 @@ impl Compiler {
                     return Ok(());
                 }
                 self.vector_load(instruction, SimdWidth::Quad);
-                self.x64_read_barrier();
                 self.vector_move(destination, 16, SimdWidth::Quad)
             }
         }
@@ -293,11 +292,9 @@ impl Compiler {
                     return Ok(());
                 }
                 self.x64_write_probe(instruction, 16, false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
                 self.checkpoint(Pc::Guest(instruction.pc), 0, true);
                 self.code.push_u32(0x3d80_0200 | 16);
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
                 Ok(())
             }
         }

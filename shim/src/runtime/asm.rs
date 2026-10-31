@@ -106,15 +106,6 @@ pub(super) fn fault_return_address(dit: bool) -> u64 {
     }
 }
 
-/// x64原生调用的交接边界；恢复可能已前滚过尚未执行的读后围栏。
-#[inline]
-pub(super) fn memory_barrier() {
-    // SAFETY: DMB在A64 EL0可用，不访问指针或修改SP/NZCV；保留编译器内存clobber。
-    unsafe {
-        core::arch::asm!("dmb ish", options(nostack, preserves_flags));
-    }
-}
-
 /// 只在正常 A64 离场时返回当前托管 PSTATE；dit=true 还托管真实 DIT。
 /// 调用方保证该模式已经过发布时的实际宿主能力校验，x64 不启用 DIT。
 /// 故障恢复入口跳过 guest 保存，

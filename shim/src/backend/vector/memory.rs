@@ -11,7 +11,6 @@ impl Compiler {
             registers: SimdRegisters::Single(register),
             address: MemoryAddress::Offset(address),
             width,
-            ordering: Ordering::X64Tso,
             aligned,
         } = instruction.operation
         else {
@@ -43,7 +42,6 @@ impl Compiler {
             }
             MemoryDirection::Store => {
                 self.x64_write_probe(instruction, width.bytes(), false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
                 self.checkpoint(Pc::Guest(instruction.pc), 0, true);
                 let word = match width {
                     SimdWidth::Word => 0xbd00_0200,
@@ -53,7 +51,6 @@ impl Compiler {
                 };
                 self.code.push_u32(word | u32::from(register));
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
             }
         }
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
@@ -102,11 +99,9 @@ impl Compiler {
                 self.code
                     .push_u32(0x5e08_0410 | (u32::from(high) << 20) | (u32::from(register) << 5));
                 self.x64_write_probe(instruction, 8, false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
                 self.checkpoint(Pc::Guest(instruction.pc), 0, true);
                 self.code.push_u32(0xfd00_0210);
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
             }
         }
         Ok(())
@@ -178,6 +173,5 @@ impl Compiler {
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-        self.x64_read_barrier();
     }
 }

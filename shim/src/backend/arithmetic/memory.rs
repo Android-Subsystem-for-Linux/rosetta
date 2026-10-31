@@ -57,7 +57,6 @@ impl Compiler {
             });
             self.checkpoint(Pc::Guest(instruction.next_pc()), completion, false);
         }
-        self.x64_read_barrier();
         self.x64_binary(kind, register, a, b, width)?;
         if store {
             self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
@@ -65,9 +64,6 @@ impl Compiler {
                 .push_u32(0x3900_0000 | (size << 30) | (23 << 5) | 21);
         }
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-        if store {
-            dynasm!(self.code; .arch aarch64; dmb ish);
-        }
         Ok(())
     }
 

@@ -30,7 +30,6 @@ impl Compiler {
                     Width::Word => dynasm!(self.code; .arch aarch64; ldr w23, [x16]),
                     Width::Double => dynasm!(self.code; .arch aarch64; ldr x23, [x16]),
                 }
-                self.x64_read_barrier();
                 23
             }
         };

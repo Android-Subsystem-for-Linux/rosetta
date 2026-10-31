@@ -40,6 +40,19 @@ impl X64 {
                     condition: None,
                 }
             }
+            // 与 Box64 相同取系统域：LFENCE→DMB LD、MFENCE→DMB SY、SFENCE→DMB ST。
+            Opcode::LFENCE => Operation::Barrier {
+                kind: BarrierOp::Dmb,
+                option: 0b1101,
+            },
+            Opcode::MFENCE => Operation::Barrier {
+                kind: BarrierOp::Dmb,
+                option: 0b1111,
+            },
+            Opcode::SFENCE => Operation::Barrier {
+                kind: BarrierOp::Dmb,
+                option: 0b1110,
+            },
             Opcode::RDTSC => Operation::X64Rdtsc,
             Opcode::CPUID => Operation::X64Cpuid,
             Opcode::FXSAVE | Opcode::FXRSTOR => self.fx_state()?,

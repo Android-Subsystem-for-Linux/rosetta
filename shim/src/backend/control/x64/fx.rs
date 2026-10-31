@@ -64,7 +64,6 @@ impl Compiler {
                 .push_u32(0x4ea0_1c00 | (index << 16) | (index << 5) | 16);
             self.fx_store_vector(instruction, 160 + index * 16);
         }
-        dynasm!(self.code; .arch aarch64; dmb ish);
     }
 
     fn fx_save_pointer(&mut self, instruction: &Instruction, wide: bool, source: u32, offset: u32) {
@@ -186,7 +185,6 @@ impl Compiler {
             8 => dynasm!(self.code; .arch aarch64; ldr x16, [x17]),
             _ => unreachable!("FX scalar width"),
         }
-        self.x64_read_barrier();
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
     }
 
@@ -205,7 +203,6 @@ impl Compiler {
         self.checkpoint(Pc::Guest(instruction.pc), layout, true);
         self.code
             .push_u32(0x3dc0_0000 | (17 << 5) | u32::from(destination));
-        self.x64_read_barrier();
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
     }
 
@@ -215,7 +212,7 @@ impl Compiler {
         offset: u32,
         bytes: u8,
     ) {
-        dynasm!(self.code; .arch aarch64; add x17, x23, offset; dmb ish);
+        dynasm!(self.code; .arch aarch64; add x17, x23, offset);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         match bytes {
             1 => dynasm!(self.code; .arch aarch64; strb w16, [x17]),
@@ -228,7 +225,7 @@ impl Compiler {
     }
 
     pub(in crate::backend) fn fx_store_vector(&mut self, instruction: &Instruction, offset: u32) {
-        dynasm!(self.code; .arch aarch64; add x17, x23, offset; dmb ish);
+        dynasm!(self.code; .arch aarch64; add x17, x23, offset);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         dynasm!(self.code; .arch aarch64; str q16, [x17]);
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);

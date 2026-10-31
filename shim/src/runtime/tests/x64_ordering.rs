@@ -1,4 +1,5 @@
-//! x64 Load→Load/Load→Store 的多核可观察顺序；A64 无围栏序列只作负对照。
+//! x64 多核可观察顺序：显式 fence 与 LOCK 必须禁止的结果；普通序列和 A64
+//! 无围栏序列只作诊断。
 use super::*;
 use crate::runtime::tests::x64_fixture::Fixture;
 use std::sync::{
@@ -85,8 +86,6 @@ const RMW_WRITE_XY: Program = Program::new(
         0x83, 0x06, 1,
     ],
 );
-const RMW_WRITE_X: Program = Program::new(0x5800, &[0x83, 0x07, 1]);
-const RMW_WRITE_Y: Program = Program::new(0x5900, &[0x83, 0x06, 1]);
 const ALU_READ_YX: Program = Program::new(
     0x5a00,
     &[
@@ -94,65 +93,132 @@ const ALU_READ_YX: Program = Program::new(
         0x31, 0xc9, 0x03, 0x0f,
     ],
 );
-const ALU_READ_XY: Program = Program::new(
+const SFENCE_WRITE_XY: Program = Program::new(
     0x5b00,
     &[
-        0x31, 0xc0, 0x03, 0x07, // XOR EAX,EAX；ADD EAX,[RDI]。
-        0x31, 0xc9, 0x03, 0x0e,
-    ],
-);
-const ALU_LOAD_X_STORE_Y: Program = Program::new(
-    0x5c00,
-    &[
-        0x31, 0xc0, 0x03, 0x07, // XOR EAX,EAX；ADD EAX,[RDI]。
+        0xc7, 0x07, 1, 0, 0, 0, // MOV dword [RDI],1。
+        0x0f, 0xae, 0xf8, // SFENCE。
         0xc7, 0x06, 1, 0, 0, 0,
     ],
 );
-const ALU_LOAD_Y_STORE_X: Program = Program::new(
+const LFENCE_READ_YX: Program = Program::new(
+    0x5c00,
+    &[
+        0x8b, 0x06, // MOV EAX,[RSI]。
+        0x0f, 0xae, 0xe8, // LFENCE。
+        0x8b, 0x0f,
+    ],
+);
+const MFENCE_LOAD_X_STORE_Y: Program = Program::new(
     0x5d00,
     &[
-        0x31, 0xc0, 0x03, 0x06, // XOR EAX,EAX；ADD EAX,[RSI]。
+        0x8b, 0x07, // MOV EAX,[RDI]。
+        0x0f, 0xae, 0xf0, // MFENCE。
+        0xc7, 0x06, 1, 0, 0, 0,
+    ],
+);
+const MFENCE_LOAD_Y_STORE_X: Program = Program::new(
+    0x5e00,
+    &[
+        0x8b, 0x06, // MOV EAX,[RSI]。
+        0x0f, 0xae, 0xf0, // MFENCE。
         0xc7, 0x07, 1, 0, 0, 0,
     ],
 );
+const MFENCE_STORE_X_LOAD_Y: Program = Program::new(
+    0x5f00,
+    &[
+        0xc7, 0x07, 1, 0, 0, 0, // MOV dword [RDI],1。
+        0x0f, 0xae, 0xf0, // MFENCE。
+        0x8b, 0x06, // MOV EAX,[RSI]。
+    ],
+);
+const MFENCE_STORE_Y_LOAD_X: Program = Program::new(
+    0x6000,
+    &[
+        0xc7, 0x06, 1, 0, 0, 0, // MOV dword [RSI],1。
+        0x0f, 0xae, 0xf0, // MFENCE。
+        0x8b, 0x07, // MOV EAX,[RDI]。
+    ],
+);
+const LOCK_STORE_X_LOAD_Y: Program = Program::new(
+    0x6100,
+    &[
+        0xc7, 0x07, 1, 0, 0, 0, // MOV dword [RDI],1。
+        0xf0, 0x83, 0x0c, 0x24, 0, // LOCK OR dword [RSP],0。
+        0x8b, 0x06, // MOV EAX,[RSI]。
+    ],
+);
+const LOCK_STORE_Y_LOAD_X: Program = Program::new(
+    0x6200,
+    &[
+        0xc7, 0x06, 1, 0, 0, 0, // MOV dword [RSI],1。
+        0xf0, 0x83, 0x0c, 0x24, 0, // LOCK OR dword [RSP],0。
+        0x8b, 0x07, // MOV EAX,[RDI]。
+    ],
+);
 
-const MP: &[Program] = &[WRITE_XY, READ_YX];
-const LB: &[Program] = &[LOAD_X_STORE_Y, LOAD_Y_STORE_X];
-const IRIW: &[Program] = &[WRITE_X, WRITE_Y, READ_XY, READ_YX];
-const ALU_MP: &[Program] = &[RMW_WRITE_XY, ALU_READ_YX];
-const ALU_LB: &[Program] = &[ALU_LOAD_X_STORE_Y, ALU_LOAD_Y_STORE_X];
-const ALU_IRIW: &[Program] = &[RMW_WRITE_X, RMW_WRITE_Y, ALU_READ_XY, ALU_READ_YX];
+fn mp(results: &[(u64, u64)]) -> bool {
+    results[1] == (1, 0)
+}
 
-const SCENARIOS: &[Scenario] = &[
+fn lb(results: &[(u64, u64)]) -> bool {
+    results[0].0 == 1 && results[1].0 == 1
+}
+
+fn sb(results: &[(u64, u64)]) -> bool {
+    results[0].0 == 0 && results[1].0 == 0
+}
+
+fn iriw(results: &[(u64, u64)]) -> bool {
+    results[2] == (1, 0) && results[3] == (1, 0)
+}
+
+/// x86 TSO 禁止、但 STRONGMEM=0 不再保证的普通序列。
+const PLAIN: &[Scenario] = &[
     Scenario {
         name: "MP",
-        programs: MP,
-        forbidden: |results| results[1] == (1, 0),
+        programs: &[WRITE_XY, READ_YX],
+        forbidden: mp,
     },
     Scenario {
         name: "LB",
-        programs: LB,
-        forbidden: |results| results[0].0 == 1 && results[1].0 == 1,
+        programs: &[LOAD_X_STORE_Y, LOAD_Y_STORE_X],
+        forbidden: lb,
     },
     Scenario {
         name: "IRIW",
-        programs: IRIW,
-        forbidden: |results| results[2] == (1, 0) && results[3] == (1, 0),
+        programs: &[WRITE_X, WRITE_Y, READ_XY, READ_YX],
+        forbidden: iriw,
     },
     Scenario {
         name: "memory ALU MP",
-        programs: ALU_MP,
-        forbidden: |results| results[1] == (1, 0),
+        programs: &[RMW_WRITE_XY, ALU_READ_YX],
+        forbidden: mp,
+    },
+];
+
+/// 显式 fence 与 LOCK 前缀仍须禁止的结果。
+const FENCED: &[Scenario] = &[
+    Scenario {
+        name: "SFENCE/LFENCE MP",
+        programs: &[SFENCE_WRITE_XY, LFENCE_READ_YX],
+        forbidden: mp,
     },
     Scenario {
-        name: "memory ALU LB",
-        programs: ALU_LB,
-        forbidden: |results| results[0].0 == 1 && results[1].0 == 1,
+        name: "MFENCE LB",
+        programs: &[MFENCE_LOAD_X_STORE_Y, MFENCE_LOAD_Y_STORE_X],
+        forbidden: lb,
     },
     Scenario {
-        name: "memory ALU IRIW",
-        programs: ALU_IRIW,
-        forbidden: |results| results[2] == (1, 0) && results[3] == (1, 0),
+        name: "MFENCE SB",
+        programs: &[MFENCE_STORE_X_LOAD_Y, MFENCE_STORE_Y_LOAD_X],
+        forbidden: sb,
+    },
+    Scenario {
+        name: "LOCK OR SB",
+        programs: &[LOCK_STORE_X_LOAD_Y, LOCK_STORE_Y_LOAD_X],
+        forbidden: sb,
     },
 ];
 
@@ -213,16 +279,29 @@ fn forbidden_observations(scenario: &Scenario, rounds: usize) -> usize {
 }
 
 #[test]
-fn x64_sequences_do_not_expose_forbidden_mp_lb_or_iriw_results() {
-    for scenario in SCENARIOS {
+fn fenced_and_locked_x64_sequences_forbid_reordering() {
+    for scenario in FENCED {
         let forbidden = forbidden_observations(scenario, ROUNDS);
-        assert_eq!(forbidden, 0, "{} exposed TSO violations", scenario.name);
-        eprintln!("x64 TSO {}: {ROUNDS} rounds, forbidden=0", scenario.name);
+        assert_eq!(forbidden, 0, "{} exposed a reordering", scenario.name);
+        eprintln!("x64 {}: {ROUNDS} rounds, forbidden=0", scenario.name);
     }
 }
 
 #[test]
-#[ignore = "多核弱序负对照: bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_tso::native_a64 --ignored"]
+#[ignore = "STRONGMEM=0 普通序列的弱序计数: bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_ordering::plain --ignored"]
+fn plain_x64_sequences_report_outcomes_tso_would_forbid() {
+    // 只报告当前微架构实际暴露的次数；零计数不证明 TSO。
+    for scenario in PLAIN {
+        let forbidden = forbidden_observations(scenario, NEGATIVE_ROUNDS);
+        eprintln!(
+            "plain x64 {}: {NEGATIVE_ROUNDS} rounds, TSO-forbidden={forbidden}",
+            scenario.name
+        );
+    }
+}
+
+#[test]
+#[ignore = "多核弱序负对照: bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_ordering::native_a64 --ignored"]
 fn native_a64_without_fences_reports_load_buffering_outcomes() {
     const LEFT: &[u32] = &[
         0xd280_0022,

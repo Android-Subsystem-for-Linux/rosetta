@@ -295,7 +295,7 @@ impl X64 {
                 source: self.value(1)?,
                 address: MemoryAddress::Offset(self.address(0, true)?),
                 width: self.width(0)?,
-                ordering: Ordering::X64Tso,
+                ordering: Ordering::Plain,
             }
         } else if self.instruction.operand(1).is_memory() {
             Operation::Load {
@@ -303,7 +303,7 @@ impl X64 {
                 address: MemoryAddress::Offset(self.address(1, true)?),
                 width: self.width(0)?,
                 extension: LoadExtension::Zero,
-                ordering: Ordering::X64Tso,
+                ordering: Ordering::Plain,
             }
         } else {
             Operation::Move {
@@ -420,7 +420,7 @@ impl X64 {
                 } else {
                     LoadExtension::ZeroExtend(to)
                 },
-                ordering: Ordering::X64Tso,
+                ordering: Ordering::Plain,
             }
         } else if from == to {
             Operation::Move {

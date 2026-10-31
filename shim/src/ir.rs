@@ -509,7 +509,6 @@ pub enum Operation {
         registers: SimdRegisters,
         address: MemoryAddress,
         width: SimdWidth,
-        ordering: Ordering,
         /// SSE要求按传输宽度对齐；A64普通SIMD访存没有这一要求。
         aligned: bool,
     },

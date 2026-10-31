@@ -28,7 +28,6 @@ impl Compiler {
                     return Ok(());
                 }
                 self.vector_load(instruction, SimdWidth::Quad);
-                self.x64_read_barrier();
                 self.vector_move(19, 16, SimdWidth::Quad)?;
             }
         }

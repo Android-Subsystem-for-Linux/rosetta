@@ -45,13 +45,11 @@ impl Compiler {
                 dynasm!(self.code; .arch aarch64;
                     fmov x16, d16;
                     fmov x17, d17;
-                    fmov x18, d18;
-                    dmb ish
+                    fmov x18, d18
                 );
                 self.checkpoint(Pc::Guest(instruction.pc), 0, true);
                 dynasm!(self.code; .arch aarch64; str x17, [x16]; strh w18, [x16, 8]);
                 self.checkpoint(Pc::Guest(instruction.pc), 0, false);
-                dynasm!(self.code; .arch aarch64; dmb ish);
                 if pop {
                     self.x87_pop(instruction);
                 } else {

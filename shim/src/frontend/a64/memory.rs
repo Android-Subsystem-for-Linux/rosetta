@@ -62,7 +62,7 @@ pub(super) fn decode(
                 } else {
                     LoadExtension::Zero
                 },
-                ordering: Ordering::A64,
+                ordering: Ordering::Plain,
             }
         }));
     }
@@ -109,7 +109,7 @@ pub(super) fn decode(
             source: Value::Register(rt),
             address,
             width,
-            ordering: Ordering::A64,
+            ordering: Ordering::Plain,
         }));
     }
     // WBOVERLAPLD 选择架构允许的 WBSUPPRESS，仍使用原索引有效地址。
@@ -135,6 +135,6 @@ pub(super) fn decode(
         address,
         width,
         extension,
-        ordering: Ordering::A64,
+        ordering: Ordering::Plain,
     }))
 }

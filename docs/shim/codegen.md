@@ -36,13 +36,27 @@ guest 的 x16/x17/x18/x27/x28 称为保留寄存器：用到时从 Frame 装入�
 | LDP/STP、LDPSW、SIMD 单/成对与 structure/lane | 保留一条原生指令及其部分写入、原子性条件；LD1–LD4/ST1–ST4 和 LDnR 只替换映射基址与实际索引寄存器 |
 | LSE CAS、SWP、LDADD 等九族 | 地址映射加一条原生原子指令；要求宿主 LSE，无软件展开 |
 | LDXR/STXR、LDAR/STLR | 原生指令；含独占 load 的区域整体留在一个 Artifact，见[独占访问](#独占访问) |
-| x64 访存 | 共享标量/向量 load 与栈读取成功后 `DMB ISHLD`；普通标量 store 与栈写入成功后 `DMB ISHST`；RMW/LOCK 与字符串等专用路径保留各自的排序；load 的目标若不是实际原生地址寄存器，先读 scratch，再提交 guest 目标 |
-
-普通 x64 load 不要求 Store→Load 顺序，因此共享标量和 SSE 路径不在读取前加完整围栏；读取成功后的 `DMB ISHLD` 约束后续 load/store。普通标量 store 只用一条 `DMB ISHST` 约束 Store→Store，不再在 store 前后各放一条完整 `DMB ISH`。内存 ALU 的读取同样只在成功后执行 `DMB ISHLD`，其写回保留原有排序。每次 x64 原生调用的入口和出口各执行一次完整 `DMB ISH`：同步故障或控制通知可以在 load 成功后、读后围栏执行前恢复并前滚 PC，退出围栏必须补齐这个被跳过的顺序，并在释放原子执行许可前完成。PUSH/POP、CALL/RET 的栈访问与 CALL 的内存目标按同一规则处理；字符串和其余内存目的指令族的专用路径没有统一弱化。
+| x64 访存 | 普通访存只发射访存本身，内存序见 [x64 内存序](#x64-内存序)；load 的目标若不是实际原生地址寄存器，先读 scratch，再提交 guest 目标 |
 
 DBT 不做逐访存检查（对标 Box64）；窗口两端的保护页只把越界访问报告为 SIGSEGV。
 
 x64 load 必须在故障时保留旧目标值。[Armv8-A 手册 DDI0487A.k，D1-1551](https://www.bitsavers.org/components/arm/ARM_Architecture_Reference_Manual_ARMv8_Rev_A.k_201609.pdf) 允许同步 Data Abort 把非实际基址/索引的 load 目的置为 UNKNOWN，因此这些 load 经 x17 暂存，成功后才写 guest；`LDR x0,[x27,x0]` 这类目标恰是实际地址索引的形式仍直接执行。该选择在编译时完成，没有逐次检查或额外 Frame 保存。8/16 位与高字节 load 的恢复布局同时保留目标的未写位。
+
+## x64 内存序
+
+x64 的内存序与原版 Box64 的默认配置（`BOX64_DYNAREC_STRONGMEM=0`）相同：
+
+| x64 指令 | 生成代码 | Box64 默认行为 |
+|---|---|---|
+| 普通 load/store、内存 ALU、PUSH/POP、CALL/RET、字符串、SSE/AVX/MMX/x87 访存 | 只有访存本身，不加 DMB | `SMREAD`/`SMWRITE`/`SMEND` 在等级 0 不发射屏障 |
+| LOCK 前缀的读改写、内存 XCHG（隐式 LOCK）、LOCK CMPXCHG/CMPXCHG8B/CMPXCHG16B | 访存前后各一条 `DMB ISH`，中间是 LSE 原子指令或独占循环 | `SMDMB`、`SMWRITELOCK(lock)` 发射 `DMB ISH` |
+| LFENCE / MFENCE / SFENCE | `DMB LD` / `DMB SY` / `DMB ST` | `DMB_LD` / `DMB_SY` / `DMB_ST` |
+
+x86 的 TSO 保证普通访存之间的 Load→Load、Load→Store、Store→Store 顺序，A64 的普通访存不保证这三种顺序。因此依赖 TSO、又不使用 LOCK 指令或 fence 的多线程同步，在其他核上可能观察到重排。典型例子是 x86 上编译成普通 MOV 的 C11/C++ `memory_order_release` store 与 `memory_order_acquire` load、用普通 MOV 释放的自旋锁、seqlock 读者，以及只靠普通 store 发布数据的无锁队列。用 LOCK 指令、XCHG 或 fence 实现的同步不受影响；x64rt 把 pthread 等库函数包装到 A64 实现，这部分同步按 A64 原生语义执行。
+
+Box64 用同样的默认值，它随附的 `system/box64.box64rc` 为约 90 个程序（多为游戏）把 STRONGMEM 提到 1–3，以避免这类重排导致的崩溃。shim 目前只实现等级 0，没有按程序切换的配置。Rosetta 2 依赖 Apple 芯片的硬件 TSO 模式，Android 设备上的 Arm 核心没有这个模式，只能用软件围栏换取 TSO。
+
+[`x64_ordering`](../../shim/src/runtime/tests/x64_ordering.rs) 在多核上验证 fence 与 LOCK 序列禁止 MP、LB 和 SB 重排；普通序列只用 `--ignored` 诊断报告 TSO 所禁止的结果在当前微架构上出现的次数。
 
 ## x64 部分寄存器与整数
 
@@ -55,7 +69,7 @@ x64 load 必须在故障时保留旧目标值。[Armv8-A 手册 DDI0487A.k，D1-
 
 ADD/SUB/CMP、AND/OR/XOR/TEST支持8/16/32/64位的寄存器、立即数和内存操作数。共享Binary用Operand描述两个输入，目的标记为寄存器或左侧内存，内存地址只记录一处；A64的立即数与SP快路仍直接发射。8/16位先将左操作数移到W寄存器高端，右操作数移位并入ALU指令，使NZCV直接表达窄运算的符号、零、进位和溢出；结果右移归位后写入目标。AND/TEST用ANDS，OR/XOR再TST。中间阶段由整数完成记录恢复，不能将尚未右移的结果当成已提交值。
 
-内存ALU先按旧寄存器计算有效地址并捕获另一个输入，再执行一次真实读取。读源成功以后，恢复表使用捕获的值完成运算和寄存器写回，不重读guest内存。内存目的使用普通LDR/STR，沿现有TSO围栏处理顺序，不使用原子RMW来代替非LOCK指令；CMP/TEST只读，不要求写权限。跨页写沿共用的同值字节探测处理故障原子性。
+内存ALU先按旧寄存器计算有效地址并捕获另一个输入，再执行一次真实读取。读源成功以后，恢复表使用捕获的值完成运算和寄存器写回，不重读guest内存。内存目的使用普通LDR/STR，不加围栏（见[x64 内存序](#x64-内存序)），不使用原子RMW来代替非LOCK指令；CMP/TEST只读，不要求写权限。跨页写沿共用的同值字节探测处理故障原子性。
 
 写内存的指令在实际store成功前保留原PC与原延迟标志记录，成功后才提交新标志；读内存的指令在读取成功前保留旧目的。BinaryCompletion的输入位置可以指向捕获寄存器或已经恢复的当前Frame，因此同片段前缀已修改的寄存器不会被入口快照覆盖。整数计算与NZCV快条件继续共用原发射器。
 
@@ -132,9 +146,9 @@ x64的XMM0–15固定驻留在原生V0–15，YMM0–15的高128位持久保存�
 
 上述整数与位操作不改变RFLAGS、A64 FPCR/FPSR或x64 MXCSR。未映射的浮点算术、SSE/AVX/AVX2、MMX与x87形式明确报未实现，不借解释器或外部helper回退；当前集合不等于完整AVX/AVX2。数据通路采用与[Box64的NEON整数发射](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/arm64/dynarec_arm64_660f.c)相同的直接指令映射原则，代码与状态管理由shim独立实现。
 
-内存源先读入临时V16，读取成功后，恢复记录可从捕获值完成向量计算和写回，不重新读取guest内存；故障时旧XMM保持不变。内存目的使用普通STR，跨页写沿共用的同值字节探测确保静态映射下的故障提交边界，不把128位普通访存声明为原子操作。地址窗口、canonical地址、FS/GS、地址大小和TSO围栏沿已有机制处理。
+内存源先读入临时V16，读取成功后，恢复记录可从捕获值完成向量计算和写回，不重新读取guest内存；故障时旧XMM保持不变。内存目的使用普通STR，跨页写沿共用的同值字节探测确保静态映射下的故障提交边界，不把128位普通访存声明为原子操作。地址窗口、canonical地址、FS/GS与地址大小沿已有机制处理，内存序见[x64 内存序](#x64-内存序)。
 
-[Intel的传统SSE异常规则](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf#page=63)要求本节128位整数运算的内存源按16字节对齐；对齐错误在访存前交付#GP。MOVDQU等允许未对齐的形式不加此限制。[MOVD/MOVQ](https://cdrdv2-public.intel.com/868141/253667-089-sdm-vol-2b.pdf)的位宽与高位清零按实际编码处理，不依赖译码库的助记符猜测。寄存器单指令发射不代表整程序性能；向量访存仍承担地址适配、围栏和故障恢复所需的成本。
+[Intel的传统SSE异常规则](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf#page=63)要求本节128位整数运算的内存源按16字节对齐；对齐错误在访存前交付#GP。MOVDQU等允许未对齐的形式不加此限制。[MOVD/MOVQ](https://cdrdv2-public.intel.com/868141/253667-089-sdm-vol-2b.pdf)的位宽与高位清零按实际编码处理，不依赖译码库的助记符猜测。寄存器单指令发射不代表整程序性能；向量访存仍承担地址适配和故障恢复所需的成本。
 
 ## x64 系统与 FP 状态
 

@@ -106,7 +106,6 @@ impl Compiler {
                 self.checkpoint(Pc::Guest(instruction.pc), layout, true);
                 self.x64_string_store(width);
                 self.x64_string_iterated(instruction, repeat);
-                dynasm!(self.code; .arch aarch64; dmb ish);
             }
             StringKind::Load => {
                 if !self.x64_memory_address(instruction, source, width.bits() / 8)? {
@@ -125,7 +124,6 @@ impl Compiler {
                 }
                 self.write(Register::Gpr(0), 23, width)?;
                 self.x64_string_iterated(instruction, repeat);
-                dynasm!(self.code; .arch aarch64; dmb ish);
             }
         }
         Ok(())
@@ -167,7 +165,6 @@ impl Compiler {
         if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
             return Ok(false);
         }
-        dynasm!(self.code; .arch aarch64; dmb ish);
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
         match width {
             Width::Byte => dynasm!(self.code; .arch aarch64; ldrb W(destination), [x16]),
@@ -176,7 +173,6 @@ impl Compiler {
             Width::Double => dynasm!(self.code; .arch aarch64; ldr X(destination), [x16]),
         }
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        dynasm!(self.code; .arch aarch64; dmb ish);
         Ok(true)
     }
 
