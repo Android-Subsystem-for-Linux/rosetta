@@ -40,7 +40,8 @@ impl Compiler {
                 location: Location::GuestAddress(16),
             }],
         );
-        dynasm!(self.code; .arch aarch64; dmb ish; sub x4, x16, x27);
+        self.x64_write_barrier();
+        dynasm!(self.code; .arch aarch64; sub x4, x16, x27);
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         Ok(())
     }
@@ -78,7 +79,8 @@ impl Compiler {
                         },
                     }],
                 );
-                dynasm!(self.code; .arch aarch64; dmb ish; add x4, x4, u32::from(bytes));
+                self.x64_write_barrier();
+                dynasm!(self.code; .arch aarch64; add x4, x4, u32::from(bytes));
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
                 Ok(())
             }
@@ -110,7 +112,8 @@ impl Compiler {
                 location: Location::GuestAddress(16),
             }],
         );
-        dynasm!(self.code; .arch aarch64; dmb ish; sub x4, x16, x27);
+        self.x64_write_barrier();
+        dynasm!(self.code; .arch aarch64; sub x4, x16, x27);
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         Ok(())
     }

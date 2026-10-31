@@ -363,8 +363,8 @@ fn constant_memory_call_addresses_have_no_runtime_calculation_or_range_branch() 
             .iter()
             .find(|point| point.memory)
             .unwrap();
-        // MOV X16,#0x400; ADD X16,X27,X16; DMB ISH; LDR X17,[X16].
-        let expected = [0xd280_8010u32, 0x8b10_0370, 0xd503_3bbf, 0xf940_0211];
+        // MOV X16,#0x400; ADD X16,X27,X16; LDR X17,[X16]：普通 load 之前没有围栏。
+        let expected = [0xd280_8010u32, 0x8b10_0370, 0xf940_0211];
         let words: Vec<_> = artifact.code()[..load.end as usize]
             .as_chunks::<4>()
             .0

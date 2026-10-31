@@ -81,18 +81,18 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; add x16, x27, x16);
     }
 
+    /// 栈读与普通 load 相同：成功后 `DMB ISHLD`，不要求此前的 store 先完成。
     pub(super) fn x64_stack_read(&mut self, instruction: &Instruction, bytes: u8) {
-        dynasm!(self.code; .arch aarch64; dmb ish);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         // x23 是 x64 栈操作的捕获值，不对应 guest GPR，也不占延迟标志记录。
         self.code
             .push_u32(if bytes == 2 { 0x7940_0217 } else { 0xf940_0217 });
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
-        dynasm!(self.code; .arch aarch64; dmb ish);
+        self.x64_read_barrier();
     }
 
+    /// 调用方在提交后执行 [`Self::x64_write_barrier`]。
     pub(super) fn x64_stack_store(&mut self, instruction: &Instruction, bytes: u8, source: u8) {
-        dynasm!(self.code; .arch aarch64; dmb ish);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         self.code
             .push_u32((if bytes == 2 { 0x7900_0200 } else { 0xf900_0200 }) | u32::from(source));

@@ -102,11 +102,11 @@ impl Compiler {
         self.x64_stack_address(instruction, 4, true, 8);
         self.x64_stack_write_probe(instruction, 8);
         self.guest_constant(17, instruction.next_pc());
-        dynasm!(self.code; .arch aarch64; dmb ish);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         dynasm!(self.code; .arch aarch64; str x17, [x16]);
         self.x64_commit_stack(Location::GuestAddress(16));
-        dynasm!(self.code; .arch aarch64; dmb ish; sub x4, x16, x27);
+        self.x64_write_barrier();
+        dynasm!(self.code; .arch aarch64; sub x4, x16, x27);
         self.checkpoint(Pc::Target, 0, false);
         self.exit_saved(ExitKind::Call, instruction.length);
         Ok(())
@@ -133,12 +133,12 @@ impl Compiler {
                 if !self.x64_memory_address(instruction, address, 8)? {
                     return Ok(false);
                 }
-                dynasm!(self.code; .arch aarch64; dmb ish);
                 self.checkpoint(Pc::Guest(instruction.pc), 0, true);
                 // Rn/Rt 分离：真实 abort 不允许破坏任何 guest 输入。
                 dynasm!(self.code; .arch aarch64; ldr x17, [x16]);
                 self.checkpoint(Pc::Guest(instruction.pc), 0, false);
-                dynasm!(self.code; .arch aarch64; dmb ish; mov x16, x17);
+                self.x64_read_barrier();
+                dynasm!(self.code; .arch aarch64; mov x16, x17);
             }
         }
         Ok(true)
@@ -154,11 +154,12 @@ impl Compiler {
         }
         dynasm!(self.code; .arch aarch64; mov x16, x4);
         self.x64_memory_range(instruction, ExitKind::X64StackFault, 8);
-        dynasm!(self.code; .arch aarch64; add x16, x27, x16; dmb ish);
+        dynasm!(self.code; .arch aarch64; add x16, x27, x16);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         dynasm!(self.code; .arch aarch64; ldr x17, [x16]);
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
-        dynasm!(self.code; .arch aarch64; dmb ish; mov x16, x17);
+        self.x64_read_barrier();
+        dynasm!(self.code; .arch aarch64; mov x16, x17);
         self.x64_canonical(instruction, ExitKind::X64GeneralProtection);
         self.store64(16, Frame::PC);
         let advance = u32::from(pop_bytes) + 8;

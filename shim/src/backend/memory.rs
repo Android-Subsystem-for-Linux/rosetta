@@ -41,6 +41,11 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; dmb ishld);
     }
 
+    /// 普通x64写入必须先于后续写入；TSO 不要求它先于后续读取。
+    pub(in crate::backend) fn x64_write_barrier(&mut self) {
+        dynasm!(self.code; .arch aarch64; dmb ishst);
+    }
+
     /// 访存指令本身的恢复布局：调用方的故障绑定加上已推进基址的原值。
     fn access_layout(&mut self, mut bindings: Vec<Binding>, operand: &MemoryOperand) -> u32 {
         bindings.extend(operand.pending_bindings());
