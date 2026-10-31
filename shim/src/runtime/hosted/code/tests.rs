@@ -166,6 +166,28 @@ fn persistent_candidates_distinguish_entries_within_the_same_source() {
 }
 
 #[test]
+fn rewritten_pages_bypass_the_persistent_cache() {
+    let features = A64Features::new(false, false);
+    let target = Target::new(features, features).unwrap();
+    // ADD X0, X0, #immediate × 8；RET。
+    let block = |immediate: u32| {
+        let mut words = vec![0x9100_0000 | (immediate << 10); 8];
+        words.push(0xd65f_03c0);
+        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        Block::linear(Source::new(Isa::A64, 0x1000, bytes).unwrap(), features).unwrap()
+    };
+    let mut code = Code::new_test(target, Code::ARENA_BYTES, test_data_dir()).unwrap();
+    code.publish(block(1)).unwrap();
+    code.cache.flush();
+    assert_eq!(code.cache.len(), 1);
+    code.revoke(0x1000, Isa::A64);
+    let replacement = code.publish(block(2)).unwrap();
+    assert_eq!(replacement.artifact().entry(), 0x1000);
+    code.cache.flush();
+    assert_eq!(code.cache.len(), 1);
+}
+
+#[test]
 fn the_same_pc_has_distinct_isa_owners() {
     let features = A64Features::new(false, false);
     let target = Target::new(features, features)

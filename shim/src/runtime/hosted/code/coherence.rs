@@ -49,8 +49,22 @@ impl Code {
     pub(in super::super) fn revoke(&mut self, entry: u64, isa: Isa) {
         if let Some(code) = self.entries.remove(&(entry, isa)) {
             self.native.revoke(&code);
+            for segment in code.artifact().source().segments() {
+                let first = segment.start() / AddressSpace::PAGE_SIZE;
+                let last = (segment.end() - 1) / AddressSpace::PAGE_SIZE;
+                self.rewritten
+                    .extend((first..=last).map(|page| page * AddressSpace::PAGE_SIZE));
+            }
             self.retired.push(code);
         }
+    }
+
+    /// 来源是否落在曾因失效撤销产物的页上；见 `rewritten`。
+    pub(super) fn rewritten_source(&self, source: &Source) -> bool {
+        source.segments().iter().any(|segment| {
+            let page = segment.start() / AddressSpace::PAGE_SIZE * AddressSpace::PAGE_SIZE;
+            self.rewritten.range(page..segment.end()).next().is_some()
+        })
     }
 
     /// 映射或写入可能使来源改变时只撤下原生准入，保留产物；下一次从 Rust

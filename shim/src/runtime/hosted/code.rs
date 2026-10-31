@@ -7,7 +7,11 @@ use crate::{
     source::{Isa, Source},
     target::Target,
 };
-use std::{collections::BTreeMap, io, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    sync::Arc,
+};
 
 /// 按实际字节复用产物的目录；`entries` 是原生目标唯一的强所有者。
 pub(super) struct Code {
@@ -16,6 +20,10 @@ pub(super) struct Code {
     entries: BTreeMap<(u64, Isa), Arc<Executable>>,
     /// 已撤销、但执行线程可能仍在其机器码或原生头部中的产物。
     retired: Vec<Arc<Executable>>,
+    /// 曾因来源失效撤销过产物的页，即 JIT 一类运行时改写的代码。其产物
+    /// 不查询也不写入持久缓存：内容不会在下次运行中重现，写入只增加后台
+    /// I/O。对应 Box64 DynaCache 只序列化文件映射。整体回收不清除。
+    rewritten: BTreeSet<u64>,
     fetch: Arc<Executable>,
     /// 常驻取码探针之后的 Arena 位置；整体回收退回到这里。
     reusable: usize,
@@ -53,6 +61,7 @@ impl Code {
             arena,
             entries: BTreeMap::new(),
             retired: Vec::new(),
+            rewritten: BTreeSet::new(),
             fetch,
             native,
             cache,
@@ -134,13 +143,18 @@ impl Code {
             ));
         }
         let deferred = block.deferred();
-        let artifact = if let Some(artifact) = self.cache.candidate(block.entry(), source, deferred)
+        let persistent = !self.rewritten_source(source);
+        let artifact = if let Some(artifact) = persistent
+            .then(|| self.cache.candidate(block.entry(), source, deferred))
+            .flatten()
         {
             artifact
         } else {
             let artifact =
                 Arc::new(Compiler::compile_block(block, self.target).map_err(io::Error::other)?);
-            self.cache.store(Arc::clone(&artifact));
+            if persistent {
+                self.cache.store(Arc::clone(&artifact));
+            }
             artifact
         };
         #[cfg(any(test, feature = "emission"))]

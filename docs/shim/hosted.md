@@ -97,6 +97,7 @@ sequenceDiagram
 | 兼容身份 | 编译器指纹与完整 Target 决定 group；Source 按首段基址归一化，连同相对入口和 deferred 形成包键。候选先核对相对身份：同址直接复用，跨页平移 Source、入口、deferred、恢复 PC、原子续点和原子完成 PC；控制出口、LR 与 `Value::GuestPc` 的指令相对数据另有 `{代码偏移, 原值}` 记录，用于修补 MOVZ/MOVK 和 `Location::GuestPc`。普通绝对内存地址仍要求精确 PC，不盲目换基址 |
 | 包内容 | 不可变 Artifact 的机器码、来源、Target、恢复点、原子续点与衔接偏移；磁盘负载带 XXH3-128 校验，解码后核对 Target、规范 Source、代码范围和恢复索引。校验或结构失败的包在加载后删除 |
 | 线程与等待 | 后台线程打开 SQLite 并异步装载本组；执行线程只用 `try_lock` 查询有界内存索引，不访问或等待 SQLite。编码、写事务、touch 与淘汰都在后台线程；存储不可用时保留内存复用，不阻止本地编译 |
+| 动态代码 | 曾因来源失效撤销过产物的页（JIT 一类运行时改写的代码）不查询也不写入持久缓存：内容不会在下次运行中重现，写入只增加后台 I/O。对应 Box64 DynaCache 只序列化文件映射。标记在进程内保留，代码区回收不清除 |
 | 发布与预算 | 至少 8 条 guest 指令的产物经有界非阻塞队列发送；完整包在单个短事务插入或替换。内存索引上限 4096 项 / 32 MiB，数据库预算 256 MiB / 16384 包，单包上限 1 MiB；按 touched/id 淘汰最旧包并同时更新共享用量 |
 | 验证与缺口 | 两个独立 Hosted 进程已共享同一 dataDir：test01 第二次运行记录 509 次实际命中，16 MiB SHA-256 记录 327 次，退出与输出保持正确；SQLITE_FULL 回滚新包并保持旧包与 usage 一致，事务 started/written/committed 三点 SIGKILL 后重开只见完整包。API36.1 Worker 测试确认容器删除与平台 `codeCacheDir` 清理不移除数据库。无普通绝对数据地址依赖 Artifact 已在新页实际执行，绝对 JMP/CALL、LR、本地 RET 续点、ADR/ADRP 和 LDR literal 均按新基址得到正确结果；同一 A64 gtest 列表的冷/暖两轮也通过。普通绝对内存地址的重定位和多块 bundle 仍未实现 |
 
