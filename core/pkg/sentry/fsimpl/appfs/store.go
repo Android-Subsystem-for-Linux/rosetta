@@ -9,6 +9,8 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -63,6 +65,17 @@ type store struct {
 }
 
 func openStore(path string, resources assets.Resources) (*store, error) {
+	// WAL 模式切换不受 busy_timeout 覆盖；只在打开连接与执行 schema 期间
+	// 串行化各 Sentry 进程。锁加在所在目录上：若另开 filesystem.db 的 FD，
+	// 关闭它会解除本进程在该 inode 上的全部 POSIX 锁，包括 SQLite 的读锁。
+	initializer, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = initializer.Close() }()
+	if err := unix.Flock(int(initializer.Fd()), unix.LOCK_EX); err != nil {
+		return nil, err
+	}
 	pragmas := url.Values{"_pragma": {"journal_mode(WAL)", "busy_timeout(5000)", "synchronous(NORMAL)", "foreign_keys(ON)"}}
 	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: pragmas.Encode()}).String()
 	db, err := sql.Open("sqlite", dsn)
