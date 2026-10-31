@@ -127,13 +127,21 @@ impl Ledger {
 
     /// 不克隆资源或分配临时区间；在任何原生编辑开始之前检查。
     pub fn protocol_overlaps(&self, range: Range<u64>) -> bool {
+        self.any_overlapping(range, |entry| entry.protocol)
+    }
+
+    pub fn executable_overlaps(&self, range: Range<u64>) -> bool {
+        self.any_overlapping(range, |entry| entry.protection & libc::PROT_EXEC != 0)
+    }
+
+    fn any_overlapping(&self, range: Range<u64>, matches: impl Fn(&Entry) -> bool) -> bool {
         range.start < range.end
             && self
                 .entries
                 .range(..range.end)
                 .rev()
                 .take_while(|(_, entry)| entry.end > range.start)
-                .any(|(_, entry)| entry.protocol)
+                .any(|(_, entry)| matches(entry))
     }
 }
 

@@ -110,3 +110,37 @@ fn page_geometry_does_not_change_interval_semantics() {
         Fixture::invariant(&ledger);
     }
 }
+
+#[test]
+fn executable_overlap_tracks_guest_exec_through_protect_and_unmap() {
+    let mut ledger = Ledger::new();
+    ledger.replace(10, Fixture::entry(20, 100)).unwrap();
+    let mut code = Fixture::entry(40, 200);
+    code.protection = libc::PROT_READ | libc::PROT_EXEC;
+    ledger.replace(30, code).unwrap();
+    for (range, expected) in [
+        (0..30, false),
+        (10..20, false),
+        (40..50, false),
+        (29..31, true),
+        (39..41, true),
+        (0..50, true),
+        (35..35, false),
+    ] {
+        assert_eq!(
+            ledger.executable_overlaps(range.clone()),
+            expected,
+            "{range:?}"
+        );
+    }
+    ledger.protect(30..35, libc::PROT_READ).unwrap();
+    assert!(!ledger.executable_overlaps(30..35));
+    assert!(ledger.executable_overlaps(34..36));
+    ledger
+        .protect(12..14, libc::PROT_READ | libc::PROT_EXEC)
+        .unwrap();
+    assert!(ledger.executable_overlaps(10..20));
+    ledger.remove(10..40).unwrap();
+    assert!(!ledger.executable_overlaps(0..50));
+    Fixture::invariant(&ledger);
+}
