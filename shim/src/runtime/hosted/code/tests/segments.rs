@@ -79,7 +79,7 @@ fn executable_fragments_across_an_unmapped_page_are_independent_dependencies() {
     assert!(!unsafe { Code::runnable(&space, &executable) });
     assert_eq!(code.changed(&space, 0x3000..0x3004), [(0x1000, Isa::A64)]);
     let pause = control.suspend(|| Ok(())).unwrap();
-    unsafe { code.refresh(0x1000, Isa::A64, &space) };
+    unsafe { code.validate(&space, 0x1000, Isa::A64) };
     assert!(code.get(0x1000, Isa::A64).is_none());
     pause.resume().unwrap();
 }
@@ -109,7 +109,7 @@ fn skipped_literal_data_does_not_refresh_or_consume_another_publication() {
         assert!(unsafe { Code::runnable(&space, &executable) });
         assert!(code.changed(&space, 0x1008..0x100c).is_empty());
         let pause = control.suspend(|| Ok(())).unwrap();
-        unsafe { code.refresh(0x1000, Isa::A64, &space) };
+        unsafe { code.validate(&space, 0x1000, Isa::A64) };
         pause.resume().unwrap();
         assert!(Arc::ptr_eq(
             &executable,
@@ -146,7 +146,7 @@ fn a_newly_mapped_deferred_page_invalidates_only_the_partial_entry() {
     map(&mut space, 0x2000);
     words(&space, 0x2000, &[STORE, RET]);
     assert!(!unsafe { Code::runnable(&space, &executable) });
-    unsafe { code.refresh(0x1ffc, Isa::A64, &space) };
+    unsafe { code.validate(&space, 0x1ffc, Isa::A64) };
     assert!(code.get(0x1ffc, Isa::A64).is_none());
     pause.resume().unwrap();
 }

@@ -1,12 +1,13 @@
 use super::source::Entry;
 use super::*;
 use crate::{
-    ir::{ExitKind, Register},
+    ir::ExitKind,
     runtime::{
         ExecutionThread, Fault, Stop,
         queue::{Context, Thread},
     },
     source::Isa,
+    state::Frame,
 };
 
 impl State {
@@ -16,20 +17,29 @@ impl State {
         execution: &mut ExecutionThread,
     ) -> io::Result<()> {
         while let Some(mut context) = thread.wait(&self.control)? {
+            // 写故障后待重试 store 写入的页；见 [`State::entry`]。
+            let mut written = None;
             loop {
                 let Some(permit) = self.control.enter()? else {
                     return Ok(());
                 };
-                let stop = match self.entry(execution, context.frame().pc, context.frame().isa()) {
-                    Ok(entry @ (Entry::Retry | Entry::Changed(_) | Entry::Full)) => {
+                let entry = self.entry(
+                    execution,
+                    context.frame().pc,
+                    context.frame().isa(),
+                    written,
+                );
+                if let Ok(Entry::Code(..)) = entry {
+                    written = None;
+                }
+                let stop = match entry {
+                    Ok(entry @ (Entry::Retry | Entry::Full)) => {
                         match context.poll_interrupt(execution, &self.control)? {
                             Some(stop) => stop,
                             None => {
                                 drop(permit);
-                                match entry {
-                                    Entry::Changed(pc) => self.refresh_instruction(pc, context.frame().isa())?,
-                                    Entry::Full => self.flush_code()?,
-                                    _ => {}
+                                if let Entry::Full = entry {
+                                    self.flush_code()?;
                                 }
                                 continue;
                             }
@@ -51,6 +61,13 @@ impl State {
                     },
                 };
                 drop(permit);
+                // 任何返回 Rust 的出口都先交付本次原生调用暂存的 IC 行。
+                let pending = (context.frame().ic_count as usize).min(Frame::IC_LINES);
+                if pending != 0 {
+                    let lines = context.frame().ic_lines[..pending].to_vec();
+                    context.frame_mut().ic_count = 0;
+                    self.invalidate_lines(&lines)?;
+                }
                 match stop {
                     Stop::Boundary(ExitKind::X64Interrupt { vector, length })
                         if context.frame().isa() == Isa::X64 =>
@@ -70,6 +87,10 @@ impl State {
                         self.x64rt_transition(context.frame_mut(), kind)?;
                     }
                     Stop::Fault(fault) => {
+                        if let Some(page) = self.code_write(&fault)? {
+                            written = Some(page);
+                            continue;
+                        }
                         if let Some(resumed) = self.complete_fault(context, fault)? {
                             context = resumed;
                         } else {
@@ -99,16 +120,6 @@ impl State {
                                 }
                             }
                         }
-                    }
-                    Stop::Boundary(ExitKind::CacheInvalidate { address }) => {
-                        let address = match address {
-                            Register::Gpr(index @ 0..=30) => context.frame().gpr[index as usize],
-                            Register::Zero => 0,
-                            _ => {
-                                return Err(io::Error::other("invalid cache maintenance register"));
-                            }
-                        };
-                        self.invalidate_instruction(address)?;
                     }
                     Stop::Boundary(ExitKind::UnsupportedInstruction) => {
                         if context.frame().isa() == Isa::X64 && context.frame().x64rt != 0 {

@@ -15,7 +15,7 @@ for candidate in "$ndk"/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android26-c
 done
 [[ -n "$clang" ]] || { echo "缺少 Android NDK arm64 编译器" >&2; exit 2; }
 
-for name in exclusive_linear exclusive_branch x18_guest x18_memory_guest ld2_post_guest cache_maintenance_guest literal_guest; do
+for name in exclusive_linear exclusive_branch x18_guest x18_memory_guest ld2_post_guest cache_maintenance_guest literal_guest jit_coherence_guest; do
     "$clang" -nostdlib -static -Wl,-e,_start -Wl,--no-dynamic-linker \
         -o "$out/${name}_test" "$repo/tests/upstream/${name}.S"
 done

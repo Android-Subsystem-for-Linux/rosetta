@@ -83,13 +83,13 @@ fn inaccessible_cache_addresses_match_native_faults_and_restore_guest_state() {
                     fault.code()
                 );
             } else {
-                let exit = ExitKind::CacheInvalidate {
-                    address: crate::ir::Register::Gpr(rt as u8),
-                };
-                assert_eq!(stop, Stop::Boundary(exit));
+                assert_eq!(stop, Stop::Boundary(ExitKind::Fallthrough));
                 let mut expected = input();
                 expected.gpr[rt as usize] = logical;
-                assert_eq!(state, completed(&expected, &window, exit, 4));
+                let mut expected = completed(&expected, &window, ExitKind::Fallthrough, 4);
+                expected.ic_count = 1;
+                expected.ic_lines[0] = logical;
+                assert_eq!(state, expected);
                 eprintln!(
                     "IC IVAU Xt={rt}: native/DBT both accept non-readable address; implementation-defined result retained"
                 );

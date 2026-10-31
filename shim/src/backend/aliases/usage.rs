@@ -634,14 +634,8 @@ impl Aliases {
                     condition,
                 } => {
                     Self::use_value(target, &mut gpr, &mut slots)?;
-                    match kind {
-                        ExitKind::Call => {
-                            Self::use_register(Register::Gpr(30), &mut gpr, &mut slots)?;
-                        }
-                        ExitKind::CacheInvalidate { address } => {
-                            Self::use_register(address, &mut gpr, &mut slots)?;
-                        }
-                        _ => {}
+                    if kind == ExitKind::Call {
+                        Self::use_register(Register::Gpr(30), &mut gpr, &mut slots)?;
                     }
                     if let Some(
                         Condition::Zero { register, .. } | Condition::Bit { register, .. },

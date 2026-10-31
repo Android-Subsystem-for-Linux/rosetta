@@ -105,12 +105,8 @@ impl Compiler {
         target: Value,
         length: u8,
     ) -> Result<(), CompileError> {
-        if let ExitKind::CacheInvalidate { address } = kind
-            && (self.isa != Isa::A64
-                || !matches!(address, Register::Gpr(0..=30) | Register::Zero)
-                || length != 4)
-        {
-            return Err(CompileError::Unsupported("IC IVAU exit operand"));
+        if kind == ExitKind::CacheSync && (self.isa != Isa::A64 || length != 4) {
+            return Err(CompileError::Unsupported("A64 cache synchronization exit"));
         }
         let target = match target {
             Value::Immediate(value) => {

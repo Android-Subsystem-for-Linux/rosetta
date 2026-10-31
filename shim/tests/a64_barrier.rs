@@ -4,6 +4,7 @@ use shim::{
     ir::{BarrierOp, Operation},
     recovery::Pc,
     source::{Isa, Source},
+    state::Frame,
     target::{A64Features, Target},
 };
 
@@ -52,6 +53,8 @@ fn barriers_keep_all_crm_options_and_real_native_instructions() {
     }
 }
 
+/// DC 与数据屏障之间没有维护出口；DSB 后只检查是否有暂存的 IC 行，没有
+/// 时跳过冷出口，按原顺序执行后续 DMB。
 #[test]
 fn dc_and_data_barriers_do_not_insert_maintenance_exits_between_operations() {
     // dc cvau,x0; dc cvac,x1; dc civac,x2; dc zva,x3; dsb ish; dmb ish.
@@ -77,11 +80,10 @@ fn dc_and_data_barriers_do_not_insert_maintenance_exits_between_operations() {
         .as_chunks::<4>()
         .0
         .iter()
-        .take(10)
         .map(|bytes| u32::from_le_bytes(*bytes))
         .collect();
     assert_eq!(
-        words,
+        words[..9],
         [
             0x8b00_0370,
             0xd50b_7b30,
@@ -92,7 +94,14 @@ fn dc_and_data_barriers_do_not_insert_maintenance_exits_between_operations() {
             0x8b03_0370,
             0xd50b_7430,
             0xd503_3b9f,
-            0xd503_3bbf,
         ]
     );
+    // LDR X17,[X28,#IC_COUNT]; CBZ X17,<DMB>。
+    assert_eq!(
+        words[9],
+        0xf940_0000 | ((Frame::IC_COUNT / 8) << 10) | (28 << 5) | 17
+    );
+    assert_eq!(words[10] & 0xff00_001f, 0xb400_0011);
+    let skip = 10 + ((words[10] >> 5) & 0x7ffff) as usize;
+    assert_eq!(words[skip], 0xd503_3bbf);
 }

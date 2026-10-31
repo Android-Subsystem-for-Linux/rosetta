@@ -30,10 +30,9 @@ pub enum ExitKind {
     StackAlignment,
     /// A64 guest 不具备源指令要求的特性，保留原 PC 并报告 SIGILL。
     UndefinedInstruction,
-    /// IC IVAU 已在原生执行；原 Xt 未被修改，冷退场从 Frame 读取地址。
-    CacheInvalidate {
-        address: Register,
-    },
+    /// Frame 中暂存的 IC IVAU 行须在继续前交给运行时撤销；由 DSB 在有暂存行时、
+    /// 或暂存区已满的 IC 触发。目标 PC 已写入 Frame，冷退场不调整。
+    CacheSync,
     /// 真正到达尚未实现的合法指令时报告能力错误；不是 guest SIGILL。
     UnsupportedInstruction,
     /// x64 INT n（n 不为 3）；向量和指令长度随冷出口传递。
@@ -72,8 +71,7 @@ pub enum ExitKind {
 pub struct InvalidExit;
 
 impl ExitKind {
-    /// 一次对齐发布包含种类、原指令长度和 IC 的 Xt 编号。IC 未改变输入
-    /// GPR，因此不另存维护地址，也不借用 TLS 或延迟标志位。
+    /// 一次对齐发布包含种类、原指令长度和 INT 向量。
     pub const fn encode(self, length: u8) -> u64 {
         let (kind, register) = match self {
             Self::Fallthrough => (0, 0),
@@ -99,15 +97,7 @@ impl ExitKind {
             Self::AtomicBegin => (13, 0),
             Self::AtomicComplete => (14, 0),
             Self::X64rtEnter => (15, 0),
-            Self::CacheInvalidate { address } => (
-                8,
-                match address {
-                    Register::Gpr(index) if index < 31 => index as u64,
-                    Register::Zero => 31,
-                    // 非法 IR 操作数不能截断为另一个 GPR；decode 必定拒绝。
-                    Register::Gpr(_) | Register::HighByte(_) | Register::Sp => 32,
-                },
-            ),
+            Self::CacheSync => (8, 0),
         };
         kind | ((length as u64) << 8) | (register << 16)
     }
@@ -116,7 +106,7 @@ impl ExitKind {
     pub fn decode(value: u64) -> Result<(Self, u8), InvalidExit> {
         if (value & 255 == 24 && value >> 24 != 0)
             || (value & 255 != 24 && value >> 21 != 0)
-            || (!matches!(value & 255, 8 | 24) && value >> 16 != 0)
+            || (value & 255 != 24 && value >> 16 != 0)
         {
             return Err(InvalidExit);
         }
@@ -129,12 +119,7 @@ impl ExitKind {
             5 => Self::InstructionSync,
             6 => Self::StackAlignment,
             7 => Self::UndefinedInstruction,
-            8 => Self::CacheInvalidate {
-                address: match (value >> 16) as u8 {
-                    31 => Register::Zero,
-                    index => Register::Gpr(index),
-                },
-            },
+            8 => Self::CacheSync,
             9 => Self::UnsupportedInstruction,
             23 => Self::X64Breakpoint,
             24 => Self::X64Interrupt {
@@ -176,7 +161,7 @@ impl ExitKind {
                 kind,
                 Self::StackAlignment
                     | Self::UndefinedInstruction
-                    | Self::CacheInvalidate { .. }
+                    | Self::CacheSync
                     | Self::UnsupportedInstruction
                     | Self::X64rtEnter
             ) && length != 4)
@@ -188,15 +173,10 @@ impl ExitKind {
 
     pub fn recover_pc(value: u64, next: u64) -> Result<u64, InvalidExit> {
         let (kind, length) = Self::decode(value)?;
-        Ok(
-            if matches!(
-                kind,
-                Self::Syscall | Self::InstructionSync | Self::CacheInvalidate { .. }
-            ) {
-                next.wrapping_sub(u64::from(length))
-            } else {
-                next
-            },
-        )
+        Ok(if matches!(kind, Self::Syscall | Self::InstructionSync) {
+            next.wrapping_sub(u64::from(length))
+        } else {
+            next
+        })
     }
 }

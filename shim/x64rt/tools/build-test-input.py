@@ -62,6 +62,7 @@ def main():
         ("brk", "brk_exit.s"),
         ("clone-stack", "clone_stack.s"),
         ("signal-ymm", "signal_ymm.s"),
+        ("smc", "smc.s"),
     ]:
         run(
             [

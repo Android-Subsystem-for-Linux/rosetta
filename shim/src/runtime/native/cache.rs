@@ -47,13 +47,16 @@ impl NativeCache {
         if executable.artifact().chain_offset().is_none() {
             return;
         }
-        self.slots[Self::slot(executable.native.guest_pc)
+        self.slots[Self::index(executable)].store(executable.native_entry(), Ordering::Release);
+    }
+
+    fn index(executable: &Executable) -> usize {
+        Self::slot(executable.native.guest_pc)
             + if executable.artifact().source().isa() == crate::source::Isa::X64 {
                 Self::SLOT_COUNT
             } else {
                 0
-            }]
-        .store(executable.native_entry(), Ordering::Release);
+            }
     }
 
     pub(in crate::runtime) fn slots_for(&self, isa: crate::source::Isa) -> *mut NativeEntry {
@@ -76,7 +79,19 @@ impl NativeCache {
         ((pc >> 2) as usize) & (Self::SLOT_COUNT - 1)
     }
 
-    /// 映射 writer/退休路径先清槽，再释放 entries 的 owner；不改变发布 epoch。
+    /// 只撤下仍指向该产物的槽；槽已被同号新产物占用时保持不动。读者可能刚
+    /// 读到旧头部，因此 owner 须保留到所有执行线程离开原生代码之后。
+    pub(in crate::runtime) fn revoke(&self, executable: &Executable) {
+        // 失败只说明槽已属于另一产物，无需处理。
+        let _ = self.slots[Self::index(executable)].compare_exchange(
+            executable.native_entry(),
+            std::ptr::null_mut(),
+            Ordering::Release,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// 整体回收路径先清槽，再释放 entries 的 owner；不改变发布 epoch。
     pub(in crate::runtime) fn clear(&self) {
         for slot in &self.slots {
             slot.store(std::ptr::null_mut(), Ordering::Relaxed);

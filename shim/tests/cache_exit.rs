@@ -1,6 +1,6 @@
 use shim::{
     backend::Compiler,
-    ir::{ExitKind, Register},
+    ir::ExitKind,
     recovery::{NativeState, Pc},
     source::{Isa, Source},
     state::Frame,
@@ -8,27 +8,17 @@ use shim::{
 };
 
 #[test]
-fn typed_cache_exit_preserves_each_rt_and_retries_uncommitted_ic() {
-    for rt in 0..32u8 {
-        let address = if rt == 31 {
-            Register::Zero
-        } else {
-            Register::Gpr(rt)
-        };
-        let kind = ExitKind::CacheInvalidate { address };
-        let encoded = kind.encode(4);
-        assert_eq!(encoded, 8 | (4 << 8) | (u64::from(rt) << 16));
-        assert_eq!(ExitKind::decode(encoded).unwrap(), (kind, 4));
-        assert_eq!(ExitKind::recover_pc(encoded, 0x1004).unwrap(), 0x1000);
-        for length in [0, 1, 3, 5, 15, 16, 255] {
-            assert!(ExitKind::decode(kind.encode(length)).is_err());
-        }
-        for bit in 21..64 {
-            assert!(ExitKind::decode(encoded | (1 << bit)).is_err());
-        }
+fn cache_sync_exit_has_no_operand_and_keeps_the_written_target() {
+    let encoded = ExitKind::CacheSync.encode(4);
+    assert_eq!(encoded, 8 | (4 << 8));
+    assert_eq!(ExitKind::decode(encoded).unwrap(), (ExitKind::CacheSync, 4));
+    // DSB 已完成或暂存区满时目标是重试的 IC：均由出口自己写入 PC。
+    assert_eq!(ExitKind::recover_pc(encoded, 0x1004).unwrap(), 0x1004);
+    for length in [0, 1, 3, 5, 15, 16, 255] {
+        assert!(ExitKind::decode(ExitKind::CacheSync.encode(length)).is_err());
     }
-    for address in [Register::Sp, Register::Gpr(31), Register::Gpr(255)] {
-        assert!(ExitKind::decode(ExitKind::CacheInvalidate { address }.encode(4)).is_err());
+    for bit in 16..64 {
+        assert!(ExitKind::decode(encoded | (1 << bit)).is_err());
     }
     for kind in [
         ExitKind::Fallthrough,

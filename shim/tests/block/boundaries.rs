@@ -43,7 +43,8 @@ fn instruction_maintenance_keeps_its_real_operation_with_an_active_monitor() {
             ..
         }
     ));
-    let ic = complete(0x1000, &[LOAD, 0xd50b_7520]);
+    // IC 不结束区域：其行由后续 DSB 交付，ISB 才是边界。
+    let ic = complete(0x1000, &[LOAD, 0xd50b_7520, 0xd503_3fdf]);
     assert!(matches!(
         ic.instructions()[1].operation,
         Operation::Cache {

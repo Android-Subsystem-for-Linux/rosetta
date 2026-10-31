@@ -1,20 +1,15 @@
 use super::*;
 
 impl AddressSpace {
-    /// 映射编辑是否可能改变产物依赖的 guest 代码：范围内已有或将获得 guest
-    /// EXEC，或越出 guest 投影。产物只取自 guest EXEC 页，宿主页从不带 EXEC；
-    /// 其余编辑只改数据页，由内核对并发访存原子生效。无法判断时按代码处理。
-    pub(in crate::runtime) fn edit_affects_code(
-        &self,
-        start: u64,
-        length: u64,
-        grants_exec: bool,
-    ) -> bool {
+    /// 映射编辑是否可能改变已准入产物依赖的 guest 代码：范围内已有 guest
+    /// EXEC，或越出 guest 投影。产物来源须带 guest EXEC，宿主页从不带 EXEC；
+    /// 其余编辑只改数据页或新授予 EXEC，由内核对并发访存原子生效。无法判断时
+    /// 按代码处理。
+    pub(in crate::runtime) fn edit_affects_code(&self, start: u64, length: u64) -> bool {
         let Some(end) = start.checked_add(length) else {
             return true;
         };
-        grants_exec
-            || self.capacity().map_or(true, |capacity| end > capacity)
+        self.capacity().map_or(true, |capacity| end > capacity)
             || self
                 .ledger
                 .as_ref()

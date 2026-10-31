@@ -25,20 +25,45 @@ impl Code {
                 .any(|&pc| unsafe { space.code_readable(pc) })
     }
 
-    /// 入场发现依赖失效后，在 writer 下重验当前 entry；保留已替换的正确产物。
+    /// 入场核对：来源字节与执行权限仍成立时返回产物，否则撤销并返回 None，
+    /// 调用方按当前字节重编。
     ///
     /// # Safety
-    /// 与 runnable 相同的信号前提；调用方必须持 RunControl 暂停 writer，
-    /// 已排空全部执行许可，清槽后才可释放 native header 的强 owner。
-    pub(in super::super) unsafe fn refresh(&mut self, entry: u64, isa: Isa, space: &AddressSpace) {
-        if self
-            .entries
-            .get(&(entry, isa))
-            .is_some_and(|code| !unsafe { Self::runnable(space, code) })
-        {
-            self.clear_native();
-            self.entries.remove(&(entry, isa));
+    /// 与 runnable 相同。
+    pub(in super::super) unsafe fn validate(
+        &mut self,
+        space: &AddressSpace,
+        entry: u64,
+        isa: Isa,
+    ) -> Option<Arc<Executable>> {
+        let current = self.get(entry, isa)?;
+        if unsafe { Self::runnable(space, &current) } {
+            return Some(current);
         }
+        self.revoke(entry, isa);
+        None
+    }
+
+    /// 撤销一个产物：从目录与原生索引移除，不等待执行者。仍在执行旧机器码的
+    /// 线程在下一个产物出口回到分派器并错过索引；旧 owner 留到下一次排空。
+    pub(in super::super) fn revoke(&mut self, entry: u64, isa: Isa) {
+        if let Some(code) = self.entries.remove(&(entry, isa)) {
+            self.native.revoke(&code);
+            self.retired.push(code);
+        }
+    }
+
+    /// 映射或写入可能使来源改变时只撤下原生准入，保留产物；下一次从 Rust
+    /// 入场时按实际字节与权限重验，未改变的产物直接重新准入。
+    pub(in super::super) fn unadmit(&self, range: Range<u64>) {
+        for (_, code) in self.overlapping(range) {
+            self.native.revoke(code);
+        }
+    }
+
+    /// 调用方持 RunControl 写许可且已排空全部执行者。
+    pub(in super::super) fn release_retired(&mut self) {
+        self.retired.clear();
     }
 
     pub(in super::super) fn revision(&self) -> u64 {
@@ -53,52 +78,61 @@ impl Code {
         Ok(())
     }
 
-    /// entry 可处在来源中间；按同一跨度预算查两侧，不扫描整表或另建页表。
+    /// 来源或延迟边与 range 相交的产物。entry 可处在来源中间；按同一跨度预算
+    /// 查两侧，不扫描整表或另建页表。
+    fn overlapping(
+        &self,
+        range: Range<u64>,
+    ) -> impl Iterator<Item = (&(u64, Isa), &Arc<Executable>)> {
+        let first = range.start.saturating_sub(MAX_SOURCE_BYTES as u64);
+        let last = range.end.saturating_add(MAX_SOURCE_BYTES as u64);
+        let window = if range.start < range.end {
+            (first, Isa::A64)..(last, Isa::A64)
+        } else {
+            (0, Isa::A64)..(0, Isa::A64)
+        };
+        self.entries
+            .range(window)
+            .filter(move |(_, code)| Self::depends_on(code, range.clone()))
+    }
+
+    /// 产物的来源字节或延迟边是否落在 range 内。
+    pub(in super::super) fn depends_on(code: &Executable, range: Range<u64>) -> bool {
+        code.artifact()
+            .source()
+            .segments()
+            .iter()
+            .any(|segment| segment.start() < range.end && segment.end() > range.start)
+            || code
+                .artifact()
+                .deferred()
+                .iter()
+                .any(|&pc| pc < range.end && pc.saturating_add(4) > range.start)
+    }
+
+    /// 与 range 相交、且字节确已改变或延迟边已可读的产物。IC 是字节一致性
+    /// 维护；合法 RW 阶段不等于来源已变化。
     pub(in super::super) fn changed(
         &self,
         space: &AddressSpace,
         range: Range<u64>,
     ) -> Vec<(u64, Isa)> {
-        if range.start >= range.end {
-            return Vec::new();
-        }
-        let first = range.start.saturating_sub(MAX_SOURCE_BYTES as u64);
-        let last = range.end.saturating_add(MAX_SOURCE_BYTES as u64);
-        self.entries
-            .range((first, Isa::A64)..(last, Isa::A64))
-            .filter_map(|(&(pc, isa), code)| {
+        self.overlapping(range)
+            .filter(|(_, code)| {
                 let source = code.artifact().source();
-                let overlaps = source
-                    .segments()
-                    .iter()
-                    .any(|segment| segment.start() < range.end && segment.end() > range.start);
-                let deferred = code.artifact().deferred();
-                if !overlaps
-                    && !deferred
-                        .iter()
-                        .any(|&pc| pc < range.end && pc.saturating_add(4) > range.start)
-                {
-                    return None;
-                }
-                // IC 是字节一致性维护；合法 RW 阶段不等于来源已变化。
-                let unchanged = source.segments().iter().all(|segment| {
+                !source.segments().iter().all(|segment| {
                     space
                         .read_source_bytes(segment.start(), segment.bytes().len())
                         .is_ok_and(|bytes| segment.bytes() == bytes)
-                }) && !Self::deferred_ready(space, deferred);
-                (!unchanged).then_some((pc, isa))
+                }) || Self::deferred_ready(space, code.artifact().deferred())
             })
+            .map(|(&key, _)| key)
             .collect()
     }
 
-    /// 调用方处于已有 RunControl writer；原生读者排空后才能清槽并退休 owner。
     pub(in super::super) fn retire_changed(&mut self, space: &AddressSpace, range: Range<u64>) {
-        let changed = self.changed(space, range);
-        if !changed.is_empty() {
-            self.clear_native();
-        }
-        for key in changed {
-            self.entries.remove(&key);
+        for (entry, isa) in self.changed(space, range) {
+            self.revoke(entry, isa);
         }
     }
 }

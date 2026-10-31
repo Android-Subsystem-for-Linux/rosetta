@@ -101,7 +101,7 @@ fn verified_collision_keeps_owners_and_publication_epoch_is_not_admission_count(
     catalog.code.retire_changed(&catalog.space, 0x1000..0x1004);
     assert_eq!(catalog.slot(0x1000), first.native_entry()); // unchanged IC。
     segments::words(&catalog.space, 0x1000, &[0x9100_0800]);
-    unsafe { catalog.code.refresh(0x1000, Isa::A64, &catalog.space) };
+    unsafe { catalog.code.validate(&catalog.space, 0x1000, Isa::A64) };
     assert!(catalog.slot(0x2000).is_null());
     assert!(catalog.code.get(0x1000, Isa::A64).is_none());
     assert!(Arc::ptr_eq(

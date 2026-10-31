@@ -11,6 +11,15 @@ pub enum Isa {
     X64,
 }
 
+impl Isa {
+    /// 代码修改的发现方式是两种 ISA 在运行时唯一的差别。A64 程序须以
+    /// IC IVAU 声明修改；x64 没有该契约（同一线程的 store 立即对后续取指
+    /// 可见），来源页因此去掉宿主写权限，写入以写故障报告给 shim。
+    pub const fn watches_code_writes(self) -> bool {
+        matches!(self, Self::X64)
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Source {
     isa: Isa,

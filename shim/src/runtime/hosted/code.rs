@@ -14,6 +14,8 @@ pub(super) struct Code {
     pub target: Target,
     arena: Arena,
     entries: BTreeMap<(u64, Isa), Arc<Executable>>,
+    /// 已撤销、但执行线程可能仍在其机器码或原生头部中的产物。
+    retired: Vec<Arc<Executable>>,
     fetch: Arc<Executable>,
     /// 常驻取码探针之后的 Arena 位置；整体回收退回到这里。
     reusable: usize,
@@ -50,6 +52,7 @@ impl Code {
             reusable: arena.used(),
             arena,
             entries: BTreeMap::new(),
+            retired: Vec::new(),
             fetch,
             native,
             cache,
@@ -84,6 +87,7 @@ impl Code {
     pub(super) unsafe fn flush(&mut self) {
         self.clear_native();
         self.entries.clear();
+        self.retired.clear();
         // 新代码覆盖旧地址：发布时的 cache 维护与 epoch 推进让每个消费
         // 线程在执行前 ISB。
         unsafe { self.arena.rewind(self.reusable) };
@@ -101,7 +105,7 @@ impl Code {
         Arc::clone(&self.native)
     }
 
-    /// 调用方已验证实际 EXEC/Source；目标由本 entries 持有到 writer 排空退休。
+    /// 调用方已验证实际 EXEC/Source；目标由 entries 或 retired 持有到 writer 排空。
     pub(super) fn admit_native(&self, executable: &Arc<Executable>) {
         unsafe { self.native.admit(executable) };
     }
@@ -148,6 +152,14 @@ impl Code {
             (executable.artifact().entry(), isa),
             Arc::clone(&executable),
         );
+        self.native.record_publication();
+        Ok(executable)
+    }
+
+    /// 只执行一次的产物：不进目录、不准入原生索引，也不写持久缓存。
+    pub(super) fn publish_transient(&mut self, source: Source) -> io::Result<Arc<Executable>> {
+        let artifact = Compiler::compile(source, self.target).map_err(io::Error::other)?;
+        let executable = Arc::new(self.arena.publish(Arc::new(artifact))?);
         self.native.record_publication();
         Ok(executable)
     }

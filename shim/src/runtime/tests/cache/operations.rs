@@ -20,21 +20,15 @@ fn cache_maintenance_preserves_the_full_frame_for_every_address_register() {
             if rt != 31 {
                 state.gpr[usize::from(rt)] = logical;
             }
-            let exit = if kind == CacheOp::InvalidateInstruction {
-                ExitKind::CacheInvalidate {
-                    address: if rt == 31 {
-                        crate::ir::Register::Zero
-                    } else {
-                        crate::ir::Register::Gpr(rt)
-                    },
-                }
-            } else {
-                ExitKind::Fallthrough
-            };
-            let expected = completed(&state, &window, exit, 4);
+            let mut expected = completed(&state, &window, ExitKind::Fallthrough, 4);
+            if kind == CacheOp::InvalidateInstruction {
+                // IC 不退场；guest 地址暂存到完成它的 DSB 或下一次返回 Rust。
+                expected.ic_count = 1;
+                expected.ic_lines[0] = logical;
+            }
             assert_eq!(
                 unsafe { thread.run(&code, &mut state, window.base()) }.unwrap(),
-                Stop::Boundary(exit)
+                Stop::Boundary(ExitKind::Fallthrough)
             );
             assert_eq!(state, expected, "{kind:?} Xt={rt}");
             assert_eq!(contents(&window), original);

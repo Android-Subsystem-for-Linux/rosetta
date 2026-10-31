@@ -70,7 +70,7 @@ fn reuse_requires_the_actual_source_bytes_and_pc() {
     // 真实暂停权已排空执行许可，再改来源/退休；不能在 reader 中替换 owner。
     let pause = control.suspend(|| Ok(())).unwrap();
     segments::words(&space, 0x1ffc, &[0x9100_0400]);
-    unsafe { code.refresh(0x1ffc, Isa::A64, &space) };
+    unsafe { code.validate(&space, 0x1ffc, Isa::A64) };
     assert!(code.get(0x1ffc, Isa::A64).is_none());
     pause.resume().unwrap();
     let changed = code
@@ -88,7 +88,7 @@ fn reuse_requires_the_actual_source_bytes_and_pc() {
     assert_eq!(changed.artifact().source().segments()[0].bytes(), add);
     let pause = control.suspend(|| Ok(())).unwrap();
     segments::words(&space, 0x1ffc, &[0xd503_201f]);
-    unsafe { code.refresh(0x1ffc, Isa::A64, &space) };
+    unsafe { code.validate(&space, 0x1ffc, Isa::A64) };
     assert!(code.get(0x1ffc, Isa::A64).is_none());
     pause.resume().unwrap();
     let crossing = Source::new(Isa::A64, 0x1ffc, [nop, nop].concat()).unwrap();

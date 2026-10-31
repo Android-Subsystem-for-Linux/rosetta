@@ -1,25 +1,50 @@
 use super::*;
+use crate::runtime::Fault;
 
 impl State {
-    /// 代码区满额：暂停并排空所有执行线程后整体回收，再恢复执行。
+    /// 代码区满额：暂停并排空所有执行线程后整体回收，再恢复执行。与 QEMU
+    /// tb_flush 相同，这是唯一需要全进程暂停的回收；撤销单个产物不暂停。
     pub(super) fn flush_code(&self) -> io::Result<()> {
         let pause = self.control.suspend(|| self.notify())?;
+        let mut space = self.space.lock().expect("hosted address space poisoned");
         let mut code = self.code.lock().expect("hosted code poisoned");
         // 写许可已排空所有执行者；它们的 Executable 句柄随许可一同释放。
         unsafe { code.flush() };
-        drop(code);
-        pause.resume()
-    }
-
-    pub(super) fn refresh_instruction(&self, pc: u64, isa: crate::source::Isa) -> io::Result<()> {
-        let pause = self.control.suspend(|| self.notify())?;
-        let space = self.space.lock().expect("hosted address space poisoned");
-        let mut code = self.code.lock().expect("hosted code poisoned");
-        // 同一已登记 native 线程；writer 已排空所有旧执行许可。
-        unsafe { code.refresh(pc, isa, &space) };
+        space.unwatch_all()?;
         drop(code);
         drop(space);
         pause.resume()
+    }
+
+    /// guest 对受监视来源页的写入：恢复该页写权限并撤下页上产物的原生准入，
+    /// 返回被写的页，当前线程在原 store 处重试。这不是 guest 故障；其他线程
+    /// 不暂停，仍在旧产物中的线程按 x86 交叉修改规则无需立即看到。
+    pub(super) fn code_write(&self, fault: &Fault) -> io::Result<Option<u64>> {
+        const DATA_ABORT: u64 = 0x24;
+        const WRITE_NOT_READ: u64 = 1 << 6;
+        // DFSC 0b0011xx：权限故障；首次触页的转换故障仍由 Sentry 建立映射。
+        const PERMISSION: u64 = 0x0c;
+        let write = fault.native_pc.is_some()
+            && fault.signal() == libc::SIGSEGV
+            && fault.syndrome.is_some_and(|esr| {
+                esr >> 26 & 0x3f == DATA_ABORT
+                    && esr & WRITE_NOT_READ != 0
+                    && esr & 0x3c == PERMISSION
+            });
+        if !write {
+            return Ok(None);
+        }
+        let address = fault.address();
+        let mut space = self.space.lock().expect("hosted address space poisoned");
+        if !space.unwatch_code(address)? {
+            return Ok(None);
+        }
+        let page = address & !(AddressSpace::PAGE_SIZE - 1);
+        let mut code = self.code.lock().expect("hosted code poisoned");
+        code.unadmit(page..page + AddressSpace::PAGE_SIZE);
+        // 正在编译该页来源的线程须按新字节重试。
+        code.synchronized()?;
+        Ok(Some(page))
     }
 
     /// Guest 与宿主使用相同 cache 几何；页对齐平移须保留所有行/清零块边界。
@@ -46,36 +71,43 @@ impl State {
         Ok(instruction)
     }
 
-    pub(super) fn invalidate_instruction(&self, address: u64) -> io::Result<()> {
-        let start = address & !(self.instruction_line - 1);
-        let end = start
-            .checked_add(self.instruction_line)
-            .ok_or_else(|| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
-        let Some(permit) = self.control.enter()? else {
+    /// 一批已由 DSB 完成的 A64 IC IVAU：撤销字节确已改变的产物，不暂停其他
+    /// 执行线程。它们若仍在旧产物中，按 A64 语义须自行 ISB 才保证看到新指令；
+    /// 下一个产物出口回到分派器时会错过已撤下的索引。
+    pub(super) fn invalidate_lines(&self, lines: &[u64]) -> io::Result<()> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let line = self.instruction_line;
+        let mut ranges = lines
+            .iter()
+            .map(|&address| {
+                let start = address & !(line - 1);
+                start
+                    .checked_add(line)
+                    .map(|end| start..end)
+                    .ok_or_else(|| io::Error::from_raw_os_error(libc::EOVERFLOW))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        ranges.sort_by_key(|range| range.start);
+        let mut merged: Vec<std::ops::Range<u64>> = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            match merged.last_mut() {
+                Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+                _ => merged.push(range),
+            }
+        }
+        // 执行许可使映射在核对期间稳定；不需要写许可。
+        let Some(_permit) = self.control.enter()? else {
             return Ok(());
         };
-        let changed = {
-            let space = self.space.lock().expect("hosted address space poisoned");
-            let mut code = self.code.lock().expect("hosted code poisoned");
-            code.synchronized()?;
-            space
-                .code_aliases(start..end)?
-                .into_iter()
-                .any(|range| !code.changed(&space, range).is_empty())
-        };
-        drop(permit);
-        if changed {
-            // 只有实际变更的当前产物需要等待执行者退出。重新取字节，不能把
-            // 前一次检查后已重新编译的正确产物也无条件删除。
-            let pause = self.control.suspend(|| self.notify())?;
-            let space = self.space.lock().expect("hosted address space poisoned");
-            let mut code = self.code.lock().expect("hosted code poisoned");
-            for range in space.code_aliases(start..end)? {
-                code.retire_changed(&space, range);
+        let space = self.space.lock().expect("hosted address space poisoned");
+        let mut code = self.code.lock().expect("hosted code poisoned");
+        code.synchronized()?;
+        for range in merged {
+            for alias in space.code_aliases(range)? {
+                code.retire_changed(&space, alias);
             }
-            drop(code);
-            drop(space);
-            pause.resume()?;
         }
         Ok(())
     }

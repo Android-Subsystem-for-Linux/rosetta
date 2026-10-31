@@ -1,5 +1,5 @@
 use super::*;
-use crate::ir::{BarrierOp, CacheOp, ExitKind, Operation, Value};
+use crate::ir::{BarrierOp, ExitKind, Operation, Value};
 
 impl Scanner {
     pub(super) fn new(
@@ -41,11 +41,8 @@ impl Scanner {
     pub(super) fn terminal(instruction: &Instruction) -> bool {
         match instruction.operation {
             Operation::Exit { condition, .. } => Self::constant_condition(condition) == Some(true),
-            Operation::Cache {
-                kind: CacheOp::InvalidateInstruction,
-                ..
-            }
-            | Operation::Barrier {
+            // IC IVAU 只暂存行，由其后的 DSB 交付；ISB 仍结束区域。
+            Operation::Barrier {
                 kind: BarrierOp::Isb,
                 ..
             }

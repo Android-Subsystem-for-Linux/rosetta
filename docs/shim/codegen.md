@@ -153,9 +153,11 @@ FXSAVE 逐段提交内存，FXRSTOR 逐段提交已读取的寄存器状态；�
 |---|---|
 | HINT 空间（NOP、YIELD、WFE/WFI、SEV、PAuth 的 `*SP`/`1716` 形式、BTI、CSDB 等） | 按 guest NOP 处理。Sentry 不向 guest 提供 PAuth、BTI、GCS（gVisor `cpuid.AllowedHWCap1/2`），按架构这些编码都是 NOP；不能原样执行，因为宿主启用 PAuth 时 PACIASP 会用 Android 的密钥改写 LR |
 | DC CVAU/CVAC/CIVAC/ZVA | 以 B + guest 地址执行真实指令 |
-| IC IVAU、ISB | 执行真实指令后返回 Rust，见[源码一致性](hosted.md#源码一致性) |
+| IC IVAU | 执行真实指令，把行地址暂存到 Frame 后继续；暂存满时返回 Rust 交付并重试，见[源码一致性](hosted.md#源码一致性) |
+| ISB | 执行真实指令后返回 Rust |
 | IC IALLU/IALLUIS | EL0 不可用，交付 SIGILL |
-| DMB、DSB | 原样执行 |
+| DMB | 原样执行 |
+| DSB | 原样执行；有暂存的 IC 行时随后返回 Rust 交付 |
 | CNTFRQ_EL0、CNTVCT_EL0 读取 | 原样执行，与 Sentry 的 vDSO 使用同一宿主计数域 |
 | MRS/MSR NZCV、FPCR、FPSR | 原样执行，只重命名 Rt；这些寄存器在整个原生调用期间就是 guest 值 |
 | x64rt 的 `HLT #0x724` | 仅作为暂定 ISA gate 产生内部冷出口，由 Hosted 按生成的 `x64emu_t` 布局切换现场；不作为原生陷阱或 Sentry syscall |

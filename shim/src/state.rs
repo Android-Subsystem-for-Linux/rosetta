@@ -58,6 +58,10 @@ pub struct Frame {
     pub mxcsr: u64,
     /// x64 ST0–7/MM0–7的FXSAVE槽；低10字节是值，其余6字节不导出。
     pub x87: [[u8; 16]; 8],
+    /// 已原生执行、尚未交给运行时撤销的 IC IVAU guest 地址。IC 要到后续 DSB
+    /// 才算完成，生成码只在 DSB 或暂存区满时退场；每次返回 Rust 都会取空。
+    pub(crate) ic_count: u64,
+    pub(crate) ic_lines: [u64; Frame::IC_LINES],
 }
 
 impl Frame {
@@ -93,6 +97,8 @@ impl Frame {
             control: 0,
             x64rt: 0,
             x64rt_resume: X64rtResume::default(),
+            ic_count: 0,
+            ic_lines: [0; Self::IC_LINES],
         }
     }
 
@@ -123,4 +129,12 @@ impl Frame {
     pub const ENTRY: u32 = core::mem::offset_of!(Self, entry) as u32;
     pub const ISA: u32 = core::mem::offset_of!(Self, isa) as u32;
     pub const CONTROL: u32 = core::mem::offset_of!(Self, control) as u32;
+    pub const IC_COUNT: u32 = core::mem::offset_of!(Self, ic_count) as u32;
+    pub const IC_LINES_OFFSET: u32 = core::mem::offset_of!(Self, ic_lines) as u32;
+    /// 2 的幂：生成码用 TBNZ 检查已满，不改写 guest NZCV。
+    pub const IC_LINES: usize = 16;
 }
+
+const _: () = assert!(Frame::IC_LINES.is_power_of_two());
+// 生成码以 LDR/STR 的 12 位缩放立即数直接寻址这些字段。
+const _: () = assert!((Frame::IC_LINES_OFFSET as usize + Frame::IC_LINES * 8) < 4096 * 8);

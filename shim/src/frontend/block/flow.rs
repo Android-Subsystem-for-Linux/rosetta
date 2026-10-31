@@ -1,5 +1,5 @@
 use super::*;
-use crate::ir::{BarrierOp, CacheOp, Condition, ExitKind, Operation, Register, Value};
+use crate::ir::{BarrierOp, Condition, ExitKind, Operation, Register, Value};
 
 impl Scanner {
     pub(super) fn constant_condition(condition: Option<Condition>) -> Option<bool> {
@@ -55,11 +55,7 @@ impl Scanner {
                     self.pending.push((next, active));
                 }
             }
-            Operation::Cache {
-                kind: CacheOp::InvalidateInstruction,
-                ..
-            }
-            | Operation::Barrier {
+            Operation::Barrier {
                 kind: BarrierOp::Isb,
                 ..
             }

@@ -3,13 +3,14 @@ mod projection;
 mod protocol;
 mod source;
 mod update;
+mod watch;
 
 use super::{
     Reservation,
     ledger::{Entry, Ledger},
 };
 use crate::runtime::files::{FileResource, Table};
-use std::{io, ops::Range, sync::Arc};
+use std::{collections::BTreeSet, io, ops::Range, sync::Arc};
 
 #[cfg(test)]
 mod tests;
@@ -66,6 +67,8 @@ pub struct AddressSpace {
     files: Arc<Table>,
     // None 表示真实原生失败后无法再提供可信的权限/来源记录。
     ledger: Option<Ledger>,
+    /// 宿主映射已去掉写权限、用于发现代码写入的 guest 页。
+    watched: BTreeSet<u64>,
 }
 
 const _: () = assert!(AddressSpace::PAGE_SIZE == 4096);
@@ -105,6 +108,7 @@ impl AddressSpace {
             stub_start: stub.start,
             files,
             ledger: Some(Ledger::new()),
+            watched: BTreeSet::new(),
         })
     }
 
