@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Go Sentry/appfs + 新 Rust Executor，正常 rootfs/ELF 路径；不安装 APK。
 set -euo pipefail
-device=${1:?usage: hosted-tests.sh SERIAL REPORT_DIR ROOTFS_DIR [CPU_MASK] [--remote-dir PATH] [--env NAME=VALUE ...] -- /guest/program [args]}
-report=${2:?usage: hosted-tests.sh SERIAL REPORT_DIR ROOTFS_DIR [CPU_MASK] [--remote-dir PATH] [--env NAME=VALUE ...] -- /guest/program [args]}
+device=${1:?usage: hosted-tests.sh SERIAL REPORT_DIR ROOTFS_DIR [CPU_MASK] [--remote-dir PATH] [--timeout DURATION] [--env NAME=VALUE ...] -- /guest/program [args]}
+report=${2:?usage: hosted-tests.sh SERIAL REPORT_DIR ROOTFS_DIR [CPU_MASK] [--remote-dir PATH] [--timeout DURATION] [--env NAME=VALUE ...] -- /guest/program [args]}
 rootfs=${3:?usage: hosted-tests.sh SERIAL REPORT_DIR ROOTFS_DIR [CPU_MASK] [--env NAME=VALUE ...] -- /guest/program [args]}
 shift 3
 mask=
 environment=()
 remote_path=
 capture_emission=0
-if [[ "${1:-}" != -- && "${1:-}" != --env && "${1:-}" != --remote-dir && "${1:-}" != --emission ]]; then mask=${1:?missing --}; shift; fi
+timeout=
+if [[ "${1:-}" != -- && "${1:-}" != --env && "${1:-}" != --remote-dir && "${1:-}" != --emission && "${1:-}" != --timeout ]]; then mask=${1:?missing --}; shift; fi
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --env)
@@ -25,6 +26,11 @@ while [[ $# -gt 0 ]]; do
         --emission)
             capture_emission=1
             shift
+            ;;
+        --timeout)
+            timeout=${2:?--timeout requires a Go duration}
+            [[ "$timeout" =~ ^[0-9]+(ms|s|m|h)$ ]] || exit 2
+            shift 2
             ;;
         *) break ;;
     esac
@@ -85,6 +91,7 @@ command=("$remote/hosted-probe" -peer "$remote/hosted_peer" -rootfs "$remote/roo
 for value in ${environment[@]+"${environment[@]}"}; do
     command+=(-env "$value")
 done
+if [[ -n "$timeout" ]]; then command+=(-timeout "$timeout"); fi
 command+=(-- "$@")
 if [[ -n "$mask" ]]; then command=(taskset "$mask" "${command[@]}"); fi
 if [[ ${#environment[@]} -gt 0 ]]; then command=(env "${environment[@]}" "${command[@]}"); fi
