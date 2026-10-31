@@ -41,6 +41,7 @@
 | [tests/bench/a64bench](../../tests/bench/a64bench/README.md) | ARM64 原生/容器与纯 DBT 基准 |
 | [tests/bench/box64bench](../../tests/bench/box64bench/README.md) | Box64 分层性能输入 |
 | [tests/bench/a64dispatch](../../tests/bench/a64dispatch/README.md) | 控制流候选的独立汇编实验 |
+| [tests/bench/jitbench](../../tests/bench/jitbench/README.md) | JIT 式代码改写的四路对照 |
 | [tests/ntsync](../../tests/ntsync/README.md) | ntsync 官方 selftests 与契约测试 |
 | [tests/dbt_fgs_probe](../../tests/dbt_fgs_probe/README.md) | a64shim 产品路径探针 |
 | `tests/box64/runner.py` | Box64 官方测试，见 [Box64 官方测试](x64-validation.md#运行) |

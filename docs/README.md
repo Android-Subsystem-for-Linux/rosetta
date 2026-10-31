@@ -102,4 +102,4 @@
 
 ## 工具说明
 
-工具说明放在代码旁，索引见[测试](development/testing.md#工具说明)：[shim/tools](../shim/tools/README.md)、[tests/upstream](../tests/upstream/README.md)、[a64bench](../tests/bench/a64bench/README.md)、[box64bench](../tests/bench/box64bench/README.md)、[a64dispatch](../tests/bench/a64dispatch/README.md)、[ntsync](../tests/ntsync/README.md)、[dbt_fgs_probe](../tests/dbt_fgs_probe/README.md)。协作规则只在 [AGENTS.md](../AGENTS.md) 维护。
+工具说明放在代码旁，索引见[测试](development/testing.md#工具说明)：[shim/tools](../shim/tools/README.md)、[tests/upstream](../tests/upstream/README.md)、[a64bench](../tests/bench/a64bench/README.md)、[box64bench](../tests/bench/box64bench/README.md)、[a64dispatch](../tests/bench/a64dispatch/README.md)、[jitbench](../tests/bench/jitbench/README.md)、[ntsync](../tests/ntsync/README.md)、[dbt_fgs_probe](../tests/dbt_fgs_probe/README.md)。协作规则只在 [AGENTS.md](../AGENTS.md) 维护。
