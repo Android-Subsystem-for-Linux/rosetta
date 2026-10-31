@@ -60,6 +60,8 @@ pub struct Compiler {
     known_plain_rotate: bool,
     /// 当前直线前驱是 SHL/SHR/SAR；普通旋转可直接使用其结果派生保留位。
     known_shift: Option<Width>,
+    /// 当前直线前驱是 INC/DEC；其记录在 x22 bit 6 保存沿用的 CF。
+    known_preserved_carry: bool,
     /// x64 的 x19–x22 记录可能已不同于 Frame.deferred；入场时两者相同。
     x64_deferred_dirty: bool,
     deferred_conditions: Vec<control::DeferredCondition>,

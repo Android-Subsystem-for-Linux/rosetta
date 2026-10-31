@@ -203,3 +203,69 @@ fn inc_dec_capture_carry_from_every_deferred_family_and_from_their_own_record() 
         }
     }
 }
+
+#[test]
+fn chained_inc_dec_keep_the_entry_carry_through_static_records() {
+    let mut fixture = Fixture::new(CAPACITY);
+    let chains: &[&[(UnaryKind, usize)]] = &[
+        &[
+            (UnaryKind::Inc, 4),
+            (UnaryKind::Inc, 4),
+            (UnaryKind::Inc, 4),
+        ],
+        &[
+            (UnaryKind::Dec, 1),
+            (UnaryKind::Inc, 8),
+            (UnaryKind::Dec, 2),
+        ],
+        &[
+            (UnaryKind::Inc, 2),
+            (UnaryKind::Not, 4),
+            (UnaryKind::Dec, 1),
+        ],
+        &[
+            (UnaryKind::Neg, 4),
+            (UnaryKind::Inc, 4),
+            (UnaryKind::Dec, 8),
+        ],
+    ];
+    for chain in chains {
+        // SETB DL 读出链末的 CF；NEG 之后的 INC/DEC 必须沿用 NEG 产生的 CF。
+        for condition_code in [2u8, 4, 10] {
+            let mut bytes = Vec::new();
+            for &(kind, width) in *chain {
+                bytes.extend(encoding(kind, width, false));
+            }
+            bytes.extend([0x0f, 0x90 | condition_code, 0xc2]);
+            let code = fixture.code(PC, &bytes);
+            for value in VALUES {
+                for flags in [0xed6, 0xed7] {
+                    let mut before = fixture.state(PC, STACK);
+                    before.gpr[2] = DATA;
+                    before.gpr[3] = *value;
+                    before.flags = flags;
+                    let mut after = before.clone();
+                    for &(kind, width) in *chain {
+                        let (result, next) = unary(kind, width, after.gpr[3], after.flags);
+                        write_width(&mut after, 3, result, width);
+                        after.flags = next;
+                    }
+                    let taken = condition(after.flags, condition_code);
+                    write_width(&mut after, 2, u64::from(taken), 1);
+                    after.deferred = [0; 4];
+                    after = finish(after, bytes.len());
+                    let mut state = before;
+                    assert_eq!(
+                        fixture.execute(&code, &mut state),
+                        Stop::Boundary(ExitKind::Fallthrough),
+                        "{chain:?} value={value:#x} flags={flags:#x} condition={condition_code}"
+                    );
+                    assert_eq!(
+                        state, after,
+                        "{chain:?} value={value:#x} flags={flags:#x} condition={condition_code}"
+                    );
+                }
+            }
+        }
+    }
+}

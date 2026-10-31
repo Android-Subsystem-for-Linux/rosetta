@@ -63,6 +63,7 @@ impl Compiler {
                 // 热入口可能只用此前NZCV的C位；冷重入从原延迟记录重算CF，
                 // 不物化/改写Frame，避免未提交故障改变调用方的完整现场。
                 self.known_flags = None;
+                self.known_preserved_carry = false;
                 self.x64_capture_carry()?;
                 dynasm!(self.code; .arch aarch64; mov x16, x26);
                 if kind == Binary::Sub {

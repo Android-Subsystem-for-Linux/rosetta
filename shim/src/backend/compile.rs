@@ -188,6 +188,7 @@ impl Compiler {
             known_flags: None,
             known_plain_rotate: false,
             known_shift: None,
+            known_preserved_carry: false,
             x64_deferred_dirty: false,
             deferred_conditions: Vec::new(),
             layouts: HashMap::from([(Layout::default(), 0)]),
@@ -262,6 +263,7 @@ impl Compiler {
                 self.known_flags = None;
                 self.known_plain_rotate = false;
                 self.known_shift = None;
+                self.known_preserved_carry = false;
                 self.x64_deferred_dirty = true;
             }
             self.checkpoint(Pc::Guest(instruction.pc), 0, false);
@@ -292,6 +294,16 @@ impl Compiler {
                     && !Self::x64_keeps_deferred(&instruction.operation)
                 {
                     self.known_shift = None;
+                }
+                if !matches!(
+                    &instruction.operation,
+                    Operation::X64Unary {
+                        kind: UnaryKind::Inc | UnaryKind::Dec,
+                        ..
+                    }
+                ) && !Self::x64_keeps_deferred(&instruction.operation)
+                {
+                    self.known_preserved_carry = false;
                 }
             }
             if atomic {
