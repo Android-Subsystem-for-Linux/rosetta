@@ -1423,6 +1423,7 @@ dependencies = [
  "bindgen",
  "dynasm",
  "dynasmrt",
+ "foldhash 0.2.0",
  "futures-lite",
  "libc",
  "linux-raw-sys",

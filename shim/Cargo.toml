@@ -27,6 +27,8 @@ yaxpeax-arch = "0.3"
 rustix = { version = "1", features = ["fs", "mm", "net", "event", "process", "thread"] }
 zerocopy = { version = "0.8", features = ["derive"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
+# 编译期布局去重；rusqlite 的 hashbrown 已依赖同一版本。
+foldhash = "0.2"
 dynasm = "=5.1.0"
 dynasmrt = "=5.1.0"
 serde = { version = "1", features = ["derive", "rc"] }

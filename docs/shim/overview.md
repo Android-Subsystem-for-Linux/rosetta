@@ -100,6 +100,7 @@ x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前�
 | `libc`、`rustix`、`ndk`、`ndk-sys`、`linux-raw-sys`、`zerocopy` | 原生 API 与布局 |
 | `dynasm`、`yaxpeax-arm`、`yaxpeax-x86` | 机器码汇编与两种 ISA 的解码 |
 | `serde`、`postcard`、`xxhash-rust`、`rusqlite` | Artifact 持久缓存的序列化、内容校验、身份与 SQLite；路径由 Kotlin 提供的 dataDir 派生 |
+| `foldhash` | 编译期恢复布局去重的散列；rusqlite 的 hashbrown 已依赖同一版本 |
 
 测试与诊断工具见 [shim/tools](../../shim/tools/README.md)。
 

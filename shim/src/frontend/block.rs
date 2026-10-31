@@ -63,7 +63,7 @@ impl Block {
                 pc: entry,
             });
         }
-        let mut instructions = Vec::new();
+        let mut instructions = Vec::with_capacity(32);
         let mut pc = entry;
         // A64前缀确定是否需要完整独占区域；x64没有这一契约，直接由worklist译码。
         while source.isa() == Isa::A64 && pc - entry < MAX_SOURCE_BYTES as u64 {

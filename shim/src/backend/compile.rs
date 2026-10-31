@@ -162,7 +162,17 @@ impl Compiler {
         branch_layout: control::BranchLayout,
         chainable: bool,
     ) -> Result<Self, CompileError> {
-        let mut code = VecAssembler::new(0);
+        // 按指令数预留，避免逐条发射时反复扩容；不足时仍按需增长。
+        let count = instructions.len();
+        let mut code = VecAssembler::new_with_capacity(
+            0,
+            count * 64 + 256,
+            0,
+            0,
+            count * 2 + 16,
+            0,
+            count * 2 + 16,
+        );
         let stop = code.new_dynamic_label();
         let native = chainable.then(|| control::NativeLabels::new(&mut code));
         let labels: BTreeMap<_, _> = targets
@@ -175,7 +185,7 @@ impl Compiler {
             labels,
             local_returns,
             atomic_resumes: BTreeMap::new(),
-            points: Vec::new(),
+            points: Vec::with_capacity(count * 2),
             isa: source.isa(),
             x64_address_width: target.x64_address_width(),
             native_lse: target.native().lse(),
@@ -191,7 +201,14 @@ impl Compiler {
             known_preserved_carry: false,
             x64_deferred_dirty: false,
             deferred_conditions: Vec::new(),
-            layouts: HashMap::from([(Layout::default(), 0)]),
+            layouts: {
+                let mut layouts = HashMap::with_capacity_and_hasher(
+                    instructions.len(),
+                    foldhash::fast::FixedState::default(),
+                );
+                layouts.insert(Layout::default(), 0);
+                layouts
+            },
             active_pc: Pc::Guest(entry_pc),
             active_layout: 0,
             active_memory: false,
