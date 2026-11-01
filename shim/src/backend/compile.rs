@@ -379,6 +379,7 @@ impl Compiler {
                     | Operation::X64SignFill { .. }
                     | Operation::X64Byteswap { .. }
                     | Operation::Exit { .. }
+                    | Operation::Pause
                     | Operation::Nop
             )
         {
@@ -403,6 +404,7 @@ impl Compiler {
                 | Operation::Address { .. }
                 | Operation::Load { .. }
                 | Operation::Store { .. }
+                | Operation::Pause
                 | Operation::Nop
                 | Operation::Exit { .. }
                 | Operation::X64Push { .. }

@@ -289,6 +289,8 @@ pub enum Operation {
     },
     /// CPUID：按运行时 EAX/ECX 返回当前实现的 x64 特性，RFLAGS 不变。
     X64Cpuid,
+    /// x64 `PAUSE`（`F3 90`）的自旋提示；架构上是 hint，不改变任何状态。
+    Pause,
     /// RDTSC：以同一 CNTVCT_EL0 计数域写入 EDX:EAX，RFLAGS 不变。
     X64Rdtsc,
     /// FXSAVE/FXRSTOR的512字节映像；wide选择64位FIP/FDP格式。

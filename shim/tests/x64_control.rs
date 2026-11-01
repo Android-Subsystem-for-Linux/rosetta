@@ -18,6 +18,14 @@ fn decode(bytes: &[u8]) -> shim::ir::Instruction {
 }
 
 #[test]
+fn pause_is_a_yield_hint_and_plain_nop_padding_stays_nop() {
+    // F3 90 是自旋循环里的 PAUSE；3E 90 / 90 是编译器常用的填充 NOP。
+    assert_eq!(decode(&[0xf3, 0x90]).operation, Operation::Pause);
+    assert_eq!(decode(&[0x3e, 0x90]).operation, Operation::Nop);
+    assert_eq!(decode(&[0x90]).operation, Operation::Nop);
+}
+
+#[test]
 fn cpuid_decodes_to_the_runtime_feature_operation() {
     assert_eq!(decode(&[0x0f, 0xa2]).operation, Operation::X64Cpuid);
 }

@@ -7,6 +7,8 @@ impl X64 {
             return self.mmx_operation();
         }
         Ok(match self.vector.opcode {
+            // `F3 90` 是 PAUSE：自旋等待提示，映射为 A64 的 YIELD。
+            Opcode::NOP if self.pause => Operation::Pause,
             Opcode::NOP | Opcode::ENDBR64 => Operation::Nop,
             Opcode::PREFETCHNTA | Opcode::PREFETCH0 | Opcode::PREFETCH1 | Opcode::PREFETCH2 => {
                 if self.instruction.operand(0).is_memory() {

@@ -175,6 +175,7 @@ x64的XMM0–15固定驻留在原生V0–15，YMM0–15的高128位持久保存�
 |---|---|
 | `CPUID` | 报告当前实际实现的厂商、基础 SSE/SSE2 等特性；不广告 AVX、XSAVE、RDTSCP、CET 或 MPX。未知叶返回零，不能把该模型当成完整硬件 CPUID |
 | `RDTSC` | 与 Box64 默认 ARM64 路径及 Sentry/vDSO 使用同一 `CNTVCT_EL0` 计数域，只写 EDX:EAX，不改变 RFLAGS |
+| `PAUSE`（`F3 90`） | 自旋等待提示，发射 A64 `YIELD`（与 Box64 默认 `dynarec_pause=1` 一致）。不是 NOP 的别名：漏掉它会让自旋等待退化为忙等，且带 `F3` 的其它形式（`F3 0F 1E …`，CET 影子栈）仍按未支持处理 |
 | `ENDBR64`、禁用 CET 时的 `RDSSPD/RDSSPQ` | 按当前不暴露 CET 的特性模型执行为 NOP；RDSSP 保持目的寄存器，不伪造 shadow-stack 状态。INCSSP 和真正的 CET 切换未实现 |
 | `FXSAVE/FXRSTOR` | 支持 512 字节、16 字节对齐映像及全部 XMM0–15；无 REX.W 时使用 32 位 FIP/FDP 和 FCS/FDS，REX.W 时使用 64 位 FIP/FDP。内部保留完整 x87 标签、环境、寄存器槽和 MXCSR |
 

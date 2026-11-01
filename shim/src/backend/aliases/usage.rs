@@ -647,6 +647,7 @@ impl Aliases {
                 Operation::ClearExclusive { .. }
                 | Operation::Barrier { .. }
                 | Operation::X64ZeroUpper { .. }
+                | Operation::Pause
                 | Operation::Nop => {}
             }
         }

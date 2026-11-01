@@ -24,6 +24,8 @@ struct X64 {
     pc: u64,
     length: u8,
     int3: bool,
+    /// `F3 90`：自旋等待提示，映射为 A64 的 YIELD。
+    pause: bool,
     vector: avx::VectorEncoding,
 }
 
@@ -67,6 +69,7 @@ fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruct
         pc,
         length,
         int3: is_int3(bytes),
+        pause: is_pause(bytes),
         vector,
     };
     decoder.validate_prefixes()?;
@@ -76,6 +79,21 @@ fn decode_with_extra_length(bytes: &[u8], pc: u64, extra: u8) -> Result<Instruct
         length: decoder.length(),
         operation: decoder.vector_operation(operation),
     })
+}
+
+/// 第一个非前缀字节是 `0x90` 且前缀里有 `F3`：`F3 90` 即 PAUSE。
+fn is_pause(bytes: &[u8]) -> bool {
+    let index = bytes
+        .iter()
+        .position(|byte| {
+            !matches!(
+                byte,
+                0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 | 0x66 | 0x67 | 0xf0 | 0xf2 | 0xf3 | 0x40
+                    ..=0x4f
+            )
+        })
+        .unwrap_or(bytes.len());
+    bytes.get(index) == Some(&0x90) && bytes[..index].contains(&0xf3)
 }
 
 fn is_int3(bytes: &[u8]) -> bool {
@@ -176,6 +194,9 @@ impl X64 {
             matches!(self.instruction.opcode(), Opcode::JMP | Opcode::CALL) && prefixes.rep_any();
         let endbr_prefix = self.instruction.opcode() == Opcode::ENDBR64;
         let rdssp_prefix = prefixes.rep() && self.rdssp();
+        // PAUSE：`F3 90`，自旋循环的常规提示，不是拒绝项。必须没有操作数，否则是
+        // CET 的影子栈读写（`F3 0F 1E …`），仍按未支持处理。
+        let pause_prefix = self.pause;
         if prefixes.lock() && !atomic_prefix
             || prefixes.rep_any()
                 && self.instruction.opcode() != Opcode::RETURN
@@ -185,6 +206,7 @@ impl X64 {
                 && !branch_prefix
                 && !endbr_prefix
                 && !rdssp_prefix
+                && !pause_prefix
         {
             return Err(self.unsupported());
         }
