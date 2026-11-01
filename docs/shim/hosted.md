@@ -206,7 +206,7 @@ sequenceDiagram
 
 对照 Box64：dynarec 在 SYSCALL 与 bridge 处把寄存器存入 `x64emu_t` 后直接 `call` 宿主函数，函数返回后重新装载，不离开生成码。shim 的 bridge 目标是 guest A64 代码，必须换成 A64 现场再经 A64 前端执行，因此每次 bridge 仍包含两次切换和 x64rt 的 `x64rt_dispatch → EmuInt3 → x64Int3 → wrapper` A64 路径，但不再返回 Rust 运行循环。
 
-成本（真机 951bc1ce0622、c0、release，LuaJIT x64 binary-trees 16）：切换移入原生调用后 66.97 s → 35.77 s。剖面中生成码占 63.6%，切换路径合计约 30%（`Gate::native` 26.3%，其中 `x64emu_t` 读 8.2%、写 3.5%）。剩余可做的是 bridge 直接调用 wrapper、按字段写回 `x64emu_t` 免去整块读取。
+成本（真机 951bc1ce0622、c0、release，LuaJIT x64 binary-trees 16）：切换移入原生调用后 66.97 s → 35.77 s，后续 SSE 快速路径与访存检查合并又到 31.5 s。剖面中生成码约 62%，切换路径约 30%：`Gate::native` 26–27%（其中 `x64emu_t` 整块读 8.2%、写 3.5%）、`Gate::leave` 9.5%。A64 wrapper 自身只占约 4%，其余是每次 bridge 的两次现场转换与 `x64emu_t` 往返。未做：bridge 在生成码内直接调用 wrapper；它需要每线程的 x64 现场栈（wrapper 可能回调 guest x64）与新的出口类型，收益主要是省去 Box64 C 派发，而 wrapper 自身只占约 4%。
 
 ## 验证覆盖
 
