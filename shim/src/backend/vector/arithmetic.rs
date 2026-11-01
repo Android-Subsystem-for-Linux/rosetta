@@ -24,8 +24,13 @@ impl Compiler {
         let right = match right {
             VectorSource::Register(register) => {
                 self.vector_index(register)?;
-                self.vector_move(16, register, SimdWidth::Quad)?;
-                16
+                // MIN/MAX 会就地 quiet 第二源，需要私有副本；其余算术只读。
+                if matches!(kind, VectorFpBinary::Min | VectorFpBinary::Max) {
+                    self.vector_move(16, register, SimdWidth::Quad)?;
+                    16
+                } else {
+                    register
+                }
             }
             VectorSource::Memory { address, aligned } => {
                 let bytes = if scalar { width.bits() / 8 } else { 16 };
