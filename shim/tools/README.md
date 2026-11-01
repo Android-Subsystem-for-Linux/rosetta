@@ -120,6 +120,8 @@ python3 shim/x64rt/tools/run-box64-suite.py --device SERIAL \
   --output tests/build/reports/box64-official
 ```
 
+suite 按清单里每项测试的 `ENVIRONMENT` 属性把上游 CTest 环境变量（如 `BOX64_DYNAREC_FASTNAN=0`）传给 guest 和执行端进程；清单中的 `BOX64_LD_LIBRARY_PATH` 是宿主路径，运行器改用 guest 内的 `/box64/x64lib`。
+
 当前 34 项全部 exit 0 且参考输出逐字节一致。suite 的 `summary.json` 保存每项退出码、参考比较、命令和 rootfs SHA-256；测试使用的 `box64/x64lib` 是 Box64 上游自带的未 wrapped 模拟库，不是 x64 glibc 主路径。
 
 `hosted-tests.sh --emission` 额外启用 Artifact 捕获并在报告中保存 `emission.tar.gz`；每份 `.address` 记录入口、实际执行地址和代码长度，用于把 simpleperf 的匿名生成码热点映射回 `.code/.source/.points`。该模式改变冷编译与 I/O 成本，只用于归属分析，不用于性能计时。

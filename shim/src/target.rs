@@ -84,6 +84,10 @@ pub struct Target {
     /// A64 guest 已获承诺的特性，与宿主可用特性分别描述。
     guest_a64: A64Features,
     x64_address_width: Option<X64AddressWidth>,
+    /// x64 SSE 算术与比较按 Box64 `BOX64_DYNAREC_FASTNAN=1`（默认）直接使用原生
+    /// 指令：不提交 MXCSR 异常标志、不交付未屏蔽 `#XM`、无效运算产生 A64 默认
+    /// NaN。为 false 时走逐条精确路径。
+    x64_fast_nan: bool,
 }
 
 #[derive(
@@ -134,7 +138,18 @@ impl Target {
             native,
             guest_a64,
             x64_address_width: None,
+            // Box64 的默认值：INTEGER(BOX64_DYNAREC_FASTNAN, dynarec_fastnan, 1, 0, 1)。
+            x64_fast_nan: true,
         })
+    }
+
+    pub const fn with_x64_fast_nan(mut self, fast: bool) -> Self {
+        self.x64_fast_nan = fast;
+        self
+    }
+
+    pub const fn x64_fast_nan(self) -> bool {
+        self.x64_fast_nan
     }
 
     /// guest 线性地址模型，与宿主 VA 宽度和窗口容量无关。

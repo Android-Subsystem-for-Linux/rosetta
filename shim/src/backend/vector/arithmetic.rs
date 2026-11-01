@@ -41,12 +41,27 @@ impl Compiler {
                 16
             }
         };
+        let native = self.x64_fast_nan
+            && matches!(
+                kind,
+                VectorFpBinary::Add
+                    | VectorFpBinary::Sub
+                    | VectorFpBinary::Mul
+                    | VectorFpBinary::Div
+            );
         let result = match kind {
             VectorFpBinary::Min => {
                 self.vector_fp_minmax(instruction, true, scalar, left, right, width)?
             }
             VectorFpBinary::Max => {
                 self.vector_fp_minmax(instruction, false, scalar, left, right, width)?
+            }
+            _ if native => {
+                // 同 Box64 默认（fastnan）：原生指令按跟随 MXCSR 的 FPCR 舍入，
+                // 异常标志累计在 FPSR，不逐条提交，也不交付未屏蔽的 #XM。
+                let result = self.vector_fp_native(kind, scalar, left, right, width)?;
+                dynasm!(self.code; .arch aarch64; mov x16, xzr);
+                result
             }
             _ => {
                 self.vector_fp_environment();
@@ -70,8 +85,28 @@ impl Compiler {
             });
             self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
         }
-        self.vector_fp_status_commit();
+        if !native {
+            self.vector_fp_status_commit();
+        }
         self.vector_move(destination, result, SimdWidth::Quad)
+    }
+
+    fn vector_fp_native(
+        &mut self,
+        kind: VectorFpBinary,
+        scalar: bool,
+        left: u8,
+        right: u8,
+        width: Width,
+    ) -> Result<u8, CompileError> {
+        self.vector_three_registers(Self::vector_fp_word(kind, width, scalar)?, 17, left, right);
+        if scalar {
+            self.vector_move(18, left, SimdWidth::Quad)?;
+            self.vector_insert(18, 0, 17, 0, if width == Width::Word { 2 } else { 3 });
+            Ok(18)
+        } else {
+            Ok(17)
+        }
     }
 
     fn vector_fp_arithmetic(
@@ -82,31 +117,7 @@ impl Compiler {
         right: u8,
         width: Width,
     ) -> Result<u8, CompileError> {
-        let word = match (kind, width, scalar) {
-            (VectorFpBinary::Add, Width::Word, false) => 0x4e20_d400,
-            (VectorFpBinary::Add, Width::Double, false) => 0x4e60_d400,
-            (VectorFpBinary::Sub, Width::Word, false) => 0x4ea0_d400,
-            (VectorFpBinary::Sub, Width::Double, false) => 0x4ee0_d400,
-            (VectorFpBinary::Mul, Width::Word, false) => 0x6e20_dc00,
-            (VectorFpBinary::Mul, Width::Double, false) => 0x6e60_dc00,
-            (VectorFpBinary::Div, Width::Word, false) => 0x6e20_fc00,
-            (VectorFpBinary::Div, Width::Double, false) => 0x6e60_fc00,
-            (VectorFpBinary::HorizontalAdd, Width::Word, false) => 0x6e20_d400,
-            (VectorFpBinary::HorizontalAdd, Width::Double, false) => 0x6e60_d400,
-            (VectorFpBinary::HorizontalSub, Width::Word, false) => 0x6e20_d400,
-            (VectorFpBinary::HorizontalSub, Width::Double, false) => 0x6e60_d400,
-            (VectorFpBinary::AddSub, Width::Word, false) => 0x4e20_d400,
-            (VectorFpBinary::AddSub, Width::Double, false) => 0x4e60_d400,
-            (VectorFpBinary::Add, Width::Word, true) => 0x1e20_2800,
-            (VectorFpBinary::Add, Width::Double, true) => 0x1e60_2800,
-            (VectorFpBinary::Sub, Width::Word, true) => 0x1e20_3800,
-            (VectorFpBinary::Sub, Width::Double, true) => 0x1e60_3800,
-            (VectorFpBinary::Mul, Width::Word, true) => 0x1e20_0800,
-            (VectorFpBinary::Mul, Width::Double, true) => 0x1e60_0800,
-            (VectorFpBinary::Div, Width::Word, true) => 0x1e20_1800,
-            (VectorFpBinary::Div, Width::Double, true) => 0x1e60_1800,
-            _ => return Err(CompileError::Unsupported("packed FP arithmetic operation")),
-        };
+        let word = Self::vector_fp_word(kind, width, scalar)?;
         match kind {
             VectorFpBinary::HorizontalAdd => {
                 self.vector_fp_nan_pair_inputs(left, right, width)?;
@@ -140,6 +151,38 @@ impl Compiler {
         } else {
             Ok(17)
         }
+    }
+
+    fn vector_fp_word(
+        kind: VectorFpBinary,
+        width: Width,
+        scalar: bool,
+    ) -> Result<u32, CompileError> {
+        Ok(match (kind, width, scalar) {
+            (VectorFpBinary::Add, Width::Word, false) => 0x4e20_d400,
+            (VectorFpBinary::Add, Width::Double, false) => 0x4e60_d400,
+            (VectorFpBinary::Sub, Width::Word, false) => 0x4ea0_d400,
+            (VectorFpBinary::Sub, Width::Double, false) => 0x4ee0_d400,
+            (VectorFpBinary::Mul, Width::Word, false) => 0x6e20_dc00,
+            (VectorFpBinary::Mul, Width::Double, false) => 0x6e60_dc00,
+            (VectorFpBinary::Div, Width::Word, false) => 0x6e20_fc00,
+            (VectorFpBinary::Div, Width::Double, false) => 0x6e60_fc00,
+            (VectorFpBinary::HorizontalAdd, Width::Word, false) => 0x6e20_d400,
+            (VectorFpBinary::HorizontalAdd, Width::Double, false) => 0x6e60_d400,
+            (VectorFpBinary::HorizontalSub, Width::Word, false) => 0x6e20_d400,
+            (VectorFpBinary::HorizontalSub, Width::Double, false) => 0x6e60_d400,
+            (VectorFpBinary::AddSub, Width::Word, false) => 0x4e20_d400,
+            (VectorFpBinary::AddSub, Width::Double, false) => 0x4e60_d400,
+            (VectorFpBinary::Add, Width::Word, true) => 0x1e20_2800,
+            (VectorFpBinary::Add, Width::Double, true) => 0x1e60_2800,
+            (VectorFpBinary::Sub, Width::Word, true) => 0x1e20_3800,
+            (VectorFpBinary::Sub, Width::Double, true) => 0x1e60_3800,
+            (VectorFpBinary::Mul, Width::Word, true) => 0x1e20_0800,
+            (VectorFpBinary::Mul, Width::Double, true) => 0x1e60_0800,
+            (VectorFpBinary::Div, Width::Word, true) => 0x1e20_1800,
+            (VectorFpBinary::Div, Width::Double, true) => 0x1e60_1800,
+            _ => return Err(CompileError::Unsupported("packed FP arithmetic operation")),
+        })
     }
 
     fn vector_fp_flip_lanes(&mut self, destination: u8, source: u8, width: Width, parity: u8) {

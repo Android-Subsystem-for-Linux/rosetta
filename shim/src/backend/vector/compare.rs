@@ -42,7 +42,17 @@ impl Compiler {
                 16
             }
         };
-        self.vector_compare_invalid(instruction, kind, left, right, width)?;
+        if self.x64_fast_nan {
+            // 同 Box64 默认（FASTNAN=1）：UCOMI 与 COMI 都只用 FCMP，不逐条检测
+            // SNaN，IE 由原生比较累计在 FPSR，也不交付未屏蔽的 #XM。
+            match width {
+                Width::Word => dynasm!(self.code; .arch aarch64; fcmp S(left), S(right)),
+                Width::Double => dynasm!(self.code; .arch aarch64; fcmp D(left), D(right)),
+                _ => return Err(CompileError::Unsupported("scalar comparison width")),
+            }
+        } else {
+            self.vector_compare_invalid(instruction, kind, left, right, width)?;
+        }
         let completion = VectorCompletion::Compare {
             kind,
             left,
@@ -57,6 +67,9 @@ impl Compiler {
                 ..Layout::default()
             });
             self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
+        }
+        if !self.x64_fast_nan {
+            self.vector_fp_status_commit();
         }
         self.vector_compare_commit(instruction);
         Ok(())
@@ -188,6 +201,7 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; neg x25, x25);
     }
 
+    /// 精确路径：按 x86 规则分类两输入的 NaN（UCOMI 看 SNaN、COMI 看全部 NaN）。
     fn vector_compare_invalid(
         &mut self,
         instruction: &Instruction,
@@ -215,7 +229,6 @@ impl Compiler {
     }
 
     fn vector_compare_commit(&mut self, instruction: &Instruction) {
-        self.vector_fp_status_commit();
         self.load64(23, Frame::FLAGS);
         self.constant(17, 0x8d5);
         dynasm!(self.code; .arch aarch64;

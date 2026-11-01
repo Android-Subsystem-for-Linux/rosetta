@@ -101,6 +101,29 @@ fn encoding_for(kind: VectorFpBinary, width: Width, scalar: bool) -> (Option<u8>
     (prefix, opcode)
 }
 
+/// 同 Box64 默认（fastnan）：加减乘除直接执行原生指令，不提交 MXCSR 标志、不交付
+/// 未屏蔽异常，无效运算得到 A64 默认 NaN（正号）。
+fn native(kind: VectorFpBinary) -> bool {
+    matches!(
+        kind,
+        VectorFpBinary::Add | VectorFpBinary::Sub | VectorFpBinary::Mul | VectorFpBinary::Div
+    )
+}
+
+/// x86 的默认 QNaN 带负号；原生路径产生 A64 默认 NaN。
+fn native_nan(kind: VectorFpBinary, value: u64, width: Width) -> u64 {
+    let negative = if width == Width::Word {
+        0xffc0_0000
+    } else {
+        0xfff8_0000_0000_0000
+    };
+    if native(kind) && value == negative {
+        value & !(1 << (width.bits() - 1))
+    } else {
+        value
+    }
+}
+
 fn check_raw(
     kind: VectorFpBinary,
     width: Width,
@@ -127,10 +150,10 @@ fn check_raw(
             fixture.write_bytes(SLOT as usize, &before.q[7]);
         }
         let mut expected_frame = finish(&before, instruction.len());
-        expected_frame.mxcsr |= status;
-        if !matches!(kind, VectorFpBinary::Min | VectorFpBinary::Max) {
-            expected_frame.fpcr &= !0x00c0_0000;
+        if !native(kind) {
+            expected_frame.mxcsr |= status;
         }
+        let expected = native_nan(kind, expected, width);
         if scalar {
             expected_frame.q[3][..bytes].copy_from_slice(&expected.to_le_bytes()[..bytes]);
         } else {
@@ -380,7 +403,33 @@ fn minmax_uses_the_second_source_for_nan_and_signed_zero() {
 }
 
 #[test]
-fn unmasked_divide_zero_and_overflow_have_distinct_faults() {
+fn fastnan_zero_restores_the_exact_arithmetic_path() {
+    let (prefix, opcode) = encoding_for(VectorFpBinary::Mul, Width::Word, false);
+    let bytes = encoding(prefix, opcode, 3, 7, false, false);
+    let mut fixture = Fixture::new(CAPACITY);
+    let artifact = Fixture::artifact(PC, &bytes, target().with_x64_fast_nan(false));
+    let code = fixture.publish(artifact);
+    let mut before = state(&fixture);
+    for lane in 0..4 {
+        before.q[3][lane * 4..][..4].copy_from_slice(&0.0f32.to_le_bytes());
+        before.q[7][lane * 4..][..4].copy_from_slice(&f32::INFINITY.to_le_bytes());
+    }
+    let mut actual = before.clone();
+    assert_eq!(
+        fixture.execute(&code, &mut actual),
+        Stop::Boundary(ExitKind::Fallthrough)
+    );
+    // x86 的无效运算产生负号 QNaN，并置 MXCSR.IE。
+    for lane in 0..4 {
+        assert_eq!(&actual.q[3][lane * 4..][..4], &0xffc0_0000u32.to_le_bytes());
+    }
+    assert_eq!(actual.mxcsr & 1, 1);
+    assert_eq!(actual.pc, before.pc + bytes.len() as u64);
+    assert_eq!(actual.exit, ExitKind::Fallthrough.encode(0));
+}
+
+#[test]
+fn native_arithmetic_does_not_deliver_unmasked_exceptions() {
     for (kind, mask, exit, code) in [
         (
             VectorFpBinary::Div,
@@ -409,18 +458,11 @@ fn unmasked_divide_zero_and_overflow_have_distinct_faults() {
         before.q[7][..4].copy_from_slice(&bits(Width::Word, right).to_le_bytes()[..4]);
         before.mxcsr &= !mask;
         let mut actual = before.clone();
-        let Stop::Fault(fault) = fixture.execute(&executable, &mut actual) else {
-            panic!("unmasked FP exception did not fault")
-        };
         assert_eq!(
-            (fault.signal(), fault.code(), fault.address()),
-            (libc::SIGFPE, code, PC)
+            fixture.execute(&executable, &mut actual),
+            Stop::Boundary(ExitKind::Fallthrough),
+            "{kind:?} {exit:?} {code}"
         );
-        let mut expected = before;
-        expected.fpcr &= !0x00c0_0000;
-        expected.exit = exit.encode(instruction.len() as u8);
-        expected.fpsr &= !0xbf;
-        actual.fpsr &= !0xbf;
-        assert_eq!(actual, expected);
+        assert_eq!(actual.mxcsr, before.mxcsr);
     }
 }

@@ -53,6 +53,7 @@ fn xsave_roundtrip_restores_all_xmm_registers_and_header() {
         let actual = execute(&mut fixture, restore, &poisoned);
         let mut expected_frame = finish(&poisoned, restore.len());
         expected_frame.q[..16].copy_from_slice(&expected[..16]);
+        expected_frame.fpcr = Fixture::mxcsr_fpcr(poisoned.fpcr, poisoned.mxcsr);
         assert_eq!(actual, expected_frame, "wide={wide}");
     }
 }
@@ -84,6 +85,7 @@ fn xsave_ymm_roundtrip_and_missing_feature_initialization() {
     let actual = execute(&mut fixture, &[0x0f, 0xae, 0x2b], &poisoned);
     let mut expected_frame = finish(&poisoned, 3);
     expected_frame.q = expected;
+    expected_frame.fpcr = Fixture::mxcsr_fpcr(poisoned.fpcr, poisoned.mxcsr);
     assert_eq!(actual, expected_frame);
 
     fixture.write(SLOT + 512, 3);

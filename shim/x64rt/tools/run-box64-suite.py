@@ -41,10 +41,17 @@ def main():
             arguments.append(definitions["TEST_ARGS2"])
         report = output / name
         report.mkdir(parents=True, exist_ok=True)
+        environment = [item for property in test.get("properties", [])
+                       if property["name"] == "ENVIRONMENT"
+                       for item in property["value"]]
         command = [
             "bash", "shim/tools/hosted-tests.sh", args.device, str(report), str(rootfs),
             args.mask, "--env", "BOX64_NOBANNER=1", "--env", "BOX64_LOG=0",
-            "--env", "BOX64_LD_LIBRARY_PATH=/box64/x64lib", "--", "/rosetta", *arguments,
+            "--env", "BOX64_LD_LIBRARY_PATH=/box64/x64lib",
+            *[argument for item in environment
+              # 清单里的库路径是宿主目录；guest 内固定使用 /box64/x64lib。
+              if not item.startswith("BOX64_LD_LIBRARY_PATH=") for argument in ("--env", item)],
+            "--", "/rosetta", *arguments,
         ]
         started = time.monotonic()
         try:
@@ -65,6 +72,7 @@ def main():
             "rc": returncode,
             "reference_match": matches,
             "seconds": round(time.monotonic() - started, 3),
+            "environment": environment,
             "command": command,
         })
         print(f"{name}: rc={returncode} reference={'MATCH' if matches else 'DIFF'}", flush=True)

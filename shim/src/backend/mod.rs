@@ -48,6 +48,7 @@ pub struct Compiler {
     points: Vec<StatePoint>,
     isa: Isa,
     x64_address_width: Option<crate::target::X64AddressWidth>,
+    x64_fast_nan: bool,
     native_lse: bool,
     native_aes: bool,
     native_pmull: bool,

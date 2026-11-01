@@ -135,6 +135,7 @@ fn mxcsr_memory_access_roundtrips_and_rejects_reserved_bits_atomically() {
     );
     let mut expected = after(&before, 3);
     expected.mxcsr = u64::from(value);
+    expected.fpcr = Fixture::mxcsr_fpcr(before.fpcr, expected.mxcsr);
     assert_eq!(actual, expected);
 
     for bit in [6, 16, 31] {

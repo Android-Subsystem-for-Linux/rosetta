@@ -104,7 +104,8 @@ impl Executor {
             ),
         )
         .map_err(io::Error::other)?
-        .with_x64_address_width(X64AddressWidth::Bits48);
+        .with_x64_address_width(X64AddressWidth::Bits48)
+        .with_x64_fast_nan(Self::x64_fast_nan());
         let state = Arc::new(Self::attach_stage(
             "initialize executor state",
             State::new(config, space, message, files, target, data_dir),
@@ -172,6 +173,12 @@ impl Executor {
             .push(control);
         *attached = true;
         Ok(Arc::new(executor))
+    }
+
+    /// Box64 的 `BOX64_DYNAREC_FASTNAN`（默认 1）：值为 0 时选择逐条精确的 SSE
+    /// 浮点语义，否则与 Box64 默认一样直接用原生指令。
+    fn x64_fast_nan() -> bool {
+        std::env::var("BOX64_DYNAREC_FASTNAN").map_or(true, |value| value != "0")
     }
 
     fn attach_stage<T>(stage: &str, result: io::Result<T>) -> io::Result<T> {

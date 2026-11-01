@@ -58,6 +58,23 @@ Box64 用同样的默认值，它随附的 `system/box64.box64rc` 为约 90 个�
 
 [`x64_ordering`](../../shim/src/runtime/tests/x64_ordering.rs) 在多核上验证 fence 与 LOCK 序列禁止 MP、LB 和 SB 重排；普通序列只用 `--ignored` 诊断报告 TSO 所禁止的结果在当前微架构上出现的次数。
 
+## x64 SSE 浮点
+
+SSE 标量/打包加减乘除和 UCOMISS/UCOMISD/COMISS/COMISD 与原版 Box64 的默认配置（`BOX64_DYNAREC_FASTNAN=1`）相同，直接映射为一条原生 FP 指令：
+
+| x64 指令 | 生成代码 | 与 x86 的差异 |
+|---|---|---|
+| ADD/SUB/MUL/DIV SS/SD/PS/PD | 一条 FADD/FSUB/FMUL/FDIV；标量形式另用 INS 保留目的高 lane | 无效运算得到 A64 默认 NaN（正号），x86 为负号 QNaN；MXCSR 的异常标志不更新，未屏蔽异常不交付 `#XM` |
+| UCOMIS/COMIS | FCMP / FCMPE 后按 NZCV 写 ZF/PF/CF，清 OF/SF/AF | IE 不并入 MXCSR，未屏蔽 IE 不交付 `#XM` |
+
+x64 执行期间 FPCR 的 RMode/FZ 始终与 MXCSR 一致：LDMXCSR、FXRSTOR、XRSTOR 写入 MXCSR 时同步 FPCR，x64rt gate 进入 x64 时按 `x64emu_t.mxcsr` 设置 FPCR，因此快速路径的舍入方向无需逐条设置。异常标志只累计在 FPSR 中，STMXCSR 读出的是最后一次精确路径提交的值；Box64 默认同样不同步（仅 `BOX64_SSE_FLUSHTO0=1` 时在 STMXCSR 合并 FPSR）。
+
+其余 SSE 浮点指令（SQRT、MIN/MAX、ROUND、DPPS、精度与整数转换、HADD/HSUB/ADDSUB、CMPPS/CMPSS 谓词）仍走精确路径：入口按 MXCSR 设置 FPCR 并清 FPSR 的累计位，按 x86 规则修正 NaN，逐条把 IE/DE/ZE/OE/UE/PE 并入 MXCSR，未屏蔽异常在提交结果前交付 `#XM`。
+
+执行端进程环境设置 `BOX64_DYNAREC_FASTNAN=0`（attach 时读取一次，与 Box64 的启动期读取对应）时，加减乘除和比较改用上述精确路径；其他取值或未设置时用快速路径。上游 CTest 清单对 `sse_intrinsics`、`avx_intrinsics` 等测试设置了该变量，验收运行器按清单的 `ENVIRONMENT` 属性转发（`BOX64_LD_LIBRARY_PATH` 除外，guest 内固定为 `/box64/x64lib`），因此官方测试在与 Box64 相同的设置下运行。
+
+依赖这些差异的程序（检查 STMXCSR 标志、解除 MXCSR 异常屏蔽以捕获 SIGFPE、依赖 x86 默认 NaN 符号位）在 Box64 默认配置下行为相同。成本：LuaJIT x64 recursive-fib 的热 trace 中，一条寄存器源 SUBSD 从约 70 条 A64 降到 6 条（含源复制与保留高 lane 的 INS）；UCOMISD 去掉逐操作数的 NaN 分类与 MXCSR 提交，比较本身为一条 FCMP。
+
 ## x64 部分寄存器与整数
 
 | 写入形式 | 状态效果 |

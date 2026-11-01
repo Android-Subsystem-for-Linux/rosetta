@@ -108,6 +108,7 @@ impl Compiler {
         self.fx_read(instruction, 24, 4);
         self.validate_mxcsr(instruction);
         self.store64(16, Frame::MXCSR);
+        self.x64_mxcsr_apply();
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
     }
 

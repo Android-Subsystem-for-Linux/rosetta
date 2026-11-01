@@ -599,6 +599,8 @@ impl Compiler {
         Ok(())
     }
 
+    /// 精确路径的入口：按 MXCSR.RC 设 FPCR，清掉 FPSR 的累计异常位，此后 FPSR
+    /// 只含本条指令的标志。
     pub(super) fn vector_fp_environment(&mut self) {
         self.load64(23, Frame::MXCSR);
         self.code.push_u32(0xd53b_4411);
@@ -610,9 +612,30 @@ impl Compiler {
         );
         self.code.push_u32(0xd51b_4411);
         self.code.push_u32(0xd53b_4431);
+        self.vector_fp_clear_status();
+    }
+
+    /// 只清 FPSR 的累计异常位（IOC/DZC/OFC/UFC/IXC/IDC），QC 等其余位保持。
+    /// x17 须是当前 FPSR；只用 x17/x18。
+    fn vector_fp_clear_status(&mut self) {
         self.constant(18, 0xbf);
         dynasm!(self.code; .arch aarch64; bic x17, x17, x18);
         self.code.push_u32(0xd51b_4431);
+    }
+
+    /// x16 是刚写入 Frame.mxcsr 的新值：FPCR 的 RMode/FZ 跟随它。快速 SSE 路径
+    /// 直接按 FPCR 舍入，因此 x64 执行期间 FPCR 与 MXCSR 始终一致。只用 x17/x18。
+    pub(in crate::backend) fn x64_mxcsr_apply(&mut self) {
+        self.code.push_u32(0xd53b_4411);
+        dynasm!(self.code; .arch aarch64;
+            ubfx x18, x16, 13, 1;
+            bfi x17, x18, 23, 1;
+            ubfx x18, x16, 14, 1;
+            bfi x17, x18, 22, 1;
+            ubfx x18, x16, 15, 1;
+            bfi x17, x18, 24, 1
+        );
+        self.code.push_u32(0xd51b_4411);
     }
 
     /// 把本次原生累计位映射为 x16 的 MXCSR IE/DE/ZE/OE/UE/PE。

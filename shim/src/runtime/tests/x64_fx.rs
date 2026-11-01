@@ -80,6 +80,7 @@ fn restored_frame(before: &Frame, image: &[u8; 512], wide: bool, length: usize) 
     let mut after = before.clone();
     after.pc += length as u64;
     after.mxcsr = u64::from(u32::from_le_bytes(image[24..28].try_into().unwrap()));
+    after.fpcr = Fixture::mxcsr_fpcr(before.fpcr, after.mxcsr);
     let mut full_tag = 0u64;
     for index in 0..8 {
         if image[4] & (1 << index) == 0 {
@@ -263,6 +264,7 @@ fn check_trap_state(before: &Frame, after: &Frame, actual: &Frame) {
     assert!(actual.x87_ip == before.x87_ip || actual.x87_ip == after.x87_ip);
     assert!(actual.x87_dp == before.x87_dp || actual.x87_dp == after.x87_dp);
     assert!(actual.mxcsr == before.mxcsr || actual.mxcsr == after.mxcsr);
+    assert!(actual.fpcr == before.fpcr || actual.fpcr == after.fpcr);
     for (old, new, current) in [
         (
             before.x87_selectors as u16,
@@ -287,5 +289,6 @@ fn check_trap_state(before: &Frame, after: &Frame, actual: &Frame) {
     remaining.x87_ip = before.x87_ip;
     remaining.x87_dp = before.x87_dp;
     remaining.mxcsr = before.mxcsr;
+    remaining.fpcr = before.fpcr;
     assert_eq!(&remaining, before);
 }

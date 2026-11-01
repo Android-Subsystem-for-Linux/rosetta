@@ -1,12 +1,11 @@
-//! UCOMI/COMI 的独立浮点比较、NaN invalid 与故障恢复模型。
+//! UCOMI/COMI 的独立浮点比较与故障恢复模型；IE 只在原生 FPSR 累计（Box64 默认）。
 use super::*;
-use crate::ir::{VectorCompare, Width};
+use crate::ir::Width;
 
 #[derive(Clone, Copy, Debug)]
 struct Case {
     prefix: Option<u8>,
     opcode: u8,
-    kind: VectorCompare,
     width: Width,
 }
 
@@ -14,25 +13,21 @@ const CASES: [Case; 4] = [
     Case {
         prefix: None,
         opcode: 0x2e,
-        kind: VectorCompare::Unordered,
         width: Width::Word,
     },
     Case {
         prefix: Some(0x66),
         opcode: 0x2e,
-        kind: VectorCompare::Unordered,
         width: Width::Double,
     },
     Case {
         prefix: None,
         opcode: 0x2f,
-        kind: VectorCompare::Ordered,
         width: Width::Word,
     },
     Case {
         prefix: Some(0x66),
         opcode: 0x2f,
-        kind: VectorCompare::Ordered,
         width: Width::Double,
     },
 ];
@@ -81,28 +76,6 @@ impl Case {
         }
     }
 
-    fn nan(self, index: usize) -> bool {
-        let bits = self.bits(index);
-        let (exponent, fraction, shift) = if self.width == Width::Word {
-            (0xff, 0x7f_ffff, 23)
-        } else {
-            (0x7ff, 0xf_ffff_ffff_ffff, 52)
-        };
-        ((bits >> shift) & exponent) == exponent && (bits & fraction) != 0
-    }
-
-    fn signaling(self, index: usize) -> bool {
-        self.nan(index)
-            && self.bits(index) & (1 << if self.width == Width::Word { 22 } else { 51 }) == 0
-    }
-
-    fn invalid(self, left: usize, right: usize) -> bool {
-        match self.kind {
-            VectorCompare::Unordered => self.signaling(left) || self.signaling(right),
-            VectorCompare::Ordered => self.nan(left) || self.nan(right),
-        }
-    }
-
     fn expected(self, before: &Frame, left: usize, right: usize) -> Frame {
         let mut after = finish(before, self.bytes(false).len());
         let flags = match self.value(left).partial_cmp(&self.value(right)) {
@@ -113,9 +86,7 @@ impl Case {
         };
         after.flags = (before.flags & !0x8d5) | flags;
         after.deferred = [0; 4];
-        if self.invalid(left, right) {
-            after.mxcsr |= 1;
-        }
+        // 同 Box64 默认：FCMP/FCMPE 的 IE 只累计在 FPSR，不并入 MXCSR。
         after
     }
 }
@@ -175,7 +146,7 @@ fn scalar_compare_invalidates_previous_integer_flag_knowledge() {
 }
 
 #[test]
-fn unmasked_nan_invalid_is_a_precise_sigfpe_without_flag_commit() {
+fn unmasked_nan_invalid_does_not_fault_on_the_native_compare() {
     for case in CASES {
         for nan in [6, 7] {
             for memory in [false, true] {
@@ -189,21 +160,9 @@ fn unmasked_nan_invalid_is_a_precise_sigfpe_without_flag_commit() {
                 actual.mxcsr &= !0x80;
                 let before = actual.clone();
                 let stop = fixture.execute(&code, &mut actual);
-                if !case.invalid(nan, 3) {
-                    assert_eq!(stop, Stop::Boundary(ExitKind::Fallthrough));
-                    assert_eq!(actual, case.expected(&before, nan, 3));
-                    continue;
-                }
-                let mut expected = before;
-                expected.exit = ExitKind::X64InvalidOperation.encode(bytes.len() as u8);
-                let Stop::Fault(fault) = stop else {
-                    panic!("unmasked NaN did not fault")
-                };
-                assert_eq!(
-                    (fault.signal(), fault.code(), fault.address()),
-                    (libc::SIGFPE, linux_raw_sys::general::FPE_FLTINV as i32, PC)
-                );
-                assert_eq!(actual, expected);
+                assert_eq!(stop, Stop::Boundary(ExitKind::Fallthrough));
+                actual.fpsr = before.fpsr;
+                assert_eq!(actual, case.expected(&before, nan, 3));
             }
         }
     }

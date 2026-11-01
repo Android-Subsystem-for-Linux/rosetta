@@ -166,6 +166,7 @@ impl Compiler {
     fn xsave_init_sse(&mut self) {
         self.constant(16, 0x1f80);
         self.store64(16, Frame::MXCSR);
+        self.x64_mxcsr_apply();
         for index in 0..16u32 {
             self.code
                 .push_u32(0x6e20_1c00 | (index << 16) | (index << 5) | index);

@@ -57,12 +57,19 @@ impl Fixture {
             .with_x64_address_width(crate::target::X64AddressWidth::Bits48)
     }
 
+    /// MXCSR 写入后 FPCR 的 RMode/FZ 跟随新值，其余位不变。
+    pub fn mxcsr_fpcr(fpcr: u64, mxcsr: u64) -> u64 {
+        let rounding = ((mxcsr >> 13) & 1) << 1 | ((mxcsr >> 14) & 1);
+        (fpcr & !(7 << 22)) | (rounding << 22) | (((mxcsr >> 15) & 1) << 24)
+    }
+
     pub fn state(&self, pc: u64, stack: u64) -> Frame {
         let mut state = frame(Isa::X64);
         state.pc = pc;
         state.gpr[4] = stack;
         state.flags = 0xed7;
-        state.fpcr = 0x0040_0000;
+        // x64 执行期间 FPCR 与 MXCSR 一致；默认 MXCSR（RC=最近）对应 FPCR=0。
+        state.fpcr = 0;
         state.fpsr = 0x0800_0001;
         state.window_base = self.memory.base();
         state
