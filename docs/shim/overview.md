@@ -7,7 +7,7 @@
 | 问题 | 现状 |
 |---|---|
 | 能运行什么 | 原始 A64 程序经Go Sentry/appfs 运行：BusyBox shell、文件操作、子程序 exec、16 MiB sha256sum。验证在独立 Android 原生进程和 API36.1 模拟器产品中完成（[hosted-tests](../../shim/tools/hosted-tests/README.md)）；完整产品验收尚未完成 |
-| 多快 | [分层成本](../results/shim.md)记录 A64 独立执行器的测量，结论只对应其中注明的源码与构建；x64 普通程序性能尚未测量 |
+| 多快 | [分层成本](../results/shim.md)记录 A64/x64 普通程序与原版 Box64 的四路对照、jitbench 与归因，结论只对应其中注明的源码与构建 |
 | x86_64 | shim 的 x64 前端直接译码并生成 A64；x64rt 由 Box64 兼容层加 shim gate 构成，原版 Box64 CTest 34/34 已在 Hosted 真机通过，产品切换与完整系统验收尚未完成 |
 
 ```mermaid
@@ -74,7 +74,7 @@ x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前�
 
 `x64emu_t` 是兼容层唯一的 x64 状态容器。Rust/C 两侧布局由 bindgen 从 Box64 的实际编译命令生成，gate 常量与事件由 cbindgen 从 `shim/abi/x64rt.rs` 生成；没有手写 FFI 镜像结构。转换只读写架构状态，Box64 的 context、线程和信号字段不被 shim 复制或另建所有者。
 
-当前证据：原版 Box64 CTest 34/34 在真机 Hosted 全部 exit 0 且参考输出逐字节一致，覆盖动态装载、A64 glibc wrapping、线程、fork、contexts、longjmp signals、x87、SSE/AVX、SHA、XSAVE 和 MMX。静态 write、bss 与普通 clone 自定义栈也通过。Box64 上游没有 clone3（435）实现，当前返回 ENOSYS；静态 `signal-ymm` 在新旧两种执行入口下都失败，不能记为额外信号探针通过。完整普通软件、完整 gVisor baseline、真机产品接缝和性能验收仍未完成。
+当前证据：原版 Box64 CTest 34/34 在真机 Hosted 全部 exit 0 且参考输出逐字节一致，覆盖动态装载、A64 glibc wrapping、线程、fork、contexts、longjmp signals、x87、SSE/AVX、SHA、XSAVE 和 MMX。静态 write、bss 与普通 clone 自定义栈也通过。Box64 上游没有 clone3（435）实现，当前返回 ENOSYS；静态 `signal-ymm` 在新旧两种执行入口下都失败，不能记为额外信号探针通过。普通程序（LuaJIT 三个程序）与 [四路性能对照](../results/shim.md#普通程序与-dbt-执行)已完成；A64 256 项 baseline 通过 251 项，与上一轮完整 baseline 的 target/shard/body 三层零回退，但历史通过集合因 `sigstop_test` 分片超时不通过。
 
 ## 能力边界
 
@@ -87,7 +87,7 @@ x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前�
 | x64 前端 | 整数、控制流、字符串、原子、x87/MMX、SSE/SSE2/SSSE3/SSE4、VEX 128 位、已映射 lane-wise 256 位 YMM、movemask/VPTEST 合并、widening、标量与 128 位广播、F/I 128 位跨 lane 排列/插入/提取、64 位立即数与 32 位动态跨 lane 排列、变量半部内排列、立即数 blend、逐 lane 变量移位、标量与打包精度转换、重复装载、MOVNT 对齐读写、掩码读写、VZERO、FXSAVE/FXRSTOR 与 XSAVE（x87|SSE|YMM）；完整 AVX/AVX2、更多 XSAVE 扩展、自修改代码检测和完整 Linux Hosted ABI 未实现 |
 | 代码缓存 | 进程内追加发布，满额整体回收后按需重编译（[Arena](hosted.md#取码与产物复用)），没有按热度的局部淘汰。持久层按编译器指纹、Target、入口 PC、完整 Source 与 deferred 记录保存 Artifact；Executor 后台异步载入本组，执行线程只查有界内存索引。当前可重定位无普通绝对数据地址依赖的 Artifact，控制出口与 CALL 目标、LR、本地 RET 续点、ADR/ADRP 和指令相对数据的 MOVZ/MOVK 序列随基址修补；普通绝对内存地址仍要求精确 PC，多块 bundle 尚未实现 |
 | 线程与进程 | Hosted Create/Start/停止、fork、clone/clone3、pthread、vfork、execve 已有验证；线程迁移、全部 clone 选项、信号/生命周期完整语义与非局部跳转未验收 |
-| 产品 | workers 已切换到 shim；API36.1 模拟器产品的原版 Box64 CTest 34/34 与 ExecutorPressure 7/7 通过。完整 ARM64 baseline、普通软件和真机产品接缝尚未验收，旧 a64shim 保留作对照 |
+| 产品 | workers 已切换到 shim；原版 Box64 CTest 34/34（Hosted 与 API36.1 模拟器）、ExecutorPressure 7/7 通过；A64 256 项 baseline 251/256 且相对上一轮完整 baseline 零回退，历史通过集合因 `sigstop_test` 分片超时（302 s > 300 s）不通过；旧 a64shim 保留作对照，待该项解决后删除 |
 
 ## 依赖
 
