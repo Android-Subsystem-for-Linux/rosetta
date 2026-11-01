@@ -116,4 +116,4 @@ Protobuf schema 只在顶层 `proto/` 定义一次,Go、JVM、Rust 都从它生�
 - TTY 降级不做,真实的宿主 ioctl 错误原样返回。
 - 不支持 48 TiB 的 `MAP_FIXED` 地址;实验性的 io_uring 与 nftables 保持关闭。
 - 安全模型接受普通应用 UID 的权限共享:native 代码被攻破后,不保证 App 数据与其他容器的隔离。
-- 每次 guest fork 若没有空闲 stub,就要等一个 Worker 进程出生（耗时见[构建](../development/building.md#发布构建)），fork 密集的负载明显慢于原生。
+- 每次 guest fork 若没有空闲 stub,就要等一个 Worker 进程出生（耗时见[构建](../development/building.md#发布构建)）。实测复用已经生效（1000 次 fork 只出生约 11 个 executor），出生不是主要成本：`mm.MemoryManager.Fork` 在整个复制区间持有 `mm.metadataMu`（上游普通 `sync.Mutex`），同一进程内的 fork 因此串行执行，多线程程序的 fork 吞吐受这条上游设计限制，加空闲 executor 也不能改变它。

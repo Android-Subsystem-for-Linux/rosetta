@@ -59,6 +59,21 @@
 
 sigstop_test 五项共用上游 300 秒预算，实际 284.9 秒；第四项（100 线程 × 10 次 fork）占大部分时间，余量约 15 秒，不能视为性能问题已解决。同一 ELF 在同 App UID 下原生运行只需数秒。
 
+## x64 gVisor 诊断
+
+条件：真机（951bc1ce0622）、debug APK（`0d0ed2dfcb8c…`）、`tests/build/runsc`（`af1604d0433b…`）、
+原版 256 目标、Jobs2、上游目标/分片时限。这是[主动诊断](../development/upstream-tests.md#x86_64-诊断)，
+不纳入默认验收门槛，也不以它判定 Box64 官方测试。
+
+| 项目 | 结果 |
+|---|---|
+| 目标 | 256 个中 186 通过 |
+| 失败构成 | 70 项：同机 A64 对照（同一批目标用 arm64 ELF 跑）中 4 项也失败，即 host_pty、iouring、mmap、socket_netlink_netfilter 的[已知限制](../architecture/overview.md#已知限制)；其余 66 项是 x64 特有缺口 |
+| 缺口形态 | 66 项中 48 项是 GTest 断言失败（行为差异），1 项 syscall 返回 ENOSYS，其余无断言标记（含分片内未完成） |
+
+x64 特有缺口属于 x64rt 兼容层与 shim x64 前/后端的能力边界，不是环境限制；在补齐前，
+x64 只作为诊断能力，不宣称与 A64 同级。
+
 ## 定点验证
 
 | 验证 | 条件 | 结果 |
