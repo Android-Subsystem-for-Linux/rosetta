@@ -73,7 +73,7 @@ x64 执行期间 FPCR 的 RMode/FZ 始终与 MXCSR 一致：LDMXCSR、FXRSTOR、
 
 其余 SSE 浮点指令（SQRT、MIN/MAX、ROUND、DPPS、精度与整数转换、HADD/HSUB/ADDSUB、CMPPS/CMPSS 谓词）仍走精确路径：入口按 MXCSR 设置 FPCR 并清 FPSR 的累计位，按 x86 规则修正 NaN，逐条把 IE/DE/ZE/OE/UE/PE 并入 MXCSR，未屏蔽异常在提交结果前交付 `#XM`。
 
-执行端进程环境设置 `BOX64_DYNAREC_FASTNAN=0`（attach 时读取一次，与 Box64 的启动期读取对应）时，加减乘除和比较改用上述精确路径；其他取值或未设置时用快速路径。上游 CTest 清单对 `sse_intrinsics`、`avx_intrinsics` 等测试设置了该变量，验收运行器按清单的 `ENVIRONMENT` 属性转发（`BOX64_LD_LIBRARY_PATH` 除外，guest 内固定为 `/box64/x64lib`），因此官方测试在与 Box64 相同的设置下运行。
+执行端进程环境设置 `BOX64_DYNAREC_FASTNAN=0`（attach 时读取一次，与 Box64 的启动期读取对应）时，加减乘除和比较改用上述精确路径；其他取值或未设置时用快速路径。该变量来自执行端进程环境，不是 x64rt 读取的 guest 环境；产品把 x64rt 接入 App 时，若要让用户从 guest 环境切换，需要由调用方转发（当前验收链路的 Hosted 驱动对两侧都设置同一组变量）。上游 CTest 清单对 `sse_intrinsics`、`avx_intrinsics` 等测试设置了该变量，验收运行器按清单的 `ENVIRONMENT` 属性转发（`BOX64_LD_LIBRARY_PATH` 除外，guest 内固定为 `/box64/x64lib`），因此官方测试在与 Box64 相同的设置下运行。
 
 依赖这些差异的程序（检查 STMXCSR 标志、解除 MXCSR 异常屏蔽以捕获 SIGFPE、依赖 x86 默认 NaN 符号位）在 Box64 默认配置下行为相同。成本：LuaJIT x64 recursive-fib 的热 trace 中，一条寄存器源 SUBSD 从约 70 条 A64 降到 6 条（含源复制与保留高 lane 的 INS）；UCOMISD 去掉逐操作数的 NaN 分类与 MXCSR 提交，比较本身为一条 FCMP。
 
