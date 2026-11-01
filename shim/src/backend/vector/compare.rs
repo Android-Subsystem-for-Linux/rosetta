@@ -4,6 +4,7 @@
     reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
 )]
 use super::*;
+use crate::backend::KnownFlags;
 use crate::{recovery::Location, state::Frame};
 
 impl Compiler {
@@ -255,5 +256,7 @@ impl Compiler {
             mov x22, xzr
         );
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        // RFLAGS 已提交、延迟记录已清零，NZCV 仍是 FCMP 的结果。
+        self.known_flags = Some(KnownFlags::FpCompare);
     }
 }

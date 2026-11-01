@@ -4,6 +4,7 @@ mod memory;
 mod x64;
 
 use super::{CompileError, Compiler};
+use crate::backend::KnownFlags;
 use crate::{
     ir::*,
     recovery::{BinaryCompletion, Layout, Pc},
@@ -84,7 +85,7 @@ impl Compiler {
             let right = self.read(right, 17)?;
             self.register_binary(kind, 21, left, right, width, true);
             self.deferred_tag(kind.flag_tag(width));
-            self.known_flags = Some(kind);
+            self.known_flags = Some(KnownFlags::Arithmetic(kind));
             if let Some(destination) = destination {
                 self.write(destination, 21, width)?;
             }

@@ -1,5 +1,6 @@
 //! x64 ROL/ROR/RCL/RCR：独立延迟记录保留旧标志，并精确提交目的。
 use super::*;
+use crate::backend::KnownFlags;
 use crate::backend::control::range::ConditionalBranch;
 
 #[expect(
@@ -145,7 +146,7 @@ impl Compiler {
             self.x64_rotate_capture_shift(width, kind);
             return Ok(());
         }
-        if let Some(binary) = self.known_flags {
+        if let Some(KnownFlags::Arithmetic(binary)) = self.known_flags {
             self.x64_rotate_capture_known(binary, kind);
             return Ok(());
         }

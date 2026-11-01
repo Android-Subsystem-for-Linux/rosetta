@@ -1,5 +1,6 @@
 //! 非锁定 NOT/NEG/INC/DEC：真实读改写、旧 CF 捕获与精确提交。
 use super::*;
+use crate::backend::KnownFlags;
 
 #[expect(
     clippy::useless_conversion,
@@ -109,16 +110,17 @@ impl Compiler {
 
     pub(in crate::backend) fn x64_capture_carry(&mut self) -> Result<(), CompileError> {
         match self.known_flags {
-            Some(Binary::Add) => {
+            Some(KnownFlags::FpCompare) => {}
+            Some(KnownFlags::Arithmetic(Binary::Add)) => {
                 dynasm!(self.code; .arch aarch64; cset x26, cs);
                 return Ok(());
             }
-            Some(Binary::Sub) => {
+            Some(KnownFlags::Arithmetic(Binary::Sub)) => {
                 // A64 SUBS 的 C 表示无借位；x86 CF 恰好相反。
                 dynasm!(self.code; .arch aarch64; cset x26, cc);
                 return Ok(());
             }
-            Some(Binary::And | Binary::Or | Binary::Xor) => {
+            Some(KnownFlags::Arithmetic(Binary::And | Binary::Or | Binary::Xor)) => {
                 dynasm!(self.code; .arch aarch64; mov x26, xzr);
                 return Ok(());
             }

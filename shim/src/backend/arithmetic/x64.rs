@@ -1,5 +1,6 @@
 //! x64 唯一延迟记录与窄整数运算；已知条件仍消费真实 NZCV。
 use super::*;
+use crate::backend::KnownFlags;
 
 #[expect(
     clippy::useless_conversion,
@@ -26,7 +27,7 @@ impl Compiler {
             self.register_binary(kind, 21, 19, 20, width, true);
         }
         self.deferred_tag(kind.flag_tag(width));
-        self.known_flags = Some(kind);
+        self.known_flags = Some(KnownFlags::Arithmetic(kind));
         if let Some(destination) = destination {
             self.write(destination, 21, width)?;
         }

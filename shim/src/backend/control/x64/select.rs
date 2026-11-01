@@ -57,10 +57,7 @@ impl Compiler {
         match source {
             Operand::Value(value) => {
                 let source = self.read(value, 23)?;
-                if let Some(native) = self
-                    .known_flags
-                    .and_then(|kind| Self::x64_nzcv_condition(kind, condition))
-                {
+                if let Some(native) = self.x64_known_native_condition(condition) {
                     return self.x64_cmov_select(instruction, destination, source, width, native);
                 }
                 let native = self.x64_cmov_predicate(condition)?;
@@ -79,10 +76,7 @@ impl Compiler {
     }
 
     fn x64_cmov_predicate(&mut self, condition: u8) -> Result<u8, CompileError> {
-        if let Some(native) = self
-            .known_flags
-            .and_then(|kind| Self::x64_nzcv_condition(kind, condition))
-        {
+        if let Some(native) = self.x64_known_native_condition(condition) {
             // CSET X24 是 CSINC X24, XZR, XZR, invert(condition)。
             self.code
                 .push_u32(0x9a9f_07f8 | (u32::from(native ^ 1) << 12));

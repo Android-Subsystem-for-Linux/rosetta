@@ -40,6 +40,15 @@ pub enum CompileError {
     Relocation(String),
 }
 
+/// 直线前驱留下的标志知识，只对紧随的消费者有效；任何改写标志的指令都会替换它。
+#[derive(Clone, Copy)]
+pub(in crate::backend) enum KnownFlags {
+    /// 整数 ALU 运算：NZCV 与 x86 标志一一对应。
+    Arithmetic(Binary),
+    /// FP 比较已提交 RFLAGS，且 NZCV 仍是 FCMP 的结果。
+    FpCompare,
+}
+
 pub struct Compiler {
     code: VecAssembler<Aarch64Relocation>,
     labels: BTreeMap<u64, DynamicLabel>,
@@ -56,7 +65,7 @@ pub struct Compiler {
     mmx_pc: Option<u64>,
     stop: DynamicLabel,
     native: Option<control::NativeLabels>,
-    known_flags: Option<Binary>,
+    known_flags: Option<KnownFlags>,
     /// 当前直线前驱是普通 ROL/ROR；其记录直接保存后续旋转仍需的 PF/AF/ZF/SF。
     known_plain_rotate: bool,
     /// 当前直线前驱是 SHL/SHR/SAR；普通旋转可直接使用其结果派生保留位。

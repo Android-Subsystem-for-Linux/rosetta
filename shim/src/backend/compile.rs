@@ -293,7 +293,10 @@ impl Compiler {
                     | Operation::X64LockedUnary {
                         kind: UnaryKind::Inc | UnaryKind::Dec,
                         ..
-                    } => self.known_flags,
+                    } => match self.known_flags {
+                        Some(KnownFlags::Arithmetic(kind)) => Some(kind),
+                        _ => None,
+                    },
                     _ => None,
                 };
                 self.atomic_resume_at(instruction.pc, carry);

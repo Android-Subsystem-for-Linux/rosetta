@@ -1,5 +1,6 @@
 //! 已知直线标志使用 NZCV；任意入口只观察 canonical RFLAGS 或唯一延迟记录。
 use super::*;
+use crate::backend::KnownFlags;
 use crate::state::Frame;
 
 impl Compiler {
@@ -11,19 +12,48 @@ impl Compiler {
         if condition > 15 {
             return Err(CompileError::Unsupported("x64 condition code"));
         }
-        if let Some(kind) = self.known_flags {
-            self.x64_known_condition(kind, condition, taken);
-        } else {
-            let deferred = self.code.new_dynamic_label();
-            let done = self.code.new_dynamic_label();
-            self.zero_condition(22, true, true, deferred);
-            self.load64(16, Frame::FLAGS);
-            self.x64_materialized_condition(condition, taken);
-            dynasm!(self.code; .arch aarch64; b =>done; =>deferred);
-            self.x64_deferred_condition(condition, taken);
-            self.code.dynamic_label(done);
+        match self.known_flags {
+            Some(KnownFlags::Arithmetic(kind)) => self.x64_known_condition(kind, condition, taken),
+            Some(KnownFlags::FpCompare) => match Self::x64_fp_compare_condition(condition) {
+                Some(native) => self.native_condition(native, taken),
+                // NZCV 未被比较后的提交改写；其余条件直接读已提交的 RFLAGS。
+                None => {
+                    self.load64(16, Frame::FLAGS);
+                    self.x64_materialized_condition(condition, taken);
+                }
+            },
+            None => {
+                let deferred = self.code.new_dynamic_label();
+                let done = self.code.new_dynamic_label();
+                self.zero_condition(22, true, true, deferred);
+                self.load64(16, Frame::FLAGS);
+                self.x64_materialized_condition(condition, taken);
+                dynasm!(self.code; .arch aarch64; b =>done; =>deferred);
+                self.x64_deferred_condition(condition, taken);
+                self.code.dynamic_label(done);
+            }
         }
         Ok(())
+    }
+
+    /// 已知前驱（整数运算或 FP 比较）能否用一条 A64 条件表达该 x86 条件。
+    pub(in crate::backend) fn x64_known_native_condition(&self, condition: u8) -> Option<u8> {
+        match self.known_flags? {
+            KnownFlags::Arithmetic(kind) => Self::x64_nzcv_condition(kind, condition),
+            KnownFlags::FpCompare => Self::x64_fp_compare_condition(condition),
+        }
+    }
+
+    /// FP 比较后 NZCV 就是 FCMP 结果：CF=N|V、PF=V、ZF=V|Z。只有这四个
+    /// 只依赖 CF/ZF 的条件能直接映射；相等/奇偶需要额外的 V 位。
+    pub(in crate::backend) fn x64_fp_compare_condition(condition: u8) -> Option<u8> {
+        Some(match condition {
+            2 => 11,
+            3 => 10,
+            6 => 13,
+            7 => 12,
+            _ => return None,
+        })
     }
 
     fn x64_known_condition(&mut self, kind: Binary, condition: u8, taken: DynamicLabel) {
