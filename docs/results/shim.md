@@ -6,29 +6,31 @@
 
 | 层次 | 当前成本（A78，与同机原生对照） | 主要剩余成本 |
 |---|---|---|
-| 普通程序（LuaJIT） | shim A64 为原生的 1.95–2.88 倍；shim x64 为原版 Box64 的 1.94–5.39 倍 | 生成码本体、跨产物出口查表、x64rt 切换的现场转换与 `x64emu_t` 往返，见下文归因 |
+| 普通程序（LuaJIT） | shim A64 为原生的 1.87–2.83 倍；shim x64 为原版 Box64 的 1.85–5.17 倍 | 生成码本体、跨产物出口查表、x64rt 切换的现场转换与 `x64emu_t` 往返，见下文归因 |
 | 系统调用 | 多核下 getpid 往返约 1.8 µs，原生 0.129 µs | 按采样比例约 0.75 µs 在执行端的 Context 交接与入场，约 1.1 µs 在上游 systrap 分派器与 Go 调度；getpid 处理本身很小 |
 | 端到端 | 16 MiB sha256sum 308 ms（原生 105 ms）；短 shell 318 ms（原生 2.8 ms） | 独立驱动中 Sentry 启动约 110 ms、关闭 25–60 ms，以及每个地址空间一次 Executor 进程出生；guest 运行区间相对原生的余量未分段 |
 
 ## 普通程序与 DBT 执行
 
-条件：真机 951bc1ce0622，`c0`（两颗 A78 大核），源码提交 `ead1c24`，release（Hosted 驱动与执行器均为 release 构建；A64 原生与原版 Box64 使用同一 LuaJIT、同一 glibc 输入）。A64 原生与原版 Box64 在设备上以 `taskset c0` 直接运行同一 ELF，单次样本；shim A64 / shim x64 经 [hosted-tests](../../shim/tools/hosted-tests/README.md) 运行，标准输出与参考逐字节一致。原始样本留在被忽略的 `tests/build/reports/`，不在此链接。
+条件：真机 951bc1ce0622，`c0`（两颗 A78 大核），源码提交 `caf40e1`，release（Hosted 驱动与执行器均为 release 构建；A64 原生与原版 Box64 使用同一 LuaJIT、同一 glibc 输入）。A64 原生与原版 Box64 在设备上以 `taskset c0` 直接运行同一 ELF，单次样本；shim A64 / shim x64 经 [hosted-tests](../../shim/tools/hosted-tests/README.md) 运行，标准输出与参考逐字节一致。原始样本留在被忽略的 `tests/build/reports/`，不在此链接。
 
 | 程序（LuaJIT） | A64 原生 | 原版 Box64 | shim A64 | shim x64 |
 |---|---:|---:|---:|---:|
-| workload.lua | 1.54 s | 3.43 s | 4.44 s | 10.17 s |
-| recursive-fib.lua 40 | 1.38 s | 4.09 s | 3.04 s | 7.94 s |
-| binary-trees.lua 16 | 3.26 s | 5.85 s | 6.35 s | 31.54 s |
+| workload.lua | 1.54 s | 3.43 s | 4.36 s | 10.11 s |
+| recursive-fib.lua 40 | 1.38 s | 4.09 s | 3.11 s | 7.56 s |
+| binary-trees.lua 16 | 3.26 s | 5.85 s | 6.09 s | 30.24 s |
 
 jitbench（同一次 Hosted 驱动，设备与掩码同上；patch 模式每轮改写并重新执行一段代码）：
 
+20 万次迭代（两 ISA 同一迭代数，固定开销按次摊薄）：
+
 | 模式 | shim A64 | shim x64 |
 |---|---:|---:|
-| call（跨产物调用往返） | 9.9 ns | 25.9 ns |
-| stable（已准入的稳定片段） | 8.8 µs | 55.1 µs |
-| patch（每轮改写后执行） | 16.8 µs | 46.3 µs |
+| call（跨产物调用往返） | 5.0 ns | 10.4 ns |
+| stable（已准入的稳定片段） | 6.4 µs | 39.1 µs |
+| patch（每轮改写后执行） | 16.9 µs | 44.8 µs |
 
-x64 binary-trees 的归因（`simpleperf` cpu-clock 2000 Hz 带调用栈，8 s 采样）：生成码约 62%，其中指令本体约 29%、跨产物出口查表约 11%；x64rt 切换路径约 30%（`x64emu_t` 整块读 8.2%、写 3.5%、两次现场转换与入退场其余部分），A64 wrapper 自身约 4%。未归因：低于 0.01% 的匿名生成码散点约 21%，以及 455 帧以外的内核样本约 0.8%。A64 binary-trees：98.3% 在生成码，Rust 侧 0.4%；其中出口查表占 26%，指令本体约 58%。同程序原版 Box64 对 A64 原生为 1.79 倍，shim A64 为 1.95 倍。
+x64 binary-trees 的归因（`simpleperf` cpu-clock 2000 Hz 带调用栈，8 s 采样）：生成码约 62%，其中指令本体约 29%、跨产物出口查表约 11%；x64rt 切换路径约 30%（`x64emu_t` 整块读 8.2%、写 3.5%、两次现场转换与入退场其余部分），A64 wrapper 自身约 4%。未归因：低于 0.01% 的匿名生成码散点约 21%，以及 455 帧以外的内核样本约 0.8%。A64 binary-trees：98.3% 在生成码，Rust 侧 0.4%；其中出口查表占 26%，指令本体约 58%。同程序原版 Box64 对 A64 原生为 1.79 倍，shim A64 为 1.87 倍。
 
 旧版本（`be8db16`）的库级微基准测的是哈希槽会话戳与逐会话源码核对路径，已被 2026-11 的每 ISA 跳转表与失效事件驱动源码一致性取代，不再代表当前成本，表已删除；需要分项对比时按 [测量方法](../development/performance.md) 重测。
 
@@ -83,7 +85,7 @@ x64 binary-trees 的归因（`simpleperf` cpu-clock 2000 Hz 带调用栈，8 s �
 
 ## x64 普通程序
 
-上表已给出同输入、同构建条件下的对照：x64 相对原版 Box64 为 fib 1.94 倍、workload 2.96 倍、binary-trees 5.39 倍；相对 A64 原生为 5.75、6.60、9.68 倍。x64 的正确性以原版 Box64 CTest 34/34（真机 Hosted，参考输出逐字节一致）与 shim 设备测试为据；x64 gVisor 256 项只作为主动诊断能力保留，不纳入验收。当前没有 APK 条件下的 x64 性能数据（产品 binfmt 入口仍是原版 Box64）。
+上表已给出同输入、同构建条件下的对照：x64 相对原版 Box64 为 fib 1.85 倍、workload 2.95 倍、binary-trees 5.17 倍；相对 A64 原生为 5.48、6.56、9.28 倍。x64 的正确性以原版 Box64 CTest 34/34（真机 Hosted，参考输出逐字节一致）与 shim 设备测试为据；x64 gVisor 256 项只作为主动诊断能力保留，不纳入验收。当前没有 APK 条件下的 x64 性能数据（产品 binfmt 入口仍是原版 Box64）。
 
 ## 覆盖缺口
 
