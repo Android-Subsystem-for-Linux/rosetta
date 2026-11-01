@@ -179,6 +179,7 @@ impl Compiler {
         self.zero_condition(17, false, true, retry);
     }
     /// x16 的高位必须是已声明 guest 线性地址位宽的符号扩展；不修改 NZCV。
+    /// 单地址检查（控制目标）：符号扩展成立即 canonical，内核半区也属于 canonical。
     #[expect(
         clippy::identity_op,
         reason = "dynasm SBFX with a dynamic width expands the fixed zero lsb"
@@ -207,13 +208,16 @@ impl Compiler {
         bytes: u16,
     ) {
         let last = u32::from(bytes - 1);
-        self.x64_canonical(instruction, kind);
         let shift = u32::from(self.x64_address_width.expect("validated x64 target").bits() - 1);
         let fault = self.x64_fault_label(instruction, kind);
-        // 两端都检查，覆盖跨越 canonical 空洞边界的未对齐栈槽。
-        dynasm!(self.code; .arch aarch64;
-            add x17, x16, last; asr x17, x17, shift;
-            add x17, x17, 1; lsr x17, x17, 1);
+        // guest 窗口只覆盖用户半区 [0, 2^(bits-1))。基址与末字节都必须落在其中，
+        // 按位或的高位为 0 当且仅当两者都满足；负值与跨边界回绕由同一次判定拒绝。
+        if last == 0 {
+            dynasm!(self.code; .arch aarch64; lsr x17, x16, shift);
+        } else {
+            dynasm!(self.code; .arch aarch64;
+                add x17, x16, last; orr x17, x17, x16; lsr x17, x17, shift);
+        }
         self.zero_condition(17, true, true, fault);
     }
 }

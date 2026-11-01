@@ -1,8 +1,13 @@
 //! 跨产物出口的内联查表；只保存相对标签，不持运行时指针。
+#![expect(
+    clippy::useless_conversion,
+    reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
+)]
 use crate::{
     backend::{CompileError, Compiler},
     ir::ExitKind,
     recovery::Pc,
+    source::Isa,
     state::{Frame, JumpLayout},
 };
 use dynasm::dynasm;
@@ -65,16 +70,22 @@ impl Compiler {
                     JumpLayout::leaf_shift(self.isa),
                     JumpLayout::leaf_bits(self.isa),
                 );
-                // 只有 x16/x17 可用：目标在 Frame.pc，按需重读（转发自刚才的写入）。
-                self.load64(16, Frame::PC);
-                dynasm!(self.code; .arch aarch64; lsr x16, x16, guest; cbnz x16, =>miss);
-                self.load64(16, Frame::PC);
+                // x64 的 x23 在出口是空闲 scratch：PC 只读一次，x16 作索引。
+                // A64 的 x23 是 guest 寄存器，仍需逐段重读 Frame.pc。
+                let pc = if self.isa == Isa::X64 { 23 } else { 16 };
+                self.load64(pc, Frame::PC);
+                dynasm!(self.code; .arch aarch64; lsr x16, X(pc), guest; cbnz x16, =>miss);
+                if self.isa == Isa::A64 {
+                    self.load64(16, Frame::PC);
+                }
                 dynasm!(self.code; .arch aarch64;
-                    ubfx x16, x16, root_shift, root_bits;
+                    ubfx x16, X(pc), root_shift, root_bits;
                     ldr x17, [x17, x16, lsl 3]; cbz x17, =>miss);
-                self.load64(16, Frame::PC);
+                if self.isa == Isa::A64 {
+                    self.load64(16, Frame::PC);
+                }
                 dynasm!(self.code; .arch aarch64;
-                    ubfx x16, x16, leaf_shift, leaf_bits;
+                    ubfx x16, X(pc), leaf_shift, leaf_bits;
                     ldr x17, [x17, x16, lsl 3]; cbz x17, =>miss);
             }
         }

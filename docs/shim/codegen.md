@@ -40,6 +40,8 @@ guest 的 x16/x17/x18/x27/x28 称为保留寄存器：用到时从 Frame 装入�
 
 DBT 不做逐访存检查（对标 Box64）；窗口两端的保护页只把越界访问报告为 SIGSEGV。
 
+x64 访存在映射前做一次范围判定：基址与末字节按位或后无符号右移 `bits-1`，非零即本指令的 `#GP`/`#SS`。或值的高位为零当且仅当两端都落在 guest 用户半区 `[0, 2^(bits-1))`，因此负值、非 canonical 值和跨边界回绕由同一次判定拒绝，共 `ADD`、`ORR`、`LSR`、条件分支四条指令（1 字节访问省去 `ADD`）。控制目标（CALL/RET/JMP 的地址）要求符号扩展形式，内核半区也属于 canonical，仍用 `SBFX`/`EOR` 单地址检查。
+
 x64 load 必须在故障时保留旧目标值。[Armv8-A 手册 DDI0487A.k，D1-1551](https://www.bitsavers.org/components/arm/ARM_Architecture_Reference_Manual_ARMv8_Rev_A.k_201609.pdf) 允许同步 Data Abort 把非实际基址/索引的 load 目的置为 UNKNOWN，因此这些 load 经 x17 暂存，成功后才写 guest；`LDR x0,[x27,x0]` 这类目标恰是实际地址索引的形式仍直接执行。该选择在编译时完成，没有逐次检查或额外 Frame 保存。8/16 位与高字节 load 的恢复布局同时保留目标的未写位。
 
 ## x64 内存序
