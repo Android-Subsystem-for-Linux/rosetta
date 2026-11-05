@@ -29,6 +29,8 @@ mod local_wake;
 mod memory;
 mod native;
 mod notice;
+#[path = "../../tests/support/registers.rs"]
+mod occupancy;
 mod pipe;
 mod protocol_geometry;
 mod pstate;

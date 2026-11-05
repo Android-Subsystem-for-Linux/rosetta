@@ -21,8 +21,8 @@ impl Compiler {
             }
         }
         let mut layout = Layout::default();
-        // 公共入口刚从完整 Frame 装入现场，计划只借整个 Source 未使用的
-        // GPR/Q，其 canonical home 已正确；不再把同值重复存回 Frame。
+        // 独占区域只从 Rust 入场，现场刚从完整 Frame 装入，载体的 canonical home 已正确。
+        // 普通区域可经跳转表衔接进入，载体的 guest 值此时只在硬件里，先存回 Frame。
         for vector in 0..32u8 {
             if vectors & (1 << vector) != 0 {
                 layout.saved_vectors |= 1 << vector;
@@ -32,6 +32,9 @@ impl Compiler {
         }
         for (slot, place) in values {
             if let Place::Gpr(index) = place {
+                if !self.aliases.exclusive {
+                    self.store64(index, Frame::register_offset(index));
+                }
                 layout.bindings.push(Binding {
                     register: Register::Gpr(index),
                     location: Location::Frame(Register::Gpr(index)),

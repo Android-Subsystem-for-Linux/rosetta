@@ -121,9 +121,8 @@ impl Compiler {
         if matches!(kind, Binary::Add | Binary::Sub)
             && let Value::Immediate(immediate) = right
             && immediate < 4096
-            && let Some(Register::Gpr(destination)) = destination
-            && !Self::reserved(destination)
-            && destination < 31
+            && let Some(destination @ Register::Gpr(_)) = destination
+            && let Some(destination) = self.hardware_register(destination)
         {
             let mut source = self.read(left, 16)?;
             if source == 31 {

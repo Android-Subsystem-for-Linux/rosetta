@@ -8,6 +8,7 @@ fn far_native_test_bit_branch_executes_both_paths_without_changing_flags() {
     let mut words = vec![0x9100_0610; count]; // ADD x16,x16,#1.
     words[0] = 0x3600_0000 | ((count as u32 - 1) << 5); // TBZ w0,#0,end.
     words[count - 1] = 0xd400_0001;
+    crate::runtime::tests::occupancy::occupy_all_gprs(&mut words);
     let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     let source = Source::new(Isa::A64, 0x1000, bytes).unwrap();
     let artifact = Compiler::compile(source, target()).unwrap();

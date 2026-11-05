@@ -8,6 +8,7 @@ mod misses;
 mod owners;
 mod publication;
 mod recovery;
+mod resident;
 
 use super::*;
 use crate::runtime::{JumpTables, files::Table, memory::AddressSpace};

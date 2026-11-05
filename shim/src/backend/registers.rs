@@ -18,6 +18,15 @@ impl Compiler {
         matches!(index, 16 | 17 | 18 | 27 | 28)
     }
 
+    /// guest GPR 此刻所在的硬件寄存器：普通 GPR 同号，驻留的保留寄存器为其载体。
+    pub(super) fn hardware_register(&self, register: Register) -> Option<u8> {
+        match (register, self.aliased(register)) {
+            (_, Some(super::aliases::Place::Gpr(index))) => Some(index),
+            (Register::Gpr(index), None) if index < 31 && !Self::reserved(index) => Some(index),
+            _ => None,
+        }
+    }
+
     pub(super) fn load64(&mut self, destination: u8, offset: u32) {
         dynasm!(self.code; .arch aarch64; ldr X(destination), [x28, offset]);
     }

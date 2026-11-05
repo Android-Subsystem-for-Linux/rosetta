@@ -18,7 +18,7 @@ A64生成码主要处理三类虚拟化：guest地址经窗口基址平移，TPI
 | SP | A64：B + guest SP，整个原生调用期间有效；x64：宿主栈 |
 | Q0–Q31、NZCV、FPCR/FPSR | guest 值常驻硬件 |
 
-guest 的 x16/x17/x18/x27/x28 称为保留寄存器：用到时从 Frame 装入或借用一个本指令不触及的普通寄存器，结束前恢复。A64 SP 驻留硬件 SP，因此以 SP 为基址的访存保留原编码、原生写回和硬件对齐检查（Linux 设置 SCTLR_EL1.SA0，错位访问产生真实 SIGBUS/BUS_ADRALN，故障地址减 B 即 guest SP）；`ADD/SUB SP, SP, #imm` 原样执行；SP 作为普通数值读写时才各加一条 `SUB Xd, SP, X27` 或 `ADD SP, Xn, X27`。
+guest 的 x16/x17/x18/x27/x28 称为保留寄存器。一个产物里出现至少三次的保留寄存器（以及 TPIDR）驻留在该产物完全不用的普通 GPR（载体）中：入口把载体的 guest 值存回 Frame 再装入保留值，每个出口（含跳转表衔接前）写回保留值并恢复载体，本体按载体直接执行原编码。使用较少或没有空闲 GPR 时，仍在用到时从 Frame 装入或借用一个本指令不触及的普通寄存器，结束前恢复。恢复记录在入口、本体和出口的每个原生字上都标明保留值与载体 guest 值的位置。LuaJIT 的 JIT 代码大量使用 x27/x28，这一项使其热循环的 Frame 读写基本消失。A64 SP 驻留硬件 SP，因此以 SP 为基址的访存保留原编码、原生写回和硬件对齐检查（Linux 设置 SCTLR_EL1.SA0，错位访问产生真实 SIGBUS/BUS_ADRALN，故障地址减 B 即 guest SP）；`ADD/SUB SP, SP, #imm` 原样执行；SP 作为普通数值读写时才各加一条 `SUB Xd, SP, X27` 或 `ADD SP, Xn, X27`。
 
 硬件 SP 指向 guest 栈，由此带来三条约束：
 

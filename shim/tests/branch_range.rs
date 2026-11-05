@@ -7,6 +7,9 @@ use shim::{
     target::{A64Features, Target},
 };
 
+#[path = "support/registers.rs"]
+mod registers;
+
 const FILL: u32 = 0x8b01_0000; // add x0,x0,x1：一条 native 指令。
 const LOAD: u32 = 0xf940_0420; // ldr x0,[x1,#8]：地址平移后两条 native 指令。
 
@@ -134,6 +137,7 @@ fn shortening_a_forward_branch_accounts_for_its_own_removed_word() {
     input[2049] = FILL;
     input[2050] = LOAD;
     input[2051] = FILL;
+    registers::occupy_all_gprs(&mut input);
     let code = a64(&input);
     assert_eq!(word(&code, 0), bit(5, 0, false, 32764));
     assert_eq!(word(&code, 4), bit(5, 0, false, 8));
@@ -198,6 +202,7 @@ fn expanded_conditional_targets_can_exceed_one_megabyte() {
         let mut input = vec![0xf940_0630; 70002]; // ldr x16,[x17,#8]：保留寄存器展开。
         input[0] = branch | (70001 << 5);
         input[70001] = FILL;
+        registers::occupy_all_gprs(&mut input);
         let code = a64(&input);
         let inverse = match branch {
             0x5400_0000 => 0x5400_0041,

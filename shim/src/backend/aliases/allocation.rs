@@ -1,16 +1,22 @@
 use super::*;
 
 impl Aliases {
+    /// 普通 A64 区域里一个保留寄存器或 TLS 至少出现这么多次，才值得在入口装入空闲 GPR：
+    /// 入口两条（保存载体、装入值），每个出口两条（写回值、恢复载体）。
+    const RESIDENT_USES: usize = 3;
+
     pub(in crate::backend) fn plan(
         instructions: &[Instruction],
         isa: Isa,
     ) -> Result<Self, CompileError> {
-        if isa != Isa::A64
-            || !instructions
-                .iter()
-                .any(|instruction| matches!(instruction.operation, Operation::ExclusiveLoad { .. }))
-        {
+        if isa != Isa::A64 {
             return Ok(Self::default());
+        }
+        if !instructions
+            .iter()
+            .any(|instruction| matches!(instruction.operation, Operation::ExclusiveLoad { .. }))
+        {
+            return Ok(Self::resident(instructions));
         }
         let (gprs, vectors, slots) = Self::usage(instructions)?;
         let mut free_gprs =
@@ -56,6 +62,39 @@ impl Aliases {
             temporary: needs_temporary.then(|| free_vectors.next()).flatten(),
             exclusive: true,
         })
+    }
+
+    /// 普通 A64 区域：频繁使用的保留寄存器与 TLS 在整个产物内驻留于本区域未用的 GPR。
+    /// 入口可能来自跳转表衔接，载体的 guest 值先存回 Frame；没有空闲 GPR 或使用表
+    /// 无法覆盖的操作时保持 Frame 访问。
+    fn resident(instructions: &[Instruction]) -> Self {
+        let Ok((gprs, _, slots)) = Self::usage(instructions) else {
+            return Self::default();
+        };
+        let mut counts: Vec<(Slot, usize)> = slots.into_iter().map(|slot| (slot, 0)).collect();
+        for instruction in instructions {
+            let Ok((_, _, used)) = Self::usage(std::slice::from_ref(instruction)) else {
+                return Self::default();
+            };
+            for slot in used {
+                if let Some(entry) = counts.iter_mut().find(|(current, _)| *current == slot) {
+                    entry.1 += 1;
+                }
+            }
+        }
+        counts.retain(|(_, count)| *count >= Self::RESIDENT_USES);
+        counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        let free =
+            (0..31u8).filter(|index| !Compiler::reserved(*index) && gprs & (1 << index) == 0);
+        Self {
+            values: counts
+                .into_iter()
+                .zip(free)
+                .map(|((slot, _), index)| (slot, Place::Gpr(index)))
+                .collect(),
+            temporary: None,
+            exclusive: false,
+        }
     }
 }
 

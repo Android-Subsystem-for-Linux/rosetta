@@ -1,4 +1,4 @@
-//! 独占区域的编译期寄存器计划；运行期只有现有 Frame 与真实寄存器。
+//! A64 产物的编译期寄存器计划：独占区域与驻留的保留寄存器；运行期只有现有 Frame 与真实寄存器。
 mod allocation;
 mod lifecycle;
 mod usage;
