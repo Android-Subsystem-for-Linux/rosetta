@@ -82,7 +82,9 @@ pub struct Frame {
     /// x64rt 进入 gate 时 x1 给出的 `X64rtBridges` guest 地址；进程内不变，ISA 切换
     /// 时保留。从这里到 x87 是一次 x64 会话的状态（[`Frame::X64_SESSION`]）。
     pub(crate) x64rt_bridges: u64,
-    /// 当前 x64rt gate 的 x64emu_t guest 地址；不作为 Sentry 载荷导出。
+    /// 当前 x64rt gate 的 x64emu_t guest 地址；不作为 Sentry 载荷导出。A64 Frame 中
+    /// 非零表示正处于 bridge 直接调用，调用方的 x64 会话仍留在 Frame（见
+    /// [`Frame::X64_SESSION`]）。
     pub(crate) x64rt: u64,
     /// x64 执行期间暂存 A64 gate 的恢复点，嵌套 bridge 逐次完整往返。
     pub(crate) x64rt_resume: X64rtResume,
@@ -209,8 +211,8 @@ impl Frame {
     pub const X64RT: u32 = core::mem::offset_of!(Self, x64rt) as u32;
     pub const X64RT_RESUME: u32 = core::mem::offset_of!(Self, x64rt_resume) as u32;
     /// 一次 x64 会话的状态 `[X64_SESSION, X64_SESSION_END)`：bridge 登记、x64emu_t、
-    /// A64 gate 恢复点、x87/MMX 与 MXCSR。嵌套的 gate 进入会重置它，bridge 直接调用
-    /// 期间整块保存。
+    /// A64 gate 恢复点、x87/MMX 与 MXCSR。bridge 直接调用期间它留在 Frame，只有嵌套
+    /// gate 进入或 Context 交回 Sentry 会丢失它时才整块存入记录。
     pub const X64_SESSION: u32 = Self::X64RT_BRIDGES;
     pub const X64_SESSION_END: u32 = core::mem::offset_of!(Self, ic_count) as u32;
     pub const EXIT_CODE: u32 = core::mem::offset_of!(Self, exit_code) as u32;

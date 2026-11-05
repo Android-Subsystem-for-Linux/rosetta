@@ -167,7 +167,7 @@ mod bridge {
         }
 
         /// 布置 bridge、A64 目标与返回点、x64 调用方；registered 决定 wrapper 是否已登记。
-        fn bridge(&mut self, registered: bool) -> (Arc<Executable>, Frame) {
+        fn bridge(&mut self, registered: bool, target: &[u32]) -> (Arc<Executable>, Frame) {
             self.x64emu(0);
             self.put(
                 EMU + offset_of!(x64emu_s, regs) as u64 + 32,
@@ -187,7 +187,7 @@ mod bridge {
             bridge.push(0xc3);
             self.publish_x64(BRIDGE, &bridge);
             self.publish_x64(BRIDGE + 19, &[0xc3]);
-            self.publish(TARGET, &[ADD_X0_X0_X1, RET]);
+            self.publish(TARGET, target);
             self.publish(RETURN, &[HLT_RETURN]);
             self.publish_x64(X64, &x64_code());
             self.publish_x64(CALL_END, &[0x0f, 0x05]);
@@ -208,7 +208,7 @@ mod bridge {
             return;
         }
         let mut fixture = Fixture::new();
-        let (enter, input) = fixture.bridge(true);
+        let (enter, input) = fixture.bridge(true, &[ADD_X0_X0_X1, RET]);
         let mut actual = input.clone();
         // 任一段未命中或回到 Rust 都会以 Boundary 返回，到不了 gate 恢复点的 BRK。
         let Stop::Fault(fault) = fixture.execute(&enter, &mut actual) else {
@@ -229,13 +229,64 @@ mod bridge {
         Fixture::complete();
     }
 
+    /// A64 目标在调用中途经 Sentry 往返：Context 只带回 A64 架构现场，x64 会话须在
+    /// 交出前存入记录，返回点再从记录恢复。
+    #[test]
+    fn session_parked_before_a_sentry_round_trip_returns_from_the_record() {
+        if Fixture::child(
+            "gate::bridge::session_parked_before_a_sentry_round_trip_returns_from_the_record",
+        ) {
+            return;
+        }
+        const SVC: u32 = 0xd400_0001;
+        let mut fixture = Fixture::new();
+        let (enter, input) = fixture.bridge(true, &[ADD_X0_X0_X1, SVC, RET]);
+        let resume = fixture.publish(TARGET + 8, &[RET]);
+        let mut actual = input.clone();
+        assert_eq!(
+            fixture.execute(&enter, &mut actual),
+            Stop::Boundary(ExitKind::Syscall)
+        );
+        assert_eq!(
+            (actual.isa(), actual.x64rt),
+            (Isa::A64, EMU),
+            "session still live"
+        );
+        // SAFETY: 测试执行线程已安装信号处置，窗口随 fixture 存活。
+        unsafe { crate::runtime::gate::Gate::park(&mut actual) }.unwrap();
+        assert_eq!(actual.x64rt, 0);
+        let mut sentry = Frame::new(Isa::A64);
+        sentry.gpr = actual.gpr;
+        sentry.sp = actual.sp;
+        sentry.flags = actual.flags;
+        sentry.tls = actual.tls;
+        sentry.q = actual.q;
+        sentry.fpcr = actual.fpcr;
+        sentry.fpsr = actual.fpsr;
+        sentry.window_size = CAPACITY as u64;
+        let Stop::Fault(fault) = fixture.execute(&resume, &mut sentry) else {
+            panic!("the restored session must reach the gate BRK: {sentry:?}")
+        };
+        assert_eq!(fault.signal(), libc::SIGTRAP);
+        assert_eq!(
+            (sentry.isa(), sentry.pc, sentry.sp),
+            (Isa::A64, ENTER + 4, input.sp)
+        );
+        assert_eq!(sentry.gpr[..2], [X64rtExit::Syscall as u64, 0]);
+        let reg = |index: usize| fixture.emu_u64(offset_of!(x64emu_s, regs) + index * 8);
+        assert_eq!((reg(0), reg(3), reg(4)), (42, 0x77, RSP));
+        assert_eq!(fixture.emu_u64(offset_of!(x64emu_s, ip)), CALL_END + 2);
+        drop(fixture);
+        Fixture::complete();
+    }
+
     #[test]
     fn unregistered_wrapper_takes_the_int3_gate() {
         if Fixture::child("gate::bridge::unregistered_wrapper_takes_the_int3_gate") {
             return;
         }
         let mut fixture = Fixture::new();
-        let (enter, input) = fixture.bridge(false);
+        let (enter, input) = fixture.bridge(false, &[ADD_X0_X0_X1, RET]);
         let mut actual = input.clone();
         let Stop::Fault(fault) = fixture.execute(&enter, &mut actual) else {
             panic!("the INT3 gate must resume the A64 gate BRK: {actual:?}")

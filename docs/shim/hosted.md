@@ -227,9 +227,9 @@ sequenceDiagram
 | 环节 | 做法 |
 |---|---|
 | 分类 | x64rt 每次走 INT3 慢路径时按 Box64 ARM64 的 `isSimpleWrapper` 清单分类该 wrapper 并写入 `X64rtBridges`（gate 进入时由 x1 交给 shim），可直接调用的以原值登记、其余低位置 1，每种 wrapper 只分类一次。x64rt 不构建 dynarec，Box64 CMake 不定义 `ARM64`，其 `isSimpleWrapper` 恒为 0，清单因此由 `x64rt-bindings wrappers` 按 wrapper.c 的实际编译命令加 `-DARM64` 预处理得到。调用日志打开时不直接调用，与 Box64 相同 |
-| 调用 | 运行时读取 bridge 字节（`CC 'S' 'C' w f C3`）与登记表；记录（944 字节，`X64BridgeRecord`）放在 A64 gate SP 之下，保存 x64 GPR、XMM、YMM 高半、RFLAGS、FPCR/FPSR、FS/GS 与 Frame 的 x64 会话状态。与 `call_n` 相同把 RSP/RBP 写回 `x64emu_t`，回调经 `RunFunctionWithEmu` 使用它们 |
-| A64 期间 | A64 x19–x22 按 AAPCS64 由被调用方保持，正是 x64 的延迟标志记录；其余 x64 状态都在记录里：Context 经 Sentry 往返只重载 A64 架构现场，嵌套回调的 gate 进入会重置会话状态 |
-| 返回 | 返回点在 x64rt 中执行 `HLT #0x725`；从记录恢复 x64，RAX/RDX 取 x0/x1，从 bridge 的 RET 继续，由它按 x64 语义弹出返回地址 |
+| 调用 | 运行时读取 bridge 字节（`CC 'S' 'C' w f C3`）与登记表；记录（880 字节，`X64BridgeRecord`）放在 A64 gate SP 之下，保存 SysV 被调用方保存的 GPR（RBX、RSP、RBP、R12–R15）、XMM、YMM 高半、RFLAGS、FPCR/FPSR 与 FS/GS。与 `call_n` 相同把 RSP/RBP 写回 `x64emu_t`，回调经 `RunFunctionWithEmu` 使用它们 |
+| A64 期间 | A64 x19–x22 按 AAPCS64 由被调用方保持，正是 x64 的延迟标志记录。Frame 的 x64 会话状态（`x64emu_t` 地址、gate 恢复点、x87/MMX、MXCSR，256 字节）留在 Frame，A64 Frame 的 `x64rt` 非零即表示它仍在；只有它即将丢失时才存入记录：Context 交回 Sentry（Sentry 只保留 A64 架构现场）之前，或嵌套回调的 gate 进入之前（`Gate::park`） |
+| 返回 | 返回点在 x64rt 中执行 `HLT #0x725`；从记录恢复 x64，RAX/RDX 取 x0/x1，RCX、RSI、RDI、R8–R11 与 `call_n` 相同保持 A64 返回时的值；会话已离开 Frame 时才从记录搬回。从 bridge 的 RET 继续，由它按 x64 语义弹出返回地址 |
 | 回退 | 提交前任何条件不满足（未登记、签名不符、DIT 入场）或 guarded 段内的 SEGV/BUS，都按原 INT3 出口交给 gate；返回点有暂存 IC 行或记录不可读时回 Rust，由 `Gate::bridge_return` 以同一记录完成 |
 | 控制通知 | 提交到跳入目标之间只置 pending；跳转前的检查窗口内到达时以 Fallthrough 离场，现场已在新 ISA 的寄存器中 |
 

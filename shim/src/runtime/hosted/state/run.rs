@@ -110,6 +110,7 @@ impl State {
                     }
                     Stop::Boundary(ExitKind::Syscall) => {
                         sentry_wrote = Self::writes_user_buffers(context.frame().gpr[8]);
+                        self.x64rt_park(context.frame_mut())?;
                         context.complete(stop)?;
                         break;
                     }
@@ -203,6 +204,7 @@ impl State {
                 },
             )?;
         }
+        self.x64rt_park(context.frame_mut())?;
         context.complete(Stop::Fault(fault))?;
         Ok(None)
     }

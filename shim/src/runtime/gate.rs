@@ -24,12 +24,38 @@ impl Gate {
         if frame.isa() != Isa::A64 {
             return Err(io::Error::other("x64rt enter requires an A64 frame"));
         }
+        // A64 回调 x64 时新会话会覆盖 Frame 中外层 bridge 调用的会话。
+        // SAFETY: 调用方保证信号处置与窗口。
+        unsafe { Self::park(frame) }?;
         let pointer = frame.gpr[0];
         let bridges = frame.gpr[1];
         let mut bytes = [0; X64EMU_STATE_SIZE];
         // SAFETY: 调用方保证信号处置与窗口。
         unsafe { Self::read(frame, pointer, &mut bytes) }?;
         frame.enter_x64emu(&bytes, pointer);
+        frame.x64rt_bridges = bridges;
+        Ok(())
+    }
+
+    /// Frame 中 bridge 调用的 x64 会话即将丢失（嵌套 gate 进入、Context 交回 Sentry）
+    /// 时存入其记录。
+    ///
+    /// # Safety
+    /// 与 [`Self::enter`] 相同。
+    pub(in crate::runtime) unsafe fn park(frame: &mut Frame) -> io::Result<()> {
+        use zerocopy::IntoBytes;
+        if frame.isa() != Isa::A64 || frame.x64rt == 0 {
+            return Ok(());
+        }
+        // 与 shim_bridge_call 相同的记录位置。
+        let record = (frame.x64rt_resume.sp - X64BridgeRecord::SIZE as u64) & !15;
+        let session = Frame::X64_SESSION as usize..Frame::X64_SESSION_END as usize;
+        let bytes = frame.as_bytes()[session.clone()].to_vec();
+        // SAFETY: 调用方保证信号处置与窗口。
+        unsafe { Self::write(frame, record + X64BridgeRecord::SESSION as u64, &bytes) }?;
+        // A64 的空会话全为 0；bridge 登记属于进程，留在 Frame。
+        let bridges = frame.x64rt_bridges;
+        frame.as_mut_bytes()[session].fill(0);
         frame.x64rt_bridges = bridges;
         Ok(())
     }

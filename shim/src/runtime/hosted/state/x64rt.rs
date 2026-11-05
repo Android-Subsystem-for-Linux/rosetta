@@ -19,6 +19,12 @@ impl State {
         }
     }
 
+    /// Context 交回 Sentry 前调用：Sentry 只保留 A64 架构现场。
+    pub(super) fn x64rt_park(&self, frame: &mut Frame) -> io::Result<()> {
+        // SAFETY: 与 x64rt_transition 相同。
+        unsafe { Gate::park(frame) }
+    }
+
     pub(super) fn x64rt_syscall(&self, frame: &mut Frame) -> io::Result<()> {
         self.x64rt_return(
             frame,

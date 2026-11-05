@@ -37,10 +37,12 @@ pub struct X64BridgeRecord {
     pub fpsr: u64,
     /// FS/GS 基址（Frame.tls[2..4]）；A64 执行期间的 Sentry 往返只保留 A64 架构现场。
     pub segments: [u64; 2],
-    pub gpr: [u64; 16],
+    /// SysV x86-64 被调用方保存的 GPR，次序见 [`Self::CALLEE_SAVED`]；末项不用。调用方
+    /// 保存的 GPR 与 Box64 `call_n` 一样取 A64 函数返回时的值。
+    pub gpr: [u64; 8],
     /// Frame.q 的 x64 布局：XMM0–15 与 YMM0–15 的高 128 位。
     pub q: [[u8; 16]; 32],
-    /// Frame 的 [`Frame::X64_SESSION`] 字节。
+    /// Frame 的 [`Frame::X64_SESSION`] 字节；只在会话离开 Frame 后（runtime 的 `Gate::park`）有效。
     pub session: [u8; (Frame::X64_SESSION_END - Frame::X64_SESSION) as usize],
 }
 
@@ -54,6 +56,8 @@ impl X64BridgeRecord {
     pub const Q: usize = offset_of!(Self, q);
     pub const SESSION: usize = offset_of!(Self, session);
     pub const SIZE: usize = size_of::<Self>();
+    /// RBX、RSP、RBP、R12–R15。
+    pub const CALLEE_SAVED: [usize; 7] = [3, 4, 5, 12, 13, 14, 15];
 }
 
 impl Frame {
@@ -195,27 +199,35 @@ impl Frame {
         Self::put_u64(bytes, offset_of!(x64emu_s, segs_offs) + 5 * 8, self.tls[3]);
     }
 
-    /// bridge 直接调用从 A64 返回：x0/x1 是 RAX/RDX（与 Box64 `call_n` 相同），其余 x64
-    /// 现场取自记录；A64 x19–x22 按 AAPCS64 保持了 x64 的延迟标志记录。A64 执行期间
-    /// Frame 只有 A64 架构现场可靠，x64 状态全部来自记录。
+    /// bridge 直接调用从 A64 返回：x0/x1 是 RAX/RDX（与 Box64 `call_n` 相同），被调用方
+    /// 保存的 GPR 取自记录，其余 GPR 保持 A64 返回时的值；A64 x19–x22 按 AAPCS64 保持了
+    /// x64 的延迟标志记录。x64 会话仍在 Frame 中时原样保留，否则从记录恢复。
     pub fn finish_x64_bridge(&mut self, record: &X64BridgeRecord) {
         use zerocopy::IntoBytes;
-        let (rax, rdx) = (self.gpr[0], self.gpr[1]);
+        let session = Frame::X64_SESSION as usize..Frame::X64_SESSION_END as usize;
+        let live = (self.x64rt != 0).then(|| {
+            let mut bytes = [0; Frame::X64_SESSION_END as usize - Frame::X64_SESSION as usize];
+            bytes.copy_from_slice(&self.as_bytes()[session.clone()]);
+            bytes
+        });
+        let mut gpr = [0; 16];
+        gpr.copy_from_slice(&self.gpr[..16]);
         let deferred = [self.gpr[19], self.gpr[20], self.gpr[21], self.gpr[22]];
         let tpidr = [self.tls[0], self.tls[1]];
         self.reset(Isa::X64);
         self.tls = [tpidr[0], tpidr[1], record.segments[0], record.segments[1]];
-        self.gpr[..16].copy_from_slice(&record.gpr);
-        self.gpr[0] = rax;
-        self.gpr[2] = rdx;
+        for (slot, &index) in X64BridgeRecord::CALLEE_SAVED.iter().enumerate() {
+            gpr[index] = record.gpr[slot];
+        }
+        gpr[2] = gpr[1];
+        self.gpr[..16].copy_from_slice(&gpr);
         self.deferred = deferred;
         self.pc = record.rip;
         self.flags = record.flags;
         self.fpcr = record.fpcr;
         self.fpsr = record.fpsr;
         self.q = record.q;
-        let session = Frame::X64_SESSION as usize..Frame::X64_SESSION_END as usize;
-        self.as_mut_bytes()[session].copy_from_slice(&record.session);
+        self.as_mut_bytes()[session].copy_from_slice(live.as_ref().unwrap_or(&record.session));
     }
 
     pub fn resume_x64rt(&mut self, event: X64rtEvent) {
@@ -369,13 +381,13 @@ mod tests {
     }
 
     #[test]
-    fn bridge_return_takes_results_from_a64_and_the_rest_from_the_record() {
+    fn bridge_return_takes_results_from_a64_and_callee_saved_state_from_the_record() {
         use zerocopy::FromZeros;
         let mut record = X64BridgeRecord::new_zeroed();
         record.rip = 0x6013;
         record.flags = 0x246;
         record.segments = [0x5555, 0x6666];
-        record.gpr = core::array::from_fn(|index| 0x100 + index as u64);
+        record.gpr = core::array::from_fn(|slot| 0x100 + slot as u64);
         record.q[3] = [3; 16];
         record.q[19] = [19; 16];
         let mut owner = Frame::new(Isa::X64);
@@ -385,20 +397,33 @@ mod tests {
             &zerocopy::IntoBytes::as_bytes(&owner)
                 [Frame::X64_SESSION as usize..Frame::X64_SESSION_END as usize],
         );
-        let mut frame = Frame::new(Isa::A64);
-        frame.gpr[0] = 42;
-        frame.gpr[1] = 43;
-        frame.gpr[19..23].copy_from_slice(&[9, 8, 7, 6]);
-        frame.tls = [1, 2, 0, 0];
-        frame.finish_x64_bridge(&record);
+        let returned = |live: bool| {
+            let mut frame = Frame::new(Isa::A64);
+            frame.gpr = core::array::from_fn(|index| 0x200 + index as u64);
+            frame.gpr[0] = 42;
+            frame.gpr[1] = 43;
+            frame.gpr[19..23].copy_from_slice(&[9, 8, 7, 6]);
+            frame.tls = [1, 2, 0, 0];
+            frame.sp = 0x7000;
+            if live {
+                frame.x64rt = 0x9000;
+            }
+            frame.finish_x64_bridge(&record);
+            frame
+        };
+        let frame = returned(false);
         assert_eq!(frame.isa(), Isa::X64);
         assert_eq!((frame.pc, frame.flags), (0x6013, 0x246));
-        assert_eq!(frame.gpr[..4], [42, 0x101, 43, 0x103]);
-        assert_eq!(frame.gpr[15], 0x10f);
+        // RAX/RDX 来自 x0/x1；RCX、RSI、RDI、R8–R11 保持 A64 返回值。
+        assert_eq!(frame.gpr[..4], [42, 43, 43, 0x100]);
+        assert_eq!(frame.gpr[4..7], [0x101, 0x102, 0x206]);
+        assert_eq!(frame.gpr[11..16], [0x20b, 0x103, 0x104, 0x105, 0x106]);
         assert_eq!(frame.deferred, [9, 8, 7, 6]);
         assert_eq!(frame.tls, [1, 2, 0x5555, 0x6666]);
         assert_eq!((frame.q[3], frame.q[19]), ([3; 16], [19; 16]));
         assert_eq!((frame.x64rt, frame.mxcsr), (0x8000, 0x9fc0));
+        let frame = returned(true);
+        assert_eq!(frame.x64rt, 0x9000, "live session stays in the Frame");
     }
 
     #[test]

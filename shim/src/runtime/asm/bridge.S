@@ -3,8 +3,9 @@
 // 目标 A64 函数，LR 指向 X64rtBridges.return_address（HLT #0x725）。返回点从记录
 // 恢复 x64，RAX/RDX 取 x0/x1，从 bridge 的 RET 继续。
 //
-// A64 执行期间 Frame 只有 A64 架构现场可靠（Context 经 Sentry 往返只重载这部分），
-// x64 的其余状态全部在记录里。
+// A64 执行期间 Frame 的 A64 架构现场之外只有 x64 会话可能保留：A64 Frame 的
+// x64rt 非零即会话仍在 Frame 中；嵌套 gate 进入或 Context 交回 Sentry 之前，Rust
+// 把它存入记录并换成空会话（Gate::park）。x64 的其余状态全部在记录里。
 //
 // 两段都不经 Rust：提交前只改 scratch，任何条件不满足或 guarded 段内的故障都按
 // 原出口继续（INT3 交 gate，返回点交 Rust 的 Gate::bridge_return）；提交后现场已
@@ -25,7 +26,7 @@ ldr x16, [x16, x17, lsl #3]
 cbz x16, \miss
 .endm
 
-// Frame 的 x64 会话状态（256 字节）在 Frame 与记录之间整块搬运。
+// 从记录恢复 Frame 的 x64 会话状态（256 字节）。
 .macro shim_bridge_copy source, destination, first, second
 .irp offset, 0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240
 ldp \first, \second, [\source, #\offset]
@@ -95,14 +96,11 @@ mrs x17, fpsr
 stp x16, x17, [x30, #{record_fpcr}]
 ldp x16, x17, [x28, #{tls}+16]
 stp x16, x17, [x30, #{record_segments}]
-stp x0, x1, [x30, #{record_gpr}+0]
-stp x2, x3, [x30, #{record_gpr}+16]
-stp x4, x5, [x30, #{record_gpr}+32]
-stp x6, x7, [x30, #{record_gpr}+48]
-stp x8, x9, [x30, #{record_gpr}+64]
-stp x10, x11, [x30, #{record_gpr}+80]
-stp x12, x13, [x30, #{record_gpr}+96]
-stp x14, x15, [x30, #{record_gpr}+112]
+// SysV 被调用方保存的 RBX、RSP、RBP、R12–R15（X64BridgeRecord::CALLEE_SAVED）。
+stp x3, x4, [x30, #{record_gpr}+0]
+stp x5, x12, [x30, #{record_gpr}+16]
+stp x13, x14, [x30, #{record_gpr}+32]
+str x15, [x30, #{record_gpr}+48]
 stp q0, q1, [x30, #{record_q}+0]
 stp q2, q3, [x30, #{record_q}+32]
 stp q4, q5, [x30, #{record_q}+64]
@@ -132,9 +130,6 @@ ldr x16, [x28, #{x64rt}]
 add x16, x27, x16
 stp x4, x5, [x16, #{emu_regs}+32]
 str x26, [x16, #{emu_ip}]
-add x16, x28, #{session}
-add x17, x30, #{record_session}
-shim_bridge_copy x16, x17, x24, x26
 .global shim_bridge_call_guarded_end
 .hidden shim_bridge_call_guarded_end
 shim_bridge_call_guarded_end:
@@ -204,15 +199,12 @@ shim_bridge_return_guarded_end:
 str x17, [x28, #{pc}]
 str xzr, [x28, #{exit}]
 mov x26, x17
+// 调用方保存的 GPR 与 Box64 call_n 相同，保持 A64 函数返回时的值。
 mov x2, x1
-ldr x1, [x16, #{record_gpr}+8]
-ldp x3, x4, [x16, #{record_gpr}+24]
-ldp x5, x6, [x16, #{record_gpr}+40]
-ldp x7, x8, [x16, #{record_gpr}+56]
-ldp x9, x10, [x16, #{record_gpr}+72]
-ldp x11, x12, [x16, #{record_gpr}+88]
-ldp x13, x14, [x16, #{record_gpr}+104]
-ldr x15, [x16, #{record_gpr}+120]
+ldp x3, x4, [x16, #{record_gpr}+0]
+ldp x5, x12, [x16, #{record_gpr}+16]
+ldp x13, x14, [x16, #{record_gpr}+32]
+ldr x15, [x16, #{record_gpr}+48]
 ldp q0, q1, [x16, #{record_q}+0]
 ldp q2, q3, [x16, #{record_q}+32]
 ldp q4, q5, [x16, #{record_q}+64]
@@ -244,9 +236,13 @@ ldr x23, [x16, #{record_fpsr}]
 msr fpsr, x23
 ldp x23, x24, [x16, #{record_segments}]
 stp x23, x24, [x28, #{tls}+16]
+// 会话仍在 Frame 中（x64rt 非零）时不搬运。
+ldr x23, [x28, #{x64rt}]
+cbnz x23, 4f
 add x23, x16, #{record_session}
 add x24, x28, #{session}
 shim_bridge_copy x23, x24, x25, x16
+4:
 // 与 gate 离场相同，x64 目标产物入场时 Frame.deferred 等于 x19–x22。
 stp x19, x20, [x28, #{deferred}]
 stp x21, x22, [x28, #{deferred}+16]
