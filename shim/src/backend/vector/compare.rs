@@ -246,15 +246,10 @@ impl Compiler {
             orr x23, x23, x16
         );
         self.store64(23, Frame::FLAGS);
-        let deferred = Frame::DEFERRED as i32;
-        dynasm!(self.code; .arch aarch64;
-            stp xzr, xzr, [x28, deferred];
-            stp xzr, xzr, [x28, deferred + 16];
-            mov x19, xzr;
-            mov x20, xzr;
-            mov x21, xzr;
-            mov x22, xzr
-        );
+        // 类型字为零即已物化，其余三个字无意义；Frame.deferred 由下一条需要它的指令
+        // 按 x64_deferred_dirty 写回。
+        dynasm!(self.code; .arch aarch64; mov x22, xzr);
+        self.x64_deferred_dirty = true;
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         // RFLAGS 已提交、延迟记录已清零，NZCV 仍是 FCMP 的结果。
         self.known_flags = Some(KnownFlags::FpCompare);

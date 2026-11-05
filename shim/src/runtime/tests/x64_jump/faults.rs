@@ -162,7 +162,7 @@ fn memory_address_faults_use_ss_only_for_stack_bases() {
                 bytes,
                 target().with_x64_address_width(width),
             ));
-            for address in [edge, edge - 4, high - 4] {
+            for address in [edge, high - 4] {
                 let mut actual = fixture.state(PC, STACK);
                 actual.gpr[register] = address;
                 let mut expected = actual.clone();

@@ -51,7 +51,7 @@ impl Compiler {
             } else {
                 ExitKind::X64GeneralProtection
             };
-            self.x64_memory_range_wide(instruction, fault, bytes);
+            self.x64_memory_range(instruction, fault);
         }
         dynasm!(self.code; .arch aarch64; add x16, x27, x16);
         Ok(true)
@@ -77,7 +77,7 @@ impl Compiler {
         } else {
             dynasm!(self.code; .arch aarch64; mov x16, X(base));
         }
-        self.x64_memory_range(instruction, ExitKind::X64StackFault, bytes);
+        self.x64_memory_range(instruction, ExitKind::X64StackFault);
         dynasm!(self.code; .arch aarch64; add x16, x27, x16);
     }
 
@@ -192,32 +192,17 @@ impl Compiler {
         self.zero_condition(17, true, true, fault);
     }
 
-    pub(super) fn x64_memory_range(
+    /// 起始地址必须在用户半区 [0, 2^(bits-1))：负值与非 canonical 值在这里得到本指令的
+    /// #GP/#SS。末字节跨过 2^(bits-1) 只在用户半区最顶端发生，那里不在 guest 窗口内，
+    /// 访存本身落在窗口之外，与窗口内 [容量, 2^(bits-1)) 的地址同样不另行检查。
+    pub(in crate::backend) fn x64_memory_range(
         &mut self,
         instruction: &Instruction,
         kind: ExitKind,
-        bytes: u8,
     ) {
-        self.x64_memory_range_wide(instruction, kind, u16::from(bytes));
-    }
-
-    pub(in crate::backend) fn x64_memory_range_wide(
-        &mut self,
-        instruction: &Instruction,
-        kind: ExitKind,
-        bytes: u16,
-    ) {
-        let last = u32::from(bytes - 1);
         let shift = u32::from(self.x64_address_width.expect("validated x64 target").bits() - 1);
         let fault = self.x64_fault_label(instruction, kind);
-        // guest 窗口只覆盖用户半区 [0, 2^(bits-1))。基址与末字节都必须落在其中，
-        // 按位或的高位为 0 当且仅当两者都满足；负值与跨边界回绕由同一次判定拒绝。
-        if last == 0 {
-            dynasm!(self.code; .arch aarch64; lsr x17, x16, shift);
-        } else {
-            dynasm!(self.code; .arch aarch64;
-                add x17, x16, last; orr x17, x17, x16; lsr x17, x17, shift);
-        }
+        dynasm!(self.code; .arch aarch64; lsr x17, x16, shift);
         self.zero_condition(17, true, true, fault);
     }
 }

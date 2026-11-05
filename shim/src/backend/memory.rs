@@ -148,9 +148,14 @@ impl Compiler {
         {
             self.rebase_safe = false;
         }
-        if base != 16 {
-            dynasm!(self.code; .arch aarch64; mov x16, X(base));
-        }
+        // 第一条运算直接读基址寄存器，不先复制到 x16；寄存器 31 在这些编码里是 SP，
+        // 不是基址的 XZR，因此仍先复制。
+        let mut source = if base == 31 {
+            dynasm!(self.code; .arch aarch64; mov x16, xzr);
+            16
+        } else {
+            u32::from(base)
+        };
         if let Some(index) = address.index {
             if index.shift > 4 {
                 return Err(CompileError::Unsupported("address index shift"));
@@ -162,23 +167,36 @@ impl Compiler {
                     | (u32::from(register) << 16)
                     | (index.extend.encoding() << 13)
                     | (u32::from(index.shift) << 10)
-                    | (16 << 5)
+                    | (source << 5)
                     | 16,
             );
+            source = 16;
         }
         if address.displacement != 0 {
             let amount = address.displacement.unsigned_abs();
-            if amount < 4096 {
-                let immediate = amount as u32;
-                if address.displacement < 0 {
-                    dynasm!(self.code; .arch aarch64; sub x16, x16, immediate);
-                } else {
-                    dynasm!(self.code; .arch aarch64; add x16, x16, immediate);
+            // ADD/SUB (immediate)：12 位立即数，可左移 12 位；24 位以内至多两条。
+            let opcode = if address.displacement < 0 {
+                0xd100_0000
+            } else {
+                0x9100_0000
+            };
+            if amount < 1 << 24 {
+                for (shift, part) in [(1, amount >> 12), (0, amount & 0xfff)] {
+                    if part != 0 {
+                        self.code.push_u32(
+                            opcode | (shift << 22) | ((part as u32) << 10) | (source << 5) | 16,
+                        );
+                        source = 16;
+                    }
                 }
             } else {
                 self.constant(17, address.displacement as u64);
-                dynasm!(self.code; .arch aarch64; add x16, x16, x17);
+                self.code.push_u32(0x8b11_0000 | (source << 5) | 16); // ADD x16, Xsource, x17
+                source = 16;
             }
+        }
+        if source != 16 {
+            dynasm!(self.code; .arch aarch64; mov x16, X(source as u8));
         }
         if address.address32 {
             dynasm!(self.code; .arch aarch64; mov w16, w16);

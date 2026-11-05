@@ -155,7 +155,7 @@ impl Compiler {
             return Err(CompileError::Unsupported("x64 RET in non-x64 source"));
         }
         dynasm!(self.code; .arch aarch64; mov x16, x4);
-        self.x64_memory_range(instruction, ExitKind::X64StackFault, 8);
+        self.x64_memory_range(instruction, ExitKind::X64StackFault);
         dynasm!(self.code; .arch aarch64; add x16, x27, x16);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         dynasm!(self.code; .arch aarch64; ldr x17, [x16]);

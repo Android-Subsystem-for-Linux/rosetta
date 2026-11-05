@@ -216,7 +216,7 @@ impl Compiler {
         } else {
             ExitKind::X64GeneralProtection
         };
-        self.x64_memory_range(instruction, fault, width.bits() / 8);
+        self.x64_memory_range(instruction, fault);
         dynasm!(self.code; .arch aarch64; add x16, x27, x16);
         Ok(())
     }

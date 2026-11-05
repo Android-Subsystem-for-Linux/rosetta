@@ -44,8 +44,18 @@ impl Compiler {
         width: Width,
     ) -> Result<(), CompileError> {
         let done = self.code.new_dynamic_label();
-        self.x64_shift_count(count, width, done)?;
-        dynasm!(self.code; .arch aarch64; mov w20, w16);
+        if let Value::Immediate(count) = count {
+            // 立即数计数在编译时取模；为零时本指令不改写目的与标志。
+            let count = count & if width == Width::Double { 63 } else { 31 };
+            if count == 0 {
+                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                return Ok(());
+            }
+            self.constant(20, count);
+        } else {
+            self.x64_shift_count(count, width, done)?;
+            dynasm!(self.code; .arch aarch64; mov w20, w16);
+        }
         let left = self.read(Value::Register(destination), 19)?;
         if left != 19 {
             dynasm!(self.code; .arch aarch64; mov x19, X(left));

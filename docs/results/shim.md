@@ -6,19 +6,19 @@
 
 | 层次 | 当前成本（A78，与同机原生对照） | 主要剩余成本 |
 |---|---|---|
-| 普通程序（LuaJIT） | shim A64 为原生的 1.82–2.86 倍；shim x64 为原版 Box64 的 1.84–2.93 倍 | 生成码本体与跨产物出口查表；x64 另有 bridge 直接调用约 9%，见下文归因 |
+| 普通程序（LuaJIT） | shim A64 为原生的 1.82–2.86 倍；shim x64 为原版 Box64 的 1.49–2.69 倍 | 生成码本体与跨产物出口查表；x64 另有 bridge 直接调用约 9%，见下文归因 |
 | 系统调用 | 多核下 getpid 往返约 1.8 µs，原生 0.129 µs | 按采样比例约 0.75 µs 在执行端的 Context 交接与入场，约 1.1 µs 在上游 systrap 分派器与 Go 调度；getpid 处理本身很小 |
 | 端到端 | 16 MiB sha256sum 308 ms（原生 105 ms）；短 shell 318 ms（原生 2.8 ms） | 独立驱动中 Sentry 启动约 110 ms、关闭 25–60 ms，以及每个地址空间一次 Executor 进程出生；guest 运行区间相对原生的余量未分段 |
 
 ## 普通程序与 DBT 执行
 
-条件：真机 951bc1ce0622，`c0`（两颗 A78 大核），release（Hosted 驱动与执行器均为 release 构建；A64 原生与原版 Box64 使用同一 LuaJIT、同一 glibc 输入）。A64 原生与原版 Box64 是源码提交 `caf40e1` 时在设备上以 `taskset c0` 直接运行同一 ELF 的单次样本，与 shim 无关；shim A64 / shim x64 为 x64rt bridge 直接调用之后的执行器，经同一 Hosted 驱动与前一版本交替运行 3 轮取中位数，标准输出与参考逐字节一致。原始样本留在被忽略的 `tests/build/reports/`，不在此链接。
+条件：真机 951bc1ce0622，`c0`（两颗 A78 大核），release（Hosted 驱动与执行器均为 release 构建；A64 原生与原版 Box64 使用同一 LuaJIT、同一 glibc 输入）。A64 原生与原版 Box64 是源码提交 `caf40e1` 时在设备上以 `taskset c0` 直接运行同一 ELF 的单次样本，与 shim 无关；shim A64 / shim x64 为 x64 访存与移位发射精简之后的执行器，经同一 Hosted 驱动与前一版本交替运行 3 轮取中位数，标准输出与参考逐字节一致。原始样本留在被忽略的 `tests/build/reports/`，不在此链接。
 
 | 程序（LuaJIT） | A64 原生 | 原版 Box64 | shim A64 | shim x64 |
 |---|---:|---:|---:|---:|
-| workload.lua | 1.54 s | 3.43 s | 4.40 s | 9.66 s |
-| recursive-fib.lua 40 | 1.38 s | 4.09 s | 3.05 s | 7.51 s |
-| binary-trees.lua 16 | 3.26 s | 5.85 s | 5.93 s | 17.16 s |
+| workload.lua | 1.54 s | 3.43 s | 4.40 s | 9.23 s |
+| recursive-fib.lua 40 | 1.38 s | 4.09 s | 3.05 s | 6.11 s |
+| binary-trees.lua 16 | 3.26 s | 5.85 s | 5.93 s | 15.43 s |
 
 jitbench（同一次 Hosted 驱动，设备与掩码同上；patch 模式每轮改写并重新执行一段代码）：
 
@@ -85,7 +85,7 @@ x64 binary-trees 的归因（`simpleperf` cpu-clock 2000 Hz 带调用栈，10 s 
 
 ## x64 普通程序
 
-上表已给出同输入、同构建条件下的对照：x64 相对原版 Box64 为 fib 1.84 倍、workload 2.82 倍、binary-trees 2.93 倍；相对 A64 原生为 5.44、6.27、5.26 倍。x64 的正确性以原版 Box64 CTest 34/34（真机 Hosted，参考输出逐字节一致）与 shim 设备测试为据；x64 gVisor 256 项只作为主动诊断能力保留，不纳入验收。当前没有 APK 条件下的 x64 性能数据（产品 binfmt 入口仍是原版 Box64）。
+上表已给出同输入、同构建条件下的对照：x64 相对原版 Box64 为 fib 1.49 倍、workload 2.69 倍、binary-trees 2.64 倍；相对 A64 原生为 4.43、5.99、4.73 倍。x64 的正确性以原版 Box64 CTest 34/34（真机 Hosted，参考输出逐字节一致）与 shim 设备测试为据；x64 gVisor 256 项只作为主动诊断能力保留，不纳入验收。当前没有 APK 条件下的 x64 性能数据（产品 binfmt 入口仍是原版 Box64）。
 
 ## 覆盖缺口
 
