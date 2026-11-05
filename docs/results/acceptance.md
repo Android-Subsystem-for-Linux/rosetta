@@ -68,20 +68,18 @@ sigstop_test 五项共用上游 300 秒预算，实际 284.9 秒；第四项（1
 
 ## x64 gVisor 诊断
 
-条件：真机（951bc1ce0622）、debug APK（`0d0ed2dfcb8c…`）、`tests/build/runsc`（`af1604d0433b…`）、
-原版 256 目标、Jobs2、上游目标/分片时限。这是[主动诊断](../development/upstream-tests.md#x86_64-诊断)，
-不纳入默认验收门槛，也不以它判定 Box64 官方测试。
+这是[主动诊断](../development/upstream-tests.md#x86_64-诊断)，不纳入默认验收门槛，也不以它判定 Box64 官方测试。
+
+条件：API36.1 ARM64 模拟器（8 CPU、4 KiB 页）、debug APK（dexopt verify）、源码提交 `ff07646`、原版 256 目标、Jobs2、上游目标/分片时限。
 
 | 项目 | 结果 |
 |---|---|
-| 目标 | 三轮完整运行的并集是 256 个中 **188 通过**；单轮产出 180–186 |
-| 波动 | 13 个目标在不同轮次间时通时不通（`chroot`、`mremap`、`stat`、`wait`、`capabilities`、`poll`、`mempolicy` 与若干 socket 类），复跑即过，属整轮负载下的偶发退出码/启动崩溃，不是稳定回退 |
-| 稳定失败 | 68 项在上述三轮中均未通过 |
-| 失败构成 | 68 项里同机 A64 对照有 4 项也失败（host_pty、iouring、mmap、socket_netlink_netfilter 的[已知限制](../architecture/overview.md#已知限制)）；其余约 64 项是 x64 特有 |
-| 归属 | x64 特有部分约 51 项是 Box64 兼容层长尾（syscall 表 28、open 标志换算 21、未 wrap 符号 2、ELF 装载器），约 10 项是执行端 x64 信号/现场问题，1 项是 fork 密集的 `fork_test` 分片超时（成本构成见[已知限制](../architecture/overview.md#已知限制)） |
+| 目标 | 256 个中 **190 通过**、66 失败（57 个 rc=1，9 个超时） |
+| 回退 | 与此前三轮完整运行（真机，180–186 通过）相比：三轮都通过的 175 项零回退，三轮并集 188 项零回退；新增通过 `preadv_test`、`socket_ip_tcp_generic_loopback_test` |
+| 超时 | cgroup2、fork、fcntl、mmap、mount、pidfd、prctl_setuid、proc、ptrace；以 fork 密集与大量子项为主，成本构成见[已知限制](../architecture/overview.md#已知限制) |
+| 失败构成 | 同机 A64 也失败的 4 项（host_pty、iouring、mmap、socket_netlink_netfilter）属[已知限制](../architecture/overview.md#已知限制)；其余是 x64 特有：此前三轮按日志归属为 Box64 兼容层长尾（syscall 表、open 标志换算、未 wrap 符号、ELF 装载器）约 51 项、执行端 x64 信号/现场问题约 10 项，本轮尚未逐项重新归属 |
 
-x64 特有缺口属于 x64rt 兼容层与 shim x64 前/后端的能力边界，不是环境限制；在补齐前，
-x64 只作为诊断能力，不宣称与 A64 同级。
+前三轮与本轮的设备不同（真机对模拟器），通过集合的比较只说明没有目标从“过”变成“不过”，不说明耗时。x64 特有缺口属于 x64rt 兼容层与 shim x64 前/后端的能力边界，不是环境限制；在补齐前，x64 只作为诊断能力，不宣称与 A64 同级。
 
 ## 定点验证
 

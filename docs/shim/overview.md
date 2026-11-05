@@ -87,7 +87,7 @@ x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前�
 | x64 前端 | 整数、控制流、字符串、原子、x87/MMX、SSE/SSE2/SSSE3/SSE4、VEX 128 位、已映射 lane-wise 256 位 YMM、movemask/VPTEST 合并、widening、标量与 128 位广播、F/I 128 位跨 lane 排列/插入/提取、64 位立即数与 32 位动态跨 lane 排列、变量半部内排列、立即数 blend、逐 lane 变量移位、标量与打包精度转换、重复装载、MOVNT 对齐读写、掩码读写、VZERO、FXSAVE/FXRSTOR 与 XSAVE（x87|SSE|YMM）；完整 AVX/AVX2、更多 XSAVE 扩展、自修改代码检测和完整 Linux Hosted ABI 未实现 |
 | 代码缓存 | 进程内追加发布，满额整体回收后按需重编译（[Arena](hosted.md#取码与产物复用)），没有按热度的局部淘汰。持久层按编译器指纹、Target、入口 PC、完整 Source 与 deferred 记录保存 Artifact；Executor 后台异步载入本组，执行线程只查有界内存索引。当前可重定位无普通绝对数据地址依赖的 Artifact，控制出口与 CALL 目标、LR、本地 RET 续点、ADR/ADRP 和指令相对数据的 MOVZ/MOVK 序列随基址修补；普通绝对内存地址仍要求精确 PC，多块 bundle 尚未实现 |
 | 线程与进程 | Hosted Create/Start/停止、fork、clone/clone3、pthread、vfork、execve 已有验证；线程迁移、全部 clone 选项、信号/生命周期完整语义与非局部跳转未验收 |
-| 产品 | workers 已切换到 shim；原版 Box64 CTest 34/34（Hosted 与 API36.1 模拟器）、ExecutorPressure 7/7 通过；A64 256 项 baseline 252/256 且历史通过集合零回退；显式 x64 gVisor baseline 与 APK 条件的性能尚未完成，旧 a64shim 保留作对照，完整验收后删除 |
+| 产品 | workers 已切换到 shim；原版 Box64 CTest 34/34（Hosted 与 API36.1 模拟器）、ExecutorPressure 7/7 通过；A64 256 项 baseline 252/256 且历史通过集合零回退；显式 x64 gVisor 诊断 190/256，相对此前三轮零回退（[验收结果](../results/acceptance.md#x64-gvisor-诊断)）；APK 条件的性能尚未测量，旧 a64shim 保留作对照，完整验收后删除 |
 
 ## 依赖
 
