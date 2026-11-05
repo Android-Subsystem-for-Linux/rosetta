@@ -222,13 +222,15 @@ func TestMappingReplacementFailureAndPartialUnmap(t *testing.T) {
 		t.Fatal("MAP_FIXED or anonymous overwrite was miscounted")
 	}
 	table.Unmap(0, 6*4096)
-	update, err = table.Reclaim(true)
-	if err != nil {
-		t.Fatal(err)
+	if update, err := table.Reclaim(true); err != nil || update != nil {
+		t.Fatalf("flush without pending retirement: %+v %v", update, err)
 	}
-	f.confirm(table, update)
-	if len(table.resources) != 1 || table.mappings.Len() != 0 {
-		t.Fatal("Release retained guest resources")
+	if len(table.resources) != 3 || table.mappings.Len() != 0 || table.idle.Len() != 2 {
+		t.Fatal("released stub did not keep its idle references")
+	}
+	// 复用该空闲 stub 的下一个 guest 直接借用已交付的引用。
+	if update, err := table.Prepare(sourceA, int(a.Fd()), false); err != nil || update != nil {
+		t.Fatalf("reused stub delivered its idle reference again: %+v %v", update, err)
 	}
 }
 

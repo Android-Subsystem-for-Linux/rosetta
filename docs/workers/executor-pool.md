@@ -26,8 +26,8 @@ flowchart TB
 |---|---|
 | 所有权 | 每个 sentry/platform 独立池；executor 固定属于该 sentry，不跨容器、不跨角色复用活进程 |
 | 规模 | 活跃实例按需求创建；清理完成的存活实例全部进入 available，不另设空闲数量或保留时长限制；仍占用统一的 512 个 Worker 组件 |
-| 保留 | WorkerId、角色、出生配置、窗口、线程及已安装 seccomp、原共享区、本容器 D-Bus |
-| 清理 | guest 映射/FD、派生索引、旧 JIT/返回提示、寄存器/TLS/信号；新 context 沿原初始化恢复完整现场 |
+| 保留 | WorkerId、角色、出生配置、窗口、线程及已安装 seccomp、原共享区、本容器 D-Bus；已交付映射文件的闲置引用（见[映射文件](../ipc/mapping-files.md#批量退役与结束)） |
+| 清理 | guest 映射、派生索引、旧 JIT/返回提示、寄存器/TLS/信号；新 context 沿原初始化恢复完整现场 |
 | 机制 | 原 unmap/mprotect 与执行端范围失效/generation；不扫描全窗口，不逐字节比较 |
 | 存储/调度 | Active/Cleaning/Idle/Retiring 在 sentry 内存，借出/归还不调用 Supervisor、不写 Room、不重新 attach |
 

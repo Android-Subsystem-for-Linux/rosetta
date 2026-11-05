@@ -453,21 +453,15 @@ func (t *Table) NeedsReclaim() bool {
 		(len(t.retired) != 0 && time.Since(t.retiredSince) >= ReclaimInterval)
 }
 
-// Reclaim freezes retirement after use has ended. Release additionally drains
-// all non-bootstrap idle references instead of keeping them in an idle stub.
-func (t *Table) Reclaim(release bool) (*Update, error) {
+// Reclaim freezes retirement after use has ended; flush ignores the batching
+// thresholds. Idle references stay with an idle stub under the same budget and
+// pressure: an upstream stub shares the Sentry FD table, so the next guest that
+// reuses this executor maps the same sources without another delivery.
+func (t *Table) Reclaim(flush bool) (*Update, error) {
 	if t.inFlight != nil {
 		return nil, unix.EBUSY
 	}
-	if release {
-		t.idle.Purge()
-		for id, r := range t.resources {
-			if !r.bootstrap && r.bytes == 0 && !r.busy {
-				t.markRetired(id)
-			}
-		}
-	}
-	if len(t.retired) == 0 || (!release && !t.NeedsReclaim()) {
+	if len(t.retired) == 0 || (!flush && !t.NeedsReclaim()) {
 		return nil, nil
 	}
 	u := t.update()

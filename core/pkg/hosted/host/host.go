@@ -373,8 +373,8 @@ func (a *Attachment) ApplyPendingPressure() {
 	}
 }
 
-func (a *Attachment) ReclaimFiles(release bool) error {
-	update, err := a.files.Reclaim(release)
+func (a *Attachment) ReclaimFiles(flush bool) error {
+	update, err := a.files.Reclaim(flush)
 	if err != nil {
 		return err
 	}
