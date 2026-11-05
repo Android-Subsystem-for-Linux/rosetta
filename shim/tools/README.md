@@ -24,7 +24,7 @@ Hosted 需要逐产物分析热点时，用 `cargo build --release --example hos
 
 各指令族的逐词恢复由默认测试覆盖：每个可达原生 PC 注入 BRK 后核对恢复的完整现场，不可达注入点单独计数，不算通过。控制通知与 BRK 使用同一份恢复记录，通知的交付路径只由上表前两项逐 PC 检查。
 
-x64 多核内存序（策略见 [docs/shim/codegen.md](../../docs/shim/codegen.md#x64-内存序)）的默认用例检查 fence 与 LOCK 序列禁止的 MP、LB、SB 结果：
+x64 多核内存序（策略见 [docs/shim/x64.md](../../docs/shim/x64.md#x64-内存序)）的默认用例检查 fence 与 LOCK 序列禁止的 MP、LB、SB 结果：
 
 ```bash
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_ordering::
@@ -38,7 +38,7 @@ x64 原子操作的完整设备诊断：
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_atomic --include-ignored
 ```
 
-包括 `x64_atomic_interop` 的原生 CASPAL 对齐检查，以及硬件断点控制的普通 MOV 竞争：在实际提交词前暂停原子线程，让另一个执行线程完成字段内或邻接字节的普通写入，再检查两种合法串行顺序与完整 Frame。同一原生原子范围内，普通写者先完成；跨范围时，确认普通写者已经等待运行时发布的排他状态，再恢复原子线程，普通写者随后完成。等待超时不能当作原子语义通过。跨 16 字节的已知限制见[原子访存](../../docs/shim/codegen.md#x64-原子访存)。
+包括 `x64_atomic_interop` 的原生 CASPAL 对齐检查，以及硬件断点控制的普通 MOV 竞争：在实际提交词前暂停原子线程，让另一个执行线程完成字段内或邻接字节的普通写入，再检查两种合法串行顺序与完整 Frame。同一原生原子范围内，普通写者先完成；跨范围时，确认普通写者已经等待运行时发布的排他状态，再恢复原子线程，普通写者随后完成。等待超时不能当作原子语义通过。跨 16 字节的已知限制见[原子访存](../../docs/shim/x64.md#x64-原子访存)。
 
 性能结论只来自完整普通程序（[分层成本](../../docs/results/shim.md)）与真机 `simpleperf`，库测试中不放计时探针。
 

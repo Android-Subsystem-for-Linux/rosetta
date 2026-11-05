@@ -74,7 +74,7 @@ flowchart TB
 | UniFFI | `a64shim/CMakeLists.txt` | 从同一个 `liba64shim.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源,见 [Protobuf 生成](protobuf.md) |
-| assets | `core/assets/files` | 直接打包固定预编译资源（含 [Box64](../x64/box64.md#成品与固定版本)）；没有构建时资源生成 |
+| assets | `core/assets/files` | 直接打包固定预编译资源（含 [Box64](../x64/box64.md#资源与固定版本)）；没有构建时资源生成 |
 
 ## 发布构建
 

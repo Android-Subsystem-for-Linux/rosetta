@@ -44,7 +44,14 @@
 
 ## 新 shim 的 ARM64 baseline
 
-条件：API36.1 ARM64 模拟器、4 KiB 页、debug APK、原版 256 目标、Jobs2 与上游分片时限。首轮结果为 250 通过、6 失败；`exceptions_test` 的 PAuth/HLT 未定义指令已修正为 guest SIGILL，修复后该目标单独通过。`sigstop_test` 在共享 300s 预算处超时，当前诊断性完整执行为 320.24s，第四项 268.27s，仍不能记通过。其余失败为既有 host_pty、iouring、mmap、netfilter 限制。修复后的完整 256 项重跑与历史集合零回退尚未取得，不能宣称新 shim baseline 验收完成。
+条件：API36.1 ARM64 模拟器（8 CPU、4 KiB 页）、debug APK（dexopt verify）、源码提交 `68504c4`、原版 256 目标、Jobs2 与上游分片时限。
+
+| 项目 | 结果 |
+|---|---|
+| 目标 | 256 个中 252 通过：有上游声明的 251 个通过 247 个，无声明的 5 个补充诊断全部通过 |
+| 回退 | 历史 231、240、250、252 项通过集合逐项零回退；相对上一轮完整 baseline，target/shard/body 三层零回退，新增通过 1 个目标（`sigstop_test`）、1 个分片、2 个子项 |
+| 失败 | host_pty、iouring、mmap、socket_netlink_netfilter，均为[已知限制](../architecture/overview.md#已知限制) |
+| sigstop_test | 通过，296.9 s / 上游 300 s 预算，余量约 3 s。第四项（100 线程 × 10 次 fork）占大部分时间；在模拟器 debug APK 下仍贴近时限，不能视为 fork 成本问题已解决 |
 
 ## ARM64 baseline
 
