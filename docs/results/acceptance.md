@@ -71,7 +71,7 @@ sigstop_test 五项共用上游 300 秒预算，实际 284.9 秒；第四项（1
 | 波动 | 13 个目标在不同轮次间时通时不通（`chroot`、`mremap`、`stat`、`wait`、`capabilities`、`poll`、`mempolicy` 与若干 socket 类），复跑即过，属整轮负载下的偶发退出码/启动崩溃，不是稳定回退 |
 | 稳定失败 | 68 项在上述三轮中均未通过 |
 | 失败构成 | 68 项里同机 A64 对照有 4 项也失败（host_pty、iouring、mmap、socket_netlink_netfilter 的[已知限制](../architecture/overview.md#已知限制)）；其余约 64 项是 x64 特有 |
-| 归属 | x64 特有部分约 51 项是 Box64 兼容层长尾（syscall 表 28、open 标志换算 21、未 wrap 符号 2、ELF 装载器），约 10 项是执行端 x64 信号/现场问题，1 项是上游 fork 串行化 |
+| 归属 | x64 特有部分约 51 项是 Box64 兼容层长尾（syscall 表 28、open 标志换算 21、未 wrap 符号 2、ELF 装载器），约 10 项是执行端 x64 信号/现场问题，1 项是 fork 密集的 `fork_test` 分片超时（成本构成见[已知限制](../architecture/overview.md#已知限制)） |
 
 x64 特有缺口属于 x64rt 兼容层与 shim x64 前/后端的能力边界，不是环境限制；在补齐前，
 x64 只作为诊断能力，不宣称与 A64 同级。
