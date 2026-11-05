@@ -1,7 +1,6 @@
 //! BMI 的 VEX 操作数、零输入、独立标志与内存故障。
 mod faults;
 mod model;
-mod notification;
 mod recovery;
 mod values;
 

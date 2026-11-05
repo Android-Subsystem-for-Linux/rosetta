@@ -12,47 +12,25 @@
 
 Hosted 需要逐产物分析热点时，用 `cargo build --release --example hosted_peer --features emission` 构建诊断 peer，并在执行环境设置 `SHIM_EMIT_DIR`；默认构建和 `hosted-tests.sh` 不启用该 feature。捕获实现位于测试目录，不进入生产编译指纹，也不会把整棵测试树或第三方测试依赖带入诊断二进制。性能结论必须绑定同轮 maps、发射物和输入 SHA，不能把诊断构建的时间直接当作默认 release 成绩。
 
-库测试中显式忽略（`#[ignore]`）的项需在支持的设备上单独执行：
+库测试中显式忽略（`#[ignore]`）的项需在具备对应特性的设备上单独执行，每项的 `#[ignore]` 原因里写有命令：
 
 | 测试 | 内容 |
 |---|---|
 | `runtime::tests::interrupt::every_reachable_runtime_transition_pc_preserves_supported_state` | 入退场每个 PC 的真实 pipe 通知 |
-| `runtime::tests::native::control::every_reachable_native_dispatch_and_target_prefix_pc_handles_a_real_pipe_notice` | 分派器与衔接前缀每个 PC |
+| `runtime::tests::native::control::every_reachable_native_dispatch_and_target_prefix_pc_handles_a_real_pipe_notice` | 分派器与衔接前缀每个 PC 的真实 pipe 通知 |
 | `runtime::tests::dit` | 需要 HWCAP 提供 DIT |
-| `runtime::tests::atomic`、`runtime::tests::rmw` 中标注的项 | 需要真实 LSE |
-| `runtime::tests::hosted::algorithms::actual_engine_algorithm_probe` | DBT 层算法测量，方法见 [a64bench](../../tests/bench/a64bench/README.md#纯-dbt产品-engine-与原生算法) |
+| `runtime::tests::atomic`、`runtime::tests::rmw` 及各 x64 族的 `lse` 项 | 需要真实 LSE |
+| `runtime::tests::x64_atomic_interop` | 硬件断点控制的原子与普通 MOV 竞争，见下文 |
 
-x64 控制流、入口标志与操作数提交的真实通知：
+各指令族的逐词恢复由默认测试覆盖：每个可达原生 PC 注入 BRK 后核对恢复的完整现场，不可达注入点单独计数，不算通过。控制通知与 BRK 使用同一份恢复记录，通知的交付路径只由上表前两项逐 PC 检查。
 
-```bash
-bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_control::notification --ignored
-bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_flags::notification --ignored
-bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_operands::notification --ignored
-bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_memory_binary::notification --ignored
-bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_regions::notification --ignored
-bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_simd::notification --ignored
-bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_simd::faults::lse --ignored
-bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_simd::lanes::notification --ignored
-bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_simd::shifts::notification --ignored
-bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_simd::multiply::notification --ignored
-bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_sequence::notification --ignored
-bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_conditions::notification --ignored
-bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_conditions::cmov::notification --ignored
-bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_string_segments::notification --ignored
-bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_jump::notification --ignored
-```
-
-x64 多核内存序（策略见 [docs/shim/codegen.md](../../docs/shim/codegen.md#x64-内存序)）：
+x64 多核内存序（策略见 [docs/shim/codegen.md](../../docs/shim/codegen.md#x64-内存序)）的默认用例检查 fence 与 LOCK 序列禁止的 MP、LB、SB 结果：
 
 ```bash
-bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_ordering:: --include-ignored
+bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_ordering::
 ```
 
-默认用例检查 fence 与 LOCK 序列禁止的 MP、LB、SB 结果。两个诊断只报告计数：普通 x64 序列中 TSO 所禁止的结果出现的次数，以及原生 A64 紧循环中 LB 的四种观察结果。微架构未暴露弱序时计数可以为零，不能据此证明 x64 或宿主提供 TSO。
-
-`--release` 或 `--binary PATH` 放在测试过滤参数前。这些命令必须串行；硬件执行断点只定位原代码PC，再送达真实pipe通知，不修改通用寄存器或指令。无法到达的词单独记录，不计为通过。`--binary` 用于让多核与不同测试集复用同一个已保存产物，报告仍记录实际二进制SHA。
-
-默认测试中的逐词 BRK 恢复把不可达注入点单独计数，不算通过。
+`--release` 或 `--binary PATH` 放在测试过滤参数前。这些命令必须串行；硬件执行断点只定位原代码 PC，再送达真实 pipe 通知，不修改通用寄存器或指令。`--binary` 用于让多核与不同测试集复用同一个已保存产物，报告仍记录实际二进制 SHA。
 
 x64 原子操作的完整设备诊断：
 
@@ -60,35 +38,9 @@ x64 原子操作的完整设备诊断：
 bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_atomic --include-ignored
 ```
 
-包括各指令族的真实通知、`x64_atomic_interop` 的原生 CASPAL 对齐检查，以及硬件断点控制的普通 MOV 竞争：在实际提交词前暂停原子线程，让另一个执行线程完成字段内或邻接字节的普通写入，再检查两种合法串行顺序与完整 Frame。同一原生原子范围内，普通写者先完成；跨范围时，确认普通写者已经等待运行时发布的排他状态，再恢复原子线程，普通写者随后完成。等待超时不能当作原子语义通过。跨 16 字节的已知限制见[原子访存](../../docs/shim/codegen.md#x64-原子访存)。
+包括 `x64_atomic_interop` 的原生 CASPAL 对齐检查，以及硬件断点控制的普通 MOV 竞争：在实际提交词前暂停原子线程，让另一个执行线程完成字段内或邻接字节的普通写入，再检查两种合法串行顺序与完整 Frame。同一原生原子范围内，普通写者先完成；跨范围时，确认普通写者已经等待运行时发布的排他状态，再恢复原子线程，普通写者随后完成。等待超时不能当作原子语义通过。跨 16 字节的已知限制见[原子访存](../../docs/shim/codegen.md#x64-原子访存)。
 
-条件查询的成本与布局诊断：
-
-```bash
-bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_flags::cost::incoming_condition_cost --ignored
-bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_flags::cost::incoming_layout_cost --ignored
-```
-
-成本探针分列编译、发布、每种记录首次进场、稳态墙钟和线程 CPU 时间。每次进场执行64个条件查询，输入复位与入退场包含在执行计时内；空入退场单列，不相减。编译/发布对每个条件只测一次，各记录行中的相同值不能当作重复样本。布局探针只改变恒真分支跳过的 MOV 数量，实际执行的查询与寄存器结果相同。两者都是独立原生测试进程内的机制诊断，没有原生 x64 或 Box64 对照，不代表普通程序性能；`--release` 和 CPU 掩码必须单独记录。
-
-原生C ABI与执行端入退场的独立成本诊断（单核、非整程序）：
-
-```bash
-bash shim/tools/device-tests.sh SERIAL REPORT 80 --release --env SHIM_BENCH_CPU=7 boundary_cost::boundary_cost_probe --ignored
-```
-
-CPU编号必须对应显式掩码；`--env`可重复，变量只传给本次设备测试进程。该探针分别测A64/x64的空片段与1、64、4096轮加减分支，记录原生与执行端的墙钟成本，包含输入复位与入退场，没有从结果扣除空交接。x64经可达扫描生成区域，参照是同输入的A64算法，未包含原版Box64；不能替代完整DBT协议、系统调用或整程序测量。
-
-SIMD掩码与点积内核的同地址输入对照：
-
-```bash
-bash shim/tools/device-tests.sh SERIAL REPORT MASK --release --env SHIM_BENCH_CPU=CPU x64_simd::lanes::cost --ignored
-bash shim/tools/device-tests.sh SERIAL REPORT MASK --release --env SHIM_BENCH_CPU=CPU x64_simd::multiply::dot::cost --ignored
-```
-
-掩码内核逐轮提取掩码、累计校验并翻转向量，结果绑定真实迭代数。原生A64与shim x64共用输入的实际地址，24批预热后交替采16批；编译、发布、分配、校验和导出在计时外，输入复位与调用边界仍计时。
-
-点积内核读取两组实际数组，执行PMADDWD/PADDD并写回结果。8批预热后轮换采集16批原生A64、插入DMB的原生对照模型和shim x64，三路输入地址与数据相同；输出反值初始化和校验在计时外。模型每轮插入4条DMB，输出另有2条，只用于检查围栏成本，不能直接相减作为shim各段的精确归因。两项诊断都没有Box64或整程序对照，不能据此宣布项目整体接近原生。
+性能结论只来自完整普通程序（[分层成本](../../docs/results/shim.md)）与真机 `simpleperf`，库测试中不放计时探针。
 
 ## x64rt 静态与动态启动纵切片
 

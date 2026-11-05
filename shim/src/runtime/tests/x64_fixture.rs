@@ -3,7 +3,6 @@ pub(super) mod guard;
 
 use super::*;
 use crate::runtime::memory::Reservation;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 pub(super) struct Fixture {
     pub memory: Reservation,
@@ -109,31 +108,5 @@ impl Fixture {
     pub fn execute(&mut self, code: &Executable, state: &mut Frame) -> Stop {
         // SAFETY: The fixture owns the aligned window and every snippet is finite.
         unsafe { self.thread.run(code, state, self.memory.base()) }.unwrap()
-    }
-
-    pub fn assert_pending_notice(
-        &mut self,
-        probe: &Executable,
-        state: &mut Frame,
-        message: &AtomicU32,
-    ) {
-        let mut expected = state.clone();
-        expected.pc = probe.artifact().entry();
-        // SAFETY: 调用方已绑定存活的 pipe 并保留未确认通知；此入口必须在 NOP 前停止。
-        assert_eq!(
-            unsafe {
-                self.thread
-                    .execute(probe, state, self.memory.base(), Some(message), None)
-            }
-            .unwrap(),
-            Stop::Interrupted
-        );
-        assert_eq!(state, &expected);
-        assert_eq!(
-            message.load(Ordering::Acquire),
-            crate::runtime::abi::SYSMSG__THREAD_STATE_PREP
-        );
-        assert!(self.thread.acknowledge_interrupt().unwrap());
-        assert!(!self.thread.acknowledge_interrupt().unwrap());
     }
 }

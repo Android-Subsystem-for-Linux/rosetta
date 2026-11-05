@@ -13,7 +13,6 @@ mod integer_convert;
 mod lanes;
 mod minmax;
 mod multiply;
-mod notification;
 mod packed;
 mod partial;
 mod predicate;

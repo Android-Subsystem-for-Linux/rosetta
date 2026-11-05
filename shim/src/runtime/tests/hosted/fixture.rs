@@ -10,7 +10,6 @@ use std::os::unix::net::UnixStream;
 pub(super) struct Fixture {
     // 先停/释放 Executor，再释放控制 peer 与 kill writer，避免正常关闭变成基础设施故障。
     pub executor: Arc<Executor>,
-    pub executor_initialization_ns: u64,
     pub client: zbus::Connection,
     pub memory: Memory,
     pub extra: Memory,
@@ -62,7 +61,6 @@ impl Fixture {
             server.into_raw_fd(),
             kill.into_raw_fd(),
         ];
-        let initialization = Instant::now();
         let executor = Executor::new(
             config.encode_to_vec(),
             descriptors,
@@ -70,7 +68,6 @@ impl Fixture {
             std::env::temp_dir().to_string_lossy().into_owned(),
         )
         .unwrap();
-        let executor_initialization_ns = initialization.elapsed().as_nanos() as u64;
         // 尚未读取 Ready，已能通过真正的双页协议执行映射命令。
         Self::raw_map(&memory, FIRST, PAGE, RX, 3, CODE_FILE, false);
         let ready = Ready::decode(executor.ready().as_slice()).unwrap();
@@ -83,7 +80,6 @@ impl Fixture {
         let (client, reports) = Self::connect(client);
         let fixture = Self {
             executor,
-            executor_initialization_ns,
             client,
             memory,
             extra,

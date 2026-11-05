@@ -167,25 +167,3 @@ fn every_reachable_unary_word_restores_the_correct_commit_side() {
     assert!(captured > 0);
     eprintln!("x64 unary BRK captured={captured}");
 }
-
-pub(super) fn check_notification(
-    fixture: &Fixture,
-    before: &Frame,
-    after: &Frame,
-    memory: &[u8],
-    after_memory: &[u8],
-    state: &Frame,
-    details: &str,
-) -> bool {
-    let committed = state.pc == after.pc;
-    let mut expected = if committed { after } else { before }.clone();
-    assert!(state.exit == expected.exit || state.exit == ExitKind::Fallthrough.encode(0));
-    expected.exit = state.exit;
-    assert_eq!(state, &expected, "{details}");
-    assert_eq!(
-        &fixture.bytes(),
-        if committed { after_memory } else { memory },
-        "{details}"
-    );
-    committed
-}

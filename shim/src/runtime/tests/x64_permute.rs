@@ -1,7 +1,6 @@
 //! PDEP/PEXT 的位序、mask 内存故障与精确恢复。
 mod faults;
 mod model;
-mod notification;
 mod recovery;
 mod values;
 

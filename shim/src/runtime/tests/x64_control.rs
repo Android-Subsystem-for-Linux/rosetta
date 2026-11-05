@@ -1,7 +1,6 @@
 //! x64 CALL/RET 的真实 guest 栈、完整现场和提交边界。
 mod canonical;
 mod cases;
-mod notification;
 mod pages;
 mod recovery;
 mod values;

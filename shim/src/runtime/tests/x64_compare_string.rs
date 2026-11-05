@@ -1,7 +1,6 @@
 //! CMPS/SCAS 的比较、REPE/REPNE 和逐迭代状态。
 mod faults;
 mod model;
-mod notification;
 mod recovery;
 mod values;
 

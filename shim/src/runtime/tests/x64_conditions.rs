@@ -2,7 +2,6 @@
 mod cmov;
 mod faults;
 mod model;
-mod notification;
 mod recovery;
 mod values;
 

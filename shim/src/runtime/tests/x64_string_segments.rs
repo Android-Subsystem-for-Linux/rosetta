@@ -1,6 +1,5 @@
 //! 字符串的 FS/GS 只作用于源，地址宽度只截断偏移；目的始终使用 ES 的零基址。
 mod faults;
-mod notification;
 mod recovery;
 use super::x64_fixture::Fixture;
 use super::*;

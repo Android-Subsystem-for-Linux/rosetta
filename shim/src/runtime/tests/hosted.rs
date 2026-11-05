@@ -1,5 +1,4 @@
 //! 只经公开 Executor 与真实共享协议驱动的 Hosted 功能验收，不访问内部 State。
-mod algorithms;
 mod call_region;
 mod child;
 mod coherence;

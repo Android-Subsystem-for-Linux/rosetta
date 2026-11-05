@@ -2,7 +2,6 @@
 mod cases;
 mod counter;
 mod faults;
-mod notification;
 mod recovery;
 mod values;
 

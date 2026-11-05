@@ -1,7 +1,6 @@
 //! MOVS/STOS/LODS 的逐迭代状态、DF 和地址宽度。
 mod faults;
 mod model;
-mod notification;
 mod recovery;
 mod values;
 

@@ -1,6 +1,4 @@
 //! 掩码与立即数重排的独立语义；恢复测试复用相同输入，不调用生产求值器。
-mod cost;
-mod notification;
 mod recovery;
 mod values;
 

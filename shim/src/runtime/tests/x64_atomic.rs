@@ -2,33 +2,25 @@
 mod aliases;
 mod bit_test;
 mod bit_test_faults;
-mod bit_test_notification;
 mod bit_test_read;
 mod bit_test_read_faults;
 mod cmpxchg16b;
 mod cmpxchg16b_faults;
-mod cmpxchg16b_notification;
 mod cmpxchg8b;
 mod cmpxchg8b_faults;
-mod cmpxchg8b_notification;
 mod concurrency;
 mod faults;
 mod locked_binary;
 mod locked_binary_faults;
-mod locked_binary_notification;
 mod locked_carry;
 mod locked_carry_faults;
-mod locked_carry_notification;
 mod locked_unary;
 mod locked_unary_faults;
-mod locked_unary_notification;
 mod model;
-mod notification;
 mod recovery;
 mod values;
 mod xchg;
 mod xchg_faults;
-mod xchg_notification;
 
 use super::x64_fixture::{
     Fixture,

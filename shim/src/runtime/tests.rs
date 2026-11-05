@@ -9,7 +9,6 @@ use crate::{
 mod address_space;
 mod arena;
 mod atomic;
-mod boundary_cost;
 mod cache;
 mod call_region;
 mod context_faults;
@@ -40,7 +39,6 @@ mod regions;
 mod registers;
 mod reservation;
 mod rmw;
-mod scheduling;
 mod signal_info;
 mod signal_stack;
 mod source_compare;

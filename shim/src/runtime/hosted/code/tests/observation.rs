@@ -12,10 +12,6 @@ pub(in crate::runtime) struct CodeObservation {
 }
 
 impl Executor {
-    pub(in crate::runtime) fn observed_window(&self) -> u64 {
-        self.state.space.lock().unwrap().window_base().unwrap()
-    }
-
     pub(in crate::runtime) fn observed_code(&self) -> CodeObservation {
         let code = self.state.code.lock().unwrap();
         let entries = code

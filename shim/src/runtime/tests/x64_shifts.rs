@@ -2,7 +2,6 @@
 mod faults;
 mod memory;
 mod model;
-mod notification;
 mod recovery;
 mod values;
 

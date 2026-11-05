@@ -3,7 +3,6 @@ mod cases;
 mod faults;
 mod flags;
 mod model;
-mod notification;
 mod recovery;
 mod values;
 

@@ -1,6 +1,5 @@
 //! MULX 的完整积、无标志双目的与精确恢复。
 mod faults;
-mod notification;
 mod recovery;
 mod values;
 

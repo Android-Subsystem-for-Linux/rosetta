@@ -1,7 +1,6 @@
 //! 多指令 x64 片段的逐字恢复：前面的指令已改写寄存器与延迟标志时，
 //! 每个原生字都必须恢复到某条 guest 指令边界，边界状态取自前缀片段的实际执行。
 mod cases;
-mod notification;
 
 use super::x64_fixture::Fixture;
 use super::*;

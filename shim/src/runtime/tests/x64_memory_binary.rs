@@ -1,7 +1,6 @@
 //! 普通内存ALU的完整架构状态、故障和恢复；期望来自独立整数模型。
 mod addresses;
 mod faults;
-mod notification;
 mod recovery;
 mod values;
 

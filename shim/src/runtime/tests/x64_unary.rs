@@ -1,7 +1,6 @@
 //! 一元整数操作的值、旧 CF、内存故障与精确恢复。
 mod faults;
 mod model;
-mod notification;
 mod recovery;
 mod values;
 

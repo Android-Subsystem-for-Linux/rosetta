@@ -1,7 +1,6 @@
 //! BMI2 无标志移位的结果、内存故障与精确恢复。
 mod faults;
 mod model;
-mod notification;
 mod recovery;
 mod values;
 

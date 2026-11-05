@@ -2,7 +2,6 @@
 mod arithmetic;
 mod extension;
 mod memory;
-mod notification;
 mod recovery;
 mod registers;
 

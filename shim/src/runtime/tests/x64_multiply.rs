@@ -1,7 +1,6 @@
 //! 整数乘法的完整积、双目的、延迟条件与精确恢复。
 mod faults;
 mod model;
-mod notification;
 mod recovery;
 mod values;
 

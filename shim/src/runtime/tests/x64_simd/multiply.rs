@@ -1,7 +1,5 @@
 //! 乘积预期用i128数学整数、除法与取模定义，不复用生产乘法恢复器。
 mod conditions;
-mod dot;
-mod notification;
 mod recovery;
 
 use super::recovery::{Effect, Probe};

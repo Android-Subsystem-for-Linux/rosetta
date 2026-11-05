@@ -9,8 +9,6 @@ mod state;
 
 use super::{KillReceiver, Wake};
 use crate::bootstrap::Ready;
-#[cfg(test)]
-pub(in crate::runtime) use code::tests::observation::CodeObservation;
 use prost::Message;
 use state::State;
 use std::{
