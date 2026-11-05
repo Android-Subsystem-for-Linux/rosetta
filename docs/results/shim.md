@@ -34,6 +34,27 @@ x64 binary-trees 的归因（提交 `a98b596`，`simpleperf` 按 instructions �
 
 旧版本（`be8db16`）的库级微基准测的是哈希槽会话戳与逐会话源码核对路径，已被 2026-11 的每 ISA 跳转表与失效事件驱动源码一致性取代，不再代表当前成本，表已删除；需要分项对比时按 [测量方法](../development/performance.md) 重测。
 
+### 完整产品中的 DBT 核
+
+条件：真机 951bc1ce0622，**debug APK**（`fcea35f8…`，源码 `ff07646`），经 Mac runsc → Provider → Supervisor → Worker 在完整容器内运行；原生侧在 adb shell 运行同一 a64bench ELF（`ec2fe4e1…`），两侧交替两轮。表内为第 2–4 轮（热态）每次操作耗时的中位数，未绑核。
+
+| 核 | 原生 ns/次 | 产品 ns/次 | 倍数 |
+|---|---:|---:|---:|
+| cpu_int | 2.51 | 2.60 | 1.04× |
+| sp_dense | 5.02 | 5.04 | 1.00× |
+| rmw_run | 1.30 | 1.45 | 1.11× |
+| rmw_adds | 1.31 | 1.46 | 1.12× |
+| rmw_regoffset | 1.31 | 1.46 | 1.12× |
+| simd_regoffset | 2.61 | 2.69 | 1.03× |
+| call_tree | 1.30 | 2.32 | 1.78× |
+| callret | 1.13 | 3.02 | 2.67× |
+| call_chain | 7.57 | 22.62 | 2.99× |
+| ibranch_mono | 0.75 | 3.61 | 4.80× |
+| ibranch_poly4 | 2.87 | 2.06 | 0.72× |
+| cold_blocks | 10.49 | 76.84 | 7.32× |
+
+纯计算与访存核（cpu_int、sp_dense、rmw、simd）在产品中与原生基本持平（1.00–1.12×）。成本集中在动态控制转移：单目标间接跳转 ibranch_mono 约 4.8×、callret 约 2.7×、call_chain 约 3.0×，每次出口查表约多 2–3 ns，与 LuaJIT 归因中“出口查表约占生成码 26–30%”一致。ibranch_poly4 比原生快，原生的四目标间接分支在这台设备上预测失败更多，不能据此宣称优于原生。cold_blocks 首轮包含 4096 个入口的本地编译（约 1000×），热态仍是跨产物查表成本。这组只覆盖 debug APK；release APK 的同口径结果尚未测量。
+
 ## 系统调用层
 
 原始静态 A64 `a64bench syscall-null 200000 5`：每进程 5 轮、每轮 200,000 次真实 getpid，主指标取程序循环内计时，不含进程创建、装载与回收。每进程第 2–5 轮取中位数，再对同侧两个进程取中位数。原生工作线程 nice 1；Hosted 的 Sentry nice 0、执行线程 nice 1。每个掩码按原生、Hosted 交替启动独立进程。
@@ -94,7 +115,7 @@ x64 binary-trees 的归因（提交 `a98b596`，`simpleperf` 按 instructions �
 | syscall 往返的逐段计时 | 现有分段来自采样比例，跨核传输未单独计量 |
 | futex / pipe / socket / fork 同层 stress | 只覆盖了最轻的同步往返 |
 | 端到端运行段的分段与 Executor 出生成本 | 整程序余量不能归因 |
-| APK 端到端与资源占用（RSS/PSS、Arena 用量） | 产品未切换，未测量 |
+| APK 端到端与资源占用（RSS/PSS、Arena 用量） | 只有 debug APK 的 DBT 核；release APK 的同口径成绩、端到端与资源占用未测量 |
 | x64 的 APK 条件 | 普通程序与归因来自独立 Hosted 驱动；未测 APK 中 x64rt 的性能 |
 | A64 出口查表与 CALLRET | binary-trees 的出口查表约占生成码时间 30%，多数是寄存器目标（RET、BR）；Box64 的 CALLRET（`BOX64_DYNAREC_CALLRET`，默认关闭）未实现——它借用宿主栈记录续点，而 A64 的硬件 SP 是 guest SP，需要每线程影子返回栈 |
 | debug 构建矩阵 | 只有 release |
