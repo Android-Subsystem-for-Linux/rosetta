@@ -35,7 +35,42 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; str X(source), [x28, offset]);
     }
 
+    /// 最短的常数序列：位模式立即数一条 ORR；多数半字为全 1 时 MOVN 起头，
+    /// 否则 MOVZ 起头，其余半字用 MOVK。
     pub(super) fn constant(&mut self, destination: u8, value: u64) {
+        let chunks = [0, 16, 32, 48].map(|shift| ((value >> shift) & 0xffff) as u32);
+        let zeros = chunks.iter().filter(|chunk| **chunk == 0).count();
+        let ones = chunks.iter().filter(|chunk| **chunk == 0xffff).count();
+        if zeros < 3
+            && ones < 3
+            && let Some(encoded) = dynasmrt::aarch64::encode_logical_immediate_64bit(value)
+        {
+            // ORR Xd, XZR, #imm：N:immr:imms 由 dynasmrt 编码。
+            self.code
+                .push_u32(0xb200_03e0 | (u32::from(encoded) << 10) | u32::from(destination));
+            return;
+        }
+        if ones > zeros {
+            let first = chunks
+                .iter()
+                .position(|chunk| *chunk != 0xffff)
+                .unwrap_or(0);
+            let inverse = !chunks[first] & 0xffff;
+            let shift = first as u32 * 16;
+            dynasm!(self.code; .arch aarch64; movn X(destination), inverse, LSL shift);
+            for (index, chunk) in chunks.into_iter().enumerate() {
+                if index != first && chunk != 0xffff {
+                    let shift = index as u32 * 16;
+                    dynasm!(self.code; .arch aarch64; movk X(destination), chunk, LSL shift);
+                }
+            }
+        } else {
+            self.movz_constant(destination, value);
+        }
+    }
+
+    /// MOVZ 加非零半字的 MOVK；guest PC 常数依赖这一形式按新基址修补。
+    fn movz_constant(&mut self, destination: u8, value: u64) {
         dynasm!(self.code; .arch aarch64; movz X(destination), (value & 65535) as u32);
         for shift in [16, 32, 48] {
             let part = ((value >> shift) & 65535) as u32;
@@ -47,7 +82,7 @@ impl Compiler {
 
     pub(super) fn guest_constant(&mut self, destination: u8, value: u64) {
         let offset = self.code.offset().0 as u32;
-        self.constant(destination, value);
+        self.movz_constant(destination, value);
         self.guest_pc_relocations
             .push(super::GuestPcRelocation { offset, value });
     }
