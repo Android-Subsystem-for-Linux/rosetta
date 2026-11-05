@@ -98,37 +98,3 @@ fn rip_relative_fs_gs_and_address_size_keep_the_full_effective_address() {
         state.gpr[3] = 0xdead_beef_0000_0000 | slot;
     });
 }
-
-#[test]
-fn noncanonical_general_and_stack_addresses_fault_before_the_read() {
-    for (bytes, base, kind, signal) in [
-        (
-            &[0x48, 0x03, 0x13][..],
-            3,
-            ExitKind::X64GeneralProtection,
-            libc::SIGSEGV,
-        ),
-        (
-            &[0x48, 0x03, 0x14, 0x24][..],
-            4,
-            ExitKind::X64StackFault,
-            libc::SIGBUS,
-        ),
-    ] {
-        let mut fixture = Fixture::new(CAPACITY);
-        let code = fixture.code(PC, bytes);
-        let mut before = fixture.state(PC, 0x10000);
-        before.gpr[base] = 1 << 47;
-        let mut expected = before.clone();
-        expected.exit = kind.encode(bytes.len() as u8);
-        let memory = fixture.bytes();
-        let mut state = before;
-        let Stop::Fault(fault) = fixture.execute(&code, &mut state) else {
-            panic!("expected address fault")
-        };
-        assert_eq!(fault.signal(), signal);
-        assert_eq!(fault.code(), libc::SI_KERNEL);
-        assert_eq!(state, expected);
-        assert_eq!(fixture.bytes(), memory);
-    }
-}

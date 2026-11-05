@@ -62,7 +62,7 @@ impl Compiler {
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        self.x64_bit_test_address(instruction, address, offset, width)?;
+        self.x64_bit_test_address(address, offset, width)?;
         dynasm!(self.code; .arch aarch64; mov x23, x16);
 
         self.x64_atomic_fence(locked);
@@ -181,7 +181,6 @@ impl Compiler {
 
     fn x64_bit_test_address(
         &mut self,
-        instruction: &Instruction,
         address: Address,
         offset: Value,
         width: Width,
@@ -208,16 +207,9 @@ impl Compiler {
                 add x16, x16, x17
             );
         }
-        dynasm!(self.code; .arch aarch64; and x24, x24, u64::from(bits - 1));
-        let fault = if address.segment.is_none()
-            && matches!(address.base, Value::Register(Register::Gpr(4 | 5)))
-        {
-            ExitKind::X64StackFault
-        } else {
-            ExitKind::X64GeneralProtection
-        };
-        self.x64_memory_range(instruction, fault);
-        dynasm!(self.code; .arch aarch64; add x16, x27, x16);
+        dynasm!(self.code; .arch aarch64;
+            and x24, x24, u64::from(bits - 1);
+            add x16, x27, x16);
         Ok(())
     }
 
@@ -264,7 +256,7 @@ impl Compiler {
                 self.x64_bit_test_offset(offset, width)?;
             }
             Operand::Memory(address) => {
-                self.x64_bit_test_address(instruction, address, offset, width)?;
+                self.x64_bit_test_address(address, offset, width)?;
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
                 match width {
                     Width::Half => dynasm!(self.code; .arch aarch64; ldrh w25, [x16]),

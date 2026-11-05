@@ -117,7 +117,11 @@ impl Snapshot {
         let mut expected = if committed { &self.after } else { &self.before }.clone();
         assert!(state.exit == expected.exit || state.exit == ExitKind::Fallthrough.encode(0));
         expected.exit = state.exit;
-        assert_eq!(state, &expected, "{details}");
+        // 延迟记录与物化后的 RFLAGS 是同一架构状态；比较物化后的结果。
+        let mut actual = state.clone();
+        actual.materialize_flags().unwrap();
+        expected.materialize_flags().unwrap();
+        assert_eq!(actual, expected, "{details}");
         assert_eq!(
             &fixture.bytes(),
             if committed {

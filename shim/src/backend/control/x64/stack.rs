@@ -23,7 +23,7 @@ impl Compiler {
             }
             self.x64_stack_read(instruction, bytes);
         }
-        self.x64_stack_address(instruction, 4, true, bytes);
+        self.x64_stack_address(true, bytes);
         self.x64_stack_write_probe(instruction, bytes);
         let data = match source {
             Operand::Memory(_) => 23,
@@ -57,7 +57,7 @@ impl Compiler {
                 self.x64_pop_register(instruction, register, width, 4)
             }
             Operand::Memory(mut address) => {
-                self.x64_stack_address(instruction, 4, false, bytes);
+                self.x64_stack_address(false, bytes);
                 self.x64_stack_read(instruction, bytes);
                 // RSP不能作为SIB索引；位移合并在32位截断与FS/GS叠加以前进行。
                 if address.base == Value::Register(Register::Gpr(4)) {
@@ -100,7 +100,7 @@ impl Compiler {
         self.code.dynamic_label(materialized);
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         self.load64(23, Frame::FLAGS);
-        self.x64_stack_address(instruction, 4, true, bytes);
+        self.x64_stack_address(true, bytes);
         self.x64_stack_write_probe(instruction, bytes);
         self.x64_stack_store(instruction, bytes, 23);
         self.x64_stack_checkpoint(
@@ -121,7 +121,7 @@ impl Compiler {
         width: Width,
     ) -> Result<(), CompileError> {
         let bytes = self.x64_stack_bytes(instruction, width)?;
-        self.x64_stack_address(instruction, 4, false, bytes);
+        self.x64_stack_address(false, bytes);
         self.x64_stack_read(instruction, bytes);
         let writable = if width == Width::Half {
             POP_FLAGS & 0xffff
@@ -184,7 +184,6 @@ impl Compiler {
         base: u8,
     ) -> Result<(), CompileError> {
         let bytes = width.bits() / 8;
-        self.x64_range_register(instruction, base, ExitKind::X64StackFault);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         // LDR/LDRH x23, [x27, Xbase]；x23 只是捕获值。
         self.code.push_u32(

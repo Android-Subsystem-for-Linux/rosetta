@@ -21,14 +21,9 @@ fn fault(fixture: &mut Fixture, code: &Executable, before: &Frame, kind: ExitKin
             before.gpr[0], before.gpr[4]
         );
     };
-    let signal = if kind == ExitKind::X64StackFault {
-        libc::SIGBUS
-    } else {
-        libc::SIGSEGV
-    };
     assert_eq!(
         (fault.signal(), fault.code(), fault.address()),
-        (signal, libc::SI_KERNEL, 0)
+        (libc::SIGSEGV, libc::SI_KERNEL, 0)
     );
     assert_eq!(
         (fault.native_pc, fault.syndrome),
@@ -84,36 +79,6 @@ fn both_guest_address_widths_distinguish_canonical_call_and_ret_targets() {
                     "{width:?} {kind:?} {name}"
                 );
             }
-        }
-    }
-}
-
-#[test]
-fn noncanonical_stack_slots_and_memory_targets_are_checked_before_host_access() {
-    let mut fixture = Fixture::new(65536);
-    for width in [X64AddressWidth::Bits48, X64AddressWidth::Bits57] {
-        let edge = 1u64 << (width.bits() - 1);
-        let high = 0u64.wrapping_sub(edge);
-        let call = code(&mut fixture, &[0xff, 0xd0], width);
-        let indirect = code(&mut fixture, &[0xff, 0x10], width);
-        let ret = code(&mut fixture, &[0xc3], width);
-        // 只检查起始地址：跨过用户半区顶端的访问不在 guest 窗口内，不另行判定。
-        for address in [edge, high - 4] {
-            let mut before = fixture.state(PC, STACK);
-            before.gpr[0] = 0x4321;
-            before.gpr[4] = address.wrapping_add(8);
-            fault(&mut fixture, &call, &before, ExitKind::X64StackFault, 2);
-            before.gpr[4] = address;
-            fault(&mut fixture, &ret, &before, ExitKind::X64StackFault, 1);
-            before.gpr[4] = STACK;
-            before.gpr[0] = address;
-            fault(
-                &mut fixture,
-                &indirect,
-                &before,
-                ExitKind::X64GeneralProtection,
-                2,
-            );
         }
     }
 }

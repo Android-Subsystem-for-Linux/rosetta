@@ -224,6 +224,28 @@ impl Compiler {
         Ok(16)
     }
 
+    /// x64 内存源操作数：以最短的寻址形式把 width 字节零扩展读入 target（不是 guest
+    /// 状态）。读取未成功时按原指令恢复，x19–x22 的延迟记录仍在寄存器中。
+    pub(in crate::backend) fn x64_load_source(
+        &mut self,
+        instruction: &Instruction,
+        address: Address,
+        width: Width,
+        target: u8,
+    ) -> Result<(), CompileError> {
+        let operand = self.mapped_address(
+            MemoryAddress::Offset(address),
+            width.bits() / 8,
+            instruction,
+            Access::Read,
+            true,
+        )?;
+        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+        self.code.push_u32(operand.encode(target, width, 1));
+        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+        Ok(())
+    }
+
     /// `register_form` 为假时（LDAR/STLR 只有 `[Xn]` 形式）不使用寄存器偏移编码。
     fn mapped_address(
         &mut self,

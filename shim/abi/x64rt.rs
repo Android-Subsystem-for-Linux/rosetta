@@ -42,16 +42,14 @@ pub enum X64rtExit {
     Breakpoint = 2,
     /// INT n（n 不为 3）；RIP 指向本指令，detail 低 8 位为向量、8..15 位为指令长度。
     Interrupt = 3,
-    /// #GP(0)：非 canonical 地址或特权操作；RIP 指向本指令。
+    /// #GP(0)：非 canonical 控制目标或常数地址、特权操作；RIP 指向本指令。
     GeneralProtection = 4,
-    /// #SS：隐含栈访问越过 canonical 范围；RIP 指向本指令。
-    StackFault = 5,
     /// #DE：除零或商溢出；RIP 指向本指令。
-    DivideError = 6,
+    DivideError = 5,
     /// 未屏蔽的 x87/SSE 浮点异常；detail 为 Linux 的 FPE_* si_code。
-    FloatingPoint = 7,
+    FloatingPoint = 6,
     /// shim 尚未实现的合法 x64 指令；RIP 指向本指令。
-    Unsupported = 8,
+    Unsupported = 7,
 }
 
 /// x64rt gate 的返回值，按 AAPCS64 由 x0/x1 返回。

@@ -147,52 +147,6 @@ fn relative_jump_checks_the_taken_target_only() {
 }
 
 #[test]
-fn memory_address_faults_use_ss_only_for_stack_bases() {
-    let mut fixture = Fixture::new(128 * 1024);
-    for width in [X64AddressWidth::Bits48, X64AddressWidth::Bits57] {
-        let edge = 1u64 << (width.bits() - 1);
-        let high = 0u64.wrapping_sub(edge);
-        for (bytes, register, kind) in [
-            (&[0xff, 0x20][..], 0, ExitKind::X64GeneralProtection),
-            (&[0xff, 0x24, 0x24][..], 4, ExitKind::X64StackFault),
-            (&[0xff, 0x65, 0][..], 5, ExitKind::X64StackFault),
-        ] {
-            let code = fixture.publish(Fixture::artifact(
-                PC,
-                bytes,
-                target().with_x64_address_width(width),
-            ));
-            for address in [edge, high - 4] {
-                let mut actual = fixture.state(PC, STACK);
-                actual.gpr[register] = address;
-                let mut expected = actual.clone();
-                expected.exit = kind.encode(bytes.len() as u8);
-                let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
-                    panic!("{width:?} {kind:?} address={address:#x}")
-                };
-                let signal = if kind == ExitKind::X64StackFault {
-                    libc::SIGBUS
-                } else {
-                    libc::SIGSEGV
-                };
-                assert_eq!(
-                    (fault.signal(), fault.code(), fault.address()),
-                    (signal, libc::SI_KERNEL, 0)
-                );
-                assert_eq!(
-                    (fault.native_pc, fault.syndrome),
-                    (
-                        None,
-                        (kind == ExitKind::X64GeneralProtection).then_some(X64_SOFTWARE_GP_ESR)
-                    )
-                );
-                assert_eq!(actual, expected);
-            }
-        }
-    }
-}
-
-#[test]
 fn static_noncanonical_slots_do_not_fall_through_after_the_fault_exit() {
     let mut fixture = Fixture::new(128 * 1024);
     for width in [X64AddressWidth::Bits48, X64AddressWidth::Bits57] {

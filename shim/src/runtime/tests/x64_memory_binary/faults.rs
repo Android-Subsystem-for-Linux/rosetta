@@ -101,7 +101,11 @@ fn run(
         &format!("{case:?}"),
         &maps,
     );
-    assert_eq!(state, before, "{case:?} {protection:?} slot={slot:#x}");
+    assert_eq!(
+        materialized(&state),
+        materialized(&before),
+        "{case:?} {protection:?} slot={slot:#x}"
+    );
     assert_eq!(fixture.bytes(), memory, "partial memory ALU write");
     let fresh = OLD ^ 0x55aa;
     let width = usize::from(case.bits / 8);
@@ -113,6 +117,17 @@ fn run(
         fixture.execute(code, &mut state),
         Stop::Boundary(ExitKind::Fallthrough)
     );
-    assert_eq!(state, expected, "fresh retry {case:?}");
+    assert_eq!(
+        materialized(&state),
+        materialized(&expected),
+        "fresh retry {case:?}"
+    );
     assert_eq!(fixture.bytes(), memory);
+}
+
+/// 延迟记录与物化后的 RFLAGS 是同一架构状态；恢复可以给出任一形式。
+fn materialized(frame: &Frame) -> Frame {
+    let mut frame = frame.clone();
+    frame.materialize_flags().unwrap();
+    frame
 }

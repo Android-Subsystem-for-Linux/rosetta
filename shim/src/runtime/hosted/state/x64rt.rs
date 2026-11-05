@@ -48,7 +48,6 @@ impl State {
         }
         let exit = match fault.signal() {
             libc::SIGTRAP if fault.code() == libc::SI_KERNEL => X64rtExit::Breakpoint,
-            libc::SIGBUS if fault.code() == libc::SI_KERNEL => X64rtExit::StackFault,
             libc::SIGSEGV
                 if fault.code() == libc::SI_KERNEL
                     || fault.syndrome == Some(crate::runtime::execution::X64_SOFTWARE_GP_ESR) =>

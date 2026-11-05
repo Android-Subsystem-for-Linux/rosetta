@@ -352,7 +352,13 @@ impl Compiler {
     /// 这些指令的未提交恢复点从 Frame.deferred 取指令开始时的记录
     /// （preserve_deferred 或原子完成记录），因此记录变化后先写回。
     fn x64_publish_deferred(&mut self, operation: &Operation) {
+        // 内存 ALU 只有读改写在读取之前改写 x19/x20。
         if !self.x64_deferred_dirty
+            || matches!(
+                operation,
+                Operation::Binary { destination, .. }
+                    if *destination != Some(BinaryDestination::LeftMemory)
+            )
             || matches!(
                 operation,
                 Operation::Vector(_)
@@ -362,11 +368,6 @@ impl Compiler {
                     | Operation::Address { .. }
                     | Operation::Load { .. }
                     | Operation::Store { .. }
-                    | Operation::Binary {
-                        left: Operand::Value(_),
-                        right: Operand::Value(_),
-                        ..
-                    }
                     | Operation::X64Push { .. }
                     | Operation::X64PushFlags { .. }
                     | Operation::X64Pop { .. }

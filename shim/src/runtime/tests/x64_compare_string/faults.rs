@@ -43,38 +43,6 @@ fn second_compare_faults_restore_instruction_entry_flags_and_allow_retry() {
     }
 }
 
-#[test]
-fn noncanonical_compare_addresses_restore_flags_after_a_real_prefix() {
-    let mut fixture = Fixture::new(CAPACITY);
-    for kind in [CompareStringKind::Compare, CompareStringKind::Scan] {
-        for repeat in [CompareRepeat::Equal, CompareRepeat::NotEqual] {
-            let instruction = encoding(kind, 1, Some(repeat), false);
-            let mut bytes = vec![0x4d, 0x01, 0xe3]; // ADD R11,R12.
-            bytes.extend(&instruction);
-            let code = fixture.code(PC, &bytes);
-            let mut before = fixture.state(PC, STACK);
-            before.gpr[1] = 3;
-            before.gpr[6] = SRC;
-            before.gpr[7] = 0x8000_0000_0000;
-            before.gpr[11] = u64::MAX;
-            before.gpr[12] = 1;
-            before.flags = 0x202;
-            let mut expected = before.clone();
-            expected.gpr[11] = 0;
-            expected.pc = PC + 3;
-            expected.flags = 0x257;
-            expected.exit = ExitKind::X64GeneralProtection.encode(instruction.len() as u8);
-            let mut state = before;
-            let Stop::Fault(fault) = fixture.execute(&code, &mut state) else {
-                panic!("{kind:?} {repeat:?}: noncanonical address did not fault")
-            };
-            assert_eq!(fault.signal(), libc::SIGSEGV);
-            assert_eq!(fault.code(), libc::SI_KERNEL);
-            assert_eq!(state, expected);
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 enum Entry {
     Materialized,

@@ -152,9 +152,6 @@ static void x64rt_dispatch(x64emu_t* emu, X64rtEvent event)
     case X64rtExit_GeneralProtection:
         EmitSignal(emu, X64_SIGSEGV, (void*)R_RIP, 0xbad0);
         break;
-    case X64rtExit_StackFault:
-        EmitSignal(emu, X64_SIGBUS, NULL, SI_KERNEL);
-        break;
     case X64rtExit_DivideError:
         EmitDiv0(emu, (void*)R_RIP, FPE_INTDIV);
         break;

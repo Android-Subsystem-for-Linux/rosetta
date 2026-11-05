@@ -193,22 +193,13 @@ impl ExecutionThread {
             }
             return Ok(Stop::Fault(Fault::kernel(libc::SIGTRAP)));
         }
-        if matches!(
-            kind,
-            ExitKind::X64GeneralProtection | ExitKind::X64StackFault
-        ) {
+        if kind == ExitKind::X64GeneralProtection {
             if frame.isa() != crate::source::Isa::X64 {
                 return Err(io::Error::other("x64 software fault requires an x64 frame"));
             }
-            let mut fault = Fault::kernel(if kind == ExitKind::X64StackFault {
-                libc::SIGBUS
-            } else {
-                libc::SIGSEGV
-            });
-            if kind == ExitKind::X64GeneralProtection {
-                // 软件 #GP 使用明确的虚拟数据异常 ESR，不伪造 native PC。
-                fault.syndrome = Some(X64_SOFTWARE_GP_ESR);
-            }
+            let mut fault = Fault::kernel(libc::SIGSEGV);
+            // 软件 #GP 使用明确的虚拟数据异常 ESR，不伪造 native PC。
+            fault.syndrome = Some(X64_SOFTWARE_GP_ESR);
             return Ok(Stop::Fault(fault));
         }
         if kind == ExitKind::X64DivideError {

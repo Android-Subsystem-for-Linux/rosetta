@@ -23,6 +23,9 @@ impl Compiler {
         address: Address,
         bytes: u16,
     ) -> Result<bool, CompileError> {
+        if self.x64_constant_fault(instruction, address, bytes)? {
+            return Ok(false);
+        }
         if let Some((value, relative)) = address.constant() {
             if relative {
                 self.guest_constant(16, value);
@@ -30,30 +33,35 @@ impl Compiler {
                 self.rebase_safe = false;
                 self.constant(16, value);
             }
-            let width = self.x64_address_width.expect("validated x64 target");
-            if !width.is_canonical(value)
-                || !width.is_canonical(value.wrapping_add(u64::from(bytes - 1)))
-            {
-                self.exit(
-                    ExitKind::X64GeneralProtection,
-                    Value::Immediate(instruction.pc),
-                    instruction.length,
-                )?;
-                return Ok(false);
-            }
         } else {
             let base = self.read(address.base, 16)?;
             self.address(address, base)?;
-            let fault = if address.segment.is_none()
-                && matches!(address.base, Value::Register(Register::Gpr(4 | 5)))
-            {
-                ExitKind::X64StackFault
-            } else {
-                ExitKind::X64GeneralProtection
-            };
-            self.x64_memory_range(instruction, fault);
         }
         dynasm!(self.code; .arch aarch64; add x16, x27, x16);
+        Ok(true)
+    }
+
+    /// 编译期已知的非 canonical 常数地址：发射原指令的 #GP 并返回 true，后面没有访存。
+    /// 运行期地址不检查（对标 Box64），落在窗口外由保护带或宿主映射报告 SIGSEGV。
+    pub(in crate::backend) fn x64_constant_fault(
+        &mut self,
+        instruction: &Instruction,
+        address: Address,
+        bytes: u16,
+    ) -> Result<bool, CompileError> {
+        let width = self.x64_address_width.expect("validated x64 target");
+        let Some((value, _)) = address.constant() else {
+            return Ok(false);
+        };
+        if width.is_canonical(value) && width.is_canonical(value.wrapping_add(u64::from(bytes - 1)))
+        {
+            return Ok(false);
+        }
+        self.exit(
+            ExitKind::X64GeneralProtection,
+            Value::Immediate(instruction.pc),
+            instruction.length,
+        )?;
         Ok(true)
     }
 
@@ -65,20 +73,14 @@ impl Compiler {
         self.zero_condition(17, true, true, fault);
     }
 
-    pub(super) fn x64_stack_address(
-        &mut self,
-        instruction: &Instruction,
-        base: u8,
-        push: bool,
-        bytes: u8,
-    ) {
+    /// x16 = 映射后的栈顶（push 时先减去 bytes）。
+    pub(super) fn x64_stack_address(&mut self, push: bool, bytes: u8) {
         if push {
-            dynasm!(self.code; .arch aarch64; sub x16, XSP(base), u32::from(bytes));
-            self.x64_memory_range(instruction, ExitKind::X64StackFault);
-            dynasm!(self.code; .arch aarch64; add x16, x27, x16);
+            dynasm!(self.code; .arch aarch64;
+                sub x16, x4, u32::from(bytes);
+                add x16, x27, x16);
         } else {
-            self.x64_range_register(instruction, base, ExitKind::X64StackFault);
-            dynasm!(self.code; .arch aarch64; add x16, x27, X(base));
+            dynasm!(self.code; .arch aarch64; add x16, x27, x4);
         }
     }
 
@@ -189,30 +191,6 @@ impl Compiler {
         let bits = u32::from(self.x64_address_width.expect("validated x64 target").bits());
         dynasm!(self.code; .arch aarch64;
             sbfx x17, X(register), 0, bits; eor x17, x17, X(register));
-        self.zero_condition(17, true, true, fault);
-    }
-
-    /// x16 中起始地址的范围检查，见 [`Self::x64_range_register`]。
-    pub(in crate::backend) fn x64_memory_range(
-        &mut self,
-        instruction: &Instruction,
-        kind: ExitKind,
-    ) {
-        self.x64_range_register(instruction, 16, kind);
-    }
-
-    /// 起始地址必须在用户半区 [0, 2^(bits-1))：负值与非 canonical 值在这里得到本指令的
-    /// #GP/#SS。末字节跨过 2^(bits-1) 只在用户半区最顶端发生，那里不在 guest 窗口内，
-    /// 访存本身落在窗口之外，与窗口内 [容量, 2^(bits-1)) 的地址同样不另行检查。
-    pub(in crate::backend) fn x64_range_register(
-        &mut self,
-        instruction: &Instruction,
-        register: u8,
-        kind: ExitKind,
-    ) {
-        let shift = u32::from(self.x64_address_width.expect("validated x64 target").bits() - 1);
-        let fault = self.x64_fault_label(instruction, kind);
-        dynasm!(self.code; .arch aarch64; lsr x17, X(register), shift);
         self.zero_condition(17, true, true, fault);
     }
 }

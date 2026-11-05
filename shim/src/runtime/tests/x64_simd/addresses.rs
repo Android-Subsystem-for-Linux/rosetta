@@ -81,33 +81,3 @@ fn load(bytes: &[u8], width: usize, configure: impl FnOnce(&mut Frame)) {
     assert_eq!(actual, expected, "{bytes:02x?}");
     assert_eq!(fixture.bytes(), memory);
 }
-
-#[test]
-fn noncanonical_vector_addresses_keep_general_and_stack_fault_classes() {
-    for (bytes, base, kind, signal) in [
-        (
-            &[0xf3, 0x0f, 0x6f, 0x13][..],
-            3,
-            ExitKind::X64GeneralProtection,
-            libc::SIGSEGV,
-        ),
-        (
-            &[0xf3, 0x0f, 0x6f, 0x14, 0x24][..],
-            4,
-            ExitKind::X64StackFault,
-            libc::SIGBUS,
-        ),
-    ] {
-        let mut fixture = Fixture::new(CAPACITY);
-        let code = fixture.code(PC, bytes);
-        let mut actual = state(&fixture);
-        actual.gpr[base] = 1 << 47;
-        let mut expected = actual.clone();
-        expected.exit = kind.encode(bytes.len() as u8);
-        let Stop::Fault(fault) = fixture.execute(&code, &mut actual) else {
-            panic!("canonical fault");
-        };
-        assert_eq!((fault.signal(), fault.code()), (signal, libc::SI_KERNEL));
-        assert_eq!(actual, expected);
-    }
-}

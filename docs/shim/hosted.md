@@ -171,7 +171,7 @@ x64rt 由 Box64 兼容层和 `src/gate.c` 组成。Box64 的 `mainobj` 保留 EL
 | 进入 x64 | A64 `HLT #0x724` 是切换出口，`x0` 是 guest `x64emu_t*`；按 bindgen 布局读取状态，Frame 保存当前 A64 gate 的 PC、SP、TLS、PSTATE 后切换 ISA |
 | x64 syscall | 以 `X64rtEvent::Syscall` 写回 `x64emu_t`，恢复 A64 gate，C 调用 Box64 的 `EmuX64Syscall`；不经过 shim 的 Rust syscall 表 |
 | INT3/bridge | 已登记的简单 wrapper 由 shim 直接调用 A64 目标，见下文 [bridge 直接调用](#bridge-直接调用)；其余以 `Breakpoint` 返回，C 调用 Box64 `EmuInt3`。wrapped A64 函数和回调都在同一 executor 内经 A64 前端执行 |
-| 软件异常 | `#GP/#SS/#DE/FP` 和未实现指令作为事件返回给 Box64 的 `EmitSignal`/`UnimpOpcode`；当前 Context 不完成，保留 token 继续执行 A64 |
+| 软件异常 | `#GP/#DE/FP` 和未实现指令作为事件返回给 Box64 的 `EmitSignal`/`UnimpOpcode`；当前 Context 不完成，保留 token 继续执行 A64。运行期数据地址不检查，见[代码生成](codegen.md#x64-部分寄存器与整数)，因此没有 `#SS` 事件 |
 | 真实故障 | 原生取指/访存故障先 `Context.complete(Stop::Fault)` 交 Sentry，随后以 `Retry` 返回 gate；合法映射重试与 Box64 原生信号 handler 分开处理 |
 | 返回 | 写回 `x64emu_t` 的架构状态，恢复 A64 gate 现场，以 `x0/x1` 返回事件；A64 的被调用方保存寄存器由 gate 的汇编 prologue/epilogue 保存 |
 

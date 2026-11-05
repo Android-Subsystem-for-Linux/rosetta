@@ -33,72 +33,119 @@ impl Compiler {
             _ => None,
         };
         let store = destination == Some(BinaryDestination::LeftMemory);
-        let Some(preserve) =
-            self.memory_binary_load(instruction, address, other, width, store, memory_left)?
-        else {
+        if !store {
+            return self.memory_binary_source(
+                instruction,
+                kind,
+                register,
+                address,
+                other,
+                width,
+                memory_left,
+            );
+        }
+        let Some(preserve) = self.memory_binary_load(instruction, address, other, width)? else {
             return Ok(());
         };
         let size = width.bits().trailing_zeros() - 3;
-        let (a, b) = (19, 20);
-        if store {
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        } else {
-            // 真实读取已成功：只从捕获值完成ALU，不重读可被其他线程改变的内存。
-            let completion = self.layout(Layout {
-                complete_binary: Some(BinaryCompletion {
-                    kind,
-                    destination: register,
-                    left: Location::Hardware(a),
-                    right: Location::Hardware(b),
-                    width,
-                    flags: Flags::X64,
-                }),
-                ..Layout::default()
-            });
-            self.checkpoint(Pc::Guest(instruction.next_pc()), completion, false);
-        }
-        self.x64_binary(kind, register, a, b, width)?;
-        if store {
-            self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
-            self.code
-                .push_u32(0x3900_0000 | (size << 30) | (23 << 5) | 21);
-        }
+        self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
+        self.x64_binary(kind, None, 19, 20, width)?;
+        self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
+        self.code
+            .push_u32(0x3900_0000 | (size << 30) | (23 << 5) | 21);
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         Ok(())
     }
 
-    /// 成功后x23为映射地址，x19/x20已按ALU左右输入保存一次捕获值。
+    /// 内存只作源操作数：读入 x24 之前不改写 x19–x22，故障时延迟记录仍在寄存器中，
+    /// 不需要先发布到 Frame.deferred。读取成功后只从捕获值完成 ALU，不重读可被其他
+    /// 线程改变的内存。
+    #[expect(clippy::too_many_arguments, reason = "memory_binary 已拆好的操作数")]
+    fn memory_binary_source(
+        &mut self,
+        instruction: &Instruction,
+        kind: Binary,
+        destination: Option<Register>,
+        address: Address,
+        other: Value,
+        width: Width,
+        memory_left: bool,
+    ) -> Result<(), CompileError> {
+        if self.x64_constant_fault(instruction, address, u16::from(width.bits() / 8))? {
+            return Ok(());
+        }
+        self.x64_load_source(instruction, address, width, 24)?;
+        let other = match other {
+            Value::Immediate(value) => Location::Constant(value),
+            other => match self.read(other, 25)? {
+                31 => Location::Constant(0),
+                register => Location::Hardware(register),
+            },
+        };
+        let memory = Location::Hardware(24);
+        let (left, right) = if memory_left {
+            (memory, other)
+        } else {
+            (other, memory)
+        };
+        let completion = |left, right| Layout {
+            complete_binary: Some(BinaryCompletion {
+                kind,
+                destination,
+                left,
+                right,
+                width,
+                flags: Flags::X64,
+            }),
+            ..Layout::default()
+        };
+        let captured = self.layout(completion(left, right));
+        self.checkpoint(Pc::Guest(instruction.next_pc()), captured, false);
+        for (target, location) in [(19, left), (20, right)] {
+            match location {
+                Location::Hardware(source) => {
+                    dynasm!(self.code; .arch aarch64; mov X(target), X(source));
+                }
+                Location::Constant(value) => self.constant(target, value),
+                _ => unreachable!("memory ALU operand location"),
+            }
+        }
+        let moved = self.layout(completion(Location::Hardware(19), Location::Hardware(20)));
+        self.checkpoint(Pc::Guest(instruction.next_pc()), moved, false);
+        self.x64_binary(kind, destination, 19, 20, width)?;
+        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        Ok(())
+    }
+
+    /// 读改写：成功后 x23 为映射地址，x19 为读出的左值、x20 为右值。x19/x20 在读取之前
+    /// 已改写，未提交的恢复点从 Frame.deferred 取原记录。
     fn memory_binary_load(
         &mut self,
         instruction: &Instruction,
         address: Address,
         other: Value,
         width: Width,
-        store: bool,
-        memory_left: bool,
     ) -> Result<Option<u32>, CompileError> {
         let preserve = self.layout(Layout {
             preserve_deferred: true,
             ..Layout::default()
         });
         self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
-        let other_target = if memory_left { 20 } else { 19 };
-        let other = self.read(other, other_target)?;
-        if other != other_target {
-            dynasm!(self.code; .arch aarch64; mov X(other_target), X(other));
+        let other = self.read(other, 20)?;
+        if other != 20 {
+            dynasm!(self.code; .arch aarch64; mov x20, X(other));
         }
         if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
             return Ok(None);
         }
         dynasm!(self.code; .arch aarch64; mov x23, x16);
-        if store && width != Width::Byte {
+        if width != Width::Byte {
             self.x64_write_probe(instruction, width.bits() / 8, true);
         }
         self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
         let size = width.bits().trailing_zeros() - 3;
-        let target = if memory_left { 19 } else { 20 };
         self.code
-            .push_u32(0x3940_0000 | (size << 30) | (23 << 5) | target);
+            .push_u32(0x3940_0000 | (size << 30) | (23 << 5) | 19);
         Ok(Some(preserve))
     }
 }

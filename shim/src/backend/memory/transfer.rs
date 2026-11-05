@@ -9,7 +9,7 @@ use crate::{
 use dynasmrt::DynasmApi;
 
 impl MemoryOperand {
-    fn encode(&self, target: u8, width: Width, opc: u32) -> u32 {
+    pub(super) fn encode(&self, target: u8, width: Width, opc: u32) -> u32 {
         let size = width.bits().trailing_zeros() - 3;
         self.fields | (size << 30) | (opc << 22) | u32::from(target)
     }

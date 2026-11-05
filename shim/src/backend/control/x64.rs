@@ -112,7 +112,7 @@ impl Compiler {
                 ExitTarget::Register(register)
             }
         };
-        self.x64_stack_address(instruction, 4, true, 8);
+        self.x64_stack_address(true, 8);
         self.x64_stack_write_probe(instruction, 8);
         self.guest_constant(17, instruction.next_pc());
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
@@ -162,7 +162,6 @@ impl Compiler {
         if self.isa != Isa::X64 {
             return Err(CompileError::Unsupported("x64 RET in non-x64 source"));
         }
-        self.x64_range_register(instruction, 4, ExitKind::X64StackFault);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         dynasm!(self.code; .arch aarch64; ldr x23, [x27, x4]);
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);

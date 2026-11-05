@@ -41,10 +41,8 @@ pub enum ExitKind {
     },
     /// x64 INT3 已保存下一条 RIP；报告 SIGTRAP/TRAP_BRKPT。
     X64Breakpoint,
-    /// x64 非 canonical 控制目标或数据地址；保留本指令 PC。
+    /// x64 非 canonical 控制目标或编译期常数数据地址；保留本指令 PC。
     X64GeneralProtection,
-    /// x64 隐含栈访问越过 canonical 线性地址范围。
-    X64StackFault,
     /// x64 除零或商超出目的位宽；保留本指令 PC 并报告 SIGFPE。
     X64DivideError,
     /// x64 未屏蔽的浮点无效操作；保留本指令 PC 并报告 SIGFPE/FPE_FLTINV。
@@ -86,7 +84,6 @@ impl ExitKind {
             Self::X64GeneralProtection => (10, 0),
             Self::X64Breakpoint => (23, 0),
             Self::X64Interrupt { vector, .. } => (24, vector as u64),
-            Self::X64StackFault => (11, 0),
             Self::X64DivideError => (12, 0),
             Self::X64InvalidOperation => (17, 0),
             Self::X64InexactResult => (18, 0),
@@ -127,7 +124,6 @@ impl ExitKind {
                 length: (value >> 8) as u8,
             },
             10 => Self::X64GeneralProtection,
-            11 => Self::X64StackFault,
             12 => Self::X64DivideError,
             17 => Self::X64InvalidOperation,
             18 => Self::X64InexactResult,
@@ -148,7 +144,6 @@ impl ExitKind {
                 kind,
                 Self::X64GeneralProtection
                     | Self::X64Breakpoint
-                    | Self::X64StackFault
                     | Self::X64DivideError
                     | Self::X64InvalidOperation
                     | Self::X64InexactResult

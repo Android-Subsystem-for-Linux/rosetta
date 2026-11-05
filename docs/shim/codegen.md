@@ -40,7 +40,7 @@ guest 的 x16/x17/x18/x27/x28 称为保留寄存器。一个产物里出现至�
 
 DBT 不做逐访存检查（对标 Box64）；窗口两端的保护页只把越界访问报告为 SIGSEGV。
 
-x64 访存在映射前只判定起始地址：无符号右移 `bits-1` 后非零即本指令的 `#GP`/`#SS`，负值与非 canonical 值都由这两条指令（`LSR`、条件分支）拒绝。末字节跨过用户半区顶端的访问不另行判定：该处不在 guest 窗口内，与窗口容量以上、`2^(bits-1)` 以下的地址一样直接访存，对标 Box64 不做逐访存安全检查。有效地址的第一条运算直接读取基址寄存器，24 位以内的位移最多两条 `ADD/SUB` 立即数。控制目标（CALL/RET/JMP 的地址）要求符号扩展形式，内核半区也属于 canonical，仍用 `SBFX`/`EOR` 单地址检查。
+x64 数据访存（包括 PUSH/POP、CALL/RET 的栈槽）在运行期不检查地址范围，与普通 MOV 和 Box64 相同：有效地址加窗口基址后直接访存，越出窗口的访问由保护带或宿主映射报告 SIGSEGV。因此非 canonical 的运行期数据地址得到带故障地址的 SIGSEGV，而不是 Linux 对 `#GP`/`#SS` 报告的 `SI_KERNEL` 信号（`#SS` 在 Linux 上是 SIGBUS）。编译期已知的常数地址仍在编译时判断，非 canonical 时发射本指令的 `#GP`。有效地址的第一条运算直接读取基址寄存器，24 位以内的位移最多两条 `ADD/SUB` 立即数；只作源操作数的内存 ALU 与普通 load 共用最短寻址形式（`[X27, Xn]`、缩放立即数或寄存器偏移）。控制目标（CALL/RET/JMP 的地址）要求符号扩展形式，内核半区也属于 canonical，仍用 `SBFX`/`EOR` 单地址检查。
 
 x64 load 必须在故障时保留旧目标值。[Armv8-A 手册 DDI0487A.k，D1-1551](https://www.bitsavers.org/components/arm/ARM_Architecture_Reference_Manual_ARMv8_Rev_A.k_201609.pdf) 允许同步 Data Abort 把非实际基址/索引的 load 目的置为 UNKNOWN，因此这些 load 经 x17 暂存，成功后才写 guest；`LDR x0,[x27,x0]` 这类目标恰是实际地址索引的形式仍直接执行。该选择在编译时完成，没有逐次检查或额外 Frame 保存。8/16 位与高字节 load 的恢复布局同时保留目标的未写位。
 
@@ -229,7 +229,7 @@ near CALL是独立的多副作用操作：先从旧寄存器或旧有效地址�
 | RET读取目标与查表期间 | 原RET PC与原RSP；没有写内存 |
 | RET在跳转前一条ADD中弹栈后 | 恢复目标PC与推进后的RSP，不重读返回槽 |
 
-near JMP 支持寄存器和 64 位内存目标，包括 RSP、RIP 相对、SIB、32 位有效地址和 FS/GS 覆盖。它读取当前指令现场中的目标，不写 guest 栈、不改变 RFLAGS。目标槽不可访问时保留本条 JMP 的 PC 与完整现场；目标槽或跳转目标不满足声明的线性地址模型时交付 #GP/#SS。直接 JMP/Jcc 同样检查实际跳转的目标，Jcc 未成立时不会因无效目标报错。合法但未映射的目标先完成控制转移，其取指故障属于目标 PC。依据见 [Intel SDM 的 JMP 定义](https://cdrdv2-public.intel.com/868140/253666-089-sdm-vol-2a.pdf#page=614)。
+near JMP 支持寄存器和 64 位内存目标，包括 RSP、RIP 相对、SIB、32 位有效地址和 FS/GS 覆盖。它读取当前指令现场中的目标，不写 guest 栈、不改变 RFLAGS。目标槽不可访问时保留本条 JMP 的 PC 与完整现场；跳转目标不满足声明的线性地址模型时交付 #GP，目标槽地址按普通数据访存处理。直接 JMP/Jcc 同样检查实际跳转的目标，Jcc 未成立时不会因无效目标报错。合法但未映射的目标先完成控制转移，其取指故障属于目标 PC。依据见 [Intel SDM 的 JMP 定义](https://cdrdv2-public.intel.com/868140/253666-089-sdm-vol-2a.pdf#page=614)。
 
 CALL/RET不改变RFLAGS。无 deferred 边的普通 x64 区域在外部 JMP、CALL/RET 后经跳转表衔接目标；未准入的目标完整冷退出。区域内已知目标的直接JMP/Jcc为原生分支。指令能力通过不代表普通ELF运行能力或接近原版Box64的调用吞吐。
 
@@ -247,7 +247,7 @@ SHL/SHR/SAR 和 SHLD/SHRD 的发射器在有效计数为零时保留旧记录。
 
 连续普通 ROL/ROR 直接复用前一条记录的 x20 中已打包的 PF/AF/ZF/SF；SHL/SHR/SAR 后的普通旋转则按结果位宽建立 NZCV，复用其结果决定的 PF/ZF/SF 和零 AF，不再逐位展开通用条件树。Carry 旋转与跨块合流仍走通用求值。这些编译期来源只在同一直线且后续指令不改写延迟记录时保留。
 
-x64编译目标必须显式选择48位或57位线性地址模型，与宿主A64地址宽度及窗口容量无关。直接CALL常数目标及不含索引、FS/GS的常数内存地址在编译时判断；内存中加载的调用目标仍在运行时检查。动态控制目标不满足canonical形式（最高有效位的符号扩展）时，在栈副作用提交前产生本指令的#GP：CALL在压栈前检查；RET与间接JMP的跳转表只接受`2^38`以下的目标，检查放在未命中路径上，弹栈也推迟到跳转前或检查之后。隐含栈访问或默认SS的RSP/RBP内存目标产生#SS。它们分别报告Linux的SIGSEGV/SIGBUS、SI_KERNEL，不伪造故障地址或A64 ESR；canonical但不可执行的目标属于转移完成后的取指故障。
+x64编译目标必须显式选择48位或57位线性地址模型，与宿主A64地址宽度及窗口容量无关。直接CALL常数目标及不含索引、FS/GS的常数内存地址在编译时判断；内存中加载的调用目标仍在运行时检查。动态控制目标不满足canonical形式（最高有效位的符号扩展）时，在栈副作用提交前产生本指令的#GP：CALL在压栈前检查；RET与间接JMP的跳转表只接受`2^38`以下的目标，检查放在未命中路径上，弹栈也推迟到跳转前或检查之后。它报告Linux的SIGSEGV、SI_KERNEL，不伪造故障地址或A64 ESR；canonical但不可执行的目标属于转移完成后的取指故障。
 
 操作数大小前缀66的near CALL/RET因Intel/AMD语义不同而明确报Unsupported；66的间接near JMP也尚未验收并明确拒绝。67仅改变显式目标地址计算，隐含RSP仍为64位；FS/GS在32位地址截断之后加完整base。支持普通C3/C2、F3 C3及MPX未提供时的F2 RET；F3 C2未实现。间接JMP/CALL的F2 BND与F3 NOTRACK前缀在当前不广告MPX/CET时不改变目标。TF单步、启用AC的对齐检查事件、CET/MPX，以及多个同时非法条件的完整异常优先级尚未验收。保留RFLAGS中的位不代表已实现这些事件。
 
@@ -265,14 +265,14 @@ x64编译目标必须显式选择48位或57位线性地址模型，与宿主A64�
 | 状态 | 未提交（恢复到本指令 PC） | 结果写入期间 |
 |---|---|---|
 | GPR | 原生寄存器：结果写入前不改写任何 guest GPR | 前滚到下一条 PC，未写的目的从结果寄存器读取；8/16 位保留其余位，32 位零扩展 |
-| 延迟标志记录 | 指令若在提交前改写 x19–x22，其恢复点读 Frame.deferred；片段内记录变化后，这类指令之前用两条 STP 写回 | x19–x22 中已完整的新记录 |
+| 延迟标志记录 | 指令若在提交前改写 x19–x22，其恢复点读 Frame.deferred；片段内记录变化后，这类指令之前用两条 STP 写回。只作源操作数的内存 ALU 先把内存读入 x24，读取成功前不触及 x19–x22，不需要写回 | x19–x22 中已完整的新记录 |
 | 原子完成记录 | 输入取自原生寄存器与 Frame.deferred；写回失败的重试点只改回本指令 PC | 同左，按旧值计算目的与新记录 |
 
 写回只在记录确有变化时发生：入场时 x19–x22 与 Frame.deferred 相同，片段内的分支目标保守地视为已变化。
 
 REP 字符串指令在两次迭代之间收到控制通知时恢复到 REP 本身的 PC，RCX、RSI/RDI 与 CMPS/SCAS 的 RFLAGS 是已完成迭代的结果；重新执行继续剩余迭代，计数为零时直接结束。REPE/REPNE 在提交一次迭代以前先判定是否终止，终止的那次迭代提交后恢复到下一条 PC，不会因重新执行而多比较一次。与 [QEMU 的 REP 循环](https://github.com/qemu/qemu/blob/v10.1.0/target/i386/tcg/translate.c) 相同，恢复 PC 与剩余计数共同决定续跑位置。
 
-REPE/REPNE CMPS/SCAS 的**访存故障**有不同的 flags 规则：[Intel 指令手册的 REP 条目](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2b-manual.pdf) 要求保留已推进的指针与计数，但将 RFLAGS 回退到本次指令入口。生成码在入口用 x19 保存 Frame.flags，Frame.deferred 保留入口算术记录；后续迭代只更新当前 flags，tag 为零时其余延迟记录字不再有架构意义。恢复记录只在 REP 的实际访存点标明该快照：SEGV/BUS 使用入口 flags，BRK 与控制通知使用当前迭代 flags，不通过 ESR 是否存在来猜测恢复原因。非 canonical 地址的冷出口同样恢复入口 flags。没有每迭代的完整现场副本，也不改变 A64 的执行热路径。
+REPE/REPNE CMPS/SCAS 的**访存故障**有不同的 flags 规则：[Intel 指令手册的 REP 条目](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2b-manual.pdf) 要求保留已推进的指针与计数，但将 RFLAGS 回退到本次指令入口。生成码在入口用 x19 保存 Frame.flags，Frame.deferred 保留入口算术记录；后续迭代只更新当前 flags，tag 为零时其余延迟记录字不再有架构意义。恢复记录只在 REP 的实际访存点标明该快照：SEGV/BUS 使用入口 flags，BRK 与控制通知使用当前迭代 flags，不通过 ESR 是否存在来猜测恢复原因。没有每迭代的完整现场副本，也不改变 A64 的执行热路径。
 
 执行线程首次登记时安装进程级处置：只处理落在本线程当前 Artifact 内的同步故障和控制通知，其余信号（含 `kill`、排队信号）原样转交原处置链。线程身份由常驻 pthread key 查找，信号处理不分配、不取锁。
 
