@@ -25,6 +25,37 @@ use layout::x64emu_s;
 /// 只传输 shim 使用的架构状态；Box64 的 context、线程与信号字段保持原样。
 pub const X64EMU_STATE_SIZE: usize = offset_of!(x64emu_s, segs_offs) + size_of::<[usize; 6]>();
 
+/// bridge 直接调用期间保存在 A64 栈上、调用返回时恢复的 x64 现场。runtime 的
+/// `shim_bridge_call`/`shim_bridge_return` 与 [`Frame::finish_x64_bridge`] 共用此布局。
+#[repr(C, align(16))]
+#[derive(zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::KnownLayout, zerocopy::Immutable)]
+pub struct X64BridgeRecord {
+    /// bridge 中 RET（C3）的地址：返回后由这条 RET 弹出 x64 返回地址。
+    pub rip: u64,
+    pub flags: u64,
+    pub fpcr: u64,
+    pub fpsr: u64,
+    /// FS/GS 基址（Frame.tls[2..4]）；A64 执行期间的 Sentry 往返只保留 A64 架构现场。
+    pub segments: [u64; 2],
+    pub gpr: [u64; 16],
+    /// Frame.q 的 x64 布局：XMM0–15 与 YMM0–15 的高 128 位。
+    pub q: [[u8; 16]; 32],
+    /// Frame 的 [`Frame::X64_SESSION`] 字节。
+    pub session: [u8; (Frame::X64_SESSION_END - Frame::X64_SESSION) as usize],
+}
+
+impl X64BridgeRecord {
+    pub const RIP: usize = offset_of!(Self, rip);
+    pub const FLAGS: usize = offset_of!(Self, flags);
+    pub const FPCR: usize = offset_of!(Self, fpcr);
+    pub const FPSR: usize = offset_of!(Self, fpsr);
+    pub const SEGMENTS: usize = offset_of!(Self, segments);
+    pub const GPR: usize = offset_of!(Self, gpr);
+    pub const Q: usize = offset_of!(Self, q);
+    pub const SESSION: usize = offset_of!(Self, session);
+    pub const SIZE: usize = size_of::<Self>();
+}
+
 impl Frame {
     pub fn enter_x64emu(&mut self, bytes: &[u8], pointer: u64) {
         assert_eq!(bytes.len(), X64EMU_STATE_SIZE, "x64emu state size");
@@ -162,6 +193,29 @@ impl Frame {
         }
         Self::put_u64(bytes, offset_of!(x64emu_s, segs_offs) + 4 * 8, self.tls[2]);
         Self::put_u64(bytes, offset_of!(x64emu_s, segs_offs) + 5 * 8, self.tls[3]);
+    }
+
+    /// bridge 直接调用从 A64 返回：x0/x1 是 RAX/RDX（与 Box64 `call_n` 相同），其余 x64
+    /// 现场取自记录；A64 x19–x22 按 AAPCS64 保持了 x64 的延迟标志记录。A64 执行期间
+    /// Frame 只有 A64 架构现场可靠，x64 状态全部来自记录。
+    pub fn finish_x64_bridge(&mut self, record: &X64BridgeRecord) {
+        use zerocopy::IntoBytes;
+        let (rax, rdx) = (self.gpr[0], self.gpr[1]);
+        let deferred = [self.gpr[19], self.gpr[20], self.gpr[21], self.gpr[22]];
+        let tpidr = [self.tls[0], self.tls[1]];
+        self.reset(Isa::X64);
+        self.tls = [tpidr[0], tpidr[1], record.segments[0], record.segments[1]];
+        self.gpr[..16].copy_from_slice(&record.gpr);
+        self.gpr[0] = rax;
+        self.gpr[2] = rdx;
+        self.deferred = deferred;
+        self.pc = record.rip;
+        self.flags = record.flags;
+        self.fpcr = record.fpcr;
+        self.fpsr = record.fpsr;
+        self.q = record.q;
+        let session = Frame::X64_SESSION as usize..Frame::X64_SESSION_END as usize;
+        self.as_mut_bytes()[session].copy_from_slice(&record.session);
     }
 
     pub fn resume_x64rt(&mut self, event: X64rtEvent) {
@@ -312,6 +366,39 @@ mod tests {
         assert_eq!(frame.sp, 0x8000);
         assert_eq!(frame.tls, [1, 2, 3, 4]);
         assert_eq!(frame.gpr[..2], [X64rtExit::Syscall as u64, 9]);
+    }
+
+    #[test]
+    fn bridge_return_takes_results_from_a64_and_the_rest_from_the_record() {
+        use zerocopy::FromZeros;
+        let mut record = X64BridgeRecord::new_zeroed();
+        record.rip = 0x6013;
+        record.flags = 0x246;
+        record.segments = [0x5555, 0x6666];
+        record.gpr = core::array::from_fn(|index| 0x100 + index as u64);
+        record.q[3] = [3; 16];
+        record.q[19] = [19; 16];
+        let mut owner = Frame::new(Isa::X64);
+        owner.x64rt = 0x8000;
+        owner.mxcsr = 0x9fc0;
+        record.session.copy_from_slice(
+            &zerocopy::IntoBytes::as_bytes(&owner)
+                [Frame::X64_SESSION as usize..Frame::X64_SESSION_END as usize],
+        );
+        let mut frame = Frame::new(Isa::A64);
+        frame.gpr[0] = 42;
+        frame.gpr[1] = 43;
+        frame.gpr[19..23].copy_from_slice(&[9, 8, 7, 6]);
+        frame.tls = [1, 2, 0, 0];
+        frame.finish_x64_bridge(&record);
+        assert_eq!(frame.isa(), Isa::X64);
+        assert_eq!((frame.pc, frame.flags), (0x6013, 0x246));
+        assert_eq!(frame.gpr[..4], [42, 0x101, 43, 0x103]);
+        assert_eq!(frame.gpr[15], 0x10f);
+        assert_eq!(frame.deferred, [9, 8, 7, 6]);
+        assert_eq!(frame.tls, [1, 2, 0x5555, 0x6666]);
+        assert_eq!((frame.q[3], frame.q[19]), ([3; 16], [19; 16]));
+        assert_eq!((frame.x64rt, frame.mxcsr), (0x8000, 0x9fc0));
     }
 
     #[test]

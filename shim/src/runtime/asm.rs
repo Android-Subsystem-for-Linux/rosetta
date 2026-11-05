@@ -1,5 +1,11 @@
 //! 宿主 ABI 与固定寄存器契约；偏移从 Rust 布局生成。
-use crate::state::{Frame, NativeControl};
+use crate::{
+    source::Isa,
+    state::{Frame, JumpLayout, NativeControl, X64rtResume},
+    x64rt::{
+        X64BridgeRecord, X64RT_BRIDGE_PROBES, X64RT_BRIDGE_SLOTS, X64rtBridges, layout::x64emu_s,
+    },
+};
 
 pub(super) const INTERRUPTED: u64 = u64::MAX;
 const _: () = assert!(super::abi::SYSMSG__THREAD_STATE_NONE == 0);
@@ -9,8 +15,35 @@ host_sp = const Frame::HOST_SP, entry = const Frame::ENTRY, fpcr = const Frame::
 sp = const Frame::SP, control = const Frame::CONTROL, pending = const Frame::PENDING,
 control_message = const NativeControl::MESSAGE, message_prep = const super::abi::SYSMSG__THREAD_STATE_PREP,
 gate = const Frame::GATE, gate_native = sym super::gate::Gate::native, dit_mask = const Frame::DIT_MASK,
+bridge = const Frame::BRIDGE,
 );
 core::arch::global_asm!(include_str!("asm/source.S"));
+core::arch::global_asm!(include_str!("asm/bridge.S"),
+x64rt_bridges = const Frame::X64RT_BRIDGES, entry = const Frame::ENTRY, pc = const Frame::PC, isa = const Frame::ISA,
+flags = const Frame::FLAGS, q = const Frame::Q, tables = const Frame::TABLES, pending = const Frame::PENDING,
+exit = const Frame::EXIT, gate = const Frame::GATE, ic_count = const Frame::IC_COUNT, host_sp = const Frame::HOST_SP,
+x64rt = const Frame::X64RT, session = const Frame::X64_SESSION,
+resume_sp = const Frame::X64RT_RESUME + core::mem::offset_of!(X64rtResume, sp) as u32,
+resume_flags = const Frame::X64RT_RESUME + core::mem::offset_of!(X64rtResume, flags) as u32,
+resume_fpcr = const Frame::X64RT_RESUME + core::mem::offset_of!(X64rtResume, fpcr) as u32,
+resume_fpsr = const Frame::X64RT_RESUME + core::mem::offset_of!(X64rtResume, fpsr) as u32,
+record_rip = const X64BridgeRecord::RIP, record_flags = const X64BridgeRecord::FLAGS,
+record_fpcr = const X64BridgeRecord::FPCR, record_fpsr = const X64BridgeRecord::FPSR,
+record_segments = const X64BridgeRecord::SEGMENTS, tls = const Frame::TLS,
+record_gpr = const X64BridgeRecord::GPR, record_q = const X64BridgeRecord::Q,
+record_session = const X64BridgeRecord::SESSION, record_size = const X64BridgeRecord::SIZE,
+emu_regs = const core::mem::offset_of!(x64emu_s, regs), emu_ip = const core::mem::offset_of!(x64emu_s, ip),
+wrappers = const core::mem::offset_of!(X64rtBridges, wrappers),
+slot_bits = const X64RT_BRIDGE_SLOTS.trailing_zeros(), slot_mask = const X64RT_BRIDGE_SLOTS - 1,
+probes = const X64RT_BRIDGE_PROBES,
+guest_bits = const JumpLayout::GUEST_BITS, root_shift = const JumpLayout::ROOT_SHIFT, root_bits = const JumpLayout::ROOT_BITS,
+a64_leaf_shift = const JumpLayout::leaf_shift(Isa::A64), a64_leaf_bits = const JumpLayout::leaf_bits(Isa::A64),
+x64_leaf_shift = const JumpLayout::leaf_shift(Isa::X64), x64_leaf_bits = const JumpLayout::leaf_bits(Isa::X64),
+);
+const _: () = assert!(X64RT_BRIDGE_SLOTS.is_power_of_two());
+// bridge 汇编以 xzr 写出 Fallthrough；记录首尾两次读取覆盖整块。
+const _: () = assert!(crate::ir::ExitKind::Fallthrough.encode(0) == 0);
+const _: () = assert!(X64BridgeRecord::SIZE <= 4096);
 
 unsafe extern "C" {
     fn shim_enter(frame: *mut Frame, code: u64, control: *const NativeControl) -> u64;
@@ -68,7 +101,32 @@ pub(super) unsafe fn source_readable(source: u64) -> bool {
     unsafe { shim_source_probe(source as *const u8) == 0 }
 }
 
+/// 同步 SEGV/BUS 的修正去处：源码读取叶返回失败，bridge 的 guarded 段按原出口继续。
 pub(super) fn source_read_fixup(pc: u64) -> Option<u64> {
+    unsafe extern "C" {
+        fn shim_bridge_call_guarded();
+        fn shim_bridge_call_guarded_end();
+        fn shim_bridge_call_slow();
+        fn shim_bridge_return_guarded();
+        fn shim_bridge_return_guarded_end();
+        fn shim_bridge_return_slow();
+    }
+    for (start, end, resume) in [
+        (
+            shim_bridge_call_guarded as *const () as u64,
+            shim_bridge_call_guarded_end as *const () as u64,
+            shim_bridge_call_slow as *const () as u64,
+        ),
+        (
+            shim_bridge_return_guarded as *const () as u64,
+            shim_bridge_return_guarded_end as *const () as u64,
+            shim_bridge_return_slow as *const () as u64,
+        ),
+    ] {
+        if (start..end).contains(&pc) {
+            return Some(resume);
+        }
+    }
     [
         shim_source_load16 as *const () as u64,
         shim_source_load8 as *const () as u64,
@@ -82,6 +140,33 @@ pub(super) fn source_read_fixup(pc: u64) -> Option<u64> {
     ]
     .contains(&pc)
     .then_some(shim_source_unreadable as *const () as u64)
+}
+
+/// bridge 提交新 ISA 后、跳入目标前的待处理检查窗口：控制通知在这里改为
+/// Fallthrough 离场，现场已完全在新 ISA 的寄存器中。
+pub(super) fn bridge_abort(pc: u64) -> Option<u64> {
+    unsafe extern "C" {
+        fn shim_bridge_call_window();
+        fn shim_bridge_call_window_end();
+        fn shim_bridge_call_abort();
+        fn shim_bridge_return_window();
+        fn shim_bridge_return_window_end();
+        fn shim_bridge_return_abort();
+    }
+    [
+        (
+            shim_bridge_call_window as *const () as u64,
+            shim_bridge_call_window_end as *const () as u64,
+            shim_bridge_call_abort as *const () as u64,
+        ),
+        (
+            shim_bridge_return_window as *const () as u64,
+            shim_bridge_return_window_end as *const () as u64,
+            shim_bridge_return_abort as *const () as u64,
+        ),
+    ]
+    .into_iter()
+    .find_map(|(start, end, abort)| (start..end).contains(&pc).then_some(abort))
 }
 
 pub(super) fn entry_abortable(pc: u64) -> bool {

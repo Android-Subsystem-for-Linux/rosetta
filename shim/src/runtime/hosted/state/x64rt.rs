@@ -8,12 +8,15 @@ use crate::{
 
 impl State {
     pub(super) fn x64rt_transition(&self, frame: &mut Frame, kind: ExitKind) -> io::Result<()> {
-        if kind != ExitKind::X64rtEnter {
-            return Err(io::Error::other("invalid x64rt gate transition"));
-        }
         // SAFETY: Hosted 只在已安装信号处置的执行线程上处理出口；Frame 窗口来自
         // 本 State 的地址空间。
-        unsafe { Gate::enter(frame) }
+        unsafe {
+            match kind {
+                ExitKind::X64rtEnter => Gate::enter(frame),
+                ExitKind::X64rtReturn => Gate::bridge_return(frame),
+                _ => Err(io::Error::other("invalid x64rt gate transition")),
+            }
+        }
     }
 
     pub(super) fn x64rt_syscall(&self, frame: &mut Frame) -> io::Result<()> {

@@ -1,12 +1,14 @@
 //! x64rt 的 ISA 切换：A64 `HLT #0x724` 进入 x64，x64 的 syscall 与 INT3 以事件
 //! 回到 A64 gate。生成码的这三类出口经 `shim_gate_leave` 先在同一原生调用内
 //! 切换并按跳转表续跑；条件不满足时交回 Rust，Hosted 用同一实现完成切换。
+//! 已登记 wrapper 的 bridge 由 `shim_bridge` 直接调用 A64 函数，返回点 `HLT #0x725`
+//! 也经它恢复 x64；返回段回 Rust 时由 [`Gate::bridge_return`] 完成。
 use crate::{
     ir::ExitKind,
     runtime::{asm, native::JumpTables},
     source::Isa,
     state::Frame,
-    x64rt::{X64EMU_STATE_SIZE, X64rtEvent, X64rtExit},
+    x64rt::{X64BridgeRecord, X64EMU_STATE_SIZE, X64rtEvent, X64rtExit},
 };
 use std::io;
 
@@ -23,10 +25,29 @@ impl Gate {
             return Err(io::Error::other("x64rt enter requires an A64 frame"));
         }
         let pointer = frame.gpr[0];
+        let bridges = frame.gpr[1];
         let mut bytes = [0; X64EMU_STATE_SIZE];
         // SAFETY: 调用方保证信号处置与窗口。
         unsafe { Self::read(frame, pointer, &mut bytes) }?;
         frame.enter_x64emu(&bytes, pointer);
+        frame.x64rt_bridges = bridges;
+        Ok(())
+    }
+
+    /// bridge 直接调用的 A64 返回点：A64 SP 指向调用时保存的记录。
+    ///
+    /// # Safety
+    /// 与 [`Self::enter`] 相同。
+    pub(in crate::runtime) unsafe fn bridge_return(frame: &mut Frame) -> io::Result<()> {
+        use zerocopy::FromBytes;
+        if frame.isa() != Isa::A64 {
+            return Err(io::Error::other("x64 bridge return requires an A64 frame"));
+        }
+        let mut bytes = [0; X64BridgeRecord::SIZE];
+        // SAFETY: 调用方保证信号处置与窗口。
+        unsafe { Self::read(frame, frame.sp, &mut bytes) }?;
+        let record = X64BridgeRecord::read_from_bytes(&bytes).expect("record size");
+        frame.finish_x64_bridge(&record);
         Ok(())
     }
 

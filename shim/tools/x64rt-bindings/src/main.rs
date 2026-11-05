@@ -1,6 +1,7 @@
 //! x64rt 与 shim 之间的双向绑定生成，契约各自只在一处定义：
 //! - `header`：shim/abi/x64rt.rs 的 gate 常量与类型经 cbindgen 生成 x64rt 使用的 C 头文件；
-//! - `layout`：Box64 的 x64emu_t 按 x64rt 的实际编译命令预处理后经 bindgen 生成 Rust 布局。
+//! - `layout`：Box64 的 x64emu_t 按 x64rt 的实际编译命令预处理后经 bindgen 生成 Rust 布局；
+//! - `wrappers`：Box64 为 ARM64 生成的 `isSimpleWrapper` 中取值为 1 的 wrapper 清单。
 
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -9,8 +10,7 @@ use std::{
     process::Command,
 };
 
-const USAGE: &str =
-    "usage: x64rt-bindings header OUTPUT.h | layout COMPILE_COMMANDS.json OUTPUT.rs [--check]";
+const USAGE: &str = "usage: x64rt-bindings header OUTPUT.h | layout COMPILE_COMMANDS.json OUTPUT.rs [--check] | wrappers COMPILE_COMMANDS.json OUTPUT.h";
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = env::args().skip(1).collect();
@@ -25,6 +25,7 @@ fn main() -> Result<()> {
         ["layout", commands, output, "--check"] => {
             layout(Path::new(commands), Path::new(output), true)
         }
+        ["wrappers", commands, output] => wrappers(Path::new(commands), Path::new(output)),
         _ => bail!(USAGE),
     }
 }
@@ -45,7 +46,11 @@ fn header(output: &Path) -> Result<()> {
         },
         // gate 由 HLT 而不是导出函数连接，类型需要显式列出。
         export: cbindgen::ExportConfig {
-            include: vec!["X64rtExit".into(), "X64rtEvent".into()],
+            include: vec![
+                "X64rtExit".into(),
+                "X64rtEvent".into(),
+                "X64rtBridges".into(),
+            ],
             ..Default::default()
         },
         ..Default::default()
@@ -63,7 +68,7 @@ fn header(output: &Path) -> Result<()> {
 }
 
 fn layout(commands: &Path, output: &Path, check: bool) -> Result<()> {
-    let preprocessed = preprocess(commands)?;
+    let preprocessed = preprocess(commands, "/src/emu/x64emu.c", &[])?;
     let bindings = bindgen::Builder::default()
         .header_contents("x64emu_private.i", &preprocessed)
         .clang_arg("--target=aarch64-unknown-linux-gnu")
@@ -124,9 +129,46 @@ fn layout(commands: &Path, output: &Path, check: bool) -> Result<()> {
     fs::write(output, bindings).with_context(|| format!("write {}", output.display()))
 }
 
-/// 用 x64emu.c 的真实编译命令只做预处理，得到与 x64rt 相同目标、宏、头文件与包含
-/// 顺序的翻译单元；输出不含 #include，bindgen 不需要宿主系统头文件。
-fn preprocess(commands: &Path) -> Result<String> {
+/// x64rt 不构建 dynarec，Box64 的 CMake 因而不定义 ARM64，`isSimpleWrapper` 编译为恒 0。
+/// shim 的 bridge 直接调用按 AAPCS64 传参，与 Box64 ARM64 dynarec 的 `call_n` 相同，
+/// 所以用 wrapper.c 的真实编译命令加 `-DARM64` 预处理，取该函数中返回 1 的 wrapper；
+/// 其余条件宏（NOALIGN、STATICBUILD）与 x64rt 构建一致，清单中的符号都已定义。
+fn wrappers(commands: &Path, output: &Path) -> Result<()> {
+    let preprocessed = preprocess(commands, "/src/wrapped/generated/wrapper.c", &["-DARM64"])?;
+    let start = preprocessed
+        .find("int isSimpleWrapper(wrapper_t fun) {")
+        .context("wrapper.c 中没有 isSimpleWrapper")?;
+    let body = &preprocessed[start..];
+    let body = &body[..body.find("\n}").context("isSimpleWrapper 没有结束")?];
+    let names: Vec<&str> = body
+        .lines()
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix("if (fun == &")?
+                .strip_suffix(") return 1;")
+        })
+        .collect();
+    ensure!(
+        !names.is_empty(),
+        "isSimpleWrapper 中没有取值为 1 的 wrapper"
+    );
+    let mut text = String::from(
+        "/* 由 shim/tools/x64rt-bindings 按 x64rt 构建的 wrapper.c 编译命令加 ARM64 生成，不要手改。 */\n\
+         #define X64RT_SIMPLE_WRAPPERS(X) \\\n",
+    );
+    for name in &names {
+        text.push_str(&format!("    X({name}) \\\n"));
+    }
+    text.push('\n');
+    if let Some(parent) = output.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(output, text).with_context(|| format!("write {}", output.display()))
+}
+
+/// 用 x64rt 构建中 suffix 源文件的真实编译命令只做预处理，得到相同目标、宏、头文件与
+/// 包含顺序的翻译单元；输出不含 #include，bindgen 不需要宿主系统头文件。
+fn preprocess(commands: &Path, suffix: &str, defines: &[&str]) -> Result<String> {
     let entries: Vec<serde_json::Value> = serde_json::from_slice(
         &fs::read(commands).with_context(|| format!("read {}", commands.display()))?,
     )?;
@@ -135,9 +177,9 @@ fn preprocess(commands: &Path) -> Result<String> {
         .find(|entry| {
             entry["file"]
                 .as_str()
-                .is_some_and(|file| file.ends_with("/src/emu/x64emu.c"))
+                .is_some_and(|file| file.ends_with(suffix))
         })
-        .with_context(|| format!("{} 中没有 src/emu/x64emu.c", commands.display()))?;
+        .with_context(|| format!("{} 中没有 {suffix}", commands.display()))?;
     let source = PathBuf::from(entry["file"].as_str().context("file")?);
     let directory = entry["directory"].as_str().context("directory")?;
     let mut words = match (&entry["arguments"], entry["command"].as_str()) {
@@ -161,6 +203,7 @@ fn preprocess(commands: &Path) -> Result<String> {
     }
     let result = Command::new(&words[0])
         .args(&arguments)
+        .args(defines)
         .args(["-E", "-P"])
         .current_dir(directory)
         .output()

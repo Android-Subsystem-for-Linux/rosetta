@@ -23,7 +23,19 @@ function(x64rt_add_targets)
     COMMENT "由 shim/abi/x64rt.rs 生成 x64rt gate 头文件"
     VERBATIM)
 
-  add_executable(rosetta "${X64RT_SHIM_DIR}/x64rt/src/gate.c" "${generated}/x64rt_gate.h")
+  add_custom_command(
+    OUTPUT "${generated}/x64rt_wrappers.h"
+    COMMAND "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${X64RT_CARGO_TARGET_DIR}"
+            cargo run --quiet --locked
+            --manifest-path "${X64RT_SHIM_DIR}/tools/x64rt-bindings/Cargo.toml" --
+            wrappers "${CMAKE_BINARY_DIR}/compile_commands.json" "${generated}/x64rt_wrappers.h"
+    DEPENDS "${BOX64_ROOT}/src/wrapped/generated/wrapper.c"
+            "${X64RT_SHIM_DIR}/tools/x64rt-bindings/src/main.rs"
+    COMMENT "由 Box64 的 ARM64 isSimpleWrapper 生成 x64rt bridge 直接调用的 wrapper 清单"
+    VERBATIM)
+
+  add_executable(rosetta "${X64RT_SHIM_DIR}/x64rt/src/gate.c" "${generated}/x64rt_gate.h"
+                 "${generated}/x64rt_wrappers.h")
   target_include_directories(rosetta PRIVATE "${generated}" "${BOX64_ROOT}/src/emu")
   set_source_files_properties("${X64RT_SHIM_DIR}/x64rt/src/gate.c"
                               PROPERTIES COMPILE_OPTIONS "${CFLAGS}")

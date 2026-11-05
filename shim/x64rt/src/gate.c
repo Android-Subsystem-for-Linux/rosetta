@@ -5,16 +5,20 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "debug.h"
 #include "emit_signals.h"
+#include "env.h"
 #include "os.h"
 #include "regs.h"
 #include "x64_signals.h"
 #include "x64emu.h"
 #include "x64emu_private.h"
 #include "x64run_private.h"
+#include "wrapper.h"
 #include "x64rt_gate.h"
+#include "x64rt_wrappers.h"
 
 // BOX32 不接入；Box64 的 mmap 封装读取它判断是否运行 32 位代码段。
 int running32bits = 0;
@@ -22,9 +26,62 @@ int running32bits = 0;
 #define X64RT_STRING(value) #value
 #define X64RT_EXPAND(value) X64RT_STRING(value)
 
+// bridge 直接调用的 A64 返回点：shim 在这里恢复调用前的 x64 现场，不返回本函数。
+__attribute__((naked, noinline)) static void x64rt_bridge_return(void)
+{
+    __asm__ volatile("hlt #" X64RT_EXPAND(X64RT_RETURN_HLT));
+}
+
+static X64rtBridges x64rt_bridges = {.return_address = (uintptr_t)x64rt_bridge_return};
+
+// Box64 ARM64 dynarec 的 isSimpleWrapper 取 1 的 wrapper：整数与指针参数按 AAPCS64 原样
+// 传递，结果在 x0。本构建不定义 ARM64，Box64 自身的 isSimpleWrapper 恒为 0。
+static int x64rt_simple_wrapper(wrapper_t wrapper)
+{
+#define X64RT_SIMPLE(name) if (wrapper == &name) return 1;
+    X64RT_SIMPLE_WRAPPERS(X64RT_SIMPLE)
+#undef X64RT_SIMPLE
+    return 0;
+}
+
+// 记下本次 bridge 的 wrapper 分类（布局见 Box64 onebridge_t：CC 'S' 'C' w f C3）。可直接
+// 调用的 wrapper 以原值登记，其余以低位置 1 登记，每种 wrapper 只分类一次；与 Box64
+// dynarec 选择 call_n 的条件相同，调用日志打开时一律不直接调用，保留 x64Int3 的追踪。
+static void x64rt_note_bridge(x64emu_t* emu)
+{
+    const uint8_t* bridge = (const uint8_t*)(R_RIP - 1);
+    wrapper_t wrapper;
+    memcpy(&wrapper, bridge + 3, sizeof(wrapper));
+    if (!IsBridgeSignature(bridge[1], bridge[2]) || bridge[19] != 0xC3 || !wrapper)
+        return;
+    uint64_t key = (uintptr_t)wrapper;
+    size_t start = (key >> 2) & (X64RT_BRIDGE_SLOTS - 1);
+    size_t index = start;
+    for (size_t probe = 0; probe < X64RT_BRIDGE_PROBES; ++probe) {
+        uint64_t slot = __atomic_load_n(&x64rt_bridges.wrappers[index], __ATOMIC_RELAXED);
+        if (slot == key || slot == (key | 1))
+            return;
+        if (!slot)
+            break;
+        index = (index + 1) & (X64RT_BRIDGE_SLOTS - 1);
+    }
+    int direct = x64rt_simple_wrapper(wrapper) && BOX64ENV(log) < LOG_DEBUG && !BOX64ENV(rolling_log);
+    uint64_t value = direct ? key : (key | 1);
+    index = start;
+    for (size_t probe = 0; probe < X64RT_BRIDGE_PROBES; ++probe) {
+        uint64_t expected = 0;
+        if (__atomic_compare_exchange_n(&x64rt_bridges.wrappers[index], &expected, value, 0,
+                                        __ATOMIC_RELEASE, __ATOMIC_RELAXED)
+            || expected == key || expected == (key | 1))
+            return;
+        index = (index + 1) & (X64RT_BRIDGE_SLOTS - 1);
+    }
+}
+
 // shim 执行 x64 期间改写 A64 寄存器，只保留 SP、TPIDR 与 PSTATE；AAPCS64 的被调用方
-// 保存寄存器、x18 与 FPCR 在这里保存到 A64 栈上并于返回时恢复。返回值由 x0/x1 承载。
-__attribute__((naked, noinline)) static X64rtEvent x64rt_enter(x64emu_t* emu)
+// 保存寄存器、x18 与 FPCR 在这里保存到 A64 栈上并于返回时恢复。返回值由 x0/x1 承载；
+// 进入时 x1 原样交给 shim。
+__attribute__((naked, noinline)) static X64rtEvent x64rt_enter(x64emu_t* emu, X64rtBridges* bridges)
 {
     __asm__ volatile(
         "stp x29, x30, [sp, #-176]!\n\t"
@@ -85,6 +142,7 @@ static void x64rt_dispatch(x64emu_t* emu, X64rtEvent event)
     case X64rtExit_Breakpoint: {
         // R_RIP 已越过 0xCC；bridge 由 x64Int3 调用 A64 wrapper 并把 R_RIP 置于其 RET。
         uintptr_t address = R_RIP;
+        x64rt_note_bridge(emu);
         EmuInt3(emu, &address);
         break;
     }
@@ -129,7 +187,7 @@ int Run(x64emu_t* emu, int step)
         }
         // shim 只接收已物化的 RFLAGS。
         CHECK_FLAGS(emu);
-        x64rt_dispatch(emu, x64rt_enter(emu));
+        x64rt_dispatch(emu, x64rt_enter(emu, &x64rt_bridges));
         if (emu->fork) {
             int forktype = emu->fork;
             emu->quit = 0;

@@ -61,6 +61,8 @@ pub enum ExitKind {
     AtomicComplete,
     /// x64rt 的 A64 进入门；ISA 切换由 runtime::gate 在原生调用内完成。
     X64rtEnter,
+    /// bridge 直接调用的 A64 返回点；从 A64 栈上的记录恢复 x64，见 runtime::gate。
+    X64rtReturn,
 }
 
 #[derive(
@@ -95,6 +97,7 @@ impl ExitKind {
             Self::AtomicBegin => (13, 0),
             Self::AtomicComplete => (14, 0),
             Self::X64rtEnter => (15, 0),
+            Self::X64rtReturn => (16, 0),
             Self::CacheSync => (8, 0),
         };
         kind | ((length as u64) << 8) | (register << 16)
@@ -135,6 +138,7 @@ impl ExitKind {
             13 => Self::AtomicBegin,
             14 => Self::AtomicComplete,
             15 => Self::X64rtEnter,
+            16 => Self::X64rtReturn,
             _ => return Err(InvalidExit),
         };
         let length = (value >> 8) as u8;
@@ -161,6 +165,7 @@ impl ExitKind {
                     | Self::CacheSync
                     | Self::UnsupportedInstruction
                     | Self::X64rtEnter
+                    | Self::X64rtReturn
             ) && length != 4)
         {
             return Err(InvalidExit);

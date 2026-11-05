@@ -13,6 +13,8 @@ str x16, [x28, #{host_sp}]
 str x2, [x28, #{entry}]
 adr x16, shim_gate_leave
 str x16, [x28, #{gate}]
+adr x16, shim_bridge
+str x16, [x28, #{bridge}]
 .global shim_entry_abortable
 .hidden shim_entry_abortable
 shim_entry_abortable:

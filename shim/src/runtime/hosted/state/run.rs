@@ -94,7 +94,7 @@ impl State {
                     Stop::Boundary(ExitKind::Syscall) if context.frame().isa() == Isa::X64 => {
                         self.x64rt_syscall(context.frame_mut())?;
                     }
-                    Stop::Boundary(kind @ ExitKind::X64rtEnter) => {
+                    Stop::Boundary(kind @ (ExitKind::X64rtEnter | ExitKind::X64rtReturn)) => {
                         self.x64rt_transition(context.frame_mut(), kind)?;
                     }
                     Stop::Fault(fault) => {

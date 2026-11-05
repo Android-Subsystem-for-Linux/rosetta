@@ -139,6 +139,7 @@ impl ExecutionThread {
             frame.pending = 0;
             frame.tables = [0; 2];
             frame.gate = 0;
+            frame.bridge = 0;
             let exit_code = std::mem::take(&mut frame.exit_code);
             if let Some(stop) = result? {
                 if matches!(

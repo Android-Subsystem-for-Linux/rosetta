@@ -170,6 +170,11 @@ impl Registration {
         // SAFETY: raw来自本次SA_SIGINFO回调，handler独占内核提供的ucontext。
         let raw = unsafe { &mut *raw.cast::<libc::ucontext_t>() };
         let pc = raw.uc_mcontext.pc;
+        if let Some(abort) = asm::bridge_abort(pc) {
+            // 现场已在寄存器中，按普通出口离场；pending 由下次入场确认。
+            raw.uc_mcontext.pc = abort;
+            return true;
+        }
         // SAFETY: 活产物由暂停的调用保留；这里只有同线程只读查询。
         let owner = unsafe { active.owner(pc) };
         if owner.is_none() && !asm::entry_abortable(pc) {

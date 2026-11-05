@@ -8,7 +8,17 @@ pub(crate) use control::{JumpLayout, NativeControl};
 pub use flags::InvalidFlags;
 
 #[repr(C)]
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(
+    Clone,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
 pub(crate) struct X64rtResume {
     pub pc: u64,
     pub sp: u64,
@@ -21,7 +31,16 @@ pub(crate) struct X64rtResume {
 use crate::source::Isa;
 
 #[repr(C, align(16))]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
 pub struct Frame {
     pub gpr: [u64; 31],
     pub sp: u64,
@@ -52,11 +71,17 @@ pub struct Frame {
     pub(crate) tables: [u64; 2],
     /// `shim_gate_leave` 的宿主地址；x64rt 的 ISA 切换出口经它离场。入场写入。
     pub(crate) gate: u64,
+    /// `shim_bridge` 的宿主地址：x64 INT3 出口经它尝试 bridge 直接调用，A64 返回点
+    /// 经它恢复 x64；条件不满足时转入 gate 或回 Rust。入场写入。
+    pub(crate) bridge: u64,
     /// guest 窗口的字节数；gate 只在此范围内读写 x64emu_t。0 表示调用方未提供，
     /// gate 不在原生调用内切换。
     pub(crate) window_size: u64,
     /// 原子排他出口所在产物内的宿主地址，Rust 据此找回续点所属的产物。
     pub(crate) exit_code: u64,
+    /// x64rt 进入 gate 时 x1 给出的 `X64rtBridges` guest 地址；进程内不变，ISA 切换
+    /// 时保留。从这里到 x87 是一次 x64 会话的状态（[`Frame::X64_SESSION`]）。
+    pub(crate) x64rt_bridges: u64,
     /// 当前 x64rt gate 的 x64emu_t guest 地址；不作为 Sentry 载荷导出。
     pub(crate) x64rt: u64,
     /// x64 执行期间暂存 A64 gate 的恢复点，嵌套 bridge 逐次完整往返。
@@ -111,8 +136,10 @@ impl Frame {
             pending: 0,
             tables: [0; 2],
             gate: 0,
+            bridge: 0,
             window_size: 0,
             exit_code: 0,
+            x64rt_bridges: 0,
             x64rt: 0,
             x64rt_resume: X64rtResume::default(),
             ic_count: 0,
@@ -120,9 +147,9 @@ impl Frame {
         }
     }
 
-    /// 换成 isa 的初始架构现场。窗口与本次原生调用的入场字段（宿主栈、离场
-    /// 入口、控制字、待处理字、跳转表、gate）不变：gate 在原生调用内切换 ISA
-    /// 后仍经同一入场离开。
+    /// 换成 isa 的初始架构现场。窗口、x64rt 的 bridge 登记与本次原生调用的入场
+    /// 字段（宿主栈、离场入口、控制字、待处理字、跳转表、gate 与 bridge 入口）不变：
+    /// gate 在原生调用内切换 ISA 后仍经同一入场离开。
     pub(crate) fn reset(&mut self, isa: Isa) {
         *self = Self {
             window_base: self.window_base,
@@ -133,6 +160,8 @@ impl Frame {
             pending: self.pending,
             tables: self.tables,
             gate: self.gate,
+            bridge: self.bridge,
+            x64rt_bridges: self.x64rt_bridges,
             ..Self::new(isa)
         };
     }
@@ -175,6 +204,15 @@ impl Frame {
     pub const PENDING: u32 = core::mem::offset_of!(Self, pending) as u32;
     pub const TABLES: u32 = core::mem::offset_of!(Self, tables) as u32;
     pub const GATE: u32 = core::mem::offset_of!(Self, gate) as u32;
+    pub const BRIDGE: u32 = core::mem::offset_of!(Self, bridge) as u32;
+    pub const X64RT_BRIDGES: u32 = core::mem::offset_of!(Self, x64rt_bridges) as u32;
+    pub const X64RT: u32 = core::mem::offset_of!(Self, x64rt) as u32;
+    pub const X64RT_RESUME: u32 = core::mem::offset_of!(Self, x64rt_resume) as u32;
+    /// 一次 x64 会话的状态 `[X64_SESSION, X64_SESSION_END)`：bridge 登记、x64emu_t、
+    /// A64 gate 恢复点、x87/MMX 与 MXCSR。嵌套的 gate 进入会重置它，bridge 直接调用
+    /// 期间整块保存。
+    pub const X64_SESSION: u32 = Self::X64RT_BRIDGES;
+    pub const X64_SESSION_END: u32 = core::mem::offset_of!(Self, ic_count) as u32;
     pub const EXIT_CODE: u32 = core::mem::offset_of!(Self, exit_code) as u32;
     pub const IC_COUNT: u32 = core::mem::offset_of!(Self, ic_count) as u32;
     pub const IC_LINES_OFFSET: u32 = core::mem::offset_of!(Self, ic_lines) as u32;
@@ -183,5 +221,7 @@ impl Frame {
 }
 
 const _: () = assert!(Frame::IC_LINES.is_power_of_two());
+// 汇编以 LDP/STP 成对搬运会话状态。
+const _: () = assert!((Frame::X64_SESSION_END - Frame::X64_SESSION).is_multiple_of(16));
 // 生成码以 LDR/STR 的 12 位缩放立即数直接寻址这些字段。
 const _: () = assert!((Frame::IC_LINES_OFFSET as usize + Frame::IC_LINES * 8) < 4096 * 8);

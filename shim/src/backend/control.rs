@@ -128,13 +128,17 @@ impl Compiler {
         Ok(())
     }
 
-    /// x64rt 的 ISA 切换出口：A64 进入 x64，x64 的 syscall 与 INT3 回到 gate。
-    const fn gate_exit(isa: Isa, kind: ExitKind) -> bool {
-        matches!(
-            (isa, kind),
-            (Isa::A64, ExitKind::X64rtEnter)
-                | (Isa::X64, ExitKind::Syscall | ExitKind::X64Breakpoint)
-        )
+    /// x64rt 的 ISA 切换出口在原生调用内经 Frame 中的入口切换，见 runtime::gate：
+    /// A64 进入 x64 与 x64 syscall 走通用 gate；INT3 先尝试 bridge 直接调用，直接调用
+    /// 的 A64 返回点恢复 x64。
+    const fn gate_door(isa: Isa, kind: ExitKind) -> Option<u32> {
+        match (isa, kind) {
+            (Isa::A64, ExitKind::X64rtEnter) | (Isa::X64, ExitKind::Syscall) => Some(Frame::GATE),
+            (Isa::X64, ExitKind::X64Breakpoint) | (Isa::A64, ExitKind::X64rtReturn) => {
+                Some(Frame::BRIDGE)
+            }
+            _ => None,
+        }
     }
 
     /// 目标已在 Frame.pc；constant 是编译期已知的同一目标。可衔接出口按
@@ -159,10 +163,11 @@ impl Compiler {
             self.store64(17, Frame::EXIT);
         }
         self.checkpoint_exit(point);
-        if point == Pc::Exit && self.native.is_some() && Self::gate_exit(self.isa, kind) {
-            // x64rt 的 ISA 切换先在原生调用内尝试，见 runtime::gate。
-            let gate = Frame::GATE;
-            dynasm!(self.code; .arch aarch64; ldr x17, [x28, gate]; br x17);
+        if point == Pc::Exit
+            && self.native.is_some()
+            && let Some(door) = Self::gate_door(self.isa, kind)
+        {
+            dynasm!(self.code; .arch aarch64; ldr x17, [x28, door]; br x17);
         } else if point == Pc::Exit {
             let stop = self.stop;
             dynasm!(self.code; .arch aarch64; b =>stop);
