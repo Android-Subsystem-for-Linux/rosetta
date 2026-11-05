@@ -247,6 +247,9 @@ stp x23, x24, [x28, #{tls}+16]
 add x23, x16, #{record_session}
 add x24, x28, #{session}
 shim_bridge_copy x23, x24, x25, x16
+// 与 gate 离场相同，x64 目标产物入场时 Frame.deferred 等于 x19–x22。
+stp x19, x20, [x28, #{deferred}]
+stp x21, x22, [x28, #{deferred}+16]
 mov x23, #1
 str x23, [x28, #{isa}]
 ldr x23, [x28, #{host_sp}]

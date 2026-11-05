@@ -49,6 +49,14 @@ impl Compiler {
             dynasm!(self.code; .arch aarch64; b =>stop);
             return;
         }
+        if self.isa == Isa::X64 && self.x64_deferred_dirty {
+            // 目标产物从入口起认为 Frame.deferred 与 x19–x22 相同。
+            let offset = Frame::DEFERRED as i32;
+            dynasm!(self.code; .arch aarch64;
+                stp x19, x20, [x28, offset];
+                stp x21, x22, [x28, offset + 16]
+            );
+        }
         let miss = self.code.new_dynamic_label();
         self.load64(17, Frame::TABLES + 8 * Frame::isa_index(self.isa) as u32);
         dynasm!(self.code; .arch aarch64; cbz x17, =>miss);
