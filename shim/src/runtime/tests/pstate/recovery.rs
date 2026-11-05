@@ -10,7 +10,10 @@ fn first_exit_commit(artifact: &Artifact) -> usize {
         .find(|point| {
             matches!(
                 point.pc,
-                crate::recovery::Pc::Target | crate::recovery::Pc::Exit
+                crate::recovery::Pc::Target
+                    | crate::recovery::Pc::TargetRegister(_)
+                    | crate::recovery::Pc::TargetConstant(_)
+                    | crate::recovery::Pc::Exit
             )
         })
         .expect("every artifact has a committed exit")

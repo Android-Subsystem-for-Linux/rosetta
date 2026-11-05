@@ -25,6 +25,10 @@ pub enum Pc {
     Guest(u64),
     /// 控制转移已提交；目标在 Frame.pc，其余已提交效果由布局恢复。
     Target,
+    /// 同 Target，但目标在这个原生寄存器中，Frame.pc 尚未写入。
+    TargetRegister(u8),
+    /// 同 Target，但目标是编译期常数（随产物重定位），Frame.pc 尚未写入。
+    TargetConstant(u64),
     /// 冷出口的目标已发布；尚未提交的 syscall/ISB 必须重新到达原指令。
     Exit,
 }
@@ -220,6 +224,11 @@ impl Layout {
         result.pc = match pc {
             Pc::Guest(pc) => pc,
             Pc::Target => saved.pc,
+            Pc::TargetRegister(register) => *native
+                .gpr
+                .get(usize::from(register))
+                .ok_or(RecoveryError::Register)?,
+            Pc::TargetConstant(pc) => pc,
             Pc::Exit => {
                 ExitKind::recover_pc(saved.exit, saved.pc).map_err(|_| RecoveryError::Exit)?
             }

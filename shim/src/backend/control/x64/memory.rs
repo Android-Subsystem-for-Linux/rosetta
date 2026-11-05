@@ -74,11 +74,12 @@ impl Compiler {
     ) {
         if push {
             dynasm!(self.code; .arch aarch64; sub x16, XSP(base), u32::from(bytes));
+            self.x64_memory_range(instruction, ExitKind::X64StackFault);
+            dynasm!(self.code; .arch aarch64; add x16, x27, x16);
         } else {
-            dynasm!(self.code; .arch aarch64; mov x16, X(base));
+            self.x64_range_register(instruction, base, ExitKind::X64StackFault);
+            dynasm!(self.code; .arch aarch64; add x16, x27, X(base));
         }
-        self.x64_memory_range(instruction, ExitKind::X64StackFault);
-        dynasm!(self.code; .arch aarch64; add x16, x27, x16);
     }
 
     pub(super) fn x64_stack_read(&mut self, instruction: &Instruction, bytes: u8) {
@@ -178,31 +179,40 @@ impl Compiler {
         self.checkpoint(Pc::Guest(instruction.pc), layout, false);
         self.zero_condition(17, false, true, retry);
     }
-    /// x16 的高位必须是已声明 guest 线性地址位宽的符号扩展；不修改 NZCV。
-    /// 单地址检查（控制目标）：符号扩展成立即 canonical，内核半区也属于 canonical。
+    /// register 的高位必须是已声明 guest 线性地址位宽的符号扩展，否则转 fault；
+    /// 只用 x17，不修改 NZCV。单地址检查（控制目标）：内核半区也属于 canonical。
     #[expect(
         clippy::identity_op,
         reason = "dynasm SBFX with a dynamic width expands the fixed zero lsb"
     )]
-    pub(super) fn x64_canonical(&mut self, instruction: &Instruction, kind: ExitKind) {
+    pub(in crate::backend) fn x64_canonical_register(&mut self, register: u8, fault: DynamicLabel) {
         let bits = u32::from(self.x64_address_width.expect("validated x64 target").bits());
-        let fault = self.x64_fault_label(instruction, kind);
         dynasm!(self.code; .arch aarch64;
-            sbfx x17, x16, 0, bits; eor x17, x17, x16);
+            sbfx x17, X(register), 0, bits; eor x17, x17, X(register));
         self.zero_condition(17, true, true, fault);
     }
 
-    /// 起始地址必须在用户半区 [0, 2^(bits-1))：负值与非 canonical 值在这里得到本指令的
-    /// #GP/#SS。末字节跨过 2^(bits-1) 只在用户半区最顶端发生，那里不在 guest 窗口内，
-    /// 访存本身落在窗口之外，与窗口内 [容量, 2^(bits-1)) 的地址同样不另行检查。
+    /// x16 中起始地址的范围检查，见 [`Self::x64_range_register`]。
     pub(in crate::backend) fn x64_memory_range(
         &mut self,
         instruction: &Instruction,
         kind: ExitKind,
     ) {
+        self.x64_range_register(instruction, 16, kind);
+    }
+
+    /// 起始地址必须在用户半区 [0, 2^(bits-1))：负值与非 canonical 值在这里得到本指令的
+    /// #GP/#SS。末字节跨过 2^(bits-1) 只在用户半区最顶端发生，那里不在 guest 窗口内，
+    /// 访存本身落在窗口之外，与窗口内 [容量, 2^(bits-1)) 的地址同样不另行检查。
+    pub(in crate::backend) fn x64_range_register(
+        &mut self,
+        instruction: &Instruction,
+        register: u8,
+        kind: ExitKind,
+    ) {
         let shift = u32::from(self.x64_address_width.expect("validated x64 target").bits() - 1);
         let fault = self.x64_fault_label(instruction, kind);
-        dynasm!(self.code; .arch aarch64; lsr x17, x16, shift);
+        dynasm!(self.code; .arch aarch64; lsr x17, X(register), shift);
         self.zero_condition(17, true, true, fault);
     }
 }

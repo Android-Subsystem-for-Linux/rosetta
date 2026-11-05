@@ -38,7 +38,7 @@ fn ordinary_cas_is_one_address_add_and_one_unchanged_atomic() {
             .find(|point| point.start == 8)
             .unwrap()
             .pc,
-        Pc::Guest(0x1004)
+        Pc::TargetConstant(0x1004)
     );
 }
 

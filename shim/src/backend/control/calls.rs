@@ -88,7 +88,12 @@ impl Compiler {
         self.load64(16, Frame::PC);
         self.return_tree(0..self.local_returns.targets.len(), miss);
         self.code.dynamic_label(miss);
-        self.exit_saved(crate::ir::ExitKind::Return, 4, None);
+        self.exit_saved(
+            crate::ir::ExitKind::Return,
+            4,
+            super::ExitTarget::Frame,
+            None,
+        );
     }
 
     fn return_tree(&mut self, range: Range<usize>, miss: DynamicLabel) {

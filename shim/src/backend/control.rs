@@ -8,7 +8,7 @@ mod x64;
 
 pub(super) use calls::ReturnLabels;
 pub(super) use condition::DeferredCondition;
-pub(super) use native::NativeLabels;
+pub(super) use native::{ExitTarget, NativeLabels, PendingTransfer};
 pub(super) use range::{BranchLayout, BranchSite};
 pub(super) use x64::AtomicResume;
 
@@ -71,18 +71,14 @@ impl Compiler {
             dynasm!(self.code; .arch aarch64; b =>fallthrough; =>taken);
         }
         if kind == ExitKind::Call {
-            let constant = match target {
-                Value::Immediate(value) => Some(value),
-                _ => None,
-            };
-            let target = match target {
-                Value::Immediate(value) => {
-                    self.guest_constant(16, value);
-                    16
+            // BLR X30 的目标在写 LR 后就不在寄存器里了。
+            let target = match self.exit_target(kind, target)? {
+                ExitTarget::Register(30) => {
+                    self.store64(30, Frame::PC);
+                    ExitTarget::Frame
                 }
-                target => self.read(target, 16)?,
+                target => target,
             };
-            self.store64(target, Frame::PC);
             let layout = self.layout(Layout {
                 bindings: vec![Binding {
                     register: Register::Gpr(30),
@@ -91,9 +87,9 @@ impl Compiler {
                 complete_binary: None,
                 ..Layout::default()
             });
-            self.checkpoint(Pc::Target, layout, false);
+            self.checkpoint(target.point(), layout, false);
             self.guest_constant(30, instruction.next_pc());
-            self.exit_saved(kind, instruction.length, constant);
+            self.exit_saved(kind, instruction.length, target, None);
         } else if self.isa == Isa::X64 && kind == ExitKind::Jump {
             self.x64_jump(instruction, Operand::Value(target))?;
         } else {
@@ -112,20 +108,33 @@ impl Compiler {
         if kind == ExitKind::CacheSync && (self.isa != Isa::A64 || length != 4) {
             return Err(CompileError::Unsupported("A64 cache synchronization exit"));
         }
-        let constant = match target {
-            Value::Immediate(value) => Some(value),
-            _ => None,
-        };
-        let target = match target {
-            Value::Immediate(value) => {
-                self.guest_constant(16, value);
-                16
-            }
-            target => self.read(target, 16)?,
-        };
-        self.store64(target, Frame::PC);
-        self.exit_saved(kind, length, constant);
+        let target = self.exit_target(kind, target)?;
+        self.exit_saved(kind, length, target, None);
         Ok(())
+    }
+
+    /// 可衔接出口的常数和不受出口代码改写的 guest GPR 直接留给查表；其余目标
+    /// 先写入 Frame.pc。
+    fn exit_target(&mut self, kind: ExitKind, target: Value) -> Result<ExitTarget, CompileError> {
+        let chainable = Self::chainable(kind);
+        if let Value::Immediate(value) | Value::GuestPc(value) = target {
+            if chainable {
+                return Ok(ExitTarget::Constant(value));
+            }
+            self.guest_constant(16, value);
+            self.store64(16, Frame::PC);
+            return Ok(ExitTarget::Frame);
+        }
+        let register = self.read(target, 16)?;
+        if chainable
+            && target == Value::Register(Register::Gpr(register))
+            && !Self::reserved(register)
+            && !self.aliases.occupied(register)
+        {
+            return Ok(ExitTarget::Register(register));
+        }
+        self.store64(register, Frame::PC);
+        Ok(ExitTarget::Frame)
     }
 
     /// x64rt 的 ISA 切换出口在原生调用内经 Frame 中的入口切换，见 runtime::gate：
@@ -141,38 +150,37 @@ impl Compiler {
         }
     }
 
-    /// 目标已在 Frame.pc；constant 是编译期已知的同一目标。可衔接出口按
-    /// Pc::Target 恢复（目标已提交），出口类型只在回 Rust 时写入。
-    fn exit_saved(&mut self, kind: ExitKind, length: u8, constant: Option<u64>) {
+    /// 可衔接出口按 [`ExitTarget`] 查表，目标已提交时按 Pc::Target 系列恢复；其余出口的
+    /// 目标已在 Frame.pc，出口类型只在回 Rust 时写入。
+    fn exit_saved(
+        &mut self,
+        kind: ExitKind,
+        length: u8,
+        target: ExitTarget,
+        pending: Option<PendingTransfer>,
+    ) {
         self.leave_aliases();
-        let point = if matches!(
-            kind,
-            ExitKind::Jump | ExitKind::Call | ExitKind::Return | ExitKind::Fallthrough
-        ) {
-            Pc::Target
-        } else {
-            Pc::Exit
-        };
-        if point == Pc::Exit {
-            if matches!(kind, ExitKind::AtomicBegin | ExitKind::AtomicComplete) {
-                // 续点属于本产物；跳转表衔接时 Rust 只能按宿主地址找回它。
-                self.code.push_u32(0x1000_0011); // ADR X17, .
-                self.store64(17, Frame::EXIT_CODE);
-            }
-            self.constant(17, kind.encode(length));
-            self.store64(17, Frame::EXIT);
+        if Self::chainable(kind) {
+            self.checkpoint_exit(pending.map_or(target.point(), |pending| Pc::Guest(pending.pc)));
+            self.native_exit(kind, length, target, pending);
+            return;
         }
-        self.checkpoint_exit(point);
-        if point == Pc::Exit
-            && self.native.is_some()
+        debug_assert_eq!(target, ExitTarget::Frame);
+        if matches!(kind, ExitKind::AtomicBegin | ExitKind::AtomicComplete) {
+            // 续点属于本产物；跳转表衔接时 Rust 只能按宿主地址找回它。
+            self.code.push_u32(0x1000_0011); // ADR X17, .
+            self.store64(17, Frame::EXIT_CODE);
+        }
+        self.constant(17, kind.encode(length));
+        self.store64(17, Frame::EXIT);
+        self.checkpoint_exit(Pc::Exit);
+        if self.native.is_some()
             && let Some(door) = Self::gate_door(self.isa, kind)
         {
             dynasm!(self.code; .arch aarch64; ldr x17, [x28, door]; br x17);
-        } else if point == Pc::Exit {
+        } else {
             let stop = self.stop;
             dynasm!(self.code; .arch aarch64; b =>stop);
-        } else {
-            self.native_exit(kind, length, constant);
         }
     }
 }

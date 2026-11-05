@@ -74,15 +74,13 @@ impl RegisterCase {
     }
 
     pub fn commit(artifact: &Artifact) -> usize {
-        // 此片段的乘积写回紧邻出口；前缀ADD的常数只写x20/x22，不写x16。
+        // 此片段的乘积写回紧邻出口。
         artifact
-            .code()
-            .as_chunks::<4>()
-            .0
+            .state_points()
             .iter()
-            .position(|word| u32::from_le_bytes(*word) & 0xffe0_001f == 0xd280_0010)
+            .find(|point| matches!(point.pc, crate::recovery::Pc::TargetConstant(_)))
             .unwrap()
-            * 4
+            .start as usize
     }
 
     pub fn reachable(self, artifact: &Artifact) -> Vec<usize> {

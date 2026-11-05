@@ -171,12 +171,12 @@ fn immediate_nonzero_lane_shifts_have_one_native_data_instruction() {
         let artifact =
             Compiler::compile(Source::new(Isa::X64, 0x8000, bytes).unwrap(), target).unwrap();
         let exit = artifact
-            .code()
-            .as_chunks::<4>()
-            .0
+            .state_points()
             .iter()
-            .position(|word| u32::from_le_bytes(*word) & 0xffe0_001f == 0xd280_0010)
-            .unwrap();
+            .find(|point| matches!(point.pc, shim::recovery::Pc::TargetConstant(_)))
+            .unwrap()
+            .start as usize
+            / 4;
         assert_eq!(exit, 1);
     }
 }

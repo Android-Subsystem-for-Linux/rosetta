@@ -50,7 +50,7 @@ fn ordinary_pairs_keep_one_native_access_and_direct_writeback() {
                 .state_points()
                 .iter()
                 .any(|point| point.start == access + 4
-                    && point.pc == Pc::Guest(4)
+                    && point.pc == Pc::TargetConstant(4)
                     && !point.memory)
         );
     }

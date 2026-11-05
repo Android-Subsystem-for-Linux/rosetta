@@ -41,8 +41,12 @@ fn barriers_keep_all_crm_options_and_real_native_instructions() {
                 .iter()
                 .find(|point| point.start <= 4 && 4 < point.end)
                 .unwrap();
-            // ISB 不再离场：代码修改只在 IC IVAU 处发现。
-            assert_eq!(after.pc, Pc::Guest(0x1004));
+            // ISB 不再离场：代码修改只在 IC IVAU 处发现。DSB 之后先检查暂存的 IC 行。
+            assert!(
+                matches!(after.pc, Pc::Guest(0x1004) | Pc::TargetConstant(0x1004)),
+                "{word:08x} {:?}",
+                after.pc
+            );
         }
     }
 }

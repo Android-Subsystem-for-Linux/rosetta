@@ -13,7 +13,7 @@ mod memory;
 mod registers;
 mod vector;
 
-pub use artifact::{Artifact, GuestPcRelocation, StatePoint};
+pub use artifact::{Artifact, GuestPcRelocation, PcEncoding, StatePoint};
 
 use crate::{
     frontend::{self, DecodeError},

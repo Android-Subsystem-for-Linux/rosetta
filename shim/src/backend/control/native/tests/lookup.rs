@@ -40,12 +40,16 @@ fn direct_exits_index_the_table_with_compile_time_offsets() {
 
 #[test]
 fn every_lookup_word_recovers_the_committed_target_and_live_bank() {
-    for instruction in [0x1400_0004, 0xd65f_03c0] {
+    // B 的常数目标与 RET 的 X30 目标都在查表期间才写入 Frame.pc（未命中时）。
+    for (instruction, pc) in [
+        (0x1400_0004, Pc::TargetConstant(0x1010)),
+        (0xd65f_03c0, Pc::TargetRegister(30)),
+    ] {
         let code = artifact(0x1000, &[instruction]);
         let mut saved = Frame::new(Isa::A64);
         saved.gpr = core::array::from_fn(|index| 0x1000_0000_0000_0000 | index as u64);
         saved.tls = [1, 2, 3, 4];
-        saved.pc = 0x7700; // 出口已写入的目标。
+        saved.pc = 0x7700; // 与目标无关的旧值。
         saved.sp = 0x8800;
         saved.window_base = 0x7f00_0000_0000;
         saved.exit = ExitKind::Syscall.encode(4); // 查表路径不写出口类型。
@@ -70,11 +74,15 @@ fn every_lookup_word_recovers_the_committed_target_and_live_bank() {
                     .unwrap();
                 assert_eq!(
                     (point.pc, point.layout, point.memory),
-                    (Pc::Target, 0, false),
+                    (pc, 0, false),
                     "{instruction:08x} +{offset}"
                 );
                 let recovered = code.recover(offset, &state, &saved, false).unwrap();
-                assert_eq!(recovered.pc, 0x7700);
+                let target = match pc {
+                    Pc::TargetConstant(target) => target,
+                    _ => state.gpr[30],
+                };
+                assert_eq!(recovered.pc, target);
                 assert_eq!(recovered.exit, saved.exit);
                 assert_eq!(recovered.gpr, expected_gpr);
                 assert_eq!(recovered.q, state.q);

@@ -326,7 +326,8 @@ fn inspect_memory(artifact: &shim::backend::Artifact, accesses: usize, call: boo
                 data += 1;
                 push_end = Some(point.end);
             } // STR X17,[X16].
-            [0xf940_0211] => data += 1,          // LDR X17,[X16].
+            [0xf940_0217] => data += 1,          // LDR X23,[X16].
+            [0xf864_6b77] => data += 1,          // LDR X23,[X27,X4].
             [0x08bf_7e1f] if lse => probes += 1, // CASB WZR,WZR,[X16].
             [0x085f_7e00, 0x0811_7e00] if !lse => probes += 1, // LDXRB; STXRB same byte.
             other => panic!("unaccounted memory sequence {other:08x?}"),
@@ -337,7 +338,12 @@ fn inspect_memory(artifact: &shim::backend::Artifact, accesses: usize, call: boo
     let commit = artifact
         .state_points()
         .iter()
-        .find(|point| point.pc == Pc::Target)
+        .find(|point| {
+            matches!(
+                point.pc,
+                Pc::Target | Pc::TargetRegister(_) | Pc::TargetConstant(_)
+            )
+        })
         .unwrap();
     if call {
         assert_eq!(
@@ -371,8 +377,8 @@ fn constant_memory_call_addresses_have_no_runtime_calculation_or_range_branch() 
             .iter()
             .find(|point| point.memory)
             .unwrap();
-        // MOV X16,#0x400; ADD X16,X27,X16; LDR X17,[X16]：普通 load 之前没有围栏。
-        let expected = [0xd280_8010u32, 0x8b10_0370, 0xf940_0211];
+        // MOV X16,#0x400; ADD X16,X27,X16; LDR X23,[X16]：普通 load 之前没有围栏。
+        let expected = [0xd280_8010u32, 0x8b10_0370, 0xf940_0217];
         let words: Vec<_> = artifact.code()[..load.end as usize]
             .as_chunks::<4>()
             .0

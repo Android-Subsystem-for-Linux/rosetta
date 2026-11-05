@@ -28,7 +28,7 @@ fn linear_calls_keep_the_existing_cold_capture() {
     assert!(
         code.state_points()
             .iter()
-            .any(|point| point.pc == Pc::Target)
+            .any(|point| point.pc == Pc::TargetConstant(0x1000))
     );
     let words: Vec<_> = code
         .code()

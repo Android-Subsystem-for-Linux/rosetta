@@ -175,6 +175,7 @@ impl Compiler {
         self.x64_pop_register(instruction, Register::Gpr(5), width, 5)
     }
 
+    /// 栈指针由一条指令提交：`ADD x4` 之前未执行，之后只差目的寄存器的写入。
     fn x64_pop_register(
         &mut self,
         instruction: &Instruction,
@@ -183,46 +184,52 @@ impl Compiler {
         base: u8,
     ) -> Result<(), CompileError> {
         let bytes = width.bits() / 8;
-        self.x64_stack_address(instruction, base, false, bytes);
-        self.x64_stack_read(instruction, bytes);
-        dynasm!(self.code; .arch aarch64; add x16, XSP(base), u32::from(bytes));
-        let mut bindings = vec![Binding {
-            register: Register::Gpr(4),
-            location: Location::Hardware(16),
-        }];
+        self.x64_range_register(instruction, base, ExitKind::X64StackFault);
+        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+        // LDR/LDRH x23, [x27, Xbase]；x23 只是捕获值。
+        self.code.push_u32(
+            (if bytes == 2 { 0x7860_6800 } else { 0xf860_6800 })
+                | (u32::from(base) << 16)
+                | (27 << 5)
+                | 23,
+        );
+        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         if destination == Register::Gpr(4) {
             if width == Width::Half {
                 // 高48位来自推进后的指针，包括低16位的进位。
-                dynasm!(self.code; .arch aarch64; bfi x16, x23, 0, 16);
+                dynasm!(self.code; .arch aarch64;
+                    add x16, XSP(base), u32::from(bytes);
+                    bfi x16, x23, 0, 16;
+                    mov x4, x16);
             } else {
-                dynasm!(self.code; .arch aarch64; mov x16, x23);
+                dynasm!(self.code; .arch aarch64; mov x4, x23);
+            }
+            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+            return Ok(());
+        }
+        let Register::Gpr(original) = destination else {
+            return Err(CompileError::Register);
+        };
+        let location = if width == Width::Half {
+            Location::Partial {
+                hardware: 23,
+                original,
+                shift: 0,
+                width,
             }
         } else {
-            let Register::Gpr(original) = destination else {
-                return Err(CompileError::Register);
-            };
-            bindings.push(Binding {
+            Location::Hardware(23)
+        };
+        dynasm!(self.code; .arch aarch64; add x4, XSP(base), u32::from(bytes));
+        self.x64_stack_checkpoint(
+            instruction,
+            vec![Binding {
                 register: destination,
-                location: if width == Width::Half {
-                    Location::Partial {
-                        hardware: 23,
-                        original,
-                        shift: 0,
-                        width,
-                    }
-                } else {
-                    Location::Hardware(23)
-                },
-            });
-        }
-        self.x64_stack_checkpoint(instruction, bindings.clone());
-        dynasm!(self.code; .arch aarch64; mov x4, x16);
-        bindings.remove(0);
-        self.x64_stack_checkpoint(instruction, bindings);
-        if destination != Register::Gpr(4) {
-            self.write(destination, 23, width)?;
-            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
-        }
+                location,
+            }],
+        );
+        self.write(destination, 23, width)?;
+        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         Ok(())
     }
 

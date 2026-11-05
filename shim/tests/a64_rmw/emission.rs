@@ -90,7 +90,7 @@ fn projected_destination_base_alias_has_only_a_fault_recovery_binding() {
         .iter()
         .find(|point| point.start == access.end)
         .unwrap();
-    assert_eq!(after.pc, Pc::Guest(0x1004));
+    assert_eq!(after.pc, Pc::TargetConstant(0x1004));
     assert!(
         !code.layouts()[after.layout as usize]
             .bindings

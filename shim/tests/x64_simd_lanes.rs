@@ -518,20 +518,20 @@ fn hot_instruction_counts_do_not_depend_on_vector_contents() {
     ] {
         let artifact =
             Compiler::compile(Source::new(Isa::X64, 0x8000, input).unwrap(), target).unwrap();
-        // 掩码的纯计算允许冷恢复前滚；热体仍以第一条出口常数写入为界。
+        // 掩码的纯计算允许冷恢复前滚；热体以出口的第一个原生字为界。
         let exit = artifact
-            .code()
-            .as_chunks::<4>()
-            .0
+            .state_points()
             .iter()
-            .position(|word| u32::from_le_bytes(*word) & 0xffe0_001f == 0xd280_0010)
-            .unwrap();
+            .find(|point| matches!(point.pc, shim::recovery::Pc::TargetConstant(_)))
+            .unwrap()
+            .start as usize
+            / 4;
         assert_eq!(exit, expected);
         assert!(
             artifact
                 .state_points()
                 .iter()
-                .all(|point| matches!(point.pc, Pc::Guest(_) | Pc::Exit | Pc::Target))
+                .all(|point| matches!(point.pc, Pc::Guest(_) | Pc::Exit | Pc::TargetConstant(_)))
         );
     }
 }

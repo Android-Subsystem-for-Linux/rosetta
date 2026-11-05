@@ -198,7 +198,9 @@ fn outlined_record_paths_keep_each_consumers_pc_and_prior_writes() {
             .find(|point| {
                 matches!(
                     point.pc,
-                    crate::recovery::Pc::Exit | crate::recovery::Pc::Target
+                    crate::recovery::Pc::Exit
+                        | crate::recovery::Pc::Target
+                        | crate::recovery::Pc::TargetConstant(_)
                 )
             })
             .unwrap()

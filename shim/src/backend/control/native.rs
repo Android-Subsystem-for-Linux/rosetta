@@ -4,7 +4,7 @@
     reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
 )]
 use crate::{
-    backend::{CompileError, Compiler},
+    backend::{CompileError, Compiler, PcEncoding},
     ir::ExitKind,
     recovery::Pc,
     source::Isa,
@@ -31,22 +31,59 @@ impl NativeLabels {
     }
 }
 
+/// 出口目标此刻所在的位置。后两种只在回 Rust 时写入 Frame.pc。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::backend) enum ExitTarget {
+    Frame,
+    /// 原生寄存器；出口代码不改写它。
+    Register(u8),
+    /// 编译期常数，随产物重定位。
+    Constant(u64),
+}
+
+impl ExitTarget {
+    pub(in crate::backend) fn point(self) -> Pc {
+        match self {
+            Self::Frame => Pc::Target,
+            Self::Register(register) => Pc::TargetRegister(register),
+            Self::Constant(pc) => Pc::TargetConstant(pc),
+        }
+    }
+}
+
+/// x64 动态转移在出口内才提交的部分。查表期间按 `pc` 恢复为转移之前；命中时在
+/// 跳转前、未命中时在规范地址检查后弹栈。目标不规范的 #GP 只可能在未命中时出现
+/// （查表只接受 `2^GUEST_BITS` 以下的目标）。
+#[derive(Clone, Copy)]
+pub(in crate::backend) struct PendingTransfer {
+    pub(in crate::backend) pc: u64,
+    pub(in crate::backend) fault: DynamicLabel,
+    /// RET 弹出的字节数；JMP 为 0。
+    pub(in crate::backend) pop: u32,
+}
+
 impl Compiler {
-    /// 可衔接的出口：目标已写入 Frame.pc（target 为编译期已知时同值），
-    /// 规范现场已恢复。按本 ISA 的 Frame.tables 根两级查表，命中直接跳到目标
-    /// 入口；未命中或根为 0 时才写出口类型回 Rust。全程不改写 NZCV 与向量寄存器，
-    /// 只用 x16/x17。对应 Box64 jump_to_next 的跳转表查找。
-    pub(super) fn native_exit(&mut self, kind: ExitKind, length: u8, target: Option<u64>) {
-        let chainable = self.native.is_some()
-            && matches!(
-                kind,
-                ExitKind::Jump | ExitKind::Call | ExitKind::Return | ExitKind::Fallthrough
-            );
-        if !chainable {
-            self.constant(17, kind.encode(length));
-            self.store64(17, Frame::EXIT);
-            let stop = self.stop;
-            dynasm!(self.code; .arch aarch64; b =>stop);
+    pub(super) fn chainable(kind: ExitKind) -> bool {
+        matches!(
+            kind,
+            ExitKind::Jump | ExitKind::Call | ExitKind::Return | ExitKind::Fallthrough
+        )
+    }
+
+    /// 可衔接出口（[`Self::chainable`]）：规范现场已恢复，目标在 target。按本 ISA 的 Frame.tables 根两级
+    /// 查表，命中直接跳到目标入口；未命中或根为 0 时才写 Frame.pc 与出口类型回
+    /// Rust。全程不改写 NZCV 与向量寄存器，只用 x16/x17。对应 Box64 jump_to_next
+    /// 的跳转表查找。
+    pub(super) fn native_exit(
+        &mut self,
+        kind: ExitKind,
+        length: u8,
+        target: ExitTarget,
+        pending: Option<PendingTransfer>,
+    ) {
+        if self.native.is_none() {
+            self.finish_transfer(target, pending);
+            self.leave_with(kind, length);
             return;
         }
         if self.isa == Isa::X64 && self.x64_deferred_dirty {
@@ -61,43 +98,95 @@ impl Compiler {
         self.load64(17, Frame::TABLES + 8 * Frame::isa_index(self.isa) as u32);
         dynasm!(self.code; .arch aarch64; cbz x17, =>miss);
         match target {
-            Some(pc) if pc >> JumpLayout::GUEST_BITS == 0 => {
-                self.constant(16, JumpLayout::root_index(pc) as u64 * 8);
-                dynasm!(self.code; .arch aarch64; ldr x17, [x17, x16]; cbz x17, =>miss);
-                self.constant(16, JumpLayout::leaf_index(self.isa, pc) as u64 * 8);
-                dynasm!(self.code; .arch aarch64; ldr x17, [x17, x16]; cbz x17, =>miss);
+            ExitTarget::Constant(pc) if pc >> JumpLayout::GUEST_BITS == 0 => {
+                for encoding in [PcEncoding::RootSlot, PcEncoding::LeafSlot(self.isa)] {
+                    self.relocated_constant(16, pc, encoding);
+                    dynasm!(self.code; .arch aarch64; ldr x17, [x17, x16]; cbz x17, =>miss);
+                }
             }
-            Some(_) => dynasm!(self.code; .arch aarch64; b =>miss),
-            None => {
-                let (guest, root_shift, root_bits) = (
-                    JumpLayout::GUEST_BITS,
+            ExitTarget::Constant(_) => dynasm!(self.code; .arch aarch64; b =>miss),
+            ExitTarget::Register(register) => {
+                dynasm!(self.code; .arch aarch64;
+                    lsr x16, X(register), JumpLayout::GUEST_BITS;
+                    cbnz x16, =>miss);
+                self.table_level(
+                    register,
                     JumpLayout::ROOT_SHIFT,
                     JumpLayout::ROOT_BITS,
+                    miss,
                 );
-                let (leaf_shift, leaf_bits) = (
+                self.table_level(
+                    register,
                     JumpLayout::leaf_shift(self.isa),
                     JumpLayout::leaf_bits(self.isa),
+                    miss,
                 );
-                // x64 的 x23 在出口是空闲 scratch：PC 只读一次，x16 作索引。
-                // A64 的 x23 是 guest 寄存器，仍需逐段重读 Frame.pc。
-                let pc = if self.isa == Isa::X64 { 23 } else { 16 };
-                self.load64(pc, Frame::PC);
-                dynasm!(self.code; .arch aarch64; lsr x16, X(pc), guest; cbnz x16, =>miss);
-                if self.isa == Isa::A64 {
-                    self.load64(16, Frame::PC);
-                }
+            }
+            ExitTarget::Frame => {
+                // Frame.pc 每级重读：x16/x17 之外没有可用的原生寄存器。
+                self.load64(16, Frame::PC);
                 dynasm!(self.code; .arch aarch64;
-                    ubfx x16, X(pc), root_shift, root_bits;
-                    ldr x17, [x17, x16, lsl 3]; cbz x17, =>miss);
-                if self.isa == Isa::A64 {
-                    self.load64(16, Frame::PC);
-                }
-                dynasm!(self.code; .arch aarch64;
-                    ubfx x16, X(pc), leaf_shift, leaf_bits;
-                    ldr x17, [x17, x16, lsl 3]; cbz x17, =>miss);
+                    lsr x16, x16, JumpLayout::GUEST_BITS;
+                    cbnz x16, =>miss);
+                self.load64(16, Frame::PC);
+                self.table_level(16, JumpLayout::ROOT_SHIFT, JumpLayout::ROOT_BITS, miss);
+                self.load64(16, Frame::PC);
+                self.table_level(
+                    16,
+                    JumpLayout::leaf_shift(self.isa),
+                    JumpLayout::leaf_bits(self.isa),
+                    miss,
+                );
             }
         }
+        if let Some(pending) = pending {
+            self.commit_transfer(target, pending);
+        }
         dynasm!(self.code; .arch aarch64; br x17; =>miss);
+        self.finish_transfer(target, pending);
+        self.leave_with(kind, length);
+    }
+
+    /// x16 = pc 的一级索引，x17 = 该级表项；表项为 0 时转 miss。
+    fn table_level(&mut self, pc: u8, shift: u32, bits: u32, miss: DynamicLabel) {
+        dynasm!(self.code; .arch aarch64;
+            ubfx x16, X(pc), shift, bits;
+            ldr x17, [x17, x16, lsl 3];
+            cbz x17, =>miss);
+    }
+
+    fn commit_transfer(&mut self, target: ExitTarget, pending: PendingTransfer) {
+        // 一条 ADD 提交弹栈；RET imm16 的大位移先装入 x16（此时只剩 x17 有用）。
+        if pending.pop >= 4096 {
+            self.constant(16, u64::from(pending.pop));
+            dynasm!(self.code; .arch aarch64; add x4, x4, x16);
+        } else if pending.pop != 0 {
+            dynasm!(self.code; .arch aarch64; add x4, x4, pending.pop);
+        }
+        self.checkpoint_raw(target.point(), 0, false);
+    }
+
+    /// 回 Rust 前完成转移：规范地址检查、弹栈，再把寄存器或常数目标写入 Frame.pc。
+    fn finish_transfer(&mut self, target: ExitTarget, pending: Option<PendingTransfer>) {
+        if let Some(pending) = pending {
+            let ExitTarget::Register(register) = target else {
+                unreachable!("pending x64 transfer has a register target");
+            };
+            self.checkpoint_raw(Pc::Guest(pending.pc), 0, false);
+            self.x64_canonical_register(register, pending.fault);
+            self.commit_transfer(target, pending);
+        }
+        match target {
+            ExitTarget::Frame => {}
+            ExitTarget::Register(register) => self.store64(register, Frame::PC),
+            ExitTarget::Constant(pc) => {
+                self.guest_constant(16, pc);
+                self.store64(16, Frame::PC);
+            }
+        }
+    }
+
+    fn leave_with(&mut self, kind: ExitKind, length: u8) {
         self.constant(17, kind.encode(length));
         self.store64(17, Frame::EXIT);
         let stop = self.stop;

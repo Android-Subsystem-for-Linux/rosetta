@@ -69,11 +69,11 @@ fn cache_operands_are_gprs_or_xzr_and_only_actual_access_is_marked_memory() {
                 .unwrap();
             assert_eq!(
                 after.pc,
-                Pc::Guest(if kind == CacheOp::InvalidateInstruction {
-                    PC
+                if kind == CacheOp::InvalidateInstruction {
+                    Pc::Guest(PC)
                 } else {
-                    PC + 4
-                })
+                    Pc::TargetConstant(PC + 4)
+                }
             );
             assert!(!after.memory);
         }
