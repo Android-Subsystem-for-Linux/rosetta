@@ -40,8 +40,6 @@ pub struct X64BridgeRecord {
     /// SysV x86-64 被调用方保存的 GPR，次序见 [`Self::CALLEE_SAVED`]；末项不用。调用方
     /// 保存的 GPR 与 Box64 `call_n` 一样取 A64 函数返回时的值。
     pub gpr: [u64; 8],
-    /// Frame.q 的 x64 布局：XMM0–15 与 YMM0–15 的高 128 位。
-    pub q: [[u8; 16]; 32],
     /// Frame 的 [`Frame::X64_SESSION`] 字节；只在会话离开 Frame 后（runtime 的 `Gate::park`）有效。
     pub session: [u8; (Frame::X64_SESSION_END - Frame::X64_SESSION) as usize],
 }
@@ -53,7 +51,6 @@ impl X64BridgeRecord {
     pub const FPSR: usize = offset_of!(Self, fpsr);
     pub const SEGMENTS: usize = offset_of!(Self, segments);
     pub const GPR: usize = offset_of!(Self, gpr);
-    pub const Q: usize = offset_of!(Self, q);
     pub const SESSION: usize = offset_of!(Self, session);
     pub const SIZE: usize = size_of::<Self>();
     /// RBX、RSP、RBP、R12–R15。
@@ -200,7 +197,8 @@ impl Frame {
     }
 
     /// bridge 直接调用从 A64 返回：x0/x1 是 RAX/RDX（与 Box64 `call_n` 相同），被调用方
-    /// 保存的 GPR 取自记录，其余 GPR 保持 A64 返回时的值；A64 x19–x22 按 AAPCS64 保持了
+    /// 保存的 GPR 取自记录，其余 GPR 与全部向量寄存器保持 A64 返回时的值（SysV 中它们
+    /// 都由调用方保存）；A64 x19–x22 按 AAPCS64 保持了
     /// x64 的延迟标志记录。x64 会话仍在 Frame 中时原样保留，否则从记录恢复。
     pub fn finish_x64_bridge(&mut self, record: &X64BridgeRecord) {
         use zerocopy::IntoBytes;
@@ -214,6 +212,7 @@ impl Frame {
         gpr.copy_from_slice(&self.gpr[..16]);
         let deferred = [self.gpr[19], self.gpr[20], self.gpr[21], self.gpr[22]];
         let tpidr = [self.tls[0], self.tls[1]];
+        let q = self.q;
         self.reset(Isa::X64);
         self.tls = [tpidr[0], tpidr[1], record.segments[0], record.segments[1]];
         for (slot, &index) in X64BridgeRecord::CALLEE_SAVED.iter().enumerate() {
@@ -226,7 +225,7 @@ impl Frame {
         self.flags = record.flags;
         self.fpcr = record.fpcr;
         self.fpsr = record.fpsr;
-        self.q = record.q;
+        self.q = q;
         self.as_mut_bytes()[session].copy_from_slice(live.as_ref().unwrap_or(&record.session));
     }
 
@@ -388,8 +387,6 @@ mod tests {
         record.flags = 0x246;
         record.segments = [0x5555, 0x6666];
         record.gpr = core::array::from_fn(|slot| 0x100 + slot as u64);
-        record.q[3] = [3; 16];
-        record.q[19] = [19; 16];
         let mut owner = Frame::new(Isa::X64);
         owner.x64rt = 0x8000;
         owner.mxcsr = 0x9fc0;
@@ -404,6 +401,7 @@ mod tests {
             frame.gpr[1] = 43;
             frame.gpr[19..23].copy_from_slice(&[9, 8, 7, 6]);
             frame.tls = [1, 2, 0, 0];
+            frame.q[3] = [3; 16];
             frame.sp = 0x7000;
             if live {
                 frame.x64rt = 0x9000;
@@ -420,7 +418,7 @@ mod tests {
         assert_eq!(frame.gpr[11..16], [0x20b, 0x103, 0x104, 0x105, 0x106]);
         assert_eq!(frame.deferred, [9, 8, 7, 6]);
         assert_eq!(frame.tls, [1, 2, 0x5555, 0x6666]);
-        assert_eq!((frame.q[3], frame.q[19]), ([3; 16], [19; 16]));
+        assert_eq!(frame.q[3], [3; 16], "vectors keep the A64 return values");
         assert_eq!((frame.x64rt, frame.mxcsr), (0x8000, 0x9fc0));
         let frame = returned(true);
         assert_eq!(frame.x64rt, 0x9000, "live session stays in the Frame");
