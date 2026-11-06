@@ -10,7 +10,8 @@ pub(super) fn shift(
     let bits = width * 8;
     let count = (count & if bits == 64 { 63 } else { 31 }) as u32;
     if count == 0 {
-        return (left, flags);
+        // 32 位寄存器目的即使计数为零也清高半部；窄宽度保持合并。
+        return (if width == 4 { left & 0xffff_ffff } else { left }, flags);
     }
     let mask = mask(width);
     let sign = 1u64 << (bits - 1);

@@ -27,7 +27,8 @@ impl Compiler {
         match destination {
             Operand::Value(Value::Register(register)) => {
                 let done = self.code.new_dynamic_label();
-                self.x64_double_shift_count(count, width, done)?;
+                self.x64_double_shift_count_value(count, width)?;
+                self.x64_zero_count(instruction, 24, Some(register), width, done)?;
                 let source = self.read(Value::Register(source), 25)?;
                 if source != 25 {
                     dynasm!(self.code; .arch aarch64; mov x25, X(source));
@@ -79,17 +80,6 @@ impl Compiler {
             }
             _ => return Err(CompileError::Register),
         }
-        Ok(())
-    }
-
-    fn x64_double_shift_count(
-        &mut self,
-        count: Value,
-        width: Width,
-        done: DynamicLabel,
-    ) -> Result<(), CompileError> {
-        self.x64_double_shift_count_value(count, width)?;
-        self.zero_condition(24, false, false, done);
         Ok(())
     }
 

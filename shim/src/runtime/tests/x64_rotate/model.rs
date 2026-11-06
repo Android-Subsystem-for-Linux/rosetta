@@ -10,7 +10,8 @@ pub(super) fn rotate(
     let bits = (width * 8) as u32;
     let raw = (count & if bits == 64 { 63 } else { 31 }) as u32;
     if raw == 0 {
-        return (left, flags);
+        // 32 位寄存器目的即使计数为零也清高半部；窄宽度保持合并。
+        return (if bits == 32 { left & 0xffff_ffff } else { left }, flags);
     }
     let carry_form = matches!(kind, RotateKind::CarryLeft | RotateKind::CarryRight);
     let count = if carry_form && bits < 32 {

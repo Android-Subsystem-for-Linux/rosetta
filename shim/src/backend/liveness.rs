@@ -2,8 +2,9 @@
 //! 其写入不进入延迟记录。这类指令仍按原语义计算目的，只是不再维护 x19–x22。
 //!
 //! 读取一律向上近似：任何可能存在外部效果或无法分类的指令都视为读取全部标志，
-//! 因此前面最近的写入不会被错误地省略。写入只列出实现确实覆盖的位：少列只会
-//! 让更多写入保留记录，多列则会让更早仍被需要的标志被误删。
+//! 因此前面最近的写入不会被错误地省略。`writes` 是可能写入的位，决定本条自身
+//! 的记录能否省略；`kills` 只列每次执行都必然覆盖的位，决定更早的写入是否被
+//! 覆盖。计数可能为零的移位与旋转不改标志，因此只有 `writes` 没有 `kills`。
 
 use super::Compiler;
 use crate::ir::*;
@@ -17,25 +18,43 @@ const SF: u8 = 1 << 4;
 const OF: u8 = 1 << 5;
 const ALL: u8 = CF | PF | AF | ZF | SF | OF;
 
-/// 一次写入覆盖的标志位；读取为可能被读取的标志位。
 #[derive(Clone, Copy)]
 struct Effect {
     writes: u8,
+    kills: u8,
     reads: u8,
 }
 
 impl Effect {
     const NONE: Self = Self {
         writes: 0,
+        kills: 0,
         reads: 0,
     };
     /// 无法分类、可能产生外部效果或可能故障：不删任何活跃性，也不参与省略。
     const OPAQUE: Self = Self {
         writes: 0,
+        kills: 0,
         reads: ALL,
     };
     const fn writes(writes: u8) -> Self {
-        Self { writes, reads: 0 }
+        Self {
+            writes,
+            kills: writes,
+            reads: 0,
+        }
+    }
+    /// 计数在运行时才知道是否为零：可能写入，但不覆盖更早的写入。
+    const fn counted(writes: u8, count: Value, mask: u64) -> Self {
+        match count {
+            Value::Immediate(count) if count & mask == 0 => Self::NONE,
+            Value::Immediate(_) => Self::writes(writes),
+            _ => Self {
+                writes,
+                kills: 0,
+                reads: 0,
+            },
+        }
     }
 }
 
@@ -52,7 +71,7 @@ impl Compiler {
             for position in (0..instructions.len()).rev() {
                 let effect = Self::x64_flag_effect(&instructions[position].operation);
                 let live_out = Self::x64_live_out(&instructions[position], &index, &live_in);
-                let next = (live_out & !effect.writes) | effect.reads;
+                let next = (live_out & !effect.kills) | effect.reads;
                 if next != live_in[position] {
                     live_in[position] = next;
                     changed = true;
@@ -123,32 +142,40 @@ impl Compiler {
             },
             X64Shift {
                 destination: Operand::Value(_),
-                count: Value::Immediate(_) | Value::Register(_),
+                count: count @ (Value::Immediate(_) | Value::Register(_)),
+                width,
                 ..
             } => {
                 // SHL/SHR/SAR 不定义 AF；少列只会让保留更多。
-                Effect::writes(CF | PF | ZF | SF | OF)
+                Effect::counted(CF | PF | ZF | SF | OF, *count, Self::x64_count_mask(*width))
             }
             X64Rotate {
                 kind,
                 destination: Operand::Value(_),
-                ..
+                count,
+                width,
             } => {
-                // 旋转只替换 CF/OF，其余标志从旧记录原样保留，因此必须算作读取。
-                let preserved = PF | AF | ZF | SF;
-                let reads = match kind {
-                    RotateKind::Left | RotateKind::Right => preserved,
-                    RotateKind::CarryLeft | RotateKind::CarryRight => preserved | CF,
+                // 旋转只替换 CF/OF，其余标志原样穿过：它们是否活跃完全由后继决定。
+                // 通过 CF 的窄旋转按位宽+1 取模，有效计数为零时同样不改标志。
+                let mut effect = match (kind, *count, width) {
+                    (
+                        RotateKind::CarryLeft | RotateKind::CarryRight,
+                        Value::Immediate(count),
+                        Width::Byte | Width::Half,
+                    ) if (count & 31) % (u64::from(width.bits()) + 1) == 0 => Effect::NONE,
+                    _ => Effect::counted(CF | OF, *count, Self::x64_count_mask(*width)),
                 };
-                Effect {
-                    writes: CF | OF,
-                    reads,
+                if matches!(kind, RotateKind::CarryLeft | RotateKind::CarryRight) {
+                    effect.reads = CF;
                 }
+                effect
             }
             X64DoubleShift {
                 destination: Operand::Value(_),
+                count,
+                width,
                 ..
-            } => Effect::writes(CF | PF | ZF | SF | OF),
+            } => Effect::counted(CF | PF | ZF | SF | OF, *count, Self::x64_count_mask(*width)),
             X64CarryBinary {
                 destination,
                 left,
@@ -156,6 +183,7 @@ impl Compiler {
                 ..
             } if register(destination) && register(left) && register(right) => Effect {
                 writes: ALL,
+                kills: ALL,
                 reads: CF,
             },
             X64Multiply { left, right, .. } if register(left) && register(right) => {
@@ -171,6 +199,7 @@ impl Compiler {
             } => Effect::writes(CF),
             X64Set { condition, .. } => Effect {
                 writes: 0,
+                kills: 0,
                 reads: Self::x64_flag_mask_for(*condition),
             },
             X64Cmov {
@@ -179,10 +208,12 @@ impl Compiler {
                 ..
             } => Effect {
                 writes: 0,
+                kills: 0,
                 reads: Self::x64_flag_mask_for(*condition),
             },
             X64PushFlags { .. } => Effect {
                 writes: 0,
+                kills: 0,
                 reads: ALL,
             },
             Exit {
@@ -191,6 +222,7 @@ impl Compiler {
                 ..
             } => Effect {
                 writes: 0,
+                kills: 0,
                 reads: condition.map_or(0, |condition| match condition {
                     Condition::X64(code) => Self::x64_flag_mask_for(code),
                     // Zero/Bit 读取的是寄存器或立即数，A64 条件读取 NZCV。
@@ -235,6 +267,15 @@ impl Compiler {
         }
     }
 
+    /// x86 先把移位与旋转计数截成 5 位（64 位操作数为 6 位）。
+    pub(super) const fn x64_count_mask(width: Width) -> u64 {
+        if matches!(width, Width::Double) {
+            63
+        } else {
+            31
+        }
+    }
+
     fn x64_flag_mask_for(condition: u8) -> u8 {
         match condition & 15 {
             0 | 1 => OF,
@@ -273,6 +314,12 @@ impl Compiler {
                 ..
             } => plain(register),
             Operation::X64Shift {
+                destination: Operand::Value(Value::Register(register)),
+                count,
+                ..
+            }
+            | Operation::X64Rotate {
+                kind: RotateKind::Left | RotateKind::Right,
                 destination: Operand::Value(Value::Register(register)),
                 count,
                 ..

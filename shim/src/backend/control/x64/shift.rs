@@ -48,15 +48,19 @@ impl Compiler {
         }
         let done = self.code.new_dynamic_label();
         if let Value::Immediate(count) = count {
-            // 立即数计数在编译时取模；为零时本指令不改写目的与标志。
-            let count = count & if width == Width::Double { 63 } else { 31 };
+            // 立即数计数在编译时取模；为零时本指令不改写标志，32 位目的仍清高半部。
+            let count = count & Self::x64_count_mask(width);
             if count == 0 {
+                self.x64_zero_extend_word(destination, width)?;
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
                 return Ok(());
             }
             self.constant(20, count);
         } else {
-            self.x64_shift_count(count, width, done)?;
+            let count = self.read(count, 16)?;
+            let mask = Self::x64_count_mask(width) as u32;
+            dynasm!(self.code; .arch aarch64; and w16, W(count), mask);
+            self.x64_zero_count(instruction, 16, Some(destination), width, done)?;
             dynasm!(self.code; .arch aarch64; mov w20, w16);
         }
         let left = self.read(Value::Register(destination), 19)?;
@@ -126,26 +130,20 @@ impl Compiler {
         let Register::Gpr(target) = destination else {
             return Err(CompileError::Register);
         };
-        let count_mask = match width {
-            Width::Byte => 7,
-            Width::Half => 15,
-            Width::Word => 31,
-            Width::Double => 63,
-        };
-        let (immediate, done) = match count {
+        // LSLV/LSRV/ASRV 按 32/64 取模，与 x86 的 5/6 位计数截断相同；计数为零时
+        // W 形式仍清高半部。窄宽度先取出值，最多 31 位的移位在 32 位内完成。
+        let mut variable = 17;
+        let immediate = match count {
             Value::Immediate(value) => {
-                let value = value & count_mask;
+                let value = value & Self::x64_count_mask(width);
                 if value == 0 {
-                    return Ok(());
+                    return self.x64_zero_extend_word(destination, width);
                 }
-                (Some(value as u32), None)
+                Some(value as u32)
             }
             Value::Register(register) => {
-                let register = self.read(Value::Register(register), 17)?;
-                dynasm!(self.code; .arch aarch64; and w17, W(register), count_mask as u32);
-                let done = self.code.new_dynamic_label();
-                self.zero_condition(17, false, false, done);
-                (None, Some(done))
+                variable = self.read(Value::Register(register), 17)?;
+                None
             }
             _ => return Err(CompileError::Register),
         };
@@ -176,10 +174,10 @@ impl Compiler {
                 dynasm!(self.code; .arch aarch64; lsl W(value), W(value), count)
             }
             (ShiftKind::Left, None, true) => {
-                dynasm!(self.code; .arch aarch64; lslv X(value), X(value), x17)
+                dynasm!(self.code; .arch aarch64; lslv X(value), X(value), X(variable))
             }
             (ShiftKind::Left, None, false) => {
-                dynasm!(self.code; .arch aarch64; lslv W(value), W(value), w17)
+                dynasm!(self.code; .arch aarch64; lslv W(value), W(value), W(variable))
             }
             (ShiftKind::Right, Some(count), true) => {
                 dynasm!(self.code; .arch aarch64; lsr X(value), X(value), count)
@@ -188,10 +186,10 @@ impl Compiler {
                 dynasm!(self.code; .arch aarch64; lsr W(value), W(value), count)
             }
             (ShiftKind::Right, None, true) => {
-                dynasm!(self.code; .arch aarch64; lsrv X(value), X(value), x17)
+                dynasm!(self.code; .arch aarch64; lsrv X(value), X(value), X(variable))
             }
             (ShiftKind::Right, None, false) => {
-                dynasm!(self.code; .arch aarch64; lsrv W(value), W(value), w17)
+                dynasm!(self.code; .arch aarch64; lsrv W(value), W(value), W(variable))
             }
             (ShiftKind::Arithmetic, Some(count), true) => {
                 dynasm!(self.code; .arch aarch64; asr X(value), X(value), count)
@@ -200,31 +198,54 @@ impl Compiler {
                 dynasm!(self.code; .arch aarch64; asr W(value), W(value), count)
             }
             (ShiftKind::Arithmetic, None, true) => {
-                dynasm!(self.code; .arch aarch64; asrv X(value), X(value), x17)
+                dynasm!(self.code; .arch aarch64; asrv X(value), X(value), X(variable))
             }
             (ShiftKind::Arithmetic, None, false) => {
-                dynasm!(self.code; .arch aarch64; asrv W(value), W(value), w17)
+                dynasm!(self.code; .arch aarch64; asrv W(value), W(value), W(variable))
             }
         }
         if narrow {
             self.write(destination, 16, width)?;
         }
-        if let Some(done) = done {
-            self.code.dynamic_label(done);
-        }
         Ok(())
     }
 
-    fn x64_shift_count(
+    /// 计数为零时跳到 `done` 且不改标志。32 位寄存器目的在该路径上仍写回低半部并
+    /// 清高半部（同 Box64 与硬件），这条写入就是零计数路径的提交指令。
+    pub(super) fn x64_zero_count(
         &mut self,
-        count: Value,
+        instruction: &Instruction,
+        count: u8,
+        destination: Option<Register>,
         width: Width,
-        zero: DynamicLabel,
+        done: DynamicLabel,
     ) -> Result<(), CompileError> {
-        let count = self.read(count, 16)?;
-        let mask = if width == Width::Double { 63 } else { 31 };
-        dynasm!(self.code; .arch aarch64; and w16, W(count), mask);
-        self.zero_condition(16, false, false, zero);
+        let Some(destination) = destination.filter(|_| width == Width::Word) else {
+            self.zero_condition(count, false, false, done);
+            return Ok(());
+        };
+        let work = self.code.new_dynamic_label();
+        self.zero_condition(count, false, true, work);
+        self.x64_zero_extend_word(destination, width)?;
+        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        dynasm!(self.code; .arch aarch64; b =>done; =>work);
+        let preserve = self.layout(Layout {
+            preserve_deferred: true,
+            ..Layout::default()
+        });
+        self.checkpoint(Pc::Guest(instruction.pc), preserve, false);
+        Ok(())
+    }
+
+    pub(super) fn x64_zero_extend_word(
+        &mut self,
+        destination: Register,
+        width: Width,
+    ) -> Result<(), CompileError> {
+        if width == Width::Word {
+            let value = self.read(Value::Register(destination), 17)?;
+            self.write(destination, value, Width::Word)?;
+        }
         Ok(())
     }
 

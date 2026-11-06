@@ -40,9 +40,12 @@ impl Compiler {
         count: Value,
         width: Width,
     ) -> Result<(), CompileError> {
+        if self.x64_flags_dead {
+            return self.x64_rotate_dead(kind, destination, count, width);
+        }
         let done = self.code.new_dynamic_label();
         self.x64_rotate_count_value(kind, count, width)?;
-        self.zero_condition(25, false, false, done);
+        self.x64_zero_count(instruction, 25, Some(destination), width, done)?;
         if matches!(kind, RotateKind::CarryLeft | RotateKind::CarryRight) {
             self.zero_condition(24, false, false, done);
         }
@@ -57,6 +60,79 @@ impl Compiler {
         self.known_flags = None;
         self.x64_commit(instruction, &[(destination, 21, width)])?;
         self.code.dynamic_label(done);
+        Ok(())
+    }
+
+    /// CF/OF 已死的普通旋转只改目的。RORV 按 32/64 取模，与 x86 的计数截断一致，
+    /// 计数为零时 W 形式仍清高半部；窄宽度先把值复制满 32 位，任意计数的 32 位旋转
+    /// 都等价于按原宽度旋转。向左旋转取反计数后用 ROR。
+    fn x64_rotate_dead(
+        &mut self,
+        kind: RotateKind,
+        destination: Register,
+        count: Value,
+        width: Width,
+    ) -> Result<(), CompileError> {
+        let Register::Gpr(target) = destination else {
+            return Err(CompileError::Register);
+        };
+        let bits = u64::from(width.bits());
+        let mut variable = 17;
+        let right = match count {
+            Value::Immediate(value) => {
+                let amount = (value & Self::x64_count_mask(width)) % bits;
+                if amount == 0 {
+                    return self.x64_zero_extend_word(destination, width);
+                }
+                Some(if kind == RotateKind::Left {
+                    bits - amount
+                } else {
+                    amount
+                } as u32)
+            }
+            Value::Register(register) => {
+                variable = self.read(Value::Register(register), 17)?;
+                if kind == RotateKind::Left {
+                    dynasm!(self.code; .arch aarch64; neg w17, W(variable));
+                    variable = 17;
+                }
+                None
+            }
+            _ => return Err(CompileError::Register),
+        };
+        let value = match width {
+            Width::Byte => {
+                dynasm!(self.code; .arch aarch64;
+                    and w16, W(target), 0xff;
+                    orr w16, w16, w16, LSL 8;
+                    orr w16, w16, w16, LSL 16
+                );
+                16
+            }
+            Width::Half => {
+                dynasm!(self.code; .arch aarch64;
+                    and w16, W(target), 0xffff;
+                    orr w16, w16, w16, LSL 16
+                );
+                16
+            }
+            Width::Word | Width::Double => target,
+        };
+        match (width, right) {
+            (Width::Double, Some(right)) => {
+                dynasm!(self.code; .arch aarch64; ror X(value), X(value), right)
+            }
+            (Width::Double, None) => {
+                dynasm!(self.code; .arch aarch64; rorv X(value), X(value), X(variable))
+            }
+            (_, Some(right)) => {
+                dynasm!(self.code; .arch aarch64; ror W(value), W(value), right % 32)
+            }
+            (_, None) => dynasm!(self.code; .arch aarch64; rorv W(value), W(value), W(variable)),
+        }
+        if value != target {
+            self.write(destination, value, width)?;
+        }
         Ok(())
     }
 

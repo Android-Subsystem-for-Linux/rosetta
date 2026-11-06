@@ -181,6 +181,10 @@ fn zero_count_preserves_an_incoming_deferred_record() {
                 ];
                 let mut expected = before.clone();
                 expected.materialize_flags().unwrap();
+                if width == 4 {
+                    // 32 位寄存器目的即使计数为零也清高半部。
+                    expected.gpr[0] &= 0xffff_ffff;
+                }
                 expected = finish(expected, bytes.len());
                 let mut state = before;
                 assert_eq!(

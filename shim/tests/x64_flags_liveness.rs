@@ -106,3 +106,33 @@ fn dead_shift_uses_the_immediate_form() {
         "{words:#x?}"
     );
 }
+
+#[test]
+fn a_shift_by_cl_does_not_hide_an_earlier_writer() {
+    // ADD rax,rbx；SHL rdx,cl；JC 远处。CL 可能为零，SHL 不一定覆盖 CF，ADD 必须保留记录。
+    let code = [
+        0x48, 0x01, 0xd8, // add rax,rbx
+        0x48, 0xd3, 0xe2, // shl rdx,cl
+        0x72, 0x40, // jc
+    ];
+    let words = words(&compile(&code));
+    assert_eq!(
+        &words[..3],
+        &[0xaa00_03f3, 0xaa03_03f4, 0xab14_0275],
+        "{words:#x?}"
+    );
+}
+
+#[test]
+fn dead_rotate_is_a_single_ror() {
+    // ROL rax,13；ADD rbx,rcx；JMP 远处：旋转的 CF/OF 被 ADD 覆盖。
+    let code = [
+        0x48, 0xc1, 0xc0, 0x0d, // rol rax,13
+        0x48, 0x01, 0xcb, // add rbx,rcx
+        0xe9, 0x00, 0x10, 0x00, 0x00, // jmp
+    ];
+    let words = words(&compile(&code));
+    // ROR X0,X0,#51 是 EXTR X0,X0,X0,#51。
+    assert_eq!(words[0], 0x93c0_cc00, "{words:#x?}");
+    assert!(!writes_deferred(words[0]));
+}

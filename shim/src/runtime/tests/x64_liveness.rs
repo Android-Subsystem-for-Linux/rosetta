@@ -106,3 +106,128 @@ fn a_dead_writer_before_a_fallthrough_exit_is_not_elided() {
     // 5+1=6：低字节只有一个 1 位，PF 置位；无低半字节进位，AF 清。
     assert_eq!(state.flags, 0x200 | 0x4);
 }
+
+/// `ADD RAX,RBX`（进位）后接 `bytes`，再接 `JC +0x400`：零计数的移位与旋转不改
+/// 标志，JC 必须看到 ADD 的 CF。返回跳转是否发生与执行后的现场。
+fn carry_survives(middle: &[u8], rcx: u64) -> (bool, Frame) {
+    let mut fixture = Fixture::new(CAPACITY);
+    let mut bytes = vec![0x48, 0x01, 0xd8];
+    bytes.extend_from_slice(middle);
+    let jump = PC + bytes.len() as u64 + 6;
+    bytes.extend_from_slice(&[0x0f, 0x82, 0x00, 0x04, 0x00, 0x00]);
+    let code = fixture.code(PC, &bytes);
+    let mut state = fixture.state(PC, STACK);
+    state.gpr[0] = u64::MAX;
+    state.gpr[3] = 1;
+    state.gpr[1] = rcx;
+    state.gpr[2] = 0xdead_beef_1234_5678;
+    state.flags = 0x200;
+    let stop = fixture.execute(&code, &mut state);
+    let taken = stop == Stop::Boundary(ExitKind::Jump);
+    if taken {
+        assert_eq!(state.pc, jump + 0x400);
+    }
+    (taken, state)
+}
+
+#[test]
+fn a_zero_count_shift_or_rotate_keeps_the_earlier_carry() {
+    for (name, middle, rcx) in [
+        ("shl rdx,cl", &[0x48, 0xd3, 0xe2][..], 0x40),
+        ("sar rdx,cl", &[0x48, 0xd3, 0xfa][..], 0),
+        ("rol rdx,cl", &[0x48, 0xd3, 0xc2][..], 0x40),
+        ("shld rdx,rax,cl", &[0x48, 0x0f, 0xa5, 0xc2][..], 0),
+    ] {
+        let (taken, state) = carry_survives(middle, rcx);
+        assert!(taken, "{name}: JC must see ADD's carry");
+        assert_eq!(state.gpr[2], 0xdead_beef_1234_5678, "{name}");
+    }
+}
+
+#[test]
+fn a_zero_count_on_a_32_bit_register_still_clears_the_upper_half() {
+    for (name, middle) in [
+        ("shl edx,0", &[0xc1, 0xe2, 0x00][..]),
+        ("shl edx,cl", &[0xd3, 0xe2][..]),
+        ("rol edx,cl", &[0xd3, 0xc2][..]),
+        ("shrd edx,eax,cl", &[0x0f, 0xad, 0xc2][..]),
+    ] {
+        let (taken, state) = carry_survives(middle, 0);
+        assert!(taken, "{name}: flags are unchanged");
+        assert_eq!(state.gpr[2], 0x1234_5678, "{name}");
+    }
+}
+
+/// `bytes` 之后接 `ADD RBX,RCX` 与块出口：前面的移位/旋转标志被完整覆盖，走省略路径。
+fn dead_result(bytes: &[u8], rax: u64, rcx: u64) -> u64 {
+    let mut fixture = Fixture::new(CAPACITY);
+    let mut code = bytes.to_vec();
+    code.extend_from_slice(&[0x48, 0x01, 0xcb]);
+    let code = fixture.code(PC, &code);
+    let mut state = fixture.state(PC, STACK);
+    state.gpr[0] = rax;
+    state.gpr[1] = rcx;
+    state.gpr[3] = 1;
+    assert_eq!(
+        fixture.execute(&code, &mut state),
+        Stop::Boundary(ExitKind::Fallthrough)
+    );
+    assert_eq!(state.gpr[3], 1 + rcx);
+    state.gpr[0]
+}
+
+#[test]
+fn an_elided_narrow_shift_masks_the_count_to_five_bits() {
+    let rax = 0xffff_ffff_ffff_ff81;
+    // SHL AL,9：计数截成 5 位后是 9，8 位结果为零。
+    assert_eq!(
+        dead_result(&[0xc0, 0xe0, 0x09], rax, 0),
+        0xffff_ffff_ffff_ff00
+    );
+    // SAR AX,CL（CL=17）：16 位结果全为符号位。
+    assert_eq!(
+        dead_result(&[0x66, 0xd3, 0xf8], 0x1111_2222_3333_8001, 17),
+        0x1111_2222_3333_ffff
+    );
+}
+
+#[test]
+fn an_elided_rotate_only_changes_the_destination() {
+    let rax = 0x8123_4567_89ab_cdef_u64;
+    for (name, bytes, rcx, expected) in [
+        (
+            "rol rax,13",
+            &[0x48, 0xc1, 0xc0, 0x0d][..],
+            0,
+            rax.rotate_left(13),
+        ),
+        (
+            "ror rax,cl",
+            &[0x48, 0xd3, 0xc8][..],
+            70,
+            rax.rotate_right(6),
+        ),
+        (
+            "rol eax,cl",
+            &[0xd3, 0xc0][..],
+            33,
+            u64::from((rax as u32).rotate_left(1)),
+        ),
+        ("rol eax,cl=0", &[0xd3, 0xc0][..], 0, rax & 0xffff_ffff),
+        (
+            "rol al,3",
+            &[0xc0, 0xc0, 0x03][..],
+            0,
+            rax & !0xff | u64::from((rax as u8).rotate_left(3)),
+        ),
+        (
+            "ror ax,cl",
+            &[0x66, 0xd3, 0xc8][..],
+            21,
+            rax & !0xffff | u64::from((rax as u16).rotate_right(5)),
+        ),
+        ("rol ax,16", &[0x66, 0xc1, 0xc0, 0x10][..], 0, rax),
+    ] {
+        assert_eq!(dead_result(bytes, rax, rcx), expected, "{name}");
+    }
+}

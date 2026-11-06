@@ -11,7 +11,8 @@ pub(super) fn double_shift(
     let bits = (width * 8) as u32;
     let raw = (count & if bits == 64 { 63 } else { 31 }) as u32;
     if raw == 0 {
-        return (left, flags);
+        // 32 位寄存器目的即使计数为零也清高半部；16 位保持合并。
+        return (if bits == 32 { left & 0xffff_ffff } else { left }, flags);
     }
     // COUNT > SIZE 在 x86 中未定义；本实现明确按 SIZE 夹取。
     let count = raw.min(bits);
