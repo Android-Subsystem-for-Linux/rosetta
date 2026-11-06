@@ -36,24 +36,38 @@ x64 binary-trees 的归因（提交 `a98b596`，`simpleperf` 按 instructions �
 
 ### 完整产品中的 DBT 核
 
-条件：真机 951bc1ce0622，**debug APK**（`fcea35f8…`，源码 `ff07646`），经 Mac runsc → Provider → Supervisor → Worker 在完整容器内运行；原生侧在 adb shell 运行同一 a64bench ELF（`ec2fe4e1…`），两侧交替两轮。表内为第 2–4 轮（热态）每次操作耗时的中位数，未绑核。
+条件：真机 951bc1ce0622，源码 `ff07646`，经 Mac runsc → Provider → Supervisor → Worker 在完整容器内运行；原生侧在 adb shell 运行同一 a64bench ELF（`ec2fe4e1…`）。release APK（`59a5930a…`，非 debuggable，debug keystore 签名）与 debug APK（`fcea35f8…`）各自与原生交替两轮，表内为第 2–4 轮（热态）每次操作耗时的中位数，未绑核。release 包不能 `run-as`，容器 rootfs 沿用 debug 包以同一 ELF 布置、经同签名 `install -r` 保留的数据。
 
-| 核 | 原生 ns/次 | 产品 ns/次 | 倍数 |
-|---|---:|---:|---:|
-| cpu_int | 2.51 | 2.60 | 1.04× |
-| sp_dense | 5.02 | 5.04 | 1.00× |
-| rmw_run | 1.30 | 1.45 | 1.11× |
-| rmw_adds | 1.31 | 1.46 | 1.12× |
-| rmw_regoffset | 1.31 | 1.46 | 1.12× |
-| simd_regoffset | 2.61 | 2.69 | 1.03× |
-| call_tree | 1.30 | 2.32 | 1.78× |
-| callret | 1.13 | 3.02 | 2.67× |
-| call_chain | 7.57 | 22.62 | 2.99× |
-| ibranch_mono | 0.75 | 3.61 | 4.80× |
-| ibranch_poly4 | 2.87 | 2.06 | 0.72× |
-| cold_blocks | 10.49 | 76.84 | 7.32× |
+| 核 | 原生 ns/次 | release 产品 ns/次 | release 倍数 | debug 倍数 |
+|---|---:|---:|---:|---:|
+| cpu_int | 2.50 | 2.60 | 1.04× | 1.04× |
+| sp_dense | 5.02 | 5.02 | 1.00× | 1.00× |
+| rmw_run | 1.27 | 1.54 | 1.21× | 1.11× |
+| rmw_adds | 1.27 | 1.46 | 1.16× | 1.12× |
+| rmw_regoffset | 1.26 | 1.31 | 1.03× | 1.12× |
+| simd_regoffset | 2.53 | 2.51 | 0.99× | 1.03× |
+| call_tree | 1.30 | 2.33 | 1.80× | 1.78× |
+| callret | 1.13 | 3.01 | 2.68× | 2.67× |
+| call_chain | 7.54 | 22.55 | 2.99× | 2.99× |
+| ibranch_mono | 0.75 | 3.54 | 4.69× | 4.80× |
+| ibranch_poly4 | 2.88 | 2.40 | 0.84× | 0.72× |
+| cold_blocks | 11.78 | 60.09 | 5.10× | 7.32× |
 
-纯计算与访存核（cpu_int、sp_dense、rmw、simd）在产品中与原生基本持平（1.00–1.12×）。成本集中在动态控制转移：单目标间接跳转 ibranch_mono 约 4.8×、callret 约 2.7×、call_chain 约 3.0×，每次出口查表约多 2–3 ns，与 LuaJIT 归因中“出口查表约占生成码 26–30%”一致。ibranch_poly4 比原生快，原生的四目标间接分支在这台设备上预测失败更多，不能据此宣称优于原生。cold_blocks 首轮包含 4096 个入口的本地编译（约 1000×），热态仍是跨产物查表成本。这组只覆盖 debug APK；release APK 的同口径结果尚未测量。
+纯计算与访存核（cpu_int、sp_dense、rmw、simd）在产品中与原生基本持平（1.00–1.21×），release 与 debug 无实质差别：生成码本身不受 APK 是否 debuggable 影响。成本集中在动态控制转移：单目标间接跳转 ibranch_mono 约 4.7×、callret 约 2.7×、call_chain 约 3.0×，每次出口查表约多 2–3 ns，与 LuaJIT 归因中“出口查表约占生成码 26–30%”一致。ibranch_poly4 比原生快，原生的四目标间接分支在这台设备上预测失败更多，不能据此宣称优于原生。cold_blocks 首轮包含 4096 个入口的本地编译；release 的热态倍数更低（5.1× 对 7.3×），两轮样本较少，差异未归因。
+
+### 完整产品的内存占用
+
+条件：同上 release APK，容器内运行 `a64bench dbt-normal 200`（约 60 s）期间每 2 s 采样一次 `ps` 与 `dumpsys meminfo`；下表取运行中段一次采样，各次采样之间 RSS 合计波动小于 1%。
+
+| 进程 | PSS MiB | RSS MiB |
+|---|---:|---:|
+| `com.github.rosetta.app`（主界面） | 72.9 | 196.3 |
+| `:supervisor` | 34.4 | 133.9 |
+| `:worker0` | 70.1 | 164.0 |
+| `:worker1` | 33.3 | 128.0 |
+| 合计 | 210.8 | — |
+
+RSS 重复计入各进程共享的 ART、框架与 `.so` 页，不能相加；PSS 按共享比例分摊，合计约 211 MiB，其中容器带来的两个 Worker 进程约 103 MiB。容器退出后两个 Worker 随之回收，只剩主界面与 Supervisor。只测了一个单进程、单线程的计算负载；多容器、fork 密集负载和 x64rt 的内存占用未测。
 
 ## 系统调用层
 
@@ -115,7 +129,7 @@ x64 binary-trees 的归因（提交 `a98b596`，`simpleperf` 按 instructions �
 | syscall 往返的逐段计时 | 现有分段来自采样比例，跨核传输未单独计量 |
 | futex / pipe / socket / fork 同层 stress | 只覆盖了最轻的同步往返 |
 | 端到端运行段的分段与 Executor 出生成本 | 整程序余量不能归因 |
-| APK 端到端与资源占用（RSS/PSS、Arena 用量） | 只有 debug APK 的 DBT 核；release APK 的同口径成绩、端到端与资源占用未测量 |
+| APK 端到端与资源占用 | release/debug APK 的 DBT 核与单容器 PSS/RSS 已测；多容器、fork 密集与 x64rt 的占用、Arena 用量和 APK 端到端程序未测 |
 | x64 的 APK 条件 | 普通程序与归因来自独立 Hosted 驱动；未测 APK 中 x64rt 的性能 |
 | A64 出口查表与 CALLRET | binary-trees 的出口查表约占生成码时间 30%，多数是寄存器目标（RET、BR）；Box64 的 CALLRET（`BOX64_DYNAREC_CALLRET`，默认关闭）未实现——它借用宿主栈记录续点，而 A64 的硬件 SP 是 guest SP，需要每线程影子返回栈 |
 | debug 构建矩阵 | 只有 release |

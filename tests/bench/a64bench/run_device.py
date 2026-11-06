@@ -52,7 +52,9 @@ class Device:
         return self.check("shell", "run-as", PACKAGE, *args)
 
 
-def prepare(device: Device, apk: Path | None) -> dict:
+def prepare(device: Device, apk: Path | None, staged: bool = False) -> dict:
+    if apk is not None and staged:
+        raise RuntimeError("--staged 只用于已布置好的安装，不能同时指定 --apk")
     if apk is not None:
         packages = device.check("shell", "pm", "list", "packages", PACKAGE).splitlines()
         if f"package:{PACKAGE}" in packages:
@@ -68,15 +70,20 @@ def prepare(device: Device, apk: Path | None) -> dict:
     installed = device.check("shell", "pm", "path", PACKAGE).strip().splitlines()[0].removeprefix("package:")
     device.check("push", str(ELF), REMOTE_ELF)
     device.check("shell", "chmod", "755", REMOTE_ELF)
-    device.app("mkdir", "-p", f"{ROOTFS}/bin", f"{ROOTFS}/proc", f"{ROOTFS}/tmp", f"{ROOTFS}/dev")
-    device.app("cp", REMOTE_ELF, f"{ROOTFS}/bin/a64bench")
-    device.app("chmod", "755", f"{ROOTFS}/bin/a64bench")
+    # release 包不可 run-as：容器 rootfs 沿用此前 debug 包用同一 ELF 布置、
+    # 由同签名 release 包 install -r 保留下来的数据。
+    if not staged:
+        device.app("mkdir", "-p", f"{ROOTFS}/bin", f"{ROOTFS}/proc", f"{ROOTFS}/tmp", f"{ROOTFS}/dev")
+        device.app("cp", REMOTE_ELF, f"{ROOTFS}/bin/a64bench")
+        device.app("chmod", "755", f"{ROOTFS}/bin/a64bench")
     return {
         "device": device.serial,
         "model": device.check("shell", "getprop", "ro.product.model").strip(),
         "soc": device.check("shell", "getprop", "ro.soc.model").strip(),
         "sdk": device.check("shell", "getprop", "ro.build.version.sdk").strip(),
         "apk_sha256": device.check("shell", "sha256sum", installed).split()[0],
+        "debuggable": "DEBUGGABLE" in device.check("shell", "dumpsys", "package", PACKAGE),
+        "rootfs_staged_earlier": staged,
         "elf_sha256": sha256(ELF),
         "runsc_sha256": sha256(RUNSC),
     }
@@ -132,17 +139,19 @@ def main() -> None:
     parser.add_argument("--iterations", default="10000000")
     parser.add_argument("--cold-blocks", default="4096")
     parser.add_argument("--raw", help="只在容器内运行给定子命令(如 'forkloop 200')并打印输出")
+    parser.add_argument("--staged", action="store_true",
+                        help="不经 run-as 布置 rootfs（用于 release 包）：沿用此前 debug 包以同一 ELF 布置的数据")
     args = parser.parse_args()
     if args.raw:
         device = Device(args.device)
-        prepare(device, args.apk)
+        prepare(device, args.apk, args.staged)
         print(raw(device, args.raw.split()), end="")
         return
     if args.out.exists() and any(args.out.iterdir()):
         parser.exit(2, f"{args.out} 非空；每次测量使用新的目录\n")
     args.out.mkdir(parents=True, exist_ok=True)
     device = Device(args.device)
-    identity = prepare(device, args.apk)
+    identity = prepare(device, args.apk, args.staged)
     identity["parameters"] = ["dbt", args.iterations, args.cold_blocks]
     identity["rounds"] = args.rounds
     (args.out / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")

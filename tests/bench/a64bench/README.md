@@ -37,7 +37,7 @@ CPU、流式 RMW/SIMD、表驱动间接跳转及跨调用 NZCV/LR 载荷按参�
 
 保存两侧 JSONL 后执行 `python3 tests/bench/a64bench/compare_dbt.py native.jsonl guest.jsonl`。脚本要求十二个核的四轮齐全，拒绝重复记录、迭代数差异和校验值差异，输出每次操作的时延与倍数。getpid 往返、fork 和页填充继续使用现有默认基准及 `forkonly`，分别报告系统调度和 AMS 出生开销。
 
-`run_device.py --apk APK --device SERIAL --out OUTPUT` 在已有安装时先经 `run-as` 以 debug 应用自身 UID 执行 `pm clear`，再用 `adb install -r` 覆盖安装，不卸载包；无安装时直接安装。每次显式指定 APK 都从空数据开始，避免 A/B 复用上一产物的持久缓存。清数据和安装前必须确认没有运行中的容器或 baseline。
+`run_device.py --apk APK --device SERIAL --out OUTPUT` 在已有安装时先经 `run-as` 以 debug 应用自身 UID 执行 `pm clear`，再用 `adb install -r` 覆盖安装，不卸载包；无安装时直接安装。每次显式指定 APK 都从空数据开始，避免 A/B 复用上一产物的持久缓存。清数据和安装前必须确认没有运行中的容器或 baseline。release 包不可 `run-as`：先用同一 ELF 经 debug 包布置 rootfs，再以同签名 release 包 `install -r` 覆盖，然后加 `--staged` 运行；`identity.json` 记录 `debuggable` 与 `rootfs_staged_earlier`。
 
 安装后先打开主界面并核实 Supervisor 可连接。厂商 ROM 拒绝从后台启动前台服务或历史 bad-process 状态属于接入失败，guest 未执行时不记为耗时；确认没有活动负载后可 force-stop 并重新打开。保留失败记录，恢复后另开结果目录，不修改产品启动策略来换成绩。
 
