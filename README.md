@@ -1,42 +1,53 @@
 # Rosetta
 
-在普通 Android 应用里运行 arm64 Linux 容器，不需要宿主 root、硬件虚拟化或系统修改。
+在普通 Android 应用里运行 Linux 容器：arm64 和 x86_64 的 Linux 程序都能直接运行，不需要 root、硬件虚拟化或修改系统。
 
-- Linux 内核语义来自 gVisor Sentry。
-- guest 指令由纯 Rust DBT 执行：多数 arm64 指令直接发射，地址、TLS 和 syscall 按 guest 语义虚拟化；x86_64 程序经 xta64（Box64 的装载、动态链接、wrapping 与 ABI 兼容层）运行，所有 x64 指令由 shim 的 x64 前端直接译码执行，不经 Box64 的 dynarec。
-- Supervisor 以纯 Kotlin 管理普通 Worker；sentry、gofer、executor 各占一个固定角色进程。
+| 能做什么 | 怎样做到 |
+|---|---|
+| 运行原版 arm64 Linux 程序 | gVisor 的 Sentry 提供 Linux 内核语义；Rust 写的 DBT（shim）在普通应用进程里执行 guest 指令 |
+| 运行原版 x86_64 Linux 程序 | xta64：Box64 的装载、动态链接与库包装层加上 shim 的 x64 前端；不使用 Box64 的 dynarec |
+| 从 Mac 管理容器 | `runsc` 命令行（OCI bundle，`run`/`exec`/`kill`/`list` 等）经 adb 连接设备 |
+| 保存文件元数据 | appfs 在 App 私有目录上提供 guest 的属主、权限、扩展属性和硬链接语义 |
+
+## 工作原理
 
 ```mermaid
 flowchart LR
-    CLI["Mac runsc CLI"] <-->|"adb content / gRPC"| Edge["workers Provider<br/>:supervisor"]
-    Edge -->|"公开 AIDL"| Sup["Supervisor<br/>Kotlin / 唯一 FGS"]
-    Sup --> S["sentry<br/>Go / gVisor"]
-    S <-->|LISAFS| G["gofer<br/>Go"]
-    S <-->|"systrap + D-Bus"| E["executor ×N<br/>Rust DBT"]
+    CLI["Mac runsc"] <-->|"adb / gRPC"| Edge["Provider<br/>:supervisor"]
+    Edge -->|"公开 AIDL"| Sup["Supervisor<br/>唯一前台服务"]
+    Sup --> S["sentry Worker<br/>gVisor 内核 + appfs"]
+    S <-->|"上游 systrap 共享内存"| E["executor Worker ×N<br/>shim DBT"]
 ```
 
-## 状态
+每个容器有一个 sentry 进程运行 gVisor 内核；guest 的每个地址空间对应一个 executor 进程，shim 在其中翻译并执行 guest 代码，把系统调用、缺页和信号交回 Sentry。所有进程都是 Android 管理的普通 Service 进程，共用应用 UID。详见[总体架构](docs/architecture/overview.md)。
 
-- 产品执行端是 `shim/`，见[执行端](docs/architecture/overview.md#执行端)。
-- 验收结果见[验收结果](docs/results/acceptance.md)，shim 的性能见[分层成本](docs/results/shim.md)。
+## 现状
+
+| 方面 | 当前结果 | 详情 |
+|---|---|---|
+| arm64 正确性 | gVisor 原版 256 个系统调用测试目标通过 252 个，相对历史通过集合零回退 | [验收结果](docs/results/acceptance.md) |
+| x86_64 正确性 | Box64 官方 34 项测试在真机 APK 中全部通过 | [验收结果](docs/results/acceptance.md#box64-官方测试) |
+| 计算性能 | 纯计算接近原生；LuaJIT 程序 A64 约为原生的 1.5–1.6 倍，x64 为原版 Box64 的 1.15–1.9 倍 | [分层成本](docs/results/shim.md) |
+| 系统调用 | getpid 往返约 1.9 µs（原生 0.13 µs） | [分层成本](docs/results/shim.md#系统调用层) |
+| 文件元数据 | stat、open 等比原生慢约两个数量级；数据读写接近一次系统调用往返 | [宿主文件系统成本](docs/results/filesystem.md) |
+| 限制 | 只支持 4 KiB 页设备；不做 TTY 降级；fork 密集负载受进程出生成本限制 | [已知限制](docs/architecture/overview.md#已知限制) |
 
 ## 快速开始
 
 ```sh
 git clone --recursive <仓库地址> && cd rosetta
 ./gradlew :app:assembleDebug
-adb install app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell cmd package compile -m speed -f com.github.rosetta.app
-
 (cd core && go build -o ../tests/build/runsc ./cmd/runsc)
-ANDROID_SERIAL=<设备> tests/build/runsc -network none run --bundle <本机 OCI bundle 目录> <容器名>
+tests/build/runsc run --bundle <本机 OCI bundle 目录> <容器名>
 ```
 
-rootfs 由调用方事先准备，放在 Android App 可访问的目录，例如 `/data/user/0/com.github.rosetta.app/files/...`；本机 OCI 的 root.path 指向该设备目录。[a64bench](tests/bench/a64bench/run_device.py) 提供布置与运行示例。[CLI 接入](docs/ipc/runsc-grpc.md)说明内部就绪检查与 stdio；设备操作规则见[测试](docs/development/testing.md#设备规则)。
+rootfs 的准备、bundle 的写法、x86_64 程序与常见问题见[运行容器](docs/guide/running.md)；工具链见[构建](docs/development/building.md)。
 
 ## 文档
 
-[文档目录](docs/README.md) 按架构、Worker、接口、内核、存储、执行端和开发分类。建议从[总体架构](docs/architecture/overview.md)开始；模块职责见[模块与 KSP](docs/architecture/modules.md)，环境与命令见[构建](docs/development/building.md)。
+[文档目录](docs/README.md) 按使用、架构、组件、开发和结果分类。协作规则见 [AGENTS.md](AGENTS.md)。
 
 ## 许可证
 

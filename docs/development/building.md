@@ -68,7 +68,7 @@ flowchart TB
 | Go 工具 | `tools/protogen`、`tools/golangci` | 独立 Go 模块固定 buf、protoc 插件与 golangci-lint 版本,不污染 `core/go.mod`;编译到 `core/build/go-tools` |
 | gomobile | `:core` 的 `bind<Variant>Gomobile` | 每个变体生成一份 AAR 与源码 Jar;Java、JNI 与 consumer ProGuard 由 AGP 公开 API 接入 |
 | Rust（shim） | `shim/Cargo.toml`、`shim/build.gradle.kts`、`shim/CMakeLists.txt` | workspace 包含产品 crate `shim`、`tools/uniffi-bindgen` 与 `tools/xta64-bindings`，共用一份 `Cargo.lock`；CMake/Corrosion 构建 `libshim.so` 进入 workers。`check` 运行宿主 `cargo test` 与 `tools/abi/generate.py --check` |
-| C（xta64） | `shim/xta64/tools/build.py`、`cmake/` | 复制只读 Box64 源码到构建目录，复用其 CMake 的 `mainobj`，链接 `src/gate.c` 生成动态 A64 glibc `rosetta`；`:shim:xta64Test` 检查实际 C 构建和 bindgen 布局，`tools/build-test-input.py` 生成 Hosted 输入。资源随 APK 发布，binfmt 的 x64 入口指向它 |
+| C（xta64） | `shim/xta64/tools/build.py`、`cmake/` | 复制只读 Box64 源码到构建目录，复用其 CMake 的 `mainobj`，链接 `src/gate.c` 生成动态链接 A64 glibc 的 `loader`；`:shim:xta64Test` 检查实际 C 构建和 bindgen 布局，`tools/build-test-input.py` 生成 Hosted 输入。资源随 APK 发布，binfmt 的 x64 入口指向它 |
 | UniFFI | `shim/CMakeLists.txt` | 从同一个 `libshim.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源,见 [Protobuf 生成](protobuf.md) |

@@ -28,7 +28,7 @@
 
 ### Worker 与空闲 stub
 
-[ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 连续三轮创建六个并发 exec，核对全部原 Worker ID 与 Binder 复用、六个空闲实例保留、容器删除后原 Binder 全部死亡。压力验证占满启动记录的组件预留，保留一个 active 和六个 idle executor，再启动另一容器；全部 idle 死亡后其组件可被新实例使用，原 active 继续运行、暂停/恢复。预留压力不等同于同时运行组件池上限数量的进程。空闲复用还需测首次出生、池命中、unmap/失效与回收阶段，验证同 PC 新代码、旧映射/FD 不可用、停止无残留，再复验 wait/sigstop。
+[ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 连续三轮创建六个并发 exec，核对全部原 Worker ID 与 Binder 复用、六个空闲实例保留、容器删除后原 Binder 全部死亡。压力验证占满启动记录的组件预留，保留一个 active 和六个 idle executor，再启动另一容器；全部 idle 死亡后其组件可被新实例使用，原 active 继续运行、暂停/恢复。预留压力不等同于同时运行组件池上限数量的进程。改动空闲复用时，分别测量首次出生、池命中、unmap/失效与回收阶段，验证同 PC 新代码、旧映射/FD 不可用、停止无残留，并复验 wait/sigstop。
 
 角色框架的验收：新增不使用 DB 的测试 Role 及其 Factory 后即可发现、启动、停止、恢复；另验证使用 Context/业务 DB 的角色、公开嵌套 Factory、重复 ID、参数错配、并发初始化、角色不共享、枚举不装 native、取消/关闭、release SPI 打包与冷启动成本。
 

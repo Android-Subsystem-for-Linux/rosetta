@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [测量方法](../development/performance.md#分层) · [Box64](../x64/box64.md)
 
-同一份 C 算法与输入分别编译成普通 ARM64 ELF 和 x64 ELF；ARM64 直接执行，x64 经产品使用的原版 Box64 在同机 Android 内核上执行。这一层不启动 APK、执行端或 Sentry，与执行端无关，执行端切换后仍然成立。
+同一份 C 算法与输入分别编译成普通 ARM64 ELF 和 x64 ELF；ARM64 直接执行，x64 经产品使用的原版 Box64 在同机 Android 内核上执行。这一层不启动 APK、执行端或 Sentry，只描述原版 Box64 自身的成本。
 
 条件：[测量设备](../development/performance.md#条件)；源码提交 92097a5（`tests/bench/box64bench`）；两份 ELF 由同一 Zig 以 `-O3 -mcpu=baseline -ffp-contract=off` 构建，ARM64 为静态 musl、x64 为 glibc；Box64、loader、glibc、libgcc 为产品同一原包；CPU7 与 CPU0 分别固定，实际 TID 核对亲和性与 nice=0；24 批预热后取 16 个稳态样本的中位数，正反顺序各一次；计算体无 syscall，CPU 时间来自宿主执行线程。
 

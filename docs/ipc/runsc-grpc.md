@@ -55,4 +55,4 @@ bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路
 
 rootfs 和普通程序由调用方按[标准输入契约](../runtime/rootfs.md)提供。验证使用同一冻结产物，先做定点功能和完整 qualityCheck，再按仓库约定验收 baseline。
 
-验证结果见[验收结果](../results/acceptance.md#定点验证)。
+验证结果见[验收结果](../results/acceptance.md#设备与框架测试)。

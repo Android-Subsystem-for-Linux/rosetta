@@ -1,20 +1,48 @@
-# 历史 FileBackend 原语成本（appfs 迁移前）
+# 宿主文件系统原语成本
 
-[文档目录](../README.md) · [宿主文件系统](../storage/filesystem/architecture.md) · [写事务与 FD 成本](../storage/hardlinks/architecture.md#成本)
+[文档目录](../README.md) · [宿主文件系统](../storage/filesystem/architecture.md) · [appfs 宿主操作与元数据](../storage/filesystem/backend.md)
 
-**本页保留 appfs 迁移前 directfs/FileBackend/Gofer 架构的历史绝对成本，不是当前 appfs 或同条件对照成绩。**
+**数据读写接近一次 syscall 往返的成本；目录枚举约为原生的 9 倍；stat、open、rename 等名字与属性操作比原生慢 50–130 倍，主要花在共享属性库的 SQL 查询和逐级路径重验上。**
 
-条件：[测量设备](../development/performance.md#条件)；源码提交 1a004e8；独立 Android/arm64 Go 测试 ELF，以 App UID 运行，使用同源 embed 资源后端；GOMAXPROCS=8，每个基准约一秒、五组取中位数。不是容器或 APK 成绩；没有同条件原生文件系统对照，只报告绝对成本。
+## 每次操作的耗时
 
-| 操作 | 当前成本 | 范围 |
-|---|---:|---|
-| 已有目录 Open + Close | 3.730 ms | 含共享 schema 与恢复入口，每组首轮仍含建库 |
-| Link + Unlink 一对 | 2.819 ms | 已转换对象增加、删除一个模拟名字；不是首次转换 |
-| stat | 35.9 µs | 原 FD 的实时属性查询 |
-| Lookup | 51.6 µs | 固定名字和原 inode FD，不含随后独立的 stat |
-| 已打开 FD 的 4 KiB read | 625 ns | 数据路径，无日志或 SQL |
-| 4 KiB write + KillPriv | 16.1 µs | 共享 capability 为空时的查询及写入，没有 capability 写事务 |
-| 第二 SQLite 连接 UPDATE | 61.8 µs | 无名字竞争 |
-| Link/Unlink 并发时，第二连接 UPDATE | 135.9 µs | 包含执行与写锁竞争，不是纯等待或尾延迟 |
+条件：真机 951bc1ce0622，`c0`（两颗 A78），源码 `180a826`，release 独立执行器与 Go Sentry/appfs（[hosted-tests](../../shim/tools/hosted-tests/README.md)，不是 APK）；同一静态 A64 程序在 App 风格的 `/data` 目录下建 500 个 4 KiB 文件，每项循环 500 次、程序内取 5 轮中位数，原生与 Hosted 交替各 3 个进程取中位数。
 
-Link/Unlink 约 355 对/秒。普通文件名测量不覆盖带 ` (deleted)` 后缀的目录定位，该边界由专项功能测试验证。
+| 操作 | 原生 | Hosted（appfs） | 倍数 |
+|---|---:|---:|---:|
+| `stat` 两级路径上的文件 | 1.91 µs | 262 µs | 137× |
+| `stat` 一级目录 | 1.32 µs | 154 µs | 116× |
+| `open` + `close` | 3.11 µs | 274 µs | 88× |
+| 已打开 FD 的 4 KiB `pread` | 0.51 µs | 3.91 µs | 8× |
+| 已打开 FD 的 4 KiB `pwrite` | 0.96 µs | 24.4 µs | 25× |
+| `readdir` 每个目录项 | 0.39 µs | 3.58 µs | 9× |
+| `rename` 往返一对 | 26.4 µs | 1.34 ms | 51× |
+| `link` + `unlink`（link2symlink 模拟） | 不允许 | 3.99 ms | — |
+| `unlink` | 未测 | 2.31 ms | — |
+
+原生侧以 shell 身份运行，SELinux 拒绝在 `/data` 下建硬链接，因此 `link` 一行没有原生对照，程序随后的 `unlink` 也未执行。Hosted 的硬链接经 [link2symlink](../storage/hardlinks/architecture.md) 模拟。
+
+## 成本在哪里
+
+同一程序在源码 `597d6e4`（目录枚举仍逐项完整解析名字）上的 `simpleperf` cpu-clock 采样（4000 Hz，覆盖整个程序）：
+
+| 部分 | 占 CPU 样本 |
+|---|---:|
+| 内核（宿主文件 syscall、flock 与调度） | 34.8% |
+| SQLite（modernc 纯 Go 实现）与 `database/sql` | 32.0% |
+| Go 运行时（分配、GC、调度） | 16.5% |
+| 执行端 | 4.9% |
+| appfs 自身逻辑 | 3.0% |
+| 其余 | 8.8% |
+
+机制上，`InteropModeShared` 下每次路径解析都要逐级重验已缓存的 dentry：每一级做一次宿主 lookup 与 `fstat`、取放一次固定桶的共享 flock，并用一条 SQL 查询该 inode 的稀疏所有权和模拟链接数（`store.attributes`）。`stat` 一级目录的 155 µs 基本就是一级重验的成本。`pwrite` 每次还要查询共享库中的 capability 以执行 KillPriv。目录枚举在父目录的一次共享锁下完成，普通条目只取一次宿主 statx，只有符号链接条目要按 l2s 解析承载对象。数据读写不经过 SQL，`pread` 的 4.0 µs 中约 1.9 µs 是一次 syscall 往返（见[系统调用层](shim.md#系统调用层)），其余是 Sentry 的 VFS 与内存拷贝。
+
+当前设计按[共享属性一致性](../storage/metadata/concurrency.md)只缓存 SQL 计划、不缓存属性，因此这些查询在每次操作都重复发生。
+
+## 覆盖缺口
+
+| 缺口 | 影响 |
+|---|---|
+| 内核样本未符号化 | 不能区分宿主 lookup、`fstat`、flock 与调度各占多少 |
+| APK 条件 | 只测了独立 Hosted；产品中的 Sentry 同样在 Worker 进程内运行 appfs，未单独复测 |
+| 并发与多容器 | 只测单线程；共享 flock 与 SQLite 写锁在并发下的等待未测 |

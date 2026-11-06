@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [运行资源](../runtime/assets.md) · [Box64 官方测试](../development/x64-validation.md)
 
-容器里的 x86_64 ELF 由 `/sys/kernel/xta64/loader` 启动。当前 shim 产品的 `loader` 由 Box64 的 `mainobj` 兼容层加本项目 gate 构成：Box64 负责 ELF、A64 库 wrapping、Linux ABI、回调、信号和线程，shim 直接译码 x64 并生成 A64；不再使用 Box64 的解释器或 dynarec。原版 Box64 成品保留作完整功能与性能对照。
+容器里的 x86_64 ELF 由 `/sys/kernel/xta64/loader` 启动。`loader` 由 Box64 的 `mainobj` 兼容层加本项目 gate 构成：Box64 负责 ELF、A64 库 wrapping、Linux ABI、回调、信号和线程，shim 直接译码 x64 并生成 A64；不使用 Box64 的解释器或 dynarec。原版 Box64 成品保留作完整功能与性能对照。
 
 ```mermaid
 flowchart LR

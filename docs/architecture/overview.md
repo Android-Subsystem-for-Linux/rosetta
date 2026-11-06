@@ -6,9 +6,9 @@ Rosetta 在一个普通 Android 应用里运行 Linux 容器：不需要宿主 r
 
 ## 执行端
 
-执行端是 executor 进程里执行 guest 用户态指令的 Rust 模块 `shim/`，扮演上游 systrap 的 stub，见 [shim 概览](../shim/overview.md)。旧执行端 a64shim 在 shim 完成 A64 完整 baseline、Box64 官方测试、显式 x64 gVisor 诊断与分层性能验收后删除，验收记录见[验收结果](../results/acceptance.md)。
+executor 进程里执行 guest 用户态指令的是 Rust 模块 `shim/`。它扮演上游 systrap 的 stub：把 guest 代码翻译成满足地址窗口、虚拟 TLS 与 syscall 虚拟化契约的 A64 机器码并执行，把 syscall、缺页和信号交回 Sentry，见 [shim 概览](../shim/overview.md)。
 
-shim 的 x86_64 指令由自身 x64 前端直接译码并生成 A64。`shim/xta64` 使用 Box64 的兼容层（装载器、A64 库 wrapping、ABI、回调、信号和线程），但不构建 Box64 的解释器或 dynarec；每次 x64 执行都经唯一的 HLT gate 交给 shim；原版 Box64 CTest 34/34 在独立 Hosted 真机与 APK 中通过。`/sys/kernel/xta64/rosetta` 动态链接 A64 glibc，wrapped 库也由 shim 的 A64 前端执行，不使用 x64 动态链接器或 x64 glibc。原版 Box64 只作完整功能与性能对照，见 [Box64](../x64/box64.md)。
+x86_64 程序由 `shim/xta64` 运行。它由 Box64 的兼容层（ELF 装载、动态链接、A64 库 wrapping、ABI、回调、信号和线程）加本项目的 gate 组成：Box64 的解释器与 dynarec 不参与构建，每次 x64 执行都经唯一的 HLT gate 交给 shim 的 x64 前端。`/sys/kernel/xta64/loader` 动态链接 APK 自带的 A64 glibc，被 wrap 的库也由 shim 的 A64 前端执行，不使用 x64 动态链接器或 x64 glibc。见 [Box64](../x64/box64.md) 与 [xta64 与跨 ISA 调用](../shim/xta64.md)。
 
 ## 设计原则
 
@@ -105,9 +105,13 @@ Protobuf schema 只在顶层 `proto/` 定义一次,Go、JVM、Rust 都从它生�
 
 ## 已知限制
 
-- 验收结果属于旧执行端的 APK，见[验收结果](../results/acceptance.md)；shim 切换后重新验收。
-- 只验收 4 KiB 页设备。
-- TTY 降级不做,真实的宿主 ioctl 错误原样返回。
-- 不支持 48 TiB 的 `MAP_FIXED` 地址;实验性的 io_uring 与 nftables 保持关闭。
-- 安全模型接受普通应用 UID 的权限共享:native 代码被攻破后,不保证 App 数据与其他容器的隔离。
-- 每次 guest fork 若没有空闲 stub,就要等一个 Worker 进程出生（耗时见[构建](../development/building.md#发布构建)）；复用已经生效（1000 次 fork 只出生约 11 个 executor）。复用 executor 的 fork 在真机 Hosted 每次约 2.5–9 ms，原生约 0.5 ms（同一程序，随 CPU 掩码与设备温度变化）。剩余成本是 gVisor 的写时复制与页分配/回收，以及每次缺页映射的一次跨进程往返；100 线程并发 fork 的 `sigstop_test` 第四项在真机 Hosted 约 74 s，在 API36.1 模拟器 debug APK、Jobs2 下约 254 s。同一进程内 fork 互斥与原生 Linux 相同，不是额外成本来源。
+| 限制 | 影响 |
+|---|---|
+| 只支持 4 KiB 页设备 | 16 KiB 页的设备不能运行 |
+| TTY 降级不做 | 宿主拒绝的 ioctl 原样返回错误 |
+| 地址窗口 256 GiB | 不支持 48 TiB 处的 `MAP_FIXED`；实验性的 io_uring 与 nftables 保持关闭 |
+| 安全模型 | 所有 Worker 共用应用 UID；native 代码被攻破后不保证 App 数据与其他容器的隔离，见[安全模型](security.md) |
+| fork 成本 | 没有空闲 stub 时每次 guest fork 要等一个 Worker 进程出生（耗时见[构建](../development/building.md#发布构建)）；复用空闲 stub 后（1000 次 fork 只出生约 11 个 executor），真机 Hosted 每次 fork 约 2.5–9 ms，原生约 0.5 ms。剩余成本是 gVisor 的写时复制、页分配与回收，以及每次缺页映射的一次跨进程往返。100 线程并发 fork 的 `sigstop_test` 第四项在真机 Hosted 约 74 s，在 API36.1 模拟器 debug APK、Jobs2 下约 254 s |
+| 短生命周期匿名映射 | 每轮上百次 mmap/munmap 的负载比原生慢一个数量级，见[分层成本](../results/shim.md#完整产品中的普通算法) |
+| 文件元数据操作 | 每次 stat、open 都要逐级重验路径并查询共享属性库，比原生慢约两个数量级，见[宿主文件系统成本](../results/filesystem.md) |
+| x86_64 | 能力边界取决于 Box64 兼容层与 shim x64 前端，见 [Box64](../x64/box64.md#已核实的上游行为) 与 [shim 能力边界](../shim/overview.md#能力边界) |
