@@ -231,3 +231,33 @@ fn an_elided_rotate_only_changes_the_destination() {
         assert_eq!(dead_result(bytes, rax, rcx), expected, "{name}");
     }
 }
+
+#[test]
+fn a_branch_after_a_flag_clobbering_conversion_reads_the_compare() {
+    // CMP EAX,EBX；CVTTSD2SI ECX,XMM0；JL +0x400。转换内部的 FCMP/CCMP 改写 NZCV，
+    // JL 仍须读到 CMP 的结果（1 < 2 成立）。精确路径与原生路径都要覆盖。
+    let bytes = [
+        0x39, 0xd8, // cmp eax,ebx
+        0xf2, 0x0f, 0x2c, 0xc8, // cvttsd2si ecx,xmm0
+        0x0f, 0x8c, 0x00, 0x04, 0x00, 0x00, // jl
+    ];
+    for precise in [false, true] {
+        let mut fixture = Fixture::new(CAPACITY);
+        let code = if precise {
+            fixture.precise_round_code(PC, &bytes)
+        } else {
+            fixture.code(PC, &bytes)
+        };
+        let mut state = fixture.state(PC, STACK);
+        state.gpr[0] = 1;
+        state.gpr[3] = 2;
+        state.q[0][..8].copy_from_slice(&1.5f64.to_bits().to_le_bytes());
+        assert_eq!(
+            fixture.execute(&code, &mut state),
+            Stop::Boundary(ExitKind::Jump),
+            "precise={precise}"
+        );
+        assert_eq!(state.pc, PC + bytes.len() as u64 + 0x400);
+        assert_eq!(state.gpr[1], 1);
+    }
+}
