@@ -44,7 +44,7 @@ class RoleFactoryTest {
         assertTrue(factories.all { it.javaClass.enclosingClass != null })
         assertEquals(factories.map { it.key }.toSet(), RoleFactoryRegistry.keys())
         val after = File("/proc/self/maps").readText()
-        for (name in listOf("libgojni.so", "liba64shim.so")) {
+        for (name in listOf("libgojni.so", "libshim.so")) {
             assertEquals(before.contains(name), after.contains(name))
         }
     }

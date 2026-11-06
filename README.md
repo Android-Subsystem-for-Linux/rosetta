@@ -3,7 +3,7 @@
 在普通 Android 应用里运行 arm64 Linux 容器，不需要宿主 root、硬件虚拟化或系统修改。
 
 - Linux 内核语义来自 gVisor Sentry。
-- guest 指令由纯 Rust DBT 执行：多数 arm64 指令直接发射，地址、TLS 和 syscall 按 guest 语义虚拟化；现行 a64shim 产品的 x86_64 路径使用原版 Box64，新 shim 的 x64 前端独立译码，不依赖 Box64。
+- guest 指令由纯 Rust DBT 执行：多数 arm64 指令直接发射，地址、TLS 和 syscall 按 guest 语义虚拟化；x86_64 程序经 x64rt（Box64 的装载、动态链接、wrapping 与 ABI 兼容层）运行，所有 x64 指令由 shim 的 x64 前端直接译码执行，不经 Box64 的 dynarec。
 - Supervisor 以纯 Kotlin 管理普通 Worker；sentry、gofer、executor 各占一个固定角色进程。
 
 ```mermaid
@@ -17,7 +17,7 @@ flowchart LR
 
 ## 状态
 
-- 产品执行端正从旧模块 `a64shim/` 切换到新模块 `shim/`；APK 切换落地前仍使用 a64shim，见[执行端](docs/architecture/overview.md#执行端)。
+- 产品执行端是 `shim/`，见[执行端](docs/architecture/overview.md#执行端)。
 - 验收结果见[验收结果](docs/results/acceptance.md)，shim 的性能见[分层成本](docs/results/shim.md)。
 
 ## 快速开始

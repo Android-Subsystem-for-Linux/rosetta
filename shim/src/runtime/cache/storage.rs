@@ -58,9 +58,7 @@ impl Storage {
                 .map_err(Self::error)?;
             if version == 0 {
                 transaction
-                    .execute_batch(include_str!(
-                        "../../../../a64shim/src/runtime/sys/cache.sql"
-                    ))
+                    .execute_batch(include_str!("cache.sql"))
                     .map_err(Self::error)?;
             } else if version != 1 {
                 return Err(io::Error::new(

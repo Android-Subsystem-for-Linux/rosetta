@@ -38,4 +38,4 @@ python3 tests/bench/a64dispatch/run.py \
 
 `returns` 的深度为 1/4/16/64；同时核对逻辑 LR、SP、NZCV、计数归零和 checksum。这个刻意短的调用体用于暴露机制成本，不能把其倍数转记给普通递归程序。
 
-这些实验服务于旧执行端 a64shim 的控制流设计（[a64shim 控制流](../../../docs/a64shim/control-flow.md)）；结果保存在各次输出目录，不进入文档。
+这些实验是执行端控制流设计的机制对照（当前设计见 [代码生成](../../../docs/shim/codegen.md#控制流与代码区域)）；结果保存在各次输出目录，不进入文档。

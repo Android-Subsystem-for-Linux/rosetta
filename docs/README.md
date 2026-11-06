@@ -1,6 +1,6 @@
 # 文档目录
 
-本目录说明 Rosetta 怎么工作、现在能做到什么，以及代价和限制。产品执行端正从 a64shim 切换到 shim，状态见[总体架构](architecture/overview.md#执行端)。
+本目录说明 Rosetta 怎么工作、现在能做到什么，以及代价和限制。产品执行端是 shim，见[总体架构](architecture/overview.md#执行端)。
 
 阅读路径：[总体架构](architecture/overview.md) → [Worker 与角色](workers/roles.md) → [shim 概览](shim/overview.md) → [Box64](x64/box64.md) → [构建](development/building.md)。
 
@@ -99,10 +99,6 @@
 | [Box64 原生成本](results/box64-native.md) | 原版 Box64 相对原生 ARM64 |
 | [宿主文件系统原语成本](results/filesystem.md) | 名字、属性与数据路径的绝对成本 |
 
-## 旧执行端 a64shim（切换后删除）
-
-[a64shim 文档](a64shim/README.md)：执行模型、块翻译、控制流、源码一致性、共享缓存与历史测量。
-
 ## 工具说明
 
-工具说明放在代码旁，索引见[测试](development/testing.md#工具说明)：[shim/tools](../shim/tools/README.md)、[tests/upstream](../tests/upstream/README.md)、[a64bench](../tests/bench/a64bench/README.md)、[box64bench](../tests/bench/box64bench/README.md)、[a64dispatch](../tests/bench/a64dispatch/README.md)、[jitbench](../tests/bench/jitbench/README.md)、[ntsync](../tests/ntsync/README.md)、[dbt_fgs_probe](../tests/dbt_fgs_probe/README.md)。协作规则只在 [AGENTS.md](../AGENTS.md) 维护。
+工具说明放在代码旁，索引见[测试](development/testing.md#工具说明)：[shim/tools](../shim/tools/README.md)、[tests/upstream](../tests/upstream/README.md)、[a64bench](../tests/bench/a64bench/README.md)、[box64bench](../tests/bench/box64bench/README.md)、[a64dispatch](../tests/bench/a64dispatch/README.md)、[jitbench](../tests/bench/jitbench/README.md)、[ntsync](../tests/ntsync/README.md)。协作规则只在 [AGENTS.md](../AGENTS.md) 维护。

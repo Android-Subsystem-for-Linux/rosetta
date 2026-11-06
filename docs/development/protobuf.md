@@ -14,7 +14,7 @@ flowchart TB
     JVM --> Workers["workers · 角色 / AIDL<br/>RunscEdgeProvider 会话"]
     Proto --> Prost["执行端 build.rs<br/>prost-build / protoc-bin-vendored"]
     Prost --> Rust["Cargo OUT_DIR<br/>ExecutorBootstrap / ExecutorReady"]
-    Rust --> Shim["a64shim / shim"]
+    Rust --> Shim["shim"]
 ```
 
 `:proto` 是普通 Android library 模块，只承载生成协议与运行依赖；compileSdk/minSdk 沿用 gradle.properties。schema 使用默认 src/main/proto，产物使用默认 proto/build；Protobuf 插件负责标准生成源码与任务接入，不手工注册 IDE 目录。Buf 的输入根同为 src/main/proto，构建副本不在输入范围内。Go 输出 core/api 并随源码提交，普通 Go 编译可直接消费。生成代码不手改。

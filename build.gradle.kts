@@ -29,7 +29,7 @@ dependencies {
 
 val kotlinSources = fileTree(rootDir) {
     include("*.gradle.kts", "**/src/**/*.kt", "**/build.gradle.kts")
-    exclude("third_party/**", ".*/**", "**/build/**", "**/target/**", "a64shim/src/main/kotlin/**")
+    exclude("third_party/**", ".*/**", "**/build/**", "**/target/**")
 }
 
 detekt {
@@ -91,8 +91,6 @@ tasks.register("qualityCheck") {
         ":workers:lintDebug",
         ":core:lintDebug",
         ":proto:lintDebug",
-        ":a64shim:lintDebug",
-        ":tests:dbt_fgs_probe:lintDebug",
     )
     dependsOn(
         ":ksp:test",

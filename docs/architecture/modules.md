@@ -10,7 +10,7 @@ SDK 级别与工具链见[构建](../development/building.md)。
 flowchart TB
     App["app · UI / 业务调用方"] --> W["workers · Kotlin/AIDL<br/>Supervisor / RunscEdgeProvider<br/>WorkerService / 角色"]
     W --> Core["core · Go / gVisor<br/>sentry / appfs"]
-    W --> Shim["执行端 · executor<br/>a64shim（现行）/ shim（切换中）"]
+    W --> Shim["执行端 · executor<br/>shim"]
     Proto["顶层 proto · 单源 schema"] --> JVM[":proto · JVM PB / gRPC 生成"]
     JVM --> W
     Proto --> GoPB["core/api · Go PB / gRPC 生成"]
@@ -28,7 +28,7 @@ flowchart TB
 | Go角色实现 | core/pkg/roles/sentry；appfs 位于 core/pkg/sentry/fsimpl/appfs |
 | Go宿主接缝 | core/pkg/hosted/{host,proxy,control}；仅宿主/地址空间代理，不识别组件槽 |
 | 静态资源 | core/assets 的 Resources/ResourceManager；Sentry Runtime 负责 guest 只读装载 |
-| 执行端 | `a64shim/`（APK 现行，[旧文档](../a64shim/README.md)）与顶层 `shim/`（[概览](../shim/overview.md)）；切换状态见[总体架构](overview.md#执行端) |
+| 执行端 | 顶层 `shim/`（[概览](../shim/overview.md)）；x64rt 在 `shim/x64rt` |
 | DBT 持久缓存 | cache.db 的所有权见[数据库](../storage/database.md) |
 | 映射关联同步 | core/pkg/hosted/files 与执行端 runtime::files，见[映射文件](../ipc/mapping-files.md) |
 | 原生导出 | core/bind/roles_android_arm64.go、gomobile/UniFFI重新生成 |

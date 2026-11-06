@@ -67,7 +67,7 @@ PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执�
 | `core/pkg/hosted/host/host.go` | 经 `SentryHostProxy.SpawnAddressSpace` 交付,解析 `ExecutorReady` 并核对容量 |
 | `workers/.../SentryHostBinderAdapter.kt`、`SupervisorCoordinator.kt`、`ExecutorRole.kt` | 只包装/转交原 PB 对象;容量承诺由 Supervisor 用生成 builder 设置 |
 | `workers/.../parcel/ExecutorBootstrap.kt`、`ExecutorReady.kt` | 包装生成消息的 Parcelable,不重复声明字段 |
-| `shim/src/bootstrap.rs`（a64shim 为 `src/runtime/bootstrap.rs`） | 布局校验;UniFFI 边界编解码,内部使用生成类型 |
+| `shim/src/bootstrap.rs` | 布局校验;UniFFI 边界编解码,内部使用生成类型 |
 
 ## 同类结构的取舍
 

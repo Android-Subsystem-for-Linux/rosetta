@@ -85,7 +85,7 @@ func (c *Client) TakePressure() *Pressure {
 	return pressure
 }
 
-// WaitInitialPressure receives a64shim's initial push; no query RPC is sent.
+// WaitInitialPressure receives the executor's initial push; no query RPC is sent.
 func (c *Client) WaitInitialPressure(ctx context.Context) (*Pressure, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()

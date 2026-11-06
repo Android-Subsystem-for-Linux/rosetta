@@ -20,10 +20,10 @@
 
 | 层次 | 输入与计时范围 | 能回答的问题 |
 |---|---|---|
-| DBT | 同一机器码与输入，原生和产品执行端在同进程交替执行；计算区间无 syscall | 翻译准备成本，以及地址改写、分支、寄存器维护、布局的执行成本 |
+| DBT | 同一 ELF 与输入，原生直接运行与 shim 交替运行：普通程序经独立 Hosted 执行端（release、原 Go Sentry），固定指令核经完整容器；计算区间无 syscall | 翻译准备成本，以及地址改写、分支、寄存器维护、布局的执行成本 |
 | 系统调用 | 工作量明确的 getpid、futex、pipe、socket、fork stress | 桥接、Sentry 处理、等待与唤醒的完整往返成本 |
 | 端到端 | 完整容器与真实程序，保留分配、系统调用与各阶段交互 | 用户实际等待多久、整体是否回退 |
-| x64 对照 | 同一 C 源码编译为 ARM64 与 x64；分别测原生 ARM64、原版 Box64 和新 shim x64 前端 | Box64 自身成本，以及新 shim 相对同机原版 Box64 的成本；Box64 的结果不能当作新 shim 的结果 |
+| x64 对照 | 同一源码编译为 ARM64 与 x64；分别测原生 ARM64、原版 Box64 和 shim x64 前端 | Box64 自身成本，以及 shim 相对同机原版 Box64 的成本；Box64 的结果不能当作 shim 的结果 |
 
 各层输入、布局和计时边界不同：不能跨层相加、相减或相乘倍数，也不能把一次 syscall 的总往返全归给 Sentry。
 
@@ -32,7 +32,7 @@
 - 性能结论只在真机得出；模拟器只证明正确性。
 - debug 与 release 分开，使用执行端模块自己的 Cargo profile；独立 Cargo 包的默认 release 不等于产品 release。
 - 固定 CPU 与 nice 在实际执行 TID 上核对，Android 拒绝时记为失败。单核结果只作诊断，原因见 [systrap 单核配置](../gvisor/systrap.md#单核配置)。
-- DBT 协议：同进程、同机器码；首次执行单列；至少 24 批预热，且连续 64 批全部入口不变才算稳态，最多 320 批；校验在计时外；空交接单列报告，从不相减。细节见 [a64bench](../../tests/bench/a64bench/README.md#纯-dbt产品-engine-与原生算法)。
+- DBT 协议：同一 ELF 与参数；两侧交替运行、逐轮反转先后，至少 2 轮（普通程序 3 轮）取中位数；首轮单列；输出与校验值逐轮核对，不一致的样本作废。计时只含程序自报的计算区间（a64bench）或 Hosted 驱动记录的 guest 等待时间。细节见 [a64bench](../../tests/bench/a64bench/README.md#固定指令核的容器集成测量) 与 [hosted-tests](../../shim/tools/hosted-tests/README.md)。
 - 低于原生的结果必须核对机器码与布局；原生对布局敏感时并列保留多种布局。
 - **测量设备**：Redmi 22101317C / SM4375 / API34，4 KiB 页，CPU7 为 Cortex-A78，CPU0 为 Cortex-A55，不锁频，实验串行。
 

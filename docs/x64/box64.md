@@ -8,13 +8,14 @@
 flowchart LR
     X["x86_64 ELF"] --> F["binfmt"]
     F --> B["/sys/kernel/x64rt/rosetta<br/>只读 guest tmpfs"]
-    B --> J["Box64 运行时生成的 A64 代码"]
-    B --> E["执行端<br/>地址 / TLS / syscall 虚拟化"]
-    J --> E
+    B --> C["Box64 兼容层<br/>装载 / wrapping / ABI（A64 代码）"]
+    B --> X["guest x64 代码"]
+    C --> E["shim<br/>A64 与 x64 前端"]
+    X --> E
     E <-->|"systrap"| K["Sentry"]
 ```
 
-原版 Box64 属于旧 a64shim 产品路径，当前只作只读功能与性能对照。新 shim 的 [x64 前端](../shim/overview.md#x86_64-前端)直接译码 x86_64；x64rt 复用 Box64 的兼容层，但不把它的执行引擎作为回退。
+原版 Box64 成品只作只读功能与性能对照。shim 的 [x64 前端](../shim/overview.md#x86_64-前端)直接译码 x86_64；x64rt 复用 Box64 的兼容层，但不把它的执行引擎作为回退。
 
 ## 资源与固定版本
 
