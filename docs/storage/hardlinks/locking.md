@@ -29,7 +29,7 @@ flowchart LR
 | 固定 FD 的 stat、属性读取、普通 open | 原 inode 的桶 SH；需临时 chmod 时释放 SH，按完整集合重取 EX |
 | Lookup、别名解析 | 父目录桶 SH 下先恢复名字操作并固定原 inode FD,不读取可变子属性;后续 Stat/Open 等按该 inode 自身协调 |
 | Root(fd, readonly) 导入 | 只取原 FD 的真实 inode 桶 SH；不要求名字或父目录仍然存在 |
-| ReadDir | 目录快照使用父目录 SH；需要解析的条目通过同一名称复核流程；不长期固定整目录所有文件 FD |
+| ReadDir | 整个目录快照在一次父目录 SH 下完成：普通条目取一次宿主 statx 的 dev/ino/类型，只有符号链接条目经同一名称解析流程识别 l2s 别名；不长期固定整目录所有文件 FD |
 | 显式 chmod、SetStat、虚拟所有权/xattr 修改、truncate | 原 inode 桶 EX；普通数据写入的 KillPriv 沿既有路径执行，不额外取得桶锁 |
 | 原生 link、首次转换、增加模拟名字 | 源 inode、目标父目录、必要源父目录和已存在目标的桶 EX；DB 尚无计数行也必须协调 |
 | unlink / rmdir | 父目录及当前原 inode 桶 EX；不存在的名字也先协调父目录 |

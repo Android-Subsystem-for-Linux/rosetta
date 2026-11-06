@@ -4,6 +4,8 @@ package appfs
 
 import (
 	"database/sql"
+	"os"
+	"path/filepath"
 
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/fsutil"
@@ -17,36 +19,58 @@ type hostDirent struct {
 	Type uint8
 }
 
+// ReadDir enumerates under the directory's name lease. Ordinary entries take
+// their identity and type from one host statx; only symlinks may be l2s
+// aliases and go through the full lookup.
 func (f *File) ReadDir() ([]hostDirent, error) {
-	var names []string
+	var entries []hostDirent
 	err := f.access(false, unix.S_IRUSR|unix.S_IXUSR, func() error {
 		fd, err := f.openLocked(unix.O_RDONLY | unix.O_DIRECTORY)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = unix.Close(fd) }()
-		names = nil
-		return fsutil.ForEachDirent(fd, func(_ uint64, _ int64, _ uint8, name string, _ uint16) {
-			if name != "." && name != ".." && !f.hidden(name) {
+		var names []string
+		if err := fsutil.ForEachDirent(fd, func(_ uint64, _ int64, _ uint8, name string, _ uint16) {
+			if name != "." && name != ".." {
 				names = append(names, name)
 			}
-		})
+		}); err != nil {
+			return err
+		}
+		directory, located := os.Readlink(f.fs.procPath(f.FD()))
+		entries = make([]hostDirent, 0, len(names))
+		for _, name := range names {
+			if located == nil && f.fs.private(filepath.Join(directory, name)) {
+				continue
+			}
+			var stat unix.Statx_t
+			err := hostcompat.Statx(fd, name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat)
+			if err == unix.ENOENT {
+				continue // Directory enumeration is a snapshot, not a namespace lock.
+			}
+			if err != nil {
+				return err
+			}
+			id := fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}
+			fileType := uint32(stat.Mode) & unix.S_IFMT
+			if fileType == unix.S_IFLNK {
+				child, err := f.lookupLocked(name)
+				if err == unix.ENOENT {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				id, fileType = child.id, child.fileType
+				child.Close()
+			}
+			entries = append(entries, hostDirent{Name: name, Dev: id.dev, Ino: id.ino, Type: uint8(fileType >> 12)})
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
-	}
-	entries := make([]hostDirent, 0, len(names))
-	for _, name := range names {
-		child, err := f.Lookup(name)
-		if err == unix.ENOENT {
-			continue // Directory enumeration is a snapshot, not a namespace lock.
-		}
-		if err != nil {
-			return nil, err
-		}
-		file := child
-		entries = append(entries, hostDirent{Name: name, Dev: file.id.dev, Ino: file.id.ino, Type: uint8(file.fileType >> 12)})
-		file.Close()
 	}
 	return entries, nil
 }

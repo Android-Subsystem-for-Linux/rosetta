@@ -147,6 +147,53 @@ func TestGlobalLinksAcrossImportedDirectories(t *testing.T) {
 	}
 }
 
+func TestReadDirReportsHostAndAliasIdentities(t *testing.T) {
+	data, path := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(path, "original"), []byte("shared inode"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(path, "dir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("original", filepath.Join(path, "plain")); err != nil {
+		t.Fatal(err)
+	}
+	var f fixture
+	f.open(t, data, path)
+	original := f.lookup("original")
+	alias, err := f.root.Link(original, "alias")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias.Close()
+	entries, err := f.root.ReadDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]hostDirent{}
+	for _, entry := range entries {
+		got[entry.Name] = entry
+	}
+	if len(got) != len(entries) || len(got) != 4 {
+		t.Fatalf("entries: %+v", entries)
+	}
+	for _, name := range []string{"original", "alias", "dir", "plain"} {
+		var stat unix.Stat_t
+		if err := unix.Lstat(filepath.Join(path, name), &stat); err != nil {
+			t.Fatal(err)
+		}
+		want := hostDirent{Name: name, Dev: stat.Dev, Ino: stat.Ino, Type: uint8(stat.Mode >> 12)}
+		// The first conversion moved the inode into its bucket; both names are now
+		// host symlinks that present the backing inode.
+		if name == "original" || name == "alias" {
+			want = hostDirent{Name: name, Dev: original.id.dev, Ino: original.id.ino, Type: uint8(unix.S_IFREG >> 12)}
+		}
+		if got[name] != want {
+			t.Fatalf("%s: got %+v, want %+v", name, got[name], want)
+		}
+	}
+}
+
 func TestManagedRenameOverwriteExchangeAndSameInode(t *testing.T) {
 	var f fixture
 	f.open(t, t.TempDir(), t.TempDir())
