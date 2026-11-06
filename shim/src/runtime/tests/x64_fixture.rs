@@ -38,6 +38,15 @@ impl Fixture {
         self.publish(Self::artifact(pc, bytes, target()))
     }
 
+    /// `BOX64_DYNAREC_FASTROUND=0`：转换与 ROUND 逐条提交 MXCSR 并交付未屏蔽异常。
+    pub fn precise_round_code(&mut self, pc: u64, bytes: &[u8]) -> Arc<Executable> {
+        self.publish(Self::artifact(pc, bytes, Self::precise_round()))
+    }
+
+    pub fn precise_round() -> crate::target::Target {
+        target().with_x64_fast_round(crate::target::X64FastRound::Precise)
+    }
+
     pub fn crypto_code(&mut self, pc: u64, bytes: &[u8]) -> Arc<Executable> {
         let native = crate::target::A64Features::new(false, false)
             .with_crypto(true, true)

@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     bootstrap::Bootstrap,
     runtime::{Arena, control::ControlServer, files::Table, memory::AddressSpace, syscall},
-    target::{A64Features, Target, X64AddressWidth},
+    target::{A64Features, Target, X64AddressWidth, X64FastRound},
 };
 use std::{path::PathBuf, thread};
 
@@ -105,7 +105,12 @@ impl Executor {
         )
         .map_err(io::Error::other)?
         .with_x64_address_width(X64AddressWidth::Bits48)
-        .with_x64_fast_nan(Self::x64_fast_nan());
+        .with_x64_fast_nan(Self::box64_option("BOX64_DYNAREC_FASTNAN", 1)? != 0)
+        .with_x64_fast_round(match Self::box64_option("BOX64_DYNAREC_FASTROUND", 2)? {
+            0 => X64FastRound::Precise,
+            1 => X64FastRound::Native,
+            _ => X64FastRound::IntegerToFloat,
+        });
         let state = Arc::new(Self::attach_stage(
             "initialize executor state",
             State::new(config, space, message, files, target, data_dir),
@@ -175,10 +180,25 @@ impl Executor {
         Ok(Arc::new(executor))
     }
 
-    /// Box64 的 `BOX64_DYNAREC_FASTNAN`（默认 1）：值为 0 时选择逐条精确的 SSE
-    /// 浮点语义，否则与 Box64 默认一样直接用原生指令。
-    fn x64_fast_nan() -> bool {
-        std::env::var("BOX64_DYNAREC_FASTNAN").map_or(true, |value| value != "0")
+    /// 与 Box64 启动期读取同名变量对应：未设置时取 Box64 默认值 1，超出 0..=max 报错。
+    fn box64_option(name: &str, max: u8) -> io::Result<u8> {
+        match std::env::var(name) {
+            Err(std::env::VarError::NotPresent) => Ok(1),
+            Ok(value) => value
+                .parse::<u8>()
+                .ok()
+                .filter(|value| *value <= max)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("{name}={value:?} 不在 0..={max}"),
+                    )
+                }),
+            Err(error) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{name}: {error}"),
+            )),
+        }
     }
 
     fn attach_stage<T>(stage: &str, result: io::Result<T>) -> io::Result<T> {

@@ -115,6 +115,12 @@ fn expected(
     after
 }
 
+/// `precise` 为 false 时是默认的原生路径：FPCR 已跟随 MXCSR，异常全部不屏蔽也不交付
+/// `#XM`，MXCSR 不累计状态，结果值仍由同一模型决定。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "每个参数都是一个独立的指令形式维度"
+)]
 fn check(
     input: u64,
     width: Width,
@@ -123,10 +129,15 @@ fn check(
     rounding: u64,
     memory: bool,
     source: u8,
+    precise: bool,
 ) {
     let instruction = instruction(width, scalar, control, memory, source);
     let mut fixture = Fixture::new(CAPACITY);
-    let code = fixture.code(PC, &instruction);
+    let code = if precise {
+        fixture.precise_round_code(PC, &instruction)
+    } else {
+        fixture.code(PC, &instruction)
+    };
     let bytes = usize::from(width.bits() / 8);
     let mut before = state(&fixture);
     if memory {
@@ -144,8 +155,9 @@ fn check(
                 .copy_from_slice(&input.to_le_bytes()[..bytes]);
         }
     }
-    before.mxcsr = 0x1f80 | (rounding << 13);
-    let expected = expected(
+    before.mxcsr = if precise { 0x1f80 } else { 0 } | (rounding << 13);
+    before.fpcr = Fixture::mxcsr_fpcr(before.fpcr, before.mxcsr);
+    let mut expected = expected(
         &before,
         instruction.len(),
         input,
@@ -154,6 +166,9 @@ fn check(
         control,
         rounding,
     );
+    if !precise {
+        expected.mxcsr = before.mxcsr;
+    }
     let mut actual = before;
     assert_eq!(
         fixture.execute(&code, &mut actual),
@@ -210,7 +225,9 @@ fn every_form_control_and_current_rounding_matches_the_independent_model() {
                     if control & 4 == 0 && rounding != 0 && rounding != 3 {
                         continue;
                     }
-                    check(input, width, scalar, control, rounding, false, 7);
+                    for precise in [true, false] {
+                        check(input, width, scalar, control, rounding, false, 7, precise);
+                    }
                 }
             }
             for control in [4, 12] {
@@ -219,7 +236,9 @@ fn every_form_control_and_current_rounding_matches_the_independent_model() {
                         if memory && source == 7 {
                             continue;
                         }
-                        check(input, width, scalar, control, 0, memory, source);
+                        for precise in [true, false] {
+                            check(input, width, scalar, control, 0, memory, source, precise);
+                        }
                     }
                 }
             }
@@ -236,7 +255,7 @@ fn unmasked_round_exceptions_and_precision_suppression_are_distinct() {
     ] {
         let instruction = instruction(Width::Double, true, control, false, 7);
         let mut fixture = Fixture::new(CAPACITY);
-        let code = fixture.code(PC, &instruction);
+        let code = fixture.precise_round_code(PC, &instruction);
         let mut before = state(&fixture);
         before.q[7][..8].copy_from_slice(&input.to_le_bytes());
         before.mxcsr &= !mask;

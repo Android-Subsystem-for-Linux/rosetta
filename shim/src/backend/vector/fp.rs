@@ -257,18 +257,23 @@ impl Compiler {
                 self.vector_load(instruction, scalar);
             }
         }
-        self.vector_nan_kind(16, from)?;
-        dynasm!(self.code; .arch aarch64; mov x24, x18);
-        if width == Width::Double {
-            self.vector_integer_i64_range(from);
+        let fast = self.x64_fast_round.float_to_integer();
+        if fast {
+            self.vector_integer_native(from, width, truncate);
+        } else {
+            self.vector_nan_kind(16, from)?;
+            dynasm!(self.code; .arch aarch64; mov x24, x18);
+            if width == Width::Double {
+                self.vector_integer_i64_range(from);
+            }
+            self.vector_integer_round(from, truncate);
+            if width == Width::Word {
+                self.vector_integer_i32_range();
+            }
+            self.vector_integer_status(from, width);
+            self.vector_fp_invalid(instruction);
+            self.vector_fp_inexact(instruction);
         }
-        self.vector_integer_round(from, truncate);
-        if width == Width::Word {
-            self.vector_integer_i32_range();
-        }
-        self.vector_integer_status(from, width);
-        self.vector_fp_invalid(instruction);
-        self.vector_fp_inexact(instruction);
         let completion = VectorCompletion::ToInteger {
             destination,
             value: Location::Hardware(25),
@@ -284,9 +289,43 @@ impl Compiler {
             });
             self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
         }
-        self.vector_fp_status_commit();
+        if !fast {
+            self.vector_fp_status_commit();
+        }
         self.write(destination, 25, width)?;
         Ok(())
+    }
+
+    /// 原生 v16→x25：非截断形式先按 FPCR（与 MXCSR.RC 一致）取整。FCVTZS 饱和，
+    /// NaN 与超出目的宽度的值改成 x86 的 indefinite；x16=0 表示不提交 MXCSR 标志。
+    fn vector_integer_native(&mut self, from: Width, width: Width, truncate: bool) {
+        match (from, truncate) {
+            (Width::Word, false) => dynasm!(self.code; .arch aarch64; frinti s16, s16),
+            (Width::Double, false) => dynasm!(self.code; .arch aarch64; frinti d16, d16),
+            _ => {}
+        }
+        match from {
+            Width::Word => dynasm!(self.code; .arch aarch64; fcvtzs x25, s16; fcmp s16, s16),
+            _ => dynasm!(self.code; .arch aarch64; fcvtzs x25, d16; fcmp d16, d16),
+        }
+        if width == Width::Word {
+            // 不是 NaN 且 64 位结果可由 32 位符号扩展得到时保留，否则为 0x80000000。
+            dynasm!(self.code; .arch aarch64;
+                sxtw x17, w25;
+                ccmp x25, x17, 0, vc;
+                mov w17, 0x8000_0000;
+                csel w25, w25, w17, eq
+            );
+        } else {
+            // 正向饱和值 i64::MAX 不可能由 double/float 精确得到；负向饱和本身就是 indefinite。
+            dynasm!(self.code; .arch aarch64;
+                orr x17, xzr, 0x7fff_ffff_ffff_ffff;
+                ccmp x25, x17, 4, vc;
+                orr x17, xzr, 0x8000_0000_0000_0000;
+                csel x25, x17, x25, eq
+            );
+        }
+        dynasm!(self.code; .arch aarch64; mov x16, xzr);
     }
 
     pub(super) fn vector_to_packed_integer(

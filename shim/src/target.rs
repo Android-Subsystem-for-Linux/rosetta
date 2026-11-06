@@ -88,6 +88,30 @@ pub struct Target {
     /// 指令：不提交 MXCSR 异常标志、不交付未屏蔽 `#XM`、无效运算产生 A64 默认
     /// NaN。为 false 时走逐条精确路径。
     x64_fast_nan: bool,
+    x64_fast_round: X64FastRound,
+}
+
+/// Box64 的 `BOX64_DYNAREC_FASTROUND`：x64 浮点与整数转换、ROUND 系列是否直接用原生
+/// 指令。原生路径按跟随 MXCSR 的 FPCR 舍入，结果值（含 x86 的整数 indefinite）与
+/// 精确路径相同；MXCSR 异常标志只累计在 FPSR，不交付未屏蔽的 `#XM`。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum X64FastRound {
+    /// 0：逐条提交 MXCSR 异常标志并交付未屏蔽异常。
+    Precise,
+    /// 1（Box64 默认）：转换与舍入都用原生路径。
+    Native,
+    /// 2：只有整数到浮点用原生路径。
+    IntegerToFloat,
+}
+
+impl X64FastRound {
+    pub const fn integer_to_float(self) -> bool {
+        !matches!(self, Self::Precise)
+    }
+
+    pub const fn float_to_integer(self) -> bool {
+        matches!(self, Self::Native)
+    }
 }
 
 #[derive(
@@ -140,6 +164,8 @@ impl Target {
             x64_address_width: None,
             // Box64 的默认值：INTEGER(BOX64_DYNAREC_FASTNAN, dynarec_fastnan, 1, 0, 1)。
             x64_fast_nan: true,
+            // INTEGER(BOX64_DYNAREC_FASTROUND, dynarec_fastround, 1, 0, 2)。
+            x64_fast_round: X64FastRound::Native,
         })
     }
 
@@ -150,6 +176,15 @@ impl Target {
 
     pub const fn x64_fast_nan(self) -> bool {
         self.x64_fast_nan
+    }
+
+    pub const fn with_x64_fast_round(mut self, mode: X64FastRound) -> Self {
+        self.x64_fast_round = mode;
+        self
+    }
+
+    pub const fn x64_fast_round(self) -> X64FastRound {
+        self.x64_fast_round
     }
 
     /// guest 线性地址模型，与宿主 VA 宽度和窗口容量无关。

@@ -59,6 +59,7 @@ pub struct Compiler {
     isa: Isa,
     x64_address_width: Option<crate::target::X64AddressWidth>,
     x64_fast_nan: bool,
+    x64_fast_round: crate::target::X64FastRound,
     native_lse: bool,
     native_aes: bool,
     native_pmull: bool,

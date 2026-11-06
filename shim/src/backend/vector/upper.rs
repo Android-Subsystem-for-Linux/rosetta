@@ -127,6 +127,11 @@ impl VectorState {
         }
     }
 
+    /// 非 VEX 的普通 SSE 指令：没有高半部清除或两阶段提交，最后一条写入即提交。
+    pub(in crate::backend) fn legacy(&self) -> bool {
+        !self.wide && self.clear_destination.is_none() && self.clear_mask == 0
+    }
+
     pub(in crate::backend) fn checkpoint_pc(&self, pc: Pc) -> Pc {
         if self.wide && !self.commit && pc == Pc::Guest(self.next_pc) {
             Pc::Guest(self.instruction_pc)

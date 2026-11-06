@@ -39,7 +39,10 @@ impl Compiler {
                 25
             }
         };
-        self.vector_fp_environment();
+        let fast = self.x64_fast_round.integer_to_float();
+        if !fast {
+            self.vector_fp_environment();
+        }
         let word = match (from, to) {
             (Width::Word, Width::Word) => 0x1e22_0000,
             (Width::Word, Width::Double) => 0x1e62_0000,
@@ -48,10 +51,21 @@ impl Compiler {
             _ => unreachable!("validated integer to FP width"),
         };
         self.code.push_u32(word | (u32::from(native) << 5) | 17);
-        self.vector_fp_status();
-        self.vector_fp_inexact(instruction);
+        let lane = if to == Width::Word { 2 } else { 3 };
+        if fast && destination == left && self.vector_state.legacy() {
+            // 同 Box64 默认：SCVTF 按跟随 MXCSR 的 FPCR 舍入，INS 是唯一提交指令。
+            self.vector_insert(destination, 0, 17, 0, lane);
+            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+            return Ok(());
+        }
+        if fast {
+            dynasm!(self.code; .arch aarch64; mov x16, xzr);
+        } else {
+            self.vector_fp_status();
+            self.vector_fp_inexact(instruction);
+        }
         self.vector_move(18, left, SimdWidth::Quad)?;
-        self.vector_insert(18, 0, 17, 0, if to == Width::Word { 2 } else { 3 });
+        self.vector_insert(18, 0, 17, 0, lane);
         let completion = VectorCompletion::FpResult {
             destination,
             source: 18,
@@ -66,7 +80,9 @@ impl Compiler {
             });
             self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
         }
-        self.vector_fp_status_commit();
+        if !fast {
+            self.vector_fp_status_commit();
+        }
         self.vector_move(destination, 18, SimdWidth::Quad)
     }
 

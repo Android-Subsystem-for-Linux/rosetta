@@ -95,7 +95,9 @@ fn native(mut frame: Frame) -> Frame {
     frame
 }
 
-fn check(raw: u64, from: Width, to: Width, rounding: u64, memory: bool) {
+/// `precise` 为 false 时是默认的原生路径：FPCR 已跟随 MXCSR，异常全部不屏蔽也不交付
+/// `#XM`，MXCSR 不累计状态，结果值仍由同一模型决定。
+fn check(raw: u64, from: Width, to: Width, rounding: u64, memory: bool, precise: bool) {
     let instruction = encoding(
         Some(if to == Width::Word { 0xf3 } else { 0xf2 }),
         0x2a,
@@ -106,7 +108,11 @@ fn check(raw: u64, from: Width, to: Width, rounding: u64, memory: bool) {
     );
     let instruction_length = instruction.len();
     let mut fixture = Fixture::new(CAPACITY);
-    let code = fixture.code(PC, &instruction);
+    let code = if precise {
+        fixture.precise_round_code(PC, &instruction)
+    } else {
+        fixture.code(PC, &instruction)
+    };
     let mut before = state(&fixture);
     if memory {
         fixture.write_bytes(SLOT as usize + 1, &raw.to_le_bytes());
@@ -114,14 +120,21 @@ fn check(raw: u64, from: Width, to: Width, rounding: u64, memory: bool) {
     } else {
         before.gpr[5] = raw;
     }
-    before.mxcsr = 0x1f80 | (rounding << 13);
     let (output, status) = model(raw, from, to, rounding);
-    let mut expected = finish(&before, instruction_length);
-    let native_rounding = [0, 2, 1, 3][rounding as usize];
-    expected.fpcr = (before.fpcr & !0x00c0_0000) | (native_rounding << 22);
+    let mut expected;
+    if precise {
+        before.mxcsr = 0x1f80 | (rounding << 13);
+        expected = finish(&before, instruction_length);
+        let native_rounding = [0, 2, 1, 3][rounding as usize];
+        expected.fpcr = (before.fpcr & !0x00c0_0000) | (native_rounding << 22);
+        expected.mxcsr |= status;
+    } else {
+        before.mxcsr = rounding << 13;
+        before.fpcr = Fixture::mxcsr_fpcr(before.fpcr, before.mxcsr);
+        expected = finish(&before, instruction_length);
+    }
     let bytes = if to == Width::Word { 4 } else { 8 };
     expected.q[3][..bytes].copy_from_slice(&output.to_le_bytes()[..bytes]);
-    expected.mxcsr |= status;
     let mut actual = before;
     assert_eq!(
         fixture.execute(&code, &mut actual),
@@ -142,7 +155,8 @@ fn every_source_destination_precision_and_rounding_matches_the_integer_model() {
             for memory in [false, true] {
                 for rounding in 0..4 {
                     for input in inputs(from) {
-                        check(input, from, to, rounding, memory);
+                        check(input, from, to, rounding, memory, true);
+                        check(input, from, to, rounding, memory, false);
                     }
                 }
             }
@@ -155,7 +169,7 @@ fn unmasked_inexact_integer_conversion_does_not_commit_destination_or_status() {
     let raw = 0x0020_0000_0000_0001;
     let instruction = encoding(Some(0xf2), 0x2a, 3, 5, false, true);
     let mut fixture = Fixture::new(CAPACITY);
-    let code = fixture.code(PC, &instruction);
+    let code = fixture.precise_round_code(PC, &instruction);
     let mut before = state(&fixture);
     before.gpr[5] = raw;
     before.mxcsr &= !0x1000;

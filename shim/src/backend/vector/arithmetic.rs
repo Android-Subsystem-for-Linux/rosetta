@@ -418,8 +418,31 @@ impl Compiler {
                 );
             }
         }
-        self.vector_round_words(control, scalar, width);
-        self.vector_round_status(control, width)?;
+        let fast = self.x64_fast_round.float_to_integer();
+        if fast {
+            // 同 Box64：FRINT 的取整结果、SNaN quiet 化与 NaN payload 都与 x86 一致；
+            // MXCSR 模式由 FPCR 跟随（FRINTI），异常标志只累计在 FPSR。
+            if control & 4 == 0 {
+                self.vector_round_word(control & 3, scalar, width);
+            } else {
+                self.vector_two_registers(Self::vector_round_current(scalar, width), 17, 16);
+            }
+            if scalar && destination == left && self.vector_state.legacy() {
+                self.vector_insert(
+                    destination,
+                    0,
+                    17,
+                    0,
+                    if width == Width::Word { 2 } else { 3 },
+                );
+                self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                return Ok(());
+            }
+            dynasm!(self.code; .arch aarch64; mov x16, xzr);
+        } else {
+            self.vector_round_words(control, scalar, width);
+            self.vector_round_status(control, width)?;
+        }
         let result = if scalar {
             self.vector_move(18, left, SimdWidth::Quad)?;
             self.vector_insert(18, 0, 17, 0, if width == Width::Word { 2 } else { 3 });
@@ -427,8 +450,10 @@ impl Compiler {
         } else {
             17
         };
-        self.vector_fp_invalid(instruction);
-        self.vector_fp_inexact(instruction);
+        if !fast {
+            self.vector_fp_invalid(instruction);
+            self.vector_fp_inexact(instruction);
+        }
         let completion = VectorCompletion::FpResult {
             destination,
             source: result,
@@ -443,8 +468,20 @@ impl Compiler {
             });
             self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
         }
-        self.vector_fp_status_commit();
+        if !fast {
+            self.vector_fp_status_commit();
+        }
         self.vector_move(destination, result, SimdWidth::Quad)
+    }
+
+    /// FRINTI：按当前 FPCR 舍入方向取整且不报告不精确。
+    fn vector_round_current(scalar: bool, width: Width) -> u32 {
+        match (width, scalar) {
+            (Width::Word, true) => 0x1e27_c000,
+            (Width::Double, true) => 0x1e67_c000,
+            (Width::Word, false) => 0x6ea1_9800,
+            _ => 0x6ee1_9800,
+        }
     }
 
     fn vector_round_words(&mut self, control: u8, scalar: bool, width: Width) {

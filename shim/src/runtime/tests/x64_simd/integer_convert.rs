@@ -182,7 +182,7 @@ fn integer_results_and_status_match_the_independent_rounding_model() {
             for rounding in 0..4 {
                 let mut fixture = Fixture::new(CAPACITY);
                 let instruction = instruction(width, memory);
-                let code = fixture.code(PC, &instruction);
+                let code = fixture.precise_round_code(PC, &instruction);
                 for &(name, input) in &inputs {
                     let bits = input.to_bits();
                     fixture.write_bytes(SLOT as usize, &bits.to_le_bytes());
@@ -221,7 +221,7 @@ fn scalar_single_and_truncating_conversions_cover_actual_source_widths() {
                 for rounding in 0..4 {
                     let instruction = conversion_instruction(from, truncate, width, memory);
                     let mut fixture = Fixture::new(CAPACITY);
-                    let code = fixture.code(PC, &instruction);
+                    let code = fixture.precise_round_code(PC, &instruction);
                     for &(name, input) in &inputs {
                         let (raw, model_input, bytes) = if from == Width::Word {
                             let value = input as f32;
@@ -269,7 +269,7 @@ fn packed_integer_results_and_status_match_four_independent_lane_models() {
                 for rounding in 0..4 {
                     let instruction = packed_instruction(truncate, memory, source);
                     let mut fixture = Fixture::new(CAPACITY);
-                    let code = fixture.code(PC, &instruction);
+                    let code = fixture.precise_round_code(PC, &instruction);
                     for (group, bits) in inputs.as_chunks::<4>().0.iter().copied().enumerate() {
                         let input =
                             core::array::from_fn(|index| bits[index / 4].to_le_bytes()[index % 4]);
@@ -320,7 +320,7 @@ fn packed_unmasked_invalid_and_precision_do_not_commit_any_lane_or_status() {
         let bits: [u32; 4] = bits;
         let instruction = packed_instruction(false, false, 7);
         let mut fixture = Fixture::new(CAPACITY);
-        let executable = fixture.code(PC, &instruction);
+        let executable = fixture.precise_round_code(PC, &instruction);
         let mut before = state(&fixture);
         before.q[7] = core::array::from_fn(|index| bits[index / 4].to_le_bytes()[index % 4]);
         before.mxcsr &= !mask;
@@ -344,7 +344,7 @@ fn packed_integer_memory_commit_publishes_all_lanes_and_status_together() {
     let input: [u8; 16] = core::array::from_fn(|index| bits[index / 4].to_le_bytes()[index % 4]);
     let instruction = packed_instruction(false, true, 3);
     let mut fixture = Fixture::new(CAPACITY);
-    let artifact = Fixture::artifact(PC, &instruction, target());
+    let artifact = Fixture::artifact(PC, &instruction, Fixture::precise_round());
     let point = artifact
         .state_points()
         .iter()
@@ -392,7 +392,7 @@ fn unmasked_invalid_and_precision_are_distinct_precise_faults() {
     ] {
         let mut fixture = Fixture::new(CAPACITY);
         let instruction = instruction(Width::Double, false);
-        let executable = fixture.code(PC, &instruction);
+        let executable = fixture.precise_round_code(PC, &instruction);
         let mut before = state(&fixture);
         before.q[7][..8].copy_from_slice(&input.to_bits().to_le_bytes());
         before.mxcsr &= !mask;
@@ -411,7 +411,7 @@ fn unmasked_invalid_and_precision_are_distinct_precise_faults() {
 
     let mut fixture = Fixture::new(CAPACITY);
     let instruction = instruction(Width::Double, false);
-    let executable = fixture.code(PC, &instruction);
+    let executable = fixture.precise_round_code(PC, &instruction);
     let input = f64::from_bits(0x7ff8_1234_5678_9abc);
     let mut before = state(&fixture);
     before.q[7][..8].copy_from_slice(&input.to_bits().to_le_bytes());
@@ -435,7 +435,7 @@ fn integer_conversion_memory_faults_and_commit_points_are_exact() {
     let input = 1.49_f64;
     let instruction = instruction(Width::Double, true);
     let mut fixture = Fixture::new(CAPACITY);
-    let artifact = Fixture::artifact(PC, &instruction, target());
+    let artifact = Fixture::artifact(PC, &instruction, Fixture::precise_round());
     let point = artifact
         .state_points()
         .iter()
@@ -465,7 +465,7 @@ fn integer_conversion_memory_faults_and_commit_points_are_exact() {
         }
     }
 
-    let code = fixture.code(PC, &instruction);
+    let code = fixture.precise_round_code(PC, &instruction);
     let mut before = state(&fixture);
     before.gpr[3] = CAPACITY as u64 - 2;
     let mut actual = before.clone();
@@ -480,7 +480,7 @@ fn integer_conversion_memory_faults_and_commit_points_are_exact() {
 fn integer_conversion_traps_commit_the_temporary_result_once() {
     let input = 1.49_f64;
     let instruction = instruction(Width::Double, false);
-    let artifact = Fixture::artifact(PC, &instruction, target());
+    let artifact = Fixture::artifact(PC, &instruction, Fixture::precise_round());
     for offset in (0..artifact.code().len()).step_by(4) {
         let mut fixture = Fixture::new(CAPACITY);
         let mut before = state(&fixture);
@@ -505,6 +505,60 @@ fn integer_conversion_traps_commit_the_temporary_result_once() {
             }
             Stop::Boundary(ExitKind::Fallthrough) => assert_eq!(guest(actual), guest(after)),
             other => panic!("offset={offset}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn native_conversions_keep_x86_results_without_mxcsr_commit() {
+    // 默认 FASTROUND=1：结果值（含 indefinite）与同一模型一致；全部异常不屏蔽也不交付
+    // #XM，MXCSR 不变，FPCR 已跟随 MXCSR.RC。
+    let inputs = inputs();
+    for (from, truncate) in [
+        (Width::Word, false),
+        (Width::Word, true),
+        (Width::Double, false),
+        (Width::Double, true),
+    ] {
+        for width in [Width::Word, Width::Double] {
+            for memory in [false, true] {
+                let instruction = conversion_instruction(from, truncate, width, memory);
+                let mut fixture = Fixture::new(CAPACITY);
+                let code = fixture.code(PC, &instruction);
+                for rounding in 0..4 {
+                    for &(name, input) in &inputs {
+                        let (raw, model_input, bytes) = if from == Width::Word {
+                            let value = input as f32;
+                            (u64::from(value.to_bits()), f64::from(value), 4)
+                        } else {
+                            (input.to_bits(), input, 8)
+                        };
+                        fixture.write_bytes(SLOT as usize, &raw.to_le_bytes()[..bytes]);
+                        let mut before = state(&fixture);
+                        before.q[7][..bytes].copy_from_slice(&raw.to_le_bytes()[..bytes]);
+                        before.mxcsr = rounding << 13;
+                        before.fpcr = Fixture::mxcsr_fpcr(before.fpcr, before.mxcsr);
+                        let outcome =
+                            model(model_input, if truncate { 3 } else { rounding }, width);
+                        let mut expected = finish(&before, instruction.len());
+                        expected.gpr[0] = if width == Width::Word {
+                            u64::from(outcome.value as u32)
+                        } else {
+                            outcome.value as u64
+                        };
+                        let mut actual = before;
+                        let context = format!(
+                            "{name} from={from:?} truncate={truncate} width={width:?} rounding={rounding} memory={memory}"
+                        );
+                        assert_eq!(
+                            fixture.execute(&code, &mut actual),
+                            Stop::Boundary(ExitKind::Fallthrough),
+                            "{context}"
+                        );
+                        assert_eq!(guest(actual), guest(expected), "{context}");
+                    }
+                }
+            }
         }
     }
 }

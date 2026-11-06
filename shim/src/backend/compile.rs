@@ -189,6 +189,7 @@ impl Compiler {
             isa: source.isa(),
             x64_address_width: target.x64_address_width(),
             x64_fast_nan: target.x64_fast_nan(),
+            x64_fast_round: target.x64_fast_round(),
             native_lse: target.native().lse(),
             native_aes: target.native().aes(),
             native_pmull: target.native().pmull(),
