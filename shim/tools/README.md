@@ -44,19 +44,19 @@ bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_atomic --include-ignored
 
 ## xta64 静态与动态启动纵切片
 
-先构建 Box64 兼容层加 shim gate 的动态 A64 glibc `rt` 与原始 x64 测试输入，再用普通 Hosted rootfs/execve 路径运行。A64 运行库只放在 `/sys/kernel/xta64/lib/`，不复制 x64 运行库：
+先构建 Box64 兼容层加 shim gate 的动态 A64 glibc `loader` 与原始 x64 测试输入，再用普通 Hosted rootfs/execve 路径运行。A64 运行库只放在 `/sys/kernel/xta64/lib/`，不复制 x64 运行库：
 
 ```bash
 python3 shim/xta64/tools/build-test-input.py tests/build/xta64
-bash shim/tools/hosted-tests.sh SERIAL REPORT_D tests/build/xta64/rootfs MASK -- /rt /dynamic
-bash shim/tools/hosted-tests.sh SERIAL REPORT_A tests/build/xta64/rootfs MASK -- /rt /guest
-bash shim/tools/hosted-tests.sh SERIAL REPORT_B tests/build/xta64/rootfs MASK -- /rt /bss
-bash shim/tools/hosted-tests.sh SERIAL REPORT_BRK tests/build/xta64/rootfs MASK -- /rt /brk
-bash shim/tools/hosted-tests.sh SERIAL REPORT_CLONE tests/build/xta64/rootfs MASK -- /rt /clone-stack
-bash shim/tools/hosted-tests.sh SERIAL REPORT_YMM tests/build/xta64/rootfs MASK -- /rt /signal-ymm
+bash shim/tools/hosted-tests.sh SERIAL REPORT_D tests/build/xta64/rootfs MASK -- /loader /dynamic
+bash shim/tools/hosted-tests.sh SERIAL REPORT_A tests/build/xta64/rootfs MASK -- /loader /guest
+bash shim/tools/hosted-tests.sh SERIAL REPORT_B tests/build/xta64/rootfs MASK -- /loader /bss
+bash shim/tools/hosted-tests.sh SERIAL REPORT_BRK tests/build/xta64/rootfs MASK -- /loader /brk
+bash shim/tools/hosted-tests.sh SERIAL REPORT_CLONE tests/build/xta64/rootfs MASK -- /loader /clone-stack
+bash shim/tools/hosted-tests.sh SERIAL REPORT_YMM tests/build/xta64/rootfs MASK -- /loader /signal-ymm
 ```
 
-`/rt` 是加载器，`/dynamic` 是 Box64 原版动态 `test01`，预期退出 0 并输出 `Hello x86_64 World!`；`/guest` 预期退出 37 并输出 `xta64 static write: ok`；`/bss` 预期退出 38 并输出 `xta64 bss write: ok`；`/brk` 用于诊断 Box64 原生 program break 与旧 xta64 ELF 尾页规则的差异，当前不能记为通过；`/clone-stack` 的普通 clone 自定义栈已通过；clone3 当前由 Box64 返回 ENOSYS，不能记为通过。`/signal-ymm` 在新 gate 与原版 Box64 解释器对照中均失败，保留为诊断输入，不记为信号验收。
+`/loader` 是加载器，`/dynamic` 是 Box64 原版动态 `test01`，预期退出 0 并输出 `Hello x86_64 World!`；`/guest` 预期退出 37 并输出 `xta64 static write: ok`；`/bss` 预期退出 38 并输出 `xta64 bss write: ok`；`/brk` 用于诊断 Box64 原生 program break 与旧 xta64 ELF 尾页规则的差异，当前不能记为通过；`/clone-stack` 的普通 clone 自定义栈已通过；clone3 当前由 Box64 返回 ENOSYS，不能记为通过。`/signal-ymm` 在新 gate 与原版 Box64 解释器对照中均失败，保留为诊断输入，不记为信号验收。
 
 xta64 使用 Box64 的装载、A64 库 wrapping 和 Linux ABI 兼容层，shim 负责全部 x64/A64 指令执行。产品 binfmt 的 `xta64` 规则把 x86_64 ELF 交给它执行（`core/pkg/sentry/boot/system_formats_arm64.go`），资源随 APK 发布在 `core/assets/files/xta64/`。原版 CTest 34/34 已验证；完整普通软件、信号、回调、线程和生命周期仍未验收。
 

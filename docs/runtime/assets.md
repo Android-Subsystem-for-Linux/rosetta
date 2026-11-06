@@ -60,7 +60,7 @@ AndroidGoLab/ndk 是 Go mobile 已有 API 的补充；mobile 后端沿用 x/mobi
 
 | 资源 | guest路径 | 形式 |
 |---|---|---|
-| 加载器 ELF | /sys/kernel/xta64/rt | assets 内为 `xta64/rt`，只读/可执行 |
+| 加载器 ELF | /sys/kernel/xta64/loader | assets 内为 `xta64/loader`，只读/可执行 |
 | glibc / ELF加载器 | /sys/kernel/xta64/lib | 原assets文件名，直接引用ld-linux-aarch64.so.1，无ld别名 |
 | box64rc | /sys/kernel/xta64/lib/box64rc | 原路径，只读 |
 | licenses / REVISION / SHA256SUMS | /sys/kernel/xta64下对应原目录/文件 | 原assets文件树，只读 |

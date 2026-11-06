@@ -51,7 +51,7 @@ def main():
             *[argument for item in environment
               # 清单里的库路径是宿主目录；guest 内固定使用 /box64/x64lib。
               if not item.startswith("BOX64_LD_LIBRARY_PATH=") for argument in ("--env", item)],
-            "--", "/rt", *arguments,
+            "--", "/loader", *arguments,
         ]
         started = time.monotonic()
         try:

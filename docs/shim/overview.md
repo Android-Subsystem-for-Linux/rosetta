@@ -60,9 +60,9 @@ xta64 的资源与 Box64 版本见 [Box64](../x64/box64.md)。
 
 ## xta64 与 ISA 切换
 
-`shim/xta64` 是 A64 Linux guest 兼容层，不是第二个 DBT。构建时保留 Box64 的 `mainobj`：ELF 装载器、动态符号解析、A64 库 wrapping、x64 syscall ABI、回调、信号和线程；只把 Box64 的执行入口 `Run` 替换为本项目的 gate。Box64 的解释器和 dynarec 不进入 `rt`，原版 Box64 子模块保持只读并继续用于完整对照。
+`shim/xta64` 是 A64 Linux guest 兼容层，不是第二个 DBT。构建时保留 Box64 的 `mainobj`：ELF 装载器、动态符号解析、A64 库 wrapping、x64 syscall ABI、回调、信号和线程；只把 Box64 的执行入口 `Run` 替换为本项目的 gate。Box64 的解释器和 dynarec 不进入 `loader`，原版 Box64 子模块保持只读并继续用于完整对照。
 
-`rt` 是动态链接 A64 glibc 的普通 A64 程序，`PT_INTERP` 和 `DT_RPATH` 指向 `/sys/kernel/xta64/lib/`。Box64  wrapped 的 A64 glibc 等库由 shim 的 A64 前端执行；应用自带且未 wrap 的 x64 库由 Box64 装载器装载并经 shim 的 x64 前端执行。不使用 x64 `ld-linux` 或 x64 glibc。
+`loader` 是动态链接 A64 glibc 的普通 A64 程序，`PT_INTERP` 和 `DT_RPATH` 指向 `/sys/kernel/xta64/lib/`。Box64  wrapped 的 A64 glibc 等库由 shim 的 A64 前端执行；应用自带且未 wrap 的 x64 库由 Box64 装载器装载并经 shim 的 x64 前端执行。不使用 x64 `ld-linux` 或 x64 glibc。
 
 | 阶段 | 当前机制 |
 |---|---|

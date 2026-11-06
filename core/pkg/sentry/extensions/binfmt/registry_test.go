@@ -61,7 +61,7 @@ func TestRegistryIsKernelScopedAndNewestRuleWins(t *testing.T) {
 
 func TestSystemRuleSurvivesUserRegistryChanges(t *testing.T) {
 	r := NewRegistry()
-	system := Rule{Name: "system-x64", Kind: Magic, Pattern: []byte{0x7f, 'E', 'L', 'F'}, Interpreter: "/sys/kernel/xta64/rt"}
+	system := Rule{Name: "system-x64", Kind: Magic, Pattern: []byte{0x7f, 'E', 'L', 'F'}, Interpreter: "/sys/kernel/xta64/loader"}
 	env := []string{"BOX64_RCFILE=/sys/kernel/xta64/lib/box64rc"}
 	if err := r.SetSystemRule(system, env); err != nil {
 		t.Fatal(err)

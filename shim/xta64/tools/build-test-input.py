@@ -28,7 +28,7 @@ def main():
         subprocess.run(command, check=True, **kwargs)
 
     run(["python3", str(repo / "shim/xta64/tools/build.py"), str(output / "box64")], cwd=repo)
-    shutil.copy2(output / "box64/build/rt", rootfs / "rt")
+    shutil.copy2(output / "box64/build/loader", rootfs / "loader")
 
     # A64 glibc 与 ld-linux 随测试提供；不复制 x64 glibc 或 x64 ld-linux。
     libraries = rootfs / "sys/kernel/xta64/lib"

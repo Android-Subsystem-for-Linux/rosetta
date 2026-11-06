@@ -14,7 +14,7 @@ import (
 
 const (
 	BasePath       = "/sys/kernel/xta64"
-	LoaderPath     = BasePath + "/rt"
+	LoaderPath     = BasePath + "/loader"
 	LibrariesPath  = BasePath + "/lib"
 	Box64CachePath = "/var/cache/x64loader"
 	LicensesPath   = BasePath + "/licenses"

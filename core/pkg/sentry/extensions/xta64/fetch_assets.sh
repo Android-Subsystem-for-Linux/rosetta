@@ -49,13 +49,13 @@ extract_deb "$work/$GCC_BASE_DEB" "$work/gcc-base"
 mkdir -p "$out/lib" "$out/licenses"
 repo=$(cd "$(dirname "$0")/../../../../.." && pwd)
 python3 "$repo/shim/xta64/tools/build.py" "$work/xta64-build"
-cp "$work/xta64-build/build/rt" "$out/rt"
+cp "$work/xta64-build/build/loader" "$out/loader"
 # 资源只保留运行时内容；dynsym 必须保留给 Box64 的 wrapped 符号解析。
 sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}
 ndk_version=$(sed -n 's/^ndkVersion=//p' "$repo/gradle.properties")
 prebuilt=$(find "$sdk/ndk/$ndk_version/toolchains/llvm/prebuilt" -mindepth 1 -maxdepth 1 -type d | head -1)
-"$prebuilt/bin/llvm-objcopy" --strip-all "$out/rt" "$work/rt.stripped"
-mv "$work/rt.stripped" "$out/rt"
+"$prebuilt/bin/llvm-objcopy" --strip-all "$out/loader" "$work/loader.stripped"
+mv "$work/loader.stripped" "$out/loader"
 cp "$work/box64/etc/box64.box64rc" "$out/lib/box64rc"
 cp "$work/box64/usr/share/doc/box64/copyright" "$out/licenses/box64"
 for f in ld-linux-aarch64.so.1 libc.so.6 libdl.so.2 libm.so.6 libmvec.so.1 \
@@ -75,5 +75,5 @@ A64 wrapped libraries execute through shim's A64 frontend; no x64 ld-linux or x6
 glibc 2.44-2 (Debian arm64 libc6 闭包; ELF 自包含装载,不注入 LD_LIBRARY_PATH)
 libgcc-s1 16.2.0-3 (Debian arm64; glibc pthread 退出/取消的延迟依赖)
 EOF
-(cd "$out" && shasum -a 256 rt lib/* licenses/* > SHA256SUMS)
+(cd "$out" && shasum -a 256 loader lib/* licenses/* > SHA256SUMS)
 echo "载荷已重建: $out"

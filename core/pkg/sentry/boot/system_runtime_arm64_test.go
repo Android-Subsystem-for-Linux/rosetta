@@ -129,7 +129,7 @@ func TestRuntimeResourceMounts(t *testing.T) {
 }
 
 func TestBox64InterpreterAndLoadSegments(t *testing.T) {
-	data, err := assets.New().ReadFile("xta64/rt")
+	data, err := assets.New().ReadFile("xta64/loader")
 	if err != nil {
 		t.Fatal(err)
 	}

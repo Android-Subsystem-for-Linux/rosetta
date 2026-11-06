@@ -4,5 +4,5 @@
 # rootfs 语料二进制(busybox 等;ADR-0011)
 app/src/main/assets/** filter=lfs diff=lfs merge=lfs -text
 # standalone x64 系统运行库载荷(官方 Box64 源码构建与 glibc 闭包)
-/core/assets/files/xta64/rt filter=lfs diff=lfs merge=lfs -text
+/core/assets/files/xta64/loader filter=lfs diff=lfs merge=lfs -text
 /core/assets/files/xta64/lib/*.so* filter=lfs diff=lfs merge=lfs -text
