@@ -56,6 +56,7 @@ impl Fixture {
     fn gate_input(&self) -> Frame {
         let mut input = self.input(ENTER);
         input.gpr[0] = EMU;
+        input.gpr[2] = crate::xta64::Xta64Options::BOX64_DEFAULT.to_register();
         input.window_size = CAPACITY as u64;
         input
     }

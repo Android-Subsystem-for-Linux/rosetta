@@ -8,7 +8,7 @@ use crate::{
     runtime::{asm, native::JumpTables},
     source::Isa,
     state::Frame,
-    xta64::{X64BridgeRecord, X64EMU_STATE_SIZE, Xta64Event, Xta64Exit},
+    xta64::{X64BridgeRecord, X64EMU_STATE_SIZE, Xta64Event, Xta64Exit, Xta64Options},
 };
 use std::io;
 
@@ -29,12 +29,22 @@ impl Gate {
         unsafe { Self::park(frame) }?;
         let pointer = frame.gpr[0];
         let bridges = frame.gpr[1];
+        let options = Xta64Options::from_register(frame.gpr[2]).map_err(io::Error::other)?;
         let mut bytes = [0; X64EMU_STATE_SIZE];
         // SAFETY: 调用方保证信号处置与窗口。
         unsafe { Self::read(frame, pointer, &mut bytes) }?;
         frame.enter_x64emu(&bytes, pointer);
         frame.xta64_bridges = bridges;
+        frame.xta64_options = options.to_register();
         Ok(())
+    }
+
+    /// 最近一次进入 gate 时记下的 Box64 选项；会话离开 Frame 时随记录保存。
+    pub(in crate::runtime) fn options(frame: &Frame) -> Xta64Options {
+        Xta64Options {
+            fast_nan: frame.xta64_options as u8,
+            fast_round: (frame.xta64_options >> 8) as u8,
+        }
     }
 
     /// Frame 中 bridge 调用的 x64 会话即将丢失（嵌套 gate 进入、Context 交回 Sentry）
@@ -53,10 +63,11 @@ impl Gate {
         let bytes = frame.as_bytes()[session.clone()].to_vec();
         // SAFETY: 调用方保证信号处置与窗口。
         unsafe { Self::write(frame, record + X64BridgeRecord::SESSION as u64, &bytes) }?;
-        // A64 的空会话全为 0；bridge 登记属于进程，留在 Frame。
-        let bridges = frame.xta64_bridges;
+        // A64 的空会话全为 0；bridge 登记与选项属于进程，留在 Frame。
+        let (bridges, options) = (frame.xta64_bridges, frame.xta64_options);
         frame.as_mut_bytes()[session].fill(0);
         frame.xta64_bridges = bridges;
+        frame.xta64_options = options;
         Ok(())
     }
 

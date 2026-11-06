@@ -18,6 +18,7 @@ pub mod layout {
 use crate::{
     source::Isa,
     state::{Frame, Xta64Resume},
+    target::{Target, X64FastRound},
 };
 use core::mem::{offset_of, size_of};
 use layout::x64emu_s;
@@ -55,6 +56,43 @@ impl X64BridgeRecord {
     pub const SIZE: usize = size_of::<Self>();
     /// RBX、RSP、RBP、R12–R15。
     pub const CALLEE_SAVED: [usize; 7] = [3, 4, 5, 12, 13, 14, 15];
+}
+
+impl Xta64Options {
+    /// Box64 的默认值：`BOX64_DYNAREC_FASTNAN=1`、`BOX64_DYNAREC_FASTROUND=1`。
+    pub const BOX64_DEFAULT: Self = Self {
+        fast_nan: 1,
+        fast_round: 1,
+    };
+
+    /// gate 进入时的 x2；超出 Box64 取值范围的值报错。
+    pub fn from_register(value: u64) -> Result<Self, String> {
+        let options = Self {
+            fast_nan: value as u8,
+            fast_round: (value >> 8) as u8,
+        };
+        if options.fast_nan > 1 || options.fast_round > 2 {
+            return Err(format!(
+                "xta64 options out of Box64 range: x2={value:#x} fast_nan={} fast_round={}",
+                options.fast_nan, options.fast_round
+            ));
+        }
+        Ok(options)
+    }
+
+    pub const fn to_register(self) -> u64 {
+        self.fast_nan as u64 | (self.fast_round as u64) << 8
+    }
+
+    /// x64 产物的编译条件：`base` 加上这两个选项。
+    pub fn target(self, base: Target) -> Target {
+        base.with_x64_fast_nan(self.fast_nan != 0)
+            .with_x64_fast_round(match self.fast_round {
+                0 => X64FastRound::Precise,
+                1 => X64FastRound::Native,
+                _ => X64FastRound::IntegerToFloat,
+            })
+    }
 }
 
 impl Frame {

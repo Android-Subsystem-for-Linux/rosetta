@@ -26,9 +26,9 @@ ldr x16, [x16, x17, lsl #3]
 cbz x16, \miss
 .endm
 
-// 从记录恢复 Frame 的 x64 会话状态（256 字节）。
+// 从记录恢复 Frame 的 x64 会话状态（272 字节，与 Frame::X64_SESSION 的断言一致）。
 .macro shim_bridge_copy source, destination, first, second
-.irp offset, 0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240
+.irp offset, 0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256
 ldp \first, \second, [\source, #\offset]
 stp \first, \second, [\destination, #\offset]
 .endr

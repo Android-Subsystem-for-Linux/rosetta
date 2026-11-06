@@ -28,7 +28,7 @@ pub(crate) struct Xta64Resume {
     pub fpsr: u64,
 }
 
-use crate::source::Isa;
+use crate::{source::Isa, xta64::Xta64Options};
 
 #[repr(C, align(16))]
 #[derive(
@@ -82,6 +82,11 @@ pub struct Frame {
     /// xta64 进入 gate 时 x1 给出的 `Xta64Bridges` guest 地址；进程内不变，ISA 切换
     /// 时保留。从这里到 x87 是一次 x64 会话的状态（[`Frame::X64_SESSION`]）。
     pub(crate) xta64_bridges: u64,
+    /// xta64 进入 gate 时 x2 给出的 `Xta64Options`（`to_register` 的编码）；
+    /// 与 bridge 登记一样属于进程，ISA 切换和会话离开 Frame 时保留。
+    pub(crate) xta64_options: u64,
+    /// 使会话状态保持 16 字节的整数倍（汇编以 LDP/STP 成对搬运），不承载数据。
+    session_padding: u64,
     /// 当前 xta64 gate 的 x64emu_t guest 地址；不作为 Sentry 载荷导出。A64 Frame 中
     /// 非零表示正处于 bridge 直接调用，调用方的 x64 会话仍留在 Frame（见
     /// [`Frame::X64_SESSION`]）。
@@ -142,6 +147,8 @@ impl Frame {
             window_size: 0,
             exit_code: 0,
             xta64_bridges: 0,
+            xta64_options: Xta64Options::BOX64_DEFAULT.to_register(),
+            session_padding: 0,
             xta64: 0,
             xta64_resume: Xta64Resume::default(),
             ic_count: 0,
@@ -149,7 +156,7 @@ impl Frame {
         }
     }
 
-    /// 换成 isa 的初始架构现场。窗口、xta64 的 bridge 登记与本次原生调用的入场
+    /// 换成 isa 的初始架构现场。窗口、xta64 的 bridge 登记与选项、本次原生调用的入场
     /// 字段（宿主栈、离场入口、控制字、待处理字、跳转表、gate 与 bridge 入口）不变：
     /// gate 在原生调用内切换 ISA 后仍经同一入场离开。
     pub(crate) fn reset(&mut self, isa: Isa) {
@@ -164,6 +171,7 @@ impl Frame {
             gate: self.gate,
             bridge: self.bridge,
             xta64_bridges: self.xta64_bridges,
+            xta64_options: self.xta64_options,
             ..Self::new(isa)
         };
     }
@@ -223,7 +231,7 @@ impl Frame {
 }
 
 const _: () = assert!(Frame::IC_LINES.is_power_of_two());
-// 汇编以 LDP/STP 成对搬运会话状态。
-const _: () = assert!((Frame::X64_SESSION_END - Frame::X64_SESSION).is_multiple_of(16));
+// 汇编以 LDP/STP 成对搬运会话状态；bridge.S 的 shim_bridge_copy 按 272 字节展开。
+const _: () = assert!(Frame::X64_SESSION_END - Frame::X64_SESSION == 272);
 // 生成码以 LDR/STR 的 12 位缩放立即数直接寻址这些字段。
 const _: () = assert!((Frame::IC_LINES_OFFSET as usize + Frame::IC_LINES * 8) < 4096 * 8);

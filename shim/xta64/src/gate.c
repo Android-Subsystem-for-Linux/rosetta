@@ -80,8 +80,9 @@ static void xta64_note_bridge(x64emu_t* emu)
 
 // shim 执行 x64 期间改写 A64 寄存器，只保留 SP、TPIDR 与 PSTATE；AAPCS64 的被调用方
 // 保存寄存器、x18 与 FPCR 在这里保存到 A64 栈上并于返回时恢复。返回值由 x0/x1 承载；
-// 进入时 x1 原样交给 shim。
-__attribute__((naked, noinline)) static Xta64Event xta64_enter(x64emu_t* emu, Xta64Bridges* bridges)
+// 进入时 x1、x2 原样交给 shim。
+__attribute__((naked, noinline)) static Xta64Event xta64_enter(x64emu_t* emu, Xta64Bridges* bridges,
+                                                               Xta64Options options)
 {
     __asm__ volatile(
         "stp x29, x30, [sp, #-176]!\n\t"
@@ -176,6 +177,11 @@ int Run(x64emu_t* emu, int step)
     if (emu->quit)
         return 0;
     CheckExec(emu, R_RIP);
+    // shim 按 Box64 dynarec 的同名设置选择 x64 浮点的精确或原生路径。
+    Xta64Options options = {
+        .fast_nan = (uint8_t)BOX64ENV(dynarec_fastnan),
+        .fast_round = (uint8_t)BOX64ENV(dynarec_fastround),
+    };
     while (!emu->quit) {
         if (ACCESS_FLAG(F_TF)) {
             printf_log(LOG_NONE, "xta64: RFLAGS.TF single-step is not implemented (RIP=%p)\n",
@@ -184,7 +190,7 @@ int Run(x64emu_t* emu, int step)
         }
         // shim 只接收已物化的 RFLAGS。
         CHECK_FLAGS(emu);
-        xta64_dispatch(emu, xta64_enter(emu, &xta64_bridges));
+        xta64_dispatch(emu, xta64_enter(emu, &xta64_bridges, options));
         if (emu->fork) {
             int forktype = emu->fork;
             emu->quit = 0;

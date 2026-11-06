@@ -50,6 +50,7 @@ fn header(output: &Path) -> Result<()> {
                 "Xta64Exit".into(),
                 "Xta64Event".into(),
                 "Xta64Bridges".into(),
+                "Xta64Options".into(),
             ],
             ..Default::default()
         },

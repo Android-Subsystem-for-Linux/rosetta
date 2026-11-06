@@ -6,6 +6,7 @@ use crate::{
     frontend::{Block, DecodeError, Scan},
     runtime::{Executable, ExecutionThread, Fault, JumpTables, Stop},
     source::{Isa, Source},
+    xta64::Xta64Options,
 };
 
 pub(super) enum Entry {
@@ -17,6 +18,7 @@ pub(super) enum Entry {
 }
 
 impl State {
+    /// `options` 是 xta64 进入 gate 时报告的 Box64 选项，只用于 x64。
     /// `written` 是写故障后待重试的 store 将写入的页。重试必须在该页可写时执行，
     /// 且 store 之后的指令要按写入后的字节译码：入口在该页上或现有产物依赖
     /// 该页时，只按当前字节译这一条执行。否则走普通入口；新编译的产物若仍
@@ -26,6 +28,7 @@ impl State {
         execution: &mut ExecutionThread,
         pc: u64,
         isa: Isa,
+        options: Xta64Options,
         written: Option<u64>,
     ) -> io::Result<Entry> {
         if isa == Isa::A64 && !pc.is_multiple_of(4) {
@@ -50,6 +53,9 @@ impl State {
         }
         let mut space = space;
         let mut code = self.code.lock().expect("hosted code poisoned");
+        if isa == Isa::X64 {
+            code.select_x64(options)?;
+        }
         let page = pc / AddressSpace::PAGE_SIZE * AddressSpace::PAGE_SIZE;
         if let Some(written) = written
             && (page == written

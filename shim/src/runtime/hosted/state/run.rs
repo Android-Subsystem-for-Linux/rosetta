@@ -4,6 +4,7 @@ use crate::{
     ir::ExitKind,
     runtime::{
         ExecutionThread, Fault, Stop,
+        gate::Gate,
         queue::{Context, Thread},
     },
     source::Isa,
@@ -32,6 +33,7 @@ impl State {
                     execution,
                     context.frame().pc,
                     context.frame().isa(),
+                    Gate::options(context.frame()),
                     written,
                 );
                 if let Ok(Entry::Code(..)) = entry {

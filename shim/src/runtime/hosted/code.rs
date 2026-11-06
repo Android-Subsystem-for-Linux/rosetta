@@ -6,6 +6,7 @@ use crate::{
     runtime::{Arena, Cache, Executable, JumpTables},
     source::{Isa, Source},
     target::Target,
+    xta64::Xta64Options,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -15,7 +16,10 @@ use std::{
 
 /// 按实际字节复用产物的目录；`entries` 是原生目标唯一的强所有者。
 pub(super) struct Code {
+    /// attach 时的编译条件，x64 选项为 Box64 默认值；持久缓存按它分组。
     pub target: Target,
+    /// 当前进程的 x64 编译条件：`target` 加 xta64 报告的 Box64 选项，见 [`Self::select_x64`]。
+    x64_target: Target,
     arena: Arena,
     entries: BTreeMap<(u64, Isa), Arc<Executable>>,
     /// 已撤销、但执行线程可能仍在其机器码中的产物，以及只执行一次的产物；
@@ -57,6 +61,7 @@ impl Code {
         let cache = Cache::start(data_dir.clone(), target)?;
         Ok(Self {
             target,
+            x64_target: target,
             reusable: arena.used(),
             arena,
             entries: BTreeMap::new(),
@@ -100,6 +105,33 @@ impl Code {
         // 新代码覆盖旧地址；每个执行线程重新入场时先执行 ISB。
         unsafe { self.arena.rewind(self.reusable) };
         Ok(())
+    }
+
+    fn target_for(&self, isa: Isa) -> Target {
+        match isa {
+            Isa::A64 => self.target,
+            Isa::X64 => self.x64_target,
+        }
+    }
+
+    /// x64 入场时按 xta64 报告的 Box64 选项选择编译条件。选项在一个进程内不变；
+    /// executor 复用给选项不同的进程时撤销全部 x64 产物。归还地址空间时的整窗口
+    /// 清扫已撤下它们的原生准入，跳转表里没有按旧选项编译的入口。
+    pub(super) fn select_x64(&mut self, options: Xta64Options) -> io::Result<()> {
+        let target = options.target(self.target);
+        if target == self.x64_target {
+            return Ok(());
+        }
+        let stale: Vec<_> = self
+            .entries
+            .extract_if(.., |&(_, isa), _| isa == Isa::X64)
+            .collect();
+        for ((entry, isa), code) in stale {
+            self.tables.remove(isa, entry, code.native_entry());
+            self.retired.push(code);
+        }
+        self.x64_target = target;
+        self.synchronized()
     }
 
     pub(super) fn get(&self, pc: u64, isa: Isa) -> Option<Arc<Executable>> {
@@ -153,7 +185,9 @@ impl Code {
             ));
         }
         let deferred = block.deferred();
-        let persistent = !self.rewritten_source(source);
+        let target = self.target_for(isa);
+        // 持久缓存只有 attach 编译条件这一组；非默认 Box64 选项下的 x64 产物不进缓存。
+        let persistent = target == self.target && !self.rewritten_source(source);
         let artifact = if let Some(artifact) = persistent
             .then(|| self.cache.candidate(block.entry(), source, deferred))
             .flatten()
@@ -161,7 +195,7 @@ impl Code {
             artifact
         } else {
             let artifact =
-                Arc::new(Compiler::compile_block(block, self.target).map_err(io::Error::other)?);
+                Arc::new(Compiler::compile_block(block, target).map_err(io::Error::other)?);
             if persistent {
                 self.cache.store(Arc::clone(&artifact));
             }
@@ -182,7 +216,8 @@ impl Code {
     /// 只执行一次的产物：不进目录、不准入跳转表，也不写持久缓存。保留到
     /// 下一次排空，使代码区登记表中的产物始终存活。
     pub(super) fn publish_transient(&mut self, source: Source) -> io::Result<Arc<Executable>> {
-        let artifact = Compiler::compile(source, self.target).map_err(io::Error::other)?;
+        let target = self.target_for(source.isa());
+        let artifact = Compiler::compile(source, target).map_err(io::Error::other)?;
         let executable = self.arena.publish(Arc::new(artifact))?;
         self.retired.push(Arc::clone(&executable));
         Ok(executable)

@@ -10,7 +10,7 @@ xta64 由 Box64 兼容层和 `src/gate.c` 组成。Box64 的 `mainobj` 保留 EL
 
 | 阶段 | 当前实现 |
 |---|---|
-| 进入 x64 | A64 `HLT #0x724` 是切换出口，`x0` 是 guest `x64emu_t*`；按 bindgen 布局读取状态，Frame 保存当前 A64 gate 的 PC、SP、TLS、PSTATE 后切换 ISA |
+| 进入 x64 | A64 `HLT #0x724` 是切换出口，`x0` 是 guest `x64emu_t*`，`x1` 是 bridge 登记，`x2` 是 Box64 的 x64 代码生成选项（见 [SSE 浮点](x64.md#x64-sse-浮点)）；按 bindgen 布局读取状态，Frame 保存当前 A64 gate 的 PC、SP、TLS、PSTATE 后切换 ISA |
 | x64 syscall | 以 `Xta64Event::Syscall` 写回 `x64emu_t`，恢复 A64 gate，C 调用 Box64 的 `EmuX64Syscall`；不经过 shim 的 Rust syscall 表 |
 | INT3/bridge | 已登记的简单 wrapper 由 shim 直接调用 A64 目标，见下文 [bridge 直接调用](#bridge-直接调用)；其余以 `Breakpoint` 返回，C 调用 Box64 `EmuInt3`。wrapped A64 函数和回调都在同一 executor 内经 A64 前端执行 |
 | 软件异常 | `#GP/#DE/FP` 和未实现指令作为事件返回给 Box64 的 `EmitSignal`/`UnimpOpcode`；当前 Context 不完成，保留 token 继续执行 A64。运行期数据地址不检查，见[代码生成](x64.md#x64-部分寄存器与整数)，因此没有 `#SS` 事件 |
@@ -69,8 +69,8 @@ sequenceDiagram
 | 环节 | 做法 |
 |---|---|
 | 分类 | xta64 每次走 INT3 慢路径时按 Box64 ARM64 的 `isSimpleWrapper` 清单分类该 wrapper 并写入 `Xta64Bridges`（gate 进入时由 x1 交给 shim），可直接调用的以原值登记、其余低位置 1，每种 wrapper 只分类一次。xta64 不构建 dynarec，Box64 CMake 不定义 `ARM64`，其 `isSimpleWrapper` 恒为 0，清单因此由 `xta64-bindings wrappers` 按 wrapper.c 的实际编译命令加 `-DARM64` 预处理得到。调用日志打开时不直接调用，与 Box64 相同 |
-| 调用 | 运行时读取 bridge 字节（`CC 'S' 'C' w f C3`）与登记表；记录（368 字节，`X64BridgeRecord`）放在 A64 gate SP 之下，保存 SysV 被调用方保存的 GPR（RBX、RSP、RBP、R12–R15）、RFLAGS、FPCR/FPSR 与 FS/GS。SysV 的 XMM/YMM 全部由调用方保存，记录不保存向量寄存器（Box64 的 `call_n` 因寄存器缓存顺带保留了它们，正确的 x64 调用方不依赖这一点）。与 `call_n` 相同把 RSP/RBP 写回 `x64emu_t`，回调经 `RunFunctionWithEmu` 使用它们 |
-| A64 期间 | A64 x19–x22 按 AAPCS64 由被调用方保持，正是 x64 的延迟标志记录。Frame 的 x64 会话状态（`x64emu_t` 地址、gate 恢复点、x87/MMX、MXCSR，256 字节）留在 Frame，A64 Frame 的 `xta64` 非零即表示它仍在；只有它即将丢失时才存入记录：Context 交回 Sentry（Sentry 只保留 A64 架构现场）之前，或嵌套回调的 gate 进入之前（`Gate::park`） |
+| 调用 | 运行时读取 bridge 字节（`CC 'S' 'C' w f C3`）与登记表；记录（384 字节，`X64BridgeRecord`）放在 A64 gate SP 之下，保存 SysV 被调用方保存的 GPR（RBX、RSP、RBP、R12–R15）、RFLAGS、FPCR/FPSR 与 FS/GS。SysV 的 XMM/YMM 全部由调用方保存，记录不保存向量寄存器（Box64 的 `call_n` 因寄存器缓存顺带保留了它们，正确的 x64 调用方不依赖这一点）。与 `call_n` 相同把 RSP/RBP 写回 `x64emu_t`，回调经 `RunFunctionWithEmu` 使用它们 |
+| A64 期间 | A64 x19–x22 按 AAPCS64 由被调用方保持，正是 x64 的延迟标志记录。Frame 的 x64 会话状态（bridge 登记与 Box64 选项、`x64emu_t` 地址、gate 恢复点、x87/MMX、MXCSR，272 字节）留在 Frame，A64 Frame 的 `xta64` 非零即表示它仍在；只有它即将丢失时才存入记录：Context 交回 Sentry（Sentry 只保留 A64 架构现场）之前，或嵌套回调的 gate 进入之前（`Gate::park`） |
 | 返回 | 返回点在 xta64 中执行 `HLT #0x725`；从记录恢复 x64，RAX/RDX 取 x0/x1，RCX、RSI、RDI、R8–R11 与 `call_n` 相同保持 A64 返回时的值，向量寄存器同样保持；会话已离开 Frame 时才从记录搬回。从 bridge 的 RET 继续，由它按 x64 语义弹出返回地址 |
 | 回退 | 提交前任何条件不满足（未登记、签名不符、DIT 入场）或 guarded 段内的 SEGV/BUS，都按原 INT3 出口交给 gate；返回点有暂存 IC 行或记录不可读时回 Rust，由 `Gate::bridge_return` 以同一记录完成 |
 | 控制通知 | 提交到跳入目标之间只置 pending；跳转前的检查窗口内到达时以 Fallthrough 离场，现场已在新 ISA 的寄存器中 |

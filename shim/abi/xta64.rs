@@ -5,7 +5,7 @@
 // x64emu_t 装入 x64 现场并执行；遇到下列事件时把精确现场写回 x64emu_t，从 HLT
 // 的下一条 A64 指令返回 Xta64Event（x0 = exit，x1 = detail）。返回后只有 SP、
 // TPIDR 和 PSTATE 保持进入前的值，其余 A64 寄存器由调用方保存。进入时 x1 是
-// Xta64Bridges 的 guest 地址（可为 0）。
+// Xta64Bridges 的 guest 地址（可为 0），x2 按值承载 Xta64Options。
 
 /// A64 HLT 的保留立即数；Sentry 与原生执行都不使用这个编码。
 pub const XTA64_ENTER_HLT: u16 = 0x724;
@@ -28,6 +28,17 @@ pub struct Xta64Bridges {
     /// 直接调用的 A64 返回地址（LR），该处是 `HLT #XTA64_RETURN_HLT`。
     pub return_address: u64,
     pub wrappers: [u64; XTA64_BRIDGE_SLOTS],
+}
+
+/// 进入 gate 时 x2 的值：Box64 已解析（环境变量与 rcfile）的 x64 代码生成选项，含义与
+/// Box64 dynarec 读取的同名设置相同。按 AAPCS64，x2 的低 16 位依次是两个字段，其余位未定义。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Xta64Options {
+    /// `BOX64_DYNAREC_FASTNAN`：0 或 1。
+    pub fast_nan: u8,
+    /// `BOX64_DYNAREC_FASTROUND`：0、1 或 2。
+    pub fast_round: u8,
 }
 
 /// 返回 xta64 的原因；RIP 的位置与 Box64 解释器处理同一事件时一致。

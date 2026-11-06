@@ -3,7 +3,10 @@ pub(in crate::runtime) mod observation;
 mod segments;
 
 use super::*;
-use crate::target::{A64Features, X64AddressWidth};
+use crate::{
+    target::{A64Features, X64AddressWidth},
+    xta64::Xta64Options,
+};
 
 fn source_thread() -> crate::runtime::ExecutionThread {
     let mut mask = unsafe { std::mem::zeroed() };
@@ -272,6 +275,47 @@ fn a_full_arena_is_flushed_back_to_the_resident_fetch_probe() {
     let source = Source::new(Isa::A64, 0x1000, 0xd503_201fu32.to_le_bytes().as_slice()).unwrap();
     code.publish(Block::linear(source, features).unwrap())
         .unwrap();
+}
+
+#[test]
+fn other_box64_options_retire_x64_artifacts_and_bypass_the_persistent_cache() {
+    let features = A64Features::new(false, false);
+    let target = Target::new(features, features)
+        .unwrap()
+        .with_x64_address_width(X64AddressWidth::Bits48);
+    let mut code = Code::new_test(target, Code::ARENA_BYTES, test_data_dir()).unwrap();
+    let linear = |isa, bytes: &[u8]| {
+        Block::linear(Source::new(isa, 0x1000, bytes).unwrap(), features).unwrap()
+    };
+    // NOP × 8；RET。
+    let x64 = || {
+        linear(
+            Isa::X64,
+            &[0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xc3],
+        )
+    };
+    let a64 = code
+        .publish(linear(Isa::A64, &0xd503_201fu32.to_le_bytes()))
+        .unwrap();
+    let default = code.publish(x64()).unwrap();
+    code.select_x64(Xta64Options::BOX64_DEFAULT).unwrap();
+    assert!(Arc::ptr_eq(&default, &code.get(0x1000, Isa::X64).unwrap()));
+    let revision = code.revision();
+
+    let precise = Xta64Options {
+        fast_nan: 0,
+        fast_round: 0,
+    };
+    code.select_x64(precise).unwrap();
+    assert_ne!(code.revision(), revision);
+    assert!(code.get(0x1000, Isa::X64).is_none());
+    assert!(Arc::ptr_eq(&a64, &code.get(0x1000, Isa::A64).unwrap()));
+    code.cache.flush();
+    let cached = code.cache.len();
+    let recompiled = code.publish(x64()).unwrap();
+    assert_eq!(recompiled.artifact().target(), precise.target(target));
+    code.cache.flush();
+    assert_eq!(code.cache.len(), cached);
 }
 
 #[test]
