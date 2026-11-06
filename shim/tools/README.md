@@ -42,33 +42,33 @@ bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_atomic --include-ignored
 
 性能结论只来自完整普通程序（[分层成本](../../docs/results/shim.md)）与真机 `simpleperf`，库测试中不放计时探针。
 
-## x64rt 静态与动态启动纵切片
+## xta64 静态与动态启动纵切片
 
-先构建 Box64 兼容层加 shim gate 的动态 A64 glibc `rosetta` 与原始 x64 测试输入，再用普通 Hosted rootfs/execve 路径运行。A64 运行库只放在 `/sys/kernel/x64rt/lib/`，不复制 x64 运行库：
+先构建 Box64 兼容层加 shim gate 的动态 A64 glibc `rt` 与原始 x64 测试输入，再用普通 Hosted rootfs/execve 路径运行。A64 运行库只放在 `/sys/kernel/xta64/lib/`，不复制 x64 运行库：
 
 ```bash
-python3 shim/x64rt/tools/build-test-input.py tests/build/x64rt
-bash shim/tools/hosted-tests.sh SERIAL REPORT_D tests/build/x64rt/rootfs MASK -- /rosetta /dynamic
-bash shim/tools/hosted-tests.sh SERIAL REPORT_A tests/build/x64rt/rootfs MASK -- /rosetta /guest
-bash shim/tools/hosted-tests.sh SERIAL REPORT_B tests/build/x64rt/rootfs MASK -- /rosetta /bss
-bash shim/tools/hosted-tests.sh SERIAL REPORT_BRK tests/build/x64rt/rootfs MASK -- /rosetta /brk
-bash shim/tools/hosted-tests.sh SERIAL REPORT_CLONE tests/build/x64rt/rootfs MASK -- /rosetta /clone-stack
-bash shim/tools/hosted-tests.sh SERIAL REPORT_YMM tests/build/x64rt/rootfs MASK -- /rosetta /signal-ymm
+python3 shim/xta64/tools/build-test-input.py tests/build/xta64
+bash shim/tools/hosted-tests.sh SERIAL REPORT_D tests/build/xta64/rootfs MASK -- /rt /dynamic
+bash shim/tools/hosted-tests.sh SERIAL REPORT_A tests/build/xta64/rootfs MASK -- /rt /guest
+bash shim/tools/hosted-tests.sh SERIAL REPORT_B tests/build/xta64/rootfs MASK -- /rt /bss
+bash shim/tools/hosted-tests.sh SERIAL REPORT_BRK tests/build/xta64/rootfs MASK -- /rt /brk
+bash shim/tools/hosted-tests.sh SERIAL REPORT_CLONE tests/build/xta64/rootfs MASK -- /rt /clone-stack
+bash shim/tools/hosted-tests.sh SERIAL REPORT_YMM tests/build/xta64/rootfs MASK -- /rt /signal-ymm
 ```
 
-`/dynamic` 是 Box64 原版动态 `test01`，预期退出 0 并输出 `Hello x86_64 World!`；`/guest` 预期退出 37 并输出 `x64rt static write: ok`；`/bss` 预期退出 38 并输出 `x64rt bss write: ok`；`/brk` 用于诊断 Box64 原生 program break 与旧 x64rt ELF 尾页规则的差异，当前不能记为通过；`/clone-stack` 的普通 clone 自定义栈已通过；clone3 当前由 Box64 返回 ENOSYS，不能记为通过。`/signal-ymm` 在新 gate 与原版 Box64 解释器对照中均失败，保留为诊断输入，不记为信号验收。
+`/rt` 是加载器，`/dynamic` 是 Box64 原版动态 `test01`，预期退出 0 并输出 `Hello x86_64 World!`；`/guest` 预期退出 37 并输出 `xta64 static write: ok`；`/bss` 预期退出 38 并输出 `xta64 bss write: ok`；`/brk` 用于诊断 Box64 原生 program break 与旧 xta64 ELF 尾页规则的差异，当前不能记为通过；`/clone-stack` 的普通 clone 自定义栈已通过；clone3 当前由 Box64 返回 ENOSYS，不能记为通过。`/signal-ymm` 在新 gate 与原版 Box64 解释器对照中均失败，保留为诊断输入，不记为信号验收。
 
-x64rt 使用 Box64 的装载、A64 库 wrapping 和 Linux ABI 兼容层，shim 负责全部 x64/A64 指令执行。产品 binfmt 的 `x64rt` 规则把 x86_64 ELF 交给它执行（`core/pkg/sentry/boot/system_formats_arm64.go`），资源随 APK 发布在 `core/assets/files/x64rt/`。原版 CTest 34/34 已验证；完整普通软件、信号、回调、线程和生命周期仍未验收。
+xta64 使用 Box64 的装载、A64 库 wrapping 和 Linux ABI 兼容层，shim 负责全部 x64/A64 指令执行。产品 binfmt 的 `xta64` 规则把 x86_64 ELF 交给它执行（`core/pkg/sentry/boot/system_formats_arm64.go`），资源随 APK 发布在 `core/assets/files/xta64/`。原版 CTest 34/34 已验证；完整普通软件、信号、回调、线程和生命周期仍未验收。
 
 完整原版 CTest 的清单由现有 `tests/box64/runner.py` 冻结，suite 工具按同一清单和参考输出串行执行：
 
 ```bash
 python3 tests/box64/runner.py --list --result-dir tests/build/box64-gate-manifest
-python3 shim/x64rt/tools/build-test-input.py tests/build/x64rt-suite \
+python3 shim/xta64/tools/build-test-input.py tests/build/xta64-suite \
   --manifest tests/build/box64-gate-manifest/manifest.json
-python3 shim/x64rt/tools/run-box64-suite.py --device SERIAL \
+python3 shim/xta64/tools/run-box64-suite.py --device SERIAL \
   --manifest tests/build/box64-gate-manifest/manifest.json \
-  --rootfs tests/build/x64rt-suite/rootfs \
+  --rootfs tests/build/xta64-suite/rootfs \
   --output tests/build/reports/box64-official
 ```
 

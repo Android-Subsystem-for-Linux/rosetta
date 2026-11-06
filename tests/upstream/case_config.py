@@ -208,7 +208,7 @@ class Runner:
 
     def stage(self):
         # Common test-bed setup precedes target timers. These are original test
-        # ELFs, not product x64rt resources; prepare_rootfs supplies the auxiliaries.
+        # ELFs, not product xta64 resources; prepare_rootfs supplies the auxiliaries.
         for target in self.targets:
             source = self.binaries / target
             destination = self.remote + '/rootfs/bin/' + target

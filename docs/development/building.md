@@ -11,7 +11,7 @@
 | Android NDK | 30.0.16248370 | `gradle.properties` 的 `ndkVersion` |
 | Go | 1.26.3 | `core/go.mod`;gomobile 与 Protobuf 工具由构建自动编译 |
 | Rust | 1.98.1 | `rust-toolchain.toml` 固定版本、组件与 `aarch64-linux-android`、`aarch64-unknown-linux-musl` 目标 |
-| CMake / Ninja / Zig / patchelf | 近期版本 | 经 Corrosion 驱动 Cargo；Zig 交叉编译 x64rt 的 A64 glibc 兼容层，patchelf 设置 guest 解释器路径 |
+| CMake / Ninja / Zig / patchelf | 近期版本 | 经 Corrosion 驱动 Cargo；Zig 交叉编译 xta64 的 A64 glibc 兼容层，patchelf 设置 guest 解释器路径 |
 | Docker | 任意近期版本，支持 Linux ARM64 容器 | 制备上游 syscall 测试件 |
 
 获取源码时带上子模块:
@@ -22,7 +22,7 @@ git clone --recursive <仓库地址>
 git submodule update --init --recursive
 ```
 
-子模块统一放在 `third_party/`：`gvisor` 是 gVisor 分支，`corrosion` 是 CMake 的 Cargo 集成，`box64` 同时提供原版对照和新 x64rt 的兼容层源码；新 x64rt 只复用其 `mainobj`，不构建解释器或 dynarec，原版 Box64 仍不参与新 shim 的运行时。
+子模块统一放在 `third_party/`：`gvisor` 是 gVisor 分支，`corrosion` 是 CMake 的 Cargo 集成，`box64` 同时提供原版对照和新 xta64 的兼容层源码；新 xta64 只复用其 `mainobj`，不构建解释器或 dynarec，原版 Box64 仍不参与新 shim 的运行时。
 
 ## 常用命令
 
@@ -51,7 +51,7 @@ flowchart TB
     Proto --> Prost["执行端 build.rs<br/>prost-build"]
     Shim["shim(Cargo workspace)"] --> Corrosion["CMake + Corrosion<br/>libshim.so"]
     Shim --> ShimCheck[":shim:check<br/>宿主 cargo test 与 ABI 生成核对"]
-    X64rt["shim/x64rt(Box64 兼容层 + gate)"] --> X64rtCheck[":shim:x64rtTest<br/>C 构建与布局一致性"]
+    Xta64["shim/xta64(Box64 兼容层 + gate)"] --> Xta64Check[":shim:xta64Test<br/>C 构建与布局一致性"]
     Prost --> Shim
     Corrosion --> UniFFI["uniffi-bindgen<br/>Kotlin 绑定"]
     KSP["annotations + ksp"] --> Services["512 个 Worker Service<br/>+ manifest"]
@@ -67,8 +67,8 @@ flowchart TB
 |---|---|---|
 | Go 工具 | `tools/protogen`、`tools/golangci` | 独立 Go 模块固定 buf、protoc 插件与 golangci-lint 版本,不污染 `core/go.mod`;编译到 `core/build/go-tools` |
 | gomobile | `:core` 的 `bind<Variant>Gomobile` | 每个变体生成一份 AAR 与源码 Jar;Java、JNI 与 consumer ProGuard 由 AGP 公开 API 接入 |
-| Rust（shim） | `shim/Cargo.toml`、`shim/build.gradle.kts`、`shim/CMakeLists.txt` | workspace 包含产品 crate `shim`、`tools/uniffi-bindgen` 与 `tools/x64rt-bindings`，共用一份 `Cargo.lock`；CMake/Corrosion 构建 `libshim.so` 进入 workers。`check` 运行宿主 `cargo test` 与 `tools/abi/generate.py --check` |
-| C（x64rt） | `shim/x64rt/tools/build.py`、`cmake/` | 复制只读 Box64 源码到构建目录，复用其 CMake 的 `mainobj`，链接 `src/gate.c` 生成动态 A64 glibc `rosetta`；`:shim:x64rtTest` 检查实际 C 构建和 bindgen 布局，`tools/build-test-input.py` 生成 Hosted 输入。资源随 APK 发布，binfmt 的 x64 入口指向它 |
+| Rust（shim） | `shim/Cargo.toml`、`shim/build.gradle.kts`、`shim/CMakeLists.txt` | workspace 包含产品 crate `shim`、`tools/uniffi-bindgen` 与 `tools/xta64-bindings`，共用一份 `Cargo.lock`；CMake/Corrosion 构建 `libshim.so` 进入 workers。`check` 运行宿主 `cargo test` 与 `tools/abi/generate.py --check` |
+| C（xta64） | `shim/xta64/tools/build.py`、`cmake/` | 复制只读 Box64 源码到构建目录，复用其 CMake 的 `mainobj`，链接 `src/gate.c` 生成动态 A64 glibc `rosetta`；`:shim:xta64Test` 检查实际 C 构建和 bindgen 布局，`tools/build-test-input.py` 生成 Hosted 输入。资源随 APK 发布，binfmt 的 x64 入口指向它 |
 | UniFFI | `shim/CMakeLists.txt` | 从同一个 `libshim.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源,见 [Protobuf 生成](protobuf.md) |

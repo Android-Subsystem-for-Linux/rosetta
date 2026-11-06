@@ -48,7 +48,7 @@ impl State {
     }
 
     /// A64 syscall 号：Sentry 经自己的映射把数据写入 guest 给定缓冲，不经过
-    /// 执行端的写保护。x64 syscall 由 x64rt 以同一 A64 号发出。
+    /// 执行端的写保护。x64 syscall 由 xta64 以同一 A64 号发出。
     pub(super) fn writes_user_buffers(number: u64) -> bool {
         matches!(
             number as libc::c_long,

@@ -8,7 +8,7 @@
 |---|---|
 | 能运行什么 | 原始 A64 程序经Go Sentry/appfs 运行：BusyBox shell、文件操作、子程序 exec、16 MiB sha256sum。验证在独立 Android 原生进程和 API36.1 模拟器产品中完成（[hosted-tests](../../shim/tools/hosted-tests/README.md)）；完整产品验收尚未完成 |
 | 多快 | [分层成本](../results/shim.md)记录 A64/x64 普通程序与原版 Box64 的四路对照、jitbench 与归因，结论只对应其中注明的源码与构建 |
-| x86_64 | shim 的 x64 前端直接译码并生成 A64；x64rt 由 Box64 兼容层加 shim gate 构成，原版 Box64 CTest 34/34 已在 Hosted 真机通过，产品切换与完整系统验收尚未完成 |
+| x86_64 | shim 的 x64 前端直接译码并生成 A64；xta64 由 Box64 兼容层加 shim gate 构成，原版 Box64 CTest 34/34 已在 Hosted 真机通过，产品切换与完整系统验收尚未完成 |
 
 ```mermaid
 flowchart LR
@@ -56,23 +56,23 @@ x64 前端与 A64 前端共用后端和运行时，但不调用 Box64。当前�
 
 原版Box64作为普通A64输入运行的官方测试只证明A64覆盖，不能记为新shim直接执行x64的结果。
 
-x64rt 的资源与 Box64 版本见 [Box64](../x64/box64.md)。
+xta64 的资源与 Box64 版本见 [Box64](../x64/box64.md)。
 
-## x64rt 与 ISA 切换
+## xta64 与 ISA 切换
 
-`shim/x64rt` 是 A64 Linux guest 兼容层，不是第二个 DBT。构建时保留 Box64 的 `mainobj`：ELF 装载器、动态符号解析、A64 库 wrapping、x64 syscall ABI、回调、信号和线程；只把 Box64 的执行入口 `Run` 替换为本项目的 gate。Box64 的解释器和 dynarec 不进入 `rosetta`，原版 Box64 子模块保持只读并继续用于完整对照。
+`shim/xta64` 是 A64 Linux guest 兼容层，不是第二个 DBT。构建时保留 Box64 的 `mainobj`：ELF 装载器、动态符号解析、A64 库 wrapping、x64 syscall ABI、回调、信号和线程；只把 Box64 的执行入口 `Run` 替换为本项目的 gate。Box64 的解释器和 dynarec 不进入 `rt`，原版 Box64 子模块保持只读并继续用于完整对照。
 
-`rosetta` 是动态链接 A64 glibc 的普通 A64 程序，`PT_INTERP` 和 `DT_RPATH` 指向 `/sys/kernel/x64rt/lib/`。Box64  wrapped 的 A64 glibc 等库由 shim 的 A64 前端执行；应用自带且未 wrap 的 x64 库由 Box64 装载器装载并经 shim 的 x64 前端执行。不使用 x64 `ld-linux` 或 x64 glibc。
+`rt` 是动态链接 A64 glibc 的普通 A64 程序，`PT_INTERP` 和 `DT_RPATH` 指向 `/sys/kernel/xta64/lib/`。Box64  wrapped 的 A64 glibc 等库由 shim 的 A64 前端执行；应用自带且未 wrap 的 x64 库由 Box64 装载器装载并经 shim 的 x64 前端执行。不使用 x64 `ld-linux` 或 x64 glibc。
 
 | 阶段 | 当前机制 |
 |---|---|
-| 进入 | x64rt 以 `x0 = x64emu_t*` 执行唯一的 `HLT #0x724`；shim 读取 bindgen 生成的 `x64emu_t` 布局，装入 x64 Frame，保存当前 A64 gate 恢复点。切换在同一原生调用内完成，见 [x64rt](x64rt.md#原生调用内的切换) |
-| x64 事件 | SYSCALL、INT3、INT n、软件异常和未实现指令作为 `X64rtEvent` 返回；C gate 调用 Box64 的 `EmuX64Syscall`、`EmuInt3`、`EmitSignal` 等既有入口 |
-| bridge 与回调 | INT3 的 RIP 遵循 Box64 `CC 'S' 'C'` bridge 约定。Box64 ARM64 判为简单的 wrapper 由 shim 直接调用 A64 目标（对应 `call_n`），其余经 gate 由 A64 wrapper 执行；嵌套回调再次经过同一 gate，不写专用符号 wrapper，见 [bridge 直接调用](x64rt.md#bridge-直接调用) |
+| 进入 | xta64 以 `x0 = x64emu_t*` 执行唯一的 `HLT #0x724`；shim 读取 bindgen 生成的 `x64emu_t` 布局，装入 x64 Frame，保存当前 A64 gate 恢复点。切换在同一原生调用内完成，见 [xta64](xta64.md#原生调用内的切换) |
+| x64 事件 | SYSCALL、INT3、INT n、软件异常和未实现指令作为 `Xta64Event` 返回；C gate 调用 Box64 的 `EmuX64Syscall`、`EmuInt3`、`EmitSignal` 等既有入口 |
+| bridge 与回调 | INT3 的 RIP 遵循 Box64 `CC 'S' 'C'` bridge 约定。Box64 ARM64 判为简单的 wrapper 由 shim 直接调用 A64 目标（对应 `call_n`），其余经 gate 由 A64 wrapper 执行；嵌套回调再次经过同一 gate，不写专用符号 wrapper，见 [bridge 直接调用](xta64.md#bridge-直接调用) |
 | 返回 | shim 把精确 x64 状态写回 `x64emu_t`，恢复原 A64 PC/SP/TLS/PSTATE，以 `x0/x1` 返回事件；当前 Context 在软件事件后继续持有，避免伪造 Sentry 事件 |
 | 原生故障 | 真实取指/访存故障先交 Sentry；重试或原生信号完成后返回 gate，Box64 的原生信号处理器继续使用 `x64emu_t` |
 
-`x64emu_t` 是兼容层唯一的 x64 状态容器。Rust/C 两侧布局由 bindgen 从 Box64 的实际编译命令生成，gate 常量与事件由 cbindgen 从 `shim/abi/x64rt.rs` 生成；没有手写 FFI 镜像结构。转换只读写架构状态，Box64 的 context、线程和信号字段不被 shim 复制或另建所有者。
+`x64emu_t` 是兼容层唯一的 x64 状态容器。Rust/C 两侧布局由 bindgen 从 Box64 的实际编译命令生成，gate 常量与事件由 cbindgen 从 `shim/abi/xta64.rs` 生成；没有手写 FFI 镜像结构。转换只读写架构状态，Box64 的 context、线程和信号字段不被 shim 复制或另建所有者。
 
 当前证据：原版 Box64 CTest 34/34 在真机 Hosted 全部 exit 0 且参考输出逐字节一致，覆盖动态装载、A64 glibc wrapping、线程、fork、contexts、longjmp signals、x87、SSE/AVX、SHA、XSAVE 和 MMX。静态 write、bss 与普通 clone 自定义栈也通过。Box64 上游没有 clone3（435）实现，当前返回 ENOSYS；静态 `signal-ymm` 在新旧两种执行入口下都失败，不能记为额外信号探针通过。普通程序（LuaJIT 三个程序）与 [四路性能对照](../results/shim.md#普通程序与-dbt-执行)已完成；A64 256 项 baseline 通过 252 项，历史通过集合与上一轮完整 baseline 均零回退（`sigstop_test` 296.9 s / 300 s，余量很小），见[验收结果](../results/acceptance.md#新-shim-的-arm64-baseline)。
 
@@ -104,4 +104,4 @@ x64rt 的资源与 Box64 版本见 [Box64](../x64/box64.md)。
 
 测试与诊断工具见 [shim/tools](../../shim/tools/README.md)。
 
-x64rt 的 ELF 解析、动态重定位、A64 库 wrapping 与 Linux ABI 由 Box64 的成熟实现提供；`src/gate.c` 只负责把这些事件交给 shim，不维护第二套装载器或符号表。
+xta64 的 ELF 解析、动态重定位、A64 库 wrapping 与 Linux ABI 由 Box64 的成熟实现提供；`src/gate.c` 只负责把这些事件交给 shim，不维护第二套装载器或符号表。

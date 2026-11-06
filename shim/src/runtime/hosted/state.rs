@@ -2,7 +2,7 @@ mod mapping;
 mod run;
 mod source;
 mod synchronization;
-mod x64rt;
+mod xta64;
 
 use super::code::Code;
 use crate::{
@@ -27,7 +27,7 @@ pub(super) struct State {
     pub control: RunControl,
     pub code: Mutex<Code>,
     instruction_line: u64,
-    /// guest 窗口的字节数，入场前写入 Frame，供 x64rt gate 限定 x64emu_t 访问。
+    /// guest 窗口的字节数，入场前写入 Frame，供 xta64 gate 限定 x64emu_t 访问。
     window_size: u64,
     // 只用于唤醒；生命周期强引用归 Executor 的实际线程句柄。
     pub wakes: Mutex<Vec<Weak<Wake>>>,

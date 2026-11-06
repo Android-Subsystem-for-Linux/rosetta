@@ -1,0 +1,6 @@
+xta64=Box64 mainobj + shim HLT gate (source-built; no Box64 interpreter or dynarec)
+box64-source=e2345d735af36f7915ab861a55b489d69f2350c7; 官方源码 e2345d735af36f7915ab861a55b489d69f2350c7
+interpreter=/sys/kernel/xta64/lib/ld-linux-aarch64.so.1; DT_RPATH=/sys/kernel/xta64/lib
+A64 wrapped libraries execute through shim's A64 frontend; no x64 ld-linux or x64 glibc.
+glibc 2.44-2 (Debian arm64 libc6 闭包; ELF 自包含装载,不注入 LD_LIBRARY_PATH)
+libgcc-s1 16.2.0-3 (Debian arm64; glibc pthread 退出/取消的延迟依赖)

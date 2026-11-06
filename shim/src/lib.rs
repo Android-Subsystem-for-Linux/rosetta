@@ -9,7 +9,7 @@ pub mod recovery;
 pub mod source;
 pub mod state;
 pub mod target;
-pub mod x64rt;
+pub mod xta64;
 
 uniffi::setup_scaffolding!();
 

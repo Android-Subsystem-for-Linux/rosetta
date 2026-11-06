@@ -1,6 +1,6 @@
 # 精确恢复
 
-[shim 概览](overview.md) · [代码生成](codegen.md) · [x64 前端](x64.md) · [精确恢复](recovery.md) · [运行时](hosted.md) · [x64rt](x64rt.md) · [分层成本](../results/shim.md)
+[shim 概览](overview.md) · [代码生成](codegen.md) · [x64 前端](x64.md) · [精确恢复](recovery.md) · [运行时](hosted.md) · [xta64](xta64.md) · [分层成本](../results/shim.md)
 
 生成码在任何原生指令上被同步故障或控制通知打断时，shim 都能重建出一个合法的 guest 架构现场：要么是本条指令还没开始，要么是它已经完整提交。本页说明恢复记录记什么、各类指令的提交边界在哪里，以及 x64 延迟标志与 REP 字符串的特殊规则。
 

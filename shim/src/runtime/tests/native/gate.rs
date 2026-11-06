@@ -1,10 +1,10 @@
-//! x64rt 的 ISA 切换在同一原生调用内完成：A64 `HLT #0x724` 进入 x64，x64
+//! xta64 的 ISA 切换在同一原生调用内完成：A64 `HLT #0x724` 进入 x64，x64
 //! SYSCALL 以事件回到 A64 gate，中间不返回 Rust。
 use super::*;
-use crate::x64rt::{X64rtExit, layout::x64emu_s};
+use crate::xta64::{Xta64Exit, layout::x64emu_s};
 use core::mem::offset_of;
 
-const HLT_ENTER: u32 = 0xd440_0000 | ((crate::x64rt::X64RT_ENTER_HLT as u32) << 5);
+const HLT_ENTER: u32 = 0xd440_0000 | ((crate::xta64::XTA64_ENTER_HLT as u32) << 5);
 const BRK: u32 = 0xd420_0000;
 const ENTER: u64 = CALLER;
 const X64: u64 = CALLEE;
@@ -81,7 +81,7 @@ fn hlt_enter_and_x64_syscall_switch_isa_without_leaving_native_code() {
     assert_eq!(actual.isa(), Isa::A64);
     assert_eq!(actual.pc, ENTER + 4);
     assert_eq!(actual.sp, input.sp);
-    assert_eq!(actual.gpr[..2], [X64rtExit::Syscall as u64, 0]);
+    assert_eq!(actual.gpr[..2], [Xta64Exit::Syscall as u64, 0]);
     assert_eq!(fixture.emu_u64(offset_of!(x64emu_s, regs)), 42);
     assert_eq!(
         fixture.emu_u64(offset_of!(x64emu_s, ip)),
@@ -107,8 +107,8 @@ fn unadmitted_x64_target_returns_the_switched_frame_to_rust() {
     assert_eq!(actual.isa(), Isa::X64);
     assert_eq!(actual.pc, X64);
     assert_eq!(actual.gpr[0], 7);
-    assert_eq!(actual.x64rt, EMU);
-    assert_eq!(actual.x64rt_resume.pc, ENTER + 4);
+    assert_eq!(actual.xta64, EMU);
+    assert_eq!(actual.xta64_resume.pc, ENTER + 4);
     drop(fixture);
     Fixture::complete();
 }
@@ -117,9 +117,9 @@ fn unadmitted_x64_target_returns_the_switched_frame_to_rust() {
 /// `HLT #0x725` 恢复 x64，再经 x64 SYSCALL 回到 gate。
 mod bridge {
     use super::*;
-    use crate::x64rt::{X64RT_BRIDGE_SLOTS, X64RT_RETURN_HLT, X64rtBridges};
+    use crate::xta64::{XTA64_BRIDGE_SLOTS, XTA64_RETURN_HLT, Xta64Bridges};
 
-    const HLT_RETURN: u32 = 0xd440_0000 | ((X64RT_RETURN_HLT as u32) << 5);
+    const HLT_RETURN: u32 = 0xd440_0000 | ((XTA64_RETURN_HLT as u32) << 5);
     const ADD_X0_X0_X1: u32 = 0x8b01_0000;
     const BRIDGE: u64 = 0x6000;
     const TARGET: u64 = REMOTE;
@@ -174,11 +174,11 @@ mod bridge {
                 &RSP.to_le_bytes(),
             );
             self.writable(STACKS, 2 * PAGE);
-            let size = size_of::<X64rtBridges>() as u64;
+            let size = size_of::<Xta64Bridges>() as u64;
             self.writable(BRIDGES, size.next_multiple_of(PAGE));
             self.put(BRIDGES, &RETURN.to_le_bytes());
             if registered {
-                let slot = (WRAPPER >> 2) as usize & (X64RT_BRIDGE_SLOTS - 1);
+                let slot = (WRAPPER >> 2) as usize & (XTA64_BRIDGE_SLOTS - 1);
                 self.put(BRIDGES + 8 + 8 * slot as u64, &WRAPPER.to_le_bytes());
             }
             let mut bridge = vec![0xcc, b'S', b'C'];
@@ -219,7 +219,7 @@ mod bridge {
             (actual.isa(), actual.pc, actual.sp),
             (Isa::A64, ENTER + 4, input.sp)
         );
-        assert_eq!(actual.gpr[..2], [X64rtExit::Syscall as u64, 0]);
+        assert_eq!(actual.gpr[..2], [Xta64Exit::Syscall as u64, 0]);
         let reg = |index: usize| fixture.emu_u64(offset_of!(x64emu_s, regs) + index * 8);
         assert_eq!(reg(0), 42, "RAX is the A64 x0 result");
         assert_eq!(reg(3), 0x77, "RBX survives the call");
@@ -248,13 +248,13 @@ mod bridge {
             Stop::Boundary(ExitKind::Syscall)
         );
         assert_eq!(
-            (actual.isa(), actual.x64rt),
+            (actual.isa(), actual.xta64),
             (Isa::A64, EMU),
             "session still live"
         );
         // SAFETY: 测试执行线程已安装信号处置，窗口随 fixture 存活。
         unsafe { crate::runtime::gate::Gate::park(&mut actual) }.unwrap();
-        assert_eq!(actual.x64rt, 0);
+        assert_eq!(actual.xta64, 0);
         let mut sentry = Frame::new(Isa::A64);
         sentry.gpr = actual.gpr;
         sentry.sp = actual.sp;
@@ -272,7 +272,7 @@ mod bridge {
             (sentry.isa(), sentry.pc, sentry.sp),
             (Isa::A64, ENTER + 4, input.sp)
         );
-        assert_eq!(sentry.gpr[..2], [X64rtExit::Syscall as u64, 0]);
+        assert_eq!(sentry.gpr[..2], [Xta64Exit::Syscall as u64, 0]);
         let reg = |index: usize| fixture.emu_u64(offset_of!(x64emu_s, regs) + index * 8);
         assert_eq!((reg(0), reg(3), reg(4)), (42, 0x77, RSP));
         assert_eq!(fixture.emu_u64(offset_of!(x64emu_s, ip)), CALL_END + 2);
@@ -292,7 +292,7 @@ mod bridge {
             panic!("the INT3 gate must resume the A64 gate BRK: {actual:?}")
         };
         assert_eq!(fault.signal(), libc::SIGTRAP);
-        assert_eq!(actual.gpr[..2], [X64rtExit::Breakpoint as u64, 0]);
+        assert_eq!(actual.gpr[..2], [Xta64Exit::Breakpoint as u64, 0]);
         assert_eq!(fixture.emu_u64(offset_of!(x64emu_s, ip)), BRIDGE + 1);
         assert_eq!(fixture.emu_u64(offset_of!(x64emu_s, regs) + 56), 40, "RDI");
         drop(fixture);

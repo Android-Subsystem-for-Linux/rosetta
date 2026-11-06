@@ -137,13 +137,13 @@ impl Compiler {
         Ok(ExitTarget::Frame)
     }
 
-    /// x64rt 的 ISA 切换出口在原生调用内经 Frame 中的入口切换，见 runtime::gate：
+    /// xta64 的 ISA 切换出口在原生调用内经 Frame 中的入口切换，见 runtime::gate：
     /// A64 进入 x64 与 x64 syscall 走通用 gate；INT3 先尝试 bridge 直接调用，直接调用
     /// 的 A64 返回点恢复 x64。
     const fn gate_door(isa: Isa, kind: ExitKind) -> Option<u32> {
         match (isa, kind) {
-            (Isa::A64, ExitKind::X64rtEnter) | (Isa::X64, ExitKind::Syscall) => Some(Frame::GATE),
-            (Isa::X64, ExitKind::X64Breakpoint) | (Isa::A64, ExitKind::X64rtReturn) => {
+            (Isa::A64, ExitKind::Xta64Enter) | (Isa::X64, ExitKind::Syscall) => Some(Frame::GATE),
+            (Isa::X64, ExitKind::X64Breakpoint) | (Isa::A64, ExitKind::Xta64Return) => {
                 Some(Frame::BRIDGE)
             }
             _ => None,

@@ -1,6 +1,6 @@
 # 代码生成：寄存器、访存与控制流
 
-[shim 概览](overview.md) · [代码生成](codegen.md) · [x64 前端](x64.md) · [精确恢复](recovery.md) · [运行时](hosted.md) · [x64rt](x64rt.md) · [分层成本](../results/shim.md)
+[shim 概览](overview.md) · [代码生成](codegen.md) · [x64 前端](x64.md) · [精确恢复](recovery.md) · [运行时](hosted.md) · [xta64](xta64.md) · [分层成本](../results/shim.md)
 
 shim 的 A64 与 x64 前端共用一个 A64 后端。本页回答后端生成的代码长什么样：guest 寄存器放在哪里、guest 地址如何平移、TPIDR 与 SVC 如何虚拟化、跨产物的控制流如何衔接。x64 指令的具体展开见 [x64 前端](x64.md)，故障与通知时的现场重建见[精确恢复](recovery.md)。
 
@@ -64,8 +64,8 @@ x64 load 必须在故障时保留旧目标值。[Armv8-A 手册 DDI0487A.k，D1-
 | CNTFRQ_EL0、CNTVCT_EL0 读取 | 原样执行，与 Sentry 的 vDSO 使用同一宿主计数域 |
 | CTR_EL0 读取 | 原样执行后清除 DIC，代码修改须经 IC 声明，见[源码一致性](hosted.md#源码一致性) |
 | MRS/MSR NZCV、FPCR、FPSR | 原样执行，只重命名 Rt；这些寄存器在整个原生调用期间就是 guest 值 |
-| x64rt 的 `HLT #0x724` | ISA 切换出口：写出口类型后跳到 `Frame.gate`，在原生调用内按 `x64emu_t` 布局切换现场（见 [x64rt](x64rt.md#原生调用内的切换)）；不作为原生陷阱或 Sentry syscall。x64 SYSCALL 使用同一出口 |
-| x64rt 的 `HLT #0x725` 与 x64 INT3 | bridge 直接调用的返回点与调用点：写出口类型后跳到 `Frame.bridge`，条件不满足时分别回 Rust 或转入 gate（见 [x64rt](x64rt.md#bridge-直接调用)） |
+| xta64 的 `HLT #0x724` | ISA 切换出口：写出口类型后跳到 `Frame.gate`，在原生调用内按 `x64emu_t` 布局切换现场（见 [xta64](xta64.md#原生调用内的切换)）；不作为原生陷阱或 Sentry syscall。x64 SYSCALL 使用同一出口 |
+| xta64 的 `HLT #0x725` 与 x64 INT3 | bridge 直接调用的返回点与调用点：写出口类型后跳到 `Frame.bridge`，条件不满足时分别回 Rust 或转入 gate（见 [xta64](xta64.md#bridge-直接调用)） |
 | BRK | 真实陷阱，经精确恢复交付 |
 | DIT 的三种访问 | 目标声明 DIT 时支持 |
 

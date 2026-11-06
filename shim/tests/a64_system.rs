@@ -36,7 +36,7 @@ fn every_hint_encoding_compiles_exactly_like_nop() {
 }
 
 #[test]
-fn x64rt_hlt_gates_are_internal_exits_not_native_traps() {
+fn xta64_hlt_gates_are_internal_exits_not_native_traps() {
     let features = A64Features::new(false, false);
     let word = 0xd440_0000u32 | (0x724 << 5);
     assert!(matches!(
@@ -44,7 +44,7 @@ fn x64rt_hlt_gates_are_internal_exits_not_native_traps() {
             .unwrap()
             .operation,
         Operation::Exit {
-            kind: ExitKind::X64rtEnter,
+            kind: ExitKind::Xta64Enter,
             target: Value::Immediate(0x1004),
             condition: None,
         }

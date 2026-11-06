@@ -67,7 +67,7 @@
 | [x64 前端](shim/x64.md) | 内存序、SSE、整数与标志、原子、SIMD、控制流，与 Box64 默认配置的异同 |
 | [精确恢复](shim/recovery.md) | 恢复记录、提交边界、延迟标志与 REP 规则 |
 | [运行时](shim/hosted.md) | 所有权、暂停与映射编辑、取码与持久缓存、跳转表、源码一致性 |
-| [x64rt 与跨 ISA 调用](shim/x64rt.md) | 同一原生调用内的 ISA 切换、bridge 直接调用 |
+| [xta64 与跨 ISA 调用](shim/xta64.md) | 同一原生调用内的 ISA 切换、bridge 直接调用 |
 
 ## x64
 

@@ -7,7 +7,7 @@ use super::register;
 use crate::{
     ir::*,
     target::A64Features,
-    x64rt::{X64RT_ENTER_HLT, X64RT_RETURN_HLT},
+    xta64::{XTA64_ENTER_HLT, XTA64_RETURN_HLT},
 };
 
 pub(super) fn decode(word: u32, pc: u64, features: A64Features) -> Option<Operation> {
@@ -20,8 +20,8 @@ pub(super) fn decode(word: u32, pc: u64, features: A64Features) -> Option<Operat
     }
     if word & 0xffe0_001f == 0xd440_0000 {
         let (kind, target) = match (word >> 5) as u16 {
-            X64RT_ENTER_HLT => (ExitKind::X64rtEnter, pc + 4),
-            X64RT_RETURN_HLT => (ExitKind::X64rtReturn, pc + 4),
+            XTA64_ENTER_HLT => (ExitKind::Xta64Enter, pc + 4),
+            XTA64_RETURN_HLT => (ExitKind::Xta64Return, pc + 4),
             _ => (ExitKind::UndefinedInstruction, pc),
         };
         return Some(Operation::Exit {

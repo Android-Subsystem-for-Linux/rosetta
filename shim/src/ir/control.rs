@@ -57,10 +57,10 @@ pub enum ExitKind {
     /// shim 内部的排他单指令请求与完成，不交给 Sentry。
     AtomicBegin,
     AtomicComplete,
-    /// x64rt 的 A64 进入门；ISA 切换由 runtime::gate 在原生调用内完成。
-    X64rtEnter,
+    /// xta64 的 A64 进入门；ISA 切换由 runtime::gate 在原生调用内完成。
+    Xta64Enter,
     /// bridge 直接调用的 A64 返回点；从 A64 栈上的记录恢复 x64，见 runtime::gate。
-    X64rtReturn,
+    Xta64Return,
 }
 
 #[derive(
@@ -93,8 +93,8 @@ impl ExitKind {
             Self::X64DenormalOperand => (22, 0),
             Self::AtomicBegin => (13, 0),
             Self::AtomicComplete => (14, 0),
-            Self::X64rtEnter => (15, 0),
-            Self::X64rtReturn => (16, 0),
+            Self::Xta64Enter => (15, 0),
+            Self::Xta64Return => (16, 0),
             Self::CacheSync => (8, 0),
         };
         kind | ((length as u64) << 8) | (register << 16)
@@ -133,8 +133,8 @@ impl ExitKind {
             22 => Self::X64DenormalOperand,
             13 => Self::AtomicBegin,
             14 => Self::AtomicComplete,
-            15 => Self::X64rtEnter,
-            16 => Self::X64rtReturn,
+            15 => Self::Xta64Enter,
+            16 => Self::Xta64Return,
             _ => return Err(InvalidExit),
         };
         let length = (value >> 8) as u8;
@@ -159,8 +159,8 @@ impl ExitKind {
                     | Self::UndefinedInstruction
                     | Self::CacheSync
                     | Self::UnsupportedInstruction
-                    | Self::X64rtEnter
-                    | Self::X64rtReturn
+                    | Self::Xta64Enter
+                    | Self::Xta64Return
             ) && length != 4)
         {
             return Err(InvalidExit);

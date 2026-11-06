@@ -1,10 +1,10 @@
-// x64rt bridge 的直接调用，对应 Box64 ARM64 dynarec 的 call_n：x64 INT3 出口在
+// xta64 bridge 的直接调用，对应 Box64 ARM64 dynarec 的 call_n：x64 INT3 出口在
 // 已登记 wrapper 的 bridge 上把 x64 现场存到 A64 栈，按 AAPCS64 以 RDI..R9 调用
-// 目标 A64 函数，LR 指向 X64rtBridges.return_address（HLT #0x725）。返回点从记录
+// 目标 A64 函数，LR 指向 Xta64Bridges.return_address（HLT #0x725）。返回点从记录
 // 恢复 x64，RAX/RDX 取 x0/x1，从 bridge 的 RET 继续。
 //
 // A64 执行期间 Frame 的 A64 架构现场之外只有 x64 会话可能保留：A64 Frame 的
-// x64rt 非零即会话仍在 Frame 中；嵌套 gate 进入或 Context 交回 Sentry 之前，Rust
+// xta64 非零即会话仍在 Frame 中；嵌套 gate 进入或 Context 交回 Sentry 之前，Rust
 // 把它存入记录并换成空会话（Gate::park）。x64 的其余状态全部在记录里。
 //
 // 两段都不经 Rust：提交前只改 scratch，任何条件不满足或 guarded 段内的故障都按
@@ -45,7 +45,7 @@ shim_bridge_call:
 // x64 现场在 x0–x15、x19–x22、q0–q15；Frame.pc = bridge+1，Frame.exit = INT3。
 // x16/x17、x23–x26、x29/x30 与 q16–q31 不属于 x64 现场。SysV 的 XMM/YMM 全部由
 // 调用方保存（真实 x64 libc 同样会改写它们），记录不保存向量寄存器。
-ldr x16, [x28, #{x64rt_bridges}]
+ldr x16, [x28, #{xta64_bridges}]
 cbz x16, shim_bridge_call_slow
 ldr x17, [x28, #{entry}]
 adr x23, shim_leave_dit
@@ -103,7 +103,7 @@ stp x5, x12, [x30, #{record_gpr}+16]
 stp x13, x14, [x30, #{record_gpr}+32]
 str x15, [x30, #{record_gpr}+48]
 // Box64 call_n 同样写回 RSP/RBP：目标函数回调 x64 时 RunFunctionWithEmu 以它们为栈。
-ldr x16, [x28, #{x64rt}]
+ldr x16, [x28, #{xta64}]
 add x16, x27, x16
 stp x4, x5, [x16, #{emu_regs}+32]
 str x26, [x16, #{emu_ip}]
@@ -155,7 +155,7 @@ ldr x16, [x28, #{gate}]
 br x16
 
 shim_bridge_return:
-// A64 现场：x0/x1 是返回值，SP 是记录；Frame.exit = X64rtReturn。
+// A64 现场：x0/x1 是返回值，SP 是记录；Frame.exit = Xta64Return。
 ldr x16, [x28, #{ic_count}]
 cbnz x16, shim_bridge_return_slow
 ldr x16, [x28, #{entry}]
@@ -189,8 +189,8 @@ ldr x23, [x16, #{record_fpsr}]
 msr fpsr, x23
 ldp x23, x24, [x16, #{record_segments}]
 stp x23, x24, [x28, #{tls}+16]
-// 会话仍在 Frame 中（x64rt 非零）时不搬运。
-ldr x23, [x28, #{x64rt}]
+// 会话仍在 Frame 中（xta64 非零）时不搬运。
+ldr x23, [x28, #{xta64}]
 cbnz x23, 4f
 add x23, x16, #{record_session}
 add x24, x28, #{session}

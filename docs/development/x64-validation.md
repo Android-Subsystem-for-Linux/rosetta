@@ -15,7 +15,7 @@ flowchart TB
 
 ## 跑什么、怎样算通过
 
-采用与[当前 x64rt 资源](../x64/box64.md#资源与固定版本)对应的上游清单，参数以 [CMakeLists.txt](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/CMakeLists.txt#L1587) 为准，判定遵循 [runTest.cmake](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/runTest.cmake)。
+采用与[当前 xta64 资源](../x64/box64.md#资源与固定版本)对应的上游清单，参数以 [CMakeLists.txt](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/CMakeLists.txt#L1587) 为准，判定遵循 [runTest.cmake](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/runTest.cmake)。
 
 | 项目 | 契约 |
 |---|---|
@@ -31,7 +31,7 @@ flowchart TB
 
 ## 运行
 
-需要 Python 3.9 及以上、CMake/CTest 3.22 及以上、adb、已安装产品与 Mac runsc。子模块的原测试 ELF 和 `x64lib` 是普通 rootfs 输入；Box64 本体与原生运行库仍来自已安装 APK。入口核对实际安装 APK 内的全部 x64rt 资源与仓库资源一致，并保留 APK 副本和 SHA-256。
+需要 Python 3.9 及以上、CMake/CTest 3.22 及以上、adb、已安装产品与 Mac runsc。子模块的原测试 ELF 和 `x64lib` 是普通 rootfs 输入；Box64 本体与原生运行库仍来自已安装 APK。入口核对实际安装 APK 内的全部 xta64 资源与仓库资源一致，并保留 APK 副本和 SHA-256。
 
 入口先正常打开已安装 App 的主界面并保持前台（原因见[测试](testing.md#设备规则)），不修改电源策略。
 

@@ -6,12 +6,12 @@
 
 ## 新 shim 的 Hosted 验证
 
-条件：真机（设备序列号 951bc1ce0622）、Cargo release 的独立 Executor、Box64 兼容层加 shim gate、原 Go Sentry/appfs，单核 `c0` 仅作诊断；不是 APK，也不是性能对照。x64rt 动态链接 A64 glibc，测试 rootfs 不包含 x64 动态链接器或 x64 运行库。
+条件：真机（设备序列号 951bc1ce0622）、Cargo release 的独立 Executor、Box64 兼容层加 shim gate、原 Go Sentry/appfs，单核 `c0` 仅作诊断；不是 APK，也不是性能对照。xta64 动态链接 A64 glibc，测试 rootfs 不包含 x64 动态链接器或 x64 运行库。
 
 | 范围 | 当前结果 |
 |---|---|
 | Box64 原版 CTest | 按冻结的原版 CTest 清单串行执行 34 项，全部 exit 0 且 stdout 与原始 reference 逐字节一致；覆盖动态装载、A64 glibc wrapping、C++ 线程、fork、contexts、longjmp signals、x87、SSE/AVX、SHA、XSAVE 和 MMX。该结果属于独立 Hosted，不是 APK 或完整 Linux ABI 验收 |
-| 静态 x64 探针 | write、bss 分别 exit 37/38，stdout 逐字节符合预期；普通 clone 自定义栈输出并正常回收。裸 brk 探针显示 Box64 使用自身原生 program break，与旧 Rust x64rt 的 ELF 尾页规则不同，不能记为通过。Box64 对 clone3（435）返回 ENOSYS，不能记为 clone3 通过 |
+| 静态 x64 探针 | write、bss 分别 exit 37/38，stdout 逐字节符合预期；普通 clone 自定义栈输出并正常回收。裸 brk 探针显示 Box64 使用自身原生 program break，与旧 Rust xta64 的 ELF 尾页规则不同，不能记为通过。Box64 对 clone3（435）返回 ENOSYS，不能记为 clone3 通过 |
 | 信号诊断 | 静态 `signal-ymm` 在新 gate 与原版 Box64 解释器对照中均 exit 139，不能记为新 shim 信号通过；需要动态 glibc 信号用例和完整矩阵重新验收 |
 | 执行机制 | 已验证 A64 `HLT` 进入 x64、`x64emu_t` 现场往返、x64 syscall、INT3 bridge、A64 wrapped 库、init/fini 和嵌套 gate；软件事件保留当前 Context，真实原生故障交 Sentry 后重试 |
 | 未覆盖 | 完整普通软件与 Linux 生命周期、更多 AVX/AVX2 与 XSAVE 扩展；x64 gVisor 诊断、A64 256 项 baseline 与产品层性能见后文 |
@@ -22,7 +22,7 @@
 
 ## 新 shim 的产品验证
 
-条件：API36.1 ARM64 模拟器、debug APK、workers 使用 shim、x64rt 使用 Box64 兼容层加 shim gate；模拟器只证明正确性，不作为性能结果；真机 Worker 的产品层成本见[分层成本](shim.md#完整产品中的-dbt-核)。
+条件：API36.1 ARM64 模拟器、debug APK、workers 使用 shim、xta64 使用 Box64 兼容层加 shim gate；模拟器只证明正确性，不作为性能结果；真机 Worker 的产品层成本见[分层成本](shim.md#完整产品中的-dbt-核)。
 
 | 范围 | 当前结果 |
 |---|---|
@@ -66,7 +66,7 @@
 | 超时 | cgroup2、fork、fcntl、mmap、mount、pidfd、prctl_setuid、proc、ptrace；以 fork 密集与大量子项为主，成本构成见[已知限制](../architecture/overview.md#已知限制) |
 | 失败构成 | 同机 A64 也失败的 4 项（host_pty、iouring、mmap、socket_netlink_netfilter）属[已知限制](../architecture/overview.md#已知限制)；其余是 x64 特有：此前三轮按日志归属为 Box64 兼容层长尾（syscall 表、open 标志换算、未 wrap 符号、ELF 装载器）约 51 项、执行端 x64 信号/现场问题约 10 项，本轮尚未逐项重新归属 |
 
-前三轮与本轮的设备不同（真机对模拟器），通过集合的比较只说明没有目标从“过”变成“不过”，不说明耗时。x64 特有缺口属于 x64rt 兼容层与 shim x64 前/后端的能力边界，不是环境限制；在补齐前，x64 只作为诊断能力，不宣称与 A64 同级。
+前三轮与本轮的设备不同（真机对模拟器），通过集合的比较只说明没有目标从“过”变成“不过”，不说明耗时。x64 特有缺口属于 xta64 兼容层与 shim x64 前/后端的能力边界，不是环境限制；在补齐前，x64 只作为诊断能力，不宣称与 A64 同级。
 
 ## 定点验证
 

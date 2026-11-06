@@ -23,7 +23,7 @@ class Preparation:
         repo = Path(__file__).resolve().parents[3]
         build = repo / 'tests/build/box64bench'
         (build / 'bin').mkdir(parents=True, exist_ok=True)
-        pins = (repo / 'core/pkg/sentry/extensions/x64rt/fetch_assets.sh').read_text()
+        pins = (repo / 'core/pkg/sentry/extensions/xta64/fetch_assets.sh').read_text()
         runtime = build / 'native-reference'
         (runtime / 'lib').mkdir(parents=True, exist_ok=True)
         record = {'packages': {}, 'files': {}}
@@ -53,7 +53,7 @@ class Preparation:
         if found != libraries | {'box64', 'box64.box64rc'}:
             raise ValueError('incomplete native reference: ' + str(found))
         for name in libraries:
-            if (runtime / 'lib' / name).read_bytes() != (repo / 'core/assets/files/x64rt/lib' / name).read_bytes():
+            if (runtime / 'lib' / name).read_bytes() != (repo / 'core/assets/files/xta64/lib' / name).read_bytes():
                 raise ValueError('native library differs from installed product resources: ' + name)
         (runtime / 'identity.json').write_text(json.dumps(record, indent=2) + '\n')
         for architecture, target in [('a64', 'aarch64-linux-musl'), ('x64', 'x86_64-linux-gnu')]:

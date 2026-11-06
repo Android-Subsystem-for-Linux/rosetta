@@ -3,7 +3,7 @@
 在普通 Android 应用里运行 arm64 Linux 容器，不需要宿主 root、硬件虚拟化或系统修改。
 
 - Linux 内核语义来自 gVisor Sentry。
-- guest 指令由纯 Rust DBT 执行：多数 arm64 指令直接发射，地址、TLS 和 syscall 按 guest 语义虚拟化；x86_64 程序经 x64rt（Box64 的装载、动态链接、wrapping 与 ABI 兼容层）运行，所有 x64 指令由 shim 的 x64 前端直接译码执行，不经 Box64 的 dynarec。
+- guest 指令由纯 Rust DBT 执行：多数 arm64 指令直接发射，地址、TLS 和 syscall 按 guest 语义虚拟化；x86_64 程序经 xta64（Box64 的装载、动态链接、wrapping 与 ABI 兼容层）运行，所有 x64 指令由 shim 的 x64 前端直接译码执行，不经 Box64 的 dynarec。
 - Supervisor 以纯 Kotlin 管理普通 Worker；sentry、gofer、executor 各占一个固定角色进程。
 
 ```mermaid

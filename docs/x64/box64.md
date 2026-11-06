@@ -2,12 +2,12 @@
 
 [文档目录](../README.md) · [运行资源](../runtime/assets.md) · [Box64 官方测试](../development/x64-validation.md)
 
-容器里的 x86_64 ELF 由 `/sys/kernel/x64rt/rosetta` 启动。当前 shim 产品的 rosetta 由 Box64 的 `mainobj` 兼容层加本项目 gate 构成：Box64 负责 ELF、A64 库 wrapping、Linux ABI、回调、信号和线程，shim 直接译码 x64 并生成 A64；不再使用 Box64 的解释器或 dynarec。原版 Box64 成品保留作完整功能与性能对照。
+容器里的 x86_64 ELF 由 `/sys/kernel/xta64/rt` 启动。当前 shim 产品的 `rt` 由 Box64 的 `mainobj` 兼容层加本项目 gate 构成：Box64 负责 ELF、A64 库 wrapping、Linux ABI、回调、信号和线程，shim 直接译码 x64 并生成 A64；不再使用 Box64 的解释器或 dynarec。原版 Box64 成品保留作完整功能与性能对照。
 
 ```mermaid
 flowchart LR
     X["x86_64 ELF"] --> F["binfmt"]
-    F --> B["/sys/kernel/x64rt/rosetta<br/>只读 guest tmpfs"]
+    F --> B["/sys/kernel/xta64/rt<br/>只读 guest tmpfs"]
     B --> C["Box64 兼容层<br/>装载 / wrapping / ABI（A64 代码）"]
     B --> X["guest x64 代码"]
     C --> E["shim<br/>A64 与 x64 前端"]
@@ -15,19 +15,19 @@ flowchart LR
     E <-->|"systrap"| K["Sentry"]
 ```
 
-原版 Box64 成品只作只读功能与性能对照。shim 的 [x64 前端](../shim/overview.md#x86_64-前端)直接译码 x86_64；x64rt 复用 Box64 的兼容层，但不把它的执行引擎作为回退。
+原版 Box64 成品只作只读功能与性能对照。shim 的 [x64 前端](../shim/overview.md#x86_64-前端)直接译码 x86_64；xta64 复用 Box64 的兼容层，但不把它的执行引擎作为回退。
 
 ## 资源与固定版本
 
-x64rt 的兼容层由 `third_party/box64` 固定到[上游源码](https://github.com/ptitSeb/box64/tree/e2345d735af36f7915ab861a55b489d69f2350c7)构建，A64 glibc 与 libgcc 使用固定 Debian arm64 包。上游同时提供原版测试件、参考输出与 CTest 声明，用于核对兼容行为；原版 Box64 成品不作为 shim 的执行回退。
+xta64 的兼容层由 `third_party/box64` 固定到[上游源码](https://github.com/ptitSeb/box64/tree/e2345d735af36f7915ab861a55b489d69f2350c7)构建，A64 glibc 与 libgcc 使用固定 Debian arm64 包。上游同时提供原版测试件、参考输出与 CTest 声明，用于核对兼容行为；原版 Box64 成品不作为 shim 的执行回退。
 
 ```mermaid
 flowchart TB
     Package["固定版本源码与运行库包"] --> Prepare["下载校验 / 构建 mainobj + gate<br/>适配 ELF 装载元数据"]
-    Prepare --> Assets["core/assets/files/x64rt<br/>Box64 / 运行库 / 配置 / 许可证"]
+    Prepare --> Assets["core/assets/files/xta64<br/>Box64 / 运行库 / 配置 / 许可证"]
     Assets --> APK["AGP 直接打包静态 assets"]
     APK --> API["运行时 APK assets API"]
-    API --> Guest["只读 guest tmpfs<br/>/sys/kernel/x64rt"]
+    API --> Guest["只读 guest tmpfs<br/>/sys/kernel/xta64"]
     Assets --> Embed["standalone 同源 go:embed"]
 ```
 
@@ -42,7 +42,7 @@ flowchart TB
 
 ## 装载适配
 
-rosetta 的 interpreter 设为 `/sys/kernel/x64rt/lib/ld-linux-aarch64.so.1`，`DT_RPATH` 设为同目录；构建保留 Box64 的兼容层而替换执行入口。wrapped A64 库由 shim 的 A64 前端执行，x64 未 wrapped 库由 Box64 装载器处理，不使用 x64 动态链接器或 x64 glibc。Box64 包装 x64 `execve` 时会直接以空环境重启 A64 rosetta，因此原生库必须在空环境下也能装载，不靠注入 guest 的 `LD_LIBRARY_PATH`。guest 自己的库搜索变量保留原值。
+`rt` 的 interpreter 设为 `/sys/kernel/xta64/lib/ld-linux-aarch64.so.1`，`DT_RPATH` 设为同目录；构建保留 Box64 的兼容层而替换执行入口。wrapped A64 库由 shim 的 A64 前端执行，x64 未 wrapped 库由 Box64 装载器处理，不使用 x64 动态链接器或 x64 glibc。Box64 包装 x64 `execve` 时会直接以空环境重启 A64 `rt`，因此原生库必须在空环境下也能装载，不靠注入 guest 的 `LD_LIBRARY_PATH`。guest 自己的库搜索变量保留原值。
 
 Box64 把生成代码与管理数据放进同一块可执行分配（[布局](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/dynarec_native.c#L759-L784)、[RWX 分配](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/custommem.c#L1780-L1838)）。修改同页数据不等于修改指令；执行端按 guest 的 cache 维护与源码一致性契约处理，不信任或跳过 Box64 身份。
 

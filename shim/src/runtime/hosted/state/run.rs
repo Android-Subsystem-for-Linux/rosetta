@@ -83,19 +83,19 @@ impl State {
                     Stop::Boundary(ExitKind::X64Interrupt { vector, length })
                         if context.frame().isa() == Isa::X64 =>
                     {
-                        self.x64rt_return(
+                        self.xta64_return(
                             context.frame_mut(),
-                            crate::x64rt::X64rtEvent {
-                                exit: crate::x64rt::X64rtExit::Interrupt,
+                            crate::xta64::Xta64Event {
+                                exit: crate::xta64::Xta64Exit::Interrupt,
                                 detail: u64::from(vector) | (u64::from(length) << 8),
                             },
                         )?;
                     }
                     Stop::Boundary(ExitKind::Syscall) if context.frame().isa() == Isa::X64 => {
-                        self.x64rt_syscall(context.frame_mut())?;
+                        self.xta64_syscall(context.frame_mut())?;
                     }
-                    Stop::Boundary(kind @ (ExitKind::X64rtEnter | ExitKind::X64rtReturn)) => {
-                        self.x64rt_transition(context.frame_mut(), kind)?;
+                    Stop::Boundary(kind @ (ExitKind::Xta64Enter | ExitKind::Xta64Return)) => {
+                        self.xta64_transition(context.frame_mut(), kind)?;
                     }
                     Stop::Fault(fault) => {
                         if let Some(page) = self.code_write(&fault)? {
@@ -110,7 +110,7 @@ impl State {
                     }
                     Stop::Boundary(ExitKind::Syscall) => {
                         sentry_wrote = Self::writes_user_buffers(context.frame().gpr[8]);
-                        self.x64rt_park(context.frame_mut())?;
+                        self.xta64_park(context.frame_mut())?;
                         context.complete(stop)?;
                         break;
                     }
@@ -135,11 +135,11 @@ impl State {
                         }
                     }
                     Stop::Boundary(ExitKind::UnsupportedInstruction) => {
-                        if context.frame().isa() == Isa::X64 && context.frame().x64rt != 0 {
-                            self.x64rt_return(
+                        if context.frame().isa() == Isa::X64 && context.frame().xta64 != 0 {
+                            self.xta64_return(
                                 context.frame_mut(),
-                                crate::x64rt::X64rtEvent {
-                                    exit: crate::x64rt::X64rtExit::Unsupported,
+                                crate::xta64::Xta64Event {
+                                    exit: crate::xta64::Xta64Exit::Unsupported,
                                     detail: 0,
                                 },
                             )?;
@@ -176,8 +176,8 @@ impl State {
         fault: Fault,
     ) -> io::Result<Option<Context<'a, 'q>>> {
         if context.frame().isa() != Isa::A64 {
-            if let Some(event) = Self::x64rt_fault_event(&fault) {
-                self.x64rt_return(context.frame_mut(), event)?;
+            if let Some(event) = Self::xta64_fault_event(&fault) {
+                self.xta64_return(context.frame_mut(), event)?;
                 return Ok(Some(context));
             }
             let control_interrupt = fault.signal() == libc::SIGCHLD && fault.code() == 0;
@@ -196,15 +196,15 @@ impl State {
                     ),
                 ));
             }
-            self.x64rt_return(
+            self.xta64_return(
                 context.frame_mut(),
-                crate::x64rt::X64rtEvent {
-                    exit: crate::x64rt::X64rtExit::Retry,
+                crate::xta64::Xta64Event {
+                    exit: crate::xta64::Xta64Exit::Retry,
                     detail: 0,
                 },
             )?;
         }
-        self.x64rt_park(context.frame_mut())?;
+        self.xta64_park(context.frame_mut())?;
         context.complete(Stop::Fault(fault))?;
         Ok(None)
     }

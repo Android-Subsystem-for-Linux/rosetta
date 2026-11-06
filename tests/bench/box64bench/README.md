@@ -6,7 +6,7 @@
 
 ## 制备与运行
 
-需要 Zig、Python 3.9 及以上、ar、adb，以及已安装的 debug 产品和本机 `tests/build/runsc`。准备 `core/pkg/sentry/extensions/x64rt/fetch_assets.sh` 固定的三个原始包：Box64、libc6、libgcc-s1。脚本从该资源入口读取 SHA-256 并校验，不重新维护一套版本；不会修改或安装 APK。
+需要 Zig、Python 3.9 及以上、ar、adb，以及已安装的 debug 产品和本机 `tests/build/runsc`。准备 `core/pkg/sentry/extensions/xta64/fetch_assets.sh` 固定的三个原始包：Box64、libc6、libgcc-s1。脚本从该资源入口读取 SHA-256 并校验，不重新维护一套版本；不会修改或安装 APK。
 
 ```sh
 python3 tests/bench/box64bench/prepare.py --zig /path/to/zig \

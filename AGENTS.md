@@ -78,7 +78,7 @@
 ### 资源
 
 - assets 资源统一由 `core/assets` 的 Resources 抽象与 ResourceManager 管理；业务层只访问抽象，不识别或直接引用 mobile/embed 后端。后端由构建或入口明确选择，不按 GOOS 或读取错误猜测。
-- Go mobile 产品只经 APK assets API 读取运行时载荷（含 x64rt），禁止解包或复制成宿主资源文件、禁止从副本目录读取。运行资源用内存 blob 或独立的只读 guest tmpfs 提供，随容器 Kernel 回收，不恢复 rootfs COW 上层。必要的宿主挂载点和文件操作允许；禁止的是把 assets 内容另存为宿主资源文件。
+- Go mobile 产品只经 APK assets API 读取运行时载荷（含 xta64），禁止解包或复制成宿主资源文件、禁止从副本目录读取。运行资源用内存 blob 或独立的只读 guest tmpfs 提供，随容器 Kernel 回收，不恢复 rootfs COW 上层。必要的宿主挂载点和文件操作允许；禁止的是把 assets 内容另存为宿主资源文件。
 - 非 Go mobile 的程序与测试使用编译时 `go:embed` 的同源资源；不保留 `ROSETTA_X64LOADER_DIR`/`os.Open` 目录入口。standalone 的 embed 验证不能代替 APK assets API 验证。
 - Introspection XML、文本配置等外部资源保持独立文件与单一资源源目录，不手工内联，不用环境变量或宿主目录 fallback。
 - systrap 生成的执行代码保留上游形态，不纳入 Resources 改造。资源来源不随内存文件或角色重构改变；任何冲突立即报告并取得确认。
@@ -128,7 +128,7 @@
 产品执行端是 `shim`。旧执行端 a64shim 已在完整验收后删除，只在 git 历史中保留作参照。
 
 - 用 Rust 独立实现 A64/x64 译码后的分析、转换、发射、状态恢复与运行时机制，生成满足虚拟 TPIDR、地址窗口和 syscall 虚拟化契约的最终 A64 指令。Box64、QEMU、Frida、DynamoRIO 与 git 历史中的旧 a64shim 只提供研究和工程参照。
-- **x64rt 的兼容层可以且应当由 Box64 源码构建**：保留其 ELF 装载器、动态符号解析、A64 库 wrapping、ABI、回调、信号和线程实现；不构建或链接 Box64 的解释器、dynarec 或私有执行入口。x64rt 通过本项目唯一的 HLT gate 把所有 x64 执行交给 shim，Box64 的 `Run` 只在 x64rt gate 中实现，不作为 shim 的回退。原版 Box64 子模块保持只读，完整原版仍用于功能与性能对照，不得关闭功能、缩减输入或静默回退。
+- **xta64 的兼容层可以且应当由 Box64 源码构建**：保留其 ELF 装载器、动态符号解析、A64 库 wrapping、ABI、回调、信号和线程实现；不构建或链接 Box64 的解释器、dynarec 或私有执行入口。xta64 通过本项目唯一的 HLT gate 把所有 x64 执行交给 shim，Box64 的 `Run` 只在 xta64 gate 中实现，不作为 shim 的回退。原版 Box64 子模块保持只读，完整原版仍用于功能与性能对照，不得关闭功能、缩减输入或静默回退。
 - Rust 与 C 的接口由 bindgen/cbindgen 从契约源生成：`x64emu_t` 布局由 Box64 头文件生成，gate 常量与事件由 `shim/abi` 生成；不手写第二份 FFI 结构或导入表。
 - 替换范围包含完整框架运行能力，不能把可执行指令骨架当成已完成重构。旧模块中承担真实职责的能力必须逐项核对并落实，包括 mimalloc 分配器、android_logger/log 日志、zbus 控制通信、UniFFI 语言接口、NDK/Linux 基础 API、序列化与 SQLite 缓存；这些是验收项，不要求提前声明尚未使用的依赖。不能为代码量少或尽快交付而省略，不能只以编译或少量测试通过代替完整性验收。
 - 全局分配器统一使用 mimalloc，不限定 Android；日志和 NDK 等确有平台语义的能力才按目标平台配置。架构专属指令族归对应前端，运行时测试通过统一入口组织；不为外观统一增加无职责层级。

@@ -1,4 +1,4 @@
-//! x64rt 的 ISA 切换：A64 `HLT #0x724` 进入 x64，x64 的 syscall 与 INT3 以事件
+//! xta64 的 ISA 切换：A64 `HLT #0x724` 进入 x64，x64 的 syscall 与 INT3 以事件
 //! 回到 A64 gate。生成码的这三类出口经 `shim_gate_leave` 先在同一原生调用内
 //! 切换并按跳转表续跑；条件不满足时交回 Rust，Hosted 用同一实现完成切换。
 //! 已登记 wrapper 的 bridge 由 `shim_bridge` 直接调用 A64 函数，返回点 `HLT #0x725`
@@ -8,7 +8,7 @@ use crate::{
     runtime::{asm, native::JumpTables},
     source::Isa,
     state::Frame,
-    x64rt::{X64BridgeRecord, X64EMU_STATE_SIZE, X64rtEvent, X64rtExit},
+    xta64::{X64BridgeRecord, X64EMU_STATE_SIZE, Xta64Event, Xta64Exit},
 };
 use std::io;
 
@@ -22,7 +22,7 @@ impl Gate {
     /// Frame 的窗口字段描述仍然存活的 guest 窗口。
     pub(in crate::runtime) unsafe fn enter(frame: &mut Frame) -> io::Result<()> {
         if frame.isa() != Isa::A64 {
-            return Err(io::Error::other("x64rt enter requires an A64 frame"));
+            return Err(io::Error::other("xta64 enter requires an A64 frame"));
         }
         // A64 回调 x64 时新会话会覆盖 Frame 中外层 bridge 调用的会话。
         // SAFETY: 调用方保证信号处置与窗口。
@@ -33,7 +33,7 @@ impl Gate {
         // SAFETY: 调用方保证信号处置与窗口。
         unsafe { Self::read(frame, pointer, &mut bytes) }?;
         frame.enter_x64emu(&bytes, pointer);
-        frame.x64rt_bridges = bridges;
+        frame.xta64_bridges = bridges;
         Ok(())
     }
 
@@ -44,19 +44,19 @@ impl Gate {
     /// 与 [`Self::enter`] 相同。
     pub(in crate::runtime) unsafe fn park(frame: &mut Frame) -> io::Result<()> {
         use zerocopy::IntoBytes;
-        if frame.isa() != Isa::A64 || frame.x64rt == 0 {
+        if frame.isa() != Isa::A64 || frame.xta64 == 0 {
             return Ok(());
         }
         // 与 shim_bridge_call 相同的记录位置。
-        let record = (frame.x64rt_resume.sp - X64BridgeRecord::SIZE as u64) & !15;
+        let record = (frame.xta64_resume.sp - X64BridgeRecord::SIZE as u64) & !15;
         let session = Frame::X64_SESSION as usize..Frame::X64_SESSION_END as usize;
         let bytes = frame.as_bytes()[session.clone()].to_vec();
         // SAFETY: 调用方保证信号处置与窗口。
         unsafe { Self::write(frame, record + X64BridgeRecord::SESSION as u64, &bytes) }?;
         // A64 的空会话全为 0；bridge 登记属于进程，留在 Frame。
-        let bridges = frame.x64rt_bridges;
+        let bridges = frame.xta64_bridges;
         frame.as_mut_bytes()[session].fill(0);
-        frame.x64rt_bridges = bridges;
+        frame.xta64_bridges = bridges;
         Ok(())
     }
 
@@ -81,19 +81,19 @@ impl Gate {
     ///
     /// # Safety
     /// 与 [`Self::enter`] 相同。
-    pub(in crate::runtime) unsafe fn leave(frame: &mut Frame, event: X64rtEvent) -> io::Result<()> {
-        if frame.isa() != Isa::X64 || frame.x64rt == 0 {
+    pub(in crate::runtime) unsafe fn leave(frame: &mut Frame, event: Xta64Event) -> io::Result<()> {
+        if frame.isa() != Isa::X64 || frame.xta64 == 0 {
             return Err(io::Error::other("x64 gate return has no x64emu_t"));
         }
         frame.materialize_flags().map_err(io::Error::other)?;
-        let pointer = frame.x64rt;
+        let pointer = frame.xta64;
         let mut bytes = [0; X64EMU_STATE_SIZE];
         // SAFETY: 调用方保证信号处置与窗口。
         unsafe { Self::read(frame, pointer, &mut bytes) }?;
         frame.export_x64emu(&mut bytes);
         // SAFETY: 同上。
         unsafe { Self::write(frame, pointer, &bytes) }?;
-        frame.resume_x64rt(event);
+        frame.resume_xta64(event);
         Ok(())
     }
 
@@ -117,14 +117,14 @@ impl Gate {
         let Ok((kind, _)) = ExitKind::decode(frame.exit) else {
             return 0;
         };
-        let event = |exit| X64rtEvent { exit, detail: 0 };
+        let event = |exit| Xta64Event { exit, detail: 0 };
         // SAFETY: 原生调用期间执行线程已安装信号处置，窗口随调用存活。
         let switched = unsafe {
             match (frame.isa(), kind) {
-                (Isa::A64, ExitKind::X64rtEnter) => Self::enter(frame),
-                (Isa::X64, ExitKind::Syscall) => Self::leave(frame, event(X64rtExit::Syscall)),
+                (Isa::A64, ExitKind::Xta64Enter) => Self::enter(frame),
+                (Isa::X64, ExitKind::Syscall) => Self::leave(frame, event(Xta64Exit::Syscall)),
                 (Isa::X64, ExitKind::X64Breakpoint) => {
-                    Self::leave(frame, event(X64rtExit::Breakpoint))
+                    Self::leave(frame, event(Xta64Exit::Breakpoint))
                 }
                 _ => return 0,
             }
