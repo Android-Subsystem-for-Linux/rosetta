@@ -55,6 +55,19 @@ x64 binary-trees 的归因（提交 `a98b596`，`simpleperf` 按 instructions �
 
 纯计算与访存核（cpu_int、sp_dense、rmw、simd）在产品中与原生基本持平（1.00–1.21×），release 与 debug 无实质差别：生成码本身不受 APK 是否 debuggable 影响。成本集中在动态控制转移：单目标间接跳转 ibranch_mono 约 4.7×、callret 约 2.7×、call_chain 约 3.0×，每次出口查表约多 2–3 ns，与 LuaJIT 归因中“出口查表约占生成码 26–30%”一致。ibranch_poly4 比原生快，原生的四目标间接分支在这台设备上预测失败更多，不能据此宣称优于原生。cold_blocks 首轮包含 4096 个入口的本地编译；release 的热态倍数更低（5.1× 对 7.3×），两轮样本较少，差异未归因。
 
+### 完整产品中的普通算法
+
+条件：同上 release APK；`a64bench dbt-normal 5`（优化编译器生成的四种普通算法，输入由固定种子产生），原生与容器交替两轮，取第 2–5 轮中位数，未绑核；两侧校验值逐轮一致。
+
+| 算法 | 原生 ms | release 产品 ms | 倍数 |
+|---|---:|---:|---:|
+| sort（131072 个整数） | 3.0 | 4.0 | 1.32× |
+| text_parser | 51.3 | 62.4 | 1.22× |
+| recursive_tree | 24.6 | 49.7 | 2.02× |
+| ordered_map（BTreeMap 插入/查询/删除与释放） | 14.1 | 345.8 | 24.5× |
+
+ordered_map 的成本不在生成码。原生运行时它每 5 轮约有 765 次 `mmap` 与 764 次 `munmap`（`strace -c`），容器中每一次都要经 Sentry 处理并引起后续缺页。同一 ELF 在独立 Hosted 驱动下：绑 `c0` 约 5 倍（70 ms 对 14 ms），允许全部核约 21 倍；全部核的采样中，Sentry 进程用户态约 24%、其内核态约 23%，执行线程的 syscall 往返内核态约 11%，生成码约 17%。也就是说，这类负载由 Sentry 的处理与跨核往返支配，生成码只占小部分。Sentry 内部（地址空间编辑、页分配与回收）和执行端的映射往返各占多少尚未分段，因此还不能判断其中有多少能在执行端消除；Sentry 本身按项目边界保持上游。
+
 ### 完整产品的内存占用
 
 条件：同上 release APK，容器内运行 `a64bench dbt-normal 200`（约 60 s）期间每 2 s 采样一次 `ps` 与 `dumpsys meminfo`；下表取运行中段一次采样，各次采样之间 RSS 合计波动小于 1%。
@@ -129,7 +142,8 @@ RSS 重复计入各进程共享的 ART、框架与 `.so` 页，不能相加；PS
 | syscall 往返的逐段计时 | 现有分段来自采样比例，跨核传输未单独计量 |
 | futex / pipe / socket / fork 同层 stress | 只覆盖了最轻的同步往返 |
 | 端到端运行段的分段与 Executor 出生成本 | 整程序余量不能归因 |
-| APK 端到端与资源占用 | release/debug APK 的 DBT 核与单容器 PSS/RSS 已测；多容器、fork 密集与 x64rt 的占用、Arena 用量和 APK 端到端程序未测 |
+| APK 端到端与资源占用 | release/debug APK 的 DBT 核、普通算法与单容器 PSS/RSS 已测；多容器、fork 密集与 x64rt 的占用、Arena 用量未测 |
+| 短生命周期匿名映射 | ordered_map 一类每轮上百次 mmap/munmap 的负载在产品中慢一个数量级，成本在 Sentry 与跨核调度，未单独分段 |
 | x64 的 APK 条件 | 普通程序与归因来自独立 Hosted 驱动；未测 APK 中 x64rt 的性能 |
 | A64 出口查表与 CALLRET | binary-trees 的出口查表约占生成码时间 30%，多数是寄存器目标（RET、BR）；Box64 的 CALLRET（`BOX64_DYNAREC_CALLRET`，默认关闭）未实现——它借用宿主栈记录续点，而 A64 的硬件 SP 是 guest SP，需要每线程影子返回栈 |
 | debug 构建矩阵 | 只有 release |
