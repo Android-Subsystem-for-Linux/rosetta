@@ -165,8 +165,25 @@ fn check_boundary(
         (&boundaries[index].0, &boundaries[index].1)
     };
     let recovered = architectural(state);
-    if &recovered != expected {
-        return Err(format!("recovered {recovered:x?}, boundary {expected:x?}"));
+    // 被后续完整写入覆盖的标志不进入延迟记录，边界恢复的 RFLAGS 因此可能是本边界
+    // 或更早边界上出现过的值；它不会在恢复点之后被读取。其余现场仍然精确。
+    if recovered != *expected {
+        let mut without_flags = recovered.clone();
+        without_flags.flags = 0;
+        let mut expected_without_flags = expected.clone();
+        expected_without_flags.flags = 0;
+        if without_flags != expected_without_flags {
+            return Err(format!("recovered {recovered:x?}, boundary {expected:x?}"));
+        }
+        if !boundaries[..=index]
+            .iter()
+            .any(|(boundary, _)| boundary.flags == recovered.flags)
+        {
+            return Err(format!(
+                "recovered RFLAGS {:#x} at pc={:#x} matches no boundary value",
+                recovered.flags, expected.pc
+            ));
+        }
     }
     if memory != expected_memory {
         return Err(format!("memory differs at pc={:#x}", expected.pc));

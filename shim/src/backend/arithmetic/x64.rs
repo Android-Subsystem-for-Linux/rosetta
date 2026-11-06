@@ -51,4 +51,52 @@ impl Compiler {
         }
         dynasm!(self.code; .arch aarch64; lsr w21, w21, shift);
     }
+
+    /// 目的与操作数都在硬件寄存器里：直接计算目的，不建立延迟记录。
+    pub(super) fn x64_binary_dead(
+        &mut self,
+        kind: Binary,
+        destination: Option<Register>,
+        left: u8,
+        right: u8,
+        width: Width,
+    ) -> Result<(), CompileError> {
+        let Some(Register::Gpr(target)) = destination else {
+            // 比较形式只写标志；标志已死，整条指令不产生代码。
+            return Ok(());
+        };
+        let wide = width == Width::Double;
+        match width {
+            Width::Byte | Width::Half => {
+                self.code.push_u32(
+                    Self::x64_binary_opcode(kind, false)
+                        | (u32::from(right) << 16)
+                        | (u32::from(left) << 5)
+                        | 16,
+                );
+                self.write(Register::Gpr(target), 16, width)
+            }
+            _ => {
+                self.code.push_u32(
+                    Self::x64_binary_opcode(kind, wide)
+                        | (u32::from(right) << 16)
+                        | (u32::from(left) << 5)
+                        | u32::from(target),
+                );
+                Ok(())
+            }
+        }
+    }
+
+    /// ADD/SUB/AND/ORR/EOR（移位寄存器形式）的编码，含 32/64 位选择。
+    fn x64_binary_opcode(kind: Binary, wide: bool) -> u32 {
+        let base = match kind {
+            Binary::Add => 0x0b00_0000,
+            Binary::Sub => 0x4b00_0000,
+            Binary::And => 0x0a00_0000,
+            Binary::Or => 0x2a00_0000,
+            Binary::Xor => 0x4a00_0000,
+        };
+        base | if wide { 1 << 31 } else { 0 }
+    }
 }

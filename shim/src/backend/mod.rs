@@ -9,6 +9,7 @@ mod cache;
 mod compile;
 mod control;
 mod emit;
+mod liveness;
 mod memory;
 mod registers;
 mod vector;
@@ -74,6 +75,8 @@ pub struct Compiler {
     known_preserved_carry: bool,
     /// x64 的 x19–x22 记录可能已不同于 Frame.deferred；入场时两者相同。
     x64_deferred_dirty: bool,
+    /// 当前指令的标志写入在被读取前就会被覆盖：直接写目的，不维护延迟记录。
+    x64_flags_dead: bool,
     deferred_conditions: Vec<control::DeferredCondition>,
     /// 每个检查点都要查询；键只来自本次编译，固定种子的快速散列足够。
     layouts: HashMap<Layout, u32, foldhash::fast::FixedState>,

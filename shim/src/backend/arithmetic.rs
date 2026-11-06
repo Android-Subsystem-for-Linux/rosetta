@@ -77,6 +77,11 @@ impl Compiler {
         {
             return Ok(());
         }
+        if flags == Flags::X64 && self.x64_flags_dead {
+            let left = self.read(left, 16)?;
+            let right = self.read(right, 17)?;
+            return self.x64_binary_dead(kind, destination, left, right, width);
+        }
         if flags == Flags::X64
             && matches!(kind, Binary::And | Binary::Or | Binary::Xor)
             && matches!(width, Width::Word | Width::Double)

@@ -73,6 +73,7 @@ mod x64_fx;
 mod x64_hash;
 mod x64_integer;
 mod x64_jump;
+mod x64_liveness;
 mod x64_memory_binary;
 mod x64_mmx;
 mod x64_multiply;

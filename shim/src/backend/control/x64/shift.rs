@@ -43,6 +43,9 @@ impl Compiler {
         count: Value,
         width: Width,
     ) -> Result<(), CompileError> {
+        if self.x64_flags_dead {
+            return self.x64_shift_dead(kind, destination, count, width);
+        }
         let done = self.code.new_dynamic_label();
         if let Value::Immediate(count) = count {
             // 立即数计数在编译时取模；为零时本指令不改写目的与标志。
@@ -109,6 +112,106 @@ impl Compiler {
         // 零计数仍已完成地址检查和读取，但不写回，也保留旧延迟记录。
         self.code.dynamic_label(done);
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        Ok(())
+    }
+
+    /// 标志已死：直接移位目的。目的写入是最后一条指令，中断后重放整条指令即可。
+    fn x64_shift_dead(
+        &mut self,
+        kind: ShiftKind,
+        destination: Register,
+        count: Value,
+        width: Width,
+    ) -> Result<(), CompileError> {
+        let Register::Gpr(target) = destination else {
+            return Err(CompileError::Register);
+        };
+        let count_mask = match width {
+            Width::Byte => 7,
+            Width::Half => 15,
+            Width::Word => 31,
+            Width::Double => 63,
+        };
+        let (immediate, done) = match count {
+            Value::Immediate(value) => {
+                let value = value & count_mask;
+                if value == 0 {
+                    return Ok(());
+                }
+                (Some(value as u32), None)
+            }
+            Value::Register(register) => {
+                let register = self.read(Value::Register(register), 17)?;
+                dynasm!(self.code; .arch aarch64; and w17, W(register), count_mask as u32);
+                let done = self.code.new_dynamic_label();
+                self.zero_condition(17, false, false, done);
+                (None, Some(done))
+            }
+            _ => return Err(CompileError::Register),
+        };
+        let narrow = matches!(width, Width::Byte | Width::Half);
+        let value = if narrow {
+            match kind {
+                ShiftKind::Arithmetic if width == Width::Byte => {
+                    dynasm!(self.code; .arch aarch64; sxtb w16, W(target));
+                }
+                ShiftKind::Arithmetic => {
+                    dynasm!(self.code; .arch aarch64; sxth w16, W(target));
+                }
+                _ => {
+                    let mask = width.mask();
+                    dynasm!(self.code; .arch aarch64; and x16, X(target), mask);
+                }
+            }
+            16
+        } else {
+            target
+        };
+        let wide = width == Width::Double;
+        match (kind, immediate, wide) {
+            (ShiftKind::Left, Some(count), true) => {
+                dynasm!(self.code; .arch aarch64; lsl X(value), X(value), count)
+            }
+            (ShiftKind::Left, Some(count), false) => {
+                dynasm!(self.code; .arch aarch64; lsl W(value), W(value), count)
+            }
+            (ShiftKind::Left, None, true) => {
+                dynasm!(self.code; .arch aarch64; lslv X(value), X(value), x17)
+            }
+            (ShiftKind::Left, None, false) => {
+                dynasm!(self.code; .arch aarch64; lslv W(value), W(value), w17)
+            }
+            (ShiftKind::Right, Some(count), true) => {
+                dynasm!(self.code; .arch aarch64; lsr X(value), X(value), count)
+            }
+            (ShiftKind::Right, Some(count), false) => {
+                dynasm!(self.code; .arch aarch64; lsr W(value), W(value), count)
+            }
+            (ShiftKind::Right, None, true) => {
+                dynasm!(self.code; .arch aarch64; lsrv X(value), X(value), x17)
+            }
+            (ShiftKind::Right, None, false) => {
+                dynasm!(self.code; .arch aarch64; lsrv W(value), W(value), w17)
+            }
+            (ShiftKind::Arithmetic, Some(count), true) => {
+                dynasm!(self.code; .arch aarch64; asr X(value), X(value), count)
+            }
+            (ShiftKind::Arithmetic, Some(count), false) => {
+                dynasm!(self.code; .arch aarch64; asr W(value), W(value), count)
+            }
+            (ShiftKind::Arithmetic, None, true) => {
+                dynasm!(self.code; .arch aarch64; asrv X(value), X(value), x17)
+            }
+            (ShiftKind::Arithmetic, None, false) => {
+                dynasm!(self.code; .arch aarch64; asrv W(value), W(value), w17)
+            }
+        }
+        if narrow {
+            self.write(destination, 16, width)?;
+        }
+        if let Some(done) = done {
+            self.code.dynamic_label(done);
+        }
         Ok(())
     }
 

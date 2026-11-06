@@ -14,6 +14,9 @@ impl Compiler {
         destination: Operand,
         width: Width,
     ) -> Result<(), CompileError> {
+        if self.x64_flags_dead {
+            return self.x64_unary_dead(kind, destination, width);
+        }
         let preserve = self.layout(Layout {
             preserve_deferred: true,
             ..Layout::default()
@@ -56,6 +59,45 @@ impl Compiler {
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
             }
             _ => return Err(CompileError::Register),
+        }
+        Ok(())
+    }
+
+    /// 标志已死：直接读改写目的，目的写入是最后一条指令，中断后重放整条指令。
+    fn x64_unary_dead(
+        &mut self,
+        kind: UnaryKind,
+        destination: Operand,
+        width: Width,
+    ) -> Result<(), CompileError> {
+        let Operand::Value(Value::Register(Register::Gpr(target))) = destination else {
+            return Err(CompileError::Register);
+        };
+        let narrow = matches!(width, Width::Byte | Width::Half);
+        let wide = width == Width::Double;
+        let rd = if narrow { 16 } else { target };
+        let word = match kind {
+            UnaryKind::Inc | UnaryKind::Dec => {
+                let base = match (kind, wide) {
+                    (UnaryKind::Inc, true) => 0x9100_0000,
+                    (UnaryKind::Inc, false) => 0x1100_0000,
+                    (UnaryKind::Dec, true) => 0xd100_0000,
+                    _ => 0x5100_0000,
+                };
+                base | (1 << 10) | (u32::from(target) << 5) | u32::from(rd)
+            }
+            UnaryKind::Neg => {
+                let base = if wide { 0xcb00_03e0 } else { 0x4b00_03e0 };
+                base | (u32::from(target) << 16) | u32::from(rd)
+            }
+            UnaryKind::Not => {
+                let base = if wide { 0xaa20_03e0 } else { 0x2a20_03e0 };
+                base | (u32::from(target) << 16) | u32::from(rd)
+            }
+        };
+        self.code.push_u32(word);
+        if narrow {
+            self.write(Register::Gpr(target), 16, width)?;
         }
         Ok(())
     }

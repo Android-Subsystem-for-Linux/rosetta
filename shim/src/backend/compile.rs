@@ -201,6 +201,7 @@ impl Compiler {
             known_shift: None,
             known_preserved_carry: false,
             x64_deferred_dirty: false,
+            x64_flags_dead: false,
             deferred_conditions: Vec::new(),
             layouts: {
                 let mut layouts = HashMap::with_capacity_and_hasher(
@@ -270,8 +271,13 @@ impl Compiler {
             let label = self.labels[&entry_pc];
             dynasm!(self.code; .arch aarch64; b =>label);
         }
+        let dead_flags = if self.isa == Isa::X64 {
+            Self::x64_flags_dead(instructions)
+        } else {
+            Vec::new()
+        };
         let mut next_pc = instructions.first().map_or(entry_pc, |first| first.pc);
-        for instruction in instructions {
+        for (position, instruction) in instructions.iter().enumerate() {
             if instruction.pc != next_pc {
                 self.fallthrough(next_pc)?;
             }
@@ -301,19 +307,26 @@ impl Compiler {
                 };
                 self.atomic_resume_at(instruction.pc, carry);
             }
-            if self.isa == Isa::X64 {
+            self.x64_flags_dead = dead_flags.get(position).copied().unwrap_or(false);
+            if self.isa == Isa::X64 && !self.x64_flags_dead {
                 self.x64_publish_deferred(&instruction.operation);
             }
             self.emit(instruction)?;
+            self.x64_flags_dead = false;
             if self.isa == Isa::X64 {
-                if !matches!(&instruction.operation, Operation::X64Rotate { .. })
-                    && !Self::x64_keeps_deferred(&instruction.operation)
-                {
+                let dead = dead_flags.get(position).copied().unwrap_or(false);
+                if dead {
+                    // 省略了记录写入：此前关于记录的直线优化都不再成立。
+                    self.known_flags = None;
+                    self.known_plain_rotate = false;
+                    self.known_shift = None;
+                    self.known_preserved_carry = false;
+                }
+                let keeps = Self::x64_keeps_deferred(&instruction.operation) || dead;
+                if !matches!(&instruction.operation, Operation::X64Rotate { .. }) && !keeps {
                     self.known_plain_rotate = false;
                 }
-                if !matches!(&instruction.operation, Operation::X64Shift { .. })
-                    && !Self::x64_keeps_deferred(&instruction.operation)
-                {
+                if !matches!(&instruction.operation, Operation::X64Shift { .. }) && !keeps {
                     self.known_shift = None;
                 }
                 if !matches!(
@@ -322,17 +335,17 @@ impl Compiler {
                         kind: UnaryKind::Inc | UnaryKind::Dec,
                         ..
                     }
-                ) && !Self::x64_keeps_deferred(&instruction.operation)
+                ) && !keeps
                 {
                     self.known_preserved_carry = false;
+                }
+                if !keeps {
+                    self.x64_deferred_dirty = true;
                 }
             }
             if atomic {
                 self.x64_atomic_complete(instruction)?;
                 self.atomic_resume_at(instruction.next_pc(), None);
-            }
-            if self.isa == Isa::X64 && !Self::x64_keeps_deferred(&instruction.operation) {
-                self.x64_deferred_dirty = true;
             }
             next_pc = instruction.next_pc();
         }

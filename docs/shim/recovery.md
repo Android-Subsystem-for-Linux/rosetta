@@ -23,6 +23,8 @@
 
 写回只在记录确有变化时发生：入场时 x19–x22 与 Frame.deferred 相同，片段内的分支目标保守地视为已变化。
 
+**标志已死的写入不进入记录。** 编译时对整个区域做一次标志活跃性分析：一次算术写入覆盖的标志若在区域内的下一次完整写入之前没有任何读取（含条件、SETcc、CMOVcc、ADC/SBB、PUSHF、旋转对保留位的复用），该指令只计算目的，不写 x19–x22、也不写回 Frame.deferred；块出口与任何可能故障的访存指令视为读取全部标志，因此它们之前的最后一次写入仍保留记录。省略后，恢复点上的寄存器与内存仍然精确；RFLAGS 在“这次写入之后、下一次写入之前”的原生字上可能是更早一次写入的值。该值不会在恢复点之后被读取，续跑行为不变；只有此时投递给 guest 的异步信号帧可能带上更早的 RFLAGS。Box64 对同类序列也不保留中间标志。设备用例与 `tests/x64_flags_liveness.rs` 覆盖省略形态、故障前强制保留、INC 保留 CF 与出口交付。
+
 REP 字符串指令在两次迭代之间收到控制通知时恢复到 REP 本身的 PC，RCX、RSI/RDI 与 CMPS/SCAS 的 RFLAGS 是已完成迭代的结果；重新执行继续剩余迭代，计数为零时直接结束。REPE/REPNE 在提交一次迭代以前先判定是否终止，终止的那次迭代提交后恢复到下一条 PC，不会因重新执行而多比较一次。与 [QEMU 的 REP 循环](https://github.com/qemu/qemu/blob/v10.1.0/target/i386/tcg/translate.c) 相同，恢复 PC 与剩余计数共同决定续跑位置。
 
 REPE/REPNE CMPS/SCAS 的**访存故障**有不同的 flags 规则：[Intel 指令手册的 REP 条目](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2b-manual.pdf) 要求保留已推进的指针与计数，但将 RFLAGS 回退到本次指令入口。生成码在入口用 x19 保存 Frame.flags，Frame.deferred 保留入口算术记录；后续迭代只更新当前 flags，tag 为零时其余延迟记录字不再有架构意义。恢复记录只在 REP 的实际访存点标明该快照：SEGV/BUS 使用入口 flags，BRK 与控制通知使用当前迭代 flags，不通过 ESR 是否存在来猜测恢复原因。没有每迭代的完整现场副本，也不改变 A64 的执行热路径。
