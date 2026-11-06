@@ -11,6 +11,7 @@ mod mask_memory;
 mod memory;
 mod multiply;
 mod packed;
+mod round;
 mod shift;
 mod shuffle;
 mod sse41;
