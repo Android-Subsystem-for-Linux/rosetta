@@ -240,6 +240,18 @@ func (sc *sharedContext) getStateChangedTimeDiff() cpuTicks {
 	return cpuTicks(now - changedAt)
 }
 
+// getWaitTime returns how long the Sentry waited for the stub to hand this
+// context back, or 0 if the stub did not record the state change.
+//
+//go:nosplit
+func (sc *sharedContext) getWaitTime() cpuTicks {
+	changedAt := atomic.LoadUint64(&sc.shared.StateChangedTime)
+	if changedAt == stateChangedReset || changedAt < uint64(sc.startWaitingTS) {
+		return 0
+	}
+	return cpuTicks(changedAt - uint64(sc.startWaitingTS))
+}
+
 func (sc *sharedContext) resetLatencyMeasures() {
 	atomic.StoreUint64(&sc.shared.AckedTime, ackReset)
 	atomic.StoreUint64(&sc.shared.StateChangedTime, stateChangedReset)
@@ -390,6 +402,7 @@ func initSleepTimeouts() {
 	const nsPerSec = uint64(1000000000)
 	deepSleepTimeout = max(1, freq*deepSleepTimeoutNS/nsPerSec)
 	handshakeTimeout = max(1, freq*handshakeTimeoutNS/nsPerSec)
+	spin.reset()
 }
 
 // loop is processing contexts in the queue. Only one instance of it can be
@@ -456,7 +469,7 @@ func (q *fastPathDispatcher) loop(target *sharedContext) {
 		}
 		// If dispatcher has been spinning for too long, send this
 		// dispatcher to sleep.
-		if uint64(now-startedSpinning) > deepSleepTimeout {
+		if uint64(now-startedSpinning) > spin.timeout() {
 			slowPath = firstTimeout
 			firstTimeout = true
 		}

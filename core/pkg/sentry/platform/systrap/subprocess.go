@@ -996,6 +996,11 @@ func (s *subprocess) waitOnState(ctx *sharedContext) error {
 	}
 
 	ctx.recordLatency()
+	var woke cpuTicks
+	if slowPath {
+		woke = ctx.getStateChangedTimeDiff()
+	}
+	spin.record(ctx.getWaitTime(), woke)
 	ctx.resetLatencyMeasures()
 	ctx.enableSentryFastPath()
 

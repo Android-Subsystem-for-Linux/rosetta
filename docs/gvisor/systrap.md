@@ -17,7 +17,23 @@ Sentry 使用的 systrap 平台不是直接引用子模块里的包,而是 `core
 | 中断 | Sentry 直接 tgkill | 线程创建时交付绑定原身份的 pipe,写入触发内核 SIGCHLD;独立 pipe 触发 SIGKILL,见 [执行端信号](../ipc/executor-signals.md) |
 | 存活与回收 | 父子关系与 wait4 | 会话断开取消执行等待；复用沿原引用计数；最终退役等待原 Worker Binder 死亡后才回收共享分配 |
 
-此外 hosted 构造函数取 executor 承诺的窗口容量作为地址空间上限；ARM64 上游的 syscall patching 本身未实现，不额外设置禁用开关。轮询与休眠参数（含 `deepSleepTimeout` 20 µs）保持上游，并经 Bootstrap 交给执行端的队列等待使用。
+此外 hosted 构造函数取 executor 承诺的窗口容量作为地址空间上限；ARM64 上游的 syscall patching 本身未实现，不额外设置禁用开关。执行端的队列等待沿用上游 `deepSleepTimeout`（20 µs），经 Bootstrap 交给执行端。
+
+### 自适应的 Sentry 轮询时长
+
+上游 Sentry 的快速路径分派器在没有 Context 回交时自旋，连续两次超过固定的 `deepSleepTimeout`（20 µs）就转入 futex 睡眠；之后 stub 回交时要先唤醒 Sentry。guest 两次 syscall 之间的计算一旦超过约 30 µs，每次 syscall 都要多付一次唤醒：真机 Hosted 绑两颗 A78 时多约 8 µs，允许全部 8 核时多 20–70 µs（唤醒可能落到小核或深度空闲的核上）。
+
+副本用 `adaptive_spin.go` 代替这个固定值。每次 Context 回交时测两个量：Sentry 等了多久（stub 写入的 StateChangedTime 减去交出时刻），以及 Sentry 睡着时从 stub 发布到 Sentry 察觉的唤醒代价。分派器的超时取近期平均等待（1/8 权重的滑动平均），总自旋约为平均等待的两倍；只有当平均等待的两倍不超过唤醒代价的 16 倍（即省下的唤醒至少占等待的 1/16）时才延长，否则回到上游的 20 µs。等待很长的计算型负载因此不多耗 CPU。
+
+| 两次 syscall 间的 guest 计算 | 上游固定值：每次多出（`c0` / `ff`） | 自适应：每次多出（`c0` / `ff`） |
+|---|---:|---:|
+| 0–16 µs | 1.8 µs / 1.8–2.3 µs | 1.9 µs / 1.8 µs |
+| 32 µs | 9.7 µs / 23 µs | 2.0 µs / 2.0 µs |
+| 64 µs | 9.8 µs / 37 µs | 3.5 µs / 5.7 µs |
+| 128 µs | 11.7 µs / 50 µs | 11.6 µs / 10.7 µs |
+| 256 µs | 12.2 µs / 74 µs | 12.3 µs / 22 µs |
+
+条件：真机 951bc1ce0622，Hosted（release 执行器），静态 A64 程序每次 getpid 前做固定次数的依赖乘加，与同一程序原生运行的差值；源码见提交说明。代价是延长自旋期间 Sentry 占用一个核：64 µs 间隔时进程树 CPU 从 1.32 核升到 1.87 核，墙钟每次快 10.5%；1 ms 间隔时两者相同。上游按延迟统计开关快速路径的控制器（`metrics.go`）保持不变，CPU 不足时仍会关闭快速路径。
 
 ### 单核配置
 
@@ -43,7 +59,8 @@ tools/systrap-sync.sh diff
 
 把子模块当前提交的上游 systrap 目录(导入路径改写为副本的模块路径)与副本做 diff。正常情况下只看到:
 
-- `stubhost_arm64.go` 整个文件;
+- `stubhost_arm64.go` 与 `adaptive_spin.go` 整个文件;
+- 分派器读取 `spin.timeout()`、`waitOnState` 记录一次等待与唤醒代价、`initSleepTimeouts` 重置估计;
 - 上游文件里的 `s.host != nil` / `t.host != nil` 分支、`trackSharedRegion` 调用与 `hostSignal`，以及 syscall 线程的 hosted 死亡取消等待;
 - 导入行因 gofmt 排序产生的位置移动;
 - 副本自带的 ABI、上下文和 hosted syscall 测试，以及 `testutil`。
