@@ -1,8 +1,10 @@
 # RoleFactory 与固定角色
 
-[文档目录](../README.md)
+[文档目录](../README.md) · [术语表](../guide/glossary.md)
 
-**ServiceLoader加载RoleFactory接口的实现；Factory缓存为只读目录，按需创建真正的Role。Role持有Context、参数、协程作用域和业务资源。**
+**ServiceLoader 加载 RoleFactory 接口的实现；Factory 缓存为只读目录，按需创建真正的 Role。Role 持有 Context、参数、协程作用域和业务资源。**
+
+Role 是固定在一个 Worker 进程中的职责实现；Factory 负责创建它。ServiceLoader 根据构建时生成的 SPI 注册信息发现 Factory，KSP 另行生成可供 Android 启动的 Service 组件。
 
 ```mermaid
 flowchart TB
@@ -15,7 +17,7 @@ flowchart TB
     Loader --> Map["RoleFactoryRegistry<br/>RoleKey → Factory"]
 ```
 
-Factory是公开无参的具体类，RoleFactory是接口。Factory只含稳定元数据与创建/接口适配逻辑，不保存Context、当前Worker或native资源。Google处理器生成SPI配置，框架不维护注册名单。[AutoService](https://github.com/google/auto/tree/main/service)、[ServiceLoader](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/ServiceLoader.html)
+Factory 是公开无参的具体类，RoleFactory 是接口。Factory 只含稳定元数据与创建/接口适配逻辑，不保存 Context、当前 Worker 或 native 资源。Google 处理器生成 SPI 配置，框架不维护注册名单。[AutoService](https://github.com/google/auto/tree/main/service)、[ServiceLoader](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/ServiceLoader.html)
 
 Factory 的泛型参数保持类型安全；SPI 注解的类字面量本身会擦除泛型。仅在提供者 Factory 上用 Java 的 `@SuppressWarnings("rawtypes")` 明确这一边界，保留 AutoService 其余实现校验；该精确处理由[上游处理器](https://github.com/google/auto/blob/auto-service-1.1.1/service/processor/src/main/java/com/google/auto/service/processor/AutoServiceProcessor.java#L229)定义。
 
@@ -23,11 +25,11 @@ Factory 的泛型参数保持类型安全；SPI 注解的类字面量本身会�
 
 | 类型 | 职责 |
 |---|---|
-| RoleFactory<Arguments, Endpoint> | 声明RoleKey、参数类型及KSerializer，创建Role，将业务Binder适配为专属AIDL |
-| Role<Arguments, Endpoint> | 一个Worker的真实运行角色；持有参数/Context/作用域，提供endpoint与挂起生命周期 |
-| RoleFactoryRegistry | 显式APK ClassLoader枚举全部Factory，建立按RoleKey和Factory类型查询的只读map |
-| WorkerEnvironment | 当前Worker的Context、固定出生信息、父协程作用域、自终止动作 |
-| WorkerService / WorkerManager | 公共出生、绑定、认养与回收，按Factory创建一个固定Role |
+| RoleFactory<Arguments, Endpoint> | 声明 RoleKey、参数类型及 KSerializer，创建 Role，将业务 Binder 适配为专属 AIDL |
+| Role<Arguments, Endpoint> | 一个 Worker 的真实运行角色；持有参数/Context/作用域，提供 endpoint 与挂起生命周期 |
+| RoleFactoryRegistry | 显式 APK ClassLoader 枚举全部 Factory，建立按 RoleKey 和 Factory 类型查询的只读 map |
+| WorkerEnvironment | 当前 Worker 的 Context、固定出生信息、父协程作用域、自终止动作 |
+| WorkerService / WorkerManager | 公共出生、绑定、认养与回收，按 Factory 创建一个固定 Role |
 
 接口：
 
@@ -57,17 +59,17 @@ abstract class Role<Arguments : Parcelable, Endpoint : IInterface>(
 }
 ```
 
-SentryRole可直接使用带Arguments/WorkerEnvironment的构造器。其内部公开、非inner的Factory标注AutoService并实现RoleFactory；create普通调用SentryRole(arguments, environment)，不反射构造Role。Arguments、Factory、业务Binder与专用实现都留在SentryRole同名文件的类内部。
+SentryRole 可直接使用带 Arguments/WorkerEnvironment 的构造器。其内部公开、非 inner 的 Factory 标注 AutoService 并实现 RoleFactory；create 普通调用 SentryRole(arguments, environment)，不反射构造 Role。Arguments、Factory、业务 Binder 与专用实现都留在 SentryRole 同名文件的类内部。
 
-运行中的Role可通过Context访问Android能力，并按业务需要使用Room、SQLite或其他存储；框架既不强制数据库依赖，也不禁止它。
+运行中的 Role 可通过 Context 访问 Android 能力，并按业务需要使用 Room、SQLite 或其他存储；框架既不强制数据库依赖，也不禁止它。
 
 ## 角色与资源引导
 
 | 角色 | 出生参数 | 资源引导 |
 |---|---|---|
 | sentry | containerId、specJson | ISentryHost，Go Kernel；文件系统由 Context 提供目录给 appfs |
-| executor | 所属sentry、nativeThreads | 原ExecutorBootstrap与共享/control FD |
-| 后续gpu | 由自己的Arguments定义 | 专属AIDL/资源，存储按业务需要 |
+| executor | 所属 sentry、nativeThreads | 原 ExecutorBootstrap 与共享/control FD |
+| 自定义角色（扩展方式） | 由自己的 Arguments 定义 | 专属 AIDL/资源，存储按业务需要 |
 
 ## 创建与固定身份
 
@@ -87,13 +89,13 @@ sequenceDiagram
     W->>Role: 生命周期结束时close
 ```
 
-枚举在初始化后台完成，Factory构造不装Go/Rust、不创建角色实例或连接。WorkerService在IO协程中创建选定Role，native初始化保留角色专用initialize/attach边界。Mutex只保护短时状态，不包住创建、Binder、I/O或关闭。
+枚举在初始化后台完成，Factory 构造不装 Go/Rust、不创建角色实例或连接。WorkerService 在 IO 协程中创建选定 Role，native 初始化保留角色专用 initialize/attach 边界。Mutex 只保护短时状态，不包住创建、Binder、I/O 或关闭。
 
-每个Worker只保留一个Role；角色Key、参数与所有者固定。Supervisor认养接回原Role/Binder，不创建新角色替代；stub复用也保留原Role、连接和线程。关闭先完成角色清理，再取消所属作用域。
+每个 Worker 只保留一个 Role；角色 Key、参数与所有者固定。Supervisor 认养接回原 Role/Binder，不创建新角色替代；stub 复用也保留原 Role、连接和线程。关闭先完成角色清理，再取消所属作用域。
 
 同组件的后续绑定返回原 IWorker/Role 引用；不同出生参数不能重设活实例。Android 绑定语义见[公开 SDK 文档](https://developer.android.com/develop/background-work/services/bound-services)。
 
-Factory注册目录可在同进程内共享，Role不能在Worker之间共享。注册表不保存实际Role，不缓存它的Context或资源，不因扫描到新Factory就预启动该角色。
+Factory 注册目录可在同进程内共享，Role 不能在 Worker 之间共享。注册表不保存实际 Role，不缓存它的 Context 或资源，不因扫描到新 Factory 就预启动该角色。
 
 ## 类型明确的参数与接口
 
@@ -105,11 +107,11 @@ flowchart TB
     Adapter --> Typed["ISentry / IExecutor / 后续专属接口"]
 ```
 
-共同WorkerLaunch/Connection不增加每种角色的sealed分支。参数由角色自己的类型定义，只包含不可变值；FD/Binder/原生指针在专用资源引导方法交付。创建边界核对参数类型，业务热路径不重复扫描注册表。
+共同 WorkerLaunch/Connection 不增加每种角色的 sealed 分支。参数由角色自己的类型定义，只包含不可变值；FD/Binder 在专用资源引导方法交付，原生堆指针不跨 Binder 传递。创建边界核对参数类型，业务热路径不重复扫描注册表。
 
-RoleKey由Factory声明，稳定且不依赖混淆类名。重复Key或加载失败明确报错，不按枚举顺序选第一个。源码中的容器业务可以引用自己使用的Factory类型；共同Worker框架没有角色枚举或创建when，也不按请求字符串Class.forName加载类。
+RoleKey 由 Factory 声明，稳定且不依赖混淆类名。重复 Key 或加载失败明确报错，不按枚举顺序选第一个。源码中的容器业务可以引用自己使用的 Factory 类型；共同 Worker 框架没有角色枚举或创建 when，也不按请求字符串 Class.forName 加载类。
 
-业务Binder仍为标准Android接口传输，Factory适配后上层持有专属AIDL类型；不提供裸Binder通用execute/JSON命令总线。native systrap/D-Bus协议不变。
+业务 Binder 仍为标准 Android 接口传输，Factory 适配后上层持有专属 AIDL 类型；不提供裸 Binder 通用 execute/JSON 命令总线。native systrap/D-Bus 协议不变。
 
 ## 存储与自动接入
 
@@ -123,10 +125,10 @@ flowchart TB
     Registry --> Life["直接使用共同Worker生命周期"]
 ```
 
-新增角色不修改中央枚举、注册名单、参数/endpoint联合或数据库角色恢复分派；不假设GPU需要Room表。当前容器关系及 sentry 与多个 executor 的归属由 Supervisor 业务层维护，不成为注册条件。
+新增角色不修改中央枚举、注册名单、参数/endpoint 联合或数据库角色恢复分派；不假设 GPU 需要 Room 表。当前容器关系及 sentry 与多个 executor 的归属由 Supervisor 业务层维护，不成为注册条件。
 
 ## 构建边界
 
-Google auto-service 生成标准 META-INF/services 元数据，Android 模块使用 AGP 官方 legacy-kapt，不手写第二份 SPI 文件；Room KSP 与普通 Service 组件生成各自独立。[AGP兼容说明](https://developer.android.com/build/migrate-to-built-in-kotlin) release 只为 RoleFactory 提供者及其无参构造器保留混淆规则；普通 Role 由 Factory 直接构造，不需要 keep 规则。
+Google auto-service 生成标准 META-INF/services 元数据，Android 模块使用 AGP 官方 legacy-kapt，不手写第二份 SPI 文件；Room KSP 与普通 Service 组件生成各自独立。[AGP 兼容说明](https://developer.android.com/build/migrate-to-built-in-kotlin) release 只为 RoleFactory 提供者及其无参构造器保留混淆规则；普通 Role 由 Factory 直接构造，不需要 keep 规则。
 
 ServiceLoader 使用 API26 可用的 load/iterator 与显式 APK ClassLoader；一次单线程枚举后共享只读 map，不共享可变迭代器。guest 执行、stub 借还与原生缓存访问不做发现或反射创建。验收项见[测试](../development/testing.md#worker-与空闲-stub)。

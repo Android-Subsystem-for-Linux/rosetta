@@ -1,112 +1,73 @@
-# 文档目录
+# Rosetta 文档
 
-本目录说明 Rosetta 能做什么、怎么使用、内部怎样工作，以及当前的正确性、性能和限制。每个事实只在一处维护，其他页面链接引用。
+Rosetta 在 Android 应用内运行 Linux 程序。第一次使用从运行指南开始；遇到不熟悉的缩写，可随时查看[术语表](guide/glossary.md)。
 
-## 从这里开始
+## 按目标阅读
 
-| 想做什么 | 读哪里 |
+| 你的目标 | 建议顺序 |
 |---|---|
-| 了解项目能做什么、当前状态 | [项目首页](../README.md) · [验收结果](results/acceptance.md) · [已知限制](architecture/overview.md#已知限制) |
-| 在设备上运行 arm64 或 x86_64 程序 | [运行容器](guide/running.md) |
-| 理解整体设计 | [总体架构](architecture/overview.md) → [Worker 与角色](workers/roles.md) → [shim 概览](shim/overview.md) → [Box64](x64/box64.md) |
-| 修改代码 | [构建](development/building.md) → [参与开发](development/contributing.md) → [测试](development/testing.md) |
-| 看性能数据 | [shim 分层成本](results/shim.md) · [宿主文件系统成本](results/filesystem.md) |
+| 跑一个程序 | [运行容器](guide/running.md) → [常见问题](guide/troubleshooting.md) |
+| 判断是否适合自己的软件 | [已知限制](architecture/overview.md#已知限制) → [x64 兼容层](x64/box64.md) → [验收结果](results/acceptance.md) |
+| 理解工作原理 | [总体架构](architecture/overview.md) → [模块职责](architecture/modules.md) → 下方对应专题 |
+| 修改项目 | [构建](development/building.md) → [参与开发](development/contributing.md) → [测试](development/testing.md) |
+| 了解性能 | [普通程序成本](results/shim.md) · [文件操作成本](results/filesystem.md)；复现方法见[性能测量](development/performance.md) |
 
-## 架构
+```mermaid
+flowchart TB
+    Start["使用指南：运行、排错、术语"] --> Design["架构：谁负责什么"]
+    Design --> Contract["专题：生命周期、接口、存储、执行"]
+    Design --> Dev["开发：构建与验证方法"]
+    Dev --> Results["结果：已测数据与覆盖缺口"]
+```
 
-| 文档 | 内容 |
+## 架构与运行基础
+
+| 文档 | 回答的问题 |
 |---|---|
-| [总体架构](architecture/overview.md) | 进程与角色、一条 guest 指令的路径、跨语言边界、已知限制 |
-| [模块与 KSP](architecture/modules.md) | 模块职责、依赖方向、512 个普通 Service 组件 |
-| [安全模型](architecture/security.md) | 普通应用 UID、执行线程 seccomp |
+| [总体架构](architecture/overview.md) | 程序怎样执行？有哪些限制？ |
+| [模块职责](architecture/modules.md) | App、workers、core、shim 如何分工？KSP 生成什么？ |
+| [安全模型](architecture/security.md) | 共用应用 UID 有什么影响？seccomp 保护哪里？ |
+| [rootfs 输入](runtime/rootfs.md) | 谁准备程序和根目录？ |
+| [内核装配](runtime/kernel-capabilities.md) | 挂载、网络、cgroup 与终端怎样提供？ |
+| [运行资源](runtime/assets.md) | APK assets 怎样进入 guest？ |
+| [内存文件](runtime/memory.md) | memfd、代码内存怎样创建和释放？ |
+| [NT 同步设备](runtime/ntsync.md) | `/dev/ntsync` 的等待与对象语义是什么？ |
 
-## 组件
+## 进程与接口
 
-### Worker 进程
-
-| 文档 | 内容 |
+| 主题 | 文档 |
 |---|---|
-| [角色与 Factory](workers/roles.md) | ServiceLoader、AutoService、Context 与作用域 |
-| [管理与身份](workers/management.md) | Supervisor、WorkerManager、协程树 |
-| [生命周期](workers/lifecycle.md) | 出生、认养、死亡、设备重启 |
-| [空闲 stub](workers/executor-pool.md) | 同一 sentry 内的 executor 复用与最终退役 |
+| Worker | [角色与 Factory](workers/roles.md) · [管理与身份](workers/management.md) · [生命周期](workers/lifecycle.md) · [空闲 executor 复用](workers/executor-pool.md) |
+| Mac 命令行 | [接入总览](ipc/runsc-grpc.md) · [启动与重绑](ipc/runsc-control.md) · [参数、stdio 与取消](ipc/runsc-stream.md) |
+| 跨语言与 Binder | [Binder 接口](ipc/binder.md) · [Kotlin ↔ Go](ipc/native-bindings.md) · [Executor 引导](ipc/executor-bootstrap.md) |
+| Sentry ↔ executor | [执行端信号](ipc/executor-signals.md) · [ExecutorControl](ipc/executor-control.md) · [映射 FD 协议](ipc/mapping-files.md) · [闲置 FD 缓存](ipc/mapping-cache.md) |
 
-### 进程间接口
+## 文件与数据库
 
-| 文档 | 内容 |
+| 主题 | 文档 |
 |---|---|
-| [Mac runsc 接入](ipc/runsc-grpc.md) | 命令与模块边界；[启动与重绑](ipc/runsc-control.md) · [参数、stdio 与取消](ipc/runsc-stream.md) |
-| [Binder](ipc/binder.md) | 共同进程接口、角色方法与类型 |
-| [Kotlin ↔ Go](ipc/native-bindings.md) | 直接参数、批量 Protobuf、FD |
-| [Executor 引导](ipc/executor-bootstrap.md) | 单源 Protobuf、资源与就绪结果 |
-| [执行端信号](ipc/executor-signals.md) | pipe 绑定线程身份、中断与强制终止 |
-| [ExecutorControl](ipc/executor-control.md) | D-Bus 双向控制与资源压力 |
-| [映射文件](ipc/mapping-files.md) | FilesUpdated、权限升级、闲置与回收 |
+| 数据归属 | [三个数据库](storage/database.md) |
+| appfs 文件系统 | [结构](storage/filesystem/architecture.md) · [宿主操作](storage/filesystem/backend.md) · [中断后的恢复](storage/filesystem/recovery.md) |
+| 文件属性 | [所有权与权限](storage/metadata/overview.md) · [表结构](storage/metadata/storage.md) · [共享属性一致性](storage/metadata/concurrency.md) · [临时权限调整](storage/metadata/dac.md) |
+| 硬链接模拟 | [link2symlink 原理](storage/hardlinks/architecture.md) · [加锁规则](storage/hardlinks/locking.md) · [生命周期](storage/hardlinks/lifecycle.md) |
 
-### gVisor 与内核
+## 指令执行与兼容
 
-| 文档 | 内容 |
+| 主题 | 文档 |
 |---|---|
-| [gVisor 分支](gvisor/fork.md) | 上游基线、补丁系列、升级步骤 |
-| [systrap 副本](gvisor/systrap.md) | hosted 接缝、自适应轮询、单核配置、差异审计 |
-| [hostcompat](gvisor/hostcompat.md) | Android/Linux 宿主系统调用兼容 |
-| [内核装配](runtime/kernel-capabilities.md) | 根挂载、虚拟 cgroup/NIC、真实 PTY |
-| [rootfs 输入](runtime/rootfs.md) | 调用方提供镜像，框架统一装载程序 |
-| [内存文件](runtime/memory.md) | memfd、JIT arena 与引用生命周期 |
-| [NT 同步设备](runtime/ntsync.md) | 树外 Go 设备、原子等待与 FD 生命周期 |
-| [静态资源](runtime/assets.md) | APK assets 与只读 guest 资源树 |
+| shim 入门 | [执行端概览](shim/overview.md) · [代码生成](shim/codegen.md) · [故障与中断恢复](shim/recovery.md) |
+| shim 运行时 | [Hosted 执行](shim/hosted.md) · [取码与缓存](shim/cache.md) · [跳转表与代码一致性](shim/coherence.md) |
+| x64 指令 | [前端概览](shim/x64.md) · [内存与原子](shim/x64/memory.md) · [浮点](shim/x64/floating-point.md) · [整数](shim/x64/integer.md) · [向量](shim/x64/simd.md) · [控制流](shim/x64/control.md) |
+| x64 程序与库 | [Box64 兼容层](x64/box64.md) · [xta64 跨 ISA 调用](shim/xta64.md) |
+| gVisor 接入 | [分支与升级](gvisor/fork.md) · [systrap 接缝](gvisor/systrap.md) · [Android 宿主兼容](gvisor/hostcompat.md) |
 
-### 存储
+## 开发、验收与结果
 
-| 文档 | 内容 |
+| 主题 | 文档 |
 |---|---|
-| [数据库](storage/database.md) | 三个数据库的归属 |
-| [宿主文件系统](storage/filesystem/architecture.md) | appfs 的结构；[宿主操作与元数据](storage/filesystem/backend.md) · [操作恢复](storage/filesystem/recovery.md) |
-| [所有权与权限](storage/metadata/overview.md) | UID/GID、真实 mode、ACL、inode 生命周期 |
-| [文件属性表](storage/metadata/storage.md) | file_ownership、file_xattrs、file_links |
-| [共享属性一致性](storage/metadata/concurrency.md) | 跨容器、已有 FD、capability 清除 |
-| [临时 DAC](storage/metadata/dac.md) | 必要权限增补、恢复与宿主上限 |
-| [link2symlink](storage/hardlinks/architecture.md) | 硬链接模拟的布局与成本；[锁规则](storage/hardlinks/locking.md) · [生命周期](storage/hardlinks/lifecycle.md) |
+| 日常开发 | [构建](development/building.md) · [参与开发](development/contributing.md) · [质量检查](development/quality.md) · [Protobuf 生成](development/protobuf.md) |
+| 测试方法 | [测试与工具索引](development/testing.md) · [验收契约](development/validation.md) · [性能测量](development/performance.md) |
+| 专项运行 | [gVisor 上游测试](development/upstream-tests.md) · [Box64 官方测试](development/x64-validation.md) · [ntsync 测试](development/ntsync-validation.md) |
+| 当前结果 | [验收结果](results/acceptance.md) · [普通程序成本](results/shim.md) · [文件操作成本](results/filesystem.md) |
 
-### 执行端 shim
-
-| 文档 | 内容 |
-|---|---|
-| [shim 概览](shim/overview.md) | 模块、两种前端、能力边界、依赖 |
-| [代码生成](shim/codegen.md) | 寄存器契约、地址平移、系统指令、代码区域 |
-| [x64 前端](shim/x64.md) | 内存序、SSE、整数与标志、原子、SIMD、控制流，与 Box64 默认配置的异同 |
-| [精确恢复](shim/recovery.md) | 恢复记录、提交边界、延迟标志 |
-| [运行时](shim/hosted.md) | 所有权、暂停与映射编辑、取码与持久缓存、跳转表、源码一致性 |
-| [xta64 与跨 ISA 调用](shim/xta64.md) | 同一原生调用内的 ISA 切换、bridge 直接调用 |
-
-### x86_64 兼容层
-
-| 文档 | 内容 |
-|---|---|
-| [Box64](x64/box64.md) | 固定版本、装载适配、已核实的上游行为、失败归属 |
-
-## 开发
-
-| 文档 | 内容 |
-|---|---|
-| [构建](development/building.md) | 工具链、命令、构建链、发布构建 |
-| [参与开发](development/contributing.md) | 工作流程 |
-| [质量检查](development/quality.md) | lint、格式化与例外规则 |
-| [Protobuf 生成](development/protobuf.md) | 单源 schema 与三种语言的生成 |
-| [测试](development/testing.md) | 设备规则、测试层次、工具索引 |
-| [测量方法](development/performance.md) | 证据、分层、条件、取舍与报告格式 |
-
-## 验收与结果
-
-| 文档 | 内容 |
-|---|---|
-| [验收契约](development/validation.md) | 每组改动要验证什么 |
-| [上游测试接入](development/upstream-tests.md) | gVisor 原版测试的超时、隔离与分片 |
-| [Box64 官方测试](development/x64-validation.md) | x64 验收集合与运行方法 |
-| [ntsync 测试](development/ntsync-validation.md) | 官方 selftests 与契约测试 |
-| [验收结果](results/acceptance.md) | 当前产物的 baseline、Box64 官方测试与设备测试 |
-| [shim 分层成本](results/shim.md) | 普通程序、系统调用、端到端，与原生和原版 Box64 对照 |
-| [Box64 原生成本](results/box64-native.md) | 原版 Box64 相对原生 ARM64 |
-| [宿主文件系统成本](results/filesystem.md) | appfs 文件原语与原生对照 |
-
-工具说明放在代码旁，索引见[测试](development/testing.md#工具说明)。协作规则只在 [AGENTS.md](../AGENTS.md) 维护。
+设计页说明当前契约，开发页说明如何操作，结果页只报告注明产物与条件的测量。仓库协作规则见 [AGENTS.md](../AGENTS.md)。

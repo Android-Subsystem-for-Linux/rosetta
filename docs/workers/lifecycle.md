@@ -1,6 +1,6 @@
 # Worker 启动、恢复与回收
 
-[文档目录](../README.md)
+[文档目录](../README.md) · [术语表](../guide/glossary.md)
 
 ```mermaid
 flowchart TB
@@ -66,9 +66,9 @@ stopSelf、解绑、空闲或超时不能当作死亡；尚未取得 Binder 的�
 
 普通业务错误经 Binder 返回调用方，不终止整个 Worker；调用超时或取消才请求停止，避免未完成的资源操作遗留。gomobile 的 checked exception 在角色 Binder 边界转为 IllegalStateException；业务接口仍保持原 AIDL 契约。
 
-停止请求携带原WorkerId；WorkerService只终止匹配出生ID的实例。迟到ServiceConnection即使交付同组件的新Binder，也不能停止另一个Worker。不同出生参数的重复绑定返回空绑定，不使原实例崩溃。
+停止请求携带原 WorkerId；WorkerService 只终止匹配出生 ID 的实例。迟到 ServiceConnection 即使交付同组件的新 Binder，也不能停止另一个 Worker。不同出生参数的重复绑定返回空绑定，不使原实例崩溃。
 
-认养先用不含AUTO_CREATE的绑定观察已有实例，核对原Binder及出生描述后，再在原ServiceConnection上补充AUTO_CREATE保活。旧管理端解绑时，新管理端已有保活；观察阶段不创建替代进程。
+认养先用不含 AUTO_CREATE 的绑定观察已有实例，核对原 Binder 及出生描述后，再在原 ServiceConnection 上补充 AUTO_CREATE 保活。旧管理端解绑时，新管理端已有保活；观察阶段不创建替代进程。
 
 stopWorker(sentry) 由 SupervisorCoordinator 编排整个容器停止；手动停止 executor 也沿同一 Worker 死亡与资源回收流程处理，Sentry 通过原绑定观察死亡，不能把实例转交给另一个 Sentry。WorkerManager 的共同回收不自行复制角色归属，Coordinator 负责 Sentry 死亡后的 executor 级联。
 

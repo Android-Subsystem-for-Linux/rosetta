@@ -1,10 +1,12 @@
 # 宿主文件系统
 
-[文档目录](../../README.md) · [宿主操作与元数据](backend.md) · [验收](../../development/validation.md#宿主文件系统验收)
+[文档目录](../../README.md) · [宿主操作与元数据](backend.md) · [验收](../../development/validation.md#宿主文件系统验收) · [术语表](../../guide/glossary.md)
 
 **appfs 是 Sentry 进程内、直接对接 gVisor VFS 的原生宿主文件系统。宿主文件系统保存内容、真实 inode、mode、大小和时间；appfs 自己用 SQLite、固定桶和宿主 FD 实现稀疏 owner、guest xattr、l2s、DAC 与恢复。没有独立文件后端组件、Gofer 进程或 LISAFS 文件通道。**
 
 ## 原生 VFS 与共享状态
+
+appfs 是直接接入 gVisor VFS（虚拟文件系统接口）的宿主文件系统。inode 是文件对象，FD 是打开句柄；l2s 是硬链接模拟，DAC 是按所有权与权限位执行的访问控制。
 
 ```mermaid
 flowchart TB
@@ -16,7 +18,7 @@ flowchart TB
     VFS --> Common["proc / sysfs / tmpfs / devtmpfs / devpts<br/>保持通用实现"]
 ```
 
-`core/pkg/sentry/fsimpl/appfs` 直接实现 `vfs.FilesystemType`、`vfs.FilesystemImpl` 和相应 `FileDescriptionImpl`，与 tmpfs 同级，不是 directfs 包装，也不是把旧文件服务搬进 Sentry 后改名。通用 VFS、权限算法、挂载命名空间和 FD 生命周期仍由 gVisor 提供；SQL、l2s 与 DAC 是 appfs 的内部实现，不是另一套 guest VFS。
+`core/pkg/sentry/fsimpl/appfs` 直接实现 `vfs.FilesystemType`、`vfs.FilesystemImpl` 和相应 `FileDescriptionImpl`，与 tmpfs 同级。通用 VFS、权限算法、挂载命名空间和 FD 生命周期仍由 gVisor 提供；SQL、l2s 与 DAC 是 appfs 的内部实现，不是另一套 guest VFS。
 
 每个 Kernel 有一个 appfs `FilesystemType`，持有本进程的 SQLite 连接、固定桶、名称屏障和关闭租约。不同 Sentry 打开同一 App 数据目录，以真实 dev/ino 和 DB 共享属性；属性不按 container_id 分区，也不随容器删除。普通数据读写和 mmap 不经过通用 SQL 查询层。
 

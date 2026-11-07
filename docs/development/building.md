@@ -1,18 +1,20 @@
 # 构建
 
-[文档目录](../README.md) · [质量检查](quality.md) · [上游测试](upstream-tests.md)
+[文档目录](../README.md) · [质量检查](quality.md) · [上游测试](upstream-tests.md) · [术语表](../guide/glossary.md)
+
+先配置工具链和子模块，再用 Gradle 构建 APK。Mac 上的 runsc 是独立的宿主命令行程序；它连接设备，不应交叉编译成 Android 可执行文件。
 
 ## 环境
 
 | 工具 | 版本 | 说明 |
 |---|---|---|
-| JDK | 17 及以上 | Gradle 与 AGP |
-| Android SDK | compileSdk / targetSdk 37,minSdk 26 | `gradle.properties` 的 `androidCompileSdk`、`androidTargetSdk`、`androidMinSdk`，各模块经 `providers.gradleProperty` 读取 |
-| Android NDK | 30.0.16248370 | `gradle.properties` 的 `ndkVersion` |
-| Go | 1.26.3 | `core/go.mod`;gomobile 与 Protobuf 工具由构建自动编译 |
-| Rust | 1.98.1 | `rust-toolchain.toml` 固定版本、组件与 `aarch64-linux-android`、`aarch64-unknown-linux-musl` 目标 |
-| CMake / Ninja / Zig / patchelf | 近期版本 | 经 Corrosion 驱动 Cargo；Zig 交叉编译 xta64 的 A64 glibc 兼容层，patchelf 设置 guest 解释器路径 |
-| Docker | 任意近期版本，支持 Linux ARM64 容器 | 制备上游 syscall 测试件 |
+| JDK | 17 及以上，须符合所用 Gradle/AGP 要求 | Gradle 运行环境，不等于各模块的 Java 字节码目标 |
+| Android SDK / NDK | 以 [gradle.properties](../../gradle.properties) 为准 | `androidCompileSdk`、`androidTargetSdk`、`androidMinSdk` 与 `ndkVersion` 是统一来源 |
+| Go | [core/go.mod](../../core/go.mod) 固定 | 构建自动编译 gomobile 与协议工具 |
+| Rust | [rust-toolchain.toml](../../rust-toolchain.toml) 固定 | 包含所需组件和 Android/musl 目标 |
+| CMake / Ninja | CMake 构建链所需 | 通过 Corrosion 调用 Cargo |
+| Zig / patchelf | 制备 xta64 资源时需要 | 交叉编译兼容层并设置 guest ELF 解释器路径 |
+| Docker | 制备上游测试件时需要 | 须能运行 Linux ARM64 容器 |
 
 获取源码时带上子模块:
 
@@ -37,7 +39,7 @@ git submodule update --init --recursive
 (cd core && go build -o ../tests/build/runsc ./cmd/runsc)
 ```
 
-安装后执行一次 `adb shell cmd package compile -m speed -f com.github.rosetta.app`（dexopt）：`adb install` 安装的包处于 `run-from-apk` 状态，每个 Worker 出生时都要现场处理 dex；调试包编译后落到 `verify`，与正式安装后的状态一致。安装时机的限制见[测试](testing.md#设备规则)。
+安装与设备准备见[运行指南](../guide/running.md#1-构建与安装)。`cmd package compile -m speed -f` 是请求 Android 提前编译应用字节码（dexopt）；实际编译状态受 ROM 与 debuggable 属性影响，测量时应记录状态，不假定每次请求都有同样效果。
 
 ## 构建链
 
@@ -83,8 +85,16 @@ flowchart TB
 
 两种变体都按 arm64、API 26、`rosetta_mobile_assets` 标签和 16 KiB ELF 对齐构建。CMake/Corrosion 按 Android 变体选择 Cargo profile;AGP 的 RelWithDebInfo 名称不影响 Rust 的 release 配置。
 
-debuggable 的 APK 里 ART 不使用 AOT 代码,每个 Worker 进程出生约慢一倍(真机 debug 约 720 ms,release 约 335 ms)。测量启动或 fork 性能时要注明用的是哪种包。真机上 dexopt 可把单个容器的启动从约 4.7 秒降到约 3.1 秒（debug 包）。
+debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时必须注明 APK 变体和实际 dexopt 状态；当前已测范围见[性能结果](../results/shim.md#覆盖缺口)。16 KiB ELF 对齐不表示支持 16 KiB 宿主页，运行页大小限制见[运行指南](../guide/running.md#需要什么)。
 
 ## 仓库里的生成物
 
-只有 `core/api`(Go Protobuf 代码)随源码提交,方便普通 `go build` 直接使用;其余生成物都在各模块的 `build/` 下,由 `./gradlew clean` 清理。生成代码不手改。
+以下生成绑定随源码提交，修改契约后由相应工具重新生成：
+
+| 路径 | 来源与用途 |
+|---|---|
+| `core/api/` | 顶层 proto 的 Go Protobuf/gRPC 绑定，供普通 `go build` 使用 |
+| `shim/abi/hosted_arm64.rs` | systrap 的 Go ABI 布局常量，由 `shim/tools/abi/generate.py` 生成 |
+| `shim/abi/x64emu.rs` | Box64 头文件与实际编译配置的 bindgen 输出 |
+
+`shim/abi/xta64.rs` 是 gate 契约源，由它生成 C 声明，不能把它误当成上述生成绑定。其余常规构建输出位于各模块 `build/`、Cargo `target/` 等构建目录；生成代码不手改。入口见[Protobuf 生成](protobuf.md)与 [shim 工具](../../shim/tools/README.md)。

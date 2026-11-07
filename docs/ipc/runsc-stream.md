@@ -1,6 +1,6 @@
 # runsc 参数、stdio 与取消
 
-[接入架构](runsc-grpc.md) · [启动与控制接口](runsc-control.md)
+[接入架构](runsc-grpc.md) · [启动与控制接口](runsc-control.md) · [术语表](../guide/glossary.md)
 
 **Mac 持有真实的标准输入输出；gRPC 保持二进制字节，Exit 消息决定 CLI 退出码。** Provider 的同步回执不等待 guest 运行结束。
 

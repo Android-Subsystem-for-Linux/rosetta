@@ -1,12 +1,21 @@
 # systrap 副本
 
-[文档目录](../README.md) · [gVisor 分支](fork.md) · [Hosted 执行](../shim/hosted.md)
+[文档目录](../README.md) · [gVisor 分支](fork.md) · [Hosted 执行](../shim/hosted.md) · [术语表](../guide/glossary.md)
 
-Sentry 使用的 systrap 平台不是直接引用子模块里的包,而是 `core/pkg/sentry/platform/systrap` 下的一份 arm64 副本。保留副本是为了能在 hosted 接缝上定制,同时让其余部分逐字跟随上游:消息、寄存器布局、context queue、futex 序号、调度与快速路径控制器都是上游代码。
+Sentry 使用的 systrap 平台不是直接引用子模块里的包，而是 `core/pkg/sentry/platform/systrap` 下的一份 arm64 副本。保留副本是为了能在 hosted 接缝上定制，同时让其余部分逐字跟随上游:消息、寄存器布局、context queue、futex 序号、调度与快速路径控制器都是上游代码。
+
+systrap 用共享内存交接 guest 现场；Android 进程差异由外围适配补齐。
+
+```mermaid
+flowchart LR
+    S["Sentry 上游调度逻辑"] <-->|"共享 Context、队列与 futex"| E["executor 中的 shim"]
+    S <-->|"D-Bus：FD 与控制"| E
+    E --> T["原生执行线程"]
+```
 
 ## 为什么需要接缝
 
-上游 systrap 的 stub 是 Sentry 用 ptrace clone 出来的子进程。Android 上 guest 指令只能在 AMS 管理的 Worker 进程里执行,两者有六处结构差异,全部集中在 `stubhost_arm64.go`,上游文件里只留 `if s.host != nil` 分支:
+上游 systrap 的 stub 是 Sentry 用 ptrace clone 出来的子进程。Android 上 guest 指令只能在 AMS 管理的 Worker 进程里执行，两者有六处结构差异，全部集中在 `stubhost_arm64.go`,上游文件里只留 `if s.host != nil` 分支:
 
 | 差异 | 上游 stub | executor Worker |
 |---|---|---|
@@ -21,19 +30,11 @@ Sentry 使用的 systrap 平台不是直接引用子模块里的包,而是 `core
 
 ### 自适应的 Sentry 轮询时长
 
-上游 Sentry 的快速路径分派器在没有 Context 回交时自旋，连续两次超过固定的 `deepSleepTimeout`（20 µs）就转入 futex 睡眠；之后 stub 回交时要先唤醒 Sentry。guest 两次 syscall 之间的计算一旦超过约 30 µs，每次 syscall 都要多付一次唤醒：真机 Hosted 绑两颗 A78 时多约 8 µs，允许全部 8 核时多 20–70 µs（唤醒可能落到小核或深度空闲的核上）。
+上游 Sentry 的快速路径分派器在没有 Context 回交时自旋，连续两次超过固定的 `deepSleepTimeout`（20 µs）就转入 futex 睡眠；之后 stub 回交时要先唤醒 Sentry。自旋会占用 CPU，睡眠则增加唤醒开销，适合的时长取决于实际负载与调度。
 
 副本用 `adaptive_spin.go` 代替这个固定值。每次 Context 回交时测两个量：Sentry 等了多久（stub 写入的 StateChangedTime 减去交出时刻），以及 Sentry 睡着时从 stub 发布到 Sentry 察觉的唤醒代价。分派器的超时取近期平均等待（1/8 权重的滑动平均），总自旋约为平均等待的两倍；只有当平均等待的两倍不超过唤醒代价的 16 倍（即省下的唤醒至少占等待的 1/16）时才延长，否则回到上游的 20 µs。等待很长的计算型负载因此不多耗 CPU。
 
-| 两次 syscall 间的 guest 计算 | 上游固定值：每次多出（`c0` / `ff`） | 自适应：每次多出（`c0` / `ff`） |
-|---|---:|---:|
-| 0–16 µs | 1.8 µs / 1.8–2.3 µs | 1.9 µs / 1.8 µs |
-| 32 µs | 9.7 µs / 23 µs | 2.0 µs / 2.0 µs |
-| 64 µs | 9.8 µs / 37 µs | 3.5 µs / 5.7 µs |
-| 128 µs | 11.7 µs / 50 µs | 11.6 µs / 10.7 µs |
-| 256 µs | 12.2 µs / 74 µs | 12.3 µs / 22 µs |
-
-条件：真机 951bc1ce0622，Hosted（release 执行器），静态 A64 程序每次 getpid 前做固定次数的依赖乘加，与同一程序原生运行的差值。代价是延长自旋期间 Sentry 占用一个核：64 µs 间隔时进程树 CPU 从 1.32 核升到 1.87 核，墙钟每次快 10.5%；1 ms 间隔时两者相同。上游按延迟统计开关快速路径的控制器（`metrics.go`）保持不变，CPU 不足时仍会关闭快速路径。
+延长自旋的代价是更长时间占用 CPU。上游按延迟统计开关快速路径的控制器（`metrics.go`）保持不变，CPU 不足时仍会关闭快速路径。本页只定义调节机制；当前产物的 syscall 性能覆盖见[测量缺口](../results/shim.md#覆盖缺口)。
 
 ### 单核配置
 
@@ -65,7 +66,7 @@ tools/systrap-sync.sh diff
 - 导入行因 gofmt 排序产生的位置移动;
 - 副本自带的 ABI、上下文和 hosted syscall 测试，以及 `testutil`。
 
-出现其他偏离就是越界修改,应当移回执行端或接缝文件。sighandler 二进制(`sysmsg/sighandler.built-in.arm64.bin`)必须与上游逐字节一致。
+出现其他偏离就是越界修改，应当移回执行端或接缝文件。sighandler 二进制(`sysmsg/sighandler.built-in.arm64.bin`)必须与上游逐字节一致。
 
 ## 升级
 
@@ -73,12 +74,12 @@ tools/systrap-sync.sh diff
 tools/systrap-sync.sh merge <旧合并点> <新合并点>
 ```
 
-逐文件把上游 OLD→NEW 的变化三方合并进副本;冲突以标记形式留在文件里并以非零退出码报告,上游新增或删除的文件会单独列出。完整流程见 [gVisor 分支](fork.md#升级到新的-release)。
+逐文件把上游 OLD→NEW 的变化三方合并进副本；冲突以标记形式留在文件里并以非零退出码报告，上游新增或删除的文件会单独列出。完整流程见 [gVisor 分支](fork.md#升级到新的-release)。
 
 ## 规则
 
 - 消息、寄存器、Context、队列、futex 与映射顺序保持上游;不自建替代协议。
 - bug 优先在执行端里隔离修复;只有 executor 无法复刻的行为才进入接缝。
-- 不新增内核通知、systrap 写入协调、共享字段或重置 RPC。DBT 的代码一致性与 executor 复用前的清理由执行端自己承担（shim 见[源码一致性](../shim/hosted.md#源码一致性)）；清理不完整时 executor 直接退役。
+- 不新增内核通知、systrap 写入协调、共享字段或重置 RPC。DBT 的代码一致性与 executor 复用前的清理由执行端自己承担（shim 见[源码一致性](../shim/coherence.md#源码一致性)）；清理不完整时 executor 直接退役。
 - 需要扩展 systrap 功能时,先确认能否在用户态(执行端)实现;仍然必要的,先提出方案与依据,经同意再改。
 - 附加 seccomp 只装在 `a64-exec-*` 线程上,不改上游 stub 的过滤与 SIGSYS 处理,见 [安全模型](../architecture/security.md)。

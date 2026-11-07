@@ -1,95 +1,81 @@
-# 应用数据库的职责
+# 三个数据库各自保存什么
 
-[文档目录](../README.md) · [文件系统架构](filesystem/architecture.md)
+[文档目录](../README.md) · [文件系统](filesystem/architecture.md) · [安全模型](../architecture/security.md) · [术语表](../guide/glossary.md)
 
-**三个库分别管理进程、文件属性和翻译缓存：Supervisor 用 Room 管 supervisor.db，appfs 用 Go 管 filesystem.db，执行端用 Rust 管 cache.db。卸载重装、空库创建，无迁移或旧表适配。**
-
-文件系统表由appfs 维护,职责与操作恢复见[统一架构](filesystem/architecture.md)和[恢复协议](filesystem/recovery.md)。管理表及 Worker 生命周期保持既有职责。
-
-```mermaid
-flowchart TB
-    K["Supervisor · Kotlin / Room<br/>AndroidSQLiteDriver / 系统 SQLite"] --> SDB[("supervisor.db / WAL")]
-    F["Sentry 内 appfs<br/>共享属性与恢复<br/>modernc SQLite"] --> FDB[("filesystem.db / WAL")]
-    R["执行端<br/>rusqlite / bundled SQLite"] --> CDB[("cache.db / WAL")]
-    CDB --> Cache["翻译 BLOB / 索引 / 共享用量"]
-    SDB --> M["管理表<br/>containers / workers<br/>sentries / executors<br/>supervisor_state"]
-    FDB --> Meta["文件表<br/>file_ownership / file_xattrs<br/>file_links"]
-    FDB --> Recovery["操作记录<br/>file_operations<br/>file_operation_scopes"]
-```
-
-三个数据库均位于 `<app.dataDir>/databases/`；备份与设备迁移排除整个 database 域。Supervisor 使用系统 SQLite 的 AndroidSQLiteDriver，Go 使用 modernc 引擎，执行端使用自己的 bundled SQLite。各引擎只打开自己负责的文件，不共享连接池。
-
-| 表 | 所在库 | 正常业务写入者 |
-|---|---|---|
-| containers、workers及启动值快照、当前容器关系表、supervisor_state | supervisor.db | Supervisor Room |
-| file_ownership / file_xattrs | filesystem.db | appfs 属性存储；按真实 dev/ino 共享，Supervisor 不删除文件属性 |
-| file_links | filesystem.db | appfs 名称操作维护；按原 inode 共享，不随容器删除 |
-| file_operations / file_operation_scopes | filesystem.db | appfs 操作恢复；完成后删除,Supervisor 不解释或清理 |
-| Room 内部元数据 | supervisor.db | Room |
-| 翻译缓存表 | cache.db | 执行端 |
-
-这是业务所有权，不是同 UID 内核访问隔离；executor 即使未获 DB 业务接口，也不具备 isolated UID 的目录权限限制。威胁边界见[安全](../architecture/security.md)。
+Rosetta 把进程管理、文件属性与翻译缓存放在三个独立数据库中。它们都位于 `<app.dataDir>/databases/`，由各自的语言运行时管理；容器删除不会清空共享文件属性或翻译缓存。
 
 ```mermaid
 flowchart LR
-    DAO["WorkerDao / 出生快照 / 容器关系DAO"] --> Tx["useWriterConnection<br/>挂起短事务 / 条件更新 / FK"]
-    Tx --> Commit["提交"]
-    Commit --> Outside["Binder / 绑定 / 等待 / I/O"]
-    Go["appfs Go 短事务"] --> FCommit["filesystem.db 提交<br/>写锁与 Room 独立"]
+    S["Supervisor：Kotlin / Room"] --> M[("supervisor.db
+容器、Worker 与启动记录")]
+    A["Sentry 中的 appfs：Go"] --> F[("filesystem.db
+文件属性与未完成操作")]
+    E["executor 后台线程：Rust"] --> C[("cache.db
+翻译产物与用量索引")]
 ```
 
-WorkerDao处理公共生命周期与出生参数快照；容器领域的DAO处理sentry/executor 关系，同一短事务提交。角色Factory/Role不被强制注入Room/DAO；真实Role可通过Context按业务使用数据库，未来角色无需增加表才能注册。组件唯一约束在 workers，所有角色共享；状态热路径不入 DB。管理器锁不包住数据库等待，事务不获取管理器锁。
+## 数据归属
 
-全部连接使用 [WAL](https://www.sqlite.org/wal.html) / [NORMAL 同步策略](https://www.sqlite.org/pragma.html#pragma_synchronous)；管理与属性存储 busy timeout 5s。Room SQL 使用 API26 系统 SQLite 支持的语法；Go 和 Rust 各自核对其自有引擎。[系统 SQLite](https://developer.android.com/reference/android/database/sqlite/package-summary)、[Room driver](https://developer.android.com/kotlin/multiplatform/room#select-a-sqlite-driver)
+| 数据库 | 保存内容 | 定义与执行者 |
+|---|---|---|
+| `supervisor.db` | containers、workers、sentries、executors、supervisor_state | Room 定义管理表并生成 DAO；只有 Supervisor 负责业务写入 |
+| `filesystem.db` | 所有权、xattr、模拟硬链接计数、未完成文件操作 | [filesystem.sql](../../core/assets/files/schema/filesystem.sql) 定义，Go appfs 经 Resources 执行 |
+| `cache.db` | 完整翻译包、复用索引与共享用量 | [cache.sql](../../shim/src/runtime/cache/cache.sql) 定义，Rust 执行 |
 
-WorkerStore 是直接使用 Room 的具体类,负责出生记录编解码与事务,不为假设的后端替换另拆接口;DAO 由 Room 生成实现。Room 建库只创建管理表。appfs 的属性/计数表(file_ownership、file_xattrs、file_links)和恢复表(file_operations、file_operation_scopes)只在 `core/assets/files/schema/filesystem.sql` 定义一次,只由 Go 的 `core/pkg/sentry/fsimpl/appfs` 经 Resources 执行,语句幂等。多个 Sentry 进程共享 filesystem.db：打开连接时切换 WAL 不受 busy timeout 保护，并发首次打开会直接返回 SQLITE_BUSY，所以 appfs 在打开连接与执行 schema 期间对 `databases` 目录加排他 flock，完成后释放。锁不加在 filesystem.db 自身：另开它的 FD 再关闭，会解除本进程在该 inode 上的全部 POSIX 锁，包括 SQLite 的读锁；运行期读写只靠 SQLite 自身的锁。Room 与 Go 不读写同一个文件，生命周期由 Binder 驱动，没有通用数据库通知。
+DAO 是数据库访问对象。Room 是 Kotlin 的 SQLite 映射库；它不管理另外两个数据库。这里区分的是业务所有权，各进程仍共用 Android UID，不具备数据库之间的内核权限隔离。
 
-## cache.db 的所有权
+## 事务与生命周期
 
-- 表只在执行端的一份 SQL 文件中定义（`shim/src/runtime/cache/cache.sql`，shim 以 `include_str!` 编入），只由 Rust 执行；路径由 Rust 用 Kotlin 提供的 dataDir 拼成 `databases/cache.db`。shim 的 Artifact 身份、装载与预算见 [Hosted 产物复用](../shim/hosted.md#取码与产物复用)。
-- 连接只在执行端的后台线程，不经 Sentry、Binder/D-Bus 或 Room，不按容器分区；执行线程不访问 SQLite、不等待存储。
-- Room 与 Go 不解释或清理它；容器删除不清除它。
+```mermaid
+flowchart LR
+    R["短事务预留 Worker 与组件"] --> C["提交"]
+    C --> B["事务外执行 Binder、绑定和初始化"]
+    B --> U["短事务更新状态"]
+    B -->|失败| D["停止原实例并确认死亡"]
+    D --> F["事务释放组件占用"]
+```
 
-容器删除只清理容器自身管理记录；所有权、xattr 和 link2symlink 对象不按容器清除，由 appfs 按原 inode 生命周期管理。
+Worker 的公共启动记录和容器关系在同一短事务中提交。事务不包住 Binder、文件 I/O、角色回调或死亡等待，也不反向获取管理器锁。高频 executor 借出与归还只改 Sentry 内存，不写 Room。
+
+| 事件 | 数据如何处理 |
+|---|---|
+| 删除容器 | 清理它的管理记录，按依赖顺序回收 Worker 关系 |
+| 删除文件名字 | 属性仍跟随真实 inode；原 FD、映射或其他硬链接可能继续使用它 |
+| 确认新 inode 创建 | appfs 重置同一 dev/ino 的旧属性，见[inode 生命周期](metadata/overview.md#inode-生命周期) |
+| executor 退出 | 未发布缓存事务回滚，完整包保留供其他实例复用 |
+| 版本升级 | 从空数据部署，不提供表迁移；备份与设备迁移排除整个数据库域 |
 
 ## Worker 出生记录
 
-| 表 | 字段与约束 |
+启动快照描述一次固定角色的 Worker 实例，恢复时用来核对原实例身份。
+
+| 数据 | 契约 |
 |---|---|
-| workers | worker_id TEXT PRIMARY KEY；role_key TEXT NOT NULL；arguments_json TEXT NOT NULL；component TEXT NULL UNIQUE；state TEXT NOT NULL；instance_token TEXT NULL；pid/uid INTEGER NULL |
-| containers | id TEXT PRIMARY KEY；spec_json TEXT NOT NULL；status/exit_code INTEGER；logical_capacity INTEGER，首次协商后固定 |
-| sentries | worker_id TEXT PRIMARY KEY / FK → workers；container_id TEXT NOT NULL UNIQUE / FK → containers |
-| executors | worker_id TEXT PRIMARY KEY / FK → workers；sentry_id TEXT NOT NULL / FK → sentries |
-| supervisor_state | singleton INTEGER PRIMARY KEY，固定0；boot_count INTEGER NOT NULL |
+| WorkerId、role_key | 标识实例及角色；角色名来自 Factory 注册，不使用中央角色枚举 |
+| arguments_json | Factory 提供 KSerializer，用 kotlinx.serialization 保存不可变启动参数 |
+| component | 所有角色共用唯一约束；原实例死亡后才释放槽位 |
+| state、instance_token、pid/uid | 保存生命周期状态与诊断身份，不能代替原 Binder 的死亡确认 |
+| sentries / executors | 容器业务关系；并不要求每个新 Role 都创建一张表 |
+| supervisor_state.boot_count | 限定同一次设备启动内的恢复；设备重启后的处理见[生命周期](../workers/lifecycle.md#设备重启边界) |
 
-workers公共行已足以表达一个普通Role实例。sentries/executors 两张角色关系表由 Supervisor 的容器领域维护，不能将“每个Role必须有一张表”设为框架约束。未来GPU是否需要持久化业务关系随实际功能设计。
+FD、Binder、地址窗口和 native 指针不进入快照；Parcelable 只用于 IPC，不把 Parcel 字节存入数据库。详细启动、认养与停止顺序见[管理链](../workers/management.md)和[生命周期](../workers/lifecycle.md)。
 
-RoleKey来自自己的注册定义，是稳定字符串，无中央枚举。arguments_json使用kotlinx.serialization编码角色的不可变出生参数；Factory提供该参数类型的KSerializer，Supervisor统一写入/读取，不通过角色专属DAO或按RoleKey写when。Parcelable仅用于Binder传参，不将Parcel字节存DB。角色参数依旧有自己的类型，不是全角色可空字段集合或万能JSON配置。
+## cache.db 的所有权
 
-快照恢复限定同一安装、同一次设备启动；部署卸载重装，BOOT_COUNT改变先退役旧Worker，不做数据迁移。FD、Binder、运行窗口地址和native堆指针不进入快照。容器关系与worker出生公共行在Supervisor同一短事务登记。
+Rust 根据 Kotlin 提供的 `dataDir` 拼接路径，后台线程负责连接、装载、写入和淘汰。执行线程只查询有界内存索引，不访问 SQLite，也不等待存储；缓存故障不阻止本地编译。
 
-一个容器对应一个运行 Sentry；多个 executor 可属于同一 sentry。nativeThreads从固定ExecutorRole参数快照取得。容器从当前业务关系推导，不给所有Worker添加无类型parent_worker_id。
-
-```mermaid
-flowchart LR
-    Tx["共同预留：worker / 参数快照 / component<br/>当前业务关系按需登记"] --> Start["STARTING"]
-    Start --> Ready["READY"]
-    Start --> Stop["STOPPING"]
-    Ready --> Stop
-    Stop --> Death["确认原实例死亡"]
-    Death --> Dead["DEAD / component=NULL"]
-```
-
-统一组件唯一约束覆盖所有Role；原实例死亡后才释放占用。角色Key、出生参数、所有者与组件不能在活实例中重设。绑定失败/超时不伪造死亡，迟到回调只能作用于原WorkerId与连接身份。
-
-公共状态和受影响行数条件更新，FK使用RESTRICT，按实际生命周期回收；没有trigger、租约或自注册。已回收实例及时删公共记录，当前容器关系按依赖顺序清除，避免guest fork累积无限历史。
-
-设备启动次数的事务处理与同次启动认养见[生命周期](../workers/lifecycle.md#设备重启边界)。
-
-文件恢复记录由appfs 独占解释,Supervisor 不参与恢复和属性清理。显式 guest fsync 与掉电持久化的边界见[操作恢复](filesystem/recovery.md#同步与范围)。
+缓存按编译条件和来源内容复用，不按容器分区。预算、完整包发布、重定位及动态代码的规则见[取码与缓存](../shim/cache.md)。
 
 ## 各自进程的 SQLite 引擎
 
-Supervisor 在独立的 `:supervisor` 进程使用 Room 的系统 SQLite，只打开 supervisor.db；UI 不初始化 Go。Sentry 内的 appfs 使用 Go 的 modernc SQLite，只打开 filesystem.db。Executor 的后台线程使用 Rust 的 bundled SQLite，只打开 cache.db。同一数据库的所有连接使用同一套引擎，各库 WAL 独立推进，不在同一进程内让两套 SQLite 同时打开同一文件，见 [SQLite 的说明](https://www.sqlite.org/howtocorrupt.html)。
+| 运行时 | 引擎 | 打开的库 |
+|---|---|---|
+| Supervisor | Room / AndroidSQLiteDriver，使用系统 SQLite | supervisor.db |
+| Sentry | Go modernc SQLite | filesystem.db |
+| executor | Rust rusqlite，自带 SQLite | cache.db |
 
-DB 引擎的归属不改变业务边界：[rootfs 由调用方事先准备](../runtime/rootfs.md)，appfs 挂载时不安装示例程序，也不增加跨语言文件内容或 SQL 代理。
+各库使用 WAL（先写日志）和 NORMAL 同步策略。它们没有跨数据库事务；文件恢复的进程崩溃与掉电边界见[同步与范围](filesystem/recovery.md#同步与范围)。管理库和文件属性库的 busy timeout 为 5 秒，即等待数据库写锁的上限。
+
+多个 Sentry 可同时打开 filesystem.db。首次切换 WAL 与创建表时，appfs 对 `databases` 目录加排他 flock，完成后释放；运行期读写由 SQLite 自身协调。锁不能放在额外打开的数据库文件 FD 上：关闭该 FD 可能释放进程在该 inode 上的 POSIX 锁，破坏 SQLite 锁的生命周期。
+
+每个数据库只由一套引擎打开，连接池互不共享。虚拟属性表结构见[文件属性存储](metadata/storage.md)，文件与 SQL 的操作恢复见[恢复协议](filesystem/recovery.md)。

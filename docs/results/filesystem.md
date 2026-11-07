@@ -1,8 +1,18 @@
 # 宿主文件系统原语成本
 
-[文档目录](../README.md) · [宿主文件系统](../storage/filesystem/architecture.md) · [appfs 宿主操作与元数据](../storage/filesystem/backend.md)
+[文档目录](../README.md) · [宿主文件系统](../storage/filesystem/architecture.md) · [appfs 宿主操作与元数据](../storage/filesystem/backend.md) · [术语表](../guide/glossary.md)
 
 **数据读取接近一次 syscall 往返的成本；目录枚举约为原生的 10 倍；stat、open、rename 等名字与属性操作仍比原生慢数十倍。共享属性缓存减少了重复 SQL，宿主路径重验、锁与写事务仍然存在。**
+
+```mermaid
+flowchart LR
+    P["路径类操作：stat / open / rename"] --> L["逐级核对宿主路径与锁"]
+    L --> D["共享属性缓存或 SQLite"]
+    F["已有 FD 的数据操作"] --> H["宿主 pread / pwrite"]
+    H --> C["必要时清除文件 capability"]
+```
+
+图中是操作路径，不是耗时比例。FD 是打开文件的句柄；capability 是文件携带的 Linux 特权属性。
 
 ## 每次操作的耗时
 

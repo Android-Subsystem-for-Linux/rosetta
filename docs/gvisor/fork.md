@@ -1,8 +1,18 @@
 # gVisor 分支
 
-[文档目录](../README.md) · [systrap 副本](systrap.md) · [hostcompat](hostcompat.md)
+[文档目录](../README.md) · [systrap 副本](systrap.md) · [hostcompat](hostcompat.md) · [术语表](../guide/glossary.md)
 
-`third_party/gvisor` 是 gVisor 的分支,本子模块工作分支为 `appfs-rosetta`。分支以 gVisor `go` 分支上某个 release 的合并点为基,上面只放无法在树外实现的接入点。
+`third_party/gvisor` 是 gVisor 的分支，本子模块工作分支为 `appfs-rosetta`。分支以 gVisor `go` 分支上某个 release 的合并点为基，上面只放无法在树外实现的接入点。
+
+升级同时涉及子模块补丁和树外 systrap 副本，需要分别核对。
+
+```mermaid
+flowchart LR
+    U["选定上游 release 合并点"] --> P["按主题重放最小补丁"]
+    P --> S["三方合并 systrap 副本"]
+    S --> D["审计全部差异"]
+    D --> T["构建、定点测试与完整验收"]
+```
 
 ## 当前基线
 
@@ -15,7 +25,7 @@
 
 ## 补丁系列
 
-按依赖顺序排列,每个提交只做一件事:
+按依赖顺序排列，每个提交只做一件事:
 
 | 提交 | 内容 | 为什么在树内 |
 |---|---|---|
@@ -28,7 +38,7 @@
 
 文件系统实现全部留在[树外 appfs](../storage/filesystem/backend.md)。`pkg/sentry/fsimpl/gofer` 相对上游零定制，不删除上游包，也不作为产品回退；`hostcompat` 保留独立宿主兼容职责。撤销或收窄已有变更时重做原主题提交，不追加反向补丁。
 
-上游 Gofer/LISAFS 的消息、布局、编解码与协商保持原样，产品不经过该通道。systrap 平台不在这个分支里修改,它的副本在主仓 `core/`,见 [systrap 副本](systrap.md)。
+上游 Gofer/LISAFS 的消息、布局、编解码与协商保持原样，产品不经过该通道。systrap 平台不在这个分支里修改，它的副本在主仓 `core/`,见 [systrap 副本](systrap.md)。
 
 ## 升级到新的 release
 
@@ -43,7 +53,7 @@
 
 4. 更新 `tests/upstream/fetch_build.sh` 里的 release tag 与 commit,重新构建测试件。
 5. 编译 `core`(`GOOS=android GOARCH=arm64`,默认与 `rosetta_mobile_assets` 两种标签),跑完整 baseline，用 compare.py 与上一轮逐 target/shard/body 对照。
-6. 子模块指针、systrap 副本与测试件版本放在同一个主仓提交里;旧分支在子模块里保留为 `backup/*`。
+6. 子模块指针、systrap 副本与测试件版本放在同一个主仓提交里；旧分支在子模块里保留为 `backup/*`。
 
 ## 规则
 

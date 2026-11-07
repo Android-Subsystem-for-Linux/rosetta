@@ -1,54 +1,37 @@
 # Rosetta
 
-在普通 Android 应用里运行 Linux 容器：arm64 和 x86_64 的 Linux 程序都能直接运行，不需要 root、硬件虚拟化或修改系统。
+Rosetta 是在普通 Android 应用中运行 Linux 程序的执行框架。它提供 Linux 容器和指令翻译，支持 arm64 程序，并通过 xta64 兼容层执行 x86_64 程序。使用时不需要宿主 root 或硬件虚拟化；具体兼容范围以[能力与限制](docs/architecture/overview.md#已知限制)和[验收结果](docs/results/acceptance.md)为准。
 
-| 能做什么 | 怎样做到 |
+## 从哪里开始
+
+| 你的目标 | 入口 |
 |---|---|
-| 运行原版 arm64 Linux 程序 | gVisor 的 Sentry 提供 Linux 内核语义；Rust 写的 DBT（shim）在普通应用进程里执行 guest 指令 |
-| 运行原版 x86_64 Linux 程序 | xta64：Box64 的装载、动态链接与库包装层加上 shim 的 x64 前端；不使用 Box64 的 dynarec |
-| 从 Mac 管理容器 | `runsc` 命令行（OCI bundle，`run`/`exec`/`kill`/`list` 等）经 adb 连接设备 |
-| 保存文件元数据 | appfs 在 App 私有目录上提供 guest 的属主、权限、扩展属性和硬链接语义 |
+| 在设备上运行一个 Linux 程序 | [运行容器](docs/guide/running.md) |
+| 处理启动、文件或兼容问题 | [排查问题](docs/guide/troubleshooting.md) |
+| 理解进程、文件和指令如何配合 | [总体架构](docs/architecture/overview.md) |
+| 编译、集成或修改项目 | [文档目录](docs/README.md) · [构建](docs/development/building.md) |
+| 判断正确性和性能是否满足需求 | [验收结果](docs/results/acceptance.md) · [程序性能](docs/results/shim.md) · [文件性能](docs/results/filesystem.md) |
 
 ## 工作原理
 
 ```mermaid
 flowchart LR
-    CLI["Mac runsc"] <-->|"adb / gRPC"| Edge["Provider<br/>:supervisor"]
-    Edge -->|"公开 AIDL"| Sup["Supervisor<br/>唯一前台服务"]
-    Sup --> S["sentry Worker<br/>gVisor 内核 + appfs"]
-    S <-->|"上游 systrap 共享内存"| E["executor Worker ×N<br/>shim DBT"]
+    User["你提供的 Linux 程序和文件"] --> Start["App 或 Mac 命令行启动容器"]
+    Start --> Kernel["Sentry：处理 Linux 系统调用"]
+    Kernel <--> Exec["shim：翻译并执行程序指令"]
+    Kernel --> Files["appfs：访问 Android 上的文件"]
 ```
 
-每个容器有一个 sentry 进程运行 gVisor 内核；guest 的每个地址空间对应一个 executor 进程，shim 在其中翻译并执行 guest 代码，把系统调用、缺页和信号交回 Sentry。所有进程都是 Android 管理的普通 Service 进程，共用应用 UID。详见[总体架构](docs/architecture/overview.md)。
+容器里的程序称为 **guest**，承载它的 Android 环境称为 **host（宿主）**。Sentry 是 gVisor 提供的用户态 Linux 内核；shim 是本项目的动态二进制翻译器（DBT）。x86_64 程序的装载和库调用由 Box64 的兼容层协助，指令由 shim 执行。
 
-## 现状
+所有 Worker 都是 Android 管理的普通进程，共用应用 UID（系统分配的用户身份）。这个边界决定了[安全模型](docs/architecture/security.md)：容器不是抵御恶意原生代码的独立应用沙箱。
 
-| 方面 | 当前结果 | 详情 |
-|---|---|---|
-| arm64 正确性 | gVisor 原版 256 个系统调用测试目标通过 252 个，相对历史通过集合零回退 | [验收结果](docs/results/acceptance.md) |
-| x86_64 正确性 | Box64 官方 34 项测试在真机 APK 中全部通过 | [验收结果](docs/results/acceptance.md#box64-官方测试) |
-| 计算性能 | 纯计算接近原生；LuaJIT 程序 A64 约为原生的 1.5–1.6 倍，x64 为原版 Box64 的 1.15–1.9 倍 | [分层成本](docs/results/shim.md) |
-| 系统调用 | getpid 往返约 1.9 µs（原生 0.13 µs） | [分层成本](docs/results/shim.md#系统调用层) |
-| 文件元数据 | stat、open 等比原生慢约两个数量级；数据读写接近一次系统调用往返 | [宿主文件系统成本](docs/results/filesystem.md) |
-| 限制 | 只支持 4 KiB 页设备；不做 TTY 降级；fork 密集负载受进程出生成本限制 | [已知限制](docs/architecture/overview.md#已知限制) |
+## 当前能确认什么
 
-## 快速开始
+- 已安装产品的 ARM64 与 x64 测试范围、失败项和产物指纹，统一记录在[验收结果](docs/results/acceptance.md)。测试通过不代表所有 Linux 软件都可运行。
+- 运行前先检查[设备和程序要求](docs/guide/running.md#需要什么)。特别注意宿主页大小和 x64 指令支持范围。
+- 性能随程序、设备和构建方式变化。结果页分别说明独立执行器和 APK 的测量条件，不把两者混为同一种成绩。
 
-```sh
-git clone --recursive <仓库地址> && cd rosetta
-./gradlew :app:assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb shell cmd package compile -m speed -f com.github.rosetta.app
-(cd core && go build -o ../tests/build/runsc ./cmd/runsc)
-tests/build/runsc run --bundle <本机 OCI bundle 目录> <容器名>
-```
+## 许可证与协作
 
-rootfs 的准备、bundle 的写法、x86_64 程序与常见问题见[运行容器](docs/guide/running.md)；工具链见[构建](docs/development/building.md)。
-
-## 文档
-
-[文档目录](docs/README.md) 按使用、架构、组件、开发和结果分类。协作规则见 [AGENTS.md](AGENTS.md)。
-
-## 许可证
-
-本仓库以 [GPL-3.0](LICENSE) 发布。gVisor 与 systrap 副本保留 Apache-2.0 版权头，Corrosion 保留 MIT 许可证；第三方源码不手工格式化或改写。
+本仓库以 [GPL-3.0](LICENSE) 发布；第三方组件保留各自的许可证与版权头。贡献范围、提交和代码规则见 [AGENTS.md](AGENTS.md)。

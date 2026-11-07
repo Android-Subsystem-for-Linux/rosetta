@@ -1,34 +1,31 @@
 # stub 与 executor 复用
 
-[文档目录](../README.md)
+[文档目录](../README.md) · [术语表](../guide/glossary.md)
 
 **stub 是 systrap 的原 subprocess 承载空间，在 Android 中由一个 Worker/executor 承载；不是第三类进程或新角色。**
 
-上游 Release 撤销非 stub 映射，最后一个 context 引用释放后把存活 subprocess 放进 available，newSubprocess 优先取回。available 不限制空闲数量，Android 接入保持同样策略。创建其他 stub 的 source stub 是另一概念；这里仅保留使用后空闲的 executor，不预启动实例。[原 Release/newSubprocess](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/pkg/sentry/platform/systrap/subprocess.go)、[原池](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/pkg/sentry/platform/systrap/subprocess_pool.go)
+上游 Release 撤销非 stub 映射，最后一个 context 引用释放后把存活 subprocess 放进 available，newSubprocess 优先取回。available 不限制空闲数量，Android 接入保持同样策略。创建其他 stub 的 source stub 是另一概念；这里仅保留使用后空闲的 executor，不预启动实例。
+
+[原 Release/newSubprocess](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/pkg/sentry/platform/systrap/subprocess.go)、[原池](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/pkg/sentry/platform/systrap/subprocess_pool.go)
 
 ```mermaid
 flowchart TB
-    Need["NewAddressSpace"] --> Idle{"本 sentry 池有空闲 stub？"}
-    Idle -->|"有"| Use["原 subprocess / executor 再用"]
-    Idle -->|"无"| Birth["Supervisor → WorkerManager<br/>新 Executor / 一次 attach"]
-    Birth --> Use
-    Use --> Guest["MapFile / guest 执行"]
-    Guest --> Clean["原 Release / unmap"]
-    Clean --> Refs["全部 context 引用释放"]
-    Refs --> Keep{"存活、初始化完成、池开放？"}
-    Keep -->|"是"| Return["归还本 sentry 空闲池"]
-    Keep -->|"否"| Stop["撤销终止 pipe / SIGKILL 原实例"]
-    Stop --> Death["等待原 Worker Binder 死亡"]
-    Death --> Free["回收共享分配"]
+    N["需要 guest 地址空间"] --> I{"本 Sentry 有空闲 executor？"}
+    I -->|有| U["复用原实例"]
+    I -->|无| B["Supervisor 创建并引导 Worker"]
+    U --> G["映射文件并执行 guest"]
+    B --> G
+    G --> C["释放 guest 映射与全部 Context 引用"]
+    C --> R["清理成功则归还；否则退役"]
 ```
 
 | 边界 | 目标 |
 |---|---|
 | 所有权 | 每个 sentry/platform 独立池；executor 固定属于该 sentry，不跨容器、不跨角色复用活进程 |
 | 规模 | 活跃实例按需求创建；清理完成的存活实例全部进入 available，不另设空闲数量或保留时长限制；仍占用统一的 512 个 Worker 组件 |
-| 保留 | WorkerId、角色、出生配置、窗口、线程及已安装 seccomp、原共享区、本容器 D-Bus；已交付映射文件的闲置引用（见[映射文件](../ipc/mapping-files.md#批量退役与结束)） |
-| 清理 | guest 映射、派生索引、旧 JIT/返回提示、寄存器/TLS/信号；新 context 沿原初始化恢复完整现场 |
-| 机制 | 原 unmap/mprotect 与执行端范围失效/generation；不扫描全窗口，不逐字节比较 |
+| 保留 | WorkerId、角色、出生配置、窗口、线程及已安装 seccomp、原共享区、本容器 D-Bus；已交付映射文件的闲置引用（见[映射文件](../ipc/mapping-cache.md#批量退役与结束)） |
+| 清理 | guest 映射、关联的翻译产物入口、寄存器/TLS/信号；新 Context 沿初始化路径恢复完整现场 |
+| 机制 | unmap/mprotect 与执行端代码范围失效；不扫描全窗口 |
 | 存储/调度 | Active/Cleaning/Idle/Retiring 在 sentry 内存，借出/归还不调用 Supervisor、不写 Room、不重新 attach |
 
 “空闲”表示暂无 guest MemoryManager；这个进程仍活着、仍占 Worker 组件、仍有重要绑定和 PSS。池与子绑定生命周期必须一致，不能因为进入 available 就释放组件。清理无法证明完整、控制链不确定或死亡时直接退役（[systrap 边界](../gvisor/systrap.md#规则)）。

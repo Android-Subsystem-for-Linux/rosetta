@@ -1,8 +1,8 @@
 # appfs 的宿主操作与元数据
 
-[文件系统架构](architecture.md) · [验收](../../development/validation.md#宿主文件系统验收)
+[文件系统架构](architecture.md) · [验收](../../development/validation.md#宿主文件系统验收) · [术语表](../../guide/glossary.md)
 
-**appfs 在原生 VFS 的文件操作层组合宿主结果和必要的虚拟属性。Sentry 保留 guest 内核算法；宿主 FD、SQLite、l2s 与 DAC 都是 appfs 的内部实现，不再存在独立文件后端组件或树内可选后端接缝。**
+**appfs 在原生 VFS 的文件操作层组合宿主结果和必要的虚拟属性。Sentry 保留 guest 内核算法；宿主 FD、SQLite、l2s 与 DAC 都是 appfs 的内部实现，由同一个 appfs 实现组合。**
 
 ## 操作契约
 

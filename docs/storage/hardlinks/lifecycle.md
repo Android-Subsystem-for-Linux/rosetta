@@ -1,8 +1,8 @@
 # link2symlink 生命周期
 
-[架构](architecture.md) · [桶与并发](locking.md) · [共享属性](../metadata/overview.md#inode-生命周期) · [验收](../../development/validation.md#宿主文件系统验收)
+[架构](architecture.md) · [桶与并发](locking.md) · [共享属性](../metadata/overview.md#inode-生命周期) · [验收](../../development/validation.md#宿主文件系统验收) · [术语表](../../guide/glossary.md)
 
-**承载名字固定，计数属于原 inode。操作由 appfs 的桶锁和名称屏障协调;未完成步骤由[恢复协议](../filesystem/recovery.md)修复,没有永久逐路径账本。**
+**承载名字固定，计数属于原 inode。操作由 appfs 的桶锁和名称屏障协调；未完成步骤由[恢复协议](../filesystem/recovery.md)修复，没有永久逐路径账本。**
 
 ## 首次转换
 
@@ -52,10 +52,10 @@ flowchart LR
 
 ## 普通失败与异常退出
 
-业务表提交前中断时恢复原名字;提交后完成剩余承载对象回收。计数与提交决定在同一短事务中更新。普通补偿失败保留记录,下一实例或访问先恢复再返回;恢复再次被杀可以重做。
+业务表提交前中断时恢复原名字；提交后完成剩余承载对象回收。计数与提交决定在同一短事务中更新。普通补偿失败保留记录，下一实例或访问先恢复再返回；恢复再次被杀可以重做。
 
 路径作为定位使用前核对父目录和原 inode。目录移动前排空并恢复未完成名字操作。未知目录项和真实 I/O 错误不触发覆盖或无条件删除。最后名字删除仍保留原 inode 的 owner/xattr,已有真实硬链接、FD 和映射继续使用它们。
 
 持久化边界见[操作恢复](../filesystem/recovery.md#同步与范围)。
 
-验证覆盖真实多进程、同桶碰撞、首次转换竞争、混用链接、覆盖/exchange、无名字 FD、SQL 失败及每个步骤 SIGKILL 后的重复恢复,见[验收](../../development/validation.md#宿主文件系统验收)。
+验证覆盖真实多进程、同桶碰撞、首次转换竞争、混用链接、覆盖/exchange、无名字 FD、SQL 失败及每个步骤 SIGKILL 后的重复恢复，见[验收](../../development/validation.md#宿主文件系统验收)。

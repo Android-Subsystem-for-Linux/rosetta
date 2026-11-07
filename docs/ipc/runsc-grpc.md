@@ -1,6 +1,6 @@
 # Mac runsc 与 Android 接入
 
-[文档目录](../README.md) · [启动与控制接口](runsc-control.md) · [参数、stdio 与取消](runsc-stream.md)
+[文档目录](../README.md) · [启动与控制接口](runsc-control.md) · [参数、stdio 与取消](runsc-stream.md) · [术语表](../guide/glossary.md)
 
 **runsc 在 Mac 运行。workers 提供的 RunscEdgeProvider 位于 `:supervisor`，只通过公开 AIDL 管理容器；SupervisorService 是唯一 FGS。** content 只触发 gRPC 接入；随后 Provider 与 Mac 协商启动 FGS 和建立绑定，必要时重绑。
 

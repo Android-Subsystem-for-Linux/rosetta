@@ -1,6 +1,6 @@
 # Box64 分层性能输入
 
-同一份 C 源码构建普通 ARM64/musl 静态 ELF 和 x64/glibc ELF，比较原生 ARM64、同真机原版 Box64、ARM64 容器和 x64 容器四条路径。原生 Box64 与产品使用同一 Debian 成品包和相同 glibc/libgcc 字节；原生对照用显式 Linux loader 装载原包，不是 APK 运行资源供给的一部分。
+同一份 C 源码构建普通 ARM64/musl 静态 ELF 和 x64/glibc ELF，比较原生 ARM64、同真机原版 Box64、ARM64 容器和 x64 容器四条路径。原版 Box64 对照使用资源脚本固定的 Debian 包，产品使用源码构建的 xta64 loader；两者执行引擎不同。glibc/libgcc 的字节保持一致，原生对照由显式 Linux loader 装载。
 
 报告分三层：①原版Box64相对原生ARM64的成本；②独立syscall stress；③完整程序与启动。各层使用各自的原生基准；独立实验的百分比不相加，不以倍数乘积替代完整程序实测。
 
@@ -57,4 +57,4 @@ python3 tests/bench/box64bench/run.py --device <真机序列号> --native-only \
 
 原生Box64对照直接运行在同一Android内核上，使用独立原包的Linux glibc，不是完整Linux发行版；shell与App的UID/SELinux环境不同。这控制了设备、执行优先级、原Box64和库字节，仍不是每项宿主条件均相同的独立Engine实验。
 
-`identity.json`冻结源码、ELF、APK、runsc、原始包、库与构建参数。各子目录保留OCI、stdout/stderr、首输出/总退出、实际线程前后快照；`records.json`与`summary.json`保留完整样本与中位数/范围。第一层结果见[Box64 原生成本](../../../docs/results/box64-native.md)。
+`identity.json` 冻结源码、ELF、APK、runsc、原始包、库与构建参数。各子目录保留 OCI、stdout/stderr、首输出/总退出、实际线程前后快照；`records.json` 与 `summary.json` 保留完整样本与中位数/范围。当前正式结果见[普通程序成本](../../../docs/results/shim.md)；该页注明具体输入，不把本工具的历史微基准当作当前成绩。

@@ -1,6 +1,6 @@
 # 文件所有权与权限
 
-[文件系统架构](../filesystem/architecture.md) · [表结构](storage.md) · [DAC](dac.md)
+[文件系统架构](../filesystem/architecture.md) · [表结构](storage.md) · [DAC](dac.md) · [术语表](../../guide/glossary.md)
 
 **只持久化宿主无法表达的 guest 所有权与已有 guest xattr；真实 mode 由宿主文件保存。同一宿主 inode 在所有容器中使用同一份属性。**
 

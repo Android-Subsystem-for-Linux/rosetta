@@ -1,8 +1,8 @@
 # Protobuf 生成
 
-[文档目录](../README.md) · [构建](building.md) · [原生边界](../ipc/native-bindings.md)
+[文档目录](../README.md) · [构建](building.md) · [原生边界](../ipc/native-bindings.md) · [术语表](../guide/glossary.md)
 
-**协议源统一放顶层 proto。Go、JVM、Rust 从同源 schema 生成；不手写跨语言消息镜像。RunscEdge 使用 gRPC；普通调用与 JSON 例外见[原生边界](../ipc/native-bindings.md)。**
+Protobuf 用 schema（消息结构定义）约定跨语言数据，gRPC 用这些消息进行远程调用。协议源统一放在顶层 `proto/`；Go、JVM 与 Rust 从同一来源生成。普通方法参数和 JSON 的使用范围见[原生边界](../ipc/native-bindings.md)。
 
 ```mermaid
 flowchart TB
@@ -23,7 +23,7 @@ flowchart TB
 
 每次构建调用 Go/gomobile，由 Go 模块解析源码依赖并复用编译缓存；Gradle 只管理命令顺序及 Android 产物交付，不另行扫描 Go/gVisor 源码或判断是否跳过 Go 构建。
 
-版本固定：gRPC Java 1.83.1、grpc-kotlin 1.4.3、protobuf Java/protoc 4.28.3、Protobuf Gradle plugin 0.10.0；Go gRPC 1.81.0、protobuf/protoc-gen-go 1.36.11、protoc-gen-go-grpc 1.6.2、Buf 1.72.0；Rust prost/prost-build 0.14.4、protoc-bin-vendored 3.2.0。依赖若与现有工具链确有冲突，先报告具体冲突与最小调整，不借此升级其他依赖。
+工具版本分别由 [Gradle 版本目录](../../gradle/libs.versions.toml)、[Go 协议工具模块](../../tools/protogen/go.mod)、[core/go.mod](../../core/go.mod)和 [shim/Cargo.toml](../../shim/Cargo.toml)固定；本页不重复维护版本号。
 
 ## 消息与边界
 

@@ -1,6 +1,6 @@
 # 伪 root 的宿主 DAC 适配
 
-[文件系统架构](../filesystem/architecture.md) · [所有权与 ACL](overview.md)
+[文件系统架构](../filesystem/architecture.md) · [所有权与 ACL](overview.md) · [术语表](../../guide/glossary.md)
 
 **只适配 App 本来有权 chmod 的 inode；实际宿主内核、SELinux、只读和其他限制仍是上限。**
 
@@ -33,15 +33,15 @@ flowchart TB
 | 恢复目标 | 撤回本次临时增加的权限位；不重新加回实际操作已清除的 SUID/SGID。显式 chmod 以请求及实际结果为准，不能再恢复成旧 mode |
 | 只读 / 外部对象 | OCI readonly 不做临时放权；非 App owner、真实 chmod 被拒绝或重试仍失败，返回原宿主结果 |
 | 特殊节点 | symlink 不做 Linux 不支持的 chmod；FIFO/socket 先遵守已有策略和原非阻塞机制 |
-| 作用域 | 仅实际文件操作及恢复，不等待数据 I/O、Binder/RPC 或 DB 事务；普通已打开 FD 的读写不重复调整权限 |
+| 作用域 | 仅执行必要的宿主步骤及恢复日志，不等待普通文件内容 I/O 或 Binder/RPC；嵌套权限调整可能等待短 SQLite 写事务，普通已打开 FD 的读写不重复调整权限 |
 
-临时适配与显式 chmod、l2s 名称操作按[真实 inode 的桶](../hardlinks/locking.md)协调；SH 权限失败时先释放，再按排序后的完整集合取得 EX 并复核。临时权限恢复后才进入必要短 SQL 事务；不在 RPC 客户端持桶锁等待再次取得桶锁的服务端。恢复失败须报告并保留操作记录,由后续访问恢复,不能伪造成功或建立后台修复服务。
+临时适配与显式 chmod、l2s 名称操作按[真实 inode 的桶](../hardlinks/locking.md)协调；SH 权限失败时先释放，再按排序后的完整集合取得 EX 并复核。单次权限调整先登记日志，恢复权限后再删除日志；嵌套的父目录调整可能在外层临时权限仍有效时登记内层日志。相关读者由名称屏障和桶锁阻挡，SQLite 等待受 busy timeout 限制。恢复失败须报告并保留操作记录，由后续访问恢复，不能伪造成功或建立后台修复服务。
 
 这里适配的是已经通过 guest 授权、但因 Android 身份与 guest 所有权不同而被宿主 owner 位阻挡的请求；不能把任意 EACCES 当作放权理由。OpenCreate/新建目录必须实际应用内核计算的 mode，避免 Sentry 的进程 umask 再次改变结果；必要调整在同一次后端操作中完成，不留永久基础 mode。
 
 ## 必须接受的效果
 
-临时 chmod 会产生真实 ctime 变化；宿主绕过本后端访问时可以观察到临时 mode；进程在恢复前被 SIGKILL 可能暂时留下增补位。[操作记录](../filesystem/recovery.md)使后续访问先恢复再返回;无可用名字的 inode 等待原 FD 导入或下一次访问。ctime 仍采用真实宿主值,没有启动全树扫描。
+临时 chmod 会产生真实 ctime 变化；宿主绕过本后端访问时可以观察到临时 mode；进程在恢复前被 SIGKILL 可能暂时留下增补位。[操作记录](../filesystem/recovery.md)使后续访问先恢复再返回；无可用名字的 inode 等待原 FD 导入或下一次访问。ctime 仍采用真实宿主值，没有启动全树扫描。
 
 真实宿主 ACL 的 owner/mask 联动由宿主 chmod 处理。只补所需 owner 位，不为适配另外建立 ACL 快照或重写 named/default ACL。共享 rootfs 上的正常 chmod 是共享的真实变更，可见时机仍受原缓存契约约束。
 

@@ -1,6 +1,6 @@
 # 执行端信号
 
-[文档目录](../README.md) · [Binder 引导](binder.md) · [systrap 接缝](../gvisor/systrap.md)
+[文档目录](../README.md) · [Binder 引导](binder.md) · [systrap 接缝](../gvisor/systrap.md) · [术语表](../guide/glossary.md)
 
 Sentry 通过非阻塞 pipe 触发 Linux 向原执行线程发送信号。发送只需一次 write，不等待 Binder 或 D-Bus 回复；内核保存原线程身份，线程或进程退出后，旧 pipe 不会向复用同一 PID/TID 的新对象发送信号。
 

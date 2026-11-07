@@ -1,8 +1,8 @@
 # 模块、命名与 KSP
 
-[文档目录](../README.md)
+[文档目录](../README.md) · [术语表](../guide/glossary.md)
 
-**App 是框架的调用方。workers/core/执行端的运行时库提供通用机制,不依赖 App 的业务代码、资源或示例配置。** 调用方更换 rootfs 或普通程序时,不需要修改框架。既定 Supervisor/runsc 接入契约保持不变。协作审查要求见[职责边界](../../AGENTS.md#框架与应用的职责边界)。
+**App 是框架的调用方。workers/core/执行端的运行时库提供通用机制，不依赖 App 的业务代码、资源或示例配置。** 调用方更换 rootfs 或普通程序时，不需要修改框架。既定 Supervisor/runsc 接入契约保持不变。协作审查要求见[职责边界](../../AGENTS.md#框架与应用的职责边界)。
 
 SDK 级别与工具链见[构建](../development/building.md)。
 
@@ -21,22 +21,22 @@ flowchart TB
 
 | 范围 | 目标 |
 |---|---|
-| Android模块 / namespace / package | workers / com.github.rosetta.workers |
+| Android 模块 / namespace / package | workers / com.github.rosetta.workers |
 | 共同进程层 | WorkerService、WorkerManager、WorkerId、WorkerLaunch、WorkerConnection、WorkerRef、WorkerInfo |
-| 角色层 | RoleFactory接口 / RoleFactoryRegistry / 真实Role；Factory/Arguments/Binder在角色同名类内，AutoService生成SPI |
-| 记录层 | Supervisor WorkerStore/WorkerDao公共出生快照 + 容器关系DAO；Role不被框架强制依赖RosettaDatabase |
-| Go角色实现 | core/pkg/roles/sentry；appfs 位于 core/pkg/sentry/fsimpl/appfs |
-| Go宿主接缝 | core/pkg/hosted/{host,proxy,control}；仅宿主/地址空间代理，不识别组件槽 |
+| 角色层 | RoleFactory 接口 / RoleFactoryRegistry / 真实 Role；Factory/Arguments/Binder 在角色同名类内，AutoService 生成 SPI |
+| 记录层 | Supervisor WorkerStore/WorkerDao 公共出生快照 + 容器关系 DAO；Role 不被框架强制依赖 RosettaDatabase |
+| Go 角色实现 | core/pkg/roles/sentry；appfs 位于 core/pkg/sentry/fsimpl/appfs |
+| Go 宿主接缝 | core/pkg/hosted/{host,proxy,control}；仅宿主/地址空间代理，不识别组件槽 |
 | 静态资源 | core/assets 的 Resources/ResourceManager；Sentry Runtime 负责 guest 只读装载 |
 | 执行端 | 顶层 `shim/`（[概览](../shim/overview.md)）；xta64 在 `shim/xta64` |
 | DBT 持久缓存 | cache.db 的所有权见[数据库](../storage/database.md) |
 | 映射关联同步 | core/pkg/hosted/files 与执行端 runtime::files，见[映射文件](../ipc/mapping-files.md) |
-| 原生导出 | core/bind/roles_android_arm64.go、gomobile/UniFFI重新生成 |
+| 原生导出 | core/bind/roles_android_arm64.go、gomobile/UniFFI 重新生成 |
 | rootfs / 程序输入 | 调用方事先准备目录,通过 OCI 提供;appfs 不安装软件,见[rootfs](../runtime/rootfs.md) |
 | 结构协议 | 顶层 proto 定义 gRPC 与必要批量消息；:proto 提供 JVM 生成物，core/api 提供 Go 生成物；不向 gobind 暴露 PB 生成对象 |
 | UI / runsc | App UI 使用通用管理 AIDL；Mac CLI 经 workers Provider 接入，同样只使用公开 AIDL |
 
-不为每个角色新建Android模块。库在对应角色初始化时加载；模块依赖不触发Go/Rust初始化。角色专用实现放角色类内，WorkerService只处理共同宿主逻辑。
+不为每个角色新建 Android 模块。库在对应角色初始化时加载；模块依赖不触发 Go/Rust 初始化。角色专用实现放角色类内，WorkerService 只处理共同宿主逻辑。
 
 ## KSP 的职责
 

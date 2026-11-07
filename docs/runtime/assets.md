@@ -1,8 +1,10 @@
 # 统一资源供给与 guest 挂载
 
-[文档目录](../README.md)
+[文档目录](../README.md) · [术语表](../guide/glossary.md)
 
-**XML、配置与载荷保持独立资源文件，单一源目录。Go mobile 产品通过 assets API 读取；非 Go mobile 程序/测试通过编译时 go:embed 读取同一份资源。业务层只访问统一资源抽象，不选择、识别或直接调用具体后端。禁止手工内联内容、环境变量目录、运行时解包或宿主副本输入。**
+XML、配置和运行载荷统一放在 `core/assets/files/`。APK 通过 Android assets API 读取，独立程序与测试通过 `go:embed` 将同源资源编入二进制；消费者使用同一 Resources 接口。
+
+这些是框架运行资源。用户程序及其依赖由调用方放入 [rootfs](rootfs.md)，两者有不同的来源和生命周期。运行资源直接进入内存，不另存为宿主文件副本。
 
 ```mermaid
 flowchart TB
@@ -44,7 +46,7 @@ Go 业务层仅使用 Resources。例如 appfs 读取 schema/filesystem.sql，Ru
 | xta64/* | Runtime | 读取后在独立 guest tmpfs 装载，只读发布 |
 | 其他 XML / 配置 / 静态文本 | 所属组件 | 统一 Resources 供给，由 ResourceManager 管理后端；业务不识别后端 |
 
-资源文件集中在 core/assets/files，包含 schema 与 xta64；Resources、ResourceManager 与私有后端位于 core/assets。[文件系统 schema](../../core/assets/files/schema/filesystem.sql)只有一份源文件。APK 构建直接打包该静态资源树；Box64 成品的来源与更新见 [Box64](../x64/box64.md#资源与固定版本)。standalone 的 go:embed 使用同一个 files 子树。不维护 Go 内联文本或第二份手写资源。
+资源文件集中在 core/assets/files，包含 schema 与 xta64；Resources、ResourceManager 与私有后端位于 core/assets。[文件系统 schema](../../core/assets/files/schema/filesystem.sql)只有一份源文件。APK 构建直接打包该静态资源树；xta64 资源的来源与更新见 [Box64](../x64/box64.md#资源与固定版本)。standalone 的 go:embed 使用同一个 files 子树。不维护 Go 内联文本或第二份手写资源。
 
 | 环境 | 后端选择与失败行为 |
 |---|---|
@@ -58,12 +60,12 @@ AndroidGoLab/ndk 是 Go mobile 已有 API 的补充；mobile 后端沿用 x/mobi
 
 ## 运行资源挂载
 
-| 资源 | guest路径 | 形式 |
+| 资源 | guest 路径 | 形式 |
 |---|---|---|
 | 加载器 ELF | /sys/kernel/xta64/loader | assets 内为 `xta64/loader`，只读/可执行 |
-| glibc / ELF加载器 | /sys/kernel/xta64/lib | 原assets文件名，直接引用ld-linux-aarch64.so.1，无ld别名 |
+| glibc / ELF 加载器 | /sys/kernel/xta64/lib | 原 assets 文件名，直接引用 ld-linux-aarch64.so.1，无 ld 别名 |
 | box64rc | /sys/kernel/xta64/lib/box64rc | 原路径，只读 |
-| licenses / REVISION / SHA256SUMS | /sys/kernel/xta64下对应原目录/文件 | 原assets文件树，只读 |
+| licenses / REVISION / SHA256SUMS | /sys/kernel/xta64 下对应原目录/文件 | 原 assets 文件树，只读 |
 
 Box64 的装载适配（interpreter、`DT_RPATH`、空环境 exec）与原生库闭包见 [Box64](../x64/box64.md#装载适配)。
 
@@ -77,7 +79,7 @@ flowchart TB
     Attach --> Guest["允许guest启动"]
 ```
 
-复用上游kernfs合成挂载点能力，不改 sysfs/systrap 协议或 appfs 接口。未声明/sys时补guest sysfs；声明为其他文件系统时明确报错。资源节点不在共享宿主rootfs创建，不全局切换 appfs 缓存策略。
+复用上游 kernfs 合成挂载点能力，不改 sysfs/systrap 协议或 appfs 接口。未声明/sys 时补 guest sysfs；声明为其他文件系统时明确报错。资源节点不在共享宿主 rootfs 创建，不全局切换 appfs 缓存策略。
 
 ```mermaid
 sequenceDiagram
@@ -94,8 +96,8 @@ sequenceDiagram
     V-->>S: Kernel退出释放挂载/页面/引用
 ```
 
-失败时不发布半成品、不改用宿主资源副本。OCI不能覆盖资源子树；普通/proc、/sys等挂载准备遵循原行为，xta64节点在本容器sysfs构造阶段完成。
+失败时不发布半成品、不改用宿主资源副本。OCI 不能覆盖资源子树；普通/proc、/sys 等挂载准备遵循原行为，xta64 节点在本容器 sysfs 构造阶段完成。
 
-/var/cache/x64loader是普通rootfs路径，不挂专用tmpfs，不自动mkdir或设置权限，不绕过只读限制。默认真实数据由 appfs 访问，持久性服从底层rootfs；用户声明的普通OCI挂载仍生效。该目录不成为assets来源。
+/var/cache/x64loader 是普通 rootfs 路径，不挂专用 tmpfs，不自动 mkdir 或设置权限，不绕过只读限制。默认真实数据由 appfs 访问，持久性服从底层 rootfs；用户声明的普通 OCI 挂载仍生效。该目录不成为 assets 来源。
 
-产品assets API与standalone embed分别验证；embed成绩不替代APK环境。检查原树/只读/退出回收、只读rootfs、冲突和加载失败，以及无直接后端调用/宿主载荷复制。资源供给验证与 [x64 程序验证](../development/x64-validation.md)分别记分；x64 实验同样不得复制 assets 到宿主。
+产品 assets API 与 standalone embed 分别验证；embed 成绩不替代 APK 环境。检查原树/只读/退出回收、只读 rootfs、冲突和加载失败，以及无直接后端调用/宿主载荷复制。资源供给验证与 [x64 程序验证](../development/x64-validation.md)分别记分；x64 实验同样不得复制 assets 到宿主。

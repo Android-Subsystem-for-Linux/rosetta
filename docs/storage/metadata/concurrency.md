@@ -1,6 +1,6 @@
 # 共享属性 · 一致性约束
 
-[文件系统架构](../filesystem/architecture.md) · [表结构](storage.md) · [inode 生命周期](overview.md#inode-生命周期)
+[文件系统架构](../filesystem/architecture.md) · [表结构](storage.md) · [inode 生命周期](overview.md#inode-生命周期) · [术语表](../../guide/glossary.md)
 
 **同一宿主 inode 只有一份虚拟所有权和 xattr。共享是文件属性语义，不额外按容器隔离。**
 
@@ -18,7 +18,7 @@ flowchart TB
 
 appfs 的名字、计数、属性和临时权限使用[固定 256 桶的协调规则](../hardlinks/locking.md)。普通文件和父目录按原 dev/ino 选桶，即使不在承载目录内也一样；l2s 别名不使用软链接自身身份。元数据读走 SH，修改走 EX，多个参与者按桶号排序去重，名字在锁内重查。SQL 事务不包文件 I/O、RPC 或锁等待。
 
-已有数据 FD 的普通 read/mmap 不新增桶锁或 DB 查询;write 在修改前执行已有共享 capability 检查,没有 capability 时不取得 SQLite 写锁。
+已有数据 FD 的普通 read/mmap 不新增桶锁或 DB 查询;write 在修改前执行已有共享 capability 检查，没有 capability 时不取得 SQLite 写锁。
 
 ### 元数据缓存如何保持一致
 
@@ -62,7 +62,7 @@ DB 的提交顺序决定共享属性变更的顺序。并发修改同一个字�
 
 它保存文件执行时可授予的 guest 能力。虚拟值在 DB，宿主数据写入不会替我们清除该值；真实宿主 SUID/SGID 清除仍保留原路径。
 
-清除语义来自 Linux:普通写入路径先执行 [file_remove_privs](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/mm/filemap.c#3730),[commoncap](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/security/commoncap.c#279) 检查并移除 `security.capability`。每次写入查询 SQLite 是 appfs 存储虚拟属性的实现选择,不是 Linux 要求使用数据库。
+清除语义来自 Linux:普通写入路径先执行 [file_remove_privs](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/mm/filemap.c#3730),[commoncap](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/security/commoncap.c#279) 检查并移除 `security.capability`。每次写入查询 SQLite 是 appfs 存储虚拟属性的实现选择，不是 Linux 要求使用数据库。
 
 ```mermaid
 sequenceDiagram

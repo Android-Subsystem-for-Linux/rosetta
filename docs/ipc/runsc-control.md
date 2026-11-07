@@ -1,6 +1,6 @@
 # runsc 启动握手与 Service 重绑
 
-[接入架构](runsc-grpc.md) · [命令、stdio 与取消](runsc-stream.md)
+[接入架构](runsc-grpc.md) · [命令、stdio 与取消](runsc-stream.md) · [术语表](../guide/glossary.md)
 
 **先建立 gRPC，再协商启动 FGS 和绑定 Supervisor。** content 只唤起 Provider；Provider 不以已有 Binder 为连接 gRPC 的前提。Supervisor 的内部初始化仍由原管理调用等待，不增加 AIDL。
 
@@ -45,12 +45,12 @@ sequenceDiagram
 
 | 方向 | 键 | 完整类型 | 含义 |
 |---|---|---|---|
-| extras 输入 | port | Android Bundle Long | Android 端专用 reverse 端口，范围1～65535 |
-| extras 输入 | token | Android Bundle String | 本次CLI的非空随机认证令牌 |
-| 返回Bundle | accepted | Android Bundle Boolean | 是否接受本次gRPC接入 |
-| 返回Bundle | error | Android Bundle String | 仅失败时出现，给出原因 |
+| extras 输入 | port | Android Bundle Long | Android 端专用 reverse 端口，范围 1～65535 |
+| extras 输入 | token | Android Bundle String | 本次 CLI 的非空随机认证令牌 |
+| 返回 Bundle | accepted | Android Bundle Boolean | 是否接受本次 gRPC 接入 |
+| 返回 Bundle | error | Android Bundle String | 仅失败时出现，给出原因 |
 
-Mac 调用使用 `--extra port:l:<端口> --extra token:s:<令牌>`。成功回执只有 `accepted=true`；失败回执为 `accepted=false` 与非空 `error`。缺项、类型错误、矛盾或非法回执不能当成成功。端口统一使用Long，避免API26的content命令将i类型写入Long的行为差异；通过范围校验后才转为内部Int。
+Mac 调用使用 `--extra port:l:<端口> --extra token:s:<令牌>`。成功回执只有 `accepted=true`；失败回执为 `accepted=false` 与非空 `error`。缺项、类型错误、矛盾或非法回执不能当成成功。端口统一使用 Long，避免 API26 的 content 命令将 i 类型写入 Long 的行为差异；通过范围校验后才转为内部 Int。
 
 accepted=true 后由 gRPC 推进全部启动流程，不再轮询 content。非法参数、非法回执和明确拒绝直接失败；不通过忽略错误进入业务阶段。
 
@@ -81,7 +81,9 @@ Mac 只有在 content 接受接入、gRPC 认证通过并收到 SupervisorConnec
 | 旧绑定的迟到回调 | 根据该 ServiceConnection 对象是否仍为当前绑定判断；旧回调不替换新引用 |
 | Provider 关闭 | 取消会话与等待任务，解除自身登记的绑定 |
 
-普通断连保留连接记录，死绑定则需要解绑重绑；空 Binder 对应的绑定不会再变得可用，遵循 [ServiceConnection 契约](https://developer.android.com/reference/android/content/ServiceConnection)。每次绑定尝试都负责释放自身连接记录，包括返回 false 或抛出权限异常的情况，遵循 [Context.bindService 契约](https://developer.android.com/reference/android/content/Context#bindService(android.content.Intent,%20android.content.ServiceConnection,%20int))。
+普通断连保留连接记录，死绑定则需要解绑重绑；空 Binder 对应的绑定不会再变得可用，遵循 [ServiceConnection 契约](https://developer.android.com/reference/android/content/ServiceConnection)。
+
+每次绑定尝试都负责释放自身连接记录，包括返回 false 或抛出权限异常的情况，遵循 [Context.bindService 契约](https://developer.android.com/reference/android/content/Context#bindService(android.content.Intent,%20android.content.ServiceConnection,%20int))。
 
 绑定逻辑归 Provider 内部，使用主线程串行处理 SDK 绑定与回调；等待在协程中完成。不复用带 IWorker 出生/停止语义的 ServiceBinding，不修改 Worker 管理链。整个进程只有一个当前绑定与一个共享等待结果；多个 CLI 不创建各自的 ServiceConnection。单个 CLI 取消不取消其他会话仍需使用的共享绑定。
 

@@ -1,6 +1,6 @@
 # 容器内核装配
 
-[文档目录](../README.md) · [上游测试接入](../development/upstream-tests.md)
+[文档目录](../README.md) · [上游测试接入](../development/upstream-tests.md) · [术语表](../guide/glossary.md)
 
 **Sentry 使用上游 VFS、cgroupfs、netstack 和 host TTY 装配容器内核；本页说明根挂载、宿主 UDS 身份、虚拟 cgroup、虚拟网卡和真实 PTY 的接入方式。**
 
@@ -17,7 +17,9 @@ flowchart TB
 
 空 tmpfs 是 namespace 的固定底层根，被 appfs 正式根覆盖；`MountNamespace.Root()` 返回顶层 appfs。它没有 rootfs 上层数据、copy-up 或 COW，也不接收 assets 副本。引用由 MountNamespace/Kernel 持有并释放。
 
-装配顺序复用固定[上游 runsc/boot/vfs.go](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/runsc/boot/vfs.go#L687)：创建 namespace，创建断开的 appfs mount，连接到根。PreparedMount 把固定宿主引用直接交给根 inode，没有独立文件进程或挂载 socketpair。原根 readonly、虚拟元数据和运行资源契约继续作用于实际 appfs 根与独立挂载。root mount 通过正常连接计数，不修改 VFS 的私有计数器。
+装配顺序复用固定[上游 runsc/boot/vfs.go](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/runsc/boot/vfs.go#L687)：创建 namespace，创建断开的 appfs mount，连接到根。
+
+PreparedMount 把固定宿主引用直接交给根 inode，没有独立文件进程或挂载 socketpair。原根 readonly、虚拟元数据和运行资源契约继续作用于实际 appfs 根与独立挂载。root mount 通过正常连接计数，不修改 VFS 的私有计数器。
 
 ## 宿主 UDS 的身份
 

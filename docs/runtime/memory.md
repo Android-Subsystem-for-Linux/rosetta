@@ -1,6 +1,6 @@
 # 内存文件与 FD
 
-[文档目录](../README.md)
+[文档目录](../README.md) · [术语表](../guide/glossary.md)
 
 **动态内存文件直接创建普通 memfd，创建失败返回错误；没有普通文件、ashmem 或磁盘后端。**
 

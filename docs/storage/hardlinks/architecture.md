@@ -1,10 +1,12 @@
 # 宿主硬链接兼容（link2symlink）
 
-[文件系统架构](../filesystem/architecture.md) · [桶与并发](locking.md) · [生命周期](lifecycle.md) · [表结构](../metadata/storage.md#file_links)
+[文件系统架构](../filesystem/architecture.md) · [桶与并发](locking.md) · [生命周期](lifecycle.md) · [表结构](../metadata/storage.md#file_links) · [术语表](../../guide/glossary.md)
 
 Android 的 App 数据目录不允许创建真实硬链接；appfs 用 link2symlink（l2s）兼容：把原 inode 移入私有桶目录的固定名字下，每个 guest 名字成为指向它的内部软链接，呈现为原文件。
 
 **App 共享固定 256 个桶。每个桶目录既存放承载对象，也直接充当跨进程锁载体。对象按原 inode 选桶，不按容器、rootfs 或挂载源分区。** 文件呈现对标 PRoot；名字直接指向原 inode，DB 保存对象计数。未完成的跨存储操作由同一 appfs 在访问时收尾，不建立后台恢复服务或永久逐路径账本。
+
+硬链接是多个名字指向同一文件对象。link2symlink（l2s）在内部用软链接组织这些名字，再由 appfs 隐藏内部结构并呈现硬链接语义。
 
 ```mermaid
 flowchart TB

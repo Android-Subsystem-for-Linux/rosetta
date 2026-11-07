@@ -1,55 +1,70 @@
 # 运行容器
 
-[文档目录](../README.md) · [总体架构](../architecture/overview.md) · [构建](../development/building.md)
+[文档目录](../README.md) · [术语](glossary.md) · [排查问题](troubleshooting.md)
 
-本页说明怎样把 Rosetta 装到 Android 设备上，并从 Mac 运行一个 arm64 或 x86_64 的 Linux 程序。
+本页带你从源码构建调试 APK，在 Android 上准备一个 Linux 根目录，再从 Mac 运行程序。所有 shell 示例都在 **Mac 终端、仓库根目录** 执行；只有 `adb shell` 后面的命令在设备上执行。
 
 ```mermaid
 flowchart LR
-    Build["1 构建并安装 APK"] --> Rootfs["2 在设备上准备 rootfs"]
-    Rootfs --> Bundle["3 在 Mac 上写 OCI bundle"]
-    Bundle --> Run["4 runsc run / exec / kill"]
+    Build["构建并安装 App"] --> Files["把 Linux 文件放到设备"]
+    Files --> Config["在 Mac 编写 config.json"]
+    Config --> Run["runsc 启动程序"]
+    Run --> Output["接收输出和退出码"]
 ```
 
 ## 需要什么
 
 | 项目 | 要求 |
 |---|---|
-| 设备 | arm64 Android 8.0（API 26）及以上，4 KiB 内存页。真机或 ARM64 模拟器都能运行；性能只看真机 |
-| 开发机 | macOS 与 adb；完整工具链见[构建](../development/building.md#环境) |
-| 程序 | 调用方事先准备的 Linux rootfs 目录（例如发行版的 arm64 minirootfs），放在设备上 App 能访问的位置 |
+| 设备 | arm64 Android 8.0（API 26）以上，宿主页大小为 4 KiB。支持的环境与已测试范围是两回事，见[验收结果](../results/acceptance.md) |
+| 开发机 | macOS、adb，以及[构建工具链](../development/building.md#环境) |
+| 程序输入 | 你准备的 Linux rootfs，即包含程序及其依赖的根目录；例如有 `/bin/sh` 的 arm64 根目录 |
+
+先选择设备并检查页大小：
+
+```sh
+adb devices -l
+export ANDROID_SERIAL=<设备序列号>
+adb -s "$ANDROID_SERIAL" shell getconf PAGE_SIZE
+```
+
+最后一条需要返回 `4096`。当前不支持 16 KiB 页设备。页大小不是 APK 的 ELF 文件对齐要求，两者不要混淆。
 
 ## 1. 构建与安装
 
+首次获取源码时带上子模块；已有源码可跳过前两条：
+
 ```sh
-git clone --recursive <仓库地址> && cd rosetta
+git clone --recursive <仓库地址>
+cd rosetta
 ./gradlew :app:assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb shell cmd package compile -m speed -f com.github.rosetta.app
+adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s "$ANDROID_SERIAL" shell cmd package compile -m speed -f com.github.rosetta.app
+adb -s "$ANDROID_SERIAL" shell am start -n com.github.rosetta.app/.MainActivity
 (cd core && go build -o ../tests/build/runsc ./cmd/runsc)
 ```
 
-- `cmd package compile` 预先处理 dex；不做的话每个 Worker 进程出生时都要现场处理，原因见[构建](../development/building.md#常用命令)。
-- 安装或覆盖安装会让系统重启应用，**正在运行的容器全部终止**。
-- 首次安装后先打开一次 App 主界面。部分 ROM 在应用打开过之前拒绝从 shell 启动它的前台服务。
-- `runsc` 是 Mac 本机程序，经 adb 连接设备，不推送到设备上。
+安装会重启应用并终止现有容器，先确认没有运行中的工作。首次安装后打开 App，使设备满足正常启动前台服务的条件。
+
+`runsc` 是 **Mac 程序**，通过 adb 连接设备，不需要推送到 Android。`cmd package compile` 请求系统预先处理应用代码，具体效果取决于 ROM 和 APK 类型，见[构建说明](../development/building.md#发布构建)。版本升级不提供数据迁移；需要从空数据部署时，按[设备规则](../development/testing.md#设备规则)操作。
 
 ## 2. 在设备上准备 rootfs
 
-rootfs 是普通目录，框架不安装、补齐或改写其中的程序（见 [rootfs 输入](../runtime/rootfs.md)）。debug 包可以用 `run-as` 以 App 的身份布置到它的私有目录：
+rootfs 是普通目录，不是 APK 运行资源，也不是 OCI 配置。以下示例假定 Mac 上的 `rootfs.tar` 解包后直接得到 `bin/`、`lib/` 等内容，而不是多包一层目录。
 
 ```sh
-adb push rootfs.tar /data/local/tmp/rootfs.tar
-adb shell "run-as com.github.rosetta.app sh -c 'mkdir -p files/rootfs && tar -xf /data/local/tmp/rootfs.tar -C files/rootfs'"
+adb -s "$ANDROID_SERIAL" push rootfs.tar /data/local/tmp/rosetta-rootfs.tar
+adb -s "$ANDROID_SERIAL" shell "run-as com.github.rosetta.app sh -c 'mkdir -p files/rootfs && tar -xf /data/local/tmp/rosetta-rootfs.tar -C files/rootfs'"
+adb -s "$ANDROID_SERIAL" shell rm /data/local/tmp/rosetta-rootfs.tar
 ```
 
-整条命令要作为一个字符串交给 `adb shell`，否则 `&&` 之后的部分会在设备 shell 里以 shell 身份执行。release 包不能 `run-as`，由调用方 App 自己写入 rootfs。
+`run-as` 使文件由调试 App 的身份写入。完整的设备端命令要放在同一个引号内，避免 `&&` 后面的部分换成其他身份执行。release 包不能使用 `run-as`，其文件由调用方 App 准备。
 
-文件的属主、权限位与扩展属性由 appfs 按 guest 语义保存，宿主文件仍归 App 的 UID 所有，见[所有权与权限](../storage/metadata/overview.md)。
+框架不会自动安装或修补 rootfs 中的软件。文件属性如何呈现为 Linux 的 UID/GID，见[文件权限](../storage/metadata/overview.md)。
 
 ## 3. 写 OCI bundle
 
-bundle 是 Mac 上的一个目录，里面只需要 `config.json`。`root.path` 写设备上的路径：
+**bundle** 是 Mac 上的配置目录；**rootfs** 是设备上的程序目录。先创建 `bundle/`，在其中保存以下 `config.json`：
 
 ```json
 {
@@ -68,44 +83,52 @@ bundle 是 Mac 上的一个目录，里面只需要 `config.json`。`root.path` 
 }
 ```
 
-bind 挂载的源路径同样是设备路径。CLI 不把它们解释成 Mac 路径。
+```mermaid
+flowchart LR
+    Bundle["Mac：bundle/config.json"] --> Root["root.path：Android 上的目录"]
+    Root --> Guest["guest 看到的 / 根目录"]
+    Args["process.args：/bin/sh"] --> Guest
+```
+
+示例路径假定 App 位于 Android 主用户（user 0）。其他 Android 用户应填写实际 App 数据目录。`process.args`、`cwd` 和挂载的 `destination` 都是 guest 路径；bind 挂载的 `source` 是 Android 路径。
 
 ## 4. 运行与管理
 
 ```sh
-export ANDROID_SERIAL=<设备序列号>   # 只连了一台设备时可省略
 tests/build/runsc run --bundle ./bundle demo
-tests/build/runsc exec demo -- /bin/ls /
+```
+
+命令等待主进程结束，转发输出，并以程序的退出码退出。这个示例结束后容器会自动删除。
+
+若要使用 `exec`、`pause` 等管理命令，先让主进程持续运行。例如把 `process.args` 改为 rootfs 中可用的长任务，再在另一个 Mac 终端设置同一 `ANDROID_SERIAL`：
+
+```sh
 tests/build/runsc list
-tests/build/runsc kill demo KILL
-tests/build/runsc delete demo
+tests/build/runsc state demo
+tests/build/runsc exec demo -- /bin/ls /
+tests/build/runsc pause demo
+tests/build/runsc resume demo
+tests/build/runsc kill demo TERM
 ```
 
 | 命令 | 作用 |
 |---|---|
-| `run --bundle <目录> <ID>` | 创建并启动容器，转发本机 stdin/stdout/stderr，以 guest 主进程的退出码退出；正常结束后自动删除容器 |
-| `exec <ID> [--] <命令>…` | 在运行中的容器里启动新进程 |
-| `kill [--all] <ID> [信号]` | 发送信号，缺省 SIGTERM；信号名与编号按 Linux 解释 |
-| `state` / `pause` / `resume` / `delete <ID>` | 查询、暂停、恢复、删除 |
-| `list` | 列出容器 |
+| `run --bundle <目录> <ID>` | 创建并运行容器，正常结束后删除本次容器 |
+| `exec <ID> -- <命令>…` | 在仍运行的容器里启动另一进程 |
+| `kill [--all] <ID> [信号]` | 发送信号，缺省为 TERM；使用 Linux 信号名称或编号 |
+| `state` / `pause` / `resume` | 查询状态、暂停、恢复 |
+| `delete <ID>` / `list` | 删除管理记录或枚举容器 |
 
-上游 runsc 的其他全局旗标（如 `-network`）被接受并忽略，只有 `--bundle` 生效。接入流程见 [Mac runsc 接入](../ipc/runsc-grpc.md)。
+本项目的 CLI 提供上述子集；它不代表上游 runsc 的所有全局参数都会生效，见[CLI 契约](../ipc/runsc-grpc.md#命令与路径)。
 
 ## x86_64 程序
 
-把 x86_64 ELF 放进 rootfs 后直接运行，不需要额外配置。Sentry 按 ELF 魔数把它交给 APK 自带的 `/sys/kernel/xta64/loader`：Box64 的兼容层负责装载、动态链接与 libc 等系统库的包装（使用 APK 自带的 arm64 glibc），x64 指令由 shim 翻译执行，见 [Box64](../x64/box64.md)。
+把 x86_64 ELF 放进 rootfs 后，以相同命令运行。Sentry 根据 ELF 格式选择 APK 中的 xta64 加载器；Box64 兼容层负责装载和库接口，shim 翻译 x64 指令。
 
-| 项目 | 说明 |
+| 输入 | 怎么提供 |
 |---|---|
-| 依赖库 | Box64 包装的系统库不需要 x86_64 版本；程序自带或 Box64 不包装的库（例如 libstdc++）放在 rootfs 中，用 `BOX64_LD_LIBRARY_PATH` 指向它们 |
-| Box64 选项 | 在 OCI `process.env` 里照常设置 `BOX64_*`。Sentry 预设 `BOX64_RCFILE`（APK 自带的 box64rc）与 Box64 缓存目录 |
-| 浮点选项 | `BOX64_DYNAREC_FASTNAN`、`BOX64_DYNAREC_FASTROUND` 同时决定 shim 的 SSE 浮点路径，默认与 Box64 相同，见 [x64 前端](../shim/x64.md#x64-sse-浮点)。Box64 dynarec 的其他选项不影响 shim |
+| 被 Box64 包装的系统库 | 使用 APK 提供的 A64 运行库 |
+| 应用自带、未被包装的 x64 库 | 放进 rootfs；必要时在 `process.env` 设置 guest 路径形式的 `BOX64_LD_LIBRARY_PATH` |
+| 浮点选项 | 在 `process.env` 中设置；含义与限制见[x64 浮点](../shim/x64/floating-point.md) |
 
-## 常见问题
-
-| 现象 | 原因与处理 |
-|---|---|
-| 安装新 APK 后容器全部退出 | 包管理器重启了应用；安装前先结束容器 |
-| `runsc` 一直等待前台服务 | 打开一次 App 主界面后重试 |
-| 放在 App `cache/` 下的文件消失 | 设备 `/data` 剩余空间低于约 500 MB 时系统回收应用缓存目录；rootfs 放在 `files/` 下，用 `adb shell df -h /data` 检查空间 |
-| 程序报告 ioctl、TTY 或页大小相关错误 | 属于[已知限制](../architecture/overview.md#已知限制)，宿主错误原样返回 |
+不要把“支持 x64 入口”理解为所有 x64 软件都兼容。先看[指令范围](../shim/x64.md)与[兼容边界](../x64/box64.md)，失败时按[排查流程](troubleshooting.md)收集信息。

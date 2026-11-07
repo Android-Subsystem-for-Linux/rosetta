@@ -1,6 +1,6 @@
 # appfs 属性存储 · DB
 
-[文件系统架构](../filesystem/architecture.md) · [所有权](overview.md) · [生命周期](overview.md#inode-生命周期)
+[文件系统架构](../filesystem/architecture.md) · [所有权](overview.md) · [生命周期](overview.md#inode-生命周期) · [术语表](../../guide/glossary.md)
 
 **filesystem.db 只归 appfs 的属性存储。file_ownership 保存稀疏所有权，file_xattrs 保存已有 guest 属性，file_links 保存共享 l2s 计数；作用域与生命周期分开。**
 

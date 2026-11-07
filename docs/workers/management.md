@@ -1,8 +1,10 @@
 # Supervisor 管理链与身份
 
-[文档目录](../README.md)
+[文档目录](../README.md) · [术语表](../guide/glossary.md)
 
 **Supervisor 是唯一 FGS，使用纯 Kotlin、协程和 Room 管理所有 Worker。workers 的 RunscEdgeProvider 位于同一 `:supervisor` 进程，只通过公开 AIDL 接入。**
+
+FGS 是 Android 前台服务，Room 管理本地 SQLite，AIDL 定义 Binder 接口。Scope 是协程作用域，Job 表示其生命周期；这些对象各自属于一个 Android 进程。
 
 ```mermaid
 flowchart TB
@@ -22,10 +24,10 @@ flowchart TB
 | SupervisorCoordinator | 容器状态、容量、退出回放、删除与统一池压力处理 |
 | WorkerManager | 共同生命周期和组件池；持有各 Worker 的原管理连接；角色初始化通过类型明确的调用者动作注入 |
 | 每容器运行引用 | 一个 sentry；executor 可有多个活跃、清理或空闲实例，使用集合 |
-| RosettaDatabase / WorkerDao | Supervisor公共出生/参数快照与容器关系的原子预留、条件状态更新和FK删除 |
+| RosettaDatabase / WorkerDao | Supervisor 公共出生/参数快照与容器关系的原子预留、条件状态更新和 FK 删除 |
 | RunscEdgeProvider | 框架的[CLI 接入组件](../ipc/runsc-grpc.md)；共享绑定、启动协商、必要重绑与会话，通过公开 AIDL 使用管理服务 |
 
-WorkerManager/Service通过RoleFactoryRegistry查询已缓存Factory，创建一个带Context的Role。框架不强制数据库接口，业务Role可按需要自行使用DB，公共出生/快照由Supervisor的WorkerStore保存。新增角色不复制manager、ServiceConnection、死亡等待或公共存储算法。Supervisor 不加载 Go 或执行端。
+WorkerManager/Service 通过 RoleFactoryRegistry 查询已缓存 Factory，创建一个带 Context 的 Role。框架不强制数据库接口，业务 Role 可按需要自行使用 DB，公共出生/快照由 Supervisor 的 WorkerStore 保存。新增角色不复制 manager、ServiceConnection、死亡等待或公共存储算法。Supervisor 不加载 Go 或执行端。
 
 ```mermaid
 flowchart TB
@@ -67,12 +69,13 @@ flowchart TB
     Children --> Bindings["ServiceBinding 子 Job"]
 ```
 
-
 Coordinator、子绑定组与单条 ServiceBinding 需要独立关闭自己的工作，因此持有显式挂到父 Job 的子 Job；不建立游离根。不同 Android 进程通过原 Binder 管理生命周期，各自的协程树不能跨进程共享 Job。
 
 Provider 与 Supervisor 同进程，但职责和作用域独立。Provider 会话、命令和 stdio 属于 workers 接入对象的进程生命周期树，不访问 Supervisor 的内部 Scope；进程死亡时不保证 finally 执行。绑定、取消与资源边界见[CLI 生命周期](../ipc/runsc-stream.md#作用域与-fd-所有权)。
 
-ON_DESTROY 会取消 lifecycleScope。Service 在交给基类销毁前，以 UNDISPATCHED 进入有界清理段，再用 withContext(NonCancellable + Dispatchers.IO) 执行解绑、关闭和终结。清理与错误处理都在块内完成，不依赖切回已取消父上下文之后的代码；主线程不运行原生/数据库关闭，也不通过 launch(NonCancellable) 建立脱离父树的任务。[Lifecycle scope](https://developer.android.com/reference/androidx/lifecycle/LifecycleOwnerKt)、[取消时清理](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-non-cancellable/)
+ON_DESTROY 会取消 lifecycleScope。Service 在交给基类销毁前，以 UNDISPATCHED 进入有界清理段，再用 withContext(NonCancellable + Dispatchers.IO) 执行解绑、关闭和终结。
+
+清理与错误处理都在块内完成，不依赖切回已取消父上下文之后的代码；主线程不运行原生/数据库关闭，也不通过 launch(NonCancellable) 建立脱离父树的任务。[Lifecycle scope](https://developer.android.com/reference/androidx/lifecycle/LifecycleOwnerKt)、[取消时清理](https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-non-cancellable/)
 
 ```mermaid
 flowchart LR
@@ -104,6 +107,5 @@ WorkerId 表示一次 Android 进程出生，guest PID/task 属于 gVisor。固�
 |---|---|
 | sentry | 本容器子实例申请/退出上报、子实例重要绑定；在同一 Sentry 进程以 appfs 原生 VFS 执行文件操作 |
 | executor | 一次执行资源、原 systrap、控制 D-Bus；执行线程附加过滤 |
-| gpu | 按具体角色功能交付专属资源，复用共同生命周期 |
 
 executor 不接收 ISupervisor、ISentryHost 或 Registry，不自注册；停止只针对原出生实例，不依据它自报的 PID 操作其他进程。普通 UID 的权限共享与 seccomp 边界见[安全模型](../architecture/security.md)。

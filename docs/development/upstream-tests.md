@@ -1,6 +1,6 @@
 # 上游 syscall 测试接入
 
-[文档目录](../README.md) · [内核装配](../runtime/kernel-capabilities.md) · [验收](validation.md)
+[文档目录](../README.md) · [内核装配](../runtime/kernel-capabilities.md) · [验收](validation.md) · [术语表](../guide/glossary.md)
 
 **原版 arm64 ELF、完整活动子项、按上游目标/分片时限执行、最多两个活跃测试 Kernel。缺少夹具必须补齐；真实宿主拒绝与未定位异常保留原始失败。**
 
@@ -8,7 +8,7 @@
 
 ## 超时口径
 
-验收使用同一固定 release 的 `test/syscalls/BUILD` 和 `test/runner/defs.bzl`：显式 `timeout` 优先；未指定时由 `size` 决定，未指定 `size` 时上游 syscall 宏默认 medium。[Bazel的默认映射](https://bazel.build/reference/test-encyclopedia)如下，实际运行若有官方配置覆盖也须冻结并说明来源。
+验收使用同一固定 release 的 `test/syscalls/BUILD` 和 `test/runner/defs.bzl`：显式 `timeout` 优先；未指定时由 `size` 决定，未指定 `size` 时上游 syscall 宏默认 medium。[Bazel 的默认映射](https://bazel.build/reference/test-encyclopedia)如下，实际运行若有官方配置覆盖也须冻结并说明来源。
 
 | timeout | 默认秒数 | 对应 size 的默认值 |
 |---|---:|---|
@@ -19,13 +19,17 @@
 
 时限约束一次上游测试执行。启用分片时每个 shard 分别计时，排队等待尚未运行的 shard 不消耗其运行预算；同 shard 内的全部子项共用该次执行的时限，不能逐子项重置。Kernel 隔离、分片数量和索引算法同样按原声明，不把同一 ELF 的全部 shard 合并成统一 600 秒预算。输入冻结须记录每个目标解析后的 size、timeout、秒数、shard_count、one_sandbox 与来源提交。
 
-原版 ELF 不一定已登记为上游基线目标。找不到对应 `syscall_test` 声明时，报告缺失来源并停止该目标的正式验收，不能擅自套用 medium 或600秒；保留原测试与覆盖，独立运行的结果明确标为补充诊断。本 release 的256个ELF中，251个有声明；`memfd_test`、`sigaltstack_test`、`socket_bind_to_device_test`、`socket_bind_to_device_sequence_test`、`socket_bind_to_device_distribution_test`没有独立声明。这5项仍完整运行，必须显式设置`SUPPLEMENTAL_TIMEOUT`作为补充诊断的操作预算，报告中不记作上游时限验收；不得为它们编造上游默认值。
+原版 ELF 不一定已登记为上游基线目标。找不到对应 `syscall_test` 声明时，报告缺失来源并停止该目标的正式验收，不能擅自套用 medium 或 600 秒；保留原测试与覆盖，独立运行的结果明确标为补充诊断。
 
-`tests/upstream/policy.py`直接读取固定提交的原始BUILD、宏默认值与分片常量，并从Linux测试件的`cc_binary`声明推导完整ELF清单。`fetch_build.sh`用该release指定的Bazel逐项核对systrap/directfs规则与原测试件清单；不修改第三方源码。当前声明目标包含60、300、900、3600秒预算，显式eternal声明优先于medium大小。全部42个多分片目标恢复原4/8分片，未分片目标为一次执行。
+本 release 的 256 个 ELF 中，251 个有声明；`memfd_test`、`sigaltstack_test`、`socket_bind_to_device_test`、`socket_bind_to_device_sequence_test`、`socket_bind_to_device_distribution_test`没有独立声明。这 5 项仍完整运行，必须显式设置`SUPPLEMENTAL_TIMEOUT`作为补充诊断的操作预算，报告中不记作上游时限验收；不得为它们编造上游默认值。
 
-运行前的发现阶段冻结完整原始GTest索引；禁用子项仍占据索引位置，选取上游分片后才排除不执行的body。每次正式分片从获得执行许可开始计时，并在该预算内重新枚举、核对清单、创建与执行容器、收集输出及回收。隔离目标的同一分片内按原Go运行器顺序执行子项；最多两个分片并发，排队不消耗预算。
+`tests/upstream/policy.py`直接读取固定提交的原始 BUILD、宏默认值与分片常量，并从 Linux 测试件的`cc_binary`声明推导完整 ELF 清单。`fetch_build.sh`用该 release 指定的 Bazel 逐项核对 systrap/directfs 规则与原测试件清单；不修改第三方源码。当前声明目标包含 60、300、900、3600 秒预算，显式 eternal 声明优先于 medium 大小。全部 42 个多分片目标恢复原 4/8 分片，未分片目标为一次执行。
 
-`freeze.json`冻结源码指纹和每目标策略，`logs/<target>/plan.json`冻结原枚举及各分片清单，每个分片结果保留实际开始时间、截止时间、预算和覆盖。`compare.py`核对两轮证据、完整原ELF清单、安装身份及历史通过集合，要求两轮原 ELF 与 rootfs 输入指纹一致，并通过强制的`--reference-run`逐target、shard、GTest body检查零回退；body通过集合为`completed-failed`，参考中已通过但本轮未计划执行的覆盖也判失败。它拒绝旧统一600秒结果、缺失目标或分片、重置预算或被覆盖的上游配置。`TEST_TIMEOUT`不能覆盖上游策略。历史成绩保留原始计时口径，不能仅改报告字段冒充新验收。
+运行前的发现阶段冻结完整原始 GTest 索引；禁用子项仍占据索引位置，选取上游分片后才排除不执行的 body。每次正式分片从获得执行许可开始计时，并在该预算内重新枚举、核对清单、创建与执行容器、收集输出及回收。隔离目标的同一分片内按原 Go 运行器顺序执行子项；最多两个分片并发，排队不消耗预算。
+
+`freeze.json`冻结源码指纹和每目标策略，`logs/<target>/plan.json`冻结原枚举及各分片清单，每个分片结果保留实际开始时间、截止时间、预算和覆盖。`compare.py`核对两轮证据、完整原 ELF 清单、安装身份及历史通过集合，要求两轮原 ELF 与 rootfs 输入指纹一致，并通过强制的`--reference-run`逐 target、shard、GTest body 检查零回退；body 通过集合为`completed-failed`，参考中已通过但本轮未计划执行的覆盖也判失败。
+
+它拒绝旧统一 600 秒结果、缺失目标或分片、重置预算或被覆盖的上游配置。`TEST_TIMEOUT`不能覆盖上游策略。历史成绩保留原始计时口径，不能仅改报告字段冒充新验收。
 
 ## x86_64 诊断
 
@@ -74,27 +78,27 @@ flowchart TB
 
 | 验证对象 | 入口与约束 |
 |---|---|
-| 上游声明隔离的目标 | `cgroup_test`、`proc_isolated_test`、`socket_inet_loopback_isolated_test`；按原声明每子项新Kernel，Jobs2 |
+| 上游声明隔离的目标 | `cgroup_test`、`proc_isolated_test`、`socket_inet_loopback_isolated_test`；按原声明每子项新 Kernel，Jobs2 |
 | 外部宿主夹具 | 原 PTY/UDS/FIFO 测试继续在 App 域运行，复用同一份通用 guest 执行逻辑 |
-| 其余上游目标 | 继续由Mac CLI执行；全部分片数来自固定release配置 |
+| 其余上游目标 | 继续由 Mac CLI 执行；全部分片数来自固定 release 配置 |
 | Mac CLI | API26/API36 原产品集成测试；增加连续命令验证，单独报告启动成本 |
 
-验收按[上游超时口径](upstream-tests.md#超时口径)为每次目标/分片执行设置时限；同 shard 内包含每个 Kernel 的创建、运行、输出和删除，不为单个子项重新计时。预算由Mac运行器解析上游后随测试输入传入，Android不另设默认时限。每个分片获得许可时开始计时，同分片内顺序创建和运行隔离子项。
+验收按[上游超时口径](upstream-tests.md#超时口径)为每次目标/分片执行设置时限；同 shard 内包含每个 Kernel 的创建、运行、输出和删除，不为单个子项重新计时。预算由 Mac 运行器解析上游后随测试输入传入，Android 不另设默认时限。每个分片获得许可时开始计时，同分片内顺序创建和运行隔离子项。
 
 ### 实现边界
 
 | 文件范围 | 职责 |
 |---|---|
-| App 的 Android 测试代码 | UpstreamTarget管理分片许可、截止时间与覆盖；UpstreamGuest统一执行和回收，宿主夹具与隔离运行器复用公开AIDL、退出监听与输出管道 |
+| App 的 Android 测试代码 | UpstreamTarget 管理分片许可、截止时间与覆盖；UpstreamGuest 统一执行和回收，宿主夹具与隔离运行器复用公开 AIDL、退出监听与输出管道 |
 | `tests/upstream/case_config.py` 与测试 | 统一选择测试入口、传递既有 OCI、冻结输入、汇总原始结果；保持固定隔离与分片规则 |
 
-运行器使用协程和两个分片许可；每个分片单独启动上游预算，包含清单复核、创建、执行和收尾，取消会关闭本次 FD、删除本次容器并等待收尾。沿用既有OCI输入与公开AIDL。运行器仅存在于测试APK，生产的Go/Rust绑定、RPC、FGS、Worker和构建机制保持原设计。
+运行器使用协程和两个分片许可；每个分片单独启动上游预算，包含清单复核、创建、执行和收尾，取消会关闭本次 FD、删除本次容器并等待收尾。沿用既有 OCI 输入与公开 AIDL。运行器仅存在于测试 APK，生产的 Go/Rust 绑定、RPC、FGS、Worker 和构建机制保持原设计。
 
-CLI超时先发SIGTERM，给现有清理路径一个有界收尾机会，再在确实不退出时SIGKILL；结果仍记超时，收尾时间不能改为测试通过。SIGKILL不能执行CLI的finally，不能保证自动移除adbd中的reverse；回收仅作用于本次拥有的映射，不使用remove-all。
+CLI 超时先发 SIGTERM，给现有清理路径一个有界收尾机会，再在确实不退出时 SIGKILL；结果仍记超时，收尾时间不能改为测试通过。SIGKILL 不能执行 CLI 的 finally，不能保证自动移除 adbd 中的 reverse；回收仅作用于本次拥有的映射，不使用 remove-all。
 
 外部夹具和隔离阶段先完成，再启动 CLI 阶段；运行中的容器之间不插入 instrumentation。原始 ELF、参数、子项、跳过规则和参考输出保持上游。
 
-测试绑定Supervisor前，按App正常入口显式启动既定前台服务，再以普通绑定取得公开AIDL。服务的started生命周期覆盖不同测试类之间的解绑与重绑，避免仅靠自动绑定创建的服务在前一类结束时销毁。测试结束释放自己的绑定，前台服务仍沿用产品生命周期；不改变Worker启动方式或系统后台策略。
+测试绑定 Supervisor 前，按 App 正常入口显式启动既定前台服务，再以普通绑定取得公开 AIDL。服务的 started 生命周期覆盖不同测试类之间的解绑与重绑，避免仅靠自动绑定创建的服务在前一类结束时销毁。测试结束释放自己的绑定，前台服务仍沿用产品生命周期；不改变 Worker 启动方式或系统后台策略。
 
 ## 子项隔离与分片
 
@@ -106,7 +110,7 @@ CLI超时先发SIGTERM，给现有清理路径一个有界收尾机会，再在�
 | socket_stress | 上游 most_shards=8；按原索引算法分成 8 组，每组新 Kernel，组内保持上游同 sandbox 行为 |
 | host_pty、mount、socket_bind_to_device、socket_bind_to_device_sequence、sigstop、socket_bind_to_device_distribution | 保持原 ELF 的整目标运行；不拆 distribution 的 16 项来代替吞吐优化 |
 
-外部夹具与隔离目标先在一次instrumentation中运行，各目标最多两个分片并发；同分片内不并发隔离子项。其余目标由CLI的统一Jobs2队列调度全部上游分片。验收按[超时口径](#超时口径)对每次上游测试执行计时，同 shard 的子项不能逐个重置预算。超时记录正在运行与尚未执行的子项；枚举失败、过滤零匹配或不完整覆盖均不能记 PASS。
+外部夹具与隔离目标先在一次 instrumentation 中运行，各目标最多两个分片并发；同分片内不并发隔离子项。其余目标由 CLI 的统一 Jobs2 队列调度全部上游分片。验收按[超时口径](#超时口径)对每次上游测试执行计时，同 shard 的子项不能逐个重置预算。超时记录正在运行与尚未执行的子项；枚举失败、过滤零匹配或不完整覆盖均不能记 PASS。
 
 stdout/stderr 分开保存，防止混流打断 GTest 标记。固定 arm64 ELF 明确未链接测试项时，仍执行原入口并单列 `empty_compiled_target`，原 rc=0 不代表相应 x86 能力可用；不使用按目标名称设置的通过名单。原测试在最后一个 body 主动成功退出时，保存启动标记与进程退出结果；前面的子项必须有结束标记，断言失败仍判失败。
 
@@ -127,7 +131,7 @@ stdout/stderr 分开保存，防止混流打断 GTest 标记。固定 arm64 ELF 
 | socket_inet_loopback_isolated_test | 按 one_sandbox=False 完整运行 166 项；隔离固定端口/连接状态后再判断双栈错误 |
 | socket_stress_test | 按上游 8 shard 完整覆盖 33 项，再定位残留端口释放/复用/TIME_WAIT 异常；不修改原 ELF 或端口测试逻辑 |
 | sigstop_test | 完整 5 项；第四项单独与整目标对照，观察 100 线程 × 10 次 fork 的进度、等待、进程/内存与信号状态；区分竞态、等待逻辑和吞吐 |
-| socket_bind_to_device_distribution_test | 原16项、每项原10000次工作量、单Kernel，保持TCP/UDP分布与内容检查；该ELF无独立 `syscall_test` 声明，结果仅作补充诊断，不套用600秒作为上游验收要求 |
+| socket_bind_to_device_distribution_test | 原 16 项、每项原 10000 次工作量、单 Kernel，保持 TCP/UDP 分布与内容检查；该 ELF 无独立 `syscall_test` 声明，结果仅作补充诊断，不套用 600 秒作为上游验收要求 |
 
 UDS connect 由 Sentry 内 appfs 直接连接固定宿主 socket，真实调用使用 App 身份；guest UID/GID 仍用于 VFS 授权，不作为宿主切换凭据。接入细节见[内核装配](../runtime/kernel-capabilities.md#宿主-uds-的身份)。Native helper 失败与 guest 失败分开记录，均不得当作通过。
 
@@ -153,4 +157,4 @@ flowchart TB
 | `app/src/androidTest/.../UpstreamHostFixtureTest.kt` | App 域里的外部夹具(PTY、UDS、connector、FIFO) |
 | [内核装配](../runtime/kernel-capabilities.md) | root mount、虚拟 cgroup/NIC 与 connect 的扩展接缝 |
 
-48 TiB `MAP_FIXED` 不支持、实验 io_uring/nftables 关闭、TTY 不降级,这些目标保留真实失败。
+48 TiB `MAP_FIXED` 不支持、实验 io_uring/nftables 关闭、TTY 不降级，这些目标保留真实失败。

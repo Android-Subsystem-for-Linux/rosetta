@@ -1,6 +1,6 @@
 # Executor 引导消息
 
-[文档目录](../README.md) · [生成](../development/protobuf.md) · [原生调用边界](native-bindings.md)
+[文档目录](../README.md) · [生成](../development/protobuf.md) · [原生调用边界](native-bindings.md) · [术语表](../guide/glossary.md)
 
 **引导配置和就绪结果各只有一份 proto 定义。Go、Kotlin、Rust 使用生成类型，没有手写字段镜像。FD 与 Binder 代理由原接口交付。**
 

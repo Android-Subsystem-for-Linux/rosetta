@@ -1,6 +1,6 @@
 # Box64 官方测试
 
-[验收契约](validation.md) · [Box64](../x64/box64.md) · [验收结果](../results/acceptance.md#box64-官方测试)
+[验收契约](validation.md) · [Box64](../x64/box64.md) · [验收结果](../results/acceptance.md#box64-官方测试) · [术语表](../guide/glossary.md)
 
 **x64 用 Box64 官方测试集验收；gVisor x64 只保留主动诊断能力。**
 
@@ -19,19 +19,19 @@ flowchart TB
 
 | 项目 | 契约 |
 |---|---|
-| 变体 | 产品是 Linux ARM64/glibc Box64，选上游非 Android 的 x64 分支；不因宿主是 Android 而换成 bionic 的 `_android` 测试件 |
+| 变体 | xta64 兼容层按 Linux ARM64/glibc 构建，选上游非 Android 的 x64 分支；不因宿主是 Android 而换成 bionic 的 `_android` 测试件 |
 | 集合 | 34 项：32 个启用的编号测试、xsave_xrstor、mmx；test14/AppImage 是上游已注释项，BOX32 未接入 |
 | 覆盖 | 启动与 syscall、参数、整数/浮点/SIMD、线程/TLS、fork、信号/longjmp、上下文、装载、锁、页边界 |
 | 输入 | 原 ELF、测试库及参考文本；不改测试体、输出或按失败删项 |
 | 参数 | 保留原参数与各项 FASTROUND、FASTNAN、SYNC_ROUNDING、AVX、X87DOUBLE 等设置；库路径映射到测试输入目录 |
 | 判定 | BOX64_LOG=0、BOX64_NOBANNER=1；退出码为 0，stdout 按上游规则与参考文件一致；stderr 独立保存 |
-| 执行链 | 同一冻结 APK、runsc、Box64 与输入，经现有 binfmt 和执行端实际执行；运行资源只来自 APK assets API |
+| 执行链 | 同一冻结 APK、runsc、xta64 与输入，经现有 binfmt 和执行端实际执行；运行资源只来自 APK assets API |
 
 `third_party/box64` 是官方仓库的只读子模块，提交必须与产品 `REVISION` 中的源码版本一致。测试入口让 CMake 直接求值上游测试声明（包括条件、扩展测试与环境变量），由原版 `runTest.cmake` 执行退出码和逐字节输出判定，不手工维护第二份清单，不编译另一份 Box64。原生 DBT 探针、性能跑分和 ARM64 baseline 均不能折算为这 34 项通过。
 
 ## 运行
 
-需要 Python 3.9 及以上、CMake/CTest 3.22 及以上、adb、已安装产品与 Mac runsc。子模块的原测试 ELF 和 `x64lib` 是普通 rootfs 输入；Box64 本体与原生运行库仍来自已安装 APK。入口核对实际安装 APK 内的全部 xta64 资源与仓库资源一致，并保留 APK 副本和 SHA-256。
+需要 Python 3.9 及以上、CMake/CTest 3.22 及以上、adb、已安装产品与 Mac runsc。子模块的原测试 ELF 和 `x64lib` 是普通 rootfs 输入；xta64 loader 与 A64 运行库来自已安装 APK。入口核对实际安装 APK 内的全部 xta64 资源与仓库资源一致，并记录 SHA-256；核对期间会在结果目录生成 `installed.apk` 临时副本。实验结论固定后删除该副本，报告只保留文本证据和指纹。
 
 入口先正常打开已安装 App 的主界面并保持前台（原因见[测试](testing.md#设备规则)），不修改电源策略。
 

@@ -1,6 +1,6 @@
 # xta64 与跨 ISA 调用
 
-[shim 概览](overview.md) · [代码生成](codegen.md) · [x64 前端](x64.md) · [精确恢复](recovery.md) · [运行时](hosted.md) · [xta64](xta64.md) · [分层成本](../results/shim.md)
+[shim 概览](overview.md) · [代码生成](codegen.md) · [x64 前端](x64.md) · [精确恢复](recovery.md) · [运行时](hosted.md) · [xta64](xta64.md) · [分层成本](../results/shim.md) · [术语表](../guide/glossary.md)
 
 x64 程序经 xta64 运行：Box64 的装载器、动态链接、wrapping、ABI、回调、信号与线程实现保持原样，所有 x64 与 A64 指令都由 shim 执行。本页说明两种 ISA 如何在同一原生调用内切换，以及 Box64 判为简单的 wrapper 如何被直接调用。构成与能力边界见 [shim 概览](overview.md#xta64-与-isa-切换)。
 
@@ -10,10 +10,10 @@ xta64 由 Box64 兼容层和 `src/gate.c` 组成。Box64 的 `mainobj` 保留 EL
 
 | 阶段 | 当前实现 |
 |---|---|
-| 进入 x64 | A64 `HLT #0x724` 是切换出口，`x0` 是 guest `x64emu_t*`，`x1` 是 bridge 登记，`x2` 是 Box64 的 x64 代码生成选项（见 [SSE 浮点](x64.md#x64-sse-浮点)）；按 bindgen 布局读取状态，Frame 保存当前 A64 gate 的 PC、SP、TLS、PSTATE 后切换 ISA |
+| 进入 x64 | A64 `HLT #0x724` 是切换出口，`x0` 是 guest `x64emu_t*`，`x1` 是 bridge 登记，`x2` 是 Box64 的 x64 代码生成选项（见 [SSE 浮点](x64/floating-point.md#x64-sse-浮点)）；按 bindgen 布局读取状态，Frame 保存当前 A64 gate 的 PC、SP、TLS、PSTATE 后切换 ISA |
 | x64 syscall | 以 `Xta64Event::Syscall` 写回 `x64emu_t`，恢复 A64 gate，C 调用 Box64 的 `EmuX64Syscall`；不经过 shim 的 Rust syscall 表 |
 | INT3/bridge | 已登记的简单 wrapper 由 shim 直接调用 A64 目标，见下文 [bridge 直接调用](#bridge-直接调用)；其余以 `Breakpoint` 返回，C 调用 Box64 `EmuInt3`。wrapped A64 函数和回调都在同一 executor 内经 A64 前端执行 |
-| 软件异常 | `#GP/#DE/FP` 和未实现指令作为事件返回给 Box64 的 `EmitSignal`/`UnimpOpcode`；当前 Context 不完成，保留 token 继续执行 A64。运行期数据地址不检查，见[代码生成](x64.md#x64-部分寄存器与整数)，因此没有 `#SS` 事件 |
+| 软件异常 | `#GP/#DE/FP` 和未实现指令作为事件返回给 Box64 的 `EmitSignal`/`UnimpOpcode`；当前 Context 不完成，保留 token 继续执行 A64。运行期数据地址不检查，见[访存与地址检查](codegen.md#访存)，因此没有 `#SS` 事件 |
 | 真实故障 | 原生取指/访存故障先 `Context.complete(Stop::Fault)` 交 Sentry，随后以 `Retry` 返回 gate；合法映射重试与 Box64 原生信号 handler 分开处理 |
 | 返回 | 写回 `x64emu_t` 的架构状态，恢复 A64 gate 现场，以 `x0/x1` 返回事件；A64 的被调用方保存寄存器由 gate 的汇编 prologue/epilogue 保存 |
 
@@ -59,10 +59,10 @@ sequenceDiagram
     participant F as A64 目标（生成码）
     participant R as shim_bridge（返回）
     X->>C: CALL bridge，INT3 出口经 Frame.bridge
-    C->>C: 核对签名与 wrapper 登记，x64 现场存入 A64 栈上的记录
-    C->>F: x0..x5 = RDI..R9，LR = 返回点，查 A64 跳转表
-    F->>R: RET 到 HLT #0x725，经 Frame.bridge
-    R->>R: 从记录恢复 x64，RAX/RDX = x0/x1
+    C->>C: 核对 bridge，将 x64 现场记入 A64 栈
+    C->>F: 转换参数、设置 LR、查 A64 跳转表
+    F->>R: RET 到 HLT #0x725
+    R->>R: 恢复 x64，转换返回值
     R->>X: 从 bridge 的 RET（C3）继续
 ```
 
@@ -77,4 +77,4 @@ sequenceDiagram
 
 longjmp 越过直接调用时，记录随 A64 栈帧一起被丢弃；guest 改写自己栈上的记录只影响自身。
 
-成本（真机 951bc1ce0622、c0、release，LuaJIT x64 binary-trees 16）：通用 gate 下切换路径约占 35%（`x64emu_t` 整块读 7.7%、写 3.6%、转换与入退场其余部分），29M 次 bridge 中 memset 一项占 99.99%。直接调用后同一程序 30.5 s → 16.9 s，两段 bridge 汇编合计约 9%（约 55 ns/次），其余为生成码。
+完整程序的当前性能见[执行成本](../results/shim.md)。

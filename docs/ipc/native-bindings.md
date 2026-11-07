@@ -1,6 +1,6 @@
 # Kotlin ↔ Go 参数边界
 
-[文档目录](../README.md) · [Binder](binder.md) · [Protobuf 生成](../development/protobuf.md)
+[文档目录](../README.md) · [Binder](binder.md) · [Protobuf 生成](../development/protobuf.md) · [术语表](../guide/glossary.md)
 
 **普通调用直接传明确类型；集合与跨 Go/Kotlin/Rust 的结构使用同源 Protobuf。OCI 输入、数据库参数持久化继续使用 JSON。**
 
