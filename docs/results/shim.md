@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [测量方法](../development/performance.md) · [文件操作成本](filesystem.md) · [术语表](../guide/glossary.md)
 
-在下面三个 LuaJIT 负载中，shim A64 用时为原生的 **1.45–1.61 倍**，shim x64 为同机原版 Box64 的 **1.11–1.86 倍**。这是 release 独立 Hosted 路径的结果，不能代表 APK 启动、所有程序或纯翻译器成本。
+在下面三个 LuaJIT 负载中，shim A64 用时为原生的 **1.47–1.59 倍**，shim x64 为同机原版 Box64 的 **1.13–1.85 倍**；一次 getpid 往返 shim A64 为 1.74 µs，原生为 0.13 µs。这是 release 独立 Hosted 路径的结果，不能代表 APK 启动、所有程序或纯翻译器成本。
 
 ```mermaid
 flowchart LR
@@ -18,17 +18,17 @@ flowchart LR
 
 ## 普通程序
 
-条件：真机 951bc1ce0622，`c0`（两颗 A78），源码 `c7ec5b6`，release（独立 Hosted 驱动与执行器，不是 APK）；A64 原生与原版 Box64 在 adb shell 中以 `taskset c0` 直接运行同一 LuaJIT 与 glibc 输入，shim 经 Go Sentry/appfs 运行同一 ELF。
+条件：真机 951bc1ce0622，`c0`（两颗 A78），源码 `fdcd695`，release（独立 Hosted 驱动与执行器，不是 APK）；A64 原生与原版 Box64 在 adb shell 中以 `taskset c0` 直接运行同一 LuaJIT 与 glibc 输入，shim 经 Go Sentry/appfs 运行同一 ELF。
 
-固定三轮按轮反转先后顺序，36 次执行全部退出 0、标准输出与参考逐字节一致；取三轮中位数。原版 Box64 与原生侧计时含进程启动，shim 侧为 Hosted 驱动记录的 guest 运行时间。参考执行的启动异常见[覆盖缺口](#覆盖缺口)。
+固定三轮，36 次执行全部退出 0、标准输出与参考逐字节一致；取三轮中位数。原版 Box64 与原生侧计时含进程启动，shim 侧为 Hosted 驱动记录的 guest 运行时间。参考执行的启动异常见[覆盖缺口](#覆盖缺口)。
 
 | 程序（LuaJIT） | A64 原生 | shim A64 | 原版 Box64 | shim x64 | shim A64 / 原生 | shim x64 / Box64 |
 |---|---:|---:|---:|---:|---:|---:|
-| workload.lua | 1.55 s | 2.33 s | 3.41 s | 4.24 s | 1.51× | 1.24× |
-| recursive-fib.lua 40 | 1.39 s | 2.01 s | 4.19 s | 4.66 s | 1.45× | 1.11× |
-| binary-trees.lua 16 | 3.26 s | 5.24 s | 5.80 s | 10.79 s | 1.61× | 1.86× |
+| workload.lua | 1.54 s | 2.34 s | 3.42 s | 4.29 s | 1.51× | 1.26× |
+| recursive-fib.lua 40 | 1.35 s | 1.98 s | 4.11 s | 4.65 s | 1.47× | 1.13× |
+| binary-trees.lua 16 | 3.26 s | 5.19 s | 5.82 s | 10.76 s | 1.59× | 1.85× |
 
-同一程序原版 Box64 对 A64 原生为 1.78–3.02 倍；shim x64 对 A64 原生为 2.74–3.36 倍。四种路径的比较均来自本表相同输入；不混入其他版本的微基准。
+同一程序原版 Box64 对 A64 原生为 1.79–3.04 倍；shim x64 对 A64 原生为 2.78–3.44 倍。四种路径的比较均来自本表相同输入；不混入其他版本的微基准。
 
 ### 归因
 
@@ -43,12 +43,25 @@ flowchart LR
 
 静态指令数与动态耗时不是同一指标；分析还须说明是否覆盖所有 ISA、产物和恢复点。当前文件操作的全进程 CPU 采样见[文件操作成本](filesystem.md#成本在哪里)。
 
+## 系统调用往返
+
+同一份不经 libc 的静态程序分别编成 A64 与 x86_64，每轮连续执行 20 万次 `getpid` 取单次平均，丢弃首轮，取后五轮中位数；条件与上表相同，各三次执行。原生与原版 Box64 由宿主内核处理，shim 两列经 systrap 交给 Sentry 处理后返回。
+
+| 路径 | 单次 getpid |
+|---|---:|
+| A64 原生 | 0.128 µs |
+| shim A64 | 1.74 µs |
+| 原版 Box64 | 0.168 µs |
+| shim x64（xta64） | 2.31 µs |
+
+shim x64 比 shim A64 多约 0.57 µs：每次 SYSCALL 都从 enter 返回 xta64，经 Box64 的 `EmuX64Syscall` 发出 A64 系统调用，再调用 enter 回到 x64（见 [xta64 的执行循环](../shim/xta64.md#xta64-的执行循环)）。其中 x87/MMX 状态的导入导出约 20 ns（以去掉转换的构建对照测得），其余未逐项归因。
+
 ## 覆盖缺口
 
 | 未完成的测量或限制 | 如何理解当前结论 |
 |---|---|
 | 当前 APK 的性能与内存 | 未重测；独立 Hosted 结果不能代替完整产品的启动、PSS 或 Worker 成本 |
-| 当前产物的 DBT 微基准与 syscall 分段 | 未重测；不能沿用旧版本的绝对时间或 CPU 比例 |
+| 当前产物的 DBT 微基准与 syscall 分段 | 只测了 getpid 往返总时间；Sentry、systrap 与切换各段未分别计时，不能沿用旧版本的 CPU 比例 |
 | LuaJIT 的全进程成本归因 | 当前只完成总时间复测；静态指令数不能换算为动态耗时占比 |
 | 原版 Box64 启动可靠性 | 同配置曾有一次 binary-trees 启动退出 139；固定三轮复验全部成功，原因未定位，失败样本未计入时延 |
 | 更多普通程序与并发负载 | 三个程序不能覆盖 shell、编译器、长期服务、fork 密集或映射密集工作负载 |
