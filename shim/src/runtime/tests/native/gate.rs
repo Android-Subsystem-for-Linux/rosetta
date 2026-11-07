@@ -4,6 +4,8 @@ use super::*;
 use crate::xta64::{Xta64Exit, layout::x64emu_s};
 use core::mem::offset_of;
 
+mod repeated;
+
 const HLT_ENTER: u32 = 0xd440_0000 | ((crate::xta64::XTA64_ENTER_HLT as u32) << 5);
 const BRK: u32 = 0xd420_0000;
 const ENTER: u64 = CALLER;

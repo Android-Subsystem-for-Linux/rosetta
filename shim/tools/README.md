@@ -24,6 +24,16 @@ Hosted 需要逐产物分析热点时，用 `cargo build --release --example hos
 
 各指令族的逐词恢复由默认测试覆盖：每个可达原生 PC 注入 BRK 后核对恢复的完整现场，不可达注入点单独计数，不算通过。控制通知与 BRK 使用同一份恢复记录，通知的交付路径只由上表前两项逐 PC 检查。
 
+反复 A64/x64 切换的调用现场验证：
+
+```bash
+bash shim/tools/device-tests.sh SERIAL REPORT MASK --release \
+  runtime::tests::native::gate::repeated::
+```
+
+用例在一次原生调用内重复进入 x64、递增结果并返回，核对 A64 栈和被调用方保存寄存器。
+`--env SHIM_SWITCH_ROUNDS=100000` 可增加工作量供外部采样；用例本身不计时，结果只用于定位切换机制，不能代替普通程序性能。该选项放在测试过滤参数之前。
+
 x64 多核内存序（策略见 [x64 内存序](../../docs/shim/x64/memory.md#x64-内存序)）的默认用例检查 fence 与 LOCK 序列禁止的 MP、LB、SB 结果：
 
 ```bash
