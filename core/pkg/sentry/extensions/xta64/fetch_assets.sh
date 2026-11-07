@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 更新 assets 成品资源：A64 glibc 使用钉死的 Debian 包，xta64 由 Box64 源码与 shim gate 构建。
+# 更新 assets 成品资源：A64 glibc 使用钉死的 Debian 包，xta64 由 Box64 兼容层与 /dev/shim 执行入口构建。
 # 构建前维护工具；不是产品运行时解包入口。
 # 用法: bash fetch_assets.sh [输出目录,默认 core/assets/files/xta64]
 set -euo pipefail

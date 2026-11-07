@@ -31,7 +31,9 @@ fn main() -> Result<()> {
 
 /// xta64 不构建 dynarec，Box64 的 CMake 因而不定义 ARM64，`isSimpleWrapper` 编译为恒 0。
 /// shim 的 bridge 直接调用按 AAPCS64 传参，与 Box64 ARM64 dynarec 的 `call_n` 相同，
-/// 所以用 wrapper.c 的真实编译命令加 `-DARM64` 预处理，取该函数中返回 1 的 wrapper；
+/// 所以用 wrapper.c 的真实编译命令加 `-DARM64` 预处理，取该函数中取值非 0 的 wrapper：
+/// 1 是只有整数/指针参数，其余值另有 XMM 参数或在 XMM0 返回。shim 的 x64 现场把
+/// XMM0–7 留在 V0–V7，AAPCS64 的浮点参数与返回值正好在原位，不需要按取值区分。
 /// 其余条件宏（NOALIGN、STATICBUILD）与 xta64 构建一致，清单中的符号都已定义。
 fn wrappers(commands: &Path, output: &Path) -> Result<()> {
     let preprocessed = preprocess(commands, "/src/wrapped/generated/wrapper.c", &["-DARM64"])?;
@@ -40,17 +42,22 @@ fn wrappers(commands: &Path, output: &Path) -> Result<()> {
         .context("wrapper.c 中没有 isSimpleWrapper")?;
     let body = &preprocessed[start..];
     let body = &body[..body.find("\n}").context("isSimpleWrapper 没有结束")?];
-    let names: Vec<&str> = body
-        .lines()
-        .filter_map(|line| {
-            line.trim()
-                .strip_prefix("if (fun == &")?
-                .strip_suffix(") return 1;")
-        })
-        .collect();
+    let mut names = Vec::new();
+    for line in body.lines() {
+        let Some(rest) = line.trim().strip_prefix("if (fun == &") else {
+            continue;
+        };
+        let (name, value) = rest
+            .split_once(") return ")
+            .and_then(|(name, value)| Some((name, value.strip_suffix(';')?.parse::<i32>().ok()?)))
+            .with_context(|| format!("无法解析 isSimpleWrapper 的分支: {line}"))?;
+        if value != 0 {
+            names.push(name);
+        }
+    }
     ensure!(
         !names.is_empty(),
-        "isSimpleWrapper 中没有取值为 1 的 wrapper"
+        "isSimpleWrapper 中没有可直接调用的 wrapper"
     );
     let mut text = String::from(
         "/* 由 shim/tools/xta64-bindings 按 xta64 构建的 wrapper.c 编译命令加 ARM64 生成，不要手改。 */\n\

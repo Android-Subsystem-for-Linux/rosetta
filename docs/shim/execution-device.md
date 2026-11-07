@@ -69,14 +69,14 @@ enter 是 AAPCS64 函数 `ExecutionEvent enter(const ExecutionStateView* state)`
 
 ## 直接调用 A64 函数
 
-调用方可以在 `bridge_cache` 中登记“x64 INT3 地址 → A64 函数 → x64 续点”。x64 执行到已登记的 INT3 时，shim 不返回，而是按 SysV x64 → AAPCS64 的整数/指针约定调用该函数：RDI、RSI、RDX、RCX、R8、R9 对应 x0–x5，返回值 x0/x1 写入 RAX/RDX，然后从续点继续。目标函数可以进行系统调用或再次调用 enter；外层现场保存在 A64 栈上，返回时恢复。
+调用方可以在 `bridge_cache` 中登记“x64 INT3 地址 → A64 函数 → x64 续点”。x64 执行到已登记的 INT3 时，shim 不返回，而是按 AAPCS64 调用该函数：整数/指针参数 RDI、RSI、RDX、RCX、R8、R9 对应 x0–x5，浮点参数 XMM0–7 就是 V0–V7（x64 的 XMM0–15 驻留在原生 V0–15）；返回后 x0/x1 写入 RAX/RDX，浮点返回值已在 XMM0，然后从续点继续。目标函数可以进行系统调用或再次调用 enter；外层现场保存在 A64 栈上，返回时恢复。
 
 | 规则 | 内容 |
 |---|---|
 | 槽位 | `EXECUTION_BRIDGE_SLOTS` 个，从 `(pc >> 2) & (SLOTS - 1)` 起线性探测至多 `EXECUTION_BRIDGE_PROBES` 项；`pc = 0` 表示空槽 |
 | 发布 | 先写 `target`、`continuation`，再以 release 存储写 `pc`；shim 以 acquire 读取 |
 | 失效 | 目标函数或 INT3 地址失效前清除对应条目；未命中时照常返回 `Breakpoint` |
-| 签名 | 只登记符合上述整数/指针约定的函数；其他签名由调用方处理 `Breakpoint` |
+| 签名 | 只登记全部参数都在寄存器中、返回值在 RAX/RDX 或 XMM0 的函数；可变参数、栈上参数、结构体与 x87 返回值由调用方处理 `Breakpoint`。浮点返回时 RAX/RDX 取 x0/x1 的任意值，SysV 中它们由调用方保存 |
 
 ## 实现位置
 

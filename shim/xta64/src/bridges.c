@@ -2,7 +2,9 @@
 // wrapper，dynarec 在 bridge 处直接调用目标函数（call_n）；这里在 INT3 慢路径首次遇到
 // bridge 时把“INT3 地址 → A64 目标、bridge 的 RET”登记给 shim，之后 shim 直接调用。
 // shim 只认登记的条目，不解析 bridge 的私有布局。
+#include <pthread.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include "bridge.h"
 #include "tools/bridge_private.h"
 #include "debug.h"
@@ -14,12 +16,34 @@
 ExecutionBridgeCache xta64_bridge_cache;
 
 // 本构建不定义 ARM64，Box64 自身的 isSimpleWrapper 恒为 0；清单由 ARM64 的定义生成。
-static int simple_wrapper(wrapper_t wrapper)
-{
-#define XTA64_SIMPLE(name) if (wrapper == &name) return 1;
+// 不能登记的 bridge 每次调用都经 INT3 慢路径来到这里，清单有两千多项，按地址排序后
+// 二分查找，不逐项比较。
+static wrapper_t simple_wrappers[] = {
+#define XTA64_SIMPLE(name) &name,
     XTA64_SIMPLE_WRAPPERS(XTA64_SIMPLE)
 #undef XTA64_SIMPLE
-    return 0;
+};
+static pthread_once_t simple_wrappers_sorted = PTHREAD_ONCE_INIT;
+
+static int compare_wrappers(const void* left, const void* right)
+{
+    uintptr_t a = (uintptr_t)*(const wrapper_t*)left;
+    uintptr_t b = (uintptr_t)*(const wrapper_t*)right;
+    return (a > b) - (a < b);
+}
+
+static void sort_simple_wrappers(void)
+{
+    qsort(simple_wrappers, sizeof(simple_wrappers) / sizeof(*simple_wrappers),
+          sizeof(*simple_wrappers), compare_wrappers);
+}
+
+static int simple_wrapper(wrapper_t wrapper)
+{
+    pthread_once(&simple_wrappers_sorted, sort_simple_wrappers);
+    return bsearch(&wrapper, simple_wrappers, sizeof(simple_wrappers) / sizeof(*simple_wrappers),
+                   sizeof(*simple_wrappers), compare_wrappers)
+           != NULL;
 }
 
 // R_RIP 已越过 INT3。与 Box64 dynarec 选择 call_n 的条件相同，调用日志打开时不登记，

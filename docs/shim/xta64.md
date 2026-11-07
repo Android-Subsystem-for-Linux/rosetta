@@ -73,7 +73,7 @@ x64 只能经 enter 进入，所以 Hosted 在编译入口时按映像配置选�
 
 ## bridge 直接调用
 
-Box64 ARM64 dynarec 对 `isSimpleWrapper(w) == 1` 的 bridge 不调用 wrapper，而是按 AAPCS64 直接调用目标函数（`call_n`）。xta64 把这类 bridge 登记到[公开的直接调用缓存](execution-device.md#直接调用-a64-函数)，shim 在 x64 INT3 出口命中缓存时做同样的事：
+Box64 ARM64 dynarec 对 `isSimpleWrapper(w)` 非 0 的 bridge 不调用 wrapper，而是按 AAPCS64 直接调用目标函数（`call_n`；取值 1 只有整数/指针参数，其余取值另有 XMM 参数或在 XMM0 返回）。xta64 把这类 bridge 登记到[公开的直接调用缓存](execution-device.md#直接调用-a64-函数)，shim 在 x64 INT3 出口命中缓存时做同样的事：
 
 ```mermaid
 sequenceDiagram
@@ -91,7 +91,7 @@ sequenceDiagram
 
 | 环节 | 做法 |
 |---|---|
-| 登记 | xta64 在 INT3 慢路径首次遇到 bridge 时，按 Box64 ARM64 的 `isSimpleWrapper` 清单判断 wrapper，可直接调用的登记“INT3 地址 → 目标函数 → bridge 的 RET”。xta64 不构建 dynarec，Box64 CMake 不定义 `ARM64`，清单由 `xta64-bindings wrappers` 按 wrapper.c 的实际编译命令加 `-DARM64` 预处理得到。调用日志打开时不登记，与 Box64 相同；卸载库的 `FreeBridge` 先清空缓存 |
+| 登记 | xta64 在 INT3 慢路径首次遇到 bridge 时，按 Box64 ARM64 的 `isSimpleWrapper` 清单判断 wrapper，可直接调用的登记“INT3 地址 → 目标函数 → bridge 的 RET”。清单两千多项按地址排序后二分查找：不能登记的 bridge 每次调用都经过这里。xta64 不构建 dynarec，Box64 CMake 不定义 `ARM64`，清单由 `xta64-bindings wrappers` 按 wrapper.c 的实际编译命令加 `-DARM64` 预处理得到。调用日志打开时不登记，与 Box64 相同；卸载库的 `FreeBridge` 先清空缓存 |
 | 调用 | 记录（544 字节，`ExecutionBridgeRecord`）放在调用方 SP 之下，保存 SysV 被调用方保存的 GPR（RBX、RSP、RBP、R12–R15）、RFLAGS、FPCR/FPSR 与 FS/GS。SysV 的 XMM/YMM 全部由调用方保存，记录不保存向量寄存器。与 `call_n` 相同把 RSP/RBP/RIP 写回公开寄存器，回调经 `RunFunctionWithEmu` 使用它们 |
 | A64 期间 | A64 x19–x22 按 AAPCS64 由被调用方保持，正是 x64 的延迟标志记录。外层调用（`Frame.execution` 与 x87/MXCSR）留在 Frame，A64 Frame 的 `execution.state.registers` 非零即表示它仍在；只有它即将丢失时才存入记录：Context 交回 Sentry（Sentry 只保留 A64 架构现场）之前，或嵌套回调的 enter 之前（`Gate::park`） |
 | 返回 | 从记录恢复 x64，RAX/RDX 取 x0/x1，RCX、RSI、RDI、R8–R11 与 `call_n` 相同保持 A64 返回时的值；外层调用已离开 Frame 时才从记录搬回 |
