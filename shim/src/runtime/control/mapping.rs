@@ -4,19 +4,19 @@ use super::pressure::PressureWake;
 use crate::runtime::files::{Table, Update, UpdateError};
 use std::{os::fd::OwnedFd, sync::Arc};
 
-pub(super) struct ExecutorControl {
+pub(super) struct MappingControl {
     mappings: Arc<Table>,
     wake: Arc<PressureWake>,
 }
 
-impl ExecutorControl {
+impl MappingControl {
     pub(super) fn new(mappings: Arc<Table>, wake: Arc<PressureWake>) -> Self {
         Self { mappings, wake }
     }
 }
 
-#[zbus::interface(name = "com.github.rosetta.ExecutorControl")]
-impl ExecutorControl {
+#[zbus::interface(name = "com.github.rosetta.MappingControl")]
+impl MappingControl {
     #[allow(clippy::too_many_arguments)] // 既定 D-Bus 方法固定为七个参数。
     fn files_updated(
         &self,

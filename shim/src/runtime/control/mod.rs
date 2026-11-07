@@ -1,7 +1,7 @@
-//! 既定 ExecutorControl P2P 服务。连接与监测属于同一次服务任务。
+//! executor 的 P2P 控制服务。连接与监测属于同一次服务任务。
 #![forbid(unsafe_code)]
 
-mod interface;
+mod mapping;
 mod pressure;
 
 use super::files::Table;
@@ -50,7 +50,7 @@ impl ControlServer {
         .max_queued(32)
         .serve_at(
             "/com/github/rosetta/Executor",
-            interface::ExecutorControl::new(mappings, wake),
+            mapping::MappingControl::new(mappings, wake),
         )
         .map_err(io::Error::other)?;
         Ok(async move {

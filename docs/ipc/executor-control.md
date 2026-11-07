@@ -1,12 +1,12 @@
-# ExecutorControl
+# 执行端 D-Bus 控制
 
 [文档目录](../README.md) · [映射文件参数](mapping-files.md) · [术语表](../guide/glossary.md)
 
-**同一条预连接 D-Bus P2P 连接承载双向控制：Sentry 调用 FilesUpdated 交付映射资源，执行端反向调用 ResourcePressureChanged 通知进程资源压力。中断和强制终止使用[执行端信号 pipe](executor-signals.md)。**
+同一条预连接 D-Bus P2P 连接承载双向控制：Sentry 通过 MappingControl 的 FilesUpdated 交付映射资源，执行端反向调用 ResourcePressureChanged 通知进程资源压力。中断和强制终止使用[执行端信号 pipe](executor-signals.md)。
 
 ```mermaid
 flowchart LR
-    S["Sentry · Go"] -->|"ExecutorControl.FilesUpdated<br/>导入 / 关联 / 退役"| E["executor · 执行端"]
+    S["Sentry · Go"] -->|"MappingControl.FilesUpdated<br/>导入 / 关联 / 退役"| E["executor · 执行端"]
     E -->|"SentryControl.ResourcePressureChanged<br/>初始快照 / 显著压力变化"| S
     S -->|"成功收件回复"| E
     E -->|"确认文件更新序号"| S
@@ -14,7 +14,7 @@ flowchart LR
 
 | 方向 | 对象路径 | 接口 / 方法 |
 |---|---|---|
-| Sentry → 执行端| `/com/github/rosetta/Executor` | `com.github.rosetta.ExecutorControl.FilesUpdated` |
+| Sentry → 执行端| `/com/github/rosetta/Executor` | `com.github.rosetta.MappingControl.FilesUpdated` |
 | 执行端→ Sentry | `/com/github/rosetta/Sentry` | `com.github.rosetta.SentryControl.ResourcePressureChanged` |
 
 两端复用原 Unix socketpair、EXTERNAL 认证与 UNIX_FD 协商，不依赖总线 daemon。接口生命周期与原控制连接一致，同一 Sentry 内借出/归还不重新 attach。资源压力反馈不会自行删除 Sentry 仍认为存在的 FD 关联。

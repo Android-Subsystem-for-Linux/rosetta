@@ -87,7 +87,7 @@ fn cancelling_blocked_reverse_rpc_closes_connection() {
                     .call_method(
                         None::<&str>,
                         "/com/github/rosetta/Executor",
-                        Some("com.github.rosetta.ExecutorControl"),
+                        Some("com.github.rosetta.MappingControl"),
                         "FilesUpdated",
                         &body,
                     )

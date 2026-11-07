@@ -19,11 +19,11 @@ import (
 )
 
 const (
-	objectPath      = dbus.ObjectPath("/com/github/rosetta/Executor")
-	interfaceName   = "com.github.rosetta.ExecutorControl"
-	callTimeout     = 5 * time.Second
-	sentryPath      = dbus.ObjectPath("/com/github/rosetta/Sentry")
-	sentryInterface = "com.github.rosetta.SentryControl"
+	objectPath       = dbus.ObjectPath("/com/github/rosetta/Executor")
+	mappingInterface = "com.github.rosetta.MappingControl"
+	callTimeout      = 5 * time.Second
+	sentryPath       = dbus.ObjectPath("/com/github/rosetta/Sentry")
+	sentryInterface  = "com.github.rosetta.SentryControl"
 )
 
 type Client struct {
@@ -207,7 +207,7 @@ func (c *Client) FilesUpdated(ctx context.Context, update *files.Update) (uint64
 		Type: dbus.TypeMethodCall,
 		Headers: map[dbus.HeaderField]dbus.Variant{
 			dbus.FieldPath:      dbus.MakeVariant(objectPath),
-			dbus.FieldInterface: dbus.MakeVariant(interfaceName),
+			dbus.FieldInterface: dbus.MakeVariant(mappingInterface),
 			dbus.FieldMember:    dbus.MakeVariant("FilesUpdated"),
 			dbus.FieldSignature: dbus.MakeVariant(dbus.SignatureOf(body...)),
 		},

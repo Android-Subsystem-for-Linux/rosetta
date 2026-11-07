@@ -1,6 +1,6 @@
 # 映射文件与 FD 关联
 
-[文档目录](../README.md) · [ExecutorControl](executor-control.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [映射控制](executor-control.md) · [术语表](../guide/glossary.md)
 
 Sentry 和 executor 位于不同进程，映射文件前需要关联两边的文件句柄。协议复用上游 File/DataFD 的引用约定，只交付实际映射需要的资源。
 
@@ -56,7 +56,7 @@ Sentry 维护映射资源与确认状态；executor 维护关联和实际 FD。�
 
 ## FilesUpdated 参数
 
-Sentry → executor，沿用 `/com/github/rosetta/Executor` 的 `com.github.rosetta.ExecutorControl`。
+Sentry → executor，使用 `/com/github/rosetta/Executor` 的 `com.github.rosetta.MappingControl`。
 
 | 输入参数 | 类型 | 含义 |
 |---|---|---|

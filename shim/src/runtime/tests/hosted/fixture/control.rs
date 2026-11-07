@@ -70,7 +70,7 @@ impl Fixture {
                     .call_method(
                         None::<&str>,
                         "/com/github/rosetta/Executor",
-                        Some("com.github.rosetta.ExecutorControl"),
+                        Some("com.github.rosetta.MappingControl"),
                         "FilesUpdated",
                         &body,
                     )

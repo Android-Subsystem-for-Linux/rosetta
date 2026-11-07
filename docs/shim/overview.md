@@ -76,7 +76,7 @@ flowchart LR
 |---|---|
 | `mimalloc` | 全局分配器，宿主与 Android 统一 |
 | `log`、`android_logger` | 执行线程冷路径初始化 Android 日志后端 |
-| `zbus`、`async-io`、`futures-lite` | 执行端控制服务（认证、首报、映射 FD 交付、取消），见 [ExecutorControl](../ipc/executor-control.md) |
+| `zbus`、`async-io`、`futures-lite` | 执行端控制服务（认证、首报、映射 FD 交付、取消），见[执行端 D-Bus 控制](../ipc/executor-control.md) |
 | `uniffi`、`prost` | 向 Worker 的 Kotlin 导出 Executor 对象；引导与回执消息只来自 `proto/` |
 | `libc`、`rustix`、`ndk`、`ndk-sys`、`linux-raw-sys`、`zerocopy` | 原生 API 与布局 |
 | `dynasm`、`yaxpeax-arm`、`yaxpeax-x86` | 机器码汇编与两种 ISA 的解码 |

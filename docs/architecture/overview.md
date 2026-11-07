@@ -83,7 +83,7 @@ guest 的系统调用、需要内核处理的缺页与信号由 Sentry 处理。
 | Kotlin ↔ Go | gomobile;集合类数据用同源 Protobuf 批量传递 | [参数与 FD](../ipc/native-bindings.md) |
 | Kotlin ↔ Rust | UniFFI;引导消息是同源 Protobuf，Context.dataDir 直接传字符串 | [Executor 引导](../ipc/executor-bootstrap.md) |
 | 进程之间 | Binder 传代理和 FD,不传原生堆指针 | [Binder 接口](../ipc/binder.md) |
-| sentry ↔ executor | 上游 systrap 共享内存与 futex;差异部分走 D-Bus | [ExecutorControl](../ipc/executor-control.md)、[映射文件](../ipc/mapping-files.md) |
+| sentry ↔ executor | 上游 systrap 共享内存与 futex;差异部分走 D-Bus | [MappingControl](../ipc/executor-control.md)、[映射文件](../ipc/mapping-files.md) |
 
 Protobuf schema 只在顶层 `proto/` 定义一次,Go、JVM、Rust 都从它生成。见 [Protobuf 生成](../development/protobuf.md)。
 
