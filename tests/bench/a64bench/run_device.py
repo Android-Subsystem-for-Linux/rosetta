@@ -11,7 +11,6 @@ import argparse
 from contextlib import contextmanager
 import hashlib
 import json
-import os
 import subprocess
 import sys
 import time
@@ -45,7 +44,7 @@ class Device:
         return result.stdout
 
     def runsc(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run([str(RUNSC), *args], stdin=subprocess.DEVNULL, env={**os.environ, "ANDROID_SERIAL": self.serial},
+        return subprocess.run([str(RUNSC), "--device", self.serial, *args], stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=900)
 
     def app(self, *args: str) -> str:
@@ -112,7 +111,7 @@ def measure(device: Device, side: str, argv: list[str]) -> list[str]:
         result = device.run("shell", REMOTE_ELF, *argv)
     else:
         with bundle(device, argv) as (ident, local):
-            result = device.runsc("-network", "none", "run", "--bundle", local, ident)
+            result = device.runsc("run", "--bundle", local, ident)
     if result.returncode != 0:
         raise RuntimeError(f"{side} 退出 {result.returncode}: {result.stderr[-2000:]}")
     lines = [line for line in result.stdout.splitlines() if line.startswith('{"suite":"dbt"')]
@@ -124,7 +123,7 @@ def measure(device: Device, side: str, argv: list[str]) -> list[str]:
 def raw(device: Device, argv: list[str]) -> str:
     """在容器内运行任意 a64bench 子命令,原样返回其标准输出。"""
     with bundle(device, argv) as (ident, local):
-        result = device.runsc("-network", "none", "run", "--bundle", local, ident)
+        result = device.runsc("run", "--bundle", local, ident)
     if result.returncode != 0:
         raise RuntimeError(f"guest 退出 {result.returncode}: {result.stderr[-2000:]}")
     return result.stdout

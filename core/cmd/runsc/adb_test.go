@@ -19,9 +19,11 @@ func fixtureADB(t *testing.T, replies ...string) string {
 	}
 	script := `#!/bin/sh
 printf '%s\n' "$*" >> "$ROSETTA_ADB_FIXTURE/calls"
-if [ "$1" = '-s' ]; then shift 2; fi
+serial=${ANDROID_SERIAL:-fixture-device}
+if [ "$1" = '-s' ]; then serial=$2; shift 2; fi
+if [ "$serial" = "$ROSETTA_ADB_REJECT_DEVICE" ]; then printf 'device not found: %s\n' "$serial" >&2; exit 1; fi
 case "$1 $2" in
- 'get-serialno ') printf 'fixture-device\n' ;;
+ 'get-serialno ') printf '%s\n' "$serial" ;;
  'reverse --no-rebind')
   if [ "$ROSETTA_ADB_COLLISION" = 1 ] && [ ! -f "$ROSETTA_ADB_FIXTURE/collision" ]; then
    touch "$ROSETTA_ADB_FIXTURE/collision"; printf 'cannot rebind existing socket\n' >&2; exit 1
@@ -40,6 +42,7 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("ROSETTA_ADB_FIXTURE", directory)
+	t.Setenv("ANDROID_SERIAL", "fixture-device")
 	t.Setenv("PATH", directory+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return log
 }

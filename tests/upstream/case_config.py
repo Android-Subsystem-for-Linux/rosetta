@@ -229,8 +229,7 @@ class Runner:
         (self.output / 'staged-elf.json').write_text(json.dumps(staged, indent=2) + '\n')
 
     def execute_cli(self, command, stdout, stderr, timeout):
-        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
-                              env={**os.environ, 'ANDROID_SERIAL': self.device}) as process:
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr) as process:
             try:
                 return process.wait(timeout=timeout)
             finally:
@@ -258,8 +257,8 @@ class Runner:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired('shard deadline', 0)
-            command = [str(self.repo / 'tests/build/runsc'), '-platform', 'rosetta',
-                       '-network', 'none', 'run', '--bundle', str(bundle), identifier]
+            command = [str(self.repo / 'tests/build/runsc'), '--device', self.device,
+                       'run', '--bundle', str(bundle), identifier]
             with log.open('wb') as stream, (directory / 'stderr.log').open('wb') as errors:
                 rc = self.execute_cli(command, stream, errors,
                                       max(0.001, deadline - time.monotonic()))
@@ -273,7 +272,7 @@ class Runner:
                     for operation in (['kill', '--all', identifier, '9'], ['delete', identifier]):
                         try:
                             self.execute_cli([str(self.repo / 'tests/build/runsc'),
-                                              '-platform', 'rosetta', *operation],
+                                              '--device', self.device, *operation],
                                              stream, subprocess.STDOUT, 20)
                         except subprocess.TimeoutExpired as failure:
                             stream.write(str(failure).encode())

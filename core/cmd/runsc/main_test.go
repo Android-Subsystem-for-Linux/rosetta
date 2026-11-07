@@ -27,7 +27,8 @@ func startEdge(t *testing.T, input []byte, argv []string) (*edge, runscpb.RunscE
 func startEdgeReceipt(t *testing.T, input []byte, argv []string, accepted bool) (*edge, runscpb.RunscEdgeClient, *bytes.Buffer, *bytes.Buffer) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	start, err := parseCommand(argv)
+	command := commandLine{output: io.Discard}
+	start, err := command.parse(argv[1:])
 	if err != nil {
 		t.Fatal(err)
 	}

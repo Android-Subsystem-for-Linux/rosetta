@@ -53,7 +53,7 @@ class RunnerTest(unittest.TestCase):
             self.assertEqual(len(calls), 1)
             command, options = calls[0]
             self.assertEqual(command[0], str(runner.repo / 'tests/build/runsc'))
-            self.assertEqual(options['env']['ANDROID_SERIAL'], runner.device)
+            self.assertEqual(command[1:4], ['--device', runner.device, 'run'])
             self.assertEqual(options['stdin'], subprocess.DEVNULL)
             bundle = Path(command[command.index('--bundle') + 1])
             self.assertTrue(bundle.is_relative_to(runner.output))

@@ -24,7 +24,6 @@ class Measurement:
         self.private = 'files/' + Path(self.remote).name
         self.root = '/data/user/0/' + self.PACKAGE + '/' + self.private
         self.env = {key: value for key, value in os.environ.items() if not key.startswith('BOX64_')}
-        self.env['ANDROID_SERIAL'] = args.device
         self.runsc = str(self.repo / 'tests/build/runsc')
         self.sides = ['native-a64', 'native-box64']
         if not args.native_only:
@@ -140,7 +139,7 @@ class Measurement:
                       'mounts': [{'destination': name, 'type': kind} for name, kind in (
                           ('/proc', 'proc'), ('/sys', 'sysfs'), ('/tmp', 'tmpfs'), ('/dev', 'devtmpfs'))]}
             self.save(directory / 'config.json', config)
-            command = [self.runsc, '-network', 'none', 'run', '--bundle', str(directory), identifier]
+            command = [self.runsc, '--device', self.args.device, 'run', '--bundle', str(directory), identifier]
         else:
             program = [self.remote + '/bench-a64']
             if side == 'native-box64':
@@ -196,7 +195,7 @@ class Measurement:
                             process.kill(); process.wait()
                         if side.startswith('guest'):
                             for operation in (['kill', '--all', identifier, '9'], ['delete', identifier]):
-                                subprocess.run([self.runsc, *operation], env=self.env, stdout=errors,
+                                subprocess.run([self.runsc, '--device', self.args.device, *operation], env=self.env, stdout=errors,
                                                stderr=subprocess.STDOUT, timeout=20)
         (directory / 'stdout').write_text('\n'.join(lines) + '\n')
         self.save(directory / 'result.json', {'rc': rc, 'command': command, 'first_output_seconds': first_output,
@@ -244,7 +243,8 @@ class Measurement:
             summary.append(item)
         self.save(self.args.out / 'summary.json', summary)
         if not self.args.native_only:
-            remaining = subprocess.check_output([self.runsc, 'list'], env=self.env, timeout=20).decode()
+            remaining = subprocess.check_output([self.runsc, '--device', self.args.device, 'list'],
+                                                env=self.env, timeout=20).decode()
             (self.args.out / 'containers-after.txt').write_text(remaining)
             if 'box64bench-' in remaining:
                 raise RuntimeError('benchmark containers remain')

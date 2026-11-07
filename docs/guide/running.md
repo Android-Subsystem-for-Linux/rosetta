@@ -24,9 +24,11 @@ flowchart LR
 
 ```sh
 adb devices -l
-export ANDROID_SERIAL=<设备序列号>
-adb -s "$ANDROID_SERIAL" shell getconf PAGE_SIZE
+DEVICE_SERIAL=<设备序列号>
+adb -s "$DEVICE_SERIAL" shell getconf PAGE_SIZE
 ```
+
+`DEVICE_SERIAL` 是本页示例的 shell 变量；每次 runsc 调用都显式传入 `--device`，无需修改环境变量。设备选择规则见[CLI 参数](../ipc/runsc-grpc.md#命令与路径)。
 
 最后一条需要返回 `4096`。当前不支持 16 KiB 页设备。页大小不是 APK 的 ELF 文件对齐要求，两者不要混淆。
 
@@ -38,9 +40,9 @@ adb -s "$ANDROID_SERIAL" shell getconf PAGE_SIZE
 git clone --recursive <仓库地址>
 cd rosetta
 ./gradlew :app:assembleDebug
-adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
-adb -s "$ANDROID_SERIAL" shell cmd package compile -m speed -f com.github.rosetta.app
-adb -s "$ANDROID_SERIAL" shell am start -n com.github.rosetta.app/.MainActivity
+adb -s "$DEVICE_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s "$DEVICE_SERIAL" shell cmd package compile -m speed -f com.github.rosetta.app
+adb -s "$DEVICE_SERIAL" shell am start -n com.github.rosetta.app/.MainActivity
 (cd core && go build -o ../tests/build/runsc ./cmd/runsc)
 ```
 
@@ -53,9 +55,9 @@ adb -s "$ANDROID_SERIAL" shell am start -n com.github.rosetta.app/.MainActivity
 rootfs 是普通目录，不是 APK 运行资源，也不是 OCI 配置。以下示例假定 Mac 上的 `rootfs.tar` 解包后直接得到 `bin/`、`lib/` 等内容，而不是多包一层目录。
 
 ```sh
-adb -s "$ANDROID_SERIAL" push rootfs.tar /data/local/tmp/rosetta-rootfs.tar
-adb -s "$ANDROID_SERIAL" shell "run-as com.github.rosetta.app sh -c 'mkdir -p files/rootfs && tar -xf /data/local/tmp/rosetta-rootfs.tar -C files/rootfs'"
-adb -s "$ANDROID_SERIAL" shell rm /data/local/tmp/rosetta-rootfs.tar
+adb -s "$DEVICE_SERIAL" push rootfs.tar /data/local/tmp/rosetta-rootfs.tar
+adb -s "$DEVICE_SERIAL" shell "run-as com.github.rosetta.app sh -c 'mkdir -p files/rootfs && tar -xf /data/local/tmp/rosetta-rootfs.tar -C files/rootfs'"
+adb -s "$DEVICE_SERIAL" shell rm /data/local/tmp/rosetta-rootfs.tar
 ```
 
 `run-as` 使文件由调试 App 的身份写入。完整的设备端命令要放在同一个引号内，避免 `&&` 后面的部分换成其他身份执行。release 包不能使用 `run-as`，其文件由调用方 App 准备。
@@ -95,31 +97,31 @@ flowchart LR
 ## 4. 运行与管理
 
 ```sh
-tests/build/runsc run --bundle ./bundle demo
+tests/build/runsc --device "$DEVICE_SERIAL" run --bundle ./bundle demo
 ```
 
 命令等待主进程结束，转发输出，并以程序的退出码退出。这个示例结束后容器会自动删除。
 
-若要使用 `exec`、`pause` 等管理命令，先让主进程持续运行。例如把 `process.args` 改为 rootfs 中可用的长任务，再在另一个 Mac 终端设置同一 `ANDROID_SERIAL`：
+若要使用 `exec`、`pause` 等管理命令，先让主进程持续运行。例如把 `process.args` 改为 rootfs 中可用的长任务，再在另一个 Mac 终端设置同一 `DEVICE_SERIAL`：
 
 ```sh
-tests/build/runsc list
-tests/build/runsc state demo
-tests/build/runsc exec demo -- /bin/ls /
-tests/build/runsc pause demo
-tests/build/runsc resume demo
-tests/build/runsc kill demo TERM
+tests/build/runsc --device "$DEVICE_SERIAL" list
+tests/build/runsc --device "$DEVICE_SERIAL" state demo
+tests/build/runsc --device "$DEVICE_SERIAL" exec demo -- /bin/ls /
+tests/build/runsc --device "$DEVICE_SERIAL" pause demo
+tests/build/runsc --device "$DEVICE_SERIAL" resume demo
+tests/build/runsc --device "$DEVICE_SERIAL" kill demo TERM
 ```
 
 | 命令 | 作用 |
 |---|---|
-| `run --bundle <目录> <ID>` | 创建并运行容器，正常结束后删除本次容器 |
+| `run [--bundle <目录>] <ID>` | 从指定目录或当前目录读取配置并运行，正常结束后删除本次容器 |
 | `exec <ID> -- <命令>…` | 在仍运行的容器里启动另一进程 |
 | `kill [--all] <ID> [信号]` | 发送信号，缺省为 TERM；使用 Linux 信号名称或编号 |
 | `state` / `pause` / `resume` | 查询状态、暂停、恢复 |
 | `delete <ID>` / `list` | 删除管理记录或枚举容器 |
 
-本项目的 CLI 提供上述子集；它不代表上游 runsc 的所有全局参数都会生效，见[CLI 契约](../ipc/runsc-grpc.md#命令与路径)。
+本项目的 CLI 提供上述子集；未实现的上游选项会明确报错，见[CLI 契约](../ipc/runsc-grpc.md#命令与路径)。
 
 ## x86_64 程序
 

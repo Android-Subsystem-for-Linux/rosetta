@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -192,7 +194,11 @@ func token() (string, error) {
 }
 
 func run() int {
-	start, err := parseCommand(os.Args)
+	command := commandLine{output: os.Stdout}
+	start, err := command.parse(os.Args[1:])
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
@@ -217,7 +223,7 @@ func run() int {
 		ready: make(chan struct{}), finished: make(chan int, 1),
 		accepted: make(chan struct{}), retry: make(chan struct{}, 1),
 	}
-	bridge := adbBridge{}
+	bridge := adbBridge{serial: command.device}
 	session.startSupervisor = bridge.startSupervisor
 	runscpb.RegisterRunscEdgeServer(server, session)
 	serveErrors := make(chan error, 1)
@@ -238,19 +244,23 @@ func run() int {
 		return 1
 	}
 	close(session.accepted)
+	return session.wait(ctx, bootstrap, cancel, &bridge, server, serveErrors)
+}
+
+func (e *edge) wait(ctx, bootstrap context.Context, cancel context.CancelFunc, bridge *adbBridge, server *grpc.Server, serveErrors <-chan error) int {
 bootstrapLoop:
 	for {
 		select {
-		case <-session.ready:
+		case <-e.ready:
 			cancel()
 			break bootstrapLoop
-		case code := <-session.finished:
+		case code := <-e.finished:
 			server.GracefulStop()
 			return code
-		case <-session.retry:
+		case <-e.retry:
 			timer := time.NewTimer(250 * time.Millisecond)
 			select {
-			case <-session.ready:
+			case <-e.ready:
 				timer.Stop()
 				cancel()
 				break bootstrapLoop
@@ -260,9 +270,9 @@ bootstrapLoop:
 				return 1
 			case <-timer.C:
 			}
-			if err := bridge.attach(bootstrap, tok); err != nil {
+			if err := bridge.attach(bootstrap, e.token); err != nil {
 				select {
-				case <-session.ready:
+				case <-e.ready:
 					cancel()
 					break bootstrapLoop
 				default:
@@ -279,7 +289,7 @@ bootstrapLoop:
 		}
 	}
 	select {
-	case code := <-session.finished:
+	case code := <-e.finished:
 		server.GracefulStop()
 		return code
 	case <-ctx.Done():

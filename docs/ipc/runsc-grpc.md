@@ -28,7 +28,8 @@ Provider、会话、命令适配和 stdio 都属于 workers 框架，不依赖 A
 
 ```mermaid
 flowchart LR
-    C["content attach<br/>一次唤起"] --> G["认证 gRPC"]
+    D["选择并固定 adb 设备"] --> C["content attach<br/>一次唤起"]
+    C --> G["认证 gRPC"]
     G --> B["协商 FGS<br/>绑定 / 必要重绑"]
     B --> R["取得 ISupervisor Binder"]
     R --> Start["Start / stdio / Exit"]
@@ -39,6 +40,30 @@ flowchart LR
 ## 命令与路径
 
 公开命令保留现有标准子集：`run / exec / kill / state / delete / pause / resume / list`。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
+
+参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。本项目增加 `--device` 选择 Android 设备：
+
+```sh
+runsc --device emulator-5554 run --bundle ./bundle demo
+runsc --device emulator-5554 exec demo -- /bin/ls -l /
+runsc --device emulator-5554 kill --all demo TERM
+runsc --device emulator-5554 list
+runsc help run
+```
+
+| 参数或规则 | 行为 |
+|---|---|
+| 全局 `--device <序列号>` | 放在子命令前，只影响这次 CLI 的 adb 连接，不进入 OCI 或 gRPC 业务消息 |
+| 设备优先级 | 显式 `--device` 优先于 `ANDROID_SERIAL`；均未指定时由 adb 选择唯一设备，多设备歧义或不可用设备直接报错 |
+| 设备固定 | 第一次 `get-serialno` 解析后固定实际序列号；reverse、attach、FGS 启动、重试和隧道清理全部使用同一设备 |
+| `run --bundle <目录>` | 子命令选项，放在容器 ID 前；默认当前 Mac 目录，读取其中的 `config.json` |
+| `kill --all` | 向容器内全部进程发送信号，默认 false；信号默认 TERM |
+| 参数写法 | `--device SERIAL` / `--device=SERIAL` 等价；Go 风格的 `-device` 也可用。布尔选项可写 `--all=false` |
+| `exec` 的程序参数 | 容器 ID 后可用一个 `--` 分隔；其后的 argv 原样传递，程序自己的 `--device`、`--help` 和空参数不会被 CLI 消费 |
+| 帮助 | `--help` / `-h`、`help [命令]`、`<命令> --help` 输出到 stdout，退出 0，不连接设备 |
+| 参数错误 | 未知选项、错误位置、缺值或多余参数在本机报错并退出 2；运行或连接错误退出 1，guest 退出码沿原路径返回 |
+
+本项目只接受实际支持的选项。上游的 `--platform`、`--network`、`--root`、`--debug` 等没有对应的本地实现时会明确拒绝，不以忽略选项模拟支持；也不提供全局 `--bundle` 或 `-b` 别名。
 
 bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路径仍按原契约解释，宿主文件路径指向 Android，CLI 不猜测或自动改写成本机路径。信号名和数值采用 **Linux ABI**，不使用 Darwin 的信号编号。CLI、runner 与被测产物同次发布，没有设备版 CLI。
 

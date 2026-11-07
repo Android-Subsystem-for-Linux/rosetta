@@ -1,0 +1,153 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"flag"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+func TestDeviceOptionAndBundleForms(t *testing.T) {
+	bundle := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bundle, "config.json"), []byte(`{"ociVersion":"1.0.2"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name string
+		args []string
+	}{
+		{"separate", []string{"--device", "emulator-5554", "run", "--bundle", bundle, "c"}},
+		{"inline", []string{"--device=emulator-5554", "run", "--bundle=" + bundle, "c"}},
+		{"go_flag_style", []string{"-device", "emulator-5554", "run", "-bundle", bundle, "c"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			command := commandLine{output: io.Discard}
+			start, err := command.parse(test.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := start.GetRun()
+			if command.device != "emulator-5554" || run.GetContainerId() != "c" || run.GetSpecJson() != `{"ociVersion":"1.0.2"}` {
+				t.Fatalf("device=%q run=%v", command.device, run)
+			}
+		})
+	}
+}
+
+func TestRunUsesCurrentDirectoryByDefault(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("config.json", []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := commandLine{output: io.Discard}
+	start, err := command.parse([]string{"run", "c"})
+	if err != nil || start.GetRun().GetContainerId() != "c" || start.GetRun().GetSpecJson() != "{}" {
+		t.Fatalf("run=%v error=%v", start, err)
+	}
+}
+
+func TestExecPreservesGuestOptionsAndEmptyArguments(t *testing.T) {
+	want := []string{"/bin/program", "--device", "guest-device", "--help", "", "two words", "--"}
+	for _, separator := range [][]string{nil, {"--"}} {
+		command := commandLine{output: io.Discard}
+		args := append([]string{"--device", "host-device", "exec", "c"}, separator...)
+		args = append(args, want...)
+		start, err := command.parse(args)
+		if err != nil || command.device != "host-device" || !reflect.DeepEqual(start.GetExec().GetArgv(), want) {
+			t.Fatalf("device=%q exec=%v error=%v", command.device, start.GetExec(), err)
+		}
+	}
+}
+
+func TestKillOptionsAndLinuxSignals(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		args   []string
+		signal int32
+		all    bool
+	}{
+		{"default", []string{"c"}, 15, false},
+		{"all", []string{"--all", "c", "KILL"}, 9, true},
+		{"all_false", []string{"--all=false", "c", "9"}, 9, false},
+		{"linux_usr1", []string{"c", "SIGUSR1"}, 10, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			command := commandLine{output: io.Discard}
+			start, err := command.parse(append([]string{"kill"}, test.args...))
+			if err != nil || start.GetKill().GetContainerId() != "c" || start.GetKill().GetSignal() != test.signal || start.GetKill().GetAll() != test.all {
+				t.Fatalf("kill=%v error=%v", start.GetKill(), err)
+			}
+		})
+	}
+}
+
+func TestHelpDoesNotReadBundle(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, args := range [][]string{
+		{"--help"}, {"-h"}, {"help"}, {"help", "run"},
+		{"run", "--bundle", "/does-not-exist", "--help"},
+		{"--device", "phone", "help", "exec"},
+		{"kill", "--help"}, {"list", "--help"}, {"state", "--help"},
+		{"delete", "--help"}, {"pause", "--help"}, {"resume", "--help"},
+	} {
+		var output bytes.Buffer
+		command := commandLine{output: &output}
+		start, err := command.parse(args)
+		if !errors.Is(err, flag.ErrHelp) || start != nil || output.Len() == 0 {
+			t.Fatalf("args=%q start=%v error=%v output=%q", args, start, err, output.String())
+		}
+	}
+}
+
+func TestUsageErrorsAreReportedLocally(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		args []string
+	}{
+		{"no_command", nil},
+		{"unknown_command", []string{"unknown"}},
+		{"unsupported_command", []string{"status", "c"}},
+		{"missing_device", []string{"--device"}},
+		{"empty_device", []string{"--device=", "list"}},
+		{"unknown_global", []string{"--debug", "list"}},
+		{"unsupported_platform", []string{"--platform", "rosetta", "list"}},
+		{"unsupported_network", []string{"--network=none", "list"}},
+		{"global_bundle", []string{"--bundle", "/tmp", "run", "c"}},
+		{"late_device", []string{"list", "--device", "phone"}},
+		{"late_bundle", []string{"run", "c", "--bundle", "/tmp"}},
+		{"bundle_alias", []string{"run", "-b", "/tmp", "c"}},
+		{"missing_bundle_value", []string{"run", "--bundle"}},
+		{"missing_bundle", []string{"run", "--bundle", "/does-not-exist", "c"}},
+		{"extra_run_argument", []string{"run", "c", "extra"}},
+		{"missing_state_id", []string{"state"}},
+		{"empty_state_id", []string{"state", ""}},
+		{"extra_state_argument", []string{"state", "c", "extra"}},
+		{"extra_delete_argument", []string{"delete", "c", "extra"}},
+		{"extra_pause_argument", []string{"pause", "c", "extra"}},
+		{"extra_resume_argument", []string{"resume", "c", "extra"}},
+		{"extra_list_argument", []string{"list", "extra"}},
+		{"missing_exec_id", []string{"exec"}},
+		{"missing_exec_command", []string{"exec", "c", "--"}},
+		{"unsupported_exec_flag", []string{"exec", "--detach", "c", "true"}},
+		{"missing_kill_id", []string{"kill"}},
+		{"extra_kill_argument", []string{"kill", "c", "9", "extra"}},
+		{"invalid_signal", []string{"kill", "c", "NOPE"}},
+		{"invalid_all", []string{"kill", "--all=invalid", "c"}},
+		{"late_all", []string{"kill", "c", "--all"}},
+		{"extra_help_argument", []string{"help", "run", "exec"}},
+		{"unknown_help_topic", []string{"help", "--device=phone"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var output bytes.Buffer
+			command := commandLine{output: &output}
+			start, err := command.parse(test.args)
+			if err == nil || errors.Is(err, flag.ErrHelp) || start != nil || output.Len() != 0 {
+				t.Fatalf("args=%q start=%v error=%v stdout=%q", test.args, start, err, output.String())
+			}
+		})
+	}
+}

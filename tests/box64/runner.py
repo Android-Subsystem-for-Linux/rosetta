@@ -27,7 +27,6 @@ class Runner:
         self.runsc = self.repo / 'tests/build/runsc'
         self.environment = {key: value for key, value in os.environ.items()
                             if not key.startswith('BOX64_') and key != 'INTERPRETER'}
-        self.environment['ANDROID_SERIAL'] = device
 
     @staticmethod
     def digest(path):
@@ -49,7 +48,8 @@ class Runner:
         return self.adb('shell', shlex.join(map(str, args)))
 
     def containers(self):
-        return subprocess.check_output([str(self.runsc), 'list'], env=self.environment, timeout=20).decode()
+        return subprocess.check_output([str(self.runsc), '--device', self.device, 'list'],
+                                       env=self.environment, timeout=20).decode()
 
     def inventory(self):
         revision = (self.repo / 'core/assets/files/xta64/REVISION').read_text()
@@ -191,7 +191,7 @@ class Runner:
                 'mounts': [{'destination': path, 'type': kind} for path, kind in (
                     ('/proc', 'proc'), ('/sys', 'sysfs'), ('/dev', 'devtmpfs'), ('/tmp', 'tmpfs'))]}
         runner.save(directory / 'config.json', spec)
-        command = [str(runner.runsc), '-platform', 'rosetta', '-network', 'none',
+        command = [str(runner.runsc), '--device', runner.device,
                    'run', '--bundle', str(directory), identifier]
         started = time.monotonic()
         timed_out = False
@@ -216,7 +216,7 @@ class Runner:
             operations = [['kill', '--all', identifier, '9'], ['delete', identifier]] if rc else []
             for operation in operations:
                 try:
-                    result = subprocess.run([str(runner.runsc), *operation], env=runner.environment,
+                    result = subprocess.run([str(runner.runsc), '--device', runner.device, *operation], env=runner.environment,
                                             stdout=log, stderr=subprocess.STDOUT, timeout=20)
                     cleanup.append({'command': operation, 'rc': result.returncode})
                 except subprocess.TimeoutExpired:
