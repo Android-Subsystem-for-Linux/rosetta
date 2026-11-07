@@ -42,13 +42,13 @@ flowchart LR
 | `regular_mmap.go` / `handle.go` | DataFD、映射页和宿主句柄生命周期 |
 | `vfs_socket.go` | 原生 UDS bind/listen/accept/connect 与 synthetic 边界 |
 | `file.go` / `host_*.go` / `links.go` | 宿主 FD、路径、创建、名称和 l2s |
-| `store.go` / `operation.go` / `schema.go` | SQL 计划、短事务、恢复与唯一 schema 应用 |
+| `store.go` / `store_metadata.go` / `operation.go` / `schema.go` | SQL 计划、短事务、共享属性缓存、恢复与唯一 schema 应用 |
 
 gVisor 通用 VFS 继续负责 sticky/SGID、挂载、FD 和权限算法。appfs 不增加虚拟 mode、ACL、持久 revision 或私有文件 RPC。上游 `pkg/sentry/fsimpl/gofer` 相对固定上游零定制，不是这些实现的调用方或回退。
 
 ## 一致性与热路径
 
-- 元数据读取从共享 DB 取得，只缓存 SQL 计划，不缓存属性或“属性不存在”。dentry 重验证与宿主 stat 更新保持真实结构。
+- 共享 DB 是元数据的权威；虚拟属性按[数据库版本核对缓存](../metadata/concurrency.md#元数据缓存如何保持一致)。dentry 重验证与宿主 stat 更新保持真实结构。
 - 目录变更与临时 DAC 使用[固定 256 桶](../hardlinks/locking.md)；父目录和对象均按真实 dev/ino 选桶，跨进程使用桶目录 flock，多桶排序去重后取得。
 - DB 事务不包文件 I/O、RPC 或锁等待；计数、必要属性和提交决定通过[操作日志](recovery.md)恢复。没有独立文件 RPC，因此也不存在客户端持锁等待文件服务端的双层锁。
 - 普通读取和 mmap 不查 SQLite。普通写入在实际数据变化前检查共享 `security.capability`；不存在时不启动写事务，存在时在数据变化前完成必要清除。

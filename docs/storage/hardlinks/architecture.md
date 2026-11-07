@@ -72,6 +72,6 @@ PRoot 的[原 inode 移动与名字呈现](https://github.com/termux/proot/blob/
 | 普通原生 unlink / 无模拟覆盖的 rename | 不新增写事务；若需临时 DAC 则另计 |
 | 一次临时 DAC 增补与恢复 | 2 |
 
-干净的名称/属性访问按索引查询是否有未完成操作，不写恢复日志。纯 Lookup 在父目录保护下只做一次这类检查；返回属性和打开数据 FD 时再按该 inode 自身协调。SQL 语句复用执行计划，不缓存属性值或属性缺失。
+干净的名称/属性访问按[数据库版本核对缓存](../metadata/concurrency.md#元数据缓存如何保持一致)，操作表为空时省略按 inode 的恢复范围查询，不写恢复日志。纯 Lookup 在父目录保护下做这次核对；返回属性和打开数据 FD 时再按该 inode 自身协调，真实宿主 stat 仍重新读取。
 
 初始化打开 1 个名称屏障 FD，桶 FD 初始为 0 并按需增加，每实例最多 257 个协调目录 FD。Root 导入一个已删除文件的 FD 只打开其自身桶。Close 等活跃锁租约结束后关闭目录 FD；目录即使为空也保留原 inode，后续 Open 复用它。功能覆盖见[验收](../../development/validation.md#宿主文件系统验收)。

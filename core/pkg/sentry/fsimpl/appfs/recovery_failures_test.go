@@ -264,7 +264,8 @@ func TestBusyIntentDoesNotStartNativeCreation(t *testing.T) {
 	var f fixture
 	data := t.TempDir()
 	f.open(t, data, t.TempDir())
-	f.fs.store.db.SetMaxOpenConns(1)
+	// One pinned metadata reader and one connection with the writer PRAGMA.
+	f.fs.store.db.SetMaxOpenConns(2)
 	if _, err := f.fs.store.db.Exec("PRAGMA busy_timeout=25"); err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +309,8 @@ func TestBusyIntentDoesNotStartNativeCreation(t *testing.T) {
 func TestDatabaseFullPreservesExistingAttributes(t *testing.T) {
 	var f fixture
 	f.open(t, t.TempDir(), t.TempDir())
-	f.fs.store.db.SetMaxOpenConns(1)
+	// One pinned metadata reader and one connection with the writer PRAGMA.
+	f.fs.store.db.SetMaxOpenConns(2)
 	if err := f.root.setOwner(42, 43); err != nil {
 		t.Fatal(err)
 	}

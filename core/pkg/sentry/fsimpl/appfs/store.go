@@ -56,12 +56,20 @@ type linkCount struct {
 	count  int64
 }
 
-// store is the shared attribute source for real host inodes. A container or a
-// process-local File is not an attribute owner and does not cache their values.
+// SQLite is authoritative across all users of a real host inode. The metadata
+// cache is revalidated while the caller holds the inode's bucket lease.
 type store struct {
 	db     *sql.DB
 	readMu sync.Mutex
-	reads  map[string]*sql.Stmt // SQL plans only; never inode attributes or absence.
+	reads  map[string]*sql.Stmt
+
+	metadataMu      sync.Mutex
+	metadataReader  *sql.Conn
+	metadataVersion *sql.Stmt
+	metadataPending *sql.Stmt
+	metadataSerial  int64
+	pending         bool
+	metadata        map[fileID]inodeAttributes
 }
 
 func openStore(path string, resources assets.Resources) (*store, error) {
@@ -87,13 +95,28 @@ func openStore(path string, resources assets.Resources) (*store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return &store{db: db}, nil
+	store := &store{db: db}
+	if err := store.initMetadata(); err != nil {
+		_ = store.close()
+		return nil, err
+	}
+	return store, nil
 }
 
 func (s *store) close() error {
+	s.metadataMu.Lock()
+	defer s.metadataMu.Unlock()
 	s.readMu.Lock()
 	defer s.readMu.Unlock()
 	var failure error
+	for _, statement := range []*sql.Stmt{s.metadataVersion, s.metadataPending} {
+		if statement != nil {
+			failure = errors.Join(failure, statement.Close())
+		}
+	}
+	if s.metadataReader != nil {
+		failure = errors.Join(failure, s.metadataReader.Close())
+	}
 	for _, statement := range s.reads {
 		failure = errors.Join(failure, statement.Close())
 	}
@@ -131,21 +154,6 @@ func (s *store) query(query string, args ...any) (*sql.Rows, error) {
 		return nil, err
 	}
 	return statement.Query(args...)
-}
-
-func (s *store) attributes(id fileID) (ownership, linkCount, bool, error) {
-	var owner ownership
-	var object sql.NullString
-	var count sql.NullInt64
-	err := s.scan(`SELECT o.uid,o.gid,l.object_id,l.link_count FROM (SELECT 1) LEFT JOIN file_ownership o ON o.host_dev=? AND o.host_ino=? LEFT JOIN file_links l ON l.host_dev=? AND l.host_ino=?`, []any{int64(id.dev), int64(id.ino), int64(id.dev), int64(id.ino)}, &owner.uid, &owner.gid, &object, &count)
-	if err != nil {
-		return ownership{}, linkCount{}, false, s.err(err)
-	}
-	row := linkCount{id: id, object: object.String, count: count.Int64}
-	if object.Valid && (!count.Valid || count.Int64 <= 0 || count.Int64 >= int64(^uint32(0))) {
-		return ownership{}, linkCount{}, false, unix.EIO
-	}
-	return owner, row, object.Valid, nil
 }
 
 func (s *store) write(action func(*sql.Conn) error) error {
@@ -410,21 +418,6 @@ func (s *store) commitOperation(op *operation, keep bool, action func(*sql.Conn)
 func (s *store) finishOperation(id string) error {
 	_, err := s.db.Exec(`DELETE FROM file_operations WHERE operation_id=?`, id)
 	return s.err(err)
-}
-
-// hasOperations checks the same operation/scope relation as recovery without
-// materializing or decoding records on a clean access.
-func (s *store) hasOperations(ids ...fileID) (bool, error) {
-	query := `SELECT EXISTS(SELECT 1 FROM file_operations)`
-	var args []any
-	if len(ids) != 0 {
-		var scope string
-		scope, args = s.operationScope(ids)
-		query = `SELECT EXISTS(SELECT 1 FROM file_operation_scopes s JOIN file_operations o ON o.operation_id=s.operation_id WHERE ` + scope + `)`
-	}
-	var pending bool
-	err := s.scan(query, args, &pending)
-	return pending, s.err(err)
 }
 
 func (s *store) operationScope(ids []fileID) (string, []any) {
