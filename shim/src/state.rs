@@ -88,8 +88,8 @@ pub struct Frame {
     pub(crate) exit_code: u64,
     /// 执行映像入口写入的 bridge 返回地址与直接调用缓存地址，进入时并入 `execution`。
     pub(crate) execution_binding: [u64; 2],
-    /// 当前执行调用：A64 调用方现场与公开状态视图。A64 Frame 中 `state.registers`
-    /// 非零表示正处于 bridge 直接调用，外层调用仍留在 Frame。
+    /// 当前执行调用：A64 调用方现场与公开状态视图。`state.registers` 为 0 表示没有
+    /// 调用，其余字段无效；A64 Frame 中非零表示正处于 bridge 直接调用，外层调用仍留在 Frame。
     pub(crate) execution: ExecutionCall,
     /// x64 FCW[0..15]、FSW[16..31]、完整FTW[32..47]、FOP[48..63]。
     pub x87_status: u64,

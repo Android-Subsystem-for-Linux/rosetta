@@ -46,25 +46,24 @@ impl Frame {
         floating: &ExecutionFloatingPoint,
     ) {
         let [return_address, bridge_cache] = self.execution_binding;
-        let mut call = ExecutionCall {
-            state,
-            resume: CallResume {
-                pc: self.pc,
-                sp: self.sp,
-                flags: self.flags,
-                tls: self.tls,
-                fpcr: self.fpcr,
-                fpsr: self.fpsr,
-            },
-            platform: self.gpr[18],
-            return_address,
-            bridge_cache,
-            ..ExecutionCall::default()
+        let call = &mut self.execution;
+        call.state = state;
+        call.resume = CallResume {
+            pc: self.pc,
+            sp: self.sp,
+            flags: self.flags,
+            tls: self.tls,
+            fpcr: self.fpcr,
+            fpsr: self.fpsr,
         };
         call.callee_gpr.copy_from_slice(&self.gpr[19..30]);
+        call.platform = self.gpr[18];
         for (saved, value) in call.callee_d.iter_mut().zip(&self.q[8..16]) {
             *saved = u64::from_le_bytes(value[..8].try_into().expect("D register"));
         }
+        call.return_address = return_address;
+        call.bridge_cache = bridge_cache;
+        call.stack_record = 0;
         self.gpr[..16].copy_from_slice(&registers.gpr);
         self.pc = registers.pc;
         self.flags = registers.flags;
@@ -76,7 +75,6 @@ impl Frame {
         self.fpsr = 0;
         self.deferred = [0; 4];
         self.isa = Self::isa_index(Isa::X64) as u64;
-        self.execution = call;
     }
 
     pub fn execution_registers(&self) -> ExecutionRegisters {
@@ -133,7 +131,7 @@ impl Frame {
         self.gpr[0] = exit;
         self.gpr[1] = detail;
         self.isa = Self::isa_index(Isa::A64) as u64;
-        self.execution = ExecutionCall::default();
+        self.execution.state.registers = 0;
     }
 }
 

@@ -6,6 +6,9 @@ hint #38
 shim_save_host
 str x2, [x0, #{control}]
 adr x2, shim_leave
+// 从 Rust 入场前同步上下文：代码区回收复用地址前已排空全部执行者，它们从这里重新
+// 入场。gate 在同一原生调用内重新入场，期间不会发生回收，不再执行 ISB。
+isb
 shim_load_guest:
 mov x28, x0
 mov x16, sp
@@ -93,7 +96,6 @@ ldp x19, x20, [x28, #{deferred}]
 ldp x21, x22, [x28, #{deferred}+16]
 2:
 clrex
-isb
 br x17
 .global shim_entry_end
 .hidden shim_entry_end
@@ -162,6 +164,7 @@ str x16, [sp, #256]
 ldr x16, [x0, #{flags}]
 msr S3_3_C4_C2_5, x16
 adr x2, shim_leave_dit
+isb
 b shim_load_guest
 .global shim_leave_dit
 .hidden shim_leave_dit
@@ -217,6 +220,8 @@ cmp x2, x17
 b.ne shim_load_guest
 ldr x16, [x28, #{flags}]
 msr S3_3_C4_C2_5, x16
+// 与 shim_enter_dit 相同，生成码之前同步 DIT 的写入。
+isb
 b shim_load_guest
 2:
 ldr x0, [x28, #{flags}]

@@ -14,7 +14,7 @@ use crate::{
     state::{ExecutionBridgeRecord, Frame},
 };
 use std::io;
-use zerocopy::{FromBytes, IntoBytes};
+use zerocopy::{FromBytes, FromZeros, IntoBytes};
 
 pub(crate) struct Gate;
 
@@ -28,25 +28,18 @@ impl Gate {
         // 嵌套调用（A64 回调 x64）会覆盖 Frame 中外层 bridge 调用的现场。
         // SAFETY: 调用方保证信号处置与窗口。
         unsafe { Self::park(frame) }?;
-        let mut view = [0; size_of::<ExecutionStateView>()];
-        let mut registers = [0; size_of::<ExecutionRegisters>()];
-        let mut segments = [0; size_of::<ExecutionSegments>()];
-        let mut floating = [0; size_of::<ExecutionFloatingPoint>()];
+        let mut view = ExecutionStateView::new_zeroed();
+        let mut registers = ExecutionRegisters::new_zeroed();
+        let mut segments = ExecutionSegments::new_zeroed();
+        let mut floating = ExecutionFloatingPoint::new_zeroed();
         // SAFETY: 同上；全部状态可读之前不改写 Frame。
-        let view = unsafe {
-            Self::read(frame, frame.gpr[0], &mut view)?;
-            let view = ExecutionStateView::read_from_bytes(&view).expect("state view size");
-            Self::read(frame, view.registers, &mut registers)?;
-            Self::read(frame, view.segments, &mut segments)?;
-            Self::read(frame, view.floating_point, &mut floating)?;
-            view
-        };
-        frame.enter_execution(
-            view,
-            &ExecutionRegisters::read_from_bytes(&registers).expect("register state size"),
-            ExecutionSegments::read_from_bytes(&segments).expect("segment state size"),
-            &ExecutionFloatingPoint::read_from_bytes(&floating).expect("floating state size"),
-        );
+        unsafe {
+            Self::read(frame, frame.gpr[0], view.as_mut_bytes())?;
+            Self::read(frame, view.registers, registers.as_mut_bytes())?;
+            Self::read(frame, view.segments, segments.as_mut_bytes())?;
+            Self::read(frame, view.floating_point, floating.as_mut_bytes())?;
+        }
+        frame.enter_execution(view, &registers, segments, &floating);
         Ok(())
     }
 
@@ -109,7 +102,7 @@ impl Gate {
                 floating.as_bytes(),
             )?;
         }
-        frame.execution = Default::default();
+        frame.execution.state.registers = 0;
         Ok(())
     }
 
