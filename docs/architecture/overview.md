@@ -111,7 +111,7 @@ Protobuf schema 只在顶层 `proto/` 定义一次,Go、JVM、Rust 都从它生�
 | TTY 降级不做 | 宿主拒绝的 ioctl 原样返回错误 |
 | 地址窗口 256 GiB | 不支持 48 TiB 处的 `MAP_FIXED`；实验性的 io_uring 与 nftables 保持关闭 |
 | 安全模型 | 所有 Worker 共用应用 UID；native 代码被攻破后不保证 App 数据与其他容器的隔离，见[安全模型](security.md) |
-| fork 成本 | 没有空闲 stub 时每次 guest fork 要等一个 Worker 进程出生（耗时见[构建](../development/building.md#发布构建)）；复用空闲 stub 后（1000 次 fork 只出生约 11 个 executor），真机 Hosted 每次 fork 约 2.5–9 ms，原生约 0.5 ms。剩余成本是 gVisor 的写时复制、页分配与回收，以及每次缺页映射的一次跨进程往返。100 线程并发 fork 的 `sigstop_test` 第四项在真机 Hosted 约 74 s，在 API36.1 模拟器 debug APK、Jobs2 下约 254 s |
+| fork 成本 | 没有空闲 stub 时每次 guest fork 要等一个 Worker 进程出生（耗时见[构建](../development/building.md#发布构建)）；复用空闲 stub 后（1000 次 fork 只出生约 11 个 executor），真机 Hosted 每次 fork 约 2.5–9 ms，原生约 0.5 ms。剩余成本是 gVisor 的写时复制、页分配与回收，以及每次缺页映射的一次跨进程往返。100 线程并发 fork 的 `sigstop_test` 仍贴近上游时限，当前结果见[验收结果](../results/acceptance.md#arm64-baseline) |
 | 短生命周期匿名映射 | 每轮上百次 mmap/munmap 的负载比原生慢一个数量级，见[分层成本](../results/shim.md#完整产品中的普通算法) |
-| 文件元数据操作 | 每次 stat、open 都要逐级重验路径并查询共享属性库，比原生慢约两个数量级，见[宿主文件系统成本](../results/filesystem.md) |
+| 文件元数据操作 | stat、open 仍须逐级重验宿主路径，并在锁内核对共享属性版本；名字与属性操作仍比原生慢数十倍，见[宿主文件系统成本](../results/filesystem.md) |
 | x86_64 | 能力边界取决于 Box64 兼容层与 shim x64 前端，见 [Box64](../x64/box64.md#已核实的上游行为) 与 [shim 能力边界](../shim/overview.md#能力边界) |

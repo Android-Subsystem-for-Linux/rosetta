@@ -8,23 +8,24 @@
 
 | 验收项 | 结果 | 产物与条件 |
 |---|---|---|
-| ARM64 baseline（gVisor 原版 256 个目标） | 252/256，零回退 | API36.1 ARM64 模拟器、debug APK `601f9786…`、源码 `180a826` |
+| ARM64 baseline（gVisor 原版 256 个目标） | 252/256，零回退 | API36.1 ARM64 模拟器、debug APK `78f8c5b5…`、源码 `c7ec5b6` |
 | Box64 官方测试（产品） | 34/34 | 真机 951bc1ce0622、同一 debug APK |
-| Box64 官方测试（Hosted） | 34/34 | 真机、release 独立执行器、源码 `597d6e4` |
-| shim 设备库测试 | 817 通过、0 失败、39 项按条件忽略 | 真机 CPU7、源码 `b7a954f` |
+| Box64 官方测试（Hosted） | 当前缓存产物未验证 | 既有 34/34：真机、release 独立执行器、源码 `597d6e4` |
+| shim 设备库测试 | 820 通过、0 失败、39 项按条件忽略 | 真机 CPU7、源码 `c7ec5b6` |
+| appfs Go 设备测试 | 50/50 | 真机、源码 `c7ec5b6`；含共享属性、真实 SIGKILL 与恢复 |
 | ExecutorPressure | 7/7 | API36.1 ARM64 模拟器、同一 debug APK 与测试 APK |
 | x64 gVisor 诊断（不计入验收） | 190/256 | API36.1 ARM64 模拟器、debug APK、源码 `ff07646` |
 
 ## ARM64 baseline
 
-条件：API36.1 ARM64 模拟器（8 CPU、4 KiB 页）、debug APK `601f9786…`（dexopt speed）、源码 `180a826`、gVisor `release-20261005.0` 的原版 256 个目标、Jobs2、上游声明的分片与时限（[上游测试接入](../development/upstream-tests.md)）。
+条件：API36.1 ARM64 模拟器（8 CPU、4 KiB 页）、debug APK `78f8c5b5…`（dexopt speed）、源码 `c7ec5b6`、gVisor `release-20261005.0` 的原版 256 个目标、Jobs2、上游声明的分片与时限（[上游测试接入](../development/upstream-tests.md)）。APK 完整 SHA-256 为 `78f8c5b51b454bd70cf802c583559ef7591895c7709f907798579a1fee8165e0`。
 
 | 项目 | 结果 |
 |---|---|
 | 目标 | 256 个中 252 通过：有上游声明的 251 个通过 247 个，无声明的 5 个补充诊断全部通过 |
 | 回退 | 历史 231、240、250、252 项通过集合逐项零回退；与参考轮逐 target、shard、GTest body 比较，三层零回退（target 252、shard 458、body 13765） |
 | 失败 | host_pty、iouring、mmap、socket_netlink_netfilter，均为[已知限制](../architecture/overview.md#已知限制) |
-| sigstop_test | 通过，273.2 s / 上游 300 s 预算。第四项（100 线程 × 10 次 fork）占大部分时间，在模拟器 debug APK 下贴近时限 |
+| sigstop_test | 通过，268.9 s / 上游 300 s 预算。第四项（100 线程 × 10 次 fork）约 212.6 s，在模拟器 debug APK 下仍贴近时限 |
 
 ## Box64 官方测试
 
@@ -32,8 +33,8 @@
 
 | 路径 | 结果 | 条件 |
 |---|---|---|
-| 产品 | 34/34，全部 exit 0 且 stdout 与参考逐字节一致 | 真机 951bc1ce0622（Android 14），debug APK `601f9786…`；Mac runsc → Provider → Supervisor → Worker，xta64 资源经 APK assets 装入 |
-| Hosted | 34/34，同一判定 | 同一真机，release 独立执行器与 Go Sentry/appfs，源码 `597d6e4` |
+| 产品 | 34/34，全部 exit 0 且 stdout 与参考逐字节一致 | 真机 951bc1ce0622（Android 14），debug APK `78f8c5b5…`；Mac runsc → Provider → Supervisor → Worker，xta64 资源经 APK assets 装入 |
+| Hosted | 既有 34/34，同一判定；appfs 缓存版本未重跑此路径 | 同一真机，release 独立执行器与 Go Sentry/appfs，源码 `597d6e4` |
 
 覆盖动态装载、A64 glibc wrapping、C++ 线程、fork、contexts、longjmp 与信号、x87、SSE/SSE4.2、AVX、AES、SHA、XSAVE 与 MMX。测试 rootfs 不含 x64 动态链接器或 x64 glibc；`x64lib` 是 Box64 上游自带的未 wrap 模拟库。
 
@@ -41,8 +42,9 @@
 
 | 测试 | 结果 | 条件 |
 |---|---|---|
-| shim 设备库测试 | 817 通过、0 失败、39 项按条件忽略 | `shim/tools/device-tests.sh … --no-emission`，真机 CPU7；含 YMM、XSAVE、BRK 逐词恢复、持久缓存、gate 与 bridge、全部指令族运行时测试。`--no-emission` 不做逐指令反汇编检查 |
-| ExecutorPressure | 7/7（约 20 s） | 失败 exec 重试、失败 init 回收、共享宿主 inode、idle 复用与替换、组件压力、持久缓存生命周期 |
+| shim 设备库测试 | 820 通过、0 失败、39 项按条件忽略 | `shim/tools/device-tests.sh … --no-emission`，真机 CPU7；含 YMM、XSAVE、BRK 逐词恢复、持久缓存、gate 与 bridge、全部指令族运行时测试。原生分派另做 emission 专项，17 项通过、1 项条件忽略，包含新增跨块标志恢复；默认完整回归不捕获发射物 |
+| appfs Go 设备测试 | 50/50 | 本进程与跨进程提交、旧 FD 的链接计数和宿主大小、已缓存空操作表时的真实 SIGKILL 恢复；SQL 错误和并发冷启动 |
+| ExecutorPressure | 7/7（约 21 s） | 同一 debug APK；失败 exec 重试、失败 init 回收、共享宿主 inode、idle 复用与替换、组件压力、持久缓存生命周期 |
 
 以下框架定点验证覆盖 Worker、Binder 与 runsc 接入，与执行端实现无关，记录于所注提交；之后的 baseline 与 ExecutorPressure 覆盖其主路径。
 
