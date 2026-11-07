@@ -280,6 +280,25 @@ func TestRealChmodAndTemporaryDAC(t *testing.T) {
 	}
 }
 
+func TestPrivateLinkDirectoryIsHiddenFromItsParent(t *testing.T) {
+	data := t.TempDir()
+	var f fixture
+	f.open(t, data, data)
+	files := f.lookup("files")
+	if _, err := files.Lookup("l2s"); err != unix.ENOENT {
+		t.Fatalf("private directory lookup: %v", err)
+	}
+	entries, err := files.ReadDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Name == "l2s" {
+			t.Fatalf("private directory listed: %+v", entries)
+		}
+	}
+}
+
 func TestManagedLinksPreserveOriginalInodeAndOpenAttributes(t *testing.T) {
 	var f fixture
 	f.open(t, t.TempDir(), t.TempDir())

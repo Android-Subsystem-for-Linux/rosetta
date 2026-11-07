@@ -18,6 +18,7 @@ import (
 
 	"github.com/LukeXeon/rosetta/core/assets"
 	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/hostcompat"
 	"gvisor.dev/gvisor/pkg/log"
 )
 
@@ -126,8 +127,11 @@ func (b *bucket) flock(operation int) error {
 // hostFS supplies a process-local view of shared host inode attributes.
 // Neither the stored attributes nor link groups are partitioned by container.
 type hostFS struct {
-	store      *store
-	linkRoot   string
+	store    *store
+	linkRoot string
+	// linkParent is the host directory that contains linkRoot. Hiding the
+	// private name by inode covers every alias without resolving FD paths.
+	linkParent fileID
 	hostUID    uint32
 	hostGID    uint32
 	lifetime   sync.RWMutex
@@ -175,6 +179,12 @@ func (fs *hostFS) open(dataDir string, resources assets.Resources) (*hostFS, err
 			return nil, err
 		}
 	}
+	var parent unix.Statx_t
+	if err := hostcompat.Statx(unix.AT_FDCWD, filepath.Dir(fs.linkRoot), unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &parent); err != nil {
+		_ = s.close()
+		return nil, err
+	}
+	fs.linkParent = fileID{unix.Mkdev(parent.Dev_major, parent.Dev_minor), parent.Ino}
 	if err := fs.recover(nil); err != nil {
 		log.Warningf("appfs deferred recovery: %v", err)
 	}

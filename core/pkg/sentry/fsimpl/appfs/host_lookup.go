@@ -3,7 +3,6 @@
 package appfs
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -14,9 +13,11 @@ func (f *File) validName(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
 }
 
+// hidden reports the private l2s directory. Mounts never resolve into it and
+// its contents are not directories reachable by name, so only this entry needs
+// hiding.
 func (f *File) hidden(name string) bool {
-	path, err := os.Readlink(f.fs.procPath(f.FD()))
-	return err == nil && f.fs.private(filepath.Join(path, name))
+	return f.id == f.fs.linkParent && name == filepath.Base(f.fs.linkRoot)
 }
 
 // lookupEntryLocked keeps the actual name pinned separately from an l2s
@@ -87,7 +88,7 @@ func (f *File) lookupLocked(name string) (*File, error) {
 // that inode before using them. A managed alias stays counted while its parent
 // is locked, so another name operation cannot retire its backing entry.
 func (f *File) Lookup(name string) (*File, error) {
-	if !f.validName(name) || f.hidden(name) {
+	if !f.validName(name) {
 		return nil, unix.EINVAL
 	}
 	var child *File

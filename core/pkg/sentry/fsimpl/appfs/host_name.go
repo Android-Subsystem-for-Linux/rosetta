@@ -4,8 +4,6 @@ package appfs
 
 import (
 	"database/sql"
-	"os"
-	"path/filepath"
 
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/fsutil"
@@ -38,10 +36,9 @@ func (f *File) ReadDir() ([]hostDirent, error) {
 		}); err != nil {
 			return err
 		}
-		directory, located := os.Readlink(f.fs.procPath(f.FD()))
 		entries = make([]hostDirent, 0, len(names))
 		for _, name := range names {
-			if located == nil && f.fs.private(filepath.Join(directory, name)) {
+			if f.hidden(name) {
 				continue
 			}
 			var stat unix.Statx_t
