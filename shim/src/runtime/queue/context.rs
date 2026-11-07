@@ -19,18 +19,14 @@ use std::{
 pub struct Context<'a, 'q> {
     thread: &'a mut Thread<'q>,
     id: u32,
-    frame: Frame,
 }
 
 impl<'a, 'q> Context<'a, 'q> {
     /// 调用方已独占取得合法 CID，发布 Msg.Context / ThreadID / AckedTime，
     /// 并保证本 token 存活时共享区域、其 payload 及线程 ID 的唯一归属。
     pub(super) unsafe fn from_slot(thread: &'a mut Thread<'q>, id: u32) -> Self {
-        let mut context = Self {
-            thread,
-            id,
-            frame: Frame::new(Isa::A64),
-        };
+        thread.frame.begin_context();
+        let mut context = Self { thread, id };
         context.load();
         context
     }
@@ -39,10 +35,10 @@ impl<'a, 'q> Context<'a, 'q> {
         self.id
     }
     pub fn frame(&self) -> &Frame {
-        &self.frame
+        &self.thread.frame
     }
     pub fn frame_mut(&mut self) -> &mut Frame {
-        &mut self.frame
+        &mut self.thread.frame
     }
     pub fn take_interrupt(&mut self) -> Option<Stop> {
         (self
@@ -55,24 +51,24 @@ impl<'a, 'q> Context<'a, 'q> {
     pub fn complete(self, stop: Stop) -> io::Result<()> {
         // 失败仍由 self 的 Drop 发布 UnexpectedDeath；只有验证成功后才禁用
         // Drop，防止已发布合法事件又被第二次覆盖为死亡。
-        if self.frame.isa() != Isa::A64
-            || self.frame.fpcr > u64::from(u32::MAX)
-            || self.frame.fpsr > u64::from(u32::MAX)
+        if self.thread.frame.isa() != Isa::A64
+            || self.thread.frame.fpcr > u64::from(u32::MAX)
+            || self.thread.frame.fpsr > u64::from(u32::MAX)
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
                     "invalid A64 completion: isa={:?} fpcr={:#x} fpsr={:#x}",
-                    self.frame.isa(),
-                    self.frame.fpcr,
-                    self.frame.fpsr
+                    self.thread.frame.isa(),
+                    self.thread.frame.fpcr,
+                    self.thread.frame.fpsr
                 ),
             ));
         }
         let (state, info, syndrome) = match stop {
             Stop::Boundary(ExitKind::Syscall) => (
                 SYSMSG__CONTEXT_STATE_SYSCALL_TRAP,
-                SignalInfo::syscall(self.frame.gpr[8], self.frame.pc),
+                SignalInfo::syscall(self.thread.frame.gpr[8], self.thread.frame.pc),
                 0,
             ),
             Stop::Fault(fault) => {

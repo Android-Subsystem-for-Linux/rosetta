@@ -36,13 +36,22 @@ impl Context<'_, '_> {
         if let Some(stop) = self.poll_interrupt(execution, control)? {
             return Ok(stop);
         }
-        if code.artifact().entry() != self.frame.pc {
+        if code.artifact().entry() != self.thread.frame.pc {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "compiled entry differs from current Context PC",
             ));
         }
-        let message = self.thread.msg_word(MSG_STATE_OFFSET);
-        unsafe { execution.execute(code, &mut self.frame, window_base, Some(message), tables) }
+        // SAFETY: Msg 覆盖页在 Thread 存活期间固定（Thread::new）；与 frame 是不相交的字段。
+        let message = unsafe { &*self.thread.message.as_ptr().add(MSG_STATE_OFFSET).cast() };
+        unsafe {
+            execution.execute(
+                code,
+                &mut self.thread.frame,
+                window_base,
+                Some(message),
+                tables,
+            )
+        }
     }
 }

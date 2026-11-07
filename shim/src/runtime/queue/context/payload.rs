@@ -34,28 +34,31 @@ const _: () = {
 
 impl Context<'_, '_> {
     pub(super) fn load(&mut self) {
-        self.frame.gpr = self.read(THREAD_CONTEXT_REGS__REGS_OFFSET);
-        self.frame.sp = self.read(THREAD_CONTEXT_REGS__SP_OFFSET);
-        self.frame.pc = self.read(THREAD_CONTEXT_REGS__PC_OFFSET);
-        self.frame.flags = self.read(THREAD_CONTEXT_REGS__PSTATE_OFFSET);
-        self.frame.tls[0] = self.read(THREAD_CONTEXT_TLS_OFFSET);
-        self.frame.fpsr = u64::from(self.read::<u32>(THREAD_CONTEXT_FP_STATE_OFFSET));
-        self.frame.fpcr = u64::from(self.read::<u32>(THREAD_CONTEXT_FP_STATE_OFFSET + FPCR));
-        self.frame.q = self.read(THREAD_CONTEXT_FP_STATE_OFFSET + Q);
+        self.thread.frame.gpr = self.read(THREAD_CONTEXT_REGS__REGS_OFFSET);
+        self.thread.frame.sp = self.read(THREAD_CONTEXT_REGS__SP_OFFSET);
+        self.thread.frame.pc = self.read(THREAD_CONTEXT_REGS__PC_OFFSET);
+        self.thread.frame.flags = self.read(THREAD_CONTEXT_REGS__PSTATE_OFFSET);
+        self.thread.frame.tls[0] = self.read(THREAD_CONTEXT_TLS_OFFSET);
+        self.thread.frame.fpsr = u64::from(self.read::<u32>(THREAD_CONTEXT_FP_STATE_OFFSET));
+        self.thread.frame.fpcr = u64::from(self.read::<u32>(THREAD_CONTEXT_FP_STATE_OFFSET + FPCR));
+        self.thread.frame.q = self.read(THREAD_CONTEXT_FP_STATE_OFFSET + Q);
     }
 
     pub(super) fn store(&self, info: &SignalInfo, syndrome: u64) {
-        self.write(THREAD_CONTEXT_REGS__REGS_OFFSET, self.frame.gpr);
-        self.write(THREAD_CONTEXT_REGS__SP_OFFSET, self.frame.sp);
-        self.write(THREAD_CONTEXT_REGS__PC_OFFSET, self.frame.pc);
-        self.write(THREAD_CONTEXT_REGS__PSTATE_OFFSET, self.frame.flags);
-        self.write(THREAD_CONTEXT_TLS_OFFSET, self.frame.tls[0]);
-        self.write(THREAD_CONTEXT_FP_STATE_OFFSET, self.frame.fpsr as u32);
+        self.write(THREAD_CONTEXT_REGS__REGS_OFFSET, self.thread.frame.gpr);
+        self.write(THREAD_CONTEXT_REGS__SP_OFFSET, self.thread.frame.sp);
+        self.write(THREAD_CONTEXT_REGS__PC_OFFSET, self.thread.frame.pc);
+        self.write(THREAD_CONTEXT_REGS__PSTATE_OFFSET, self.thread.frame.flags);
+        self.write(THREAD_CONTEXT_TLS_OFFSET, self.thread.frame.tls[0]);
+        self.write(
+            THREAD_CONTEXT_FP_STATE_OFFSET,
+            self.thread.frame.fpsr as u32,
+        );
         self.write(
             THREAD_CONTEXT_FP_STATE_OFFSET + FPCR,
-            self.frame.fpcr as u32,
+            self.thread.frame.fpcr as u32,
         );
-        self.write(THREAD_CONTEXT_FP_STATE_OFFSET + Q, self.frame.q);
+        self.write(THREAD_CONTEXT_FP_STATE_OFFSET + Q, self.thread.frame.q);
         self.wide(THREAD_CONTEXT_FP_STATE_CHANGED_OFFSET)
             .store(1, Ordering::Release);
         self.write(THREAD_CONTEXT_SIGNAL_INFO_OFFSET, *info.bytes());

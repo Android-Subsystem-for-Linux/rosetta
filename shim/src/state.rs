@@ -176,6 +176,20 @@ impl Frame {
         };
     }
 
+    /// 执行线程认领一个 Context：架构现场随后从 Context 载入；出口与跨 ISA 调用的
+    /// 临时状态不能沿用上一个 Context。正常完成时它们已经清空，这里覆盖异常结束的情形。
+    #[cfg(all(
+        target_arch = "aarch64",
+        any(target_os = "android", target_os = "linux")
+    ))]
+    pub(crate) fn begin_context(&mut self) {
+        self.isa = Self::isa_index(Isa::A64) as u64;
+        self.exit = 0;
+        self.exit_code = 0;
+        self.ic_count = 0;
+        self.xta64 = 0;
+    }
+
     pub fn isa(&self) -> Isa {
         if self.isa == 0 { Isa::A64 } else { Isa::X64 }
     }

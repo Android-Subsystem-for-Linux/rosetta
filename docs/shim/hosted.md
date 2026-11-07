@@ -30,6 +30,7 @@ flowchart TB
 | syscall 服务 | 固定 R 请求页 / RW 回复页后启动，报告真实 PID/TID 与容量；协议沿用上游序号与 futex 握手 |
 | 控制服务 | Ready 前同步核对 socket 与 UID，异步完成 P2P 认证与首次压力报告；构造不等待认证 |
 | 执行线程 | Create 从未过滤的调用线程创建 pthread；线程内设置信号 mask、登记、控制 pipe、Wake、优先级与 [seccomp](../architecture/security.md)，成功后才返回 TID。Start 在 Go 完成 Msg.Init 后才打开，线程核对并固定 Queue/Msg 后领取 Context |
+| 执行现场 | `Frame` 归执行线程，Context 令牌只借用它：每次认领从 ThreadContext 载入 A64 架构状态，并清除出口与跨 ISA 调用的临时字段；令牌在调用之间移动时不复制 Frame |
 | 基础设施失败 | executor 角色的服务意外结束会真实终止进程，使 Sentry 获得死亡确认，不保留假活的 TID |
 
 ## 原生控制通知
