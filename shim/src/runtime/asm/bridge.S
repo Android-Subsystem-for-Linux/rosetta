@@ -1,11 +1,11 @@
-// xta64 bridge 的直接调用，对应 Box64 ARM64 dynarec 的 call_n：x64 INT3 出口在
-// 已登记 wrapper 的 bridge 上把 x64 现场存到 A64 栈，按 AAPCS64 以 RDI..R9 调用
-// 目标 A64 函数，LR 指向 Xta64Bridges.return_address（HLT #0x725）。返回点从记录
-// 恢复 x64，RAX/RDX 取 x0/x1，从 bridge 的 RET 继续。
+// 执行映像的 bridge 直接调用，对应 Box64 ARM64 dynarec 的 call_n：x64 INT3 出口命中
+// 调用方的公开直接调用缓存时，把 x64 现场存到 A64 栈，按 AAPCS64 以 RDI..R9 调用
+// 目标 A64 函数，LR 指向映像的返回点。返回点从记录恢复 x64，RAX/RDX 取 x0/x1，
+// 从缓存条目给出的 x64 续点继续。缓存未命中时 INT3 照常作为 Breakpoint 事件返回。
 //
-// A64 执行期间 Frame 的 A64 架构现场之外只有 x64 会话可能保留：A64 Frame 的
-// xta64 非零即会话仍在 Frame 中；嵌套 gate 进入或 Context 交回 Sentry 之前，Rust
-// 把它存入记录并换成空会话（Gate::park）。x64 的其余状态全部在记录里。
+// A64 执行期间 Frame 的 A64 架构现场之外只有外层调用可能保留：A64 Frame 的
+// execution.state.registers 非零即外层调用仍在 Frame 中；嵌套 enter 或 Context 交回
+// Sentry 之前，Rust 把它和 x87/MXCSR 存入记录（Gate::park）。x64 的其余状态全部在记录里。
 //
 // 两段都不经 Rust：提交前只改 scratch，任何条件不满足或 guarded 段内的故障都按
 // 原出口继续（INT3 交 gate，返回点交 Rust 的 Gate::bridge_return）；提交后现场已
@@ -26,14 +26,6 @@ ldr x16, [x16, x17, lsl #3]
 cbz x16, \miss
 .endm
 
-// 从记录恢复 Frame 的 x64 会话状态（272 字节，与 Frame::X64_SESSION 的断言一致）。
-.macro shim_bridge_copy source, destination, first, second
-.irp offset, 0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256
-ldp \first, \second, [\source, #\offset]
-stp \first, \second, [\destination, #\offset]
-.endr
-.endm
-
 .text
 .p2align 4
 .global shim_bridge
@@ -41,11 +33,10 @@ stp \first, \second, [\destination, #\offset]
 shim_bridge:
 ldr x16, [x28, #{isa}]
 cbz x16, shim_bridge_return
-shim_bridge_call:
-// x64 现场在 x0–x15、x19–x22、q0–q15；Frame.pc = bridge+1，Frame.exit = INT3。
+// x64 现场在 x0–x15、x19–x22、q0–q15；Frame.pc = INT3+1，Frame.exit = INT3。
 // x16/x17、x23–x26、x29/x30 与 q16–q31 不属于 x64 现场。SysV 的 XMM/YMM 全部由
 // 调用方保存（真实 x64 libc 同样会改写它们），记录不保存向量寄存器。
-ldr x16, [x28, #{xta64_bridges}]
+ldr x16, [x28, #{cache}]
 cbz x16, shim_bridge_call_slow
 ldr x17, [x28, #{entry}]
 adr x23, shim_leave_dit
@@ -53,43 +44,32 @@ cmp x17, x23
 b.eq shim_bridge_call_slow
 ldr x23, [x28, #{pc}]
 sub x23, x23, #1
-add x24, x27, x23
 add x16, x27, x16
+ubfx x26, x23, #2, #{slot_bits}
+mov w17, #{probes}
 .global shim_bridge_call_guarded
 .hidden shim_bridge_call_guarded
 shim_bridge_call_guarded:
-// onebridge_t：CC 'S' 'C' wrapper(8) function(8) C3。
-ldrh w25, [x24, #1]
-mov w26, #0x4353
-cmp w25, w26
-b.ne shim_bridge_call_slow
-ldrb w25, [x24, #19]
-cmp w25, #0xc3
-b.ne shim_bridge_call_slow
-ldur x25, [x24, #3]
-// wrapper 为 0 是 Box64 的 ExitEmulation，交 x64Int3 结束本次 x64 执行。
-cbz x25, shim_bridge_call_slow
-ubfx x26, x25, #2, #{slot_bits}
-mov w17, #{probes}
 1:
-add x29, x16, x26, lsl #3
-ldr x29, [x29, #{wrappers}]
-cmp x29, x25
+add x24, x26, x26, lsl #1
+add x24, x16, x24, lsl #3
+ldar x25, [x24]
+cmp x25, x23
 b.eq 2f
-cbz x29, shim_bridge_call_slow
+cbz x25, shim_bridge_call_slow
 add x26, x26, #1
 and x26, x26, #{slot_mask}
 subs w17, w17, #1
 b.ne 1b
 b shim_bridge_call_slow
 2:
-ldur x25, [x24, #11]
-ldr x29, [x16]
+// x25 = A64 目标，x26 = x64 续点。
+ldp x25, x26, [x24, #8]
+ldr x29, [x28, #{return_address}]
 ldr x30, [x28, #{resume_sp}]
 sub x30, x30, #{record_size}
 and x30, x30, #-16
 add x30, x27, x30
-add x26, x23, #19
 ldr x16, [x28, #{flags}]
 stp x26, x16, [x30, #{record_rip}]
 mrs x16, fpcr
@@ -97,16 +77,18 @@ mrs x17, fpsr
 stp x16, x17, [x30, #{record_fpcr}]
 ldp x16, x17, [x28, #{tls}+16]
 stp x16, x17, [x30, #{record_segments}]
-// SysV 被调用方保存的 RBX、RSP、RBP、R12–R15（X64BridgeRecord::CALLEE_SAVED）。
+// SysV 被调用方保存的 RBX、RSP、RBP、R12–R15（ExecutionBridgeRecord::CALLEE_SAVED）。
 stp x3, x4, [x30, #{record_gpr}+0]
 stp x5, x12, [x30, #{record_gpr}+16]
 stp x13, x14, [x30, #{record_gpr}+32]
 str x15, [x30, #{record_gpr}+48]
-// Box64 call_n 同样写回 RSP/RBP：目标函数回调 x64 时 RunFunctionWithEmu 以它们为栈。
-ldr x16, [x28, #{xta64}]
+// 与 Box64 call_n 相同，公开寄存器写回 RSP/RBP/RIP：目标函数回调 x64 时以它们为栈与续点。
+ldr x16, [x28, #{call}]
 add x16, x27, x16
-stp x4, x5, [x16, #{emu_regs}+32]
-str x26, [x16, #{emu_ip}]
+stp x4, x5, [x16, #{registers_gpr}+32]
+str x26, [x16, #{registers_pc}]
+sub x16, x30, x27
+str x16, [x28, #{stack_record}]
 .global shim_bridge_call_guarded_end
 .hidden shim_bridge_call_guarded_end
 shim_bridge_call_guarded_end:
@@ -155,7 +137,7 @@ ldr x16, [x28, #{gate}]
 br x16
 
 shim_bridge_return:
-// A64 现场：x0/x1 是返回值，SP 是记录；Frame.exit = Xta64Return。
+// A64 现场：x0/x1 是返回值，SP 是记录；Frame.exit = ExecutionReturn。
 ldr x16, [x28, #{ic_count}]
 cbnz x16, shim_bridge_return_slow
 ldr x16, [x28, #{entry}]
@@ -189,13 +171,36 @@ ldr x23, [x16, #{record_fpsr}]
 msr fpsr, x23
 ldp x23, x24, [x16, #{record_segments}]
 stp x23, x24, [x28, #{tls}+16]
-// 会话仍在 Frame 中（xta64 非零）时不搬运。
-ldr x23, [x28, #{xta64}]
+// 外层调用仍在 Frame 中（state.registers 非零）时不搬运。
+ldr x23, [x28, #{call}]
 cbnz x23, 4f
-add x23, x16, #{record_session}
-add x24, x28, #{session}
-shim_bridge_copy x23, x24, x25, x16
+add x23, x16, #{record_call}
+add x24, x28, #{call}
+.irp offset, 0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256
+ldp x25, x17, [x23, #\offset]
+stp x25, x17, [x24, #\offset]
+.endr
+ldr x25, [x23, #272]
+str x25, [x24, #272]
+// ExecutionFloatingPoint：status、selectors|mxcsr<<32、ip、dp、values[8]。
+add x23, x16, #{record_floating}
+ldp x24, x25, [x23]
+str x24, [x28, #{x87_status}]
+lsr x24, x25, #32
+str x24, [x28, #{mxcsr}]
+mov w25, w25
+str x25, [x28, #{x87_selectors}]
+ldp x24, x25, [x23, #16]
+add x17, x28, #{x87_ip}
+stp x24, x25, [x17]
+add x23, x23, #32
+add x24, x28, #{x87}
+.irp offset, 0, 16, 32, 48, 64, 80, 96, 112
+ldp x25, x17, [x23, #\offset]
+stp x25, x17, [x24, #\offset]
+.endr
 4:
+str xzr, [x28, #{stack_record}]
 // 与 gate 离场相同，x64 目标产物入场时 Frame.deferred 等于 x19–x22。
 stp x19, x20, [x28, #{deferred}]
 stp x21, x22, [x28, #{deferred}+16]

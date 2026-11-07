@@ -49,6 +49,10 @@ impl State {
         let mut segments = Vec::new();
         let mut entry_available = false;
         for &page in requested {
+            // 执行映像的入口由独立的来源身份编译，不能被普通区域按相同字节内联。
+            if space.is_execution_mapping(page)? {
+                continue;
+            }
             match space.read_code(page, AddressSpace::PAGE_SIZE as usize) {
                 Ok(mut bytes) => {
                     if isa == Isa::A64 {

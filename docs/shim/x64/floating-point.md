@@ -29,7 +29,7 @@ SSE 浮点有两条路径。快速路径与原版 Box64 的默认配置（`BOX64
 
 ### 舍入与异常状态
 
-x64 执行期间 FPCR 的 RMode/FZ 始终与 MXCSR 一致：LDMXCSR、FXRSTOR、XRSTOR 写入 MXCSR 时同步 FPCR，xta64 gate 进入 x64 时按 `x64emu_t.mxcsr` 设置 FPCR，因此快速路径的舍入方向无需逐条设置，转换与 ROUND 的结果值和精确路径相同。异常标志只累计在 FPSR 中，STMXCSR 读出的是最后一次精确路径提交的值；Box64 默认同样不同步（仅 `BOX64_SSE_FLUSHTO0=1` 时在 STMXCSR 合并 FPSR）。
+x64 执行期间 FPCR 的 RMode/FZ 始终与 MXCSR 一致：LDMXCSR、FXRSTOR、XRSTOR 写入 MXCSR 时同步 FPCR，进入 x64 时按公开状态的 MXCSR 设置 FPCR，因此快速路径的舍入方向无需逐条设置，转换与 ROUND 的结果值和精确路径相同。异常标志只累计在 FPSR 中，STMXCSR 读出的是最后一次精确路径提交的值；Box64 默认同样不同步（仅 `BOX64_SSE_FLUSHTO0=1` 时在 STMXCSR 合并 FPSR）。
 
 精确路径覆盖其余 SSE 浮点指令（SQRT、MIN/MAX、DPPS、精度转换、打包整数转换、HADD/HSUB/ADDSUB、CMPPS/CMPSS 谓词），以及选项关闭时的上表各项：入口按 MXCSR 设置 FPCR 并清 FPSR 的累计位，按 x86 规则修正 NaN，逐条把 IE/DE/ZE/OE/UE/PE 并入 MXCSR，未屏蔽异常在提交结果前交付 `#XM`。
 
@@ -42,9 +42,9 @@ x64 执行期间 FPCR 的 RMode/FZ 始终与 MXCSR 一致：LDMXCSR、FXRSTOR、
 | `BOX64_DYNAREC_FASTNAN` | 0 / 1（默认） | 关闭 / 开启上表的算术与比较快速路径 |
 | `BOX64_DYNAREC_FASTROUND` | 0 / 1（默认）/ 2 | 精确处理 / 开启转换与舍入快速路径 / 只让整数转浮点走快速路径 |
 
-每次进入 gate 时通过 x2 传递 `Xta64Options`，越界值使进入失败。这里使用 Box64 的同名配置，不调用它的 dynarec。
+xta64 取得执行映像时把 Box64 已解析的这两个设置作为 `nan_mode`/`round_mode` 交给 [/dev/shim](../execution-device.md)，越界值使 ioctl 以 `EINVAL` 失败。这里使用 Box64 的同名配置，不调用它的 dynarec。
 
-选项在一个进程内不变，x64 产物按当时的选项编译；executor 复用给选项不同的进程时撤销全部 x64 产物。持久缓存只按 attach 时的编译条件（Box64 默认值）分组，非默认选项下的 x64 产物只在进程内复用。Box64 rcfile 按库设置的选项（dynarec 的 `BOX64DRENV`）不区分，整个进程使用主程序的设置。
+配置在一个地址空间内不变，x64 产物按它编译；executor 复用给配置不同的地址空间时撤销全部 x64 产物。持久缓存只按 attach 时的编译条件（Box64 默认值）分组，非默认选项下的 x64 产物只在进程内复用。Box64 rcfile 按库设置的选项（dynarec 的 `BOX64DRENV`）不区分，整个进程使用主程序的设置。
 
 上游 CTest 清单对 `sse_intrinsics`、`avx_intrinsics`、`x87` 等测试设置了这些变量，验收运行器把清单的 `ENVIRONMENT` 属性作为 guest 环境传入（`BOX64_LD_LIBRARY_PATH` 除外，guest 内固定为 `/box64/x64lib`），因此官方测试在与 Box64 相同的设置下运行。
 

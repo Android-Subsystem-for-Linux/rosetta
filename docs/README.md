@@ -58,7 +58,7 @@ flowchart TB
 | shim 入门 | [执行端概览](shim/overview.md) · [代码生成](shim/codegen.md) · [故障与中断恢复](shim/recovery.md) |
 | shim 运行时 | [Hosted 执行](shim/hosted.md) · [取码与缓存](shim/cache.md) · [跳转表与代码一致性](shim/coherence.md) |
 | x64 指令 | [前端概览](shim/x64.md) · [内存与原子](shim/x64/memory.md) · [浮点](shim/x64/floating-point.md) · [整数](shim/x64/integer.md) · [向量](shim/x64/simd.md) · [控制流](shim/x64/control.md) |
-| x64 程序与库 | [Box64 兼容层](x64/box64.md) · [xta64 跨 ISA 调用](shim/xta64.md) |
+| x64 程序与库 | [Box64 兼容层](x64/box64.md) · [/dev/shim 执行接口](shim/execution-device.md) · [xta64 跨 ISA 调用](shim/xta64.md) |
 | gVisor 接入 | [分支与升级](gvisor/fork.md) · [systrap 接缝](gvisor/systrap.md) · [Android 宿主兼容](gvisor/hostcompat.md) |
 
 ## 开发、验收与结果

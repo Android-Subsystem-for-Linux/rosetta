@@ -77,7 +77,7 @@ fn cancelling_blocked_reverse_rpc_closes_connection() {
                 let body = (
                     0u64,
                     1u64,
-                    vec![(1u64, 0u32)],
+                    vec![(1u64, 0u32, 0u32)],
                     vec![(42u64, 1u64)],
                     Vec::<u64>::new(),
                     Vec::<u64>::new(),

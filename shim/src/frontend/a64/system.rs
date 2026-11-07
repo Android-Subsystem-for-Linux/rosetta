@@ -4,11 +4,7 @@ mod barrier;
 mod cache;
 
 use super::register;
-use crate::{
-    ir::*,
-    target::A64Features,
-    xta64::{XTA64_ENTER_HLT, XTA64_RETURN_HLT},
-};
+use crate::{ir::*, target::A64Features};
 
 pub(super) fn decode(word: u32, pc: u64, features: A64Features) -> Option<Operation> {
     if word & 0xffff_f01f == 0xd503_201f {
@@ -19,14 +15,10 @@ pub(super) fn decode(word: u32, pc: u64, features: A64Features) -> Option<Operat
         return Some(Operation::Nop);
     }
     if word & 0xffe0_001f == 0xd440_0000 {
-        let (kind, target) = match (word >> 5) as u16 {
-            XTA64_ENTER_HLT => (ExitKind::Xta64Enter, pc + 4),
-            XTA64_RETURN_HLT => (ExitKind::Xta64Return, pc + 4),
-            _ => (ExitKind::UndefinedInstruction, pc),
-        };
+        // HLT 只属于外部调试器；EL0 上按未定义指令交付 SIGILL。
         return Some(Operation::Exit {
-            kind,
-            target: Value::Immediate(target),
+            kind: ExitKind::UndefinedInstruction,
+            target: Value::Immediate(pc),
             condition: None,
         });
     }

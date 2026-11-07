@@ -1,10 +1,10 @@
 use super::source::Entry;
 use super::*;
 use crate::{
+    execution::ExecutionExit,
     ir::ExitKind,
     runtime::{
         ExecutionThread, Fault, Stop,
-        gate::Gate,
         queue::{Context, Thread},
     },
     source::Isa,
@@ -33,7 +33,6 @@ impl State {
                     execution,
                     context.frame().pc,
                     context.frame().isa(),
-                    Gate::options(context.frame()),
                     written,
                 );
                 if let Ok(Entry::Code(..)) = entry {
@@ -85,19 +84,19 @@ impl State {
                     Stop::Boundary(ExitKind::X64Interrupt { vector, length })
                         if context.frame().isa() == Isa::X64 =>
                     {
-                        self.xta64_return(
+                        self.execution_return(
                             context.frame_mut(),
-                            crate::xta64::Xta64Event {
-                                exit: crate::xta64::Xta64Exit::Interrupt,
-                                detail: u64::from(vector) | (u64::from(length) << 8),
-                            },
+                            ExecutionExit::Interrupt,
+                            u64::from(vector) | (u64::from(length) << 8),
                         )?;
                     }
                     Stop::Boundary(ExitKind::Syscall) if context.frame().isa() == Isa::X64 => {
-                        self.xta64_syscall(context.frame_mut())?;
+                        self.execution_return(context.frame_mut(), ExecutionExit::Syscall, 0)?;
                     }
-                    Stop::Boundary(kind @ (ExitKind::Xta64Enter | ExitKind::Xta64Return)) => {
-                        self.xta64_transition(context.frame_mut(), kind)?;
+                    Stop::Boundary(
+                        kind @ (ExitKind::ExecutionEnter | ExitKind::ExecutionReturn),
+                    ) => {
+                        self.execution_transition(context.frame_mut(), kind)?;
                     }
                     Stop::Fault(fault) => {
                         if let Some(page) = self.code_write(&fault)? {
@@ -112,7 +111,7 @@ impl State {
                     }
                     Stop::Boundary(ExitKind::Syscall) => {
                         sentry_wrote = Self::writes_user_buffers(context.frame().gpr[8]);
-                        self.xta64_park(context.frame_mut())?;
+                        self.execution_park(context.frame_mut())?;
                         context.complete(stop)?;
                         break;
                     }
@@ -137,13 +136,11 @@ impl State {
                         }
                     }
                     Stop::Boundary(ExitKind::UnsupportedInstruction) => {
-                        if context.frame().isa() == Isa::X64 && context.frame().xta64 != 0 {
-                            self.xta64_return(
+                        if context.frame().isa() == Isa::X64 {
+                            self.execution_return(
                                 context.frame_mut(),
-                                crate::xta64::Xta64Event {
-                                    exit: crate::xta64::Xta64Exit::Unsupported,
-                                    detail: 0,
-                                },
+                                ExecutionExit::Unsupported,
+                                0,
                             )?;
                             continue;
                         }
@@ -178,8 +175,8 @@ impl State {
         fault: Fault,
     ) -> io::Result<Option<Context<'a, 'q>>> {
         if context.frame().isa() != Isa::A64 {
-            if let Some(event) = Self::xta64_fault_event(&fault) {
-                self.xta64_return(context.frame_mut(), event)?;
+            if let Some((exit, detail)) = Self::execution_fault_event(&fault) {
+                self.execution_return(context.frame_mut(), exit, detail)?;
                 return Ok(Some(context));
             }
             let control_interrupt = fault.signal() == libc::SIGCHLD && fault.code() == 0;
@@ -192,21 +189,15 @@ impl State {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
                     format!(
-                        "x64 native signal cannot enter gate: pc={:#x} signal={}",
+                        "x64 native signal cannot return to the caller: pc={:#x} signal={}",
                         context.frame().pc,
                         fault.signal()
                     ),
                 ));
             }
-            self.xta64_return(
-                context.frame_mut(),
-                crate::xta64::Xta64Event {
-                    exit: crate::xta64::Xta64Exit::Retry,
-                    detail: 0,
-                },
-            )?;
+            self.execution_return(context.frame_mut(), ExecutionExit::Retry, 0)?;
         }
-        self.xta64_park(context.frame_mut())?;
+        self.execution_park(context.frame_mut())?;
         context.complete(Stop::Fault(fault))?;
         Ok(None)
     }

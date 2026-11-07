@@ -4,8 +4,8 @@ mod segments;
 
 use super::*;
 use crate::{
+    execution::{EXECUTION_ISA_X64, ExecutionConfig},
     target::{A64Features, X64AddressWidth},
-    xta64::Xta64Options,
 };
 
 fn source_thread() -> crate::runtime::ExecutionThread {
@@ -278,7 +278,7 @@ fn a_full_arena_is_flushed_back_to_the_resident_fetch_probe() {
 }
 
 #[test]
-fn other_box64_options_retire_x64_artifacts_and_bypass_the_persistent_cache() {
+fn another_execution_config_retires_x64_artifacts_and_bypasses_the_persistent_cache() {
     let features = A64Features::new(false, false);
     let target = Target::new(features, features)
         .unwrap()
@@ -298,13 +298,20 @@ fn other_box64_options_retire_x64_artifacts_and_bypass_the_persistent_cache() {
         .publish(linear(Isa::A64, &0xd503_201fu32.to_le_bytes()))
         .unwrap();
     let default = code.publish(x64()).unwrap();
-    code.select_x64(Xta64Options::BOX64_DEFAULT).unwrap();
+    let native = ExecutionConfig {
+        isa: EXECUTION_ISA_X64,
+        nan_mode: 1,
+        round_mode: 1,
+        bridge_cache: 0,
+    };
+    code.select_x64(native).unwrap();
     assert!(Arc::ptr_eq(&default, &code.get(0x1000, Isa::X64).unwrap()));
     let revision = code.revision();
 
-    let precise = Xta64Options {
-        fast_nan: 0,
-        fast_round: 0,
+    let precise = ExecutionConfig {
+        nan_mode: 0,
+        round_mode: 0,
+        ..native
     };
     code.select_x64(precise).unwrap();
     assert_ne!(code.revision(), revision);

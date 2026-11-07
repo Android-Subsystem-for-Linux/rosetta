@@ -4,25 +4,34 @@ use std::ops::Range;
 
 impl Code {
     pub(in super::super) fn deferred_ready(space: &AddressSpace, deferred: &[u64]) -> bool {
-        deferred
-            .iter()
-            .any(|&pc| space.read_code(pc, 4).is_ok_and(|bytes| bytes.len() == 4))
+        deferred.iter().any(|&pc| {
+            !space.is_execution_mapping(pc).unwrap_or(false)
+                && space.read_code(pc, 4).is_ok_and(|bytes| bytes.len() == 4)
+        })
     }
 
     /// # Safety
     /// 与 AddressSpace::matches_code 相同；生产调用来自已完成 BirthMask::execution
     /// 和 ExecutionThread 登记的 native 循环，持有执行许可或暂停编辑权。
     pub(in super::super) unsafe fn runnable(space: &AddressSpace, code: &Executable) -> bool {
+        let source = code.artifact().source();
+        if space
+            .execution_entry(code.artifact().entry(), source.isa())
+            .ok()
+            != Some(source.execution_entry())
+        {
+            return false;
+        }
         code.artifact()
             .source()
             .segments()
             .iter()
             .all(|segment| unsafe { space.matches_code(segment.start(), segment.bytes()) })
-            && !code
-                .artifact()
-                .deferred()
-                .iter()
-                .any(|&pc| unsafe { space.code_readable(pc) })
+            && !code.artifact().deferred().iter().any(|&pc| {
+                !space.is_execution_mapping(pc).unwrap_or(false)
+                    // SAFETY: 调用方持有地址空间执行许可，已放行同步信号。
+                    && unsafe { space.code_readable(pc) }
+            })
     }
 
     /// 入场核对：来源字节与执行权限仍成立时返回产物，否则撤销并返回 None，

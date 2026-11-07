@@ -1,0 +1,188 @@
+// 普通 A64 Linux 程序经 /dev/shim 的 ioctl/mmap 调用 x64，不依赖 shim 的私有入口。
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <ucontext.h>
+#include <unistd.h>
+#include "shim_execution.h"
+
+typedef ExecutionEvent (*Entry)(const ExecutionStateView*);
+
+static ExecutionBridgeCache bridge_cache;
+static void* callback_entry;
+static void* callback_code;
+
+static void unexpected_signal(int signal, siginfo_t* info, void* context)
+{
+    ucontext_t* state = context;
+    fprintf(stderr, "unexpected signal=%d code=%d address=%p A64 pc=%llx sp=%llx x0=%llx x30=%llx\n",
+            signal, info->si_code, info->si_addr,
+            (unsigned long long)state->uc_mcontext.pc,
+            (unsigned long long)state->uc_mcontext.sp,
+            (unsigned long long)state->uc_mcontext.regs[0],
+            (unsigned long long)state->uc_mcontext.regs[30]);
+    _exit(128 + signal);
+}
+
+static void require(int condition, const char* operation)
+{
+    if (!condition) {
+        fprintf(stderr, "%s: errno=%d (%s)\n", operation, errno, strerror(errno));
+        exit(1);
+    }
+}
+
+static void check_call(void* entry, uint64_t target, uint64_t expected)
+{
+    ExecutionRegisters registers = {.flags = 0x202, .pc = target};
+    ExecutionSegments segments = {0};
+    ExecutionFloatingPoint floating = {.status = 0xffff0000037fULL, .mxcsr = 0x1f80};
+    ExecutionStateView view = {
+        .registers = (uintptr_t)&registers, .segments = (uintptr_t)&segments,
+        .floating_point = (uintptr_t)&floating,
+    };
+    registers.gpr[0] = expected - 1;
+    registers.gpr[7] = 11;
+    registers.gpr[6] = 31;
+    ExecutionEvent event;
+    do
+        event = ((Entry)entry)(&view);
+    while (event.exit == ExecutionExit_Retry);
+    if(event.exit != ExecutionExit_Syscall || event.detail != 0) {
+        fprintf(stderr, "execution event=%llu detail=%llu RIP=%llx\n",
+                (unsigned long long)event.exit, (unsigned long long)event.detail,
+                (unsigned long long)registers.pc);
+        exit(1);
+    }
+    require(registers.gpr[0] == expected, "x64 increment result");
+    require(registers.gpr[1] == registers.pc && registers.gpr[11] == registers.flags,
+            "x64 syscall RCX/R11");
+    require(floating.status == 0xffff0000037fULL && floating.mxcsr == 0x1f80,
+            "floating-point state");
+}
+
+static void* map_image(int fd)
+{
+    struct stat st;
+    require(fstat(fd, &st) == 0, "stat image");
+    if (st.st_size != EXECUTION_IMAGE_SIZE) {
+        fprintf(stderr, "image fd=%d size=%lld expected=%d\n", fd, (long long)st.st_size,
+                (int)EXECUTION_IMAGE_SIZE);
+        exit(1);
+    }
+    require(fcntl(fd, F_GETFD) & FD_CLOEXEC, "image close-on-exec");
+    void* image = mmap(NULL, EXECUTION_IMAGE_SIZE, PROT_READ | PROT_EXEC, MAP_SHARED, fd, 0);
+    require(image != MAP_FAILED, "map image");
+    require(mprotect(image, EXECUTION_IMAGE_SIZE, PROT_READ | PROT_WRITE) == -1
+                && errno == EACCES, "image cannot gain write permission");
+    return image;
+}
+
+static void* entry_at(void* image) { return (uint8_t*)image + EXECUTION_ENTER; }
+
+static uint64_t native_add(uint64_t left, uint64_t right)
+{
+    require(getpid() > 0, "A64 bridge syscall");
+    check_call(callback_entry, (uintptr_t)callback_code, 18);
+    return left + right;
+}
+
+static void check_bridge(void* entry, void* code)
+{
+    callback_entry = entry;
+    callback_code = code;
+    uint8_t* bridge = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    require(bridge != MAP_FAILED, "allocate public bridge");
+    const uint8_t instructions[] = {0xcc, 0x0f, 0x05};
+    memcpy(bridge, instructions, sizeof(instructions));
+    require(mprotect(bridge, 4096, PROT_READ | PROT_EXEC) == 0, "protect public bridge");
+    size_t index = ((uintptr_t)bridge >> 2) & (EXECUTION_BRIDGE_SLOTS - 1);
+    ExecutionBridge* slot = &bridge_cache.slots[index];
+    slot->target = (uintptr_t)native_add;
+    slot->continuation = (uintptr_t)bridge + 1;
+    __atomic_store_n(&slot->pc, (uintptr_t)bridge, __ATOMIC_RELEASE);
+    check_call(entry, (uintptr_t)bridge, 42);
+    __atomic_store_n(&slot->pc, 0, __ATOMIC_RELEASE);
+    require(munmap(bridge, 4096) == 0, "release public bridge");
+}
+
+static void replaced_entry_signal(int signal)
+{
+    _exit(signal == SIGILL ? 0 : 3);
+}
+
+static void check_replaced_mapping(void* image, uint64_t target)
+{
+    pid_t child = fork();
+    require(child >= 0, "fork replacement probe");
+    if (child == 0) {
+        check_call(entry_at(image), target, 51);
+        require(signal(SIGILL, replaced_entry_signal) != SIG_ERR, "install SIGILL handler");
+        void* replaced = mmap(image, EXECUTION_IMAGE_SIZE, PROT_READ | PROT_WRITE,
+                              MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+        require(replaced == image, "replace execution image with ordinary zero bytes");
+        require(mprotect(image, EXECUTION_IMAGE_SIZE, PROT_READ | PROT_EXEC) == 0,
+                "make ordinary bytes executable");
+        check_call(entry_at(image), target, 52);
+        _exit(4);
+    }
+    int status;
+    require(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+            "ordinary bytes cannot retain an execution entry");
+}
+
+int main(void)
+{
+    struct sigaction action = {.sa_sigaction = unexpected_signal, .sa_flags = SA_SIGINFO};
+    require(sigaction(SIGSEGV, &action, NULL) == 0, "install fault diagnostic");
+    int device = open("/dev/shim", O_RDONLY | O_CLOEXEC);
+    require(device >= 0, "open /dev/shim");
+    require(ioctl(device, 0, 0) == -1 && errno == ENOTTY, "unknown ioctl");
+    ExecutionConfig config = {.isa = 99, .nan_mode = 1, .round_mode = 1,
+                              .bridge_cache = (uintptr_t)&bridge_cache};
+    require(ioctl(device, SHIM_PREPARE_EXECUTION, &config) == -1 && errno == EINVAL,
+            "invalid ISA");
+    config.isa = EXECUTION_ISA_X64;
+    config.round_mode = EXECUTION_ROUND_MODES;
+    require(ioctl(device, SHIM_PREPARE_EXECUTION, &config) == -1 && errno == EINVAL,
+            "invalid rounding mode");
+    config.round_mode = 1;
+    int execution = ioctl(device, SHIM_PREPARE_EXECUTION, &config);
+    require(execution >= 0, "prepare execution");
+    require(close(device) == 0, "close device");
+    void* image = map_image(execution);
+    void* code = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    require(code != MAP_FAILED, "allocate x64 code");
+    const uint8_t instructions[] = {0x48, 0x83, 0xc0, 0x01, 0x0f, 0x05};
+    memcpy(code, instructions, sizeof(instructions));
+    require(mprotect(code, 4096, PROT_READ | PROT_EXEC) == 0, "protect x64 code");
+    fprintf(stderr, "calling mapped entry=%p x64=%p\n", image, code);
+    check_call(entry_at(image), (uintptr_t)code, 42);
+    fputs("entry passed\n", stderr);
+    check_bridge(entry_at(image), code);
+    fputs("bridge syscall and nested callback passed\n", stderr);
+    pid_t child = fork();
+    require(child >= 0, "fork execution client");
+    if (child == 0) {
+        check_call(entry_at(image), (uintptr_t)code, 44);
+        _exit(0);
+    }
+    int status;
+    require(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+            "inherited execution mapping");
+    check_replaced_mapping(image, (uintptr_t)code);
+    require(close(execution) == 0, "close execution fd");
+    check_call(entry_at(image), (uintptr_t)code, 45);
+    require(munmap(image, EXECUTION_IMAGE_SIZE) == 0 && munmap(code, 4096) == 0, "release mappings");
+    puts("/dev/shim: entry, bridge/callback, fork, close/mmap lifetime and provenance passed");
+    return 0;
+}

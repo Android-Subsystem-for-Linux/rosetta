@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::memory::FixedError;
+use crate::{execution::ExecutionBridgeCache, runtime::memory::FixedError};
 use std::{mem::ManuallyDrop, os::fd::AsFd};
 
 impl AddressSpace {
@@ -78,6 +78,23 @@ impl AddressSpace {
                 .checked_add(length)
                 .ok_or_else(|| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
         }
+        let execution = resource
+            .as_ref()
+            .and_then(|resource| resource.execution())
+            .map(|image| image.config);
+        if let Some(config) = execution {
+            // 一个地址空间只有一组 x64 编译条件；直接调用缓存由 bridge 汇编经窗口访问。
+            let capacity = self.capacity()?;
+            if self.execution.is_some_and(|current| current != config)
+                || config.bridge_cache != 0
+                    && config
+                        .bridge_cache
+                        .checked_add(size_of::<ExecutionBridgeCache>() as u64)
+                        .is_none_or(|end| end > capacity)
+            {
+                return Err(io::Error::from_raw_os_error(libc::EINVAL).into());
+            }
+        }
         let entry = Entry {
             end: range.end,
             offset: if resource.is_some() { offset } else { 0 },
@@ -108,6 +125,9 @@ impl AddressSpace {
             .expect("restored ledger")
             .replace(start, entry)
             .map_err(Self::ledger_error)?;
+        if execution.is_some() {
+            self.execution = execution;
+        }
         Ok(start)
     }
 

@@ -70,7 +70,7 @@ fn invalid_access_mode_preserves_errno_and_does_not_publish_a_partial_batch() {
     let error = fixture
         .table
         .updated(Update {
-            descriptors: vec![(2, 0), (3, 1)],
+            descriptors: vec![(2, 0, 0), (3, 1, 0)],
             upsert: vec![(20, 2), (21, 3)],
             files: vec![valid, files.pop().unwrap()],
             ..Fixture::update(0)

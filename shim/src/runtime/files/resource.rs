@@ -7,21 +7,39 @@ pub struct FileResource {
     identity: (u64, u64),
     /// 只保存打开描述不可变的访问模式和 O_PATH，不保存 F_SETFL 状态或 seals。
     access_mode: OFlags,
+    execution: Option<super::ExecutionImage>,
 }
 
 impl FileResource {
-    pub(super) fn new(file: Arc<OwnedFd>) -> io::Result<Self> {
+    pub(super) fn new(file: Arc<OwnedFd>, kind: u32) -> io::Result<Self> {
         let stat = rustix::fs::fstat(&file)?;
         let flags = rustix::fs::fcntl_getfl(&file)?;
         let mode = flags & OFlags::ACCMODE;
         if mode != OFlags::RDONLY && mode != OFlags::WRONLY && mode != OFlags::RDWR {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
+        let execution = match kind {
+            0 => None,
+            crate::execution::EXECUTION_RESOURCE_IMAGE => {
+                Some(super::ExecutionImage::import(&file)?)
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("unknown mapping resource kind={kind}"),
+                ));
+            }
+        };
         Ok(Self {
             file,
             identity: (stat.st_dev as u64, stat.st_ino as u64),
             access_mode: flags & (OFlags::ACCMODE | OFlags::PATH),
+            execution,
         })
+    }
+
+    pub fn execution(&self) -> Option<&super::ExecutionImage> {
+        self.execution.as_ref()
     }
 
     pub fn file(&self) -> &Arc<OwnedFd> {

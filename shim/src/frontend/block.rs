@@ -39,6 +39,42 @@ pub enum Scan {
 }
 
 impl Block {
+    fn execution_entry(source: Source) -> Self {
+        use crate::{
+            execution::ExecutionEntry,
+            ir::{ExitKind, Operation, Register, Value},
+        };
+        let kind = match source
+            .execution_entry()
+            .expect("execution entry source")
+            .entry
+        {
+            ExecutionEntry::Enter => ExitKind::ExecutionEnter,
+            ExecutionEntry::Return => ExitKind::ExecutionReturn,
+        };
+        let entry = source.start();
+        let target = if kind == ExitKind::ExecutionEnter {
+            Value::Register(Register::Gpr(30))
+        } else {
+            Value::GuestPc(entry)
+        };
+        Self {
+            source,
+            entry,
+            instructions: vec![Instruction {
+                pc: entry,
+                length: 4,
+                operation: Operation::Exit {
+                    kind,
+                    target,
+                    condition: None,
+                },
+            }],
+            deferred: Vec::new(),
+            continuations: Vec::new(),
+        }
+    }
+
     pub fn scan(entry: u64, source: Source, features: A64Features) -> Result<Scan, DecodeError> {
         Self::analyze(entry, source, features, false)
     }
@@ -57,6 +93,15 @@ impl Block {
         features: A64Features,
         partial: bool,
     ) -> Result<Scan, DecodeError> {
+        if source.execution_entry().is_some() {
+            if entry != source.start() {
+                return Err(DecodeError::Invalid {
+                    isa: source.isa(),
+                    pc: entry,
+                });
+            }
+            return Ok(Scan::Complete(Self::execution_entry(source)));
+        }
         if source.isa() == Isa::A64 && !entry.is_multiple_of(4) {
             return Err(DecodeError::Invalid {
                 isa: Isa::A64,

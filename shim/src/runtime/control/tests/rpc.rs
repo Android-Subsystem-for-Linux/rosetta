@@ -43,7 +43,7 @@ fn initial_pressure_and_real_fd_rpc_follow_the_existing_contract() {
                 let body = (
                     0u64,
                     1u64,
-                    vec![(10u64, 0u32)],
+                    vec![(10u64, 0u32, 0u32)],
                     vec![(42u64, 10u64)],
                     Vec::<u64>::new(),
                     Vec::<u64>::new(),
@@ -73,7 +73,7 @@ fn initial_pressure_and_real_fd_rpc_follow_the_existing_contract() {
             let bad = (
                 1u64,
                 2u64,
-                Vec::<(u64, u32)>::new(),
+                Vec::<(u64, u32, u32)>::new(),
                 vec![(43u64, 999u64)],
                 Vec::<u64>::new(),
                 Vec::<u64>::new(),
@@ -95,7 +95,7 @@ fn initial_pressure_and_real_fd_rpc_follow_the_existing_contract() {
             let retire = (
                 1u64,
                 2u64,
-                Vec::<(u64, u32)>::new(),
+                Vec::<(u64, u32, u32)>::new(),
                 Vec::<(u64, u64)>::new(),
                 vec![42u64],
                 vec![10u64],

@@ -24,15 +24,21 @@ Hosted 需要逐产物分析热点时，用 `cargo build --release --example hos
 
 各指令族的逐词恢复由默认测试覆盖：每个可达原生 PC 注入 BRK 后核对恢复的完整现场，不可达注入点单独计数，不算通过。控制通知与 BRK 使用同一份恢复记录，通知的交付路径只由上表前两项逐 PC 检查。
 
-反复 A64/x64 切换的调用现场验证：
+执行映像入口（[/dev/shim](../../docs/shim/execution-device.md)）的原生切换验证：
 
 ```bash
 bash shim/tools/device-tests.sh SERIAL REPORT MASK --release \
-  runtime::tests::native::gate::repeated::
+  runtime::tests::native::execution::
 ```
 
-用例在一次原生调用内重复进入 x64、递增结果并返回，核对 A64 栈和被调用方保存寄存器。
-`--env SHIM_SWITCH_ROUNDS=100000` 可增加工作量供外部采样；用例本身不计时，结果只用于定位切换机制，不能代替普通程序性能。该选项放在测试过滤参数之前。
+覆盖重复进入与返回（核对 A64 栈和被调用方保存寄存器）、完整架构状态往返、入口每个可达 PC 的恢复、目标未准入时交回 Rust，以及直接调用缓存的命中、未命中、嵌套回调和跨 Sentry 往返的外层调用恢复。`--env SHIM_SWITCH_ROUNDS=100000` 可增加重复进入的工作量供外部采样；用例本身不计时，结果只用于定位切换机制，不能代替普通程序性能。该选项放在测试过滤参数之前。
+
+经 Go Sentry 与 Hosted 执行端的端到端验证：
+
+| 命令 | 内容 |
+|---|---|
+| `bash shim/tools/execution-device-tests.sh SERIAL REPORT MASK` | 静态 A64 客户端 `shim/tests/guest/execution_device.c`：ioctl 校验、enter、直接调用中的系统调用与嵌套回调、fork 继承、关闭 FD 后的映射生命期，以及换成普通字节后入口身份失效 |
+| `bash shim/xta64/tools/test-floating.sh SERIAL REPORT MASK` | 按 loader 的 glibc 编译条件构建 `shim/xta64/tests/floating.c`，核对 x87/MMX 转换的编码、舍入、80 位缓存与 MMX |
 
 x64 多核内存序（策略见 [x64 内存序](../../docs/shim/x64/memory.md#x64-内存序)）的默认用例检查 fence 与 LOCK 序列禁止的 MP、LB、SB 结果：
 
@@ -54,7 +60,7 @@ bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_atomic --include-ignored
 
 ## xta64 静态与动态启动纵切片
 
-先构建 Box64 兼容层加 shim gate 的动态 A64 glibc `loader` 与原始 x64 测试输入，再用普通 Hosted rootfs/execve 路径运行。A64 运行库只放在 `/sys/kernel/xta64/lib/`，不复制 x64 运行库：
+先构建 Box64 兼容层加执行入口的动态 A64 glibc `loader` 与原始 x64 测试输入，再用普通 Hosted rootfs/execve 路径运行。A64 运行库只放在 `/sys/kernel/xta64/lib/`，不复制 x64 运行库：
 
 ```bash
 python3 shim/xta64/tools/build-test-input.py tests/build/xta64
@@ -66,7 +72,7 @@ bash shim/tools/hosted-tests.sh SERIAL REPORT_CLONE tests/build/xta64/rootfs MAS
 bash shim/tools/hosted-tests.sh SERIAL REPORT_YMM tests/build/xta64/rootfs MASK -- /loader /signal-ymm
 ```
 
-`/loader` 是加载器，`/dynamic` 是 Box64 原版动态 `test01`，预期退出 0 并输出 `Hello x86_64 World!`；`/guest` 预期退出 37 并输出 `xta64 static write: ok`；`/bss` 预期退出 38 并输出 `xta64 bss write: ok`；`/brk` 用于诊断 program break 与 ELF 尾页的兼容差异，当前不能记为通过；`/clone-stack` 的普通 clone 自定义栈已通过；clone3 当前由 Box64 返回 ENOSYS，不能记为通过。`/signal-ymm` 在新 gate 与原版 Box64 解释器对照中均失败，保留为诊断输入，不记为信号验收。
+`/loader` 是加载器，`/dynamic` 是 Box64 原版动态 `test01`，预期退出 0 并输出 `Hello x86_64 World!`；`/guest` 预期退出 37 并输出 `xta64 static write: ok`；`/bss` 预期退出 38 并输出 `xta64 bss write: ok`；`/brk` 用于诊断 program break 与 ELF 尾页的兼容差异，当前不能记为通过；`/clone-stack` 的普通 clone 自定义栈已通过；clone3 当前由 Box64 返回 ENOSYS，不能记为通过。`/signal-ymm` 在 shim 与原版 Box64 解释器对照中均失败，保留为诊断输入，不记为信号验收。
 
 xta64 使用 Box64 的装载、A64 库 wrapping 和 Linux ABI 兼容层，shim 负责全部 x64/A64 指令执行。产品 binfmt 的 `xta64` 规则把 x86_64 ELF 交给它执行（`core/pkg/sentry/boot/system_formats_arm64.go`），资源随 APK 发布在 `core/assets/files/xta64/`。官方测试的产物与结果见[验收结果](../../docs/results/acceptance.md#box64-官方测试)；完整普通软件、信号、回调、线程和生命周期仍未验收。
 
@@ -82,7 +88,7 @@ python3 shim/xta64/tools/run-box64-suite.py --device SERIAL \
   --output tests/build/reports/box64-official
 ```
 
-suite 按清单里每项测试的 `ENVIRONMENT` 属性把上游 CTest 环境变量（如 `BOX64_DYNAREC_FASTNAN=0`）传给 guest；shim 从 xta64 的 gate 进入取得其中的代码生成选项，不读执行端进程环境。清单中的 `BOX64_LD_LIBRARY_PATH` 是宿主路径，运行器改用 guest 内的 `/box64/x64lib`。
+suite 按清单里每项测试的 `ENVIRONMENT` 属性把上游 CTest 环境变量（如 `BOX64_DYNAREC_FASTNAN=0`）传给 guest；xta64 取得执行映像时把其中的代码生成选项作为配置交给 /dev/shim，shim 不读执行端进程环境。清单中的 `BOX64_LD_LIBRARY_PATH` 是宿主路径，运行器改用 guest 内的 `/box64/x64lib`。
 
 suite 的 `summary.json` 保存每项退出码、参考比较、命令和 rootfs SHA-256；测试使用的 `box64/x64lib` 是 Box64 上游自带的未 wrapped 模拟库，不是 x64 glibc 主路径。
 

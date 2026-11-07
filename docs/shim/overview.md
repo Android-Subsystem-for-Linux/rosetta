@@ -8,7 +8,7 @@
 |---|---|
 | 能运行什么、验收到什么程度 | 原版 arm64 Linux 程序，以及经 xta64 运行的 x86_64 程序；结果见[验收结果](../results/acceptance.md)，不支持的指令与机制见下文[能力边界](#能力边界) |
 | 多快 | [分层成本](../results/shim.md)：普通程序、系统调用与端到端，分别与原生和原版 Box64 对照 |
-| x86_64 怎样执行 | x64 前端直接译码并生成 A64；xta64 由 Box64 兼容层加 shim gate 构成，见下文 |
+| x86_64 怎样执行 | x64 前端直接译码并生成 A64；xta64 由 Box64 兼容层加 `/dev/shim` 执行入口构成，见下文 |
 
 ```mermaid
 flowchart TB
@@ -48,14 +48,14 @@ xta64 是 A64 Linux guest 中的兼容层。它复用 Box64 的装载、动态�
 
 ```mermaid
 flowchart LR
-    X["x64 程序与未包装的 x64 库"] --> G["xta64 gate：切换指令集与现场"]
+    X["x64 程序与未包装的 x64 库"] --> G["/dev/shim 执行入口：切换指令集与现场"]
     G <--> S["shim x64 前端"]
-    G <--> A["Box64 兼容层与 A64 库"]
+    G <--> A["xta64：Box64 兼容层与 A64 库"]
     A --> B["shim A64 前端"]
     B --> K["系统调用交给 Sentry"]
 ```
 
-包装（wrapping）是把 x64 库调用转换为 A64 库调用；gate 是切换指令集和寄存器现场的入口。兼容层的职责与库搜索见 [Box64](../x64/box64.md)，状态布局、事件与回调见 [xta64 跨 ISA 调用](xta64.md)。
+包装（wrapping）是把 x64 库调用转换为 A64 库调用；执行入口是 xta64 经 [/dev/shim](execution-device.md) 取得的普通函数，负责切换指令集和寄存器现场。兼容层的职责与库搜索见 [Box64](../x64/box64.md)，状态、事件与回调见 [xta64 跨 ISA 调用](xta64.md)。
 
 ## 能力边界
 
@@ -85,4 +85,4 @@ flowchart LR
 
 测试与诊断工具见 [shim/tools](../../shim/tools/README.md)。
 
-xta64 的 ELF 解析、动态重定位、A64 库 wrapping 与 Linux ABI 由 Box64 的成熟实现提供；`src/gate.c` 只负责把这些事件交给 shim，不维护第二套装载器或符号表。
+xta64 的 ELF 解析、动态重定位、A64 库 wrapping 与 Linux ABI 由 Box64 的成熟实现提供；`src/run.c` 只负责经执行入口运行 x64 并把事件交回兼容层，不维护第二套装载器或符号表。

@@ -1,10 +1,17 @@
-//! 共享后端的寄存器帧；这是独立执行器的状态，不冒充 Box64 的完整 x64emu。
+//! 共享后端的寄存器帧；这是独立执行器的状态，不对应任何兼容运行时的私有对象。
 #![forbid(unsafe_code)]
 
 mod control;
+mod execution;
 mod flags;
 
 pub(crate) use control::{JumpLayout, NativeControl};
+#[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "android", target_os = "linux")
+))]
+pub(crate) use execution::ExecutionBridgeRecord;
+pub(crate) use execution::ExecutionCall;
 pub use flags::InvalidFlags;
 
 #[repr(C)]
@@ -19,7 +26,7 @@ pub use flags::InvalidFlags;
     zerocopy::KnownLayout,
     zerocopy::Immutable,
 )]
-pub(crate) struct Xta64Resume {
+pub(crate) struct CallResume {
     pub pc: u64,
     pub sp: u64,
     pub flags: u64,
@@ -28,7 +35,7 @@ pub(crate) struct Xta64Resume {
     pub fpsr: u64,
 }
 
-use crate::{source::Isa, xta64::Xta64Options};
+use crate::source::Isa;
 
 #[repr(C, align(16))]
 #[derive(
@@ -69,30 +76,21 @@ pub struct Frame {
     /// 两种 ISA 跳转表的根（[`JumpLayout`]），按 [`Frame::isa_index`] 索引；0 表示
     /// 没有表，出口一律回 Rust。gate 在同一原生调用内切换 ISA 时查另一张表。
     pub(crate) tables: [u64; 2],
-    /// `shim_gate_leave` 的宿主地址；xta64 的 ISA 切换出口经它离场。入场写入。
+    /// `shim_gate_leave` 的宿主地址；执行映像入口与 x64 事件经它切换 ISA。入场写入。
     pub(crate) gate: u64,
     /// `shim_bridge` 的宿主地址：x64 INT3 出口经它尝试 bridge 直接调用，A64 返回点
     /// 经它恢复 x64；条件不满足时转入 gate 或回 Rust。入场写入。
     pub(crate) bridge: u64,
-    /// guest 窗口的字节数；gate 只在此范围内读写 x64emu_t。0 表示调用方未提供，
+    /// guest 窗口的字节数；gate 只在此范围内读写公开执行状态。0 表示调用方未提供，
     /// gate 不在原生调用内切换。
     pub(crate) window_size: u64,
     /// 原子排他出口所在产物内的宿主地址，Rust 据此找回续点所属的产物。
     pub(crate) exit_code: u64,
-    /// xta64 进入 gate 时 x1 给出的 `Xta64Bridges` guest 地址；进程内不变，ISA 切换
-    /// 时保留。从这里到 x87 是一次 x64 会话的状态（[`Frame::X64_SESSION`]）。
-    pub(crate) xta64_bridges: u64,
-    /// xta64 进入 gate 时 x2 给出的 `Xta64Options`（`to_register` 的编码）；
-    /// 与 bridge 登记一样属于进程，ISA 切换和会话离开 Frame 时保留。
-    pub(crate) xta64_options: u64,
-    /// 使会话状态保持 16 字节的整数倍（汇编以 LDP/STP 成对搬运），不承载数据。
-    session_padding: u64,
-    /// 当前 xta64 gate 的 x64emu_t guest 地址；不作为 Sentry 载荷导出。A64 Frame 中
-    /// 非零表示正处于 bridge 直接调用，调用方的 x64 会话仍留在 Frame（见
-    /// [`Frame::X64_SESSION`]）。
-    pub(crate) xta64: u64,
-    /// x64 执行期间暂存 A64 gate 的恢复点，嵌套 bridge 逐次完整往返。
-    pub(crate) xta64_resume: Xta64Resume,
+    /// 执行映像入口写入的 bridge 返回地址与直接调用缓存地址，进入时并入 `execution`。
+    pub(crate) execution_binding: [u64; 2],
+    /// 当前执行调用：A64 调用方现场与公开状态视图。A64 Frame 中 `state.registers`
+    /// 非零表示正处于 bridge 直接调用，外层调用仍留在 Frame。
+    pub(crate) execution: ExecutionCall,
     /// x64 FCW[0..15]、FSW[16..31]、完整FTW[32..47]、FOP[48..63]。
     pub x87_status: u64,
     /// x64 FCS[0..15]与FDS[16..31]；FXSAVE64不导出这两个selector。
@@ -146,34 +144,11 @@ impl Frame {
             bridge: 0,
             window_size: 0,
             exit_code: 0,
-            xta64_bridges: 0,
-            xta64_options: Xta64Options::BOX64_DEFAULT.to_register(),
-            session_padding: 0,
-            xta64: 0,
-            xta64_resume: Xta64Resume::default(),
+            execution_binding: [0; 2],
+            execution: ExecutionCall::default(),
             ic_count: 0,
             ic_lines: [0; Self::IC_LINES],
         }
-    }
-
-    /// 换成 isa 的初始架构现场。窗口、xta64 的 bridge 登记与选项、本次原生调用的入场
-    /// 字段（宿主栈、离场入口、控制字、待处理字、跳转表、gate 与 bridge 入口）不变：
-    /// gate 在原生调用内切换 ISA 后仍经同一入场离开。
-    pub(crate) fn reset(&mut self, isa: Isa) {
-        *self = Self {
-            window_base: self.window_base,
-            window_size: self.window_size,
-            host_sp: self.host_sp,
-            entry: self.entry,
-            control: self.control,
-            pending: self.pending,
-            tables: self.tables,
-            gate: self.gate,
-            bridge: self.bridge,
-            xta64_bridges: self.xta64_bridges,
-            xta64_options: self.xta64_options,
-            ..Self::new(isa)
-        };
     }
 
     /// 执行线程认领一个 Context：架构现场随后从 Context 载入；出口与跨 ISA 调用的
@@ -187,11 +162,16 @@ impl Frame {
         self.exit = 0;
         self.exit_code = 0;
         self.ic_count = 0;
-        self.xta64 = 0;
+        self.execution.state.registers = 0;
     }
 
     pub fn isa(&self) -> Isa {
         if self.isa == 0 { Isa::A64 } else { Isa::X64 }
+    }
+
+    pub(crate) fn fpcr_from_mxcsr(mxcsr: u64) -> u64 {
+        let rounding = [0_u64, 2, 1, 3][((mxcsr >> 13) & 3) as usize];
+        (rounding << 22) | ((mxcsr >> 15 & 1) << 24)
     }
 
     /// Frame.isa 的取值，也是 Frame.tables 的下标。
@@ -229,15 +209,9 @@ impl Frame {
     pub const TABLES: u32 = core::mem::offset_of!(Self, tables) as u32;
     pub const GATE: u32 = core::mem::offset_of!(Self, gate) as u32;
     pub const BRIDGE: u32 = core::mem::offset_of!(Self, bridge) as u32;
-    pub const XTA64_BRIDGES: u32 = core::mem::offset_of!(Self, xta64_bridges) as u32;
-    pub const XTA64: u32 = core::mem::offset_of!(Self, xta64) as u32;
-    pub const XTA64_RESUME: u32 = core::mem::offset_of!(Self, xta64_resume) as u32;
-    /// 一次 x64 会话的状态 `[X64_SESSION, X64_SESSION_END)`：bridge 登记、x64emu_t、
-    /// A64 gate 恢复点、x87/MMX 与 MXCSR。bridge 直接调用期间它留在 Frame，只有嵌套
-    /// gate 进入或 Context 交回 Sentry 会丢失它时才整块存入记录。
-    pub const X64_SESSION: u32 = Self::XTA64_BRIDGES;
-    pub const X64_SESSION_END: u32 = core::mem::offset_of!(Self, ic_count) as u32;
     pub const EXIT_CODE: u32 = core::mem::offset_of!(Self, exit_code) as u32;
+    pub const EXECUTION_BINDING: u32 = core::mem::offset_of!(Self, execution_binding) as u32;
+    pub const EXECUTION_CALL: u32 = core::mem::offset_of!(Self, execution) as u32;
     pub const IC_COUNT: u32 = core::mem::offset_of!(Self, ic_count) as u32;
     pub const IC_LINES_OFFSET: u32 = core::mem::offset_of!(Self, ic_lines) as u32;
     /// 2 的幂：生成码用 TBNZ 检查已满，不改写 guest NZCV。
@@ -245,7 +219,5 @@ impl Frame {
 }
 
 const _: () = assert!(Frame::IC_LINES.is_power_of_two());
-// 汇编以 LDP/STP 成对搬运会话状态；bridge.S 的 shim_bridge_copy 按 272 字节展开。
-const _: () = assert!(Frame::X64_SESSION_END - Frame::X64_SESSION == 272);
 // 生成码以 LDR/STR 的 12 位缩放立即数直接寻址这些字段。
 const _: () = assert!((Frame::IC_LINES_OFFSET as usize + Frame::IC_LINES * 8) < 4096 * 8);

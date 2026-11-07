@@ -3,6 +3,9 @@ use super::*;
 impl Block {
     /// 通用 Compiler 不受 Hosted 跨度预算限制；片段之间不伪造线性字节。
     pub fn linear(source: Source, features: A64Features) -> Result<Self, DecodeError> {
+        if source.execution_entry().is_some() {
+            return Ok(Self::execution_entry(source));
+        }
         let mut instructions = Vec::new();
         for segment in source.segments() {
             let mut offset = 0;

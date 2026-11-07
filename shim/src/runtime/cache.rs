@@ -104,6 +104,9 @@ impl Cache {
         source: &Source,
         deferred: &[u64],
     ) -> Option<Arc<Artifact>> {
+        if source.execution_entry().is_some() {
+            return None;
+        }
         let key = Self::key(entry, source, deferred);
         let artifact = {
             let mut index = self.index.try_lock().ok()?;
@@ -128,7 +131,9 @@ impl Cache {
     }
 
     pub(super) fn store(&self, artifact: Arc<Artifact>) {
-        if artifact.instruction_count() < MIN_INSTRUCTIONS {
+        if artifact.source().execution_entry().is_some()
+            || artifact.instruction_count() < MIN_INSTRUCTIONS
+        {
             return;
         }
         self.sender

@@ -11,19 +11,27 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
+    /// [`Self::switch_loop`] 末尾 BRK 的地址。
+    pub const SWITCH_STOP: u64 = CALLER + 16;
+
     pub fn new() -> Self {
+        Self::with_capacity(CAPACITY)
+    }
+
+    pub fn with_capacity(capacity: usize) -> Self {
         let file = Arc::new(
             rustix::fs::memfd_create(c"shim-native-source", rustix::fs::MemfdFlags::CLOEXEC)
                 .unwrap(),
         );
-        rustix::fs::ftruncate(&file, CAPACITY as u64).unwrap();
+        rustix::fs::ftruncate(&file, capacity as u64).unwrap();
         let files = Arc::new(Table::seeded(7, 1, Arc::clone(&file)).unwrap());
-        let mut space = AddressSpace::new(CAPACITY, 1 << 47..(1 << 47) + 2 * PAGE, files).unwrap();
+        let mut space = AddressSpace::new(capacity, 1 << 47..(1 << 47) + 2 * PAGE, files).unwrap();
         assert_eq!(
+            // SAFETY: 新夹具独占窗口，文件覆盖全部范围，尚无执行者或借用视图。
             unsafe {
                 space.map([
                     0,
-                    CAPACITY as u64,
+                    capacity as u64,
                     (libc::PROT_READ | libc::PROT_EXEC) as u64,
                     (libc::MAP_FIXED | libc::MAP_SHARED) as u64,
                     7,
@@ -86,6 +94,33 @@ impl Fixture {
     pub fn publish(&mut self, pc: u64, words: &[u32]) -> Arc<Executable> {
         let artifact = self.artifact(pc, words);
         self.install(artifact)
+    }
+
+    pub fn publish_source(&mut self, source: Source) -> Arc<Executable> {
+        for segment in source.segments() {
+            assert_eq!(
+                rustix::io::pwrite(&self.file, segment.bytes(), segment.start()).unwrap(),
+                segment.bytes().len()
+            );
+        }
+        self.install(Compiler::compile(source, target()).unwrap())
+    }
+
+    /// x19 轮：`x0 = x20; BL entry`，返回后递减 x19，归零时停在 SWITCH_STOP 的 BRK。
+    pub fn switch_loop(&mut self, entry: u64) -> Arc<Executable> {
+        use dynasmrt::{DynasmApi, VecAssembler, aarch64::Aarch64Relocation, dynasm};
+        let mut caller = VecAssembler::<Aarch64Relocation>::new(0);
+        dynasm!(caller; .arch aarch64; mov x0, x20);
+        caller.push_u32(Self::branch(CALLER + 4, entry, true));
+        let mut continuation = VecAssembler::<Aarch64Relocation>::new(0);
+        dynasm!(continuation; .arch aarch64; subs x19, x19, #1);
+        let delta = ((CALLER as i64 - (Self::SWITCH_STOP - 4) as i64) / 4) as u32;
+        continuation.push_u32(0x5400_0001 | ((delta & 0x7ffff) << 5)); // B.NE CALLER.
+        continuation.push_u32(0xd420_0000); // BRK.
+        self.publish_source(
+            Source::new(Isa::A64, CALLER + 8, continuation.finalize().unwrap()).unwrap(),
+        );
+        self.publish_source(Source::new(Isa::A64, CALLER, caller.finalize().unwrap()).unwrap())
     }
 
     pub fn install(&mut self, artifact: Artifact) -> Arc<Executable> {

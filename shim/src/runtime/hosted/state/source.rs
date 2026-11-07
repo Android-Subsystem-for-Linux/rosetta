@@ -6,7 +6,6 @@ use crate::{
     frontend::{Block, DecodeError, Scan},
     runtime::{Executable, ExecutionThread, Fault, JumpTables, Stop},
     source::{Isa, Source},
-    xta64::Xta64Options,
 };
 
 pub(super) enum Entry {
@@ -18,7 +17,6 @@ pub(super) enum Entry {
 }
 
 impl State {
-    /// `options` 是 xta64 进入 gate 时报告的 Box64 选项，只用于 x64。
     /// `written` 是写故障后待重试的 store 将写入的页。重试必须在该页可写时执行，
     /// 且 store 之后的指令要按写入后的字节译码：入口在该页上或现有产物依赖
     /// 该页时，只按当前字节译这一条执行。否则走普通入口；新编译的产物若仍
@@ -28,7 +26,6 @@ impl State {
         execution: &mut ExecutionThread,
         pc: u64,
         isa: Isa,
-        options: Xta64Options,
         written: Option<u64>,
     ) -> io::Result<Entry> {
         if isa == Isa::A64 && !pc.is_multiple_of(4) {
@@ -53,9 +50,6 @@ impl State {
         }
         let mut space = space;
         let mut code = self.code.lock().expect("hosted code poisoned");
-        if isa == Isa::X64 {
-            code.select_x64(options)?;
-        }
         let page = pc / AddressSpace::PAGE_SIZE * AddressSpace::PAGE_SIZE;
         if let Some(written) = written
             && (page == written
@@ -74,6 +68,34 @@ impl State {
         }
         let (target, revision) = (code.target, code.revision());
         drop(code);
+        let source = match self.initial_source(execution, space, pc, isa)? {
+            Ok(source) => source,
+            Err(stop) => return Ok(Entry::Event(stop)),
+        };
+        self.compile_source(source, pc, target, revision, base)
+    }
+
+    fn initial_source(
+        &self,
+        execution: &mut ExecutionThread,
+        space: std::sync::MutexGuard<'_, AddressSpace>,
+        pc: u64,
+        isa: Isa,
+    ) -> io::Result<Result<Source, Stop>> {
+        if let Some(binding) = space.execution_entry(pc, isa)? {
+            // x64 只能经映像的 enter 进入，编译入口前先按映像配置选定 x64 编译条件，
+            // 跳转表里就没有按另一组条件编译的 x64 入口。已准入的入口与当前配置一致，
+            // 映像或配置变化时由入场核对撤销并回到这里。
+            self.code
+                .lock()
+                .expect("hosted code poisoned")
+                .select_x64(binding.config)?;
+            return Ok(Ok(
+                Source::for_execution_entry(pc, binding).expect("aligned execution entry")
+            ));
+        }
+        let page = pc / AddressSpace::PAGE_SIZE * AddressSpace::PAGE_SIZE;
+        let base = space.window_base()?;
         // 当前页中早于入口的分支目标同样可以组成区域；页边界仍是冷取码边界。
         let bytes = space.read_code(page, AddressSpace::PAGE_SIZE as usize);
         drop(space);
@@ -89,13 +111,26 @@ impl State {
             // 短读未到真实入口时，只用入口的实际故障探针；不能把它标成页首。
             match self.fetch_fault(execution, pc, base)? {
                 Ok(word) => (pc, word),
-                Err(stop) => return Ok(Entry::Event(stop)),
+                Err(stop) => return Ok(Err(stop)),
             }
         };
         if isa == Isa::A64 {
             bytes.truncate(bytes.len() & !3);
         }
-        let source = Source::new(isa, start, bytes).expect("complete guest source prefix");
+        Ok(Ok(
+            Source::new(isa, start, bytes).expect("complete guest source prefix")
+        ))
+    }
+
+    fn compile_source(
+        &self,
+        source: Source,
+        pc: u64,
+        target: Target,
+        revision: u64,
+        base: u64,
+    ) -> io::Result<Entry> {
+        let isa = source.isa();
         let block = match self.source_block(pc, source, target) {
             Ok(Some(block)) => block,
             Ok(None) => return Ok(Entry::Retry),

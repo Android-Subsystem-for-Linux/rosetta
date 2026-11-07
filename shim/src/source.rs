@@ -1,6 +1,7 @@
 //! 源码持有带 ISA 的真实字节片段；地址空洞和跳过的数据不属于代码依赖。
 #![forbid(unsafe_code)]
 
+use crate::execution::ExecutionBinding;
 use std::sync::Arc;
 
 #[derive(
@@ -24,6 +25,9 @@ impl Isa {
 pub struct Source {
     isa: Isa,
     segments: Vec<Segment>,
+    /// 执行映像入口不进入持久缓存，反序列化的源码总是普通代码。
+    #[serde(skip)]
+    execution_entry: Option<ExecutionBinding>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -51,7 +55,19 @@ impl Source {
         Ok(Self {
             isa,
             segments: vec![Segment::new(isa, start, bytes.into())?],
+            execution_entry: None,
         })
+    }
+
+    /// 执行映像中的入口。身份由运行时按映射核对；同样的字节在普通映射里只是 UDF。
+    pub fn for_execution_entry(start: u64, entry: ExecutionBinding) -> Result<Self, SourceError> {
+        let mut source = Self::new(Isa::A64, start, [0_u8; 4].as_slice())?;
+        source.execution_entry = Some(entry);
+        Ok(source)
+    }
+
+    pub fn execution_entry(&self) -> Option<ExecutionBinding> {
+        self.execution_entry
     }
 
     pub fn from_segments(isa: Isa, segments: Vec<(u64, Arc<[u8]>)>) -> Result<Self, SourceError> {
@@ -70,6 +86,7 @@ impl Source {
             return Ok(Self {
                 isa,
                 segments: validated,
+                execution_entry: None,
             });
         }
         // 每个连续 run 只复制一次；逐指令送入片段时也不反复复制已有前缀。
@@ -94,6 +111,7 @@ impl Source {
         Ok(Self {
             isa,
             segments: result,
+            execution_entry: None,
         })
     }
 

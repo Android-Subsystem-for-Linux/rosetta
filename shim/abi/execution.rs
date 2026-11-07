@@ -1,0 +1,186 @@
+// `/dev/shim` 的唯一 UAPI。C 头文件与 Go 常量由 shim/tools/xta64-bindings 生成，
+// 调用方、Sentry 与 shim 同一构建发布，不保留旧布局。
+//
+// 调用方打开 `/dev/shim`，以 `SHIM_PREPARE_EXECUTION` 和 ExecutionConfig 取得执行映像
+// FD，再以 PROT_READ | PROT_EXEC 映射。映像偏移 `EXECUTION_ENTER` 处是 AAPCS64 函数
+// `ExecutionEvent enter(const ExecutionStateView*)`，`EXECUTION_RETURN` 处是 bridge 直接
+// 调用的 A64 返回点。入口身份来自映射，同样的字节复制到普通内存只是 UDF。
+
+/// x64 的整数与向量架构状态。GPR 顺序为 x86 编码顺序：
+/// RAX、RCX、RDX、RBX、RSP、RBP、RSI、RDI、R8–R15。
+/// vectors[0..16] 为 XMM，vectors[16..32] 为 YMM 的高 128 位。
+#[repr(C, align(16))]
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct ExecutionRegisters {
+    pub gpr: [u64; 16],
+    pub flags: u64,
+    pub pc: u64,
+    pub vectors: [[u8; 16]; 32],
+}
+
+/// x64 的线程局部存储段基址，不包含 A64 运行时的 TPIDR。
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct ExecutionSegments {
+    pub fs: u64,
+    pub gs: u64,
+}
+
+/// x87/MMX 和 SSE 控制状态。status 的四个 16 位字段依次为 FCW、FSW、完整的 FTW
+/// （每个寄存器 2 位）、FOP；selectors 的低/高 16 位分别为 FCS/FDS。values[i] 是
+/// ST(i)：低 10 字节为 80 位扩展精度值；栈为空时 values[i] 的低 8 字节是 MMi。
+#[repr(C, align(16))]
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct ExecutionFloatingPoint {
+    pub status: u64,
+    pub selectors: u32,
+    pub mxcsr: u32,
+    pub ip: u64,
+    pub dp: u64,
+    pub values: [[u8; 16]; 8],
+}
+
+/// 三段状态各自的 guest 地址，调用期间必须可读写。分开给出，调用方可以直接
+/// 使用自己已有的寄存器存储，不必复制到另一个完整状态对象。
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct ExecutionStateView {
+    pub registers: u64,
+    pub segments: u64,
+    pub floating_point: u64,
+}
+
+/// enter 返回的原因。SYSCALL 的 RIP 指向下一条指令（RCX/R11 已按 SYSCALL 更新），
+/// INT3 的 RIP 指向 CC 之后；其余同步异常的 RIP 指向故障指令。
+#[repr(u64)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutionExit {
+    /// 缺页或异步信号已经按 Linux 语义交付；用返回的状态再次调用 enter。
+    Retry = 0,
+    Syscall = 1,
+    Breakpoint = 2,
+    /// INT n（n 不为 3）；detail 低 8 位为向量、8..15 位为指令长度。
+    Interrupt = 3,
+    /// #GP(0)：非 canonical 控制目标或常数地址、特权操作。
+    GeneralProtection = 4,
+    DivideError = 5,
+    /// 未屏蔽的 x87/SSE 浮点异常；detail 为 Linux 的 FPE_* si_code。
+    FloatingPoint = 6,
+    /// shim 尚未实现的合法 x64 指令；没有另一个执行引擎回退。
+    Unsupported = 7,
+}
+
+/// 按 AAPCS64 由 x0/x1 返回。
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExecutionEvent {
+    pub exit: ExecutionExit,
+    pub detail: u64,
+}
+
+/// 直接调用缓存的一项：x64 INT3 地址、按 SysV x64 -> AAPCS64 整数/指针约定调用的
+/// A64 函数，以及 A64 函数返回后继续执行的 x64 地址。pc = 0 表示空槽。
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct ExecutionBridge {
+    pub pc: u64,
+    pub target: u64,
+    pub continuation: u64,
+}
+
+/// 调用方提供的直接调用缓存。槽位从 `(pc >> 2) & (SLOTS - 1)` 起线性探测至多
+/// PROBES 项；写方先写 target/continuation，再以 release 发布 pc，读方以 acquire
+/// 读 pc。未命中时 enter 照常返回 Breakpoint。目标在条目清除前必须保持有效。
+#[repr(C)]
+pub struct ExecutionBridgeCache {
+    pub slots: [ExecutionBridge; EXECUTION_BRIDGE_SLOTS],
+}
+
+pub const EXECUTION_BRIDGE_SLOTS: usize = 4096;
+pub const EXECUTION_BRIDGE_PROBES: usize = 8;
+
+/// `SHIM_PREPARE_EXECUTION` 的输入，映像建立后不变。
+/// nan_mode：0 精确、1 原生；round_mode：0 精确、1 原生、2 仅整数转浮点用原生规则。
+/// bridge_cache 可为 0；非零时指向在地址空间存续期间有效的 ExecutionBridgeCache。
+#[repr(C)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    zerocopy::FromBytes,
+    zerocopy::IntoBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+)]
+pub struct ExecutionConfig {
+    pub isa: u32,
+    pub nan_mode: u16,
+    pub round_mode: u16,
+    pub bridge_cache: u64,
+}
+
+pub const EXECUTION_ISA_X64: u32 = 1;
+pub const EXECUTION_NAN_MODES: u16 = 2;
+pub const EXECUTION_ROUND_MODES: u16 = 3;
+
+/// 映像是一页只读文件：两个入口之后，`EXECUTION_CONFIG` 处保存建立时的 ExecutionConfig。
+pub const EXECUTION_IMAGE_SIZE: usize = 4096;
+pub const EXECUTION_ENTER: usize = 0;
+pub const EXECUTION_RETURN: usize = 4;
+pub const EXECUTION_CONFIG: usize = 2048;
+
+/// Linux `_IOW('S', 0, ExecutionConfig)`；成功时返回一个 O_CLOEXEC 的映像 FD。
+pub const SHIM_PREPARE_EXECUTION: u32 = (1 << 30) | (16 << 16) | (0x53 << 8);
+
+/// 框架内部：Sentry 经 MappingControl.FilesUpdated 交付映像 FD 时的资源种类，guest 不可见。
+pub const EXECUTION_RESOURCE_IMAGE: u32 = 1;

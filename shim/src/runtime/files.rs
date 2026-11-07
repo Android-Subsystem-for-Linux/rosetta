@@ -10,6 +10,8 @@ use std::{
 
 mod resource;
 pub use resource::FileResource;
+mod execution;
+pub use execution::ExecutionImage;
 
 #[derive(Debug, zbus::DBusError)]
 #[zbus(prefix = "com.github.rosetta.Executor.Error")]
@@ -25,7 +27,7 @@ pub enum UpdateError {
 pub struct Update {
     pub base_revision: u64,
     pub revision: u64,
-    pub descriptors: Vec<(u64, u32)>,
+    pub descriptors: Vec<(u64, u32, u32)>,
     pub upsert: Vec<(u64, u64)>,
     pub removed: Vec<u64>,
     pub retired: Vec<u64>,
@@ -74,7 +76,7 @@ impl Update {
         }
         let mut files: Vec<_> = files.into_iter().map(Some).collect();
         let mut resources = BTreeMap::new();
-        for (id, index) in descriptors {
+        for (id, index, kind) in descriptors {
             if id == 0 || resources.contains_key(&id) {
                 return Err(UpdateError::InvalidUpdate);
             }
@@ -82,7 +84,7 @@ impl Update {
                 .get_mut(index as usize)
                 .and_then(Option::take)
                 .ok_or(UpdateError::InvalidUpdate)?;
-            let resource = FileResource::new(Arc::new(file))
+            let resource = FileResource::new(Arc::new(file), kind)
                 .map_err(|error| UpdateError::Import(error.to_string()))?;
             resources.insert(id, Arc::new(resource));
         }
@@ -159,7 +161,7 @@ impl Table {
         if source > i32::MAX as u64 || id == 0 {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
-        let resource = Arc::new(FileResource::new(file)?);
+        let resource = Arc::new(FileResource::new(file, 0)?);
         Ok(Self {
             state: Mutex::new(State {
                 revision: 0,

@@ -131,6 +131,7 @@ impl Compiler {
             .code
             .finalize()
             .map_err(|e| CompileError::Relocation(e.to_string()))?;
+        let rebase_safe = self.rebase_safe && source.execution_entry().is_none();
         Ok(Artifact {
             source,
             entry: entry_pc,
@@ -142,7 +143,7 @@ impl Compiler {
             layouts,
             chain_offset,
             atomic_resumes,
-            rebase_safe: self.rebase_safe,
+            rebase_safe,
             guest_pc_relocations: self.guest_pc_relocations,
         })
     }
@@ -232,6 +233,15 @@ impl Compiler {
             compiler.code.dynamic_label(native.entry);
         }
         compiler.enter_aliases(entry_pc)?;
+        if let Some(binding) = source.execution_entry()
+            && binding.entry == crate::execution::ExecutionEntry::Enter
+        {
+            // 进入时并入 Frame.execution，见 Frame::enter_execution。
+            compiler.constant(16, binding.return_address());
+            compiler.store64(16, Frame::EXECUTION_BINDING);
+            compiler.constant(16, binding.config.bridge_cache);
+            compiler.store64(16, Frame::EXECUTION_BINDING + 8);
+        }
         let next_pc = compiler.emit_instructions(instructions, entry_pc)?;
         if instructions.last().is_none_or(|instruction| {
             !matches!(

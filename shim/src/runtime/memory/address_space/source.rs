@@ -1,6 +1,37 @@
 use super::*;
 
 impl AddressSpace {
+    pub(in crate::runtime) fn is_execution_mapping(&self, pc: u64) -> io::Result<bool> {
+        Ok(self.mapping(pc)?.is_some_and(|mapping| {
+            mapping
+                .resource
+                .is_some_and(|resource| resource.execution().is_some())
+        }))
+    }
+
+    /// pc 处的执行映像入口；映像的其余偏移与普通映射都不是入口。
+    pub(in crate::runtime) fn execution_entry(
+        &self,
+        pc: u64,
+        isa: crate::source::Isa,
+    ) -> io::Result<Option<crate::execution::ExecutionBinding>> {
+        if isa != crate::source::Isa::A64 {
+            return Ok(None);
+        }
+        let Some(mapping) = self.mapping(pc)? else {
+            return Ok(None);
+        };
+        let Some(image) = mapping.resource.and_then(|resource| resource.execution()) else {
+            return Ok(None);
+        };
+        let offset = mapping.offset + (pc - mapping.range.start);
+        Ok(crate::execution::ExecutionBinding::at(
+            pc - offset,
+            offset,
+            image.config,
+        ))
+    }
+
     /// 映射编辑是否可能改变已准入产物依赖的 guest 代码：范围内已有 guest
     /// EXEC，或越出 guest 投影。产物来源须带 guest EXEC，宿主页从不带 EXEC；
     /// 其余编辑只改数据页或新授予 EXEC，由内核对并发访存原子生效。无法判断时

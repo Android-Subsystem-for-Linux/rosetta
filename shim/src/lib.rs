@@ -3,13 +3,13 @@
 
 pub mod backend;
 pub mod bootstrap;
+pub mod execution;
 pub mod frontend;
 pub mod ir;
 pub mod recovery;
 pub mod source;
 pub mod state;
 pub mod target;
-pub mod xta64;
 
 uniffi::setup_scaffolding!();
 

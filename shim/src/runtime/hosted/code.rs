@@ -2,11 +2,11 @@ mod coherence;
 
 use crate::{
     backend::Compiler,
+    execution::ExecutionConfig,
     frontend::{Block, MAX_SOURCE_BYTES},
     runtime::{Arena, Cache, Executable, JumpTables},
     source::{Isa, Source},
     target::Target,
-    xta64::Xta64Options,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -16,9 +16,9 @@ use std::{
 
 /// 按实际字节复用产物的目录；`entries` 是原生目标唯一的强所有者。
 pub(super) struct Code {
-    /// attach 时的编译条件，x64 选项为 Box64 默认值；持久缓存按它分组。
+    /// attach 时的编译条件，x64 浮点规则为默认值；持久缓存按它分组。
     pub target: Target,
-    /// 当前进程的 x64 编译条件：`target` 加 xta64 报告的 Box64 选项，见 [`Self::select_x64`]。
+    /// 当前地址空间的 x64 编译条件：`target` 加执行映像配置的浮点规则，见 [`Self::select_x64`]。
     x64_target: Target,
     arena: Arena,
     entries: BTreeMap<(u64, Isa), Arc<Executable>>,
@@ -114,11 +114,11 @@ impl Code {
         }
     }
 
-    /// x64 入场时按 xta64 报告的 Box64 选项选择编译条件。选项在一个进程内不变；
-    /// executor 复用给选项不同的进程时撤销全部 x64 产物。归还地址空间时的整窗口
-    /// 清扫已撤下它们的原生准入，跳转表里没有按旧选项编译的入口。
-    pub(super) fn select_x64(&mut self, options: Xta64Options) -> io::Result<()> {
-        let target = options.target(self.target);
+    /// 按执行映像的配置选择 x64 编译条件。配置在一个地址空间内不变；executor 复用给
+    /// 配置不同的地址空间时撤销全部 x64 产物。归还地址空间时的整窗口清扫已撤下它们
+    /// 的原生准入，跳转表里没有按旧配置编译的入口。
+    pub(super) fn select_x64(&mut self, config: ExecutionConfig) -> io::Result<()> {
+        let target = config.target(self.target);
         if target == self.x64_target {
             return Ok(());
         }

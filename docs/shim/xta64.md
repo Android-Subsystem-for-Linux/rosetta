@@ -1,27 +1,46 @@
 # xta64 与跨 ISA 调用
 
-[shim 概览](overview.md) · [代码生成](codegen.md) · [x64 前端](x64.md) · [精确恢复](recovery.md) · [运行时](hosted.md) · [xta64](xta64.md) · [分层成本](../results/shim.md) · [术语表](../guide/glossary.md)
+[shim 概览](overview.md) · [/dev/shim 执行接口](execution-device.md) · [代码生成](codegen.md) · [x64 前端](x64.md) · [精确恢复](recovery.md) · [运行时](hosted.md) · [分层成本](../results/shim.md) · [术语表](../guide/glossary.md)
 
-x64 程序经 xta64 运行：Box64 的装载器、动态链接、wrapping、ABI、回调、信号与线程实现保持原样，所有 x64 与 A64 指令都由 shim 执行。本页说明两种 ISA 如何在同一原生调用内切换，以及 Box64 判为简单的 wrapper 如何被直接调用。构成与能力边界见 [shim 概览](overview.md#xta64-与-isa-切换)。
+x64 程序经 xta64 运行：Box64 的装载器、动态链接、wrapping、ABI、回调、信号与线程实现保持原样，所有 x64 与 A64 指令都由 shim 执行。xta64 是一个普通的 A64 程序，通过 [/dev/shim 执行接口](execution-device.md) 进入 x64。本页说明 xta64 怎样使用这个接口，以及 shim 怎样在同一原生调用内完成切换和直接调用。构成与能力边界见 [shim 概览](overview.md#xta64-与-isa-切换)。
 
-## 事件与切换
+## xta64 的执行循环
 
-xta64 由 Box64 兼容层和 `src/gate.c` 组成。Box64 的 `mainobj` 保留 ELF、wrapping、ABI、回调、信号和线程职责；`Run` 只在 gate 中实现，Box64 的解释器/dynarec 不参与构建。它动态链接 A64 glibc，wrapped A64 库由 shim 的 A64 前端执行。
+xta64 由 Box64 兼容层（`mainobj`）与 `shim/xta64/src` 组成，Box64 的解释器与 dynarec 不参与构建。Box64 唯一的执行入口 `Run` 在 `run.c` 中实现：
 
-| 阶段 | 当前实现 |
+```mermaid
+flowchart LR
+    A["Run(emu)"] --> B["首次：open /dev/shim<br/>ioctl + mmap"]
+    B --> C["导入 x87/MMX/MXCSR"]
+    C --> D["enter(state)"]
+    D --> E["导出 x87/MMX/MXCSR"]
+    E --> F{"事件"}
+    F -->|Syscall| G["EmuX64Syscall"]
+    F -->|Breakpoint| H["EmuInt3：wrapper 或信号"]
+    F -->|异常/未实现| I["EmitSignal / UnimpOpcode"]
+    G --> C
+    H --> C
+    I --> C
+```
+
+| 环节 | 做法 |
 |---|---|
-| 进入 x64 | A64 `HLT #0x724` 是切换出口，`x0` 是 guest `x64emu_t*`，`x1` 是 bridge 登记，`x2` 是 Box64 的 x64 代码生成选项（见 [SSE 浮点](x64/floating-point.md#x64-sse-浮点)）；按 bindgen 布局读取状态，Frame 保存当前 A64 gate 的 PC、SP、TLS、PSTATE 后切换 ISA |
-| x64 syscall | 以 `Xta64Event::Syscall` 写回 `x64emu_t`，恢复 A64 gate，C 调用 Box64 的 `EmuX64Syscall`；不经过 shim 的 Rust syscall 表 |
-| INT3/bridge | 已登记的简单 wrapper 由 shim 直接调用 A64 目标，见下文 [bridge 直接调用](#bridge-直接调用)；其余以 `Breakpoint` 返回，C 调用 Box64 `EmuInt3`。wrapped A64 函数和回调都在同一 executor 内经 A64 前端执行 |
-| 软件异常 | `#GP/#DE/FP` 和未实现指令作为事件返回给 Box64 的 `EmitSignal`/`UnimpOpcode`；当前 Context 不完成，保留 token 继续执行 A64。运行期数据地址不检查，见[访存与地址检查](codegen.md#访存)，因此没有 `#SS` 事件 |
-| 真实故障 | 原生取指/访存故障先 `Context.complete(Stop::Fault)` 交 Sentry，随后以 `Retry` 返回 gate；合法映射重试与 Box64 原生信号 handler 分开处理 |
-| 返回 | 写回 `x64emu_t` 的架构状态，恢复 A64 gate 现场，以 `x0/x1` 返回事件；A64 的被调用方保存寄存器由 gate 的汇编 prologue/epilogue 保存 |
+| 准备 | 进程首次调用 `Run` 时打开 `/dev/shim`，以 Box64 已解析的 `BOX64_DYNAREC_FASTNAN`/`FASTROUND` 作为 `nan_mode`/`round_mode`，并登记直接调用缓存；映射在地址空间存续期间有效，fork 的子进程继承 |
+| 状态 | 公开寄存器视图直接指向 `x64emu_t` 的 `regs` 起始处（GPR、RFLAGS、RIP、XMM、YMM 的布局与公开结构一致，由 `_Static_assert` 保证），段基址视图指向 `segs_offs[_FS]`；x87/MMX/MXCSR 的表示不同，每次进入前导入、返回后导出 |
+| 事件 | 按 Box64 解释器 `Run` 对同一事件的处理交回兼容层；进入前 `CHECK_FLAGS` 物化 RFLAGS |
+| 嵌套 | 回调与 x64 信号处理器再次调用 `Run`，各自有一份执行状态，按线程连成栈 |
 
-`x64emu_t` 的布局和 gate 类型分别由 bindgen/cbindgen 生成。`Frame` 只保存当前 gate 的 A64 恢复点，不建立第二个 x64 控制块；`Code.entries` 仍以 `(入口 PC, ISA)` 区分两种产物。
+### 浮点状态与信号
 
-### 原生调用内的切换
+Box64 按物理槽把 x87 寄存器存成 double，`fpu_ld` 缓存最近一次的 80 位原值；公开状态按 ST(i) 保存 80 位值。转换只用整数运算并按就近偶数舍入：xta64 运行在 guest 的 A64 FPCR 下，转换不能受其舍入模式影响，也不能改写 FPSR 的累积标志。Box64 不保存的 FOP、FIP/FDP 与选择子在公开状态中跨事件保留。
 
-A64 `HLT #0x724`、x64 SYSCALL 与 x64 INT3 这三类切换出口不回 Rust 运行循环。生成码把出口类型写入 Frame 后跳到 `Frame.gate`（`shim_gate_leave`），它与普通离场一样把全部寄存器存入 Frame，再在宿主栈上调用 `Gate::native`：
+shim 交付信号时 A64 PC 位于 enter 的返回点，此时公开状态已写回，但 Box64 的 x87 字段可能还没导出。xta64 因此包装 Box64 的两个信号处理器（`signals.c`）：本线程最内层的执行状态处于“导入完成到导出完成”之间时，先导出再调用 Box64 的处理器。导出只读公开状态、只写 `x64emu_t`，打断导出本身的信号重做得到同样结果；Box64 处理器返回时恢复它保存的 `x64emu_t`。
+
+包装不改动只读的 Box64 源码：构建时对 `signals.c` 和 `tools/bridge.c` 强制包含一个头文件，用函数式宏改名处理器与 `FreeBridge` 的定义；取地址的用法和其他翻译单元的调用于是指向 xta64 的同名包装。
+
+## 原生调用内的切换
+
+enter 的入口、x64 SYSCALL 与 x64 INT3 这三类切换出口不回 Rust 运行循环。生成码把出口类型写入 Frame 后跳到 `Frame.gate`（`shim_gate_leave`），它与普通离场一样把全部寄存器存入 Frame，再在宿主栈上调用 `Gate::native`：
 
 ```mermaid
 sequenceDiagram
@@ -32,25 +51,29 @@ sequenceDiagram
     G->>L: 写 Frame.exit，br Frame.gate
     L->>L: 保存全部寄存器，恢复宿主 SP/x18/FPCR
     L->>N: (Frame, PSTATE, DIT 掩码)
-    N->>N: 读写 x64emu_t，切换 Frame 的 ISA 与现场
+    N->>N: 读写公开状态，切换 Frame 的 ISA 与现场
     N-->>L: 新 ISA 跳转表中的目标入口
     L->>T: 按新 Frame 原路入场（含待处理检查）
 ```
 
-| 条件 | 处理 |
+| 阶段 | 做法 |
 |---|---|
-| 切换成功且目标已在新 ISA 的跳转表中 | 在同一原生调用内入场目标，`Frame.tables` 按 ISA 保存两张表的根 |
-| 切换成功但目标未准入 | Frame 已是新 ISA，出口改为 Fallthrough 回 Rust，按普通入场编译 |
-| 有暂存 IC 行、`x64emu_t` 越出窗口或读写故障、出口不是切换类型 | 不切换，与普通离场相同；Hosted 在 Rust 中以同一 `Gate::enter/leave` 完成或报告错误 |
-| 本段执行中到达控制通知 | 信号处理只置 pending，重新入场的待处理检查离场 |
+| 进入 | 入口产物把映像的返回点与直接调用缓存地址写入 Frame，按 `x0` 读入三段公开状态；`Frame.execution` 保存调用方的 LR、SP、TLS、PSTATE、FPCR/FPSR、x18–x29 与 D8–D15，再切换为 x64 现场 |
+| 返回 | 物化 RFLAGS，写回三段公开状态，按 AAPCS64 恢复调用方，以 `x0/x1` 返回事件 |
+| 目标未准入 | Frame 已是新 ISA，出口改为 Fallthrough 回 Rust，按普通入场编译 |
+| 有暂存 IC 行、状态越出窗口或读写故障 | 不切换，与普通离场相同；Hosted 在 Rust 中以同一 `Gate` 完成或报告错误 |
+| 控制通知 | 信号处理只置 pending，重新入场的待处理检查离场 |
+| 中断恢复 | 入口在提交前被打断时从入口本身重试；不能按 Frame 中已写入的 LR 恢复，否则会跳过这次调用 |
 
-`x64emu_t` 只在 `[0, 窗口大小)` 内经窗口直接复制，读用源码读取叶、写用 guest 写叶，真实 SEGV/BUS 由信号修正返回失败，不经过系统调用，也不取 AS 锁。入场方式只由 A64 目标的 DIT 决定：x64 入场时 DIT 取 RFLAGS 第 24 位（恒为 0），切回 A64 时按 Frame.flags 恢复 guest DIT，离场后的 PSTATE 按最终 ISA 合并。
+公开状态只在 `[0, 窗口大小)` 内经窗口直接复制：读用源码读取叶、写用 guest 写叶，真实 SEGV/BUS 由信号修正返回失败，不经过系统调用，也不取地址空间锁。入场方式只由 A64 目标的 DIT 决定：x64 入场时 DIT 取 RFLAGS 第 24 位（恒为 0），切回 A64 时按 Frame.flags 恢复 guest DIT。
 
-对照 Box64：dynarec 在 SYSCALL 与 bridge 处把寄存器存入 `x64emu_t` 后直接 `call` 宿主函数，函数返回后重新装载，不离开生成码。shim 的 bridge 目标是 guest A64 代码，必须换成 A64 现场再经 A64 前端执行；通用 gate 每次往返两次整块转换 `x64emu_t` 并经过 xta64 的 `xta64_dispatch → EmuInt3 → x64Int3 → wrapper`，简单 wrapper 因此改走下面的直接调用。
+x64 只能经 enter 进入，所以 Hosted 在编译入口时按映像配置选定 x64 编译条件；executor 复用给配置不同的地址空间时撤销全部 x64 产物。入口产物不进入持久缓存：它的身份来自映射，而不是源码字节。
 
-### bridge 直接调用
+对照 Box64：dynarec 在 SYSCALL 与 bridge 处把寄存器存入 `x64emu_t` 后直接 `call` 宿主函数，函数返回后重新装载，不离开生成码。shim 的 bridge 目标是 guest A64 代码，必须换成 A64 现场再经 A64 前端执行；通用路径每次往返两次复制公开状态并经过 `EmuInt3 → x64Int3 → wrapper`，简单 wrapper 因此改走下面的直接调用。
 
-Box64 ARM64 dynarec 对 `isSimpleWrapper(w) == 1` 的 bridge 不调用 wrapper，而是按 AAPCS64 直接调用目标函数（`call_n`）。shim 在 x64 INT3 出口做同样的事，目标是 guest A64 函数，所以调用期间切到 A64：
+## bridge 直接调用
+
+Box64 ARM64 dynarec 对 `isSimpleWrapper(w) == 1` 的 bridge 不调用 wrapper，而是按 AAPCS64 直接调用目标函数（`call_n`）。xta64 把这类 bridge 登记到[公开的直接调用缓存](execution-device.md#直接调用-a64-函数)，shim 在 x64 INT3 出口命中缓存时做同样的事：
 
 ```mermaid
 sequenceDiagram
@@ -59,20 +82,20 @@ sequenceDiagram
     participant F as A64 目标（生成码）
     participant R as shim_bridge（返回）
     X->>C: CALL bridge，INT3 出口经 Frame.bridge
-    C->>C: 核对 bridge，将 x64 现场记入 A64 栈
-    C->>F: 转换参数、设置 LR、查 A64 跳转表
-    F->>R: RET 到 HLT #0x725
+    C->>C: 查缓存，将 x64 现场记入 A64 栈
+    C->>F: 转换参数、LR 指向映像返回点、查 A64 跳转表
+    F->>R: RET 到映像返回点
     R->>R: 恢复 x64，转换返回值
-    R->>X: 从 bridge 的 RET（C3）继续
+    R->>X: 从缓存的续点（bridge 的 RET）继续
 ```
 
 | 环节 | 做法 |
 |---|---|
-| 分类 | xta64 每次走 INT3 慢路径时按 Box64 ARM64 的 `isSimpleWrapper` 清单分类该 wrapper 并写入 `Xta64Bridges`（gate 进入时由 x1 交给 shim），可直接调用的以原值登记、其余低位置 1，每种 wrapper 只分类一次。xta64 不构建 dynarec，Box64 CMake 不定义 `ARM64`，其 `isSimpleWrapper` 恒为 0，清单因此由 `xta64-bindings wrappers` 按 wrapper.c 的实际编译命令加 `-DARM64` 预处理得到。调用日志打开时不直接调用，与 Box64 相同 |
-| 调用 | 运行时读取 bridge 字节（`CC 'S' 'C' w f C3`）与登记表；记录（384 字节，`X64BridgeRecord`）放在 A64 gate SP 之下，保存 SysV 被调用方保存的 GPR（RBX、RSP、RBP、R12–R15）、RFLAGS、FPCR/FPSR 与 FS/GS。SysV 的 XMM/YMM 全部由调用方保存，记录不保存向量寄存器（Box64 的 `call_n` 因寄存器缓存顺带保留了它们，正确的 x64 调用方不依赖这一点）。与 `call_n` 相同把 RSP/RBP 写回 `x64emu_t`，回调经 `RunFunctionWithEmu` 使用它们 |
-| A64 期间 | A64 x19–x22 按 AAPCS64 由被调用方保持，正是 x64 的延迟标志记录。Frame 的 x64 会话状态（bridge 登记与 Box64 选项、`x64emu_t` 地址、gate 恢复点、x87/MMX、MXCSR，272 字节）留在 Frame，A64 Frame 的 `xta64` 非零即表示它仍在；只有它即将丢失时才存入记录：Context 交回 Sentry（Sentry 只保留 A64 架构现场）之前，或嵌套回调的 gate 进入之前（`Gate::park`） |
-| 返回 | 返回点在 xta64 中执行 `HLT #0x725`；从记录恢复 x64，RAX/RDX 取 x0/x1，RCX、RSI、RDI、R8–R11 与 `call_n` 相同保持 A64 返回时的值，向量寄存器同样保持；会话已离开 Frame 时才从记录搬回。从 bridge 的 RET 继续，由它按 x64 语义弹出返回地址 |
-| 回退 | 提交前任何条件不满足（未登记、签名不符、DIT 入场）或 guarded 段内的 SEGV/BUS，都按原 INT3 出口交给 gate；返回点有暂存 IC 行或记录不可读时回 Rust，由 `Gate::bridge_return` 以同一记录完成 |
+| 登记 | xta64 在 INT3 慢路径首次遇到 bridge 时，按 Box64 ARM64 的 `isSimpleWrapper` 清单判断 wrapper，可直接调用的登记“INT3 地址 → 目标函数 → bridge 的 RET”。xta64 不构建 dynarec，Box64 CMake 不定义 `ARM64`，清单由 `xta64-bindings wrappers` 按 wrapper.c 的实际编译命令加 `-DARM64` 预处理得到。调用日志打开时不登记，与 Box64 相同；卸载库的 `FreeBridge` 先清空缓存 |
+| 调用 | 记录（544 字节，`ExecutionBridgeRecord`）放在调用方 SP 之下，保存 SysV 被调用方保存的 GPR（RBX、RSP、RBP、R12–R15）、RFLAGS、FPCR/FPSR 与 FS/GS。SysV 的 XMM/YMM 全部由调用方保存，记录不保存向量寄存器。与 `call_n` 相同把 RSP/RBP/RIP 写回公开寄存器，回调经 `RunFunctionWithEmu` 使用它们 |
+| A64 期间 | A64 x19–x22 按 AAPCS64 由被调用方保持，正是 x64 的延迟标志记录。外层调用（`Frame.execution` 与 x87/MXCSR）留在 Frame，A64 Frame 的 `execution.state.registers` 非零即表示它仍在；只有它即将丢失时才存入记录：Context 交回 Sentry（Sentry 只保留 A64 架构现场）之前，或嵌套回调的 enter 之前（`Gate::park`） |
+| 返回 | 从记录恢复 x64，RAX/RDX 取 x0/x1，RCX、RSI、RDI、R8–R11 与 `call_n` 相同保持 A64 返回时的值；外层调用已离开 Frame 时才从记录搬回 |
+| 回退 | 提交前任何条件不满足（缓存未命中、DIT 入场）或 guarded 段内的 SEGV/BUS，都按原 INT3 出口交给 gate；返回点有暂存 IC 行或记录不可读时回 Rust，由 `Gate::bridge_return` 以同一记录完成 |
 | 控制通知 | 提交到跳入目标之间只置 pending；跳转前的检查窗口内到达时以 Fallthrough 离场，现场已在新 ISA 的寄存器中 |
 
 longjmp 越过直接调用时，记录随 A64 栈帧一起被丢弃；guest 改写自己栈上的记录只影响自身。

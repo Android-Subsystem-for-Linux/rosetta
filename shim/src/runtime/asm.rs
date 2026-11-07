@@ -1,10 +1,10 @@
 //! 宿主 ABI 与固定寄存器契约；偏移从 Rust 布局生成。
 use crate::{
-    source::Isa,
-    state::{Frame, JumpLayout, NativeControl, Xta64Resume},
-    xta64::{
-        X64BridgeRecord, XTA64_BRIDGE_PROBES, XTA64_BRIDGE_SLOTS, Xta64Bridges, layout::x64emu_s,
+    execution::{
+        EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionRegisters,
     },
+    source::Isa,
+    state::{ExecutionBridgeRecord, ExecutionCall, Frame, JumpLayout, NativeControl},
 };
 
 pub(super) const INTERRUPTED: u64 = u64::MAX;
@@ -19,31 +19,45 @@ bridge = const Frame::BRIDGE,
 );
 core::arch::global_asm!(include_str!("asm/source.S"));
 core::arch::global_asm!(include_str!("asm/bridge.S"),
-xta64_bridges = const Frame::XTA64_BRIDGES, entry = const Frame::ENTRY, pc = const Frame::PC, isa = const Frame::ISA,
+entry = const Frame::ENTRY, pc = const Frame::PC, isa = const Frame::ISA,
 flags = const Frame::FLAGS, tables = const Frame::TABLES, pending = const Frame::PENDING,
 exit = const Frame::EXIT, gate = const Frame::GATE, ic_count = const Frame::IC_COUNT, host_sp = const Frame::HOST_SP,
-xta64 = const Frame::XTA64, session = const Frame::X64_SESSION, deferred = const Frame::DEFERRED,
-resume_sp = const Frame::XTA64_RESUME + core::mem::offset_of!(Xta64Resume, sp) as u32,
-resume_flags = const Frame::XTA64_RESUME + core::mem::offset_of!(Xta64Resume, flags) as u32,
-resume_fpcr = const Frame::XTA64_RESUME + core::mem::offset_of!(Xta64Resume, fpcr) as u32,
-resume_fpsr = const Frame::XTA64_RESUME + core::mem::offset_of!(Xta64Resume, fpsr) as u32,
-record_rip = const X64BridgeRecord::RIP, record_flags = const X64BridgeRecord::FLAGS,
-record_fpcr = const X64BridgeRecord::FPCR, record_fpsr = const X64BridgeRecord::FPSR,
-record_segments = const X64BridgeRecord::SEGMENTS, tls = const Frame::TLS,
-record_gpr = const X64BridgeRecord::GPR,
-record_session = const X64BridgeRecord::SESSION, record_size = const X64BridgeRecord::SIZE,
-emu_regs = const core::mem::offset_of!(x64emu_s, regs), emu_ip = const core::mem::offset_of!(x64emu_s, ip),
-wrappers = const core::mem::offset_of!(Xta64Bridges, wrappers),
-slot_bits = const XTA64_BRIDGE_SLOTS.trailing_zeros(), slot_mask = const XTA64_BRIDGE_SLOTS - 1,
-probes = const XTA64_BRIDGE_PROBES,
+deferred = const Frame::DEFERRED, tls = const Frame::TLS,
+x87_status = const Frame::X87_STATUS, x87_selectors = const Frame::X87_SELECTORS,
+x87_ip = const Frame::X87_IP, x87 = const Frame::X87, mxcsr = const Frame::MXCSR,
+call = const Frame::EXECUTION_CALL,
+cache = const Frame::EXECUTION_CALL + core::mem::offset_of!(ExecutionCall, bridge_cache) as u32,
+stack_record = const Frame::EXECUTION_CALL + core::mem::offset_of!(ExecutionCall, stack_record) as u32,
+return_address = const Frame::EXECUTION_CALL + core::mem::offset_of!(ExecutionCall, return_address) as u32,
+resume_sp = const Frame::EXECUTION_CALL + core::mem::offset_of!(ExecutionCall, resume.sp) as u32,
+resume_flags = const Frame::EXECUTION_CALL + core::mem::offset_of!(ExecutionCall, resume.flags) as u32,
+resume_fpcr = const Frame::EXECUTION_CALL + core::mem::offset_of!(ExecutionCall, resume.fpcr) as u32,
+resume_fpsr = const Frame::EXECUTION_CALL + core::mem::offset_of!(ExecutionCall, resume.fpsr) as u32,
+record_size = const ExecutionBridgeRecord::SIZE,
+record_rip = const core::mem::offset_of!(ExecutionBridgeRecord, rip),
+record_flags = const core::mem::offset_of!(ExecutionBridgeRecord, flags),
+record_fpcr = const core::mem::offset_of!(ExecutionBridgeRecord, fpcr),
+record_fpsr = const core::mem::offset_of!(ExecutionBridgeRecord, fpsr),
+record_segments = const core::mem::offset_of!(ExecutionBridgeRecord, segments),
+record_gpr = const core::mem::offset_of!(ExecutionBridgeRecord, gpr),
+record_call = const core::mem::offset_of!(ExecutionBridgeRecord, call),
+record_floating = const core::mem::offset_of!(ExecutionBridgeRecord, floating),
+registers_gpr = const core::mem::offset_of!(ExecutionRegisters, gpr),
+registers_pc = const core::mem::offset_of!(ExecutionRegisters, pc),
+slot_bits = const EXECUTION_BRIDGE_SLOTS.trailing_zeros(), slot_mask = const EXECUTION_BRIDGE_SLOTS - 1,
+probes = const EXECUTION_BRIDGE_PROBES,
 guest_bits = const JumpLayout::GUEST_BITS, root_shift = const JumpLayout::ROOT_SHIFT, root_bits = const JumpLayout::ROOT_BITS,
 a64_leaf_shift = const JumpLayout::leaf_shift(Isa::A64), a64_leaf_bits = const JumpLayout::leaf_bits(Isa::A64),
 x64_leaf_shift = const JumpLayout::leaf_shift(Isa::X64), x64_leaf_bits = const JumpLayout::leaf_bits(Isa::X64),
 );
-const _: () = assert!(XTA64_BRIDGE_SLOTS.is_power_of_two());
-// bridge 汇编以 xzr 写出 Fallthrough；记录首尾两次读取覆盖整块。
+// bridge 汇编以 xzr 写出 Fallthrough；记录首尾两次读取覆盖整块；外层调用按 17 对加 1 个字搬运。
 const _: () = assert!(crate::ir::ExitKind::Fallthrough.encode(0) == 0);
-const _: () = assert!(X64BridgeRecord::SIZE <= 4096);
+const _: () = assert!(ExecutionBridgeRecord::SIZE <= 4096);
+const _: () = assert!(core::mem::size_of::<ExecutionCall>() == 280);
+const _: () = assert!(core::mem::size_of::<ExecutionBridge>() == 24);
+// ExecutionCall 的首字段是 state.registers：bridge 以它判断外层调用是否仍在 Frame。
+const _: () = assert!(core::mem::offset_of!(ExecutionCall, state) == 0);
+const _: () = assert!(Frame::X87_IP + 8 == Frame::X87_DP);
 
 unsafe extern "C" {
     fn shim_enter(frame: *mut Frame, code: u64, control: *const NativeControl) -> u64;

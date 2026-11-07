@@ -1,110 +1,131 @@
-//! xta64 的 ISA 切换：A64 `HLT #0x724` 进入 x64，x64 的 syscall 与 INT3 以事件
-//! 回到 A64 gate。生成码的这三类出口经 `shim_gate_leave` 先在同一原生调用内
-//! 切换并按跳转表续跑；条件不满足时交回 Rust，Hosted 用同一实现完成切换。
-//! 已登记 wrapper 的 bridge 由 `shim_bridge` 直接调用 A64 函数，返回点 `HLT #0x725`
-//! 也经它恢复 x64；返回段回 Rust 时由 [`Gate::bridge_return`] 完成。
+//! 执行映像入口的 ISA 切换：A64 调用映像的 enter 进入 x64，x64 的 SYSCALL 与 INT3
+//! 以事件写回公开状态并返回调用方。生成码的这三类出口经 `shim_gate_leave` 先在
+//! 同一原生调用内切换并按跳转表续跑；条件不满足时交回 Rust，Hosted 用同一实现完成。
+//! 直接调用缓存命中的 INT3 由 `shim_bridge` 调用 A64 函数，映像的返回点也经它恢复
+//! x64；返回段回 Rust 时由 [`Gate::bridge_return`] 完成。
 use crate::{
+    execution::{
+        ExecutionEvent, ExecutionExit, ExecutionFloatingPoint, ExecutionRegisters,
+        ExecutionSegments, ExecutionStateView,
+    },
     ir::ExitKind,
     runtime::{asm, native::JumpTables},
     source::Isa,
-    state::Frame,
-    xta64::{X64BridgeRecord, X64EMU_STATE_SIZE, Xta64Event, Xta64Exit, Xta64Options},
+    state::{ExecutionBridgeRecord, Frame},
 };
 use std::io;
+use zerocopy::{FromBytes, IntoBytes};
 
 pub(crate) struct Gate;
 
 impl Gate {
-    /// A64 gate 进入 x64：x0 是 guest `x64emu_t*`。
+    /// A64 调用 enter：x0 是 `ExecutionStateView` 的 guest 地址，LR 是返回点。
     ///
     /// # Safety
     /// 当前线程已安装 runtime 信号处置并放行同步 SIGSEGV/SIGBUS；
     /// Frame 的窗口字段描述仍然存活的 guest 窗口。
     pub(in crate::runtime) unsafe fn enter(frame: &mut Frame) -> io::Result<()> {
-        if frame.isa() != Isa::A64 {
-            return Err(io::Error::other("xta64 enter requires an A64 frame"));
-        }
-        // A64 回调 x64 时新会话会覆盖 Frame 中外层 bridge 调用的会话。
+        // 嵌套调用（A64 回调 x64）会覆盖 Frame 中外层 bridge 调用的现场。
         // SAFETY: 调用方保证信号处置与窗口。
         unsafe { Self::park(frame) }?;
-        let pointer = frame.gpr[0];
-        let bridges = frame.gpr[1];
-        let options = Xta64Options::from_register(frame.gpr[2]).map_err(io::Error::other)?;
-        let mut bytes = [0; X64EMU_STATE_SIZE];
-        // SAFETY: 调用方保证信号处置与窗口。
-        unsafe { Self::read(frame, pointer, &mut bytes) }?;
-        frame.enter_x64emu(&bytes, pointer);
-        frame.xta64_bridges = bridges;
-        frame.xta64_options = options.to_register();
+        let mut view = [0; size_of::<ExecutionStateView>()];
+        let mut registers = [0; size_of::<ExecutionRegisters>()];
+        let mut segments = [0; size_of::<ExecutionSegments>()];
+        let mut floating = [0; size_of::<ExecutionFloatingPoint>()];
+        // SAFETY: 同上；全部状态可读之前不改写 Frame。
+        let view = unsafe {
+            Self::read(frame, frame.gpr[0], &mut view)?;
+            let view = ExecutionStateView::read_from_bytes(&view).expect("state view size");
+            Self::read(frame, view.registers, &mut registers)?;
+            Self::read(frame, view.segments, &mut segments)?;
+            Self::read(frame, view.floating_point, &mut floating)?;
+            view
+        };
+        frame.enter_execution(
+            view,
+            &ExecutionRegisters::read_from_bytes(&registers).expect("register state size"),
+            ExecutionSegments::read_from_bytes(&segments).expect("segment state size"),
+            &ExecutionFloatingPoint::read_from_bytes(&floating).expect("floating state size"),
+        );
         Ok(())
     }
 
-    /// 最近一次进入 gate 时记下的 Box64 选项；会话离开 Frame 时随记录保存。
-    pub(in crate::runtime) fn options(frame: &Frame) -> Xta64Options {
-        Xta64Options {
-            fast_nan: frame.xta64_options as u8,
-            fast_round: (frame.xta64_options >> 8) as u8,
+    /// x64 回到调用方：物化 RFLAGS，写回公开状态，以 event 恢复 A64 现场。
+    ///
+    /// # Safety
+    /// 与 [`Self::enter`] 相同。
+    pub(in crate::runtime) unsafe fn leave(
+        frame: &mut Frame,
+        event: ExecutionEvent,
+    ) -> io::Result<()> {
+        if frame.isa() != Isa::X64 || frame.execution.state.registers == 0 {
+            return Err(io::Error::other("x64 return has no execution call"));
         }
+        frame.materialize_flags().map_err(io::Error::other)?;
+        if event.exit == ExecutionExit::Syscall {
+            frame.gpr[1] = frame.pc;
+            frame.gpr[11] = frame.flags;
+        }
+        let view = frame.execution.state;
+        // SAFETY: 调用方保证窗口和信号处置；写入故障保持当前 x64 现场并返回错误。
+        unsafe {
+            Self::write(
+                frame,
+                view.registers,
+                frame.execution_registers().as_bytes(),
+            )?;
+            Self::write(frame, view.segments, frame.execution_segments().as_bytes())?;
+            Self::write(
+                frame,
+                view.floating_point,
+                frame.execution_floating_point().as_bytes(),
+            )?;
+        }
+        frame.resume_execution(event.exit as u64, event.detail);
+        Ok(())
     }
 
-    /// Frame 中 bridge 调用的 x64 会话即将丢失（嵌套 gate 进入、Context 交回 Sentry）
-    /// 时存入其记录。
+    /// Frame 中 bridge 调用的外层现场即将丢失（嵌套 enter、Context 交回 Sentry）时
+    /// 存入其栈记录。
     ///
     /// # Safety
     /// 与 [`Self::enter`] 相同。
     pub(in crate::runtime) unsafe fn park(frame: &mut Frame) -> io::Result<()> {
-        use zerocopy::IntoBytes;
-        if frame.isa() != Isa::A64 || frame.xta64 == 0 {
+        if frame.isa() != Isa::A64 || frame.execution.state.registers == 0 {
             return Ok(());
         }
-        // 与 shim_bridge_call 相同的记录位置。
-        let record = (frame.xta64_resume.sp - X64BridgeRecord::SIZE as u64) & !15;
-        let session = Frame::X64_SESSION as usize..Frame::X64_SESSION_END as usize;
-        let bytes = frame.as_bytes()[session.clone()].to_vec();
-        // SAFETY: 调用方保证信号处置与窗口。
-        unsafe { Self::write(frame, record + X64BridgeRecord::SESSION as u64, &bytes) }?;
-        // A64 的空会话全为 0；bridge 登记与选项属于进程，留在 Frame。
-        let (bridges, options) = (frame.xta64_bridges, frame.xta64_options);
-        frame.as_mut_bytes()[session].fill(0);
-        frame.xta64_bridges = bridges;
-        frame.xta64_options = options;
+        let record = frame.execution.stack_record;
+        let floating = frame.execution_floating_point();
+        // SAFETY: 记录位置由 shim_bridge 提交调用时写入，调用方保证窗口与信号处置。
+        unsafe {
+            Self::write(
+                frame,
+                record + core::mem::offset_of!(ExecutionBridgeRecord, call) as u64,
+                frame.execution.as_bytes(),
+            )?;
+            Self::write(
+                frame,
+                record + core::mem::offset_of!(ExecutionBridgeRecord, floating) as u64,
+                floating.as_bytes(),
+            )?;
+        }
+        frame.execution = Default::default();
         Ok(())
     }
 
-    /// bridge 直接调用的 A64 返回点：A64 SP 指向调用时保存的记录。
+    /// 映像返回点：A64 SP 指向 bridge 调用时保存的记录。
     ///
     /// # Safety
     /// 与 [`Self::enter`] 相同。
     pub(in crate::runtime) unsafe fn bridge_return(frame: &mut Frame) -> io::Result<()> {
-        use zerocopy::FromBytes;
         if frame.isa() != Isa::A64 {
-            return Err(io::Error::other("x64 bridge return requires an A64 frame"));
+            return Err(io::Error::other("bridge return requires an A64 frame"));
         }
-        let mut bytes = [0; X64BridgeRecord::SIZE];
+        let mut bytes = [0; ExecutionBridgeRecord::SIZE];
         // SAFETY: 调用方保证信号处置与窗口。
         unsafe { Self::read(frame, frame.sp, &mut bytes) }?;
-        let record = X64BridgeRecord::read_from_bytes(&bytes).expect("record size");
-        frame.finish_x64_bridge(&record);
-        Ok(())
-    }
-
-    /// x64 回到 A64 gate：物化 RFLAGS，写回 `x64emu_t`，以 event 恢复 gate 现场。
-    ///
-    /// # Safety
-    /// 与 [`Self::enter`] 相同。
-    pub(in crate::runtime) unsafe fn leave(frame: &mut Frame, event: Xta64Event) -> io::Result<()> {
-        if frame.isa() != Isa::X64 || frame.xta64 == 0 {
-            return Err(io::Error::other("x64 gate return has no x64emu_t"));
-        }
-        frame.materialize_flags().map_err(io::Error::other)?;
-        let pointer = frame.xta64;
-        let mut bytes = [0; X64EMU_STATE_SIZE];
-        // SAFETY: 调用方保证信号处置与窗口。
-        unsafe { Self::read(frame, pointer, &mut bytes) }?;
-        frame.export_x64emu(&mut bytes);
-        // SAFETY: 同上。
-        unsafe { Self::write(frame, pointer, &bytes) }?;
-        frame.resume_xta64(event);
+        let record = ExecutionBridgeRecord::read_from_bytes(&bytes).expect("record size");
+        frame.finish_execution_bridge(&record);
         Ok(())
     }
 
@@ -128,14 +149,14 @@ impl Gate {
         let Ok((kind, _)) = ExitKind::decode(frame.exit) else {
             return 0;
         };
-        let event = |exit| Xta64Event { exit, detail: 0 };
+        let event = |exit| ExecutionEvent { exit, detail: 0 };
         // SAFETY: 原生调用期间执行线程已安装信号处置，窗口随调用存活。
         let switched = unsafe {
             match (frame.isa(), kind) {
-                (Isa::A64, ExitKind::Xta64Enter) => Self::enter(frame),
-                (Isa::X64, ExitKind::Syscall) => Self::leave(frame, event(Xta64Exit::Syscall)),
+                (Isa::A64, ExitKind::ExecutionEnter) => Self::enter(frame),
+                (Isa::X64, ExitKind::Syscall) => Self::leave(frame, event(ExecutionExit::Syscall)),
                 (Isa::X64, ExitKind::X64Breakpoint) => {
-                    Self::leave(frame, event(Xta64Exit::Breakpoint))
+                    Self::leave(frame, event(ExecutionExit::Breakpoint))
                 }
                 _ => return 0,
             }
@@ -157,7 +178,7 @@ impl Gate {
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
-                    "x64emu_t {pointer:#x}+{length:#x} outside guest window size={:#x}",
+                    "execution state {pointer:#x}+{length:#x} outside guest window size={:#x}",
                     frame.window_size
                 ),
             )),
@@ -173,7 +194,7 @@ impl Gate {
             Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "x64emu_t read fault at {pointer:#x} size={:#x}",
+                    "execution state read fault at {pointer:#x} size={:#x}",
                     bytes.len()
                 ),
             ))
@@ -189,7 +210,7 @@ impl Gate {
             Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "x64emu_t write fault at {pointer:#x} size={:#x}",
+                    "execution state write fault at {pointer:#x} size={:#x}",
                     bytes.len()
                 ),
             ))

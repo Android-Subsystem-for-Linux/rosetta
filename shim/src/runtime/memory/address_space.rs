@@ -69,6 +69,8 @@ pub struct AddressSpace {
     ledger: Option<Ledger>,
     /// 宿主映射已去掉写权限、用于发现代码写入的 guest 页。
     watched: BTreeSet<u64>,
+    /// 首次映射执行映像时固定的配置；整 guest 窗口归还时清除。
+    execution: Option<crate::execution::ExecutionConfig>,
 }
 
 const _: () = assert!(AddressSpace::PAGE_SIZE == 4096);
@@ -109,6 +111,7 @@ impl AddressSpace {
             files,
             ledger: Some(Ledger::new()),
             watched: BTreeSet::new(),
+            execution: None,
         })
     }
 

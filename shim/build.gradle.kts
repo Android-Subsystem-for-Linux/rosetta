@@ -97,7 +97,7 @@ val cargoTest = tasks.register<Exec>("cargoTest") {
 
 val xta64Build = tasks.register<Exec>("xta64Build") {
     group = "verification"
-    description = "Build the Box64 compatibility layer with the shim gate."
+    description = "Build the Box64 compatibility layer with the /dev/shim execution entry."
     commandLine(
         "python3",
         "xta64/tools/build.py",
@@ -105,14 +105,9 @@ val xta64Build = tasks.register<Exec>("xta64Build") {
     )
 }
 
-val xta64Test = tasks.register<Exec>("xta64Test") {
+val checkExecutionAbi = tasks.register<Exec>("checkExecutionAbi") {
     group = "verification"
-    description = "Check the generated x64emu_t layout against the xta64 build."
-    dependsOn(xta64Build)
-    if (file("/Library/Developer/CommandLineTools/usr/lib").exists()) {
-        environment("LIBCLANG_PATH", "/Library/Developer/CommandLineTools/usr/lib")
-    }
-    val xta64Directory = layout.buildDirectory.dir("xta64").get().asFile.absolutePath
+    description = "Compare the generated /dev/shim Go constants with shim/abi/execution.rs."
     commandLine(
         "cargo",
         "run",
@@ -120,9 +115,8 @@ val xta64Test = tasks.register<Exec>("xta64Test") {
         "--manifest-path",
         "tools/xta64-bindings/Cargo.toml",
         "--",
-        "layout",
-        "$xta64Directory/build/compile_commands.json",
-        "abi/x64emu.rs",
+        "go",
+        rootProject.file("core/pkg/sentry/extensions/shim/abi_generated.go").absolutePath,
         "--check",
     )
 }
@@ -134,4 +128,4 @@ val checkHostedAbi = tasks.register<Exec>("checkHostedAbi") {
     mustRunAfter(":core:generateGoProto")
 }
 
-tasks.named("check") { dependsOn(cargoTest, xta64Test, checkHostedAbi) }
+tasks.named("check") { dependsOn(cargoTest, xta64Build, checkExecutionAbi, checkHostedAbi) }

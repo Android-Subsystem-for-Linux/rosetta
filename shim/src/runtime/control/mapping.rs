@@ -22,7 +22,7 @@ impl MappingControl {
         &self,
         base_revision: u64,
         revision: u64,
-        descriptors: Vec<(u64, u32)>,
+        descriptors: Vec<(u64, u32, u32)>,
         upsert: Vec<(u64, u64)>,
         removed: Vec<u64>,
         retired: Vec<u64>,

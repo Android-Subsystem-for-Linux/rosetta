@@ -21,6 +21,7 @@ import (
 type DescriptorImport struct {
 	ID      uint64
 	FDIndex uint32
+	Kind    uint32
 }
 
 type Binding struct {
@@ -177,7 +178,11 @@ func (t *Table) Prepare(file memmap.File, fd int, writable bool) (*Update, error
 	u.Upsert = []Binding{{uint64(fd), r.id}}
 	if captured != nil {
 		u.Files = []*os.File{captured}
-		u.Descriptors = []DescriptorImport{{r.id, 0}}
+		var kind uint32
+		if typed, ok := file.(interface{ MappingResourceKind() uint32 }); ok {
+			kind = typed.MappingResourceKind()
+		}
+		u.Descriptors = []DescriptorImport{{ID: r.id, FDIndex: 0, Kind: kind}}
 	}
 	if old := t.sources[key]; old != nil && old != r && old.bytes == 0 && !old.busy && !old.bootstrap {
 		t.idle.Remove(old.id)

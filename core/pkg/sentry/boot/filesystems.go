@@ -8,6 +8,7 @@ import (
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/ntsync"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/shim"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/appfs"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/devices/memdev"
@@ -59,6 +60,9 @@ func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, appfsType *a
 	}
 	if err := (ntsync.Device{}).Register(vfsObj); err != nil {
 		return nil, fmt.Errorf("boot: 注册 NT 同步设备: %w", err)
+	}
+	if err := (shim.Device{}).Register(vfsObj); err != nil {
+		return nil, fmt.Errorf("boot: 注册执行设备: %w", err)
 	}
 	formats, err := binfmt.Install(k, vfsObj, owner)
 	if err != nil {

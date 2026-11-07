@@ -1,5 +1,77 @@
 use super::*;
 
+/// Sentry 建立的执行映像：一页文件，配置在 EXECUTION_CONFIG 处。
+fn execution_image(config: crate::execution::ExecutionConfig) -> OwnedFd {
+    use crate::execution::{EXECUTION_CONFIG, EXECUTION_IMAGE_SIZE};
+    use zerocopy::IntoBytes;
+    let file =
+        rustix::fs::memfd_create(c"shim-execution", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
+    rustix::fs::ftruncate(&file, EXECUTION_IMAGE_SIZE as u64).unwrap();
+    rustix::io::pwrite(&file, config.as_bytes(), EXECUTION_CONFIG as u64).unwrap();
+    file
+}
+
+#[test]
+fn execution_images_bind_one_config_until_the_window_is_returned() {
+    use crate::{execution::*, source::Isa};
+    let first = ExecutionConfig {
+        isa: EXECUTION_ISA_X64,
+        nan_mode: 1,
+        round_mode: 1,
+        bridge_cache: 0,
+    };
+    let second = ExecutionConfig {
+        nan_mode: 0,
+        ..first
+    };
+    let table = Arc::new(Table::default());
+    table
+        .updated(Update {
+            base_revision: 0,
+            revision: 1,
+            descriptors: vec![
+                (1, 0, EXECUTION_RESOURCE_IMAGE),
+                (2, 1, EXECUTION_RESOURCE_IMAGE),
+            ],
+            upsert: vec![(10, 1), (11, 2)],
+            removed: Vec::new(),
+            retired: Vec::new(),
+            files: vec![execution_image(first), execution_image(second)],
+        })
+        .unwrap();
+    let mut space = Fixture::space(table);
+    let rx = libc::PROT_READ | libc::PROT_EXEC;
+    // SAFETY: 夹具独占窗口，尚无执行者或借用视图。
+    unsafe { space.map(Fixture::arguments(0, PAGE, rx, SHARED, 0)) }.unwrap();
+    let enter = space.execution_entry(0, Isa::A64).unwrap().unwrap();
+    assert_eq!(
+        (enter.entry, enter.image, enter.config),
+        (ExecutionEntry::Enter, 0, first)
+    );
+    let ret = space
+        .execution_entry(EXECUTION_RETURN as u64, Isa::A64)
+        .unwrap()
+        .unwrap();
+    assert_eq!(ret.entry, ExecutionEntry::Return);
+    assert!(space.execution_entry(8, Isa::A64).unwrap().is_none());
+    assert!(space.execution_entry(0, Isa::X64).unwrap().is_none());
+    // SAFETY: 与上述映射相同，全部编辑在夹具独占期间执行。
+    unsafe {
+        Fixture::errno(
+            space.map([PAGE, PAGE, rx as u64, SHARED as u64, 11, 0]),
+            libc::EINVAL,
+        );
+        space.unmap(0, CAPACITY).unwrap();
+        space
+            .map([0, PAGE, rx as u64, SHARED as u64, 11, 0])
+            .unwrap();
+    }
+    assert_eq!(
+        space.execution_entry(0, Isa::A64).unwrap().unwrap().config,
+        second
+    );
+}
+
 #[test]
 fn split_offsets_and_retired_fd_live_exactly_until_the_last_mapping_drops() {
     let file = Fixture::opened(4, &[rustix::fs::OFlags::RDWR])

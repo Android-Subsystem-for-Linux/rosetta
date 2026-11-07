@@ -90,8 +90,7 @@ x64 load 必须在故障时保留旧目标值。[Armv8-A 手册 DDI0487A.k，D1-
 | CNTFRQ_EL0、CNTVCT_EL0 读取 | 原样执行，与 Sentry 的 vDSO 使用同一宿主计数域 |
 | CTR_EL0 读取 | 原样执行后清除 DIC，代码修改须经 IC 声明，见[源码一致性](coherence.md#源码一致性) |
 | MRS/MSR NZCV、FPCR、FPSR | 原样执行，只重命名 Rt；这些寄存器在整个原生调用期间就是 guest 值 |
-| xta64 的 `HLT #0x724` | ISA 切换出口：写出口类型后跳到 `Frame.gate`，在原生调用内按 `x64emu_t` 布局切换现场（见 [xta64](xta64.md#原生调用内的切换)）；不作为原生陷阱或 Sentry syscall。x64 SYSCALL 使用同一出口 |
-| xta64 的 `HLT #0x725` 与 x64 INT3 | bridge 直接调用的返回点与调用点：写出口类型后跳到 `Frame.bridge`，条件不满足时分别回 Rust 或转入 gate（见 [xta64](xta64.md#bridge-直接调用)） |
+| HLT | EL0 未定义，交付 SIGILL；ISA 切换不使用指令编码 |
 | BRK | 真实陷阱，经精确恢复交付 |
 | DIT 的三种访问 | 目标声明 DIT 时支持 |
 

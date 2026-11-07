@@ -134,7 +134,7 @@ fn revision_gaps_and_wrong_bases_preserve_state_and_close_delivery() {
         let update = Update {
             base_revision,
             revision,
-            descriptors: vec![(2, 0)],
+            descriptors: vec![(2, 0, 0)],
             upsert: vec![(20, 2)],
             files: vec![file],
             ..Fixture::update(0)
@@ -158,7 +158,7 @@ fn stale_and_repeated_batches_acknowledge_current_revision_and_drop_fds() {
         let update = Update {
             base_revision: u64::MAX,
             revision,
-            descriptors: vec![(1, 0)],
+            descriptors: vec![(1, 0, 0)],
             upsert: vec![(20, 999)],
             files: vec![file],
             ..Fixture::update(0)

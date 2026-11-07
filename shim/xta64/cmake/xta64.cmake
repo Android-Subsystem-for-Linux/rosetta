@@ -1,6 +1,6 @@
 # 作为 CMAKE_PROJECT_INCLUDE 注入 Box64 自身的 CMakeLists：Box64 的源码清单、宏与
 # 链接设置只在它的 CMakeLists 维护。所有目标定义完成后，用其兼容层目标 mainobj 加
-# xta64 的 gate 组成 loader；Box64 的 interpreter 与 dynarec 目标不进入链接。
+# xta64 的执行入口组成 loader；Box64 的 interpreter 与 dynarec 目标不进入链接。
 cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL xta64_add_targets)
 
 function(xta64_add_targets)
@@ -13,14 +13,14 @@ function(xta64_add_targets)
 
   set(generated "${CMAKE_BINARY_DIR}/xta64")
   add_custom_command(
-    OUTPUT "${generated}/xta64_gate.h"
+    OUTPUT "${generated}/shim_execution.h"
     COMMAND "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${XTA64_CARGO_TARGET_DIR}"
             cargo run --quiet --locked
             --manifest-path "${XTA64_SHIM_DIR}/tools/xta64-bindings/Cargo.toml" --
-            header "${generated}/xta64_gate.h"
-    DEPENDS "${XTA64_SHIM_DIR}/abi/xta64.rs"
+            header "${generated}/shim_execution.h"
+    DEPENDS "${XTA64_SHIM_DIR}/abi/execution.rs"
             "${XTA64_SHIM_DIR}/tools/xta64-bindings/src/main.rs"
-    COMMENT "由 shim/abi/xta64.rs 生成 xta64 gate 头文件"
+    COMMENT "由 shim/abi/execution.rs 生成 /dev/shim 执行接口头文件"
     VERBATIM)
 
   add_custom_command(
@@ -34,11 +34,23 @@ function(xta64_add_targets)
     COMMENT "由 Box64 的 ARM64 isSimpleWrapper 生成 xta64 bridge 直接调用的 wrapper 清单"
     VERBATIM)
 
-  add_executable(loader "${XTA64_SHIM_DIR}/xta64/src/gate.c" "${generated}/xta64_gate.h"
-                 "${generated}/xta64_wrappers.h")
+  set(sources run.c execution.c floating.c bridges.c signals.c)
+  list(TRANSFORM sources PREPEND "${XTA64_SHIM_DIR}/xta64/src/")
+  add_executable(loader ${sources} "${generated}/shim_execution.h" "${generated}/xta64_wrappers.h")
   target_include_directories(loader PRIVATE "${generated}" "${BOX64_ROOT}/src/emu")
-  set_source_files_properties("${XTA64_SHIM_DIR}/xta64/src/gate.c"
+  set_source_files_properties(${sources} "${XTA64_SHIM_DIR}/xta64/tests/floating.c"
                               PROPERTIES COMPILE_OPTIONS "${CFLAGS}")
+  # 两个信号处理器与 FreeBridge 在 Box64 的定义处改名，其余调用与安装的地址指向 xta64 的
+  # 同名包装；Box64 源码不改动。
+  set_property(SOURCE "${BOX64_ROOT}/src/libtools/signals.c" APPEND PROPERTY COMPILE_OPTIONS
+               "-include" "${XTA64_SHIM_DIR}/xta64/src/signal-bindings.h")
+  set_property(SOURCE "${BOX64_ROOT}/src/tools/bridge.c" APPEND PROPERTY COMPILE_OPTIONS
+               "-include" "${XTA64_SHIM_DIR}/xta64/src/bridge-bindings.h")
+
+  add_executable(xta64_floating_test "${XTA64_SHIM_DIR}/xta64/tests/floating.c"
+                 "${XTA64_SHIM_DIR}/xta64/src/floating.c" "${generated}/shim_execution.h")
+  target_include_directories(xta64_floating_test PRIVATE "${generated}" "${BOX64_ROOT}/src/emu"
+                             "${XTA64_SHIM_DIR}/xta64/src")
 
   # 沿用 box64 可执行文件的全部链接设置，只替换执行引擎与运行库位置。
   get_target_property(libraries ${BOX64} LINK_LIBRARIES)

@@ -63,7 +63,7 @@ flowchart LR
 | DBT / JIT | 动态二进制翻译 / 运行时生成代码；shim 用前者执行 guest 指令，guest 自己也可能使用 JIT |
 | ABI | 二进制调用约定，包括参数位置、寄存器保存和结构布局 |
 | Artifact / Executable / Arena | 编译结果（代码加恢复信息）/ 它在当前进程中的执行视图 / 保存这些机器码的代码区 |
-| gate / bridge | gate 是 xta64 与 shim 切换指令集现场的入口；bridge 是把 x64 库调用接到 A64 库函数的入口 |
+| 执行入口 / bridge | 执行入口是 A64 程序经 `/dev/shim` 取得、用来进入 x64 的普通函数；bridge 是把 x64 库调用接到 A64 库函数的入口 |
 | PC / SP / GPR | 当前指令地址 / 栈指针 / 通用寄存器 |
 | RFLAGS / NZCV | x64 的状态标志 / A64 的负、零、进位、溢出四个标志 |
 | SIMD / lane | 一条指令处理多个数据元素 / 向量中的一个元素位置 |

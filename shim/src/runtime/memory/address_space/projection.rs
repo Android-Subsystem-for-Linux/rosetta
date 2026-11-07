@@ -85,6 +85,9 @@ impl AddressSpace {
                 .remove(lo..hi)
                 .map_err(Self::ledger_error)?;
         }
+        if range.start == 0 && range.end >= self.capacity()? {
+            self.execution = None;
+        }
         Ok(())
     }
 }

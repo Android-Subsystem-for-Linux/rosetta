@@ -16,6 +16,8 @@ def main():
     parser.add_argument("output", type=Path, help="构建目录，例如 tests/build/xta64/box64")
     parser.add_argument("--library-dir", default="/sys/kernel/xta64/lib",
                         help="guest 内 A64 glibc 与 ld-linux 的目录")
+    parser.add_argument("--target", choices=["loader", "xta64_floating_test"], default="loader",
+                        help="构建 loader 或其独立 FPU 状态适配探针")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[3]
     box64 = repo / "third_party/box64"
@@ -46,8 +48,8 @@ def main():
         "-DARM64=ON", "-DARM_DYNAREC=OFF", "-DBOX32=OFF",
         "-DNOGIT=ON", "-DNO_LIB_INSTALL=ON", "-DNO_CONF_INSTALL=ON",
     ], check=True, env=environment)
-    subprocess.run(["ninja", "-C", str(build), "loader"], check=True, env=environment)
-    print(build / "loader")
+    subprocess.run(["ninja", "-C", str(build), args.target], check=True, env=environment)
+    print(build / args.target)
 
 
 if __name__ == "__main__":

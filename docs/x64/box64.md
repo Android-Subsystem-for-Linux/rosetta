@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [运行资源](../runtime/assets.md) · [Box64 官方测试](../development/x64-validation.md) · [术语表](../guide/glossary.md)
 
-容器里的 x86_64 ELF 由 `/sys/kernel/xta64/loader` 启动。`loader` 由 Box64 的 `mainobj` 兼容层加本项目 gate 构成：Box64 负责 ELF、A64 库 wrapping、Linux ABI、回调、信号和线程，shim 直接译码 x64 并生成 A64；不使用 Box64 的解释器或 dynarec。原版 Box64 成品保留作完整功能与性能对照。
+容器里的 x86_64 ELF 由 `/sys/kernel/xta64/loader` 启动。`loader` 由 Box64 的 `mainobj` 兼容层加本项目的执行入口构成，经 [/dev/shim](../shim/execution-device.md) 进入 x64：Box64 负责 ELF、A64 库 wrapping、Linux ABI、回调、信号和线程，shim 直接译码 x64 并生成 A64；不使用 Box64 的解释器或 dynarec。原版 Box64 成品保留作完整功能与性能对照。
 
 ```mermaid
 flowchart LR
@@ -23,7 +23,7 @@ xta64 的兼容层由 `third_party/box64` 固定到[上游源码](https://github
 
 ```mermaid
 flowchart TB
-    Package["固定版本源码与运行库包"] --> Prepare["下载校验 / 构建 mainobj + gate<br/>适配 ELF 装载元数据"]
+    Package["固定版本源码与运行库包"] --> Prepare["下载校验 / 构建 mainobj + 执行入口<br/>适配 ELF 装载元数据"]
     Prepare --> Assets["core/assets/files/xta64<br/>loader / 运行库 / 配置 / 许可证"]
     Assets --> APK["AGP 直接打包静态 assets"]
     APK --> API["运行时 APK assets API"]
@@ -33,7 +33,7 @@ flowchart TB
 
 | 项目 | 契约 |
 |---|---|
-| 更新入口 | `fetch_assets.sh` 是开发机手动维护资源的脚本：下载并校验 A64 glibc，按固定 Box64 源码构建 mainobj + shim gate；不接入每次 APK 构建 |
+| 更新入口 | `fetch_assets.sh` 是开发机手动维护资源的脚本：下载并校验 A64 glibc，按固定 Box64 源码构建 mainobj + 执行入口；不接入每次 APK 构建 |
 | 包校验 | 原始下载 URL、版本与 SHA-256 固定；资源 `REVISION` 记录来源，`SHA256SUMS` 校验实际载荷 |
 | 运行库 | 固定 glibc `2.44-2`、libgcc-s1 `16.2.0-3`，保留 pthread 退出/取消延迟装载的 `libgcc_s.so.1` 与许可证 |
 | 打包与运行 | Debug、Release 共用同一 `core/assets/files` 源目录；运行时只经 APK assets API 装入 guest 内存文件系统，挂载方式见[运行资源挂载](../runtime/assets.md#运行资源挂载) |

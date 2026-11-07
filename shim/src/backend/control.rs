@@ -137,13 +137,14 @@ impl Compiler {
         Ok(ExitTarget::Frame)
     }
 
-    /// xta64 的 ISA 切换出口在原生调用内经 Frame 中的入口切换，见 runtime::gate：
-    /// A64 进入 x64 与 x64 syscall 走通用 gate；INT3 先尝试 bridge 直接调用，直接调用
-    /// 的 A64 返回点恢复 x64。
+    /// ISA 切换出口在原生调用内经 Frame 中的入口切换，见 runtime::gate：映像的 enter
+    /// 与 x64 syscall 走通用 gate；INT3 先尝试 bridge 直接调用，映像的返回点恢复 x64。
     const fn gate_door(isa: Isa, kind: ExitKind) -> Option<u32> {
         match (isa, kind) {
-            (Isa::A64, ExitKind::Xta64Enter) | (Isa::X64, ExitKind::Syscall) => Some(Frame::GATE),
-            (Isa::X64, ExitKind::X64Breakpoint) | (Isa::A64, ExitKind::Xta64Return) => {
+            (Isa::A64, ExitKind::ExecutionEnter) | (Isa::X64, ExitKind::Syscall) => {
+                Some(Frame::GATE)
+            }
+            (Isa::X64, ExitKind::X64Breakpoint) | (Isa::A64, ExitKind::ExecutionReturn) => {
                 Some(Frame::BRIDGE)
             }
             _ => None,
@@ -159,6 +160,7 @@ impl Compiler {
         target: ExitTarget,
         pending: Option<PendingTransfer>,
     ) {
+        let instruction_pc = self.active_pc;
         self.leave_aliases();
         if Self::chainable(kind) {
             self.checkpoint_exit(pending.map_or(target.point(), |pending| Pc::Guest(pending.pc)));
@@ -173,7 +175,15 @@ impl Compiler {
         }
         self.constant(17, kind.encode(length));
         self.store64(17, Frame::EXIT);
-        self.checkpoint_exit(Pc::Exit);
+        // 映像入口在 gate 提交前被打断时重试入口本身；Frame.pc 已是调用方续点（LR），
+        // 按出口恢复会跳过这次调用。
+        self.checkpoint_exit(
+            if matches!(kind, ExitKind::ExecutionEnter | ExitKind::ExecutionReturn) {
+                instruction_pc
+            } else {
+                Pc::Exit
+            },
+        );
         if self.native.is_some()
             && let Some(door) = Self::gate_door(self.isa, kind)
         {

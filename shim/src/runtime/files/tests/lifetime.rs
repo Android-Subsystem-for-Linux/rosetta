@@ -7,7 +7,7 @@ fn replacing_source_and_retiring_old_fd_preserves_a_mapping_reference() {
     fixture
         .table
         .updated(Update {
-            descriptors: vec![(2, 0)],
+            descriptors: vec![(2, 0, 0)],
             upsert: vec![(20, 2)],
             files: vec![file],
             ..Fixture::update(0)
@@ -18,7 +18,7 @@ fn replacing_source_and_retiring_old_fd_preserves_a_mapping_reference() {
     fixture
         .table
         .updated(Update {
-            descriptors: vec![(3, 0)],
+            descriptors: vec![(3, 0, 0)],
             upsert: vec![(20, 3)],
             retired: vec![2],
             files: vec![Fixture::content(b"replacement")],
@@ -49,7 +49,7 @@ fn equal_inodes_keep_distinct_open_descriptions_and_permissions() {
     fixture
         .table
         .updated(Update {
-            descriptors: vec![(2, 0), (3, 1)],
+            descriptors: vec![(2, 0, 0), (3, 1, 0)],
             upsert: vec![(20, 2), (21, 3)],
             files: vec![read.into(), write.into()],
             ..Fixture::update(0)
@@ -86,7 +86,7 @@ fn concurrent_duplicate_revision_commits_one_whole_batch() {
         joins.push(std::thread::spawn(move || {
             barrier.wait();
             table.updated(Update {
-                descriptors: vec![(id, 0)],
+                descriptors: vec![(id, 0, 0)],
                 upsert: vec![(20, id)],
                 files: vec![file],
                 ..Fixture::update(0)

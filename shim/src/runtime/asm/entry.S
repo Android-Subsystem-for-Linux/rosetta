@@ -179,7 +179,7 @@ b shim_restore_saved_host
 .global shim_asm_end
 .hidden shim_asm_end
 shim_asm_end:
-// xta64 的 ISA 切换出口。Frame 保存完整现场后在宿主栈上调用 Gate::native：
+// 执行映像入口与 x64 事件的 ISA 切换出口。Frame 保存完整现场后在宿主栈上调用 Gate::native：
 // 返回目标入口时按新的 Frame 原路入场（含待处理检查），返回 0 时与普通
 // 离场相同，x0 取 Frame.flags（Gate::native 已合并 A64 PSTATE）。
 // 本段没有 guest 指令，控制信号只置 pending，由重新入场检查。
