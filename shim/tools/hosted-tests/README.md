@@ -8,7 +8,7 @@ bash shim/tools/hosted-tests.sh SERIAL \
   /absolute/path/to/a64-rootfs 80 -- /bin/busybox true
 ```
 
-需要设备可执行的 A64 Android Rust peer、Go/NDK 工具链，以及 rootfs 中真实存在的 A64 ELF。rootfs 的解释器和依赖库由调用者提供，工具不静默补装或替换。`80` 是设备 CPU 亲和性掩码，可省略。需要给定 guest 环境时，在 `--` 前重复传 `--env NAME=VALUE`；它只构造进程环境，不替换程序参数。`--remote-dir /data/local/tmp/rosetta-shim-hosted.NAME` 复用设备目录并保留 dataDir，供跨进程暖缓存验证，调用方最终回收该目录；`--env SHIM_LOG=debug` 让独立 peer 输出缓存命中等冷路径诊断，性能运行不启用。默认 60 秒控制 child 取消及 guest 等待，完整程序需要更久时在 `--` 前传 `--timeout 10m` 等 Go 时长；同步的 Sentry Start/WaitDone/Stop 和外层 adb 没有单独的硬期限，因此不保证整次工具调用在 60 秒内返回。这是**诊断**配置，不是 gVisor baseline 的上游超时。本工具不安装 APK，也不是 APK 接入、完整 baseline 或性能验收的替代。
+需要设备可执行的 A64 Android Rust peer、Go/NDK 工具链，以及 rootfs 中真实存在的 A64 ELF。rootfs 的解释器和依赖库由调用者提供，工具不静默补装或替换。`80` 是设备 CPU 亲和性掩码，可省略。需要给定 guest 环境时，在 `--` 前重复传 `--env NAME=VALUE`；它只构造进程环境，不替换程序参数。`--remote-dir /data/local/tmp/rosetta-shim-hosted.NAME` 复用设备目录并保留 dataDir，供跨进程暖缓存验证，调用方最终回收该目录；`--env SHIM_LOG=debug` 让独立 peer 输出缓存命中等冷路径诊断，性能运行不启用。默认 60 秒控制 child 取消及 guest 等待，完整程序需要更久时在 `--` 前传 `--timeout 10m` 等 Go 时长；诊断 Sentry 自身 CPU 时直接调用设备上的 `hosted-probe -cpuprofile PATH`（`go tool pprof` 读取，只覆盖 Go 进程）；同步的 Sentry Start/WaitDone/Stop 和外层 adb 没有单独的硬期限，因此不保证整次工具调用在 60 秒内返回。这是**诊断**配置，不是 gVisor baseline 的上游超时。本工具不安装 APK，也不是 APK 接入、完整 baseline 或性能验收的替代。
 
 rootfs 先打成标准 tar 归档，再传输并在设备解包，保留原符号链接及文件权限；不会把链接替换成普通文件。报告保留实际输入归档及其 SHA-256，打包、传输和解包的 stdout/stderr 分别进入 `rootfs-pack.log`、`rootfs-push.log`、`rootfs-unpack.log`，传输阶段失败时也可直接查看。
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -23,6 +24,8 @@ type options struct {
 	environment                                                values
 }
 
+var stopProfile = func() {}
+
 func main() {
 	var o options
 	output := flag.String("result", "", "JSON diagnostic report")
@@ -35,6 +38,7 @@ func main() {
 	flag.StringVar(&o.stdout, "stdout", "-", "guest stdout file or -")
 	flag.StringVar(&o.stderr, "stderr", "-", "guest stderr file or -")
 	flag.DurationVar(&o.timeout, "timeout", 60*time.Second, "child cancellation and guest-wait deadline; not a baseline timeout")
+	profile := flag.String("cpuprofile", "", "write a Go CPU profile of Sentry and appfs to this host path")
 	flag.Var(&o.environment, "env", "additional guest NAME=VALUE; repeatable")
 	flag.Parse()
 	if o.logPath != "" {
@@ -56,6 +60,16 @@ func main() {
 		os.Exit(2)
 	}
 	o.argv = flag.Args()
+	if *profile != "" {
+		file, err := os.Create(*profile)
+		if err != nil {
+			panic(err)
+		}
+		if err := pprof.StartCPUProfile(file); err != nil {
+			panic(err)
+		}
+		stopProfile = func() { pprof.StopCPUProfile(); _ = file.Close() }
+	}
 	for _, path := range []*string{&o.peer, &o.rootfs, &o.dataDir} {
 		absolute, err := filepath.Abs(*path)
 		if err != nil {
@@ -83,5 +97,6 @@ func main() {
 		fmt.Fprintln(os.Stderr, "missing actual guest status")
 		os.Exit(1)
 	}
+	stopProfile()
 	os.Exit(int(*report.GuestExit))
 }
