@@ -19,9 +19,7 @@ case "${1:-}" in
     # golangci-lint 的版本固定在独立的 tools/golangci 模块，不进入产品依赖图。
     tool_dir="$repo/.tools/bin"
     go build -C tools/golangci -o "$tool_dir/golangci-lint" github.com/golangci/golangci-lint/v2/cmd/golangci-lint
-    sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}
-    ndk_version=$(sed -n 's/^ndkVersion=//p' gradle.properties)
-    prebuilt=$(find "$sdk/ndk/$ndk_version/toolchains/llvm/prebuilt" -mindepth 1 -maxdepth 1 -type d | head -1)
+    source "$repo/shim/tools/android-toolchain.sh"
     cd core
     export GOOS=android GOARCH=arm64 CGO_ENABLED=1
     export CC="$prebuilt/bin/aarch64-linux-android26-clang"
@@ -35,10 +33,8 @@ case "${1:-}" in
   rust)
     for manifest in "${manifests[@]}"; do cargo fmt --all --manifest-path "$manifest" --check; done
     cargo clippy --locked --manifest-path shim/Cargo.toml --all-targets -- -D warnings
-    sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}
-    ndk_version=$(sed -n 's/^ndkVersion=//p' gradle.properties)
-    export ANDROID_NDK="$sdk/ndk/$ndk_version"
-    prebuilt=$(find "$ANDROID_NDK/toolchains/llvm/prebuilt" -mindepth 1 -maxdepth 1 -type d | head -1)
+    source "$repo/shim/tools/android-toolchain.sh"
+    export ANDROID_NDK="$ndk"
     export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$prebuilt/bin/aarch64-linux-android26-clang"
     export CC_aarch64_linux_android="$prebuilt/bin/aarch64-linux-android26-clang"
     export AR_aarch64_linux_android="$prebuilt/bin/llvm-ar"

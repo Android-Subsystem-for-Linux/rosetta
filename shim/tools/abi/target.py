@@ -1,29 +1,24 @@
 """Select the same Android NDK compiler and Go mode as the product."""
 
-import os
 from pathlib import Path
 import re
+import sys
 
 import inputs
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import android_toolchain
+
 
 def product(repo, run):
-    version = re.search(r"^ndkVersion=(.+)$", (repo / "gradle.properties").read_text(), re.M)[1].strip()
-    sdk = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME")
-    if not sdk:
-        local = repo / "local.properties"
-        match = re.search(r"^sdk\.dir=(.+)$", local.read_text(), re.M) if local.is_file() else None
-        sdk = match[1].strip() if match else str(Path.home() / "Library/Android/sdk")
-    ndk = Path(sdk) / "ndk" / version
+    version = android_toolchain.version(repo)
+    ndk = android_toolchain.ndk_dir(repo)
     properties = ndk / "source.properties"
     revision = re.search(r"^Pkg\.Revision\s*=\s*(.+)$", properties.read_text(), re.M)[1].strip()
     if revision != version:
         raise ValueError(f"NDK version mismatch: {version} != {revision}")
-    prebuilts = sorted(path for path in (ndk / "toolchains/llvm/prebuilt").iterdir() if path.is_dir())
-    if len(prebuilts) != 1:
-        raise ValueError("expected exactly one installed NDK host prebuilt")
-    prebuilt = prebuilts[0]
-    compiler = prebuilt / "bin/aarch64-linux-android26-clang"
+    prebuilt = android_toolchain.prebuilt(repo)
+    compiler = android_toolchain.compiler(repo)
     clang = prebuilt / "bin/clang"
     version_text = run([str(compiler), "--version"], "clang-version")[0]
     identity = {

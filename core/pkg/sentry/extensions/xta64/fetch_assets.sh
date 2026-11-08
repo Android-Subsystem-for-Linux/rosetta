@@ -47,13 +47,10 @@ extract_deb "$work/$GCC_DEB" "$work/libgcc"
 extract_deb "$work/$GCC_BASE_DEB" "$work/gcc-base"
 
 mkdir -p "$out/lib" "$out/licenses"
-repo=$(cd "$(dirname "$0")/../../../../.." && pwd)
+source "$(dirname "$0")/../../../../../shim/tools/android-toolchain.sh"
 python3 "$repo/shim/xta64/tools/build.py" "$work/xta64-build"
 cp "$work/xta64-build/build/loader" "$out/loader"
 # 资源只保留运行时内容；dynsym 必须保留给 Box64 的 wrapped 符号解析。
-sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}
-ndk_version=$(sed -n 's/^ndkVersion=//p' "$repo/gradle.properties")
-prebuilt=$(find "$sdk/ndk/$ndk_version/toolchains/llvm/prebuilt" -mindepth 1 -maxdepth 1 -type d | head -1)
 "$prebuilt/bin/llvm-objcopy" --strip-all "$out/loader" "$work/loader.stripped"
 mv "$work/loader.stripped" "$out/loader"
 cp "$work/box64/etc/box64.box64rc" "$out/lib/box64rc"

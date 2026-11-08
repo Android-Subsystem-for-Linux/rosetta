@@ -40,8 +40,9 @@ if [[ -n "$mask" ]]; then [[ "$mask" =~ ^[0-9a-fA-F]+$ ]] || exit 2; fi
 shift
 [[ $# -gt 0 && -d "$rootfs" ]] || exit 2
 if [[ -n "$mask" ]]; then [[ "$mask" =~ ^[0-9a-fA-F]+$ ]] || exit 2; fi
-repo=$(cd "$(dirname "$0")/../.." && pwd)
+source "$(dirname "$0")/android-toolchain.sh"
 source "$repo/shim/tools/emission.sh"
+
 mkdir -p "$report"
 report=$(cd "$report" && pwd)
 rootfs=$(cd "$rootfs" && pwd)
@@ -50,9 +51,6 @@ rootfs=$(cd "$rootfs" && pwd)
 COPYFILE_DISABLE=1 tar --format=ustar -C "$rootfs" -cpf "$report/rootfs.tar" . \
     > "$report/rootfs-pack.log" 2>&1
 shasum -a 256 "$report/rootfs.tar" > "$report/rootfs.sha256"
-sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}
-ndk_version=$(sed -n 's/^ndkVersion=//p' "$repo/gradle.properties")
-prebuilt=$(find "$sdk/ndk/$ndk_version/toolchains/llvm/prebuilt" -mindepth 1 -maxdepth 1 -type d | head -1)
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$prebuilt/bin/aarch64-linux-android26-clang"
 export CC_aarch64_linux_android="$prebuilt/bin/aarch64-linux-android26-clang"
 export AR_aarch64_linux_android="$prebuilt/bin/llvm-ar"

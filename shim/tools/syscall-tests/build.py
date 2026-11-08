@@ -6,8 +6,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import android_toolchain
 
 
 def main():
@@ -24,14 +27,12 @@ def main():
         replace[str(virtual)] = str(source)
     overlay = report / "overlay.json"
     overlay.write_text(json.dumps({"Replace": replace}, indent=2) + "\n")
-    sdk = Path(os.environ.get("ANDROID_SDK_ROOT", os.environ.get("ANDROID_HOME", str(Path.home() / "Library/Android/sdk"))))
-    version = re.search(r"^ndkVersion=(.+)$", (repo / "gradle.properties").read_text(), re.M)[1]
-    prebuilt, = (sdk / "ndk" / version / "toolchains/llvm/prebuilt").iterdir()
+    cc = android_toolchain.compiler(repo)
     environment = os.environ.copy()
     environment.update({
         "GOOS": "android", "GOARCH": "arm64", "CGO_ENABLED": "1",
         "GOFLAGS": "-buildvcs=false", "GOTOOLCHAIN": "local",
-        "CC": str(prebuilt / "bin/aarch64-linux-android26-clang"),
+        "CC": str(cc),
         "GOMODCACHE": str(repo / ".tools/gomodcache"),
         "GOCACHE": str(repo / ".tools/gocache"),
     })

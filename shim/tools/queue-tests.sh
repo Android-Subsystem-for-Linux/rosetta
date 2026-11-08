@@ -10,13 +10,11 @@ event=${6:-syscall}
 [[ "$mode" == released || "$mode" == state ]] || exit 1
 [[ "$rounds" =~ ^[1-9][0-9]*$ ]] || exit 1
 [[ "$event" == syscall || "$event" == read || "$event" == write || "$event" == interrupt ]] || exit 1
-repo=$(cd "$(dirname "$0")/../.." && pwd)
+source "$(dirname "$0")/android-toolchain.sh"
 source "$repo/shim/tools/emission.sh"
+
 mkdir -p "$report"
 report=$(cd "$report" && pwd)
-sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}
-ndk_version=$(sed -n 's/^ndkVersion=//p' "$repo/gradle.properties")
-prebuilt=$(find "$sdk/ndk/$ndk_version/toolchains/llvm/prebuilt" -mindepth 1 -maxdepth 1 -type d | head -1)
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$prebuilt/bin/aarch64-linux-android26-clang"
 export CC_aarch64_linux_android="$prebuilt/bin/aarch64-linux-android26-clang"
 export AR_aarch64_linux_android="$prebuilt/bin/llvm-ar"

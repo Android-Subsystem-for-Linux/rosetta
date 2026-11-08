@@ -16,12 +16,9 @@ device=${1:?用法: $0 <设备> [-run 正则]}
 filter=${2:-}
 runner=""
 [[ "${GO_TEST_ROOT:-0}" == 1 ]] && runner="su 0 env"
-repo=$(cd "$(dirname "$0")/../.." && pwd)
+source "$(dirname "$0")/../../shim/tools/android-toolchain.sh"
 cd "$repo/core"
 
-sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}
-ndk_version=$(sed -n 's/^ndkVersion=//p' "$repo/gradle.properties")
-prebuilt=$(find "$sdk/ndk/$ndk_version/toolchains/llvm/prebuilt" -mindepth 1 -maxdepth 1 -type d | head -1)
 export GOMODCACHE="${GOMODCACHE:-$repo/.tools/gomodcache}"
 export GOCACHE="${GOCACHE:-$repo/.tools/gocache}"
 export GOOS=android GOARCH=arm64 CGO_ENABLED=1 GOFLAGS=-buildvcs=false
