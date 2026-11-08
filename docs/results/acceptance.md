@@ -20,24 +20,24 @@ baseline 是固定输入下的完整回归；target 是测试目标，shard 是�
 
 | 验收项 | 结果 | 产物与条件 |
 |---|---|---|
-| ARM64 baseline（gVisor 原版 256 个目标） | 252/256，零回退 | API36.1 ARM64 模拟器、debug APK `450febea…`、源码 `90a2a2e` |
+| ARM64 baseline（gVisor 原版 256 个目标） | 252/256，零回退 | API36.1 ARM64 模拟器、debug APK `47ee6745…`、源码 `79099d3` |
 | Box64 官方测试（产品） | 34/34 | 真机 951bc1ce0622、同一 debug APK |
-| Box64 官方测试（Hosted） | 34/34 | 真机 951bc1ce0622 CPU7、源码 `90a2a2e` |
-| shim 设备库测试 | 820 通过、0 失败、39 项按条件忽略 | 真机 CPU7、源码 `90a2a2e` |
-| `/dev/shim` 端到端 | 通过 | 真机、源码 `90a2a2e`；普通 A64 客户端经 Go Sentry 与 Hosted 执行端 |
-| appfs Go 设备测试 | 51/51 | 真机、源码 `90a2a2e`；含共享属性、私有目录隐藏、真实 SIGKILL 与恢复 |
+| Box64 官方测试（Hosted） | 34/34 | 真机 951bc1ce0622 CPU7、源码 `79099d3` |
+| shim 设备库测试 | 820 通过、0 失败、39 项按条件忽略 | 真机 CPU7、源码 `79099d3` |
+| `/dev/shim` 端到端 | 通过 | 真机、源码 `79099d3`；普通 A64 客户端经 Go Sentry 与 Hosted 执行端 |
+| appfs Go 设备测试 | 52/52 | 真机、源码 `79099d3`；含共享属性、私有目录隐藏、跨进程提交可见性、真实 SIGKILL 与恢复 |
 | ExecutorPressure | 7/7 | API36.1 ARM64 模拟器、同一 debug APK 与测试 APK |
 
 ## ARM64 baseline
 
-条件：API36.1 ARM64 模拟器（8 CPU、4 KiB 页）、debug APK `450febea…`（dexopt speed）、源码 `90a2a2e`、gVisor `release-20261005.0` 的原版 256 个目标、Jobs2、上游声明的分片与时限（[上游测试接入](../development/upstream-tests.md)）。APK 完整 SHA-256 为 `450febea639e82759741ecc46df0b15985c422555ca541bf0f8af028abd7dd4e`。
+条件：API36.1 ARM64 模拟器（8 CPU、4 KiB 页）、debug APK `47ee6745…`（dexopt speed）、源码 `79099d3`、gVisor `release-20261005.0` 的原版 256 个目标、Jobs2、上游声明的分片与时限（[上游测试接入](../development/upstream-tests.md)）。APK 完整 SHA-256 为 `47ee67450d187b2c11dc574ffbc8997d6cea511e36e01b8c70b99e31562f3e84`。
 
 | 项目 | 结果 |
 |---|---|
 | 目标 | 256 个中 252 通过：有上游声明的 251 个通过 247 个，无声明的 5 个补充诊断全部通过 |
 | 回退 | 历史 231、240、250、252 项通过集合逐项零回退；与参考轮逐 target、shard、GTest body 比较，三层零回退（target 252、shard 458、body 13765） |
 | 失败 | host_pty、iouring、mmap、socket_netlink_netfilter，均为[已知限制](../architecture/overview.md#已知限制) |
-| sigstop_test | 通过，269.5 s / 上游 300 s 预算；第四项（100 线程 × 10 次 fork）占大部分时间，在模拟器 debug APK 下仍贴近时限 |
+| sigstop_test | 通过，269.8 s / 上游 300 s 预算；第四项（100 线程 × 10 次 fork）占大部分时间，在模拟器 debug APK 下仍贴近时限 |
 
 ## Box64 官方测试
 
@@ -45,8 +45,8 @@ baseline 是固定输入下的完整回归；target 是测试目标，shard 是�
 
 | 路径 | 结果 | 条件 |
 |---|---|---|
-| 产品 | 34/34，全部 exit 0 且 stdout 与参考逐字节一致 | 真机 951bc1ce0622（Android 14），debug APK `450febea…`；Mac runsc → Provider → Supervisor → Worker，xta64 资源经 APK assets 装入 |
-| Hosted | 34/34，判定同上 | 真机 951bc1ce0622 CPU7，独立 Hosted 驱动与执行器、源码 `90a2a2e`；与产品 APK 分开记录 |
+| 产品 | 34/34，全部 exit 0 且 stdout 与参考逐字节一致 | 真机 951bc1ce0622（Android 14），debug APK `47ee6745…`；Mac runsc → Provider → Supervisor → Worker，xta64 资源经 APK assets 装入 |
+| Hosted | 34/34，判定同上 | 真机 951bc1ce0622 CPU7，独立 Hosted 驱动与执行器、源码 `79099d3`；与产品 APK 分开记录 |
 
 覆盖动态装载、A64 glibc wrapping、C++ 线程、fork、contexts、longjmp 与信号、x87、SSE/SSE4.2、AVX、AES、SHA、XSAVE 与 MMX。测试 rootfs 不含 x64 动态链接器或 x64 glibc；`x64lib` 是 Box64 上游自带的未 wrap 模拟库。
 

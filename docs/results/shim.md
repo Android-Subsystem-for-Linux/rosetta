@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [测量方法](../development/performance.md) · [文件操作成本](filesystem.md) · [术语表](../guide/glossary.md)
 
-在下面三个 LuaJIT 负载中，shim A64 用时为原生的 **1.49–1.61 倍**，shim x64 为同机原版 Box64 的 **1.14–1.84 倍**；一次 getpid 往返 shim A64 为 1.75 µs，原生为 0.13 µs，x64 为 2.20 µs。这是 release 独立 Hosted 路径的结果，不能代表 APK 启动、所有程序或纯翻译器成本。
+在下面三个 LuaJIT 负载中，shim A64 用时为原生的 **1.50–1.60 倍**，shim x64 为同机原版 Box64 的 **1.12–1.84 倍**；一次 getpid 往返 shim A64 为 1.73 µs，原生为 0.13 µs，x64 为 2.13 µs。这是 release 独立 Hosted 路径的结果，不能代表 APK 启动、所有程序或纯翻译器成本。
 
 ```mermaid
 flowchart LR
@@ -18,17 +18,17 @@ flowchart LR
 
 ## 普通程序
 
-条件：真机 951bc1ce0622，`c0`（两颗 A78），源码 `90a2a2e`，release（独立 Hosted 驱动与执行器，不是 APK）；A64 原生与原版 Box64 在 adb shell 中以 `taskset c0` 直接运行同一 LuaJIT 与 glibc 输入，shim 经 Go Sentry/appfs 运行同一 ELF。
+条件：真机 951bc1ce0622，`c0`（两颗 A78），源码 `79099d3`，release（独立 Hosted 驱动与执行器，不是 APK）；A64 原生与原版 Box64 在 adb shell 中以 `taskset c0` 直接运行同一 LuaJIT 与 glibc 输入，shim 经 Go Sentry/appfs 运行同一 ELF。
 
 固定三轮，36 次执行全部退出 0、标准输出与参考逐字节一致；取三轮中位数。原版 Box64 与原生侧计时含进程启动，shim 侧为 Hosted 驱动记录的 guest 运行时间。参考执行的启动异常见[覆盖缺口](#覆盖缺口)。
 
 | 程序（LuaJIT） | A64 原生 | shim A64 | 原版 Box64 | shim x64 | shim A64 / 原生 | shim x64 / Box64 |
 |---|---:|---:|---:|---:|---:|---:|
-| workload.lua | 1.54 s | 2.30 s | 3.42 s | 4.24 s | 1.49× | 1.24× |
-| recursive-fib.lua 40 | 1.35 s | 2.06 s | 4.11 s | 4.71 s | 1.52× | 1.14× |
-| binary-trees.lua 16 | 3.26 s | 5.26 s | 5.82 s | 10.74 s | 1.61× | 1.84× |
+| workload.lua | 1.54 s | 2.30 s | 3.42 s | 4.22 s | 1.50× | 1.24× |
+| recursive-fib.lua 40 | 1.35 s | 2.03 s | 4.11 s | 4.60 s | 1.51× | 1.12× |
+| binary-trees.lua 16 | 3.26 s | 5.23 s | 5.82 s | 10.73 s | 1.60× | 1.84× |
 
-同一程序原版 Box64 对 A64 原生为 1.79–3.04 倍；shim x64 对 A64 原生为 2.22–3.29 倍。四种路径的比较均来自本表相同输入；不混入其他版本的微基准。
+同一程序原版 Box64 对 A64 原生为 1.79–3.04 倍；shim x64 对 A64 原生为 2.21–3.26 倍。四种路径的比较均来自本表相同输入；不混入其他版本的微基准。
 
 ### 归因
 
@@ -50,11 +50,11 @@ flowchart LR
 | 路径 | 单次 getpid |
 |---|---:|
 | A64 原生 | 0.128 µs |
-| shim A64 | 1.75 µs |
+| shim A64 | 1.73 µs |
 | 原版 Box64 | 0.168 µs |
-| shim x64（xta64） | 2.20 µs |
+| shim x64（xta64） | 2.13 µs |
 
-shim x64 比 shim A64 多约 0.45 µs：每次 SYSCALL 都从 enter 返回 xta64，经 Box64 的 `EmuX64Syscall` 发出 A64 系统调用，再调用 enter 回到 x64（见 [xta64 的执行循环](../shim/xta64.md#xta64-的执行循环)）。其中 x87/MMX 状态的导入导出约 20 ns（以去掉转换的构建对照测得），其余未逐项归因。
+shim x64 比 shim A64 多约 0.40 µs：每次 SYSCALL 都从 enter 返回 xta64，经 Box64 的 `EmuX64Syscall` 发出 A64 系统调用，再调用 enter 回到 x64（见 [xta64 的执行循环](../shim/xta64.md#xta64-的执行循环)）。其中 x87/MMX 状态的导入导出约 20 ns（以去掉转换的构建对照测得），其余未逐项归因。
 
 ## 库调用
 
@@ -64,10 +64,10 @@ shim x64 比 shim A64 多约 0.45 µs：每次 SYSCALL 都从 enter 返回 xta64
 |---|---:|---:|---:|---|
 | `strlen` | 4.7 ns | 12.8 ns | 41 ns | 只有整数参数的 wrapper，经[直接调用](../shim/execution-device.md#直接调用-a64-函数)进入 A64 库 |
 | `sin` | 22.1 ns | 29.5 ns | 48.7 ns | 浮点参数与返回值直接在 V0 |
-| `snprintf` | 92.9 ns | 131 ns | 743 ns | 可变参数，由 Box64 的 wrapper 处理 |
+| `snprintf` | 92.9 ns | 131 ns | 620 ns | 可变参数，由 Box64 的 wrapper 处理 |
 | `malloc` + `free` | 9.1 ns | 29.6 ns | 89 ns | |
-| `qsort`，64 个元素的比较回调 | 1.68 µs | 24.0 µs | 176 µs | 每次比较都是 x64 回调 A64 比较函数，再回到 x64 |
-| `getpid` | 0.135 µs | 0.147 µs | 1.95 µs | 经 libc 包装，比上一节不经 libc 的 2.20 µs 少一次 wrapper 往返 |
+| `qsort`，64 个元素的比较回调 | 1.68 µs | 24.0 µs | 163 µs | 每次比较都是 x64 回调 A64 比较函数，再回到 x64 |
+| `getpid` | 0.135 µs | 0.147 µs | 1.96 µs | 经 libc 包装，比上一节不经 libc 的 2.13 µs 多一次 wrapper 往返 |
 
 可变参数与回调仍要经过 x64 现场与 A64 现场之间的切换：每次约 0.3 µs，比原版 Box64 的 `call_n` 多。直接调用缓存只覆盖参数全部在寄存器中的 wrapper。
 
