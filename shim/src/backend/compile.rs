@@ -236,7 +236,7 @@ impl Compiler {
         if let Some(binding) = source.execution_entry()
             && binding.entry == crate::execution::ExecutionEntry::Enter
         {
-            // 进入时并入 Frame.execution，见 Frame::enter_execution。
+            // 进入时并入 Frame.execution，见 Frame::begin_execution。
             compiler.constant(16, binding.return_address());
             compiler.store64(16, Frame::EXECUTION_BINDING);
             compiler.constant(16, binding.config.bridge_cache);

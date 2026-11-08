@@ -72,33 +72,46 @@ shim_source_load1:
 // C ABI: x0 = host destination, x1 = actual source, x2 = length.
 // Return 0 after copying every byte, -1 when a source load faults. Only the
 // named source loads use the fixup; destination stores stay host faults.
-// Clobbers x0..x3, q0 and NZCV.
+// Clobbers x0..x3, q0..q3 and NZCV.
 .p2align 4
 .global shim_source_copy
 .hidden shim_source_copy
 .type shim_source_copy, %function
 shim_source_copy:
     hint #34
-    cmp x2, #16
+    cmp x2, #64
     b.lo 2f
 .global shim_source_copy16
 .hidden shim_source_copy16
 shim_source_copy16:
+1:
+    ldp q0, q1, [x1], #32
+    ldp q2, q3, [x1], #32
+    stp q0, q1, [x0], #32
+    stp q2, q3, [x0], #32
+    sub x2, x2, #64
+    cmp x2, #64
+    b.hs 1b
+2:
+    cmp x2, #16
+    b.lo 4f
+3:
     ldr q0, [x1], #16
     str q0, [x0], #16
     sub x2, x2, #16
     cmp x2, #16
-    b.hs shim_source_copy16
-2:
-    cbz x2, 3f
+    b.hs 3b
+4:
+    cbz x2, 5f
 .global shim_source_copy1
 .hidden shim_source_copy1
 shim_source_copy1:
+6:
     ldrb w3, [x1], #1
     strb w3, [x0], #1
     subs x2, x2, #1
-    b.ne shim_source_copy1
-3:
+    b.ne 6b
+5:
     mov w0, #0
     ret
 .size shim_source_copy, .-shim_source_copy
@@ -106,35 +119,46 @@ shim_source_copy1:
 // C ABI: x0 = actual guest destination, x1 = host source, x2 = length.
 // Return 0 after storing every byte, -1 when a guest store faults; bytes
 // before the faulting store stay written. Only the named stores use the fixup.
-// Clobbers x0..x3, q0 and NZCV.
+// Clobbers x0..x3, q0..q3 and NZCV.
 .p2align 4
 .global shim_guest_write
 .hidden shim_guest_write
 .type shim_guest_write, %function
 shim_guest_write:
     hint #34
-    cmp x2, #16
+    cmp x2, #64
     b.lo 2f
-1:
-    ldr q0, [x1], #16
 .global shim_guest_write16
 .hidden shim_guest_write16
 shim_guest_write16:
+1:
+    ldp q0, q1, [x1], #32
+    ldp q2, q3, [x1], #32
+    stp q0, q1, [x0], #32
+    stp q2, q3, [x0], #32
+    sub x2, x2, #64
+    cmp x2, #64
+    b.hs 1b
+2:
+    cmp x2, #16
+    b.lo 4f
+3:
+    ldr q0, [x1], #16
     str q0, [x0], #16
     sub x2, x2, #16
     cmp x2, #16
-    b.hs 1b
-2:
-    cbz x2, 3f
+    b.hs 3b
 4:
-    ldrb w3, [x1], #1
+    cbz x2, 5f
 .global shim_guest_write1
 .hidden shim_guest_write1
 shim_guest_write1:
+6:
+    ldrb w3, [x1], #1
     strb w3, [x0], #1
     subs x2, x2, #1
-    b.ne 4b
-3:
+    b.ne 6b
+5:
     mov w0, #0
     ret
 .size shim_guest_write, .-shim_guest_write

@@ -5,8 +5,8 @@
 //! x64；返回段回 Rust 时由 [`Gate::bridge_return`] 完成。
 use crate::{
     execution::{
-        ExecutionEvent, ExecutionExit, ExecutionFloatingPoint, ExecutionRegisters,
-        ExecutionSegments, ExecutionStateView,
+        ExecutionEvent, ExecutionExit, ExecutionFloatingPoint, ExecutionSegments,
+        ExecutionStateView,
     },
     ir::ExitKind,
     runtime::{asm, native::JumpTables},
@@ -28,18 +28,26 @@ impl Gate {
         // 嵌套调用（A64 回调 x64）会覆盖 Frame 中外层 bridge 调用的现场。
         // SAFETY: 调用方保证信号处置与窗口。
         unsafe { Self::park(frame) }?;
+        let window = (frame.window_base, frame.window_size);
         let mut view = ExecutionStateView::new_zeroed();
-        let mut registers = ExecutionRegisters::new_zeroed();
+        let mut scalars = [0_u64; 2];
         let mut segments = ExecutionSegments::new_zeroed();
         let mut floating = ExecutionFloatingPoint::new_zeroed();
-        // SAFETY: 同上；全部状态可读之前不改写 Frame。
+        // SAFETY: 同上；调用方现场在 begin_execution 之前保持不变。
         unsafe {
-            Self::read(frame, frame.gpr[0], view.as_mut_bytes())?;
-            Self::read(frame, view.registers, registers.as_mut_bytes())?;
-            Self::read(frame, view.segments, segments.as_mut_bytes())?;
-            Self::read(frame, view.floating_point, floating.as_mut_bytes())?;
+            Self::read(window, frame.gpr[0], view.as_mut_bytes())?;
+            frame.begin_execution(view);
+            Self::read(
+                window,
+                view.registers,
+                &mut frame.gpr[..16].as_mut_bytes()[..],
+            )?;
+            Self::read(window, view.registers + 128, scalars.as_mut_bytes())?;
+            Self::read(window, view.registers + 144, frame.q.as_mut_bytes())?;
+            Self::read(window, view.segments, segments.as_mut_bytes())?;
+            Self::read(window, view.floating_point, floating.as_mut_bytes())?;
         }
-        frame.enter_execution(view, &registers, segments, &floating);
+        frame.finish_execution(scalars[0], scalars[1], segments, &floating);
         Ok(())
     }
 
@@ -60,19 +68,17 @@ impl Gate {
             frame.gpr[11] = frame.flags;
         }
         let view = frame.execution.state;
+        let window = (frame.window_base, frame.window_size);
+        let scalars = [frame.flags, frame.pc];
+        let segments = frame.execution_segments();
+        let floating = frame.execution_floating_point();
         // SAFETY: 调用方保证窗口和信号处置；写入故障保持当前 x64 现场并返回错误。
         unsafe {
-            Self::write(
-                frame,
-                view.registers,
-                frame.execution_registers().as_bytes(),
-            )?;
-            Self::write(frame, view.segments, frame.execution_segments().as_bytes())?;
-            Self::write(
-                frame,
-                view.floating_point,
-                frame.execution_floating_point().as_bytes(),
-            )?;
+            Self::write(window, view.registers, frame.gpr[..16].as_bytes())?;
+            Self::write(window, view.registers + 128, scalars.as_bytes())?;
+            Self::write(window, view.registers + 144, frame.q.as_bytes())?;
+            Self::write(window, view.segments, segments.as_bytes())?;
+            Self::write(window, view.floating_point, floating.as_bytes())?;
         }
         frame.resume_execution(event.exit as u64, event.detail);
         Ok(())
@@ -90,14 +96,15 @@ impl Gate {
         let record = frame.execution.stack_record;
         let floating = frame.execution_floating_point();
         // SAFETY: 记录位置由 shim_bridge 提交调用时写入，调用方保证窗口与信号处置。
+        let window = (frame.window_base, frame.window_size);
         unsafe {
             Self::write(
-                frame,
+                window,
                 record + core::mem::offset_of!(ExecutionBridgeRecord, call) as u64,
                 frame.execution.as_bytes(),
             )?;
             Self::write(
-                frame,
+                window,
                 record + core::mem::offset_of!(ExecutionBridgeRecord, floating) as u64,
                 floating.as_bytes(),
             )?;
@@ -116,7 +123,7 @@ impl Gate {
         }
         let mut bytes = [0; ExecutionBridgeRecord::SIZE];
         // SAFETY: 调用方保证信号处置与窗口。
-        unsafe { Self::read(frame, frame.sp, &mut bytes) }?;
+        unsafe { Self::read((frame.window_base, frame.window_size), frame.sp, &mut bytes) }?;
         let record = ExecutionBridgeRecord::read_from_bytes(&bytes).expect("record size");
         frame.finish_execution_bridge(&record);
         Ok(())
@@ -163,23 +170,21 @@ impl Gate {
         unsafe { JumpTables::lookup(frame.tables[Frame::isa_index(isa)], isa, frame.pc) }
     }
 
-    fn host(frame: &Frame, pointer: u64, length: usize) -> io::Result<u64> {
+    fn host(window: (u64, u64), pointer: u64, length: usize) -> io::Result<u64> {
+        let (base, size) = window;
         match pointer.checked_add(length as u64) {
-            Some(end) if pointer != 0 && end <= frame.window_size => {
-                Ok(frame.window_base + pointer)
-            }
+            Some(end) if pointer != 0 && end <= size => Ok(base + pointer),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
-                    "execution state {pointer:#x}+{length:#x} outside guest window size={:#x}",
-                    frame.window_size
+                    "execution state {pointer:#x}+{length:#x} outside guest window size={size:#x}"
                 ),
             )),
         }
     }
 
-    unsafe fn read(frame: &Frame, pointer: u64, bytes: &mut [u8]) -> io::Result<()> {
-        let address = Self::host(frame, pointer, bytes.len())?;
+    unsafe fn read(window: (u64, u64), pointer: u64, bytes: &mut [u8]) -> io::Result<()> {
+        let address = Self::host(window, pointer, bytes.len())?;
         // SAFETY: 地址在窗口内；不可读的页由源码读取叶的信号修正返回失败。
         if unsafe { asm::source_copy(bytes, address) } {
             Ok(())
@@ -194,8 +199,8 @@ impl Gate {
         }
     }
 
-    unsafe fn write(frame: &Frame, pointer: u64, bytes: &[u8]) -> io::Result<()> {
-        let address = Self::host(frame, pointer, bytes.len())?;
+    unsafe fn write(window: (u64, u64), pointer: u64, bytes: &[u8]) -> io::Result<()> {
+        let address = Self::host(window, pointer, bytes.len())?;
         // SAFETY: 地址在窗口内；不可写的页由 guest 写叶的信号修正返回失败。
         if unsafe { asm::guest_write(address, bytes) } {
             Ok(())

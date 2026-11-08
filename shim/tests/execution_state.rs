@@ -46,7 +46,10 @@ fn state_views_restore_the_aapcs64_caller_and_export_x64_results() {
         segments: 0x2000,
         floating_point: 0x3000,
     };
-    caller.enter_execution(view, &registers, segments, &floating);
+    caller.begin_execution(view);
+    caller.gpr[..16].copy_from_slice(&registers.gpr);
+    caller.q = registers.vectors;
+    caller.finish_execution(registers.flags, registers.pc, segments, &floating);
     assert_eq!(caller.isa(), Isa::X64);
     assert_eq!(caller.execution_registers(), registers);
     assert_eq!(caller.execution_floating_point(), floating);

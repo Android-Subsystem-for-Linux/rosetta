@@ -141,14 +141,27 @@ pub(super) fn source_read_fixup(pc: u64) -> Option<u64> {
             return Some(resume);
         }
     }
+    // 批量复制的装载/存储散布在循环体内，按整个循环区间识别故障。
+    for (start, end) in [
+        (
+            shim_source_copy16 as *const () as u64,
+            shim_source_copy1 as *const () as u64,
+        ),
+        (
+            shim_guest_write16 as *const () as u64,
+            shim_guest_write1 as *const () as u64,
+        ),
+    ] {
+        if (start..end).contains(&pc) {
+            return Some(shim_source_unreadable as *const () as u64);
+        }
+    }
     [
         shim_source_load16 as *const () as u64,
         shim_source_load8 as *const () as u64,
         shim_source_load4 as *const () as u64,
         shim_source_load1 as *const () as u64,
-        shim_source_copy16 as *const () as u64,
         shim_source_copy1 as *const () as u64,
-        shim_guest_write16 as *const () as u64,
         shim_guest_write1 as *const () as u64,
         shim_source_probe4 as *const () as u64,
     ]

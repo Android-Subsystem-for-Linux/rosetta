@@ -37,14 +37,8 @@ pub(crate) struct ExecutionCall {
 }
 
 impl Frame {
-    /// 装入公开的 x64 状态，保存当前 A64 调用方的返回现场。
-    pub fn enter_execution(
-        &mut self,
-        state: ExecutionStateView,
-        registers: &ExecutionRegisters,
-        segments: ExecutionSegments,
-        floating: &ExecutionFloatingPoint,
-    ) {
+    /// 保存当前 A64 调用方的返回现场；调用方随后直接把公开寄存器读入本帧。
+    pub fn begin_execution(&mut self, state: ExecutionStateView) {
         let [return_address, bridge_cache] = self.execution_binding;
         let call = &mut self.execution;
         call.state = state;
@@ -64,10 +58,18 @@ impl Frame {
         call.return_address = return_address;
         call.bridge_cache = bridge_cache;
         call.stack_record = 0;
-        self.gpr[..16].copy_from_slice(&registers.gpr);
-        self.pc = registers.pc;
-        self.flags = registers.flags;
-        self.q = registers.vectors;
+    }
+
+    /// 公开寄存器已写入本帧；装入公开的段基址与浮点状态并切换到 x64。
+    pub fn finish_execution(
+        &mut self,
+        flags: u64,
+        pc: u64,
+        segments: ExecutionSegments,
+        floating: &ExecutionFloatingPoint,
+    ) {
+        self.flags = flags;
+        self.pc = pc;
         self.tls[2] = segments.fs;
         self.tls[3] = segments.gs;
         self.set_execution_floating_point(floating);
