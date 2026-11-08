@@ -4,9 +4,12 @@ package appfs
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 
+	"github.com/LukeXeon/rosetta/core/assets"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 )
@@ -102,4 +105,61 @@ func TestMetadataCacheDoesNotHideAnotherProcessRecoveryRecord(t *testing.T) {
 		t.Fatalf("uncommitted alias retained: %v", err)
 	}
 	crash.clean(&reader)
+}
+
+// TestRevisionSubprocess commits an owner change from a separate process; the
+// parent below must observe it through the shared revision mapping alone.
+func TestRevisionSubprocess(t *testing.T) {
+	data := os.Getenv("APPFS_REVISION_DATA")
+	if data == "" {
+		return
+	}
+	backend := &hostFS{}
+	if _, err := backend.open(data, assets.New()); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = backend.Close() }()
+	fd, err := unix.Open(os.Getenv("APPFS_REVISION_ROOT"), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := backend.importRoot(fd, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	uid, err := strconv.Atoi(os.Getenv("APPFS_REVISION_UID"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := root.Lookup("file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := file.SetStat(&linux.Statx{Mask: linux.STATX_UID, UID: uint32(uid)}, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMetadataCacheSeesACommitFromAnotherProcess(t *testing.T) {
+	data, path := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(path, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var reader fixture
+	reader.open(t, data, path)
+	file := reader.lookup("file")
+	if stat := reader.stat(file); stat.Uid != 0 {
+		t.Fatalf("initial owner: %d", stat.Uid)
+	}
+	command := exec.Command(os.Args[0], "-test.run=^TestRevisionSubprocess$")
+	command.Env = append(os.Environ(),
+		"APPFS_REVISION_DATA="+data, "APPFS_REVISION_ROOT="+path, "APPFS_REVISION_UID=77")
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("child commit: %v\n%s", err, output)
+	}
+	if stat := reader.stat(file); stat.Uid != 77 {
+		t.Fatalf("owner after external commit: %d", stat.Uid)
+	}
 }

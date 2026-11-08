@@ -3,7 +3,6 @@
 package appfs
 
 import (
-	"context"
 	"database/sql"
 
 	"golang.org/x/sys/unix"
@@ -16,46 +15,25 @@ type inodeAttributes struct {
 }
 
 func (s *store) initMetadata() error {
-	ctx := context.Background()
-	var err error
-	// data_version is comparable only on the same connection and does not
-	// change for that connection's own commits. Keep this reader out of the
-	// writer pool for the whole store lifetime.
-	s.metadataReader, err = s.db.Conn(ctx)
-	if err != nil {
+	if err := s.scan(`SELECT EXISTS(SELECT 1 FROM file_operations)`, nil, &s.pending); err != nil {
 		return err
 	}
-	s.metadataVersion, err = s.metadataReader.PrepareContext(ctx, `PRAGMA data_version`)
-	if err != nil {
-		return err
-	}
-	s.metadataPending, err = s.metadataReader.PrepareContext(ctx, `SELECT EXISTS(SELECT 1 FROM file_operations)`)
-	if err != nil {
-		return err
-	}
-	if err := s.metadataVersion.QueryRow().Scan(&s.metadataSerial); err != nil {
-		return err
-	}
-	if err := s.metadataPending.QueryRow().Scan(&s.pending); err != nil {
-		return err
-	}
+	s.metadataSerial = s.revisionSerial()
 	s.metadata = make(map[fileID]inodeAttributes)
 	return nil
 }
 
 // refreshMetadata runs after the caller acquires its bucket leases. Writers
-// of those inodes cannot commit until the caller releases them; unrelated
+// of those inodes cannot commit until the caller releases them, so a serial
+// read here observes every commit that finished before the lease; unrelated
 // commits can only make the global invalidation more conservative.
 func (s *store) refreshMetadata() (bool, error) {
 	s.metadataMu.Lock()
 	defer s.metadataMu.Unlock()
-	var serial int64
-	if err := s.metadataVersion.QueryRow().Scan(&serial); err != nil {
-		return false, s.err(err)
-	}
+	serial := s.revisionSerial()
 	if serial != s.metadataSerial {
 		var pending bool
-		if err := s.metadataPending.QueryRow().Scan(&pending); err != nil {
+		if err := s.scan(`SELECT EXISTS(SELECT 1 FROM file_operations)`, nil, &pending); err != nil {
 			return false, s.err(err)
 		}
 		clear(s.metadata)

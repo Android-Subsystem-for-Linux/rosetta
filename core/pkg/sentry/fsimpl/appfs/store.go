@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"unsafe"
 
 	"github.com/LukeXeon/rosetta/core/assets"
 	"golang.org/x/sys/unix"
@@ -63,13 +65,16 @@ type store struct {
 	readMu sync.Mutex
 	reads  map[string]*sql.Stmt
 
-	metadataMu      sync.Mutex
-	metadataReader  *sql.Conn
-	metadataVersion *sql.Stmt
-	metadataPending *sql.Stmt
-	metadataSerial  int64
-	pending         bool
-	metadata        map[fileID]inodeAttributes
+	metadataMu     sync.Mutex
+	metadataSerial int64
+	pending        bool
+	metadata       map[fileID]inodeAttributes
+
+	// revision is the shared commit counter mapped from revisionPath. Writers
+	// bump it before and after COMMIT; readers compare it while holding the
+	// bucket lease, so no SQL runs while nothing is committing.
+	revisionFile *os.File
+	revision     []byte
 }
 
 func openStore(path string, resources assets.Resources) (*store, error) {
@@ -96,11 +101,57 @@ func openStore(path string, resources assets.Resources) (*store, error) {
 		return nil, err
 	}
 	store := &store{db: db}
+	if err := store.openRevision(filepath.Join(filepath.Dir(path), "filesystem.revision")); err != nil {
+		_ = store.close()
+		return nil, err
+	}
 	if err := store.initMetadata(); err != nil {
 		_ = store.close()
 		return nil, err
 	}
 	return store, nil
+}
+
+const revisionSize = 8
+
+// openRevision maps the shared commit counter. Every Sentry process opening the
+// same data directory shares the page, so a commit anywhere invalidates the
+// metadata cache everywhere without a SQL round trip per lease.
+func (s *store) openRevision(path string) error {
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return err
+	}
+	if info.Size() < revisionSize {
+		if err := file.Truncate(revisionSize); err != nil {
+			_ = file.Close()
+			return err
+		}
+	}
+	// The mapping starts at a page boundary, so the first word is aligned.
+	revision, err := unix.Mmap(int(file.Fd()), 0, revisionSize, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	if err != nil {
+		_ = file.Close()
+		return err
+	}
+	s.revisionFile, s.revision = file, revision
+	return nil
+}
+
+func (s *store) revisionSerial() int64 {
+	return atomic.LoadInt64((*int64)(unsafe.Pointer(unsafe.SliceData(s.revision))))
+}
+
+// bumpRevision is called before COMMIT and again after it. The first bump keeps
+// a crashed or rolled-back transaction from hiding a committed one; the second
+// makes a reader that sampled the serial mid-commit revalidate next time.
+func (s *store) bumpRevision() {
+	atomic.AddInt64((*int64)(unsafe.Pointer(unsafe.SliceData(s.revision))), 1)
 }
 
 func (s *store) close() error {
@@ -109,13 +160,11 @@ func (s *store) close() error {
 	s.readMu.Lock()
 	defer s.readMu.Unlock()
 	var failure error
-	for _, statement := range []*sql.Stmt{s.metadataVersion, s.metadataPending} {
-		if statement != nil {
-			failure = errors.Join(failure, statement.Close())
-		}
+	if s.revision != nil {
+		failure = errors.Join(failure, unix.Munmap(s.revision))
 	}
-	if s.metadataReader != nil {
-		failure = errors.Join(failure, s.metadataReader.Close())
+	if s.revisionFile != nil {
+		failure = errors.Join(failure, s.revisionFile.Close())
 	}
 	for _, statement := range s.reads {
 		failure = errors.Join(failure, statement.Close())
@@ -170,10 +219,12 @@ func (s *store) write(action func(*sql.Conn) error) error {
 		_, _ = c.ExecContext(ctx, "ROLLBACK")
 		return s.err(err)
 	}
+	s.bumpRevision()
 	if _, err := c.ExecContext(ctx, "COMMIT"); err != nil {
 		_, _ = c.ExecContext(ctx, "ROLLBACK")
 		return s.err(err)
 	}
+	s.bumpRevision()
 	return nil
 }
 
