@@ -10,6 +10,7 @@ import com.github.rosetta.workers.parcel.ExecutorBinding
 import com.github.rosetta.workers.parcel.ExecutorBootstrap
 import com.github.rosetta.workers.parcel.ExecutorReady
 import com.github.rosetta.workers.parcel.ExecutorUsage
+import com.github.rosetta.workers.parcel.ProcessList
 import com.github.rosetta.workers.parcel.ProcessState
 import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerInfo
@@ -458,7 +459,7 @@ class SupervisorCoordinator(
             val record = row()
             ContainerInfo(record.id, record.status, record.exitCode, owner)
         }
-        override fun processes() = fromBinder {
+        override fun processes(): ProcessList? = fromBinder {
             workers.call(liveOwner(), sentryFactory) { it.processes() }
         }
         override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =
