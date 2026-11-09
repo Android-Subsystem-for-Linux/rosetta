@@ -56,6 +56,8 @@ go -C core test ./cmd/runsc -run '^TestAndroid' -count=1 -timeout 10m -v
 
 `TestAndroidLifecycle` 覆盖 create/start 分步执行、重复命令的状态保留、run --detach 在 CLI 退出后的存活、stdin EOF 与大块输出、短 init 的退出码保留、启动失败时的所有权和清理。所有容器经公开 CLI 创建和删除，不引入专用产品入口。
 
+`TestAndroidRestore` 分别保存前台和分离容器，再各自恢复为两种模式：保留 tmpfs 内容、从原执行位置继续而非重跑 argv，验证 stdio 的文件类型、stdin EOF、超过管道容量的 stdout、stderr、最终退出码和删除语义，并检查镜像不存在时的新容器清理。
+
 ### Worker 与空闲 stub
 
 [ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 连续三轮创建六个并发 exec，核对全部原 Worker ID 与 Binder 复用、六个空闲实例保留、容器删除后原 Binder 全部死亡。压力验证占满启动记录的组件预留，保留一个 active 和六个 idle executor，再启动另一容器；全部 idle 死亡后其组件可被新实例使用，原 active 继续运行、暂停/恢复。预留压力不等同于同时运行组件池上限数量的进程。改动空闲复用时，分别测量首次出生、池命中、unmap/失效与回收阶段，验证同 PC 新代码、旧映射/FD 不可用、停止无残留，并复验 wait/sigstop。

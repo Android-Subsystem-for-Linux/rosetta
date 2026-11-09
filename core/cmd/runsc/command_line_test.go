@@ -114,11 +114,13 @@ func TestCheckpointAndRestoreOptions(t *testing.T) {
 			}
 		})
 	}
-	command := commandLine{output: io.Discard}
-	start, err := command.parse([]string{"restore", "--bundle", bundle, "--image-path", image, "c"})
-	restore := start.GetRestore()
-	if err != nil || restore.GetContainerId() != "c" || restore.GetImagePath() != image || restore.GetSpecJson() != "{}" {
-		t.Fatalf("restore=%v error=%v", restore, err)
+	for _, detach := range []bool{false, true} {
+		command := commandLine{output: io.Discard}
+		start, err := command.parse([]string{"restore", "--bundle", bundle, "--image-path", image, "--detach=" + strconv.FormatBool(detach), "c"})
+		restore := start.GetRestore()
+		if err != nil || restore.GetContainerId() != "c" || restore.GetImagePath() != image || restore.GetSpecJson() != "{}" || restore.GetDetach() != detach {
+			t.Fatalf("restore=%v error=%v", restore, err)
+		}
 	}
 }
 
@@ -251,6 +253,7 @@ func TestUsageErrorsAreReportedLocally(t *testing.T) {
 		{"missing_checkpoint_id", []string{"checkpoint", "--image-path", "/data/c"}},
 		{"late_leave_running", []string{"checkpoint", "--image-path", "/data/c", "c", "--leave-running"}},
 		{"missing_restore_image", []string{"restore", "c"}},
+		{"invalid_restore_detach", []string{"restore", "--detach=invalid", "c"}},
 		{"missing_restore_bundle", []string{"restore", "--bundle", "/does-not-exist", "--image-path", "/data/c", "c"}},
 		{"extra_restore_argument", []string{"restore", "--image-path", "/data/c", "c", "extra"}},
 		{"extra_help_argument", []string{"help", "run", "exec"}},

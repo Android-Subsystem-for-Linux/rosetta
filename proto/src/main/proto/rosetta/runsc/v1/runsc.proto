@@ -28,14 +28,14 @@ message Start {
 }
 
 // run:创建并启动容器。前台等待 init 退出后删除;detach 时启动成功即返回并保留容器。
-// spec_json 是 bundle 中 config.json 的原文。detach 的 stdio 接 Android /dev/null。
+// spec_json 是 bundle 中 config.json 的原文。detach 的 stdin EOF,输出由 Android 消费后丢弃。
 message Run {
   string container_id = 1;
   string spec_json = 2;
   bool detach = 3;
 }
 
-// create:创建容器但不执行 init;由 start_container 启动,stdio 接 Android /dev/null。
+// create:创建容器但不执行 init;由 start_container 启动,stdio 语义同 detach。
 message Create {
   string container_id = 1;
   string spec_json = 2;
@@ -62,12 +62,13 @@ message Checkpoint {
   bool leave_running = 3;
 }
 
-// restore:按 spec_json 从 image_path 的 checkpoint 创建并恢复容器,等待 init
-// 退出后删除。spec_json 的 root 与 mounts 必须与 checkpoint 时相同。
+// restore:按 spec_json 从 image_path 的 checkpoint 创建并恢复容器。
+// detach 的生命周期与 stdio 语义同 run;root 与 mounts 必须与 checkpoint 时相同。
 message Restore {
   string container_id = 1;
   string spec_json = 2;
   string image_path = 3;
+  bool detach = 4;
 }
 
 message ContainerRef {

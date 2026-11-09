@@ -347,7 +347,7 @@ func (*Start_Create) isStart_Command() {}
 func (*Start_StartContainer) isStart_Command() {}
 
 // run:创建并启动容器。前台等待 init 退出后删除;detach 时启动成功即返回并保留容器。
-// spec_json 是 bundle 中 config.json 的原文。detach 的 stdio 接 Android /dev/null。
+// spec_json 是 bundle 中 config.json 的原文。detach 的 stdin EOF,输出由 Android 消费后丢弃。
 type Run struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
@@ -408,7 +408,7 @@ func (x *Run) GetDetach() bool {
 	return false
 }
 
-// create:创建容器但不执行 init;由 start_container 启动,stdio 接 Android /dev/null。
+// create:创建容器但不执行 init;由 start_container 启动,stdio 语义同 detach。
 type Create struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
@@ -637,13 +637,14 @@ func (x *Checkpoint) GetLeaveRunning() bool {
 	return false
 }
 
-// restore:按 spec_json 从 image_path 的 checkpoint 创建并恢复容器,等待 init
-// 退出后删除。spec_json 的 root 与 mounts 必须与 checkpoint 时相同。
+// restore:按 spec_json 从 image_path 的 checkpoint 创建并恢复容器。
+// detach 的生命周期与 stdio 语义同 run;root 与 mounts 必须与 checkpoint 时相同。
 type Restore struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
 	SpecJson      string                 `protobuf:"bytes,2,opt,name=spec_json,json=specJson,proto3" json:"spec_json,omitempty"`
 	ImagePath     string                 `protobuf:"bytes,3,opt,name=image_path,json=imagePath,proto3" json:"image_path,omitempty"`
+	Detach        bool                   `protobuf:"varint,4,opt,name=detach,proto3" json:"detach,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -697,6 +698,13 @@ func (x *Restore) GetImagePath() string {
 		return x.ImagePath
 	}
 	return ""
+}
+
+func (x *Restore) GetDetach() bool {
+	if x != nil {
+		return x.Detach
+	}
+	return false
 }
 
 type ContainerRef struct {
@@ -1346,12 +1354,13 @@ const file_rosetta_runsc_v1_runsc_proto_rawDesc = "" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x1d\n" +
 	"\n" +
 	"image_path\x18\x02 \x01(\tR\timagePath\x12#\n" +
-	"\rleave_running\x18\x03 \x01(\bR\fleaveRunning\"h\n" +
+	"\rleave_running\x18\x03 \x01(\bR\fleaveRunning\"\x80\x01\n" +
 	"\aRestore\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x1b\n" +
 	"\tspec_json\x18\x02 \x01(\tR\bspecJson\x12\x1d\n" +
 	"\n" +
-	"image_path\x18\x03 \x01(\tR\timagePath\"1\n" +
+	"image_path\x18\x03 \x01(\tR\timagePath\x12\x16\n" +
+	"\x06detach\x18\x04 \x01(\bR\x06detach\"1\n" +
 	"\fContainerRef\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\"\x93\x01\n" +
 	"\x02Ps\x12!\n" +

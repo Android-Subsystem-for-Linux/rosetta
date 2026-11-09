@@ -20,13 +20,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** Owns exactly the local pipe references, including immediate post-Binder handoff closure. */
 internal class RunscStdio(private val session: RunscSession, scope: CoroutineScope) {
-    private class Ends(
-        val descriptors: Array<ParcelFileDescriptor?>,
-        val input: ParcelFileDescriptor.AutoCloseOutputStream,
-        val outputs: List<ParcelFileDescriptor.AutoCloseInputStream>,
-    )
-
-    private val ends = createEnds()
+    private val ends = RunscPipes()
     private val closing = AtomicBoolean(false)
     private val inputClosing = AtomicBoolean(false)
 
@@ -62,11 +56,7 @@ internal class RunscStdio(private val session: RunscSession, scope: CoroutineSco
         }
     }
 
-    fun <T> handoff(action: (Array<ParcelFileDescriptor?>) -> T): T = try {
-        action(ends.descriptors)
-    } finally {
-        closeDescriptors()
-    }
+    fun <T> handoff(action: (Array<ParcelFileDescriptor?>) -> T): T = ends.handoff(action)
 
     fun closeInput() {
         inputClosing.set(true)
@@ -77,14 +67,13 @@ internal class RunscStdio(private val session: RunscSession, scope: CoroutineSco
     fun close() {
         closing.set(true)
         closeInput()
-        closeDescriptors()
-        ends.outputs.forEach { runCatching { it.close() } }
+        ends.close()
         outputPumps.forEach { it.cancel() }
     }
 
     suspend fun finish() {
         session.stopInput()
-        closeDescriptors()
+        ends.closeDescriptors()
         inputPump?.join()
         outputPumps.forEachIndexed { index, pump ->
             val drained = withTimeoutOrNull(PUMP_JOIN_TIMEOUT) {
@@ -98,27 +87,6 @@ internal class RunscStdio(private val session: RunscSession, scope: CoroutineSco
             }
         }
         close()
-    }
-
-    private fun closeDescriptors() {
-        ends.descriptors.forEach { runCatching { it?.close() } }
-    }
-
-    private fun createEnds(): Ends {
-        val pipes = mutableListOf<ParcelFileDescriptor>()
-        return try {
-            val stdin = ParcelFileDescriptor.createPipe().also { pipes.addAll(it) }
-            val stdout = ParcelFileDescriptor.createPipe().also { pipes.addAll(it) }
-            val stderr = ParcelFileDescriptor.createPipe().also { pipes.addAll(it) }
-            Ends(
-                arrayOf(stdin[0], stdout[1], stderr[1]),
-                ParcelFileDescriptor.AutoCloseOutputStream(stdin[1]),
-                listOf(stdout[0], stderr[0]).map { ParcelFileDescriptor.AutoCloseInputStream(it) },
-            )
-        } catch (error: IOException) {
-            pipes.forEach { runCatching { it.close() } }
-            throw error
-        }
     }
 
     private suspend fun relayInput(pipe: FileChannel) {

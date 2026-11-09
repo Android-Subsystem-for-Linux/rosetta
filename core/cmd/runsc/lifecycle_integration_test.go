@@ -56,11 +56,14 @@ func (f *androidFixture) splitLifecycle(t *testing.T) {
 }
 
 func (f *androidFixture) detachedLifecycle(t *testing.T) {
-	// Reading must see /dev/null EOF, and output larger than a pipe must not
+	// Reading must see EOF, and output larger than a pipe must not
 	// depend on the CLI surviving. The marker is then read through normal exec.
 	script := "if read ignored; then exit 71; fi; " +
+		"printf ready > /tmp/lifecycle-ready; " +
+		"while [ ! -f /tmp/lifecycle-continue ]; do /bin/busybox sleep 0.05; done; " +
 		"/bin/busybox dd if=/dev/zero bs=65536 count=4; " +
-		"printf discarded-error >&2; printf ready > /tmp/lifecycle-ready; " +
+		"/bin/busybox head -c 262144 /dev/zero >&2; " +
+		"printf discarded-error >&2; printf done > /tmp/lifecycle-done; " +
 		"exec /bin/busybox sleep 60"
 	command := f.command(t, []string{"sh", "-c", script})
 	command.Args = slices.Insert(command.Args, len(command.Args)-1, "--detach")
@@ -74,6 +77,11 @@ func (f *androidFixture) detachedLifecycle(t *testing.T) {
 	readMarker := "while [ ! -f /tmp/lifecycle-ready ]; do /bin/busybox sleep 0.05; done; /bin/busybox cat /tmp/lifecycle-ready"
 	if output := f.controlOutput(t, "exec", id, "/bin/busybox", "sh", "-c", readMarker); output != "ready" {
 		t.Fatalf("detached stdio failed: %q", output)
+	}
+	f.controlOutput(t, "exec", id, "/bin/busybox", "touch", "/tmp/lifecycle-continue")
+	readDone := "while [ ! -f /tmp/lifecycle-done ]; do /bin/busybox sleep 0.05; done; /bin/busybox cat /tmp/lifecycle-done"
+	if output := f.controlOutput(t, "exec", id, "/bin/busybox", "sh", "-c", readDone); output != "done" {
+		t.Fatalf("detached output after CLI exit: %q", output)
 	}
 	for _, operation := range []string{"pause", "resume"} {
 		f.controlOutput(t, operation, id)

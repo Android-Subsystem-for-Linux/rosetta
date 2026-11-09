@@ -29,7 +29,7 @@
 | exec | exec：`Exec` | container_id：Protobuf string；argv：repeated string，保留空格和空参数 |
 | kill | kill：`Kill` | container_id：Protobuf string；signal：Protobuf int32，Linux 编号；all：Protobuf bool |
 | checkpoint | checkpoint：`Checkpoint` | container_id：Protobuf string；image_path：Protobuf string，Android 目录；leave_running：Protobuf bool |
-| restore | restore：`Restore` | container_id、spec_json 与 run 相同；image_path：Protobuf string，Android 目录 |
+| restore | restore：`Restore` | container_id、spec_json、detach 与 run 相同；image_path：Protobuf string，Android 目录 |
 | state/delete/pause/resume/wait | 各自同名字段：`ContainerRef` | container_id：Protobuf string |
 | ps | ps：`Ps` | container_id：Protobuf string；format：Ps.Format，TABLE 或 JSON，未指定/未知枚举报错 |
 | list | list_containers：`ListContainers` | 无字段 |
@@ -57,17 +57,19 @@ Provider 没有 Service lifecycleScope。其接入对象显式持有进程生命
 | 交给 start/restore/exec 的 PFD | AIDL 调用层持有到调用返回，finally 关闭本层引用；接收方保留自己取得的引用 |
 | gRPC channel / 有界队列 | 当前会话；结束即关闭，不建立心跳或额外查询 RPC |
 | 前台 run / restore 创建的容器 | 成功创建后立即登记在当前任务；正常完成/断连清理时删除本次容器 |
-| create / start / run --detach 的容器 | create 成功或分离启动成功后由 Supervisor 保留，不随 CLI 流结束删除；run --detach 启动失败时删除本次容器 |
-| 分离启动的 /dev/null PFD | 命令层打开三路 FD，沿现有 AIDL 交给 Sentry；调用返回即关闭命令层引用，不建立管道任务 |
+| create / start / run --detach / restore --detach 的容器 | create 成功或分离启动/恢复成功后由 Supervisor 保留，不随 CLI 流结束删除；分离 run/restore 失败时删除本次容器 |
+| 分离启动/恢复的管道 | 与前台共用管道创建与 FD 交接；stdin 写端立即关闭，stdout/stderr 读端由 Provider 子任务持有，通过主 Looper 的 FD 事件监听消费；EOF、启动失败或 Provider 关闭时解除监听并关闭 FD |
 | exec 会话 | 完成即释放；取消/断连时只终止本次未完成 exec，不删除容器 |
 | wait 订阅 | 忽略 stdin，不建立 stdio FD；完成或取消时解除退出监听，不发送信号或删除目标容器 |
 | 查询/信号操作 | 不取得目标容器的生命周期 |
 
 Binder 调用在 IO 上执行，Mutex 只保护短时会话状态，不包 RPC 或等待。进入挂起领域后不嵌套 runBlocking。取消不代表远端操作未执行；存活接入对象记录已取得的资源并在 finally 清理，不自动重放业务操作。
 
+分离输出读端只有一个消费者，只在可读事件到达时读取，每次最多消费 16KiB，给同一 Looper 的其他工作留出执行机会。空闲时由事件监听等待，不为每个分离容器保留阻塞读取线程；代价是输出经过管道后多一次读取。消费任务独立于 CLI 会话，所有写端关闭后自然结束；Provider 进程死亡会关闭读端，仍持有输出写端的 guest 遵循普通管道的 EPIPE/SIGPIPE 语义。
+
 ## 流量、结束与故障
 
-stdio 使用 16KiB 分块、有界队列和挂起背压。公开 SDK AutoCloseInputStream/AutoCloseOutputStream 持有 FD，经 FileChannel 在 `runInterruptible` 中读写，使取消能中断并关闭通道；不增加 poll、JNA 或非阻塞标志。
+前台 stdio 使用 16KiB 分块、有界队列和挂起背压。公开 SDK AutoCloseInputStream/AutoCloseOutputStream 持有 FD，经 FileChannel 在 `runInterruptible` 中读写，使取消能中断并关闭通道。
 
 命令退出后，stdout/stderr 各最多排空 2 秒；超时关闭读端，避免后代持写端时永久等待。已入队输出先于 Exit 发送。没有任何 stdin 数据时 EOF 仍关闭写端。阻塞输入不能阻止发现连接死亡：会话独立观察专用 channel 的状态，失败时结束管道子任务。
 

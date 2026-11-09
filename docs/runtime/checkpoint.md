@@ -33,6 +33,7 @@ runsc --device "$DEVICE_SERIAL" restore --bundle ./bundle --image-path /data/use
 | `checkpoint --image-path <目录> <ID>` | 目录是 Android 上的绝对路径，由 sentry 以应用 UID 创建；镜像写成目录下的 `checkpoint.img`。成功落盘后容器内全部进程以退出码 0 结束，等待中的 `runsc run` 随之返回 0 并删除容器 |
 | `checkpoint --leave-running` | 保存后保持原运行/暂停状态 |
 | `restore [--bundle <目录>] --image-path <目录> <ID>` | 用 bundle 的 `config.json` 创建新容器并从镜像恢复，像 `run` 一样转发 stdio、等待 init 退出、返回退出码并删除容器。ID 可以与保存时不同 |
+| `restore --detach` | 恢复成功返回 0，不等待 init；容器与最终退出码保留到 `delete`，可用 `wait` 查询。分离 stdio 规则见 [CLI 命令](../ipc/runsc-grpc.md#命令与路径)；失败时删除本次新建的容器 |
 
 同一镜像可以恢复多次，每次都从保存时的状态开始。checkpoint 写入失败时容器保持原运行/暂停状态；镜像先写临时文件，`rename` 后才替换已有的 `checkpoint.img`。
 
@@ -51,7 +52,7 @@ runsc --device "$DEVICE_SERIAL" restore --bundle ./bundle --image-path /data/use
 | 已删除但仍被打开的 appfs 文件与目录 | 文件内容写进镜像；恢复时在原目录临时重建、重开，再删除 |
 | appfs 中的命名管道 | 缓冲区里的数据读入镜像；恢复后先读出这些数据 |
 | 共享属性库 `filesystem.db`、l2s 目录 | 不进镜像；恢复的 sentry 重新打开同一 dataDir 下的库，属性按重开后的真实 dev/ino 查找 |
-| init 的 stdio | 保存为可替换的宿主 FD；restore 用本次 CLI 的 stdio 替换 |
+| init 的 stdio | 保存为可替换的宿主 FD；CLI 前台和分离模式均交付管道，恢复时保持 FD 类型一致。转发与分离消费规则见 [CLI 命令](../ipc/runsc-grpc.md#命令与路径) |
 | exec 会话 | 原调用方已不存在；恢复后由 SIGKILL 终止 |
 | 网络栈 | socket 端点随内核保存；lo 与 `dev.rosetta.network.extra-nics` 网卡按 restore bundle 的配置重建 |
 | binfmt_misc 注册表、ntsync 对象 | 随内核保存；binfmt 处理器在启动内核前重新接入 |
@@ -70,7 +71,7 @@ runsc --device "$DEVICE_SERIAL" restore --bundle ./bundle --image-path /data/use
 | 页大小 | gVisor 只支持 4 KiB 页的保存与恢复，与本项目的运行条件相同 |
 | 容器 ID | 内核内部沿用保存时的 ID（任务归属、cgroup 路径、stdio 恢复键），Supervisor 侧的容器 ID 可以不同 |
 
-上游 runsc 的 `--compression`、`--direct`、`--exclude-committed-zero-pages`、`restore --detach` 等选项没有对应实现，CLI 会拒绝。
+上游 runsc 的 `--compression`、`--direct`、`--exclude-committed-zero-pages` 等选项没有对应实现，CLI 会拒绝。
 
 ## 实现位置
 

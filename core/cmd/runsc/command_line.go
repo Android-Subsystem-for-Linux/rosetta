@@ -22,7 +22,7 @@ const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
   start <容器 ID>
   exec <容器 ID> [--] <命令> [参数...]
   checkpoint --image-path <Android 目录> [--leave-running] <容器 ID>
-  restore [--bundle <目录>] --image-path <Android 目录> <容器 ID>
+  restore [--bundle <目录>] --image-path <Android 目录> [--detach] <容器 ID>
   kill [--all] <容器 ID> [信号]
   state | delete | pause | resume | wait <容器 ID>
   ps [--format table|json] <容器 ID>
@@ -115,7 +115,7 @@ func (c *commandLine) parseFlags(flags *flag.FlagSet, args []string, usage strin
 func (c *commandLine) parseRun(args []string) (*runscpb.Start, error) {
 	flags := flag.NewFlagSet("runsc run", flag.ContinueOnError)
 	bundle := c.bundleFlag(flags)
-	detach := flags.Bool("detach", false, "启动后立即返回并保留容器；stdio 接 Android /dev/null")
+	detach := flags.Bool("detach", false, "启动后立即返回并保留容器；stdin EOF，输出由 Android 丢弃")
 	args, err := c.parseFlags(flags, args, "runsc [全局选项] run [--bundle <目录>] [--detach] <容器 ID>")
 	if err != nil {
 		return nil, err
@@ -177,7 +177,8 @@ func (c *commandLine) parseRestore(args []string) (*runscpb.Start, error) {
 	flags := flag.NewFlagSet("runsc restore", flag.ContinueOnError)
 	bundle := c.bundleFlag(flags)
 	image := c.imagePathFlag(flags)
-	args, err := c.parseFlags(flags, args, "runsc [全局选项] restore [--bundle <目录>] --image-path <Android 目录> <容器 ID>")
+	detach := flags.Bool("detach", false, "恢复后立即返回并保留容器；stdin EOF，输出由 Android 丢弃")
+	args, err := c.parseFlags(flags, args, "runsc [全局选项] restore [--bundle <目录>] --image-path <Android 目录> [--detach] <容器 ID>")
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +194,7 @@ func (c *commandLine) parseRestore(args []string) (*runscpb.Start, error) {
 		return nil, err
 	}
 	return &runscpb.Start{Command: &runscpb.Start_Restore{Restore: &runscpb.Restore{
-		ContainerId: id, SpecJson: spec, ImagePath: *image,
+		ContainerId: id, SpecJson: spec, ImagePath: *image, Detach: *detach,
 	}}}, nil
 }
 
@@ -289,7 +290,7 @@ func (c *commandLine) parsePS(args []string) (*runscpb.Start, error) {
 func (c *commandLine) parseControl(name string, args []string) (*runscpb.Start, error) {
 	usage, count := "runsc [全局选项] "+name+" <容器 ID>", 1
 	if name == "start" {
-		usage += "\n启动已创建的容器并立即返回；stdio 接 Android /dev/null，容器由 delete 删除。"
+		usage += "\n启动已创建的容器并立即返回；stdin EOF，输出由 Android 丢弃，容器由 delete 删除。"
 	}
 	if name == "list" {
 		usage, count = "runsc [全局选项] list", 0

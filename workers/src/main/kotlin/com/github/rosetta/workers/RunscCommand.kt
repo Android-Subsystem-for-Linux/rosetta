@@ -7,7 +7,6 @@ import com.github.rosetta.proto.hosted.ProcessInfo
 import com.github.rosetta.workers.parcel.ContainerParams
 import com.github.rosetta.workers.runsc.v1.RunscEdgeProto
 import com.google.protobuf.ByteString
-import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +20,7 @@ import kotlinx.serialization.json.Json
 internal class RunscCommand(
     private val supervisor: ISupervisor,
     private val session: RunscSession,
+    private val provider: RunscEdgeProvider,
 ) {
     // Command boundary: report failures; cancellation and VM errors retain their semantics.
     @Suppress("TooGenericExceptionCaught")
@@ -39,18 +39,17 @@ internal class RunscCommand(
     }
 
     private suspend fun dispatch(start: RunscEdgeProto.Start): Int = when (start.commandCase) {
-        RunscEdgeProto.Start.CommandCase.RUN -> {
-            if (start.run.detach) {
-                runDetached(start.run)
-            } else {
-                run(start.run.containerId, start.run.specJson) { container, stdio ->
-                    container.start(stdio)
-                }
+        RunscEdgeProto.Start.CommandCase.RUN ->
+            run(start.run.containerId, start.run.specJson, start.run.detach) { container, stdio ->
+                container.start(stdio)
             }
-        }
 
         RunscEdgeProto.Start.CommandCase.RESTORE ->
-            run(start.restore.containerId, start.restore.specJson) { container, stdio ->
+            run(
+                start.restore.containerId,
+                start.restore.specJson,
+                start.restore.detach,
+            ) { container, stdio ->
                 container.restore(start.restore.imagePath, stdio)
             }
 
@@ -78,7 +77,8 @@ internal class RunscCommand(
 
             RunscEdgeProto.Start.CommandCase.START_CONTAINER -> {
                 session.stopInput()
-                startDetached(container(start.startContainer.containerId))
+                val target = container(start.startContainer.containerId)
+                provider.withDetachedStdio { target.start(it) }
             }
 
             RunscEdgeProto.Start.CommandCase.KILL ->
@@ -114,34 +114,24 @@ internal class RunscCommand(
     private fun container(id: String): IContainer =
         checkNotNull(supervisor.getContainer(id)) { "容器不存在: $id" }
 
-    private suspend fun runDetached(request: RunscEdgeProto.Run): Int {
+    private suspend fun runDetached(
+        containerId: String,
+        specJson: String,
+        launch: (IContainer, Array<ParcelFileDescriptor?>) -> Unit,
+    ): Int {
         session.stopInput()
         val created = supervisor.createContainer(
-            ContainerParams(request.containerId, request.specJson),
+            ContainerParams(containerId, specJson),
         )
         var started = false
         try {
-            startDetached(created)
+            provider.withDetachedStdio { launch(created, it) }
             started = true
             return 0
         } finally {
             if (!started) {
                 withContext(NonCancellable + Dispatchers.IO) {
                     runCatching { created.delete() }
-                }
-            }
-        }
-    }
-
-    private fun startDetached(target: IContainer) {
-        val device = File("/dev/null")
-        ParcelFileDescriptor.open(device, ParcelFileDescriptor.MODE_READ_ONLY).use { input ->
-            ParcelFileDescriptor.open(device, ParcelFileDescriptor.MODE_WRITE_ONLY).use { output ->
-                ParcelFileDescriptor.open(
-                    device,
-                    ParcelFileDescriptor.MODE_WRITE_ONLY,
-                ).use { error ->
-                    target.start(arrayOf(input, output, error))
                 }
             }
         }
@@ -204,12 +194,14 @@ internal class RunscCommand(
         }
     }
 
-    /** Creates a container, hands stdio to [launch], waits for init and deletes it. */
+    /** Owns a new container until foreground completion or successful detached launch. */
     private suspend fun run(
         containerId: String,
         specJson: String,
+        detach: Boolean,
         launch: (IContainer, Array<ParcelFileDescriptor?>) -> Unit,
     ): Int = coroutineScope {
+        if (detach) return@coroutineScope runDetached(containerId, specJson, launch)
         val stdio = RunscStdio(session, this)
         var created: IContainer? = null
         val exit = CompletableDeferred<Int>()
