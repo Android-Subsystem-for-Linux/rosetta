@@ -27,8 +27,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -73,7 +72,7 @@ class UpstreamHostFixtureTest {
             val container = guest.supervisor.createContainer(
                 ContainerParams(
                     "stdio-rejected-${UUID.randomUUID()}",
-                    baseSpec("connect_external_test").toString(),
+                    Json.encodeToString(baseSpec("connect_external_test")),
                 ),
             )
             container.delete()
@@ -106,17 +105,18 @@ class UpstreamHostFixtureTest {
     private suspend fun runCase(
         guest: UpstreamGuest,
         target: String,
-        spec: JSONObject,
+        spec: OciSpec,
         cases: List<String>,
         directory: File,
         deadline: Long,
-    ): JSONObject {
+    ): UpstreamRunReport {
         var result: UpstreamGuest.Result? = null
         var fixtureError: String? = null
         try {
             createFixture(target).use { fixture ->
-                fixture.configure(spec)
-                result = guest.run(spec, directory, deadline, fixture.input)
+                val configured = fixture.configure(spec)
+                result =
+                    guest.run(Json.encodeToString(configured), directory, deadline, fixture.input)
                 fixture.verify(cases, deadline)
             }
         } catch (error: CancellationException) {
@@ -124,22 +124,17 @@ class UpstreamHostFixtureTest {
         } catch (error: Exception) {
             fixtureError = error.stackTraceToString()
         }
-        val report = result?.report(directory.name) ?: JSONObject()
-            .put("rc", 1).put("completed", JSONArray()).put("failed", JSONArray())
-        if (fixtureError != null) {
-            report.put("process_rc", report.getInt("rc")).put("rc", 1)
-        }
-        return report.put("fixture_error", fixtureError)
+        val report = result?.report(directory.name) ?: UpstreamRunReport(directory.name, 1)
+        return report.copy(
+            rc = if (fixtureError == null) report.rc else 1,
+            processRc = report.rc.takeIf { fixtureError != null },
+            fixtureError = fixtureError,
+        )
     }
 
-    private fun baseSpec(target: String, filter: String? = null): JSONObject {
-        val spec = JSONObject(File(context.filesDir, "upstream-inputs/$target.json").readText())
-            .getJSONObject("spec")
-        if (!spec.has("annotations")) spec.put("annotations", JSONObject())
-        val args = JSONArray().put("/bin/$target")
-        filter?.let { args.put("--gtest_filter=$it") }
-        spec.getJSONObject("process").put("args", args)
-        return spec
+    private fun baseSpec(target: String): OciSpec {
+        val spec = UpstreamInput.read(context, target).spec
+        return spec.copy(process = spec.process.copy(args = listOf("/bin/$target")))
     }
 
     private fun createFixture(target: String): HostFixture {
@@ -173,7 +168,7 @@ class UpstreamHostFixtureTest {
             check(root.mkdirs()) { "fixture directory: $root" }
         }
 
-        abstract fun configure(spec: JSONObject)
+        abstract fun configure(spec: OciSpec): OciSpec
 
         abstract fun initialize()
 
@@ -195,19 +190,6 @@ class UpstreamHostFixtureTest {
 
         open fun verify(cases: List<String>, deadline: Long) {
             failure.get()?.let { throw it }
-        }
-
-        protected fun mount(spec: JSONObject, destination: String, source: File) {
-            spec.getJSONArray("mounts").put(
-                JSONObject().put(
-                    "destination",
-                    destination,
-                ).put("type", "bind").put("source", source.absolutePath),
-            )
-        }
-
-        protected fun environment(spec: JSONObject, value: String) {
-            spec.getJSONObject("process").getJSONArray("env").put(value)
         }
 
         override fun close() {
@@ -301,27 +283,35 @@ class UpstreamHostFixtureTest {
             }
         }
 
-        override fun configure(spec: JSONObject) {
-            spec.getJSONObject(
-                "annotations",
-            ).put("dev.gvisor.flag.host-uds", if (connector) "create" else "open")
-            if (connector) {
-                environment(spec, "TEST_CONNECTOR_TREE=/tmp/connectors")
-                mount(spec, "/tmp/connectors", root)
+        override fun configure(spec: OciSpec): OciSpec {
+            val env = if (connector) {
+                listOf("TEST_CONNECTOR_TREE=/tmp/connectors")
             } else {
-                environment(spec, "TEST_UDS_TREE=/tmp/sockets")
-                environment(spec, "TEST_UDS_ATTACH_TREE=/tmp/sockets-attach")
-                mount(spec, "/tmp/sockets", root)
-                for (entry in listOf(
+                listOf("TEST_UDS_TREE=/tmp/sockets", "TEST_UDS_ATTACH_TREE=/tmp/sockets-attach")
+            }
+            val mounts = if (connector) {
+                listOf(OciSpec.Mount("/tmp/connectors", "bind", root.absolutePath))
+            } else {
+                listOf(OciSpec.Mount("/tmp/sockets", "bind", root.absolutePath)) + listOf(
                     "stream/echo",
                     "stream/nonlistening",
                     "seqpacket/echo",
                     "seqpacket/nonlistening",
                     "dgram/null",
-                )) {
-                    mount(spec, "/tmp/sockets-attach/$entry", File(root, entry))
+                ).map { entry ->
+                    OciSpec.Mount(
+                        "/tmp/sockets-attach/$entry",
+                        "bind",
+                        File(root, entry).absolutePath,
+                    )
                 }
             }
+            return spec.copy(
+                annotations = spec.annotations +
+                    ("dev.gvisor.flag.host-uds" to if (connector) "create" else "open"),
+                process = spec.process.copy(env = spec.process.env + env),
+                mounts = spec.mounts + mounts,
+            )
         }
     }
 
@@ -374,18 +364,17 @@ class UpstreamHostFixtureTest {
             if (!write && position == 1024 * 1024) transferred.countDown()
         }
 
-        override fun configure(spec: JSONObject) {
-            spec.getJSONObject("annotations").put("dev.gvisor.flag.host-fifo", "open")
-            environment(spec, "TEST_FIFO_TREE=/tmp/fifos")
-            environment(spec, "TEST_FIFO_ATTACH_TREE=/tmp/fifos-attach")
-            mount(spec, "/tmp/fifos", root)
-            for (name in listOf(
-                "in",
-                "out",
-            )) {
-                mount(spec, "/tmp/fifos-attach/$name", File(root, name))
-            }
-        }
+        override fun configure(spec: OciSpec): OciSpec = spec.copy(
+            annotations = spec.annotations + ("dev.gvisor.flag.host-fifo" to "open"),
+            process = spec.process.copy(
+                env = spec.process.env +
+                    listOf("TEST_FIFO_TREE=/tmp/fifos", "TEST_FIFO_ATTACH_TREE=/tmp/fifos-attach"),
+            ),
+            mounts = spec.mounts + OciSpec.Mount("/tmp/fifos", "bind", root.absolutePath) +
+                listOf("in", "out").map { name ->
+                    OciSpec.Mount("/tmp/fifos-attach/$name", "bind", File(root, name).absolutePath)
+                },
+        )
 
         override fun verify(cases: List<String>, deadline: Long) {
             if (cases.any { it.contains(".Write/") }) {
@@ -427,8 +416,8 @@ class UpstreamHostFixtureTest {
             input = own(ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_WRITE))
         }
 
-        override fun configure(spec: JSONObject) {
-            environment(spec, "TEST_HOST_PTY_FD=0")
-        }
+        override fun configure(spec: OciSpec): OciSpec = spec.copy(
+            process = spec.process.copy(env = spec.process.env + "TEST_HOST_PTY_FD=0"),
+        )
     }
 }

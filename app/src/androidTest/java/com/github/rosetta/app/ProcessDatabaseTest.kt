@@ -31,8 +31,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -99,19 +98,18 @@ class ProcessDatabaseTest {
     }
 
     private suspend fun assertJsonEncoding(database: RosettaDatabase, births: List<WorkerLaunch>) {
-        val sentryJson =
-            JSONObject(requireNotNull(database.workers().get(births[0].id)).argumentsJson)
+        val sentry = Json.decodeFromString<SentryRole.Arguments>(
+            requireNotNull(database.workers().get(births[0].id)).argumentsJson,
+        )
         assertEquals(
             (births[0].arguments as SentryRole.Arguments).specJson,
-            sentryJson.getString("specJson"),
+            sentry.specJson,
         )
-        val executorJson =
-            JSONObject(requireNotNull(database.workers().get(births[1].id)).argumentsJson)
-        assertEquals(2, executorJson.getInt("nativeThreads"))
-        assertEquals(
-            births[0].id.value,
-            executorJson.getJSONObject("ownerSentryId").getString("value"),
+        val executor = Json.decodeFromString<ExecutorRole.Arguments>(
+            requireNotNull(database.workers().get(births[1].id)).argumentsJson,
         )
+        assertEquals(2, executor.nativeThreads)
+        assertEquals(births[0].id, executor.ownerSentryId)
     }
 
     @Test
@@ -225,14 +223,13 @@ class ProcessDatabaseTest {
             assertAppFSDatabases(app)
         }
 
-    private fun appFSRootSpec(root: File): String = JSONObject()
-        .put("ociVersion", "1.0.2")
-        .put("root", JSONObject().put("path", root.absolutePath))
-        .put(
-            "process",
-            JSONObject().put("cwd", "/")
-                .put("args", JSONArray(listOf("/bin/busybox", "true"))),
-        ).toString()
+    private fun appFSRootSpec(root: File): String = Json.encodeToString(
+        OciSpec(
+            "1.0.2",
+            OciSpec.Root(root.absolutePath),
+            OciSpec.Process("/", listOf("/bin/busybox", "true")),
+        ),
+    )
 
     private fun assertOnlyContainerWorkers(supervisor: ISupervisor) {
         val workers = supervisor.listWorkers()

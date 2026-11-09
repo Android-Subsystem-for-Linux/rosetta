@@ -10,8 +10,9 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
 /** Executes the host-resolved upstream shards, with one shared deadline per shard. */
 internal class UpstreamTarget(
@@ -20,77 +21,74 @@ internal class UpstreamTarget(
     private val target: String,
     private val jobs: Int,
 ) {
-    private val input =
-        JSONObject(File(context.filesDir, "upstream-inputs/$target.json").readText())
-    private val plan = input.getJSONObject("execution")
-    private val policy = plan.getJSONObject("policy")
+    private val input = UpstreamInput.read(context, target)
+    private val plan = input.execution
+    private val policy = plan.policy
     private val directory = File(context.filesDir, "upstream-fixtures/$target").also { it.mkdirs() }
     private val active = AtomicInteger()
     private val peak = AtomicInteger()
 
     init {
-        require(plan.getString("target") == target && jobs in 1..2)
-        require(policy.getString("budget_source") == "upstream")
-        require(policy.getLong("timeout_seconds") > 0)
-        require(plan.getJSONArray("shards").length() == policy.getInt("shard_count"))
+        require(plan.target == target && jobs in 1..2)
+        require(policy.budgetSource == "upstream")
+        require(policy.timeoutSeconds > 0)
+        require(plan.shards.size == policy.shardCount)
     }
 
     suspend fun run(
-        execute: suspend (JSONObject, List<String>, File, Long) -> JSONObject,
+        execute: suspend (OciSpec, List<String>, File, Long) -> UpstreamRunReport,
     ): Boolean = coroutineScope {
         val started = System.nanoTime()
         val permits = Semaphore(jobs)
-        val planned = plan.getJSONArray("shards")
-        val shards = (0 until planned.length()).map { index ->
+        val planned = plan.shards
+        val shards = planned.map { shard ->
             async {
-                permits.withPermit { Shard(planned.getJSONObject(index)).run(execute) }
+                permits.withPermit { Shard(shard).run(execute) }
             }
         }.awaitAll()
-        val runs = shards.flatMap { objects(it.getJSONArray("runs")) }
-        val expected = (0 until planned.length()).flatMap {
-            strings(planned.getJSONObject(it).getJSONArray("cases"))
-        }
-        val completed = runs.flatMap { strings(it.getJSONArray("completed")) }
-        val failed = runs.flatMap { strings(it.getJSONArray("failed")) }
+        val runs = shards.flatMap { it.runs }
+        val expected = planned.flatMap { it.cases }
+        val completed = runs.flatMap { it.completed }
+        val failed = runs.flatMap { it.failed }
         val missing = expected.toSet() - completed.toSet()
         val unexpected = completed.toSet() - expected.toSet()
         val duplicates = completed.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
-        val errors = shards.flatMap { strings(it.getJSONArray("errors")) }
+        val errors = shards.flatMap { it.errors }
         val rc = when {
-            shards.any { it.getInt("rc") == 124 } -> 124
+            shards.any { it.rc == 124 } -> 124
 
-            shards.any { it.getInt("rc") != 0 } ||
+            shards.any { it.rc != 0 } ||
                 listOf(missing, unexpected, duplicates, errors).any { it.isNotEmpty() } -> 1
 
             else -> 0
         }
-        val report = JSONObject().put("target", target).put("rc", rc).put("policy", policy)
-            .put("elapsed_seconds", (System.nanoTime() - started) / 1e9)
-            .put("expected", JSONArray(expected)).put("completed", JSONArray(completed))
-            .put("failed", JSONArray(failed)).put("missing", JSONArray(missing.toList()))
-            .put("unexpected", JSONArray(unexpected.toList()))
-            .put("duplicates", JSONArray(duplicates.toList())).put("errors", JSONArray(errors))
-            .put("runs", JSONArray(runs)).put("shards", JSONArray(shards))
-            .put("jobs", jobs).put("peak_active_kernels", peak.get())
-        File(directory, "result.json").writeText(report.toString(2))
+        val report = TargetReport(
+            target = target, rc = rc, policy = policy,
+            elapsedSeconds = (System.nanoTime() - started) / 1e9,
+            expected = expected, completed = completed, failed = failed,
+            missing = missing.toList(), unexpected = unexpected.toList(),
+            duplicates = duplicates.toList(), errors = errors, runs = runs, shards = shards,
+            jobs = jobs, peakActiveKernels = peak.get(),
+        )
+        File(directory, "result.json").writeText(reportJson.encodeToString(report))
         rc == 0
     }
 
-    private inner class Shard(private val shard: JSONObject) {
+    private inner class Shard(private val shard: UpstreamInput.Shard) {
         private val started = System.nanoTime()
-        private val seconds = policy.getLong("timeout_seconds")
+        private val seconds = policy.timeoutSeconds
         private val deadline = started + seconds.seconds.inWholeNanoseconds
-        private val index = shard.getInt("index")
+        private val index = shard.index
         private val root = File(directory, "shard-$index").also { it.mkdirs() }
-        private val expected = strings(shard.getJSONArray("cases"))
-        private val runs = mutableListOf<JSONObject>()
+        private val expected = shard.cases
+        private val runs = mutableListOf<UpstreamRunReport>()
         private val errors = mutableListOf<String>()
         private var rc = 0
 
         @Suppress("TooGenericExceptionCaught") // Preserve failures and remaining shard coverage.
         suspend fun run(
-            execute: suspend (JSONObject, List<String>, File, Long) -> JSONObject,
-        ): JSONObject {
+            execute: suspend (OciSpec, List<String>, File, Long) -> UpstreamRunReport,
+        ): ShardReport {
             try {
                 discover()
                 executeCases(execute)
@@ -105,22 +103,24 @@ internal class UpstreamTarget(
         }
 
         private suspend fun discover() {
-            val listing = spec(emptyList()).apply {
-                getJSONObject("process").getJSONArray("args").put("--gtest_list_tests")
-            }
-            val listed = guest.run(listing, File(root, "list"), deadline)
+            val listing = input.spec.copy(
+                process = input.spec.process.copy(
+                    args = listOf("/bin/$target", "--gtest_list_tests"),
+                ),
+            )
+            val listed = guest.run(Json.encodeToString(listing), File(root, "list"), deadline)
             check(listed.rc == 0) { "enumeration rc=${listed.rc}: ${listed.error}" }
             check(
-                UpstreamGuest.parseCases(listed.text) == strings(plan.getJSONArray("discovered")),
+                UpstreamGuest.parseCases(listed.text) == plan.discovered,
             ) {
                 "GTest discovery changed since the host froze shard membership"
             }
         }
 
         private suspend fun executeCases(
-            execute: suspend (JSONObject, List<String>, File, Long) -> JSONObject,
+            execute: suspend (OciSpec, List<String>, File, Long) -> UpstreamRunReport,
         ) {
-            val groups = if (policy.getBoolean("one_sandbox")) {
+            val groups = if (policy.oneSandbox) {
                 if (expected.isEmpty()) emptyList() else listOf(expected)
             } else {
                 expected.map(::listOf)
@@ -135,50 +135,91 @@ internal class UpstreamTarget(
                 peak.accumulateAndGet(active.incrementAndGet(), ::maxOf)
                 val result = try {
                     execute(spec(cases), cases, output, deadline)
+                        .copy(label = "shard-$index/$label", cases = cases)
                 } finally {
                     active.decrementAndGet()
                 }
-                result.put("label", "shard-$index/$label").put("cases", JSONArray(cases))
-                File(output, "result.json").writeText(result.toString(2))
+                File(output, "result.json").writeText(reportJson.encodeToString(result))
                 runs += result
-                if (result.getInt("rc") != 0 || result.getJSONArray("failed").length() != 0) {
-                    rc = if (result.getInt("rc") == 124 || rc == 124) 124 else 1
+                if (result.rc != 0 || result.failed.isNotEmpty()) {
+                    rc = if (result.rc == 124 || rc == 124) 124 else 1
                 }
             }
         }
 
-        private fun report(): JSONObject {
-            val completed = runs.flatMap { strings(it.getJSONArray("completed")) }
-            val failed = runs.flatMap { strings(it.getJSONArray("failed")) }
+        private fun report(): ShardReport {
+            val completed = runs.flatMap { it.completed }
+            val failed = runs.flatMap { it.failed }
             val missing = expected.toSet() - completed.toSet()
             val unexpected = completed.toSet() - expected.toSet()
             val duplicates = completed.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
             if (listOf(missing, unexpected, duplicates).any { it.isNotEmpty() } && rc == 0) rc = 1
-            val report = JSONObject().put("index", index).put("rc", rc)
-                .put("timeout_seconds", seconds).put("started_monotonic_ns", started)
-                .put("deadline_monotonic_ns", deadline)
-                .put("elapsed_seconds", (System.nanoTime() - started) / 1e9)
-                .put("expected", JSONArray(expected)).put("completed", JSONArray(completed))
-                .put("failed", JSONArray(failed)).put("missing", JSONArray(missing.toList()))
-                .put("unexpected", JSONArray(unexpected.toList()))
-                .put("duplicates", JSONArray(duplicates.toList())).put("errors", JSONArray(errors))
-                .put("runs", JSONArray(runs))
-            File(root, "result.json").writeText(report.toString(2))
+            val report = ShardReport(
+                index = index, rc = rc, timeoutSeconds = seconds,
+                startedMonotonicNs = started, deadlineMonotonicNs = deadline,
+                elapsedSeconds = (System.nanoTime() - started) / 1e9,
+                expected = expected, completed = completed, failed = failed,
+                missing = missing.toList(), unexpected = unexpected.toList(),
+                duplicates = duplicates.toList(), errors = errors, runs = runs,
+            )
+            File(root, "result.json").writeText(reportJson.encodeToString(report))
             return report
         }
     }
 
-    private fun spec(cases: List<String>): JSONObject {
-        val source = JSONObject(input.getJSONObject("spec").toString())
-        val args = JSONArray().put("/bin/$target")
-        if (cases.isNotEmpty()) args.put("--gtest_filter=${cases.joinToString(":")}")
-        source.getJSONObject("process").put("args", args)
-        return source
+    private fun spec(cases: List<String>): OciSpec {
+        val args = listOf("/bin/$target") +
+            if (cases.isEmpty()) {
+                emptyList()
+            } else {
+                listOf(
+                    "--gtest_filter=${cases.joinToString(":")}",
+                )
+            }
+        return input.spec.copy(process = input.spec.process.copy(args = args))
     }
 
-    private fun strings(array: JSONArray): List<String> =
-        (0 until array.length()).map(array::getString)
+    @Serializable
+    private data class ShardReport(
+        val index: Int,
+        val rc: Int,
+        @SerialName("timeout_seconds") val timeoutSeconds: Long,
+        @SerialName("started_monotonic_ns") val startedMonotonicNs: Long,
+        @SerialName("deadline_monotonic_ns") val deadlineMonotonicNs: Long,
+        @SerialName("elapsed_seconds") val elapsedSeconds: Double,
+        val expected: List<String>,
+        val completed: List<String>,
+        val failed: List<String>,
+        val missing: List<String>,
+        val unexpected: List<String>,
+        val duplicates: List<String>,
+        val errors: List<String>,
+        val runs: List<UpstreamRunReport>,
+    )
 
-    private fun objects(array: JSONArray): List<JSONObject> =
-        (0 until array.length()).map(array::getJSONObject)
+    @Serializable
+    private data class TargetReport(
+        val target: String,
+        val rc: Int,
+        val policy: UpstreamInput.Policy,
+        @SerialName("elapsed_seconds") val elapsedSeconds: Double,
+        val expected: List<String>,
+        val completed: List<String>,
+        val failed: List<String>,
+        val missing: List<String>,
+        val unexpected: List<String>,
+        val duplicates: List<String>,
+        val errors: List<String>,
+        val runs: List<UpstreamRunReport>,
+        val shards: List<ShardReport>,
+        val jobs: Int,
+        @SerialName("peak_active_kernels") val peakActiveKernels: Int,
+    )
+
+    private companion object {
+        val reportJson = Json {
+            encodeDefaults = true
+            explicitNulls = false
+        }
+    }
 }

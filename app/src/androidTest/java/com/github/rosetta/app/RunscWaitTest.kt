@@ -16,7 +16,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue
@@ -89,7 +88,11 @@ class RunscWaitTest {
         root: String,
         vararg arguments: String,
     ): IContainer {
-        val spec = Spec("1.0.2", Root(root), Process("/", listOf("/bin/busybox") + arguments))
+        val spec = OciSpec(
+            "1.0.2",
+            OciSpec.Root(root),
+            OciSpec.Process("/", listOf("/bin/busybox") + arguments),
+        )
         val container = supervisor.createContainer(ContainerParams(id, Json.encodeToString(spec)))
         var started = false
         try {
@@ -109,13 +112,4 @@ class RunscWaitTest {
         val sentryDeath: String,
         val sentryPid: Int,
     )
-
-    @Serializable
-    private data class Spec(val ociVersion: String, val root: Root, val process: Process)
-
-    @Serializable
-    private data class Root(val path: String)
-
-    @Serializable
-    private data class Process(val cwd: String, val args: List<String>)
 }

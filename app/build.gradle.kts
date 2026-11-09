@@ -69,12 +69,12 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.kotlinx.serialization.json)
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.room.runtime)
     androidTestImplementation(libs.androidx.lifecycle.runtime.ktx)
-    androidTestImplementation(libs.kotlinx.serialization.json)
     androidTestImplementation(variantOf(libs.jna) { artifactType("aar") })
 }
 

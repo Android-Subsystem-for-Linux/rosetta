@@ -3,6 +3,7 @@ package com.github.rosetta.app
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -18,7 +19,7 @@ class UpstreamKernelIsolationTest {
         UpstreamGuest.withSupervisor(context) { guest ->
             val failures = targets.filter { target ->
                 !UpstreamTarget(context, guest, target, jobs).run { spec, _, output, deadline ->
-                    guest.run(spec, output, deadline).report(output.name)
+                    guest.run(Json.encodeToString(spec), output, deadline).report(output.name)
                 }
             }
             assertTrue("Failed isolated targets: $failures", failures.isEmpty())

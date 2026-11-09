@@ -83,6 +83,8 @@ ExecutorBootstrap/ExecutorReady 的生成 PB 对象还作为 Parcelable 的公�
 | RoleFactory KSerializer / WorkerStore.arguments_json / 容器 spec_json | 数据库参数持久化，继续 kotlinx.serialization JSON；不改变 Room schema |
 | runsc state/list 的 stdout | CLI 展示文本，原样经 gRPC bytes 输出；不作为内部参数容器 |
 
+App 和 Android 测试通过 `OciSpec` 与 kotlinx.serialization 构造各自使用的 OCI 字段；固定测试计划和报告使用各自的序列化类型。框架接口仍接收原始 OCI JSON，Mac CLI 读取用户 bundle 时不经过 App 的配置类型。
+
 不把第三方 gVisor 的 OCI、日志或内部实现 JSON 纳入批量替换；不因检索到 serde_json 依赖而修改 Rust。
 
 rootfs 是调用方事先准备的[执行输入](../runtime/rootfs.md)。appfs 只接受通用 OCI 挂载输入；绑定层不安装程序、不读取 App 示例资源，也不提供 rootfs 内容准备接口。

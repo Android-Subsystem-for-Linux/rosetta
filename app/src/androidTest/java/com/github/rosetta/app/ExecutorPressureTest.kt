@@ -31,8 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -285,29 +284,31 @@ class ExecutorPressureTest {
         ): IContainer {
             val root = File(app.filesDir, "upstream-rootfs-arm64")
             check(File(root, "bin/busybox").isFile) { "Prepare the upstream ARM64 rootfs first" }
-            val process = JSONObject()
-                .put("args", JSONArray(command))
-                .put("env", JSONArray(listOf("TEST_TMPDIR=/tmp")))
-                .put("cwd", "/")
-            if (capabilities.isNotEmpty()) {
-                val sets = JSONObject()
-                for (set in listOf("bounding", "effective", "permitted")) {
-                    sets.put(set, JSONArray(capabilities))
-                }
-                process.put("capabilities", sets)
-            }
-            val mounts = JSONArray()
-            for ((path, type) in listOf(
-                "/proc" to "proc",
-                "/tmp" to "tmpfs",
-                "/dev" to "devtmpfs",
-            )) {
-                mounts.put(JSONObject().put("destination", path).put("type", type))
-            }
-            val spec = JSONObject().put("ociVersion", "1.0.2").put("process", process)
-                .put("root", JSONObject().put("path", root.absolutePath)).put("mounts", mounts)
+            val spec = OciSpec(
+                ociVersion = "1.0.2",
+                root = OciSpec.Root(root.absolutePath),
+                process = OciSpec.Process(
+                    cwd = "/",
+                    args = command,
+                    env = listOf("TEST_TMPDIR=/tmp"),
+                    capabilities = if (capabilities.isEmpty()) {
+                        null
+                    } else {
+                        OciSpec.Capabilities(
+                            bounding = capabilities,
+                            effective = capabilities,
+                            permitted = capabilities,
+                        )
+                    },
+                ),
+                mounts = listOf(
+                    OciSpec.Mount("/proc", "proc"),
+                    OciSpec.Mount("/tmp", "tmpfs"),
+                    OciSpec.Mount("/dev", "devtmpfs"),
+                ),
+            )
             val container = coordinator.createContainer(
-                ContainerParams("pressure-" + UUID.randomUUID(), spec.toString()),
+                ContainerParams("pressure-" + UUID.randomUUID(), Json.encodeToString(spec)),
             )
             containers.add(container)
             if (run) run(container)

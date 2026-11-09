@@ -34,8 +34,6 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import org.json.JSONArray
-import org.json.JSONObject
 
 /** Test-side execution through public AIDL, with one fresh container per invocation. */
 internal class UpstreamGuest(val supervisor: ISupervisor) {
@@ -59,11 +57,11 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
         }.orEmpty()
         val completed = markers.map { it.groupValues[2] } + exitCompleted
 
-        fun report(label: String): JSONObject = JSONObject()
-            .put("label", label).put("rc", rc).put("error", error)
-            .put("started", JSONArray(started)).put("completed", JSONArray(completed))
-            .put("failed", JSONArray(failed)).put("exit_completed", JSONArray(exitCompleted))
-            .put("container_id", containerId).put("timings_seconds", JSONObject(timings))
+        fun report(label: String): UpstreamRunReport = UpstreamRunReport(
+            label = label, rc = rc, error = error,
+            started = started, completed = completed, failed = failed,
+            exitCompleted = exitCompleted, containerId = containerId, timingsSeconds = timings,
+        )
     }
 
     /**
@@ -71,7 +69,7 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
      * [onStarted] runs while the guest executes, before its exit is awaited.
      */
     suspend fun run(
-        spec: JSONObject,
+        specJson: String,
         directory: File,
         deadline: Long,
         input: ParcelFileDescriptor? = null,
@@ -81,12 +79,12 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
         onStarted: suspend (IContainer) -> Unit = {},
     ): Result = coroutineScope {
         directory.mkdirs()
-        File(directory, "config.json").writeText(spec.toString(2))
-        Execution(spec, directory, deadline, input, launch, onStarted, this).run()
+        File(directory, "config.json").writeText(specJson)
+        Execution(specJson, directory, deadline, input, launch, onStarted, this).run()
     }
 
     private inner class Execution(
-        private val spec: JSONObject,
+        private val specJson: String,
         directory: File,
         private val deadline: Long,
         private val input: ParcelFileDescriptor?,
@@ -143,7 +141,7 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
 
         private suspend fun start() {
             var stage = System.nanoTime()
-            val created = supervisor.createContainer(ContainerParams(id, spec.toString()))
+            val created = supervisor.createContainer(ContainerParams(id, specJson))
             container = created
             currentCoroutineContext().ensureActive()
             timings["create"] = secondsSince(stage)

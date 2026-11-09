@@ -14,8 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -133,7 +132,7 @@ class CheckpointRestoreTest {
                     .copyTo(File(damaged, "checkpoint.img"))
                 RandomAccessFile(truncated, "rw").use { it.setLength(it.length() / 2) }
                 val container = guest.supervisor.createContainer(
-                    ContainerParams("damaged-${UUID.randomUUID()}", spec.toString()),
+                    ContainerParams("damaged-${UUID.randomUUID()}", spec),
                 )
                 try {
                     ParcelFileDescriptor.open(
@@ -179,18 +178,18 @@ class CheckpointRestoreTest {
     private fun directory(): File = File(context.filesDir, "checkpoint-${UUID.randomUUID()}")
         .apply { check(mkdirs()) }
 
-    private fun spec(script: String): JSONObject {
+    private fun spec(script: String): String {
         val root = File(context.filesDir, "runsc-integration")
         check(File(root, "bin/busybox").canExecute()) {
             "Provide the ordinary rootfs fixture first"
         }
-        return JSONObject().put("ociVersion", "1.0.2")
-            .put("root", JSONObject().put("path", root.absolutePath))
-            .put(
-                "process",
-                JSONObject().put("cwd", "/")
-                    .put("args", JSONArray(listOf("/bin/busybox", "sh", "-c", script))),
-            )
+        return Json.encodeToString(
+            OciSpec(
+                "1.0.2",
+                OciSpec.Root(root.absolutePath),
+                OciSpec.Process("/", listOf("/bin/busybox", "sh", "-c", script)),
+            ),
+        )
     }
 
     private companion object {

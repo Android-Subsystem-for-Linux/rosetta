@@ -24,8 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -135,44 +134,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun buildSpecJson(appletArgs: List<String>): String {
         val rootfs = RootfsManager.location(getApplication())
-        val namespaces = JSONArray()
-        listOf("pid", "mount", "uts", "ipc", "network").forEach { kind ->
-            namespaces.put(JSONObject().put("type", kind))
-        }
-        val mounts = JSONArray()
-        listOf(
-            Triple("/proc", "proc", "proc"),
-            Triple("/dev", "devtmpfs", "devtmpfs"),
-            Triple("/dev/pts", "devpts", "devpts"),
-            Triple("/tmp", "tmpfs", "tmpfs"),
-        ).forEach { (destination, type, source) ->
-            mounts.put(
-                JSONObject()
-                    .put("destination", destination)
-                    .put("type", type)
-                    .put("source", source),
-            )
-        }
-        return JSONObject()
-            .put("ociVersion", "1.0.2")
-            .put(
-                "root",
-                JSONObject()
-                    .put("path", rootfs.absolutePath)
-                    .put("readonly", false),
-            )
-            .put(
-                "process",
-                JSONObject()
-                    .put("terminal", false)
-                    .put("user", JSONObject().put("uid", 0).put("gid", 0))
-                    .put("args", JSONArray(listOf("/bin/busybox") + appletArgs))
-                    .put("env", JSONArray(listOf("PATH=/bin")))
-                    .put("cwd", "/"),
-            )
-            .put("mounts", mounts)
-            .put("linux", JSONObject().put("namespaces", namespaces))
-            .toString()
+        return Json.encodeToString(
+            OciSpec(
+                ociVersion = "1.0.2",
+                root = OciSpec.Root(rootfs.absolutePath),
+                process = OciSpec.Process(
+                    cwd = "/",
+                    args = listOf("/bin/busybox") + appletArgs,
+                    env = listOf("PATH=/bin"),
+                    user = OciSpec.User(0, 0),
+                ),
+                mounts = listOf(
+                    OciSpec.Mount("/proc", "proc", "proc"),
+                    OciSpec.Mount("/dev", "devtmpfs", "devtmpfs"),
+                    OciSpec.Mount("/dev/pts", "devpts", "devpts"),
+                    OciSpec.Mount("/tmp", "tmpfs", "tmpfs"),
+                ),
+                linux = OciSpec.Linux(
+                    listOf("pid", "mount", "uts", "ipc", "network").map { OciSpec.Namespace(it) },
+                ),
+            ),
+        )
     }
 
     private fun append(line: String) {
