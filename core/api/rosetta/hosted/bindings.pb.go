@@ -177,6 +177,158 @@ func (x *ExecRequest) GetArgv() []string {
 	return nil
 }
 
+type ProcessList struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Processes     []*ProcessInfo         `protobuf:"bytes,1,rep,name=processes,proto3" json:"processes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProcessList) Reset() {
+	*x = ProcessList{}
+	mi := &file_rosetta_hosted_bindings_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProcessList) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProcessList) ProtoMessage() {}
+
+func (x *ProcessList) ProtoReflect() protoreflect.Message {
+	mi := &file_rosetta_hosted_bindings_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProcessList.ProtoReflect.Descriptor instead.
+func (*ProcessList) Descriptor() ([]byte, []int) {
+	return file_rosetta_hosted_bindings_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *ProcessList) GetProcesses() []*ProcessInfo {
+	if x != nil {
+		return x.Processes
+	}
+	return nil
+}
+
+type ProcessInfo struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Uid           uint32                 `protobuf:"varint,1,opt,name=uid,proto3" json:"uid,omitempty"`
+	Pid           int32                  `protobuf:"varint,2,opt,name=pid,proto3" json:"pid,omitempty"`
+	Ppid          int32                  `protobuf:"varint,3,opt,name=ppid,proto3" json:"ppid,omitempty"`
+	Pgid          int32                  `protobuf:"varint,4,opt,name=pgid,proto3" json:"pgid,omitempty"`
+	C             int32                  `protobuf:"varint,5,opt,name=c,proto3" json:"c,omitempty"`
+	Tty           string                 `protobuf:"bytes,6,opt,name=tty,proto3" json:"tty,omitempty"`
+	Stime         string                 `protobuf:"bytes,7,opt,name=stime,proto3" json:"stime,omitempty"`
+	Time          string                 `protobuf:"bytes,8,opt,name=time,proto3" json:"time,omitempty"`
+	Cmd           string                 `protobuf:"bytes,9,opt,name=cmd,proto3" json:"cmd,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProcessInfo) Reset() {
+	*x = ProcessInfo{}
+	mi := &file_rosetta_hosted_bindings_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProcessInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProcessInfo) ProtoMessage() {}
+
+func (x *ProcessInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_rosetta_hosted_bindings_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProcessInfo.ProtoReflect.Descriptor instead.
+func (*ProcessInfo) Descriptor() ([]byte, []int) {
+	return file_rosetta_hosted_bindings_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *ProcessInfo) GetUid() uint32 {
+	if x != nil {
+		return x.Uid
+	}
+	return 0
+}
+
+func (x *ProcessInfo) GetPid() int32 {
+	if x != nil {
+		return x.Pid
+	}
+	return 0
+}
+
+func (x *ProcessInfo) GetPpid() int32 {
+	if x != nil {
+		return x.Ppid
+	}
+	return 0
+}
+
+func (x *ProcessInfo) GetPgid() int32 {
+	if x != nil {
+		return x.Pgid
+	}
+	return 0
+}
+
+func (x *ProcessInfo) GetC() int32 {
+	if x != nil {
+		return x.C
+	}
+	return 0
+}
+
+func (x *ProcessInfo) GetTty() string {
+	if x != nil {
+		return x.Tty
+	}
+	return ""
+}
+
+func (x *ProcessInfo) GetStime() string {
+	if x != nil {
+		return x.Stime
+	}
+	return ""
+}
+
+func (x *ProcessInfo) GetTime() string {
+	if x != nil {
+		return x.Time
+	}
+	return ""
+}
+
+func (x *ProcessInfo) GetCmd() string {
+	if x != nil {
+		return x.Cmd
+	}
+	return ""
+}
+
 type ExecutorUsageSnapshot struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Executors     []*ExecutorUsageEntry  `protobuf:"bytes,1,rep,name=executors,proto3" json:"executors,omitempty"`
@@ -186,7 +338,7 @@ type ExecutorUsageSnapshot struct {
 
 func (x *ExecutorUsageSnapshot) Reset() {
 	*x = ExecutorUsageSnapshot{}
-	mi := &file_rosetta_hosted_bindings_proto_msgTypes[1]
+	mi := &file_rosetta_hosted_bindings_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -198,7 +350,7 @@ func (x *ExecutorUsageSnapshot) String() string {
 func (*ExecutorUsageSnapshot) ProtoMessage() {}
 
 func (x *ExecutorUsageSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_rosetta_hosted_bindings_proto_msgTypes[1]
+	mi := &file_rosetta_hosted_bindings_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -211,7 +363,7 @@ func (x *ExecutorUsageSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecutorUsageSnapshot.ProtoReflect.Descriptor instead.
 func (*ExecutorUsageSnapshot) Descriptor() ([]byte, []int) {
-	return file_rosetta_hosted_bindings_proto_rawDescGZIP(), []int{1}
+	return file_rosetta_hosted_bindings_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *ExecutorUsageSnapshot) GetExecutors() []*ExecutorUsageEntry {
@@ -231,7 +383,7 @@ type ExecutorUsageEntry struct {
 
 func (x *ExecutorUsageEntry) Reset() {
 	*x = ExecutorUsageEntry{}
-	mi := &file_rosetta_hosted_bindings_proto_msgTypes[2]
+	mi := &file_rosetta_hosted_bindings_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -243,7 +395,7 @@ func (x *ExecutorUsageEntry) String() string {
 func (*ExecutorUsageEntry) ProtoMessage() {}
 
 func (x *ExecutorUsageEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_rosetta_hosted_bindings_proto_msgTypes[2]
+	mi := &file_rosetta_hosted_bindings_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -256,7 +408,7 @@ func (x *ExecutorUsageEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecutorUsageEntry.ProtoReflect.Descriptor instead.
 func (*ExecutorUsageEntry) Descriptor() ([]byte, []int) {
-	return file_rosetta_hosted_bindings_proto_rawDescGZIP(), []int{2}
+	return file_rosetta_hosted_bindings_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *ExecutorUsageEntry) GetWorkerId() string {
@@ -279,7 +431,19 @@ const file_rosetta_hosted_bindings_proto_rawDesc = "" +
 	"\n" +
 	"\x1drosetta/hosted/bindings.proto\x12\x0erosetta.hosted\"!\n" +
 	"\vExecRequest\x12\x12\n" +
-	"\x04argv\x18\x01 \x03(\tR\x04argv\"Y\n" +
+	"\x04argv\x18\x01 \x03(\tR\x04argv\"H\n" +
+	"\vProcessList\x129\n" +
+	"\tprocesses\x18\x01 \x03(\v2\x1b.rosetta.hosted.ProcessInfoR\tprocesses\"\xb5\x01\n" +
+	"\vProcessInfo\x12\x10\n" +
+	"\x03uid\x18\x01 \x01(\rR\x03uid\x12\x10\n" +
+	"\x03pid\x18\x02 \x01(\x05R\x03pid\x12\x12\n" +
+	"\x04ppid\x18\x03 \x01(\x05R\x04ppid\x12\x12\n" +
+	"\x04pgid\x18\x04 \x01(\x05R\x04pgid\x12\f\n" +
+	"\x01c\x18\x05 \x01(\x05R\x01c\x12\x10\n" +
+	"\x03tty\x18\x06 \x01(\tR\x03tty\x12\x14\n" +
+	"\x05stime\x18\a \x01(\tR\x05stime\x12\x12\n" +
+	"\x04time\x18\b \x01(\tR\x04time\x12\x10\n" +
+	"\x03cmd\x18\t \x01(\tR\x03cmd\"Y\n" +
 	"\x15ExecutorUsageSnapshot\x12@\n" +
 	"\texecutors\x18\x01 \x03(\v2\".rosetta.hosted.ExecutorUsageEntryR\texecutors\"f\n" +
 	"\x12ExecutorUsageEntry\x12\x1b\n" +
@@ -313,22 +477,25 @@ func file_rosetta_hosted_bindings_proto_rawDescGZIP() []byte {
 }
 
 var file_rosetta_hosted_bindings_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_rosetta_hosted_bindings_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_rosetta_hosted_bindings_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_rosetta_hosted_bindings_proto_goTypes = []any{
 	(ExecutorPhase)(0),            // 0: rosetta.hosted.ExecutorPhase
 	(ContainerStatus)(0),          // 1: rosetta.hosted.ContainerStatus
 	(*ExecRequest)(nil),           // 2: rosetta.hosted.ExecRequest
-	(*ExecutorUsageSnapshot)(nil), // 3: rosetta.hosted.ExecutorUsageSnapshot
-	(*ExecutorUsageEntry)(nil),    // 4: rosetta.hosted.ExecutorUsageEntry
+	(*ProcessList)(nil),           // 3: rosetta.hosted.ProcessList
+	(*ProcessInfo)(nil),           // 4: rosetta.hosted.ProcessInfo
+	(*ExecutorUsageSnapshot)(nil), // 5: rosetta.hosted.ExecutorUsageSnapshot
+	(*ExecutorUsageEntry)(nil),    // 6: rosetta.hosted.ExecutorUsageEntry
 }
 var file_rosetta_hosted_bindings_proto_depIdxs = []int32{
-	4, // 0: rosetta.hosted.ExecutorUsageSnapshot.executors:type_name -> rosetta.hosted.ExecutorUsageEntry
-	0, // 1: rosetta.hosted.ExecutorUsageEntry.phase:type_name -> rosetta.hosted.ExecutorPhase
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	4, // 0: rosetta.hosted.ProcessList.processes:type_name -> rosetta.hosted.ProcessInfo
+	6, // 1: rosetta.hosted.ExecutorUsageSnapshot.executors:type_name -> rosetta.hosted.ExecutorUsageEntry
+	0, // 2: rosetta.hosted.ExecutorUsageEntry.phase:type_name -> rosetta.hosted.ExecutorPhase
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_rosetta_hosted_bindings_proto_init() }
@@ -342,7 +509,7 @@ func file_rosetta_hosted_bindings_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_rosetta_hosted_bindings_proto_rawDesc), len(file_rosetta_hosted_bindings_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   3,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

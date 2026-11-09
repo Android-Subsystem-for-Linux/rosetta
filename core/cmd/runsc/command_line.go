@@ -22,6 +22,7 @@ const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
   restore [--bundle <目录>] --image-path <Android 目录> <容器 ID>
   kill [--all] <容器 ID> [信号]
   state | delete | pause | resume | wait <容器 ID>
+  ps [--format table|json] <容器 ID>
   list
   help [命令]
 
@@ -71,6 +72,8 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		return c.parseExec(args)
 	case "kill":
 		return c.parseKill(args)
+	case "ps":
+		return c.parsePS(args)
 	case "state", "delete", "pause", "resume", "wait", "list":
 		return c.parseControl(name, args)
 	default:
@@ -224,6 +227,28 @@ func (c *commandLine) parseKill(args []string) (*runscpb.Start, error) {
 		}
 	}
 	return &runscpb.Start{Command: &runscpb.Start_Kill{Kill: kill}}, nil
+}
+
+func (c *commandLine) parsePS(args []string) (*runscpb.Start, error) {
+	flags := flag.NewFlagSet("runsc ps", flag.ContinueOnError)
+	format := flags.String("format", "table", "输出格式: table 或 json(PID 数组)")
+	args, err := c.parseFlags(flags, args, "runsc [全局选项] ps [--format table|json] <容器 ID>")
+	if err != nil {
+		return nil, err
+	}
+	if len(args) != 1 || args[0] == "" {
+		return nil, fmt.Errorf("runsc ps: 需要一个容器 ID，收到 %q", args)
+	}
+	request := &runscpb.Ps{ContainerId: args[0]}
+	switch *format {
+	case "table":
+		request.Format = runscpb.Ps_TABLE
+	case "json":
+		request.Format = runscpb.Ps_JSON
+	default:
+		return nil, fmt.Errorf("runsc ps: 不支持的格式 %q", *format)
+	}
+	return &runscpb.Start{Command: &runscpb.Start_Ps{Ps: request}}, nil
 }
 
 func (c *commandLine) parseControl(name string, args []string) (*runscpb.Start, error) {

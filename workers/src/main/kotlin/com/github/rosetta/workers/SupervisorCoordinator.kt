@@ -458,6 +458,9 @@ class SupervisorCoordinator(
             val record = row()
             ContainerInfo(record.id, record.status, record.exitCode, owner)
         }
+        override fun processes() = fromBinder {
+            workers.call(liveOwner(), sentryFactory) { it.processes() }
+        }
         override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =
             withStdio(stdio) {
                 fromBinder {

@@ -368,6 +368,27 @@ func (s *Sentry) State() (*StateSnapshot, error) {
 	}, nil
 }
 
+// Processes 返回按 guest PID 排序的进程快照,使用共享 Protobuf 契约跨越 gomobile。
+func (s *Sentry) Processes() ([]byte, error) {
+	runtime, err := s.current()
+	if err != nil {
+		return nil, err
+	}
+	processes, err := runtime.Processes()
+	if err != nil {
+		return nil, err
+	}
+	snapshot := &hostedpb.ProcessList{}
+	for _, process := range processes {
+		snapshot.Processes = append(snapshot.Processes, &hostedpb.ProcessInfo{
+			Uid: uint32(process.UID), Pid: int32(process.PID), Ppid: int32(process.PPID),
+			Pgid: int32(process.PGID), C: process.C, Tty: process.TTY,
+			Stime: process.STime, Time: process.Time, Cmd: process.Cmd,
+		})
+	}
+	return proto.Marshal(snapshot)
+}
+
 // Exec 在容器内起新进程;退出经监听者通知(不阻塞调用方)。
 func (s *Sentry) Exec(encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecSession, error) {
 	stdio := []int{int(stdinFD), int(stdoutFD), int(stderrFD)}

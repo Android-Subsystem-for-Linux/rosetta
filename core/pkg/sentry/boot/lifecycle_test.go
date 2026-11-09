@@ -18,6 +18,10 @@ func TestClosedRuntimeRejectsControlOperations(t *testing.T) {
 		"pause":  runtime.Pause,
 		"resume": runtime.Resume,
 		"signal": func() error { return runtime.Signal(9, true) },
+		"processes": func() error {
+			_, err := runtime.Processes()
+			return err
+		},
 		"exec_signal": func() error {
 			return (&ExecHandle{runtime: runtime, group: &kernel.ThreadGroup{}}).Signal(9)
 		},
@@ -29,6 +33,19 @@ func TestClosedRuntimeRejectsControlOperations(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if err := operation(); err == nil {
 				t.Fatal("关闭后的控制操作意外成功")
+			}
+		})
+	}
+}
+
+func TestProcessListRequiresRunningRuntime(t *testing.T) {
+	for name, runtime := range map[string]*Runtime{
+		"created": {},
+		"stopped": {started: true, exited: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := runtime.Processes(); err == nil {
+				t.Fatal("非运行容器意外返回进程列表")
 			}
 		})
 	}

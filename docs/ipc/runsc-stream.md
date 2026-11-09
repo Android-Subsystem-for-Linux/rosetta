@@ -29,6 +29,7 @@
 | checkpoint | checkpoint：`Checkpoint` | container_id：Protobuf string；image_path：Protobuf string，Android 目录；leave_running：Protobuf bool |
 | restore | restore：`Restore` | container_id、spec_json 与 run 相同；image_path：Protobuf string，Android 目录 |
 | state/delete/pause/resume/wait | 各自同名字段：`ContainerRef` | container_id：Protobuf string |
+| ps | ps：`Ps` | container_id：Protobuf string；format：Ps.Format，TABLE 或 JSON，未指定/未知枚举报错 |
 | list | list_containers：`ListContainers` | 无字段 |
 
 命令与参数只传一次，随后只有 stdin/EOF。gRPC 统一承载命令、参数和结果，不将 OCI 或 argv 放进 shell/Bundle 引导调用，不维护第二套命令契约。OCI 原文是既定 JSON 例外。

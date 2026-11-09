@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc/v1"
 )
 
 func TestDeviceOptionAndBundleForms(t *testing.T) {
@@ -124,6 +126,23 @@ func TestWaitReferencesAnExistingContainer(t *testing.T) {
 	}
 }
 
+func TestProcessListFormats(t *testing.T) {
+	for _, test := range []struct {
+		args   []string
+		format runscpb.Ps_Format
+	}{
+		{[]string{"ps", "c"}, runscpb.Ps_TABLE},
+		{[]string{"ps", "--format", "table", "c"}, runscpb.Ps_TABLE},
+		{[]string{"ps", "--format=json", "c"}, runscpb.Ps_JSON},
+	} {
+		command := commandLine{output: io.Discard}
+		start, err := command.parse(test.args)
+		if err != nil || start.GetPs().GetContainerId() != "c" || start.GetPs().GetFormat() != test.format {
+			t.Fatalf("ps=%v error=%v", start.GetPs(), err)
+		}
+	}
+}
+
 func TestHelpDoesNotReadBundle(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for _, args := range [][]string{
@@ -133,6 +152,7 @@ func TestHelpDoesNotReadBundle(t *testing.T) {
 		{"kill", "--help"}, {"list", "--help"}, {"state", "--help"},
 		{"delete", "--help"}, {"pause", "--help"}, {"resume", "--help"},
 		{"wait", "--help"},
+		{"ps", "--help"},
 		{"checkpoint", "--help"}, {"restore", "--bundle", "/does-not-exist", "--help"},
 	} {
 		var output bytes.Buffer
@@ -175,6 +195,11 @@ func TestUsageErrorsAreReportedLocally(t *testing.T) {
 		{"extra_wait_argument", []string{"wait", "c", "extra"}},
 		{"unsupported_wait_pid", []string{"wait", "--pid", "1", "c"}},
 		{"unsupported_wait_checkpoint", []string{"wait", "--checkpoint", "c"}},
+		{"missing_ps_id", []string{"ps"}},
+		{"empty_ps_id", []string{"ps", ""}},
+		{"extra_ps_argument", []string{"ps", "c", "extra"}},
+		{"unknown_ps_format", []string{"ps", "--format", "yaml", "c"}},
+		{"missing_ps_format", []string{"ps", "--format"}},
 		{"extra_list_argument", []string{"list", "extra"}},
 		{"missing_exec_id", []string{"exec"}},
 		{"missing_exec_command", []string{"exec", "c", "--"}},

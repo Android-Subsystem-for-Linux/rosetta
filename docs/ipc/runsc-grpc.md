@@ -39,7 +39,7 @@ flowchart LR
 
 ## 命令与路径
 
-公开命令是上游 runsc 的子集：`run / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / list`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
+公开命令是上游 runsc 的子集：`run / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / list`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
 参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。本项目增加 `--device` 选择 Android 设备：
 
@@ -61,6 +61,7 @@ runsc help run
 | `run --bundle <目录>` | 子命令选项，放在容器 ID 前；默认当前 Mac 目录，读取其中的 `config.json` |
 | `kill --all` | 向容器内全部进程发送信号，默认 false；信号默认 TERM |
 | `wait <ID>` | 等待 init 退出，stdout 输出 `{"id":"<ID>","exitStatus":N}`，CLI 成功退出码为 0；信号退出按 `128 + 信号编号` 表示 |
+| `ps [--format table\|json] <ID>` | 查询运行或暂停容器的 guest 进程，按 PID 排序；默认 table，json 按上游语义只输出 PID 数组 |
 | `checkpoint --image-path <目录>` / `restore --image-path <目录>` | 必填的子命令选项，目录是 Android 路径，CLI 不解释也不改写；`checkpoint --leave-running` 保存后保持原运行/暂停状态；`restore --bundle` 与 run 相同 |
 | 参数写法 | `--device SERIAL` / `--device=SERIAL` 等价；Go 风格的 `-device` 也可用。布尔选项可写 `--all=false` |
 | `exec` 的程序参数 | 容器 ID 后可用一个 `--` 分隔；其后的 argv 原样传递，程序自己的 `--device`、`--help` 和空参数不会被 CLI 消费 |
@@ -72,6 +73,8 @@ runsc help run
 `wait` 复用容器退出通知，不创建或持有目标容器。已退出且管理记录仍存在的容器立即返回已保存的退出码；并发等待者各自获得结果。取消只解除本次订阅，容器继续运行。`run` / `restore` 正常结束会自动删除容器，因此独立 `wait` 应在记录删除前接入；不存在或已删除的 ID 报错。`wait --pid`、`--rootpid`、`--checkpoint` 等上游选项尚未实现，会明确拒绝。
 
 Sentry 进程意外死亡由已有 Worker Binder 死亡监听转换为容器退出通知，`wait` 返回保存的退出码（运行中死亡为 137）。Supervisor 进程死亡会同时中断同进程 Provider 的 gRPC 连接，CLI 报错退出；业务 Start 已发送，不重连重放等待操作。
+
+`ps` 的表格列为 `UID PID PPID PGID C TTY STIME TIME CMD`，含义与当前 gVisor `control.Processes` 相同；PID、父 PID 和进程组 ID 均属于 guest PID namespace，不是 Android Worker PID。查询不暂停容器，是枚举时的进程快照；已创建但未运行、已退出或不存在的容器报错。
 
 bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路径仍按原契约解释，宿主文件路径指向 Android，CLI 不猜测或自动改写成本机路径。信号名和数值采用 **Linux ABI**，不使用 Darwin 的信号编号。CLI、runner 与被测产物同次发布，没有设备版 CLI。
 

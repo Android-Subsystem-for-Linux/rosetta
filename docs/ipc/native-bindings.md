@@ -53,17 +53,25 @@ flowchart TB
 |---|---|---|---|
 | Sentry.Exec | request：`[]byte`，编码 ExecRequest；stdinFD/stdoutFD/stderrFD：各 int64 | *ExecSession，error | sentry Kotlin → Go |
 | Sentry.ExecutorUsage | 无 | `[]byte`，编码 ExecutorUsageSnapshot；error | sentry Kotlin → Go |
+| Sentry.Processes | 无 | `[]byte`，编码 ProcessList；error | sentry Kotlin → Go |
 
 `[]byte` 在 Kotlin 对应 ByteArray，不保证零拷贝。参数仅在同步调用期间借用，Go 如需跨调用保留必须复制。PB 解析/编码失败通过现有 error → 异常通路传播，不返回假成功或忽略编码错误。
 
 | 消息 | 字段 | Protobuf 类型 | 含义 |
 |---|---|---|---|
 | ExecRequest | argv | repeated string | 已有 exec 参数列表，顺序不变 |
+| ProcessList | processes | repeated ProcessInfo | 按 guest PID 排序的进程快照 |
+| ProcessInfo | uid | uint32 | guest 有效 UID |
+| ProcessInfo | pid / ppid / pgid | int32 | guest PID / 父 PID / 进程组 ID |
+| ProcessInfo | c | int32 | gVisor 计算的进程 CPU 使用百分比 |
+| ProcessInfo | tty / stime / time / cmd | string | gVisor 的终端名、启动时间、CPU 时间和短命令名 |
 | ExecutorUsageSnapshot | executors | repeated ExecutorUsageEntry | 一次管理快照；空列表合法 |
 | ExecutorUsageEntry | worker_id | string | 既有 executor WorkerId |
 | ExecutorUsageEntry | phase | ExecutorPhase enum | ACTIVE、CLEANING、IDLE、RETIRING；UNSPECIFIED/未知值报错 |
 
 Exec 的 root 用户、`PATH=/bin` 和 cwd `/` 在 Go 中直接构造为现有 OCI Process，不把 argv 临时包装成 OCI JSON，不扩大 exec 的可配置字段。外层 `ISentry.exec(String[], PFD[])` 不变。使用快照只在角色边界转换，systrap 内部 map 与状态机不变，不增加借出/归还的 RPC 或 SQL。
+
+`Processes` 只接受运行或暂停中的容器，直接复用 gVisor `control.Processes`，不暂停 guest。枚举期间持有 Runtime 的控制锁，防止并发关闭释放 Kernel；得到独立快照后释放锁，再编码并交付。快照由调用方持有，不保存到 Room，没有 FD 或进程所有权转移；RPC 失败沿既有异常路径传播。
 
 ExecutorBootstrap/ExecutorReady 的生成 PB 对象还作为 Parcelable 的公开字段类型，因此 workers 以 api 暴露 proto 依赖；跨 Binder 的 FD 一律使用 ParcelFileDescriptor，不传原进程 FD 数字。
 

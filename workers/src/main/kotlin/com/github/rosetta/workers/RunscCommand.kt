@@ -3,6 +3,7 @@ package com.github.rosetta.workers
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
+import com.github.rosetta.proto.hosted.ProcessInfo
 import com.github.rosetta.workers.parcel.ContainerParams
 import com.github.rosetta.workers.runsc.v1.RunscEdgeProto
 import com.google.protobuf.ByteString
@@ -81,6 +82,8 @@ internal class RunscCommand(
                 container(start.checkpoint.containerId)
                     .checkpoint(start.checkpoint.imagePath, start.checkpoint.leaveRunning)
 
+            RunscEdgeProto.Start.CommandCase.PS -> processes(start.ps)
+
             RunscEdgeProto.Start.CommandCase.LIST_CONTAINERS -> stdout(
                 supervisor.listContainers().joinToString("\n") {
                     "${it.containerId} ${it.state} ${it.exitCode}"
@@ -93,6 +96,35 @@ internal class RunscCommand(
 
     private fun container(id: String): IContainer =
         checkNotNull(supervisor.getContainer(id)) { "容器不存在: $id" }
+
+    private suspend fun processes(request: RunscEdgeProto.Ps) {
+        val processes = container(request.containerId).processes().snapshot.processesList
+        val text = when (request.format) {
+            RunscEdgeProto.Ps.Format.TABLE -> processTable(processes)
+            RunscEdgeProto.Ps.Format.JSON -> Json.encodeToString(processes.map { it.pid })
+            else -> error("runsc ps: 不支持的格式 ${request.formatValue}")
+        }
+        stdout(text + "\n")
+    }
+
+    private fun processTable(processes: List<ProcessInfo>): String {
+        val rows =
+            listOf(listOf("UID", "PID", "PPID", "PGID", "C", "TTY", "STIME", "TIME", "CMD")) +
+                processes.map {
+                    listOf(
+                        it.uid.toUInt().toString(), it.pid.toString(), it.ppid.toString(),
+                        it.pgid.toString(), it.c.toString(), it.tty, it.stime, it.time, it.cmd,
+                    )
+                }
+        val widths = rows.first().indices.map { column ->
+            maxOf(PROCESS_COLUMN_WIDTH, rows.maxOf { it[column].length } + PROCESS_COLUMN_PADDING)
+        }
+        return rows.joinToString("\n") { row ->
+            row.mapIndexed { column, cell ->
+                if (column == row.lastIndex) cell else cell.padEnd(widths[column])
+            }.joinToString("")
+        }
+    }
 
     private suspend fun stdout(text: String) {
         session.output.send(
@@ -179,5 +211,7 @@ internal class RunscCommand(
 
     companion object {
         private const val TAG = "RunscCommand"
+        private const val PROCESS_COLUMN_WIDTH = 10
+        private const val PROCESS_COLUMN_PADDING = 3
     }
 }

@@ -124,34 +124,14 @@ func (f *androidFixture) waitFixture(t *testing.T, ctx context.Context, done <-c
 	}
 }
 
-type waitClient struct {
-	command        *exec.Cmd
-	stdout, stderr bytes.Buffer
-	done           chan struct{}
-	err            error
-}
-
-func (f *androidFixture) startWait(t *testing.T, id string, expectRunning bool) *waitClient {
+func (f *androidFixture) startWait(t *testing.T, id string, expectRunning bool) *cliClient {
 	t.Helper()
-	w := &waitClient{command: exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.serial, "wait", id), done: make(chan struct{})}
-	w.command.WaitDelay = 5 * time.Second
-	w.command.Stdout, w.command.Stderr = &w.stdout, &w.stderr
-	stdin, err := w.command.StdinPipe()
+	command := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.serial, "wait", id)
+	stdin, err := command.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.command.Start(); err != nil {
-		t.Fatal(err)
-	}
-	go func() { w.err = w.command.Wait(); close(w.done) }()
-	t.Cleanup(func() {
-		select {
-		case <-w.done:
-		default:
-			_ = w.command.Process.Kill()
-			<-w.done
-		}
-	})
+	w := startCLI(t, command)
 	if !expectRunning {
 		_ = stdin.Close()
 		return w
@@ -177,24 +157,15 @@ func (f *androidFixture) startWait(t *testing.T, id string, expectRunning bool) 
 	return w
 }
 
-func (w *waitClient) finished(t *testing.T) {
+func (c *cliClient) result(t *testing.T, id string, code int) {
 	t.Helper()
-	select {
-	case <-w.done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("wait command did not finish")
-	}
-}
-
-func (w *waitClient) result(t *testing.T, id string, code int) {
-	t.Helper()
-	w.finished(t)
+	c.finished(t)
 	var result struct {
 		ID         string `json:"id"`
 		ExitStatus int    `json:"exitStatus"`
 	}
-	err := json.Unmarshal(w.stdout.Bytes(), &result)
-	if w.err != nil || w.stderr.Len() != 0 || err != nil || result.ID != id || result.ExitStatus != code {
-		t.Fatalf("wait result: cli=%v json=%v stdout=%q stderr=%q", w.err, err, &w.stdout, &w.stderr)
+	err := json.Unmarshal(c.stdout.Bytes(), &result)
+	if c.err != nil || c.stderr.Len() != 0 || err != nil || result.ID != id || result.ExitStatus != code {
+		t.Fatalf("wait result: cli=%v json=%v stdout=%q stderr=%q", c.err, err, &c.stdout, &c.stderr)
 	}
 }

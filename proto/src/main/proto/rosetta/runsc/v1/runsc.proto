@@ -21,6 +21,7 @@ message Start {
     Checkpoint checkpoint = 9;
     Restore restore = 10;
     ContainerRef wait = 11;
+    Ps ps = 12;
   }
 }
 
@@ -61,6 +62,16 @@ message Restore {
 
 message ContainerRef {
   string container_id = 1;
+}
+
+message Ps {
+  enum Format {
+    FORMAT_UNSPECIFIED = 0;
+    TABLE = 1;
+    JSON = 2;
+  }
+  string container_id = 1;
+  Format format = 2;
 }
 
 message ListContainers {}

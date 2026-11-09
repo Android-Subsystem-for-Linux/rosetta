@@ -3,6 +3,7 @@ import android.os.ParcelFileDescriptor;
 import com.github.rosetta.workers.IExecSession;
 import com.github.rosetta.workers.ISentryHost;
 import com.github.rosetta.workers.parcel.SentryState;
+import com.github.rosetta.workers.parcel.ProcessList;
 import com.github.rosetta.workers.parcel.SentryChildren;
 import com.github.rosetta.workers.parcel.WorkerId;
 interface ISentry {
@@ -18,5 +19,6 @@ interface ISentry {
     void signal(int signo, boolean all);
     oneway void stop();
     SentryState state();
+    ProcessList processes();
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);
 }

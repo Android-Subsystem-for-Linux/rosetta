@@ -20,9 +20,9 @@ flowchart TB
 | 接口 | 调用方向 | 方法与职责 |
 |---|---|---|
 | ISupervisor | UI/Provider → Supervisor | create/get/list 容器；listWorkers → WorkerInfo[]；stopWorker(WorkerId) |
-| IContainer / IExecSession | 客户端 → Supervisor / sentry | start/exec、信号、暂停/恢复、状态、退出订阅和删除 |
+| IContainer / IExecSession | 客户端 → Supervisor / sentry | start/exec、信号、暂停/恢复、状态、processes() → ProcessList、退出订阅和删除 |
 | IWorker | 管理端 → WorkerService | connect() → WorkerConnection；oneway stop(expectedId：WorkerId) → void，匹配出生 ID 后关闭本实例，不等待会因进程退出丢失的回复 |
-| ISentry | Supervisor → sentry 角色 | initialize(ISentryHost) → SentryState，一次；reconnectHost(ISentryHost) → SentryState；children() → SentryChildren；trimIdleExecutors()；原运行/exec/状态控制 |
+| ISentry | Supervisor → sentry 角色 | initialize(ISentryHost) → SentryState，一次；reconnectHost(ISentryHost) → SentryState；children() → SentryChildren；trimIdleExecutors()；processes() → ProcessList；运行/exec/状态控制 |
 | IExecutor | sentry / 管理端 → executor 角色 | attach(ExecutorBootstrap, memoryFD, controlFD, killFD) → ExecutorReady，一次；createThread(sysmsgId, interruptFD) → tid；startThread(sysmsgId) |
 | ISentryHost | sentry → Supervisor | spawnAddressSpace(ExecutorBootstrap, memoryFD, controlFD, killFD) → ExecutorBinding；containerExited(exitCode) |
 | GPU | 具体功能定义 | 专用角色接口，复用 IWorker 的共同生命周期 |
@@ -55,7 +55,7 @@ executor 只获得执行引导 FD、原 systrap 和 native D-Bus，不接收 ISu
 
 OCI root/bind 由 Sentry 内 appfs 直接固定和挂载，不经过 Binder、挂载批次或独立文件进程。AIDL 只负责低频管理/引导；执行使用原 systrap，信号使用绑定原身份的 pipe，映射 FD 交付使用 native D-Bus。持久缓存由执行端自己读写，不经过 Binder 或 Go。
 
-Provider 维护共享绑定并在失效时按 SDK 规则重绑；FGS 由 Mac 按 gRPC 请求启动，见[启动握手](runsc-control.md)。AIDL 方法保持现有集合。RunscEdge 的 gRPC 方向与全部消息见[CLI 接入](runsc-grpc.md)。Kotlin ↔ Go 的直接参数、批量 PB 和 JSON 例外见[原生参数边界](native-bindings.md)；PB 的数字 FD 只在同进程 FFI 交接，跨 Binder 使用 ParcelFileDescriptor。
+Provider 维护共享绑定并在失效时按 SDK 规则重绑；FGS 由 Mac 按 gRPC 请求启动，见[启动握手](runsc-control.md)。RunscEdge 的 gRPC 方向与全部消息见[CLI 接入](runsc-grpc.md)。Kotlin ↔ Go 的直接参数、批量 PB 和 JSON 例外见[原生参数边界](native-bindings.md)；PB 的数字 FD 只在同进程 FFI 交接，跨 Binder 使用 ParcelFileDescriptor。
 
 ## 出生与连接
 
@@ -83,6 +83,7 @@ Role 从 Context 取得 dataDir；ISentry.initialize 只接收 ISentryHost，不
 | ExecutorBootstrap | configuration：原生成 ExecutorBootstrap PB 对象；只作 Parcelable 包装，不镜像消息字段；[全部字段与类型](executor-bootstrap.md) |
 | ExecutorReady | metadata：原生成 ExecutorReady PB 对象；容量、PID/TID 在同源 schema 定义 |
 | SentryState | 状态、退出码、已协商容量 |
+| ProcessList | snapshot：原生成 ProcessList PB 对象，包含 guest 进程快照；[字段与生命周期](native-bindings.md#批量方法) |
 | ExecutorBinding | worker：WorkerRef；service：IExecutor；ready：ExecutorReady |
 | ExecutorSnapshot | binding：ExecutorBinding；usage：Active/Cleaning/Idle/Retiring |
 | SentryChildren | executors：ExecutorSnapshot 数组 |

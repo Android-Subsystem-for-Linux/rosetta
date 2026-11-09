@@ -22,6 +22,44 @@ type androidFixture struct {
 	directory string
 }
 
+type cliClient struct {
+	command        *exec.Cmd
+	stdout, stderr bytes.Buffer
+	done           chan struct{}
+	err            error
+}
+
+func startCLI(t *testing.T, command *exec.Cmd) *cliClient {
+	t.Helper()
+	client := &cliClient{command: command, done: make(chan struct{})}
+	command.Stdout, command.Stderr = &client.stdout, &client.stderr
+	// Give the CLI a chance to remove its adb reverse mapping on test cancellation.
+	command.Cancel = func() error { return command.Process.Signal(os.Interrupt) }
+	command.WaitDelay = 5 * time.Second
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { client.err = command.Wait(); close(client.done) }()
+	t.Cleanup(func() {
+		select {
+		case <-client.done:
+		default:
+			_ = command.Cancel()
+			<-client.done
+		}
+	})
+	return client
+}
+
+func (c *cliClient) finished(t *testing.T) {
+	t.Helper()
+	select {
+	case <-c.done:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("CLI did not finish: %v", c.command.Args)
+	}
+}
+
 func newAndroidFixture(t *testing.T) *androidFixture {
 	t.Helper()
 	serial := os.Getenv("RUNSC_ANDROID_DEVICE")

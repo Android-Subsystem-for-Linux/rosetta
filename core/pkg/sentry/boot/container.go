@@ -9,6 +9,7 @@ import (
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/sentry/control"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/host"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/user"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
@@ -241,6 +242,19 @@ func (r *Runtime) Wait() (int32, error) {
 	r.exited, r.exitCode = true, code
 	r.mu.Unlock()
 	return code, nil
+}
+
+func (r *Runtime) Processes() ([]*control.Process, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.started || r.exited || r.closed.Load() {
+		return nil, fmt.Errorf("boot: 容器 %q 未运行", r.ID)
+	}
+	var processes []*control.Process
+	if err := control.Processes(r.Kernel, r.ID, &processes); err != nil {
+		return nil, err
+	}
+	return processes, nil
 }
 
 func (r *Runtime) Signal(signo int32, all bool) error {

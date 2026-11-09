@@ -6,6 +6,7 @@ import android.os.ParcelFileDescriptor;
 import com.github.rosetta.workers.IContainerListener;
 import com.github.rosetta.workers.IExecSession;
 import com.github.rosetta.workers.parcel.ContainerInfo;
+import com.github.rosetta.workers.parcel.ProcessList;
 
 interface IContainer {
     /* 启动容器 init;stdio 随调用(runsc run 的语义落点);转发 ISentry.start。 */
@@ -27,6 +28,9 @@ interface IContainer {
 
     /* supervisor 本地真相直接答(快、不穿透 sentry);含退出码。 */
     ContainerInfo state();
+
+    /* 运行或暂停容器内的 guest 进程快照,按 PID 排序。 */
+    ProcessList processes();
 
     /* 容器内起新进程;返回会话对象(exec 有自己的事件/信号生命周期)。 */
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);

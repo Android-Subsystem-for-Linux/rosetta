@@ -10,6 +10,22 @@ message ExecRequest {
   repeated string argv = 1;
 }
 
+message ProcessList {
+  repeated ProcessInfo processes = 1;
+}
+
+message ProcessInfo {
+  uint32 uid = 1;
+  int32 pid = 2;
+  int32 ppid = 3;
+  int32 pgid = 4;
+  int32 c = 5;
+  string tty = 6;
+  string stime = 7;
+  string time = 8;
+  string cmd = 9;
+}
+
 message ExecutorUsageSnapshot {
   repeated ExecutorUsageEntry executors = 1;
 }

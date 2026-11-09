@@ -121,6 +121,7 @@ tests/build/runsc --device "$DEVICE_SERIAL" kill demo TERM
 | `kill [--all] <ID> [信号]` | 发送信号，缺省为 TERM；使用 Linux 信号名称或编号 |
 | `state` / `pause` / `resume` | 查询状态、暂停、恢复 |
 | `wait <ID>` | 等待 init 退出并输出包含 `id` 和 `exitStatus` 的 JSON；等待者取消不影响容器，CLI 成功返回 0 |
+| `ps [--format table\|json] <ID>` | 显示运行或暂停容器中的 guest 进程；默认表格，json 输出 PID 数组 |
 | `checkpoint --image-path <Android 目录> [--leave-running] <ID>` | 把运行中的容器保存成镜像；缺省时容器随后退出 |
 | `restore [--bundle <目录>] --image-path <Android 目录> <ID>` | 从镜像恢复并像 `run` 一样等待结束，见 [checkpoint 与 restore](../runtime/checkpoint.md) |
 | `delete <ID>` / `list` | 删除管理记录或枚举容器 |
