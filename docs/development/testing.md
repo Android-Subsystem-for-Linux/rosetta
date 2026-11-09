@@ -52,6 +52,8 @@ go -C core test ./cmd/runsc -run '^TestAndroid' -count=1 -timeout 10m -v
 
 `TestAndroidPS` 用普通 shell/fork 产生父子进程，将 `ps` 返回的 PID 与 guest 自报的 `$$`、`$!` 对照，核对表格中的 UID、父 PID、进程组和无 TTY 状态，并验证暂停/恢复时仍可查询以及容器删除后的错误。
 
+`TestAndroidExecDefaults` 使用非默认的 OCI process 验证 exec 继承环境变量、工作目录、UID/GID、附加组、umask 和 capability bounding set，并验证没有配置 PATH 时不会擅自添加。
+
 ### Worker 与空闲 stub
 
 [ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 连续三轮创建六个并发 exec，核对全部原 Worker ID 与 Binder 复用、六个空闲实例保留、容器删除后原 Binder 全部死亡。压力验证占满启动记录的组件预留，保留一个 active 和六个 idle executor，再启动另一容器；全部 idle 死亡后其组件可被新实例使用，原 active 继续运行、暂停/恢复。预留压力不等同于同时运行组件池上限数量的进程。改动空闲复用时，分别测量首次出生、池命中、unmap/失效与回收阶段，验证同 PC 新代码、旧映射/FD 不可用、停止无残留，并复验 wait/sigstop。

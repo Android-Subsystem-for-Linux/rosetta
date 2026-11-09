@@ -69,7 +69,7 @@ flowchart TB
 | ExecutorUsageEntry | worker_id | string | 既有 executor WorkerId |
 | ExecutorUsageEntry | phase | ExecutorPhase enum | ACTIVE、CLEANING、IDLE、RETIRING；UNSPECIFIED/未知值报错 |
 
-Exec 的 root 用户、`PATH=/bin` 和 cwd `/` 在 Go 中直接构造为现有 OCI Process，不把 argv 临时包装成 OCI JSON，不扩大 exec 的可配置字段。外层 `ISentry.exec(String[], PFD[])` 不变。使用快照只在角色边界转换，systrap 内部 map 与状态机不变，不增加借出/归还的 RPC 或 SQL。
+Exec 在 Go 中复制容器创建时的 OCI Process，仅替换 argv；默认配置与限制见 [exec 契约](runsc-grpc.md#命令与路径)。外层 `ISentry.exec(String[], PFD[])` 不变。使用快照只在角色边界转换，systrap 内部 map 与状态机不变，不增加借出/归还的 RPC 或 SQL。
 
 `Processes` 只接受运行或暂停中的容器，直接复用 gVisor `control.Processes`，不暂停 guest。枚举期间持有 Runtime 的控制锁，防止并发关闭释放 Kernel；得到独立快照后释放锁，再编码并交付。快照由调用方持有，不保存到 Room，没有 FD 或进程所有权转移；RPC 失败沿既有异常路径传播。
 

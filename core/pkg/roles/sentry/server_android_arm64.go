@@ -406,10 +406,8 @@ func (s *Sentry) Exec(encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecS
 	if err := proto.Unmarshal(encoded, &request); err != nil {
 		return nil, err
 	}
-	process := specs.Process{
-		User: specs.User{UID: 0, GID: 0},
-		Args: request.Argv, Env: []string{"PATH=/bin"}, Cwd: "/",
-	}
+	process := *s.spec.Process
+	process.Args = request.Argv
 	handle, err := runtime.ExecStart(&process, [3]int{stdio[0], stdio[1], stdio[2]})
 	if err != nil {
 		return nil, err

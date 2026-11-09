@@ -70,6 +70,8 @@ runsc help run
 
 本项目只接受实际支持的选项。上游的 `--platform`、`--network`、`--root`、`--debug` 等没有对应的本地实现时会明确拒绝，不以忽略选项模拟支持；也不提供全局 `--bundle` 或 `-b` 别名。
 
+`exec` 从容器创建时的 OCI `process` 继承环境变量、工作目录、UID/GID、附加组、capabilities 和 umask，仅使用命令行提供的新 argv。默认值来自保存的配置，不读取 init 进程后来修改的环境或工作目录。未设置 HOME 时沿用 gVisor 的 exec 用户 HOME 补全；不会额外插入 PATH。当前不支持用 `--env`、`--cwd`、`--user` 等选项覆盖这些配置。
+
 `wait` 复用容器退出通知，不创建或持有目标容器。已退出且管理记录仍存在的容器立即返回已保存的退出码；并发等待者各自获得结果。取消只解除本次订阅，容器继续运行。`run` / `restore` 正常结束会自动删除容器，因此独立 `wait` 应在记录删除前接入；不存在或已删除的 ID 报错。`wait --pid`、`--rootpid`、`--checkpoint` 等上游选项尚未实现，会明确拒绝。
 
 Sentry 进程意外死亡由已有 Worker Binder 死亡监听转换为容器退出通知，`wait` 返回保存的退出码（运行中死亡为 137）。Supervisor 进程死亡会同时中断同进程 Provider 的 gRPC 连接，CLI 报错退出；业务 Start 已发送，不重连重放等待操作。

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 
 // These tests use the installed product APK and an explicitly prepared rootfs.
@@ -156,6 +158,14 @@ func (f *androidFixture) adb(t *testing.T, args ...string) string {
 
 func (f *androidFixture) command(t *testing.T, args []string) *exec.Cmd {
 	t.Helper()
+	return f.commandForProcess(t, specs.Process{
+		Args: append([]string{"/bin/busybox"}, args...),
+		Env:  []string{"PATH=/bin"}, Cwd: "/",
+	})
+}
+
+func (f *androidFixture) commandForProcess(t *testing.T, process specs.Process) *exec.Cmd {
+	t.Helper()
 	id, err := token()
 	if err != nil {
 		t.Fatal(err)
@@ -164,10 +174,13 @@ func (f *androidFixture) command(t *testing.T, args []string) *exec.Cmd {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := map[string]any{
-		"ociVersion": "1.0.2", "root": map[string]any{"path": f.root},
-		"process": map[string]any{"args": append([]string{"/bin/busybox"}, args...), "env": []string{"PATH=/bin"}, "cwd": "/"},
-		"mounts":  []map[string]string{{"destination": "/proc", "type": "proc"}, {"destination": "/dev", "type": "devtmpfs"}, {"destination": "/tmp", "type": "tmpfs"}},
+	spec := specs.Spec{
+		Version: "1.0.2", Root: &specs.Root{Path: f.root}, Process: &process,
+		Mounts: []specs.Mount{
+			{Destination: "/proc", Type: "proc"},
+			{Destination: "/dev", Type: "devtmpfs"},
+			{Destination: "/tmp", Type: "tmpfs"},
+		},
 	}
 	data, err := json.Marshal(spec)
 	if err != nil {
