@@ -16,6 +16,7 @@ import (
 const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
 
 命令:
+  spec [--bundle <目录>] --rootfs <Android 绝对路径> [--cwd <guest 目录>] [-- 程序 参数...]
   run [--bundle <目录>] [--detach] <容器 ID>
   create [--bundle <目录>] <容器 ID>
   start <容器 ID>
@@ -34,9 +35,11 @@ const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
 type commandLine struct {
 	device string
 	output io.Writer
+	local  func() error
 }
 
 func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
+	c.local = nil
 	flags := flag.NewFlagSet("runsc", flag.ContinueOnError)
 	flags.Func("device", "adb 设备`序列号`；优先于 ANDROID_SERIAL，缺省由 adb 选择", func(value string) error {
 		if value == "" {
@@ -64,6 +67,13 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		name, args = args[0], []string{"--help"}
 	}
 	switch name {
+	case "spec":
+		command := new(specCommand)
+		if err := command.parse(c, args); err != nil {
+			return nil, err
+		}
+		c.local = command.write
+		return nil, nil
 	case "run":
 		return c.parseRun(args)
 	case "create":

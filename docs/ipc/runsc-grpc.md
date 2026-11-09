@@ -39,11 +39,12 @@ flowchart LR
 
 ## 命令与路径
 
-公开命令是上游 runsc 的子集：`run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / list`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
+公开命令是上游 runsc 的子集：`spec / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / list`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
 参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。本项目增加 `--device` 选择 Android 设备：
 
 ```sh
+runsc spec --bundle ./bundle --rootfs /data/user/0/com.github.rosetta.app/files/rootfs -- /bin/sh
 runsc --device emulator-5554 run --bundle ./bundle demo
 runsc --device emulator-5554 create --bundle ./bundle background
 runsc --device emulator-5554 start background
@@ -59,6 +60,7 @@ runsc help run
 
 | 参数或规则 | 行为 |
 |---|---|
+| `spec --bundle <目录> --rootfs <Android 绝对路径> [--cwd <guest 目录>] [-- 程序 参数...]` | 只在 Mac 的现有 bundle 目录创建 `config.json`，不连接设备、不覆盖已有文件；bundle 默认当前目录，rootfs 必填，cwd 默认 `/`，程序默认 `sh` |
 | 全局 `--device <序列号>` | 放在子命令前，只影响这次 CLI 的 adb 连接，不进入 OCI 或 gRPC 业务消息 |
 | 设备优先级 | 显式 `--device` 优先于 `ANDROID_SERIAL`；均未指定时由 adb 选择唯一设备，多设备歧义或不可用设备直接报错 |
 | 设备固定 | 第一次 `get-serialno` 解析后固定实际序列号；reverse、attach、FGS 启动、重试和隧道清理全部使用同一设备 |
@@ -76,6 +78,8 @@ runsc help run
 | 参数错误 | 未知选项、错误位置、缺值或多余参数在本机报错并退出 2；运行或连接错误退出 1，guest 退出码沿原路径返回 |
 
 本项目只接受实际支持的选项。上游的 `--platform`、`--network`、`--root`、`--debug` 等没有对应的本地实现时会明确拒绝，不以忽略选项模拟支持；也不提供全局 `--bundle` 或 `-b` 别名。
+
+`spec` 用 OCI 类型生成起始配置：UID/GID 为 0、terminal 为 false、rootfs 只读，挂载 `/proc`、`/dev`、`/dev/pts` 与可写的 `/tmp`。PATH 包含标准 bin/sbin 目录，其他配置可直接编辑 JSON。rootfs 和程序由调用方事先提供；Android 路径不会在 Mac 上查询或改写。`spec` 参数错误退出 2，文件创建/写入错误退出 1，成功静默退出 0。
 
 `start` 与 `run --detach` 的 stdin/stdout/stderr 接 Android `/dev/null`：stdin 立即 EOF，输出丢弃，不建立后台 Mac 转发进程。需要日志时由 OCI process 中的程序按普通 guest 文件路径重定向。与本机上游 runsc 可继承宿主 FD 的分离模式不同，这两个命令不保留 Mac stdio；不提供 TTY/console-socket，terminal 配置产生的宿主错误原样返回。前台 `run`、`restore` 和 `exec` 仍使用当前 CLI 的字节流。
 

@@ -23,13 +23,16 @@ func TestCommandLineProcess(t *testing.T) {
 		args   []string
 		serial string
 		code   int
+		output bool
 	}{
-		{"explicit_overrides_environment", []string{"--device", "chosen", "list"}, "chosen", 1},
-		{"environment_default", []string{"list"}, "environment-device", 1},
-		{"help", []string{"--help"}, "", 0},
-		{"command_help", []string{"help", "run"}, "", 0},
-		{"bad_option", []string{"--unknown", "list"}, "", 2},
-		{"empty_device", []string{"--device=", "list"}, "", 2},
+		{"explicit_overrides_environment", []string{"--device", "chosen", "list"}, "chosen", 1, false},
+		{"environment_default", []string{"list"}, "environment-device", 1, false},
+		{"help", []string{"--help"}, "", 0, true},
+		{"command_help", []string{"help", "run"}, "", 0, true},
+		{"bad_option", []string{"--unknown", "list"}, "", 2, false},
+		{"empty_device", []string{"--device=", "list"}, "", 2, false},
+		{"local_spec", []string{"spec", "--bundle", t.TempDir(), "--rootfs", "/device/root"}, "", 0, false},
+		{"spec_write_error", []string{"spec", "--bundle", "/does-not-exist", "--rootfs", "/device/root"}, "", 1, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			log := fixtureADB(t, "Result: Bundle[{accepted=false, error=fixture stop}]")
@@ -47,11 +50,8 @@ func TestCommandLineProcess(t *testing.T) {
 			if process.ProcessState.ExitCode() != test.code {
 				t.Fatalf("exit=%d stdout=%q stderr=%q", process.ProcessState.ExitCode(), stdout.String(), stderr.String())
 			}
-			if test.code == 0 && (stdout.Len() == 0 || stderr.Len() != 0) {
-				t.Fatalf("help stdout=%q stderr=%q", stdout.String(), stderr.String())
-			}
-			if test.code != 0 && (stdout.Len() != 0 || stderr.Len() == 0) {
-				t.Fatalf("failure stdout=%q stderr=%q", stdout.String(), stderr.String())
+			if (stdout.Len() != 0) != test.output || (stderr.Len() != 0) != (test.code != 0) {
+				t.Fatalf("stdout=%q stderr=%q", stdout.String(), stderr.String())
 			}
 			calls, err := os.ReadFile(log)
 			if test.serial == "" {

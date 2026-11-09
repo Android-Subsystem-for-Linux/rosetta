@@ -181,6 +181,7 @@ func TestHelpDoesNotReadBundle(t *testing.T) {
 		{"ps", "--help"},
 		{"checkpoint", "--help"}, {"restore", "--bundle", "/does-not-exist", "--help"},
 		{"create", "--bundle", "/does-not-exist", "--help"}, {"start", "--help"},
+		{"spec", "--help"}, {"help", "spec"},
 	} {
 		var output bytes.Buffer
 		command := commandLine{output: &output}
