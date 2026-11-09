@@ -81,7 +81,7 @@ func TestInitialNetworkInterfaces(t *testing.T) {
 			t.Fatalf("extra NIC gained a route: %+v", route)
 		}
 	}
-	child, err := (networkFactory{}).CreateStack()
+	child, err := (&networkFactory{}).CreateStack()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,11 +235,12 @@ func (p bootProbePlatform) stageAppFSRootWithDataDir(t *testing.T, dataDir strin
 func TestInitialNamespaceAndOCIIdentity(t *testing.T) {
 	for _, uid := range []uint32{0, 1000, 100000} {
 		spec := &specs.Spec{Process: &specs.Process{User: specs.User{UID: uid, GID: uid, AdditionalGids: []uint32{1234}}}}
-		ns, root, setup, task, err := containerCredentials(spec)
+		ns := auth.NewRootUserNamespace()
+		root, task, err := containerCredentials(spec, ns)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ns != ns.Root() || root.UserNamespace != ns || setup.UserNamespace != ns || task.UserNamespace != ns || task.EffectiveKUID != auth.KUID(uid) || task.EffectiveKGID != auth.KGID(uid) || !task.InGroup(auth.KGID(1234)) {
+		if ns != ns.Root() || root.UserNamespace != ns || task.UserNamespace != ns || task.EffectiveKUID != auth.KUID(uid) || task.EffectiveKGID != auth.KGID(uid) || !task.InGroup(auth.KGID(1234)) {
 			t.Fatalf("OCI identity is not in the initial virtual namespace: %+v", task)
 		}
 	}
@@ -248,7 +249,7 @@ func TestInitialNamespaceAndOCIIdentity(t *testing.T) {
 		{GIDMappings: []specs.LinuxIDMapping{{ContainerID: 0, HostID: 1000, Size: 1}}},
 		{Namespaces: []specs.LinuxNamespace{{Type: specs.UserNamespace}}},
 	} {
-		if _, _, _, _, err := containerCredentials(&specs.Spec{Linux: linuxSpec, Process: &specs.Process{}}); err == nil {
+		if _, _, err := containerCredentials(&specs.Spec{Linux: linuxSpec, Process: &specs.Process{}}, auth.NewRootUserNamespace()); err == nil {
 			t.Fatal("host user namespace request accepted")
 		}
 	}

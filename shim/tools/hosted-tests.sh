@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Go Sentry/appfs + 新 Rust Executor，正常 rootfs/ELF 路径；不安装 APK。
 set -euo pipefail
-device=${1:?usage: hosted-tests.sh SERIAL REPORT_DIR ROOTFS_DIR [CPU_MASK] [--remote-dir PATH] [--timeout DURATION] [--env NAME=VALUE ...] -- /guest/program [args]}
+device=${1:?usage: hosted-tests.sh SERIAL REPORT_DIR ROOTFS_DIR [CPU_MASK] [--remote-dir PATH] [--timeout DURATION] [--checkpoint DURATION] [--env NAME=VALUE ...] -- /guest/program [args]}
 report=${2:?usage: hosted-tests.sh SERIAL REPORT_DIR ROOTFS_DIR [CPU_MASK] [--remote-dir PATH] [--timeout DURATION] [--env NAME=VALUE ...] -- /guest/program [args]}
 rootfs=${3:?usage: hosted-tests.sh SERIAL REPORT_DIR ROOTFS_DIR [CPU_MASK] [--env NAME=VALUE ...] -- /guest/program [args]}
 shift 3
@@ -10,7 +10,8 @@ environment=()
 remote_path=
 capture_emission=0
 timeout=
-if [[ "${1:-}" != -- && "${1:-}" != --env && "${1:-}" != --remote-dir && "${1:-}" != --emission && "${1:-}" != --timeout ]]; then mask=${1:?missing --}; shift; fi
+checkpoint_after=
+if [[ "${1:-}" != -- && "${1:-}" != --env && "${1:-}" != --remote-dir && "${1:-}" != --emission && "${1:-}" != --timeout && "${1:-}" != --checkpoint ]]; then mask=${1:?missing --}; shift; fi
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --env)
@@ -30,6 +31,11 @@ while [[ $# -gt 0 ]]; do
         --timeout)
             timeout=${2:?--timeout requires a Go duration}
             [[ "$timeout" =~ ^[0-9]+(ms|s|m|h)$ ]] || exit 2
+            shift 2
+            ;;
+        --checkpoint)
+            checkpoint_after=${2:?--checkpoint requires a Go duration}
+            [[ "$checkpoint_after" =~ ^[0-9]+(ms|s|m|h)$ ]] || exit 2
             shift 2
             ;;
         *) break ;;
@@ -83,27 +89,44 @@ adb -s "$device" shell mkdir -p "$remote/data" "$remote/rootfs" > "$report/rootf
 adb -s "$device" shell tar -xpf "$remote/rootfs.tar" -C "$remote/rootfs" >> "$report/rootfs-unpack.log" 2>&1
 adb -s "$device" shell chmod 755 "$remote/hosted_peer" "$remote/hosted-probe"
 if [[ $capture_emission == 1 ]]; then environment+=("SHIM_EMIT_DIR=$remote/emission"); fi
-command=("$remote/hosted-probe" -peer "$remote/hosted_peer" -rootfs "$remote/rootfs"
-    -data-dir "$remote/data" -result "$remote/result.json" -log "$remote/hosted.log"
-    -stdout "$remote/guest.stdout" -stderr "$remote/guest.stderr")
-for value in ${environment[@]+"${environment[@]}"}; do
-    command+=(-env "$value")
-done
-if [[ -n "$timeout" ]]; then command+=(-timeout "$timeout"); fi
-command+=(-- "$@")
-if [[ -n "$mask" ]]; then command=(taskset "$mask" "${command[@]}"); fi
-if [[ ${#environment[@]} -gt 0 ]]; then command=(env "${environment[@]}" "${command[@]}"); fi
-encoded=$(python3 -c 'import shlex,sys; print(shlex.join(sys.argv[1:]))' "${command[@]}")
-printf '%s\n' "$encoded" > "$report/command.txt"
-set +e
-adb -s "$device" shell "$encoded" > "$report/adb.stdout" 2> "$report/adb.stderr"
-result=$?
-set -e
-printf '%s\n' "$result" > "$report/exit-code.txt"
-for file in result.json hosted.log guest.stdout guest.stderr; do
-    adb -s "$device" pull "$remote/$file" "$report/$file" >> "$report/pull.log" 2>&1 || true
-done
+# phase NAME FILE_PREFIX [driver options]: one driver process; restore runs in
+# a second process so that the checkpoint image is the only carried state.
+phase() {
+    local name=$1 prefix=$2
+    shift 2
+    local command=("$remote/hosted-probe" -peer "$remote/hosted_peer" -rootfs "$remote/rootfs"
+        -data-dir "$remote/data" -result "$remote/${prefix}result.json" -log "$remote/${prefix}hosted.log"
+        -stdout "$remote/${prefix}guest.stdout" -stderr "$remote/${prefix}guest.stderr" "$@")
+    for value in ${environment[@]+"${environment[@]}"}; do
+        command+=(-env "$value")
+    done
+    if [[ -n "$timeout" ]]; then command+=(-timeout "$timeout"); fi
+    command+=(-- "${guest[@]}")
+    if [[ -n "$mask" ]]; then command=(taskset "$mask" "${command[@]}"); fi
+    if [[ ${#environment[@]} -gt 0 ]]; then command=(env "${environment[@]}" "${command[@]}"); fi
+    local encoded
+    encoded=$(python3 -c 'import shlex,sys; print(shlex.join(sys.argv[1:]))' "${command[@]}")
+    printf '%s\n' "$encoded" > "$report/${prefix}command.txt"
+    set +e
+    adb -s "$device" shell "$encoded" > "$report/${prefix}adb.stdout" 2> "$report/${prefix}adb.stderr"
+    result=$?
+    set -e
+    printf '%s\n' "$result" > "$report/${prefix}exit-code.txt"
+    for file in result.json hosted.log guest.stdout guest.stderr; do
+        adb -s "$device" pull "$remote/${prefix}$file" "$report/${prefix}$file" >> "$report/pull.log" 2>&1 || true
+    done
+    echo "$name exit=$result" >> "$report/phases.txt"
+}
+guest=("$@")
+if [[ -n "$checkpoint_after" ]]; then
+    phase checkpoint "" -checkpoint "$remote/checkpoint" -checkpoint-after "$checkpoint_after"
+    if [[ $result == 0 ]]; then phase restore restore- -restore "$remote/checkpoint"; fi
+else
+    phase run ""
+fi
 if [[ $capture_emission == 1 ]]; then retrieve_emission "$device" "$remote" "$report"; fi
-if [[ -f "$report/hosted.log" ]]; then cat "$report/hosted.log"; fi
-if [[ -f "$report/result.json" ]]; then cat "$report/result.json"; fi
+for prefix in "" restore-; do
+    if [[ -f "$report/${prefix}hosted.log" ]]; then cat "$report/${prefix}hosted.log"; fi
+    if [[ -f "$report/${prefix}result.json" ]]; then cat "$report/${prefix}result.json"; fi
+done
 exit "$result"

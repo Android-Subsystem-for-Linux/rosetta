@@ -26,6 +26,8 @@
 | run | run：`Run` | container_id：Protobuf string；spec_json：Protobuf string，本机 bundle 的 config.json 原文 |
 | exec | exec：`Exec` | container_id：Protobuf string；argv：repeated string，保留空格和空参数 |
 | kill | kill：`Kill` | container_id：Protobuf string；signal：Protobuf int32，Linux 编号；all：Protobuf bool |
+| checkpoint | checkpoint：`Checkpoint` | container_id：Protobuf string；image_path：Protobuf string，Android 目录；leave_running：Protobuf bool |
+| restore | restore：`Restore` | container_id、spec_json 与 run 相同；image_path：Protobuf string，Android 目录 |
 | state/delete/pause/resume | 各自同名字段：`ContainerRef` | container_id：Protobuf string |
 | list | list_containers：`ListContainers` | 无字段 |
 
@@ -49,9 +51,9 @@ Provider 没有 Service lifecycleScope。其接入对象显式持有进程生命
 | 资源 | 所有者与交接 |
 |---|---|
 | stdin 写端、stdout/stderr 读端 | 会话持有；EOF、取消或完成时关闭一次 |
-| 交给 start/exec 的 PFD | AIDL 调用层持有到调用返回，finally 关闭本层引用；接收方保留自己取得的引用 |
+| 交给 start/restore/exec 的 PFD | AIDL 调用层持有到调用返回，finally 关闭本层引用；接收方保留自己取得的引用 |
 | gRPC channel / 有界队列 | 当前会话；结束即关闭，不建立心跳或额外查询 RPC |
-| run 创建的容器 | 成功创建后立即登记在当前任务；正常完成/断连清理时删除本次容器 |
+| run / restore 创建的容器 | 成功创建后立即登记在当前任务；正常完成/断连清理时删除本次容器 |
 | exec 会话 | 完成即释放；取消/断连时只终止本次未完成 exec，不删除容器 |
 | 查询/信号操作 | 不取得目标容器的生命周期 |
 

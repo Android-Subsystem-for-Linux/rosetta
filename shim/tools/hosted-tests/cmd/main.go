@@ -22,6 +22,9 @@ type options struct {
 	timeout                                                    time.Duration
 	argv                                                       []string
 	environment                                                values
+	checkpoint, restore                                        string
+	checkpointAfter                                            time.Duration
+	leaveRunning                                               bool
 }
 
 var stopProfile = func() {}
@@ -40,6 +43,10 @@ func main() {
 	flag.DurationVar(&o.timeout, "timeout", 60*time.Second, "child cancellation and guest-wait deadline; not a baseline timeout")
 	profile := flag.String("cpuprofile", "", "write a Go CPU profile of Sentry and appfs to this host path")
 	flag.Var(&o.environment, "env", "additional guest NAME=VALUE; repeatable")
+	flag.StringVar(&o.checkpoint, "checkpoint", "", "checkpoint the container into this device directory after -checkpoint-after")
+	flag.DurationVar(&o.checkpointAfter, "checkpoint-after", time.Second, "delay between Start and checkpoint")
+	flag.BoolVar(&o.leaveRunning, "leave-running", false, "keep the container running after checkpoint")
+	flag.StringVar(&o.restore, "restore", "", "restore the container from this checkpoint directory instead of starting argv")
 	flag.Parse()
 	if o.logPath != "" {
 		file, err := os.OpenFile(o.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
@@ -55,7 +62,7 @@ func main() {
 		}
 		_ = file.Close()
 	}
-	if o.peer == "" || o.rootfs == "" || o.dataDir == "" || flag.NArg() == 0 || o.timeout <= 0 {
+	if o.peer == "" || o.rootfs == "" || o.dataDir == "" || flag.NArg() == 0 || o.timeout <= 0 || (o.checkpoint != "" && o.restore != "") {
 		fmt.Fprintln(os.Stderr, "usage: hosted-probe -peer FILE -rootfs DIR -data-dir DIR [options] -- /guest/program [args]")
 		os.Exit(2)
 	}

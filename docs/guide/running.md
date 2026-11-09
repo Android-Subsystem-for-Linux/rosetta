@@ -110,6 +110,7 @@ tests/build/runsc --device "$DEVICE_SERIAL" state demo
 tests/build/runsc --device "$DEVICE_SERIAL" exec demo -- /bin/ls /
 tests/build/runsc --device "$DEVICE_SERIAL" pause demo
 tests/build/runsc --device "$DEVICE_SERIAL" resume demo
+tests/build/runsc --device "$DEVICE_SERIAL" checkpoint --leave-running --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
 tests/build/runsc --device "$DEVICE_SERIAL" kill demo TERM
 ```
 
@@ -119,6 +120,8 @@ tests/build/runsc --device "$DEVICE_SERIAL" kill demo TERM
 | `exec <ID> -- <命令>…` | 在仍运行的容器里启动另一进程 |
 | `kill [--all] <ID> [信号]` | 发送信号，缺省为 TERM；使用 Linux 信号名称或编号 |
 | `state` / `pause` / `resume` | 查询状态、暂停、恢复 |
+| `checkpoint --image-path <Android 目录> [--leave-running] <ID>` | 把运行中的容器保存成镜像；缺省时容器随后退出 |
+| `restore [--bundle <目录>] --image-path <Android 目录> <ID>` | 从镜像恢复并像 `run` 一样等待结束，见 [checkpoint 与 restore](../runtime/checkpoint.md) |
 | `delete <ID>` / `list` | 删除管理记录或枚举容器 |
 
 本项目的 CLI 提供上述子集；未实现的上游选项会明确报错，见[CLI 契约](../ipc/runsc-grpc.md#命令与路径)。

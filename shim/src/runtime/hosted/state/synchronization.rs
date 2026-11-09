@@ -34,7 +34,11 @@ impl State {
         if !write {
             return Ok(None);
         }
-        let address = fault.address();
+        self.code_write_page(fault.address())
+    }
+
+    /// 原生 store 与 bridge 恢复都可能写入同一个受监视页。
+    pub(super) fn code_write_page(&self, address: u64) -> io::Result<Option<u64>> {
         let mut space = self.space.lock().expect("hosted address space poisoned");
         if !space.unwatch_code(address)? {
             return Ok(None);

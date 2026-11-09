@@ -52,7 +52,7 @@ Sentry 维护映射资源与确认状态；executor 维护关联和实际 FD。�
 
 当前 root/bind 的 appfs 装配没有启用 overlayfs_stale_read，沿上游的默认文件一致性假设，不改变挂载选项。该选项处理的是**宿主 overlayfs 只读旧句柄与新句柄内容可能不同**，与 guest 是否存在 overlay 挂载不同。
 
-活连接不执行 checkpoint/restore 或替换 Kernel。未来若引入上述选项、原地换成无关文件的来源或新的设备映射语义，须单独 review 来源适配；当前方案不声称覆盖未接入的语义，也不自行添加 fallback。
+活连接不跨 checkpoint/restore 存续：保存前内核撤销指向宿主文件和 `/dev/shim` memfd 的映射，恢复的地址空间由新 executor 承载，经本协议重新取得映射 FD（见 [checkpoint 与 restore](../runtime/checkpoint.md)）。未来若引入上述选项、原地换成无关文件的来源或新的设备映射语义，须单独 review 来源适配；当前方案不声称覆盖未接入的语义，也不自行添加 fallback。
 
 ## FilesUpdated 参数
 

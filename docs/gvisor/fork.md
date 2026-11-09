@@ -51,9 +51,10 @@ flowchart LR
    tools/systrap-sync.sh diff | less   # 复核 hosted 偏离没有扩大
    ```
 
-4. 更新 `tests/upstream/fetch_build.sh` 里的 release tag 与 commit,重新构建测试件。
-5. 编译 `core`(`GOOS=android GOARCH=arm64`,默认与 `rosetta_mobile_assets` 两种标签),跑完整 baseline，用 compare.py 与上一轮逐 target/shard/body 对照。
-6. 子模块指针、systrap 副本与测试件版本放在同一个主仓提交里；旧分支在子模块里保留为 `backup/*`。
+4. 把 `tools/stateify/go.mod` 的 gVisor 版本改为新 release 对应的 master 提交,运行 `python3 tools/stateify/generate.py` 重新生成树外包的保存代码；生成器的输出格式必须与新 `pkg/state` 一致。
+5. 更新 `tests/upstream/fetch_build.sh` 里的 release tag 与 commit,重新构建测试件。
+6. 编译 `core`(`GOOS=android GOARCH=arm64`,默认与 `rosetta_mobile_assets` 两种标签),跑完整 baseline，用 compare.py 与上一轮逐 target/shard/body 对照。
+7. 子模块指针、systrap 副本、生成器版本与测试件版本放在同一个主仓提交里；旧分支在子模块里保留为 `backup/*`。
 
 ## 规则
 

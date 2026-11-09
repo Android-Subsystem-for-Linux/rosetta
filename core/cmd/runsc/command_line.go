@@ -18,6 +18,8 @@ const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
 命令:
   run [--bundle <目录>] <容器 ID>
   exec <容器 ID> [--] <命令> [参数...]
+  checkpoint --image-path <Android 目录> [--leave-running] <容器 ID>
+  restore [--bundle <目录>] --image-path <Android 目录> <容器 ID>
   kill [--all] <容器 ID> [信号]
   state | delete | pause | resume <容器 ID>
   list
@@ -61,6 +63,10 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 	switch name {
 	case "run":
 		return c.parseRun(args)
+	case "checkpoint":
+		return c.parseCheckpoint(args)
+	case "restore":
+		return c.parseRestore(args)
 	case "exec":
 		return c.parseExec(args)
 	case "kill":
@@ -91,22 +97,92 @@ func (c *commandLine) parseFlags(flags *flag.FlagSet, args []string, usage strin
 
 func (c *commandLine) parseRun(args []string) (*runscpb.Start, error) {
 	flags := flag.NewFlagSet("runsc run", flag.ContinueOnError)
-	bundle := flags.String("bundle", ".", "Mac 上包含 config.json 的 bundle `目录`")
+	bundle := c.bundleFlag(flags)
 	args, err := c.parseFlags(flags, args, "runsc [全局选项] run [--bundle <目录>] <容器 ID>")
 	if err != nil {
 		return nil, err
 	}
-	if len(args) != 1 || args[0] == "" {
-		return nil, fmt.Errorf("runsc run: 需要一个容器 ID，收到 %q", args)
-	}
-	path := filepath.Join(*bundle, "config.json")
-	spec, err := os.ReadFile(path)
+	id, err := c.containerID("run", args)
 	if err != nil {
-		return nil, fmt.Errorf("runsc run: 读取配置 %q: %w", path, err)
+		return nil, err
+	}
+	spec, err := c.readSpec("run", *bundle)
+	if err != nil {
+		return nil, err
 	}
 	return &runscpb.Start{Command: &runscpb.Start_Run{Run: &runscpb.Run{
-		ContainerId: args[0], SpecJson: string(spec),
+		ContainerId: id, SpecJson: spec,
 	}}}, nil
+}
+
+func (c *commandLine) parseCheckpoint(args []string) (*runscpb.Start, error) {
+	flags := flag.NewFlagSet("runsc checkpoint", flag.ContinueOnError)
+	image := c.imagePathFlag(flags)
+	leaveRunning := flags.Bool("leave-running", false, "保存后容器继续运行；缺省时容器随后退出")
+	args, err := c.parseFlags(flags, args, "runsc [全局选项] checkpoint --image-path <Android 目录> [--leave-running] <容器 ID>")
+	if err != nil {
+		return nil, err
+	}
+	id, err := c.containerID("checkpoint", args)
+	if err != nil {
+		return nil, err
+	}
+	if *image == "" {
+		return nil, errors.New("runsc checkpoint: 缺 --image-path")
+	}
+	return &runscpb.Start{Command: &runscpb.Start_Checkpoint{Checkpoint: &runscpb.Checkpoint{
+		ContainerId: id, ImagePath: *image, LeaveRunning: *leaveRunning,
+	}}}, nil
+}
+
+func (c *commandLine) parseRestore(args []string) (*runscpb.Start, error) {
+	flags := flag.NewFlagSet("runsc restore", flag.ContinueOnError)
+	bundle := c.bundleFlag(flags)
+	image := c.imagePathFlag(flags)
+	args, err := c.parseFlags(flags, args, "runsc [全局选项] restore [--bundle <目录>] --image-path <Android 目录> <容器 ID>")
+	if err != nil {
+		return nil, err
+	}
+	id, err := c.containerID("restore", args)
+	if err != nil {
+		return nil, err
+	}
+	if *image == "" {
+		return nil, errors.New("runsc restore: 缺 --image-path")
+	}
+	spec, err := c.readSpec("restore", *bundle)
+	if err != nil {
+		return nil, err
+	}
+	return &runscpb.Start{Command: &runscpb.Start_Restore{Restore: &runscpb.Restore{
+		ContainerId: id, SpecJson: spec, ImagePath: *image,
+	}}}, nil
+}
+
+func (c *commandLine) bundleFlag(flags *flag.FlagSet) *string {
+	return flags.String("bundle", ".", "Mac 上包含 config.json 的 bundle `目录`")
+}
+
+// The image path names an Android directory, like OCI root.path; the CLI does
+// not interpret it.
+func (c *commandLine) imagePathFlag(flags *flag.FlagSet) *string {
+	return flags.String("image-path", "", "Android 上保存 checkpoint 镜像的绝对路径`目录`")
+}
+
+func (c *commandLine) containerID(name string, args []string) (string, error) {
+	if len(args) != 1 || args[0] == "" {
+		return "", fmt.Errorf("runsc %s: 需要一个容器 ID，收到 %q", name, args)
+	}
+	return args[0], nil
+}
+
+func (c *commandLine) readSpec(name, bundle string) (string, error) {
+	path := filepath.Join(bundle, "config.json")
+	spec, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("runsc %s: 读取配置 %q: %w", name, path, err)
+	}
+	return string(spec), nil
 }
 
 func (c *commandLine) parseExec(args []string) (*runscpb.Start, error) {

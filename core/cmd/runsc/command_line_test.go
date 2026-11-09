@@ -63,6 +63,37 @@ func TestExecPreservesGuestOptionsAndEmptyArguments(t *testing.T) {
 	}
 }
 
+func TestCheckpointAndRestoreOptions(t *testing.T) {
+	bundle := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bundle, "config.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const image = "/data/user/0/com.example/files/checkpoints/c"
+	for _, test := range []struct {
+		name  string
+		args  []string
+		leave bool
+	}{
+		{"default", []string{"checkpoint", "--image-path", image, "c"}, false},
+		{"leave_running", []string{"checkpoint", "--image-path=" + image, "--leave-running", "c"}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			command := commandLine{output: io.Discard}
+			start, err := command.parse(test.args)
+			checkpoint := start.GetCheckpoint()
+			if err != nil || checkpoint.GetContainerId() != "c" || checkpoint.GetImagePath() != image || checkpoint.GetLeaveRunning() != test.leave {
+				t.Fatalf("checkpoint=%v error=%v", checkpoint, err)
+			}
+		})
+	}
+	command := commandLine{output: io.Discard}
+	start, err := command.parse([]string{"restore", "--bundle", bundle, "--image-path", image, "c"})
+	restore := start.GetRestore()
+	if err != nil || restore.GetContainerId() != "c" || restore.GetImagePath() != image || restore.GetSpecJson() != "{}" {
+		t.Fatalf("restore=%v error=%v", restore, err)
+	}
+}
+
 func TestKillOptionsAndLinuxSignals(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -93,6 +124,7 @@ func TestHelpDoesNotReadBundle(t *testing.T) {
 		{"--device", "phone", "help", "exec"},
 		{"kill", "--help"}, {"list", "--help"}, {"state", "--help"},
 		{"delete", "--help"}, {"pause", "--help"}, {"resume", "--help"},
+		{"checkpoint", "--help"}, {"restore", "--bundle", "/does-not-exist", "--help"},
 	} {
 		var output bytes.Buffer
 		command := commandLine{output: &output}
@@ -138,6 +170,12 @@ func TestUsageErrorsAreReportedLocally(t *testing.T) {
 		{"invalid_signal", []string{"kill", "c", "NOPE"}},
 		{"invalid_all", []string{"kill", "--all=invalid", "c"}},
 		{"late_all", []string{"kill", "c", "--all"}},
+		{"missing_checkpoint_image", []string{"checkpoint", "c"}},
+		{"missing_checkpoint_id", []string{"checkpoint", "--image-path", "/data/c"}},
+		{"late_leave_running", []string{"checkpoint", "--image-path", "/data/c", "c", "--leave-running"}},
+		{"missing_restore_image", []string{"restore", "c"}},
+		{"missing_restore_bundle", []string{"restore", "--bundle", "/does-not-exist", "--image-path", "/data/c", "c"}},
+		{"extra_restore_argument", []string{"restore", "--image-path", "/data/c", "c", "extra"}},
 		{"extra_help_argument", []string{"help", "run", "exec"}},
 		{"unknown_help_topic", []string{"help", "--device=phone"}},
 	} {

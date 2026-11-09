@@ -8,6 +8,8 @@ import (
 
 // Device registers /dev/ntsync in one Kernel's VFS. Each open creates a distinct
 // synchronization instance; dup and fork retain the original instance.
+//
+// +stateify savable
 type Device struct{}
 
 var _ vfs.Device = Device{}

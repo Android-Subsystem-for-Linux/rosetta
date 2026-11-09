@@ -1,7 +1,8 @@
 //! 宿主 ABI 与固定寄存器契约；偏移从 Rust 布局生成。
 use crate::{
     execution::{
-        EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionRegisters,
+        EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionFloatingPoint,
+        ExecutionRegisters, ExecutionSegments, ExecutionStateView,
     },
     source::Isa,
     state::{ExecutionBridgeRecord, ExecutionCall, Frame, JumpLayout, NativeControl},
@@ -42,6 +43,11 @@ record_segments = const core::mem::offset_of!(ExecutionBridgeRecord, segments),
 record_gpr = const core::mem::offset_of!(ExecutionBridgeRecord, gpr),
 record_call = const core::mem::offset_of!(ExecutionBridgeRecord, call),
 record_floating = const core::mem::offset_of!(ExecutionBridgeRecord, floating),
+registers_size = const core::mem::size_of::<ExecutionRegisters>(),
+segments_size = const core::mem::size_of::<ExecutionSegments>(),
+floating_size = const core::mem::size_of::<ExecutionFloatingPoint>(),
+view_segments = const core::mem::offset_of!(ExecutionStateView, segments),
+view_floating = const core::mem::offset_of!(ExecutionStateView, floating_point),
 registers_gpr = const core::mem::offset_of!(ExecutionRegisters, gpr),
 registers_pc = const core::mem::offset_of!(ExecutionRegisters, pc),
 slot_bits = const EXECUTION_BRIDGE_SLOTS.trailing_zeros(), slot_mask = const EXECUTION_BRIDGE_SLOTS - 1,
@@ -53,6 +59,9 @@ x64_leaf_shift = const JumpLayout::leaf_shift(Isa::X64), x64_leaf_bits = const J
 // bridge 汇编以 xzr 写出 Fallthrough；记录首尾两次读取覆盖整块；外层调用按 17 对加 1 个字搬运。
 const _: () = assert!(crate::ir::ExitKind::Fallthrough.encode(0) == 0);
 const _: () = assert!(ExecutionBridgeRecord::SIZE <= 4096);
+const _: () = assert!(core::mem::size_of::<ExecutionRegisters>() <= 4096);
+const _: () = assert!(core::mem::size_of::<ExecutionSegments>() <= 4096);
+const _: () = assert!(core::mem::size_of::<ExecutionFloatingPoint>() <= 4096);
 const _: () = assert!(core::mem::size_of::<ExecutionCall>() == 280);
 const _: () = assert!(core::mem::size_of::<ExecutionBridge>() == 24);
 // ExecutionCall 的首字段是 state.registers：bridge 以它判断外层调用是否仍在 Frame。

@@ -401,6 +401,28 @@ class SupervisorCoordinator(
                 )
             }
         }
+        override fun restore(imagePath: String, stdio: Array<ParcelFileDescriptor?>) =
+            withStdio(stdio) {
+                fromBinder {
+                    val active = liveOwner()
+                    workers.call(active, sentryFactory) { it.restore(imagePath, stdio) }
+                    changed(
+                        containerDao.state(
+                            id,
+                            active,
+                            listOf(ContainerInfo.STATE_CREATED),
+                            ContainerInfo.STATE_RUNNING,
+                            0,
+                        ),
+                    )
+                }
+            }
+
+        // A checkpoint without leaveRunning ends init; the exit takes the
+        // ordinary containerExited path, so no state changes here.
+        override fun checkpoint(imagePath: String, leaveRunning: Boolean) = fromBinder {
+            workers.call(liveOwner(), sentryFactory) { it.checkpoint(imagePath, leaveRunning) }
+        }
         override fun pause() = fromBinder {
             val active = liveOwner()
             workers.call(active, sentryFactory) { it.pause() }

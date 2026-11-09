@@ -14,6 +14,9 @@ import (
 	"gvisor.dev/gvisor/pkg/sync"
 )
 
+// dentry implements vfs.DentryImpl.
+//
+// +stateify savable
 type dentry struct {
 	vfsd vfs.Dentry
 

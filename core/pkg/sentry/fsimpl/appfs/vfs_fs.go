@@ -96,11 +96,12 @@ func SetDentryCacheSize(size int) {
 var globalDentryCache *dentryCache
 
 // FilesystemType constructs appfs mounts and owns their shared host state.
-// FilesystemType implements vfs.FilesystemType.
+// FilesystemType implements vfs.FilesystemType. The host state is a process
+// resource; a restore opens it again (see WithRestore).
 //
 // +stateify savable
 type FilesystemType struct {
-	backend *hostFS
+	backend *hostFS `state:"nosave"`
 }
 
 // filesystem implements vfs.FilesystemImpl.
@@ -117,8 +118,13 @@ type filesystem struct {
 	opts filesystemOptions
 
 	// Host special-file policies are immutable.
-	hostUDS  config.HostUDS  `state:"nosave"`
-	hostFIFO config.HostFifo `state:"nosave"`
+	hostUDS  config.HostUDS
+	hostFIFO config.HostFifo
+
+	// source and readonly locate the pinned host root; a restore resolves them
+	// again. Both are immutable.
+	source   string
+	readonly bool
 
 	// clock is a realtime clock used to set timestamps in file operations.
 	clock ktime.Clock
@@ -172,7 +178,12 @@ type filesystem struct {
 	// using atomic memory operations.
 	lastIno atomicbitops.Uint64
 
+	// savedDentryRW records open read/write handles during save/restore.
+	savedDentryRW map[*dentry]savedDentryRW
+
+	// savedDeletedOpenDentries records deleted dentries that are saved during
 	// save/restore. These are still accessible via open application FDs.
+	savedDeletedOpenDentries map[*dentry]struct{}
 
 	// released is nonzero once filesystem.Release has been called.
 	released atomicbitops.Int32
@@ -375,7 +386,3 @@ func inoKeyFromUnixStatx(stat *unix.Statx_t) inoKey {
 		devMajor: stat.Dev_major,
 	}
 }
-
-// inode represents a filesystem object.
-//
-// +stateify savable

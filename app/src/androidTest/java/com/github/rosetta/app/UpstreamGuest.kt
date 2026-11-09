@@ -66,15 +66,23 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
             .put("container_id", containerId).put("timings_seconds", JSONObject(timings))
     }
 
+    /**
+     * [launch] hands stdio to the created container (start by default);
+     * [onStarted] runs while the guest executes, before its exit is awaited.
+     */
     suspend fun run(
         spec: JSONObject,
         directory: File,
         deadline: Long,
         input: ParcelFileDescriptor? = null,
+        launch: (IContainer, Array<ParcelFileDescriptor>) -> Unit = { container, stdio ->
+            container.start(stdio)
+        },
+        onStarted: suspend (IContainer) -> Unit = {},
     ): Result = coroutineScope {
         directory.mkdirs()
         File(directory, "config.json").writeText(spec.toString(2))
-        Execution(spec, directory, deadline, input, this).run()
+        Execution(spec, directory, deadline, input, launch, onStarted, this).run()
     }
 
     private inner class Execution(
@@ -82,6 +90,8 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
         directory: File,
         private val deadline: Long,
         private val input: ParcelFileDescriptor?,
+        private val launch: (IContainer, Array<ParcelFileDescriptor>) -> Unit,
+        private val onStarted: suspend (IContainer) -> Unit,
         scope: CoroutineScope,
     ) {
         private val output = Output(directory, scope)
@@ -103,6 +113,7 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
             try {
                 withTimeout(remaining(deadline)) {
                     start()
+                    onStarted(checkNotNull(container))
                     val waiting = System.nanoTime()
                     rc = select {
                         exited.onAwait { it }
@@ -142,7 +153,7 @@ internal class UpstreamGuest(val supervisor: ISupervisor) {
                 File("/dev/null"),
                 ParcelFileDescriptor.MODE_READ_ONLY,
             )
-            stdin.use { created.start(arrayOf(it, output.stdout[1], output.stderr[1])) }
+            stdin.use { launch(created, arrayOf(it, output.stdout[1], output.stderr[1])) }
             output.closeWriters()
             timings["start"] = secondsSince(stage)
         }

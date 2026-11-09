@@ -96,5 +96,6 @@ debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时�
 | `core/api/` | 顶层 proto 的 Go Protobuf/gRPC 绑定，供普通 `go build` 使用 |
 | `shim/abi/hosted_arm64.rs` | systrap 的 Go ABI 布局常量，由 `shim/tools/abi/generate.py` 生成 |
 | `core/pkg/sentry/extensions/shim/abi_generated.go` | `/dev/shim` 执行接口的尺寸、偏移与常量，由 `shim/tools/xta64-bindings go` 生成 |
+| 树外 Sentry 包的 `*_state_autogen.go` | checkpoint/restore 的保存代码，由 `python3 tools/stateify/generate.py` 按 gVisor `go_library` 的分组规则生成；生成器固定在 `tools/stateify/go.mod` 的分支基线 |
 
 `shim/abi/execution.rs` 是 `/dev/shim` 执行接口的契约源，C 头文件在构建时由它生成，不能把它误当成上述生成绑定。其余常规构建输出位于各模块 `build/`、Cargo `target/` 等构建目录；生成代码不手改。入口见[Protobuf 生成](protobuf.md)与 [shim 工具](../../shim/tools/README.md)。

@@ -39,7 +39,7 @@ flowchart LR
 
 ## 命令与路径
 
-公开命令保留现有标准子集：`run / exec / kill / state / delete / pause / resume / list`。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
+公开命令是上游 runsc 的子集：`run / exec / kill / state / delete / pause / resume / checkpoint / restore / list`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
 参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。本项目增加 `--device` 选择 Android 设备：
 
@@ -47,6 +47,8 @@ flowchart LR
 runsc --device emulator-5554 run --bundle ./bundle demo
 runsc --device emulator-5554 exec demo -- /bin/ls -l /
 runsc --device emulator-5554 kill --all demo TERM
+runsc --device emulator-5554 checkpoint --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
+runsc --device emulator-5554 restore --bundle ./bundle --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
 runsc --device emulator-5554 list
 runsc help run
 ```
@@ -58,6 +60,7 @@ runsc help run
 | 设备固定 | 第一次 `get-serialno` 解析后固定实际序列号；reverse、attach、FGS 启动、重试和隧道清理全部使用同一设备 |
 | `run --bundle <目录>` | 子命令选项，放在容器 ID 前；默认当前 Mac 目录，读取其中的 `config.json` |
 | `kill --all` | 向容器内全部进程发送信号，默认 false；信号默认 TERM |
+| `checkpoint --image-path <目录>` / `restore --image-path <目录>` | 必填的子命令选项，目录是 Android 路径，CLI 不解释也不改写；`checkpoint --leave-running` 保存后保持原运行/暂停状态；`restore --bundle` 与 run 相同 |
 | 参数写法 | `--device SERIAL` / `--device=SERIAL` 等价；Go 风格的 `-device` 也可用。布尔选项可写 `--all=false` |
 | `exec` 的程序参数 | 容器 ID 后可用一个 `--` 分隔；其后的 argv 原样传递，程序自己的 `--device`、`--help` 和空参数不会被 CLI 消费 |
 | 帮助 | `--help` / `-h`、`help [命令]`、`<命令> --help` 输出到 stdout，退出 0，不连接设备 |

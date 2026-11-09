@@ -150,6 +150,24 @@ mov x16, sp
 shim_bridge_return_guarded:
 // 记录不足一页，首尾可读即整块可读。
 ldr x17, [x16, #{record_size}-8]
+// Context 往返后，公开状态页可能尚未映射（尤其是 checkpoint 恢复）。
+// 在提交 x64 前确认写回所需的页；故障交 Rust，以完整 A64 现场请求缺页。
+ldr x17, [x28, #{call}]
+cbnz x17, 5f
+.macro shim_bridge_resident pointer, size
+ldr x17, [x16, #\pointer]
+add x17, x27, x17
+ldrb w16, [x17]
+strb w16, [x17]
+ldrb w16, [x17, #\size-1]
+strb w16, [x17, #\size-1]
+mov x16, sp
+.endm
+shim_bridge_resident {record_call}, {registers_size}
+shim_bridge_resident {record_call}+{view_segments}, {segments_size}
+shim_bridge_resident {record_call}+{view_floating}, {floating_size}
+.purgem shim_bridge_resident
+5:
 ldr x17, [x16, #{record_rip}]
 .global shim_bridge_return_guarded_end
 .hidden shim_bridge_return_guarded_end

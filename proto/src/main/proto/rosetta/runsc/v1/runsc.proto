@@ -18,6 +18,8 @@ message Start {
     ContainerRef pause = 6;
     ContainerRef resume = 7;
     ListContainers list_containers = 8;
+    Checkpoint checkpoint = 9;
+    Restore restore = 10;
   }
 }
 
@@ -38,6 +40,22 @@ message Kill {
   string container_id = 1;
   int32 signal = 2;
   bool all = 3;
+}
+
+// checkpoint:把运行中的容器内核保存到 Android 上的 image_path 目录。
+// leave_running 为 false 时,镜像落盘后容器内全部进程以 0 退出。
+message Checkpoint {
+  string container_id = 1;
+  string image_path = 2;
+  bool leave_running = 3;
+}
+
+// restore:按 spec_json 从 image_path 的 checkpoint 创建并恢复容器,等待 init
+// 退出后删除。spec_json 的 root 与 mounts 必须与 checkpoint 时相同。
+message Restore {
+  string container_id = 1;
+  string spec_json = 2;
+  string image_path = 3;
 }
 
 message ContainerRef {

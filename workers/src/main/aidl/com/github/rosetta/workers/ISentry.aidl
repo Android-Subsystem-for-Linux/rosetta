@@ -13,6 +13,8 @@ interface ISentry {
     void start(in ParcelFileDescriptor[] stdio);
     void pause();
     void resume();
+    void checkpoint(String imagePath, boolean leaveRunning);
+    void restore(String imagePath, in ParcelFileDescriptor[] stdio);
     void signal(int signo, boolean all);
     oneway void stop();
     SentryState state();

@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     execution::{EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionBridgeCache},
-    runtime::gate::Gate,
+    runtime::gate::{BridgeFault, Gate},
 };
 use dynasmrt::{DynasmApi, VecAssembler, aarch64::Aarch64Relocation, dynasm};
 
@@ -151,6 +151,93 @@ impl Bridge {
         };
         assert_eq!(fault.signal(), libc::SIGTRAP);
     }
+
+    fn sentry_frame(state: &Frame) -> Frame {
+        let mut sentry = Frame::new(Isa::A64);
+        sentry.gpr = state.gpr;
+        sentry.sp = state.sp;
+        sentry.flags = state.flags;
+        sentry.tls = state.tls;
+        sentry.q = state.q;
+        sentry.fpcr = state.fpcr;
+        sentry.fpsr = state.fpsr;
+        sentry.window_size = state.window_size;
+        sentry
+    }
+
+    fn relocate_state(fixture: &mut Fixture) -> ExecutionStateView {
+        let view = ExecutionStateView {
+            registers: 0xa000 - 64,
+            segments: 0xc000 - 8,
+            floating_point: 0xe000 - 8,
+        };
+        Call::writable(fixture, 0x9000, 6 * PAGE);
+        for (from, to, size) in [
+            (REGISTERS, view.registers, size_of::<ExecutionRegisters>()),
+            (SEGMENTS, view.segments, size_of::<ExecutionSegments>()),
+            (
+                FLOATING,
+                view.floating_point,
+                size_of::<ExecutionFloatingPoint>(),
+            ),
+        ] {
+            let mut bytes = vec![0; size];
+            assert_eq!(
+                rustix::io::pread(&fixture.file, &mut bytes, from).unwrap(),
+                size
+            );
+            Call::write(fixture, to, &bytes);
+        }
+        Call::write(fixture, VIEW, view.as_bytes());
+        view
+    }
+
+    fn missing_state_page(address: u64, protection: i32) {
+        let mut fixture = Fixture::with_capacity(2 * CAPACITY);
+        let (entry, caller) = Self::prepare(&mut fixture, true, &[Self::ADD_X0_X0_X1, SVC, RET]);
+        let resume = fixture.publish(Self::TARGET + 8, &[RET]);
+        let return_entry = Call::publish_entry(&mut fixture, EXECUTION_RETURN, Self::CACHE);
+        let view = Self::relocate_state(&mut fixture);
+        let mut state = caller.clone();
+        assert_eq!(
+            fixture.execute(&entry, &mut state),
+            Stop::Boundary(ExitKind::Syscall)
+        );
+        // SAFETY: 夹具独占仍存活的窗口，当前线程的信号处置已安装。
+        unsafe { Gate::park(&mut state) }.unwrap();
+        let mut sentry = Self::sentry_frame(&state);
+        // SAFETY: 上次原生执行已结束，映射变更只影响本夹具的公开状态页。
+        unsafe { fixture.space.protect(address, PAGE, protection) }.unwrap();
+        assert_eq!(
+            fixture.execute(&resume, &mut sentry),
+            Stop::Boundary(ExitKind::ExecutionReturn)
+        );
+        assert_eq!(
+            (sentry.isa(), sentry.pc),
+            (Isa::A64, IMAGE + EXECUTION_RETURN as u64)
+        );
+        assert_eq!(sentry.gpr, state.gpr);
+        assert_eq!(sentry.sp, state.sp);
+        // SAFETY: 同上，故障应在提交 ISA 切换之前返回。
+        let error = unsafe { Gate::bridge_return(&mut sentry) }.unwrap_err();
+        let fault = error
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<BridgeFault>()
+            .unwrap();
+        assert_eq!((fault.address, fault.write), (address, true));
+        assert_eq!(sentry.isa(), Isa::A64);
+        assert_eq!(sentry.gpr, state.gpr);
+        Call::writable(&mut fixture, address, PAGE);
+        Self::execute(&mut fixture, &return_entry, &mut sentry);
+        assert_eq!(
+            (sentry.pc, sentry.gpr[0]),
+            (Self::STOP, ExecutionExit::Syscall as u64)
+        );
+        let registers: ExecutionRegisters = Call::read(&fixture, view.registers);
+        assert_eq!((registers.gpr[0], registers.pc), (42, CALLEE + 3));
+        assert_eq!(sentry.gpr[19..30], caller.gpr[19..30]);
+    }
 }
 
 #[test]
@@ -245,17 +332,31 @@ fn outer_call_parked_before_a_sentry_round_trip_returns_from_the_record() {
     // SAFETY: 测试执行线程已安装信号处置，窗口随 fixture 存活。
     unsafe { Gate::park(&mut state) }.unwrap();
     assert_eq!(state.execution.state.registers, 0);
-    let mut sentry = Frame::new(Isa::A64);
-    sentry.gpr = state.gpr;
-    sentry.sp = state.sp;
-    sentry.flags = state.flags;
-    sentry.tls = state.tls;
-    sentry.q = state.q;
-    sentry.fpcr = state.fpcr;
-    sentry.fpsr = state.fpsr;
-    sentry.window_size = state.window_size;
+    let mut sentry = Bridge::sentry_frame(&state);
     Bridge::execute(&mut fixture, &resume, &mut sentry);
     Bridge::returned(&fixture, &sentry, &caller, 42);
     drop(fixture);
+    Fixture::complete();
+}
+
+#[test]
+fn parked_bridge_retries_missing_or_read_only_state_pages_before_switching_isa() {
+    let name = format!(
+        "{}::parked_bridge_retries_missing_or_read_only_state_pages_before_switching_isa",
+        module_path!().split_once("::native::").unwrap().1
+    );
+    if Fixture::child(&name) {
+        return;
+    }
+    for (region, address) in [
+        ("registers", 0xa000),
+        ("segments", 0xc000),
+        ("floating point", 0xe000),
+    ] {
+        for protection in [libc::PROT_NONE, libc::PROT_READ] {
+            eprintln!("bridge state region={region} page={address:#x} protection={protection}");
+            Bridge::missing_state_page(address, protection);
+        }
+    }
     Fixture::complete();
 }

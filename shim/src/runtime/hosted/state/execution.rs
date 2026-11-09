@@ -2,15 +2,22 @@ use super::*;
 use crate::{
     execution::{ExecutionEvent, ExecutionExit},
     ir::ExitKind,
-    runtime::{gate::Gate, signal::Fault as ExecutionFault},
+    runtime::{
+        gate::{BridgeFault, Gate},
+        signal::Fault as ExecutionFault,
+    },
     state::Frame,
 };
 
 impl State {
-    pub(super) fn execution_transition(&self, frame: &mut Frame, kind: ExitKind) -> io::Result<()> {
+    pub(super) fn execution_transition(
+        &self,
+        frame: &mut Frame,
+        kind: ExitKind,
+    ) -> io::Result<Option<ExecutionFault>> {
         // SAFETY: Hosted 只在已安装信号处置的执行线程上处理出口；Frame 窗口来自
         // 本 State 的地址空间。
-        unsafe {
+        let result = unsafe {
             match kind {
                 ExitKind::ExecutionEnter => Gate::enter(frame),
                 ExitKind::ExecutionReturn => Gate::bridge_return(frame),
@@ -18,6 +25,42 @@ impl State {
                     "invalid execution transition {kind:?}"
                 ))),
             }
+        };
+        match result {
+            Ok(()) => Ok(None),
+            Err(error) if kind == ExitKind::ExecutionReturn => {
+                let Some(access) = error
+                    .get_ref()
+                    .and_then(|cause| cause.downcast_ref::<BridgeFault>())
+                else {
+                    return Err(error);
+                };
+                if access.write && self.code_write_page(access.address)?.is_some() {
+                    return Ok(None);
+                }
+                let permission = self
+                    .space
+                    .lock()
+                    .expect("hosted address space poisoned")
+                    .mapping(access.address)?
+                    .is_some();
+                let code = if permission {
+                    linux_raw_sys::general::SEGV_ACCERR
+                } else {
+                    linux_raw_sys::general::SEGV_MAPERR
+                };
+                let mut fault =
+                    ExecutionFault::software(libc::SIGSEGV, code as i32, access.address);
+                // 虚拟数据异常让 Sentry 建立普通映射，返回点与 A64 寄存器保持不变。
+                fault.syndrome = Some(
+                    (0x24 << 26)
+                        | (1 << 25)
+                        | (u64::from(access.write) << 6)
+                        | if permission { 0xf } else { 0x7 },
+                );
+                Ok(Some(fault))
+            }
+            Err(error) => Err(error),
         }
     }
 

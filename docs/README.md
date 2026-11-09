@@ -32,6 +32,7 @@ flowchart TB
 | [运行资源](runtime/assets.md) | APK assets 怎样进入 guest？ |
 | [内存文件](runtime/memory.md) | memfd、代码内存怎样创建和释放？ |
 | [NT 同步设备](runtime/ntsync.md) | `/dev/ntsync` 的等待与对象语义是什么？ |
+| [checkpoint 与 restore](runtime/checkpoint.md) | 容器怎样保存成镜像并在新 sentry 里继续运行？ |
 
 ## 进程与接口
 

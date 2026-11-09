@@ -94,10 +94,12 @@ sequenceDiagram
 | 登记 | xta64 在 INT3 慢路径首次遇到 bridge 时，按 Box64 ARM64 的 `isSimpleWrapper` 清单判断 wrapper，可直接调用的登记“INT3 地址 → 目标函数 → bridge 的 RET”。清单两千多项按地址排序后二分查找：不能登记的 bridge 每次调用都经过这里。xta64 不构建 dynarec，Box64 CMake 不定义 `ARM64`，清单由 `xta64-bindings wrappers` 按 wrapper.c 的实际编译命令加 `-DARM64` 预处理得到。调用日志打开时不登记，与 Box64 相同；卸载库的 `FreeBridge` 先清空缓存 |
 | 调用 | 记录（544 字节，`ExecutionBridgeRecord`）放在调用方 SP 之下，保存 SysV 被调用方保存的 GPR（RBX、RSP、RBP、R12–R15）、RFLAGS、FPCR/FPSR 与 FS/GS。SysV 的 XMM/YMM 全部由调用方保存，记录不保存向量寄存器。与 `call_n` 相同把 RSP/RBP/RIP 写回公开寄存器，回调经 `RunFunctionWithEmu` 使用它们 |
 | A64 期间 | A64 x19–x22 按 AAPCS64 由被调用方保持，正是 x64 的延迟标志记录。外层调用（`Frame.execution` 与 x87/MXCSR）留在 Frame，A64 Frame 的 `execution.state.registers` 非零即表示它仍在；只有它即将丢失时才存入记录：Context 交回 Sentry（Sentry 只保留 A64 架构现场）之前，或嵌套回调的 enter 之前（`Gate::park`） |
-| 返回 | 从记录恢复 x64，RAX/RDX 取 x0/x1，RCX、RSI、RDI、R8–R11 与 `call_n` 相同保持 A64 返回时的值；外层调用已离开 Frame 时才从记录搬回 |
-| 回退 | 提交前任何条件不满足（缓存未命中、DIT 入场）或 guarded 段内的 SEGV/BUS，都按原 INT3 出口交给 gate；返回点有暂存 IC 行或记录不可读时回 Rust，由 `Gate::bridge_return` 以同一记录完成 |
+| 返回 | 从记录恢复 x64，RAX/RDX 取 x0/x1，RCX、RSI、RDI、R8–R11 与 `call_n` 相同保持 A64 返回时的值；外层调用已离开 Frame 时，先触及三段公开状态的首尾页并写回原字节，确认能写回状态后才从记录搬回 |
+| 回退 | 提交前任何条件不满足（缓存未命中、DIT 入场）或 guarded 段内的 SEGV/BUS，都按原 INT3 出口交给 gate；返回点有暂存 IC 行、记录不可读或公开状态页不可写时回 Rust。`Gate::bridge_return` 在改变 ISA 前定位缺页，保留 A64 返回点和寄存器，由现有 Sentry 缺页路径建立映射后重试；代码写保护仍由执行端解除 |
 | 控制通知 | 提交到跳入目标之间只置 pending；跳转前的检查窗口内到达时以 Fallthrough 离场，现场已在新 ISA 的寄存器中 |
 
 longjmp 越过直接调用时，记录随 A64 栈帧一起被丢弃；guest 改写自己栈上的记录只影响自身。
+
+[checkpoint 恢复](../runtime/checkpoint.md)只装回内核与 guest 内存，executor 的映射仍按需建立。A64 库函数可以从保存的栈记录直接返回 x64，而无需先访问公开寄存器所在的页；因此返回时的触页必须先于 ISA 切换，否则随后任何 x64 出口都可能因无法写回公开状态而无法交回 Sentry。只在外层调用已离开 Frame 时触页，连续原生直接调用保持原路径。
 
 完整程序的当前性能见[执行成本](../results/shim.md)。

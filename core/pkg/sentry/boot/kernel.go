@@ -67,6 +67,7 @@ type Runtime struct {
 	closeMu      sync.Mutex
 	mu           sync.Mutex
 	staged       bool
+	restored     bool
 	started      bool
 	paused       bool
 	exited       bool
@@ -94,39 +95,68 @@ func newMemoryFile() (*pgalloc.MemoryFile, error) {
 	return memory, nil
 }
 
-func containerCredentials(spec *specs.Spec) (*auth.UserNamespace, *auth.Credentials, *auth.Credentials, *auth.Credentials, error) {
+// containerCredentials derives the OCI process credentials inside userNS: a
+// new root namespace when booting, or the restored kernel's root namespace.
+func containerCredentials(spec *specs.Spec, userNS *auth.UserNamespace) (root, task *auth.Credentials, err error) {
 	if spec.Linux != nil {
 		if len(spec.Linux.UIDMappings) != 0 || len(spec.Linux.GIDMappings) != 0 {
-			return nil, nil, nil, nil, fmt.Errorf("boot: Android 不支持 OCI 宿主 UID/GID 映射")
+			return nil, nil, fmt.Errorf("boot: Android 不支持 OCI 宿主 UID/GID 映射")
 		}
 		for _, ns := range spec.Linux.Namespaces {
 			if ns.Type == specs.UserNamespace {
-				return nil, nil, nil, nil, fmt.Errorf("boot: Android 不支持 OCI 宿主 user namespace")
+				return nil, nil, fmt.Errorf("boot: Android 不支持 OCI 宿主 user namespace")
 			}
 		}
 	}
-	userNS := auth.NewRootUserNamespace()
-	root := auth.NewRootCredentials(userNS)
+	root = auth.NewRootCredentials(userNS)
 	user := spec.Process.User
 	kuid := userNS.MapToKUID(auth.UID(user.UID))
 	kgid := userNS.MapToKGID(auth.GID(user.GID))
 	if !kuid.Ok() || !kgid.Ok() {
-		return nil, nil, nil, nil, fmt.Errorf("boot: OCI UID/GID 无效")
+		return nil, nil, fmt.Errorf("boot: OCI UID/GID 无效")
 	}
 	extra := make([]auth.KGID, 0, len(user.AdditionalGids))
 	for _, id := range user.AdditionalGids {
 		mapped := userNS.MapToKGID(auth.GID(id))
 		if !mapped.Ok() {
-			return nil, nil, nil, nil, fmt.Errorf("boot: OCI 附加组无效: %d", id)
+			return nil, nil, fmt.Errorf("boot: OCI 附加组无效: %d", id)
 		}
 		extra = append(extra, mapped)
 	}
 	caps, err := specutils.Capabilities(true, spec.Process.Capabilities)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("boot: OCI 能力: %w", err)
+		return nil, nil, fmt.Errorf("boot: OCI 能力: %w", err)
 	}
-	task := auth.NewUserCredentials(kuid, kgid, extra, caps, userNS)
-	return userNS, root, root, task, nil
+	return root, auth.NewUserCredentials(kuid, kgid, extra, caps, userNS), nil
+}
+
+// kernelOptions are the OCI annotations that configure kernel objects.
+type kernelOptions struct {
+	allowPacketWrite bool
+	allowSUID        bool
+	network          networkConfig
+}
+
+func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
+	var opts kernelOptions
+	var err error
+	if raw, ok := spec.Annotations["dev.gvisor.flag.allow-packet-socket-write"]; ok {
+		if opts.allowPacketWrite, err = strconv.ParseBool(raw); err != nil {
+			return opts, fmt.Errorf("boot: allow-packet-socket-write annotation: %w", err)
+		}
+	}
+	if raw, ok := spec.Annotations["dev.rosetta.network.extra-nics"]; ok {
+		opts.network.extraNICs, err = strconv.Atoi(raw)
+		if err != nil || opts.network.extraNICs < 0 {
+			return opts, fmt.Errorf("boot: extra-nics annotation must be a nonnegative integer: %q", raw)
+		}
+	}
+	if raw, ok := spec.Annotations["dev.gvisor.flag.allow-suid"]; ok {
+		if opts.allowSUID, err = strconv.ParseBool(raw); err != nil {
+			return opts, fmt.Errorf("boot: allow-suid annotation: %w", err)
+		}
+	}
+	return opts, nil
 }
 
 // New 只装配内核对象；Stage 与 Start 使用同一 Runtime 完成 OCI 生命周期。
@@ -145,36 +175,20 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	if numCPU <= 0 {
 		numCPU = runtime.NumCPU()
 	}
-	userNS, rootCreds, setupCreds, taskCreds, err := containerCredentials(spec)
+	opts, err := parseKernelOptions(spec)
 	if err != nil {
 		return nil, err
 	}
-	allowPacketWrite := false
-	if raw, ok := spec.Annotations["dev.gvisor.flag.allow-packet-socket-write"]; ok {
-		allowPacketWrite, err = strconv.ParseBool(raw)
-		if err != nil {
-			return nil, fmt.Errorf("boot: allow-packet-socket-write annotation: %w", err)
-		}
+	userNS := auth.NewRootUserNamespace()
+	rootCreds, taskCreds, err := containerCredentials(spec, userNS)
+	if err != nil {
+		return nil, err
 	}
-	extraNICs := 0
-	if raw, ok := spec.Annotations["dev.rosetta.network.extra-nics"]; ok {
-		extraNICs, err = strconv.Atoi(raw)
-		if err != nil || extraNICs < 0 {
-			return nil, fmt.Errorf("boot: extra-nics annotation must be a nonnegative integer: %q", raw)
-		}
-	}
-	stack, err := newRootNetworkNamespace(userNS, allowPacketWrite, extraNICs)
+	stack, err := newRootNetworkNamespace(userNS, opts.allowPacketWrite, opts.network.extraNICs)
 	if err != nil {
 		return nil, fmt.Errorf("boot: 网络命名空间: %w", err)
 	}
-	k := &kernel.Kernel{Platform: plat}
-	if raw, ok := spec.Annotations["dev.gvisor.flag.allow-suid"]; ok {
-		enabled, err := strconv.ParseBool(raw)
-		if err != nil {
-			return nil, fmt.Errorf("boot: allow-suid annotation: %w", err)
-		}
-		k.AllowSUID = enabled
-	}
+	k := &kernel.Kernel{Platform: plat, AllowSUID: opts.allowSUID}
 	if memory == nil {
 		memory, err = newMemoryFile()
 		if err != nil {
@@ -229,7 +243,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 		return nil, fmt.Errorf("boot: 系统二进制格式: %w", err)
 	}
 	r := &Runtime{
-		Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: setupCreds, TaskCreds: taskCreds,
+		Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: rootCreds, TaskCreds: taskCreds,
 		UserNS: userNS, resources: resources, appfs: appfsType, mountOptions: mountOptions,
 	}
 	for _, mount := range spec.Mounts {

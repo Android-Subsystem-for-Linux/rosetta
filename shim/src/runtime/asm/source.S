@@ -150,11 +150,11 @@ shim_guest_write16:
     b.hs 3b
 4:
     cbz x2, 5f
+6:
+    ldrb w3, [x1], #1
 .global shim_guest_write1
 .hidden shim_guest_write1
 shim_guest_write1:
-6:
-    ldrb w3, [x1], #1
     strb w3, [x0], #1
     subs x2, x2, #1
     b.ne 6b

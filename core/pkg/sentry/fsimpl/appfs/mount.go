@@ -29,6 +29,7 @@ type MountOptions struct {
 // PreparedMount owns one pinned host inode until GetFilesystem consumes it.
 type PreparedMount struct {
 	fs       *FilesystemType
+	source   string
 	file     *File
 	readonly bool
 	hostUDS  config.HostUDS
@@ -61,7 +62,7 @@ func (ft *FilesystemType) PrepareMount(opts MountOptions) (*PreparedMount, error
 	if err != nil {
 		return nil, fmt.Errorf("appfs: resolve mount %q: %w", opts.Source, err)
 	}
-	m := &PreparedMount{fs: ft, file: file, readonly: opts.ReadOnly, hostUDS: hostUDS, hostFIFO: hostFIFO}
+	m := &PreparedMount{fs: ft, source: opts.Source, file: file, readonly: opts.ReadOnly, hostUDS: hostUDS, hostFIFO: hostFIFO}
 	if err := m.validate(opts.RequireDirectory); err != nil {
 		m.Close()
 		return nil, err
@@ -148,6 +149,8 @@ func (ft *FilesystemType) GetFilesystem(ctx context.Context, vfsObj *vfs.Virtual
 		inodeByKey: make(map[inoKey]*inode),
 		hostUDS:    m.hostUDS,
 		hostFIFO:   m.hostFIFO,
+		source:     m.source,
+		readonly:   m.readonly,
 	}
 	if globalDentryCache != nil {
 		fs.dentryCache = globalDentryCache

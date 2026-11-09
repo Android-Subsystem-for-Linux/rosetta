@@ -16,6 +16,8 @@ case "${1:-}" in
   go)
     unformatted=$(rg --files -0 core -g '*.go' -g '!**/*_autogen_*.go' | xargs -0 gofmt -l)
     if [[ -n "$unformatted" ]]; then printf '%s\n' "$unformatted" >&2; exit 1; fi
+    # Save/restore code of out-of-tree Sentry packages must match its sources.
+    python3 tools/stateify/generate.py --check
     # golangci-lint 的版本固定在独立的 tools/golangci 模块，不进入产品依赖图。
     tool_dir="$repo/.tools/bin"
     go build -C tools/golangci -o "$tool_dir/golangci-lint" github.com/golangci/golangci-lint/v2/cmd/golangci-lint

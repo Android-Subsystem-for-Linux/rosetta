@@ -96,7 +96,11 @@ impl State {
                     Stop::Boundary(
                         kind @ (ExitKind::ExecutionEnter | ExitKind::ExecutionReturn),
                     ) => {
-                        self.execution_transition(context.frame_mut(), kind)?;
+                        if let Some(fault) = self.execution_transition(context.frame_mut(), kind)? {
+                            self.execution_park(context.frame_mut())?;
+                            context.complete(Stop::Fault(fault))?;
+                            break;
+                        }
                     }
                     Stop::Fault(fault) => {
                         if let Some(page) = self.code_write(&fault)? {

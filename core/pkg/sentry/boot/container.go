@@ -10,6 +10,7 @@ import (
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/host"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/user"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/limits"
@@ -53,7 +54,10 @@ func (r *Runtime) processLimits() (*limits.LimitSet, error) {
 	return set, nil
 }
 
-func (r *Runtime) importStdio(stdio [3]int, creds *auth.Credentials) (*kernel.FDTable, error) {
+// importStdio installs host stdio as guest FDs 0-2. restorable marks the init
+// stdio, which the restoring caller replaces under the same keys; exec stdio has
+// no caller after restore, so restore kills those processes instead.
+func (r *Runtime) importStdio(stdio [3]int, creds *auth.Credentials, restorable bool) (*kernel.FDTable, error) {
 	ctx := r.Kernel.SupervisorContext()
 	table := r.Kernel.NewFDTable()
 	for guest, source := range stdio {
@@ -69,6 +73,7 @@ func (r *Runtime) importStdio(stdio [3]int, creds *auth.Credentials) (*kernel.FD
 		file, err := host.NewFD(ctx, r.Kernel.HostMount(), owned, &host.NewFDOptions{
 			IsTTY: host.IsTTY(owned), VirtualOwner: true,
 			UID: creds.EffectiveKUID, GID: creds.EffectiveKGID,
+			Savable: true, Restorable: restorable, RestoreKey: host.MakeResourceID(r.ID, guest),
 		})
 		if err != nil {
 			_ = unix.Close(owned)
@@ -140,12 +145,12 @@ func (r *Runtime) Stage(id string, stdio [3]int) error {
 		cleanupMount()
 		return err
 	}
-	table, err := r.importStdio(stdio, r.TaskCreds)
+	r.ID = id
+	table, err := r.importStdio(stdio, r.TaskCreds, true)
 	if err != nil {
 		cleanupMount()
 		return err
 	}
-	r.ID = id
 	r.rootMount = mns
 	r.fdTable = table
 	r.limits = limitSet
@@ -160,19 +165,31 @@ func (r *Runtime) Start() (int32, error) {
 	if !r.staged || r.started || r.closed.Load() {
 		return 0, fmt.Errorf("boot: 容器未 Stage、已启动或已关闭")
 	}
+	if r.restored {
+		// The restored kernel already contains init and its descendants.
+		if err := r.Kernel.Start(); err != nil {
+			return 0, fmt.Errorf("boot: 启动恢复的 Kernel: %w", err)
+		}
+		r.started = true
+		return int32(os.Getpid()), nil
+	}
 	ctx := r.Kernel.SupervisorContext()
 	groups, err := r.initialCgroups()
 	if err != nil {
 		return 0, err
 	}
-	r.rootMount.IncRef() // CreateProcess consumes the donated reference, including on error.
 	process := r.Spec.Process
+	environment, err := user.MaybeAddExecUserHome(ctx, r.rootMount, r.TaskCreds.RealKUID, process.Env)
+	if err != nil {
+		return 0, fmt.Errorf("boot: init 的 HOME: %w", err)
+	}
+	r.rootMount.IncRef() // CreateProcess consumes the donated reference, including on error.
 	cgroupNS := r.Kernel.NewCgroupNamespace(ctx, r.Kernel.Cgroup2FS().RootCgroup(), r.UserNS)
 	defer cgroupNS.DecRef(ctx)
 	group, _, err := r.Kernel.CreateProcess(kernel.CreateProcessArgs{
 		Filename:         process.Args[0],
 		Argv:             process.Args,
-		Envv:             process.Env,
+		Envv:             environment,
 		WorkingDirectory: process.Cwd,
 		Credentials:      r.TaskCreds,
 		FDTable:          r.fdTable,
@@ -258,7 +275,7 @@ func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, 
 	if err != nil {
 		return nil, err
 	}
-	fdTable, err := r.importStdio(stdio, credentials)
+	fdTable, err := r.importStdio(stdio, credentials, false)
 	if err != nil {
 		return nil, err
 	}
@@ -271,6 +288,9 @@ func (r *Runtime) ExecStart(process *specs.Process, stdio [3]int) (*ExecHandle, 
 	environment := process.Env
 	if environment == nil {
 		environment = initial.Env
+	}
+	if environment, err = user.MaybeAddExecUserHome(ctx, mns, credentials.RealKUID, environment); err != nil {
+		return nil, fmt.Errorf("boot: exec 的 HOME: %w", err)
 	}
 	groups, err := r.initialCgroups()
 	if err != nil {

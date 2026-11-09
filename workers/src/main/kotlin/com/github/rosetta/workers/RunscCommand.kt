@@ -1,5 +1,6 @@
 package com.github.rosetta.workers
 
+import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
 import com.github.rosetta.workers.parcel.ContainerParams
@@ -20,48 +21,7 @@ internal class RunscCommand(
     // Command boundary: report failures; cancellation and VM errors retain their semantics.
     @Suppress("TooGenericExceptionCaught")
     suspend fun execute(start: RunscEdgeProto.Start): Int = try {
-        when (start.commandCase) {
-            RunscEdgeProto.Start.CommandCase.RUN -> run(start.run)
-
-            RunscEdgeProto.Start.CommandCase.EXEC -> exec(start.exec)
-
-            RunscEdgeProto.Start.CommandCase.KILL -> {
-                container(start.kill.containerId).signal(start.kill.signal, start.kill.all)
-                0
-            }
-
-            RunscEdgeProto.Start.CommandCase.STATE -> {
-                val state = container(start.state.containerId).state()
-                stdout("${state.containerId} ${state.state} ${state.exitCode}\n")
-                0
-            }
-
-            RunscEdgeProto.Start.CommandCase.DELETE -> {
-                container(start.delete.containerId).delete()
-                0
-            }
-
-            RunscEdgeProto.Start.CommandCase.PAUSE -> {
-                container(start.pause.containerId).pause()
-                0
-            }
-
-            RunscEdgeProto.Start.CommandCase.RESUME -> {
-                container(start.resume.containerId).resume()
-                0
-            }
-
-            RunscEdgeProto.Start.CommandCase.LIST_CONTAINERS -> {
-                stdout(
-                    supervisor.listContainers().joinToString("\n") {
-                        "${it.containerId} ${it.state} ${it.exitCode}"
-                    } + "\n",
-                )
-                0
-            }
-
-            RunscEdgeProto.Start.CommandCase.COMMAND_NOT_SET, null -> error("runsc: 缺少命令")
-        }
+        dispatch(start)
     } catch (error: CancellationException) {
         throw error
     } catch (error: Exception) {
@@ -74,6 +34,58 @@ internal class RunscCommand(
         1
     }
 
+    private suspend fun dispatch(start: RunscEdgeProto.Start): Int = when (start.commandCase) {
+        RunscEdgeProto.Start.CommandCase.RUN ->
+            run(start.run.containerId, start.run.specJson) { container, stdio ->
+                container.start(stdio)
+            }
+
+        RunscEdgeProto.Start.CommandCase.RESTORE ->
+            run(start.restore.containerId, start.restore.specJson) { container, stdio ->
+                container.restore(start.restore.imagePath, stdio)
+            }
+
+        RunscEdgeProto.Start.CommandCase.EXEC -> exec(start.exec)
+
+        RunscEdgeProto.Start.CommandCase.COMMAND_NOT_SET, null -> error("runsc: 缺少命令")
+
+        else -> {
+            control(start)
+            0
+        }
+    }
+
+    /** Commands that complete with their Binder call and exit with 0. */
+    private suspend fun control(start: RunscEdgeProto.Start) {
+        when (start.commandCase) {
+            RunscEdgeProto.Start.CommandCase.KILL ->
+                container(start.kill.containerId).signal(start.kill.signal, start.kill.all)
+
+            RunscEdgeProto.Start.CommandCase.STATE -> {
+                val state = container(start.state.containerId).state()
+                stdout("${state.containerId} ${state.state} ${state.exitCode}\n")
+            }
+
+            RunscEdgeProto.Start.CommandCase.DELETE -> container(start.delete.containerId).delete()
+
+            RunscEdgeProto.Start.CommandCase.PAUSE -> container(start.pause.containerId).pause()
+
+            RunscEdgeProto.Start.CommandCase.RESUME -> container(start.resume.containerId).resume()
+
+            RunscEdgeProto.Start.CommandCase.CHECKPOINT ->
+                container(start.checkpoint.containerId)
+                    .checkpoint(start.checkpoint.imagePath, start.checkpoint.leaveRunning)
+
+            RunscEdgeProto.Start.CommandCase.LIST_CONTAINERS -> stdout(
+                supervisor.listContainers().joinToString("\n") {
+                    "${it.containerId} ${it.state} ${it.exitCode}"
+                } + "\n",
+            )
+
+            else -> error("runsc: 命令 ${start.commandCase} 不是控制命令")
+        }
+    }
+
     private fun container(id: String): IContainer =
         checkNotNull(supervisor.getContainer(id)) { "容器不存在: $id" }
 
@@ -83,7 +95,12 @@ internal class RunscCommand(
         )
     }
 
-    private suspend fun run(request: RunscEdgeProto.Run): Int = coroutineScope {
+    /** Creates a container, hands stdio to [launch], waits for init and deletes it. */
+    private suspend fun run(
+        containerId: String,
+        specJson: String,
+        launch: (IContainer, Array<ParcelFileDescriptor?>) -> Unit,
+    ): Int = coroutineScope {
         val stdio = RunscStdio(session, this)
         var created: IContainer? = null
         val exit = CompletableDeferred<Int>()
@@ -93,11 +110,9 @@ internal class RunscCommand(
             }
         }
         try {
-            val value = supervisor.createContainer(
-                ContainerParams(request.containerId, request.specJson),
-            )
+            val value = supervisor.createContainer(ContainerParams(containerId, specJson))
             created = value
-            stdio.handoff { value.start(it) }
+            stdio.handoff { launch(value, it) }
             value.addListener(listener)
             exit.await()
         } finally {

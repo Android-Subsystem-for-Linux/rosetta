@@ -6,9 +6,12 @@
 package sentry
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 
 	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
@@ -22,7 +25,15 @@ import (
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 	"gvisor.dev/gvisor/pkg/cpuid"
+	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
+)
+
+const (
+	// checkpointImage is the statefile inside a checkpoint directory, as in runsc.
+	checkpointImage  = "checkpoint.img"
+	checkpointBuffer = 1 << 20
+	metadataCapacity = "rosetta.logical-capacity"
 )
 
 type Sentry struct {
@@ -107,8 +118,57 @@ func (s *Sentry) SwapHost(session proxy.SentryHostProxy) error {
 
 // Start 启动容器 init:appfs 挂载 + 内核引导 + stdio 落位。
 func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
-	stdio := []int{int(stdinFD), int(stdoutFD), int(stderrFD)}
-	defer closeFDs(stdio)
+	return s.launch([3]int{int(stdinFD), int(stdoutFD), int(stderrFD)}, func(hosted *systrap.Systrap, memory *pgalloc.MemoryFile, stdio [3]int) (*boot.Runtime, error) {
+		runtime, err := boot.New(hosted, &s.spec, 0, memory, s.resources, s.dataDir, s.sources)
+		if err != nil {
+			return nil, err
+		}
+		if err := runtime.Stage(s.containerID, stdio); err != nil {
+			runtime.Close()
+			return nil, err
+		}
+		return runtime, nil
+	})
+}
+
+// Restore 从 imageDir 的 checkpoint 重建内核并继续运行;stdio 成为恢复后
+// init 的标准输入输出。OCI root/mounts 必须与 checkpoint 时相同。
+func (s *Sentry) Restore(imageDir string, stdinFD, stdoutFD, stderrFD int64) error {
+	stdio := [3]int{int(stdinFD), int(stdoutFD), int(stderrFD)}
+	if !filepath.IsAbs(imageDir) {
+		closeFDs(stdio[:])
+		return fmt.Errorf("sentry: checkpoint 路径必须是绝对路径: %q", imageDir)
+	}
+	image, err := boot.OpenImage(filepath.Join(imageDir, checkpointImage))
+	if err != nil {
+		closeFDs(stdio[:])
+		return err
+	}
+	defer func() { _ = image.Close() }()
+	// 恢复的 MM 布局沿用 checkpoint 时的逻辑地址上限,新执行端必须覆盖它。
+	capacity, err := strconv.ParseUint(image.Metadata[metadataCapacity], 10, 64)
+	if err == nil {
+		err = s.host.CommitCapacity(capacity)
+	}
+	if err != nil {
+		closeFDs(stdio[:])
+		return fmt.Errorf("sentry: checkpoint 逻辑容量 %q: %w", image.Metadata[metadataCapacity], err)
+	}
+	return s.launch(stdio, func(hosted *systrap.Systrap, memory *pgalloc.MemoryFile, stdio [3]int) (*boot.Runtime, error) {
+		runtime, err := boot.Restore(hosted, &s.spec, memory, s.resources, s.dataDir, s.sources, image, stdio)
+		if err != nil {
+			// LoadFrom may leave a partial object graph that cannot be released.
+			// Stop wakes WaitDone so the Worker terminates its hosting process.
+			s.Stop()
+		}
+		return runtime, err
+	})
+}
+
+// launch 建立平台与 MemoryFile,由 build 装配 runtime,随后启动并跟踪 init。
+// build 拥有 memory,失败时负责释放。
+func (s *Sentry) launch(stdio [3]int, build func(*systrap.Systrap, *pgalloc.MemoryFile, [3]int) (*boot.Runtime, error)) error {
+	defer closeFDs(stdio[:])
 	s.mu.Lock()
 	if s.runtime != nil || s.stopping || s.starting {
 		s.mu.Unlock()
@@ -139,12 +199,8 @@ func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
 	if err != nil {
 		return err
 	}
-	runtime, err := boot.New(hosted, &s.spec, 0, memory, s.resources, s.dataDir, s.sources)
+	runtime, err := build(hosted, memory, stdio)
 	if err != nil {
-		return err
-	}
-	if err := runtime.Stage(s.containerID, [3]int{stdio[0], stdio[1], stdio[2]}); err != nil {
-		runtime.Close()
 		return err
 	}
 	s.mu.Lock()
@@ -188,6 +244,57 @@ func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
 		s.doneOnce.Do(func() { close(s.done) })
 	}()
 	return nil
+}
+
+// Checkpoint 把运行中的容器内核保存为 imageDir 下的 checkpoint 镜像。
+// leaveRunning 为 false 时,镜像落盘后容器内全部进程以 0 退出,与
+// runsc checkpoint 的缺省语义相同;写入失败时容器继续运行。
+func (s *Sentry) Checkpoint(imageDir string, leaveRunning bool) error {
+	runtime, err := s.current()
+	if err != nil {
+		return err
+	}
+	if !filepath.IsAbs(imageDir) {
+		return fmt.Errorf("sentry: checkpoint 路径必须是绝对路径: %q", imageDir)
+	}
+	if err := os.MkdirAll(imageDir, 0o700); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(imageDir, "."+checkpointImage+"-*")
+	if err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = file.Close()
+			_ = os.Remove(file.Name())
+		}
+	}()
+	buffered := bufio.NewWriterSize(file, checkpointBuffer)
+	commit := func() error {
+		if err := buffered.Flush(); err != nil {
+			return err
+		}
+		if err := file.Sync(); err != nil {
+			return err
+		}
+		if err := file.Close(); err != nil {
+			return err
+		}
+		if err := os.Rename(file.Name(), filepath.Join(imageDir, checkpointImage)); err != nil {
+			return err
+		}
+		committed = true
+		dir, err := os.Open(imageDir)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = dir.Close() }()
+		return dir.Sync()
+	}
+	metadata := map[string]string{metadataCapacity: strconv.FormatUint(s.host.LogicalCapacity(), 10)}
+	return runtime.Checkpoint(buffered, commit, metadata, leaveRunning)
 }
 
 func (s *Sentry) current() (*boot.Runtime, error) {

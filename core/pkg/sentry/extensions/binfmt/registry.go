@@ -21,6 +21,8 @@ const (
 
 // Rule is immutable once registered. Fixed interpreter files are supplied
 // separately so the registry can own one reference for each rule.
+//
+// +stateify savable
 type Rule struct {
 	Name             string
 	Kind             Kind
@@ -34,6 +36,7 @@ type Rule struct {
 	FixedInterpreter bool
 }
 
+// +stateify savable
 type entry struct {
 	id      uint64
 	rule    Rule
@@ -44,8 +47,10 @@ type entry struct {
 
 // Registry belongs to one gVisor Kernel. A second Kernel gets a separate
 // registration list even when both run in the same Go process.
+//
+// +stateify savable
 type Registry struct {
-	mu      sync.RWMutex
+	mu      sync.RWMutex `state:"nosave"`
 	enabled bool
 	entries []*entry // newest first, matching Linux's registration order
 	system  []*entry // kernel-owned fallback rules, independent of binfmt_misc state

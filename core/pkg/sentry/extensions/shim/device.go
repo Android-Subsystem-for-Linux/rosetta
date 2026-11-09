@@ -20,6 +20,8 @@ import (
 )
 
 // Device registers /dev/shim in one Kernel's VFS.
+//
+// +stateify savable
 type Device struct{}
 
 var _ vfs.Device = Device{}
@@ -44,6 +46,7 @@ func (Device) Open(ctx context.Context, mnt *vfs.Mount, dentry *vfs.Dentry, opts
 	return &fd.file, nil
 }
 
+// +stateify savable
 type deviceFD struct {
 	vfs.FileDescriptionDefaultImpl
 	vfs.DentryMetadataFileDescriptionImpl

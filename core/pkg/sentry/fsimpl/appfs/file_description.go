@@ -12,6 +12,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sync"
 )
 
+// +stateify savable
 type fileDescription struct {
 	vfsfd vfs.FileDescription
 	vfs.FileDescriptionDefaultImpl

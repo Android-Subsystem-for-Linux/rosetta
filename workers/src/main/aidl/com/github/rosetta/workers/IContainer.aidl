@@ -14,6 +14,14 @@ interface IContainer {
     void pause();
     void resume();
 
+    /* 把运行中的内核保存到 Android 目录 imagePath(runsc checkpoint 语义:
+     * leaveRunning=false 时镜像落盘后容器以 0 退出);转发 ISentry.checkpoint。 */
+    void checkpoint(String imagePath, boolean leaveRunning);
+
+    /* 代替 start:从 imagePath 的 checkpoint 恢复并继续运行,stdio 成为恢复后
+     * init 的标准输入输出(runsc restore 的语义落点);转发 ISentry.restore。 */
+    void restore(String imagePath, in ParcelFileDescriptor[] stdio);
+
     /* 发信号(runsc kill 语义:all=false 只到 init,true 全容器);转发。 */
     void signal(int signo, boolean all);
 

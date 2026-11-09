@@ -1,7 +1,9 @@
 package shim
 
 import (
+	goContext "context"
 	"errors"
+	"fmt"
 
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -13,26 +15,47 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
+	"gvisor.dev/gvisor/pkg/sync"
 )
 
 // imageFD is the guest FD of one execution image. Its mappings keep the image
 // alive across close, dup and fork; a child address space receives it through
-// the ordinary mapping FD delivery.
+// the ordinary mapping FD delivery. Mappings are tracked only so that a save
+// can drop translations to the host memfd, which a statefile cannot contain.
+//
+// +stateify savable
 type imageFD struct {
 	vfs.FileDescriptionDefaultImpl
 	vfs.NoLockFD
-	memmap.MappableNoTrackMappings
-	file    vfs.FileDescription
-	backing imageBacking
+	file     vfs.FileDescription
+	backing  imageBacking
+	mapsMu   sync.Mutex `state:"nosave"`
+	mappings memmap.MappingSet
 }
 
 // imageBacking owns the host memfd. MappingResourceKind tells the executor that
-// the file is an execution image, independent of its name or contents.
+// the file is an execution image, independent of its name or contents. A
+// restore recreates the memfd from the saved configuration.
+//
+// +stateify savable
 type imageBacking struct {
 	fsutil.MmapFileRefs
 	memmap.NoBufferedIOFallback
-	fd    int
-	bytes []byte
+	config []byte
+	fd     int    `state:"nosave"`
+	bytes  []byte `state:"nosave"`
+}
+
+func (b *imageBacking) afterLoad(goContext.Context) {
+	memfd, err := unix.MemfdCreate("shim-execution", unix.MFD_CLOEXEC)
+	if err == nil {
+		if err = b.init(memfd, b.config); err != nil {
+			_ = unix.Close(memfd)
+		}
+	}
+	if err != nil {
+		panic(fmt.Sprintf("shim: 恢复执行映像: %v", err))
+	}
 }
 
 func (b *imageBacking) init(fd int, config []byte) error {
@@ -46,7 +69,7 @@ func (b *imageBacking) init(fd int, config []byte) error {
 	if err != nil {
 		return err
 	}
-	b.fd, b.bytes, b.Closer = fd, bytes, b
+	b.config, b.fd, b.bytes, b.Closer = config, fd, bytes, b
 	return nil
 }
 
@@ -68,6 +91,34 @@ func (*imageBacking) MappingResourceKind() uint32            { return ResourceIm
 
 func (fd *imageFD) Release(context.Context) {
 	fd.backing.MappableRelease()
+}
+
+// AddMapping implements memmap.Mappable.AddMapping.
+func (fd *imageFD) AddMapping(_ context.Context, ms memmap.MappingSpace, ar hostarch.AddrRange, offset uint64, writable bool) error {
+	fd.mapsMu.Lock()
+	defer fd.mapsMu.Unlock()
+	fd.mappings.AddMapping(ms, ar, offset, writable)
+	return nil
+}
+
+// RemoveMapping implements memmap.Mappable.RemoveMapping.
+func (fd *imageFD) RemoveMapping(_ context.Context, ms memmap.MappingSpace, ar hostarch.AddrRange, offset uint64, writable bool) {
+	fd.mapsMu.Lock()
+	defer fd.mapsMu.Unlock()
+	fd.mappings.RemoveMapping(ms, ar, offset, writable)
+}
+
+// CopyMapping implements memmap.Mappable.CopyMapping.
+func (fd *imageFD) CopyMapping(ctx context.Context, ms memmap.MappingSpace, _, dstAR hostarch.AddrRange, offset uint64, writable bool) error {
+	return fd.AddMapping(ctx, ms, dstAR, offset, writable)
+}
+
+// InvalidateUnsavable implements memmap.Mappable.InvalidateUnsavable.
+func (fd *imageFD) InvalidateUnsavable(context.Context) error {
+	fd.mapsMu.Lock()
+	defer fd.mapsMu.Unlock()
+	fd.mappings.InvalidateAll(memmap.InvalidateOpts{})
+	return nil
 }
 
 func (fd *imageFD) Stat(ctx context.Context, opts vfs.StatOptions) (linux.Statx, error) {

@@ -153,6 +153,12 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         }
         override fun pause() = fromBinder { requireNative().pause() }
         override fun resume() = fromBinder { requireNative().resume() }
+        override fun checkpoint(imagePath: String, leaveRunning: Boolean) = fromBinder {
+            requireNative().checkpoint(imagePath, leaveRunning)
+        }
+        override fun restore(imagePath: String, stdio: Array<ParcelFileDescriptor?>) = fromBinder {
+            requireNative().restore(imagePath, fdOf(stdio, 0), fdOf(stdio, 1), fdOf(stdio, 2))
+        }
         override fun signal(signo: Int, all: Boolean) = fromBinder {
             requireNative().signal(signo.toLong(), all)
         }

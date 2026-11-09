@@ -21,6 +21,9 @@ import (
 	"gvisor.dev/gvisor/pkg/sync"
 )
 
+// inode represents a filesystem object.
+//
+// +stateify savable
 type inode struct {
 	// fs is the owning filesystem. fs is immutable.
 	fs *filesystem
@@ -140,6 +143,10 @@ type inode struct {
 	// translations to mmapFile continue to work correctly until invalidated.
 	mmapFile fsutil.MmapCachedFile
 
+	// If this inode represents a deleted regular file, savedDeletedData is used
+	// to store file data for save/restore.
+	savedDeletedData []byte
+
 	// If this inode represents a symbolic link, InteropModeShared is not in
 	// effect, and haveTarget is true, target is the symlink target. haveTarget
 	// and target are protected by dataMu.
@@ -253,9 +260,6 @@ func (i *inode) destroy(ctx context.Context, d *dentry) {
 	i.mmapFile.MappableRelease() // eventually closes realMmapFD
 }
 
-// dentry implements vfs.DentryImpl.
-//
-// +stateify savable
 func (d *dentry) refreshSizeLocked(ctx context.Context) error {
 	d.inode.handleMu.RLock()
 

@@ -90,6 +90,6 @@ flowchart TB
 
 设备重启使旧进程全部终结，无须继续等旧 Binder。空库首次登记当前次数；读取失败明确报错，不把超时当重启。不迁移或清扫旧应用目录。
 
-stopped 容器可枚举、查询终态、订阅退出和删除；没有活 sentry 的实例不接受 start/exec/pause/resume，signal 无需再调 Binder。删除只清理容器管理记录，不清除共享宿主文件的所有权、xattr 或 link2symlink 对象。
+stopped 容器可枚举、查询终态、订阅退出和删除；没有活 sentry 的实例不接受 start/restore/exec/pause/resume/checkpoint，signal 无需再调 Binder。restore 代替 start，把 created 容器转为 running；checkpoint 不改变状态，未带 leave-running 时容器随 init 以 0 退出进入 stopped。删除只清理容器管理记录，不清除共享宿主文件的所有权、xattr 或 link2symlink 对象。
 
 memfd 在最后 FD/映射释放后回收；仅关闭界面或重启 Supervisor 不保证回收存活 Worker 持有的内存。

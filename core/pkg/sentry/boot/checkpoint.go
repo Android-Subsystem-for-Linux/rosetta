@@ -1,0 +1,258 @@
+//go:build linux || android
+
+package boot
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+
+	"github.com/LukeXeon/rosetta/core/assets"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/appfs"
+	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/context"
+	"gvisor.dev/gvisor/pkg/log"
+	"gvisor.dev/gvisor/pkg/sentry/checkpoint"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/host"
+	"gvisor.dev/gvisor/pkg/sentry/kernel"
+	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
+	"gvisor.dev/gvisor/pkg/sentry/platform"
+	sentrytime "gvisor.dev/gvisor/pkg/sentry/time"
+	"gvisor.dev/gvisor/pkg/sentry/vfs"
+	"gvisor.dev/gvisor/pkg/state"
+	"gvisor.dev/gvisor/pkg/state/statefile"
+)
+
+// Statefile metadata written by Checkpoint and checked by Restore.
+const (
+	// metadataContainer is the container ID inside the saved kernel: task
+	// container IDs, cgroup paths and stdio restore keys keep it, so a restore
+	// under another Supervisor container ID needs no remapping.
+	metadataContainer = "rosetta.container"
+	// metadataMounts pins the OCI root and mounts; appfs reopens saved dentries
+	// below the same sources.
+	metadataMounts = "rosetta.mounts"
+)
+
+// stateCause returns the error a save or load panicked with. The state
+// package's errors embed goroutine traces and the offending object; those go
+// to the log instead of the caller.
+func stateCause(err error) error {
+	var wrapped *state.ErrState
+	if !errors.As(err, &wrapped) {
+		return err
+	}
+	log.Warningf("boot: checkpoint 状态编解码失败: %v", err)
+	for errors.As(err, &wrapped) {
+		err = wrapped.Unwrap()
+	}
+	return err
+}
+
+func mountFingerprint(spec *specs.Spec) (string, error) {
+	data, err := json.Marshal(struct {
+		Root   *specs.Root
+		Mounts []specs.Mount
+	}{spec.Root, spec.Mounts})
+	return string(data), err
+}
+
+// Checkpoint saves the running kernel to w. metadata is stored in the
+// statefile header next to the entries Restore checks; commit runs once the
+// statefile is complete. Unless resume is set, all tasks then exit with status
+// 0, as after runsc checkpoint. If saving or commit fails the kernel resumes.
+func (r *Runtime) Checkpoint(w io.Writer, commit func() error, metadata map[string]string, resume bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.started || r.exited || r.closed.Load() {
+		return fmt.Errorf("boot: 容器未运行，不能 checkpoint")
+	}
+	mounts, err := mountFingerprint(r.Spec)
+	if err != nil {
+		return err
+	}
+	header := maps.Clone(metadata)
+	if header == nil {
+		header = make(map[string]string)
+	}
+	maps.Copy(header, statefile.CompressionLevelFlateBestSpeed.ToMetadata())
+	header[metadataContainer] = r.ID
+	header[metadataMounts] = mounts
+
+	k := r.Kernel
+	ctx := k.SupervisorContext()
+	k.Pause()
+	k.ReceiveTaskStates()
+	defer k.Unpause()
+	stateFile, err := statefile.NewWriter(w, nil, header)
+	if err != nil {
+		return fmt.Errorf("boot: checkpoint statefile: %w", err)
+	}
+	// Always save as for a resumed kernel: a non-resuming save would remove
+	// the network configuration while encoding, so the kernel could not
+	// continue after a failed save or commit. Restore rebuilds the links
+	// either way. SaveTo owns and closes stateFile.
+	if err := k.SaveTo(ctx, stateFile, nil, nil, true, true, nil); err != nil {
+		k.BeforeResume(ctx)
+		return fmt.Errorf("boot: 保存内核: %w", stateCause(err))
+	}
+	if err := commit(); err != nil {
+		k.BeforeResume(ctx)
+		return fmt.Errorf("boot: 写入 checkpoint 镜像: %w", err)
+	}
+	k.SetSaveSuccess(false)
+	if resume {
+		k.BeforeResume(ctx)
+		return nil
+	}
+	k.Kill(linux.WaitStatusExit(0))
+	if r.paused {
+		// Tasks stopped by the container pause must run to observe the kill.
+		k.Unpause()
+		r.paused = false
+	}
+	return nil
+}
+
+// Image is an opened checkpoint statefile.
+type Image struct {
+	reader   statefile.Reader
+	Metadata map[string]string
+}
+
+// OpenImage reads the statefile header at path.
+func OpenImage(path string) (*Image, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	reader, metadata, err := statefile.NewReader(file, nil)
+	if err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("boot: checkpoint 镜像 %q: %w", path, err)
+	}
+	if metadata[metadataContainer] == "" || metadata[metadataMounts] == "" {
+		_ = reader.Close()
+		return nil, fmt.Errorf("boot: %q 不是 rosetta checkpoint 镜像", path)
+	}
+	return &Image{reader: reader, Metadata: metadata}, nil
+}
+
+// Close releases the statefile.
+func (i *Image) Close() error { return i.reader.Close() }
+
+// Restore rebuilds the kernel saved in image. spec must use the saved root
+// and mounts; its process is ignored because the image contains the running
+// tasks. The returned Runtime is staged with stdio as the new init stdio;
+// Start resumes all tasks. Processes started by Exec are killed, since their
+// callers no longer exist.
+//
+// Restore owns memory. A failure after loading begins leaves a partially
+// restored kernel that is not released; as for New, the hosting process exits.
+func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, mountOptions []appfs.MountOptions, image *Image, stdio [3]int) (result *Runtime, resultErr error) {
+	loading := false
+	defer func() {
+		if resultErr != nil && !loading && memory != nil {
+			memory.Destroy()
+		}
+	}()
+	if resources == nil || plat == nil || memory == nil || image == nil || spec == nil || spec.Process == nil || spec.Root == nil {
+		return nil, fmt.Errorf("boot: 缺少平台、镜像或 OCI 配置")
+	}
+	mounts, err := mountFingerprint(spec)
+	if err != nil {
+		return nil, err
+	}
+	if saved := image.Metadata[metadataMounts]; saved != mounts {
+		return nil, fmt.Errorf("boot: OCI root/mounts 与 checkpoint 不同: 镜像 %s，当前 %s", saved, mounts)
+	}
+	opts, err := parseKernelOptions(spec)
+	if err != nil {
+		return nil, err
+	}
+	if err := initProcessGlobals(); err != nil {
+		return nil, err
+	}
+	id := image.Metadata[metadataContainer]
+	k := &kernel.Kernel{Platform: plat}
+	k.SetMemoryFile(memory)
+	loading = true
+	if err := image.load(k, opts.network, stdio, dataDir, resources); err != nil {
+		return nil, err
+	}
+	userNS := k.RootUserNamespace()
+	rootCreds, taskCreds, err := containerCredentials(spec, userNS)
+	if err != nil {
+		return nil, err
+	}
+	pidns := k.RootPIDNamespace()
+	initTG := pidns.ThreadGroupWithID(1)
+	if initTG == nil {
+		return nil, fmt.Errorf("boot: 镜像中没有 init 进程")
+	}
+	for _, tg := range pidns.ThreadGroups() {
+		if tg != initTG && tg.Leader() != nil && tg.Leader().Parent() == nil {
+			if err := k.SendExternalSignalThreadGroup(tg, &linux.SignalInfo{Signo: int32(linux.SIGKILL)}); err != nil {
+				return nil, fmt.Errorf("boot: 终止恢复的 exec 进程 %d: %w", pidns.IDOfThreadGroup(tg), err)
+			}
+		}
+	}
+	domainname := spec.Domainname
+	if domainname == "" {
+		domainname = "(none)"
+	}
+	initTG.Leader().UTSNamespace().RestoreSpecValues(spec.Hostname, domainname)
+	r := &Runtime{
+		ID: id, Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: rootCreds, TaskCreds: taskCreds,
+		UserNS: userNS, resources: resources, mountOptions: mountOptions,
+		rootMount: initTG.Leader().GetMountNamespace(), initTG: initTG, staged: true, restored: true,
+	}
+	if r.limits, err = r.processLimits(); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// load reconnects process-local resources before starting restored tasks.
+func (i *Image) load(k *kernel.Kernel, network networkConfig, stdio [3]int, dataDir string, resources assets.Resources) error {
+	id := i.Metadata[metadataContainer]
+	fdmap := make(map[checkpoint.ResourceID]int, len(stdio))
+	for guest, source := range stdio {
+		owned, err := unix.FcntlInt(uintptr(source), unix.F_DUPFD_CLOEXEC, 0)
+		if err != nil {
+			for _, fd := range fdmap {
+				_ = unix.Close(fd)
+			}
+			return fmt.Errorf("boot: stdio %d 描述符 %d: %w", guest, source, err)
+		}
+		fdmap[host.MakeResourceID(id, guest)] = owned
+	}
+
+	var formats *binfmt.Registry
+	ctx := context.WithValues(k.SupervisorContext(), map[any]any{
+		vfs.CtxRestoreFilesystemFDMap: fdmap,
+		pgalloc.CtxMemoryFileMap:      make(map[checkpoint.ResourceID]*pgalloc.MemoryFile),
+	})
+	ctx = appfs.WithRestore(ctx, dataDir, resources)
+	ctx = binfmt.WithRestoredRegistry(ctx, &formats)
+	clocks := sentrytime.NewCalibratedClocks(false)
+	if err := k.LoadFrom(ctx, i.reader, nil, nil, network, clocks, &vfs.CompleteRestoreOptions{}, nil); err != nil {
+		return fmt.Errorf("boot: 加载内核: %w", stateCause(err))
+	}
+	if err := i.reader.Verify(); err != nil {
+		return fmt.Errorf("boot: checkpoint 镜像校验: %w", err)
+	}
+	if formats == nil {
+		return fmt.Errorf("boot: 镜像缺少 binfmt_misc 注册表")
+	}
+	if err := k.SetBinaryFormatHandler(formats); err != nil {
+		return err
+	}
+	return nil
+}

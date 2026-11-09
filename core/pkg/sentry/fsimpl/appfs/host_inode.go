@@ -32,6 +32,16 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
+// hostInode is an appfs inode backed by a pinned hostFile. Host FDs are
+// reopened by name from the parent during restore.
+//
+// +stateify savable
+type hostInode struct {
+	inode
+	controlFD   int   `state:"nosave"`
+	backendFile *File `state:"nosave"`
+}
+
 // newHostDentry serves two purposes:
 //  1. newHostDentry creates a new dentry representing the given file. The dentry
 //     initially has no references, but is not cached; it is the caller's
@@ -41,12 +51,6 @@ import (
 //     If not, it creates a new inode representing the given file.
 //
 // newHostDentry takes ownership of controlFD
-// hostInode is an appfs inode backed by a pinned hostFile.
-type hostInode struct {
-	inode
-	controlFD   int
-	backendFile *File `state:"nosave"`
-}
 
 // newHostDentryWithFile consumes the control FD through file, if provided.
 func (fs *filesystem) newHostDentryWithFile(controlFD int, file *File) (*dentry, error) {

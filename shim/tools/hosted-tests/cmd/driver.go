@@ -13,16 +13,17 @@ import (
 )
 
 type result struct {
-	RootFS     string        `json:"rootfs"`
-	Argv       []string      `json:"argv"`
-	GuestExit  *int64        `json:"guest_exit"`
-	Error      string        `json:"error,omitempty"`
-	Capacity   int64         `json:"logical_capacity"`
-	StartMS    float64       `json:"start_ms"`
-	WaitMS     float64       `json:"wait_ms"`
-	ShutdownMS float64       `json:"shutdown_ms"`
-	TotalMS    float64       `json:"total_ms"`
-	Children   []childResult `json:"children"`
+	RootFS       string        `json:"rootfs"`
+	Argv         []string      `json:"argv"`
+	GuestExit    *int64        `json:"guest_exit"`
+	Error        string        `json:"error,omitempty"`
+	Capacity     int64         `json:"logical_capacity"`
+	StartMS      float64       `json:"start_ms"`
+	CheckpointMS float64       `json:"checkpoint_ms,omitempty"`
+	WaitMS       float64       `json:"wait_ms"`
+	ShutdownMS   float64       `json:"shutdown_ms"`
+	TotalMS      float64       `json:"total_ms"`
+	Children     []childResult `json:"children"`
 }
 
 type childResult struct {
@@ -69,10 +70,27 @@ func run(options options) (report result, runErr error) {
 	if err != nil {
 		return report, err
 	}
-	if err := role.Start(int64(stdio[0]), int64(stdio[1]), int64(stdio[2])); err != nil {
+	if options.restore != "" {
+		if err := role.Restore(options.restore, int64(stdio[0]), int64(stdio[1]), int64(stdio[2])); err != nil {
+			return report, fmt.Errorf("Sentry Restore: %w", err)
+		}
+	} else if err := role.Start(int64(stdio[0]), int64(stdio[1]), int64(stdio[2])); err != nil {
 		return report, fmt.Errorf("Sentry Start/normal ELF load: %w", err)
 	}
 	report.StartMS = float64(time.Since(begin).Nanoseconds()) / 1e6
+	if options.checkpoint != "" {
+		select {
+		case code := <-host.exited:
+			report.GuestExit = &code
+			return report, fmt.Errorf("guest exited with %d before checkpoint", code)
+		case <-time.After(options.checkpointAfter):
+		}
+		saving := time.Now()
+		if err := role.Checkpoint(options.checkpoint, options.leaveRunning); err != nil {
+			return report, fmt.Errorf("Sentry Checkpoint: %w", err)
+		}
+		report.CheckpointMS = float64(time.Since(saving).Nanoseconds()) / 1e6
+	}
 	waiting := time.Now()
 	select {
 	case code := <-host.exited:

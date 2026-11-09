@@ -23,6 +23,11 @@ const (
 
 // objectFD retains its instance through the VFS reference count. Waits retain
 // object FDs, so closing a descriptor during a wait does not destroy its object.
+//
+// Waiters exist only within an ioctl; Kernel.Pause interrupts and dequeues
+// them before a save, so the queues and their hint are not saved.
+//
+// +stateify savable
 type objectFD struct {
 	vfs.FileDescriptionDefaultImpl
 	vfs.DentryMetadataFileDescriptionImpl
@@ -33,11 +38,11 @@ type objectFD struct {
 
 	// State and anyWaiters are protected either by mu, or by allMu while
 	// multiLocked is set. allWaiters is protected exclusively by allMu.
-	mu          sync.Mutex
+	mu          sync.Mutex `state:"nosave"`
 	multiLocked bool
-	allHint     atomic.Int32
-	anyWaiters  waitQueue
-	allWaiters  waitQueue
+	allHint     atomic.Int32 `state:"nosave"`
+	anyWaiters  waitQueue    `state:"nosave"`
+	allWaiters  waitQueue    `state:"nosave"`
 	count       uint32
 	maximum     uint32
 	owner       uint32

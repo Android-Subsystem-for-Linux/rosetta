@@ -19,12 +19,14 @@ import (
 // instanceFD is the namespace associated with one open file description.
 // allMu orders multi-object acquisition. Unrelated single-object operations
 // use only objectFD.mu, as in Linux drivers/misc/ntsync.c.
+//
+// +stateify savable
 type instanceFD struct {
 	vfs.FileDescriptionDefaultImpl
 	vfs.DentryMetadataFileDescriptionImpl
 	vfs.NoLockFD
 	file  vfs.FileDescription
-	allMu sync.Mutex
+	allMu sync.Mutex `state:"nosave"`
 }
 
 var _ vfs.FileDescriptionImpl = (*instanceFD)(nil)

@@ -2,6 +2,7 @@ package binfmt
 
 import (
 	"bytes"
+	goContext "context"
 	"sync"
 
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -18,9 +19,26 @@ import (
 const Name = "binfmt_misc"
 
 // FilesystemType exposes one registry through every mount in a Kernel.
+//
+// +stateify savable
 type FilesystemType struct {
 	Registry *Registry
 	Owner    *auth.Credentials
+}
+
+type restoredRegistryKey struct{}
+
+// WithRestoredRegistry makes the FilesystemType loaded under ctx publish its
+// Registry to *registry. Kernel's binary format handler is not saved, so the
+// restorer installs the loaded Registry again before starting the kernel.
+func WithRestoredRegistry(ctx context.Context, registry **Registry) context.Context {
+	return context.WithValue(ctx, restoredRegistryKey{}, registry)
+}
+
+func (ft *FilesystemType) afterLoad(ctx goContext.Context) {
+	if registry, ok := ctx.Value(restoredRegistryKey{}).(**Registry); ok {
+		*registry = ft.Registry
+	}
 }
 
 func (*FilesystemType) Name() string { return Name }
@@ -47,12 +65,13 @@ func (ft *FilesystemType) GetFilesystem(ctx context.Context, vfsObj *vfs.Virtual
 	return fs.VFSFilesystem(), dentry.VFSDentry(), nil
 }
 
+// +stateify savable
 type filesystem struct {
 	kernfs.Filesystem
 	minor    uint32
 	registry *Registry
 	owner    *auth.Credentials
-	inodeMu  sync.Mutex
+	inodeMu  sync.Mutex `state:"nosave"`
 	inodes   map[uint64]uint64
 }
 
@@ -74,6 +93,7 @@ func (fs *filesystem) inodeFor(id uint64) uint64 {
 	return ino
 }
 
+// +stateify savable
 type rootDir struct {
 	kernfs.InodeAlwaysValid
 	kernfs.InodeAttrs
@@ -157,6 +177,7 @@ func payload(ctx context.Context, src usermem.IOSequence, limit int64) ([]byte, 
 	return buf, err
 }
 
+// +stateify savable
 type statusFile struct {
 	kernfs.DynamicBytesFile
 	registry *Registry
@@ -194,6 +215,7 @@ func (f *statusFile) Write(ctx context.Context, _ *vfs.FileDescription, src user
 	return src.NumBytes(), nil
 }
 
+// +stateify savable
 type registerFile struct {
 	kernfs.DynamicBytesFile
 	registry *Registry
@@ -249,6 +271,7 @@ func openInterpreter(ctx context.Context, path string) (*vfs.FileDescription, er
 	})
 }
 
+// +stateify savable
 type entryFile struct {
 	kernfs.DynamicBytesFile
 	registry *Registry

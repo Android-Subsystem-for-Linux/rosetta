@@ -85,6 +85,18 @@ func (h *Host) sessionSnapshot() proxy.SentryHostProxy {
 	return h.session
 }
 
+// CommitCapacity 在首个地址空间之前承诺逻辑上限:恢复的 MM 布局来自
+// checkpoint,新执行端的容量必须覆盖原上限,否则 Attach 拒绝。
+func (h *Host) CommitCapacity(limit uint64) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if limit == 0 || h.limit != 0 {
+		return fmt.Errorf("host: 不能承诺逻辑容量 %d,当前上限 %d", limit, h.limit)
+	}
+	h.limit = limit
+	return nil
+}
+
 // LogicalCapacity 在首个实际地址空间建立后确定,后续 fork 沿用。
 func (h *Host) LogicalCapacity() uint64 {
 	h.mu.Lock()

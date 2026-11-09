@@ -27,7 +27,7 @@ import (
 
 var networkSequence atomic.Uint64
 
-func newNetworkStack(allowPacketWrite bool, extraNICs int) (result *netstack.Stack, resultErr error) {
+func newNetworkStack(allowPacketWrite bool, extraNICs int) (*netstack.Stack, error) {
 	stackImpl := stack.New(stack.Options{
 		NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol, arp.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{
@@ -39,19 +39,35 @@ func newNetworkStack(allowPacketWrite bool, extraNICs int) (result *netstack.Sta
 		DefaultIPTables:          netfilter.DefaultLinuxTables,
 	})
 	net := netstack.NewStack(stackImpl, networkSequence.Add(1))
-	defer func() {
-		if resultErr != nil {
-			net.Destroy()
-		}
-	}()
+	if err := (networkConfig{extraNICs: extraNICs}).configureLinks(stackImpl); err != nil {
+		net.Destroy()
+		return nil, err
+	}
+	return net, nil
+}
+
+// networkConfig describes the root namespace links. Restore discards saved
+// NICs (stack.ResetConfig) and recreates them through ConfigureNetwork.
+type networkConfig struct{ extraNICs int }
+
+// ConfigureNetwork implements inet.NetworkArgs.ConfigureNetwork.
+func (c networkConfig) ConfigureNetwork(s inet.Stack) error {
+	net, ok := s.(*netstack.Stack)
+	if !ok {
+		return fmt.Errorf("boot: 恢复的网络栈类型 %T 不是 netstack", s)
+	}
+	return c.configureLinks(net.Stack)
+}
+
+func (c networkConfig) configureLinks(stackImpl *stack.Stack) error {
 	nic := stackImpl.NextNICID()
 	if nic != linux.LOOPBACK_IFINDEX {
-		return nil, fmt.Errorf("boot: loopback NIC 编号 %d", nic)
+		return fmt.Errorf("boot: loopback NIC 编号 %d", nic)
 	}
 	if err := stackImpl.CreateNICWithOptions(nic, ethernet.New(loopback.New()), stack.NICOptions{
 		Name: "lo", DeliverLinkPackets: true,
 	}); err != nil {
-		return nil, fmt.Errorf("boot: 创建 loopback: %v", err)
+		return fmt.Errorf("boot: 创建 loopback: %v", err)
 	}
 	addresses := []tcpip.ProtocolAddress{
 		{Protocol: ipv4.ProtocolNumber, AddressWithPrefix: tcpip.AddressWithPrefix{
@@ -63,7 +79,7 @@ func newNetworkStack(allowPacketWrite bool, extraNICs int) (result *netstack.Sta
 	}
 	for _, address := range addresses {
 		if err := stackImpl.AddProtocolAddress(nic, address, stack.AddressProperties{}); err != nil {
-			return nil, fmt.Errorf("boot: loopback 地址: %v", err)
+			return fmt.Errorf("boot: loopback 地址: %v", err)
 		}
 	}
 	var routes []tcpip.Route
@@ -72,21 +88,25 @@ func newNetworkStack(allowPacketWrite bool, extraNICs int) (result *netstack.Sta
 		routes = append(routes, tcpip.Route{Destination: subnet, NIC: nic})
 	}
 	stackImpl.SetRouteTable(routes)
-	for index := 0; index < extraNICs; index++ {
+	for index := 0; index < c.extraNICs; index++ {
 		id := stackImpl.NextNICID()
 		address := tcpip.LinkAddress([]byte{0x02, 0, byte(id >> 24), byte(id >> 16), byte(id >> 8), byte(id)})
 		endpoint := ethernet.New(channel.New(0, 1514, address))
 		if err := stackImpl.CreateNICWithOptions(id, endpoint, stack.NICOptions{Name: fmt.Sprintf("eth%d", index)}); err != nil {
 			endpoint.Close()
-			return nil, fmt.Errorf("boot: 创建 eth%d: %v", index, err)
+			return fmt.Errorf("boot: 创建 eth%d: %v", index, err)
 		}
 	}
-	return net, nil
+	return nil
 }
 
+// networkFactory creates the stacks of guest-created network namespaces.
+//
+// +stateify savable
 type networkFactory struct{ allowPacketWrite bool }
 
-func (f networkFactory) CreateStack() (inet.Stack, error) {
+// CreateStack implements inet.NetworkStackCreator.CreateStack.
+func (f *networkFactory) CreateStack() (inet.Stack, error) {
 	return newNetworkStack(f.allowPacketWrite, 0)
 }
 
@@ -95,5 +115,5 @@ func newRootNetworkNamespace(userNS *auth.UserNamespace, allowPacketWrite bool, 
 	if err != nil {
 		return nil, err
 	}
-	return inet.NewRootNamespace(net, networkFactory{allowPacketWrite: allowPacketWrite}, userNS), nil
+	return inet.NewRootNamespace(net, &networkFactory{allowPacketWrite: allowPacketWrite}, userNS), nil
 }

@@ -5,8 +5,8 @@
 //! x64；返回段回 Rust 时由 [`Gate::bridge_return`] 完成。
 use crate::{
     execution::{
-        ExecutionEvent, ExecutionExit, ExecutionFloatingPoint, ExecutionSegments,
-        ExecutionStateView,
+        ExecutionEvent, ExecutionExit, ExecutionFloatingPoint, ExecutionRegisters,
+        ExecutionSegments, ExecutionStateView,
     },
     ir::ExitKind,
     runtime::{asm, native::JumpTables},
@@ -17,6 +17,14 @@ use std::io;
 use zerocopy::{FromBytes, FromZeros, IntoBytes};
 
 pub(crate) struct Gate;
+
+/// bridge 恢复尚未提交 ISA 切换时的访问故障；Hosted 可用原 A64 现场重试。
+#[derive(Debug, thiserror::Error)]
+#[error("execution bridge state access fault at {address:#x}, write={write}")]
+pub(in crate::runtime) struct BridgeFault {
+    pub address: u64,
+    pub write: bool,
+}
 
 impl Gate {
     /// A64 调用 enter：x0 是 `ExecutionStateView` 的 guest 地址，LR 是返回点。
@@ -122,10 +130,62 @@ impl Gate {
             return Err(io::Error::other("bridge return requires an A64 frame"));
         }
         let mut bytes = [0; ExecutionBridgeRecord::SIZE];
+        let window = (frame.window_base, frame.window_size);
         // SAFETY: 调用方保证信号处置与窗口。
-        unsafe { Self::read((frame.window_base, frame.window_size), frame.sp, &mut bytes) }?;
+        unsafe {
+            Self::resident(window, frame.sp, bytes.len(), false)?;
+            Self::read(window, frame.sp, &mut bytes)?;
+        }
         let record = ExecutionBridgeRecord::read_from_bytes(&bytes).expect("record size");
+        if frame.execution.state.registers == 0 {
+            let view = record.call.state;
+            // 恢复后的映射按缺页建立；x64 运行后必须能写回公开状态才能交回 Sentry。
+            // 在 A64 现场尚未改变时触及各页，失败保留返回点供 Sentry 重试。
+            // SAFETY: 同上；这些区域由执行调用方独占，写回原字节不改变公开状态。
+            unsafe {
+                Self::resident(
+                    window,
+                    view.registers,
+                    size_of::<ExecutionRegisters>(),
+                    true,
+                )?;
+                Self::resident(window, view.segments, size_of::<ExecutionSegments>(), true)?;
+                Self::resident(
+                    window,
+                    view.floating_point,
+                    size_of::<ExecutionFloatingPoint>(),
+                    true,
+                )?;
+            }
+        }
         frame.finish_execution_bridge(&record);
+        Ok(())
+    }
+
+    unsafe fn resident(
+        window: (u64, u64),
+        pointer: u64,
+        length: usize,
+        write: bool,
+    ) -> io::Result<()> {
+        let host = Self::host(window, pointer, length)?;
+        let page = crate::runtime::memory::AddressSpace::PAGE_SIZE;
+        let mut address = pointer;
+        while address < pointer + length as u64 {
+            let mut byte = [0];
+            let actual = host + (address - pointer);
+            // SAFETY: host 已核对整个范围；叶函数的信号修正处理尚未建立的映射。
+            let accessible = unsafe {
+                asm::source_copy(&mut byte, actual) && (!write || asm::guest_write(actual, &byte))
+            };
+            if !accessible {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    BridgeFault { address, write },
+                ));
+            }
+            address = (address & !(page - 1)) + page;
+        }
         Ok(())
     }
 
