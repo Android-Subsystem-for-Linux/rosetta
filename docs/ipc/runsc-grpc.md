@@ -39,12 +39,16 @@ flowchart LR
 
 ## 命令与路径
 
-公开命令是上游 runsc 的子集：`run / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / list`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
+公开命令是上游 runsc 的子集：`run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / list`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
 参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。本项目增加 `--device` 选择 Android 设备：
 
 ```sh
 runsc --device emulator-5554 run --bundle ./bundle demo
+runsc --device emulator-5554 create --bundle ./bundle background
+runsc --device emulator-5554 start background
+runsc --device emulator-5554 wait background
+runsc --device emulator-5554 delete background
 runsc --device emulator-5554 exec demo -- /bin/ls -l /
 runsc --device emulator-5554 kill --all demo TERM
 runsc --device emulator-5554 checkpoint --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
@@ -59,6 +63,9 @@ runsc help run
 | 设备优先级 | 显式 `--device` 优先于 `ANDROID_SERIAL`；均未指定时由 adb 选择唯一设备，多设备歧义或不可用设备直接报错 |
 | 设备固定 | 第一次 `get-serialno` 解析后固定实际序列号；reverse、attach、FGS 启动、重试和隧道清理全部使用同一设备 |
 | `run --bundle <目录>` | 子命令选项，放在容器 ID 前；默认当前 Mac 目录，读取其中的 `config.json` |
+| `create --bundle <目录> <ID>` | 读取同一 bundle 格式，创建容器但不执行 init；成功返回后记录与 Sentry 由 Supervisor 持有 |
+| `start <ID>` | 启动已创建容器并返回 0；不等待 init，也不自动删除容器 |
+| `run --detach` | 合并 create 和 start，启动成功返回 0；启动失败删除本次创建的容器 |
 | `kill --all` | 向容器内全部进程发送信号，默认 false；信号默认 TERM |
 | `wait <ID>` | 等待 init 退出，stdout 输出 `{"id":"<ID>","exitStatus":N}`，CLI 成功退出码为 0；信号退出按 `128 + 信号编号` 表示 |
 | `ps [--format table\|json] <ID>` | 查询运行或暂停容器的 guest 进程，按 PID 排序；默认 table，json 按上游语义只输出 PID 数组 |
@@ -70,9 +77,13 @@ runsc help run
 
 本项目只接受实际支持的选项。上游的 `--platform`、`--network`、`--root`、`--debug` 等没有对应的本地实现时会明确拒绝，不以忽略选项模拟支持；也不提供全局 `--bundle` 或 `-b` 别名。
 
+`start` 与 `run --detach` 的 stdin/stdout/stderr 接 Android `/dev/null`：stdin 立即 EOF，输出丢弃，不建立后台 Mac 转发进程。需要日志时由 OCI process 中的程序按普通 guest 文件路径重定向。与本机上游 runsc 可继承宿主 FD 的分离模式不同，这两个命令不保留 Mac stdio；不提供 TTY/console-socket，terminal 配置产生的宿主错误原样返回。前台 `run`、`restore` 和 `exec` 仍使用当前 CLI 的字节流。
+
+分离容器运行期间可以由后续 CLI 执行 `exec/ps/pause/resume/kill/wait`。init 退出后保留 stopped 状态和退出码供 `state/wait` 查询，直到显式 `delete`。`start` 失败保留原有容器记录，重复 create/start 报错且不删除原容器。CLI 断开不能撤销已经完成的 create/start；未收到成功回执时应查询 `state/list`，不重放已发送的业务请求。
+
 `exec` 从容器创建时的 OCI `process` 继承环境变量、工作目录、UID/GID、附加组、capabilities 和 umask，仅使用命令行提供的新 argv。默认值来自保存的配置，不读取 init 进程后来修改的环境或工作目录。未设置 HOME 时沿用 gVisor 的 exec 用户 HOME 补全；不会额外插入 PATH。当前不支持用 `--env`、`--cwd`、`--user` 等选项覆盖这些配置。
 
-`wait` 复用容器退出通知，不创建或持有目标容器。已退出且管理记录仍存在的容器立即返回已保存的退出码；并发等待者各自获得结果。取消只解除本次订阅，容器继续运行。`run` / `restore` 正常结束会自动删除容器，因此独立 `wait` 应在记录删除前接入；不存在或已删除的 ID 报错。`wait --pid`、`--rootpid`、`--checkpoint` 等上游选项尚未实现，会明确拒绝。
+`wait` 复用容器退出通知，不创建或持有目标容器。已退出且管理记录仍存在的容器立即返回已保存的退出码；并发等待者各自获得结果。取消只解除本次订阅，容器继续运行。前台 `run` / `restore` 正常结束会自动删除容器，因此它们的独立 `wait` 应在记录删除前接入；不存在或已删除的 ID 报错。`wait --pid`、`--rootpid`、`--checkpoint` 等上游选项尚未实现，会明确拒绝。
 
 Sentry 进程意外死亡由已有 Worker Binder 死亡监听转换为容器退出通知，`wait` 返回保存的退出码（运行中死亡为 137）。Supervisor 进程死亡会同时中断同进程 Provider 的 gRPC 连接，CLI 报错退出；业务 Start 已发送，不重连重放等待操作。
 
@@ -91,6 +102,6 @@ bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路
 | 既有测试工具 | upstream runner、a64bench 调用本机 CLI，OCI 文件留本机；普通测试 ELF 与 rootfs 交付到设备 |
 | 质量与文档 | `ci/checks/native-quality.sh` 同时检查宿主 CLI 与 Android 框架；接口、模块与验收说明保持一致 |
 
-rootfs 和普通程序由调用方按[标准输入契约](../runtime/rootfs.md)提供。验证使用同一冻结产物，先做定点功能和完整 qualityCheck，再按仓库约定验收 baseline。
+rootfs 和普通程序由调用方按[标准输入契约](../runtime/rootfs.md)提供。命令验证使用同次构建的 CLI 与 APK，入口见[Mac runsc 测试](../development/testing.md#mac-runsc)。
 
 验证结果见[验收结果](../results/acceptance.md#设备与框架测试)。

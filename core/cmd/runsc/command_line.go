@@ -16,7 +16,9 @@ import (
 const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
 
 命令:
-  run [--bundle <目录>] <容器 ID>
+  run [--bundle <目录>] [--detach] <容器 ID>
+  create [--bundle <目录>] <容器 ID>
+  start <容器 ID>
   exec <容器 ID> [--] <命令> [参数...]
   checkpoint --image-path <Android 目录> [--leave-running] <容器 ID>
   restore [--bundle <目录>] --image-path <Android 目录> <容器 ID>
@@ -64,6 +66,8 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 	switch name {
 	case "run":
 		return c.parseRun(args)
+	case "create":
+		return c.parseCreate(args)
 	case "checkpoint":
 		return c.parseCheckpoint(args)
 	case "restore":
@@ -74,7 +78,7 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		return c.parseKill(args)
 	case "ps":
 		return c.parsePS(args)
-	case "state", "delete", "pause", "resume", "wait", "list":
+	case "start", "state", "delete", "pause", "resume", "wait", "list":
 		return c.parseControl(name, args)
 	default:
 		return nil, fmt.Errorf("runsc: 未知子命令 %q", name)
@@ -101,7 +105,8 @@ func (c *commandLine) parseFlags(flags *flag.FlagSet, args []string, usage strin
 func (c *commandLine) parseRun(args []string) (*runscpb.Start, error) {
 	flags := flag.NewFlagSet("runsc run", flag.ContinueOnError)
 	bundle := c.bundleFlag(flags)
-	args, err := c.parseFlags(flags, args, "runsc [全局选项] run [--bundle <目录>] <容器 ID>")
+	detach := flags.Bool("detach", false, "启动后立即返回并保留容器；stdio 接 Android /dev/null")
+	args, err := c.parseFlags(flags, args, "runsc [全局选项] run [--bundle <目录>] [--detach] <容器 ID>")
 	if err != nil {
 		return nil, err
 	}
@@ -114,6 +119,26 @@ func (c *commandLine) parseRun(args []string) (*runscpb.Start, error) {
 		return nil, err
 	}
 	return &runscpb.Start{Command: &runscpb.Start_Run{Run: &runscpb.Run{
+		ContainerId: id, SpecJson: spec, Detach: *detach,
+	}}}, nil
+}
+
+func (c *commandLine) parseCreate(args []string) (*runscpb.Start, error) {
+	flags := flag.NewFlagSet("runsc create", flag.ContinueOnError)
+	bundle := c.bundleFlag(flags)
+	args, err := c.parseFlags(flags, args, "runsc [全局选项] create [--bundle <目录>] <容器 ID>")
+	if err != nil {
+		return nil, err
+	}
+	id, err := c.containerID("create", args)
+	if err != nil {
+		return nil, err
+	}
+	spec, err := c.readSpec("create", *bundle)
+	if err != nil {
+		return nil, err
+	}
+	return &runscpb.Start{Command: &runscpb.Start_Create{Create: &runscpb.Create{
 		ContainerId: id, SpecJson: spec,
 	}}}, nil
 }
@@ -253,6 +278,9 @@ func (c *commandLine) parsePS(args []string) (*runscpb.Start, error) {
 
 func (c *commandLine) parseControl(name string, args []string) (*runscpb.Start, error) {
 	usage, count := "runsc [全局选项] "+name+" <容器 ID>", 1
+	if name == "start" {
+		usage += "\n启动已创建的容器并立即返回；stdio 接 Android /dev/null，容器由 delete 删除。"
+	}
 	if name == "list" {
 		usage, count = "runsc [全局选项] list", 0
 	}
@@ -270,6 +298,8 @@ func (c *commandLine) parseControl(name string, args []string) (*runscpb.Start, 
 	ref := &runscpb.ContainerRef{ContainerId: args[0]}
 	start := &runscpb.Start{}
 	switch name {
+	case "start":
+		start.Command = &runscpb.Start_StartContainer{StartContainer: ref}
 	case "state":
 		start.Command = &runscpb.Start_State{State: ref}
 	case "delete":

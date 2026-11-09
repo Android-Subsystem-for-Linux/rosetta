@@ -22,11 +22,21 @@ message Start {
     Restore restore = 10;
     ContainerRef wait = 11;
     Ps ps = 12;
+    Create create = 13;
+    ContainerRef start_container = 14;
   }
 }
 
-// run:创建并启动容器,等待 init 退出后删除。spec_json 是 bundle 中 config.json 的原文。
+// run:创建并启动容器。前台等待 init 退出后删除;detach 时启动成功即返回并保留容器。
+// spec_json 是 bundle 中 config.json 的原文。detach 的 stdio 接 Android /dev/null。
 message Run {
+  string container_id = 1;
+  string spec_json = 2;
+  bool detach = 3;
+}
+
+// create:创建容器但不执行 init;由 start_container 启动,stdio 接 Android /dev/null。
+message Create {
   string container_id = 1;
   string spec_json = 2;
 }

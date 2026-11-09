@@ -2,7 +2,7 @@
 
 [接入架构](runsc-grpc.md) · [启动与控制接口](runsc-control.md) · [术语表](../guide/glossary.md)
 
-**Mac 持有真实的标准输入输出；gRPC 保持二进制字节，Exit 消息决定 CLI 退出码。** Provider 的同步回执不等待 guest 运行结束。
+**前台命令的标准输入输出由 Mac 持有；gRPC 保持二进制字节，Exit 消息决定 CLI 退出码。** 分离模式的 stdio 与容器生命周期见[命令与路径](runsc-grpc.md#命令与路径)。Provider 的同步回执不等待 guest 运行结束。
 
 ## 流与业务帧
 
@@ -23,7 +23,9 @@
 
 | CLI 命令 | Start 的 oneof 字段 | 参数与完整类型 |
 |---|---|---|
-| run | run：`Run` | container_id：Protobuf string；spec_json：Protobuf string，本机 bundle 的 config.json 原文 |
+| run | run：`Run` | container_id：Protobuf string；spec_json：Protobuf string，本机 bundle 的 config.json 原文；detach：Protobuf bool |
+| create | create：`Create` | container_id、spec_json 与 run 相同 |
+| start | start_container：`ContainerRef` | container_id：Protobuf string |
 | exec | exec：`Exec` | container_id：Protobuf string；argv：repeated string，保留空格和空参数 |
 | kill | kill：`Kill` | container_id：Protobuf string；signal：Protobuf int32，Linux 编号；all：Protobuf bool |
 | checkpoint | checkpoint：`Checkpoint` | container_id：Protobuf string；image_path：Protobuf string，Android 目录；leave_running：Protobuf bool |
@@ -54,7 +56,9 @@ Provider 没有 Service lifecycleScope。其接入对象显式持有进程生命
 | stdin 写端、stdout/stderr 读端 | 会话持有；EOF、取消或完成时关闭一次 |
 | 交给 start/restore/exec 的 PFD | AIDL 调用层持有到调用返回，finally 关闭本层引用；接收方保留自己取得的引用 |
 | gRPC channel / 有界队列 | 当前会话；结束即关闭，不建立心跳或额外查询 RPC |
-| run / restore 创建的容器 | 成功创建后立即登记在当前任务；正常完成/断连清理时删除本次容器 |
+| 前台 run / restore 创建的容器 | 成功创建后立即登记在当前任务；正常完成/断连清理时删除本次容器 |
+| create / start / run --detach 的容器 | create 成功或分离启动成功后由 Supervisor 保留，不随 CLI 流结束删除；run --detach 启动失败时删除本次容器 |
+| 分离启动的 /dev/null PFD | 命令层打开三路 FD，沿现有 AIDL 交给 Sentry；调用返回即关闭命令层引用，不建立管道任务 |
 | exec 会话 | 完成即释放；取消/断连时只终止本次未完成 exec，不删除容器 |
 | wait 订阅 | 忽略 stdin，不建立 stdio FD；完成或取消时解除退出监听，不发送信号或删除目标容器 |
 | 查询/信号操作 | 不取得目标容器的生命周期 |

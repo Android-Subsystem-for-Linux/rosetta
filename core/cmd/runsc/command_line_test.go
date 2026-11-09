@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"testing"
 
 	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc/v1"
@@ -49,6 +50,31 @@ func TestRunUsesCurrentDirectoryByDefault(t *testing.T) {
 	start, err := command.parse([]string{"run", "c"})
 	if err != nil || start.GetRun().GetContainerId() != "c" || start.GetRun().GetSpecJson() != "{}" {
 		t.Fatalf("run=%v error=%v", start, err)
+	}
+}
+
+func TestDetachedAndSplitLifecycleOptions(t *testing.T) {
+	bundle := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bundle, "config.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, detach := range []bool{false, true} {
+		command := commandLine{output: io.Discard}
+		args := []string{"run", "--bundle", bundle, "--detach=" + strconv.FormatBool(detach), "c"}
+		start, err := command.parse(args)
+		request := start.GetRun()
+		if err != nil || request.GetContainerId() != "c" || request.GetSpecJson() != "{}" || request.GetDetach() != detach {
+			t.Fatalf("run=%v error=%v", request, err)
+		}
+	}
+	command := commandLine{output: io.Discard}
+	created, err := command.parse([]string{"create", "--bundle", bundle, "c"})
+	if err != nil || created.GetCreate().GetContainerId() != "c" || created.GetCreate().GetSpecJson() != "{}" {
+		t.Fatalf("create=%v error=%v", created, err)
+	}
+	started, err := command.parse([]string{"start", "c"})
+	if err != nil || started.GetStartContainer().GetContainerId() != "c" {
+		t.Fatalf("start=%v error=%v", started, err)
 	}
 }
 
@@ -154,6 +180,7 @@ func TestHelpDoesNotReadBundle(t *testing.T) {
 		{"wait", "--help"},
 		{"ps", "--help"},
 		{"checkpoint", "--help"}, {"restore", "--bundle", "/does-not-exist", "--help"},
+		{"create", "--bundle", "/does-not-exist", "--help"}, {"start", "--help"},
 	} {
 		var output bytes.Buffer
 		command := commandLine{output: &output}
@@ -184,6 +211,16 @@ func TestUsageErrorsAreReportedLocally(t *testing.T) {
 		{"missing_bundle_value", []string{"run", "--bundle"}},
 		{"missing_bundle", []string{"run", "--bundle", "/does-not-exist", "c"}},
 		{"extra_run_argument", []string{"run", "c", "extra"}},
+		{"invalid_detach", []string{"run", "--detach=invalid", "c"}},
+		{"late_detach", []string{"run", "c", "--detach"}},
+		{"missing_create_id", []string{"create"}},
+		{"empty_create_id", []string{"create", ""}},
+		{"extra_create_argument", []string{"create", "c", "extra"}},
+		{"missing_create_bundle", []string{"create", "--bundle", "/does-not-exist", "c"}},
+		{"missing_start_id", []string{"start"}},
+		{"empty_start_id", []string{"start", ""}},
+		{"extra_start_argument", []string{"start", "c", "extra"}},
+		{"unsupported_start_bundle", []string{"start", "--bundle", "/tmp", "c"}},
 		{"missing_state_id", []string{"state"}},
 		{"empty_state_id", []string{"state", ""}},
 		{"extra_state_argument", []string{"state", "c", "extra"}},

@@ -7,6 +7,7 @@ import com.github.rosetta.proto.hosted.ProcessInfo
 import com.github.rosetta.workers.parcel.ContainerParams
 import com.github.rosetta.workers.runsc.v1.RunscEdgeProto
 import com.google.protobuf.ByteString
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -38,10 +39,15 @@ internal class RunscCommand(
     }
 
     private suspend fun dispatch(start: RunscEdgeProto.Start): Int = when (start.commandCase) {
-        RunscEdgeProto.Start.CommandCase.RUN ->
-            run(start.run.containerId, start.run.specJson) { container, stdio ->
-                container.start(stdio)
+        RunscEdgeProto.Start.CommandCase.RUN -> {
+            if (start.run.detach) {
+                runDetached(start.run)
+            } else {
+                run(start.run.containerId, start.run.specJson) { container, stdio ->
+                    container.start(stdio)
+                }
             }
+        }
 
         RunscEdgeProto.Start.CommandCase.RESTORE ->
             run(start.restore.containerId, start.restore.specJson) { container, stdio ->
@@ -63,6 +69,18 @@ internal class RunscCommand(
     /** Commands that complete with their Binder call and exit with 0. */
     private suspend fun control(start: RunscEdgeProto.Start) {
         when (start.commandCase) {
+            RunscEdgeProto.Start.CommandCase.CREATE -> {
+                session.stopInput()
+                supervisor.createContainer(
+                    ContainerParams(start.create.containerId, start.create.specJson),
+                )
+            }
+
+            RunscEdgeProto.Start.CommandCase.START_CONTAINER -> {
+                session.stopInput()
+                startDetached(container(start.startContainer.containerId))
+            }
+
             RunscEdgeProto.Start.CommandCase.KILL ->
                 container(start.kill.containerId).signal(start.kill.signal, start.kill.all)
 
@@ -95,6 +113,39 @@ internal class RunscCommand(
 
     private fun container(id: String): IContainer =
         checkNotNull(supervisor.getContainer(id)) { "容器不存在: $id" }
+
+    private suspend fun runDetached(request: RunscEdgeProto.Run): Int {
+        session.stopInput()
+        val created = supervisor.createContainer(
+            ContainerParams(request.containerId, request.specJson),
+        )
+        var started = false
+        try {
+            startDetached(created)
+            started = true
+            return 0
+        } finally {
+            if (!started) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching { created.delete() }
+                }
+            }
+        }
+    }
+
+    private fun startDetached(target: IContainer) {
+        val device = File("/dev/null")
+        ParcelFileDescriptor.open(device, ParcelFileDescriptor.MODE_READ_ONLY).use { input ->
+            ParcelFileDescriptor.open(device, ParcelFileDescriptor.MODE_WRITE_ONLY).use { output ->
+                ParcelFileDescriptor.open(
+                    device,
+                    ParcelFileDescriptor.MODE_WRITE_ONLY,
+                ).use { error ->
+                    target.start(arrayOf(input, output, error))
+                }
+            }
+        }
+    }
 
     private suspend fun processes(request: RunscEdgeProto.Ps) {
         val processes = container(request.containerId).processes().snapshot.processesList
