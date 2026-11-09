@@ -20,6 +20,7 @@ message Start {
     ListContainers list_containers = 8;
     Checkpoint checkpoint = 9;
     Restore restore = 10;
+    ContainerRef wait = 11;
   }
 }
 

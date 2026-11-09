@@ -36,6 +36,20 @@ flowchart LR
 | x64 | Box64 官方测试集，见 [Box64 官方测试](x64-validation.md) |
 | 性能 | 分层测量，见[测量方法](performance.md) |
 
+### Mac runsc
+
+先安装同次构建的 debug APK 与测试 APK，并在 App 数据目录准备包含 `/bin/busybox` 的 ARM64 rootfs。以下命令从仓库根目录运行；`DEVICE_SERIAL` 为设备序列号，`ANDROID_ROOTFS` 为该 rootfs 的 Android 绝对路径：
+
+```bash
+go -C core build -o ../tests/build/runsc ./cmd/runsc
+RUNSC_ANDROID_DEVICE="$DEVICE_SERIAL" \
+RUNSC_ANDROID_CLI="$PWD/tests/build/runsc" \
+RUNSC_ANDROID_ROOTFS="$ANDROID_ROOTFS" \
+go -C core test ./cmd/runsc -run '^TestAndroid' -count=1 -timeout 10m -v
+```
+
+宿主测试驱动启动所需的 instrumentation；直接运行 `RunscWaitTest` 或 `RunscEdgeBindingTest` 会因缺少驱动参数而跳过。`TestAndroidWait` 覆盖保留容器的退出码、JSON 转义、并发等待、取消和 Sentry 进程死亡；`TestAndroidProvider` 验证 Supervisor 进程死亡时 `run` 与 `wait` 均报错退出。测试会主动终止自己的容器与 Supervisor，执行前须结束其他容器任务。
+
 ### Worker 与空闲 stub
 
 [ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 连续三轮创建六个并发 exec，核对全部原 Worker ID 与 Binder 复用、六个空闲实例保留、容器删除后原 Binder 全部死亡。压力验证占满启动记录的组件预留，保留一个 active 和六个 idle executor，再启动另一容器；全部 idle 死亡后其组件可被新实例使用，原 active 继续运行、暂停/恢复。预留压力不等同于同时运行组件池上限数量的进程。改动空闲复用时，分别测量首次出生、池命中、unmap/失效与回收阶段，验证同 PC 新代码、旧映射/FD 不可用、停止无残留，并复验 wait/sigstop。

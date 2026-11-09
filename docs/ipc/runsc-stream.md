@@ -28,7 +28,7 @@
 | kill | kill：`Kill` | container_id：Protobuf string；signal：Protobuf int32，Linux 编号；all：Protobuf bool |
 | checkpoint | checkpoint：`Checkpoint` | container_id：Protobuf string；image_path：Protobuf string，Android 目录；leave_running：Protobuf bool |
 | restore | restore：`Restore` | container_id、spec_json 与 run 相同；image_path：Protobuf string，Android 目录 |
-| state/delete/pause/resume | 各自同名字段：`ContainerRef` | container_id：Protobuf string |
+| state/delete/pause/resume/wait | 各自同名字段：`ContainerRef` | container_id：Protobuf string |
 | list | list_containers：`ListContainers` | 无字段 |
 
 命令与参数只传一次，随后只有 stdin/EOF。gRPC 统一承载命令、参数和结果，不将 OCI 或 argv 放进 shell/Bundle 引导调用，不维护第二套命令契约。OCI 原文是既定 JSON 例外。
@@ -55,6 +55,7 @@ Provider 没有 Service lifecycleScope。其接入对象显式持有进程生命
 | gRPC channel / 有界队列 | 当前会话；结束即关闭，不建立心跳或额外查询 RPC |
 | run / restore 创建的容器 | 成功创建后立即登记在当前任务；正常完成/断连清理时删除本次容器 |
 | exec 会话 | 完成即释放；取消/断连时只终止本次未完成 exec，不删除容器 |
+| wait 订阅 | 忽略 stdin，不建立 stdio FD；完成或取消时解除退出监听，不发送信号或删除目标容器 |
 | 查询/信号操作 | 不取得目标容器的生命周期 |
 
 Binder 调用在 IO 上执行，Mutex 只保护短时会话状态，不包 RPC 或等待。进入挂起领域后不嵌套 runBlocking。取消不代表远端操作未执行；存活接入对象记录已取得的资源并在 finally 清理，不自动重放业务操作。

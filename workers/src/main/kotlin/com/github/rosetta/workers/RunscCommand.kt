@@ -12,6 +12,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 /** Adapts the single gRPC command contract to the same public AIDL used by the UI. */
 internal class RunscCommand(
@@ -46,6 +49,8 @@ internal class RunscCommand(
             }
 
         RunscEdgeProto.Start.CommandCase.EXEC -> exec(start.exec)
+
+        RunscEdgeProto.Start.CommandCase.WAIT -> waitForContainer(start.wait.containerId)
 
         RunscEdgeProto.Start.CommandCase.COMMAND_NOT_SET, null -> error("runsc: 缺少命令")
 
@@ -93,6 +98,28 @@ internal class RunscCommand(
         session.output.send(
             RunscEdgeProto.UpFrame.newBuilder().setStdout(ByteString.copyFromUtf8(text)).build(),
         )
+    }
+
+    private suspend fun waitForContainer(id: String): Int {
+        session.stopInput()
+        val target = container(id)
+        val exit = CompletableDeferred<Int>()
+        val listener = object : IContainerListener.Stub() {
+            override fun onExit(code: Int) {
+                exit.complete(code)
+            }
+        }
+        try {
+            target.addListener(listener)
+            val result = WaitResult(id, exit.await())
+            stdout(Json.encodeToString(result) + "\n")
+            return 0
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) {
+                // The run owner may already have deleted the container after exit.
+                runCatching { target.removeListener(listener) }
+            }
+        }
     }
 
     /** Creates a container, hands stdio to [launch], waits for init and deletes it. */
@@ -146,6 +173,9 @@ internal class RunscCommand(
             }
         }
     }
+
+    @Serializable
+    private data class WaitResult(val id: String, val exitStatus: Int)
 
     companion object {
         private const val TAG = "RunscCommand"

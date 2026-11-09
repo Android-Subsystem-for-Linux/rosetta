@@ -21,7 +21,7 @@ const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
   checkpoint --image-path <Android 目录> [--leave-running] <容器 ID>
   restore [--bundle <目录>] --image-path <Android 目录> <容器 ID>
   kill [--all] <容器 ID> [信号]
-  state | delete | pause | resume <容器 ID>
+  state | delete | pause | resume | wait <容器 ID>
   list
   help [命令]
 
@@ -71,7 +71,7 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		return c.parseExec(args)
 	case "kill":
 		return c.parseKill(args)
-	case "state", "delete", "pause", "resume", "list":
+	case "state", "delete", "pause", "resume", "wait", "list":
 		return c.parseControl(name, args)
 	default:
 		return nil, fmt.Errorf("runsc: 未知子命令 %q", name)
@@ -253,6 +253,8 @@ func (c *commandLine) parseControl(name string, args []string) (*runscpb.Start, 
 		start.Command = &runscpb.Start_Pause{Pause: ref}
 	case "resume":
 		start.Command = &runscpb.Start_Resume{Resume: ref}
+	case "wait":
+		start.Command = &runscpb.Start_Wait{Wait: ref}
 	}
 	return start, nil
 }

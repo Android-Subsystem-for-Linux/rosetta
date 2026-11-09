@@ -37,6 +37,7 @@ type Start struct {
 	//	*Start_ListContainers
 	//	*Start_Checkpoint
 	//	*Start_Restore
+	//	*Start_Wait
 	Command       isStart_Command `protobuf_oneof:"command"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -169,6 +170,15 @@ func (x *Start) GetRestore() *Restore {
 	return nil
 }
 
+func (x *Start) GetWait() *ContainerRef {
+	if x != nil {
+		if x, ok := x.Command.(*Start_Wait); ok {
+			return x.Wait
+		}
+	}
+	return nil
+}
+
 type isStart_Command interface {
 	isStart_Command()
 }
@@ -213,6 +223,10 @@ type Start_Restore struct {
 	Restore *Restore `protobuf:"bytes,10,opt,name=restore,proto3,oneof"`
 }
 
+type Start_Wait struct {
+	Wait *ContainerRef `protobuf:"bytes,11,opt,name=wait,proto3,oneof"`
+}
+
 func (*Start_Run) isStart_Command() {}
 
 func (*Start_Exec) isStart_Command() {}
@@ -232,6 +246,8 @@ func (*Start_ListContainers) isStart_Command() {}
 func (*Start_Checkpoint) isStart_Command() {}
 
 func (*Start_Restore) isStart_Command() {}
+
+func (*Start_Wait) isStart_Command() {}
 
 // run:创建并启动容器,等待 init 退出后删除。spec_json 是 bundle 中 config.json 的原文。
 type Run struct {
@@ -1080,7 +1096,7 @@ var File_rosetta_runsc_v1_runsc_proto protoreflect.FileDescriptor
 
 const file_rosetta_runsc_v1_runsc_proto_rawDesc = "" +
 	"\n" +
-	"\x1crosetta/runsc/v1/runsc.proto\x12\x10rosetta.runsc.v1\"\xc1\x04\n" +
+	"\x1crosetta/runsc/v1/runsc.proto\x12\x10rosetta.runsc.v1\"\xf7\x04\n" +
 	"\x05Start\x12)\n" +
 	"\x03run\x18\x01 \x01(\v2\x15.rosetta.runsc.v1.RunH\x00R\x03run\x12,\n" +
 	"\x04exec\x18\x02 \x01(\v2\x16.rosetta.runsc.v1.ExecH\x00R\x04exec\x12,\n" +
@@ -1094,7 +1110,8 @@ const file_rosetta_runsc_v1_runsc_proto_rawDesc = "" +
 	"checkpoint\x18\t \x01(\v2\x1c.rosetta.runsc.v1.CheckpointH\x00R\n" +
 	"checkpoint\x125\n" +
 	"\arestore\x18\n" +
-	" \x01(\v2\x19.rosetta.runsc.v1.RestoreH\x00R\arestoreB\t\n" +
+	" \x01(\v2\x19.rosetta.runsc.v1.RestoreH\x00R\arestore\x124\n" +
+	"\x04wait\x18\v \x01(\v2\x1e.rosetta.runsc.v1.ContainerRefH\x00R\x04waitB\t\n" +
 	"\acommand\"E\n" +
 	"\x03Run\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x1b\n" +
@@ -1188,19 +1205,20 @@ var file_rosetta_runsc_v1_runsc_proto_depIdxs = []int32{
 	7,  // 7: rosetta.runsc.v1.Start.list_containers:type_name -> rosetta.runsc.v1.ListContainers
 	4,  // 8: rosetta.runsc.v1.Start.checkpoint:type_name -> rosetta.runsc.v1.Checkpoint
 	5,  // 9: rosetta.runsc.v1.Start.restore:type_name -> rosetta.runsc.v1.Restore
-	11, // 10: rosetta.runsc.v1.DownFrame.supervisor_start_result:type_name -> rosetta.runsc.v1.SupervisorStartResult
-	0,  // 11: rosetta.runsc.v1.DownFrame.start:type_name -> rosetta.runsc.v1.Start
-	10, // 12: rosetta.runsc.v1.UpFrame.start_supervisor:type_name -> rosetta.runsc.v1.StartSupervisor
-	12, // 13: rosetta.runsc.v1.UpFrame.supervisor_connected:type_name -> rosetta.runsc.v1.SupervisorConnected
-	8,  // 14: rosetta.runsc.v1.UpFrame.exit:type_name -> rosetta.runsc.v1.Exit
-	9,  // 15: rosetta.runsc.v1.UpFrame.error:type_name -> rosetta.runsc.v1.EdgeError
-	14, // 16: rosetta.runsc.v1.RunscEdge.Attach:input_type -> rosetta.runsc.v1.UpFrame
-	13, // 17: rosetta.runsc.v1.RunscEdge.Attach:output_type -> rosetta.runsc.v1.DownFrame
-	17, // [17:18] is the sub-list for method output_type
-	16, // [16:17] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	6,  // 10: rosetta.runsc.v1.Start.wait:type_name -> rosetta.runsc.v1.ContainerRef
+	11, // 11: rosetta.runsc.v1.DownFrame.supervisor_start_result:type_name -> rosetta.runsc.v1.SupervisorStartResult
+	0,  // 12: rosetta.runsc.v1.DownFrame.start:type_name -> rosetta.runsc.v1.Start
+	10, // 13: rosetta.runsc.v1.UpFrame.start_supervisor:type_name -> rosetta.runsc.v1.StartSupervisor
+	12, // 14: rosetta.runsc.v1.UpFrame.supervisor_connected:type_name -> rosetta.runsc.v1.SupervisorConnected
+	8,  // 15: rosetta.runsc.v1.UpFrame.exit:type_name -> rosetta.runsc.v1.Exit
+	9,  // 16: rosetta.runsc.v1.UpFrame.error:type_name -> rosetta.runsc.v1.EdgeError
+	14, // 17: rosetta.runsc.v1.RunscEdge.Attach:input_type -> rosetta.runsc.v1.UpFrame
+	13, // 18: rosetta.runsc.v1.RunscEdge.Attach:output_type -> rosetta.runsc.v1.DownFrame
+	18, // [18:19] is the sub-list for method output_type
+	17, // [17:18] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_rosetta_runsc_v1_runsc_proto_init() }
@@ -1219,6 +1237,7 @@ func file_rosetta_runsc_v1_runsc_proto_init() {
 		(*Start_ListContainers)(nil),
 		(*Start_Checkpoint)(nil),
 		(*Start_Restore)(nil),
+		(*Start_Wait)(nil),
 	}
 	file_rosetta_runsc_v1_runsc_proto_msgTypes[13].OneofWrappers = []any{
 		(*DownFrame_SupervisorStartResult)(nil),

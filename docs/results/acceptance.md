@@ -73,7 +73,7 @@ Box64 提交 `e2345d735af36f7915ab861a55b489d69f2350c7` 的原版 CTest 清单 3
 | bridge 缺页 | 三段公开状态分别跨页，在不可访问或只读时保留 A64 返回现场；映射恢复后正确返回 x64 |
 | ExecutorPressure | 7/7，覆盖失败 init/exec、共享 inode、idle 复用、组件压力与持久缓存生命周期 |
 
-Android 框架测试还覆盖角色注册、进程数据库、文件通道取消和协程生命周期。`RunscEdgeBindingTest.sharedBindingReconnectionAndRejectedAttempts` 因 API29 不满足前提而跳过，不能计为通过。
+Android 框架测试还覆盖角色注册、进程数据库、文件通道取消和协程生命周期。`RunscEdgeBindingTest.sharedBindingReconnectionAndRejectedAttempts` 因未提供宿主 `TestAndroidBindingCallbacks` 驱动而跳过，不能计为通过。
 
 Go 设备测试按权限要求核对：API36 普通 shell 下 appfs 全包及其他 10 个包通过，boot 中的宿主 UDS/FIFO 两项因权限不足失败；API32 root 环境下 boot 全包通过。root 绕过 DAC 权限检查，使 appfs 的三项权限恢复测试不能到达预期路径，因此 appfs 以普通 shell 的结果为准。这些结果不等同于某一权限环境下全套无失败。
 

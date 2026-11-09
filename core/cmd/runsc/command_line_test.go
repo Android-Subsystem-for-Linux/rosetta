@@ -116,6 +116,14 @@ func TestKillOptionsAndLinuxSignals(t *testing.T) {
 	}
 }
 
+func TestWaitReferencesAnExistingContainer(t *testing.T) {
+	command := commandLine{output: io.Discard}
+	start, err := command.parse([]string{"--device", "phone", "wait", "container-α"})
+	if err != nil || command.device != "phone" || start.GetWait().GetContainerId() != "container-α" {
+		t.Fatalf("wait=%v device=%q error=%v", start.GetWait(), command.device, err)
+	}
+}
+
 func TestHelpDoesNotReadBundle(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for _, args := range [][]string{
@@ -124,6 +132,7 @@ func TestHelpDoesNotReadBundle(t *testing.T) {
 		{"--device", "phone", "help", "exec"},
 		{"kill", "--help"}, {"list", "--help"}, {"state", "--help"},
 		{"delete", "--help"}, {"pause", "--help"}, {"resume", "--help"},
+		{"wait", "--help"},
 		{"checkpoint", "--help"}, {"restore", "--bundle", "/does-not-exist", "--help"},
 	} {
 		var output bytes.Buffer
@@ -161,6 +170,11 @@ func TestUsageErrorsAreReportedLocally(t *testing.T) {
 		{"extra_delete_argument", []string{"delete", "c", "extra"}},
 		{"extra_pause_argument", []string{"pause", "c", "extra"}},
 		{"extra_resume_argument", []string{"resume", "c", "extra"}},
+		{"missing_wait_id", []string{"wait"}},
+		{"empty_wait_id", []string{"wait", ""}},
+		{"extra_wait_argument", []string{"wait", "c", "extra"}},
+		{"unsupported_wait_pid", []string{"wait", "--pid", "1", "c"}},
+		{"unsupported_wait_checkpoint", []string{"wait", "--checkpoint", "c"}},
 		{"extra_list_argument", []string{"list", "extra"}},
 		{"missing_exec_id", []string{"exec"}},
 		{"missing_exec_command", []string{"exec", "c", "--"}},

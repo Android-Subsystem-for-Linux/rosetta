@@ -22,7 +22,8 @@ type androidFixture struct {
 	directory string
 }
 
-func TestAndroidProvider(t *testing.T) {
+func newAndroidFixture(t *testing.T) *androidFixture {
+	t.Helper()
 	serial := os.Getenv("RUNSC_ANDROID_DEVICE")
 	if serial == "" {
 		t.Skip("set RUNSC_ANDROID_DEVICE, RUNSC_ANDROID_CLI and RUNSC_ANDROID_ROOTFS for installed-APK validation")
@@ -31,10 +32,15 @@ func TestAndroidProvider(t *testing.T) {
 	if !filepath.IsAbs(binary) || !strings.HasPrefix(root, "/data/") {
 		t.Fatal("explicit absolute CLI/rootfs inputs required")
 	}
-	fixture := androidFixture{bridge: adbBridge{serial: serial}, binary: binary, root: root, directory: t.TempDir()}
+	fixture := &androidFixture{bridge: adbBridge{serial: serial}, binary: binary, root: root, directory: t.TempDir()}
 	if value := fixture.adb(t, "shell", "id", "-u"); strings.TrimSpace(value) != "2000" {
 		t.Fatalf("ordinary shell UID required: %s", value)
 	}
+	return fixture
+}
+
+func TestAndroidProvider(t *testing.T) {
+	fixture := newAndroidFixture(t)
 	t.Run("cold_boot_and_exit", func(t *testing.T) {
 		fixture.adb(t, "shell", "am", "force-stop", "com.github.rosetta.app")
 		stdout, stderr, code := fixture.run(t, []string{"sh", "-c", "printf 'stdout-marker'; printf 'stderr-marker' >&2; exit 37"}, nil)
@@ -293,11 +299,12 @@ func (f *androidFixture) supervisorDeath(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	wait := f.startWait(t, id, true)
 	pid := strings.TrimSpace(f.adb(t, "shell", "pidof", "com.github.rosetta.app:supervisor"))
 	if strings.ContainsAny(pid, " \n\r") || pid == "" {
 		t.Fatalf("ambiguous Supervisor PID %q", pid)
 	}
-	f.adb(t, "shell", "run-as", "com.github.rosetta.app", "kill", "-9", pid)
+	f.adb(t, "shell", "am", "crash", pid)
 	done := make(chan error, 1)
 	go func() { done <- command.Wait() }()
 	select {
@@ -307,6 +314,10 @@ func (f *androidFixture) supervisorDeath(t *testing.T) {
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("CLI did not observe Supervisor process death")
+	}
+	wait.finished(t)
+	if wait.err == nil || wait.stdout.Len() != 0 || wait.stderr.Len() == 0 {
+		t.Fatalf("wait did not report Supervisor death: %v stdout=%q stderr=%q", wait.err, &wait.stdout, &wait.stderr)
 	}
 	// The original run owner died; explicit management cleanup uses the recovered public API.
 	if output, err := exec.CommandContext(t.Context(), f.binary, "--device", f.bridge.serial, "delete", id).CombinedOutput(); err != nil {
