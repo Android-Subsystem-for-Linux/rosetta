@@ -101,9 +101,14 @@ func TestRevalidationResolvesManagedAliasesAndGuestSymlinks(t *testing.T) {
 	if err := os.Symlink("source", filepath.Join(path, "symlink")); err != nil {
 		t.Fatal(err)
 	}
+	// fscrypt before Linux 5.15 reports the encrypted target length as st_size.
+	var native unix.Stat_t
+	if err := unix.Lstat(filepath.Join(path, "symlink"), &native); err != nil {
+		t.Fatal(err)
+	}
 	symlink := reader.lookup("symlink")
 	if stat := reader.revalidate("symlink", symlink); stat.Ino != symlink.id.ino ||
-		uint32(stat.Mode)&unix.S_IFMT != unix.S_IFLNK || stat.Size != uint64(len("source")) {
+		uint32(stat.Mode)&unix.S_IFMT != unix.S_IFLNK || stat.Size != uint64(native.Size) {
 		t.Fatalf("guest symlink followed as a managed alias: %+v", stat)
 	}
 	alias, err = writer.convert(writer.lookup("symlink"), "symlink", "symlink-alias")
@@ -113,7 +118,7 @@ func TestRevalidationResolvesManagedAliasesAndGuestSymlinks(t *testing.T) {
 	alias.Close()
 	for _, name := range []string{"symlink", "symlink-alias"} {
 		if stat := reader.revalidate(name, symlink); stat.Ino != symlink.id.ino || stat.Nlink != 2 ||
-			uint32(stat.Mode)&unix.S_IFMT != unix.S_IFLNK || stat.Size != uint64(len("source")) {
+			uint32(stat.Mode)&unix.S_IFMT != unix.S_IFLNK || stat.Size != uint64(native.Size) {
 			t.Fatalf("managed guest symlink %q: %+v", name, stat)
 		}
 	}
