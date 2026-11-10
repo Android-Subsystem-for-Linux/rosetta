@@ -72,6 +72,7 @@ go -C core test ./cmd/runsc -run '^TestAndroid' -count=1 -timeout 10m -v
 | [tests/upstream](../../tests/upstream/README.md) | gVisor 原版 syscall 测试 runner |
 | [tests/bench/a64bench](../../tests/bench/a64bench/README.md) | ARM64 原生/容器与纯 DBT 基准 |
 | [tests/bench/box64bench](../../tests/bench/box64bench/README.md) | Box64 分层性能输入 |
+| [tests/bench/cpubench](../../tests/bench/cpubench/README.md) | 公开 CPU 基准（CoreMark、SciMark2、7-Zip、SQLite speedtest1）的四路对照 |
 | [tests/bench/a64dispatch](../../tests/bench/a64dispatch/README.md) | 控制流候选的独立汇编实验 |
 | [tests/bench/jitbench](../../tests/bench/jitbench/README.md) | JIT 式代码改写的四路对照 |
 | [tests/ntsync](../../tests/ntsync/README.md) | ntsync 官方 selftests 与契约测试 |
