@@ -92,7 +92,8 @@ sequenceDiagram
 | 环节 | 做法 |
 |---|---|
 | 登记 | xta64 在 INT3 慢路径首次遇到 bridge 时，按 Box64 ARM64 的 `isSimpleWrapper` 清单判断 wrapper，可直接调用的登记“INT3 地址 → 目标函数 → bridge 的 RET”。清单两千多项按地址排序后二分查找：不能登记的 bridge 每次调用都经过这里。xta64 不构建 dynarec，Box64 CMake 不定义 `ARM64`，清单由 `xta64-bindings wrappers` 按 wrapper.c 的实际编译命令加 `-DARM64` 预处理得到。调用日志打开时不登记，与 Box64 相同；卸载库的 `FreeBridge` 先清空缓存 |
-| 调用 | 记录（544 字节，`ExecutionBridgeRecord`）放在调用方 SP 之下，保存 SysV 被调用方保存的 GPR（RBX、RSP、RBP、R12–R15）、RFLAGS、FPCR/FPSR 与 FS/GS。SysV 的 XMM/YMM 全部由调用方保存，记录不保存向量寄存器。与 `call_n` 相同把 RSP/RBP/RIP 写回公开寄存器，回调经 `RunFunctionWithEmu` 使用它们 |
+| 调用 | 记录（544 字节，`ExecutionBridgeRecord`）放在调用方 SP 之下，保存 SysV 被调用方保存的 GPR（RBX、RSP、RBP、R12–R15）、RFLAGS、FPCR 与 FS/GS。SysV 的 XMM/YMM 全部由调用方保存，记录不保存向量寄存器。与 `call_n` 相同把 RSP/RBP/RIP 写回公开寄存器，回调经 `RunFunctionWithEmu` 使用它们 |
+| 浮点环境 | 目标函数在调用方（enter 时）的 FPCR 下运行，返回时恢复 x64 的 FPCR；两者相同时不写寄存器。FPSR 与 `call_n` 相同两侧共用，不保存也不切换：x64 不读取它（STMXCSR 取 MXCSR，[精确路径](x64/floating-point.md)先清累计位），A64 函数看到的累计位可能来自 x64 的快速路径，返回后的累计位留给 x64。读写 FPSR 都要等在途浮点指令完成，原来每次往返两读写四次，是 SQLite speedtest1 中 bridge 耗时的约一半 |
 | A64 期间 | A64 x19–x22 按 AAPCS64 由被调用方保持，正是 x64 的延迟标志记录。外层调用（`Frame.execution` 与 x87/MXCSR）留在 Frame，A64 Frame 的 `execution.state.registers` 非零即表示它仍在；只有它即将丢失时才存入记录：Context 交回 Sentry（Sentry 只保留 A64 架构现场）之前，或嵌套回调的 enter 之前（`Gate::park`） |
 | 返回 | 从记录恢复 x64，RAX/RDX 取 x0/x1，RCX、RSI、RDI、R8–R11 与 `call_n` 相同保持 A64 返回时的值；外层调用已离开 Frame 时，先触及三段公开状态的首尾页并写回原字节，确认能写回状态后才从记录搬回 |
 | 回退 | 提交前任何条件不满足（缓存未命中、DIT 入场）或 guarded 段内的 SEGV/BUS，都按原 INT3 出口交给 gate；返回点有暂存 IC 行、记录不可读或公开状态页不可写时回 Rust。`Gate::bridge_return` 在改变 ISA 前定位缺页，保留 A64 返回点和寄存器，由现有 Sentry 缺页路径建立映射后重试；代码写保护仍由执行端解除 |

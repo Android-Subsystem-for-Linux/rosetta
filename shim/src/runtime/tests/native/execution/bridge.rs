@@ -20,6 +20,16 @@ impl Bridge {
 
     /// x64 在 CALLEE 执行 INT3，续点 CALLEE+1 是 SYSCALL；RDI/RSI 是两个加数。
     fn prepare(fixture: &mut Fixture, cached: bool, target: &[u32]) -> (Arc<Executable>, Frame) {
+        Self::prepare_with(fixture, cached, target, &[0x0f, 0x05])
+    }
+
+    /// 同 [`Self::prepare`]，续点 CALLEE+1 是 `continuation`（须以 SYSCALL 结束）。
+    fn prepare_with(
+        fixture: &mut Fixture,
+        cached: bool,
+        target: &[u32],
+        continuation: &[u8],
+    ) -> (Arc<Executable>, Frame) {
         let mut registers = ExecutionRegisters {
             gpr: std::array::from_fn(|index| 0x100 + index as u64),
             pc: CALLEE,
@@ -38,7 +48,7 @@ impl Bridge {
         let entry = Call::publish_entry(fixture, EXECUTION_ENTER, Self::CACHE);
         Call::publish_entry(fixture, EXECUTION_RETURN, Self::CACHE);
         fixture.publish_x64(CALLEE, &[0xcc]);
-        fixture.publish_x64(CALLEE + 1, &[0x0f, 0x05]);
+        fixture.publish_x64(CALLEE + 1, continuation);
         if cached {
             let slot = (CALLEE >> 2) & (EXECUTION_BRIDGE_SLOTS as u64 - 1);
             let bridge = ExecutionBridge {
@@ -254,6 +264,48 @@ fn cached_bridge_calls_a64_without_leaving_native_code() {
     let mut state = caller.clone();
     Bridge::execute(&mut fixture, &entry, &mut state);
     Bridge::returned(&fixture, &state, &caller, 42);
+    drop(fixture);
+    Fixture::complete();
+}
+
+/// 目标在调用方的 FPCR 下运行，返回后恢复 x64 的 FPCR；FPSR 两侧共用（同 Box64 call_n）。
+#[test]
+fn cached_bridge_switches_fpcr_for_the_target_and_shares_fpsr() {
+    let name = format!(
+        "{}::cached_bridge_switches_fpcr_for_the_target_and_shares_fpsr",
+        module_path!().split_once("::native::").unwrap().1
+    );
+    if Fixture::child(&name) {
+        return;
+    }
+    let mut fixture = Fixture::with_capacity(2 * CAPACITY);
+    // MRS X0,FPCR；MRS X1,FPSR；RET。续点：ADDSD XMM0,XMM1；SYSCALL。
+    let (entry, caller) = Bridge::prepare_with(
+        &mut fixture,
+        true,
+        &[0xd53b_4400, 0xd53b_4421, RET],
+        &[0xf2, 0x0f, 0x58, 0xc1, 0x0f, 0x05],
+    );
+    let mut registers: ExecutionRegisters = Call::read(&fixture, REGISTERS);
+    registers.vectors[0][..8].copy_from_slice(&1.0f64.to_bits().to_le_bytes());
+    registers.vectors[1][..8].copy_from_slice(&2f64.powi(-60).to_bits().to_le_bytes());
+    Call::write(&fixture, REGISTERS, registers.as_bytes());
+    // 调用方向正无穷舍入且有累计位；公开 MXCSR 为就近舍入。
+    assert_eq!((caller.fpcr, caller.fpsr), (0x0040_0000, 0x0800_0001));
+    let mut state = caller.clone();
+    Bridge::execute(&mut fixture, &entry, &mut state);
+    assert_eq!(
+        (state.pc, state.gpr[0]),
+        (Bridge::STOP, ExecutionExit::Syscall as u64)
+    );
+    let registers: ExecutionRegisters = Call::read(&fixture, REGISTERS);
+    assert_eq!(registers.pc, CALLEE + 7);
+    // 目标看到调用方的 FPCR，以及 x64 入场时清零的 FPSR。
+    assert_eq!((registers.gpr[0], registers.gpr[2]), (0x0040_0000, 0));
+    // 返回后按 MXCSR 就近舍入：1 + 2^-60 仍是 1。
+    assert_eq!(&registers.vectors[0][..8], &1.0f64.to_bits().to_le_bytes());
+    // enter 返回调用方时两者都恢复为调用方的值。
+    assert_eq!((state.fpcr, state.fpsr), (caller.fpcr, caller.fpsr));
     drop(fixture);
     Fixture::complete();
 }

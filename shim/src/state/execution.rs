@@ -144,13 +144,13 @@ impl Frame {
     any(target_os = "android", target_os = "linux")
 ))]
 #[repr(C, align(16))]
-#[derive(zerocopy::FromBytes, zerocopy::IntoBytes, zerocopy::KnownLayout, zerocopy::Immutable)]
+#[derive(zerocopy::FromBytes, zerocopy::KnownLayout, zerocopy::Immutable)]
 pub(crate) struct ExecutionBridgeRecord {
     /// INT3 条目的 x64 续点。
     pub rip: u64,
     pub flags: u64,
+    /// FPSR 不保存：两侧共用，与 Box64 的 call_n 相同。
     pub fpcr: u64,
-    pub fpsr: u64,
     /// FS/GS 基址；A64 执行期间的 Sentry 往返只保留 A64 架构现场。
     pub segments: [u64; 2],
     /// SysV x64 被调用方保存的 GPR，次序见 [`Self::CALLEE_SAVED`]。
@@ -193,7 +193,6 @@ impl Frame {
         self.pc = record.rip;
         self.flags = record.flags;
         self.fpcr = record.fpcr;
-        self.fpsr = record.fpsr;
         self.tls[2..4].copy_from_slice(&record.segments);
         self.set_execution_floating_point(&floating);
         self.execution = ExecutionCall {

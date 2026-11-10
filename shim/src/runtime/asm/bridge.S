@@ -3,6 +3,9 @@
 // 目标 A64 函数，LR 指向映像的返回点。返回点从记录恢复 x64，RAX/RDX 取 x0/x1，
 // 从缓存条目给出的 x64 续点继续。缓存未命中时 INT3 照常作为 Breakpoint 事件返回。
 //
+// FPCR 在两侧不同时才切换。FPSR 与 call_n 相同由两侧共用：x64 不读取它（STMXCSR
+// 取 MXCSR，精确路径先清累计位），读写 FPSR 要等待在途浮点指令，是往返中最贵的部分。
+//
 // A64 执行期间 Frame 的 A64 架构现场之外只有外层调用可能保留：A64 Frame 的
 // execution.state.registers 非零即外层调用仍在 Frame 中；嵌套 enter 或 Context 交回
 // Sentry 之前，Rust 把它和 x87/MXCSR 存入记录（Gate::park）。x64 的其余状态全部在记录里。
@@ -73,8 +76,7 @@ add x30, x27, x30
 ldr x16, [x28, #{flags}]
 stp x26, x16, [x30, #{record_rip}]
 mrs x16, fpcr
-mrs x17, fpsr
-stp x16, x17, [x30, #{record_fpcr}]
+str x16, [x30, #{record_fpcr}]
 ldp x16, x17, [x28, #{tls}+16]
 stp x16, x17, [x30, #{record_segments}]
 // SysV 被调用方保存的 RBX、RSP、RBP、R12–R15（ExecutionBridgeRecord::CALLEE_SAVED）。
@@ -97,13 +99,15 @@ shim_bridge_call_guarded_end:
 str xzr, [x28, #{isa}]
 str xzr, [x28, #{exit}]
 str x25, [x28, #{pc}]
+mrs x16, fpcr
+ldr x17, [x28, #{resume_fpcr}]
+cmp x16, x17
+b.eq 4f
+msr fpcr, x17
+4:
 ldr x16, [x28, #{resume_flags}]
 str x16, [x28, #{flags}]
 msr nzcv, x16
-ldr x16, [x28, #{resume_fpcr}]
-msr fpcr, x16
-ldr x16, [x28, #{resume_fpsr}]
-msr fpsr, x16
 mov x3, x1
 mov x1, x6
 mov x0, x7
@@ -184,9 +188,11 @@ ldp x13, x14, [x16, #{record_gpr}+32]
 ldr x15, [x16, #{record_gpr}+48]
 ldp x23, x24, [x16, #{record_flags}]
 str x23, [x28, #{flags}]
+mrs x23, fpcr
+cmp x23, x24
+b.eq 6f
 msr fpcr, x24
-ldr x23, [x16, #{record_fpsr}]
-msr fpsr, x23
+6:
 ldp x23, x24, [x16, #{record_segments}]
 stp x23, x24, [x28, #{tls}+16]
 // 外层调用仍在 Frame 中（state.registers 非零）时不搬运。
