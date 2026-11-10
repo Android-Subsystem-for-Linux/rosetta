@@ -29,6 +29,18 @@ impl Compiler {
             return Ok(());
         }
         match direction {
+            // 整寄存器写入（S/D 形式清零其余位）：与全宽 GPR load 相同直接写目的，故障
+            // 后整条重做时被完整覆盖。VEX 形式与 MMX 经 v16 捕获再提交。
+            MemoryDirection::Load if self.vector_state.legacy() && self.mmx_pc.is_none() => {
+                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                let word = match width {
+                    SimdWidth::Word => 0xbd40_0200,
+                    SimdWidth::Double => 0xfd40_0200,
+                    SimdWidth::Quad => 0x3dc0_0200,
+                    _ => unreachable!("validated transfer width"),
+                };
+                self.code.push_u32(word | u32::from(register));
+            }
             MemoryDirection::Load => {
                 self.vector_load(instruction, width);
                 self.vector_capture(

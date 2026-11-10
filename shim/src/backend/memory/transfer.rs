@@ -78,21 +78,25 @@ impl Compiler {
         operand: &MemoryOperand,
         partial: bool,
     ) -> u8 {
-        let preserves_input = match address {
-            MemoryAddress::Offset(address) => {
+        let (preserves_input, address_input) = match address {
+            MemoryAddress::Offset(address) => (
                 operand.native_base && address.base == Value::Register(destination)
-                    || operand.native_index == Some(destination)
-            }
-            MemoryAddress::Indexed { .. } => false,
+                    || operand.native_index == Some(destination),
+                address.base == Value::Register(destination)
+                    || address.index.map(|index| index.register) == Some(destination),
+            ),
+            MemoryAddress::Indexed { base, .. } => (false, base == destination),
         };
-        // A64 Data Abort 可把非基址/索引的 load 目的置 UNKNOWN；x64 必须保留旧值。
-        // 只有真实原生地址别名能直接写 guest，其余用 scratch 在成功后提交。
+        // A64 Data Abort 可把非实际基址/索引的 load 目的置 UNKNOWN。x64 全宽目的
+        // 在故障后整条重做时被完整覆盖，直接写入，只影响交给 guest 的故障现场（与
+        // Box64 相同）；目的同时是地址输入时重做需要原值，仍经 scratch 提交。8/16 位
+        // 与高字节目的保留其余位，同样经 scratch。
         match destination {
             Register::Gpr(index)
                 if index < 31
                     && !Self::reserved(index)
                     && !partial
-                    && (self.isa != Isa::X64 || preserves_input) =>
+                    && (self.isa != Isa::X64 || preserves_input || !address_input) =>
             {
                 index
             }

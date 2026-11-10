@@ -217,15 +217,24 @@ impl MemoryCase {
             Transfer::Load { .. } => 1,
         };
         assert_eq!((word >> 22) & 3, opc, "{} word={word:08x}", self.name);
-        if matches!(self.transfer, Transfer::Load { .. }) {
+        if let Transfer::Load {
+            destination,
+            extension,
+        } = self.transfer
+        {
             let rt = word & 31;
             let rn = (word >> 5) & 31;
             let rm = (word >> 16) & 31;
             let register_offset = word & 0x3b20_0c00 == 0x3820_0800;
-            // A64 abort may make a non-address load destination UNKNOWN. Only a
-            // real Rn/Rm alias or a scratch result can preserve the x64 destination.
+            // A64 abort may make a non-address load destination UNKNOWN. A full-width
+            // destination that is not an address input is rewritten by the retry;
+            // partial destinations and address inputs need a scratch or a real Rn/Rm alias.
+            let full = !destination.high && extension.to >= 32 && destination.register != self.base;
             assert!(
-                rt == 17 || rt == rn || register_offset && rt == rm,
+                rt == 17
+                    || rt == rn
+                    || register_offset && rt == rm
+                    || full && rt == u32::from(destination.register),
                 "{} unsafe direct fault destination: {word:08x}",
                 self.name
             );

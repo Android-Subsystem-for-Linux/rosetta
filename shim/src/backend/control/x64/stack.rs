@@ -167,6 +167,27 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         let bytes = width.bits() / 8;
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+        if let Register::Gpr(target @ (0..=3 | 5..=15)) = destination
+            && base == 4
+            && width == Width::Double
+        {
+            // LDR Xd, [X27, X4]：与全宽 MOV load 相同直接写目的；RSP 随后一条 ADD 提交。
+            self.code
+                .push_u32(0xf860_6800 | (4 << 16) | (27 << 5) | u32::from(target));
+            self.x64_stack_checkpoint(
+                instruction,
+                vec![Binding {
+                    register: Register::Gpr(4),
+                    location: Location::Displaced {
+                        hardware: 4,
+                        delta: 8,
+                    },
+                }],
+            );
+            dynasm!(self.code; .arch aarch64; add x4, x4, 8);
+            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+            return Ok(());
+        }
         // LDR/LDRH x23, [x27, Xbase]；x23 只是捕获值。
         self.code.push_u32(
             (if bytes == 2 { 0x7860_6800 } else { 0xf860_6800 })

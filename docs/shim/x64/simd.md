@@ -66,6 +66,6 @@ PMADDWD 按 32 位回绕，两个输入的相邻 16 位元素均为 0x8000 时�
 
 上述整数与位操作不改变 RFLAGS、A64 FPCR/FPSR 或 x64 MXCSR。未映射的浮点算术、SSE/AVX/AVX2、MMX 与 x87 形式明确报未实现，不借解释器或外部 helper 回退；当前集合不等于完整 AVX/AVX2。数据通路采用与[Box64 的 NEON 整数发射](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/src/dynarec/arm64/dynarec_arm64_660f.c)相同的直接指令映射原则，代码与状态管理由 shim 独立实现。
 
-内存源先读入临时 V16，读取成功后，恢复记录可从捕获值完成向量计算和写回，不重新读取 guest 内存；故障时旧 XMM 保持不变。内存目的使用一条普通 STR，跨页时的部分写入与普通 MOV 相同（见[普通 store 的提交](control.md#压栈与普通-store-的提交)），不把 128 位普通访存声明为原子操作。地址窗口、canonical 地址、FS/GS 与地址大小沿已有机制处理，内存序见[x64 内存序](memory.md#x64-内存序)。
+运算的内存源先读入临时 V16，读取成功后，恢复记录可从捕获值完成向量计算和写回，不重新读取 guest 内存；故障时旧 XMM 保持不变。非 VEX 的整寄存器 load（MOVSS/MOVSD/MOVAPS/MOVUPS/MOVDQA 等）直接写目的，故障规则与全宽 GPR load 相同，见[访存](../codegen.md#访存)。内存目的使用一条普通 STR，跨页时的部分写入与普通 MOV 相同（见[普通 store 的提交](control.md#压栈与普通-store-的提交)），不把 128 位普通访存声明为原子操作。地址窗口、canonical 地址、FS/GS 与地址大小沿已有机制处理，内存序见[x64 内存序](memory.md#x64-内存序)。
 
 [Intel 的传统 SSE 异常规则](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-2a-manual.pdf#page=63)要求本节 128 位整数运算的内存源按 16 字节对齐；对齐错误在访存前交付#GP。MOVDQU 等允许未对齐的形式不加此限制。[MOVD/MOVQ](https://cdrdv2-public.intel.com/868141/253667-089-sdm-vol-2b.pdf)的位宽与高位清零按实际编码处理，不依赖译码库的助记符猜测。寄存器单指令发射不代表整程序性能；向量访存仍承担地址适配和故障恢复所需的成本。
