@@ -54,7 +54,7 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 | 执行端信号 | API26/API36 的 Binder FD 交接;目标线程自绑定、进程强杀绑定;写满合并后恢复、并发关闭、PID/TID 复用、绑定线程退出后强杀;见[信号端点契约](../ipc/executor-signals.md) |
 | executor 最终退役 | 先撤销原实例的终止端点，再等原 Binder 死亡，最后回收共享分配；真实重要绑定、关闭/压力、失败引导、空闲复用及管理停止回归见[退役契约](../workers/executor-pool.md#最终退役) |
 | seccomp | 选定策略安装成功后才发布 TID;复用不叠加;ART/Binder 与辅助线程不安装;实际规则与拒绝行为记录在报告里 |
-| DBT 缓存 | 跨进程/容器兼容复用、不同源码/编译条件不误命中、装载地址重定位；SQLite 事务在 started/written/committed 阶段 SIGKILL 后只见完整包；坏 BLOB 与 SQLITE_FULL 回滚、配额与淘汰；code_cache 清理不影响 databases/cache.db |
+| DBT 缓存 | 跨进程/容器兼容复用、不同源码/编译条件不误命中、装载地址重定位；SQLite 事务在 started/written/committed 阶段 SIGKILL 后只见完整包；坏 BLOB 与 SQLITE_FULL 回滚、同 key 包变大/变小后的共享用量、替换后预算淘汰和回滚；code_cache 清理不影响 databases/cache.db |
 | 映射 FD | 同数字 RO→RW、同 inode 不同权限、DBT 别名、失败的 mmap、`MAP_FIXED` 与部分 unmap、闲置淘汰后重新交付 |
 | DBT / systrap | 完整 GPR/Q/NZCV/FPCR/TLS 与故障 PC;ART/Go/信号共存;独占语义、W^X、I-cache、自修改代码、迁移、中断与回收;共享 ABI 与映射顺序保持上游 |
 | 宿主兼容 | statx/membarrier/零 flags I/O 回退在 API 26 与 36 的实际路径;TTY 保留真实错误 |

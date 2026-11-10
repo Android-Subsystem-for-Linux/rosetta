@@ -19,6 +19,9 @@ CREATE INDEX eviction ON packages (touched, id);
 CREATE TRIGGER package_insert AFTER INSERT ON packages BEGIN
     UPDATE usage SET bytes = bytes + NEW.bytes, packages = packages + 1 WHERE id = 1;
 END;
+CREATE TRIGGER package_update AFTER UPDATE OF bytes ON packages BEGIN
+    UPDATE usage SET bytes = bytes + NEW.bytes - OLD.bytes WHERE id = 1;
+END;
 CREATE TRIGGER package_delete AFTER DELETE ON packages BEGIN
     UPDATE usage SET bytes = bytes - OLD.bytes, packages = packages - 1 WHERE id = 1;
 END;

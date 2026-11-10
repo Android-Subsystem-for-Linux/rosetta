@@ -302,6 +302,79 @@ mod tests {
     }
 
     #[test]
+    fn replacing_a_package_tracks_growth_and_shrinkage_without_changing_count() {
+        let (directory, mut storage) = storage();
+        let group = "a".repeat(32);
+        let key = "k".repeat(32);
+        for payload in [b"old".as_slice(), b"larger-package", b"x"] {
+            storage.store(&group, &key, payload).unwrap();
+            let (bytes, packages, actual_bytes, actual_packages): (i64, i64, i64, i64) = storage
+                .connection
+                .query_row(
+                    "SELECT bytes, packages, (SELECT SUM(bytes) FROM packages),
+                     (SELECT COUNT(*) FROM packages) FROM usage WHERE id=1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!((bytes, packages), (payload.len() as i64, 1));
+            assert_eq!((bytes, packages), (actual_bytes, actual_packages));
+            let mut loaded = Vec::new();
+            storage
+                .load(&group, |_, bytes| {
+                    loaded.push(bytes.to_vec());
+                    true
+                })
+                .unwrap();
+            assert_eq!(loaded, [payload]);
+        }
+        drop(storage);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn replacing_a_package_evicts_at_the_new_size_and_rolls_back_if_it_cannot_fit() {
+        let (directory, mut storage) = storage();
+        let group = "a".repeat(32);
+        let old = "o".repeat(32);
+        let key = "k".repeat(32);
+        storage.store_within(&group, &old, b"old", 10, 2).unwrap();
+        storage.store_within(&group, &key, b"new", 10, 2).unwrap();
+        storage
+            .store_within(&group, &key, b"12345678", 10, 2)
+            .unwrap();
+        assert_eq!(count(&storage, &group, &old), 0);
+        assert_eq!(count(&storage, &group, &key), 1);
+        let error = storage
+            .store_within(&group, &key, b"cannot-fit!", 10, 2)
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        let mut loaded = Vec::new();
+        storage
+            .load(&group, |_, bytes| {
+                loaded.push(bytes.to_vec());
+                true
+            })
+            .unwrap();
+        assert_eq!(loaded, [b"12345678"]);
+        let usage: (i64, i64) = storage
+            .connection
+            .query_row("SELECT bytes, packages FROM usage WHERE id=1", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(usage, (8, 1));
+        storage.store_within(&group, &key, b"x", 10, 2).unwrap();
+        storage
+            .store_within(&group, &old, b"123456789", 10, 2)
+            .unwrap();
+        assert_eq!(count(&storage, &group, &key), 1);
+        assert_eq!(count(&storage, &group, &old), 1);
+        drop(storage);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn database_full_rolls_back_the_new_package_and_shared_usage() {
         let (directory, mut storage) = storage();
         let group = "a".repeat(32);
