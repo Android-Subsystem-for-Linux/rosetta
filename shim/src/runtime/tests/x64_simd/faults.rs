@@ -6,7 +6,7 @@ use crate::runtime::tests::{
 };
 
 #[test]
-fn actual_load_store_faults_keep_old_xmm_and_prefix_then_retry_current_memory() {
+fn actual_load_store_faults_keep_old_xmm_and_retry_current_memory() {
     for probe in Probe::all() {
         for prefix in [false, true] {
             for slot in [SLOT, probe.slot()] {
@@ -18,7 +18,7 @@ fn actual_load_store_faults_keep_old_xmm_and_prefix_then_retry_current_memory() 
                         FaultPage::EndOfFile,
                         FaultPage::ReadOnly,
                     ] {
-                        run(probe, prefix, slot, page, protection, false);
+                        run(probe, prefix, slot, page, protection);
                     }
                 }
             }
@@ -26,9 +26,9 @@ fn actual_load_store_faults_keep_old_xmm_and_prefix_then_retry_current_memory() 
     }
 }
 
-fn run(probe: Probe, prefix: bool, slot: u64, page: u64, protection: FaultPage, lse: bool) {
+fn run(probe: Probe, prefix: bool, slot: u64, page: u64, protection: FaultPage) {
     let mut fixture = Fixture::new(CAPACITY);
-    let target = Fixture::x64_target(lse);
+    let target = Fixture::x64_target(false);
     let code = fixture.publish(Fixture::artifact(PC, &probe.program(prefix), target));
     let guard = Guard::new(&mut fixture.memory, page as usize, protection);
     let mut snapshot = probe.snapshot(&mut fixture, prefix, slot);
@@ -67,7 +67,17 @@ fn run(probe: Probe, prefix: bool, slot: u64, page: u64, protection: FaultPage, 
         "{} prefix={prefix} {protection:?}",
         probe.name
     );
-    assert_eq!(fixture.bytes(), snapshot.memory, "partial SSE store");
+    if matches!(probe.effect, Effect::Store) {
+        let complete = probe.memory_after(ready, slot, &snapshot.memory);
+        guard.check_plain_store(&snapshot.memory, &complete, &fixture.bytes(), probe.name);
+    } else {
+        assert_eq!(
+            fixture.bytes(),
+            snapshot.memory,
+            "{} changed memory",
+            probe.name
+        );
+    }
     let input = vector(9, 0x81);
     fixture.write_bytes(slot as usize, &input);
     let memory = probe.memory_after(ready, slot, &fixture.bytes());
@@ -78,25 +88,6 @@ fn run(probe: Probe, prefix: bool, slot: u64, page: u64, protection: FaultPage, 
     );
     assert_eq!(actual, probe.apply(ready, input));
     assert_eq!(fixture.bytes(), memory);
-}
-
-#[test]
-#[ignore = "Android LSE: bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_simd::faults::lse --ignored"]
-fn lse_write_probes_preserve_the_vector_and_prefix_at_either_faulting_page() {
-    for probe in
-        Probe::all().filter(|probe| !probe.aligned && matches!(probe.effect, Effect::Store))
-    {
-        let slot = probe.slot();
-        for page in [slot & !4095, (slot + probe.width as u64 - 1) & !4095] {
-            for protection in [
-                FaultPage::NoAccess,
-                FaultPage::EndOfFile,
-                FaultPage::ReadOnly,
-            ] {
-                run(probe, true, slot, page, protection, true);
-            }
-        }
-    }
 }
 
 #[test]

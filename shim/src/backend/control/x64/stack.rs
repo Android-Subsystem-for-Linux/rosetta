@@ -23,25 +23,19 @@ impl Compiler {
             }
             self.x64_stack_read(instruction, bytes);
         }
-        self.x64_stack_address(true, bytes);
-        self.x64_stack_write_probe(instruction, bytes);
         let data = match source {
             Operand::Memory(_) => 23,
             Operand::Value(Value::Immediate(value)) => {
                 self.read(Value::Immediate(value & width.mask()), 17)?
             }
+            // PUSH RSP 存入递减之前的值。
+            Operand::Value(Value::Register(Register::Gpr(4))) => {
+                dynasm!(self.code; .arch aarch64; mov x17, x4);
+                17
+            }
             Operand::Value(value) => self.read(value, 17)?,
         };
-        self.x64_stack_store(instruction, bytes, data);
-        self.x64_stack_checkpoint(
-            instruction,
-            vec![Binding {
-                register: Register::Gpr(4),
-                location: Location::GuestAddress(16),
-            }],
-        );
-        dynasm!(self.code; .arch aarch64; sub x4, x16, x27);
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.x64_stack_push(instruction, bytes, data);
         Ok(())
     }
 
@@ -57,7 +51,7 @@ impl Compiler {
                 self.x64_pop_register(instruction, register, width, 4)
             }
             Operand::Memory(mut address) => {
-                self.x64_stack_address(false, bytes);
+                self.x64_stack_top();
                 self.x64_stack_read(instruction, bytes);
                 // RSP不能作为SIB索引；位移合并在32位截断与FS/GS叠加以前进行。
                 if address.base == Value::Register(Register::Gpr(4)) {
@@ -66,7 +60,6 @@ impl Compiler {
                 if !self.x64_memory_address(instruction, address, bytes)? {
                     return Ok(());
                 }
-                self.x64_stack_write_probe(instruction, bytes);
                 self.x64_stack_store(instruction, bytes, 23);
                 self.x64_stack_checkpoint(
                     instruction,
@@ -100,18 +93,7 @@ impl Compiler {
         self.code.dynamic_label(materialized);
         self.checkpoint(Pc::Guest(instruction.pc), 0, false);
         self.load64(23, Frame::FLAGS);
-        self.x64_stack_address(true, bytes);
-        self.x64_stack_write_probe(instruction, bytes);
-        self.x64_stack_store(instruction, bytes, 23);
-        self.x64_stack_checkpoint(
-            instruction,
-            vec![Binding {
-                register: Register::Gpr(4),
-                location: Location::GuestAddress(16),
-            }],
-        );
-        dynasm!(self.code; .arch aarch64; sub x4, x16, x27);
-        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        self.x64_stack_push(instruction, bytes, 23);
         Ok(())
     }
 
@@ -121,7 +103,7 @@ impl Compiler {
         width: Width,
     ) -> Result<(), CompileError> {
         let bytes = self.x64_stack_bytes(instruction, width)?;
-        self.x64_stack_address(false, bytes);
+        self.x64_stack_top();
         self.x64_stack_read(instruction, bytes);
         let writable = if width == Width::Half {
             POP_FLAGS & 0xffff

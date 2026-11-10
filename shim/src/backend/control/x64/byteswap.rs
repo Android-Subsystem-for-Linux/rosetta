@@ -65,7 +65,6 @@ impl Compiler {
                     return Ok(());
                 }
                 dynasm!(self.code; .arch aarch64; mov x24, x16);
-                self.x64_write_probe(instruction, width.bits() / 8, true);
                 self.checkpoint(Pc::Guest(instruction.pc), preserve, true);
                 self.x64_movbe_store(width);
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);

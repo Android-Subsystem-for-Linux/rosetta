@@ -1,4 +1,5 @@
-//! 跨页 CALL 的写权限与 backing 故障；所有可观察字节与完整 Frame 保持独立预期。
+//! 跨页 CALL 的写权限与 backing 故障：寄存器现场精确，压栈与普通 store 相同，只允许
+//! 未受保护的那一页先写入；重试只提交一个栈槽。
 mod oracle;
 use super::*;
 use crate::runtime::tests::x64_fixture::guard::{FaultPage, Guard};
@@ -39,29 +40,17 @@ impl Call {
 }
 
 #[test]
-fn exclusive_cross_page_push_checks_both_pages_before_committing() {
-    fault_matrix(false);
-    success_matrix(false);
+fn cross_page_push_faults_keep_the_frame_and_retries_commit_one_slot() {
+    fault_matrix();
+    success_matrix();
 }
 
-#[test]
-#[ignore = "Android LSE: bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_control::pages::lse --ignored"]
-fn lse_cross_page_push_checks_both_pages_before_committing() {
-    assert!(Arena::host_features().lse(), "LSE device is required");
-    fault_matrix(true);
-    success_matrix(true);
-}
-
-fn fault_matrix(lse: bool) {
+fn fault_matrix() {
     let mut fixture = Fixture::new(65536);
     let boundary = fixture.memory.page_size() as u64 * 2;
     let mut count = 0;
     for call in [Call::Relative, Call::Register, Call::Memory] {
-        let code = fixture.publish(Fixture::artifact(
-            PC,
-            call.bytes(),
-            Fixture::x64_target(lse),
-        ));
+        let code = fixture.code(PC, call.bytes());
         for kind in [
             FaultPage::ReadOnly,
             FaultPage::NoAccess,
@@ -78,9 +67,7 @@ fn fault_matrix(lse: bool) {
             }
         }
     }
-    eprintln!(
-        "x64 cross-page push lse={lse}: {count} permission/backing faults and successful retries"
-    );
+    eprintln!("x64 cross-page push: {count} permission/backing faults and successful retries");
 }
 
 fn verify_fault(
@@ -109,20 +96,21 @@ fn verify_fault(
         &native,
         slot,
         8,
-        &format!(
-            "{call:?} value={value:#x} native_start={native_start:#x} lse={}",
-            code.artifact().target().native().lse()
-        ),
+        &format!("{call:?} value={value:#x} native_start={native_start:#x}"),
         &maps,
     );
     assert_eq!(
         state, before,
         "call={call:?} slot={slot:#x} value={value:#x}"
     );
-    assert_eq!(
-        fixture.bytes(),
-        memory,
-        "failed push changed bytes outside truncated payload"
+    let mut complete = memory.clone();
+    complete[slot as usize..slot as usize + 8]
+        .copy_from_slice(&(PC + call.bytes().len() as u64).to_le_bytes());
+    guard.check_plain_store(
+        &memory,
+        &complete,
+        &fixture.bytes(),
+        &format!("{call:?} slot={slot:#x} value={value:#x}"),
     );
     assert_eq!(
         fixture.execute(code, &mut state),
@@ -143,16 +131,12 @@ fn verify_fault(
     );
 }
 
-fn success_matrix(lse: bool) {
+fn success_matrix() {
     let mut fixture = Fixture::new(65536);
     let boundary = fixture.memory.page_size() as u64 * 2;
     let mut count = 0;
     for call in [Call::Relative, Call::Register, Call::Memory] {
-        let code = fixture.publish(Fixture::artifact(
-            PC,
-            call.bytes(),
-            Fixture::x64_target(lse),
-        ));
+        let code = fixture.code(PC, call.bytes());
         for prefix in 1..8 {
             for value in [0, MARKER] {
                 let slot = boundary - prefix;
@@ -176,7 +160,7 @@ fn success_matrix(lse: bool) {
             }
         }
     }
-    eprintln!("x64 cross-page push lse={lse}: {count} successful zero/nonzero slots");
+    eprintln!("x64 cross-page push: {count} successful zero/nonzero slots");
 }
 
 #[test]

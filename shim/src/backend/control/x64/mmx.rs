@@ -113,7 +113,6 @@ impl Compiler {
                 if !self.x64_memory_address(instruction, address, bytes)? {
                     return Ok(());
                 }
-                self.x64_write_probe(instruction, bytes, false);
                 self.load64(23, Frame::X87 + u32::from(source) * 16);
                 self.checkpoint(Pc::Guest(instruction.pc), 0, true);
                 match width {

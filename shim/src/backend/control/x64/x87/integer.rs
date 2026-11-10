@@ -21,9 +21,7 @@ impl Compiler {
         self.x87_read_stack(0);
         self.x87_convert_integer(width, truncate);
         self.x87_apply_exceptions(instruction);
-        dynasm!(self.code; .arch aarch64; fmov d17, x17; fmov x16, d16);
-        self.x64_write_probe(instruction, bytes, false);
-        dynasm!(self.code; .arch aarch64; fmov x16, d16; fmov x17, d17);
+        dynasm!(self.code; .arch aarch64; fmov x16, d16);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         match width {
             Width::Half => dynasm!(self.code; .arch aarch64; strh w17, [x16]),

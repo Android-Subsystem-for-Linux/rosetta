@@ -94,6 +94,19 @@ impl Guard {
         }
     }
 
+    /// 普通 store 的故障契约：受保护页上的字节不变；跨页时另一页上的字节可能已经
+    /// 写入，只能是故障前或完整提交后的值。重做写入相同字节。
+    pub fn check_plain_store(&self, before: &[u8], complete: &[u8], actual: &[u8], case: &str) {
+        let (Self::Permission { offset, page, .. } | Self::EndOfFile { offset, page, .. }) = self;
+        for (index, ((&old, &new), &got)) in before.iter().zip(complete).zip(actual).enumerate() {
+            let guarded = (*offset..offset + page).contains(&index);
+            assert!(
+                got == old || !guarded && got == new,
+                "{case}: byte {index:#x} before={old:#x} complete={new:#x} actual={got:#x}"
+            );
+        }
+    }
+
     pub fn mappings(&self, memory: &Reservation) -> String {
         let start = memory.base();
         let end = start + memory.capacity() as u64;

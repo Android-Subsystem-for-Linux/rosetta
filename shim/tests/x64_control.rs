@@ -299,7 +299,7 @@ fn call_and_return_emit_recoverable_guest_memory_effects_without_native_bl() {
         ] {
             let artifact =
                 Compiler::compile(Source::new(Isa::X64, PC, bytes).unwrap(), target).unwrap();
-            inspect_memory(&artifact, accesses, call, lse);
+            inspect_memory(&artifact, accesses, call);
             for word in artifact.code().as_chunks::<4>().0 {
                 let word = u32::from_le_bytes(*word);
                 assert_ne!(word & 0xfc00_0000, 0x9400_0000, "native BL {word:08x}");
@@ -309,9 +309,9 @@ fn call_and_return_emit_recoverable_guest_memory_effects_without_native_bl() {
     }
 }
 
-fn inspect_memory(artifact: &shim::backend::Artifact, accesses: usize, call: bool, lse: bool) {
+/// 压栈与普通 store 相同只有一条 STR，不做跨页写权限探测。
+fn inspect_memory(artifact: &shim::backend::Artifact, accesses: usize, call: bool) {
     let mut data = 0;
-    let mut probes = 0;
     let mut push_end = None;
     for point in artifact.state_points().iter().filter(|point| point.memory) {
         assert_eq!(point.pc, Pc::Guest(PC));
@@ -322,19 +322,16 @@ fn inspect_memory(artifact: &shim::backend::Artifact, accesses: usize, call: boo
             .map(|word| u32::from_le_bytes(*word))
             .collect();
         match words.as_slice() {
-            [0xf900_0211] => {
+            [0xf824_6b71] => {
                 data += 1;
                 push_end = Some(point.end);
-            } // STR X17,[X16].
-            [0xf940_0217] => data += 1,          // LDR X23,[X16].
-            [0xf864_6b77] => data += 1,          // LDR X23,[X27,X4].
-            [0x08bf_7e1f] if lse => probes += 1, // CASB WZR,WZR,[X16].
-            [0x085f_7e00, 0x0811_7e00] if !lse => probes += 1, // LDXRB; STXRB same byte.
+            } // STR X17,[X27,X4].
+            [0xf940_0217] => data += 1, // LDR X23,[X16].
+            [0xf864_6b77] => data += 1, // LDR X23,[X27,X4].
             other => panic!("unaccounted memory sequence {other:08x?}"),
         }
     }
     assert_eq!(data, accesses);
-    assert_eq!(probes, if call { 2 } else { 0 });
     let commit = artifact
         .state_points()
         .iter()

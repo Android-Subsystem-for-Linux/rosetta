@@ -73,15 +73,9 @@ impl Compiler {
         self.zero_condition(17, true, true, fault);
     }
 
-    /// x16 = 映射后的栈顶（push 时先减去 bytes）。
-    pub(super) fn x64_stack_address(&mut self, push: bool, bytes: u8) {
-        if push {
-            dynasm!(self.code; .arch aarch64;
-                sub x16, x4, u32::from(bytes);
-                add x16, x27, x16);
-        } else {
-            dynasm!(self.code; .arch aarch64; add x16, x27, x4);
-        }
+    /// x16 = 映射后的栈顶。
+    pub(super) fn x64_stack_top(&mut self) {
+        dynasm!(self.code; .arch aarch64; add x16, x27, x4);
     }
 
     pub(super) fn x64_stack_read(&mut self, instruction: &Instruction, bytes: u8) {
@@ -98,8 +92,30 @@ impl Compiler {
             .push_u32((if bytes == 2 { 0x7900_0200 } else { 0xf900_0200 }) | u32::from(source));
     }
 
-    pub(super) fn x64_stack_write_probe(&mut self, instruction: &Instruction, bytes: u8) {
-        self.x64_write_probe(instruction, bytes, false);
+    /// 普通压栈：先递减 RSP，再按 `[X27, X4]` 存入 data。store 故障或未执行时 RSP
+    /// 由递减后的值加回；store 本身是提交点。与普通 MOV 相同，跨页 store 在后一页
+    /// 故障前可能已写入前一页，重做写入相同字节，故障交付给 guest 时可见。
+    pub(super) fn x64_stack_push(&mut self, instruction: &Instruction, bytes: u8, data: u8) {
+        dynasm!(self.code; .arch aarch64; sub x4, x4, u32::from(bytes));
+        let layout = self.layout(Layout {
+            bindings: vec![Binding {
+                register: Register::Gpr(4),
+                location: Location::Displaced {
+                    hardware: 4,
+                    delta: i64::from(bytes),
+                },
+            }],
+            ..Layout::default()
+        });
+        self.checkpoint(Pc::Guest(instruction.pc), layout, true);
+        // STR/STRH (register) data, [X27, X4]
+        self.code.push_u32(
+            (if bytes == 2 { 0x7820_6800 } else { 0xf820_6800 })
+                | (4 << 16)
+                | (27 << 5)
+                | u32::from(data),
+        );
+        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
     }
 
     pub(in crate::backend) fn x64_write_probe(

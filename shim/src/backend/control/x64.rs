@@ -112,13 +112,21 @@ impl Compiler {
                 ExitTarget::Register(register)
             }
         };
-        self.x64_stack_address(true, 8);
-        self.x64_stack_write_probe(instruction, 8);
         self.guest_constant(17, instruction.next_pc());
-        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-        dynasm!(self.code; .arch aarch64; str x17, [x16]);
-        self.x64_commit_stack(target, Location::GuestAddress(16));
-        dynasm!(self.code; .arch aarch64; sub x4, x16, x27);
+        dynasm!(self.code; .arch aarch64; sub x4, x4, 8);
+        let layout = self.layout(Layout {
+            bindings: vec![Binding {
+                register: Register::Gpr(4),
+                location: Location::Displaced {
+                    hardware: 4,
+                    delta: 8,
+                },
+            }],
+            ..Layout::default()
+        });
+        self.checkpoint(Pc::Guest(instruction.pc), layout, true);
+        // 压栈 store 是 CALL 的提交点；之后按转移目标恢复。
+        dynasm!(self.code; .arch aarch64; str x17, [x27, x4]);
         self.checkpoint(target.point(), 0, false);
         self.exit_saved(ExitKind::Call, instruction.length, target, None);
         Ok(())
@@ -177,17 +185,6 @@ impl Compiler {
             }),
         );
         Ok(())
-    }
-
-    fn x64_commit_stack(&mut self, target: ExitTarget, location: Location) {
-        let layout = self.layout(Layout {
-            bindings: vec![Binding {
-                register: Register::Gpr(4),
-                location,
-            }],
-            ..Layout::default()
-        });
-        self.checkpoint(target.point(), layout, false);
     }
 
     pub(in crate::backend) fn x64_fault_label(

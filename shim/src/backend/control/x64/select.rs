@@ -29,7 +29,6 @@ impl Compiler {
                 if !self.x64_memory_address(instruction, address, 1)? {
                     return Ok(());
                 }
-                self.x64_stack_write_probe(instruction, 1);
                 self.checkpoint(Pc::Guest(instruction.pc), 0, true);
                 dynasm!(self.code; .arch aarch64; strb w23, [x16]);
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);

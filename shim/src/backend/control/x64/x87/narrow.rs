@@ -8,10 +8,7 @@ impl Compiler {
         width: X87Width,
         pop: bool,
     ) -> Result<(), CompileError> {
-        let bytes = if width == X87Width::Single { 4 } else { 8 };
-        dynasm!(self.code; .arch aarch64; fmov d17, x17; fmov x16, d16);
-        self.x64_write_probe(instruction, bytes, false);
-        dynasm!(self.code; .arch aarch64; fmov x16, d16; fmov x17, d17);
+        dynasm!(self.code; .arch aarch64; fmov x16, d16);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         if width == X87Width::Single {
             dynasm!(self.code; .arch aarch64; str w17, [x16]);

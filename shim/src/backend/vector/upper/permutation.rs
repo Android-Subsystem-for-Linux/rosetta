@@ -291,7 +291,6 @@ impl Compiler {
                 if !self.vector_address(instruction, address, 16, false)? {
                     return Ok(());
                 }
-                self.x64_write_probe(instruction, 16, false);
                 self.checkpoint(Pc::Guest(instruction.pc), 0, true);
                 self.code.push_u32(0x3d80_0200 | 16);
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);

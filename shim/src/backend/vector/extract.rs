@@ -62,7 +62,6 @@ impl Compiler {
         if !self.x64_memory_address(instruction, address, bytes)? {
             return Ok(());
         }
-        self.x64_write_probe(instruction, bytes, false);
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         match width {
             Width::Byte => dynasm!(self.code; .arch aarch64; strb w23, [x16]),

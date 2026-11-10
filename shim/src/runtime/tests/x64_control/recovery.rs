@@ -173,11 +173,12 @@ fn every_reachable_ret_word_recovers_one_complete_architectural_state() {
 }
 
 #[test]
-fn cross_page_stack_store_fault_preserves_the_complete_writable_prefix() {
+fn cross_page_stack_store_fault_writes_at_most_the_accessible_part_and_retries() {
     let mut fixture = Fixture::new(65536);
     let code = fixture.code(PC, &[0xff, 0xd0]);
     let page = fixture.memory.page_size();
     let boundary = page as u64 * 2;
+    let ret = (PC + 2).to_le_bytes();
     for prefix in 1..8 {
         let slot = boundary - prefix;
         fixture.write(slot, MARKER);
@@ -201,18 +202,23 @@ fn cross_page_stack_store_fault_preserves_the_complete_writable_prefix() {
         assert_eq!(fault.signal(), libc::SIGSEGV);
         assert!((slot..slot + 8).contains(&fault.address()));
         assert_eq!(state, before, "prefix={prefix}");
-        let actual_memory = fixture.bytes();
-        let changed: Vec<_> = actual_memory
-            .iter()
-            .zip(&before_memory)
-            .enumerate()
-            .filter_map(|(index, (actual, expected))| {
-                (actual != expected).then_some((index, *expected, *actual))
-            })
-            .collect();
-        assert!(
-            changed.is_empty(),
-            "cross-page CALL changed memory before fault: prefix={prefix} changed={changed:x?}"
+        // 与普通 MOV 相同：只有可写页上属于返回地址的字节可能已经写入。
+        for (index, (&actual, &expected)) in fixture.bytes().iter().zip(&before_memory).enumerate()
+        {
+            let address = index as u64;
+            let written =
+                (slot..boundary).contains(&address) && actual == ret[(address - slot) as usize];
+            assert!(
+                actual == expected || written,
+                "prefix={prefix} byte {index:#x}: before={expected:#x} actual={actual:#x}"
+            );
+        }
+        assert_eq!(
+            fixture.execute(&code, &mut state),
+            Stop::Boundary(ExitKind::Call)
         );
+        let mut after_memory = before_memory;
+        after_memory[slot as usize..slot as usize + 8].copy_from_slice(&ret);
+        assert_eq!(fixture.bytes(), after_memory, "prefix={prefix}");
     }
 }

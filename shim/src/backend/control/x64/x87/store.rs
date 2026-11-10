@@ -36,17 +36,7 @@ impl Compiler {
                 width: X87Width::Extended,
                 ..
             } => {
-                dynasm!(self.code; .arch aarch64;
-                    fmov d17, x17;
-                    fmov d18, x18;
-                    fmov x16, d16
-                );
-                self.x64_write_probe(instruction, 10, false);
-                dynasm!(self.code; .arch aarch64;
-                    fmov x16, d16;
-                    fmov x17, d17;
-                    fmov x18, d18
-                );
+                dynasm!(self.code; .arch aarch64; fmov x16, d16);
                 self.checkpoint(Pc::Guest(instruction.pc), 0, true);
                 dynasm!(self.code; .arch aarch64; str x17, [x16]; strh w18, [x16, 8]);
                 self.checkpoint(Pc::Guest(instruction.pc), 0, false);
