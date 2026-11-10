@@ -1,10 +1,13 @@
 //! x64 算术标志的跨指令活跃性：被下一次完整写入覆盖、且中间没有读取的标志，
 //! 其写入不进入延迟记录。这类指令仍按原语义计算目的，只是不再维护 x19–x22。
 //!
-//! 读取一律向上近似：任何可能存在外部效果或无法分类的指令都视为读取全部标志，
-//! 因此前面最近的写入不会被错误地省略。`writes` 是可能写入的位，决定本条自身
-//! 的记录能否省略；`kills` 只列每次执行都必然覆盖的位，决定更早的写入是否被
-//! 覆盖。计数可能为零的移位与旋转不改标志，因此只有 `writes` 没有 `kills`。
+//! 规则与 Box64 默认的 `BOX64_DYNAREC_SAFEFLAGS=1` 相同：访存不读取标志，访存故障时
+//! 信号现场的 RFLAGS 可能是更早的值，从故障点续跑仍得到正确结果；CALL 只在前一条
+//! 指令写标志时读取它们，否则视为调用约定下的死标志；只有出口需要的 64 位 RSP
+//! 立即数加减不提交标志。无法分类、可能有外部效果的指令仍视为读取全部标志。
+//! `writes` 是可能写入的位，决定本条自身的记录能否省略；`kills` 只列每次执行都
+//! 必然覆盖的位，决定更早的写入是否被覆盖。计数可能为零的移位与旋转不改标志，
+//! 因此只有 `writes` 没有 `kills`。
 
 use super::Compiler;
 use crate::ir::*;
@@ -65,12 +68,38 @@ impl Compiler {
             .enumerate()
             .map(|(position, instruction)| (instruction.pc, position))
             .collect();
+        // 出口（RET、间接 JMP、CALL 与离开区域的边）读取全部标志。第二遍只算区域内
+        // 真实读取者，用于 RSP 立即数加减：同 Box64，出口只需要“待定”状态时不提交。
+        let exits = Self::x64_live_in(instructions, &index, ALL);
+        let readers = Self::x64_live_in(instructions, &index, 0);
+        instructions
+            .iter()
+            .enumerate()
+            .map(|(position, instruction)| {
+                let (live, exit) = if Self::x64_stack_adjust(&instruction.operation) {
+                    (&readers, 0)
+                } else {
+                    (&exits, ALL)
+                };
+                let effect = Self::x64_position_effect(instructions, position, exit);
+                effect.writes != 0
+                    && effect.reads == 0
+                    && (effect.writes & Self::x64_live_out(instruction, &index, live, exit)) == 0
+                    && Self::x64_dead_emittable(&instruction.operation)
+            })
+            .collect()
+    }
+
+    fn x64_live_in(instructions: &[Instruction], index: &HashMap<u64, usize>, exit: u8) -> Vec<u8> {
+        let effects: Vec<Effect> = (0..instructions.len())
+            .map(|position| Self::x64_position_effect(instructions, position, exit))
+            .collect();
         let mut live_in = vec![0u8; instructions.len()];
         loop {
             let mut changed = false;
             for position in (0..instructions.len()).rev() {
-                let effect = Self::x64_flag_effect(&instructions[position].operation);
-                let live_out = Self::x64_live_out(&instructions[position], &index, &live_in);
+                let effect = effects[position];
+                let live_out = Self::x64_live_out(&instructions[position], index, &live_in, exit);
                 let next = (live_out & !effect.kills) | effect.reads;
                 if next != live_in[position] {
                     live_in[position] = next;
@@ -78,23 +107,59 @@ impl Compiler {
                 }
             }
             if !changed {
-                break;
+                return live_in;
             }
         }
-        instructions
-            .iter()
-            .map(|instruction| {
-                let effect = Self::x64_flag_effect(&instruction.operation);
-                effect.writes != 0
-                    && effect.reads == 0
-                    && (effect.writes & Self::x64_live_out(instruction, &index, &live_in)) == 0
-                    && Self::x64_dead_emittable(&instruction.operation)
-            })
-            .collect()
     }
 
-    /// 后继指令入口的活跃集合；离开本次编译区域的边读取全部标志。
-    fn x64_live_out(instruction: &Instruction, index: &HashMap<u64, usize>, live_in: &[u8]) -> u8 {
+    /// RET 与间接 JMP 在出口读取 `exit`。CALL 按 Box64 的规则：前一条直线指令写标志时
+    /// 视为把标志传给被调用者，在出口读取；否则调用约定下标志已死。
+    fn x64_position_effect(instructions: &[Instruction], position: usize, exit: u8) -> Effect {
+        let instruction = &instructions[position];
+        match instruction.operation {
+            Operation::X64Return { .. } | Operation::X64Jump { .. } => Effect {
+                writes: 0,
+                kills: 0,
+                reads: exit,
+            },
+            Operation::X64Call { .. } => {
+                let passed = position.checked_sub(1).is_some_and(|previous| {
+                    let previous = &instructions[previous];
+                    previous.next_pc() == instruction.pc
+                        && Self::x64_flag_effect(&previous.operation).writes != 0
+                });
+                Effect {
+                    writes: 0,
+                    kills: ALL,
+                    reads: if passed { exit } else { 0 },
+                }
+            }
+            ref operation => Self::x64_flag_effect(operation),
+        }
+    }
+
+    /// 64 位 `ADD/SUB RSP, imm`：栈调整的标志没有编译器生成的读取者。
+    fn x64_stack_adjust(operation: &Operation) -> bool {
+        matches!(
+            operation,
+            Operation::Binary {
+                kind: Binary::Add | Binary::Sub,
+                destination: Some(BinaryDestination::Register(Register::Gpr(4))),
+                left: Operand::Value(Value::Register(Register::Gpr(4))),
+                right: Operand::Value(Value::Immediate(_)),
+                width: Width::Double,
+                flags: Flags::X64,
+            }
+        )
+    }
+
+    /// 后继指令入口的活跃集合；离开本次编译区域的边读取 `exit`。
+    fn x64_live_out(
+        instruction: &Instruction,
+        index: &HashMap<u64, usize>,
+        live_in: &[u8],
+        exit: u8,
+    ) -> u8 {
         let mut live = 0u8;
         if let Operation::Exit {
             kind: ExitKind::Jump,
@@ -102,35 +167,29 @@ impl Compiler {
             condition,
         } = instruction.operation
         {
-            if let Some(&position) = index.get(&target) {
-                live |= live_in[position];
-            } else {
-                return ALL;
-            }
+            live |= index
+                .get(&target)
+                .map_or(exit, |&position| live_in[position]);
             if condition.is_some() {
-                match index.get(&instruction.next_pc()) {
-                    Some(&position) => live |= live_in[position],
-                    None => return ALL,
-                }
+                live |= index
+                    .get(&instruction.next_pc())
+                    .map_or(exit, |&position| live_in[position]);
             }
             return live;
         }
-        match index.get(&instruction.next_pc()) {
-            Some(&position) => live_in[position],
-            None => ALL,
-        }
+        index
+            .get(&instruction.next_pc())
+            .map_or(exit, |&position| live_in[position])
     }
 
     fn x64_flag_effect(operation: &Operation) -> Effect {
         use Operation::*;
         let register = |operand: &Operand| matches!(operand, Operand::Value(_));
         match operation {
+            // 内存操作数只在读写成功后才提交标志；故障时整条重做。
             Binary {
-                left,
-                right,
-                flags: Flags::X64,
-                ..
-            } if register(left) && register(right) => Effect::writes(ALL),
+                flags: Flags::X64, ..
+            } => Effect::writes(ALL),
             X64Unary {
                 kind,
                 destination: Operand::Value(_),
@@ -229,8 +288,15 @@ impl Compiler {
                     Condition::Zero { .. } | Condition::Bit { .. } | Condition::A64(_) => 0,
                 }),
             },
-            // 纯寄存器操作不读写标志，也不会有外部效果。
-            Move { .. }
+            // 纯寄存器操作与普通访存不读写标志。
+            Load { .. }
+            | Store { .. }
+            | SimdMemory { .. }
+            | VexMemory { .. }
+            | X64Push { .. }
+            | X64Pop { .. }
+            | X64Leave { .. }
+            | Move { .. }
             | Extend { .. }
             | Address { .. }
             | TlsRead { .. }
@@ -305,9 +371,9 @@ impl Compiler {
                     Some(BinaryDestination::Register(register)) => plain(register),
                     Some(BinaryDestination::LeftMemory) => false,
                 };
+                // 内存源先照常读取（保留故障），只省略记录。
                 destination
-                    && matches!(left, Operand::Value(_))
-                    && matches!(right, Operand::Value(_))
+                    && (matches!(left, Operand::Value(_)) || matches!(right, Operand::Value(_)))
             }
             Operation::X64Unary {
                 destination: Operand::Value(Value::Register(register)),

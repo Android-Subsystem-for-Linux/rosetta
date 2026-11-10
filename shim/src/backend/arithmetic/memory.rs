@@ -101,6 +101,21 @@ impl Compiler {
         };
         let captured = self.layout(completion(left, right));
         self.checkpoint(Pc::Guest(instruction.next_pc()), captured, false);
+        if self.x64_flags_dead {
+            // 读取已成功；标志已死，只用捕获值提交目的，不改延迟记录。
+            let mut operand = |location| match location {
+                Location::Hardware(register) => register,
+                Location::Constant(value) => {
+                    self.constant(25, value);
+                    25
+                }
+                _ => unreachable!("memory ALU operand location"),
+            };
+            let (left, right) = (operand(left), operand(right));
+            self.x64_binary_dead(kind, destination, left, right, width)?;
+            self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+            return Ok(());
+        }
         for (target, location) in [(19, left), (20, right)] {
             match location {
                 Location::Hardware(source) => {

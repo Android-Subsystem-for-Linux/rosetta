@@ -78,6 +78,26 @@ impl Compiler {
             return Ok(());
         }
         if flags == Flags::X64 && self.x64_flags_dead {
+            if let (Binary::Add | Binary::Sub, Value::Immediate(immediate), Width::Double) =
+                (kind, right, width)
+                && immediate < 4096
+                && let Some(destination) = destination
+                && let Some(target) = self.hardware_register(destination)
+            {
+                let left = self.read(left, 16)?;
+                let operation = if kind == Binary::Add {
+                    0x9100_0000
+                } else {
+                    0xd100_0000
+                };
+                self.code.push_u32(
+                    operation
+                        | ((immediate as u32) << 10)
+                        | (u32::from(left) << 5)
+                        | u32::from(target),
+                );
+                return Ok(());
+            }
             let left = self.read(left, 16)?;
             let right = self.read(right, 17)?;
             return self.x64_binary_dead(kind, destination, left, right, width);
