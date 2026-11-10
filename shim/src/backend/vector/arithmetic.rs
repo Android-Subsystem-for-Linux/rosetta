@@ -53,19 +53,24 @@ impl Compiler {
                     | VectorFpBinary::Mul
                     | VectorFpBinary::Div
             );
+        if native {
+            return self.vector_fp_native(
+                instruction,
+                kind,
+                destination,
+                left,
+                right,
+                memory,
+                width,
+                scalar,
+            );
+        }
         let result = match kind {
             VectorFpBinary::Min => {
                 self.vector_fp_minmax(instruction, true, scalar, left, right, width)?
             }
             VectorFpBinary::Max => {
                 self.vector_fp_minmax(instruction, false, scalar, left, right, width)?
-            }
-            _ if native => {
-                // 同 Box64 默认（fastnan）：原生指令按跟随 MXCSR 的 FPCR 舍入，
-                // 异常标志累计在 FPSR，不逐条提交，也不交付未屏蔽的 #XM。
-                let result = self.vector_fp_native(kind, scalar, left, right, width)?;
-                dynasm!(self.code; .arch aarch64; mov x16, xzr);
-                result
             }
             _ => {
                 self.vector_fp_environment();
@@ -89,28 +94,64 @@ impl Compiler {
             });
             self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
         }
-        if !native {
-            self.vector_fp_status_commit();
-        }
+        self.vector_fp_status_commit();
         self.vector_move(destination, result, SimdWidth::Quad)
     }
 
+    /// 同 Box64 默认（fastnan）：原生指令按跟随 MXCSR 的 FPCR 舍入，异常标志累计在
+    /// FPSR，不逐条提交，也不交付未屏蔽的 #XM。寄存器源的 packed 运算本身就是提交点；
+    /// 标量结果先在 v17，INS 只替换目的低元素，此前目的未变，可以整条重做。内存源
+    /// 读取成功后按捕获值完成，不重读。
     fn vector_fp_native(
         &mut self,
+        instruction: &Instruction,
         kind: VectorFpBinary,
-        scalar: bool,
+        destination: u8,
         left: u8,
         right: u8,
+        memory: bool,
         width: Width,
-    ) -> Result<u8, CompileError> {
-        self.vector_three_registers(Self::vector_fp_word(kind, width, scalar)?, 17, left, right);
-        if scalar {
-            self.vector_move(18, left, SimdWidth::Quad)?;
-            self.vector_insert(18, 0, 17, 0, if width == Width::Word { 2 } else { 3 });
-            Ok(18)
-        } else {
-            Ok(17)
+        scalar: bool,
+    ) -> Result<(), CompileError> {
+        let word = Self::vector_fp_word(kind, width, scalar)?;
+        if !scalar && !memory {
+            self.vector_three_registers(word, destination, left, right);
+            return Ok(());
         }
+        self.vector_three_registers(word, 17, left, right);
+        if !scalar {
+            self.vector_capture(
+                instruction,
+                VectorCompletion::FpResult {
+                    destination,
+                    source: 17,
+                    status: Location::Constant(0),
+                },
+            );
+            return self.vector_move(destination, 17, SimdWidth::Quad);
+        }
+        // VEX 三操作数先把左源复制到目的，此后目的已改，同样从 v17 完成。
+        if memory || destination != left {
+            self.vector_capture(
+                instruction,
+                VectorCompletion::ScalarResult {
+                    destination,
+                    left,
+                    source: 17,
+                    width,
+                    invalid: Location::Constant(0),
+                },
+            );
+            self.vector_move(destination, left, SimdWidth::Quad)?;
+        }
+        self.vector_insert(
+            destination,
+            0,
+            17,
+            0,
+            if width == Width::Word { 2 } else { 3 },
+        );
+        Ok(())
     }
 
     fn vector_fp_arithmetic(
