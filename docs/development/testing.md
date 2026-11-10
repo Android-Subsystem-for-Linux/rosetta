@@ -54,7 +54,7 @@ go -C core test ./cmd/runsc -run '^TestAndroid' -count=1 -timeout 10m -v
 
 `TestAndroidExecDefaults` 使用非默认的 OCI process 验证 exec 继承环境变量、工作目录、UID/GID、附加组、umask 和 capability bounding set，并验证没有配置 PATH 时不会擅自添加。
 
-`TestAndroidLifecycle` 覆盖 create/start 分步执行、重复命令的状态保留、run --detach 在 CLI 退出后的存活、stdin EOF 与大块输出、短 init 的退出码保留、启动失败时的所有权和清理。所有容器经公开 CLI 创建和删除，不引入专用产品入口。
+`TestAndroidLifecycle` 覆盖 create/start 分步执行、重复命令的状态保留、run --detach 在 CLI 退出后的存活、stdin EOF 与大块输出、Supervisor 进程死亡后分离容器继续写出、短 init 的退出码保留、启动失败时的所有权和清理。所有容器经公开 CLI 创建和删除，不引入专用产品入口。
 
 `TestAndroidRestore` 分别保存前台和分离容器，再各自恢复为两种模式：保留 tmpfs 内容、从原执行位置继续而非重跑 argv，验证 stdio 的文件类型、stdin EOF、超过管道容量的 stdout、stderr、最终退出码和删除语义，并检查镜像不存在时的新容器清理。
 

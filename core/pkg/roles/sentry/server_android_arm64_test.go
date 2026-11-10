@@ -102,3 +102,32 @@ func TestStateSnapshotRemainsStable(t *testing.T) {
 		t.Fatal("状态快照跟随实时状态改变或丢失字段")
 	}
 }
+
+func TestDetachedStdioReadsEOFAndDiscardsOutput(t *testing.T) {
+	stdio := [3]int{-1, -1, -1}
+	if err := detachStdio(&stdio); err != nil {
+		t.Fatal(err)
+	}
+	defer closeFDs(stdio[:])
+	var stat unix.Stat_t
+	for guest, fd := range stdio {
+		if err := unix.Fstat(fd, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFIFO {
+			t.Fatalf("stdio %d 不是管道: mode=%#o err=%v", guest, stat.Mode, err)
+		}
+	}
+	if n, err := unix.Read(stdio[0], make([]byte, 1)); n != 0 || err != nil {
+		t.Fatalf("stdin 未读到 EOF: n=%d err=%v", n, err)
+	}
+	// More than the default pipe capacity: a blocking write returns only if
+	// the reader keeps draining.
+	data := make([]byte, 1<<20)
+	for _, fd := range stdio[1:] {
+		for written := 0; written < len(data); {
+			n, err := unix.Write(fd, data[written:])
+			if err != nil {
+				t.Fatalf("写 FD %d: %v", fd, err)
+			}
+			written += n
+		}
+	}
+}

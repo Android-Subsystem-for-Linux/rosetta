@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -67,6 +68,39 @@ func closeFDs(fds []int) {
 			_ = unix.Close(fd)
 		}
 	}
+}
+
+// detachStdio replaces missing stdio with pipes owned by this process: stdin
+// reads EOF and output is discarded until the guest closes it. Callers that
+// forward stdio also pass pipes, so a checkpoint restores into either mode.
+func detachStdio(stdio *[3]int) error {
+	for guest, fd := range stdio {
+		if fd >= 0 {
+			continue
+		}
+		var ends [2]int
+		if err := unix.Pipe2(ends[:], unix.O_CLOEXEC); err != nil {
+			return fmt.Errorf("sentry: stdio %d 管道: %w", guest, err)
+		}
+		if guest == 0 {
+			_ = unix.Close(ends[1])
+			stdio[guest] = ends[0]
+			continue
+		}
+		stdio[guest] = ends[1]
+		// A non-blocking FD makes os.File wait in the runtime poller instead of
+		// holding a thread.
+		if err := unix.SetNonblock(ends[0], true); err != nil {
+			_ = unix.Close(ends[0])
+			return fmt.Errorf("sentry: stdio %d 管道: %w", guest, err)
+		}
+		output := os.NewFile(uintptr(ends[0]), "detached-stdio")
+		go func() {
+			_, _ = io.Copy(io.Discard, output)
+			_ = output.Close()
+		}()
+	}
+	return nil
 }
 
 func sources(spec *specs.Spec) ([]appfs.MountOptions, error) {
@@ -166,7 +200,7 @@ func (s *Sentry) Restore(imageDir string, stdinFD, stdoutFD, stderrFD int64) err
 }
 
 // launch 建立平台与 MemoryFile,由 build 装配 runtime,随后启动并跟踪 init。
-// build 拥有 memory,失败时负责释放。
+// build 拥有 memory,失败时负责释放。缺失(-1)的 stdio 由 detachStdio 补齐。
 func (s *Sentry) launch(stdio [3]int, build func(*systrap.Systrap, *pgalloc.MemoryFile, [3]int) (*boot.Runtime, error)) error {
 	defer closeFDs(stdio[:])
 	s.mu.Lock()
@@ -181,6 +215,9 @@ func (s *Sentry) launch(stdio [3]int, build func(*systrap.Systrap, *pgalloc.Memo
 		s.starting = false
 		s.mu.Unlock()
 	}()
+	if err := detachStdio(&stdio); err != nil {
+		return err
+	}
 	// platform 在锁内发布:Supervisor 可经 Binder 并发调用 TrimIdleExecutors。
 	s.mu.Lock()
 	hosted := s.platform

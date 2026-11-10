@@ -82,7 +82,7 @@ runsc help run
 
 `spec` 用 OCI 类型生成起始配置：UID/GID 为 0、terminal 为 false、rootfs 只读，挂载 `/proc`、`/dev`、`/dev/pts` 与可写的 `/tmp`。PATH 包含标准 bin/sbin 目录，其他配置可直接编辑 JSON。rootfs 和程序由调用方事先提供；Android 路径不会在 Mac 上查询或改写。`spec` 参数错误退出 2，文件创建/写入错误退出 1，成功静默退出 0。
 
-`start`、`run --detach` 与 `restore --detach` 的 stdin 立即 EOF，stdout/stderr 由 Android 端消费后丢弃，不建立后台 Mac 转发进程。前台和分离模式始终向 Sentry 交付管道，checkpoint/restore 切换模式时保持 FD 类型一致。需要日志时由 guest 程序按普通文件路径重定向。与本机上游 runsc 可继承宿主 FD 的分离模式不同，这些分离命令不保留 Mac stdio；不提供 TTY/console-socket，terminal 配置产生的宿主错误原样返回。前台 `run`、`restore` 和 `exec` 仍使用当前 CLI 的字节流。
+`start`、`run --detach` 与 `restore --detach` 的 stdin 立即 EOF，stdout/stderr 丢弃，不建立后台 Mac 转发进程。这些命令不向 Sentry 交付 stdio，由 Sentry 自建管道：stdin 写端立即关闭，输出读端由 Sentry 进程内的 goroutine 读出丢弃，生命周期与容器相同，Supervisor 更替不影响。前台的 CLI 转发同样交付管道，因此 checkpoint/restore 切换模式时宿主 FD 类型不变。需要日志时由 guest 程序按普通文件路径重定向。与本机上游 runsc 可继承宿主 FD 的分离模式不同，这些分离命令不保留 Mac stdio；不提供 TTY/console-socket，terminal 配置产生的宿主错误原样返回。前台 `run`、`restore` 和 `exec` 仍使用当前 CLI 的字节流。
 
 分离容器运行期间可以由后续 CLI 执行 `exec/ps/pause/resume/kill/wait`。init 退出后保留 stopped 状态和退出码供 `state/wait` 查询，直到显式 `delete`。`start` 失败保留原有容器记录，重复 create/start 报错且不删除原容器。CLI 断开不能撤销已经完成的 create/start；未收到成功回执时应查询 `state/list`，不重放已发送的业务请求。
 

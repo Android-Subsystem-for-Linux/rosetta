@@ -9,7 +9,8 @@ import com.github.rosetta.workers.parcel.ContainerInfo;
 import com.github.rosetta.workers.parcel.ProcessList;
 
 interface IContainer {
-    /* 启动容器 init;stdio 随调用(runsc run 的语义落点);转发 ISentry.start。 */
+    /* 启动容器 init;stdio 随调用(runsc run 的语义落点);转发 ISentry.start。
+     * 为 null 的一路由 Sentry 自建管道:stdin 读到 EOF,输出丢弃(分离模式)。 */
     void start(in ParcelFileDescriptor[] stdio);
 
     void pause();
@@ -20,7 +21,8 @@ interface IContainer {
     void checkpoint(String imagePath, boolean leaveRunning);
 
     /* 代替 start:从 imagePath 的 checkpoint 恢复并继续运行,stdio 成为恢复后
-     * init 的标准输入输出(runsc restore 的语义落点);转发 ISentry.restore。 */
+     * init 的标准输入输出(runsc restore 的语义落点),null 与 start 相同;
+     * 转发 ISentry.restore。 */
     void restore(String imagePath, in ParcelFileDescriptor[] stdio);
 
     /* 发信号(runsc kill 语义:all=false 只到 init,true 全容器);转发。 */

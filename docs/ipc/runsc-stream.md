@@ -58,14 +58,12 @@ Provider 没有 Service lifecycleScope。其接入对象显式持有进程生命
 | gRPC channel / 有界队列 | 当前会话；结束即关闭，不建立心跳或额外查询 RPC |
 | 前台 run / restore 创建的容器 | 成功创建后立即登记在当前任务；正常完成/断连清理时删除本次容器 |
 | create / start / run --detach / restore --detach 的容器 | create 成功或分离启动/恢复成功后由 Supervisor 保留，不随 CLI 流结束删除；分离 run/restore 失败时删除本次容器 |
-| 分离启动/恢复的管道 | 与前台共用管道创建与 FD 交接；stdin 写端立即关闭，stdout/stderr 读端由 Provider 子任务持有，通过主 Looper 的 FD 事件监听消费；EOF、启动失败或 Provider 关闭时解除监听并关闭 FD |
+| 分离启动/恢复的 stdio | 命令层不建立 FD，以三路 null 调用 start/restore；Sentry 自建管道，见[命令与路径](runsc-grpc.md#命令与路径) |
 | exec 会话 | 完成即释放；取消/断连时只终止本次未完成 exec，不删除容器 |
 | wait 订阅 | 忽略 stdin，不建立 stdio FD；完成或取消时解除退出监听，不发送信号或删除目标容器 |
 | 查询/信号操作 | 不取得目标容器的生命周期 |
 
 Binder 调用在 IO 上执行，Mutex 只保护短时会话状态，不包 RPC 或等待。进入挂起领域后不嵌套 runBlocking。取消不代表远端操作未执行；存活接入对象记录已取得的资源并在 finally 清理，不自动重放业务操作。
-
-分离输出读端只有一个消费者，只在可读事件到达时读取，每次最多消费 16KiB，给同一 Looper 的其他工作留出执行机会。空闲时由事件监听等待，不为每个分离容器保留阻塞读取线程；代价是输出经过管道后多一次读取。消费任务独立于 CLI 会话，所有写端关闭后自然结束；Provider 进程死亡会关闭读端，仍持有输出写端的 guest 遵循普通管道的 EPIPE/SIGPIPE 语义。
 
 ## 流量、结束与故障
 

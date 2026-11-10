@@ -11,16 +11,9 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
-import android.os.Looper
-import android.os.MessageQueue
-import android.os.ParcelFileDescriptor
 import android.os.Process
-import android.system.ErrnoException
-import android.system.Os
-import android.system.OsConstants
 import android.util.Log
 import io.grpc.Status
-import java.io.IOException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
@@ -33,7 +26,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -54,93 +46,6 @@ class RunscEdgeProvider : ContentProvider() {
 
     // Accessed only on Main, including all ServiceConnection callbacks.
     private var binding: Binding? = null
-
-    // Setup/launch failures propagate; later drain failures are logged at this boundary.
-    @Suppress("TooGenericExceptionCaught")
-    internal suspend fun withDetachedStdio(action: (Array<ParcelFileDescriptor?>) -> Unit) {
-        val ready = CompletableDeferred<DetachedStdio>()
-        val owner = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                withContext(Dispatchers.Main.immediate) {
-                    DetachedStdio().use { it.consume(ready) }
-                }
-            } catch (error: CancellationException) {
-                ready.completeExceptionally(error)
-                throw error
-            } catch (error: Exception) {
-                if (!ready.completeExceptionally(error)) {
-                    Log.w(TAG, "Detached stdio consumption failed", error)
-                }
-            }
-        }
-        try {
-            ready.await().pipes.handoff(action)
-        } catch (error: Exception) {
-            withContext(NonCancellable) { owner.cancelAndJoin() }
-            throw error
-        }
-    }
-
-    /** FD callbacks, pending outputs and cleanup are confined to the main Looper. */
-    private class DetachedStdio : AutoCloseable {
-        val pipes = RunscPipes()
-        private val queue = Looper.myQueue()
-        private val pending = pipes.outputs.toMutableSet()
-        private val complete = CompletableDeferred<Unit>()
-        private val buffer = ByteArray(DISCARD_BUFFER_BYTES)
-
-        suspend fun consume(ready: CompletableDeferred<DetachedStdio>) {
-            pipes.input.close()
-            for (pipe in pending) {
-                queue.addOnFileDescriptorEventListener(pipe.fd, INPUT) { _, events ->
-                    discard(pipe, events)
-                }
-            }
-            ready.complete(this)
-            complete.await()
-        }
-
-        private fun discard(pipe: ParcelFileDescriptor.AutoCloseInputStream, events: Int): Int {
-            // HUP is reported as EVENT_ERROR. Consume readable bytes before closing.
-            if (events and INPUT == 0) return finishOutput(pipe)
-            return try {
-                // This owner is the only reader. One read per readiness event cannot
-                // lose available bytes to another reader or starve the main Looper.
-                if (Os.read(pipe.fd, buffer, 0, buffer.size) > 0) INPUT else finishOutput(pipe)
-            } catch (error: ErrnoException) {
-                if (error.errno == OsConstants.EINTR) {
-                    INPUT
-                } else {
-                    complete.completeExceptionally(
-                        IOException(
-                            "Detached stdio FD ${pipes.outputs.indexOf(pipe) + 1} read failed",
-                            error,
-                        ),
-                    )
-                    0
-                }
-            }
-        }
-
-        private fun finishOutput(pipe: ParcelFileDescriptor.AutoCloseInputStream): Int {
-            queue.removeOnFileDescriptorEventListener(pipe.fd)
-            pending.remove(pipe)
-            runCatching { pipe.close() }
-            if (pending.isEmpty()) complete.complete(Unit)
-            return 0
-        }
-
-        override fun close() {
-            pending.forEach { queue.removeOnFileDescriptorEventListener(it.fd) }
-            pending.clear()
-            pipes.close()
-        }
-
-        companion object {
-            private const val INPUT = MessageQueue.OnFileDescriptorEventListener.EVENT_INPUT
-            private const val DISCARD_BUFFER_BYTES = 16 * 1024
-        }
-    }
 
     override fun onCreate(): Boolean {
         application = requireNotNull(context).applicationContext

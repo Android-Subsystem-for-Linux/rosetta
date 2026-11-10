@@ -52,7 +52,7 @@ runsc --device "$DEVICE_SERIAL" restore --bundle ./bundle --image-path /data/use
 | 已删除但仍被打开的 appfs 文件与目录 | 文件内容写进镜像；恢复时在原目录临时重建、重开，再删除 |
 | appfs 中的命名管道 | 缓冲区里的数据读入镜像；恢复后先读出这些数据 |
 | 共享属性库 `filesystem.db`、l2s 目录 | 不进镜像；恢复的 sentry 重新打开同一 dataDir 下的库，属性按重开后的真实 dev/ino 查找 |
-| init 的 stdio | 保存为可替换的宿主 FD；CLI 前台和分离模式均交付管道，恢复时保持 FD 类型一致。转发与分离消费规则见 [CLI 命令](../ipc/runsc-grpc.md#命令与路径) |
+| init 的 stdio | 保存为可替换的宿主 FD；前台是 CLI 转发的管道，分离模式是 Sentry 自建的管道，跨模式恢复时 FD 类型不变。规则见 [CLI 命令](../ipc/runsc-grpc.md#命令与路径) |
 | exec 会话 | 原调用方已不存在；恢复后由 SIGKILL 终止 |
 | 网络栈 | socket 端点随内核保存；lo 与 `dev.rosetta.network.extra-nics` 网卡按 restore bundle 的配置重建 |
 | binfmt_misc 注册表、ntsync 对象 | 随内核保存；binfmt 处理器在启动内核前重新接入 |

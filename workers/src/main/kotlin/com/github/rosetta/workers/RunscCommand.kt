@@ -20,7 +20,6 @@ import kotlinx.serialization.json.Json
 internal class RunscCommand(
     private val supervisor: ISupervisor,
     private val session: RunscSession,
-    private val provider: RunscEdgeProvider,
 ) {
     // Command boundary: report failures; cancellation and VM errors retain their semantics.
     @Suppress("TooGenericExceptionCaught")
@@ -77,8 +76,7 @@ internal class RunscCommand(
 
             RunscEdgeProto.Start.CommandCase.START_CONTAINER -> {
                 session.stopInput()
-                val target = container(start.startContainer.containerId)
-                provider.withDetachedStdio { target.start(it) }
+                container(start.startContainer.containerId).start(DETACHED_STDIO)
             }
 
             RunscEdgeProto.Start.CommandCase.KILL ->
@@ -125,7 +123,7 @@ internal class RunscCommand(
         )
         var started = false
         try {
-            provider.withDetachedStdio { launch(created, it) }
+            launch(created, DETACHED_STDIO)
             started = true
             return 0
         } finally {
@@ -255,5 +253,8 @@ internal class RunscCommand(
         private const val TAG = "RunscCommand"
         private const val PROCESS_COLUMN_WIDTH = 10
         private const val PROCESS_COLUMN_PADDING = 3
+
+        /** Missing stdio: the Sentry supplies pipes that read EOF and discard output. */
+        private val DETACHED_STDIO = arrayOfNulls<ParcelFileDescriptor>(3)
     }
 }

@@ -91,7 +91,6 @@ internal class RunscSession(
                             val code = RunscCommand(
                                 supervisor,
                                 this@RunscSession,
-                                provider,
                             ).execute(frame.start)
                             finish(code)
                         }
