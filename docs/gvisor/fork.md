@@ -36,7 +36,7 @@ flowchart LR
 | `loader: add a kernel-scoped binary format handler` | Kernel 级的二进制格式处理器接缝 | 具体的 binfmt 实现在树外 |
 | `procfs: add the /proc/sys/fs/binfmt_misc mountpoint` | 挂载点 | 同上 |
 
-文件系统实现全部留在[树外 appfs](../storage/filesystem/backend.md)。`pkg/sentry/fsimpl/gofer` 相对上游零定制，不删除上游包，也不作为产品回退；`hostcompat` 保留独立宿主兼容职责。撤销或收窄已有变更时重做原主题提交，不追加反向补丁。
+文件系统实现全部留在[树外 appfs](../storage/filesystem/implementation.md)。`pkg/sentry/fsimpl/gofer` 相对上游零定制，不删除上游包，也不作为产品回退；`hostcompat` 保留独立宿主兼容职责。撤销或收窄已有变更时重做原主题提交，不追加反向补丁。
 
 上游 Gofer/LISAFS 的消息、布局、编解码与协商保持原样，产品不经过该通道。systrap 平台不在这个分支里修改，它的副本在主仓 `core/`,见 [systrap 副本](systrap.md)。
 

@@ -1,102 +1,82 @@
-# 共享属性 · 一致性约束
+# 共享文件属性的一致性
 
-[文件系统架构](../filesystem/architecture.md) · [表结构](storage.md) · [inode 生命周期](overview.md#inode-生命周期) · [术语表](../../guide/glossary.md)
+[文件系统](../filesystem/architecture.md) · [表结构](storage.md) · [inode 生命周期](overview.md#inode-生命周期) · [内部实现](../filesystem/implementation.md)
 
-**同一宿主 inode 只有一份虚拟所有权和 xattr。共享是文件属性语义，不额外按容器隔离。**
+**同一宿主 inode 只有一份 guest 所有权和扩展属性。** hardlink、bind、l2s 别名与已经打开的 FD 都以真实 dev/ino（设备号与 inode 号）关联这份属性，不按容器划分；容器删除不清空它。
 
 ```mermaid
-flowchart TB
-    A["容器 A / appfs"] --> Key["真实 host_dev + host_ino"]
-    B["容器 B / appfs"] --> Key
-    Alias["hardlink / bind / l2s 名字"] --> Key
-    Key --> DB[("同一份 file_ownership / file_xattrs")]
-    DB --> Read["后续元数据调用读取共享值"]
-    Data["read / write / mmap"] --> FD["原数据 FD<br/>必要权限清除访问共享属性"]
+flowchart LR
+    A["容器 A 的名字或 FD"] --> ID["真实 dev / ino"]
+    B["容器 B 的名字或 FD"] --> ID
+    ID --> DB[("file_ownership / file_xattrs / file_links")]
+    DB --> Attributes["guest 属性视图"]
+    Host["真实宿主 statx"] --> Attributes
 ```
 
-## 统一协调
+## 协调与生存期
 
-appfs 的名字、计数、属性和临时权限使用[固定 256 桶的协调规则](../hardlinks/locking.md)。普通文件和父目录按原 dev/ino 选桶，即使不在承载目录内也一样；l2s 别名不使用软链接自身身份。元数据读走 SH，修改走 EX，多个参与者按桶号排序去重，名字在锁内重查。SQL 事务不包文件 I/O、RPC 或锁等待。
+名称、属性、模拟链接计数和临时权限遵守[固定 256 桶规则](../hardlinks/locking.md)：读者持共享锁，修改者持排他锁，多桶按序取得，名字在锁内复核。普通读取与直接 mmap 使用原数据 FD；普通写入的 capability 检查不额外取得 inode 桶锁。必要的真实 mode 修改仍在相应桶锁内执行。
 
-已有数据 FD 的普通 read/mmap 不新增桶锁或 DB 查询;write 在修改前执行已有共享 capability 检查，没有 capability 时不取得 SQLite 写锁。
+最后名字删除与最后引用释放是不同事件。仍由名字、FD 或映射持有的原 inode 继续使用原属性；只有确认新 inode 实际创建时，才清除同 ID 的旧记录。宿主绕过 appfs 的删除重建限制见[inode 生命周期](overview.md#inode-生命周期)。
 
-### 元数据缓存如何保持一致
+## 元数据缓存如何保持一致
 
-SQLite 仍是唯一权威。`store` 在 `dataDir/databases` 下映射 8 字节的 `filesystem.revision`（`MAP_SHARED`）：写事务在 `COMMIT` 之前与提交成功之后各原子递增一次，读者取得名称屏障与 inode 桶锁后读取这个共享计数，与缓存的序号比较。写者持有相关 inode 的桶锁，读者拿到租约时先前的提交都已结束，因此计数不变时不需要任何 SQL；计数变化时才清空属性缓存并重新读取操作表是否为空。
-
-两次递增各有职责：`COMMIT` 前的那次保证被杀死或回滚的事务不会掩盖已完成的提交（计数只增不减，最坏情况是多次无效清空）；提交后的那次让恰好在提交中途读到序号的读者下次重新核对。计数器在同一 data directory 的所有 Sentry 进程间共享同一映射，提交方与读取方不需要通知协议，也没有后台轮询；崩溃后计数留在页缓存或文件中，只用于判断“是否变化”，不要求单调或持久。
-
-| 内容 | 规则 |
-|---|---|
-| 属性 | 缓存虚拟 UID/GID 与 l2s 计数，包括默认属性；最多容纳与 VFS 默认 dentry 预算相同的 1000 个 inode，满时清空，不另设 LRU 链 |
-| 失效 | 共享计数变化后清空属性，并重新读取操作表是否为空；查询失败原样返回错误，不使用旧缓存继续操作 |
-| 恢复 | 只有已核对计数且操作表为空时，才省略按 inode 查询操作范围；存在操作时仍按原索引判断是否需要恢复 |
-| 使用范围 | 属性读取始终处于刚完成计数检查的桶锁租约内；同 inode 的修改需要排他锁，不能在检查与使用之间提交。无关 inode 的提交只会造成额外失效 |
-| 连接与生命周期 | 连接上限仍为 4；版本检查不占用连接，操作表查询使用普通连接池。连接、语句、映射与缓存随 store 关闭 |
-| 宿主属性与 xattr | mode、大小、时间等仍读取真实宿主 statx；xattr 与 capability 不进入此缓存，已有 FD 的 KillPriv 仍查询共享库 |
-
-新 inode 的属性重置、名字操作与崩溃恢复对数据库的实际修改都经过同一写入口，因此都由这次递增覆盖。修订映射只服务于失效判断，不是第二份元数据，也不改变“SQLite 唯一权威”。
-
-## 有名字的文件
-
-| 路径 | 契约 |
-|---|---|
-| stat / chown / chmod / xattr | 同一真实 inode 使用相同 DB 键；没有 container_id 或每容器覆盖层 |
-| 路径访问 | 宿主挂载采用上游 InteropModeShared，即 cache=remote_revalidating；不能用 exclusive 缓存长期屏蔽外部修改 |
-| FD 的元数据调用 | 授权使用的 owner/mode 也须刷新；只刷新路径查找不能覆盖 fchown/fgetxattr 等 FD 入口 |
-| xattr 的 CREATE/REPLACE/REMOVE | 存在性判断与更新由同一个短 SQL 事务协调，不能拿另一个进程修改前的内存结果决定成功 |
-| chown 的单字段更新 | 只更新请求中的 UID 或 GID；不能用旧快照覆盖另一个进程刚修改的另一列 |
-| 数据操作 | 原 FD/DataFD/MapFile；仅必要权限清除访问属性存储，无额外元数据 RPC、轮询或内核通知 |
-
-DB 的提交顺序决定共享属性变更的顺序。并发修改同一个字段以实际提交结果为准；不承诺将两个独立调用合并为原子操作。
-
-## 名字消失与 FD 生存
-
-[inode 生命周期](overview.md#inode-生命周期)区分最后名字删除与最后打开引用释放。
-
-最后名字删除与最后打开引用释放是两个不同事件。所有权/xattr 不在 unlink 时立即删除；仍有原 FD 的进程继续通过同一 dev/ino 读写 DB。容器退出、删除或新建都不重置旧 inode 的属性。
-
-新 inode 的旧记录重置与残留行见[生命周期](overview.md#inode-生命周期)。
-
-所核对的 [fakeroot 1.25.3 process_unlink](https://sources.debian.org/src/fakeroot/1.25.3-1.1/faked.c)依据最后名字计数删除节点，并未因此提供完整的跨进程 FD 属性生命周期。这不能作为更强保证的依据。
-
-## security.capability
-
-它保存文件执行时可授予的 guest 能力。虚拟值在 DB，宿主数据写入不会替我们清除该值；真实宿主 SUID/SGID 清除仍保留原路径。
-
-清除语义来自 Linux:普通写入路径先执行 [file_remove_privs](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/mm/filemap.c#3730),[commoncap](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/security/commoncap.c#279) 检查并移除 `security.capability`。每次写入查询 SQLite 是 appfs 存储虚拟属性的实现选择，不是 Linux 要求使用数据库。
+SQLite 是属性和恢复记录的权威。`filesystem.revision` 是位于同一 dataDir 的 8 字节共享映射，只用于判断缓存能否复用；它不保存属性，也不提供掉电持久性保证。
 
 ```mermaid
 sequenceDiagram
-    participant A as 容器 A
-    participant D as 共享属性 DB
-    participant B as 容器 B / 已有 FD
-    A->>D: 设置 security.capability
-    A-->>A: 提交成功
-    B->>D: 按真实 inode 执行 KillPriv
-    D-->>B: 当前值已清除，或本来就不存在
-    B->>B: 执行原文件数据写入
-    B-->>B: 返回原写入结果 / 属性错误
+    participant W as 写者
+    participant R as 共享发布标记
+    participant D as SQLite
+    W->>D: BEGIN IMMEDIATE，取得 SQLite 写锁
+    W->>D: 更新属性 / 计数 / 恢复记录
+    W->>R: 提交前发布新的奇数版本
+    W->>D: COMMIT，释放 SQLite 写锁
+    W->>R: 仅当前版本仍属于本事务时发布偶数
 ```
 
-真实宿主文件的 security namespace 不允许 guest 直接写入，宿主自身写入的权限清理由宿主内核负责。上游 tmpfs 的写入调用 inode.xattrs.KillPriv，直接操作共同 xattr 存储，不以某个 FD 曾经看到的空值作为跳过依据；appfs 的共享 DB 也必须遵守同一语义。
+同一 `store` 的本地 Mutex 保护固定写连接。跨进程直接复用 SQLite 的单写者顺序：事务更新由 SQLite 隔离，只有即将 `COMMIT` 时才领取新的奇数版本。提交后使用 compare-and-swap（比较当前值后再更新）发布本事务的偶数版本；若下一事务已经领取新版本，旧写者不再修改它。因此不需要额外的跨进程 flock，也不会把下一写者的未提交状态标为稳定。SQL 事务不反向取得 inode 桶锁。
 
-appfs 保留既有虚拟 capability 的设置能力，因此相应清除必须操作共享 DB，在数据变化前完成必要清除;chown 的 owner 和 capability 使用同一事务。A 完成设置后，B 的旧 FD 再写入，也要看到并清除该值；不把错误的负缓存列为可接受行为。
-
-| 路径 | 实现约束 |
+| 标记状态 | 读者规则 |
 |---|---|
-| Get/Set/List/RemoveXattr | 共享 DB 是权威；没有每容器或永久进程内 xattr 副本 |
-| write / truncate / chown 的 KillPriv | 按真实 dev/ino 检查并清除共享 security.capability，不依赖进程内“该属性不存在”的旧结果 |
-| 没有 capability 的普通文件写入 | 允许必要的索引读取；不为空值发起 SQLite 写事务，不加载整份 xattr |
-| 普通读取 / 数据 FD / 映射访问 | 保留原数据路径，不为 inode 身份校验、内容哈希或数据搬运查询 DB |
-| mmap | 保留原 gVisor 映射语义，不新增页写通知或自建脏页协议；按固定上游实际行为核对 |
+| 与缓存相同的偶数 | 已有 inode 租约保护下可复用 owner/l2s 缓存和“无恢复记录”的判断 |
+| 不同版本 | 清空属性缓存，重新查询是否有恢复记录；查询失败返回错误 |
+| 奇数 | 每次重新查询恢复记录是否为空；同版本的 owner/l2s 缓存仍由 inode 租约保护。capability 缺失结果不可复用，不自旋等待写者 |
+| 写者在提交与发布之间退出 | 标记保持奇数，读者继续查询 SQLite，能看到已经提交的记录；下一个成功写事务重新发布偶数 |
 
-检查/清除与设置的先后由实际共享存储操作决定；并发调用不假定某个进程的缓存永远有效。DB 错误正常传播，不返回假成功，也不把虚拟属性偷偷写回宿主 security namespace。
+提交失败但回滚成功时也发布偶数；回滚失败保留奇数并报告错误。提交之前的普通语句失败不改变发布版本。初始化先采样版本再查询，避免把提交前的查询结果绑定到提交后的版本。
 
-相关元数据成本通过定点测试测量；优化保持共享属性语义，不新增同步 RPC、持久 revision 或源码哈希。名称与 DAC 的中断由有界操作记录恢复。
+稳定版本的奇偶判定参考[Linux 序列计数器](https://docs.kernel.org/locking/seqlock.html)。这里由 SQLite 串行化事务更新，提交后的版本发布可与下一事务重叠，归属由条件原子更新保证；读者遇到未完成发布时查询数据库，允许写者被调度或进程退出，不采用内核 seqlock 的自旋读循环。
 
-## 验证
+| 缓存内容 | 范围与失效 |
+|---|---|
+| guest owner / l2s 计数 | 每个 store 最多缓存 1000 个 inode；满时清空。属性读取在刚检查过版本的 inode 租约内完成 |
+| 恢复记录是否为空 | 只有稳定偶数版本可复用空结果；非空时仍按真实 inode 的索引查询参与操作 |
+| capability 不存在 | 每个固定 `hostFile` 只记一个版本号。查询前后必须为同一偶数，才能记住不存在；后续写入只在该版本仍有效时跳过 SQL |
+| xattr 值 | 不缓存；Get/Set/List/Remove 使用共享库 |
+| mode / 大小 / 时间 | 由真实宿主 statx 提供，不用虚拟属性缓存代替 |
 
-两个独立 appfs 实例及两个真实容器交错验证：所有权、xattr、单字段 chown、CREATE/REPLACE 竞争、容器删除保留属性、打开后由另一容器删除，以及 capability 后置设置。普通数据路径单独核对 SQL 数量与宿主 I/O 路径。
+所有属性和操作记录变更，包括 xattr 删除和恢复收尾，都经过相同发布入口。每个 store 的连接总上限为四个；主连接承担写事务，空闲时复用来执行单行读取，其余连接供并发读取和结果集迭代，空闲时最多额外保留一个。连接、语句和映射随 store 关闭。
 
-宿主文件 ACL 的收窄与共享范围无关。原 posix_acl_test 使用 tmpfs/测试自行创建的 overlay；保留其完整覆盖，并另行验证宿主文件的不支持边界。
+## 属性操作的顺序
+
+| 操作 | 保证 |
+|---|---|
+| 路径查询 | 逐级重验证名称与属性，观察其他 Sentry 的修改 |
+| FD 属性调用 | 授权使用的 owner/mode 同样刷新，不能只检查路径入口 |
+| xattr CREATE / REPLACE | 存在性判断与更新在同一短事务中执行 |
+| xattr REMOVE | 根据实际删除行数决定成功或 `ENODATA` |
+| 单字段 chown | 只更新请求中的 UID 或 GID；不以旧快照覆盖另一列 |
+| chown 与 capability | 同一事务更新所有权并清除需要移除的 capability |
+
+并发修改按实际提交顺序生效，不把多个独立调用合并成原子操作。事务只包含 SQL，不包住宿主文件 I/O、桶锁等待或 RPC。
+
+## security.capability 与普通写入
+
+`security.capability` 表示执行文件时可授予的 guest 能力。它保存在共享库，宿主内核不会替 appfs 清除这个虚拟值。因此 write、truncate、allocate 在改变数据前执行必要清除；真实宿主 SUID/SGID 由宿主与 appfs 的 mode 处理路径完成。
+
+普通文件通常没有 capability。appfs 首次检查共享索引后，可在稳定发布版本内复用“不存在”的结果；另一容器设置属性并返回后，旧 FD 的后续写入必须看到版本变化并清除新值。未完成发布、版本变化和数据库错误都不能授权跳过检查。缺失属性不启动 SQLite 写事务，读取和映射也不为这项检查访问 SQL。
+
+清除语义以 Linux 的 [file_remove_privs](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/mm/filemap.c#3730)和 [commoncap](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/security/commoncap.c#279)为参照。共享库及其版本检查是 appfs 的实现选择；并发设置与数据写入的整段操作不是跨 Sentry 的单一内核事务。mmap 沿用 gVisor 的映射行为，不增加逐页写通知或逐访存检查。
+
+属性错误在数据变化前正常返回，不写入真实宿主 security 名称空间作为替代。普通 owner/xattr、旧 FD 后置设置 capability、并发 CREATE/REPLACE、容器删除和提交发布中断的验收见[验证说明](../../development/validation.md#宿主文件系统验收)。

@@ -15,7 +15,7 @@ import (
 )
 
 // The child dies at an actual native/SQL boundary. No Go defer or compensation
-// runs; the next independent backend must repair the persisted operation.
+// runs; the next independent host must repair the persisted operation.
 func TestRecoverySubprocess(t *testing.T) {
 	action := os.Getenv("APPFS_RECOVERY_ACTION")
 	if action == "" {
@@ -33,16 +33,16 @@ func TestRecoverySubprocess(t *testing.T) {
 			os.Exit(99)
 		}
 	}
-	backend := &hostFS{onStep: hook}
-	if _, err := backend.open(os.Getenv("APPFS_RECOVERY_DATA"), assets.New()); err != nil {
+	host := &hostState{onStep: hook}
+	if _, err := host.open(os.Getenv("APPFS_RECOVERY_DATA"), assets.New()); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = backend.Close() }()
+	defer func() { _ = host.Close() }()
 	fd, err := unix.Open(os.Getenv("APPFS_RECOVERY_ROOT"), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, err := backend.importRoot(fd, false)
+	root, err := host.importRoot(fd, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestRecoverySubprocess(t *testing.T) {
 		defer original.Close()
 		from := nameRef{parent: parent, name: "a"}
 		to := nameRef{parent: parent, name: "b"}
-		unlock, err := backend.lockNames(true, false, []*File{original}, &from, &to)
+		unlock, err := host.lockNames(true, false, []*hostFile{original}, &from, &to)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -109,12 +109,12 @@ func TestRecoverySubprocess(t *testing.T) {
 		}
 		defer original.Close()
 		to := nameRef{parent: parent, name: "c"}
-		unlock, err := backend.lockNames(true, false, []*File{original}, &to)
+		unlock, err := host.lockNames(true, false, []*hostFile{original}, &to)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer unlock()
-		row, found, err := backend.store.findLink(original.id)
+		row, found, err := host.store.findLink(original.id)
 		if err != nil || !found {
 			t.Fatalf("missing object: %v", err)
 		}
@@ -149,7 +149,7 @@ func TestRecoverySubprocess(t *testing.T) {
 		}
 		file.Close()
 	case "fd-dac":
-		original, err := backend.importRoot(3, false)
+		original, err := host.importRoot(3, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -160,7 +160,7 @@ func TestRecoverySubprocess(t *testing.T) {
 		}
 		_ = unix.Close(dataFD)
 	case "recover":
-		if err := backend.recover(nil); err != nil {
+		if err := host.recover(nil); err != nil {
 			t.Fatal(err)
 		}
 	default:

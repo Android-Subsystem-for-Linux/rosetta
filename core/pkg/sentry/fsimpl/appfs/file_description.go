@@ -33,12 +33,11 @@ func (fd *fileDescription) dentry() *dentry {
 func (fd *fileDescription) Stat(ctx context.Context, opts vfs.StatOptions) (linux.Statx, error) {
 	d := fd.dentry()
 	validMask := uint32(linux.STATX_MODE | linux.STATX_UID | linux.STATX_GID | linux.STATX_ATIME | linux.STATX_MTIME | linux.STATX_CTIME | linux.STATX_SIZE | linux.STATX_BLOCKS | linux.STATX_BTIME)
-	if d.inode.backendFile() != nil {
+	if d.inode.hostFile() != nil {
 		validMask |= linux.STATX_NLINK
 	}
-	if !d.inode.cachedMetadataAuthoritative() && opts.Mask&validMask != 0 && opts.Sync != linux.AT_STATX_DONT_SYNC {
-		// Use specialFileFD.handle.fileLisa for the Stat if available, for the
-		// same reason that we try to use open FD in updateMetadataLocked().
+	if !d.inode.isSynthetic() && opts.Mask&validMask != 0 && opts.Sync != linux.AT_STATX_DONT_SYNC {
+		// Prefer a stream's opened FD when refreshing its host metadata.
 		var err error
 		if sffd, ok := fd.vfsfd.Impl().(*specialFileFD); ok {
 			err = sffd.updateMetadata(ctx)
@@ -85,7 +84,7 @@ func (fd *fileDescription) RemoveXattr(ctx context.Context, name string) error {
 // LockBSD implements vfs.FileDescriptionImpl.LockBSD.
 func (fd *fileDescription) LockBSD(ctx context.Context, uid fslock.UniqueID, ownerPID int32, t fslock.LockType, block bool) error {
 	fd.lockLogging.Do(func() {
-		log.Infof("File lock using appfs file handled internally.")
+		log.Infof("appfs flock is scoped to this Kernel.")
 	})
 	return fd.LockFD.LockBSD(ctx, uid, ownerPID, t, block)
 }
@@ -93,7 +92,7 @@ func (fd *fileDescription) LockBSD(ctx context.Context, uid fslock.UniqueID, own
 // LockPOSIX implements vfs.FileDescriptionImpl.LockPOSIX.
 func (fd *fileDescription) LockPOSIX(ctx context.Context, uid fslock.UniqueID, ownerPID int32, t fslock.LockType, r fslock.LockRange, block bool) error {
 	fd.lockLogging.Do(func() {
-		log.Infof("Range lock using appfs file handled internally.")
+		log.Infof("appfs range lock is scoped to this Kernel.")
 	})
 	return fd.Locks().LockPOSIX(ctx, uid, ownerPID, t, r, block)
 }

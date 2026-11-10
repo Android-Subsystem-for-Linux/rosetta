@@ -30,7 +30,7 @@ type MountOptions struct {
 type PreparedMount struct {
 	fs       *FilesystemType
 	source   string
-	file     *File
+	file     *hostFile
 	readonly bool
 	hostUDS  config.HostUDS
 	hostFIFO config.HostFifo
@@ -38,16 +38,16 @@ type PreparedMount struct {
 
 // NewFilesystemType creates the appfs instance shared by all mounts in a Kernel.
 func NewFilesystemType(dataDir string, resources assets.Resources) (*FilesystemType, error) {
-	backend, err := openHostFS(dataDir, resources)
+	host, err := openHostState(dataDir, resources)
 	if err != nil {
 		return nil, err
 	}
-	return &FilesystemType{backend: backend}, nil
+	return &FilesystemType{host: host}, nil
 }
 
 // PrepareMount resolves and pins a host source without donating an FD.
 func (ft *FilesystemType) PrepareMount(opts MountOptions) (*PreparedMount, error) {
-	if ft == nil || ft.backend == nil {
+	if ft == nil || ft.host == nil {
 		return nil, fmt.Errorf("appfs: mount on uninitialized filesystem")
 	}
 	var hostUDS config.HostUDS
@@ -58,7 +58,7 @@ func (ft *FilesystemType) PrepareMount(opts MountOptions) (*PreparedMount, error
 	if err := hostFIFO.Set(opts.HostFIFO); err != nil {
 		return nil, fmt.Errorf("appfs: host FIFO policy for %q: %w", opts.Source, err)
 	}
-	file, err := ft.backend.ResolveMount(opts.Source, opts.ReadOnly)
+	file, err := ft.host.ResolveMount(opts.Source, opts.ReadOnly)
 	if err != nil {
 		return nil, fmt.Errorf("appfs: resolve mount %q: %w", opts.Source, err)
 	}
@@ -96,7 +96,7 @@ func (m *PreparedMount) Close() {
 	}
 }
 
-func (m *PreparedMount) take() *File {
+func (m *PreparedMount) take() *hostFile {
 	file := m.file
 	m.file = nil
 	return file
@@ -107,8 +107,8 @@ func (ft *FilesystemType) Name() string { return Name }
 
 // Release implements vfs.FilesystemType.Release.
 func (ft *FilesystemType) Release(ctx context.Context) {
-	if ft.backend != nil {
-		_ = ft.backend.Close()
+	if ft.host != nil {
+		_ = ft.host.Close()
 	}
 }
 
@@ -133,16 +133,8 @@ func (ft *FilesystemType) GetFilesystem(ctx context.Context, vfsObj *vfs.Virtual
 	if err != nil {
 		return nil, nil, err
 	}
-	fsopts := filesystemOptions{
-		interop:         InteropModeShared,
-		dfltuid:         defaultGuestUID,
-		dfltgid:         defaultGuestGID,
-		dcache:          defaultMaxCachedDentries,
-		disableFifoOpen: !m.hostFIFO.AllowOpen(),
-	}
 	fs := &filesystem{
 		mf:         mf,
-		opts:       fsopts,
 		clock:      ktime.RealtimeClockFromContext(ctx),
 		devMinor:   devMinor,
 		inoByKey:   make(map[inoKey]uint64),
@@ -152,13 +144,9 @@ func (ft *FilesystemType) GetFilesystem(ctx context.Context, vfsObj *vfs.Virtual
 		source:     m.source,
 		readonly:   m.readonly,
 	}
-	if globalDentryCache != nil {
-		fs.dentryCache = globalDentryCache
-	} else {
-		fs.dentryCache = &dentryCache{maxCachedDentries: fsopts.dcache}
-	}
+	fs.dentryCache = &dentryCache{maxCachedDentries: defaultMaxCachedDentries}
 	fs.vfsfs.Init(vfsObj, ft, fs)
-	root, err := fs.newHostDentryWithFile(file.FD(), file)
+	root, err := fs.newHostDentry(file)
 	transferred = true
 	if err != nil {
 		fs.vfsfs.DecRef(ctx)

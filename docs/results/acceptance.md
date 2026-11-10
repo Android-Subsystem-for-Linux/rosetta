@@ -1,112 +1,93 @@
 # 验收结果
 
-[文档目录](../README.md) · [验收契约](../development/validation.md) · [Box64 官方测试](../development/x64-validation.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [验收契约](../development/validation.md) · [Box64 官方测试](../development/x64-validation.md) · [文件系统性能](filesystem.md)
 
-当前 checkpoint/restore 产物的 ARM64 baseline 为 **252/256**，Box64 官方测试 **34/34**；A64 保存恢复、失败回收以及 x64 经 APK 的重复恢复均通过。ARM64 保留四项已知限制，API29 真机的 shim 库测试另有两项在未修改基线中也能复现的失败。
+**当前 debug APK 在 API36 ARM64 模拟器上，ARM64 baseline 为 252/256，Box64 官方测试为 34/34；保存恢复和跨容器文件所有权测试 5/5 通过。** ARM64 与固定参考集合逐目标、分片和测试体零回退，四项已知失败保留原结果。
 
-源码为 `441be31314e73e7821a946da5833089ad677c029` 加 checkpoint/restore 改动。下文产品测试绑定同一 debug APK，SHA-256 为 `5019a56c4bc97cad869c9a3cd5d2c6003b5acdc5540ee80d83bbb7ee5c22075f`；测试 APK 为 `096bd105f70b3b8fb2899b0b83b3d5a51173ff79b2b6b77e820ce1f757300084`。独立 Rust/Go 设备测试另按二进制指纹记录。
+## 产物与验证范围
+
+| 项目 | 标识或条件 |
+|---|---|
+| 源码 | 提交基点 `3c79312bfdc0a6653c152647baf320d8c7017a4a`，所测工作树补丁 SHA-256 `7d355f81360ba591effd17f3c91765432ddba181c4b932443a873a71adf2735e` |
+| 产品 APK | debug，SHA-256 `b5681a20efc108400ed5fce8f42292ba2f5ee1f8b757237049a097a1769e2575` |
+| 测试 APK | SHA-256 `fdcc0e3ad1c0bb0ccb47cefc88e1ea35adce33fad10d2cfb1b4175b09311b3e7` |
+| runsc | SHA-256 `6bde5a301367187f9abc3d7187f2f5b8e91ddbd90c2e52ee5c4a339c1ada167f` |
+| 产品测试环境 | `emulator-5554`，API36 ARM64，4 KiB 页，dexopt speed；各产品套件使用同一安装产物 |
+
+模拟器结果用于判断正确性。真机性能及独立 Hosted 的构建条件见[文件系统成本](filesystem.md)，不把独立入口的性能当作 APK 启动成本。
 
 ```mermaid
 flowchart LR
-    A["冻结源码、APK 与输入"] --> B["ARM64 baseline"]
-    A --> X["Box64 官方测试"]
-    A --> T["保存恢复与框架测试"]
-    B --> R["保留失败、回退与未覆盖项"]
-    X --> R
-    T --> R
+    F["冻结源码 / APK / 原始输入"] --> A["ARM64 完整目标与分片"]
+    F --> X["Box64 原版 CTest 与参考输出"]
+    F --> C["保存恢复 / 共享 inode"]
+    A --> V["原判定 + 参考通过集合逐层比较"]
+    X --> V
+    C --> V
 ```
 
-baseline 是固定输入下的完整回归；target 是测试目标，shard 是上游声明的分片，GTest body 是具体测试子项。历史通过集合用于查回退，不把历史单跑成绩计入当前通过数。
+## 验证一览
 
-## 一览
-
-| 验收项 | 结果 | 条件 |
+| 验证项 | 结果 | 实际覆盖 |
 |---|---|---|
-| ARM64 baseline | 252/256；历史目标通过集合零回退 | API36 ARM64 模拟器，8 CPU、4 KiB 页，Jobs2 |
-| Box64 官方测试（产品） | 34/34 | YAL-AL10 真机 ERLDU19614006718，API29 |
-| checkpoint/restore（A64 产品） | 4/4 | 同一真机；含保存失败与部分恢复失败 |
-| checkpoint/restore（x64 产品） | 同一镜像恢复三次，均 exit 0，输出无缺无重 | 同一真机；普通 x64/glibc ELF 经 rootfs、xta64 与 shim |
-| shim 库测试（模拟器） | 821 通过、0 失败、39 忽略 | API36，CPU7 |
-| shim 库测试（真机） | 819 通过、2 失败、39 忽略 | API29，CPU 掩码 `ff`；两项失败见下文 |
-| bridge 执行与发射检查 | 9/9，发射字节可由 LLVM 解码 | API29 真机 |
-| Android 框架测试 | 28 通过、1 条件跳过 | API29 真机，包含 checkpoint 4 项和 ExecutorPressure 7 项 |
-| 质量检查与构建 | 通过 | `./gradlew qualityCheck :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail` |
+| ARM64 baseline | 252/256 | 原版 256 个目标，Jobs2，原分片与时限 |
+| Box64 官方测试 | 34/34 | 原测试件、参数、环境与逐字节输出比较，串行独立容器 |
+| A64 checkpoint/restore | 4/4 | 接续执行、leave-running、镜像提交失败、损坏镜像及失败回收 |
+| 跨容器文件所有权 | 1/1 | 两个容器及后续新容器共享同一 inode 的 owner，容器删除不清属性 |
+| appfs Go 包 | 通过 | 共享属性、固定桶、命名与恢复、FD 生命周期、发布中断与交错提交 |
+| appfs VFS 定点 | 12/12 | App UID 与 App 数据目录下运行；包含宿主 UDS/FIFO、目录快照、追加 flags、改名及 unlink 后 mmap |
+| cache.db 存储 | 7/7 | 独立 Android 测试二进制；替换增大/缩小、配额淘汰、回滚和 SIGKILL 事务边界 |
+| 质量与构建 | 通过 | `./gradlew qualityCheck :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail` |
+
+Go 定点测试采用同源 embed 资源；真实产品测试走 APK assets 与既定启动、执行路径。普通 shell 下的 boot 宿主 UDS/FIFO 两项因权限不足失败；上述 App UID 定点及完整 baseline 的真实 App 夹具分别覆盖这些路径，不把 shell 的权限环境当作产品能力。
 
 ## ARM64 baseline
 
-条件：API36 ARM64 模拟器（8 CPU、4 KiB 页）、上述 debug APK（dexopt speed）、上述源码、gVisor `release-20261005.0` 的原版 256 个目标、Jobs2。显式 timeout 优先，否则按上游 size 解析 Bazel 默认时限；每个上游分片独立计时，隔离策略和子项集合按[上游测试接入](../development/upstream-tests.md)冻结并核验。
+采用 gVisor `release-20261005.0` 的原 ELF 和[上游执行策略](../development/upstream-tests.md)。显式 timeout 优先，否则按 size 使用 Bazel 默认时限；每个上游分片分别计时，没有整目标统一 600 秒或每个子项重置预算。
 
-| 项目 | 结果 |
+| 层次 | 结果 |
 |---|---|
-| 目标 | 256 个中 252 通过：有上游声明的 251 个通过 247 个，无声明的 5 个补充诊断全部通过 |
-| 分片 | 462 个中 458 通过；无覆盖或时限策略校验错误 |
-| 历史目标比较 | 仓库保存的 231、240、250、252 项通过集合均无缺项、无回退 |
-| 比较限制 | 缺少上一轮的 `summary.json` / `freeze.json`，不能确认跨轮 shard / GTest body 逐项零回退 |
-| sigstop_test | 108.57 s，通过上游 300 s 预算 |
+| 目标 | 252/256：上游声明目标 247/251，补充诊断 5/5 |
+| 分片 | 458/462；没有覆盖或时限策略核验错误 |
+| 历史目标集合 | 231、240、250、252 项通过集合均无缺失、无回退 |
+| 完整参考比较 | 参考与当前均通过 252 个目标、458 个分片、13,765 个测试体，三层零回退 |
+| 较长测试 | `sigstop_test` 为 275.12 s，仍在上游 300 s 预算内 |
 
-四个失败目标均对应[已知限制](../architecture/overview.md#已知限制)，未合并单跑结果，也未修改测试输入或判定：
+比较器同时核对原 ELF、rootfs 输入、分片成员与原始预算。单独的预检查或重跑结果不计入这份完整结果。
 
-| 目标 | 当前失败 |
+| 已知失败目标 | 当前失败 |
 |---|---|
-| host_pty_test | `Termios2` 的宿主 ioctl 返回 EACCES；另两项通过 |
-| iouring_test | 26 项，`io_uring_setup` 返回 ENOSYS |
-| mmap_test | `MapFixed64` 请求 `0x300000000000`，超出执行地址窗口；其余分片通过 |
-| socket_netlink_netfilter_test | 251 项，NETLINK_NETFILTER 返回 EPROTONOSUPPORT |
+| `host_pty_test` | `HostPtyTest.Termios2` 的宿主 ioctl 返回 EACCES；另两项通过 |
+| `iouring_test` | 26 项，`io_uring_setup` 返回 ENOSYS |
+| `mmap_test` | `MMapTest.MapFixed64` 请求地址超出执行窗口；其余分片通过 |
+| `socket_netlink_netfilter_test` | 251 项，NETLINK_NETFILTER 返回 EPROTONOSUPPORT |
 
 ## Box64 官方测试
 
-Box64 提交 `e2345d735af36f7915ab861a55b489d69f2350c7` 的原版 CTest 清单 34 项全部 exit 0，stdout 与原参考逐字节一致。保留原测试件、参数、环境变量（FASTNAN、FASTROUND、AVX 等）和判定规则，每项独立容器串行执行。路径为 Mac runsc → Provider → Supervisor → Worker，xta64 资源由 APK assets 装入。
+Box64 提交 `e2345d735af36f7915ab861a55b489d69f2350c7` 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0，stdout 与原参考逐字节一致。保留 FASTNAN、FASTROUND、AVX 等原环境，未缩减输入或更换判定器。
 
-覆盖动态装载、A64 glibc wrapping、C++ 线程、fork、contexts、longjmp 与信号、x87、SSE/SSE4.2、AVX、AES、SHA、XSAVE 与 MMX。测试 rootfs 不含 x64 动态链接器或 x64 glibc；`x64lib` 是 Box64 上游自带的未 wrap 模拟库。API29 的 tar 无权保留归档中的宿主 UID/GID；制备阶段保留此错误记录，并核对全部落地输入的 SHA-256，测试本身与比较器不变。
+实际路径为 Mac runsc → Provider → Supervisor → Worker，普通 x64 ELF 经 rootfs、xta64 与 shim 执行；xta64 资源来自 APK assets。覆盖动态装载、C++ 线程、fork、contexts、longjmp、信号、x87、SSE/SSE4.2、AVX、AES、SHA、XSAVE 和 MMX。测试结束后容器清理检查通过。
 
-## checkpoint 与框架测试
+## 文件系统与恢复的可观察行为
 
-保存内容、接口和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。
-
-| 测试 | 可观察结果 |
+| 场景 | 验证结果 |
 |---|---|
-| A64 保存与恢复 | 默认 checkpoint 使原容器以 0 退出；恢复后的输出恰好接续保存点 |
-| leave-running | 暂停中的容器保存后保持暂停，恢复运行后正常结束；同一镜像可恢复两次，输出均正确 |
-| 镜像提交失败 | `checkpoint.img` 被目录占用导致提交失败；原容器继续运行，已有目标保持不变 |
-| 损坏镜像 | 截断镜像使恢复报错；新 Sentry 终止、目标容器 stopped、Worker 回收；另建容器仍可恢复有效镜像 |
-| x64 产品恢复 | 普通 x64/glibc 程序输出 60 次计数及平方和；保存前 9 行，每次恢复后 51 行，三次拼接均与独立预期一致，退出码均为 0 |
-| bridge 缺页 | 三段公开状态分别跨页，在不可访问或只读时保留 A64 返回现场；映射恢复后正确返回 x64 |
-| ExecutorPressure | 7/7，覆盖失败 init/exec、共享 inode、idle 复用、组件压力与持久缓存生命周期 |
+| 保存后恢复 | 原容器按约定退出，恢复输出准确接续保存点，无缺失或重复 |
+| leave-running | 暂停容器保存后仍暂停，恢复运行正常结束；同一镜像可恢复两次 |
+| 镜像提交失败 | 已存在目标保持不变，原 guest 继续运行 |
+| 损坏镜像 | 恢复返回错误，新 Sentry 和 Worker 回收，后续有效镜像仍可恢复 |
+| 共享属性 | 后续容器看到原 inode 的 guest owner，真实宿主 inode 与宿主 UID/GID 不变 |
+| 提交发布 | 旧写者延迟发布不掩盖后续事务；提交与发布之间中断不会把恢复记录隐藏为“空” |
+| 数据与目录句柄 | 失败写入不扩大缓存大小，重复清理不关闭复用 FD，独立目录描述保持各自快照和偏移 |
 
-Android 框架测试还覆盖角色注册、进程数据库、文件通道取消和协程生命周期。`RunscEdgeBindingTest.sharedBindingReconnectionAndRejectedAttempts` 因未提供宿主 `TestAndroidBindingCallbacks` 驱动而跳过，不能计为通过。
+追加写按 Gofer Shared 的单 inode 协调范围验证，不把跨 Sentry 或宿主外部写者的原子追加列为通过项。其他使用边界见[宿主文件系统](../storage/filesystem/architecture.md)。
 
-Go 设备测试按权限要求核对：API36 普通 shell 下 appfs 全包及其他 10 个包通过，boot 中的宿主 UDS/FIFO 两项因权限不足失败；API32 root 环境下 boot 全包通过。root 绕过 DAC 权限检查，使 appfs 的三项权限恢复测试不能到达预期路径，因此 appfs 以普通 shell 的结果为准。这些结果不等同于某一权限环境下全套无失败。
+## 覆盖边界
 
-## shim 真机失败
-
-API29 真机完整库测试保留以下两项失败。未修改的 `441be31` 二进制也能复现，未修改断言或把重跑成绩合并进完整库测试结果。
-
-| 测试 | 现象与核对 |
+| 范围 | 限制 |
 |---|---|
-| 跨页访存差分 | 地址 `0xffc` 的 STR 在故障前可见的四字节前缀不同：翻译执行为 `0x90101010`，原生为 `0x87878787`。未修改基线在 `ff` 掩码下 10 次有 1 次复现，固定 CPU0 或 CPU7 各 10 次未复现；具体原因尚未确定 |
-| SP 对齐 | `si_code` 实际为 9，断言期望 BUS_ADRALN（1）；未修改基线同样失败 |
-
-## 当前 debug 产品成本
-
-条件：YAL-AL10 / ERLDU19614006718、API29、上述源码与 debug APK，CPU 掩码 `ff`、nice 1；相同 C 输入分别运行原生 A64、原版 Box64、产品 A64 和产品 x64。每项三次进程执行，计算、syscall 和分配负载每次六轮；分层测试核对实际执行 TID，整程序墙钟轮不插入线程检查等待。48 次分层执行与 12 次整程序执行均退出 0，输出校验通过。
-
-| 项目（中位数） | 原生 A64 | 原版 Box64 | 产品 A64 | 产品 x64 |
-|---|---:|---:|---:|---:|
-| 分配、建树、释放程序，含启动与六轮运行 | 0.1274 s | 0.1652 s | 1.8530 s | 2.3263 s |
-| getpid 往返 | 0.326 µs | 0.366 µs | 2.437 µs | 3.114 µs |
-| futex EAGAIN | 0.445 µs | 0.495 µs | 2.951 µs | 3.625 µs |
-| 8 字节 pipe 往返 | 1.095 µs | 1.198 µs | 6.853 µs | 8.901 µs |
-
-墙钟包含宿主命令到退出的完整路径，产品路径包含接入和 Worker 启动。A64 输入链接 musl，x64 输入使用 glibc wrapping，分配器差异不能全部归因于 DBT。这里没有修改前后同产物条件的 A/B，也没有完整 CPU/PSS 成本分解，不能据此宣称优化收益。独立 release Hosted 与普通 LuaJIT 程序的测量条件另见[分层成本](shim.md)。
-
-## 覆盖缺口
-
-| 缺口 | 说明 |
-|---|---|
-| 跨轮分片与子项比较 | 上一轮冻结报告不在本机；只有仓库中的目标通过集合可比较 |
-| 普通软件全集 | 验收集合之外的完整程序与 Linux 生命周期未穷尽 |
-| x64 信号现场 | 尚无通过的 YMM 信号现场专项探针 |
-| clone3 | Box64 对 x64 `clone3`（435）返回 ENOSYS |
-| 持久缓存 | 多块 bundle 与普通绝对内存地址的重定位未实现 |
-| API26 / release APK | 当前结果覆盖 API29 真机和 API36 模拟器的 debug APK，不能替代 API26 或 release APK 的完整验收 |
-| x64 gVisor | 保留[主动诊断入口](../development/upstream-tests.md#x86_64-诊断)，当前产物未重跑；不纳入 x64 默认验收 |
+| 平台与构建 | 产品完整结果覆盖 API36 模拟器的 debug APK，不能替代 API26/API29 或 release APK 的完整验收 |
+| 独立执行专项 | x64 checkpoint、bridge 发射和完整 shim 真机库测试不在这份产物的验证集合中 |
+| 其他平台故障语义 | API29 已观察到跨页故障可见前缀与 SP 对齐信号编码差异，API36 的结果不能排除这些问题 |
+| 普通软件全集 | 未穷尽验收集合之外的软件和 Linux 生命周期组合 |
+| x64 gVisor | 保留[主动诊断入口](../development/upstream-tests.md#x86_64-诊断)，不纳入 x64 默认验收 |

@@ -17,7 +17,7 @@ import (
 func BenchmarkAppFSInitialize(b *testing.B) {
 	data := b.TempDir()
 	for range b.N {
-		fs, err := openHostFS(data, assets.New())
+		fs, err := openHostState(data, assets.New())
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -59,9 +59,9 @@ func BenchmarkAppFSNames(b *testing.B) {
 func BenchmarkAppFSBucketWait(b *testing.B) {
 	data := b.TempDir()
 	workers := runtime.GOMAXPROCS(0)
-	filesystems := make([]*hostFS, workers)
+	filesystems := make([]*hostState, workers)
 	for i := range filesystems {
-		fs, err := openHostFS(data, assets.New())
+		fs, err := openHostState(data, assets.New())
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -117,6 +117,61 @@ func BenchmarkAppFSMetadata(b *testing.B) {
 	})
 }
 
+func BenchmarkAppFSRevalidation(b *testing.B) {
+	for _, test := range []struct {
+		name                 string
+		convert              bool
+		cacheAfterConversion bool
+	}{
+		{name: "Ordinary"},
+		{name: "ConvertedCachedInode", convert: true},
+		{name: "ManagedAlias", convert: true, cacheAfterConversion: true},
+	} {
+		b.Run(test.name, func(b *testing.B) {
+			var f fixture
+			f.open(b, b.TempDir(), b.TempDir())
+			if err := os.WriteFile(filepath.Join(f.path, "source"), nil, 0o600); err != nil {
+				b.Fatal(err)
+			}
+			cached := f.lookup("source")
+			if test.convert {
+				alias, err := f.convert(cached, "source", "alias")
+				if err != nil {
+					b.Fatal(err)
+				}
+				alias.Close()
+				if test.cacheAfterConversion {
+					cached = f.lookup("source")
+				}
+			}
+			b.Run("LookupStat", func(b *testing.B) {
+				b.ReportAllocs()
+				for range b.N {
+					file, err := f.root.Lookup("source")
+					if err != nil {
+						b.Fatal(err)
+					}
+					var stat unix.Statx_t
+					err = file.Stat(file.FD(), &stat)
+					file.Close()
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+			b.Run("Revalidate", func(b *testing.B) {
+				b.ReportAllocs()
+				for range b.N {
+					var stat unix.Statx_t
+					if err := f.root.revalidateChild("source", cached, &stat); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		})
+	}
+}
+
 func BenchmarkAppFSDataFD(b *testing.B) {
 	var f fixture
 	f.open(b, b.TempDir(), b.TempDir())
@@ -152,7 +207,7 @@ func BenchmarkAppFSDataFD(b *testing.B) {
 }
 
 // A second SQLite connection models the shared single-statement writer while
-// the file backend continuously changes names; it is not a Room/Worker latency
+// appfs continuously changes names; it is not a Room/Worker latency
 // measurement. Both variants use the same probe table, query and native UID.
 func BenchmarkAppFSSharedWriter(b *testing.B) {
 	for _, names := range []bool{false, true} {
@@ -176,7 +231,7 @@ func BenchmarkAppFSSharedWriter(b *testing.B) {
 			if err := f.root.Unlink("warmup", 0); err != nil {
 				b.Fatal(err)
 			}
-			writer, err := openHostFS(data, assets.New())
+			writer, err := openHostState(data, assets.New())
 			if err != nil {
 				b.Fatal(err)
 			}

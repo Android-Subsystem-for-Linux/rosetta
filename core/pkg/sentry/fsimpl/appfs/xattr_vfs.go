@@ -18,26 +18,14 @@ func (d *dentry) listXattr(ctx context.Context, size uint64) ([]string, error) {
 	}
 	d.inode.metadataMu.Lock()
 	defer d.inode.metadataMu.Unlock()
-	if d.inode.cachedMetadataAuthoritative() {
-		if names, cached := d.inode.xattrCache.getList(); cached {
-			return d.visibleHostXattrs(ctx, names, size)
-		}
-	}
-	names, err := d.listXattrImpl(ctx, size)
+	names, err := d.inode.host.file.ListXattr(0)
 	if err != nil {
 		return nil, err
-	}
-	if d.inode.cachedMetadataAuthoritative() {
-		d.inode.xattrCache.setList(names)
 	}
 	return d.visibleHostXattrs(ctx, names, size)
 }
 
 func (d *dentry) visibleHostXattrs(ctx context.Context, names []string, size uint64) ([]string, error) {
-	file := d.inode.backendFile()
-	if file == nil {
-		return names, nil
-	}
 	kept := make([]string, 0, len(names))
 	var length uint64
 	for _, name := range names {
@@ -54,9 +42,6 @@ func (d *dentry) visibleHostXattrs(ctx context.Context, names []string, size uin
 }
 
 func (d *dentry) fixupHostXattr(creds *auth.Credentials, opts *vfs.GetXattrOptions, value string) (string, error) {
-	if d.inode.backendFile() == nil {
-		return value, nil
-	}
 	if opts.Name == linux.XATTR_SECURITY_CAPABILITY {
 		var err error
 		value, err = auth.FixupVfsCapDataOnGet(creds, value)
@@ -76,32 +61,21 @@ func (d *dentry) getXattr(ctx context.Context, creds *auth.Credentials, opts *vf
 	}
 	d.inode.metadataMu.Lock()
 	defer d.inode.metadataMu.Unlock()
-	if err := d.refreshHostMetadataLocked(ctx); err != nil {
+	if err := d.inode.host.updateMetadataLocked(noHandle); err != nil {
 		return "", err
 	}
 	if err := d.checkXattrPermissions(creds, opts.Name, vfs.MayRead); err != nil {
 		return "", err
 	}
-	cache := d.inode.cachedMetadataAuthoritative() && !(d.inode.backendFile() != nil && opts.Name == linux.XATTR_SECURITY_CAPABILITY)
-	if cache {
-		if val, negative, ok := d.inode.xattrCache.get(opts.Name); ok {
-			if negative {
-				return "", linuxerr.ENODATA
-			}
-			return d.fixupHostXattr(creds, opts, val)
-		}
+	size := opts.Size
+	if opts.Name == linux.XATTR_SECURITY_CAPABILITY {
+		size = 0 // The namespace-adjusted value determines the returned size.
 	}
-	val, err := d.getXattrImpl(ctx, opts)
+	value, err := d.inode.host.file.GetXattr(opts.Name, size)
 	if err != nil {
-		if cache && linuxerr.Equals(linuxerr.ENODATA, err) {
-			d.inode.xattrCache.addNegative(opts.Name)
-		}
 		return "", err
 	}
-	if cache {
-		d.inode.xattrCache.add(opts.Name, val)
-	}
-	return d.fixupHostXattr(creds, opts, val)
+	return d.fixupHostXattr(creds, opts, value)
 }
 
 func (d *dentry) setXattr(ctx context.Context, creds *auth.Credentials, opts *vfs.SetXattrOptions) error {
@@ -110,13 +84,13 @@ func (d *dentry) setXattr(ctx context.Context, creds *auth.Credentials, opts *vf
 	}
 	d.inode.metadataMu.Lock()
 	defer d.inode.metadataMu.Unlock()
-	if err := d.refreshHostMetadataLocked(ctx); err != nil {
+	if err := d.inode.host.updateMetadataLocked(noHandle); err != nil {
 		return err
 	}
 	if err := d.checkXattrPermissions(creds, opts.Name, vfs.MayWrite); err != nil {
 		return err
 	}
-	if d.inode.backendFile() != nil && opts.Name == linux.XATTR_SECURITY_CAPABILITY {
+	if opts.Name == linux.XATTR_SECURITY_CAPABILITY {
 		copy := *opts
 		var err error
 		copy.Value, err = auth.FixupVfsCapDataOnSet(creds, opts.Value, auth.KUID(d.inode.uid.RacyLoad()), auth.KGID(d.inode.gid.RacyLoad()))
@@ -125,13 +99,7 @@ func (d *dentry) setXattr(ctx context.Context, creds *auth.Credentials, opts *vf
 		}
 		opts = &copy
 	}
-	if err := d.setXattrImpl(ctx, opts); err != nil {
-		return err
-	}
-	if d.inode.cachedMetadataAuthoritative() {
-		d.inode.xattrCache.add(opts.Name, opts.Value)
-	}
-	return nil
+	return d.inode.host.file.SetXattr(opts.Name, opts.Value, opts.Flags)
 }
 
 func (d *dentry) removeXattr(ctx context.Context, creds *auth.Credentials, name string) error {
@@ -140,22 +108,11 @@ func (d *dentry) removeXattr(ctx context.Context, creds *auth.Credentials, name 
 	}
 	d.inode.metadataMu.Lock()
 	defer d.inode.metadataMu.Unlock()
-	if err := d.refreshHostMetadataLocked(ctx); err != nil {
+	if err := d.inode.host.updateMetadataLocked(noHandle); err != nil {
 		return err
 	}
 	if err := d.checkXattrPermissions(creds, name, vfs.MayWrite); err != nil {
 		return err
 	}
-	if err := d.removeXattrImpl(ctx, name); err != nil {
-		return err
-	}
-	if d.inode.cachedMetadataAuthoritative() {
-		d.inode.xattrCache.addNegative(name)
-	}
-	return nil
+	return d.inode.host.file.RemoveXattr(name)
 }
-
-// Preconditions:
-//   - !d.inode.isSynthetic().
-//   - d.isRegularFile() || d.isDir().
-//   - fs.renameMu is locked.

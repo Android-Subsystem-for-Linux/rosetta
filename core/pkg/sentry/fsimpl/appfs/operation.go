@@ -4,7 +4,6 @@ package appfs
 
 import (
 	"crypto/rand"
-	"database/sql"
 	"encoding/hex"
 	"errors"
 	"path/filepath"
@@ -87,7 +86,7 @@ func (op *operation) validate() error {
 	return nil
 }
 
-func (op *operation) start(b *hostFS, files ...*File) error {
+func (op *operation) start(b *hostState, files ...*hostFile) error {
 	var random [16]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return err
@@ -118,7 +117,7 @@ func (op *operation) start(b *hostFS, files ...*File) error {
 	return nil
 }
 
-func (op *operation) commit(b *hostFS, keep bool, action func(*sql.Conn) error) error {
+func (op *operation) commit(b *hostState, keep bool, action func(*writeConnection) error) error {
 	err := b.store.commitOperation(op, keep, action)
 	if err != nil {
 		current, found, checkErr := b.store.operation(op.ID)
@@ -135,7 +134,7 @@ func (op *operation) commit(b *hostFS, keep bool, action func(*sql.Conn) error) 
 	return nil
 }
 
-func (op *operation) finish(b *hostFS) error {
+func (op *operation) finish(b *hostState) error {
 	err := b.store.finishOperation(op.ID)
 	if err != nil {
 		_, found, checkErr := b.store.operation(op.ID)
@@ -150,7 +149,7 @@ func (op *operation) finish(b *hostFS) error {
 	return nil
 }
 
-func (op *operation) fail(b *hostFS, cause error, files ...*File) error {
+func (op *operation) fail(b *hostState, cause error, files ...*hostFile) error {
 	current, found, err := b.store.operation(op.ID)
 	if err != nil {
 		return b.failure(cause, err)
@@ -161,7 +160,7 @@ func (op *operation) fail(b *hostFS, cause error, files ...*File) error {
 	return b.failure(cause, current.recover(b, files...))
 }
 
-func (op *operation) parent(b *hostFS, n operationName, files ...*File) (*File, error) {
+func (op *operation) parent(b *hostState, n operationName, files ...*hostFile) (*hostFile, error) {
 	for _, f := range files {
 		if f.id == n.Parent {
 			fd, err := unix.FcntlInt(uintptr(f.FD()), unix.F_DUPFD_CLOEXEC, 0)
@@ -182,8 +181,8 @@ func (op *operation) parent(b *hostFS, n operationName, files ...*File) (*File, 
 	return f, nil
 }
 
-func (op *operation) entry(parent *File, name string) (*File, error) {
-	var result *File
+func (op *operation) entry(parent *hostFile, name string) (*hostFile, error) {
+	var result *hostFile
 	err := parent.tryAccessLocked(unix.S_IXUSR, func() error {
 		fd, err := unix.Openat(parent.FD(), name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if err != nil {
@@ -195,7 +194,7 @@ func (op *operation) entry(parent *File, name string) (*File, error) {
 	return result, err
 }
 
-func (op *operation) alias(parent *File, name string, create bool) error {
+func (op *operation) alias(parent *hostFile, name string, create bool) error {
 	entry, err := op.entry(parent, name)
 	if err == nil {
 		defer entry.Close()
@@ -226,7 +225,7 @@ func (op *operation) alias(parent *File, name string, create bool) error {
 	return parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error { return unix.Symlinkat(parent.fs.body(op.row()), parent.FD(), name) })
 }
 
-func (op *operation) checkBody(b *hostFS) error {
+func (op *operation) checkBody(b *hostState) error {
 	body, err := b.openRecoveryPath(b.body(op.row()))
 	if err != nil {
 		return err
@@ -238,7 +237,7 @@ func (op *operation) checkBody(b *hostFS) error {
 	return nil
 }
 
-func (op *operation) cleanupBody(b *hostFS) error {
+func (op *operation) cleanupBody(b *hostState) error {
 	if op.Count != 1 {
 		return nil
 	}
@@ -258,7 +257,7 @@ func (op *operation) cleanupBody(b *hostFS) error {
 	return err
 }
 
-func (op *operation) recover(b *hostFS, files ...*File) error {
+func (op *operation) recover(b *hostState, files ...*hostFile) error {
 	if err := op.validate(); err != nil {
 		return err
 	}
@@ -307,8 +306,8 @@ func (op *operation) recover(b *hostFS, files ...*File) error {
 	return op.finish(b)
 }
 
-func (op *operation) recoverDAC(b *hostFS, files ...*File) error {
-	var original *File
+func (op *operation) recoverDAC(b *hostState, files ...*hostFile) error {
+	var original *hostFile
 	for _, f := range files {
 		if f.id == op.Original {
 			original = f
@@ -345,7 +344,7 @@ func (op *operation) recoverDAC(b *hostFS, files ...*File) error {
 	return op.finish(b)
 }
 
-func (op *operation) recoverCreate(b *hostFS, parent *File) error {
+func (op *operation) recoverCreate(b *hostState, parent *hostFile) error {
 	staged := ".appfs-" + op.ID
 	file, err := op.entry(parent, staged)
 	if !op.Committed {
@@ -395,7 +394,7 @@ func (op *operation) recoverCreate(b *hostFS, parent *File) error {
 	return err
 }
 
-func (op *operation) recoverConvert(b *hostFS, source, target *File) error {
+func (op *operation) recoverConvert(b *hostState, source, target *hostFile) error {
 	// Validate the original data before withdrawing any names. A damaged or
 	// replaced anchor is evidence to preserve, not permission to remove names.
 	bodyState := op.checkBody(b)
@@ -462,7 +461,7 @@ func (op *operation) recoverConvert(b *hostFS, source, target *File) error {
 	})
 }
 
-func (op *operation) recoverRename(source, target *File) error {
+func (op *operation) recoverRename(source, target *hostFile) error {
 	original, err := op.entry(source, op.Source.Name)
 	if err == nil {
 		id := original.id

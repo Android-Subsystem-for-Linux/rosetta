@@ -25,11 +25,7 @@ func dentryTimestamp(t unix.StatxTimestamp) int64 {
 	return t.Sec*1e9 + int64(t.Nsec)
 }
 
-func dentryTimestampFromUnix(t unix.StatxTimestamp) int64 {
-	return dentryTimestamp(t)
-}
-
-// Preconditions: d.cachedMetadataAuthoritative() == true.
+// Preconditions: d.isSynthetic() == true.
 func (d *dentry) touchAtime(mnt *vfs.Mount) {
 	if opts := mnt.Options(); opts.Flags.NoATime || opts.ReadOnly {
 		return
@@ -40,27 +36,12 @@ func (d *dentry) touchAtime(mnt *vfs.Mount) {
 	now := d.inode.fs.clock.Now().Nanoseconds()
 	d.inode.metadataMu.Lock()
 	d.inode.atime.Store(now)
-	d.inode.atimeDirty.Store(1)
 	d.inode.metadataMu.Unlock()
 	mnt.EndWrite()
 }
 
-// Preconditions: d.inode.metadataMu is locked. d.cachedMetadataAuthoritative() == true.
-func (d *dentry) touchAtimeLocked(mnt *vfs.Mount) {
-	if opts := mnt.Options(); opts.Flags.NoATime || opts.ReadOnly {
-		return
-	}
-	if err := mnt.CheckBeginWrite(); err != nil {
-		return
-	}
-	now := d.inode.fs.clock.Now().Nanoseconds()
-	d.inode.atime.Store(now)
-	d.inode.atimeDirty.Store(1)
-	mnt.EndWrite()
-}
-
 // Preconditions:
-//   - d.cachedMetadataAuthoritative() == true.
+//   - d.isSynthetic() == true.
 //   - The caller has successfully called vfs.Mount.CheckBeginWrite().
 func (d *dentry) touchCtime() {
 	now := d.inode.fs.clock.Now().Nanoseconds()
@@ -70,23 +51,21 @@ func (d *dentry) touchCtime() {
 }
 
 // Preconditions:
-//   - d.cachedMetadataAuthoritative() == true.
+//   - d.isSynthetic() == true.
 //   - The caller has successfully called vfs.Mount.CheckBeginWrite().
 func (d *dentry) touchCMtime() {
 	now := d.inode.fs.clock.Now().Nanoseconds()
 	d.inode.metadataMu.Lock()
 	d.inode.mtime.Store(now)
 	d.inode.ctime.Store(now)
-	d.inode.mtimeDirty.Store(1)
 	d.inode.metadataMu.Unlock()
 }
 
 // Preconditions:
-//   - d.cachedMetadataAuthoritative() == true.
+//   - d.isSynthetic() == true.
 //   - The caller has locked d.inode.metadataMu.
 func (d *dentry) touchCMtimeLocked() {
 	now := d.inode.fs.clock.Now().Nanoseconds()
 	d.inode.mtime.Store(now)
 	d.inode.ctime.Store(now)
-	d.inode.mtimeDirty.Store(1)
 }

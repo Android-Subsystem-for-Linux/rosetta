@@ -4,12 +4,15 @@ package boot
 
 import (
 	"os"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/LukeXeon/rosetta/core/assets"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/appfs"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
@@ -152,6 +155,53 @@ type appFSProbeMappingSpace struct{}
 
 func (*appFSProbeMappingSpace) Invalidate(hostarch.AddrRange, memmap.InvalidateOpts) {}
 
+func TestAppFSDirectorySnapshotsAreIndependent(t *testing.T) {
+	hostRoot := t.TempDir()
+	if err := os.WriteFile(hostRoot+"/a", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mountAppFSProbe(t, hostRoot, false, true, nil, func(runtime *Runtime) {
+		ctx := vfs.WithMountNamespace(runtime.Kernel.SupervisorContext(), runtime.rootMount)
+		root := appFSProbeRoot(t, runtime)
+		var directories [2]*vfs.FileDescription
+		for index := range directories {
+			file, err := runtime.Kernel.VFS().OpenAt(ctx, runtime.SetupCreds, appFSProbePath(root, "/"), &vfs.OpenOptions{Flags: linux.O_RDONLY | linux.O_DIRECTORY})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.DecRef(ctx)
+			directories[index] = file
+		}
+		read := func(file *vfs.FileDescription, want string) {
+			t.Helper()
+			var names []string
+			err := file.IterDirents(ctx, vfs.IterDirentsCallbackFunc(func(entry vfs.Dirent) error {
+				if entry.Name != "." && entry.Name != ".." {
+					names = append(names, entry.Name)
+				}
+				return nil
+			}))
+			sort.Strings(names)
+			if err != nil || strings.Join(names, ",") != want {
+				t.Fatalf("directory entries: got=%v want=%q err=%v", names, want, err)
+			}
+		}
+		for _, file := range directories {
+			read(file, "a")
+		}
+		if err := os.WriteFile(hostRoot+"/b", nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range directories {
+			read(file, "")
+			if _, err := file.Seek(ctx, 0, linux.SEEK_SET); err != nil {
+				t.Fatal(err)
+			}
+			read(file, "a,b")
+		}
+	})
+}
+
 func TestAppFSUnlinkedFileAndMmap(t *testing.T) {
 	hostRoot := t.TempDir()
 	if err := os.WriteFile(hostRoot+"/hello", []byte("rosetta"), 0o644); err != nil {
@@ -204,6 +254,33 @@ func TestAppFSUnlinkedFileAndMmap(t *testing.T) {
 		defer func() { _ = unix.Munmap(mapping) }()
 		if string(mapping[:7]) != "rosetta" {
 			t.Fatalf("mapped data: %q", mapping[:7])
+		}
+	})
+}
+
+func TestAppFSRenameNoReplace(t *testing.T) {
+	hostRoot := t.TempDir()
+	for _, name := range []string{"source", "target"} {
+		if err := os.WriteFile(hostRoot+"/"+name, []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mountAppFSProbe(t, hostRoot, false, true, nil, func(runtime *Runtime) {
+		ctx := vfs.WithMountNamespace(runtime.Kernel.SupervisorContext(), runtime.rootMount)
+		fs := runtime.Kernel.VFS()
+		root := appFSProbeRoot(t, runtime)
+		opts := &vfs.RenameOptions{Flags: linux.RENAME_NOREPLACE}
+		if err := fs.RenameAt(ctx, runtime.SetupCreds, appFSProbePath(root, "/source"), appFSProbePath(root, "/target"), opts); !linuxerr.Equals(linuxerr.EEXIST, err) {
+			t.Fatalf("rename over existing target: %v", err)
+		}
+		if value, err := os.ReadFile(hostRoot + "/target"); err != nil || string(value) != "target" {
+			t.Fatalf("existing target changed: %q %v", value, err)
+		}
+		if err := fs.RenameAt(ctx, runtime.SetupCreds, appFSProbePath(root, "/source"), appFSProbePath(root, "/new"), opts); err != nil {
+			t.Fatal(err)
+		}
+		if value, err := os.ReadFile(hostRoot + "/new"); err != nil || string(value) != "source" {
+			t.Fatalf("renamed contents: %q %v", value, err)
 		}
 	})
 }

@@ -15,12 +15,10 @@ type inodeAttributes struct {
 }
 
 func (s *store) initMetadata() error {
-	if err := s.scan(`SELECT EXISTS(SELECT 1 FROM file_operations)`, nil, &s.pending); err != nil {
-		return err
-	}
-	s.metadataSerial = s.revisionSerial()
+	s.metadataSerial = -1
 	s.metadata = make(map[fileID]inodeAttributes)
-	return nil
+	_, err := s.refreshMetadata()
+	return err
 }
 
 // refreshMetadata runs after the caller acquires its bucket leases. Writers
@@ -31,12 +29,16 @@ func (s *store) refreshMetadata() (bool, error) {
 	s.metadataMu.Lock()
 	defer s.metadataMu.Unlock()
 	serial := s.revisionSerial()
-	if serial != s.metadataSerial {
+	if serial != s.metadataSerial || serial&1 != 0 {
 		var pending bool
 		if err := s.scan(`SELECT EXISTS(SELECT 1 FROM file_operations)`, nil, &pending); err != nil {
 			return false, s.err(err)
 		}
-		clear(s.metadata)
+		// Inode leases protect cached attributes at the same revision. Only
+		// the global empty-operation result needs a fresh read while it is odd.
+		if serial != s.metadataSerial {
+			clear(s.metadata)
+		}
 		s.metadataSerial, s.pending = serial, pending
 	}
 	return s.pending, nil
@@ -56,7 +58,7 @@ func (s *store) hasOperations(ids ...fileID) (bool, error) {
 }
 
 // attributes requires the bucket lease whose acquisition refreshed metadata.
-// File.Stat keeps that lease through this read and still refreshes host statx.
+// hostFile.Stat keeps that lease through this read and still refreshes host statx.
 func (s *store) attributes(id fileID) (ownership, linkCount, bool, error) {
 	s.metadataMu.Lock()
 	defer s.metadataMu.Unlock()

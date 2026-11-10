@@ -21,14 +21,14 @@ type fixture struct {
 	t       testing.TB
 	dataDir string
 	path    string
-	fs      *hostFS
-	root    *File
+	fs      *hostState
+	root    *hostFile
 }
 
 func (f *fixture) open(t testing.TB, dataDir, path string) {
 	t.Helper()
 	f.t, f.dataDir, f.path = t, dataDir, path
-	fs, err := openHostFS(dataDir, assets.New())
+	fs, err := openHostState(dataDir, assets.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func (f *fixture) open(t testing.TB, dataDir, path string) {
 	})
 }
 
-func (f *fixture) lookup(name string) *File {
+func (f *fixture) lookup(name string) *hostFile {
 	f.t.Helper()
 	file, err := f.root.Lookup(name)
 	if err != nil {
@@ -61,13 +61,23 @@ func (f *fixture) lookup(name string) *File {
 	return result
 }
 
-func (f *fixture) stat(file *File) unix.Statx_t {
+func (f *fixture) stat(file *hostFile) unix.Statx_t {
 	f.t.Helper()
 	var stat unix.Statx_t
 	if err := file.Stat(file.FD(), &stat); err != nil {
 		f.t.Fatal(err)
 	}
 	return stat
+}
+
+func (f *fixture) readDir(file *hostFile) ([]hostDirent, error) {
+	f.t.Helper()
+	fd, err := file.Open(unix.O_RDONLY | unix.O_DIRECTORY)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = unix.Close(fd) }()
+	return file.ReadDir(fd)
 }
 
 func TestAttributesFollowInodeAcrossInstancesAndRestart(t *testing.T) {
@@ -157,7 +167,7 @@ func TestLateCapabilitySetIsClearedThroughPreviouslyOpenedFile(t *testing.T) {
 		if _, err := unix.Pwrite(fd, []byte("new"), 0); err != nil {
 			t.Fatal(err)
 		}
-		// This is the backend operation called by the original VFS write hook.
+		// Data mutation clears the shared file capability before writing.
 		if err := second.DropCapability(); err != nil {
 			t.Fatal(err)
 		}
@@ -210,8 +220,8 @@ func TestExclusiveXattrCreationAcrossInstances(t *testing.T) {
 	var start sync.WaitGroup
 	start.Add(1)
 	results := make(chan error, 2)
-	for _, f := range []*File{a.root, b.root} {
-		go func(file *File) {
+	for _, f := range []*hostFile{a.root, b.root} {
+		go func(file *hostFile) {
 			start.Wait()
 			results <- file.SetXattr("user.race", "value", unix.XATTR_CREATE)
 		}(f)
@@ -288,7 +298,7 @@ func TestPrivateLinkDirectoryIsHiddenFromItsParent(t *testing.T) {
 	if _, err := files.Lookup("l2s"); err != unix.ENOENT {
 		t.Fatalf("private directory lookup: %v", err)
 	}
-	entries, err := files.ReadDir()
+	entries, err := f.readDir(files)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,10 +377,10 @@ func TestManagedLinksPreserveOriginalInodeAndOpenAttributes(t *testing.T) {
 	}
 }
 
-func (f *fixture) convert(original *File, oldName, newName string) (*File, error) {
+func (f *fixture) convert(original *hostFile, oldName, newName string) (*hostFile, error) {
 	origin := nameRef{parent: f.root, name: oldName}
 	dest := nameRef{parent: f.root, name: newName}
-	unlock, err := f.fs.lockNames(true, false, []*File{original}, &origin, &dest)
+	unlock, err := f.fs.lockNames(true, false, []*hostFile{original}, &origin, &dest)
 	if err != nil {
 		return nil, err
 	}

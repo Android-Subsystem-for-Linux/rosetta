@@ -6,7 +6,6 @@ import (
 	"sync"
 
 	"gvisor.dev/gvisor/pkg/abi/linux"
-	"gvisor.dev/gvisor/pkg/atomicbitops"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/log"
@@ -15,10 +14,7 @@ import (
 )
 
 func (fs *filesystem) OpenAt(ctx context.Context, rp *vfs.ResolvingPath, opts vfs.OpenOptions) (*vfs.FileDescription, error) {
-	// Reject O_TMPFILE, which is not supported; supporting it correctly in the
-	// presence of other remote filesystem users requires remote filesystem
-	// support, and it isn't clear that there's any way to implement this in
-	// 9P.
+	// Anonymous inode publication is not part of appfs creation/recovery.
 	if opts.Flags&linux.O_TMPFILE != 0 {
 		return nil, linuxerr.EOPNOTSUPP
 	}
@@ -45,7 +41,7 @@ func (fs *filesystem) OpenAt(ctx context.Context, rp *vfs.ResolvingPath, opts vf
 		if mustCreate {
 			return nil, linuxerr.EEXIST
 		}
-		if !start.inode.cachedMetadataAuthoritative() {
+		if !start.inode.isSynthetic() {
 			// Refresh dentry's attributes before opening.
 			if err := start.inode.updateMetadata(ctx); err != nil {
 				return nil, err
@@ -143,7 +139,6 @@ afterTrailingSymlink:
 // Used to log a rejected fifo open, once.
 var logRejectedFifoOpenOnce sync.Once
 
-// Used to log an open of an unimplemented character device, once.
 // Used to log an open of an unimplemented block device, once.
 var logUnimplementedBlockDevOpenOnce sync.Once
 
@@ -181,7 +176,7 @@ func (d *dentry) open(ctx context.Context, rp *vfs.ResolvingPath, opts *vfs.Open
 		}
 		defer mnt.EndWrite()
 		// Lock metadataMu *while* we open a regular file with O_TRUNC because
-		// open(2) will change the file size on server.
+		// open(2) changes the host file size.
 		d.inode.metadataMu.Lock()
 		defer d.inode.metadataMu.Unlock()
 	}
@@ -190,7 +185,7 @@ func (d *dentry) open(ctx context.Context, rp *vfs.ResolvingPath, opts *vfs.Open
 	var err error
 	switch d.inode.fileType() {
 	case linux.S_IFREG:
-		if err := d.ensureSharedHandle(ctx, ats.MayRead(), ats.MayWrite(), trunc); err != nil {
+		if err := d.ensureSharedHandle(ctx, ats.MayRead(), ats.MayWrite(), trunc, noHandle); err != nil {
 			return nil, err
 		}
 		fd, err := newRegularFileFD(mnt, d, opts.Flags, rp.Credentials())
@@ -211,7 +206,7 @@ func (d *dentry) open(ctx context.Context, rp *vfs.ResolvingPath, opts *vfs.Open
 			return nil, linuxerr.EINVAL
 		}
 		if !d.inode.isSynthetic() {
-			if err := d.ensureSharedHandle(ctx, ats&vfs.MayRead != 0, false /* write */, false /* trunc */); err != nil {
+			if err := d.ensureSharedHandle(ctx, ats&vfs.MayRead != 0, false /* write */, false /* trunc */, noHandle); err != nil {
 				return nil, err
 			}
 		}
@@ -232,7 +227,7 @@ func (d *dentry) open(ctx context.Context, rp *vfs.ResolvingPath, opts *vfs.Open
 		if d.inode.isSynthetic() {
 			return d.inode.pipe.Open(ctx, mnt, &d.vfsd, opts.Flags, &d.inode.locks)
 		}
-		if d.inode.fs.opts.disableFifoOpen {
+		if !d.inode.fs.hostFIFO.AllowOpen() {
 			logRejectedFifoOpenOnce.Do(func() {
 				log.Warningf("Rejecting attempt to open fifo/pipe from host filesystem: %q. If you want to allow this, set flag --host-fifo=open", d.name)
 			})
@@ -266,12 +261,12 @@ func (d *dentry) open(ctx context.Context, rp *vfs.ResolvingPath, opts *vfs.Open
 
 	if trunc {
 		// If no errors occurred so far then update file size in memory. This
-		// step is required even if !d.inode.cachedMetadataAuthoritative() because
+		// step is required even if !d.inode.isSynthetic() because
 		// d.mappings has to be updated.
 		// d.metadataMu has already been acquired if trunc == true.
 		d.inode.updateSizeLocked(0)
 
-		if d.inode.cachedMetadataAuthoritative() {
+		if d.inode.isSynthetic() {
 			d.touchCMtimeLocked()
 		}
 	}
@@ -285,11 +280,10 @@ func (d *dentry) open(ctx context.Context, rp *vfs.ResolvingPath, opts *vfs.Open
 //   - If d is a pipe, no other locks (other than fs.renameMu) should be held.
 func (d *dentry) openSpecialFile(ctx context.Context, mnt *vfs.Mount, opts *vfs.OpenOptions) (*vfs.FileDescription, error) {
 	ats := vfs.AccessTypesForOpenFlags(opts)
-	if opts.Flags&linux.O_DIRECT != 0 && !d.inode.isRegularFile() {
+	if opts.Flags&linux.O_DIRECT != 0 {
 		return nil, linuxerr.EINVAL
 	}
-	// We assume that the server silently inserts O_NONBLOCK in the open flags
-	// for all named pipes (because all appfs host mounts do this).
+	// hostFile.Open uses O_NONBLOCK so cancellation never waits in host open.
 	//
 	// NOTE(b/133875563): This makes named pipe opens racy, because the
 	// mechanisms for translating nonblocking to blocking opens can only detect
@@ -298,7 +292,7 @@ func (d *dentry) openSpecialFile(ctx context.Context, mnt *vfs.Mount, opts *vfs.
 	// since closed its end.
 	isBlockingOpenOfNamedPipe := d.inode.fileType() == linux.S_IFIFO && opts.Flags&linux.O_NONBLOCK == 0
 retry:
-	h, err := d.openHandle(ctx, ats.MayRead(), ats.MayWrite(), opts.Flags&linux.O_TRUNC != 0)
+	h, err := d.openHandle(ats.MayRead(), ats.MayWrite(), opts.Flags&linux.O_TRUNC != 0)
 	if err != nil {
 		if isBlockingOpenOfNamedPipe && ats == vfs.MayWrite && linuxerr.Equals(linuxerr.ENXIO, err) {
 			// An attempt to open a named pipe with O_WRONLY|O_NONBLOCK fails
@@ -361,62 +355,33 @@ func (d *dentry) createAndOpenChildLocked(ctx context.Context, rp *vfs.Resolving
 		kgid = auth.KGID(d.inode.gid.Load())
 	}
 
-	child, h, err := d.openCreate(ctx, name, opts.Flags&linux.O_ACCMODE, opts.Mode, creds.EffectiveKUID, kgid, true /* createDentry */)
+	child, h, err := d.inode.host.openCreate(name, opts.Flags&linux.O_ACCMODE, opts.Mode, creds.EffectiveKUID, kgid, true /* createDentry */)
 	if err != nil {
 		return nil, err
 	}
 
-	// Incorporate the fid that was opened by lcreate.
-	useRegularFileFD := child.inode.fileType() == linux.S_IFREG
-	if useRegularFileFD {
-		var readable, writable bool
-		child.inode.handleMu.Lock()
-		if vfs.MayReadFileWithOpenFlags(opts.Flags) {
-			readable = true
-			if h.fd != -1 {
-				child.inode.readFD = atomicbitops.FromInt32(h.fd)
-				child.inode.mmapFD = atomicbitops.FromInt32(h.fd)
-				child.inode.mmapFile.SetFD(int(h.fd))
-			}
-		}
-		if vfs.MayWriteFileWithOpenFlags(opts.Flags) {
-			writable = true
-			child.inode.writeFD = atomicbitops.FromInt32(h.fd)
-		}
-		child.inode.updateHandles(ctx, h, readable, writable)
-		child.inode.handleMu.Unlock()
-	}
 	// Insert the dentry into the tree.
 	d.childrenMu.Lock()
 	// We have d.opMu for writing, so there can not be a cached child with
 	// this name.  We could not have raced.
 	d.cacheNewChildLocked(child, name)
 	appendNewChildDentry(ds, d, child)
-	if d.inode.cachedMetadataAuthoritative() {
+	if d.inode.isSynthetic() {
 		d.touchCMtime()
 		d.clearDirentsLocked()
 	}
 	d.childrenMu.Unlock()
 
-	// Finally, construct a file description representing the created file.
-	var childVFSFD *vfs.FileDescription
-	if useRegularFileFD {
-		fd, err := newRegularFileFD(mnt, child, opts.Flags, creds)
-		if err != nil {
-			return nil, err
-		}
-		childVFSFD = &fd.vfsfd
-	} else {
-		fd, err := newSpecialFileFD(h, mnt, child, opts.Flags, creds)
-		if err != nil {
-			h.close(ctx)
-			return nil, err
-		}
-		childVFSFD = &fd.vfsfd
-	}
 	d.inode.watches.Notify(withCheckCachingList(ctx, ds), name, linux.IN_CREATE, 0, vfs.PathEvent, false /* unlinked */)
-	childVFSFD.SetCreated()
-	return childVFSFD, nil
+	if err := child.ensureSharedHandle(ctx, vfs.MayReadFileWithOpenFlags(opts.Flags), vfs.MayWriteFileWithOpenFlags(opts.Flags), false, h); err != nil {
+		return nil, err
+	}
+	fd, err := newRegularFileFD(mnt, child, opts.Flags, creds)
+	if err != nil {
+		return nil, err
+	}
+	fd.vfsfd.SetCreated()
+	return &fd.vfsfd, nil
 }
 
 // ReadlinkAt implements vfs.FilesystemImpl.ReadlinkAt.
@@ -431,7 +396,7 @@ func (fs *filesystem) ReadlinkAt(ctx context.Context, rp *vfs.ResolvingPath) (st
 	if !d.inode.isSymlink() {
 		return "", linuxerr.EINVAL
 	}
-	return d.readlink(ctx, rp.Mount())
+	return d.inode.host.file.Readlink()
 }
 
 // RenameAt implements vfs.FilesystemImpl.RenameAt.

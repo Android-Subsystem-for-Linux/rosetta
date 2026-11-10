@@ -10,13 +10,14 @@ import (
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/fsutil"
+	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
-func (f *File) supportedXattr(name string) bool {
+func (f *hostFile) supportedXattr(name string) bool {
 	return strings.HasPrefix(name, "user.") || strings.HasPrefix(name, "trusted.") || name == linux.XATTR_SECURITY_CAPABILITY
 }
 
-func (f *File) GetXattr(name string, size uint64) (string, error) {
+func (f *hostFile) GetXattr(name string, size uint64) (string, error) {
 	if !f.supportedXattr(name) {
 		return "", unix.EOPNOTSUPP
 	}
@@ -28,7 +29,7 @@ func (f *File) GetXattr(name string, size uint64) (string, error) {
 	return f.fs.store.get(f.id, name, size)
 }
 
-func (f *File) manageable() error {
+func (f *hostFile) manageable() error {
 	if f.readonly {
 		return unix.EROFS
 	}
@@ -42,7 +43,7 @@ func (f *File) manageable() error {
 	return nil
 }
 
-func (f *File) SetXattr(name, value string, flags uint32) error {
+func (f *hostFile) SetXattr(name, value string, flags uint32) error {
 	if !f.supportedXattr(name) {
 		return unix.EOPNOTSUPP
 	}
@@ -57,7 +58,7 @@ func (f *File) SetXattr(name, value string, flags uint32) error {
 	return f.fs.store.set(f.id, name, value, flags)
 }
 
-func (f *File) ListXattr(size uint64) ([]string, error) {
+func (f *hostFile) ListXattr(size uint64) ([]string, error) {
 	unlock, err := f.fs.lockFiles(false, f)
 	if err != nil {
 		return nil, err
@@ -78,7 +79,7 @@ func (f *File) ListXattr(size uint64) ([]string, error) {
 	return names, nil
 }
 
-func (f *File) RemoveXattr(name string) error {
+func (f *hostFile) RemoveXattr(name string) error {
 	if !f.supportedXattr(name) {
 		return unix.EOPNOTSUPP
 	}
@@ -93,11 +94,22 @@ func (f *File) RemoveXattr(name string) error {
 	return f.fs.store.remove(f.id, name, false)
 }
 
-func (f *File) DropCapability() error {
-	return f.fs.store.remove(f.id, linux.XATTR_SECURITY_CAPABILITY, true)
+func (f *hostFile) DropCapability() error {
+	store := f.fs.store
+	serial := store.revisionSerial()
+	if serial&1 == 0 && f.capabilityAbsentAt.Load() == serial {
+		return nil
+	}
+	if err := store.remove(f.id, linux.XATTR_SECURITY_CAPABILITY, true); err != nil {
+		return err
+	}
+	if serial&1 == 0 && store.revisionSerial() == serial {
+		f.capabilityAbsentAt.Store(serial)
+	}
+	return nil
 }
 
-func (f *File) setOwner(uid, gid uint32) error {
+func (f *hostFile) setOwner(uid, gid uint32) error {
 	if err := f.manageable(); err != nil {
 		return err
 	}
@@ -116,7 +128,7 @@ func (f *File) setOwner(uid, gid uint32) error {
 }
 
 // SetStat applies native and virtual metadata changes and reports partial failures.
-func (f *File) SetStat(stat *linux.Statx, clearPrivs bool) (uint32, error) {
+func (f *hostFile) SetStat(stat *linux.Statx, clearPrivs bool) (uint32, error) {
 	if f.readonly {
 		return stat.Mask, unix.EROFS
 	}
@@ -133,17 +145,7 @@ func (f *File) SetStat(stat *linux.Statx, clearPrivs bool) (uint32, error) {
 			failure = err
 		}
 	}
-	if stat.Mask&linux.STATX_MODE != 0 {
-		err := f.chmodLocked(uint32(stat.Mode))
-		if err == nil {
-			var actual unix.Statx_t
-			err = f.rawStat(f.FD(), &actual)
-			if err == nil {
-				stat.Mode = actual.Mode
-			}
-		}
-		record(linux.STATX_MODE, err)
-	}
+	record(linux.STATX_MODE, f.setModeLocked(stat, clearPrivs))
 	if stat.Mask&linux.STATX_SIZE != 0 {
 		if err := f.DropCapability(); err != nil {
 			return stat.Mask, err
@@ -160,22 +162,7 @@ func (f *File) SetStat(stat *linux.Statx, clearPrivs bool) (uint32, error) {
 		}))
 	}
 	if mask := stat.Mask & (linux.STATX_ATIME | linux.STATX_MTIME); mask != 0 {
-		times := [2]unix.Timespec{{Nsec: unix.UTIME_OMIT}, {Nsec: unix.UTIME_OMIT}}
-		if mask&linux.STATX_ATIME != 0 {
-			times[0] = unix.Timespec{Sec: stat.Atime.Sec, Nsec: int64(stat.Atime.Nsec)}
-		}
-		if mask&linux.STATX_MTIME != 0 {
-			times[1] = unix.Timespec{Sec: stat.Mtime.Sec, Nsec: int64(stat.Mtime.Nsec)}
-		}
-		path, flags := f.fs.procPath(f.FD()), 0
-		if f.fileType == unix.S_IFLNK {
-			path, err = os.Readlink(path)
-			flags = unix.AT_SYMLINK_NOFOLLOW
-		}
-		if err == nil {
-			err = fsutil.Utimensat(unix.AT_FDCWD, path, times, flags)
-		}
-		record(mask, err)
+		record(mask, f.setTimesLocked(stat))
 	}
 	if mask := stat.Mask & (linux.STATX_UID | linux.STATX_GID); mask != 0 {
 		uid, gid := ^uint32(0), ^uint32(0)
@@ -196,4 +183,70 @@ func (f *File) SetStat(stat *linux.Statx, clearPrivs bool) (uint32, error) {
 		}
 	}
 	return failed, failure
+}
+
+// The inode lease protects the current mode, including changes from other
+// Kernels. Privilege clearing must not reuse a VFS cache's permission bits.
+func (f *hostFile) setModeLocked(stat *linux.Statx, clearPrivs bool) error {
+	if clearPrivs {
+		mode := uint32(stat.Mode)
+		if stat.Mask&linux.STATX_MODE == 0 {
+			var current unix.Statx_t
+			if err := f.rawStat(f.FD(), &current); err != nil {
+				return err
+			}
+			mode = uint32(current.Mode)
+			stat.Mode = current.Mode
+		}
+		if cleared := vfs.ClearSUIDAndSGID(mode); cleared != mode || stat.Mask&linux.STATX_MODE != 0 {
+			stat.Mode = uint16(cleared)
+			stat.Mask |= linux.STATX_MODE
+		}
+	}
+	if stat.Mask&linux.STATX_MODE == 0 {
+		return nil
+	}
+	if err := f.chmodLocked(uint32(stat.Mode)); err != nil {
+		return err
+	}
+	var actual unix.Statx_t
+	if err := f.rawStat(f.FD(), &actual); err != nil {
+		return err
+	}
+	stat.Mode = actual.Mode
+	return nil
+}
+
+func (f *hostFile) clearModePrivileges() (uint32, error) {
+	if f.readonly {
+		return 0, unix.EROFS
+	}
+	unlock, err := f.fs.lockFiles(true, f)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	var stat linux.Statx
+	err = f.setModeLocked(&stat, true)
+	return uint32(stat.Mode), err
+}
+
+func (f *hostFile) setTimesLocked(stat *linux.Statx) error {
+	times := [2]unix.Timespec{{Nsec: unix.UTIME_OMIT}, {Nsec: unix.UTIME_OMIT}}
+	if stat.Mask&linux.STATX_ATIME != 0 {
+		times[0] = unix.Timespec{Sec: stat.Atime.Sec, Nsec: int64(stat.Atime.Nsec)}
+	}
+	if stat.Mask&linux.STATX_MTIME != 0 {
+		times[1] = unix.Timespec{Sec: stat.Mtime.Sec, Nsec: int64(stat.Mtime.Nsec)}
+	}
+	path, flags := f.fs.procPath(f.FD()), 0
+	if f.fileType == unix.S_IFLNK {
+		var err error
+		path, err = os.Readlink(path)
+		if err != nil {
+			return err
+		}
+		flags = unix.AT_SYMLINK_NOFOLLOW
+	}
+	return fsutil.Utimensat(unix.AT_FDCWD, path, times, flags)
 }

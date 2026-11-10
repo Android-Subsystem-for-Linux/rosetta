@@ -73,29 +73,10 @@ type dentry struct {
 	// childrenMu protects the cached children data for this dentry.
 	childrenMu sync.Mutex `state:"nosave"`
 
-	// If this dentry represents a directory, children contains:
-	//
-	//	- Mappings of child filenames to dentries representing those children.
-	//
-	//	- Mappings of child filenames that are known not to exist to nil
-	//		dentries (only if InteropModeShared is not in effect and the directory
-	//		is not synthetic).
+	// children contains only known entries; absent names are never cached.
 	//
 	// +checklocks:childrenMu
 	children map[string]*dentry
-
-	// If this dentry represents a directory, negativeChildrenCache cache
-	// names of negative children. negativeChildrenCache is not saved since
-	// dentry.prepareSaveRecursive() drops all negative children.
-	//
-	// +checklocks:childrenMu
-	negativeChildrenCache stringFixedCache `state:"nosave"`
-	// If this dentry represents a directory, negativeChildren is the number of
-	// negative children cached in dentry.children. negativeChildren is not
-	// saved since dentry.prepareSaveRecursive() drops all negative children.
-	//
-	// +checklocks:childrenMu
-	negativeChildren int `state:"nosave"`
 
 	// If this dentry represents a directory, syntheticChildren is the number
 	// of child dentries for which dentry.isSynthetic() == true.
@@ -104,7 +85,7 @@ type dentry struct {
 	syntheticChildren int
 
 	// If this dentry represents a directory,
-	// dentry.inode.cachedMetadataAuthoritative() == true, and dirents is not
+	// dentry.inode.isSynthetic() == true, and dirents is not
 	// nil, then dirents is a cache of all entries in the directory, in the
 	// order they were returned by the server. childrenSet just stores the
 	// `Name` field of all dirents in a set for fast query. dirents and
@@ -119,13 +100,6 @@ type dentry struct {
 	// container startup. This is used during restore, in case these mount points
 	// need to be recreated.
 	forMountpoint bool
-}
-
-// +stateify savable
-type stringListElem struct {
-	// str is the string that this elem represents.
-	str string
-	stringEntry
 }
 
 // +stateify savable
@@ -510,15 +484,6 @@ func (d *dentry) destroyDisconnected(ctx context.Context, destroyInode bool) {
 		d.inode.destroy(ctx, d)
 	}
 	if !d.inode.isSynthetic() {
-		// Note that it's possible that d.inode.atimeDirty or d.inode.mtimeDirty are true,
-		// i.e. client and server timestamps may differ (because e.g. a client
-		// write was serviced by the page cache, and only written back to the
-		// remote file later). Ideally, we'd write client timestamps back to
-		// the remote filesystem so that timestamps for a new dentry
-		// instantiated for the same file would remain coherent. Unfortunately,
-		// this turns out to be too expensive in many cases, so for now we
-		// don't do this.
-
 		// Remove d from the set of syncable dentries.
 		d.inode.fs.syncMu.Lock()
 		d.inode.fs.syncableDentries.Remove(&d.syncableListEntry)

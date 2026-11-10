@@ -3,8 +3,6 @@
 package appfs
 
 import (
-	"strings"
-
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -12,28 +10,17 @@ import (
 )
 
 func (fs *filesystem) Sync(ctx context.Context) error {
-	// Snapshot current syncable dentries and special file FDs.
+	// Streams have no buffered data to sync.
 	fs.syncMu.Lock()
 	ds := make([]*dentry, 0, fs.syncableDentries.Len())
 	for elem := fs.syncableDentries.Front(); elem != nil; elem = elem.Next() {
 		ds = append(ds, elem.d)
-	}
-	sffds := make([]*specialFileFD, 0, fs.specialFileFDs.Len())
-	for sffd := fs.specialFileFDs.Front(); sffd != nil; sffd = sffd.Next() {
-		sffds = append(sffds, sffd)
 	}
 	fs.syncMu.Unlock()
 
 	// Return the first error we encounter, but sync everything we can
 	// regardless.
 	var retErr error
-
-	// Sync errors are collected per file instead of using an RPC batch.
-	// batch all the FDIDs to be synced from ds and sffds. Because the error
-	// handling varies based on file type. FSync errors are only considered for
-	// regular file FDIDs that were opened for writing. We could do individual
-	// RPCs for such FDIDs and batch the rest, but it increases code complexity
-	// substantially. We could implement it in the future if need be.
 
 	// Sync syncable dentries.
 	for _, d := range ds {
@@ -45,22 +32,10 @@ func (fs *filesystem) Sync(ctx context.Context) error {
 		}
 	}
 
-	// Sync special files, which may be writable but do not use dentry shared
-	// handles (so they won't be synced by the above).
-	for _, sffd := range sffds {
-		if err := sffd.sync(ctx, true /* forFilesystemSync */, false /* dataOnly */); err != nil {
-			ctx.Infof("appfs.filesystem.Sync: specialFileFD.sync failed: %v", err)
-			if retErr == nil {
-				retErr = err
-			}
-		}
-	}
-
 	return retErr
 }
 
-// MaxFilenameLen is the maximum length of a filename. This is dictated by 9P's
-// encoding of strings, which uses 2 bytes for the length prefix.
+// SetStatAt implements vfs.FilesystemImpl.SetStatAt.
 func (fs *filesystem) SetStatAt(ctx context.Context, rp *vfs.ResolvingPath, opts vfs.SetStatOptions) error {
 	var ds *[]*dentry
 	fs.renameMu.RLock()
@@ -95,9 +70,7 @@ func (fs *filesystem) StatAt(ctx context.Context, rp *vfs.ResolvingPath, opts vf
 	if err != nil {
 		return linux.Statx{}, err
 	}
-	// Since walking updates metadata for all traversed dentries under
-	// InteropModeShared, including the returned one, we can return cached
-	// metadata here regardless of fs.opts.interop.
+	// The path walk has refreshed every traversed inode, including d.
 	var stat linux.Statx
 	d.statTo(&stat)
 	rp.AddMountRootAttr(&d.vfsd, &stat)
@@ -117,18 +90,7 @@ func (fs *filesystem) StatFSAt(ctx context.Context, rp *vfs.ResolvingPath) (linu
 	for d.inode.isSynthetic() {
 		d = d.parent.Load()
 	}
-	statfs, err := d.inode.statfs(ctx)
-	if err != nil {
-		return linux.Statfs{}, err
-	}
-	if statfs.NameLength == 0 || statfs.NameLength > MaxFilenameLen {
-		statfs.NameLength = MaxFilenameLen
-	}
-	// This is primarily for distinguishing a appfs file system in
-	// tests. Testing is important, so instead of defining
-	// something completely random, use a standard value.
-	statfs.Type = linux.V9FS_MAGIC
-	return statfs, nil
+	return d.inode.host.file.StatFS()
 }
 
 // SymlinkAt implements vfs.FilesystemImpl.SymlinkAt.
@@ -214,9 +176,8 @@ func (fs *filesystem) SetPosixACLAt(ctx context.Context, rp *vfs.ResolvingPath, 
 
 // PrependPath implements vfs.FilesystemImpl.PrependPath.
 func (fs *filesystem) MountOptions() string {
-	options := []string{moptCache + "=" + cacheRemoteRevalidating}
-	if fs.opts.disableFifoOpen {
-		options = append(options, moptDisableFifoOpen)
+	if !fs.hostFIFO.AllowOpen() {
+		return "disable_fifo_open"
 	}
-	return strings.Join(options, ",")
+	return ""
 }

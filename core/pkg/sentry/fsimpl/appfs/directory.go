@@ -47,7 +47,7 @@ func (d *dentry) isDir() bool {
 //   - d.childrenMu must be locked.
 //   - d.isDir().
 //   - child must be a newly-created dentry that has never had a parent.
-//   - d.children[name] must be unset or nil (a "negative child")
+//   - d.children[name] must be unset
 //
 // +checklocksread:d.opMu
 // +checklocks:d.childrenMu
@@ -56,57 +56,10 @@ func (d *dentry) cacheNewChildLocked(child *dentry, name string) {
 	genericSetParentAndName(d.inode.fs, child, d, name)
 	if d.children == nil {
 		d.children = make(map[string]*dentry)
-	} else if c, ok := d.children[name]; ok {
-		if c != nil {
-			panic(fmt.Sprintf("cacheNewChildLocked collision; child with name=%q already cached", name))
-		}
-
-		// Cached child is negative. OK to cache over, but we must
-		// update the count of negative children.
-		d.negativeChildren--
+	} else if _, ok := d.children[name]; ok {
+		panic(fmt.Sprintf("cacheNewChildLocked collision; child with name=%q already cached", name))
 	}
 	d.children[name] = child
-}
-
-// Preconditions:
-//   - d.childrenMu must be locked.
-//   - d.isDir().
-//   - name is not already a negative entry.
-//
-// +checklocks:d.childrenMu
-func (d *dentry) cacheNegativeLookupLocked(name string) {
-	// Don't cache negative lookups if InteropModeShared is in effect (since
-	// this makes remote lookup unavoidable), or if d.inode.isSynthetic() (in which
-	// case the only files in the directory are those for which a dentry exists
-	// in d.children). Instead, just delete any previously-cached dentry.
-	if d.inode.fs.opts.interop == InteropModeShared || d.inode.isSynthetic() {
-		delete(d.children, name)
-		return
-	}
-	if d.children == nil {
-		d.children = make(map[string]*dentry)
-	}
-	d.children[name] = nil
-	d.negativeChildren++
-
-	if !d.negativeChildrenCache.isInited() {
-		// Initializing cache with all negative children name at the first time
-		// that negativeChildren increase upto max.
-		if d.negativeChildren >= maxCachedNegativeChildren {
-			d.negativeChildrenCache.init(maxCachedNegativeChildren)
-			for childName, child := range d.children {
-				if child == nil {
-					d.negativeChildrenCache.add(childName)
-				}
-			}
-		}
-	} else if victim := d.negativeChildrenCache.add(name); victim != "" {
-		// If victim is a negative entry in d.children, delete it.
-		if child, ok := d.children[victim]; ok && child == nil {
-			delete(d.children, victim)
-			d.negativeChildren--
-		}
-	}
 }
 
 type createSyntheticOpts struct {
@@ -141,9 +94,6 @@ func (fs *filesystem) newSyntheticDentry(opts *createSyntheticOpts) *dentry {
 			ctime:      atomicbitops.FromInt64(now),
 			btime:      atomicbitops.FromInt64(now),
 			btimeValid: atomicbitops.FromBool(true),
-			readFD:     atomicbitops.FromInt32(-1),
-			writeFD:    atomicbitops.FromInt32(-1),
-			mmapFD:     atomicbitops.FromInt32(-1),
 			nlink:      atomicbitops.FromUint32(2),
 		},
 	}
@@ -158,7 +108,7 @@ func (fs *filesystem) newSyntheticDentry(opts *createSyntheticOpts) *dentry {
 		panic(fmt.Sprintf("failed to create synthetic file of unrecognized type: %v", opts.mode.FileType()))
 	}
 
-	child.inode.init(nil /* impl */)
+	child.inode.init(nil)
 	child.init()
 	return child
 }
@@ -200,7 +150,7 @@ func (fd *directoryFD) IterDirents(ctx context.Context, cb vfs.IterDirentsCallba
 		fd.dirents = ds
 	}
 
-	if d.inode.cachedMetadataAuthoritative() {
+	if d.inode.isSynthetic() {
 		d.touchAtime(fd.vfsfd.Mount())
 	}
 
@@ -217,19 +167,8 @@ func (fd *directoryFD) IterDirents(ctx context.Context, cb vfs.IterDirentsCallba
 //   - d.isDir().
 //   - There exists at least one directoryFD representing d.
 func (d *dentry) getDirents(ctx context.Context) ([]vfs.Dirent, error) {
-	// NOTE(b/135560623): 9P2000.L's readdir does not specify behavior in the
-	// presence of concurrent mutation of an iterated directory, so
-	// implementations may duplicate or omit entries in this case, which
-	// violates POSIX semantics. Thus we read all directory entries while
-	// holding d.opMu to exclude directory mutations. (Note that it is
-	// impossible for the client to exclude concurrent mutation from other
-	// remote filesystem users. Since there is no way to detect if the server
-	// has incorrectly omitted directory entries, we simply assume that the
-	// server is well-behaved under InteropModeShared.) This is inconsistent
-	// with Linux (which appears to assume that directory fids have the correct
-	// semantics, and translates struct file_operations::readdir calls directly
-	// to readdir RPCs), but is consistent with VFS1.
-
+	// Each directory description iterates a snapshot. opMu stabilizes synthetic
+	// children; hostFile.ReadDir holds the host directory's bucket lease.
 	// filesystem.renameMu is needed for d.parent, and must be locked before
 	// d.opMu.
 	d.inode.fs.renameMu.RLock()
@@ -249,8 +188,7 @@ func (d *dentry) getDirents(ctx context.Context) ([]vfs.Dirent, error) {
 		return d.dirents, nil
 	}
 
-	// It's not clear if 9P2000.L's readdir is expected to return "." and "..",
-	// so we generate them here.
+	// Use VFS identities for "." and "..", including synthetic mount points.
 	parent := genericParentOrSelf(d)
 	dirents := []vfs.Dirent{
 		{
@@ -268,7 +206,7 @@ func (d *dentry) getDirents(ctx context.Context) ([]vfs.Dirent, error) {
 	}
 	var realChildren map[string]struct{}
 	if !d.inode.isSynthetic() {
-		if d.syntheticChildren != 0 && d.inode.fs.opts.interop == InteropModeShared {
+		if d.syntheticChildren != 0 {
 			// Record the set of children d actually has so that we don't emit
 			// duplicate entries for synthetic children.
 			realChildren = make(map[string]struct{})
@@ -279,7 +217,7 @@ func (d *dentry) getDirents(ctx context.Context) ([]vfs.Dirent, error) {
 			// have been opened when the calling directoryFD was opened.
 			panic("appfs.dentry.getDirents called without a readable handle")
 		}
-		err := d.getDirentsLocked(ctx, func(name string, key inoKey, dType uint8) {
+		err := d.inode.host.getDirentsLocked(func(name string, key inoKey, dType uint8) {
 			dirent := vfs.Dirent{
 				Name:    name,
 				Ino:     d.inode.fs.inoFromKey(key),
@@ -315,7 +253,7 @@ func (d *dentry) getDirents(ctx context.Context) ([]vfs.Dirent, error) {
 		}
 	}
 	// Cache dirents for future directoryFDs if permitted.
-	if d.inode.cachedMetadataAuthoritative() {
+	if d.inode.isSynthetic() {
 		d.dirents = dirents
 		d.childrenSet = make(map[string]struct{}, len(dirents))
 		for _, dirent := range d.dirents {
@@ -357,5 +295,5 @@ func (fd *directoryFD) Seek(ctx context.Context, offset int64, whence int32) (in
 
 // Sync implements vfs.FileDescriptionImpl.Sync.
 func (fd *directoryFD) Sync(ctx context.Context, opts vfs.SyncOptions) error {
-	return fd.dentry().syncRemoteFile(ctx, opts.DataOnly)
+	return fd.dentry().syncHostFile(ctx, opts.DataOnly)
 }

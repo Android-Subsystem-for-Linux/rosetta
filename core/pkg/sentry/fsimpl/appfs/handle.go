@@ -69,37 +69,10 @@ func (h *handle) writeFromBlocksAt(ctx context.Context, srcs safemem.BlockSeq, o
 	return n, err
 }
 
-func (h *handle) allocate(ctx context.Context, mode, offset, length uint64) error {
-	if h.fd < 0 {
-		return unix.EBADF
-	}
-	return unix.Fallocate(int(h.fd), uint32(mode), int64(offset), int64(length))
-}
-
-func (h *handle) sync(ctx context.Context) error {
-	if h.fd < 0 {
-		return unix.EBADF
-	}
-	ctx.UninterruptibleSleepStart()
-	err := unix.Fsync(int(h.fd))
-	ctx.UninterruptibleSleepFinish()
-	return err
-}
-
-func (h *handle) syncData(ctx context.Context) error {
-	if h.fd < 0 {
-		return unix.EBADF
-	}
-	ctx.UninterruptibleSleepStart()
-	err := unix.Fdatasync(int(h.fd))
-	ctx.UninterruptibleSleepFinish()
-	return err
-}
-
+// handleReadWriter adapts a host stream; each transfer uses its current position.
 type handleReadWriter struct {
 	ctx context.Context
 	h   handle
-	off uint64
 }
 
 var handleReadWriterPool = sync.Pool{
@@ -108,11 +81,10 @@ var handleReadWriterPool = sync.Pool{
 	},
 }
 
-func getHandleReadWriter(ctx context.Context, h *handle, offset int64) *handleReadWriter {
+func getHandleReadWriter(ctx context.Context, h *handle) *handleReadWriter {
 	rw := handleReadWriterPool.Get().(*handleReadWriter)
 	rw.ctx = ctx
 	rw.h = *h
-	rw.off = uint64(offset)
 	return rw
 }
 
@@ -124,28 +96,22 @@ func putHandleReadWriter(rw *handleReadWriter) {
 
 // Read implements io.Reader.Read.
 func (rw *handleReadWriter) Read(dst []byte) (int, error) {
-	n, err := fd.NewReadWriter(int(rw.h.fd)).ReadAt(dst, int64(rw.off))
-	rw.off += uint64(n)
+	n, err := fd.NewReadWriter(int(rw.h.fd)).Read(dst)
 	return int(n), err
 }
 
 // Write implements io.Writer.Write.
 func (rw *handleReadWriter) Write(src []byte) (int, error) {
-	n, err := fd.NewReadWriter(int(rw.h.fd)).WriteAt(src, int64(rw.off))
-	rw.off += uint64(n)
+	n, err := fd.NewReadWriter(int(rw.h.fd)).Write(src)
 	return int(n), err
 }
 
 // ReadToBlocks implements safemem.Reader.ReadToBlocks.
 func (rw *handleReadWriter) ReadToBlocks(dsts safemem.BlockSeq) (uint64, error) {
-	n, err := rw.h.readToBlocksAt(rw.ctx, dsts, rw.off)
-	rw.off += uint64(n)
-	return n, err
+	return rw.h.readToBlocksAt(rw.ctx, dsts, ^uint64(0))
 }
 
 // WriteFromBlocks implements safemem.Writer.WriteFromBlocks.
 func (rw *handleReadWriter) WriteFromBlocks(srcs safemem.BlockSeq) (uint64, error) {
-	n, err := rw.h.writeFromBlocksAt(rw.ctx, srcs, rw.off)
-	rw.off += uint64(n)
-	return n, err
+	return rw.h.writeFromBlocksAt(rw.ctx, srcs, ^uint64(0))
 }

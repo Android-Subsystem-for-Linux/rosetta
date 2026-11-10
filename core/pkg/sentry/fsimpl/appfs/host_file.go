@@ -12,36 +12,41 @@ import (
 	"gvisor.dev/gvisor/pkg/hostcompat"
 )
 
-type File struct {
-	fs       *hostFS
+// hostFile owns the descriptor that pins a host inode. Data and mmap handles
+// opened through it have independent lifetimes.
+type hostFile struct {
+	fs       *hostState
 	id       fileID
 	fd       atomic.Int32
 	readonly bool
 	fileType uint32
 	alias    bool // This reference was obtained through a managed l2s name.
+	// capabilityAbsentAt is valid only at an unchanged, fully published revision.
+	capabilityAbsentAt atomic.Int64
 }
 
-func (fs *hostFS) newFile(fd int, readonly bool) (*File, error) {
+func (fs *hostState) newFile(fd int, readonly bool) (*hostFile, error) {
 	var stat unix.Statx_t
 	if err := hostcompat.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat); err != nil {
 		_ = unix.Close(fd)
 		return nil, err
 	}
 	id := fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}
-	f := &File{fs: fs, id: id, readonly: readonly, fileType: uint32(stat.Mode) & unix.S_IFMT}
+	f := &hostFile{fs: fs, id: id, readonly: readonly, fileType: uint32(stat.Mode) & unix.S_IFMT}
 	f.fd.Store(int32(fd))
+	f.capabilityAbsentAt.Store(-1)
 	return f, nil
 }
 
-func (f *File) FD() int { return int(f.fd.Load()) }
+func (f *hostFile) FD() int { return int(f.fd.Load()) }
 
-func (f *File) Close() {
+func (f *hostFile) Close() {
 	if fd := f.fd.Swap(-1); fd >= 0 {
 		_ = unix.Close(int(fd))
 	}
 }
 
-func (f *File) locator() string {
+func (f *hostFile) locator() string {
 	path, err := os.Readlink(f.fs.procPath(f.FD()))
 	if err != nil || !filepath.IsAbs(path) {
 		return ""
@@ -64,7 +69,7 @@ func (f *File) locator() string {
 	return filepath.Clean(path)
 }
 
-func (f *File) operationName(name string, entry *File) (operationName, error) {
+func (f *hostFile) operationName(name string, entry *hostFile) (operationName, error) {
 	result := operationName{Path: f.locator(), Parent: f.id, Name: name}
 	if entry != nil {
 		result.Entry = entry.id
@@ -75,7 +80,7 @@ func (f *File) operationName(name string, entry *File) (operationName, error) {
 	return result, nil
 }
 
-func (f *File) rawStat(fd int, stat *unix.Statx_t) error {
+func (f *hostFile) rawStat(fd int, stat *unix.Statx_t) error {
 	if err := hostcompat.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS|unix.STATX_BTIME, stat); err != nil {
 		return err
 	}
@@ -85,7 +90,7 @@ func (f *File) rawStat(fd int, stat *unix.Statx_t) error {
 	return nil
 }
 
-func (f *File) Stat(fd int, stat *unix.Statx_t) error {
+func (f *hostFile) Stat(fd int, stat *unix.Statx_t) error {
 	unlock, err := f.fs.lockFiles(false, f)
 	if err != nil {
 		return err
@@ -94,6 +99,12 @@ func (f *File) Stat(fd int, stat *unix.Statx_t) error {
 	if err := f.rawStat(fd, stat); err != nil {
 		return err
 	}
+	return f.applyStatAttributes(stat)
+}
+
+// applyStatAttributes requires the inode's bucket lease and a host stat for
+// that same pinned inode, so temporary modes and unrelated owners cannot leak.
+func (f *hostFile) applyStatAttributes(stat *unix.Statx_t) error {
 	if stat.Uid == f.fs.hostUID {
 		stat.Uid = 0
 	}
@@ -123,7 +134,7 @@ func (f *File) Stat(fd int, stat *unix.Statx_t) error {
 	return nil
 }
 
-func (f *File) access(write bool, permissions uint32, operation func() error) error {
+func (f *hostFile) access(write bool, permissions uint32, operation func() error) error {
 	unlock, err := f.fs.lockFiles(write, f)
 	if err != nil {
 		return err
@@ -141,7 +152,7 @@ func (f *File) access(write bool, permissions uint32, operation func() error) er
 	return f.retryAccessLocked(permissions, err, operation)
 }
 
-func (f *File) tryAccessLocked(permissions uint32, operation func() error) error {
+func (f *hostFile) tryAccessLocked(permissions uint32, operation func() error) error {
 	err := operation()
 	if err != unix.EACCES && err != unix.EPERM {
 		return err
@@ -149,7 +160,7 @@ func (f *File) tryAccessLocked(permissions uint32, operation func() error) error
 	return f.retryAccessLocked(permissions, err, operation)
 }
 
-func (f *File) retryAccessLocked(permissions uint32, denied error, action func() error) error {
+func (f *hostFile) retryAccessLocked(permissions uint32, denied error, action func() error) error {
 	var before unix.Statx_t
 	if err := f.rawStat(f.FD(), &before); err != nil {
 		return err
@@ -182,7 +193,7 @@ func (f *File) retryAccessLocked(permissions uint32, denied error, action func()
 	return err
 }
 
-func (f *File) openLocked(flags uint32) (int, error) {
+func (f *hostFile) openLocked(flags uint32) (int, error) {
 	if f.readonly && (flags&(unix.O_WRONLY|unix.O_RDWR|unix.O_TRUNC) != 0) {
 		return -1, unix.EROFS
 	}
@@ -198,7 +209,7 @@ func (f *File) openLocked(flags uint32) (int, error) {
 	return unix.Open(f.fs.procPath(f.FD()), int(flags|unix.O_CLOEXEC)&^unix.O_NOFOLLOW, 0)
 }
 
-func (f *File) Open(flags uint32) (int, error) {
+func (f *hostFile) Open(flags uint32) (int, error) {
 	if f.readonly && flags&(unix.O_WRONLY|unix.O_RDWR|unix.O_TRUNC) != 0 {
 		return -1, unix.EROFS
 	}
@@ -232,19 +243,16 @@ func (f *File) Open(flags uint32) (int, error) {
 	return fd, nil
 }
 
-func (f *File) chmodLocked(mode uint32) error {
+func (f *hostFile) chmodLocked(mode uint32) error {
 	if f.fileType == unix.S_IFLNK {
 		return unix.EOPNOTSUPP
 	}
-	err := unix.Fchmod(f.FD(), mode&0o7777)
-	if err == unix.EBADF {
-		// O_PATH is not accepted by fchmod; the magic link pins this inode.
-		err = unix.Chmod(f.fs.procPath(f.FD()), mode&0o7777)
-	}
-	return err
+	// The proc magic link addresses the pinned inode even for O_PATH and
+	// deleted files, without first issuing an fchmod that O_PATH rejects.
+	return unix.Chmod(f.fs.procPath(f.FD()), mode&0o7777)
 }
 
-func (f *File) Chmod(mode uint32) error {
+func (f *hostFile) Chmod(mode uint32) error {
 	if f.readonly {
 		return unix.EROFS
 	}
@@ -256,7 +264,7 @@ func (f *File) Chmod(mode uint32) error {
 	return f.chmodLocked(mode)
 }
 
-func (f *File) readlinkFD(fd int) (string, error) {
+func (f *hostFile) readlinkFD(fd int) (string, error) {
 	for size := 128; size <= linux.PATH_MAX; size *= 2 {
 		buf := make([]byte, size)
 		n, err := unix.Readlinkat(fd, "", buf)
@@ -270,9 +278,9 @@ func (f *File) readlinkFD(fd int) (string, error) {
 	return "", unix.ENAMETOOLONG
 }
 
-func (f *File) Readlink() (string, error) { return f.readlinkFD(f.FD()) }
+func (f *hostFile) Readlink() (string, error) { return f.readlinkFD(f.FD()) }
 
-func (f *File) Sync(fd int, dataOnly bool) error {
+func (f *hostFile) Sync(fd int, dataOnly bool) error {
 	flags := uint32(unix.O_RDONLY)
 	if f.fileType == unix.S_IFDIR {
 		flags |= unix.O_DIRECTORY
@@ -306,4 +314,22 @@ func (f *File) Sync(fd int, dataOnly bool) error {
 		return err
 	}
 	return f.fs.store.sync()
+}
+
+func (f *hostFile) StatFS() (linux.Statfs, error) {
+	var statFS unix.Statfs_t
+	if err := unix.Fstatfs(f.FD(), &statFS); err != nil {
+		return linux.Statfs{}, err
+	}
+	return linux.Statfs{
+		Type:            linux.V9FS_MAGIC,
+		BlockSize:       statFS.Bsize,
+		FragmentSize:    statFS.Frsize,
+		Blocks:          statFS.Blocks,
+		BlocksFree:      statFS.Bfree,
+		BlocksAvailable: statFS.Bavail,
+		Files:           statFS.Files,
+		FilesFree:       statFS.Ffree,
+		NameLength:      uint64(statFS.Namelen),
+	}, nil
 }

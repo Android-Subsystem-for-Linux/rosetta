@@ -90,7 +90,7 @@ func TestLookupPinsIdentityWhileChildAttributesRemainCoordinated(t *testing.T) {
 	var writer, reader fixture
 	writer.open(t, data, path)
 	reader.open(t, data, path)
-	var original *File
+	var original *hostFile
 	var name string
 	for i := range 32 {
 		name = "file-" + strconv.Itoa(i)
@@ -133,7 +133,7 @@ func TestLookupPinsIdentityWhileChildAttributesRemainCoordinated(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("writer did not enter temporary access")
 	}
-	lookedUp := make(chan *File, 1)
+	lookedUp := make(chan *hostFile, 1)
 	lookupFailure := make(chan error, 1)
 	go func() {
 		file, err := reader.root.Lookup(name)
@@ -143,7 +143,7 @@ func TestLookupPinsIdentityWhileChildAttributesRemainCoordinated(t *testing.T) {
 		}
 		lookedUp <- file
 	}()
-	var child *File
+	var child *hostFile
 	select {
 	case child = <-lookedUp:
 	case err := <-lookupFailure:

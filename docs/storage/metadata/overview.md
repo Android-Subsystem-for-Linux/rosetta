@@ -12,7 +12,7 @@ flowchart TB
     Map --> Override{"有显式所有权覆盖？"}
     Override -->|无| Default["使用默认结果"]
     Override -->|有| DB["file_ownership：覆盖指定 UID/GID"]
-    Default --> Result["文件后端返回 guest stat"]
+    Default --> Result["appfs 返回 guest stat"]
     DB --> Result
     Result --> VFS["原 gVisor 权限与 namespace helper"]
 ```
@@ -37,7 +37,7 @@ flowchart TB
 | guest access/default POSIX ACL | 保持 appfs 宿主文件边界：ACL 接口读取为空、设置返回 EOPNOTSUPP；system.posix_acl_* xattr 按不支持规则处理，不保存或继承虚拟 ACL |
 | tmpfs ACL | 保留原 gVisor 实现，不删除通用 ACL helper |
 
-因此宿主文件不提供完整 guest named/default ACL。named ACL 指给指定用户或组单独授权，default ACL 指目录对新建子项的继承规则。普通 user.*、trusted.*、security.capability 的现有字节值、权限、size/flags 语义保留在文件后端，ACL 名称按上述专门契约处理。
+因此宿主文件不提供完整 guest named/default ACL。named ACL 指给指定用户或组单独授权，default ACL 指目录对新建子项的继承规则。普通 user.*、trusted.*、security.capability 的现有字节值、权限、size/flags 语义由 appfs 提供，ACL 名称按上述专门契约处理。
 
 现有宿主 ACL 不被搬进 DB，也不将其中的宿主身份当 guest named UID/GID 导出。[Linux ACL 与 mode 的对应规则](https://www.man7.org/linux/man-pages/man5/acl.5.html)仍由实际 chmod 触发。
 

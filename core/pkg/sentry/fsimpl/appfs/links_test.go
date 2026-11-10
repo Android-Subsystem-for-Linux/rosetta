@@ -54,7 +54,7 @@ func TestGlobalLinksAcrossImportedDirectories(t *testing.T) {
 	if original.id != native.id {
 		t.Fatal("native link changed inode")
 	}
-	var alias *File
+	var alias *hostFile
 	var err error
 	if nativeCreated {
 		alias, err = a.convert(original, "original", "alias")
@@ -166,7 +166,7 @@ func TestReadDirReportsHostAndAliasIdentities(t *testing.T) {
 		t.Fatal(err)
 	}
 	alias.Close()
-	entries, err := f.root.ReadDir()
+	entries, err := f.readDir(f.root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestManagedRenameOverwriteExchangeAndSameInode(t *testing.T) {
 	}
 	left, right := f.lookup("left"), f.lookup("right")
 	for _, item := range []struct {
-		file *File
+		file *hostFile
 		name string
 	}{{left, "left"}, {right, "right"}} {
 		alias, err := f.convert(item.file, item.name, item.name+"-alias")
@@ -266,7 +266,7 @@ func TestFirstConversionCoordinatesWithNameOperations(t *testing.T) {
 				go func() {
 					defer workers.Done()
 					<-start
-					var alias *File
+					var alias *hostFile
 					var err error
 					if operation == "public-rename" || operation == "public-unlink" {
 						alias, err = a.root.Link(original, aliasName)
@@ -417,7 +417,7 @@ func TestBucketCollisionKeepsBackingObjectsIndependent(t *testing.T) {
 	var f fixture
 	f.open(t, t.TempDir(), t.TempDir())
 	type candidate struct {
-		file *File
+		file *hostFile
 		name string
 	}
 	seen := make(map[uint8]candidate)
@@ -575,8 +575,8 @@ func TestConcurrentPublicLinksShareFirstConversion(t *testing.T) {
 		start := make(chan struct{})
 		results := make(chan error, 2)
 		for _, operation := range []struct {
-			parent *File
-			source *File
+			parent *hostFile
+			source *hostFile
 			name   string
 		}{{a.root, first, name + "-first"}, {b.root, second, name + "-second"}} {
 			go func() {

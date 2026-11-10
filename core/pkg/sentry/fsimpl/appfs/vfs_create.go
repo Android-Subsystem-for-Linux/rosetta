@@ -13,7 +13,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
-func (fs *filesystem) doCreateAt(ctx context.Context, rp *vfs.ResolvingPath, dir bool, createInRemoteDir func(parent *dentry, name string, ds **[]*dentry) (*dentry, error), createInSyntheticDir func(parent *dentry, name string) (*dentry, error)) error {
+func (fs *filesystem) doCreateAt(ctx context.Context, rp *vfs.ResolvingPath, dir bool, createHostChild func(parent *dentry, name string, ds **[]*dentry) (*dentry, error), createSyntheticChild func(parent *dentry, name string) (*dentry, error)) error {
 	var ds *[]*dentry
 	fs.renameMu.RLock()
 	defer fs.renameMuRUnlockAndCheckCaching(ctx, &ds)
@@ -42,13 +42,12 @@ func (fs *filesystem) doCreateAt(ctx context.Context, rp *vfs.ResolvingPath, dir
 	parent.opMu.Lock()
 	defer parent.opMu.Unlock()
 
-	if len(name) > MaxFilenameLen {
+	if parent.inode.isSynthetic() && len(name) > linux.NAME_MAX {
 		return linuxerr.ENAMETOOLONG
 	}
 	// Check for existence only if caching information is available. Otherwise,
 	// don't check for existence just yet. We will check for existence if the
-	// checks for writability fail below. Existence check is done by the creation
-	// RPCs themselves.
+	// checks for writability fail below. The native creation also checks existence.
 	parent.childrenMu.Lock()
 	if child, ok := parent.children[name]; ok && child != nil {
 		parent.childrenMu.Unlock()
@@ -91,10 +90,10 @@ func (fs *filesystem) doCreateAt(ctx context.Context, rp *vfs.ResolvingPath, dir
 		return linuxerr.ENOENT
 	}
 	if parent.inode.isSynthetic() {
-		if createInSyntheticDir == nil {
+		if createSyntheticChild == nil {
 			return linuxerr.EPERM
 		}
-		child, err := createInSyntheticDir(parent, name)
+		child, err := createSyntheticChild(parent, name)
 		if err != nil {
 			return err
 		}
@@ -111,10 +110,8 @@ func (fs *filesystem) doCreateAt(ctx context.Context, rp *vfs.ResolvingPath, dir
 		parent.inode.watches.Notify(withCheckCachingList(ctx, &ds), name, uint32(ev), 0, vfs.InodeEvent, false /* unlinked */)
 		return nil
 	}
-	// No cached dentry exists; however, in InteropModeShared there might still be
-	// an existing file at name. Just attempt the file creation RPC anyways. If a
-	// file does exist, the RPC will fail with EEXIST like we would have.
-	child, err := createInRemoteDir(parent, name, &ds)
+	// An uncached name may exist on the host; native creation decides EEXIST.
+	child, err := createHostChild(parent, name, &ds)
 	if err != nil {
 		return err
 	}
@@ -126,15 +123,7 @@ func (fs *filesystem) doCreateAt(ctx context.Context, rp *vfs.ResolvingPath, dir
 	} else {
 		appendNewChildDentry(&ds, parent, child)
 	}
-	if fs.opts.interop != InteropModeShared {
-		if child, ok := parent.children[name]; ok && child == nil {
-			// Delete the now-stale negative dentry.
-			delete(parent.children, name)
-			parent.negativeChildren--
-		}
-		parent.clearDirentsLocked()
-		parent.touchCMtime()
-	}
+
 	parent.childrenMu.Unlock()
 	ev := linux.IN_CREATE
 	if dir {
@@ -169,7 +158,7 @@ func (fs *filesystem) LinkAt(ctx context.Context, rp *vfs.ResolvingPath, vd vfs.
 		if d.inode.isSynthetic() {
 			return nil, linuxerr.EOPNOTSUPP
 		}
-		return parent.link(ctx, d, name)
+		return parent.inode.host.link(d, name)
 	}, nil)
 
 	if err == nil {
@@ -193,11 +182,9 @@ func (fs *filesystem) MkdirAt(ctx context.Context, rp *vfs.ResolvingPath, opts v
 			mode |= linux.S_ISGID
 		}
 
-		child, err := parent.mkdir(ctx, name, mode, creds.EffectiveKUID, kgid, true /* createDentry */)
+		child, err := parent.inode.host.mkdir(name, mode, creds.EffectiveKUID, kgid, true /* createDentry */)
 		if err == nil {
-			if fs.opts.interop != InteropModeShared {
-				parent.incLinks()
-			}
+
 			child.forMountpoint = opts.ForSyntheticMountpoint
 			return child, nil
 		}
@@ -205,16 +192,14 @@ func (fs *filesystem) MkdirAt(ctx context.Context, rp *vfs.ResolvingPath, opts v
 		if !opts.ForSyntheticMountpoint || linuxerr.Equals(linuxerr.EEXIST, err) {
 			return nil, err
 		}
-		ctx.Infof("Failed to create remote directory %q: %v; falling back to synthetic directory", name, err)
+		ctx.Infof("Failed to create host directory %q: %v; falling back to synthetic directory", name, err)
 		child = fs.newSyntheticDentry(&createSyntheticOpts{
 			name: name,
 			mode: linux.S_IFDIR | opts.Mode,
 			kuid: creds.EffectiveKUID,
 			kgid: creds.EffectiveKGID,
 		})
-		if fs.opts.interop != InteropModeShared {
-			parent.incLinks()
-		}
+
 		return child, nil
 	}, func(parent *dentry, name string) (*dentry, error) {
 		if !opts.ForSyntheticMountpoint {
@@ -236,7 +221,7 @@ func (fs *filesystem) MkdirAt(ctx context.Context, rp *vfs.ResolvingPath, opts v
 func (fs *filesystem) MknodAt(ctx context.Context, rp *vfs.ResolvingPath, opts vfs.MknodOptions) error {
 	return fs.doCreateAt(ctx, rp, false /* dir */, func(parent *dentry, name string, ds **[]*dentry) (*dentry, error) {
 		creds := rp.Credentials()
-		if child, err := parent.mknod(ctx, name, creds, &opts); err == nil {
+		if child, err := parent.inode.host.mknod(ctx, name, creds, &opts, parent); err == nil {
 			return child, nil
 		} else if !linuxerr.Equals(linuxerr.EPERM, err) {
 			return nil, err
@@ -252,7 +237,7 @@ func (fs *filesystem) MknodAt(ctx context.Context, rp *vfs.ResolvingPath, opts v
 			// Step succeeded, another file exists.
 			return nil, linuxerr.EEXIST
 		case !linuxerr.Equals(linuxerr.ENOENT, err):
-			// Schrödinger. File/Cat may or may not exist.
+			// Schrödinger. hostFile/Cat may or may not exist.
 			return nil, err
 		}
 
@@ -282,19 +267,11 @@ func (fs *filesystem) MknodAt(ctx context.Context, rp *vfs.ResolvingPath, opts v
 // OpenAt implements vfs.FilesystemImpl.OpenAt.
 func (fs *filesystem) SymlinkAt(ctx context.Context, rp *vfs.ResolvingPath, target string) error {
 	return fs.doCreateAt(ctx, rp, false /* dir */, func(parent *dentry, name string, ds **[]*dentry) (*dentry, error) {
-		child, err := parent.symlink(ctx, name, target, rp.Credentials())
+		child, err := parent.inode.host.symlink(name, target, rp.Credentials())
 		if err != nil {
 			return nil, err
 		}
-		if parent.inode.fs.opts.interop != InteropModeShared {
-			// Cache the symlink target on creation. In practice, this helps avoid a
-			// lot of ReadLink RPCs. Note that when InteropModeShared is in effect,
-			// we are forced to make Readlink RPCs. Because in this mode, we use host
-			// timestamps, not timestamps based on our internal clock. And readlink
-			// updates the atime on the host.
-			child.inode.haveTarget = true
-			child.inode.target = target
-		}
+
 		return child, nil
 	}, nil)
 }

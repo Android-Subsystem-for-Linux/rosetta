@@ -1,62 +1,89 @@
-# 宿主文件系统原语成本
+# 宿主文件系统的性能与成本
 
-[文档目录](../README.md) · [宿主文件系统](../storage/filesystem/architecture.md) · [appfs 宿主操作与元数据](../storage/filesystem/backend.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [使用与能力](../storage/filesystem/architecture.md) · [原生实现](../storage/filesystem/implementation.md)
 
-**数据读取接近一次 syscall 往返的成本；目录枚举约为原生的 6 倍；stat、open、rename 等名字与属性操作仍比原生慢 10–26 倍。版本检查已不经过 SQL，主要成本是逐级重验宿主路径的桶锁与恢复记录查询。**
+**当前完整 BusyBox 文件遍历程序约为原生的 23 倍；普通定位写约为原生的 4.8 倍，路径查询仍有较大差距。** appfs 直接使用宿主 FD，路径重验证、共享属性与恢复事务仍有实际成本。以下测量覆盖完整普通程序，不能据单项数据宣称达到性能下界。
 
 ```mermaid
 flowchart LR
-    P["路径类操作：stat / open / rename"] --> L["逐级核对宿主路径与锁"]
-    L --> D["共享属性缓存或 SQLite"]
-    F["已有 FD 的数据操作"] --> H["宿主 pread / pwrite"]
-    H --> C["必要时清除文件 capability"]
+    P["stat / open / rename"] --> L["名称重验证 / inode 租约"]
+    L --> A["真实 statx + 共享属性"]
+    W["已有 FD 的写入"] --> C["按发布版本核对 capability"]
+    C --> H["宿主定位写入"]
+    M["名字和属性修改"] --> T["复用 SQL 计划 / 短事务 / 恢复记录"]
 ```
 
-图中是操作路径，不是耗时比例。FD 是打开文件的句柄；capability 是文件携带的 Linux 特权属性。
+图示表示调用关系，不表示时间比例。
 
-## 每次操作的耗时
+## 每次操作
 
-条件：真机 951bc1ce0622，`c0`（两颗 A78），源码 `79099d3`，release 独立执行器与 Go Sentry/appfs（[hosted-tests](../../shim/tools/hosted-tests/README.md)，不是 APK）；同一静态 A64 程序在 `/data` 目录下建 500 个 4 KiB 文件，每项循环 500 次、程序内预热一轮后取五轮中位数，原生与 Hosted 交替各三个进程取中位数。Hosted 每次均从新的数据目录开始，驱动与 guest 退出码均为 0。
+| 测量条件 | 值 |
+|---|---|
+| 设备与 CPU | 真机 951bc1ce0622（Redmi 22101317C），`c0`，两颗 A78 |
+| 源码 | 提交基点 `3c79312`，所测工作树补丁 SHA-256 `7d355f81360ba591effd17f3c91765432ddba181c4b932443a873a71adf2735e` |
+| 构建与入口 | release 独立执行器与 Go Sentry/appfs，经 [Hosted 普通程序入口](../../shim/tools/hosted-tests/README.md)；不是 APK 性能 |
+| 方法 | 同一静态 A64/musl 程序，500 个 4 KiB 文件；原生和 guest 均从 rootfs 根使用相同相对参数 `./fsbench work 500`；每项先预热一轮、再取五轮中位数，三个独立进程交替运行后取中位数；Hosted 每次使用新的 dataDir |
 
 | 操作 | 原生 | Hosted（appfs） | 倍数 |
 |---|---:|---:|---:|
-| `stat` 两级路径上的文件 | 1.88 µs | 39.4 µs | 21× |
-| `stat` 一级目录 | 1.30 µs | 22.0 µs | 17× |
-| `open` + `close` | 3.08 µs | 56.4 µs | 18× |
-| 已打开 FD 的 4 KiB `pread` | 0.51 µs | 3.77 µs | 7.4× |
-| 已打开 FD 的 4 KiB `pwrite` | 0.96 µs | 24.8 µs | 26× |
-| `readdir` 每个目录项 | 0.40 µs | 2.40 µs | 6× |
-| `rename` 往返一对 | 26.2 µs | 262 µs | 10× |
-| `link` + `unlink`（link2symlink 模拟） | 不允许 | 3.22 ms | — |
-| `unlink` | 未测 | 1.99 ms | — |
+| `stat` 文件 | 1.31 µs | 27.2 µs | 21× |
+| `stat` 目录 | 0.704 µs | 15.4 µs | 22× |
+| `open` + `close` | 2.44 µs | 34.3 µs | 14× |
+| 已打开 FD 的 4 KiB `pread` | 0.507 µs | 3.57 µs | 7.0× |
+| 已打开 FD 的 4 KiB `pwrite` | 0.953 µs | 4.57 µs | 4.8× |
+| `readdir` 每个目录项 | 0.410 µs | 2.48 µs | 6.0× |
+| `rename` 往返一对 | 23.7 µs | 231 µs | 9.8× |
+| `link` + `unlink`（l2s 模拟） | 宿主拒绝 | 2.55 ms | — |
+| `unlink` | 未完成 | 1.49 ms | — |
 
-原生侧以 shell 身份运行，宿主拒绝创建硬链接（Permission denied），因此 `link` 一行没有原生对照，程序随后的 `unlink` 也未执行。Hosted 的硬链接经 [link2symlink](../storage/hardlinks/architecture.md) 模拟。
+原生侧以 shell 身份运行，创建硬链接返回 Permission denied，程序以 1 退出，后续 unlink 没有执行。不能据此给出完整 fsbench 的原生倍数。Hosted 全部操作完成，驱动与 guest 均退出 0；驱动内完整时间为 **10.75 s**，进程外墙钟为 **10.83 s**，均为当前绝对成本。
 
-同一完整文件程序的 guest 运行时间为 **13.48 s**，包括启动与关闭为 **13.62 s**。这是当前绝对成本：原生路径未完成全部操作，不能给出完整程序的原生倍数。
+目录行在每个进程内只有六次完整枚举，不能用这个短样本推断大目录、并发修改或长期扫描的稳定吞吐。
 
-## 成本在哪里
+## 普通程序的完整成本
 
-条件：同一设备、源码与 c0 配置，`shim/tools/hosted-tests` 的驱动加 `-cpuprofile`，对 Sentry 进程（Go）采样整个 fsbench；共 7.73 s 样本。采样运行只用于下面的比例，不混入上表的未采样时延。
+条件：同一设备、源码、release 独立 Hosted 和 `c0` 配置；同一个静态 A64 BusyBox 在 32 个目录、2048 个文件上执行 `find tree -type f -exec ./bin/busybox stat -c %s {} +`。原生和 guest 都从各自 rootfs 根使用相同相对参数；每次 Hosted 使用新 dataDir，五次进程取中位数。全部退出 0，2048 个文件大小按输入集合逐项核对。
 
-| Sentry 进程内的部分 | 占 Go CPU 样本 |
+| 程序 | 原生完整墙钟 | Hosted 完整墙钟 | 倍数 |
+|---|---:|---:|---:|
+| BusyBox find + stat | 42.2 ms | 965 ms | 23× |
+
+设备内 `time` 计时包含进程出生、执行与退出，不包含 adb 传输。Hosted 驱动内部时间为 913 ms，起止点与进程外计时不同。进程间波动与执行端成本不能全部归因于 appfs。
+
+## 资源占用
+
+| 指标与方法 | 原生 | Hosted |
+|---|---:|---:|
+| 完整 BusyBox 程序，`time -v` 报告的最大 RSS，五次中位数 | 4.99 MiB | 78.8 MiB |
+| 完整 fsbench，`time -v` 最大 RSS，三次中位数 | 输入未完整执行，不作比较 | 76.7 MiB |
+
+RSS 是常驻物理内存；这些字段不是所有相关进程的 PSS 总和，也不能直接作为 appfs 自身的增量内存。
+
+另一次独立 fsbench 运行对 Sentry 的 `/proc/PID/fd` 每 0.5 秒取样，观察到 1273 个 FD，其中 239 个为实际用到的桶目录。SQLite 主库、WAL、共享内存文件和修订文件各一个 FD；未为可写 inode 另开追加 FD。桶的实际占用随 inode 哈希分布变化，不能把不同运行的原始总数差异直接归因于代码。FD 采样运行不混入时延表，且不覆盖执行器或 Android 管理进程。
+
+连接与缓存预算见[原生实现](../storage/filesystem/implementation.md)，追加写的并发范围见[能力限制](../storage/filesystem/architecture.md#需要知道的限制)。
+
+## Sentry 的 CPU 成本
+
+条件：同一设备、源码与 CPU 配置，对 Go Sentry 驱动的完整 fsbench 单独采样，共 8.01 s CPU 样本；该轮不混入未采样时延。
+
+| 执行位置 | 占 Go CPU 样本 |
 |---|---:|
-| 宿主系统调用（内核侧） | 52.3% |
-| SQLite（modernc 及其 libc 实现）与 `database/sql` | 26.8% |
-| Go 运行时、标准库与同步 | 14.5% |
-| Sentry VFS 与内核语义 | 4.3% |
-| appfs 自身逻辑 | 2.1% |
-| 其余 | 0.1% |
+| 宿主系统调用入口 | 43.6% |
+| SQLite、其 libc 实现与 `database/sql` | 21.6% |
+| Go 运行时、标准库与同步 | 25.1% |
+| Sentry VFS 与内核语义 | 2.9% |
+| appfs 自身代码 | 2.9% |
+| 其余 | 4.0% |
 
-`InteropModeShared` 仍要求逐级重验已缓存的 dentry，每一级保留宿主 lookup、statx 与固定桶 flock；这是宿主系统调用占一半的原因。SQLite 的剩余部分几乎都在写事务：`link`/`unlink` 与名字变更要写操作记录并提交，读取路径的版本检查已不经过 SQL。属性视图仍按 inode 缓存并在提交计数变化时清空；数据读取和映射不经过这些属性查询。
+比例经过四舍五入。appfs 发起的宿主调用和 SQL 分别计入相应行，不能用 appfs 自身代码占比推导剩余优化空间。执行器、生成代码及其他进程不在这些 Go 样本内，也不能按上述比例拆分单次系统调用的墙钟时间。
 
-该表只覆盖 Sentry 进程；执行端（Rust 与生成码）与其他进程不在 Go 样本内，不能据此推算整机比例。CPU 比例覆盖整个程序，也不能直接按比例拆分单次 stat 的墙钟延迟。
+## 测量边界
 
-## 覆盖缺口
-
-| 缺口 | 影响 |
+| 缺口 | 结论边界 |
 |---|---|
-| 内核符号受设备权限限制 | 不能区分宿主 lookup、statx、flock 与调度各占多少 |
-| 执行端与内核的整机比例 | `-cpuprofile` 只覆盖 Sentry 的 Go 进程；执行端 Rust、生成码与内核份额未在同一次测量中归因 |
-| APK 性能 | 正确性已走 APK assets 和完整产品路径；上表性能来自独立 Hosted |
-| 并发吞吐与更大工作集 | 并发与恢复正确性已有用例；频繁写入造成的缓存失效、超过容量的扫描及锁等待尚未单独计时 |
-| 增量驻留内存 | 缓存和连接数量有界，新增驻留内存尚未单独测量 |
+| APK 的完整性能 | 上述时延来自独立 Hosted，不能代替 APK assets、AMS 和 Worker 生命周期的性能测量 |
+| 宿主内核细分 | 受设备权限限制，尚不能把 lookup、statx、flock、调度分别归因 |
+| 多进程共享与大工作集 | 正确性有独立用例；并发写入下的缓存失效、超过缓存容量的扫描和锁等待尚无完整性能矩阵 |
+| 全进程资源 | FD 只采样 Sentry；没有同轮所有进程 PSS 与内核内存的完整归因 |
+| 掉电与外部并发追加 | 不在性能数字中隐含更强保证，具体边界见[文件系统](../storage/filesystem/architecture.md) |

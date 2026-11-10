@@ -61,18 +61,19 @@ type linkCount struct {
 // SQLite is authoritative across all users of a real host inode. The metadata
 // cache is revalidated while the caller holds the inode's bucket lease.
 type store struct {
-	db     *sql.DB
-	readMu sync.Mutex
-	reads  map[string]*sql.Stmt
+	db      *sql.DB
+	readMu  sync.Mutex
+	reads   map[string]*sql.Stmt
+	writeMu sync.Mutex
+	writer  *writeConnection
 
 	metadataMu     sync.Mutex
 	metadataSerial int64
 	pending        bool
 	metadata       map[fileID]inodeAttributes
 
-	// revision is the shared commit counter mapped from revisionPath. Writers
-	// bump it before and after COMMIT; readers compare it while holding the
-	// bucket lease, so no SQL runs while nothing is committing.
+	// Even revisions are fully published; odd revisions require fresh reads.
+	// SQLite serializes transaction starts; completion publishes only its own revision.
 	revisionFile *os.File
 	revision     []byte
 }
@@ -95,7 +96,10 @@ func openStore(path string, resources assets.Resources) (*store, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The primary connection retains plans and also serves single-row reads.
+	// It counts toward both the four-connection and two-retained-connection budgets.
 	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(1)
 	if err := Apply(context.Background(), db, resources); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -105,6 +109,12 @@ func openStore(path string, resources assets.Resources) (*store, error) {
 		_ = store.close()
 		return nil, err
 	}
+	writer, err := db.Conn(context.Background())
+	if err != nil {
+		_ = store.close()
+		return nil, err
+	}
+	store.writer = &writeConnection{conn: writer}
 	if err := store.initMetadata(); err != nil {
 		_ = store.close()
 		return nil, err
@@ -147,11 +157,22 @@ func (s *store) revisionSerial() int64 {
 	return atomic.LoadInt64((*int64)(unsafe.Pointer(unsafe.SliceData(s.revision))))
 }
 
-// bumpRevision is called before COMMIT and again after it. The first bump keeps
-// a crashed or rolled-back transaction from hiding a committed one; the second
-// makes a reader that sampled the serial mid-commit revalidate next time.
-func (s *store) bumpRevision() {
-	atomic.AddInt64((*int64)(unsafe.Pointer(unsafe.SliceData(s.revision))), 1)
+// beginRevision runs before COMMIT while SQLite's writer lock is held.
+// A previous writer may still be publishing completion after its COMMIT.
+func (s *store) beginRevision() int64 {
+	word := (*int64)(unsafe.Pointer(unsafe.SliceData(s.revision)))
+	for {
+		previous := atomic.LoadInt64(word)
+		serial := previous + 1 + (previous & 1)
+		if atomic.CompareAndSwapInt64(word, previous, serial) {
+			return serial
+		}
+	}
+}
+
+// finishRevision cannot publish a later writer's still-active transaction.
+func (s *store) finishRevision(serial int64) {
+	atomic.CompareAndSwapInt64((*int64)(unsafe.Pointer(unsafe.SliceData(s.revision))), serial, serial+1)
 }
 
 func (s *store) close() error {
@@ -159,7 +180,12 @@ func (s *store) close() error {
 	defer s.metadataMu.Unlock()
 	s.readMu.Lock()
 	defer s.readMu.Unlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	var failure error
+	if s.writer != nil {
+		failure = errors.Join(failure, s.writer.close())
+	}
 	if s.revision != nil {
 		failure = errors.Join(failure, unix.Munmap(s.revision))
 	}
@@ -190,6 +216,12 @@ func (s *store) prepared(query string) (*sql.Stmt, error) {
 }
 
 func (s *store) scan(query string, args []any, values ...any) error {
+	// Idle primary reads avoid opening another connection in sequential work.
+	// Busy writers do not hold up readers; they use the remaining pool slots.
+	if s.writeMu.TryLock() {
+		defer s.writeMu.Unlock()
+		return s.writer.scan(query, args, values...)
+	}
 	statement, err := s.prepared(query)
 	if err != nil {
 		return err
@@ -205,42 +237,42 @@ func (s *store) query(query string, args ...any) (*sql.Rows, error) {
 	return statement.Query(args...)
 }
 
-func (s *store) write(action func(*sql.Conn) error) error {
-	ctx := context.Background()
-	c, err := s.db.Conn(ctx)
-	if err != nil {
-		return s.err(err)
-	}
-	defer func() { _ = c.Close() }()
-	if _, err := c.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+func (s *store) write(action func(*writeConnection) error) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	c := s.writer
+	if _, err := c.exec("BEGIN IMMEDIATE"); err != nil {
 		return s.err(err)
 	}
 	if err := action(c); err != nil {
-		_, _ = c.ExecContext(ctx, "ROLLBACK")
-		return s.err(err)
+		_, rollbackErr := c.exec("ROLLBACK")
+		return s.err(errors.Join(err, rollbackErr))
 	}
-	s.bumpRevision()
-	if _, err := c.ExecContext(ctx, "COMMIT"); err != nil {
-		_, _ = c.ExecContext(ctx, "ROLLBACK")
-		return s.err(err)
+	serial := s.beginRevision()
+	if _, err := c.exec("COMMIT"); err != nil {
+		_, rollbackErr := c.exec("ROLLBACK")
+		if rollbackErr == nil {
+			s.finishRevision(serial)
+		}
+		return s.err(errors.Join(err, rollbackErr))
 	}
-	s.bumpRevision()
+	s.finishRevision(serial)
 	return nil
 }
 
 func (s *store) setOwner(id fileID, uid, gid, defaultUID, defaultGID uint32) error {
-	return s.write(func(c *sql.Conn) error {
+	return s.write(func(c *writeConnection) error {
 		if err := s.setOwnerIn(c, id, uid, gid, defaultUID, defaultGID); err != nil {
 			return err
 		}
-		_, err := c.ExecContext(context.Background(), "DELETE FROM file_xattrs WHERE host_dev=? AND host_ino=? AND name=?", int64(id.dev), int64(id.ino), linux.XATTR_SECURITY_CAPABILITY)
+		_, err := c.exec("DELETE FROM file_xattrs WHERE host_dev=? AND host_ino=? AND name=?", int64(id.dev), int64(id.ino), linux.XATTR_SECURITY_CAPABILITY)
 		return err
 	})
 }
 
-func (s *store) setOwnerIn(c *sql.Conn, id fileID, uid, gid, defaultUID, defaultGID uint32) error {
+func (s *store) setOwnerIn(c *writeConnection, id fileID, uid, gid, defaultUID, defaultGID uint32) error {
 	var owner ownership
-	err := c.QueryRowContext(context.Background(), `SELECT uid,gid FROM file_ownership WHERE host_dev=? AND host_ino=?`, int64(id.dev), int64(id.ino)).Scan(&owner.uid, &owner.gid)
+	err := c.scan(`SELECT uid,gid FROM file_ownership WHERE host_dev=? AND host_ino=?`, []any{int64(id.dev), int64(id.ino)}, &owner.uid, &owner.gid)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -251,23 +283,23 @@ func (s *store) setOwnerIn(c *sql.Conn, id fileID, uid, gid, defaultUID, default
 		owner.gid = sql.NullInt64{Int64: int64(gid), Valid: gid != defaultGID}
 	}
 	if !owner.uid.Valid && !owner.gid.Valid {
-		_, err = c.ExecContext(context.Background(), `DELETE FROM file_ownership WHERE host_dev=? AND host_ino=?`, int64(id.dev), int64(id.ino))
+		_, err = c.exec(`DELETE FROM file_ownership WHERE host_dev=? AND host_ino=?`, int64(id.dev), int64(id.ino))
 		return err
 	}
-	_, err = c.ExecContext(context.Background(), `INSERT INTO file_ownership(host_dev,host_ino,uid,gid) VALUES(?,?,?,?) ON CONFLICT(host_dev,host_ino) DO UPDATE SET uid=excluded.uid,gid=excluded.gid`, int64(id.dev), int64(id.ino), owner.uid, owner.gid)
+	_, err = c.exec(`INSERT INTO file_ownership(host_dev,host_ino,uid,gid) VALUES(?,?,?,?) ON CONFLICT(host_dev,host_ino) DO UPDATE SET uid=excluded.uid,gid=excluded.gid`, int64(id.dev), int64(id.ino), owner.uid, owner.gid)
 	return err
 }
 
 // birth runs inside the decision transaction of an exclusive native creation.
-func (s *store) birth(c *sql.Conn, id fileID, uid, gid, defaultUID, defaultGID uint32) error {
+func (s *store) birth(c *writeConnection, id fileID, uid, gid, defaultUID, defaultGID uint32) error {
 	for _, table := range []string{"file_ownership", "file_xattrs", "file_links"} {
-		if _, err := c.ExecContext(context.Background(), "DELETE FROM "+table+" WHERE host_dev=? AND host_ino=?", int64(id.dev), int64(id.ino)); err != nil {
+		if _, err := c.exec("DELETE FROM "+table+" WHERE host_dev=? AND host_ino=?", int64(id.dev), int64(id.ino)); err != nil {
 			return err
 		}
 	}
 	// A proven new inode cannot still have an old FD or mapping. Remove only
 	// obsolete DAC recovery records for that exact identity, never by bucket.
-	if _, err := c.ExecContext(context.Background(), `DELETE FROM file_operations WHERE kind=? AND operation_id IN (SELECT operation_id FROM file_operation_scopes WHERE host_dev=? AND host_ino=?)`, operationDAC, int64(id.dev), int64(id.ino)); err != nil {
+	if _, err := c.exec(`DELETE FROM file_operations WHERE kind=? AND operation_id IN (SELECT operation_id FROM file_operation_scopes WHERE host_dev=? AND host_ino=?)`, operationDAC, int64(id.dev), int64(id.ino)); err != nil {
 		return err
 	}
 	return s.setOwnerIn(c, id, uid, gid, defaultUID, defaultGID)
@@ -295,9 +327,9 @@ func (s *store) set(id fileID, name, value string, flags uint32) error {
 	if len(value) > linux.XATTR_SIZE_MAX {
 		return unix.E2BIG
 	}
-	return s.write(func(c *sql.Conn) error {
+	return s.write(func(c *writeConnection) error {
 		var exists bool
-		if err := c.QueryRowContext(context.Background(), `SELECT EXISTS(SELECT 1 FROM file_xattrs WHERE host_dev=? AND host_ino=? AND name=?)`, int64(id.dev), int64(id.ino), name).Scan(&exists); err != nil {
+		if err := c.scan(`SELECT EXISTS(SELECT 1 FROM file_xattrs WHERE host_dev=? AND host_ino=? AND name=?)`, []any{int64(id.dev), int64(id.ino), name}, &exists); err != nil {
 			return err
 		}
 		if flags&unix.XATTR_CREATE != 0 && exists {
@@ -306,7 +338,7 @@ func (s *store) set(id fileID, name, value string, flags uint32) error {
 		if flags&unix.XATTR_REPLACE != 0 && !exists {
 			return unix.ENODATA
 		}
-		_, err := c.ExecContext(context.Background(), `INSERT INTO file_xattrs(host_dev,host_ino,name,value) VALUES(?,?,?,?)
+		_, err := c.exec(`INSERT INTO file_xattrs(host_dev,host_ino,name,value) VALUES(?,?,?,?)
             ON CONFLICT(host_dev,host_ino,name) DO UPDATE SET value=excluded.value`, int64(id.dev), int64(id.ino), name, []byte(value))
 		return err
 	})
@@ -324,18 +356,20 @@ func (s *store) remove(id fileID, name string, missingOK bool) error {
 			return nil
 		}
 	}
-	result, err := s.db.Exec(`DELETE FROM file_xattrs WHERE host_dev=? AND host_ino=? AND name=?`, int64(id.dev), int64(id.ino), name)
-	if err != nil {
-		return s.err(err)
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return s.err(err)
-	}
-	if n == 0 && !missingOK {
-		return unix.ENODATA
-	}
-	return nil
+	return s.write(func(c *writeConnection) error {
+		result, err := c.exec(`DELETE FROM file_xattrs WHERE host_dev=? AND host_ino=? AND name=?`, int64(id.dev), int64(id.ino), name)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 && !missingOK {
+			return unix.ENODATA
+		}
+		return nil
+	})
 }
 
 func (s *store) list(id fileID) ([]string, error) {
@@ -410,21 +444,20 @@ func (s *store) startOperation(op *operation, ids ...fileID) error {
 	if err != nil {
 		return err
 	}
-	return s.write(func(c *sql.Conn) error {
-		if _, err := c.ExecContext(context.Background(), `INSERT INTO file_operations(operation_id,kind,committed,payload) VALUES(?,?,0,?)`, op.ID, op.Kind, string(payload)); err != nil {
+	return s.write(func(c *writeConnection) error {
+		if _, err := c.exec(`INSERT INTO file_operations(operation_id,kind,committed,payload) VALUES(?,?,0,?)`, op.ID, op.Kind, string(payload)); err != nil {
 			return err
 		}
 		return s.scopeOperation(c, op.ID, ids...)
 	})
 }
 
-func (s *store) scopeOperation(c *sql.Conn, operationID string, ids ...fileID) error {
+func (s *store) scopeOperation(c *writeConnection, operationID string, ids ...fileID) error {
 	ctx := context.Background()
-	statement, err := c.PrepareContext(ctx, `INSERT OR IGNORE INTO file_operation_scopes(operation_id,host_dev,host_ino) VALUES(?,?,?)`)
+	statement, err := c.statement(`INSERT OR IGNORE INTO file_operation_scopes(operation_id,host_dev,host_ino) VALUES(?,?,?)`)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = statement.Close() }()
 	seen := make(map[fileID]struct{}, len(ids))
 	for _, id := range ids {
 		if id.ino == 0 {
@@ -441,12 +474,12 @@ func (s *store) scopeOperation(c *sql.Conn, operationID string, ids ...fileID) e
 	return nil
 }
 
-func (s *store) commitOperation(op *operation, keep bool, action func(*sql.Conn) error) error {
+func (s *store) commitOperation(op *operation, keep bool, action func(*writeConnection) error) error {
 	payload, err := json.Marshal(op)
 	if err != nil {
 		return err
 	}
-	return s.write(func(c *sql.Conn) error {
+	return s.write(func(c *writeConnection) error {
 		if action != nil {
 			if err := action(c); err != nil {
 				return err
@@ -458,17 +491,19 @@ func (s *store) commitOperation(op *operation, keep bool, action func(*sql.Conn)
 					return err
 				}
 			}
-			_, err := c.ExecContext(context.Background(), `UPDATE file_operations SET committed=1,payload=? WHERE operation_id=?`, string(payload), op.ID)
+			_, err := c.exec(`UPDATE file_operations SET committed=1,payload=? WHERE operation_id=?`, string(payload), op.ID)
 			return err
 		}
-		_, err := c.ExecContext(context.Background(), `DELETE FROM file_operations WHERE operation_id=?`, op.ID)
+		_, err := c.exec(`DELETE FROM file_operations WHERE operation_id=?`, op.ID)
 		return err
 	})
 }
 
 func (s *store) finishOperation(id string) error {
-	_, err := s.db.Exec(`DELETE FROM file_operations WHERE operation_id=?`, id)
-	return s.err(err)
+	return s.write(func(c *writeConnection) error {
+		_, err := c.exec(`DELETE FROM file_operations WHERE operation_id=?`, id)
+		return err
+	})
 }
 
 func (s *store) operationScope(ids []fileID) (string, []any) {
@@ -529,18 +564,18 @@ func (s *store) operation(id string) (*operation, bool, error) {
 	return op, err == nil, err
 }
 
-func (s *store) insertLinkIn(c *sql.Conn, row linkCount) error {
-	_, err := c.ExecContext(context.Background(), `INSERT INTO file_links(object_id,host_dev,host_ino,link_count) VALUES(?,?,?,?)`, row.object, int64(row.id.dev), int64(row.id.ino), row.count)
+func (s *store) insertLinkIn(c *writeConnection, row linkCount) error {
+	_, err := c.exec(`INSERT INTO file_links(object_id,host_dev,host_ino,link_count) VALUES(?,?,?,?)`, row.object, int64(row.id.dev), int64(row.id.ino), row.count)
 	return err
 }
 
-func (s *store) changeLinkIn(c *sql.Conn, row linkCount, count int64) error {
+func (s *store) changeLinkIn(c *writeConnection, row linkCount, count int64) error {
 	var result sql.Result
 	var err error
 	if count == 0 {
-		result, err = c.ExecContext(context.Background(), `DELETE FROM file_links WHERE object_id=? AND link_count=?`, row.object, row.count)
+		result, err = c.exec(`DELETE FROM file_links WHERE object_id=? AND link_count=?`, row.object, row.count)
 	} else {
-		result, err = c.ExecContext(context.Background(), `UPDATE file_links SET link_count=? WHERE object_id=? AND link_count=?`, count, row.object, row.count)
+		result, err = c.exec(`UPDATE file_links SET link_count=? WHERE object_id=? AND link_count=?`, count, row.object, row.count)
 	}
 	if err != nil {
 		return err
@@ -559,7 +594,7 @@ func (s *store) changeLinkIn(c *sql.Conn, row linkCount, count int64) error {
 // FULL checkpoint reports contention; it must never become a fake success.
 func (s *store) sync() error {
 	var busy, frames, checkpointed int
-	if err := s.db.QueryRow(`PRAGMA wal_checkpoint(FULL)`).Scan(&busy, &frames, &checkpointed); err != nil {
+	if err := s.scan(`PRAGMA wal_checkpoint(FULL)`, nil, &busy, &frames, &checkpointed); err != nil {
 		return s.err(err)
 	}
 	if busy != 0 {

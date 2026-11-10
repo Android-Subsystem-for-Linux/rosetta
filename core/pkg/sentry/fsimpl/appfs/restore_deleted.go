@@ -77,7 +77,7 @@ func (d *dentry) restoreDeletedDirectory(ctx context.Context, opts *vfs.Complete
 	// Recreate the directory on the host filesystem. This will be deleted later.
 	parent := d.parent.Load()
 	restoreName, err := d.createForRestore("directory", func() error {
-		_, err := parent.mkdir(ctx, d.name, linux.FileMode(d.inode.mode.Load()), auth.KUID(d.inode.uid.Load()), auth.KGID(d.inode.gid.Load()), false /* createDentry */)
+		_, err := parent.inode.host.mkdir(d.name, linux.FileMode(d.inode.mode.Load()), auth.KUID(d.inode.uid.Load()), auth.KGID(d.inode.gid.Load()), false /* createDentry */)
 		return err
 	})
 	defer restoreName()
@@ -86,7 +86,7 @@ func (d *dentry) restoreDeletedDirectory(ctx context.Context, opts *vfs.Complete
 	}
 	// Restore the directory.
 	if err := d.restoreFile(ctx, opts); err != nil {
-		if err := parent.inode.unlink(ctx, d.name, linux.AT_REMOVEDIR); err != nil {
+		if err := parent.inode.host.file.Unlink(d.name, linux.AT_REMOVEDIR); err != nil {
 			log.Warningf("failed to clean up recreated deleted directory %q: %v", genericDebugPathname(d.inode.fs, d), err)
 		}
 		return fmt.Errorf("failed to restore deleted directory: %w", err)
@@ -104,7 +104,7 @@ func (d *dentry) restoreDeletedRegularFile(ctx context.Context, opts *vfs.Comple
 	var h handle
 	restoreName, err := d.createForRestore("file", func() error {
 		var err error
-		_, h, err = parent.openCreate(ctx, d.name, linux.O_WRONLY, linux.FileMode(d.inode.mode.Load()), auth.KUID(d.inode.uid.Load()), auth.KGID(d.inode.gid.Load()), false /* createDentry */)
+		_, h, err = parent.inode.host.openCreate(d.name, linux.O_WRONLY, linux.FileMode(d.inode.mode.Load()), auth.KUID(d.inode.uid.Load()), auth.KGID(d.inode.gid.Load()), false /* createDentry */)
 		return err
 	})
 	defer restoreName()
@@ -114,7 +114,7 @@ func (d *dentry) restoreDeletedRegularFile(ctx context.Context, opts *vfs.Comple
 	defer h.close(ctx)
 	// In case of errors, clean up the recreated file.
 	unlinkCU := cleanup.Make(func() {
-		if err := parent.inode.unlink(ctx, d.name, 0 /* flags */); err != nil {
+		if err := parent.inode.host.file.Unlink(d.name, 0 /* flags */); err != nil {
 			log.Warningf("failed to clean up recreated deleted file %q: %v", genericDebugPathname(d.inode.fs, d), err)
 		}
 	})

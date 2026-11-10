@@ -94,7 +94,7 @@ Protobuf schema 只在顶层 `proto/` 定义一次,Go、JVM、Rust 都从它生�
 | Worker | [角色与 Factory](../workers/roles.md) · [管理与身份](../workers/management.md) · [生命周期](../workers/lifecycle.md) · [空闲 stub](../workers/executor-pool.md) |
 | 内存 | [动态 memfd 与 JIT arena](../runtime/memory.md) |
 | 内核装配 | [root mount、虚拟 cgroup/NIC、PTY](../runtime/kernel-capabilities.md) |
-| 宿主文件系统 | [统一架构](../storage/filesystem/architecture.md) · [appfs 宿主操作](../storage/filesystem/backend.md) · [所有权与权限](../storage/metadata/overview.md) · [link2symlink](../storage/hardlinks/architecture.md) · [固定桶并发](../storage/hardlinks/locking.md) · [验收](../development/validation.md#宿主文件系统验收) |
+| 宿主文件系统 | [统一架构](../storage/filesystem/architecture.md) · [appfs 宿主操作](../storage/filesystem/implementation.md) · [所有权与权限](../storage/metadata/overview.md) · [link2symlink](../storage/hardlinks/architecture.md) · [固定桶并发](../storage/hardlinks/locking.md) · [验收](../development/validation.md#宿主文件系统验收) |
 | 资源 | [APK assets / embed 与只读 guest 挂载](../runtime/assets.md) |
 | 数据库 | [Room 与表所有权](../storage/database.md) |
 

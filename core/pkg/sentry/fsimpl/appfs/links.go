@@ -3,7 +3,6 @@
 package appfs
 
 import (
-	"database/sql"
 	"os"
 	"path/filepath"
 
@@ -11,7 +10,7 @@ import (
 	"gvisor.dev/gvisor/pkg/hostcompat"
 )
 
-func (f *File) sourceName() (*nameRef, error) {
+func (f *hostFile) sourceName() (*nameRef, error) {
 	for {
 		unlock, err := f.fs.lockFiles(false, f)
 		if err != nil {
@@ -65,13 +64,13 @@ func (f *File) sourceName() (*nameRef, error) {
 	}
 }
 
-func (f *File) linkAttempt(source *File, name string, origin *nameRef) (*File, error, bool) {
+func (f *hostFile) linkAttempt(source *hostFile, name string, origin *nameRef) (*hostFile, error, bool) {
 	dest := nameRef{parent: f, name: name}
 	names := []*nameRef{&dest}
 	if origin != nil {
 		names = append(names, origin)
 	}
-	unlock, err := f.fs.lockNames(true, false, []*File{source}, names...)
+	unlock, err := f.fs.lockNames(true, false, []*hostFile{source}, names...)
 	if err != nil {
 		return nil, err, false
 	}
@@ -123,7 +122,7 @@ func (f *File) linkAttempt(source *File, name string, origin *nameRef) (*File, e
 	return child, err, false
 }
 
-func (f *File) linkAliasLocked(row linkCount, name string) (*File, error) {
+func (f *hostFile) linkAliasLocked(row linkCount, name string) (*hostFile, error) {
 	if row.count >= int64(^uint32(0))-1 {
 		return nil, unix.EMLINK
 	}
@@ -140,14 +139,14 @@ func (f *File) linkAliasLocked(row linkCount, name string) (*File, error) {
 		return nil, op.fail(f.fs, err, f)
 	}
 	f.fs.step("alias-created", op)
-	if err := op.commit(f.fs, false, func(c *sql.Conn) error { return f.fs.store.changeLinkIn(c, row, row.count+1) }); err != nil {
+	if err := op.commit(f.fs, false, func(c *writeConnection) error { return f.fs.store.changeLinkIn(c, row, row.count+1) }); err != nil {
 		return nil, op.fail(f.fs, err, f)
 	}
 	return f.linkResultLocked(name)
 }
 
-func (f *File) linkResultLocked(name string) (*File, error) {
-	var child *File
+func (f *hostFile) linkResultLocked(name string) (*hostFile, error) {
+	var child *hostFile
 	err := f.tryAccessLocked(unix.S_IXUSR, func() error {
 		var err error
 		child, err = f.lookupLocked(name)
@@ -162,7 +161,7 @@ func (f *File) linkResultLocked(name string) (*File, error) {
 // convertLinkLocked moves, rather than copies, the original inode. Only this
 // first conversion changes its host pathname; subsequent names point directly
 // to the fixed backing file and use a single shared count row.
-func (f *File) convertLinkLocked(source *File, origin *nameRef, name string) (*File, error) {
+func (f *hostFile) convertLinkLocked(source *hostFile, origin *nameRef, name string) (*hostFile, error) {
 	parent, oldName := origin.parent, origin.name
 	if origin.file == nil || origin.file.id != source.id || origin.file.alias {
 		return nil, unix.ESTALE
@@ -180,7 +179,7 @@ func (f *File) convertLinkLocked(source *File, origin *nameRef, name string) (*F
 		return nil, err
 	}
 	row := op.row()
-	fail := func(cause error) (*File, error) { return nil, op.fail(f.fs, cause, f, parent, source) }
+	fail := func(cause error) (*hostFile, error) { return nil, op.fail(f.fs, cause, f, parent, source) }
 	err = parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
 		return unix.Renameat2(parent.FD(), oldName, unix.AT_FDCWD, f.fs.body(row), unix.RENAME_NOREPLACE)
 	})
@@ -198,7 +197,7 @@ func (f *File) convertLinkLocked(source *File, origin *nameRef, name string) (*F
 		return fail(err)
 	}
 	f.fs.step("target-alias-created", op)
-	if err := op.commit(f.fs, false, func(c *sql.Conn) error { return f.fs.store.insertLinkIn(c, row) }); err != nil {
+	if err := op.commit(f.fs, false, func(c *writeConnection) error { return f.fs.store.insertLinkIn(c, row) }); err != nil {
 		return fail(err)
 	}
 	return f.linkResultLocked(name)

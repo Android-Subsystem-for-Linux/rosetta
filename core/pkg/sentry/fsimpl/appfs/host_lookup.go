@@ -7,22 +7,23 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/hostcompat"
 )
 
-func (f *File) validName(name string) bool {
+func (f *hostFile) validName(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
 }
 
 // hidden reports the private l2s directory. Mounts never resolve into it and
 // its contents are not directories reachable by name, so only this entry needs
 // hiding.
-func (f *File) hidden(name string) bool {
+func (f *hostFile) hidden(name string) bool {
 	return f.id == f.fs.linkParent && name == filepath.Base(f.fs.linkRoot)
 }
 
 // lookupEntryLocked keeps the actual name pinned separately from an l2s
 // backing inode. That prevents inode-number reuse from defeating revalidation.
-func (f *File) lookupEntryLocked(name string) (*File, *File, error) {
+func (f *hostFile) lookupEntryLocked(name string) (*hostFile, *hostFile, error) {
 	if !f.validName(name) {
 		return nil, nil, unix.EINVAL
 	}
@@ -75,7 +76,7 @@ func (f *File) lookupEntryLocked(name string) (*File, *File, error) {
 	return child, entry, nil
 }
 
-func (f *File) lookupLocked(name string) (*File, error) {
+func (f *hostFile) lookupLocked(name string) (*hostFile, error) {
 	child, entry, err := f.lookupEntryLocked(name)
 	if entry != nil && entry != child {
 		entry.Close()
@@ -87,11 +88,11 @@ func (f *File) lookupLocked(name string) (*File, error) {
 // mutable child attributes: Stat/Open and the other inode operations coordinate
 // that inode before using them. A managed alias stays counted while its parent
 // is locked, so another name operation cannot retire its backing entry.
-func (f *File) Lookup(name string) (*File, error) {
+func (f *hostFile) Lookup(name string) (*hostFile, error) {
 	if !f.validName(name) {
 		return nil, unix.EINVAL
 	}
-	var child *File
+	var child *hostFile
 	err := f.access(false, unix.S_IXUSR, func() error {
 		var err error
 		child, err = f.lookupLocked(name)
@@ -106,5 +107,49 @@ func (f *File) Lookup(name string) (*File, error) {
 	return child, nil
 }
 
-// access tries the normal operation first. Only a denied operation on an
-// App-owned inode with missing owner bits enters the exclusive DAC scope.
+// revalidateChild borrows the cached inode's pinned identity. A matching
+// ordinary name needs one statx under the parent and child leases. Replacement
+// identities are only used to invalidate the VFS cache, never to return attrs.
+func (f *hostFile) revalidateChild(name string, cached *hostFile, stat *unix.Statx_t) error {
+	if f.hidden(name) {
+		return unix.ENOENT
+	}
+	if cached != nil {
+		unlock, err := f.fs.lockFiles(false, f, cached)
+		if err != nil {
+			return err
+		}
+		if cached.alias || cached.fileType == unix.S_IFLNK {
+			err = f.statResolvedChildLocked(name, stat)
+		} else {
+			err = hostcompat.Statx(f.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS|unix.STATX_BTIME, stat)
+			if err == nil && uint32(stat.Mode)&unix.S_IFMT == unix.S_IFLNK {
+				err = f.statResolvedChildLocked(name, stat)
+			}
+		}
+		if err == nil && cached.id == (fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}) {
+			err = cached.applyStatAttributes(stat)
+		}
+		unlock()
+		if err != unix.EACCES && err != unix.EPERM {
+			return err
+		}
+	}
+	// An unpinned child needs its own lease after lookup. Permission adjustment
+	// also keeps its existing exclusive lease and journal after releasing SH.
+	file, err := f.Lookup(name)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	return file.Stat(file.FD(), stat)
+}
+
+func (f *hostFile) statResolvedChildLocked(name string, stat *unix.Statx_t) error {
+	file, err := f.lookupLocked(name)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	return file.rawStat(file.FD(), stat)
+}

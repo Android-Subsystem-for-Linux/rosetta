@@ -183,9 +183,9 @@ func TestBucketLockSubprocess(t *testing.T) {
 	}
 }
 
-func openBucketFilesystem(t testing.TB, dataDir string) *hostFS {
+func openBucketFilesystem(t testing.TB, dataDir string) *hostState {
 	t.Helper()
-	fs, err := openHostFS(dataDir, assets.New())
+	fs, err := openHostState(dataDir, assets.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,6 +495,6 @@ func TestBucketCloseWaitsForActiveLeaseAndClosesDescriptors(t *testing.T) {
 		if err == nil {
 			unlock()
 		}
-		t.Fatalf("closed hostFS accepted a new lease: %v", err)
+		t.Fatalf("closed hostState accepted a new lease: %v", err)
 	}
 }

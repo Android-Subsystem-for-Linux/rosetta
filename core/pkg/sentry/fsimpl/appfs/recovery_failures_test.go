@@ -48,7 +48,7 @@ func TestTemporaryPermissionRecoveryWithAndWithoutNames(t *testing.T) {
 			c.kill(action, operationDAC, "mode-added")
 			var f fixture
 			f.open(t, c.data, c.path)
-			var file *File
+			var file *hostFile
 			if action == "fd-dac" {
 				fd, err := unix.FcntlInt(uintptr(original.FD()), unix.F_DUPFD_CLOEXEC, 0)
 				if err != nil {
@@ -187,9 +187,16 @@ func TestSyncPropagatesNativeAndDatabaseFailures(t *testing.T) {
 	if err := original.Sync(1<<29, false); err != unix.EBADF {
 		t.Fatalf("native sync failure hidden: %v", err)
 	}
-	if err := f.fs.store.db.Close(); err != nil {
+	closed, err := f.fs.store.db.Conn(context.Background())
+	if err != nil {
 		t.Fatal(err)
 	}
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	writer := f.fs.store.writer
+	f.fs.store.writer = &writeConnection{conn: closed}
+	defer func() { f.fs.store.writer = writer }()
 	if err := original.Sync(-1, false); err != unix.EIO {
 		t.Fatalf("metadata sync failure hidden: %v", err)
 	}
@@ -264,9 +271,7 @@ func TestBusyIntentDoesNotStartNativeCreation(t *testing.T) {
 	var f fixture
 	data := t.TempDir()
 	f.open(t, data, t.TempDir())
-	// One pinned metadata reader and one connection with the writer PRAGMA.
-	f.fs.store.db.SetMaxOpenConns(2)
-	if _, err := f.fs.store.db.Exec("PRAGMA busy_timeout=25"); err != nil {
+	if _, err := f.fs.store.writer.exec("PRAGMA busy_timeout=25"); err != nil {
 		t.Fatal(err)
 	}
 	other, err := openStore(filepath.Join(data, "databases", "filesystem.db"), assets.New())
@@ -309,8 +314,6 @@ func TestBusyIntentDoesNotStartNativeCreation(t *testing.T) {
 func TestDatabaseFullPreservesExistingAttributes(t *testing.T) {
 	var f fixture
 	f.open(t, t.TempDir(), t.TempDir())
-	// One pinned metadata reader and one connection with the writer PRAGMA.
-	f.fs.store.db.SetMaxOpenConns(2)
 	if err := f.root.setOwner(42, 43); err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +324,7 @@ func TestDatabaseFullPreservesExistingAttributes(t *testing.T) {
 	if err := f.fs.store.db.QueryRow("PRAGMA page_count").Scan(&pages); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.fs.store.db.Exec(fmt.Sprintf("PRAGMA max_page_count=%d", pages)); err != nil {
+	if _, err := f.fs.store.writer.exec(fmt.Sprintf("PRAGMA max_page_count=%d", pages)); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.root.SetXattr("user.original", strings.Repeat("x", 65536), 0); err != unix.ENOSPC {
@@ -333,7 +336,7 @@ func TestDatabaseFullPreservesExistingAttributes(t *testing.T) {
 	if stat := f.stat(f.root); stat.Uid != 42 || stat.Gid != 43 {
 		t.Fatalf("failed write damaged ownership: %+v", stat)
 	}
-	if _, err := f.fs.store.db.Exec("PRAGMA max_page_count=100000"); err != nil {
+	if _, err := f.fs.store.writer.exec("PRAGMA max_page_count=100000"); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.root.SetXattr("user.original", "replacement", 0); err != nil {
@@ -425,7 +428,7 @@ func TestBirthRecoveryThroughUnsearchableAncestors(t *testing.T) {
 			if stat := f.stat(ancestor); uint32(stat.Mode)&0o7777 != 0 {
 				t.Fatalf("ancestor mode not restored: %#o", stat.Mode)
 			}
-			entries, err := parent.ReadDir()
+			entries, err := f.readDir(parent)
 			if err != nil {
 				t.Fatal(err)
 			}

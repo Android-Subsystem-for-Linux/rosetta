@@ -9,7 +9,6 @@ import (
 	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/refs"
 	"gvisor.dev/gvisor/pkg/sentry/fsutil"
-	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/ktime"
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
@@ -19,52 +18,7 @@ import (
 
 const Name = "appfs"
 
-const (
-	moptCache           = "cache"
-	moptDisableFifoOpen = "disable_fifo_open"
-)
-
-const cacheRemoteRevalidating = "remote_revalidating"
-
-const (
-	defaultMaxCachedDentries  = 1000
-	maxCachedNegativeChildren = 1000
-)
-
-// stringFixedCache is a fixed sized cache, once initialized,
-// its size never changes.
-//
-// +stateify savable
-type stringFixedCache struct {
-	// namesList stores negative names with fifo list.
-	// name stored in namesList only means it used to be negative
-	// at the moment you pushed it to the list.
-	namesList stringList
-	size      uint64
-}
-
-func (cache *stringFixedCache) isInited() bool {
-	return cache.size != 0
-}
-
-func (cache *stringFixedCache) init(size uint64) {
-	elements := make([]stringListElem, size)
-	for i := uint64(0); i < size; i++ {
-		cache.namesList.PushFront(&elements[i])
-	}
-	cache.size = size
-}
-
-// Update will push name to the front of the list,
-// and pop the tail value.
-func (cache *stringFixedCache) add(name string) string {
-	tail := cache.namesList.Back()
-	victimName := tail.str
-	tail.str = name
-	cache.namesList.Remove(tail)
-	cache.namesList.PushFront(tail)
-	return victimName
-}
+const defaultMaxCachedDentries = 1000
 
 // +stateify savable
 type dentryCache struct {
@@ -80,28 +34,13 @@ type dentryCache struct {
 	dentriesLen uint64
 }
 
-// SetDentryCacheSize sets the size of the global appfs dentry cache.
-func SetDentryCacheSize(size int) {
-	if size < 0 {
-		return
-	}
-	if globalDentryCache != nil {
-		log.Warningf("Global dentry cache has already been initialized. Ignoring subsequent attempt.")
-		return
-	}
-	globalDentryCache = &dentryCache{maxCachedDentries: uint64(size)}
-}
-
-// globalDentryCache is a global cache of dentries across all appfs mounts.
-var globalDentryCache *dentryCache
-
 // FilesystemType constructs appfs mounts and owns their shared host state.
 // FilesystemType implements vfs.FilesystemType. The host state is a process
 // resource; a restore opens it again (see WithRestore).
 //
 // +stateify savable
 type FilesystemType struct {
-	backend *hostFS `state:"nosave"`
+	host *hostState `state:"nosave"`
 }
 
 // filesystem implements vfs.FilesystemImpl.
@@ -113,9 +52,6 @@ type filesystem struct {
 	// mf is used to allocate memory that caches regular file contents. mf is
 	// immutable.
 	mf *pgalloc.MemoryFile `state:"nosave"`
-
-	// Immutable options.
-	opts filesystemOptions
 
 	// Host special-file policies are immutable.
 	hostUDS  config.HostUDS
@@ -215,86 +151,6 @@ func (fs *filesystem) getOrCreateInode(inoKey inoKey, dontCache bool, onCacheHit
 	return inode
 }
 
-// +stateify savable
-type filesystemOptions struct {
-	interop InteropMode
-	dfltuid auth.KUID
-	dfltgid auth.KGID
-	dcache  uint64
-
-	// disableFifoOpen rejects opens of host FIFOs when HostFIFO is not "open".
-	disableFifoOpen bool
-}
-
-// InteropMode controls the client's interaction with other remote filesystem
-// users.
-//
-// +stateify savable
-type InteropMode uint32
-
-const (
-	// InteropModeExclusive is appropriate when the filesystem client is the
-	// only user of the remote filesystem.
-	//
-	//	- The client may cache arbitrary filesystem state (file data, metadata,
-	//		filesystem structure, etc.).
-	//
-	//	- Client changes to filesystem state may be sent to the remote
-	//		filesystem asynchronously, except when server permission checks are
-	//		necessary.
-	//
-	//	- File timestamps are based on client clocks. This ensures that users of
-	//		the client observe timestamps that are coherent with their own clocks
-	//		and consistent with Linux's semantics (in particular, it is not always
-	//		possible for clients to set arbitrary atimes and mtimes depending on the
-	//		remote filesystem implementation, and never possible for clients to set
-	//		arbitrary ctimes.)
-	InteropModeExclusive InteropMode = iota
-
-	// InteropModeWritethrough is appropriate when there are read-only users of
-	// the remote filesystem that expect to observe changes made by the
-	// filesystem client.
-	//
-	//	- The client may cache arbitrary filesystem state.
-	//
-	//	- Client changes to filesystem state must be sent to the remote
-	//		filesystem synchronously.
-	//
-	//	- File timestamps are based on client clocks. As a corollary, access
-	//		timestamp changes from other remote filesystem users will not be visible
-	//		to the client.
-	InteropModeWritethrough
-
-	// InteropModeShared is appropriate when there are users of the remote
-	// filesystem that may mutate its state other than the client.
-	//
-	//	- The client must verify ("revalidate") cached filesystem state before
-	//		using it.
-	//
-	//	- Client changes to filesystem state must be sent to the remote
-	//		filesystem synchronously.
-	//
-	//	- File timestamps are based on server clocks. This is necessary to
-	//		ensure that timestamp changes are synchronized between remote filesystem
-	//		users.
-	//
-	// Note that the correctness of InteropModeShared depends on the server
-	// correctly implementing 9P fids (i.e. each fid immutably represents a
-	// single filesystem object), even in the presence of remote filesystem
-	// mutations from other users. If this is violated, the behavior of the
-	// client is undefined.
-	InteropModeShared
-)
-
-// defaultGuestUID and defaultGuestGID (from Linux's fs/9p/v9fs.h) are the default
-// UIDs and GIDs used for files that do not provide a specific owner or group
-// respectively.
-const (
-	// uint32(-2) doesn't work in Go.
-	defaultGuestUID = auth.KUID(4294967294)
-	defaultGuestGID = auth.KGID(4294967294)
-)
-
 // Release implements vfs.FilesystemImpl.Release.
 func (fs *filesystem) Release(ctx context.Context) {
 	fs.released.Store(1)
@@ -306,7 +162,7 @@ func (fs *filesystem) Release(ctx context.Context) {
 		d.inode.handleMu.Lock()
 		d.inode.dataMu.Lock()
 		if d.inode.isWriteHandleOk() {
-			// Write dirty cached data to the remote file.
+			// Write dirty mapping data to the host file.
 			h := d.inode.writeHandle()
 			if err := fsutil.SyncDirtyAll(ctx, &d.inode.cache, &d.inode.dirty, d.inode.size.Load(), mf, h.writeFromBlocksAt); err != nil {
 				log.Warningf("appfs.filesystem.Release: failed to flush dentry: %v", err)

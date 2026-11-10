@@ -7,16 +7,11 @@ import (
 
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/hostarch"
-	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/sentry/fsutil"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/usage"
 )
-
-func (fs *filesystem) mayCachePagesInMemoryFile() bool {
-	return false
-}
 
 // AddMapping implements memmap.Mappable.AddMapping.
 func (d *dentry) AddMapping(ctx context.Context, ms memmap.MappingSpace, ar hostarch.AddrRange, offset uint64, writable bool) error {
@@ -25,15 +20,8 @@ func (d *dentry) AddMapping(ctx context.Context, ms memmap.MappingSpace, ar host
 	d.inode.mmapFile.AddMapping(ar, offset)
 	d.inode.mapsMu.Lock()
 	defer d.inode.mapsMu.Unlock()
-	mapped := d.inode.mappings.AddMapping(ms, ar, offset, writable)
-	if d.inode.fs.mayCachePagesInMemoryFile() {
-		// d.Evict() will refuse to evict memory-mapped pages, so tell the
-		// MemoryFile to not bother trying.
-		mf := d.inode.fs.mf
-		for _, r := range mapped {
-			mf.MarkUnevictable(d.inode, pgalloc.EvictableRange{Start: r.Start, End: r.End})
-		}
-	}
+	d.inode.mappings.AddMapping(ms, ar, offset, writable)
+
 	return nil
 }
 
@@ -42,21 +30,8 @@ func (d *dentry) RemoveMapping(ctx context.Context, ms memmap.MappingSpace, ar h
 	d.inode.mmapFile.RemoveMapping(ar, offset)
 	d.inode.mapsMu.Lock()
 	defer d.inode.mapsMu.Unlock()
-	unmapped := d.inode.mappings.RemoveMapping(ms, ar, offset, writable)
-	if d.inode.fs.mayCachePagesInMemoryFile() {
-		// Pages that are no longer referenced by any application memory
-		// mappings are now considered unused; allow MemoryFile to evict them
-		// when necessary.
-		mf := d.inode.fs.mf
-		d.inode.dataMu.Lock()
-		defer d.inode.dataMu.Unlock()
-		for _, r := range unmapped {
-			// Since these pages are no longer mapped, they are no longer
-			// concurrently dirtyable by a writable memory mapping.
-			d.inode.dirty.AllowClean(r)
-			mf.MarkEvictable(d.inode, pgalloc.EvictableRange{Start: r.Start, End: r.End})
-		}
-	}
+	d.inode.mappings.RemoveMapping(ms, ar, offset, writable)
+
 }
 
 // CopyMapping implements memmap.Mappable.CopyMapping.
@@ -165,8 +140,8 @@ func (d *dentry) InvalidateUnsavable(ctx context.Context) error {
 	defer d.inode.mapsMu.Unlock()
 	d.inode.mappings.InvalidateAll(memmap.InvalidateOpts{})
 
-	// Write the cache's contents back to the remote file so that if we have a
-	// host fd after restore, the remote file's contents are coherent.
+	// Write the cache's contents back to the host file so that if we have a
+	// host fd after restore, the host file's contents are coherent.
 	mf := d.inode.fs.mf
 	d.inode.handleMu.RLock()
 	defer d.inode.handleMu.RUnlock()
@@ -184,30 +159,4 @@ func (d *dentry) InvalidateUnsavable(ctx context.Context) error {
 	d.inode.dirty.RemoveAllAndAccount()
 
 	return nil
-}
-
-// Evict implements pgalloc.EvictableMemoryUser.Evict.
-func (i *inode) Evict(ctx context.Context, er pgalloc.EvictableRange) {
-	mr := memmap.MappableRange{Start: er.Start, End: er.End}
-	mf := i.fs.mf
-	i.mapsMu.Lock()
-	defer i.mapsMu.Unlock()
-	i.handleMu.RLock()
-	defer i.handleMu.RUnlock()
-	h := i.writeHandle()
-	i.dataMu.Lock()
-	defer i.dataMu.Unlock()
-
-	// Only allow pages that are no longer memory-mapped to be evicted.
-	for mgap := i.mappings.LowerBoundGap(mr.Start); mgap.Ok() && mgap.Start() < mr.End; mgap = mgap.NextGap() {
-		mgapMR := mgap.Range().Intersect(mr)
-		if mgapMR.Length() == 0 {
-			continue
-		}
-		if err := fsutil.SyncDirty(ctx, mgapMR, &i.cache, &i.dirty, i.size.Load(), mf, h.writeFromBlocksAt); err != nil {
-			log.Warningf("Failed to writeback cached data %v: %v", mgapMR, err)
-		}
-		i.cache.Drop(mgapMR, mf)
-		i.dirty.KeepClean(mgapMR)
-	}
 }

@@ -118,17 +118,12 @@ func (fs *filesystem) unlinkAt(ctx context.Context, rp *vfs.ResolvingPath, dir b
 		if child != nil {
 			// child must be an empty directory.
 			if child.syntheticChildren != 0 { // +checklocksforce: child.childrenMu is held if child != nil.
-				// This is definitely not an empty directory, irrespective of
-				// fs.opts.interop.
 				vfsObj.AbortDeleteDentry(&child.vfsd) // +checklocksforce: PrepareDeleteDentry called if child != nil.
 				return linuxerr.ENOTEMPTY
 			}
-			// If InteropModeShared is in effect and the first call to
-			// PrepareDeleteDentry above succeeded, then child wasn't
-			// revalidated (so we can't expect its file type to be correct) and
-			// individually revalidating its children (to confirm that they
-			// still exist) would be a waste of time.
-			if child.inode.cachedMetadataAuthoritative() {
+			// Native unlink checks the host directory. Synthetic directories
+			// have no host namespace, so their children are checked here.
+			if child.inode.isSynthetic() {
 				if !child.isDir() {
 					vfsObj.AbortDeleteDentry(&child.vfsd) // +checklocksforce: see above.
 					return linuxerr.ENOTDIR
@@ -160,7 +155,7 @@ func (fs *filesystem) unlinkAt(ctx context.Context, rp *vfs.ResolvingPath, dir b
 			return linuxerr.ENOENT
 		}
 	} else if child == nil || !child.inode.isSynthetic() {
-		if err := parent.inode.unlink(ctx, name, flags); err != nil {
+		if err := parent.inode.host.file.Unlink(name, flags); err != nil {
 			if child != nil {
 				vfsObj.AbortDeleteDentry(&child.vfsd) // +checklocksforce: see above.
 			}
@@ -209,8 +204,8 @@ func (fs *filesystem) unlinkAt(ctx context.Context, rp *vfs.ResolvingPath, dir b
 	if dir {
 		parent.inode.watches.Notify(nctx, name, linux.IN_DELETE|linux.IN_ISDIR, 0, vfs.InodeEvent, true /* unlinked */)
 	}
-	parent.cacheNegativeLookupLocked(name)
-	if parent.inode.cachedMetadataAuthoritative() {
+	delete(parent.children, name)
+	if parent.inode.isSynthetic() {
 		parent.clearDirentsLocked()
 		parent.touchCMtime()
 		if dir {
@@ -250,11 +245,6 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 	if opts.Flags&(linux.RENAME_EXCHANGE|linux.RENAME_NOREPLACE) == linux.RENAME_EXCHANGE|linux.RENAME_NOREPLACE {
 		return linuxerr.EINVAL
 	}
-	if fs.opts.interop == InteropModeShared && opts.Flags&linux.RENAME_NOREPLACE != 0 {
-		// Requires 9P support to synchronize with other remote filesystem
-		// users.
-		return linuxerr.EINVAL
-	}
 	exchange := opts.Flags&linux.RENAME_EXCHANGE != 0
 
 	newName := rp.Component()
@@ -264,7 +254,7 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 		}
 		return linuxerr.EBUSY
 	}
-	if len(newName) > MaxFilenameLen {
+	if newParent.inode.isSynthetic() && len(newName) > linux.NAME_MAX {
 		return linuxerr.ENAMETOOLONG
 	}
 	mnt := rp.Mount()
@@ -277,7 +267,7 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 	defer mnt.EndWrite()
 
 	oldParent := oldParentVD.Dentry().Impl().(*dentry)
-	if !oldParent.inode.cachedMetadataAuthoritative() {
+	if !oldParent.inode.isSynthetic() {
 		if err := oldParent.inode.updateMetadata(ctx); err != nil {
 			return err
 		}
@@ -392,9 +382,9 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 		return err
 	}
 
-	// Update the remote filesystem.
+	// Update the host namespace.
 	if !renamed.inode.isSynthetic() {
-		if err := oldParent.inode.rename(ctx, oldName, newParent, newName, opts.Flags); err != nil {
+		if err := oldParent.inode.host.file.Rename(oldName, newParent.inode.host.file, newName, opts.Flags); err != nil {
 			vfsObj.AbortRenameDentry(&handle, &renamed.vfsd, replacedVFSD)
 			return err
 		}
@@ -405,7 +395,7 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 		if replaced.isDir() {
 			flags = linux.AT_REMOVEDIR
 		}
-		if err := newParent.inode.unlink(ctx, newName, flags); err != nil {
+		if err := newParent.inode.host.file.Unlink(newName, flags); err != nil {
 			vfsObj.AbortRenameDentry(&handle, &renamed.vfsd, replacedVFSD)
 			return err
 		}
@@ -440,35 +430,35 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 		vfsObj.CommitRenameExchangeDentry(&handle, &renamed.vfsd, replacedVFSD)
 
 		// Update metadata.
-		if renamed.inode.cachedMetadataAuthoritative() {
+		if renamed.inode.isSynthetic() {
 			renamed.touchCtime()
 		}
-		if replaced.inode.cachedMetadataAuthoritative() {
+		if replaced.inode.isSynthetic() {
 			replaced.touchCtime()
 		}
-		if oldParent.inode.cachedMetadataAuthoritative() {
+		if oldParent.inode.isSynthetic() {
 			oldParent.clearDirentsLocked()
 			oldParent.touchCMtime()
 		}
 		if oldParent != newParent {
-			if newParent.inode.cachedMetadataAuthoritative() {
+			if newParent.inode.isSynthetic() {
 				newParent.clearDirentsLocked()
 				newParent.touchCMtime()
 			}
 			// If exactly one of the exchanged files is a directory, its ".."
 			// entry moves from one parent directory to the other.
 			if renamed.isDir() && !replaced.isDir() {
-				if oldParent.inode.cachedMetadataAuthoritative() {
+				if oldParent.inode.isSynthetic() {
 					oldParent.decLinks()
 				}
-				if newParent.inode.cachedMetadataAuthoritative() {
+				if newParent.inode.isSynthetic() {
 					newParent.incLinks()
 				}
 			} else if !renamed.isDir() && replaced.isDir() {
-				if newParent.inode.cachedMetadataAuthoritative() {
+				if newParent.inode.isSynthetic() {
 					newParent.decLinks()
 				}
-				if oldParent.inode.cachedMetadataAuthoritative() {
+				if oldParent.inode.isSynthetic() {
 					oldParent.incLinks()
 				}
 			}
@@ -495,7 +485,7 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 		// Remove the replaced entry from its parent's cache.
 		delete(newParent.children, newName)
 	}
-	oldParent.cacheNegativeLookupLocked(oldName) // +checklocksforce: oldParent.childrenMu is held if oldParent != newParent.
+	delete(oldParent.children, oldName) // +checklocksforce: oldParent.childrenMu is held if oldParent != newParent.
 	if renamed.inode.isSynthetic() {
 		oldParent.syntheticChildren--
 		newParent.syntheticChildren++
@@ -511,17 +501,17 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 	toDecRef = vfsObj.CommitRenameReplaceDentry(ctx, &handle, &renamed.vfsd, replacedVFSD)
 
 	// Update metadata.
-	if renamed.inode.cachedMetadataAuthoritative() {
+	if renamed.inode.isSynthetic() {
 		renamed.touchCtime()
 	}
-	if oldParent.inode.cachedMetadataAuthoritative() {
+	if oldParent.inode.isSynthetic() {
 		oldParent.clearDirentsLocked()
 		oldParent.touchCMtime()
 		if renamed.isDir() {
 			oldParent.decLinks()
 		}
 	}
-	if newParent.inode.cachedMetadataAuthoritative() {
+	if newParent.inode.isSynthetic() {
 		newParent.clearDirentsLocked()
 		newParent.touchCMtime()
 		if renamed.isDir() && (replaced == nil || !replaced.isDir()) {

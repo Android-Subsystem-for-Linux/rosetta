@@ -1,6 +1,6 @@
 # hostcompat:Android / Linux 宿主兼容
 
-[文档目录](../README.md) · [gVisor 分支](fork.md) · [appfs 宿主操作](../storage/filesystem/backend.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [gVisor 分支](fork.md) · [appfs 宿主操作](../storage/filesystem/implementation.md) · [术语表](../guide/glossary.md)
 
 **gVisor 树内以 `pkg/hostcompat` 统一宿主兼容。上层调用同名 API，平台许可、内核能力和参数范围留在包内；Android 与 Linux 共用经过确认的回退实现。**
 

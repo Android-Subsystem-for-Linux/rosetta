@@ -17,6 +17,7 @@
 package appfs
 
 import (
+	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/sync"
@@ -36,7 +37,7 @@ func (errRevalidationStepDone) Error() string {
 	return "stop revalidation"
 }
 
-// revalidatePath checks cached dentries for external modification. File
+// revalidatePath checks cached dentries for external modification. hostFile
 // attributes are refreshed and cache is invalidated in case the dentry has been
 // deleted, or a new file/directory created in its place.
 //
@@ -47,11 +48,6 @@ func (errRevalidationStepDone) Error() string {
 // Preconditions:
 //   - fs.renameMu must be locked.
 func (fs *filesystem) revalidatePath(ctx context.Context, rpOrig resolvingPath, start *dentry, ds **[]*dentry) error {
-	// Revalidation is done even if start is synthetic in case the path is
-	// something like: ../non_synthetic_file.
-	if fs.opts.interop != InteropModeShared {
-		return nil
-	}
 
 	// Copy resolving path to walk the path for revalidation.
 	rp := rpOrig.copy()
@@ -66,10 +62,8 @@ func (fs *filesystem) revalidatePath(ctx context.Context, rpOrig resolvingPath, 
 //   - fs.renameMu must be locked.
 //   - parent must have up to date metadata.
 func (fs *filesystem) revalidateOne(ctx context.Context, vfsObj *vfs.VirtualFilesystem, parent *dentry, name string, ds **[]*dentry) error {
-	// Skip revalidation for interop mode different than InteropModeShared or
-	// if the parent is synthetic (child must be synthetic too, but it cannot be
-	// replaced without first replacing the parent).
-	if parent.inode.cachedMetadataAuthoritative() {
+	// Synthetic children cannot be replaced without replacing their parent.
+	if parent.inode.isSynthetic() {
 		return nil
 	}
 
@@ -82,19 +76,16 @@ func (fs *filesystem) revalidateOne(ctx context.Context, vfsObj *vfs.VirtualFile
 
 	state := makeRevalidateState(parent, false /* refreshStart */)
 	defer state.release()
-	// Note that child can not be nil, because we don't cache negative entries
-	// when InteropModeShared is in effect.
 	state.add(child)
 	return state.doRevalidation(ctx, vfsObj, ds)
 }
 
 // revalidate revalidates path components in rp until done returns true, or
-// until a mount point or symlink is reached. It may send multiple MultiGetAttr
-// calls to appfs to handle ".." in the path.
+// until a mount point or symlink is reached. Traversing ".." releases the
+// collected inode locks before starting from the parent.
 //
 // Preconditions:
 //   - fs.renameMu must be locked.
-//   - InteropModeShared is in effect.
 func (fs *filesystem) revalidate(ctx context.Context, rp resolvingPath, start *dentry, ds **[]*dentry) error {
 	state := makeRevalidateState(start, true /* refreshStart */)
 	defer state.release()
@@ -144,7 +135,6 @@ done:
 // Preconditions:
 //   - fs.renameMu must be locked.
 //   - !rp.Done().
-//   - InteropModeShared is in effect (assumes no negative dentries).
 func (fs *filesystem) revalidateStep(ctx context.Context, rp resolvingPath, d *dentry, state *revalidateState) (*dentry, error) {
 	switch name := rp.Component(); name {
 	case ".":
@@ -161,7 +151,7 @@ func (fs *filesystem) revalidateStep(ctx context.Context, rp resolvingPath, d *d
 			return d, errPartialRevalidation{}
 		}
 		// We must assume that d.parent is correct, because if d has been moved
-		// elsewhere in the remote filesystem so that its parent has changed,
+		// elsewhere on the host so that its parent has changed,
 		// we have no way of determining its new parent's location in the
 		// filesystem.
 		//
@@ -182,8 +172,6 @@ func (fs *filesystem) revalidateStep(ctx context.Context, rp resolvingPath, d *d
 			return nil, errRevalidationStepDone{}
 		}
 
-		// Note that child can not be nil, because we don't cache negative entries
-		// when InteropModeShared is in effect.
 		state.add(child)
 
 		// Symlink must be resolved before continuing with revalidation.
@@ -312,10 +300,6 @@ type revalidateState struct {
 	// be refreshed.
 	refreshStart bool
 
-	// names holds the path components being revalidated. Reusing the slice
-	// avoids repeated allocations while walking the dentry chain.
-	names []string
-
 	// dentries is the list of dentries that need to be revalidated. The first
 	// dentry is a child of start and each successive dentry is a child of the
 	// previous.
@@ -349,6 +333,55 @@ func (r *revalidateState) add(d *dentry) {
 func (r *revalidateState) reset(start *dentry, refreshStart bool) {
 	r.start = start
 	r.refreshStart = refreshStart
-	r.names = r.names[:0]
 	r.dentries = r.dentries[:0]
+}
+
+// Precondition: fs.renameMu is locked.
+func (r *revalidateState) doRevalidation(ctx context.Context, vfsObj *vfs.VirtualFilesystem, ds **[]*dentry) error {
+	if r.start.inode.isSynthetic() {
+		return nil
+	}
+	start := r.start.inode.host
+	if r.refreshStart {
+		if err := start.updateMetadata(ctx); err != nil {
+			return err
+		}
+	}
+
+	parent := start
+	for _, d := range r.dentries {
+		var stat unix.Statx_t
+		// Lock metadata *before* getting attributes for d.
+		d.inode.metadataMu.Lock()
+		err := parent.file.revalidateChild(d.name, d.inode.hostFile(), &stat)
+		if err != nil && err != unix.ENOENT {
+			d.inode.metadataMu.Unlock()
+			return err
+		}
+		found := err == nil
+
+		// Note that synthetic dentries will always fail this comparison check.
+		if !found ||
+			d.inode.inoKey != inoKeyFromUnixStatx(&stat) ||
+			uint32(stat.Mode)&unix.S_IFMT != d.inode.fileType() {
+			d.inode.metadataMu.Unlock()
+			if !found && d.inode.isSynthetic() {
+				// We have a synthetic file, and no host file has arisen to replace
+				// it.
+				return nil
+			}
+			// The file at this path has changed or no longer exists. Mark the
+			// dentry invalidated.
+			d.invalidate(ctx, vfsObj, ds)
+			return nil
+		}
+
+		// The file at this path hasn't changed. Just update cached metadata.
+		d.inode.host.updateMetadataFromStatxLocked(&stat) // +checklocksforce: i.metadataMu is locked above.
+		d.inode.metadataMu.Unlock()
+
+		// Advance parent.
+		parent = d.inode.host
+	}
+	return nil
 }

@@ -3,8 +3,6 @@
 package appfs
 
 import (
-	"io"
-
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
@@ -49,89 +47,31 @@ func newRegularFileFD(mnt *vfs.Mount, d *dentry, flags uint32, creds *auth.Crede
 func (fd *regularFileFD) Release(context.Context) {
 }
 
-// OnClose implements vfs.FileDescriptionImpl.OnClose.
-func (fd *regularFileFD) OnClose(ctx context.Context) error {
-	if !fd.vfsfd.IsWritable() {
-		return nil
-	}
-	i := fd.dentry().inode
-	if i.fs.opts.interop == InteropModeExclusive {
-		// d may have dirty pages that we won't write back now (and wouldn't
-		// have in VFS1), making a flushf RPC ineffective. If this is the case,
-		// skip the flushf.
-		//
-		// Note that it's also possible to have dirty pages under other interop
-		// modes if a private cache is in effect; we conservatively assume that
-		// applications have some way of tolerating this and still want the
-		// flushf.
-		i.dataMu.RLock()
-		haveDirtyPages := !i.dirty.IsEmpty()
-		i.dataMu.RUnlock()
-		if haveDirtyPages {
-			return nil
-		}
-	}
-	return i.flush(ctx)
-}
-
 // Allocate implements vfs.FileDescriptionImpl.Allocate.
 func (fd *regularFileFD) Allocate(ctx context.Context, mode, offset, length uint64) error {
 	d := fd.dentry()
 	return d.doAllocate(ctx, offset, length, func() error {
-		return d.inode.allocate(ctx, mode, offset, length)
+		return d.inode.allocate(mode, offset, length)
 	})
 }
 
 // PRead implements vfs.FileDescriptionImpl.PRead.
 func (fd *regularFileFD) PRead(ctx context.Context, dst usermem.IOSequence, offset int64, opts vfs.ReadOptions) (int64, error) {
-	d := fd.dentry()
-
 	if offset < 0 {
 		return 0, linuxerr.EINVAL
 	}
-
-	// Check that flags are supported.
-	//
-	// TODO(gvisor.dev/issue/2601): Support select preadv2 flags.
 	if opts.Flags&^linux.RWF_HIPRI != 0 {
 		return 0, linuxerr.EOPNOTSUPP
 	}
-
-	// Check for reading at EOF before calling into MM (but not under
-	// InteropModeShared, which makes d.inode.size unreliable).
-	if d.inode.cachedMetadataAuthoritative() && uint64(offset) >= d.inode.size.Load() {
-		return 0, io.EOF
-	}
-
-	var (
-		n       int64
-		readErr error
-	)
+	d := fd.dentry()
 	if fd.vfsfd.StatusFlags()&linux.O_DIRECT != 0 {
-		// Write dirty cached pages that will be touched by the read back to
-		// the remote file.
 		if err := d.writeback(ctx, offset, dst.NumBytes()); err != nil {
 			return 0, err
 		}
-		rw := getDentryReadWriter(ctx, d, offset)
-		// Require the read to go to the remote file.
-		rw.direct = true
-		n, readErr = dst.CopyOutFrom(ctx, rw)
-		putDentryReadWriter(rw)
-		if d.inode.fs.opts.interop != InteropModeShared {
-			// Compare Linux's mm/filemap.c:do_generic_file_read() => file_accessed().
-			d.touchAtimeLocked(fd.vfsfd.Mount())
-		}
-	} else {
-		rw := getDentryReadWriter(ctx, d, offset)
-		n, readErr = dst.CopyOutFrom(ctx, rw)
-		putDentryReadWriter(rw)
-		if d.inode.fs.opts.interop != InteropModeShared {
-			// Compare Linux's mm/filemap.c:do_generic_file_read() => file_accessed().
-			d.touchAtime(fd.vfsfd.Mount())
-		}
 	}
-	return n, readErr
+	rw := getDentryReadWriter(ctx, d, offset)
+	defer putDentryReadWriter(rw)
+	return dst.CopyOutFrom(ctx, rw)
 }
 
 // Read implements vfs.FileDescriptionImpl.Read.
@@ -155,31 +95,19 @@ func (fd *regularFileFD) pwrite(ctx context.Context, src usermem.IOSequence, off
 	if offset < 0 {
 		return 0, offset, linuxerr.EINVAL
 	}
-
-	// Check that flags are supported.
-	//
-	// TODO(gvisor.dev/issue/2601): Support select pwritev2 flags.
 	if opts.Flags&^linux.RWF_HIPRI != 0 {
 		return 0, offset, linuxerr.EOPNOTSUPP
 	}
-
 	d := fd.dentry()
-
 	d.inode.metadataMu.Lock()
 	defer d.inode.metadataMu.Unlock()
-
-	// If the fd was opened with O_APPEND, make sure the file size is updated.
-	// There is a possible race here if size is modified externally after
-	// metadata cache is updated.
-	if fd.vfsfd.StatusFlags()&linux.O_APPEND != 0 && !d.inode.cachedMetadataAuthoritative() {
+	flags := fd.vfsfd.StatusFlags()
+	// As in Gofer Shared mode, the inode lock serializes local appenders.
+	// External writers can still change EOF between this stat and the write.
+	if flags&linux.O_APPEND != 0 {
 		if err := d.refreshSizeLocked(ctx); err != nil {
 			return 0, offset, err
 		}
-	}
-
-	// Set offset to file size if the fd was opened with O_APPEND.
-	if fd.vfsfd.StatusFlags()&linux.O_APPEND != 0 {
-		// Holding d.inode.metadataMu is sufficient for reading d.inode.size.
 		offset = int64(d.inode.size.RacyLoad())
 	}
 	limit, err := vfs.CheckLimit(ctx, offset, src.NumBytes())
@@ -187,75 +115,55 @@ func (fd *regularFileFD) pwrite(ctx context.Context, src usermem.IOSequence, off
 		return 0, offset, err
 	}
 	src = src.TakeFirst64(limit)
-
 	if src.NumBytes() > 0 {
-		if err := d.inode.dropHostCapability(); err != nil {
+		if err := d.inode.host.file.DropCapability(); err != nil {
 			return 0, offset, err
 		}
 	}
-
-	if d.inode.fs.opts.interop != InteropModeShared {
-		// Compare Linux's mm/filemap.c:__generic_file_write_iter() =>
-		// file_update_time(). This is d.touchCMtime(), but without locking
-		// d.inode.metadataMu (recursively).
-		d.touchCMtimeLocked()
-	}
-
-	rw := getDentryReadWriter(ctx, d, offset)
-	defer putDentryReadWriter(rw)
-
-	if fd.vfsfd.StatusFlags()&linux.O_DIRECT != 0 {
+	if flags&linux.O_DIRECT != 0 {
 		if err := fd.writeCache(ctx, d, offset, src); err != nil {
 			return 0, offset, err
 		}
-
-		// Require the write to go to the remote file.
-		rw.direct = true
 	}
-
+	rw := getDentryReadWriter(ctx, d, offset)
+	defer putDentryReadWriter(rw)
 	n, err := src.CopyInTo(ctx, rw)
 	if err != nil {
 		return n, offset + n, err
 	}
-	if n > 0 && fd.vfsfd.StatusFlags()&(linux.O_DSYNC|linux.O_SYNC) != 0 {
-		// Note that if any of the following fail, then we can't guarantee that
-		// any data was actually written with the semantics of O_DSYNC or
-		// O_SYNC, so we return zero bytes written. Compare Linux's
-		// mm/filemap.c:generic_file_write_iter() =>
-		// include/linux/fs.h:generic_write_sync().
-		//
-		// Write dirty cached pages touched by the write back to the remote
-		// file.
-		if err := d.writeback(ctx, offset, src.NumBytes()); err != nil {
-			return 0, offset, err
-		}
-		// Request the remote filesystem to sync the remote file.
-		statusFlags := fd.vfsfd.StatusFlags()
-		dataOnly := (statusFlags&linux.O_SYNC) == 0 && (statusFlags&linux.O_DSYNC) != 0
-		if err := d.syncRemoteFile(ctx, dataOnly); err != nil {
-			return 0, offset, err
-		}
+	if err := fd.finishWrite(ctx, flags, offset, n); err != nil {
+		return 0, offset, err
 	}
-
-	// As with Linux, writing clears the setuid and setgid bits.
-	if n > 0 {
-		oldMode := d.inode.mode.Load()
-		// If setuid or setgid were set, update d.inode.mode and propagate
-		// changes to the host.
-		if newMode := vfs.ClearSUIDAndSGID(oldMode); newMode != oldMode {
-			if err := d.chmod(ctx, uint16(newMode)); err != nil {
-				return 0, offset, err
-			}
-			d.inode.mode.Store(newMode)
-		}
-	}
-
 	return n, offset + n, nil
+}
+
+// Precondition: fd.dentry().inode.metadataMu is locked.
+func (fd *regularFileFD) finishWrite(ctx context.Context, flags uint32, offset, length int64) error {
+	if length == 0 {
+		return nil
+	}
+	d := fd.dentry()
+	if flags&(linux.O_DSYNC|linux.O_SYNC) != 0 {
+		if err := d.writeback(ctx, offset, length); err != nil {
+			return err
+		}
+		if err := d.syncHostFile(ctx, flags&linux.O_SYNC != linux.O_SYNC); err != nil {
+			return err
+		}
+	}
+	if mode := d.inode.mode.Load(); vfs.ClearSUIDAndSGID(mode) != mode {
+		actual, err := d.inode.host.file.clearModePrivileges()
+		if err != nil {
+			return err
+		}
+		d.inode.mode.Store(actual)
+	}
+	return nil
 }
 
 func (fd *regularFileFD) writeCache(ctx context.Context, d *dentry, offset int64, src usermem.IOSequence) error {
 	// Write dirty cached pages that will be touched by the write back to
-	// the remote file.
+	// the host file.
 	if err := d.writeback(ctx, offset, src.NumBytes()); err != nil {
 		return err
 	}
@@ -317,7 +225,7 @@ func regularFileSeekLocked(ctx context.Context, d *dentry, fdOffset, offset int6
 		offset += fdOffset
 	case linux.SEEK_END, linux.SEEK_DATA, linux.SEEK_HOLE:
 		// Ensure file size is up to date.
-		if !d.inode.cachedMetadataAuthoritative() {
+		if !d.inode.isSynthetic() {
 			if err := d.inode.updateMetadata(ctx); err != nil {
 				return 0, err
 			}

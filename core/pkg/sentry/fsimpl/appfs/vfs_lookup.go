@@ -13,13 +13,8 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
-const MaxFilenameLen = (1 << 16) - 1
-
-// dentrySlicePool is a pool of *[]*dentry used to store dentries for which
-// dentry.checkCachingLocked() must be called. The pool holds pointers to
-// slices because Go lacks generics, so sync.Pool operates on any, so
-// every call to (what should be) sync.Pool<[]*dentry>.Put() allocates a copy
-// of the slice header on the heap.
+// dentrySlicePool keeps slice headers on the heap so reuse does not allocate
+// a new interface-boxed header on every path walk.
 var dentrySlicePool = sync.Pool{
 	New: func() any {
 		ds := make([]*dentry, 0, 4) // arbitrary non-zero initial capacity
@@ -100,7 +95,7 @@ func (fs *filesystem) renameMuUnlockAndCheckCaching(ctx context.Context, ds **[]
 //   - fs.renameMu must be locked.
 //   - d.opMu must be locked for reading.
 //   - !rp.Done().
-//   - If !d.inode.cachedMetadataAuthoritative(), then d and all children that are
+//   - If !d.inode.isSynthetic(), then d and all children that are
 //     part of rp must have been revalidated.
 //
 // +checklocksread:d.opMu
@@ -138,7 +133,7 @@ func (fs *filesystem) stepLocked(ctx context.Context, rp resolvingPath, d *dentr
 		return nil, false, err
 	}
 	if child.inode.isSymlink() && mayFollowSymlinks && rp.ShouldFollowSymlink() {
-		target, err := child.readlink(ctx, rp.Mount())
+		target, err := child.inode.host.file.Readlink()
 		if err != nil {
 			return nil, false, err
 		}
@@ -166,14 +161,14 @@ func (fs *filesystem) getChildLocked(ctx context.Context, parent *dentry, name s
 	}
 	// We don't need to check for race here because parent.opMu is held for
 	// writing.
-	return fs.getRemoteChildLocked(ctx, parent, name, false /* checkForRace */, ds)
+	return fs.loadChildLocked(ctx, parent, name, false /* checkForRace */, ds)
 }
 
-// getRemoteChildLocked is similar to getChildLocked, with the additional
+// loadChildLocked is similar to getChildLocked, with the additional
 // precondition that the child identified by name does not exist in cache.
 //
 // If checkForRace argument is true, then this method will check to see if the
-// call has raced with another getRemoteChild call, and will handle the race if
+// call has raced with another host lookup, and will handle the race if
 // so.
 //
 // Preconditions:
@@ -183,14 +178,14 @@ func (fs *filesystem) getChildLocked(ctx context.Context, parent *dentry, name s
 // Postcondition: The returned dentry is already cached appropriately.
 //
 // +checklocksread:parent.opMu
-func (fs *filesystem) getRemoteChildLocked(ctx context.Context, parent *dentry, name string, checkForRace bool, ds **[]*dentry) (*dentry, error) {
-	child, err := parent.getRemoteChild(ctx, name)
+func (fs *filesystem) loadChildLocked(ctx context.Context, parent *dentry, name string, checkForRace bool, ds **[]*dentry) (*dentry, error) {
+	child, err := parent.inode.host.getHostChild(name)
 	// Cache the result appropriately in the dentry tree.
 	if err != nil {
 		if linuxerr.Equals(linuxerr.ENOENT, err) {
 			parent.childrenMu.Lock()
 			defer parent.childrenMu.Unlock()
-			parent.cacheNegativeLookupLocked(name)
+			delete(parent.children, name)
 		}
 		return nil, err
 	}
@@ -199,7 +194,7 @@ func (fs *filesystem) getRemoteChildLocked(ctx context.Context, parent *dentry, 
 	defer parent.childrenMu.Unlock()
 
 	if checkForRace {
-		// See if we raced with another getRemoteChild call that added
+		// See if we raced with another host lookup that added
 		// to the cache.
 		if cachedChild, ok := parent.children[name]; ok && cachedChild != nil {
 			// We raced. Destroy our child and return the cached
@@ -235,8 +230,8 @@ func (fs *filesystem) getChildAndWalkPathLocked(ctx context.Context, parent *den
 	if child, err := parent.getCachedChildLocked(rp.Component()); child != nil || err != nil {
 		return child, err
 	}
-	// dentry.inode.getRemoteChildAndWalkPathLocked already handles dentry caching.
-	return parent.inode.getRemoteChildAndWalkPathLocked(ctx, rp, ds, parent)
+	// Concurrent readers may have inserted this child while the host lookup ran.
+	return fs.loadChildLocked(ctx, parent, rp.Component(), true /* checkForRace */, ds)
 }
 
 // getCachedChildLocked returns a child dentry if it was cached earlier. If no
@@ -251,7 +246,7 @@ func (fs *filesystem) getChildAndWalkPathLocked(ctx context.Context, parent *den
 //
 // +checklocksread:d.opMu
 func (d *dentry) getCachedChildLocked(name string) (*dentry, error) {
-	if len(name) > MaxFilenameLen {
+	if d.inode.isSynthetic() && len(name) > linux.NAME_MAX {
 		return nil, linuxerr.ENAMETOOLONG
 	}
 	d.childrenMu.Lock()
@@ -264,7 +259,6 @@ func (d *dentry) getCachedChildLocked(name string) (*dentry, error) {
 	}
 
 	if d.childrenSet != nil {
-		// Is the child even there? Don't make RPC if not.
 		if _, ok := d.childrenSet[name]; !ok {
 			return nil, linuxerr.ENOENT
 		}
@@ -280,7 +274,7 @@ func (d *dentry) getCachedChildLocked(name string) (*dentry, error) {
 // Preconditions:
 //   - fs.renameMu must be locked.
 //   - !rp.Done().
-//   - If !d.inode.cachedMetadataAuthoritative(), then d's cached metadata must be up
+//   - If !d.inode.isSynthetic(), then d's cached metadata must be up
 //     to date.
 func (fs *filesystem) walkParentDirLocked(ctx context.Context, vfsRP *vfs.ResolvingPath, d *dentry, ds **[]*dentry) (*dentry, error) {
 	rp := resolvingPathParent(vfsRP)
@@ -336,13 +330,6 @@ func (fs *filesystem) resolveLocked(ctx context.Context, vfsRP *vfs.ResolvingPat
 	return d, nil
 }
 
-// doCreateAt checks that creating a file at rp is permitted, then invokes
-// createInRemoteDir (if the parent directory is a real remote directory) or
-// createInSyntheticDir (if the parent directory is synthetic) to do so.
-//
-// Preconditions:
-//   - !rp.Done().
-//   - For the final path component in rp, !rp.ShouldFollowSymlink().
 func (fs *filesystem) AccessAt(ctx context.Context, rp *vfs.ResolvingPath, creds *auth.Credentials, ats vfs.AccessTypes) error {
 	var ds *[]*dentry
 	fs.renameMu.RLock()

@@ -3,8 +3,6 @@
 package appfs
 
 import (
-	"database/sql"
-
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/fsutil"
 	"gvisor.dev/gvisor/pkg/hostcompat"
@@ -17,17 +15,16 @@ type hostDirent struct {
 	Type uint8
 }
 
-// ReadDir enumerates under the directory's name lease. Ordinary entries take
+// ReadDir borrows a readable FD whose offset the caller serializes. It enumerates
+// under the directory's name lease. Ordinary entries take
 // their identity and type from one host statx; only symlinks may be l2s
 // aliases and go through the full lookup.
-func (f *File) ReadDir() ([]hostDirent, error) {
+func (f *hostFile) ReadDir(fd int) ([]hostDirent, error) {
 	var entries []hostDirent
-	err := f.access(false, unix.S_IRUSR|unix.S_IXUSR, func() error {
-		fd, err := f.openLocked(unix.O_RDONLY | unix.O_DIRECTORY)
-		if err != nil {
+	err := f.access(false, unix.S_IXUSR, func() error {
+		if _, err := unix.Seek(fd, 0, unix.SEEK_SET); err != nil {
 			return err
 		}
-		defer func() { _ = unix.Close(fd) }()
 		var names []string
 		if err := fsutil.ForEachDirent(fd, func(_ uint64, _ int64, _ uint8, name string, _ uint16) {
 			if name != "." && name != ".." {
@@ -72,7 +69,7 @@ func (f *File) ReadDir() ([]hostDirent, error) {
 	return entries, nil
 }
 
-func (f *File) Link(target *File, name string) (*File, error) {
+func (f *hostFile) Link(target *hostFile, name string) (*hostFile, error) {
 	source := target
 	if source == nil || source.fs != f.fs {
 		return nil, unix.EXDEV
@@ -107,7 +104,7 @@ func (f *File) Link(target *File, name string) (*File, error) {
 
 // sourceName locates a movable name; it is not a mount-root registration.
 // Its parent joins the next complete lock set before any conversion occurs.
-func (f *File) rawStatPath(path string, stat *unix.Statx_t) error {
+func (f *hostFile) rawStatPath(path string, stat *unix.Statx_t) error {
 	if err := hostcompat.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, stat); err != nil {
 		return err
 	}
@@ -118,7 +115,7 @@ func (f *File) rawStatPath(path string, stat *unix.Statx_t) error {
 }
 
 // removeNameLocked compensates a native link only if its real inode matches.
-func (f *File) removeNameLocked(name string, id fileID) (bool, error) {
+func (f *hostFile) removeNameLocked(name string, id fileID) (bool, error) {
 	removed := false
 	err := f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
 		var stat unix.Statx_t
@@ -135,13 +132,13 @@ func (f *File) removeNameLocked(name string, id fileID) (bool, error) {
 	return removed, err
 }
 
-func (f *File) Unlink(name string, flags uint32) error {
+func (f *hostFile) Unlink(name string, flags uint32) error {
 	return f.unlink(name, flags, nil)
 }
 
 // UnlinkIfSame compensates creation only while the name still denotes the
 // original inode. A concurrent replacement must never become cleanup data.
-func (f *File) UnlinkIfSame(name string, dev, ino uint64) error {
+func (f *hostFile) UnlinkIfSame(name string, dev, ino uint64) error {
 	if ino == 0 {
 		return unix.EINVAL
 	}
@@ -149,7 +146,7 @@ func (f *File) UnlinkIfSame(name string, dev, ino uint64) error {
 	return f.unlink(name, 0, &expected)
 }
 
-func (f *File) unlink(name string, flags uint32, expected *fileID) error {
+func (f *hostFile) unlink(name string, flags uint32, expected *fileID) error {
 	if f.readonly {
 		return unix.EROFS
 	}
@@ -196,7 +193,7 @@ func (f *File) unlink(name string, flags uint32, expected *fileID) error {
 		return op.fail(f.fs, err, f, entry.file)
 	}
 	f.fs.step("name-removed", op)
-	if err := op.commit(f.fs, row.count == 1, func(c *sql.Conn) error { return f.fs.store.changeLinkIn(c, row, row.count-1) }); err != nil {
+	if err := op.commit(f.fs, row.count == 1, func(c *writeConnection) error { return f.fs.store.changeLinkIn(c, row, row.count-1) }); err != nil {
 		return op.fail(f.fs, err, f, entry.file)
 	}
 	if row.count > 1 {
@@ -208,7 +205,7 @@ func (f *File) unlink(name string, flags uint32, expected *fileID) error {
 	return op.finish(f.fs)
 }
 
-func (f *File) Rename(oldName string, newParent *File, newName string, flags uint32) error {
+func (f *hostFile) Rename(oldName string, newParent *hostFile, newName string, flags uint32) error {
 	dest := newParent
 	if dest == nil || f.fs != dest.fs {
 		return unix.EXDEV
@@ -269,7 +266,7 @@ func (f *File) Rename(oldName string, newParent *File, newName string, flags uin
 		return op.fail(f.fs, err, f, dest, source.file, target.file)
 	}
 	f.fs.step("name-replaced", op)
-	if err := op.commit(f.fs, row.count == 1, func(c *sql.Conn) error { return f.fs.store.changeLinkIn(c, row, row.count-1) }); err != nil {
+	if err := op.commit(f.fs, row.count == 1, func(c *writeConnection) error { return f.fs.store.changeLinkIn(c, row, row.count-1) }); err != nil {
 		return op.fail(f.fs, err, f, dest, source.file, target.file)
 	}
 	if row.count > 1 {

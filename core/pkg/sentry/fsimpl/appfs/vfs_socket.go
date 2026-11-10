@@ -112,7 +112,7 @@ func (e *endpoint) UnidirectionalConnect(ctx context.Context) (transport.Sender,
 
 func (e *endpoint) newSender(ctx context.Context, sockType linux.SockType, queue *waiter.Queue) (*transport.SCMSender, *syserr.Error) {
 	e.dentry.inode.fs.renameMu.RLock()
-	hostSockFD, err := e.dentry.connect(ctx, sockType)
+	hostSockFD, err := e.dentry.inode.host.connect(sockType)
 	e.dentry.inode.fs.renameMu.RUnlock()
 	if err != nil {
 		return nil, syserr.ErrConnectionRefused
@@ -139,7 +139,7 @@ func (e *endpoint) Passcred() bool {
 
 type hostBoundSocket struct {
 	fd   int
-	file *File
+	file *hostFile
 }
 
 func (s *hostBoundSocket) Close(ctx context.Context) {
@@ -164,7 +164,7 @@ func (s *hostBoundSocket) Accept(ctx context.Context) (int, error) {
 	return fd, err
 }
 
-func bindSocket(parent *File, policy config.HostUDS, name string, sockType linux.SockType, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (*File, transport.BoundSocketFD, error) {
+func bindSocket(parent *hostFile, policy config.HostUDS, name string, sockType linux.SockType, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (*hostFile, transport.BoundSocketFD, error) {
 	file := parent
 	if file == nil || !policy.AllowCreate() {
 		return nil, nil, unix.EPERM
@@ -184,7 +184,7 @@ func bindSocket(parent *File, policy config.HostUDS, name string, sockType linux
 		return nil, nil, err
 	}
 	child := created
-	fail := func(cause error) (*File, transport.BoundSocketFD, error) {
+	fail := func(cause error) (*hostFile, transport.BoundSocketFD, error) {
 		child.Close()
 		_ = unix.Close(listener)
 		return nil, nil, errors.Join(cause, file.UnlinkIfSame(name, child.id.dev, child.id.ino))
@@ -200,8 +200,7 @@ func bindSocket(parent *File, policy config.HostUDS, name string, sockType linux
 	return child, &hostBoundSocket{fd: listener, file: privateFile}, nil
 }
 
-func connectSocket(backend *File, policy config.HostUDS, sockType linux.SockType) (int, error) {
-	file := backend
+func connectSocket(file *hostFile, policy config.HostUDS, sockType linux.SockType) (int, error) {
 	if file == nil || !policy.AllowOpen() {
 		return -1, unix.EPERM
 	}

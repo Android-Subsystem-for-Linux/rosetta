@@ -38,8 +38,7 @@ import (
 // +stateify savable
 type hostInode struct {
 	inode
-	controlFD   int   `state:"nosave"`
-	backendFile *File `state:"nosave"`
+	file *hostFile `state:"nosave"`
 }
 
 // newHostDentry serves two purposes:
@@ -50,32 +49,17 @@ type hostInode struct {
 //  2. newHostDentry checks if there is a corresponding inode in the cache.
 //     If not, it creates a new inode representing the given file.
 //
-// newHostDentry takes ownership of controlFD
-
-// newHostDentryWithFile consumes the control FD through file, if provided.
-func (fs *filesystem) newHostDentryWithFile(controlFD int, file *File) (*dentry, error) {
-	closeFD := func() {
-		if file != nil {
-			file.Close()
-		} else {
-			_ = unix.Close(controlFD)
-		}
-	}
+// newHostDentry consumes file.
+func (fs *filesystem) newHostDentry(file *hostFile) (*dentry, error) {
 	var stat unix.Statx_t
-	var err error
-	if file != nil {
-		err = file.Stat(controlFD, &stat)
-	} else {
-		err = unix.Statx(controlFD, "", unix.AT_EMPTY_PATH, unix.STATX_BASIC_STATS|unix.STATX_BTIME, &stat)
-	}
-	if err != nil {
-		log.Warningf("failed to stat FD %d: %v", controlFD, err)
-		closeFD()
+	if err := file.Stat(file.FD(), &stat); err != nil {
+		log.Warningf("failed to stat FD %d: %v", file.FD(), err)
+		file.Close()
 		return nil, err
 	}
 	if err := checkSupportedFileType(uint32(stat.Mode)); err != nil {
-		log.Warningf("checkSupportedFileType() failed for controlFD %d with mode %#o: %v", controlFD, stat.Mode, err)
-		closeFD()
+		log.Warningf("checkSupportedFileType() failed for FD %d with mode %#o: %v", file.FD(), stat.Mode, err)
+		file.Close()
 		return nil, err
 	}
 	isDir := uint32(stat.Mode)&linux.FileTypeMask == linux.ModeDirectory
@@ -95,71 +79,8 @@ func (fs *filesystem) newHostDentryWithFile(controlFD int, file *File) (*dentry,
 	// different paths (e.g., /mnt/ and /mnt/a/b/c if /mnt/a/b/c is a bind mount of /mnt/)
 	// can return the same device ID and inode number from a stat call.
 	temp.d.inode = fs.getOrCreateInode(inoKey /* dontCache = */, isDir,
-		closeFD,
-		func() *inode {
-			temp.i = hostInode{
-				inode: inode{
-					fs:        fs,
-					inoKey:    inoKey,
-					ino:       fs.inoFromKey(inoKey),
-					rdevMajor: stat.Rdev_major,
-					rdevMinor: stat.Rdev_minor,
-					mode:      atomicbitops.FromUint32(uint32(stat.Mode)),
-					uid:       atomicbitops.FromUint32(uint32(fs.opts.dfltuid)),
-					gid:       atomicbitops.FromUint32(uint32(fs.opts.dfltgid)),
-					blockSize: atomicbitops.FromUint32(hostarch.PageSize),
-					readFD:    atomicbitops.FromInt32(-1),
-					writeFD:   atomicbitops.FromInt32(-1),
-					mmapFD:    atomicbitops.FromInt32(-1),
-				},
-				controlFD:   controlFD,
-				backendFile: file,
-			}
-			temp.i.inode.init(&temp.i)
-			inode := &temp.i.inode
-			if stat.Mask&linux.STATX_UID != 0 {
-				inode.uid = atomicbitops.FromUint32(stat.Uid)
-			}
-			if stat.Mask&linux.STATX_GID != 0 {
-				inode.gid = atomicbitops.FromUint32(stat.Gid)
-			}
-			if stat.Mask&linux.STATX_SIZE != 0 {
-				inode.size = atomicbitops.FromUint64(stat.Size)
-			}
-			if stat.Blksize != 0 {
-				inode.blockSize = atomicbitops.FromUint32(stat.Blksize)
-			}
-			if stat.Mask&linux.STATX_ATIME != 0 {
-				inode.atime = atomicbitops.FromInt64(dentryTimestampFromUnix(stat.Atime))
-			} else {
-				inode.atime = atomicbitops.FromInt64(fs.clock.Now().Nanoseconds())
-			}
-			if stat.Mask&linux.STATX_MTIME != 0 {
-				inode.mtime = atomicbitops.FromInt64(dentryTimestampFromUnix(stat.Mtime))
-			} else {
-				inode.mtime = atomicbitops.FromInt64(fs.clock.Now().Nanoseconds())
-			}
-			if stat.Mask&linux.STATX_CTIME != 0 {
-				inode.ctime = atomicbitops.FromInt64(dentryTimestampFromUnix(stat.Ctime))
-			} else {
-				// Approximate ctime with mtime if ctime isn't available.
-				inode.ctime = atomicbitops.FromInt64(inode.mtime.Load())
-			}
-			if stat.Mask&linux.STATX_BTIME != 0 {
-				inode.btime = atomicbitops.FromInt64(dentryTimestampFromUnix(stat.Btime))
-				inode.btimeValid = atomicbitops.FromBool(true)
-			}
-			if stat.Mask&linux.STATX_NLINK != 0 {
-				inode.nlink = atomicbitops.FromUint32(stat.Nlink)
-			} else {
-				if isDir {
-					inode.nlink = atomicbitops.FromUint32(2)
-				} else {
-					inode.nlink = atomicbitops.FromUint32(1)
-				}
-			}
-			return inode
-		})
+		file.Close,
+		func() *inode { return temp.i.initHost(fs, file, &stat, inoKey) })
 
 	temp.d.init()
 	// If this dentry adopted a cached inode that already carries a bound-socket
@@ -176,12 +97,65 @@ func (fs *filesystem) newHostDentryWithFile(controlFD int, file *File) (*dentry,
 
 }
 
-// Precondition: fs.renameMu is locked.
-func (i *hostInode) openHandle(ctx context.Context, flags uint32, d *dentry) (handle, error) {
-	if i.backendFile == nil {
-		return noHandle, unix.EIO
+// initHost runs before the inode is published.
+func (i *hostInode) initHost(fs *filesystem, file *hostFile, stat *unix.Statx_t, key inoKey) *inode {
+	*i = hostInode{
+		inode: inode{
+			fs:        fs,
+			inoKey:    key,
+			ino:       fs.inoFromKey(key),
+			rdevMajor: stat.Rdev_major,
+			rdevMinor: stat.Rdev_minor,
+			mode:      atomicbitops.FromUint32(uint32(stat.Mode)),
+			uid:       atomicbitops.FromUint32(stat.Uid),
+			gid:       atomicbitops.FromUint32(stat.Gid),
+			blockSize: atomicbitops.FromUint32(hostarch.PageSize),
+		},
+		file: file,
 	}
-	fd, err := i.backendFile.Open(flags)
+	i.inode.init(i)
+	inode := &i.inode
+	if stat.Mask&linux.STATX_SIZE != 0 {
+		inode.size = atomicbitops.FromUint64(stat.Size)
+	}
+	if stat.Blksize != 0 {
+		inode.blockSize = atomicbitops.FromUint32(stat.Blksize)
+	}
+	if stat.Mask&linux.STATX_ATIME != 0 {
+		inode.atime = atomicbitops.FromInt64(dentryTimestamp(stat.Atime))
+	} else {
+		inode.atime = atomicbitops.FromInt64(fs.clock.Now().Nanoseconds())
+	}
+	if stat.Mask&linux.STATX_MTIME != 0 {
+		inode.mtime = atomicbitops.FromInt64(dentryTimestamp(stat.Mtime))
+	} else {
+		inode.mtime = atomicbitops.FromInt64(fs.clock.Now().Nanoseconds())
+	}
+	if stat.Mask&linux.STATX_CTIME != 0 {
+		inode.ctime = atomicbitops.FromInt64(dentryTimestamp(stat.Ctime))
+	} else {
+		// Approximate ctime with mtime if ctime isn't available.
+		inode.ctime = atomicbitops.FromInt64(inode.mtime.Load())
+	}
+	if stat.Mask&linux.STATX_BTIME != 0 {
+		inode.btime = atomicbitops.FromInt64(dentryTimestamp(stat.Btime))
+		inode.btimeValid = atomicbitops.FromBool(true)
+	}
+	if stat.Mask&linux.STATX_NLINK != 0 {
+		inode.nlink = atomicbitops.FromUint32(stat.Nlink)
+	} else {
+		if inode.fileType() == linux.ModeDirectory {
+			inode.nlink = atomicbitops.FromUint32(2)
+		} else {
+			inode.nlink = atomicbitops.FromUint32(1)
+		}
+	}
+	return inode
+}
+
+// Precondition: fs.renameMu is locked.
+func (i *hostInode) openHandle(flags uint32) (handle, error) {
+	fd, err := i.file.Open(flags)
 	if err != nil {
 		return noHandle, err
 	}
@@ -207,18 +181,13 @@ func (i *hostInode) updateMetadataLocked(h handle) error {
 			h.fd = i.readFD.RacyLoad()
 			handleMuRLocked = true
 		default:
-			h.fd = int32(i.controlFD)
+			h.fd = int32(i.file.FD())
 			i.handleMu.RUnlock()
 		}
 	}
 
 	var stat unix.Statx_t
-	var err error
-	if i.backendFile != nil {
-		err = i.backendFile.Stat(int(h.fd), &stat)
-	} else {
-		err = unix.Statx(int(h.fd), "", unix.AT_EMPTY_PATH, unix.STATX_BASIC_STATS|unix.STATX_BTIME, &stat)
-	}
+	err := i.file.Stat(int(h.fd), &stat)
 	if handleMuRLocked {
 		// handleMu must be released before updateMetadataFromStatxLocked().
 		i.handleMu.RUnlock() // +checklocksforce: complex case.
@@ -231,7 +200,7 @@ func (i *hostInode) updateMetadataLocked(h handle) error {
 }
 
 // updateMetadataFromStatxLocked is called to update d's metadata after an update
-// from the remote filesystem.
+// from the host filesystem.
 // +checklocks:i.inode.metadataMu
 func (i *hostInode) updateMetadataFromStatxLocked(stat *unix.Statx_t) {
 	if got, want := uint32(stat.Mode)&unix.S_IFMT, i.inode.fileType(); got != want {
@@ -249,19 +218,17 @@ func (i *hostInode) updateMetadataFromStatxLocked(stat *unix.Statx_t) {
 	if stat.Blksize != 0 {
 		i.inode.blockSize.Store(stat.Blksize)
 	}
-	// Don't override newer client-defined timestamps with old server-defined
-	// ones.
-	if stat.Mask&linux.STATX_ATIME != 0 && i.inode.atimeDirty.Load() == 0 {
-		i.inode.atime.Store(dentryTimestampFromUnix(stat.Atime))
+	if stat.Mask&linux.STATX_ATIME != 0 {
+		i.inode.atime.Store(dentryTimestamp(stat.Atime))
 	}
-	if stat.Mask&linux.STATX_MTIME != 0 && i.inode.mtimeDirty.Load() == 0 {
-		i.inode.mtime.Store(dentryTimestampFromUnix(stat.Mtime))
+	if stat.Mask&linux.STATX_MTIME != 0 {
+		i.inode.mtime.Store(dentryTimestamp(stat.Mtime))
 	}
 	if stat.Mask&linux.STATX_CTIME != 0 {
-		i.inode.ctime.Store(dentryTimestampFromUnix(stat.Ctime))
+		i.inode.ctime.Store(dentryTimestamp(stat.Ctime))
 	}
 	if stat.Mask&linux.STATX_BTIME != 0 {
-		i.inode.btime.Store(dentryTimestampFromUnix(stat.Btime))
+		i.inode.btime.Store(dentryTimestamp(stat.Btime))
 		i.inode.btimeValid.Store(true)
 	} else {
 		i.inode.btimeValid.Store(false)
@@ -275,128 +242,45 @@ func (i *hostInode) updateMetadataFromStatxLocked(stat *unix.Statx_t) {
 }
 
 // Precondition: fs.renameMu is locked if d is a socket.
-func (i *hostInode) chmod(ctx context.Context, mode uint16, d *dentry) error {
-	if i.backendFile == nil {
-		return unix.EIO
-	}
-	return i.backendFile.Chmod(uint32(mode))
-}
-
-// Preconditions:
-//   - i.handleMu is locked if d is a regular file.
-//   - fs.renameMu is locked if d is a symlink.
-//
-// Precondition: fs.renameMu is locked.
-func (i *hostInode) prepareSetStat(ctx context.Context, stat *linux.Statx, d *dentry) error {
-	if i.backendFile != nil {
-		return nil
-	}
-	if stat.Mask&unix.STATX_SIZE != 0 ||
-		(stat.Mask&(unix.STATX_ATIME|unix.STATX_MTIME) != 0 && i.isRegularFile()) {
-		// Need to ensure a writable FD is available. See setStatLocked() to
-		// understand why.
-		return d.ensureSharedHandle(ctx, false /* read */, true /* write */, false /* trunc */)
-	}
-	return nil
-}
-
 // Preconditions:
 //   - i.handleMu is locked.
 //   - fs.renameMu is locked.
-func (i *hostInode) setStatLocked(ctx context.Context, stat *linux.Statx, clearPrivs bool, d *dentry) (uint32, error) {
-	if i.backendFile == nil {
-		return stat.Mask, unix.EIO
-	}
-	return i.backendFile.SetStat(stat, clearPrivs)
-}
-
-// Precondition: i.handleMu must be locked.
-func (i *hostInode) destroy(ctx context.Context) {
-	if i.backendFile != nil {
-		i.backendFile.Close()
-		i.backendFile = nil
-		i.controlFD = -1
-	} else if i.controlFD >= 0 {
-		_ = unix.Close(i.controlFD)
-		i.controlFD = -1
-	}
-}
-
 func (i *hostInode) getHostChild(name string) (*dentry, error) {
-	if i.backendFile == nil {
-		return nil, unix.EIO
-	}
-	file, err := i.backendFile.Lookup(name)
+	file, err := i.file.Lookup(name)
 	if err != nil {
 		return nil, err
 	}
-	return i.fs.newHostDentryWithFile(file.FD(), file)
+	return i.fs.newHostDentry(file)
 }
 
-func (i *hostInode) getXattr(ctx context.Context, name string, size uint64, d *dentry) (string, error) {
-	if i.backendFile == nil {
-		return "", unix.EIO
-	}
-	if name == linux.XATTR_SECURITY_CAPABILITY {
-		size = 0 // Namespace fixup precedes the caller's final size check.
-	}
-	return i.backendFile.GetXattr(name, size)
-}
-
-func (i *hostInode) setXattr(ctx context.Context, opts *vfs.SetXattrOptions, d *dentry) error {
-	if i.backendFile == nil {
-		return unix.EIO
-	}
-	return i.backendFile.SetXattr(opts.Name, opts.Value, opts.Flags)
-}
-
-func (i *hostInode) listXattr(ctx context.Context, size uint64, d *dentry) ([]string, error) {
-	if i.backendFile == nil {
-		return nil, unix.EIO
-	}
-	return i.backendFile.ListXattr(0)
-}
-
-func (i *hostInode) removeXattr(ctx context.Context, name string, d *dentry) error {
-	if i.backendFile == nil {
-		return unix.EIO
-	}
-	return i.backendFile.RemoveXattr(name)
-}
-
-// getCreatedChild opens the newly created child, sets its uid/gid, constructs
-// a disconnected dentry and returns it.
 func (i *hostInode) mknod(ctx context.Context, name string, creds *auth.Credentials, opts *vfs.MknodOptions, d *dentry) (*dentry, error) {
 	if _, ok := opts.Endpoint.(transport.HostBoundEndpoint); ok {
 		return i.bindAt(ctx, name, creds, opts, d)
 	}
-	if i.backendFile == nil {
-		return nil, unix.EIO
-	}
-	file, err := i.backendFile.Mknod(name, opts.Mode, creds.EffectiveKUID, creds.EffectiveKGID, opts.DevMinor, opts.DevMajor)
+	file, err := i.file.Mknod(name, opts.Mode, creds.EffectiveKUID, creds.EffectiveKGID, opts.DevMinor, opts.DevMajor)
 	if err != nil {
 		return nil, err
 	}
-	return i.fs.newHostDentryWithFile(file.FD(), file)
+	return i.fs.newHostDentry(file)
 }
 
 // Precondition: opts.Endpoint != nil and is transport.HostBoundEndpoint type.
 func (i *hostInode) bindAt(ctx context.Context, name string, creds *auth.Credentials, opts *vfs.MknodOptions, d *dentry) (*dentry, error) {
 	sockType := opts.Endpoint.(transport.Endpoint).Type()
-	file, bound, err := bindSocket(i.backendFile, i.fs.hostUDS, name, sockType, opts.Mode, creds.EffectiveKUID, creds.EffectiveKGID)
+	file, bound, err := bindSocket(i.file, i.fs.hostUDS, name, sockType, opts.Mode, creds.EffectiveKUID, creds.EffectiveKGID)
 	if err != nil {
 		return nil, err
 	}
 	hbep := opts.Endpoint.(transport.HostBoundEndpoint)
 	if err := hbep.SetBoundSocketFD(ctx, bound); err != nil {
-		cleanupErr := i.backendFile.UnlinkIfSame(name, file.id.dev, file.id.ino)
+		cleanupErr := i.file.UnlinkIfSame(name, file.id.dev, file.id.ino)
 		file.Close()
 		if cleanupErr != nil {
 			log.Warningf("error unlinking socket %q after bind failure: %v", filepath.Join(genericDebugPathname(i.fs, d), name), cleanupErr)
 		}
 		return nil, err
 	}
-	child, err := i.fs.newHostDentryWithFile(file.FD(), file)
+	child, err := i.fs.newHostDentry(file)
 	if err != nil {
 		hbep.ResetBoundSocketFD(ctx)
 		return nil, err
@@ -407,22 +291,16 @@ func (i *hostInode) bindAt(ctx context.Context, name string, creds *auth.Credent
 }
 
 // Precondition: i.fs.renameMu must be locked.
-func (i *hostInode) link(target *dentry, name string, d *dentry) (*dentry, error) {
-	if i.backendFile == nil {
-		return nil, unix.EIO
-	}
-	file, err := i.backendFile.Link(target.inode.impl.(*hostInode).backendFile, name)
+func (i *hostInode) link(target *dentry, name string) (*dentry, error) {
+	file, err := i.file.Link(target.inode.host.file, name)
 	if err != nil {
 		return nil, err
 	}
-	return i.fs.newHostDentryWithFile(file.FD(), file)
+	return i.fs.newHostDentry(file)
 }
 
-func (i *hostInode) mkdir(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, createDentry bool, d *dentry) (*dentry, error) {
-	if i.backendFile == nil {
-		return nil, unix.EIO
-	}
-	file, err := i.backendFile.Mkdir(name, mode, uid, gid)
+func (i *hostInode) mkdir(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, createDentry bool) (*dentry, error) {
+	file, err := i.file.Mkdir(name, mode, uid, gid)
 	if err != nil {
 		return nil, err
 	}
@@ -430,25 +308,19 @@ func (i *hostInode) mkdir(name string, mode linux.FileMode, uid auth.KUID, gid a
 		file.Close()
 		return nil, nil
 	}
-	return i.fs.newHostDentryWithFile(file.FD(), file)
+	return i.fs.newHostDentry(file)
 }
 
-func (i *hostInode) symlink(name, target string, creds *auth.Credentials, d *dentry) (*dentry, error) {
-	if i.backendFile == nil {
-		return nil, unix.EIO
-	}
-	file, err := i.backendFile.Symlink(name, target, creds.EffectiveKUID, creds.EffectiveKGID)
+func (i *hostInode) symlink(name, target string, creds *auth.Credentials) (*dentry, error) {
+	file, err := i.file.Symlink(name, target, creds.EffectiveKUID, creds.EffectiveKGID)
 	if err != nil {
 		return nil, err
 	}
-	return i.fs.newHostDentryWithFile(file.FD(), file)
+	return i.fs.newHostDentry(file)
 }
 
-func (i *hostInode) openCreate(name string, accessFlags uint32, mode linux.FileMode, uid auth.KUID, gid auth.KGID, createDentry bool, d *dentry) (*dentry, handle, error) {
-	if i.backendFile == nil {
-		return nil, noHandle, unix.EIO
-	}
-	file, fd, err := i.backendFile.Create(name, accessFlags, mode, uid, gid)
+func (i *hostInode) openCreate(name string, accessFlags uint32, mode linux.FileMode, uid auth.KUID, gid auth.KGID, createDentry bool) (*dentry, handle, error) {
+	file, fd, err := i.file.Create(name, accessFlags, mode, uid, gid)
 	if err != nil {
 		return nil, noHandle, err
 	}
@@ -456,7 +328,7 @@ func (i *hostInode) openCreate(name string, accessFlags uint32, mode linux.FileM
 		file.Close()
 		return nil, handle{fd: int32(fd)}, nil
 	}
-	child, err := i.fs.newHostDentryWithFile(file.FD(), file)
+	child, err := i.fs.newHostDentry(file)
 	if err != nil {
 		_ = unix.Close(fd)
 		return nil, noHandle, err
@@ -464,11 +336,8 @@ func (i *hostInode) openCreate(name string, accessFlags uint32, mode linux.FileM
 	return child, handle{fd: int32(fd)}, nil
 }
 
-func (i *hostInode) getDirentsLocked(recordDirent func(name string, key inoKey, dType uint8), d *dentry) error {
-	if i.backendFile == nil {
-		return unix.EIO
-	}
-	entries, err := i.backendFile.ReadDir()
+func (i *hostInode) getDirentsLocked(recordDirent func(name string, key inoKey, dType uint8)) error {
+	entries, err := i.file.ReadDir(int(i.readFD.RacyLoad()))
 	if err != nil {
 		return err
 	}
@@ -480,98 +349,8 @@ func (i *hostInode) getDirentsLocked(recordDirent func(name string, key inoKey, 
 }
 
 // Precondition: fs.renameMu is locked.
-func (i *hostInode) connect(ctx context.Context, sockType linux.SockType, d *dentry) (int, error) {
-	return connectSocket(i.backendFile, i.fs.hostUDS, sockType)
-}
-
-func (i *hostInode) readlink() (string, error) {
-	if i.backendFile == nil {
-		return "", unix.EIO
-	}
-	return i.backendFile.Readlink()
-}
-
-func (i *hostInode) statfs() (linux.Statfs, error) {
-	var statFS unix.Statfs_t
-	if err := unix.Fstatfs(i.controlFD, &statFS); err != nil {
-		return linux.Statfs{}, err
-	}
-	return linux.Statfs{
-		BlockSize:       statFS.Bsize,
-		FragmentSize:    statFS.Bsize,
-		Blocks:          statFS.Blocks,
-		BlocksFree:      statFS.Bfree,
-		BlocksAvailable: statFS.Bavail,
-		Files:           statFS.Files,
-		FilesFree:       statFS.Ffree,
-		NameLength:      uint64(statFS.Namelen),
-	}, nil
-}
-
-// doHostRevalidation stats all dentries in `state`. It will update or
-// invalidate dentries in the cache based on the result.
-//
-// Preconditions:
-//   - fs.renameMu must be locked.
-//   - InteropModeShared is in effect.
-func doHostRevalidation(ctx context.Context, vfsObj *vfs.VirtualFilesystem, state *revalidateState, ds **[]*dentry) error {
-	// Explicitly declare start dentry, instead of using the function receiver.
-	// The function receiver has to be named `d` (to be consistent with other
-	// receivers). But `d` variable is also used below in various places. This
-	// helps with readability and makes code less error prone.
-	start := state.start.inode.impl.(*hostInode)
-	if state.refreshStart {
-		if err := start.updateMetadata(ctx); err != nil {
-			return err
-		}
-	}
-
-	parent := start
-	for _, d := range state.dentries {
-		var stat unix.Statx_t
-		// Lock metadata *before* getting attributes for d.
-		d.inode.metadataMu.Lock()
-		var err error
-		if parent.backendFile != nil {
-			var file *File
-			file, err = parent.backendFile.Lookup(d.name)
-			if err == nil {
-				err = file.Stat(file.FD(), &stat)
-				file.Close()
-			}
-		} else {
-			err = unix.Statx(parent.controlFD, d.name, unix.AT_SYMLINK_NOFOLLOW|unix.AT_NO_AUTOMOUNT, unix.STATX_BASIC_STATS|unix.STATX_BTIME, &stat)
-		}
-		if err != nil && err != unix.ENOENT {
-			d.inode.metadataMu.Unlock()
-			return err
-		}
-		found := err == nil
-
-		// Note that synthetic dentries will always fail this comparison check.
-		if !found ||
-			d.inode.inoKey != inoKeyFromUnixStatx(&stat) ||
-			uint32(stat.Mode)&unix.S_IFMT != d.inode.fileType() {
-			d.inode.metadataMu.Unlock()
-			if !found && d.inode.isSynthetic() {
-				// We have a synthetic file, and no remote file has arisen to replace
-				// it.
-				return nil
-			}
-			// The file at this path has changed or no longer exists. Mark the
-			// dentry invalidated.
-			d.invalidate(ctx, vfsObj, ds)
-			return nil
-		}
-
-		// The file at this path hasn't changed. Just update cached metadata.
-		d.inode.impl.(*hostInode).updateMetadataFromStatxLocked(&stat) // +checklocksforce: i.metadataMu is locked above.
-		d.inode.metadataMu.Unlock()
-
-		// Advance parent.
-		parent = d.inode.impl.(*hostInode)
-	}
-	return nil
+func (i *hostInode) connect(sockType linux.SockType) (int, error) {
+	return connectSocket(i.file, i.fs.hostUDS, sockType)
 }
 
 func checkSupportedFileType(mode uint32) error {
