@@ -52,6 +52,49 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; lsr w21, w21, shift);
     }
 
+    /// 融合比较（[`Self::x64_flags_fused`]）：只设置 NZCV，延迟记录保持不变。
+    pub(in crate::backend) fn x64_compare_nzcv(
+        &mut self,
+        operation: &Operation,
+    ) -> Result<(), CompileError> {
+        let &Operation::Binary {
+            kind,
+            left: Operand::Value(left),
+            right: Operand::Value(right),
+            width,
+            ..
+        } = operation
+        else {
+            unreachable!("validated fused compare");
+        };
+        let left = self.read(left, 16)?;
+        if matches!(width, Width::Byte | Width::Half) {
+            // 与 x64_narrow 相同：对齐到 bit31 后 NZCV 正好对应窄运算。
+            let shift = 32 - u32::from(width.bits());
+            let right = self.read(right, 17)?;
+            dynasm!(self.code; .arch aarch64; lsl w16, W(left), shift);
+            if kind == Binary::Sub {
+                dynasm!(self.code; .arch aarch64; cmp w16, W(right), LSL shift);
+            } else {
+                dynasm!(self.code; .arch aarch64; tst w16, W(right), LSL shift);
+            }
+        } else if kind == Binary::Sub
+            && let Value::Immediate(immediate) = right
+            && immediate < 4096
+            && left != 31
+        {
+            let wide = u32::from(width == Width::Double) << 31;
+            // SUBS XZR/WZR, Xn, #imm
+            self.code
+                .push_u32(0x7100_001f | wide | ((immediate as u32) << 10) | (u32::from(left) << 5));
+        } else {
+            let right = self.read(right, 17)?;
+            self.register_binary(kind, 31, left, right, width, true);
+        }
+        self.known_flags = Some(KnownFlags::Arithmetic(kind));
+        Ok(())
+    }
+
     /// 目的与操作数都在硬件寄存器里：直接计算目的，不建立延迟记录。
     pub(super) fn x64_binary_dead(
         &mut self,

@@ -90,6 +90,63 @@ impl Compiler {
             .collect()
     }
 
+    /// 寄存器或立即数的 CMP/TEST 紧跟一个只读 NZCV 的消费者（块内 Jcc，或寄存器
+    /// 源的 32/64 位 CMOVcc），且消费者之后标志已死：只设置 NZCV，不写延迟记录（同
+    /// Box64 的原生标志）。消费者提交前被打断时从比较重做。PF 需要结果，JP/JNP 与
+    /// CMOVP/CMOVNP 不融合。
+    pub(super) fn x64_flags_fused(instructions: &[Instruction]) -> Vec<bool> {
+        let index: HashMap<u64, usize> = instructions
+            .iter()
+            .enumerate()
+            .map(|(position, instruction)| (instruction.pc, position))
+            .collect();
+        let live = Self::x64_live_in(instructions, &index, ALL);
+        (0..instructions.len())
+            .map(|position| {
+                let instruction = &instructions[position];
+                let Some(next) = instructions.get(position + 1) else {
+                    return false;
+                };
+                let consumer = match next.operation {
+                    Operation::Exit {
+                        kind: ExitKind::Jump,
+                        target: Value::Immediate(target),
+                        condition: Some(Condition::X64(code)),
+                    } => {
+                        index.contains_key(&target)
+                            && index.contains_key(&next.next_pc())
+                            && !matches!(code & 15, 10 | 11)
+                    }
+                    Operation::X64Cmov {
+                        condition,
+                        destination: Register::Gpr(_),
+                        source: Operand::Value(Value::Register(Register::Gpr(_))),
+                        width: Width::Word | Width::Double,
+                    } => !matches!(condition & 15, 10 | 11),
+                    _ => false,
+                };
+                consumer
+                    && Self::x64_nzcv_compare(&instruction.operation)
+                    && next.pc == instruction.next_pc()
+                    && Self::x64_live_out(next, &index, &live, ALL) == 0
+            })
+            .collect()
+    }
+
+    fn x64_nzcv_compare(operation: &Operation) -> bool {
+        matches!(
+            operation,
+            Operation::Binary {
+                kind: Binary::Sub | Binary::And,
+                destination: None,
+                left: Operand::Value(Value::Register(Register::Gpr(_))),
+                right: Operand::Value(Value::Register(Register::Gpr(_)) | Value::Immediate(_)),
+                flags: Flags::X64,
+                ..
+            }
+        )
+    }
+
     fn x64_live_in(instructions: &[Instruction], index: &HashMap<u64, usize>, exit: u8) -> Vec<u8> {
         let effects: Vec<Effect> = (0..instructions.len())
             .map(|position| Self::x64_position_effect(instructions, position, exit))

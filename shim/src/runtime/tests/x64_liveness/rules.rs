@@ -1,5 +1,6 @@
 //! Box64 默认 SAFEFLAGS=1 的标志规则：访存不读标志，CALL 只接收前一条写入的标志，
-//! 出口前的 RSP 立即数加减不提交标志。省略的只有续跑前必然被覆盖的记录。
+//! 出口前的 RSP 立即数加减不提交标志，CMP/TEST 与紧邻的唯一读取者只经 NZCV 衔接。
+//! 省略的只有无人读取的记录；任意原生字被打断后续跑都与不打断执行一致。
 use super::super::x64_fixture::Fixture;
 use super::super::*;
 use super::{CAPACITY, PC, STACK};
@@ -13,9 +14,113 @@ fn flags(mut state: Frame) -> u64 {
     state.flags
 }
 
+fn architectural(mut state: Frame) -> Frame {
+    state.materialize_flags().unwrap();
+    state.exit = 0;
+    state.window_base = 0;
+    state
+}
+
 fn run(fixture: &mut Fixture, pc: u64, bytes: &[u8], state: &mut Frame) -> Stop {
     let code = fixture.code(pc, bytes);
     fixture.execute(&code, state)
+}
+
+/// 每个原生字注入 BRK：恢复到某条指令边界，从那里续跑，必须与不打断执行完全一致。
+fn every_word_resumes(bytes: &[u8], prepare: impl Fn(&mut Frame)) -> usize {
+    // 每个线程只能登记一个执行者：同一时刻只保留一个夹具，并定期换新的代码区。
+    let mut fixture = Fixture::new(CAPACITY);
+    let mut expected = fixture.state(PC, STACK);
+    prepare(&mut expected);
+    let end = run(&mut fixture, PC, bytes, &mut expected);
+    let expected = architectural(expected);
+    let artifact = Fixture::artifact(PC, bytes, Fixture::x64_target(false));
+    let mut captured = 0;
+    for (index, offset) in (0..artifact.code().len()).step_by(4).enumerate() {
+        if index % 16 == 0 {
+            drop(fixture);
+            fixture = Fixture::new(CAPACITY);
+        }
+        let mut state = fixture.state(PC, STACK);
+        prepare(&mut state);
+        let code = fixture.publish(artifact.with_trap(offset));
+        match fixture.execute(&code, &mut state) {
+            Stop::Fault(fault) if fault.signal() == libc::SIGTRAP => {
+                let resumed = (state.pc - PC) as usize;
+                let stop = if resumed < bytes.len() {
+                    run(&mut fixture, state.pc, &bytes[resumed..], &mut state)
+                } else {
+                    end
+                };
+                assert_eq!(stop, end, "offset={offset} resumed at {:#x}", state.pc);
+                assert_eq!(
+                    architectural(state),
+                    expected,
+                    "offset={offset} resumed at PC+{resumed}"
+                );
+                captured += 1;
+            }
+            stop => assert_eq!(stop, end, "offset={offset}"),
+        }
+    }
+    assert!(captured > 0);
+    captured
+}
+
+#[test]
+fn a_compare_feeding_only_the_next_branch_survives_every_interruption() {
+    let bytes = [
+        0x48, 0x39, 0xd8, // cmp rax,rbx
+        0x7c, 0x05, // jl PC+10
+        0xb9, 0x01, 0x00, 0x00, 0x00, // mov ecx,1
+        0x48, 0x01, 0xf2, // add rdx,rsi
+    ];
+    // 入口 RFLAGS 的 SF!=OF 与比较结果相反：从旧记录续跑分支会走错方向。
+    for (rax, rbx, entry, rcx) in [(5, 3, ENTRY, 1), (3, 5, 0x200, 0)] {
+        let prepare = |state: &mut Frame| {
+            state.gpr[0] = rax;
+            state.gpr[3] = rbx;
+            state.gpr[1] = 0;
+            state.gpr[2] = 1;
+            state.gpr[6] = u64::MAX;
+            state.flags = entry;
+        };
+        every_word_resumes(&bytes, prepare);
+        let mut fixture = Fixture::new(CAPACITY);
+        let mut state = fixture.state(PC, STACK);
+        prepare(&mut state);
+        assert_eq!(
+            run(&mut fixture, PC, &bytes, &mut state),
+            Stop::Boundary(ExitKind::Fallthrough)
+        );
+        assert_eq!(state.gpr[1], rcx);
+        // 1+MAX：结果为零且有进位，PF 置位。
+        assert_eq!(flags(state), 0x200 | ZF | 0x10 | 0x4 | 0x1);
+    }
+}
+
+#[test]
+fn a_test_feeding_only_the_next_cmov_survives_every_interruption() {
+    let bytes = [
+        0x84, 0xc0, // test al,al
+        0x0f, 0x44, 0xca, // cmove ecx,edx
+        0x48, 0x01, 0xfe, // add rsi,rdi
+    ];
+    // AL 为零才相等：RAX=0x100 只看低字节。32 位 CMOV 条件不成立时也清零高半部。
+    for (rax, entry, rcx) in [(0, 0x200, 7), (0x100, 0x200, 7), (1, ENTRY, 9)] {
+        let prepare = |state: &mut Frame| {
+            state.gpr[0] = rax;
+            state.gpr[1] = 0xffff_ffff_0000_0009;
+            state.gpr[2] = 7;
+            state.flags = entry;
+        };
+        every_word_resumes(&bytes, prepare);
+        let mut fixture = Fixture::new(CAPACITY);
+        let mut state = fixture.state(PC, STACK);
+        prepare(&mut state);
+        run(&mut fixture, PC, &bytes, &mut state);
+        assert_eq!(state.gpr[1], rcx, "rax={rax:#x}");
+    }
 }
 
 #[test]

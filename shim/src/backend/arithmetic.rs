@@ -214,14 +214,24 @@ impl Compiler {
             (Binary::Sub, false, false) => {
                 dynasm!(self.code; .arch aarch64; sub W(result), W(a), W(b))
             }
-            (Binary::And, true, _) => dynasm!(self.code; .arch aarch64; and X(result), X(a), X(b)),
-            (Binary::And, false, _) => dynasm!(self.code; .arch aarch64; and W(result), W(a), W(b)),
+            (Binary::And, true, true) => {
+                dynasm!(self.code; .arch aarch64; ands X(result), X(a), X(b))
+            }
+            (Binary::And, false, true) => {
+                dynasm!(self.code; .arch aarch64; ands W(result), W(a), W(b))
+            }
+            (Binary::And, true, false) => {
+                dynasm!(self.code; .arch aarch64; and X(result), X(a), X(b))
+            }
+            (Binary::And, false, false) => {
+                dynasm!(self.code; .arch aarch64; and W(result), W(a), W(b))
+            }
             (Binary::Or, true, _) => dynasm!(self.code; .arch aarch64; orr X(result), X(a), X(b)),
             (Binary::Or, false, _) => dynasm!(self.code; .arch aarch64; orr W(result), W(a), W(b)),
             (Binary::Xor, true, _) => dynasm!(self.code; .arch aarch64; eor X(result), X(a), X(b)),
             (Binary::Xor, false, _) => dynasm!(self.code; .arch aarch64; eor W(result), W(a), W(b)),
         }
-        if set && matches!(kind, Binary::And | Binary::Or | Binary::Xor) {
+        if set && matches!(kind, Binary::Or | Binary::Xor) {
             if wide {
                 dynasm!(self.code; .arch aarch64; tst X(result), X(result));
             } else {

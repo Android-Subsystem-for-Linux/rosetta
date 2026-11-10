@@ -282,12 +282,17 @@ impl Compiler {
             let label = self.labels[&entry_pc];
             dynasm!(self.code; .arch aarch64; b =>label);
         }
-        let dead_flags = if self.isa == Isa::X64 {
-            Self::x64_flags_dead(instructions)
+        let (dead_flags, fused_flags) = if self.isa == Isa::X64 {
+            (
+                Self::x64_flags_dead(instructions),
+                Self::x64_flags_fused(instructions),
+            )
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         let mut next_pc = instructions.first().map_or(entry_pc, |first| first.pc);
+        // 融合比较之后的 Jcc：被打断时从比较重做，延迟记录仍是比较之前的值。
+        let mut restart = None;
         for (position, instruction) in instructions.iter().enumerate() {
             if instruction.pc != next_pc {
                 self.fallthrough(next_pc)?;
@@ -301,7 +306,21 @@ impl Compiler {
                 self.known_preserved_carry = false;
                 self.x64_deferred_dirty = true;
             }
-            self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+            self.checkpoint(
+                Pc::Guest(restart.take().unwrap_or(instruction.pc)),
+                0,
+                false,
+            );
+            // 分支本身是块内标签时，其他前驱只能读延迟记录，不能融合。
+            if fused_flags.get(position).copied().unwrap_or(false)
+                && let Some(next) = instructions.get(position + 1)
+                && !self.labels.contains_key(&next.pc)
+            {
+                self.x64_compare_nzcv(&instruction.operation)?;
+                restart = Some(instruction.pc);
+                next_pc = instruction.next_pc();
+                continue;
+            }
             let atomic =
                 self.isa == Isa::X64 && Self::needs_atomic_exclusion(&instruction.operation);
             if atomic {
