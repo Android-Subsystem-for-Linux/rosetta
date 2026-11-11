@@ -9,7 +9,7 @@ use crate::{
 
 mod relocation;
 
-pub use relocation::{GuestPcRelocation, PcEncoding};
+pub use relocation::{ExitSlot, GuestPcRelocation};
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct StatePoint {
@@ -37,6 +37,7 @@ pub struct Artifact {
     pub(super) atomic_resumes: Vec<(u64, u32)>,
     pub(super) rebase_safe: bool,
     pub(super) guest_pc_relocations: Vec<GuestPcRelocation>,
+    pub(super) exit_slots: Vec<ExitSlot>,
 }
 
 impl Artifact {
@@ -62,6 +63,7 @@ impl Artifact {
             atomic_resumes: self.atomic_resumes.clone(),
             rebase_safe: self.rebase_safe,
             guest_pc_relocations: self.guest_pc_relocations.clone(),
+            exit_slots: self.exit_slots.clone(),
         }
     }
     pub fn source(&self) -> &Source {
@@ -118,6 +120,19 @@ impl Artifact {
 
     pub fn code(&self) -> &[u8] {
         &self.code
+    }
+    #[cfg_attr(
+        all(
+            not(test),
+            not(all(
+                target_arch = "aarch64",
+                any(target_os = "android", target_os = "linux")
+            ))
+        ),
+        expect(dead_code, reason = "exit slots are filled by the native runtime")
+    )]
+    pub(crate) fn exit_slots(&self) -> &[ExitSlot] {
+        &self.exit_slots
     }
     pub fn state_points(&self) -> &[StatePoint] {
         &self.points
@@ -219,6 +234,9 @@ impl Artifact {
         for relocation in &mut result.guest_pc_relocations {
             relocation.value = shift(relocation.value)?;
         }
+        for slot in &mut result.exit_slots {
+            slot.pc = shift(slot.pc)?;
+        }
         Some(result)
     }
     pub fn encode(&self) -> Result<Vec<u8>, postcard::Error> {
@@ -295,6 +313,13 @@ impl Artifact {
             .all(|relocation| relocation.validate(&artifact.code))
         {
             return Err("invalid guest PC relocation");
+        }
+        if !artifact
+            .exit_slots
+            .iter()
+            .all(|slot| slot.validate(&artifact.code))
+        {
+            return Err("invalid artifact exit slot");
         }
         Ok(artifact)
     }

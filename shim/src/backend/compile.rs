@@ -169,6 +169,7 @@ impl Compiler {
     ) -> Result<Artifact, CompileError> {
         let chain_offset = self.chain_offset()?;
         let atomic_resumes = self.atomic_resume_offsets()?;
+        let exit_slots = self.exit_slot_offsets()?;
         let mut layouts: Vec<_> = self.layouts.into_iter().collect();
         layouts.sort_unstable_by_key(|(_, index)| *index);
         let layouts = layouts.into_iter().map(|(layout, _)| layout).collect();
@@ -190,6 +191,7 @@ impl Compiler {
             atomic_resumes,
             rebase_safe,
             guest_pc_relocations: self.guest_pc_relocations,
+            exit_slots,
         })
     }
 
@@ -274,6 +276,7 @@ impl Compiler {
             recovery_base_id: 0,
             rebase_safe: true,
             guest_pc_relocations: Vec::new(),
+            exit_slots: Vec::new(),
             shadows,
         };
         if let Some(native) = &compiler.native {
@@ -314,6 +317,7 @@ impl Compiler {
         compiler.finish_x64_faults()?;
         compiler.finish_native();
         compiler.flush();
+        compiler.finish_exit_slots();
         Ok(compiler)
     }
 

@@ -23,7 +23,8 @@ def main():
                 capture_output=True,
             )
             result = subprocess.run(
-                [str(tools / "llvm-objdump"), "--disassemble-all", "--section=.data", "--triple=aarch64", str(wrapped)],
+                # 常数出口的叶槽字面量在产物里为 0；不折叠，逐字解码。
+                [str(tools / "llvm-objdump"), "--disassemble-all", "--disassemble-zeroes", "--section=.data", "--triple=aarch64", str(wrapped)],
                 text=True,
                 capture_output=True,
                 check=True,

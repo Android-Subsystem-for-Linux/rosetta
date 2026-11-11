@@ -9,9 +9,10 @@ use std::{
 };
 
 /// 每种 ISA 一张两级跳转表（布局见 [`JumpLayout`]）。生成码在每个出口按
-/// guest PC 内联查表并直接跳到产物入口；运行时只在 Code 锁内准入或撤销，
-/// 整体回收在全部执行者排空后清空。表只保存入口地址，产物由 Code 持有到
-/// 所有执行者经过静止点。
+/// guest PC 内联查表并直接跳到产物入口，常数目标则直接读发布时填入的叶槽
+/// 地址（见 [`Self::slot`]）；运行时只在 Code 锁内准入或撤销，整体回收在全部
+/// 执行者排空后清空。表只保存入口地址，产物由 Code 持有到所有执行者经过
+/// 静止点。
 pub struct JumpTables {
     tables: [JumpTable; 2],
 }
@@ -95,6 +96,9 @@ impl Drop for Region {
     }
 }
 
+/// 不在任何表中的常数目标读到的槽：恒为 0，查表总是未命中。
+static UNLINKED: AtomicU64 = AtomicU64::new(0);
+
 impl JumpTables {
     pub fn new() -> io::Result<Self> {
         Ok(Self {
@@ -114,6 +118,20 @@ impl JumpTables {
     /// 调用方持 Code 锁；entry 的产物由 Code 持有到撤销后的静止点。
     pub(in crate::runtime) fn insert(&self, isa: Isa, pc: u64, entry: u64) -> io::Result<()> {
         self.table(isa).insert(pc, entry)
+    }
+
+    /// 常数目标 pc 的叶槽地址，叶不存在时先分配；叶与表同寿，整体回收只清零。
+    /// pc 超出表的范围时返回恒为 0 的槽。调用方持 Code 锁。
+    pub(in crate::runtime) fn slot(&self, isa: Isa, pc: u64) -> io::Result<u64> {
+        Ok(self
+            .table(isa)
+            .published(pc)?
+            .map_or_else(Self::unlinked, |slot| slot.as_ptr() as u64))
+    }
+
+    /// 未接入跳转表的代码区为常数出口填入的槽。
+    pub(in crate::runtime) fn unlinked() -> u64 {
+        UNLINKED.as_ptr() as u64
     }
 
     /// 只撤下仍指向 entry 的项；同址已有新产物时保持不动。
@@ -186,9 +204,10 @@ impl JumpTable {
         Some(unsafe { &*(leaf as *const AtomicU64).add(JumpLayout::leaf_index(self.isa, pc)) })
     }
 
-    fn insert(&self, pc: u64, entry: u64) -> io::Result<()> {
+    /// pc 的叶槽，叶不存在时先分配；pc 超出表的范围时为 None。
+    fn published(&self, pc: u64) -> io::Result<Option<&AtomicU64>> {
         if pc >> JumpLayout::GUEST_BITS != 0 {
-            return Ok(());
+            return Ok(None);
         }
         let slot = self.root.entry(JumpLayout::root_index(pc));
         if slot.load(Ordering::Acquire) == 0 {
@@ -200,9 +219,13 @@ impl JumpTable {
                 .expect("jump table leaves poisoned")
                 .push(leaf);
         }
-        self.leaf(pc)
-            .expect("published leaf")
-            .store(entry, Ordering::Release);
+        Ok(self.leaf(pc))
+    }
+
+    fn insert(&self, pc: u64, entry: u64) -> io::Result<()> {
+        if let Some(slot) = self.published(pc)? {
+            slot.store(entry, Ordering::Release);
+        }
         Ok(())
     }
 

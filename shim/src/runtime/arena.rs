@@ -1,5 +1,5 @@
 //! 追加发布的双映射代码区；Mapping 随最后一个 Arena/Executable 释放。
-use super::{Executable, asm};
+use super::{Executable, JumpTables, asm};
 use crate::{backend::Artifact, target::A64Features};
 use std::{
     io,
@@ -16,6 +16,8 @@ pub(super) struct Mapping {
     pub(super) execute: NonNull<libc::c_void>,
     pub(super) bytes: usize,
     owners: Owners,
+    /// 发布时为常数出口填入叶槽地址的跳转表；随映射存活，生成码可能一直读它的叶。
+    tables: Option<Arc<JumpTables>>,
 }
 
 /// 已发布产物按起点升序的登记表：信号处理按宿主 PC 二分找回所在产物，
@@ -62,7 +64,17 @@ impl Arena {
         })
     }
 
+    /// 不接入跳转表：常数出口总是回 Rust。
     pub fn new(budget: usize) -> io::Result<Self> {
+        Self::create(budget, None)
+    }
+
+    /// 常数出口直接读 tables 的叶槽；执行时须传入同一组表。
+    pub fn linked(budget: usize, tables: Arc<JumpTables>) -> io::Result<Self> {
+        Self::create(budget, Some(tables))
+    }
+
+    fn create(budget: usize, tables: Option<Arc<JumpTables>>) -> io::Result<Self> {
         let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         let page_size =
             usize::try_from(page_size).map_err(|_| io::Error::other("invalid page size"))?;
@@ -135,6 +147,7 @@ impl Arena {
                 execute: NonNull::new(execute).expect("mmap execute address"),
                 bytes: budget,
                 owners,
+                tables,
             }),
             used: 0,
         })
@@ -187,10 +200,17 @@ impl Arena {
         let write = unsafe { self.mapping.write.as_ptr().cast::<u8>().add(offset) };
         let execute = unsafe { self.mapping.execute.as_ptr().cast::<u8>().add(offset) };
         // 已发布区间永不重写；只持有映射的私有写视图，不对外暴露写指针。
-        unsafe {
-            std::ptr::copy_nonoverlapping(artifact.code().as_ptr(), write, length);
-            asm::publish(write, execute, length);
+        unsafe { std::ptr::copy_nonoverlapping(artifact.code().as_ptr(), write, length) };
+        let isa = artifact.source().isa();
+        for slot in artifact.exit_slots() {
+            let address = match &self.mapping.tables {
+                Some(tables) => tables.slot(isa, slot.pc)?,
+                None => JumpTables::unlinked(),
+            };
+            // SAFETY: 槽在本产物的已写区间内，按 8 字节对齐（Arena 起点 16 字节对齐）。
+            unsafe { write.add(slot.offset as usize).cast::<u64>().write(address) };
         }
+        unsafe { asm::publish(write, execute, length) };
         self.used += consumed;
         let executable = Arc::new(Executable::new(artifact, Arc::clone(&self.mapping), offset));
         // SAFETY: 只有本 Arena 在 &mut 下追加；起点严格递增。

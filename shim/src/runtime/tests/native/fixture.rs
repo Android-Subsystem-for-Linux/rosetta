@@ -4,7 +4,7 @@ pub(super) struct Fixture {
     pub file: Arc<OwnedFd>,
     pub space: AddressSpace,
     pub arena: Arena,
-    pub tables: JumpTables,
+    pub tables: Arc<JumpTables>,
     pub owners: Vec<Arc<Executable>>,
     pub control: RunControl,
     pub thread: ExecutionThread,
@@ -41,11 +41,12 @@ impl Fixture {
             .unwrap(),
             0
         );
+        let tables = Arc::new(JumpTables::new().unwrap());
         Self {
             file,
             space,
-            arena: Arena::new(4 << 20).unwrap(),
-            tables: JumpTables::new().unwrap(),
+            arena: Arena::linked(4 << 20, Arc::clone(&tables)).unwrap(),
+            tables,
             owners: Vec::new(),
             control: RunControl::default(),
             thread: ExecutionThread::new().unwrap(),

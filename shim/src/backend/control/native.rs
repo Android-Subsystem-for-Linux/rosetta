@@ -1,10 +1,11 @@
-//! 跨产物出口的内联查表；只保存相对标签，不持运行时指针。
+//! 跨产物出口的内联查表；只保存相对标签，不持运行时指针。常数目标的叶槽
+//! 地址放在产物末尾的字面量里，由发布进执行映射时填入。
 #![expect(
     clippy::useless_conversion,
     reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
 )]
 use crate::{
-    backend::{CompileError, Compiler, PcEncoding},
+    backend::{CompileError, Compiler, ExitSlot},
     ir::ExitKind,
     recovery::Pc,
     source::Isa,
@@ -70,10 +71,11 @@ impl Compiler {
         )
     }
 
-    /// 可衔接出口（[`Self::chainable`]）：规范现场已恢复，目标在 target。按本 ISA 的 Frame.tables 根两级
-    /// 查表，命中直接跳到目标入口；未命中或根为 0 时才写 Frame.pc 与出口类型回
-    /// Rust。全程不改写 NZCV 与向量寄存器，只用 x16/x17。对应 Box64 jump_to_next
-    /// 的跳转表查找。
+    /// 可衔接出口（[`Self::chainable`]）：规范现场已恢复，目标在 target。命中直接跳到
+    /// 目标入口；未命中时才写 Frame.pc 与出口类型回 Rust。全程不改写 NZCV 与向量
+    /// 寄存器，只用 x16/x17。常数目标从字面量取叶槽地址后读一次（对应 Box64
+    /// jump_to_next 的 TABLE64 槽）；其余目标按本 ISA 的 Frame.tables 根两级查表，
+    /// 根为 0 时未命中。
     pub(super) fn native_exit(
         &mut self,
         kind: ExitKind,
@@ -95,17 +97,17 @@ impl Compiler {
             );
         }
         let miss = self.code.new_dynamic_label();
-        self.load64(17, Frame::TABLES + 8 * Frame::isa_index(self.isa) as u32);
-        dynasm!(self.code; .arch aarch64; cbz x17, =>miss);
         match target {
             ExitTarget::Constant(pc) if pc >> JumpLayout::GUEST_BITS == 0 => {
-                for encoding in [PcEncoding::RootSlot, PcEncoding::LeafSlot(self.isa)] {
-                    self.relocated_constant(16, pc, encoding);
-                    dynasm!(self.code; .arch aarch64; ldr x17, [x17, x16]; cbz x17, =>miss);
-                }
+                let slot = self.exit_slot(pc);
+                dynasm!(self.code; .arch aarch64;
+                    ldr x16, =>slot;
+                    ldr x17, [x16];
+                    cbz x17, =>miss);
             }
             ExitTarget::Constant(_) => dynasm!(self.code; .arch aarch64; b =>miss),
             ExitTarget::Register(register) => {
+                self.table_root(miss);
                 dynasm!(self.code; .arch aarch64;
                     lsr x16, X(register), JumpLayout::GUEST_BITS;
                     cbnz x16, =>miss);
@@ -123,6 +125,7 @@ impl Compiler {
                 );
             }
             ExitTarget::Frame => {
+                self.table_root(miss);
                 // Frame.pc 每级重读：x16/x17 之外没有可用的原生寄存器。
                 self.load64(16, Frame::PC);
                 dynasm!(self.code; .arch aarch64;
@@ -145,6 +148,51 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; br x17; =>miss);
         self.finish_transfer(target, pending);
         self.leave_with(kind, length);
+    }
+
+    /// x17 = 本 ISA 的跳转表根；执行未带跳转表（根为 0）时转 miss。
+    fn table_root(&mut self, miss: DynamicLabel) {
+        self.load64(17, Frame::TABLES + 8 * Frame::isa_index(self.isa) as u32);
+        dynasm!(self.code; .arch aarch64; cbz x17, =>miss);
+    }
+
+    fn exit_slot(&mut self, pc: u64) -> DynamicLabel {
+        if let Some(&(_, label)) = self.exit_slots.iter().find(|(target, _)| *target == pc) {
+            return label;
+        }
+        let label = self.code.new_dynamic_label();
+        self.exit_slots.push((pc, label));
+        label
+    }
+
+    /// 叶槽字面量在全部代码与恢复点之后，按 8 字节对齐，产物里为 0。
+    pub(in crate::backend) fn finish_exit_slots(&mut self) {
+        if self.exit_slots.is_empty() {
+            return;
+        }
+        if !self.offset().is_multiple_of(8) {
+            dynasm!(self.code; .arch aarch64; .u32 0);
+        }
+        let labels: Vec<_> = self.exit_slots.iter().map(|&(_, label)| label).collect();
+        for label in labels {
+            dynasm!(self.code; .arch aarch64; =>label; .u64 0);
+        }
+    }
+
+    pub(in crate::backend) fn exit_slot_offsets(&self) -> Result<Vec<ExitSlot>, CompileError> {
+        self.exit_slots
+            .iter()
+            .map(|&(pc, label)| {
+                self.code
+                    .labels()
+                    .resolve_dynamic(label)
+                    .map(|offset| ExitSlot {
+                        offset: offset.0 as u32,
+                        pc,
+                    })
+                    .map_err(|error| CompileError::Relocation(error.to_string()))
+            })
+            .collect()
     }
 
     /// x16 = pc 的一级索引，x17 = 该级表项；表项为 0 时转 miss。

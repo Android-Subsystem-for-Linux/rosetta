@@ -43,6 +43,11 @@ fn ldr(register: u32, base: u32, offset: u32) -> u32 {
     0xf940_0000 | ((offset / 8) << 10) | (base << 5) | register
 }
 
+/// 出口查表的首字：常数目标读叶槽字面量 `LDR x16, slot`，其余读表根。
+fn lookup_start(word: u32) -> bool {
+    word == ldr(17, 28, Frame::TABLES) || word & 0xff00_001f == 0x5800_0010
+}
+
 fn native(saved: &Frame, flags: u64) -> NativeState {
     NativeState {
         gpr: saved.gpr,
@@ -84,7 +89,6 @@ fn ordinary_isas_without_deferred_edges_chain_to_their_entry() {
 
 #[test]
 fn control_edges_look_up_the_table_but_syscall_and_full_ic_keep_the_real_stop() {
-    let table = ldr(17, 28, Frame::TABLES);
     for (instruction, chain) in [
         (0x1400_0004, true),
         (0x9400_0004, true),
@@ -98,7 +102,7 @@ fn control_edges_look_up_the_table_but_syscall_and_full_ic_keep_the_real_stop() 
             .collect();
         // 指令本身的出口先于块尾的 Fallthrough：可衔接的边先查表，syscall 先写
         // 出口类型（movz x17,#Syscall|len4<<8）回 Rust。
-        let table_at = words.iter().position(|&word| word == table);
+        let table_at = words.iter().position(|&word| lookup_start(word));
         let syscall = 0xd280_0011 | ((ExitKind::Syscall.encode(4) as u32) << 5);
         let syscall_at = words.iter().position(|&word| word == syscall);
         match (chain, table_at, syscall_at) {

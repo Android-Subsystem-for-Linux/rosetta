@@ -48,7 +48,8 @@ impl Code {
         arena_bytes: usize,
         data_dir: std::path::PathBuf,
     ) -> io::Result<Self> {
-        let mut arena = Arena::new(arena_bytes)?;
+        let tables = Arc::new(JumpTables::new()?);
+        let mut arena = Arena::linked(arena_bytes, Arc::clone(&tables))?;
         // 仅供 process_vm_readv 的首字节真实故障冷回退：LDR W0,[X0]。
         // 使用同一执行端的精确恢复，不临时替换 handler 或跨 Rust 栈跳转。
         let source = Source::new(Isa::A64, 0, 0xb940_0000u32.to_le_bytes().as_slice())
@@ -57,7 +58,6 @@ impl Code {
         #[cfg(any(test, feature = "emission"))]
         crate::runtime::emission::capture(&fetch);
         let fetch = arena.publish(Arc::new(fetch))?;
-        let tables = Arc::new(JumpTables::new()?);
         let cache = Cache::start(data_dir.clone(), target)?;
         Ok(Self {
             target,

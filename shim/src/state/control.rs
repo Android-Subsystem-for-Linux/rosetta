@@ -47,10 +47,24 @@ impl JumpLayout {
         Self::ROOT_SHIFT - Self::leaf_shift(isa)
     }
 
+    #[cfg_attr(
+        not(all(
+            target_arch = "aarch64",
+            any(target_os = "android", target_os = "linux")
+        )),
+        expect(dead_code, reason = "the jump tables live in the native runtime")
+    )]
     pub const fn root_index(pc: u64) -> usize {
         ((pc >> Self::ROOT_SHIFT) & ((1 << Self::ROOT_BITS) - 1)) as usize
     }
 
+    #[cfg_attr(
+        not(all(
+            target_arch = "aarch64",
+            any(target_os = "android", target_os = "linux")
+        )),
+        expect(dead_code, reason = "the jump tables live in the native runtime")
+    )]
     pub const fn leaf_index(isa: Isa, pc: u64) -> usize {
         ((pc >> Self::leaf_shift(isa)) & ((1 << Self::leaf_bits(isa)) - 1)) as usize
     }

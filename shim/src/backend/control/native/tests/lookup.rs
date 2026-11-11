@@ -1,12 +1,11 @@
 //! 出口查表逐词与完整 live bank 恢复；不把纯模拟恢复当真机信号验收。
 use super::*;
-use crate::state::JumpLayout;
+use crate::backend::ExitSlot;
 
 fn lookup(code: &Artifact) -> std::ops::Range<u32> {
-    let table = ldr(17, 28, Frame::TABLES);
     let start = (0..code.code().len() as u32)
         .step_by(4)
-        .find(|&offset| word(code, offset) == table)
+        .find(|&offset| lookup_start(word(code, offset)))
         .unwrap();
     let end = (start..code.code().len() as u32)
         .step_by(4)
@@ -16,26 +15,32 @@ fn lookup(code: &Artifact) -> std::ops::Range<u32> {
 }
 
 #[test]
-fn direct_exits_index_the_table_with_compile_time_offsets() {
+fn direct_exits_read_one_shared_leaf_slot_literal_after_the_code() {
     let pc = 0x12_3456_7000;
-    let code = artifact(pc - 0x40, &[0x1400_0010]); // B pc.
-    let words: Vec<_> = lookup(&code)
+    // CBZ x0, pc; B pc：两个出口同一目标。
+    let code = artifact(pc - 0x40, &[0xb400_0200, 0x1400_000f]);
+    let range = lookup(&code);
+    let words: Vec<_> = range
+        .clone()
         .step_by(4)
         .map(|offset| word(&code, offset))
         .collect();
-    // LDR x17,[x28,#TABLES]; CBZ; 根偏移; LDR x17,[x17,x16]; CBZ; 叶偏移; LDR; CBZ; BR。
-    let root = JumpLayout::root_index(pc) as u32 * 8;
-    let leaf = JumpLayout::leaf_index(Isa::A64, pc) as u32 * 8;
-    assert_eq!(words[0], ldr(17, 28, Frame::TABLES));
-    assert_eq!(words[1] & 0xff00_001f, 0xb400_0011);
-    assert!(words.contains(&(0xd280_0010 | ((root & 0xffff) << 5))));
-    assert!(words.contains(&(0xd280_0010 | ((leaf & 0xffff) << 5))));
+    // LDR x16, slot; LDR x17,[x16]; CBZ x17, miss; BR x17。
+    assert_eq!(words.len(), 4, "{words:08x?}");
+    assert_eq!(words[1], ldr(17, 16, 0));
+    assert_eq!(words[2] & 0xff00_001f, 0xb400_0011);
+    let literal = (i64::from(range.start) + i64::from((words[0] << 8) as i32 >> 13) * 4) as u32;
     assert_eq!(
-        words.iter().filter(|&&word| word == 0xf870_6a31).count(),
-        2,
-        "two table loads LDR x17,[x17,x16]"
+        code.exit_slots(),
+        [ExitSlot {
+            offset: literal,
+            pc
+        }]
     );
-    assert_eq!(*words.last().unwrap(), 0xd61f_0220);
+    // 产物里为 0、8 字节对齐，位于全部恢复点之后。
+    assert!(literal.is_multiple_of(8));
+    assert_eq!(code.code()[literal as usize..literal as usize + 8], [0; 8]);
+    assert!(code.state_points().iter().all(|point| point.end <= literal));
 }
 
 #[test]

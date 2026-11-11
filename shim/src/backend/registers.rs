@@ -80,29 +80,16 @@ impl Compiler {
         }
     }
 
+    /// guest PC 常数，随产物重定位改写。
     pub(super) fn guest_constant(&mut self, destination: u8, value: u64) {
-        self.relocated_constant(destination, value, super::PcEncoding::Address);
-    }
-
-    /// pc 的派生常数，随产物重定位改写。调用方保证 encoding 对 pc 有定义。
-    pub(super) fn relocated_constant(
-        &mut self,
-        destination: u8,
-        pc: u64,
-        encoding: super::PcEncoding,
-    ) {
         let offset = self.code.offset().0 as u32;
-        let value = encoding.encode(pc).expect("encodable guest PC");
         dynasm!(self.code; .arch aarch64; movz X(destination), (value & 65535) as u32);
-        for shift in encoding.shifts(value) {
+        for shift in super::GuestPcRelocation::shifts(value) {
             let part = ((value >> shift) & 65535) as u32;
             dynasm!(self.code; .arch aarch64; movk X(destination), part, LSL shift);
         }
-        self.guest_pc_relocations.push(super::GuestPcRelocation {
-            offset,
-            value: pc,
-            encoding,
-        });
+        self.guest_pc_relocations
+            .push(super::GuestPcRelocation { offset, value });
     }
 
     pub(super) fn deferred_tag(&mut self, value: u64) {

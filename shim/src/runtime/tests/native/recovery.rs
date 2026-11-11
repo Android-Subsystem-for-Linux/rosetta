@@ -1,6 +1,6 @@
 use super::*;
 
-/// 调用方产物内出口查表的字节范围：从读表根到 BR。
+/// 调用方产物内出口查表的字节范围：从读叶槽字面量（常数目标）或表根到 BR。
 fn exit_lookup(artifact: &Artifact) -> std::ops::Range<u64> {
     let table = 0xf940_0000 | ((Frame::TABLES / 8) << 10) | (28 << 5) | 17;
     let words: Vec<_> = artifact
@@ -10,7 +10,10 @@ fn exit_lookup(artifact: &Artifact) -> std::ops::Range<u64> {
         .iter()
         .map(|bytes| u32::from_le_bytes(*bytes))
         .collect();
-    let start = words.iter().position(|&word| word == table).unwrap();
+    let start = words
+        .iter()
+        .position(|&word| word == table || word & 0xff00_001f == 0x5800_0010)
+        .unwrap();
     let end = start
         + words[start..]
             .iter()
@@ -51,7 +54,7 @@ fn each_exit_lookup_word_recovers_the_committed_call_and_complete_guest_bank() {
         captured += 1;
     }
     assert!(
-        captured >= 9,
+        captured >= 4,
         "every lookup word up to BR must be reachable"
     );
     eprintln!(
