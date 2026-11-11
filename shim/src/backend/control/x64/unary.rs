@@ -152,7 +152,11 @@ impl Compiler {
 
     pub(in crate::backend) fn x64_capture_carry(&mut self) -> Result<(), CompileError> {
         match self.known_flags {
-            Some(KnownFlags::FpCompare) => {}
+            Some(KnownFlags::FpCompare) => {
+                // FCMP 之后 x86 CF=N|V，即 LT；条件分支在随机比较结果上频繁误预测。
+                dynasm!(self.code; .arch aarch64; cset x26, lt);
+                return Ok(());
+            }
             Some(KnownFlags::Arithmetic(Binary::Add)) => {
                 dynasm!(self.code; .arch aarch64; cset x26, cs);
                 return Ok(());

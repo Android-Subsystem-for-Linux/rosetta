@@ -33,6 +33,8 @@ x64 执行期间 FPCR 的 RMode/FZ 始终与 MXCSR 一致：LDMXCSR、FXRSTOR、
 
 精确路径覆盖其余 SSE 浮点指令（SQRT、MIN/MAX、DPPS、精度转换、打包整数转换、HADD/HSUB/ADDSUB、CMPPS/CMPSS 谓词），以及选项关闭时的上表各项：入口按 MXCSR 设置 FPCR 并清 FPSR 的累计位，按 x86 规则修正 NaN，逐条把 IE/DE/ZE/OE/UE/PE 并入 MXCSR，未屏蔽异常在提交结果前交付 `#XM`。
 
+UCOMIS/COMIS 之后紧随的 ADC/SBB 用一条 CSET 从 FCMP 的 NZCV 取 CF（LT，即 N≠V），不经条件分支；比较结果随机时分支会频繁误预测。
+
 ### 设置快速选项
 
 在 OCI 的 `process.env` 中设置以下变量；xta64 的 Box64 兼容层也会读取 rcfile 配置。

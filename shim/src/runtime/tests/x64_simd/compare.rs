@@ -210,3 +210,44 @@ fn scalar_compare_read_faults_and_commit_points_preserve_or_complete_once() {
         assert_eq!(actual, before);
     }
 }
+
+#[test]
+fn carry_after_a_scalar_compare_comes_from_nzcv_without_branching() {
+    // CSET X26, LT：FCMP 之后的 x86 CF。
+    let cset = 0x9a9f_a7fa_u32.to_le_bytes();
+    for case in CASES {
+        // SBB EAX,-1 加上 1-CF；ADC ECX,0 加上 CF。
+        for (carry, register, base, adds) in [
+            ([0x83, 0xd8, 0xff], 0, 10_u64, false),
+            ([0x83, 0xd1, 0x00], 1, 20, true),
+        ] {
+            let mut bytes = case.bytes(false);
+            bytes.extend(carry);
+            let artifact = Fixture::artifact(PC, &bytes, target());
+            assert!(artifact.code().as_chunks::<4>().0.contains(&cset));
+            let mut fixture = Fixture::new(CAPACITY);
+            let code = fixture.code(PC, &bytes);
+            for left in 0..VALUES.len() {
+                for right in 0..VALUES.len() {
+                    let mut actual = state(&fixture);
+                    actual.q[1] = case.input(left);
+                    actual.q[3] = case.input(right);
+                    actual.gpr[register] = base;
+                    let cf = u64::from(matches!(
+                        case.value(left).partial_cmp(&case.value(right)),
+                        Some(core::cmp::Ordering::Less) | None
+                    ));
+                    assert_eq!(
+                        fixture.execute(&code, &mut actual),
+                        Stop::Boundary(ExitKind::Fallthrough)
+                    );
+                    let expected = if adds { base + cf } else { base + 1 - cf };
+                    assert_eq!(
+                        actual.gpr[register], expected,
+                        "case={case:?} left={left} right={right}"
+                    );
+                }
+            }
+        }
+    }
+}
