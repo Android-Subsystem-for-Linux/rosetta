@@ -2,8 +2,52 @@ package com.github.rosetta.app
 
 import android.content.Context
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Paths
 
-/** App 选择已准备好的示例 rootfs,不安装或覆盖其中的程序。 */
+/** App 提供控制台示例的 rootfs;框架不安装或改写其中的程序。 */
 object RootfsManager {
+    private val exampleDirectories = listOf("bin", "etc", "proc", "sys", "dev/pts", "tmp")
+    private val exampleFiles = listOf(
+        "etc/hostname" to "rosetta\n",
+        "etc/motd" to "欢迎使用 Rosetta\n",
+    )
+    private val exampleApplets = listOf(
+        "cat", "cp", "date", "echo", "env", "false", "hostname", "id", "ls", "mkdir",
+        "mv", "ps", "pwd", "readlink", "rm", "sh", "sleep", "stat", "touch", "true", "uname",
+    )
+
     fun location(context: Context): File = File(context.filesDir, "rootfs")
+
+    /** 写入控制台示例的 busybox、applet 链接与基础目录;已存在的文件保留调用方提供的内容。 */
+    fun prepareExample(context: Context): File {
+        val root = location(context)
+        for (path in exampleDirectories) {
+            val directory = File(root, path)
+            check(directory.isDirectory || directory.mkdirs()) {
+                "Cannot create rootfs directory ${directory.path}"
+            }
+        }
+        val busybox = File(root, "bin/busybox")
+        if (!busybox.isFile) {
+            context.assets.open("rootfs/busybox-aarch64").use { input ->
+                busybox.outputStream().use { output -> input.copyTo(output) }
+            }
+            check(busybox.setReadable(true, false) && busybox.setExecutable(true, false)) {
+                "Cannot make ${busybox.path} executable"
+            }
+        }
+        for (applet in exampleApplets) {
+            val link = File(root, "bin/$applet")
+            if (!Files.exists(link.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                Files.createSymbolicLink(link.toPath(), Paths.get("busybox"))
+            }
+        }
+        for ((path, content) in exampleFiles) {
+            val file = File(root, path)
+            if (!file.exists()) file.writeText(content)
+        }
+        return root
+    }
 }

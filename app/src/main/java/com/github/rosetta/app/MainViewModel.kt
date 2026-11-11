@@ -17,6 +17,7 @@ import com.github.rosetta.workers.IContainerListener
 import com.github.rosetta.workers.ISupervisor
 import com.github.rosetta.workers.SupervisorService
 import com.github.rosetta.workers.parcel.ContainerParams
+import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -61,13 +62,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (bindingRequested) return
         val ctx = getApplication<Application>()
         val intent = Intent(ctx, SupervisorService::class.java)
-        ctx.startForegroundService(intent)
+        try {
+            ctx.startForegroundService(intent)
+        } catch (e: SecurityException) {
+            append("[无法启动 supervisor: ${e.message}]\n")
+            return
+        } catch (e: IllegalStateException) {
+            append("[无法启动 supervisor: ${e.message}]\n")
+            return
+        }
         bindingRequested = ctx.bindService(intent, conn, Context.BIND_AUTO_CREATE)
     }
 
-    /** 跑一个 busybox applet(容器三段:create+start+onExit 监听;
-     * 输出经管道回收;终结即 delete) */
-    fun runApplet(appletArgs: List<String>) {
+    /** 跑一个 busybox applet。 */
+    fun runApplet(appletArgs: List<String>) = runContainer(
+        listOf("/bin/busybox") + appletArgs,
+        "busybox ${appletArgs.joinToString(" ")}",
+    )
+
+    /** 在 guest 的 busybox shell 里执行一条命令。 */
+    fun runCommand(command: String) = runContainer(
+        listOf("/bin/busybox", "sh", "-c", command),
+        command,
+    )
+
+    /** 容器三段:create+start+onExit 监听;输出经管道回收;终结即 delete。 */
+    private fun runContainer(argv: List<String>, display: String) {
         if (_ui.value.running) return
         val api = supervisor ?: run {
             append("[未绑定 supervisor]\n")
@@ -77,7 +97,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 running = true,
                 lastExit = null,
-                output = it.output + "\n$ busybox ${appletArgs.joinToString(" ")}\n",
+                output = it.output + "\n$ $display\n",
             )
         }
 
@@ -92,7 +112,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             var container: IContainer? = null
             val code = try {
-                val specJson = buildSpecJson(appletArgs)
+                val rootfs = RootfsManager.prepareExample(getApplication())
+                val specJson = buildSpecJson(rootfs, argv)
                 container = api.createContainer(ContainerParams(id, specJson))
                 val c = requireNotNull(container)
                 c.start(arrayOf(null, outPipe[1], errPipe[1]))
@@ -132,30 +153,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun buildSpecJson(appletArgs: List<String>): String {
-        val rootfs = RootfsManager.location(getApplication())
-        return Json.encodeToString(
-            OciSpec(
-                ociVersion = "1.0.2",
-                root = OciSpec.Root(rootfs.absolutePath),
-                process = OciSpec.Process(
-                    cwd = "/",
-                    args = listOf("/bin/busybox") + appletArgs,
-                    env = listOf("PATH=/bin"),
-                    user = OciSpec.User(0, 0),
-                ),
-                mounts = listOf(
-                    OciSpec.Mount("/proc", "proc", "proc"),
-                    OciSpec.Mount("/dev", "devtmpfs", "devtmpfs"),
-                    OciSpec.Mount("/dev/pts", "devpts", "devpts"),
-                    OciSpec.Mount("/tmp", "tmpfs", "tmpfs"),
-                ),
-                linux = OciSpec.Linux(
-                    listOf("pid", "mount", "uts", "ipc", "network").map { OciSpec.Namespace(it) },
-                ),
+    private fun buildSpecJson(rootfs: File, argv: List<String>): String = Json.encodeToString(
+        OciSpec(
+            ociVersion = "1.0.2",
+            root = OciSpec.Root(rootfs.absolutePath),
+            process = OciSpec.Process(
+                cwd = "/",
+                args = argv,
+                env = listOf("PATH=/usr/sbin:/usr/bin:/sbin:/bin"),
+                user = OciSpec.User(0, 0),
             ),
-        )
-    }
+            mounts = listOf(
+                OciSpec.Mount("/proc", "proc", "proc"),
+                OciSpec.Mount("/dev", "devtmpfs", "devtmpfs"),
+                OciSpec.Mount("/dev/pts", "devpts", "devpts"),
+                OciSpec.Mount("/tmp", "tmpfs", "tmpfs"),
+            ),
+            linux = OciSpec.Linux(
+                listOf("pid", "mount", "uts", "ipc", "network").map { OciSpec.Namespace(it) },
+            ),
+        ),
+    )
 
     private fun append(line: String) {
         _ui.update { it.copy(output = it.output + line) }

@@ -22,14 +22,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -61,6 +66,7 @@ class MainActivity : ComponentActivity() {
         ) {
             Text("rosetta 控制台", style = MaterialTheme.typography.headlineSmall)
             SessionCard(ui, vm)
+            CommandCard(ui, vm)
             OutputCard(ui)
         }
     }
@@ -92,6 +98,33 @@ class MainActivity : ComponentActivity() {
                 }
                 ui.lastExit?.let {
                     Text("退出码:$it", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun CommandCard(ui: MainViewModel.UiState, vm: MainViewModel) {
+        var command by rememberSaveable { mutableStateOf("") }
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("自定义命令", style = MaterialTheme.typography.titleMedium)
+                OutlinedTextField(
+                    value = command,
+                    onValueChange = { command = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !ui.running,
+                    singleLine = true,
+                    placeholder = { Text("例如: ls -l /") },
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        fontFamily = FontFamily.Monospace,
+                    ),
+                )
+                Button(
+                    onClick = { vm.runCommand(command) },
+                    enabled = !ui.running && command.isNotBlank(),
+                ) {
+                    Text("运行")
                 }
             }
         }
