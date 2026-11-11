@@ -243,7 +243,7 @@ func TestBucketDirectoriesArePersistentAndDescriptorsLazy(t *testing.T) {
 	}
 	identities := make([]unix.Stat_t, bucketCount)
 	for i, entry := range entries {
-		if want := fmt.Sprintf("%03d", i+1); entry.Name() != want || !entry.IsDir() {
+		if want := fmt.Sprintf("%03d", i); entry.Name() != want || !entry.IsDir() {
 			t.Fatalf("bucket %d: %q, want directory %q", i, entry.Name(), want)
 		}
 		if fs.buckets[i].file != nil {

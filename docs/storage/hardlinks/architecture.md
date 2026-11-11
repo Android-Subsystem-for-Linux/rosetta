@@ -12,8 +12,8 @@ Android 的 App 数据目录不允许创建真实硬链接；appfs 用 link2syml
 flowchart TB
     A["Sentry A / appfs"] --> I["原宿主 dev + ino"]
     B["Sentry B / appfs"] --> I
-    I --> H["固定哈希 % 256 + 1"]
-    H --> D["files/l2s/001～256<br/>目录 FD：flock<br/>目录内容：承载对象"]
+    I --> H["固定哈希 % 256"]
+    H --> D["files/l2s/000～255<br/>目录 FD：flock<br/>目录内容：承载对象"]
     I --> DB[("filesystem.db<br/>file_links：每对象一行")]
     N["不同 rootfs / bind / hardlink 中的模拟名字"] --> O["桶内 object_id<br/>固定名字，原 inode"]
     D --- O
@@ -24,13 +24,13 @@ flowchart TB
 
 ```text
 <dataDir>/files/l2s/
+├── 000/<object_id>
 ├── 001/<object_id>
-├── 002/<object_id>
 ├── ...
-└── 256/<object_id>
+└── 255/<object_id>
 ```
 
-- 桶号是三位补零的十进制数。哈希固定为 FNV-1a 64：依次输入 `LE64(host_dev)`、`LE64(host_ino)` 的 16 个字节，无随机种子；结果 `% 256 + 1`。实现集中在 appfs，不新增 DB 桶号字段。
+- 桶号是三位补零的十进制数。哈希固定为 FNV-1a 64：依次输入 `LE64(host_dev)`、`LE64(host_ino)` 的 16 个字节，无随机种子；结果 `% 256` 直接作为桶号，即 000～255。实现集中在 appfs，不新增 DB 桶号字段。
 - `object_id` 是首次转换时生成的 128 位随机标识，沿用其固定十六进制字符串作为文件名；不随计数、名字、容器或进程改变。**十六进制对象名与十进制桶号是两回事。**
 - 初始化创建固定的 256 个目录，已有目录保持原样；FD 按需打开。桶目录长期保留，空了也不删除重建；目录内没有额外锁文件。
 - 只有真正发生 l2s 转换的对象移入桶，移动原 inode、不复制数据。普通宿主文件留在原位置；不同设备之间无法移动时保留真实 `EXDEV`。

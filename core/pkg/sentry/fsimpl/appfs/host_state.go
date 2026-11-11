@@ -171,7 +171,7 @@ func (fs *hostState) open(dataDir string, resources assets.Resources) (*hostStat
 	fs.hostUID, fs.hostGID = uint32(os.Geteuid()), uint32(os.Getegid())
 	fs.namespace.path = fs.linkRoot
 	for i := range fs.buckets {
-		fs.buckets[i].path = filepath.Join(fs.linkRoot, fmt.Sprintf("%03d", i+1))
+		fs.buckets[i].path = filepath.Join(fs.linkRoot, fmt.Sprintf("%03d", i))
 		// Keep these directories forever, even empty: replacing their inode
 		// would let different processes hold different locks for one bucket.
 		if err := os.MkdirAll(fs.buckets[i].path, 0o700); err != nil {

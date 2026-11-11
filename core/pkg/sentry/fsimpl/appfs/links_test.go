@@ -142,7 +142,7 @@ func TestGlobalLinksAcrossImportedDirectories(t *testing.T) {
 	}
 	for i := range a.fs.buckets {
 		if info, err := os.Stat(a.fs.buckets[i].path); err != nil || !info.IsDir() {
-			t.Fatalf("bucket %03d deleted: %v", i+1, err)
+			t.Fatalf("bucket %03d deleted: %v", i, err)
 		}
 	}
 }

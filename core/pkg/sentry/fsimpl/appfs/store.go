@@ -37,7 +37,7 @@ func (id *fileID) UnmarshalJSON(data []byte) error {
 }
 
 // bucket is FNV-1a64 over little-endian dev followed by little-endian ino.
-// The low byte selects index 0..255 (directory name is index+1, decimal).
+// The low byte is the index and the three-digit directory name, 000..255.
 func (id fileID) bucket() uint8 {
 	hash := uint64(14695981039346656037)
 	for _, value := range [...]uint64{id.dev, id.ino} {

@@ -49,7 +49,7 @@ flowchart TB
 | host_dev / host_ino | INTEGER NOT NULL，联合唯一 | 原 inode 身份；多个挂载/真实 FD 找到同一对象，不重复转换 |
 | link_count | INTEGER NOT NULL，正常有效行大于 0 | 模拟名字数量，不含内部承载目录项、真实硬链接或 FD |
 
-桶号由固定哈希推导，格式为 001～256；不新增桶号字段。不含根归属、container_id、每个名字的路径、软链接 inode、阶段、revision 或操作日志；不外键依赖 file_ownership/file_xattrs。最后模拟名字删除时移除内部目录项和计数行；真实 inode 若还有其他硬链接，属性生命周期继续按真实引用处理。
+桶号由固定哈希推导，格式为 000～255；不新增桶号字段。不含根归属、container_id、每个名字的路径、软链接 inode、阶段、revision 或操作日志；不外键依赖 file_ownership/file_xattrs。最后模拟名字删除时移除内部目录项和计数行；真实 inode 若还有其他硬链接，属性生命周期继续按真实引用处理。
 
 object_id 保留唯一性，host_dev/host_ino 保留联合唯一约束，link_count 保留正计数约束。计数归零直接删除该行，不保存零计数的待回收状态。只在名称操作时维护对象行，不增加单独的计数服务或后台回收任务。
 
