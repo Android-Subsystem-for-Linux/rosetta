@@ -18,6 +18,8 @@ mod sse41;
 mod ssse3;
 pub(super) mod upper;
 
+pub(in crate::backend) use fp::MinmaxNan;
+
 use super::{CompileError, Compiler};
 use crate::{
     ir::*,

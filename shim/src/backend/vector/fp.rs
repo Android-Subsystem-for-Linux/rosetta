@@ -4,7 +4,20 @@
     reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
 )]
 use super::*;
-use crate::{recovery::Location, state::Frame};
+use crate::{backend::ActivePoint, recovery::Location, state::Frame};
+use dynasmrt::{DynamicLabel, DynasmLabelApi};
+
+/// 标量 MIN/MAX 有 NaN 输入时的冷路径。`select` 是热路径比较之前的恢复区间，
+/// `commit` 是完成记录之后的区间；冷路径在两者中分别重做选择与提交 MXCSR。
+pub(in crate::backend) struct MinmaxNan {
+    entry: DynamicLabel,
+    join: DynamicLabel,
+    instruction: Instruction,
+    minimum: bool,
+    width: Width,
+    select: ActivePoint,
+    commit: ActivePoint,
+}
 
 impl Compiler {
     pub(super) fn vector_convert(
@@ -129,7 +142,6 @@ impl Compiler {
             Width::Double => SimdWidth::Double,
             _ => return Err(CompileError::Unsupported("scalar MIN/MAX width")),
         };
-        let memory = matches!(right, VectorSource::Memory { .. });
         match right {
             VectorSource::Register(register) => {
                 self.vector_index(register)?;
@@ -145,32 +157,35 @@ impl Compiler {
         self.vector_index(destination)?;
         self.vector_index(left)?;
         self.vector_move(17, left, scalar)?;
-        self.vector_nan_kind(17, width)?;
-        dynasm!(self.code; .arch aarch64; mov x16, x23);
-        self.vector_nan_kind(16, width)?;
-        dynasm!(self.code; .arch aarch64;
-            mov x24, x23;
-            orr x16, x16, x24
+        // 两个输入都有序时 FCMP/FCSEL 就是 x86 的选择，也不产生异常，IE 为零。NaN 的
+        // 分类、未屏蔽 IE 与 SNaN 静默在产物末尾的冷路径里完成后回到 join。
+        let entry = self.code.new_dynamic_label();
+        let join = self.code.new_dynamic_label();
+        let select = self.active_point();
+        self.vector_minmax_compare(width);
+        dynasm!(self.code; .arch aarch64; b.vs =>entry);
+        self.vector_minmax_select(width, minimum);
+        dynasm!(self.code; .arch aarch64; mov x16, xzr);
+        self.vector_capture(
+            instruction,
+            VectorCompletion::ScalarResult {
+                destination,
+                left,
+                source: 17,
+                width,
+                invalid: Location::Hardware(16),
+            },
         );
-        self.vector_fp_invalid(instruction);
-        self.vector_minmax_result(width, minimum);
-        let completion = VectorCompletion::ScalarResult {
-            destination,
-            left,
-            source: 17,
+        self.minmax_nans.push(MinmaxNan {
+            entry,
+            join,
+            instruction: instruction.clone(),
+            minimum,
             width,
-            invalid: Location::Hardware(16),
-        };
-        if memory {
-            self.vector_capture(instruction, completion);
-        } else {
-            let layout = self.layout(Layout {
-                complete_vector: Some(completion),
-                ..Layout::default()
-            });
-            self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
-        }
-        self.vector_fp_status_commit();
+            select,
+            commit: self.active_point(),
+        });
+        self.code.dynamic_label(join);
         if left == destination {
             self.vector_insert(
                 destination,
@@ -187,12 +202,16 @@ impl Compiler {
         Ok(())
     }
 
-    fn vector_minmax_result(&mut self, width: Width, minimum: bool) {
+    fn vector_minmax_compare(&mut self, width: Width) {
         match width {
             Width::Word => dynasm!(self.code; .arch aarch64; fcmp s17, s16),
             Width::Double => dynasm!(self.code; .arch aarch64; fcmp d17, d16),
             _ => unreachable!("validated MIN/MAX width"),
         }
+    }
+
+    /// 无序时 GT/MI 都不成立，选第二源 v16，同 x86。
+    fn vector_minmax_select(&mut self, width: Width, minimum: bool) {
         match (width, minimum) {
             (Width::Word, true) => dynasm!(self.code; .arch aarch64; fcsel s17, s17, s16, mi),
             (Width::Word, false) => dynasm!(self.code; .arch aarch64; fcsel s17, s17, s16, gt),
@@ -200,28 +219,51 @@ impl Compiler {
             (Width::Double, false) => dynasm!(self.code; .arch aarch64; fcsel d17, d17, d16, gt),
             _ => unreachable!("validated MIN/MAX width"),
         }
-        self.constant(
-            25,
-            if width == Width::Word {
-                0x0040_0000
-            } else {
-                0x0008_0000_0000_0000
-            },
-        );
-        dynasm!(self.code; .arch aarch64; mul x24, x24, x25);
-        match width {
-            Width::Word => dynasm!(self.code; .arch aarch64;
-                fmov w26, s17;
-                orr w26, w26, w24;
-                fmov s17, w26
-            ),
-            Width::Double => dynasm!(self.code; .arch aarch64;
-                fmov x26, d17;
-                orr x26, x26, x24;
-                fmov d17, x26
-            ),
-            _ => unreachable!("validated MIN/MAX width"),
+    }
+
+    /// 冷路径恢复热路径的两个区间：比较之前与提交完成记录之后。
+    pub(in crate::backend) fn finish_minmax_nans(&mut self) -> Result<(), CompileError> {
+        for path in std::mem::take(&mut self.minmax_nans) {
+            self.restore_point(path.select);
+            self.code.dynamic_label(path.entry);
+            self.vector_nan_kind(17, path.width)?;
+            dynasm!(self.code; .arch aarch64; mov x16, x23);
+            self.vector_nan_kind(16, path.width)?;
+            dynasm!(self.code; .arch aarch64;
+                mov x24, x23;
+                orr x16, x16, x24
+            );
+            self.vector_fp_invalid(&path.instruction);
+            self.vector_minmax_compare(path.width);
+            self.vector_minmax_select(path.width, path.minimum);
+            // 第二源是 SNaN 时结果是它的静默形式。
+            self.constant(
+                25,
+                if path.width == Width::Word {
+                    0x0040_0000
+                } else {
+                    0x0008_0000_0000_0000
+                },
+            );
+            dynasm!(self.code; .arch aarch64; mul x24, x24, x25);
+            match path.width {
+                Width::Word => dynasm!(self.code; .arch aarch64;
+                    fmov w26, s17;
+                    orr w26, w26, w24;
+                    fmov s17, w26
+                ),
+                Width::Double => dynasm!(self.code; .arch aarch64;
+                    fmov x26, d17;
+                    orr x26, x26, x24;
+                    fmov d17, x26
+                ),
+                _ => unreachable!("validated MIN/MAX width"),
+            }
+            self.restore_point(path.commit);
+            self.vector_fp_status_commit();
+            dynasm!(self.code; .arch aarch64; b =>path.join);
         }
+        Ok(())
     }
 
     /// 输出 x18=任意 NaN、x23=SNaN；不依赖宿主 FPSR 的 NaN 模式。

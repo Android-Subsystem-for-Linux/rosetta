@@ -253,6 +253,7 @@ impl Compiler {
             x64_deferred_dirty: false,
             x64_flags_dead: false,
             deferred_conditions: Vec::new(),
+            minmax_nans: Vec::new(),
             layouts: {
                 let mut layouts = HashMap::with_capacity_and_hasher(
                     instructions.len(),
@@ -314,6 +315,7 @@ impl Compiler {
         compiler.finish_returns();
         compiler.finish_atomic_resumes()?;
         compiler.finish_x64_conditions();
+        compiler.finish_minmax_nans()?;
         compiler.finish_x64_faults()?;
         compiler.finish_native();
         compiler.flush();

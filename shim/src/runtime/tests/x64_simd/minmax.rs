@@ -205,12 +205,20 @@ fn minmax_memory_faults_and_commit_points_are_exact() {
     assert_eq!(actual, before);
 }
 
+/// SNaN 走产物末尾的冷路径，有序输入只走热路径；两条路径的每个原生字被打断后
+/// 都恢复为指令前或指令完成。
 #[test]
-fn self_minmax_traps_use_the_captured_result_and_quiet_the_source() {
-    let input = 0x7f81_2345_u64;
+fn self_minmax_traps_resume_exactly_on_the_hot_and_nan_paths() {
     let instruction = encoding(Some(0xf3), 0x5d, 3, 3, false, false);
     let artifact = Fixture::artifact(PC, &instruction, target());
-    for offset in (0..artifact.code().len()).step_by(4) {
+    for (input, offset) in [0x7f81_2345_u64, 0x3f80_0000]
+        .into_iter()
+        .flat_map(|input| {
+            (0..artifact.code().len())
+                .step_by(4)
+                .map(move |offset| (input, offset))
+        })
+    {
         let mut fixture = Fixture::new(CAPACITY);
         let mut before = state(&fixture);
         before.q[3][..4].copy_from_slice(&input.to_le_bytes()[..4]);
@@ -219,7 +227,11 @@ fn self_minmax_traps_use_the_captured_result_and_quiet_the_source() {
         let mut actual = before.clone();
         match fixture.execute(&code, &mut actual) {
             Stop::Fault(fault) => {
-                assert_eq!(fault.signal(), libc::SIGTRAP, "offset={offset}");
+                assert_eq!(
+                    fault.signal(),
+                    libc::SIGTRAP,
+                    "input={input:#x} offset={offset}"
+                );
                 if actual.pc == before.pc {
                     assert_eq!(actual, before, "offset={offset}");
                 } else {

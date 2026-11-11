@@ -51,6 +51,16 @@ pub(in crate::backend) enum KnownFlags {
     FpCompare,
 }
 
+/// 一个恢复区间的完整状态。搬到产物末尾的冷代码原样沿用热路径的区间，不按末尾的
+/// 向量状态重算 clear_vectors。
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::backend) struct ActivePoint {
+    pc: Pc,
+    layout: u32,
+    memory: bool,
+    clear_vectors: u32,
+}
+
 pub struct Compiler {
     code: VecAssembler<Aarch64Relocation>,
     labels: BTreeMap<u64, DynamicLabel>,
@@ -80,6 +90,7 @@ pub struct Compiler {
     /// 当前指令的标志写入在被读取前就会被覆盖：直接写目的，不维护延迟记录。
     x64_flags_dead: bool,
     deferred_conditions: Vec<control::DeferredCondition>,
+    minmax_nans: Vec<vector::MinmaxNan>,
     /// 每个检查点都要查询；键只来自本次编译，固定种子的快速散列足够。
     layouts: HashMap<Layout, u32, foldhash::fast::FixedState>,
     active_pc: Pc,
@@ -152,18 +163,32 @@ impl Compiler {
 
     fn checkpoint_raw(&mut self, pc: Pc, layout: u32, memory: bool) {
         let clear_vectors = self.vector_state.clear_vectors(pc);
-        if self.active_pc == pc
-            && self.active_layout == layout
-            && self.active_memory == memory
-            && self.active_clear_vectors == clear_vectors
-        {
+        self.restore_point(ActivePoint {
+            pc,
+            layout,
+            memory,
+            clear_vectors,
+        });
+    }
+
+    fn active_point(&self) -> ActivePoint {
+        ActivePoint {
+            pc: self.active_pc,
+            layout: self.active_layout,
+            memory: self.active_memory,
+            clear_vectors: self.active_clear_vectors,
+        }
+    }
+
+    fn restore_point(&mut self, point: ActivePoint) {
+        if self.active_point() == point {
             return;
         }
         self.flush();
-        self.active_pc = pc;
-        self.active_layout = layout;
-        self.active_memory = memory;
-        self.active_clear_vectors = clear_vectors;
+        self.active_pc = point.pc;
+        self.active_layout = point.layout;
+        self.active_memory = point.memory;
+        self.active_clear_vectors = point.clear_vectors;
     }
 
     fn layout(&mut self, mut layout: Layout) -> u32 {

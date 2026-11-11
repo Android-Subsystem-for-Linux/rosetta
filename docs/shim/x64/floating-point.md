@@ -33,6 +33,8 @@ x64 执行期间 FPCR 的 RMode/FZ 始终与 MXCSR 一致：LDMXCSR、FXRSTOR、
 
 精确路径覆盖其余 SSE 浮点指令（SQRT、MIN/MAX、DPPS、精度转换、打包整数转换、HADD/HSUB/ADDSUB、CMPPS/CMPSS 谓词），以及选项关闭时的上表各项：入口按 MXCSR 设置 FPCR 并清 FPSR 的累计位，按 x86 规则修正 NaN，逐条把 IE/DE/ZE/OE/UE/PE 并入 MXCSR，未屏蔽异常在提交结果前交付 `#XM`。
 
+标量 MIN/MAX 的两个输入都有序时，FCMP 加 FCSEL 已经是 x86 的选择（相等取第二源，含 ±0），也不产生异常；热路径在写目的之前只有 FCMP、B.VS、FCSEL 和 IE 清零四条。任一输入是 NaN 时转到产物尾部的冷路径：按 x86 规则分类 SNaN，未屏蔽 IE 时交付 `#XM`，第二源是 SNaN 时结果取其静默形式，再把 IE 并入 MXCSR 后回到热路径写目的。冷路径沿用热路径的恢复区间，任意原生字被打断都恢复为指令前或指令完成。
+
 UCOMIS/COMIS 之后紧随的 ADC/SBB 用一条 CSET 从 FCMP 的 NZCV 取 CF（LT，即 N≠V），不经条件分支；比较结果随机时分支会频繁误预测。
 
 ### 设置快速选项
