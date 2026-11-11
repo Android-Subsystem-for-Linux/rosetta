@@ -18,52 +18,97 @@ impl Compiler {
         let aliases = aliases::Aliases::plan(&instructions, source.isa())?;
         let chainable = !aliases.is_exclusive() && deferred.is_empty();
         let targets = Self::control_targets(&instructions, entry_pc, &continuations);
-        let mut compiler = Self::assemble(
+        let shadows = if source.isa() == Isa::X64 {
+            let mut entries = vec![entry_pc];
+            entries.extend_from_slice(&continuations);
+            for instruction in &instructions {
+                if Self::needs_atomic_exclusion(&instruction.operation) {
+                    entries.extend([instruction.pc, instruction.next_pc()]);
+                }
+            }
+            shadow::Shadows::plan(&instructions, &entries)
+        } else {
+            shadow::Shadows::default()
+        };
+        let input = (
             &source,
-            target,
             entry_pc,
-            &instructions,
+            &instructions[..],
             &targets,
-            &continuations,
+            &continuations[..],
+        );
+        let compiler = Self::assemble_fitting(input, target, aliases, chainable, shadows.clone())?;
+        let artifact =
+            compiler.into_artifact(source, target, entry_pc, instructions.len(), deferred)?;
+        if shadows.is_empty() || shadows.verify(artifact.code(), &artifact.native_entries()) {
+            return Ok(artifact);
+        }
+        // 机器码上某个读取点的影子可能过期：不带影子重新发射。
+        let Artifact {
+            source, deferred, ..
+        } = artifact;
+        let aliases = aliases::Aliases::plan(&instructions, source.isa())?;
+        let input = (
+            &source,
+            entry_pc,
+            &instructions[..],
+            &targets,
+            &continuations[..],
+        );
+        let compiler = Self::assemble_fitting(
+            input,
+            target,
             aliases,
-            control::BranchLayout::Short,
             chainable,
+            shadow::Shadows::default(),
         )?;
+        compiler.into_artifact(source, target, entry_pc, instructions.len(), deferred)
+    }
+
+    /// 先按短分支发射；放不下时按全长、再按实际需要的长分支重发。
+    fn assemble_fitting(
+        (source, entry_pc, instructions, targets, continuations): (
+            &Source,
+            u64,
+            &[Instruction],
+            &BTreeSet<u64>,
+            &[u64],
+        ),
+        target: Target,
+        aliases: aliases::Aliases,
+        chainable: bool,
+        shadows: shadow::Shadows,
+    ) -> Result<Self, CompileError> {
+        let assemble = |aliases, layout| {
+            Self::assemble(
+                source,
+                target,
+                entry_pc,
+                instructions,
+                targets,
+                continuations,
+                aliases,
+                layout,
+                chainable,
+                shadows.clone(),
+            )
+        };
+        let mut compiler = assemble(aliases, control::BranchLayout::Short)?;
         if !compiler.branches_fit()? {
             let aliases = std::mem::take(&mut compiler.aliases);
             // 丢弃上一遍的字节/恢复记录后再发射，不叠加两份产物的峰值占用。
             drop(compiler);
-            compiler = Self::assemble(
-                &source,
-                target,
-                entry_pc,
-                &instructions,
-                &targets,
-                &continuations,
-                aliases,
-                control::BranchLayout::Long,
-                chainable,
-            )?;
+            compiler = assemble(aliases, control::BranchLayout::Long)?;
             // 全长布局是任意短/长组合的跨度上界。缩短分支只移除四字节，
             // 不会增加原分支 PC 到原目标 label 的绝对距离；至多三次发射。
             let long = compiler.required_long_branches()?;
             if long.len() < compiler.branch_sites.len() {
                 let aliases = std::mem::take(&mut compiler.aliases);
                 drop(compiler);
-                compiler = Self::assemble(
-                    &source,
-                    target,
-                    entry_pc,
-                    &instructions,
-                    &targets,
-                    &continuations,
-                    aliases,
-                    control::BranchLayout::Compact(long),
-                    chainable,
-                )?;
+                compiler = assemble(aliases, control::BranchLayout::Compact(long))?;
             }
         }
-        compiler.into_artifact(source, target, entry_pc, instructions.len(), deferred)
+        Ok(compiler)
     }
 
     fn control_targets(
@@ -162,6 +207,7 @@ impl Compiler {
         aliases: aliases::Aliases,
         branch_layout: control::BranchLayout,
         chainable: bool,
+        shadows: shadow::Shadows,
     ) -> Result<Self, CompileError> {
         // 按指令数预留，避免逐条发射时反复扩容；不足时仍按需增长。
         let count = instructions.len();
@@ -228,6 +274,7 @@ impl Compiler {
             recovery_base_id: 0,
             rebase_safe: true,
             guest_pc_relocations: Vec::new(),
+            shadows,
         };
         if let Some(native) = &compiler.native {
             compiler.code.dynamic_label(native.entry);
@@ -311,6 +358,7 @@ impl Compiler {
                 0,
                 false,
             );
+            self.shadow_load(position);
             // 分支本身是块内标签时，其他前驱只能读延迟记录，不能融合。
             if fused_flags.get(position).copied().unwrap_or(false)
                 && let Some(next) = instructions.get(position + 1)

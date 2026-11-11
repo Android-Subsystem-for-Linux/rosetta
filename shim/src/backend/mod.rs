@@ -12,6 +12,7 @@ mod emit;
 mod liveness;
 mod memory;
 mod registers;
+mod shadow;
 mod vector;
 
 pub use artifact::{Artifact, GuestPcRelocation, PcEncoding, StatePoint};
@@ -96,6 +97,7 @@ pub struct Compiler {
     recovery_base_id: u32,
     rebase_safe: bool,
     guest_pc_relocations: Vec<GuestPcRelocation>,
+    shadows: shadow::Shadows,
 }
 
 impl Compiler {

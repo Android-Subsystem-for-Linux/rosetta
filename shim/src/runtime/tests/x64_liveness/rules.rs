@@ -14,57 +14,13 @@ fn flags(mut state: Frame) -> u64 {
     state.flags
 }
 
-fn architectural(mut state: Frame) -> Frame {
-    state.materialize_flags().unwrap();
-    state.exit = 0;
-    state.window_base = 0;
-    state
-}
-
 fn run(fixture: &mut Fixture, pc: u64, bytes: &[u8], state: &mut Frame) -> Stop {
     let code = fixture.code(pc, bytes);
     fixture.execute(&code, state)
 }
 
-/// 每个原生字注入 BRK：恢复到某条指令边界，从那里续跑，必须与不打断执行完全一致。
 fn every_word_resumes(bytes: &[u8], prepare: impl Fn(&mut Frame)) -> usize {
-    // 每个线程只能登记一个执行者：同一时刻只保留一个夹具，并定期换新的代码区。
-    let mut fixture = Fixture::new(CAPACITY);
-    let mut expected = fixture.state(PC, STACK);
-    prepare(&mut expected);
-    let end = run(&mut fixture, PC, bytes, &mut expected);
-    let expected = architectural(expected);
-    let artifact = Fixture::artifact(PC, bytes, Fixture::x64_target(false));
-    let mut captured = 0;
-    for (index, offset) in (0..artifact.code().len()).step_by(4).enumerate() {
-        if index % 16 == 0 {
-            drop(fixture);
-            fixture = Fixture::new(CAPACITY);
-        }
-        let mut state = fixture.state(PC, STACK);
-        prepare(&mut state);
-        let code = fixture.publish(artifact.with_trap(offset));
-        match fixture.execute(&code, &mut state) {
-            Stop::Fault(fault) if fault.signal() == libc::SIGTRAP => {
-                let resumed = (state.pc - PC) as usize;
-                let stop = if resumed < bytes.len() {
-                    run(&mut fixture, state.pc, &bytes[resumed..], &mut state)
-                } else {
-                    end
-                };
-                assert_eq!(stop, end, "offset={offset} resumed at {:#x}", state.pc);
-                assert_eq!(
-                    architectural(state),
-                    expected,
-                    "offset={offset} resumed at PC+{resumed}"
-                );
-                captured += 1;
-            }
-            stop => assert_eq!(stop, end, "offset={offset}"),
-        }
-    }
-    assert!(captured > 0);
-    captured
+    Fixture::every_word_resumes(CAPACITY, PC, STACK, bytes, |_, state| prepare(state))
 }
 
 #[test]

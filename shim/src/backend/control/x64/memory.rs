@@ -33,6 +33,9 @@ impl Compiler {
                 self.rebase_safe = false;
                 self.constant(16, value);
             }
+        } else if let Some(shadow) = self.shadow_of(&address) {
+            self.address(address, shadow)?;
+            return Ok(true);
         } else {
             let base = self.read(address.base, 16)?;
             self.address(address, base)?;

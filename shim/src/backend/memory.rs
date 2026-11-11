@@ -287,15 +287,8 @@ impl Compiler {
         }
         let plain = !address.address32 && address.segment.is_none();
         let scale = u32::from(bytes);
-        let fields = if plain
-            && address.index.is_none()
-            && let Ok(offset) = u32::try_from(address.displacement)
-            && offset.is_multiple_of(scale)
-            && offset / scale < 4096
-        {
-            Some(0x3900_0000 | ((offset / scale) << 10))
-        } else if plain && address.index.is_none() && (-256..=255).contains(&address.displacement) {
-            Some(0x3800_0000 | (((address.displacement as u32) & 511) << 12))
+        let fields = if plain && address.index.is_none() {
+            Self::displacement_fields(address.displacement, scale)
         } else {
             None
         };
@@ -312,7 +305,10 @@ impl Compiler {
                     ..MemoryOperand::direct(0x3820_6800 | (u32::from(index) << 16) | (27 << 5))
                 });
             }
-            let rn = self.register_base(address.base, instruction, access)?;
+            let rn = match self.shadow_of(&address) {
+                Some(shadow) => u32::from(shadow),
+                None => self.register_base(address.base, instruction, access)?,
+            };
             return Ok(MemoryOperand::direct(fields | (rn << 5)));
         }
         if plain
@@ -323,7 +319,10 @@ impl Compiler {
                 || !matches!(index.register, Register::Sp)
                     && !matches!(index.register, Register::Gpr(i) if Self::reserved(i)))
         {
-            let rn = self.register_base(address.base, instruction, access)?;
+            let rn = match self.shadow_of(&address) {
+                Some(shadow) => u32::from(shadow),
+                None => self.register_base(address.base, instruction, access)?,
+            };
             let register = self.read(Value::Register(index.register), 17)?;
             return Ok(MemoryOperand {
                 native_index: Some(index.register),
@@ -336,13 +335,46 @@ impl Compiler {
                 )
             });
         }
-        let base = self.memory_base(address.base, instruction, access)?;
-        self.address(address, base)?;
-        dynasm!(self.code; .arch aarch64; add x16, x27, x16);
+        if let Some(shadow) = self.shadow_of(&address) {
+            // 基址加索引再带位移：索引并入影子，位移并入访存的立即数。
+            if register_form
+                && let Some(fields) = Self::displacement_fields(address.displacement, scale)
+            {
+                self.address(
+                    Address {
+                        displacement: 0,
+                        ..address
+                    },
+                    shadow,
+                )?;
+                return Ok(MemoryOperand {
+                    original_base: false,
+                    ..MemoryOperand::direct(fields | (16 << 5))
+                });
+            }
+            self.address(address, shadow)?;
+        } else {
+            let base = self.memory_base(address.base, instruction, access)?;
+            self.address(address, base)?;
+            dynasm!(self.code; .arch aarch64; add x16, x27, x16);
+        }
         Ok(MemoryOperand {
             original_base: false,
             ..MemoryOperand::direct(0x3900_0000 | (16 << 5))
         })
+    }
+
+    /// 访问宽度上的位移编码：按宽度缩放的无符号立即数，或 9 位带符号立即数。
+    fn displacement_fields(displacement: i64, scale: u32) -> Option<u32> {
+        if let Ok(offset) = u32::try_from(displacement)
+            && offset.is_multiple_of(scale)
+            && offset / scale < 4096
+        {
+            return Some(0x3900_0000 | ((offset / scale) << 10));
+        }
+        (-256..=255)
+            .contains(&displacement)
+            .then_some(0x3800_0000 | (((displacement as u32) & 511) << 12))
     }
 
     /// 单寄存器访存的普通 GPR 前/后索引改用 `[X27, Xn]` 寄存器偏移：前索引先

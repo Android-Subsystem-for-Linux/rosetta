@@ -206,6 +206,14 @@ impl Artifact {
     pub fn target(&self) -> Target {
         self.target
     }
+    /// 原生入口：代码起点（Rust 入场）、跳转表入口与原子续点。
+    pub(super) fn native_entries(&self) -> Vec<u32> {
+        std::iter::once(0)
+            .chain(self.chain_offset)
+            .chain(self.atomic_resumes.iter().map(|&(_, offset)| offset))
+            .collect()
+    }
+
     pub fn code(&self) -> &[u8] {
         &self.code
     }

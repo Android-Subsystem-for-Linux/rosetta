@@ -114,6 +114,72 @@ impl Fixture {
         .to_vec()
     }
 
+    /// 每个原生字注入 BRK：恢复到某条指令边界并从那里续跑，Frame 与窗口内存都必须
+    /// 与不打断执行完全一致。返回实际打断的次数。
+    pub fn every_word_resumes(
+        capacity: usize,
+        pc: u64,
+        stack: u64,
+        bytes: &[u8],
+        prepare: impl Fn(&mut Self, &mut Frame),
+    ) -> usize {
+        fn architectural(mut state: Frame) -> Frame {
+            state.materialize_flags().unwrap();
+            state.exit = 0;
+            state.window_base = 0;
+            state
+        }
+        fn run(fixture: &mut Fixture, pc: u64, bytes: &[u8], state: &mut Frame) -> Stop {
+            let code = fixture.code(pc, bytes);
+            fixture.execute(&code, state)
+        }
+        // 每个线程只能登记一个执行者：同一时刻只保留一个夹具，并定期换新的代码区。
+        let mut fixture = Self::new(capacity);
+        let mut expected = fixture.state(pc, stack);
+        prepare(&mut fixture, &mut expected);
+        let end = run(&mut fixture, pc, bytes, &mut expected);
+        let expected = (architectural(expected), fixture.bytes());
+        let artifact = Self::artifact(pc, bytes, Self::x64_target(false));
+        let mut captured = 0;
+        for (index, offset) in (0..artifact.code().len()).step_by(4).enumerate() {
+            if index % 16 == 0 {
+                drop(fixture);
+                fixture = Self::new(capacity);
+            }
+            let mut state = fixture.state(pc, stack);
+            prepare(&mut fixture, &mut state);
+            let code = fixture.publish(artifact.with_trap(offset));
+            match fixture.execute(&code, &mut state) {
+                Stop::Fault(fault) if fault.signal() == libc::SIGTRAP => {
+                    let resumed = (state.pc - pc) as usize;
+                    let mut stop = end;
+                    // 续跑的产物从恢复点开始；跳回它之前的指令时像运行时一样重新入场。
+                    while let Some(rest) = state
+                        .pc
+                        .checked_sub(pc)
+                        .and_then(|offset| bytes.get(offset as usize..))
+                        && !rest.is_empty()
+                    {
+                        stop = run(&mut fixture, state.pc, rest, &mut state);
+                        if stop != Stop::Boundary(ExitKind::Jump) {
+                            break;
+                        }
+                    }
+                    assert_eq!(stop, end, "offset={offset} resumed at {:#x}", state.pc);
+                    assert_eq!(
+                        (architectural(state), fixture.bytes()),
+                        expected,
+                        "offset={offset} resumed at PC+{resumed}"
+                    );
+                    captured += 1;
+                }
+                stop => assert_eq!(stop, end, "offset={offset}"),
+            }
+        }
+        assert!(captured > 0);
+        captured
+    }
+
     pub fn execute(&mut self, code: &Executable, state: &mut Frame) -> Stop {
         // SAFETY: The fixture owns the aligned window and every snippet is finite.
         unsafe { self.thread.run(code, state, self.memory.base()) }.unwrap()
