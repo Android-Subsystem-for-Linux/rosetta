@@ -95,6 +95,96 @@ impl Compiler {
         Ok(())
     }
 
+    /// 融合生产者（[`Self::x64_flags_fused`]）：结果直接写目的，NZCV 交给紧邻的消费者，
+    /// 延迟记录不更新。返回消费者开头的恢复布局，由结果与右操作数重建本条的记录。
+    pub(in crate::backend) fn x64_produce_nzcv(
+        &mut self,
+        instruction: &Instruction,
+    ) -> Result<u32, CompileError> {
+        let Operation::Binary {
+            kind,
+            destination: Some(BinaryDestination::Register(destination @ Register::Gpr(target))),
+            left: Operand::Value(left),
+            right: Operand::Value(right),
+            width,
+            flags,
+        } = instruction.operation
+        else {
+            unreachable!("validated fused producer");
+        };
+        // 本条被打断时按原操作数完成，与普通寄存器 ALU 相同。
+        let completion = self.layout(Layout {
+            complete_binary: Some(BinaryCompletion {
+                kind,
+                destination: Some(destination),
+                left: left.into(),
+                right: right.into(),
+                width,
+                flags,
+            }),
+            ..Layout::default()
+        });
+        self.checkpoint(Pc::Guest(instruction.next_pc()), completion, false);
+        let rebuilt = self.layout(Layout {
+            x64_flags: Some(X64FlagsResult {
+                kind,
+                width,
+                result: Location::Frame(destination),
+                right: right.into(),
+            }),
+            ..Layout::default()
+        });
+        let logical = matches!(kind, Binary::Or | Binary::Xor);
+        if let Value::Immediate(immediate) = right
+            && let Some(word) = Self::x64_immediate_nzcv(kind, immediate, width)
+        {
+            self.code
+                .push_u32(word | (u32::from(target) << 5) | u32::from(target));
+        } else {
+            let right = self.read(right, 17)?;
+            self.register_binary(kind, target, target, right, width, !logical);
+        }
+        // 目的已写：此后（OR/XOR 的 TST 与消费者）被打断都由结果重建记录。
+        self.checkpoint(Pc::Guest(instruction.next_pc()), rebuilt, false);
+        if logical {
+            self.register_binary(Binary::And, 31, target, target, width, true);
+        }
+        self.known_flags = Some(KnownFlags::Arithmetic(kind));
+        Ok(rebuilt)
+    }
+
+    /// 立即数形式的运算（Rn/Rd 待填）：ADD/SUB/AND 设标志，OR/XOR 不设（之后另需
+    /// TST）。负的小立即数改用相反的加减：`ADDS r,#-k` 与 `SUBS r,#k`（k≠0）的 NZCV 相同。
+    fn x64_immediate_nzcv(kind: Binary, immediate: u64, width: Width) -> Option<u32> {
+        let wide = width == Width::Double;
+        let sf = u32::from(wide) << 31;
+        let value = immediate & width.mask();
+        let negated = value.wrapping_neg() & width.mask();
+        let add_sub = |add: bool, amount: u64| {
+            sf | if add { 0x3100_0000 } else { 0x7100_0000 } | ((amount as u32) << 10)
+        };
+        match kind {
+            Binary::Add | Binary::Sub if value < 4096 => Some(add_sub(kind == Binary::Add, value)),
+            Binary::Add | Binary::Sub if negated < 4096 => {
+                Some(add_sub(kind == Binary::Sub, negated))
+            }
+            Binary::Add | Binary::Sub => None,
+            Binary::And | Binary::Or | Binary::Xor => {
+                let encoded = if wide {
+                    dynasmrt::aarch64::encode_logical_immediate_64bit(value)
+                } else {
+                    dynasmrt::aarch64::encode_logical_immediate_32bit(value as u32)
+                }?;
+                let opcode = match kind {
+                    Binary::And => 0x7200_0000,
+                    Binary::Or => 0x3200_0000,
+                    _ => 0x5200_0000,
+                };
+                Some(sf | opcode | (u32::from(encoded) << 10))
+            }
+        }
+    }
+
     /// 目的与操作数都在硬件寄存器里：直接计算目的，不建立延迟记录。
     pub(super) fn x64_binary_dead(
         &mut self,

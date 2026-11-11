@@ -90,9 +90,10 @@ impl Compiler {
             .collect()
     }
 
-    /// 寄存器或立即数的 CMP/TEST 紧跟一个只读 NZCV 的消费者（块内 Jcc，或寄存器
-    /// 源的 32/64 位 CMOVcc），且消费者之后标志已死：只设置 NZCV，不写延迟记录（同
-    /// Box64 的原生标志）。消费者提交前被打断时从比较重做。PF 需要结果，JP/JNP 与
+    /// 寄存器或立即数的 CMP/TEST，或写普通 GPR 的 ADD/SUB/AND/OR/XOR，紧跟一个只读
+    /// NZCV 的消费者（块内 Jcc，或寄存器源的 32/64 位 CMOVcc），且消费者之后标志已死：
+    /// 只设置 NZCV，不写延迟记录（同 Box64 的原生标志）。消费者提交前被打断时，比较
+    /// 从原指令重做，带目的的生产者由结果重建记录。PF 需要结果，JP/JNP 与
     /// CMOVP/CMOVNP 不融合。
     pub(super) fn x64_flags_fused(instructions: &[Instruction]) -> Vec<bool> {
         let index: HashMap<u64, usize> = instructions
@@ -126,11 +127,36 @@ impl Compiler {
                     _ => false,
                 };
                 consumer
-                    && Self::x64_nzcv_compare(&instruction.operation)
+                    && (Self::x64_nzcv_compare(&instruction.operation)
+                        || Self::x64_nzcv_producer(&instruction.operation))
                     && next.pc == instruction.next_pc()
                     && Self::x64_live_out(next, &index, &live, ALL) == 0
             })
             .collect()
+    }
+
+    /// 32/64 位 ADD/SUB/AND/OR/XOR 写普通 GPR：结果直接写目的。右操作数不能是目的，
+    /// 消费者被打断时才能由结果反推左操作数。
+    pub(super) fn x64_nzcv_producer(operation: &Operation) -> bool {
+        match *operation {
+            Operation::Binary {
+                destination: Some(BinaryDestination::Register(Register::Gpr(target))),
+                left: Operand::Value(Value::Register(Register::Gpr(left))),
+                right: Operand::Value(right),
+                width: Width::Word | Width::Double,
+                flags: Flags::X64,
+                ..
+            } => {
+                target < 16
+                    && left == target
+                    && match right {
+                        Value::Register(Register::Gpr(right)) => right < 16 && right != target,
+                        Value::Immediate(_) => true,
+                        _ => false,
+                    }
+            }
+            _ => false,
+        }
     }
 
     fn x64_nzcv_compare(operation: &Operation) -> bool {

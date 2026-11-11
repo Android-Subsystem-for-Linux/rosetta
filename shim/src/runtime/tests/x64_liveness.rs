@@ -1,4 +1,5 @@
 //! 标志已死的写入省略延迟记录：后续读取者仍拿到正确标志，故障边界仍然精确。
+mod producers;
 mod rules;
 
 use super::x64_fixture::Fixture;

@@ -88,6 +88,16 @@ pub struct BinaryCompletion {
     pub flags: Flags,
 }
 
+/// 融合的 x64 生产者已把结果写入目的，标志只在 NZCV、延迟记录未更新。紧邻的
+/// 消费者提交前被打断时，由结果与未改写的右操作数重建这条指令的记录。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct X64FlagsResult {
+    pub kind: Binary,
+    pub width: Width,
+    pub result: Location,
+    pub right: Location,
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MmxCompletion {
     pub destination: Option<u8>,
@@ -115,6 +125,7 @@ pub struct Layout {
     /// REP CMPS/SCAS 的访存故障回退到整条指令入口的 RFLAGS：该原生寄存器
     /// 保存入口 Frame.flags，Frame.deferred 保存入口算术记录。控制通知仍取当前迭代。
     pub fault_flags: Option<u8>,
+    pub x64_flags: Option<X64FlagsResult>,
 }
 
 #[derive(
@@ -284,6 +295,20 @@ impl Layout {
                         .map_err(|_| RecoveryError::Flags)?;
                 }
             }
+        } else if let Some(flags) = self.x64_flags {
+            let mask = flags.width.mask();
+            let value = flags.result.read(native, result)? & mask;
+            let right = flags.right.read(native, result)? & mask;
+            // ADD/SUB 的左操作数由结果与右操作数反推；逻辑运算的标志只取决于结果。
+            let (left, right) = match flags.kind {
+                Binary::Add => (value.wrapping_sub(right) & mask, right),
+                Binary::Sub => (value.wrapping_add(right) & mask, right),
+                Binary::And | Binary::Or | Binary::Xor => (value, value),
+            };
+            result.deferred = [left, right, value, flags.kind.flag_tag(flags.width)];
+            result
+                .materialize_flags()
+                .map_err(|_| RecoveryError::Flags)?;
         } else if saved.isa() == Isa::X64 && !self.preserve_deferred {
             result.deferred = [
                 native.gpr[19],

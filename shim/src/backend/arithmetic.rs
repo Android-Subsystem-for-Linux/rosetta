@@ -7,7 +7,7 @@ use super::{CompileError, Compiler};
 use crate::backend::KnownFlags;
 use crate::{
     ir::*,
-    recovery::{BinaryCompletion, Layout, Pc},
+    recovery::{BinaryCompletion, Layout, Location, Pc, X64FlagsResult},
 };
 use dynasm::dynasm;
 use dynasmrt::DynasmApi;

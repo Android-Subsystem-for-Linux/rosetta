@@ -338,8 +338,9 @@ impl Compiler {
             (Vec::new(), Vec::new())
         };
         let mut next_pc = instructions.first().map_or(entry_pc, |first| first.pc);
-        // 融合比较之后的 Jcc：被打断时从比较重做，延迟记录仍是比较之前的值。
-        let mut restart = None;
+        // 融合比较之后的消费者被打断时从比较重做；带目的的生产者之后由结果重建
+        // 记录。两种情况下 x19–x22 都仍是生产者之前的记录。
+        let mut consumer: Option<(u64, u32)> = None;
         for (position, instruction) in instructions.iter().enumerate() {
             if instruction.pc != next_pc {
                 self.fallthrough(next_pc)?;
@@ -353,19 +354,20 @@ impl Compiler {
                 self.known_preserved_carry = false;
                 self.x64_deferred_dirty = true;
             }
-            self.checkpoint(
-                Pc::Guest(restart.take().unwrap_or(instruction.pc)),
-                0,
-                false,
-            );
+            let (pc, layout) = consumer.take().unwrap_or((instruction.pc, 0));
+            self.checkpoint(Pc::Guest(pc), layout, false);
             self.shadow_load(position);
             // 分支本身是块内标签时，其他前驱只能读延迟记录，不能融合。
             if fused_flags.get(position).copied().unwrap_or(false)
                 && let Some(next) = instructions.get(position + 1)
                 && !self.labels.contains_key(&next.pc)
             {
-                self.x64_compare_nzcv(&instruction.operation)?;
-                restart = Some(instruction.pc);
+                consumer = Some(if Self::x64_nzcv_producer(&instruction.operation) {
+                    (next.pc, self.x64_produce_nzcv(instruction)?)
+                } else {
+                    self.x64_compare_nzcv(&instruction.operation)?;
+                    (instruction.pc, 0)
+                });
                 next_pc = instruction.next_pc();
                 continue;
             }
