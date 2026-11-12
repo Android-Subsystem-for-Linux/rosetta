@@ -1,7 +1,7 @@
 package com.github.rosetta.workers
 
 import android.os.ParcelFileDescriptor
-import com.github.rosetta.workers.runsc.v1.RunscEdgeProto
+import com.github.rosetta.workers.runsc.RunscEdgeProto
 import com.google.protobuf.ByteString
 import java.io.IOException
 import java.nio.Buffer

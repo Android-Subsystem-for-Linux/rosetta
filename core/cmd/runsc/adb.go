@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc/v1"
+	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
 	"google.golang.org/protobuf/proto"
 )
 

@@ -1,8 +1,8 @@
 package com.github.rosetta.workers
 
 import android.util.Log
-import com.github.rosetta.workers.runsc.v1.RunscEdgeGrpcKt
-import com.github.rosetta.workers.runsc.v1.RunscEdgeProto
+import com.github.rosetta.workers.runsc.RunscEdgeGrpcKt
+import com.github.rosetta.workers.runsc.RunscEdgeProto
 import io.grpc.CallOptions
 import io.grpc.Channel as GrpcChannel
 import io.grpc.ClientCall

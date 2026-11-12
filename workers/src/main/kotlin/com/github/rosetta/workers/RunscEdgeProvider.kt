@@ -17,7 +17,7 @@ import android.os.Process
 import android.os.ProxyFileDescriptorCallback
 import android.os.storage.StorageManager
 import android.util.Log
-import com.github.rosetta.workers.runsc.v1.RunscEdgeProto
+import com.github.rosetta.workers.runsc.RunscEdgeProto
 import io.grpc.Status
 import java.io.PrintWriter
 import java.io.StringWriter

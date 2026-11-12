@@ -2,7 +2,7 @@
 // versions:
 // - protoc-gen-go-grpc v1.6.2
 // - protoc             (unknown)
-// source: rosetta/runsc/v1/runsc.proto
+// source: rosetta/runsc/runsc.proto
 
 package runscpb
 
@@ -19,7 +19,7 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	RunscEdge_Attach_FullMethodName = "/rosetta.runsc.v1.RunscEdge/Attach"
+	RunscEdge_Attach_FullMethodName = "/rosetta.runsc.RunscEdge/Attach"
 )
 
 // RunscEdgeClient is the client API for RunscEdge service.
@@ -100,7 +100,7 @@ type RunscEdge_AttachServer = grpc.BidiStreamingServer[UpFrame, DownFrame]
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
 var RunscEdge_ServiceDesc = grpc.ServiceDesc{
-	ServiceName: "rosetta.runsc.v1.RunscEdge",
+	ServiceName: "rosetta.runsc.RunscEdge",
 	HandlerType: (*RunscEdgeServer)(nil),
 	Methods:     []grpc.MethodDesc{},
 	Streams: []grpc.StreamDesc{
@@ -111,5 +111,5 @@ var RunscEdge_ServiceDesc = grpc.ServiceDesc{
 			ClientStreams: true,
 		},
 	},
-	Metadata: "rosetta/runsc/v1/runsc.proto",
+	Metadata: "rosetta/runsc/runsc.proto",
 }

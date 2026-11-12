@@ -5,7 +5,7 @@ import android.system.OsConstants
 import android.util.Log
 import com.github.rosetta.proto.hosted.ProcessInfo
 import com.github.rosetta.workers.parcel.ContainerParams
-import com.github.rosetta.workers.runsc.v1.RunscEdgeProto
+import com.github.rosetta.workers.runsc.RunscEdgeProto
 import com.google.protobuf.ByteString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred

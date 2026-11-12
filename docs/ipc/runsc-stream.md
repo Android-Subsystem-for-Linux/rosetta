@@ -6,7 +6,7 @@
 
 ## 流与业务帧
 
-单一源为 `proto/src/main/proto/rosetta/runsc/v1/runsc.proto`。服务保持 `RunscEdge.Attach(stream UpFrame) returns (stream DownFrame)`：Android 是 gRPC client，Mac 是 server，连接经 adb reverse 到 Mac loopback。
+单一源为 `proto/src/main/proto/rosetta/runsc/runsc.proto`。服务保持 `RunscEdge.Attach(stream UpFrame) returns (stream DownFrame)`：Android 是 gRPC client，Mac 是 server，连接经 adb reverse 到 Mac loopback。
 
 | 消息 | 字段 | 完整类型 | 含义 |
 |---|---|---|---|

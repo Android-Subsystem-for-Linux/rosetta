@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc/v1"
+	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"

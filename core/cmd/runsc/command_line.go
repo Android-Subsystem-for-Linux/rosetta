@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc/v1"
+	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
 )
 
 const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]

@@ -29,7 +29,7 @@ flowchart TB
 
 | schema | 消费端 / 职责 |
 |---|---|
-| runsc/v1/runsc.proto | Go / JVM；RunscEdge 与 CLI 的 gRPC 双向流 |
+| runsc/runsc.proto | Go / JVM；RunscEdge 与 CLI 的 gRPC 双向流 |
 | hosted/bindings.proto | Go / JVM；Exec、挂载批次、ExecutorUsage |
 | hosted/executor.proto | Go / JVM / Rust；[引导配置与就绪结果](../ipc/executor-bootstrap.md) |
 

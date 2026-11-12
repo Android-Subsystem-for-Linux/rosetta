@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"testing"
 
-	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc/v1"
+	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc"
 )
 
 func TestDeviceOptionAndBundleForms(t *testing.T) {
