@@ -44,6 +44,9 @@ impl Compiler {
                 memory_left,
             );
         }
+        if self.x64_flags_dead {
+            return self.memory_binary_dead(instruction, kind, address, other, width);
+        }
         let Some(preserve) = self.memory_binary_load(instruction, address, other, width)? else {
             return Ok(());
         };
@@ -128,6 +131,42 @@ impl Compiler {
         let moved = self.layout(completion(Location::Hardware(19), Location::Hardware(20)));
         self.checkpoint(Pc::Guest(instruction.next_pc()), moved, false);
         self.x64_binary(kind, destination, 19, 20, width)?;
+        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+        Ok(())
+    }
+
+    /// 标志已死的读改写：延迟记录留在 x19–x22 不动，读入 x24 运算后写回。写入是提交点，
+    /// 之前被打断时整条重做；跨页写入照常先探测两页的写权限。
+    fn memory_binary_dead(
+        &mut self,
+        instruction: &Instruction,
+        kind: Binary,
+        address: Address,
+        other: Value,
+        width: Width,
+    ) -> Result<(), CompileError> {
+        let other = self.read(other, 25)?;
+        if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
+            return Ok(());
+        }
+        dynasm!(self.code; .arch aarch64; mov x23, x16);
+        if width != Width::Byte {
+            self.x64_write_probe(instruction, width.bits() / 8, false);
+        }
+        let size = width.bits().trailing_zeros() - 3;
+        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+        self.code
+            .push_u32(0x3940_0000 | (size << 30) | (23 << 5) | 24);
+        self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+        self.code.push_u32(
+            Self::x64_binary_opcode(kind, width == Width::Double)
+                | (u32::from(other) << 16)
+                | (24 << 5)
+                | 24,
+        );
+        self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+        self.code
+            .push_u32(0x3900_0000 | (size << 30) | (23 << 5) | 24);
         self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         Ok(())
     }

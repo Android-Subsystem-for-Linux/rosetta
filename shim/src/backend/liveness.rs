@@ -450,11 +450,10 @@ impl Compiler {
                 ..
             } => {
                 let destination = match destination {
-                    None => true,
+                    None | Some(BinaryDestination::LeftMemory) => true,
                     Some(BinaryDestination::Register(register)) => plain(register),
-                    Some(BinaryDestination::LeftMemory) => false,
                 };
-                // 内存源先照常读取（保留故障），只省略记录。
+                // 内存操作数照常读写（保留故障与跨页写探测），只省略记录。
                 destination
                     && (matches!(left, Operand::Value(_)) || matches!(right, Operand::Value(_)))
             }

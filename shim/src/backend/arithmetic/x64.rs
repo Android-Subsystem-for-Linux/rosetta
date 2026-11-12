@@ -222,7 +222,7 @@ impl Compiler {
     }
 
     /// ADD/SUB/AND/ORR/EOR（移位寄存器形式）的编码，含 32/64 位选择。
-    fn x64_binary_opcode(kind: Binary, wide: bool) -> u32 {
+    pub(super) fn x64_binary_opcode(kind: Binary, wide: bool) -> u32 {
         let base = match kind {
             Binary::Add => 0x0b00_0000,
             Binary::Sub => 0x4b00_0000,
