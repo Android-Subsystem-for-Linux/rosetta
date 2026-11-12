@@ -70,7 +70,7 @@ DBT 不做逐访存检查（对标 Box64）；窗口两端的保护页只把越�
 
 x64 数据访存（包括 PUSH/POP、CALL/RET 的栈槽）在运行期不检查地址范围，与普通 MOV 和 Box64 相同：有效地址加窗口基址后直接访存，越出窗口的访问由保护带或宿主映射报告 SIGSEGV。因此非 canonical 的运行期数据地址得到带故障地址的 SIGSEGV，而不是 Linux 对 `#GP`/`#SS` 报告的 `SI_KERNEL` 信号（`#SS` 在 Linux 上是 SIGBUS）。
 
-编译期已知的常数地址仍在编译时判断，非 canonical 时发射本指令的 `#GP`。有效地址的第一条运算直接读取基址寄存器，24 位以内的位移最多两条 `ADD/SUB` 立即数；只作源操作数的内存 ALU 与普通 load 共用最短寻址形式（`[X27, Xn]`、缩放立即数或寄存器偏移）。控制目标（CALL/RET/JMP 的地址）要求符号扩展形式，内核半区也属于 canonical，仍用 `SBFX`/`EOR` 单地址检查。
+编译期已知的常数地址仍在编译时判断，非 canonical 时发射本指令的 `#GP`。常数地址（含 RIP 相对）整值装入 X16，guest PC 派生的值随产物重定位，访存用 `[X27, X16]`，不再逐项加位移。有效地址的第一条运算直接读取基址寄存器，24 位以内的位移最多两条 `ADD/SUB` 立即数；只作源操作数的内存 ALU 与普通 load 共用最短寻址形式（`[X27, Xn]`、缩放立即数或寄存器偏移）。控制目标（CALL/RET/JMP 的地址）要求符号扩展形式，内核半区也属于 canonical，仍用 `SBFX`/`EOR` 单地址检查。
 
 x64 的全宽 load（32/64 位 MOV、MOVZX/MOVSX、64 位 POP，以及非 VEX 的整寄存器 SSE load）直接写目的。[Armv8-A 手册 DDI0487A.k，D1-1551](https://www.bitsavers.org/components/arm/ARM_Architecture_Reference_Manual_ARMv8_Rev_A.k_201609.pdf) 允许同步 Data Abort 把非实际基址/索引的 load 目的置为 UNKNOWN；缺页等故障在原指令处整条重做，目的被完整覆盖，结果不变，只有故障最终交给 guest 时，信号帧里的目的可能不是旧值，与原版 Box64 相同。目的同时是有效地址的输入时，重做需要它的原值，这类 load 与 8/16 位、高字节 load 一样先读入 x17，成功后才写 guest；`LDR x0,[x27,x0]` 这类目标恰是实际地址索引的形式由架构保证不变，仍直接执行。
 

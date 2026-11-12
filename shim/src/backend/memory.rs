@@ -280,10 +280,24 @@ impl Compiler {
                 });
             }
         };
-        if let Some((_, relative)) = address.constant()
-            && !relative
-        {
-            self.rebase_safe = false;
+        if let Some((value, relative)) = address.constant() {
+            // 整个有效地址装入 x16（guest PC 派生的随产物重定位），不再逐项加位移。
+            if relative {
+                self.guest_constant(16, value);
+            } else {
+                self.rebase_safe = false;
+                self.constant(16, value);
+            }
+            let fields = if register_form {
+                0x3820_6800 | (16 << 16) | (27 << 5)
+            } else {
+                dynasm!(self.code; .arch aarch64; add x16, x27, x16);
+                0x3900_0000 | (16 << 5)
+            };
+            return Ok(MemoryOperand {
+                original_base: false,
+                ..MemoryOperand::direct(fields)
+            });
         }
         let plain = !address.address32 && address.segment.is_none();
         let scale = u32::from(bytes);
