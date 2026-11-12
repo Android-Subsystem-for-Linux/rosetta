@@ -83,7 +83,7 @@ sequenceDiagram
     participant R as shim_bridge（返回）
     X->>C: CALL bridge，INT3 出口经 Frame.bridge
     C->>C: 查缓存，将 x64 现场记入 A64 栈
-    C->>F: 转换参数、LR 指向映像返回点、查 A64 跳转表
+    C->>F: 转换参数、LR 指向映像返回点、经备忘或 A64 跳转表找到入口
     F->>R: RET 到映像返回点
     R->>R: 恢复 x64，转换返回值
     R->>X: 从缓存的续点（bridge 的 RET）继续
@@ -98,6 +98,7 @@ sequenceDiagram
 | 返回 | 从记录恢复 x64，RAX/RDX 取 x0/x1，RCX、RSI、RDI、R8–R11 与 `call_n` 相同保持 A64 返回时的值；外层调用已离开 Frame 时，先触及三段公开状态的首尾页并写回原字节，确认能写回状态后才从记录搬回 |
 | 回退 | 提交前任何条件不满足（缓存未命中、DIT 入场）或 guarded 段内的 SEGV/BUS，都按原 INT3 出口交给 gate；返回点有暂存 IC 行、记录不可读或公开状态页不可写时回 Rust。`Gate::bridge_return` 在改变 ISA 前定位缺页，保留 A64 返回点和寄存器，由现有 Sentry 缺页路径建立映射后重试；代码写保护仍由执行端解除 |
 | 控制通知 | 提交到跳入目标之间只置 pending；跳转前的检查窗口内到达时以 Fallthrough 离场，现场已在新 ISA 的寄存器中 |
+| 入口备忘 | A64 目标与 x64 续点的入口先查执行线程私有的[备忘](coherence.md#原生分派与发布同步)，跳转表代际未变才沿用，否则查表并记下。两次查表落在很大的稀疏叶上；备忘把常用目标集中在 4 KiB 内，SQLite speedtest1 的 L1 dTLB 缺失少 28% |
 
 longjmp 越过直接调用时，记录随 A64 栈帧一起被丢弃；guest 改写自己栈上的记录只影响自身。
 

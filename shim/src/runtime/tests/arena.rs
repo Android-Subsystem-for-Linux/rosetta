@@ -88,3 +88,39 @@ fn rewound_space_runs_the_new_code_on_this_and_another_thread() {
     .join()
     .unwrap();
 }
+
+/// 跳转表代际只在入口离开表时更换：撤下、被另一入口替换与整体清空。
+#[test]
+fn jump_table_generation_changes_only_when_an_entry_leaves() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let tables = JumpTables::new().unwrap();
+    let generation = || {
+        // SAFETY: 代际字与 tables 同寿。
+        unsafe { (*(tables.generation() as *const AtomicU64)).load(Ordering::Acquire) }
+    };
+    let mut seen = vec![generation()];
+    let mut changed = |expected: bool| {
+        let now = generation();
+        assert_eq!(
+            !seen.contains(&now),
+            expected,
+            "generation {now:#x} after {seen:x?}"
+        );
+        seen.push(now);
+    };
+    tables.insert(Isa::A64, 0x1000, 0x10).unwrap();
+    changed(false);
+    tables.insert(Isa::A64, 0x1000, 0x10).unwrap();
+    changed(false);
+    assert!(!tables.remove(Isa::A64, 0x1000, 0x20));
+    changed(false);
+    tables.insert(Isa::A64, 0x1000, 0x20).unwrap();
+    changed(true);
+    assert!(tables.remove(Isa::A64, 0x1000, 0x20));
+    changed(true);
+    tables.insert(Isa::X64, 0x1000, 0x30).unwrap();
+    changed(false);
+    tables.clear().unwrap();
+    changed(true);
+    assert_ne!(JumpTables::new().unwrap().generation(), 0);
+}

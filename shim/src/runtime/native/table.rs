@@ -14,7 +14,17 @@ use std::{
 /// 入口地址，产物由 Code 持有到所有执行者经过静止点。
 pub struct JumpTables {
     tables: [JumpTable; 2],
+    /// 表项代际：入口被撤下、被另一入口替换或整体清空后换成进程内未用过的新值。
+    /// 执行线程备忘的表项（bridge 往返）只在代际未变时沿用，见 `shim_bridge_memo`。
+    generation: Generation,
 }
+
+/// 独占一个缓存行：每次 bridge 往返都读它，不与其他线程改写的字段共用。
+#[repr(align(64))]
+struct Generation(AtomicU64);
+
+/// 各表代际的来源；不同表的代际互不相同，备忘不会跨表命中。
+static GENERATIONS: AtomicU64 = AtomicU64::new(0);
 
 struct JumpTable {
     isa: Isa,
@@ -99,7 +109,22 @@ impl JumpTables {
     pub fn new() -> io::Result<Self> {
         Ok(Self {
             tables: [JumpTable::new(Isa::A64)?, JumpTable::new(Isa::X64)?],
+            generation: Generation(AtomicU64::new(Self::fresh())),
         })
+    }
+
+    fn fresh() -> u64 {
+        GENERATIONS.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// 表项改动之后调用。Release 使读到新代际的线程随后查表时看到这次改动。
+    fn renew(&self) {
+        self.generation.0.store(Self::fresh(), Ordering::Release);
+    }
+
+    /// 写入 Frame.generation 的代际地址。
+    pub(in crate::runtime) fn generation(&self) -> u64 {
+        self.generation.0.as_ptr() as u64
     }
 
     fn table(&self, isa: Isa) -> &JumpTable {
@@ -113,12 +138,20 @@ impl JumpTables {
 
     /// 调用方持 Code 锁；entry 的产物由 Code 持有到撤销后的静止点。
     pub(in crate::runtime) fn insert(&self, isa: Isa, pc: u64, entry: u64) -> io::Result<()> {
-        self.table(isa).insert(pc, entry)
+        let previous = self.table(isa).insert(pc, entry)?;
+        if previous != 0 && previous != entry {
+            self.renew();
+        }
+        Ok(())
     }
 
     /// 只撤下仍指向 entry 的项；同址已有新产物时保持不动。返回是否撤下。
     pub(in crate::runtime) fn remove(&self, isa: Isa, pc: u64, entry: u64) -> bool {
-        self.table(isa).remove(pc, entry)
+        let removed = self.table(isa).remove(pc, entry);
+        if removed {
+            self.renew();
+        }
+        removed
     }
 
     pub(in crate::runtime) fn get(&self, isa: Isa, pc: u64) -> u64 {
@@ -158,6 +191,7 @@ impl JumpTables {
                 leaf.clear()?;
             }
         }
+        self.renew();
         Ok(())
     }
 }
@@ -186,9 +220,10 @@ impl JumpTable {
         Some(unsafe { &*(leaf as *const AtomicU64).add(JumpLayout::leaf_index(self.isa, pc)) })
     }
 
-    fn insert(&self, pc: u64, entry: u64) -> io::Result<()> {
+    /// 返回原表项。
+    fn insert(&self, pc: u64, entry: u64) -> io::Result<u64> {
         if pc >> JumpLayout::GUEST_BITS != 0 {
-            return Ok(());
+            return Ok(0);
         }
         let slot = self.root.entry(JumpLayout::root_index(pc));
         if slot.load(Ordering::Acquire) == 0 {
@@ -200,10 +235,10 @@ impl JumpTable {
                 .expect("jump table leaves poisoned")
                 .push(leaf);
         }
-        self.leaf(pc)
+        Ok(self
+            .leaf(pc)
             .expect("published leaf")
-            .store(entry, Ordering::Release);
-        Ok(())
+            .swap(entry, Ordering::Release))
     }
 
     /// 失败只说明该项已属于另一产物或已撤下。

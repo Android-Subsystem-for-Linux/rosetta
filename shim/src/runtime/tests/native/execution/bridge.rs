@@ -30,14 +30,7 @@ impl Bridge {
         target: &[u32],
         continuation: &[u8],
     ) -> (Arc<Executable>, Frame) {
-        let mut registers = ExecutionRegisters {
-            gpr: std::array::from_fn(|index| 0x100 + index as u64),
-            pc: CALLEE,
-            ..ExecutionRegisters::default()
-        };
-        registers.gpr[7] = 11;
-        registers.gpr[6] = 31;
-        Call::prepare(fixture, &registers);
+        Call::prepare(fixture, &Self::registers());
         let capacity = fixture.space.capacity().unwrap();
         Call::writable(
             fixture,
@@ -72,6 +65,30 @@ impl Bridge {
         state.sp = capacity - 0x100;
         state.window_size = capacity;
         (entry, state)
+    }
+
+    /// enter 时的公开寄存器：RDI/RSI 是两个加数，其余 GPR 可辨认。
+    fn registers() -> ExecutionRegisters {
+        let mut registers = ExecutionRegisters {
+            gpr: std::array::from_fn(|index| 0x100 + index as u64),
+            pc: CALLEE,
+            ..ExecutionRegisters::default()
+        };
+        registers.gpr[7] = 11;
+        registers.gpr[6] = 31;
+        registers
+    }
+
+    /// 从同一组公开寄存器再调用一次 bridge，返回 x64 结束时的寄存器。
+    fn rerun(fixture: &mut Fixture, entry: &Arc<Executable>, caller: &Frame) -> ExecutionRegisters {
+        Call::write(fixture, REGISTERS, Self::registers().as_bytes());
+        let mut state = caller.clone();
+        Self::execute(fixture, entry, &mut state);
+        assert_eq!(
+            (state.pc, state.gpr[0]),
+            (Self::STOP, ExecutionExit::Syscall as u64)
+        );
+        Call::read(fixture, REGISTERS)
     }
 
     /// A64 目标再次调用 enter 运行 x64 回调（ADD RAX,1；SYSCALL），返回回调的 RAX+24。
@@ -306,6 +323,40 @@ fn cached_bridge_switches_fpcr_for_the_target_and_shares_fpsr() {
     assert_eq!(&registers.vectors[0][..8], &1.0f64.to_bits().to_le_bytes());
     // enter 返回调用方时两者都恢复为调用方的值。
     assert_eq!((state.fpcr, state.fpsr), (caller.fpcr, caller.fpsr));
+    drop(fixture);
+    Fixture::complete();
+}
+
+/// 两段的备忘只在跳转表代际不变时沿用：续点或目标被替换、目标被撤下后都按新入口执行。
+#[test]
+fn bridge_memo_follows_replaced_and_withdrawn_entries() {
+    let name = format!(
+        "{}::bridge_memo_follows_replaced_and_withdrawn_entries",
+        module_path!().split_once("::native::").unwrap().1
+    );
+    if Fixture::child(&name) {
+        return;
+    }
+    let mut fixture = Fixture::with_capacity(2 * CAPACITY);
+    let (entry, caller) = Bridge::prepare(&mut fixture, true, &[Bridge::ADD_X0_X0_X1, RET]);
+    for _ in 0..2 {
+        let registers = Bridge::rerun(&mut fixture, &entry, &caller);
+        assert_eq!((registers.gpr[0], registers.pc), (42, CALLEE + 3));
+    }
+    // ADD RAX,100；SYSCALL。
+    fixture.publish_x64(CALLEE + 1, &[0x48, 0x83, 0xc0, 0x64, 0x0f, 0x05]);
+    let registers = Bridge::rerun(&mut fixture, &entry, &caller);
+    assert_eq!((registers.gpr[0], registers.pc), (142, CALLEE + 7));
+    // SUB X0,X0,X1：11 - 31 + 100。
+    let replaced = fixture.publish(Bridge::TARGET, &[0xcb01_0000, RET]);
+    let registers = Bridge::rerun(&mut fixture, &entry, &caller);
+    assert_eq!(registers.gpr[0], 80);
+    fixture
+        .arena
+        .withdraw(Isa::A64, Bridge::TARGET, replaced.native_entry());
+    fixture.publish(Bridge::TARGET, &[Bridge::ADD_X0_X0_X1, RET]);
+    let registers = Bridge::rerun(&mut fixture, &entry, &caller);
+    assert_eq!(registers.gpr[0], 142);
     drop(fixture);
     Fixture::complete();
 }

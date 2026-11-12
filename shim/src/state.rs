@@ -81,6 +81,10 @@ pub struct Frame {
     /// `shim_bridge` 的宿主地址：x64 INT3 出口经它尝试 bridge 直接调用，A64 返回点
     /// 经它恢复 x64；条件不满足时转入 gate 或回 Rust。入场写入。
     pub(crate) bridge: u64,
+    /// 当前跳转表的代际字地址，随 tables 入场写入；0 表示没有表。
+    pub(crate) generation: u64,
+    /// 执行线程的 bridge 备忘（`BridgeMemo`）地址；入场写入。
+    pub(crate) bridge_memo: u64,
     /// guest 窗口的字节数；gate 只在此范围内读写公开执行状态。0 表示调用方未提供，
     /// gate 不在原生调用内切换。
     pub(crate) window_size: u64,
@@ -142,6 +146,8 @@ impl Frame {
             tables: [0; 2],
             gate: 0,
             bridge: 0,
+            generation: 0,
+            bridge_memo: 0,
             window_size: 0,
             exit_code: 0,
             execution_binding: [0; 2],
@@ -209,6 +215,8 @@ impl Frame {
     pub const TABLES: u32 = core::mem::offset_of!(Self, tables) as u32;
     pub const GATE: u32 = core::mem::offset_of!(Self, gate) as u32;
     pub const BRIDGE: u32 = core::mem::offset_of!(Self, bridge) as u32;
+    pub const GENERATION: u32 = core::mem::offset_of!(Self, generation) as u32;
+    pub const BRIDGE_MEMO: u32 = core::mem::offset_of!(Self, bridge_memo) as u32;
     pub const EXIT_CODE: u32 = core::mem::offset_of!(Self, exit_code) as u32;
     pub const EXECUTION_BINDING: u32 = core::mem::offset_of!(Self, execution_binding) as u32;
     pub const EXECUTION_CALL: u32 = core::mem::offset_of!(Self, execution) as u32;

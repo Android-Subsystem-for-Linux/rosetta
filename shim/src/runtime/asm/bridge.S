@@ -13,7 +13,8 @@
 // 两段都不经 Rust：提交前只改 scratch，任何条件不满足或 guarded 段内的故障都按
 // 原出口继续（INT3 交 gate，返回点交 Rust 的 Gate::bridge_return）；提交后现场已
 // 是新 ISA，查表未命中或 window 内的控制通知以 Fallthrough 离场。提交到 window
-// 之间的控制通知只置 pending，由 window 检查。
+// 之间的控制通知只置 pending，由 window 检查。A64 目标与 x64 续点的入口先查本线程的
+// 备忘，跳转表代际未变才沿用（shim_bridge_memo）。
 
 // 按 Frame.tables 中偏移 tables 的根两级查表，目标入口留在 x16；只用 x16/x17。
 .macro shim_bridge_lookup target, tables, shift, bits, miss
@@ -27,6 +28,34 @@ cbz x16, \miss
 ubfx x17, \target, #\shift, #\bits
 ldr x16, [x16, x17, lsl #3]
 cbz x16, \miss
+.endm
+
+// 先查本线程 bridge 备忘（BridgeMemo）中偏移 slot 的项：pc 相同且代际等于
+// Frame.generation 当前值即沿用记下的入口，否则按上一个宏查表并记下。命中只读
+// 代际，与读表项一样不需要获取语义：已与撤销方同步的线程必然读到新代际。查表前
+// 以 LDAR 重读代际，使表项读取排在其后：查表期间撤下的入口已经换代，记下的项
+// 不会再命中。不改写 NZCV；目标入口留在 x16，用 x16/x17/x24 与 slot。
+.macro shim_bridge_memo target, slot, tables, shift, bits, miss
+ldr x24, [x28, #{generation}]
+cbz x24, \miss
+ldr x24, [x24]
+ldr x16, [x28, #{bridge_memo}]
+add \slot, x16, \slot
+ldp x16, x17, [\slot]
+eor x16, x16, \target
+cbnz x16, 1f
+ldr x16, [\slot, #16]
+eor x16, x16, x24
+cbnz x16, 1f
+mov x16, x17
+b 2f
+1:
+ldr x24, [x28, #{generation}]
+ldar x24, [x24]
+shim_bridge_lookup \target, \tables, \shift, \bits, \miss
+stp \target, x16, [\slot]
+str x24, [\slot, #16]
+2:
 .endm
 
 .text
@@ -66,8 +95,10 @@ subs w17, w17, #1
 b.ne 1b
 b shim_bridge_call_slow
 2:
-// x25 = A64 目标，x26 = x64 续点。
+// x25 = A64 目标，x26 = x64 续点。备忘项按 pc ^ (pc >> 5) 的低位直接映射。
 ldp x25, x26, [x24, #8]
+eor x23, x25, x25, lsr #5
+ubfiz x23, x23, #{memo_entry_shift}, #{memo_bits}
 ldr x29, [x28, #{return_address}]
 ldr x30, [x28, #{resume_sp}]
 sub x30, x30, #{record_size}
@@ -116,7 +147,7 @@ mov x5, x9
 mov sp, x30
 mov x30, x29
 ldr x29, [x28, #{resume_sp}]
-shim_bridge_lookup x25, {tables}, {a64_leaf_shift}, {a64_leaf_bits}, shim_bridge_call_abort
+shim_bridge_memo x25, x23, {tables}, {a64_leaf_shift}, {a64_leaf_bits}, shim_bridge_call_abort
 .global shim_bridge_call_window
 .hidden shim_bridge_call_window
 shim_bridge_call_window:
@@ -180,6 +211,11 @@ shim_bridge_return_guarded_end:
 str x17, [x28, #{pc}]
 str xzr, [x28, #{exit}]
 mov x26, x17
+// 返回段的备忘项按续点同样散列（bridge 相隔 32 字节，>>5 区分相邻的 bridge）。
+// 已提交 x64，x29/x30 是 x64 产物入口处尚未装入的基址影子。
+eor x29, x17, x17, lsr #5
+ubfiz x29, x29, #{memo_entry_shift}, #{memo_bits}
+orr x29, x29, #{memo_side}
 // 调用方保存的 GPR 与 Box64 call_n 相同，保持 A64 函数返回时的值。
 mov x2, x1
 ldp x3, x4, [x16, #{record_gpr}+0]
@@ -232,7 +268,7 @@ mov x23, #1
 str x23, [x28, #{isa}]
 ldr x23, [x28, #{host_sp}]
 mov sp, x23
-shim_bridge_lookup x26, {tables}+8, {x64_leaf_shift}, {x64_leaf_bits}, shim_bridge_return_abort
+shim_bridge_memo x26, x29, {tables}+8, {x64_leaf_shift}, {x64_leaf_bits}, shim_bridge_return_abort
 .global shim_bridge_return_window
 .hidden shim_bridge_return_window
 shim_bridge_return_window:
