@@ -15,7 +15,7 @@ def main():
     parser.add_argument("--manifest", type=Path,
                         help="原始 Box64 CTest manifest；同时复制全部测试件与 Box64 自带的未 wrapped x64 库")
     args = parser.parse_args()
-    repo = Path(__file__).resolve().parents[3]
+    repo = Path(__file__).resolve().parents[2]
     output = args.output.resolve()
     rootfs = output / "rootfs"
     if rootfs.exists():
@@ -27,8 +27,9 @@ def main():
         commands.append(command)
         subprocess.run(command, check=True, **kwargs)
 
-    run(["python3", str(repo / "shim/xta64/tools/build.py"), str(output / "box64")], cwd=repo)
-    shutil.copy2(output / "box64/build/loader", rootfs / "loader")
+    run(["cargo", "run", "--quiet", "--locked", "--manifest-path",
+         str(repo / "xta64/tools/xta64-build/Cargo.toml"), "--", "loader", str(output / "box64")], cwd=repo)
+    shutil.copy2(output / "box64/loader", rootfs / "loader")
 
     # A64 glibc 与 ld-linux 随测试提供；不复制 x64 glibc 或 x64 ld-linux。
     libraries = rootfs / "sys/kernel/xta64/lib"
@@ -75,7 +76,7 @@ def main():
                 "-no-pie",
                 "-Wl,-e,_start",
                 "-Wl,--build-id=none",
-                str(repo / "shim/xta64/tests/guest" / source),
+                str(repo / "xta64/tests/guest" / source),
                 "-o",
                 str(rootfs / name),
             ],
@@ -85,7 +86,7 @@ def main():
     def sha256(path):
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
-    patch = subprocess.check_output(["git", "diff", "--", "shim"], cwd=repo)
+    patch = subprocess.check_output(["git", "diff", "--", "shim", "xta64", "Cargo.toml", "Cargo.lock",\n                ".cargo", "rust-toolchain.toml"], cwd=repo)
     identity = {
         "source_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
         "source_patch_sha256": hashlib.sha256(patch).hexdigest(),

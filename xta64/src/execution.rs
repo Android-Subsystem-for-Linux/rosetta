@@ -1,0 +1,71 @@
+//! `/dev/shim` 执行映像：进程首次调用 `Run` 时打开设备、按 Box64 已解析的浮点
+//! 设置取得映像并映射。映射在地址空间存续期间有效，fork 的子进程继承。
+
+use shim_abi::{
+    EXECUTION_ENTER, EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64, ExecutionConfig, ExecutionEvent,
+    ExecutionStateView, SHIM_PREPARE_EXECUTION,
+};
+use std::sync::OnceLock;
+
+pub type Entry = unsafe extern "C" fn(*const ExecutionStateView) -> ExecutionEvent;
+
+static ENTRY: OnceLock<Entry> = OnceLock::new();
+
+pub fn entry() -> Entry {
+    *ENTRY.get_or_init(|| {
+        // SAFETY: 只在首次调用时执行；失败直接终止进程，不发布部分初始化的入口。
+        unsafe { prepare() }
+    })
+}
+
+unsafe fn prepare() -> Entry {
+    // SAFETY: 设备与映像 FD 在本调用内关闭；mmap 的返回值按 shim 的映像契约使用。
+    unsafe {
+        let device = libc::open(c"/dev/shim".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
+        if device < 0 {
+            fail(c"open /dev/shim");
+        }
+        let config = ExecutionConfig {
+            isa: EXECUTION_ISA_X64,
+            nan_mode: crate::ffi::env_fast_nan() as u16,
+            round_mode: crate::ffi::env_fast_round() as u16,
+            bridge_cache: crate::bridges::cache_address() as u64,
+        };
+        let image = libc::ioctl(
+            device,
+            SHIM_PREPARE_EXECUTION as libc::c_ulong,
+            core::ptr::addr_of!(config),
+        );
+        if image < 0 {
+            fail(c"SHIM_PREPARE_EXECUTION");
+        }
+        libc::close(device);
+        let base = libc::mmap(
+            core::ptr::null_mut(),
+            EXECUTION_IMAGE_SIZE,
+            libc::PROT_READ | libc::PROT_EXEC,
+            libc::MAP_SHARED,
+            image,
+            0,
+        );
+        if base == libc::MAP_FAILED {
+            fail(c"mmap execution image");
+        }
+        libc::close(image);
+        core::mem::transmute(base.cast::<u8>().add(EXECUTION_ENTER))
+    }
+}
+
+fn fail(operation: &core::ffi::CStr) -> ! {
+    // SAFETY: 仅用于不可恢复的初始化失败；PrintfFtrace 与 abort 都可在此时调用。
+    unsafe {
+        let error = *libc::__errno_location();
+        crate::ffi::box64::PrintfFtrace(
+            crate::ffi::LOG_NONE_PREFIX,
+            c"xta64: %s: %s\n".as_ptr(),
+            operation.as_ptr(),
+            libc::strerror(error),
+        );
+        libc::abort();
+    }
+}

@@ -5,13 +5,13 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$repo"
 export GOMODCACHE="${GOMODCACHE:-$repo/.tools/gomodcache}"
 export GOCACHE="${GOCACHE:-$repo/.tools/gocache}"
-# a64bench 是独立的客体程序。
-manifests=(shim/Cargo.toml tests/bench/a64bench/Cargo.toml)
+# 根 workspace 包含 shim、xta64 与各自的构建工具；a64bench 是独立的客体基准。
 
 case "${1:-}" in
   format)
     while IFS= read -r -d '' source; do gofmt -w "$source"; done < <(rg --files -0 core -g '*.go' -g '!**/*_autogen_*.go')
-    for manifest in "${manifests[@]}"; do cargo fmt --all --manifest-path "$manifest"; done
+    cargo fmt --all --manifest-path Cargo.toml
+    cargo fmt --all --manifest-path tests/bench/a64bench/Cargo.toml
     ;;
   go)
     unformatted=$(rg --files -0 core -g '*.go' -g '!**/*_autogen_*.go' | xargs -0 gofmt -l)
@@ -33,14 +33,18 @@ case "${1:-}" in
     go test ./cmd/runsc
     ;;
   rust)
-    for manifest in "${manifests[@]}"; do cargo fmt --all --manifest-path "$manifest" --check; done
-    cargo clippy --locked --manifest-path shim/Cargo.toml --all-targets -- -D warnings
+    cargo fmt --all --manifest-path Cargo.toml --check
+    cargo fmt --all --manifest-path tests/bench/a64bench/Cargo.toml --check
+    cargo clippy --locked --manifest-path Cargo.toml --package shim --all-targets -- -D warnings
     source "$repo/shim/tools/android-toolchain.sh"
     export ANDROID_NDK="$ndk"
     export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$prebuilt/bin/aarch64-linux-android26-clang"
     export CC_aarch64_linux_android="$prebuilt/bin/aarch64-linux-android26-clang"
     export AR_aarch64_linux_android="$prebuilt/bin/llvm-ar"
-    cargo clippy --locked --manifest-path shim/Cargo.toml --target aarch64-linux-android --all-targets -- -D warnings
+    cargo clippy --locked --manifest-path Cargo.toml --package shim --target aarch64-linux-android --all-targets -- -D warnings
+    # xta64 是 guest 内的 aarch64 Linux 程序；构建脚本同时验证 Box64 绑定与 CMake 接入。
+    cargo clippy --locked --manifest-path Cargo.toml --package xta64 --profile xta64 --features loader --target aarch64-unknown-linux-gnu --all-targets -- -D warnings
+    cargo clippy --locked --manifest-path Cargo.toml --workspace --exclude shim --exclude xta64 --all-targets -- -D warnings
     cargo clippy --locked --manifest-path tests/bench/a64bench/Cargo.toml --target aarch64-unknown-linux-musl --all-targets -- -D warnings
     ;;
   *) echo "usage: $0 {go|rust|format}" >&2; exit 2 ;;

@@ -1,0 +1,150 @@
+//! Box64 的 C 类型与符号。生成文件来自 Box64 的真实头文件与翻译单元；这里只补
+//! C 宏在 Rust 中的等价访问器，不复制结构布局。
+
+// 生成文件展开 bindgen 按 allowlist 产出的完整依赖闭包；allow 只覆盖生成模块，
+// 不掩盖本文件手写访问器的诊断。
+#[allow(
+    dead_code,
+    non_upper_case_globals,
+    non_camel_case_types,
+    non_snake_case,
+    clippy::all
+)]
+pub mod box64 {
+    include!(concat!(env!("OUT_DIR"), "/box64_bindings.rs"));
+    #[cfg(feature = "loader")]
+    include!(concat!(env!("OUT_DIR"), "/simple_wrappers.rs"));
+}
+
+#[allow(
+    dead_code,
+    non_upper_case_globals,
+    non_camel_case_types,
+    non_snake_case,
+    clippy::all
+)]
+pub mod signals {
+    include!(concat!(env!("OUT_DIR"), "/signals_bindings.rs"));
+}
+
+#[allow(
+    dead_code,
+    non_upper_case_globals,
+    non_camel_case_types,
+    non_snake_case,
+    clippy::all
+)]
+pub mod bridge {
+    include!(concat!(env!("OUT_DIR"), "/bridge_bindings.rs"));
+}
+
+#[allow(
+    dead_code,
+    non_upper_case_globals,
+    non_camel_case_types,
+    non_snake_case,
+    clippy::all
+)]
+pub mod entry {
+    include!(concat!(env!("OUT_DIR"), "/entry_bindings.rs"));
+}
+
+use box64::x64emu_s;
+use shim_abi::ExecutionRegisters;
+
+/// C 的 `printf_log(LOG_NONE, ...)` 经 `printf_log_prefix(1, LOG_NONE)` 展开后的 prefix。
+pub const LOG_NONE_PREFIX: libc::c_int = 2;
+
+// 公开寄存器视图直接指向 x64emu_t 的存储；Box64 用 #pragma pack 声明的向量类型
+// 让 bindgen 的通用布局测试误判对齐，这里只断言真正依赖的字段偏移。
+const _: () = {
+    use core::mem::{align_of, offset_of, size_of};
+    assert!(offset_of!(x64emu_s, regs) == offset_of!(ExecutionRegisters, gpr));
+    assert!(offset_of!(x64emu_s, eflags) == offset_of!(ExecutionRegisters, flags));
+    assert!(offset_of!(x64emu_s, ip) == offset_of!(ExecutionRegisters, pc));
+    assert!(offset_of!(x64emu_s, xmm) == offset_of!(ExecutionRegisters, vectors));
+    assert!(offset_of!(x64emu_s, ymm) == offset_of!(ExecutionRegisters, vectors) + 16 * 16);
+    assert!(align_of::<x64emu_s>() == align_of::<ExecutionRegisters>());
+    assert!(box64::_GS == box64::_FS + 1);
+    assert!(size_of::<box64::sig_atomic_t>() == size_of::<i32>());
+};
+
+/// `R_RIP`：Box64 把指令指针存在 `ip.q[0]`。
+///
+/// # Safety
+///
+/// `emu` 必须指向有效的 x64emu_t。
+pub unsafe fn rip(emu: *mut x64emu_s) -> u64 {
+    // SAFETY: 调用方保证 `emu` 指向有效的 x64emu_t；`ip` 是普通寄存器联合体。
+    unsafe { (*emu).ip.q[0] }
+}
+
+/// # Safety
+///
+/// 同 [`rip`]。
+pub unsafe fn set_rip(emu: *mut x64emu_s, value: u64) {
+    // SAFETY: 同 `rip`。
+    unsafe {
+        (*emu).ip.q[0] = value;
+    }
+}
+
+/// `ACCESS_FLAG(F_TF)`。
+///
+/// # Safety
+///
+/// `emu` 必须指向有效的 x64emu_t。
+pub unsafe fn single_step(emu: *mut x64emu_s) -> bool {
+    // SAFETY: 调用方保证 `emu` 有效；位域读取不产生引用。
+    unsafe { (*emu).eflags.f._F_TF() != 0 }
+}
+
+/// `BOX64ENV(log)`。
+///
+/// # Safety
+///
+/// Box64 已完成环境初始化；只按值读取全局配置。
+pub unsafe fn env_log() -> libc::c_int {
+    // SAFETY: `box64env` 是 Box64 初始化的全局量；按值读取字段，不跨调用保留引用。
+    unsafe { (*core::ptr::addr_of!(box64::box64env)).log }
+}
+
+/// `BOX64ENV(rolling_log)`。
+///
+/// # Safety
+///
+/// 同 [`env_log`]。
+pub unsafe fn env_rolling_log() -> libc::c_int {
+    // SAFETY: 同 `env_log`。
+    unsafe { (*core::ptr::addr_of!(box64::box64env)).rolling_log }
+}
+
+/// `box64env.dynarec_fastnan`。
+///
+/// # Safety
+///
+/// 同 [`env_log`]。
+pub unsafe fn env_fast_nan() -> libc::c_int {
+    // SAFETY: 同 `env_log`。
+    unsafe { (*core::ptr::addr_of!(box64::box64env)).dynarec_fastnan }
+}
+
+/// `box64env.dynarec_fastround`。
+///
+/// # Safety
+///
+/// 同 [`env_log`]。
+pub unsafe fn env_fast_round() -> libc::c_int {
+    // SAFETY: 同 `env_log`。
+    unsafe { (*core::ptr::addr_of!(box64::box64env)).dynarec_fastround }
+}
+
+/// `box64_wine`。
+///
+/// # Safety
+///
+/// Box64 已完成环境初始化；只按值读取全局配置。
+pub unsafe fn wine() -> libc::c_int {
+    // SAFETY: 全局 int，只在 Box64 初始化时写入。
+    unsafe { *core::ptr::addr_of!(box64::box64_wine) }
+}

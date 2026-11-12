@@ -85,4 +85,4 @@ flowchart LR
 
 测试与诊断工具见 [shim/tools](../../shim/tools/README.md)。
 
-xta64 的 ELF 解析、动态重定位、A64 库 wrapping 与 Linux ABI 由 Box64 的成熟实现提供；`src/run.c` 只负责经执行入口运行 x64 并把事件交回兼容层，不维护第二套装载器或符号表。
+xta64 的 ELF 解析、动态重定位、A64 库 wrapping 与 Linux ABI 由 Box64 的成熟实现提供；`xta64/src/run.rs` 只负责经执行入口运行 x64 并把事件交回兼容层，不维护第二套装载器或符号表。

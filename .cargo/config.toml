@@ -1,0 +1,4 @@
+# xta64 是 gVisor guest 内的 aarch64 Linux glibc 程序；非 PIE 与 Box64 的
+# --image-base 链接设置一致。最终链接器由 xta64-build 在调用 cargo 时注入。
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-C", "relocation-model=static"]

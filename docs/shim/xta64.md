@@ -6,7 +6,7 @@ x64 程序经 xta64 运行：Box64 的装载器、动态链接、wrapping、ABI�
 
 ## xta64 的执行循环
 
-xta64 由 Box64 兼容层（`mainobj`）与 `shim/xta64/src` 组成，Box64 的解释器与 dynarec 不参与构建。Box64 唯一的执行入口 `Run` 在 `run.c` 中实现：
+xta64 是顶层 Rust crate，与 shim 同属根 Cargo workspace。Box64 兼容层（`mainobj`）仍由 Box64 的 CMakeLists 构建，Box64 的解释器与 dynarec 不参与；xta64 自己的执行入口、浮点转换、bridge 登记与信号同步在 `xta64/src` 中用 Rust 实现。与 Box64 的类型和函数由 bindgen 从其真实头文件与翻译单元生成，Rust 导出的 C 符号由 cbindgen 生成签名头，并在 Box64 的编译单元里编译核对；信号包装的签名同时由 `xta64/interop` 的声明和 bindgen 从 Box64 定义生成的声明约束。Box64 唯一的执行入口 `Run` 在 `run.rs` 中实现：
 
 ```mermaid
 flowchart LR
@@ -26,7 +26,7 @@ flowchart LR
 | 环节 | 做法 |
 |---|---|
 | 准备 | 进程首次调用 `Run` 时打开 `/dev/shim`，以 Box64 已解析的 `BOX64_DYNAREC_FASTNAN`/`FASTROUND` 作为 `nan_mode`/`round_mode`，并登记直接调用缓存；映射在地址空间存续期间有效，fork 的子进程继承 |
-| 状态 | 公开寄存器视图直接指向 `x64emu_t` 的 `regs` 起始处（GPR、RFLAGS、RIP、XMM、YMM 的布局与公开结构一致，由 `_Static_assert` 保证），段基址视图指向 `segs_offs[_FS]`；x87/MMX/MXCSR 的表示不同，每次进入前导入、返回后导出 |
+| 状态 | 公开寄存器视图直接指向 `x64emu_t` 的 `regs` 起始处（GPR、RFLAGS、RIP、XMM、YMM 的布局与公开结构一致，由 Rust 的 `offset_of!` 编译期断言保证），段基址视图指向 `segs_offs[_FS]`；x87/MMX/MXCSR 的表示不同，每次进入前导入、返回后导出 |
 | 事件 | 按 Box64 解释器 `Run` 对同一事件的处理交回兼容层；进入前 `CHECK_FLAGS` 物化 RFLAGS |
 | 嵌套 | 回调与 x64 信号处理器再次调用 `Run`，各自有一份执行状态，按线程连成栈 |
 
@@ -34,9 +34,9 @@ flowchart LR
 
 Box64 按物理槽把 x87 寄存器存成 double，`fpu_ld` 缓存最近一次的 80 位原值；公开状态按 ST(i) 保存 80 位值。转换只用整数运算并按就近偶数舍入：xta64 运行在 guest 的 A64 FPCR 下，转换不能受其舍入模式影响，也不能改写 FPSR 的累积标志。Box64 不保存的 FOP、FIP/FDP 与选择子在公开状态中跨事件保留。
 
-shim 交付信号时 A64 PC 位于 enter 的返回点，此时公开状态已写回，但 Box64 的 x87 字段可能还没导出。xta64 因此包装 Box64 的两个信号处理器（`signals.c`）：本线程最内层的执行状态处于“导入完成到导出完成”之间时，先导出再调用 Box64 的处理器。导出只读公开状态、只写 `x64emu_t`，打断导出本身的信号重做得到同样结果；Box64 处理器返回时恢复它保存的 `x64emu_t`。
+shim 交付信号时 A64 PC 位于 enter 的返回点，此时公开状态已写回，但 Box64 的 x87 字段可能还没导出。xta64 因此包装 Box64 的两个信号处理器（`signals.rs`）：本线程最内层的执行状态处于“导入完成到导出完成”之间时，先导出再调用 Box64 的处理器。导出只读公开状态、只写 `x64emu_t`，打断导出本身的信号重做得到同样结果；Box64 处理器返回时恢复它保存的 `x64emu_t`。
 
-包装不改动只读的 Box64 源码：构建时对 `signals.c` 和 `tools/bridge.c` 强制包含一个头文件，用函数式宏改名处理器与 `FreeBridge` 的定义；取地址的用法和其他翻译单元的调用于是指向 xta64 的同名包装。
+包装不改动只读的 Box64 源码：构建时对 `signals.c` 和 `tools/bridge.c` 强制包含 `xta64/interop` 下的改名头文件，用函数式宏改名处理器与 `FreeBridge` 的定义；取地址的用法和其他翻译单元的调用于是指向 xta64 的同名包装。
 
 ## 原生调用内的切换
 
@@ -91,7 +91,7 @@ sequenceDiagram
 
 | 环节 | 做法 |
 |---|---|
-| 登记 | xta64 在 INT3 慢路径首次遇到 bridge 时，按 Box64 ARM64 的 `isSimpleWrapper` 清单判断 wrapper，可直接调用的登记“INT3 地址 → 目标函数 → bridge 的 RET”。清单两千多项按地址排序后二分查找：不能登记的 bridge 每次调用都经过这里。xta64 不构建 dynarec，Box64 CMake 不定义 `ARM64`，清单由 `xta64-bindings wrappers` 按 wrapper.c 的实际编译命令加 `-DARM64` 预处理得到。调用日志打开时不登记，与 Box64 相同；卸载库的 `FreeBridge` 先清空缓存 |
+| 登记 | xta64 在 INT3 慢路径首次遇到 bridge 时，按 Box64 ARM64 的 `isSimpleWrapper` 清单判断 wrapper，可直接调用的登记“INT3 地址 → 目标函数 → bridge 的 RET”。清单两千多项按地址排序后二分查找：不能登记的 bridge 每次调用都经过这里。xta64 不构建 dynarec，Box64 CMake 不定义 `ARM64`，清单由 `xta64/build.rs` 按 wrapper.c 的实际编译命令加 `-DARM64` 预处理得到。调用日志打开时不登记，与 Box64 相同；卸载库的 `FreeBridge` 先清空缓存 |
 | 调用 | 记录（544 字节，`ExecutionBridgeRecord`）放在调用方 SP 之下，保存 SysV 被调用方保存的 GPR（RBX、RSP、RBP、R12–R15）、RFLAGS、FPCR 与 FS/GS。SysV 的 XMM/YMM 全部由调用方保存，记录不保存向量寄存器。与 `call_n` 相同把 RSP/RBP/RIP 写回公开寄存器，回调经 `RunFunctionWithEmu` 使用它们 |
 | 浮点环境 | 目标函数在调用方（enter 时）的 FPCR 下运行，返回时恢复 x64 的 FPCR；两者相同时不写寄存器。FPSR 与 `call_n` 相同两侧共用，不保存也不切换：x64 不读取它（STMXCSR 取 MXCSR，[精确路径](x64/floating-point.md)先清累计位），A64 函数看到的累计位可能来自 x64 的快速路径，返回后的累计位留给 x64。读写 FPSR 都要等在途浮点指令完成，原来每次往返两读写四次，是 SQLite speedtest1 中 bridge 耗时的约一半 |
 | A64 期间 | A64 x19–x22 按 AAPCS64 由被调用方保持，正是 x64 的延迟标志记录。外层调用（`Frame.execution` 与 x87/MXCSR）留在 Frame，A64 Frame 的 `execution.state.registers` 非零即表示它仍在；只有它即将丢失时才存入记录：Context 交回 Sentry（Sentry 只保留 A64 架构现场）之前，或嵌套回调的 enter 之前（`Gate::park`） |
@@ -104,4 +104,4 @@ longjmp 越过直接调用时，记录随 A64 栈帧一起被丢弃；guest 改�
 
 [checkpoint 恢复](../runtime/checkpoint.md)只装回内核与 guest 内存，executor 的映射仍按需建立。A64 库函数可以从保存的栈记录直接返回 x64，而无需先访问公开寄存器所在的页；因此返回时的触页必须先于 ISA 切换，否则随后任何 x64 出口都可能因无法写回公开状态而无法交回 Sentry。只在外层调用已离开 Frame 时触页，连续原生直接调用保持原路径。
 
-完整程序的当前性能见[执行成本](../results/shim.md)。
+构建与设备工具见 [xta64/tools](../../xta64/tools/README.md)。完整程序的当前性能见[执行成本](../results/shim.md)。

@@ -28,7 +28,8 @@ flowchart TB
 | Go 角色实现 | core/pkg/roles/sentry；appfs 位于 core/pkg/sentry/fsimpl/appfs |
 | Go 宿主接缝 | core/pkg/hosted/{host,proxy,control}；仅宿主/地址空间代理，不识别组件槽 |
 | 静态资源 | core/assets 的 Resources/ResourceManager；Sentry Runtime 负责 guest 只读装载 |
-| 执行端 | 顶层 `shim/`（[概览](../shim/overview.md)）；xta64 在 `shim/xta64` |
+| 执行端 | 顶层 `shim/`（[概览](../shim/overview.md)） |
+| x64 兼容层 | 顶层 `xta64/` Rust crate（[xta64](../shim/xta64.md)）；与 shim 同属根 Cargo workspace，Box64 兼容层仍由 Box64 的 CMakeLists 构建 |
 | DBT 持久缓存 | cache.db 的所有权见[数据库](../storage/database.md) |
 | 映射关联同步 | core/pkg/hosted/files 与执行端 runtime::files，见[映射文件](../ipc/mapping-files.md) |
 | 原生导出 | core/bind/roles_android_arm64.go、gomobile/UniFFI 重新生成 |

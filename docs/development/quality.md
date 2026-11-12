@@ -16,7 +16,7 @@ flowchart LR
 | 语言 | 框架与覆盖 |
 |---|---|
 | Go | golangci-lint：govet、staticcheck、ineffassign、unused、errcheck；Android/arm64 的 core 全部包 |
-| Rust | 固定工具链的 rustfmt、Clippy，警告作为错误；Android/arm64 执行端与探针、arm64 宿主工具、arm64 musl 客体基准 |
+| Rust | 固定工具链的 rustfmt、Clippy，警告作为错误；根 workspace 覆盖 shim、xta64 与生成工具，另有 Android/arm64 执行端与探针、arm64 宿主工具、arm64 musl 客体基准 |
 | Kotlin | ktlint、detekt、Android Lint；手写 Kotlin、Gradle Kotlin DSL、测试 |
 
 每个 `.kt` 一个同名顶层类型；专用实现类型和函数保留在所属类内。`ci/lint-rules` 通过 detekt 的 Kotlin 语法树执行结构规则，仅用于构建，不进入 APK。工具版本由 [libs.versions.toml](../../gradle/libs.versions.toml)、[Rust 工具链](../../rust-toolchain.toml)和 [Go lint 工具模块](../../tools/golangci/go.mod)固定。
@@ -28,6 +28,8 @@ ktlint 检查格式；detekt 检查结构；Android Lint 通过 UAST 解析 API 
 ./gradlew qualityCheck --warning-mode fail
 # 只检查 shim：宿主 cargo test 与 hosted ABI 一致性（已含在 qualityCheck 中）
 ./gradlew :shim:check --warning-mode fail
+# 只构建 xta64 loader（已含在 qualityCheck 中）
+./gradlew :xta64:check --warning-mode fail
 # 常规入口也执行同一质量门
 ./gradlew check
 ```

@@ -17,7 +17,7 @@ fn main() {
     // 测试不决定机器码或执行 ABI，不能因测试拆分使真实编译产物失效。
     let mut paths = vec![
         root.join("Cargo.toml"),
-        root.join("Cargo.lock"),
+        root.join("../Cargo.lock"),
         root.join("build.rs"),
     ];
     collect_sources(&root.join("abi"), &mut paths);

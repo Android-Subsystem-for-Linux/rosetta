@@ -41,8 +41,14 @@ jobs:
           sdk=$(sed -n 's/^androidCompileSdk=//p' gradle.properties)
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" "platforms;android-$sdk"
-      - name: 安装 ripgrep
-        run: sudo apt-get update && sudo apt-get install -y ripgrep
+      - name: 安装 xta64 构建工具与 ripgrep
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev ninja-build patchelf ripgrep
+          curl -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+          echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  /tmp/zig.tar.xz" | sha256sum -c -
+          sudo tar -C /opt -xf /tmp/zig.tar.xz
+          sudo ln -sf /opt/zig-x86_64-linux-0.16.0/zig /usr/local/bin/zig
       - run: rustup show active-toolchain
       - name: 质量门与 APK
         run: ./gradlew qualityCheck :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail

@@ -95,16 +95,6 @@ val cargoTest = tasks.register<Exec>("cargoTest") {
     commandLine("cargo", "test", "--locked", "--manifest-path", "Cargo.toml")
 }
 
-val xta64Build = tasks.register<Exec>("xta64Build") {
-    group = "verification"
-    description = "Build the Box64 compatibility layer with the /dev/shim execution entry."
-    commandLine(
-        "python3",
-        "xta64/tools/build.py",
-        layout.buildDirectory.dir("xta64").get().asFile.absolutePath,
-    )
-}
-
 val checkExecutionAbi = tasks.register<Exec>("checkExecutionAbi") {
     group = "verification"
     description = "Compare the generated /dev/shim Go constants with shim/abi/execution.rs."
@@ -128,4 +118,4 @@ val checkHostedAbi = tasks.register<Exec>("checkHostedAbi") {
     mustRunAfter(":core:generateGoProto")
 }
 
-tasks.named("check") { dependsOn(cargoTest, xta64Build, checkExecutionAbi, checkHostedAbi) }
+tasks.named("check") { dependsOn(cargoTest, checkExecutionAbi, checkHostedAbi) }

@@ -10,7 +10,6 @@
 .bazel-cache/
 .kotlin/
 .cache/
-.cargo/
 .externalNativeBuild/
 .cxx/
 *.iml

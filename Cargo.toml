@@ -1,0 +1,31 @@
+[workspace]
+members = [
+    "shim",
+    "shim/abi",
+    "shim/tools/uniffi-bindgen",
+    "shim/tools/xta64-bindings",
+    "xta64",
+    "xta64/tools/xta64-build",
+]
+# a64bench 是独立的 arm64 客体基准，保留自己的锁与 profile。
+exclude = ["tests/bench/a64bench"]
+resolver = "3"
+
+[profile.dev]
+opt-level = 2
+
+[profile.release]
+debug = 0
+strip = "debuginfo"
+lto = true
+codegen-units = 1
+
+# xta64 是 guest 内的独立进程：panic 必须终止，不能把 unwinding 穿过 Box64 的 C 帧；
+# 同时保留行号供设备诊断。
+[profile.xta64]
+inherits = "release"
+panic = "abort"
+debug = 1
+strip = "none"
+lto = false
+codegen-units = 16

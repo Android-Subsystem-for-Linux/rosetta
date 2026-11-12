@@ -11,9 +11,10 @@
 | JDK | 17 及以上，须符合所用 Gradle/AGP 要求 | Gradle 运行环境，不等于各模块的 Java 字节码目标 |
 | Android SDK / NDK | 以 [gradle.properties](../../gradle.properties) 为准 | `androidCompileSdk`、`androidTargetSdk`、`androidMinSdk` 与 `ndkVersion` 是统一来源 |
 | Go | [core/go.mod](../../core/go.mod) 固定 | 构建自动编译 gomobile 与协议工具 |
-| Rust | [rust-toolchain.toml](../../rust-toolchain.toml) 固定 | 包含所需组件和 Android/musl 目标 |
-| CMake / Ninja | CMake 构建链所需 | 通过 Corrosion 调用 Cargo |
-| Zig / patchelf | 制备 xta64 资源时需要 | 交叉编译兼容层并设置 guest ELF 解释器路径 |
+| Rust | [rust-toolchain.toml](../../rust-toolchain.toml) 固定 | 包含所需组件与 Android/musl/guest 目标；根 [Cargo.toml](../../Cargo.toml) 是主 workspace 与锁文件 |
+| libclang | 随系统 LLVM/Xcode 提供 | bindgen 读取 Box64 头文件与翻译单元 |
+| CMake / Ninja | CMake 构建链所需 | shim 经 Corrosion 调用 Cargo；xta64 的构建脚本调用 Box64 自己的 CMakeLists 构建 `mainobj` |
+| Zig / patchelf | 构建 xta64 时需要 | Rust 经 Zig 的 clang 驱动链接 guest 程序；链接驱动用 patchelf 写入 guest 解释器与 RPATH。CI 固定 Zig 0.16.0 |
 | Docker | 制备上游测试件时需要 | 须能运行 Linux ARM64 容器 |
 
 获取源码时带上子模块:
@@ -31,8 +32,9 @@ git submodule update --init --recursive
 ```sh
 ./gradlew :app:assembleDebug                 # 调试 APK
 ./gradlew :app:assembleRelease               # 发布 APK(未签名)
-./gradlew qualityCheck --warning-mode fail   # 全部格式与静态检查（含 :shim:check）
+./gradlew qualityCheck --warning-mode fail   # 全部格式与静态检查（含 :shim:check、:xta64:check）
 ./gradlew :shim:check --warning-mode fail    # 只检查 shim：宿主 cargo test 与 ABI 一致性
+./gradlew :xta64:check --warning-mode fail   # 只构建 xta64 loader：Box64 mainobj、绑定与最终链接
 ./gradlew qualityFormat                      # 自动格式化
 
 # runsc CLI(在 Mac 运行，经 adb 连接指定设备)
@@ -51,9 +53,9 @@ flowchart TB
     GoApi --> Gomobile["gomobile bind<br/>core/build/gomobile/&lt;variant&gt;"]
     Proto --> JvmProto[":proto<br/>Java / gRPC Kotlin"]
     Proto --> Prost["执行端 build.rs<br/>prost-build"]
-    Shim["shim(Cargo workspace)"] --> Corrosion["CMake + Corrosion<br/>libshim.so"]
+    Shim["shim(Rust crate)"] --> Corrosion["CMake + Corrosion<br/>libshim.so"]
     Shim --> ShimCheck[":shim:check<br/>宿主 cargo test 与 ABI 生成核对"]
-    Xta64["shim/xta64(Box64 兼容层 + 执行入口)"] --> Xta64Check[":shim:xta64Build<br/>C 构建与状态布局断言"]
+    Xta64["xta64(Rust crate + Box64 兼容层)"] --> Xta64Check[":xta64:check<br/>mainobj、绑定与 rustc 链接"]
     Prost --> Shim
     Corrosion --> UniFFI["uniffi-bindgen<br/>Kotlin 绑定"]
     KSP["annotations + ksp"] --> Services["512 个 Worker Service<br/>+ manifest"]
@@ -69,8 +71,9 @@ flowchart TB
 |---|---|---|
 | Go 工具 | `tools/protogen`、`tools/golangci` | 独立 Go 模块固定 buf、protoc 插件与 golangci-lint 版本,不污染 `core/go.mod`;编译到 `core/build/go-tools` |
 | gomobile | `:core` 的 `bind<Variant>Gomobile` | 每个变体生成一份 AAR 与源码 Jar;Java、JNI 与 consumer ProGuard 由 AGP 公开 API 接入 |
-| Rust（shim） | `shim/Cargo.toml`、`shim/build.gradle.kts`、`shim/CMakeLists.txt` | workspace 包含产品 crate `shim`、`tools/uniffi-bindgen` 与 `tools/xta64-bindings`，共用一份 `Cargo.lock`；CMake/Corrosion 构建 `libshim.so` 进入 workers。`check` 运行宿主 `cargo test`、`tools/abi/generate.py --check` 与 `/dev/shim` Go 常量的生成核对 |
-| C（xta64） | `shim/xta64/tools/build.py`、`cmake/` | 复制只读 Box64 源码到构建目录，复用其 CMake 的 `mainobj`，链接 `src/` 的执行入口生成动态链接 A64 glibc 的 `loader`；`:shim:xta64Build` 完成实际 C 构建，`x64emu_t` 与公开状态的对应由编译期静态断言检查，`tools/build-test-input.py` 生成 Hosted 输入。资源随 APK 发布，binfmt 的 x64 入口指向它 |
+| Rust workspace | 根 `Cargo.toml`、`Cargo.lock` | 主 workspace：`shim`、`shim/abi`、shim 的生成工具、`xta64` 与 `xta64/tools/xta64-build`；`tests/bench/a64bench` 是独立客体基准，保留自己的锁与 profile。Cargo target 在仓库根 `target/`；`xta64` profile 使用 `panic = "abort"`，其余沿用 release |
+| Rust（shim） | `shim/Cargo.toml`、`shim/build.gradle.kts`、`shim/CMakeLists.txt` | CMake/Corrosion 构建 `libshim.so` 进入 workers。`check` 运行宿主 `cargo test`、`tools/abi/generate.py --check` 与 `/dev/shim` Go 常量的生成核对 |
+| xta64 | `xta64/build.rs`、`xta64/build_script/`、`xta64/cmake/`、`xta64/tools/xta64-build` | `build.rs` 复制只读 Box64 源码、驱动其 CMakeLists 构建 `mainobj`，bindgen 从真实头文件与翻译单元生成 Rust 绑定，cbindgen 生成 Rust 导出签名头并在 Box64 的编译单元里核对；Rust 构建驱动以 `aarch64-unknown-linux-gnu` 链接 `loader`（`xta64_floating_test` 只链接 Rust 转换函数），`tools/build-test-input.py` 生成 Hosted 输入。资源随 APK 发布，binfmt 的 x64 入口指向它 |
 | UniFFI | `shim/CMakeLists.txt` | 从同一个 `libshim.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源,见 [Protobuf 生成](protobuf.md) |
@@ -95,7 +98,7 @@ debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时�
 |---|---|
 | `core/api/` | 顶层 proto 的 Go Protobuf/gRPC 绑定，供普通 `go build` 使用 |
 | `shim/abi/hosted_arm64.rs` | systrap 的 Go ABI 布局常量，由 `shim/tools/abi/generate.py` 生成 |
-| `core/pkg/sentry/extensions/shim/abi_generated.go` | `/dev/shim` 执行接口的尺寸、偏移与常量，由 `shim/tools/xta64-bindings go` 生成 |
+| `core/pkg/sentry/extensions/shim/abi_generated.go` | `/dev/shim` 执行接口的尺寸、偏移与常量，由 `shim/tools/xta64-bindings go` 生成；`shim-abi` crate 与 shim 的 `include!` 使用同一份契约 |
 | 树外 Sentry 包的 `*_state_autogen.go` | checkpoint/restore 的保存代码，由 `python3 tools/stateify/generate.py` 按 gVisor `go_library` 的分组规则生成；生成器固定在 `tools/stateify/go.mod` 的分支基线 |
 
-`shim/abi/execution.rs` 是 `/dev/shim` 执行接口的契约源，C 头文件在构建时由它生成，不能把它误当成上述生成绑定。其余常规构建输出位于各模块 `build/`、Cargo `target/` 等构建目录；生成代码不手改。入口见[Protobuf 生成](protobuf.md)与 [shim 工具](../../shim/tools/README.md)。
+`shim/abi/execution.rs` 是 `/dev/shim` 执行接口的契约源：`shim-abi` crate 直接以它为库根供 xta64 使用，shim 以 `include!` 使用同一文件；C 头文件在构建时由它生成。不能把它误当成上述生成绑定。其余常规构建输出位于各模块 `build/`、Cargo `target/` 等构建目录；生成代码不手改。入口见[Protobuf 生成](protobuf.md)与 [shim 工具](../../shim/tools/README.md)。

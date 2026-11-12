@@ -21,7 +21,7 @@ def main():
     parser.add_argument("--mask", default="80")
     parser.add_argument("--timeout", type=int, default=120)
     args = parser.parse_args()
-    repo = Path(__file__).resolve().parents[3]
+    repo = Path(__file__).resolve().parents[2]
     manifest_path = args.manifest.resolve()
     manifest = json.loads(manifest_path.read_text())
     rootfs = args.rootfs.resolve()

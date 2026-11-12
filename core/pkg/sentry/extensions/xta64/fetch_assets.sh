@@ -48,8 +48,8 @@ extract_deb "$work/$GCC_BASE_DEB" "$work/gcc-base"
 
 mkdir -p "$out/lib" "$out/licenses"
 source "$(dirname "$0")/../../../../../shim/tools/android-toolchain.sh"
-python3 "$repo/shim/xta64/tools/build.py" "$work/xta64-build"
-cp "$work/xta64-build/build/loader" "$out/loader"
+cargo run --quiet --locked --manifest-path "$repo/xta64/tools/xta64-build/Cargo.toml" -- loader "$work/xta64-build"
+cp "$work/xta64-build/loader" "$out/loader"
 # 资源只保留运行时内容；dynsym 必须保留给 Box64 的 wrapped 符号解析。
 "$prebuilt/bin/llvm-objcopy" --strip-all "$out/loader" "$work/loader.stripped"
 mv "$work/loader.stripped" "$out/loader"
@@ -65,7 +65,7 @@ cp "$work/glibc/usr/share/doc/libc6/copyright" "$out/licenses/libc6"
 cp "$work/gcc-base/usr/share/doc/gcc-16-base/copyright" "$out/licenses/libgcc"
 
 cat > "$out/REVISION" <<'EOF'
-xta64=Box64 mainobj + shim HLT gate (source-built; no Box64 interpreter or dynarec)
+xta64=Box64 mainobj + /dev/shim execution entry (source-built; no Box64 interpreter or dynarec)
 box64-source=e2345d735af36f7915ab861a55b489d69f2350c7; 官方源码 e2345d735af36f7915ab861a55b489d69f2350c7
 interpreter=/sys/kernel/xta64/lib/ld-linux-aarch64.so.1; DT_RPATH=/sys/kernel/xta64/lib
 A64 wrapped libraries execute through shim's A64 frontend; no x64 ld-linux or x64 glibc.
