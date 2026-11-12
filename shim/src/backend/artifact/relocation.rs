@@ -67,9 +67,9 @@ impl GuestPcRelocation {
     }
 }
 
-/// 常数目标出口的叶槽字面量：offset 处 8 字节在产物里恒为 0，发布进执行映射时
-/// 才写入本 ISA 跳转表中 pc 叶槽的宿主地址。产物本身不持运行时指针，重定位只
-/// 平移 pc。
+/// 常数目标出口槽：offset 处 8 字节在产物里恒为 0。发布进代码区后，槽值始终等于
+/// pc 在本 ISA 跳转表中的入口，由代码区随准入与撤销写入。产物本身不持运行时
+/// 指针，重定位只平移 pc。
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExitSlot {
     pub offset: u32,

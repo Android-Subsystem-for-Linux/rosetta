@@ -1,5 +1,5 @@
-//! 跨产物出口的内联查表；只保存相对标签，不持运行时指针。常数目标的叶槽
-//! 地址放在产物末尾的字面量里，由发布进执行映射时填入。
+//! 跨产物出口的内联查表；只保存相对标签，不持运行时指针。常数目标的入口
+//! 放在产物末尾的出口槽里，由代码区随跳转表的准入与撤销写入。
 #![expect(
     clippy::useless_conversion,
     reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
@@ -73,9 +73,8 @@ impl Compiler {
 
     /// 可衔接出口（[`Self::chainable`]）：规范现场已恢复，目标在 target。命中直接跳到
     /// 目标入口；未命中时才写 Frame.pc 与出口类型回 Rust。全程不改写 NZCV 与向量
-    /// 寄存器，只用 x16/x17。常数目标从字面量取叶槽地址后读一次（对应 Box64
-    /// jump_to_next 的 TABLE64 槽）；其余目标按本 ISA 的 Frame.tables 根两级查表，
-    /// 根为 0 时未命中。
+    /// 寄存器，只用 x16/x17。常数目标读一次产物末尾的出口槽，槽里是目标当前的
+    /// 入口或 0；其余目标按本 ISA 的 Frame.tables 根两级查表，根为 0 时未命中。
     pub(super) fn native_exit(
         &mut self,
         kind: ExitKind,
@@ -101,8 +100,7 @@ impl Compiler {
             ExitTarget::Constant(pc) if pc >> JumpLayout::GUEST_BITS == 0 => {
                 let slot = self.exit_slot(pc);
                 dynasm!(self.code; .arch aarch64;
-                    ldr x16, =>slot;
-                    ldr x17, [x16];
+                    ldr x17, =>slot;
                     cbz x17, =>miss);
             }
             ExitTarget::Constant(_) => dynasm!(self.code; .arch aarch64; b =>miss),
@@ -165,7 +163,7 @@ impl Compiler {
         label
     }
 
-    /// 叶槽字面量在全部代码与恢复点之后，按 8 字节对齐，产物里为 0。
+    /// 出口槽在全部代码与恢复点之后，按 8 字节对齐，产物里为 0。
     pub(in crate::backend) fn finish_exit_slots(&mut self) {
         if self.exit_slots.is_empty() {
             return;

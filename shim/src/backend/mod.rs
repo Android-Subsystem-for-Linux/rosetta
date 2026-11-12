@@ -108,7 +108,7 @@ pub struct Compiler {
     recovery_base_id: u32,
     rebase_safe: bool,
     guest_pc_relocations: Vec<GuestPcRelocation>,
-    /// 常数出口目标与其叶槽字面量的标签；同一目标共用一个槽。
+    /// 常数出口目标与其出口槽的标签；同一目标共用一个槽。
     exit_slots: Vec<(u64, DynamicLabel)>,
     shadows: shadow::Shadows,
 }

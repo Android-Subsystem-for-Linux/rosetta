@@ -73,8 +73,8 @@ impl Program {
                 for segment in target.artifact().source().segments() {
                     assert!(unsafe { space.matches_code(segment.start(), segment.bytes()) });
                 }
-                native
-                    .insert(Isa::A64, target.artifact().entry(), target.native_entry())
+                arena
+                    .admit(Isa::A64, target.artifact().entry(), target.native_entry())
                     .unwrap();
                 drop(permit);
                 ready.store(1, Ordering::Release);

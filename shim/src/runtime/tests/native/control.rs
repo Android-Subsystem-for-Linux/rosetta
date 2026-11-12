@@ -53,7 +53,8 @@ fn every_reachable_exit_lookup_and_target_entry_pc_handles_a_real_pipe_notice() 
             unreached += 1;
         }
     }
-    assert!(captured > 10);
+    // 命中与晚发布各 3 个出口字、目标入口 1 字；未命中在 CBZ 处离开，BR 不可达。
+    assert!(captured >= 9 && unreached <= 1);
     eprintln!(
         "native exit lookup real notification: captured={captured}, unreached={unreached}; no register/siginfo/text writes"
     );

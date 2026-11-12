@@ -31,14 +31,53 @@ impl Catalog {
         self.code.publish(block).unwrap()
     }
 
-    fn admit(&self, executable: &Arc<Executable>) {
-        assert!(unsafe { Code::runnable(&self.space, executable) });
-        self.code.admit_native(executable).unwrap();
+    /// 只借用 code 与 space：调用方同时持有 control 的执行许可。
+    fn admit(code: &mut Code, space: &AddressSpace, executable: &Arc<Executable>) {
+        assert!(unsafe { Code::runnable(space, executable) });
+        code.admit_native(executable).unwrap();
     }
 
     fn slot(&self, pc: u64) -> u64 {
         self.code.tables().get(Isa::A64, pc)
     }
+}
+
+/// 产物末尾第 index 个常数出口槽在执行映射中的当前值。
+fn exit_slot(executable: &Executable, index: usize) -> u64 {
+    let slot = executable.artifact().exit_slots()[index];
+    let address = executable.code_address() + u64::from(slot.offset);
+    // SAFETY: 槽在已发布产物内、8 字节对齐；执行映射可读，这里只读取。
+    unsafe { std::sync::atomic::AtomicU64::from_ptr(address as *mut u64) }
+        .load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[test]
+fn constant_exit_slots_follow_admission_and_withdrawal() {
+    let mut catalog = Catalog::new();
+    // B 0x2000：先于目标发布的调用方。
+    let early = catalog.publish(0x1000, 0x1400_0400);
+    assert_eq!(early.artifact().exit_slots()[0].pc, 0x2000);
+    let target = catalog.publish(0x2000, 0xd503_201f);
+    assert_eq!(exit_slot(&early, 0), 0);
+    let permit = catalog.control.enter().unwrap().unwrap();
+    Catalog::admit(&mut catalog.code, &catalog.space, &target);
+    assert_eq!(exit_slot(&early, 0), target.native_entry());
+    drop(permit);
+    // 目标准入之后发布的调用方在发布时就读到入口。
+    let late = catalog.publish(0x1008, 0x1400_03fe);
+    assert_eq!(exit_slot(&late, 0), target.native_entry());
+
+    catalog.code.unadmit(0x2000..0x2004);
+    assert_eq!((exit_slot(&early, 0), exit_slot(&late, 0)), (0, 0));
+    let permit = catalog.control.enter().unwrap().unwrap();
+    Catalog::admit(&mut catalog.code, &catalog.space, &target);
+    assert_eq!(exit_slot(&late, 0), target.native_entry());
+    drop(permit);
+
+    // 来源改变后撤销；指向别的产物的槽不受影响。
+    segments::words(&catalog.space, 0x2000, &[0x9100_0800]);
+    assert!(unsafe { catalog.code.validate(&catalog.space, 0x2000, Isa::A64) }.is_none());
+    assert_eq!((exit_slot(&early, 0), exit_slot(&late, 0)), (0, 0));
 }
 
 #[test]
@@ -47,7 +86,7 @@ fn admission_publishes_the_entry_and_revocation_clears_only_its_own_slot() {
     let first = catalog.publish(0x1000, 0xd503_201f);
     assert_eq!(catalog.slot(0x1000), 0, "publication alone does not admit");
     let permit = catalog.control.enter().unwrap().unwrap();
-    catalog.admit(&first);
+    Catalog::admit(&mut catalog.code, &catalog.space, &first);
     assert_eq!(catalog.slot(0x1000), first.native_entry());
     assert_eq!(first.native_entry(), first.code_address());
     assert!(catalog.code.is_admitted(&first));
@@ -55,7 +94,7 @@ fn admission_publishes_the_entry_and_revocation_clears_only_its_own_slot() {
 
     let second = catalog.publish(0x2000, 0x9100_0400);
     let permit = catalog.control.enter().unwrap().unwrap();
-    catalog.admit(&second);
+    Catalog::admit(&mut catalog.code, &catalog.space, &second);
     assert_eq!(catalog.slot(0x2000), second.native_entry());
     assert_eq!(catalog.slot(0x1000), first.native_entry());
     drop(permit);
@@ -95,7 +134,7 @@ fn exclusive_artifacts_do_not_enter_the_jump_table() {
         .publish(Block::linear(source, A64Features::new(false, false)).unwrap())
         .unwrap();
     let permit = catalog.control.enter().unwrap().unwrap();
-    catalog.admit(&executable);
+    Catalog::admit(&mut catalog.code, &catalog.space, &executable);
     assert_eq!(executable.native_entry(), 0);
     assert_eq!(catalog.slot(0x1000), 0);
     assert!(!catalog.code.is_admitted(&executable));

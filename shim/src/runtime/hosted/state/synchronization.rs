@@ -79,7 +79,7 @@ impl State {
         if pages.is_empty() {
             return Ok(());
         }
-        let code = self.code.lock().expect("hosted code poisoned");
+        let mut code = self.code.lock().expect("hosted code poisoned");
         for page in pages {
             code.unadmit(page..page + AddressSpace::PAGE_SIZE);
         }

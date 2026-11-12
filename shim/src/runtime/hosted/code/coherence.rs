@@ -57,7 +57,7 @@ impl Code {
     /// 线程在下一个产物出口回到分派器并错过索引；旧 owner 留到下一次排空。
     pub(in super::super) fn revoke(&mut self, entry: u64, isa: Isa) {
         if let Some(code) = self.entries.remove(&(entry, isa)) {
-            self.tables.remove(isa, entry, code.native_entry());
+            self.arena.withdraw(isa, entry, code.native_entry());
             for segment in code.artifact().source().segments() {
                 let first = segment.start() / AddressSpace::PAGE_SIZE;
                 let last = (segment.end() - 1) / AddressSpace::PAGE_SIZE;
@@ -78,9 +78,9 @@ impl Code {
 
     /// 映射或写入可能使来源改变时只撤下原生准入，保留产物；下一次从 Rust
     /// 入场时按实际字节与权限重验，未改变的产物直接重新准入。
-    pub(in super::super) fn unadmit(&self, range: Range<u64>) {
-        for (&(entry, isa), code) in self.overlapping(range) {
-            self.tables.remove(isa, entry, code.native_entry());
+    pub(in super::super) fn unadmit(&mut self, range: Range<u64>) {
+        for (&(entry, isa), code) in Self::overlapping(&self.entries, range) {
+            self.arena.withdraw(isa, entry, code.native_entry());
         }
     }
 
@@ -104,7 +104,7 @@ impl Code {
     /// 来源或延迟边与 range 相交的产物。entry 可处在来源中间；按同一跨度预算
     /// 查两侧，不扫描整表或另建页表。
     fn overlapping(
-        &self,
+        entries: &BTreeMap<(u64, Isa), Arc<Executable>>,
         range: Range<u64>,
     ) -> impl Iterator<Item = (&(u64, Isa), &Arc<Executable>)> {
         let first = range.start.saturating_sub(MAX_SOURCE_BYTES as u64);
@@ -114,7 +114,7 @@ impl Code {
         } else {
             (0, Isa::A64)..(0, Isa::A64)
         };
-        self.entries
+        entries
             .range(window)
             .filter(move |(_, code)| Self::depends_on(code, range.clone()))
     }
@@ -140,7 +140,7 @@ impl Code {
         space: &AddressSpace,
         range: Range<u64>,
     ) -> Vec<(u64, Isa)> {
-        self.overlapping(range)
+        Self::overlapping(&self.entries, range)
             .filter(|(_, code)| {
                 let source = code.artifact().source();
                 !source.segments().iter().all(|segment| {

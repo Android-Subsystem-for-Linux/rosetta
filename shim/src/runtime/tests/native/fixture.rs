@@ -136,8 +136,8 @@ impl Fixture {
         // Fixture owners and the permit implement the same lifetime as Code:
         // no map edits or owner removal can occur during this native call.
         let isa = executable.artifact().source().isa();
-        self.tables
-            .insert(
+        self.arena
+            .admit(
                 isa,
                 executable.artifact().entry(),
                 executable.native_entry(),

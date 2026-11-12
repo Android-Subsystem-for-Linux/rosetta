@@ -8,11 +8,10 @@ use std::{
     },
 };
 
-/// 每种 ISA 一张两级跳转表（布局见 [`JumpLayout`]）。生成码在每个出口按
-/// guest PC 内联查表并直接跳到产物入口，常数目标则直接读发布时填入的叶槽
-/// 地址（见 [`Self::slot`]）；运行时只在 Code 锁内准入或撤销，整体回收在全部
-/// 执行者排空后清空。表只保存入口地址，产物由 Code 持有到所有执行者经过
-/// 静止点。
+/// 每种 ISA 一张两级跳转表（布局见 [`JumpLayout`]）。生成码在动态目标的出口按
+/// guest PC 内联查表并直接跳到产物入口，常数目标读代码区维护的出口槽；运行时
+/// 只在 Code 锁内经代码区准入或撤销，整体回收在全部执行者排空后清空。表只保存
+/// 入口地址，产物由 Code 持有到所有执行者经过静止点。
 pub struct JumpTables {
     tables: [JumpTable; 2],
 }
@@ -96,9 +95,6 @@ impl Drop for Region {
     }
 }
 
-/// 不在任何表中的常数目标读到的槽：恒为 0，查表总是未命中。
-static UNLINKED: AtomicU64 = AtomicU64::new(0);
-
 impl JumpTables {
     pub fn new() -> io::Result<Self> {
         Ok(Self {
@@ -120,23 +116,9 @@ impl JumpTables {
         self.table(isa).insert(pc, entry)
     }
 
-    /// 常数目标 pc 的叶槽地址，叶不存在时先分配；叶与表同寿，整体回收只清零。
-    /// pc 超出表的范围时返回恒为 0 的槽。调用方持 Code 锁。
-    pub(in crate::runtime) fn slot(&self, isa: Isa, pc: u64) -> io::Result<u64> {
-        Ok(self
-            .table(isa)
-            .published(pc)?
-            .map_or_else(Self::unlinked, |slot| slot.as_ptr() as u64))
-    }
-
-    /// 未接入跳转表的代码区为常数出口填入的槽。
-    pub(in crate::runtime) fn unlinked() -> u64 {
-        UNLINKED.as_ptr() as u64
-    }
-
-    /// 只撤下仍指向 entry 的项；同址已有新产物时保持不动。
-    pub(in crate::runtime) fn remove(&self, isa: Isa, pc: u64, entry: u64) {
-        self.table(isa).remove(pc, entry);
+    /// 只撤下仍指向 entry 的项；同址已有新产物时保持不动。返回是否撤下。
+    pub(in crate::runtime) fn remove(&self, isa: Isa, pc: u64, entry: u64) -> bool {
+        self.table(isa).remove(pc, entry)
     }
 
     pub(in crate::runtime) fn get(&self, isa: Isa, pc: u64) -> u64 {
@@ -204,10 +186,9 @@ impl JumpTable {
         Some(unsafe { &*(leaf as *const AtomicU64).add(JumpLayout::leaf_index(self.isa, pc)) })
     }
 
-    /// pc 的叶槽，叶不存在时先分配；pc 超出表的范围时为 None。
-    fn published(&self, pc: u64) -> io::Result<Option<&AtomicU64>> {
+    fn insert(&self, pc: u64, entry: u64) -> io::Result<()> {
         if pc >> JumpLayout::GUEST_BITS != 0 {
-            return Ok(None);
+            return Ok(());
         }
         let slot = self.root.entry(JumpLayout::root_index(pc));
         if slot.load(Ordering::Acquire) == 0 {
@@ -219,20 +200,17 @@ impl JumpTable {
                 .expect("jump table leaves poisoned")
                 .push(leaf);
         }
-        Ok(self.leaf(pc))
-    }
-
-    fn insert(&self, pc: u64, entry: u64) -> io::Result<()> {
-        if let Some(slot) = self.published(pc)? {
-            slot.store(entry, Ordering::Release);
-        }
+        self.leaf(pc)
+            .expect("published leaf")
+            .store(entry, Ordering::Release);
         Ok(())
     }
 
-    fn remove(&self, pc: u64, entry: u64) {
-        if let Some(slot) = self.leaf(pc) {
-            // 失败只说明该项已属于另一产物或已撤下。
-            let _ = slot.compare_exchange(entry, 0, Ordering::Release, Ordering::Relaxed);
-        }
+    /// 失败只说明该项已属于另一产物或已撤下。
+    fn remove(&self, pc: u64, entry: u64) -> bool {
+        self.leaf(pc).is_some_and(|slot| {
+            slot.compare_exchange(entry, 0, Ordering::Release, Ordering::Relaxed)
+                .is_ok()
+        })
     }
 }

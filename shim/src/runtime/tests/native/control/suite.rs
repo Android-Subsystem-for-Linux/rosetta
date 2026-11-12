@@ -12,7 +12,7 @@ impl Case {
         };
         vec![
             make(Mode::Hit, Segment::Exit, exit.start),
-            make(Mode::Hit, Segment::Exit, exit.start + 8),
+            make(Mode::Hit, Segment::Exit, exit.start + 4),
             make(Mode::Hit, Segment::Exit, exit.end - 4),
             make(Mode::Hit, Segment::Entry, 0),
             make(Mode::Miss, Segment::Exit, exit.start + 4),

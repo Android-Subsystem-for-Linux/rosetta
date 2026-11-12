@@ -15,7 +15,7 @@ fn lookup(code: &Artifact) -> std::ops::Range<u32> {
 }
 
 #[test]
-fn direct_exits_read_one_shared_leaf_slot_literal_after_the_code() {
+fn direct_exits_read_one_shared_entry_slot_after_the_code() {
     let pc = 0x12_3456_7000;
     // CBZ x0, pc; B pc：两个出口同一目标。
     let code = artifact(pc - 0x40, &[0xb400_0200, 0x1400_000f]);
@@ -25,10 +25,9 @@ fn direct_exits_read_one_shared_leaf_slot_literal_after_the_code() {
         .step_by(4)
         .map(|offset| word(&code, offset))
         .collect();
-    // LDR x16, slot; LDR x17,[x16]; CBZ x17, miss; BR x17。
-    assert_eq!(words.len(), 4, "{words:08x?}");
-    assert_eq!(words[1], ldr(17, 16, 0));
-    assert_eq!(words[2] & 0xff00_001f, 0xb400_0011);
+    // LDR x17, slot; CBZ x17, miss; BR x17。
+    assert_eq!(words.len(), 3, "{words:08x?}");
+    assert_eq!(words[1] & 0xff00_001f, 0xb400_0011);
     let literal = (i64::from(range.start) + i64::from((words[0] << 8) as i32 >> 13) * 4) as u32;
     assert_eq!(
         code.exit_slots(),

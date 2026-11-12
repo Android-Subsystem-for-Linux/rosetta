@@ -38,7 +38,7 @@ impl Call {
         let pc = IMAGE + offset as u64;
         let previous = fixture.tables.get(Isa::A64, pc);
         if previous != 0 {
-            fixture.tables.remove(Isa::A64, pc, previous);
+            fixture.arena.withdraw(Isa::A64, pc, previous);
         }
         fixture.publish_source(
             Source::for_execution_entry(pc, Self::binding(offset, bridge_cache)).unwrap(),

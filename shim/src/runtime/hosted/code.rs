@@ -57,7 +57,7 @@ impl Code {
         let fetch = Compiler::compile(source, target).map_err(io::Error::other)?;
         #[cfg(any(test, feature = "emission"))]
         crate::runtime::emission::capture(&fetch);
-        let fetch = arena.publish(Arc::new(fetch))?;
+        let fetch = arena.publish_unlinked(Arc::new(fetch))?;
         let cache = Cache::start(data_dir.clone(), target)?;
         Ok(Self {
             target,
@@ -99,12 +99,10 @@ impl Code {
     /// 调用方持 RunControl 写许可，已排空所有执行者；`entries` 之外没有
     /// 会被执行的 Executable 句柄。
     pub(super) unsafe fn flush(&mut self) -> io::Result<()> {
-        self.tables.clear()?;
         self.entries.clear();
         self.retired.clear();
-        // 新代码覆盖旧地址；每个执行线程重新入场时先执行 ISB。
-        unsafe { self.arena.rewind(self.reusable) };
-        Ok(())
+        // 跳转表随之清空；新代码覆盖旧地址，每个执行线程重新入场时先执行 ISB。
+        unsafe { self.arena.rewind(self.reusable) }
     }
 
     fn target_for(&self, isa: Isa) -> Target {
@@ -127,7 +125,7 @@ impl Code {
             .extract_if(.., |&(_, isa), _| isa == Isa::X64)
             .collect();
         for ((entry, isa), code) in stale {
-            self.tables.remove(isa, entry, code.native_entry());
+            self.arena.withdraw(isa, entry, code.native_entry());
             self.retired.push(code);
         }
         self.x64_target = target;
@@ -148,14 +146,14 @@ impl Code {
 
     /// 调用方已验证实际 EXEC/Source；目标由 entries 或 retired 持有到 writer
     /// 排空。不可衔接的产物不进跳转表，每次都从 Rust 入场核对。
-    pub(super) fn admit_native(&self, executable: &Arc<Executable>) -> io::Result<()> {
+    pub(super) fn admit_native(&mut self, executable: &Arc<Executable>) -> io::Result<()> {
         let entry = executable.native_entry();
         if entry == 0 {
             return Ok(());
         }
         let artifact = executable.artifact();
-        self.tables
-            .insert(artifact.source().isa(), artifact.entry(), entry)
+        self.arena
+            .admit(artifact.source().isa(), artifact.entry(), entry)
     }
 
     /// 跳转表仍指向该产物：自准入以来没有撤销或撤下准入的事件，入场不必再核对。

@@ -68,7 +68,7 @@ fn rewound_space_runs_the_new_code_on_this_and_another_thread() {
     );
     assert_eq!(state.gpr[0], 7);
     // Nothing executes the old handle again; it only keeps the mapping alive.
-    unsafe { arena.rewind(mark) };
+    unsafe { arena.rewind(mark) }.unwrap();
     let new = publish(&mut arena, 9);
     assert_eq!(new.offset, old.offset, "the rewound space is reused");
     let mut state = frame(Isa::A64);
