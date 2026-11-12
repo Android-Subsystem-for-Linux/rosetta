@@ -24,6 +24,9 @@ impl Compiler {
         {
             return Err(CompileError::Unsupported("x64 multiply operands"));
         }
+        if self.x64_flags_dead {
+            return self.x64_multiply_dead(destination, left, right, width);
+        }
         let preserve = self.layout(Layout {
             preserve_deferred: true,
             ..Layout::default()
@@ -45,6 +48,33 @@ impl Compiler {
             (None, _) => vec![(Register::Gpr(0), 21, width), (Register::Gpr(2), 19, width)],
         };
         self.x64_commit(instruction, &writes)
+    }
+
+    /// 标志已死的双/三操作数 IMUL：低半积与有无符号无关，一条 MUL 写目的；8/16 位
+    /// 写入保留其余位，目的写入是最后一条指令，中断后重放整条指令。
+    fn x64_multiply_dead(
+        &mut self,
+        destination: Option<Register>,
+        left: Operand,
+        right: Operand,
+        width: Width,
+    ) -> Result<(), CompileError> {
+        let (Some(Register::Gpr(target)), Operand::Value(left), Operand::Value(right)) =
+            (destination, left, right)
+        else {
+            return Err(CompileError::Register);
+        };
+        let left = self.read(left, 16)?;
+        let right = self.read(right, 17)?;
+        match width {
+            Width::Double => dynasm!(self.code; .arch aarch64; mul X(target), X(left), X(right)),
+            Width::Word => dynasm!(self.code; .arch aarch64; mul W(target), W(left), W(right)),
+            _ => {
+                dynasm!(self.code; .arch aarch64; mul w16, W(left), W(right));
+                self.write(Register::Gpr(target), 16, width)?;
+            }
+        }
+        Ok(())
     }
 
     fn x64_multiply_operand(

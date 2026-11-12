@@ -462,6 +462,12 @@ impl Compiler {
                 destination: Operand::Value(Value::Register(register)),
                 ..
             } => plain(register),
+            Operation::X64Multiply {
+                destination: Some(register),
+                left: Operand::Value(_),
+                right: Operand::Value(_),
+                ..
+            } => plain(register),
             Operation::X64Shift {
                 destination: Operand::Value(Value::Register(register)),
                 count,

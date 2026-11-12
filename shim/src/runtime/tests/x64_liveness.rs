@@ -235,6 +235,59 @@ fn an_elided_rotate_only_changes_the_destination() {
     }
 }
 
+/// 标志已死的 IMUL 只写低半积：32 位清高位，16 位保留其余位，与有无符号无关。
+#[test]
+fn an_elided_multiply_writes_only_the_low_product() {
+    let (rax, rcx) = (0x8123_4567_89ab_cdef_u64, 0xfedc_ba98_7654_3201_u64);
+    for (name, bytes, expected) in [
+        (
+            "imul rax,rcx",
+            &[0x48, 0x0f, 0xaf, 0xc1][..],
+            rax.wrapping_mul(rcx),
+        ),
+        (
+            "imul eax,ecx",
+            &[0x0f, 0xaf, 0xc1][..],
+            u64::from((rax as u32).wrapping_mul(rcx as u32)),
+        ),
+        (
+            "imul ax,cx",
+            &[0x66, 0x0f, 0xaf, 0xc1][..],
+            rax & !0xffff | u64::from((rax as u16).wrapping_mul(rcx as u16)),
+        ),
+        (
+            "imul rax,rcx,-10",
+            &[0x48, 0x6b, 0xc1, 0xf6][..],
+            rcx.wrapping_mul(-10_i64 as u64),
+        ),
+        (
+            "imul eax,ecx,0x12345678",
+            &[0x69, 0xc1, 0x78, 0x56, 0x34, 0x12][..],
+            u64::from((rcx as u32).wrapping_mul(0x1234_5678)),
+        ),
+        (
+            "imul ax,cx,0x8001",
+            &[0x66, 0x69, 0xc1, 0x01, 0x80][..],
+            rax & !0xffff | u64::from((rcx as u16).wrapping_mul(0x8001)),
+        ),
+    ] {
+        assert_eq!(dead_result(bytes, rax, rcx), expected, "{name}");
+    }
+    // 只有一条 MUL X0,X0,X1，没有求高半积或标志记录的乘法。
+    let mut fixture = Fixture::new(CAPACITY);
+    let code = fixture.code(PC, &[0x48, 0x0f, 0xaf, 0xc1, 0x48, 0x01, 0xcb]);
+    let words: Vec<u32> = code
+        .artifact()
+        .code()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|word| u32::from_le_bytes(*word))
+        .collect();
+    assert!(words.contains(&0x9b01_7c00));
+    assert!(!words.iter().any(|word| word & 0xff60_0000 == 0x9b40_0000));
+}
+
 #[test]
 fn a_branch_after_a_flag_clobbering_conversion_reads_the_compare() {
     // CMP EAX,EBX；CVTTSD2SI ECX,XMM0；JL +0x400。转换内部的 FCMP/CCMP 改写 NZCV，
