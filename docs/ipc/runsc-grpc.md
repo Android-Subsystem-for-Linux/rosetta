@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart LR
-    CLI["Mac runsc<br/>命令解析 / bundle / 本机 stdio"] -->|"content call：仅 attach 引导"| P
+    CLI["Mac runsc<br/>命令解析 / bundle / 本机 stdio"] -->|"content read：仅 attach 引导"| P
     CLI -->|"未连接时：am start-foreground-service"| S
     CLI <-->|"gRPC · adb reverse"| P
     subgraph Phone["Android · :supervisor"]
@@ -28,7 +28,7 @@ Provider、会话、命令适配和 stdio 都属于 workers 框架，不依赖 A
 
 ```mermaid
 flowchart LR
-    D["选择并固定 adb 设备"] --> C["content attach<br/>一次唤起"]
+    D["选择并固定 adb 设备"] --> C["content read<br/>一次唤起"]
     C --> G["认证 gRPC"]
     G --> B["协商 FGS<br/>绑定 / 必要重绑"]
     B --> R["取得 ISupervisor Binder"]

@@ -103,12 +103,9 @@ func TestAndroidProvider(t *testing.T) {
 		}
 	})
 	t.Run("invalid_bootstrap", func(t *testing.T) {
-		for _, method := range []string{"attach", "unknown"} {
-			raw := fixture.adb(t, "shell", "content", "call", "--uri", "content://com.github.rosetta.app.runsc", "--method", method,
-				"--extra", "port:l:0", "--extra", "token:s:invalid-port")
-			if err := fixture.bridge.checkReply([]byte(raw)); err == nil || !strings.Contains(err.Error(), "设备接入拒绝:") {
-				t.Fatalf("invalid bootstrap = %s, %v", raw, err)
-			}
+		bridge := adbBridge{serial: fixture.bridge.serial}
+		if err := bridge.attach(t.Context(), "invalid-port"); err == nil || !strings.Contains(err.Error(), "设备接入拒绝:") {
+			t.Fatalf("invalid bootstrap = %v", err)
 		}
 	})
 	t.Run("parallel_clients", func(t *testing.T) {
@@ -232,7 +229,7 @@ func (f *androidFixture) run(t *testing.T, args []string, input []byte) ([]byte,
 			t.Fatalf("cold FGS calls: %s", calls)
 		}
 	} else if strings.Contains(t.Name(), "/binary_stdio_and_warm_bootstrap/") {
-		if strings.Count(calls, "shell content call") != 1 || strings.Contains(calls, "shell am") {
+		if strings.Count(calls, "shell -T content read") != 1 || strings.Contains(calls, "shell am") {
 			t.Fatalf("warm bootstrap repeated: %s", calls)
 		}
 	}

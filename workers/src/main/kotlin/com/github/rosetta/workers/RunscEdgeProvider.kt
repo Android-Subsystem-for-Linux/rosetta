@@ -9,11 +9,18 @@ import android.content.ServiceConnection
 import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
-import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.ProxyFileDescriptorCallback
+import android.os.storage.StorageManager
 import android.util.Log
+import com.github.rosetta.workers.runsc.v1.RunscEdgeProto
 import io.grpc.Status
+import java.io.PrintWriter
+import java.io.StringWriter
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
@@ -44,11 +51,17 @@ class RunscEdgeProvider : ContentProvider() {
     private val sessions = mutableMapOf<Pair<Int, String>, Job>()
     private lateinit var application: Context
 
+    // Proxy file descriptor callbacks share one IO thread for the whole Provider.
+    private lateinit var ioThread: HandlerThread
+    private lateinit var ioHandler: Handler
+
     // Accessed only on Main, including all ServiceConnection callbacks.
     private var binding: Binding? = null
 
     override fun onCreate(): Boolean {
         application = requireNotNull(context).applicationContext
+        ioThread = HandlerThread("RunscEdgeProvider-io").apply { start() }
+        ioHandler = Handler(ioThread.looper)
         return true
     }
 
@@ -146,24 +159,57 @@ class RunscEdgeProvider : ContentProvider() {
 
     // Synchronous Provider boundary; validate Binder identity before entering the process scope.
     @Suppress("TooGenericExceptionCaught")
-    override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
-        val caller = Binder.getCallingUid()
-        check(caller == Process.myUid() || caller == SHELL_UID || caller == 0) { "CLI 调用者无权限" }
-        return try {
-            require(method == "attach") { "未知引导方法: $method" }
-            require(arg == null) { "引导参数必须放在 extras" }
-            val values = requireNotNull(extras) { "缺少引导参数" }
-            val port = values.getLong("port")
-            val token = requireNotNull(values.getString("token")) { "缺少接入令牌" }
-            require(port in MIN_PORT.toLong()..MAX_PORT.toLong() && token.isNotEmpty()) { "非法接入参数" }
-            runBlocking(scope.coroutineContext) { attach(port.toInt(), token) }
-            Bundle().apply { putBoolean("accepted", true) }
-        } catch (error: Exception) {
-            Bundle().apply {
-                putBoolean("accepted", false)
-                putString("error", error.message ?: error.javaClass.simpleName)
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        require(mode == "r") { "仅支持只读接入: $mode" }
+        val result = try {
+            val caller = Binder.getCallingUid()
+            check(caller == Process.myUid() || caller == SHELL_UID || caller == 0) {
+                "CLI 调用者无权限: $caller"
             }
+            require(uri.path == ATTACH_PATH) { "未知引导路径: ${uri.path}" }
+            require(uri.queryParameterNames == setOf(PORT_PARAMETER, TOKEN_PARAMETER)) {
+                "引导参数必须为 $PORT_PARAMETER 和 $TOKEN_PARAMETER: ${uri.queryParameterNames}"
+            }
+            val rawPort = uri.getQueryParameter(PORT_PARAMETER)
+            val port = requireNotNull(rawPort?.toIntOrNull()) { "非法接入端口: $rawPort" }
+            require(port in MIN_PORT..MAX_PORT) { "非法接入端口: $rawPort" }
+            val token = uri.getQueryParameter(TOKEN_PARAMETER)
+            require(!token.isNullOrEmpty()) { "缺少接入令牌" }
+            runBlocking(scope.coroutineContext) { attach(port, token) }
+            RunscEdgeProto.AttachResult.newBuilder()
+                .setAccepted(RunscEdgeProto.AttachAccepted.getDefaultInstance())
+                .build()
+        } catch (error: Exception) {
+            RunscEdgeProto.AttachResult.newBuilder().setError(errorText(error)).build()
         }
+        val storage = requireNotNull(application.getSystemService(StorageManager::class.java)) {
+            "StorageManager 不可用"
+        }
+        return storage.openProxyFileDescriptor(
+            ParcelFileDescriptor.MODE_READ_ONLY,
+            BytesCallback(result.toByteArray()),
+            ioHandler,
+        )
+    }
+
+    private fun errorText(error: Exception): String {
+        val writer = StringWriter()
+        PrintWriter(writer).use { error.printStackTrace(it) }
+        return writer.toString()
+    }
+
+    private class BytesCallback(private val content: ByteArray) : ProxyFileDescriptorCallback() {
+        override fun onGetSize(): Long = content.size.toLong()
+
+        override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
+            if (offset >= content.size) return 0
+            val start = offset.toInt()
+            val count = minOf(size, content.size - start)
+            System.arraycopy(content, start, data, 0, count)
+            return count
+        }
+
+        override fun onRelease() = Unit
     }
 
     private suspend fun attach(port: Int, token: String) {
@@ -207,6 +253,7 @@ class RunscEdgeProvider : ContentProvider() {
     }
 
     override fun shutdown() {
+        ioThread.quitSafely()
         scope.cancel("Provider 已关闭")
         runBlocking(Dispatchers.Main.immediate) {
             binding?.close(CancellationException("Provider 已关闭"))
@@ -244,6 +291,9 @@ class RunscEdgeProvider : ContentProvider() {
             setOf(Status.Code.UNAVAILABLE, Status.Code.ABORTED, Status.Code.DEADLINE_EXCEEDED)
         private const val TAG = "RunscEdgeProvider"
         private const val SHELL_UID = 2000 // Process.SHELL_UID is unavailable on API26.
+        private const val ATTACH_PATH = "/attach"
+        private const val PORT_PARAMETER = "port"
+        private const val TOKEN_PARAMETER = "token"
         private const val MIN_PORT = 1
         private const val MAX_PORT = 65535
     }

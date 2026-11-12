@@ -10,8 +10,8 @@ sequenceDiagram
     participant P as workers Provider · gRPC client
     participant A as Android AMS
     participant S as SupervisorService
-    C->>P: content attach(port + token)，正常一次
-    P-->>C: accepted=true
+    C->>P: content read /attach?port&token，正常一次
+    P-->>C: AttachResult{accepted}，pb 字节流
     P->>C: Attach，metadata 认证
     alt 已持有有效 Supervisor Binder
         P->>C: SupervisorConnected
@@ -41,18 +41,18 @@ sequenceDiagram
 
 ## content 入口
 
-唯一方法为 `attach`，`arg` 必须为空。输入与输出直接使用 Bundle 的键值，不编码 Protobuf 或 Base64。它只报告是否接受 gRPC 接入，不查询 Supervisor 状态，不包含业务命令。
+唯一路径为 `/attach`，`mode` 必须为 `r`。端口与令牌走 URI query；`openFile` 用 `StorageManager.openProxyFileDescriptor` 返回只读代理文件描述符，回调由 Provider 的共享 IO HandlerThread 执行，底层是序列化后的 `AttachResult` 字节数组。它只报告是否接受 gRPC 接入，不查询 Supervisor 状态，不包含业务命令。
 
-| 方向 | 键 | 完整类型 | 含义 |
+| 方向 | 项目 | 类型 | 含义 |
 |---|---|---|---|
-| extras 输入 | port | Android Bundle Long | Android 端专用 reverse 端口，范围 1～65535 |
-| extras 输入 | token | Android Bundle String | 本次 CLI 的非空随机认证令牌 |
-| 返回 Bundle | accepted | Android Bundle Boolean | 是否接受本次 gRPC 接入 |
-| 返回 Bundle | error | Android Bundle String | 仅失败时出现，给出原因 |
+| URI query | port | 十进制整数，范围 1～65535 | Android 端专用 reverse 端口 |
+| URI query | token | 非空随机认证令牌 | 本次 CLI 的 gRPC 认证令牌 |
+| 回执 oneof | accepted | `AttachAccepted` 空消息 | Provider 已接受本次 gRPC 接入 |
+| 回执 oneof | error | Protobuf string | 完整 Java 异常文本，含消息与堆栈 |
 
-Mac 调用使用 `--extra port:l:<端口> --extra token:s:<令牌>`。成功回执只有 `accepted=true`；失败回执为 `accepted=false` 与非空 `error`。缺项、类型错误、矛盾或非法回执不能当成成功。端口统一使用 Long，避免 API26 的 content 命令将 i 类型写入 Long 的行为差异；通过范围校验后才转为内部 Int。
+Mac 使用 `adb shell -T content read --uri 'content://com.github.rosetta.app.runsc/attach?port=<端口>&token=<令牌>'`，URI 用单引号包住，避免设备 shell 把 `&` 拆成命令。Provider 校验路径、query 键集合、端口范围和非空令牌；`openFile` 返回以序列化字节数组为后端的只读代理 FD，CLI 读到 EOF 后反序列化。`content` 命令在 Provider 抛异常时仍退出 0，成功与否只看 stdout 是否为一个合法 `AttachResult`：oneof 未设置、空回执或无法解析都不能当成成功；stderr 只作诊断，错误信息不输出令牌。
 
-accepted=true 后由 gRPC 推进全部启动流程，不再轮询 content。非法参数、非法回执和明确拒绝直接失败；不通过忽略错误进入业务阶段。
+accepted 后由 gRPC 推进全部启动流程，不再轮询 content。非法参数、非法回执和明确拒绝直接失败；不通过忽略错误进入业务阶段。
 
 ## gRPC 启动消息
 

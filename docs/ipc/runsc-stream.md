@@ -17,7 +17,7 @@
 | UpFrame | error | `EdgeError`，oneof | message 为 Protobuf string，可读错误；随后必须非零退出 |
 | UpFrame | exit | `Exit`，oneof | code 为 Protobuf int32；有界排空后发送一次 |
 
-认证 metadata 为 `x-rosetta-token`。Attach 先执行[启动协商与绑定](runsc-control.md#grpc-启动消息)，收到 SupervisorConnected 后才发送 Start。启动阶段的 EdgeError / Exit 同样有效；业务 Start 后不再接受启动控制消息。空帧、重复/提前 Start、乱序及未知值报错。content attach 只触发接入。
+认证 metadata 为 `x-rosetta-token`。Attach 先执行[启动协商与绑定](runsc-control.md#grpc-启动消息)，收到 SupervisorConnected 后才发送 Start。启动阶段的 EdgeError / Exit 同样有效；业务 Start 后不再接受启动控制消息。空帧、重复/提前 Start、乱序及未知值报错。content read 只触发接入。
 
 ### `Start` 参数
 

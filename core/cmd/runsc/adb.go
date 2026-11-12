@@ -1,14 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"net/url"
 	"os/exec"
 	"strconv"
 	"strings"
 	"time"
+
+	runscpb "github.com/LukeXeon/rosetta/core/api/rosetta/runsc/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 // adbBridge owns one device selection and only the reverse mapping it created.
@@ -60,12 +65,44 @@ func (a *adbBridge) open(ctx context.Context, hostPort int) error {
 }
 
 func (a *adbBridge) attach(ctx context.Context, token string) error {
-	output, err := a.execute(ctx, "shell", "content", "call", "--uri", "content://com.github.rosetta.app.runsc", "--method", "attach",
-		"--extra", "port:l:"+strconv.Itoa(a.port), "--extra", "token:s:"+token)
-	if err != nil {
-		return err
+	uri := url.URL{
+		Scheme: "content",
+		Host:   "com.github.rosetta.app.runsc",
+		Path:   "/attach",
+		RawQuery: url.Values{
+			"port":  []string{strconv.Itoa(a.port)},
+			"token": []string{token},
+		}.Encode(),
 	}
-	return a.checkReply(output)
+	call, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	arguments := []string{"shell", "-T", "content", "read", "--uri", "'" + uri.String() + "'"}
+	if a.serial != "" {
+		arguments = append([]string{"-s", a.serial}, arguments...)
+	}
+	command := exec.CommandContext(call, "adb", arguments...)
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	runErr := command.Run()
+	diagnostic := strings.TrimSpace(strings.ReplaceAll(stderr.String(), token, "<redacted>"))
+	if stdout.Len() == 0 {
+		return fmt.Errorf("设备接入无回执: %v: %s", runErr, diagnostic)
+	}
+	result := new(runscpb.AttachResult)
+	if err := proto.Unmarshal(stdout.Bytes(), result); err != nil {
+		return fmt.Errorf("设备接入回执无法解析: %w: %x: %s", err, stdout.Bytes(), diagnostic)
+	}
+	switch value := result.Result.(type) {
+	case *runscpb.AttachResult_Accepted:
+		return nil
+	case *runscpb.AttachResult_Error:
+		if value.Error == "" {
+			return fmt.Errorf("设备接入拒绝: 空错误文本")
+		}
+		return fmt.Errorf("设备接入拒绝: %s", value.Error)
+	default:
+		return fmt.Errorf("设备接入回执缺少结果")
+	}
 }
 
 func (a *adbBridge) startSupervisor(ctx context.Context) error {
@@ -77,32 +114,6 @@ func (a *adbBridge) startSupervisor(ctx context.Context) error {
 		return fmt.Errorf("supervisor 启动被拒绝: %s", strings.TrimSpace(string(output)))
 	}
 	return nil
-}
-
-func (a *adbBridge) checkReply(output []byte) error {
-	const prefix = "Result: Bundle[{"
-	text := strings.TrimSpace(string(output))
-	position := strings.Index(text, prefix)
-	if position < 0 || (position > 0 && text[position-1] != '\n') {
-		return fmt.Errorf("无法解析 content 回执: %s", output)
-	}
-	body, valid := strings.CutSuffix(text[position+len(prefix):], "}]")
-	if !valid || strings.Contains(body, prefix) {
-		return fmt.Errorf("非法 content 回执: %s", output)
-	}
-	if body == "accepted=true" {
-		return nil
-	}
-	message, rejected := strings.CutPrefix(body, "accepted=false, error=")
-	if !rejected {
-		message, rejected = strings.CutSuffix(body, ", accepted=false")
-		message, valid = strings.CutPrefix(message, "error=")
-		rejected = rejected && valid
-	}
-	if !rejected || message == "" {
-		return fmt.Errorf("非法 content 回执: %s", output)
-	}
-	return fmt.Errorf("设备接入拒绝: %s", message)
 }
 
 func (a *adbBridge) close() error {

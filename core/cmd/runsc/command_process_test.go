@@ -35,7 +35,7 @@ func TestCommandLineProcess(t *testing.T) {
 		{"spec_write_error", []string{"spec", "--bundle", "/does-not-exist", "--rootfs", "/device/root"}, "", 1, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			log := fixtureADB(t, "Result: Bundle[{accepted=false, error=fixture stop}]")
+			log := fixtureADB(t, attachError(t, "fixture stop"))
 			t.Setenv("ANDROID_SERIAL", "environment-device")
 			t.Setenv("ROSETTA_RUNSC_TEST_PROCESS", "1")
 			args := append([]string{"-test.run=" + entry, "--"}, test.args...)
@@ -103,7 +103,7 @@ func TestSelectedDeviceFailureDoesNotUseAnotherDevice(t *testing.T) {
 }
 
 func TestDeviceRemainsPinnedAfterEnvironmentChanges(t *testing.T) {
-	log := fixtureADB(t, "Result: Bundle[{accepted=true}]")
+	log := fixtureADB(t, attachAccepted(t))
 	bridge := adbBridge{serial: "chosen"}
 	if err := bridge.open(t.Context(), 43210); err != nil {
 		t.Fatal(err)

@@ -104,6 +104,17 @@ message SupervisorStartResult {
 
 message SupervisorConnected {}
 
+message AttachAccepted {}
+
+// content read 的同步回执:accepted 表示 Provider 已接受接入,
+// error 是完整 Java 异常的文本(消息与堆栈)。
+message AttachResult {
+  oneof result {
+    AttachAccepted accepted = 1;
+    string error = 2;
+  }
+}
+
 message DownFrame {
   oneof kind {
     SupervisorStartResult supervisor_start_result = 1;

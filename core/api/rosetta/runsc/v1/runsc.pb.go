@@ -1051,6 +1051,126 @@ func (*SupervisorConnected) Descriptor() ([]byte, []int) {
 	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{14}
 }
 
+type AttachAccepted struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AttachAccepted) Reset() {
+	*x = AttachAccepted{}
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AttachAccepted) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AttachAccepted) ProtoMessage() {}
+
+func (x *AttachAccepted) ProtoReflect() protoreflect.Message {
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AttachAccepted.ProtoReflect.Descriptor instead.
+func (*AttachAccepted) Descriptor() ([]byte, []int) {
+	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{15}
+}
+
+// content read 的同步回执:accepted 表示 Provider 已接受接入,
+// error 是完整 Java 异常的文本(消息与堆栈)。
+type AttachResult struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Result:
+	//
+	//	*AttachResult_Accepted
+	//	*AttachResult_Error
+	Result        isAttachResult_Result `protobuf_oneof:"result"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AttachResult) Reset() {
+	*x = AttachResult{}
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AttachResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AttachResult) ProtoMessage() {}
+
+func (x *AttachResult) ProtoReflect() protoreflect.Message {
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AttachResult.ProtoReflect.Descriptor instead.
+func (*AttachResult) Descriptor() ([]byte, []int) {
+	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *AttachResult) GetResult() isAttachResult_Result {
+	if x != nil {
+		return x.Result
+	}
+	return nil
+}
+
+func (x *AttachResult) GetAccepted() *AttachAccepted {
+	if x != nil {
+		if x, ok := x.Result.(*AttachResult_Accepted); ok {
+			return x.Accepted
+		}
+	}
+	return nil
+}
+
+func (x *AttachResult) GetError() string {
+	if x != nil {
+		if x, ok := x.Result.(*AttachResult_Error); ok {
+			return x.Error
+		}
+	}
+	return ""
+}
+
+type isAttachResult_Result interface {
+	isAttachResult_Result()
+}
+
+type AttachResult_Accepted struct {
+	Accepted *AttachAccepted `protobuf:"bytes,1,opt,name=accepted,proto3,oneof"`
+}
+
+type AttachResult_Error struct {
+	Error string `protobuf:"bytes,2,opt,name=error,proto3,oneof"`
+}
+
+func (*AttachResult_Accepted) isAttachResult_Result() {}
+
+func (*AttachResult_Error) isAttachResult_Result() {}
+
 type DownFrame struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Kind:
@@ -1066,7 +1186,7 @@ type DownFrame struct {
 
 func (x *DownFrame) Reset() {
 	*x = DownFrame{}
-	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[15]
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1078,7 +1198,7 @@ func (x *DownFrame) String() string {
 func (*DownFrame) ProtoMessage() {}
 
 func (x *DownFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[15]
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1091,7 +1211,7 @@ func (x *DownFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DownFrame.ProtoReflect.Descriptor instead.
 func (*DownFrame) Descriptor() ([]byte, []int) {
-	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{15}
+	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *DownFrame) GetKind() isDownFrame_Kind {
@@ -1182,7 +1302,7 @@ type UpFrame struct {
 
 func (x *UpFrame) Reset() {
 	*x = UpFrame{}
-	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[16]
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1194,7 +1314,7 @@ func (x *UpFrame) String() string {
 func (*UpFrame) ProtoMessage() {}
 
 func (x *UpFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[16]
+	mi := &file_rosetta_runsc_v1_runsc_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1207,7 +1327,7 @@ func (x *UpFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpFrame.ProtoReflect.Descriptor instead.
 func (*UpFrame) Descriptor() ([]byte, []int) {
-	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{16}
+	return file_rosetta_runsc_v1_runsc_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *UpFrame) GetKind() isUpFrame_Kind {
@@ -1379,7 +1499,12 @@ const file_rosetta_runsc_v1_runsc_proto_rawDesc = "" +
 	"\x15SupervisorStartResult\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\"\x15\n" +
-	"\x13SupervisorConnected\"\xde\x01\n" +
+	"\x13SupervisorConnected\"\x10\n" +
+	"\x0eAttachAccepted\"p\n" +
+	"\fAttachResult\x12>\n" +
+	"\baccepted\x18\x01 \x01(\v2 .rosetta.runsc.v1.AttachAcceptedH\x00R\baccepted\x12\x16\n" +
+	"\x05error\x18\x02 \x01(\tH\x00R\x05errorB\b\n" +
+	"\x06result\"\xde\x01\n" +
 	"\tDownFrame\x12a\n" +
 	"\x17supervisor_start_result\x18\x01 \x01(\v2'.rosetta.runsc.v1.SupervisorStartResultH\x00R\x15supervisorStartResult\x12/\n" +
 	"\x05start\x18\x02 \x01(\v2\x17.rosetta.runsc.v1.StartH\x00R\x05start\x12\x16\n" +
@@ -1411,7 +1536,7 @@ func file_rosetta_runsc_v1_runsc_proto_rawDescGZIP() []byte {
 }
 
 var file_rosetta_runsc_v1_runsc_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_rosetta_runsc_v1_runsc_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
+var file_rosetta_runsc_v1_runsc_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
 var file_rosetta_runsc_v1_runsc_proto_goTypes = []any{
 	(Ps_Format)(0),                // 0: rosetta.runsc.v1.Ps.Format
 	(*Start)(nil),                 // 1: rosetta.runsc.v1.Start
@@ -1429,8 +1554,10 @@ var file_rosetta_runsc_v1_runsc_proto_goTypes = []any{
 	(*StartSupervisor)(nil),       // 13: rosetta.runsc.v1.StartSupervisor
 	(*SupervisorStartResult)(nil), // 14: rosetta.runsc.v1.SupervisorStartResult
 	(*SupervisorConnected)(nil),   // 15: rosetta.runsc.v1.SupervisorConnected
-	(*DownFrame)(nil),             // 16: rosetta.runsc.v1.DownFrame
-	(*UpFrame)(nil),               // 17: rosetta.runsc.v1.UpFrame
+	(*AttachAccepted)(nil),        // 16: rosetta.runsc.v1.AttachAccepted
+	(*AttachResult)(nil),          // 17: rosetta.runsc.v1.AttachResult
+	(*DownFrame)(nil),             // 18: rosetta.runsc.v1.DownFrame
+	(*UpFrame)(nil),               // 19: rosetta.runsc.v1.UpFrame
 }
 var file_rosetta_runsc_v1_runsc_proto_depIdxs = []int32{
 	2,  // 0: rosetta.runsc.v1.Start.run:type_name -> rosetta.runsc.v1.Run
@@ -1448,19 +1575,20 @@ var file_rosetta_runsc_v1_runsc_proto_depIdxs = []int32{
 	3,  // 12: rosetta.runsc.v1.Start.create:type_name -> rosetta.runsc.v1.Create
 	8,  // 13: rosetta.runsc.v1.Start.start_container:type_name -> rosetta.runsc.v1.ContainerRef
 	0,  // 14: rosetta.runsc.v1.Ps.format:type_name -> rosetta.runsc.v1.Ps.Format
-	14, // 15: rosetta.runsc.v1.DownFrame.supervisor_start_result:type_name -> rosetta.runsc.v1.SupervisorStartResult
-	1,  // 16: rosetta.runsc.v1.DownFrame.start:type_name -> rosetta.runsc.v1.Start
-	13, // 17: rosetta.runsc.v1.UpFrame.start_supervisor:type_name -> rosetta.runsc.v1.StartSupervisor
-	15, // 18: rosetta.runsc.v1.UpFrame.supervisor_connected:type_name -> rosetta.runsc.v1.SupervisorConnected
-	11, // 19: rosetta.runsc.v1.UpFrame.exit:type_name -> rosetta.runsc.v1.Exit
-	12, // 20: rosetta.runsc.v1.UpFrame.error:type_name -> rosetta.runsc.v1.EdgeError
-	17, // 21: rosetta.runsc.v1.RunscEdge.Attach:input_type -> rosetta.runsc.v1.UpFrame
-	16, // 22: rosetta.runsc.v1.RunscEdge.Attach:output_type -> rosetta.runsc.v1.DownFrame
-	22, // [22:23] is the sub-list for method output_type
-	21, // [21:22] is the sub-list for method input_type
-	21, // [21:21] is the sub-list for extension type_name
-	21, // [21:21] is the sub-list for extension extendee
-	0,  // [0:21] is the sub-list for field type_name
+	16, // 15: rosetta.runsc.v1.AttachResult.accepted:type_name -> rosetta.runsc.v1.AttachAccepted
+	14, // 16: rosetta.runsc.v1.DownFrame.supervisor_start_result:type_name -> rosetta.runsc.v1.SupervisorStartResult
+	1,  // 17: rosetta.runsc.v1.DownFrame.start:type_name -> rosetta.runsc.v1.Start
+	13, // 18: rosetta.runsc.v1.UpFrame.start_supervisor:type_name -> rosetta.runsc.v1.StartSupervisor
+	15, // 19: rosetta.runsc.v1.UpFrame.supervisor_connected:type_name -> rosetta.runsc.v1.SupervisorConnected
+	11, // 20: rosetta.runsc.v1.UpFrame.exit:type_name -> rosetta.runsc.v1.Exit
+	12, // 21: rosetta.runsc.v1.UpFrame.error:type_name -> rosetta.runsc.v1.EdgeError
+	19, // 22: rosetta.runsc.v1.RunscEdge.Attach:input_type -> rosetta.runsc.v1.UpFrame
+	18, // 23: rosetta.runsc.v1.RunscEdge.Attach:output_type -> rosetta.runsc.v1.DownFrame
+	23, // [23:24] is the sub-list for method output_type
+	22, // [22:23] is the sub-list for method input_type
+	22, // [22:22] is the sub-list for extension type_name
+	22, // [22:22] is the sub-list for extension extendee
+	0,  // [0:22] is the sub-list for field type_name
 }
 
 func init() { file_rosetta_runsc_v1_runsc_proto_init() }
@@ -1484,13 +1612,17 @@ func file_rosetta_runsc_v1_runsc_proto_init() {
 		(*Start_Create)(nil),
 		(*Start_StartContainer)(nil),
 	}
-	file_rosetta_runsc_v1_runsc_proto_msgTypes[15].OneofWrappers = []any{
+	file_rosetta_runsc_v1_runsc_proto_msgTypes[16].OneofWrappers = []any{
+		(*AttachResult_Accepted)(nil),
+		(*AttachResult_Error)(nil),
+	}
+	file_rosetta_runsc_v1_runsc_proto_msgTypes[17].OneofWrappers = []any{
 		(*DownFrame_SupervisorStartResult)(nil),
 		(*DownFrame_Start)(nil),
 		(*DownFrame_Stdin)(nil),
 		(*DownFrame_StdinEof)(nil),
 	}
-	file_rosetta_runsc_v1_runsc_proto_msgTypes[16].OneofWrappers = []any{
+	file_rosetta_runsc_v1_runsc_proto_msgTypes[18].OneofWrappers = []any{
 		(*UpFrame_StartSupervisor)(nil),
 		(*UpFrame_SupervisorConnected)(nil),
 		(*UpFrame_Stdout)(nil),
@@ -1504,7 +1636,7 @@ func file_rosetta_runsc_v1_runsc_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_rosetta_runsc_v1_runsc_proto_rawDesc), len(file_rosetta_runsc_v1_runsc_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   17,
+			NumMessages:   19,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
