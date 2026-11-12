@@ -19,6 +19,7 @@ mod ssse3;
 pub(super) mod upper;
 
 pub(in crate::backend) use fp::MinmaxNan;
+pub(in crate::backend) use memory::VectorAccess;
 
 use super::{CompileError, Compiler};
 use crate::{
@@ -358,10 +359,10 @@ impl Compiler {
                 register
             }
             VectorSource::Memory { address, aligned } => {
-                if !self.vector_address(instruction, address, 16, aligned)? {
+                let Some(access) = self.vector_access(instruction, address, 16, aligned)? else {
                     return Ok(());
-                }
-                self.vector_load(instruction, SimdWidth::Quad);
+                };
+                self.vector_load(instruction, SimdWidth::Quad, access);
                 self.vector_capture(
                     instruction,
                     VectorCompletion::Binary {

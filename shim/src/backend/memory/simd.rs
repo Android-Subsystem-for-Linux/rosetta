@@ -5,6 +5,42 @@ use crate::{ir::*, recovery::Pc};
 use dynasmrt::DynasmApi;
 
 impl Compiler {
+    /// 单寄存器 SIMD/FP 访存：`fields` 是寻址字段（同整数访存的 Rn/Rm/立即数编码）。
+    /// B/H/S/D 用 size=0/1/2/3；Q 用 size=0、opc[1]=1。
+    pub(in crate::backend) fn simd_transfer(
+        fields: u32,
+        width: SimdWidth,
+        load: bool,
+        register: u8,
+    ) -> u32 {
+        let load = u32::from(load);
+        let (size, opc) = if width == SimdWidth::Quad {
+            (0, 2 | load)
+        } else {
+            (width.bytes().trailing_zeros(), load)
+        };
+        fields | (1 << 26) | (size << 30) | (opc << 22) | u32::from(register)
+    }
+
+    /// x64 单次 SIMD 访存的寻址字段，与整数访存相同选最短形式：`[X27, Xn]`、基址
+    /// 影子加缩放索引或位移，其余先在 x16 合成映射地址。只读地址寄存器，故障后整条
+    /// 重做。
+    pub(in crate::backend) fn x64_simd_address(
+        &mut self,
+        instruction: &Instruction,
+        address: Address,
+        bytes: u8,
+    ) -> Result<u32, CompileError> {
+        let operand = self.mapped_address(
+            MemoryAddress::Offset(address),
+            bytes,
+            instruction,
+            Access::Read,
+            true,
+        )?;
+        Ok(operand.fields)
+    }
+
     pub(in crate::backend) fn simd_memory(
         &mut self,
         instruction: &Instruction,
@@ -20,16 +56,10 @@ impl Compiler {
                 if register >= 32 {
                     return Err(CompileError::Register);
                 }
-                // B/H/S/D 用 size=0/1/2/3；Q 用 size=0、opc[1]=1。
-                let (size, opc) = if width == SimdWidth::Quad {
-                    (0, 2 | load)
-                } else {
-                    (bytes.trailing_zeros(), load)
-                };
                 // store 的源在 Q 中，不占用地址计算需要的 x17。
                 let operand =
                     self.mapped_address(address, bytes, instruction, Access::Read, true)?;
-                let fields = (1 << 26) | (size << 30) | (opc << 22) | u32::from(register);
+                let fields = Self::simd_transfer(0, width, load != 0, register);
                 (operand, fields)
             }
             SimdRegisters::Pair(first, second) => {

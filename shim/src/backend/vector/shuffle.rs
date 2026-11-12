@@ -31,10 +31,10 @@ impl Compiler {
                 source
             }
             VectorSource::Memory { address, aligned } => {
-                if !self.vector_address(instruction, address, 16, aligned)? {
+                let Some(access) = self.vector_access(instruction, address, 16, aligned)? else {
                     return Ok(());
-                }
-                self.vector_load(instruction, SimdWidth::Quad);
+                };
+                self.vector_load(instruction, SimdWidth::Quad, access);
                 16
             }
         };
@@ -78,10 +78,10 @@ impl Compiler {
                 if source == left { 17 } else { source }
             }
             VectorSource::Memory { address, aligned } => {
-                if !self.vector_address(instruction, address, 16, aligned)? {
+                let Some(access) = self.vector_access(instruction, address, 16, aligned)? else {
                     return Ok(());
-                }
-                self.vector_load(instruction, SimdWidth::Quad);
+                };
+                self.vector_load(instruction, SimdWidth::Quad, access);
                 16
             }
         };

@@ -31,15 +31,15 @@ impl Compiler {
             }
             VectorSource::Memory { address, aligned } => {
                 let bytes = width.bits() / 8;
-                if !self.vector_address(instruction, address, bytes, aligned)? {
+                let Some(access) = self.vector_access(instruction, address, bytes, aligned)? else {
                     return Ok(());
-                }
+                };
                 let width = match width {
                     Width::Word => SimdWidth::Word,
                     Width::Double => SimdWidth::Double,
                     _ => return Err(CompileError::Unsupported("scalar comparison width")),
                 };
-                self.vector_load(instruction, width);
+                self.vector_load(instruction, width, access);
                 16
             }
         };
@@ -108,9 +108,9 @@ impl Compiler {
             }
             VectorSource::Memory { address, aligned } => {
                 let bytes = if scalar { width.bits() / 8 } else { 16 };
-                if !self.vector_address(instruction, address, bytes, aligned)? {
+                let Some(access) = self.vector_access(instruction, address, bytes, aligned)? else {
                     return Ok(());
-                }
+                };
                 self.vector_load(
                     instruction,
                     if scalar {
@@ -118,6 +118,7 @@ impl Compiler {
                     } else {
                         SimdWidth::Quad
                     },
+                    access,
                 );
                 self.vector_move(19, 16, SimdWidth::Quad)?;
             }

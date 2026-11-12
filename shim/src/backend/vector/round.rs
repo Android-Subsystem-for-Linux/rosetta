@@ -44,9 +44,9 @@ impl Compiler {
             }
             VectorSource::Memory { address, aligned } => {
                 let bytes = if scalar { width.bits() / 8 } else { 16 };
-                if !self.vector_address(instruction, address, bytes, aligned)? {
+                let Some(access) = self.vector_access(instruction, address, bytes, aligned)? else {
                     return Ok(());
-                }
+                };
                 self.vector_load(
                     instruction,
                     if scalar {
@@ -54,6 +54,7 @@ impl Compiler {
                     } else {
                         SimdWidth::Quad
                     },
+                    access,
                 );
             }
         }

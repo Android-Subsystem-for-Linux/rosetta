@@ -110,9 +110,9 @@ impl Compiler {
                 register
             }
             VectorSource::Memory { address, aligned } => {
-                if !self.vector_address(instruction, address, bytes, aligned)? {
+                let Some(access) = self.vector_access(instruction, address, bytes, aligned)? else {
                     return Ok(());
-                }
+                };
                 self.vector_load(
                     instruction,
                     if bytes == 8 {
@@ -120,6 +120,7 @@ impl Compiler {
                     } else {
                         SimdWidth::Quad
                     },
+                    access,
                 );
                 16
             }
@@ -259,10 +260,12 @@ impl Compiler {
                 self.vector_move(16, register, scalar)?;
             }
             VectorSource::Memory { address, aligned } => {
-                if !self.vector_address(instruction, address, from.bits() / 8, aligned)? {
+                let Some(access) =
+                    self.vector_access(instruction, address, from.bits() / 8, aligned)?
+                else {
                     return Ok(());
-                }
-                self.vector_load(instruction, scalar);
+                };
+                self.vector_load(instruction, scalar, access);
             }
         }
         let fast = self.x64_fast_round.float_to_integer();
@@ -355,10 +358,10 @@ impl Compiler {
                 self.vector_move(18, register, SimdWidth::Quad)?;
             }
             VectorSource::Memory { address, aligned } => {
-                if !self.vector_address(instruction, address, 16, aligned)? {
+                let Some(access) = self.vector_access(instruction, address, 16, aligned)? else {
                     return Ok(());
-                }
-                self.vector_load(instruction, SimdWidth::Quad);
+                };
+                self.vector_load(instruction, SimdWidth::Quad, access);
                 self.vector_move(18, 16, SimdWidth::Quad)?;
             }
         }

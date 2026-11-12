@@ -235,10 +235,10 @@ impl Compiler {
         Ok(Some(match source {
             VectorSource::Register(index) => self.vector_index(index)? as u8,
             VectorSource::Memory { address, aligned } => {
-                if !self.vector_address(instruction, address, 8, aligned)? {
+                let Some(access) = self.vector_access(instruction, address, 8, aligned)? else {
                     return Ok(None);
-                }
-                self.vector_load(instruction, SimdWidth::Double);
+                };
+                self.vector_load(instruction, SimdWidth::Double, access);
                 16
             }
         }))

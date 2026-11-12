@@ -49,6 +49,7 @@ impl Compiler {
                         } else {
                             SimdWidth::Double
                         },
+                        VectorAccess::MAPPED,
                     );
                     self.vector_insert(18, lane, 16, 0, size);
                 }

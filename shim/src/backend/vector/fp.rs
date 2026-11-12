@@ -49,9 +49,11 @@ impl Compiler {
                 self.vector_move(16, register, width)?;
             }
             VectorSource::Memory { address, aligned } => {
-                if !self.vector_address(instruction, address, from.bits() / 8, aligned)? {
+                let Some(access) =
+                    self.vector_access(instruction, address, from.bits() / 8, aligned)?
+                else {
                     return Ok(());
-                }
+                };
                 self.vector_load(
                     instruction,
                     if from == Width::Word {
@@ -59,6 +61,7 @@ impl Compiler {
                     } else {
                         SimdWidth::Double
                     },
+                    access,
                 );
             }
         }
@@ -148,10 +151,12 @@ impl Compiler {
                 self.vector_move(16, register, scalar)?;
             }
             VectorSource::Memory { address, aligned } => {
-                if !self.vector_address(instruction, address, width.bits() / 8, aligned)? {
+                let Some(access) =
+                    self.vector_access(instruction, address, width.bits() / 8, aligned)?
+                else {
                     return Ok(());
-                }
-                self.vector_load(instruction, scalar);
+                };
+                self.vector_load(instruction, scalar, access);
             }
         }
         self.vector_index(destination)?;

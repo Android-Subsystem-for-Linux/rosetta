@@ -24,10 +24,10 @@ impl Compiler {
                 self.vector_move(19, register, SimdWidth::Quad)?;
             }
             VectorSource::Memory { address, aligned } => {
-                if !self.vector_address(instruction, address, 16, aligned)? {
+                let Some(access) = self.vector_access(instruction, address, 16, aligned)? else {
                     return Ok(());
-                }
-                self.vector_load(instruction, SimdWidth::Quad);
+                };
+                self.vector_load(instruction, SimdWidth::Quad, access);
                 self.vector_move(19, 16, SimdWidth::Quad)?;
             }
         }

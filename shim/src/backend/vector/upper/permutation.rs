@@ -258,10 +258,10 @@ impl Compiler {
                 if high {
                     address.displacement = address.displacement.wrapping_add(16);
                 }
-                if !self.vector_address(instruction, address, 16, false)? {
+                let Some(access) = self.vector_access(instruction, address, 16, false)? else {
                     return Ok(());
-                }
-                self.vector_load(instruction, SimdWidth::Quad);
+                };
+                self.vector_load(instruction, SimdWidth::Quad, access);
                 self.vector_move(destination, 16, SimdWidth::Quad)
             }
         }

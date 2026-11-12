@@ -207,9 +207,9 @@ impl Compiler {
                 register
             }
             VectorSource::Memory { address, .. } => {
-                if !self.vector_address(instruction, address, bytes, false)? {
+                let Some(access) = self.vector_access(instruction, address, bytes, false)? else {
                     return Ok(());
-                }
+                };
                 self.vector_load(
                     instruction,
                     if bytes == 8 {
@@ -217,6 +217,7 @@ impl Compiler {
                     } else {
                         SimdWidth::Quad
                     },
+                    access,
                 );
                 16
             }
@@ -266,10 +267,12 @@ impl Compiler {
                 register
             }
             VectorSource::Memory { address, .. } => {
-                if !self.vector_address(instruction, address, width.bytes(), false)? {
+                let Some(access) =
+                    self.vector_access(instruction, address, width.bytes(), false)?
+                else {
                     return Ok(());
-                }
-                self.vector_load(instruction, width);
+                };
+                self.vector_load(instruction, width, access);
                 self.vector_capture(
                     instruction,
                     VectorCompletion::Broadcast {

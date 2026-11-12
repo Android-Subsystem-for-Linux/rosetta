@@ -1,6 +1,31 @@
 //! x64向量访存的旧目标保留、对齐异常和真实提交点。
 use super::*;
 
+/// 一次 SIMD 访存的寻址字段（见 [`Compiler::simd_transfer`]）。
+#[derive(Clone, Copy)]
+pub(in crate::backend) struct VectorAccess {
+    fields: u32,
+    /// 直接编码的位移与索引按这个字节宽度缩放；x16 形式不缩放。
+    scale: Option<u8>,
+}
+
+impl VectorAccess {
+    /// `[X16]`：[`Compiler::vector_address`] 装入 x16 的映射地址。
+    pub(in crate::backend) const MAPPED: Self = Self {
+        fields: 0x3900_0000 | (16 << 5),
+        scale: None,
+    };
+
+    /// 以本寻址访问 width 宽的 `register`；直接编码的寻址只能用于编码时的宽度。
+    pub(in crate::backend) fn word(self, width: SimdWidth, load: bool, register: u8) -> u32 {
+        assert!(
+            self.scale.is_none_or(|bytes| bytes == width.bytes()),
+            "vector access encoded for another width"
+        );
+        Compiler::simd_transfer(self.fields, width, load, register)
+    }
+}
+
 impl Compiler {
     pub(in crate::backend) fn x64_vector_memory(
         &mut self,
@@ -25,24 +50,18 @@ impl Compiler {
         } else {
             width.bytes()
         };
-        if !self.vector_address(instruction, address, probe_bytes, aligned)? {
+        let Some(access) = self.vector_access(instruction, address, probe_bytes, aligned)? else {
             return Ok(());
-        }
+        };
         match direction {
             // 整寄存器写入（S/D 形式清零其余位）：与全宽 GPR load 相同直接写目的，故障
             // 后整条重做时被完整覆盖。VEX 形式与 MMX 经 v16 捕获再提交。
             MemoryDirection::Load if self.vector_state.legacy() && self.mmx_pc.is_none() => {
                 self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                let word = match width {
-                    SimdWidth::Word => 0xbd40_0200,
-                    SimdWidth::Double => 0xfd40_0200,
-                    SimdWidth::Quad => 0x3dc0_0200,
-                    _ => unreachable!("validated transfer width"),
-                };
-                self.code.push_u32(word | u32::from(register));
+                self.code.push_u32(access.word(width, true, register));
             }
             MemoryDirection::Load => {
-                self.vector_load(instruction, width);
+                self.vector_load(instruction, width, access);
                 self.vector_capture(
                     instruction,
                     VectorCompletion::Move {
@@ -54,13 +73,7 @@ impl Compiler {
             }
             MemoryDirection::Store => {
                 self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                let word = match width {
-                    SimdWidth::Word => 0xbd00_0200,
-                    SimdWidth::Double => 0xfd00_0200,
-                    SimdWidth::Quad => 0x3d80_0200,
-                    _ => unreachable!("validated transfer width"),
-                };
-                self.code.push_u32(word | u32::from(register));
+                self.code.push_u32(access.word(width, false, register));
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
             }
         }
@@ -79,12 +92,12 @@ impl Compiler {
     ) -> Result<(), CompileError> {
         self.vector_index(register)?;
         self.vector_index(left)?;
-        if !self.vector_address(instruction, address, 8, false)? {
+        let Some(access) = self.vector_access(instruction, address, 8, false)? else {
             return Ok(());
-        }
+        };
         match direction {
             MemoryDirection::Load => {
-                self.vector_load(instruction, SimdWidth::Double);
+                self.vector_load(instruction, SimdWidth::Double, access);
                 self.vector_capture(
                     instruction,
                     VectorCompletion::Insert {
@@ -110,7 +123,8 @@ impl Compiler {
                 self.code
                     .push_u32(0x5e08_0410 | (u32::from(high) << 20) | (u32::from(register) << 5));
                 self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                self.code.push_u32(0xfd00_0210);
+                self.code
+                    .push_u32(access.word(SimdWidth::Double, false, 16));
                 self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
             }
         }
@@ -156,21 +170,45 @@ impl Compiler {
         Ok(true)
     }
 
-    pub(in crate::backend) fn vector_load(&mut self, instruction: &Instruction, width: SimdWidth) {
+    /// bytes 宽的一次 SIMD 访存的寻址；None 表示已发射原指令的异常。不检查对齐的
+    /// 128 位以内访存与整数访存相同直接编码进访存指令，其余经
+    /// [`Self::vector_address`] 使用 x16。
+    pub(in crate::backend) fn vector_access(
+        &mut self,
+        instruction: &Instruction,
+        address: Address,
+        bytes: u8,
+        aligned: bool,
+    ) -> Result<Option<VectorAccess>, CompileError> {
+        if aligned || self.mmx_pc.is_some() || self.vector_state.wide {
+            return Ok(self
+                .vector_address(instruction, address, bytes, aligned)?
+                .then_some(VectorAccess::MAPPED));
+        }
+        if self.x64_constant_fault(instruction, address, u16::from(bytes))? {
+            return Ok(None);
+        }
+        let fields = self.x64_simd_address(instruction, address, bytes)?;
+        Ok(Some(VectorAccess {
+            fields,
+            scale: Some(bytes),
+        }))
+    }
+
+    /// 以 `access` 寻址读入 v16。
+    pub(in crate::backend) fn vector_load(
+        &mut self,
+        instruction: &Instruction,
+        width: SimdWidth,
+        access: VectorAccess,
+    ) {
         self.checkpoint(Pc::Guest(instruction.pc), 0, true);
         let width = if self.mmx_pc.is_some() {
             SimdWidth::Double
         } else {
             width
         };
-        let word = match width {
-            SimdWidth::Byte => 0x3d40_0210,
-            SimdWidth::Half => 0x7d40_0210,
-            SimdWidth::Word => 0xbd40_0210,
-            SimdWidth::Double => 0xfd40_0210,
-            SimdWidth::Quad => 0x3dc0_0210,
-        };
-        self.code.push_u32(word);
+        self.code.push_u32(access.word(width, true, 16));
     }
 
     pub(super) fn vector_capture(

@@ -411,12 +411,18 @@ impl Probe {
             }) | (16 << 5)
                 | 23
         } else {
+            // size 与 opc；寻址可以是无符号立即数、寄存器偏移或非缩放立即数。
             (match self.width {
-                4 => 0xbd00_0000,
-                8 => 0xfd00_0000,
-                16 => 0x3d80_0000,
+                4 => 0x8000_0000,
+                8 => 0xc000_0000,
+                16 => 0x0080_0000,
                 _ => unreachable!("SSE transfer width"),
             }) | if store { 0 } else { 1 << 22 }
+        };
+        let simd_access = |actual: u32| {
+            actual & 0x3f00_0000 == 0x3d00_0000
+                || actual & 0x3f20_0c00 == 0x3c20_0800
+                || actual & 0x3f20_0c00 == 0x3c00_0000
         };
         let offsets: Vec<_> = artifact
             .code()
@@ -429,7 +435,7 @@ impl Probe {
                 (if insert {
                     actual == word
                 } else {
-                    actual & 0xffc0_0000 == word
+                    simd_access(actual) && actual & 0xc0c0_0000 == word
                 })
                 .then_some(i * 4 + 4)
             })

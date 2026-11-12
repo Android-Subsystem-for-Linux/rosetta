@@ -231,6 +231,10 @@ impl Shadows {
                     bases = Self::memory_base(&Operand::Memory(address));
                 }
             }
+            Operation::SimdMemory {
+                address: MemoryAddress::Offset(address),
+                ..
+            } => bases = Self::memory_base(&Operand::Memory(*address)),
             _ => {}
         }
         bases
