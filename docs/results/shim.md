@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [测量方法](../development/performance.md) · [文件操作成本](filesystem.md) · [术语表](../guide/glossary.md)
 
-在四个公开的单线程基准中，shim A64 的速度为原生的 0.57–0.89 倍，shim x64 为同机原版 Box64 的 0.74–1.04 倍：CoreMark 比 Box64 快 4%，SciMark2、7-Zip 与 SQLite speedtest1 仍慢 13–26%。这是 release 独立 Hosted 路径上程序自报的计算成绩，不能代表 APK 启动、多线程或系统调用密集的程序。
+在四个公开的单线程基准中，shim A64 的速度为原生的 0.58–0.91 倍，shim x64 为同机原版 Box64 的 0.75–1.18 倍：CoreMark 比 Box64 快 18%，SciMark2、7-Zip 与 SQLite speedtest1 仍慢 10–25%。这是 release 独立 Hosted 路径上程序自报的计算成绩，不能代表 APK 启动、多线程或系统调用密集的程序。
 
 ```mermaid
 flowchart LR
@@ -20,18 +20,18 @@ flowchart LR
 
 ## 公开基准
 
-条件：真机 YAL-AL10（Kirin 980，Android 10，内核 4.14），`c0`（CPU6、CPU7，两颗 2.6 GHz 的 A76），源码 `bdd5362`，release（独立 Hosted 驱动与执行器，不是 APK）；输入、参数与方法见 [cpubench](../../tests/bench/cpubench/README.md)。
+条件：真机 YAL-AL10（Kirin 980，Android 10，内核 4.14），`c0`（CPU6、CPU7，两颗 2.6 GHz 的 A76），源码 `2135636`，release（独立 Hosted 驱动与执行器，不是 APK）；输入、参数与方法见 [cpubench](../../tests/bench/cpubench/README.md)。
 
 四个程序由同一份源码编成 A64 与 x86_64 glibc ELF。A64 原生与原版 Box64 在 adb shell 中直接运行，Box64 使用默认配置、不用磁盘翻译缓存；shim 两列每次从空 dataDir 开始。固定三轮，48 次运行全部退出 0 并通过各程序的自检，speedtest1 的结果哈希在四条路径、三轮之间一致。表中为三轮中位数。
 
 | 基准（成绩） | A64 原生 | shim A64 | 原版 Box64 | shim x64 | shim A64 / 原生 | 原版 Box64 / 原生 | shim x64 / 原版 Box64 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| CoreMark（iterations/s） | 17780 | 14617 | 9134 | 9483 | 0.82 | 0.51 | 1.04 |
-| SciMark2（Composite MFlops） | 2000 | 1782 | 1208 | 1055 | 0.89 | 0.60 | 0.87 |
-| 7-Zip `b`（MIPS） | 3661 | 3177 | 2770 | 2346 | 0.87 | 0.76 | 0.85 |
-| SQLite speedtest1（TOTAL 秒） | 4.71 | 8.25 | 8.88 | 12.02 | 0.57 | 0.53 | 0.74 |
+| CoreMark（iterations/s） | 17792 | 14747 | 9107 | 10762 | 0.83 | 0.51 | 1.18 |
+| SciMark2（Composite MFlops） | 2000 | 1810 | 1209 | 1083 | 0.91 | 0.60 | 0.90 |
+| 7-Zip `b`（MIPS） | 3659 | 3140 | 2778 | 2514 | 0.86 | 0.76 | 0.90 |
+| SQLite speedtest1（TOTAL 秒） | 4.67 | 8.11 | 8.86 | 11.78 | 0.58 | 0.53 | 0.75 |
 
-后三列是速度比，大于 1 表示更快；speedtest1 的成绩是用时，按倒数折算。shim x64 对 A64 原生为 0.39–0.64 倍。
+后三列是速度比，大于 1 表示更快；speedtest1 的成绩是用时，按倒数折算。shim x64 对 A64 原生为 0.40–0.69 倍。
 
 ### 归因
 
@@ -39,7 +39,7 @@ flowchart LR
 
 | 机制 | 生成代码与条件 |
 |---|---|
-| 跨产物出口查表 | 可衔接出口约 11–12 条原生指令，取决于目标类型及 RET 的提交；未命中另走冷路径，见[跳转表](../shim/coherence.md#原生分派与发布同步) |
+| 跨产物出口查表 | 常数目标 3 条（读出口槽、判零、BR），动态目标 12 条（两级查表）；RET 另加弹栈，未命中另走冷路径，见[跳转表](../shim/coherence.md#原生分派与发布同步) |
 | 延迟标志发布 | 记录尚未发布时，用两条 STP 写回四个 64 位字；目标入口依赖该同步，见[恢复约定](../shim/recovery.md#精确异常与恢复) |
 | 普通寄存器 PUSH | 2 条：递减 x4，再 STR 到 `[X27, X4]`；CALL 另加返回地址常数。规则见[压栈与普通 store 的提交](../shim/x64/control.md#压栈与普通-store-的提交)。Box64 的连续 PUSH2/STP 不能直接代替两次独立的 guest 故障提交 |
 | 条件读取 | 紧邻 CMP/TEST 且 NZCV 来源已知时走直接条件分支；之后标志已死时比较不写延迟记录，见[条件读取](../shim/x64/control.md#条件读取与标志来源)。任意入口需要按延迟记录求值，静态分派树包含未执行的分支 |
