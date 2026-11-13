@@ -90,8 +90,8 @@ impl Compiler {
             .collect()
     }
 
-    /// 寄存器或立即数的 CMP/TEST，或写普通 GPR 的 ADD/SUB/AND/OR/XOR，紧跟一个只读
-    /// NZCV 的消费者（块内 Jcc，或寄存器源的 32/64 位 CMOVcc），且消费者之后标志已死：
+    /// 寄存器、立即数或一个内存操作数的 CMP/TEST，或写普通 GPR 的 ADD/SUB/AND/OR/XOR，
+    /// 紧跟一个只读 NZCV 的消费者（块内 Jcc，或寄存器源的 32/64 位 CMOVcc），且消费者之后标志已死：
     /// 只设置 NZCV，不写延迟记录（同 Box64 的原生标志）。消费者提交前被打断时，比较
     /// 从原指令重做，带目的的生产者由结果重建记录。PF 需要结果，JP/JNP 与
     /// CMOVP/CMOVNP 不融合。
@@ -159,18 +159,29 @@ impl Compiler {
         }
     }
 
+    /// 寄存器、立即数或一个内存操作数的 CMP/TEST。内存只被读取，重做比较即重读。
     fn x64_nzcv_compare(operation: &Operation) -> bool {
-        matches!(
-            operation,
-            Operation::Binary {
-                kind: Binary::Sub | Binary::And,
-                destination: None,
-                left: Operand::Value(Value::Register(Register::Gpr(_))),
-                right: Operand::Value(Value::Register(Register::Gpr(_)) | Value::Immediate(_)),
-                flags: Flags::X64,
-                ..
-            }
-        )
+        let Operation::Binary {
+            kind: Binary::Sub | Binary::And,
+            destination: None,
+            left,
+            right,
+            flags: Flags::X64,
+            ..
+        } = operation
+        else {
+            return false;
+        };
+        let register = |operand: &Operand| {
+            matches!(operand, Operand::Value(Value::Register(Register::Gpr(_))))
+        };
+        let source = |operand: &Operand| {
+            register(operand) || matches!(operand, Operand::Value(Value::Immediate(_)))
+        };
+        match left {
+            Operand::Memory(_) => source(right),
+            _ => register(left) && (source(right) || matches!(right, Operand::Memory(_))),
+        }
     }
 
     fn x64_live_in(instructions: &[Instruction], index: &HashMap<u64, usize>, exit: u8) -> Vec<u8> {

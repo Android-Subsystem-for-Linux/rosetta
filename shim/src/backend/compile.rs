@@ -395,7 +395,7 @@ impl Compiler {
                 consumer = Some(if Self::x64_nzcv_producer(&instruction.operation) {
                     (next.pc, self.x64_produce_nzcv(instruction)?)
                 } else {
-                    self.x64_compare_nzcv(&instruction.operation)?;
+                    self.x64_compare_nzcv(instruction)?;
                     (instruction.pc, 0)
                 });
                 next_pc = instruction.next_pc();

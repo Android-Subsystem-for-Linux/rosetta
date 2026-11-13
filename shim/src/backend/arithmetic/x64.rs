@@ -52,22 +52,43 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; lsr w21, w21, shift);
     }
 
-    /// 融合比较（[`Self::x64_flags_fused`]）：只设置 NZCV，延迟记录保持不变。
+    /// 融合比较（[`Self::x64_flags_fused`]）：只设置 NZCV，延迟记录保持不变。内存操作数
+    /// 先读入 x24；读取故障、读取后到消费者提交前被打断，都从本条重做。
     pub(in crate::backend) fn x64_compare_nzcv(
         &mut self,
-        operation: &Operation,
+        instruction: &Instruction,
     ) -> Result<(), CompileError> {
-        let &Operation::Binary {
+        let Operation::Binary {
             kind,
-            left: Operand::Value(left),
-            right: Operand::Value(right),
+            left,
+            right,
             width,
             ..
-        } = operation
+        } = instruction.operation
         else {
             unreachable!("validated fused compare");
         };
-        let left = self.read(left, 16)?;
+        let (left, right) = match (left, right) {
+            (Operand::Value(left), Operand::Value(right)) => (self.read(left, 16)?, right),
+            (Operand::Memory(address), Operand::Value(right)) => {
+                if self.x64_constant_fault(instruction, address, u16::from(width.bits() / 8))? {
+                    return Ok(());
+                }
+                self.x64_load_source(instruction, address, width, 24)?;
+                (24, right)
+            }
+            (Operand::Value(left), Operand::Memory(address)) => {
+                if self.x64_constant_fault(instruction, address, u16::from(width.bits() / 8))? {
+                    return Ok(());
+                }
+                self.x64_load_source(instruction, address, width, 24)?;
+                let left = self.read(left, 16)?;
+                self.x64_compare_registers(kind, left, 24, width);
+                self.known_flags = Some(KnownFlags::Arithmetic(kind));
+                return Ok(());
+            }
+            _ => unreachable!("validated fused compare"),
+        };
         if matches!(width, Width::Byte | Width::Half) {
             self.x64_narrow_compare(kind, left, right, width)?;
         } else if kind == Binary::Sub
@@ -121,13 +142,23 @@ impl Compiler {
             }
         }
         let right = self.read(right, 17)?;
+        self.x64_compare_registers(kind, left, right, width);
+        Ok(())
+    }
+
+    /// 两个原生寄存器的 CMP/TEST，只设置 NZCV；窄宽度先对齐到 bit31。
+    fn x64_compare_registers(&mut self, kind: Binary, left: u8, right: u8, width: Width) {
+        if !matches!(width, Width::Byte | Width::Half) {
+            self.register_binary(kind, 31, left, right, width, true);
+            return;
+        }
+        let shift = 32 - u32::from(width.bits());
         dynasm!(self.code; .arch aarch64; lsl w16, W(left), shift);
         if kind == Binary::Sub {
             dynasm!(self.code; .arch aarch64; cmp w16, W(right), LSL shift);
         } else {
             dynasm!(self.code; .arch aarch64; tst w16, W(right), LSL shift);
         }
-        Ok(())
     }
 
     /// 融合生产者（[`Self::x64_flags_fused`]）：结果直接写目的，NZCV 交给紧邻的消费者，
