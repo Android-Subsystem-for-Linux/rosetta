@@ -241,11 +241,17 @@ impl Compiler {
                 destination,
                 address,
                 width,
-            } => {
-                let base = self.read(address.base, 16)?;
-                self.address(address, base)?;
-                self.write(destination, 16, width)?;
-            }
+            } => match address.constant() {
+                // `lea r, [rip+disp]`：整值是随产物重定位的 guest PC 常数。
+                Some((value, true)) if width == Width::Double && !address.address32 => {
+                    self.move_value(instruction, destination, Value::GuestPc(value), width)?
+                }
+                _ => {
+                    let base = self.read(address.base, 16)?;
+                    self.address(address, base)?;
+                    self.write(destination, 16, width)?;
+                }
+            },
             Operation::TlsRead { destination, slot } => {
                 let source = self.read_tls(slot, 16);
                 self.write(destination, source, Width::Double)?;

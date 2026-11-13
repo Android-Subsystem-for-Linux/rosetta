@@ -97,6 +97,8 @@ pub(super) fn source(case: usize) -> Source {
                 .flat_map(u32::to_le_bytes)
                 .collect(),
         ),
+        // LEA rax,[rip+0x12345678]：guest PC 常数直接写 rax。
+        31 => (Isa::X64, vec![0x48, 0x8d, 0x05, 0x78, 0x56, 0x34, 0x12]),
         _ => panic!("case"),
     };
     Source::new(isa, BASE, bytes).unwrap()

@@ -166,3 +166,27 @@ fn wide_immediate_moves_replace_the_whole_register_by_width_rules() {
     }
     eprintln!("x64 MOV wide immediates: {count} complete-Frame vectors");
 }
+
+#[test]
+fn rip_relative_lea_writes_the_full_next_pc_plus_displacement() {
+    let mut thread = ExecutionThread::new().unwrap();
+    for register in 0..16u8 {
+        for displacement in [0i32, 8, -8, 0x1234_5678, -0x1234_5678, i32::MIN] {
+            // REX.W(+B) 8D /r，modrm 00 reg 101 = [rip+disp32]。
+            let mut bytes = vec![0x48 | (register >> 1 & 4), 0x8d, (register & 7) << 3 | 5];
+            bytes.extend(displacement.to_le_bytes());
+            let code = executable(Isa::X64, &bytes);
+            let mut state = initial();
+            let mut expected = after(&state, &bytes);
+            expected.gpr[usize::from(register)] =
+                (PC + bytes.len() as u64).wrapping_add(displacement as i64 as u64);
+            // SAFETY: LEA 只计算地址，不访问 guest 内存。
+            assert_eq!(
+                unsafe { thread.run(&code, &mut state, 0) }.unwrap(),
+                Stop::Boundary(ExitKind::Fallthrough),
+                "bytes={bytes:02x?}"
+            );
+            assert_frame(&state, &expected, 0);
+        }
+    }
+}
