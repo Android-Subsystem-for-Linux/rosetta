@@ -101,3 +101,68 @@ fn same_gpr_high_and_low_byte_moves_read_the_original_lane() {
         }
     }
 }
+
+#[test]
+fn wide_immediate_moves_replace_the_whole_register_by_width_rules() {
+    let mut thread = ExecutionThread::new().unwrap();
+    let values = [
+        0,
+        1,
+        0x7fff,
+        0xffff,
+        0x8000_0000,
+        0xffff_fff0,
+        0xfedc_1234,
+        0x1234_5678_9abc_def0,
+        0xffff_0000_0000_0000,
+        0xffff_1234_ffff_ffff,
+        u64::MAX,
+    ];
+    let mut count = 0;
+    for register in 0..16u8 {
+        let original = |gpr: u8| 0xa5a5_5a5a_0f0f_f0f0 ^ u64::from(gpr) << 56;
+        let rex: &[u8] = if register >= 8 { &[0x41] } else { &[] };
+        let wide = 0x48 | (register >> 3);
+        let opcode = 0xb8 | (register & 7);
+        for value in values {
+            let low = (value as u32).to_le_bytes();
+            let old = original(register);
+            // B8+r id 与 C7 /0 id 写 32 位并清高半；REX.W C7 /0 id 符号扩展；
+            // REX.W B8+r io 整值；66 B8+r iw 只合并低 16 位。
+            let forms = [
+                ([rex, &[opcode], &low].concat(), u64::from(value as u32)),
+                (
+                    [rex, &[0xc7, 0xc0 | (register & 7)], &low].concat(),
+                    u64::from(value as u32),
+                ),
+                (
+                    [&[wide, 0xc7, 0xc0 | (register & 7)][..], &low].concat(),
+                    value as u32 as i32 as u64,
+                ),
+                ([&[wide, opcode][..], &value.to_le_bytes()].concat(), value),
+                (
+                    [&[0x66][..], rex, &[opcode], &low[..2]].concat(),
+                    (old & !0xffff) | (value & 0xffff),
+                ),
+            ];
+            for (bytes, result) in forms {
+                let code = executable(Isa::X64, &bytes);
+                let mut state = initial();
+                for gpr in 0..16u8 {
+                    state.gpr[usize::from(gpr)] = original(gpr);
+                }
+                let mut expected = after(&state, &bytes);
+                expected.gpr[usize::from(register)] = result;
+                // SAFETY: The finite immediate MOV touches no guest memory.
+                assert_eq!(
+                    unsafe { thread.run(&code, &mut state, 0) }.unwrap(),
+                    Stop::Boundary(ExitKind::Fallthrough),
+                    "bytes={bytes:02x?}"
+                );
+                assert_frame(&state, &expected, 0);
+                count += 1;
+            }
+        }
+    }
+    eprintln!("x64 MOV wide immediates: {count} complete-Frame vectors");
+}

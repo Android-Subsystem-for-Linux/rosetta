@@ -227,10 +227,7 @@ impl Compiler {
                 destination,
                 source,
                 width,
-            } => {
-                let source = self.read(source, 16)?;
-                self.write(destination, source, width)?;
-            }
+            } => self.move_value(destination, source, width)?,
             Operation::Extend {
                 destination,
                 source,

@@ -140,6 +140,26 @@ impl Compiler {
         })
     }
 
+    /// 一条指令可装入的立即数直接写目的；多条的常数序列中途被打断时目的只改了
+    /// 一半，仍先在 X16 装好再整体写入。
+    pub(super) fn move_value(
+        &mut self,
+        destination: Register,
+        source: Value,
+        width: Width,
+    ) -> Result<(), CompileError> {
+        if let Value::Immediate(value) = source
+            && matches!(width, Width::Word | Width::Double)
+            && let Some(index) = self.hardware_register(destination)
+            && let [Some(word), None, ..] = Self::constant_words(index, value & width.mask())
+        {
+            self.code.push_u32(word);
+            return Ok(());
+        }
+        let source = self.read(source, 16)?;
+        self.write(destination, source, width)
+    }
+
     pub(super) fn write(
         &mut self,
         destination: Register,
