@@ -240,3 +240,69 @@ fn cmov_keeps_old_address_and_register_values_when_operands_overlap() {
         }
     }
 }
+
+#[test]
+fn setcc_after_known_flags_writes_high_bytes_and_memory() {
+    let mut fixture = Fixture::new(CAPACITY);
+    // 整数前驱是 AL op BL，FP 前驱是 UCOMISD XMM0,XMM1；flags 为执行后的架构值。
+    let integer = [
+        (0x00, 0xff, 1, 0, 0x55),
+        (0x28, 0, 1, 0xff, 0x95),
+        (0x28, 1, 1, 0, 0x44),
+        (0x28, 0x80, 1, 0x7f, 0x810),
+        (0x20, 0x80, 0xff, 0x80, 0x80),
+    ];
+    let fp = [
+        (1.0f64, 2.0f64, 0x01),
+        (2.0, 2.0, 0x40),
+        (3.0, 2.0, 0),
+        (f64::NAN, 2.0, 0x45),
+    ];
+    let mut cases = vec![];
+    for (opcode, left, right, result, flags) in integer {
+        cases.push((vec![opcode, 0xd8], left, right, result, [0.0, 0.0], flags));
+    }
+    for (left, right, flags) in fp {
+        cases.push((vec![0x66, 0x0f, 0x2e, 0xc1], 0, 0, 0, [left, right], flags));
+    }
+    for (prefix, left, right, result, vectors, flags) in cases {
+        for cc in 0..16 {
+            for memory in [false, true] {
+                let mut bytes = prefix.clone();
+                // SETcc [RCX] 或 SETcc DH（无 REX 的 modrm 6）。
+                bytes.extend([0x0f, 0x90 | cc, if memory { 0x01 } else { 0xc6 }]);
+                let code = fixture.code(PC, &bytes);
+                let mut initial = fixture.state(PC, STACK);
+                initial.gpr[0] = (DATA & !255) | left;
+                initial.gpr[1] = 0x4000;
+                initial.gpr[2] = DATA;
+                initial.gpr[3] = right;
+                initial.flags = 0x202;
+                for (lane, value) in vectors.into_iter().enumerate() {
+                    initial.q[lane][..8].copy_from_slice(&value.to_bits().to_le_bytes());
+                }
+                fixture.write(0x4000, SOURCE);
+                let mut expected = initial.clone();
+                expected.gpr[0] = (DATA & !255) | result;
+                expected.flags = 0x202 | flags;
+                let value = u64::from(condition(flags, cc));
+                let mut stored = SOURCE;
+                if memory {
+                    stored = (SOURCE & !255) | value;
+                } else {
+                    expected.gpr[2] = (DATA & !0xff00) | value << 8;
+                }
+                expected = finish(expected, bytes.len());
+                assert_eq!(
+                    fixture.execute(&code, &mut initial),
+                    Stop::Boundary(ExitKind::Fallthrough)
+                );
+                assert_eq!(
+                    initial, expected,
+                    "prefix={prefix:02x?} cc={cc} memory={memory}"
+                );
+                assert_eq!(fixture.read(0x4000), stored);
+            }
+        }
+    }
+}

@@ -8,6 +8,9 @@ impl Compiler {
         condition: u8,
         destination: Operand,
     ) -> Result<(), CompileError> {
+        if let Some(native) = self.x64_known_native_condition(condition) {
+            return self.x64_set_native(instruction, native, destination);
+        }
         let yes = self.code.new_dynamic_label();
         let done = self.code.new_dynamic_label();
         self.condition(Condition::X64(condition), yes)?;
@@ -35,6 +38,38 @@ impl Compiler {
             }
             _ => return Err(CompileError::Register),
         }
+        Ok(())
+    }
+
+    /// 一条 A64 条件能表达时用 CSET 求值，不分支；写回仍是一条字节合并或一次存储。
+    fn x64_set_native(
+        &mut self,
+        instruction: &Instruction,
+        native: u8,
+        destination: Operand,
+    ) -> Result<(), CompileError> {
+        // CSET Wd 是 CSINC Wd, WZR, WZR, invert(condition)。
+        let value = if matches!(destination, Operand::Memory(_)) {
+            23
+        } else {
+            17
+        };
+        self.code
+            .push_u32(0x1a9f_07e0 | (u32::from(native ^ 1) << 12) | u32::from(value));
+        match destination {
+            Operand::Value(Value::Register(register)) => {
+                self.write(register, value, Width::Byte)?;
+            }
+            Operand::Memory(address) => {
+                if !self.x64_memory_address(instruction, address, 1)? {
+                    return Ok(());
+                }
+                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
+                dynasm!(self.code; .arch aarch64; strb w23, [x16]);
+            }
+            _ => return Err(CompileError::Register),
+        }
+        self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
         Ok(())
     }
 
