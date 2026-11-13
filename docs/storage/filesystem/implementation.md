@@ -39,17 +39,17 @@ flowchart TB
 | 符号链接与 l2s | 在同一租约内使用统一名称解析器，核对目录项和最终 inode。替换或消失使 VFS 名称缓存失效 |
 | 未缓存名称、受限目录 | 固定真实引用；需要临时补权限时，释放共享锁再按完整集合取得排他锁，不在原锁集合上升级 |
 | 普通读取与直接 mmap | 使用真实数据 FD，无属性 SQL 或桶锁 |
-| 普通写入 | 先处理 guest capability 清除，再使用宿主写调用。已确认不存在的 capability 只在共享发布版本保持稳定时省略 SQL，见[缓存规则](../metadata/concurrency.md#元数据缓存如何保持一致) |
+| 普通写入 | 先处理 guest capability 清除，再使用宿主写调用。已确认不存在的 capability 只在所属 bucket 的发布版本保持稳定时省略 SQL，见[缓存规则](../metadata/concurrency.md#元数据缓存如何保持一致) |
 | 创建、改名、硬链接和删除 | 完整名称/对象锁集合内执行宿主步骤；短 SQL 事务记录属性、计数及恢复决定，不包住文件 I/O 或锁等待 |
 | 目录枚举 | 在目录租约内复用已经打开的共享读 FD，重置位置后取得快照；不重复打开临时目录 FD。普通条目只核对身份与类型，不逐项读取 owner/xattr |
 
-名称缓存只有共享重验证一种策略，不保留 exclusive/writethrough 选择、负名称缓存、xattr 副本或软链接目标副本。真实宿主 mode、大小和时间每次按所需路径刷新；虚拟 owner 和 l2s 计数的缓存受共享发布版本与 inode 租约约束。
+名称缓存只有共享重验证一种策略，不保留 exclusive/writethrough 选择、负名称缓存、xattr 副本或软链接目标副本。真实宿主 mode、大小和时间每次按所需路径刷新；虚拟 owner 和 l2s 计数的缓存受所属 bucket 的发布版本与 inode 租约约束。
 
 ## 数据库执行与发布
 
 每个 `store` 最多四个连接。主连接执行写事务并复用预编译语句，空闲时也执行单行查询；忙时读者使用其余连接，最多额外保留一个空闲连接。顺序操作可以共用同一连接，不必为读取另开长期连接。SQLite WAL 本来只允许一个写者，固定写连接避免每次事务重复解析相同语句；连接和语句随 `store` 一同释放。[SQLite WAL](https://www.sqlite.org/wal.html#concurrency) 与[预编译接口](https://www.sqlite.org/c3ref/prepare.html)说明了这两个机制的边界。
 
-共享发布标记利用 SQLite 已有的写事务顺序，并以条件原子更新完成发布；不增加跨进程写者锁。它不替代 SQLite 事务或 inode 桶锁，也不用于文件内容缓存。具体奇偶版本、崩溃窗口和 capability 缓存规则只在[共享属性](../metadata/concurrency.md#元数据缓存如何保持一致)维护。
+按 bucket 的发布槽利用 SQLite 已有的写事务顺序，并以条件原子更新完成发布；写事务只推进实际触碰的 bucket 与 operations 槽，不增加跨进程写者锁。它不替代 SQLite 事务或 inode 桶锁，也不用于文件内容缓存。具体槽布局、奇偶版本、崩溃窗口和 capability 缓存规则只在[共享属性](../metadata/concurrency.md#元数据缓存如何保持一致)维护。
 
 ## 实现位置与取舍
 

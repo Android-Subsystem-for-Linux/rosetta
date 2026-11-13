@@ -76,6 +76,6 @@ Rust 根据 Kotlin 提供的 `dataDir` 拼接路径，后台线程负责连接�
 
 各库使用 WAL（先写日志）和 NORMAL 同步策略。它们没有跨数据库事务；文件恢复的进程崩溃与掉电边界见[同步与范围](filesystem/recovery.md#同步与范围)。管理库和文件属性库的 busy timeout 为 5 秒，即等待数据库写锁的上限。
 
-多个 Sentry 可同时打开 filesystem.db。首次切换 WAL 与创建表时，appfs 对 `databases` 目录加排他 flock，完成后释放；运行期事务由 SQLite 协调，缓存的提交发布另遵守[共享版本协议](metadata/concurrency.md#元数据缓存如何保持一致)。锁不能放在额外打开的数据库文件 FD 上：关闭该 FD 可能释放进程在该 inode 上的 POSIX 锁，破坏 SQLite 锁的生命周期。
+多个 Sentry 可同时打开 filesystem.db。首次切换 WAL 与创建表时，appfs 对 `databases` 目录加排他 flock，完成后释放；运行期事务由 SQLite 协调，缓存的提交发布另遵守[按桶发布协议](metadata/concurrency.md#元数据缓存如何保持一致)。同一 dataDir 只由同一次构建的 Sentry 进程共享。锁不能放在额外打开的数据库文件 FD 上：关闭该 FD 可能释放进程在该 inode 上的 POSIX 锁，破坏 SQLite 锁的生命周期。
 
 每个数据库只由一套引擎打开，连接池互不共享。虚拟属性表结构见[文件属性存储](metadata/storage.md)，文件与 SQL 的操作恢复见[恢复协议](filesystem/recovery.md)。

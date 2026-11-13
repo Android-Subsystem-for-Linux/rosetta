@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/LukeXeon/rosetta/core/assets"
 	"golang.org/x/sys/unix"
@@ -56,8 +57,9 @@ type linkCount struct {
 	count  int64
 }
 
-// SQLite is authoritative across all users of a real host inode. The metadata
-// cache is revalidated while the caller holds the inode's bucket lease.
+// SQLite is authoritative across all users of a real host inode. Readers cache
+// per-inode rows only at an even bucket epoch that is still current, and the
+// operations cache only at an even, unchanged operations epoch.
 type store struct {
 	db      *sql.DB
 	readMu  sync.Mutex
@@ -65,13 +67,19 @@ type store struct {
 	writeMu sync.Mutex
 	writer  *writeConnection
 
-	metadataMu     sync.Mutex
-	metadataSerial int64
-	pending        bool
-	metadata       map[fileID]inodeAttributes
+	// metadata is sharded by the same bucket hash used for leases and
+	// publication, so unrelated commits cannot invalidate each other's entries.
+	metadata [bucketCount]metadataShard
 
-	// Even revisions are fully published; odd revisions require fresh reads.
-	// SQLite serializes transaction starts; completion publishes only its own revision.
+	// opsEpochCache is initialized to invalidEpoch so the first query cannot
+	// mistake a zero-initialized slot for a cached empty operations table. The
+	// fast path only reads atomics; opsMu single-flights refreshes.
+	opsEpochCache atomic.Int64
+	opsPending    atomic.Bool
+	opsMu         sync.Mutex
+
+	// Even epochs are fully published; odd epochs require fresh database reads.
+	// SQLite serializes transaction starts; completion publishes only its own epoch.
 	revisionFile *os.File
 	revision     []byte
 }
@@ -103,6 +111,7 @@ func openStore(path string, resources assets.Resources) (*store, error) {
 		return nil, err
 	}
 	store := &store{db: db}
+	store.initCache()
 	if err := store.openRevision(filepath.Join(filepath.Dir(path), "filesystem.revision")); err != nil {
 		_ = store.close()
 		return nil, err
@@ -113,16 +122,10 @@ func openStore(path string, resources assets.Resources) (*store, error) {
 		return nil, err
 	}
 	store.writer = &writeConnection{conn: writer}
-	if err := store.initMetadata(); err != nil {
-		_ = store.close()
-		return nil, err
-	}
 	return store, nil
 }
 
 func (s *store) close() error {
-	s.metadataMu.Lock()
-	defer s.metadataMu.Unlock()
 	s.readMu.Lock()
 	defer s.readMu.Unlock()
 	s.writeMu.Lock()
@@ -182,10 +185,15 @@ func (s *store) query(query string, args ...any) (*sql.Rows, error) {
 	return statement.Query(args...)
 }
 
+// write executes one SQLite transaction. Mutations must call touchMetadata or
+// touchOperations on c; after the action succeeds, the transaction publishes
+// every touched slot before COMMIT and finishes it after COMMIT. A mutation
+// that forgets to touch leaves readers serving stale cache entries.
 func (s *store) write(action func(*writeConnection) error) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	c := s.writer
+	c.resetTouches()
 	if _, err := c.exec("BEGIN IMMEDIATE"); err != nil {
 		return s.err(err)
 	}
@@ -193,15 +201,15 @@ func (s *store) write(action func(*writeConnection) error) error {
 		_, rollbackErr := c.exec("ROLLBACK")
 		return s.err(errors.Join(err, rollbackErr))
 	}
-	serial := s.beginRevision()
+	tokens := s.beginEpochs(c.operations, c.touchedBuckets)
 	if _, err := c.exec("COMMIT"); err != nil {
 		_, rollbackErr := c.exec("ROLLBACK")
 		if rollbackErr == nil {
-			s.finishRevision(serial)
+			s.finishEpochs(tokens)
 		}
 		return s.err(errors.Join(err, rollbackErr))
 	}
-	s.finishRevision(serial)
+	s.finishEpochs(tokens)
 	return nil
 }
 
@@ -216,6 +224,7 @@ func (s *store) setOwner(id fileID, uid, gid, defaultUID, defaultGID uint32) err
 }
 
 func (s *store) setOwnerIn(c *writeConnection, id fileID, uid, gid, defaultUID, defaultGID uint32) error {
+	c.touchMetadata(id)
 	var owner ownership
 	err := c.scan(`SELECT uid,gid FROM file_ownership WHERE host_dev=? AND host_ino=?`, []any{int64(id.dev), int64(id.ino)}, &owner.uid, &owner.gid)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -237,6 +246,8 @@ func (s *store) setOwnerIn(c *writeConnection, id fileID, uid, gid, defaultUID, 
 
 // birth runs inside the decision transaction of an exclusive native creation.
 func (s *store) birth(c *writeConnection, id fileID, uid, gid, defaultUID, defaultGID uint32) error {
+	c.touchMetadata(id)
+	c.touchOperations()
 	for _, table := range []string{"file_ownership", "file_xattrs", "file_links"} {
 		if _, err := c.exec("DELETE FROM "+table+" WHERE host_dev=? AND host_ino=?", int64(id.dev), int64(id.ino)); err != nil {
 			return err
@@ -273,6 +284,7 @@ func (s *store) set(id fileID, name, value string, flags uint32) error {
 		return unix.E2BIG
 	}
 	return s.write(func(c *writeConnection) error {
+		c.touchMetadata(id)
 		var exists bool
 		if err := c.scan(`SELECT EXISTS(SELECT 1 FROM file_xattrs WHERE host_dev=? AND host_ino=? AND name=?)`, []any{int64(id.dev), int64(id.ino), name}, &exists); err != nil {
 			return err
@@ -302,6 +314,7 @@ func (s *store) remove(id fileID, name string, missingOK bool) error {
 		}
 	}
 	return s.write(func(c *writeConnection) error {
+		c.touchMetadata(id)
 		result, err := c.exec(`DELETE FROM file_xattrs WHERE host_dev=? AND host_ino=? AND name=?`, int64(id.dev), int64(id.ino), name)
 		if err != nil {
 			return err
@@ -390,6 +403,7 @@ func (s *store) startOperation(op *operation, ids ...fileID) error {
 		return err
 	}
 	return s.write(func(c *writeConnection) error {
+		c.touchOperations()
 		if _, err := c.exec(`INSERT INTO file_operations(operation_id,kind,committed,payload) VALUES(?,?,0,?)`, op.ID, op.Kind, string(payload)); err != nil {
 			return err
 		}
@@ -398,6 +412,7 @@ func (s *store) startOperation(op *operation, ids ...fileID) error {
 }
 
 func (s *store) scopeOperation(c *writeConnection, operationID string, ids ...fileID) error {
+	c.touchOperations()
 	ctx := context.Background()
 	statement, err := c.statement(`INSERT OR IGNORE INTO file_operation_scopes(operation_id,host_dev,host_ino) VALUES(?,?,?)`)
 	if err != nil {
@@ -425,6 +440,7 @@ func (s *store) commitOperation(op *operation, keep bool, action func(*writeConn
 		return err
 	}
 	return s.write(func(c *writeConnection) error {
+		c.touchOperations()
 		if action != nil {
 			if err := action(c); err != nil {
 				return err
@@ -446,6 +462,7 @@ func (s *store) commitOperation(op *operation, keep bool, action func(*writeConn
 
 func (s *store) finishOperation(id string) error {
 	return s.write(func(c *writeConnection) error {
+		c.touchOperations()
 		_, err := c.exec(`DELETE FROM file_operations WHERE operation_id=?`, id)
 		return err
 	})
@@ -510,11 +527,13 @@ func (s *store) operation(id string) (*operation, bool, error) {
 }
 
 func (s *store) insertLinkIn(c *writeConnection, row linkCount) error {
+	c.touchMetadata(row.id)
 	_, err := c.exec(`INSERT INTO file_links(object_id,host_dev,host_ino,link_count) VALUES(?,?,?,?)`, row.object, int64(row.id.dev), int64(row.id.ino), row.count)
 	return err
 }
 
 func (s *store) changeLinkIn(c *writeConnection, row linkCount, count int64) error {
+	c.touchMetadata(row.id)
 	var result sql.Result
 	var err error
 	if count == 0 {

@@ -4,50 +4,68 @@ package appfs
 
 import (
 	"database/sql"
+	"sync"
 
 	"golang.org/x/sys/unix"
 )
+
+// maxCachedAttributesPerBucket bounds each shard locally so unrelated buckets
+// do not share an eviction cliff. The total bound is bucketCount times this
+// value.
+const maxCachedAttributesPerBucket = 16
 
 type inodeAttributes struct {
 	owner  ownership
 	links  linkCount
 	linked bool
+
+	// revision is the even bucket epoch at which the database row was read.
+	// An entry is a hit only while the bucket still reports this epoch.
+	revision int64
 }
 
-func (s *store) initMetadata() error {
-	s.metadataSerial = -1
-	s.metadata = make(map[fileID]inodeAttributes)
-	_, err := s.refreshMetadata()
-	return err
+type metadataShard struct {
+	mu         sync.Mutex
+	attributes map[fileID]inodeAttributes
 }
 
-// refreshMetadata runs after the caller acquires its bucket leases. Writers
-// of those inodes cannot commit until the caller releases them, so a serial
-// read here observes every commit that finished before the lease; unrelated
-// commits can only make the global invalidation more conservative.
-func (s *store) refreshMetadata() (bool, error) {
-	s.metadataMu.Lock()
-	defer s.metadataMu.Unlock()
-	serial := s.revisionSerial()
-	if serial != s.metadataSerial || serial&1 != 0 {
-		var pending bool
-		if err := s.scan(`SELECT EXISTS(SELECT 1 FROM file_operations)`, nil, &pending); err != nil {
-			return false, s.err(err)
-		}
-		// Inode leases protect cached attributes at the same revision. Only
-		// the global empty-operation result needs a fresh read while it is odd.
-		if serial != s.metadataSerial {
-			clear(s.metadata)
-		}
-		s.metadataSerial, s.pending = serial, pending
+// initCache forces the first operations query: slot 0 may already hold an even
+// epoch written by another process or a previous run.
+func (s *store) initCache() {
+	s.opsEpochCache.Store(invalidEpoch)
+}
+
+// refreshOperations returns whether file_operations is non-empty. The fast path
+// only reads two atomics; refreshes are single-flighted. The epoch is sampled
+// before the query and rechecked before publishing, so a commit that lands
+// between the two is never cached as an empty table.
+func (s *store) refreshOperations() (bool, error) {
+	serial := s.opsEpoch()
+	if serial&1 == 0 && s.opsEpochCache.Load() == serial {
+		return s.opsPending.Load(), nil
 	}
-	return s.pending, nil
+	s.opsMu.Lock()
+	defer s.opsMu.Unlock()
+	serial = s.opsEpoch()
+	if serial&1 == 0 && s.opsEpochCache.Load() == serial {
+		return s.opsPending.Load(), nil
+	}
+	var pending bool
+	if err := s.scan(`SELECT EXISTS(SELECT 1 FROM file_operations)`, nil, &pending); err != nil {
+		return false, s.err(err)
+	}
+	if serial&1 == 0 && s.opsEpoch() == serial {
+		s.opsPending.Store(pending)
+		s.opsEpochCache.Store(serial)
+	}
+	return pending, nil
 }
 
-// hasOperations revalidates attributes as part of the existing bucket-lease
-// acquisition. A cached empty operation table is valid only at that version.
+// hasOperations revalidates recovery records as part of the existing bucket-lease
+// acquisition. A cached empty operation table is valid only at its epoch; a
+// non-empty table still needs the per-inode indexed query.
 func (s *store) hasOperations(ids ...fileID) (bool, error) {
-	pending, err := s.refreshMetadata()
+	pending, err := s.refreshOperations()
 	if err != nil || !pending || len(ids) == 0 {
 		return pending, err
 	}
@@ -57,14 +75,24 @@ func (s *store) hasOperations(ids ...fileID) (bool, error) {
 	return pending, s.err(err)
 }
 
-// attributes requires the bucket lease whose acquisition refreshed metadata.
-// hostFile.Stat keeps that lease through this read and still refreshes host statx.
+// attributes reads owner and emulated-link state. The caller normally holds the
+// inode's bucket lease, but correctness does not depend on it: the epoch is
+// sampled before the query and rechecked before an entry is stored, so a
+// concurrent commit either invalidates the new entry or makes it a miss later.
 func (s *store) attributes(id fileID) (ownership, linkCount, bool, error) {
-	s.metadataMu.Lock()
-	defer s.metadataMu.Unlock()
-	if cached, ok := s.metadata[id]; ok {
-		return cached.owner, cached.links, cached.linked, nil
+	bucket := id.bucket()
+	shard := &s.metadata[bucket]
+	serial := s.bucketEpoch(bucket)
+
+	shard.mu.Lock()
+	if serial&1 == 0 {
+		if cached, ok := shard.attributes[id]; ok && cached.revision == serial {
+			shard.mu.Unlock()
+			return cached.owner, cached.links, cached.linked, nil
+		}
 	}
+	shard.mu.Unlock()
+
 	var owner ownership
 	var object sql.NullString
 	var count sql.NullInt64
@@ -76,11 +104,17 @@ func (s *store) attributes(id fileID) (ownership, linkCount, bool, error) {
 	if object.Valid && (!count.Valid || count.Int64 <= 0 || count.Int64 >= int64(^uint32(0))) {
 		return ownership{}, linkCount{}, false, unix.EIO
 	}
-	// Match the default VFS dentry budget without another recency list. Even
-	// a working set larger than this bound retains the empty-operation shortcut.
-	if len(s.metadata) == defaultMaxCachedDentries {
-		clear(s.metadata)
+
+	shard.mu.Lock()
+	if serial&1 == 0 && s.bucketEpoch(bucket) == serial {
+		if len(shard.attributes) >= maxCachedAttributesPerBucket {
+			clear(shard.attributes)
+		}
+		if shard.attributes == nil {
+			shard.attributes = make(map[fileID]inodeAttributes)
+		}
+		shard.attributes[id] = inodeAttributes{owner: owner, links: row, linked: object.Valid, revision: serial}
 	}
-	s.metadata[id] = inodeAttributes{owner: owner, links: row, linked: object.Valid}
+	shard.mu.Unlock()
 	return owner, row, object.Valid, nil
 }

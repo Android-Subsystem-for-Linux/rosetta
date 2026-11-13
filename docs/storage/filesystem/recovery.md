@@ -72,7 +72,7 @@ PreparedMount 固定已有 FD 时保持原身份，不依赖路径。挂载源�
 
 无名字 inode 或没有可用定位的旧引用，在后续导入原 FD／访问该 inode 时恢复。启动不扫描文件树寻找 inode,也不声称此时已立即修复所有宿主 mode。确认同 ID 的新 inode 实际出生时，旧 DAC 记录已不可能再对应存活的原 FD／映射，可以在出生事务内删除。
 
-owner 更新与必要的 capability 清除使用同一事务。write、truncate 和 allocate 在实际数据变化前执行必要 capability 清除，按共享发布版本核对 capability，不存在时不取得 SQLite 写锁。mmap 保留上游映射行为，不新增脏页追踪或逐访存检查。
+owner 更新与必要的 capability 清除使用同一事务。write、truncate 和 allocate 在实际数据变化前执行必要 capability 清除，按所属 bucket 的发布版本核对 capability，不存在时不取得 SQLite 写锁。mmap 保留上游映射行为，不新增脏页追踪或逐访存检查。
 
 ## 同步与范围
 

@@ -10,9 +10,40 @@ import (
 
 // writeConnection keeps transaction statements bound to one SQLite connection.
 // store.writeMu serializes its use; SQLite permits only one active writer.
+//
+// Touches record the publication slots whose tables this transaction changes.
+// store.write resets them before BEGIN and publishes the touched slots after a
+// successful action. Every mutation helper must touch its inode's bucket, and
+// every mutation of file_operations must touch operations; otherwise readers
+// can keep serving a cache entry that the commit changed.
 type writeConnection struct {
 	conn       *sql.Conn
 	statements map[string]*sql.Stmt
+
+	metadata       [bucketCount]bool
+	touchedBuckets []uint8
+	operations     bool
+}
+
+func (c *writeConnection) touchMetadata(id fileID) {
+	bucket := id.bucket()
+	if c.metadata[bucket] {
+		return
+	}
+	c.metadata[bucket] = true
+	c.touchedBuckets = append(c.touchedBuckets, bucket)
+}
+
+func (c *writeConnection) touchOperations() {
+	c.operations = true
+}
+
+func (c *writeConnection) resetTouches() {
+	for _, bucket := range c.touchedBuckets {
+		c.metadata[bucket] = false
+	}
+	c.touchedBuckets = c.touchedBuckets[:0]
+	c.operations = false
 }
 
 func (c *writeConnection) statement(query string) (*sql.Stmt, error) {

@@ -96,14 +96,15 @@ func (f *hostFile) RemoveXattr(name string) error {
 
 func (f *hostFile) DropCapability() error {
 	store := f.fs.store
-	serial := store.revisionSerial()
+	bucket := f.id.bucket()
+	serial := store.bucketEpoch(bucket)
 	if serial&1 == 0 && f.capabilityAbsentAt.Load() == serial {
 		return nil
 	}
 	if err := store.remove(f.id, linux.XATTR_SECURITY_CAPABILITY, true); err != nil {
 		return err
 	}
-	if serial&1 == 0 && store.revisionSerial() == serial {
+	if serial&1 == 0 && store.bucketEpoch(bucket) == serial {
 		f.capabilityAbsentAt.Store(serial)
 	}
 	return nil

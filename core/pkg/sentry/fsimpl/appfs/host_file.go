@@ -21,7 +21,8 @@ type hostFile struct {
 	readonly bool
 	fileType uint32
 	alias    bool // This reference was obtained through a managed l2s name.
-	// capabilityAbsentAt is valid only at an unchanged, fully published revision.
+	// capabilityAbsentAt is valid only at an unchanged, fully published epoch
+	// for this inode's bucket.
 	capabilityAbsentAt atomic.Int64
 }
 

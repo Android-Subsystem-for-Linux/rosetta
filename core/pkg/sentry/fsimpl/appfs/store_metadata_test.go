@@ -3,6 +3,7 @@
 package appfs
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -58,7 +59,7 @@ func TestMetadataCacheRechecksAnInterruptedCommitPublication(t *testing.T) {
 	if _, err := store.writer.exec(`INSERT INTO file_operations(operation_id,kind,committed,payload) VALUES('interrupted',?,0,'{}')`, operationCreate); err != nil {
 		t.Fatal(err)
 	}
-	store.beginRevision()
+	store.beginEpoch(operationsSlot)
 	if pending, err := reader.fs.store.hasOperations(); err != nil || pending {
 		t.Fatalf("uncommitted record was visible: pending=%t err=%v", pending, err)
 	}
@@ -87,7 +88,7 @@ func TestCapabilityAbsenceRechecksAnInterruptedCommitPublication(t *testing.T) {
 	if _, err := store.writer.exec("BEGIN IMMEDIATE"); err != nil {
 		t.Fatal(err)
 	}
-	store.beginRevision()
+	store.beginEpoch(store.metadataSlot(writer.root.id.bucket()))
 	if _, err := store.writer.exec(`INSERT INTO file_xattrs(host_dev,host_ino,name,value) VALUES(?,?,?,?)`,
 		int64(writer.root.id.dev), int64(writer.root.id.ino), linux.XATTR_SECURITY_CAPABILITY, []byte("capability")); err != nil {
 		t.Fatal(err)
@@ -118,18 +119,18 @@ func TestOlderWriterCannotPublishTheNextTransaction(t *testing.T) {
 			if _, err := before.writer.exec("BEGIN IMMEDIATE"); err != nil {
 				t.Fatal(err)
 			}
-			previous := before.beginRevision()
+			previous := before.beginEpoch(operationsSlot)
 			if _, err := before.writer.exec(ending); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := after.writer.exec("BEGIN IMMEDIATE"); err != nil {
 				t.Fatal(err)
 			}
-			after.beginRevision()
+			after.beginEpoch(operationsSlot)
 			if _, err := after.writer.exec(`INSERT INTO file_operations(operation_id,kind,committed,payload) VALUES('next',?,0,'{}')`, operationCreate); err != nil {
 				t.Fatal(err)
 			}
-			before.finishRevision(previous)
+			before.finishEpoch(previous)
 			if pending, err := reader.fs.store.hasOperations(); err != nil || pending {
 				t.Fatalf("uncommitted record visible: pending=%t err=%v", pending, err)
 			}
@@ -261,5 +262,179 @@ func TestMetadataCacheSeesACommitFromAnotherProcess(t *testing.T) {
 	}
 	if stat := reader.stat(file); stat.Uid != 77 {
 		t.Fatalf("owner after external commit: %d", stat.Uid)
+	}
+}
+
+func TestMetadataCacheIsPerBucket(t *testing.T) {
+	data, path := t.TempDir(), t.TempDir()
+	var reader, writer fixture
+	reader.open(t, data, path)
+	writer.open(t, data, path)
+
+	var first, second *hostFile
+	var secondName string
+	for i := 0; i < 64 && second == nil; i++ {
+		name := "file-" + strconv.Itoa(i)
+		if err := os.WriteFile(filepath.Join(path, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		file := reader.lookup(name)
+		if first == nil {
+			first = file
+			continue
+		}
+		if file.id.bucket() != first.id.bucket() {
+			second, secondName = file, name
+		}
+	}
+	if second == nil {
+		t.Fatal("could not find inodes in two buckets")
+	}
+	if stat := reader.stat(first); stat.Uid != 0 {
+		t.Fatalf("first owner: %d", stat.Uid)
+	}
+	if stat := reader.stat(second); stat.Uid != 0 {
+		t.Fatalf("second owner: %d", stat.Uid)
+	}
+
+	store := reader.fs.store
+	firstBucket, secondBucket := first.id.bucket(), second.id.bucket()
+	firstEpoch, secondEpoch := store.bucketEpoch(firstBucket), store.bucketEpoch(secondBucket)
+	if _, err := writer.lookup(secondName).SetStat(&linux.Statx{Mask: linux.STATX_UID, UID: 42}, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.bucketEpoch(firstBucket); got != firstEpoch {
+		t.Fatalf("unrelated bucket epoch changed: %d -> %d", firstEpoch, got)
+	}
+	if got := store.bucketEpoch(secondBucket); got == secondEpoch {
+		t.Fatalf("changed bucket epoch not published: %d", got)
+	}
+	store.metadata[firstBucket].mu.Lock()
+	cached, ok := store.metadata[firstBucket].attributes[first.id]
+	store.metadata[firstBucket].mu.Unlock()
+	if !ok || cached.revision != firstEpoch {
+		t.Fatalf("unrelated commit invalidated cached attributes: ok=%t entry=%+v", ok, cached)
+	}
+	if stat := reader.stat(first); stat.Uid != 0 {
+		t.Fatalf("first owner changed: %d", stat.Uid)
+	}
+	if stat := reader.stat(second); stat.Uid != 42 {
+		t.Fatalf("second owner not refreshed: %d", stat.Uid)
+	}
+}
+
+func TestMetadataCommitKeepsOperationCache(t *testing.T) {
+	data, path := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(path, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var reader, writer fixture
+	reader.open(t, data, path)
+	writer.open(t, data, path)
+	store := reader.fs.store
+	if pending, err := store.hasOperations(); err != nil || pending {
+		t.Fatalf("initial operations: pending=%t err=%v", pending, err)
+	}
+	epoch := store.opsEpochCache.Load()
+	if _, err := writer.lookup("file").SetStat(&linux.Statx{Mask: linux.STATX_UID, UID: 43}, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.opsEpochCache.Load(); got != epoch {
+		t.Fatalf("metadata commit republished operations: %d -> %d", epoch, got)
+	}
+	if pending, err := store.hasOperations(); err != nil || pending {
+		t.Fatalf("operations after metadata commit: pending=%t err=%v", pending, err)
+	}
+}
+
+func TestWritesPublishOnlyTouchedSlots(t *testing.T) {
+	data, path := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(path, "source"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var writer fixture
+	writer.open(t, data, path)
+	source := writer.lookup("source")
+	store := writer.fs.store
+	bucket := source.id.bucket()
+
+	metadataBefore, operationsBefore := store.bucketEpoch(bucket), store.opsEpoch()
+	if _, err := source.SetStat(&linux.Statx{Mask: linux.STATX_UID, UID: 44}, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.bucketEpoch(bucket); got == metadataBefore {
+		t.Fatal("chown did not publish metadata")
+	}
+	if got := store.opsEpoch(); got != operationsBefore {
+		t.Fatalf("chown published operations: %d -> %d", operationsBefore, got)
+	}
+
+	metadataBefore, operationsBefore = store.bucketEpoch(bucket), store.opsEpoch()
+	if err := source.SetXattr("user.test", "value", 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.bucketEpoch(bucket); got == metadataBefore {
+		t.Fatal("xattr did not publish metadata")
+	}
+	if got := store.opsEpoch(); got != operationsBefore {
+		t.Fatalf("xattr published operations: %d -> %d", operationsBefore, got)
+	}
+
+	metadataBefore, operationsBefore = store.bucketEpoch(bucket), store.opsEpoch()
+	alias, err := writer.root.Link(source, "alias")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias.Close()
+	if got := store.bucketEpoch(bucket); got == metadataBefore {
+		t.Fatal("link did not publish metadata")
+	}
+	if got := store.opsEpoch(); got == operationsBefore {
+		t.Fatal("link did not publish operations")
+	}
+}
+
+func TestOpenQueriesOperationsInsteadOfAssumingEmpty(t *testing.T) {
+	data, path := t.TempDir(), t.TempDir()
+	var writer fixture
+	writer.open(t, data, path)
+	store := writer.fs.store
+	pendingOp, err := json.Marshal(&operation{
+		Kind:   operationCreate,
+		Target: operationName{Path: path, Parent: writer.root.id, Name: "pending"},
+		Mode:   uint32(linux.S_IFREG | 0o600),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.writer.exec("BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	token := store.beginEpoch(operationsSlot)
+	if _, err := store.writer.exec(`INSERT INTO file_operations(operation_id,kind,committed,payload) VALUES('stale',?,0,?)`, operationCreate, string(pendingOp)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.writer.exec(`INSERT INTO file_operation_scopes(operation_id,host_dev,host_ino) VALUES(?,?,?)`, "stale", int64(writer.root.id.dev), int64(writer.root.id.ino)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.writer.exec("COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	store.finishEpoch(token)
+	t.Cleanup(func() {
+		_, _ = store.writer.exec(`DELETE FROM file_operations WHERE operation_id='stale'`)
+	})
+
+	reopened, err := openStore(filepath.Join(data, "databases", "filesystem.db"), assets.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := reopened.close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if pending, err := reopened.hasOperations(); err != nil || !pending {
+		t.Fatalf("reopened store assumed an empty operations table: pending=%t err=%v", pending, err)
 	}
 }
