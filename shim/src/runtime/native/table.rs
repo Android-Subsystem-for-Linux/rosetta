@@ -17,17 +17,10 @@ pub struct JumpTables {
     tables: [JumpTable; 2],
     /// 进程内唯一：执行线程据此判断手里的查找缓存是否属于这组表。
     id: u64,
-    /// 表项代际：入口被撤下、被另一入口替换或整体清空后换成进程内未用过的新值。
-    /// 执行线程备忘的表项（bridge 往返）只在代际未变时沿用，见 `shim_bridge_memo`。
-    generation: Generation,
 }
 
-/// 独占一个缓存行：每次 bridge 往返都读它，不与其他线程改写的字段共用。
-#[repr(align(64))]
-struct Generation(AtomicU64);
-
-/// 各表代际的来源；不同表的代际互不相同，备忘不会跨表命中。
-static GENERATIONS: AtomicU64 = AtomicU64::new(0);
+/// JumpTables 的 id 来源。
+static IDS: AtomicU64 = AtomicU64::new(0);
 
 struct JumpTable {
     isa: Isa,
@@ -112,31 +105,16 @@ impl JumpTables {
     pub fn new() -> io::Result<Self> {
         Ok(Self {
             tables: [JumpTable::new(Isa::A64)?, JumpTable::new(Isa::X64)?],
-            id: Self::fresh(),
-            generation: Generation(AtomicU64::new(Self::fresh())),
+            id: IDS.fetch_add(1, Ordering::Relaxed) + 1,
         })
-    }
-
-    fn fresh() -> u64 {
-        GENERATIONS.fetch_add(1, Ordering::Relaxed) + 1
-    }
-
-    /// 表项改动之后调用。Release 使读到新代际的线程随后查表时看到这次改动。
-    fn renew(&self) {
-        self.generation.0.store(Self::fresh(), Ordering::Release);
-    }
-
-    /// 写入 Frame.generation 的代际地址。
-    pub(in crate::runtime) fn generation(&self) -> u64 {
-        self.generation.0.as_ptr() as u64
-    }
-
-    fn table(&self, isa: Isa) -> &JumpTable {
-        &self.tables[usize::from(isa == Isa::X64)]
     }
 
     pub(in crate::runtime) fn id(&self) -> u64 {
         self.id
+    }
+
+    fn table(&self, isa: Isa) -> &JumpTable {
+        &self.tables[usize::from(isa == Isa::X64)]
     }
 
     /// 写入 Frame.table 的根地址。
@@ -149,7 +127,6 @@ impl JumpTables {
         let previous = self.table(isa).insert(pc, entry)?;
         if previous != 0 && previous != entry {
             LookupCache::forget(isa, pc);
-            self.renew();
         }
         Ok(())
     }
@@ -159,7 +136,6 @@ impl JumpTables {
         let removed = self.table(isa).remove(pc, entry);
         if removed {
             LookupCache::forget(isa, pc);
-            self.renew();
         }
         removed
     }
@@ -201,9 +177,7 @@ impl JumpTables {
                 leaf.clear()?;
             }
         }
-        LookupCache::clear(self.id)?;
-        self.renew();
-        Ok(())
+        LookupCache::clear(self.id)
     }
 }
 

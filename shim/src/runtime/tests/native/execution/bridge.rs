@@ -327,11 +327,11 @@ fn cached_bridge_switches_fpcr_for_the_target_and_shares_fpsr() {
     Fixture::complete();
 }
 
-/// 两段的备忘只在跳转表代际不变时沿用：续点或目标被替换、目标被撤下后都按新入口执行。
+/// 两段的入口经查找缓存：续点或目标被替换、目标被撤下后都按新入口执行。
 #[test]
-fn bridge_memo_follows_replaced_and_withdrawn_entries() {
+fn bridge_follows_replaced_and_withdrawn_entries() {
     let name = format!(
-        "{}::bridge_memo_follows_replaced_and_withdrawn_entries",
+        "{}::bridge_follows_replaced_and_withdrawn_entries",
         module_path!().split_once("::native::").unwrap().1
     );
     if Fixture::child(&name) {

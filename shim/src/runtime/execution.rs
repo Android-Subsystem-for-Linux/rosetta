@@ -140,8 +140,6 @@ impl ExecutionThread {
             frame.tables = [0; 2];
             frame.lookup = [0; 2];
             frame.lookup_scratch = [0; 2];
-            frame.generation = 0;
-            frame.bridge_memo = 0;
             frame.gate = 0;
             frame.bridge = 0;
             let exit_code = std::mem::take(&mut frame.exit_code);

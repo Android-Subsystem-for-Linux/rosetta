@@ -4,7 +4,6 @@ use crate::{
         EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionFloatingPoint,
         ExecutionRegisters, ExecutionSegments, ExecutionStateView,
     },
-    runtime::native::BridgeMemo,
     source::Isa,
     state::{ExecutionBridgeRecord, ExecutionCall, Frame, JumpLayout, NativeControl},
 };
@@ -54,9 +53,7 @@ probes = const EXECUTION_BRIDGE_PROBES,
 guest_bits = const JumpLayout::GUEST_BITS, root_shift = const JumpLayout::ROOT_SHIFT, root_bits = const JumpLayout::ROOT_BITS,
 a64_leaf_shift = const JumpLayout::leaf_shift(Isa::A64), a64_leaf_bits = const JumpLayout::leaf_bits(Isa::A64),
 x64_leaf_shift = const JumpLayout::leaf_shift(Isa::X64), x64_leaf_bits = const JumpLayout::leaf_bits(Isa::X64),
-generation = const Frame::GENERATION, bridge_memo = const Frame::BRIDGE_MEMO,
-memo_bits = const BridgeMemo::ENTRIES.trailing_zeros(), memo_entry_shift = const BridgeMemo::ENTRY_SIZE.trailing_zeros(),
-memo_side = const BridgeMemo::SIDE_SIZE,
+lookup = const Frame::LOOKUP, lookup_bits = const JumpLayout::LOOKUP_BITS,
 );
 // bridge 汇编以 xzr 写出 Fallthrough；记录首尾两次读取覆盖整块；外层调用按 17 对加 1 个字搬运。
 const _: () = assert!(crate::ir::ExitKind::Fallthrough.encode(0) == 0);

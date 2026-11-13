@@ -46,8 +46,6 @@ impl Registration {
         frame.tables = tables.map_or([0; 2], |tables| {
             [Isa::A64, Isa::X64].map(|isa| tables.root(isa))
         });
-        frame.generation = tables.map_or(0, JumpTables::generation);
-        frame.bridge_memo = self.memo.get() as u64;
         let active = Active {
             mapping: Arc::as_ptr(&executable.mapping),
             dit,

@@ -85,8 +85,6 @@ pub struct Registration {
     _stack: stack::Stack,
     previous_blocked: Option<bool>,
     atomic: super::atomic_sync::AtomicSlot,
-    /// 本线程的 bridge 备忘，经 Frame.bridge_memo 交给生成码。
-    memo: Box<UnsafeCell<super::native::BridgeMemo>>,
     /// 本线程的出口查找缓存，经 Frame.lookup 交给生成码。
     lookup: std::sync::Arc<super::native::LookupCache>,
     _owner: PhantomData<Rc<()>>,
@@ -145,7 +143,6 @@ impl Registration {
             _stack: stack,
             previous_blocked: None,
             atomic,
-            memo: super::native::BridgeMemo::new(),
             lookup,
             _owner: PhantomData,
         })
