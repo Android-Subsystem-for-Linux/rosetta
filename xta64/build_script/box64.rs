@@ -95,7 +95,9 @@ pub fn build(prepared: &Prepared) -> Result<()> {
     run(&mut command, "build Box64 mainobj")
 }
 
-pub fn link_args(prepared: &Prepared) -> Result<()> {
+/// 把 Box64 的链接设置与静态库位置写给构建驱动；最终 loader 由 zig cc 链接，
+/// 保持 Box64 CMakeLists 选择的段布局，并由 xta64-build 写入 guest 解释器。
+pub fn write_link_state(repo: &Path, prepared: &Prepared) -> Result<()> {
     let text = fs::read_to_string(prepared.build.join("xta64_link.txt"))
         .context("读取 Box64 链接设置；CMake 注入未运行")?;
     let mut libraries = Vec::new();
@@ -112,25 +114,8 @@ pub fn link_args(prepared: &Prepared) -> Result<()> {
             _ => {}
         }
     }
-    let archive = prepared.build.join("libxta64_mainobj.a");
-    // 只有 loader 链接 Box64；浮点探针只测 Rust 的转换函数，不引入兼容层。
-    let argument = |argument: &str| println!("cargo:rustc-link-arg-bin=loader={argument}");
-    // Box64 的 wrapped 库经 dlsym 解析本进程导出的符号；旧 loader 由 CMake 的
-    // ENABLE_EXPORTS 提供同样的 --export-dynamic。
-    argument("-Wl,--export-dynamic");
-    argument("-Wl,--whole-archive");
-    argument(&archive.display().to_string());
-    argument("-Wl,--no-whole-archive");
-    for option in options {
-        if let Some(option) = option.strip_prefix("LINKER:") {
-            argument(&format!("-Wl,{option}"));
-        } else if !option.is_empty() {
-            argument(&option);
-        }
-    }
-    for flag in flags {
-        argument(&flag);
-    }
+    let mut before = vec!["-Wl,--export-dynamic".to_owned(), "-rdynamic".to_owned()];
+    before.extend(flags);
     for library in libraries {
         let library = library.strip_prefix("-l").unwrap_or(&library);
         if library.is_empty()
@@ -141,9 +126,33 @@ pub fn link_args(prepared: &Prepared) -> Result<()> {
         {
             continue;
         }
-        argument(&format!("-l{library}"));
+        before.push(format!("-l{library}"));
     }
-    Ok(())
+    let mut after = Vec::new();
+    for option in options {
+        if let Some(option) = option.strip_prefix("LINKER:") {
+            after.push(format!("-Wl,{option}"));
+        } else if !option.is_empty() {
+            after.push(option);
+        }
+    }
+    after.push("-Wl,--disable-new-dtags".into());
+    after.push("-Wl,-rpath,/sys/kernel/xta64/lib".into());
+    let state = repo.join("target/xta64-link.state");
+    fs::create_dir_all(state.parent().context("target 目录")?)?;
+    fs::write(
+        &state,
+        format!(
+            "{}
+{}
+{}
+",
+            prepared.build.join("libxta64_mainobj.a").display(),
+            shlex::try_join(before.iter().map(String::as_str)).context("引用前置链接参数")?,
+            shlex::try_join(after.iter().map(String::as_str)).context("引用后置链接参数")?,
+        ),
+    )
+    .with_context(|| format!("写入 {}", state.display()))
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {

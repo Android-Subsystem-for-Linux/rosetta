@@ -39,34 +39,90 @@ fn workspace_root() -> PathBuf {
 }
 
 fn build(bin: &str, name: &str, output: &Path) -> Result<()> {
+    if bin == "loader" {
+        return build_loader(output);
+    }
+    build_test(bin, name, output)
+}
+
+/// loader 是 Rust 静态库 + Box64 `mainobj` 的普通 C 链接；Box64 的 C `main`
+/// 保持为进程入口，Box64 CMakeLists 选择的链接设置与段布局由此沿用。
+fn build_loader(output: &Path) -> Result<()> {
     let root = workspace_root();
-    let driver = env::current_exe()?;
     let glibc = glibc_target(&root)?;
-    let target_env = TARGET.to_uppercase().replace('-', "_");
-    let linker = format!("CARGO_TARGET_{target_env}_LINKER");
-    let rustflags = format!("CARGO_TARGET_{target_env}_RUSTFLAGS");
-    let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-    command
+    let status = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
         .arg("build")
         .arg("--locked")
         .arg("--profile")
         .arg("xta64")
         .arg("--manifest-path")
         .arg(root.join("Cargo.toml"))
-        .args(["--package", "xta64", "--target", TARGET, "--bin", bin]);
-    if bin == "loader" {
-        command.args(["--features", "loader"]);
-    }
-    let status = command
+        .args([
+            "--package",
+            "xta64",
+            "--target",
+            TARGET,
+            "--lib",
+            "--features",
+            "loader",
+        ])
+        .status()
+        .context("运行 cargo build --lib")?;
+    ensure!(status.success(), "cargo build --lib 失败: {status}");
+
+    let state = fs::read_to_string(root.join("target/xta64-link.state"))
+        .context("读取 Box64 链接设置；xta64 构建脚本未运行")?;
+    let mut lines = state.lines();
+    let archive = lines.next().context("链接设置缺少 mainobj")?;
+    let before =
+        shlex::split(lines.next().context("链接设置缺少前置参数")?).context("拆分前置参数")?;
+    let after =
+        shlex::split(lines.next().context("链接设置缺少后置参数")?).context("拆分后置参数")?;
+    let rustlib = root
+        .join("target")
+        .join(TARGET)
+        .join("xta64")
+        .join("libxta64.a");
+    ensure!(rustlib.is_file(), "缺少 Rust 静态库 {}", rustlib.display());
+    fs::create_dir_all(output).with_context(|| format!("创建 {}", output.display()))?;
+    let loader = output.join("loader");
+    let zig = env::var_os("XTA64_ZIG").unwrap_or_else(|| "zig".into());
+    let status = Command::new(zig)
+        .args(["cc", "-target", &glibc])
+        .args(&before)
+        .arg("-Wl,--whole-archive")
+        .arg(archive)
+        .arg("-Wl,--no-whole-archive")
+        .arg(&rustlib)
+        .arg("-lgcc_s")
+        .args(&after)
+        .arg("-o")
+        .arg(&loader)
+        .status()
+        .context("运行 zig cc；构建 xta64 需要 Zig")?;
+    ensure!(status.success(), "zig cc 链接 loader 失败: {status}");
+    patch_interpreter(&loader)
+}
+
+fn build_test(bin: &str, name: &str, output: &Path) -> Result<()> {
+    let root = workspace_root();
+    let glibc = glibc_target(&root)?;
+    let driver = env::current_exe()?;
+    let target_env = TARGET.to_uppercase().replace('-', "_");
+    let linker = format!("CARGO_TARGET_{target_env}_LINKER");
+    let rustflags = format!("CARGO_TARGET_{target_env}_RUSTFLAGS");
+    let status = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .arg("build")
+        .arg("--locked")
+        .arg("--profile")
+        .arg("xta64")
+        .arg("--manifest-path")
+        .arg(root.join("Cargo.toml"))
+        .args(["--package", "xta64", "--target", TARGET, "--bin", bin])
         .env(linker, &driver)
         .env(rustflags, "-C relocation-model=static")
         .env("XTA64_LINK_DRIVER", "1")
-        .env("XTA64_LIBRARY_DIR", LIBRARY_DIR)
         .env("XTA64_GLIBC_TARGET", &glibc)
-        .env(
-            "XTA64_PATCH_INTERPRETER",
-            if bin == "loader" { "1" } else { "0" },
-        )
         .status()
         .context("运行 cargo build")?;
     ensure!(status.success(), "cargo build 失败: {status}");
@@ -77,9 +133,27 @@ fn build(bin: &str, name: &str, output: &Path) -> Result<()> {
     Ok(())
 }
 
+fn patch_interpreter(loader: &Path) -> Result<()> {
+    let library = env::var("XTA64_LIBRARY_DIR").unwrap_or_else(|_| LIBRARY_DIR.to_owned());
+    let interpreter = format!("{library}/ld-linux-aarch64.so.1");
+    let patchelf = env::var_os("XTA64_PATCHELF").unwrap_or_else(|| "patchelf".into());
+    let status = Command::new(patchelf)
+        .args([
+            "--set-interpreter",
+            &interpreter,
+            "--force-rpath",
+            "--set-rpath",
+            &library,
+        ])
+        .arg(loader)
+        .status()
+        .context("运行 patchelf；构建 xta64 需要 patchelf")?;
+    ensure!(status.success(), "patchelf 失败: {status}");
+    Ok(())
+}
+
 fn link() -> Result<()> {
     let arguments: Vec<String> = env::args().skip(1).collect();
-    let output = output_path(&arguments)?;
     let mut filtered = Vec::with_capacity(arguments.len());
     let mut words = arguments.into_iter();
     while let Some(word) = words.next() {
@@ -104,24 +178,6 @@ fn link() -> Result<()> {
         .status()
         .context("运行 zig cc；构建 xta64 需要 Zig")?;
     ensure!(status.success(), "zig cc 链接失败: {status}");
-    if env::var("XTA64_PATCH_INTERPRETER").as_deref() != Ok("1") {
-        return Ok(());
-    }
-    let library = env::var("XTA64_LIBRARY_DIR").unwrap_or_else(|_| LIBRARY_DIR.to_owned());
-    let loader = format!("{library}/ld-linux-aarch64.so.1");
-    let patchelf = env::var_os("XTA64_PATCHELF").unwrap_or_else(|| "patchelf".into());
-    let status = Command::new(patchelf)
-        .args([
-            "--set-interpreter",
-            &loader,
-            "--force-rpath",
-            "--set-rpath",
-            &library,
-        ])
-        .arg(&output)
-        .status()
-        .context("运行 patchelf；构建 xta64 需要 patchelf")?;
-    ensure!(status.success(), "patchelf 失败: {status}");
     Ok(())
 }
 
@@ -142,30 +198,4 @@ fn glibc_target(root: &Path) -> Result<String> {
         .next()
         .context("工具链文件缺少目标三元组")?;
     Ok(target.to_owned())
-}
-
-fn output_path(arguments: &[String]) -> Result<PathBuf> {
-    for (index, argument) in arguments.iter().enumerate() {
-        if argument == "-o" {
-            return arguments
-                .get(index + 1)
-                .map(PathBuf::from)
-                .context("-o 缺少输出路径");
-        }
-        if let Some(path) = argument.strip_prefix("-o") {
-            return Ok(PathBuf::from(path));
-        }
-        if let Some(path) = argument.strip_prefix('@')
-            && let Some(output) = response_output(Path::new(path))?
-        {
-            return Ok(output);
-        }
-    }
-    bail!("链接参数中没有 -o")
-}
-
-fn response_output(path: &Path) -> Result<Option<PathBuf>> {
-    let text = fs::read_to_string(path).with_context(|| format!("读取 {}", path.display()))?;
-    let words = shlex::split(&text).unwrap_or_else(|| text.lines().map(str::to_owned).collect());
-    Ok(output_path(&words).ok())
 }

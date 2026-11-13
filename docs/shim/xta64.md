@@ -6,7 +6,7 @@ x64 程序经 xta64 运行：Box64 的装载器、动态链接、wrapping、ABI�
 
 ## xta64 的执行循环
 
-xta64 是顶层 Rust crate，与 shim 同属根 Cargo workspace。Box64 兼容层（`mainobj`）仍由 Box64 的 CMakeLists 构建，Box64 的解释器与 dynarec 不参与；xta64 自己的执行入口、浮点转换、bridge 登记与信号同步在 `xta64/src` 中用 Rust 实现。与 Box64 的类型和函数由 bindgen 从其真实头文件与翻译单元生成，Rust 导出的 C 符号由 cbindgen 生成签名头，并在 Box64 的编译单元里编译核对；信号包装的签名同时由 `xta64/interop` 的声明和 bindgen 从 Box64 定义生成的声明约束。Box64 唯一的执行入口 `Run` 在 `run.rs` 中实现：
+xta64 是顶层 Rust crate，与 shim 同属根 Cargo workspace。Box64 兼容层（`mainobj`）仍由 Box64 的 CMakeLists 构建，Box64 的解释器与 dynarec 不参与；xta64 自己的执行入口、浮点转换、bridge 登记与信号同步在 `xta64/src` 中用 Rust 实现，并编译为静态库与 Box64 的 `mainobj` 链接；进程入口仍是 Box64 的 C `main`，`Run` 等导出由 Box64 调用。与 Box64 的类型和函数由 bindgen 从其真实头文件与翻译单元生成，Rust 导出的 C 符号由 cbindgen 生成签名头，并在 Box64 的编译单元里编译核对；信号包装的签名同时由 `xta64/interop` 的声明和 bindgen 从 Box64 定义生成的声明约束。Box64 唯一的执行入口 `Run` 在 `run.rs` 中实现：
 
 ```mermaid
 flowchart LR

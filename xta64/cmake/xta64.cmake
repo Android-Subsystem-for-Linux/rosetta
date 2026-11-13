@@ -16,8 +16,6 @@ function(xta64_add_targets)
                "-include" "${XTA64_MODULE_DIR}/interop/signals.h")
   set_property(SOURCE "${BOX64_ROOT}/src/tools/bridge.c" APPEND PROPERTY COMPILE_OPTIONS
                "-include" "${XTA64_MODULE_DIR}/interop/bridge.h")
-  set_property(SOURCE "${BOX64_ROOT}/src/main.c" APPEND PROPERTY COMPILE_DEFINITIONS
-               "main=xta64_box64_main")
 
   # Rust 导出给 Box64 的 C 签名在这里与 Box64 的声明一起编译核对。
   add_library(xta64_abi_check OBJECT "${XTA64_INTEROP_DIR}/xta64_abi_check.c")

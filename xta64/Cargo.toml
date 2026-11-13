@@ -7,12 +7,7 @@ publish = false
 
 [lib]
 name = "xta64"
-crate-type = ["rlib"]
-
-[[bin]]
-name = "loader"
-path = "src/main.rs"
-required-features = ["loader"]
+crate-type = ["staticlib", "rlib"]
 
 [[bin]]
 name = "xta64_floating_test"

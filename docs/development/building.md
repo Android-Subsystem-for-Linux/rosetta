@@ -73,7 +73,7 @@ flowchart TB
 | gomobile | `:core` 的 `bind<Variant>Gomobile` | 每个变体生成一份 AAR 与源码 Jar;Java、JNI 与 consumer ProGuard 由 AGP 公开 API 接入 |
 | Rust workspace | 根 `Cargo.toml`、`Cargo.lock` | 主 workspace：`shim`、`shim/abi`、shim 的生成工具、`xta64` 与 `xta64/tools/xta64-build`；`tests/bench/a64bench` 是独立客体基准，保留自己的锁与 profile。Cargo target 在仓库根 `target/`；`xta64` profile 使用 `panic = "abort"`，其余沿用 release |
 | Rust（shim） | `shim/Cargo.toml`、`shim/build.gradle.kts`、`shim/CMakeLists.txt` | CMake/Corrosion 构建 `libshim.so` 进入 workers。`check` 运行宿主 `cargo test`、`tools/abi/generate.py --check` 与 `/dev/shim` Go 常量的生成核对 |
-| xta64 | `xta64/build.rs`、`xta64/build_script/`、`xta64/cmake/`、`xta64/tools/xta64-build` | `build.rs` 复制只读 Box64 源码、驱动其 CMakeLists 构建 `mainobj`，bindgen 从真实头文件与翻译单元生成 Rust 绑定，cbindgen 生成 Rust 导出签名头并在 Box64 的编译单元里核对；Rust 构建驱动以 `aarch64-unknown-linux-gnu` 链接 `loader`（`xta64_floating_test` 只链接 Rust 转换函数），`tools/build-test-input.py` 生成 Hosted 输入。资源随 APK 发布，binfmt 的 x64 入口指向它 |
+| xta64 | `xta64/build.rs`、`xta64/build_script/`、`xta64/cmake/`、`xta64/tools/xta64-build` | `build.rs` 复制只读 Box64 源码、驱动其 CMakeLists 构建 `mainobj`，bindgen 从真实头文件与翻译单元生成 Rust 绑定，cbindgen 生成 Rust 导出签名头并在 Box64 的编译单元里核对；Rust 构建驱动把 Rust 静态库与 `mainobj` 按 Box64 的链接设置链接成 `loader`（Box64 的 C `main` 为进程入口；`xta64_floating_test` 只链接 Rust 转换函数），`tools/build-test-input.py` 生成 Hosted 输入。资源随 APK 发布，binfmt 的 x64 入口指向它 |
 | UniFFI | `shim/CMakeLists.txt` | 从同一个 `libshim.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源,见 [Protobuf 生成](protobuf.md) |

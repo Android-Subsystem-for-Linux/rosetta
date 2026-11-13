@@ -45,6 +45,6 @@ fn main() -> Result<()> {
     box64::configure(&repo, &manifest, &out, &prepared)?;
     bindings::rust_bindings(&out, &prepared)?;
     box64::build(&prepared)?;
-    box64::link_args(&prepared)?;
+    box64::write_link_state(&repo, &prepared)?;
     Ok(())
 }

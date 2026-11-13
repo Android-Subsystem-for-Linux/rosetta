@@ -9,7 +9,7 @@ cargo run --quiet --locked --manifest-path xta64/tools/xta64-build/Cargo.toml --
 cargo run --quiet --locked --manifest-path xta64/tools/xta64-build/Cargo.toml -- floating-test tests/build/xta64-floating
 ```
 
-需要 CMake/Ninja、Zig（CI 固定 0.16.0）、patchelf 与 libclang（bindgen）。`loader` 链接 Box64 的 `mainobj`，最终链接由 rustc 经 Zig 的 clang 驱动完成；链接驱动过滤 Zig 不接受的参数，并写入 loader 的 guest 动态链接器与 RPATH。`xta64_floating_test` 只链接 Rust 转换函数，使用普通 A64 Linux 解释器。
+需要 CMake/Ninja、Zig（CI 固定 0.16.0）、patchelf 与 libclang（bindgen）。`loader` 由 Rust 静态库（`loader` feature）与 Box64 的 `mainobj` 按 Box64 CMakeLists 导出的链接设置经 Zig 的 clang 驱动链接；Box64 的 C `main` 保持为进程入口，链接后写入 guest 动态链接器与 RPATH。`xta64_floating_test` 是普通 Rust bin，只链接转换函数并使用普通 A64 Linux 解释器。
 
 Hosted 执行与根文件系统工具在 [shim/tools](../../shim/tools/README.md)。
 
