@@ -35,49 +35,54 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; str X(source), [x28, offset]);
     }
 
-    /// 最短的常数序列：位模式立即数一条 ORR；多数半字为全 1 时 MOVN 起头，
-    /// 否则 MOVZ 起头，其余半字用 MOVK。
     pub(super) fn constant(&mut self, destination: u8, value: u64) {
+        for word in Self::constant_words(destination, value)
+            .into_iter()
+            .flatten()
+        {
+            self.code.push_u32(word);
+        }
+    }
+
+    /// 最短的常数序列：位模式立即数一条 ORR；多数半字为全 1 时 MOVN 起头，
+    /// 否则 MOVZ 起头；起头指令装第一个非填充半字，其余非填充半字用 MOVK。
+    fn constant_words(destination: u8, value: u64) -> [Option<u32>; 4] {
+        let destination = u32::from(destination);
         let chunks = [0, 16, 32, 48].map(|shift| ((value >> shift) & 0xffff) as u32);
         let zeros = chunks.iter().filter(|chunk| **chunk == 0).count();
         let ones = chunks.iter().filter(|chunk| **chunk == 0xffff).count();
+        let mut words = [None; 4];
         if zeros < 3
             && ones < 3
             && let Some(encoded) = dynasmrt::aarch64::encode_logical_immediate_64bit(value)
         {
             // ORR Xd, XZR, #imm：N:immr:imms 由 dynasmrt 编码。
-            self.code
-                .push_u32(0xb200_03e0 | (u32::from(encoded) << 10) | u32::from(destination));
-            return;
+            words[0] = Some(0xb200_03e0 | (u32::from(encoded) << 10) | destination);
+            return words;
         }
-        if ones > zeros {
-            let first = chunks
-                .iter()
-                .position(|chunk| *chunk != 0xffff)
-                .unwrap_or(0);
-            let inverse = !chunks[first] & 0xffff;
-            let shift = first as u32 * 16;
-            dynasm!(self.code; .arch aarch64; movn X(destination), inverse, LSL shift);
-            for (index, chunk) in chunks.into_iter().enumerate() {
-                if index != first && chunk != 0xffff {
-                    let shift = index as u32 * 16;
-                    dynasm!(self.code; .arch aarch64; movk X(destination), chunk, LSL shift);
-                }
-            }
+        // MOVN 的立即数取反后装入，填充半字为全 1；MOVZ 的填充半字为 0。
+        let (opcode, filler) = if ones > zeros {
+            (0x9280_0000, 0xffff)
         } else {
-            self.movz_constant(destination, value);
-        }
-    }
-
-    /// MOVZ 加非零半字的 MOVK。
-    fn movz_constant(&mut self, destination: u8, value: u64) {
-        dynasm!(self.code; .arch aarch64; movz X(destination), (value & 65535) as u32);
-        for shift in [16, 32, 48] {
-            let part = ((value >> shift) & 65535) as u32;
-            if part != 0 {
-                dynasm!(self.code; .arch aarch64; movk X(destination), part, LSL shift);
+            (0xd280_0000, 0)
+        };
+        let first = chunks
+            .iter()
+            .position(|chunk| *chunk != filler)
+            .unwrap_or(0);
+        let mut next = 0;
+        for (index, chunk) in chunks.into_iter().enumerate() {
+            if index == first || chunk != filler {
+                let (opcode, chunk) = if index == first {
+                    (opcode, chunk ^ filler)
+                } else {
+                    (0xf280_0000, chunk)
+                };
+                words[next] = Some(opcode | ((index as u32) << 21) | (chunk << 5) | destination);
+                next += 1;
             }
         }
+        words
     }
 
     /// guest PC 常数，随产物重定位改写。

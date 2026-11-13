@@ -9,8 +9,7 @@ pub struct GuestPcRelocation {
 }
 
 impl GuestPcRelocation {
-    /// MOVZ 之后由 MOVK 装载的半字位移：只装非零半字（同 `Compiler::movz_constant`），
-    /// 重定位后需要新半字时放弃。
+    /// MOVZ 之后由 MOVK 装载的半字位移：只装非零半字，重定位后需要新半字时放弃。
     pub(in crate::backend) fn shifts(value: u64) -> impl Iterator<Item = u32> {
         [16, 32, 48]
             .into_iter()
