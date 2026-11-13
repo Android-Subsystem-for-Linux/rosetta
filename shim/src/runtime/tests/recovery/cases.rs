@@ -70,6 +70,23 @@ pub(super) fn source(case: usize) -> Source {
         }
         26 => (Isa::A64, 0x7940_003bu32.to_le_bytes().to_vec()),
         27 => (Isa::A64, 0xf940_03f0u32.to_le_bytes().to_vec()),
+        // MOVZ x0,#2；四条 ADD 让循环头前有对齐 NOP；SUBS x0,x0,#1；B.NE 回 SUBS。
+        28 => (
+            Isa::A64,
+            [
+                0xd280_0040u32,
+                0x9100_0421,
+                0x9100_0442,
+                0x9100_0463,
+                0x9100_0484,
+                0xf100_0400,
+                0x54ff_ffe1,
+                0xd400_0001,
+            ]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect(),
+        ),
         _ => panic!("case"),
     };
     Source::new(isa, BASE, bytes).unwrap()

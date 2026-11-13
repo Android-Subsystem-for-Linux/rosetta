@@ -168,8 +168,9 @@ impl Arena {
         })
     }
 
-    /// 产物起点对齐；登记表容量按最小产物占用预留。
-    const ALIGN: usize = 16;
+    /// 产物起点按缓存行对齐，产物内的循环头对齐因此与前面发布了多少字节无关；
+    /// 登记表容量按最小产物占用预留。
+    const ALIGN: usize = 64;
 
     pub fn remaining(&self) -> usize {
         self.mapping.bytes - self.used
@@ -233,7 +234,7 @@ impl Arena {
     }
 
     fn store_slot(mapping: &Mapping, slot: usize, value: u64) {
-        // SAFETY: 槽在已发布产物内、8 字节对齐（产物起点 16 字节对齐）；Rust 侧只经
+        // SAFETY: 槽在已发布产物内、8 字节对齐（产物起点 64 字节对齐）；Rust 侧只经
         // 本原子写入访问已发布的槽。Release 使生成码读到入口时，目标代码的发布维护
         // 已经完成。
         unsafe {

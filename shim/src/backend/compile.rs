@@ -99,13 +99,18 @@ impl Compiler {
             // 丢弃上一遍的字节/恢复记录后再发射，不叠加两份产物的峰值占用。
             drop(compiler);
             compiler = assemble(aliases, control::BranchLayout::Long)?;
-            // 全长布局是任意短/长组合的跨度上界。缩短分支只移除四字节，
-            // 不会增加原分支 PC 到原目标 label 的绝对距离；至多三次发射。
+            // 按全长布局找出必须用长形的分支。循环头的对齐填充随前面的字节数变化，
+            // 缩短其他分支可能拉长跨过填充的距离，仍越界时退回全长布局；至多四次发射。
             let long = compiler.required_long_branches()?;
             if long.len() < compiler.branch_sites.len() {
-                let aliases = std::mem::take(&mut compiler.aliases);
+                let mut aliases = std::mem::take(&mut compiler.aliases);
                 drop(compiler);
                 compiler = assemble(aliases, control::BranchLayout::Compact(long))?;
+                if !compiler.branches_fit()? {
+                    aliases = std::mem::take(&mut compiler.aliases);
+                    drop(compiler);
+                    compiler = assemble(aliases, control::BranchLayout::Long)?;
+                }
             }
         }
         Ok(compiler)
@@ -343,6 +348,18 @@ impl Compiler {
         } else {
             (Vec::new(), Vec::new())
         };
+        // 区域内向后转移的目标是循环头。
+        let loop_heads: BTreeSet<u64> = instructions
+            .iter()
+            .filter_map(|instruction| match instruction.operation {
+                Operation::Exit {
+                    kind: ExitKind::Jump,
+                    target: Value::Immediate(target),
+                    ..
+                } if target <= instruction.pc => Some(target),
+                _ => None,
+            })
+            .collect();
         let mut next_pc = instructions.first().map_or(entry_pc, |first| first.pc);
         // 融合比较之后的消费者被打断时从比较重做；带目的的生产者之后由结果重建
         // 记录。两种情况下 x19–x22 都仍是生产者之前的记录。
@@ -353,6 +370,9 @@ impl Compiler {
             }
             // 只为真实块内分支目标创建标签，不为每条普通指令建树节点。
             if let Some(label) = self.labels.get(&instruction.pc).copied() {
+                if loop_heads.contains(&instruction.pc) {
+                    self.align_loop_head(instruction.pc);
+                }
                 self.code.dynamic_label(label);
                 self.known_flags = None;
                 self.known_plain_rotate = false;
@@ -439,6 +459,20 @@ impl Compiler {
             next_pc = instruction.next_pc();
         }
         Ok(next_pc)
+    }
+
+    /// 循环头对齐到 32 字节，最多填 16 字节 NOP（与 LLVM 对 Cortex-A76 一类核的
+    /// 循环对齐相同）；产物起点按 64 字节发布，偏移对齐即地址对齐。NOP 属于循环头
+    /// 的恢复点，被打断时从循环头重做。
+    fn align_loop_head(&mut self, pc: u64) {
+        // 切换恢复点可能先写出上一点的待提交状态，填充量按其后的偏移计算。
+        self.checkpoint(Pc::Guest(pc), 0, false);
+        let padding = self.code.offset().0.wrapping_neg() % 32;
+        if padding <= 16 {
+            for _ in 0..padding / 4 {
+                self.code.push_u32(0xd503_201f); // NOP
+            }
+        }
     }
 
     fn fallthrough(&mut self, pc: u64) -> Result<(), CompileError> {

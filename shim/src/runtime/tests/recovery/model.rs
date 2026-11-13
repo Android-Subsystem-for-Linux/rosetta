@@ -184,6 +184,23 @@ pub(super) fn expected(case: usize, pc: u64) -> Frame {
             }
         }
         27 => {}
+        28 => {
+            if pc >= BASE + 4 {
+                frame.gpr[0] = 2;
+            }
+            for register in 1..5 {
+                if pc >= BASE + 4 + 4 * register as u64 {
+                    frame.gpr[register] += 1;
+                }
+            }
+            // 陷阱在首次到达处触发，循环内的点都停在第一圈。
+            if pc >= BASE + 24 {
+                (frame.gpr[0], frame.flags) = native_alu(2, 1, 1);
+            }
+            if pc >= BASE + 28 {
+                (frame.gpr[0], frame.flags) = native_alu(1, 1, 1);
+            }
+        }
         _ => unreachable!(),
     }
     frame

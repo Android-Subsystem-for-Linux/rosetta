@@ -155,9 +155,10 @@ impl Compiler {
         Ok((-limit..limit).contains(&delta))
     }
 
+    /// 按短形发射的分支都在跨度内。
     pub(in crate::backend) fn branches_fit(&self) -> Result<bool, CompileError> {
         for (index, site) in self.branch_sites.iter().enumerate() {
-            if !self.branch_fits(index, site)? {
+            if !self.branch_layout.is_long(index) && !self.branch_fits(index, site)? {
                 return Ok(false);
             }
         }
