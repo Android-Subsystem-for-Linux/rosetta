@@ -4,6 +4,7 @@
     clippy::useless_conversion,
     reason = "dynasm 动态寄存器包装展开为宏所需的同类型 Into，不能用普通 Rust 语法替代"
 )]
+use super::range::ConditionalBranch;
 use crate::{
     backend::{CompileError, Compiler, ExitSlot},
     ir::ExitKind,
@@ -52,6 +53,16 @@ impl ExitTarget {
     }
 }
 
+/// 出口留在产物末尾的部分：常数目标只有未命中离场；动态目标还有查表与写回。
+pub(in crate::backend) struct ColdExit {
+    label: DynamicLabel,
+    point: crate::backend::ActivePoint,
+    target: ExitTarget,
+    pending: Option<PendingTransfer>,
+    kind: ExitKind,
+    length: u8,
+}
+
 /// x64 动态转移在出口内才提交的部分。查表期间按 `pc` 恢复为转移之前；命中时在
 /// 跳转前、未命中时在规范地址检查后弹栈。目标不规范的 #GP 只可能在未命中时出现
 /// （查表只接受 `2^GUEST_BITS` 以下的目标）。
@@ -97,6 +108,24 @@ impl Compiler {
         }
         let miss = self.code.new_dynamic_label();
         match target {
+            ExitTarget::Constant(pc) if pc >> JumpLayout::GUEST_BITS == 0 && pending.is_none() => {
+                // 读槽、判零、BR 三条留在原处，未命中写 Frame 离场的部分放到产物末尾。
+                let slot = self.exit_slot(pc);
+                dynasm!(self.code; .arch aarch64; ldr x17, =>slot);
+                self.cold_exit(
+                    miss,
+                    ConditionalBranch::Zero {
+                        register: 17,
+                        wide: true,
+                        nonzero: false,
+                    },
+                    target,
+                    pending,
+                    (kind, length),
+                );
+                dynasm!(self.code; .arch aarch64; br x17);
+                return;
+            }
             ExitTarget::Constant(pc) if pc >> JumpLayout::GUEST_BITS == 0 => {
                 let slot = self.exit_slot(pc);
                 dynasm!(self.code; .arch aarch64;
@@ -105,8 +134,8 @@ impl Compiler {
             }
             ExitTarget::Constant(_) => dynasm!(self.code; .arch aarch64; b =>miss),
             ExitTarget::Register(_) | ExitTarget::Frame => {
-                self.cached_exit(target, pending);
-                self.table_exit(target, miss);
+                self.cached_exit(miss, target, pending, kind, length);
+                return;
             }
         }
         if let Some(pending) = pending {
@@ -117,30 +146,76 @@ impl Compiler {
         self.leave_with(kind, length);
     }
 
-    /// 动态目标先比对本线程查找缓存的一项：命中直接跳转，不中落到其后的查表。
-    fn cached_exit(&mut self, target: ExitTarget, pending: Option<PendingTransfer>) {
-        let walk = self.code.new_dynamic_label();
+    /// condition 成立时转到产物末尾的 label，那里接着完成这个出口。
+    fn cold_exit(
+        &mut self,
+        label: DynamicLabel,
+        condition: ConditionalBranch,
+        target: ExitTarget,
+        pending: Option<PendingTransfer>,
+        (kind, length): (ExitKind, u8),
+    ) {
+        self.cold_exits.push(ColdExit {
+            label,
+            point: self.active_point(),
+            target,
+            pending,
+            kind,
+            length,
+        });
+        self.conditional_branch(condition, label);
+    }
+
+    /// 动态目标先比对本线程查找缓存的一项：命中直接跳转；不中在产物末尾查表。
+    fn cached_exit(
+        &mut self,
+        walk: DynamicLabel,
+        target: ExitTarget,
+        pending: Option<PendingTransfer>,
+        kind: ExitKind,
+        length: u8,
+    ) {
         let pc = self.exit_pc(target);
         self.lookup_slot(pc);
         dynasm!(self.code; .arch aarch64; ldp x16, x17, [x17]);
         match target {
-            ExitTarget::Register(register) => dynasm!(self.code; .arch aarch64;
-                eon x16, x16, X(register);
-                cbnz x16, =>walk),
+            ExitTarget::Register(register) => {
+                dynasm!(self.code; .arch aarch64; eon x16, x16, X(register));
+                self.cold_exit(
+                    walk,
+                    ConditionalBranch::Zero {
+                        register: 16,
+                        wide: true,
+                        nonzero: true,
+                    },
+                    target,
+                    pending,
+                    (kind, length),
+                );
+            }
             _ => {
                 let scratch = Frame::LOOKUP_SCRATCH + 8;
                 dynasm!(self.code; .arch aarch64; str x17, [x28, scratch]);
                 self.load64(17, Frame::PC);
-                dynasm!(self.code; .arch aarch64; eon x16, x16, x17; cbnz x16, =>walk);
+                dynasm!(self.code; .arch aarch64; eon x16, x16, x17);
+                self.cold_exit(
+                    walk,
+                    ConditionalBranch::Zero {
+                        register: 16,
+                        wide: true,
+                        nonzero: true,
+                    },
+                    target,
+                    pending,
+                    (kind, length),
+                );
                 self.load64(17, scratch);
             }
         }
-        let point = self.active_point();
         if let Some(pending) = pending {
             self.commit_transfer(target, pending);
         }
-        dynasm!(self.code; .arch aarch64; br x17; =>walk);
-        self.restore_point(point);
+        dynasm!(self.code; .arch aarch64; br x17);
     }
 
     /// 两级查表，查到后写回本线程查找缓存；x17 = 入口。
@@ -293,6 +368,25 @@ impl Compiler {
                 self.guest_constant(16, pc);
                 self.store64(16, Frame::PC);
             }
+        }
+    }
+
+    /// 出口留在末尾的部分，恢复点与出口内转来之处相同：动态目标先查表并写回查找
+    /// 缓存，查到就提交转移并跳转；未命中写 Frame 离场。
+    pub(in crate::backend) fn finish_cold_exits(&mut self) {
+        for exit in std::mem::take(&mut self.cold_exits) {
+            self.restore_point(exit.point);
+            self.code.dynamic_label(exit.label);
+            if !matches!(exit.target, ExitTarget::Constant(_)) {
+                let miss = self.code.new_dynamic_label();
+                self.table_exit(exit.target, miss);
+                if let Some(pending) = exit.pending {
+                    self.commit_transfer(exit.target, pending);
+                }
+                dynasm!(self.code; .arch aarch64; br x17; =>miss);
+            }
+            self.finish_transfer(exit.target, exit.pending);
+            self.leave_with(exit.kind, exit.length);
         }
     }
 

@@ -7,7 +7,11 @@ fn lookup(code: &Artifact) -> std::ops::Range<u32> {
         .step_by(4)
         .find(|&offset| lookup_start(word(code, offset)))
         .unwrap();
-    // 命中缓存与查表命中各有一条 BR x17；未命中路径从写 Frame.exit 开始。
+    // 常数目标是读槽、判零、BR 三条，未命中路径在产物末尾。
+    if word(code, start) & 0xff00_001f == 0x5800_0011 {
+        return start..start + 12;
+    }
+    // 动态目标的缓存命中与查表命中各有一条 BR x17；未命中路径从写 Frame.exit 开始。
     let exit = 0xf900_0000 | ((Frame::EXIT / 8) << 10) | (28 << 5) | 17;
     let stop = (start..code.code().len() as u32)
         .step_by(4)

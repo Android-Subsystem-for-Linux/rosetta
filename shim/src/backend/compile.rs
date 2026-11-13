@@ -276,6 +276,7 @@ impl Compiler {
             active_start: 0,
             sp_faults: Vec::new(),
             x64_faults: Vec::new(),
+            cold_exits: Vec::new(),
             branch_sites: Vec::new(),
             branch_layout,
             aliases,
@@ -324,6 +325,7 @@ impl Compiler {
         compiler.finish_x64_conditions();
         compiler.finish_minmax_nans()?;
         compiler.finish_x64_faults()?;
+        compiler.finish_cold_exits();
         compiler.finish_native();
         compiler.flush();
         compiler.finish_exit_slots();

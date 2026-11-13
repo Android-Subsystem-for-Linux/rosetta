@@ -8,7 +8,7 @@ mod x64;
 
 pub(super) use calls::ReturnLabels;
 pub(super) use condition::DeferredCondition;
-pub(super) use native::{ExitTarget, NativeLabels, PendingTransfer};
+pub(super) use native::{ColdExit, ExitTarget, NativeLabels, PendingTransfer};
 pub(super) use range::{BranchLayout, BranchSite};
 pub(super) use x64::AtomicResume;
 

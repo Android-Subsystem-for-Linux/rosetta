@@ -100,6 +100,9 @@ pub struct Compiler {
     active_start: u32,
     sp_faults: Vec<(DynamicLabel, u64, u8)>,
     x64_faults: Vec<(DynamicLabel, u64, u8, ExitKind, u32)>,
+    /// 出口的查表与未命中路径，放到产物末尾：入口标签、出口内的恢复点、目标、
+    /// 待提交的转移、出口类型与长度。
+    cold_exits: Vec<control::ColdExit>,
     branch_sites: Vec<control::BranchSite>,
     branch_layout: control::BranchLayout,
     aliases: aliases::Aliases,
