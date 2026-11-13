@@ -431,6 +431,14 @@ impl Compiler {
                 });
             }
             self.address(address, shadow)?;
+        } else if register_form && plain {
+            // x16 只合成 guest 有效地址，窗口基址由寄存器偏移 `[X27, X16]` 加上。
+            let base = self.memory_base(address.base, instruction, access)?;
+            self.address(address, base)?;
+            return Ok(MemoryOperand {
+                original_base: false,
+                ..MemoryOperand::direct(0x3820_6800 | (16 << 16) | (27 << 5))
+            });
         } else {
             let base = self.memory_base(address.base, instruction, access)?;
             self.host_address(address, base)?;
