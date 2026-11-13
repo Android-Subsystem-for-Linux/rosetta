@@ -345,10 +345,7 @@ impl Compiler {
             dynasm!(self.code; .arch aarch64; b =>label);
         }
         let (dead_flags, fused_flags) = if self.isa == Isa::X64 {
-            (
-                Self::x64_flags_dead(instructions),
-                Self::x64_flags_fused(instructions),
-            )
+            Self::x64_flag_plan(instructions)
         } else {
             (Vec::new(), Vec::new())
         };

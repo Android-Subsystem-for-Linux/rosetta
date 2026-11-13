@@ -13,6 +13,8 @@ use super::Compiler;
 use crate::ir::*;
 use std::collections::HashMap;
 
+type Index = HashMap<u64, usize, foldhash::fast::FixedState>;
+
 const CF: u8 = 1 << 0;
 const PF: u8 = 1 << 1;
 const AF: u8 = 1 << 2;
@@ -61,30 +63,84 @@ impl Effect {
     }
 }
 
-impl Compiler {
-    pub(super) fn x64_flags_dead(instructions: &[Instruction]) -> Vec<bool> {
-        let index: HashMap<u64, usize> = instructions
+/// 区域内的控制流：每条指令至多两个后继（外层 `None` 表示没有这条边，内层 `None` 是
+/// 离开本次编译区域的边）。各次不动点迭代共用一份，不在每次迭代里按 PC 查表。
+struct Flow {
+    index: Index,
+    successors: Vec<[Option<Option<usize>>; 2]>,
+}
+
+impl Flow {
+    fn new(instructions: &[Instruction]) -> Self {
+        let index: Index = instructions
             .iter()
             .enumerate()
             .map(|(position, instruction)| (instruction.pc, position))
             .collect();
+        let successors = instructions
+            .iter()
+            .map(|instruction| {
+                let edge = |pc: u64| Some(index.get(&pc).copied());
+                match instruction.operation {
+                    Operation::Exit {
+                        kind: ExitKind::Jump,
+                        target: Value::Immediate(target),
+                        condition,
+                    } => [
+                        edge(target),
+                        condition.and_then(|_| edge(instruction.next_pc())),
+                    ],
+                    _ => [edge(instruction.next_pc()), None],
+                }
+            })
+            .collect();
+        Self { index, successors }
+    }
+
+    /// 后继指令入口的活跃集合；离开本次编译区域的边读取 `exit`。
+    fn live_out(&self, position: usize, live_in: &[u8], exit: u8) -> u8 {
+        self.successors[position]
+            .iter()
+            .flatten()
+            .fold(0, |live, next| {
+                live | next.map_or(exit, |next| live_in[next])
+            })
+    }
+}
+
+impl Compiler {
+    /// 返回（标志在被读取前必然被覆盖的写入，只经 NZCV 衔接的生产者）。
+    pub(super) fn x64_flag_plan(instructions: &[Instruction]) -> (Vec<bool>, Vec<bool>) {
+        let flow = Flow::new(instructions);
         // 出口（RET、间接 JMP、CALL 与离开区域的边）读取全部标志。第二遍只算区域内
         // 真实读取者，用于 RSP 立即数加减：同 Box64，出口只需要“待定”状态时不提交。
-        let exits = Self::x64_live_in(instructions, &index, ALL);
-        let readers = Self::x64_live_in(instructions, &index, 0);
+        let exits = Self::x64_live_in(instructions, &flow, ALL);
+        let readers = Self::x64_live_in(instructions, &flow, 0);
+        (
+            Self::x64_flags_dead(instructions, &flow, &exits, &readers),
+            Self::x64_flags_fused(instructions, &flow, &exits),
+        )
+    }
+
+    fn x64_flags_dead(
+        instructions: &[Instruction],
+        flow: &Flow,
+        exits: &[u8],
+        readers: &[u8],
+    ) -> Vec<bool> {
         instructions
             .iter()
             .enumerate()
             .map(|(position, instruction)| {
                 let (live, exit) = if Self::x64_stack_adjust(&instruction.operation) {
-                    (&readers, 0)
+                    (readers, 0)
                 } else {
-                    (&exits, ALL)
+                    (exits, ALL)
                 };
                 let effect = Self::x64_position_effect(instructions, position, exit);
                 effect.writes != 0
                     && effect.reads == 0
-                    && (effect.writes & Self::x64_live_out(instruction, &index, live, exit)) == 0
+                    && (effect.writes & flow.live_out(position, live, exit)) == 0
                     && Self::x64_dead_emittable(&instruction.operation)
             })
             .collect()
@@ -95,13 +151,8 @@ impl Compiler {
     /// 只设置 NZCV，不写延迟记录（同 Box64 的原生标志）。消费者提交前被打断时，比较
     /// 从原指令重做，带目的的生产者由结果重建记录。PF 需要结果，JP/JNP 与
     /// CMOVP/CMOVNP 不融合。
-    pub(super) fn x64_flags_fused(instructions: &[Instruction]) -> Vec<bool> {
-        let index: HashMap<u64, usize> = instructions
-            .iter()
-            .enumerate()
-            .map(|(position, instruction)| (instruction.pc, position))
-            .collect();
-        let live = Self::x64_live_in(instructions, &index, ALL);
+    fn x64_flags_fused(instructions: &[Instruction], flow: &Flow, live: &[u8]) -> Vec<bool> {
+        let index = &flow.index;
         (0..instructions.len())
             .map(|position| {
                 let instruction = &instructions[position];
@@ -130,7 +181,7 @@ impl Compiler {
                     && (Self::x64_nzcv_compare(&instruction.operation)
                         || Self::x64_nzcv_producer(&instruction.operation))
                     && next.pc == instruction.next_pc()
-                    && Self::x64_live_out(next, &index, &live, ALL) == 0
+                    && flow.live_out(position + 1, live, ALL) == 0
             })
             .collect()
     }
@@ -184,7 +235,7 @@ impl Compiler {
         }
     }
 
-    fn x64_live_in(instructions: &[Instruction], index: &HashMap<u64, usize>, exit: u8) -> Vec<u8> {
+    fn x64_live_in(instructions: &[Instruction], flow: &Flow, exit: u8) -> Vec<u8> {
         let effects: Vec<Effect> = (0..instructions.len())
             .map(|position| Self::x64_position_effect(instructions, position, exit))
             .collect();
@@ -193,7 +244,7 @@ impl Compiler {
             let mut changed = false;
             for position in (0..instructions.len()).rev() {
                 let effect = effects[position];
-                let live_out = Self::x64_live_out(&instructions[position], index, &live_in, exit);
+                let live_out = flow.live_out(position, &live_in, exit);
                 let next = (live_out & !effect.kills) | effect.reads;
                 if next != live_in[position] {
                     live_in[position] = next;
@@ -245,35 +296,6 @@ impl Compiler {
                 flags: Flags::X64,
             }
         )
-    }
-
-    /// 后继指令入口的活跃集合；离开本次编译区域的边读取 `exit`。
-    fn x64_live_out(
-        instruction: &Instruction,
-        index: &HashMap<u64, usize>,
-        live_in: &[u8],
-        exit: u8,
-    ) -> u8 {
-        let mut live = 0u8;
-        if let Operation::Exit {
-            kind: ExitKind::Jump,
-            target: Value::Immediate(target),
-            condition,
-        } = instruction.operation
-        {
-            live |= index
-                .get(&target)
-                .map_or(exit, |&position| live_in[position]);
-            if condition.is_some() {
-                live |= index
-                    .get(&instruction.next_pc())
-                    .map_or(exit, |&position| live_in[position]);
-            }
-            return live;
-        }
-        index
-            .get(&instruction.next_pc())
-            .map_or(exit, |&position| live_in[position])
     }
 
     fn x64_flag_effect(operation: &Operation) -> Effect {

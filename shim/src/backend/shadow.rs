@@ -44,7 +44,7 @@ impl Shadows {
     /// `entries` 是前驱之外还能从产物外进入的 guest PC（区域入口、调用续点、
     /// 原子续点）；影子在那里视为未装入。
     pub(super) fn plan(instructions: &[Instruction], entries: &[u64]) -> Self {
-        let index: HashMap<u64, usize> = instructions
+        let index: HashMap<u64, usize, foldhash::fast::FixedState> = instructions
             .iter()
             .enumerate()
             .map(|(position, instruction)| (instruction.pc, position))
@@ -136,7 +136,10 @@ impl Shadows {
     }
 
     /// 区域内的 guest 后继：直接转移的目标与顺序执行的下一条；其余出口离开区域。
-    fn successors(instruction: &Instruction, index: &HashMap<u64, usize>) -> Vec<usize> {
+    fn successors(
+        instruction: &Instruction,
+        index: &HashMap<u64, usize, foldhash::fast::FixedState>,
+    ) -> Vec<usize> {
         let (target, falls_through) = match instruction.operation {
             Operation::Exit {
                 kind: ExitKind::Jump,
