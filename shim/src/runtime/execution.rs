@@ -138,6 +138,8 @@ impl ExecutionThread {
             frame.control = 0;
             frame.pending = 0;
             frame.tables = [0; 2];
+            frame.lookup = [0; 2];
+            frame.lookup_scratch = [0; 2];
             frame.generation = 0;
             frame.bridge_memo = 0;
             frame.gate = 0;

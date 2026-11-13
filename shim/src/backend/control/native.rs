@@ -104,40 +104,9 @@ impl Compiler {
                     cbz x17, =>miss);
             }
             ExitTarget::Constant(_) => dynasm!(self.code; .arch aarch64; b =>miss),
-            ExitTarget::Register(register) => {
-                self.table_root(miss);
-                dynasm!(self.code; .arch aarch64;
-                    lsr x16, X(register), JumpLayout::GUEST_BITS;
-                    cbnz x16, =>miss);
-                self.table_level(
-                    register,
-                    JumpLayout::ROOT_SHIFT,
-                    JumpLayout::ROOT_BITS,
-                    miss,
-                );
-                self.table_level(
-                    register,
-                    JumpLayout::leaf_shift(self.isa),
-                    JumpLayout::leaf_bits(self.isa),
-                    miss,
-                );
-            }
-            ExitTarget::Frame => {
-                self.table_root(miss);
-                // Frame.pc 每级重读：x16/x17 之外没有可用的原生寄存器。
-                self.load64(16, Frame::PC);
-                dynasm!(self.code; .arch aarch64;
-                    lsr x16, x16, JumpLayout::GUEST_BITS;
-                    cbnz x16, =>miss);
-                self.load64(16, Frame::PC);
-                self.table_level(16, JumpLayout::ROOT_SHIFT, JumpLayout::ROOT_BITS, miss);
-                self.load64(16, Frame::PC);
-                self.table_level(
-                    16,
-                    JumpLayout::leaf_shift(self.isa),
-                    JumpLayout::leaf_bits(self.isa),
-                    miss,
-                );
+            ExitTarget::Register(_) | ExitTarget::Frame => {
+                self.cached_exit(target, pending);
+                self.table_exit(target, miss);
             }
         }
         if let Some(pending) = pending {
@@ -146,6 +115,101 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; br x17; =>miss);
         self.finish_transfer(target, pending);
         self.leave_with(kind, length);
+    }
+
+    /// 动态目标先比对本线程查找缓存的一项：命中直接跳转，不中落到其后的查表。
+    fn cached_exit(&mut self, target: ExitTarget, pending: Option<PendingTransfer>) {
+        let walk = self.code.new_dynamic_label();
+        let pc = self.exit_pc(target);
+        self.lookup_slot(pc);
+        dynasm!(self.code; .arch aarch64; ldp x16, x17, [x17]);
+        match target {
+            ExitTarget::Register(register) => dynasm!(self.code; .arch aarch64;
+                eon x16, x16, X(register);
+                cbnz x16, =>walk),
+            _ => {
+                let scratch = Frame::LOOKUP_SCRATCH + 8;
+                dynasm!(self.code; .arch aarch64; str x17, [x28, scratch]);
+                self.load64(17, Frame::PC);
+                dynasm!(self.code; .arch aarch64; eon x16, x16, x17; cbnz x16, =>walk);
+                self.load64(17, scratch);
+            }
+        }
+        let point = self.active_point();
+        if let Some(pending) = pending {
+            self.commit_transfer(target, pending);
+        }
+        dynasm!(self.code; .arch aarch64; br x17; =>walk);
+        self.restore_point(point);
+    }
+
+    /// 两级查表，查到后写回本线程查找缓存；x17 = 入口。
+    fn table_exit(&mut self, target: ExitTarget, miss: DynamicLabel) {
+        let pc = self.exit_pc(target);
+        dynasm!(self.code; .arch aarch64;
+            lsr x16, X(pc), JumpLayout::GUEST_BITS;
+            cbnz x16, =>miss);
+        self.table_root(miss);
+        let pc = self.exit_pc(target);
+        self.table_level(pc, JumpLayout::ROOT_SHIFT, JumpLayout::ROOT_BITS, miss);
+        let pc = self.exit_pc(target);
+        let (shift, bits) = (
+            JumpLayout::leaf_shift(self.isa),
+            JumpLayout::leaf_bits(self.isa),
+        );
+        let (leaf, entry) = (Frame::LOOKUP_SCRATCH, Frame::LOOKUP_SCRATCH + 8);
+        dynasm!(self.code; .arch aarch64;
+            ubfx x16, X(pc), shift, bits;
+            add x17, x17, x16, lsl 3;
+            ldr x16, [x17];
+            cbz x16, =>miss;
+            str x17, [x28, leaf];
+            str x16, [x28, entry]);
+        // 先写入口再写 PC；所属线程按程序序读到的一对总是一致的。
+        let pc = self.exit_pc(target);
+        self.lookup_slot(pc);
+        self.load64(16, entry);
+        dynasm!(self.code; .arch aarch64; str x16, [x17, 8]);
+        let pc = self.exit_pc(target);
+        dynasm!(self.code; .arch aarch64;
+            mvn x16, X(pc);
+            str x16, [x17];
+            dmb ish);
+        // 写回之后重读表项：其间被撤下或替换就清空这一项再回 Rust，见 LookupCache::forget。
+        let done = self.code.new_dynamic_label();
+        self.load64(16, leaf);
+        dynasm!(self.code; .arch aarch64; ldr x16, [x16]);
+        self.load64(17, entry);
+        dynasm!(self.code; .arch aarch64; eor x16, x16, x17; cbz x16, =>done);
+        let pc = self.exit_pc(target);
+        self.lookup_slot(pc);
+        let pc = self.exit_pc(target);
+        let other = 1u64 << shift;
+        dynasm!(self.code; .arch aarch64;
+            eor x16, X(pc), other;
+            mvn x16, x16;
+            str x16, [x17];
+            b =>miss;
+            =>done);
+    }
+
+    /// 出口目标所在的原生寄存器；Frame 目标先读入 x16。
+    fn exit_pc(&mut self, target: ExitTarget) -> u8 {
+        match target {
+            ExitTarget::Register(register) => register,
+            _ => {
+                self.load64(16, Frame::PC);
+                16
+            }
+        }
+    }
+
+    /// x17 = pc 在本线程本 ISA 查找缓存中的项地址；改写 x16（pc 可以就是 x16）。
+    fn lookup_slot(&mut self, pc: u8) {
+        dynasm!(self.code; .arch aarch64;
+            ubfx x16, X(pc), JumpLayout::leaf_shift(self.isa), JumpLayout::LOOKUP_BITS);
+        self.load64(17, Frame::LOOKUP + 8 * Frame::isa_index(self.isa) as u32);
+        dynasm!(self.code; .arch aarch64; add x17, x17, x16, lsl 4);
     }
 
     /// x17 = 本 ISA 的跳转表根；执行未带跳转表（根为 0）时转 miss。

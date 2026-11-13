@@ -1,0 +1,124 @@
+use super::table::Region;
+use crate::{source::Isa, state::JumpLayout};
+use std::{
+    io,
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicU64, Ordering, fence},
+    },
+};
+
+/// 一个执行线程的出口查找缓存，两种 ISA 各 `2^LOOKUP_BITS` 项。每项是取反的
+/// guest PC 与入口：生成码在动态出口先比对这一项，不中才走两级跳转表，查到后由
+/// 本线程写回这一项（对应 QEMU 的 tb_jmp_cache、FEX 的每线程 L1 查找缓存）。热目标
+/// 集中在几十页内，不像跳转表的叶那样按 guest 地址铺开。
+///
+/// 只有所属线程写入口与 PC；其他线程撤销或替换跳转表项后只把 PC 写成空值，
+/// 所属线程读到的一对值只会是自己写的那一对，或 PC 已被清空。撤销与写回的竞态
+/// 见 [`Self::forget`]。
+pub(in crate::runtime) struct LookupCache {
+    region: Region,
+    /// 缓存里的入口属于哪一组跳转表（[`super::JumpTables`] 的 id）；0 表示没有。
+    /// 只由所属线程在入场前改写。
+    tables: AtomicU64,
+}
+
+const ENTRIES: usize = 1 << JumpLayout::LOOKUP_BITS;
+
+/// 全部执行线程的查找缓存。跳转表项撤下或被替换时逐个清空对应项。
+static CACHES: Mutex<Vec<Weak<LookupCache>>> = Mutex::new(Vec::new());
+
+impl LookupCache {
+    fn new() -> io::Result<Self> {
+        let cache = Self {
+            region: Region::new(4 * ENTRIES)?,
+            tables: AtomicU64::new(0),
+        };
+        cache.reset_vacant();
+        Ok(cache)
+    }
+
+    /// 为新执行线程建立并登记一份缓存。
+    pub(in crate::runtime) fn register() -> io::Result<Arc<Self>> {
+        let cache = Arc::new(Self::new()?);
+        let mut caches = CACHES.lock().expect("lookup caches poisoned");
+        caches.retain(|cache| cache.strong_count() != 0);
+        caches.push(Arc::downgrade(&cache));
+        Ok(cache)
+    }
+
+    fn live() -> Vec<Arc<Self>> {
+        CACHES
+            .lock()
+            .expect("lookup caches poisoned")
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect()
+    }
+
+    /// 未写过的页读出 0。取反后为全 1 的 PC 落在最后一项，只有最后一项需要显式写空值。
+    fn reset_vacant(&self) {
+        for isa in [Isa::A64, Isa::X64] {
+            self.pc(isa, ENTRIES - 1).store(
+                JumpLayout::lookup_vacant(isa, ENTRIES - 1),
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    fn pc(&self, isa: Isa, index: usize) -> &AtomicU64 {
+        self.region.entry(2 * (Self::half(isa) * ENTRIES + index))
+    }
+
+    fn half(isa: Isa) -> usize {
+        usize::from(isa == Isa::X64)
+    }
+
+    /// 所属线程入场前调用：缓存里是另一组表的入口时整体清空。返回写入 Frame.lookup 的基址。
+    pub(in crate::runtime) fn bases(&self, tables: u64) -> io::Result<[u64; 2]> {
+        if self.tables.load(Ordering::Relaxed) != tables {
+            self.region.clear()?;
+            self.reset_vacant();
+            self.tables.store(tables, Ordering::Relaxed);
+        }
+        Ok([Isa::A64, Isa::X64].map(|isa| self.base(isa)))
+    }
+
+    fn base(&self, isa: Isa) -> u64 {
+        self.region.base() + (Self::half(isa) * ENTRIES * 16) as u64
+    }
+
+    /// 没有跳转表的执行使用的缓存：生成码只在查表命中后写回，没有表就不会写，
+    /// 全部项保持为空。
+    pub(in crate::runtime) fn empty() -> [u64; 2] {
+        static EMPTY: OnceLock<LookupCache> = OnceLock::new();
+        let cache = EMPTY.get_or_init(|| Self::new().expect("empty lookup cache"));
+        [Isa::A64, Isa::X64].map(|isa| cache.base(isa))
+    }
+
+    /// 跳转表中 pc 的表项已经撤下或换成新入口之后调用，清空每个线程缓存的对应项。
+    /// 生成码写回一项后先 DMB，再重读跳转表项，与写回的入口不同时清空这一项；这里
+    /// 在改写跳转表与清空之间加全屏障。两侧都有屏障，写回方要么重读到新表项，
+    /// 要么写回落在这次清空之前，不会留下指向已撤销产物的项。属于其他表的缓存也
+    /// 一并清空，只多一次未命中。
+    pub(in crate::runtime) fn forget(isa: Isa, pc: u64) {
+        fence(Ordering::SeqCst);
+        let index = JumpLayout::lookup_index(isa, pc);
+        for cache in Self::live() {
+            cache
+                .pc(isa, index)
+                .store(JumpLayout::lookup_vacant(isa, index), Ordering::Relaxed);
+        }
+    }
+
+    /// tables 的代码区回收时调用，它的执行者已经全部排空。
+    pub(in crate::runtime) fn clear(tables: u64) -> io::Result<()> {
+        for cache in Self::live() {
+            if cache.tables.load(Ordering::Relaxed) == tables {
+                cache.region.clear()?;
+                cache.reset_vacant();
+            }
+        }
+        Ok(())
+    }
+}

@@ -109,6 +109,11 @@ pub struct Frame {
     /// 才算完成，生成码只在 DSB 或暂存区满时退场；每次返回 Rust 都会取空。
     pub(crate) ic_count: u64,
     pub(crate) ic_lines: [u64; Frame::IC_LINES],
+    /// 本执行线程两种 ISA 的出口查找缓存（[`JumpLayout::LOOKUP_BITS`]），按
+    /// [`Frame::isa_index`] 索引；入场写入。
+    pub(crate) lookup: [u64; 2],
+    /// 出口查表后填缓存时暂存的表项地址与入口。
+    pub(crate) lookup_scratch: [u64; 2],
 }
 
 impl Frame {
@@ -154,6 +159,8 @@ impl Frame {
             execution: ExecutionCall::default(),
             ic_count: 0,
             ic_lines: [0; Self::IC_LINES],
+            lookup: [0; 2],
+            lookup_scratch: [0; 2],
         }
     }
 
@@ -222,6 +229,8 @@ impl Frame {
     pub const EXECUTION_CALL: u32 = core::mem::offset_of!(Self, execution) as u32;
     pub const IC_COUNT: u32 = core::mem::offset_of!(Self, ic_count) as u32;
     pub const IC_LINES_OFFSET: u32 = core::mem::offset_of!(Self, ic_lines) as u32;
+    pub const LOOKUP: u32 = core::mem::offset_of!(Self, lookup) as u32;
+    pub const LOOKUP_SCRATCH: u32 = core::mem::offset_of!(Self, lookup_scratch) as u32;
     /// 2 的幂：生成码用 TBNZ 检查已满，不改写 guest NZCV。
     pub const IC_LINES: usize = 16;
 }
@@ -229,3 +238,4 @@ impl Frame {
 const _: () = assert!(Frame::IC_LINES.is_power_of_two());
 // 生成码以 LDR/STR 的 12 位缩放立即数直接寻址这些字段。
 const _: () = assert!((Frame::IC_LINES_OFFSET as usize + Frame::IC_LINES * 8) < 4096 * 8);
+const _: () = assert!((Frame::LOOKUP_SCRATCH as usize + 16) < 4096 * 8);

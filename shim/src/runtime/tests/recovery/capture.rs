@@ -90,6 +90,8 @@ fn capture_child() {
         .publish(Arc::clone(&artifact))
         .unwrap();
     let mut state = initial(artifact.source().isa());
+    // 与 Registration::execute 相同的入场契约：没有跳转表时使用空查找缓存。
+    state.lookup = crate::runtime::native::LookupCache::empty();
     let mut memory = super::super::Bytes([0u8; 64]);
     if case >= 18 {
         memory[8..16].copy_from_slice(&LOADED.to_le_bytes());

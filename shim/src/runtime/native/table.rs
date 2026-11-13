@@ -1,3 +1,4 @@
+use super::lookup::LookupCache;
 use crate::{source::Isa, state::JumpLayout};
 use std::{
     io,
@@ -14,6 +15,8 @@ use std::{
 /// 入口地址，产物由 Code 持有到所有执行者经过静止点。
 pub struct JumpTables {
     tables: [JumpTable; 2],
+    /// 进程内唯一：执行线程据此判断手里的查找缓存是否属于这组表。
+    id: u64,
     /// 表项代际：入口被撤下、被另一入口替换或整体清空后换成进程内未用过的新值。
     /// 执行线程备忘的表项（bridge 往返）只在代际未变时沿用，见 `shim_bridge_memo`。
     generation: Generation,
@@ -34,7 +37,7 @@ struct JumpTable {
 }
 
 /// 匿名私有映射上的 u64 数组。只有写入过的页占用内存，未触及的页读出 0。
-struct Region {
+pub(super) struct Region {
     address: NonNull<AtomicU64>,
     entries: usize,
 }
@@ -45,7 +48,7 @@ unsafe impl Send for Region {}
 unsafe impl Sync for Region {}
 
 impl Region {
-    fn new(entries: usize) -> io::Result<Self> {
+    pub(super) fn new(entries: usize) -> io::Result<Self> {
         // SAFETY: 新建匿名私有映射，不覆盖任何已有地址。
         let address = unsafe {
             libc::mmap(
@@ -66,7 +69,7 @@ impl Region {
         })
     }
 
-    fn entry(&self, index: usize) -> &AtomicU64 {
+    pub(super) fn entry(&self, index: usize) -> &AtomicU64 {
         assert!(
             index < self.entries,
             "jump table index {index:#x} out of range"
@@ -75,12 +78,12 @@ impl Region {
         unsafe { &*self.address.as_ptr().add(index) }
     }
 
-    fn base(&self) -> u64 {
+    pub(super) fn base(&self) -> u64 {
         self.address.as_ptr() as u64
     }
 
     /// 匿名私有页丢弃后按需重新清零。
-    fn clear(&self) -> io::Result<()> {
+    pub(super) fn clear(&self) -> io::Result<()> {
         // SAFETY: 范围正是本 Region 的映射；调用方已排空全部读者。
         if unsafe {
             libc::madvise(
@@ -109,6 +112,7 @@ impl JumpTables {
     pub fn new() -> io::Result<Self> {
         Ok(Self {
             tables: [JumpTable::new(Isa::A64)?, JumpTable::new(Isa::X64)?],
+            id: Self::fresh(),
             generation: Generation(AtomicU64::new(Self::fresh())),
         })
     }
@@ -131,6 +135,10 @@ impl JumpTables {
         &self.tables[usize::from(isa == Isa::X64)]
     }
 
+    pub(in crate::runtime) fn id(&self) -> u64 {
+        self.id
+    }
+
     /// 写入 Frame.table 的根地址。
     pub(in crate::runtime) fn root(&self, isa: Isa) -> u64 {
         self.table(isa).root.base()
@@ -140,6 +148,7 @@ impl JumpTables {
     pub(in crate::runtime) fn insert(&self, isa: Isa, pc: u64, entry: u64) -> io::Result<()> {
         let previous = self.table(isa).insert(pc, entry)?;
         if previous != 0 && previous != entry {
+            LookupCache::forget(isa, pc);
             self.renew();
         }
         Ok(())
@@ -149,6 +158,7 @@ impl JumpTables {
     pub(in crate::runtime) fn remove(&self, isa: Isa, pc: u64, entry: u64) -> bool {
         let removed = self.table(isa).remove(pc, entry);
         if removed {
+            LookupCache::forget(isa, pc);
             self.renew();
         }
         removed
@@ -191,6 +201,7 @@ impl JumpTables {
                 leaf.clear()?;
             }
         }
+        LookupCache::clear(self.id)?;
         self.renew();
         Ok(())
     }

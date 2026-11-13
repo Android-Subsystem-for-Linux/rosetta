@@ -43,6 +43,33 @@ impl JumpLayout {
         }
     }
 
+    /// 每线程出口查找缓存的项数位宽。每项 16 字节：取反的 guest PC、入口。
+    pub const LOOKUP_BITS: u32 = 14;
+
+    /// guest PC 在查找缓存中的项号。
+    #[cfg_attr(
+        not(all(
+            target_arch = "aarch64",
+            any(target_os = "android", target_os = "linux")
+        )),
+        expect(dead_code, reason = "the jump tables live in the native runtime")
+    )]
+    pub const fn lookup_index(isa: Isa, pc: u64) -> usize {
+        ((pc >> Self::leaf_shift(isa)) & ((1 << Self::LOOKUP_BITS) - 1)) as usize
+    }
+
+    /// 第 index 项的空值：取反后的 PC 落在另一项，任何 PC 都不会在这一项命中。
+    #[cfg_attr(
+        not(all(
+            target_arch = "aarch64",
+            any(target_os = "android", target_os = "linux")
+        )),
+        expect(dead_code, reason = "the jump tables live in the native runtime")
+    )]
+    pub const fn lookup_vacant(isa: Isa, index: usize) -> u64 {
+        !(((index ^ 1) as u64) << Self::leaf_shift(isa))
+    }
+
     pub const fn leaf_bits(isa: Isa) -> u32 {
         Self::ROOT_SHIFT - Self::leaf_shift(isa)
     }

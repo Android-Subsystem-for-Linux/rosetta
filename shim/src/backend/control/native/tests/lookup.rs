@@ -7,9 +7,15 @@ fn lookup(code: &Artifact) -> std::ops::Range<u32> {
         .step_by(4)
         .find(|&offset| lookup_start(word(code, offset)))
         .unwrap();
-    let end = (start..code.code().len() as u32)
+    // 命中缓存与查表命中各有一条 BR x17；未命中路径从写 Frame.exit 开始。
+    let exit = 0xf900_0000 | ((Frame::EXIT / 8) << 10) | (28 << 5) | 17;
+    let stop = (start..code.code().len() as u32)
         .step_by(4)
-        .find(|&offset| word(code, offset) == 0xd61f_0220)
+        .find(|&offset| word(code, offset) == exit)
+        .unwrap();
+    let end = (start..stop)
+        .step_by(4)
+        .rfind(|&offset| word(code, offset) == 0xd61f_0220)
         .unwrap();
     start..end + 4
 }

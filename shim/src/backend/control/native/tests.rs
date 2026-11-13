@@ -43,9 +43,12 @@ fn ldr(register: u32, base: u32, offset: u32) -> u32 {
     0xf940_0000 | ((offset / 8) << 10) | (base << 5) | register
 }
 
-/// 出口查表的首字：常数目标读出口槽 `LDR x17, slot`，其余读表根。
+/// 出口查表的首字：常数目标读出口槽 `LDR x17, slot`，寄存器目标先取查找缓存项号，
+/// Frame 目标先读 Frame.pc。
 fn lookup_start(word: u32) -> bool {
-    word == ldr(17, 28, Frame::TABLES) || word & 0xff00_001f == 0x5800_0011
+    word & 0xff00_001f == 0x5800_0011
+        || matches!(word & 0xffff_fc1f, 0xd342_3c10 | 0xd340_3410)
+        || word == ldr(16, 28, Frame::PC)
 }
 
 fn native(saved: &Frame, flags: u64) -> NativeState {

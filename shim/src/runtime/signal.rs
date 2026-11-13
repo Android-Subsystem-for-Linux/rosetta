@@ -87,6 +87,8 @@ pub struct Registration {
     atomic: super::atomic_sync::AtomicSlot,
     /// 本线程的 bridge 备忘，经 Frame.bridge_memo 交给生成码。
     memo: Box<UnsafeCell<super::native::BridgeMemo>>,
+    /// 本线程的出口查找缓存，经 Frame.lookup 交给生成码。
+    lookup: std::sync::Arc<super::native::LookupCache>,
     _owner: PhantomData<Rc<()>>,
 }
 
@@ -116,6 +118,9 @@ impl Registration {
             Err(error) => return Err(io::Error::from_raw_os_error(error)),
         }
         let atomic = super::atomic_sync::AtomicSlot::acquire()?;
+        let lookup = super::native::LookupCache::register()?;
+        // 没有跳转表的入场使用共享的空缓存；在这里建立，入场路径只读已初始化的值。
+        super::native::LookupCache::empty();
         // handler 只读本线程 TLS，没有跨线程读者或回收期，不需要永久链表。
         // 裸指针发布前即交出 Box 的活期借用；整个 TLS 活期不再经过 Box
         // Deref/可变借用，detach 成功后才还原 Box 并释放。
@@ -141,6 +146,7 @@ impl Registration {
             previous_blocked: None,
             atomic,
             memo: super::native::BridgeMemo::new(),
+            lookup,
             _owner: PhantomData,
         })
     }

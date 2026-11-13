@@ -30,6 +30,10 @@ impl Registration {
             return Err(io::Error::from_raw_os_error(error));
         }
         self.prepare_atomic_process()?;
+        frame.lookup = match tables {
+            Some(tables) => self.lookup.bases(tables.id())?,
+            None => super::super::native::LookupCache::empty(),
+        };
         let slot = self.slot();
         if !exclusive {
             self.atomic.enter()?;
