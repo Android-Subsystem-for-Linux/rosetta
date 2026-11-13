@@ -227,7 +227,7 @@ impl Compiler {
                 destination,
                 source,
                 width,
-            } => self.move_value(destination, source, width)?,
+            } => self.move_value(instruction, destination, source, width)?,
             Operation::Extend {
                 destination,
                 source,

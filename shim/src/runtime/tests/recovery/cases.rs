@@ -87,6 +87,8 @@ pub(super) fn source(case: usize) -> Source {
             .flat_map(u32::to_le_bytes)
             .collect(),
         ),
+        // ADRP x1,+5 页：MOVZ/MOVK 直接写 x1。
+        29 => (Isa::A64, 0xb000_0021u32.to_le_bytes().to_vec()),
         _ => panic!("case"),
     };
     Source::new(isa, BASE, bytes).unwrap()

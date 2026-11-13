@@ -2,7 +2,8 @@
 
 use super::{CompileError, Compiler};
 use crate::{
-    ir::{Register, Value, Width},
+    ir::{Instruction, Register, Value, Width},
+    recovery::{Binding, Layout, Location, Pc},
     source::Isa,
     state::Frame,
 };
@@ -140,24 +141,58 @@ impl Compiler {
         })
     }
 
-    /// 一条指令可装入的立即数直接写目的；多条的常数序列中途被打断时目的只改了
-    /// 一半，仍先在 X16 装好再整体写入。
+    /// 常数与 guest PC 常数直接写进目的的硬件寄存器。一条指令装不下时，先登记一个
+    /// “本条已完成、目的为该常数”的恢复点：序列中途被打断时目的只改了一半，恢复直接
+    /// 采用常数值并前进到下一条（与区域内 BL 写 LR 的做法相同）。
     pub(super) fn move_value(
         &mut self,
+        instruction: &Instruction,
         destination: Register,
         source: Value,
         width: Width,
     ) -> Result<(), CompileError> {
-        if let Value::Immediate(value) = source
-            && matches!(width, Width::Word | Width::Double)
+        if matches!(width, Width::Word | Width::Double)
             && let Some(index) = self.hardware_register(destination)
-            && let [Some(word), None, ..] = Self::constant_words(index, value & width.mask())
         {
-            self.code.push_u32(word);
-            return Ok(());
+            match source {
+                Value::Immediate(value) => {
+                    let value = value & width.mask();
+                    if let [Some(word), None, ..] = Self::constant_words(index, value) {
+                        self.code.push_u32(word);
+                        return Ok(());
+                    }
+                    self.commit_constant(instruction, destination, Location::Constant(value));
+                    self.constant(index, value);
+                    self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                    return Ok(());
+                }
+                Value::GuestPc(value) if width == Width::Double => {
+                    self.commit_constant(instruction, destination, Location::GuestPc(value));
+                    self.guest_constant(index, value);
+                    self.checkpoint(Pc::Guest(instruction.next_pc()), 0, false);
+                    return Ok(());
+                }
+                _ => {}
+            }
         }
         let source = self.read(source, 16)?;
         self.write(destination, source, width)
+    }
+
+    fn commit_constant(
+        &mut self,
+        instruction: &Instruction,
+        destination: Register,
+        value: Location,
+    ) {
+        let layout = self.layout(Layout {
+            bindings: vec![Binding {
+                register: destination,
+                location: value,
+            }],
+            ..Layout::default()
+        });
+        self.checkpoint(Pc::Guest(instruction.next_pc()), layout, false);
     }
 
     pub(super) fn write(
