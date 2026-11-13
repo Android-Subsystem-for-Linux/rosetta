@@ -226,8 +226,10 @@ fn every_reachable_locked_carry_word_commits_once_with_old_cf() {
                                 assert_eq!(fault.signal(), libc::SIGTRAP);
                                 let committed = state.pc == after.pc;
                                 assert_eq!(
-                                    &state,
-                                    if committed { &after } else { &before },
+                                    architectural(state.clone()),
+                                    architectural(
+                                        (if committed { &after } else { &before }).clone()
+                                    ),
                                     "lse={lse} {kind:?} unaligned={unaligned} cf={carry} offset={offset}"
                                 );
                                 assert_eq!(
@@ -367,8 +369,8 @@ fn repeated_generic_capture_traps_keep_flags_and_retry_states_valid() {
                     assert_eq!(fault.signal(), libc::SIGTRAP, "{details}");
                     let committed = state.pc == after.pc;
                     assert_eq!(
-                        &state,
-                        if committed { &after } else { &before },
+                        architectural(state.clone()),
+                        architectural((if committed { &after } else { &before }).clone()),
                         "{details}"
                     );
                     assert_eq!(

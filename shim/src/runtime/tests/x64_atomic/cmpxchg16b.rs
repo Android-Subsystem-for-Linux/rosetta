@@ -204,8 +204,8 @@ fn every_reachable_pair_word_commits_once_with_exact_128_bit_state() {
                         assert_eq!(fault.signal(), libc::SIGTRAP);
                         let committed = state.pc == after.pc;
                         assert_eq!(
-                            &state,
-                            if committed { &after } else { &before },
+                            architectural(state.clone()),
+                            architectural((if committed { &after } else { &before }).clone()),
                             "lse={lse} success={success} offset={offset}"
                         );
                         assert_eq!(

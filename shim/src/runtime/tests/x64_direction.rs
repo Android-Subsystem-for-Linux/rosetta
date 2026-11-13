@@ -106,7 +106,11 @@ fn every_reachable_direction_word_restores_old_or_new_flags() {
                         before.clone()
                     };
                     expected.exit = state.exit;
-                    assert_eq!(state, expected, "set={set} offset={offset}");
+                    assert_eq!(
+                        architectural(state.clone()),
+                        architectural(expected.clone()),
+                        "set={set} offset={offset}"
+                    );
                 }
                 Stop::Boundary(ExitKind::Fallthrough) => {}
                 other => panic!("set={set} offset={offset}: {other:?}"),

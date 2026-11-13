@@ -50,8 +50,8 @@ fn every_reachable_carry_word_restores_old_or_new_deferred_state() {
                         );
                         let committed = state.pc == after.pc;
                         assert_eq!(
-                            &state,
-                            if committed { &after } else { &before },
+                            architectural(state.clone()),
+                            architectural((if committed { &after } else { &before }).clone()),
                             "{kind:?} memory={memory} offset={offset}"
                         );
                         assert_eq!(

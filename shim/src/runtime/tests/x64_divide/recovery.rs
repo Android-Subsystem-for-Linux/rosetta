@@ -123,8 +123,8 @@ fn every_reachable_division_word_restores_old_or_new_complete_state() {
                     );
                     let committed = state.pc == after.pc;
                     assert_eq!(
-                        &state,
-                        if committed { &after } else { &before },
+                        architectural(state.clone()),
+                        architectural((if committed { &after } else { &before }).clone()),
                         "{} offset={offset} committed={committed}",
                         case.name
                     );

@@ -58,7 +58,11 @@ fn every_reachable_string_word_restores_old_or_new_state() {
                             expected.exit = state.exit;
                             expected
                         };
-                        assert_eq!(state, expected, "{kind:?} width={width} offset={offset}");
+                        assert_eq!(
+                            architectural(state.clone()),
+                            architectural(expected.clone()),
+                            "{kind:?} width={width} offset={offset}"
+                        );
                         assert_eq!(
                             &fixture.bytes(),
                             if committed {

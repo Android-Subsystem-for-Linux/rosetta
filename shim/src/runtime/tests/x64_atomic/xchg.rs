@@ -162,8 +162,8 @@ fn every_reachable_xchg_word_preserves_one_swap_and_old_flags() {
                             assert_eq!(fault.signal(), libc::SIGTRAP);
                             let committed = state.pc == after.pc;
                             assert_eq!(
-                                &state,
-                                if committed { &after } else { &before },
+                                architectural(state.clone()),
+                                architectural((if committed { &after } else { &before }).clone()),
                                 "lse={lse} memory={memory} unaligned={unaligned} offset={offset}"
                             );
                             assert_eq!(

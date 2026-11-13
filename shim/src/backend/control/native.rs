@@ -9,7 +9,6 @@ use crate::{
     backend::{CompileError, Compiler, ExitSlot},
     ir::ExitKind,
     recovery::Pc,
-    source::Isa,
     state::{Frame, JumpLayout},
 };
 use dynasm::dynasm;
@@ -97,14 +96,6 @@ impl Compiler {
             self.finish_transfer(target, pending);
             self.leave_with(kind, length);
             return;
-        }
-        if self.isa == Isa::X64 && self.x64_deferred_dirty {
-            // 目标产物从入口起认为 Frame.deferred 与 x19–x22 相同。
-            let offset = Frame::DEFERRED as i32;
-            dynasm!(self.code; .arch aarch64;
-                stp x19, x20, [x28, offset];
-                stp x21, x22, [x28, offset + 16]
-            );
         }
         let miss = self.code.new_dynamic_label();
         match target {

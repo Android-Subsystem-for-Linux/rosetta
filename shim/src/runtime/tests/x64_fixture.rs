@@ -123,12 +123,6 @@ impl Fixture {
         bytes: &[u8],
         prepare: impl Fn(&mut Self, &mut Frame),
     ) -> usize {
-        fn architectural(mut state: Frame) -> Frame {
-            state.materialize_flags().unwrap();
-            state.exit = 0;
-            state.window_base = 0;
-            state
-        }
         fn run(fixture: &mut Fixture, pc: u64, bytes: &[u8], state: &mut Frame) -> Stop {
             let code = fixture.code(pc, bytes);
             fixture.execute(&code, state)

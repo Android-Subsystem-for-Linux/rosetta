@@ -257,7 +257,7 @@ impl Compiler {
             known_plain_rotate: false,
             known_shift: None,
             known_preserved_carry: false,
-            x64_deferred_dirty: false,
+            x64_deferred_dirty: true,
             x64_flags_dead: false,
             deferred_conditions: Vec::new(),
             minmax_nans: Vec::new(),

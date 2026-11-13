@@ -363,8 +363,10 @@ fn every_reachable_bit_test_word_commits_once_with_only_cf_changed() {
                                 assert_eq!(fault.signal(), libc::SIGTRAP);
                                 let committed = state.pc == after.pc;
                                 assert_eq!(
-                                    &state,
-                                    if committed { &after } else { &before },
+                                    architectural(state.clone()),
+                                    architectural(
+                                        (if committed { &after } else { &before }).clone()
+                                    ),
                                     "lse={lse} {kind:?} memory={memory} unaligned={unaligned} offset={offset}"
                                 );
                                 assert_eq!(

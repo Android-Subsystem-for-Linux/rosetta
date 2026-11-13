@@ -65,14 +65,6 @@ fn initial(fixture: &mut Fixture, case: &Case) -> (Frame, Vec<u8>) {
     (state, memory)
 }
 
-/// 只保留架构状态：物化 RFLAGS，忽略出口描述和每个夹具不同的窗口基址。
-fn architectural(mut state: Frame) -> Frame {
-    state.materialize_flags().unwrap();
-    state.exit = 0;
-    state.window_base = 0;
-    state
-}
-
 /// REP 已完成若干次迭代、在下一次之前被打断：从本指令前的边界只执行这些次数，
 /// 再还原剩余计数与 PC。每个线程只能登记一个执行者，因此复用调用方的夹具。
 fn iteration(

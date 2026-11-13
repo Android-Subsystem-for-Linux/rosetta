@@ -85,7 +85,7 @@ pub struct Compiler {
     known_shift: Option<Width>,
     /// 当前直线前驱是 INC/DEC；其记录在 x22 bit 6 保存沿用的 CF。
     known_preserved_carry: bool,
-    /// x64 的 x19–x22 记录可能已不同于 Frame.deferred；入场时两者相同。
+    /// x64 的 x19–x22 记录可能已不同于 Frame.deferred；产物入口与合流处为真。
     x64_deferred_dirty: bool,
     /// 当前指令的标志写入在被读取前就会被覆盖：直接写目的，不维护延迟记录。
     x64_flags_dead: bool,

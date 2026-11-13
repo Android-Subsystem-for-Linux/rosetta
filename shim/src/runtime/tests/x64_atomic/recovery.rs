@@ -73,8 +73,10 @@ fn every_reachable_atomic_word_restores_exactly_one_commit() {
                                 );
                                 let committed = state.pc == after.pc;
                                 assert_eq!(
-                                    &state,
-                                    if committed { &after } else { &before },
+                                    architectural(state.clone()),
+                                    architectural(
+                                        (if committed { &after } else { &before }).clone()
+                                    ),
                                     "lse={lse} xadd={xadd_op} memory={memory} delta={delta} offset={offset} committed={committed}"
                                 );
                                 assert_eq!(

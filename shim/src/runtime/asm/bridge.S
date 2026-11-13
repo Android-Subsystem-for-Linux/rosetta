@@ -256,9 +256,6 @@ stp x25, x17, [x24, #\offset]
 .endr
 4:
 str xzr, [x28, #{stack_record}]
-// 与 gate 离场相同，x64 目标产物入场时 Frame.deferred 等于 x19–x22。
-stp x19, x20, [x28, #{deferred}]
-stp x21, x22, [x28, #{deferred}+16]
 mov x23, #1
 str x23, [x28, #{isa}]
 ldr x23, [x28, #{host_sp}]

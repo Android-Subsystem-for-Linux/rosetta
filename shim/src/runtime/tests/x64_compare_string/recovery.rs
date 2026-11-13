@@ -56,7 +56,11 @@ fn every_reachable_compare_string_word_restores_old_or_new_state() {
                             before.clone()
                         };
                         expected.exit = state.exit;
-                        assert_eq!(state, expected, "{kind:?} width={width} offset={offset}");
+                        assert_eq!(
+                            architectural(state.clone()),
+                            architectural(expected.clone()),
+                            "{kind:?} width={width} offset={offset}"
+                        );
                         assert_eq!(fixture.bytes(), model.memory);
                     }
                     Stop::Boundary(ExitKind::Fallthrough) => {}

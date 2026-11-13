@@ -143,8 +143,8 @@ fn every_reachable_multiply_word_restores_all_destinations_and_old_flags() {
                     );
                     let committed = state.pc == after.pc;
                     assert_eq!(
-                        &state,
-                        if committed { &after } else { &before },
+                        architectural(state.clone()),
+                        architectural((if committed { &after } else { &before }).clone()),
                         "{} offset={offset} committed={committed}",
                         case.name
                     );

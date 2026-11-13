@@ -118,7 +118,11 @@ pub(super) fn check(
     let mut expected = if committed { after } else { before }.clone();
     assert!(state.exit == expected.exit || state.exit == ExitKind::Fallthrough.encode(0));
     expected.exit = state.exit;
-    assert_eq!(state, &expected, "{details}");
+    assert_eq!(
+        architectural(state.clone()),
+        architectural(expected.clone()),
+        "{details}"
+    );
     assert_eq!(&fixture.bytes(), memory, "{details}");
     committed
 }

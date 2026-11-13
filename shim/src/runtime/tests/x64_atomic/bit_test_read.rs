@@ -115,12 +115,15 @@ fn every_reachable_read_word_preserves_one_complete_cf_commit() {
                 Stop::Fault(fault) => {
                     assert_eq!(fault.signal(), libc::SIGTRAP);
                     assert_eq!(
-                        &state,
-                        if state.pc == after.pc {
-                            &after
-                        } else {
-                            &before
-                        },
+                        architectural(state.clone()),
+                        architectural(
+                            (if state.pc == after.pc {
+                                &after
+                            } else {
+                                &before
+                            })
+                            .clone()
+                        ),
                         "memory={memory} offset={offset}"
                     );
                     assert_eq!(fixture.bytes(), original_memory);

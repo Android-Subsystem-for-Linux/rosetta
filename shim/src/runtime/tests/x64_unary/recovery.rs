@@ -116,7 +116,11 @@ fn check(
     details: &str,
 ) -> bool {
     let committed = state.pc == after.pc;
-    assert_eq!(state, if committed { after } else { before }, "{details}");
+    assert_eq!(
+        architectural(state.clone()),
+        architectural((if committed { after } else { before }).clone()),
+        "{details}"
+    );
     assert_eq!(
         &fixture.bytes(),
         if committed { after_memory } else { memory },

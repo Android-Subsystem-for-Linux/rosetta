@@ -122,6 +122,15 @@ impl<const N: usize> std::ops::DerefMut for Bytes<N> {
     }
 }
 
+/// 只保留架构状态：物化 RFLAGS（延迟记录与 Frame.flags 是同一 RFLAGS 的两种表示），
+/// 忽略出口描述和每个夹具不同的窗口基址。
+fn architectural(mut state: Frame) -> Frame {
+    state.materialize_flags().unwrap();
+    state.exit = 0;
+    state.window_base = 0;
+    state
+}
+
 fn target() -> crate::target::Target {
     let features = crate::target::A64Features::new(false, false);
     crate::target::Target::new(features, features)

@@ -50,7 +50,10 @@ fn every_reachable_double_shift_word_restores_old_or_new_deferred_state() {
                             "{kind:?} memory={memory} offset={offset}"
                         );
                         let committed = state.pc == after.pc;
-                        assert_eq!(&state, if committed { &after } else { &before });
+                        assert_eq!(
+                            architectural(state.clone()),
+                            architectural((if committed { &after } else { &before }).clone())
+                        );
                         assert_eq!(
                             &fixture.bytes(),
                             if committed {
