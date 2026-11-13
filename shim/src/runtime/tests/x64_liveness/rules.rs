@@ -160,6 +160,75 @@ fn narrow_test_immediates_take_sign_and_zero_from_the_tested_width() {
 }
 
 #[test]
+fn consecutive_jcc_on_one_compare_read_the_same_flags() {
+    // cmp eax,ebx; jg GT; jge GE; mov ecx,1; jmp END; GE: mov ecx,2; jmp END;
+    // GT: mov ecx,3; END: add rsi,rdi。far 时 jg 跳出区域，走出口。
+    let program = |far: bool| {
+        vec![
+            0x39,
+            0xd8,
+            0x7f,
+            if far { 0x40 } else { 0x10 },
+            0x7d,
+            0x07,
+            0xb9,
+            1,
+            0,
+            0,
+            0,
+            0xeb,
+            0x0c,
+            0xb9,
+            2,
+            0,
+            0,
+            0,
+            0xeb,
+            0x05,
+            0xb9,
+            3,
+            0,
+            0,
+            0,
+            0x48,
+            0x01,
+            0xfe,
+        ]
+    };
+    for far in [false, true] {
+        let bytes = program(far);
+        for (eax, ebx, ecx) in [
+            (5, 3, 3),
+            (3, 3, 2),
+            (2, 3, 1),
+            (0xffff_ffff, 1, 1),
+            (1, 0xffff_ffff, 3),
+        ] {
+            // 入口 RFLAGS 与比较结果相反：从旧记录求值会走错分支。
+            let entry = if ecx == 1 { 0x200 } else { ENTRY | 0x800 };
+            let prepare = |state: &mut Frame| {
+                state.gpr[0] = eax;
+                state.gpr[3] = ebx;
+                state.gpr[1] = 0;
+                state.flags = entry;
+            };
+            every_word_resumes(&bytes, prepare);
+            let mut fixture = Fixture::new(CAPACITY);
+            let mut state = fixture.state(PC, STACK);
+            prepare(&mut state);
+            let stop = run(&mut fixture, PC, &bytes, &mut state);
+            if far && ecx == 3 {
+                assert_eq!(stop, Stop::Boundary(ExitKind::Jump));
+                assert_eq!((state.pc, state.gpr[1]), (PC + 0x44, 0));
+            } else {
+                assert_eq!(stop, Stop::Boundary(ExitKind::Fallthrough));
+                assert_eq!(state.gpr[1], ecx, "eax={eax:#x} ebx={ebx:#x} far={far}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_dead_writer_before_a_faulting_load_reports_older_flags_and_resumes_exactly() {
     let bytes = [
         0x48, 0x01, 0xd8, // add rax,rbx
