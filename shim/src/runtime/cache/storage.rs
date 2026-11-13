@@ -186,32 +186,36 @@ impl Storage {
         let transaction = self.writer()?;
         #[cfg(test)]
         Self::crash("started");
+        // 写入、用量与淘汰语句每次发布都执行；缓存预编译结果，不重复解析语句和触发器。
         transaction
-            .execute(
+            .prepare_cached(
                 "INSERT INTO packages(group_key,content_key,payload,bytes,touched) VALUES(?1,?2,?3,?4,?5)
                  ON CONFLICT(group_key,content_key) DO UPDATE SET
                  payload=excluded.payload,bytes=excluded.bytes,touched=excluded.touched",
-                params![group, key, payload, payload.len() as i64, Self::now()],
             )
+            .and_then(|mut statement| {
+                statement.execute(params![group, key, payload, payload.len() as i64, Self::now()])
+            })
             .map_err(Self::error)?;
         #[cfg(test)]
         Self::crash("written");
         loop {
             let (bytes, packages): (i64, i64) = transaction
-                .query_row("SELECT bytes, packages FROM usage WHERE id=1", [], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
+                .prepare_cached("SELECT bytes, packages FROM usage WHERE id=1")
+                .and_then(|mut statement| {
+                    statement.query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
                 })
                 .map_err(Self::error)?;
             if bytes <= max_bytes && packages <= max_packages {
                 break;
             }
             let removed = transaction
-                .execute(
+                .prepare_cached(
                     "DELETE FROM packages WHERE id IN (
                     SELECT id FROM packages WHERE NOT (group_key=?1 AND content_key=?2)
                     ORDER BY touched,id LIMIT 1)",
-                    params![group, key],
                 )
+                .and_then(|mut statement| statement.execute(params![group, key]))
                 .map_err(Self::error)?;
             if removed == 0 {
                 return Err(io::Error::new(io::ErrorKind::StorageFull, "cache eviction"));
@@ -226,10 +230,8 @@ impl Storage {
     pub(super) fn touch(&mut self, group: &str, key: &str) -> io::Result<()> {
         let transaction = self.writer()?;
         transaction
-            .execute(
-                "UPDATE packages SET touched=?3 WHERE group_key=?1 AND content_key=?2",
-                params![group, key, Self::now()],
-            )
+            .prepare_cached("UPDATE packages SET touched=?3 WHERE group_key=?1 AND content_key=?2")
+            .and_then(|mut statement| statement.execute(params![group, key, Self::now()]))
             .map_err(Self::error)?;
         transaction.commit().map_err(Self::error)
     }
