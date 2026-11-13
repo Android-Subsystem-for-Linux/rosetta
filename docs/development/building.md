@@ -10,12 +10,21 @@
 |---|---|---|
 | JDK | 17 及以上，须符合所用 Gradle/AGP 要求 | Gradle 运行环境，不等于各模块的 Java 字节码目标 |
 | Android SDK / NDK | 以 [gradle.properties](../../gradle.properties) 为准 | `androidCompileSdk`、`androidTargetSdk`、`androidMinSdk` 与 `ndkVersion` 是统一来源 |
-| Go | [core/go.mod](../../core/go.mod) 固定 | 构建自动编译 gomobile 与协议工具 |
-| Rust | [rust-toolchain.toml](../../rust-toolchain.toml) 固定 | 包含所需组件与 Android/musl/guest 目标；根 [Cargo.toml](../../Cargo.toml) 是主 workspace 与锁文件 |
+| Go | [core/go.mod](../../core/go.mod) 固定 | 构建自动编译 gomobile 与协议工具；可执行文件优先取 `local.properties` 的 `go.bin`，缺失时按构建 PATH、登录 shell 发现 |
+| Rust | [rust-toolchain.toml](../../rust-toolchain.toml) 固定 | 包含所需组件与 Android/musl/guest 目标；根 [Cargo.toml](../../Cargo.toml) 是主 workspace 与锁文件。`cargo` 位置同样先取 `local.properties` 的 `cargo.bin` |
 | libclang | 随系统 LLVM/Xcode 提供 | bindgen 读取 Box64 头文件与翻译单元 |
 | CMake / Ninja | CMake 构建链所需 | shim 经 Corrosion 调用 Cargo；xta64 的构建脚本调用 Box64 自己的 CMakeLists 构建 `mainobj` |
 | Zig / patchelf | 构建 xta64 时需要 | Rust 经 Zig 的 clang 驱动链接 guest 程序；链接驱动用 patchelf 写入 guest 解释器与 RPATH。CI 固定 Zig 0.16.0 |
 | Docker | 制备上游测试件时需要 | 须能运行 Linux ARM64 容器 |
+
+本机工具位置与 `sdk.dir` 同层写在 `local.properties`，值必须是绝对路径：
+
+```properties
+go.bin=/opt/homebrew/bin/go
+cargo.bin=/Users/<user>/.cargo/bin/cargo
+```
+
+缺省时构建按 PATH、登录 shell 依次自动发现。从 Finder 启动的 IDE 与它拉起的 daemon 继承 launchd 的最小 PATH，看不到 Homebrew 与 rustup 的目录，这时声明是唯一可靠来源。
 
 获取源码时带上子模块:
 

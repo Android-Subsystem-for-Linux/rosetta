@@ -10,6 +10,9 @@ plugins {
     alias(libs.plugins.android.library)
 }
 
+// cargo 由根项目解析：local.properties 的 cargo.bin 优先，缺失时按构建 PATH、登录 shell 发现。
+val cargoBin = rootProject.extra["cargoBin"] as String
+
 android {
     lint {
         abortOnError = true
@@ -35,6 +38,8 @@ android {
         externalNativeBuild {
             cmake {
                 targets += "shim_jni"
+                // Corrosion 的 CARGO_EXECUTABLE 是 CMake cache 变量，传入后不再靠 PATH 查找。
+                arguments += "-DCARGO_EXECUTABLE=$cargoBin"
             }
         }
     }
@@ -92,14 +97,14 @@ dependencies {
 val cargoTest = tasks.register<Exec>("cargoTest") {
     group = "verification"
     description = "Test the new shim compiler on the host."
-    commandLine("cargo", "test", "--locked", "--manifest-path", "Cargo.toml")
+    commandLine(cargoBin, "test", "--locked", "--manifest-path", "Cargo.toml")
 }
 
 val checkExecutionAbi = tasks.register<Exec>("checkExecutionAbi") {
     group = "verification"
     description = "Compare the generated /dev/shim Go constants with shim/abi/execution.rs."
     commandLine(
-        "cargo",
+        cargoBin,
         "run",
         "--locked",
         "--manifest-path",

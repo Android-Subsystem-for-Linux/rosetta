@@ -38,9 +38,10 @@ android {
 
 val goToolsDirectory = layout.buildDirectory.dir("go-tools")
 val protoTemplate = rootProject.layout.projectDirectory.file("buf.gen.yaml")
-val goPath = goToolsDirectory.zip(providers.environmentVariable("PATH")) { directory, path ->
-    "${directory.asFile}${File.pathSeparator}$path"
-}
+// 根项目已解析 go 的位置与工具目录，这里只补上构建产物 go-tools。
+val goBin = rootProject.extra["goBin"] as String
+val goPath = goToolsDirectory.get().asFile.absolutePath + File.pathSeparator +
+    (rootProject.extra["toolPath"] as String)
 // gomobile/gobind 必须与 core 依赖的 x/mobile 同版本；Protobuf 生成器在独立的
 // tools/protogen 模块中固定版本，不进入产品模块的依赖图。
 val buildGoTools = tasks.register<BuildGoTools>("buildGoTools") {
@@ -49,6 +50,8 @@ val buildGoTools = tasks.register<BuildGoTools>("buildGoTools") {
     productModule.set(layout.projectDirectory)
     generatorModule.set(rootProject.layout.projectDirectory.dir("tools/protogen"))
     outputDirectory.set(goToolsDirectory)
+    goCommand.set(goBin)
+    searchPath.set(goPath)
 }
 val generateGoProto = tasks.register<Exec>("generateGoProto") {
     group = "build"
@@ -56,7 +59,7 @@ val generateGoProto = tasks.register<Exec>("generateGoProto") {
     dependsOn(buildGoTools)
     workingDir(rootProject.layout.projectDirectory)
     doFirst {
-        environment("PATH", goPath.get())
+        environment("PATH", goPath)
         commandLine(
             goToolsDirectory.get().file("buf").asFile,
             "generate",
@@ -92,7 +95,7 @@ androidComponents {
             doFirst {
                 aarFile.get().asFile.parentFile.mkdirs()
                 environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile)
-                environment("PATH", goPath.get())
+                environment("PATH", goPath)
                 commandLine(
                     goToolsDirectory.get().file("gomobile").asFile,
                     "bind",
@@ -138,6 +141,10 @@ abstract class BuildGoTools : DefaultTask() {
 
     @get:Internal abstract val generatorModule: DirectoryProperty
 
+    @get:Internal abstract val goCommand: Property<String>
+
+    @get:Internal abstract val searchPath: Property<String>
+
     @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
 
     @get:Inject abstract val execOperations: ExecOperations
@@ -150,6 +157,7 @@ abstract class BuildGoTools : DefaultTask() {
     @TaskAction
     fun build() {
         val output = outputDirectory.get().asFile.absolutePath + File.separator
+        val go = goCommand.get()
         val tools = mapOf(
             productModule.get() to listOf(
                 "golang.org/x/mobile/cmd/gomobile",
@@ -165,7 +173,8 @@ abstract class BuildGoTools : DefaultTask() {
             execOperations.exec {
                 workingDir(module.asFile)
                 environment("GOFLAGS", "-buildvcs=false")
-                commandLine(listOf("go", "build", "-o", output) + packages)
+                environment("PATH", searchPath.get())
+                commandLine(listOf(go, "build", "-o", output) + packages)
             }
         }
     }
