@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [测量方法](../development/performance.md) · [文件操作成本](filesystem.md) · [术语表](../guide/glossary.md)
 
-在四个公开的单线程基准中，shim A64 的速度为原生的 0.58–0.91 倍，shim x64 为同机原版 Box64 的 0.75–1.18 倍：CoreMark 比 Box64 快 18%，SciMark2、7-Zip 与 SQLite speedtest1 仍慢 10–25%。这是 release 独立 Hosted 路径上程序自报的计算成绩，不能代表 APK 启动、多线程或系统调用密集的程序。
+在四个公开的单线程基准中，shim A64 的速度为原生的 0.61–0.90 倍，shim x64 为同机原版 Box64 的 0.82–1.27 倍：CoreMark 比 Box64 快 27%，SciMark2、7-Zip 与 SQLite speedtest1 仍慢 8–18%。这是 release 独立 Hosted 路径上程序自报的计算成绩，不能代表 APK 启动、多线程或系统调用密集的程序。
 
 ```mermaid
 flowchart LR
@@ -20,22 +20,22 @@ flowchart LR
 
 ## 公开基准
 
-条件：真机 YAL-AL10（Kirin 980，Android 10，内核 4.14），`c0`（CPU6、CPU7，两颗 2.6 GHz 的 A76），源码 `2135636`，release（独立 Hosted 驱动与执行器，不是 APK）；输入、参数与方法见 [cpubench](../../tests/bench/cpubench/README.md)。
+条件：真机 YAL-AL10（Kirin 980，Android 10，内核 4.14），`c0`（CPU6、CPU7，两颗 2.6 GHz 的 A76），源码 `8b23052`，release（独立 Hosted 驱动与执行器，不是 APK）；输入、参数与方法见 [cpubench](../../tests/bench/cpubench/README.md)。
 
 四个程序由同一份源码编成 A64 与 x86_64 glibc ELF。A64 原生与原版 Box64 在 adb shell 中直接运行，Box64 使用默认配置、不用磁盘翻译缓存；shim 两列每次从空 dataDir 开始。固定三轮，48 次运行全部退出 0 并通过各程序的自检，speedtest1 的结果哈希在四条路径、三轮之间一致。表中为三轮中位数。
 
 | 基准（成绩） | A64 原生 | shim A64 | 原版 Box64 | shim x64 | shim A64 / 原生 | 原版 Box64 / 原生 | shim x64 / 原版 Box64 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| CoreMark（iterations/s） | 17792 | 14747 | 9107 | 10762 | 0.83 | 0.51 | 1.18 |
-| SciMark2（Composite MFlops） | 2000 | 1810 | 1209 | 1083 | 0.91 | 0.60 | 0.90 |
-| 7-Zip `b`（MIPS） | 3659 | 3140 | 2778 | 2514 | 0.86 | 0.76 | 0.90 |
-| SQLite speedtest1（TOTAL 秒） | 4.67 | 8.11 | 8.86 | 11.78 | 0.58 | 0.53 | 0.75 |
+| CoreMark（iterations/s） | 17758 | 14873 | 9129 | 11627 | 0.84 | 0.51 | 1.27 |
+| SciMark2（Composite MFlops） | 1998 | 1799 | 1208 | 1083 | 0.90 | 0.60 | 0.90 |
+| 7-Zip `b`（MIPS） | 3654 | 3220 | 2781 | 2565 | 0.88 | 0.76 | 0.92 |
+| SQLite speedtest1（TOTAL 秒） | 4.70 | 7.76 | 8.86 | 10.86 | 0.61 | 0.53 | 0.82 |
 
-后三列是速度比，大于 1 表示更快；speedtest1 的成绩是用时，按倒数折算。shim x64 对 A64 原生为 0.40–0.69 倍。
+后三列是速度比，大于 1 表示更快；speedtest1 的成绩是用时，按倒数折算。shim x64 对 A64 原生为 0.43–0.70 倍。
 
 ### 归因
 
-四个基准的全进程指令、周期与 CPU 分段尚未采样。不能从几个程序的成绩差直接分配成本，也不能把旧产物的计数当作当前产物的精确构成。当前发射路径中可以逐条核对的开销如下：
+SQLite speedtest1 在同一源码下用 simpleperf 计数（全进程树，同一组事件）：shim A64 的周期是 A64 原生的 1.66 倍、退休指令 1.79 倍；shim x64 对原版 Box64 为 1.27 倍与 1.36 倍。按退休指令采样 shim A64（带发射物的构建，采样本身使 Rust 侧占比偏高），跨产物出口约占全部退休指令的 18%，其中 PLT 的 `br x17`（目标在 Frame）约 4.5%、VDBE 的分派跳转约 5%、函数返回约 4%；访存的窗口加法约 10%。其余三个基准尚未做同样的采样。不能从几个程序的成绩差直接分配成本，也不能把旧产物的计数当作当前产物的精确构成。当前发射路径中可以逐条核对的开销如下：
 
 | 机制 | 生成代码与条件 |
 |---|---|
@@ -80,7 +80,7 @@ shim x64 比 shim A64 多约 0.40 µs：每次 SYSCALL 都从 enter 返回 xta64
 |---|---|
 | 当前 APK 的性能与内存 | 未重测；独立 Hosted 结果不能代替完整产品的启动、PSS 或 Worker 成本 |
 | 当前产物的 DBT 微基准与 syscall 分段 | 只测了 getpid 往返总时间；Sentry、systrap 与切换各段未分别计时，不能沿用旧版本的 CPU 比例 |
-| 公开基准的全进程成本归因 | 只测了成绩；静态指令数不能换算为动态耗时占比。shim A64 在 speedtest1 上为原生的 0.57 倍，原因未定位 |
+| 公开基准的全进程成本归因 | 只有 speedtest1 做了计数与按指令采样（见[归因](#归因)）；静态指令数不能换算为动态耗时占比。shim A64 在 speedtest1 上为原生的 0.61 倍，已定位的两大项是跨产物出口与访存的窗口加法 |
 | SciMark2 的结果正确性 | 程序不校验计算结果，只核对五个核都完成 |
 | JIT 负载 | LuaJIT 这类自己生成代码的程序只用于检查 JIT 路径有没有严重问题，不计入本页结论，见[测量方法](../development/performance.md#条件) |
 | 更多普通程序与并发负载 | 四个单线程计算基准不能覆盖 shell、编译器、长期服务、多线程、fork 密集或映射密集工作负载 |
