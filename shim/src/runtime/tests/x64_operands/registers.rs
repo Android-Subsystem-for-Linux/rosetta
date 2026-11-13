@@ -190,3 +190,71 @@ fn rip_relative_lea_writes_the_full_next_pc_plus_displacement() {
         }
     }
 }
+
+#[test]
+fn lea_forms_write_the_effective_address_by_operand_and_address_size() {
+    let mut thread = ExecutionThread::new().unwrap();
+    let value = |gpr: u8| 0x8123_4567_89ab_cdefu64.rotate_left(u32::from(gpr) * 5) ^ u64::from(gpr);
+    let mut count = 0;
+    for destination in [0u8, 3, 8, 15] {
+        for base in [1u8, 5, 13, 3] {
+            for index in [Some(2u8), Some(9), Some(base), None] {
+                for scale in 0..4u8 {
+                    for displacement in [0i32, 0x10, -0x10, 0x12345, -0x7fff_ffff] {
+                        for (width, address32) in [(8, false), (4, false), (2, false), (8, true)] {
+                            let mut bytes = Vec::new();
+                            if width == 2 {
+                                bytes.push(0x66);
+                            }
+                            if address32 {
+                                bytes.push(0x67);
+                            }
+                            let index_field = index.unwrap_or(4);
+                            let rex = u8::from(width == 8) << 3
+                                | (destination >> 3) << 2
+                                | (index_field >> 3) << 1
+                                | base >> 3;
+                            if rex != 0 {
+                                bytes.push(0x40 | rex);
+                            }
+                            // ModRM mod=10（disp32）、rm=100（SIB）；SIB 的 index=100 表示无索引。
+                            bytes.extend([
+                                0x8d,
+                                0x80 | (destination & 7) << 3 | 4,
+                                scale << 6 | (index_field & 7) << 3 | (base & 7),
+                            ]);
+                            bytes.extend(displacement.to_le_bytes());
+                            let code = executable(Isa::X64, &bytes);
+                            let mut state = initial();
+                            for gpr in 0..16u8 {
+                                state.gpr[usize::from(gpr)] = value(gpr);
+                            }
+                            let mut address = value(base)
+                                .wrapping_add(index.map_or(0, |index| value(index) << scale))
+                                .wrapping_add(displacement as i64 as u64);
+                            if address32 {
+                                address &= u64::from(u32::MAX);
+                            }
+                            let mut expected = after(&state, &bytes);
+                            let old = value(destination);
+                            expected.gpr[usize::from(destination)] = match width {
+                                8 => address,
+                                4 => address & u64::from(u32::MAX),
+                                _ => (old & !0xffff) | (address & 0xffff),
+                            };
+                            // SAFETY: LEA 只计算地址，不访问 guest 内存。
+                            assert_eq!(
+                                unsafe { thread.run(&code, &mut state, 0) }.unwrap(),
+                                Stop::Boundary(ExitKind::Fallthrough),
+                                "bytes={bytes:02x?}"
+                            );
+                            assert_frame(&state, &expected, 0);
+                            count += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("x64 LEA forms: {count} complete-Frame vectors");
+}

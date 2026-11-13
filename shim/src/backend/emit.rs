@@ -248,8 +248,15 @@ impl Compiler {
                 }
                 _ => {
                     let base = self.read(address.base, 16)?;
-                    self.address(address, base)?;
-                    self.write(destination, 16, width)?;
+                    match self.hardware_register(destination) {
+                        Some(result) if width == Width::Double => {
+                            self.address_into(address, base, result)?
+                        }
+                        _ => {
+                            self.address(address, base)?;
+                            self.write(destination, 16, width)?;
+                        }
+                    }
                 }
             },
             Operation::TlsRead { destination, slot } => {

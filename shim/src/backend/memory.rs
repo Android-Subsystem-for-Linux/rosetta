@@ -144,12 +144,23 @@ impl Compiler {
 
     /// x16 = guest 有效地址。
     pub(super) fn address(&mut self, address: Address, base: u8) -> Result<(), CompileError> {
-        self.effective_address(address, base, false)
+        self.effective_address(address, base, false, 16)
+    }
+
+    /// X{result} = guest 有效地址（LEA）：只有最后一条写 result，之前的步骤在 x16。
+    /// result 不被打断成只写一半的值。
+    pub(super) fn address_into(
+        &mut self,
+        address: Address,
+        base: u8,
+        result: u8,
+    ) -> Result<(), CompileError> {
+        self.effective_address(address, base, false, result)
     }
 
     /// x16 = B + guest 有效地址：窗口加法并入最后一步，`[Xn]` 与 32 位截断各省一条。
     pub(super) fn host_address(&mut self, address: Address, base: u8) -> Result<(), CompileError> {
-        self.effective_address(address, base, true)
+        self.effective_address(address, base, true, 16)
     }
 
     fn effective_address(
@@ -157,12 +168,21 @@ impl Compiler {
         address: Address,
         base: u8,
         window: bool,
+        result: u8,
     ) -> Result<(), CompileError> {
         if let Some((_, relative)) = address.constant()
             && !relative
         {
             self.rebase_safe = false;
         }
+        // 各步骤写 x16；最后一步留在 last，结束时把 Rd 换成 result 再发射。其余直接
+        // 发射的代码之前先送出 last，保持原顺序。
+        let mut last: Option<u32> = None;
+        let flush = |compiler: &mut Self, last: &mut Option<u32>| {
+            if let Some(word) = last.take() {
+                compiler.code.push_u32(word);
+            }
+        };
         // 第一条运算直接读基址寄存器，不先复制到 x16；寄存器 31 在这些编码里是 SP，
         // 不是基址的 XZR，因此仍先复制。
         let mut source = if base == 31 {
@@ -177,7 +197,7 @@ impl Compiler {
             }
             let register = self.read(Value::Register(index.register), 17)?;
             // ADD (extended register) 也覆盖 X64 的 LSL；不修改 NZCV。
-            self.code.push_u32(
+            last = Some(
                 0x8b20_0000
                     | (u32::from(register) << 16)
                     | (index.extend.encoding() << 13)
@@ -198,42 +218,55 @@ impl Compiler {
             if amount < 1 << 24 {
                 for (shift, part) in [(1, amount >> 12), (0, amount & 0xfff)] {
                     if part != 0 {
-                        self.code.push_u32(
+                        flush(self, &mut last);
+                        last = Some(
                             opcode | (shift << 22) | ((part as u32) << 10) | (source << 5) | 16,
                         );
                         source = 16;
                     }
                 }
             } else {
+                flush(self, &mut last);
                 self.constant(17, address.displacement as u64);
-                self.code.push_u32(0x8b11_0000 | (source << 5) | 16); // ADD x16, Xsource, x17
+                last = Some(0x8b11_0000 | (source << 5) | 16); // ADD x16, Xsource, x17
                 source = 16;
             }
         }
         // 剩余的截断、段基址与窗口加法：ADD 的扩展寄存器形式同时完成 32 位零扩展。
+        if address.segment.is_some() {
+            flush(self, &mut last);
+        }
         let tls = address
             .segment
             .map(|slot| u32::from(self.read_tls(slot, 17)));
         let mut addends = tls.into_iter().chain(window.then_some(27));
+        let result = u32::from(result);
         match addends.next() {
             None if address.address32 => {
-                dynasm!(self.code; .arch aarch64; mov w16, W(source as u8))
+                flush(self, &mut last);
+                dynasm!(self.code; .arch aarch64; mov W(result as u8), W(source as u8))
             }
-            None if source != 16 => dynasm!(self.code; .arch aarch64; mov x16, X(source as u8)),
-            None => {}
+            None => match last.take() {
+                Some(word) => self.code.push_u32(word & !31 | result),
+                None if source != result => {
+                    dynasm!(self.code; .arch aarch64; mov X(result as u8), X(source as u8))
+                }
+                None => {}
+            },
             Some(first) => {
+                flush(self, &mut last);
                 // ADD Xd, Xn, Xm / ADD Xd, Xn, Wm, UXTW。
                 let extend = if address.address32 {
                     0x8b20_4000
                 } else {
                     0x8b00_0000
                 };
-                self.code
-                    .push_u32(extend | (source << 16) | (first << 5) | 16);
+                let mut word = extend | (source << 16) | (first << 5) | 16;
                 for addend in addends {
-                    self.code
-                        .push_u32(0x8b00_0000 | (addend << 16) | (16 << 5) | 16);
+                    self.code.push_u32(word);
+                    word = 0x8b00_0000 | (addend << 16) | (16 << 5) | 16;
                 }
+                self.code.push_u32(word & !31 | result);
             }
         }
         Ok(())

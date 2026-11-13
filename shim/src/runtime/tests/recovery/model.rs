@@ -222,6 +222,13 @@ pub(super) fn expected(case: usize, pc: u64) -> Frame {
                 frame.gpr[0] = BASE + 7 + 0x1234_5678;
             }
         }
+        32 => {
+            if pc > BASE {
+                frame.gpr[0] = frame.gpr[3]
+                    .wrapping_add(frame.gpr[1] << 2)
+                    .wrapping_add(0x12345);
+            }
+        }
         _ => unreachable!(),
     }
     frame

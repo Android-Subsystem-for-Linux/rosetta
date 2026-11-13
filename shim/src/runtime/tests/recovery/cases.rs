@@ -99,6 +99,11 @@ pub(super) fn source(case: usize) -> Source {
         ),
         // LEA rax,[rip+0x12345678]：guest PC 常数直接写 rax。
         31 => (Isa::X64, vec![0x48, 0x8d, 0x05, 0x78, 0x56, 0x34, 0x12]),
+        // LEA rax,[rbx+rcx*4+0x12345]：三步计算，只有最后一步写 rax。
+        32 => (
+            Isa::X64,
+            vec![0x48, 0x8d, 0x84, 0x8b, 0x45, 0x23, 0x01, 0x00],
+        ),
         _ => panic!("case"),
     };
     Source::new(isa, BASE, bytes).unwrap()
