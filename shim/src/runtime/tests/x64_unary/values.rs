@@ -133,6 +133,49 @@ fn every_condition_reads_the_correct_unary_record() {
 }
 
 #[test]
+fn every_jcc_after_a_register_unary_takes_the_architectural_branch() {
+    let mut fixture = Fixture::new(CAPACITY);
+    for kind in [UnaryKind::Neg, UnaryKind::Dec] {
+        for width in [4, 8] {
+            for condition_code in 0..16 {
+                // unary rbx；jcc +5；mov edx,1。
+                let mut bytes = encoding(kind, width, false);
+                bytes.extend([0x70 | condition_code, 0x05, 0xba, 0x01, 0x00, 0x00, 0x00]);
+                let code = fixture.code(PC, &bytes);
+                for value in VALUES {
+                    let (result, expected_flags) = unary(kind, width, *value, 0x202);
+                    let mut before = fixture.state(PC, STACK);
+                    before.gpr[2] = DATA;
+                    before.gpr[3] = *value;
+                    before.flags = 0x202;
+                    let mut state = before;
+                    // 转移目标在源码之后，区域外以 Jump 出口离开。
+                    let taken = condition(expected_flags, condition_code);
+                    assert_eq!(
+                        fixture.execute(&code, &mut state),
+                        Stop::Boundary(if taken {
+                            ExitKind::Jump
+                        } else {
+                            ExitKind::Fallthrough
+                        })
+                    );
+                    let expected = if taken { DATA } else { 1 };
+                    let mut low = state.gpr[3];
+                    if width == 4 {
+                        low &= u64::from(u32::MAX);
+                    }
+                    assert_eq!(
+                        (state.gpr[2], low),
+                        (expected, result),
+                        "{kind:?} width={width} value={value:#x} condition={condition_code}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn inc_dec_capture_carry_from_every_deferred_family_and_from_their_own_record() {
     let mut fixture = Fixture::new(CAPACITY);
     let records = [

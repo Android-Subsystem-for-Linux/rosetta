@@ -31,9 +31,13 @@ impl Compiler {
                 self.x64_unary_value(kind, width)?;
                 let source = if kind == UnaryKind::Not { 23 } else { 21 };
                 self.x64_commit(instruction, &[(register, source, width)])?;
+                if kind == UnaryKind::Neg && matches!(width, Width::Word | Width::Double) {
+                    self.known_flags = Some(KnownFlags::Arithmetic(Binary::Sub));
+                }
             }
             Operand::Memory(address) => {
                 if !self.x64_memory_address(instruction, address, width.bits() / 8)? {
+                    self.known_flags = None;
                     return Ok(());
                 }
                 dynasm!(self.code; .arch aarch64; mov x24, x16);
@@ -116,7 +120,12 @@ impl Compiler {
                     let mask = width.mask();
                     dynasm!(self.code; .arch aarch64; and x20, x20, mask);
                 }
-                dynasm!(self.code; .arch aarch64; neg x21, x20);
+                // 32/64 位以 NEGS 求值，NZCV 即 SUB 0,src；窄宽度的 NZCV 不对应。
+                match width {
+                    Width::Double => dynasm!(self.code; .arch aarch64; negs x21, x20),
+                    Width::Word => dynasm!(self.code; .arch aarch64; negs w21, w20),
+                    _ => dynasm!(self.code; .arch aarch64; neg x21, x20),
+                }
                 self.deferred_tag(Binary::Sub.flag_tag(width));
             }
             UnaryKind::Inc | UnaryKind::Dec => {
