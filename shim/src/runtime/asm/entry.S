@@ -17,6 +17,10 @@ str x2, [x28, #{entry}]
 adr x16, shim_gate_leave
 str x16, [x28, #{gate}]
 adr x16, shim_bridge
+adr x17, shim_leave_dit
+cmp x2, x17
+adr x17, shim_bridge_dit
+csel x16, x17, x16, eq
 str x16, [x28, #{bridge}]
 .global shim_entry_abortable
 .hidden shim_entry_abortable

@@ -72,10 +72,6 @@ cbz x16, shim_bridge_return
 // 调用方保存（真实 x64 libc 同样会改写它们），记录不保存向量寄存器。
 ldr x16, [x28, #{cache}]
 cbz x16, shim_bridge_call_slow
-ldr x17, [x28, #{entry}]
-adr x23, shim_leave_dit
-cmp x17, x23
-b.eq shim_bridge_call_slow
 ldr x23, [x28, #{pc}]
 sub x23, x23, #1
 add x16, x27, x16
@@ -106,8 +102,9 @@ and x30, x30, #-16
 add x30, x27, x30
 ldr x16, [x28, #{flags}]
 stp x26, x16, [x30, #{record_rip}]
-mrs x16, fpcr
-str x16, [x30, #{record_fpcr}]
+// x24 在提交后不属于任一侧现场：留住调用方的 FPCR，提交时与目标的比较。
+mrs x24, fpcr
+str x24, [x30, #{record_fpcr}]
 ldp x16, x17, [x28, #{tls}+16]
 stp x16, x17, [x30, #{record_segments}]
 // SysV 被调用方保存的 RBX、RSP、RBP、R12–R15（ExecutionBridgeRecord::CALLEE_SAVED）。
@@ -130,9 +127,8 @@ shim_bridge_call_guarded_end:
 str xzr, [x28, #{isa}]
 str xzr, [x28, #{exit}]
 str x25, [x28, #{pc}]
-mrs x16, fpcr
 ldr x17, [x28, #{resume_fpcr}]
-cmp x16, x17
+cmp x24, x17
 b.eq 4f
 msr fpcr, x17
 4:
@@ -175,10 +171,6 @@ shim_bridge_return:
 // A64 现场：x0/x1 是返回值，SP 是记录；Frame.exit = ExecutionReturn。
 ldr x16, [x28, #{ic_count}]
 cbnz x16, shim_bridge_return_slow
-ldr x16, [x28, #{entry}]
-adr x17, shim_leave_dit
-cmp x16, x17
-b.eq shim_bridge_return_slow
 mov x16, sp
 .global shim_bridge_return_guarded
 .hidden shim_bridge_return_guarded
@@ -284,3 +276,13 @@ br x16
 shim_bridge_return_slow:
 ldr x16, [x28, #{entry}]
 br x16
+
+// DIT 托管的入场（Frame.entry 为 shim_leave_dit）把 Frame.bridge 设为这里：调用交给
+// gate，返回交给 Rust，都不在原生代码里切换 ISA。
+.p2align 4
+.global shim_bridge_dit
+.hidden shim_bridge_dit
+shim_bridge_dit:
+ldr x16, [x28, #{isa}]
+cbz x16, shim_bridge_return_slow
+b shim_bridge_call_slow
