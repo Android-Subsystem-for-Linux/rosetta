@@ -233,17 +233,15 @@ impl Compiler {
     fn vector_compare_commit(&mut self, instruction: &Instruction) {
         self.load64(23, Frame::FLAGS);
         self.constant(17, 0x8d5);
+        // FCMP 的四种结果各对应一组 ZF/PF/CF：小于 N（CF），等于 Z（ZF），无序 V
+        // （ZF|PF|CF），大于全 0；OF/SF/AF 清零。
         dynasm!(self.code; .arch aarch64;
             bic x23, x23, x17;
-            cset w16, vs;
-            lsl w17, w16, 6;
-            add w17, w17, w16, lsl 2;
-            add w17, w17, w16;
             cset w16, mi;
-            orr w16, w16, w17;
-            cset w17, eq;
-            lsl w17, w17, 6;
-            orr w16, w16, w17;
+            mov w17, 0x40;
+            csel w16, w17, w16, eq;
+            mov w17, 0x45;
+            csel w16, w17, w16, vs;
             orr x23, x23, x16
         );
         self.store64(23, Frame::FLAGS);
