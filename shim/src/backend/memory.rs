@@ -142,7 +142,22 @@ impl Compiler {
         Ok(hardware)
     }
 
+    /// x16 = guest 有效地址。
     pub(super) fn address(&mut self, address: Address, base: u8) -> Result<(), CompileError> {
+        self.effective_address(address, base, false)
+    }
+
+    /// x16 = B + guest 有效地址：窗口加法并入最后一步，`[Xn]` 与 32 位截断各省一条。
+    pub(super) fn host_address(&mut self, address: Address, base: u8) -> Result<(), CompileError> {
+        self.effective_address(address, base, true)
+    }
+
+    fn effective_address(
+        &mut self,
+        address: Address,
+        base: u8,
+        window: bool,
+    ) -> Result<(), CompileError> {
         if let Some((_, relative)) = address.constant()
             && !relative
         {
@@ -195,15 +210,31 @@ impl Compiler {
                 source = 16;
             }
         }
-        if source != 16 {
-            dynasm!(self.code; .arch aarch64; mov x16, X(source as u8));
-        }
-        if address.address32 {
-            dynasm!(self.code; .arch aarch64; mov w16, w16);
-        }
-        if let Some(slot) = address.segment {
-            let tls = self.read_tls(slot, 17);
-            dynasm!(self.code; .arch aarch64; add x16, x16, X(tls));
+        // 剩余的截断、段基址与窗口加法：ADD 的扩展寄存器形式同时完成 32 位零扩展。
+        let tls = address
+            .segment
+            .map(|slot| u32::from(self.read_tls(slot, 17)));
+        let mut addends = tls.into_iter().chain(window.then_some(27));
+        match addends.next() {
+            None if address.address32 => {
+                dynasm!(self.code; .arch aarch64; mov w16, W(source as u8))
+            }
+            None if source != 16 => dynasm!(self.code; .arch aarch64; mov x16, X(source as u8)),
+            None => {}
+            Some(first) => {
+                // ADD Xd, Xn, Xm / ADD Xd, Xn, Wm, UXTW。
+                let extend = if address.address32 {
+                    0x8b20_4000
+                } else {
+                    0x8b00_0000
+                };
+                self.code
+                    .push_u32(extend | (source << 16) | (first << 5) | 16);
+                for addend in addends {
+                    self.code
+                        .push_u32(0x8b00_0000 | (addend << 16) | (16 << 5) | 16);
+                }
+            }
         }
         Ok(())
     }
@@ -369,8 +400,7 @@ impl Compiler {
             self.address(address, shadow)?;
         } else {
             let base = self.memory_base(address.base, instruction, access)?;
-            self.address(address, base)?;
-            dynasm!(self.code; .arch aarch64; add x16, x27, x16);
+            self.host_address(address, base)?;
         }
         Ok(MemoryOperand {
             original_base: false,
@@ -531,8 +561,7 @@ impl Compiler {
             return Ok(MemoryOperand::direct(fields(address.displacement, 2, rn)));
         }
         let base = self.memory_base(address.base, instruction, Access::Read)?;
-        self.address(address, base)?;
-        dynasm!(self.code; .arch aarch64; add x16, x27, x16);
+        self.host_address(address, base)?;
         Ok(MemoryOperand {
             original_base: false,
             ..MemoryOperand::direct(fields(0, 2, 16))

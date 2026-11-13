@@ -33,14 +33,13 @@ impl Compiler {
                 self.rebase_safe = false;
                 self.constant(16, value);
             }
+            dynasm!(self.code; .arch aarch64; add x16, x27, x16);
         } else if let Some(shadow) = self.shadow_of(&address) {
             self.address(address, shadow)?;
-            return Ok(true);
         } else {
             let base = self.read(address.base, 16)?;
-            self.address(address, base)?;
+            self.host_address(address, base)?;
         }
-        dynasm!(self.code; .arch aarch64; add x16, x27, x16);
         Ok(true)
     }
 

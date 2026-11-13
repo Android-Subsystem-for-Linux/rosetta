@@ -67,34 +67,46 @@ fn all_gpr_destinations_and_address_aliases_use_the_old_inputs() {
 
 #[test]
 fn rip_relative_fs_gs_and_address_size_keep_the_full_effective_address() {
-    let case = Case {
-        op: Alu::Add,
-        bits: 64,
-        form: Form::MemoryRight,
-        lane: Lane::low(2),
-        lse: false,
-    };
     let slot = SLOT + 1;
-    let mut bytes = vec![0x48, 0x03, 0x15];
-    bytes.extend(((slot as i64 - (PC + 7) as i64) as i32).to_le_bytes());
-    execute(&bytes, case, slot, |_| {});
-    for (prefix, tls) in [(0x64, 2), (0x65, 3)] {
-        for address32 in [false, true] {
-            let mut bytes = vec![prefix];
-            if address32 {
-                bytes.push(0x67);
-            }
-            bytes.extend([0x48, 0x03, 0x13]);
-            execute(&bytes, case, slot, |state| {
-                state.gpr[3] = slot - 0x1000;
-                if address32 {
-                    state.gpr[3] |= 0xdead_beef_0000_0000;
+    for (form, opcode) in [(Form::MemoryRight, 0x03), (Form::MemoryLeft, 0x01)] {
+        let case = Case {
+            op: Alu::Add,
+            bits: 64,
+            form,
+            lane: Lane::low(2),
+            lse: false,
+        };
+        let mut bytes = vec![0x48, opcode, 0x15];
+        bytes.extend(((slot as i64 - (PC + 7) as i64) as i32).to_le_bytes());
+        execute(&bytes, case, slot, |_| {});
+        // [RBX] 与 [RBX+RSI*4-8]；段基址与 32 位截断各自独立。
+        for (prefix, tls) in [(None, 0), (Some(0x64), 2), (Some(0x65), 3)] {
+            for address32 in [false, true] {
+                for indexed in [false, true] {
+                    let mut bytes: Vec<u8> = prefix.into_iter().collect();
+                    if address32 {
+                        bytes.push(0x67);
+                    }
+                    bytes.extend([0x48, opcode]);
+                    bytes.extend::<&[u8]>(if indexed {
+                        &[0x54, 0xb3, 0xf8]
+                    } else {
+                        &[0x13]
+                    });
+                    let segment = if prefix.is_some() { 0x1000 } else { 0 };
+                    execute(&bytes, case, slot, |state| {
+                        state.gpr[3] = slot - segment;
+                        state.gpr[6] = 2;
+                        if address32 {
+                            state.gpr[3] |= 0xdead_beef_0000_0000;
+                            state.gpr[6] |= 0x5a5a_0000_0000_0000;
+                        }
+                        if prefix.is_some() {
+                            state.tls[tls] = segment;
+                        }
+                    });
                 }
-                state.tls[tls] = 0x1000;
-            });
+            }
         }
     }
-    execute(&[0x67, 0x48, 0x03, 0x13], case, slot, |state| {
-        state.gpr[3] = 0xdead_beef_0000_0000 | slot;
-    });
 }
