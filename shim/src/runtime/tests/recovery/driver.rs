@@ -7,7 +7,7 @@ fn every_reachable_native_instruction_recovers_full_supported_state() {
     let directory = binary.parent().unwrap();
     let mut captured = 0;
     let mut unreachable = 0;
-    for case in (0..30).filter(|case| *case != 3) {
+    for case in (0..31).filter(|case| *case != 3) {
         let artifact = Compiler::compile(source(case), target()).unwrap();
         for offset in (0..artifact.code().len()).step_by(4) {
             let path = directory.join(format!("recovery-{}-{case}-{offset}", std::process::id()));

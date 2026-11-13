@@ -131,7 +131,8 @@ fn another_expansion_cannot_push_a_boundary_branch_out_of_range() {
 
 #[test]
 fn shortening_a_forward_branch_accounts_for_its_own_removed_word() {
-    let mut input = vec![0x9100_0610; 2052]; // ADD x16,#1 expands to four native words.
+    // ADD w16,w16,#1：读 Frame、ADD、32 位写回 Frame 的 MOV 与 STR，四条 native 指令。
+    let mut input = vec![0x1100_0610; 2052];
     input[0] = bit(5, 0, false, 2049 * 4);
     input[1] = bit(5, 0, true, 2051 * 4 - 4);
     input[2049] = FILL;

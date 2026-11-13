@@ -206,6 +206,17 @@ pub(super) fn expected(case: usize, pc: u64) -> Frame {
                 frame.gpr[1] = BASE + (5 << 12);
             }
         }
+        30 => {
+            if pc >= BASE + 4 {
+                frame.gpr[28] += 0x18;
+            }
+            if pc >= BASE + 8 {
+                frame.flags = native_alu32(frame.gpr[26], 0xb9, 1).1;
+            }
+            if pc >= BASE + 12 {
+                (frame.gpr[2], frame.flags) = native_alu(frame.gpr[3], 0x1000, 1);
+            }
+        }
         _ => unreachable!(),
     }
     frame

@@ -134,6 +134,8 @@ impl Compiler {
         Ok(())
     }
 
+    /// ADD/SUB 的 12 位立即数（可左移 12 位）一条完成；目的是保留寄存器时先在 X16
+    /// 计算再写回，XZR 目的（CMP/CMN）只设标志。
     fn immediate_binary(
         &mut self,
         kind: Binary,
@@ -143,48 +145,48 @@ impl Compiler {
         width: Width,
         flags: Flags,
     ) -> Result<bool, CompileError> {
-        if matches!(kind, Binary::Add | Binary::Sub)
-            && let Value::Immediate(immediate) = right
-            && immediate < 4096
-            && let Some(destination @ Register::Gpr(_)) = destination
-            && let Some(destination) = self.hardware_register(destination)
-        {
-            let mut source = self.read(left, 16)?;
-            if source == 31 {
-                self.constant(16, 0);
-                source = 16;
-            }
-            let immediate = immediate as u32;
-            match (kind, width, flags) {
-                (Binary::Add, Width::Double, Flags::A64) => {
-                    dynasm!(self.code; .arch aarch64; adds X(destination), XSP(source), immediate)
-                }
-                (Binary::Add, Width::Word, Flags::A64) => {
-                    dynasm!(self.code; .arch aarch64; adds W(destination), WSP(source), immediate)
-                }
-                (Binary::Add, Width::Double, _) => {
-                    dynasm!(self.code; .arch aarch64; add XSP(destination), XSP(source), immediate)
-                }
-                (Binary::Add, Width::Word, _) => {
-                    dynasm!(self.code; .arch aarch64; add WSP(destination), WSP(source), immediate)
-                }
-                (Binary::Sub, Width::Double, Flags::A64) => {
-                    dynasm!(self.code; .arch aarch64; subs X(destination), XSP(source), immediate)
-                }
-                (Binary::Sub, Width::Word, Flags::A64) => {
-                    dynasm!(self.code; .arch aarch64; subs W(destination), WSP(source), immediate)
-                }
-                (Binary::Sub, Width::Double, _) => {
-                    dynasm!(self.code; .arch aarch64; sub XSP(destination), XSP(source), immediate)
-                }
-                (Binary::Sub, Width::Word, _) => {
-                    dynasm!(self.code; .arch aarch64; sub WSP(destination), WSP(source), immediate)
-                }
-                _ => unreachable!("matched add/sub width"),
-            }
-            return Ok(true);
+        let Value::Immediate(immediate) = right else {
+            return Ok(false);
+        };
+        let (field, shift) = if immediate < 1 << 12 {
+            (immediate, 0)
+        } else if immediate & 0xfff == 0 && immediate < 1 << 24 {
+            (immediate >> 12, 1)
+        } else {
+            return Ok(false);
+        };
+        let set = flags == Flags::A64;
+        let (result, write) = match destination {
+            Some(Register::Zero) if set => (31, None),
+            Some(destination @ Register::Gpr(_)) => match self.hardware_register(destination) {
+                Some(index) => (index, None),
+                None => (16, Some(destination)),
+            },
+            _ => return Ok(false),
+        };
+        if !matches!(kind, Binary::Add | Binary::Sub) {
+            return Ok(false);
         }
-        Ok(false)
+        let mut source = self.read(left, 16)?;
+        if source == 31 {
+            self.constant(16, 0);
+            source = 16;
+        }
+        // ADD/ADDS/SUB/SUBS (immediate)：Rn 与非标志形式的 Rd 是 SP 编号 31。
+        self.code.push_u32(
+            u32::from(width == Width::Double) << 31
+                | u32::from(kind == Binary::Sub) << 30
+                | u32::from(set) << 29
+                | 0x1100_0000
+                | shift << 22
+                | (field as u32) << 10
+                | u32::from(source) << 5
+                | u32::from(result),
+        );
+        if let Some(destination) = write {
+            self.write(destination, 16, width)?;
+        }
+        Ok(true)
     }
 
     fn register_binary(&mut self, kind: Binary, result: u8, a: u8, b: u8, width: Width, set: bool) {
