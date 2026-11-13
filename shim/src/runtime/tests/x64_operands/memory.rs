@@ -18,6 +18,8 @@ pub(super) struct MemoryCase {
     pub name: String,
     pub bytes: Vec<u8>,
     pub base: u8,
+    /// 有效地址是基址寄存器加这个位移。
+    pub displacement: u64,
     pub transfer: Transfer,
 }
 
@@ -27,6 +29,7 @@ impl MemoryCase {
         cases.extend(Self::extensions());
         cases.extend(Self::ordinary_loads());
         cases.extend(Self::rex_bytes());
+        cases.extend(Self::displaced_bases());
         cases
     }
 
@@ -55,6 +58,7 @@ impl MemoryCase {
                             (lane.encoded() << 3) | base,
                         ],
                         base,
+                        displacement: 0,
                         transfer,
                     });
                 }
@@ -71,6 +75,7 @@ impl MemoryCase {
                     name: format!("{extension:?}-dst-{destination}-base-{base}"),
                     bytes: extension.bytes(destination, Lane::low(base), true),
                     base,
+                    displacement: 0,
                     transfer: Transfer::Load {
                         destination: Lane::low(destination),
                         extension,
@@ -100,6 +105,7 @@ impl MemoryCase {
                     name: format!("mov-{bits}-dst-{destination}-base-{base}"),
                     bytes,
                     base,
+                    displacement: 0,
                     transfer: Transfer::Load {
                         destination: Lane::low(destination),
                         extension: Extension {
@@ -123,6 +129,7 @@ impl MemoryCase {
                     name: format!("rex-spl-base-{base}-store-{store}"),
                     bytes: vec![prefix, if store { 0x88 } else { 0x8a }, 0x20],
                     base,
+                    displacement: 0,
                     transfer: if store {
                         Transfer::Store { source: lane }
                     } else {
@@ -141,10 +148,36 @@ impl MemoryCase {
         cases
     }
 
+    /// `mov reg,[reg+0x10]`：目的就是带位移的基址，Rn 是 B + 基址而不是基址本身。
+    fn displaced_bases() -> Vec<Self> {
+        let mut cases = Vec::new();
+        for bits in [32, 64] {
+            for register in [0, 5, 8, 13] {
+                let mut bytes = Lane::prefixes(bits, Lane::low(register), Lane::low(register));
+                bytes.extend([0x8b, 0x40 | ((register & 7) << 3) | (register & 7), 0x10]);
+                cases.push(Self {
+                    name: format!("mov-{bits}-dst-base-{register}-plus-16"),
+                    bytes,
+                    base: register,
+                    displacement: 0x10,
+                    transfer: Transfer::Load {
+                        destination: Lane::low(register),
+                        extension: Extension {
+                            from: bits,
+                            to: bits,
+                            signed: false,
+                        },
+                    },
+                });
+            }
+        }
+        cases
+    }
+
     pub fn input(&self, base: u64, address: u64) -> Frame {
         let mut state = initial();
         state.window_base = base;
-        state.gpr[self.base as usize] = address;
+        state.gpr[self.base as usize] = address - self.displacement;
         state
     }
 
@@ -174,7 +207,8 @@ impl MemoryCase {
 
     pub fn committed_bytes(&self, before: &Frame, memory: &mut [u8]) {
         if let Transfer::Store { source } = self.transfer {
-            memory[before.gpr[self.base as usize] as usize] = source.read(before, 8) as u8;
+            memory[(before.gpr[self.base as usize] + self.displacement) as usize] =
+                source.read(before, 8) as u8;
         }
     }
 
@@ -228,13 +262,16 @@ impl MemoryCase {
             let register_offset = word & 0x3b20_0c00 == 0x3820_0800;
             // A64 abort may make a non-address load destination UNKNOWN. A full-width
             // destination that is not an address input is rewritten by the retry;
-            // partial destinations and address inputs need a scratch or a real Rn/Rm alias.
-            let full = !destination.high && extension.to >= 32 && destination.register != self.base;
+            // partial destinations and address inputs need a scratch or a real Rn/Rm alias,
+            // except a full-width base that the fault rebuilds from an Rn holding B + base.
+            let wide = !destination.high && extension.to >= 32;
+            let full = wide && destination.register != self.base;
+            let rebuilt = wide && rn == 16 && !register_offset;
             assert!(
                 rt == 17
                     || rt == rn
                     || register_offset && rt == rm
-                    || full && rt == u32::from(destination.register),
+                    || (full || rebuilt) && rt == u32::from(destination.register),
                 "{} unsafe direct fault destination: {word:08x}",
                 self.name
             );

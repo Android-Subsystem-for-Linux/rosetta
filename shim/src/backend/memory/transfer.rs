@@ -44,11 +44,15 @@ impl Compiler {
             Access::Read,
             ordering != Ordering::Acquire,
         )?;
-        let fault_bindings = self.load_fault_bindings(&[destination], address, &operand)?;
-        let fault_layout = self.access_layout(fault_bindings, &operand);
         let partial =
             self.isa == Isa::X64 && matches!(destination_width, Width::Byte | Width::Half);
-        let target = self.load_target(destination, address, &operand, partial);
+        let rebuilt = (!partial)
+            .then(|| self.x64_rebuilt_base(destination, address, &operand))
+            .flatten();
+        let mut fault_bindings = self.load_fault_bindings(&[destination], address, &operand)?;
+        fault_bindings.extend(rebuilt);
+        let fault_layout = self.access_layout(fault_bindings, &operand);
+        let target = self.load_target(destination, address, &operand, partial, rebuilt.is_some());
         self.checkpoint(Pc::Guest(instruction.pc), fault_layout, true);
         self.code.push_u32(if ordering == Ordering::Acquire {
             0x08df_fc00
@@ -77,6 +81,7 @@ impl Compiler {
         address: MemoryAddress,
         operand: &MemoryOperand,
         partial: bool,
+        rebuilt: bool,
     ) -> u8 {
         let (preserves_input, address_input) = match address {
             MemoryAddress::Offset(address) => (
@@ -89,20 +94,44 @@ impl Compiler {
         };
         // A64 Data Abort 可把非实际基址/索引的 load 目的置 UNKNOWN。x64 全宽目的
         // 在故障后整条重做时被完整覆盖，直接写入，只影响交给 guest 的故障现场（与
-        // Box64 相同）；目的同时是地址输入时重做需要原值，仍经 scratch 提交。8/16 位
-        // 与高字节目的保留其余位，同样经 scratch。
+        // Box64 相同）；目的同时是地址输入时重做需要原值，仍经 scratch 提交，除非原值
+        // 能从 Rn 重建（[`Self::x64_rebuilt_base`]）。8/16 位与高字节目的保留其余位，
+        // 同样经 scratch。
         match destination {
             Register::Gpr(index)
                 if index < 31
                     && !Self::reserved(index)
                     && !partial
-                    && (self.isa != Isa::X64 || preserves_input || !address_input) =>
+                    && (self.isa != Isa::X64 || preserves_input || rebuilt || !address_input) =>
             {
                 index
             }
             Register::Zero => 31,
             _ => 17,
         }
+    }
+
+    /// x64 全宽 load 的目的就是基址、且 Rn 仍是 B + 基址（索引不是目的）时，故障处的
+    /// 原基址等于 Rn 减窗口基址：目的直接作 Rt，即使 Data Abort 把它置为 UNKNOWN，
+    /// 恢复也从 Rn 写回原值，不必先读 scratch 再复制。
+    fn x64_rebuilt_base(
+        &self,
+        destination: Register,
+        address: MemoryAddress,
+        operand: &MemoryOperand,
+    ) -> Option<Binding> {
+        let MemoryAddress::Offset(address) = address else {
+            return None;
+        };
+        (self.isa == Isa::X64
+            && operand.original_base
+            && !operand.native_base
+            && address.base == Value::Register(destination)
+            && address.index.map(|index| index.register) != Some(destination))
+        .then(|| Binding {
+            register: destination,
+            location: Location::GuestAddress((operand.base_field() >> 5) as u8),
+        })
     }
 
     fn load_result_binding(
