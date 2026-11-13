@@ -6,8 +6,9 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.ProviderInfo
-import android.os.Bundle
+import android.net.Uri
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.workers.IContainer
 import com.github.rosetta.workers.ISupervisor
@@ -17,6 +18,7 @@ import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ContainerParams
 import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerInfo
+import com.github.rosetta.workers.runsc.RunscEdgeProto
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.seconds
@@ -44,6 +46,7 @@ class RunscEdgeBindingTest {
             port != null && prefix != null,
         )
         val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val authority = "${app.packageName}.runsc"
         val providers = mutableListOf<RunscEdgeProvider>()
         val complete = File(app.cacheDir, "runsc-binding-$prefix.done")
         complete.delete()
@@ -55,18 +58,14 @@ class RunscEdgeBindingTest {
                 }
             }
         fun attach(provider: RunscEdgeProvider, label: String) {
-            val extras = Bundle().apply {
-                putLong("port", requireNotNull(port).toLong())
-                putString("token", "$prefix.$label")
-            }
-            val reply = provider.call("attach", null, extras)
-            assertTrue(reply.getBoolean("accepted"))
-            assertFalse(reply.containsKey("error"))
+            val target = attachUri(authority, requireNotNull(port), "$prefix.$label")
+            val reply = readAttachResult(provider.openFile(target, "r"))
+            assertTrue("attach rejected: ${reply.error}", reply.hasAccepted())
         }
         try {
             val shared = BindingContext(app)
             val edge = provider(shared)
-            verifyBundleInputs(edge)
+            verifyAttachInputs(edge, authority, requireNotNull(port))
             verifySharedBinding(edge, shared, ::attach)
 
             val rejected = BindingContext(app, rejectFirst = true)
@@ -105,28 +104,49 @@ class RunscEdgeBindingTest {
         }
     }
 
-    private fun verifyBundleInputs(provider: RunscEdgeProvider) {
-        val invalid = listOf(
-            null,
-            Bundle().apply { putString("token", "missing-port") },
-            Bundle().apply { putLong("port", 12345L) },
-            Bundle().apply {
-                putLong("port", 65536L)
-                putString("token", "bad-port")
-            },
-            Bundle().apply {
-                putLong("port", 12345L)
-                putString("token", "")
-            },
-        )
-        for (extras in invalid) {
-            val reply = provider.call("attach", null, extras)
-            assertFalse(reply.getBoolean("accepted"))
-            assertTrue(requireNotNull(reply.getString("error")).isNotEmpty())
+    private fun verifyAttachInputs(provider: RunscEdgeProvider, authority: String, port: Int) {
+        fun uri(
+            port: String? = null,
+            token: String? = null,
+            path: String = "/attach",
+            extra: String? = null,
+        ): Uri {
+            val builder = Uri.Builder().scheme("content").authority(authority).path(path)
+            if (port != null) builder.appendQueryParameter("port", port)
+            if (token != null) builder.appendQueryParameter("token", token)
+            if (extra != null) builder.appendQueryParameter("obsolete", extra)
+            return builder.build()
         }
-        val reply = provider.call("attach", "obsolete argument", Bundle())
-        assertFalse(reply.getBoolean("accepted"))
-        assertTrue(requireNotNull(reply.getString("error")).isNotEmpty())
+        val invalid = listOf(
+            uri(token = "missing-port"),
+            uri(port = port.toString()),
+            uri(port = "65536", token = "bad-port"),
+            uri(port = port.toString(), token = ""),
+            uri(port = port.toString(), token = "extra-argument", extra = "obsolete"),
+            uri(port = port.toString(), token = "wrong-path", path = "/attach2"),
+        )
+        for (uri in invalid) {
+            val reply = readAttachResult(provider.openFile(uri, "r"))
+            assertFalse("accepted $uri", reply.hasAccepted())
+            // CLI 只在 stdout 是一个合法 AttachResult 时才算成功，错误必须带 Java 异常文本。
+            assertTrue(
+                "missing exception for $uri: ${reply.error}",
+                reply.error.contains("Exception"),
+            )
+        }
+    }
+
+    private fun attachUri(authority: String, port: Int, token: String): Uri = Uri.Builder()
+        .scheme("content")
+        .authority(authority)
+        .path("/attach")
+        .appendQueryParameter("port", port.toString())
+        .appendQueryParameter("token", token)
+        .build()
+
+    private fun readAttachResult(descriptor: ParcelFileDescriptor): RunscEdgeProto.AttachResult {
+        val bytes = ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { it.readBytes() }
+        return RunscEdgeProto.AttachResult.parseFrom(bytes)
     }
 
     private suspend fun verifySharedBinding(
