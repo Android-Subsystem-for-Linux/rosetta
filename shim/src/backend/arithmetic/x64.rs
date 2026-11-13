@@ -69,15 +69,7 @@ impl Compiler {
         };
         let left = self.read(left, 16)?;
         if matches!(width, Width::Byte | Width::Half) {
-            // 与 x64_narrow 相同：对齐到 bit31 后 NZCV 正好对应窄运算。
-            let shift = 32 - u32::from(width.bits());
-            let right = self.read(right, 17)?;
-            dynasm!(self.code; .arch aarch64; lsl w16, W(left), shift);
-            if kind == Binary::Sub {
-                dynasm!(self.code; .arch aarch64; cmp w16, W(right), LSL shift);
-            } else {
-                dynasm!(self.code; .arch aarch64; tst w16, W(right), LSL shift);
-            }
+            self.x64_narrow_compare(kind, left, right, width)?;
         } else if kind == Binary::Sub
             && let Value::Immediate(immediate) = right
             && immediate < 4096
@@ -92,6 +84,49 @@ impl Compiler {
             self.register_binary(kind, 31, left, right, width, true);
         }
         self.known_flags = Some(KnownFlags::Arithmetic(kind));
+        Ok(())
+    }
+
+    /// 窄 CMP/TEST：与 x64_narrow 相同，对齐到 bit31 后 NZCV 正好对应窄运算。TEST 的
+    /// 立即数可编码时直接 TST：立即数最高位为 0 则结果的符号位必为 0，左操作数不必对齐。
+    fn x64_narrow_compare(
+        &mut self,
+        kind: Binary,
+        left: u8,
+        right: Value,
+        width: Width,
+    ) -> Result<(), CompileError> {
+        let shift = 32 - u32::from(width.bits());
+        if kind == Binary::And
+            && let Value::Immediate(immediate) = right
+        {
+            let immediate = immediate & width.mask();
+            let aligned = immediate >> (width.bits() - 1) != 0;
+            let pattern = if aligned {
+                (immediate as u32) << shift
+            } else {
+                immediate as u32
+            };
+            if let Some(encoded) = dynasmrt::aarch64::encode_logical_immediate_32bit(pattern) {
+                let source = if aligned {
+                    dynasm!(self.code; .arch aarch64; lsl w16, W(left), shift);
+                    16
+                } else {
+                    left
+                };
+                // ANDS WZR, Wn, #imm
+                self.code
+                    .push_u32(0x7200_001f | (u32::from(encoded) << 10) | (u32::from(source) << 5));
+                return Ok(());
+            }
+        }
+        let right = self.read(right, 17)?;
+        dynasm!(self.code; .arch aarch64; lsl w16, W(left), shift);
+        if kind == Binary::Sub {
+            dynasm!(self.code; .arch aarch64; cmp w16, W(right), LSL shift);
+        } else {
+            dynasm!(self.code; .arch aarch64; tst w16, W(right), LSL shift);
+        }
         Ok(())
     }
 
