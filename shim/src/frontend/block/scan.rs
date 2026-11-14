@@ -26,7 +26,7 @@ impl Scanner {
                 .into_iter()
                 .map(|instruction| (instruction.pc, instruction))
                 .collect(),
-            seen: BTreeSet::new(),
+            seen: HashSet::default(),
             pending: vec![(entry, false)],
             deferred: BTreeSet::new(),
             continuations: BTreeSet::new(),
@@ -158,10 +158,12 @@ impl Scanner {
             .into_iter()
             .filter(|next| self.nodes.contains_key(next))
             .collect();
+        let mut instructions: Vec<_> = self.nodes.into_values().collect();
+        instructions.sort_unstable_by_key(|instruction| instruction.pc);
         Block::from_nodes(
             self.source,
             self.entry,
-            self.nodes.into_values().collect(),
+            instructions,
             self.deferred.into_iter().collect(),
             continuations,
         )

@@ -13,7 +13,10 @@ use crate::{
     source::{Isa, Source},
     target::A64Features,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+/// 扫描中按 PC 查询的节点与已访问状态；键只来自本次扫描，固定种子的快速散列足够。
+type Fast = foldhash::fast::FixedState;
 
 /// Hosted 冷取码的工程跨度预算，不是 ISA 或通用 Compiler 输入的上限。
 pub const MAX_SOURCE_BYTES: usize = 16 * 1024;
@@ -176,8 +179,8 @@ struct Scanner {
     partial: bool,
     /// 原前缀已开启的独占区域；不同于 worklist 中动态的 monitor 状态。
     exclusive: bool,
-    nodes: BTreeMap<u64, Instruction>,
-    seen: BTreeSet<(u64, bool)>,
+    nodes: HashMap<u64, Instruction, Fast>,
+    seen: HashSet<(u64, bool), Fast>,
     pending: Vec<(u64, bool)>,
     deferred: BTreeSet<u64>,
     continuations: BTreeSet<u64>,
