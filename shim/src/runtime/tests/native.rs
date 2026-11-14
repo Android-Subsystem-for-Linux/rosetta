@@ -7,6 +7,7 @@ mod fixture;
 mod flags;
 mod misses;
 mod owners;
+mod plt;
 mod publication;
 mod recovery;
 mod resident;

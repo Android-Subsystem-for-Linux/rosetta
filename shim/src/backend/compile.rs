@@ -1,4 +1,5 @@
 //! 直接消费唯一已译码输入，建立真实标签、代码与恢复布局。
+mod plt;
 mod record;
 
 use super::*;
@@ -365,7 +366,13 @@ impl Compiler {
         // 融合比较之后的消费者被打断时从比较重做；带目的的生产者之后由结果重建
         // 记录。两种情况下 x19–x22 都仍是生产者之前的记录。
         let mut consumer: Option<(u64, u32)> = None;
+        // PLT 入口一次发射前三条，跳过其后两条再照常发射 BR。
+        let mut skip = 0;
         for (position, instruction) in instructions.iter().enumerate() {
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
             if instruction.pc != next_pc {
                 self.fallthrough(next_pc)?;
             }
@@ -384,6 +391,17 @@ impl Compiler {
             let (pc, layout) = consumer.take().unwrap_or((instruction.pc, 0));
             self.checkpoint(Pc::Guest(pc), layout, false);
             self.shadow_load(position);
+            if self.isa == Isa::A64
+                && let Some(plt) = Self::a64_plt(instructions, position)
+                && instructions[position + 1..position + 4]
+                    .iter()
+                    .all(|next| !self.labels.contains_key(&next.pc))
+            {
+                self.a64_plt_emit(&instructions[position..position + 4], plt)?;
+                skip = 2;
+                next_pc = instructions[position + 2].next_pc();
+                continue;
+            }
             // 分支本身是块内标签时，其他前驱只能读延迟记录，不能融合。
             if fused_flags.get(position).copied().unwrap_or(false)
                 && let Some(next) = instructions.get(position + 1)

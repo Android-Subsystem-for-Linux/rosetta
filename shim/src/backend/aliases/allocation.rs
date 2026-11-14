@@ -72,7 +72,16 @@ impl Aliases {
             return Self::default();
         };
         let mut counts: Vec<(Slot, usize)> = slots.into_iter().map(|slot| (slot, 0)).collect();
-        for instruction in instructions {
+        // PLT 入口只经 x16/x17 临时值与 Frame 原位各提交一次，不为它驻留。
+        let mut plt = 0;
+        for (position, instruction) in instructions.iter().enumerate() {
+            if Compiler::a64_plt(instructions, position).is_some() {
+                plt = 4;
+            }
+            if plt > 0 {
+                plt -= 1;
+                continue;
+            }
             let Ok((_, _, used)) = Self::usage(std::slice::from_ref(instruction)) else {
                 return Self::default();
             };
