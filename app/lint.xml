@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- 角色矢量保留交付绘画和形变目标，不在接入端自动减面或降低路径精度。 -->
+    <issue id="VectorPath">
+        <ignore path="src/main/res/drawable/mascot_splash.xml" />
+        <ignore path="src/main/res/drawable-v31/mascot_splash_vector.xml" />
+    </issue>
+    <!-- 无图标底板的 SplashScreen 使用官方规定的 288dp 画布。 -->
+    <issue id="VectorRaster">
+        <ignore path="src/main/res/drawable/mascot_splash.xml" />
+        <ignore path="src/main/res/drawable-v31/mascot_splash_vector.xml" />
+    </issue>
+</lint>

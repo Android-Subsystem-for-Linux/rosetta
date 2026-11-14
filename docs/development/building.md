@@ -9,6 +9,7 @@
 | 工具 | 版本 | 说明 |
 |---|---|---|
 | JDK | 17 及以上，须符合所用 Gradle/AGP 要求 | Gradle 运行环境，不等于各模块的 Java 字节码目标 |
+| Git LFS | 当前稳定版 | 拉取 rootfs、xta64 载荷与 App 启动矢量；构建需要真实文件，不能使用 LFS 指针 |
 | Android SDK / NDK | 以 [gradle.properties](../../gradle.properties) 为准 | `androidCompileSdk`、`androidTargetSdk`、`androidMinSdk` 与 `ndkVersion` 是统一来源 |
 | Go | [core/go.mod](../../core/go.mod) 固定 | 构建自动编译 gomobile 与协议工具；可执行文件优先取 `local.properties` 的 `go.bin`，缺失时按构建 PATH、登录 shell 发现 |
 | Rust | [rust-toolchain.toml](../../rust-toolchain.toml) 固定 | 包含所需组件与 Android/musl/guest 目标；根 [Cargo.toml](../../Cargo.toml) 是主 workspace 与锁文件。`cargo` 位置同样先取 `local.properties` 的 `cargo.bin` |
@@ -32,6 +33,8 @@ cargo.bin=/Users/<user>/.cargo/bin/cargo
 git clone --recursive <仓库地址>
 # 或在已有仓库里
 git submodule update --init --recursive
+git lfs install
+git lfs pull
 ```
 
 子模块统一放在 `third_party/`：`gvisor` 是 gVisor 分支，`corrosion` 是 CMake 的 Cargo 集成，`box64` 同时提供原版对照和新 xta64 的兼容层源码；新 xta64 只复用其 `mainobj`，不构建解释器或 dynarec，原版 Box64 仍不参与新 shim 的运行时。

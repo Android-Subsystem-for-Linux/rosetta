@@ -17,7 +17,8 @@
         android:theme="@style/Theme.Rosetta">
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:theme="@style/Theme.Rosetta.Starting">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 

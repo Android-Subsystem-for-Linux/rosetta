@@ -25,11 +25,13 @@ ktlint = "1.8.0"
 detekt = "2.0.0-alpha.6"
 androidLint = "32.4.1"
 core = "1.19.1"
+coreSplashscreen = "1.2.0"
 androidxAnnotation = "1.9.1"
 protobufPlugin = "0.10.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "core" }
+androidx-core-splashscreen = { group = "androidx.core", name = "core-splashscreen", version.ref = "coreSplashscreen" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }
 androidx-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espressoCore" }

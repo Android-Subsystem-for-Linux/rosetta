@@ -38,12 +38,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 
 class MainActivity : ComponentActivity() {
 
     private val vm: MainViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        /* 须在 super.onCreate 之前安装；启动窗口随首帧绘制退出，不等待图标动画。 */
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         /* 类直 bind supervisor(同 app 内,无需任何权限)。 */
         vm.bindSupervisor()

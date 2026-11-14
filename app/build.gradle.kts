@@ -61,6 +61,7 @@ android {
 dependencies {
     implementation(project(":workers"))
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.core.splashscreen)
     implementation(libs.material)
     /* Compose 控制台。 */
     implementation(platform(libs.androidx.compose.bom))
