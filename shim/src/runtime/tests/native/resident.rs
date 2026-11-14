@@ -88,3 +88,76 @@ fn resident_values_reach_a_chained_artifact_through_the_frame() {
     assert_eq!(actual, expected);
     Fixture::complete();
 }
+
+/// 经保留寄存器的动态出口：目标留在 Frame 原位（用得少，不驻留）或驻留载体中，
+/// 每个原生字被打断都恢复到某条 guest 指令之前，或已转移到目标、目标寄存器为目标值。
+#[test]
+fn every_word_of_a_reserved_register_exit_recovers_the_target() {
+    if Fixture::child("resident::every_word_of_a_reserved_register_exit_recovers_the_target") {
+        return;
+    }
+    const MOVZ_X16: u32 = 0xd280_0010;
+    const MOVZ_X17: u32 = 0xd280_0011;
+    const ADD_X16: u32 = 0x9100_0610; // add x16, x16, #1
+    let movz = |base: u32, value: u64| base | ((value as u32) << 5);
+    // (程序, 目标寄存器, 每条指令之后目标寄存器的值, 是否 BLR)
+    let cases = [
+        (
+            vec![movz(MOVZ_X16, CALLEE), 0xd61f_0200],
+            16,
+            vec![CALLEE],
+            false,
+        ),
+        (
+            vec![movz(MOVZ_X16, CALLEE - 2), ADD_X16, ADD_X16, 0xd61f_0200],
+            16,
+            vec![CALLEE - 2, CALLEE - 1, CALLEE],
+            false,
+        ),
+        (
+            vec![movz(MOVZ_X17, CALLEE), 0xd63f_0220],
+            17,
+            vec![CALLEE],
+            true,
+        ),
+    ];
+    let mut fixture = Fixture::new();
+    fixture.publish(CALLEE, &[SVC]);
+    let input = fixture.input(CALLER);
+    let base = fixture.base();
+    for (words, register, values, call) in cases {
+        let artifact = fixture.artifact(CALLER, &words);
+        let expected_at = |pc: u64| {
+            let mut expected = input.clone();
+            let done = if pc == CALLEE {
+                values.len()
+            } else {
+                ((pc - CALLER) / 4) as usize
+            };
+            if done > 0 {
+                expected.gpr[register] = values[done - 1];
+            }
+            if pc == CALLEE && call {
+                expected.gpr[30] = CALLER + 4 * words.len() as u64;
+            }
+            expected.pc = pc;
+            expected.window_base = base;
+            expected
+        };
+        let mut transferred = 0;
+        for offset in (0..artifact.code().len()).step_by(4) {
+            let code = fixture.install(artifact.with_trap(offset));
+            let mut actual = input.clone();
+            match fixture.execute(&code, &mut actual) {
+                Stop::Fault(fault) => assert_eq!(fault.signal(), libc::SIGTRAP, "word {offset}"),
+                Stop::Boundary(ExitKind::Syscall) => continue,
+                other => panic!("word {offset}: {other:?}"),
+            }
+            actual.exit = 0;
+            assert_eq!(actual, expected_at(actual.pc), "x{register} word {offset}");
+            transferred += usize::from(actual.pc == CALLEE);
+        }
+        assert!(transferred >= 5, "x{register}: exit words={transferred}");
+    }
+    Fixture::complete();
+}

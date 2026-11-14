@@ -40,6 +40,8 @@ pub(in crate::backend) enum ExitTarget {
     Register(u8),
     /// 编译期常数，随产物重定位。
     Constant(u64),
+    /// 保留寄存器的 Frame 原位；出口前别名已写回，原位就是 guest 值。
+    Home(u8),
 }
 
 impl ExitTarget {
@@ -48,6 +50,7 @@ impl ExitTarget {
             Self::Frame => Pc::Target,
             Self::Register(register) => Pc::TargetRegister(register),
             Self::Constant(pc) => Pc::TargetConstant(pc),
+            Self::Home(register) => Pc::TargetHome(register),
         }
     }
 }
@@ -124,7 +127,7 @@ impl Compiler {
                     cbz x17, =>miss);
             }
             ExitTarget::Constant(_) => dynasm!(self.code; .arch aarch64; b =>miss),
-            ExitTarget::Register(_) | ExitTarget::Frame => {
+            ExitTarget::Register(_) | ExitTarget::Frame | ExitTarget::Home(_) => {
                 self.cached_exit(miss, target, pending, kind, length);
                 return;
             }
@@ -187,7 +190,7 @@ impl Compiler {
             _ => {
                 let scratch = Frame::LOOKUP_SCRATCH + 8;
                 dynasm!(self.code; .arch aarch64; str x17, [x28, scratch]);
-                self.load64(17, Frame::PC);
+                self.load64(17, Self::target_offset(target));
                 dynasm!(self.code; .arch aarch64; eon x16, x16, x17);
                 self.cold_exit(
                     walk,
@@ -264,9 +267,17 @@ impl Compiler {
         match target {
             ExitTarget::Register(register) => register,
             _ => {
-                self.load64(16, Frame::PC);
+                self.load64(16, Self::target_offset(target));
                 16
             }
+        }
+    }
+
+    /// 内存中的动态目标：Frame.pc，或保留寄存器的原位。
+    fn target_offset(target: ExitTarget) -> u32 {
+        match target {
+            ExitTarget::Home(register) => Frame::register_offset(register),
+            _ => Frame::PC,
         }
     }
 
@@ -355,6 +366,10 @@ impl Compiler {
         match target {
             ExitTarget::Frame => {}
             ExitTarget::Register(register) => self.store64(register, Frame::PC),
+            ExitTarget::Home(register) => {
+                self.load64(16, Frame::register_offset(register));
+                self.store64(16, Frame::PC);
+            }
             ExitTarget::Constant(pc) => {
                 self.guest_constant(16, pc);
                 self.store64(16, Frame::PC);

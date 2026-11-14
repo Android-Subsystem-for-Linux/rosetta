@@ -31,6 +31,8 @@ pub enum Pc {
     TargetRegister(u8),
     /// 同 Target，但目标是编译期常数（随产物重定位），Frame.pc 尚未写入。
     TargetConstant(u64),
+    /// 同 Target，但目标在这个 guest GPR 的 Frame 原位（保留寄存器），Frame.pc 尚未写入。
+    TargetHome(u8),
     /// 冷出口的目标已发布；尚未提交的 syscall/ISB 必须重新到达原指令。
     Exit,
 }
@@ -174,6 +176,11 @@ impl Layout {
                 .get(usize::from(register))
                 .ok_or(RecoveryError::Register)?,
             Pc::TargetConstant(pc) => pc,
+            // 别名写回原位之前，布局把该寄存器绑定在别名载体上；result 已按布局恢复。
+            Pc::TargetHome(register) => *result
+                .gpr
+                .get(usize::from(register))
+                .ok_or(RecoveryError::Register)?,
             Pc::Exit => {
                 ExitKind::recover_pc(saved.exit, saved.pc).map_err(|_| RecoveryError::Exit)?
             }

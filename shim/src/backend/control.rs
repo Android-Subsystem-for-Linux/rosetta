@@ -113,8 +113,8 @@ impl Compiler {
         Ok(())
     }
 
-    /// 可衔接出口的常数和不受出口代码改写的 guest GPR 直接留给查表；其余目标
-    /// 先写入 Frame.pc。
+    /// 可衔接出口的常数、不受出口代码改写的 guest GPR 与保留寄存器（出口前别名写回
+    /// 原位）直接留给查表；其余目标先写入 Frame.pc。
     fn exit_target(&mut self, kind: ExitKind, target: Value) -> Result<ExitTarget, CompileError> {
         let chainable = Self::chainable(kind);
         if let Value::Immediate(value) | Value::GuestPc(value) = target {
@@ -124,6 +124,14 @@ impl Compiler {
             self.guest_constant(16, value);
             self.store64(16, Frame::PC);
             return Ok(ExitTarget::Frame);
+        }
+        if chainable
+            && self.isa == Isa::A64
+            && let Value::Register(Register::Gpr(index)) = target
+            && index < 31
+            && Self::reserved(index)
+        {
+            return Ok(ExitTarget::Home(index));
         }
         let register = self.read(target, 16)?;
         if chainable
