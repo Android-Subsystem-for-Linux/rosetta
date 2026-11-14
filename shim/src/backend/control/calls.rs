@@ -3,7 +3,7 @@ use super::{CompileError, Compiler, Frame, Layout, Location, Pc, Register, Value
 use crate::recovery::Binding;
 use dynasm::dynasm;
 use dynasmrt::{DynamicLabel, DynasmApi, DynasmLabelApi, VecAssembler, aarch64::Aarch64Relocation};
-use std::{collections::BTreeMap, ops::Range};
+use std::ops::Range;
 
 #[cfg(test)]
 mod tests;
@@ -16,7 +16,7 @@ pub(in crate::backend) struct ReturnLabels {
 impl ReturnLabels {
     pub(in crate::backend) fn new(
         continuations: &[u64],
-        labels: &BTreeMap<u64, DynamicLabel>,
+        labels: &super::super::Labels,
         code: &mut VecAssembler<Aarch64Relocation>,
     ) -> Self {
         Self {

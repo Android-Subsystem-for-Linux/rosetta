@@ -61,9 +61,12 @@ pub(in crate::backend) struct ActivePoint {
     clear_vectors: u32,
 }
 
+/// 区域内分支目标的标签；每条指令都要查询，键只来自本次编译。
+type Labels = HashMap<u64, DynamicLabel, foldhash::fast::FixedState>;
+
 pub struct Compiler {
     code: VecAssembler<Aarch64Relocation>,
-    labels: BTreeMap<u64, DynamicLabel>,
+    labels: Labels,
     local_returns: control::ReturnLabels,
     atomic_resumes: BTreeMap<u64, control::AtomicResume>,
     points: Vec<StatePoint>,

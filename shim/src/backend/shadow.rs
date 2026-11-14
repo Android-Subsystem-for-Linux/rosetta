@@ -71,7 +71,8 @@ impl Shadows {
                 fresh[position] = 0;
             }
         }
-        let mut pending: Vec<usize> = (0..instructions.len()).collect();
+        // 栈顶先弹出低地址，前向传播大多一遍到达不动点。
+        let mut pending: Vec<usize> = (0..instructions.len()).rev().collect();
         while let Some(position) = pending.pop() {
             let out = (fresh[position] | uses[position]) & !writes[position];
             for &next in successors[position].iter().flatten() {

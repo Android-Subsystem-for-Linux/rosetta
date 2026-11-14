@@ -232,7 +232,7 @@ impl Compiler {
         );
         let stop = code.new_dynamic_label();
         let native = chainable.then(|| control::NativeLabels::new(&mut code));
-        let labels: BTreeMap<_, _> = targets
+        let labels: Labels = targets
             .iter()
             .map(|&pc| (pc, code.new_dynamic_label()))
             .collect();
