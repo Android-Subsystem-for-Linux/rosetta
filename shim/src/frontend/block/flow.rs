@@ -39,7 +39,7 @@ impl Scanner {
                     && kind == ExitKind::Call
                     && condition.is_none()
                     && let Value::Immediate(target) = target
-                    && self.nodes.contains_key(&target)
+                    && self.index.contains_key(&target)
                 {
                     self.continuations.insert(next);
                     self.pending.push((next, false));
@@ -47,7 +47,7 @@ impl Scanner {
                 if constant != Some(false)
                     && kind == ExitKind::Jump
                     && let Value::Immediate(target) = target
-                    && (active || !self.exclusive || self.nodes.contains_key(&target))
+                    && (active || !self.exclusive || self.index.contains_key(&target))
                 {
                     self.pending.push((target, active));
                 }

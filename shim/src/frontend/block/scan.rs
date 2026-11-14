@@ -15,6 +15,14 @@ impl Scanner {
             .fold(entry..entry, |range, instruction| {
                 range.start.min(instruction.pc)..range.end.max(instruction.next_pc())
             });
+        // 预留一个典型区域的节点数，扫描中不反复扩容。
+        let mut index = HashMap::with_capacity_and_hasher(128, Fast::default());
+        index.extend(
+            instructions
+                .iter()
+                .enumerate()
+                .map(|(node, instruction)| (instruction.pc, node)),
+        );
         Self {
             entry,
             source,
@@ -22,11 +30,9 @@ impl Scanner {
             budget,
             partial,
             exclusive: instructions.iter().any(Self::opens),
-            nodes: instructions
-                .into_iter()
-                .map(|instruction| (instruction.pc, instruction))
-                .collect(),
-            seen: HashSet::default(),
+            index,
+            nodes: instructions,
+            seen: HashSet::with_capacity_and_hasher(128, Fast::default()),
             pending: vec![(entry, false)],
             deferred: BTreeSet::new(),
             continuations: BTreeSet::new(),
@@ -116,8 +122,8 @@ impl Scanner {
                 self.include(pc, minimum);
                 continue;
             };
-            let instruction = if let Some(instruction) = self.nodes.get(&pc) {
-                instruction.clone()
+            let instruction = if let Some(&node) = self.index.get(&pc) {
+                self.nodes[node].clone()
             } else {
                 match decode(isa, bytes, pc, self.features) {
                     Ok(instruction) => instruction,
@@ -145,25 +151,27 @@ impl Scanner {
             }
             self.edges(&instruction, active);
             self.include(pc, instruction.length);
-            self.nodes.insert(pc, instruction);
+            if let std::collections::hash_map::Entry::Vacant(entry) = self.index.entry(pc) {
+                entry.insert(self.nodes.len());
+                self.nodes.push(instruction);
+            }
         }
         Ok(None)
     }
 
     pub(super) fn finish(mut self) -> Result<Block, DecodeError> {
-        self.nodes
-            .retain(|pc, _| self.seen.contains(&(*pc, false)) || self.seen.contains(&(*pc, true)));
+        let seen = |pc: u64| self.seen.contains(&(pc, false)) || self.seen.contains(&(pc, true));
         let continuations = self
             .continuations
             .into_iter()
-            .filter(|next| self.nodes.contains_key(next))
+            .filter(|next| self.index.contains_key(next) && seen(*next))
             .collect();
-        let mut instructions: Vec<_> = self.nodes.into_values().collect();
-        instructions.sort_unstable_by_key(|instruction| instruction.pc);
+        self.nodes.retain(|instruction| seen(instruction.pc));
+        self.nodes.sort_by_cached_key(|instruction| instruction.pc);
         Block::from_nodes(
             self.source,
             self.entry,
-            instructions,
+            self.nodes,
             self.deferred.into_iter().collect(),
             continuations,
         )

@@ -179,7 +179,9 @@ struct Scanner {
     partial: bool,
     /// 原前缀已开启的独占区域；不同于 worklist 中动态的 monitor 状态。
     exclusive: bool,
-    nodes: HashMap<u64, Instruction, Fast>,
+    /// 节点按发现次序存放，`index` 给出 PC 所在下标；大的 Instruction 只在结束时重排一次。
+    nodes: Vec<Instruction>,
+    index: HashMap<u64, usize, Fast>,
     seen: HashSet<(u64, bool), Fast>,
     pending: Vec<(u64, bool)>,
     deferred: BTreeSet<u64>,
