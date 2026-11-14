@@ -44,20 +44,23 @@ impl Shadows {
     /// `entries` 是前驱之外还能从产物外进入的 guest PC（区域入口、调用续点、
     /// 原子续点）；影子在那里视为未装入。
     pub(super) fn plan(instructions: &[Instruction], entries: &[u64]) -> Self {
+        let uses: Vec<u16> = instructions
+            .iter()
+            .map(|instruction| Self::uses(&instruction.operation))
+            .collect();
+        if uses.iter().all(|&set| set == 0) {
+            return Self::default();
+        }
         let index: HashMap<u64, usize, foldhash::fast::FixedState> = instructions
             .iter()
             .enumerate()
             .map(|(position, instruction)| (instruction.pc, position))
             .collect();
-        let uses: Vec<u16> = instructions
-            .iter()
-            .map(|instruction| Self::uses(&instruction.operation))
-            .collect();
         let writes: Vec<u16> = instructions
             .iter()
             .map(|instruction| Self::writes(&instruction.operation))
             .collect();
-        let successors: Vec<Vec<usize>> = instructions
+        let successors: Vec<[Option<usize>; 2]> = instructions
             .iter()
             .map(|instruction| Self::successors(instruction, &index))
             .collect();
@@ -71,7 +74,7 @@ impl Shadows {
         let mut pending: Vec<usize> = (0..instructions.len()).collect();
         while let Some(position) = pending.pop() {
             let out = (fresh[position] | uses[position]) & !writes[position];
-            for &next in &successors[position] {
+            for &next in successors[position].iter().flatten() {
                 let merged = fresh[next] & out;
                 if merged != fresh[next] {
                     fresh[next] = merged;
@@ -116,10 +119,10 @@ impl Shadows {
     }
 
     /// 区域内向后的转移界出一个循环；嵌套越深权重越大。
-    fn weights(successors: &[Vec<usize>]) -> Vec<i64> {
+    fn weights(successors: &[[Option<usize>; 2]]) -> Vec<i64> {
         let mut depth = vec![0i32; successors.len() + 1];
         for (position, next) in successors.iter().enumerate() {
-            for &next in next {
+            for &next in next.iter().flatten() {
                 if next <= position {
                     depth[next] += 1;
                     depth[position + 1] -= 1;
@@ -139,7 +142,7 @@ impl Shadows {
     fn successors(
         instruction: &Instruction,
         index: &HashMap<u64, usize, foldhash::fast::FixedState>,
-    ) -> Vec<usize> {
+    ) -> [Option<usize>; 2] {
         let (target, falls_through) = match instruction.operation {
             Operation::Exit {
                 kind: ExitKind::Jump,
@@ -165,7 +168,7 @@ impl Shadows {
         let next = falls_through
             .then(|| index.get(&instruction.next_pc()).copied())
             .flatten();
-        target.into_iter().chain(next).collect()
+        [target, next]
     }
 
     /// 普通 GPR 基址、无 32 位截断与段基址的地址才使用影子。
