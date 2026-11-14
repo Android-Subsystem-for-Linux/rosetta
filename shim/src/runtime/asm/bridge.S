@@ -1,7 +1,8 @@
 // 执行映像的 bridge 直接调用，对应 Box64 ARM64 dynarec 的 call_n：x64 INT3 出口命中
 // 调用方的公开直接调用缓存时，把 x64 现场存到 A64 栈，按 AAPCS64 以 RDI..R9 调用
 // 目标 A64 函数，LR 指向映像的返回点。返回点从记录恢复 x64，RAX/RDX 取 x0/x1，
-// 从缓存条目给出的 x64 续点继续。缓存未命中时 INT3 照常作为 Breakpoint 事件返回。
+// 直接完成缓存条目给出的续点（bridge 的 RET），回到 x64 调用方。缓存未命中时 INT3
+// 照常作为 Breakpoint 事件返回。
 //
 // FPCR 在两侧不同时才切换。FPSR 与 call_n 相同由两侧共用：x64 不读取它（STMXCSR
 // 取 MXCSR，精确路径先清累计位），读写 FPSR 要等待在途浮点指令，是往返中最贵的部分。
@@ -195,17 +196,32 @@ shim_bridge_resident {record_call}+{view_segments}, {segments_size}
 shim_bridge_resident {record_call}+{view_floating}, {floating_size}
 .purgem shim_bridge_resident
 5:
+// 记录首字（续点）可读，整块可读。续点是 bridge 的 RET：读出 x64 栈顶的返回地址，
+// 在这里完成它；读取故障交 Rust，从续点重做。地址不低于 2^47（含非 canonical）时
+// 停在续点，由那里的 RET 照常执行。只用 x16/x17，x16 为 0 表示已弹出返回地址。
 ldr x17, [x16, #{record_rip}]
+ldr x17, [x16, #{record_gpr}+8]
+ldr x17, [x27, x17]
+lsr x16, x17, #47
+cbz x16, 7f
+mov x16, sp
+ldr x17, [x16, #{record_rip}]
+7:
 .global shim_bridge_return_guarded_end
 .hidden shim_bridge_return_guarded_end
 shim_bridge_return_guarded_end:
-// 提交 x64；x19–x22 的延迟标志记录按 AAPCS64 由被调用方保持。
+// 提交 x64；x19–x22 的延迟标志记录按 AAPCS64 由被调用方保持。x25 是 RET 弹出的
+// 字数。
+cmp x16, #0
+cset x25, eq
+mov x16, sp
 str x17, [x28, #{pc}]
 str xzr, [x28, #{exit}]
 mov x26, x17
 // 调用方保存的 GPR 与 Box64 call_n 相同，保持 A64 函数返回时的值。
 mov x2, x1
 ldp x3, x4, [x16, #{record_gpr}+0]
+add x4, x4, x25, lsl #3
 ldp x5, x12, [x16, #{record_gpr}+16]
 ldp x13, x14, [x16, #{record_gpr}+32]
 ldr x15, [x16, #{record_gpr}+48]

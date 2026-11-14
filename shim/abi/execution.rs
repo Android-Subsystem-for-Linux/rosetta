@@ -119,7 +119,8 @@ pub struct ExecutionEvent {
 }
 
 /// 直接调用缓存的一项：x64 INT3 地址、按 SysV x64 -> AAPCS64 整数/指针约定调用的
-/// A64 函数，以及 A64 函数返回后继续执行的 x64 地址。pc = 0 表示空槽。
+/// A64 函数，以及 A64 函数返回后继续执行的 x64 续点。续点必须是一条 near RET（C3），
+/// shim 可以在返回时直接完成它。pc = 0 表示空槽。
 #[repr(C)]
 #[derive(
     Clone,

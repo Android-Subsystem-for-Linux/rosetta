@@ -1,4 +1,5 @@
-//! 公开直接调用缓存：x64 INT3 命中时按 AAPCS64 调用 A64 函数，映像返回点恢复 x64。
+//! 公开直接调用缓存：x64 INT3 命中时按 AAPCS64 调用 A64 函数，映像返回点恢复 x64，
+//! 并直接完成续点（bridge 的 RET）回到 RESUME。
 use super::*;
 use crate::{
     execution::{EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionBridgeCache},
@@ -17,18 +18,22 @@ impl Bridge {
     const CALLBACK_VIEW: u64 = Self::CALLBACK + 0x400;
     const CALLBACK_PC: u64 = CALLEE + 0x400;
     const ADD_X0_X0_X1: u32 = 0x8b01_0000;
+    /// x64 栈顶，保存 bridge 的 RET 要回到的 RESUME。
+    const STACK: u64 = STATE + 0x800;
+    const RESUME: u64 = CALLEE + 0x20;
 
-    /// x64 在 CALLEE 执行 INT3，续点 CALLEE+1 是 SYSCALL；RDI/RSI 是两个加数。
+    /// x64 在 CALLEE 执行 INT3，续点 CALLEE+1 是 RET，回到的 RESUME 是 SYSCALL；
+    /// RDI/RSI 是两个加数。
     fn prepare(fixture: &mut Fixture, cached: bool, target: &[u32]) -> (Arc<Executable>, Frame) {
         Self::prepare_with(fixture, cached, target, &[0x0f, 0x05])
     }
 
-    /// 同 [`Self::prepare`]，续点 CALLEE+1 是 `continuation`（须以 SYSCALL 结束）。
+    /// 同 [`Self::prepare`]，RESUME 是 `resume`（须以 SYSCALL 结束）。
     fn prepare_with(
         fixture: &mut Fixture,
         cached: bool,
         target: &[u32],
-        continuation: &[u8],
+        resume: &[u8],
     ) -> (Arc<Executable>, Frame) {
         Call::prepare(fixture, &Self::registers());
         let capacity = fixture.space.capacity().unwrap();
@@ -40,8 +45,10 @@ impl Bridge {
         Call::writable(fixture, capacity - PAGE, PAGE);
         let entry = Call::publish_entry(fixture, EXECUTION_ENTER, Self::CACHE);
         Call::publish_entry(fixture, EXECUTION_RETURN, Self::CACHE);
+        Call::write(fixture, Self::STACK, &Self::RESUME.to_le_bytes());
         fixture.publish_x64(CALLEE, &[0xcc]);
-        fixture.publish_x64(CALLEE + 1, continuation);
+        fixture.publish_x64(CALLEE + 1, &[0xc3]);
+        fixture.publish_x64(Self::RESUME, resume);
         if cached {
             let slot = (CALLEE >> 2) & (EXECUTION_BRIDGE_SLOTS as u64 - 1);
             let bridge = ExecutionBridge {
@@ -67,7 +74,7 @@ impl Bridge {
         (entry, state)
     }
 
-    /// enter 时的公开寄存器：RDI/RSI 是两个加数，其余 GPR 可辨认。
+    /// enter 时的公开寄存器：RDI/RSI 是两个加数，RSP 指向 RESUME，其余 GPR 可辨认。
     fn registers() -> ExecutionRegisters {
         let mut registers = ExecutionRegisters {
             gpr: std::array::from_fn(|index| 0x100 + index as u64),
@@ -76,7 +83,13 @@ impl Bridge {
         };
         registers.gpr[7] = 11;
         registers.gpr[6] = 31;
+        registers.gpr[4] = Self::STACK;
         registers
+    }
+
+    /// enter 时的 GPR 在 bridge 的 RET 之后的值：只有 RSP 弹出了返回地址。
+    fn preserved(register: usize) -> u64 {
+        Self::registers().gpr[register] + if register == 4 { 8 } else { 0 }
     }
 
     /// 从同一组公开寄存器再调用一次 bridge，返回 x64 结束时的寄存器。
@@ -145,7 +158,8 @@ impl Bridge {
             .publish_source(Source::new(Isa::A64, Self::TARGET, &bytes[..continuation]).unwrap());
     }
 
-    /// 回到 STOP：外层 x64 在续点执行 SYSCALL，RAX 是 A64 结果，被调用方保存的 GPR 不变。
+    /// 回到 STOP：外层 x64 在 RESUME 执行 SYSCALL，RAX 是 A64 结果，被调用方保存的 GPR
+    /// 不变（RSP 已弹出返回地址）。
     fn returned(fixture: &Fixture, state: &Frame, caller: &Frame, rax: u64) {
         assert_eq!((state.isa(), state.pc), (Isa::A64, Self::STOP));
         assert_eq!(state.gpr[0], ExecutionExit::Syscall as u64);
@@ -153,11 +167,11 @@ impl Bridge {
         assert_eq!(state.sp, caller.sp);
         let registers: ExecutionRegisters = Call::read(fixture, REGISTERS);
         assert_eq!(registers.gpr[0], rax);
-        assert_eq!(registers.pc, CALLEE + 3);
+        assert_eq!(registers.pc, Self::RESUME + 2);
         for register in crate::state::ExecutionBridgeRecord::CALLEE_SAVED {
             assert_eq!(
                 registers.gpr[register],
-                0x100 + register as u64,
+                Self::preserved(register),
                 "GPR {register}"
             );
         }
@@ -262,7 +276,7 @@ impl Bridge {
             (Self::STOP, ExecutionExit::Syscall as u64)
         );
         let registers: ExecutionRegisters = Call::read(&fixture, view.registers);
-        assert_eq!((registers.gpr[0], registers.pc), (42, CALLEE + 3));
+        assert_eq!((registers.gpr[0], registers.pc), (42, Bridge::RESUME + 2));
         assert_eq!(sentry.gpr[19..30], caller.gpr[19..30]);
     }
 }
@@ -278,9 +292,36 @@ fn cached_bridge_calls_a64_without_leaving_native_code() {
     }
     let mut fixture = Fixture::with_capacity(2 * CAPACITY);
     let (entry, caller) = Bridge::prepare(&mut fixture, true, &[Bridge::ADD_X0_X0_X1, RET]);
+    // 续点的 RET 在 bridge 内完成：撤下它的产物后仍直接回到 RESUME。
+    let continuation = fixture.tables.get(Isa::X64, CALLEE + 1);
+    fixture.arena.withdraw(Isa::X64, CALLEE + 1, continuation);
     let mut state = caller.clone();
     Bridge::execute(&mut fixture, &entry, &mut state);
     Bridge::returned(&fixture, &state, &caller, 42);
+    drop(fixture);
+    Fixture::complete();
+}
+
+/// 返回地址不低于 2^47 时停在续点：RET 自己报告 #GP，RSP 不弹出。
+#[test]
+fn a_high_return_address_is_left_to_the_continuation() {
+    let name = format!(
+        "{}::a_high_return_address_is_left_to_the_continuation",
+        module_path!().split_once("::native::").unwrap().1
+    );
+    if Fixture::child(&name) {
+        return;
+    }
+    let mut fixture = Fixture::with_capacity(2 * CAPACITY);
+    let (entry, caller) = Bridge::prepare(&mut fixture, true, &[Bridge::ADD_X0_X0_X1, RET]);
+    Call::write(&fixture, Bridge::STACK, &(1u64 << 60).to_le_bytes());
+    let mut state = caller.clone();
+    let Stop::Fault(fault) = fixture.execute(&entry, &mut state) else {
+        panic!("RET to a non-canonical address must fault");
+    };
+    assert_eq!(fault.signal(), libc::SIGSEGV);
+    assert_eq!((state.isa(), state.pc), (Isa::X64, CALLEE + 1));
+    assert_eq!((state.gpr[0], state.gpr[4]), (42, Bridge::STACK));
     drop(fixture);
     Fixture::complete();
 }
@@ -296,7 +337,7 @@ fn cached_bridge_switches_fpcr_for_the_target_and_shares_fpsr() {
         return;
     }
     let mut fixture = Fixture::with_capacity(2 * CAPACITY);
-    // MRS X0,FPCR；MRS X1,FPSR；RET。续点：ADDSD XMM0,XMM1；SYSCALL。
+    // MRS X0,FPCR；MRS X1,FPSR；RET。RESUME：ADDSD XMM0,XMM1；SYSCALL。
     let (entry, caller) = Bridge::prepare_with(
         &mut fixture,
         true,
@@ -316,7 +357,7 @@ fn cached_bridge_switches_fpcr_for_the_target_and_shares_fpsr() {
         (Bridge::STOP, ExecutionExit::Syscall as u64)
     );
     let registers: ExecutionRegisters = Call::read(&fixture, REGISTERS);
-    assert_eq!(registers.pc, CALLEE + 7);
+    assert_eq!(registers.pc, Bridge::RESUME + 6);
     // 目标看到调用方的 FPCR，以及 x64 入场时清零的 FPSR。
     assert_eq!((registers.gpr[0], registers.gpr[2]), (0x0040_0000, 0));
     // 返回后按 MXCSR 就近舍入：1 + 2^-60 仍是 1。
@@ -327,7 +368,7 @@ fn cached_bridge_switches_fpcr_for_the_target_and_shares_fpsr() {
     Fixture::complete();
 }
 
-/// 两段的入口经查找缓存：续点或目标被替换、目标被撤下后都按新入口执行。
+/// 两段的入口经查找缓存：返回地址处的代码或目标被替换、目标被撤下后都按新入口执行。
 #[test]
 fn bridge_follows_replaced_and_withdrawn_entries() {
     let name = format!(
@@ -341,12 +382,12 @@ fn bridge_follows_replaced_and_withdrawn_entries() {
     let (entry, caller) = Bridge::prepare(&mut fixture, true, &[Bridge::ADD_X0_X0_X1, RET]);
     for _ in 0..2 {
         let registers = Bridge::rerun(&mut fixture, &entry, &caller);
-        assert_eq!((registers.gpr[0], registers.pc), (42, CALLEE + 3));
+        assert_eq!((registers.gpr[0], registers.pc), (42, Bridge::RESUME + 2));
     }
     // ADD RAX,100；SYSCALL。
-    fixture.publish_x64(CALLEE + 1, &[0x48, 0x83, 0xc0, 0x64, 0x0f, 0x05]);
+    fixture.publish_x64(Bridge::RESUME, &[0x48, 0x83, 0xc0, 0x64, 0x0f, 0x05]);
     let registers = Bridge::rerun(&mut fixture, &entry, &caller);
-    assert_eq!((registers.gpr[0], registers.pc), (142, CALLEE + 7));
+    assert_eq!((registers.gpr[0], registers.pc), (142, Bridge::RESUME + 6));
     // SUB X0,X0,X1：11 - 31 + 100。
     let replaced = fixture.publish(Bridge::TARGET, &[0xcb01_0000, RET]);
     let registers = Bridge::rerun(&mut fixture, &entry, &caller);
