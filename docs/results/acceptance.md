@@ -2,17 +2,18 @@
 
 [文档目录](../README.md) · [验收契约](../development/validation.md) · [Box64 官方测试](../development/x64-validation.md) · [文件系统性能](filesystem.md)
 
-**当前 debug APK 在 API36 ARM64 模拟器上，ARM64 baseline 为 252/256，Box64 官方测试为 34/34；保存恢复和跨容器文件所有权测试 5/5 通过。** ARM64 与固定参考集合逐目标、分片和测试体零回退，四项已知失败保留原结果。
+**当前 debug APK 在 API36 ARM64 模拟器上，ARM64 baseline 为 252/256，Box64 官方测试为 34/34。** ARM64 与固定参考集合逐目标、分片和测试体零回退，四项已知失败保留原结果。保存恢复、跨容器文件所有权、appfs 与 cache.db 的专项在上一份产物上通过；之后的改动只在 shim 执行端，这些专项没有重跑。
 
 ## 产物与验证范围
 
 | 项目 | 标识或条件 |
 |---|---|
-| 源码 | 提交基点 `3c79312bfdc0a6653c152647baf320d8c7017a4a`，所测工作树补丁 SHA-256 `7d355f81360ba591effd17f3c91765432ddba181c4b932443a873a71adf2735e` |
-| 产品 APK | debug，SHA-256 `b5681a20efc108400ed5fce8f42292ba2f5ee1f8b757237049a097a1769e2575` |
-| 测试 APK | SHA-256 `fdcc0e3ad1c0bb0ccb47cefc88e1ea35adce33fad10d2cfb1b4175b09311b3e7` |
-| runsc | SHA-256 `6bde5a301367187f9abc3d7187f2f5b8e91ddbd90c2e52ee5c4a339c1ada167f` |
-| 产品测试环境 | `emulator-5554`，API36 ARM64，4 KiB 页，dexopt speed；各产品套件使用同一安装产物 |
+| 源码 | 提交 `b482fe77d34b139a27b7a108267572502c9fc303`，工作树无改动 |
+| 产品 APK | debug，SHA-256 `9f9a95d57b405af95aca3dddb23d4f47eee238f7ac372f21873d6fa25f2a339b` |
+| 测试 APK | SHA-256 `15c2d00ff4a21d70976dc43bd27fd22182b1b142aab1b951ffc5e6d6e57a9c02` |
+| runsc | SHA-256 `f6bf2a095882b141dcc763ff0d2b6f183b4bc23a5b65754a0ecc12cb8669ba75` |
+| 产品测试环境 | API36 ARM64 模拟器，8 个 vCPU，4 KiB 页；ARM64 baseline 与 Box64 测试使用同一安装产物。4 个 vCPU 时 `affinity_test` 的 guest 亲和掩码只有 1 个 CPU，5 个测试体失败，参考轮与本轮都用 8 个 |
+| 上一份产物 | 提交基点 `3c79312bfdc0a6653c152647baf320d8c7017a4a` 加工作树补丁（SHA-256 `7d355f81360ba591effd17f3c91765432ddba181c4b932443a873a71adf2735e`），APK SHA-256 `b5681a20efc108400ed5fce8f42292ba2f5ee1f8b757237049a097a1769e2575`；下表标为“上一产物”的专项属于它 |
 
 模拟器结果用于判断正确性。真机性能及独立 Hosted 的构建条件见[文件系统成本](filesystem.md)，不把独立入口的性能当作 APK 启动成本。
 
@@ -32,11 +33,11 @@ flowchart LR
 |---|---|---|
 | ARM64 baseline | 252/256 | 原版 256 个目标，Jobs2，原分片与时限 |
 | Box64 官方测试 | 34/34 | 原测试件、参数、环境与逐字节输出比较，串行独立容器 |
-| A64 checkpoint/restore | 4/4 | 接续执行、leave-running、镜像提交失败、损坏镜像及失败回收 |
-| 跨容器文件所有权 | 1/1 | 两个容器及后续新容器共享同一 inode 的 owner，容器删除不清属性 |
-| appfs Go 包 | 通过 | 共享属性、固定桶、命名与恢复、FD 生命周期、发布中断与交错提交 |
-| appfs VFS 定点 | 12/12 | App UID 与 App 数据目录下运行；包含宿主 UDS/FIFO、目录快照、追加 flags、改名及 unlink 后 mmap |
-| cache.db 存储 | 7/7 | 独立 Android 测试二进制；替换增大/缩小、配额淘汰、回滚和 SIGKILL 事务边界 |
+| A64 checkpoint/restore | 4/4（上一产物） | 接续执行、leave-running、镜像提交失败、损坏镜像及失败回收 |
+| 跨容器文件所有权 | 1/1（上一产物） | 两个容器及后续新容器共享同一 inode 的 owner，容器删除不清属性 |
+| appfs Go 包 | 通过（上一产物） | 共享属性、固定桶、命名与恢复、FD 生命周期、发布中断与交错提交 |
+| appfs VFS 定点 | 12/12（上一产物） | App UID 与 App 数据目录下运行；包含宿主 UDS/FIFO、目录快照、追加 flags、改名及 unlink 后 mmap |
+| cache.db 存储 | 7/7（上一产物） | 独立 Android 测试二进制；替换增大/缩小、配额淘汰、回滚和 SIGKILL 事务边界 |
 | 质量与构建 | 通过 | `./gradlew qualityCheck :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail` |
 
 Go 定点测试采用同源 embed 资源；真实产品测试走 APK assets 与既定启动、执行路径。普通 shell 下的 boot 宿主 UDS/FIFO 两项因权限不足失败；上述 App UID 定点及完整 baseline 的真实 App 夹具分别覆盖这些路径，不把 shell 的权限环境当作产品能力。
@@ -51,7 +52,7 @@ Go 定点测试采用同源 embed 资源；真实产品测试走 APK assets 与�
 | 分片 | 458/462；没有覆盖或时限策略核验错误 |
 | 历史目标集合 | 231、240、250、252 项通过集合均无缺失、无回退 |
 | 完整参考比较 | 参考与当前均通过 252 个目标、458 个分片、13,765 个测试体，三层零回退 |
-| 较长测试 | `sigstop_test` 为 275.12 s，仍在上游 300 s 预算内 |
+| 较长测试 | `sigstop_test` 为 115.37 s，在上游 300 s 预算内 |
 
 比较器同时核对原 ELF、rootfs 输入、分片成员与原始预算。单独的预检查或重跑结果不计入这份完整结果。
 
