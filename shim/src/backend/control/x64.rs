@@ -150,13 +150,12 @@ impl Compiler {
                     .push_u32(0xaa00_03f7 | (u32::from(register) << 16)); // MOV X23, Xn
             }
             Operand::Memory(address) => {
-                if !self.x64_memory_address(instruction, address, 8)? {
+                if self.x64_constant_fault(instruction, address, 8)? {
                     return Ok(None);
                 }
-                self.checkpoint(Pc::Guest(instruction.pc), 0, true);
-                // x23 不是 guest 状态：真实 abort 后无论其值如何都从原指令重来。
-                dynasm!(self.code; .arch aarch64; ldr x23, [x16]);
-                self.checkpoint(Pc::Guest(instruction.pc), 0, false);
+                // 与普通内存源操作数相同的最短寻址（常数地址为 `[X27, X16]`）。x23 不是
+                // guest 状态：真实 abort 后无论其值如何都从原指令重来。
+                self.x64_load_source(instruction, address, Width::Double, 23)?;
             }
         }
         Ok(Some(23))

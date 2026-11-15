@@ -326,7 +326,7 @@ fn inspect_memory(artifact: &shim::backend::Artifact, accesses: usize, call: boo
                 data += 1;
                 push_end = Some(point.end);
             } // STR X17,[X27,X4].
-            [0xf940_0217] => data += 1, // LDR X23,[X16].
+            [0xf85f_8217] => data += 1, // LDUR X23,[X16,#-8].
             [0xf864_6b77] => data += 1, // LDR X23,[X27,X4].
             other => panic!("unaccounted memory sequence {other:08x?}"),
         }
@@ -374,8 +374,8 @@ fn constant_memory_call_addresses_have_no_runtime_calculation_or_range_branch() 
             .iter()
             .find(|point| point.memory)
             .unwrap();
-        // MOV X16,#0x400; ADD X16,X27,X16; LDR X23,[X16]：普通 load 之前没有围栏。
-        let expected = [0xd280_8010u32, 0x8b10_0370, 0xf940_0217];
+        // MOV X16,#0x400; LDR X23,[X27,X16]：普通 load 之前没有围栏。
+        let expected = [0xd280_8010u32, 0xf870_6b77];
         let words: Vec<_> = artifact.code()[..load.end as usize]
             .as_chunks::<4>()
             .0
