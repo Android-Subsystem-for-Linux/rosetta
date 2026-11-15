@@ -78,8 +78,9 @@ pub struct Frame {
     pub(crate) tables: [u64; 2],
     /// `shim_gate_leave` 的宿主地址；执行映像入口与 x64 事件经它切换 ISA。入场写入。
     pub(crate) gate: u64,
-    /// `shim_bridge` 的宿主地址：x64 INT3 出口经它尝试 bridge 直接调用，A64 返回点
-    /// 经它恢复 x64；条件不满足时转入 gate 或回 Rust。入场写入。
+    /// `shim_bridge_call` 的宿主地址：x64 INT3 出口经它尝试 bridge 直接调用；其后
+    /// [`Frame::BRIDGE_RETURN`] 字节是 `shim_bridge_return`，A64 映像返回点经它恢复 x64。
+    /// 条件不满足时转入 gate 或回 Rust。入场写入。
     pub(crate) bridge: u64,
     /// guest 窗口的字节数；gate 只在此范围内读写公开执行状态。0 表示调用方未提供，
     /// gate 不在原生调用内切换。
@@ -216,6 +217,8 @@ impl Frame {
     pub const TABLES: u32 = core::mem::offset_of!(Self, tables) as u32;
     pub const GATE: u32 = core::mem::offset_of!(Self, gate) as u32;
     pub const BRIDGE: u32 = core::mem::offset_of!(Self, bridge) as u32;
+    /// bridge 返回段相对调用段的固定偏移；汇编以 `.org` 保证两种入场的布局一致。
+    pub const BRIDGE_RETURN: u32 = 512;
     pub const EXIT_CODE: u32 = core::mem::offset_of!(Self, exit_code) as u32;
     pub const EXECUTION_BINDING: u32 = core::mem::offset_of!(Self, execution_binding) as u32;
     pub const EXECUTION_CALL: u32 = core::mem::offset_of!(Self, execution) as u32;

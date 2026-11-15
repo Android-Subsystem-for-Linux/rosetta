@@ -426,6 +426,37 @@ fn uncached_int3_returns_a_breakpoint_event() {
 }
 
 #[test]
+fn only_a_bare_int3_at_the_registered_address_calls_directly() {
+    let name = format!(
+        "{}::only_a_bare_int3_at_the_registered_address_calls_directly",
+        module_path!().split_once("::native::").unwrap().1
+    );
+    if Fixture::child(&name) {
+        return;
+    }
+    let mut fixture = Fixture::with_capacity(2 * CAPACITY);
+    let (entry, caller) = Bridge::prepare(&mut fixture, true, &[Bridge::ADD_X0_X0_X1, RET]);
+    // DS 前缀的 INT3 从 CALLEE-1 开始，INT3 字节仍在登记的 CALLEE。
+    fixture.publish_x64(CALLEE - 1, &[0x3e, 0xcc]);
+    let mut registers = Bridge::registers();
+    registers.pc = CALLEE - 1;
+    Call::write(&fixture, REGISTERS, registers.as_bytes());
+    let mut state = caller.clone();
+    Bridge::execute(&mut fixture, &entry, &mut state);
+    assert_eq!(
+        (state.pc, state.gpr[0]),
+        (Bridge::STOP, ExecutionExit::Breakpoint as u64)
+    );
+    let registers: ExecutionRegisters = Call::read(&fixture, REGISTERS);
+    assert_eq!(
+        (registers.pc, registers.gpr[0]),
+        (CALLEE + 1, Bridge::registers().gpr[0])
+    );
+    drop(fixture);
+    Fixture::complete();
+}
+
+#[test]
 fn nested_callback_parks_and_restores_the_outer_call() {
     let name = format!(
         "{}::nested_callback_parks_and_restores_the_outer_call",

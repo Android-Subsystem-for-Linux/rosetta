@@ -69,7 +69,7 @@ enter 是 AAPCS64 函数 `ExecutionEvent enter(const ExecutionStateView* state)`
 
 ## 直接调用 A64 函数
 
-调用方可以在 `bridge_cache` 中登记“x64 INT3 地址 → A64 函数 → x64 续点”。x64 执行到已登记的 INT3 时，shim 不返回，而是按 AAPCS64 调用该函数：整数/指针参数 RDI、RSI、RDX、RCX、R8、R9 对应 x0–x5，浮点参数 XMM0–7 就是 V0–V7（x64 的 XMM0–15 驻留在原生 V0–15）；返回后 x0/x1 写入 RAX/RDX，浮点返回值已在 XMM0，然后从续点继续。目标函数可以进行系统调用或再次调用 enter；外层现场保存在 A64 栈上，返回时恢复。
+调用方可以在 `bridge_cache` 中登记“x64 INT3 地址 → A64 函数 → x64 续点”。x64 执行到已登记地址上不带前缀的 INT3（单字节 CC）时，shim 不返回，而是按 AAPCS64 调用该函数：整数/指针参数 RDI、RSI、RDX、RCX、R8、R9 对应 x0–x5，浮点参数 XMM0–7 就是 V0–V7（x64 的 XMM0–15 驻留在原生 V0–15）；返回后 x0/x1 写入 RAX/RDX，浮点返回值已在 XMM0，然后从续点继续。目标函数可以进行系统调用或再次调用 enter；外层现场保存在 A64 栈上，返回时恢复。
 
 | 规则 | 内容 |
 |---|---|

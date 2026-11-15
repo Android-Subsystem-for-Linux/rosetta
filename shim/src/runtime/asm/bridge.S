@@ -16,6 +16,10 @@
 // 是新 ISA，查表未命中或 window 内的控制通知以 Fallthrough 离场。提交到 window
 // 之间的控制通知只置 pending，由 window 检查。A64 目标与 x64 续点的入口先查本线程的
 // 出口查找缓存（shim_bridge_cached）。
+//
+// Frame.bridge 指向调用段，返回段在其后固定的 Frame::BRIDGE_RETURN 字节处，两段不必
+// 先按 Frame.isa 分派。出口不写出口类型，INT3 出口也不写 Frame.pc，命中后同样不写：
+// 生成码不读它们，只有离场的路径按各自的出口写出。
 
 // 按 Frame.tables 中偏移 tables 的根两级查表，目标入口留在 x16、表项地址留在 x17。
 .macro shim_bridge_lookup target, tables, shift, bits, miss
@@ -69,36 +73,36 @@ b \miss
 
 .text
 .p2align 4
-.global shim_bridge
-.hidden shim_bridge
-shim_bridge:
-ldr x16, [x28, #{isa}]
-cbz x16, shim_bridge_return
-// x64 现场在 x0–x15、x19–x22、q0–q15；Frame.pc = INT3+1，Frame.exit = INT3。
+.global shim_bridge_call
+.hidden shim_bridge_call
+shim_bridge_call:
+// x64 现场在 x0–x15、x19–x22、q0–q15；x23 = INT3 的地址（单字节 INT3 出口给出）。
 // x16/x17、x23–x26、x29/x30 与 q16–q31 不属于 x64 现场。SysV 的 XMM/YMM 全部由
 // 调用方保存（真实 x64 libc 同样会改写它们），记录不保存向量寄存器。
 ldr x16, [x28, #{cache}]
 cbz x16, shim_bridge_call_slow
-ldr x23, [x28, #{pc}]
-sub x23, x23, #1
 add x16, x27, x16
 ubfx x26, x23, #2, #{slot_bits}
-mov w17, #{probes}
 .global shim_bridge_call_guarded
 .hidden shim_bridge_call_guarded
 shim_bridge_call_guarded:
-1:
 add x24, x26, x26, lsl #1
 add x24, x16, x24, lsl #3
 ldar x25, [x24]
 cmp x25, x23
 b.eq 2f
+mov w17, #({probes} - 1)
+1:
 cbz x25, shim_bridge_call_slow
+cbz w17, shim_bridge_call_slow
+sub w17, w17, #1
 add x26, x26, #1
 and x26, x26, #{slot_mask}
-subs w17, w17, #1
+add x24, x26, x26, lsl #1
+add x24, x16, x24, lsl #3
+ldar x25, [x24]
+cmp x25, x23
 b.ne 1b
-b shim_bridge_call_slow
 2:
 // x25 = A64 目标，x26 = x64 续点。
 ldp x25, x26, [x24, #8]
@@ -129,11 +133,9 @@ str x16, [x28, #{stack_record}]
 .global shim_bridge_call_guarded_end
 .hidden shim_bridge_call_guarded_end
 shim_bridge_call_guarded_end:
-// 提交 A64：参数 x0..x5 = RDI、RSI、RDX、RCX、R8、R9。与 gate 相同，切换后的
-// Frame.exit 为 Fallthrough。
+// 提交 A64：参数 x0..x5 = RDI、RSI、RDX、RCX、R8、R9。Frame.flags 换回调用方的
+// PSTATE；NZCV 按 AAPCS64 在函数入口没有约定的值，不写硬件。
 str xzr, [x28, #{isa}]
-str xzr, [x28, #{exit}]
-str x25, [x28, #{pc}]
 ldr x17, [x28, #{resume_fpcr}]
 cmp x24, x17
 b.eq 4f
@@ -141,7 +143,6 @@ msr fpcr, x17
 4:
 ldr x16, [x28, #{resume_flags}]
 str x16, [x28, #{flags}]
-msr nzcv, x16
 mov x3, x1
 mov x1, x6
 mov x0, x7
@@ -166,16 +167,27 @@ shim_bridge_call_window_end:
 .global shim_bridge_call_abort
 .hidden shim_bridge_call_abort
 shim_bridge_call_abort:
+// 已是 A64 现场：与 gate 相同以 Fallthrough 离场，从目标继续。
+str x25, [x28, #{pc}]
+str xzr, [x28, #{exit}]
 ldr x16, [x28, #{entry}]
 br x16
 .global shim_bridge_call_slow
 .hidden shim_bridge_call_slow
 shim_bridge_call_slow:
+// 尚未提交：按原 INT3 出口经 gate 离场，RIP 已越过 INT3。
+add x16, x23, #1
+str x16, [x28, #{pc}]
+mov x16, #{breakpoint}
+str x16, [x28, #{exit}]
 ldr x16, [x28, #{gate}]
 br x16
 
+.org shim_bridge_call + {bridge_return}
+.global shim_bridge_return
+.hidden shim_bridge_return
 shim_bridge_return:
-// A64 现场：x0/x1 是返回值，SP 是记录；Frame.exit = ExecutionReturn。
+// A64 现场：x0/x1 是返回值，SP 是记录。
 ldr x16, [x28, #{ic_count}]
 cbnz x16, shim_bridge_return_slow
 mov x16, sp
@@ -221,8 +233,6 @@ shim_bridge_return_guarded_end:
 cmp x16, #0
 cset x25, eq
 mov x16, sp
-str x17, [x28, #{pc}]
-str xzr, [x28, #{exit}]
 mov x26, x17
 // 调用方保存的 GPR 与 Box64 call_n 相同，保持 A64 函数返回时的值。
 mov x2, x1
@@ -291,20 +301,25 @@ shim_bridge_return_window_end:
 .global shim_bridge_return_abort
 .hidden shim_bridge_return_abort
 shim_bridge_return_abort:
+str x26, [x28, #{pc}]
+str xzr, [x28, #{exit}]
 ldr x16, [x28, #{entry}]
 br x16
 .global shim_bridge_return_slow
 .hidden shim_bridge_return_slow
 shim_bridge_return_slow:
+// 尚未提交：按映像返回点的出口回 Rust（Gate::bridge_return），Frame.pc 已是返回点。
+mov x16, #{execution_return}
+str x16, [x28, #{exit}]
 ldr x16, [x28, #{entry}]
 br x16
 
-// DIT 托管的入场（Frame.entry 为 shim_leave_dit）把 Frame.bridge 设为这里：调用交给
-// gate，返回交给 Rust，都不在原生代码里切换 ISA。
+// DIT 托管的入场（Frame.entry 为 shim_leave_dit）把 Frame.bridge 设为这里，布局与
+// 调用段相同：调用交给 gate，返回交给 Rust，都不在原生代码里切换 ISA。
 .p2align 4
 .global shim_bridge_dit
 .hidden shim_bridge_dit
 shim_bridge_dit:
-ldr x16, [x28, #{isa}]
-cbz x16, shim_bridge_return_slow
 b shim_bridge_call_slow
+.org shim_bridge_dit + {bridge_return}
+b shim_bridge_return_slow

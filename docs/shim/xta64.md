@@ -81,10 +81,10 @@ sequenceDiagram
     participant C as shim_bridge（调用）
     participant F as A64 目标（生成码）
     participant R as shim_bridge（返回）
-    X->>C: CALL bridge，INT3 出口经 Frame.bridge
+    X->>C: CALL bridge，INT3 出口经 Frame.bridge 进入调用段
     C->>C: 查缓存，将 x64 现场记入 A64 栈
     C->>F: 转换参数、LR 指向映像返回点、经查找缓存或 A64 跳转表找到入口
-    F->>R: RET 到映像返回点
+    F->>R: RET 到映像返回点，其出口进入固定偏移处的返回段
     R->>R: 恢复 x64，转换返回值
     R->>X: 直接完成缓存的续点（bridge 的 RET），回到 x64 调用方
 ```
@@ -92,11 +92,12 @@ sequenceDiagram
 | 环节 | 做法 |
 |---|---|
 | 登记 | xta64 在 INT3 慢路径首次遇到 bridge 时，按 Box64 ARM64 的 `isSimpleWrapper` 清单判断 wrapper，可直接调用的登记“INT3 地址 → 目标函数 → bridge 的 RET”。清单两千多项按地址排序后二分查找：不能登记的 bridge 每次调用都经过这里。xta64 不构建 dynarec，Box64 CMake 不定义 `ARM64`，清单由 `xta64/build.rs` 按 wrapper.c 的实际编译命令加 `-DARM64` 预处理得到。调用日志打开时不登记，与 Box64 相同；卸载库的 `FreeBridge` 先清空缓存 |
-| 调用 | 记录（544 字节，`ExecutionBridgeRecord`）放在调用方 SP 之下，保存 SysV 被调用方保存的 GPR（RBX、RSP、RBP、R12–R15）、RFLAGS、FPCR 与 FS/GS。SysV 的 XMM/YMM 全部由调用方保存，记录不保存向量寄存器。与 `call_n` 相同把 RSP/RBP/RIP 写回公开寄存器，回调经 `RunFunctionWithEmu` 使用它们 |
+| 调用 | 记录（544 字节，`ExecutionBridgeRecord`）放在调用方 SP 之下，保存 SysV 被调用方保存的 GPR（RBX、RSP、RBP、R12–R15）、RFLAGS、FPCR 与 FS/GS。SysV 的 XMM/YMM 全部由调用方保存，记录不保存向量寄存器。与 `call_n` 相同把 RSP/RBP/RIP 写回公开寄存器，回调经 `RunFunctionWithEmu` 使用它们。Frame.flags 换回调用方的 PSTATE，硬件 NZCV 不改写：AAPCS64 在函数入口不约定它的值 |
 | 浮点环境 | 目标函数在调用方（enter 时）的 FPCR 下运行，返回时恢复 x64 的 FPCR；两者相同时不写寄存器。FPSR 与 `call_n` 相同两侧共用，不保存也不切换：x64 不读取它（STMXCSR 取 MXCSR，[精确路径](x64/floating-point.md)先清累计位），A64 函数看到的累计位可能来自 x64 的快速路径，返回后的累计位留给 x64。读写 FPSR 都要等在途浮点指令完成，原来每次往返两读写四次，是 SQLite speedtest1 中 bridge 耗时的约一半 |
 | A64 期间 | A64 x19–x22 按 AAPCS64 由被调用方保持，正是 x64 的延迟标志记录。外层调用（`Frame.execution` 与 x87/MXCSR）留在 Frame，A64 Frame 的 `execution.state.registers` 非零即表示它仍在；只有它即将丢失时才存入记录：Context 交回 Sentry（Sentry 只保留 A64 架构现场）之前，或嵌套回调的 enter 之前（`Gate::park`） |
 | 返回 | 从记录恢复 x64，RAX/RDX 取 x0/x1，RCX、RSI、RDI、R8–R11 与 `call_n` 相同保持 A64 返回时的值。续点是 bridge 的 RET，返回点在提交前读出 x64 栈顶的返回地址，提交时弹出它并直接查找调用方的入口，不再经过续点的产物；返回地址不低于 2^47 时停在续点，由那里的 RET 照常执行（非 canonical 时报告 #GP），读取故障按回退处理；外层调用已离开 Frame 时，先触及三段公开状态的首尾页并写回原字节，确认能写回状态后才从记录搬回 |
-| 回退 | 提交前任何条件不满足（缓存未命中）或 guarded 段内的 SEGV/BUS，都按原 INT3 出口交给 gate；DIT 托管的入场在入场时把 Frame.bridge 换成只走 gate/Rust 的入口，往返本身不再比较离场入口；返回点有暂存 IC 行、记录不可读或公开状态页不可写时回 Rust。`Gate::bridge_return` 在改变 ISA 前定位缺页，保留 A64 返回点和寄存器，由现有 Sentry 缺页路径建立映射后重试；代码写保护仍由执行端解除 |
+| 出口 | 单字节 INT3 只把自己的地址留在 X23，映像返回点只写 Frame.pc，都不写出口类型，经 Frame.bridge 跳到调用段或其后固定偏移（`Frame::BRIDGE_RETURN`）的返回段，不按 Frame.isa 分派；命中时两段也不写 Frame.pc 与出口类型，只有离场的路径按原出口写出。带前缀的 INT3 直接交给 gate |
+| 回退 | 提交前任何条件不满足（缓存未命中）或 guarded 段内的 SEGV/BUS，都按原 INT3 出口交给 gate；DIT 托管的入场在入场时把 Frame.bridge 换成布局相同、只走 gate/Rust 的入口，往返本身不再比较离场入口；返回点有暂存 IC 行、记录不可读或公开状态页不可写时回 Rust。`Gate::bridge_return` 在改变 ISA 前定位缺页，保留 A64 返回点和寄存器，由现有 Sentry 缺页路径建立映射后重试；代码写保护仍由执行端解除 |
 | 控制通知 | 提交到跳入目标之间只置 pending；跳转前的检查窗口内到达时以 Fallthrough 离场，现场已在新 ISA 的寄存器中 |
 | 入口查找 | A64 目标与 x64 返回地址的入口与生成码的动态出口一样，先查执行线程的[查找缓存](coherence.md#原生分派与发布同步)，不中再查表并写回。两次查表落在很大的稀疏叶上，缓存把常用目标集中在少数页内 |
 

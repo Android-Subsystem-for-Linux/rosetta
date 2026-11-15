@@ -150,8 +150,44 @@ impl Compiler {
         if kind == ExitKind::CacheSync && (self.isa != Isa::A64 || length != 4) {
             return Err(CompileError::Unsupported("A64 cache synchronization exit"));
         }
+        if self.native.is_some()
+            && matches!(
+                (self.isa, kind, length),
+                (Isa::X64, ExitKind::X64Breakpoint, 1) | (Isa::A64, ExitKind::ExecutionReturn, _)
+            )
+        {
+            self.bridge_exit(target)?;
+            return Ok(());
+        }
         let target = self.exit_target(kind, target)?;
         self.exit_saved(kind, length, target, None);
+        Ok(())
+    }
+
+    /// 单字节 INT3 经 Frame.bridge 进入调用段，映像返回点进入其后的返回段，都不写出口
+    /// 类型，由 bridge 离场时按原出口写出。INT3 的地址只留在 X23；返回点写入 Frame.pc，
+    /// 外层调用已存入记录时 Frame 中没有本次调用的返回地址。转移前被打断时重做本指令。
+    fn bridge_exit(&mut self, target: Value) -> Result<(), CompileError> {
+        let instruction_pc = self.active_pc;
+        self.leave_aliases();
+        self.checkpoint_exit(instruction_pc);
+        match (self.isa, target) {
+            (Isa::X64, Value::Immediate(next)) => {
+                self.guest_constant(23, next.wrapping_sub(1));
+                dynasm!(self.code; .arch aarch64; ldr x17, [x28, Frame::BRIDGE]);
+            }
+            (Isa::A64, Value::GuestPc(pc)) => {
+                self.guest_constant(16, pc);
+                self.store64(16, Frame::PC);
+                dynasm!(self.code
+                    ; .arch aarch64
+                    ; ldr x17, [x28, Frame::BRIDGE]
+                    ; add x17, x17, Frame::BRIDGE_RETURN
+                );
+            }
+            _ => return Err(CompileError::Unsupported("execution bridge exit target")),
+        }
+        dynasm!(self.code; .arch aarch64; br x17);
         Ok(())
     }
 
@@ -187,16 +223,12 @@ impl Compiler {
         Ok(ExitTarget::Frame)
     }
 
-    /// ISA 切换出口在原生调用内经 Frame 中的入口切换，见 runtime::gate：映像的 enter
-    /// 与 x64 syscall 走通用 gate；INT3 先尝试 bridge 直接调用，映像的返回点恢复 x64。
+    /// ISA 切换出口在原生调用内经 Frame 中的入口切换，见 runtime::gate：映像的 enter、
+    /// x64 syscall 与带前缀的 INT3 走通用 gate；单字节 INT3 与映像返回点见 bridge_exit。
     const fn gate_door(isa: Isa, kind: ExitKind) -> Option<u32> {
         match (isa, kind) {
-            (Isa::A64, ExitKind::ExecutionEnter) | (Isa::X64, ExitKind::Syscall) => {
-                Some(Frame::GATE)
-            }
-            (Isa::X64, ExitKind::X64Breakpoint) | (Isa::A64, ExitKind::ExecutionReturn) => {
-                Some(Frame::BRIDGE)
-            }
+            (Isa::A64, ExitKind::ExecutionEnter)
+            | (Isa::X64, ExitKind::Syscall | ExitKind::X64Breakpoint) => Some(Frame::GATE),
             _ => None,
         }
     }
