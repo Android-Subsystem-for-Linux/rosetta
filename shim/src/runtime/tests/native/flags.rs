@@ -234,8 +234,8 @@ fn every_x64_exit_word_recovers_the_predecessors_flags() {
         }
     }
     eprintln!("x64 exit flag BRK: captured={captured}; unreachable_not_passed={unreached}");
-    // 出口不再发布延迟记录：读槽、判零与 BR 三个字都要从寄存器中的记录恢复。
-    assert!(captured >= 3);
+    // 出口不再发布延迟记录：读槽与 BR 两个字都要从寄存器中的记录恢复。
+    assert!(captured >= 2);
     drop(fixture);
     Fixture::complete();
 }

@@ -55,6 +55,15 @@ impl ExitTarget {
     }
 }
 
+/// 一个常数出口槽：槽本身与目标未准入时槽所指的离场桩。
+pub(in crate::backend) struct SlotLabels {
+    pc: u64,
+    kind: ExitKind,
+    length: u8,
+    slot: DynamicLabel,
+    vacant: DynamicLabel,
+}
+
 /// 出口留在产物末尾的部分：常数目标只有未命中离场；动态目标还有查表与写回。
 pub(in crate::backend) struct ColdExit {
     label: DynamicLabel,
@@ -86,8 +95,9 @@ impl Compiler {
 
     /// 可衔接出口（[`Self::chainable`]）：规范现场已恢复，目标在 target。命中直接跳到
     /// 目标入口；未命中时才写 Frame.pc 与出口类型回 Rust。全程不改写 NZCV 与向量
-    /// 寄存器，只用 x16/x17。常数目标读一次产物末尾的出口槽，槽里是目标当前的
-    /// 入口或 0；其余目标按本 ISA 的 Frame.tables 根两级查表，根为 0 时未命中。
+    /// 寄存器，只用 x16/x17。常数目标读一次产物末尾的出口槽后直接 BR：槽里是目标
+    /// 当前的入口，或本槽的离场桩；其余目标按本 ISA 的 Frame.tables 根两级查表，
+    /// 根为 0 时未命中。
     pub(super) fn native_exit(
         &mut self,
         kind: ExitKind,
@@ -103,28 +113,10 @@ impl Compiler {
         let miss = self.code.new_dynamic_label();
         match target {
             ExitTarget::Constant(pc) if pc >> JumpLayout::GUEST_BITS == 0 && pending.is_none() => {
-                // 读槽、判零、BR 三条留在原处，未命中写 Frame 离场的部分放到产物末尾。
-                let slot = self.exit_slot(pc);
-                dynasm!(self.code; .arch aarch64; ldr x17, =>slot);
-                self.cold_exit(
-                    miss,
-                    ConditionalBranch::Zero {
-                        register: 17,
-                        wide: true,
-                        nonzero: false,
-                    },
-                    target,
-                    pending,
-                    (kind, length),
-                );
-                dynasm!(self.code; .arch aarch64; br x17);
+                // 读槽、BR 两条留在原处；未准入时槽指向产物末尾的离场桩。
+                let slot = self.exit_slot(pc, kind, length);
+                dynasm!(self.code; .arch aarch64; ldr x17, =>slot; br x17);
                 return;
-            }
-            ExitTarget::Constant(pc) if pc >> JumpLayout::GUEST_BITS == 0 => {
-                let slot = self.exit_slot(pc);
-                dynasm!(self.code; .arch aarch64;
-                    ldr x17, =>slot;
-                    cbz x17, =>miss);
             }
             ExitTarget::Constant(_) => dynasm!(self.code; .arch aarch64; b =>miss),
             ExitTarget::Register(_) | ExitTarget::Frame | ExitTarget::Home(_) => {
@@ -301,13 +293,41 @@ impl Compiler {
         dynasm!(self.code; .arch aarch64; cbz x17, =>miss);
     }
 
-    fn exit_slot(&mut self, pc: u64) -> DynamicLabel {
-        if let Some(&(_, label)) = self.exit_slots.iter().find(|(target, _)| *target == pc) {
-            return label;
+    fn exit_slot(&mut self, pc: u64, kind: ExitKind, length: u8) -> DynamicLabel {
+        if let Some(labels) = self
+            .exit_slots
+            .iter()
+            .find(|labels| (labels.pc, labels.kind, labels.length) == (pc, kind, length))
+        {
+            return labels.slot;
         }
-        let label = self.code.new_dynamic_label();
-        self.exit_slots.push((pc, label));
-        label
+        let labels = SlotLabels {
+            pc,
+            kind,
+            length,
+            slot: self.code.new_dynamic_label(),
+            vacant: self.code.new_dynamic_label(),
+        };
+        let slot = labels.slot;
+        self.exit_slots.push(labels);
+        slot
+    }
+
+    /// 每个出口槽的离场桩：转移已经提交，按常数目标写 Frame.pc 与出口类型后回 Rust。
+    pub(in crate::backend) fn finish_exit_stubs(&mut self) {
+        for index in 0..self.exit_slots.len() {
+            let SlotLabels {
+                pc,
+                kind,
+                length,
+                vacant,
+                ..
+            } = self.exit_slots[index];
+            self.checkpoint_raw(Pc::TargetConstant(pc), 0, false);
+            self.code.dynamic_label(vacant);
+            self.finish_transfer(ExitTarget::Constant(pc), None);
+            self.leave_with(kind, length);
+        }
     }
 
     /// 出口槽在全部代码与恢复点之后，按 8 字节对齐，产物里为 0。
@@ -318,24 +338,28 @@ impl Compiler {
         if !self.offset().is_multiple_of(8) {
             dynasm!(self.code; .arch aarch64; .u32 0);
         }
-        let labels: Vec<_> = self.exit_slots.iter().map(|&(_, label)| label).collect();
+        let labels: Vec<_> = self.exit_slots.iter().map(|labels| labels.slot).collect();
         for label in labels {
             dynasm!(self.code; .arch aarch64; =>label; .u64 0);
         }
     }
 
     pub(in crate::backend) fn exit_slot_offsets(&self) -> Result<Vec<ExitSlot>, CompileError> {
+        let resolve = |label| {
+            self.code
+                .labels()
+                .resolve_dynamic(label)
+                .map(|offset| offset.0 as u32)
+                .map_err(|error| CompileError::Relocation(error.to_string()))
+        };
         self.exit_slots
             .iter()
-            .map(|&(pc, label)| {
-                self.code
-                    .labels()
-                    .resolve_dynamic(label)
-                    .map(|offset| ExitSlot {
-                        offset: offset.0 as u32,
-                        pc,
-                    })
-                    .map_err(|error| CompileError::Relocation(error.to_string()))
+            .map(|labels| {
+                Ok(ExitSlot {
+                    offset: resolve(labels.slot)?,
+                    pc: labels.pc,
+                    vacant: resolve(labels.vacant)?,
+                })
             })
             .collect()
     }

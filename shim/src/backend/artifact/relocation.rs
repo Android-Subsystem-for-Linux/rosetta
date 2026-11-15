@@ -66,13 +66,15 @@ impl GuestPcRelocation {
     }
 }
 
-/// 常数目标出口槽：offset 处 8 字节在产物里恒为 0。发布进代码区后，槽值始终等于
-/// pc 在本 ISA 跳转表中的入口，由代码区随准入与撤销写入。产物本身不持运行时
-/// 指针，重定位只平移 pc。
+/// 常数目标出口槽：offset 处 8 字节在产物里恒为 0。发布进代码区后，槽值是 pc 在
+/// 本 ISA 跳转表中的入口，未准入时是产物内 vacant 处的离场桩（写 Frame.pc 与出口
+/// 类型后回 Rust），由代码区随准入与撤销写入。产物本身不持运行时指针，重定位只
+/// 平移 pc。
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExitSlot {
     pub offset: u32,
     pub pc: u64,
+    pub vacant: u32,
 }
 
 impl ExitSlot {
@@ -82,5 +84,7 @@ impl ExitSlot {
             && code
                 .get(offset..offset + 8)
                 .is_some_and(|bytes| bytes == [0; 8])
+            && self.vacant.is_multiple_of(4)
+            && (self.vacant as usize) < code.len()
     }
 }

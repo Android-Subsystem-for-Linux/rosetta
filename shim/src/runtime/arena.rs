@@ -50,12 +50,12 @@ pub struct Arena {
     links: Option<Links>,
 }
 
-/// 接入的跳转表与常数出口槽。槽值始终等于目标在表中的入口：准入、撤销与回收
-/// 都经 Arena 同时改写两者；只写数据，已发布的指令不变。
+/// 接入的跳转表与常数出口槽。槽值是目标在表中的入口，未准入时是本槽的离场桩：
+/// 准入、撤销与回收都经 Arena 同时改写两者；只写数据，已发布的指令不变。
 struct Links {
     tables: Arc<JumpTables>,
-    /// 目标 (ISA, PC) → 读取它的出口槽在代码区中的偏移。
-    slots: HashMap<(Isa, u64), Vec<usize>>,
+    /// 目标 (ISA, PC) → 读取它的出口槽在代码区中的偏移与离场桩的执行地址。
+    slots: HashMap<(Isa, u64), Vec<(usize, u64)>>,
 }
 
 impl Arena {
@@ -182,7 +182,7 @@ impl Arena {
     }
 
     /// 把分配点退回 `mark`，此后的空间被新产物覆盖；接入的跳转表整体清空，
-    /// 其余出口槽随之归零。
+    /// 其余出口槽随之改回离场桩。
     ///
     /// # Safety
     /// 在 `mark` 之后发布的 Executable 不得再被执行或读取机器码：调用方
@@ -193,11 +193,11 @@ impl Arena {
         if let Some(links) = &mut self.links {
             links.tables.clear()?;
             links.slots.retain(|_, slots| {
-                slots.retain(|&slot| slot < mark);
+                slots.retain(|&(slot, _)| slot < mark);
                 !slots.is_empty()
             });
-            for &slot in links.slots.values().flatten() {
-                Self::store_slot(&self.mapping, slot, 0);
+            for &(slot, vacant) in links.slots.values().flatten() {
+                Self::store_slot(&self.mapping, slot, vacant);
             }
         }
         self.mapping.owners.truncate(mark);
@@ -213,22 +213,22 @@ impl Arena {
             .as_ref()
             .expect("admission requires a linked arena");
         links.tables.insert(isa, pc, entry)?;
-        for &slot in links.slots.get(&(isa, pc)).into_iter().flatten() {
+        for &(slot, _) in links.slots.get(&(isa, pc)).into_iter().flatten() {
             Self::store_slot(&self.mapping, slot, entry);
         }
         Ok(())
     }
 
     /// 撤下仍指向 entry 的表项，同址已有新产物时保持不动；撤下时读取 pc 的出口槽
-    /// 一并归零。仍在旧机器码中的线程在下一个出口读到 0 后回 Rust。
+    /// 一并改回离场桩。仍在旧机器码中的线程在下一个出口经离场桩回 Rust。
     pub(super) fn withdraw(&mut self, isa: Isa, pc: u64, entry: u64) {
         let links = self
             .links
             .as_ref()
             .expect("withdrawal requires a linked arena");
         if links.tables.remove(isa, pc, entry) {
-            for &slot in links.slots.get(&(isa, pc)).into_iter().flatten() {
-                Self::store_slot(&self.mapping, slot, 0);
+            for &(slot, vacant) in links.slots.get(&(isa, pc)).into_iter().flatten() {
+                Self::store_slot(&self.mapping, slot, vacant);
             }
         }
     }
@@ -249,7 +249,7 @@ impl Arena {
         self.publish_with(artifact, true)
     }
 
-    /// 常数出口槽写为 0 且不随准入更新，出口总是回 Rust：供不带跳转表执行的
+    /// 常数出口槽写为离场桩且不随准入更新，出口总是回 Rust：供不带跳转表执行的
     /// 产物（取码探针），它们执行一条指令后必须停下。
     pub(super) fn publish_unlinked(
         &mut self,
@@ -290,12 +290,17 @@ impl Arena {
         let mut links = self.links.as_mut().filter(|_| linked);
         for slot in artifact.exit_slots() {
             let at = offset + slot.offset as usize;
+            let vacant = execute as u64 + u64::from(slot.vacant);
             let entry = links
                 .as_ref()
                 .map_or(0, |links| links.tables.get(isa, slot.pc));
-            Self::store_slot(&self.mapping, at, entry);
+            Self::store_slot(&self.mapping, at, if entry == 0 { vacant } else { entry });
             if let Some(links) = &mut links {
-                links.slots.entry((isa, slot.pc)).or_default().push(at);
+                links
+                    .slots
+                    .entry((isa, slot.pc))
+                    .or_default()
+                    .push((at, vacant));
             }
         }
         unsafe { asm::publish(write, execute, length) };

@@ -329,6 +329,7 @@ impl Compiler {
         compiler.finish_minmax_nans()?;
         compiler.finish_x64_faults()?;
         compiler.finish_cold_exits();
+        compiler.finish_exit_stubs();
         compiler.finish_native();
         compiler.flush();
         compiler.finish_exit_slots();
