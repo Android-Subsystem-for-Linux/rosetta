@@ -124,6 +124,12 @@ impl Compiler {
         entry_pc: u64,
         continuations: &[u64],
     ) -> BTreeSet<u64> {
+        // 按 PC 查找时只走紧凑的 PC 表，不跨 Instruction 的大跨度。
+        let pcs: Vec<u64> = instructions
+            .iter()
+            .map(|instruction| instruction.pc)
+            .collect();
+        let contains = |pc: &u64| pcs.binary_search(pc).is_ok();
         let mut targets: BTreeSet<_> = instructions
             .iter()
             .filter_map(|instruction| match instruction.operation {
@@ -138,9 +144,7 @@ impl Compiler {
                         ..
                     }
                 ) || continuations.binary_search(&instruction.next_pc()).is_ok())
-                    && instructions
-                        .binary_search_by_key(&target, |instruction| instruction.pc)
-                        .is_ok() =>
+                    && contains(&target) =>
                 {
                     Some(target)
                 }
@@ -150,11 +154,7 @@ impl Compiler {
         targets.extend(continuations.iter().copied());
         for pair in instructions.windows(2) {
             let next = pair[0].next_pc();
-            if next != pair[1].pc
-                && instructions
-                    .binary_search_by_key(&next, |instruction| instruction.pc)
-                    .is_ok()
-            {
+            if next != pair[1].pc && contains(&next) {
                 targets.insert(next);
             }
         }
