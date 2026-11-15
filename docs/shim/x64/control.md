@@ -40,7 +40,7 @@ near JMP 支持寄存器和 64 位内存目标，包括 RSP、RIP 相对、SIB�
 
 直接 JMP/Jcc 同样检查实际跳转的目标，Jcc 未成立时不会因无效目标报错。合法但未映射的目标先完成控制转移，其取指故障属于目标 PC。依据见 [Intel SDM 的 JMP 定义](https://cdrdv2-public.intel.com/868140/253666-089-sdm-vol-2a.pdf#page=614)。
 
-CALL/RET 不改变 RFLAGS。无 deferred 边的普通 x64 区域在外部 JMP、CALL/RET 后经跳转表衔接目标；未准入的目标完整冷退出。区域内已知目标的直接 JMP/Jcc 为原生分支。指令能力通过不代表普通 ELF 运行能力或接近原版 Box64 的调用吞吐。
+CALL/RET 不改变 RFLAGS。无 deferred 边的普通 x64 区域在外部 JMP、CALL/RET 后经跳转表衔接目标；未准入的目标完整冷退出。区域内已知目标的直接 JMP/Jcc 为原生分支；目标在区域外的 Jcc 只在原处留一条条件分支，出口（读出口槽、判零、BR）放到产物末尾，不转移的路径直接落到下一条指令，不再跳过内联的出口。指令能力通过不代表普通 ELF 运行能力或接近原版 Box64 的调用吞吐。
 
 ### 压栈与普通 store 的提交
 

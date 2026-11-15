@@ -22,7 +22,28 @@ use crate::{
 use dynasm::dynasm;
 use dynasmrt::{DynasmApi, DynasmLabelApi};
 
+/// x64 区域外条件转移的出口：条件成立时从原处转来，按当时的恢复状态在产物末尾发射。
+pub(super) struct FarExit {
+    label: dynasmrt::DynamicLabel,
+    point: super::ActivePoint,
+    base: (Layout, u32),
+    target: u64,
+    length: u8,
+}
+
 impl Compiler {
+    pub(super) fn finish_far_exits(&mut self) -> Result<(), CompileError> {
+        let base = (self.recovery_base.clone(), self.recovery_base_id);
+        for exit in std::mem::take(&mut self.far_exits) {
+            (self.recovery_base, self.recovery_base_id) = exit.base;
+            self.restore_point(exit.point);
+            self.code.dynamic_label(exit.label);
+            self.exit(ExitKind::Jump, Value::Immediate(exit.target), exit.length)?;
+        }
+        (self.recovery_base, self.recovery_base_id) = base;
+        Ok(())
+    }
+
     pub(super) fn branch(
         &mut self,
         instruction: &Instruction,
@@ -62,6 +83,27 @@ impl Compiler {
             } else {
                 dynasm!(self.code; .arch aarch64; b =>label);
             }
+            return Ok(());
+        }
+        if let Some(condition) = condition
+            && self.isa == Isa::X64
+            && kind == ExitKind::Jump
+            && let Value::Immediate(target_pc) = target
+            && self
+                .x64_address_width
+                .expect("validated x64 target")
+                .is_canonical(target_pc)
+        {
+            // 区域外的条件转移放到产物末尾：不转移的路径直接落到下一条指令。
+            let label = self.code.new_dynamic_label();
+            self.condition(condition, label)?;
+            self.far_exits.push(FarExit {
+                label,
+                point: self.active_point(),
+                base: (self.recovery_base.clone(), self.recovery_base_id),
+                target: target_pc,
+                length: instruction.length,
+            });
             return Ok(());
         }
         let fallthrough = self.code.new_dynamic_label();

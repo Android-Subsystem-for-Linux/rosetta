@@ -278,6 +278,7 @@ impl Compiler {
             sp_faults: Vec::new(),
             x64_faults: Vec::new(),
             cold_exits: Vec::new(),
+            far_exits: Vec::new(),
             branch_sites: Vec::new(),
             branch_layout,
             aliases,
@@ -321,6 +322,7 @@ impl Compiler {
             compiler.code.dynamic_label(label);
             compiler.exit(ExitKind::StackAlignment, Value::Immediate(pc), length)?;
         }
+        compiler.finish_far_exits()?;
         compiler.finish_returns();
         compiler.finish_atomic_resumes()?;
         compiler.finish_x64_conditions();

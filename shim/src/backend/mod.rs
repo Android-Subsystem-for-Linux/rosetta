@@ -106,6 +106,7 @@ pub struct Compiler {
     /// 出口的查表与未命中路径，放到产物末尾：入口标签、出口内的恢复点、目标、
     /// 待提交的转移、出口类型与长度。
     cold_exits: Vec<control::ColdExit>,
+    far_exits: Vec<control::FarExit>,
     branch_sites: Vec<control::BranchSite>,
     branch_layout: control::BranchLayout,
     aliases: aliases::Aliases,
