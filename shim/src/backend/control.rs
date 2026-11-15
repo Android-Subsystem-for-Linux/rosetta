@@ -165,16 +165,31 @@ impl Compiler {
     }
 
     /// 单字节 INT3 经 Frame.bridge 进入调用段，映像返回点进入其后的返回段，都不写出口
-    /// 类型，由 bridge 离场时按原出口写出。INT3 的地址只留在 X23；返回点写入 Frame.pc，
-    /// 外层调用已存入记录时 Frame 中没有本次调用的返回地址。转移前被打断时重做本指令。
+    /// 类型，由 bridge 离场时按原出口写出。INT3 的地址只留在 X23；来源已折叠它在直接
+    /// 调用缓存中的条目时，A64 目标与续点也放进 X25/X26，从调用段探测之后的
+    /// Frame::BRIDGE_DIRECT 进入。返回点写入 Frame.pc，外层调用已存入记录时 Frame 中
+    /// 没有本次调用的返回地址。转移前被打断时重做本指令。
     fn bridge_exit(&mut self, target: Value) -> Result<(), CompileError> {
         let instruction_pc = self.active_pc;
         self.leave_aliases();
         self.checkpoint_exit(instruction_pc);
         match (self.isa, target) {
             (Isa::X64, Value::Immediate(next)) => {
-                self.guest_constant(23, next.wrapping_sub(1));
-                dynasm!(self.code; .arch aarch64; ldr x17, [x28, Frame::BRIDGE]);
+                let pc = next.wrapping_sub(1);
+                if let Some(bridge) = self.reads.bridge().filter(|bridge| bridge.pc == pc) {
+                    self.rebase_safe = false;
+                    self.literal(23, pc);
+                    self.literal(25, bridge.target);
+                    self.literal(26, bridge.continuation);
+                    dynasm!(self.code
+                        ; .arch aarch64
+                        ; ldr x17, [x28, Frame::BRIDGE]
+                        ; add x17, x17, Frame::BRIDGE_DIRECT
+                    );
+                } else {
+                    self.guest_constant(23, pc);
+                    dynasm!(self.code; .arch aarch64; ldr x17, [x28, Frame::BRIDGE]);
+                }
             }
             (Isa::A64, Value::GuestPc(pc)) => {
                 self.guest_constant(16, pc);

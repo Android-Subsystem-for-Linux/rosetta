@@ -76,6 +76,7 @@ enter 是 AAPCS64 函数 `ExecutionEvent enter(const ExecutionStateView* state)`
 | 槽位 | `EXECUTION_BRIDGE_SLOTS` 个，从 `(pc >> 2) & (SLOTS - 1)` 起线性探测至多 `EXECUTION_BRIDGE_PROBES` 项；`pc = 0` 表示空槽 |
 | 发布 | 先写 `target`、`continuation`，再以 release 存储写 `pc`；shim 以 acquire 读取 |
 | 失效 | 目标函数或 INT3 地址失效前清除对应条目；未命中时照常返回 `Breakpoint` |
+| 页 | shim 可以按编译时探测到的槽生成代码，并去掉这些槽所在页的宿主写权限，之后的写入以写故障发现、重新编译。缓存宜按页对齐并独占所在页：与其他数据共页时那些数据的写入也会写故障，一页的写故障达到预算后不再折叠 |
 | 续点 | 必须是一条 near RET（C3）。shim 返回时直接弹出 x64 栈顶的返回地址并转移；返回地址不低于 2^47、读取栈顶故障或走 Rust 回退路径时才从续点执行，由这条 RET 照常处理（非 canonical 时报告 #GP） |
 | 签名 | 只登记全部参数都在寄存器中、返回值在 RAX/RDX 或 XMM0 的函数；可变参数、栈上参数、结构体与 x87 返回值由调用方处理 `Breakpoint`。浮点返回时 RAX/RDX 取 x0/x1 的任意值，SysV 中它们由调用方保存 |
 

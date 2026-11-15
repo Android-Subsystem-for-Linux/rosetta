@@ -56,7 +56,7 @@ a64_leaf_shift = const JumpLayout::leaf_shift(Isa::A64), a64_leaf_bits = const J
 x64_leaf_shift = const JumpLayout::leaf_shift(Isa::X64), x64_leaf_bits = const JumpLayout::leaf_bits(Isa::X64),
 lookup = const Frame::LOOKUP, lookup_bits = const JumpLayout::LOOKUP_BITS,
 breakpoint = const ExitKind::X64Breakpoint.encode(1), execution_return = const ExitKind::ExecutionReturn.encode(4),
-bridge_return = const Frame::BRIDGE_RETURN,
+bridge_direct = const Frame::BRIDGE_DIRECT, bridge_return = const Frame::BRIDGE_RETURN,
 );
 // bridge 汇编以 xzr 写出 Fallthrough；记录首尾两次读取覆盖整块；外层调用按 17 对加 1 个字搬运。
 const _: () = assert!(ExitKind::Fallthrough.encode(0) == 0);

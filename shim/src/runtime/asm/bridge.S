@@ -18,8 +18,9 @@
 // 出口查找缓存（shim_bridge_cached）。
 //
 // Frame.bridge 指向调用段，返回段在其后固定的 Frame::BRIDGE_RETURN 字节处，两段不必
-// 先按 Frame.isa 分派。出口不写出口类型，INT3 出口也不写 Frame.pc，命中后同样不写：
-// 生成码不读它们，只有离场的路径按各自的出口写出。
+// 先按 Frame.isa 分派。编译期已折叠缓存条目的 INT3 带着目标与续点从调用段的
+// Frame::BRIDGE_DIRECT 字节处进入，跳过探测。出口不写出口类型，INT3 出口也不写
+// Frame.pc，命中后同样不写：生成码不读它们，只有离场的路径按各自的出口写出。
 
 // 按 Frame.tables 中偏移 tables 的根两级查表，目标入口留在 x16、表项地址留在 x17。
 .macro shim_bridge_lookup target, tables, shift, bits, miss
@@ -104,8 +105,13 @@ ldar x25, [x24]
 cmp x25, x23
 b.ne 1b
 2:
-// x25 = A64 目标，x26 = x64 续点。
 ldp x25, x26, [x24, #8]
+b shim_bridge_call_direct
+.org shim_bridge_call + {bridge_direct}
+.global shim_bridge_call_direct
+.hidden shim_bridge_call_direct
+shim_bridge_call_direct:
+// x23 = INT3 的地址，x25 = A64 目标，x26 = x64 续点。
 ldr x29, [x28, #{return_address}]
 ldr x30, [x28, #{resume_sp}]
 sub x30, x30, #{record_size}
@@ -320,6 +326,8 @@ br x16
 .global shim_bridge_dit
 .hidden shim_bridge_dit
 shim_bridge_dit:
+b shim_bridge_call_slow
+.org shim_bridge_dit + {bridge_direct}
 b shim_bridge_call_slow
 .org shim_bridge_dit + {bridge_return}
 b shim_bridge_return_slow

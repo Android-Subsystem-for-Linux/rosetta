@@ -10,7 +10,7 @@ mod tests;
 use super::{DecodeError, decode};
 use crate::{
     ir::Instruction,
-    source::{Isa, Source},
+    source::{Isa, Reads, Source},
     target::A64Features,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -147,6 +147,11 @@ impl Block {
 
     pub fn source(&self) -> &Source {
         &self.source
+    }
+    /// 附上入口指令在编译期读取的 guest 数据，见 [`Reads`]。
+    pub fn with_reads(mut self, reads: Reads) -> Self {
+        self.source = self.source.with_reads(reads);
+        self
     }
     pub fn entry(&self) -> u64 {
         self.entry

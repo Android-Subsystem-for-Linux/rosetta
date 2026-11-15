@@ -4,7 +4,7 @@ use crate::{
     backend::Compiler,
     execution::ExecutionConfig,
     frontend::{Block, MAX_SOURCE_BYTES},
-    runtime::{Arena, Cache, Executable, JumpTables},
+    runtime::{Arena, Cache, Executable, JumpTables, memory::AddressSpace},
     source::{Isa, Source},
     target::Target,
 };
@@ -20,6 +20,8 @@ pub(super) struct Code {
     pub target: Target,
     /// 当前地址空间的 x64 编译条件：`target` 加执行映像配置的浮点规则，见 [`Self::select_x64`]。
     x64_target: Target,
+    /// 执行映像配置的直接调用缓存地址；x64 INT3 产物按其中的条目折叠，见 [`Self::select_x64`]。
+    bridge_cache: u64,
     arena: Arena,
     entries: BTreeMap<(u64, Isa), Arc<Executable>>,
     /// 已撤销、但执行线程可能仍在其机器码中的产物，以及只执行一次的产物；
@@ -29,6 +31,9 @@ pub(super) struct Code {
     /// 不查询也不写入持久缓存：内容不会在下次运行中重现，写入只增加后台
     /// I/O。对应 Box64 DynaCache 只序列化文件映射。整体回收不清除。
     rewritten: BTreeSet<u64>,
+    /// 折叠了 guest 数据的产物按数据页登记（页，入口，ISA）。数据不在来源附近，按页查
+    /// 找；只增不减，查询时跳过已不在目录或不再读该页的项，整体回收时清空。
+    readers: BTreeSet<(u64, u64, Isa)>,
     fetch: Arc<Executable>,
     /// 常驻取码探针之后的 Arena 位置；整体回收退回到这里。
     reusable: usize,
@@ -62,11 +67,13 @@ impl Code {
         Ok(Self {
             target,
             x64_target: target,
+            bridge_cache: 0,
             reusable: arena.used(),
             arena,
             entries: BTreeMap::new(),
             retired: Vec::new(),
             rewritten: BTreeSet::new(),
+            readers: BTreeSet::new(),
             fetch,
             tables,
             cache,
@@ -101,6 +108,7 @@ impl Code {
     pub(super) unsafe fn flush(&mut self) -> io::Result<()> {
         self.entries.clear();
         self.retired.clear();
+        self.readers.clear();
         // 跳转表随之清空；新代码覆盖旧地址，每个执行线程重新入场时先执行 ISB。
         unsafe { self.arena.rewind(self.reusable) }
     }
@@ -112,12 +120,13 @@ impl Code {
         }
     }
 
-    /// 按执行映像的配置选择 x64 编译条件。配置在一个地址空间内不变；executor 复用给
-    /// 配置不同的地址空间时撤销全部 x64 产物。归还地址空间时的整窗口清扫已撤下它们
-    /// 的原生准入，跳转表里没有按旧配置编译的入口。
+    /// 按执行映像的配置选择 x64 编译条件，其中包括 INT3 产物折叠条目所在的直接调用
+    /// 缓存地址。配置在一个地址空间内不变；executor 复用给配置不同的地址空间时撤销
+    /// 全部 x64 产物。归还地址空间时的整窗口清扫已撤下它们的原生准入，跳转表里没有
+    /// 按旧配置编译的入口。
     pub(super) fn select_x64(&mut self, config: ExecutionConfig) -> io::Result<()> {
         let target = config.target(self.target);
-        if target == self.x64_target {
+        if target == self.x64_target && config.bridge_cache == self.bridge_cache {
             return Ok(());
         }
         let stale: Vec<_> = self
@@ -129,7 +138,12 @@ impl Code {
             self.retired.push(code);
         }
         self.x64_target = target;
+        self.bridge_cache = config.bridge_cache;
         self.synchronized()
+    }
+
+    pub(super) fn bridge_cache(&self) -> u64 {
+        self.bridge_cache
     }
 
     pub(super) fn get(&self, pc: u64, isa: Isa) -> Option<Arc<Executable>> {
@@ -184,8 +198,10 @@ impl Code {
         }
         let deferred = block.deferred();
         let target = self.target_for(isa);
-        // 持久缓存只有 attach 编译条件这一组；非默认 Box64 选项下的 x64 产物不进缓存。
-        let persistent = target == self.target && !self.rewritten_source(source);
+        // 持久缓存只有 attach 编译条件这一组；非默认 Box64 选项下的 x64 产物与折叠了
+        // guest 数据的产物不进缓存。
+        let persistent =
+            target == self.target && !self.rewritten_source(source) && source.reads().is_empty();
         let artifact = if let Some(artifact) = persistent
             .then(|| self.cache.candidate(block.entry(), source, deferred))
             .flatten()
@@ -204,10 +220,14 @@ impl Code {
         let executable = self.arena.publish(artifact)?;
         #[cfg(any(test, feature = "emission"))]
         crate::runtime::emission::capture_published(&executable);
-        self.entries.insert(
-            (executable.artifact().entry(), isa),
-            Arc::clone(&executable),
-        );
+        let entry = executable.artifact().entry();
+        for segment in executable.artifact().source().reads().segments() {
+            let first = segment.start() / AddressSpace::PAGE_SIZE;
+            let last = (segment.end() - 1) / AddressSpace::PAGE_SIZE;
+            self.readers
+                .extend((first..=last).map(|page| (page * AddressSpace::PAGE_SIZE, entry, isa)));
+        }
+        self.entries.insert((entry, isa), Arc::clone(&executable));
         Ok(executable)
     }
 

@@ -28,6 +28,27 @@ pub struct Source {
     /// 执行映像入口不进入持久缓存，反序列化的源码总是普通代码。
     #[serde(skip)]
     execution_entry: Option<ExecutionBinding>,
+    /// 折叠了 guest 数据的产物不进入持久缓存，反序列化的源码没有读取。
+    #[serde(skip)]
+    reads: Reads,
+}
+
+/// 产物在编译期读取的 guest 数据：产物按这些字节生成常数，运行时与来源字节一样
+/// 维护一致性。只来自只有一条入口指令的产物，见 docs/shim/coherence.md。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reads {
+    /// 按地址升序、互不重叠。
+    segments: Vec<Segment>,
+    bridge: Option<Bridge>,
+}
+
+/// x64 INT3 处已登记的直接调用：公开直接调用缓存中 `pc` 一项的 A64 目标与 x64 续点，
+/// 取自 [`Reads`] 中的缓存槽。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bridge {
+    pub pc: u64,
+    pub target: u64,
+    pub continuation: u64,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -56,6 +77,7 @@ impl Source {
             isa,
             segments: vec![Segment::new(isa, start, bytes.into())?],
             execution_entry: None,
+            reads: Reads::default(),
         })
     }
 
@@ -87,6 +109,7 @@ impl Source {
                 isa,
                 segments: validated,
                 execution_entry: None,
+                reads: Reads::default(),
             });
         }
         // 每个连续 run 只复制一次；逐指令送入片段时也不反复复制已有前缀。
@@ -112,7 +135,18 @@ impl Source {
             isa,
             segments: result,
             execution_entry: None,
+            reads: Reads::default(),
         })
+    }
+
+    /// 附上编译期读取的 guest 数据；替换已有的读取。
+    pub fn with_reads(mut self, reads: Reads) -> Self {
+        self.reads = reads;
+        self
+    }
+
+    pub fn reads(&self) -> &Reads {
+        &self.reads
     }
 
     pub fn isa(&self) -> Isa {
@@ -144,6 +178,51 @@ impl Source {
             .bytes
             .get(offset..)
             .filter(|bytes| !bytes.is_empty())
+    }
+}
+
+impl Reads {
+    /// 读取按地址排序，相邻的合并为一段；不能重叠。
+    pub fn new(reads: Vec<(u64, Arc<[u8]>)>, bridge: Option<Bridge>) -> Result<Self, SourceError> {
+        let mut reads = reads;
+        reads.sort_unstable_by_key(|(start, _)| *start);
+        let mut segments: Vec<Segment> = Vec::with_capacity(reads.len());
+        for (start, bytes) in reads {
+            // 数据没有指令对齐要求。
+            let segment = Segment::new(Isa::X64, start, bytes)?;
+            match segments.last_mut() {
+                Some(last) if last.end() > segment.start => return Err(SourceError::Order),
+                Some(last) if last.end() == segment.start => {
+                    last.bytes = [&last.bytes[..], &segment.bytes[..]].concat().into();
+                }
+                _ => segments.push(segment),
+            }
+        }
+        Ok(Self { segments, bridge })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.segments.is_empty()
+    }
+
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments
+    }
+
+    pub fn bridge(&self) -> Option<Bridge> {
+        self.bridge
+    }
+
+    /// 完整落在某段读取内的 8 字节小端值。
+    pub fn u64_at(&self, address: u64) -> Option<u64> {
+        let index = self
+            .segments
+            .partition_point(|segment| segment.start <= address)
+            .checked_sub(1)?;
+        let segment = &self.segments[index];
+        let offset = usize::try_from(address - segment.start).ok()?;
+        let bytes = segment.bytes.get(offset..offset.checked_add(8)?)?;
+        Some(u64::from_le_bytes(bytes.try_into().ok()?))
     }
 }
 

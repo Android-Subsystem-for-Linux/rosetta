@@ -1,5 +1,6 @@
 mod compile;
 mod fault;
+mod fold;
 
 use super::*;
 use crate::{
@@ -154,6 +155,7 @@ impl State {
         if let Some(current) = Self::admitted(&mut space, &mut code, pc, isa)? {
             return Ok(Entry::Code(current, base, code.tables()));
         }
+        let block = Self::fold(&mut space, code.bridge_cache(), block)?;
         if isa.watches_code_writes() {
             // 先去掉写权限再核对字节：其后的写入必然故障，此前的写入由核对发现。
             for segment in block.source().segments() {
@@ -181,8 +183,9 @@ impl State {
     }
 
     /// 目录中的产物仍成立时准入并返回。仍在跳转表中的产物自准入以来没有
-    /// 失效事件，直接使用；其余的先对需要写监视的来源页去写，再由 validate
-    /// 核对字节，来源已变的在此撤销，其他线程不必等待。
+    /// 失效事件，直接使用；其余的先对需要写监视的来源页与折叠数据的页去写，再由
+    /// validate 核对字节，来源或数据已变的在此撤销，其他线程不必等待。数据页已不能
+    /// 折叠（写故障达到预算或不再可写）时同样撤销，按当前字节不折叠地重编。
     fn admitted(
         space: &mut AddressSpace,
         code: &mut Code,
@@ -198,6 +201,12 @@ impl State {
         if isa.watches_code_writes() {
             for segment in current.artifact().source().segments() {
                 space.watch_code(segment.start()..segment.end())?;
+            }
+        }
+        for segment in current.artifact().source().reads().segments() {
+            if !space.watch_data(segment.start()..segment.end())? {
+                code.revoke(pc, isa);
+                return Ok(None);
             }
         }
         // native 已放行同步信号并登记执行线程；permit 与 AS 锁稳定映射。

@@ -117,6 +117,10 @@ pub struct Compiler {
     guest_pc_relocations: Vec<GuestPcRelocation>,
     /// 常数出口的槽与离场桩；目标、出口类型与长度相同的出口共用一个槽。
     exit_slots: Vec<control::SlotLabels>,
+    /// LDR（literal）读取的 64 位常数，放在出口槽之后。
+    literals: Vec<(DynamicLabel, u64)>,
+    /// 来源附带的编译期 guest 数据，见 [`crate::source::Reads`]。
+    reads: crate::source::Reads,
     shadows: shadow::Shadows,
 }
 

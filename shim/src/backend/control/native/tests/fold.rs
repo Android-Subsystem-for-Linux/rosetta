@@ -1,0 +1,148 @@
+//! 来源折叠的 guest 数据：常数内存目标成为常数出口，已登记的 INT3 带着条目进入 bridge。
+use super::*;
+use crate::source::{Bridge, Reads};
+use std::sync::Arc;
+
+const PC: u64 = 0x1000;
+/// `[RIP+0x1ffa]` 从 PC 处 6 字节指令算起的目标槽。
+const SLOT: u64 = 0x3000;
+const JUMP: [u8; 6] = [0xff, 0x25, 0xfa, 0x1f, 0, 0];
+const CALL: [u8; 6] = [0xff, 0x15, 0xfa, 0x1f, 0, 0];
+
+fn compile(bytes: &[u8], reads: Reads) -> Artifact {
+    Compiler::compile(
+        Source::new(Isa::X64, PC, bytes).unwrap().with_reads(reads),
+        target(),
+    )
+    .unwrap()
+}
+
+fn slot(value: u64) -> Reads {
+    Reads::new(
+        vec![(SLOT, Arc::from(value.to_le_bytes().as_slice()))],
+        None,
+    )
+    .unwrap()
+}
+
+fn code_words(code: &Artifact) -> Vec<u32> {
+    (0..code.code().len() as u32)
+        .step_by(4)
+        .map(|offset| word(code, offset))
+        .collect()
+}
+
+/// LDR（literal）读到的 64 位常数。
+fn literal(code: &Artifact, offset: u32) -> u64 {
+    let instruction = word(code, offset);
+    assert_eq!(instruction & 0xff00_0000, 0x5800_0000, "{instruction:08x}");
+    let at = (i64::from(offset) + i64::from((instruction << 8) as i32 >> 13) * 4) as usize;
+    u64::from_le_bytes(code.code()[at..at + 8].try_into().unwrap())
+}
+
+#[test]
+fn folded_memory_targets_are_constant_exits_without_a_load() {
+    for (bytes, stores) in [(JUMP, 0), (CALL, 1)] {
+        let dynamic = compile(&bytes, Reads::default());
+        let accesses = |code: &Artifact| code.state_points().iter().filter(|p| p.memory).count();
+        let slots = |code: &Artifact| code.exit_slots().iter().map(|s| s.pc).collect::<Vec<_>>();
+        assert_eq!(accesses(&dynamic), 1 + stores);
+        assert!(!slots(&dynamic).contains(&0x2_0000));
+
+        let folded = compile(&bytes, slot(0x2_0000));
+        // 只剩 CALL 压栈的 store；出口读 0x2_0000 的槽后 BR。
+        assert_eq!(accesses(&folded), stores);
+        assert!(slots(&folded).contains(&0x2_0000));
+        let words = code_words(&folded);
+        let branch = words.iter().position(|&w| w == 0xd61f_0220).unwrap();
+        assert_eq!(words[branch - 1] & 0xff00_001f, 0x5800_0011, "{words:08x?}");
+        assert_eq!(literal(&folded, (branch as u32 - 1) * 4), 0);
+        assert!(!folded.rebase_safe);
+
+        // 读取没有覆盖目标槽时照常访存。
+        let elsewhere = compile(
+            &bytes,
+            Reads::new(vec![(SLOT + 8, Arc::from([0u8; 8].as_slice()))], None).unwrap(),
+        );
+        assert_eq!(accesses(&elsewhere), 1 + stores);
+    }
+}
+
+#[test]
+fn noncanonical_folded_targets_fault_before_any_stack_effect() {
+    for bytes in [JUMP, CALL] {
+        let folded = compile(&bytes, slot(1 << 47));
+        assert!(!folded.exit_slots().iter().any(|slot| slot.pc == 1 << 47));
+        assert!(!folded.state_points().iter().any(|point| point.memory));
+        let kind = ExitKind::X64GeneralProtection.encode(6);
+        let words = code_words(&folded);
+        assert!(
+            words.windows(2).any(|pair| {
+                pair[1] == 0xf900_0000 | ((Frame::EXIT / 8) << 10) | (28 << 5) | 17
+                    && pair[0] == 0xd280_0011 | ((kind as u32) << 5)
+            }),
+            "{words:08x?}"
+        );
+    }
+}
+
+#[test]
+fn registered_int3_enters_the_bridge_past_the_probe() {
+    let bridge = Bridge {
+        pc: PC,
+        target: 0x7f12_3456_7890,
+        continuation: PC + 0x13,
+    };
+    let empty = || Arc::from([0u8; 24].as_slice());
+    let folded = compile(
+        &[0xcc],
+        Reads::new(vec![(SLOT, empty())], Some(bridge)).unwrap(),
+    );
+    let words = code_words(&folded);
+    let first = words
+        .iter()
+        .position(|&w| w & 0xff00_001f == 0x5800_0017)
+        .unwrap() as u32;
+    // LDR X23/X25/X26 (literal) 是 INT3 地址、A64 目标与 x64 续点。
+    for (index, (register, value)) in [(23, PC), (25, bridge.target), (26, bridge.continuation)]
+        .into_iter()
+        .enumerate()
+    {
+        let offset = (first + index as u32) * 4;
+        assert_eq!(word(&folded, offset) & 0x1f, register);
+        assert_eq!(literal(&folded, offset), value);
+    }
+    let first = first as usize;
+    assert_eq!(
+        words[first + 3..first + 6],
+        [
+            ldr(17, 28, Frame::BRIDGE),
+            0x9100_0000 | (Frame::BRIDGE_DIRECT << 10) | (17 << 5) | 17,
+            0xd61f_0220,
+        ]
+    );
+    assert!(!folded.rebase_safe);
+
+    // 缓存里没有这一项（或条目属于另一个地址）时仍从调用段起点查缓存。
+    for bridge in [
+        None,
+        Some(Bridge {
+            pc: PC + 1,
+            ..bridge
+        }),
+    ] {
+        let dynamic = compile(&[0xcc], Reads::new(vec![(SLOT, empty())], bridge).unwrap());
+        let words = code_words(&dynamic);
+        // 唯一的 LDR（literal）是 INT3 之后不可达的落空出口读槽。
+        assert!(
+            !words
+                .iter()
+                .any(|&w| w & 0xff00_0000 == 0x5800_0000 && w & 0x1f != 17)
+        );
+        let door = words
+            .iter()
+            .position(|&w| w == ldr(17, 28, Frame::BRIDGE))
+            .unwrap();
+        assert_eq!(words[door + 1], 0xd61f_0220);
+    }
+}

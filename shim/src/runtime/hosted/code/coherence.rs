@@ -22,11 +22,15 @@ impl Code {
         {
             return false;
         }
-        code.artifact()
-            .source()
+        source
             .segments()
             .iter()
             .all(|segment| unsafe { space.matches_code(segment.start(), segment.bytes()) })
+            && source
+                .reads()
+                .segments()
+                .iter()
+                .all(|segment| unsafe { space.matches_data(segment.start(), segment.bytes()) })
             && !code.artifact().deferred().iter().any(|&pc| {
                 !space.is_execution_mapping(pc).unwrap_or(false)
                     // SAFETY: 调用方持有地址空间执行许可，已放行同步信号。
@@ -76,10 +80,34 @@ impl Code {
         })
     }
 
-    /// 映射或写入可能使来源改变时只撤下原生准入，保留产物；下一次从 Rust
-    /// 入场时按实际字节与权限重验，未改变的产物直接重新准入。
+    /// 映射或写入可能使来源或折叠的数据改变时只撤下原生准入，保留产物；下一次从
+    /// Rust 入场时按实际字节与权限重验，未改变的产物直接重新准入。
     pub(in super::super) fn unadmit(&mut self, range: Range<u64>) {
-        for (&(entry, isa), code) in Self::overlapping(&self.entries, range) {
+        for (&(entry, isa), code) in Self::overlapping(&self.entries, range.clone())
+            .chain(Self::readers(&self.entries, &self.readers, range))
+        {
+            self.arena.withdraw(isa, entry, code.native_entry());
+        }
+    }
+
+    /// Sentry 经自己的映射写入监视页，不经过写保护：来源与 range 相交的产物撤下准入，
+    /// 折叠了 range 内数据的产物只在读到的字节确已改变时撤下。
+    pub(in super::super) fn unadmit_written(&mut self, space: &AddressSpace, range: Range<u64>) {
+        let changed = |code: &Arc<Executable>| {
+            code.artifact()
+                .source()
+                .reads()
+                .segments()
+                .iter()
+                .any(|segment| {
+                    !space
+                        .read_source_bytes(segment.start(), segment.bytes().len())
+                        .is_ok_and(|bytes| bytes == segment.bytes())
+                })
+        };
+        for (&(entry, isa), code) in Self::overlapping(&self.entries, range.clone()).chain(
+            Self::readers(&self.entries, &self.readers, range).filter(|(_, code)| changed(code)),
+        ) {
             self.arena.withdraw(isa, entry, code.native_entry());
         }
     }
@@ -119,13 +147,36 @@ impl Code {
             .filter(move |(_, code)| Self::depends_on(code, range.clone()))
     }
 
-    /// 产物的来源字节或延迟边是否落在 range 内。
+    /// 折叠了 range 内数据的产物；见 `readers`。
+    fn readers<'a>(
+        entries: &'a BTreeMap<(u64, Isa), Arc<Executable>>,
+        readers: &'a BTreeSet<(u64, u64, Isa)>,
+        range: Range<u64>,
+    ) -> impl Iterator<Item = (&'a (u64, Isa), &'a Arc<Executable>)> {
+        let first = range.start & !(AddressSpace::PAGE_SIZE - 1);
+        readers
+            .range((first, 0, Isa::A64)..(range.end, 0, Isa::A64))
+            .filter_map(|&(_, entry, isa)| entries.get_key_value(&(entry, isa)))
+            .filter(move |(_, code)| Self::reads_in(code, range.clone()))
+    }
+
+    fn reads_in(code: &Executable, range: Range<u64>) -> bool {
+        code.artifact()
+            .source()
+            .reads()
+            .segments()
+            .iter()
+            .any(|segment| segment.start() < range.end && segment.end() > range.start)
+    }
+
+    /// 产物的来源字节、折叠的数据或延迟边是否落在 range 内。
     pub(in super::super) fn depends_on(code: &Executable, range: Range<u64>) -> bool {
         code.artifact()
             .source()
             .segments()
             .iter()
             .any(|segment| segment.start() < range.end && segment.end() > range.start)
+            || Self::reads_in(code, range.clone())
             || code
                 .artifact()
                 .deferred()

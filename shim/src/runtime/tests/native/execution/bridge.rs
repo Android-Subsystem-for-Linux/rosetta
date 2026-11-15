@@ -402,6 +402,49 @@ fn bridge_follows_replaced_and_withdrawn_entries() {
     Fixture::complete();
 }
 
+/// 编译期折叠了缓存条目的 INT3 从调用段的 BRIDGE_DIRECT 进入：缓存为空时也直接调用。
+#[test]
+fn folded_bridge_skips_the_cache_probe() {
+    let name = format!(
+        "{}::folded_bridge_skips_the_cache_probe",
+        module_path!().split_once("::native::").unwrap().1
+    );
+    if Fixture::child(&name) {
+        return;
+    }
+    let mut fixture = Fixture::with_capacity(2 * CAPACITY);
+    let (entry, caller) = Bridge::prepare(&mut fixture, false, &[Bridge::ADD_X0_X0_X1, RET]);
+    let probing = fixture.tables.get(Isa::X64, CALLEE);
+    fixture.arena.withdraw(Isa::X64, CALLEE, probing);
+    let slot = (CALLEE >> 2) & (EXECUTION_BRIDGE_SLOTS as u64 - 1);
+    let reads = crate::source::Reads::new(
+        vec![(
+            Bridge::CACHE + slot * size_of::<ExecutionBridge>() as u64,
+            Arc::from([0u8; 24].as_slice()),
+        )],
+        Some(crate::source::Bridge {
+            pc: CALLEE,
+            target: Bridge::TARGET,
+            continuation: CALLEE + 1,
+        }),
+    )
+    .unwrap();
+    fixture.publish_source(
+        Source::new(Isa::X64, CALLEE, &[0xcc][..])
+            .unwrap()
+            .with_reads(reads),
+    );
+    for _ in 0..2 {
+        let mut state = caller.clone();
+        Call::write(&fixture, REGISTERS, Bridge::registers().as_bytes());
+        Call::write(&fixture, Bridge::STACK, &Bridge::RESUME.to_le_bytes());
+        Bridge::execute(&mut fixture, &entry, &mut state);
+        Bridge::returned(&fixture, &state, &caller, 42);
+    }
+    drop(fixture);
+    Fixture::complete();
+}
+
 #[test]
 fn uncached_int3_returns_a_breakpoint_event() {
     let name = format!(

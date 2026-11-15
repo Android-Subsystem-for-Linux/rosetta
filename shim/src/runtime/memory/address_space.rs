@@ -10,7 +10,12 @@ use super::{
     ledger::{Entry, Ledger},
 };
 use crate::runtime::files::{FileResource, Table};
-use std::{collections::BTreeSet, io, ops::Range, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    ops::Range,
+    sync::Arc,
+};
 
 #[cfg(test)]
 mod tests;
@@ -67,8 +72,10 @@ pub struct AddressSpace {
     files: Arc<Table>,
     // None 表示真实原生失败后无法再提供可信的权限/来源记录。
     ledger: Option<Ledger>,
-    /// 宿主映射已去掉写权限、用于发现代码写入的 guest 页。
+    /// 宿主映射已去掉写权限、用于发现代码或折叠数据写入的 guest 页。
     watched: BTreeSet<u64>,
+    /// 监视页上的写故障次数；映射移除时清零。
+    faults: BTreeMap<u64, u32>,
     /// 首次映射执行映像时固定的配置；整 guest 窗口归还时清除。
     execution: Option<crate::execution::ExecutionConfig>,
 }
@@ -111,6 +118,7 @@ impl AddressSpace {
             files,
             ledger: Some(Ledger::new()),
             watched: BTreeSet::new(),
+            faults: BTreeMap::new(),
             execution: None,
         })
     }

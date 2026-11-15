@@ -1,4 +1,5 @@
 //! 纯产物验证：资格、出口查表与冷出口路由和 Call 的精确 LR 提交。
+mod fold;
 mod lookup;
 
 use crate::{

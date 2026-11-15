@@ -8,7 +8,7 @@ use crate::{
     state::Frame,
 };
 use dynasm::dynasm;
-use dynasmrt::DynasmApi;
+use dynasmrt::{DynasmApi, DynasmLabelApi};
 
 #[expect(
     clippy::useless_conversion,
@@ -84,6 +84,26 @@ impl Compiler {
             }
         }
         words
+    }
+
+    /// 一条 LDR（literal）读取的 64 位常数；值放在产物末尾，不随产物重定位。
+    pub(super) fn literal(&mut self, destination: u8, value: u64) {
+        let label = self.code.new_dynamic_label();
+        self.literals.push((label, value));
+        dynasm!(self.code; .arch aarch64; ldr X(destination), =>label);
+    }
+
+    /// 常数在全部代码与出口槽之后，按 8 字节对齐。
+    pub(super) fn finish_literals(&mut self) {
+        if self.literals.is_empty() {
+            return;
+        }
+        if !self.offset().is_multiple_of(8) {
+            dynasm!(self.code; .arch aarch64; .u32 0);
+        }
+        for (label, value) in std::mem::take(&mut self.literals) {
+            dynasm!(self.code; .arch aarch64; =>label; .u64 value);
+        }
     }
 
     /// guest PC 常数，随产物重定位改写。

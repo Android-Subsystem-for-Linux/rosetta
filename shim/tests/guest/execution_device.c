@@ -16,7 +16,8 @@
 
 typedef ExecutionEvent (*Entry)(const ExecutionStateView*);
 
-static ExecutionBridgeCache bridge_cache;
+// 公开接口建议缓存独占它的页：shim 折叠条目时去掉这些页的写权限。
+static ExecutionBridgeCache bridge_cache __attribute__((aligned(4096)));
 static void* callback_entry;
 static void* callback_code;
 
@@ -40,22 +41,29 @@ static void require(int condition, const char* operation)
     }
 }
 
-static void check_call(void* entry, uint64_t target, uint64_t expected)
+static ExecutionEvent run_call(void* entry, ExecutionRegisters* registers,
+                               ExecutionFloatingPoint* floating)
 {
-    ExecutionRegisters registers = {.flags = 0x202, .pc = target};
     ExecutionSegments segments = {0};
-    ExecutionFloatingPoint floating = {.status = 0xffff0000037fULL, .mxcsr = 0x1f80};
     ExecutionStateView view = {
-        .registers = (uintptr_t)&registers, .segments = (uintptr_t)&segments,
-        .floating_point = (uintptr_t)&floating,
+        .registers = (uintptr_t)registers, .segments = (uintptr_t)&segments,
+        .floating_point = (uintptr_t)floating,
     };
-    registers.gpr[0] = expected - 1;
-    registers.gpr[7] = 11;
-    registers.gpr[6] = 31;
     ExecutionEvent event;
     do
         event = ((Entry)entry)(&view);
     while (event.exit == ExecutionExit_Retry);
+    return event;
+}
+
+static void check_call_from(void* entry, uint64_t target, uint64_t initial, uint64_t expected)
+{
+    ExecutionRegisters registers = {.flags = 0x202, .pc = target};
+    ExecutionFloatingPoint floating = {.status = 0xffff0000037fULL, .mxcsr = 0x1f80};
+    registers.gpr[0] = initial;
+    registers.gpr[7] = 11;
+    registers.gpr[6] = 31;
+    ExecutionEvent event = run_call(entry, &registers, &floating);
     if(event.exit != ExecutionExit_Syscall || event.detail != 0) {
         fprintf(stderr, "execution event=%llu detail=%llu RIP=%llx\n",
                 (unsigned long long)event.exit, (unsigned long long)event.detail,
@@ -67,6 +75,21 @@ static void check_call(void* entry, uint64_t target, uint64_t expected)
             "x64 syscall RCX/R11");
     require(floating.status == 0xffff0000037fULL && floating.mxcsr == 0x1f80,
             "floating-point state");
+}
+
+static void check_call(void* entry, uint64_t target, uint64_t expected)
+{
+    check_call_from(entry, target, expected - 1, expected);
+}
+
+// 缓存没有 target 的条目：INT3 照常作为 Breakpoint 返回，RIP 越过 CC。
+static void check_breakpoint(void* entry, uint64_t target)
+{
+    ExecutionRegisters registers = {.flags = 0x202, .pc = target};
+    ExecutionFloatingPoint floating = {.status = 0xffff0000037fULL, .mxcsr = 0x1f80};
+    ExecutionEvent event = run_call(entry, &registers, &floating);
+    require(event.exit == ExecutionExit_Breakpoint && registers.pc == target + 1,
+            "unregistered bridge breakpoint");
 }
 
 static void* map_image(int fd)
@@ -111,8 +134,39 @@ static void check_bridge(void* entry, void* code)
     slot->continuation = (uintptr_t)bridge + 1;
     __atomic_store_n(&slot->pc, (uintptr_t)bridge, __ATOMIC_RELEASE);
     check_call(entry, (uintptr_t)bridge, 42);
+    // 编译时已登记的条目被清除，之后又重新登记：两次写入都使 INT3 按缓存的当前内容
+    // 重新编译。
     __atomic_store_n(&slot->pc, 0, __ATOMIC_RELEASE);
+    check_breakpoint(entry, (uintptr_t)bridge);
+    __atomic_store_n(&slot->pc, (uintptr_t)bridge, __ATOMIC_RELEASE);
+    check_call(entry, (uintptr_t)bridge, 42);
+    __atomic_store_n(&slot->pc, 0, __ATOMIC_RELEASE);
+    check_breakpoint(entry, (uintptr_t)bridge);
     require(munmap(bridge, 4096) == 0, "release public bridge");
+}
+
+// PLT 一类 `JMP [RIP+disp]` 的目标在可写数据页：改写目标后按新值转移。
+static void check_indirect_jump(void* entry, void* code)
+{
+    uint8_t* plt = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    require(plt != MAP_FAILED, "allocate x64 PLT");
+    uint64_t* slot = (uint64_t*)(plt + 4096);
+    int32_t displacement = 4096 - 6;
+    const uint8_t jump[] = {0xff, 0x25};
+    memcpy(plt, jump, sizeof(jump));
+    memcpy(plt + sizeof(jump), &displacement, sizeof(displacement));
+    // 第二个目标：ADD RAX,2；SYSCALL。
+    const uint8_t twice[] = {0x48, 0x83, 0xc0, 0x02, 0x0f, 0x05};
+    memcpy(plt + 64, twice, sizeof(twice));
+    require(mprotect(plt, 4096, PROT_READ | PROT_EXEC) == 0, "protect x64 PLT");
+    *slot = (uintptr_t)code;
+    check_call_from(entry, (uintptr_t)plt, 10, 11);
+    check_call_from(entry, (uintptr_t)plt, 20, 21);
+    *slot = (uintptr_t)plt + 64;
+    check_call_from(entry, (uintptr_t)plt, 10, 12);
+    *slot = (uintptr_t)code;
+    check_call_from(entry, (uintptr_t)plt, 30, 31);
+    require(munmap(plt, 8192) == 0, "release x64 PLT");
 }
 
 static void replaced_entry_signal(int signal)
@@ -170,6 +224,8 @@ int main(void)
     fputs("entry passed\n", stderr);
     check_bridge(entry_at(image), code);
     fputs("bridge syscall and nested callback passed\n", stderr);
+    check_indirect_jump(entry_at(image), code);
+    fputs("indirect jump through a rewritten slot passed\n", stderr);
     pid_t child = fork();
     require(child >= 0, "fork execution client");
     if (child == 0) {
@@ -183,6 +239,7 @@ int main(void)
     require(close(execution) == 0, "close execution fd");
     check_call(entry_at(image), (uintptr_t)code, 45);
     require(munmap(image, EXECUTION_IMAGE_SIZE) == 0 && munmap(code, 4096) == 0, "release mappings");
-    puts("/dev/shim: entry, bridge/callback, fork, close/mmap lifetime and provenance passed");
+    puts("/dev/shim: entry, bridge/callback, indirect jump, fork, close/mmap lifetime and "
+         "provenance passed");
     return 0;
 }

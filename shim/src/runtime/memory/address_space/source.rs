@@ -32,10 +32,10 @@ impl AddressSpace {
         ))
     }
 
-    /// 映射编辑是否可能改变已准入产物依赖的 guest 代码：范围内已有 guest
-    /// EXEC，或越出 guest 投影。产物来源须带 guest EXEC，宿主页从不带 EXEC；
-    /// 其余编辑只改数据页或新授予 EXEC，由内核对并发访存原子生效。无法判断时
-    /// 按代码处理。
+    /// 映射编辑是否可能改变已准入产物依赖的 guest 代码或折叠的数据：范围内已有
+    /// guest EXEC 或监视页，或越出 guest 投影。产物来源须带 guest EXEC，宿主页从不带
+    /// EXEC；折叠数据的页不受监视时，读取它的产物已撤下准入。其余编辑只改数据页或
+    /// 新授予 EXEC，由内核对并发访存原子生效。无法判断时按代码处理。
     pub(in crate::runtime) fn edit_affects_code(&self, start: u64, length: u64) -> bool {
         let Some(end) = start.checked_add(length) else {
             return true;
@@ -46,6 +46,7 @@ impl AddressSpace {
                 .as_ref()
                 .expect("live ledger")
                 .executable_overlaps(start..end)
+            || self.watches(start..end)
     }
 
     /// IC 可能使用 RW alias 的 VA，而产物依赖同一文件偏移的 RX 投影。
@@ -112,6 +113,19 @@ impl AddressSpace {
     pub(in crate::runtime) unsafe fn matches_code(&self, start: u64, expected: &[u8]) -> bool {
         let Ok((address, length)) =
             self.source_range(start, expected.len(), libc::PROT_READ | libc::PROT_EXEC)
+        else {
+            return false;
+        };
+        length == expected.len()
+            && unsafe { crate::runtime::asm::source_matches(address, expected) }
+    }
+
+    /// 与 matches_code 相同，用于折叠的 guest 数据：只要求可读。
+    ///
+    /// # Safety
+    /// 与 matches_code 相同。
+    pub(in crate::runtime) unsafe fn matches_data(&self, start: u64, expected: &[u8]) -> bool {
+        let Ok((address, length)) = self.source_range(start, expected.len(), libc::PROT_READ)
         else {
             return false;
         };

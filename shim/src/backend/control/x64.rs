@@ -52,6 +52,7 @@ impl Compiler {
         instruction: &Instruction,
         target: Operand,
     ) -> Result<(), CompileError> {
+        let target = self.x64_folded_target(target);
         if let Operand::Value(Value::Immediate(address)) = target {
             let canonical = self
                 .x64_address_width
@@ -93,7 +94,7 @@ impl Compiler {
             return Err(CompileError::Unsupported("x64 CALL in non-x64 source"));
         }
         let width = self.x64_address_width.expect("validated x64 target");
-        let target = match target {
+        let target = match self.x64_folded_target(target) {
             Operand::Value(Value::Immediate(address)) if !width.is_canonical(address) => {
                 return self.exit(
                     ExitKind::X64GeneralProtection,
@@ -130,6 +131,20 @@ impl Compiler {
         self.checkpoint(target.point(), 0, false);
         self.exit_saved(ExitKind::Call, instruction.length, target, None);
         Ok(())
+    }
+
+    /// 来源折叠了常数内存目标的 8 字节时（见 [`crate::source::Reads`]），目标就是读到的值，
+    /// 不再访存。
+    fn x64_folded_target(&mut self, target: Operand) -> Operand {
+        if let Operand::Memory(address) = target
+            && let Some((address, _)) = address.constant()
+            && let Some(value) = self.reads.u64_at(address)
+        {
+            // 值是 guest 数据，不随产物的 guest PC 平移。
+            self.rebase_safe = false;
+            return Operand::Value(Value::Immediate(value));
+        }
+        target
     }
 
     /// 动态目标所在的原生寄存器：guest GPR 本身（出口不改写它），或捕获到 x23。

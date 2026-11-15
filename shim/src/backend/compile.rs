@@ -288,6 +288,8 @@ impl Compiler {
             rebase_safe: true,
             guest_pc_relocations: Vec::new(),
             exit_slots: Vec::new(),
+            literals: Vec::new(),
+            reads: source.reads().clone(),
             shadows,
         };
         if let Some(native) = &compiler.native {
@@ -333,6 +335,7 @@ impl Compiler {
         compiler.finish_native();
         compiler.flush();
         compiler.finish_exit_slots();
+        compiler.finish_literals();
         Ok(compiler)
     }
 

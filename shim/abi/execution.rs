@@ -140,6 +140,9 @@ pub struct ExecutionBridge {
 /// 调用方提供的直接调用缓存。槽位从 `(pc >> 2) & (SLOTS - 1)` 起线性探测至多
 /// PROBES 项；写方先写 target/continuation，再以 release 发布 pc，读方以 acquire
 /// 读 pc。未命中时 enter 照常返回 Breakpoint。目标在条目清除前必须保持有效。
+/// shim 可以按编译时探测到的槽生成代码，并去掉这些槽所在页的宿主写权限，之后的
+/// 写入以写故障发现、重新编译；缓存宜按页对齐并独占所在页，与其他数据共页时那些
+/// 数据的写入也会写故障，直到该页不再被折叠。
 #[repr(C)]
 pub struct ExecutionBridgeCache {
     pub slots: [ExecutionBridge; EXECUTION_BRIDGE_SLOTS],
