@@ -37,9 +37,15 @@ cbz x16, \miss
 // 这一项按 miss 离开，与生成码的动态出口相同（见 LookupCache::forget）。不改写
 // NZCV；目标入口留在 x16，用 x16/x17/x24 与 slot。
 .macro shim_bridge_cached target, slot, lookup, tables, shift, bits, miss
+.if \shift == 0
+// x64 的缓存按自身大小对齐，按字节 PC 索引：PC 低位直接插入基址。
+ldr \slot, [x28, #\lookup]
+bfi \slot, \target, #4, #{lookup_bits}
+.else
 ubfx x16, \target, #\shift, #{lookup_bits}
 ldr x17, [x28, #\lookup]
 add \slot, x17, x16, lsl #4
+.endif
 ldp x16, x17, [\slot]
 eon x16, x16, \target
 cbnz x16, 1f

@@ -281,8 +281,14 @@ impl Compiler {
         }
     }
 
-    /// x17 = pc 在本线程本 ISA 查找缓存中的项地址；改写 x16（pc 可以就是 x16）。
+    /// x17 = pc 在本线程本 ISA 查找缓存中的项地址；可能改写 x16（pc 可以就是 x16）。
+    /// x64 的缓存基址按缓存大小对齐、按字节 PC 索引 16 字节的项，PC 低位直接插入基址。
     fn lookup_slot(&mut self, pc: u8) {
+        if self.isa == crate::source::Isa::X64 {
+            self.load64(17, Frame::LOOKUP + 8 * Frame::isa_index(self.isa) as u32);
+            dynasm!(self.code; .arch aarch64; bfi x17, X(pc), 4, JumpLayout::LOOKUP_BITS);
+            return;
+        }
         dynasm!(self.code; .arch aarch64;
             ubfx x16, X(pc), JumpLayout::leaf_shift(self.isa), JumpLayout::LOOKUP_BITS);
         self.load64(17, Frame::LOOKUP + 8 * Frame::isa_index(self.isa) as u32);

@@ -31,7 +31,8 @@ static CACHES: Mutex<Vec<Weak<LookupCache>>> = Mutex::new(Vec::new());
 impl LookupCache {
     fn new() -> io::Result<Self> {
         let cache = Self {
-            region: Region::new(4 * ENTRIES)?,
+            // 每半按自身大小对齐：x64 生成码用 BFI 把 PC 低位直接插入基址。
+            region: Region::aligned(4 * ENTRIES, 16 * ENTRIES)?,
             tables: AtomicU64::new(0),
         };
         cache.reset_vacant();

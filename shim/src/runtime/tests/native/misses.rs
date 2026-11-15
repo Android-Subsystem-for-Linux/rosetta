@@ -88,3 +88,52 @@ fn withdrawn_and_replaced_targets_leave_the_lookup_cache() {
     drop(fixture);
     Fixture::complete();
 }
+
+/// x64 缓存按字节 PC 把低位插入对齐的基址：生成码写回与撤销清空的必须是同一项。
+#[test]
+fn x64_withdrawn_and_replaced_targets_leave_the_lookup_cache() {
+    if Fixture::child("misses::x64_withdrawn_and_replaced_targets_leave_the_lookup_cache") {
+        return;
+    }
+    let mut fixture = Fixture::new();
+    let caller = fixture.publish_x64(CALLER, &[0xff, 0xe3]); // jmp rbx
+    let callee = fixture.publish_x64(CALLEE + 3, &[0x48, 0x83, 0xc0, 0x09]); // add rax,9
+    let mut input = frame(Isa::X64);
+    input.pc = CALLER;
+    input.gpr[3] = CALLEE + 3;
+    input.window_base = fixture.base();
+    let run = |fixture: &mut Fixture, added: u64| {
+        let mut actual = input.clone();
+        assert_eq!(
+            fixture.execute(&caller, &mut actual),
+            Stop::Boundary(ExitKind::Fallthrough)
+        );
+        assert_eq!(
+            (actual.pc, actual.gpr[0]),
+            (CALLEE + 7, input.gpr[0].wrapping_add(added))
+        );
+    };
+    // 第一次查表后写回缓存，第二次命中缓存。
+    run(&mut fixture, 9);
+    run(&mut fixture, 9);
+    fixture
+        .arena
+        .withdraw(Isa::X64, CALLEE + 3, callee.native_entry());
+    let mut actual = input.clone();
+    assert_eq!(
+        fixture.execute(&caller, &mut actual),
+        Stop::Boundary(ExitKind::Jump)
+    );
+    assert_eq!((actual.pc, actual.gpr[0]), (CALLEE + 3, input.gpr[0]));
+    fixture
+        .arena
+        .admit(Isa::X64, CALLEE + 3, callee.native_entry())
+        .unwrap();
+    run(&mut fixture, 9);
+    // 同址换成新产物：缓存里的旧入口不能再命中。
+    fixture.publish_x64(CALLEE + 3, &[0x48, 0x83, 0xc0, 0x11]); // add rax,17
+    run(&mut fixture, 17);
+    run(&mut fixture, 17);
+    drop(fixture);
+    Fixture::complete();
+}

@@ -42,11 +42,39 @@ unsafe impl Sync for Region {}
 
 impl Region {
     pub(super) fn new(entries: usize) -> io::Result<Self> {
+        Ok(Self {
+            address: Self::map(entries * 8)?.cast(),
+            entries,
+        })
+    }
+
+    /// 起点按 `align`（2 的幂，不小于页）对齐的 Region：多映射一个 align，再解除
+    /// 两端多出的部分。
+    pub(super) fn aligned(entries: usize, align: usize) -> io::Result<Self> {
+        let length = entries * 8;
+        let address = Self::map(length + align)?;
+        let start = address.addr().get();
+        let head = start.next_multiple_of(align) - start;
+        // SAFETY: 两段都在刚建立的映射内，之后不再访问。
+        unsafe {
+            if head != 0 {
+                libc::munmap(address.as_ptr().cast(), head);
+            }
+            libc::munmap(address.as_ptr().add(head + length).cast(), align - head);
+        }
+        Ok(Self {
+            // SAFETY: head 小于 align，仍在映射内。
+            address: unsafe { address.add(head) }.cast(),
+            entries,
+        })
+    }
+
+    fn map(length: usize) -> io::Result<NonNull<u8>> {
         // SAFETY: 新建匿名私有映射，不覆盖任何已有地址。
         let address = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
-                entries * 8,
+                length,
                 libc::PROT_READ | libc::PROT_WRITE,
                 libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
                 -1,
@@ -56,10 +84,7 @@ impl Region {
         if address == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self {
-            address: NonNull::new(address.cast()).expect("mmap address"),
-            entries,
-        })
+        Ok(NonNull::new(address.cast()).expect("mmap address"))
     }
 
     pub(super) fn entry(&self, index: usize) -> &AtomicU64 {
