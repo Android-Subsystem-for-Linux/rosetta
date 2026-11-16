@@ -91,6 +91,27 @@ func BenchmarkAppFSBucketWait(b *testing.B) {
 	b.ReportMetric(float64(waiting.Load())/float64(b.N), "acquire-ns/op")
 }
 
+// BenchmarkAppFSCreateUnlink covers the whole birth/publish/remove sequence,
+// including the decision records and the child bucket phase.
+func BenchmarkAppFSCreateUnlink(b *testing.B) {
+	var f fixture
+	f.open(b, b.TempDir(), b.TempDir())
+	b.ResetTimer()
+	for range b.N {
+		file, dataFD, err := f.root.Create("fresh", unix.O_RDWR, 0o600, 42, 43)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if dataFD >= 0 {
+			_ = unix.Close(dataFD)
+		}
+		file.Close()
+		if err := f.root.Unlink("fresh", 0); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkAppFSMetadata(b *testing.B) {
 	var f fixture
 	f.open(b, b.TempDir(), b.TempDir())
@@ -204,88 +225,4 @@ func BenchmarkAppFSDataFD(b *testing.B) {
 			}
 		}
 	})
-}
-
-// A second SQLite connection models the shared single-statement writer while
-// appfs continuously changes names; it is not a Room/Worker latency
-// measurement. Both variants use the same probe table, query and native UID.
-func BenchmarkAppFSSharedWriter(b *testing.B) {
-	for _, names := range []bool{false, true} {
-		label := "Idle"
-		if names {
-			label = "WithNames"
-		}
-		b.Run(label, func(b *testing.B) {
-			var f fixture
-			data := b.TempDir()
-			f.open(b, data, b.TempDir())
-			if err := os.WriteFile(filepath.Join(f.path, "source"), []byte("source"), 0o600); err != nil {
-				b.Fatal(err)
-			}
-			original := f.lookup("source")
-			alias, err := f.convert(original, "source", "warmup")
-			if err != nil {
-				b.Fatal(err)
-			}
-			alias.Close()
-			if err := f.root.Unlink("warmup", 0); err != nil {
-				b.Fatal(err)
-			}
-			writer, err := openHostState(data, assets.New())
-			if err != nil {
-				b.Fatal(err)
-			}
-			defer func() { _ = writer.Close() }()
-			if _, err := writer.store.db.Exec("CREATE TABLE appfs_writer_probe(value INTEGER NOT NULL)"); err != nil {
-				b.Fatal(err)
-			}
-			if _, err := writer.store.db.Exec("INSERT INTO appfs_writer_probe VALUES(0)"); err != nil {
-				b.Fatal(err)
-			}
-			statement, err := writer.store.db.Prepare("UPDATE appfs_writer_probe SET value=value+1")
-			if err != nil {
-				b.Fatal(err)
-			}
-			defer func() { _ = statement.Close() }()
-			stop := make(chan struct{})
-			done := make(chan error, 1)
-			if names {
-				go func() {
-					for {
-						select {
-						case <-stop:
-							done <- nil
-							return
-						default:
-						}
-						file, err := f.root.Link(original, "alias")
-						if err != nil {
-							done <- err
-							return
-						}
-						file.Close()
-						if err := f.root.Unlink("alias", 0); err != nil {
-							done <- err
-							return
-						}
-					}
-				}()
-			}
-			defer func() {
-				if names {
-					close(stop)
-					if err := <-done; err != nil {
-						b.Error(err)
-					}
-				}
-			}()
-			b.ResetTimer()
-			for range b.N {
-				if _, err := statement.Exec(); err != nil {
-					b.Fatal(err)
-				}
-			}
-			b.StopTimer()
-		})
-	}
 }

@@ -21,9 +21,7 @@ type hostFile struct {
 	readonly bool
 	fileType uint32
 	alias    bool // This reference was obtained through a managed l2s name.
-	// capabilityAbsentAt is valid only at an unchanged, fully published epoch
 	// for this inode's bucket.
-	capabilityAbsentAt atomic.Int64
 }
 
 func (fs *hostState) newFile(fd int, readonly bool) (*hostFile, error) {
@@ -35,7 +33,6 @@ func (fs *hostState) newFile(fd int, readonly bool) (*hostFile, error) {
 	id := fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}
 	f := &hostFile{fs: fs, id: id, readonly: readonly, fileType: uint32(stat.Mode) & unix.S_IFMT}
 	f.fd.Store(int32(fd))
-	f.capabilityAbsentAt.Store(-1)
 	return f, nil
 }
 
@@ -116,11 +113,11 @@ func (f *hostFile) applyStatAttributes(stat *unix.Statx_t) error {
 	if err != nil {
 		return err
 	}
-	if owner.uid.Valid {
-		stat.Uid = uint32(owner.uid.Int64)
+	if owner.hasUID {
+		stat.Uid = owner.uid
 	}
-	if owner.gid.Valid {
-		stat.Gid = uint32(owner.gid.Int64)
+	if owner.hasGID {
+		stat.Gid = owner.gid
 	}
 	if stat.Nlink == 0 {
 		return nil
@@ -175,7 +172,7 @@ func (f *hostFile) retryAccessLocked(permissions uint32, denied error, action fu
 		return err
 	}
 	if err := f.chmodLocked(uint32(before.Mode)&0o7777 | added); err != nil {
-		return op.fail(f.fs, err, f)
+		return f.fs.failure(err, op.done(f.fs))
 	}
 	f.fs.step("mode-added", op)
 	err := action()
@@ -188,7 +185,7 @@ func (f *hostFile) retryAccessLocked(permissions uint32, denied error, action fu
 		return f.fs.failure(err, restoreErr)
 	}
 	f.fs.step("mode-restored", op)
-	if finishErr := op.finish(f.fs); finishErr != nil {
+	if finishErr := op.done(f.fs); finishErr != nil {
 		return f.fs.failure(err, finishErr)
 	}
 	return err
@@ -314,7 +311,14 @@ func (f *hostFile) Sync(fd int, dataOnly bool) error {
 	if err := unix.Fsync(actual); err != nil {
 		return err
 	}
-	return f.fs.store.sync()
+	// The table is mapped state, not a file descriptor: keep the write out of a
+	// concurrent rewrite by holding the bucket lease across the sync.
+	unlock, err := f.fs.lockBucket(false, f.id.bucket())
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return f.fs.store.sync(f.id)
 }
 
 func (f *hostFile) StatFS() (linux.Statfs, error) {

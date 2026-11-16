@@ -136,11 +136,14 @@ func (f *hostFile) linkAliasLocked(row linkCount, name string) (*hostFile, error
 	}
 	err = f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error { return unix.Symlinkat(f.fs.body(row), f.FD(), name) })
 	if err != nil {
-		return nil, op.fail(f.fs, err, f)
+		return nil, f.fs.failure(err, op.failLocked(f.fs, f))
 	}
 	f.fs.step("alias-created", op)
-	if err := op.commit(f.fs, false, func(c *writeConnection) error { return f.fs.store.changeLinkIn(c, row, row.count+1) }); err != nil {
-		return nil, op.fail(f.fs, err, f)
+	if err := f.fs.store.changeLink(row.id, row, row.count+1); err != nil {
+		return nil, f.fs.failure(err, op.failLocked(f.fs, f))
+	}
+	if err := op.done(f.fs); err != nil {
+		return nil, err
 	}
 	return f.linkResultLocked(name)
 }
@@ -179,7 +182,9 @@ func (f *hostFile) convertLinkLocked(source *hostFile, origin *nameRef, name str
 		return nil, err
 	}
 	row := op.row()
-	fail := func(cause error) (*hostFile, error) { return nil, op.fail(f.fs, cause, f, parent, source) }
+	fail := func(cause error) (*hostFile, error) {
+		return nil, f.fs.failure(cause, op.failLocked(f.fs, f, parent, source))
+	}
 	err = parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
 		return unix.Renameat2(parent.FD(), oldName, unix.AT_FDCWD, f.fs.body(row), unix.RENAME_NOREPLACE)
 	})
@@ -197,8 +202,11 @@ func (f *hostFile) convertLinkLocked(source *hostFile, origin *nameRef, name str
 		return fail(err)
 	}
 	f.fs.step("target-alias-created", op)
-	if err := op.commit(f.fs, false, func(c *writeConnection) error { return f.fs.store.insertLinkIn(c, row) }); err != nil {
+	if err := f.fs.store.insertLink(row.id, row); err != nil {
 		return fail(err)
+	}
+	if err := op.done(f.fs); err != nil {
+		return nil, err
 	}
 	return f.linkResultLocked(name)
 }

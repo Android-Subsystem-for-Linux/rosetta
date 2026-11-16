@@ -305,9 +305,10 @@ func TestDirectoryLocatorDistinguishesDeletedSuffixFromUnlinkedInode(t *testing.
 						t.Fatalf("incomplete birth attributes: %+v", stat)
 					}
 				}
-				var pending int
-				if err := f.fs.store.db.QueryRow("SELECT COUNT(*) FROM file_operations").Scan(&pending); err != nil || pending != 0 {
-					t.Fatalf("pending operations=%d err=%v", pending, err)
+				for bucket := 0; bucket < bucketCount; bucket++ {
+					if pending := f.fs.store.pending(uint8(bucket)); pending != 0 {
+						t.Fatalf("pending operations in bucket %d: %d", bucket, pending)
+					}
 				}
 			})
 		}

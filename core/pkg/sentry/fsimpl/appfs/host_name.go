@@ -158,11 +158,13 @@ func (f *hostFile) unlink(name string, flags uint32, expected *fileID) error {
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	release := releaseOnce(unlock)
 	if entry.file == nil {
+		release()
 		return unix.ENOENT
 	}
 	if expected != nil && entry.file.id != *expected {
+		release()
 		return unix.ESTALE
 	}
 	var op *operation
@@ -171,38 +173,51 @@ func (f *hostFile) unlink(name string, flags uint32, expected *fileID) error {
 		var found bool
 		row, found, err = f.fs.store.findLink(entry.file.id)
 		if err != nil {
+			release()
 			return err
 		}
 		if !found {
+			release()
 			return unix.EIO
 		}
 		location, err := f.operationName(name, entry.entry)
 		if err != nil {
+			release()
 			return err
 		}
 		op = &operation{Kind: operationRemove, Target: location, Object: row.object, Original: row.id, Count: row.count}
 		if err := op.start(f.fs, f, entry.file); err != nil {
+			release()
 			return err
 		}
 	}
 	err = f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error { return unix.Unlinkat(f.FD(), name, int(flags)) })
 	if op == nil {
+		release()
 		return err
 	}
 	if err != nil {
-		return op.fail(f.fs, err, f, entry.file)
+		release()
+		return f.fs.failure(err, op.abandon(f.fs))
 	}
 	f.fs.step("name-removed", op)
-	if err := op.commit(f.fs, row.count == 1, func(c *writeConnection) error { return f.fs.store.changeLinkIn(c, row, row.count-1) }); err != nil {
-		return op.fail(f.fs, err, f, entry.file)
+	remaining := row.count - 1
+	if err := f.fs.store.changeLink(row.id, row, remaining); err != nil {
+		release()
+		return f.fs.failure(err, op.abandon(f.fs))
 	}
-	if row.count > 1 {
-		return nil
+	if remaining == 0 {
+		if err := op.cleanupBody(f.fs); err != nil {
+			release()
+			return f.fs.failure(err, op.abandon(f.fs))
+		}
 	}
-	if err := op.cleanupBody(f.fs); err != nil {
-		return op.fail(f.fs, err, f, entry.file)
+	err = op.done(f.fs)
+	release()
+	if err != nil {
+		return f.fs.failure(err)
 	}
-	return op.finish(f.fs)
+	return nil
 }
 
 func (f *hostFile) Rename(oldName string, newParent *hostFile, newName string, flags uint32) error {
@@ -222,14 +237,17 @@ func (f *hostFile) Rename(oldName string, newParent *hostFile, newName string, f
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	release := releaseOnce(unlock)
 	if source.file == nil {
+		release()
 		return unix.ENOENT
 	}
 	if target.file != nil && flags&unix.RENAME_NOREPLACE != 0 {
+		release()
 		return unix.EEXIST
 	}
 	if target.file != nil && source.file.id == target.file.id && flags == 0 {
+		release()
 		return nil
 	}
 	var op *operation
@@ -238,21 +256,26 @@ func (f *hostFile) Rename(oldName string, newParent *hostFile, newName string, f
 		var found bool
 		row, found, err = f.fs.store.findLink(target.file.id)
 		if err != nil {
+			release()
 			return err
 		}
 		if !found {
+			release()
 			return unix.EIO
 		}
 		from, err := f.operationName(oldName, source.entry)
 		if err != nil {
+			release()
 			return err
 		}
 		to, err := dest.operationName(newName, target.entry)
 		if err != nil {
+			release()
 			return err
 		}
 		op = &operation{Kind: operationRename, Source: from, Target: to, Object: row.object, Original: row.id, Count: row.count}
 		if err := op.start(f.fs, f, dest, source.file, target.file); err != nil {
+			release()
 			return err
 		}
 	}
@@ -260,20 +283,29 @@ func (f *hostFile) Rename(oldName string, newParent *hostFile, newName string, f
 		return dest.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error { return unix.Renameat2(f.FD(), oldName, dest.FD(), newName, uint(flags)) })
 	})
 	if op == nil {
+		release()
 		return err
 	}
 	if err != nil {
-		return op.fail(f.fs, err, f, dest, source.file, target.file)
+		release()
+		return f.fs.failure(err, op.abandon(f.fs))
 	}
 	f.fs.step("name-replaced", op)
-	if err := op.commit(f.fs, row.count == 1, func(c *writeConnection) error { return f.fs.store.changeLinkIn(c, row, row.count-1) }); err != nil {
-		return op.fail(f.fs, err, f, dest, source.file, target.file)
+	remaining := row.count - 1
+	if err := f.fs.store.changeLink(row.id, row, remaining); err != nil {
+		release()
+		return f.fs.failure(err, op.abandon(f.fs))
 	}
-	if row.count > 1 {
-		return nil
+	if remaining == 0 {
+		if err := op.cleanupBody(f.fs); err != nil {
+			release()
+			return f.fs.failure(err, op.abandon(f.fs))
+		}
 	}
-	if err := op.cleanupBody(f.fs); err != nil {
-		return op.fail(f.fs, err, f, dest, source.file, target.file)
+	err = op.done(f.fs)
+	release()
+	if err != nil {
+		return f.fs.failure(err)
 	}
-	return op.finish(f.fs)
+	return nil
 }

@@ -13,14 +13,14 @@ import (
 
 func TestBirthRecoveryAtEveryPublicationBoundary(t *testing.T) {
 	for _, action := range []string{"create", "directory", "symlink"} {
-		for _, point := range []string{"prepared", "staged", "committed", "published", "finished"} {
+		for _, point := range []string{"prepared", "staged", "created", "published"} {
 			t.Run(action+"/"+point, func(t *testing.T) {
 				c := crashCase{t: t, data: t.TempDir(), path: t.TempDir()}
 				c.kill(action, operationCreate, point)
 				var f fixture
 				f.open(t, c.data, c.path)
 				file, err := f.root.Lookup("new")
-				committed := point == "committed" || point == "published" || point == "finished"
+				committed := point == "published"
 				if !committed {
 					if err != unix.ENOENT {
 						if file != nil {
@@ -53,9 +53,9 @@ func TestBirthRecoveryAtEveryPublicationBoundary(t *testing.T) {
 }
 
 func TestConversionRecoveryAndRepeatedRecovery(t *testing.T) {
-	for _, point := range []string{"prepared", "body-moved", "source-alias-created", "target-alias-created", "committed"} {
+	for _, point := range []string{"prepared", "body-moved", "source-alias-created", "target-alias-created"} {
 		for _, again := range []string{"", "recovering", "recovered"} {
-			if point == "committed" && again != "" {
+			if point != "prepared" && again != "" && again == "recovered" {
 				continue
 			}
 			t.Run(point+"/"+again, func(t *testing.T) {
@@ -80,7 +80,7 @@ func TestConversionRecoveryAndRepeatedRecovery(t *testing.T) {
 					t.Fatal("original inode replaced")
 				}
 				b, err := f.root.Lookup("b")
-				if point == "committed" {
+				if point != "prepared" {
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -110,11 +110,11 @@ func TestCountedNameRecovery(t *testing.T) {
 		point  string
 		last   bool
 	}{
-		{"add", operationAdd, "alias-created", false}, {"add", operationAdd, "committed", false},
-		{"unlink", operationRemove, "name-removed", false}, {"unlink", operationRemove, "committed", false},
-		{"unlink", operationRemove, "name-removed", true}, {"unlink", operationRemove, "committed", true}, {"unlink", operationRemove, "body-removed", true},
-		{"rename", operationRename, "name-replaced", false}, {"rename", operationRename, "committed", false},
-		{"rename", operationRename, "name-replaced", true}, {"rename", operationRename, "committed", true}, {"rename", operationRename, "body-removed", true},
+		{"add", operationAdd, "prepared", false}, {"add", operationAdd, "alias-created", false},
+		{"unlink", operationRemove, "prepared", false}, {"unlink", operationRemove, "name-removed", false},
+		{"unlink", operationRemove, "prepared", true}, {"unlink", operationRemove, "name-removed", true}, {"unlink", operationRemove, "body-removed", true},
+		{"rename", operationRename, "prepared", false}, {"rename", operationRename, "name-replaced", false},
+		{"rename", operationRename, "prepared", true}, {"rename", operationRename, "name-replaced", true}, {"rename", operationRename, "body-removed", true},
 	}
 	for _, item := range cases {
 		t.Run(fmt.Sprintf("%s/%s/last=%t", item.action, item.point, item.last), func(t *testing.T) {
@@ -145,7 +145,7 @@ func TestCountedNameRecovery(t *testing.T) {
 			c.kill(item.action, item.kind, item.point)
 			var f fixture
 			f.open(t, c.data, c.path)
-			committed := item.point == "committed" || item.point == "body-removed"
+			committed := item.point != "prepared"
 			count := uint32(2)
 			if item.last {
 				count = 1

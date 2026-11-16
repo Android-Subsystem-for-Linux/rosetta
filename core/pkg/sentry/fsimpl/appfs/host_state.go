@@ -158,34 +158,32 @@ func (fs *hostState) open(dataDir string, resources assets.Resources) (*hostStat
 		return nil, err
 	}
 	dataDir = canonical
-	dbDir := filepath.Join(dataDir, "databases")
-	if err := os.MkdirAll(dbDir, 0o700); err != nil {
-		return nil, err
-	}
-	s, err := openStore(filepath.Join(dbDir, "filesystem.db"), resources)
-	if err != nil {
-		return nil, err
-	}
-	fs.store = s
-	fs.linkRoot = filepath.Join(dataDir, "files", "l2s")
+	fs.linkRoot = filepath.Join(dataDir, "files", "appfs")
 	fs.hostUID, fs.hostGID = uint32(os.Geteuid()), uint32(os.Getegid())
 	fs.namespace.path = fs.linkRoot
+	if err := os.MkdirAll(fs.linkRoot, 0o700); err != nil {
+		return nil, err
+	}
 	for i := range fs.buckets {
 		fs.buckets[i].path = filepath.Join(fs.linkRoot, fmt.Sprintf("%03d", i))
 		// Keep these directories forever, even empty: replacing their inode
 		// would let different processes hold different locks for one bucket.
 		if err := os.MkdirAll(fs.buckets[i].path, 0o700); err != nil {
-			_ = s.close()
 			return nil, err
 		}
 	}
+	s, err := openStore(fs.linkRoot)
+	if err != nil {
+		return nil, err
+	}
+	fs.store = s
 	var parent unix.Statx_t
 	if err := hostcompat.Statx(unix.AT_FDCWD, filepath.Dir(fs.linkRoot), unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &parent); err != nil {
-		_ = s.close()
+		_ = fs.store.close()
 		return nil, err
 	}
 	fs.linkParent = fileID{unix.Mkdev(parent.Dev_major, parent.Dev_minor), parent.Ino}
-	if err := fs.recover(nil); err != nil {
+	if _, err := fs.recover(nil); err != nil {
 		log.Warningf("appfs deferred recovery: %v", err)
 	}
 	return fs, nil
@@ -206,6 +204,7 @@ func (fs *hostState) Close() error {
 		if fs.namespace.file != nil {
 			fs.closeError = errors.Join(fs.closeError, fs.namespace.file.Close())
 		}
+		fs.closeError = errors.Join(fs.closeError, fs.store.flush())
 		fs.closeError = errors.Join(fs.closeError, fs.store.close())
 	})
 	return fs.closeError
@@ -250,38 +249,57 @@ func (fs *hostState) ResolveMount(path string, readonly bool) (*hostFile, error)
 		return nil, err
 	}
 	defer fs.namespace.unlock(true)
-	if err := fs.recoverLocked(nil); err != nil {
+	if _, err := fs.recoverLocked(nil); err != nil {
 		return nil, err
 	}
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return nil, err
 	}
-	var managed *linkCount
+	var managed bool
+	var managedBucket uint8
 	if fs.private(resolved) {
 		target, err := os.Readlink(path)
 		if err != nil || filepath.Clean(target) != resolved {
 			return nil, unix.EACCES
 		}
-		row, err := fs.store.findObject(filepath.Base(target))
-		if err != nil {
-			return nil, err
-		}
-		if fs.body(row) != resolved {
+		index, ok := fs.bodyIndex(resolved)
+		if !ok {
 			return nil, unix.EACCES
 		}
-		managed = &row
+		managed, managedBucket = true, index
 	}
 	file, err := fs.openRecoveryPath(resolved)
 	if err != nil {
 		return nil, err
 	}
-	if managed != nil && file.id != managed.id {
+	if managed && file.id.bucket() != managedBucket {
 		file.Close()
 		return nil, unix.ESTALE
 	}
 	file.readonly = readonly
 	return file, nil
+}
+
+// bodyIndex validates that path is a body inside the private tree and returns
+// the bucket directory it lives in.
+func (fs *hostState) bodyIndex(path string) (uint8, bool) {
+	clean := filepath.Clean(path)
+	dir := filepath.Dir(clean)
+	name := filepath.Base(clean)
+	if filepath.Dir(dir) != fs.linkRoot || len(name) != 32 {
+		return 0, false
+	}
+	for _, character := range name {
+		if !strings.ContainsRune("0123456789abcdef", character) {
+			return 0, false
+		}
+	}
+	index, err := strconv.Atoi(filepath.Base(dir))
+	if err != nil || index < 0 || index >= bucketCount {
+		return 0, false
+	}
+	return uint8(index), true
 }
 
 func (fs *hostState) body(row linkCount) string {
@@ -313,6 +331,39 @@ func (fs *hostState) lockFiles(write bool, files ...*hostFile) (func(), error) {
 	return fs.lockSet(write, false, files...)
 }
 
+// lockSetNoDrain takes the same lease without looking at pending decisions.
+func (fs *hostState) lockSetNoDrain(write, exclusive bool, files ...*hostFile) (func(), error) {
+	var indices []uint8
+	seen := make(map[fileID]struct{}, len(files))
+	for _, f := range files {
+		if _, duplicate := seen[f.id]; duplicate {
+			continue
+		}
+		seen[f.id] = struct{}{}
+		indices = append(indices, f.id.bucket())
+	}
+	fs.lifetime.RLock()
+	if fs.closed {
+		fs.lifetime.RUnlock()
+		return nil, unix.EBADF
+	}
+	if err := fs.namespace.lock(exclusive); err != nil {
+		fs.lifetime.RUnlock()
+		return nil, err
+	}
+	release, err := fs.acquireBuckets(write, indices...)
+	if err != nil {
+		fs.namespace.unlock(exclusive)
+		fs.lifetime.RUnlock()
+		return nil, err
+	}
+	return func() {
+		release()
+		fs.namespace.unlock(exclusive)
+		fs.lifetime.RUnlock()
+	}, nil
+}
+
 func (fs *hostState) lockSet(write, exclusive bool, files ...*hostFile) (func(), error) {
 	var indices []uint8
 	var ids []fileID
@@ -339,7 +390,7 @@ func (fs *hostState) lockSet(write, exclusive bool, files ...*hostFile) (func(),
 			return nil, err
 		}
 		if exclusive {
-			if err := fs.recoverLocked(nil, files...); err != nil {
+			if _, err := fs.recoverLocked(nil, files...); err != nil {
 				fs.namespace.unlock(exclusive)
 				fs.lifetime.RUnlock()
 				return nil, err
@@ -356,21 +407,33 @@ func (fs *hostState) lockSet(write, exclusive bool, files ...*hostFile) (func(),
 			fs.namespace.unlock(exclusive)
 			fs.lifetime.RUnlock()
 		}
-		pending, err := fs.store.hasOperations(ids...)
-		if err != nil {
-			unlock()
-			return nil, err
+		pending := false
+		for _, index := range indices {
+			if fs.store.pending(index) != 0 {
+				pending = true
+				break
+			}
 		}
 		if !pending {
 			return unlock, nil
 		}
 		unlock()
-		if err := fs.recover(ids, files...); err != nil {
+		retired, err := fs.recover(ids, files...)
+		if err != nil {
 			return nil, err
+		}
+		if retired == 0 {
+			// The pending decision concerns another inode, or can only be
+			// resolved through an FD we do not have. Making this access fail
+			// would turn one stuck decision into an unusable bucket.
+			return fs.lockSetNoDrain(write, exclusive, files...)
 		}
 	}
 }
 
+// lockBuckets takes the named buckets without the namespace barrier. Production
+// write paths use lockBucket; the coordination tests need bucket contention in
+// isolation.
 func (fs *hostState) lockBuckets(write bool, indices ...uint8) (func(), error) {
 	fs.lifetime.RLock()
 	if fs.closed {
@@ -383,6 +446,32 @@ func (fs *hostState) lockBuckets(write bool, indices ...uint8) (func(), error) {
 		return nil, err
 	}
 	return func() { release(); fs.lifetime.RUnlock() }, nil
+}
+
+// lockBucket takes the namespace barrier shared plus one bucket. Every write
+// path needs the barrier: it is what keeps recovery from touching a live
+// decision, and what keeps a staged node invisible between a create's phases.
+func (fs *hostState) lockBucket(write bool, index uint8) (func(), error) {
+	fs.lifetime.RLock()
+	if fs.closed {
+		fs.lifetime.RUnlock()
+		return nil, unix.EBADF
+	}
+	if err := fs.namespace.lock(false); err != nil {
+		fs.lifetime.RUnlock()
+		return nil, err
+	}
+	release, err := fs.acquireBuckets(write, index)
+	if err != nil {
+		fs.namespace.unlock(false)
+		fs.lifetime.RUnlock()
+		return nil, err
+	}
+	return func() {
+		release()
+		fs.namespace.unlock(false)
+		fs.lifetime.RUnlock()
+	}, nil
 }
 
 func (fs *hostState) acquireBuckets(write bool, indices ...uint8) (func(), error) {
@@ -409,14 +498,14 @@ func (fs *hostState) acquireBuckets(write bool, indices ...uint8) (func(), error
 	return unlock, nil
 }
 
-func (fs *hostState) recover(ids []fileID, files ...*hostFile) error {
+func (fs *hostState) recover(ids []fileID, files ...*hostFile) (int, error) {
 	fs.lifetime.RLock()
 	defer fs.lifetime.RUnlock()
 	if fs.closed {
-		return unix.EBADF
+		return 0, unix.EBADF
 	}
 	if err := fs.namespace.lock(true); err != nil {
-		return err
+		return 0, err
 	}
 	defer fs.namespace.unlock(true)
 	return fs.recoverLocked(ids, files...)
@@ -425,36 +514,108 @@ func (fs *hostState) recover(ids []fileID, files ...*hostFile) error {
 // The namespace lease drains live readers and writers before recovery.
 // Locator traversal can temporarily adjust ancestor modes, so fixed inode
 // readers participate too even when that ancestor has no recovery record yet.
-func (fs *hostState) recoverLocked(ids []fileID, files ...*hostFile) error {
-	if len(ids) == 0 {
-		pending, err := fs.store.hasOperations()
-		if err != nil || !pending {
-			return err
-		}
+func (fs *hostState) recoverLocked(ids []fileID, files ...*hostFile) (int, error) {
+	pending, err := fs.pendingRecords(ids...)
+	if err != nil || len(pending) == 0 {
+		return 0, err
 	}
-	pending, err := fs.store.operations(ids...)
-	if err != nil {
-		return err
-	}
+	retired := 0
 	var failures []error
-	for _, op := range pending {
+	for _, decision := range pending {
 		var indices []uint8
-		for _, id := range []fileID{op.Source.Parent, op.Target.Parent, op.Original, op.Created} {
+		for _, id := range decision.record.operation().lockScope() {
 			if id.ino != 0 {
 				indices = append(indices, id.bucket())
 			}
 		}
 		release, err := fs.acquireBuckets(true, indices...)
 		if err != nil {
-			return err
+			return retired, err
 		}
+		op := decision.record.operation()
+		op.records = decision.refs
 		err = op.recover(fs, files...)
+		if err == nil {
+			if doneErr := op.done(fs); doneErr != nil {
+				err = doneErr
+			} else {
+				retired++
+			}
+		}
 		release()
 		if !errors.Is(err, errUnlocated) {
 			failures = append(failures, err)
 		}
 	}
-	return fs.failure(failures...)
+	return retired, fs.failure(failures...)
+}
+
+// pendingRecords collects the decisions that concern ids, one entry per record
+// with every copy that must be retired with it.
+func (fs *hostState) pendingRecords(ids ...fileID) ([]pendingDecision, error) {
+	var result []pendingDecision
+	position := make(map[uint64]int)
+	var buckets []uint8
+	if len(ids) == 0 {
+		for index := 0; index < bucketCount; index++ {
+			if fs.store.pending(uint8(index)) != 0 {
+				buckets = append(buckets, uint8(index))
+			}
+		}
+	} else {
+		seen := make(map[uint8]struct{}, len(ids))
+		for _, id := range ids {
+			index := id.bucket()
+			if _, duplicate := seen[index]; duplicate {
+				continue
+			}
+			seen[index] = struct{}{}
+			if fs.store.pending(index) != 0 {
+				buckets = append(buckets, index)
+			}
+		}
+	}
+	for _, index := range buckets {
+		table := fs.store.tables[index]
+		if err := table.attach(); err != nil {
+			return nil, err
+		}
+		for slot := 0; slot < metaRecordMax; slot++ {
+			record, ok := table.record(slot)
+			if !ok {
+				continue
+			}
+			if len(ids) != 0 && !record.touches(ids) {
+				continue
+			}
+			if where, duplicate := position[record.id]; duplicate {
+				result[where].refs = append(result[where].refs, recordRef{bucket: index, slot: slot})
+				continue
+			}
+			// One drain must retire the whole decision: a copy left behind in
+			// another bucket would be replayed later with a stale base count.
+			decision := pendingDecision{record: record}
+			seen := make(map[uint8]struct{}, 3)
+			for _, id := range record.operation().lockScope() {
+				bucket := id.bucket()
+				if _, duplicate := seen[bucket]; duplicate {
+					continue
+				}
+				seen[bucket] = struct{}{}
+				other := fs.store.tables[bucket]
+				if err := other.attach(); err != nil {
+					return nil, err
+				}
+				if copySlot, ok := other.recordByID(record.id); ok {
+					decision.refs = append(decision.refs, recordRef{bucket: bucket, slot: copySlot})
+				}
+			}
+			position[record.id] = len(result)
+			result = append(result, decision)
+		}
+		table.recount()
+	}
+	return result, nil
 }
 
 // Recovery walks canonical native locators with temporary access handled by

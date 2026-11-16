@@ -8,7 +8,7 @@
 
 ```mermaid
 flowchart TB
-    Type["每 Kernel 一个 FilesystemType"] --> Shared["hostState：数据库 / 桶 / 名称屏障"]
+    Type["每 Kernel 一个 FilesystemType"] --> Shared["hostState：state 页 / 桶表 / 名称屏障"]
     Type --> Mounts["每次挂载的 filesystem"]
     Mounts --> Dentry["dentry：名称与父子关系"]
     Dentry --> Inode["inode：VFS 元数据 / 锁 / 映射"]
@@ -38,18 +38,18 @@ flowchart TB
 | 已缓存普通名称 | 一次取得父目录和原 inode 的共享桶租约，以相对父 FD 的 statx 核对名字；身份匹配后合成共享属性。不为同一次核对重复打开 O_PATH FD |
 | 符号链接与 l2s | 在同一租约内使用统一名称解析器，核对目录项和最终 inode。替换或消失使 VFS 名称缓存失效 |
 | 未缓存名称、受限目录 | 固定真实引用；需要临时补权限时，释放共享锁再按完整集合取得排他锁，不在原锁集合上升级 |
-| 普通读取与直接 mmap | 使用真实数据 FD，无属性 SQL 或桶锁 |
+| 普通读取与直接 mmap | 使用真实数据 FD；属性来自桶内映射，读取只取桶 SH |
 | 普通写入 | 先处理 guest capability 清除，再使用宿主写调用。已确认不存在的 capability 只在所属 bucket 的发布版本保持稳定时省略 SQL，见[缓存规则](../metadata/concurrency.md#元数据缓存如何保持一致) |
-| 创建、改名、硬链接和删除 | 完整名称/对象锁集合内执行宿主步骤；短 SQL 事务记录属性、计数及恢复决定，不包住文件 I/O 或锁等待 |
+| 创建、改名、硬链接和删除 | 完整名称/对象租约内执行宿主步骤；决定记录一次写入，属性落在桶内槽，不包住文件 I/O 或锁等待 |
 | 目录枚举 | 在目录租约内复用已经打开的共享读 FD，重置位置后取得快照；不重复打开临时目录 FD。普通条目只核对身份与类型，不逐项读取 owner/xattr |
 
 名称缓存只有共享重验证一种策略，不保留 exclusive/writethrough 选择、负名称缓存、xattr 副本或软链接目标副本。真实宿主 mode、大小和时间每次按所需路径刷新；虚拟 owner 和 l2s 计数的缓存受所属 bucket 的发布版本与 inode 租约约束。
 
-## 数据库执行与发布
+## 租约、记录与换代
 
-每个 `store` 最多四个连接。主连接执行写事务并复用预编译语句，空闲时也执行单行查询；忙时读者使用其余连接，最多额外保留一个空闲连接。顺序操作可以共用同一连接，不必为读取另开长期连接。SQLite WAL 本来只允许一个写者，固定写连接避免每次事务重复解析相同语句；连接和语句随 `store` 一同释放。[SQLite WAL](https://www.sqlite.org/wal.html#concurrency) 与[预编译接口](https://www.sqlite.org/c3ref/prepare.html)说明了这两个机制的边界。
+`store` 不再持有连接：它持有 `state` 页与 256 个桶表。写入是"记一条决定 + 改一个槽"，没有事务、没有预编译语句、没有连接池。
 
-按 bucket 的发布槽利用 SQLite 已有的写事务顺序，并以条件原子更新完成发布；写事务只推进实际触碰的 bucket 与 operations 槽，不增加跨进程写者锁。它不替代 SQLite 事务或 inode 桶锁，也不用于文件内容缓存。具体槽布局、奇偶版本、崩溃窗口和 capability 缓存规则只在[共享属性](../metadata/concurrency.md#元数据缓存如何保持一致)维护。
+桶租约（目录 `flock`）提供跨进程互斥与死亡释放；记录让崩溃后的下一次访问知道该补完还是撤回；`generation` 让被重写过的表在所有进程里重新映射一次。三者的具体布局与顺序见[共享属性](../metadata/concurrency.md)与[属性存储](../metadata/storage.md)。
 
 ## 实现位置与取舍
 
@@ -59,7 +59,7 @@ flowchart TB
 | 缓存模式 | 支持独占、写穿和共享来源 | 来源可被其他 Sentry 修改，固定采用共享重验证语义，移除不可达的模式与状态 |
 | 数据句柄与 mmap | 共享读写句柄；权限变化后可能拆分，保留映射回退 | 保留这些真实约束与生命周期，直接消费宿主 FD |
 | 追加与目录读取 | 追加由本地 inode 锁协调；目录枚举重置并复用读 FD | 使用相同机制，不新增跨 Sentry 追加保证或额外追加 FD |
-| 稀疏属性与操作恢复 | 不承担 appfs 的共享 SQLite / l2s 存储 | 由 appfs 内部存储负责，不形成第二套 VFS；查询缓存和提交发布遵守 inode 租约与 SQLite 事务 |
+| 稀疏属性与操作恢复 | 不承担 appfs 的共享映射与 l2s 存储 | 由 appfs 内部存储负责，不形成第二套 VFS；槽与记录都在桶租约内完成 |
 
 | 文件 | 职责 |
 |---|---|
@@ -68,7 +68,7 @@ flowchart TB
 | `vfs_*.go` / `revalidate.go` | 路径解析、权限、重验证、创建、名字和属性操作 |
 | `regular_*.go` / `directory.go` / `special_file.go` | 普通数据、目录快照、宿主流 |
 | `host_state.go` / `host_file.go` / `host_*.go` / `links.go` | 共享协调、固定 FD、原生操作、权限适配和 l2s |
-| `store*.go` / `operation.go` / `schema.go` | SQL 执行、属性缓存、操作记录和唯一 schema 的应用 |
+| `store.go` / `metadata_*.go` / `state_page.go` / `operation.go` | 共享槽、待办记录、协调页与恢复判定 |
 
 通用 VFS 的权限、挂载、FD 引用和映射接口复用 gVisor；本地宿主操作不经过 Gofer/LISAFS。路径缓存需要观察其他 Sentry，因此不采用只适合独占来源的长期元数据缓存。追加写保留 Gofer Shared 模式的 inode 锁与大小刷新语义，不为可写 inode 另开追加 FD。`statfs` 类型同样保持 Gofer 的固定 VFS 标识，不用宿主类型暗示完整支持其专有接口。
 

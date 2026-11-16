@@ -36,17 +36,16 @@ type Resources interface {
 
 Open 每次返回独立的读取位置，Close 只关闭本次句柄；资源内容不可写。ReadFile 返回调用者拥有的字节副本，修改结果不影响后续读取。两后端保持同一资源名、读取/seek/EOF/关闭语义和错误契约。目录清单由消费类从独立清单资源解析，不为某个后端向业务暴露目录扫描或平台类型。
 
-Go 业务层仅使用 Resources。例如 appfs 读取 schema/filesystem.sql，Runtime 读取 xta64/SHA256SUMS 或打开 xta64/lib 的流。上层接口不出现 AssetManager、embed.FS、后端枚举、构建标签或 Android Context；不允许按“是否 Android/是否 embed”分支。
+Go 业务层仅使用 Resources。例如 Runtime 读取 xta64/SHA256SUMS 或打开 xta64/lib 的流。上层接口不出现 AssetManager、embed.FS、后端枚举、构建标签或 Android Context；不允许按“是否 Android/是否 embed”分支。
 
 资源不存在、读取失败、后端未初始化通过同一错误契约返回，不吞错或改走宿主路径。大载荷使用 Open 流式读取；文本由消费组件按生命周期处理。Manager 不在后台扫描、不解包，不无条件缓存全部 blob。清单与文本解析留在各自消费类内，统一管理负责供给。
 
 | 资源 | 消费者 | 供给 |
 |---|---|---|
-| schema/filesystem.sql | appfs 原生 VFS | filesystem.db 的表定义；只由 Go 经 Resources 读取 |
 | xta64/* | Runtime | 读取后在独立 guest tmpfs 装载，只读发布 |
 | 其他 XML / 配置 / 静态文本 | 所属组件 | 统一 Resources 供给，由 ResourceManager 管理后端；业务不识别后端 |
 
-资源文件集中在 core/assets/files，包含 schema 与 xta64；Resources、ResourceManager 与私有后端位于 core/assets。[文件系统 schema](../../core/assets/files/schema/filesystem.sql)只有一份源文件。APK 构建直接打包该静态资源树；xta64 资源的来源与更新见 [Box64](../x64/box64.md#资源与固定版本)。standalone 的 go:embed 使用同一个 files 子树。不维护 Go 内联文本或第二份手写资源。
+资源文件集中在 core/assets/files，主要是 xta64；Resources、ResourceManager 与私有后端位于 core/assets。APK 构建直接打包该静态资源树；xta64 资源的来源与更新见 [Box64](../x64/box64.md#资源与固定版本)。standalone 的 go:embed 使用同一个 files 子树。不维护 Go 内联文本或第二份手写资源。
 
 | 环境 | 后端选择与失败行为 |
 |---|---|

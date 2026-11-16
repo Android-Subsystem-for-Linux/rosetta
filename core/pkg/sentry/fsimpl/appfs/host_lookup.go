@@ -49,13 +49,10 @@ func (f *hostFile) lookupEntryLocked(name string) (*hostFile, *hostFile, error) 
 	if !f.fs.private(target) {
 		return entry, entry, nil
 	}
-	row, err := f.fs.store.findObject(filepath.Base(target))
-	if err != nil || filepath.Clean(target) != f.fs.body(row) {
+	index, managed := f.fs.bodyIndex(target)
+	if !managed {
 		entry.Close()
-		if err == nil {
-			err = unix.EIO
-		}
-		return nil, nil, err
+		return nil, nil, unix.EIO
 	}
 	fd, err = unix.Open(target, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -67,7 +64,9 @@ func (f *hostFile) lookupEntryLocked(name string) (*hostFile, *hostFile, error) 
 		entry.Close()
 		return nil, nil, err
 	}
-	if child.id != row.id {
+	// The body's own identity must hash to the bucket directory holding it, so a
+	// stale or forged alias cannot borrow another inode's metadata.
+	if child.id.bucket() != index {
 		child.Close()
 		entry.Close()
 		return nil, nil, unix.ESTALE

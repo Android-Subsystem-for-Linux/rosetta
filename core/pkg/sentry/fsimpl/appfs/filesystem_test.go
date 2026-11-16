@@ -3,14 +3,12 @@
 package appfs
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/LukeXeon/rosetta/core/assets"
 	"golang.org/x/sys/unix"
@@ -188,30 +186,6 @@ func TestLateCapabilitySetIsClearedThroughPreviouslyOpenedFile(t *testing.T) {
 	}
 }
 
-func TestAbsentCapabilityDoesNotAcquireDatabaseWriter(t *testing.T) {
-	var f fixture
-	f.open(t, t.TempDir(), t.TempDir())
-	conn, err := f.fs.store.db.Conn(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close() }()
-	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
-	result := make(chan error, 1)
-	go func() { result <- f.root.DropCapability() }()
-	select {
-	case err := <-result:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("absent capability waited for SQLite writer")
-	}
-}
-
 func TestExclusiveXattrCreationAcrossInstances(t *testing.T) {
 	data, path := t.TempDir(), t.TempDir()
 	var a, b fixture
@@ -230,27 +204,6 @@ func TestExclusiveXattrCreationAcrossInstances(t *testing.T) {
 	x, y := <-results, <-results
 	if !((x == nil && errors.Is(y, unix.EEXIST)) || (y == nil && errors.Is(x, unix.EEXIST))) {
 		t.Fatalf("exclusive creation: %v, %v", x, y)
-	}
-}
-
-func TestDatabaseFailureReturnsConcreteErrnoAndPreservesOldValue(t *testing.T) {
-	var f fixture
-	f.open(t, t.TempDir(), t.TempDir())
-	if err := f.root.SetXattr("user.original", "kept", 0); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.fs.store.db.Exec(`CREATE TRIGGER reject_attributes BEFORE INSERT ON file_xattrs BEGIN SELECT RAISE(FAIL,'injected failure'); END`); err != nil {
-		t.Fatal(err)
-	}
-	err := f.root.SetXattr("user.original", "replacement", 0)
-	if errno, ok := err.(unix.Errno); !ok || errno != unix.EIO {
-		t.Fatalf("non-native errno at VFS boundary: %T %v", err, err)
-	}
-	if got, err := f.root.GetXattr("user.original", 0); err != nil || got != "kept" {
-		t.Fatalf("failed update changed old value: %q %v", got, err)
-	}
-	if err := f.fs.failure(unix.EACCES, unix.EROFS); err != unix.EACCES {
-		t.Fatalf("joined cleanup error: %T %v", err, err)
 	}
 }
 

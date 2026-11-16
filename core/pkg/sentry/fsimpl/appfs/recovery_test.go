@@ -160,7 +160,7 @@ func TestRecoverySubprocess(t *testing.T) {
 		}
 		_ = unix.Close(dataFD)
 	case "recover":
-		if err := host.recover(nil); err != nil {
+		if _, err := host.recover(nil); err != nil {
 			t.Fatal(err)
 		}
 	default:
@@ -194,13 +194,9 @@ func (c *crashCase) kill(action string, kind int, point string) {
 
 func (c *crashCase) clean(f *fixture) {
 	c.t.Helper()
-	pending, err := f.fs.store.operations()
+	pending, err := f.fs.pendingRecords()
 	if err != nil || len(pending) != 0 {
 		c.t.Fatalf("remaining operations: %d %v", len(pending), err)
-	}
-	var scopes int
-	if err := f.fs.store.db.QueryRow(`SELECT COUNT(*) FROM file_operation_scopes`).Scan(&scopes); err != nil || scopes != 0 {
-		c.t.Fatalf("remaining scopes: %d %v", scopes, err)
 	}
 	names, err := os.ReadDir(c.path)
 	if err != nil {

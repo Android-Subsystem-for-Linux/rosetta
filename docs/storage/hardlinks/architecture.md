@@ -1,6 +1,6 @@
 # 宿主硬链接兼容（link2symlink）
 
-[文件系统架构](../filesystem/architecture.md) · [桶与并发](locking.md) · [生命周期](lifecycle.md) · [表结构](../metadata/storage.md#file_links) · [术语表](../../guide/glossary.md)
+[文件系统架构](../filesystem/architecture.md) · [桶与并发](locking.md) · [生命周期](lifecycle.md) · [表结构](../metadata/storage.md) · [术语表](../../guide/glossary.md)
 
 Android 的 App 数据目录不允许创建真实硬链接；appfs 用 link2symlink（l2s）兼容：把原 inode 移入私有桶目录的固定名字下，每个 guest 名字成为指向它的内部软链接，呈现为原文件。
 
@@ -14,7 +14,7 @@ flowchart TB
     B["Sentry B / appfs"] --> I
     I --> H["固定哈希 % 256"]
     H --> D["files/l2s/000～255<br/>目录 FD：flock<br/>目录内容：承载对象"]
-    I --> DB[("filesystem.db<br/>file_links：每对象一行")]
+    I --> DB[("桶内 m 表<br/>links/object：每对象一个槽")]
     N["不同 rootfs / bind / hardlink 中的模拟名字"] --> O["桶内 object_id<br/>固定名字，原 inode"]
     D --- O
     DB --- O
@@ -46,7 +46,7 @@ flowchart LR
     FD["原 FD / 映射"] --- O
 ```
 
-`file_links` 只存 `object_id`、`host_dev`、`host_ino`、`link_count`：对象 ID 唯一、dev/ino 联合唯一、计数为正；每个对象一行。桶由真实身份推导，表中没有根归属、桶号或逐名字记录。唯一 SQL 定义仍在 `core/assets/files/schema/filesystem.sql`，只由 Go 执行。
+承载对象在所属桶的映射表里只有一个槽：`object[16]` + `links`，键是该对象的真实 dev/ino。桶由真实身份推导，表里没有根归属、桶号或逐名字记录；`links` 归零即清除该槽。
 
 模拟名字直接指向固定承载路径，appfs 将它呈现为原对象：类型、dev/ino、open/getdents/readlink 和 FD 语义不泄露内部软链接。原对象本身若是用户软链接，readlink 仍返回其原内容。
 

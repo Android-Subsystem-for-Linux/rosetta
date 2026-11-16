@@ -1,84 +1,59 @@
 # 共享文件属性的一致性
 
-[文件系统](../filesystem/architecture.md) · [表结构](storage.md) · [inode 生命周期](overview.md#inode-生命周期) · [内部实现](../filesystem/implementation.md)
+[文件系统](../filesystem/architecture.md) · [存储结构](storage.md) · [inode 生命周期](overview.md#inode-生命周期) · [内部实现](../filesystem/implementation.md)
 
-**同一宿主 inode 只有一份 guest 所有权和扩展属性。** hardlink、bind、l2s 别名与已经打开的 FD 都以真实 dev/ino（设备号与 inode 号）关联这份属性，不按容器划分；容器删除不清空它。
+**同一宿主 inode 只有一份 guest 所有权和扩展属性。** hardlink、bind、l2s 别名与已经打开的 FD 都以真实 dev/ino 关联这份属性，不按容器划分；容器删除不清空它。
 
-```mermaid
-flowchart LR
-    A["容器 A 的名字或 FD"] --> ID["真实 dev / ino"]
-    B["容器 B 的名字或 FD"] --> ID
-    ID --> DB[("file_ownership / file_xattrs / file_links")]
-    DB --> Attributes["guest 属性视图"]
-    Host["真实宿主 statx"] --> Attributes
-```
+权威就是[桶内映射表](storage.md)，不再是数据库行。因此"保持一致"退化成两件事：**写者之间靠桶租约互斥，读者与写者之间靠桶租约 + 待办计数**。没有版本发布协议，也没有需要失效的缓存层。
 
-## 协调与生存期
+## 三类租约
 
-名称、属性、模拟链接计数和临时权限遵守[固定 256 桶规则](../hardlinks/locking.md)：读者持共享锁，修改者持排他锁，多桶按序取得，名字在锁内复核。普通读取与直接 mmap 使用原数据 FD；普通写入的 capability 检查不额外取得 inode 桶锁。必要的真实 mode 修改仍在相应桶锁内执行。
+| 租约 | 载体 | 谁取 |
+|---|---|---|
+| 名称屏障 | 私有根目录 FD 的 `flock` | 所有操作 SH；恢复、目录改名、挂载源解析 EX |
+| 桶 | 桶目录 FD 的 `flock` | 读者 SH；写者 EX |
+| 记录与槽 | 无 | 都在所属桶锁内完成 |
 
-最后名字删除与最后引用释放是不同事件。仍由名字、FD 或映射持有的原 inode 继续使用原属性；只有确认新 inode 实际创建时，才清除同 ID 的旧记录。宿主绕过 appfs 的删除重建限制见[inode 生命周期](overview.md#inode-生命周期)。
+顺序只有一条：**名称屏障 → 桶（升序）**。任何持有桶锁的路径都不同时去取名称屏障：读者遇到待办记录时先释放桶锁，再进入恢复。读者也取名称屏障 SH——恢复遍历定位时可能临时调整祖先目录权限，这一步没有桶锁可依，只能靠屏障把读者挡在外面。`create` 的子 inode 桶号要等暂存节点存在才知道，因此它任何时刻只持有一个桶锁，分三段完成，不参与排序。
 
-## 元数据缓存如何保持一致
+死亡安全由 `flock` 提供：进程被杀时内核释放文件描述，不会留下无人释放的租约。
 
-SQLite 是属性和恢复记录的权威。`filesystem.revision` 是位于同一 dataDir 的共享映射，只用于判断缓存能否复用；它不保存属性，也不提供掉电持久性保证。映射分为 64 字节对齐的槽位：槽 0 发布 `file_operations` 的变化，槽 `1+b` 发布 bucket `b` 的 `file_ownership` / `file_xattrs` / `file_links` 变化。
+## 读者看到什么
 
-```mermaid
-sequenceDiagram
-    participant W as 写者
-    participant S as 本事务触碰的槽
-    participant D as SQLite
-    W->>D: BEGIN IMMEDIATE，取得 SQLite 写锁
-    W->>D: 更新属性 / 计数 / 恢复记录
-    W->>S: 提交前把每个触碰的槽推进到奇数
-    W->>D: COMMIT，释放 SQLite 写锁
-    W->>S: 仅当槽仍属于本事务时推进到偶数
-```
+读者持桶 SH 时，任何会改变该桶命名或属性的写者都被排除在外，所以它看不到转换中途的 `nlink`、看不到暂存名、也看不到临时补上的权限位。这是"读也要取桶锁"的原因，不是遗留。
 
-写事务的固定写连接在 action 内记录实际触碰的 bucket 和 `file_operations`；`store.write` 在 `COMMIT` 前对全部触碰槽 `begin`，成功后逐个 `finish`。提交失败且回滚成功也发布偶数；回滚失败保留奇数。进程在提交与发布之间退出时，只有对应的槽停在奇数，读者对该槽查询 SQLite。不同 bucket 的提交互不失效；普通属性提交不触碰 operations 槽。
+取到桶 SH 后先读 `state.pending[bucket]`：
 
-| 槽状态 | 读者规则 |
-|---|---|
-| 与缓存相同的偶数 | 复用该槽的缓存结论（属性条目或“操作表为空”） |
-| 不同版本 | 属性：重新查询该 inode 的 owner/l2s 行；operations：重新查询操作表是否为空 |
-| 奇数 | 该槽的缓存不可复用，每次查询 SQLite；其他偶数槽不受影响 |
-| 写者在提交与发布之间退出 | 该槽保持奇数，读者继续查询 SQLite，能看到已经提交的记录；下一次成功写事务重新发布偶数 |
+- **0**：没有未完成决定，直接读槽、`statx`、返回。
+- **非 0**：释放桶锁 → 取名称屏障 EX → 恢复该桶 → 重试。稳态下这一次原子读是 0，不进慢路径。
 
-属性条目只有在“查询前采样的偶数版本”与“查询后复核的版本”一致时才写入；复核失败或版本为奇数时不缓存。未知或非法的槽状态一律按不可复用处理。
+## 写者何时需要记录
 
-稳定版本的奇偶判定参考[Linux 序列计数器](https://docs.kernel.org/locking/seqlock.html)。这里由 SQLite 串行化事务更新，提交后的版本发布可与下一事务重叠，归属由条件原子更新保证；读者遇到未完成发布时查询数据库，允许写者被调度或进程退出，不采用内核 seqlock 的自旋读循环。
+只有"一次系统调用做不完"的操作才写待办记录：create、l2s 转换/加名/删名/覆盖改名、临时权限。原生 `unlink`、原生 `rename`、`chmod`、`setxattr` 都是单步完成，不产生记录，崩溃只留前态或后态。
 
-| 缓存内容 | 范围与失效 |
-|---|---|
-| guest owner / l2s 计数 | 每个 bucket 一个分片，最多 16 个 inode；只在该 bucket 的偶数版本未变时命中。满时清空该分片，不影响其他 bucket |
-| 恢复记录是否为空 | 只缓存稳定偶数 operations 版本的全局空表结论；非空时仍按真实 inode 的索引查询参与操作。热路径只读原子变量 |
-| capability 不存在 | 每个固定 `hostFile` 只记一个 bucket 版本号。查询前后必须为同一偶数，才能记住不存在；后续写入只在该版本仍有效时跳过 SQL |
-| xattr 值 | 不缓存；Get/Set/List/Remove 使用共享库 |
-| mode / 大小 / 时间 | 由真实宿主 statx 提供，不用虚拟属性缓存代替 |
+记录的作用域按**参与者**分摊：create 只写父目录桶（子 inode 尚无桶号），l2s 操作同时写两个父目录桶和承载对象桶。因为恢复只依据观测状态、每个分支都是赋值而不是增量，多一份副本不会引入二阶段提交，也不需要提交位。
 
-同一 dataDir 只能由同一次构建的 Sentry 进程共享；升级按卸载重装、空数据部署，发布槽布局不做跨构建兼容。
+## 换代与重映射
 
-所有属性和操作记录变更，包括 xattr 删除和恢复收尾，都经过相同发布入口。每个 store 的连接总上限为四个；主连接承担写事务，空闲时复用来执行单行读取，其余连接供并发读取和结果集迭代，空闲时最多额外保留一个。连接、语句和映射随 store 关闭。
+表被重写时 `rename` 是提交点，随后推进 `generation`。每个进程在每次取锁后比较本地映射的 generation，不同就按路径重新 `open` + `mmap` 一次（实测 5 µs，只在真的换代后发生）。旧映射在 `munmap` 之前一直可读，不会 SIGBUS：文件只增大，不缩小。
 
 ## 属性操作的顺序
 
 | 操作 | 保证 |
 |---|---|
 | 路径查询 | 逐级重验证名称与属性，观察其他 Sentry 的修改 |
-| FD 属性调用 | 授权使用的 owner/mode 同样刷新，不能只检查路径入口 |
-| xattr CREATE / REPLACE | 存在性判断与更新在同一短事务中执行 |
-| xattr REMOVE | 根据实际删除行数决定成功或 `ENODATA` |
-| 单字段 chown | 只更新请求中的 UID 或 GID；不以旧快照覆盖另一列 |
-| chown 与 capability | 同一事务更新所有权并清除需要移除的 capability |
+| FD 属性调用 | 与路径访问同一份槽，不区分入口 |
+| xattr CREATE / REPLACE | 存在性判断与写入在同一次桶租约内完成 |
+| xattr REMOVE | 按实际移除的条目决定成功或 `ENODATA` |
+| 单字段 chown | 只改请求中的 UID 或 GID，另一项保持原值 |
+| chown 与 capability | 同一次槽写入：owner 更新时清掉 `security.capability` |
 
-并发修改按实际提交顺序生效，不把多个独立调用合并成原子操作。事务只包含 SQL，不包住宿主文件 I/O、桶锁等待或 RPC。
+并发修改按实际提交顺序生效，不把多个独立调用合并成原子操作。槽写入是两次 64 字节副本更新，不包住宿主文件 I/O。
 
 ## security.capability 与普通写入
 
-`security.capability` 表示执行文件时可授予的 guest 能力。它保存在共享库，宿主内核不会替 appfs 清除这个虚拟值。因此 write、truncate、allocate 在改变数据前执行必要清除；真实宿主 SUID/SGID 由宿主与 appfs 的 mode 处理路径完成。
+`security.capability` 是虚拟值，宿主内核不会替 appfs 清除。write、truncate、allocate 在改变数据前清除它：先探测槽，存在才写；不存在时只是一次哈希探测，不取写锁、不进慢路径。
 
-普通文件通常没有 capability。appfs 首次检查共享索引后，可在稳定发布版本内复用“不存在”的结果；另一容器设置属性并返回后，旧 FD 的后续写入必须看到版本变化并清除新值。未完成发布、版本变化和数据库错误都不能授权跳过检查。缺失属性不启动 SQLite 写事务，读取和映射也不为这项检查访问 SQL。
+清除语义以 Linux 的 [file_remove_privs](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/mm/filemap.c#3730) 和 [commoncap](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/security/commoncap.c#279) 为参照。并发设置与数据写入的整段操作不是跨 Sentry 的单一内核事务；mmap 沿用 gVisor 的映射行为，不增加逐页写通知或逐访存检查。
 
-清除语义以 Linux 的 [file_remove_privs](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/mm/filemap.c#3730)和 [commoncap](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/security/commoncap.c#279)为参照。共享库及其版本检查是 appfs 的实现选择；并发设置与数据写入的整段操作不是跨 Sentry 的单一内核事务。mmap 沿用 gVisor 的映射行为，不增加逐页写通知或逐访存检查。
-
-属性错误在数据变化前正常返回，不写入真实宿主 security 名称空间作为替代。普通 owner/xattr、旧 FD 后置设置 capability、并发 CREATE/REPLACE、容器删除和提交发布中断的验收见[验证说明](../../development/validation.md#宿主文件系统验收)。
+属性错误在数据变化前正常返回，不写入真实宿主 security 名称空间作为替代。验收见[验证说明](../../development/validation.md#宿主文件系统验收)。

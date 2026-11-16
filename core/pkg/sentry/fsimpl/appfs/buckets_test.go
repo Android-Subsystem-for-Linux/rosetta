@@ -171,11 +171,11 @@ func TestBucketLockSubprocess(t *testing.T) {
 		t.Fatalf("unknown child mode: %q", mode)
 	}
 	announce("attempt")
-	unlock, err := fs.lockBuckets(mode == "hold-ex", indices...)
+	release, err := fs.acquireBuckets(mode == "hold-ex", indices...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unlock()
+	defer release()
 	announce("held")
 	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil || line != "release\n" {
@@ -238,11 +238,12 @@ func TestBucketDirectoriesArePersistentAndDescriptorsLazy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != bucketCount {
-		t.Fatalf("bucket directory count: %d", len(entries))
+	if len(entries) != bucketCount+1 {
+		t.Fatalf("private root entries: %d, want %d buckets plus the state page", len(entries), bucketCount+1)
 	}
 	identities := make([]unix.Stat_t, bucketCount)
-	for i, entry := range entries {
+	for i := 0; i < bucketCount; i++ {
+		entry := entries[i]
 		if want := fmt.Sprintf("%03d", i); entry.Name() != want || !entry.IsDir() {
 			t.Fatalf("bucket %d: %q, want directory %q", i, entry.Name(), want)
 		}

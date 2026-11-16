@@ -4,10 +4,12 @@ package appfs
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/unix"
 )
@@ -36,128 +38,294 @@ func (n operationName) valid() bool {
 	return n.Parent.ino != 0 && filepath.IsAbs(n.Path) && n.Name != "" && n.Name != "." && n.Name != ".." && !strings.ContainsAny(n.Name, "/\x00")
 }
 
-// operation is a bounded recovery record, not a permanent namespace ledger.
-// Native data writes are not replayed. A committed record only finishes work;
-// an uncommitted record restores the prior logical namespace.
+// recordRef is one copy of a decision record. The same decision is stored in
+// every bucket that must be able to discover it on its own.
+type recordRef struct {
+	bucket uint8
+	slot   int
+}
+
+// pendingDecision is one decoded record with every copy that must be retired
+// together with it.
+type pendingDecision struct {
+	record decisionRecord
+	refs   []recordRef
+}
+
+// operation coordinates one namespace change. It owns no durable decision: the
+// copies in the bucket tables are the only durable state, and recovery decides
+// what to do by looking at the host namespace and the metadata slot.
 type operation struct {
-	ID        string
-	Kind      int
-	Committed bool `json:"-"`
-	Source    operationName
-	Target    operationName
-	Object    string
-	Original  fileID
-	Count     int64
-	Created   fileID
-	Mode      uint32
-	Added     uint32
-	Path      string
+	ID       uint64
+	Kind     int
+	Source   operationName
+	Target   operationName
+	Object   string
+	Original fileID
+	Count    int64
+	Created  fileID
+	Mode     uint32
+	Added    uint32
+	Path     string
+
+	records []recordRef
+}
+
+func newOperationID() (uint64, error) {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return 0, err
+	}
+	return binary.LittleEndian.Uint64(raw[:]), nil
+}
+
+// newObjectID names a converted inode's backing object. It is random rather than
+// derived from dev/ino, so an inode number reused by the host cannot resurrect a
+// previous object.
+func newObjectID() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
+
+func (op *operation) staged() string {
+	return ".appfs-" + itoa16(op.ID)
 }
 
 func (op *operation) row() linkCount {
 	return linkCount{object: op.Object, id: op.Original, count: op.Count}
 }
 
-func (op *operation) validate() error {
-	decoded, err := hex.DecodeString(op.ID)
-	if err != nil || len(decoded) != 16 {
-		return unix.EIO
+// recordMode packs the only per-kind scalar a record needs: the file mode for a
+// create and the added permission bits for a temporary DAC change.
+func recordMode(op *operation) uint32 {
+	if op.Kind == operationDAC {
+		return op.Added
 	}
+	return op.Mode
+}
+
+func (op *operation) decision() decisionRecord {
+	record := decisionRecord{
+		kind:        uint8(op.Kind),
+		mode:        recordMode(op),
+		count:       uint32(op.Count),
+		id:          op.ID,
+		parent:      op.Target.Parent,
+		source:      op.Source.Parent,
+		sourceEntry: op.Source.Entry,
+		original:    op.Original,
+		created:     op.Created,
+		path:        op.recordPath(),
+		sourcePath:  op.Source.Path,
+		name:        op.Target.Name,
+		sourceName:  op.Source.Name,
+	}
+	copy(record.object[:], decodeObject(op.Object))
+	return record
+}
+
+// recordPath is the locator stored in the record: a DAC decision names the inode
+// it temporarily widened, everything else names the target entry's parent.
+func (op *operation) recordPath() string {
+	if op.Kind == operationDAC {
+		return op.Path
+	}
+	return op.Target.Path
+}
+
+func (record decisionRecord) operation() *operation {
+	result := &operation{
+		ID:       record.id,
+		Kind:     int(record.kind),
+		Object:   hexObject(record.object),
+		Original: record.original,
+		Count:    int64(record.count),
+		Created:  record.created,
+		Source: operationName{
+			Path:   record.sourcePath,
+			Parent: record.source,
+			Name:   record.sourceName,
+			Entry:  record.sourceEntry,
+		},
+		Target: operationName{
+			Path:   record.path,
+			Parent: record.parent,
+			Name:   record.name,
+		},
+	}
+	if result.Kind == operationDAC {
+		result.Added = record.mode
+		result.Path = record.path
+	} else {
+		result.Mode = record.mode
+	}
+	return result
+}
+
+// lockScope lists the buckets an operation or its recovery touches.
+func (op *operation) lockScope() []fileID {
+	ids := op.participants()
+	if op.Kind == operationCreate && op.Created.ino != 0 {
+		ids = append(append([]fileID{}, ids...), op.Created)
+	}
+	return ids
+}
+
+// participants lists the buckets that must be able to discover this decision.
+func (op *operation) participants() []fileID {
 	switch op.Kind {
 	case operationCreate:
-		if !op.Target.valid() || op.Mode&unix.S_IFMT == 0 || op.Target.Entry != (fileID{}) || op.Original != (fileID{}) || op.Object != "" || op.Count != 0 {
-			return unix.EIO
-		}
-	case operationConvert, operationAdd, operationRemove, operationRename:
-		object, err := hex.DecodeString(op.Object)
-		if err != nil || len(object) != 16 || op.Original.ino == 0 || op.Count <= 0 || op.Count >= int64(^uint32(0)) || !op.Target.valid() {
-			return unix.EIO
-		}
-		if (op.Kind == operationConvert || op.Kind == operationRename) && (!op.Source.valid() || op.Source.Entry.ino == 0) {
-			return unix.EIO
-		}
+		// The child bucket is not leased while the record is written, so the
+		// decision lives only in the parent. Recovery derives the child from the
+		// recorded identity.
+		return []fileID{op.Target.Parent}
+	case operationAdd, operationRemove:
+		return []fileID{op.Target.Parent, op.Original}
+	case operationConvert, operationRename:
+		return []fileID{op.Source.Parent, op.Target.Parent, op.Original}
 	case operationDAC:
-		if op.Original.ino == 0 || op.Added == 0 || op.Added&^uint32(0o700) != 0 || (op.Path != "" && !filepath.IsAbs(op.Path)) {
-			return unix.EIO
-		}
-	default:
-		return unix.EIO
+		return []fileID{op.Original}
 	}
 	return nil
 }
 
+// start writes one copy per participant bucket. The caller holds every
+// participant bucket exclusively.
 func (op *operation) start(b *hostState, files ...*hostFile) error {
-	var random [16]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		return err
-	}
-	op.ID = hex.EncodeToString(random[:])
-	if op.Kind == operationConvert && op.Object == "" {
-		if _, err := rand.Read(random[:]); err != nil {
+	if op.ID == 0 {
+		id, err := newOperationID()
+		if err != nil {
 			return err
 		}
-		op.Object = hex.EncodeToString(random[:])
+		op.ID = id
 	}
-	if err := op.validate(); err != nil {
-		return err
-	}
-	ids := make([]fileID, 0, len(files))
-	for _, f := range files {
-		ids = append(ids, f.id)
-	}
-	for _, id := range []fileID{op.Source.Parent, op.Target.Parent, op.Original, op.Created} {
-		if id.ino != 0 {
-			ids = append(ids, id)
+	if op.Kind == operationConvert && op.Object == "" {
+		object, err := newObjectID()
+		if err != nil {
+			return err
 		}
+		op.Object = object
 	}
-	if err := b.store.startOperation(op, ids...); err != nil {
-		return err
+	record := op.decision()
+	seen := make(map[uint8]struct{}, 3)
+	op.records = op.records[:0]
+	for _, id := range op.participants() {
+		bucket := id.bucket()
+		if _, duplicate := seen[bucket]; duplicate {
+			continue
+		}
+		seen[bucket] = struct{}{}
+		slot, err := b.store.table(id).allocRecord(record)
+		if err != nil {
+			op.clearRecords(b)
+			return err
+		}
+		op.records = append(op.records, recordRef{bucket: bucket, slot: slot})
 	}
 	b.step("prepared", op)
 	return nil
 }
 
-func (op *operation) commit(b *hostState, keep bool, action func(*writeConnection) error) error {
-	err := b.store.commitOperation(op, keep, action)
+// publish renames the staged node into place. The owner slot was written before
+// this point, so the name never becomes visible with an unpublished owner.
+func (op *operation) publish(b *hostState, parent *hostFile) error {
+	staged, err := op.entry(parent, op.staged())
 	if err != nil {
-		current, found, checkErr := b.store.operation(op.ID)
-		if checkErr != nil {
-			return b.failure(err, checkErr)
-		}
-		if found && !current.Committed {
-			return err
-		}
-		// The decision was committed even if its acknowledgement failed.
+		return err
 	}
-	op.Committed = true
-	b.step("committed", op)
-	return nil
+	defer staged.Close()
+	if staged.id != op.Created {
+		return unix.ESTALE
+	}
+	return parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+		return unix.Renameat2(parent.FD(), op.staged(), parent.FD(), op.Target.Name, unix.RENAME_NOREPLACE)
+	})
 }
 
-func (op *operation) finish(b *hostState) error {
-	err := b.store.finishOperation(op.ID)
+// persist republishes the decision after the staged identity is known. It runs
+// while the parent bucket is leased, and only touches that bucket.
+func (op *operation) persist(b *hostState) error {
+	table := b.store.tables[op.Target.Parent.bucket()]
+	slot, err := table.allocRecord(op.decision())
 	if err != nil {
-		_, found, checkErr := b.store.operation(op.ID)
-		if checkErr != nil {
-			return b.failure(err, checkErr)
-		}
-		if found {
-			return err
-		}
+		return err
 	}
-	b.step("finished", op)
-	return nil
+	op.records = []recordRef{{bucket: op.Target.Parent.bucket(), slot: slot}}
+	return table.clearRecordCopies(op.ID, slot)
 }
 
-func (op *operation) fail(b *hostState, cause error, files ...*hostFile) error {
-	current, found, err := b.store.operation(op.ID)
+// failLocked retires a decision whose participant buckets are already held.
+func (op *operation) failLocked(b *hostState, files ...*hostFile) error {
+	if err := op.recover(b, files...); err != nil {
+		return err
+	}
+	return op.done(b)
+}
+
+// abandon retires a decision that could not complete. It runs with no bucket
+// held and takes the participant set in order.
+func (op *operation) abandon(b *hostState, files ...*hostFile) error {
+	// Retiring writes the same tables recovery scans, so it needs the barrier
+	// too: without it, its record/arena writes can interleave with a scan.
+	b.lifetime.RLock()
+	if b.closed {
+		b.lifetime.RUnlock()
+		return unix.EBADF
+	}
+	if err := b.namespace.lock(false); err != nil {
+		b.lifetime.RUnlock()
+		return err
+	}
+	defer func() {
+		b.namespace.unlock(false)
+		b.lifetime.RUnlock()
+	}()
+	indices := make([]uint8, 0, 3)
+	for _, id := range op.lockScope() {
+		indices = append(indices, id.bucket())
+	}
+	release, err := b.acquireBuckets(true, indices...)
 	if err != nil {
-		return b.failure(cause, err)
+		return err
 	}
-	if !found {
-		return cause
+	defer release()
+	return op.failLocked(b, files...)
+}
+
+// releaseOnce makes an unlock idempotent: a failure path releases early and the
+// deferred call must not release twice.
+func releaseOnce(release func()) func() {
+	var once sync.Once
+	return func() { once.Do(release) }
+}
+
+func (record decisionRecord) touches(ids []fileID) bool {
+	for _, id := range ids {
+		if id == record.parent || id == record.source || id == record.original || id == record.created || id == record.sourceEntry {
+			return true
+		}
 	}
-	return b.failure(cause, current.recover(b, files...))
+	return false
+}
+
+func (op *operation) clearRecords(b *hostState) {
+	for _, ref := range op.records {
+		_ = b.store.tables[ref.bucket].clearRecordByID(op.ID)
+	}
+	op.records = nil
+}
+
+// done retires the decision. The caller still holds the participant buckets.
+func (op *operation) done(b *hostState) error {
+	var failure error
+	for _, ref := range op.records {
+		failure = errors.Join(failure, b.store.tables[ref.bucket].clearRecordByID(op.ID))
+	}
+	op.records = nil
+	return failure
 }
 
 func (op *operation) parent(b *hostState, n operationName, files ...*hostFile) (*hostFile, error) {
@@ -192,6 +360,20 @@ func (op *operation) entry(parent *hostFile, name string) (*hostFile, error) {
 		return err
 	})
 	return result, err
+}
+
+// nameAt reports the identity behind name, treating a missing entry as absent.
+func (op *operation) nameAt(parent *hostFile, name string) (fileID, bool, error) {
+	entry, err := op.entry(parent, name)
+	if err == unix.ENOENT {
+		return fileID{}, false, nil
+	}
+	if err != nil {
+		return fileID{}, false, err
+	}
+	id := entry.id
+	entry.Close()
+	return id, true, nil
 }
 
 func (op *operation) alias(parent *hostFile, name string, create bool) error {
@@ -257,6 +439,12 @@ func (op *operation) cleanupBody(b *hostState) error {
 	return err
 }
 
+// settleLink applies the recorded link count for this object. Every branch is a
+// assignment, so replaying a record cannot double-count.
+func (op *operation) settleLink(b *hostState, count int64) error {
+	return b.store.changeLink(op.Original, op.row(), count)
+}
+
 func (op *operation) recover(b *hostState, files ...*hostFile) error {
 	if err := op.validate(); err != nil {
 		return err
@@ -274,36 +462,52 @@ func (op *operation) recover(b *hostState, files ...*hostFile) error {
 	case operationCreate:
 		err = op.recoverCreate(b, target)
 	case operationAdd:
-		if !op.Committed {
-			err = op.alias(target, op.Target.Name, false)
-		}
+		err = op.recoverAdd(b, target)
 	case operationRemove:
-		if op.Committed {
-			err = op.cleanupBody(b)
-		} else {
-			err = op.alias(target, op.Target.Name, true)
-		}
-	case operationConvert, operationRename:
+		err = op.recoverRemove(b, target)
+	case operationConvert:
 		source, openErr := op.parent(b, op.Source, files...)
 		if openErr != nil {
 			return openErr
 		}
 		defer source.Close()
-		if op.Kind == operationConvert {
-			if !op.Committed {
-				err = op.recoverConvert(b, source, target)
-			}
-		} else if op.Committed {
-			err = op.cleanupBody(b)
-		} else {
-			err = op.recoverRename(source, target)
+		err = op.recoverConvert(b, source, target)
+	case operationRename:
+		source, openErr := op.parent(b, op.Source, files...)
+		if openErr != nil {
+			return openErr
 		}
+		defer source.Close()
+		err = op.recoverRename(b, source, target)
 	}
 	if err != nil {
 		return err
 	}
 	b.step("recovered", op)
-	return op.finish(b)
+	return nil
+}
+
+func (op *operation) validate() error {
+	switch op.Kind {
+	case operationCreate:
+		if !op.Target.valid() || op.Mode&unix.S_IFMT == 0 {
+			return unix.EIO
+		}
+	case operationConvert, operationAdd, operationRemove, operationRename:
+		if op.Original.ino == 0 || op.Count <= 0 || op.Count >= int64(^uint32(0)) || !op.Target.valid() {
+			return unix.EIO
+		}
+		if (op.Kind == operationConvert || op.Kind == operationRename) && (!op.Source.valid() || op.Source.Entry.ino == 0) {
+			return unix.EIO
+		}
+	case operationDAC:
+		if op.Original.ino == 0 || op.Added == 0 || op.Added&^uint32(0o700) != 0 || (op.Path != "" && !filepath.IsAbs(op.Path)) {
+			return unix.EIO
+		}
+	default:
+		return unix.EIO
+	}
+	return nil
 }
 
 func (op *operation) recoverDAC(b *hostState, files ...*hostFile) error {
@@ -341,39 +545,24 @@ func (op *operation) recoverDAC(b *hostState, files ...*hostFile) error {
 		}
 	}
 	b.step("mode-restored", op)
-	return op.finish(b)
+	return nil
 }
 
+// recoverCreate rolls back a create whose name was never published. A published
+// name keeps the owner that was written before the rename, so there is nothing
+// left to do. Rolling back clears the slot before unlinking the staged node: the
+// inode number must not be reusable while we still write to its slot.
 func (op *operation) recoverCreate(b *hostState, parent *hostFile) error {
-	staged := ".appfs-" + op.ID
-	file, err := op.entry(parent, staged)
-	if !op.Committed {
-		if err == unix.ENOENT {
+	staged, err := op.entry(parent, op.staged())
+	if err == unix.ENOENT {
+		if op.Created.ino == 0 {
 			return nil
 		}
+		id, exists, err := op.nameAt(parent, op.Target.Name)
 		if err != nil {
 			return err
 		}
-		defer file.Close()
-		if file.fileType != op.Mode&unix.S_IFMT {
-			return unix.ESTALE
-		}
-		flags := 0
-		if file.fileType == unix.S_IFDIR {
-			flags = unix.AT_REMOVEDIR
-		}
-		return parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error { return unix.Unlinkat(parent.FD(), staged, flags) })
-	}
-	if op.Created.ino == 0 {
-		return unix.EIO
-	}
-	if err == unix.ENOENT {
-		final, err := op.entry(parent, op.Target.Name)
-		if err != nil {
-			return err
-		}
-		defer final.Close()
-		if final.id != op.Created {
+		if exists && id != op.Created {
 			return unix.ESTALE
 		}
 		return nil
@@ -381,115 +570,135 @@ func (op *operation) recoverCreate(b *hostState, parent *hostFile) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	if file.id != op.Created {
+	defer staged.Close()
+	if staged.fileType != op.Mode&unix.S_IFMT {
 		return unix.ESTALE
 	}
-	err = parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
-		return unix.Renameat2(parent.FD(), staged, parent.FD(), op.Target.Name, unix.RENAME_NOREPLACE)
-	})
-	if err == nil {
-		b.step("published", op)
+	if op.Created.ino != 0 {
+		if err := b.store.table(op.Created).put(op.Created, metaSlot{}, nil, true); err != nil {
+			return err
+		}
 	}
-	return err
+	flags := 0
+	if staged.fileType == unix.S_IFDIR {
+		flags = unix.AT_REMOVEDIR
+	}
+	return parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error { return unix.Unlinkat(parent.FD(), op.staged(), flags) })
+}
+
+// aliasState reports whether name is this object's simulated link. The entry is
+// opened without following, so its identity is the symlink and not the body.
+func (op *operation) aliasState(parent *hostFile, name string) (bool, error) {
+	entry, err := op.entry(parent, name)
+	if err == unix.ENOENT {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer entry.Close()
+	if entry.fileType != unix.S_IFLNK {
+		return false, unix.ESTALE
+	}
+	target, err := entry.readlinkFD(entry.FD())
+	if err != nil {
+		return false, err
+	}
+	if target != parent.fs.body(op.row()) {
+		return false, unix.ESTALE
+	}
+	return true, nil
+}
+
+func (op *operation) recoverAdd(b *hostState, parent *hostFile) error {
+	exists, err := op.aliasState(parent, op.Target.Name)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return op.settleLink(b, op.Count+1)
+	}
+	return op.settleLink(b, op.Count)
+}
+
+func (op *operation) recoverRemove(b *hostState, parent *hostFile) error {
+	exists, err := op.aliasState(parent, op.Target.Name)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return op.settleLink(b, op.Count)
+	}
+	if op.Count == 1 {
+		if err := op.settleLink(b, 0); err != nil {
+			return err
+		}
+		return op.cleanupBody(b)
+	}
+	return op.settleLink(b, op.Count-1)
 }
 
 func (op *operation) recoverConvert(b *hostState, source, target *hostFile) error {
-	// Validate the original data before withdrawing any names. A damaged or
-	// replaced anchor is evidence to preserve, not permission to remove names.
-	bodyState := op.checkBody(b)
-	if bodyState != nil && bodyState != unix.ENOENT {
-		return bodyState
-	}
-	if bodyState == unix.ENOENT {
-		entry, err := op.entry(source, op.Source.Name)
-		if err != nil {
-			return err
+	body, err := b.openRecoveryPath(b.body(op.row()))
+	if err == unix.ENOENT {
+		// Nothing moved: the source name must still denote the original inode.
+		id, exists, nameErr := op.nameAt(source, op.Source.Name)
+		if nameErr != nil {
+			return nameErr
 		}
-		id := entry.id
-		entry.Close()
-		if id != op.Original {
-			return unix.ESTALE
-		}
-	}
-	if err := op.alias(target, op.Target.Name, false); err != nil {
-		return err
-	}
-	entry, err := op.entry(source, op.Source.Name)
-	if err == nil {
-		alias := entry.fileType == unix.S_IFLNK && entry.id != op.Original
-		id := entry.id
-		entry.Close()
-		if alias {
-			if err := op.alias(source, op.Source.Name, false); err != nil {
-				return err
-			}
-		} else if id != op.Original {
-			return unix.ESTALE
-		}
-	} else if err != unix.ENOENT {
-		return err
-	}
-	bodyErr := op.checkBody(b)
-	if bodyErr == unix.ENOENT {
-		restored, err := op.entry(source, op.Source.Name)
-		if err != nil {
-			return err
-		}
-		defer restored.Close()
-		if restored.id != op.Original {
+		if exists && id != op.Original {
 			return unix.ESTALE
 		}
 		return nil
 	}
-	if bodyErr != nil {
-		return bodyErr
-	}
-	current, err := op.entry(source, op.Source.Name)
-	if err == nil {
-		defer current.Close()
-		if current.id != op.Original {
-			return unix.ESTALE
-		}
-		return unix.Unlink(b.body(op.row()))
-	}
-	if err != unix.ENOENT {
+	if err != nil {
 		return err
 	}
-	return source.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
-		return unix.Renameat2(unix.AT_FDCWD, b.body(op.row()), source.FD(), op.Source.Name, unix.RENAME_NOREPLACE)
-	})
+	defer body.Close()
+	if body.id != op.Original {
+		return unix.ESTALE
+	}
+	if err := op.alias(source, op.Source.Name, true); err != nil {
+		return err
+	}
+	if err := op.alias(target, op.Target.Name, true); err != nil {
+		return err
+	}
+	return op.settleLink(b, 2)
 }
 
-func (op *operation) recoverRename(source, target *hostFile) error {
-	original, err := op.entry(source, op.Source.Name)
-	if err == nil {
-		id := original.id
-		original.Close()
-		if id != op.Source.Entry {
-			return unix.ESTALE
-		}
-		return op.alias(target, op.Target.Name, true)
-	}
-	if err != unix.ENOENT {
+func (op *operation) recoverRename(b *hostState, source, target *hostFile) error {
+	id, exists, err := op.nameAt(source, op.Source.Name)
+	if err != nil {
 		return err
+	}
+	if exists && id == op.Source.Entry {
+		// The rename never happened; the replaced alias is still in place.
+		return nil
 	}
 	moved, err := op.entry(target, op.Target.Name)
 	if err != nil {
 		return err
 	}
-	id := moved.id
-	moved.Close()
-	if id != op.Source.Entry {
+	defer moved.Close()
+	if moved.id != op.Source.Entry {
 		return unix.ESTALE
 	}
-	err = source.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
-		return target.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
-			return unix.Renameat2(target.FD(), op.Target.Name, source.FD(), op.Source.Name, unix.RENAME_NOREPLACE)
-		})
-	})
-	if err != nil {
-		return err
+	if op.Count == 1 {
+		if err := op.settleLink(b, 0); err != nil {
+			return err
+		}
+		return op.cleanupBody(b)
 	}
-	return op.alias(target, op.Target.Name, true)
+	return op.settleLink(b, op.Count-1)
+}
+
+func itoa16(value uint64) string {
+	const digits = "0123456789abcdef"
+	var buffer [16]byte
+	for index := 15; index >= 0; index-- {
+		buffer[index] = digits[value&0xf]
+		value >>= 4
+	}
+	return string(buffer[:])
 }

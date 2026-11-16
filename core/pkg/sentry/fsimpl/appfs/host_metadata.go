@@ -94,20 +94,20 @@ func (f *hostFile) RemoveXattr(name string) error {
 	return f.fs.store.remove(f.id, name, false)
 }
 
+// DropCapability clears the capability xattr from a data-path entry point that
+// holds no lease.
 func (f *hostFile) DropCapability() error {
-	store := f.fs.store
-	bucket := f.id.bucket()
-	serial := store.bucketEpoch(bucket)
-	if serial&1 == 0 && f.capabilityAbsentAt.Load() == serial {
-		return nil
-	}
-	if err := store.remove(f.id, linux.XATTR_SECURITY_CAPABILITY, true); err != nil {
+	unlock, err := f.fs.lockFiles(true, f)
+	if err != nil {
 		return err
 	}
-	if serial&1 == 0 && store.bucketEpoch(bucket) == serial {
-		f.capabilityAbsentAt.Store(serial)
-	}
-	return nil
+	defer unlock()
+	return f.dropCapabilityLocked()
+}
+
+// dropCapabilityLocked requires the inode bucket lease.
+func (f *hostFile) dropCapabilityLocked() error {
+	return f.fs.store.remove(f.id, linux.XATTR_SECURITY_CAPABILITY, true)
 }
 
 func (f *hostFile) setOwner(uid, gid uint32) error {
@@ -148,7 +148,7 @@ func (f *hostFile) SetStat(stat *linux.Statx, clearPrivs bool) (uint32, error) {
 	}
 	record(linux.STATX_MODE, f.setModeLocked(stat, clearPrivs))
 	if stat.Mask&linux.STATX_SIZE != 0 {
-		if err := f.DropCapability(); err != nil {
+		if err := f.dropCapabilityLocked(); err != nil {
 			return stat.Mask, err
 		}
 	}
@@ -176,7 +176,7 @@ func (f *hostFile) SetStat(stat *linux.Statx, clearPrivs bool) (uint32, error) {
 		record(mask, f.setOwner(uid, gid))
 	}
 	if clearPrivs && stat.Mask&(linux.STATX_SIZE|linux.STATX_UID|linux.STATX_GID) == 0 {
-		if err := f.DropCapability(); err != nil {
+		if err := f.dropCapabilityLocked(); err != nil {
 			if failure == nil {
 				failure = err
 			}

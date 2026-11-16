@@ -11,7 +11,7 @@ flowchart TB
     Stat["原始宿主 stat"] --> Map["App UID/GID 默认投影为 guest 0"]
     Map --> Override{"有显式所有权覆盖？"}
     Override -->|无| Default["使用默认结果"]
-    Override -->|有| DB["file_ownership：覆盖指定 UID/GID"]
+    Override -->|有| DB["槽内 uid/gid 覆盖位与两个 ID"]
     Default --> Result["appfs 返回 guest stat"]
     DB --> Result
     Result --> VFS["原 gVisor 权限与 namespace helper"]
@@ -64,7 +64,7 @@ flowchart TB
 | rename 名字 / 父目录 | 真实 inode 身份不变，不搬移 DB 路径清单 |
 | 最后 unlink / rename 覆盖 | 名字消失不等于 inode 已销毁；不能仅凭 nlink=0 就证明其他进程没有 FD 或属性引用 |
 | 容器退出或进程结束 | 原 FD 按内核引用关闭；不删除其他容器仍使用的共享属性、宿主文件或 l2s |
-| 删除容器 | 只删除容器管理记录；不按容器清理 file_ownership/file_xattrs/file_links、l2s 或缓存 |
+| 删除容器 | 只删除容器管理记录；不按容器清理桶内槽、l2s 或缓存 |
 
 确认真实新建 inode 时，交付 File/FD 前重置同 ID 的旧属性；O_CREAT 打开已有对象、导入已有/已删除 FD 不算新建。SQL 与文件操作没有跨系统原子事务，普通失败仅收尾本次步骤。
 

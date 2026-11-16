@@ -237,8 +237,10 @@ func TestRevalidationRecoversIncompleteConversion(t *testing.T) {
 	f.open(t, c.data, c.path)
 	cached := f.lookup("a")
 	c.kill("convert", operationConvert, "body-moved")
-	if stat := f.revalidate("a", cached); stat.Ino != cached.id.ino || stat.Nlink != 1 || stat.Size != 8 {
-		t.Fatalf("revalidation did not recover the original name: %+v", stat)
+	// The body already moved, so recovery completes the conversion instead of
+	// undoing it: the source name becomes an alias of the same inode.
+	if stat := f.revalidate("a", cached); stat.Ino != cached.id.ino || stat.Nlink != 2 || stat.Size != 8 {
+		t.Fatalf("revalidation did not complete the conversion: %+v", stat)
 	}
 	c.clean(&f)
 }

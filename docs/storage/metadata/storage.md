@@ -1,70 +1,70 @@
-# appfs 属性存储 · DB
+# appfs 属性存储
 
 [文件系统架构](../filesystem/architecture.md) · [所有权](overview.md) · [生命周期](overview.md#inode-生命周期) · [术语表](../../guide/glossary.md)
 
-**filesystem.db 只归 appfs 的属性存储。file_ownership 保存稀疏所有权，file_xattrs 保存已有 guest 属性，file_links 保存共享 l2s 计数；作用域与生命周期分开。**
+**guest 属性不经过数据库：一页 `state` 协调跨进程可见性，每个桶一个 `m` 映射文件保存 owner、guest xattr 与 l2s 计数。** 没有 schema、没有 SQL、没有事务。
 
-```mermaid
-flowchart TB
-    Backend["appfs 属性存储<br/>在文件操作所在进程内调用"] --> DB[("filesystem.db")]
-    DB --> Owner["file_ownership<br/>只有 UID/GID 覆盖"]
-    DB --> Attr["file_xattrs<br/>现有名称 / BLOB 值"]
-    DB --> Links["file_links<br/>App 共享承载对象，每对象一行"]
-    DB --> Operations["file_operations / file_operation_scopes<br/>未完成操作及参与 inode"]
-    Keys["共同键：host_dev / host_ino"] --- Owner
-    Keys --- Attr
-    Root["原宿主 inode"] --- Links
+```
+<dataDir>/files/appfs/
+  state            4096 B，mmap，永不替换
+  000..255/m       表头 1 页（含 8 条待办记录）+ 槽数组 + arena
+  000..255/<object-id>   l2s 承载对象（原实现不变）
 ```
 
-## file_ownership
+## state 页
 
-| 字段 | SQLite 类型 | 职责 |
-|---|---|---|
-| host_dev / host_ino | INTEGER NOT NULL | 真实 inode 身份，不是 guest VFS 对外 inode 号 |
-| uid / gid | INTEGER NULL | 虚拟初始域的 owner 覆盖；NULL 表示使用该项默认投影 |
+| 偏移 | 类型 | 内容 |
+|---:|---|---|
+| 0 | `u32` | magic `AFS1` / version |
+| 8 | `u64[4]` | `created`：该桶已有 `m` |
+| 72 | `u16[256]` | `pending`：该桶待办记录数（两个一组打包进 32 位字，CAS 更新） |
+| 584 | `u32[256]` | `generation`：`m` 换代计数 |
+| 1608 | `u32[256]` | `seq`：槽写入序号 |
+| 2632 | `u32[256]` | `synced`：已 msync 到的序号 |
 
-联合主键为 host_dev/host_ino；至少一项 owner 覆盖非 NULL。数值是有效 guest ID，不接受非法值；chown 的 -1 在调用边界表示不修改，不把它存为 UID。覆盖恢复默认后清除相应列，两列均默认则删行。
+它是唯一永不替换的跨进程文件，所以任何进程的映射在整个生命周期内有效。读路径先看 `pending`：为 0 就不必怀疑桶里有未完成操作。
 
-不保存 mode、ACL 或 revision。导入普通 root-owned 视图不自动创建行；新 inode 的旧记录重置见[生命周期](overview.md#inode-生命周期)。
+## m 文件
 
-## file_xattrs
+| 区间 | 内容 |
+|---|---|
+| `[0,4096)` | 表头：magic、version、capacity、used、arena 高水位、waste、`records[8]`（自偏移 64 起，每条 160 B） |
+| `[4096, 4096+capacity×128)` | 槽数组，按 `(dev,ino)` 开放寻址，墓碑保留探测链 |
+| `[4096+capacity×128, arena)` | arena：guest xattr 值、记录里的路径与名字 |
 
-| 字段 | SQLite 类型 | 职责 |
-|---|---|---|
-| host_dev / host_ino | INTEGER NOT NULL | 同一个真实 inode |
-| name | TEXT NOT NULL | 现有 guest xattr 名称 |
-| value | BLOB NOT NULL | 现有字节值，包括规范化的 security.capability |
+槽 128 B = 两份 64 B 副本，互为上一次的完好值：
 
-联合主键为 host_dev/host_ino/name。保留现有 Get/Set/List/Remove、CREATE/REPLACE、size=0/ERANGE 和完整值长度能力，不改为宿主 user.*。
+| 偏移 | 字段 |
+|---:|---|
+| 0 | `u64 gen`（偶=完整，奇=写中） |
+| 8 / 16 | `dev` / `ino` |
+| 24 / 28 | `uid` / `gid` |
+| 32 | `links`（0 = 未被转换） |
+| 36 | `flags`（uid/gid 覆盖位、object、墓碑） |
+| 38 | `u16 crc` |
+| 40 / 44 | xattr blob 的偏移与长度 |
+| 48 | `object[16]` |
 
-**file_xattrs 不外键依赖所有权行。** 默认所有权的文件也可以有 xattr，不能为满足外键凭空插一行所有权。unlink 不据名字消失提前删除两表，见[生命周期](overview.md#inode-生命周期)。
+写入先落到**非权威**的那份副本：gen 置奇数、写 payload、写 crc、gen 置偶数。进程在中间被杀时，另一份仍是上一个完好值，读者不会丢掉已经提交的属性。
 
-## file_links
+**没有槽就是没有覆盖。** 新 inode 出生时若 guest uid/gid 与宿主投影一致，不留槽；这既是空间上的常态，也让常见文件完全不碰表。
 
-**每个承载对象一行；按原宿主 inode 在整个 App 范围共享，不按容器、rootfs 或挂载源分区。**
+## xattr blob
 
-| 字段 | SQLite 类型 | 职责 |
-|---|---|---|
-| object_id | TEXT NOT NULL PRIMARY KEY | 随机唯一标识，也是固定承载文件名 |
-| host_dev / host_ino | INTEGER NOT NULL，联合唯一 | 原 inode 身份；多个挂载/真实 FD 找到同一对象，不重复转换 |
-| link_count | INTEGER NOT NULL，正常有效行大于 0 | 模拟名字数量，不含内部承载目录项、真实硬链接或 FD |
+`u32 count` + 重复的 `{u16 nameLen, u32 valueLen, name, value}`。单值上限仍是 `XATTR_SIZE_MAX`，读返回 `ENODATA`/`ERANGE` 的语义不变。替换值会追加新 blob 并把旧长度记入 waste，由下一次重写回收。
 
-桶号由固定哈希推导，格式为 000～255；不新增桶号字段。不含根归属、container_id、每个名字的路径、软链接 inode、阶段、revision 或操作日志；不外键依赖 file_ownership/file_xattrs。最后模拟名字删除时移除内部目录项和计数行；真实 inode 若还有其他硬链接，属性生命周期继续按真实引用处理。
+## 待办记录
 
-object_id 保留唯一性，host_dev/host_ino 保留联合唯一约束，link_count 保留正计数约束。计数归零直接删除该行，不保存零计数的待回收状态。只在名称操作时维护对象行，不增加单独的计数服务或后台回收任务。
+每条 160 B：kind、mode、base 计数、随机 id、参与者 inode、承载对象 id，以及指向 arena 的路径/名字。写入先落 body 后写 crc；**清除先写 crc=0**，中途被杀留下的记录是"无效"，不会让上一条记录复活。
 
-stat 可结合原始 nlink 与这行计数呈现 guest nlink。原生数据读写不查询计数。容器删除的既有清理不得删除该表的共享对象；appfs 只在相应名称操作中维护它。
+同一决定在每个需要发现它的桶里各存一份副本（create 只有父目录桶，l2s 操作还有承载对象桶），用同一个 id 关联。恢复按副本去重，清除时全部退掉。
 
-## 单一 schema 与缓存
+## 扩容与换代
 
-属性与计数表，以及未完成操作的恢复表，只在 `core/assets/files/schema/filesystem.sql` 定义，只由 Go 经 Resources 执行；使用既有引擎与 WAL/NORMAL，不引入 Room 实体或永久逐名字账本。
+槽占用超过 3/4、arena 不够、或 waste 过半时，在桶锁内写 `m.new`（`ftruncate` → `mmap` → 重哈希存活槽 + 搬迁 arena + 复制记录）→ `fsync` → `rename` 覆盖 `m` → 推进 `generation`。rename 是提交点：之前崩溃留下垃圾 `m.new`，旧表完好；之后所有进程发现 generation 变化后按路径重新映射一次。
 
-SQL、FD 身份与文件属性组合都在 appfs 内。短事务不做文件 I/O 或等待，数据库错误不触发宿主 chown/xattr 的隐式 fallback。宿主挂载采用上游 shared 模式；元数据访问从共享 DB 读取，不把进程内 owner/xattr 副本当永久权威。数据路径的属性访问见[共享属性](concurrency.md#统一协调)。
+## 同步
 
-三张表的键与共享范围见[所有权](overview.md#uidgid-的必要范围)。
+槽写入推进 `state.seq[bucket]`。guest `fsync` 只 `msync` 该文件所属的桶并把 `synced` 推到当时的 `seq`；容器关闭时按脏桶逐个回写。热路径不做任何同步，与原来的 `WAL/NORMAL` 同级：进程崩溃不丢，掉电可能丢最后一段。
 
-## 未完成操作
-
-`file_operations` 保存操作 ID、种类、提交决定和单一 Go 实现解释的参数；`file_operation_scopes` 按真实 dev/ino 索引参与者，只外键依赖操作行，随操作完成删除。
-
-新 inode 的旧属性清除、必要 owner 与提交决定在同一短事务中登记；owner 更新和必要 capability 清除也原子提交。普通数据读写不变成整个请求的原子操作。恢复定位、阶段和同步边界见[操作恢复](../filesystem/recovery.md)。
+`state` 布局与 `m` 的槽/记录布局只在同一次构建内兼容；部署是卸载重装，不做跨构建迁移。
