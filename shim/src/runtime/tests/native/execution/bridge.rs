@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     execution::{EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionBridgeCache},
-    runtime::gate::{BridgeFault, Gate},
+    runtime::gate::{AccessFault, Gate},
 };
 use dynasmrt::{DynasmApi, VecAssembler, aarch64::Aarch64Relocation, dynasm};
 
@@ -264,7 +264,7 @@ impl Bridge {
         let fault = error
             .get_ref()
             .unwrap()
-            .downcast_ref::<BridgeFault>()
+            .downcast_ref::<AccessFault>()
             .unwrap();
         assert_eq!((fault.address, fault.write), (address, true));
         assert_eq!(sentry.isa(), Isa::A64);

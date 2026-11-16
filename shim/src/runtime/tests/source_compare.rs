@@ -137,24 +137,45 @@ fn source_copy_fills_exact_bytes_and_returns_from_real_segv_and_bus() {
     for length in [1, 15, 16, 17, 33] {
         let offset = memory.page() - length;
         let mut copied = vec![0; length];
-        assert!(errno_checked(|| unsafe {
-            asm::source_copy(&mut copied, memory.base() + offset as u64)
-        }));
+        // SAFETY: The source lies in the live test projection with fault handlers installed.
+        assert_eq!(
+            errno_checked(|| unsafe {
+                asm::source_copy(&mut copied, memory.base() + offset as u64)
+            }),
+            Ok(())
+        );
         assert_eq!(copied, pattern(offset, length), "length={length}");
     }
     // 16 字节循环与单字节尾部各自越过真实保护页。
     for (length, readable) in [(32, 16), (2, 1)] {
         let mut copied = vec![0; length];
-        assert!(!errno_checked(|| unsafe {
-            asm::source_copy(&mut copied, memory.end() - readable as u64)
-        }));
+        let start = memory.end() - readable as u64;
+        // SAFETY: The live test projection has a protected guard page and fault handlers.
+        assert_eq!(
+            errno_checked(|| unsafe { asm::source_copy(&mut copied, start) }),
+            Err(memory.end())
+        );
+        let replacement = vec![0x42; length];
+        // SAFETY: Only this test writes the projection; stores into the guard are recovered.
+        assert_eq!(
+            errno_checked(|| unsafe { asm::guest_write(start, &replacement) }),
+            Err(memory.end())
+        );
+        // SAFETY: This prefix is within the still-readable portion of the live projection.
+        assert_eq!(
+            errno_checked(|| unsafe { asm::source_copy(&mut copied[..readable], start) }),
+            Ok(())
+        );
+        assert_eq!(copied[..readable], replacement[..readable]);
     }
     rustix::fs::ftruncate(&memory.fd, 0).unwrap();
     for length in [16, 1] {
         let mut copied = vec![0; length];
-        assert!(!errno_checked(|| unsafe {
-            asm::source_copy(&mut copied, memory.base())
-        }));
+        // SAFETY: The live mapping of the truncated memfd delivers a handled synchronous BUS.
+        assert_eq!(
+            errno_checked(|| unsafe { asm::source_copy(&mut copied, memory.base()) }),
+            Err(memory.base())
+        );
     }
     eprintln!(
         "source copy: exact tails, 16B/1B SEGV at a guard and truncated-memfd BUS; errno intact"

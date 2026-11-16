@@ -43,7 +43,7 @@ impl Frame {
         let call = &mut self.execution;
         call.state = state;
         call.resume = CallResume {
-            pc: self.pc,
+            pc: self.gpr[30],
             sp: self.sp,
             flags: self.flags,
             tls: self.tls,
@@ -58,6 +58,19 @@ impl Frame {
         call.return_address = return_address;
         call.bridge_cache = bridge_cache;
         call.stack_record = 0;
+    }
+
+    /// 导入失败时仍处于 A64 enter 内。保留重试参数和 AAPCS64 非易失向量低半部。
+    #[cfg(all(
+        target_arch = "aarch64",
+        any(target_os = "android", target_os = "linux")
+    ))]
+    pub(crate) fn abort_execution_enter(&mut self, argument: u64) {
+        self.gpr[0] = argument;
+        for (value, saved) in self.q[8..16].iter_mut().zip(self.execution.callee_d) {
+            value[..8].copy_from_slice(&saved.to_le_bytes());
+        }
+        self.execution.state.registers = 0;
     }
 
     /// 公开寄存器已写入本帧；装入公开的段基址与浮点状态并切换到 x64。

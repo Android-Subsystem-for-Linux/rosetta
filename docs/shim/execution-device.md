@@ -53,7 +53,7 @@ enter 是 AAPCS64 函数 `ExecutionEvent enter(const ExecutionStateView* state)`
 | `ExecutionSegments` | FS、GS 基址 |
 | `ExecutionFloatingPoint` | FCW/FSW/完整 FTW/FOP、选择子、MXCSR、FIP/FDP、ST(i) 的 80 位值（栈为空时是 MMi） |
 
-三段分别给出地址，调用方可以直接使用已有的寄存器存储，不必复制成另一个完整对象；调用期间它们必须可读写，否则整个地址空间以执行端错误终止。
+三段分别给出地址，调用方可以直接使用已有的寄存器存储，调用期间保持可读写。并发 fork 可暂时撤销执行端映射。读入阶段发生缺页时保留 A64 调用参数，重新进入后仍能读取同一视图。写回阶段发生缺页时，执行端暂存原 x64 现场及待处理事件，使用 Sentry 的普通缺页路径建立映射。下次认领能匹配同一调用的 Context 后完成写回，期间可以迁移执行线程。
 
 | 事件 | RIP 与 detail |
 |---|---|
@@ -65,7 +65,7 @@ enter 是 AAPCS64 函数 `ExecutionEvent enter(const ExecutionStateView* state)`
 | `FloatingPoint` | 指向故障指令；`detail` 是 Linux `FPE_*` |
 | `Unsupported` | shim 尚未实现的指令；没有另一个执行引擎回退 |
 
-**信号交付到调用方的 A64 线程之前，公开状态已经写回**，此时 A64 PC 位于 enter 的返回点。调用方若另有私有状态副本，要在自己的信号处理器里同步，见 [xta64 的做法](xta64.md#浮点状态与信号)。
+**调用方的 A64 信号处理器开始运行前，公开状态已写回。** 写回未完成时使用 enter 返回约定中的易失寄存器 x16 识别同一次调用，恢复时同时核对 Context 槽。调用方若另有私有状态副本，要在自己的信号处理器里同步。见 [xta64 的做法](xta64.md#浮点状态与信号)。
 
 ## 直接调用 A64 函数
 

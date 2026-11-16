@@ -45,7 +45,7 @@ impl Block {
     fn execution_entry(source: Source) -> Self {
         use crate::{
             execution::ExecutionEntry,
-            ir::{ExitKind, Operation, Register, Value},
+            ir::{ExitKind, Operation, Value},
         };
         let kind = match source
             .execution_entry()
@@ -56,11 +56,6 @@ impl Block {
             ExecutionEntry::Return => ExitKind::ExecutionReturn,
         };
         let entry = source.start();
-        let target = if kind == ExitKind::ExecutionEnter {
-            Value::Register(Register::Gpr(30))
-        } else {
-            Value::GuestPc(entry)
-        };
         Self {
             source,
             entry,
@@ -69,7 +64,7 @@ impl Block {
                 length: 4,
                 operation: Operation::Exit {
                     kind,
-                    target,
+                    target: Value::GuestPc(entry),
                     condition: None,
                 },
             }],

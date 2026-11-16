@@ -114,7 +114,7 @@ pub(super) fn pattern(offset: usize, length: usize) -> Vec<u8> {
         .collect()
 }
 
-pub(super) fn errno_checked(action: impl FnOnce() -> bool) -> bool {
+pub(super) fn errno_checked<T>(action: impl FnOnce() -> T) -> T {
     #[cfg(target_os = "android")]
     let address = unsafe { libc::__errno() };
     #[cfg(target_os = "linux")]

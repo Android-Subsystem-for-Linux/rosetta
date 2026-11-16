@@ -80,8 +80,8 @@ unsafe extern "C" {
     pub(super) fn shim_source_compare(source: *const u8, expected: *const u8, length: usize)
     -> i32;
     pub(super) fn shim_source_probe(source: *const u8) -> i32;
-    fn shim_source_copy(destination: *mut u8, source: *const u8, length: usize) -> i32;
-    fn shim_guest_write(destination: *mut u8, source: *const u8, length: usize) -> i32;
+    fn shim_source_copy(destination: *mut u8, source: *const u8, length: usize) -> u64;
+    fn shim_guest_write(destination: *mut u8, source: *const u8, length: usize) -> u64;
     fn shim_source_load16();
     fn shim_source_load8();
     fn shim_source_load4();
@@ -90,6 +90,7 @@ unsafe extern "C" {
     fn shim_source_copy1();
     fn shim_guest_write16();
     fn shim_guest_write1();
+    fn shim_copy_fault();
     fn shim_source_probe4();
     fn shim_source_unreadable();
 }
@@ -103,21 +104,25 @@ pub(super) unsafe fn source_matches(source: u64, expected: &[u8]) -> bool {
 
 /// Same signal and lifetime contract as source_matches; fills all of destination.
 #[inline]
-pub(super) unsafe fn source_copy(destination: &mut [u8], source: u64) -> bool {
-    unsafe {
+pub(super) unsafe fn source_copy(destination: &mut [u8], source: u64) -> Result<(), u64> {
+    // SAFETY: The caller holds the guest window and synchronous fault handler.
+    let fault = unsafe {
         shim_source_copy(
             destination.as_mut_ptr(),
             source as *const u8,
             destination.len(),
-        ) == 0
-    }
+        )
+    };
+    if fault == 0 { Ok(()) } else { Err(fault) }
 }
 
 /// Same signal and lifetime contract as source_matches; destination is the
 /// actual guest projection and receives all of source unless a store faults.
 #[inline]
-pub(super) unsafe fn guest_write(destination: u64, source: &[u8]) -> bool {
-    unsafe { shim_guest_write(destination as *mut u8, source.as_ptr(), source.len()) == 0 }
+pub(super) unsafe fn guest_write(destination: u64, source: &[u8]) -> Result<(), u64> {
+    // SAFETY: The caller holds the guest window and synchronous fault handler.
+    let fault = unsafe { shim_guest_write(destination as *mut u8, source.as_ptr(), source.len()) };
+    if fault == 0 { Ok(()) } else { Err(fault) }
 }
 
 /// Same signal and lifetime contract as source_matches; reads exactly four bytes.
@@ -126,8 +131,13 @@ pub(super) unsafe fn source_readable(source: u64) -> bool {
     unsafe { shim_source_probe(source as *const u8) == 0 }
 }
 
-/// 同步 SEGV/BUS 的修正去处：源码读取叶返回失败，bridge 的 guarded 段按原出口继续。
-pub(super) fn source_read_fixup(pc: u64) -> Option<u64> {
+pub(super) enum AccessFixup {
+    Resume(u64),
+    CopyFault(u64),
+}
+
+/// 同步 SEGV/BUS 的修正去处。批量复制把准确访存地址交还调用方。
+pub(super) fn source_read_fixup(pc: u64) -> Option<AccessFixup> {
     unsafe extern "C" {
         fn shim_bridge_call_guarded();
         fn shim_bridge_call_guarded_end();
@@ -149,7 +159,7 @@ pub(super) fn source_read_fixup(pc: u64) -> Option<u64> {
         ),
     ] {
         if (start..end).contains(&pc) {
-            return Some(resume);
+            return Some(AccessFixup::Resume(resume));
         }
     }
     // 批量复制的装载/存储散布在循环体内，按整个循环区间识别故障。
@@ -163,8 +173,8 @@ pub(super) fn source_read_fixup(pc: u64) -> Option<u64> {
             shim_guest_write1 as *const () as u64,
         ),
     ] {
-        if (start..end).contains(&pc) {
-            return Some(shim_source_unreadable as *const () as u64);
+        if (start..=end).contains(&pc) {
+            return Some(AccessFixup::CopyFault(shim_copy_fault as *const () as u64));
         }
     }
     [
@@ -172,12 +182,12 @@ pub(super) fn source_read_fixup(pc: u64) -> Option<u64> {
         shim_source_load8 as *const () as u64,
         shim_source_load4 as *const () as u64,
         shim_source_load1 as *const () as u64,
-        shim_source_copy1 as *const () as u64,
-        shim_guest_write1 as *const () as u64,
         shim_source_probe4 as *const () as u64,
     ]
     .contains(&pc)
-    .then_some(shim_source_unreadable as *const () as u64)
+    .then_some(AccessFixup::Resume(
+        shim_source_unreadable as *const () as u64,
+    ))
 }
 
 /// bridge 提交新 ISA 后、跳入目标前的待处理检查窗口：控制通知在这里改为

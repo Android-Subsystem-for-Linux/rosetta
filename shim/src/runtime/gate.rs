@@ -18,10 +18,10 @@ use zerocopy::{FromBytes, FromZeros, IntoBytes};
 
 pub(crate) struct Gate;
 
-/// bridge 恢复尚未提交 ISA 切换时的访问故障；Hosted 可用原 A64 现场重试。
+/// 执行状态复制访问故障，带缺页处理所需的精确 guest 地址。
 #[derive(Debug, thiserror::Error)]
-#[error("execution bridge state access fault at {address:#x}, write={write}")]
-pub(in crate::runtime) struct BridgeFault {
+#[error("execution state access fault at {address:#x}, write={write}")]
+pub(in crate::runtime) struct AccessFault {
     pub address: u64,
     pub write: bool,
 }
@@ -36,24 +36,28 @@ impl Gate {
         // 嵌套调用（A64 回调 x64）会覆盖 Frame 中外层 bridge 调用的现场。
         // SAFETY: 调用方保证信号处置与窗口。
         unsafe { Self::park(frame) }?;
+        let argument = frame.gpr[0];
         let window = (frame.window_base, frame.window_size);
         let mut view = ExecutionStateView::new_zeroed();
         let mut scalars = [0_u64; 2];
         let mut segments = ExecutionSegments::new_zeroed();
         let mut floating = ExecutionFloatingPoint::new_zeroed();
-        // SAFETY: 同上；调用方现场在 begin_execution 之前保持不变。
+        // SAFETY: 同上；小段状态先读，失败时 A64 现场仍可重试。
         unsafe {
-            Self::read(window, frame.gpr[0], view.as_mut_bytes())?;
-            frame.begin_execution(view);
-            Self::read(
-                window,
-                view.registers,
-                &mut frame.gpr[..16].as_mut_bytes()[..],
-            )?;
-            Self::read(window, view.registers + 128, scalars.as_mut_bytes())?;
-            Self::read(window, view.registers + 144, frame.q.as_mut_bytes())?;
+            Self::read(window, argument, view.as_mut_bytes())?;
             Self::read(window, view.segments, segments.as_mut_bytes())?;
             Self::read(window, view.floating_point, floating.as_mut_bytes())?;
+        }
+        frame.begin_execution(view);
+        // SAFETY: 窗口和信号处置仍有效。两次大段读直接填入当前帧。
+        let loaded = unsafe {
+            Self::read(window, view.registers, frame.gpr[..16].as_mut_bytes())
+                .and_then(|()| Self::read(window, view.registers + 128, scalars.as_mut_bytes()))
+                .and_then(|()| Self::read(window, view.registers + 144, frame.q.as_mut_bytes()))
+        };
+        if let Err(error) = loaded {
+            frame.abort_execution_enter(argument);
+            return Err(error);
         }
         frame.finish_execution(scalars[0], scalars[1], segments, &floating);
         Ok(())
@@ -174,16 +178,18 @@ impl Gate {
         while address < pointer + length as u64 {
             let mut byte = [0];
             let actual = host + (address - pointer);
-            // SAFETY: host 已核对整个范围；叶函数的信号修正处理尚未建立的映射。
-            let accessible = unsafe {
-                asm::source_copy(&mut byte, actual) && (!write || asm::guest_write(actual, &byte))
+            // SAFETY: 范围位于窗口内；叶函数的信号修正处理尚未建立的映射。
+            let probe = unsafe {
+                asm::source_copy(&mut byte, actual).and_then(|()| {
+                    if write {
+                        asm::guest_write(actual, &byte)
+                    } else {
+                        Ok(())
+                    }
+                })
             };
-            if !accessible {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    BridgeFault { address, write },
-                ));
-            }
+            // 读探针也可能遇到完全未映射的页，建立映射时仍需满足调用方的写权限。
+            probe.map_err(|fault| Self::access_fault(window.0, actual, 1, fault, write))?;
             address = (address & !(page - 1)) + page;
         }
         Ok(())
@@ -245,32 +251,31 @@ impl Gate {
 
     unsafe fn read(window: (u64, u64), pointer: u64, bytes: &mut [u8]) -> io::Result<()> {
         let address = Self::host(window, pointer, bytes.len())?;
-        // SAFETY: 地址在窗口内；不可读的页由源码读取叶的信号修正返回失败。
-        if unsafe { asm::source_copy(bytes, address) } {
-            Ok(())
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "execution state read fault at {pointer:#x} size={:#x}",
-                    bytes.len()
-                ),
-            ))
-        }
+        // SAFETY: 地址在窗口内；信号修正返回同步复制故障的地址。
+        unsafe { asm::source_copy(bytes, address) }
+            .map_err(|fault| Self::access_fault(window.0, address, bytes.len(), fault, false))
     }
 
     unsafe fn write(window: (u64, u64), pointer: u64, bytes: &[u8]) -> io::Result<()> {
         let address = Self::host(window, pointer, bytes.len())?;
-        // SAFETY: 地址在窗口内；不可写的页由 guest 写叶的信号修正返回失败。
-        if unsafe { asm::guest_write(address, bytes) } {
-            Ok(())
-        } else {
-            Err(io::Error::new(
+        // SAFETY: 地址在窗口内；信号修正返回同步复制故障的地址。
+        unsafe { asm::guest_write(address, bytes) }
+            .map_err(|fault| Self::access_fault(window.0, address, bytes.len(), fault, true))
+    }
+
+    #[cold]
+    fn access_fault(base: u64, start: u64, length: usize, fault: u64, write: bool) -> io::Error {
+        if (start..start + length as u64).contains(&fault) {
+            io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!(
-                    "execution state write fault at {pointer:#x} size={:#x}",
-                    bytes.len()
-                ),
+                AccessFault {
+                    address: fault - base,
+                    write,
+                },
+            )
+        } else {
+            io::Error::other(format!(
+                "execution copy fault outside guest range {start:#x}+{length:#x}: {fault:#x}"
             ))
         }
     }

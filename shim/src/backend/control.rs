@@ -272,8 +272,7 @@ impl Compiler {
         }
         self.constant(17, kind.encode(length));
         self.store64(17, Frame::EXIT);
-        // 映像入口在 gate 提交前被打断时重试入口本身；Frame.pc 已是调用方续点（LR），
-        // 按出口恢复会跳过这次调用。
+        // 映像入口在 gate 提交前被打断时重试入口本身。
         self.checkpoint_exit(
             if matches!(kind, ExitKind::ExecutionEnter | ExitKind::ExecutionReturn) {
                 instruction_pc

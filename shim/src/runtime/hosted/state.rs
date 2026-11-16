@@ -26,6 +26,7 @@ pub(super) struct State {
     pub files: Arc<Table>,
     pub control: RunControl,
     pub code: Mutex<Code>,
+    writebacks: Mutex<execution::Writebacks>,
     instruction_line: u64,
     /// guest 窗口的字节数，入场前写入 Frame，供 gate 限定公开执行状态的访问。
     window_size: u64,
@@ -53,6 +54,7 @@ impl State {
             files,
             control: RunControl::default(),
             code: Mutex::new(Code::new(target, Code::ARENA_BYTES, data_dir.clone())?),
+            writebacks: Mutex::default(),
             instruction_line: Self::cache_geometry()?,
             window_size,
             wakes: Mutex::new(Vec::new()),

@@ -1,7 +1,7 @@
 use super::source::Entry;
 use super::*;
 use crate::{
-    execution::ExecutionExit,
+    execution::{ExecutionEvent, ExecutionExit},
     ir::ExitKind,
     runtime::{
         ExecutionThread, Fault, Stop,
@@ -19,10 +19,13 @@ impl State {
     ) -> io::Result<()> {
         // 上一次交给 Sentry 的 syscall 可能经 Sentry 自己的映射写入 guest 缓冲。
         let mut sentry_wrote = false;
-        while let Some(mut context) = thread.wait(&self.control)? {
+        while let Some(context) = thread.wait(&self.control)? {
             if std::mem::take(&mut sentry_wrote) {
                 self.sentry_writes()?;
             }
+            let Some(mut context) = self.resume_writeback(context)? else {
+                continue;
+            };
             // 写故障后待重试 store 写入的页；见 [`State::entry`]。
             let mut written = None;
             loop {
@@ -80,19 +83,16 @@ impl State {
                     context.frame_mut().ic_count = 0;
                     self.invalidate_lines(&lines)?;
                 }
+                if context.frame().isa() == Isa::X64
+                    && let Some(event) = Self::execution_boundary(stop)
+                {
+                    let Some(resumed) = self.execution_exit(context, event, None)? else {
+                        break;
+                    };
+                    context = resumed;
+                    continue;
+                }
                 match stop {
-                    Stop::Boundary(ExitKind::X64Interrupt { vector, length })
-                        if context.frame().isa() == Isa::X64 =>
-                    {
-                        self.execution_return(
-                            context.frame_mut(),
-                            ExecutionExit::Interrupt,
-                            u64::from(vector) | (u64::from(length) << 8),
-                        )?;
-                    }
-                    Stop::Boundary(ExitKind::Syscall) if context.frame().isa() == Isa::X64 => {
-                        self.execution_return(context.frame_mut(), ExecutionExit::Syscall, 0)?;
-                    }
                     Stop::Boundary(
                         kind @ (ExitKind::ExecutionEnter | ExitKind::ExecutionReturn),
                     ) => {
@@ -140,14 +140,6 @@ impl State {
                         }
                     }
                     Stop::Boundary(ExitKind::UnsupportedInstruction) => {
-                        if context.frame().isa() == Isa::X64 {
-                            self.execution_return(
-                                context.frame_mut(),
-                                ExecutionExit::Unsupported,
-                                0,
-                            )?;
-                            continue;
-                        }
                         let pc = context.frame().pc;
                         let word = self
                             .space
@@ -180,8 +172,7 @@ impl State {
     ) -> io::Result<Option<Context<'a, 'q>>> {
         if context.frame().isa() != Isa::A64 {
             if let Some((exit, detail)) = Self::execution_fault_event(&fault) {
-                self.execution_return(context.frame_mut(), exit, detail)?;
-                return Ok(Some(context));
+                return self.execution_exit(context, ExecutionEvent { exit, detail }, None);
             }
             let control_interrupt = fault.signal() == libc::SIGCHLD && fault.code() == 0;
             if !control_interrupt
@@ -199,7 +190,14 @@ impl State {
                     ),
                 ));
             }
-            self.execution_return(context.frame_mut(), ExecutionExit::Retry, 0)?;
+            return self.execution_exit(
+                context,
+                ExecutionEvent {
+                    exit: ExecutionExit::Retry,
+                    detail: 0,
+                },
+                Some(fault),
+            );
         }
         self.execution_park(context.frame_mut())?;
         context.complete(Stop::Fault(fault))?;

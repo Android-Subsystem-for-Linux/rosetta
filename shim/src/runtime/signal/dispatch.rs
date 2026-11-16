@@ -86,10 +86,17 @@ impl Registration {
         };
         if source_fault {
             let context = unsafe { &mut *raw.cast::<libc::ucontext_t>() };
-            if let Some(resume) = asm::source_read_fixup(context.uc_mcontext.pc) {
+            if let Some(fixup) = asm::source_read_fixup(context.uc_mcontext.pc) {
                 // This leaf has no Rust frame or guest state to unwind. Return
                 // through its normal C ABI; unrelated host loads still forward.
-                context.uc_mcontext.pc = resume;
+                context.uc_mcontext.pc = match fixup {
+                    asm::AccessFixup::Resume(pc) => pc,
+                    asm::AccessFixup::CopyFault(pc) => {
+                        // SAFETY: The kernel supplied siginfo for a synchronous access fault.
+                        context.uc_mcontext.regs[0] = unsafe { (*info).si_addr() } as u64;
+                        pc
+                    }
+                };
                 return;
             }
         }

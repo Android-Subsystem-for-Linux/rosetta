@@ -226,6 +226,58 @@ fn entry_round_trip_keeps_every_architectural_field() {
     Fixture::complete();
 }
 
+#[test]
+fn entry_copy_fault_keeps_the_call_retryable() {
+    let name = format!(
+        "{}::entry_copy_fault_keeps_the_call_retryable",
+        module_path!().split_once("::native::").unwrap().1
+    );
+    if Fixture::child(&name) {
+        return;
+    }
+    let mut fixture = Fixture::new();
+    let mut registers = Call::registers(41);
+    registers.vectors.fill([0x51; 16]);
+    let entry = Call::prepare(&mut fixture, &registers);
+    let fault_page = STATE + PAGE;
+    let cross_page = fault_page - 352;
+    Call::write(&fixture, cross_page, registers.as_bytes());
+    let view = ExecutionStateView {
+        registers: cross_page,
+        segments: SEGMENTS,
+        floating_point: FLOATING,
+    };
+    Call::write(&fixture, VIEW, view.as_bytes());
+    // SAFETY: 此页属于当前夹具，改变权限时没有运行中的执行者。
+    unsafe { fixture.space.protect(fault_page, PAGE, libc::PROT_NONE) }.unwrap();
+    fixture.publish_x64(CALLEE, &X64_CODE);
+    let mut state = Call::caller(&mut fixture);
+    state.q[8..16].fill([0x92; 16]);
+    for _ in 0..2 {
+        assert_eq!(
+            fixture.execute(&entry, &mut state),
+            Stop::Boundary(ExitKind::ExecutionEnter),
+        );
+        assert_eq!(
+            (state.isa(), state.pc, state.gpr[0]),
+            (Isa::A64, IMAGE, VIEW)
+        );
+        assert_eq!(state.execution.state.registers, 0);
+        assert!(state.q[8..16].iter().all(|q| q[..8] == [0x92; 8]));
+    }
+    Call::writable(&mut fixture, fault_page, PAGE);
+    let Stop::Fault(fault) = fixture.execute(&entry, &mut state) else {
+        panic!("the retried call must reach the caller's BRK");
+    };
+    assert_eq!((fault.signal(), state.pc), (libc::SIGTRAP, LAST));
+    assert_eq!(
+        Call::read::<ExecutionRegisters>(&fixture, cross_page).gpr[0],
+        42
+    );
+    drop(fixture);
+    Fixture::complete();
+}
+
 /// gate 提交前被打断的入口必须从入口本身重试，不能按 LR 跳过这次调用。
 #[test]
 fn every_reachable_entry_word_retries_the_uncommitted_call() {

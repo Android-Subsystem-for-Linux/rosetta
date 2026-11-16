@@ -4,7 +4,7 @@ use shim::{
         ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments, ExecutionStateView,
     },
     frontend::{Block, DecodeError},
-    ir::{ExitKind, Operation},
+    ir::{ExitKind, Operation, Value},
     source::{Isa, Source},
     state::Frame,
     target::A64Features,
@@ -16,7 +16,7 @@ fn state_views_restore_the_aapcs64_caller_and_export_x64_results() {
     caller.pc = 0x7000;
     caller.sp = 0x9000;
     caller.gpr = std::array::from_fn(|index| 0xa000 + index as u64);
-    caller.gpr[30] = caller.pc;
+    caller.gpr[30] = 0x7400;
     caller.q = std::array::from_fn(|index| [index as u8 + 0x40; 16]);
     caller.tls = [0x100, 0x200, 0x300, 0x400];
     caller.flags = 0x6000_0000;
@@ -61,7 +61,7 @@ fn state_views_restore_the_aapcs64_caller_and_export_x64_results() {
     assert_eq!(returned.pc, 0x8006);
     caller.resume_execution(1, 7);
     assert_eq!(caller.isa(), Isa::A64);
-    assert_eq!((caller.pc, caller.sp), (original.pc, original.sp));
+    assert_eq!((caller.pc, caller.sp), (original.gpr[30], original.sp));
     assert_eq!(caller.gpr[..2], [1, 7]);
     assert_eq!(caller.gpr[18..], original.gpr[18..]);
     assert_eq!(caller.tls, original.tls);
@@ -94,6 +94,7 @@ fn identical_bytes_do_not_grant_an_execution_entry_to_ordinary_source() {
         service.instructions()[0].operation,
         Operation::Exit {
             kind: ExitKind::ExecutionEnter,
+            target: Value::GuestPc(0x1000),
             ..
         }
     ));
