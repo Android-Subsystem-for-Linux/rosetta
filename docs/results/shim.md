@@ -9,9 +9,9 @@ flowchart LR
     S["同一份基准源码"] --> A["A64 ELF"]
     S --> X["x86_64 ELF"]
     A --> N["A64 原生"]
-    A --> SA["Sentry / appfs → shim A64"]
+    A --> SA["Sentry / decorfs → shim A64"]
     X --> B["原版 Box64"]
-    X --> SX["Sentry / appfs → xta64 → shim x64"]
+    X --> SX["Sentry / decorfs → xta64 → shim x64"]
     N --> V["核对程序自检与校验值，再比较成绩"]
     SA --> V
     B --> V

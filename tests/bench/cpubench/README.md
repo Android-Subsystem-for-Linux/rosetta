@@ -6,8 +6,8 @@
 |---|---|
 | `native` | A64 ELF 由 Debian glibc 的 loader 直接运行 |
 | `box64` | x86_64 ELF 由原版 Box64 运行，使用默认配置（`BOX64_NORCFILES=1`），关闭磁盘翻译缓存 |
-| `a64:LABEL` | A64 ELF 经 Go Sentry/appfs 与指定的 shim Hosted peer 运行 |
-| `x64:LABEL` | x86_64 ELF 经 Go Sentry/appfs、xta64 与指定的 shim Hosted peer 运行 |
+| `a64:LABEL` | A64 ELF 经 Go Sentry/decorfs 与指定的 shim Hosted peer 运行 |
+| `x64:LABEL` | x86_64 ELF 经 Go Sentry/decorfs、xta64 与指定的 shim Hosted peer 运行 |
 
 Box64 和原生对照使用 [box64bench](../box64bench/README.md) 制备的同一份 Box64 与 glibc；shim A64 的 rootfs 带同一份 glibc。Hosted 路径是独立驱动与执行器，不是 APK，见 [hosted-tests](../../../shim/tools/hosted-tests/README.md)。
 

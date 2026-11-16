@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [使用与能力](../storage/filesystem/architecture.md) · [原生实现](../storage/filesystem/implementation.md)
 
-**当前完整 BusyBox 文件遍历程序约为原生的 23 倍；普通定位写约为原生的 4.8 倍，路径查询仍有较大差距。** appfs 直接使用宿主 FD，路径重验证、共享属性与恢复事务仍有实际成本。以下测量覆盖完整普通程序，不能据单项数据宣称达到性能下界。
+**当前完整 BusyBox 文件遍历程序约为原生的 23 倍；普通定位写约为原生的 4.8 倍，路径查询仍有较大差距。** decorfs 直接使用宿主 FD，路径重验证、共享属性与恢复事务仍有实际成本。以下测量覆盖完整普通程序，不能据单项数据宣称达到性能下界。
 
 ```mermaid
 flowchart LR
@@ -21,10 +21,10 @@ flowchart LR
 |---|---|
 | 设备与 CPU | 真机 951bc1ce0622（Redmi 22101317C），`c0`，两颗 A78 |
 | 源码 | 提交基点 `3c79312`，所测工作树补丁 SHA-256 `7d355f81360ba591effd17f3c91765432ddba181c4b932443a873a71adf2735e` |
-| 构建与入口 | release 独立执行器与 Go Sentry/appfs，经 [Hosted 普通程序入口](../../shim/tools/hosted-tests/README.md)；不是 APK 性能 |
+| 构建与入口 | release 独立执行器与 Go Sentry/decorfs，经 [Hosted 普通程序入口](../../shim/tools/hosted-tests/README.md)；不是 APK 性能 |
 | 方法 | 同一静态 A64/musl 程序，500 个 4 KiB 文件；原生和 guest 均从 rootfs 根使用相同相对参数 `./fsbench work 500`；每项先预热一轮、再取五轮中位数，三个独立进程交替运行后取中位数；Hosted 每次使用新的 dataDir |
 
-| 操作 | 原生 | Hosted（appfs） | 倍数 |
+| 操作 | 原生 | Hosted（decorfs） | 倍数 |
 |---|---:|---:|---:|
 | `stat` 文件 | 1.31 µs | 27.2 µs | 21× |
 | `stat` 目录 | 0.704 µs | 15.4 µs | 22× |
@@ -65,7 +65,7 @@ flowchart LR
 |---|---:|---:|---:|
 | BusyBox find + stat | 42.2 ms | 965 ms | 23× |
 
-设备内 `time` 计时包含进程出生、执行与退出，不包含 adb 传输。Hosted 驱动内部时间为 913 ms，起止点与进程外计时不同。进程间波动与执行端成本不能全部归因于 appfs。
+设备内 `time` 计时包含进程出生、执行与退出，不包含 adb 传输。Hosted 驱动内部时间为 913 ms，起止点与进程外计时不同。进程间波动与执行端成本不能全部归因于 decorfs。
 
 ## 资源占用
 
@@ -74,7 +74,7 @@ flowchart LR
 | 完整 BusyBox 程序，`time -v` 报告的最大 RSS，五次中位数 | 4.99 MiB | 78.8 MiB |
 | 完整 fsbench，`time -v` 最大 RSS，三次中位数 | 输入未完整执行，不作比较 | 76.7 MiB |
 
-RSS 是常驻物理内存；这些字段不是所有相关进程的 PSS 总和，也不能直接作为 appfs 自身的增量内存。
+RSS 是常驻物理内存；这些字段不是所有相关进程的 PSS 总和，也不能直接作为 decorfs 自身的增量内存。
 
 另一次独立 fsbench 运行对 Sentry 的 `/proc/PID/fd` 每 0.5 秒取样，观察到 1273 个 FD，其中 239 个为实际用到的桶目录。SQLite 主库、WAL、共享内存文件和修订文件各一个 FD；未为可写 inode 另开追加 FD。桶的实际占用随 inode 哈希分布变化，不能把不同运行的原始总数差异直接归因于代码。FD 采样运行不混入时延表，且不覆盖执行器或 Android 管理进程。
 
@@ -90,10 +90,10 @@ RSS 是常驻物理内存；这些字段不是所有相关进程的 PSS 总和�
 | SQLite、其 libc 实现与 `database/sql` | 21.6% |
 | Go 运行时、标准库与同步 | 25.1% |
 | Sentry VFS 与内核语义 | 2.9% |
-| appfs 自身代码 | 2.9% |
+| decorfs 自身代码 | 2.9% |
 | 其余 | 4.0% |
 
-比例经过四舍五入。appfs 发起的宿主调用和 SQL 分别计入相应行，不能用 appfs 自身代码占比推导剩余优化空间。执行器、生成代码及其他进程不在这些 Go 样本内，也不能按上述比例拆分单次系统调用的墙钟时间。
+比例经过四舍五入。decorfs 发起的宿主调用和 SQL 分别计入相应行，不能用 decorfs 自身代码占比推导剩余优化空间。执行器、生成代码及其他进程不在这些 Go 样本内，也不能按上述比例拆分单次系统调用的墙钟时间。
 
 ## 测量边界
 

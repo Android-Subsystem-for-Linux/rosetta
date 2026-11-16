@@ -9,7 +9,7 @@ import (
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/ntsync"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/shim"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/appfs"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/devices/memdev"
 	"gvisor.dev/gvisor/pkg/sentry/devices/ttydev"
@@ -31,7 +31,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
-func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, appfsType *appfs.FilesystemType) (*binfmt.Registry, error) {
+func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, decorfsType *decorfs.FilesystemType) (*binfmt.Registry, error) {
 	vfsObj := k.VFS()
 	userMount := &vfs.RegisterFilesystemTypeOptions{AllowUserMount: true, AllowUserList: true}
 	vfsObj.MustRegisterFilesystemType(cgroupfs.Name, &cgroupfs.FilesystemType{}, userMount)
@@ -40,7 +40,7 @@ func registerFilesystems(k *kernel.Kernel, owner *auth.Credentials, appfsType *a
 	vfsObj.MustRegisterFilesystemType(dev.Name, &dev.FilesystemType{}, &vfs.RegisterFilesystemTypeOptions{})
 	vfsObj.MustRegisterFilesystemType(devtmpfs.Name, &devtmpfs.FilesystemType{}, userMount)
 	vfsObj.MustRegisterFilesystemType(fuse.Name, &fuse.FilesystemType{}, userMount)
-	vfsObj.MustRegisterFilesystemType(appfs.Name, appfsType, &vfs.RegisterFilesystemTypeOptions{AllowUserList: true})
+	vfsObj.MustRegisterFilesystemType(decorfs.Name, decorfsType, &vfs.RegisterFilesystemTypeOptions{AllowUserList: true})
 	vfsObj.MustRegisterFilesystemType(mqfs.Name, &mqfs.FilesystemType{}, userMount)
 	vfsObj.MustRegisterFilesystemType(overlay.Name, &overlay.FilesystemType{}, userMount)
 	vfsObj.MustRegisterFilesystemType(proc.Name, &proc.FilesystemType{}, userMount)

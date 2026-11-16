@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [CLI 命令](../ipc/runsc-grpc.md#命令与路径) · [内核装配](kernel-capabilities.md) · [术语表](../guide/glossary.md)
 
-**`runsc checkpoint` 把运行中容器的整个 gVisor 内核保存成 Android 上的一个镜像文件；`runsc restore` 在新的 sentry 里装回这个内核，guest 进程从保存时的位置继续运行。** 机制是上游 gVisor 的 `Kernel.SaveTo` / `Kernel.LoadFrom`：任务、寄存器、内存页、VFS 与网络栈一起序列化。本项目补齐树外对象的保存代码，并在恢复时重建宿主资源：appfs 的宿主 FD、执行端进程和 stdio。
+**`runsc checkpoint` 把运行中容器的整个 gVisor 内核保存成 Android 上的一个镜像文件；`runsc restore` 在新的 sentry 里装回这个内核，guest 进程从保存时的位置继续运行。** 机制是上游 gVisor 的 `Kernel.SaveTo` / `Kernel.LoadFrom`：任务、寄存器、内存页、VFS 与网络栈一起序列化。本项目补齐树外对象的保存代码，并在恢复时重建宿主资源：decorfs 的宿主 FD、执行端进程和 stdio。
 
 ```mermaid
 flowchart LR
@@ -14,7 +14,7 @@ flowchart LR
     end
     subgraph Restore["restore（新 sentry）"]
         O["读镜像头<br/>核对 root/mounts、承诺地址容量"] --> L["LoadFrom<br/>新 MemoryFile 装回内存页"]
-        L --> A["appfs 按名字重开宿主文件"]
+        L --> A["decorfs 按名字重开宿主文件"]
         A --> X["终止旧 exec 进程"]
         X --> S["Kernel.Start<br/>init 使用新 stdio"]
     end
@@ -48,10 +48,10 @@ runsc --device "$DEVICE_SERIAL" restore --bundle ./bundle --image-path /data/use
 | 任务、寄存器、信号、定时器 | 随内核保存；暂停时由 systrap 取回完整寄存器状态 |
 | guest 内存 | MemoryFile 的已提交页写入镜像，跳过全零页；恢复时装入新的 memfd |
 | tmpfs、procfs、cgroup、devpts、`/sys/kernel/xta64` 运行资源 | 内容在 MemoryFile 或内核对象中，随内核保存 |
-| appfs 的 dentry/inode | 保存结构与缓存的元数据，不保存宿主 FD；恢复时从挂载源逐级按名字重开，核对文件类型，重开保存时打开的读写句柄 |
-| 已删除但仍被打开的 appfs 文件与目录 | 文件内容写进镜像；恢复时在原目录临时重建、重开，再删除 |
-| appfs 中的命名管道 | 缓冲区里的数据读入镜像；恢复后先读出这些数据 |
-| 共享属性映射 `files/appfs/`、l2s 目录 | 不进镜像；恢复的 sentry 重新映射同一 dataDir 下的 `state` 与各桶表，属性按重开后的真实 dev/ino 查找 |
+| decorfs 的 dentry/inode | 保存结构与缓存的元数据，不保存宿主 FD；恢复时从挂载源逐级按名字重开，核对文件类型，重开保存时打开的读写句柄 |
+| 已删除但仍被打开的 decorfs 文件与目录 | 文件内容写进镜像；恢复时在原目录临时重建、重开，再删除 |
+| decorfs 中的命名管道 | 缓冲区里的数据读入镜像；恢复后先读出这些数据 |
+| 共享属性映射 `filesystem/`、l2s 目录 | 不进镜像；恢复的 sentry 重新映射同一 dataDir 下的 `state` 与各桶表，属性按重开后的真实 dev/ino 查找 |
 | init 的 stdio | 保存为可替换的宿主 FD；前台是 CLI 转发的管道，分离模式是 Sentry 自建的管道，跨模式恢复时 FD 类型不变。规则见 [CLI 命令](../ipc/runsc-grpc.md#命令与路径) |
 | exec 会话 | 原调用方已不存在；恢复后由 SIGKILL 终止 |
 | 网络栈 | socket 端点随内核保存；lo 与 `dev.rosetta.network.extra-nics` 网卡按 restore bundle 的配置重建 |
@@ -66,7 +66,7 @@ runsc --device "$DEVICE_SERIAL" restore --bundle ./bundle --image-path /data/use
 | OCI root/mounts | 必须与保存时相同；镜像头记录了二者，不一致时 restore 报错。运行中的进程来自镜像，不重新执行 `process.args`；bundle 的进程配置仍用于恢复后的 exec 默认参数 |
 | 宿主文件 | 保存后不能改名、删除或换成其他类型；内容与大小的变化不做核对，guest 看到恢复时的宿主内容 |
 | 地址容量 | 恢复前承诺镜像记录的逻辑地址上限；新 executor 的容量不足时 restore 失败 |
-| 宿主 socket | `dev.gvisor.flag.host-uds` 允许 guest 在 appfs 中绑定宿主 UNIX socket；这种 socket 没有可保存的状态，存在时 checkpoint 报 `Cannot save endpoint with bound host socket`，容器继续运行。未开启该策略时 guest 的 UNIX socket 只在内核内，可以保存 |
+| 宿主 socket | `dev.gvisor.flag.host-uds` 允许 guest 在 decorfs 中绑定宿主 UNIX socket；这种 socket 没有可保存的状态，存在时 checkpoint 报 `Cannot save endpoint with bound host socket`，容器继续运行。未开启该策略时 guest 的 UNIX socket 只在内核内，可以保存 |
 | 构建版本 | 镜像按类型字段表编码，只能由同一构建恢复；字段变化时 restore 报 `contains different fields` |
 | 页大小 | gVisor 只支持 4 KiB 页的保存与恢复，与本项目的运行条件相同 |
 | 容器 ID | 内核内部沿用保存时的 ID（任务归属、cgroup 路径、stdio 恢复键），Supervisor 侧的容器 ID 可以不同 |
@@ -79,7 +79,7 @@ runsc --device "$DEVICE_SERIAL" restore --bundle ./bundle --image-path /data/use
 |---|---|
 | `core/pkg/sentry/boot/checkpoint.go` | 暂停、写 statefile、提交后终止任务；读镜像头、`LoadFrom`、重新接入 binfmt、找回 init |
 | `core/pkg/roles/sentry` | 镜像目录与原子落盘、逻辑容量的记录与承诺、恢复后沿 Start 的路径跟踪 init |
-| `core/pkg/sentry/fsimpl/appfs/save_restore.go`、`restore_deleted.go` | 按上游 gofer directfs 的保存/恢复流程，经 appfs 宿主后端重开文件；已删除但仍打开的文件独立重建 |
+| `core/pkg/sentry/fsimpl/decorfs/save_restore.go`、`restore_deleted.go` | 按上游 gofer directfs 的保存/恢复流程，经 decorfs 宿主后端重开文件；已删除但仍打开的文件独立重建 |
 | `tools/stateify` | 把 gVisor 的 `go_stateify` 固定到分支基线，为树外包生成 `*_state_autogen.go` |
 | workers | `IContainer` / `ISentry` 的 `checkpoint`、`restore`，容器从 created 经 restore 进入 running |
 

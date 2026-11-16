@@ -120,7 +120,7 @@ func (r *Runtime) credentialsFor(process *specs.Process) (*auth.Credentials, err
 	return auth.NewUserCredentials(kuid, kgid, extra, caps, r.UserNS), nil
 }
 
-// Stage 在 Sentry 内准备并挂载 appfs root/bind，再导入三路 stdio。
+// Stage 在 Sentry 内准备并挂载 decorfs root/bind，再导入三路 stdio。
 func (r *Runtime) Stage(id string, stdio [3]int) error {
 	if id == "" || r == nil || r.Kernel == nil {
 		return fmt.Errorf("boot: 容器未装配")

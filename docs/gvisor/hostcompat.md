@@ -1,12 +1,12 @@
 # hostcompat:Android / Linux 宿主兼容
 
-[文档目录](../README.md) · [gVisor 分支](fork.md) · [appfs 宿主操作](../storage/filesystem/implementation.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [gVisor 分支](fork.md) · [decorfs 宿主操作](../storage/filesystem/implementation.md) · [术语表](../guide/glossary.md)
 
 **gVisor 树内以 `pkg/hostcompat` 统一宿主兼容。上层调用同名 API，平台许可、内核能力和参数范围留在包内；Android 与 Linux 共用经过确认的回退实现。**
 
 ```mermaid
 flowchart TB
-    Caller["appfs / hostfd / hostmm / host VFS"] --> Facade["pkg/hostcompat<br/>同名 API / 原参数及返回形式"]
+    Caller["decorfs / hostfd / hostmm / host VFS"] --> Facade["pkg/hostcompat<br/>同名 API / 原参数及返回形式"]
     Facade --> Android["Android：启动缓存的平台许可"]
     Facade --> Linux["Linux：保留原生调用入口"]
     Android -->|"禁止试调用"| Fallback["私有兼容实现"]
@@ -30,8 +30,8 @@ unix.Statx(...) // → hostcompat.Statx(...)
 
 | 入口 / 原调用位置 | 集中处理 | 调用边界 |
 |---|---|---|
-| `Statx` / 树外 appfs | FD 与路径属性兼容，转换真实 BasicStats；不伪造 btime | 根导入、属性刷新、Lookup 和路径重验证直接调用；没有 BackendFile 接缝 |
-| `Statx` / host VFS | stdio/PTY 等独立宿主 FD 的属性兼容 | 保留 host.go 调用处的前缀替换；不加载 appfs DB |
+| `Statx` / 树外 decorfs | FD 与路径属性兼容，转换真实 BasicStats；不伪造 btime | 根导入、属性刷新、Lookup 和路径重验证直接调用；没有 BackendFile 接缝 |
+| `Statx` / host VFS | stdio/PTY 等独立宿主 FD 的属性兼容 | 保留 host.go 调用处的前缀替换；不加载 decorfs DB |
 | `Syscall6` / hostfd.iovecsReadWrite | `preadv2/pwritev2` 的零 flags 兼容；偏移为 -1 时用当前位置 I/O | 恢复 hostfd 原优化/转换逻辑，在既有 syscall 边界替换前缀；不复制 iovec 或新增缓冲 |
 | `Syscall` / `RawSyscall` / hostmm | membarrier 许可判断；禁止查询时返回 ENOSYS，让原 Probe 得到能力不可用 | 保留上游 Probe、HostMemBarrier 和命令注册；只替换底层调用前缀 |
 
@@ -69,23 +69,23 @@ flowchart LR
 
 Android 的已确认门禁：statx 从 API30 起允许尝试，membarrier 从 API29 起允许尝试。它们只判断平台调用许可，后续仍可能收到内核 ENOSYS。所有版本读取只在兼容包的 Android 私有实现启动缓存，Linux 无 AndroidApiLevel 空实现。
 
-FD 属性的有效字段为 mode、nlink、uid/gid、ino、size、blocks/blksize、dev/rdev、atime/mtime/ctime。包装只返回真实宿主属性；树外 appfs 在实际文件操作层组合必要的 guest UID/GID 与链接计数，mode 仍来自宿主。兼容包不访问 DB。
+FD 属性的有效字段为 mode、nlink、uid/gid、ino、size、blocks/blksize、dev/rdev、atime/mtime/ctime。包装只返回真实宿主属性；树外 decorfs 在实际文件操作层组合必要的 guest UID/GID 与链接计数，mode 仍来自宿主。兼容包不访问 DB。
 
-## appfs 与上游默认路径
+## decorfs 与上游默认路径
 
 ```mermaid
 flowchart LR
-    Product["Android 产品 / 挂载测试"] --> AppFS["树外 appfs 原生 VFS"]
-    AppFS --> Native["openat / 原 FD 操作"]
-    AppFS --> Stat["hostcompat.Statx"]
+    Product["Android 产品 / 挂载测试"] --> DecorFS["树外 decorfs 原生 VFS"]
+    DecorFS --> Native["openat / 原 FD 操作"]
+    DecorFS --> Stat["hostcompat.Statx"]
     Host["host VFS / stdio / PTY"] --> Stat
     Default["上游 Gofer 包"] --> Upstream["保持上游，不作为产品路径"]
     Upstream --> Original["原 unix.Statx / unix.Openat2"]
 ```
 
-appfs 直接调用宿主 FD 操作和 hostcompat，不使用 Connection、BackendFile 或 LISAFS。`runsc/fsgofer/lisafs.go` 与 `pkg/sentry/fsimpl/gofer` 保持上游，hostcompat 不提供 Openat2 包装。Android 挂载测试使用产品 appfs；上游默认实现不作为错误回退。
+decorfs 直接调用宿主 FD 操作和 hostcompat，不使用 Connection、BackendFile 或 LISAFS。`runsc/fsgofer/lisafs.go` 与 `pkg/sentry/fsimpl/gofer` 保持上游，hostcompat 不提供 Openat2 包装。Android 挂载测试使用产品 decorfs；上游默认实现不作为错误回退。
 
-appfs 的根导入、属性刷新和路径重验证直接走宿主实现；O_APPEND 的最小 size 查询不加载 DB 属性。host 文件系统的 stdio/PTY 导入使用独立 Statx 兼容。
+decorfs 的根导入、属性刷新和路径重验证直接走宿主实现；O_APPEND 的最小 size 查询不加载 DB 属性。host 文件系统的 stdio/PTY 导入使用独立 Statx 兼容。
 
 ## 其他宿主差异
 
@@ -98,6 +98,6 @@ appfs 的根导入、属性刷新和路径重验证直接走宿主实现；O_APP
 | TTY | [真实 PTY FD](../runtime/kernel-capabilities.md#真实-pty-fd) 使用原 host TTY 导入与 ioctl；暂不做降级，保留真实宿主错误，不修改 SELinux 或伪造 ioctl 结果 |
 | memfd | 固定原生路径，创建失败报错，没有普通文件/ashmem 降级 |
 
-不以 EPERM/EACCES、只读或 I/O 错误触发功能替代，不用 SIGSYS 模拟，不改 systrap 的协议与共享布局，也不为 appfs 新增宿主专用 RPC。
+不以 EPERM/EACCES、只读或 I/O 错误触发功能替代，不用 SIGSYS 模拟，不改 systrap 的协议与共享布局，也不为 decorfs 新增宿主专用 RPC。
 
 Android 门禁依据：[Android10 allowlist](https://android.googlesource.com/platform/bionic/+/android-10.0.0_r1/libc/SECCOMP_WHITELIST_COMMON.TXT)、[Android11 syscall 定义](https://android.googlesource.com/platform/bionic/+/android-11.0.0_r1/libc/SYSCALLS.TXT)。调用接入见本页“调用处”。

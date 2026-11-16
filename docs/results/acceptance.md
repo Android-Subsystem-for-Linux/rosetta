@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [验收契约](../development/validation.md) · [Box64 官方测试](../development/x64-validation.md) · [文件系统性能](filesystem.md)
 
-**当前 debug APK 在 API36 ARM64 模拟器上，ARM64 baseline 为 252/256，Box64 官方测试为 34/34。** ARM64 与固定参考集合逐目标、分片和测试体零回退，四项已知失败保留原结果。保存恢复、跨容器文件所有权、appfs 与 cache.db 的专项在上一份产物上通过；之后的改动只在 shim 执行端，这些专项没有重跑。
+**当前 debug APK 在 API36 ARM64 模拟器上，ARM64 baseline 为 252/256，Box64 官方测试为 34/34。** ARM64 与固定参考集合逐目标、分片和测试体零回退，四项已知失败保留原结果。保存恢复、跨容器文件所有权、decorfs 与 cache.db 的专项在上一份产物上通过；之后的改动只在 shim 执行端，这些专项没有重跑。
 
 ## 产物与验证范围
 
@@ -35,8 +35,8 @@ flowchart LR
 | Box64 官方测试 | 34/34 | 原测试件、参数、环境与逐字节输出比较，串行独立容器 |
 | A64 checkpoint/restore | 4/4（上一产物） | 接续执行、leave-running、镜像提交失败、损坏镜像及失败回收 |
 | 跨容器文件所有权 | 1/1（上一产物） | 两个容器及后续新容器共享同一 inode 的 owner，容器删除不清属性 |
-| appfs Go 包 | 通过（上一产物） | 共享属性、固定桶、命名与恢复、FD 生命周期、发布中断与交错提交 |
-| appfs VFS 定点 | 12/12（上一产物） | App UID 与 App 数据目录下运行；包含宿主 UDS/FIFO、目录快照、追加 flags、改名及 unlink 后 mmap |
+| decorfs Go 包 | 通过（上一产物） | 共享属性、固定桶、命名与恢复、FD 生命周期、发布中断与交错提交 |
+| decorfs VFS 定点 | 12/12（上一产物） | App UID 与 App 数据目录下运行；包含宿主 UDS/FIFO、目录快照、追加 flags、改名及 unlink 后 mmap |
 | cache.db 存储 | 7/7（上一产物） | 独立 Android 测试二进制；替换增大/缩小、配额淘汰、回滚和 SIGKILL 事务边界 |
 | 质量与构建 | 通过 | `./gradlew qualityCheck :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail` |
 

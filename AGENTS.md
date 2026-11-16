@@ -19,7 +19,7 @@
 - 诚实研究、主动尝试有依据的创造性方案，允许选择激进路线并犯可纠正的错误。区分事实、推断和假设；发现错误时承认、说明原因、纠正并复验，不用模糊汇报、推责、隐藏问题或堆叠防御机制回避困难。
 - 允许破坏性重构。部署方式是卸载重装、从空数据开始：不写数据迁移、旧接口/旧表适配或旧目录清理。已移除的 System/Sandbox、isolated、probe、内存降级等机制不得恢复。
 - 不做向后兼容。所有组件同一次构建同时发布：proto 删字段直接重新编号，不写 `reserved`；改接口时直接改全部调用方，不留旧参数、旧名字、别名或“未知值按旧行为处理”的回退，未知或非法值一律报错。
-- 跨语言共享的契约只定义一处：Protobuf schema 只在 `proto/`；`filesystem.db` 的表只在 `core/assets/files/schema/filesystem.sql`，只由 Go 执行；`supervisor.db` 只归 Room；`cache.db` 的表只在 `shim/src/runtime/cache/cache.sql`，只由 Rust 执行。
+- 跨语言共享的契约只定义一处：Protobuf schema 只在 `proto/`；`filesystem/` 的存储布局只归 Go 的 decorfs；`supervisor.db` 只归 Room；`cache.db` 的表只在 `shim/src/runtime/cache/cache.sql`，只由 Rust 执行。
 - 可以使用子代理并行调研、独立审查或实现；主代理负责整合与验收，并行修改先划清文件归属，不让多个代理同时改同一处代码。
 
 ### 仓库卫生
@@ -33,7 +33,7 @@
 
 - 项目首先是通用执行框架，App 是建立在框架之上的调用方。设计必须有清楚的职责、抽象、生命周期与错误语义，不能以“能用就行”、单个示例跑通或测试通过代替设计审查。
 - 依赖方向只能由 App 指向框架。workers、core 与执行端的运行时库不得依赖 App 模块的业务类、资源或默认业务配置，也不得通过目录约定、资源名或程序名间接耦合 App。业务输入由调用方通过通用契约显式提供；既定 Supervisor 组件和 runsc 接入契约不因这项检查扩大重构。
-- workers/core 负责进程、角色、IPC、文件系统与执行机制；App 负责界面、默认选择和业务流程。示例镜像、测试软件及其制备属于调用方或测试工具，不放进 Sentry/appfs 的启动、挂载或文件操作流程。
+- workers/core 负责进程、角色、IPC、文件系统与执行机制；App 负责界面、默认选择和业务流程。示例镜像、测试软件及其制备属于调用方或测试工具，不放进 Sentry/decorfs 的启动、挂载或文件操作流程。
 - 普通软件必须走已有的 rootfs、文件操作、execve/ELF 装载路径。不得为某个 App 功能或具体测试程序新增专用 Go/Rust 绑定、RPC、路径识别或自动安装入口；不能把专用实现改成泛化名字后保留。
 - 设计 API 时先核对能否复用标准机制。确需新增时，明确它服务的通用机制、调用方提供的信息、参数/结果类型、FD/内存所有权、失败及取消语义；调用方更换应用、目录或普通程序时不应要求修改框架。
 - 框架化不等于增加无职责的接口、包装层、注册表或配置镜像。抽象必须对应真实共性；机制与业务分离，同一职责只保留一套实现。删除特例时同时清理仅为它存在的绑定、分支、辅助方法、测试与文档。
@@ -52,7 +52,7 @@
 
 - 以 gVisor `go` 分支上最新 release 的合并点为基，在子模块的 `appfs-rosetta` 分支上维护补丁。补丁保持最小，按主题分别提交；能在树外实现的（binfmt、xattr/元数据等）放在树外。
 - 宿主兼容包 `pkg/hostcompat` 是例外：放在树内，调用点只替换包前缀。
-- 上游 Gofer/LISAFS 包保持上游原样，不作为产品文件路径或 appfs 回退；appfs 在树外直接实现 VFS。
+- 上游 Gofer/LISAFS 包保持上游原样，不作为产品文件路径或 decorfs 回退；decorfs 在树外直接实现 VFS。
 - 升级流程见 [docs/gvisor/fork.md](docs/gvisor/fork.md)。
 
 ### systrap
@@ -85,8 +85,8 @@
 
 ### 文件元数据
 
-- 宿主文件由 Sentry 进程内的 appfs 原生 VFS 实现；宿主 FD 保存真实内容、inode、mode、大小和时间，appfs 内部以共享 DB 保存稀疏 owner、guest xattr、l2s 与恢复信息。没有独立 FileBackend、Gofer 文件进程、LISAFS 文件通道或树内可选后端回退。
-- 虚拟所有权/xattr 以真实 dev/ino 关联，不含 container_id；跨容器 hardlink/bind/l2s 共享，容器启停和删除不清文件属性。原 inode 仍由名字、FD 或映射持有时属性继续有效；确认新 inode 创建时重置同 ID 旧记录。宿主绕过 appfs 的删除重建保留同类限制；不为此增加 generation/btime 检验框架、标记、内核通知、轮询、逐 I/O 查询或进程 abort。
+- 宿主文件由 Sentry 进程内的 decorfs 原生 VFS 实现；宿主 FD 保存真实内容、inode、mode、大小和时间，稀疏 owner、guest xattr、l2s 与恢复信息由 decorfs 存在与 `files/` 同级的 `filesystem/`。没有独立 FileBackend、Gofer 文件进程、LISAFS 文件通道或树内可选后端回退。
+- 虚拟所有权/xattr 以真实 dev/ino 关联，不含 container_id；跨容器 hardlink/bind/l2s 共享，容器启停和删除不清文件属性。原 inode 仍由名字、FD 或映射持有时属性继续有效；确认新 inode 创建时重置同 ID 旧记录。宿主绕过 decorfs 的删除重建保留同类限制；不为此增加 generation/btime 检验框架、标记、内核通知、轮询、逐 I/O 查询或进程 abort。
 
 ### 内存
 

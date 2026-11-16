@@ -29,14 +29,14 @@ flowchart LR
 
 | 提交 | 内容 | 为什么在树内 |
 |---|---|---|
-| `hostcompat: add Android/Linux host syscall compatibility package` | 新包 `pkg/hostcompat`:statx、preadv2/pwritev2、membarrier、mmap_min_addr 的 Android 许可与回退 | 例外:宿主兼容放在树内,树外 appfs 与必要树内调用点共用,见 [hostcompat](hostcompat.md) |
-| `sentry: route Android-sensitive host calls through hostcompat` | host VFS、向量 I/O、内存屏障与 mmap_min_addr 调用只替换包前缀 | 保留独立宿主兼容职责；appfs 自己的调用位于树外 |
+| `hostcompat: add Android/Linux host syscall compatibility package` | 新包 `pkg/hostcompat`:statx、preadv2/pwritev2、membarrier、mmap_min_addr 的 Android 许可与回退 | 例外:宿主兼容放在树内,树外 decorfs 与必要树内调用点共用,见 [hostcompat](hostcompat.md) |
+| `sentry: route Android-sensitive host calls through hostcompat` | host VFS、向量 I/O、内存屏障与 mmap_min_addr 调用只替换包前缀 | 保留独立宿主兼容职责；decorfs 自己的调用位于树外 |
 | `cpuid: read host auxv and cpuinfo on Android` | Android 上也读取 auxv 与 cpuinfo,guest 才能看到 HWCAP | 上游以 `GOOS != linux` 早退 |
 | `mm: only advertise [vsyscall] in maps and smaps on amd64` | arm64 不输出 `[vsyscall]` | 与 Linux 行为对齐 |
 | `loader: add a kernel-scoped binary format handler` | Kernel 级的二进制格式处理器接缝 | 具体的 binfmt 实现在树外 |
 | `procfs: add the /proc/sys/fs/binfmt_misc mountpoint` | 挂载点 | 同上 |
 
-文件系统实现全部留在[树外 appfs](../storage/filesystem/implementation.md)。`pkg/sentry/fsimpl/gofer` 相对上游零定制，不删除上游包，也不作为产品回退；`hostcompat` 保留独立宿主兼容职责。撤销或收窄已有变更时重做原主题提交，不追加反向补丁。
+文件系统实现全部留在[树外 decorfs](../storage/filesystem/implementation.md)。`pkg/sentry/fsimpl/gofer` 相对上游零定制，不删除上游包，也不作为产品回退；`hostcompat` 保留独立宿主兼容职责。撤销或收窄已有变更时重做原主题提交，不追加反向补丁。
 
 上游 Gofer/LISAFS 的消息、布局、编解码与协商保持原样，产品不经过该通道。systrap 平台不在这个分支里修改，它的副本在主仓 `core/`,见 [systrap 副本](systrap.md)。
 

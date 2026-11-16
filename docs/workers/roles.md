@@ -67,7 +67,7 @@ SentryRole 可直接使用带 Arguments/WorkerEnvironment 的构造器。其内�
 
 | 角色 | 出生参数 | 资源引导 |
 |---|---|---|
-| sentry | containerId、specJson | ISentryHost，Go Kernel；文件系统由 Context 提供目录给 appfs |
+| sentry | containerId、specJson | ISentryHost，Go Kernel；文件系统由 Context 提供目录给 decorfs |
 | executor | 所属 sentry、nativeThreads | 原 ExecutorBootstrap 与共享/control FD |
 | 自定义角色（扩展方式） | 由自己的 Arguments 定义 | 专属 AIDL/资源，存储按业务需要 |
 

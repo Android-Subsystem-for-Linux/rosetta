@@ -12,7 +12,7 @@ flowchart TB
     Map --> Override{"有显式所有权覆盖？"}
     Override -->|无| Default["使用默认结果"]
     Override -->|有| DB["槽内 uid/gid 覆盖位与两个 ID"]
-    Default --> Result["appfs 返回 guest stat"]
+    Default --> Result["decorfs 返回 guest stat"]
     DB --> Result
     Result --> VFS["原 gVisor 权限与 namespace helper"]
 ```
@@ -32,12 +32,12 @@ flowchart TB
 | 操作 / 属性 | 目标 |
 |---|---|
 | chmod/fchmod | 原 guest 授权通过后真实修改宿主 mode；实际失败返回错误，不用虚拟 mode 伪造成功 |
-| mode / 特殊位 | 真实文件是来源；appfs 执行真实 chmod，并保留 SUID/SGID 清除 |
+| mode / 特殊位 | 真实文件是来源；decorfs 执行真实 chmod，并保留 SUID/SGID 清除 |
 | 真实宿主 ACL | 宿主内核决定实际访问；chmod 对其关联权限和 mask 的修改由宿主内核完成 |
-| guest access/default POSIX ACL | 保持 appfs 宿主文件边界：ACL 接口读取为空、设置返回 EOPNOTSUPP；system.posix_acl_* xattr 按不支持规则处理，不保存或继承虚拟 ACL |
+| guest access/default POSIX ACL | 保持 decorfs 宿主文件边界：ACL 接口读取为空、设置返回 EOPNOTSUPP；system.posix_acl_* xattr 按不支持规则处理，不保存或继承虚拟 ACL |
 | tmpfs ACL | 保留原 gVisor 实现，不删除通用 ACL helper |
 
-因此宿主文件不提供完整 guest named/default ACL。named ACL 指给指定用户或组单独授权，default ACL 指目录对新建子项的继承规则。普通 user.*、trusted.*、security.capability 的现有字节值、权限、size/flags 语义由 appfs 提供，ACL 名称按上述专门契约处理。
+因此宿主文件不提供完整 guest named/default ACL。named ACL 指给指定用户或组单独授权，default ACL 指目录对新建子项的继承规则。普通 user.*、trusted.*、security.capability 的现有字节值、权限、size/flags 语义由 decorfs 提供，ACL 名称按上述专门契约处理。
 
 现有宿主 ACL 不被搬进 DB，也不将其中的宿主身份当 guest named UID/GID 导出。[Linux ACL 与 mode 的对应规则](https://www.man7.org/linux/man-pages/man5/acl.5.html)仍由实际 chmod 触发。
 
@@ -70,4 +70,4 @@ flowchart TB
 
 原 inode 的名字、FD 或映射仍可访问时，所有权与 xattr 通过相同 dev/ino 共享；所有容器消失也不清属性。没有跨进程打开引用账本，已销毁 inode 的残留行可能留到 ID 再次使用，不能把这些行称为活 inode。
 
-宿主绕过 appfs 删除重建保留 inode 复用限制；不增加 generation/btime 框架、标记、轮询、内核通知或恢复系统。普通读取/mmap 不查属性 DB；写入的必要 capability 清除见[一致性](concurrency.md#securitycapability)。
+宿主绕过 decorfs 删除重建保留 inode 复用限制；不增加 generation/btime 框架、标记、轮询、内核通知或恢复系统。普通读取/mmap 不查属性 DB；写入的必要 capability 清除见[一致性](concurrency.md#securitycapability)。

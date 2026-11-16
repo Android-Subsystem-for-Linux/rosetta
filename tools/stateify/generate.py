@@ -30,7 +30,7 @@ PACKAGES = [
     "core/pkg/sentry/extensions/binfmt",
     "core/pkg/sentry/extensions/ntsync",
     "core/pkg/sentry/extensions/shim",
-    "core/pkg/sentry/fsimpl/appfs",
+    "core/pkg/sentry/fsimpl/decorfs",
 ]
 
 ANNOTATION = "+stateify savable"

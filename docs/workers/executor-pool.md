@@ -64,6 +64,6 @@ flowchart TB
 
 Binder 死亡确认后，Go 等控制连接观察者与文件回收 goroutine 退出，再释放映射文件引用、共享栈、context queue、ThreadContext 区和 syscall 消息的 MemoryFile 分配。控制连接断开只表示会话不可继续，不能作为共享页可复用的证明；发送 SIGKILL、关闭 FD、超时或解绑也不能代替死亡确认。确认失败时 Sentry 终止，禁止继续复用这些分配。
 
-executor 的整进程退出不等待执行端线程 join。guest 文件系统与 I/O 由 Sentry/appfs 负责；执行端持久缓存只发布完整事务，进程被杀时丢弃未发布结果。管理端 `IWorker.stop` 同样沿 WorkerService 自终止路径结束 executor，角色 close 不等待原生引擎收尾。
+executor 的整进程退出不等待执行端线程 join。guest 文件系统与 I/O 由 Sentry/decorfs 负责；执行端持久缓存只发布完整事务，进程被杀时丢弃未发布结果。管理端 `IWorker.stop` 同样沿 WorkerService 自终止路径结束 executor，角色 close 不等待原生引擎收尾。
 
 若 Spawn 调用结果不确定、systrap 尚未取得可确认死亡的原 Binder，Sentry 不复用已可能交付的 syscall 引导分配（每次 8 KiB），保留到 Sentry 进程终结。这种情况下平台不提前销毁仍有未确认持有者的私有 MemoryFile。撤销 pipe 与控制连接仍负责终止对端；该失败路径不增加重连、替代实例或共享协议字段。本地交付前失败、以及已确认原 Binder 死亡的引导失败正常释放分配。

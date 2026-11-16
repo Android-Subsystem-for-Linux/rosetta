@@ -2,18 +2,18 @@
 
 [文件系统架构](../filesystem/architecture.md) · [桶与并发](locking.md) · [生命周期](lifecycle.md) · [表结构](../metadata/storage.md) · [术语表](../../guide/glossary.md)
 
-Android 的 App 数据目录不允许创建真实硬链接；appfs 用 link2symlink（l2s）兼容：把原 inode 移入私有桶目录的固定名字下，每个 guest 名字成为指向它的内部软链接，呈现为原文件。
+Android 的 App 数据目录不允许创建真实硬链接；decorfs 用 link2symlink（l2s）兼容：把原 inode 移入私有桶目录的固定名字下，每个 guest 名字成为指向它的内部软链接，呈现为原文件。
 
-**App 共享固定 256 个桶。每个桶目录既存放承载对象，也直接充当跨进程锁载体。对象按原 inode 选桶，不按容器、rootfs 或挂载源分区。** 文件呈现对标 PRoot；名字直接指向原 inode，DB 保存对象计数。未完成的跨存储操作由同一 appfs 在访问时收尾，不建立后台恢复服务或永久逐路径账本。
+**App 共享固定 256 个桶。每个桶目录既存放承载对象，也直接充当跨进程锁载体。对象按原 inode 选桶，不按容器、rootfs 或挂载源分区。** 文件呈现对标 PRoot；名字直接指向原 inode，DB 保存对象计数。未完成的跨存储操作由同一 decorfs 在访问时收尾，不建立后台恢复服务或永久逐路径账本。
 
-硬链接是多个名字指向同一文件对象。link2symlink（l2s）在内部用软链接组织这些名字，再由 appfs 隐藏内部结构并呈现硬链接语义。
+硬链接是多个名字指向同一文件对象。link2symlink（l2s）在内部用软链接组织这些名字，再由 decorfs 隐藏内部结构并呈现硬链接语义。
 
 ```mermaid
 flowchart TB
-    A["Sentry A / appfs"] --> I["原宿主 dev + ino"]
-    B["Sentry B / appfs"] --> I
+    A["Sentry A / decorfs"] --> I["原宿主 dev + ino"]
+    B["Sentry B / decorfs"] --> I
     I --> H["固定哈希 % 256"]
-    H --> D["files/l2s/000～255<br/>目录 FD：flock<br/>目录内容：承载对象"]
+    H --> D["filesystem/000～255<br/>目录 FD：flock<br/>目录内容：承载对象"]
     I --> DB[("桶内 m 表<br/>links/object：每对象一个槽")]
     N["不同 rootfs / bind / hardlink 中的模拟名字"] --> O["桶内 object_id<br/>固定名字，原 inode"]
     D --- O
@@ -23,14 +23,14 @@ flowchart TB
 ## 唯一布局
 
 ```text
-<dataDir>/files/l2s/
+<dataDir>/filesystem/
 ├── 000/<object_id>
 ├── 001/<object_id>
 ├── ...
 └── 255/<object_id>
 ```
 
-- 桶号是三位补零的十进制数。哈希固定为 FNV-1a 64：依次输入 `LE64(host_dev)`、`LE64(host_ino)` 的 16 个字节，无随机种子；结果 `% 256` 直接作为桶号，即 000～255。实现集中在 appfs，不新增 DB 桶号字段。
+- 桶号是三位补零的十进制数。哈希固定为 FNV-1a 64：依次输入 `LE64(host_dev)`、`LE64(host_ino)` 的 16 个字节，无随机种子；结果 `% 256` 直接作为桶号，即 000～255。实现集中在 decorfs，不新增 DB 桶号字段。
 - `object_id` 是首次转换时生成的 128 位随机标识，沿用其固定十六进制字符串作为文件名；不随计数、名字、容器或进程改变。**十六进制对象名与十进制桶号是两回事。**
 - 初始化创建固定的 256 个目录，已有目录保持原样；FD 按需打开。桶目录长期保留，空了也不删除重建；目录内没有额外锁文件。
 - 只有真正发生 l2s 转换的对象移入桶，移动原 inode、不复制数据。普通宿主文件留在原位置；不同设备之间无法移动时保留真实 `EXDEV`。
@@ -48,13 +48,13 @@ flowchart LR
 
 承载对象在所属桶的映射表里只有一个槽：`object[16]` + `links`，键是该对象的真实 dev/ino。桶由真实身份推导，表里没有根归属、桶号或逐名字记录；`links` 归零即清除该槽。
 
-模拟名字直接指向固定承载路径，appfs 将它呈现为原对象：类型、dev/ino、open/getdents/readlink 和 FD 语义不泄露内部软链接。原对象本身若是用户软链接，readlink 仍返回其原内容。
+模拟名字直接指向固定承载路径，decorfs 将它呈现为原对象：类型、dev/ino、open/getdents/readlink 和 FD 语义不泄露内部软链接。原对象本身若是用户软链接，readlink 仍返回其原内容。
 
 guest nlink = `真实 nlink - 1 个承载目录项 + link_count`。原生与模拟硬链接可以混用。名字和父目录 rename 不改变对象 ID；覆盖其他对象、删除最后模拟名字的规则见[生命周期](lifecycle.md)。
 
 App、Supervisor 不增加管理接口；容器启停、删除和 Supervisor 更替均不清除共享承载对象或计数。
 
-PRoot 的[原 inode 移动与名字呈现](https://github.com/termux/proot/blob/a179d3e8a4e045aaa1fb8cc3284f23509d96d353/src/extension/link2symlink/link2symlink.c)用于语义参考；appfs 使用 Go 实现与共享 DB，不增加 ptrace 或私有文件 RPC。
+PRoot 的[原 inode 移动与名字呈现](https://github.com/termux/proot/blob/a179d3e8a4e045aaa1fb8cc3284f23509d96d353/src/extension/link2symlink/link2symlink.c)用于语义参考；decorfs 使用 Go 实现与共享 DB，不增加 ptrace 或私有文件 RPC。
 
 ## 名称屏障与恢复
 

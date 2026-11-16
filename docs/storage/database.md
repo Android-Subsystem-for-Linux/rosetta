@@ -1,8 +1,8 @@
-# 两个数据库与 appfs 映射各自保存什么
+# 两个数据库与 decorfs 映射各自保存什么
 
 [文档目录](../README.md) · [文件系统](filesystem/architecture.md) · [安全模型](../architecture/security.md) · [术语表](../guide/glossary.md)
 
-Rosetta 把进程管理与翻译缓存放在两个数据库中，都位于 `<app.dataDir>/databases/`，由各自的语言运行时管理。文件属性不在数据库里：appfs 用 `<app.dataDir>/files/appfs/` 下的一页协调文件与每桶一个映射文件保存它，见[属性存储](metadata/storage.md)。容器删除不会清空共享文件属性或翻译缓存。
+Rosetta 把进程管理与翻译缓存放在两个数据库中，都位于 `<app.dataDir>/databases/`，由各自的语言运行时管理。文件属性不在数据库里：decorfs 用 `<app.dataDir>/filesystem/` 下的一页协调文件与每桶一个映射文件保存它，见[属性存储](metadata/storage.md)。容器删除不会清空共享文件属性或翻译缓存。
 
 ```mermaid
 flowchart LR
@@ -19,7 +19,7 @@ flowchart LR
 | `supervisor.db` | containers、workers、sentries、executors、supervisor_state | Room 定义管理表并生成 DAO；只有 Supervisor 负责业务写入 |
 | `cache.db` | 完整翻译包、复用索引与共享用量 | [cache.sql](../../shim/src/runtime/cache/cache.sql) 定义，Rust 执行 |
 
-DAO 是数据库访问对象。Room 是 Kotlin 的 SQLite 映射库；它不管理翻译缓存，也不管理 appfs 的映射文件。这里区分的是业务所有权，各进程仍共用 Android UID，不具备数据库之间的内核权限隔离。
+DAO 是数据库访问对象。Room 是 Kotlin 的 SQLite 映射库；它不管理翻译缓存，也不管理 decorfs 的映射文件。这里区分的是业务所有权，各进程仍共用 Android UID，不具备数据库之间的内核权限隔离。
 
 ## 事务与生命周期
 
@@ -38,7 +38,7 @@ Worker 的公共启动记录和容器关系在同一短事务中提交。事务�
 |---|---|
 | 删除容器 | 清理它的管理记录，按依赖顺序回收 Worker 关系 |
 | 删除文件名字 | 属性仍跟随真实 inode；原 FD、映射或其他硬链接可能继续使用它 |
-| 确认新 inode 创建 | appfs 重置同一 dev/ino 的旧属性，见[inode 生命周期](metadata/overview.md#inode-生命周期) |
+| 确认新 inode 创建 | decorfs 重置同一 dev/ino 的旧属性，见[inode 生命周期](metadata/overview.md#inode-生命周期) |
 | executor 退出 | 未发布缓存事务回滚，完整包保留供其他实例复用 |
 | 版本升级 | 从空数据部署，不提供表迁移；备份与设备迁移排除整个数据库域 |
 
@@ -72,6 +72,6 @@ Rust 根据 Kotlin 提供的 `dataDir` 拼接路径，后台线程负责连接�
 
 各库使用 WAL（先写日志）和 NORMAL 同步策略。它们没有跨数据库事务；文件恢复的进程崩溃与掉电边界见[同步与范围](filesystem/recovery.md#同步与范围)。管理库的 busy timeout 为 5 秒，即等待数据库写锁的上限。
 
-appfs 不再有数据库连接：同一 dataDir 的多个 Sentry 共享 `files/appfs/state` 与各桶的 `m` 映射，换代与可见性见[并发一致性](metadata/concurrency.md)。同一 dataDir 只由同一次构建的 Sentry 进程共享。
+decorfs 不再有数据库连接：同一 dataDir 的多个 Sentry 共享 `filesystem/state` 与各桶的 `m` 映射，换代与可见性见[并发一致性](metadata/concurrency.md)。同一 dataDir 只由同一次构建的 Sentry 进程共享。
 
 每个数据库只由一套引擎打开，连接池互不共享。虚拟属性布局见[文件属性存储](metadata/storage.md)，名字与恢复的协调见[恢复协议](filesystem/recovery.md)。

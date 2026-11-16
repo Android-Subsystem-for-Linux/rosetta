@@ -7,7 +7,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/appfs"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/fspath"
@@ -24,12 +24,12 @@ import (
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
 )
 
-// MountOptionsForSpec converts OCI root and bind sources into appfs inputs.
-func MountOptionsForSpec(spec *specs.Spec) ([]appfs.MountOptions, error) {
+// MountOptionsForSpec converts OCI root and bind sources into decorfs inputs.
+func MountOptionsForSpec(spec *specs.Spec) ([]decorfs.MountOptions, error) {
 	if spec == nil || spec.Root == nil || !path.IsAbs(spec.Root.Path) {
 		return nil, fmt.Errorf("boot: OCI root path must be absolute")
 	}
-	result := []appfs.MountOptions{{
+	result := []decorfs.MountOptions{{
 		Source: spec.Root.Path, ReadOnly: spec.Root.Readonly, RequireDirectory: true,
 		HostUDS:  spec.Annotations["dev.gvisor.flag.host-uds"],
 		HostFIFO: spec.Annotations["dev.gvisor.flag.host-fifo"],
@@ -41,7 +41,7 @@ func MountOptionsForSpec(spec *specs.Spec) ([]appfs.MountOptions, error) {
 		if !path.IsAbs(mount.Source) {
 			return nil, fmt.Errorf("boot: bind source must be absolute: %q", mount.Source)
 		}
-		result = append(result, appfs.MountOptions{
+		result = append(result, decorfs.MountOptions{
 			Source: mount.Source, ReadOnly: readOnly(mount.Options),
 			HostUDS:  spec.Annotations["dev.gvisor.flag.host-uds"],
 			HostFIFO: spec.Annotations["dev.gvisor.flag.host-fifo"],
@@ -108,7 +108,7 @@ func mountData(mount specs.Mount) string {
 	return strings.Join(options, ",")
 }
 
-func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *appfs.PreparedMount) error {
+func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *decorfs.PreparedMount) error {
 	if err := r.ensureMountTarget(mns, mount.Destination); err != nil {
 		return fmt.Errorf("boot: 准备挂载点 %q: %w", mount.Destination, err)
 	}
@@ -125,7 +125,7 @@ func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *a
 		if mount.Source == "" {
 			return fmt.Errorf("boot: bind 挂载缺源路径")
 		}
-		name = appfs.Name
+		name = decorfs.Name
 		options.GetFilesystemOptions = vfs.GetFilesystemOptions{
 			InternalMount: true, InternalData: source,
 		}
@@ -170,9 +170,9 @@ func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *a
 	return nil
 }
 
-func (r *Runtime) prepareMounts() ([]*appfs.PreparedMount, error) {
-	if r.appfs == nil {
-		return nil, fmt.Errorf("boot: appfs 未初始化")
+func (r *Runtime) prepareMounts() ([]*decorfs.PreparedMount, error) {
+	if r.decorfs == nil {
+		return nil, fmt.Errorf("boot: decorfs 未初始化")
 	}
 	needed := 1
 	for _, mount := range r.Spec.Mounts {
@@ -181,11 +181,11 @@ func (r *Runtime) prepareMounts() ([]*appfs.PreparedMount, error) {
 		}
 	}
 	if len(r.mountOptions) != needed {
-		return nil, fmt.Errorf("boot: appfs 挂载源数量不符: got=%d want=%d", len(r.mountOptions), needed)
+		return nil, fmt.Errorf("boot: decorfs 挂载源数量不符: got=%d want=%d", len(r.mountOptions), needed)
 	}
-	result := make([]*appfs.PreparedMount, 0, needed)
+	result := make([]*decorfs.PreparedMount, 0, needed)
 	for _, options := range r.mountOptions {
-		prepared, err := r.appfs.PrepareMount(options)
+		prepared, err := r.decorfs.PrepareMount(options)
 		if err != nil {
 			for _, held := range result {
 				held.Close()
@@ -197,7 +197,7 @@ func (r *Runtime) prepareMounts() ([]*appfs.PreparedMount, error) {
 	return result, nil
 }
 
-func closePreparedMounts(sources []*appfs.PreparedMount) {
+func closePreparedMounts(sources []*decorfs.PreparedMount) {
 	for _, source := range sources {
 		source.Close()
 	}
@@ -236,7 +236,7 @@ func (r *Runtime) mountRoot(id string) (*vfs.MountNamespace, error) {
 		}
 	}
 	for _, mount := range r.Spec.Mounts {
-		var source *appfs.PreparedMount
+		var source *decorfs.PreparedMount
 		if mount.Type == "bind" {
 			source = sources[bindIndex]
 			bindIndex++

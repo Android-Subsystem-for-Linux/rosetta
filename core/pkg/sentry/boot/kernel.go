@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 
 	"github.com/LukeXeon/rosetta/core/assets"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/appfs"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/cpuid"
@@ -75,8 +75,8 @@ type Runtime struct {
 	rootMount    *vfs.MountNamespace
 	fdTable      *kernel.FDTable
 	limits       *limits.LimitSet
-	mountOptions []appfs.MountOptions
-	appfs        *appfs.FilesystemType
+	mountOptions []decorfs.MountOptions
+	decorfs      *decorfs.FilesystemType
 	resources    assets.Resources
 	initTG       *kernel.ThreadGroup
 }
@@ -160,7 +160,7 @@ func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
 }
 
 // New 只装配内核对象；Stage 与 Start 使用同一 Runtime 完成 OCI 生命周期。
-func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, mountOptions []appfs.MountOptions) (result *Runtime, resultErr error) {
+func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, mountOptions []decorfs.MountOptions) (result *Runtime, resultErr error) {
 	defer func() {
 		if resultErr != nil && memory != nil {
 			memory.Destroy()
@@ -224,16 +224,16 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	}); err != nil {
 		return nil, fmt.Errorf("boot: Kernel.Init: %w", err)
 	}
-	appfsType, err := appfs.NewFilesystemType(dataDir, resources)
+	decorfsType, err := decorfs.NewFilesystemType(dataDir, resources)
 	if err != nil {
-		return nil, fmt.Errorf("boot: 创建 appfs: %w", err)
+		return nil, fmt.Errorf("boot: 创建 decorfs: %w", err)
 	}
 	defer func() {
 		if resultErr != nil {
-			appfsType.Release(k.SupervisorContext())
+			decorfsType.Release(k.SupervisorContext())
 		}
 	}()
-	formats, err := registerFilesystems(k, taskCreds, appfsType)
+	formats, err := registerFilesystems(k, taskCreds, decorfsType)
 	if err != nil {
 		// Kernel.Release 要求所有断开挂载均已建立；部分装配状态
 		// 不能安全调用它。角色引导失败时宿主进程监督者负责退出。
@@ -244,7 +244,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	}
 	r := &Runtime{
 		Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: rootCreds, TaskCreds: taskCreds,
-		UserNS: userNS, resources: resources, appfs: appfsType, mountOptions: mountOptions,
+		UserNS: userNS, resources: resources, decorfs: decorfsType, mountOptions: mountOptions,
 	}
 	for _, mount := range spec.Mounts {
 		if mount.Type == "cgroup" {

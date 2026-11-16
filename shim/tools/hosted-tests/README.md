@@ -1,6 +1,6 @@
 # 普通 A64 程序的 Hosted 设备诊断
 
-本工具把**Go Sentry/appfs**与新的 Rust `Executor` 接起来，走现有 rootfs、VFS、普通文件、`execve`/ELF 装载和完整 gVisor task 路径。输入是调用者准备好的 rootfs 与命令；更换程序、参数和目录不修改框架，也不给 Rust 传 guest 代码或程序专用参数。
+本工具把**Go Sentry/decorfs**与新的 Rust `Executor` 接起来，走现有 rootfs、VFS、普通文件、`execve`/ELF 装载和完整 gVisor task 路径。输入是调用者准备好的 rootfs 与命令；更换程序、参数和目录不修改框架，也不给 Rust 传 guest 代码或程序专用参数。
 
 ```bash
 bash shim/tools/hosted-tests.sh SERIAL \
@@ -14,7 +14,7 @@ bash shim/tools/hosted-tests.sh SERIAL \
 
 rootfs 先打成标准 tar 归档，再传输并在设备解包，保留原符号链接及文件权限；不会把链接替换成普通文件。报告保留输入归档的 SHA-256，运行结束删除归档和驱动二进制副本。打包、传输和解包的 stdout/stderr 分别进入 `rootfs-pack.log`、`rootfs-push.log`、`rootfs-unpack.log`，传输阶段失败时也可直接查看。
 
-Go 主进程直接调用现有 `roles/sentry.Boot/Start/WaitDone/Stop`，内部使用 `host.New`、`systrap.NewHosted`、标准 `MapFile`/Context 和 `Kernel.CreateProcess`。appfs 在同一 Sentry 进程内固定 rootfs 与 bind 源并直接完成 VFS 挂载，不再创建 Gofer 子进程或 LISAFS 连接。每次请求地址空间时才创建独立 Rust peer，不预拉进程。测试进程间仅保留既定 Executor Bootstrap/三 FD、Ready、Create/Start 的适配；共享 syscall、queue、Context、D-Bus 和终止 pipe 保持原样。Detach 等待原 Rust child 的实际进程死亡。
+Go 主进程直接调用现有 `roles/sentry.Boot/Start/WaitDone/Stop`，内部使用 `host.New`、`systrap.NewHosted`、标准 `MapFile`/Context 和 `Kernel.CreateProcess`。decorfs 在同一 Sentry 进程内固定 rootfs 与 bind 源并直接完成 VFS 挂载，不再创建 Gofer 子进程或 LISAFS 连接。每次请求地址空间时才创建独立 Rust peer，不预拉进程。测试进程间仅保留既定 Executor Bootstrap/三 FD、Ready、Create/Start 的适配；共享 syscall、queue、Context、D-Bus 和终止 pipe 保持原样。Detach 等待原 Rust child 的实际进程死亡。
 
 单独构建 Go 驱动：
 

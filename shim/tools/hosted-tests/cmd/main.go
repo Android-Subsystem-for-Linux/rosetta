@@ -41,7 +41,7 @@ func main() {
 	flag.StringVar(&o.stdout, "stdout", "-", "guest stdout file or -")
 	flag.StringVar(&o.stderr, "stderr", "-", "guest stderr file or -")
 	flag.DurationVar(&o.timeout, "timeout", 60*time.Second, "child cancellation and guest-wait deadline; not a baseline timeout")
-	profile := flag.String("cpuprofile", "", "write a Go CPU profile of Sentry and appfs to this host path")
+	profile := flag.String("cpuprofile", "", "write a Go CPU profile of Sentry and decorfs to this host path")
 	flag.Var(&o.environment, "env", "additional guest NAME=VALUE; repeatable")
 	flag.StringVar(&o.checkpoint, "checkpoint", "", "checkpoint the container into this device directory after -checkpoint-after")
 	flag.DurationVar(&o.checkpointAfter, "checkpoint-after", time.Second, "delay between Start and checkpoint")
@@ -54,7 +54,7 @@ func main() {
 			panic(err)
 		}
 		// Go mobile package init may have redirected the original descriptors to
-		// logcat; restore diagnostics before Sentry/appfs or Rust child startup.
+		// logcat; restore diagnostics before Sentry/decorfs or Rust child startup.
 		for _, fd := range []int{1, 2} {
 			if err := unix.Dup3(int(file.Fd()), fd, 0); err != nil {
 				panic(err)

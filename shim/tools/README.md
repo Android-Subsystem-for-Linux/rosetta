@@ -7,7 +7,7 @@
 | `source shim/tools/android-toolchain.sh`、`import android_toolchain` | Android SDK/NDK 定位的唯一实现：`ANDROID_SDK_ROOT`/`ANDROID_HOME`、`local.properties` 的 `sdk.dir`、macOS 默认位置依次生效，NDK 版本只取自 `gradle.properties`；仓库脚本不各自复制解析逻辑 |
 | `./gradlew :shim:check --warning-mode fail` | 宿主 `cargo test` 与 ABI 一致性检查；根 `qualityCheck` 另含 Android Clippy |
 | `bash shim/tools/device-tests.sh SERIAL REPORT MASK [--release \| --binary PATH] [--no-emission] [--env NAME=VALUE] [TEST_ARGS...]` | 构建库测试或复用指定的冻结二进制，在真机执行并取回发射物，用 `inspect-emission.py` 检查全部实际发射字节，完全相同的机器码复用解码结果，原始发射文件全部保留；测试参数原样传给测试二进制。报告保留原始发射物 `emission.tar.gz` 与检查结论 `emission-inspection.json`，反汇编在临时目录展开、检查后删除。`--no-emission` 只跳过文件捕获与反汇编，仍执行全部测试及产物结构断言，用于完整 correctness 回归 |
-| `bash shim/tools/hosted-tests.sh SERIAL REPORT ROOTFS [MASK] [--remote-dir PATH] [--timeout DURATION] [--env NAME=VALUE ...] -- PROG ARGS` | Go Sentry/appfs 与 shim Executor 运行调用方提供的普通 rootfs 程序，见 [hosted-tests](hosted-tests/README.md)。`--remote-dir` 复用指定的 `/data/local/tmp/rosetta-shim-hosted.*` 目录并保留其中 dataDir，供跨进程暖缓存验证；调用方负责最终回收 |
+| `bash shim/tools/hosted-tests.sh SERIAL REPORT ROOTFS [MASK] [--remote-dir PATH] [--timeout DURATION] [--env NAME=VALUE ...] -- PROG ARGS` | Go Sentry/decorfs 与 shim Executor 运行调用方提供的普通 rootfs 程序，见 [hosted-tests](hosted-tests/README.md)。`--remote-dir` 复用指定的 `/data/local/tmp/rosetta-shim-hosted.*` 目录并保留其中 dataDir，供跨进程暖缓存验证；调用方负责最终回收 |
 | `bash shim/tools/queue-tests.sh`、`syscall-tests.sh`、`control-tests.sh` | 与未修改的 Go contextQueue、syscall 线程、控制驱动真实互通，见 [queue-tests](queue-tests/README.md)、[syscall-tests](syscall-tests/README.md) |
 | `python3 shim/tools/abi/generate.py [--check]` | 从 Go systrap 声明重新生成 `runtime::abi` 共享布局 |
 

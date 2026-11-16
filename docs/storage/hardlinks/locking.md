@@ -62,4 +62,4 @@ flowchart LR
 
 ## 与宿主目录项的关系
 
-桶锁保护的是 appfs 的共享状态与名字变更，不是宿主目录本身。宿主绕过 appfs 的删除重建仍有既有 inode 复用限制，见[inode 生命周期](../metadata/overview.md#inode-生命周期)。
+桶锁保护的是 decorfs 的共享状态与名字变更，不是宿主目录本身。宿主绕过 decorfs 的删除重建仍有既有 inode 复用限制，见[inode 生命周期](../metadata/overview.md#inode-生命周期)。

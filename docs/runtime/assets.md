@@ -14,7 +14,7 @@ flowchart TB
     Files["单一资源源目录"] --> Mobile
     Files --> Embed
     Runtime["Runtime 资源装载"] -->|"Resources.Open / ReadFile"| Manager
-    Schema["appfs schema"] -->|"Resources.ReadFile"| Manager
+    Schema["decorfs schema"] -->|"Resources.ReadFile"| Manager
     Other["其他资源消费者"] -->|"同一抽象"| Manager
 ```
 
@@ -78,7 +78,7 @@ flowchart TB
     Attach --> Guest["允许guest启动"]
 ```
 
-复用上游 kernfs 合成挂载点能力，不改 sysfs/systrap 协议或 appfs 接口。未声明/sys 时补 guest sysfs；声明为其他文件系统时明确报错。资源节点不在共享宿主 rootfs 创建，不全局切换 appfs 缓存策略。
+复用上游 kernfs 合成挂载点能力，不改 sysfs/systrap 协议或 decorfs 接口。未声明/sys 时补 guest sysfs；声明为其他文件系统时明确报错。资源节点不在共享宿主 rootfs 创建，不全局切换 decorfs 缓存策略。
 
 ```mermaid
 sequenceDiagram
@@ -97,6 +97,6 @@ sequenceDiagram
 
 失败时不发布半成品、不改用宿主资源副本。OCI 不能覆盖资源子树；普通/proc、/sys 等挂载准备遵循原行为，xta64 节点在本容器 sysfs 构造阶段完成。
 
-/var/cache/x64loader 是普通 rootfs 路径，不挂专用 tmpfs，不自动 mkdir 或设置权限，不绕过只读限制。默认真实数据由 appfs 访问，持久性服从底层 rootfs；用户声明的普通 OCI 挂载仍生效。该目录不成为 assets 来源。
+/var/cache/x64loader 是普通 rootfs 路径，不挂专用 tmpfs，不自动 mkdir 或设置权限，不绕过只读限制。默认真实数据由 decorfs 访问，持久性服从底层 rootfs；用户声明的普通 OCI 挂载仍生效。该目录不成为 assets 来源。
 
 产品 assets API 与 standalone embed 分别验证；embed 成绩不替代 APK 环境。检查原树/只读/退出回收、只读 rootfs、冲突和加载失败，以及无直接后端调用/宿主载荷复制。资源供给验证与 [x64 程序验证](../development/x64-validation.md)分别记分；x64 实验同样不得复制 assets 到宿主。

@@ -19,7 +19,7 @@ flowchart LR
     User["你提供的 Linux 程序和文件"] --> Start["App 或 Mac 命令行启动容器"]
     Start --> Kernel["Sentry：处理 Linux 系统调用"]
     Kernel <--> Exec["shim：翻译并执行程序指令"]
-    Kernel --> Files["appfs：访问 Android 上的文件"]
+    Kernel --> Files["decorfs：访问 Android 上的文件"]
 ```
 
 容器里的程序称为 **guest**，承载它的 Android 环境称为 **host（宿主）**。Sentry 是 gVisor 提供的用户态 Linux 内核；shim 是本项目的动态二进制翻译器（DBT）。x86_64 程序的装载和库调用由 Box64 的兼容层协助，指令由 shim 执行。

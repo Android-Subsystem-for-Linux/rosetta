@@ -27,7 +27,7 @@ func TestRuntimeResourceMounts(t *testing.T) {
 	for _, readonly := range []bool{false, true} {
 		t.Run(fmt.Sprintf("readonly-root=%t", readonly), func(t *testing.T) {
 			var hostCache string
-			bootProbePlatform{}.stageAppFSRoot(t, readonly, func(runtime *Runtime, hostRoot string) {
+			bootProbePlatform{}.stageDecorFSRoot(t, readonly, func(runtime *Runtime, hostRoot string) {
 				ctx := runtime.Kernel.SupervisorContext()
 				fs := runtime.Kernel.VFS()
 				root := runtime.rootMount.Root(ctx)

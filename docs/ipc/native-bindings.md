@@ -23,12 +23,12 @@ flowchart TB
 | 参数 | Go 类型 / Kotlin 类型 | 含义 |
 |---|---|---|
 | containerID | string / String | 容器生命周期身份；不作为文件属性的分区键 |
-| dataDir | string / String | Role 从 Context 取得的 App 数据目录；appfs 自行定位 l2s 目录与共享 DB |
+| dataDir | string / String | Role 从 Context 取得的 App 数据目录；decorfs 自行定位 l2s 目录与共享 DB |
 | specJSON | string / String | 原始 OCI 配置；保留 JSON |
 | session | proxy.SentryHostProxy / 生成接口 | 本容器宿主回调对象 |
 | 返回结果 | *sentry.Sentry，error / 生成对象，异常 | 已创建的 Go 角色对象 |
 
-一次调用传入以上参数，不包一层 JSON 或 PB。OCI root/bind 由 Sentry 在 `boot.New` 和 `Runtime.Stage` 内转换为 appfs `MountOptions`、`PreparedMount` 并固定宿主引用；没有 GoferBoot、attachMounts、mount socketpair 或跨语言挂载 FD 批次。目录契约见[文件系统架构](../storage/filesystem/architecture.md)。
+一次调用传入以上参数，不包一层 JSON 或 PB。OCI root/bind 由 Sentry 在 `boot.New` 和 `Runtime.Stage` 内转换为 decorfs `MountOptions`、`PreparedMount` 并固定宿主引用；没有 GoferBoot、attachMounts、mount socketpair 或跨语言挂载 FD 批次。目录契约见[文件系统架构](../storage/filesystem/architecture.md)。
 
 ### Sentry.State
 
@@ -87,4 +87,4 @@ App 和 Android 测试通过 `OciSpec` 与 kotlinx.serialization 构造各自使
 
 不把第三方 gVisor 的 OCI、日志或内部实现 JSON 纳入批量替换；不因检索到 serde_json 依赖而修改 Rust。
 
-rootfs 是调用方事先准备的[执行输入](../runtime/rootfs.md)。appfs 只接受通用 OCI 挂载输入；绑定层不安装程序、不读取 App 示例资源，也不提供 rootfs 内容准备接口。
+rootfs 是调用方事先准备的[执行输入](../runtime/rootfs.md)。decorfs 只接受通用 OCI 挂载输入；绑定层不安装程序、不读取 App 示例资源，也不提供 rootfs 内容准备接口。

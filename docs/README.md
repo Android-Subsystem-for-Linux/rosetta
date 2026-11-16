@@ -48,7 +48,7 @@ flowchart TB
 | 主题 | 文档 |
 |---|---|
 | 数据归属 | [三个数据库](storage/database.md) |
-| appfs 文件系统 | [使用与能力](storage/filesystem/architecture.md) · [原生实现](storage/filesystem/implementation.md) · [中断后的恢复](storage/filesystem/recovery.md) |
+| decorfs 文件系统 | [使用与能力](storage/filesystem/architecture.md) · [原生实现](storage/filesystem/implementation.md) · [中断后的恢复](storage/filesystem/recovery.md) |
 | 文件属性 | [所有权与权限](storage/metadata/overview.md) · [表结构](storage/metadata/storage.md) · [共享属性一致性](storage/metadata/concurrency.md) · [临时权限调整](storage/metadata/dac.md) |
 | 硬链接模拟 | [link2symlink 原理](storage/hardlinks/architecture.md) · [加锁规则](storage/hardlinks/locking.md) · [生命周期](storage/hardlinks/lifecycle.md) |
 

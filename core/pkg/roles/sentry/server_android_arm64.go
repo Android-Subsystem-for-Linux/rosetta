@@ -20,7 +20,7 @@ import (
 	hostedhost "github.com/LukeXeon/rosetta/core/pkg/hosted/host"
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/proxy"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/boot"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/appfs"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
@@ -41,7 +41,7 @@ type Sentry struct {
 	containerID string
 	session     proxy.SentryHostProxy
 	spec        specs.Spec
-	sources     []appfs.MountOptions
+	sources     []decorfs.MountOptions
 	host        *hostedhost.Host
 	platform    *systrap.Systrap
 
@@ -103,7 +103,7 @@ func detachStdio(stdio *[3]int) error {
 	return nil
 }
 
-func sources(spec *specs.Spec) ([]appfs.MountOptions, error) {
+func sources(spec *specs.Spec) ([]decorfs.MountOptions, error) {
 	return boot.MountOptionsForSpec(spec)
 }
 
@@ -150,7 +150,7 @@ func (s *Sentry) SwapHost(session proxy.SentryHostProxy) error {
 	return nil
 }
 
-// Start 启动容器 init:appfs 挂载 + 内核引导 + stdio 落位。
+// Start 启动容器 init:decorfs 挂载 + 内核引导 + stdio 落位。
 func (s *Sentry) Start(stdinFD, stdoutFD, stderrFD int64) error {
 	return s.launch([3]int{int(stdinFD), int(stdoutFD), int(stderrFD)}, func(hosted *systrap.Systrap, memory *pgalloc.MemoryFile, stdio [3]int) (*boot.Runtime, error) {
 		runtime, err := boot.New(hosted, &s.spec, 0, memory, s.resources, s.dataDir, s.sources)
@@ -249,7 +249,7 @@ func (s *Sentry) launch(stdio [3]int, build func(*systrap.Systrap, *pgalloc.Memo
 	s.runtime, s.status = runtime, hostedpb.ContainerStatus_CONTAINER_CREATED
 	s.mu.Unlock()
 	if _, err := runtime.Start(); err != nil {
-		// Stage 已发布的 runtime 不能永远挂在 created。appfs 连接
+		// Stage 已发布的 runtime 不能永远挂在 created。decorfs 连接
 		// 和地址空间在当前 sentry 生命周期内清理,由宿主观察终态。
 		s.mu.Lock()
 		s.status, s.exitCode = hostedpb.ContainerStatus_CONTAINER_STOPPED, -1

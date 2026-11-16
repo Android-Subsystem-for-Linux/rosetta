@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the existing Go Sentry/appfs with a test-only process/FD host adapter."""
+"""Build the existing Go Sentry/decorfs with a test-only process/FD host adapter."""
 
 import argparse
 import hashlib

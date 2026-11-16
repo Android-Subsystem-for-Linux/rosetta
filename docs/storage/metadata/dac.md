@@ -10,7 +10,7 @@
 
 这些是真实 chmod，不是修改虚拟权限记录。多个 PRoot 实例也可能共享 rootfs；这种共享不提供额外的崩溃恢复保证。
 
-## appfs 的操作范围
+## decorfs 的操作范围
 
 ```mermaid
 flowchart TB
@@ -26,7 +26,7 @@ flowchart TB
 
 | 条件 | 规则 |
 |---|---|
-| 权限判断 | guest 授权在原 gVisor；appfs 不因收到请求而跳过 guest 权限逻辑 |
+| 权限判断 | guest 授权在原 gVisor；decorfs 不因收到请求而跳过 guest 权限逻辑 |
 | 正常路径 | 不额外 chmod；只在真实权限失败、且确有缺失 owner 位时进入适配 |
 | 对象固定 | 用持有的原 FD 与已有 FD-relative/proc-fd 方式操作同一 inode，不能恢复到被替换的路径 |
 | 增补位 | 普通文件只补此次需要的 owner r/w；目录补必要 r/w/x；不为普通文件自动加执行位，不永久改为 0600/0700 |
@@ -37,11 +37,11 @@ flowchart TB
 
 临时适配与显式 chmod、l2s 名称操作按[真实 inode 的桶](../hardlinks/locking.md)协调；SH 权限失败时先释放，再按排序后的完整集合取得 EX 并复核。单次权限调整先登记日志，恢复权限后再删除日志；嵌套的父目录调整可能在外层临时权限仍有效时登记内层日志。相关读者由名称屏障和桶锁阻挡，SQLite 等待受 busy timeout 限制。恢复失败须报告并保留操作记录，由后续访问恢复，不能伪造成功或建立后台修复服务。
 
-这里适配的是已经通过 guest 授权、但因 Android 身份与 guest 所有权不同而被宿主 owner 位阻挡的请求；不能把任意 EACCES 当作放权理由。OpenCreate/新建目录必须实际应用内核计算的 mode，避免 Sentry 的进程 umask 再次改变结果；必要调整在同一次 appfs 操作中完成，不留永久基础 mode。
+这里适配的是已经通过 guest 授权、但因 Android 身份与 guest 所有权不同而被宿主 owner 位阻挡的请求；不能把任意 EACCES 当作放权理由。OpenCreate/新建目录必须实际应用内核计算的 mode，避免 Sentry 的进程 umask 再次改变结果；必要调整在同一次 decorfs 操作中完成，不留永久基础 mode。
 
 ## 必须接受的效果
 
-临时 chmod 会产生真实 ctime 变化；宿主绕过 appfs 访问时可以观察到临时 mode；进程在恢复前被 SIGKILL 可能暂时留下增补位。[操作记录](../filesystem/recovery.md)使后续访问先恢复再返回；无可用名字的 inode 等待原 FD 导入或下一次访问。ctime 仍采用真实宿主值，没有启动全树扫描。
+临时 chmod 会产生真实 ctime 变化；宿主绕过 decorfs 访问时可以观察到临时 mode；进程在恢复前被 SIGKILL 可能暂时留下增补位。[操作记录](../filesystem/recovery.md)使后续访问先恢复再返回；无可用名字的 inode 等待原 FD 导入或下一次访问。ctime 仍采用真实宿主值，没有启动全树扫描。
 
 真实宿主 ACL 的 owner/mask 联动由宿主 chmod 处理。只补所需 owner 位，不为适配另外建立 ACL 快照或重写 named/default ACL。共享 rootfs 上的正常 chmod 是共享的真实变更，可见时机仍受原缓存契约约束。
 

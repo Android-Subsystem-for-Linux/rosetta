@@ -24,7 +24,7 @@ object RootfsManager {
     /**
      * 写入控制台示例的 busybox、applet 链接与基础目录;已存在的文件保留调用方提供的内容。
      *
-     * appfs 直接以宿主 mode 作为 guest mode,busybox 需要 0755 才能被 guest 非属主用户执行;
+     * decorfs 直接以宿主 mode 作为 guest mode,busybox 需要 0755 才能被 guest 非属主用户执行;
      * 文件位于 App 私有目录内,内容是 APK 自带的公开程序。
      */
     @SuppressLint("SetWorldReadable")

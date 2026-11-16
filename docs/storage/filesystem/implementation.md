@@ -1,8 +1,8 @@
-# appfs 的原生 VFS 实现
+# decorfs 的原生 VFS 实现
 
 [使用与能力](architecture.md) · [共享属性](../metadata/concurrency.md) · [恢复协议](recovery.md) · [性能](../../results/filesystem.md)
 
-**appfs 只有一条文件实现路径：Sentry VFS 直接调用宿主 FD 操作，并按需要合成虚拟属性。** `hostState` 管理 Kernel 内共享的存储与协调资源，`hostFile` 拥有固定真实 inode 的控制 FD；它们是 appfs 的内部状态和文件引用，不是另一套 VFS 或可替换文件服务。
+**decorfs 只有一条文件实现路径：Sentry VFS 直接调用宿主 FD 操作，并按需要合成虚拟属性。** `hostState` 管理 Kernel 内共享的存储与协调资源，`hostFile` 拥有固定真实 inode 的控制 FD；它们是 decorfs 的内部状态和文件引用，不是另一套 VFS 或可替换文件服务。
 
 ## 对象、职责与生命周期
 
@@ -53,13 +53,13 @@ flowchart TB
 
 ## 实现位置与取舍
 
-| 机制 | 固定版本 Gofer 的适用范围 | appfs 的选择 |
+| 机制 | 固定版本 Gofer 的适用范围 | decorfs 的选择 |
 |---|---|---|
 | inode 实现分派 | 同时支持 LISAFS 和 directfs | 只有宿主 inode 与合成节点，使用具体类型，不维护后端分派 |
 | 缓存模式 | 支持独占、写穿和共享来源 | 来源可被其他 Sentry 修改，固定采用共享重验证语义，移除不可达的模式与状态 |
 | 数据句柄与 mmap | 共享读写句柄；权限变化后可能拆分，保留映射回退 | 保留这些真实约束与生命周期，直接消费宿主 FD |
 | 追加与目录读取 | 追加由本地 inode 锁协调；目录枚举重置并复用读 FD | 使用相同机制，不新增跨 Sentry 追加保证或额外追加 FD |
-| 稀疏属性与操作恢复 | 不承担 appfs 的共享映射与 l2s 存储 | 由 appfs 内部存储负责，不形成第二套 VFS；槽与记录都在桶租约内完成 |
+| 稀疏属性与操作恢复 | 不承担 decorfs 的共享映射与 l2s 存储 | 由 decorfs 内部存储负责，不形成第二套 VFS；槽与记录都在桶租约内完成 |
 
 | 文件 | 职责 |
 |---|---|

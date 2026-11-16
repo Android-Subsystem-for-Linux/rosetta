@@ -58,7 +58,7 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 | 映射 FD | 同数字 RO→RW、同 inode 不同权限、DBT 别名、失败的 mmap、`MAP_FIXED` 与部分 unmap、闲置淘汰后重新交付 |
 | DBT / systrap | 完整 GPR/Q/NZCV/FPCR/TLS 与故障 PC;ART/Go/信号共存;独占语义、W^X、I-cache、自修改代码、迁移、中断与回收;共享 ABI 与映射顺序保持上游 |
 | 宿主兼容 | statx/membarrier/零 flags I/O 回退在 API 26 与 36 的实际路径;TTY 保留真实错误 |
-| 宿主文件系统 | [完整 appfs 验收](#宿主文件系统验收)：原生 VFS、共享属性、真实权限、固定桶与 inode/FD 生命周期 |
+| 宿主文件系统 | [完整 decorfs 验收](#宿主文件系统验收)：原生 VFS、共享属性、真实权限、固定桶与 inode/FD 生命周期 |
 | 资源 | APK assets API 与同源 embed 分别验证;assets 原树只读挂在 `/sys/kernel/xta64`,没有宿主副本 |
 
 独立的原生测试不能代替真实的 AMS/OCI 链路。
@@ -98,4 +98,4 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 
 宿主属性定点测试显式配置操作所需的 guest capabilities；UID 0 不等于已经拥有 CAP_CHOWN。测试夹具授予必要能力，不借验证修改产品默认权限。
 
-appfs 原生 socket 测试在 App UID 的 run-as 调试环境及 App 数据目录执行；shell_data_file 的 SELinux 策略可能拒绝创建 sock_file，不能据此判断产品能力。原生调试域验证不替代真实 Worker/App 域测试；宿主 UDS 还须经原版 ELF 与 App 夹具验证。
+decorfs 原生 socket 测试在 App UID 的 run-as 调试环境及 App 数据目录执行；shell_data_file 的 SELinux 策略可能拒绝创建 sock_file，不能据此判断产品能力。原生调试域验证不替代真实 Worker/App 域测试；宿主 UDS 还须经原版 ELF 与 App 夹具验证。

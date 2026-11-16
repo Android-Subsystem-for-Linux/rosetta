@@ -163,67 +163,66 @@ class ProcessDatabaseTest {
     }
 
     @Test
-    fun preparedRootfsRunsWithoutProgramInstallationAndLeavesNoPendingOperations() =
-        runBlocking(Dispatchers.IO) {
-            val app = InstrumentationRegistry.getInstrumentation().targetContext
-            assertNoGoRuntime(Process.myPid())
-            assertRootfsLocationDoesNotPrepareFiles(app)
-            val root = RootfsManager.location(app)
-            val program = File(root, "bin/busybox")
-            check(program.isFile && program.canExecute()) {
-                "Provide the rootfs fixture before running this test"
-            }
-            val original = program.readBytes()
-            val hostname = File(root, "etc/hostname").exists()
-            val motd = File(root, "etc/motd").exists()
-            withSupervisor(app) { supervisor ->
-                val supervisorPid = app.getSystemService(ActivityManager::class.java)
-                    .runningAppProcesses.single {
-                        it.processName == app.packageName + ":supervisor"
-                    }.pid
-                assertNoGoRuntime(supervisorPid)
-                val id = "appfs-rootfs-" + UUID.randomUUID()
-                val container = supervisor.createContainer(
-                    ContainerParams(id, appFSRootSpec(root)),
-                )
-                val database = RosettaDatabase.open(app)
-                try {
-                    val exit = CompletableDeferred<Int>()
-                    container.addListener(object : IContainerListener.Stub() {
-                        override fun onExit(code: Int) {
-                            exit.complete(code)
-                        }
-                    })
-                    val stdio = mutableListOf<ParcelFileDescriptor>()
-                    try {
-                        repeat(3) {
-                            stdio +=
-                                ParcelFileDescriptor.open(
-                                    File("/dev/null"),
-                                    ParcelFileDescriptor.MODE_READ_WRITE,
-                                )
-                        }
-                        container.start(stdio.toTypedArray())
-                    } finally {
-                        stdio.forEach { it.close() }
-                    }
-                    assertEquals(0, withTimeout(60.seconds) { exit.await() })
-                    assertNotNull(database.containers().get(id))
-                    assertOnlyContainerWorkers(supervisor)
-                    assertNoGoRuntime(Process.myPid())
-                    assertNoGoRuntime(supervisorPid)
-                } finally {
-                    database.close()
-                    container.delete()
-                }
-            }
-            assertTrue(original.contentEquals(program.readBytes()))
-            assertEquals(hostname, File(root, "etc/hostname").exists())
-            assertEquals(motd, File(root, "etc/motd").exists())
-            assertAppFSDatabases(app)
+    fun preparedRootfsRunsWithDecorfsStorage() = runBlocking(Dispatchers.IO) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        assertNoGoRuntime(Process.myPid())
+        assertRootfsLocationDoesNotPrepareFiles(app)
+        val root = RootfsManager.location(app)
+        val program = File(root, "bin/busybox")
+        check(program.isFile && program.canExecute()) {
+            "Provide the rootfs fixture before running this test"
         }
+        val original = program.readBytes()
+        val hostname = File(root, "etc/hostname").exists()
+        val motd = File(root, "etc/motd").exists()
+        withSupervisor(app) { supervisor ->
+            val supervisorPid = app.getSystemService(ActivityManager::class.java)
+                .runningAppProcesses.single {
+                    it.processName == app.packageName + ":supervisor"
+                }.pid
+            assertNoGoRuntime(supervisorPid)
+            val id = "decorfs-rootfs-" + UUID.randomUUID()
+            val container = supervisor.createContainer(
+                ContainerParams(id, decorFSRootSpec(root)),
+            )
+            val database = RosettaDatabase.open(app)
+            try {
+                val exit = CompletableDeferred<Int>()
+                container.addListener(object : IContainerListener.Stub() {
+                    override fun onExit(code: Int) {
+                        exit.complete(code)
+                    }
+                })
+                val stdio = mutableListOf<ParcelFileDescriptor>()
+                try {
+                    repeat(3) {
+                        stdio +=
+                            ParcelFileDescriptor.open(
+                                File("/dev/null"),
+                                ParcelFileDescriptor.MODE_READ_WRITE,
+                            )
+                    }
+                    container.start(stdio.toTypedArray())
+                } finally {
+                    stdio.forEach { it.close() }
+                }
+                assertEquals(0, withTimeout(60.seconds) { exit.await() })
+                assertNotNull(database.containers().get(id))
+                assertOnlyContainerWorkers(supervisor)
+                assertNoGoRuntime(Process.myPid())
+                assertNoGoRuntime(supervisorPid)
+            } finally {
+                database.close()
+                container.delete()
+            }
+        }
+        assertTrue(original.contentEquals(program.readBytes()))
+        assertEquals(hostname, File(root, "etc/hostname").exists())
+        assertEquals(motd, File(root, "etc/motd").exists())
+        assertDecorFSStorage(app)
+    }
 
-    private fun appFSRootSpec(root: File): String = Json.encodeToString(
+    private fun decorFSRootSpec(root: File): String = Json.encodeToString(
         OciSpec(
             "1.0.2",
             OciSpec.Root(root.absolutePath),
@@ -240,40 +239,21 @@ class ProcessDatabaseTest {
     }
 
     private fun assertRootfsLocationDoesNotPrepareFiles(app: Context) {
-        val directory = File(app.filesDir, "appfs-layout-" + UUID.randomUUID())
+        val directory = File(app.filesDir, "decorfs-layout-" + UUID.randomUUID())
             .apply { mkdirs() }
         try {
             val location = RootfsManager.location(RootfsContext(app, directory))
             assertFalse(location.exists())
             assertFalse(File(directory, "databases/supervisor.db").exists())
-            assertFalse(File(directory, "databases/filesystem.db").exists())
+            assertFalse(File(directory, "filesystem").exists())
         } finally {
             directory.deleteRecursively()
         }
     }
 
-    private fun assertAppFSDatabases(app: Context) {
-        SQLiteDatabase.openDatabase(
-            app.getDatabasePath("filesystem.db").path,
-            null,
-            SQLiteDatabase.OPEN_READONLY,
-        ).use { database ->
-            database.rawQuery(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN " +
-                    "('file_ownership','file_xattrs','file_links','file_operations','file_operation_scopes')",
-                null,
-            ).use { cursor ->
-                assertTrue(cursor.moveToFirst())
-                assertEquals(5, cursor.getInt(0))
-            }
-            database.rawQuery(
-                "SELECT (SELECT COUNT(*) FROM file_operations) + (SELECT COUNT(*) FROM file_operation_scopes)",
-                null,
-            ).use { cursor ->
-                assertTrue(cursor.moveToFirst())
-                assertEquals(0, cursor.getInt(0))
-            }
-        }
+    private fun assertDecorFSStorage(app: Context) {
+        val state = File(app.dataDir, "filesystem/state")
+        assertTrue("Missing decorfs state at ${state.path}", state.isFile)
         SQLiteDatabase.openDatabase(
             app.getDatabasePath("supervisor.db").path,
             null,

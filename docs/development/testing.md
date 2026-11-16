@@ -30,7 +30,7 @@ flowchart LR
 |---|---|
 | 静态检查与宿主测试 | `./gradlew qualityCheck --warning-mode fail`（含 Kotlin 单元测试、`:shim:check` 与 `:xta64:check`），见[质量检查](quality.md) |
 | Rust 设备测试 | [shim/tools](../../shim/tools/README.md)；xta64 见 [xta64/tools](../../xta64/tools/README.md) |
-| Go 设备测试 | `GO_TEST_ROOT=1 ci/checks/go-device-tests.sh <userdebug 设备>`：大部分包依赖 linux/android 的 gVisor 代码，交叉编译后在设备上运行；boot/appfs 包里创建宿主特殊节点的测试需要 userdebug root |
+| Go 设备测试 | `GO_TEST_ROOT=1 ci/checks/go-device-tests.sh <userdebug 设备>`：大部分包依赖 linux/android 的 gVisor 代码，交叉编译后在设备上运行；boot/decorfs 包里创建宿主特殊节点的测试需要 userdebug root |
 | 执行级探针 | DBT 热路径改动必须有能逐条检查翻译结果并实际执行的探针，只看反汇编不够 |
 | ARM64 baseline | 256 个 gVisor 原版目标，见[上游测试接入](upstream-tests.md)与 [tests/upstream](../../tests/upstream/README.md) |
 | x64 | Box64 官方测试集，见 [Box64 官方测试](x64-validation.md) |

@@ -9,28 +9,28 @@
 ```mermaid
 flowchart TB
     NS["MountNamespace<br/>不可更换的底层根"] --> Anchor["只读、Locked 的空 tmpfs<br/>仅承载 namespace，不提供 guest 文件"]
-    Anchor -->|"MountDisconnected + ConnectMountAt"| Root["正式根：appfs<br/>计入 mounts，guest 看到这一层"]
+    Anchor -->|"MountDisconnected + ConnectMountAt"| Root["正式根：decorfs<br/>计入 mounts，guest 看到这一层"]
     Root --> Host["原宿主 inode / 真实 I/O 错误"]
     Root --> Other["proc / sys / dev / 独立 tmpfs"]
     Other --> Loader["/sys/kernel/xta64<br/>assets API → 内存 → 只读 guest tmpfs"]
 ```
 
-空 tmpfs 是 namespace 的固定底层根，被 appfs 正式根覆盖；`MountNamespace.Root()` 返回顶层 appfs。它没有 rootfs 上层数据、copy-up 或 COW，也不接收 assets 副本。引用由 MountNamespace/Kernel 持有并释放。
+空 tmpfs 是 namespace 的固定底层根，被 decorfs 正式根覆盖；`MountNamespace.Root()` 返回顶层 decorfs。它没有 rootfs 上层数据、copy-up 或 COW，也不接收 assets 副本。引用由 MountNamespace/Kernel 持有并释放。
 
-装配顺序复用固定[上游 runsc/boot/vfs.go](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/runsc/boot/vfs.go#L687)：创建 namespace，创建断开的 appfs mount，连接到根。
+装配顺序复用固定[上游 runsc/boot/vfs.go](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/runsc/boot/vfs.go#L687)：创建 namespace，创建断开的 decorfs mount，连接到根。
 
-PreparedMount 把固定宿主引用直接交给根 inode，没有独立文件进程或挂载 socketpair。原根 readonly、虚拟元数据和运行资源契约继续作用于实际 appfs 根与独立挂载。root mount 通过正常连接计数，不修改 VFS 的私有计数器。
+PreparedMount 把固定宿主引用直接交给根 inode，没有独立文件进程或挂载 socketpair。原根 readonly、虚拟元数据和运行资源契约继续作用于实际 decorfs 根与独立挂载。root mount 通过正常连接计数，不修改 VFS 的私有计数器。
 
 ## 宿主 UDS 的身份
 
 ```mermaid
 flowchart LR
-    Guest["guest UID/GID"] --> DAC["通用 VFS 权限算法<br/>appfs 提供合成属性"]
-    DAC --> AppFS["Sentry 内 appfs transport.BoundSocketFD"]
-    AppFS --> Host["按真实 App 身份 connect / bind / accept<br/>保留真实宿主 errno"]
+    Guest["guest UID/GID"] --> DAC["通用 VFS 权限算法<br/>decorfs 提供合成属性"]
+    DAC --> DecorFS["Sentry 内 decorfs transport.BoundSocketFD"]
+    DecorFS --> Host["按真实 App 身份 connect / bind / accept<br/>保留真实宿主 errno"]
 ```
 
-在[宿主文件系统](../storage/filesystem/architecture.md)中，guest DAC 仍在 Sentry 判断；appfs 使用真实 App 身份直接执行宿主 socket 操作。guest UID/GID 用于虚拟属性，不传给真实宿主身份切换。HostUDS=all 使用宿主 endpoint；禁用或创建受限时使用 synthetic endpoint，listener 与已接受连接沿各自 FD 生命周期存活。
+在[宿主文件系统](../storage/filesystem/architecture.md)中，guest DAC 仍在 Sentry 判断；decorfs 使用真实 App 身份直接执行宿主 socket 操作。guest UID/GID 用于虚拟属性，不传给真实宿主身份切换。HostUDS=all 使用宿主 endpoint；禁用或创建受限时使用 synthetic endpoint，listener 与已接受连接沿各自 FD 生命周期存活。
 
 ## 虚拟 cgroup v1
 

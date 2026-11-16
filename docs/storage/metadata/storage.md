@@ -1,11 +1,11 @@
-# appfs 属性存储
+# decorfs 属性存储
 
 [文件系统架构](../filesystem/architecture.md) · [所有权](overview.md) · [生命周期](overview.md#inode-生命周期) · [术语表](../../guide/glossary.md)
 
-**guest 属性不经过数据库：一页 `state` 协调跨进程可见性，每个桶一个 `m` 映射文件保存 owner、guest xattr 与 l2s 计数。** 没有 schema、没有 SQL、没有事务。
+**一页 `state` 协调跨进程可见性，每个桶一个 `m` 映射文件保存 owner、guest xattr 与 l2s 计数。** `filesystem/` 和 `files/` 位于同一应用数据目录下。
 
 ```
-<dataDir>/files/appfs/
+<dataDir>/filesystem/
   state            4096 B，mmap，永不替换
   000..255/m       表头 1 页（含 8 条待办记录）+ 槽数组 + arena
   000..255/<object-id>   l2s 承载对象（原实现不变）

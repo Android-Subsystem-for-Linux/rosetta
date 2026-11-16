@@ -52,7 +52,7 @@
 
 ## security.capability 与普通写入
 
-`security.capability` 是虚拟值，宿主内核不会替 appfs 清除。write、truncate、allocate 在改变数据前清除它：先探测槽，存在才写；不存在时只是一次哈希探测，不取写锁、不进慢路径。
+`security.capability` 是虚拟值，宿主内核不会替 decorfs 清除。write、truncate、allocate 在改变数据前清除它：先探测槽，存在才写；不存在时只是一次哈希探测，不取写锁、不进慢路径。
 
 清除语义以 Linux 的 [file_remove_privs](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/mm/filemap.c#3730) 和 [commoncap](https://android.googlesource.com/kernel/common/+/refs/tags/android15-6.6.100_r00/security/commoncap.c#279) 为参照。并发设置与数据写入的整段操作不是跨 Sentry 的单一内核事务；mmap 沿用 gVisor 的映射行为，不增加逐页写通知或逐访存检查。
 

@@ -93,7 +93,7 @@ func TestInitialNetworkInterfaces(t *testing.T) {
 }
 
 func TestStageCgroupControllers(t *testing.T) {
-	bootProbePlatform{}.stageAppFSRoot(t, false, func(r *Runtime, _ string) {
+	bootProbePlatform{}.stageDecorFSRoot(t, false, func(r *Runtime, _ string) {
 		groups, err := r.initialCgroups()
 		if err != nil || len(groups) != len(kernel.CgroupCtrls) {
 			t.Fatalf("initial controller membership: %v %v", groups, err)
@@ -118,16 +118,16 @@ func TestStageCgroupControllers(t *testing.T) {
 	}, specs.Mount{Type: "cgroup", Destination: "/sys/fs/cgroup", Options: []string{"ro"}})
 }
 
-func TestStageAppFSRoot(t *testing.T) {
-	bootProbePlatform{}.stageAppFSRoot(t, false, nil)
+func TestStageDecorFSRoot(t *testing.T) {
+	bootProbePlatform{}.stageDecorFSRoot(t, false, nil)
 }
 
-func TestStageReadonlyAppFSRoot(t *testing.T) {
-	bootProbePlatform{}.stageAppFSRoot(t, true, nil)
+func TestStageReadonlyDecorFSRoot(t *testing.T) {
+	bootProbePlatform{}.stageDecorFSRoot(t, true, nil)
 }
 
 func TestFailedInitKeepsRuntimeMountReference(t *testing.T) {
-	bootProbePlatform{}.stageAppFSRoot(t, false, func(runtime *Runtime, _ string) {
+	bootProbePlatform{}.stageDecorFSRoot(t, false, func(runtime *Runtime, _ string) {
 		for _, path := range []string{"/missing", "/hello", "/missing"} {
 			runtime.Spec.Process.Args = []string{path}
 			if _, err := runtime.Start(); err == nil {
@@ -181,12 +181,12 @@ func bootProbeStdio(t *testing.T) [3]int {
 	return stdio
 }
 
-func (p bootProbePlatform) stageAppFSRoot(t *testing.T, readonly bool, verify func(*Runtime, string), extraMounts ...specs.Mount) {
+func (p bootProbePlatform) stageDecorFSRoot(t *testing.T, readonly bool, verify func(*Runtime, string), extraMounts ...specs.Mount) {
 	t.Helper()
-	p.stageAppFSRootWithDataDir(t, t.TempDir(), readonly, verify, extraMounts...)
+	p.stageDecorFSRootWithDataDir(t, t.TempDir(), readonly, verify, extraMounts...)
 }
 
-func (p bootProbePlatform) stageAppFSRootWithDataDir(t *testing.T, dataDir string, readonly bool, verify func(*Runtime, string), extraMounts ...specs.Mount) {
+func (p bootProbePlatform) stageDecorFSRootWithDataDir(t *testing.T, dataDir string, readonly bool, verify func(*Runtime, string), extraMounts ...specs.Mount) {
 	t.Helper()
 	root := t.TempDir()
 	if err := os.WriteFile(root+"/hello", []byte("rosetta"), 0o644); err != nil {
@@ -200,7 +200,7 @@ func (p bootProbePlatform) stageAppFSRootWithDataDir(t *testing.T, dataDir strin
 		t.Fatal(err)
 	}
 	if runtime.rootMount == nil || runtime.fdTable == nil {
-		t.Fatal("appfs 根或 stdio FDTable 未装配")
+		t.Fatal("decorfs 根或 stdio FDTable 未装配")
 	}
 	ctx := runtime.Kernel.SupervisorContext()
 	rootDentry := runtime.rootMount.Root(ctx)
@@ -214,7 +214,7 @@ func (p bootProbePlatform) stageAppFSRootWithDataDir(t *testing.T, dataDir strin
 	var contents [7]byte
 	n, err := file.PRead(ctx, usermem.BytesIOSequence(contents[:]), 0, vfs.ReadOptions{})
 	if err != nil || n != int64(len(contents)) || string(contents[:]) != "rosetta" {
-		t.Fatalf("appfs 根文件读取失败: %q n=%d err=%v", contents, n, err)
+		t.Fatalf("decorfs 根文件读取失败: %q n=%d err=%v", contents, n, err)
 	}
 	statusPath := &vfs.PathOperation{Root: rootDentry, Start: rootDentry, Path: fspath.Parse("/proc/sys/fs/binfmt_misc/status")}
 	status, err := runtime.Kernel.VFS().OpenAt(ctx, runtime.SetupCreds, statusPath, &vfs.OpenOptions{Flags: linux.O_RDONLY})
@@ -256,7 +256,7 @@ func TestInitialNamespaceAndOCIIdentity(t *testing.T) {
 }
 
 func TestNTSyncDeviceInDevtmpfs(t *testing.T) {
-	bootProbePlatform{}.stageAppFSRoot(t, false, func(r *Runtime, _ string) {
+	bootProbePlatform{}.stageDecorFSRoot(t, false, func(r *Runtime, _ string) {
 		ctx := r.Kernel.SupervisorContext()
 		root := r.rootMount.Root(ctx)
 		defer root.DecRef(ctx)

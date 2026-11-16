@@ -12,7 +12,7 @@ import (
 
 	"github.com/LukeXeon/rosetta/core/assets"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/appfs"
+	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
@@ -35,7 +35,7 @@ const (
 	// container IDs, cgroup paths and stdio restore keys keep it, so a restore
 	// under another Supervisor container ID needs no remapping.
 	metadataContainer = "rosetta.container"
-	// metadataMounts pins the OCI root and mounts; appfs reopens saved dentries
+	// metadataMounts pins the OCI root and mounts; decorfs reopens saved dentries
 	// below the same sources.
 	metadataMounts = "rosetta.mounts"
 )
@@ -155,7 +155,7 @@ func (i *Image) Close() error { return i.reader.Close() }
 //
 // Restore owns memory. A failure after loading begins leaves a partially
 // restored kernel that is not released; as for New, the hosting process exits.
-func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, mountOptions []appfs.MountOptions, image *Image, stdio [3]int) (result *Runtime, resultErr error) {
+func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFile, resources assets.Resources, dataDir string, mountOptions []decorfs.MountOptions, image *Image, stdio [3]int) (result *Runtime, resultErr error) {
 	loading := false
 	defer func() {
 		if resultErr != nil && !loading && memory != nil {
@@ -239,7 +239,7 @@ func (i *Image) load(k *kernel.Kernel, network networkConfig, stdio [3]int, data
 		vfs.CtxRestoreFilesystemFDMap: fdmap,
 		pgalloc.CtxMemoryFileMap:      make(map[checkpoint.ResourceID]*pgalloc.MemoryFile),
 	})
-	ctx = appfs.WithRestore(ctx, dataDir, resources)
+	ctx = decorfs.WithRestore(ctx, dataDir, resources)
 	ctx = binfmt.WithRestoredRegistry(ctx, &formats)
 	clocks := sentrytime.NewCalibratedClocks(false)
 	if err := k.LoadFrom(ctx, i.reader, nil, nil, network, clocks, &vfs.CompleteRestoreOptions{}, nil); err != nil {
