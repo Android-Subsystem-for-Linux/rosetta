@@ -25,6 +25,12 @@ impl X64 {
                     Operation::Nop
                 }
             }
+            // Guest ring 3 has no port I/O permission. Fault before modifying registers.
+            Opcode::HLT | Opcode::IN => Operation::Exit {
+                kind: ExitKind::X64GeneralProtection,
+                target: Value::Immediate(self.pc),
+                condition: None,
+            },
             Opcode::INT => {
                 let Value::Immediate(vector) = self.value(0)? else {
                     return Err(self.unsupported());

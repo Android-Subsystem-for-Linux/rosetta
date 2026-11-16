@@ -37,6 +37,29 @@ fn fault(fixture: &mut Fixture, code: &Executable, before: &Frame, kind: ExitKin
 }
 
 #[test]
+fn privileged_halt_and_port_input_fault_before_committing() {
+    let mut fixture = Fixture::new(65536);
+    for bytes in [
+        &[0xf4][..],       // HLT
+        &[0xec][..],       // IN AL, DX
+        &[0x66, 0xed][..], // IN AX, DX
+        &[0xed][..],       // IN EAX, DX
+        &[0xe4, 0x80][..], // IN AL, imm8
+        &[0xe5, 0x80][..], // IN EAX, imm8
+    ] {
+        let code = code(&mut fixture, bytes, X64AddressWidth::Bits48);
+        let before = fixture.state(PC, STACK);
+        fault(
+            &mut fixture,
+            &code,
+            &before,
+            ExitKind::X64GeneralProtection,
+            bytes.len() as u8,
+        );
+    }
+}
+
+#[test]
 fn both_guest_address_widths_distinguish_canonical_call_and_ret_targets() {
     let mut fixture = Fixture::new(65536);
     for width in [X64AddressWidth::Bits48, X64AddressWidth::Bits57] {
