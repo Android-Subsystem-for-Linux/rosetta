@@ -124,11 +124,6 @@ pub fn rust_bindings(out: &Path, prepared: &Prepared) -> Result<()> {
             &["xta64_free_bridge"][..],
             "bridge_bindings.rs",
         ),
-        (
-            "/src/main.c",
-            &["xta64_box64_main"][..],
-            "entry_bindings.rs",
-        ),
     ] {
         let command = find(&commands, tu)?;
         let mut builder = builder(&includes, command)?

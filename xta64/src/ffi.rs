@@ -38,17 +38,6 @@ pub mod bridge {
     include!(concat!(env!("OUT_DIR"), "/bridge_bindings.rs"));
 }
 
-#[allow(
-    dead_code,
-    non_upper_case_globals,
-    non_camel_case_types,
-    non_snake_case,
-    clippy::all
-)]
-pub mod entry {
-    include!(concat!(env!("OUT_DIR"), "/entry_bindings.rs"));
-}
-
 use box64::x64emu_s;
 use shim_abi::ExecutionRegisters;
 
