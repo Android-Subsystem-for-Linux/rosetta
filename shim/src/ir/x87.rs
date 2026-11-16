@@ -36,6 +36,7 @@ pub enum X87Operation {
     Exchange {
         other: u8,
     },
+    Wait,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]

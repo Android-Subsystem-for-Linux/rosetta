@@ -50,7 +50,31 @@ impl Compiler {
             X87Operation::SquareRoot => self.x87_sqrt(instruction),
             X87Operation::RoundIntegral => self.x87_round_integral(instruction),
             X87Operation::Exchange { other } => self.x87_exchange(instruction, other),
+            X87Operation::Wait => {
+                self.x87_wait(instruction);
+                Ok(())
+            }
         }
+    }
+
+    fn x87_wait(&mut self, instruction: &Instruction) {
+        self.load64(16, Frame::X87_STATUS);
+        dynasm!(self.code; .arch aarch64; bic x16, x16, x16, LSL 16; ubfx x16, x16, 16, 6);
+        let ready = self.code.new_dynamic_label();
+        self.zero_condition(16, false, false, ready);
+        // Linux #MF si_code 优先级。非规格化输入与下溢共用 FPE_FLTUND。
+        for (bit, kind) in [
+            (0, ExitKind::X64InvalidOperation),
+            (2, ExitKind::X64DivideByZero),
+            (3, ExitKind::X64Overflow),
+            (1, ExitKind::X64Underflow),
+            (4, ExitKind::X64Underflow),
+            (5, ExitKind::X64InexactResult),
+        ] {
+            let fault = self.x64_fault_label(instruction, kind);
+            self.x64_bit_condition(16, bit, true, fault);
+        }
+        self.code.dynamic_label(ready);
     }
 
     fn x87_read_stack(&mut self, index: u8) {

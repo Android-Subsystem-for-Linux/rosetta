@@ -4,7 +4,7 @@ use shim::{
     frontend,
     ir::{
         Address, AddressIndex, Condition, ExitKind, Extend, Operand, Operation, Register, Tls,
-        Value,
+        Value, X87Operation,
     },
     recovery::Pc,
     source::{Isa, Source},
@@ -84,7 +84,10 @@ fn x87_environment_decodes_control_status_init_and_wait() {
     );
     assert_eq!(decode(&[0xdb, 0xe3]).operation, Operation::X64FpInit);
     assert_eq!(decode(&[0xd9, 0xd0]).operation, Operation::Nop);
-    assert_eq!(decode(&[0x9b]).operation, Operation::Nop);
+    assert_eq!(
+        decode(&[0x9b]).operation,
+        Operation::X87(X87Operation::Wait)
+    );
 }
 
 #[test]

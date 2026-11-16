@@ -63,5 +63,8 @@ xta64 取得执行映像时把 Box64 已解析的这两个设置作为 `nan_mode
 | `PAUSE`（`F3 90`） | 自旋等待提示，发射 A64 `YIELD`（与 Box64 默认 `dynarec_pause=1` 一致）。不是 NOP 的别名：漏掉它会让自旋等待退化为忙等，且带 `F3` 的其它形式仍须按具体编码区分，例如下表的 ENDBR64 |
 | `ENDBR64`、禁用 CET 时的 `RDSSPD/RDSSPQ` | 按当前不暴露 CET 的特性模型执行为 NOP；RDSSP 保持目的寄存器，不伪造 shadow-stack 状态。INCSSP 和真正的 CET 切换未实现 |
 | `FXSAVE/FXRSTOR` | 支持 512 字节、16 字节对齐映像及全部 XMM0–15；无 REX.W 时使用 32 位 FIP/FDP 和 FCS/FDS，REX.W 时使用 64 位 FIP/FDP。内部保留完整 x87 标签、环境、寄存器槽和 MXCSR |
+| `WAIT/FWAIT` | 以 x87 控制字屏蔽状态字里的异常位。若仍有挂起异常，在该指令的 RIP 交付浮点异常，并按 Linux x86 的优先级选择 `si_code` |
+
+例如，`FLDCW` 解除除零屏蔽后，先前记入状态字的除零异常会在后续 `FWAIT` 交付。指令语义和信号分类分别见 [Intel 指令手册](https://cdrdv2-public.intel.com/929356/334569-093-sdm-vol-2d.pdf) 与 [Linux x86 FPU 异常处理](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/fpu/core.c#L798-L834)。
 
 FXSAVE 逐段提交内存，FXRSTOR 逐段提交已读取的寄存器状态；后续访存故障保留原 PC，全部成功才进入下一条。MXCSR 保留位在恢复任何状态前交付 `#GP`，当前掩码为 `0x0000ffbf`。FXSAVE 不写软件可用的 464–511 字节及映像中的保留槽。x87 运算已覆盖当前前端支持的指令族；未映射的形式明确报未实现，保存/恢复能力不等于完整 x87 覆盖。

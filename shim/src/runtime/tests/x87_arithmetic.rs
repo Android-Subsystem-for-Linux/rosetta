@@ -1,6 +1,8 @@
 //! x87 二元算术的精确 80 位结果、精度控制与特殊值。
 use super::x64_fixture::Fixture;
 use super::x87_stack::{CAPACITY, after, execute, input, pop, set_slot};
+use crate::{ir::ExitKind, runtime::Stop};
+use linux_raw_sys::general::{FPE_FLTDIV, FPE_FLTINV, FPE_FLTOVF, FPE_FLTRES, FPE_FLTUND};
 
 fn tag(low: u64, high: u64) -> u64 {
     match high & 0x7fff {
@@ -138,5 +140,60 @@ fn special_values_report_invalid_divide_by_zero_and_signed_zero() {
             tag(result.0, result.1),
         );
         assert_eq!(actual, expected, "bytes={bytes:02x?}");
+    }
+}
+
+#[test]
+fn fwait_delivers_pending_unmasked_x87_exceptions_at_its_rip() {
+    const INVALID: u64 = 1;
+    const DENORMAL: u64 = 1 << 1;
+    const DIVIDE_BY_ZERO: u64 = 1 << 2;
+    const OVERFLOW: u64 = 1 << 3;
+    const UNDERFLOW: u64 = 1 << 4;
+    const INEXACT: u64 = 1 << 5;
+    let mut fixture = Fixture::new(CAPACITY);
+    let state = input(&fixture);
+    let code = fixture.code(state.pc, &[0x9b]);
+
+    for (pending, unmasked) in [(0, DIVIDE_BY_ZERO), (DIVIDE_BY_ZERO, 0)] {
+        let mut before = state.clone();
+        before.x87_status = (before.x87_status | (pending << 16)) & !unmasked;
+        let mut actual = before.clone();
+        assert_eq!(
+            fixture.execute(&code, &mut actual),
+            Stop::Boundary(ExitKind::Fallthrough)
+        );
+        assert_eq!(actual, after(&before, 1));
+    }
+
+    for (pending, kind, code_number) in [
+        (
+            INVALID | DIVIDE_BY_ZERO,
+            ExitKind::X64InvalidOperation,
+            FPE_FLTINV,
+        ),
+        (
+            DIVIDE_BY_ZERO | OVERFLOW,
+            ExitKind::X64DivideByZero,
+            FPE_FLTDIV,
+        ),
+        (OVERFLOW | DENORMAL, ExitKind::X64Overflow, FPE_FLTOVF),
+        (DENORMAL, ExitKind::X64Underflow, FPE_FLTUND),
+        (UNDERFLOW | INEXACT, ExitKind::X64Underflow, FPE_FLTUND),
+        (INEXACT, ExitKind::X64InexactResult, FPE_FLTRES),
+    ] {
+        let mut before = state.clone();
+        before.x87_status = (before.x87_status | (pending << 16)) & !pending;
+        let mut actual = before.clone();
+        let stop = fixture.execute(&code, &mut actual);
+        let Stop::Fault(fault) = stop else {
+            panic!("FWAIT had pending flags {pending:#x}, but stopped with {stop:?}");
+        };
+        assert_eq!(
+            (fault.signal(), fault.code(), fault.address()),
+            (libc::SIGFPE, code_number as i32, before.pc)
+        );
+        before.exit = kind.encode(1);
+        assert_eq!(actual, before);
     }
 }
