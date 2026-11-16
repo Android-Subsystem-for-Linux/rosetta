@@ -2,18 +2,19 @@
 
 [文档目录](../README.md) · [验收契约](../development/validation.md) · [Box64 官方测试](../development/x64-validation.md) · [文件系统性能](filesystem.md)
 
-**decorfs 构建的 debug APK 在 API36 ARM64 模拟器上通过 252/256 个 ARM64 baseline 目标和 34/34 个 Box64 官方测试。** ARM64 与固定参考集合逐目标、分片和测试体零回退，四项已知失败保留原结果。x64 gVisor 的完整复跑使用 11 月 16 日的独立产物。
+**`8a54d818` debug APK 通过 ARM64 baseline 252/256 和 Box64 官方测试 34/34。** ARM64 逐目标、分片和测试体零回退。
 
 ## 产物与验证范围
 
 | 项目 | 标识或条件 |
 |---|---|
-| 源码 | 提交 `a6b5b823fff674656c68393ce89e8e4aff358888`，工作树无改动 |
-| 产品 APK | debug，SHA-256 `20c2de0301414e451a3d42ec4fd486bf07d72fd69441d08693e73cddee2998b1` |
+| 源码 | 提交 `8a54d8188bf5795fc991aa76257ee5e93edd4718`，构建时工作树无改动 |
+| 产品 APK | debug，SHA-256 `cd1ee0df301394ee19e03ecfe78ca2f60114b38b800c345d4ea8e57f1708e406` |
 | 测试 APK | SHA-256 `aab0da524679b1cbaf9156d58e97a8c4ddf4d1bd97c21e8f6db37d04480aecfb` |
-| runsc | SHA-256 `28d617e6c77edb0f1ceae896e0918355781d590b495d9b5757669c432c303416` |
+| runsc | SHA-256 `d4c1416dda78c8eaa831dda7738ec9aab45286aa625752906f7d430118811991` |
 | 产品测试环境 | API36 ARM64 模拟器，8 个 vCPU，4 KiB 页；ARM64 baseline 与 Box64 测试使用同一安装产物。4 个 vCPU 时 `affinity_test` 的 guest 亲和掩码只有 1 个 CPU，5 个测试体失败，参考轮与本轮都用 8 个 |
-| 上一份产物 | 提交基点 `3c79312bfdc0a6653c152647baf320d8c7017a4a` 加工作树补丁（SHA-256 `7d355f81360ba591effd17f3c91765432ddba181c4b932443a873a71adf2735e`），APK SHA-256 `b5681a20efc108400ed5fce8f42292ba2f5ee1f8b757237049a097a1769e2575`；下表标为“上一产物”的专项属于它 |
+| decorfs 专项产物 | 提交 `a6b5b823fff674656c68393ce89e8e4aff358888`，APK SHA-256 `20c2de0301414e451a3d42ec4fd486bf07d72fd69441d08693e73cddee2998b1` |
+| 较早专项产物 | 提交基点 `3c79312bfdc0a6653c152647baf320d8c7017a4a` 加工作树补丁（SHA-256 `7d355f81360ba591effd17f3c91765432ddba181c4b932443a873a71adf2735e`），APK SHA-256 `b5681a20efc108400ed5fce8f42292ba2f5ee1f8b757237049a097a1769e2575` |
 
 模拟器结果用于判断正确性。真机性能及独立 Hosted 的构建条件见[文件系统成本](filesystem.md)，不把独立入口的性能当作 APK 启动成本。
 
@@ -33,13 +34,13 @@ flowchart LR
 |---|---|---|
 | ARM64 baseline | 252/256 | 原版 256 个目标，Jobs2，原分片与时限 |
 | Box64 官方测试 | 34/34 | 原测试件、参数、环境与逐字节输出比较，串行独立容器 |
-| decorfs 目录和挂载 | 通过 | 空数据安装后在应用数据根目录创建 `filesystem/state`，guest 挂载类型为 `decorfs`，原 rootfs 可执行 |
-| runsc checkpoint/restore | 6/6 | 分别保存前台和分离容器，检查两种恢复模式、stdio、退出清理与缺失镜像 |
-| A64 checkpoint/restore | 4/4（上一产物） | 接续执行、leave-running、镜像提交失败、损坏镜像及失败回收 |
-| 跨容器文件所有权 | 1/1（上一产物） | 两个容器及后续新容器共享同一 inode 的 owner，容器删除不清属性 |
-| decorfs Go 包 | 通过（上一产物） | 共享属性、固定桶、命名与恢复、FD 生命周期、发布中断与交错提交 |
-| decorfs VFS 定点 | 12/12（上一产物） | App UID 与 App 数据目录下运行；包含宿主 UDS/FIFO、目录快照、追加 flags、改名及 unlink 后 mmap |
-| cache.db 存储 | 7/7（上一产物） | 独立 Android 测试二进制；替换增大/缩小、配额淘汰、回滚和 SIGKILL 事务边界 |
+| decorfs 目录和挂载 | 通过（decorfs 专项） | 空数据安装后在应用数据根目录创建 `filesystem/state`，guest 挂载类型为 `decorfs`，原 rootfs 可执行 |
+| runsc checkpoint/restore | 6/6（decorfs 专项） | 分别保存前台和分离容器，检查两种恢复模式、stdio、退出清理与缺失镜像 |
+| A64 checkpoint/restore | 4/4（较早专项） | 接续执行、leave-running、镜像提交失败、损坏镜像及失败回收 |
+| 跨容器文件所有权 | 1/1（较早专项） | 两个容器及后续新容器共享同一 inode 的 owner，容器删除不清属性 |
+| decorfs Go 包 | 通过（较早专项） | 共享属性、固定桶、命名与恢复、FD 生命周期、发布中断与交错提交 |
+| decorfs VFS 定点 | 12/12（较早专项） | App UID 与 App 数据目录下运行；包含宿主 UDS/FIFO、目录快照、追加 flags、改名及 unlink 后 mmap |
+| cache.db 存储 | 7/7（较早专项） | 独立 Android 测试二进制；替换增大/缩小、配额淘汰、回滚和 SIGKILL 事务边界 |
 | 质量与构建 | 通过 | `./gradlew qualityCheck :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail` |
 
 Go 定点测试采用同源 embed 资源；真实产品测试走 APK assets 与既定启动、执行路径。普通 shell 下的 boot 宿主 UDS/FIFO 两项因权限不足失败；上述 App UID 定点及完整 baseline 的真实 App 夹具分别覆盖这些路径，不把 shell 的权限环境当作产品能力。
@@ -53,8 +54,7 @@ Go 定点测试采用同源 embed 资源；真实产品测试走 APK assets 与�
 | 目标 | 252/256：上游声明目标 247/251，补充诊断 5/5 |
 | 分片 | 458/462；没有覆盖或时限策略核验错误 |
 | 历史目标集合 | 231、240、250、252 项通过集合均无缺失、无回退 |
-| 完整参考比较 | 参考 `90a2a2ed` 与本轮均通过 252 个目标、458 个分片、13,765 个测试体，三层零回退 |
-| 较长测试 | `sigstop_test` 为 298.41 s，在上游 300 s 预算内 |
+| 完整参考比较 | 参考 `a6b5b823` 与本轮均通过 252 个目标、458 个分片、13,765 个测试体，三层零回退 |
 
 比较器同时核对原 ELF、rootfs 输入、分片成员与原始预算。单独的预检查或重跑结果不计入这份完整结果。
 
@@ -73,21 +73,21 @@ Box64 提交 `e2345d735af36f7915ab861a55b489d69f2350c7` 的原版 CTest 清单 3
 
 ## x64 gVisor 诊断
 
-2026-11-16 在 API36.1 ARM64 模拟器上诊断源码 `1e30cbca8ce75292d921d0473c3a4b196738a84e` 的 debug APK（SHA-256 `29e608967e90acda50f351de4fd284246777ba45aab024a670ed7cc7ae637cf7`）。设备为 8 vCPU、4 KiB 页，dexopt 为 `verify`，Jobs2。256 个原版 ELF、库、辅助文件、分片和时限与上轮相同。运行条件见 [x86_64 诊断](../development/upstream-tests.md#x86_64-诊断)。
+完整诊断使用 `1e30cbca8ce75292d921d0473c3a4b196738a84e` 的 debug APK，SHA-256 `29e608967e90acda50f351de4fd284246777ba45aab024a670ed7cc7ae637cf7`。API36.1 ARM64 模拟器，8 vCPU，4 KiB，dexopt `verify`，Jobs2，沿用原版 ELF、辅助输入、分片及上游时限。[执行口径](../development/upstream-tests.md#x86_64-诊断)
 
 | 层次 | 结果 |
 |---|---|
 | 目标 | **191/256**，56 个失败、9 个超时。上游声明目标 187/251，补充诊断 4/5 |
 | 分片 | 367/462，81 个失败、14 个超时 |
-| 与上轮比较 | `epoll_test`、`futex_test` 新通过。`wait_test` 回退一个分片、六个测试体。通过的 GTest 测试体共有 13,052 个，较上轮新增 28 个 |
-| `wait_test` 定点复跑 | 全量执行中，shim 在 `SiblingChildren/0` 写回 x64 执行状态时出错，guest 以 137 退出。同一 APK 复跑全部 4 个分片，64 个子项通过。全量成绩保留原失败 |
+| 与上轮比较 | `epoll_test`、`futex_test` 新通过。通过测试体 13,052 个，新增 28 个。`wait_test` 因写回缺页回退 1 个分片、6 个测试体，同包定点复跑 64/64 |
+| 修复后定点 | `21352a27` debug APK，SHA-256 `1475c32ba7a69d4af32fe046c14cfbe3ef52c8cf2d184fee52cb23a63b5fac2c`。`proc`、`sigstop`、Unix socket 和 `wait` 定点通过，`exceptions_test` 仍失败 |
 
 | 范围 | 已核对的失败原因 |
 |---|---|
 | 原始系统调用 | Box64 分派缺少 `setresuid`、`setresgid`、`timer_create`、`openat2`、`clone3` 等项。`io_setup` 的 AArch64 号为 0，被当作空表项，`aio_test` 14 项全失败 |
 | 超时 | 14 个超时分片中，10 个伴随 libc `clone` 回调收尾时重复释放 x64 状态，涉及 `fcntl`、`fork`、`mount`、`prctl_setuid`、`proc`。`cgroup2` 的 `setresuid` 失败使通知未发出，`pidfd` 的 `clone3` 失败使后台线程未停止。另两片停在 `mmap` 的不可执行页和 `ptrace` 的单步用例 |
 | ELF、文件与信号 | `arch_prctl`、`sigqueue` 的 libc 符号未解析。Box64 将零对齐的 ELF 段映射到地址 0，还会给空环境的 exec 子进程加入变量。旧式 `getdents` 转换丢目录项。部分信号用例继承旧浮点状态或以 SIGABRT 终止 |
-| 执行端 | `exceptions_test` 的 HLT 和 IN 报未实现，执行端异常退出。默认 `FASTNAN` 路径跳过未屏蔽的 SSE 异常。`wait`、`sigstop`、`proc` 和 Unix socket 的个别子项出现 x64 状态写回故障，导致 guest 提前退出。写回目标何时失效仍待确认 |
+| 执行端与信号 | 并发 fork 暂时撤销页映射，引发执行状态读写缺页。修复后经 Sentry 补页重试。`HLT`、`IN`、`FWAIT` 的异常已交给 Box64，默认信号处理仍转为 SIGABRT。默认 `FASTNAN` 跳过未屏蔽的 SSE 异常 |
 | 产品共有边界 | 宿主 PTY ioctl 返回 EACCES，`io_uring_setup` 返回 ENOSYS，NETLINK_NETFILTER 返回 EPROTONOSUPPORT，48 TiB 固定映射超出地址窗口 |
 | 容器收尾 | 设备日志记录 14 次 Sentry panic。回收时绑定表已无对应 executor，原 Binder 仍存活。整轮结束后容器列表为空，绑定释放的具体时序仍待确认 |
 
@@ -113,4 +113,4 @@ Box64 提交 `e2345d735af36f7915ab861a55b489d69f2350c7` 的原版 CTest 清单 3
 | 独立执行专项 | x64 checkpoint、bridge 发射和完整 shim 真机库测试不在这份产物的验证集合中 |
 | 其他平台故障语义 | SP 对齐故障的地址随宿主内核实现而异，独立测试核对同一次内核递送的原始地址与 guest 地址的换算。A64 非对齐跨页写在故障前可能部分提交，原生与翻译执行分别核对可写前缀 |
 | 普通软件全集 | 未穷尽验收集合之外的软件和 Linux 生命周期组合 |
-| x64 gVisor | [主动诊断](#x64-gvisor-诊断)使用 11 月 16 日冻结的 APK |
+| x64 gVisor | [全量与定点诊断](#x64-gvisor-诊断)各自绑定所用 APK |
