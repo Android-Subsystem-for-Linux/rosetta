@@ -157,6 +157,13 @@ fn executable(isa: Isa, bytes: &[u8]) -> Arc<Executable> {
         .unwrap()
 }
 
+fn child_test(module: &str, name: &str) -> std::process::Command {
+    let (_, module) = module.split_once("::").unwrap();
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", &format!("{module}::{name}"), "--test-threads=1"]);
+    command
+}
+
 pub(in crate::runtime) unsafe fn run(
     code: &Executable,
     state: &mut Frame,
