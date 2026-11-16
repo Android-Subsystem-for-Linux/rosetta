@@ -152,7 +152,7 @@ func (f *hostFile) linkResultLocked(name string) (*hostFile, error) {
 	var child *hostFile
 	err := f.tryAccessLocked(unix.S_IXUSR, func() error {
 		var err error
-		child, err = f.lookupLocked(name)
+		child, err = f.lookupLocked(name, nil)
 		return err
 	})
 	if err != nil && child != nil {

@@ -49,7 +49,7 @@ func (f *hostFile) ReadDir(fd int) ([]hostDirent, error) {
 			id := fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}
 			fileType := uint32(stat.Mode) & unix.S_IFMT
 			if fileType == unix.S_IFLNK {
-				child, err := f.lookupLocked(name)
+				child, err := f.lookupLocked(name, nil)
 				if err == unix.ENOENT {
 					continue
 				}

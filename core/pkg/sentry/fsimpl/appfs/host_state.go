@@ -3,12 +3,11 @@
 // Package appfs provides a native host-backed filesystem for the Sentry VFS.
 //
 // Real modes and data stay on the original host inode; only ownership,
-// guest xattrs and emulated-link counts use the shared database.
+// guest xattrs and emulated-link counts use the shared metadata tables.
 package appfs
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -164,12 +163,26 @@ func (fs *hostState) open(dataDir string, resources assets.Resources) (*hostStat
 	if err := os.MkdirAll(fs.linkRoot, 0o700); err != nil {
 		return nil, err
 	}
+	entries, err := os.ReadDir(fs.linkRoot)
+	if err != nil {
+		return nil, err
+	}
+	directories := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			directories[entry.Name()] = struct{}{}
+		}
+	}
+	// Bucket directories are never replaced: Sentries must lock the same
+	// directory inode. One listing suffices to find the existing buckets.
 	for i := range fs.buckets {
-		fs.buckets[i].path = filepath.Join(fs.linkRoot, fmt.Sprintf("%03d", i))
-		// Keep these directories forever, even empty: replacing their inode
-		// would let different processes hold different locks for one bucket.
-		if err := os.MkdirAll(fs.buckets[i].path, 0o700); err != nil {
-			return nil, err
+		name := bucketName(uint8(i))
+		path := filepath.Join(fs.linkRoot, name)
+		fs.buckets[i].path = path
+		if _, exists := directories[name]; !exists {
+			if err := os.MkdirAll(path, 0o700); err != nil {
+				return nil, err
+			}
 		}
 	}
 	s, err := openStore(fs.linkRoot)
@@ -676,7 +689,7 @@ func (fs *hostState) lockNames(write, moveDirs bool, extra []*hostFile, names ..
 		for _, n := range names {
 			err := n.parent.access(false, unix.S_IXUSR, func() error {
 				var err error
-				n.file, n.entry, err = n.parent.lookupEntryLocked(n.name)
+				n.file, n.entry, err = n.parent.lookupEntryLocked(n.name, nil)
 				return err
 			})
 			if err != nil && err != unix.ENOENT {
@@ -710,7 +723,7 @@ func (fs *hostState) lockNames(write, moveDirs bool, extra []*hostFile, names ..
 			current := nameRef{parent: n.parent, name: n.name}
 			observe := func() error {
 				var err error
-				current.file, current.entry, err = n.parent.lookupEntryLocked(n.name)
+				current.file, current.entry, err = n.parent.lookupEntryLocked(n.name, nil)
 				return err
 			}
 			if write {

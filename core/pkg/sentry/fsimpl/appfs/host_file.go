@@ -25,8 +25,17 @@ type hostFile struct {
 }
 
 func (fs *hostState) newFile(fd int, readonly bool) (*hostFile, error) {
-	var stat unix.Statx_t
-	if err := hostcompat.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat); err != nil {
+	return fs.newFileWithStat(fd, readonly, nil)
+}
+
+func (fs *hostState) newFileWithStat(fd int, readonly bool, stat *unix.Statx_t) (*hostFile, error) {
+	mask := unix.STATX_BASIC_STATS
+	if stat == nil {
+		stat = &unix.Statx_t{}
+	} else {
+		mask |= unix.STATX_BTIME
+	}
+	if err := hostcompat.Statx(fd, "", unix.AT_EMPTY_PATH|unix.AT_SYMLINK_NOFOLLOW, mask, stat); err != nil {
 		_ = unix.Close(fd)
 		return nil, err
 	}

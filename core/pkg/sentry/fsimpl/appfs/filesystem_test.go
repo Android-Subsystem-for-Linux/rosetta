@@ -87,6 +87,9 @@ func TestAttributesFollowInodeAcrossInstancesAndRestart(t *testing.T) {
 	a.open(t, data, path)
 	b.open(t, data, path)
 	first, second := a.lookup("file"), b.lookup("file")
+	if stat := b.stat(second); stat.Uid != 0 || stat.Gid != 0 {
+		t.Fatalf("owner before first metadata write: uid=%d gid=%d", stat.Uid, stat.Gid)
+	}
 	if err := first.setOwner(42, 43); err != nil {
 		t.Fatal(err)
 	}

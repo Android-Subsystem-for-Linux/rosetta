@@ -22,8 +22,9 @@ func (f *hostFile) hidden(name string) bool {
 }
 
 // lookupEntryLocked keeps the actual name pinned separately from an l2s
-// backing inode. That prevents inode-number reuse from defeating revalidation.
-func (f *hostFile) lookupEntryLocked(name string) (*hostFile, *hostFile, error) {
+// backing inode. If stat is provided, it describes the resolved inode that
+// lookup pins, even when that inode differs from the literal directory entry.
+func (f *hostFile) lookupEntryLocked(name string, stat *unix.Statx_t) (*hostFile, *hostFile, error) {
 	if !f.validName(name) {
 		return nil, nil, unix.EINVAL
 	}
@@ -34,7 +35,7 @@ func (f *hostFile) lookupEntryLocked(name string) (*hostFile, *hostFile, error) 
 	if err != nil {
 		return nil, nil, err
 	}
-	entry, err := f.fs.newFile(fd, f.readonly)
+	entry, err := f.fs.newFileWithStat(fd, f.readonly, stat)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -59,7 +60,7 @@ func (f *hostFile) lookupEntryLocked(name string) (*hostFile, *hostFile, error) 
 		entry.Close()
 		return nil, nil, err
 	}
-	child, err := f.fs.newFile(fd, f.readonly)
+	child, err := f.fs.newFileWithStat(fd, f.readonly, stat)
 	if err != nil {
 		entry.Close()
 		return nil, nil, err
@@ -75,8 +76,8 @@ func (f *hostFile) lookupEntryLocked(name string) (*hostFile, *hostFile, error) 
 	return child, entry, nil
 }
 
-func (f *hostFile) lookupLocked(name string) (*hostFile, error) {
-	child, entry, err := f.lookupEntryLocked(name)
+func (f *hostFile) lookupLocked(name string, stat *unix.Statx_t) (*hostFile, error) {
+	child, entry, err := f.lookupEntryLocked(name, stat)
 	if entry != nil && entry != child {
 		entry.Close()
 	}
@@ -94,7 +95,7 @@ func (f *hostFile) Lookup(name string) (*hostFile, error) {
 	var child *hostFile
 	err := f.access(false, unix.S_IXUSR, func() error {
 		var err error
-		child, err = f.lookupLocked(name)
+		child, err = f.lookupLocked(name, nil)
 		return err
 	})
 	if err != nil {
@@ -145,10 +146,10 @@ func (f *hostFile) revalidateChild(name string, cached *hostFile, stat *unix.Sta
 }
 
 func (f *hostFile) statResolvedChildLocked(name string, stat *unix.Statx_t) error {
-	file, err := f.lookupLocked(name)
+	file, err := f.lookupLocked(name, stat)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	return file.rawStat(file.FD(), stat)
+	file.Close()
+	return nil
 }

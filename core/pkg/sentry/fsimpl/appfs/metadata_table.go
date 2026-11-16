@@ -111,6 +111,7 @@ type bucketTable struct {
 
 	mu      sync.Mutex
 	mapping atomic.Pointer[tableMapping]
+	absent  atomic.Bool
 	// retired keeps replaced mappings mapped until close: readers hold a raw
 	// pointer across the lease, so unmapping on generation change would fault.
 	retired []*tableMapping
@@ -165,11 +166,15 @@ func (t *bucketTable) refresh() error {
 	return t.attachLocked()
 }
 
-// attach maps the table when the shared state says it exists. The caller holds
-// the bucket lease, so a published mapping cannot be replaced while in use.
+// attach maps the table under a bucket or exclusive namespace lease.
 func (t *bucketTable) attach() error {
 	if t.mapping.Load() != nil {
 		return t.refresh()
+	}
+	// After a confirmed ENOENT, a table usable by a writer must have been
+	// published by rewrite (generation) or opened by attachLocked (created).
+	if t.absent.Load() && !t.state.created(t.index) && t.state.generation(t.index) == 0 {
+		return nil
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -183,6 +188,7 @@ func (t *bucketTable) attachLocked() error {
 	mapping, err := t.open()
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			t.absent.Store(true)
 			return nil
 		}
 		return err
