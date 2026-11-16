@@ -1,0 +1,2 @@
+<?xml version='1.0' encoding='utf-8'?>
+<gradient xmlns:android="http://schemas.android.com/apk/res/android" android:type="linear" android:startX="920" android:endX="920" android:startY="200" android:endY="311"><item android:offset="0" android:color="#FFF7A3BC" /><item android:offset="0.45" android:color="#FFF08CAB" /><item android:offset="1" android:color="#FFEA7498" /></gradient>
