@@ -29,14 +29,14 @@ flowchart LR
 
 ## 发布素材与 LFS
 
-App 使用修订版 F 的 XML 矢量资源。动画与静态图来自同一个交付包，并共享渐变定义。
+启动页的动画与静态图来自同一个 XML 矢量素材包，并共享渐变定义。
 
 | 仓库资源 | 用途 | 大小（未编译） |
 |---|---|---|
 | `app/src/main/res/drawable/mascot_splash.xml` | API 26–30 静态矢量 | 约 5.82 MiB |
 | `app/src/main/res/drawable-v31/mascot_splash_vector.xml` | API 31+ 动画矢量，10,614 条绘制路径 | 约 4.53 MiB |
 | `app/src/main/res/drawable-v31/mascot_splash.xml`、`app/src/main/res/animator-v31/` | 动画入口与 251 个 animator | 合计约 0.68 MiB |
-| `app/src/main/res/color/mascot_ultimate_fill_*.xml` | 256 份共享渐变定义 | 合计约 97.6 KiB |
+| `app/src/main/res/color/mascot_splash_gradient_*.xml` | 256 份共享渐变定义 | 合计约 97.6 KiB |
 
 动画素材在各关键姿态之间同步简化曲线，减少需要插值的路径形变坐标。前臂衣料用渐变重建着色，保留衣褶和轮廓。素材移除了整段动画都被裁切的绘制路径，保留脸、眼部和发束接缝的细节。
 
