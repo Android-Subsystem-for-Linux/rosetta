@@ -24,7 +24,7 @@ flowchart TB
 | Android 模块 / namespace / package | workers / com.github.rosetta.workers |
 | 共同进程层 | WorkerService、WorkerManager、WorkerId、WorkerLaunch、WorkerConnection、WorkerRef、WorkerInfo |
 | 角色层 | RoleFactory 接口 / RoleFactoryRegistry / 真实 Role；Factory/Arguments/Binder 在角色同名类内，AutoService 生成 SPI |
-| 记录层 | Supervisor WorkerStore/WorkerDao 公共出生快照 + 容器关系 DAO；Role 不被框架强制依赖 RosettaDatabase |
+| 记录层 | Supervisor WorkerStore/WorkerDao 公共出生快照 + 容器关系 DAO；Role 不被框架强制依赖 SupervisorDatabase |
 | Go 角色实现 | core/pkg/roles/sentry；decorfs 位于 core/pkg/sentry/fsimpl/decorfs |
 | Go 宿主接缝 | core/pkg/hosted/{host,proxy,control}；仅宿主/地址空间代理，不识别组件槽 |
 | 静态资源 | core/assets 的 Resources/ResourceManager；Sentry Runtime 负责 guest 只读装载 |

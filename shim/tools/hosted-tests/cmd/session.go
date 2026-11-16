@@ -14,7 +14,6 @@ import (
 type session struct {
 	ctx      context.Context
 	peer     string
-	dataDir  string
 	logPath  string
 	exited   chan int64
 	mu       sync.Mutex
@@ -36,7 +35,7 @@ func (s *session) SpawnAddressSpace(config []byte, memory, control, kill int64) 
 		}
 		inherited = append(inherited, os.NewFile(uintptr(fd), "hosted-inherited"))
 	}
-	p, err := spawn(s.ctx, s.peer, []string{strconv.Itoa(os.Getuid()), s.dataDir}, inherited)
+	p, err := spawn(s.ctx, s.peer, []string{strconv.Itoa(os.Getuid())}, inherited)
 	if err != nil {
 		return nil, err
 	}

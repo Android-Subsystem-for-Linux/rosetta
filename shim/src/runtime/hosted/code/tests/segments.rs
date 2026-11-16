@@ -66,10 +66,10 @@ fn executable_fragments_across_an_unmapped_page_are_independent_dependencies() {
     else {
         panic!("both executable fragments are available");
     };
-    let mut code = Code::new_test(
+    let mut code = Code::new(
         Target::new(features, features).unwrap(),
         Code::ARENA_BYTES,
-        test_data_dir(),
+        None,
     )
     .unwrap();
     let executable = code.publish(block).unwrap();
@@ -96,10 +96,10 @@ fn skipped_literal_data_does_not_refresh_or_consume_another_publication() {
     else {
         panic!()
     };
-    let mut code = Code::new_test(
+    let mut code = Code::new(
         Target::new(features, features).unwrap(),
         Code::ARENA_BYTES,
-        test_data_dir(),
+        None,
     )
     .unwrap();
     let executable = code.publish(block).unwrap();
@@ -134,10 +134,10 @@ fn a_newly_mapped_deferred_page_invalidates_only_the_partial_entry() {
     let features = A64Features::new(false, false);
     let input = Source::new(Isa::A64, 0x1ffc, LOAD.to_le_bytes().as_slice()).unwrap();
     let block = Block::partial(0x1ffc, input, features).unwrap();
-    let mut code = Code::new_test(
+    let mut code = Code::new(
         Target::new(features, features).unwrap(),
         Code::ARENA_BYTES,
-        test_data_dir(),
+        None,
     )
     .unwrap();
     let executable = code.publish(block).unwrap();

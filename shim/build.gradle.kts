@@ -91,6 +91,7 @@ androidComponents.onVariants { variant ->
 
 dependencies {
     implementation(libs.androidx.annotation)
+    implementation(libs.kotlinx.coroutines.core)
     implementation(variantOf(libs.jna) { artifactType("aar") })
 }
 

@@ -25,17 +25,17 @@ import com.github.rosetta.workers.parcel.WorkerId
 
 @Database(
     entities = [
-        RosettaDatabase.SupervisorState::class,
-        RosettaDatabase.ContainerRow::class,
-        RosettaDatabase.WorkerRow::class,
-        RosettaDatabase.SentryRow::class,
-        RosettaDatabase.ExecutorRow::class,
+        SupervisorDatabase.SupervisorState::class,
+        SupervisorDatabase.ContainerRow::class,
+        SupervisorDatabase.WorkerRow::class,
+        SupervisorDatabase.SentryRow::class,
+        SupervisorDatabase.ExecutorRow::class,
     ],
     version = 1,
     exportSchema = false,
 )
-@TypeConverters(RosettaDatabase.Values::class)
-abstract class RosettaDatabase : RoomDatabase() {
+@TypeConverters(SupervisorDatabase.Values::class)
+abstract class SupervisorDatabase : RoomDatabase() {
     @Entity(tableName = "supervisor_state")
     data class SupervisorState(
         @PrimaryKey val singleton: Int = 0,
@@ -308,9 +308,9 @@ abstract class RosettaDatabase : RoomDatabase() {
     }
 
     companion object {
-        fun open(context: Context): RosettaDatabase = Room.databaseBuilder(
+        fun open(context: Context): SupervisorDatabase = Room.databaseBuilder(
             context.applicationContext,
-            RosettaDatabase::class.java,
+            SupervisorDatabase::class.java,
             "supervisor.db",
         )
             .setDriver(AndroidSQLiteDriver())

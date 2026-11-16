@@ -67,6 +67,7 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
                             check(
                                 config.configuration.maximumThreads == arguments.nativeThreads + 1,
                             )
+                            val cache = RoomArtifactCache(context)
                             val native = Executor(
                                 config.configuration.toByteArray(),
                                 listOf(
@@ -75,7 +76,7 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
                                     termination.detachFd(),
                                 ),
                                 context.applicationInfo.uid.toUInt(),
-                                context.dataDir.absolutePath,
+                                cache,
                             )
                             check(!closing.get()) { "Executor stopped during attach" }
                             ready.complete(native)

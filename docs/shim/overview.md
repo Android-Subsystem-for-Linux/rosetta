@@ -80,8 +80,8 @@ flowchart LR
 | `uniffi`、`prost` | 向 Worker 的 Kotlin 导出 Executor 对象；引导与回执消息只来自 `proto/` |
 | `libc`、`rustix`、`ndk`、`ndk-sys`、`linux-raw-sys`、`zerocopy` | 原生 API 与布局 |
 | `dynasm`、`yaxpeax-arm`、`yaxpeax-x86` | 机器码汇编与两种 ISA 的解码 |
-| `serde`、`postcard`、`xxhash-rust`、`rusqlite` | Artifact 持久缓存的序列化、内容校验、身份与 SQLite；路径由 Kotlin 提供的 dataDir 派生 |
-| `foldhash` | 编译期恢复布局去重的散列；rusqlite 的 hashbrown 已依赖同一版本 |
+| `serde`、`postcard`、`xxhash-rust` | Artifact 的序列化、内容校验和缓存身份。持久存储由 executor 的 [Room 数据库](../storage/database.md) 提供 |
+| `foldhash` | 编译期恢复布局去重的散列 |
 
 测试与诊断工具见 [shim/tools](../../shim/tools/README.md)。
 

@@ -65,7 +65,7 @@ impl Fixture {
             config.encode_to_vec(),
             descriptors,
             rustix::process::getuid().as_raw(),
-            std::env::temp_dir().to_string_lossy().into_owned(),
+            None,
         )
         .unwrap();
         // 尚未读取 Ready，已能通过真正的双页协议执行映射命令。

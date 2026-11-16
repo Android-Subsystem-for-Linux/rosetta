@@ -20,7 +20,7 @@ flowchart TB
 | guest/tmpfs MemoryFile | 普通 memfd，原 pgalloc；通过[映射关联表](../ipc/mapping-files.md)按需批量交付，稳定映射复用 | 扩容、打洞、清零与复用沿上游，不启用磁盘后端 |
 | sentry 内部 MemoryFile | 普通 memfd | 原本地生命周期 |
 | JIT code arena | executor 自有普通 memfd / 原 W^X 管理 | 翻译代码发布与执行引用由原机制管理 |
-| DBT 持久缓存 | 执行端自己的 SQLite 连接，所有权见[数据库](../storage/database.md) | 数据库不作为 guest 映射源或可执行代码区 |
+| DBT 持久缓存 | executor 进程内的 Kotlin Room，所有权见[数据库](../storage/database.md) | 以 BLOB 保存可重用的 Artifact，经本进程 Arena 发布后执行 |
 | decorfs/stdio | 真实普通文件/流 FD | 保留真实文件语义，不视为内存降级 |
 
 memfd_create 失败直接返回真实错误，不试探另一种存储；产品不调用 ASharedMemory_create。

@@ -64,6 +64,10 @@ go -C core test ./cmd/runsc -run '^TestAndroid' -count=1 -timeout 10m -v
 
 角色框架的验收：新增不使用 DB 的测试 Role 及其 Factory 后即可发现、启动、停止、恢复；另验证使用 Context/业务 DB 的角色、公开嵌套 Factory、重复 ID、参数错配、并发初始化、角色不共享、枚举不装 native、取消/关闭、release SPI 打包与冷启动成本。
 
+### DBT 缓存
+
+[RoomArtifactCacheTest](../../workers/src/androidTest/kotlin/com/github/rosetta/workers/RoomArtifactCacheTest.kt) 使用测试目录验证 Room 分批读取、独立连接的共享预算及事务回滚。`./gradlew :workers:assembleDebugAndroidTest` 构建该仪器测试 APK。[ExecutorPressureTest](../../app/src/androidTest/java/com/github/rosetta/app/ExecutorPressureTest.kt) 经正常 Worker 执行路径写入、读取持久包，并验证删除容器及清理 Android 的 `code_cache` 后仍可读。运行 App 测试前按上游测试脚本准备 ARM64 rootfs。
+
 ## 工具说明
 
 | 工具 | 内容 |

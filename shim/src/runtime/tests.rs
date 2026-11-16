@@ -180,14 +180,6 @@ pub(in crate::runtime) unsafe fn run(
     }
 }
 
-pub(in crate::runtime) fn kill_now() -> ! {
-    // SAFETY: kill 向当前 PID 发送 SIGKILL；若意外返回，_exit 保证测试不会继续发布。
-    unsafe {
-        libc::kill(libc::getpid(), libc::SIGKILL);
-        libc::_exit(134);
-    }
-}
-
 pub(in crate::runtime) fn assert_cached_load(artifact: Arc<Artifact>, address: u64, value: u64) {
     let mut arena = Arena::new(65536).unwrap();
     let executable = arena.publish(artifact).unwrap();

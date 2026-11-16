@@ -24,7 +24,7 @@ flowchart TB
 | SupervisorCoordinator | 容器状态、容量、退出回放、删除与统一池压力处理 |
 | WorkerManager | 共同生命周期和组件池；持有各 Worker 的原管理连接；角色初始化通过类型明确的调用者动作注入 |
 | 每容器运行引用 | 一个 sentry；executor 可有多个活跃、清理或空闲实例，使用集合 |
-| RosettaDatabase / WorkerDao | Supervisor 公共出生/参数快照与容器关系的原子预留、条件状态更新和 FK 删除 |
+| SupervisorDatabase / WorkerDao | Supervisor 公共出生/参数快照与容器关系的原子预留、条件状态更新和 FK 删除 |
 | RunscEdgeProvider | 框架的[CLI 接入组件](../ipc/runsc-grpc.md)；共享绑定、启动协商、必要重绑与会话，通过公开 AIDL 使用管理服务 |
 
 WorkerManager/Service 通过 RoleFactoryRegistry 查询已缓存 Factory，创建一个带 Context 的 Role。框架不强制数据库接口，业务 Role 可按需要自行使用 DB，公共出生/快照由 Supervisor 的 WorkerStore 保存。新增角色不复制 manager、ServiceConnection、死亡等待或公共存储算法。Supervisor 不加载 Go 或执行端。

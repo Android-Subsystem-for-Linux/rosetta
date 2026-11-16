@@ -43,7 +43,7 @@ fn folded_data_pages_find_their_readers() {
     let target = Target::new(features, features)
         .unwrap()
         .with_x64_address_width(X64AddressWidth::Bits48);
-    let mut code = Code::new_test(target, Code::ARENA_BYTES, test_data_dir()).unwrap();
+    let mut code = Code::new(target, Code::ARENA_BYTES, None).unwrap();
     let source = Source::new(Isa::X64, ENTRY, space.read_code(ENTRY, 6).unwrap()).unwrap();
     let crate::frontend::Scan::Complete(block) = Block::scan(ENTRY, source, features).unwrap()
     else {

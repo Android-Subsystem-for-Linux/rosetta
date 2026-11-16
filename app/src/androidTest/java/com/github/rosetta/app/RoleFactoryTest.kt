@@ -9,7 +9,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.workers.ExecutorRole
 import com.github.rosetta.workers.RoleFactory
 import com.github.rosetta.workers.RoleFactoryRegistry
-import com.github.rosetta.workers.RosettaDatabase
+import com.github.rosetta.workers.SupervisorDatabase
 import com.github.rosetta.workers.WorkerManager
 import com.github.rosetta.workers.parcel.RoleKey
 import com.github.rosetta.workers.parcel.WorkerId
@@ -54,7 +54,7 @@ class RoleFactoryTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir, "generic-role-" + UUID.randomUUID()).apply { mkdirs() }
         val context = DatabaseContext(app, directory)
-        val database = RosettaDatabase.open(context)
+        val database = SupervisorDatabase.open(context)
         val manager = WorkerManager(context, database.workerStore(), this)
         val factory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
@@ -89,7 +89,7 @@ class RoleFactoryTest {
     fun anotherManagerAdoptsTheOriginalWorkerAndBinder() = runBlocking(Dispatchers.IO) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir, "adopt-role-" + UUID.randomUUID()).apply { mkdirs() }
-        val database = RosettaDatabase.open(DatabaseContext(app, directory))
+        val database = SupervisorDatabase.open(DatabaseContext(app, directory))
         val original = WorkerManager(app, database.workerStore(), this)
         val replacement = WorkerManager(app, database.workerStore(), this)
         val factory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)
@@ -125,7 +125,7 @@ class RoleFactoryTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir, "lost-role-" + UUID.randomUUID()).apply { mkdirs() }
         val context = DatabaseContext(app, directory, loseBinding = true)
-        val database = RosettaDatabase.open(context)
+        val database = SupervisorDatabase.open(context)
         val manager = WorkerManager(context, database.workerStore(), this)
         val factory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(

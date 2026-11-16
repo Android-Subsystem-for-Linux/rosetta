@@ -14,8 +14,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.github.rosetta.workers.ExecutorRole
 import com.github.rosetta.workers.IContainerListener
 import com.github.rosetta.workers.ISupervisor
-import com.github.rosetta.workers.RosettaDatabase
 import com.github.rosetta.workers.SentryRole
+import com.github.rosetta.workers.SupervisorDatabase
 import com.github.rosetta.workers.SupervisorService
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ContainerParams
@@ -45,7 +45,7 @@ class ProcessDatabaseTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir, "worker-db-" + UUID.randomUUID()).apply { mkdirs() }
         val context = DatabaseContext(app, directory)
-        var database = RosettaDatabase.open(context)
+        var database = SupervisorDatabase.open(context)
         val owner = WorkerId(UUID.randomUUID().toString())
         val executor = WorkerId(UUID.randomUUID().toString())
         val births = listOf(
@@ -59,10 +59,10 @@ class ProcessDatabaseTest {
         try {
             var store = database.workerStore()
             database.transaction {
-                database.containers().insert(RosettaDatabase.ContainerRow("test", "{}"))
+                database.containers().insert(SupervisorDatabase.ContainerRow("test", "{}"))
                 births.forEach { store.reserve(it, listOf("worker0", "worker1", "worker2")) }
-                database.sentries().insert(RosettaDatabase.SentryRow(owner, "test"))
-                database.executors().insert(RosettaDatabase.ExecutorRow(executor, owner))
+                database.sentries().insert(SupervisorDatabase.SentryRow(owner, "test"))
+                database.executors().insert(SupervisorDatabase.ExecutorRow(executor, owner))
             }
             assertEquals(births, store.all().map { it.launch })
             assertJsonEncoding(database, births)
@@ -73,7 +73,7 @@ class ProcessDatabaseTest {
             val executorComponent = requireNotNull(store.get(executor)?.component)
             store.ready(executor, executorComponent)
             database.close()
-            database = RosettaDatabase.open(context)
+            database = SupervisorDatabase.open(context)
             store = database.workerStore()
             assertEquals(births, store.all().map { it.launch })
             assertEquals(ProcessState.READY, store.get(executor)?.state)
@@ -97,7 +97,10 @@ class ProcessDatabaseTest {
         }
     }
 
-    private suspend fun assertJsonEncoding(database: RosettaDatabase, births: List<WorkerLaunch>) {
+    private suspend fun assertJsonEncoding(
+        database: SupervisorDatabase,
+        births: List<WorkerLaunch>,
+    ) {
         val sentry = Json.decodeFromString<SentryRole.Arguments>(
             requireNotNull(database.workers().get(births[0].id)).argumentsJson,
         )
@@ -117,17 +120,17 @@ class ProcessDatabaseTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir, "worker-boot-" + UUID.randomUUID()).apply { mkdirs() }
         val context = DatabaseContext(app, directory)
-        val database = RosettaDatabase.open(context)
+        val database = SupervisorDatabase.open(context)
         val owner = WorkerId(UUID.randomUUID().toString())
         try {
             assertEquals(false, database.enterDeviceBoot(10))
             database.transaction {
-                database.containers().insert(RosettaDatabase.ContainerRow("test", "{}"))
+                database.containers().insert(SupervisorDatabase.ContainerRow("test", "{}"))
                 database.workerStore().reserve(
                     WorkerLaunch(owner, RoleKey("sentry"), SentryRole.Arguments("test", "{}")),
                     listOf("worker0"),
                 )
-                database.sentries().insert(RosettaDatabase.SentryRow(owner, "test"))
+                database.sentries().insert(SupervisorDatabase.SentryRow(owner, "test"))
             }
             assertEquals(false, database.enterDeviceBoot(10))
             assertNotNull(database.workers().get(owner))
@@ -185,7 +188,7 @@ class ProcessDatabaseTest {
             val container = supervisor.createContainer(
                 ContainerParams(id, decorFSRootSpec(root)),
             )
-            val database = RosettaDatabase.open(app)
+            val database = SupervisorDatabase.open(app)
             try {
                 val exit = CompletableDeferred<Int>()
                 container.addListener(object : IContainerListener.Stub() {

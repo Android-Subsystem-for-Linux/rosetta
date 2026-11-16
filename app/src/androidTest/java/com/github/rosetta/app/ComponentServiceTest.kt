@@ -14,8 +14,8 @@ import com.github.rosetta.proto.hosted.ExecutorReady as ReadyMetadata
 import com.github.rosetta.workers.ComponentService
 import com.github.rosetta.workers.ExecutorRole
 import com.github.rosetta.workers.RoleFactoryRegistry
-import com.github.rosetta.workers.RosettaDatabase
 import com.github.rosetta.workers.SentryChildBindings
+import com.github.rosetta.workers.SupervisorDatabase
 import com.github.rosetta.workers.WorkerManager
 import com.github.rosetta.workers.parcel.ExecutorBinding
 import com.github.rosetta.workers.parcel.ExecutorReady
@@ -52,7 +52,7 @@ class ComponentServiceTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir, "executor-death-" + UUID.randomUUID()).apply { mkdirs() }
         val context = RecordingBindingContext(app, directory)
-        val database = RosettaDatabase.open(context)
+        val database = SupervisorDatabase.open(context)
         val manager = WorkerManager(context, database.workerStore(), this)
         val children = SentryChildBindings(context, this)
         val factory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)
@@ -138,7 +138,7 @@ class ComponentServiceTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir, "lifecycle-role-" + UUID.randomUUID()).apply { mkdirs() }
         val context = PendingBindingContext(app, directory)
-        val database = RosettaDatabase.open(context)
+        val database = SupervisorDatabase.open(context)
         val service = ComponentService()
         val root = withContext(Dispatchers.Main) {
             service.onCreate()
@@ -180,7 +180,7 @@ class ComponentServiceTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir, "worker-stop-" + UUID.randomUUID()).apply { mkdirs() }
         val context = RecordingBindingContext(app, directory)
-        val database = RosettaDatabase.open(context)
+        val database = SupervisorDatabase.open(context)
         val store = database.workerStore()
         val manager = WorkerManager(context, store, this)
         val factory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)

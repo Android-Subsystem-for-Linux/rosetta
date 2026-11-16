@@ -45,9 +45,9 @@ class SupervisorService : ComponentService() {
         super.onCreate()
         startFgs()
         scope.launch {
-            var database: RosettaDatabase? = null
+            var database: SupervisorDatabase? = null
             try {
-                val opened = RosettaDatabase.open(applicationContext)
+                val opened = SupervisorDatabase.open(applicationContext)
                 database = opened
                 opened.enterDeviceBoot(
                     Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT),

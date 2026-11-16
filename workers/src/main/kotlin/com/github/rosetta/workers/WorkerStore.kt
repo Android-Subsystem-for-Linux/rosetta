@@ -1,12 +1,12 @@
 package com.github.rosetta.workers
 
-import com.github.rosetta.workers.RosettaDatabase.WorkerRow
+import com.github.rosetta.workers.SupervisorDatabase.WorkerRow
 import com.github.rosetta.workers.parcel.ProcessState
 import com.github.rosetta.workers.parcel.WorkerDescription
 import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerLaunch
 
-class WorkerStore internal constructor(private val database: RosettaDatabase) {
+class WorkerStore internal constructor(private val database: SupervisorDatabase) {
     data class Record(
         val launch: WorkerLaunch,
         val component: String?,

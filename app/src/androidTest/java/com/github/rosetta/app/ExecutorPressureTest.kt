@@ -2,6 +2,8 @@ package com.github.rosetta.app
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
@@ -11,8 +13,8 @@ import com.github.rosetta.workers.ExecutorRole
 import com.github.rosetta.workers.IContainer
 import com.github.rosetta.workers.IExecSession
 import com.github.rosetta.workers.IExecSessionListener
-import com.github.rosetta.workers.RosettaDatabase
 import com.github.rosetta.workers.SupervisorCoordinator
+import com.github.rosetta.workers.SupervisorDatabase
 import com.github.rosetta.workers.WorkerManager
 import com.github.rosetta.workers.WorkerServiceGroup
 import com.github.rosetta.workers.parcel.ContainerInfo
@@ -187,7 +189,7 @@ class ExecutorPressureTest {
             fixture.clearPersistentCache()
             assertTrue(fixture.platformCache.deleteRecursively())
             val first = fixture.start()
-            val original = awaitCacheFile(fixture.cacheDatabase)
+            val original = awaitPublishedCache(fixture.cacheDatabase)
             val second = fixture.start()
             fixture.exec(second)
             fixture.delete(first)
@@ -196,16 +198,37 @@ class ExecutorPressureTest {
             fixture.exec(second)
             assertEquals(ContainerInfo.STATE_RUNNING, fixture.call { second.state().state })
             val replacement = fixture.start()
-            awaitCacheFile(fixture.cacheDatabase)
+            awaitPublishedCache(fixture.cacheDatabase)
             fixture.exec(replacement)
         } finally {
             fixture.close()
         }
     }
 
-    private suspend fun awaitCacheFile(file: File): File = withTimeout(10.seconds) {
-        while (!file.isFile || file.length() == 0L) delay(20.milliseconds)
+    private suspend fun awaitPublishedCache(file: File): File = withTimeout(10.seconds) {
+        while (!hasPublishedPackage(file)) delay(20.milliseconds)
         file
+    }
+
+    private fun hasPublishedPackage(file: File): Boolean {
+        if (!file.isFile) return false
+        return try {
+            SQLiteDatabase.openDatabase(
+                file.path,
+                null,
+                SQLiteDatabase.OPEN_READONLY,
+            ).use { database ->
+                database.rawQuery(
+                    "SELECT 1 FROM packages WHERE length(payload) > 0 LIMIT 1",
+                    null,
+                ).use {
+                    it.moveToFirst()
+                }
+            }
+        } catch (_: SQLiteException) {
+            // The first writer may still be creating the Room schema.
+            false
+        }
     }
 
     @Test fun hostOwnershipIsSharedAndSurvivesContainerDeletion() = runBlocking(Dispatchers.IO) {
@@ -261,7 +284,7 @@ class ExecutorPressureTest {
             mkdirs()
         }
         private val context = DatabaseContext(app, directory)
-        val database = RosettaDatabase.open(context)
+        val database = SupervisorDatabase.open(context)
         private val store = database.workerStore()
         private val workers = WorkerManager(context, store, scope)
         val coordinator = SupervisorCoordinator(context, workers, database, scope)

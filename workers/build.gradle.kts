@@ -37,6 +37,7 @@ android {
     defaultConfig {
         /* 原生构建和运行均从 API 26 起支持。 */
         minSdk = providers.gradleProperty("androidMinSdk").get().toInt()
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("consumer-rules.pro")
     }
 
@@ -96,6 +97,8 @@ dependencies {
     kapt(libs.auto.service)
 
     testImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.test.runner)
 }
 
 kotlin {

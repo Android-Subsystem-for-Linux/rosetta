@@ -4,7 +4,7 @@ mod run;
 mod source;
 mod synchronization;
 
-use super::code::Code;
+use super::{ArtifactCacheStore, code::Code};
 use crate::{
     bootstrap::Bootstrap,
     runtime::{
@@ -14,7 +14,6 @@ use crate::{
 };
 use std::{
     io,
-    path::PathBuf,
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 
@@ -32,8 +31,6 @@ pub(super) struct State {
     window_size: u64,
     // 只用于唤醒；生命周期强引用归 Executor 的实际线程句柄。
     pub wakes: Mutex<Vec<Weak<Wake>>>,
-    // 持久缓存的输入保留在唯一状态中；后台 SQLite 服务由 Code 持有。
-    pub data_dir: PathBuf,
 }
 
 impl State {
@@ -43,7 +40,7 @@ impl State {
         message: Message,
         files: Arc<Table>,
         target: Target,
-        data_dir: PathBuf,
+        artifact_cache: Option<Arc<dyn ArtifactCacheStore>>,
     ) -> io::Result<Self> {
         let window_size = space.capacity()?;
         Ok(Self {
@@ -53,12 +50,11 @@ impl State {
             queue: OnceLock::new(),
             files,
             control: RunControl::default(),
-            code: Mutex::new(Code::new(target, Code::ARENA_BYTES, data_dir.clone())?),
+            code: Mutex::new(Code::new(target, Code::ARENA_BYTES, artifact_cache)?),
             writebacks: Mutex::default(),
             instruction_line: Self::cache_geometry()?,
             window_size,
             wakes: Mutex::new(Vec::new()),
-            data_dir,
         })
     }
 

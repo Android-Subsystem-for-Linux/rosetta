@@ -28,10 +28,10 @@ fn reuse_requires_the_actual_source_bytes_and_pc() {
     segments::words(&space, 0x1ffc, &[0xd503_201f, 0xd503_201f]);
     let control = crate::runtime::RunControl::default();
     let features = A64Features::new(false, false);
-    let mut code = Code::new_test(
+    let mut code = Code::new(
         Target::new(features, features).unwrap(),
         Code::ARENA_BYTES,
-        test_data_dir(),
+        None,
     )
     .unwrap();
     let nop = 0xd503_201fu32.to_le_bytes();
@@ -107,10 +107,10 @@ fn reuse_requires_the_actual_source_bytes_and_pc() {
 #[test]
 fn entry_in_the_middle_is_the_cache_key() {
     let features = A64Features::new(false, false);
-    let mut code = Code::new_test(
+    let mut code = Code::new(
         Target::new(features, features).unwrap(),
         Code::ARENA_BYTES,
-        test_data_dir(),
+        None,
     )
     .unwrap();
     // Entry LDAXR at +8, followed by a direct backward branch to RET at +0.
@@ -157,7 +157,7 @@ fn persistent_candidates_distinguish_entries_within_the_same_source() {
     let first = block(0x1000);
     let second = block(0x1010);
     assert_eq!(first.source(), second.source());
-    let mut code = Code::new_test(target, Code::ARENA_BYTES, test_data_dir()).unwrap();
+    let mut code = Code::new(target, Code::ARENA_BYTES, None).unwrap();
     let first = code.publish(first).unwrap();
     code.cache.flush();
     let second = code.publish(second).unwrap();
@@ -178,7 +178,7 @@ fn rewritten_pages_bypass_the_persistent_cache() {
         let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
         Block::linear(Source::new(Isa::A64, 0x1000, bytes).unwrap(), features).unwrap()
     };
-    let mut code = Code::new_test(target, Code::ARENA_BYTES, test_data_dir()).unwrap();
+    let mut code = Code::new(target, Code::ARENA_BYTES, None).unwrap();
     code.publish(block(1)).unwrap();
     code.cache.flush();
     assert_eq!(code.cache.len(), 1);
@@ -195,7 +195,7 @@ fn the_same_pc_has_distinct_isa_owners() {
     let target = Target::new(features, features)
         .unwrap()
         .with_x64_address_width(X64AddressWidth::Bits48);
-    let mut code = Code::new_test(target, Code::ARENA_BYTES, test_data_dir()).unwrap();
+    let mut code = Code::new(target, Code::ARENA_BYTES, None).unwrap();
     let a64 = code
         .publish(
             Block::linear(
@@ -222,10 +222,10 @@ fn the_same_pc_has_distinct_isa_owners() {
 #[test]
 fn partial_source_keeps_missing_edges_in_the_published_artifact() {
     let features = A64Features::new(false, false);
-    let mut code = Code::new_test(
+    let mut code = Code::new(
         Target::new(features, features).unwrap(),
         Code::ARENA_BYTES,
-        test_data_dir(),
+        None,
     )
     .unwrap();
     let block = Block::partial(
@@ -247,12 +247,7 @@ fn a_full_arena_is_flushed_back_to_the_resident_fetch_probe() {
     let _execution = source_thread();
     let features = A64Features::new(false, false);
     // One page: the resident fetch probe plus a few small blocks.
-    let mut code = Code::new_test(
-        Target::new(features, features).unwrap(),
-        4096,
-        test_data_dir(),
-    )
-    .unwrap();
+    let mut code = Code::new(Target::new(features, features).unwrap(), 4096, None).unwrap();
     assert!(code.is_empty());
     let fetch = code.fetch();
     let mut published = 0u64;
@@ -284,7 +279,7 @@ fn another_execution_config_retires_x64_artifacts_and_bypasses_the_persistent_ca
     let target = Target::new(features, features)
         .unwrap()
         .with_x64_address_width(X64AddressWidth::Bits48);
-    let mut code = Code::new_test(target, Code::ARENA_BYTES, test_data_dir()).unwrap();
+    let mut code = Code::new(target, Code::ARENA_BYTES, None).unwrap();
     let linear = |isa, bytes: &[u8]| {
         Block::linear(Source::new(isa, 0x1000, bytes).unwrap(), features).unwrap()
     };
@@ -331,7 +326,7 @@ fn publication_loads_the_persistent_artifact_before_compiling() {
     let _execution = source_thread();
     let features = A64Features::new(false, false);
     let target = Target::new(features, features).unwrap();
-    let directory = test_data_dir();
+    let storage = Arc::new(crate::runtime::cache::tests::TestStore::default());
     let mut words = vec![0xd503_201fu32; 8];
     words.push(0xd65f_03c0);
     let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
@@ -341,11 +336,11 @@ fn publication_loads_the_persistent_artifact_before_compiling() {
         .with_trap(0);
     let expected = cached.code().to_vec();
     {
-        let cache = Cache::start(directory.clone(), target).unwrap();
+        let cache = Cache::start(target, Some(storage.clone())).unwrap();
         cache.store(Arc::new(cached));
         cache.flush();
     }
-    let mut code = Code::new_test(target, Code::ARENA_BYTES, directory).unwrap();
+    let mut code = Code::new(target, Code::ARENA_BYTES, Some(storage)).unwrap();
     code.cache.flush();
     let published = code
         .publish(Block::linear(source, features).unwrap())

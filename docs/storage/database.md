@@ -2,13 +2,13 @@
 
 [文档目录](../README.md) · [文件系统](filesystem/architecture.md) · [安全模型](../architecture/security.md) · [术语表](../guide/glossary.md)
 
-Rosetta 把进程管理与翻译缓存放在两个数据库中，都位于 `<app.dataDir>/databases/`，由各自的语言运行时管理。文件属性不在数据库里：decorfs 用 `<app.dataDir>/filesystem/` 下的一页协调文件与每桶一个映射文件保存它，见[属性存储](metadata/storage.md)。容器删除不会清空共享文件属性或翻译缓存。
+Rosetta 用两个独立的 Room 数据库保存进程管理记录与翻译产物，都位于 `<app.dataDir>/databases/`。decorfs 把文件属性保存在 `<app.dataDir>/filesystem/` 的协调页和分桶映射文件，见[属性存储](metadata/storage.md)。容器删除后，其他容器仍可复用共享文件属性与翻译产物。
 
 ```mermaid
 flowchart LR
     S["Supervisor：Kotlin / Room"] --> M[("supervisor.db
 容器、Worker 与启动记录")]
-    E["executor 后台线程：Rust"] --> C[("cache.db
+    E["executor 缓存线程：Rust"] -->|"UniFFI"| R["executor：Kotlin / Room"] --> C[("cache.db
 翻译产物与用量索引")]
 ```
 
@@ -17,9 +17,9 @@ flowchart LR
 | 数据库 | 保存内容 | 定义与执行者 |
 |---|---|---|
 | `supervisor.db` | containers、workers、sentries、executors、supervisor_state | Room 定义管理表并生成 DAO；只有 Supervisor 负责业务写入 |
-| `cache.db` | 完整翻译包、复用索引与共享用量 | [cache.sql](../../shim/src/runtime/cache/cache.sql) 定义，Rust 执行 |
+| `cache.db` | 完整翻译包、复用索引与共享用量 | [CacheDatabase](../../workers/src/main/kotlin/com/github/rosetta/workers/CacheDatabase.kt) 定义表和 DAO，只有 executor 的 Room 缓存执行 SQL |
 
-DAO 是数据库访问对象。Room 是 Kotlin 的 SQLite 映射库；它不管理翻译缓存，也不管理 decorfs 的映射文件。这里区分的是业务所有权，各进程仍共用 Android UID，不具备数据库之间的内核权限隔离。
+DAO 是数据库访问对象，由 Kotlin 的 SQLite 映射库 Room 根据 schema 和查询生成。各进程共用 Android UID，数据库所有权由代码职责约束。
 
 ## 事务与生命周期
 
@@ -40,7 +40,7 @@ Worker 的公共启动记录和容器关系在同一短事务中提交。事务�
 | 删除文件名字 | 属性仍跟随真实 inode；原 FD、映射或其他硬链接可能继续使用它 |
 | 确认新 inode 创建 | decorfs 重置同一 dev/ino 的旧属性，见[inode 生命周期](metadata/overview.md#inode-生命周期) |
 | executor 退出 | 未发布缓存事务回滚，完整包保留供其他实例复用 |
-| 版本升级 | 从空数据部署，不提供表迁移；备份与设备迁移排除整个数据库域 |
+| 版本升级 | 清除应用数据后重装，从空库创建。备份与设备迁移排除整个数据库域 |
 
 ## Worker 出生记录
 
@@ -59,7 +59,7 @@ FD、Binder、地址窗口和 native 指针不进入快照；Parcelable 只用�
 
 ## cache.db 的所有权
 
-Rust 根据 Kotlin 提供的 `dataDir` 拼接路径，后台线程负责连接、装载、写入和淘汰。执行线程只查询有界内存索引，不访问 SQLite，也不等待存储；缓存故障不阻止本地编译。
+每个 executor 在第一次缓存回调时打开自己的 Room 实例。所有实例使用同一 `cache.db`，由 SQLite 写事务串行化完整包发布、淘汰和用量更新。Rust 缓存线程负责分批从 Room 取包、校验、维护进程内索引，并把待保存的 BLOB 交给 Room。执行线程只查询有界内存索引，存储失败时按需编译。
 
 缓存按编译条件和来源内容复用，不按容器分区。预算、完整包发布、重定位及动态代码的规则见[取码与缓存](../shim/cache.md)。
 
@@ -68,7 +68,7 @@ Rust 根据 Kotlin 提供的 `dataDir` 拼接路径，后台线程负责连接�
 | 运行时 | 引擎 | 打开的库 |
 |---|---|---|
 | Supervisor | Room / AndroidSQLiteDriver，使用系统 SQLite | supervisor.db |
-| executor | Rust rusqlite，自带 SQLite | cache.db |
+| executor | Room / AndroidSQLiteDriver，使用系统 SQLite | cache.db |
 
 各库使用 WAL（先写日志）和 NORMAL 同步策略。它们没有跨数据库事务；文件恢复的进程崩溃与掉电边界见[同步与范围](filesystem/recovery.md#同步与范围)。管理库的 busy timeout 为 5 秒，即等待数据库写锁的上限。
 

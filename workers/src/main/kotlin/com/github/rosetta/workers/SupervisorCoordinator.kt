@@ -43,7 +43,7 @@ import kotlinx.coroutines.withTimeout
 class SupervisorCoordinator(
     private val context: Context,
     private val workers: WorkerManager,
-    private val database: RosettaDatabase,
+    private val database: SupervisorDatabase,
     parentScope: CoroutineScope,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : AutoCloseable {
@@ -141,10 +141,10 @@ class SupervisorCoordinator(
             transaction {
                 check(containerDao.get(params.containerId) == null) { "Container already exists" }
                 containerDao.insert(
-                    RosettaDatabase.ContainerRow(params.containerId, params.specJson),
+                    SupervisorDatabase.ContainerRow(params.containerId, params.specJson),
                 )
                 workers.reserve(launch)
-                sentries.insert(RosettaDatabase.SentryRow(launch.id, params.containerId))
+                sentries.insert(SupervisorDatabase.SentryRow(launch.id, params.containerId))
             }
         }
         val container = ContainerBinder(params.containerId, launch.id)
@@ -272,7 +272,7 @@ class SupervisorCoordinator(
                 transaction {
                     requireOwner()
                     workers.reserve(launch)
-                    executors.insert(RosettaDatabase.ExecutorRow(launch.id, owner))
+                    executors.insert(SupervisorDatabase.ExecutorRow(launch.id, owner))
                 }
             }
             var attached = false
@@ -363,7 +363,7 @@ class SupervisorCoordinator(
 
         @Volatile private var deleted = false
 
-        private suspend fun row(): RosettaDatabase.ContainerRow {
+        private suspend fun row(): SupervisorDatabase.ContainerRow {
             check(!deleted && containers[id] === this) { "Container destroyed" }
             val row = requireNotNull(containerDao.get(id))
             val actualOwner = sentries.forContainer(id)?.id

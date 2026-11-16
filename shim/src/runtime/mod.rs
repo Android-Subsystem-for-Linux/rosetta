@@ -34,6 +34,7 @@ pub(crate) mod abi {
 }
 pub use arena::Arena;
 pub(super) use cache::Cache;
+pub use cache::{ArtifactCacheError, ArtifactCachePage, ArtifactCacheStore, CachedArtifact};
 pub use execution::{ExecutionThread, Stop};
 pub use native::JumpTables;
 pub use run_control::{ExecutionPermit, RunControl, Suspension};

@@ -7,7 +7,7 @@ mod native;
 mod shutdown;
 mod state;
 
-use super::{KillReceiver, Wake};
+use super::{ArtifactCacheStore, KillReceiver, Wake};
 use crate::bootstrap::Ready;
 use prost::Message;
 use state::State;
@@ -61,9 +61,10 @@ impl Executor {
         config: Vec<u8>,
         fds: Vec<i32>,
         trusted_uid: u32,
-        data_dir: String,
+        artifact_cache: Option<Arc<dyn ArtifactCacheStore>>,
     ) -> Result<Arc<Self>, Error> {
-        Self::attach(config, descriptors::take(fds)?, trusted_uid, data_dir).map_err(Into::into)
+        Self::attach(config, descriptors::take(fds)?, trusted_uid, artifact_cache)
+            .map_err(Into::into)
     }
 
     pub fn ready(&self) -> Vec<u8> {

@@ -14,9 +14,6 @@ pub(super) fn run() -> io::Result<()> {
         .ok_or_else(|| io::Error::other("missing trusted UID"))?
         .parse()
         .map_err(|_| io::Error::other("invalid trusted UID"))?;
-    let directory = args
-        .next()
-        .ok_or_else(|| io::Error::other("missing dataDir"))?;
     if args.next().is_some() {
         return Err(io::Error::other("unexpected peer argument"));
     }
@@ -50,7 +47,7 @@ pub(super) fn run() -> io::Result<()> {
             .map(IntoRawFd::into_raw_fd)
             .collect(),
         uid,
-        directory,
+        None,
     ) {
         Ok(executor) => executor,
         Err(error) => {

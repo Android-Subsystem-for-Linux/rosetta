@@ -4,7 +4,7 @@ use crate::{
     runtime::{Arena, control::ControlServer, files::Table, memory::AddressSpace, syscall},
     target::{A64Features, Target, X64AddressWidth},
 };
-use std::{path::PathBuf, thread};
+use std::thread;
 
 static ATTACHED: Mutex<bool> = Mutex::new(false);
 const DEFAULT_CAPACITY: u64 = 256 << 30;
@@ -14,14 +14,10 @@ impl Executor {
         config: Vec<u8>,
         mut fds: Vec<OwnedFd>,
         trusted_uid: u32,
-        data_dir: String,
+        artifact_cache: Option<Arc<dyn ArtifactCacheStore>>,
     ) -> io::Result<Arc<Self>> {
         let mut attached = ATTACHED.lock().expect("hosted attachment poisoned");
         if *attached || fds.len() != 3 {
-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
-        }
-        let data_dir = PathBuf::from(data_dir);
-        if !data_dir.is_absolute() || data_dir.as_os_str().as_encoded_bytes().contains(&0) {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
         let config = Bootstrap::decode(config.as_slice())
@@ -107,13 +103,12 @@ impl Executor {
         .with_x64_address_width(X64AddressWidth::Bits48);
         let state = Arc::new(Self::attach_stage(
             "initialize executor state",
-            State::new(config, space, message, files, target, data_dir),
+            State::new(config, space, message, files, target, artifact_cache),
         )?);
         let control = Self::attach_stage(
             "start control transport",
             ControlServer::start(control_fd, trusted_uid, Arc::clone(&state.files)),
         )?;
-        log::debug!("hosted attached: dataDir={}", state.data_dir.display());
         let mut executor = Self {
             state,
             ready: Ready {

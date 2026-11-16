@@ -39,8 +39,6 @@ pub(super) struct Code {
     reusable: usize,
     tables: Arc<JumpTables>,
     cache: Cache,
-    #[cfg(test)]
-    test_dir: Option<std::path::PathBuf>,
     revision: u64,
 }
 
@@ -51,7 +49,7 @@ impl Code {
     pub(super) fn new(
         target: Target,
         arena_bytes: usize,
-        data_dir: std::path::PathBuf,
+        artifact_cache: Option<Arc<dyn crate::runtime::ArtifactCacheStore>>,
     ) -> io::Result<Self> {
         let tables = Arc::new(JumpTables::new()?);
         let mut arena = Arena::linked(arena_bytes, Arc::clone(&tables))?;
@@ -63,7 +61,7 @@ impl Code {
         #[cfg(any(test, feature = "emission"))]
         crate::runtime::emission::capture(&fetch);
         let fetch = arena.publish_unlinked(Arc::new(fetch))?;
-        let cache = Cache::start(data_dir.clone(), target)?;
+        let cache = Cache::start(target, artifact_cache)?;
         Ok(Self {
             target,
             x64_target: target,
@@ -77,21 +75,8 @@ impl Code {
             fetch,
             tables,
             cache,
-            #[cfg(test)]
-            test_dir: None,
             revision: 0,
         })
-    }
-
-    #[cfg(test)]
-    fn new_test(
-        target: Target,
-        arena_bytes: usize,
-        data_dir: std::path::PathBuf,
-    ) -> io::Result<Self> {
-        let mut code = Self::new(target, arena_bytes, data_dir.clone())?;
-        code.test_dir = Some(data_dir);
-        Ok(code)
     }
 
     /// 当前是否只剩常驻探针；此时发布仍失败说明单个产物超出整个代码区。
@@ -239,27 +224,6 @@ impl Code {
         let executable = self.arena.publish(Arc::new(artifact))?;
         self.retired.push(Arc::clone(&executable));
         Ok(executable)
-    }
-}
-
-#[cfg(test)]
-fn test_data_dir() -> std::path::PathBuf {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    std::env::temp_dir().join(format!(
-        "shim-code-test-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ))
-}
-
-#[cfg(test)]
-impl Drop for Code {
-    fn drop(&mut self) {
-        if let Some(path) = self.test_dir.take() {
-            self.cache.flush();
-            let _ = std::fs::remove_dir_all(path);
-        }
     }
 }
 
