@@ -11,7 +11,7 @@ flowchart TB
     S["SentryRole.Factory"] --> A["@AutoService(RoleFactory::class)"]
     E["ExecutorRole.Factory"] --> A
     GPU["后续GpuRole.Factory"] --> A
-    A --> Gen["Google AutoService / kapt"]
+    A --> Gen["AutoService / KSP"]
     Gen --> SPI["META-INF/services/<RoleFactory全名>"]
     SPI --> Loader["ServiceLoader：一次加载全部Factory"]
     Loader --> Map["RoleFactoryRegistry<br/>RoleKey → Factory"]
@@ -129,6 +129,6 @@ flowchart TB
 
 ## 构建边界
 
-Google auto-service 生成标准 META-INF/services 元数据，Android 模块使用 AGP 官方 legacy-kapt，不手写第二份 SPI 文件；Room KSP 与普通 Service 组件生成各自独立。[AGP 兼容说明](https://developer.android.com/build/migrate-to-built-in-kotlin) release 只为 RoleFactory 提供者及其无参构造器保留混淆规则；普通 Role 由 Factory 直接构造，不需要 keep 规则。
+`@AutoService` 由 KSP 处理器（auto-service-ksp）生成标准 META-INF/services 元数据，不手写第二份 SPI 文件；它与 Room、普通 Service 组件生成同在 KSP 上，各自独立。release 只为 RoleFactory 提供者及其无参构造器保留混淆规则；普通 Role 由 Factory 直接构造，不需要 keep 规则。
 
 ServiceLoader 使用 API26 可用的 load/iterator 与显式 APK ClassLoader；一次单线程枚举后共享只读 map，不共享可变迭代器。guest 执行、stub 借还与原生缓存访问不做发现或反射创建。验收项见[测试](../development/testing.md#worker-与空闲-stub)。

@@ -1,9 +1,6 @@
-import org.jetbrains.kotlin.gradle.tasks.Kapt
-
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.ksp)
-    alias(libs.plugins.android.legacy.kapt)
     alias(libs.plugins.kotlin.serialization)
     /* AGP 内置 Kotlin 已在 classpath,parcelize 插件按裸 id 应用(不带版本)。 */
     id("org.jetbrains.kotlin.plugin.parcelize")
@@ -54,14 +51,6 @@ androidComponents {
         variant.sources.manifests.addStaticManifestFile(
             "build/generated/manifest/ksp/AndroidManifest.xml",
         )
-        val kaptTask = "kapt${variant.name.replaceFirstChar { it.uppercaseChar() }}Kotlin"
-        tasks.withType<Sync>().matching {
-            it.name == "process${variant.name.replaceFirstChar { it.uppercaseChar() }}JavaRes"
-        }.configureEach {
-            from(tasks.named<Kapt>(kaptTask).flatMap { it.classesDir }) {
-                include("META-INF/services/**")
-            }
-        }
     }
 }
 tasks.matching { it.name == "processDebugManifest" || it.name == "processReleaseManifest" }
@@ -94,7 +83,7 @@ dependencies {
     compileOnly(libs.auto.service.annotations)
 
     ksp(project(":ksp")) // 处理器(子类 + manifest 生成)
-    kapt(libs.auto.service)
+    ksp(libs.auto.service.ksp)
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
