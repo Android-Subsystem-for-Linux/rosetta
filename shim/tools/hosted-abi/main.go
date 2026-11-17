@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/constant"
 	"go/importer"
 	"go/parser"
@@ -24,15 +25,58 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
-const systrap = "github.com/LukeXeon/rosetta/core/pkg/sentry/platform/systrap"
+type packageSpec struct {
+	importPath string
+	dir        string
+	types      []string
+	constants  []string
+}
 
-// roots lists the shared structures per package; constants of both packages are exported.
-var roots = map[string][]string{
-	systrap + "/sysmsg": {"Msg", "ThreadContext"},
-	systrap:             {"contextQueue", "queuedContext", "syscallSentryMessage", "syscallStubMessage"},
+func loadSpec(coreDir string) ([]packageSpec, error) {
+	data, err := os.ReadFile(filepath.Join(coreDir, "go.mod"))
+	if err != nil {
+		return nil, err
+	}
+	module := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		if fields := strings.Fields(line); len(fields) == 2 && fields[0] == "module" {
+			module = fields[1]
+			break
+		}
+	}
+	if module == "" {
+		return nil, fmt.Errorf("%s/go.mod: no module line", coreDir)
+	}
+	systrap := module + "/pkg/sentry/platform/systrap"
+	dir := filepath.Join(coreDir, "pkg/sentry/platform/systrap")
+	return []packageSpec{
+		{
+			importPath: systrap,
+			dir:        dir,
+			types:      []string{"contextQueue", "queuedContext", "syscallSentryMessage", "syscallStubMessage"},
+			constants: []string{
+				"contextQueueIndexShift", "invalidContextID", "invalidThreadID",
+				"maxContextQueueEntries", "maxGuestContexts", "syscallStubMessageOffset",
+			},
+		},
+		{
+			importPath: systrap + "/sysmsg",
+			dir:        filepath.Join(dir, "sysmsg"),
+			types:      []string{"Msg", "ThreadContext"},
+			constants: []string{
+				"AllocatedSizeofThreadContextStruct", "ContextStateFault", "ContextStateNone",
+				"ContextStateSyscallTrap", "ContextStateUnexpectedDeath", "GuardSize",
+				"MsgOffsetFromSharedStack", "PerThreadMemSize", "PerThreadPrivateStackOffset",
+				"PerThreadPrivateStackSize", "PerThreadSharedStackOffset", "PerThreadSharedStackSize",
+				"SpinningQueueMemSize", "ThreadStateAsleep", "ThreadStateInitializing",
+				"ThreadStateNone", "ThreadStatePrep",
+			},
+		},
+	}, nil
 }
 
 var rustTypes = map[string]string{
@@ -42,8 +86,6 @@ var rustTypes = map[string]string{
 
 type listedPackage struct {
 	ImportPath string
-	Dir        string
-	GoFiles    []string
 	Export     string
 }
 
@@ -51,11 +93,11 @@ func main() {
 	if len(os.Args) != 3 {
 		fail(fmt.Errorf("usage: hosted-abi CORE_DIR OUTPUT"))
 	}
-	packages, err := list(os.Args[1])
+	s, err := loadSpec(os.Args[1])
 	if err != nil {
 		fail(err)
 	}
-	output, err := generate(packages)
+	output, err := generate(os.Args[1], s)
 	if err != nil {
 		fail(err)
 	}
@@ -69,16 +111,19 @@ func fail(err error) {
 	os.Exit(1)
 }
 
-// list compiles export data for the product build of systrap and its dependencies.
-func list(core string) (map[string]listedPackage, error) {
-	command := exec.Command("go", "list", "-export", "-deps", "-json", "-tags=rosetta_mobile_assets", systrap)
+func listExports(core string, imports []string) (map[string]listedPackage, error) {
+	goCommand := os.Getenv("GO")
+	if goCommand == "" {
+		goCommand = "go"
+	}
+	command := exec.Command(goCommand, append([]string{"list", "-export", "-deps", "-json", "-tags=rosetta_mobile_assets"}, imports...)...)
 	command.Dir = core
 	command.Env = append(os.Environ(), "GOOS=android", "GOARCH=arm64", "CGO_ENABLED=0", "GOFLAGS=")
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	out, err := command.Output()
 	if err != nil {
-		return nil, fmt.Errorf("go list %s: %w\n%s", systrap, err, stderr.Bytes())
+		return nil, fmt.Errorf("go list %v: %w\n%s", imports, err, stderr.Bytes())
 	}
 	result := map[string]listedPackage{}
 	decoder := json.NewDecoder(bytes.NewReader(out))
@@ -93,6 +138,218 @@ func list(core string) (map[string]listedPackage, error) {
 	}
 }
 
+type declaration struct {
+	file   *ast.File
+	syntax *ast.GenDecl
+}
+
+type source struct {
+	files        []*ast.File
+	declarations map[string][]*declaration
+}
+
+func readSource(fset *token.FileSet, dir string) (*source, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	context := build.Default
+	context.GOOS, context.GOARCH, context.CgoEnabled = "android", "arm64", false
+	context.BuildTags = []string{"rosetta_mobile_assets"}
+	result := &source{declarations: map[string][]*declaration{}}
+	for _, entry := range entries {
+		name := entry.Name()
+		// Stateify files only contain save/restore methods, not ABI declarations.
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") ||
+			strings.HasSuffix(name, "_state_autogen.go") {
+			continue
+		}
+		matches, err := context.MatchFile(dir, name)
+		if err != nil {
+			return nil, err
+		}
+		if !matches {
+			continue
+		}
+		file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
+		if err != nil {
+			return nil, err
+		}
+		result.indexFile(file)
+		result.files = append(result.files, file)
+	}
+	return result, nil
+}
+
+func (s *source) indexFile(file *ast.File) {
+	var declarations []ast.Decl
+	for _, decl := range file.Decls {
+		group, ok := decl.(*ast.GenDecl)
+		if !ok || (group.Tok != token.TYPE && group.Tok != token.CONST) {
+			continue
+		}
+		if group.Tok == token.CONST {
+			// Keep the whole group to preserve iota positions and inherited expressions.
+			d := &declaration{file, group}
+			for _, spec := range group.Specs {
+				for _, name := range spec.(*ast.ValueSpec).Names {
+					s.declarations[name.Name] = append(s.declarations[name.Name], d)
+				}
+			}
+			declarations = append(declarations, group)
+			continue
+		}
+		for _, spec := range group.Specs {
+			individual := *group
+			individual.Specs = []ast.Spec{spec}
+			name := spec.(*ast.TypeSpec).Name.Name
+			s.declarations[name] = append(s.declarations[name], &declaration{file, &individual})
+			declarations = append(declarations, &individual)
+		}
+	}
+	file.Decls = declarations
+}
+
+func (s *source) selectDeclarations(roots []string) ([]*ast.File, []string, error) {
+	pending := append([]string{}, roots...)
+	selected := map[*ast.GenDecl]bool{}
+	imports := map[*ast.File]map[string]string{}
+	for len(pending) != 0 {
+		name := pending[0]
+		pending = pending[1:]
+		declarations, ok := s.declarations[name]
+		if !ok {
+			return nil, nil, fmt.Errorf("ABI declaration %s not found", name)
+		}
+		if len(declarations) != 1 {
+			return nil, nil, fmt.Errorf("ABI declaration %s is declared %d times", name, len(declarations))
+		}
+		decl := declarations[0]
+		if selected[decl.syntax] {
+			continue
+		}
+		selected[decl.syntax] = true
+		names, used, err := decl.references()
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, name := range names {
+			if _, ok := s.declarations[name]; ok {
+				pending = append(pending, name)
+			}
+		}
+		if imports[decl.file] == nil {
+			imports[decl.file] = map[string]string{}
+		}
+		for name, path := range used {
+			imports[decl.file][name] = path
+		}
+	}
+	var files []*ast.File
+	dependencies := map[string]bool{}
+	for _, file := range s.files {
+		if _, ok := imports[file]; !ok {
+			continue
+		}
+		filtered := *file
+		filtered.Decls, filtered.Imports = nil, nil
+		for _, spec := range file.Imports {
+			name, path, err := importName(spec)
+			if err != nil {
+				return nil, nil, err
+			}
+			if _, ok := imports[file][name]; ok {
+				filtered.Imports = append(filtered.Imports, spec)
+				filtered.Decls = append(filtered.Decls, &ast.GenDecl{Tok: token.IMPORT, Specs: []ast.Spec{spec}})
+				dependencies[path] = true
+			}
+		}
+		for _, decl := range file.Decls {
+			if selected[decl.(*ast.GenDecl)] {
+				filtered.Decls = append(filtered.Decls, decl)
+			}
+		}
+		files = append(files, &filtered)
+	}
+	paths := make([]string, 0, len(dependencies))
+	for path := range dependencies {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	return files, paths, nil
+}
+
+func importName(spec *ast.ImportSpec) (string, string, error) {
+	importPath, err := strconv.Unquote(spec.Path.Value)
+	if err != nil {
+		return "", "", err
+	}
+	name := path.Base(importPath)
+	if spec.Name != nil {
+		name = spec.Name.Name
+	}
+	return name, importPath, nil
+}
+
+func (d *declaration) references() ([]string, map[string]string, error) {
+	imports := map[string]string{}
+	for _, spec := range d.file.Imports {
+		name, path, err := importName(spec)
+		if err != nil {
+			return nil, nil, err
+		}
+		if name == "." {
+			return nil, nil, fmt.Errorf("ABI declarations cannot use dot import %s", path)
+		}
+		imports[name] = path
+	}
+	var names []string
+	used := map[string]string{}
+	locals := map[string]bool{}
+	var visit func(ast.Node) bool
+	visit = func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.Field:
+			ast.Inspect(node.Type, visit)
+			return false
+		case *ast.SelectorExpr:
+			ast.Inspect(node.X, visit)
+			return false
+		case *ast.Ident:
+			if !locals[node.Name] {
+				if path, ok := imports[node.Name]; ok {
+					used[node.Name] = path
+				} else {
+					names = append(names, node.Name)
+				}
+			}
+		}
+		return true
+	}
+	for _, spec := range d.syntax.Specs {
+		switch spec := spec.(type) {
+		case *ast.TypeSpec:
+			if spec.TypeParams != nil {
+				for _, field := range spec.TypeParams.List {
+					for _, name := range field.Names {
+						locals[name.Name] = true
+					}
+				}
+				ast.Inspect(spec.TypeParams, visit)
+			}
+			ast.Inspect(spec.Type, visit)
+		case *ast.ValueSpec:
+			if spec.Type != nil {
+				ast.Inspect(spec.Type, visit)
+			}
+			for _, value := range spec.Values {
+				ast.Inspect(value, visit)
+			}
+		}
+	}
+	return names, used, nil
+}
+
 type line struct {
 	key, rust string
 }
@@ -102,41 +359,97 @@ type measure struct {
 	value int64
 }
 
-func generate(packages map[string]listedPackage) ([]byte, error) {
-	sizes := types.SizesFor("gc", "arm64")
-	var lines []line
-	for importPath, names := range roots {
-		pkg, err := check(packages, importPath, sizes)
+func generate(core string, specs []packageSpec) ([]byte, error) {
+	fset := token.NewFileSet()
+	inputs := make([][]*ast.File, len(specs))
+	imports := map[string]bool{}
+	for i, spec := range specs {
+		source, err := readSource(fset, spec.dir)
 		if err != nil {
 			return nil, err
 		}
-		for _, name := range names {
-			object := pkg.Scope().Lookup(name)
-			if object == nil {
-				return nil, fmt.Errorf("%s.%s not found", importPath, name)
-			}
-			t := object.Type()
-			prefix := upperSnake(name)
-			lines = append(lines,
-				line{name + ".", fmt.Sprintf("%s_SIZE: usize = %d", prefix, sizes.Sizeof(t))},
-				line{name + ".", fmt.Sprintf("%s_ALIGN: usize = %d", prefix, sizes.Alignof(t))})
-			lines = append(lines, fields(name, "", t, 0, sizes)...)
+		roots := append(append([]string{}, spec.types...), spec.constants...)
+		files, dependencies, err := source.selectDeclarations(roots)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", spec.importPath, err)
 		}
-		namespace := path.Base(importPath)
-		for _, name := range pkg.Scope().Names() {
-			c, ok := pkg.Scope().Lookup(name).(*types.Const)
-			if !ok || c.Val().Kind() != constant.Int {
-				continue
-			}
-			underlying := types.TypeString(c.Type().Underlying(), nil)
-			rust, ok := rustTypes[underlying]
-			if !ok {
-				return nil, fmt.Errorf("%s.%s: no Rust type for %s", namespace, name, underlying)
-			}
-			lines = append(lines, line{"~" + namespace + "." + name,
-				fmt.Sprintf("%s: %s = %s", upperSnake(namespace+"_"+name), rust, c.Val().ExactString())})
+		inputs[i] = files
+		for _, dependency := range dependencies {
+			imports[dependency] = true
 		}
 	}
+	dependencies := make([]string, 0, len(imports))
+	for dependency := range imports {
+		dependencies = append(dependencies, dependency)
+	}
+	sort.Strings(dependencies)
+	exports := map[string]listedPackage{}
+	if len(dependencies) != 0 {
+		var err error
+		exports, err = listExports(core, dependencies)
+		if err != nil {
+			return nil, err
+		}
+	}
+	lookup := func(path string) (io.ReadCloser, error) {
+		dependency, ok := exports[path]
+		if !ok || dependency.Export == "" {
+			return nil, fmt.Errorf("no export data for %s", path)
+		}
+		return os.Open(dependency.Export)
+	}
+	sizes := types.SizesFor("gc", "arm64")
+	config := types.Config{Importer: importer.ForCompiler(fset, "gc", lookup), Sizes: sizes}
+	var lines []line
+	for i, spec := range specs {
+		pkg, err := config.Check(spec.importPath, fset, inputs[i], nil)
+		if err != nil {
+			return nil, err
+		}
+		declarations, err := emitPackage(spec, pkg, sizes)
+		if err != nil {
+			return nil, err
+		}
+		lines = append(lines, declarations...)
+	}
+	return emitRust(lines)
+}
+
+func emitPackage(spec packageSpec, pkg *types.Package, sizes types.Sizes) ([]line, error) {
+	var lines []line
+	for _, name := range spec.types {
+		object, ok := pkg.Scope().Lookup(name).(*types.TypeName)
+		if !ok {
+			return nil, fmt.Errorf("%s.%s is not a type", spec.importPath, name)
+		}
+		t := object.Type()
+		if _, ok := t.Underlying().(*types.Struct); !ok {
+			return nil, fmt.Errorf("%s.%s is not a struct: %s", spec.importPath, name, t)
+		}
+		prefix := upperSnake(name)
+		lines = append(lines,
+			line{name + ".", fmt.Sprintf("%s_SIZE: usize = %d", prefix, sizes.Sizeof(t))},
+			line{name + ".", fmt.Sprintf("%s_ALIGN: usize = %d", prefix, sizes.Alignof(t))})
+		lines = append(lines, fields(name, "", t, 0, sizes)...)
+	}
+	namespace := path.Base(spec.importPath)
+	for _, name := range spec.constants {
+		c, ok := pkg.Scope().Lookup(name).(*types.Const)
+		if !ok || c.Val().Kind() != constant.Int {
+			return nil, fmt.Errorf("%s.%s is not an integer constant", spec.importPath, name)
+		}
+		underlying := types.TypeString(c.Type().Underlying(), nil)
+		rust, ok := rustTypes[underlying]
+		if !ok {
+			return nil, fmt.Errorf("%s.%s: no Rust type for %s", namespace, name, underlying)
+		}
+		lines = append(lines, line{"~" + namespace + "." + name,
+			fmt.Sprintf("%s: %s = %s", upperSnake(namespace+"_"+name), rust, c.Val().ExactString())})
+	}
+	return lines, nil
+}
+
+func emitRust(lines []line) ([]byte, error) {
 	// Structures sort by name and field path, then the package constants.
 	sort.SliceStable(lines, func(i, j int) bool { return lines[i].key < lines[j].key })
 	var out bytes.Buffer
@@ -151,31 +464,6 @@ func generate(packages map[string]listedPackage) ([]byte, error) {
 		fmt.Fprintf(&out, "pub const %s;\n", c.rust)
 	}
 	return out.Bytes(), nil
-}
-
-func check(packages map[string]listedPackage, importPath string, sizes types.Sizes) (*types.Package, error) {
-	p, ok := packages[importPath]
-	if !ok {
-		return nil, fmt.Errorf("%s is not in the systrap closure", importPath)
-	}
-	fset := token.NewFileSet()
-	files := make([]*ast.File, 0, len(p.GoFiles))
-	for _, name := range p.GoFiles {
-		f, err := parser.ParseFile(fset, filepath.Join(p.Dir, name), nil, 0)
-		if err != nil {
-			return nil, err
-		}
-		files = append(files, f)
-	}
-	lookup := func(path string) (io.ReadCloser, error) {
-		dependency, ok := packages[path]
-		if !ok {
-			return nil, fmt.Errorf("no export data for %s", path)
-		}
-		return os.Open(dependency.Export)
-	}
-	config := types.Config{Importer: importer.ForCompiler(fset, "gc", lookup), Sizes: sizes, IgnoreFuncBodies: true}
-	return config.Check(importPath, fset, files, nil)
 }
 
 // fields emits offset, size and alignment for every named field, recursing into
@@ -195,7 +483,7 @@ func fields(root, parent string, t types.Type, base int64, sizes types.Sizes) []
 		field := parent + v.Name()
 		prefix := upperSnake(root) + "_" + upperSnake(strings.ReplaceAll(field, ".", "_"))
 		values := []measure{{"OFFSET", base + offsets[i]}, {"SIZE", sizes.Sizeof(v.Type())}, {"ALIGN", sizes.Alignof(v.Type())}}
-		if array, ok := v.Type().(*types.Array); ok {
+		if array, ok := v.Type().Underlying().(*types.Array); ok {
 			values = append(values, measure{"ARRAY_LEN", array.Len()}, measure{"ELEMENT_SIZE", sizes.Sizeof(array.Elem())})
 		}
 		for _, value := range values {
