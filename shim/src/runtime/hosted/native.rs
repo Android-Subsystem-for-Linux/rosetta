@@ -8,10 +8,7 @@ impl Executor {
     pub(super) fn create(&self, id: u32, interrupt: OwnedFd) -> io::Result<i32> {
         // 冷生命周期操作串行；不持句柄表或 AS 锁等待出生回执。
         let _serial = self.close_serial.lock().expect("hosted lifecycle poisoned");
-        if id == self.state.config.syscall_slot() {
-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
-        }
-        self.state.config.message_address(id)?;
+        let message_address = self.state.config.message_address(id)?;
         if self.state.control.is_stopping() {
             return Err(io::Error::from_raw_os_error(libc::ECANCELED));
         }
@@ -31,7 +28,7 @@ impl Executor {
             .name(format!("a64-exec-{id}"))
             .spawn(move || {
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    service.native(id, interrupt, sender, gate)
+                    service.native(id, message_address, interrupt, sender, gate)
                 })) {
                     Ok(result) => result,
                     Err(_) => {
@@ -106,6 +103,7 @@ impl State {
     fn native(
         self: &Arc<Self>,
         id: u32,
+        message_address: u64,
         interrupt: OwnedFd,
         ready: mpsc::SyncSender<io::Result<(i32, Arc<Wake>)>>,
         start: mpsc::Receiver<Start>,
@@ -114,6 +112,7 @@ impl State {
             mask::BirthMask::execution()?;
             let (mut execution, wake) = ExecutionThread::new_with_wake()?;
             execution.bind_interrupt(interrupt)?;
+            // SAFETY: 目标 0 指当前线程，优先级来自已校验的引导配置。
             if unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, self.config.thread_priority) } != 0
             {
                 log::warn!("native priority unchanged: {}", io::Error::last_os_error());
@@ -137,34 +136,7 @@ impl State {
         let Ok(start) = start.recv() else {
             return Ok(());
         };
-        let bound = (|| {
-            let mut space = self.space.lock().expect("hosted address space poisoned");
-            let memory = self.files.get(self.config.memory_file_id as u64)?;
-            if self.queue.get().is_none() {
-                let queue = unsafe {
-                    queue::Queue::new(
-                        &mut space,
-                        self.config.context_queue,
-                        self.config.context_region,
-                        &memory,
-                        self.config.deep_sleep_ticks,
-                    )
-                }?;
-                self.queue
-                    .set(queue)
-                    .map_err(|_| io::Error::other("queue initialized under AS lock twice"))?;
-            }
-            unsafe {
-                queue::Thread::new(
-                    self.queue.get().expect("initialized queue"),
-                    &mut space,
-                    self.config.message_address(id)?,
-                    id,
-                    &memory,
-                )
-            }
-        })();
-        let mut thread = match bound {
+        let mut thread = match self.bind_thread(id, message_address) {
             Ok(thread) => thread,
             Err(error) => {
                 let _ = start.reply.send(Err(error));
@@ -182,5 +154,27 @@ impl State {
                 )
             })
         })
+    }
+
+    fn bind_thread(&self, id: u32, message_address: u64) -> io::Result<queue::Thread<'_>> {
+        let mut space = self.space.lock().expect("hosted address space poisoned");
+        let memory = self.files.get(self.config.memory_file_id as u64)?;
+        let queue = if let Some(queue) = self.queue.get() {
+            queue
+        } else {
+            // SAFETY: Sentry 独占队列的生产端，协议映射由 State 持有至所有执行线程退出。
+            let queue = unsafe {
+                queue::Queue::new(
+                    &mut space,
+                    self.config.context_queue,
+                    self.config.context_region,
+                    &memory,
+                    self.config.deep_sleep_ticks,
+                )
+            }?;
+            self.queue.get_or_init(|| queue)
+        };
+        // SAFETY: Start 已交付，线程独占创建时选定的槽，绑定的映射存活至线程退出。
+        unsafe { queue::Thread::new(queue, &mut space, message_address, id, &memory) }
     }
 }

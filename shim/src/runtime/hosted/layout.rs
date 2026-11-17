@@ -38,10 +38,9 @@ impl Bootstrap {
         let end = |start: u64, length: u64| start.checked_add(length).ok_or_else(invalid);
         let queue_end = end(self.context_queue, CONTEXT_QUEUE_SIZE as u64)?;
         let spinning_end = end(self.spinning_queue, SYSMSG__SPINNING_QUEUE_MEM_SIZE as u64)?;
-        let context_bytes = (SYSMSG__ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as u64)
-            .checked_mul(u64::from(SYSTRAP_MAX_CONTEXT_QUEUE_ENTRIES))
-            .ok_or_else(invalid)?;
-        let context_end = end(self.context_region, context_bytes)?;
+        const CONTEXT_BYTES: u64 = SYSMSG__ALLOCATED_SIZEOF_THREAD_CONTEXT_STRUCT as u64
+            * SYSTRAP_MAX_CONTEXT_QUEUE_ENTRIES as u64;
+        let context_end = end(self.context_region, CONTEXT_BYTES)?;
         end(
             self.syscall_file_offset,
             SYSTRAP_SYSCALL_THREAD_MESSAGE_SIZE as u64,
@@ -55,28 +54,17 @@ impl Bootstrap {
         Ok(())
     }
 
-    /// 仅在 validate_hosted 成功后使用；引导配置发布后保持不变。
-    pub(super) fn syscall_slot(&self) -> u32 {
-        ((self.syscall_stub_address - self.sysmsg_stack) / self.per_thread_memory) as u32
-    }
-
+    /// 引导已核对整个线程区和槽内偏移，合法 ID 的消息地址必在该区内。
     pub(super) fn message_address(&self, id: u32) -> io::Result<u64> {
-        let invalid = || io::Error::from_raw_os_error(libc::EINVAL);
         if id >= self.maximum_threads {
-            return Err(invalid());
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
-        let slot = self
-            .per_thread_memory
-            .checked_mul(u64::from(id))
-            .and_then(|offset| self.sysmsg_stack.checked_add(offset))
-            .ok_or_else(invalid)?;
+        let slot = self.sysmsg_stack + self.per_thread_memory * u64::from(id);
         // syscall 槽的第二页是回复页，不能再按普通线程映射私有栈。
         if slot == self.syscall_stub_address {
-            return Err(invalid());
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
-        slot.checked_add(self.shared_stack_offset)
-            .and_then(|stack| stack.checked_add(self.message_offset))
-            .ok_or_else(invalid)
+        Ok(slot + self.shared_stack_offset + self.message_offset)
     }
 }
 

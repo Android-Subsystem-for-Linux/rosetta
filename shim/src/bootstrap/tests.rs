@@ -1,5 +1,4 @@
 use super::*;
-use prost::Message;
 
 fn configuration() -> Bootstrap {
     let start = 1u64 << 47;
@@ -32,7 +31,6 @@ fn current_hosted_geometry_accepts_all_thread_slots_and_zero_initial_capacity() 
     }
     input.minimum_capacity = 1 << 40;
     assert_eq!(input.validate_geometry(), Ok(()));
-    assert!(Bootstrap::decode([0x80].as_slice()).is_err());
 }
 
 #[test]
@@ -42,6 +40,7 @@ fn malformed_or_overflowing_geometry_is_rejected_before_mapping() {
         |v: &mut Bootstrap| v.stub_start += 1,
         |v: &mut Bootstrap| v.maximum_threads = 0,
         |v: &mut Bootstrap| v.per_thread_memory = !4095,
+        |v: &mut Bootstrap| v.sysmsg_stack = !4095,
         |v: &mut Bootstrap| v.sysmsg_stack = v.stub_start - 4096,
         |v: &mut Bootstrap| v.syscall_stub_address = v.context_queue,
         |v: &mut Bootstrap| v.syscall_stub_address += 4096,

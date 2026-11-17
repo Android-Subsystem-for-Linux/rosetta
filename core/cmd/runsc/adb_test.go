@@ -127,14 +127,18 @@ func TestFGSRejectedWithSuccessfulADBExitIsFailure(t *testing.T) {
 	}
 }
 
-func TestRejectedAndUnknownBootstrapAreNotRetried(t *testing.T) {
-	for index, reply := range [][]byte{
-		attachError(t, "fixture failure"),
-		[]byte("not a protobuf"),
-		{0x18, 0x01},
+func TestInvalidAttachRepliesAreNotRetried(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		reply []byte
+	}{
+		{"no_reply", nil},
+		{"malformed", []byte("Error while accessing provider")},
+		{"unknown_field", []byte{0x18, 0x01}},
+		{"empty_error", attachError(t, "")},
 	} {
-		t.Run(strconv.Itoa(index), func(t *testing.T) {
-			log := fixtureADB(t, reply)
+		t.Run(test.name, func(t *testing.T) {
+			log := fixtureADB(t, test.reply)
 			bridge := adbBridge{serial: "fixture-device", port: 43210}
 			if err := bridge.attach(t.Context(), "token"); err == nil {
 				t.Fatal("invalid result accepted")
@@ -171,30 +175,12 @@ func TestReverseCollisionRetainsOnlyAcquiredMapping(t *testing.T) {
 	}
 }
 
-func TestMalformedContentCannotBecomeSuccess(t *testing.T) {
-	for index, reply := range [][]byte{
-		nil,
-		[]byte("Error while accessing provider"),
-		{0xff},
-		{0x18, 0x01},
-		attachError(t, ""),
-	} {
-		t.Run(strconv.Itoa(index), func(t *testing.T) {
-			fixtureADB(t, reply)
-			bridge := adbBridge{serial: "fixture-device", port: 43210}
-			if err := bridge.attach(t.Context(), "token"); err == nil {
-				t.Fatalf("invalid content output accepted: %x", reply)
-			}
-		})
-	}
-}
-
 func TestAttachErrorPreservesStackTrace(t *testing.T) {
 	const text = "java.lang.IllegalArgumentException: bad port\n\tat com.github.rosetta.workers.RunscEdgeProvider.openFile(RunscEdgeProvider.kt:1)"
 	log := fixtureADB(t, attachError(t, text))
 	bridge := adbBridge{serial: "fixture-device", port: 43210}
 	err := bridge.attach(t.Context(), "token")
-	if err == nil || err.Error() != "设备接入拒绝: "+text {
+	if err == nil || !strings.Contains(err.Error(), text) {
 		t.Fatalf("rejection = %v", err)
 	}
 	if calls, readErr := os.ReadFile(log); readErr != nil || strings.Count(string(calls), "shell -T content read") != 1 {

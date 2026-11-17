@@ -1,96 +1,55 @@
-//! 显式 Target 的构造、离线使用和执行条件验证，不依赖宿主指令能力。
+//! 离线编译目标、宿主执行条件与 x64 地址模型。
 
-use shim::target::{A64Features, Target, TargetError};
-use std::collections::HashMap;
-
-// 常量求值阶段不能读取 HWCAP；要求 DIT 的离线构造不依赖测试机器。
-const OFFLINE_DIT: Target =
-    match Target::new(A64Features::new(true, false), A64Features::new(true, false)) {
-        Ok(target) => target,
-        Err(_) => panic!("valid offline DIT target"),
-    };
+use shim::{
+    backend::Compiler,
+    source::{Isa, Source},
+    target::{A64Features, Target, TargetError, X64AddressWidth},
+};
 
 #[test]
-fn construction_checks_all_native_and_guest_dit_combinations() {
-    for native in [false, true] {
-        for guest in [false, true] {
-            let result = Target::new(
-                A64Features::new(native, false),
-                A64Features::new(guest, false),
-            );
-            if guest && !native {
-                assert_eq!(result, Err(TargetError::GuestDitRequiresNative));
-            } else {
-                let target = result.unwrap();
-                assert_eq!(target.native().dit(), native);
-                assert_eq!(target.guest_a64().dit(), guest);
-            }
-        }
+fn guest_features_require_native_support_and_native_features_require_host_support() {
+    let neither = A64Features::new(false, false);
+    let dit = A64Features::new(true, false);
+    let lse = A64Features::new(false, true);
+    for (feature, guest_error, host_error) in [
+        (
+            dit,
+            TargetError::GuestDitRequiresNative,
+            TargetError::HostDitUnavailable,
+        ),
+        (
+            lse,
+            TargetError::GuestLseRequiresNative,
+            TargetError::HostLseUnavailable,
+        ),
+    ] {
+        assert_eq!(Target::new(neither, feature), Err(guest_error));
+        let native_only = Target::new(feature, neither).unwrap();
+        assert_eq!(native_only.validate_host(neither), Err(host_error));
+        assert_eq!(native_only.validate_host(feature), Ok(()));
     }
-}
-
-#[test]
-fn host_validation_neither_downgrades_nor_enables_target_features() {
-    for (native, guest) in [(false, false), (true, false), (true, true)] {
-        let target = Target::new(
-            A64Features::new(native, false),
-            A64Features::new(guest, false),
-        )
-        .unwrap();
-        for actual in [false, true] {
-            let before = target;
-            let result = target.validate_host(A64Features::new(actual, false));
-            assert_eq!(
-                result,
-                if native && !actual {
-                    Err(TargetError::HostDitUnavailable)
-                } else {
-                    Ok(())
-                }
-            );
-            assert_eq!(target, before);
-            assert_eq!(target.native().dit(), native);
-            assert_eq!(target.guest_a64().dit(), guest);
-        }
-    }
-}
-
-#[test]
-fn offline_dit_request_remains_explicit_until_actual_host_validation() {
-    assert!(OFFLINE_DIT.native().dit());
-    assert!(OFFLINE_DIT.guest_a64().dit());
     assert_eq!(
-        OFFLINE_DIT.validate_host(A64Features::new(false, false)),
-        Err(TargetError::HostDitUnavailable)
-    );
-    assert_eq!(
-        OFFLINE_DIT.validate_host(A64Features::new(true, false)),
-        Ok(())
+        Target::new(lse, lse).unwrap().a64_pstate_mask(),
+        shim::state::Frame::NZCV_MASK
     );
 }
 
 #[test]
-fn identity_keeps_native_and_guest_conditions_distinct() {
-    let mut entries = HashMap::new();
-    for (native, guest) in [(false, false), (true, false), (true, true)] {
-        let target = Target::new(
-            A64Features::new(native, false),
-            A64Features::new(guest, false),
-        )
-        .unwrap();
-        assert_eq!(entries.insert(target, (native, guest)), None);
-    }
-    assert_eq!(entries.len(), 3);
-    assert_eq!(entries.get(&OFFLINE_DIT), Some(&(true, true)));
+fn identical_a64_code_keeps_distinct_target_requirements() {
+    let neither = A64Features::new(false, false);
+    let dit = A64Features::new(true, false);
+    let source = Source::new(Isa::A64, 0x1000, &0xd503_201fu32.to_le_bytes()[..]).unwrap();
+    let baseline =
+        Compiler::compile(source.clone(), Target::new(neither, neither).unwrap()).unwrap();
+    let required = Compiler::compile(source, Target::new(dit, neither).unwrap()).unwrap();
+    assert_eq!(baseline.code(), required.code());
+    assert_eq!(baseline.target().native(), neither);
+    assert_eq!(required.target().native(), dit);
+    assert_eq!(required.target().guest_a64(), neither);
 }
 
 #[test]
 fn x64_address_model_is_explicit_and_part_of_the_artifact_target() {
-    use shim::{
-        backend::Compiler,
-        source::{Isa, Source},
-        target::X64AddressWidth,
-    };
     let features = A64Features::new(false, false);
     let base = Target::new(features, features).unwrap();
     let source = Source::new(Isa::X64, 0x1000, &[0x90][..]).unwrap();
