@@ -97,11 +97,6 @@ func (t *tool) prepareHosted(rootfs, remote string, emission bool) (*hosted, err
 	if err := t.recordDigests(peer, driver); err != nil {
 		return nil, err
 	}
-	archive := filepath.Join(t.report, "rootfs.tar")
-	if err := packRootfs(rootfs, archive); err != nil {
-		return nil, err
-	}
-	defer os.Remove(archive)
 	d := &device{serial: t.serial, dir: remote}
 	if remote == "" {
 		if d, err = t.open(); err != nil {
@@ -110,7 +105,7 @@ func (t *tool) prepareHosted(rootfs, remote string, emission bool) (*hosted, err
 	} else if _, err := d.output("shell", "mkdir", "-p", remote); err != nil {
 		return nil, err
 	}
-	if err := unpack(d, peer, driver, archive); err != nil {
+	if err := t.unpack(d, peer, driver, rootfs); err != nil {
 		if remote == "" {
 			d.close()
 		}
@@ -119,13 +114,22 @@ func (t *tool) prepareHosted(rootfs, remote string, emission bool) (*hosted, err
 	return &hosted{t: t, d: d}, nil
 }
 
-func unpack(d *device, peer, driver, archive string) error {
+func (t *tool) unpack(d *device, peer, driver, rootfs string) error {
+	uid, gid, err := d.owner()
+	if err != nil {
+		return err
+	}
+	archive := filepath.Join(t.report, "rootfs.tar")
+	if err := packRootfs(rootfs, archive, uid, gid); err != nil {
+		return err
+	}
+	defer os.Remove(archive)
 	for name, local := range map[string]string{"hosted_peer": peer, "hosted-probe": driver, "rootfs.tar": archive} {
 		if err := d.push(local, name); err != nil {
 			return err
 		}
 	}
-	_, err := d.output("shell", "cd "+d.dir+" && mkdir -p rootfs && tar -xpf rootfs.tar -C rootfs && rm rootfs.tar")
+	_, err = d.output("shell", "cd "+d.dir+" && mkdir -p rootfs && tar -xpf rootfs.tar -C rootfs && rm rootfs.tar")
 	return err
 }
 
@@ -177,7 +181,7 @@ func (h *hosted) run(report string, r hostedRun) (int, error) {
 
 // packRootfs writes the tree as one archive so that links and modes survive the transfer
 // and adb never has to create absolute symlinks itself.
-func packRootfs(root, archive string) error {
+func packRootfs(root, archive string, uid, gid int) error {
 	file, err := os.Create(archive)
 	if err != nil {
 		return err
@@ -210,7 +214,7 @@ func packRootfs(root, archive string) error {
 		if entry.IsDir() {
 			header.Name += "/"
 		}
-		header.Uid, header.Gid, header.Uname, header.Gname = 0, 0, "", ""
+		header.Uid, header.Gid, header.Uname, header.Gname = uid, gid, "", ""
 		if err := writer.WriteHeader(header); err != nil {
 			return err
 		}

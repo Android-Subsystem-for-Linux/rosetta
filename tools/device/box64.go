@@ -159,8 +159,12 @@ func (t *tool) stageBox64(source string, tests []box64Test) (*box64Run, error) {
 		state.Tests[program] = test.Name
 		files = append(files, program)
 	}
+	uid, gid, err := d.owner("run-as", appPackage)
+	if err != nil {
+		return nil, err
+	}
 	archive := filepath.Join(t.report, "inputs.tar")
-	if err := tarFiles(archive, source, "box64", files); err != nil {
+	if err := tarFiles(archive, source, "box64", files, uid, gid); err != nil {
 		return nil, err
 	}
 	defer os.Remove(archive)
@@ -188,7 +192,7 @@ func (t *tool) stageBox64(source string, tests []box64Test) (*box64Run, error) {
 }
 
 // tarFiles archives regular files under prefix with paths relative to root.
-func tarFiles(archive, root, prefix string, files []string) error {
+func tarFiles(archive, root, prefix string, files []string, uid, gid int) error {
 	file, err := os.Create(archive)
 	if err != nil {
 		return err
@@ -212,7 +216,7 @@ func tarFiles(archive, root, prefix string, files []string) error {
 			return err
 		}
 		header.Name = prefix + "/" + filepath.ToSlash(relative)
-		header.Uid, header.Gid, header.Uname, header.Gname = 0, 0, "", ""
+		header.Uid, header.Gid, header.Uname, header.Gname = uid, gid, "", ""
 		if err := writer.WriteHeader(header); err != nil {
 			return err
 		}

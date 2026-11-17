@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -64,6 +65,25 @@ func (d *device) push(local, name string) error {
 	}
 	_, err := d.output("shell", "chmod", "755", d.path(name))
 	return err
+}
+
+// owner returns the user and group that device commands behind prefix run as. Archives
+// carry them so that toybox tar, which always restores ownership, never needs a chown
+// the unprivileged user is not allowed to make.
+func (d *device) owner(prefix ...string) (uid, gid int, err error) {
+	for _, flag := range []struct {
+		name  string
+		value *int
+	}{{"-u", &uid}, {"-g", &gid}} {
+		out, err := d.output(append(append([]string{"shell"}, prefix...), "id", flag.name)...)
+		if err != nil {
+			return 0, 0, err
+		}
+		if *flag.value, err = strconv.Atoi(strings.TrimSpace(out)); err != nil {
+			return 0, 0, fmt.Errorf("id %s on the device: %w", flag.name, err)
+		}
+	}
+	return uid, gid, nil
 }
 
 func (d *device) pull(name, local string) error {
