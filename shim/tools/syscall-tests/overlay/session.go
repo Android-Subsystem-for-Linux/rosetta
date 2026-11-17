@@ -40,7 +40,7 @@ func ShimProbeRun(path string, timeout time.Duration) error {
 	if n, err := file.WriteAt(pattern, 8192); err != nil || n != len(pattern) {
 		return fmt.Errorf("initialize shared data: bytes=%d error=%v", n, err)
 	}
-	message, err := unix.Mmap(fd, 0, syscallThreadMessageSize, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	message, err := unix.Mmap(fd, 0, int(syscallThreadMessageSize), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
 	if err != nil {
 		return fmt.Errorf("map request/reply: %w", err)
 	}

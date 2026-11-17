@@ -31,6 +31,10 @@ pub mod syscall;
 #[allow(dead_code)]
 pub(crate) mod abi {
     include!(concat!(env!("OUT_DIR"), "/hosted_arm64.rs"));
+
+    /// systrap 的 syscallThreadMessageSize：Sentry 与 stub 消息各占一页。上游为运行时
+    /// 页大小改成了变量，生成器无法导出，这里按同一定义派生。
+    pub const SYSTRAP_SYSCALL_THREAD_MESSAGE_SIZE: i64 = 2 * SYSTRAP_SYSCALL_STUB_MESSAGE_OFFSET;
 }
 pub use arena::Arena;
 pub(super) use cache::Cache;

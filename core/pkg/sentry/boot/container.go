@@ -10,6 +10,7 @@ import (
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/sentry/control"
+	"gvisor.dev/gvisor/pkg/sentry/control/controlapi"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/host"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/user"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
@@ -244,13 +245,13 @@ func (r *Runtime) Wait() (int32, error) {
 	return code, nil
 }
 
-func (r *Runtime) Processes() ([]*control.Process, error) {
+func (r *Runtime) Processes() ([]*controlapi.Process, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.started || r.exited || r.closed.Load() {
 		return nil, fmt.Errorf("boot: 容器 %q 未运行", r.ID)
 	}
-	var processes []*control.Process
+	var processes []*controlapi.Process
 	if err := control.Processes(r.Kernel, r.ID, &processes); err != nil {
 		return nil, err
 	}

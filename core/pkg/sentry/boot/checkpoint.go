@@ -98,7 +98,7 @@ func (r *Runtime) Checkpoint(w io.Writer, commit func() error, metadata map[stri
 	// the network configuration while encoding, so the kernel could not
 	// continue after a failed save or commit. Restore rebuilds the links
 	// either way. SaveTo owns and closes stateFile.
-	if err := k.SaveTo(ctx, stateFile, nil, nil, true, true, nil); err != nil {
+	if err := k.SaveTo(ctx, stateFile, nil, nil, true, true, nil, vfs.PrepareSaveOptions{}, nil); err != nil {
 		k.BeforeResume(ctx)
 		return fmt.Errorf("boot: 保存内核: %w", stateCause(err))
 	}

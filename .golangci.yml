@@ -31,7 +31,7 @@ linters:
       # Untouched upstream best-effort teardown and futex notification paths.
       - path: core/pkg/sentry/platform/systrap/(subprocess|subprocess_unsafe|syscall_thread|systrap).go
         linters: [errcheck]
-        text: '(seccompNotify.Close|unix.Wait4|unix.Tgkill|Error return value is not checked|PatchSyscall|memfile.Close)'
+        text: '(seccompNotify.Close|unix.Wait4|unix.Tgkill|t.wait|Error return value is not checked|PatchSyscall|memfile.Close)'
       - path: core/pkg/sentry/platform/systrap/(stub_defs|subprocess).go
         linters: [staticcheck]
         text: 'ST1003: should not use ALL_CAPS'

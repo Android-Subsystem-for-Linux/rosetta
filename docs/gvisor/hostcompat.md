@@ -91,7 +91,7 @@ decorfs 的根导入、属性刷新和路径重验证直接走宿主实现；O_A
 
 | 其他宿主差异 | 行为 |
 |---|---|
-| mmap_min_addr | SystemMMapMinAddr 的读取与 Android 不可读处理集中在 hostcompat；原 platform 类型/API 保留，Linux 原错误行为保留 |
+| mmap_min_addr | SystemMMapMinAddr 的读取、上游的页对齐与 Android 不可读处理集中在 hostcompat；原 platform 类型/API 保留，Linux 原错误行为保留 |
 | CPU / auxv | 复用上游 cpuid/hostos，Android 的 Linux ABI 接入不等同于 syscall 版本回退；不为测试更改 guest CPU 数量 |
 | Rust seccomp 安装 | 原生边界内保留 seccomp SPEC_ALLOW → EINVAL/ENOSYS 时 prctl 安装同一策略；不经 Go/ART 转发 |
 | 源码读取故障 | 执行端保留仅同 PID 的 process_vm_readv 回退；不并入 Go 的版本框架 |

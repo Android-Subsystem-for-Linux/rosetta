@@ -5,8 +5,8 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 source_repo="$repo/third_party/gvisor"
 # 测试件与 third_party/gvisor 的上游基线同一 release；go 分支合并点见 docs/development/upstream-tests.md。
-tag=release-20261005.0
-commit=97e8e896904cb364319cd9758241d3f0bd27a6f4
+tag=release-20261109.0
+commit=a0e6be6fb5e03d8ebea13592f36a097c7e9a41b9
 arch=${1:-arm64}
 case "$arch" in
     arm64) docker_platform=linux/arm64; triplet=aarch64-linux-gnu; bazel_arch=arm64; bazel_config= ;;
@@ -23,7 +23,7 @@ if [[ "$actual" != "$commit" ]]; then
     exit 1
 fi
 version=$(git -C "$source_repo" show "$commit:images/default/bazelversion")
-if [[ "$version" != 8.3.1 ]]; then
+if [[ "$version" != 9.3.1 ]]; then
     echo "Bazel 版本不符: $version" >&2
     exit 1
 fi

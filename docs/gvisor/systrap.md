@@ -64,7 +64,8 @@ Go 的 syscall 消息发送与返回值解析只有原版一套实现。hosted �
 - 分派器读取 `spin.timeout()`、`waitOnState` 记录一次等待与唤醒代价、`initSleepTimeouts` 重置估计;
 - 上游文件里的 `s.host != nil` / `t.host != nil` 分支、`trackSharedRegion` 调用与 `hostSignal`，以及 syscall 线程的 hosted 死亡取消等待;
 - 导入行因 gofmt 排序产生的位置移动;
-- 副本自带的 ABI、上下文和 hosted syscall 测试，以及 `testutil`。
+- `stubfilter_precompiled.go`：go 分支只按 amd64 生成预编译过滤器（字节码检查 `AUDIT_ARCH_X86_64`），副本改为首次使用时用同一 `stubfilter` 程序在 arm64 上预编译一次；
+- 副本自带的上下文和 hosted syscall 测试，以及 `testutil`。
 
 出现其他偏离就是越界修改，应当移回执行端或接缝文件。sighandler 二进制(`sysmsg/sighandler.built-in.arm64.bin`)必须与上游逐字节一致。
 

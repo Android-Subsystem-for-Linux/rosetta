@@ -10,9 +10,9 @@ import xml.etree.ElementTree as ET
 
 
 class UpstreamPolicy:
-    RELEASE = 'release-20261005.0'
-    COMMIT = '97e8e896904cb364319cd9758241d3f0bd27a6f4'
-    BAZEL_VERSION = '8.3.1'
+    RELEASE = 'release-20261109.0'
+    COMMIT = 'a0e6be6fb5e03d8ebea13592f36a097c7e9a41b9'
+    BAZEL_VERSION = '9.3.1'
     TIMEOUT_SECONDS = {'short': 60, 'moderate': 300, 'long': 900, 'eternal': 3600}
     SIZE_TIMEOUT = {'small': 'short', 'medium': 'moderate', 'large': 'long', 'enormous': 'eternal'}
     SOURCES = ('test/syscalls/BUILD', 'test/syscalls/linux/BUILD', '.bazelrc',

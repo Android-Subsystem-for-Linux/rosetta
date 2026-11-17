@@ -6,7 +6,6 @@ const PAGE: u64 = SYSTRAP_SYSCALL_STUB_MESSAGE_OFFSET as u64;
 
 const _: () = {
     assert!(PAGE == 4096);
-    assert!(SYSTRAP_SYSCALL_THREAD_MESSAGE_SIZE == 2 * PAGE as i64);
     assert!(SYSCALL_SENTRY_MESSAGE_SIZE <= PAGE as usize);
     assert!(SYSCALL_STUB_MESSAGE_SIZE <= PAGE as usize);
     assert!(SYSCALL_SENTRY_MESSAGE_STATE_SIZE == mem::size_of::<AtomicU32>());

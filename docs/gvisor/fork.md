@@ -18,8 +18,8 @@ flowchart LR
 
 | 项目 | 值 |
 |---|---|
-| 上游 release | `release-20261005.0`(master `97e8e896`) |
-| go 分支合并点 | `d1302ad8f` |
+| 上游 release | `release-20261109.0`（master `a0e6be6f`） |
+| go 分支合并点 | `c36d70fce` |
 | 补丁系列 | 6 个提交,见下表 |
 | 上游测试件 | 与基线同一 release,见 [上游测试接入](../development/upstream-tests.md) |
 
@@ -51,8 +51,8 @@ flowchart LR
    ./gradlew -q systrapSync --args='diff' | less   # 复核 hosted 偏离没有扩大
    ```
 
-4. 把 `tools/stateify/go.mod` 的 gVisor 版本改为新 release 对应的 master 提交,运行 `python3 tools/stateify/generate.py` 重新生成树外包的保存代码；生成器的输出格式必须与新 `pkg/state` 一致。
-5. 更新 `tests/upstream/fetch_build.sh` 里的 release tag 与 commit,重新构建测试件。
+4. 在 `tools/stateify` 里运行 `go get gvisor.dev/gvisor@<新 release 的 master 提交>`，让树外包的保存代码由同一 release 的 `go_stateify` 生成（构建时由 `:core:generateStateify` 产生）。
+5. 更新 `tests/upstream/fetch_build.sh` 与 `policy.py` 里的 release tag、commit 和 Bazel 版本，重新构建测试件。
 6. 编译 `core`(`GOOS=android GOARCH=arm64`,默认与 `rosetta_mobile_assets` 两种标签),跑完整 baseline，用 compare.py 与上一轮逐 target/shard/body 对照。
 7. 子模块指针、systrap 副本、生成器版本与测试件版本放在同一个主仓提交里；旧分支在子模块里保留为 `backup/*`。
 

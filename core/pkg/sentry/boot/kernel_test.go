@@ -35,7 +35,7 @@ func (bootProbePlatform) GlobalMemoryBarrier() error {
 func (bootProbePlatform) MapUnit() uint64               { return 0 }
 func (bootProbePlatform) MinUserAddress() hostarch.Addr { return 0x10000 }
 func (bootProbePlatform) MaxUserAddress() hostarch.Addr { return 0x4000000000 }
-func (bootProbePlatform) NewAddressSpace() (platform.AddressSpace, error) {
+func (bootProbePlatform) NewAddressSpace(platform.AddressSpaceOptions) (platform.AddressSpace, error) {
 	return nil, fmt.Errorf("探针不执行客体代码")
 }
 func (bootProbePlatform) NewContext(context.Context) platform.Context { return nil }

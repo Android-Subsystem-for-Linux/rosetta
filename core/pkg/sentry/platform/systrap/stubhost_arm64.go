@@ -53,7 +53,7 @@ type stubHost struct {
 
 // fetch follows the upstream available-list/refcount semantics. The list is
 // private to this hosted platform, so an executor never changes container identity.
-func (h *stubHost) fetch() (*subprocess, error) {
+func (h *stubHost) fetch(disablePatching bool) (*subprocess, error) {
 	for {
 		h.pool.mu.Lock()
 		if h.closing {
@@ -70,7 +70,7 @@ func (h *stubHost) fetch() (*subprocess, error) {
 		if s.alive() {
 			s.host.phase.Store(uint32(executorActive))
 			s.subprocessRefs.InitRefs()
-			s.usertrap = usertrap.New()
+			s.usertrap = usertrap.New(disablePatching)
 			h.pool.mu.Unlock()
 			return s, nil
 		}
@@ -209,15 +209,15 @@ func initHostedLayout() {
 	stubEnd = stubContextRegion + stubContextRegionLen
 }
 
-func (p *Systrap) newHostedSubprocess() (result *subprocess, resultErr error) {
-	if available, err := p.stubHost.fetch(); err != nil || available != nil {
+func (p *Systrap) newHostedSubprocess(disablePatching bool) (result *subprocess, resultErr error) {
+	if available, err := p.stubHost.fetch(disablePatching); err != nil || available != nil {
 		return available, err
 	}
 	s := &subprocess{
 		faultedContexts:   make(map[*platformContext]struct{}),
 		sysmsgStackPool:   pool.Pool{Start: 0, Limit: uint64(maxChildThreads)},
 		threadContextPool: pool.Pool{Start: 0, Limit: maxGuestContexts}, memoryFile: p.memoryFile,
-		sysmsgThreads: make(map[uint32]*sysmsgThread), usertrap: usertrap.New(),
+		sysmsgThreads: make(map[uint32]*sysmsgThread), usertrap: usertrap.New(disablePatching),
 	}
 	s.InitRefs()
 	defer func() {
@@ -240,7 +240,7 @@ func (p *Systrap) newHostedSubprocess() (result *subprocess, resultErr error) {
 	if !ok {
 		panic("缺少 syscall 共享栈句柄")
 	}
-	fr, err := s.memoryFile.Allocate(syscallThreadMessageSize, pgalloc.AllocOpts{Kind: usage.System, Dir: pgalloc.TopDown})
+	fr, err := s.memoryFile.Allocate(uint64(syscallThreadMessageSize), pgalloc.AllocOpts{Kind: usage.System, Dir: pgalloc.TopDown})
 	if err != nil {
 		return nil, err
 	}

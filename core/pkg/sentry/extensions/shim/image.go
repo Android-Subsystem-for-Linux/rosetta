@@ -26,6 +26,7 @@ import (
 // +stateify savable
 type imageFD struct {
 	vfs.FileDescriptionDefaultImpl
+	memmap.MappableNoHugepages
 	vfs.NoLockFD
 	file     vfs.FileDescription
 	backing  imageBacking

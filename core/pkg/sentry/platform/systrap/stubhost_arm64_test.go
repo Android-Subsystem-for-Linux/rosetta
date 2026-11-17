@@ -25,7 +25,7 @@ func TestLostBootstrapReplyDoesNotRecycleItsMessage(t *testing.T) {
 	}
 	defer memory.Destroy()
 	options := pgalloc.AllocOpts{Kind: usage.System, Dir: pgalloc.TopDown}
-	message, err := memory.Allocate(syscallThreadMessageSize, options)
+	message, err := memory.Allocate(uint64(syscallThreadMessageSize), options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestLostBootstrapReplyDoesNotRecycleItsMessage(t *testing.T) {
 	if !owner.retainMemoryFile.Load() {
 		t.Fatal("unconfirmed bootstrap allowed platform memory destruction")
 	}
-	replacement, err := memory.Allocate(syscallThreadMessageSize, options)
+	replacement, err := memory.Allocate(uint64(syscallThreadMessageSize), options)
 	if err != nil {
 		t.Fatal(err)
 	}
