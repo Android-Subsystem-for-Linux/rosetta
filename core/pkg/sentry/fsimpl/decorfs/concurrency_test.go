@@ -150,11 +150,14 @@ func TestLookupPinsIdentityWhileChildAttributesRemainCoordinated(t *testing.T) {
 		t.Fatal(err)
 	case <-time.After(5 * time.Second):
 		release()
-		<-written
+		if err := <-written; err != nil {
+			t.Error(err)
+		}
 		select {
 		case file := <-lookedUp:
 			file.Close()
-		case <-lookupFailure:
+		case err := <-lookupFailure:
+			t.Error(err)
 		}
 		t.Fatal("identity-only lookup waited for mutable child attributes")
 	}
