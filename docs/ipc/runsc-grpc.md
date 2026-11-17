@@ -105,7 +105,7 @@ bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路
 | `proto` / `core/api` | 统一定义 Attach RPC、三个启动协商消息、业务命令和 stdio；Provider 引导直接使用 Bundle 键值 |
 | `core/cmd/runsc` | 本机 CLI、启动请求的宿主动作、业务 Start 提交界限与专用隧道所有权 |
 | 既有测试工具 | upstream runner、a64bench 调用本机 CLI，OCI 文件留本机；普通测试 ELF 与 rootfs 交付到设备 |
-| 质量与文档 | `ci/checks/native-quality.sh` 同时检查宿主 CLI 与 Android 框架；接口、模块与验收说明保持一致 |
+| 质量与文档 | `qualityCheck` 同时检查宿主 CLI（`goLint`、`goTest`）与 Android 框架；接口、模块与验收说明保持一致 |
 
 rootfs 和普通程序由调用方按[标准输入契约](../runtime/rootfs.md)提供。命令验证使用同次构建的 CLI 与 APK，入口见[Mac runsc 测试](../development/testing.md#mac-runsc)。
 

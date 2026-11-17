@@ -3,20 +3,14 @@
 测试直接调用当前 `core/pkg/sentry/platform/systrap` 的生产者与等待原语，不复制共享结构、取票协议或 futex 等待实现。Go build overlay 只增加测试入口，不修改 core 文件或产品构建链。
 
 ```sh
-python3 shim/tools/queue-tests/build.py tests/build/reports/shim-queue-peer
+./gradlew device --args='queue -serial SERIAL -reuse released'
+./gradlew device --args='queue -serial SERIAL -reuse state'
+./gradlew device --args='queue -serial SERIAL -rounds 64 -event read'
+./gradlew device --args='queue -serial SERIAL -rounds 64 -event write'
+./gradlew device --args='queue -serial SERIAL -rounds 64 -event interrupt'
 ```
 
-输出 Android ARM64 `queue-probe`，使用产品的 CGO=1、`rosetta_mobile_assets`，NDK 版本从 `gradle.properties` 读取。报告包含实际命令、完整 Go 环境、NDK/Go 编译器身份、选定依赖源码与测试源码指纹、二进制指纹。脚本只构建，不操作设备。
-
-```sh
-queue-probe -rounds=16390 -reuse=released /path/to/queue_peer
-queue-probe -rounds=16390 -reuse=state /path/to/queue_peer
-queue-probe -rounds=64 -event=read /path/to/queue_peer
-queue-probe -rounds=64 -event=write /path/to/queue_peer
-queue-probe -rounds=64 -event=interrupt /path/to/queue_peer
-```
-
-默认 64 轮，默认 `released` 和 `syscall`。`-event` 只接受 `syscall/read/write/interrupt`，其它值直接报错；不传给 Rust peer，不增加共享协议字段。`-timeout=30s` 限制整个独立诊断会话，不改变 baseline 时限。16390 轮从原 `q.init` 的 near-wrap 起点自然跨 uint32 票号回绕；不人为改 start/end 来缩减工作量。
+工具以产品的 CGO=1、`rosetta_mobile_assets` 构建 Android ARM64 驱动（`overlay/` 经 Go build overlay 加入 systrap 包），与 Rust `queue_peer` 一同推到设备运行；报告保存两者的 SHA-256、设备日志与发射物。默认 16390 轮、`released` 与 `syscall`。`-event` 只接受 `syscall/read/write/interrupt`，其它值直接报错；不传给 Rust peer，不增加共享协议字段。`-timeout=30s` 限制整个独立诊断会话，不改变 baseline 时限。16390 轮从原 `q.init` 的 near-wrap 起点自然跨 uint32 票号回绕；不人为改 start/end 来缩减工作量。
 
 ## 测试端契约
 

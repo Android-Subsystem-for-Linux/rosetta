@@ -10,7 +10,7 @@ out="$repo/tests/build/upstream/$arch"
 export TEST_RESULT_DIR=${TEST_RESULT_DIR:-$out/runs/$(date +%Y%m%d-%H%M%S)}
 bin_dir=${TEST_BIN_DIR:-$out/bin}
 staging="/data/local/tmp/rosetta-upstream/$arch/rootfs"
-local_bin="$repo/tests/build/runsc"
+local_bin="$repo/core/build/bin/runsc"
 
 page_size=$(adb -s "$device" shell getconf PAGE_SIZE 2>/dev/null | tr -d '\r') || page_size=
 case "$page_size" in
@@ -21,7 +21,7 @@ esac
     echo "只验收 4 KiB 页设备" >&2; exit 2;
 }
 [[ -f "$local_bin" && -d "$bin_dir" ]] || {
-    echo "缺少 runsc 或上游测试件；先构建 core/cmd/runsc 和 fetch_build.sh" >&2; exit 2;
+    echo "缺少 runsc 或上游测试件；先运行 ./gradlew :core:buildRunsc 和 fetch_build.sh" >&2; exit 2;
 }
 
 if [[ -n ${TARGETS:-} ]]; then

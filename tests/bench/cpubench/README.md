@@ -35,7 +35,7 @@ python3 tests/bench/cpubench/prepare.py --zig /path/to/zig
 
 源码下载到 `tests/build/cpubench/downloads/`；离线时可以预先放入同名文件，SHA-256 仍须一致。产物、两个 rootfs 与 `identity.json`（源码 SHA、Zig 版本、全部编译命令、二进制 SHA）都在 `tests/build/cpubench/`。
 
-shim 路径需要 release 的 Hosted peer 与 Go 驱动。peer 与 [hosted-tests.sh](../../../shim/tools/hosted-tests.sh) 的构建相同，即 `--release --example hosted_peer`；驱动由 `python3 shim/tools/hosted-tests/build.py <目录>` 构建。A/B 对照时把各版本的 peer 复制到 `tests/build/reports/` 下冻结，分别传入。
+shim 路径需要 release 的 Hosted peer 与 Go 驱动，构建方式与 `./gradlew device --args='hosted ...'` 相同（见 [tools/device](../../../tools/device/build.go)）：peer 是 shim 的 `hosted_peer` example（`--release`，aarch64-linux-android），驱动是 `shim/tools/hosted-tests/cmd` 在 core 模块内按 android/arm64、CGO 构建的程序，不带 `rosetta_mobile_assets` 标签。A/B 对照时把各版本的 peer 复制到 `tests/build/reports/` 下冻结，分别传入。
 
 ## 运行
 

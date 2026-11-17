@@ -40,7 +40,7 @@ python3 tests/ntsync/build.py
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail
 # 按统一验收说明部署；安装结束后固定 APK，不再改装。
 adb -s <设备> shell cmd package compile -m speed -f com.github.rosetta.app
-(cd core && go build -o ../tests/build/runsc ./cmd/runsc)
+./gradlew :core:buildRunsc
 RUNSC_DEVICE=<设备> python3 tests/ntsync/run.py
 ```
 
@@ -48,7 +48,7 @@ RUNSC_DEVICE=<设备> python3 tests/ntsync/run.py
 
 默认输出独立的 `tests/build/ntsync/runs/<编号>/`；`TEST_RESULT_DIR` 可显式指定新目录。输出保留原始日志、逐项结果、实际 OCI 输入、已安装 APK 和测试 ELF 摘要。`ntsync-results.json` 记录原测试覆盖、skip 和性能探针的原始数字。
 
-Go 测试按[Go 设备测试脚本](../../ci/checks/go-device-tests.sh)在 Android ARM64 上执行。boot/decorfs 集成测试创建目录并调整属主，需要 userdebug 设备的 root 权限；扩展自身的 Go 状态测试不需要 root。Go 测试使用 embed 后端，不能替代安装 APK 后的 assets API 与 guest ioctl 验证。
+Go 测试用 `./gradlew device --args='go -run <过滤>'` 在 Android ARM64 上执行。boot/decorfs 集成测试创建目录并调整属主，需要 userdebug 设备的 root 权限（加 `-root`）；扩展自身的 Go 状态测试不需要 root。Go 测试使用 embed 后端，不能替代安装 APK 后的 assets API 与 guest ioctl 验证。
 
 ## 性能读法
 

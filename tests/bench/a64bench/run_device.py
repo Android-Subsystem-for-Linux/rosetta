@@ -20,7 +20,7 @@ from pathlib import Path
 PACKAGE = "com.github.rosetta.app"
 REPO = Path(__file__).resolve().parents[3]
 ELF = REPO / "tests/bench/a64bench/target/aarch64-unknown-linux-musl/release/a64bench"
-RUNSC = REPO / "tests/build/runsc"
+RUNSC = REPO / "core/build/bin/runsc"  # ./gradlew :core:buildRunsc
 REMOTE_ELF = "/data/local/tmp/a64bench"
 ROOTFS = "files/bench-rootfs"
 

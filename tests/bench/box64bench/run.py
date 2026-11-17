@@ -24,7 +24,7 @@ class Measurement:
         self.private = 'files/' + Path(self.remote).name
         self.root = '/data/user/0/' + self.PACKAGE + '/' + self.private
         self.env = {key: value for key, value in os.environ.items() if not key.startswith('BOX64_')}
-        self.runsc = str(self.repo / 'tests/build/runsc')
+        self.runsc = str(self.repo / 'core/build/bin/runsc')  # ./gradlew :core:buildRunsc
         self.sides = ['native-a64', 'native-box64']
         if not args.native_only:
             self.sides += ['guest-a64', 'guest-x64']

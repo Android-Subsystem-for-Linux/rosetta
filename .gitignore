@@ -11,6 +11,7 @@
 local.properties
 captures/
 gradle/gradle-daemon-jvm.properties
+__pycache__/
 
 # 构建生成的 Go 源码与资源（:core:generateGoSources），不随源码提交。
 /core/api/

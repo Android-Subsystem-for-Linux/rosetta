@@ -1,5 +1,5 @@
 //! 设备上的 x87/MMX 转换探针：核对编码、就近偶数舍入、80 位缓存与 MMX。
-//! 由 `xta64/tools/test-floating.sh` 构建并在 Hosted rootfs 中运行。
+//! 由 `./gradlew device --args='floating'` 构建并在 Hosted rootfs 中运行。
 
 use shim_abi::ExecutionFloatingPoint;
 use std::process::exit;

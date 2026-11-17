@@ -11,7 +11,7 @@ adb -s <设备> uninstall com.github.rosetta.app
 adb -s <设备> install app/build/outputs/apk/debug/app-debug.apk
 adb -s <设备> install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb -s <设备> shell cmd package compile -m speed -f com.github.rosetta.app
-(cd core && go build -o ../tests/build/runsc ./cmd/runsc)
+./gradlew :core:buildRunsc
 tests/upstream/fetch_build.sh
 RUNSC_DEVICE=<设备> JOBS=2 SUPPLEMENTAL_TIMEOUT=900 tests/upstream/runner.sh
 tests/upstream/compare.py <本轮>/summary.json --reference-run <参考轮>/summary.json
@@ -52,7 +52,7 @@ flowchart LR
 独占指令、x18、向量访存、字面量和缓存维护的独立探针保留原入口，明确选择 probe 模式；它们不是 GTest，也不计入 baseline 成绩。上游模式没有枚举失败后的通过兜底。
 
 ```sh
-tests/upstream/build_guest_probes.sh
+./gradlew device --args='probes'
 TEST_KIND=probe TEST_BIN_DIR="$PWD/tests/build/probes/arm64/bin" \
   TARGETS='exclusive_linear_test exclusive_branch_test x18_guest_test x18_memory_guest_test ld2_post_guest_test cache_maintenance_guest_test literal_guest_test' \
   RUNSC_DEVICE=<设备> tests/upstream/runner.sh

@@ -27,26 +27,25 @@ flowchart TB
 | 判定 | BOX64_LOG=0、BOX64_NOBANNER=1；退出码为 0，stdout 按上游规则与参考文件一致；stderr 独立保存 |
 | 执行链 | 同一冻结 APK、runsc、xta64 与输入，经现有 binfmt 和执行端实际执行；运行资源只来自 APK assets API |
 
-`third_party/box64` 是官方仓库的只读子模块，提交必须与产品 `REVISION` 中的源码版本一致。测试入口让 CMake 直接求值上游测试声明（包括条件、扩展测试与环境变量），由原版 `runTest.cmake` 执行退出码和逐字节输出判定，不手工维护第二份清单，不编译另一份 Box64。原生 DBT 探针、性能跑分和 ARM64 baseline 均不能折算为这 34 项通过。
+`third_party/box64` 是官方仓库的只读子模块，xta64 兼容层与测试集都来自同一提交。测试入口让 CMake 直接求值上游测试声明（包括条件、扩展测试与环境变量），由原版 `runTest.cmake` 执行退出码和逐字节输出判定，不手工维护第二份清单，不编译另一份 Box64。原生 DBT 探针、性能跑分和 ARM64 baseline 均不能折算为这 34 项通过。
 
 ## 运行
 
-需要 Python 3.9 及以上、CMake/CTest 3.22 及以上、adb、已安装产品与 Mac runsc。子模块的原测试 ELF 和 `x64lib` 是普通 rootfs 输入；xta64 loader 与 A64 运行库来自已安装 APK。入口核对实际安装 APK 内的全部 xta64 资源与仓库资源一致，并记录 SHA-256；核对期间会在结果目录生成 `installed.apk` 临时副本。实验结论固定后删除该副本，报告只保留文本证据和指纹。
+需要 CMake/CTest 3.22 及以上、adb 与已安装的产品 APK；Mac runsc 由入口经 `:core:buildRunsc` 构建。子模块的原测试 ELF 和 `x64lib` 是普通 rootfs 输入；xta64 loader 与 A64 运行库来自已安装 APK。
 
 入口先正常打开已安装 App 的主界面并保持前台（原因见[测试](testing.md#设备规则)），不修改电源策略。
 
 ```sh
 git submodule update --init third_party/box64
-(cd core && go build -o ../tests/build/runsc ./cmd/runsc)
 
 # 只求值并查看完整上游清单，不连接设备
-python3 tests/box64/runner.py --list
+./gradlew device --args='box64 -list'
 
 # 每项独立容器，顺序执行完整 34 项；不安装 APK
-python3 tests/box64/runner.py --device <设备序列号>
+./gradlew device --args='box64 -serial <设备序列号>'
 ```
 
-默认结果目录是 `tests/build/box64/runs/<时间>`，也可用 `--result-dir <新目录>` 指定。`manifest.json` 保存 CTest 原命令和环境变量，`freeze.json` 绑定 APK、runsc、子模块、全部测试输入与设备，`logs/<测试名>/` 保存实际 OCI 配置、原始 stdout/stderr、退出码和容器收尾结果，`junit.xml` 与 `summary.json` 保存完整判定。非零退出或参考输出不符均记失败，并继续其余测试；缺失执行与收尾失败也不能计为通过。
+结果目录默认是 `tests/build/reports/box64-<时间>`，也可用 `-report <新目录>` 指定。`manifest.json` 保存 CTest 原命令和环境变量，`logs/<测试名>/` 保存实际 OCI 配置，`junit.xml` 保存 CTest 的原始 stdout/stderr 与判定，`summary.json` 汇总每项结果：只有 CTest 通过且容器已不在 `runsc list` 中的项才计为通过。非零退出或参考输出不符均记失败，并继续其余测试；缺失执行与收尾失败也不能计为通过。
 
 测试入口以每项 600 秒作为防挂起上限；这是项目入口的选择，Box64 上游没有声明该时限，也没有把它作为正确性要求。超时先中止 CLI，再通过已有 kill/delete 回收该项容器；结果仍保留为超时。正常退出由 `runsc run` 自动删除容器，整套完成后再核对容器列表中没有本轮残留。测试环境只继承上游声明的 Box64 参数和 `runTest.cmake` 设置，不继承开发机的 `BOX64_*` 或 `INTERPRETER`。测试 rootfs 放在 App 私有目录，每轮使用新目录。
 

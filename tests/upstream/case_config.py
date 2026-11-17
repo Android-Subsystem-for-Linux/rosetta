@@ -15,6 +15,7 @@ from policy import UpstreamPolicy
 
 # Upstream NewSpecWithArgs uses specutils.AllCapabilities for virtual guest root.
 CAPABILITIES = ['CAP_AUDIT_CONTROL', 'CAP_AUDIT_READ', 'CAP_AUDIT_WRITE', 'CAP_BLOCK_SUSPEND', 'CAP_BPF', 'CAP_CHECKPOINT_RESTORE', 'CAP_CHOWN', 'CAP_DAC_OVERRIDE', 'CAP_DAC_READ_SEARCH', 'CAP_FOWNER', 'CAP_FSETID', 'CAP_IPC_LOCK', 'CAP_IPC_OWNER', 'CAP_KILL', 'CAP_LEASE', 'CAP_LINUX_IMMUTABLE', 'CAP_MAC_ADMIN', 'CAP_MAC_OVERRIDE', 'CAP_MKNOD', 'CAP_NET_ADMIN', 'CAP_NET_BIND_SERVICE', 'CAP_NET_BROADCAST', 'CAP_NET_RAW', 'CAP_PERFMON', 'CAP_SETFCAP', 'CAP_SETGID', 'CAP_SETPCAP', 'CAP_SETUID', 'CAP_SYSLOG', 'CAP_SYS_ADMIN', 'CAP_SYS_BOOT', 'CAP_SYS_CHROOT', 'CAP_SYS_MODULE', 'CAP_SYS_NICE', 'CAP_SYS_PACCT', 'CAP_SYS_PTRACE', 'CAP_SYS_RAWIO', 'CAP_SYS_RESOURCE', 'CAP_SYS_TIME', 'CAP_SYS_TTY_CONFIG', 'CAP_WAKE_ALARM']
+RUNSC = 'core/build/bin/runsc'  # ./gradlew :core:buildRunsc
 EXTERNAL = {'host_pty_test', 'connect_external_test', 'bind_external_test', 'pipe_external_test'}
 EXTRA_NICS = {'socket_bind_to_device_test', 'socket_bind_to_device_sequence_test', 'socket_bind_to_device_distribution_test'}
 COMPLETED = re.compile(r'\[\s*(OK|FAILED|SKIPPED)\s*\] ([^ ,]+)(?:, where[^\n]*)? \(\d+ ms\)', re.MULTILINE)
@@ -191,7 +192,7 @@ class Runner:
                   'jobs': self.jobs, 'gtest_filter': self.filter, 'targets': self.targets, 'kind': self.kind,
                   'apk': self.installed_hash('com.github.rosetta.app'),
                   'dexopt': self.dexopt_status('com.github.rosetta.app'),
-                  'runsc': digest(self.repo / 'tests/build/runsc'),
+                  'runsc': digest(self.repo / RUNSC),
                   'elf': {target: digest(self.binaries / target) for target in self.targets},
                   'rootfs_inputs': {str(path.relative_to(self.repo)): digest(path)
                                     for directory in (self.build / 'lib', self.build / 'aux')
@@ -257,7 +258,7 @@ class Runner:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired('shard deadline', 0)
-            command = [str(self.repo / 'tests/build/runsc'), '--device', self.device,
+            command = [str(self.repo / RUNSC), '--device', self.device,
                        'run', '--bundle', str(bundle), identifier]
             with log.open('wb') as stream, (directory / 'stderr.log').open('wb') as errors:
                 rc = self.execute_cli(command, stream, errors,
@@ -271,8 +272,7 @@ class Runner:
                 with (directory / 'cleanup.log').open('wb') as stream:
                     for operation in (['kill', '--all', identifier, '9'], ['delete', identifier]):
                         try:
-                            self.execute_cli([str(self.repo / 'tests/build/runsc'),
-                                              '--device', self.device, *operation],
+                            self.execute_cli([str(self.repo / RUNSC), '--device', self.device, *operation],
                                              stream, subprocess.STDOUT, 20)
                         except subprocess.TimeoutExpired as failure:
                             stream.write(str(failure).encode())

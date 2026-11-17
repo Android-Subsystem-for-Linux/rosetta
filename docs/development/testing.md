@@ -28,9 +28,10 @@ flowchart LR
 
 | 层次 | 入口 |
 |---|---|
-| 静态检查与宿主测试 | `./gradlew qualityCheck --warning-mode fail`（含 Kotlin 单元测试、`:shim:check` 与 `:xta64:check`），见[质量检查](quality.md) |
+| 静态检查与宿主测试 | `./gradlew qualityCheck --warning-mode fail`（含 Kotlin 单元测试、shim 的宿主 `cargo test` 与全部 Clippy），见[质量检查](quality.md) |
+| 设备测试入口 | `./gradlew device --args='COMMAND [flags]'`，不带参数时列出全部命令；报告写到 `tests/build/reports/` |
 | Rust 设备测试 | [shim/tools](../../shim/tools/README.md)；xta64 见 [xta64/tools](../../xta64/tools/README.md) |
-| Go 设备测试 | `GO_TEST_ROOT=1 ci/checks/go-device-tests.sh <userdebug 设备>`：大部分包依赖 linux/android 的 gVisor 代码，交叉编译后在设备上运行；boot/decorfs 包里创建宿主特殊节点的测试需要 userdebug root |
+| Go 设备测试 | `./gradlew device --args='go -serial <设备> [-run REGEX] [-root]'`：大部分包依赖 linux/android 的 gVisor 代码，交叉编译后在设备上运行；boot/decorfs 包里创建宿主特殊节点的测试需要 userdebug 设备与 `-root` |
 | 执行级探针 | DBT 热路径改动必须有能逐条检查翻译结果并实际执行的探针，只看反汇编不够 |
 | ARM64 baseline | 固定 release 的全部 gVisor 原版目标，见[上游测试接入](upstream-tests.md)与 [tests/upstream](../../tests/upstream/README.md) |
 | x64 | Box64 官方测试集，见 [Box64 官方测试](x64-validation.md) |
@@ -41,9 +42,9 @@ flowchart LR
 先安装同次构建的 debug APK 与测试 APK，并在 App 数据目录准备包含 `/bin/busybox` 的 ARM64 rootfs。以下命令从仓库根目录运行；`DEVICE_SERIAL` 为设备序列号，`ANDROID_ROOTFS` 为该 rootfs 的 Android 绝对路径：
 
 ```bash
-go -C core build -o ../tests/build/runsc ./cmd/runsc
+./gradlew :core:buildRunsc
 RUNSC_ANDROID_DEVICE="$DEVICE_SERIAL" \
-RUNSC_ANDROID_CLI="$PWD/tests/build/runsc" \
+RUNSC_ANDROID_CLI="$PWD/core/build/bin/runsc" \
 RUNSC_ANDROID_ROOTFS="$ANDROID_ROOTFS" \
 go -C core test ./cmd/runsc -run '^TestAndroid' -count=1 -timeout 10m -v
 ```
@@ -80,4 +81,4 @@ go -C core test ./cmd/runsc -run '^TestAndroid' -count=1 -timeout 10m -v
 | [tests/bench/a64dispatch](../../tests/bench/a64dispatch/README.md) | 控制流候选的独立汇编实验 |
 | [tests/bench/jitbench](../../tests/bench/jitbench/README.md) | JIT 式代码改写的四路对照 |
 | [tests/ntsync](../../tests/ntsync/README.md) | ntsync 官方 selftests 与契约测试 |
-| `tests/box64/runner.py` | Box64 官方测试，见 [Box64 官方测试](x64-validation.md#运行) |
+| [xta64/tools](../../xta64/tools/README.md) | xta64 的设备探针与 Box64 官方测试的 Hosted 入口；APK 入口见 [Box64 官方测试](x64-validation.md#运行) |

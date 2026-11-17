@@ -219,7 +219,7 @@ class Measurement:
         parser.add_argument('--device', required=True)
         parser.add_argument('--cpu-mask', required=True, help='hexadecimal taskset mask, for example c0')
         parser.add_argument('--out', type=Path, required=True)
-        parser.add_argument('--driver', type=Path, help='hosted-probe built by shim/tools/hosted-tests/build.py')
+        parser.add_argument('--driver', type=Path, help='hosted-probe built from shim/tools/hosted-tests/cmd')
         parser.add_argument('--peer', action='append', default=[], metavar='LABEL=PATH',
                             help='hosted_peer to measure; repeatable')
         parser.add_argument('--side', action='append', help='native, box64, a64:LABEL or x64:LABEL; repeatable')

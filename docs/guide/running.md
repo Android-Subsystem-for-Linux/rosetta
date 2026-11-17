@@ -43,7 +43,8 @@ cd rosetta
 adb -s "$DEVICE_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 adb -s "$DEVICE_SERIAL" shell cmd package compile -m speed -f com.github.rosetta.app
 adb -s "$DEVICE_SERIAL" shell am start -n com.github.rosetta.app/.MainActivity
-(cd core && go build -o ../tests/build/runsc ./cmd/runsc)
+./gradlew :core:buildRunsc
+runsc=core/build/bin/runsc
 ```
 
 安装会重启应用并终止现有容器，先确认没有运行中的工作。首次安装后打开 App，使设备满足正常启动前台服务的条件。
@@ -97,21 +98,21 @@ flowchart LR
 ## 4. 运行与管理
 
 ```sh
-tests/build/runsc --device "$DEVICE_SERIAL" run --bundle ./bundle demo
+"$runsc" --device "$DEVICE_SERIAL" run --bundle ./bundle demo
 ```
 
 命令等待主进程结束，转发输出，并以程序的退出码退出。这个示例结束后容器会自动删除。
 
-若要使用 `exec`、`pause` 等管理命令，先让主进程持续运行。例如把 `process.args` 改为 rootfs 中可用的长任务，再在另一个 Mac 终端设置同一 `DEVICE_SERIAL`：
+若要使用 `exec`、`pause` 等管理命令，先让主进程持续运行。例如把 `process.args` 改为 rootfs 中可用的长任务，再在另一个 Mac 终端设置同样的 `DEVICE_SERIAL` 与 `runsc`：
 
 ```sh
-tests/build/runsc --device "$DEVICE_SERIAL" list
-tests/build/runsc --device "$DEVICE_SERIAL" state demo
-tests/build/runsc --device "$DEVICE_SERIAL" exec demo -- /bin/ls /
-tests/build/runsc --device "$DEVICE_SERIAL" pause demo
-tests/build/runsc --device "$DEVICE_SERIAL" resume demo
-tests/build/runsc --device "$DEVICE_SERIAL" checkpoint --leave-running --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
-tests/build/runsc --device "$DEVICE_SERIAL" kill demo TERM
+"$runsc" --device "$DEVICE_SERIAL" list
+"$runsc" --device "$DEVICE_SERIAL" state demo
+"$runsc" --device "$DEVICE_SERIAL" exec demo -- /bin/ls /
+"$runsc" --device "$DEVICE_SERIAL" pause demo
+"$runsc" --device "$DEVICE_SERIAL" resume demo
+"$runsc" --device "$DEVICE_SERIAL" checkpoint --leave-running --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
+"$runsc" --device "$DEVICE_SERIAL" kill demo TERM
 ```
 
 | 命令 | 作用 |

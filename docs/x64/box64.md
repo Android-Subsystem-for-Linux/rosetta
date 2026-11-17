@@ -23,9 +23,9 @@ xta64 的兼容层由 `third_party/box64` 固定到[上游源码](https://github
 
 ```mermaid
 flowchart TB
-    Package["固定版本源码与运行库包"] --> Prepare["下载校验 / 构建 mainobj + 执行入口<br/>适配 ELF 装载元数据"]
+    Package["固定版本源码与运行库包"] --> Prepare[":core:buildXta64Payload<br/>校验 / 构建 mainobj + 执行入口<br/>适配 ELF 装载元数据"]
     Prepare --> Assets["core/assets/files/xta64<br/>loader / 运行库 / 配置 / 许可证"]
-    Assets --> APK["AGP 直接打包静态 assets"]
+    Assets --> APK["AGP 打包 assets"]
     APK --> API["运行时 APK assets API"]
     API --> Guest["只读 guest tmpfs<br/>/sys/kernel/xta64"]
     Assets --> Embed["standalone 同源 go:embed"]
@@ -33,12 +33,12 @@ flowchart TB
 
 | 项目 | 契约 |
 |---|---|
-| 更新入口 | `fetch_assets.sh` 是开发机手动维护资源的脚本：下载并校验 A64 glibc，按固定 Box64 源码构建 mainobj + 执行入口；不接入每次 APK 构建 |
-| 包校验 | 原始下载 URL、版本与 SHA-256 固定；资源 `REVISION` 记录来源，`SHA256SUMS` 校验实际载荷 |
+| 构建入口 | `:core:buildXta64Payload` 随每次 APK 构建运行：按固定 Box64 源码构建 mainobj + 执行入口，从 Gradle 解析的 Debian 包取出 A64 glibc 与 libgcc |
+| 包校验 | Debian 包的版本与 SHA-256 固定在 `core/build.gradle.kts`，不符即构建失败；`SHA256SUMS` 列出实际载荷，运行时据此枚举文件 |
 | 运行库 | 固定 glibc `2.44-2`、libgcc-s1 `16.2.0-3`，保留 pthread 退出/取消延迟装载的 `libgcc_s.so.1` 与许可证 |
 | 打包与运行 | Debug、Release 共用同一 `core/assets/files` 源目录；运行时只经 APK assets API 装入 guest 内存文件系统，挂载方式见[运行资源挂载](../runtime/assets.md#运行资源挂载) |
 
-更新资源时同时核对固定源码、构建配置、ELF 装载信息和运行库依赖；具体来源以 [REVISION](../../core/assets/files/xta64/REVISION) 为准。原版 Box64 对照与 xta64 loader 是不同产物，不能互换。
+更新资源时同时核对固定源码、构建配置、ELF 装载信息和运行库依赖；Box64 版本以 `third_party/box64` 的子模块提交为准，运行库版本以 `core/build.gradle.kts` 的 `xta64Runtime` 为准。原版 Box64 对照与 xta64 loader 是不同产物，不能互换。
 
 ## 装载适配
 

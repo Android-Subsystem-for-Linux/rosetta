@@ -33,6 +33,7 @@ var commands = map[string]command{
 	"box64":       {"the official Box64 tests through the installed APK and runsc", runBox64},
 	"box64-suite": {"the official Box64 tests of a manifest through hosted runs", runBox64Suite},
 	"go":          {"core Go package tests on the device", runGoTests},
+	"probes":      {"build the tests/upstream guest instruction probes; no device", runUpstreamProbes},
 }
 
 func main() {
