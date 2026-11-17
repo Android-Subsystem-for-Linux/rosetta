@@ -254,7 +254,7 @@ fn exclusive_words_after_a_flag_and_register_writing_prefix_recover_a_boundary()
 }
 
 #[test]
-#[ignore = "Android LSE: bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_sequence::lse --ignored"]
+#[ignore = "Android LSE: ./gradlew device --args='shim -- x64_sequence::lse --ignored'"]
 fn lse_words_after_a_flag_and_register_writing_prefix_recover_a_boundary() {
     every_word_recovers_an_instruction_boundary(true);
 }

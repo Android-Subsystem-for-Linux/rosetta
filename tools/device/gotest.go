@@ -1,0 +1,83 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// runGoTests cross-compiles every core package with tests and runs the binaries one by one,
+// since most packages depend on linux/android gVisor code. Only the go:embed resource backend
+// runs here: the assets API backend needs the APK's JVM and is verified through the APK.
+func runGoTests(t *tool, arguments []string) error {
+	set := t.flags("[-run REGEX] [-root]")
+	filter := set.String("run", "", "go test -run expression")
+	root := set.Bool("root", false, "run as root through `su 0` (userdebug devices); boot tests that chown through decorfs need it")
+	if err := t.parse(set, arguments); err != nil {
+		return err
+	}
+	list, err := t.goAndroid("list", "-f", "{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}", "./...")
+	if err != nil {
+		return err
+	}
+	out, err := list.Output()
+	if err != nil {
+		return fmt.Errorf("go list: %w", err)
+	}
+	d, err := t.open()
+	if err != nil {
+		return err
+	}
+	defer d.close()
+	failed := 0
+	for _, pkg := range strings.Fields(string(out)) {
+		name := strings.ReplaceAll(strings.TrimPrefix(pkg, "github.com/LukeXeon/rosetta/core/"), "/", "_") + ".test"
+		binary := filepath.Join(t.report, name)
+		build, err := t.goAndroid("test", "-c", "-o", binary, pkg)
+		if err != nil {
+			return err
+		}
+		if err := run(build); err != nil {
+			fmt.Printf("BUILD FAIL %s: %v\n", pkg, err)
+			failed++
+			continue
+		}
+		if _, err := os.Stat(binary); err != nil {
+			continue // no tests for the target platform
+		}
+		code, err := t.runGoTest(d, binary, name, *filter, *root)
+		os.Remove(binary)
+		if err != nil {
+			return err
+		}
+		if code == 0 {
+			fmt.Printf("ok   %s\n", pkg)
+		} else {
+			fmt.Printf("FAIL %s (exit %d); see %s.log\n", pkg, code, name)
+			failed++
+		}
+	}
+	return status(failed)
+}
+
+func (t *tool) runGoTest(d *device, binary, name, filter string, root bool) (int, error) {
+	if err := d.push(binary, name); err != nil {
+		return 0, err
+	}
+	defer d.output("shell", "rm", "-f", d.path(name))
+	argv := []string{"./" + name, "-test.count=1"}
+	if filter != "" {
+		argv = append(argv, "-test.run", filter)
+	}
+	argv = append([]string{"env", "TMPDIR=" + d.dir, "timeout", "600"}, argv...)
+	if root {
+		argv = append([]string{"su", "0"}, argv...)
+	}
+	log, err := os.Create(filepath.Join(t.report, name+".log"))
+	if err != nil {
+		return 0, err
+	}
+	defer log.Close()
+	return d.run([]string{"sh", "-c", "cd " + d.dir + " && " + quote(argv)}, log, log)
+}

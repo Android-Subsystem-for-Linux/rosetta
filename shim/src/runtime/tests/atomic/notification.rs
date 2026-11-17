@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 const PREP: u32 = crate::runtime::abi::SYSMSG__THREAD_STATE_PREP;
 
 #[test]
-#[ignore = "Android LSE: bash shim/tools/device-tests.sh SERIAL REPORT MASK atomic::notification --ignored"]
+#[ignore = "Android LSE: ./gradlew device --args='shim -- atomic::notification --ignored'"]
 fn real_pipe_notice_after_cas_keeps_committed_memory_and_pending() {
     if let Some(case) = notice::child_case() {
         child::run(case.parse().unwrap());

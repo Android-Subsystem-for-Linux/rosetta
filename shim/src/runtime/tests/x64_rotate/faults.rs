@@ -112,7 +112,7 @@ fn exclusive_memory_write_faults_preserve_old_memory_and_allow_retry() {
 }
 
 #[test]
-#[ignore = "Android LSE: bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_rotate::faults::lse --ignored"]
+#[ignore = "Android LSE: ./gradlew device --args='shim -- x64_rotate::faults::lse --ignored'"]
 fn lse_memory_write_faults_preserve_old_memory_and_allow_retry() {
     assert!(Arena::host_features().lse(), "LSE device required");
     write_matrix(true);

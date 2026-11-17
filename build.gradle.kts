@@ -1,4 +1,5 @@
 import java.util.Properties
+import org.gradle.api.tasks.options.Option
 
 plugins {
     base
@@ -192,6 +193,25 @@ val rustFormat = tasks.register("rustFormat") {
     dependsOn(rustFormats)
 }
 
+// 设备测试与诊断的唯一入口：tools/device 构建输入并经 adb 运行，NDK 工具链由这里提供。
+tasks.register<DeviceTool>("device") {
+    group = "verification"
+    description = "Run a device test: ./gradlew device --args='COMMAND [flags]'."
+    dependsOn(":core:generateGoSources", ":core:buildRunsc")
+    workingDir = file("tools/device")
+    environment("PATH", toolPath)
+    environment("GO", goBin)
+    executable = goBin
+    doFirst {
+        val bin = ndkPrebuilt.get().resolve("bin")
+        val clang = bin.resolve("aarch64-linux-android26-clang").absolutePath
+        environment("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", clang)
+        environment("CC_aarch64_linux_android", clang)
+        environment("AR_aarch64_linux_android", bin.resolve("llvm-ar").absolutePath)
+        environment("ANDROID_NDK_BIN", bin.absolutePath)
+    }
+}
+
 tasks.register("qualityFormat") {
     group = "formatting"
     description = "Format handwritten Kotlin, Gradle scripts, Go and Rust sources."
@@ -224,5 +244,54 @@ subprojects {
         pluginManager.withPlugin(androidPlugin) {
             dependencies.add("lintChecks", dependencies.project(mapOf("path" to ":lint-rules")))
         }
+    }
+}
+
+abstract class DeviceTool : Exec() {
+    @get:Input
+    @get:Option(option = "args", description = "Command and flags for tools/device.")
+    abstract val commandArguments: Property<String>
+
+    init {
+        commandArguments.convention("")
+    }
+
+    override fun exec() {
+        args(listOf("run", ".") + split(commandArguments.get()))
+        super.exec()
+    }
+
+    /** Splits like a shell: whitespace separates words, single or double quotes group them. */
+    private fun split(line: String): List<String> {
+        val words = mutableListOf<String>()
+        val word = StringBuilder()
+        var quote: Char? = null
+        var started = false
+        for (c in line) {
+            when {
+                quote != null && c == quote -> quote = null
+
+                quote != null -> word.append(c)
+
+                c == '\'' || c == '"' -> {
+                    quote = c
+                    started = true
+                }
+
+                c.isWhitespace() -> {
+                    if (started) words += word.toString()
+                    word.clear()
+                    started = false
+                }
+
+                else -> {
+                    word.append(c)
+                    started = true
+                }
+            }
+        }
+        if (quote != null) throw GradleException("--args 有未闭合的引号：$line")
+        if (started) words += word.toString()
+        return words
     }
 }

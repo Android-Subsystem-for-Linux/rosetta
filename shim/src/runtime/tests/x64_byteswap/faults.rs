@@ -59,7 +59,7 @@ fn exclusive_movbe_store_faults_preserve_old_memory_and_allow_retry() {
 }
 
 #[test]
-#[ignore = "Android LSE: bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_byteswap::faults::lse --ignored"]
+#[ignore = "Android LSE: ./gradlew device --args='shim -- x64_byteswap::faults::lse --ignored'"]
 fn lse_movbe_store_faults_preserve_old_memory_and_allow_retry() {
     assert!(Arena::host_features().lse(), "LSE device required");
     store_matrix(true);

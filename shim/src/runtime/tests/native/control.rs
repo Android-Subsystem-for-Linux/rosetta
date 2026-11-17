@@ -43,7 +43,7 @@ fn real_pipe_notice_preserves_helper_handoff_and_pending() {
 }
 
 #[test]
-#[ignore = "出口查表/目标入口逐 PC 真 pipe 通知诊断: bash shim/tools/device-tests.sh SERIAL REPORT MASK native::control --ignored"]
+#[ignore = "出口查表/目标入口逐 PC 真 pipe 通知诊断: ./gradlew device --args='shim -- native::control --ignored'"]
 fn every_reachable_exit_lookup_and_target_entry_pc_handles_a_real_pipe_notice() {
     let (mut captured, mut unreached) = (0, 0);
     for case in Case::all() {

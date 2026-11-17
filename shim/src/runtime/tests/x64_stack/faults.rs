@@ -76,7 +76,7 @@ fn exclusive_write_probe_preserves_both_widths_on_permissions_and_eof() {
 }
 
 #[test]
-#[ignore = "Android LSE: bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_stack::faults::lse --ignored"]
+#[ignore = "Android LSE: ./gradlew device --args='shim -- x64_stack::faults::lse --ignored'"]
 fn lse_write_probe_preserves_both_widths_on_permissions_and_eof() {
     assert!(Arena::host_features().lse(), "LSE device required");
     destination_matrix(true);

@@ -482,9 +482,10 @@ abstract class Xta64Payload : DefaultTask() {
                     val file = tar.nextEntry ?: break
                     val target = wanted.remove(file.name.removePrefix("./")) ?: continue
                     if (!file.isFile) throw GradleException("${deb.name}: ${file.name} 不是普通文件")
-                    File(payload, target).apply {
-                        parentFile.mkdirs()
-                    }.outputStream().use { tar.copyTo(it) }
+                    val output = File(payload, target).apply { parentFile.mkdirs() }
+                    output.outputStream().use { tar.copyTo(it) }
+                    // Keep the package modes: rootfs trees assembled from here need an executable interpreter.
+                    output.setExecutable(file.mode and 0b001_001_001 != 0, false)
                 }
             }
         }

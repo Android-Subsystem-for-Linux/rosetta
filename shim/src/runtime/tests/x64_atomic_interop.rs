@@ -13,7 +13,7 @@ const PC: u64 = 0x7000;
 const PEER_BYTE: u8 = 0x7f;
 
 #[test]
-#[ignore = "native alignment diagnostic: bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_atomic_interop::native_pair_alignment --ignored"]
+#[ignore = "native alignment diagnostic: ./gradlew device --args='shim -- x64_atomic_interop::native_pair_alignment --ignored'"]
 fn native_pair_alignment() {
     use crate::runtime::tests::context_faults::native::{self, Access};
     // SAFETY: getauxval 只读取当前进程发布的辅助向量。
@@ -39,7 +39,7 @@ fn native_pair_alignment() {
 }
 
 #[test]
-#[ignore = "deterministic interop diagnostic: bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_atomic_interop --ignored"]
+#[ignore = "deterministic interop diagnostic: ./gradlew device --args='shim -- x64_atomic_interop --ignored'"]
 fn paused_rmw_and_plain_store_have_a_valid_atomic_order() {
     run_scenarios(
         "paused_rmw_and_plain_store_have_a_valid_atomic_order",
@@ -48,7 +48,7 @@ fn paused_rmw_and_plain_store_have_a_valid_atomic_order() {
 }
 
 #[test]
-#[ignore = "cross-boundary diagnostic: bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_atomic_interop::crossing_rmw_and_plain_store --ignored"]
+#[ignore = "cross-boundary diagnostic: ./gradlew device --args='shim -- x64_atomic_interop::crossing_rmw_and_plain_store --ignored'"]
 fn crossing_rmw_and_plain_store_have_a_valid_atomic_order() {
     run_scenarios(
         "crossing_rmw_and_plain_store_have_a_valid_atomic_order",

@@ -66,7 +66,7 @@ const CASES: [Case; 5] = [
 ];
 
 #[test]
-#[ignore = "Android diagnostic: bash shim/tools/device-tests.sh SERIAL REPORT MASK x64_control::pages::oracle --ignored"]
+#[ignore = "Android diagnostic: ./gradlew device --args='shim -- x64_control::pages::oracle --ignored'"]
 fn actual_native_and_shim_faults_share_the_same_mapping_and_signal_entry() {
     let mut fixture = Fixture::new(65536);
     for case in CASES {
