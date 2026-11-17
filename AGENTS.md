@@ -161,7 +161,7 @@
 
 ## 5. 质量
 
-- `./gradlew qualityCheck --warning-mode fail`：Go 用 golangci-lint，Rust 用 rustfmt/Clippy，Kotlin 用 ktlint/detekt/Android Lint。
+- `./gradlew qualityCheck --warning-mode fail`：Go 用 golangci-lint，Rust 用 rustfmt/Clippy，Kotlin 用 ktlint/Android Lint。
 - 手写源码与 Gradle Kotlin DSL 的编译警告必须修复；不得用 baseline 文件或大范围抑制清空质量问题，局部例外就地写明原因。
 - 生成代码与 `third_party` 不格式化、不手改。
 

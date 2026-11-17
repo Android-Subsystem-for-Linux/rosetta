@@ -119,9 +119,9 @@ fn single_lanes_preserve_other_lanes_and_use_the_original_index() {
     execute(0x4dc6_a081, &mut state, window);
     let mut expected = finish(&before);
     expected.gpr[4] += 40;
-    for register in 1..=3 {
-        let start = 20 + (register - 1) * 4;
-        expected.q[register][8..12].copy_from_slice(&memory[start..start + 4]);
+    for (lane, vector) in expected.q[1..=3].iter_mut().enumerate() {
+        let start = 20 + lane * 4;
+        vector[8..12].copy_from_slice(&memory[start..start + 4]);
     }
     architectural_eq(&state, &expected);
 }
@@ -138,10 +138,10 @@ fn replicated_loads_fill_whole_vectors_and_support_reserved_registers() {
     execute(0x4dff_ec40, &mut state, window);
     let mut expected = finish(&before);
     expected.gpr[2] += 32;
-    for register in 0..4 {
+    for (register, vector) in expected.q[..4].iter_mut().enumerate() {
         let start = 6 + register * 8;
-        expected.q[register][..8].copy_from_slice(&memory[start..start + 8]);
-        expected.q[register][8..].copy_from_slice(&memory[start..start + 8]);
+        vector[..8].copy_from_slice(&memory[start..start + 8]);
+        vector[8..].copy_from_slice(&memory[start..start + 8]);
     }
     architectural_eq(&state, &expected);
 

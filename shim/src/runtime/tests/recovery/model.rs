@@ -188,9 +188,9 @@ pub(super) fn expected(case: usize, pc: u64) -> Frame {
             if pc >= BASE + 4 {
                 frame.gpr[0] = 2;
             }
-            for register in 1..5 {
+            for (register, value) in frame.gpr.iter_mut().enumerate().take(5).skip(1) {
                 if pc >= BASE + 4 + 4 * register as u64 {
-                    frame.gpr[register] += 1;
+                    *value += 1;
                 }
             }
             // 陷阱在首次到达处触发，循环内的点都停在第一圈。

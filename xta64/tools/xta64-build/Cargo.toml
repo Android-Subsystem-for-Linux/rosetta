@@ -11,4 +11,4 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
-shlex = "1"
+shlex = "2"

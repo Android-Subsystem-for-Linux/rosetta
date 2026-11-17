@@ -86,8 +86,8 @@ fn loop_heads_start_on_32_byte_boundaries_behind_nops_of_the_same_point() {
     state.pc = 0x1000;
     let mut expected = state.clone();
     expected.gpr[0] = 0;
-    for register in 1..5 {
-        expected.gpr[register] += 1;
+    for value in &mut expected.gpr[1..5] {
+        *value += 1;
     }
     expected.flags = 0x6000_0000;
     expected.pc = 0x1020;

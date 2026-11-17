@@ -225,13 +225,13 @@ fn mmx_and_control() {
             "control words",
         );
         equal(floating.mxcsr as u64, 0x5f80, "MXCSR");
-        for index in 0..8 {
+        for (index, value) in floating.values[..8].iter_mut().enumerate() {
             equal(
-                u64::from_ne_bytes(floating.values[index][..8].try_into().unwrap()),
+                u64::from_ne_bytes(value[..8].try_into().unwrap()),
                 (*base).mmx[index].q,
                 "MMX import",
             );
-            floating.values[index][0] ^= 0x80;
+            value[0] ^= 0x80;
         }
         export(base, &floating);
         equal((*base).fpu_stack as u64, 0, "empty stack depth");

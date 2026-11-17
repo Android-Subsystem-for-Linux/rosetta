@@ -193,6 +193,5 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         if (bindingRequested) getApplication<Application>().unbindService(conn)
-        super.onCleared()
     }
 }

@@ -49,6 +49,6 @@ flowchart LR
     Processor --> Manifest["非导出Service<br/>:worker0…511"]
 ```
 
-注解只有 count/name，生成普通 Service 子类、进程名、零反射索引和非导出 manifest 条目；统一组件池上限 512，所有角色共用，不预启动进程。角色注册（AutoService/ServiceLoader）与构建边界见[角色与 Factory](../workers/roles.md)。`ci/lint-rules` 只参与质量检查，不进入产品依赖。
+注解只有 count/name，生成普通 Service 子类、进程名、零反射索引和非导出 manifest 条目；统一组件池上限 512，所有角色共用，不预启动进程。角色注册（AutoService/ServiceLoader）与构建边界见[角色与 Factory](../workers/roles.md)。
 
 Protobuf 的源目录、固定工具版本及 Go/JVM/Rust 输出见[生成](../development/protobuf.md)。workers 的 RunscEdgeProvider 会话使用 :proto 的 grpc-kotlin 存根和 OkHttp transport；Mac CLI 使用 Go gRPC 与 adb reverse；Executor 引导由同一 schema 生成三种语言类型。

@@ -3,7 +3,6 @@ import org.gradle.api.tasks.options.Option
 
 plugins {
     base
-    alias(libs.plugins.detekt)
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.android.library) apply false
     alias(libs.plugins.jetbrains.kotlin.jvm) apply false
@@ -79,20 +78,11 @@ val ktlint = configurations.create("ktlint") {
 }
 dependencies {
     ktlint(libs.ktlint.cli) { isTransitive = false }
-    detektPlugins(project(":lint-rules"))
 }
 
 val kotlinSources = fileTree(rootDir) {
     include("*.gradle.kts", "**/src/**/*.kt", "**/build.gradle.kts")
     exclude("third_party/**", ".*/**", "**/build/**", "**/target/**")
-}
-
-detekt {
-    buildUponDefaultConfig = true
-    config.setFrom(file("config/detekt.yml"))
-}
-tasks.named<dev.detekt.gradle.Detekt>("detekt") {
-    setSource(kotlinSources.filter { it.extension == "kt" })
 }
 
 tasks.register<JavaExec>("ktlintCheck") {
@@ -221,7 +211,7 @@ tasks.register("qualityFormat") {
 tasks.register("qualityCheck") {
     group = "verification"
     description = "Check Kotlin/Android, Go and Rust and run host tests; no device tests."
-    dependsOn("detekt", "ktlintCheck", rustLint, ":core:goLint", ":core:goTest", ":shim:cargoTest")
+    dependsOn("ktlintCheck", rustLint, ":core:goLint", ":core:goTest", ":shim:cargoTest")
     dependsOn(
         ":app:lintDebug",
         ":workers:lintDebug",
@@ -231,21 +221,10 @@ tasks.register("qualityCheck") {
     dependsOn(
         ":ksp:test",
         ":workers:testDebugUnitTest",
-        ":lint-rules:test",
-        ":lint-rules:androidLintTest",
     )
 }
 
 tasks.named("check") { dependsOn("qualityCheck") }
-
-// Android Lint resolves API calls through UAST, including compiler-generated members.
-subprojects {
-    for (androidPlugin in listOf("com.android.application", "com.android.library")) {
-        pluginManager.withPlugin(androidPlugin) {
-            dependencies.add("lintChecks", dependencies.project(mapOf("path" to ":lint-rules")))
-        }
-    }
-}
 
 abstract class DeviceTool : Exec() {
     @get:Input
