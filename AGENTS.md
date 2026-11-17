@@ -62,7 +62,7 @@
 
 ### systrap
 
-- `core/pkg/sentry/platform/systrap` 是有意保留的上游副本，只在 hosted 接缝上定制，其余部分贴近上游。轮询与休眠时长允许偏离上游，但必须按运行时测量自适应，不写死新的固定值。用 `tools/systrap-sync.sh diff` 审计偏离，用 `merge` 同步上游。
+- `core/pkg/sentry/platform/systrap` 是有意保留的上游副本，只在 hosted 接缝上定制，其余部分贴近上游。轮询与休眠时长允许偏离上游，但必须按运行时测量自适应，不写死新的固定值。用 `./gradlew systrapSync --args='diff'` 审计偏离，用 `merge OLD NEW` 同步上游。
 - 消息、寄存器布局、Context、队列、futex 与映射顺序保持上游，不自建替代协议。与原生 stub 的映射 FD 差异用 D-Bus（MappingControl）补齐；中断与强制终止使用线程创建/引导时交付、由 executor 自行绑定线程/进程身份的信号 pipe。
 - 执行端在 AMS 创建的 executor 进程里复刻上游 stub 的执行环境，让 Sentry 尽量运行原版代码；bug 优先隔离在执行端。
 - DBT 的代码缓存一致性由执行端承担，不添加内核通知、systrap 写入协调或替代协议。

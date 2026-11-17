@@ -47,8 +47,8 @@ flowchart LR
 3. 在主仓同步 systrap 副本:
 
    ```sh
-   tools/systrap-sync.sh merge <旧合并点> <新合并点>
-   tools/systrap-sync.sh diff | less   # 复核 hosted 偏离没有扩大
+   ./gradlew systrapSync --args='merge <旧合并点> <新合并点>'
+   ./gradlew -q systrapSync --args='diff' | less   # 复核 hosted 偏离没有扩大
    ```
 
 4. 把 `tools/stateify/go.mod` 的 gVisor 版本改为新 release 对应的 master 提交,运行 `python3 tools/stateify/generate.py` 重新生成树外包的保存代码；生成器的输出格式必须与新 `pkg/state` 一致。

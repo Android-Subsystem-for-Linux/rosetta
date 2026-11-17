@@ -55,7 +55,7 @@ Go 的 syscall 消息发送与返回值解析只有原版一套实现。hosted �
 ## 审计
 
 ```sh
-tools/systrap-sync.sh diff
+./gradlew systrapSync --args='diff'
 ```
 
 把子模块当前提交的上游 systrap 目录(导入路径改写为副本的模块路径)与副本做 diff。正常情况下只看到:
@@ -71,10 +71,10 @@ tools/systrap-sync.sh diff
 ## 升级
 
 ```sh
-tools/systrap-sync.sh merge <旧合并点> <新合并点>
+./gradlew systrapSync --args='merge <旧合并点> <新合并点>'
 ```
 
-逐文件把上游 OLD→NEW 的变化三方合并进副本；冲突以标记形式留在文件里并以非零退出码报告，上游新增或删除的文件会单独列出。完整流程见 [gVisor 分支](fork.md#升级到新的-release)。
+逐文件把上游 OLD→NEW 的变化三方合并进副本：副本未改动的文件直接取上游新版本，两侧都改动的文本文件经 `git merge-file` 合并，冲突以标记形式留在文件里并以非零退出码报告；两侧都改动的二进制文件、上游新增或删除的文件单独列出，由人工处理。完整流程见 [gVisor 分支](fork.md#升级到新的-release)。
 
 ## 规则
 

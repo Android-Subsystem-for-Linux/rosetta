@@ -184,7 +184,7 @@ val rustFormat = tasks.register("rustFormat") {
 }
 
 // 设备测试与诊断的唯一入口：tools/device 构建输入并经 adb 运行，NDK 工具链由这里提供。
-tasks.register<DeviceTool>("device") {
+tasks.register<GoRun>("device") {
     group = "verification"
     description = "Run a device test: ./gradlew device --args='COMMAND [flags]'."
     dependsOn(":core:generateGoSources", ":core:buildRunsc")
@@ -200,6 +200,13 @@ tasks.register<DeviceTool>("device") {
         environment("AR_aarch64_linux_android", bin.resolve("llvm-ar").absolutePath)
         environment("ANDROID_NDK_BIN", bin.absolutePath)
     }
+}
+
+tasks.register<GoRun>("systrapSync") {
+    group = "gvisor"
+    description = "Audit or merge the systrap copy: --args='diff | merge OLD NEW'."
+    workingDir = file("tools/systrap-sync")
+    executable = goBin
 }
 
 tasks.register("qualityFormat") {
@@ -226,9 +233,10 @@ tasks.register("qualityCheck") {
 
 tasks.named("check") { dependsOn("qualityCheck") }
 
-abstract class DeviceTool : Exec() {
+/** Runs `go run .` in workingDir with the words of --args. */
+abstract class GoRun : Exec() {
     @get:Input
-    @get:Option(option = "args", description = "Command and flags for tools/device.")
+    @get:Option(option = "args", description = "Arguments for the Go program.")
     abstract val commandArguments: Property<String>
 
     init {
