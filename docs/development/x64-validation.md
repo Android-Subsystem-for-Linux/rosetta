@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart TB
-    A["ARM64 验收"] --> G["gVisor 原版 256 项<br/>同产物零回退"]
+    A["ARM64 验收"] --> G["gVisor 原版全部目标<br/>同产物零回退"]
     X["x64 验收"] --> T["对应成品版本的<br/>Box64 官方测试集"]
     T --> P["现有 binfmt / assets API<br/>Sentry / 执行端"]
     P --> R["原退出码 + 原参考输出<br/>完整测试清单"]

@@ -2,7 +2,7 @@
 
 [文档目录](../README.md) · [设备契约](../runtime/ntsync.md) · [统一验收](validation.md) · [术语表](../guide/glossary.md)
 
-NT 同步设备使用三层测试：Go 中的状态与竞态测试、真实 guest ioctl 下的 Linux 官方 selftests 和补充契约测试。官方测试保持原源码、参数、判定和 skip 行为；专用测试不计入 256 项 gVisor syscall baseline。
+NT 同步设备使用三层测试：Go 中的状态与竞态测试、真实 guest ioctl 下的 Linux 官方 selftests 和补充契约测试。官方测试保持原源码、参数、判定和 skip 行为；专用测试不计入 gVisor syscall baseline。
 
 两类测试分别核对上游行为与本项目的对象、取消和关闭契约。
 

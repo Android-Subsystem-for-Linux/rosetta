@@ -1,8 +1,8 @@
 # arm64 系统调用基线
 
-使用 gVisor `release-20261109.0`（`a0e6be6fb5e03d8ebea13592f36a097c7e9a41b9`，与 `third_party/gvisor` 的上游基线同一 release）的原版 syscall ELF，共 256 个目标。Bazel 只构建测试件；Android 产品沿用 Gradle/Rust/Go。验收环境为 API36、4 KiB、Jobs2；超时与分片必须对齐同一 release 的上游声明，见[时限规则](../../docs/development/upstream-tests.md#超时口径)。执行器直接解析并核对上游目标配置；251个声明目标按原分片时限验收，其余5个ELF完整保留为单列补充诊断。
+使用 gVisor `release-20261109.0`（`a0e6be6fb5e03d8ebea13592f36a097c7e9a41b9`，与 `third_party/gvisor` 的上游基线同一 release）的原版 syscall ELF，共 259 个目标。Bazel 只构建测试件；Android 产品沿用 Gradle/Rust/Go。验收环境为 API36、4 KiB、Jobs2；超时与分片必须对齐同一 release 的上游声明，见[时限规则](../../docs/development/upstream-tests.md#超时口径)。执行器直接解析并核对上游目标配置；254 个声明目标按原分片时限验收，其余 5 个 ELF 完整保留为单列补充诊断。相对上一 release 新增 `cgroup2_transfer_test`、`overlay_test`、`proc_keys_test`，没有删除。
 
-这套 baseline 用于 **ARM64 验收**。保留 `TEST_ARCH=x86_64` 主动诊断能力，但 x64 的 256 项不纳入默认验收或自动队列；x64 验收使用[Box64 官方测试集](../../docs/development/x64-validation.md)。
+这套 baseline 用于 **ARM64 验收**。保留 `TEST_ARCH=x86_64` 主动诊断能力，但 x64 的结果不纳入默认验收或自动队列；x64 验收使用[Box64 官方测试集](../../docs/development/x64-validation.md)。
 
 ```sh
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
@@ -45,11 +45,11 @@ flowchart LR
 
 原 arm64 ELF 明确没有链接测试项时仍运行原入口，以 `empty_compiled_target` 单列原退出结果，不宣称 x86 能力。原程序在最后一个测试 body 主动成功退出的路径以启动记录和原退出码核对；其他子项必须有结束记录，断言失败不能覆盖为成功。stdout/stderr 分开保存。
 
-`freeze.json` 绑定实际安装 APK/测试 APK、runsc、ELF 指纹及设备环境；`bundles/` 保存实际 OCI，`logs/<target>/` 保存枚举、逐次执行和覆盖集合，`results/` 保留逐目标 PASS/FAIL。成绩只属于这份安装产物，不用预期失败清单抵消失败。完整 256 项与历史 231、240、250 及上一冻结 252 通过集合逐项比较，至少 229 项通过且零回退。
+`freeze.json` 绑定实际安装 APK/测试 APK、runsc、ELF 指纹及设备环境；`bundles/` 保存实际 OCI，`logs/<target>/` 保存枚举、逐次执行和覆盖集合，`results/` 保留逐目标 PASS/FAIL。成绩只属于这份安装产物，不用预期失败清单抵消失败。完整目标集与历史 231、240、250 及上一冻结 252 通过集合逐项比较，至少 229 项通过且零回退。
 
 隔离、夹具和验收细节见[测试接入](../../docs/development/upstream-tests.md)、[内核装配](../../docs/runtime/kernel-capabilities.md)和[统一验收](../../docs/development/validation.md)。运行资源仍经 assets API/内存 guest tmpfs 提供；测试 rootfs 的原 Linux 测试件不改变产品资源来源。部署卸载重装，不迁移旧 DB。
 
-独占指令、x18、向量访存、字面量和缓存维护的独立探针保留原入口，明确选择 probe 模式；它们不是 GTest，也不计入 256 项成绩。上游模式没有枚举失败后的通过兜底。
+独占指令、x18、向量访存、字面量和缓存维护的独立探针保留原入口，明确选择 probe 模式；它们不是 GTest，也不计入 baseline 成绩。上游模式没有枚举失败后的通过兜底。
 
 ```sh
 tests/upstream/build_guest_probes.sh

@@ -21,7 +21,7 @@
 
 原版 ELF 不一定已登记为上游基线目标。找不到对应 `syscall_test` 声明时，报告缺失来源并停止该目标的正式验收，不能擅自套用 medium 或 600 秒；保留原测试与覆盖，独立运行的结果明确标为补充诊断。
 
-本 release 的 256 个 ELF 中，251 个有声明；`memfd_test`、`sigaltstack_test`、`socket_bind_to_device_test`、`socket_bind_to_device_sequence_test`、`socket_bind_to_device_distribution_test`没有独立声明。这 5 项仍完整运行，必须显式设置`SUPPLEMENTAL_TIMEOUT`作为补充诊断的操作预算，报告中不记作上游时限验收；不得为它们编造上游默认值。
+本 release 的 259 个 ELF 中，254 个有声明；`memfd_test`、`sigaltstack_test`、`socket_bind_to_device_test`、`socket_bind_to_device_sequence_test`、`socket_bind_to_device_distribution_test`没有独立声明。这 5 项仍完整运行，必须显式设置`SUPPLEMENTAL_TIMEOUT`作为补充诊断的操作预算，报告中不记作上游时限验收；不得为它们编造上游默认值。
 
 `tests/upstream/policy.py`直接读取固定提交的原始 BUILD、宏默认值与分片常量，并从 Linux 测试件的`cc_binary`声明推导完整 ELF 清单。`fetch_build.sh`用该 release 指定的 Bazel 逐项核对 systrap/directfs 规则与原测试件清单；不修改第三方源码。当前声明目标包含 60、300、900、3600 秒预算，显式 eternal 声明优先于 medium 大小。全部 42 个多分片目标恢复原 4/8 分片，未分片目标为一次执行。
 
@@ -33,7 +33,7 @@
 
 ## x86_64 诊断
 
-保留现有 `TEST_ARCH=x86_64` 路径，供主动诊断 gVisor 原版 x64 测试；不纳入默认验收或自动队列，也不以其 256 项通过率判定 Box64。程序、库与 aux 是普通测试输入，Box64 运行资源仍只从 APK assets API 读取。
+保留现有 `TEST_ARCH=x86_64` 路径，供主动诊断 gVisor 原版 x64 测试；不纳入默认验收或自动队列，也不以其通过率判定 Box64。程序、库与 aux 是普通测试输入，Box64 运行资源仍只从 APK assets API 读取。
 
 | 项目 | 接入要求 |
 |---|---|

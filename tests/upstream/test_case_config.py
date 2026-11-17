@@ -176,8 +176,8 @@ class RunnerTest(unittest.TestCase):
 
     def test_fixed_release_has_explicit_timeout_size_defaults_and_all_shards(self):
         policy = UpstreamPolicy(Path(__file__).resolve().parents[2] / 'third_party/gvisor')
-        self.assertEqual(len(policy.binaries), 256)
-        self.assertEqual(len(policy.targets), 251)
+        self.assertEqual(len(policy.binaries), 259)
+        self.assertEqual(len(policy.targets), 254)
         self.assertTrue(set(policy.targets).issubset(policy.binaries))
         self.assertEqual(policy.targets['mmap_eternal_test']['timeout_seconds'], 3600)
         self.assertTrue(policy.targets['mmap_eternal_test']['timeout_explicit'])
