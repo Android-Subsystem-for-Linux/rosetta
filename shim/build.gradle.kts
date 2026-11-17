@@ -15,6 +15,13 @@ plugins {
 val cargoBin = rootProject.extra["cargoBin"] as String
 val goBin = rootProject.extra["goBin"] as String
 
+// Corrosion 在 CMake 配置时把 rustc 解析成具体工具链并写进缓存，AGP 只在参数变化时重新配置。
+// 由 rust-toolchain.toml 选出的工具链目录作为参数传入，换工具链时 libshim 随之重新配置。
+val rustToolchain = providers.exec {
+    commandLine(File(cargoBin).resolveSibling("rustc").absolutePath, "--print", "sysroot")
+    workingDir(rootDir)
+}.standardOutput.asText.get().trim()
+
 android {
     lint {
         abortOnError = true
@@ -41,8 +48,14 @@ android {
         externalNativeBuild {
             cmake {
                 targets += "shim_jni"
-                // Corrosion 的 CARGO_EXECUTABLE 是 CMake cache 变量，传入后不再靠 PATH 查找。
-                arguments += listOf("-DCARGO_EXECUTABLE=$cargoBin", "-DGO_EXECUTABLE=$goBin")
+                // 工具都以绝对路径传入 CMake，配置结果不依赖 IDE 或 daemon 的 PATH。
+                arguments +=
+                    listOf(
+                        "-DRust_COMPILER=$rustToolchain/bin/rustc",
+                        "-DRust_CARGO=$rustToolchain/bin/cargo",
+                        "-DCARGO_EXECUTABLE=$cargoBin",
+                        "-DGO_EXECUTABLE=$goBin",
+                    )
             }
         }
     }
