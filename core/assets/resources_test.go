@@ -12,12 +12,12 @@ import (
 
 func TestResourceStreamsAndOwnership(t *testing.T) {
 	resources := New()
-	first, err := resources.Open("schema/filesystem.sql")
+	first, err := resources.Open("xta64/SHA256SUMS")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = first.Close() }()
-	second, err := resources.Open("schema/filesystem.sql")
+	second, err := resources.Open("xta64/SHA256SUMS")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,12 +29,12 @@ func TestResourceStreamsAndOwnership(t *testing.T) {
 	if n, err := first.Read(nil); n != 0 || err != nil {
 		t.Fatalf("empty read: %d %v", n, err)
 	}
-	all, err := resources.ReadFile("schema/filesystem.sql")
+	all, err := resources.ReadFile("xta64/SHA256SUMS")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) == 0 || !bytes.Contains(all, []byte("file_ownership")) {
-		t.Fatal("filesystem schema resource missing")
+	if len(all) == 0 || !bytes.Contains(all, []byte("lib/libc.so.6")) {
+		t.Fatal("xta64 manifest resource missing")
 	}
 	original := all[0]
 	if _, err := second.Seek(0, io.SeekCurrent); err != nil {
@@ -45,7 +45,7 @@ func TestResourceStreamsAndOwnership(t *testing.T) {
 		t.Fatal("Open handles share a read position")
 	}
 	all[0] = 0
-	again, err := resources.ReadFile("schema/filesystem.sql")
+	again, err := resources.ReadFile("xta64/SHA256SUMS")
 	if err != nil || again[0] != original {
 		t.Fatal("ReadFile mutated the stored resource")
 	}
