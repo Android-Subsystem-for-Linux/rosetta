@@ -93,9 +93,10 @@ class SentryChildBindings(private val context: Context, parentScope: CoroutineSc
     suspend fun close() {
         val bindings = mutex.withLock {
             closed = true
-            executors.values.map { it.connection }.also { executors.clear() }
+            executors.values.map { it.connection }
         }
-        bindings.forEach { it.close() }
+        bindings.forEach { it.stop() }
+        bindings.forEach { it.awaitDeath() }
         scope.coroutineContext.job.cancelAndJoin()
     }
 }

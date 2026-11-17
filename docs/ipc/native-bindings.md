@@ -87,4 +87,6 @@ App 和 Android 测试通过 `OciSpec` 与 kotlinx.serialization 构造各自使
 
 不把第三方 gVisor 的 OCI、日志或内部实现 JSON 纳入批量替换；不因检索到 serde_json 依赖而修改 Rust。
 
+Android Sentry 的 gVisor 日志通过 Cgo 直接调用 liblog 的 `__android_log_write`，Debug、Info、Warning 分别保留为 D、I、W，标签为 `Sentry`。该日志入口在 API 26 可用，不需要 Kotlin 回调或额外日志库。Go panic 仍走 gomobile 的 stderr 错误通道。
+
 rootfs 是调用方事先准备的[执行输入](../runtime/rootfs.md)。decorfs 只接受通用 OCI 挂载输入；绑定层不安装程序、不读取 App 示例资源，也不提供 rootfs 内容准备接口。

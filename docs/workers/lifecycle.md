@@ -60,6 +60,8 @@ flowchart TB
 
 停止先关闭新申请，管理端持有原 IWorker 引用发起自终止并保留重要绑定。executor 的 Sentry 绑定保持到原 Binder 死亡，用于[最终退役的共享页回收确认](executor-pool.md#最终退役)。IWorker.stop 是异步请求；在原 Binder 确认死亡前释放全部重要绑定，可能让 Android 将仍在清理的 Worker 冻结。死亡处理先立即解绑，再执行记录退役与组件释放，避免 AUTO_CREATE 留存并重建进程；Sentry 自身保活在角色关闭时释放。关闭和解绑幂等，先到的死亡与迟到连接统一归入原操作。
 
+Sentry 关闭子绑定集合时，先封闭新绑定并请求全部原 executor 自终止，等待各自原 Binder 死亡后才结束观察作用域；集合项由死亡回调移除，关闭过程不提前清空。Go 同时等待最终退役时仍能取得原死亡观察。
+
 stopSelf、解绑、空闲或超时不能当作死亡；尚未取得 Binder 的绑定失败也需取消创建、处理晚到连接，未确认终结保留组件占用。不能根据 executor 自报 PID 杀其他进程。[ServiceConnection 语义](https://developer.android.com/reference/android/content/ServiceConnection)
 
 恢复时不带 AUTO_CREATE。没有原 Binder 时，仅在公开 AMS 信息同时确认原 Service 与对应组件进程均不存在后退役；查询不确定或进程仍在时保留原占用。连接失效结果先于死亡回调发布，回收依赖实例时可读取该结果，避免相互等待。

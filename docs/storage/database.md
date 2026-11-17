@@ -59,7 +59,7 @@ FD、Binder、地址窗口和 native 指针不进入快照；Parcelable 只用�
 
 ## cache.db 的所有权
 
-每个 executor 在第一次缓存回调时打开自己的 Room 实例。所有实例使用同一 `cache.db`，由 SQLite 写事务串行化完整包发布、淘汰和用量更新。Rust 缓存线程负责分批从 Room 取包、校验、维护进程内索引，并把待保存的 BLOB 交给 Room。执行线程只查询有界内存索引，存储失败时按需编译。
+每个 executor 在第一次缓存回调时打开自己的 Room 实例。Room 通过系统 SQLiteOpenHelper 在打开数据库前启用 WAL，避免并发连接先切回默认日志模式。所有实例使用同一 `cache.db`，由 SQLite 写事务串行化完整包发布、淘汰和用量更新。Rust 缓存线程负责分批从 Room 取包、校验、维护进程内索引，并把待保存的 BLOB 交给 Room。执行线程只查询有界内存索引，存储失败时按需编译。
 
 缓存按编译条件和来源内容复用，不按容器分区。预算、完整包发布、重定位及动态代码的规则见[取码与缓存](../shim/cache.md)。
 
@@ -68,7 +68,7 @@ FD、Binder、地址窗口和 native 指针不进入快照；Parcelable 只用�
 | 运行时 | 引擎 | 打开的库 |
 |---|---|---|
 | Supervisor | Room / AndroidSQLiteDriver，使用系统 SQLite | supervisor.db |
-| executor | Room / AndroidSQLiteDriver，使用系统 SQLite | cache.db |
+| executor | Room / 系统 SQLiteOpenHelper，打开前配置 WAL | cache.db |
 
 各库使用 WAL（先写日志）和 NORMAL 同步策略。它们没有跨数据库事务；文件恢复的进程崩溃与掉电边界见[同步与范围](filesystem/recovery.md#同步与范围)。管理库的 busy timeout 为 5 秒，即等待数据库写锁的上限。
 

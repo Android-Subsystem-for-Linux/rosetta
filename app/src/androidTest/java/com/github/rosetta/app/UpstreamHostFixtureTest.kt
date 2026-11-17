@@ -228,18 +228,35 @@ class UpstreamHostFixtureTest {
                     }
                 } else {
                     bound(File(root, "$name/nonlistening"), kind)
-                    val socket = bound(File(root, "$name/echo"), kind)
-                    val server = LocalServerSocket(Os.dup(socket.fileDescriptor))
-                    own(
-                        Closeable {
-                            runCatching {
-                                Os.shutdown(server.fileDescriptor, OsConstants.SHUT_RDWR)
-                            }
-                            server.close()
-                        },
-                    )
-                    helper {
-                        while (!closing.get()) echo(own(server.accept()))
+                    val entries = if (name ==
+                        "stream"
+                    ) {
+                        listOf("echo", "echo-group")
+                    } else {
+                        listOf("echo")
+                    }
+                    for (entry in entries) {
+                        val path = File(root, "$name/$entry")
+                        val socket = bound(path, kind)
+                        if (entry == "echo-group") {
+                            Os.chmod(
+                                path.absolutePath,
+                                OsConstants.S_IRUSR or OsConstants.S_IWUSR or
+                                    OsConstants.S_IRGRP or OsConstants.S_IWGRP,
+                            )
+                        }
+                        val server = LocalServerSocket(Os.dup(socket.fileDescriptor))
+                        own(
+                            Closeable {
+                                runCatching {
+                                    Os.shutdown(server.fileDescriptor, OsConstants.SHUT_RDWR)
+                                }
+                                server.close()
+                            },
+                        )
+                        helper {
+                            while (!closing.get()) echo(own(server.accept()))
+                        }
                     }
                 }
             }
@@ -294,6 +311,7 @@ class UpstreamHostFixtureTest {
             } else {
                 listOf(OciSpec.Mount("/tmp/sockets", "bind", root.absolutePath)) + listOf(
                     "stream/echo",
+                    "stream/echo-group",
                     "stream/nonlistening",
                     "seqpacket/echo",
                     "seqpacket/nonlistening",

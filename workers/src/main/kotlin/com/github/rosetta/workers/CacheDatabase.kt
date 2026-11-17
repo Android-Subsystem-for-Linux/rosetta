@@ -13,7 +13,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.SQLiteConnection
-import androidx.sqlite.driver.AndroidSQLiteDriver
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.driver.SupportSQLiteConnection
 import androidx.sqlite.execSQL
 import com.github.rosetta.shim.CachedArtifact
 
@@ -105,12 +106,13 @@ internal abstract class CacheDatabase : RoomDatabase() {
             context.applicationContext,
             CacheDatabase::class.java,
             NAME,
-        )
-            .setDriver(AndroidSQLiteDriver())
-            .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-            .addCallback(object : Callback() {
-                override fun onOpen(connection: SQLiteConnection) = configureWriter(connection)
-            }).build()
+        ).setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
+            .addCallback(
+                object : Callback() {
+                    override fun onOpen(db: SupportSQLiteDatabase) =
+                        configureWriter(SupportSQLiteConnection(db))
+                },
+            ).build()
 
         private fun configureWriter(connection: SQLiteConnection) {
             // AndroidSQLiteDriver routes through a pool. Pin the primary for connection pragmas.
