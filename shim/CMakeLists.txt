@@ -14,6 +14,7 @@ corrosion_import_crate(
   CRATES shim
   CRATE_TYPES cdylib
   LOCKED)
+corrosion_set_env_vars(shim "GO=${GO_EXECUTABLE}")
 
 # 同一 Rust 产物同时进入 jniLibs 并生成 UniFFI Kotlin 绑定。
 set(SHIM_JNI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/generated/jni/${CMAKE_BUILD_TYPE}")
@@ -25,9 +26,7 @@ add_custom_target(shim_jni
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different
           "$<TARGET_FILE:shim-shared>"
           "${SHIM_JNI_DIR}/${CMAKE_ANDROID_ARCH_ABI}/libshim.so"
-  COMMAND "${CMAKE_COMMAND}" -E env
-          "CARGO_TARGET_DIR=${CMAKE_CURRENT_BINARY_DIR}/cargo-host"
-          cargo run --quiet --locked
+  COMMAND "${CARGO_EXECUTABLE}" run --quiet --locked
           --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/tools/uniffi-bindgen/Cargo.toml" --
           "$<TARGET_FILE:shim-shared>"
           "${CMAKE_CURRENT_SOURCE_DIR}/uniffi.toml"

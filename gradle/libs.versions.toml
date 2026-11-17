@@ -29,6 +29,8 @@ core = "1.19.1"
 coreSplashscreen = "1.2.0"
 androidxAnnotation = "1.9.1"
 protobufPlugin = "0.10.0"
+commonsCompress = "1.28.0"
+xz = "1.12"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "core" }
@@ -68,6 +70,8 @@ androidx-annotation = { group = "androidx.annotation", name = "annotation", vers
 jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
 detekt-test-utils = { group = "dev.detekt", name = "detekt-test-utils", version.ref = "detekt" }
 androidx-core = { group = "androidx.core", name = "core", version.ref = "core" }
+commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
+xz = { group = "org.tukaani", name = "xz", version.ref = "xz" }
 
 [plugins]
 detekt = { id = "dev.detekt", version.ref = "detekt" }

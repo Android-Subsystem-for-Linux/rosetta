@@ -1,6 +1,19 @@
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
 import java.util.zip.ZipFile
 import javax.inject.Inject
+import org.apache.commons.compress.archivers.ar.ArArchiveInputStream
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.gradle.process.ExecOperations
+import org.tukaani.xz.XZInputStream
+
+buildscript {
+    repositories { mavenCentral() }
+    dependencies {
+        classpath(libs.commons.compress)
+        classpath(libs.xz)
+    }
+}
 
 plugins {
     alias(libs.plugins.android.library)
@@ -36,43 +49,221 @@ android {
     }
 }
 
-val goToolsDirectory = layout.buildDirectory.dir("go-tools")
-val protoTemplate = rootProject.layout.projectDirectory.file("buf.gen.yaml")
-// 根项目已解析 go 的位置与工具目录，这里只补上构建产物 go-tools。
+val repository = rootProject.layout.projectDirectory
 val goBin = rootProject.extra["goBin"] as String
+val cargoBin = rootProject.extra["cargoBin"] as String
+val goToolsDirectory = layout.buildDirectory.dir("go-tools")
 val goPath = goToolsDirectory.get().asFile.absolutePath + File.pathSeparator +
     (rootProject.extra["toolPath"] as String)
-// gomobile/gobind 必须与 core 依赖的 x/mobile 同版本；Protobuf 生成器在独立的
-// tools/protogen 模块中固定版本，不进入产品模块的依赖图。
+val androidClang = androidComponents.sdkComponents.ndkDirectory.map { ndk ->
+    ndk.asFileTree.matching {
+        include("toolchains/llvm/prebuilt/*/bin/aarch64-linux-android26-clang")
+    }
+        .singleFile
+}
+
+// gomobile/gobind 必须与 core 依赖的 x/mobile 同版本；其余工具在独立的 tools/ 模块中固定版本，
+// 不进入产品模块的依赖图。
 val buildGoTools = tasks.register<BuildGoTools>("buildGoTools") {
     group = "build"
-    description = "Build the pinned gomobile and Protobuf generator tools."
-    productModule.set(layout.projectDirectory)
-    generatorModule.set(rootProject.layout.projectDirectory.dir("tools/protogen"))
+    description = "Build the pinned gomobile, Protobuf generator and golangci-lint tools."
+    modules.put(
+        layout.projectDirectory.asFile.absolutePath,
+        "golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind",
+    )
+    modules.put(
+        repository.dir("tools/protogen").asFile.absolutePath,
+        "github.com/bufbuild/buf/cmd/buf google.golang.org/protobuf/cmd/protoc-gen-go " +
+            "google.golang.org/grpc/cmd/protoc-gen-go-grpc",
+    )
+    modules.put(
+        repository.dir("tools/golangci").asFile.absolutePath,
+        "github.com/golangci/golangci-lint/v2/cmd/golangci-lint",
+    )
     outputDirectory.set(goToolsDirectory)
     goCommand.set(goBin)
     searchPath.set(goPath)
 }
+
 val generateGoProto = tasks.register<Exec>("generateGoProto") {
     group = "build"
-    description = "Generate the shared Go protobuf and gRPC sources."
+    description = "Generate the Go protobuf and gRPC sources under core/api."
     dependsOn(buildGoTools)
-    workingDir(rootProject.layout.projectDirectory)
-    doFirst {
-        environment("PATH", goPath)
-        commandLine(
-            goToolsDirectory.get().file("buf").asFile,
-            "generate",
-            "proto",
-            "--template",
-            protoTemplate.asFile,
+    inputs.dir(repository.dir("proto/src/main/proto"))
+    inputs.file("buf.gen.yaml")
+    outputs.dir("api")
+    workingDir(layout.projectDirectory)
+    environment("PATH", goPath)
+    executable(goToolsDirectory.get().file("buf").asFile)
+    args("generate", "--template", "buf.gen.yaml")
+}
+
+val generateExecutionConstants = tasks.register<Exec>("generateExecutionConstants") {
+    group = "build"
+    description = "Generate the /dev/shim Go constants from shim/abi/execution.rs."
+    val output = file("pkg/sentry/extensions/shim/abi_generated.go")
+    inputs.file(repository.file("shim/abi/execution.rs"))
+    inputs.dir(repository.dir("shim/tools/xta64-bindings/src"))
+    outputs.file(output)
+    environment("PATH", rootProject.extra["toolPath"] as String)
+    commandLine(
+        cargoBin, "run", "--quiet", "--locked",
+        "--manifest-path", repository.file("shim/tools/xta64-bindings/Cargo.toml").asFile,
+        "--", "go", output,
+    )
+}
+
+// checkpoint/restore 可达的树外 Sentry 包；systrap 副本沿用上游 go 分支的生成文件。
+val statefulPackages = listOf(
+    "core/pkg/sentry/boot",
+    "core/pkg/sentry/extensions/binfmt",
+    "core/pkg/sentry/extensions/ntsync",
+    "core/pkg/sentry/extensions/shim",
+    "core/pkg/sentry/fsimpl/decorfs",
+)
+val generateStateify = tasks.register<Exec>("generateStateify") {
+    group = "build"
+    description = "Generate save/restore code for the out-of-tree Sentry packages."
+    for (path in statefulPackages) {
+        inputs.files(
+            repository.dir(path).asFileTree.matching {
+                include("*.go")
+                exclude("*_autogen*.go", "*_generated.go")
+            },
         )
+        outputs.files(repository.dir(path).asFileTree.matching { include("*_state_autogen.go") })
+    }
+    inputs.files(repository.dir("tools/stateify").asFileTree)
+    environment("PATH", goPath)
+    commandLine(
+        listOf(goBin, "run", "-C", repository.dir("tools/stateify").asFile.absolutePath, ".") +
+            statefulPackages,
+    )
+}
+
+// Box64 compatibility layer built from the submodule plus the Debian arm64 glibc closure it
+// loads with. The APK reads it through the assets API, standalone programs embed the same tree.
+val xta64Runtime = configurations.register("xta64Runtime") {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+dependencies {
+    xta64Runtime("debian:glibc:2.44-2") {
+        artifact {
+            name = "libc6"
+            extension = "deb"
+        }
+    }
+    xta64Runtime("debian:gcc-16:16.2.0-3") {
+        artifact {
+            name = "libgcc-s1"
+            extension = "deb"
+        }
+        artifact {
+            name = "gcc-16-base"
+            extension = "deb"
+        }
     }
 }
-val ndkDirectory = androidComponents.sdkComponents.ndkDirectory
+val xta64PackageSha256 = mapOf(
+    "libc6-2.44-2.deb" to "e00a9157ce5b3dce34f1b907d013245b55849c3d0918db7ec6002d4f06fb4bba",
+    "libgcc-s1-16.2.0-3.deb" to "0b64848c56954c919709a045dc77972d5787922e3585795bfe2fcb1009647bad",
+    "gcc-16-base-16.2.0-3.deb" to
+        "c9c21cce3ac88d1e8bcf1b990c9589cb6ed7cf4cfb84d6eb7efd35a79896251a",
+)
+val glibcLibraries = listOf(
+    "ld-linux-aarch64.so.1", "libc.so.6", "libdl.so.2", "libm.so.6", "libmvec.so.1",
+    "libnss_dns.so.2", "libnss_files.so.2", "libpthread.so.0", "libresolv.so.2",
+    "librt.so.1", "libutil.so.1",
+)
+val xta64PackageMembers = buildMap {
+    val multiarch = "usr/lib/aarch64-linux-gnu"
+    for (library in glibcLibraries) put("libc6-2.44-2.deb!$multiarch/$library", "lib/$library")
+    put("libc6-2.44-2.deb!usr/share/doc/libc6/copyright", "licenses/libc6")
+    put("libgcc-s1-16.2.0-3.deb!$multiarch/libgcc_s.so.1", "lib/libgcc_s.so.1")
+    put("gcc-16-base-16.2.0-3.deb!usr/share/doc/gcc-16-base/copyright", "licenses/libgcc")
+}
+val buildXta64Payload = tasks.register<Xta64Payload>("buildXta64Payload") {
+    group = "build"
+    description =
+        "Build the xta64 loader and assemble its runtime libraries under core/assets/files."
+    packages.from(xta64Runtime)
+    sha256.putAll(xta64PackageSha256)
+    members.putAll(xta64PackageMembers)
+    box64.set(repository.dir("third_party/box64"))
+    loaderSources.from(
+        repository.dir("third_party/box64").asFileTree.matching { exclude(".git") },
+        repository.dir("xta64").asFileTree.matching { exclude("build/**") },
+        repository.dir("shim/abi").asFileTree,
+        repository.files("Cargo.toml", "Cargo.lock", ".cargo/config.toml", "rust-toolchain.toml"),
+    )
+    cargoCommand.set(cargoBin)
+    workspace.set(repository)
+    searchPath.set(rootProject.extra["toolPath"] as String)
+    outputDirectory.set(layout.projectDirectory.dir("assets/files"))
+}
+
+val generateGoSources = tasks.register("generateGoSources") {
+    group = "build"
+    description = "Generate every Go source and embedded resource that core compiles against."
+    dependsOn(generateGoProto, generateExecutionConstants, generateStateify, buildXta64Payload)
+}
+generateStateify.configure { mustRunAfter(generateGoProto, generateExecutionConstants) }
+
+val goSources = fileTree(layout.projectDirectory) {
+    include("**/*.go")
+    exclude("build/**", "api/**", "**/*_autogen*.go", "**/*_generated.go")
+}
+tasks.register<Exec>("goFormat") {
+    group = "formatting"
+    description = "Format handwritten Go sources."
+    executable(File(File(goBin).parentFile, "gofmt"))
+    argumentProviders.add { listOf("-w") + goSources.files.map { it.absolutePath }.sorted() }
+}
+
+val goLint = tasks.register<GoLint>("goLint") {
+    group = "verification"
+    description = "Check Go formatting and run golangci-lint for Android arm64 and the host CLI."
+    dependsOn(buildGoTools, generateGoSources)
+    sources.from(goSources)
+    golangci.set(goToolsDirectory.map { it.file("golangci-lint") })
+    config.set(repository.file(".golangci.yml"))
+    goCommand.set(goBin)
+    searchPath.set(goPath)
+    compiler.set(androidClang.map { it.absolutePath })
+    moduleDirectory.set(layout.projectDirectory)
+}
+
+val goTest = tasks.register<Exec>("goTest") {
+    group = "verification"
+    description = "Run the host tests of the runsc CLI."
+    dependsOn(generateGoProto)
+    workingDir(layout.projectDirectory)
+    environment("PATH", goPath)
+    environment("CGO_ENABLED", "0")
+    commandLine(goBin, "test", "./cmd/runsc")
+}
+
+tasks.register<Exec>("buildRunsc") {
+    group = "build"
+    description = "Build the runsc CLI for the development host."
+    dependsOn(generateGoProto)
+    val output = layout.buildDirectory.file("bin/runsc")
+    outputs.file(output)
+    outputs.upToDateWhen { false }
+    workingDir(layout.projectDirectory)
+    environment("PATH", goPath)
+    environment("CGO_ENABLED", "0")
+    environment("GOFLAGS", "-buildvcs=false")
+    commandLine(goBin, "build", "-o", output.get().asFile, "./cmd/runsc")
+}
+
+tasks.named("check") { dependsOn(goLint, goTest) }
+tasks.named("preBuild") { dependsOn(buildXta64Payload) }
 
 androidComponents {
     onVariants { variant ->
+        // go:embed 只能读取包目录内的文件，所以载荷固定生成在 core/assets/files，APK 打包同一目录。
         variant.sources.assets?.addStaticSourceDirectory("assets/files")
         val name = variant.name
         val cap = name.replaceFirstChar { it.uppercase() }
@@ -83,7 +274,7 @@ androidComponents {
         val bind = tasks.register<GomobileBind>("bind${cap}Gomobile") {
             group = "build"
             description = "Build the $name Go AAR and Java sources."
-            dependsOn(generateGoProto)
+            dependsOn(buildGoTools, generateGoProto, generateExecutionConstants, generateStateify)
             // Let Go check package dependencies and reuse its build cache.
             outputs.upToDateWhen { false }
             aarFile.set(layout.buildDirectory.file("gomobile/$name/core.aar"))
@@ -92,21 +283,21 @@ androidComponents {
             environment("CGO_ENABLED", "1")
             environment("CGO_LDFLAGS", "-llog -lm -ldl")
             environment("GOFLAGS", "-buildvcs=false")
-            doFirst {
-                aarFile.get().asFile.parentFile.mkdirs()
-                environment("ANDROID_NDK_HOME", ndkDirectory.get().asFile)
-                environment("PATH", goPath)
-                commandLine(
-                    goToolsDirectory.get().file("gomobile").asFile,
-                    "bind",
-                    "-target", "android/arm64", "-androidapi", "26",
-                    "-tags", "rosetta_mobile_assets",
-                    "-javapkg", "com.github.rosetta.gobind",
-                    "-ldflags", linkerFlags,
-                    "-o", aarFile.get().asFile,
-                    "./bind", "./pkg/hosted/proxy", "./pkg/roles/sentry",
-                )
-            }
+            environment(
+                "ANDROID_NDK_HOME",
+                androidComponents.sdkComponents.ndkDirectory.get().asFile,
+            )
+            environment("PATH", goPath)
+            commandLine(
+                goToolsDirectory.get().file("gomobile").asFile,
+                "bind",
+                "-target", "android/arm64", "-androidapi", "26",
+                "-tags", "rosetta_mobile_assets",
+                "-javapkg", "com.github.rosetta.gobind",
+                "-ldflags", linkerFlags,
+                "-o", aarFile.get().asFile,
+                "./bind", "./pkg/hosted/proxy", "./pkg/roles/sentry",
+            )
         }
         val sources = tasks.register("explode${cap}GobindSources", ExplodeGobindSources::class) {
             description = "Extract the $name gomobile Java sources."
@@ -137,9 +328,8 @@ androidComponents {
 }
 
 abstract class BuildGoTools : DefaultTask() {
-    @get:Internal abstract val productModule: DirectoryProperty
-
-    @get:Internal abstract val generatorModule: DirectoryProperty
+    /** Module directory to the space-separated packages built from it. */
+    @get:Input abstract val modules: MapProperty<String, String>
 
     @get:Internal abstract val goCommand: Property<String>
 
@@ -157,27 +347,154 @@ abstract class BuildGoTools : DefaultTask() {
     @TaskAction
     fun build() {
         val output = outputDirectory.get().asFile.absolutePath + File.separator
-        val go = goCommand.get()
-        val tools = mapOf(
-            productModule.get() to listOf(
-                "golang.org/x/mobile/cmd/gomobile",
-                "golang.org/x/mobile/cmd/gobind",
-            ),
-            generatorModule.get() to listOf(
-                "github.com/bufbuild/buf/cmd/buf",
-                "google.golang.org/protobuf/cmd/protoc-gen-go",
-                "google.golang.org/grpc/cmd/protoc-gen-go-grpc",
-            ),
-        )
-        for ((module, packages) in tools) {
+        for ((module, packages) in modules.get()) {
             execOperations.exec {
-                workingDir(module.asFile)
+                workingDir(module)
                 environment("GOFLAGS", "-buildvcs=false")
                 environment("PATH", searchPath.get())
-                commandLine(listOf(go, "build", "-o", output) + packages)
+                commandLine(listOf(goCommand.get(), "build", "-o", output) + packages.split(" "))
             }
         }
     }
+}
+
+abstract class GoLint : DefaultTask() {
+    @get:InputFiles abstract val sources: ConfigurableFileCollection
+
+    @get:InputFile abstract val golangci: RegularFileProperty
+
+    @get:InputFile abstract val config: RegularFileProperty
+
+    @get:Internal abstract val goCommand: Property<String>
+
+    @get:Internal abstract val searchPath: Property<String>
+
+    @get:Internal abstract val compiler: Property<String>
+
+    @get:Internal abstract val moduleDirectory: DirectoryProperty
+
+    @get:Inject abstract val execOperations: ExecOperations
+
+    init {
+        outputs.upToDateWhen { false }
+    }
+
+    @TaskAction
+    fun lint() {
+        val gofmt = File(File(goCommand.get()).parentFile, "gofmt").absolutePath
+        val unformatted = ByteArrayOutputStream()
+        execOperations.exec {
+            commandLine(listOf(gofmt, "-l") + sources.files.map { it.absolutePath }.sorted())
+            standardOutput = unformatted
+        }
+        if (unformatted.size() > 0) throw GradleException("gofmt 未格式化:\n$unformatted")
+        val run =
+            listOf(
+                golangci.get().asFile.absolutePath,
+                "run",
+                "--config",
+                config.get().asFile.absolutePath,
+            )
+        val android = mapOf(
+            "GOOS" to "android",
+            "GOARCH" to "arm64",
+            "CGO_ENABLED" to "1",
+            "CC" to compiler.get(),
+        )
+        lint(android, run + "./...")
+        lint(android, run + listOf("--build-tags", "rosetta_mobile_assets", "./..."))
+        // runsc 运行在开发主机上，按主机环境另查一遍。
+        lint(mapOf("CGO_ENABLED" to "0"), run + "./cmd/runsc")
+    }
+
+    private fun lint(target: Map<String, String>, command: List<String>) {
+        execOperations.exec {
+            workingDir(moduleDirectory)
+            environment("PATH", searchPath.get())
+            environment("GOFLAGS", "-buildvcs=false")
+            environment(target)
+            commandLine(command)
+        }
+    }
+}
+
+abstract class Xta64Payload : DefaultTask() {
+    @get:InputFiles abstract val packages: ConfigurableFileCollection
+
+    /** Package file name to its pinned SHA-256. */
+    @get:Input abstract val sha256: MapProperty<String, String>
+
+    /** `<package file>!<path in data.tar>` to the path under xta64/. */
+    @get:Input abstract val members: MapProperty<String, String>
+
+    @get:InputFiles abstract val loaderSources: ConfigurableFileCollection
+
+    @get:Internal abstract val box64: DirectoryProperty
+
+    @get:Internal abstract val workspace: DirectoryProperty
+
+    @get:Internal abstract val cargoCommand: Property<String>
+
+    @get:Internal abstract val searchPath: Property<String>
+
+    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+
+    @get:Inject abstract val execOperations: ExecOperations
+
+    @TaskAction
+    fun assemble() {
+        val root = outputDirectory.get().asFile
+        root.deleteRecursively()
+        val payload = File(root, "xta64")
+        execOperations.exec {
+            environment("PATH", searchPath.get())
+            commandLine(
+                cargoCommand.get(), "run", "--quiet", "--locked",
+                "--manifest-path",
+                workspace.get().file(
+                    "xta64/tools/xta64-build/Cargo.toml",
+                ).asFile,
+                "--", "loader", payload, "--strip",
+            )
+        }
+        for (deb in packages.files) extract(deb, payload)
+        box64.get().file("system/box64.box64rc").asFile.copyTo(File(payload, "lib/box64rc"))
+        box64.get().file("LICENSE").asFile.copyTo(File(payload, "licenses/box64"))
+        // The assets API cannot list directories; the runtime reads this manifest instead.
+        val manifest = payload.walkTopDown().filter { it.isFile }
+            .map { it.relativeTo(payload).invariantSeparatorsPath }.sorted()
+            .joinToString("") { "${digest(File(payload, it))}  $it\n" }
+        File(payload, "SHA256SUMS").writeText(manifest)
+    }
+
+    private fun extract(deb: File, payload: File) {
+        val expected =
+            sha256.get()[deb.name] ?: throw GradleException("未固定 SHA-256 的包: ${deb.name}")
+        if (digest(deb) != expected) throw GradleException("${deb.name} 的 SHA-256 不是 $expected")
+        val wanted = members.get().filterKeys { it.startsWith("${deb.name}!") }
+            .mapKeys { it.key.substringAfter('!') }.toMutableMap()
+        ArArchiveInputStream(deb.inputStream().buffered()).use { ar ->
+            while (true) {
+                val entry = ar.nextEntry ?: break
+                if (entry.name != "data.tar.xz") continue
+                val tar = TarArchiveInputStream(XZInputStream(ar))
+                while (true) {
+                    val file = tar.nextEntry ?: break
+                    val target = wanted.remove(file.name.removePrefix("./")) ?: continue
+                    if (!file.isFile) throw GradleException("${deb.name}: ${file.name} 不是普通文件")
+                    File(payload, target).apply {
+                        parentFile.mkdirs()
+                    }.outputStream().use { tar.copyTo(it) }
+                }
+            }
+        }
+        if (wanted.isNotEmpty()) throw GradleException("${deb.name} 缺少 ${wanted.keys}")
+    }
+
+    private fun digest(file: File): String =
+        MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") {
+            "%02x".format(it)
+        }
 }
 
 abstract class GomobileBind : Exec() {

@@ -36,7 +36,7 @@ func TestRuntimeResourceMounts(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				names := []string{"REVISION", "SHA256SUMS"}
+				names := []string{"SHA256SUMS"}
 				for _, line := range strings.Split(string(manifest), "\n") {
 					if fields := strings.Fields(line); len(fields) == 2 {
 						names = append(names, fields[1])

@@ -1,27 +1,21 @@
 .DS_Store
 .idea/
 .gradle/
-.gradle-user/
-.tools/
-.cargo-home/
-.gopath/
-.gomodcache/
-.gocache/
-.bazel-cache/
 .kotlin/
-.cache/
-.externalNativeBuild/
+.tools/
 .cxx/
+.externalNativeBuild/
 *.iml
 **/build/
 **/target/
 local.properties
 captures/
-
-# uniffi 生成的 Kotlin 绑定(构建期产物;该模块 Kotlin 面全部生成,无手写)
 gradle/gradle-daemon-jvm.properties
 
-# ABI 的中间模型和生成来源报告只放在 tests/build/reports，不作为源码提交。
-/shim/abi/hosted_arm64.json
-/shim/abi/hosted_arm64.sources.json
-/shim/abi/hosted_arm64_sources.rs
+# 构建生成的 Go 源码与资源（:core:generateGoSources），不随源码提交。
+/core/api/
+/core/assets/files/
+/core/pkg/sentry/extensions/shim/abi_generated.go
+/core/pkg/sentry/boot/*_state_autogen.go
+/core/pkg/sentry/extensions/*/*_state_autogen.go
+/core/pkg/sentry/fsimpl/decorfs/*_state_autogen.go

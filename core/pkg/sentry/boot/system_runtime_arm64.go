@@ -39,7 +39,7 @@ func (r *Runtime) installSystemRuntime(namespace *vfs.MountNamespace) error {
 	defer mount.DecRef(ctx)
 	root := vfs.MakeVirtualDentry(mount, mount.Root())
 	loader := xta64.New(r.resources)
-	for _, name := range []string{"loader", "REVISION", "SHA256SUMS"} {
+	for _, name := range []string{"loader", "SHA256SUMS"} {
 		mode := uint16(0o444)
 		if name == "loader" {
 			mode = 0o555

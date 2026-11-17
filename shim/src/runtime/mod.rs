@@ -30,7 +30,7 @@ pub mod syscall;
 // 只读生成的共享布局含尚未接入的 sysmsg/queue 常量，不手写第二份字段。
 #[allow(dead_code)]
 pub(crate) mod abi {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/abi/hosted_arm64.rs"));
+    include!(concat!(env!("OUT_DIR"), "/hosted_arm64.rs"));
 }
 pub use arena::Arena;
 pub(super) use cache::Cache;

@@ -10,8 +10,10 @@ plugins {
     alias(libs.plugins.android.library)
 }
 
-// cargo 由根项目解析：local.properties 的 cargo.bin 优先，缺失时按构建 PATH、登录 shell 发现。
+// cargo 与 go 由根项目解析：local.properties 优先，缺失时按构建 PATH、登录 shell 发现。
+// build.rs 用 go 从 core 的 systrap 副本生成共享内存布局。
 val cargoBin = rootProject.extra["cargoBin"] as String
+val goBin = rootProject.extra["goBin"] as String
 
 android {
     lint {
@@ -30,6 +32,7 @@ android {
     }
     namespace = "com.github.rosetta.shim"
     compileSdk = providers.gradleProperty("androidCompileSdk").get().toInt()
+    ndkVersion = providers.gradleProperty("ndkVersion").get()
 
     defaultConfig {
         minSdk = providers.gradleProperty("androidMinSdk").get().toInt()
@@ -39,7 +42,7 @@ android {
             cmake {
                 targets += "shim_jni"
                 // Corrosion 的 CARGO_EXECUTABLE 是 CMake cache 变量，传入后不再靠 PATH 查找。
-                arguments += "-DCARGO_EXECUTABLE=$cargoBin"
+                arguments += listOf("-DCARGO_EXECUTABLE=$cargoBin", "-DGO_EXECUTABLE=$goBin")
             }
         }
     }
@@ -97,31 +100,9 @@ dependencies {
 
 val cargoTest = tasks.register<Exec>("cargoTest") {
     group = "verification"
-    description = "Test the new shim compiler on the host."
+    description = "Test the shim compiler on the host."
+    environment("GO", goBin)
     commandLine(cargoBin, "test", "--locked", "--manifest-path", "Cargo.toml")
 }
 
-val checkExecutionAbi = tasks.register<Exec>("checkExecutionAbi") {
-    group = "verification"
-    description = "Compare the generated /dev/shim Go constants with shim/abi/execution.rs."
-    commandLine(
-        cargoBin,
-        "run",
-        "--locked",
-        "--manifest-path",
-        "tools/xta64-bindings/Cargo.toml",
-        "--",
-        "go",
-        rootProject.file("core/pkg/sentry/extensions/shim/abi_generated.go").absolutePath,
-        "--check",
-    )
-}
-
-val checkHostedAbi = tasks.register<Exec>("checkHostedAbi") {
-    group = "verification"
-    description = "Compare the generated hosted ABI with the current Go declarations."
-    commandLine("python3", "tools/abi/generate.py", "--check")
-    mustRunAfter(":core:generateGoProto")
-}
-
-tasks.named("check") { dependsOn(cargoTest, checkExecutionAbi, checkHostedAbi) }
+tasks.named("check") { dependsOn(cargoTest) }

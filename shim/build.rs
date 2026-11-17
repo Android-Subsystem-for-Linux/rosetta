@@ -12,6 +12,7 @@ fn main() {
         .protoc_executable(protoc_bin_vendored::protoc_bin_path().expect("protobuf compiler"))
         .compile_protos(&[executor], &[schemas])
         .expect("generate shared executor messages");
+    let hosted_abi = hosted_abi(&root);
 
     // 文件内容和相对路径均属于身份；目录登记保证新增/删除职责文件不会漏算。
     // 测试不决定机器码或执行 ABI，不能因测试拆分使真实编译产物失效。
@@ -26,6 +27,8 @@ fn main() {
     let mut compiler = xxhash_rust::xxh3::Xxh3::new();
     hash_field(&mut compiler, b"proto/rosetta/hosted/executor.proto");
     hash_field(&mut compiler, &protocol);
+    hash_field(&mut compiler, b"hosted_arm64.rs");
+    hash_field(&mut compiler, &hosted_abi);
     for (name, path) in configuration_inputs(&root) {
         if path.exists() {
             // 不存在的路径会让 Cargo 每次都判 stale；实际配置变化同时
@@ -107,6 +110,39 @@ fn main() {
         "cargo:rustc-env=SHIM_COMPILER_FINGERPRINT={:032x}",
         compiler.digest128()
     );
+}
+
+/// systrap 共享内存布局取自 core 里 systrap 副本的 android/arm64 类型信息。
+fn hosted_abi(root: &Path) -> Vec<u8> {
+    let core = root.join("../core");
+    let generator = root.join("tools/hosted-abi/main.go");
+    for input in [
+        generator.clone(),
+        core.join("go.mod"),
+        core.join("pkg/sentry/platform/systrap"),
+        root.join("../third_party/gvisor/pkg/abi/linux"),
+    ] {
+        println!("cargo:rerun-if-changed={}", input.display());
+    }
+    println!("cargo:rerun-if-env-changed=GO");
+    let output =
+        PathBuf::from(env::var_os("OUT_DIR").expect("build output")).join("hosted_arm64.rs");
+    let go = env::var_os("GO").unwrap_or_else(|| "go".into());
+    let status = std::process::Command::new(&go)
+        .arg("run")
+        .arg(&generator)
+        .arg(&core)
+        .arg(&output)
+        .current_dir(&core)
+        .env_remove("GOOS")
+        .env_remove("GOARCH")
+        .env_remove("CGO_ENABLED")
+        .status()
+        .unwrap_or_else(|error| {
+            panic!("run {} for {}: {error}", go.display(), generator.display())
+        });
+    assert!(status.success(), "{} failed: {status}", generator.display());
+    fs::read(&output).expect("generated hosted ABI")
 }
 
 fn configuration_inputs(root: &Path) -> Vec<(String, PathBuf)> {

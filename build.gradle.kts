@@ -61,9 +61,10 @@ val cargoBin = resolveTool("cargo")
 val ambientPath = providers.environmentVariable("PATH").orNull.orEmpty()
 extra["goBin"] = goBin
 extra["cargoBin"] = cargoBin
-extra["toolPath"] = listOf(File(goBin).parent, File(cargoBin).parent).distinct()
+val toolPath = listOf(File(goBin).parent, File(cargoBin).parent).distinct()
     .joinToString(File.pathSeparator) +
     if (ambientPath.isEmpty()) "" else File.pathSeparator + ambientPath
+extra["toolPath"] = toolPath
 
 val ktlint = configurations.create("ktlint") {
     attributes.attribute(
@@ -110,35 +111,97 @@ tasks.register<JavaExec>("ktlintFormat") {
     doFirst { args(listOf("--format") + kotlinSources.files.sorted().map { it.absolutePath }) }
 }
 
-tasks.register<Exec>("goLint") {
+// Rust 的 Android 目标需要 NDK 的 clang：与 AGP 相同，先取 local.properties 的 sdk.dir，再取 ANDROID_HOME。
+val ndkPrebuilt = providers.provider {
+    val sdk =
+        declaredTools.getProperty("sdk.dir") ?: providers.environmentVariable("ANDROID_HOME").orNull
+            ?: throw GradleException(
+                "未找到 Android SDK：local.properties 的 sdk.dir 与 ANDROID_HOME 都未设置",
+            )
+    val ndk = File(sdk, "ndk/${providers.gradleProperty("ndkVersion").get()}")
+    File(ndk, "toolchains/llvm/prebuilt").listFiles()?.singleOrNull { it.isDirectory }
+        ?: throw GradleException("缺少 Android NDK：$ndk")
+}
+val a64bench = "tests/bench/a64bench/Cargo.toml"
+
+fun cargo(name: String, description: String, arguments: String, android: Boolean = false) =
+    tasks.register<Exec>(name) {
+        group = "verification"
+        this.description = description
+        environment("PATH", toolPath)
+        environment("GO", goBin)
+        if (android) {
+            doFirst {
+                val bin = ndkPrebuilt.get().resolve("bin")
+                val clang = bin.resolve("aarch64-linux-android26-clang").absolutePath
+                environment("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", clang)
+                environment("CC_aarch64_linux_android", clang)
+                environment("AR_aarch64_linux_android", bin.resolve("llvm-ar").absolutePath)
+            }
+        }
+        commandLine(listOf(cargoBin) + arguments.split(" "))
+    }
+
+val clippy = "--locked --all-targets -- -D warnings"
+val rustChecks = listOf(
+    cargo("rustFormatCheck", "Check Rust formatting.", "fmt --all --check"),
+    cargo(
+        "a64benchFormatCheck",
+        "Check a64bench formatting.",
+        "fmt --all --check --manifest-path $a64bench",
+    ),
+    cargo("clippyShimHost", "Clippy for shim on the host.", "clippy --package shim $clippy"),
+    cargo(
+        "clippyShimAndroid",
+        "Clippy for shim on Android arm64.",
+        "clippy --package shim --target aarch64-linux-android $clippy",
+        android = true,
+    ),
+    // xta64 是 guest 内的 aarch64 Linux 程序；构建脚本同时验证 Box64 绑定与 CMake 接入。
+    cargo(
+        "clippyXta64",
+        "Clippy for the xta64 guest loader.",
+        "clippy --package xta64 --profile xta64 --features loader --target aarch64-unknown-linux-gnu $clippy",
+    ),
+    cargo(
+        "clippyTools",
+        "Clippy for the workspace tools.",
+        "clippy --workspace --exclude shim --exclude xta64 $clippy",
+    ),
+    cargo(
+        "clippyA64bench",
+        "Clippy for the a64bench guest benchmark.",
+        "clippy --manifest-path $a64bench --target aarch64-unknown-linux-musl $clippy",
+    ),
+)
+val rustLint = tasks.register("rustLint") {
     group = "verification"
-    description = "Check Go formatting and run golangci-lint for Android arm64."
-    commandLine("bash", "ci/checks/native-quality.sh", "go")
+    description =
+        "Check Rust formatting and Clippy diagnostics for every target the product builds."
+    dependsOn(rustChecks)
 }
 
-tasks.register<Exec>("rustLint") {
-    group = "verification"
-    description = "Check Rust formatting and Clippy diagnostics."
-    commandLine("bash", "ci/checks/native-quality.sh", "rust")
-}
-
-tasks.register<Exec>("nativeFormat") {
+val rustFormats = listOf(
+    cargo("rustFormatWorkspace", "Format the Cargo workspace.", "fmt --all"),
+    cargo("rustFormatA64bench", "Format a64bench.", "fmt --all --manifest-path $a64bench"),
+)
+rustFormats.forEach { task -> task.configure { group = "formatting" } }
+val rustFormat = tasks.register("rustFormat") {
     group = "formatting"
-    description = "Format Go and Rust sources."
-    commandLine("bash", "ci/checks/native-quality.sh", "format")
+    description = "Format Rust sources."
+    dependsOn(rustFormats)
 }
 
 tasks.register("qualityFormat") {
     group = "formatting"
     description = "Format handwritten Kotlin, Gradle scripts, Go and Rust sources."
-    dependsOn("ktlintFormat", "nativeFormat")
+    dependsOn("ktlintFormat", ":core:goFormat", rustFormat)
 }
 
 tasks.register("qualityCheck") {
     group = "verification"
-    description = "Check architecture, Kotlin/Android, Go and Rust; no device baseline."
-    dependsOn("detekt", "ktlintCheck", "goLint", "rustLint")
-    dependsOn(":shim:check", ":xta64:check")
+    description = "Check Kotlin/Android, Go and Rust and run host tests; no device tests."
+    dependsOn("detekt", "ktlintCheck", rustLint, ":core:goLint", ":core:goTest", ":shim:cargoTest")
     dependsOn(
         ":app:lintDebug",
         ":workers:lintDebug",
@@ -150,7 +213,6 @@ tasks.register("qualityCheck") {
         ":workers:testDebugUnitTest",
         ":lint-rules:test",
         ":lint-rules:androidLintTest",
-        ":annotations:compileKotlin",
     )
 }
 

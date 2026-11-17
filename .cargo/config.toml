@@ -2,3 +2,8 @@
 # --image-base 链接设置一致。最终链接器由 xta64-build 在调用 cargo 时注入。
 [target.aarch64-unknown-linux-gnu]
 rustflags = ["-C", "relocation-model=static"]
+
+# cc 在 Corrosion 传入的普通 NDK clang 上只加 --target=aarch64-linux-android，NDK r30 的
+# 头文件拒绝不带 API 级别的三元组；后出现的 --target 生效，API 级别与 minSdk 一致。
+[env]
+CFLAGS_aarch64_linux_android = "--target=aarch64-linux-android26"

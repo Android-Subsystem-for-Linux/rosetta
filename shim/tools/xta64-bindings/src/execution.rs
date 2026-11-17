@@ -60,8 +60,7 @@ pub(super) fn header(output: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `check` 只核对已提交的文件与当前 ABI 一致，不改写它。
-pub(super) fn go(output: &Path, check: bool) -> Result<()> {
+pub(super) fn go(output: &Path) -> Result<()> {
     use abi::*;
     let constants = [
         ("PrepareExecution", SHIM_PREPARE_EXECUTION as u64),
@@ -89,7 +88,6 @@ pub(super) fn go(output: &Path, check: bool) -> Result<()> {
     ];
     let mut text = String::from(
         "// Code generated from shim/abi/execution.rs by xta64-bindings; DO NOT EDIT.\n\n\
-         //go:generate cargo run --quiet --locked --manifest-path ../../../../../shim/tools/xta64-bindings/Cargo.toml -- go abi_generated.go\n\n\
          package shim\n\nconst (\n",
     );
     for (name, value) in constants {
@@ -107,14 +105,5 @@ pub(super) fn go(output: &Path, check: bool) -> Result<()> {
     )?;
     let formatted = gofmt.wait_with_output()?;
     ensure!(formatted.status.success(), "format generated Go binding");
-    if check {
-        let current = fs::read(output).with_context(|| format!("read {}", output.display()))?;
-        ensure!(
-            current == formatted.stdout,
-            "{} 与 shim/abi/execution.rs 不一致，请重新生成",
-            output.display()
-        );
-        return Ok(());
-    }
     fs::write(output, formatted.stdout).with_context(|| format!("write {}", output.display()))
 }

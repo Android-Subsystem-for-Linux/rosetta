@@ -1,5 +1,6 @@
 //! xta64 的构建驱动。两种角色：
-//! - `loader|floating-test OUTPUT`：构建指定的 guest 程序并复制到 OUTPUT；
+//! - `loader|floating-test OUTPUT [--strip]`：构建指定的 guest 程序并写入 OUTPUT；
+//!   `--strip` 只用于 loader，链接时去掉符号表与调试信息，保留动态符号；
 //! - 被 rustc 当作目标链接器调用（`XTA64_LINK_DRIVER`）：转交 Zig 的 clang 驱动，
 //!   过滤它不接受的参数，并在链接后写入 guest 的动态链接器与 RPATH。
 
@@ -18,17 +19,16 @@ fn main() -> Result<()> {
         return link();
     }
     let mut arguments = env::args().skip(1);
-    let target = arguments
-        .next()
-        .context("usage: xta64-build loader|floating-test OUTPUT")?;
-    let output = PathBuf::from(arguments.next().context("缺少输出目录")?);
-    ensure!(arguments.next().is_none(), "多余参数");
-    let (bin, name) = match target.as_str() {
-        "loader" => ("loader", "loader"),
-        "floating-test" => ("xta64_floating_test", "xta64_floating_test"),
-        _ => bail!("未知目标 {target}；可选 loader 或 floating-test"),
-    };
-    build(bin, name, &output)
+    let usage = "usage: xta64-build loader OUTPUT [--strip] | floating-test OUTPUT";
+    let target = arguments.next().context(usage)?;
+    let output = PathBuf::from(arguments.next().context(usage)?);
+    let options: Vec<String> = arguments.collect();
+    match (target.as_str(), options.as_slice()) {
+        ("loader", []) => build_loader(&output, false),
+        ("loader", [strip]) if strip == "--strip" => build_loader(&output, true),
+        ("floating-test", []) => build_test("xta64_floating_test", &output),
+        _ => bail!(usage),
+    }
 }
 
 fn workspace_root() -> PathBuf {
@@ -38,16 +38,9 @@ fn workspace_root() -> PathBuf {
         .expect("仓库根目录")
 }
 
-fn build(bin: &str, name: &str, output: &Path) -> Result<()> {
-    if bin == "loader" {
-        return build_loader(output);
-    }
-    build_test(bin, name, output)
-}
-
 /// loader 是 Rust 静态库 + Box64 `mainobj` 的普通 C 链接；Box64 的 C `main`
 /// 保持为进程入口，Box64 CMakeLists 选择的链接设置与段布局由此沿用。
-fn build_loader(output: &Path) -> Result<()> {
+fn build_loader(output: &Path, strip: bool) -> Result<()> {
     let root = workspace_root();
     let glibc = glibc_target(&root)?;
     let status = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
@@ -96,6 +89,8 @@ fn build_loader(output: &Path) -> Result<()> {
         .arg(&rustlib)
         .arg("-lgcc_s")
         .args(&after)
+        // lld 的 --strip-all 只去掉 .symtab 与调试信息，Box64 解析 wrapped 符号用的 .dynsym 保留。
+        .args(strip.then_some("-Wl,--strip-all"))
         .arg("-o")
         .arg(&loader)
         .status()
@@ -104,7 +99,7 @@ fn build_loader(output: &Path) -> Result<()> {
     patch_interpreter(&loader)
 }
 
-fn build_test(bin: &str, name: &str, output: &Path) -> Result<()> {
+fn build_test(bin: &str, output: &Path) -> Result<()> {
     let root = workspace_root();
     let glibc = glibc_target(&root)?;
     let driver = env::current_exe()?;
@@ -128,7 +123,7 @@ fn build_test(bin: &str, name: &str, output: &Path) -> Result<()> {
     ensure!(status.success(), "cargo build 失败: {status}");
     let artifact = root.join("target").join(TARGET).join("xta64").join(bin);
     fs::create_dir_all(output).with_context(|| format!("创建 {}", output.display()))?;
-    fs::copy(&artifact, output.join(name))
+    fs::copy(&artifact, output.join(bin))
         .with_context(|| format!("复制 {}", artifact.display()))?;
     Ok(())
 }
