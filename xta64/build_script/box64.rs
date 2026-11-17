@@ -35,10 +35,9 @@ pub fn prepare(repo: &Path, out: &Path) -> Result<Prepared> {
         remove_dir(&build)?;
         copy_tree(&box64, &source)?;
         fs::create_dir_all(source.join("tests"))?;
-        fs::copy(
-            box64.join("tests/box64-bash"),
-            source.join("tests/box64-bash"),
-        )?;
+        for file in ["tests/CMakeLists.txt", "tests/box64-bash"] {
+            fs::copy(box64.join(file), source.join(file))?;
+        }
         fs::write(&stamp_path, stamp)?;
     }
     let compile_commands = build.join("compile_commands.json");

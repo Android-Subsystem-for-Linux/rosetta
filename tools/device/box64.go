@@ -73,23 +73,20 @@ func runBox64(t *tool, arguments []string) error {
 // box64Manifest writes a CMake project containing only Box64's own test section, so the
 // declarations, conditions and environments are evaluated without building another Box64.
 func (t *tool) box64Manifest(source string) (string, []box64Test, error) {
-	cmake, err := os.ReadFile(filepath.Join(source, "CMakeLists.txt"))
-	if err != nil {
-		return "", nil, err
-	}
-	const marker = "\nINCLUDE(CPack)\n"
-	if strings.Count(string(cmake), marker) != 1 {
-		return "", nil, fmt.Errorf("the Box64 CTest section moved; review the integration")
-	}
 	harness := filepath.Join(t.report, "harness")
 	if err := os.MkdirAll(harness, 0o755); err != nil {
 		return "", nil, err
 	}
-	if err := os.WriteFile(filepath.Join(harness, "upstream.cmake"), []byte(strings.SplitN(string(cmake), marker, 2)[1]), 0o644); err != nil {
-		return "", nil, err
-	}
-	project := fmt.Sprintf("cmake_minimum_required(VERSION 3.22)\nproject(Box64Tests NONE)\nenable_testing()\n"+
-		"set(CMAKE_SOURCE_DIR %q)\nset(BOX64 box64)\nset(ANDROID OFF)\nset(BOX32 OFF)\ninclude(upstream.cmake)\n", source)
+	project := fmt.Sprintf(`cmake_minimum_required(VERSION 3.22)
+project(Box64Tests NONE)
+enable_testing()
+set(BOX64 box64)
+set(ANDROID OFF)
+set(BOX32 OFF)
+set(CMAKE_SOURCE_DIR %q)
+set(CMAKE_CURRENT_SOURCE_DIR %q)
+include(%q)
+`, source, filepath.Join(source, "tests"), filepath.Join(source, "tests/CMakeLists.txt"))
 	if err := os.WriteFile(filepath.Join(harness, "CMakeLists.txt"), []byte(project), 0o644); err != nil {
 		return "", nil, err
 	}

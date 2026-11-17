@@ -19,7 +19,7 @@ flowchart LR
 
 ## 资源与固定版本
 
-xta64 的兼容层由 `third_party/box64` 固定到[上游源码](https://github.com/ptitSeb/box64/tree/e2345d735af36f7915ab861a55b489d69f2350c7)构建，A64 glibc 与 libgcc 使用固定 Debian arm64 包。上游同时提供原版测试件、参考输出与 CTest 声明，用于核对兼容行为；原版 Box64 成品不作为 shim 的执行回退。
+xta64 的兼容层由 `third_party/box64` 固定到上游正式版 [v0.4.4](https://github.com/ptitSeb/box64/releases/tag/v0.4.4) 的提交 `2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a` 构建，A64 glibc 与 libgcc 使用固定 Debian arm64 包。上游同时提供原版测试件、参考输出与 CTest 声明，用于核对兼容行为；原版 Box64 成品不作为 shim 的执行回退。
 
 ```mermaid
 flowchart TB

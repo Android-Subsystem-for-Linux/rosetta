@@ -15,16 +15,16 @@ flowchart TB
 
 ## 跑什么、怎样算通过
 
-采用与[当前 xta64 资源](../x64/box64.md#资源与固定版本)对应的上游清单，参数以 [CMakeLists.txt](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/CMakeLists.txt#L1587) 为准，判定遵循 [runTest.cmake](https://github.com/ptitSeb/box64/blob/e2345d735af36f7915ab861a55b489d69f2350c7/runTest.cmake)。
+采用与[当前 xta64 资源](../x64/box64.md#资源与固定版本)对应的上游清单，参数以 [tests/CMakeLists.txt](https://github.com/ptitSeb/box64/blob/2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a/tests/CMakeLists.txt) 为准，判定遵循 [runTest.cmake](https://github.com/ptitSeb/box64/blob/2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a/runTest.cmake)。
 
 | 项目 | 契约 |
 |---|---|
 | 变体 | xta64 兼容层按 Linux ARM64/glibc 构建，选上游非 Android 的 x64 分支；不因宿主是 Android 而换成 bionic 的 `_android` 测试件 |
-| 集合 | 34 项：32 个启用的编号测试、xsave_xrstor、mmx；test14/AppImage 是上游已注释项，BOX32 未接入 |
+| 集合 | 34 项：test01 至 test35 中上游停用 test14；BOX32 未接入 |
 | 覆盖 | 启动与 syscall、参数、整数/浮点/SIMD、线程/TLS、fork、信号/longjmp、上下文、装载、锁、页边界 |
 | 输入 | 原 ELF、测试库及参考文本；不改测试体、输出或按失败删项 |
 | 参数 | 保留原参数与各项 FASTROUND、FASTNAN、SYNC_ROUNDING、AVX、X87DOUBLE 等设置；库路径映射到测试输入目录 |
-| 判定 | BOX64_LOG=0、BOX64_NOBANNER=1；退出码为 0，stdout 按上游规则与参考文件一致；stderr 独立保存 |
+| 判定 | BOX64_LOG=0、BOX64_NOBANNER=1、BOX64_DYNACACHE=0；退出码为 0，stdout 按上游规则与参考文件一致；stderr 独立保存 |
 | 执行链 | 同一冻结 APK、runsc、xta64 与输入，经现有 binfmt 和执行端实际执行；运行资源只来自 APK assets API |
 
 `third_party/box64` 是官方仓库的只读子模块，xta64 兼容层与测试集都来自同一提交。测试入口让 CMake 直接求值上游测试声明（包括条件、扩展测试与环境变量），由原版 `runTest.cmake` 执行退出码和逐字节输出判定，不手工维护第二份清单，不编译另一份 Box64。原生 DBT 探针、性能跑分和 ARM64 baseline 均不能折算为这 34 项通过。
