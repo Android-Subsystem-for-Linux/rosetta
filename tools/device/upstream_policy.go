@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"os"
@@ -47,6 +48,26 @@ type targetPolicy struct {
 	ShardCount      int    `json:"shard_count"`
 	OneSandbox      bool   `json:"one_sandbox"`
 	BudgetSource    string `json:"budget_source"`
+}
+
+func (p targetPolicy) MarshalJSON() ([]byte, error) {
+	type declared targetPolicy
+	if p.BudgetSource == "upstream" {
+		return json.Marshal(declared(p))
+	}
+	budget := map[string]any{"budget_source": p.BudgetSource, "timeout_seconds": p.TimeoutSeconds,
+		"shard_count": p.ShardCount, "one_sandbox": p.OneSandbox}
+	switch p.BudgetSource {
+	case "supplemental-explicit":
+		// The frozen report distinguishes a binary without a declaration from a standalone probe.
+		for _, name := range []string{"label", "declaration", "size", "timeout"} {
+			budget[name] = nil
+		}
+	case "standalone-probe":
+	default:
+		return nil, fmt.Errorf("unknown budget source %q", p.BudgetSource)
+	}
+	return json.Marshal(budget)
 }
 
 // policyFreeze is the execution policy a run records and the comparison checks.

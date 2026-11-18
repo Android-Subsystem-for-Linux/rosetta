@@ -26,7 +26,9 @@ runsc 是 Mac 本机程序，通过指定 serial 的 adb content/反向 gRPC 隧
 
 设备规则（清数据、安装时机、前台条件）见[测试](../../docs/development/testing.md#设备规则)。
 
-安装后的 dexopt 见[构建](../../docs/development/building.md#常用命令)；`freeze.json` 记录实际的 `dexopt` 状态。命令行末尾的目标名选择部分目标，如 `upstream -serial <设备> mount_test cgroup_test`；`-filter` 仅用于定点诊断，结果记录过滤条件，不能冒充完整目标。结果目录缺省为 `tests/build/reports/upstream-<时间>`，`-report` 可指定新目录；已冻结目录不能覆盖。
+安装后按[构建说明](../../docs/development/building.md#常用命令)执行 dexopt。`freeze.json` 的 `dexopt` 取自产品包的 ARM64 编译状态。如果 ROM 的包信息缺少该字段，运行器用 `oatdump --header-only` 读取已安装 APK 对应的 `base.odex` 中的 `compiler-filter`。
+
+命令行末尾的目标名选择部分目标，如 `upstream -serial <设备> mount_test cgroup_test`；`-filter` 仅用于定点诊断，结果记录过滤条件，不能冒充完整目标。结果目录缺省为 `tests/build/reports/upstream-<时间>`，`-report` 可指定新目录；已冻结目录不能覆盖。
 
 ## 执行与覆盖
 

@@ -342,6 +342,10 @@ func (r *upstreamRun) freeze() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	dexopt, err := r.dexopt()
+	if err != nil {
+		return nil, err
+	}
 	source, _ := exec.Command("git", "-C", r.t.root, "rev-parse", "HEAD").Output()
 	diff, _ := exec.Command("git", "-C", r.t.root, "diff", "--submodule=diff").Output()
 	diffSum := sha256.Sum256(diff)
@@ -355,7 +359,7 @@ func (r *upstreamRun) freeze() (map[string]any, error) {
 	}
 	record := map[string]any{"device": r.t.serial, "arch": r.arch, "execution_policy": r.upstream.freeze(),
 		"target_policy": r.policies, "jobs": r.jobs, "gtest_filter": filter, "targets": r.targets, "kind": kind,
-		"apk": apk, "dexopt": r.dexopt(shell("dumpsys", "package", "dexopt")), "runsc": runsc, "elf": elf,
+		"apk": apk, "dexopt": dexopt, "runsc": runsc, "elf": elf,
 		"rootfs_inputs": inputs, "api": shell("getprop", "ro.build.version.sdk"), "kernel": shell("uname", "-a"),
 		"cpus": cpus, "cpu_online": online, "page_size": 4096, "source": strings.TrimSpace(string(source)),
 		"source_diff": hex.EncodeToString(diffSum[:])}
@@ -367,29 +371,48 @@ func (r *upstreamRun) freeze() (map[string]any, error) {
 	return record, writeJSON(path, record)
 }
 
-// dexopt is the ART compilation state of the product, which sets the birth cost of every
-// Worker process.
-func (r *upstreamRun) dexopt(dump string) string {
-	lines := strings.Split(dump, "\n")
-	for i, line := range lines {
-		if strings.TrimSpace(line) == "["+appPackage+"]" {
-			for _, status := range lines[i+1 : min(i+4, len(lines))] {
-				if match := regexp.MustCompile(`status=([^\]]+)\]`).FindStringSubmatch(status); match != nil {
-					return match[1]
-				}
-			}
-		}
+// Some ROMs omit dexopt from the package dump. The installed odex header records
+// the filter dex2oat actually used, including for debuggable APKs.
+func (r *upstreamRun) dexopt() (string, error) {
+	dump, err := r.d.output("shell", "dumpsys", "package", appPackage)
+	if err != nil {
+		return "", err
 	}
-	return "unknown"
+	base := regexp.MustCompile(`(?m)^[ \t]*path: [^\r\n]+/base\.apk\r?\n[ \t]+arm64: \[status=([^\]]+)\]`)
+	if match := base.FindStringSubmatch(dump); match != nil {
+		return match[1], nil
+	}
+	apk, err := r.apkPath(appPackage)
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(filepath.Dir(apk), "oat", "arm64", "base.odex")
+	header, err := r.d.output("shell", "oatdump", "--header-only", "--oat-file="+path)
+	if err != nil {
+		return "", err
+	}
+	filter := regexp.MustCompile(`(?m)^compiler-filter = (\S+)\s*$`).FindStringSubmatch(header)
+	if filter == nil {
+		return "", fmt.Errorf("%s: no compiler-filter in OAT header", path)
+	}
+	return filter[1], nil
 }
 
-func (r *upstreamRun) installed(pkg string) (string, error) {
+func (r *upstreamRun) apkPath(pkg string) (string, error) {
 	out, err := r.d.output("shell", "pm", "path", pkg)
 	paths := strings.Fields(out)
 	if err != nil || len(paths) != 1 || !strings.HasPrefix(paths[0], "package:") {
 		return "", fmt.Errorf("%s must be installed as exactly one APK: %q %v", pkg, out, err)
 	}
-	sum, err := r.d.output("shell", "sha256sum", strings.TrimPrefix(paths[0], "package:"))
+	return strings.TrimPrefix(paths[0], "package:"), nil
+}
+
+func (r *upstreamRun) installed(pkg string) (string, error) {
+	path, err := r.apkPath(pkg)
+	if err != nil {
+		return "", err
+	}
+	sum, err := r.d.output("shell", "sha256sum", path)
 	if err != nil {
 		return "", err
 	}

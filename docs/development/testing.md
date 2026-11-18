@@ -24,6 +24,12 @@ flowchart LR
 - 模拟器只证明正确性；性能结论在真机得出，条件见[测量方法](performance.md#条件)。
 - 设备存储不足时 Android 可能回收应用缓存；阈值取决于系统。运行前检查 `/data` 余量，长期输入放在持久文件目录。
 
+### 枚举时两条 runsc 连接同时中断
+
+Jobs2 的两条 runsc 连接共用一个 Supervisor。验收期间保持 Rosetta 在前台，保留最近任务，并保持设备的调试应用设置不变。Redmi 上的 AMS 在设置调试应用时会以 `set debug app` 为由强停整个包，从最近任务划掉 Rosetta 时会以 `SwipeUpClean` 为由终止 App 和 Supervisor。
+
+在运行器启动前用 `adb -s <序列号> logcat -v threadtime -b system -b events` 记录设备日志。将两个 `discovery/stderr.log` 的时间与 `am_kill`、`am_proc_died` 和 `am_proc_start` 中的 Supervisor PID 对齐。主机终止运行器时也会取消连接，此时两条 runsc 可同时退出而设备上的 Supervisor 保持原 PID。
+
 ## 测试层次
 
 | 层次 | 入口 |
