@@ -29,7 +29,7 @@ func mountDecorFSProbe(t *testing.T, source string, readonly, requireDirectory b
 
 func mountDecorFSProbePolicies(t *testing.T, source string, readonly, requireDirectory bool, hostUDS, hostFIFO string, beforeMount func(), verify func(*Runtime)) {
 	t.Helper()
-	resources := assets.New()
+	resources := assets.New(nil)
 	runtime := newBootProbeRuntime(t, bootProbePlatform{}, source, readonly, resources, t.TempDir())
 	defer runtime.Close()
 	fs := runtime.Kernel.VFS()

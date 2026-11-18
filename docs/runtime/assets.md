@@ -1,102 +1,93 @@
-# 统一资源供给与 guest 挂载
+# 资源目录与 guest 挂载
 
-[文档目录](../README.md) · [术语表](../guide/glossary.md)
-
-XML、配置和运行载荷统一放在 `core/assets/files/`。APK 通过 Android assets API 读取，独立程序与测试通过 `go:embed` 将同源资源编入二进制；消费者使用同一 Resources 接口。
-
-这些是框架运行资源。用户程序及其依赖由调用方放入 [rootfs](rootfs.md)，两者有不同的来源和生命周期。运行资源直接进入内存，不另存为宿主文件副本。
+Sentry 可以把任意已打包的资源子目录只读挂到 guest。它向 decorfs 提供相对源目录和 guest 挂载点。例如，`xta64/` 整棵挂在 `/sys/kernel/xta64/`，所有嵌套文件都按原名可见。挂载读取目录和文件属性，第一次打开普通文件时才取得数据 FD。用户程序和依赖仍由调用方放入 [rootfs](rootfs.md)。
 
 ```mermaid
-flowchart TB
-    Entry["构建 / 初始化入口"] --> Manager["统一 ResourceManager<br/>向业务提供 Resources 接口"]
-    Manager --> Mobile["私有 Go mobile assets 后端"]
-    Manager --> Embed["私有 go:embed 后端"]
-    Files["单一资源源目录"] --> Mobile
-    Files --> Embed
-    Runtime["Runtime 资源装载"] -->|"Resources.Open / ReadFile"| Manager
-    Schema["decorfs schema"] -->|"Resources.ReadFile"| Manager
-    Other["其他资源消费者"] -->|"同一抽象"| Manager
+flowchart LR
+    Static["core/src/main/assets/uncompressed/"] --> Stage["Gradle 汇集资源"]
+    Generated["生成的 xta64/"] --> Stage
+    Stage --> APK["APK assets/uncompressed/"]
+    Stage --> Embed["standalone 的 embed.FS"]
+    APK --> R["Resources"]
+    Embed --> R
+    R --> D["decorfs 只读目录"]
+    D --> G["guest /sys/kernel/xta64"]
 ```
 
-| 抽象 | 契约 |
+## 打包和枚举
+
+维护的资源放在 `core/src/main/assets/uncompressed/`。Gradle 将它与生成的载荷合并到 `core/assets/files/`，供 APK 和 Go embed 使用。输入路径冲突会使构建失败。最终 APK 针对合并后的 `assets/uncompressed/` 子树逐文件使用 ZIP 的 STORED 方法，包含无扩展名的 loader 和新加入的嵌套文件。
+
+逻辑资源名相对于 `uncompressed/`。Android 通过 `AssetManager.list` 取得子项，普通文件长度取自 `AssetManager.openFd` 返回的 `AssetFileDescriptor`。standalone 使用 `embed.FS.ReadDir` 和目录项属性。两种打包格式通过文件隐式形成目录，只含空目录的输入不会生成可挂载节点。
+
+目录模式为 `0555`，普通文件为 `0444`，有执行位的源文件为 `0555`。构建将共享资源源树的执行位记录在挂载树外的 `uncompressed.exec` 中。实际目录决定成员关系。`xta64/SHA256SUMS` 是可读取的校验文件。
+
+## Resources 接口
+
+| 操作 | 契约 |
 |---|---|
-| Resources.Open(name) | 只接收统一的相对资源名；返回可读、可 seek、可关闭的流；调用者关闭句柄 |
-| Resources.ReadFile(name) | 返回资源字节；供 XML、配置与清单使用，语义与 Open 一致 |
-| ResourceManager | 管理资源命名、后端初始化、统一错误和句柄取得；其私有后端实现上述读取能力 |
-| 初始化入口 | 选定构建对应的后端，建立一个 Resources 实例，注入各业务组件；实例存活期间后端不切换 |
+| `ReadDir(name)` | 枚举直接子项的名称、模式与长度。`.` 表示整个资源根。 |
+| `Open(name)` | 返回独立读取位置的可读、可 seek 流，由调用方关闭。 |
+| `ReadFile(name)` | 返回调用方拥有的字节副本，适合 XML 和小配置。 |
+| `OpenFD(name)` | 交付可读、可共享映射的文件 FD。逻辑偏移从 0 开始，EOF 等于单个资源长度。调用方接管所有权。 |
 
-业务接口：
+产品构建用 `rosetta_mobile_assets` 明确选择 APK。Sentry 的 Kotlin 入口通过 gomobile 提供目录和 FD 操作。目录元数据在 Sentry 读取，代理 FD 通过 ISentryHost 向 Supervisor 取得。Android shell 下的 standalone 与其他 Linux 测试使用同源 embed。普通消费者只依赖 Resources。
 
-```go
-type Resources interface {
-    Open(name string) (io.ReadSeekCloser, error)
-    ReadFile(name string) ([]byte, error)
-}
-```
-
-Open 每次返回独立的读取位置，Close 只关闭本次句柄；资源内容不可写。ReadFile 返回调用者拥有的字节副本，修改结果不影响后续读取。两后端保持同一资源名、读取/seek/EOF/关闭语义和错误契约。目录清单由消费类从独立清单资源解析，不为某个后端向业务暴露目录扫描或平台类型。
-
-Go 业务层仅使用 Resources。例如 Runtime 读取 xta64/SHA256SUMS 或打开 xta64/lib 的流。上层接口不出现 AssetManager、embed.FS、后端枚举、构建标签或 Android Context；不允许按“是否 Android/是否 embed”分支。
-
-资源不存在、读取失败、后端未初始化通过同一错误契约返回，不吞错或改走宿主路径。大载荷使用 Open 流式读取；文本由消费组件按生命周期处理。Manager 不在后台扫描、不解包，不无条件缓存全部 blob。清单与文本解析留在各自消费类内，统一管理负责供给。
-
-| 资源 | 消费者 | 供给 |
-|---|---|---|
-| xta64/* | Runtime | 读取后在独立 guest tmpfs 装载，只读发布 |
-| 其他 XML / 配置 / 静态文本 | 所属组件 | 统一 Resources 供给，由 ResourceManager 管理后端；业务不识别后端 |
-
-资源文件集中在 core/assets/files，主要是 xta64；Resources、ResourceManager 与私有后端位于 core/assets。APK 构建直接打包该静态资源树；xta64 资源的来源与更新见 [Box64](../x64/box64.md#资源与固定版本)。standalone 的 go:embed 使用同一个 files 子树。不维护 Go 内联文本或第二份手写资源。
-
-| 环境 | 后端选择与失败行为 |
-|---|---|
-| Go mobile / APK | 显式产品构建选择 assets API；先初始化 Android Context，不在 Go init 读资源；缺失/失败报错，不默默使用 embed |
-| Android shell 的 Go 测试 | standalone 构建选择 embed；虽然 GOOS=android，但没有 JVM/Context，不调用移动 assets 初始化 |
-| 其他非 Go mobile 入口 | embed；资源随二进制提供，不依赖工作目录或环境变量 |
-
-选择只发生在构建/初始化层，对业务隐藏；使用 rosetta_mobile_assets build tag，使产品不同时携带两份完整载荷。gomobile bind 显式传入该标签；质量检查覆盖产品与 standalone 两种构建。不能将“APK 资源读失败”误判成 standalone，也不能只根据 GOOS 选择后端。
-
-AndroidGoLab/ndk 是 Go mobile 已有 API 的补充；mobile 后端沿用 x/mobile/asset，统一管理不另造 JNI 接入。
-
-## 运行资源挂载
-
-| 资源 | guest 路径 | 形式 |
-|---|---|---|
-| 加载器 ELF | /sys/kernel/xta64/loader | assets 内为 `xta64/loader`，只读/可执行 |
-| glibc / ELF 加载器 | /sys/kernel/xta64/lib | 原 assets 文件名，直接引用 ld-linux-aarch64.so.1，无 ld 别名 |
-| box64rc | /sys/kernel/xta64/lib/box64rc | 原路径，只读 |
-| licenses / SHA256SUMS | /sys/kernel/xta64 下对应原目录/文件 | 原 assets 文件树，只读 |
-
-Box64 的装载适配（interpreter、`DT_RPATH`、空环境 exec）与原生库闭包见 [Box64](../x64/box64.md#装载适配)。
-
-```mermaid
-flowchart TB
-    Sys["本容器未挂载的guest sysfs"] --> Point["准备kernel/xta64空节点"]
-    Point --> Mount["挂载/sys，保留声明只读属性"]
-    Asset["完整装载assets原树"] --> ReadOnly["封只读"]
-    Mount --> Attach["资源tmpfs单点挂到预备节点"]
-    ReadOnly --> Attach
-    Attach --> Guest["允许guest启动"]
-```
-
-Sentry 在本容器的 sysfs 发布前，把 `xta64` 作为永久空的 kernfs 目录加入 `/sys/kernel`，再将只读资源 tmpfs 挂到该目录。gVisor 因此能识别这层挂载没有遮住原有的 sysfs 内容，子用户命名空间可按正常权限规则重新挂载 sysfs。OCI 省略 `/sys` 时使用默认 sysfs，指定其他文件系统类型会报错。
+## FD 的取得与释放
 
 ```mermaid
 sequenceDiagram
-    participant S as Sentry Runtime
-    participant R as Resources
-    participant T as 独立guest tmpfs
-    participant V as guest VFS
-    S->>T: 创建未发布资源树
-    S->>R: Open/ReadFile：清单、ELF、库与配置
-    R-->>S: 运行时字节
-    S->>T: 保留原目录/文件名，装载并封只读
-    S->>V: 挂到预备的/sys/kernel/xta64
-    S->>S: 关闭流，释放读取缓冲
-    V-->>S: Kernel退出释放挂载/页面/引用
+    participant S as Sentry / decorfs
+    participant U as Supervisor
+    participant K as Android 内核
+    participant E as executor
+    S->>U: 首次打开 inode，按相对路径请求代理
+    opt Supervisor 首次见到该文件
+        U->>K: 用 AssetFileDescriptor 注册只读代理
+        K-->>U: 原始 proxy FD，保存到进程退出
+    end
+    U-->>S: 通过 AIDL 返回 dup，接收端 detachFd
+    alt AppFuse 支持只读共享映射
+        S->>E: 捐出指向同一 AppFuse inode 的 FD
+        E->>K: 映射资源
+        opt 页缓存未命中
+            K->>U: 共享 HandlerThread 执行 onRead
+            U-->>K: 从 APK 对应偏移读取
+        end
+    else 当前 Sentry 确认代理映射不可用
+        S->>S: 关闭收到的副本，按需把文件写入 memfd
+        S->>E: 捐出 memfd
+    end
 ```
 
-失败时不发布半成品、不改用宿主资源副本。OCI 不能覆盖资源子树；普通/proc、/sys 等挂载准备遵循原行为，xta64 节点在本容器 sysfs 构造阶段完成。
+| 环境 | 首次打开一个文件时 | 后续读取和映射 |
+|---|---|---|
+| Android 支持 AppFuse 只读共享映射 | Supervisor 按资源路径取得共享 proxy FD，AIDL 向 Sentry 交付副本，Sentry 使用 `detachFd()` 转给 Go | decorfs 内的 inode 复用这个 FD。AppFuse 在缺页或读取需要数据时向共享 HandlerThread 发请求 |
+| Android 的 AppFuse 不可用或系统策略拒绝映射 | 从原 APK assets 按偏移流式写入该文件的匿名 memfd，完成后移交原 FD | 复用该 inode 的 memfd |
+| standalone | 从 embed 文件流式生成同样的 memfd | 复用该 inode 的 memfd |
 
-/var/cache/x64loader 是普通 rootfs 路径，不挂专用 tmpfs，不自动 mkdir 或设置权限，不绕过只读限制。默认真实数据由 decorfs 访问，持久性服从底层 rootfs；用户声明的普通 OCI 挂载仍生效。该目录不成为 assets 来源。
+memfd 的宿主打开模式由 Linux 固定为 `O_RDWR`。decorfs 只发布 guest 的只读文件和读/执行映射，私有可写映射由 gVisor 写时复制。
 
-产品 assets API 与 standalone embed 分别验证；embed 成绩不替代 APK 环境。检查原树/只读/退出回收、只读 rootfs、冲突和加载失败，以及无直接后端调用/宿主载荷复制。资源供给验证与 [x64 程序验证](../development/x64-validation.md)分别记分；x64 实验同样不得复制 assets 到宿主。
+Sentry 在首次取得真实代理时以 `PROT_READ` 和 `MAP_SHARED` 建立一页映射并解除，按进程记住结果。此操作检查内核和当前应用 SELinux 域的实际权限。系统明确拒绝代理或映射时选择 memfd。资源读取、内存分配和 FD 配额等错误返回调用方。
+
+Supervisor 进程按规范的相对资源路径索引已打开的代理文件。首次创建与发布在同一个 Mutex 下完成，并发请求取得同一个 AppFuse inode。每个成功创建的原始 proxy FD 一直由进程持有，容器关闭和 Service 重建均保留它。每个用过的文件占一个外层 proxy FD 和一个内层 APK FD，页缓存由 Linux 按内存压力回收。
+
+AIDL 序列化返回值时会关闭发送方提供的 ParcelFileDescriptor。Supervisor 对缓存原件调用 `dup()` 作为返回值，Binder 为接收进程安装引用同一内核文件的 FD。各 Sentry 和 executor 的映射共享同一 inode 的页缓存，guest 的每次 open 独立维护文件偏移。[Android 的返回值所有权契约](https://developer.android.com/reference/android/os/ParcelFileDescriptor#writeToParcel(android.os.Parcel,int))
+
+Supervisor 的资源代理和 RunscEdgeProvider 共用进程唯一的 AppFuse 回调 HandlerThread。`onGetSize` 返回 asset 长度，`onRead` 从 APK FD 的 `startOffset + offset` 读取，并以该 asset 的末尾为界。最终释放代理时，`onRelease` 关闭内层描述符。Supervisor 进程退出同时结束这些代理的服务，原容器可能在后续读取或缺页时遇到 I/O 错误。新的 Supervisor 按请求建立新的代理。
+
+## 运行资源挂载
+
+Sentry 在本容器 sysfs 发布前准备永久空的 `/sys/kernel/xta64`，将 decorfs 的资源子树连接到这个节点。OCI 挂载冲突沿用既有检查。loader、运行库、box64rc 和许可证使用同一套普通文件接口。`/var/cache/x64loader` 由 rootfs 提供。
+
+decorfs 按真实目录构造 inode，首次数据打开才向 Resources 取得 FD。executor 通过现有映射通道接收所需 FD。[映射文件关联](../ipc/mapping-files.md)
+
+checkpoint 保存目录和资源名，恢复时从同一构建的 Resources 重新取得已打开文件。映射和 FD 在各自的最后一个引用释放时回收。
+
+以下 standalone 用例在 userdebug 设备上检查任意子目录、首次打开时取得 FD、只读属性和映射降级。
+
+```sh
+./gradlew device --args='go -serial <设备序列号> -root -run Test(ArbitraryResourceDirectory|ResourceFDMappingFallback|RuntimeResourceMounts)$'
+```
+
+APK 的完整执行通过 [Box64 官方测试](../development/x64-validation.md)验证。跨容器共享可通过对照不同 Sentry 与 Supervisor 所持资源 FD 的设备号和 inode 检查。

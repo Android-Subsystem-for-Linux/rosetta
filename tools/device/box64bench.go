@@ -47,8 +47,8 @@ func runBox64BenchBuild(t *tool, arguments []string) error {
 	if err := extractBox64(t.path(*deb), reference); err != nil {
 		return err
 	}
-	// ./gradlew :core:buildXta64Payload
-	product := filepath.Join(t.root, "core/assets/files/xta64/lib")
+	// ./gradlew :core:stageRuntimeAssets
+	product := filepath.Join(t.root, "core/assets/files/uncompressed/xta64/lib")
 	for _, name := range box64Libraries {
 		data, err := os.ReadFile(filepath.Join(product, name))
 		if err != nil {

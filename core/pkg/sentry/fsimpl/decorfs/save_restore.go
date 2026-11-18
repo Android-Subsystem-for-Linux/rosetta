@@ -62,11 +62,12 @@ func (ft *FilesystemType) afterLoad(ctx goContext.Context) {
 	if !ok {
 		panic("decorfs: restore context has no host state source")
 	}
-	host, err := openHostState(source.dataDir, source.resources)
+	host, err := openHostState(source.dataDir)
 	if err != nil {
 		panic(fmt.Sprintf("decorfs: open host state in %q: %v", source.dataDir, err))
 	}
 	ft.host = host
+	ft.resources = source.resources
 }
 
 // +stateify savable
@@ -293,6 +294,15 @@ func (d *dentry) loadParent(_ goContext.Context, parent *dentry) {
 // CompleteRestore implements
 // vfs.FilesystemImplSaveRestoreExtension.CompleteRestore.
 func (fs *filesystem) CompleteRestore(ctx context.Context, opts vfs.CompleteRestoreOptions) error {
+	if fs.resourceMount {
+		for d := range fs.savedDentryRW {
+			if err := d.ensureSharedHandle(ctx, true, false, false, noHandle); err != nil {
+				return fmt.Errorf("decorfs: restore resource %q: %w", d.inode.resource, err)
+			}
+		}
+		fs.savedDentryRW = nil
+		return nil
+	}
 	fs.inoByKey = make(map[inoKey]uint64)
 	fs.inodeByKey = make(map[inoKey]*inode)
 	ft := fs.vfsfs.FilesystemType().(*FilesystemType)

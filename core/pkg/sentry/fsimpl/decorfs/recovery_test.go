@@ -10,7 +10,6 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/LukeXeon/rosetta/core/assets"
 	"golang.org/x/sys/unix"
 )
 
@@ -34,7 +33,7 @@ func TestRecoverySubprocess(t *testing.T) {
 		}
 	}
 	host := &hostState{onStep: hook}
-	if _, err := host.open(os.Getenv("DECORFS_RECOVERY_DATA"), assets.New()); err != nil {
+	if _, err := host.open(os.Getenv("DECORFS_RECOVERY_DATA")); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = host.Close() }()

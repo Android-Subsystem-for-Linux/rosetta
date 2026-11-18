@@ -7,7 +7,7 @@
 ```mermaid
 flowchart LR
     X["x86_64 ELF"] --> F["binfmt"]
-    F --> B["/sys/kernel/xta64/loader<br/>只读 guest tmpfs"]
+    F --> B["/sys/kernel/xta64/loader<br/>decorfs 只读资源挂载"]
     B --> C["Box64 兼容层<br/>装载 / wrapping / ABI（A64 代码）"]
     B --> X["guest x64 代码"]
     C --> E["shim<br/>A64 与 x64 前端"]
@@ -24,19 +24,19 @@ xta64 的兼容层由 `third_party/box64` 固定到上游正式版 [v0.4.4](http
 ```mermaid
 flowchart TB
     Package["固定版本源码与运行库包"] --> Prepare[":core:buildXta64Payload<br/>校验 / 构建 mainobj + 执行入口<br/>适配 ELF 装载元数据"]
-    Prepare --> Assets["core/assets/files/xta64<br/>loader / 运行库 / 配置 / 许可证"]
+    Prepare --> Assets["core/assets/files/uncompressed/xta64<br/>loader / 运行库 / 配置 / 许可证"]
     Assets --> APK["AGP 打包 assets"]
     APK --> API["运行时 APK assets API"]
-    API --> Guest["只读 guest tmpfs<br/>/sys/kernel/xta64"]
+    API --> Guest["decorfs 只读资源挂载<br/>/sys/kernel/xta64"]
     Assets --> Embed["standalone 同源 go:embed"]
 ```
 
 | 项目 | 契约 |
 |---|---|
 | 构建入口 | `:core:buildXta64Payload` 随每次 APK 构建运行：按固定 Box64 源码构建 mainobj + 执行入口，从 Gradle 解析的 Debian 包取出 A64 glibc 与 libgcc |
-| 包校验 | Debian 包的版本与 SHA-256 固定在 `core/build.gradle.kts`，不符即构建失败；`SHA256SUMS` 列出实际载荷，运行时据此枚举文件 |
+| 包校验 | Debian 包的版本与 SHA-256 固定在 `core/build.gradle.kts`，不符即构建失败；`SHA256SUMS` 列出实际载荷，可对照校验文件内容 |
 | 运行库 | 固定 glibc `2.44-2`、libgcc-s1 `16.2.0-3`，保留 pthread 退出/取消延迟装载的 `libgcc_s.so.1` 与许可证 |
-| 打包与运行 | Debug、Release 共用同一 `core/assets/files` 源目录；运行时只经 APK assets API 装入 guest 内存文件系统，挂载方式见[运行资源挂载](../runtime/assets.md#运行资源挂载) |
+| 打包与运行 | Debug、Release 共用同一 `core/assets/files` 源目录；运行时通过统一资源目录在 guest 只读挂载，挂载方式见[运行资源挂载](../runtime/assets.md#运行资源挂载) |
 
 更新资源时同时核对固定源码、构建配置、ELF 装载信息和运行库依赖；Box64 版本以 `third_party/box64` 的子模块提交为准，运行库版本以 `core/build.gradle.kts` 的 `xta64Runtime` 为准。原版 Box64 对照与 xta64 loader 是不同产物，不能互换。
 

@@ -1,3 +1,4 @@
+import com.android.build.api.artifact.SingleArtifact
 import java.awt.AlphaComposite
 import java.awt.Color
 import java.awt.Graphics2D
@@ -50,6 +51,16 @@ android {
     packaging {
         dex { useLegacyPackaging = false }
     }
+}
+
+androidComponents.onVariants { variant ->
+    variant.androidResources.noCompress.addAll(
+        variant.artifacts.get(SingleArtifact.ASSETS).map { merged ->
+            val root = merged.asFile
+            root.resolve("uncompressed").walkTopDown().filter { it.isFile }
+                .map { "assets/" + it.relativeTo(root).invariantSeparatorsPath }.sorted().toList()
+        },
+    )
 }
 
 dependencies {

@@ -25,4 +25,4 @@ App 示例使用 `<filesDir>/rootfs`。控制台运行命令前，App 作为调�
 
 进入 guest 后，安装工具通过普通 create/write/chmod/rename 等操作管理文件，沿用 decorfs 的创建、属性与名称语义。完整内容替换由创建临时文件、写入、rename 完成，不增加整文件字节参数或软件专用 FFI。
 
-rootfs 中的程序是调用方提供的文件系统输入。APK 的只读运行资源仍遵守[assets 供给](assets.md)：在内存与独立 guest tmpfs 中装载，不复制为宿主资源文件。框架不把默认示例转换成资源落盘的例外。
+rootfs 中的程序是调用方提供的文件系统输入。APK 的只读运行资源按目录挂载，详见[资源供给](assets.md)。框架不把默认示例转换成资源落盘的例外。

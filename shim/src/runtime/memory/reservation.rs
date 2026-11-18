@@ -90,7 +90,7 @@ impl Reservation {
 
     /// 按原生参数替换预留内部的整页范围；文件描述符只借用到 mmap 返回。
     /// 拒绝 NOREPLACE、自动增长及显式大页，避免越出所有权范围。非匿名文件
-    /// 每次做一次 fstatfs 冷路径校验，拒绝会令内核扩大长度的 hugetlbfs。
+    /// hugetlbfs 的 inode 块大小等于该挂载的大页大小，内核可能按它扩大映射长度。
     /// 原生失败原样返回，不承诺失败原子性、回滚或旧映射仍可访问。
     ///
     /// # Safety
@@ -127,6 +127,11 @@ impl Reservation {
             .map_err(|_| FixedError::BeforeUpdate(io::Error::from_raw_os_error(libc::EOVERFLOW)))?;
         if flags & libc::MAP_ANONYMOUS == 0
             && let Some(file) = file
+            // hugetlbfs sets s_blocksize_bits to huge_page_shift. Ordinary
+            // page-sized files, including AppFuse, need no filesystem stat.
+            && rustix::fs::fstat(file)
+                .map_err(|error| FixedError::BeforeUpdate(error.into()))?
+                .st_blksize as u64 > self.page_size as u64
             && rustix::fs::fstatfs(file)
                 .map_err(|error| FixedError::BeforeUpdate(error.into()))?
                 .f_type as u64

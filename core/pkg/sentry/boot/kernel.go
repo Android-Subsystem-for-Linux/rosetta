@@ -77,7 +77,6 @@ type Runtime struct {
 	limits       *limits.LimitSet
 	mountOptions []decorfs.MountOptions
 	decorfs      *decorfs.FilesystemType
-	resources    assets.Resources
 	initTG       *kernel.ThreadGroup
 }
 
@@ -244,7 +243,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	}
 	r := &Runtime{
 		Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: rootCreds, TaskCreds: taskCreds,
-		UserNS: userNS, resources: resources, decorfs: decorfsType, mountOptions: mountOptions,
+		UserNS: userNS, decorfs: decorfsType, mountOptions: mountOptions,
 	}
 	for _, mount := range spec.Mounts {
 		if mount.Type == "cgroup" {

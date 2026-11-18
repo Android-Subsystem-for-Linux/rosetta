@@ -12,7 +12,7 @@ flowchart TB
     Anchor -->|"MountDisconnected + ConnectMountAt"| Root["正式根：decorfs<br/>计入 mounts，guest 看到这一层"]
     Root --> Host["原宿主 inode / 真实 I/O 错误"]
     Root --> Other["proc / sys / dev / 独立 tmpfs"]
-    Other --> Loader["/sys/kernel/xta64<br/>assets API → 内存 → 只读 guest tmpfs"]
+    Other --> Loader["/sys/kernel/xta64<br/>decorfs 只读资源子树"]
 ```
 
 空 tmpfs 是 namespace 的固定底层根，被 decorfs 正式根覆盖；`MountNamespace.Root()` 返回顶层 decorfs。它没有 rootfs 上层数据、copy-up 或 COW，也不接收 assets 副本。引用由 MountNamespace/Kernel 持有并释放。

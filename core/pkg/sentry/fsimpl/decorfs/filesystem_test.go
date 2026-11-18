@@ -10,7 +10,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/LukeXeon/rosetta/core/assets"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 )
@@ -26,7 +25,7 @@ type fixture struct {
 func (f *fixture) open(t testing.TB, dataDir, path string) {
 	t.Helper()
 	f.t, f.dataDir, f.path = t, dataDir, path
-	fs, err := openHostState(dataDir, assets.New())
+	fs, err := openHostState(dataDir)
 	if err != nil {
 		t.Fatal(err)
 	}

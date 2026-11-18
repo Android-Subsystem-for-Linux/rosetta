@@ -122,7 +122,6 @@ func Boot(containerID, dataDir, specJSON string, session proxy.SentryHostProxy) 
 	if err != nil {
 		return nil, err
 	}
-	resources := assets.New()
 	host, err := hostedhost.New(session)
 	if err != nil {
 		return nil, err
@@ -131,7 +130,7 @@ func Boot(containerID, dataDir, specJSON string, session proxy.SentryHostProxy) 
 	cpuid.Initialize()
 	return &Sentry{
 		containerID: containerID, dataDir: dataDir,
-		session: session, spec: spec, sources: srcs, host: host, resources: resources,
+		session: session, spec: spec, sources: srcs, host: host, resources: assets.New(host),
 		status: hostedpb.ContainerStatus_CONTAINER_CREATED, done: make(chan struct{}),
 	}, nil
 }

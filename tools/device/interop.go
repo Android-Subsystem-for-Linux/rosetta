@@ -130,7 +130,7 @@ func runFloating(t *tool, arguments []string) error {
 		"--manifest-path", "xta64/tools/xta64-build/Cargo.toml", "--", "floating-test", rootfs)); err != nil {
 		return err
 	}
-	libraries := filepath.Join(t.root, "core/assets/files/xta64/lib")
+	libraries := filepath.Join(t.root, "core/assets/files/uncompressed/xta64/lib")
 	for _, name := range []string{"ld-linux-aarch64.so.1", "libc.so.6"} {
 		if err := link(filepath.Join(libraries, name), filepath.Join(rootfs, "lib", name)); err != nil {
 			return err

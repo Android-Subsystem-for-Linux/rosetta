@@ -93,6 +93,9 @@ afterTrailingSymlink:
 	}
 	if linuxerr.Equals(linuxerr.ENOENT, err) && mayCreate {
 		if parent.inode.isSynthetic() {
+			if fs.resourceMount {
+				return nil, linuxerr.EROFS
+			}
 			return nil, linuxerr.EPERM
 		}
 
@@ -222,7 +225,9 @@ func (d *dentry) open(ctx context.Context, rp *vfs.ResolvingPath, opts *vfs.Open
 		}
 		fd := &directoryFD{}
 		fd.LockFD.Init(&d.inode.locks)
-		if err := fd.vfsfd.Init(fd, opts.Flags, rp.Credentials(), mnt, &d.vfsd, &vfs.FileDescriptionOptions{}); err != nil {
+		if err := fd.vfsfd.Init(fd, opts.Flags, rp.Credentials(), mnt, &d.vfsd, &vfs.FileDescriptionOptions{
+			UseDentryMetadata: d.inode.fs.resourceMount,
+		}); err != nil {
 			return nil, err
 		}
 		return &fd.vfsfd, nil

@@ -50,7 +50,7 @@ flowchart LR
 
 `freeze.json` 绑定实际安装 APK/测试 APK、runsc、ELF 指纹及设备环境；`bundles/` 保存实际 OCI，`logs/<target>/` 保存枚举、逐次执行和覆盖集合，`results/` 保留逐目标 PASS/FAIL。成绩只属于这份安装产物，不用预期失败清单抵消失败。完整目标集与历史 231、240、250 及上一冻结 252 通过集合逐项比较，至少 229 项通过且零回退。
 
-隔离、夹具和验收细节见[测试接入](../../docs/development/upstream-tests.md)、[内核装配](../../docs/runtime/kernel-capabilities.md)和[统一验收](../../docs/development/validation.md)。运行资源仍经 assets API/内存 guest tmpfs 提供；测试 rootfs 的原 Linux 测试件不改变产品资源来源。部署卸载重装，不迁移旧 DB。
+隔离、夹具和验收细节见[测试接入](../../docs/development/upstream-tests.md)、[内核装配](../../docs/runtime/kernel-capabilities.md)和[统一验收](../../docs/development/validation.md)。产品使用 [decorfs 只读资源目录](../../docs/runtime/assets.md)，原 Linux 测试件由测试 rootfs 提供。部署卸载重装，不迁移旧 DB。
 
 独占指令、x18、向量访存、字面量和缓存维护的独立探针保留原入口，以 `-probe` 运行；它们不是 GTest，也不计入 baseline 成绩。上游模式没有枚举失败后的通过兜底。
 

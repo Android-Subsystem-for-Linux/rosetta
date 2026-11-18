@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LukeXeon/rosetta/core/assets"
 	"golang.org/x/sys/unix"
 )
 
@@ -185,7 +184,7 @@ func TestBucketLockSubprocess(t *testing.T) {
 
 func openBucketFilesystem(t testing.TB, dataDir string) *hostState {
 	t.Helper()
-	fs, err := openHostState(dataDir, assets.New())
+	fs, err := openHostState(dataDir)
 	if err != nil {
 		t.Fatal(err)
 	}

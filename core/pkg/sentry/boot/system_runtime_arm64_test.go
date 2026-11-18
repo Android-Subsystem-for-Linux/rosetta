@@ -32,7 +32,8 @@ func TestRuntimeResourceMounts(t *testing.T) {
 				fs := runtime.Kernel.VFS()
 				root := runtime.rootMount.Root(ctx)
 				defer root.DecRef(ctx)
-				manifest, err := runtime.resources.ReadFile("xta64/SHA256SUMS")
+				resources := assets.New(nil)
+				manifest, err := resources.ReadFile("xta64/SHA256SUMS")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -43,7 +44,7 @@ func TestRuntimeResourceMounts(t *testing.T) {
 					}
 				}
 				for _, name := range names {
-					original, err := runtime.resources.ReadFile("xta64/" + name)
+					original, err := resources.ReadFile("xta64/" + name)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -129,7 +130,7 @@ func TestRuntimeResourceMounts(t *testing.T) {
 }
 
 func TestBox64InterpreterAndLoadSegments(t *testing.T) {
-	data, err := assets.New().ReadFile("xta64/loader")
+	data, err := assets.New(nil).ReadFile("xta64/loader")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,12 +155,12 @@ func TestBox64InterpreterAndLoadSegments(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range dependencies {
-		if _, err := assets.New().ReadFile("xta64/lib/" + name); err != nil {
+		if _, err := assets.New(nil).ReadFile("xta64/lib/" + name); err != nil {
 			t.Fatalf("missing native runtime dependency %q: %v", name, err)
 		}
 	}
 	// glibc 在首次 pthread_exit/取消时才 dlopen,不会出现在 Box64 的 NEEDED 中。
-	if _, err := assets.New().ReadFile("xta64/lib/libgcc_s.so.1"); err != nil {
+	if _, err := assets.New(nil).ReadFile("xta64/lib/libgcc_s.so.1"); err != nil {
 		t.Fatalf("missing native pthread unwind runtime: %v", err)
 	}
 	var end uint64

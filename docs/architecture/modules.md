@@ -27,7 +27,7 @@ flowchart TB
 | 记录层 | Supervisor WorkerStore/WorkerDao 公共出生快照 + 容器关系 DAO；Role 不被框架强制依赖 SupervisorDatabase |
 | Go 角色实现 | core/pkg/roles/sentry；decorfs 位于 core/pkg/sentry/fsimpl/decorfs |
 | Go 宿主接缝 | core/pkg/hosted/{host,proxy,control}；仅宿主/地址空间代理，不识别组件槽 |
-| 静态资源 | core/assets 的 Resources/ResourceManager；Sentry Runtime 负责 guest 只读装载 |
+| 静态资源 | core/assets 的 Resources/ResourceManager；Sentry 选择挂载点，decorfs 提供通用只读目录挂载 |
 | 执行端 | 顶层 `shim/`（[概览](../shim/overview.md)） |
 | x64 兼容层 | 顶层 `xta64/` Rust crate（[xta64](../shim/xta64.md)）；与 shim 同属根 Cargo workspace，Box64 兼容层仍由 Box64 的 CMakeLists 构建 |
 | DBT 持久缓存 | cache.db 的所有权见[数据库](../storage/database.md) |

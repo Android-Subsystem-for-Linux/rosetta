@@ -1,3 +1,4 @@
+import groovy.json.JsonOutput
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.zip.ZipFile
@@ -171,7 +172,7 @@ val xta64PackageMembers = buildMap {
 val buildXta64Payload = tasks.register<Xta64Payload>("buildXta64Payload") {
     group = "build"
     description =
-        "Build the xta64 loader and assemble its runtime libraries under core/assets/files."
+        "Build the xta64 loader and assemble its runtime libraries."
     packages.from(xta64Runtime)
     sha256.putAll(xta64PackageSha256)
     members.putAll(xta64PackageMembers)
@@ -185,13 +186,19 @@ val buildXta64Payload = tasks.register<Xta64Payload>("buildXta64Payload") {
     cargoCommand.set(cargoBin)
     workspace.set(repository)
     searchPath.set(rootProject.extra["toolPath"] as String)
+    outputDirectory.set(layout.buildDirectory.dir("generated/xta64Assets"))
+}
+
+val stageRuntimeAssets = tasks.register<RuntimeAssets>("stageRuntimeAssets") {
+    sourceAssets.set(layout.projectDirectory.dir("src/main/assets"))
+    generated.set(buildXta64Payload.flatMap { it.outputDirectory })
     outputDirectory.set(layout.projectDirectory.dir("assets/files"))
 }
 
 val generateGoSources = tasks.register("generateGoSources") {
     group = "build"
     description = "Generate every Go source and embedded resource that core compiles against."
-    dependsOn(generateGoProto, generateExecutionConstants, generateStateify, buildXta64Payload)
+    dependsOn(generateGoProto, generateExecutionConstants, generateStateify, stageRuntimeAssets)
 }
 generateStateify.configure { mustRunAfter(generateGoProto, generateExecutionConstants) }
 
@@ -244,12 +251,15 @@ tasks.register<Exec>("buildRunsc") {
 }
 
 tasks.named("check") { dependsOn(goLint, goTest) }
-tasks.named("preBuild") { dependsOn(buildXta64Payload) }
+// Both APK and Go embed consume the staged tree, including source-set additions.
+android.sourceSets.getByName("main").assets.setSrcDirs(emptyList<File>())
 
 androidComponents {
     onVariants { variant ->
-        // go:embed 只能读取包目录内的文件，所以载荷固定生成在 core/assets/files，APK 打包同一目录。
-        variant.sources.assets?.addStaticSourceDirectory("assets/files")
+        variant.sources.assets?.addGeneratedSourceDirectory(
+            stageRuntimeAssets,
+            RuntimeAssets::outputDirectory,
+        )
         val name = variant.name
         val cap = name.replaceFirstChar { it.uppercase() }
         val linkerFlags = buildList {
@@ -445,7 +455,6 @@ abstract class Xta64Payload : DefaultTask() {
         for (deb in packages.files) extract(deb, payload)
         box64.get().file("system/box64.box64rc").asFile.copyTo(File(payload, "lib/box64rc"))
         box64.get().file("LICENSE").asFile.copyTo(File(payload, "licenses/box64"))
-        // The assets API cannot list directories; the runtime reads this manifest instead.
         val manifest = payload.walkTopDown().filter { it.isFile }
             .map { it.relativeTo(payload).invariantSeparatorsPath }.sorted()
             .joinToString("") { "${digest(File(payload, it))}  $it\n" }
@@ -469,8 +478,11 @@ abstract class Xta64Payload : DefaultTask() {
                     if (!file.isFile) throw GradleException("${deb.name}: ${file.name} 不是普通文件")
                     val output = File(payload, target).apply { parentFile.mkdirs() }
                     output.outputStream().use { tar.copyTo(it) }
-                    // Keep the package modes: rootfs trees assembled from here need an executable interpreter.
-                    output.setExecutable(file.mode and 0b001_001_001 != 0, false)
+                    // The guest runtime publishes its loader and libraries executable.
+                    output.setExecutable(
+                        target.startsWith("lib/") || file.mode and 0b001_001_001 != 0,
+                        false,
+                    )
                 }
             }
         }
@@ -481,6 +493,45 @@ abstract class Xta64Payload : DefaultTask() {
         MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") {
             "%02x".format(it)
         }
+}
+
+abstract class RuntimeAssets : DefaultTask() {
+    @get:Internal abstract val sourceAssets: DirectoryProperty
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    val sourceFiles: FileTree get() = sourceAssets.asFileTree
+
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val generated: DirectoryProperty
+
+    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+
+    @get:Inject abstract val fileOperations: FileSystemOperations
+
+    // Gradle's file-content snapshots do not include changes to the execute bit.
+    @get:Input
+    val executableFiles: List<String>
+        get() = listOf(
+            sourceAssets.dir("uncompressed").get().asFile,
+            generated.get().asFile,
+        ).flatMap { root ->
+            root.walkTopDown().filter { it.isFile && it.canExecute() }
+                .map { it.relativeTo(root).invariantSeparatorsPath }.toList()
+        }.sorted()
+
+    @TaskAction
+    fun stage() {
+        val output = outputDirectory.get().asFile
+        fileOperations.sync {
+            from(sourceAssets)
+            from(generated) { into("uncompressed") }
+            into(output)
+            duplicatesStrategy = DuplicatesStrategy.FAIL
+        }
+        output.resolve("uncompressed.exec").writeText(JsonOutput.toJson(executableFiles))
+    }
 }
 
 abstract class GomobileBind : Exec() {

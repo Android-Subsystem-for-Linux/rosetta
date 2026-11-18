@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
+import com.github.rosetta.workers.parcel.AssetFileResult
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ContainerParams
 import com.github.rosetta.workers.parcel.ExecutorBinding
@@ -245,6 +246,9 @@ class SupervisorCoordinator(
     }
 
     inner class SentryHost(private val containerId: String, private val owner: WorkerId) {
+        suspend fun openAssetProxy(name: String): AssetFileResult =
+            SupervisorAssetFiles.open(context, name)
+
         suspend fun authorizeCaller(uid: Int, pid: Int): Boolean = store.get(owner)?.let {
             it.state != ProcessState.DEAD && it.launch.role == sentryFactory.key &&
                 it.uid == uid && it.pid == pid

@@ -210,7 +210,7 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 	initTG.Leader().UTSNamespace().RestoreSpecValues(spec.Hostname, domainname)
 	r := &Runtime{
 		ID: id, Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: rootCreds, TaskCreds: taskCreds,
-		UserNS: userNS, resources: resources, mountOptions: mountOptions,
+		UserNS: userNS, mountOptions: mountOptions,
 		rootMount: initTG.Leader().GetMountNamespace(), initTG: initTG, staged: true, restored: true,
 	}
 	if r.limits, err = r.processLimits(); err != nil {

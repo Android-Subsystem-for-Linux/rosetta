@@ -6,6 +6,16 @@ option go_package = "github.com/LukeXeon/rosetta/core/api/rosetta/hosted;hostedp
 option java_package = "com.github.rosetta.proto.hosted";
 option java_multiple_files = true;
 
+// Metadata returned by AssetManager for one directory in the APK.
+message AssetDirectory {
+  message Entry {
+    string name = 1;
+    bool directory = 2;
+    int64 size = 3;
+  }
+  repeated Entry entries = 1;
+}
+
 message ExecRequest {
   repeated string argv = 1;
 }

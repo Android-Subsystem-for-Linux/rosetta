@@ -80,8 +80,8 @@
 ### 资源
 
 - assets 资源统一由 `core/assets` 的 Resources 抽象与 ResourceManager 管理；业务层只访问抽象，不识别或直接引用 mobile/embed 后端。后端由构建或入口明确选择，不按 GOOS 或读取错误猜测。
-- Go mobile 产品只经 APK assets API 读取运行时载荷（含 xta64），禁止解包或复制成宿主资源文件、禁止从副本目录读取。运行资源用内存 blob 或独立的只读 guest tmpfs 提供，随容器 Kernel 回收，不恢复 rootfs COW 上层。必要的宿主挂载点和文件操作允许；禁止的是把 assets 内容另存为宿主资源文件。
-- 非 Go mobile 的程序与测试使用编译时 `go:embed` 的同源资源；不保留 `ROSETTA_X64LOADER_DIR`/`os.Open` 目录入口。standalone 的 embed 验证不能代替 APK assets API 验证。
+- Go mobile 产品只经 APK assets API 读取运行时载荷（含 xta64），禁止解包或复制成宿主资源文件、禁止从副本目录读取。可挂载资源来自未压缩的 APK 子树，decorfs 按目录只读挂载。Supervisor 按规范路径持有成功打开的原始 AppFuse FD 直到进程退出，并通过 AIDL 向 Sentry 交付副本，系统不支持其映射时按文件生成匿名 memfd。必要的宿主挂载点和文件操作允许；禁止的是把 assets 内容另存为宿主资源文件。
+- 非 Go mobile 的程序与测试使用编译时 `go:embed` 的同源资源，挂载的普通文件按需生成 memfd；不保留 `ROSETTA_X64LOADER_DIR`/`os.Open` 目录入口。standalone 的 embed 验证不能代替 APK assets API 验证。
 - Introspection XML、文本配置等外部资源保持独立文件与单一资源源目录，不手工内联，不用环境变量或宿主目录 fallback。
 - systrap 生成的执行代码保留上游形态，不纳入 Resources 改造。资源来源不随内存文件或角色重构改变；任何冲突立即报告并取得确认。
 

@@ -10,14 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LukeXeon/rosetta/core/assets"
 	"golang.org/x/sys/unix"
 )
 
 func BenchmarkDecorFSInitialize(b *testing.B) {
 	data := b.TempDir()
 	for range b.N {
-		fs, err := openHostState(data, assets.New())
+		fs, err := openHostState(data)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -61,7 +60,7 @@ func BenchmarkDecorFSBucketWait(b *testing.B) {
 	workers := runtime.GOMAXPROCS(0)
 	filesystems := make([]*hostState, workers)
 	for i := range filesystems {
-		fs, err := openHostState(data, assets.New())
+		fs, err := openHostState(data)
 		if err != nil {
 			b.Fatal(err)
 		}

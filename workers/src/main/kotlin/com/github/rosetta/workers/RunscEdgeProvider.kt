@@ -9,8 +9,6 @@ import android.content.ServiceConnection
 import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
-import android.os.Handler
-import android.os.HandlerThread
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
@@ -51,17 +49,11 @@ class RunscEdgeProvider : ContentProvider() {
     private val sessions = mutableMapOf<Pair<Int, String>, Job>()
     private lateinit var application: Context
 
-    // Proxy file descriptor callbacks share one IO thread for the whole Provider.
-    private lateinit var ioThread: HandlerThread
-    private lateinit var ioHandler: Handler
-
     // Accessed only on Main, including all ServiceConnection callbacks.
     private var binding: Binding? = null
 
     override fun onCreate(): Boolean {
         application = requireNotNull(context).applicationContext
-        ioThread = HandlerThread("RunscEdgeProvider-io").apply { start() }
-        ioHandler = Handler(ioThread.looper)
         return true
     }
 
@@ -185,11 +177,7 @@ class RunscEdgeProvider : ContentProvider() {
         val storage = requireNotNull(application.getSystemService(StorageManager::class.java)) {
             "StorageManager 不可用"
         }
-        return storage.openProxyFileDescriptor(
-            ParcelFileDescriptor.MODE_READ_ONLY,
-            BytesCallback(result.toByteArray()),
-            ioHandler,
-        )
+        return ProxyFileDescriptors.openReadOnly(storage, BytesCallback(result.toByteArray()))
     }
 
     private fun errorText(error: Exception): String {
@@ -253,7 +241,6 @@ class RunscEdgeProvider : ContentProvider() {
     }
 
     override fun shutdown() {
-        ioThread.quitSafely()
         scope.cancel("Provider 已关闭")
         runBlocking(Dispatchers.Main.immediate) {
             binding?.close(CancellationException("Provider 已关闭"))

@@ -3,6 +3,7 @@
 package decorfs
 
 import (
+	"github.com/LukeXeon/rosetta/core/assets"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/atomicbitops"
 	"gvisor.dev/gvisor/pkg/context"
@@ -40,7 +41,8 @@ type dentryCache struct {
 //
 // +stateify savable
 type FilesystemType struct {
-	host *hostState `state:"nosave"`
+	host      *hostState       `state:"nosave"`
+	resources assets.Resources `state:"nosave"`
 }
 
 // filesystem implements vfs.FilesystemImpl.
@@ -59,8 +61,9 @@ type filesystem struct {
 
 	// source and readonly locate the pinned host root; a restore resolves them
 	// again. Both are immutable.
-	source   string
-	readonly bool
+	source        string
+	readonly      bool
+	resourceMount bool
 
 	// clock is a realtime clock used to set timestamps in file operations.
 	clock ktime.Clock
@@ -187,7 +190,7 @@ func (fs *filesystem) Release(ctx context.Context) {
 	// have released all external resources above rather than relying on dentry
 	// destructors. fs.root may be nil if creating the client or initializing the
 	// root dentry failed in GetFilesystem.
-	if refs.GetLeakMode() != refs.NoLeakChecking && fs.root != nil {
+	if fs.root != nil && (fs.resourceMount || refs.GetLeakMode() != refs.NoLeakChecking) {
 		fs.renameMu.Lock()
 		fs.root.releaseExtraRefsRecursiveLocked(ctx)
 		fs.evictAllCachedDentriesLocked(ctx)

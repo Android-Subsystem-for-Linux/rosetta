@@ -41,7 +41,7 @@ sequenceDiagram
 
 ## content 入口
 
-唯一路径为 `/attach`，`mode` 必须为 `r`。端口与令牌走 URI query；`openFile` 用 `StorageManager.openProxyFileDescriptor` 返回只读代理文件描述符，回调由 Provider 的共享 IO HandlerThread 执行，底层是序列化后的 `AttachResult` 字节数组。它只报告是否接受 gRPC 接入，不查询 Supervisor 状态，不包含业务命令。
+唯一路径为 `/attach`，`mode` 必须为 `r`。端口与令牌走 URI query；`openFile` 用 `StorageManager.openProxyFileDescriptor` 返回只读代理文件描述符，回调由 Supervisor 进程与资源代理共用的 HandlerThread 执行，底层是序列化后的 `AttachResult` 字节数组。它只报告是否接受 gRPC 接入，不查询 Supervisor 状态，不包含业务命令。
 
 | 方向 | 项目 | 类型 | 含义 |
 |---|---|---|---|

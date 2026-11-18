@@ -119,7 +119,7 @@ tasks.register<JavaExec>("ktlintCheck") {
     description = "Lint handwritten Kotlin and Gradle scripts."
     classpath = ktlint
     mainClass.set("com.pinterest.ktlint.Main")
-    inputs.files(kotlinSources, file(".editorconfig"))
+    inputs.files(providers.provider { kotlinSources.files }, file(".editorconfig"))
     doFirst { args(kotlinSources.files.sorted().map { it.absolutePath }) }
 }
 

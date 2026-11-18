@@ -54,6 +54,8 @@ Sentry 维护映射资源与确认状态；executor 维护关联和实际 FD。�
 
 活连接不跨 checkpoint/restore 存续：保存前内核撤销指向宿主文件和 `/dev/shim` memfd 的映射，恢复的地址空间由新 executor 承载，经本协议重新取得映射 FD（见 [checkpoint 与 restore](../runtime/checkpoint.md)）。未来若引入上述选项、原地换成无关文件的来源或新的设备映射语义，须单独 review 来源适配；当前方案不声称覆盖未接入的语义，也不自行添加 fallback。
 
+executor 固定映射前检查文件的页大小。Linux 的 hugetlbfs inode 块大小等于所属挂载的大页大小，只有块大小超过宿主页时才需要用 `fstatfs` 识别并拒绝这种文件，以免内核把映射扩大到预留区间之外。普通页大小的 AppFuse 文件可以直接映射，即使其服务端没有实现 `FUSE_STATFS`。[Linux hugetlbfs 块大小设置](https://github.com/torvalds/linux/blob/v6.12/fs/hugetlbfs/inode.c#L1396)
+
 ## FilesUpdated 参数
 
 Sentry → executor，使用 `/com/github/rosetta/Executor` 的 `com.github.rosetta.MappingControl`。

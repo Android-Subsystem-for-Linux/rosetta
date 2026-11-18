@@ -1,6 +1,7 @@
 package com.github.rosetta.workers
 
 import android.os.ParcelFileDescriptor
+import com.github.rosetta.workers.parcel.AssetFileResult
 import com.github.rosetta.workers.parcel.ExecutorBinding
 import com.github.rosetta.workers.parcel.ExecutorBootstrap
 import kotlinx.coroutines.CoroutineScope
@@ -18,6 +19,10 @@ class SentryHostStub(
             check(session.authorizeCaller(uid, pid))
             action()
         }
+    }
+
+    override fun openAssetProxy(name: String): AssetFileResult = fromBinder {
+        session.openAssetProxy(name)
     }
 
     override fun spawnAddressSpace(

@@ -11,7 +11,7 @@ import (
 )
 
 func TestResourceStreamsAndOwnership(t *testing.T) {
-	resources := New()
+	resources := New(nil)
 	first, err := resources.Open("xta64/SHA256SUMS")
 	if err != nil {
 		t.Fatal(err)
@@ -64,7 +64,7 @@ func TestResourceStreamsAndOwnership(t *testing.T) {
 }
 
 func TestResourceNamesAndExistingLoader(t *testing.T) {
-	resources := New()
+	resources := New(nil)
 	for _, name := range []string{".", "../xta64/loader", "/xta64/loader", "xta64/../loader"} {
 		if _, err := resources.Open(name); !errors.Is(err, fs.ErrInvalid) {
 			t.Fatalf("name %q: %v", name, err)

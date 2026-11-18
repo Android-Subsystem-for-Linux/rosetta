@@ -21,6 +21,7 @@ type AddressSpaceProxy interface {
 
 // SentryHostProxy 是 ISentryHost binder 的 Go 视图。
 type SentryHostProxy interface {
+	AssetFiles
 	// SpawnAddressSpace 请求 supervisor 拉起 executor 并交付 memoryFile、FD 通道和强制终止 pipe 读端,
 	// config is ExecutorBootstrap protobuf; Ready returns the typed handshake.
 	SpawnAddressSpace(config []byte, memoryFileFD, controlFD, killFD int64) (AddressSpaceProxy, error)

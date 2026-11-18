@@ -79,6 +79,12 @@ func (h *Host) SwapHost(session proxy.SentryHostProxy) {
 	h.mu.Unlock()
 }
 
+func (h *Host) ReadDir(name string) ([]byte, error) { return h.sessionSnapshot().ReadDir(name) }
+
+func (h *Host) OpenProxyFD(name string) (int32, error) {
+	return h.sessionSnapshot().OpenProxyFD(name)
+}
+
 func (h *Host) sessionSnapshot() proxy.SentryHostProxy {
 	h.mu.Lock()
 	defer h.mu.Unlock()

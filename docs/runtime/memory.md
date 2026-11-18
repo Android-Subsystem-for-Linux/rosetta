@@ -37,4 +37,4 @@ flowchart LR
 
 gVisor 上游 pgalloc/memutil 的通用实现保留，包括上游自带 DiskBackedFile 选项；本产品不选它。不能误删上游回收/清零能力或独立的 Android 兼容。
 
-assets 仍运行时从 API 读取，只进入内存 blob/独立 guest tmpfs，不产生宿主资源副本。
+静态资源的只读 FD 及其回收遵循[资源目录与 guest 挂载](assets.md)。

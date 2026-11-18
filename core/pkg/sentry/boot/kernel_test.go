@@ -53,7 +53,7 @@ func TestKernelInitialization(t *testing.T) {
 		},
 		Root: &specs.Root{Path: "/tmp"},
 	}
-	runtime := newBootProbeRuntime(t, bootProbePlatform{}, spec.Root.Path, false, assets.New(), t.TempDir())
+	runtime := newBootProbeRuntime(t, bootProbePlatform{}, spec.Root.Path, false, assets.New(nil), t.TempDir())
 	if runtime.Kernel == nil || runtime.Kernel.MemoryFile() == nil || runtime.Kernel.VFS() == nil ||
 		runtime.UserNS.MapFromKUID(runtime.TaskCreds.EffectiveKUID) != 0 {
 		t.Fatal("内核、VFS 或虚拟 root 身份未装配")
@@ -192,7 +192,7 @@ func (p bootProbePlatform) stageDecorFSRootWithDataDir(t *testing.T, dataDir str
 	if err := os.WriteFile(root+"/hello", []byte("rosetta"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	resources := assets.New()
+	resources := assets.New(nil)
 	runtime := newBootProbeRuntime(t, p, root, readonly, resources, dataDir, extraMounts...)
 	defer runtime.Close()
 	stdio := bootProbeStdio(t)

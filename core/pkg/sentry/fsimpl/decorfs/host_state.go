@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/LukeXeon/rosetta/core/assets"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/hostcompat"
 	"gvisor.dev/gvisor/pkg/log"
@@ -142,12 +141,12 @@ type hostState struct {
 	closeError error
 }
 
-func openHostState(dataDir string, resources assets.Resources) (*hostState, error) {
-	return (&hostState{}).open(dataDir, resources)
+func openHostState(dataDir string) (*hostState, error) {
+	return (&hostState{}).open(dataDir)
 }
 
-func (fs *hostState) open(dataDir string, resources assets.Resources) (*hostState, error) {
-	if !filepath.IsAbs(dataDir) || resources == nil {
+func (fs *hostState) open(dataDir string) (*hostState, error) {
+	if !filepath.IsAbs(dataDir) {
 		return nil, unix.EINVAL
 	}
 	// Android may spell the same App directory as /data/user/0 or /data/data.

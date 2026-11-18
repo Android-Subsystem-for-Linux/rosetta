@@ -45,12 +45,16 @@ func (d *dentry) Translate(ctx context.Context, required, optional memmap.Mappab
 	defer d.inode.handleMu.RUnlock()
 	if d.inode.mmapFD.RacyLoad() >= 0 {
 		mr := optional
+		perms := hostarch.AnyAccess
+		if d.inode.fs.resourceMount {
+			perms = hostarch.ReadExecute
+		}
 		return []memmap.Translation{
 			{
 				Source: mr,
 				File:   &d.inode.mmapFile,
 				Offset: mr.Start,
-				Perms:  hostarch.AnyAccess,
+				Perms:  perms,
 			},
 		}, nil
 	}

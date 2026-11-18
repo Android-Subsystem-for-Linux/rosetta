@@ -31,6 +31,7 @@ type PreparedMount struct {
 	fs       *FilesystemType
 	source   string
 	file     *hostFile
+	resource bool
 	readonly bool
 	hostUDS  config.HostUDS
 	hostFIFO config.HostFifo
@@ -38,11 +39,14 @@ type PreparedMount struct {
 
 // NewFilesystemType creates the decorfs instance shared by all mounts in a Kernel.
 func NewFilesystemType(dataDir string, resources assets.Resources) (*FilesystemType, error) {
-	host, err := openHostState(dataDir, resources)
+	if resources == nil {
+		return nil, linuxerr.EINVAL
+	}
+	host, err := openHostState(dataDir)
 	if err != nil {
 		return nil, err
 	}
-	return &FilesystemType{host: host}, nil
+	return &FilesystemType{host: host, resources: resources}, nil
 }
 
 // PrepareMount resolves and pins a host source without donating an FD.
@@ -115,44 +119,45 @@ func (ft *FilesystemType) Release(ctx context.Context) {
 // GetFilesystem implements vfs.FilesystemType.GetFilesystem.
 func (ft *FilesystemType) GetFilesystem(ctx context.Context, vfsObj *vfs.VirtualFilesystem, creds *auth.Credentials, source string, opts vfs.GetFilesystemOptions) (*vfs.Filesystem, *vfs.Dentry, error) {
 	m, ok := opts.InternalData.(*PreparedMount)
-	if !opts.InternalMount || !ok || m == nil || m.fs != ft || m.file == nil {
+	if !opts.InternalMount || !ok || m == nil || m.fs != ft || (m.file == nil && !m.resource) {
 		return nil, nil, linuxerr.EINVAL
 	}
 	mf := pgalloc.MemoryFileFromContext(ctx)
 	if mf == nil {
 		return nil, nil, linuxerr.EINVAL
 	}
-	file := m.take()
-	transferred := false
-	defer func() {
-		if !transferred {
-			file.Close()
-		}
-	}()
 	devMinor, err := vfsObj.GetAnonBlockDevMinor()
 	if err != nil {
 		return nil, nil, err
 	}
 	fs := &filesystem{
-		mf:         mf,
-		clock:      ktime.RealtimeClockFromContext(ctx),
-		devMinor:   devMinor,
-		inoByKey:   make(map[inoKey]uint64),
-		inodeByKey: make(map[inoKey]*inode),
-		hostUDS:    m.hostUDS,
-		hostFIFO:   m.hostFIFO,
-		source:     m.source,
-		readonly:   m.readonly,
+		mf:            mf,
+		clock:         ktime.RealtimeClockFromContext(ctx),
+		devMinor:      devMinor,
+		inoByKey:      make(map[inoKey]uint64),
+		inodeByKey:    make(map[inoKey]*inode),
+		hostUDS:       m.hostUDS,
+		hostFIFO:      m.hostFIFO,
+		source:        m.source,
+		readonly:      m.readonly,
+		resourceMount: m.resource,
 	}
 	fs.dentryCache = &dentryCache{maxCachedDentries: defaultMaxCachedDentries}
 	fs.vfsfs.Init(vfsObj, ft, fs)
-	root, err := fs.newHostDentry(file)
-	transferred = true
+	var root *dentry
+	if m.file != nil {
+		root, err = fs.newHostDentry(m.take())
+		if err == nil {
+			root.refs = atomicbitops.FromInt64(2)
+			fs.root = root
+		}
+	} else {
+		root, err = fs.newResourceRoot()
+		m.resource = false
+	}
 	if err != nil {
 		fs.vfsfs.DecRef(ctx)
 		return nil, nil, err
 	}
-	root.refs = atomicbitops.FromInt64(2)
-	fs.root = root
 	return &fs.vfsfs, &root.vfsd, nil
 }

@@ -2,31 +2,98 @@
 package assets
 
 import (
+	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
+	"path"
+	"sync"
+
+	"github.com/LukeXeon/rosetta/core/pkg/hosted/proxy"
 )
+
+const directory = "uncompressed"
+
+// Entry is immutable metadata for one child of a resource directory.
+type Entry struct {
+	Name string
+	Mode fs.FileMode
+	Size int64
+}
 
 // Resources names immutable files with the same relative path on every backend.
 type Resources interface {
 	Open(name string) (io.ReadSeekCloser, error)
 	ReadFile(name string) ([]byte, error)
+	ReadDir(name string) ([]Entry, error)
+	// OpenFD transfers a readable, mmap-capable FD with offset zero and the resource's EOF.
+	OpenFD(name string) (int, error)
 }
 
 // ResourceManager owns backend selection; callers never inspect that backend.
 // Platform-specific source files implement open using exactly one build backend.
-type ResourceManager struct{}
+type ResourceManager struct {
+	apk         proxy.AssetFiles
+	executables func() (map[string]bool, error)
+	proxyMu     sync.Mutex
+	proxyMapped bool
+	useMemFD    bool
+}
 
 var _ Resources = (*ResourceManager)(nil)
 
-// New is called by the composition entry after the mobile Context is ready.
-// It does not open resources or initialize JNI from Go package init.
-func New() Resources { return &ResourceManager{} }
+// New takes the process-local AppFuse opener on mobile. Standalone callers pass nil.
+func New(apk proxy.AssetFiles) Resources {
+	m := &ResourceManager{apk: apk, useMemFD: apk == nil}
+	m.executables = sync.OnceValues(m.readExecutables)
+	return m
+}
+
+// APK assets and embed.FS both discard Unix execute bits. The build records
+// only those bits, independently of directory enumeration.
+func (m *ResourceManager) readExecutables() (map[string]bool, error) {
+	f, err := m.open(directory + ".exec")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	var names []string
+	if err := json.NewDecoder(f).Decode(&names); err != nil {
+		return nil, fmt.Errorf("resource execute bits: %w", err)
+	}
+	result := make(map[string]bool, len(names))
+	for _, name := range names {
+		result[name] = true
+	}
+	return result, nil
+}
+
+func (m *ResourceManager) ReadDir(name string) ([]Entry, error) {
+	if !fs.ValidPath(name) {
+		return nil, &fs.PathError{Op: "readdir", Path: name, Err: fs.ErrInvalid}
+	}
+	entries, err := m.readDir(path.Join(directory, name))
+	if err != nil {
+		return nil, err
+	}
+	executable, err := m.executables()
+	if err != nil {
+		return nil, err
+	}
+	for i := range entries {
+		entry := &entries[i]
+		if entry.Mode.IsDir() || executable[path.Join(name, entry.Name)] {
+			entry.Mode |= 0o111
+		}
+	}
+	return entries, nil
+}
 
 func (m *ResourceManager) Open(name string) (io.ReadSeekCloser, error) {
 	if !fs.ValidPath(name) || name == "." {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}
 	}
-	file, err := m.open(name)
+	file, err := m.open(directory + "/" + name)
 	if err != nil {
 		return nil, err
 	}

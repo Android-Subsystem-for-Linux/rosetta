@@ -173,6 +173,9 @@ type inode struct {
 	// host distinguishes host-backed inodes from synthetic directories, sockets
 	// and pipes. Its presence survives checkpoint while host descriptors do not.
 	host *hostInode // immutable
+
+	// resource names the immutable file to reopen in this Kernel's Resources.
+	resource string
 }
 
 func (i *inode) init(host *hostInode) {
@@ -283,6 +286,9 @@ func (d *dentry) statTo(stat *linux.Statx) {
 }
 
 func (d *dentry) checkPermissions(creds *auth.Credentials, ats vfs.AccessTypes) error {
+	if ats.MayWrite() && d.inode.fs.resourceMount {
+		return linuxerr.EROFS
+	}
 	return vfs.GenericCheckPermissions(creds, ats, linux.FileMode(d.inode.mode.Load()), nil, auth.KUID(d.inode.uid.Load()), auth.KGID(d.inode.gid.Load()))
 }
 

@@ -5,19 +5,24 @@
  * executor 的故障交给地址空间的原生死亡哨兵。 */
 package com.github.rosetta.workers
 
+import android.content.res.AssetManager
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.github.rosetta.gobind.proxy.AddressSpaceProxy
 import com.github.rosetta.gobind.proxy.SentryHostProxy
+import com.github.rosetta.proto.hosted.AssetDirectory
 import com.github.rosetta.proto.hosted.ExecutorBootstrap as BootstrapConfiguration
 import com.github.rosetta.workers.parcel.ExecutorBinding
 import com.github.rosetta.workers.parcel.ExecutorBootstrap
+import java.io.FileNotFoundException
+import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 
 class SentryHostBinderAdapter(
     private val session: ISentryHost,
     private val children: SentryChildBindings,
+    private val assets: AssetManager,
     onSupervisorLost: () -> Unit,
     private val scope: CoroutineScope,
 ) : SentryHostProxy {
@@ -25,6 +30,30 @@ class SentryHostBinderAdapter(
         /* session 宿主是 supervisor 进程:它的死亡 = supervisor 死亡。 */
         runCatching { session.asBinder().linkToDeath({ onSupervisorLost() }, 0) }
             .onFailure { Log.w(TAG, "session linkToDeath 装配失败: $it") }
+    }
+
+    override fun readDir(name: String): ByteArray {
+        val children = assets.list(name) ?: throw IOException("Cannot list asset directory $name")
+        if (children.isEmpty()) throw FileNotFoundException("No asset directory at $name")
+        val directory = AssetDirectory.newBuilder()
+        for (child in children) {
+            val path = "$name/$child"
+            val entry = AssetDirectory.Entry.newBuilder().setName(child)
+            try {
+                entry.size = assets.openFd(path).use { it.length }
+            } catch (error: FileNotFoundException) {
+                // A directory has no asset FD. A compressed or missing file must report its error.
+                if (assets.list(path).isNullOrEmpty()) throw error
+                entry.directory = true
+            }
+            directory.addEntries(entry)
+        }
+        return directory.build().toByteArray()
+    }
+
+    override fun openProxyFD(name: String): Int {
+        val result = session.openAssetProxy(name)
+        return result.file?.use { it.detachFd() } ?: -result.errno
     }
 
     override fun spawnAddressSpace(
