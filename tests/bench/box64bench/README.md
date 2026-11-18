@@ -1,17 +1,16 @@
 # Box64 分层性能输入
 
-同一份 C 源码构建普通 ARM64/musl 静态 ELF 和 x64/glibc ELF，比较原生 ARM64、同真机原版 Box64、ARM64 容器和 x64 容器四条路径。原版 Box64 对照使用资源脚本固定的 Debian 包，产品使用源码构建的 xta64 loader；两者执行引擎不同。glibc/libgcc 的字节保持一致，原生对照由显式 Linux loader 装载。
+同一份 C 源码构建普通 ARM64/musl 静态 ELF 和 x64/glibc ELF，比较原生 ARM64、同真机原版 Box64、ARM64 容器和 x64 容器四条路径。原版 Box64 对照使用 `prepare.py` 固定的 Debian 包（0.4.3-3），产品使用 `third_party/box64`（v0.4.4）源码构建的 xta64 loader；两者执行引擎不同。原生对照直接使用产品 assets 里的 glibc/libgcc，由显式 Linux loader 装载。
 
 报告分三层：①原版Box64相对原生ARM64的成本；②独立syscall stress；③完整程序与启动。各层使用各自的原生基准；独立实验的百分比不相加，不以倍数乘积替代完整程序实测。
 
 ## 制备与运行
 
-需要 Zig、Python 3.9 及以上、ar、adb，以及已安装的 debug 产品和本机 `tests/build/runsc`。准备 `core/pkg/sentry/extensions/xta64/fetch_assets.sh` 固定的三个原始包：Box64、libc6、libgcc-s1。脚本从该资源入口读取 SHA-256 并校验，不重新维护一套版本；不会修改或安装 APK。
+需要 Zig、Python 3.9 及以上、ar、adb，以及已安装的 debug 产品和 `./gradlew :core:buildRunsc` 构建的 `core/build/bin/runsc`。先运行 `./gradlew :core:buildXta64Payload` 生成产品运行库，再下载 Debian 的 [box64_0.4.3-3+dfsg-1_arm64.deb](https://deb.debian.org/debian/pool/main/b/box64/box64_0.4.3-3%2Bdfsg-1_arm64.deb)，脚本按其中固定的 SHA-256 校验。脚本不会修改或安装 APK。
 
 ```sh
 python3 tests/bench/box64bench/prepare.py --zig /path/to/zig \
-  --box64-deb /path/to/box64.deb --glibc-deb /path/to/libc6.deb \
-  --libgcc-deb /path/to/libgcc-s1.deb
+  --box64-deb /path/to/box64_0.4.3-3+dfsg-1_arm64.deb
 
 python3 tests/bench/box64bench/run.py --device <真机序列号> --unbound \
   --passes 6 --repetitions 2 \

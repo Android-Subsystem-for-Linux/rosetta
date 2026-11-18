@@ -24,12 +24,11 @@ Box64 和原生对照使用 [box64bench](../box64bench/README.md) 制备的同�
 
 ## 制备
 
-需要 Zig、Python 3.9 及以上、make 与 adb。先按 box64bench 制备原版 Box64 对照，再构建基准：
+需要 Zig、Python 3.9 及以上、make 与 adb。先按 [box64bench](../box64bench/README.md#制备与运行) 制备原版 Box64 对照，再构建基准：
 
 ```sh
 python3 tests/bench/box64bench/prepare.py --zig /path/to/zig \
-  --box64-deb /path/to/box64.deb --glibc-deb /path/to/libc6.deb \
-  --libgcc-deb /path/to/libgcc-s1.deb
+  --box64-deb /path/to/box64_0.4.3-3+dfsg-1_arm64.deb
 python3 tests/bench/cpubench/prepare.py --zig /path/to/zig
 ```
 

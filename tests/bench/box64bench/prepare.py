@@ -6,9 +6,15 @@ import io
 import json
 import os
 from pathlib import Path
-import re
+import shutil
 import subprocess
 import tarfile
+
+# Debian's arm64 box64 package; the glibc/libgcc of the control are the product's own files.
+BOX64_DEB = 'box64_0.4.3-3+dfsg-1_arm64.deb'
+BOX64_SHA = '136cf47a54345d180cdcdb61ac320717d50047d6c0d13ca5e3f6335cd7e1bdbf'
+LIBRARIES = ['ld-linux-aarch64.so.1', 'libc.so.6', 'libm.so.6', 'libdl.so.2',
+             'libpthread.so.0', 'libresolv.so.2', 'librt.so.1', 'libgcc_s.so.1']
 
 
 class Preparation:
@@ -16,45 +22,34 @@ class Preparation:
     def main():
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument('--zig', required=True)
-        parser.add_argument('--box64-deb', type=Path, required=True)
-        parser.add_argument('--glibc-deb', type=Path, required=True)
-        parser.add_argument('--libgcc-deb', type=Path, required=True)
+        parser.add_argument('--box64-deb', type=Path, required=True, help=BOX64_DEB)
         args = parser.parse_args()
         repo = Path(__file__).resolve().parents[3]
         build = repo / 'tests/build/box64bench'
         (build / 'bin').mkdir(parents=True, exist_ok=True)
-        pins = (repo / 'core/pkg/sentry/extensions/xta64/fetch_assets.sh').read_text()
         runtime = build / 'native-reference'
         (runtime / 'lib').mkdir(parents=True, exist_ok=True)
-        record = {'packages': {}, 'files': {}}
-        libraries = {'ld-linux-aarch64.so.1', 'libc.so.6', 'libm.so.6', 'libdl.so.2',
-                     'libpthread.so.0', 'libresolv.so.2', 'librt.so.1', 'libgcc_s.so.1'}
-        found = set()
-        for key, package in [('BOX64', args.box64_deb), ('GLIBC', args.glibc_deb), ('GCC', args.libgcc_deb)]:
-            digest = hashlib.sha256(package.read_bytes()).hexdigest()
-            expected = re.search(r'^' + key + r'_SHA=([0-9a-f]{64})$', pins, re.MULTILINE).group(1)
-            if digest != expected:
-                raise ValueError('reference package differs from product pin: ' + str(package))
-            record['packages'][key] = digest
-            members = subprocess.check_output(['ar', '-t', str(package)]).decode().splitlines()
-            member = next(name for name in members if name.startswith('data.tar.'))
-            data = subprocess.check_output(['ar', '-p', str(package), member])
-            with tarfile.open(fileobj=io.BytesIO(data)) as archive:
-                for entry in archive:
-                    name = Path(entry.name).name
-                    if not entry.isfile() or name not in libraries | {'box64', 'box64.box64rc'}:
-                        continue
-                    destination = runtime / ('box64rc' if name == 'box64.box64rc' else name if name == 'box64' else 'lib/' + name)
-                    value = archive.extractfile(entry).read()
-                    destination.write_bytes(value)
+        package = args.box64_deb.read_bytes()
+        if hashlib.sha256(package).hexdigest() != BOX64_SHA:
+            raise ValueError(f'{args.box64_deb} is not {BOX64_DEB}')
+        record = {'packages': {'BOX64': BOX64_SHA}, 'files': {}}
+        members = subprocess.check_output(['ar', '-t', str(args.box64_deb)]).decode().splitlines()
+        member = next(name for name in members if name.startswith('data.tar.'))
+        data = subprocess.check_output(['ar', '-p', str(args.box64_deb), member])
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            for entry in archive:
+                name = Path(entry.name).name
+                if entry.isfile() and name in ('box64', 'box64.box64rc'):
+                    destination = runtime / ('box64rc' if name == 'box64.box64rc' else name)
+                    destination.write_bytes(archive.extractfile(entry).read())
                     destination.chmod(0o755)
-                    record['files'][str(destination.relative_to(runtime))] = hashlib.sha256(value).hexdigest()
-                    found.add(name)
-        if found != libraries | {'box64', 'box64.box64rc'}:
-            raise ValueError('incomplete native reference: ' + str(found))
-        for name in libraries:
-            if (runtime / 'lib' / name).read_bytes() != (repo / 'core/assets/files/xta64/lib' / name).read_bytes():
-                raise ValueError('native library differs from installed product resources: ' + name)
+        # ./gradlew :core:buildXta64Payload
+        product = repo / 'core/assets/files/xta64/lib'
+        for name in LIBRARIES:
+            shutil.copyfile(product / name, runtime / 'lib' / name)
+            (runtime / 'lib' / name).chmod(0o755)
+        for path in sorted(p for p in runtime.rglob('*') if p.is_file() and p.name != 'identity.json'):
+            record['files'][str(path.relative_to(runtime))] = hashlib.sha256(path.read_bytes()).hexdigest()
         (runtime / 'identity.json').write_text(json.dumps(record, indent=2) + '\n')
         for architecture, target in [('a64', 'aarch64-linux-musl'), ('x64', 'x86_64-linux-gnu')]:
             command = [args.zig, 'cc', '-target', target, '-mcpu=baseline', '-O3', '-ffp-contract=off',
