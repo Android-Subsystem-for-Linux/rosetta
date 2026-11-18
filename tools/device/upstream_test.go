@@ -1,9 +1,28 @@
 package main
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 )
+
+func TestFixtureReportPreservesAndroidJSON(t *testing.T) {
+	fixture := json.RawMessage(`{
+		"target":"pipe_external_test","rc":0,"elapsed_seconds":1,"jobs":2,"peak_active_kernels":1,
+		"policy":{"label":"pipe_external_test","declaration":"BUILD","size":"medium","timeout":"moderate",
+			"timeout_explicit":false,"timeout_seconds":300,"shard_count":1,"one_sandbox":false,"budget_source":"upstream"},
+		"expected":["Pipe.Read"],"completed":["Pipe.Read"],"failed":[],"missing":[],"unexpected":[],
+		"duplicates":[],"errors":[],"shards":[],"runs":[{"label":"read","rc":0,"started":["Pipe.Read"],
+			"completed":["Pipe.Read"],"failed":[],"exit_completed":[],"cases":["Pipe.Read"],"timings_seconds":{}}]
+	}`)
+	var report targetReport
+	if err := json.Unmarshal(fixture, &report); err != nil {
+		t.Fatal(err)
+	}
+	if !sameJSON(report, fixture) {
+		t.Fatalf("fixture fields changed in the host report: %+v", report)
+	}
+}
 
 func TestGTestResultJudgesOnlyCompletedCases(t *testing.T) {
 	for _, c := range []struct {

@@ -153,7 +153,8 @@ func (r *upstreamRun) fixtureReport(target string, plan upstreamPlan, failure st
 			independent = independent && run.ContainerID != "" && !identities[run.ContainerID]
 			identities[run.ContainerID] = true
 		}
-		bounded := report.Jobs == r.jobs && report.PeakActiveKernels > 0 && report.PeakActiveKernels <= r.jobs
+		peak := report.PeakActiveKernels
+		bounded := report.Jobs == r.jobs && peak != nil && *peak > 0 && *peak <= r.jobs
 		if !independent || !bounded {
 			report.RC = max(report.RC, 1)
 			report.Errors = append(report.Errors, "independent Kernel or Jobs limit evidence missing")

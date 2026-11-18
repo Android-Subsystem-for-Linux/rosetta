@@ -23,9 +23,10 @@ var (
 // runReport is one guest invocation: a discovery listing or the cases of one sandbox. The test
 // APK writes the same record, with its own timing fields, for the targets it runs.
 type runReport struct {
-	Label         string             `json:"label"`
-	RC            int                `json:"rc"`
-	Error         *string            `json:"error"`
+	Label string `json:"label"`
+	RC    int    `json:"rc"`
+	// The CLI writes null on success. The test APK omits the nullable field.
+	Error         **string           `json:"error,omitempty"`
 	Command       []string           `json:"command,omitempty"`
 	ContainerID   string             `json:"container_id,omitempty"`
 	Config        string             `json:"config,omitempty"`
@@ -34,14 +35,13 @@ type runReport struct {
 	Completed     []string           `json:"completed"`
 	Failed        []string           `json:"failed"`
 	ExitCompleted []string           `json:"exit_completed"`
-	Cases         []string           `json:"cases,omitempty"`
-	Timings       map[string]float64 `json:"timings_seconds,omitempty"`
+	Cases         []string           `json:"cases,omitzero"`
+	Timings       map[string]float64 `json:"timings_seconds,omitzero"`
 	ProcessRC     *int               `json:"process_rc,omitempty"`
 	FixtureError  *string            `json:"fixture_error,omitempty"`
 }
 
-// shardReport covers one upstream shard under its own deadline. Earlier runs recorded the
-// monotonic clock in float seconds instead of nanoseconds.
+// CLI shard times are in monotonic seconds. Instrumentation reports nanoseconds.
 type shardReport struct {
 	Index          int         `json:"index"`
 	RC             int         `json:"rc"`
@@ -74,11 +74,11 @@ type targetReport struct {
 	Missing           []string      `json:"missing"`
 	Unexpected        []string      `json:"unexpected"`
 	Duplicates        []string      `json:"duplicates"`
-	Errors            []string      `json:"errors,omitempty"`
+	Errors            []string      `json:"errors,omitzero"`
 	Runs              []runReport   `json:"runs"`
-	EmptyCompiled     bool          `json:"empty_compiled_target"`
+	EmptyCompiled     *bool         `json:"empty_compiled_target,omitempty"`
 	Jobs              int           `json:"jobs,omitempty"`
-	PeakActiveKernels int           `json:"peak_active_kernels,omitempty"`
+	PeakActiveKernels *int          `json:"peak_active_kernels,omitempty"`
 }
 
 // coverage fills the cases that are missing, unexpected or reported more than once.
@@ -175,7 +175,8 @@ func (r *upstreamRun) runCLI(target, label string, arguments []string, deadline 
 	command := []string{r.runsc, "--device", r.t.serial, "run", "--bundle", bundle, id}
 	report := runReport{Label: label, Command: command, ContainerID: id, Config: relative, ConfigSHA256: digest}
 	log := filepath.Join(directory, "output.log")
-	report.RC, report.Error = r.execute(command, log, filepath.Join(directory, "stderr.log"), deadline)
+	rc, message := r.execute(command, log, filepath.Join(directory, "stderr.log"), deadline)
+	report.RC, report.Error = rc, &message
 	if report.RC != 0 {
 		cleanup, err := os.Create(filepath.Join(directory, "cleanup.log"))
 		if err != nil {
@@ -284,7 +285,8 @@ func (r *upstreamRun) runShard(plan upstreamPlan, shard plannedShard) shardRepor
 	seconds := plan.Policy.TimeoutSeconds
 	deadline := started + int64(time.Duration(seconds)*time.Second)
 	prefix := fmt.Sprintf("shard-%d", shard.Index)
-	report := shardReport{Index: shard.Index, TimeoutSeconds: seconds, StartedNs: started, DeadlineNs: deadline,
+	report := shardReport{Index: shard.Index, TimeoutSeconds: seconds,
+		Started: time.Duration(started).Seconds(), Deadline: time.Duration(deadline).Seconds(),
 		Expected: shard.Cases, Completed: []string{}, Failed: []string{}, Runs: []runReport{}, Errors: []string{}}
 	err := r.shardRuns(plan, shard, prefix, deadline, &report)
 	if err != nil {
@@ -319,7 +321,7 @@ func (r *upstreamRun) shardRuns(plan upstreamPlan, shard plannedShard, prefix st
 	var groups [][]string
 	switch {
 	case r.probe || plan.EmptyCompiled:
-		groups = [][]string{nil}
+		groups = [][]string{{}}
 	case plan.Policy.OneSandbox && len(shard.Cases) > 0:
 		groups = [][]string{shard.Cases}
 	case !plan.Policy.OneSandbox:
@@ -385,16 +387,16 @@ func (r *upstreamRun) runTargets(plans []upstreamPlan) []targetReport {
 }
 
 func (r *upstreamRun) finishTarget(plan upstreamPlan, shards []shardReport) targetReport {
-	report := targetReport{Target: plan.Target, Policy: plan.Policy, Shards: shards, EmptyCompiled: plan.EmptyCompiled,
+	report := targetReport{Target: plan.Target, Policy: plan.Policy, Shards: shards, EmptyCompiled: &plan.EmptyCompiled,
 		Expected: []string{}, Completed: []string{}, Failed: []string{}, Runs: []runReport{}}
-	first, last := shards[0].StartedNs, int64(0)
+	first, last := shards[0].Started, 0.0
 	for _, shard := range shards {
 		report.Expected = append(report.Expected, shard.Expected...)
 		report.Completed = append(report.Completed, shard.Completed...)
 		report.Failed = append(report.Failed, shard.Failed...)
 		report.Runs = append(report.Runs, shard.Runs...)
-		first = min(first, shard.StartedNs)
-		last = max(last, shard.StartedNs+int64(time.Duration(shard.ElapsedSeconds*float64(time.Second))))
+		first = min(first, shard.Started)
+		last = max(last, shard.Started+shard.ElapsedSeconds)
 		switch {
 		case shard.RC == 124:
 			report.RC = 124
@@ -402,7 +404,7 @@ func (r *upstreamRun) finishTarget(plan upstreamPlan, shards []shardReport) targ
 			report.RC = 1
 		}
 	}
-	report.ElapsedSeconds = time.Duration(last - first).Seconds()
+	report.ElapsedSeconds = last - first
 	report.Missing, report.Unexpected, report.Duplicates = coverage(report.Expected, report.Completed)
 	if len(report.Missing)+len(report.Unexpected)+len(report.Duplicates) > 0 && report.RC == 0 {
 		report.RC = 1
