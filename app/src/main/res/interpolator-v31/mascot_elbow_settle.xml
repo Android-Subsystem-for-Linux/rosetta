@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 520 ms 内的三个姿态：300 ms 到位，380 ms 达到最大抬臂幅度，随后回落。 -->
+<pathInterpolator xmlns:android="http://schemas.android.com/apk/res/android"
+    android:pathData="M0,0 C0.230769,0 0.115385,1 0.576923,1 C0.638462,1 0.607692,1.20365 0.730769,1.20365 C0.838462,1.20365 0.784615,1 1,1" />
