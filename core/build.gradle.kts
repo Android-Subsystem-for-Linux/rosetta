@@ -20,21 +20,6 @@ plugins {
 }
 
 android {
-    lint {
-        abortOnError = true
-        warningsAsErrors = true
-        checkTestSources = true
-        // The approved native architecture is arm64 only; x86_64 requires user authorization.
-        disable += "ChromeOsAbiSupport"
-        // Report upgrade suggestions without treating dependency age as a code defect.
-        informational +=
-            setOf(
-                "GradleDependency",
-                "NewerVersionAvailable",
-                "AndroidGradlePluginVersion",
-                "OldTargetApi",
-            )
-    }
     namespace = "com.github.rosetta.core"
     compileSdk = providers.gradleProperty("androidCompileSdk").get().toInt()
     ndkVersion = providers.gradleProperty("ndkVersion").get()

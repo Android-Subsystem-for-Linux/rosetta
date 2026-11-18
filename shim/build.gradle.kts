@@ -23,20 +23,6 @@ val rustToolchain = providers.exec {
 }.standardOutput.asText.get().trim()
 
 android {
-    lint {
-        abortOnError = true
-        warningsAsErrors = true
-        checkTestSources = true
-        // 只交付 Android arm64；其他 ABI 不在本次产品接缝范围内。
-        disable += "ChromeOsAbiSupport"
-        informational +=
-            setOf(
-                "GradleDependency",
-                "NewerVersionAvailable",
-                "AndroidGradlePluginVersion",
-                "OldTargetApi",
-            )
-    }
     namespace = "com.github.rosetta.shim"
     compileSdk = providers.gradleProperty("androidCompileSdk").get().toInt()
     ndkVersion = providers.gradleProperty("ndkVersion").get()
@@ -53,7 +39,6 @@ android {
                     listOf(
                         "-DRust_COMPILER=$rustToolchain/bin/rustc",
                         "-DRust_CARGO=$rustToolchain/bin/cargo",
-                        "-DCARGO_EXECUTABLE=$cargoBin",
                         "-DGO_EXECUTABLE=$goBin",
                     )
             }
@@ -63,6 +48,7 @@ android {
     externalNativeBuild {
         cmake {
             path = file("CMakeLists.txt")
+            version = providers.gradleProperty("cmakeVersion").get()
         }
     }
 

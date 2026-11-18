@@ -115,7 +115,8 @@ internal abstract class CacheDatabase : RoomDatabase() {
             ).build()
 
         private fun configureWriter(connection: SQLiteConnection) {
-            // AndroidSQLiteDriver routes through a pool. Pin the primary for connection pragmas.
+            // The framework pool may run read-only statements on a secondary connection.
+            // A write transaction pins the primary for these per-connection pragmas.
             connection.execSQL("BEGIN IMMEDIATE TRANSACTION")
             try {
                 connection.execSQL("PRAGMA busy_timeout=25")

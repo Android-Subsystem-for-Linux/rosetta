@@ -54,15 +54,46 @@ fun resolveTool(name: String): String {
     )
 }
 
+// 与 AGP 相同，先取 local.properties 的 sdk.dir，再取 ANDROID_HOME。
+val androidSdk = File(
+    declaredTools.getProperty("sdk.dir") ?: providers.environmentVariable("ANDROID_HOME").orNull
+        ?: throw GradleException("未找到 Android SDK：local.properties 的 sdk.dir 与 ANDROID_HOME 都未设置"),
+)
+
+// shim 的 AGP 构建与 xta64 的 Box64 构建共用 SDK 里同一版 CMake 及其自带的 Ninja。
+val cmakeBin = androidSdk.resolve("cmake/${providers.gradleProperty("cmakeVersion").get()}/bin")
+if (!cmakeBin.resolve("ninja").canExecute()) throw GradleException("缺少 SDK CMake：$cmakeBin")
+
 val goBin = resolveTool("go")
 val cargoBin = resolveTool("cargo")
 val ambientPath = providers.environmentVariable("PATH").orNull.orEmpty()
 extra["goBin"] = goBin
 extra["cargoBin"] = cargoBin
-val toolPath = listOf(File(goBin).parent, File(cargoBin).parent).distinct()
+val toolPath = listOf(File(goBin).parent, File(cargoBin).parent, cmakeBin.path).distinct()
     .joinToString(File.pathSeparator) +
     if (ambientPath.isEmpty()) "" else File.pathSeparator + ambientPath
 extra["toolPath"] = toolPath
+
+// 所有 Android 模块共用一套 Lint 口径：警告即错误，依赖与 SDK 的升级提示只作信息；
+// 产品只交付 arm64，不检查 ChromeOS 的 ABI 支持。
+subprojects {
+    for (plugin in listOf("com.android.application", "com.android.library")) {
+        plugins.withId(plugin) {
+            extensions.getByType<com.android.build.api.dsl.CommonExtension>().lint.apply {
+                abortOnError = true
+                warningsAsErrors = true
+                checkTestSources = true
+                disable += "ChromeOsAbiSupport"
+                informational += setOf(
+                    "GradleDependency",
+                    "NewerVersionAvailable",
+                    "AndroidGradlePluginVersion",
+                    "OldTargetApi",
+                )
+            }
+        }
+    }
+}
 
 val ktlint = configurations.create("ktlint") {
     attributes.attribute(
@@ -100,14 +131,9 @@ tasks.register<JavaExec>("ktlintFormat") {
     doFirst { args(listOf("--format") + kotlinSources.files.sorted().map { it.absolutePath }) }
 }
 
-// Rust 的 Android 目标需要 NDK 的 clang：与 AGP 相同，先取 local.properties 的 sdk.dir，再取 ANDROID_HOME。
+// Rust 的 Android 目标需要 NDK 的 clang。
 val ndkPrebuilt = providers.provider {
-    val sdk =
-        declaredTools.getProperty("sdk.dir") ?: providers.environmentVariable("ANDROID_HOME").orNull
-            ?: throw GradleException(
-                "未找到 Android SDK：local.properties 的 sdk.dir 与 ANDROID_HOME 都未设置",
-            )
-    val ndk = File(sdk, "ndk/${providers.gradleProperty("ndkVersion").get()}")
+    val ndk = androidSdk.resolve("ndk/${providers.gradleProperty("ndkVersion").get()}")
     File(ndk, "toolchains/llvm/prebuilt").listFiles()?.singleOrNull { it.isDirectory }
         ?: throw GradleException("缺少 Android NDK：$ndk")
 }

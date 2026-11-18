@@ -5,21 +5,6 @@ plugins {
 }
 
 android {
-    lint {
-        abortOnError = true
-        warningsAsErrors = true
-        checkTestSources = true
-        // Report upgrade suggestions without treating dependency age as a code defect.
-        // Product execution and bundled native dependencies are arm64 only.
-        disable += "ChromeOsAbiSupport"
-        informational +=
-            setOf(
-                "GradleDependency",
-                "NewerVersionAvailable",
-                "AndroidGradlePluginVersion",
-                "OldTargetApi",
-            )
-    }
     ndkVersion = providers.gradleProperty("ndkVersion").get()
     namespace = "com.github.rosetta.app"
     compileSdk = providers.gradleProperty("androidCompileSdk").get().toInt()

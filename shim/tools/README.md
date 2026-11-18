@@ -6,7 +6,7 @@
 
 | 命令 | 内容 |
 |---|---|
-| `./gradlew :shim:check --warning-mode fail` | 宿主 `cargo test`；构建时运行 [hosted-abi](hosted-abi) 生成 systrap 共享布局，声明提取与严格检查的边界见[构建说明](../../docs/development/building.md#生成物)。根 `qualityCheck` 另含 Android Clippy |
+| `./gradlew :shim:check --warning-mode fail` | 宿主 `cargo test`；构建时运行 [hosted-abi](hosted-abi) 生成 systrap 共享布局（见[构建说明](../../docs/development/building.md#生成物)）。根 `qualityCheck` 另含 Android Clippy |
 | `device --args='shim [-release \| -binary PATH] [-emission=false] [-env NAME=VALUE]... [-- TEST_ARGS]'` | 构建库测试或复用指定的冻结二进制，在设备上执行。默认捕获全部发射物：原始文件保存为报告里的 `emission.tar.gz`，每个不同的机器码块用 NDK LLVM 在临时目录反汇编检查一次。`-emission=false` 只跳过捕获与反汇编，仍执行全部测试及产物结构断言，用于完整 correctness 回归。测试参数放在 `--` 之后原样传给测试二进制 |
 | `device --args='hosted -rootfs DIR [-remote-dir PATH] [-timeout D] [-checkpoint D] [-emission] [-env NAME=VALUE]... -- PROG ARGS'` | Go Sentry/decorfs 与 shim Executor 运行调用方提供的普通 rootfs 程序，见 [hosted-tests](hosted-tests/README.md)。`-remote-dir` 复用指定的设备目录并保留 Sentry 数据，调用方负责最终回收 |
 | `device --args='queue'`、`'syscall'`、`'control'` | 与未修改的 Go contextQueue、syscall 线程、控制驱动真实互通，见 [queue-tests](queue-tests/README.md)、[syscall-tests](syscall-tests/README.md) |

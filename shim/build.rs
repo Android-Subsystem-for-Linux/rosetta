@@ -1,6 +1,6 @@
 //! 消息生成与编译产物身份；不编译或链接任何参照 DBT。
 
-use std::{collections::BTreeSet, env, fs, path::Path, path::PathBuf};
+use std::{env, fs, path::Path, path::PathBuf};
 
 fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("crate directory"));
@@ -29,73 +29,32 @@ fn main() {
     hash_field(&mut compiler, &protocol);
     hash_field(&mut compiler, b"hosted_arm64.rs");
     hash_field(&mut compiler, &hosted_abi);
-    for (name, path) in configuration_inputs(&root) {
-        if path.exists() {
-            // 不存在的路径会让 Cargo 每次都判 stale；实际配置变化同时
-            // 由 Cargo 自身跟踪，已有配置的内容也明确纳入此身份。
-            println!("cargo:rerun-if-changed={}", path.display());
-            hash_field(&mut compiler, name.as_bytes());
-            hash_field(&mut compiler, &fs::read(path).expect("Cargo configuration"));
-        }
-    }
     for path in paths {
         println!("cargo:rerun-if-changed={}", path.display());
         let relative = path.strip_prefix(&root).expect("source within crate");
         hash_field(&mut compiler, relative.as_os_str().as_encoded_bytes());
         hash_field(&mut compiler, &fs::read(path).expect("compiler source"));
     }
-    for name in [
+    // 编译条件取 Cargo 传给构建脚本的值：目标、profile、rustflags、feature 与全部 cfg
+    // （含 debug_assertions 与 panic）。这些值变化时 Cargo 自己会重跑构建脚本。
+    const EXACT: [&str; 5] = [
         "TARGET",
         "PROFILE",
         "OPT_LEVEL",
         "DEBUG",
-        "CARGO_CFG_TARGET_FEATURE",
-        "CARGO_CFG_TARGET_ENDIAN",
-        "CARGO_CFG_TARGET_POINTER_WIDTH",
-        "CARGO_CFG_PANIC",
         "CARGO_ENCODED_RUSTFLAGS",
-        "CARGO_HOME",
-        "HOME",
-    ] {
-        println!("cargo:rerun-if-env-changed={name}");
-        hash_field(&mut compiler, name.as_bytes());
-        if !matches!(name, "CARGO_HOME" | "HOME") {
-            hash_field(&mut compiler, env::var(name).unwrap_or_default().as_bytes());
-        }
-    }
-    // DEBUG 是 debuginfo，不是 debug_assertions。CFG 的存在与 profile
-    // 独立环境覆盖也必须参与；不能把同优化级别误当同一编译条件。
+    ];
     let mut conditions: Vec<_> = env::vars()
         .filter(|(name, _)| {
-            ["CARGO_FEATURE_", "CARGO_CFG_", "CARGO_PROFILE_"]
-                .iter()
-                .any(|prefix| name.starts_with(prefix))
+            EXACT.contains(&name.as_str())
+                || name.starts_with("CARGO_FEATURE_")
+                || name.starts_with("CARGO_CFG_")
         })
         .collect();
     conditions.sort();
     for (name, value) in conditions {
-        if name.starts_with("CARGO_PROFILE_") {
-            println!("cargo:rerun-if-env-changed={name}");
-        }
         hash_field(&mut compiler, name.as_bytes());
         hash_field(&mut compiler, value.as_bytes());
-    }
-    for profile in ["DEV", "RELEASE", "TEST", "BENCH"] {
-        for setting in [
-            "OPT_LEVEL",
-            "DEBUG",
-            "SPLIT_DEBUGINFO",
-            "STRIP",
-            "DEBUG_ASSERTIONS",
-            "OVERFLOW_CHECKS",
-            "LTO",
-            "PANIC",
-            "INCREMENTAL",
-            "CODEGEN_UNITS",
-            "RPATH",
-        ] {
-            println!("cargo:rerun-if-env-changed=CARGO_PROFILE_{profile}_{setting}");
-        }
     }
     let rustc = std::process::Command::new(env::var_os("RUSTC").expect("Rust compiler"))
         .args(["--version", "--verbose"])
@@ -145,30 +104,6 @@ fn hosted_abi(root: &Path) -> Vec<u8> {
         });
     assert!(status.success(), "{} failed: {status}", generator.display());
     fs::read(&output).expect("generated hosted ABI")
-}
-
-fn configuration_inputs(root: &Path) -> Vec<(String, PathBuf)> {
-    let mut inputs = Vec::new();
-    let mut seen = BTreeSet::new();
-    let cargo_home = env::var_os("CARGO_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
-    if let Some(home) = cargo_home {
-        for name in ["config", "config.toml"] {
-            let path = home.join(name);
-            seen.insert(path.clone());
-            inputs.push((format!("cargo-home/{name}"), path));
-        }
-    }
-    for (depth, directory) in root.ancestors().enumerate() {
-        for name in ["config", "config.toml"] {
-            let path = directory.join(".cargo").join(name);
-            if seen.insert(path.clone()) {
-                inputs.push((format!("cargo-ancestor-{depth}/{name}"), path));
-            }
-        }
-    }
-    inputs
 }
 
 fn collect_sources(directory: &Path, paths: &mut Vec<PathBuf>) {
