@@ -62,7 +62,7 @@ func TestKernelInitialization(t *testing.T) {
 }
 
 func TestInitialNetworkInterfaces(t *testing.T) {
-	net, err := newNetworkStack(false, 4)
+	net, err := (networkConfig{loopbackUp: true, extraNICs: 4}).newStack(false)
 	if err != nil {
 		t.Fatal(err)
 	}

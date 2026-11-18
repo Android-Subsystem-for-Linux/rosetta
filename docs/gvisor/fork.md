@@ -20,7 +20,7 @@ flowchart LR
 |---|---|
 | 上游 release | `release-20261109.0`（master `a0e6be6f`） |
 | go 分支合并点 | `c36d70fce` |
-| 补丁系列 | 6 个提交,见下表 |
+| 补丁系列 | 7 个提交，见下表 |
 | 上游测试件 | 与基线同一 release,见 [上游测试接入](../development/upstream-tests.md) |
 
 ## 补丁系列
@@ -35,6 +35,7 @@ flowchart LR
 | `mm: only advertise [vsyscall] in maps and smaps on amd64` | arm64 不输出 `[vsyscall]` | 与 Linux 行为对齐 |
 | `loader: add a kernel-scoped binary format handler` | Kernel 级的二进制格式处理器接缝 | 具体的 binfmt 实现在树外 |
 | `procfs: add the /proc/sys/fs/binfmt_misc mountpoint` | 挂载点 | 同上 |
+| `procfs: report the binfmt_misc mountpoint as permanently empty` | 让 VFS 识别 binfmt_misc 挂载下方的 procfs 目录永久为空 | 该目录由 procfs 在树内创建，子用户命名空间挂载 proc 时依赖底层目录的可见性语义 |
 
 文件系统实现全部留在[树外 decorfs](../storage/filesystem/implementation.md)。`pkg/sentry/fsimpl/gofer` 相对上游零定制，不删除上游包，也不作为产品回退；`hostcompat` 保留独立宿主兼容职责。撤销或收窄已有变更时重做原主题提交，不追加反向补丁。
 

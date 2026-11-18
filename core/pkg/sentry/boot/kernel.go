@@ -138,7 +138,7 @@ type kernelOptions struct {
 }
 
 func parseKernelOptions(spec *specs.Spec) (kernelOptions, error) {
-	var opts kernelOptions
+	opts := kernelOptions{network: networkConfig{loopbackUp: true}}
 	var err error
 	if raw, ok := spec.Annotations["dev.gvisor.flag.allow-packet-socket-write"]; ok {
 		if opts.allowPacketWrite, err = strconv.ParseBool(raw); err != nil {
@@ -184,7 +184,7 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	if err != nil {
 		return nil, err
 	}
-	stack, err := newRootNetworkNamespace(userNS, opts.allowPacketWrite, opts.network.extraNICs)
+	stack, err := opts.network.newRootNamespace(userNS, opts.allowPacketWrite)
 	if err != nil {
 		return nil, fmt.Errorf("boot: 网络命名空间: %w", err)
 	}

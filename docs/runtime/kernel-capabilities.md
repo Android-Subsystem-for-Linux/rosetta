@@ -57,7 +57,11 @@ OCI `type: cgroup`、`destination: /sys/fs/cgroup` 提供 v1 视图；现有 cgr
 
 网卡由原 netstack 的 NIC/link endpoint API 在 Sentry 内创建，不使用 Android 真实网卡、宿主 TUN、root 或额外服务。额外接口不配置外部地址/路由；lo 的 IPv4/IPv6 地址、路由和正常收发保持原行为。绑定到额外接口的 socket 不应收到经 lo 到达的数据。
 
-新建 guest network namespace 仍按 Linux 语义从 lo 开始，不自动复制初始 namespace 的额外网卡。产品代码只读取网络配置，不识别测试 ELF 名称。
+初始网络命名空间的 `lo` 已启用。guest 创建的新网络命名空间只有一个尚未启用的 `lo`，应用通过 Netlink 设置 `IFF_UP` 时，由 netstack 配置 `127.0.0.1/8`、`::1/128` 和路由。回环网卡的 MTU 使用网络层字节数。恢复非初始网络命名空间时沿用上游策略，重建已启用、带默认地址的 `lo`。
+
+## 容器内的虚拟 PTY
+
+Sentry 挂载 OCI 声明的 `devpts` 时，默认将主端设备 `pts/ptmx` 的权限设为 `0666`，普通 guest 用户可通过 `/dev/ptmx` 分配终端。调用方可用 `ptmxmode=` 指定其他权限。
 
 ## 真实 PTY FD
 

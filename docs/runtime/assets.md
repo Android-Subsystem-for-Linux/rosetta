@@ -78,7 +78,7 @@ flowchart TB
     Attach --> Guest["允许guest启动"]
 ```
 
-复用上游 kernfs 合成挂载点能力，不改 sysfs/systrap 协议或 decorfs 接口。未声明/sys 时补 guest sysfs；声明为其他文件系统时明确报错。资源节点不在共享宿主 rootfs 创建，不全局切换 decorfs 缓存策略。
+Sentry 在本容器的 sysfs 发布前，把 `xta64` 作为永久空的 kernfs 目录加入 `/sys/kernel`，再将只读资源 tmpfs 挂到该目录。gVisor 因此能识别这层挂载没有遮住原有的 sysfs 内容，子用户命名空间可按正常权限规则重新挂载 sysfs。OCI 省略 `/sys` 时使用默认 sysfs，指定其他文件系统类型会报错。
 
 ```mermaid
 sequenceDiagram

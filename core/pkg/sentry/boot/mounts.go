@@ -95,6 +95,14 @@ func mountType(name string) (string, error) {
 }
 
 func mountData(mount specs.Mount) string {
+	if mount.Type == devpts.Name {
+		for index := len(mount.Options) - 1; index >= 0; index-- {
+			if option := mount.Options[index]; strings.HasPrefix(option, "ptmxmode=") {
+				return option
+			}
+		}
+		return "ptmxmode=0666"
+	}
 	if mount.Type != "tmpfs" {
 		return ""
 	}
@@ -139,8 +147,6 @@ func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *d
 	}
 	fs := r.Kernel.VFS()
 	if name == sys.Name && path.Clean(mount.Destination) == "/sys" {
-		readonly := options.ReadOnly
-		options.ReadOnly = false // No guest runs while the sysfs tree is assembled.
 		staged, err := fs.MountDisconnected(ctx, r.SetupCreds, "", name, options)
 		if err != nil {
 			return err
@@ -148,9 +154,6 @@ func (r *Runtime) mountOne(mns *vfs.MountNamespace, mount specs.Mount, source *d
 		defer staged.DecRef(ctx)
 		if err := r.prepareSystemRuntimeMountpoint(vfs.MakeVirtualDentry(staged, staged.Root())); err != nil {
 			return fmt.Errorf("boot: sysfs runtime mountpoint: %w", err)
-		}
-		if err := fs.SetMountReadOnly(staged, readonly); err != nil {
-			return err
 		}
 		if err := fs.ConnectMountAt(ctx, r.SetupCreds, staged, target); err != nil {
 			return err

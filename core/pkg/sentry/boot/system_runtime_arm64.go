@@ -12,6 +12,7 @@ import (
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/xta64"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/fspath"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/kernfs"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
@@ -73,11 +74,34 @@ func (r *Runtime) installSystemRuntime(namespace *vfs.MountNamespace) error {
 	})
 }
 
-// Prepare only inside the disconnected guest sysfs, before it is mounted or
-// made readonly. kernfs already supports synthetic mountpoints; no tree patch.
+// runtimeMountpoint covers a permanently empty sysfs directory, so a locked
+// mount on it hides no sysfs contents from a child user namespace.
+//
+// +stateify savable
+type runtimeMountpoint struct{ kernfs.StaticDirectory }
+
+func (*runtimeMountpoint) IsEmptyDir() bool { return true }
+
+// Populate the disconnected sysfs before it is published.
 func (r *Runtime) prepareSystemRuntimeMountpoint(root vfs.VirtualDentry) error {
-	return r.Kernel.VFS().MakeSyntheticMountpoint(r.Kernel.SupervisorContext(),
-		strings.TrimPrefix(xta64.BasePath, "/sys"), root, r.SetupCreds)
+	ctx := r.Kernel.SupervisorContext()
+	dir, name := path.Split(strings.TrimPrefix(xta64.BasePath, "/sys/"))
+	parent, err := root.Dentry().Impl().(*kernfs.Dentry).WalkDentryTree(ctx, r.Kernel.VFS(), fspath.Parse(dir))
+	if err != nil {
+		return err
+	}
+	defer parent.DecRef(ctx)
+	directory := parent.Inode().(interface {
+		Populate(map[string]kernfs.Inode) uint32
+		IncLinks(uint32)
+		DevMinor() uint32
+	})
+	fs := root.Mount().Filesystem().Impl().(interface{ NextIno() uint64 })
+	point := &runtimeMountpoint{}
+	point.Init(ctx, r.SetupCreds, linux.UNNAMED_MAJOR, directory.DevMinor(), fs.NextIno(), 0o555, kernfs.GenericDirectoryFDOptions{})
+	point.InitRefs()
+	directory.IncLinks(directory.Populate(map[string]kernfs.Inode{name: point}))
+	return nil
 }
 
 func (r *Runtime) installSystemFile(root vfs.VirtualDentry, loader *xta64.Loader, destination, name string, mode uint16) error {
