@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn initial_pressure_and_real_fd_rpc_follow_the_existing_contract() {
-    futures_lite::future::block_on(Pair::within(async {
+    Pair::run(async {
         let Pair {
             server,
             client,
@@ -47,7 +47,7 @@ fn initial_pressure_and_real_fd_rpc_follow_the_existing_contract() {
                     vec![(42u64, 10u64)],
                     Vec::<u64>::new(),
                     Vec::<u64>::new(),
-                    vec![zbus::zvariant::OwnedFd::from(fd)],
+                    vec![zbus::OwnedFd::from(fd)],
                 );
                 let reply = client
                     .call_method(
@@ -77,7 +77,7 @@ fn initial_pressure_and_real_fd_rpc_follow_the_existing_contract() {
                 vec![(43u64, 999u64)],
                 Vec::<u64>::new(),
                 Vec::<u64>::new(),
-                Vec::<zbus::zvariant::OwnedFd>::new(),
+                Vec::<zbus::OwnedFd>::new(),
             );
             let error = client
                 .call_method(
@@ -99,7 +99,7 @@ fn initial_pressure_and_real_fd_rpc_follow_the_existing_contract() {
                 Vec::<(u64, u64)>::new(),
                 vec![42u64],
                 vec![10u64],
-                Vec::<zbus::zvariant::OwnedFd>::new(),
+                Vec::<zbus::OwnedFd>::new(),
             );
             let reply = client
                 .call_method(
@@ -121,5 +121,5 @@ fn initial_pressure_and_real_fd_rpc_follow_the_existing_contract() {
         };
         let (result, ()) = futures_lite::future::zip(server.run(), requests).await;
         result.unwrap();
-    }));
+    });
 }

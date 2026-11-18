@@ -77,57 +77,45 @@ impl PressureMonitor {
         })
     }
 
-    async fn publish(&self, connection: &zbus::Connection, snapshot: Snapshot) -> io::Result<()> {
-        futures_lite::future::race(
-            async {
-                let reply = connection
-                    .call_method(
-                        None::<&str>,
-                        "/com/github/rosetta/Sentry",
-                        Some("com.github.rosetta.SentryControl"),
-                        "ResourcePressureChanged",
-                        &(snapshot.soft_limit, snapshot.open_count, Self::RESERVE),
-                    )
-                    .await
-                    .map_err(io::Error::other)?;
-                reply.body().deserialize::<()>().map_err(io::Error::other)
-            },
-            async {
-                async_io::Timer::after(Duration::from_secs(5)).await;
-                Err(io::Error::from_raw_os_error(libc::ETIMEDOUT))
-            },
-        )
-        .await
+    async fn publish(
+        runtime: &zruntime::SharedRuntime,
+        connection: &zbus::Connection,
+        snapshot: Snapshot,
+    ) -> io::Result<()> {
+        let body = (snapshot.soft_limit, snapshot.open_count, Self::RESERVE);
+        let call = connection.call_method(
+            None::<&str>,
+            "/com/github/rosetta/Sentry",
+            Some("com.github.rosetta.SentryControl"),
+            "ResourcePressureChanged",
+            &body,
+        );
+        let reply = runtime
+            .timeout(Duration::from_secs(5), call)
+            .await?
+            .map_err(io::Error::other)?;
+        reply.body().deserialize::<()>().map_err(io::Error::other)
     }
 
     /// 首次不等待事件或定时器；以后同一时间最多一个反向报告在途。
     /// 连接关闭由所属控制任务同时观察，丢弃本 future 即取消采样和等待。
     pub(super) async fn run(mut self, connection: &zbus::Connection) -> io::Result<()> {
+        let runtime = zruntime::SharedRuntime::current()?;
         let mut previous_sample = None;
         let mut earliest = Instant::now();
         loop {
-            let event = if self.published.is_some() {
-                futures_lite::future::race(
-                    async {
-                        self.wake.wait().await;
-                        true
-                    },
-                    async {
-                        async_io::Timer::after(self.interval).await;
-                        false
-                    },
-                )
-                .await
-            } else {
-                false
-            };
+            let event = self.published.is_some()
+                && runtime
+                    .timeout(self.interval, self.wake.wait())
+                    .await
+                    .is_ok();
             if self.published.is_some() {
                 let due = if event {
                     earliest.max(Instant::now() + Self::MERGE)
                 } else {
                     earliest
                 };
-                async_io::Timer::at(due).await;
+                runtime.sleep_until(due).await;
             }
             // 合并等待窗口内的事件；扫描及报告期间的新事件仍留给下一轮。
             self.wake.clear();
@@ -144,7 +132,7 @@ impl PressureMonitor {
             // 不让持续事件或大目录使采样占满控制线程。
             earliest = Instant::now() + Self::MERGE.max(elapsed * 32);
             if notify {
-                self.publish(connection, snapshot).await?;
+                Self::publish(&runtime, connection, snapshot).await?;
                 self.published = Some(snapshot);
                 self.band = band;
             }

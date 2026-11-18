@@ -150,8 +150,7 @@ impl Executor {
             .name("a64-control".into())
             .spawn(move || {
                 service.service(|| {
-                    let result =
-                        futures_lite::future::block_on(async { control.await?.run().await });
+                    let result = zruntime::block_on(async { control.await?.run().await });
                     // controller shutdown 同时取消握手与服务；该取消不构成意外断连。
                     if service.control.is_stopping() {
                         Ok(())

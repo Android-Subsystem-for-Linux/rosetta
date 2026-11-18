@@ -55,17 +55,16 @@ impl Pair {
         let (server, client) = UnixStream::pair().unwrap();
         let frames = Arc::new(Mutex::new(Vec::new()));
         let mappings = Arc::new(Table::default());
-        let client = zbus::connection::Builder::async_io_unix_stream(client)
+        let client = zbus::connection::Builder::unix_stream(client)
             .p2p()
-            .auth_mechanism(zbus::AuthMechanism::External)
+            .auth_mechanism(zbus::connection::AuthMechanism::External)
             .serve_at(
                 "/com/github/rosetta/Sentry",
                 Sentry {
                     frames: Arc::clone(&frames),
                     reply,
                 },
-            )
-            .unwrap();
+            );
         let (server, client) = futures_lite::future::zip(
             ControlServer::start(
                 server.into(),
@@ -89,15 +88,25 @@ impl Pair {
             if let Some(frame) = frames.lock().unwrap().first().copied() {
                 return frame;
             }
-            async_io::Timer::after(Duration::from_millis(1)).await;
+            Self::sleep(Duration::from_millis(1)).await;
         }
     }
 
-    async fn within<F: Future>(future: F) -> F::Output {
-        futures_lite::future::race(future, async {
-            async_io::Timer::after(Duration::from_secs(10)).await;
-            panic!("control test deadline exceeded")
+    /// 在 zruntime 上运行一个有总时限的控制测试。
+    fn run<F: Future>(future: F) -> F::Output {
+        zruntime::block_on(async {
+            zruntime::SharedRuntime::current()
+                .unwrap()
+                .timeout(Duration::from_secs(10), future)
+                .await
+                .expect("control test deadline exceeded")
         })
-        .await
+    }
+
+    async fn sleep(duration: Duration) {
+        zruntime::SharedRuntime::current()
+            .unwrap()
+            .sleep(duration)
+            .await;
     }
 }

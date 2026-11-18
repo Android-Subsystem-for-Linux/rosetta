@@ -63,7 +63,7 @@ fn run() -> std::io::Result<()> {
     // 所有权交付为 FD 3。仅在此接管一次，后续生命周期均由安全 FD API 管理。
     let fd = unsafe { OwnedFd::from_raw_fd(3) };
     let table = Arc::new(Table::default());
-    futures_lite::future::block_on(async {
+    zruntime::block_on(async {
         let server = ControlServer::start(fd, uid, Arc::clone(&table))?.await?;
         println!("READY");
         io::stdout().flush()?;

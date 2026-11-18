@@ -6,7 +6,7 @@ mod pressure;
 
 use super::files::Table;
 use pressure::{PressureMonitor, PressureWake};
-use std::{future::Future, io, os::fd::OwnedFd, sync::Arc, time::Duration};
+use std::{future::Future, io, num::NonZeroUsize, os::fd::OwnedFd, sync::Arc, time::Duration};
 
 pub struct ControlServer {
     socket: ShutdownSocket,
@@ -40,28 +40,22 @@ impl ControlServer {
         let wake = Arc::new(PressureWake::default());
         let monitor = PressureMonitor::new(Arc::clone(&wake))?;
         log::debug!("control handshake: resources={}", mappings.resource_count());
-        let builder = zbus::connection::Builder::async_io_unix_stream(
-            std::os::unix::net::UnixStream::from(fd),
-        )
-        .server(zbus::Guid::generate())
-        .map_err(io::Error::other)?
-        .p2p()
-        .auth_mechanism(zbus::AuthMechanism::External)
-        .max_queued(32)
-        .serve_at(
-            "/com/github/rosetta/Executor",
-            mapping::MappingControl::new(mappings, wake),
-        )
-        .map_err(io::Error::other)?;
+        let builder =
+            zbus::connection::Builder::unix_stream(std::os::unix::net::UnixStream::from(fd))
+                .server(zbus::Guid::generate())
+                .p2p()
+                .auth_mechanism(zbus::connection::AuthMechanism::External)
+                .max_queued(const { NonZeroUsize::new(32).unwrap() })
+                .serve_at(
+                    "/com/github/rosetta/Executor",
+                    mapping::MappingControl::new(mappings, wake),
+                );
+        // 运行在调用方 zruntime::block_on 的线程上：连接、定时器与监测共用这个运行时。
         Ok(async move {
-            let connection = futures_lite::future::race(
-                async { builder.build().await.map_err(io::Error::other) },
-                async {
-                    async_io::Timer::after(Duration::from_secs(5)).await;
-                    Err(io::Error::from_raw_os_error(libc::ETIMEDOUT))
-                },
-            )
-            .await?;
+            let connection = zruntime::SharedRuntime::current()?
+                .timeout(Duration::from_secs(5), builder.build())
+                .await?
+                .map_err(io::Error::other)?;
             Ok(Self {
                 socket,
                 connection,

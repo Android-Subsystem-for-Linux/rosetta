@@ -37,7 +37,7 @@ Sentry 在认证前注册接收端。连接就绪后，执行端首先推送快�
 
 ### 压力检测与合并
 
-监测在现有 a64-control 生命周期内运行，不创建额外 Worker 或同步回调链。已提交的 FD 导入/退役唤醒监测器；ART、Binder、SQLite 等外部 FD 活动由进程内自适应采样补足。采样器预先持有一个 CLOEXEC 目录 FD，使用原地 rewind/getdents，后续采样不再申请 FD，因此达到 EMFILE 或软上限降为 0 时仍可报告。
+监测在现有 a64-control 生命周期内运行，不创建额外 Worker 或同步回调链。a64-control 线程以 `zruntime::block_on` 驱动 zbus 连接、定时器和监测器，执行端不为控制面另起反应器或执行器线程。已提交的 FD 导入/退役唤醒监测器；ART、Binder、SQLite 等外部 FD 活动由进程内自适应采样补足。采样器预先持有一个 CLOEXEC 目录 FD，使用原地 rewind/getdents，后续采样不再申请 FD，因此达到 EMFILE 或软上限降为 0 时仍可报告。
 
 | 压力档位 | 进入条件，以空余 FD 数计 | 恢复门槛 | 本地采样间隔 |
 |---|---|---|---|

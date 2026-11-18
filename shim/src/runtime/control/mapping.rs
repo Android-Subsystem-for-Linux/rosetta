@@ -26,7 +26,7 @@ impl MappingControl {
         upsert: Vec<(u64, u64)>,
         removed: Vec<u64>,
         retired: Vec<u64>,
-        files: Vec<zbus::zvariant::OwnedFd>,
+        files: Vec<zbus::OwnedFd>,
     ) -> Result<u64, UpdateError> {
         let resources_changed = !descriptors.is_empty() || !retired.is_empty();
         let revision = self.mappings.updated(Update {

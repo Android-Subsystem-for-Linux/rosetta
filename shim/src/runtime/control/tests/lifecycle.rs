@@ -13,7 +13,7 @@ fn wrong_creator_uid_closes_the_transferred_endpoint() {
 #[test]
 fn cancelling_unfinished_handshake_closes_the_endpoint() {
     let (server, mut client) = UnixStream::pair().unwrap();
-    futures_lite::future::block_on(async {
+    Pair::run(async {
         futures_lite::future::race(
             async {
                 let _ = ControlServer::start(
@@ -25,9 +25,7 @@ fn cancelling_unfinished_handshake_closes_the_endpoint() {
                 .await;
                 panic!("peer has not started authentication")
             },
-            async {
-                async_io::Timer::after(Duration::from_millis(20)).await;
-            },
+            Pair::sleep(Duration::from_millis(20)),
         )
         .await;
     });
@@ -40,7 +38,7 @@ fn cancelling_unfinished_handshake_closes_the_endpoint() {
 
 #[test]
 fn rejected_initial_push_terminates_service_and_closes_connection() {
-    futures_lite::future::block_on(Pair::within(async {
+    Pair::run(async {
         let Pair {
             server,
             client,
@@ -51,12 +49,12 @@ fn rejected_initial_push_terminates_service_and_closes_connection() {
         assert!(error.to_string().contains("injected rejection"));
         assert_eq!(frames.lock().unwrap().len(), 1);
         client.closed().await;
-    }));
+    });
 }
 
 #[test]
 fn cancelling_blocked_reverse_rpc_closes_connection() {
-    futures_lite::future::block_on(Pair::within(async {
+    Pair::run(async {
         let Pair {
             server,
             client,
@@ -81,7 +79,7 @@ fn cancelling_blocked_reverse_rpc_closes_connection() {
                     vec![(42u64, 1u64)],
                     Vec::<u64>::new(),
                     Vec::<u64>::new(),
-                    vec![zbus::zvariant::OwnedFd::from(file)],
+                    vec![zbus::OwnedFd::from(file)],
                 );
                 let reply = client
                     .call_method(
@@ -100,12 +98,12 @@ fn cancelling_blocked_reverse_rpc_closes_connection() {
         )
         .await;
         client.closed().await;
-    }));
+    });
 }
 
 #[test]
 fn cancelling_idle_monitor_closes_connection() {
-    futures_lite::future::block_on(Pair::within(async {
+    Pair::run(async {
         let Pair {
             server,
             client,
@@ -120,23 +118,23 @@ fn cancelling_idle_monitor_closes_connection() {
             async {
                 Pair::first_frame(&frames).await;
                 // 给已接受的首报完成往返；仍处于下一次常规采样以前。
-                async_io::Timer::after(Duration::from_millis(100)).await;
+                Pair::sleep(Duration::from_millis(100)).await;
                 assert_eq!(frames.lock().unwrap().len(), 1);
             },
         )
         .await;
         client.closed().await;
-    }));
+    });
 }
 
 #[test]
 fn blocked_initial_push_times_out_and_closes_connection() {
-    futures_lite::future::block_on(Pair::within(async {
+    Pair::run(async {
         let Pair { server, client, .. } = Pair::new(Reply::Hold).await;
         assert_eq!(
-            server.run().await.unwrap_err().raw_os_error(),
-            Some(libc::ETIMEDOUT)
+            server.run().await.unwrap_err().kind(),
+            io::ErrorKind::TimedOut
         );
         client.closed().await;
-    }));
+    });
 }

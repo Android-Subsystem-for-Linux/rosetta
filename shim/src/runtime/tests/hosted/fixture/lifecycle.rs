@@ -90,7 +90,7 @@ impl Fixture {
             ..
         } = self;
         drop(executor);
-        let _ = futures_lite::future::block_on(client.close());
+        let _ = zruntime::block_on(client.close());
         drop(interrupt);
         drop(kill);
         // 两个 Sentry alias/FD 继续存活；Executor 的全部同源映射及 FD 应已释放。
