@@ -3,6 +3,6 @@
 *.so filter=lfs diff=lfs merge=lfs -text
 # rootfs 语料二进制(busybox 等;ADR-0011)
 app/src/main/assets/** filter=lfs diff=lfs merge=lfs -text
-# 角色启动页的大型发布矢量 XML(每份约 8 MiB)
+# 角色启动页的静态矢量与动画底图
 /app/src/main/res/drawable/mascot_splash.xml filter=lfs diff=lfs merge=lfs -text
 /app/src/main/res/drawable-v31/mascot_splash_vector.xml filter=lfs diff=lfs merge=lfs -text
