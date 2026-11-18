@@ -15,19 +15,6 @@ ksp {
 }
 
 android {
-    lint {
-        abortOnError = true
-        warningsAsErrors = true
-        checkTestSources = true
-        // Report upgrade suggestions without treating dependency age as a code defect.
-        informational +=
-            setOf(
-                "GradleDependency",
-                "NewerVersionAvailable",
-                "AndroidGradlePluginVersion",
-                "OldTargetApi",
-            )
-    }
     namespace = "com.github.rosetta.workers"
     compileSdk = providers.gradleProperty("androidCompileSdk").get().toInt()
 

@@ -74,6 +74,27 @@ val toolPath = listOf(File(goBin).parent, File(cargoBin).parent, cmakeBin.path).
     if (ambientPath.isEmpty()) "" else File.pathSeparator + ambientPath
 extra["toolPath"] = toolPath
 
+// 所有 Android 模块共用一套 Lint 口径：警告即错误，依赖与 SDK 的升级提示只作信息；
+// 产品只交付 arm64，不检查 ChromeOS 的 ABI 支持。
+subprojects {
+    for (plugin in listOf("com.android.application", "com.android.library")) {
+        plugins.withId(plugin) {
+            extensions.getByType<com.android.build.api.dsl.CommonExtension>().lint.apply {
+                abortOnError = true
+                warningsAsErrors = true
+                checkTestSources = true
+                disable += "ChromeOsAbiSupport"
+                informational += setOf(
+                    "GradleDependency",
+                    "NewerVersionAvailable",
+                    "AndroidGradlePluginVersion",
+                    "OldTargetApi",
+                )
+            }
+        }
+    }
+}
+
 val ktlint = configurations.create("ktlint") {
     attributes.attribute(
         org.gradle.api.attributes.Usage.USAGE_ATTRIBUTE,
