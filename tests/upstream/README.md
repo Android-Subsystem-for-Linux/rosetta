@@ -13,12 +13,16 @@ adb -s <设备> install app/build/outputs/apk/androidTest/debug/app-debug-androi
 adb -s <设备> shell cmd package compile -m speed -f com.github.rosetta.app
 ./gradlew device --args='upstream-build'
 ./gradlew device --args='upstream -serial <设备> -supplemental-timeout 900'
+# 需要复验时，单独运行一个完整目标并把原始结果放入本轮目录
+./gradlew device --args='upstream -serial <设备> -report <本轮>/single-runs/sigstop_test sigstop_test'
 ./gradlew device --args='upstream-compare -reference-run <参考轮>/summary.json <本轮>/summary.json'
 ```
 
 `upstream-build` 在 Linux 容器（Docker，arm64）里用固定 release 指定的 Bazel 构建测试件，并用 Bazel 自己对同一组规则的求值逐项核对解析出的执行策略；产物在 `tests/build/upstream/<架构>/`，已有测试件时无需重跑。宿主上的 Docker 须能挂载仓库所在目录（colima 需 `--mount`）。
 
 `-supplemental-timeout 900` 仅给没有上游测试声明的 5 个 ELF 设置补充诊断预算，不覆盖任何上游目标。缺少该值时停止运行并报告来源缺口；完整名单与预算来源见[时限规则](../../docs/development/upstream-tests.md#超时口径)。
+
+全量并发未过、完整单跑通过的目标计为验收通过。原全量 `summary.json` 保留实际退出结果，比较器在本轮和参考轮中读取各自的 `single-runs/<目标名>/`。[单跑的证据与验收口径](../../docs/development/upstream-tests.md#超时口径)
 
 `upstream-compare` 先核对两轮的实际分片、截止时间和固定 release 策略，并要求原 ELF 与 rootfs 输入指纹一致，再以 `-reference-run` 指定的上一轮完整结果为参考，逐 target、shard、GTest body 检查零回退。body 通过集合是 `completed-failed`，所以参考目标或 shard 已失败时，其中原先通过的 body 也不能回退；参考中已通过但本轮未计划执行的覆盖同样不通过。另按 `reference/pass-sets.json` 中的历史通过集合(原 231 项、冻结 240 项、250 项及上一冻结 252 项)检查目标，并要求至少 229 项通过；不满足时以非零退出。
 

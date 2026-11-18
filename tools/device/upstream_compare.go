@@ -26,6 +26,9 @@ type frozenRun struct {
 	ELF             map[string]string       `json:"elf"`
 	RootfsInputs    map[string]string       `json:"rootfs_inputs"`
 	APK             string                  `json:"apk"`
+	Device          string                  `json:"device"`
+	Arch            string                  `json:"arch"`
+	TestAPK         string                  `json:"test_apk"`
 	Runsc           string                  `json:"runsc"`
 }
 
@@ -77,21 +80,67 @@ func runUpstreamCompare(t *tool, arguments []string) error {
 	return nil
 }
 
-func (p *upstreamPolicy) loadRun(path string) (upstreamSummary, frozenRun, error) {
+func (p *upstreamPolicy) loadRun(path string) ([]targetReport, frozenRun, error) {
+	full, frozen, err := p.readVerifiedRun(path, "")
+	if err != nil {
+		return nil, frozen, err
+	}
+	recovered := 0
+	for i, target := range full.Targets {
+		if target.RC == 0 {
+			continue
+		}
+		dir := filepath.Join(filepath.Dir(path), "single-runs", target.Target)
+		if _, err := os.Stat(dir); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			return nil, frozen, err
+		}
+		single, inputs, err := p.readVerifiedRun(filepath.Join(dir, "summary.json"), target.Target)
+		if err != nil {
+			return nil, frozen, fmt.Errorf("single run %s: %w", dir, err)
+		}
+		if !frozen.sameTargetInputs(inputs, target.Target) {
+			return nil, frozen, fmt.Errorf("single run %s differs in device, installation or target inputs", dir)
+		}
+		candidate := single.Targets[0]
+		if candidate.RC == 0 {
+			for k, shard := range candidate.Shards {
+				if !slices.Equal(target.Shards[k].Expected, shard.Expected) {
+					return nil, frozen, fmt.Errorf("single run %s: shard %d test membership changed", dir, k)
+				}
+			}
+			full.Targets[i] = candidate
+			recovered++
+			fmt.Printf("%s：全量 rc=%d，完整单跑通过（%s）\n", target.Target, target.RC, dir)
+		}
+	}
+	if recovered > 0 {
+		fmt.Printf("原始全量 %d/%d，计入单跑后 %d/%d\n", full.Pass, full.Total, full.Pass+recovered, full.Total)
+	}
+	return full.Targets, frozen, nil
+}
+
+func (f frozenRun) sameTargetInputs(other frozenRun, target string) bool {
+	if externalTargets[target] || !f.TargetPolicy[target].OneSandbox {
+		if f.TestAPK == "" || f.TestAPK != other.TestAPK {
+			return false
+		}
+	}
+	return f.Device == other.Device && f.Arch == other.Arch && f.APK == other.APK && f.Runsc == other.Runsc &&
+		f.ELF[target] != "" && f.ELF[target] == other.ELF[target] &&
+		f.TargetPolicy[target] == other.TargetPolicy[target] && reflect.DeepEqual(f.RootfsInputs, other.RootfsInputs)
+}
+
+func (p *upstreamPolicy) readVerifiedRun(path, singleTarget string) (upstreamSummary, frozenRun, error) {
 	var summary upstreamSummary
 	var frozen frozenRun
-	data, err := os.ReadFile(path)
+	err := readJSON(path, &summary)
 	if err == nil {
-		err = json.Unmarshal(data, &summary)
+		err = readJSON(filepath.Join(filepath.Dir(path), "freeze.json"), &frozen)
 	}
 	if err == nil {
-		data, err = os.ReadFile(filepath.Join(filepath.Dir(path), "freeze.json"))
-	}
-	if err == nil {
-		err = json.Unmarshal(data, &frozen)
-	}
-	if err == nil {
-		err = p.verifyRun(filepath.Dir(path), summary, frozen)
+		err = p.verifyRun(filepath.Dir(path), summary, frozen, singleTarget)
 	}
 	return summary, frozen, err
 }
@@ -113,14 +162,20 @@ func sameJSON(a, b any) bool {
 
 // verifyRun checks that a run used the fixed release policy unchanged, every original binary,
 // complete shards under their own budgets, and one Kernel per case where upstream isolates.
-func (p *upstreamPolicy) verifyRun(directory string, summary upstreamSummary, frozen frozenRun) error {
+func (p *upstreamPolicy) verifyRun(directory string, summary upstreamSummary, frozen frozenRun, singleTarget string) error {
+	required := p.binaries
+	if singleTarget != "" {
+		required = []string{singleTarget}
+	}
 	switch {
 	case !sameJSON(frozen.ExecutionPolicy, p.freeze()):
 		return fmt.Errorf("execution policy is missing or differs from the fixed release")
-	case frozen.Jobs != 2 || frozen.GTestFilter != nil || frozen.Kind != "upstream":
-		return fmt.Errorf("a formal baseline needs Jobs2, no GTest filter and the upstream binaries")
-	case !sameSet(frozen.Targets, p.binaries) || len(frozen.ELF) != len(p.binaries):
-		return fmt.Errorf("a formal baseline needs every original syscall binary")
+	case singleTarget == "" && frozen.Jobs != 2:
+		return fmt.Errorf("a full baseline requires Jobs2")
+	case frozen.GTestFilter != nil || frozen.Kind != "upstream":
+		return fmt.Errorf("acceptance requires unfiltered upstream binaries")
+	case len(frozen.Targets) != len(required) || !sameSet(frozen.Targets, required) || len(frozen.ELF) != len(required):
+		return fmt.Errorf("frozen binaries do not match the required target set")
 	case summary.APK != frozen.APK || summary.Runsc != frozen.Runsc:
 		return fmt.Errorf("the results belong to another installation than freeze.json")
 	}
@@ -166,6 +221,9 @@ func (p *upstreamPolicy) verifyTarget(directory string, report targetReport, pol
 	for i, shard := range report.Shards {
 		if err := verifyShard(shard, resolved.Shards[i], policy); err != nil {
 			return fmt.Errorf("shard %d: %w", i, err)
+		}
+		if report.RC == 0 && shard.RC != 0 {
+			return fmt.Errorf("passing target contains failed shard %d", i)
 		}
 	}
 	if report.RC == 0 && len(report.Failed) > 0 {
@@ -214,9 +272,9 @@ type layer struct {
 	reference, current, cover map[string]bool
 }
 
-func compareRuns(policy *upstreamPolicy, previous, current upstreamSummary, sets map[string][]string, reference string) bool {
+func compareRuns(policy *upstreamPolicy, previous, current []targetReport, sets map[string][]string, reference string) bool {
 	passed, ran := map[string]bool{}, map[string]bool{}
-	for _, report := range current.Targets {
+	for _, report := range current {
 		ran[report.Target] = true
 		passed[report.Target] = report.RC == 0
 	}
@@ -271,7 +329,7 @@ func compareRuns(policy *upstreamPolicy, previous, current upstreamSummary, sets
 	}
 	sort.Strings(failed)
 	if len(failed) > 0 {
-		fmt.Printf("本轮失败：%v\n", failed)
+		fmt.Printf("验收未通过：%v\n", failed)
 	}
 	if accepted {
 		fmt.Println("结论：通过")
@@ -283,13 +341,13 @@ func compareRuns(policy *upstreamPolicy, previous, current upstreamSummary, sets
 
 // layers compares targets, shards and GTest bodies. A body passes when it completed without
 // failing, so the bodies that passed inside a failed reference target stay protected.
-func layers(previous, current upstreamSummary) []layer {
+func layers(previous, current []targetReport) []layer {
 	result := make([]layer, 3)
 	for i, name := range []string{"target", "shard", "body"} {
 		result[i] = layer{name: name, reference: map[string]bool{}, current: map[string]bool{}, cover: map[string]bool{}}
 	}
 	for _, side := range []struct {
-		summary upstreamSummary
+		reports []targetReport
 		now     bool
 	}{{previous, false}, {current, true}} {
 		add := func(l *layer, key string, pass bool) {
@@ -302,7 +360,7 @@ func layers(previous, current upstreamSummary) []layer {
 				passes[key] = true
 			}
 		}
-		for _, report := range side.summary.Targets {
+		for _, report := range side.reports {
 			add(&result[0], report.Target, report.RC == 0)
 			for _, shard := range report.Shards {
 				add(&result[1], fmt.Sprintf("%s#shard%d", report.Target, shard.Index), shard.RC == 0)

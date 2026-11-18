@@ -70,9 +70,9 @@ func TestDisabledCasesKeepTheirShardIndex(t *testing.T) {
 }
 
 func TestComparisonProtectsBodiesOfFailedTargets(t *testing.T) {
-	summary := func(rc int, completed, failed []string, expected ...string) upstreamSummary {
-		return upstreamSummary{Targets: []targetReport{{Target: "t", RC: rc, Expected: expected, Completed: completed,
-			Failed: failed, Shards: []shardReport{{RC: rc}}}}}
+	summary := func(rc int, completed, failed []string, expected ...string) []targetReport {
+		return []targetReport{{Target: "t", RC: rc, Expected: expected, Completed: completed,
+			Failed: failed, Shards: []shardReport{{RC: rc}}}}
 	}
 	reference := summary(1, []string{"S.A", "S.B"}, []string{"S.B"}, "S.A", "S.B", "S.C")
 	current := summary(1, []string{"S.A", "S.B"}, []string{"S.A"}, "S.A", "S.B")
@@ -82,5 +82,22 @@ func TestComparisonProtectsBodiesOfFailedTargets(t *testing.T) {
 	}
 	if again := layers(reference, reference)[2]; !again.print() {
 		t.Errorf("an identical run must not regress")
+	}
+}
+
+func TestSingleTargetRunUsesTheSameArtifacts(t *testing.T) {
+	full := frozenRun{
+		Device: "phone", Arch: "arm64", APK: "app", TestAPK: "instrumentation", Runsc: "cli",
+		ELF:          map[string]string{"ordinary": "one", "fixture": "two"},
+		TargetPolicy: map[string]targetPolicy{"ordinary": {OneSandbox: true}, "fixture": {OneSandbox: false}},
+	}
+	single := full
+	single.TestAPK = "" // A CLI-only run does not load the instrumentation APK.
+	if !full.sameTargetInputs(single, "ordinary") || full.sameTargetInputs(single, "fixture") {
+		t.Fatal("single-target evidence should match the APKs actually used")
+	}
+	single.APK = "different"
+	if full.sameTargetInputs(single, "ordinary") {
+		t.Fatal("accepted a single run from another product APK")
 	}
 }
