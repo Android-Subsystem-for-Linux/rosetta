@@ -26,7 +26,9 @@ add_custom_target(shim_jni
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different
           "$<TARGET_FILE:shim-shared>"
           "${SHIM_JNI_DIR}/${CMAKE_ANDROID_ARCH_ABI}/libshim.so"
-  COMMAND "${CARGO_EXECUTABLE}" run --quiet --locked
+  COMMAND "${CMAKE_COMMAND}" -E env
+          "CARGO_BUILD_RUSTC=$<TARGET_FILE:Rust::Rustc>"
+          "$<TARGET_FILE:Rust::Cargo>" run --quiet --locked
           --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/tools/uniffi-bindgen/Cargo.toml" --
           "$<TARGET_FILE:shim-shared>"
           "${CMAKE_CURRENT_SOURCE_DIR}/uniffi.toml"

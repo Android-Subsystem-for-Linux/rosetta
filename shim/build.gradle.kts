@@ -53,7 +53,6 @@ android {
                     listOf(
                         "-DRust_COMPILER=$rustToolchain/bin/rustc",
                         "-DRust_CARGO=$rustToolchain/bin/cargo",
-                        "-DCARGO_EXECUTABLE=$cargoBin",
                         "-DGO_EXECUTABLE=$goBin",
                     )
             }

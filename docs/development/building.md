@@ -87,7 +87,7 @@ flowchart TB
 | Rust workspace | 根 `Cargo.toml`、`Cargo.lock` | 主 workspace：`shim`、`shim/abi`、shim 的生成工具、`xta64` 与 `xta64/tools/xta64-build`；`tests/bench/a64bench` 是独立客体基准，保留自己的锁与 profile。Cargo target 在仓库根 `target/`；`xta64` profile 使用 `panic = "abort"`，其余沿用 release |
 | Rust（shim） | `shim/Cargo.toml`、`shim/build.gradle.kts`、`shim/CMakeLists.txt` | CMake/Corrosion 构建 `libshim.so` 进入 workers。`build.rs` 运行 `shim/tools/hosted-abi`，从 Go systrap 副本的类型信息生成共享布局常量；`check` 运行宿主 `cargo test` |
 | xta64 | `xta64/build.rs`、`xta64/build_script/`、`xta64/cmake/`、`xta64/tools/xta64-build` | `build.rs` 复制只读 Box64 源码、驱动其 CMakeLists 构建 `mainobj`，bindgen 从真实头文件与翻译单元生成 Rust 绑定，cbindgen 生成 Rust 导出签名头并在 Box64 的编译单元里核对；Rust 构建驱动把 Rust 静态库与 `mainobj` 按 Box64 的链接设置链接成 `loader`（Box64 的 C `main` 为进程入口；`xta64_floating_test` 只链接 Rust 转换函数）。`:core:buildXta64Payload` 把 `loader` 与校验过 SHA-256 的 Debian glibc 运行库放进 `core/assets/files/xta64/`，随 APK 发布，binfmt 的 x64 入口指向它 |
-| UniFFI | `shim/CMakeLists.txt` | 从同一个 `libshim.so` 读取元数据生成 Kotlin 绑定 |
+| UniFFI | `shim/CMakeLists.txt` | 复用 Corrosion 选定的 Cargo 与 rustc，在宿主上从同一个 `libshim.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
 | Protobuf | `proto/` | 单一 schema 源,见 [Protobuf 生成](protobuf.md) |
 | assets | `core/assets/files` | 构建生成的运行资源（xta64，见 [Box64](../x64/box64.md#资源与固定版本)）；APK 打包同一目录，非 mobile 程序以 `go:embed` 读取 |
