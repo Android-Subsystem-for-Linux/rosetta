@@ -226,6 +226,14 @@ tasks.register<GoRun>("device") {
     }
 }
 
+tasks.register<Exec>("deviceToolTest") {
+    group = "verification"
+    description = "Run the host tests of the device tool: baseline judging and comparison."
+    workingDir = file("tools/device")
+    environment("PATH", toolPath)
+    commandLine(goBin, "test", "./...")
+}
+
 tasks.register<GoRun>("systrapSync") {
     group = "gvisor"
     description = "Audit or merge the systrap copy: --args='diff | merge OLD NEW'."
@@ -252,6 +260,7 @@ tasks.register("qualityCheck") {
     dependsOn(
         ":ksp:test",
         ":workers:testDebugUnitTest",
+        "deviceToolTest",
     )
 }
 

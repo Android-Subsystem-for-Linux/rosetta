@@ -27,6 +27,10 @@ func (t *tool) open() (*device, error) {
 	if !strings.HasPrefix(d.dir, "/data/local/tmp/rosetta-") {
 		return nil, fmt.Errorf("mktemp on the device returned %q", d.dir)
 	}
+	// The app copies its inputs from here with run-as; mktemp creates the directory 0700.
+	if _, err := d.output("shell", "chmod", "755", d.dir); err != nil {
+		return nil, err
+	}
 	if properties, err := d.output("shell", "getprop"); err == nil {
 		_ = os.WriteFile(filepath.Join(t.report, "device-properties.txt"), []byte(properties), 0o644)
 	}

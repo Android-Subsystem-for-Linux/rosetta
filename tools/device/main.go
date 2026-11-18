@@ -34,6 +34,21 @@ var commands = map[string]command{
 	"box64-suite": {"the official Box64 tests of a manifest through hosted runs", runBox64Suite},
 	"go":          {"core Go package tests on the device", runGoTests},
 	"probes":      {"build the tests/upstream guest instruction probes; no device", runUpstreamProbes},
+	"upstream":    {"the original gVisor syscall tests through the installed APK and runsc", runUpstream},
+	"upstream-build": {"build the original gVisor syscall tests in a Linux container; no device",
+		runUpstreamBuild},
+	"upstream-compare": {"check a baseline against a reference run and the historical pass sets; no device",
+		runUpstreamCompare},
+	"ntsync":       {"the Linux ntsync selftests and contract tests through the installed APK", runNtsync},
+	"ntsync-build": {"build the pinned Linux ntsync selftests in the upstream image; no device", runNtsyncBuild},
+	"box64bench":   {"the shared C benchmark on native A64, native Box64 and the installed APK", runBox64Bench},
+	"box64bench-build": {"build the box64bench ELFs and the native Box64 control; no device",
+		runBox64BenchBuild},
+	"cpubench":         {"public CPU benchmarks on native A64, native Box64 and shim Hosted peers", runCPUBench},
+	"cpubench-build":   {"fetch and build the pinned public CPU benchmarks; no device", runCPUBenchBuild},
+	"a64bench":         {"the a64bench DBT kernels natively and in a container of the installed APK", runA64Bench},
+	"a64bench-compare": {"compare native and container a64bench JSONL of one ELF; no device", runA64BenchCompare},
+	"a64dispatch":      {"standalone AArch64 control-flow candidates; no APK", runA64Dispatch},
 }
 
 func main() {
@@ -51,7 +66,7 @@ func main() {
 		sort.Strings(names)
 		fmt.Fprintln(os.Stderr, "usage: ./gradlew device --args='COMMAND [flags]'")
 		for _, name := range names {
-			fmt.Fprintf(os.Stderr, "  %-12s %s\n", name, commands[name].usage)
+			fmt.Fprintf(os.Stderr, "  %-17s %s\n", name, commands[name].usage)
 		}
 		os.Exit(2)
 	}

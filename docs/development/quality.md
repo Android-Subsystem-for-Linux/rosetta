@@ -15,7 +15,7 @@ flowchart LR
 
 | 语言 | 框架与覆盖 |
 |---|---|
-| Go | golangci-lint：govet、staticcheck、ineffassign、unused、errcheck；Android/arm64 的 core 全部包 |
+| Go | golangci-lint：govet、staticcheck、ineffassign、unused、errcheck；Android/arm64 的 core 全部包。`tools/device` 的宿主测试（`deviceToolTest`）覆盖 baseline 的判定与比较规则 |
 | Rust | 固定工具链的 rustfmt、Clippy，警告作为错误；根 workspace 覆盖 shim、xta64 与生成工具，另有 Android/arm64 执行端与探针、arm64 宿主工具、arm64 musl 客体基准 |
 | Kotlin | ktlint、Android Lint；手写 Kotlin、Gradle Kotlin DSL、测试 |
 

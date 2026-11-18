@@ -21,23 +21,23 @@
 
 原版 ELF 不一定已登记为上游基线目标。找不到对应 `syscall_test` 声明时，报告缺失来源并停止该目标的正式验收，不能擅自套用 medium 或 600 秒；保留原测试与覆盖，独立运行的结果明确标为补充诊断。
 
-本 release 的 259 个 ELF 中，254 个有声明；`memfd_test`、`sigaltstack_test`、`socket_bind_to_device_test`、`socket_bind_to_device_sequence_test`、`socket_bind_to_device_distribution_test`没有独立声明。这 5 项仍完整运行，必须显式设置`SUPPLEMENTAL_TIMEOUT`作为补充诊断的操作预算，报告中不记作上游时限验收；不得为它们编造上游默认值。
+本 release 的 259 个 ELF 中，254 个有声明；`memfd_test`、`sigaltstack_test`、`socket_bind_to_device_test`、`socket_bind_to_device_sequence_test`、`socket_bind_to_device_distribution_test`没有独立声明。这 5 项仍完整运行，必须显式设置`-supplemental-timeout`作为补充诊断的操作预算，报告中不记作上游时限验收；不得为它们编造上游默认值。
 
-`tests/upstream/policy.py`直接读取固定提交的原始 BUILD、宏默认值与分片常量，并从 Linux 测试件的`cc_binary`声明推导完整 ELF 清单。`fetch_build.sh`用该 release 指定的 Bazel 逐项核对 systrap/directfs 规则与原测试件清单；不修改第三方源码。当前声明目标包含 60、300、900、3600 秒预算，显式 eternal 声明优先于 medium 大小。全部 42 个多分片目标恢复原 4/8 分片，未分片目标为一次执行。
+`tools/device` 的 upstream 命令直接解析固定提交的原始 BUILD、宏默认值与分片常量（Starlark 语法树），并从 Linux 测试件的`cc_binary`声明推导完整 ELF 清单。`upstream-build`用该 release 指定的 Bazel 构建测试件，再逐项核对 systrap/directfs 规则与原测试件清单；不修改第三方源码。当前声明目标包含 60、300、900、3600 秒预算，显式 eternal 声明优先于 medium 大小。全部 42 个多分片目标恢复原 4/8 分片，未分片目标为一次执行。
 
 运行前的发现阶段冻结完整原始 GTest 索引；禁用子项仍占据索引位置，选取上游分片后才排除不执行的 body。每次正式分片从获得执行许可开始计时，并在该预算内重新枚举、核对清单、创建与执行容器、收集输出及回收。隔离目标的同一分片内按原 Go 运行器顺序执行子项；最多两个分片并发，排队不消耗预算。
 
-`freeze.json`冻结源码指纹和每目标策略，`logs/<target>/plan.json`冻结原枚举及各分片清单，每个分片结果保留实际开始时间、截止时间、预算和覆盖。`compare.py`核对两轮证据、完整原 ELF 清单、安装身份及历史通过集合，要求两轮原 ELF 与 rootfs 输入指纹一致，并通过强制的`--reference-run`逐 target、shard、GTest body 检查零回退；body 通过集合为`completed-failed`，参考中已通过但本轮未计划执行的覆盖也判失败。
+`freeze.json`冻结源码指纹和每目标策略，`logs/<target>/plan.json`冻结原枚举及各分片清单，每个分片结果保留实际开始时间、截止时间、预算和覆盖。`upstream-compare`核对两轮证据、完整原 ELF 清单、安装身份及历史通过集合，要求两轮原 ELF 与 rootfs 输入指纹一致，并通过强制的`-reference-run`逐 target、shard、GTest body 检查零回退；body 通过集合为`completed-failed`，参考中已通过但本轮未计划执行的覆盖也判失败。
 
-它拒绝旧统一 600 秒结果、缺失目标或分片、重置预算或被覆盖的上游配置。`TEST_TIMEOUT`不能覆盖上游策略。历史成绩保留原始计时口径，不能仅改报告字段冒充新验收。
+它拒绝旧统一 600 秒结果、缺失目标或分片、重置预算或被覆盖的上游配置；运行器不提供覆盖上游时限的参数。历史成绩保留原始计时口径，不能仅改报告字段冒充新验收。
 
 ## x86_64 诊断
 
-保留现有 `TEST_ARCH=x86_64` 路径，供主动诊断 gVisor 原版 x64 测试；不纳入默认验收或自动队列，也不以其通过率判定 Box64。程序、库与 aux 是普通测试输入，Box64 运行资源仍只从 APK assets API 读取。
+保留现有 `-arch x86_64` 路径，供主动诊断 gVisor 原版 x64 测试；不纳入默认验收或自动队列，也不以其通过率判定 Box64。程序、库与 aux 是普通测试输入，Box64 运行资源仍只从 APK assets API 读取。
 
 | 项目 | 接入要求 |
 |---|---|
-| 输入 | 既有 `fetch_build.sh x86_64` 构建与 ARM64 相同的 `release-20261109.0`；构建前核实现存 ELF 来源，不用目录名或目标数量推定版本 |
+| 输入 | `upstream-build -arch x86_64` 构建与 ARM64 相同的 `release-20261109.0`；构建前核实现存 ELF 来源，不用目录名或目标数量推定版本 |
 | 完整性 | 冻结该架构的全部原 ELF、Linux 库与 aux；枚举真实活动子项，核对该 release 的架构条件、夹具、隔离和分片声明 |
 | 夹具 | 核对既有 App 域 PTY/UDS/FIFO 与 x64 参数、环境变量和 FD 导入；缺口不能作为无需处理的环境限制 |
 | 调度 | Jobs2，按同一上游目标/分片时限；不因 Box64 慢而擅自放宽时限或减少工作量 |
@@ -92,7 +92,7 @@ flowchart TB
 | 文件范围 | 职责 |
 |---|---|
 | App 的 Android 测试代码 | UpstreamTarget 管理分片许可、截止时间与覆盖；UpstreamGuest 统一执行和回收，宿主夹具与隔离运行器复用公开 AIDL、退出监听与输出管道 |
-| `tests/upstream/case_config.py` 与测试 | 统一选择测试入口、传递既有 OCI、冻结输入、汇总原始结果；保持固定隔离与分片规则 |
+| `tools/device` 的 upstream 命令 | 统一选择测试入口、传递既有 OCI、冻结输入、汇总原始结果；保持固定隔离与分片规则 |
 
 运行器使用协程和两个分片许可；每个分片单独启动上游预算，包含清单复核、创建、执行和收尾，取消会关闭本次 FD、删除本次容器并等待收尾。沿用既有 OCI 输入与公开 AIDL。运行器仅存在于测试 APK，生产的 Go/Rust 绑定、RPC、FGS、Worker 和构建机制保持原设计。
 
@@ -154,8 +154,8 @@ flowchart TB
 
 | 文件 | 内容 |
 |---|---|
-| `tests/upstream/runner.sh`、`case_config.py`、`policy.py` | 布置 rootfs、枚举子项、隔离与分片、时限与结果冻结、结果汇总与 `freeze.json` |
-| `tests/upstream/fetch_build.sh` | 用 Bazel 构建固定 release 的测试件 |
+| `tools/device/upstream*.go` | 解析上游策略、布置 rootfs、枚举子项、隔离与分片、时限与结果冻结、结果汇总与比较 |
+| `tests/upstream/Dockerfile` | `upstream-build` 构建测试件所用的 Linux 镜像 |
 | `app/src/androidTest/.../UpstreamHostFixtureTest.kt` | App 域里的外部夹具(PTY、UDS、connector、FIFO) |
 | [内核装配](../runtime/kernel-capabilities.md) | root mount、虚拟 cgroup/NIC 与 connect 的扩展接缝 |
 

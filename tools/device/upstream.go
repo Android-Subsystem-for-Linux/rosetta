@@ -1,0 +1,487 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const testPackage = appPackage + ".test"
+
+var (
+	// Upstream NewSpecWithArgs gives the virtual guest root specutils.AllCapabilities.
+	allCapabilities = strings.Fields(`CAP_AUDIT_CONTROL CAP_AUDIT_READ CAP_AUDIT_WRITE CAP_BLOCK_SUSPEND
+		CAP_BPF CAP_CHECKPOINT_RESTORE CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_FSETID
+		CAP_IPC_LOCK CAP_IPC_OWNER CAP_KILL CAP_LEASE CAP_LINUX_IMMUTABLE CAP_MAC_ADMIN CAP_MAC_OVERRIDE
+		CAP_MKNOD CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_BROADCAST CAP_NET_RAW CAP_PERFMON CAP_SETFCAP
+		CAP_SETGID CAP_SETPCAP CAP_SETUID CAP_SYSLOG CAP_SYS_ADMIN CAP_SYS_BOOT CAP_SYS_CHROOT CAP_SYS_MODULE
+		CAP_SYS_NICE CAP_SYS_PACCT CAP_SYS_PTRACE CAP_SYS_RAWIO CAP_SYS_RESOURCE CAP_SYS_TIME
+		CAP_SYS_TTY_CONFIG CAP_WAKE_ALARM`)
+	// Targets whose host fixtures run in the app's own SELinux domain, inside the test APK.
+	externalTargets = map[string]bool{"host_pty_test": true, "connect_external_test": true,
+		"bind_external_test": true, "pipe_external_test": true}
+	extraNICTargets = map[string]bool{"socket_bind_to_device_test": true,
+		"socket_bind_to_device_sequence_test": true, "socket_bind_to_device_distribution_test": true}
+)
+
+// upstreamPlan freezes the discovered GTest cases of a target and their shards; the test APK
+// reads it for the targets it runs.
+type upstreamPlan struct {
+	Target          string         `json:"target"`
+	Policy          targetPolicy   `json:"policy"`
+	Discovered      []string       `json:"discovered"`
+	Shards          []plannedShard `json:"shards"`
+	GTestFilter     *string        `json:"gtest_filter"`
+	DiscoverySHA256 string         `json:"discovery_sha256"`
+	EmptyCompiled   bool           `json:"empty_compiled_target"`
+}
+
+type plannedShard struct {
+	Index    int      `json:"index"`
+	Selected []string `json:"selected"`
+	Cases    []string `json:"cases"`
+}
+
+// upstreamRun is one baseline run on one device; its results go to t.report.
+type upstreamRun struct {
+	t        *tool
+	d        *device
+	arch     string
+	build    string // tests/build/upstream/ARCH
+	bin      string
+	private  string // app-relative guest rootfs
+	root     string
+	runsc    string
+	id       string
+	jobs     int
+	filter   string
+	probe    bool
+	env      []string
+	targets  []string
+	upstream *upstreamPolicy
+	policies map[string]targetPolicy
+	epoch    time.Time
+}
+
+// runUpstream runs the original gVisor syscall tests on the device through the installed APK
+// and the host runsc, with the shards and time limits of the fixed release.
+func runUpstream(t *tool, arguments []string) error {
+	set := t.flags("[-arch arm64|x86_64] [-jobs 1|2] [-filter GTEST_FILTER] [-supplemental-timeout SECONDS] " +
+		"[-probe -bin DIR] [TARGET]...")
+	r := &upstreamRun{t: t, epoch: time.Now()}
+	set.StringVar(&r.arch, "arch", "arm64", "guest architecture: arm64 or x86_64")
+	set.IntVar(&r.jobs, "jobs", 2, "shards that run at once: 1 or 2")
+	set.StringVar(&r.filter, "filter", "", "GTest filter for a diagnostic run; the result records it")
+	supplemental := set.Int("supplemental-timeout", 0,
+		"seconds for each binary without an upstream syscall_test declaration")
+	set.BoolVar(&r.probe, "probe", false, "run standalone guest programs of -bin instead of GTest binaries")
+	set.StringVar(&r.bin, "bin", "", "directory of the guest programs (default tests/build/upstream/ARCH/bin)")
+	probeTimeout := set.Int("probe-timeout", 300, "seconds for each standalone program")
+	set.Var((*values)(&r.env), "env", "NAME=VALUE for the guest; repeatable")
+	if err := t.parse(set, arguments); err != nil {
+		return err
+	}
+	if t.serial == "" {
+		return fmt.Errorf("-serial is required: runsc connects to that device")
+	}
+	if r.arch != "arm64" && r.arch != "x86_64" {
+		return fmt.Errorf("-arch %q is not arm64 or x86_64", r.arch)
+	}
+	if r.jobs != 1 && r.jobs != 2 {
+		return fmt.Errorf("-jobs must be 1 or 2")
+	}
+	r.build = filepath.Join(t.root, "tests/build/upstream", r.arch)
+	switch {
+	case r.probe && r.bin == "":
+		return fmt.Errorf("-probe needs the -bin directory of its programs")
+	case r.bin == "":
+		r.bin = filepath.Join(r.build, "bin")
+	default:
+		r.bin = t.path(r.bin)
+	}
+	r.private = "files/upstream-rootfs-" + r.arch
+	r.root = "/data/user/0/" + appPackage + "/" + r.private
+	r.runsc = filepath.Join(t.root, "core/build/bin/runsc")
+	r.id = strconv.FormatInt(time.Now().UnixNano(), 10)
+	if r.targets = set.Args(); len(r.targets) == 0 {
+		names, err := filepath.Glob(filepath.Join(r.bin, "*_test"))
+		if err != nil || len(names) == 0 {
+			return fmt.Errorf("no test binaries in %s; build them with ./gradlew device --args='upstream-build'", r.bin)
+		}
+		for _, name := range names {
+			r.targets = append(r.targets, filepath.Base(name))
+		}
+	}
+	var err error
+	if r.upstream, err = loadUpstreamPolicy(filepath.Join(t.root, "third_party/gvisor")); err != nil {
+		return err
+	}
+	if err := r.resolvePolicies(*supplemental, *probeTimeout); err != nil {
+		return err
+	}
+	if r.d, err = t.open(); err != nil {
+		return err
+	}
+	defer r.d.close()
+	failed, err := r.run()
+	if err != nil {
+		return err
+	}
+	return status(min(failed, 1))
+}
+
+func (r *upstreamRun) resolvePolicies(supplemental, probeTimeout int) error {
+	r.policies = map[string]targetPolicy{}
+	for _, target := range r.targets {
+		policy, declared := r.upstream.targets[target]
+		switch {
+		case r.probe:
+			policy = targetPolicy{TimeoutSeconds: probeTimeout, ShardCount: 1, OneSandbox: true, BudgetSource: "standalone-probe"}
+		case !declared && supplemental <= 0:
+			// A cc_binary without syscall_test has no upstream budget to reproduce.
+			return fmt.Errorf("%s has no upstream syscall_test declaration; give -supplemental-timeout", target)
+		case !declared:
+			policy = targetPolicy{TimeoutSeconds: supplemental, ShardCount: 1, OneSandbox: true, BudgetSource: "supplemental-explicit"}
+		}
+		if policy.TimeoutSeconds <= 0 {
+			return fmt.Errorf("%s: execution budget must be positive", target)
+		}
+		r.policies[target] = policy
+	}
+	return nil
+}
+
+// fixtureTargets are the targets the test APK runs: host fixtures and per-case Kernels.
+func (r *upstreamRun) fixtureTargets() []string {
+	var targets []string
+	for _, target := range r.targets {
+		if !r.probe && (externalTargets[target] || !r.policies[target].OneSandbox) {
+			targets = append(targets, target)
+		}
+	}
+	return targets
+}
+
+func (r *upstreamRun) run() (int, error) {
+	frozen, err := r.freeze()
+	if err != nil {
+		return 0, err
+	}
+	if err := r.stage(); err != nil {
+		return 0, err
+	}
+	plans := make([]upstreamPlan, len(r.targets))
+	if err := parallel(len(r.targets), r.jobs, func(i int) (err error) {
+		plans[i], err = r.prepare(r.targets[i])
+		return err
+	}); err != nil {
+		return 0, err
+	}
+	byTarget := map[string]upstreamPlan{}
+	for _, plan := range plans {
+		byTarget[plan.Target] = plan
+	}
+	external := r.fixtureTargets()
+	var reports []targetReport
+	if len(external) > 0 {
+		if reports, err = r.fixtures(external, byTarget); err != nil {
+			return 0, err
+		}
+		// Instrumentation stops the package on exit; some ROMs then refuse the CLI's
+		// background service start until the activity has been opened.
+		if _, err := r.d.output("shell", "am", "start", "-W", "-n", appPackage+"/"+appPackage+".MainActivity"); err != nil {
+			return 0, err
+		}
+	}
+	var cli []upstreamPlan
+	for _, plan := range plans {
+		if !contains(external, plan.Target) {
+			cli = append(cli, plan)
+		}
+	}
+	reports = append(reports, r.runTargets(cli)...)
+	if err := r.checkUnchanged(frozen); err != nil {
+		return 0, err
+	}
+	return r.summarize(frozen, reports)
+}
+
+// parallel calls work for 0..count-1 on at most jobs goroutines and joins their errors.
+func parallel(count, jobs int, work func(int) error) error {
+	next := make(chan int)
+	errs := make([]error, count)
+	var group sync.WaitGroup
+	for range jobs {
+		group.Go(func() {
+			for i := range next {
+				errs[i] = work(i)
+			}
+		})
+	}
+	for i := range count {
+		next <- i
+	}
+	close(next)
+	group.Wait()
+	return errors.Join(errs...)
+}
+
+func contains(list []string, value string) bool {
+	for _, item := range list {
+		if item == value {
+			return true
+		}
+	}
+	return false
+}
+
+// baseSpec is the OCI configuration upstream's runner gives the target, plus the fixture
+// annotations and mounts some targets need.
+func (r *upstreamRun) baseSpec(target string, arguments ...string) map[string]any {
+	support := "32BIT:FALSE,ALIGNMENT_CHECK:FALSE,MULTIPROCESS:TRUE,INT3:FALSE,VSYSCALL:FALSE"
+	if r.arch == "x86_64" {
+		support = "32BIT:FALSE,ALIGNMENT_CHECK:FALSE,MULTIPROCESS:TRUE,INT3:TRUE,VSYSCALL:TRUE"
+	}
+	environment := append([]string{"TEST_ON_GVISOR=systrap", "GVISOR_NETWORK=none", "GVISOR_RUNTIME=runsc",
+		"IOURING_ENABLED=FALSE", "GVISOR_SAVE_TEST=FALSE", "TEST_TMPDIR=/tmp", "RUNFILES_DIR=/", "TEST_SRCDIR=/",
+		"TEST_WORKSPACE=_main", "GVISOR_PLATFORM_SUPPORT=" + support}, r.env...)
+	capabilities := map[string][]string{}
+	for _, field := range []string{"bounding", "effective", "inheritable", "permitted", "ambient"} {
+		capabilities[field] = allCapabilities
+	}
+	annotations := map[string]string{"dev.gvisor.flag.allow-suid": "true", "dev.gvisor.flag.allow-packet-socket-write": "true"}
+	if extraNICTargets[target] {
+		annotations["dev.rosetta.network.extra-nics"] = "5"
+	}
+	var mounts []map[string]string
+	for _, mount := range [][2]string{{"/proc", "proc"}, {"/sys", "sysfs"}, {"/tmp", "tmpfs"}, {"/dev", "devtmpfs"},
+		{"/dev/pts", "devpts"}, {"/dev/shm", "tmpfs"}, {"/dev/mqueue", "mqueue"}} {
+		mounts = append(mounts, map[string]string{"destination": mount[0], "type": mount[1]})
+	}
+	switch target {
+	case "cgroup_test":
+		mounts = append(mounts, map[string]string{"destination": "/sys/fs/cgroup", "type": "cgroup"})
+	case "cgroup2_test":
+		mounts = append(mounts, map[string]string{"destination": "/sys/fs/cgroup", "type": "cgroup2"})
+	}
+	return map[string]any{
+		"ociVersion": "1.0.2", "hostname": "rosetta", "root": map[string]string{"path": r.root},
+		"process": map[string]any{"args": append([]string{"/bin/" + target}, arguments...), "env": environment,
+			"cwd": "/", "capabilities": capabilities},
+		"annotations": annotations, "mounts": mounts,
+	}
+}
+
+// freeze records the inputs and environment the results belong to; a run directory is never
+// reused.
+func (r *upstreamRun) freeze() (map[string]any, error) {
+	path := filepath.Join(r.t.report, "freeze.json")
+	if _, err := os.Stat(path); err == nil {
+		return nil, fmt.Errorf("%s exists: frozen runs are not overwritten; use a new -report", path)
+	}
+	shell := func(argv ...string) string {
+		out, err := r.d.output(append([]string{"shell"}, quote(argv))...)
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(out)
+	}
+	if !regexp.MustCompile(`(?m)^KernelPageSize:\s+4 kB$`).MatchString(shell("cat", "/proc/self/smaps")) {
+		return nil, fmt.Errorf("the baseline requires a device with 4 KiB pages")
+	}
+	online := shell("cat", "/sys/devices/system/cpu/online")
+	cpus := 0
+	for _, span := range strings.Split(online, ",") {
+		first, last, _ := strings.Cut(span, "-")
+		low, _ := strconv.Atoi(first)
+		high, err := strconv.Atoi(last)
+		if err != nil {
+			high = low
+		}
+		cpus += high - low + 1
+	}
+	elf := map[string]string{}
+	for _, target := range r.targets {
+		sum, err := fileDigest(filepath.Join(r.bin, target))
+		if err != nil {
+			return nil, err
+		}
+		elf[target] = sum
+	}
+	inputs := map[string]string{}
+	for _, directory := range []string{"lib", "aux"} {
+		err := filepath.WalkDir(filepath.Join(r.build, directory), func(path string, entry os.DirEntry, err error) error {
+			if err != nil || !entry.Type().IsRegular() {
+				return err
+			}
+			relative, _ := filepath.Rel(r.t.root, path)
+			inputs[relative], err = fileDigest(path)
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	runsc, err := fileDigest(r.runsc)
+	if err != nil {
+		return nil, fmt.Errorf("runsc: %w; build it with ./gradlew :core:buildRunsc", err)
+	}
+	apk, err := r.installed(appPackage)
+	if err != nil {
+		return nil, err
+	}
+	source, _ := exec.Command("git", "-C", r.t.root, "rev-parse", "HEAD").Output()
+	diff, _ := exec.Command("git", "-C", r.t.root, "diff", "--submodule=diff").Output()
+	diffSum := sha256.Sum256(diff)
+	var filter any
+	if r.filter != "" {
+		filter = r.filter
+	}
+	kind := "upstream"
+	if r.probe {
+		kind = "probe"
+	}
+	record := map[string]any{"device": r.t.serial, "arch": r.arch, "execution_policy": r.upstream.freeze(),
+		"target_policy": r.policies, "jobs": r.jobs, "gtest_filter": filter, "targets": r.targets, "kind": kind,
+		"apk": apk, "dexopt": r.dexopt(shell("dumpsys", "package", "dexopt")), "runsc": runsc, "elf": elf,
+		"rootfs_inputs": inputs, "api": shell("getprop", "ro.build.version.sdk"), "kernel": shell("uname", "-a"),
+		"cpus": cpus, "cpu_online": online, "page_size": 4096, "source": strings.TrimSpace(string(source)),
+		"source_diff": hex.EncodeToString(diffSum[:])}
+	if len(r.fixtureTargets()) > 0 {
+		if record["test_apk"], err = r.installed(testPackage); err != nil {
+			return nil, err
+		}
+	}
+	return record, writeJSON(path, record)
+}
+
+// dexopt is the ART compilation state of the product, which sets the birth cost of every
+// Worker process.
+func (r *upstreamRun) dexopt(dump string) string {
+	lines := strings.Split(dump, "\n")
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "["+appPackage+"]" {
+			for _, status := range lines[i+1 : min(i+4, len(lines))] {
+				if match := regexp.MustCompile(`status=([^\]]+)\]`).FindStringSubmatch(status); match != nil {
+					return match[1]
+				}
+			}
+		}
+	}
+	return "unknown"
+}
+
+func (r *upstreamRun) installed(pkg string) (string, error) {
+	out, err := r.d.output("shell", "pm", "path", pkg)
+	paths := strings.Fields(out)
+	if err != nil || len(paths) != 1 || !strings.HasPrefix(paths[0], "package:") {
+		return "", fmt.Errorf("%s must be installed as exactly one APK: %q %v", pkg, out, err)
+	}
+	sum, err := r.d.output("shell", "sha256sum", strings.TrimPrefix(paths[0], "package:"))
+	if err != nil {
+		return "", err
+	}
+	return strings.Fields(sum)[0], nil
+}
+
+func (r *upstreamRun) checkUnchanged(frozen map[string]any) error {
+	if apk, err := r.installed(appPackage); err != nil || apk != frozen["apk"] {
+		return fmt.Errorf("the installed APK changed during the run: %v", err)
+	}
+	if test, ok := frozen["test_apk"]; ok {
+		if apk, err := r.installed(testPackage); err != nil || apk != test {
+			return fmt.Errorf("the installed test APK changed during the run: %v", err)
+		}
+	}
+	for target, digest := range frozen["elf"].(map[string]string) {
+		if sum, err := fileDigest(filepath.Join(r.bin, target)); err != nil || sum != digest {
+			return fmt.Errorf("original ELF %s changed during the run", target)
+		}
+	}
+	return nil
+}
+
+func (r *upstreamRun) summarize(frozen map[string]any, reports []targetReport) (int, error) {
+	type scope struct {
+		Total   int      `json:"total"`
+		Pass    int      `json:"pass"`
+		Targets []string `json:"targets"`
+	}
+	scopes := map[string]*scope{}
+	failed := []string{}
+	for _, report := range reports {
+		source := r.policies[report.Target].BudgetSource
+		if scopes[source] == nil {
+			scopes[source] = &scope{}
+		}
+		scopes[source].Total++
+		scopes[source].Targets = append(scopes[source].Targets, report.Target)
+		if report.RC == 0 {
+			scopes[source].Pass++
+		} else {
+			failed = append(failed, report.Target)
+		}
+	}
+	sort.Strings(failed)
+	summary := upstreamSummary{Total: len(reports), Pass: len(reports) - len(failed), Failed: failed,
+		APK: frozen["apk"].(string), Runsc: frozen["runsc"].(string), Targets: reports, Scopes: scopes}
+	if err := writeJSON(filepath.Join(r.t.report, "summary.json"), summary); err != nil {
+		return 0, err
+	}
+	fmt.Printf("%s 4 KiB: pass=%d fail=%d total=%d; results: %s\n", r.arch, summary.Pass, len(failed), summary.Total, r.t.report)
+	return len(failed), nil
+}
+
+type upstreamSummary struct {
+	Total   int            `json:"total"`
+	Pass    int            `json:"pass"`
+	Failed  []string       `json:"failed"`
+	APK     string         `json:"apk"`
+	Runsc   string         `json:"runsc"`
+	Targets []targetReport `json:"targets"`
+	Scopes  any            `json:"scopes"`
+}
+
+func fileDigest(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	sum := sha256.New()
+	if _, err := io.Copy(sum, file); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+func readJSON(path string, value any) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, value)
+}
+
+func writeJSON(path string, value any) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	encoded, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(encoded, '\n'), 0o644)
+}

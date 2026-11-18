@@ -14,17 +14,13 @@
 
 ## 运行
 
-需要已有 Android arm64 真机、4 KiB 页、Python 3、ADB 与 NDK。显式选择设备上的大核/小核编号；双线程使用 `--cpu` 和相邻的前一个 CPU。无需 root。构建是 **NDK `-O3 -g0` 独立可执行文件**，不存在 debug/release APK。
+需要已有 Android arm64 真机、4 KiB 页与 ADB；NDK 由 Gradle 提供。显式选择设备上的大核/小核编号；双线程使用 `-cpu` 和相邻的前一个 CPU。无需 root。构建是 **NDK `-O3 -g0` 独立可执行文件**，不存在 debug/release APK。
 
 ```sh
-python3 tests/bench/a64dispatch/run.py \
-  --device SERIAL \
-  --clang "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android26-clang" \
-  --out /tmp/a64dispatch \
-  --cpu 7 --small-cpu 0 --full
+./gradlew device --args='a64dispatch -serial SERIAL -cpu 7 -small-cpu 0 -full'
 ```
 
-`--suite lookup|returns|space` 只运行指定部分。`--pmu` 额外调用设备的 simpleperf；权限或事件不可用会报错，不能把没有硬件计数的结果解释为已证明缓存层级。每次只测一个硬件事件，避免计数器复用漏计。
+`-suite lookup|returns|space` 只运行指定部分。`-pmu` 额外调用设备的 simpleperf；权限或事件不可用会报错，不能把没有硬件计数的结果解释为已证明缓存层级。每次只测一个硬件事件，避免计数器复用漏计。
 
 所有操作按顺序执行。不要同时运行 baseline 或其他 CPU 压力程序。未锁频，保留原始样本，不按单次最小值宣布收益。
 

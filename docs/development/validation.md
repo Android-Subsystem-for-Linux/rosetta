@@ -24,7 +24,7 @@ flowchart TB
 | 输入 | 固定 release 的全部原版 arm64 ELF（数量见 [tests/upstream](../../tests/upstream/README.md)），不修改 ELF、子项或循环次数 |
 | 设备 | API 36、4 KiB 页;arm64/API 26 另做兼容验证 |
 | 参数 | Jobs2；超时、分片与隔离按固定上游 release 声明，覆盖全部子项与分片；[时限规则](upstream-tests.md#超时口径) |
-| 结果 | 与上一轮完整 baseline 逐 target、shard、GTest body 比较，所有原通过项零回退且没有覆盖缺口；参考目标/shard 已失败也保护其中的原通过 body。`tests/upstream/compare.py` 强制要求 `--reference-run`，并按 `tests/upstream/reference/pass-sets.json` 检查历史目标集合；历史下限为 229 项通过 |
+| 结果 | 与上一轮完整 baseline 逐 target、shard、GTest body 比较，所有原通过项零回退且没有覆盖缺口；参考目标/shard 已失败也保护其中的原通过 body。`./gradlew device --args='upstream-compare …'` 强制要求 `-reference-run`，并按 `tests/upstream/reference/pass-sets.json` 检查历史目标集合；历史下限为 229 项通过 |
 | 绑定 | `freeze.json` 记录 APK、测试 APK、runsc、ELF 指纹、dexopt 状态与设备环境 |
 
 运行器核对分片配置、实际截止时间、原子项索引、单 Kernel 或逐 body 独立 Kernel、完整覆盖和原始退出码；旧的统一 600 秒记录不能通过验收。运行方法见 [tests/upstream](../../tests/upstream/README.md)。
@@ -33,7 +33,7 @@ flowchart TB
 
 x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 binfmt、APK assets API、Sentry 与执行端执行。测试输入、参数、所需库、环境变量及参考输出以固定上游提交为准；退出成功且 stdout 按上游规则匹配参考输出才通过。具体范围与当前状态见[Box64 测试](x64-validation.md)。
 
-**gVisor 的 syscall 测试不作为 x64 验收标准，不纳入默认验收或自动队列。** 保留 `TEST_ARCH=x86_64` 的主动诊断能力，已有结果仅作诊断资料；不要求继续复验这些失败或达到 ARM64 的通过率、通过集合及 229 项下限。每份新产物仍须满足 ARM64 零回退约束。诊断入口见[x86_64](upstream-tests.md#x86_64-诊断)。
+**gVisor 的 syscall 测试不作为 x64 验收标准，不纳入默认验收或自动队列。** 保留 `upstream -arch x86_64` 的主动诊断能力，已有结果仅作诊断资料；不要求继续复验这些失败或达到 ARM64 的通过率、通过集合及 229 项下限。每份新产物仍须满足 ARM64 零回退约束。诊断入口见[x86_64](upstream-tests.md#x86_64-诊断)。
 
 失败归属规则见 [Box64](../x64/box64.md#失败归属)。原生 DBT 探针和性能报告独立记录，不折算为 Box64 测试通过。
 
