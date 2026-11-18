@@ -228,23 +228,11 @@ class UpstreamHostFixtureTest {
                     }
                 } else {
                     bound(File(root, "$name/nonlistening"), kind)
-                    val entries = if (name ==
-                        "stream"
-                    ) {
-                        listOf("echo", "echo-group")
-                    } else {
-                        listOf("echo")
-                    }
-                    for (entry in entries) {
+                    // Upstream connects to stream/echo-group through a supplementary group (0660).
+                    for (entry in listOfNotNull("echo", "echo-group".takeIf { name == "stream" })) {
                         val path = File(root, "$name/$entry")
                         val socket = bound(path, kind)
-                        if (entry == "echo-group") {
-                            Os.chmod(
-                                path.absolutePath,
-                                OsConstants.S_IRUSR or OsConstants.S_IWUSR or
-                                    OsConstants.S_IRGRP or OsConstants.S_IWGRP,
-                            )
-                        }
+                        if (entry == "echo-group") Os.chmod(path.absolutePath, "660".toInt(8))
                         val server = LocalServerSocket(Os.dup(socket.fileDescriptor))
                         own(
                             Closeable {

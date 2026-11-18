@@ -145,7 +145,7 @@
 
 ### core（Go）
 
-- `core` 负责 Go 与 gVisor 接入。Go mobile 已有的 API 沿用上游；`github.com/AndroidGoLab/ndk` 只作为 Go mobile 未覆盖的 NDK API 补充，不要求替换已有调用。不自行编写 cgo 封装，不 fork 该库；已授权用 cgo 读取设备 API 级别并在启动时缓存。
+- `core` 负责 Go 与 gVisor 接入。Go mobile 已有的 API 沿用上游；`github.com/AndroidGoLab/ndk` 只作为 Go mobile 未覆盖的 NDK API 补充，不要求替换已有调用。不自行编写 cgo 封装，不 fork 该库；已授权的 cgo 只有两处：启动时读取并缓存设备 API 级别，以及 Sentry 的 gVisor 日志直接写入 liblog。
 
 ### workers 与 app（Kotlin）
 
