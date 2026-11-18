@@ -2,17 +2,17 @@
 
 [文档目录](../README.md) · [验收契约](../development/validation.md) · [Box64 官方测试](../development/x64-validation.md) · [文件系统性能](filesystem.md)
 
-**`8a54d818` debug APK 通过 ARM64 baseline 252/256 和 Box64 官方测试 34/34。** ARM64 逐目标、分片和测试体零回退。
+**`5a489d7d` 的 debug APK 通过 255/259 个 ARM64 基线目标和 34/34 项 Box64 官方测试。** ARM64 新通过 4 个目标、12 个测试体，历史 252 项通过集合零回退。
 
 ## 产物与验证范围
 
 | 项目 | 标识或条件 |
 |---|---|
-| 源码 | 提交 `8a54d8188bf5795fc991aa76257ee5e93edd4718`，构建时工作树无改动 |
-| 产品 APK | debug，SHA-256 `cd1ee0df301394ee19e03ecfe78ca2f60114b38b800c345d4ea8e57f1708e406` |
-| 测试 APK | SHA-256 `aab0da524679b1cbaf9156d58e97a8c4ddf4d1bd97c21e8f6db37d04480aecfb` |
-| runsc | SHA-256 `d4c1416dda78c8eaa831dda7738ec9aab45286aa625752906f7d430118811991` |
-| 产品测试环境 | API36 ARM64 模拟器，8 个 vCPU，4 KiB 页；ARM64 baseline 与 Box64 测试使用同一安装产物。4 个 vCPU 时 `affinity_test` 的 guest 亲和掩码只有 1 个 CPU，5 个测试体失败，参考轮与本轮都用 8 个 |
+| 源码 | `5a489d7dac8a84a678e0c57ff04ddb7ae7bb5caa` |
+| 产品 APK | debug，SHA-256 `423780009a1d08a27d802d479be1c9d7a5529ca7410da00134663f94ba98b35f` |
+| 测试 APK | SHA-256 `3a1fe33740f81adfaea152bbbd0dacdab36dd0c5ad445e3903b17da32092e79e` |
+| runsc | SHA-256 `eb90ca7db3de2c31e5e55a7467f51b8b01847bd51df1863651301ab8b48480b5` |
+| 产品测试环境 | API 36 ARM64 模拟器，8 个 vCPU，4 KiB 页，dexopt 为 `verify`。ARM64 基线与 Box64 测试使用同一安装产物 |
 | decorfs 专项产物 | 提交 `a6b5b823fff674656c68393ce89e8e4aff358888`，APK SHA-256 `20c2de0301414e451a3d42ec4fd486bf07d72fd69441d08693e73cddee2998b1` |
 | 较早专项产物 | 提交基点 `3c79312bfdc0a6653c152647baf320d8c7017a4a` 加工作树补丁（SHA-256 `7d355f81360ba591effd17f3c91765432ddba181c4b932443a873a71adf2735e`），APK SHA-256 `b5681a20efc108400ed5fce8f42292ba2f5ee1f8b757237049a097a1769e2575` |
 
@@ -32,10 +32,10 @@ flowchart LR
 
 | 验证项 | 结果 | 实际覆盖 |
 |---|---|---|
-| ARM64 baseline | 252/256 | 原版 256 个目标，Jobs2，原分片与时限 |
+| ARM64 baseline | 255/259 | 全部原版目标，Jobs2，沿用上游分片与时限 |
 | Box64 官方测试 | 34/34 | 原测试件、参数、环境与逐字节输出比较，串行独立容器 |
 | decorfs 目录和挂载 | 通过（decorfs 专项） | 空数据安装后在应用数据根目录创建 `filesystem/state`，guest 挂载类型为 `decorfs`，原 rootfs 可执行 |
-| runsc checkpoint/restore | 6/6（decorfs 专项） | 分别保存前台和分离容器，检查两种恢复模式、stdio、退出清理与缺失镜像 |
+| runsc checkpoint/restore | 6/6 | 分别保存前台和分离容器，检查两种恢复模式、stdio、退出清理与缺失镜像 |
 | A64 checkpoint/restore | 4/4（较早专项） | 接续执行、leave-running、镜像提交失败、损坏镜像及失败回收 |
 | 跨容器文件所有权 | 1/1（较早专项） | 两个容器及后续新容器共享同一 inode 的 owner，容器删除不清属性 |
 | decorfs Go 包 | 通过（较早专项） | 共享属性、固定桶、命名与恢复、FD 生命周期、发布中断与交错提交 |
@@ -47,27 +47,27 @@ Go 定点测试采用同源 embed 资源；真实产品测试走 APK assets 与�
 
 ## ARM64 baseline
 
-采用 gVisor `release-20261005.0` 的原 ELF 和[上游执行策略](../development/upstream-tests.md)。显式 timeout 优先，否则按 size 使用 Bazel 默认时限；每个上游分片分别计时，没有整目标统一 600 秒或每个子项重置预算。
+采用 gVisor `release-20261109.0` 的原 ELF 和[上游执行策略](../development/upstream-tests.md)。每个上游分片单独计时，使用显式 timeout 或目标 size 对应的 Bazel 默认时限。
 
 | 层次 | 结果 |
 |---|---|
-| 目标 | 252/256：上游声明目标 247/251，补充诊断 5/5 |
-| 分片 | 458/462；没有覆盖或时限策略核验错误 |
+| 目标 | 255/259，其中上游声明目标 250/254，补充诊断 5/5 |
+| 分片 | 461/465，覆盖与时限策略通过核验 |
 | 历史目标集合 | 231、240、250、252 项通过集合均无缺失、无回退 |
-| 完整参考比较 | 参考 `a6b5b823` 与本轮均通过 252 个目标、458 个分片、13,765 个测试体，三层零回退 |
+| 完整参考比较 | 相对同一 release 的 `0e9d6409`，通过目标从 251 增至 255，通过分片从 457 增至 461，通过测试体从 14,219 增至 14,231，三层零回退 |
 
-比较器同时核对原 ELF、rootfs 输入、分片成员与原始预算。单独的预检查或重跑结果不计入这份完整结果。
+本轮恢复的目标为 `mount_test`、`network_namespace_test`、`pty_test` 和 `socket_netlink_route_test`。比较器核对了两轮的原 ELF、rootfs 输入、分片成员与原始预算。
 
 | 已知失败目标 | 当前失败 |
 |---|---|
 | `host_pty_test` | `HostPtyTest.Termios2` 的宿主 ioctl 返回 EACCES；另两项通过 |
 | `iouring_test` | 26 项，`io_uring_setup` 返回 ENOSYS |
 | `mmap_test` | `MMapTest.MapFixed64` 请求地址超出执行窗口；其余分片通过 |
-| `socket_netlink_netfilter_test` | 251 项，NETLINK_NETFILTER 返回 EPROTONOSUPPORT |
+| `socket_netlink_netfilter_test` | 267 项，NETLINK_NETFILTER 返回 EPROTONOSUPPORT |
 
 ## Box64 官方测试
 
-Box64 提交 `e2345d735af36f7915ab861a55b489d69f2350c7` 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0，stdout 与原参考逐字节一致。保留 FASTNAN、FASTROUND、AVX 等原环境，未缩减输入或更换判定器。
+Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0，stdout 与原参考逐字节一致。输入、环境和判定脚本取自[产品固定的上游提交](../x64/box64.md#资源与固定版本)。
 
 实际路径为 Mac runsc → Provider → Supervisor → Worker，普通 x64 ELF 经 rootfs、xta64 与 shim 执行；xta64 资源来自 APK assets。覆盖动态装载、C++ 线程、fork、contexts、longjmp、信号、x87、SSE/SSE4.2、AVX、AES、SHA、XSAVE 和 MMX。测试结束后容器清理检查通过。
 
