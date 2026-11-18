@@ -2,17 +2,21 @@
 
 [文档目录](../README.md) · [验收契约](../development/validation.md) · [Box64 官方测试](../development/x64-validation.md) · [文件系统性能](filesystem.md)
 
-**`5a489d7d` 的 debug APK 通过 255/259 个 ARM64 基线目标和 34/34 项 Box64 官方测试。** ARM64 新通过 4 个目标、12 个测试体，历史 252 项通过集合零回退。
+**`afea9562` 的 debug APK 在 Redmi 22101317C 上通过 255/259 个 ARM64 基线目标。** 与完整参考轮相比，目标、分片和测试体三层零回退。API 36 模拟器上的 Box64 官方测试在 `5a489d7d` 通过 34/34 项。
 
 ## 产物与验证范围
 
 | 项目 | 标识或条件 |
 |---|---|
-| 源码 | `5a489d7dac8a84a678e0c57ff04ddb7ae7bb5caa` |
-| 产品 APK | debug，SHA-256 `423780009a1d08a27d802d479be1c9d7a5529ca7410da00134663f94ba98b35f` |
-| 测试 APK | SHA-256 `3a1fe33740f81adfaea152bbbd0dacdab36dd0c5ad445e3903b17da32092e79e` |
-| runsc | SHA-256 `eb90ca7db3de2c31e5e55a7467f51b8b01847bd51df1863651301ab8b48480b5` |
-| 产品测试环境 | API 36 ARM64 模拟器，8 个 vCPU，4 KiB 页，dexopt 为 `verify`。ARM64 基线与 Box64 测试使用同一安装产物 |
+| 真机源码 | `afea9562c9f4a8b56d5919cd4b8e3cc61183a062` |
+| 真机产品 APK | debug，SHA-256 `4c3baf26eec753f9907ba040d2ce3aba84c5848fc795e1b8777b86d14f2c0687` |
+| 真机测试 APK | SHA-256 `647ec72f0f960c56fbc3cd85f19d66f9defea8a264b4dbc257d11ac1773a7b38` |
+| 真机环境 | Redmi 22101317C（`951bc1ce0622`），API 34，8 核，4 KiB 页，dexopt 为 `verify`。ARM64 基线与 ntsync 使用同一安装产物 |
+| 模拟器源码 | `5a489d7dac8a84a678e0c57ff04ddb7ae7bb5caa` |
+| 模拟器产品 APK | debug，SHA-256 `423780009a1d08a27d802d479be1c9d7a5529ca7410da00134663f94ba98b35f` |
+| 模拟器测试 APK | SHA-256 `3a1fe33740f81adfaea152bbbd0dacdab36dd0c5ad445e3903b17da32092e79e` |
+| 模拟器环境 | API 36 ARM64，8 个 vCPU，4 KiB 页，dexopt 为 `verify`。ARM64 基线与 Box64 官方测试使用同一安装产物 |
+| 两种环境的 Mac runsc | SHA-256 `eb90ca7db3de2c31e5e55a7467f51b8b01847bd51df1863651301ab8b48480b5` |
 | decorfs 专项产物 | 提交 `a6b5b823fff674656c68393ce89e8e4aff358888`，APK SHA-256 `20c2de0301414e451a3d42ec4fd486bf07d72fd69441d08693e73cddee2998b1` |
 | 较早专项产物 | 提交基点 `3c79312bfdc0a6653c152647baf320d8c7017a4a` 加工作树补丁（SHA-256 `7d355f81360ba591effd17f3c91765432ddba181c4b932443a873a71adf2735e`），APK SHA-256 `b5681a20efc108400ed5fce8f42292ba2f5ee1f8b757237049a097a1769e2575` |
 
@@ -33,6 +37,7 @@ flowchart LR
 | 验证项 | 结果 | 实际覆盖 |
 |---|---|---|
 | ARM64 baseline | 255/259 | 全部原版目标，Jobs2，沿用上游分片与时限 |
+| ARM64 ntsync（真机） | Linux 原测 12 项通过、1 项跳过，补充契约 5/5 | 原测保留时间命名空间跳过项，TAP 覆盖完整，性能探针返回一条结果 |
 | Box64 官方测试 | 34/34 | 原测试件、参数、环境与逐字节输出比较，串行独立容器 |
 | decorfs 目录和挂载 | 通过（decorfs 专项） | 空数据安装后在应用数据根目录创建 `filesystem/state`，guest 挂载类型为 `decorfs`，原 rootfs 可执行 |
 | runsc checkpoint/restore | 6/6 | 分别保存前台和分离容器，检查两种恢复模式、stdio、退出清理与缺失镜像 |
@@ -54,9 +59,9 @@ Go 定点测试采用同源 embed 资源；真实产品测试走 APK assets 与�
 | 目标 | 255/259，其中上游声明目标 250/254，补充诊断 5/5 |
 | 分片 | 461/465，覆盖与时限策略通过核验 |
 | 历史目标集合 | 231、240、250、252 项通过集合均无缺失、无回退 |
-| 完整参考比较 | 相对同一 release 的 `0e9d6409`，通过目标从 251 增至 255，通过分片从 457 增至 461，通过测试体从 14,219 增至 14,231，三层零回退 |
+| 真机完整参考比较 | 相对同一 release 的 API 36 完整轮 `2891966b`，255 个通过目标、461 个通过分片、14,231 个通过测试体逐项一致 |
 
-本轮恢复的目标为 `mount_test`、`network_namespace_test`、`pty_test` 和 `socket_netlink_route_test`。比较器核对了两轮的原 ELF、rootfs 输入、分片成员与原始预算。
+真机的 259 份枚举计划与参考轮逐项相同，共 14,554 个枚举项。测试 APK 执行 7 个夹具和隔离目标，Mac runsc 执行其余 252 个目标。比较器核对了两轮的 ELF、rootfs 输入、分片成员及原始预算。
 
 | 已知失败目标 | 当前失败 |
 |---|---|
