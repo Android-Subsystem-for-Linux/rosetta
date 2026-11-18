@@ -62,6 +62,7 @@ android {
     externalNativeBuild {
         cmake {
             path = file("CMakeLists.txt")
+            version = providers.gradleProperty("cmakeVersion").get()
         }
     }
 

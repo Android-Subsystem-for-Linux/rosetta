@@ -14,7 +14,7 @@
 | Go | [core/go.mod](../../core/go.mod) 固定 | 构建自动编译 gomobile 与协议工具；可执行文件优先取 `local.properties` 的 `go.bin`，缺失时按构建 PATH、登录 shell 发现 |
 | Rust | [rust-toolchain.toml](../../rust-toolchain.toml) 固定 | 包含所需组件与 Android/musl/guest 目标；根 [Cargo.toml](../../Cargo.toml) 是主 workspace 与锁文件。`cargo` 位置同样先取 `local.properties` 的 `cargo.bin` |
 | libclang | 随系统 LLVM/Xcode 提供 | bindgen 读取 Box64 头文件与翻译单元 |
-| CMake / Ninja | CMake 构建链所需 | shim 经 Corrosion 调用 Cargo；xta64 的构建脚本调用 Box64 自己的 CMakeLists 构建 `mainobj` |
+| CMake / Ninja | SDK 里的 CMake，版本为 gradle.properties 的 `cmakeVersion` | 用 SDK Manager 安装，自带 Ninja。shim 经 AGP 与 Corrosion 使用它；Gradle 把它放进 xta64 构建与 `./gradlew device` 的 PATH，Box64 的 CMakeLists 与上游 CTest 也由它执行 |
 | Zig / patchelf | 构建 xta64 时需要 | Rust 经 Zig 的 clang 驱动链接 guest 程序；链接驱动用 patchelf 写入 guest 解释器与 RPATH。CI 固定 Zig 0.16.0 |
 | Docker | 制备上游测试件时需要 | 须能运行 Linux ARM64 容器 |
 
