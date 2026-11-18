@@ -197,7 +197,7 @@ generateStateify.configure { mustRunAfter(generateGoProto, generateExecutionCons
 
 val goSources = fileTree(layout.projectDirectory) {
     include("**/*.go")
-    exclude("build/**", "api/**", "**/*_autogen*.go", "**/*_generated.go")
+    exclude("build/**", "api/**", "**/.tools/**", "**/*_autogen*.go", "**/*_generated.go")
 }
 tasks.register<Exec>("goFormat") {
     group = "formatting"
