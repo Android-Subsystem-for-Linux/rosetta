@@ -107,7 +107,7 @@ debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时�
 
 生成物都由构建产生，不随源码提交（见 `.gitignore`）。core 编译所需的 Go 源码与资源统一由 `:core:generateGoSources` 产生，gomobile、`goLint` 与 `./gradlew device` 都依赖它。直接用 `go build` 编译 core 前先运行一次 `generateGoSources`。
 
-`shim/build.rs` 经 `shim/tools/hosted-abi` 生成 systrap 共享布局。生成器按 `android/arm64` 和 `rosetta_mobile_assets` 选择源文件，从六个共享结构体与执行端使用的常量收集关联的类型、常量和 import；常量组整体保留，以保持 `iota` 与省略表达式的语义。裁剪后的声明经过严格 Go 类型检查，布局由 `types.SizesFor("gc", "arm64")` 计算；外部声明使用 `go list -export -deps` 提供的真实导出数据。当前布局依赖标准库 `structs`、gVisor 的 `hostarch` 与 `abi/linux`，shim 构建无需等待 core 的代码生成。ABI 声明缺失或非法时直接失败；完整 core 实现的编译与检查仍归 gomobile 和 `goLint`。新增常量消费者时同步更新生成器的常量入口清单。
+`shim/build.rs` 经 `shim/tools/hosted-abi` 生成 systrap 共享布局。生成器只取共享结构体和执行端所用常量的声明及其依赖，按 android/arm64 做类型检查并计算布局，因此 shim 构建不等待 core 的代码生成。Rust 开始使用新的 systrap 常量时，把它加进生成器的清单。
 
 | 路径 | 任务 | 来源与用途 |
 |---|---|---|
