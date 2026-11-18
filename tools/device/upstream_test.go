@@ -24,6 +24,21 @@ func TestFixtureReportPreservesAndroidJSON(t *testing.T) {
 	}
 }
 
+func TestDiagnosticBudgetKeepsItsFrozenFields(t *testing.T) {
+	for _, frozen := range []json.RawMessage{
+		[]byte(`{"timeout_seconds":900,"shard_count":1,"one_sandbox":true,"budget_source":"supplemental-explicit","label":null,"declaration":null,"size":null,"timeout":null}`),
+		[]byte(`{"timeout_seconds":300,"shard_count":1,"one_sandbox":true,"budget_source":"standalone-probe"}`),
+	} {
+		var policy targetPolicy
+		if err := json.Unmarshal(frozen, &policy); err != nil {
+			t.Fatal(err)
+		}
+		if !sameJSON(policy, frozen) {
+			t.Errorf("diagnostic budget changed on round trip: %s", frozen)
+		}
+	}
+}
+
 func TestGTestResultJudgesOnlyCompletedCases(t *testing.T) {
 	for _, c := range []struct {
 		name, output      string

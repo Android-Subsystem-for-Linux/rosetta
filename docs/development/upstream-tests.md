@@ -91,6 +91,8 @@ flowchart TB
 
 测试 APK 严格反序列化 `files/upstream-inputs/<target>.json`。它写到 `upstream-fixtures/<target>/result.json` 的空数组和可选字段在 Mac 汇总时保留原格式。夹具分片的单调时钟以纳秒记录，CLI 分片以秒记录，比较器按各自的单位核对实际预算。
 
+补充诊断的冻结策略将缺失的上游标签、声明位置、大小和时限类别记为 `null`。独立探针只记录预算来源、秒数、分片数和隔离方式。
+
 | 文件范围 | 职责 |
 |---|---|
 | App 的 Android 测试代码 | UpstreamTarget 管理分片许可、截止时间与覆盖；UpstreamGuest 统一执行和回收，宿主夹具与隔离运行器复用公开 AIDL、退出监听与输出管道 |
