@@ -21,7 +21,7 @@
         <item name="postSplashScreenTheme">@style/Theme.Rosetta</item>
         <item name="android:statusBarColor">@color/mascot_splash_background</item>
         <item name="android:navigationBarColor">@color/mascot_splash_navigation_bar</item>
-        <item name="android:windowLightStatusBar">@bool/mascot_splash_light_system_bars</item>
+        <item name="android:windowLightStatusBar">true</item>
     </style>
 
     <style name="Theme.Rosetta.Starting" parent="Base.Theme.Rosetta.Starting" />

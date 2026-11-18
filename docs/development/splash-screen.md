@@ -20,23 +20,27 @@ flowchart LR
 |---|---|
 | 图标 | `@drawable/mascot_splash`，无独立图标底板的 `Theme.SplashScreen` |
 | Android 12+（API 31+） | 原生 AnimatedVectorDrawable（动画矢量），单次 1000 ms |
-| API 26–30 | 同一交付版本动画最终姿态的渐变静态矢量 |
+| API 26–30 | AndroidX 兼容启动窗口显示静态图标。系统按屏幕密度选择眨眼比耶的 PNG 肖像 |
 | 构图 | 288 × 288 dp 画布，系统安全圆直径 192 dp。素材在 1024 × 1024 视口内以 (512, 512) 为圆心、338 为半径裁切，实际直径约 190.1 dp |
-| 浅色／深色 | 背景 `#FAD2E8`／`#241B2B`，浅色取自 Launcher 图标背景主色；状态栏图标随 night 资源切换；API 27+ 导航栏同背景，API 26 保留深色导航栏以适配浅色按钮 |
+| 浅色／深色 | 人物圆外的窗口背景统一为浅粉色 `#FAD2E8`。状态栏使用深色图标。API 27+ 导航栏同为浅粉色并使用深色按钮，API 26 为浅色按钮保留深色导航栏 |
 | 结束 | 首页可绘制后随首帧移除；不等待图标动画、容器或服务，静态图不额外停留 |
 
 `windowSplashScreenAnimationDuration` 只描述图标动画自身的时长。App 不注册退出动画回调，也不计算剩余播放时间：首帧绘制完成即移除启动窗口，动画未播完时按实际绘制时间截断。返回前台且无需新建启动窗口时，不重播。
 
 ## 发布素材与 LFS
 
-启动页的动画与静态图来自同一个 XML 矢量素材包，并共享渐变定义。
+静态肖像以角色设定中的[肖像](../角色设定/肖像.png)和[三视图](../角色设定/三视图.png)为参考单独绘制。画面中左侧眼睛闭合，右侧保留金色钥匙瞳，V 字手势位于左颊旁。透明背景透出启动主题的浅粉色。
 
 | 仓库资源 | 用途 | 大小（未编译） |
 |---|---|---|
-| `app/src/main/res/drawable/mascot_splash.xml` | API 26–30 静态矢量 | 约 5.82 MiB |
+| `app/src/main/artwork/mascot_splash_still.png` | 静态肖像原画，用于构建期采样 | 约 2.27 MiB |
 | `app/src/main/res/drawable-v31/mascot_splash_vector.xml` | API 31+ 动画矢量，10,246 条绘制路径 | 约 2.22 MiB |
-| `app/src/main/res/drawable-v31/mascot_splash.xml`、`app/src/main/res/animator-v31/` | 动画入口，140 个目标共用 137 份 animator | 合计约 0.26 MiB |
-| `app/src/main/res/color/mascot_splash_gradient_*.xml` | 254 份共享渐变定义 | 合计约 96.9 KiB |
+| `app/src/main/res/drawable-anydpi-v31/mascot_splash.xml`、`app/src/main/res/animator-v31/` | 动画入口，140 个目标共用 137 份 animator | 合计约 0.26 MiB |
+| `app/src/main/res/color/mascot_splash_gradient_*.xml` | 211 份动画渐变定义 | 合计约 79.9 KiB |
+
+Gradle 将静态原画居中排入安全圆，为头饰和双发髻留白，再用预乘透明度逐级缩小，生成 ldpi 至 xxxhdpi 六种标准密度的 PNG。288 dp 的完整画布保留透明边距，六个密度资源在通用 debug APK 中合计约 1.91 MiB。API 31+ 通过同名的 `anydpi-v31` 资源优先选择动画。
+
+### 动画图层
 
 脸部、双眼和嘴部沿用原有配色与表情关键帧。发髻、刘海和发梢沿原有支点摆动。素材在各图层的局部坐标中保留整段运动里可能进入圆内的部分，再按眼眶、发束和衣料的局部裁切与前后遮挡精简轮廓。裁切边缘留有抗锯齿余量。
 
@@ -46,11 +50,17 @@ flowchart LR
 
 鼻部由原有的高光和阴影着色。下颌轮廓归脸部绘制，脸部底稿收在下颌描线内。左侧活动发束绘制在固定后发上方。右侧卷发、固定后发和脸旁发束在可见接缝处随摆动保持重叠。左眉经过刘海的部分由对齐的发束色层绘制，发束外沿由原裁切轮廓限定。
 
-两份大型 vector 通过 [Git LFS 规则](../../.gitattributes)保存，动画入口、animator 和共享渐变使用普通 Git 文本。
+静态原画和动画矢量底图通过 [Git LFS 规则](../../.gitattributes)保存，动画入口、animator 和渐变使用普通 Git 文本。
 
-Git LFS 的安装与拉取见[构建环境](building.md#环境)，CI checkout 同样拉取 LFS 内容。Android 构建会把完整资源编译进 APK。
+Git LFS 的安装与拉取见[构建环境](building.md#环境)，CI checkout 同样拉取 LFS 内容。
 
-[App 的 Lint 特许](../../app/lint.xml)仅覆盖上述两份 vector 的 `VectorPath` 长路径提示与 `VectorRaster` 普通图标尺寸建议，分别用于保留绘画轮廓和官方 288 dp 画布。
+[App 的 Lint 特许](../../app/lint.xml)仅覆盖动画矢量底图的 `VectorPath` 长路径提示与 `VectorRaster` 普通图标尺寸建议，分别用于保留绘画轮廓和官方 288 dp 画布。
+
+## 低版本静态窗口的成本
+
+| 设备与输入 | 独立测量方法 | 当前绝对成本 |
+|---|---|---|
+| HONOR YAL-AL10，Android 10，源码基点 `7f5062f`，静态原画 SHA-256 前缀 `f4cdceabd618`，debug APK | 每轮新建进程，从实际启动主题读取 AndroidX 的 `windowBackground`，在已预热的 1080 × 2340 硬件表面绘制首帧并读回，取 4 轮中位数 | 加载窗口背景 16.6 ms，从加载开始到首帧读回 60.2 ms |
 
 ## 原生动画的绘制成本
 
