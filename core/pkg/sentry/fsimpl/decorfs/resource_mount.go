@@ -4,24 +4,79 @@ package decorfs
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
+	"os"
 	"path"
 
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/context"
+	"gvisor.dev/gvisor/pkg/fspath"
 	"gvisor.dev/gvisor/pkg/log"
+	"gvisor.dev/gvisor/pkg/sentry/fsimpl/tmpfs"
+	"gvisor.dev/gvisor/pkg/sentry/kernel"
+	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
+	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
-// PrepareResourceMount selects a directory relative to the injected Resources root.
-func (ft *FilesystemType) PrepareResourceMount(dir string) *PreparedMount {
-	return &PreparedMount{fs: ft, source: dir, resource: true, readonly: true}
+// MountResources mounts the App's files directory at its Android path and covers
+// the resource mountpoint with the APK tree. Only Sentry holds this namespace.
+func (ft *FilesystemType) MountResources(k *kernel.Kernel, creds *auth.Credentials) error {
+	resourcePath := ft.ResourcePath()
+	if err := os.MkdirAll(resourcePath, 0o700); err != nil {
+		return err
+	}
+	files, err := ft.PrepareMount(MountOptions{Source: ft.filesDir, RequireDirectory: true})
+	if err != nil {
+		return err
+	}
+	defer files.Close()
+	ctx := k.SupervisorContext()
+	fs := k.VFS()
+	namespace, err := fs.NewMountNamespace(ctx, creds, "", tmpfs.Name, &vfs.MountOptions{}, k)
+	if err != nil {
+		return err
+	}
+	// Transfer the namespace reference to the registered filesystem type.
+	ft.sourceNamespace = namespace
+	root := namespace.Root(ctx)
+	defer root.DecRef(ctx)
+	if err := fs.MkdirAllAt(ctx, ft.filesDir, root, creds, &vfs.MkdirOptions{Mode: 0o755}, true); err != nil {
+		return err
+	}
+	for _, mount := range []struct {
+		path   string
+		source *PreparedMount
+	}{
+		{ft.filesDir, files},
+		{resourcePath, &PreparedMount{fs: ft, resource: true, readonly: true}},
+	} {
+		target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse(mount.path)}
+		if _, err := fs.MountAt(ctx, creds, "", target, Name, &vfs.MountOptions{
+			ReadOnly: mount.source.readonly, GetFilesystemOptions: vfs.GetFilesystemOptions{InternalMount: true, InternalData: mount.source},
+		}); err != nil {
+			return fmt.Errorf("decorfs: mount %q: %w", mount.path, err)
+		}
+	}
+	return nil
+}
+
+// ResourcePath is the APK tree's absolute mountpoint in the source namespace.
+func (ft *FilesystemType) ResourcePath() string {
+	return path.Join(ft.filesDir, "assets/uncompressed")
+}
+
+// SourceRoot returns an owned reference for path lookup outside the container.
+func (ft *FilesystemType) SourceRoot(ctx context.Context) vfs.VirtualDentry {
+	return ft.sourceNamespace.Root(ctx)
 }
 
 func (fs *filesystem) newResourceRoot() (*dentry, error) {
 	root := fs.newSyntheticDentry(&createSyntheticOpts{mode: linux.ModeDirectory | 0o555})
 	root.IncRef() // filesystem reference, including a failed mount
 	fs.root = root
-	if err := fs.populateResources(root, fs.source); err != nil {
+	if err := fs.populateResources(root, "."); err != nil {
 		return nil, err
 	}
 	root.IncRef() // mount reference

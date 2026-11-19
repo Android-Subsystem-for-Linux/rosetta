@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/xta64"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/fspath"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/kernfs"
@@ -28,13 +27,17 @@ func (r *Runtime) installSystemRuntime(namespace *vfs.MountNamespace) error {
 	}
 	ctx := r.Kernel.SupervisorContext()
 	fs := r.Kernel.VFS()
-	source := r.decorfs.PrepareResourceMount(xta64.ResourceDir)
-	mount, err := fs.MountDisconnected(ctx, r.SetupCreds, "", decorfs.Name, &vfs.MountOptions{
-		ReadOnly: true, GetFilesystemOptions: vfs.GetFilesystemOptions{InternalMount: true, InternalData: source},
-	})
+	sourceRoot := r.decorfs.SourceRoot(ctx)
+	defer sourceRoot.DecRef(ctx)
+	sourcePath := path.Join(r.decorfs.ResourcePath(), xta64.ResourceDir)
+	source, err := fs.GetDentryAt(ctx, r.SetupCreds, &vfs.PathOperation{
+		Root: sourceRoot, Start: sourceRoot, Path: fspath.Parse(sourcePath),
+	}, &vfs.GetDentryOptions{CheckSearchable: true})
 	if err != nil {
-		return err
+		return fmt.Errorf("boot: 查找运行资源 %q: %w", sourcePath, err)
 	}
+	defer source.DecRef(ctx)
+	mount := fs.NewDisconnectedMount(source.Mount().Filesystem(), source.Dentry(), &vfs.MountOptions{ReadOnly: true})
 	defer mount.DecRef(ctx)
 	namespaceRoot := namespace.Root(ctx)
 	defer namespaceRoot.DecRef(ctx)

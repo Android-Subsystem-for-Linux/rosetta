@@ -48,13 +48,14 @@ type restoreKey struct{}
 type restoreSource struct {
 	dataDir   string
 	resources assets.Resources
+	restored  **FilesystemType
 }
 
 // WithRestore makes the FilesystemType loaded under ctx open the host state of
 // dataDir: the shared metadata store and l2s lock directories are process
 // resources and are not part of a checkpoint.
-func WithRestore(ctx context.Context, dataDir string, resources assets.Resources) context.Context {
-	return context.WithValue(ctx, restoreKey{}, restoreSource{dataDir: dataDir, resources: resources})
+func WithRestore(ctx context.Context, dataDir string, resources assets.Resources, restored **FilesystemType) context.Context {
+	return context.WithValue(ctx, restoreKey{}, restoreSource{dataDir: dataDir, resources: resources, restored: restored})
 }
 
 func (ft *FilesystemType) afterLoad(ctx goContext.Context) {
@@ -68,6 +69,7 @@ func (ft *FilesystemType) afterLoad(ctx goContext.Context) {
 	}
 	ft.host = host
 	ft.resources = source.resources
+	*source.restored = ft
 }
 
 // +stateify savable

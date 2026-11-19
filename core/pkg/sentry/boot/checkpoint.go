@@ -183,7 +183,8 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 	k := &kernel.Kernel{Platform: plat}
 	k.SetMemoryFile(memory)
 	loading = true
-	if err := image.load(k, opts.network, stdio, dataDir, resources); err != nil {
+	var decorfsType *decorfs.FilesystemType
+	if err := image.load(k, opts.network, stdio, dataDir, resources, &decorfsType); err != nil {
 		return nil, err
 	}
 	userNS := k.RootUserNamespace()
@@ -210,7 +211,7 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 	initTG.Leader().UTSNamespace().RestoreSpecValues(spec.Hostname, domainname)
 	r := &Runtime{
 		ID: id, Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: rootCreds, TaskCreds: taskCreds,
-		UserNS: userNS, mountOptions: mountOptions,
+		UserNS: userNS, decorfs: decorfsType, mountOptions: mountOptions,
 		rootMount: initTG.Leader().GetMountNamespace(), initTG: initTG, staged: true, restored: true,
 	}
 	if r.limits, err = r.processLimits(); err != nil {
@@ -220,7 +221,7 @@ func Restore(plat platform.Platform, spec *specs.Spec, memory *pgalloc.MemoryFil
 }
 
 // load reconnects process-local resources before starting restored tasks.
-func (i *Image) load(k *kernel.Kernel, network networkConfig, stdio [3]int, dataDir string, resources assets.Resources) error {
+func (i *Image) load(k *kernel.Kernel, network networkConfig, stdio [3]int, dataDir string, resources assets.Resources, decorfsType **decorfs.FilesystemType) error {
 	id := i.Metadata[metadataContainer]
 	fdmap := make(map[checkpoint.ResourceID]int, len(stdio))
 	for guest, source := range stdio {
@@ -239,7 +240,7 @@ func (i *Image) load(k *kernel.Kernel, network networkConfig, stdio [3]int, data
 		vfs.CtxRestoreFilesystemFDMap: fdmap,
 		pgalloc.CtxMemoryFileMap:      make(map[checkpoint.ResourceID]*pgalloc.MemoryFile),
 	})
-	ctx = decorfs.WithRestore(ctx, dataDir, resources)
+	ctx = decorfs.WithRestore(ctx, dataDir, resources, decorfsType)
 	ctx = binfmt.WithRestoredRegistry(ctx, &formats)
 	clocks := sentrytime.NewCalibratedClocks(false)
 	if err := k.LoadFrom(ctx, i.reader, nil, nil, network, clocks, &vfs.CompleteRestoreOptions{}, nil); err != nil {

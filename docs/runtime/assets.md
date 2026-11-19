@@ -1,6 +1,6 @@
 # 资源目录与 guest 挂载
 
-Sentry 可以把任意已打包的资源子目录只读挂到 guest。它向 decorfs 提供相对源目录和 guest 挂载点。例如，`xta64/` 整棵挂在 `/sys/kernel/xta64/`，所有嵌套文件都按原名可见。挂载读取目录和文件属性，第一次打开普通文件时才取得数据 FD。用户程序和依赖仍由调用方放入 [rootfs](rootfs.md)。
+Sentry 在自己的挂载命名空间中，把 APK 的整个 `assets/uncompressed/` 只读挂到应用的 `<dataDir>/files/assets/uncompressed/`。下文用 `<filesDir>` 表示 `<dataDir>/files`。容器启动时，Sentry 按源路径查找已有的 `xta64/` 目录，把它只读挂到容器的 `/sys/kernel/xta64/`。用户程序和依赖由调用方放入 [rootfs](rootfs.md)。
 
 ```mermaid
 flowchart LR
@@ -10,8 +10,8 @@ flowchart LR
     Stage --> Embed["standalone 的 embed.FS"]
     APK --> R["Resources"]
     Embed --> R
-    R --> D["decorfs 只读目录"]
-    D --> G["guest /sys/kernel/xta64"]
+    R --> D["Sentry 的 decorfs 挂载<br/>&lt;filesDir&gt;/assets/uncompressed"]
+    D -->|"查找 xta64 子目录并只读挂载"| G["容器 /sys/kernel/xta64"]
 ```
 
 ## 打包和枚举
@@ -78,16 +78,20 @@ Supervisor 的资源代理和 RunscEdgeProvider 共用进程唯一的 AppFuse �
 
 ## 运行资源挂载
 
-Sentry 在本容器 sysfs 发布前准备永久空的 `/sys/kernel/xta64`，将 decorfs 的资源子树连接到这个节点。OCI 挂载冲突沿用既有检查。loader、运行库、box64rc 和许可证使用同一套普通文件接口。`/var/cache/x64loader` 由 rootfs 提供。
+| 访问位置 | 可见内容 |
+|---|---|
+| Android 宿主的 `<filesDir>/assets/uncompressed/` | 宿主目录提供挂载点，资源字节保存在 APK 中 |
+| Sentry VFS 的同一绝对路径 | 可用普通 VFS 目录操作枚举全部已打包子项，容器装配前即可访问 |
+| 容器的 `/sys/kernel/xta64/` | 源目录 `<filesDir>/assets/uncompressed/xta64/` 的只读挂载，同一文件在两处的设备号和 inode 号相同 |
 
-decorfs 按真实目录构造 inode，首次数据打开才向 Resources 取得 FD。executor 通过现有映射通道接收所需 FD。[映射文件关联](../ipc/mapping-files.md)
+Sentry 的源命名空间随内核创建和释放。容器 sysfs 发布前准备空的 `/sys/kernel/xta64` 挂载点，OCI 挂载与它重叠会在启动时报错。只读挂载复用源目录已有的 VFS 目录项和 inode。首次打开普通文件时，decorfs 才向 Resources 取得数据 FD。executor 通过现有映射通道接收该 FD。`/var/cache/x64loader` 由 rootfs 提供。[映射文件关联](../ipc/mapping-files.md)
 
-checkpoint 保存目录和资源名，恢复时从同一构建的 Resources 重新取得已打开文件。映射和 FD 在各自的最后一个引用释放时回收。
+checkpoint 一起保存源命名空间、容器挂载和资源名。恢复后两处路径继续引用同一 inode，已打开资源的数据 FD 从同一构建的 Resources 重新取得。
 
 以下 standalone 用例在 userdebug 设备上检查任意子目录、首次打开时取得 FD、只读属性和映射降级。
 
 ```sh
-./gradlew device --args='go -serial <设备序列号> -root -run Test(ArbitraryResourceDirectory|ResourceFDMappingFallback|RuntimeResourceMounts)$'
+./gradlew device --args='go -serial <设备序列号> -root -run Test(ArbitraryResourceDirectory|ResourceFDMappingFallback|RuntimeResourceMounts|RuntimeResourceBind)$'
 ```
 
 APK 的完整执行通过 [Box64 官方测试](../development/x64-validation.md)验证。跨容器共享可通过对照不同 Sentry 与 Supervisor 所持资源 FD 的设备号和 inode 检查。

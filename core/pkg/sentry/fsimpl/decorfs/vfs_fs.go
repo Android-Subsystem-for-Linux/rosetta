@@ -43,6 +43,9 @@ type dentryCache struct {
 type FilesystemType struct {
 	host      *hostState       `state:"nosave"`
 	resources assets.Resources `state:"nosave"`
+
+	filesDir        string
+	sourceNamespace *vfs.MountNamespace
 }
 
 // filesystem implements vfs.FilesystemImpl.

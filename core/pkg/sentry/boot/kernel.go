@@ -227,29 +227,32 @@ func New(plat platform.Platform, spec *specs.Spec, numCPU int, memory *pgalloc.M
 	if err != nil {
 		return nil, fmt.Errorf("boot: 创建 decorfs: %w", err)
 	}
-	defer func() {
-		if resultErr != nil {
-			decorfsType.Release(k.SupervisorContext())
-		}
-	}()
 	formats, err := registerFilesystems(k, taskCreds, decorfsType)
 	if err != nil {
 		// Kernel.Release 要求所有断开挂载均已建立；部分装配状态
 		// 不能安全调用它。角色引导失败时宿主进程监督者负责退出。
+		decorfsType.Release(k.SupervisorContext())
 		return nil, err
-	}
-	if err := installSystemFormats(formats); err != nil {
-		return nil, fmt.Errorf("boot: 系统二进制格式: %w", err)
 	}
 	r := &Runtime{
 		Kernel: k, Spec: spec, RootCreds: rootCreds, SetupCreds: rootCreds, TaskCreds: taskCreds,
 		UserNS: userNS, decorfs: decorfsType, mountOptions: mountOptions,
 	}
+	defer func() {
+		if resultErr != nil {
+			r.Close()
+			memory = nil // Close releases the Kernel's MemoryFile.
+		}
+	}()
+	if err := decorfsType.MountResources(k, rootCreds); err != nil {
+		return nil, fmt.Errorf("boot: 挂载运行资源 %q: %w", decorfsType.ResourcePath(), err)
+	}
+	if err := installSystemFormats(formats); err != nil {
+		return nil, fmt.Errorf("boot: 系统二进制格式: %w", err)
+	}
 	for _, mount := range spec.Mounts {
 		if mount.Type == "cgroup" {
 			if err := r.initCgroups(); err != nil {
-				r.Close()
-				memory = nil // Close has released the MemoryFile.
 				return nil, err
 			}
 			break

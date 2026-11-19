@@ -9,10 +9,8 @@ import (
 	"testing"
 
 	"github.com/LukeXeon/rosetta/core/assets"
-	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
-	"gvisor.dev/gvisor/pkg/fspath"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 )
@@ -25,6 +23,8 @@ type directoryResources struct {
 
 func (r *directoryResources) ReadDir(name string) ([]assets.Entry, error) {
 	switch name {
+	case ".":
+		return []assets.Entry{{Name: "example", Mode: fs.ModeDir | 0o555}}, nil
 	case "example":
 		return []assets.Entry{{Name: "new.dir", Mode: fs.ModeDir | 0o555}}, nil
 	case "example/new.dir":
@@ -47,21 +47,41 @@ func TestArbitraryResourceDirectory(t *testing.T) {
 	if err := os.WriteFile(r.contents, []byte("abc"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runtime := newBootProbeRuntime(t, bootProbePlatform{}, t.TempDir(), false, r, t.TempDir())
+	dataDir := t.TempDir()
+	runtime := newBootProbeRuntime(t, bootProbePlatform{}, t.TempDir(), false, r, dataDir)
 	defer runtime.Close()
 	ctx := runtime.Kernel.SupervisorContext()
 	vfsObj := runtime.Kernel.VFS()
-	mount, err := vfsObj.MountDisconnected(ctx, runtime.SetupCreds, "", decorfs.Name, &vfs.MountOptions{
-		ReadOnly: true, GetFilesystemOptions: vfs.GetFilesystemOptions{
-			InternalMount: true, InternalData: runtime.decorfs.PrepareResourceMount("example"),
-		},
-	})
+	root := runtime.decorfs.SourceRoot(ctx)
+	defer root.DecRef(ctx)
+	filesDir := filepath.Join(dataDir, "files")
+	ordinary := filepath.Join(filesDir, "ordinary")
+	if err := os.WriteFile(ordinary, []byte("host"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if stat, err := vfsObj.StatAt(ctx, runtime.SetupCreds, decorFSProbePath(root, ordinary), &vfs.StatOptions{}); err != nil || stat.Size != 4 {
+		t.Fatalf("ordinary file under filesDir: size=%d err=%v", stat.Size, err)
+	}
+	resourcePath := filepath.Join(filesDir, "assets/uncompressed")
+	if entries, err := os.ReadDir(resourcePath); err != nil || len(entries) != 0 {
+		t.Fatalf("host resource mountpoint: entries=%v err=%v", entries, err)
+	}
+	dir, err := vfsObj.OpenAt(ctx, runtime.SetupCreds, decorFSProbePath(root, resourcePath), &vfs.OpenOptions{Flags: linux.O_DIRECTORY})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer mount.DecRef(ctx)
-	root := vfs.MakeVirtualDentry(mount, mount.Root())
-	target := &vfs.PathOperation{Root: root, Start: root, Path: fspath.Parse("new.dir/empty-extension")}
+	var listed bool
+	err = dir.IterDirents(ctx, vfs.IterDirentsCallbackFunc(func(entry vfs.Dirent) error {
+		if entry.Name == "example" && entry.Type == linux.DT_DIR {
+			listed = true
+		}
+		return nil
+	}))
+	dir.DecRef(ctx)
+	if err != nil || !listed {
+		t.Fatalf("listing %s: example=%t err=%v", resourcePath, listed, err)
+	}
+	target := decorFSProbePath(root, resourcePath+"/example/new.dir/empty-extension")
 	stat, err := vfsObj.StatAt(ctx, runtime.SetupCreds, target, &vfs.StatOptions{})
 	if err != nil || stat.Size != 3 || stat.Mode != linux.ModeRegular|0o444 || r.opens != 0 {
 		t.Fatalf("resource stat size=%d mode=%#o opens=%d err=%v", stat.Size, stat.Mode, r.opens, err)

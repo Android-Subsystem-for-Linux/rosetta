@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -22,6 +23,30 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 )
+
+func TestRuntimeResourceBind(t *testing.T) {
+	dataDir := t.TempDir()
+	bootProbePlatform{}.stageDecorFSRootWithDataDir(t, dataDir, false, func(r *Runtime, _ string) {
+		ctx := r.Kernel.SupervisorContext()
+		stat := func(root vfs.VirtualDentry, name string) linux.Statx {
+			t.Helper()
+			s, err := r.Kernel.VFS().StatAt(ctx, r.SetupCreds, decorFSProbePath(root, name), &vfs.StatOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return s
+		}
+		source := r.decorfs.SourceRoot(ctx)
+		defer source.DecRef(ctx)
+		guest := r.rootMount.Root(ctx)
+		defer guest.DecRef(ctx)
+		src := stat(source, filepath.Join(dataDir, "files/assets/uncompressed/xta64/loader"))
+		dst := stat(guest, xta64.LoaderPath)
+		if src.DevMajor != dst.DevMajor || src.DevMinor != dst.DevMinor || src.Ino != dst.Ino {
+			t.Fatalf("source %d:%d/%d, guest %d:%d/%d", src.DevMajor, src.DevMinor, src.Ino, dst.DevMajor, dst.DevMinor, dst.Ino)
+		}
+	})
+}
 
 func TestRuntimeResourceMounts(t *testing.T) {
 	for _, readonly := range []bool{false, true} {

@@ -48,7 +48,7 @@ runsc --device "$DEVICE_SERIAL" restore --bundle ./bundle --image-path /data/use
 | 任务、寄存器、信号、定时器 | 随内核保存；暂停时由 systrap 取回完整寄存器状态 |
 | guest 内存 | MemoryFile 的已提交页写入镜像，跳过全零页；恢复时装入新的 memfd |
 | tmpfs、procfs、cgroup、devpts | 内容在 MemoryFile 或内核对象中，随内核保存 |
-| decorfs 资源目录 | 保存目录元数据和逻辑资源名。恢复同一构建时重新打开已使用的资源 FD，私有写时复制页按原内存语义恢复 |
+| [decorfs 资源目录](assets.md#运行资源挂载) | 源命名空间和容器挂载共同保存，恢复后两个路径引用同一 inode。恢复同一构建时重新打开已使用的资源 FD，私有写时复制页按原内存语义恢复 |
 | decorfs 的 dentry/inode | 保存结构与缓存的元数据，不保存宿主 FD；恢复时从挂载源逐级按名字重开，核对文件类型，重开保存时打开的读写句柄 |
 | 已删除但仍被打开的 decorfs 文件与目录 | 文件内容写进镜像；恢复时在原目录临时重建、重开，再删除 |
 | decorfs 中的命名管道 | 缓冲区里的数据读入镜像；恢复后先读出这些数据 |
