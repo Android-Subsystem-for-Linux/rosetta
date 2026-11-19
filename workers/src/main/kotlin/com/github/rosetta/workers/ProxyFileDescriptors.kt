@@ -7,9 +7,12 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.ProxyFileDescriptorCallback
 import android.os.storage.StorageManager
+import android.util.Log
 
 /** The Supervisor's CLI reply files and packaged assets share a process-lifetime looper. */
 internal object ProxyFileDescriptors {
+    private const val TAG = "ProxyFileDescriptors"
+
     @SuppressLint("PrivateApi")
     private val handler = runCatching {
         Class.forName("android.os.QueuedWork")
@@ -21,6 +24,7 @@ internal object ProxyFileDescriptors {
             .let { it as Handler }
             .looper
     }.getOrElse {
+        Log.w(TAG, it)
         HandlerThread(
             "queued-work-looper",
             Process.THREAD_PRIORITY_FOREGROUND,
