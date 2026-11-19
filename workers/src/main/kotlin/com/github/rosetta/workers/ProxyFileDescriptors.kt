@@ -13,9 +13,9 @@ import android.util.Log
 internal object ProxyFileDescriptors {
     private const val TAG = "ProxyFileDescriptors"
 
-    @SuppressLint("PrivateApi")
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
     private val handler = runCatching {
-        Class.forName("android.os.QueuedWork")
+        Class.forName("android.app.QueuedWork")
             .getDeclaredMethod("getHandler")
             .apply {
                 isAccessible = true
