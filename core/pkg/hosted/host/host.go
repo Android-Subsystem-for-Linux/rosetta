@@ -43,8 +43,13 @@ type Host struct {
 	descriptorIDs atomic.Uint64
 
 	mu      sync.Mutex
-	session proxy.SentryHostProxy
+	session hostSession
 	limit   uint64
+}
+
+type hostSession struct {
+	process proxy.ProcessHost
+	apk     proxy.AssetFiles
 }
 
 // ErrUnconfirmedBootstrap marks a failed Spawn call whose executor may already
@@ -52,11 +57,8 @@ type Host struct {
 // confirmed the original Binder's death before returning.
 var ErrUnconfirmedBootstrap = errors.New("executor bootstrap outcome is unknown")
 
-func New(session proxy.SentryHostProxy) (*Host, error) {
-	if session == nil {
-		return nil, fmt.Errorf("host: session missing")
-	}
-	return &Host{session: session}, nil
+func New(process proxy.ProcessHost, apk proxy.AssetFiles) *Host {
+	return &Host{session: hostSession{process: process, apk: apk}}
 }
 
 func (h *Host) NewMemoryFile(name string) (*pgalloc.MemoryFile, error) {
@@ -75,17 +77,19 @@ func (h *Host) NewMemoryFile(name string) (*pgalloc.MemoryFile, error) {
 
 func (h *Host) SwapHost(session proxy.SentryHostProxy) {
 	h.mu.Lock()
-	h.session = session
+	h.session = hostSession{process: session, apk: session}
 	h.mu.Unlock()
 }
 
-func (h *Host) ReadDir(name string) ([]byte, error) { return h.sessionSnapshot().ReadDir(name) }
+func (h *Host) ContainerExited(code int64) { h.sessionSnapshot().process.ContainerExited(code) }
+
+func (h *Host) ReadDir(name string) ([]byte, error) { return h.sessionSnapshot().apk.ReadDir(name) }
 
 func (h *Host) OpenProxyFD(name string) (int32, error) {
-	return h.sessionSnapshot().OpenProxyFD(name)
+	return h.sessionSnapshot().apk.OpenProxyFD(name)
 }
 
-func (h *Host) sessionSnapshot() proxy.SentryHostProxy {
+func (h *Host) sessionSnapshot() hostSession {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.session
@@ -180,7 +184,7 @@ func (h *Host) Attach(ctx context.Context, config *hostedpb.ExecutorBootstrap, m
 			}
 		}
 	}()
-	space, err := h.sessionSnapshot().SpawnAddressSpace(encoded, int64(memory.FD()), int64(sockets[1]), int64(kill.read))
+	space, err := h.sessionSnapshot().process.SpawnAddressSpace(encoded, int64(memory.FD()), int64(sockets[1]), int64(kill.read))
 	_ = unix.Close(kill.read)
 	kill.read = -1
 	_ = unix.Close(sockets[1])

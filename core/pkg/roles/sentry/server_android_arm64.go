@@ -39,7 +39,6 @@ const (
 
 type Sentry struct {
 	containerID string
-	session     proxy.SentryHostProxy
 	spec        specs.Spec
 	sources     []decorfs.MountOptions
 	host        *hostedhost.Host
@@ -110,8 +109,8 @@ func sources(spec *specs.Spec) ([]decorfs.MountOptions, error) {
 // Boot 是 attach 握手的首启语义:按 fixed OCI spec 准备平台与
 // 文件源,容器进入 created;真正的内核引导(boot.New/Stage/Start)在
 // Start 交付 stdio 时发生。
-func Boot(containerID, dataDir, specJSON string, session proxy.SentryHostProxy) (*Sentry, error) {
-	if containerID == "" || !filepath.IsAbs(dataDir) || specJSON == "" || session == nil {
+func Boot(containerID, dataDir, specJSON string, process proxy.ProcessHost, apk proxy.AssetFiles) (*Sentry, error) {
+	if containerID == "" || !filepath.IsAbs(dataDir) || specJSON == "" || process == nil {
 		return nil, fmt.Errorf("sentry: 角色参数不完整")
 	}
 	var spec specs.Spec
@@ -122,29 +121,25 @@ func Boot(containerID, dataDir, specJSON string, session proxy.SentryHostProxy) 
 	if err != nil {
 		return nil, err
 	}
-	host, err := hostedhost.New(session)
-	if err != nil {
-		return nil, err
+	host := hostedhost.New(process, apk)
+	if apk != nil {
+		// Mounted APK resources must follow the current Supervisor after adoption.
+		apk = host
 	}
 	// 向客体暴露宿主 HWCAP(白名单见 cpuid.AllowedHWCap1/2)。
 	cpuid.Initialize()
 	return &Sentry{
 		containerID: containerID, dataDir: dataDir,
-		session: session, spec: spec, sources: srcs, host: host, resources: assets.New(host),
+		spec: spec, sources: srcs, host: host, resources: assets.New(apk),
 		status: hostedpb.ContainerStatus_CONTAINER_CREATED, done: make(chan struct{}),
 	}, nil
 }
 
-// SwapHost 是 attach 握手的重认养语义:supervisor 重启后换回新
-// 会话(自身与 host 数据面),已运行的内核不动;调用方(Kotlin
-// SentryStub)先行校验本进程身份与台账一致。
+// SwapHost reconnects the running Sentry to the Supervisor after adoption.
 func (s *Sentry) SwapHost(session proxy.SentryHostProxy) error {
 	if session == nil {
 		return fmt.Errorf("sentry: 认养会话为空")
 	}
-	s.mu.Lock()
-	s.session = session
-	s.mu.Unlock()
 	s.host.SwapHost(session)
 	return nil
 }
@@ -270,10 +265,8 @@ func (s *Sentry) launch(stdio [3]int, build func(*systrap.Systrap, *pgalloc.Memo
 		}
 		s.mu.Lock()
 		s.status, s.exitCode = hostedpb.ContainerStatus_CONTAINER_STOPPED, code
-		session := s.session
 		s.mu.Unlock()
-		// 容器级映射流量台账(缺页放大比的验收口径)。
-		session.ContainerExited(int64(code))
+		s.host.ContainerExited(int64(code))
 		// 正常 init 退出也要等执行端停止和死亡哨兵回收,不能先杀
 		// sentry 进程让 executor 把正常结束误判为控制连接突然死亡。
 		runtime.Close()

@@ -11,5 +11,5 @@ import (
 // SentryBoot 是 ISentry.initialize 的首启语义入口(Kotlin SentryStub 调用):
 // 按 specJson 准备平台与文件源,返回可被 gomobile 方法驱动的角色对象。
 func SentryBoot(containerID, dataDir, specJSON string, session proxy.SentryHostProxy) (*sentry.Sentry, error) {
-	return sentry.Boot(containerID, dataDir, specJSON, session)
+	return sentry.Boot(containerID, dataDir, specJSON, session, session)
 }

@@ -26,7 +26,7 @@ func (p *retirementProxy) Ready() []byte { return p.ready }
 func (p *retirementProxy) ID() string    { return "original-executor" }
 
 type bootstrapProxy struct {
-	proxy.SentryHostProxy
+	proxy.ProcessHost
 	spawn func(int64) (proxy.AddressSpaceProxy, error)
 }
 
@@ -39,7 +39,7 @@ func TestBootstrapErrorDistinguishesUnconfirmedHolder(t *testing.T) {
 		t.Run(map[bool]string{false: "confirmed cleanup", true: "lost spawn reply"}[unknown], func(t *testing.T) {
 			injected := errors.New("spawn reply lost")
 			waited := false
-			host := &Host{session: &bootstrapProxy{spawn: func(killFD int64) (proxy.AddressSpaceProxy, error) {
+			host := New(&bootstrapProxy{spawn: func(killFD int64) (proxy.AddressSpaceProxy, error) {
 				receiver, err := unix.Dup(int(killFD))
 				if err != nil {
 					return nil, err
@@ -55,7 +55,7 @@ func TestBootstrapErrorDistinguishesUnconfirmedHolder(t *testing.T) {
 					waited = true
 					return nil
 				}}, nil
-			}}}
+			}}, nil)
 			memory, err := host.NewMemoryFile("bootstrap-error-test")
 			if err != nil {
 				t.Fatal(err)

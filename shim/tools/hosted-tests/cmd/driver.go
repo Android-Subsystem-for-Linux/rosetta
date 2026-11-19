@@ -61,7 +61,7 @@ func run(options options) (report result, runErr error) {
 	if err != nil {
 		return report, err
 	}
-	role, err := sentry.Boot("shim-hosted-program", options.dataDir, string(encoded), host)
+	role, err := sentry.Boot("shim-hosted-program", options.dataDir, string(encoded), host, nil)
 	if err != nil {
 		return report, fmt.Errorf("Sentry Boot: %w", err)
 	}
