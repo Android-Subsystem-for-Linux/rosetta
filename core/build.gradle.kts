@@ -530,7 +530,7 @@ abstract class RuntimeAssets : DefaultTask() {
             into(output)
             duplicatesStrategy = DuplicatesStrategy.FAIL
         }
-        output.resolve("uncompressed.exec").writeText(JsonOutput.toJson(executableFiles))
+        output.resolve("uncompressed.exec.json").writeText(JsonOutput.toJson(executableFiles))
     }
 }
 

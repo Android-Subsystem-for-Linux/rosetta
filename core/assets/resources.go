@@ -52,7 +52,7 @@ func New(apk proxy.AssetFiles) Resources {
 // APK assets and embed.FS both discard Unix execute bits. The build records
 // only those bits, independently of directory enumeration.
 func (m *ResourceManager) readExecutables() (map[string]bool, error) {
-	f, err := m.open(directory + ".exec")
+	f, err := m.open(directory + ".exec.json")
 	if err != nil {
 		return nil, err
 	}
