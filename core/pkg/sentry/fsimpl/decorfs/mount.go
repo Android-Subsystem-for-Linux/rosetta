@@ -116,7 +116,9 @@ func (ft *FilesystemType) Release(ctx context.Context) {
 		ft.sourceNamespace.DecRef(ctx)
 	}
 	if ft.host != nil {
-		_ = ft.host.Close()
+		if err := ft.host.Close(); err != nil {
+			ctx.Warningf("decorfs: closing host state: %v", err)
+		}
 	}
 }
 

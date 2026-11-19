@@ -302,37 +302,22 @@ func decodeObject(object string) []byte {
 	return decoded
 }
 
-// sync flushes this inode's table. Explicit guest fsync is the only caller; the
-// hot path never waits for storage.
-func (s *store) sync(id fileID) error { return s.syncBucket(id.bucket()) }
-
-func (s *store) syncBucket(bucket uint8) error {
-	mapping := s.tables[bucket].current()
-	if mapping == nil {
-		return nil
-	}
-	if err := unix.Msync(mapping.data, unix.MS_SYNC); err != nil {
+// syncBucket runs under the bucket lease, which binds the mapping and the
+// acknowledged writes to the same table throughout msync.
+func (s *store) syncBucket(index uint8) error {
+	table := s.tables[index]
+	if err := table.attach(); err != nil {
 		return err
 	}
-	s.state.markSynced(bucket, s.state.seq(bucket))
-	return nil
-}
-
-// flush writes back every bucket that changed since its last sync. Shutdown is
-// the only caller; the hot path never waits for storage.
-func (s *store) flush() error {
-	var failure error
-	for index := 0; index < bucketCount; index++ {
-		if s.dirty(uint8(index)) {
-			failure = errors.Join(failure, s.syncBucket(uint8(index)))
-		}
+	m := table.current()
+	if m == nil {
+		return nil
 	}
-	return failure
-}
-
-func (s *store) dirty(bucket uint8) bool {
-	seq, synced := s.state.seq(bucket), s.state.synced(bucket)
-	return seq != synced
+	if err := unix.Msync(m.data, unix.MS_SYNC); err != nil {
+		return err
+	}
+	s.state.markSynced(index, s.state.seq(index))
+	return nil
 }
 
 func encodeAttributes(attrs []attribute) []byte {

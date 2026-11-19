@@ -142,6 +142,42 @@ func TestAttributesFollowInodeAcrossInstancesAndRestart(t *testing.T) {
 	}
 }
 
+func TestFsyncAfterPeerRewritesAttributes(t *testing.T) {
+	data, path := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(path, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var a, b fixture
+	a.open(t, data, path)
+	b.open(t, data, path)
+	writer, reader := a.lookup("file"), b.lookup("file")
+	value := strings.Repeat("v", linux.XATTR_SIZE_MAX)
+	if err := writer.SetXattr("user.shared", value, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.GetXattr("user.shared", 0); err != nil {
+		t.Fatal(err)
+	}
+	table := b.fs.store.table(reader.id)
+	previous := table.current().generation
+	for range arenaHeadroom/linux.XATTR_SIZE_MAX + 1 {
+		if err := writer.SetXattr("user.shared", value, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if table.state.generation(table.index) == previous {
+		t.Fatal("attribute writes did not replace the table")
+	}
+	if err := reader.Sync(reader.FD(), false); err != nil {
+		t.Fatal(err)
+	}
+	m := table.current()
+	if m.generation != table.state.generation(table.index) || table.state.synced(table.index) != table.state.seq(table.index) {
+		t.Fatalf("fsync acknowledged %d of %d writes using generation %d, current %d",
+			table.state.synced(table.index), table.state.seq(table.index), m.generation, table.state.generation(table.index))
+	}
+}
+
 func TestLateCapabilitySetIsClearedThroughPreviouslyOpenedFile(t *testing.T) {
 	data, path := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(path, "file"), []byte("old"), 0o600); err != nil {

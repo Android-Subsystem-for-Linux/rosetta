@@ -208,6 +208,7 @@ func (fs *hostState) Close() error {
 		fs.lifetime.Lock()
 		defer fs.lifetime.Unlock()
 		fs.closed = true
+		fs.closeError = fs.flush()
 		for i := range fs.buckets {
 			if f := fs.buckets[i].file; f != nil {
 				fs.closeError = errors.Join(fs.closeError, f.Close())
@@ -216,7 +217,6 @@ func (fs *hostState) Close() error {
 		if fs.namespace.file != nil {
 			fs.closeError = errors.Join(fs.closeError, fs.namespace.file.Close())
 		}
-		fs.closeError = errors.Join(fs.closeError, fs.store.flush())
 		fs.closeError = errors.Join(fs.closeError, fs.store.close())
 	})
 	return fs.closeError

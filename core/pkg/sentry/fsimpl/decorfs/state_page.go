@@ -176,7 +176,5 @@ func (s *stateFile) synced(bucket uint8) uint32 {
 }
 
 func (s *stateFile) markSynced(bucket uint8, value uint32) {
-	if value > s.synced(bucket) {
-		s.store32(stateOffSynced+int(bucket)*4, value)
-	}
+	s.store32(stateOffSynced+int(bucket)*4, value)
 }
