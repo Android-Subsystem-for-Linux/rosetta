@@ -2,21 +2,23 @@
 
 [文档目录](../README.md) · [验收契约](../development/validation.md) · [Box64 官方测试](../development/x64-validation.md) · [文件系统性能](filesystem.md)
 
-**`afea9562` 的 debug APK 在 Redmi 22101317C 上通过 255/259 个 ARM64 基线目标。** 与完整参考轮相比，目标、分片和测试体三层零回退。API 36 模拟器上的 Box64 官方测试在 `5a489d7d` 通过 34/34 项。
+**`9c7e988c` 的 debug APK 在 API 36 ARM64 模拟器上通过 255/259 个基线目标。** 全量通过 254 项，五个未通过目标以同一安装产物分别完整复验，`sigstop_test` 单跑通过。与 Redmi 参考轮相比，目标、分片和测试体三层零回退。API 36 模拟器上的 Box64 官方测试在 `5a489d7d` 通过 34/34 项。
 
 ## 产物与验证范围
 
 | 项目 | 标识或条件 |
 |---|---|
-| 真机源码 | `afea9562c9f4a8b56d5919cd4b8e3cc61183a062` |
+| ARM64 验收产物 | `9c7e988c10bb6dbca0103a53ad397633e919b9c1`，API 36，8 个 vCPU，4 KiB 页，Jobs2，dexopt 为 `verify` |
+| ARM64 验收 APK | debug，SHA-256 `dd5d1d563226a45ba5445cad1c7baeceb551982857166747fee2a3a2c6cbbe80`，测试 APK 与真机参考轮相同 |
+| 真机参考轮源码 | `afea9562c9f4a8b56d5919cd4b8e3cc61183a062` |
 | 真机产品 APK | debug，SHA-256 `4c3baf26eec753f9907ba040d2ce3aba84c5848fc795e1b8777b86d14f2c0687` |
 | 真机测试 APK | SHA-256 `647ec72f0f960c56fbc3cd85f19d66f9defea8a264b4dbc257d11ac1773a7b38` |
 | 真机环境 | Redmi 22101317C（`951bc1ce0622`），API 34，8 核，4 KiB 页，dexopt 为 `verify`。ARM64 基线与 ntsync 使用同一安装产物 |
-| 模拟器源码 | `5a489d7dac8a84a678e0c57ff04ddb7ae7bb5caa` |
-| 模拟器产品 APK | debug，SHA-256 `423780009a1d08a27d802d479be1c9d7a5529ca7410da00134663f94ba98b35f` |
-| 模拟器测试 APK | SHA-256 `3a1fe33740f81adfaea152bbbd0dacdab36dd0c5ad445e3903b17da32092e79e` |
-| 模拟器环境 | API 36 ARM64，8 个 vCPU，4 KiB 页，dexopt 为 `verify`。ARM64 基线与 Box64 官方测试使用同一安装产物 |
-| 两种环境的 Mac runsc | SHA-256 `eb90ca7db3de2c31e5e55a7467f51b8b01847bd51df1863651301ab8b48480b5` |
+| Box64 模拟器轮源码 | `5a489d7dac8a84a678e0c57ff04ddb7ae7bb5caa` |
+| Box64 模拟器轮产品 APK | debug，SHA-256 `423780009a1d08a27d802d479be1c9d7a5529ca7410da00134663f94ba98b35f` |
+| Box64 模拟器轮测试 APK | SHA-256 `3a1fe33740f81adfaea152bbbd0dacdab36dd0c5ad445e3903b17da32092e79e` |
+| Box64 模拟器轮环境 | API 36 ARM64，8 个 vCPU，4 KiB 页，dexopt 为 `verify` |
+| 各轮的 Mac runsc | SHA-256 `eb90ca7db3de2c31e5e55a7467f51b8b01847bd51df1863651301ab8b48480b5` |
 | decorfs 专项产物 | 提交 `a6b5b823fff674656c68393ce89e8e4aff358888`，APK SHA-256 `20c2de0301414e451a3d42ec4fd486bf07d72fd69441d08693e73cddee2998b1` |
 | 较早专项产物 | 提交基点 `3c79312bfdc0a6653c152647baf320d8c7017a4a` 加工作树补丁（SHA-256 `7d355f81360ba591effd17f3c91765432ddba181c4b932443a873a71adf2735e`），APK SHA-256 `b5681a20efc108400ed5fce8f42292ba2f5ee1f8b757237049a097a1769e2575` |
 
@@ -43,12 +45,12 @@ flowchart LR
 | runsc checkpoint/restore | 6/6 | 分别保存前台和分离容器，检查两种恢复模式、stdio、退出清理与缺失镜像 |
 | A64 checkpoint/restore | 4/4（较早专项） | 接续执行、leave-running、镜像提交失败、损坏镜像及失败回收 |
 | 跨容器文件所有权 | 1/1（较早专项） | 两个容器及后续新容器共享同一 inode 的 owner，容器删除不清属性 |
-| decorfs Go 包 | 通过（较早专项） | 共享属性、固定桶、命名与恢复、FD 生命周期、发布中断与交错提交 |
+| decorfs Go 包 | API 26、36 通过 | 跨实例换表与 fsync、已换代映射释放、创建与恢复并发、更换所有者清除文件能力，以及原有桶、名字和 FD 用例 |
 | decorfs VFS 定点 | 12/12（较早专项） | App UID 与 App 数据目录下运行；包含宿主 UDS/FIFO、目录快照、追加 flags、改名及 unlink 后 mmap |
 | cache.db 存储 | 7/7（较早专项） | 独立 Android 测试二进制；替换增大/缩小、配额淘汰、回滚和 SIGKILL 事务边界 |
 | 质量与构建 | 通过 | `./gradlew qualityCheck :app:assembleDebug :app:assembleDebugAndroidTest --warning-mode fail` |
 
-Go 定点测试采用同源 embed 资源；真实产品测试走 APK assets 与既定启动、执行路径。普通 shell 下的 boot 宿主 UDS/FIFO 两项因权限不足失败；上述 App UID 定点及完整 baseline 的真实 App 夹具分别覆盖这些路径，不把 shell 的权限环境当作产品能力。
+Go 定点测试采用同源 embed 资源；真实产品测试走 APK assets 与既定启动、执行路径。API 36 普通 shell 创建宿主 UDS/FIFO 时返回 EACCES。API 26、29 的 userdebug 镜像以 root 通过宿主 UDS/FIFO 与挂载测试，API 36 的完整基线另经测试 APK 运行真实 App 域夹具。
 
 ## ARM64 baseline
 
@@ -59,9 +61,9 @@ Go 定点测试采用同源 embed 资源；真实产品测试走 APK assets 与�
 | 目标 | 255/259，其中上游声明目标 250/254，补充诊断 5/5 |
 | 分片 | 461/465，覆盖与时限策略通过核验 |
 | 历史目标集合 | 231、240、250、252 项通过集合均无缺失、无回退 |
-| 真机完整参考比较 | 相对同一 release 的 API 36 完整轮 `2891966b`，255 个通过目标、461 个通过分片、14,231 个通过测试体逐项一致 |
+| 完整参考比较 | 相对 Redmi 上的 `afea9562`，255 个通过目标、461 个通过分片和 14,231 个通过测试体逐项一致 |
 
-真机的 259 份枚举计划与参考轮逐项相同，共 14,554 个枚举项。测试 APK 执行 7 个夹具和隔离目标，Mac runsc 执行其余 252 个目标。比较器核对了两轮的 ELF、rootfs 输入、分片成员及原始预算。
+API 36 模拟器与参考轮的 259 份枚举清单逐项相同，共 14,554 个枚举项。测试 APK 执行 7 个夹具和隔离目标，Mac runsc 执行其余 252 个目标。比较器核对了两轮的 ELF、rootfs 输入、分片成员及原始预算。
 
 | 已知失败目标 | 当前失败 |
 |---|---|
