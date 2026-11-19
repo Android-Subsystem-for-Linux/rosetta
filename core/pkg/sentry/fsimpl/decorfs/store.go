@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	"golang.org/x/sys/unix"
@@ -139,18 +140,11 @@ func (s *store) current(id fileID) (metaSlot, []attribute, error) {
 	return slot, attrs, nil
 }
 
-// write stores the slot and replaces the xattr blob when attrs is not nil.
 func (s *store) write(id fileID, slot metaSlot, attrs []attribute) error {
-	var blob []byte
-	if attrs != nil {
-		blob = encodeAttributes(attrs)
+	if len(attrs) == 0 {
+		return s.table(id).put(id, slot, []byte{}, slot.flags == 0 && slot.links == 0)
 	}
-	empty := !slot.has(metaFlagUID) && !slot.has(metaFlagGID) && slot.links == 0 && slot.blobLen == 0
-	if empty && attrs != nil && len(attrs) == 0 {
-		return s.table(id).put(id, slot, nil, true)
-	}
-	slot.dev, slot.ino = id.dev, id.ino
-	return s.table(id).put(id, slot, blob, false)
+	return s.table(id).put(id, slot, encodeAttributes(attrs), false)
 }
 
 func (s *store) setOwner(id fileID, uid, gid, defaultUID, defaultGID uint32) error {
@@ -174,7 +168,7 @@ func (s *store) setOwner(id fileID, uid, gid, defaultUID, defaultGID uint32) err
 			slot.flags &^= metaFlagGID
 		}
 	}
-	return s.write(id, slot, attrs)
+	return s.write(id, slot, withoutAttribute(attrs, linux.XATTR_SECURITY_CAPABILITY))
 }
 
 // birth clears whatever a previous inode with this identity owned and records
@@ -243,10 +237,16 @@ func (s *store) set(id fileID, name, value string, flags uint32) error {
 		}
 		attrs = append(attrs, attribute{name: name, value: value})
 	}
-	if name == linux.XATTR_SECURITY_CAPABILITY {
-		slot.flags |= metaFlagObject
-	}
 	return s.write(id, slot, attrs)
+}
+
+func withoutAttribute(attrs []attribute, name string) []attribute {
+	for i, item := range attrs {
+		if item.name == name {
+			return slices.Delete(attrs, i, i+1)
+		}
+	}
+	return attrs
 }
 
 func (s *store) remove(id fileID, name string, missingOK bool) error {
@@ -254,25 +254,14 @@ func (s *store) remove(id fileID, name string, missingOK bool) error {
 	if err != nil {
 		return err
 	}
-	found := false
-	for index := range attrs {
-		if attrs[index].name != name {
-			continue
-		}
-		attrs = append(attrs[:index], attrs[index+1:]...)
-		found = true
-		break
-	}
-	if !found {
+	remaining := withoutAttribute(attrs, name)
+	if len(remaining) == len(attrs) {
 		if missingOK {
 			return nil
 		}
 		return unix.ENODATA
 	}
-	if name == linux.XATTR_SECURITY_CAPABILITY {
-		slot.flags &^= metaFlagObject
-	}
-	return s.write(id, slot, attrs)
+	return s.write(id, slot, remaining)
 }
 
 func (s *store) list(id fileID) ([]string, error) {
@@ -294,11 +283,9 @@ func (s *store) changeLink(id fileID, row linkCount, count int64) error {
 	}
 	slot.links = uint32(count)
 	if count == 0 {
-		slot.flags &^= metaFlagObject
 		clear(slot.object[:])
 	} else {
 		copy(slot.object[:], decodeObject(row.object))
-		slot.flags |= metaFlagObject
 	}
 	return s.write(id, slot, attrs)
 }

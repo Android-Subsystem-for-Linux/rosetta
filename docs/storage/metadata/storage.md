@@ -40,7 +40,7 @@
 | 8 / 16 | `dev` / `ino` |
 | 24 / 28 | `uid` / `gid` |
 | 32 | `links`（0 = 未被转换） |
-| 36 | `flags`（uid/gid 覆盖位、object、墓碑） |
+| 36 | `flags`（uid/gid 覆盖位、墓碑） |
 | 38 | `u16 crc` |
 | 40 / 44 | xattr blob 的偏移与长度 |
 | 48 | `object[16]` |

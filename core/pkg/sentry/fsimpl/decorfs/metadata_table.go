@@ -59,10 +59,9 @@ const (
 
 	// Guest uid/gid overrides exist only when the value differs from what the
 	// host inode already reports, so a file owned by the app has no slot at all.
-	metaFlagUID    uint16 = 1 << 0
-	metaFlagGID    uint16 = 1 << 1
-	metaFlagObject uint16 = 1 << 2
-	metaFlagTomb   uint16 = 1 << 15
+	metaFlagUID  uint16 = 1 << 0
+	metaFlagGID  uint16 = 1 << 1
+	metaFlagTomb uint16 = 1 << 15
 
 	// The arena holds guest xattr values and the strings a decision record
 	// needs, so a record never has to truncate a locator.
