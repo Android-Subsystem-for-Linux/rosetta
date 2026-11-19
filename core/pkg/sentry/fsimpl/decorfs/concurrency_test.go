@@ -13,6 +13,40 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestLiveCreateSurvivesPeerRecovery(t *testing.T) {
+	data, path := t.TempDir(), t.TempDir()
+	var writer, peer fixture
+	writer.open(t, data, path)
+	peer.open(t, data, path)
+	writer.fs.onStep = func(point string, _ *operation) {
+		if point != "created" {
+			return
+		}
+		// A peer can run recovery precisely when its independent directory FD gets EX.
+		switch err := peer.fs.namespace.flock(unix.LOCK_EX | unix.LOCK_NB); err {
+		case unix.EWOULDBLOCK:
+		case nil:
+			if err := peer.fs.recoverLocked(nil); err != nil {
+				t.Error(err)
+			}
+			if err := peer.fs.namespace.flock(unix.LOCK_UN); err != nil {
+				t.Error(err)
+			}
+		default:
+			t.Error(err)
+		}
+	}
+	file, fd, err := writer.root.Create("new", unix.O_RDWR, 0o600, 42, 43)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	_ = unix.Close(fd)
+	if stat := peer.stat(peer.lookup("new")); stat.Uid != 42 || stat.Gid != 43 {
+		t.Fatalf("published owner: %d:%d", stat.Uid, stat.Gid)
+	}
+}
+
 func TestRecoveryWaitsForAncestorMetadataReaders(t *testing.T) {
 	data, path := t.TempDir(), t.TempDir()
 	directory := filepath.Join(path, "restricted")

@@ -8,11 +8,9 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 )
 
-// birth creates a node in three lease phases. The child's bucket is only known
-// after the staged inode exists, while the parent's name must stay coordinated
-// until it is published. Holding both at once would break the ascending bucket
-// order, so each phase releases before the next begins and the decision record
-// carries everything recovery needs in between.
+// The namespace lease spans staging, owner initialization and publication.
+// Recovery can acquire its exclusive lease only after all three finish or
+// after the creating process exits.
 func (f *hostFile) birth(name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, create func(string) (int, error)) (*hostFile, int, error) {
 	if uint32(uid) == ^uint32(0) || uint32(gid) == ^uint32(0) {
 		return nil, -1, unix.EINVAL
@@ -20,135 +18,126 @@ func (f *hostFile) birth(name string, mode linux.FileMode, uid auth.KUID, gid au
 	if f.readonly {
 		return nil, -1, unix.EROFS
 	}
-	fs := f.fs
-	target := nameRef{parent: f, name: name}
-	unlock, err := fs.lockNames(true, false, nil, &target)
+	if !f.validName(name) || f.hidden(name) {
+		return nil, -1, unix.EINVAL
+	}
+	lease, err := f.fs.lockSet(true, false, f)
 	if err != nil {
 		return nil, -1, err
 	}
-	release := releaseOnce(unlock)
-	if target.file != nil {
-		release()
+	defer lease.releaseNamespace()
+	op := &operation{Kind: operationCreate, Mode: uint32(mode)}
+	child, dataFD, err := op.stageCreate(f, name, create)
+	lease.releaseBuckets()
+	if err == nil {
+		err = child.birthOwner(uid, gid)
+	}
+	if err == nil {
+		f.fs.step("created", op)
+		err = op.publishCreate(f)
+	}
+	if err == nil {
+		return child, dataFD, nil
+	}
+	if len(op.records) != 0 {
+		release, cleanupErr := op.lockBuckets(f.fs)
+		if cleanupErr == nil {
+			cleanupErr = op.failLocked(f.fs, f)
+			release()
+		}
+		err = f.fs.failure(err, cleanupErr)
+	}
+	if child != nil {
+		child.Close()
+	}
+	if dataFD >= 0 {
+		_ = unix.Close(dataFD)
+	}
+	return nil, -1, err
+}
+
+// stageCreate transfers the acquired descriptors to birth, including on error.
+func (op *operation) stageCreate(parent *hostFile, name string, create func(string) (int, error)) (*hostFile, int, error) {
+	if _, exists, err := op.nameAt(parent, name); err != nil {
+		return nil, -1, err
+	} else if exists {
 		return nil, -1, unix.EEXIST
 	}
-	location, err := f.operationName(name, target.entry)
+	target, err := parent.operationName(name, nil)
 	if err != nil {
-		release()
 		return nil, -1, err
 	}
-	op := &operation{Kind: operationCreate, Target: location, Mode: uint32(mode)}
-	if err := op.start(fs, f); err != nil {
-		release()
+	op.Target = target
+	if err := op.start(parent.fs); err != nil {
 		return nil, -1, err
 	}
 	staged := op.staged()
 	dataFD := -1
-	// fail discards the data descriptor before recovery runs: the caller only
-	// takes ownership of it on success.
-	fail := func(cause error) error {
-		if dataFD >= 0 {
-			_ = unix.Close(dataFD)
-			dataFD = -1
-		}
-		return fs.failure(cause, op.abandon(fs, f))
-	}
-	err = f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+	err = parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
 		var createErr error
 		dataFD, createErr = create(staged)
 		return createErr
 	})
 	if err != nil {
-		release()
-		return nil, -1, fail(err)
+		return nil, dataFD, err
 	}
-	fs.step("staged", op)
-	controlFD := -1
-	err = f.tryAccessLocked(unix.S_IXUSR, func() error {
-		var openErr error
-		controlFD, openErr = unix.Openat(f.FD(), staged, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		return openErr
-	})
+	parent.fs.step("staged", op)
+	child, err := op.entry(parent, staged)
 	if err != nil {
-		release()
-		return nil, -1, fail(err)
-	}
-	child, err := fs.newFile(controlFD, f.readonly)
-	if err != nil {
-		// newFile already closes the descriptor on failure.
-		release()
-		return nil, -1, fail(err)
+		return child, dataFD, err
 	}
 	if child.fileType != unix.S_IFLNK {
-		if err := child.chmodLocked(uint32(mode) & 0o7777); err != nil {
-			child.Close()
-			release()
-			return nil, -1, fail(err)
+		if err := child.chmodLocked(op.Mode & 0o7777); err != nil {
+			return child, dataFD, err
 		}
 	}
+	op.Created = child.id
+	return child, dataFD, op.persist(parent.fs)
+}
+
+func (f *hostFile) birthOwner(uid auth.KUID, gid auth.KGID) error {
+	b := &f.fs.buckets[f.id.bucket()]
+	if err := b.lock(true); err != nil {
+		return err
+	}
+	defer b.unlock(true)
 	var actual unix.Statx_t
-	if err := child.rawStat(child.FD(), &actual); err != nil {
-		child.Close()
-		release()
-		return nil, -1, fail(err)
+	if err := f.rawStat(f.FD(), &actual); err != nil {
+		return err
 	}
 	defaultUID, defaultGID := actual.Uid, actual.Gid
-	if defaultUID == fs.hostUID {
+	if defaultUID == f.fs.hostUID {
 		defaultUID = 0
 	}
-	if defaultGID == fs.hostGID {
+	if defaultGID == f.fs.hostGID {
 		defaultGID = 0
 	}
-	op.Created = child.id
-	if err := op.persist(fs); err != nil {
-		child.Close()
-		release()
-		return nil, -1, fail(err)
-	}
-	release()
+	return f.fs.store.birth(f.id, uint32(uid), uint32(gid), defaultUID, defaultGID)
+}
 
-	unlockChild, err := fs.lockBucket(true, child.id.bucket())
+// publishCreate renames the staged node into place. The owner slot was written before
+// this point, so the name never becomes visible with an unpublished owner.
+func (op *operation) publishCreate(parent *hostFile) error {
+	b := &parent.fs.buckets[parent.id.bucket()]
+	if err := b.lock(true); err != nil {
+		return err
+	}
+	defer b.unlock(true)
+	staged, err := op.entry(parent, op.staged())
 	if err != nil {
-		child.Close()
-		return nil, -1, fail(err)
+		return err
 	}
-	// A drain may have rolled this create back while no lease was held. The
-	// staged inode's own link count answers that without touching the parent,
-	// which may be temporarily unsearchable for a DAC window.
-	var stagedStat unix.Statx_t
-	if err := child.rawStat(child.FD(), &stagedStat); err != nil {
-		unlockChild()
-		child.Close()
-		return nil, -1, fail(err)
+	defer staged.Close()
+	if staged.id != op.Created {
+		return unix.ESTALE
 	}
-	if stagedStat.Nlink == 0 {
-		unlockChild()
-		child.Close()
-		return nil, -1, fail(unix.ENOENT)
+	if err := parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
+		return unix.Renameat2(parent.FD(), op.staged(), parent.FD(), op.Target.Name, unix.RENAME_NOREPLACE)
+	}); err != nil {
+		return err
 	}
-	err = fs.store.birth(child.id, uint32(uid), uint32(gid), defaultUID, defaultGID)
-	unlockChild()
-	fs.step("created", op)
-	if err != nil {
-		child.Close()
-		return nil, -1, fail(err)
-	}
-
-	unlockParent, err := fs.lockBucket(true, f.id.bucket())
-	if err != nil {
-		child.Close()
-		return nil, -1, fail(err)
-	}
-	err = op.publish(fs, f)
-	if err == nil {
-		fs.step("published", op)
-		err = op.done(fs)
-	}
-	unlockParent()
-	if err != nil {
-		child.Close()
-		return nil, -1, fail(err)
-	}
-	return child, dataFD, nil
+	parent.fs.step("published", op)
+	return op.done(parent.fs)
 }
 
 func (f *hostFile) Create(name string, flags uint32, mode linux.FileMode, uid auth.KUID, gid auth.KGID) (*hostFile, int, error) {

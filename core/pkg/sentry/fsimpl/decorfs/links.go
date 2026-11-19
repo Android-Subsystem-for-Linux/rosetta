@@ -131,7 +131,7 @@ func (f *hostFile) linkAliasLocked(row linkCount, name string) (*hostFile, error
 		return nil, err
 	}
 	op := &operation{Kind: operationAdd, Target: location, Object: row.object, Original: row.id, Count: row.count}
-	if err := op.start(f.fs, f); err != nil {
+	if err := op.start(f.fs); err != nil {
 		return nil, err
 	}
 	err = f.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error { return unix.Symlinkat(f.fs.body(row), f.FD(), name) })
@@ -178,7 +178,7 @@ func (f *hostFile) convertLinkLocked(source *hostFile, origin *nameRef, name str
 		return nil, err
 	}
 	op := &operation{Kind: operationConvert, Source: from, Target: to, Original: source.id, Count: 2}
-	if err := op.start(f.fs, f, parent, source); err != nil {
+	if err := op.start(f.fs); err != nil {
 		return nil, err
 	}
 	row := op.row()

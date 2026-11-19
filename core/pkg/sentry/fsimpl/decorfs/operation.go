@@ -9,7 +9,6 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"golang.org/x/sys/unix"
 )
@@ -194,7 +193,7 @@ func (op *operation) participants() []fileID {
 
 // start writes one copy per participant bucket. The caller holds every
 // participant bucket exclusively.
-func (op *operation) start(b *hostState, files ...*hostFile) error {
+func (op *operation) start(b *hostState) error {
 	if op.ID == 0 {
 		id, err := newOperationID()
 		if err != nil {
@@ -229,22 +228,6 @@ func (op *operation) start(b *hostState, files ...*hostFile) error {
 	return nil
 }
 
-// publish renames the staged node into place. The owner slot was written before
-// this point, so the name never becomes visible with an unpublished owner.
-func (op *operation) publish(b *hostState, parent *hostFile) error {
-	staged, err := op.entry(parent, op.staged())
-	if err != nil {
-		return err
-	}
-	defer staged.Close()
-	if staged.id != op.Created {
-		return unix.ESTALE
-	}
-	return parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error {
-		return unix.Renameat2(parent.FD(), op.staged(), parent.FD(), op.Target.Name, unix.RENAME_NOREPLACE)
-	})
-}
-
 // persist republishes the decision after the staged identity is known. It runs
 // while the parent bucket is leased, and only touches that bucket.
 func (op *operation) persist(b *hostState) error {
@@ -265,41 +248,12 @@ func (op *operation) failLocked(b *hostState, files ...*hostFile) error {
 	return op.done(b)
 }
 
-// abandon retires a decision that could not complete. It runs with no bucket
-// held and takes the participant set in order.
-func (op *operation) abandon(b *hostState, files ...*hostFile) error {
-	// Retiring writes the same tables recovery scans, so it needs the barrier
-	// too: without it, its record/arena writes can interleave with a scan.
-	b.lifetime.RLock()
-	if b.closed {
-		b.lifetime.RUnlock()
-		return unix.EBADF
-	}
-	if err := b.namespace.lock(false); err != nil {
-		b.lifetime.RUnlock()
-		return err
-	}
-	defer func() {
-		b.namespace.unlock(false)
-		b.lifetime.RUnlock()
-	}()
-	indices := make([]uint8, 0, 3)
+func (op *operation) lockBuckets(b *hostState) (func(), error) {
+	var indices []uint8
 	for _, id := range op.lockScope() {
 		indices = append(indices, id.bucket())
 	}
-	release, err := b.acquireBuckets(true, indices...)
-	if err != nil {
-		return err
-	}
-	defer release()
-	return op.failLocked(b, files...)
-}
-
-// releaseOnce makes an unlock idempotent: a failure path releases early and the
-// deferred call must not release twice.
-func releaseOnce(release func()) func() {
-	var once sync.Once
-	return func() { once.Do(release) }
+	return b.acquireBuckets(true, indices...)
 }
 
 func (record decisionRecord) touches(ids []fileID) bool {

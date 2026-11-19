@@ -159,7 +159,7 @@ func TestRecoverySubprocess(t *testing.T) {
 		}
 		_ = unix.Close(dataFD)
 	case "recover":
-		if _, err := host.recover(nil); err != nil {
+		if err := host.recover(); err != nil {
 			t.Fatal(err)
 		}
 	default:

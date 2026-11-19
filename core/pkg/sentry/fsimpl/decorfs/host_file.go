@@ -177,7 +177,7 @@ func (f *hostFile) retryAccessLocked(permissions uint32, denied error, action fu
 		return denied
 	}
 	op := &operation{Kind: operationDAC, Original: f.id, Added: added, Path: f.locator()}
-	if err := op.start(f.fs, f); err != nil {
+	if err := op.start(f.fs); err != nil {
 		return err
 	}
 	if err := f.chmodLocked(uint32(before.Mode)&0o7777 | added); err != nil {

@@ -68,7 +68,7 @@ func (f *hostFile) Sync(fd int, dataOnly bool) error {
 	}
 	// The table is mapped state, not a file descriptor: keep the write out of a
 	// concurrent rewrite by holding the bucket lease across the sync.
-	unlock, err := f.fs.lockBucket(false, f.id.bucket())
+	unlock, err := f.fs.lockFiles(false, f)
 	if err != nil {
 		return err
 	}
