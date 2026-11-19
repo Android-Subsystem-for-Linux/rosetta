@@ -47,7 +47,7 @@ flowchart TB
 
 ## 租约、记录与换代
 
-`store` 不再持有连接：它持有 `state` 页与 256 个桶表。写入是"记一条决定 + 改一个槽"，没有事务、没有预编译语句、没有连接池。
+`store` 持有 `state` 页与 256 个桶表。属性修改写所属桶的槽，需要多个宿主步骤的名字操作另写决定记录。
 
 桶租约（目录 `flock`）提供跨进程互斥与死亡释放；记录让崩溃后的下一次访问知道该补完还是撤回；`generation` 让被重写过的表在所有进程里重新映射一次。三者的具体布局与顺序见[共享属性](../metadata/concurrency.md)与[属性存储](../metadata/storage.md)。
 
@@ -67,7 +67,7 @@ flowchart TB
 | `dentry.go` / `inode*.go` / `host_inode.go` | 名称和 inode 身份、元数据、数据句柄与映射 |
 | `vfs_*.go` / `revalidate.go` | 路径解析、权限、重验证、创建、名字和属性操作 |
 | `regular_*.go` / `directory.go` / `special_file.go` | 普通数据、目录快照、宿主流 |
-| `host_state.go` / `host_file.go` / `host_*.go` / `links.go` | 共享协调、固定 FD、原生操作、权限适配和 l2s |
+| `host_state.go` / `host_locks.go` / `host_sync.go` / 其他 `host_*.go` / `links.go` | 共享协调、固定 FD、原生操作、权限适配和 l2s |
 | `store.go` / `metadata_*.go` / `state_page.go` / `operation.go` | 共享槽、桶表映射与换代、待办记录、协调页与恢复判定 |
 
 通用 VFS 的权限、挂载、FD 引用和映射接口复用 gVisor；本地宿主操作不经过 Gofer/LISAFS。路径缓存需要观察其他 Sentry，因此不采用只适合独占来源的长期元数据缓存。追加写保留 Gofer Shared 模式的 inode 锁与大小刷新语义，不为可写 inode 另开追加 FD。`statfs` 类型同样保持 Gofer 的固定 VFS 标识，不用宿主类型暗示完整支持其专有接口。

@@ -11,7 +11,7 @@ sequenceDiagram
     participant H as decorfs
     participant L as 对象与父目录桶
     participant F as 宿主文件系统
-    participant D as 共享 DB
+    participant D as 桶内属性表
     H->>L: 收集、排序、去重取得 EX
     H->>H: 复核原 FD、源名字和目标名字
     H->>F: 尝试原生 linkat
@@ -38,7 +38,7 @@ sequenceDiagram
 | 覆盖另一个模拟名字 | 源对象计数不因搬名改变；维护被覆盖对象的模拟计数 |
 | RENAME_EXCHANGE | 交换两个名字，不增减模拟名字数量 |
 | 删除非最后模拟名字 | 删除对应软链接，计数 -1 |
-| 删除最后模拟名字 | 移除承载目录项与计数行，桶目录保留 |
+| 删除最后模拟名字 | 移除承载目录项并清除槽内链接计数，桶目录保留 |
 
 ```mermaid
 flowchart LR
@@ -58,4 +58,4 @@ flowchart LR
 
 持久化边界见[操作恢复](../filesystem/recovery.md#同步与范围)。
 
-验证覆盖真实多进程、同桶碰撞、首次转换竞争、混用链接、覆盖/exchange、无名字 FD、SQL 失败及每个步骤 SIGKILL 后的重复恢复，见[验收](../../development/validation.md#宿主文件系统验收)。
+验证覆盖真实多进程、同桶碰撞、首次转换竞争、混用链接、覆盖/exchange、无名字 FD、属性表写入失败及每个步骤 SIGKILL 后的重复恢复，见[验收](../../development/validation.md#宿主文件系统验收)。
