@@ -65,8 +65,9 @@ func openStateFile(path string) (*stateFile, error) {
 			return nil, unix.EIO
 		}
 	case 0:
-		state.store32(stateOffMagic, stateMagic)
+		// A visible magic word commits the entire header to concurrent openers.
 		state.store32(stateOffVersion, stateVersion)
+		state.store32(stateOffMagic, stateMagic)
 	default:
 		// A foreign file in the private state path is not something to guess at.
 		_ = state.close()

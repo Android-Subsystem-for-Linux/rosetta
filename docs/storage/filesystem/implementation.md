@@ -20,7 +20,7 @@ flowchart TB
 
 | 对象 | 所有权与关闭 |
 |---|---|
-| `FilesystemType` / `hostState` | 一个 Kernel 的挂载共享一组连接、256 个按需打开的桶和名称屏障。关闭停止新租约，等活跃操作结束，再释放资源 |
+| `FilesystemType` / `hostState` | 一个 Kernel 的挂载共享协调页、256 个按需打开的桶和名称屏障。关闭时等活跃操作结束，再刷回脏桶并释放资源 |
 | `PreparedMount` | 持有已解析来源的一个 `hostFile`。VFS 接纳时消费引用；失败或取消准备时由 `Close` 释放 |
 | `filesystem` | 持有该挂载的名称树、inode 编号映射、缓存和同步列表；不复制共享属性存储 |
 | `dentry` / `inode` | 多个名字可引用同一 inode。合成 inode 没有宿主文件，宿主 inode 使用明确的 `*hostInode` 类型 |
@@ -43,7 +43,7 @@ flowchart TB
 | 创建、改名、硬链接和删除 | 完整名称/对象租约内执行宿主步骤；决定记录一次写入，属性落在桶内槽，不包住文件 I/O 或锁等待 |
 | 目录枚举 | 在目录租约内复用已经打开的共享读 FD，重置位置后取得快照；不重复打开临时目录 FD。普通条目只核对身份与类型，不逐项读取 owner/xattr |
 
-名称缓存只有共享重验证一种策略，不保留 exclusive/writethrough 选择、负名称缓存、xattr 副本或软链接目标副本。真实宿主 mode、大小和时间每次按所需路径刷新；虚拟 owner 和 l2s 计数的缓存受所属 bucket 的发布版本与 inode 租约约束。
+名称缓存采用共享重验证。真实宿主 mode、大小和时间按所需路径刷新，虚拟 owner 和 l2s 计数在 inode 租约内读取当前桶表。
 
 ## 租约、记录与换代
 
@@ -68,7 +68,7 @@ flowchart TB
 | `vfs_*.go` / `revalidate.go` | 路径解析、权限、重验证、创建、名字和属性操作 |
 | `regular_*.go` / `directory.go` / `special_file.go` | 普通数据、目录快照、宿主流 |
 | `host_state.go` / `host_file.go` / `host_*.go` / `links.go` | 共享协调、固定 FD、原生操作、权限适配和 l2s |
-| `store.go` / `metadata_*.go` / `state_page.go` / `operation.go` | 共享槽、待办记录、协调页与恢复判定 |
+| `store.go` / `metadata_*.go` / `state_page.go` / `operation.go` | 共享槽、桶表映射与换代、待办记录、协调页与恢复判定 |
 
 通用 VFS 的权限、挂载、FD 引用和映射接口复用 gVisor；本地宿主操作不经过 Gofer/LISAFS。路径缓存需要观察其他 Sentry，因此不采用只适合独占来源的长期元数据缓存。追加写保留 Gofer Shared 模式的 inode 锁与大小刷新语义，不为可写 inode 另开追加 FD。`statfs` 类型同样保持 Gofer 的固定 VFS 标识，不用宿主类型暗示完整支持其专有接口。
 

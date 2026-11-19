@@ -4,12 +4,7 @@ package decorfs
 
 import (
 	"encoding/binary"
-	"errors"
 	"hash/crc32"
-	"os"
-	"path/filepath"
-	"sync"
-	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 )
@@ -25,7 +20,6 @@ import (
 const (
 	metaPageSize   = 4096
 	metaSlotSize   = 128
-	metaSlotCopy   = 64
 	metaMagic      = 0x314d4641 // "AFM1"
 	metaVersion    = 1
 	metaRecordMax  = 8
@@ -41,7 +35,6 @@ const (
 	metaOffUsed     = 12
 	metaOffArena    = 16
 	metaOffWaste    = 24
-	metaHeaderEnd   = metaRecordBase + metaRecordMax*metaRecordSize
 
 	// One 64-byte copy: gen, identity, attributes, checksum, blob and object.
 	copyOffGen     = 0
@@ -91,142 +84,6 @@ type metaSlot struct {
 }
 
 func (s metaSlot) has(flag uint16) bool { return s.flags&flag != 0 }
-
-// tableMapping is immutable once published. A rewrite replaces the whole value
-// and bumps the shared generation, so a reader either keeps using the mapping it
-// validated or notices the change and attaches again.
-type tableMapping struct {
-	file       *os.File
-	data       []byte
-	capacity   uint64
-	generation uint32
-}
-
-type bucketTable struct {
-	dir   string
-	path  string
-	index uint8
-	state *stateFile
-
-	mu      sync.Mutex
-	mapping atomic.Pointer[tableMapping]
-	absent  atomic.Bool
-	// retired keeps replaced mappings mapped until close: readers hold a raw
-	// pointer across the lease, so unmapping on generation change would fault.
-	retired []*tableMapping
-}
-
-func newBucketTable(dir string, index uint8, state *stateFile) *bucketTable {
-	return &bucketTable{dir: dir, path: filepath.Join(dir, "m"), index: index, state: state}
-}
-
-func (t *bucketTable) current() *tableMapping { return t.mapping.Load() }
-
-func (t *bucketTable) close() error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	var failure error
-	if m := t.mapping.Swap(nil); m != nil {
-		failure = errors.Join(failure, m.close())
-	}
-	for _, m := range t.retired {
-		failure = errors.Join(failure, m.close())
-	}
-	t.retired = nil
-	return failure
-}
-
-func (m *tableMapping) close() error {
-	var failure error
-	if m.data != nil {
-		failure = unix.Munmap(m.data)
-		m.data = nil
-	}
-	if m.file != nil {
-		failure = errors.Join(failure, m.file.Close())
-		m.file = nil
-	}
-	return failure
-}
-
-// refresh re-attaches when another process rewrote the table. The common path is
-// one atomic load; the mutex is only taken after a generation change.
-func (t *bucketTable) refresh() error {
-	m := t.mapping.Load()
-	if m == nil || m.generation == t.state.generation(t.index) {
-		return nil
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if current := t.mapping.Load(); current != nil && current.generation != t.state.generation(t.index) {
-		t.mapping.Store(nil)
-		t.retired = append(t.retired, current)
-	}
-	return t.attachLocked()
-}
-
-// attach maps the table under a bucket or exclusive namespace lease.
-func (t *bucketTable) attach() error {
-	if t.mapping.Load() != nil {
-		return t.refresh()
-	}
-	// After a confirmed ENOENT, a table usable by a writer must have been
-	// published by rewrite (generation) or opened by attachLocked (created).
-	if t.absent.Load() && !t.state.created(t.index) && t.state.generation(t.index) == 0 {
-		return nil
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.attachLocked()
-}
-
-func (t *bucketTable) attachLocked() error {
-	if t.mapping.Load() != nil {
-		return nil
-	}
-	mapping, err := t.open()
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			t.absent.Store(true)
-			return nil
-		}
-		return err
-	}
-	// The file is authoritative: a lost created bit must not hide a table that
-	// still holds every owner and xattr of this bucket.
-	t.state.markCreated(t.index)
-	mapping.generation = t.state.generation(t.index)
-	t.mapping.Store(mapping)
-	return nil
-}
-
-func (t *bucketTable) open() (*tableMapping, error) {
-	file, err := os.OpenFile(t.path, os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	info, err := file.Stat()
-	if err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	size := info.Size()
-	if size < metaPageSize || size > metaMaxFile {
-		_ = file.Close()
-		return nil, unix.EIO
-	}
-	data, err := unix.Mmap(int(file.Fd()), 0, int(size), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
-	if err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	mapping := &tableMapping{file: file, data: data}
-	if err := mapping.validate(); err != nil {
-		_ = mapping.close()
-		return nil, err
-	}
-	return mapping, nil
-}
 
 func (m *tableMapping) validate() error {
 	if len(m.data) < metaPageSize {
@@ -493,9 +350,6 @@ func (t *bucketTable) put(id fileID, slot metaSlot, blob []byte, remove bool) er
 		return err
 	}
 	m := t.current()
-	if m == nil {
-		return unix.EIO
-	}
 	index, exists := m.probe(id)
 	if !exists {
 		if _, state := m.readSlot(index); state == slotLive {
@@ -542,10 +396,8 @@ func (t *bucketTable) appendBlob(blob []byte) (uint32, error) {
 // ensure creates or grows the table so that one more live slot and the given
 // blob fit. The caller holds the bucket lease exclusively.
 func (t *bucketTable) ensure(blobLen int) error {
-	if t.mapping.Load() == nil {
-		if err := t.attach(); err != nil {
-			return err
-		}
+	if err := t.attach(); err != nil {
+		return err
 	}
 	m := t.current()
 	if m == nil {
@@ -582,111 +434,4 @@ func tableSize(capacity, arena uint64) int64 {
 		size = metaMaxFile
 	}
 	return int64((size + metaPageSize - 1) &^ (metaPageSize - 1))
-}
-
-// rewrite writes a compacted table next to the current one and renames it into
-// place. Tombstones and arena waste are dropped, so this is also compaction.
-func (t *bucketTable) rewrite(capacity uint64, size int64) error {
-	if err := faultAt("rewrite"); err != nil {
-		return err
-	}
-	type entry struct {
-		slot metaSlot
-		blob []byte
-	}
-	var entries []entry
-	var records []decisionRecord
-	if m := t.current(); m != nil {
-		for index := uint64(0); index < m.capacity; index++ {
-			slot, state := m.readSlot(index)
-			if state != slotLive {
-				continue
-			}
-			entries = append(entries, entry{slot: slot, blob: m.blob(slot.blobOff, slot.blobLen)})
-		}
-		records = m.records()
-	}
-	if uint64(len(entries)) > capacity*3/4 {
-		return unix.ENOSPC
-	}
-	temp := t.path + ".new"
-	_ = os.Remove(temp)
-	file, err := os.OpenFile(temp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	failure := func(cause error) error {
-		_ = file.Close()
-		_ = os.Remove(temp)
-		return cause
-	}
-	if err := file.Truncate(size); err != nil {
-		return failure(err)
-	}
-	data, err := unix.Mmap(int(file.Fd()), 0, int(size), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
-	if err != nil {
-		return failure(err)
-	}
-	next := &tableMapping{file: file, data: data, capacity: capacity}
-	binary.LittleEndian.PutUint32(data[metaOffMagic:], metaMagic)
-	binary.LittleEndian.PutUint32(data[metaOffVersion:], metaVersion)
-	binary.LittleEndian.PutUint32(data[metaOffCapacity:], uint32(capacity))
-	arena := uint64(metaPageSize) + capacity*metaSlotSize
-	next.setArena(arena)
-	next.setWaste(0)
-	for _, item := range entries {
-		index, exists := next.probe(fileID{dev: item.slot.dev, ino: item.slot.ino})
-		if exists {
-			_ = next.close()
-			return failure(unix.EIO)
-		}
-		slot := item.slot
-		if len(item.blob) != 0 {
-			if arena+uint64(len(item.blob)) > uint64(len(data)) {
-				_ = next.close()
-				return failure(unix.ENOSPC)
-			}
-			slot.blobOff = uint32(arena)
-			slot.blobLen = uint32(len(item.blob))
-			copy(data[arena:], item.blob)
-			arena += uint64(len(item.blob))
-		} else {
-			slot.blobOff, slot.blobLen = 0, 0
-		}
-		next.storeSlot(index, slot)
-		next.setUsed(next.used() + 1)
-	}
-	for _, record := range records {
-		if _, err := next.writeRecordSlot(record, &arena); err != nil {
-			_ = next.close()
-			return failure(err)
-		}
-	}
-	next.setArena(arena)
-	if err := unix.Fsync(int(file.Fd())); err != nil {
-		_ = next.close()
-		return failure(err)
-	}
-	if err := os.Rename(temp, t.path); err != nil {
-		_ = next.close()
-		return failure(err)
-	}
-	t.state.bumpGeneration(t.index)
-	next.generation = t.state.generation(t.index)
-	t.mu.Lock()
-	old := t.mapping.Swap(next)
-	if old != nil {
-		t.retired = append(t.retired, old)
-	}
-	t.mu.Unlock()
-	return syncDir(t.dir)
-}
-
-func syncDir(path string) error {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = unix.Close(fd) }()
-	return unix.Fsync(fd)
 }

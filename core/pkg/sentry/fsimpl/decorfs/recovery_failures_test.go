@@ -145,6 +145,38 @@ func TestGrowthFailureKeepsPublishedValues(t *testing.T) {
 	}
 }
 
+func TestInterruptedTablePublicationReopensCommittedPath(t *testing.T) {
+	table, state := newTestTable(t, 7)
+	id := testID(1)
+	if err := table.put(id, metaSlot{flags: metaFlagUID, uid: 1}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	previous := tableFault
+	t.Cleanup(func() { tableFault = previous })
+	tableFault = func(point string) error {
+		if point != "rewrite" {
+			return nil
+		}
+		// Let the kernel commit rename, then skip the publisher's remaining steps.
+		if err := os.Rename(table.path+".new", table.path); err != nil {
+			return err
+		}
+		return unix.EINTR
+	}
+	m := table.current()
+	if err := table.rewrite(m.capacity, int64(len(m.data))); err != unix.EINTR {
+		t.Fatalf("interrupted rewrite: %v", err)
+	}
+	peer := newBucketTable(table.dir, table.index, state)
+	t.Cleanup(func() { _ = peer.close() })
+	if err := peer.put(id, metaSlot{flags: metaFlagUID, uid: 2}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := table.slot(id); err != nil || !found || got.uid != 2 {
+		t.Fatalf("peer update after interrupted publication: uid=%d found=%t err=%v", got.uid, found, err)
+	}
+}
+
 // A decision that cannot be retired stays pending, and the next access to the
 // bucket finishes it instead of leaving it forever.
 func TestUnretiredDecisionIsDrainedOnNextAccess(t *testing.T) {

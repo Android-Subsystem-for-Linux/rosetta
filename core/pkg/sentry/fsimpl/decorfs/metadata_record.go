@@ -207,9 +207,6 @@ func (t *bucketTable) allocRecord(record decisionRecord) (int, error) {
 		return -1, err
 	}
 	m := t.current()
-	if m == nil {
-		return -1, unix.EIO
-	}
 	offset := m.arena()
 	slot, err := m.writeRecordSlot(record, &offset)
 	if err != nil {
@@ -234,6 +231,9 @@ func (t *bucketTable) record(index int) (decisionRecord, bool) {
 // previous record made valid again.
 func (t *bucketTable) clearRecordByID(id uint64) error {
 	if err := faultAt("record-clear"); err != nil {
+		return err
+	}
+	if err := t.attach(); err != nil {
 		return err
 	}
 	m := t.current()

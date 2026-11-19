@@ -3,6 +3,7 @@
 package decorfs
 
 import (
+	"bytes"
 	"encoding/binary"
 	"os"
 	"path/filepath"
@@ -85,13 +86,21 @@ func TestTableRemoveTombstone(t *testing.T) {
 
 func TestTableGrowKeepsValues(t *testing.T) {
 	table, state := newTestTable(t, 7)
+	peer := newBucketTable(table.dir, table.index, state)
+	t.Cleanup(func() { _ = peer.close() })
 	generation := state.generation(7)
-	for value := uint64(1); value <= 200; value++ {
+	put := func(writer *bucketTable, value uint64) {
+		t.Helper()
 		id := testID(value)
-		if err := table.put(id, metaSlot{uid: uint32(value), gid: uint32(value * 2), flags: metaFlagUID | metaFlagGID}, nil, false); err != nil {
+		if err := writer.put(id, metaSlot{uid: uint32(value), gid: uint32(value * 2), flags: metaFlagUID | metaFlagGID}, nil, false); err != nil {
 			t.Fatalf("put %d: %v", value, err)
 		}
 	}
+	put(peer, 1)
+	for value := uint64(2); value < 200; value++ {
+		put(table, value)
+	}
+	put(peer, 200)
 	mapping := table.current()
 	if mapping.capacity < 128 {
 		t.Fatalf("capacity=%d, want growth past 64", mapping.capacity)
@@ -107,6 +116,13 @@ func TestTableGrowKeepsValues(t *testing.T) {
 		if slot.uid != uint32(value) || slot.gid != uint32(value*2) {
 			t.Fatalf("slot %d changed: %+v", value, slot)
 		}
+	}
+	maps, err := os.ReadFile("/proc/self/maps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(maps, []byte(table.path+" (deleted)")) {
+		t.Fatal("replaced tables remain mapped after both instances accessed the current table")
 	}
 }
 
