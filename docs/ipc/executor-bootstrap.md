@@ -45,7 +45,7 @@ flowchart TB
 | 边界 | 输入 / 返回 |
 |---|---|
 | Go → Kotlin `SpawnAddressSpace` | `ExecutorBootstrap` PB bytes，memory/control/kill FD；返回原 AddressSpaceProxy |
-| Binder `spawnAddressSpace / attach` | [ParcelProtobuf](binder.md#消息传输) 包装引导配置和就绪消息。FD 用 ParcelFileDescriptor |
+| Binder `spawnAddressSpace / attach` | [ParcelProtobufMessage](binder.md#消息传输) 包装引导配置和就绪消息。FD 用 ParcelFileDescriptor |
 | Kotlin → Rust `Executor` | `ExecutorBootstrap` PB bytes，按 memory/control/kill 顺序交付的 FD 列表、trusted UID 与 Context.dataDir 字符串 |
 | Rust → Kotlin `ready` | `ExecutorReady` PB bytes，Kotlin 解析为原 PB 类型 |
 | Kotlin → Go `AddressSpaceProxy.Ready` | 同一 `ExecutorReady` PB bytes |

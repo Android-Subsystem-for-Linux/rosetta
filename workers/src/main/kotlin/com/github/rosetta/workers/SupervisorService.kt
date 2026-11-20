@@ -13,7 +13,7 @@ import androidx.lifecycle.lifecycleScope
 import com.github.rosetta.proto.hosted.Features
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ContainerParams
-import com.github.rosetta.workers.parcel.ParcelProtobuf
+import com.github.rosetta.workers.parcel.ParcelProtobufMessage
 import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerInfo
 import kotlin.time.Duration.Companion.seconds
@@ -115,7 +115,7 @@ class SupervisorService : ComponentService() {
             mutableListOf("systrap")
         }
 
-        override fun features(): ParcelProtobuf<Features> = fromBinder { FEATURES }
+        override fun features(): ParcelProtobufMessage<Features> = fromBinder { FEATURES }
 
         override fun listWorkers(): MutableList<WorkerInfo> = fromBinder {
             requireCoordinator().listWorkers().toMutableList()
@@ -162,7 +162,7 @@ class SupervisorService : ComponentService() {
         private const val ID = 0x7201
         private const val CHANNEL = "rosetta.session"
         private const val GROUP = "rosetta.session.group"
-        private val FEATURES = ParcelProtobuf(
+        private val FEATURES = ParcelProtobufMessage(
             Features.newBuilder()
                 .setOciVersionMin("1.0.0")
                 .setOciVersionMax("1.0.2")

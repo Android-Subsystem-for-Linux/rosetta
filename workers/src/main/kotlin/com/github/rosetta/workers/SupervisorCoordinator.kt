@@ -13,7 +13,7 @@ import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ContainerParams
 import com.github.rosetta.workers.parcel.ExecutorBinding
 import com.github.rosetta.workers.parcel.ExecutorUsage
-import com.github.rosetta.workers.parcel.ParcelProtobuf
+import com.github.rosetta.workers.parcel.ParcelProtobufMessage
 import com.github.rosetta.workers.parcel.ProcessState
 import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerInfo
@@ -265,7 +265,7 @@ class SupervisorCoordinator(
         }
 
         suspend fun spawnExecutor(
-            resources: ParcelProtobuf<ExecutorBootstrap>,
+            resources: ParcelProtobufMessage<ExecutorBootstrap>,
             memory: ParcelFileDescriptor,
             control: ParcelFileDescriptor,
             kill: ParcelFileDescriptor,
@@ -300,7 +300,7 @@ class SupervisorCoordinator(
                 val binding = ExecutorBinding(
                     workers.reference(launch.id),
                     endpoint,
-                    ParcelProtobuf(ready.toBuilder().setCapacity(capacity).build()),
+                    ParcelProtobufMessage(ready.toBuilder().setCapacity(capacity).build()),
                 )
                 attached = true
                 return binding
@@ -466,13 +466,13 @@ class SupervisorCoordinator(
             val record = row()
             ContainerInfo(record.id, record.status, record.exitCode, owner)
         }
-        override fun processes(): ParcelProtobuf<ProcessList> = fromBinder {
+        override fun processes(): ParcelProtobufMessage<ProcessList> = fromBinder {
             workers.call(liveOwner(), sentryFactory) { it.processes() }
         }
-        override fun memoryUsage(full: Boolean): ParcelProtobuf<MemoryUsage> = fromBinder {
+        override fun memoryUsage(full: Boolean): ParcelProtobufMessage<MemoryUsage> = fromBinder {
             workers.call(liveOwner(), sentryFactory) { it.memoryUsage(full) }
         }
-        override fun stats(): ParcelProtobuf<ContainerStats> = fromBinder {
+        override fun stats(): ParcelProtobufMessage<ContainerStats> = fromBinder {
             workers.call(liveOwner(), sentryFactory) { it.stats() }
         }
         override fun readCgroupControl(

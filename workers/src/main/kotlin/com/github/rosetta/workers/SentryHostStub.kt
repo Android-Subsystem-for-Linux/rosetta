@@ -4,7 +4,7 @@ import android.os.ParcelFileDescriptor
 import com.github.rosetta.proto.hosted.ExecutorBootstrap
 import com.github.rosetta.workers.parcel.AssetFileResult
 import com.github.rosetta.workers.parcel.ExecutorBinding
-import com.github.rosetta.workers.parcel.ParcelProtobuf
+import com.github.rosetta.workers.parcel.ParcelProtobufMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 
@@ -27,7 +27,7 @@ class SentryHostStub(
     }
 
     override fun spawnAddressSpace(
-        resources: ParcelProtobuf<ExecutorBootstrap>,
+        resources: ParcelProtobufMessage<ExecutorBootstrap>,
         memoryFile: ParcelFileDescriptor,
         control: ParcelFileDescriptor,
         kill: ParcelFileDescriptor,

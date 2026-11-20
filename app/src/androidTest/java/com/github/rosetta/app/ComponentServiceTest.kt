@@ -18,7 +18,7 @@ import com.github.rosetta.workers.SentryChildBindings
 import com.github.rosetta.workers.SupervisorDatabase
 import com.github.rosetta.workers.WorkerManager
 import com.github.rosetta.workers.parcel.ExecutorBinding
-import com.github.rosetta.workers.parcel.ParcelProtobuf
+import com.github.rosetta.workers.parcel.ParcelProtobufMessage
 import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerLaunch
 import java.io.File
@@ -69,7 +69,7 @@ class ComponentServiceTest {
             val value = ExecutorBinding(
                 reference,
                 factory.asInterface(connected.roleEndpoint),
-                ParcelProtobuf(ExecutorReady.getDefaultInstance()),
+                ParcelProtobufMessage(ExecutorReady.getDefaultInstance()),
             )
             children.retainExecutor(value)
             val entered = CompletableDeferred<Unit>()

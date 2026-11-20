@@ -15,7 +15,7 @@ import com.github.rosetta.proto.hosted.MemoryUsage
 import com.github.rosetta.proto.hosted.ProcessList
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ExecutorUsage
-import com.github.rosetta.workers.parcel.ParcelProtobuf
+import com.github.rosetta.workers.parcel.ParcelProtobufMessage
 import com.github.rosetta.workers.parcel.RoleKey
 import com.github.rosetta.workers.parcel.SentryChildren
 import com.github.rosetta.workers.parcel.SentryState
@@ -173,14 +173,14 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun state(): SentryState = fromBinder {
             native?.let(::stateOf) ?: SentryState(ContainerInfo.STATE_CREATING, 0, 0)
         }
-        override fun processes(): ParcelProtobuf<ProcessList> = fromBinder {
-            ParcelProtobuf(ProcessList.parseFrom(requireNative().processes()))
+        override fun processes(): ParcelProtobufMessage<ProcessList> = fromBinder {
+            ParcelProtobufMessage(ProcessList.parseFrom(requireNative().processes()))
         }
-        override fun memoryUsage(full: Boolean): ParcelProtobuf<MemoryUsage> = fromBinder {
-            ParcelProtobuf(MemoryUsage.parseFrom(requireNative().memoryUsage(full)))
+        override fun memoryUsage(full: Boolean): ParcelProtobufMessage<MemoryUsage> = fromBinder {
+            ParcelProtobufMessage(MemoryUsage.parseFrom(requireNative().memoryUsage(full)))
         }
-        override fun stats(): ParcelProtobuf<ContainerStats> = fromBinder {
-            ParcelProtobuf(ContainerStats.parseFrom(requireNative().stats()))
+        override fun stats(): ParcelProtobufMessage<ContainerStats> = fromBinder {
+            ParcelProtobufMessage(ContainerStats.parseFrom(requireNative().stats()))
         }
         override fun readCgroupControl(
             controller: String,

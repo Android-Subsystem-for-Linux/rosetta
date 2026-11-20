@@ -6,7 +6,7 @@ import android.os.Parcelable
 import com.github.rosetta.proto.hosted.ExecutorBootstrap
 import com.github.rosetta.proto.hosted.ExecutorReady
 import com.github.rosetta.shim.Executor
-import com.github.rosetta.workers.parcel.ParcelProtobuf
+import com.github.rosetta.workers.parcel.ParcelProtobufMessage
 import com.github.rosetta.workers.parcel.RoleKey
 import com.github.rosetta.workers.parcel.WorkerId
 import com.google.auto.service.AutoService
@@ -51,11 +51,11 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
 
     override val endpoint: IExecutor = object : IExecutor.Stub() {
         override fun attach(
-            config: ParcelProtobuf<ExecutorBootstrap>,
+            config: ParcelProtobufMessage<ExecutorBootstrap>,
             memoryFile: ParcelFileDescriptor,
             control: ParcelFileDescriptor,
             kill: ParcelFileDescriptor,
-        ): ParcelProtobuf<ExecutorReady> = memoryFile.use { memory ->
+        ): ParcelProtobufMessage<ExecutorReady> = memoryFile.use { memory ->
             control.use { socket ->
                 kill.use { termination ->
                     fromBinder {
@@ -80,7 +80,7 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
                             )
                             check(!closing.get()) { "Executor stopped during attach" }
                             ready.complete(native)
-                            ParcelProtobuf(ExecutorReady.parseFrom(native.ready()))
+                            ParcelProtobufMessage(ExecutorReady.parseFrom(native.ready()))
                         }.onFailure { error ->
                             ready.completeExceptionally(error)
                         }.getOrThrow()

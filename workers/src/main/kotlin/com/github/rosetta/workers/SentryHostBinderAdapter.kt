@@ -13,7 +13,7 @@ import com.github.rosetta.gobind.proxy.SentryHostProxy
 import com.github.rosetta.proto.hosted.AssetDirectory
 import com.github.rosetta.proto.hosted.ExecutorBootstrap
 import com.github.rosetta.workers.parcel.ExecutorBinding
-import com.github.rosetta.workers.parcel.ParcelProtobuf
+import com.github.rosetta.workers.parcel.ParcelProtobufMessage
 import java.io.FileNotFoundException
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -65,7 +65,7 @@ class SentryHostBinderAdapter(
         /* systrap 原 fd 归 Go 的数据面所有——必须 dup 而非 adopt:
          * adopt 会把 Kotlin PFD 与 Go shared.close 置成双主(fdsan 崩进程)。
          * transact 内核再 dup 进 supervisor;本侧的 dup 副本用完即关。 */
-        val native = ParcelProtobuf(ExecutorBootstrap.parseFrom(config))
+        val native = ParcelProtobufMessage(ExecutorBootstrap.parseFrom(config))
         val fds = mutableListOf<ParcelFileDescriptor>()
         val info = try {
             fds += ParcelFileDescriptor.fromFd(memoryFileFD.toInt())
