@@ -77,7 +77,7 @@ pub struct AddressSpace {
     /// 监视页上的写故障次数；映射移除时清零。
     faults: BTreeMap<u64, u32>,
     /// 首次映射执行映像时固定的配置；整 guest 窗口归还时清除。
-    execution: Option<crate::execution::ExecutionConfig>,
+    execution: Option<sabi::ExecutionConfig>,
 }
 
 const _: () = assert!(AddressSpace::PAGE_SIZE == 4096);

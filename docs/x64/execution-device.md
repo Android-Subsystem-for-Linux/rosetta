@@ -24,7 +24,7 @@ sequenceDiagram
 
 ## ioctl 与映像
 
-C 类型和常量由 [`shim/abi/execution.rs`](../../shim/abi/execution.rs) 生成，不手写第二份布局；Sentry 的设备实现使用同源生成的 Go 常量。
+C 类型和常量由 [`sabi/src/lib.rs`](../../sabi/src/lib.rs) 生成，不手写第二份布局；Sentry 的设备实现使用同源生成的 Go 常量。
 
 | 操作 | 结果 |
 |---|---|

@@ -19,9 +19,10 @@ fn main() {
     let mut paths = vec![
         root.join("Cargo.toml"),
         root.join("../Cargo.lock"),
+        root.join("../sabi/Cargo.toml"),
         root.join("build.rs"),
     ];
-    collect_sources(&root.join("abi"), &mut paths);
+    collect_sources(&root.join("../sabi/src"), &mut paths);
     collect_sources(&root.join("src"), &mut paths);
     paths.sort();
     let mut compiler = xxhash_rust::xxh3::Xxh3::new();

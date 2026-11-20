@@ -12,6 +12,7 @@ emission = []
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+sabi = { path = "../sabi" }
 yaxpeax-x86 = { version = "=2.2.0", default-features = false, features = ["std", "behavior"] }
 uniffi = "=0.32.2"
 thiserror = "2"

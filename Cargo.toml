@@ -1,7 +1,7 @@
 [workspace]
 members = [
+    "sabi",
     "shim",
-    "shim/abi",
     "shim/tools/uniffi-bindgen",
     "shim/tools/xta64-bindings",
     "xta64",

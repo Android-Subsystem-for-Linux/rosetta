@@ -4,14 +4,14 @@
 //! 直接调用缓存命中的 INT3 由 `shim_bridge` 调用 A64 函数，映像的返回点也经它恢复
 //! x64；返回段回 Rust 时由 [`Gate::bridge_return`] 完成。
 use crate::{
-    execution::{
-        ExecutionEvent, ExecutionExit, ExecutionFloatingPoint, ExecutionRegisters,
-        ExecutionSegments, ExecutionStateView,
-    },
     ir::ExitKind,
     runtime::{asm, native::JumpTables},
     source::Isa,
     state::{ExecutionBridgeRecord, Frame},
+};
+use sabi::{
+    ExecutionEvent, ExecutionExit, ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments,
+    ExecutionStateView,
 };
 use std::io;
 use zerocopy::{FromBytes, FromZeros, IntoBytes};

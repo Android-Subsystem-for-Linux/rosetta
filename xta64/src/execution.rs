@@ -1,7 +1,7 @@
 //! `/dev/shim` 执行映像：进程首次调用 `Run` 时打开设备、按 Box64 已解析的浮点
 //! 设置取得映像并映射。映射在地址空间存续期间有效，fork 的子进程继承。
 
-use shim_abi::{
+use sabi::{
     EXECUTION_ENTER, EXECUTION_IMAGE_SIZE, EXECUTION_ISA_X64, ExecutionConfig, ExecutionEvent,
     ExecutionStateView, SHIM_PREPARE_EXECUTION,
 };

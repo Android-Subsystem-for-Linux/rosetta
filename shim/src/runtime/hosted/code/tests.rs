@@ -4,10 +4,8 @@ mod reads;
 mod segments;
 
 use super::*;
-use crate::{
-    execution::{EXECUTION_ISA_X64, ExecutionConfig},
-    target::{A64Features, X64AddressWidth},
-};
+use crate::target::{A64Features, X64AddressWidth};
+use sabi::{EXECUTION_ISA_X64, ExecutionConfig};
 
 fn source_thread() -> crate::runtime::ExecutionThread {
     let mut mask = unsafe { std::mem::zeroed() };
@@ -316,7 +314,10 @@ fn another_execution_config_retires_x64_artifacts_and_bypasses_the_persistent_ca
     code.cache.flush();
     let cached = code.cache.len();
     let recompiled = code.publish(x64()).unwrap();
-    assert_eq!(recompiled.artifact().target(), precise.target(target));
+    let expected = target
+        .with_x64_fast_nan(false)
+        .with_x64_fast_round(X64FastRound::Precise);
+    assert_eq!(recompiled.artifact().target(), expected);
     code.cache.flush();
     assert_eq!(code.cache.len(), cached);
 }

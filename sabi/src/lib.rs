@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 // `/dev/shim` 的唯一 UAPI。C 头文件与 Go 常量由 shim/tools/xta64-bindings 生成，
 // 调用方、Sentry 与 shim 同一构建发布，不保留旧布局。
 //
@@ -25,6 +27,17 @@ pub struct ExecutionRegisters {
     pub flags: u64,
     pub pc: u64,
     pub vectors: [[u8; 16]; 32],
+}
+
+impl Default for ExecutionRegisters {
+    fn default() -> Self {
+        Self {
+            gpr: [0; 16],
+            flags: 2,
+            pc: 0,
+            vectors: [[0; 16]; 32],
+        }
+    }
 }
 
 /// x64 的线程局部存储段基址，不包含 A64 运行时的 TPIDR。
@@ -67,6 +80,19 @@ pub struct ExecutionFloatingPoint {
     pub ip: u64,
     pub dp: u64,
     pub values: [[u8; 16]; 8],
+}
+
+impl Default for ExecutionFloatingPoint {
+    fn default() -> Self {
+        Self {
+            status: 0x037f | (0xffff << 32),
+            selectors: 0,
+            mxcsr: 0x1f80,
+            ip: 0,
+            dp: 0,
+            values: [[0; 16]; 8],
+        }
+    }
 }
 
 /// 三段状态各自的 guest 地址，调用期间必须可读写。分开给出，调用方可以直接
@@ -173,6 +199,19 @@ pub struct ExecutionConfig {
     pub bridge_cache: u64,
 }
 
+impl ExecutionConfig {
+    pub fn validate(self) -> Result<(), String> {
+        if self.isa != EXECUTION_ISA_X64
+            || self.nan_mode >= EXECUTION_NAN_MODES
+            || self.round_mode >= EXECUTION_ROUND_MODES
+            || !self.bridge_cache.is_multiple_of(8)
+        {
+            return Err(format!("invalid execution config: {self:?}"));
+        }
+        Ok(())
+    }
+}
+
 pub const EXECUTION_ISA_X64: u32 = 1;
 pub const EXECUTION_NAN_MODES: u16 = 2;
 pub const EXECUTION_ROUND_MODES: u16 = 3;
@@ -188,3 +227,10 @@ pub const SHIM_PREPARE_EXECUTION: u32 = (1 << 30) | (16 << 16) | (0x53 << 8);
 
 /// 框架内部：Sentry 经 MappingControl.FilesUpdated 交付映像 FD 时的资源种类，guest 不可见。
 pub const EXECUTION_RESOURCE_IMAGE: u32 = 1;
+
+const _: () = assert!(core::mem::size_of::<ExecutionRegisters>() == 656);
+const _: () = assert!(core::mem::size_of::<ExecutionFloatingPoint>() == 160);
+const _: () = assert!(core::mem::size_of::<ExecutionConfig>() == 16);
+const _: () =
+    assert!(EXECUTION_CONFIG + core::mem::size_of::<ExecutionConfig>() <= EXECUTION_IMAGE_SIZE);
+const _: () = assert!(EXECUTION_BRIDGE_SLOTS.is_power_of_two());

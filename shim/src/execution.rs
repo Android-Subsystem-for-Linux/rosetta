@@ -1,9 +1,7 @@
-//! `/dev/shim` 执行接口的契约与 shim 内部的入口身份；不包含兼容运行时的私有对象。
+//! 执行映像在 shim 内的入口身份。
 #![forbid(unsafe_code)]
 
-include!(concat!(env!("CARGO_MANIFEST_DIR"), "/abi/execution.rs"));
-
-use crate::target::{Target, X64FastRound};
+use sabi::{EXECUTION_ENTER, EXECUTION_RETURN, ExecutionConfig};
 
 /// 执行映像内的入口，由映像偏移决定，不从指令字节推断。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,57 +39,3 @@ impl ExecutionBinding {
         self.image + EXECUTION_RETURN as u64
     }
 }
-
-impl ExecutionConfig {
-    pub fn validate(self) -> Result<(), String> {
-        if self.isa != EXECUTION_ISA_X64
-            || self.nan_mode >= EXECUTION_NAN_MODES
-            || self.round_mode >= EXECUTION_ROUND_MODES
-            || !self.bridge_cache.is_multiple_of(8)
-        {
-            return Err(format!("invalid execution config: {self:?}"));
-        }
-        Ok(())
-    }
-
-    /// x64 产物的编译条件：`base` 加上本配置的浮点规则。
-    pub fn target(self, base: Target) -> Target {
-        base.with_x64_fast_nan(self.nan_mode != 0)
-            .with_x64_fast_round(match self.round_mode {
-                0 => X64FastRound::Precise,
-                1 => X64FastRound::Native,
-                _ => X64FastRound::IntegerToFloat,
-            })
-    }
-}
-
-impl Default for ExecutionRegisters {
-    fn default() -> Self {
-        Self {
-            gpr: [0; 16],
-            flags: 2,
-            pc: 0,
-            vectors: [[0; 16]; 32],
-        }
-    }
-}
-
-impl Default for ExecutionFloatingPoint {
-    fn default() -> Self {
-        Self {
-            status: 0x037f | (0xffff << 32),
-            selectors: 0,
-            mxcsr: 0x1f80,
-            ip: 0,
-            dp: 0,
-            values: [[0; 16]; 8],
-        }
-    }
-}
-
-const _: () = assert!(core::mem::size_of::<ExecutionRegisters>() == 656);
-const _: () = assert!(core::mem::size_of::<ExecutionFloatingPoint>() == 160);
-const _: () = assert!(core::mem::size_of::<ExecutionConfig>() == 16);
-const _: () =
-    assert!(EXECUTION_CONFIG + core::mem::size_of::<ExecutionConfig>() <= EXECUTION_IMAGE_SIZE);
-const _: () = assert!(EXECUTION_BRIDGE_SLOTS.is_power_of_two());

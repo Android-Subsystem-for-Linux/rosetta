@@ -1,10 +1,10 @@
 //! 执行映像入口的原生切换：A64 以普通调用进入 x64，x64 SYSCALL 在同一原生调用内
 //! 回到调用方；相同字节的普通源码没有入口身份。
 use super::*;
-use crate::execution::{
-    EXECUTION_ENTER, EXECUTION_ISA_X64, EXECUTION_RETURN, ExecutionBinding, ExecutionConfig,
-    ExecutionExit, ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments,
-    ExecutionStateView,
+use crate::execution::ExecutionBinding;
+use sabi::{
+    EXECUTION_ENTER, EXECUTION_ISA_X64, EXECUTION_RETURN, ExecutionConfig, ExecutionExit,
+    ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments, ExecutionStateView,
 };
 use zerocopy::{FromBytes, IntoBytes};
 

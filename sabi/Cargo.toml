@@ -1,12 +1,9 @@
 [package]
-name = "shim-abi"
+name = "sabi"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
-
-[lib]
-path = "execution.rs"
 
 [dependencies]
 zerocopy = { version = "0.8", features = ["derive"] }

@@ -1,4 +1,4 @@
-//! `/dev/shim` 执行接口的跨语言绑定生成，契约只在 shim/abi/execution.rs 定义：
+//! `/dev/shim` 执行接口的跨语言绑定生成，契约只在 sabi/src/lib.rs 定义：
 //! - `header`：经 cbindgen 生成 C 头文件；
 //! - `go`：同一 ABI 的尺寸、偏移与常量，供 Sentry 的设备实现使用。
 //!

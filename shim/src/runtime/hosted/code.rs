@@ -2,12 +2,12 @@ mod coherence;
 
 use crate::{
     backend::Compiler,
-    execution::ExecutionConfig,
     frontend::{Block, MAX_SOURCE_BYTES},
     runtime::{Arena, Cache, Executable, JumpTables, memory::AddressSpace},
     source::{Isa, Source},
-    target::Target,
+    target::{Target, X64FastRound},
 };
+use sabi::ExecutionConfig;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -110,7 +110,14 @@ impl Code {
     /// 全部 x64 产物。归还地址空间时的整窗口清扫已撤下它们的原生准入，跳转表里没有
     /// 按旧配置编译的入口。
     pub(super) fn select_x64(&mut self, config: ExecutionConfig) -> io::Result<()> {
-        let target = config.target(self.target);
+        let target = self
+            .target
+            .with_x64_fast_nan(config.nan_mode != 0)
+            .with_x64_fast_round(match config.round_mode {
+                0 => X64FastRound::Precise,
+                1 => X64FastRound::Native,
+                _ => X64FastRound::IntegerToFloat,
+            });
         if target == self.x64_target && config.bridge_cache == self.bridge_cache {
             return Ok(());
         }

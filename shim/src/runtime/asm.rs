@@ -1,12 +1,12 @@
 //! 宿主 ABI 与固定寄存器契约；偏移从 Rust 布局生成。
 use crate::{
-    execution::{
-        EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionFloatingPoint,
-        ExecutionRegisters, ExecutionSegments, ExecutionStateView,
-    },
     ir::ExitKind,
     source::Isa,
     state::{ExecutionBridgeRecord, ExecutionCall, Frame, JumpLayout, NativeControl},
+};
+use sabi::{
+    EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionFloatingPoint,
+    ExecutionRegisters, ExecutionSegments, ExecutionStateView,
 };
 
 pub(super) const INTERRUPTED: u64 = u64::MAX;

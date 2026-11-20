@@ -18,8 +18,7 @@ path = "tests/device/floating_test.rs"
 loader = []
 
 [dependencies]
-# `/dev/shim` 执行接口的唯一契约源；shim 直接 include 同一文件。
-shim-abi = { path = "../shim/abi" }
+sabi = { path = "../sabi" }
 libc = "0.2"
 
 [build-dependencies]

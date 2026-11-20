@@ -20,9 +20,7 @@ impl FileResource {
         }
         let execution = match kind {
             0 => None,
-            crate::execution::EXECUTION_RESOURCE_IMAGE => {
-                Some(super::ExecutionImage::import(&file)?)
-            }
+            sabi::EXECUTION_RESOURCE_IMAGE => Some(super::ExecutionImage::import(&file)?),
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,

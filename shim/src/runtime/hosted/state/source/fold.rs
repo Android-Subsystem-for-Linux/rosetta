@@ -4,10 +4,10 @@
 //! 在写故障时先撤下产物再完成，与它们在这次读取之后才写入的次序一致。
 use super::*;
 use crate::{
-    execution::{EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge},
     ir::{ExitKind, Operand, Operation},
     source::{Bridge, Reads},
 };
+use sabi::{EXECUTION_BRIDGE_PROBES, EXECUTION_BRIDGE_SLOTS, ExecutionBridge};
 use zerocopy::FromBytes;
 
 impl State {

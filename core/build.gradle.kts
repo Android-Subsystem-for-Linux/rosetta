@@ -86,9 +86,9 @@ val generateGoProto = tasks.register<Exec>("generateGoProto") {
 
 val generateExecutionConstants = tasks.register<Exec>("generateExecutionConstants") {
     group = "build"
-    description = "Generate the /dev/shim Go constants from shim/abi/execution.rs."
+    description = "Generate the /dev/shim Go constants from sabi/src/lib.rs."
     val output = file("pkg/sentry/extensions/shim/abi_generated.go")
-    inputs.file(repository.file("shim/abi/execution.rs"))
+    inputs.file(repository.file("sabi/src/lib.rs"))
     inputs.dir(repository.dir("shim/tools/xta64-bindings/src"))
     outputs.file(output)
     environment("PATH", rootProject.extra["toolPath"] as String)
@@ -180,7 +180,7 @@ val buildXta64Payload = tasks.register<Xta64Payload>("buildXta64Payload") {
     loaderSources.from(
         repository.dir("third_party/box64").asFileTree.matching { exclude(".git") },
         repository.dir("xta64").asFileTree.matching { exclude("build/**") },
-        repository.dir("shim/abi").asFileTree,
+        repository.dir("sabi").asFileTree,
         repository.files("Cargo.toml", "Cargo.lock", ".cargo/config.toml", "rust-toolchain.toml"),
     )
     cargoCommand.set(cargoBin)

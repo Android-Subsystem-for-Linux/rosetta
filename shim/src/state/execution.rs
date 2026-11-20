@@ -1,11 +1,7 @@
 //! 执行映像入口的调用现场与公开状态的双向转换；调用方现场只保存一次。
 use super::{CallResume, Frame};
-use crate::{
-    execution::{
-        ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments, ExecutionStateView,
-    },
-    source::Isa,
-};
+use crate::source::Isa;
+use sabi::{ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments, ExecutionStateView};
 
 /// 一次 enter 调用：公开状态视图，以及按 AAPCS64 返回调用方时要恢复的现场。
 #[repr(C)]

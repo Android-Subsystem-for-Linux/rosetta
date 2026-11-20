@@ -1,11 +1,9 @@
 //! 公开直接调用缓存：x64 INT3 命中时按 AAPCS64 调用 A64 函数，映像返回点恢复 x64，
 //! 并直接完成续点（bridge 的 RET）回到 RESUME。
 use super::*;
-use crate::{
-    execution::{EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionBridgeCache},
-    runtime::gate::{AccessFault, Gate},
-};
+use crate::runtime::gate::{AccessFault, Gate};
 use dynasmrt::{DynasmApi, VecAssembler, aarch64::Aarch64Relocation, dynasm};
+use sabi::{EXECUTION_BRIDGE_SLOTS, ExecutionBridge, ExecutionBridgeCache};
 
 struct Bridge;
 

@@ -1,7 +1,6 @@
 use super::source::Entry;
 use super::*;
 use crate::{
-    execution::{ExecutionEvent, ExecutionExit},
     ir::ExitKind,
     runtime::{
         ExecutionThread, Fault, Stop,
@@ -10,6 +9,7 @@ use crate::{
     source::Isa,
     state::Frame,
 };
+use sabi::{ExecutionEvent, ExecutionExit};
 
 impl State {
     pub(in super::super) fn run(

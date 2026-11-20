@@ -1,8 +1,9 @@
+use sabi::{
+    EXECUTION_ENTER, EXECUTION_ISA_X64, EXECUTION_RETURN, ExecutionConfig, ExecutionFloatingPoint,
+    ExecutionRegisters, ExecutionSegments, ExecutionStateView,
+};
 use shim::{
-    execution::{
-        EXECUTION_ENTER, EXECUTION_ISA_X64, EXECUTION_RETURN, ExecutionBinding, ExecutionConfig,
-        ExecutionFloatingPoint, ExecutionRegisters, ExecutionSegments, ExecutionStateView,
-    },
+    execution::ExecutionBinding,
     frontend::{Block, DecodeError},
     ir::{ExitKind, Operation, Value},
     source::{Isa, Source},

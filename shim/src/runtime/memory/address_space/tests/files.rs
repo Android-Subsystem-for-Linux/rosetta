@@ -1,8 +1,8 @@
 use super::*;
 
 /// Sentry 建立的执行映像：一页文件，配置在 EXECUTION_CONFIG 处。
-fn execution_image(config: crate::execution::ExecutionConfig) -> OwnedFd {
-    use crate::execution::{EXECUTION_CONFIG, EXECUTION_IMAGE_SIZE};
+fn execution_image(config: sabi::ExecutionConfig) -> OwnedFd {
+    use sabi::{EXECUTION_CONFIG, EXECUTION_IMAGE_SIZE};
     use zerocopy::IntoBytes;
     let file =
         rustix::fs::memfd_create(c"shim-execution", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
@@ -13,7 +13,8 @@ fn execution_image(config: crate::execution::ExecutionConfig) -> OwnedFd {
 
 #[test]
 fn execution_images_bind_one_config_until_the_window_is_returned() {
-    use crate::{execution::*, source::Isa};
+    use crate::{execution::ExecutionEntry, source::Isa};
+    use sabi::{EXECUTION_ISA_X64, EXECUTION_RESOURCE_IMAGE, EXECUTION_RETURN, ExecutionConfig};
     let first = ExecutionConfig {
         isa: EXECUTION_ISA_X64,
         nan_mode: 1,
