@@ -68,6 +68,8 @@ internal class RunscCommand(
 
         RunscEdgeProto.Start.CommandCase.EVENTS -> events(start.events)
 
+        RunscEdgeProto.Start.CommandCase.READ_FILE -> readFile(start.readFile)
+
         RunscEdgeProto.Start.CommandCase.COMMAND_NOT_SET, null -> error("runsc: 缺少命令")
 
         else -> {
@@ -271,6 +273,13 @@ internal class RunscCommand(
         session.output.send(
             RunscEdgeProto.UpFrame.newBuilder().setStdout(ByteString.copyFromUtf8(text)).build(),
         )
+    }
+
+    private suspend fun readFile(request: RunscEdgeProto.ReadFile): Int {
+        session.stopInput()
+        val target = container(request.containerId)
+        session.relayOutput(target.readFile(request.path, request.offset, request.size))
+        return 0
     }
 
     private suspend fun waitForContainer(id: String): Int {

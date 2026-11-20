@@ -85,6 +85,7 @@ func (r *Runtime) Checkpoint(w io.Writer, commit func() error, metadata map[stri
 	header[metadataContainer] = r.ID
 	header[metadataMounts] = mounts
 
+	r.fileReads.stop()
 	k := r.Kernel
 	ctx := k.SupervisorContext()
 	k.Pause()

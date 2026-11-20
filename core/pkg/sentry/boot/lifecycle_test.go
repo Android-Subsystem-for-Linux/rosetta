@@ -3,6 +3,7 @@
 package boot
 
 import (
+	"context"
 	"testing"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
@@ -24,6 +25,9 @@ func TestClosedRuntimeRejectsControlOperations(t *testing.T) {
 		"processes": func() error {
 			_, err := runtime.Processes()
 			return err
+		},
+		"read_file": func() error {
+			return runtime.ReadFile(context.Background(), "/file", 0, 0, nil)
 		},
 		"memory_usage": func() error {
 			_, err := runtime.MemoryUsage(true)

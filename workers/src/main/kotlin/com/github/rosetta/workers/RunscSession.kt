@@ -1,8 +1,10 @@
 package com.github.rosetta.workers
 
 import android.util.Log
+import com.github.rosetta.workers.parcel.SharedByteStream
 import com.github.rosetta.workers.runsc.RunscEdgeGrpcKt
 import com.github.rosetta.workers.runsc.RunscEdgeProto
+import com.google.protobuf.ByteString
 import io.grpc.CallOptions
 import io.grpc.Channel as GrpcChannel
 import io.grpc.ClientCall
@@ -15,6 +17,9 @@ import io.grpc.Metadata
 import io.grpc.MethodDescriptor
 import io.grpc.Status
 import io.grpc.okhttp.OkHttpChannelBuilder
+import java.nio.Buffer
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 import kotlinx.coroutines.CancellationException
@@ -29,6 +34,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
@@ -192,6 +198,30 @@ internal class RunscSession(
         stdio?.closeInput()
     }
 
+    suspend fun relayOutput(channel: FileChannel, stderr: Boolean) =
+        relayOutput(stderr) { runInterruptible { channel.read(it) } }
+
+    suspend fun relayOutput(stream: SharedByteStream) {
+        stream.use { relayOutput(false) { destination -> it.read(destination) } }
+    }
+
+    private suspend fun relayOutput(stderr: Boolean, read: suspend (ByteBuffer) -> Int) {
+        val bytes = ByteBuffer.allocateDirect(OUTPUT_CHUNK_BYTES)
+        // Buffer's methods are available on API26 without covariant ByteBuffer overrides.
+        val state: Buffer = bytes
+        while (true) {
+            state.clear()
+            val count = read(bytes)
+            if (count < 0) return
+            if (count == 0) continue
+            state.flip()
+            val payload = ByteString.copyFrom(bytes)
+            val frame = RunscEdgeProto.UpFrame.newBuilder()
+            if (stderr) frame.stderr = payload else frame.stdout = payload
+            output.send(frame.build())
+        }
+    }
+
     private suspend fun receive(frame: RunscEdgeProto.DownFrame) {
         when (frame.kindCase) {
             RunscEdgeProto.DownFrame.KindCase.STDIN -> Unit
@@ -263,6 +293,7 @@ internal class RunscSession(
         )
         private const val INPUT_QUEUE_CAPACITY = 16
         private const val OUTPUT_QUEUE_CAPACITY = 64
+        private const val OUTPUT_CHUNK_BYTES = 16 * 1024
         private const val TAG = "RunscSession"
     }
 }

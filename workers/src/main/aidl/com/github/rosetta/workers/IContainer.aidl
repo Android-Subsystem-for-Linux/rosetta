@@ -10,6 +10,7 @@ import com.github.rosetta.workers.IContainerListener;
 import com.github.rosetta.workers.IExecSession;
 import com.github.rosetta.workers.parcel.ContainerInfo;
 import com.github.rosetta.workers.parcel.ParcelProtobufMessage;
+import com.github.rosetta.workers.parcel.SharedByteStream;
 
 interface IContainer {
     /* 启动容器 init;stdio 随调用(runsc run 的语义落点);转发 ISentry.start。
@@ -49,6 +50,9 @@ interface IContainer {
 
     /* 更新 guest init 所在 cgroup v2 子组的进程与线程总数上限。 */
     void updatePidsLimit(long limit);
+
+    /* 流归调用方持有，关闭流即可取消本次输出。 */
+    SharedByteStream readFile(String path, long offset, long size);
 
     /* 容器内起新进程;返回会话对象(exec 有自己的事件/信号生命周期)。 */
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);

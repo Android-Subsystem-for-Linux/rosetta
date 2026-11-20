@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -32,6 +33,7 @@ const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
   read-control <容器 ID> <控制器> <cgroup 路径> <文件名>
   write-control <容器 ID> <控制器> <cgroup 路径> <文件名> <值>
   update --pids-limit <上限> <容器 ID>
+  read [--offset <偏移>] [--size <字节数>] <容器 ID> <guest 绝对路径>
   features
   list
   help platforms
@@ -107,6 +109,8 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		return c.parseFeatures(args)
 	case "update":
 		return c.parseUpdate(args)
+	case "read":
+		return c.parseRead(args)
 	case "read-control", "write-control":
 		return c.parseCgroupControl(name, args)
 	case "start", "state", "delete", "pause", "resume", "wait", "list":
@@ -449,6 +453,24 @@ func (c *commandLine) parseControl(name string, args []string) (*runscpb.Start, 
 		start.Command = &runscpb.Start_Wait{Wait: ref}
 	}
 	return start, nil
+}
+
+func (c *commandLine) parseRead(args []string) (*runscpb.Start, error) {
+	flags := flag.NewFlagSet("runsc read", flag.ContinueOnError)
+	offset := flags.Int64("offset", 0, "从文件的此字节偏移开始")
+	size := flags.Int64("size", 0, "最多读取的字节数，0 表示读到 EOF")
+	args, err := c.parseFlags(flags, args, "runsc [全局选项] read [--offset <偏移>] [--size <字节数>] <容器 ID> <guest 绝对路径>")
+	if err != nil {
+		return nil, err
+	}
+	if len(args) != 2 || args[0] == "" || !path.IsAbs(args[1]) {
+		return nil, fmt.Errorf("runsc read: 需要容器 ID 和 guest 绝对路径，收到 %q", args)
+	}
+	if *offset < 0 || *size < 0 {
+		return nil, fmt.Errorf("runsc read: 偏移和长度须为非负整数，收到 %d、%d", *offset, *size)
+	}
+	request := &runscpb.ReadFile{ContainerId: args[0], Path: args[1], Offset: *offset, Size: *size}
+	return &runscpb.Start{Command: &runscpb.Start_ReadFile{ReadFile: request}}, nil
 }
 
 func (c *commandLine) parseSignal(value string) (int32, error) {

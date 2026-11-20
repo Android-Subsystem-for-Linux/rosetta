@@ -47,6 +47,10 @@ flowchart TB
 
 `ReadCgroupControl(controller, groupPath, name)` 返回字符串。`WriteCgroupControl(controller, groupPath, name, value)` 的附加参数也是字符串。`UpdatePidsLimit(limit)` 接受 `int64`。这三个方法经同步 gomobile 调用，Go 错误转换为异常。参数语义见 [cgroup 控制](../runtime/kernel-capabilities.md#cgroup-控制)。
 
+### Sentry 文件输出
+
+`ReadFile(path, offset, size)` 返回消费端的 `StreamDescriptors`。Kotlin 使用 `adoptFd` 取得两个 FD 的所有权并构造 [SharedByteStream](shared-byte-stream.md)。
+
 [Executor 引导消息](executor-bootstrap.md)由顶层 proto 同时生成 Go/JVM/Rust 类型。FFI 传 PB bytes，Binder 通过 [ParcelProtobufMessage](binder.md#消息传输)交付生成的消息对象。
 
 ## 批量方法

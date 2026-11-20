@@ -31,6 +31,7 @@ message Start {
     Events events = 19;
     FeaturesRequest features = 20;
     UpdatePidsLimit update_pids_limit = 21;
+    ReadFile read_file = 22;
   }
 }
 
@@ -124,6 +125,13 @@ message FeaturesRequest {}
 message UpdatePidsLimit {
   string container_id = 1;
   int64 limit = 2;
+}
+
+message ReadFile {
+  string container_id = 1;
+  string path = 2;
+  int64 offset = 3;
+  int64 size = 4;
 }
 
 message Exit {

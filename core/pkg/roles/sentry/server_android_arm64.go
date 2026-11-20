@@ -7,6 +7,7 @@ package sentry
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -50,8 +51,8 @@ type Sentry struct {
 	dataDir   string
 	status    hostedpb.ContainerStatus
 	exitCode  int32
-	done      chan struct{}
-	doneOnce  sync.Once
+	done      context.Context
+	finish    context.CancelFunc
 	stopping  bool
 	starting  bool
 }
@@ -128,10 +129,11 @@ func Boot(containerID, dataDir, specJSON string, process proxy.ProcessHost, apk 
 	}
 	// 向客体暴露宿主 HWCAP(白名单见 cpuid.AllowedHWCap1/2)。
 	cpuid.Initialize()
+	done, finish := context.WithCancel(context.Background())
 	return &Sentry{
 		containerID: containerID, dataDir: dataDir,
 		spec: spec, sources: srcs, host: host, resources: assets.New(apk),
-		status: hostedpb.ContainerStatus_CONTAINER_CREATED, done: make(chan struct{}),
+		status: hostedpb.ContainerStatus_CONTAINER_CREATED, done: done, finish: finish,
 	}, nil
 }
 
@@ -270,7 +272,7 @@ func (s *Sentry) launch(stdio [3]int, build func(*systrap.Systrap, *pgalloc.Memo
 		// 正常 init 退出也要等执行端停止和死亡哨兵回收,不能先杀
 		// sentry 进程让 executor 把正常结束误判为控制连接突然死亡。
 		runtime.Close()
-		s.doneOnce.Do(func() { close(s.done) })
+		s.finish()
 	}()
 	return nil
 }
@@ -518,12 +520,12 @@ func (s *Sentry) Stop() {
 	if hosted != nil {
 		hosted.FinishHostedShutdown()
 	}
-	s.doneOnce.Do(func() { close(s.done) })
+	s.finish()
 }
 
 // WaitDone 阻塞至容器停止或 Stop(gomobile 同步调用,Kotlin 在 IO 协程等待)。
 func (s *Sentry) WaitDone() {
-	<-s.done
+	<-s.done.Done()
 }
 
 // TrimIdleExecutors retires only hosted available subprocesses.

@@ -39,7 +39,7 @@ flowchart LR
 
 ## 命令与路径
 
-公开命令是上游 runsc 的子集：`spec / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / usage / events / read-control / write-control / update / list / features / help platforms`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
+公开命令是上游 runsc 的子集：`spec / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / usage / events / read-control / write-control / update / read / list / features / help platforms`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
 参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。本项目增加 `--device` 选择 Android 设备：
 
@@ -80,6 +80,7 @@ runsc help run
 | `read-control <ID> <控制器> <路径> <文件>` | 读取 [guest cgroup 控制文件](../runtime/kernel-capabilities.md#cgroup-控制)，将去掉首尾空白的结果输出到 stdout |
 | `write-control <ID> <控制器> <路径> <文件> <值>` | 将值写入同一类 guest cgroup 控制文件，成功时静默返回 |
 | `update --pids-limit <上限> <ID>` | 调用 `IContainer.updatePidsLimit(limit)`，更新 [guest cgroup v2 子组的任务数上限](../runtime/kernel-capabilities.md#cgroup-控制) |
+| `read [--offset <偏移>] [--size <字节数>] <ID> <guest 绝对路径>` | 调用 `IContainer.readFile()`，把运行或暂停容器中的文件原始字节写到 stdout。偏移从 0 开始，长度 0 表示读到 EOF |
 | `features` | 调用 `ISupervisor.features()`，输出 OCI 能力 JSON。报告 OCI 版本范围、识别的挂载选项和启动时建立的 Linux 命名空间，查询无需创建容器 |
 | `help platforms` | 调用 `ISupervisor.listPlatforms()`，每行输出一个 Android 运行时支持的 Sentry 平台。当前仅有 `systrap`，查询无需创建容器 |
 | `checkpoint --image-path <目录>` / `restore --image-path <目录>` | 必填的子命令选项，目录是 Android 路径，CLI 不解释也不改写；`checkpoint --leave-running` 保存后保持原运行/暂停状态；`restore --bundle` 与 run 相同 |
@@ -115,6 +116,10 @@ Sentry 进程意外死亡由 Worker Binder 死亡监听转换为容器退出通�
 ### ps
 
 表格列为 `UID PID PPID PGID C TTY STIME TIME CMD`，含义与 gVisor `control.Processes` 相同；PID、父 PID 和进程组 ID 都属于 guest PID namespace，不是 Android Worker PID。查询不暂停容器，得到的是枚举时的进程快照；已创建但未运行、已退出或不存在的容器报错。
+
+### 文件读取
+
+`read` 在 guest init 的挂载命名空间内按路径打开一次文件，遇到符号链接仍从该命名空间解析。特殊文件按非阻塞方式打开和读取。容器关闭或 checkpoint 会中止仍在进行的读取，避免文件传输拖住内核释放或保存。
 
 ### events
 

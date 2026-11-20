@@ -6,6 +6,7 @@ import android.os.Parcelable
 import android.util.Log
 import com.github.rosetta.gobind.bind.Bind
 import com.github.rosetta.gobind.sentry.Sentry_ as NativeSentry
+import com.github.rosetta.gobind.sentry.StreamDescriptors
 import com.github.rosetta.proto.hosted.ContainerStats
 import com.github.rosetta.proto.hosted.ContainerStatus
 import com.github.rosetta.proto.hosted.ExecRequest
@@ -19,6 +20,7 @@ import com.github.rosetta.workers.parcel.ParcelProtobufMessage
 import com.github.rosetta.workers.parcel.RoleKey
 import com.github.rosetta.workers.parcel.SentryChildren
 import com.github.rosetta.workers.parcel.SentryState
+import com.github.rosetta.workers.parcel.SharedByteStream
 import com.google.auto.service.AutoService
 import go.Seq
 import java.util.concurrent.atomic.AtomicBoolean
@@ -96,6 +98,13 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
 
     private fun fdOf(files: Array<ParcelFileDescriptor?>, index: Int): Long =
         files.getOrNull(index)?.detachFd()?.toLong() ?: -1L
+
+    private fun adoptStream(descriptors: StreamDescriptors) = SharedByteStream(
+        ParcelFileDescriptor.adoptFd(descriptors.memoryFD().toInt()),
+        ParcelFileDescriptor.adoptFd(descriptors.controlFD().toInt()),
+        descriptors.capacity().toInt(),
+        descriptors.slotBytes().toInt(),
+    )
 
     override val endpoint: ISentry = object : ISentry.Stub() {
         override fun initialize(host: ISentryHost): SentryState = fromBinder {
@@ -202,6 +211,9 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun updatePidsLimit(limit: Long) = fromBinder {
             requireNative().updatePidsLimit(limit)
         }
+
+        override fun readFile(path: String, offset: Long, size: Long): SharedByteStream =
+            fromBinder { adoptStream(requireNative().readFile(path, offset, size)) }
 
         override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =
             fromBinder {

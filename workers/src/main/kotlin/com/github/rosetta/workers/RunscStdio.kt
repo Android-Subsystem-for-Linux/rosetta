@@ -2,10 +2,7 @@ package com.github.rosetta.workers
 
 import android.os.ParcelFileDescriptor
 import com.github.rosetta.workers.runsc.RunscEdgeProto
-import com.google.protobuf.ByteString
 import java.io.IOException
-import java.nio.Buffer
-import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.seconds
@@ -51,7 +48,7 @@ internal class RunscStdio(private val session: RunscSession, scope: CoroutineSco
         outputPumps = ends.outputs.mapIndexed { index, pipe ->
             scope.launch {
                 try {
-                    relayOutput(pipe.channel, index != 0)
+                    session.relayOutput(pipe.channel, index != 0)
                 } catch (error: IOException) {
                     currentCoroutineContext().ensureActive()
                     if (!closing.get()) throw error
@@ -137,25 +134,7 @@ internal class RunscStdio(private val session: RunscSession, scope: CoroutineSco
         }
     }
 
-    private suspend fun relayOutput(pipe: FileChannel, stderr: Boolean) {
-        val bytes = ByteBuffer.allocateDirect(IO_BUFFER_BYTES)
-        // The Buffer signatures exist on API26, before covariant ByteBuffer overrides.
-        val state: Buffer = bytes
-        while (true) {
-            state.clear()
-            val count = runInterruptible { pipe.read(bytes) }
-            if (count < 0) return
-            if (count == 0) continue
-            state.flip()
-            val payload = ByteString.copyFrom(bytes)
-            val frame = RunscEdgeProto.UpFrame.newBuilder()
-            if (stderr) frame.stderr = payload else frame.stdout = payload
-            session.output.send(frame.build())
-        }
-    }
-
     companion object {
         private val PUMP_JOIN_TIMEOUT = 2.seconds
-        private const val IO_BUFFER_BYTES = 16 * 1024
     }
 }

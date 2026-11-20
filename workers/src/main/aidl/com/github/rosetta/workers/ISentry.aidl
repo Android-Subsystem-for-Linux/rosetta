@@ -8,6 +8,7 @@ import com.github.rosetta.workers.ISentryHost;
 import com.github.rosetta.workers.parcel.ParcelProtobufMessage;
 import com.github.rosetta.workers.parcel.SentryChildren;
 import com.github.rosetta.workers.parcel.SentryState;
+import com.github.rosetta.workers.parcel.SharedByteStream;
 import com.github.rosetta.workers.parcel.WorkerId;
 interface ISentry {
     SentryState initialize(in ISentryHost host);
@@ -28,5 +29,6 @@ interface ISentry {
     String readCgroupControl(String controller, String groupPath, String name);
     void writeCgroupControl(String controller, String groupPath, String name, String value);
     void updatePidsLimit(long limit);
+    SharedByteStream readFile(String path, long offset, long size);
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);
 }
