@@ -154,7 +154,7 @@ func (f *hostFile) unlink(name string, flags uint32, expected *fileID) error {
 		return unix.EINVAL
 	}
 	entry := nameRef{parent: f, name: name}
-	unlock, err := f.fs.lockNames(true, false, nil, &entry)
+	unlock, err := f.fs.lockNames(false, nil, &entry)
 	if err != nil {
 		return err
 	}
@@ -218,7 +218,7 @@ func (f *hostFile) Rename(oldName string, newParent *hostFile, newName string, f
 	}
 	source := nameRef{parent: f, name: oldName}
 	target := nameRef{parent: dest, name: newName}
-	unlock, err := f.fs.lockNames(true, true, nil, &source, &target)
+	unlock, err := f.fs.lockNames(true, nil, &source, &target)
 	if err != nil {
 		return err
 	}

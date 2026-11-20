@@ -70,7 +70,7 @@ func (f *hostFile) linkAttempt(source *hostFile, name string, origin *nameRef) (
 	if origin != nil {
 		names = append(names, origin)
 	}
-	unlock, err := f.fs.lockNames(true, false, []*hostFile{source}, names...)
+	unlock, err := f.fs.lockNames(false, []*hostFile{source}, names...)
 	if err != nil {
 		return nil, err, false
 	}

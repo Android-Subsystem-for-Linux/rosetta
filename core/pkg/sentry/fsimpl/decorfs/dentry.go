@@ -416,19 +416,8 @@ func (fs *filesystem) evictCachedDentryLocked(ctx context.Context) {
 		// checked and when we locked fs.dentryCache.mu.
 		return
 	}
-
-	if victim.d.inode.fs == fs {
-		victim.d.evictLocked(ctx) // +checklocksforce: owned as precondition, victim.fs == fs
-		return
-	}
-
-	// The dentry cache is shared between all decorfs filesystems and the victim is
-	// from another filesystem. Have that filesystem do the work. We unlock
-	// fs.renameMu to prevent deadlock: two filesystems could otherwise wait on
-	// each others' renameMu.
-	fs.renameMu.Unlock()
-	defer fs.renameMu.Lock()
-	victim.d.evict(ctx)
+	// Each filesystem owns its cache, so the victim is always fs's.
+	victim.d.evictLocked(ctx) // +checklocksforce: owned as precondition.
 }
 
 // Preconditions:

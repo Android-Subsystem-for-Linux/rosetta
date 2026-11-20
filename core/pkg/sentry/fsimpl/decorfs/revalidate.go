@@ -48,7 +48,6 @@ func (errRevalidationStepDone) Error() string {
 // Preconditions:
 //   - fs.renameMu must be locked.
 func (fs *filesystem) revalidatePath(ctx context.Context, rpOrig resolvingPath, start *dentry, ds **[]*dentry) error {
-
 	// Copy resolving path to walk the path for revalidation.
 	rp := rpOrig.copy()
 	err := fs.revalidate(ctx, rp, start, ds)

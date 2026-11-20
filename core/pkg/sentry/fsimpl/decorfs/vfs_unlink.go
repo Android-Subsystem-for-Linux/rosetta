@@ -215,7 +215,7 @@ func (fs *filesystem) unlinkAt(ctx context.Context, rp *vfs.ResolvingPath, dir b
 	return nil
 }
 
-// AccessAt implements vfs.Filesystem.Impl.AccessAt.
+// RenameAt implements vfs.FilesystemImpl.RenameAt.
 func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldParentVD vfs.VirtualDentry, oldName string, opts vfs.RenameOptions) error {
 	// Resolve newParent first to verify that it's on this Mount.
 	var ds *[]*dentry
@@ -528,9 +528,7 @@ func (fs *filesystem) RmdirAt(ctx context.Context, rp *vfs.ResolvingPath) error 
 	return fs.unlinkAt(ctx, rp, true /* dir */)
 }
 
-// SetStatAt implements vfs.FilesystemImpl.SetStatAt.
+// UnlinkAt implements vfs.FilesystemImpl.UnlinkAt.
 func (fs *filesystem) UnlinkAt(ctx context.Context, rp *vfs.ResolvingPath) error {
 	return fs.unlinkAt(ctx, rp, false /* dir */)
 }
-
-// BoundEndpointAt implements vfs.FilesystemImpl.BoundEndpointAt.

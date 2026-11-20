@@ -133,7 +133,7 @@ func (fs *filesystem) doCreateAt(ctx context.Context, rp *vfs.ResolvingPath, dir
 	return nil
 }
 
-// Preconditions: !rp.Done().
+// LinkAt implements vfs.FilesystemImpl.LinkAt.
 func (fs *filesystem) LinkAt(ctx context.Context, rp *vfs.ResolvingPath, vd vfs.VirtualDentry) error {
 	err := fs.doCreateAt(ctx, rp, false /* dir */, func(parent *dentry, name string, ds **[]*dentry) (*dentry, error) {
 		if rp.Mount() != vd.Mount() {
@@ -184,7 +184,6 @@ func (fs *filesystem) MkdirAt(ctx context.Context, rp *vfs.ResolvingPath, opts v
 
 		child, err := parent.inode.host.mkdir(name, mode, creds.EffectiveKUID, kgid, true /* createDentry */)
 		if err == nil {
-
 			child.forMountpoint = opts.ForSyntheticMountpoint
 			return child, nil
 		}
@@ -264,16 +263,9 @@ func (fs *filesystem) MknodAt(ctx context.Context, rp *vfs.ResolvingPath, opts v
 	}, nil)
 }
 
-// OpenAt implements vfs.FilesystemImpl.OpenAt.
+// SymlinkAt implements vfs.FilesystemImpl.SymlinkAt.
 func (fs *filesystem) SymlinkAt(ctx context.Context, rp *vfs.ResolvingPath, target string) error {
 	return fs.doCreateAt(ctx, rp, false /* dir */, func(parent *dentry, name string, ds **[]*dentry) (*dentry, error) {
-		child, err := parent.inode.host.symlink(name, target, rp.Credentials())
-		if err != nil {
-			return nil, err
-		}
-
-		return child, nil
+		return parent.inode.host.symlink(name, target, rp.Credentials())
 	}, nil)
 }
-
-// UnlinkAt implements vfs.FilesystemImpl.UnlinkAt.

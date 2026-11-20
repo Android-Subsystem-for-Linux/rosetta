@@ -66,4 +66,4 @@ PRoot 的[原 inode 移动与名字呈现](https://github.com/termux/proot/blob/
 
 纯 Lookup 在父目录租约内固定名字，Stat 在 inode 租约内读真实属性和当前桶表。普通数据读取使用已经打开的宿主 FD，写入前的文件能力处理见[共享属性](../metadata/concurrency.md#securitycapability-与普通写入)。测量条件与实测耗时见[宿主文件系统成本](../../results/filesystem.md)。
 
-初始化打开 1 个名称屏障 FD，桶 FD 初始为 0 并按需增加，每实例最多 257 个协调目录 FD。Root 导入一个已删除文件的 FD 只打开其自身桶。Close 等活跃锁租约结束后关闭目录 FD；目录即使为空也保留原 inode，后续 Open 复用它。功能覆盖见[验收](../../development/validation.md#宿主文件系统验收)。
+初始化打开 1 个名称屏障 FD，桶 FD 初始为 0 并按需增加，每实例最多 257 个协调目录 FD。Close 等活跃锁租约结束后关闭目录 FD；目录即使为空也保留原 inode，后续 Open 复用它。功能覆盖见[验收](../../development/validation.md#宿主文件系统验收)。

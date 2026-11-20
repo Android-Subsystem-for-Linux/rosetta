@@ -13,6 +13,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
+// OpenAt implements vfs.FilesystemImpl.OpenAt.
 func (fs *filesystem) OpenAt(ctx context.Context, rp *vfs.ResolvingPath, opts vfs.OpenOptions) (*vfs.FileDescription, error) {
 	// Anonymous inode publication is not part of decorfs creation/recovery.
 	if opts.Flags&linux.O_TMPFILE != 0 {
@@ -384,10 +385,6 @@ func (d *dentry) createAndOpenChildLocked(ctx context.Context, rp *vfs.Resolving
 	// this name.  We could not have raced.
 	d.cacheNewChildLocked(child, name)
 	appendNewChildDentry(ds, d, child)
-	if d.inode.isSynthetic() {
-		d.touchCMtime()
-		d.clearDirentsLocked()
-	}
 	d.childrenMu.Unlock()
 
 	d.inode.watches.Notify(withCheckCachingList(ctx, ds), name, linux.IN_CREATE, 0, vfs.PathEvent, false /* unlinked */)
@@ -416,5 +413,3 @@ func (fs *filesystem) ReadlinkAt(ctx context.Context, rp *vfs.ResolvingPath) (st
 	}
 	return d.inode.host.file.Readlink()
 }
-
-// RenameAt implements vfs.FilesystemImpl.RenameAt.

@@ -47,6 +47,22 @@ func (f *fixture) open(t testing.TB, dataDir, path string) {
 	})
 }
 
+// importRoot pins an already opened host FD and settles its bucket, as a mount
+// root does through ResolveMount.
+func (fs *hostState) importRoot(fd int, readonly bool) (*hostFile, error) {
+	f, err := fs.newFile(fd, readonly)
+	if err != nil {
+		return nil, err
+	}
+	unlock, err := fs.lockFiles(false, f)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	unlock()
+	return f, nil
+}
+
 func (f *fixture) lookup(name string) *hostFile {
 	f.t.Helper()
 	file, err := f.root.Lookup(name)
@@ -378,7 +394,7 @@ func TestManagedLinksPreserveOriginalInodeAndOpenAttributes(t *testing.T) {
 func (f *fixture) convert(original *hostFile, oldName, newName string) (*hostFile, error) {
 	origin := nameRef{parent: f.root, name: oldName}
 	dest := nameRef{parent: f.root, name: newName}
-	unlock, err := f.fs.lockNames(true, false, []*hostFile{original}, &origin, &dest)
+	unlock, err := f.fs.lockNames(false, []*hostFile{original}, &origin, &dest)
 	if err != nil {
 		return nil, err
 	}

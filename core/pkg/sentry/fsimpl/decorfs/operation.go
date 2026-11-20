@@ -90,7 +90,7 @@ func newObjectID() (string, error) {
 }
 
 func (op *operation) staged() string {
-	return ".decorfs-" + itoa16(op.ID)
+	return ".decorfs-" + hex.EncodeToString(binary.BigEndian.AppendUint64(nil, op.ID))
 }
 
 func (op *operation) row() linkCount {
@@ -645,14 +645,4 @@ func (op *operation) recoverRename(b *hostState, source, target *hostFile) error
 		return op.cleanupBody(b)
 	}
 	return op.settleLink(b, op.Count-1)
-}
-
-func itoa16(value uint64) string {
-	const digits = "0123456789abcdef"
-	var buffer [16]byte
-	for index := 15; index >= 0; index-- {
-		buffer[index] = digits[value&0xf]
-		value >>= 4
-	}
-	return string(buffer[:])
 }

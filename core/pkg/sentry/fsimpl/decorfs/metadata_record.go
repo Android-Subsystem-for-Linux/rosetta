@@ -15,7 +15,6 @@ import (
 // and the slot and applies the branch that matches what it observes.
 const (
 	recordOffKind        = 0
-	recordOffStage       = 1
 	recordOffMode        = 4
 	recordOffCount       = 8
 	recordOffID          = 16
@@ -29,7 +28,6 @@ const (
 	recordOffSrcPath     = 128
 	recordOffName        = 136
 	recordOffSrcName     = 144
-	recordOffReserved    = 152
 	recordOffCRC         = 156
 )
 

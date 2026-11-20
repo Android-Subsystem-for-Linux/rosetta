@@ -146,21 +146,6 @@ func (fs *hostState) Close() error {
 	return fs.closeError
 }
 
-// importRoot imports an already pinned host FD without reopening its name.
-func (fs *hostState) importRoot(fd int, readonly bool) (*hostFile, error) {
-	f, err := fs.newFile(fd, readonly)
-	if err != nil {
-		return nil, err
-	}
-	unlock, err := fs.lockFiles(false, f)
-	if err != nil {
-		f.Close()
-		return nil, err
-	}
-	unlock()
-	return f, nil
-}
-
 func (fs *hostState) procPath(fd int) string {
 	return "/proc/self/fd/" + strconv.Itoa(fd)
 }
@@ -407,10 +392,10 @@ func (fs *hostState) openRecoveryPath(path string) (*hostFile, error) {
 	return current, nil
 }
 
-// lockNames observes entries under their parent locks, then takes only the
-// participating buckets in a common order and revalidates the pinned names.
-// An unconverted inode participates too; absence of a DB row is not a bypass.
-func (fs *hostState) lockNames(write, moveDirs bool, extra []*hostFile, names ...*nameRef) (func(), error) {
+// lockNames observes entries, then takes the participating buckets exclusively
+// in a common order and revalidates the pinned names. An unconverted inode
+// participates too; absence of a slot is not a bypass.
+func (fs *hostState) lockNames(moveDirs bool, extra []*hostFile, names ...*nameRef) (func(), error) {
 	for _, n := range names {
 		if !n.parent.validName(n.name) || n.parent.hidden(n.name) {
 			return nil, unix.EINVAL
@@ -446,7 +431,7 @@ func (fs *hostState) lockNames(write, moveDirs bool, extra []*hostFile, names ..
 				}
 			}
 		}
-		lease, err := fs.lockSet(write, exclusive, files...)
+		lease, err := fs.lockSet(true, exclusive, files...)
 		if err != nil {
 			closeNames()
 			return nil, err
@@ -458,27 +443,17 @@ func (fs *hostState) lockNames(write, moveDirs bool, extra []*hostFile, names ..
 		changed := false
 		for _, n := range names {
 			current := nameRef{parent: n.parent, name: n.name}
-			observe := func() error {
+			err = n.parent.tryAccessLocked(unix.S_IXUSR, func() error {
 				var err error
 				current.file, current.entry, err = n.parent.lookupEntryLocked(n.name, nil)
 				return err
-			}
-			if write {
-				err = n.parent.tryAccessLocked(unix.S_IXUSR, observe)
-			} else {
-				err = observe()
-			}
-			if !write && (err == unix.EACCES || err == unix.EPERM) {
-				// Temporary permission changes need EX on the whole set.
-				// Release SH first; never upgrade or append a held bucket.
-				write, changed = true, true
-			} else if err != nil && err != unix.ENOENT {
+			})
+			if err != nil && err != unix.ENOENT {
 				current.close()
 				release()
 				return nil, err
-			} else if !n.matches(&current) {
-				changed = true
 			}
+			changed = !n.matches(&current)
 			current.close()
 			if changed {
 				break

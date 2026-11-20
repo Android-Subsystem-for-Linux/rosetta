@@ -10,8 +10,8 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 )
 
+// Sync implements vfs.FilesystemImpl.Sync. Streams have no buffered data to sync.
 func (fs *filesystem) Sync(ctx context.Context) error {
-	// Streams have no buffered data to sync.
 	fs.syncMu.Lock()
 	ds := make([]*dentry, 0, fs.syncableDentries.Len())
 	for elem := fs.syncableDentries.Front(); elem != nil; elem = elem.Next() {
@@ -97,7 +97,7 @@ func (fs *filesystem) StatFSAt(ctx context.Context, rp *vfs.ResolvingPath) (linu
 	return d.inode.host.file.StatFS()
 }
 
-// SymlinkAt implements vfs.FilesystemImpl.SymlinkAt.
+// ListXattrAt implements vfs.FilesystemImpl.ListXattrAt.
 func (fs *filesystem) ListXattrAt(ctx context.Context, rp *vfs.ResolvingPath, size uint64) ([]string, error) {
 	var ds *[]*dentry
 	fs.renameMu.RLock()
@@ -178,7 +178,7 @@ func (fs *filesystem) SetPosixACLAt(ctx context.Context, rp *vfs.ResolvingPath, 
 	return nil, 0, linuxerr.EOPNOTSUPP
 }
 
-// PrependPath implements vfs.FilesystemImpl.PrependPath.
+// MountOptions implements vfs.FilesystemImpl.MountOptions.
 func (fs *filesystem) MountOptions() string {
 	if !fs.hostFIFO.AllowOpen() {
 		return "disable_fifo_open"

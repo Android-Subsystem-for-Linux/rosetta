@@ -94,7 +94,6 @@ func (fs *filesystem) newHostDentry(file *hostFile) (*dentry, error) {
 	fs.syncableDentries.PushBack(&temp.d.syncableListEntry)
 	fs.syncMu.Unlock()
 	return &temp.d, nil
-
 }
 
 // initHost runs before the inode is published.

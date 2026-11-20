@@ -11,7 +11,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -420,40 +419,6 @@ func TestBucketOrderDeduplicatesCollisions(t *testing.T) {
 	}
 	ordered.expect("held")
 	ordered.release()
-}
-
-func TestBucketRootImportsDeletedFDWithoutAllBucketBarrier(t *testing.T) {
-	fs := openBucketFilesystem(t, t.TempDir())
-	path := filepath.Join(t.TempDir(), "unlinked")
-	if err := os.WriteFile(path, []byte("still open"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	fd, err := unix.Open(path, unix.O_PATH|unix.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(path); err != nil {
-		_ = unix.Close(fd)
-		t.Fatal(err)
-	}
-	file, err := fs.importRoot(fd, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	imported := file
-	opened := 0
-	for i := range fs.buckets {
-		if fs.buckets[i].file != nil {
-			opened++
-			if uint8(i) != imported.id.bucket() {
-				t.Fatalf("Root opened unrelated bucket %d", i)
-			}
-		}
-	}
-	if opened != 1 {
-		t.Fatalf("Root imported one fixed inode but opened %d bucket FDs", opened)
-	}
 }
 
 func TestBucketCloseWaitsForActiveLeaseAndClosesDescriptors(t *testing.T) {

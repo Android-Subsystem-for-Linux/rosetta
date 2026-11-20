@@ -91,7 +91,7 @@ func TestRecoverySubprocess(t *testing.T) {
 		defer original.Close()
 		from := nameRef{parent: parent, name: "a"}
 		to := nameRef{parent: parent, name: "b"}
-		unlock, err := host.lockNames(true, false, []*hostFile{original}, &from, &to)
+		unlock, err := host.lockNames(false, []*hostFile{original}, &from, &to)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,7 +108,7 @@ func TestRecoverySubprocess(t *testing.T) {
 		}
 		defer original.Close()
 		to := nameRef{parent: parent, name: "c"}
-		unlock, err := host.lockNames(true, false, []*hostFile{original}, &to)
+		unlock, err := host.lockNames(false, []*hostFile{original}, &to)
 		if err != nil {
 			t.Fatal(err)
 		}

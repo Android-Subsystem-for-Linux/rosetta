@@ -21,7 +21,6 @@ type hostFile struct {
 	readonly bool
 	fileType uint32
 	alias    bool // This reference was obtained through a managed l2s name.
-	// for this inode's bucket.
 }
 
 func (fs *hostState) newFile(fd int, readonly bool) (*hostFile, error) {
