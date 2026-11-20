@@ -26,7 +26,7 @@ class SharedByteStream internal constructor(
 ) : Parcelable,
     Closeable {
     init {
-        require(slotBytes > 0 && capacity >= slotBytes && capacity % slotBytes == 0)
+        require(slotBytes in 1..capacity && capacity % slotBytes == 0)
     }
 
     @IgnoredOnParcel
