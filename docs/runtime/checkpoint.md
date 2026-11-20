@@ -37,6 +37,15 @@ runsc --device "$DEVICE_SERIAL" restore --bundle ./bundle --image-path /data/use
 
 同一镜像可以恢复多次，每次都从保存时的状态开始。checkpoint 写入失败时容器保持原运行/暂停状态；镜像先写临时文件，`rename` 后才替换已有的 `checkpoint.img`。
 
+### 检查镜像
+
+将 `checkpoint.img` 复制到 Mac 后可用 `runsc statefile` 检查镜像头。缺省或传入 `--list` 时列出元数据键，`--get <键>` 输出该键的值。带完整性密钥的上游镜像可通过 `--key` 验证镜像头。解码镜像中的内核对象需要保存时的 Sentry 类型表，由 Android 上的 `restore` 执行。
+
+```sh
+runsc statefile --list ./checkpoint.img
+runsc statefile --get rosetta.logical-capacity ./checkpoint.img
+```
+
 内核装载失败时，新建的 sentry 终止并回收部分加载的内核和宿主资源，目标容器进入 stopped；更正镜像后须创建新容器恢复。保存侧容器与已有镜像不受恢复失败影响。
 
 保存会同步暂停全部 guest 任务，压缩、文件同步与原子替换都在暂停窗口内。成本随已提交的内存页和被保存的文件状态增长；已删除但仍打开的宿主普通文件会先完整读入 Go 内存，编码后恢复运行时释放这份临时数据。具名宿主文件的内容不复制进镜像。

@@ -16,15 +16,18 @@ import (
 )
 
 const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
+runsc --version
 
 命令:
   spec [--bundle <目录>] --rootfs <Android 绝对路径> [--cwd <guest 目录>] [-- 程序 参数...]
+  do --root <Android 绝对路径> [--cwd <guest 目录>] [--] <程序> [参数...]
   run [--bundle <目录>] [--detach] <容器 ID>
   create [--bundle <目录>] <容器 ID>
   start <容器 ID>
   exec <容器 ID> [--] <命令> [参数...]
   checkpoint --image-path <Android 目录> [--leave-running] <容器 ID>
   restore [--bundle <目录>] --image-path <Android 目录> [--detach] <容器 ID>
+  statefile [--list | --get <键>] [--key <密钥>] <Mac 镜像文件>
   kill [--all] <容器 ID> [信号]
   state | delete | pause | resume | wait <容器 ID>
   ps [--format table|json] <容器 ID>
@@ -42,6 +45,7 @@ const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
   list
   help platforms
   help [命令]
+  flags
 
 全局选项必须放在子命令前，子命令选项必须放在容器 ID 前。
 使用 runsc <命令> --help 查看命令帮助。`
@@ -64,9 +68,14 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		c.device = value
 		return nil
 	})
+	version := flags.Bool("version", false, "显示本机 runsc 的源码版本和 OCI 规范版本")
 	args, err := c.parseFlags(flags, args, commandUsage)
 	if err != nil {
 		return nil, err
+	}
+	if *version {
+		c.local = c.printVersion
+		return nil, nil
 	}
 	if len(args) == 0 {
 		return nil, errors.New("runsc: 缺子命令；使用 runsc --help 查看用法")
@@ -86,6 +95,8 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		name, args = args[0], []string{"--help"}
 	}
 	switch name {
+	case "flags":
+		return nil, c.parseFlagsCommand(flags, args)
 	case "spec":
 		command := new(specCommand)
 		if err := command.parse(c, args); err != nil {
@@ -93,6 +104,10 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		}
 		c.local = command.write
 		return nil, nil
+	case "do":
+		return c.parseDo(args)
+	case "statefile":
+		return nil, c.parseStatefile(args)
 	case "run":
 		return c.parseRun(args)
 	case "create":

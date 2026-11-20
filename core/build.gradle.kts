@@ -246,8 +246,7 @@ tasks.register<Exec>("buildRunsc") {
     workingDir(layout.projectDirectory)
     environment("PATH", goPath)
     environment("CGO_ENABLED", "0")
-    environment("GOFLAGS", "-buildvcs=false")
-    commandLine(goBin, "build", "-o", output.get().asFile, "./cmd/runsc")
+    commandLine(goBin, "build", "-buildvcs=auto", "-o", output.get().asFile, "./cmd/runsc")
 }
 
 tasks.named("check") { dependsOn(goLint, goTest) }

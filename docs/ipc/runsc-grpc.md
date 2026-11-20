@@ -39,12 +39,13 @@ flowchart LR
 
 ## 命令与路径
 
-公开命令是上游 runsc 的子集：`spec / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / usage / events / read-control / write-control / update / read / debug / profile / metric-metadata / export-metrics / list / features / help platforms`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
+公开命令是上游 runsc 的子集：`spec / do / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / statefile / wait / ps / usage / events / read-control / write-control / update / read / debug / profile / metric-metadata / export-metrics / list / features / flags / help platforms`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
 参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。本项目增加 `--device` 选择 Android 设备：
 
 ```sh
 runsc spec --bundle ./bundle --rootfs /data/user/0/com.github.rosetta.app/files/rootfs -- /bin/sh
+runsc --device emulator-5554 do --root /data/user/0/com.github.rosetta.app/files/rootfs -- /bin/sh -c 'echo ok'
 runsc --device emulator-5554 run --bundle ./bundle demo
 runsc --device emulator-5554 create --bundle ./bundle background
 runsc --device emulator-5554 start background
@@ -63,7 +64,9 @@ runsc help run
 
 | 参数或规则 | 行为 |
 |---|---|
+| `flags` / `--version` | 本机列出支持的全局选项，或报告 runsc 构建版本与 OCI 规范版本。源码工作树有改动时，构建版本带 `-dirty` |
 | `spec --bundle <目录> --rootfs <Android 绝对路径> [--cwd <guest 目录>] [-- 程序 参数...]` | 只在 Mac 的现有 bundle 目录创建 `config.json`，不连接设备、不覆盖已有文件；bundle 默认当前目录，rootfs 必填，cwd 默认 `/`，程序默认 `sh` |
+| `do --root <Android 绝对路径> [--cwd <guest 目录>] [--] <程序> [参数…]` | 用 `spec` 的默认配置前台执行，生成临时容器 ID，沿用 `run` 的 Supervisor 接口和退出后清理。rootfs 只读，`/tmp` 可写 |
 | 全局 `--device <序列号>` | 放在子命令前，只影响这次 CLI 的 adb 连接，不进入 OCI 或 gRPC 业务消息 |
 | 设备优先级 | 显式 `--device` 优先于 `ANDROID_SERIAL`；均未指定时由 adb 选择唯一设备，多设备歧义或不可用设备直接报错 |
 | 设备固定 | 第一次 `get-serialno` 解析后固定实际序列号；reverse、attach、FGS 启动、重试和隧道清理全部使用同一设备 |
@@ -88,6 +91,7 @@ runsc help run
 | `features` | 调用 `ISupervisor.features()`，输出 OCI 能力 JSON。报告 OCI 版本范围、识别的挂载选项和启动时建立的 Linux 命名空间，查询无需创建容器 |
 | `help platforms` | 调用 `ISupervisor.listPlatforms()`，每行输出一个 Android 运行时支持的 Sentry 平台。当前仅有 `systrap`，查询无需创建容器 |
 | `checkpoint --image-path <目录>` / `restore --image-path <目录>` | 必填的子命令选项，目录是 Android 路径，CLI 不解释也不改写；`checkpoint --leave-running` 保存后保持原运行/暂停状态；`restore --bundle` 与 run 相同 |
+| `statefile [--list \| --get <键>] [--key <密钥>] <Mac 镜像文件>` | 本机读取 checkpoint 镜像头，参见[检查镜像](../runtime/checkpoint.md#检查镜像) |
 | 参数写法 | `--device SERIAL` / `--device=SERIAL` 等价；Go 风格的 `-device` 也可用。布尔选项可写 `--all=false` |
 | `exec` 的程序参数 | 容器 ID 后可用一个 `--` 分隔；其后的 argv 原样传递，程序自己的 `--device`、`--help` 和空参数不会被 CLI 消费 |
 | 帮助 | `--help` / `-h`、`help [命令]`、`<命令> --help` 在本机输出用法并退出 0。`help platforms` 沿用上游拼写查询设备 |
