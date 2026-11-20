@@ -10,12 +10,14 @@ import android.net.Uri
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
+import com.github.rosetta.proto.hosted.Features
 import com.github.rosetta.workers.IContainer
 import com.github.rosetta.workers.ISupervisor
 import com.github.rosetta.workers.RunscEdgeProvider
 import com.github.rosetta.workers.SupervisorService
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ContainerParams
+import com.github.rosetta.workers.parcel.ParcelProtobuf
 import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerInfo
 import com.github.rosetta.workers.runsc.RunscEdgeProto
@@ -233,6 +235,7 @@ class RunscEdgeBindingTest {
             error("Unexpected create")
         override fun getContainer(containerId: String): IContainer? = error("Unexpected get")
         override fun listPlatforms(): MutableList<String> = error("Unexpected listPlatforms")
+        override fun features(): ParcelProtobuf<Features> = error("Unexpected features")
         override fun listWorkers(): MutableList<WorkerInfo> = error("Unexpected listWorkers")
         override fun stopWorker(id: WorkerId): Unit = error("Unexpected stopWorker")
     }

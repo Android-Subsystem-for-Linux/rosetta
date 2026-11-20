@@ -37,6 +37,7 @@
 | write-control | write_control：`CgroupControlWrite` | file：`CgroupControlRef`；value：Protobuf string |
 | events | events：`Events` | container_id：Protobuf string；stats：Protobuf bool，单次采样；interval_seconds：正 int32 |
 | list | list_containers：`ListContainers` | 无字段 |
+| features | features：`FeaturesRequest` | 无字段 |
 | help platforms | list_platforms：`ListPlatforms` | 无字段 |
 
 命令与参数只传一次，随后只有 stdin/EOF。gRPC 统一承载命令、参数和结果，不将 OCI 或 argv 放进 shell/Bundle 引导调用，不维护第二套命令契约。OCI 原文是既定 JSON 例外。

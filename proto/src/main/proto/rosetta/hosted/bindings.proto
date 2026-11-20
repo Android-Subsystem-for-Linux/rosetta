@@ -63,6 +63,13 @@ message NetworkInterfaceStats {
   uint64 tx_packets = 5;
 }
 
+message Features {
+  string oci_version_min = 1;
+  string oci_version_max = 2;
+  repeated string mount_options = 3;
+  repeated string linux_namespaces = 4;
+}
+
 message ExecutorUsageSnapshot {
   repeated ExecutorUsageEntry executors = 1;
 }

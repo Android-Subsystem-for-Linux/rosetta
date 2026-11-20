@@ -29,6 +29,7 @@ message Start {
     CgroupControlRef read_control = 17;
     CgroupControlWrite write_control = 18;
     Events events = 19;
+    FeaturesRequest features = 20;
   }
 }
 
@@ -116,6 +117,8 @@ message Events {
   bool stats = 2;
   int32 interval_seconds = 3;
 }
+
+message FeaturesRequest {}
 
 message Exit {
   int32 code = 1;

@@ -1,7 +1,9 @@
 package com.github.rosetta.workers;
+import com.github.rosetta.proto.hosted.Features;
 import com.github.rosetta.workers.IContainer;
 import com.github.rosetta.workers.parcel.ContainerParams;
 import com.github.rosetta.workers.parcel.ContainerInfo;
+import com.github.rosetta.workers.parcel.ParcelProtobuf;
 import com.github.rosetta.workers.parcel.WorkerId;
 import com.github.rosetta.workers.parcel.WorkerInfo;
 interface ISupervisor {
@@ -9,6 +11,7 @@ interface ISupervisor {
     IContainer getContainer(String containerId);
     List<ContainerInfo> listContainers();
     List<String> listPlatforms();
+    ParcelProtobuf<Features> features();
     List<WorkerInfo> listWorkers();
     void stopWorker(in WorkerId id);
 }

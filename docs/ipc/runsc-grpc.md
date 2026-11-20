@@ -39,7 +39,7 @@ flowchart LR
 
 ## 命令与路径
 
-公开命令是上游 runsc 的子集：`spec / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / usage / events / read-control / write-control / list / help platforms`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
+公开命令是上游 runsc 的子集：`spec / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / usage / events / read-control / write-control / list / features / help platforms`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
 参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。本项目增加 `--device` 选择 Android 设备：
 
@@ -79,6 +79,7 @@ runsc help run
 | `events [--stats] [--interval <秒>] <ID>` | 立即输出一行统计 JSON，默认每 5 秒继续采样。`--stats` 只采一次 |
 | `read-control <ID> <控制器> <路径> <文件>` | 读取 [guest cgroup 控制文件](../runtime/kernel-capabilities.md#cgroup-控制)，将去掉首尾空白的结果输出到 stdout |
 | `write-control <ID> <控制器> <路径> <文件> <值>` | 将值写入同一类 guest cgroup 控制文件，成功时静默返回 |
+| `features` | 调用 `ISupervisor.features()`，输出 OCI 能力 JSON。报告 OCI 版本范围、识别的挂载选项和启动时建立的 Linux 命名空间，查询无需创建容器 |
 | `help platforms` | 调用 `ISupervisor.listPlatforms()`，每行输出一个 Android 运行时支持的 Sentry 平台。当前仅有 `systrap`，查询无需创建容器 |
 | `checkpoint --image-path <目录>` / `restore --image-path <目录>` | 必填的子命令选项，目录是 Android 路径，CLI 不解释也不改写；`checkpoint --leave-running` 保存后保持原运行/暂停状态；`restore --bundle` 与 run 相同 |
 | 参数写法 | `--device SERIAL` / `--device=SERIAL` 等价；Go 风格的 `-device` 也可用。布尔选项可写 `--all=false` |

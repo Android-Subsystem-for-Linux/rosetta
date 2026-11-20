@@ -31,6 +31,7 @@ const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
   events [--stats] [--interval <秒>] <容器 ID>
   read-control <容器 ID> <控制器> <cgroup 路径> <文件名>
   write-control <容器 ID> <控制器> <cgroup 路径> <文件名> <值>
+  features
   list
   help platforms
   help [命令]
@@ -101,6 +102,8 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		return c.parseUsage(args)
 	case "events":
 		return c.parseEvents(args)
+	case "features":
+		return c.parseFeatures(args)
 	case "read-control", "write-control":
 		return c.parseCgroupControl(name, args)
 	case "start", "state", "delete", "pause", "resume", "wait", "list":
@@ -374,6 +377,18 @@ func (c *commandLine) parseCgroupControl(name string, args []string) (*runscpb.S
 	return &runscpb.Start{Command: &runscpb.Start_WriteControl{WriteControl: &runscpb.CgroupControlWrite{
 		File: ref, Value: args[4],
 	}}}, nil
+}
+
+func (c *commandLine) parseFeatures(args []string) (*runscpb.Start, error) {
+	flags := flag.NewFlagSet("runsc features", flag.ContinueOnError)
+	args, err := c.parseFlags(flags, args, "runsc [全局选项] features\n输出 Android 运行时的 OCI 能力 JSON。")
+	if err != nil {
+		return nil, err
+	}
+	if len(args) != 0 {
+		return nil, fmt.Errorf("runsc features: 不接受位置参数，收到 %q", args)
+	}
+	return &runscpb.Start{Command: &runscpb.Start_Features{Features: &runscpb.FeaturesRequest{}}}, nil
 }
 
 func (c *commandLine) parseControl(name string, args []string) (*runscpb.Start, error) {

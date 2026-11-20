@@ -18,6 +18,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -111,6 +113,8 @@ internal class RunscCommand(
 
             RunscEdgeProto.Start.CommandCase.MEMORY_USAGE -> memoryUsage(start.memoryUsage)
 
+            RunscEdgeProto.Start.CommandCase.FEATURES -> features()
+
             RunscEdgeProto.Start.CommandCase.READ_CONTROL -> {
                 val file = start.readControl
                 val target = container(file.containerId)
@@ -185,6 +189,19 @@ internal class RunscCommand(
             put("Tmpfs", usage.tmpfs)
             put("Ramdiskfs", usage.ramdiskfs)
             put("Total", usage.total)
+        }
+        stdout("$json\n")
+    }
+
+    private suspend fun features() {
+        val features = supervisor.features().protobuf()
+        val json = buildJsonObject {
+            put("ociVersionMin", features.ociVersionMin)
+            put("ociVersionMax", features.ociVersionMax)
+            put("mountOptions", JsonArray(features.mountOptionsList.map(::JsonPrimitive)))
+            putJsonObject("linux") {
+                put("namespaces", JsonArray(features.linuxNamespacesList.map(::JsonPrimitive)))
+            }
         }
         stdout("$json\n")
     }
