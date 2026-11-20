@@ -42,8 +42,10 @@ runsc --version
   metric-metadata <容器 ID>
   export-metrics [--exporter-prefix <前缀>] [--sandbox-metrics-filter <正则表达式>] <容器 ID>
   features
+  cpu-features [--bitmask] <容器 ID>
   list
   help platforms
+  help syscalls [--format table|csv|json] [--os <系统>] [--arch <架构>] [--filename <Mac 文件>] <容器 ID>
   help [命令]
   flags
 
@@ -85,6 +87,9 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		if len(args) > 0 && args[0] == "platforms" {
 			return c.parsePlatforms(args[1:])
 		}
+		if len(args) > 0 && args[0] == "syscalls" {
+			return c.parseSyscalls(args[1:])
+		}
 		if len(args) > 1 {
 			return nil, fmt.Errorf("runsc help: 至多指定一个命令，收到 %q", args)
 		}
@@ -94,9 +99,13 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		}
 		name, args = args[0], []string{"--help"}
 	}
+	return c.parseCommand(name, args, flags)
+}
+
+func (c *commandLine) parseCommand(name string, args []string, global *flag.FlagSet) (*runscpb.Start, error) {
 	switch name {
 	case "flags":
-		return nil, c.parseFlagsCommand(flags, args)
+		return nil, c.parseFlagsCommand(global, args)
 	case "spec":
 		command := new(specCommand)
 		if err := command.parse(c, args); err != nil {
@@ -128,6 +137,8 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		return c.parseEvents(args)
 	case "features":
 		return c.parseFeatures(args)
+	case "cpu-features":
+		return c.parseCPUFeatures(args)
 	case "update":
 		return c.parseUpdate(args)
 	case "read":

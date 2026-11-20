@@ -1,9 +1,11 @@
 package com.github.rosetta.workers;
 import android.os.ParcelFileDescriptor;
 import com.github.rosetta.proto.hosted.ContainerStats;
+import com.github.rosetta.proto.hosted.CpuFeatures;
 import com.github.rosetta.proto.hosted.MemoryUsage;
 import com.github.rosetta.proto.hosted.ProcessList;
 import com.github.rosetta.proto.hosted.ProfileRequest;
+import com.github.rosetta.proto.hosted.SyscallCompatibility;
 import com.github.rosetta.workers.IExecSession;
 import com.github.rosetta.workers.ISentryHost;
 import com.github.rosetta.workers.parcel.ParcelProtobufMessage;
@@ -35,6 +37,8 @@ interface ISentry {
     SharedByteStream profile(in ParcelProtobufMessage<ProfileRequest> request);
     SharedByteStream metricMetadata();
     SharedByteStream exportMetrics(String prefix, String filter);
+    ParcelProtobufMessage<CpuFeatures> cpuFeatures();
+    ParcelProtobufMessage<SyscallCompatibility> syscallCompatibility(String os, String arch);
     void setLogLevel(int level);
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);
 }

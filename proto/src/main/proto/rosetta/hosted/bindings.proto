@@ -85,6 +85,24 @@ message ProfileRequest {
   int64 duration_nanos = 2;
 }
 
+message CpuFeatures {
+  repeated string names = 1;
+  repeated uint32 bitmask = 2;
+}
+
+message SyscallCompatibility {
+  message Entry {
+    uint32 number = 1;
+    string name = 2;
+    string support = 3;
+    string note = 4;
+    repeated string urls = 5;
+  }
+  string os = 1;
+  string arch = 2;
+  repeated Entry entries = 3;
+}
+
 message ExecutorUsageSnapshot {
   repeated ExecutorUsageEntry executors = 1;
 }

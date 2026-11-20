@@ -9,12 +9,14 @@ import com.github.rosetta.gobind.sentry.Sentry_ as NativeSentry
 import com.github.rosetta.gobind.sentry.StreamDescriptors
 import com.github.rosetta.proto.hosted.ContainerStats
 import com.github.rosetta.proto.hosted.ContainerStatus
+import com.github.rosetta.proto.hosted.CpuFeatures
 import com.github.rosetta.proto.hosted.ExecRequest
 import com.github.rosetta.proto.hosted.ExecutorPhase
 import com.github.rosetta.proto.hosted.ExecutorUsageSnapshot
 import com.github.rosetta.proto.hosted.MemoryUsage
 import com.github.rosetta.proto.hosted.ProcessList
 import com.github.rosetta.proto.hosted.ProfileRequest
+import com.github.rosetta.proto.hosted.SyscallCompatibility
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ExecutorUsage
 import com.github.rosetta.workers.parcel.ParcelProtobufMessage
@@ -227,6 +229,19 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
 
         override fun exportMetrics(prefix: String, filter: String): SharedByteStream =
             fromBinder { adoptStream(requireNative().exportMetrics(prefix, filter)) }
+
+        override fun cpuFeatures(): ParcelProtobufMessage<CpuFeatures> = fromBinder {
+            ParcelProtobufMessage(CpuFeatures.parseFrom(requireNative().cpuFeatures()))
+        }
+
+        override fun syscallCompatibility(
+            os: String,
+            arch: String,
+        ): ParcelProtobufMessage<SyscallCompatibility> = fromBinder {
+            ParcelProtobufMessage(
+                SyscallCompatibility.parseFrom(requireNative().syscallCompatibility(os, arch)),
+            )
+        }
 
         override fun setLogLevel(level: Int) = fromBinder {
             requireNative().setLogLevel(level.toLong())

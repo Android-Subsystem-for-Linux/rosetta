@@ -49,7 +49,7 @@ flowchart TB
 
 ### Sentry 输出与日志
 
-`ReadFile(path, offset, size)` 与 `DumpStacks()` 返回消费端的 `StreamDescriptors`。Kotlin 使用 `adoptFd` 取得两个 FD 的所有权并构造 [SharedByteStream](shared-byte-stream.md)。`SetLogLevel(level)` 通过单个整数改变 Sentry 日志级别。
+`ReadFile()`、`DumpStacks()`、`Profile()`、`MetricMetadata()` 和 `ExportMetrics()` 返回消费端的 `StreamDescriptors`。`Profile()` 接收 `ProfileRequest` 的 Protobuf bytes，`ExportMetrics()` 接收前缀和过滤表达式。Kotlin 使用 `adoptFd` 取得两个 FD 的所有权并构造 [SharedByteStream](shared-byte-stream.md)。`SetLogLevel(level)` 通过单个整数改变 Sentry 日志级别。
 
 [Executor 引导消息](executor-bootstrap.md)由顶层 proto 同时生成 Go/JVM/Rust 类型。FFI 传 PB bytes，Binder 通过 [ParcelProtobufMessage](binder.md#消息传输)交付生成的消息对象。
 
@@ -64,6 +64,8 @@ flowchart TB
 | Sentry.Processes | 无 | `[]byte`，编码 ProcessList；error | sentry Kotlin → Go |
 | Sentry.MemoryUsage | full：bool | `[]byte`，编码 MemoryUsage；error | sentry Kotlin → Go |
 | Sentry.Stats | 无 | `[]byte`，编码 ContainerStats；error | sentry Kotlin → Go |
+| Sentry.CPUFeatures | 无 | `[]byte`，编码 CpuFeatures，或返回 error | sentry Kotlin → Go |
+| Sentry.SyscallCompatibility | os 和 arch，均为字符串 | `[]byte`，编码 SyscallCompatibility，或返回 error | sentry Kotlin → Go |
 
 `[]byte` 在 Kotlin 对应 ByteArray，不保证零拷贝。参数仅在同步调用期间借用，Go 如需跨调用保留必须复制。PB 解析/编码失败通过现有 error → 异常通路传播，不返回假成功或忽略编码错误。
 

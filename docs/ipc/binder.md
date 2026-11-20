@@ -63,9 +63,11 @@ Provider 维护共享绑定并在失效时按 SDK 规则重绑；FGS 由 Mac 按
 
 AIDL 用 `ParcelProtobufMessage<T>` 传递生成的 Protobuf 消息。例如 `memoryUsage(full)` 返回 `ParcelProtobufMessage<MemoryUsage>`，调用方通过 record 生成的 `protobuf()` 读取消息字段。消息的 AIDL 声明只用来解析类型参数。共用的 `CREATOR` 通过生成消息的 Serializable 支持读回实际消息类型，结构由 `proto/` 中的 schema 定义。
 
+`IContainer.cpuFeatures()` 和 `syscallCompatibility()` 返回 `ParcelProtobufMessage<CpuFeatures>` 与 `ParcelProtobufMessage<SyscallCompatibility>`。两项都可以在容器启动前查询。数据口径见 [CPU 特征与 syscall 表](runsc-grpc.md#cpu-特征与-syscall-表)。
+
 ## 容器输出流
 
-`IContainer.readFile(path, offset, size)` 和 `dumpStacks()` 通过 AIDL 交付 `SharedByteStream`，由调用方读取和关闭。协议和 FD 所有权见 [共享内存字节流](shared-byte-stream.md)。
+`IContainer.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()` 和 `exportMetrics()` 通过 AIDL 交付 `SharedByteStream`，由调用方读取和关闭。协议和 FD 所有权见 [共享内存字节流](shared-byte-stream.md)。
 
 ## 出生与连接
 

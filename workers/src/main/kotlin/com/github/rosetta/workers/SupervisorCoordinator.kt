@@ -5,10 +5,12 @@ import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
 import com.github.rosetta.proto.hosted.ContainerStats
+import com.github.rosetta.proto.hosted.CpuFeatures
 import com.github.rosetta.proto.hosted.ExecutorBootstrap
 import com.github.rosetta.proto.hosted.MemoryUsage
 import com.github.rosetta.proto.hosted.ProcessList
 import com.github.rosetta.proto.hosted.ProfileRequest
+import com.github.rosetta.proto.hosted.SyscallCompatibility
 import com.github.rosetta.workers.parcel.AssetFileResult
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ContainerParams
@@ -518,6 +520,17 @@ class SupervisorCoordinator(
 
         override fun exportMetrics(prefix: String, filter: String): SharedByteStream = fromBinder {
             workers.call(liveOwner(), sentryFactory) { it.exportMetrics(prefix, filter) }
+        }
+
+        override fun cpuFeatures(): ParcelProtobufMessage<CpuFeatures> = fromBinder {
+            workers.call(liveOwner(), sentryFactory) { it.cpuFeatures() }
+        }
+
+        override fun syscallCompatibility(
+            os: String,
+            arch: String,
+        ): ParcelProtobufMessage<SyscallCompatibility> = fromBinder {
+            workers.call(liveOwner(), sentryFactory) { it.syscallCompatibility(os, arch) }
         }
 
         override fun setLogLevel(level: Int) = fromBinder {

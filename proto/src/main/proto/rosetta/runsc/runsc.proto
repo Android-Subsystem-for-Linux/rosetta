@@ -38,6 +38,8 @@ message Start {
     Profile profile = 24;
     ContainerRef metric_metadata = 25;
     ExportMetrics export_metrics = 26;
+    CpuFeaturesRequest cpu_features = 27;
+    SyscallsRequest syscalls = 28;
   }
 }
 
@@ -156,6 +158,24 @@ message ExportMetrics {
   string container_id = 1;
   string prefix = 2;
   string filter = 3;
+}
+
+message CpuFeaturesRequest {
+  string container_id = 1;
+  bool bitmask = 2;
+}
+
+message SyscallsRequest {
+  enum Format {
+    FORMAT_UNSPECIFIED = 0;
+    TABLE = 1;
+    CSV = 2;
+    JSON = 3;
+  }
+  string container_id = 1;
+  string os = 2;
+  string arch = 3;
+  Format format = 4;
 }
 
 message Exit {

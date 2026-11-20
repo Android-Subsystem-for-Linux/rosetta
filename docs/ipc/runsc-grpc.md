@@ -39,7 +39,7 @@ flowchart LR
 
 ## 命令与路径
 
-公开命令是上游 runsc 的子集：`spec / do / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / statefile / wait / ps / usage / events / read-control / write-control / update / read / debug / profile / metric-metadata / export-metrics / list / features / flags / help platforms`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
+公开命令是上游 runsc 的子集：`spec / do / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / statefile / wait / ps / usage / events / read-control / write-control / update / read / debug / profile / metric-metadata / export-metrics / list / features / cpu-features / flags / help platforms / help syscalls`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
 参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。本项目增加 `--device` 选择 Android 设备：
 
@@ -89,12 +89,14 @@ runsc help run
 | `metric-metadata <ID>` | 调用 `IContainer.metricMetadata()`，输出目标 Sentry 注册的 gVisor 指标定义，格式为文本 Protobuf |
 | `export-metrics [--exporter-prefix <前缀>] [--sandbox-metrics-filter <表达式>] <ID>` | 调用 `IContainer.exportMetrics()`，按 Prometheus 文本格式输出目标 Sentry 的当前指标 |
 | `features` | 调用 `ISupervisor.features()`，输出 OCI 能力 JSON。报告 OCI 版本范围、识别的挂载选项和启动时建立的 Linux 命名空间，查询无需创建容器 |
+| `cpu-features [--bitmask] <ID>` | 调用 `IContainer.cpuFeatures()`，输出目标 Sentry 看到的 Android 宿主 CPU 特征名称或十六进制位图 |
 | `help platforms` | 调用 `ISupervisor.listPlatforms()`，每行输出一个 Android 运行时支持的 Sentry 平台。当前仅有 `systrap`，查询无需创建容器 |
+| `help syscalls [--format table\|csv\|json] [--os <系统>] [--arch <架构>] [--filename <Mac 文件>] <ID>` | 调用 `IContainer.syscallCompatibility()`，以表格、CSV 或 JSON 显示目标 Sentry 实际使用的 gVisor syscall 表，可按系统和架构筛选 |
 | `checkpoint --image-path <目录>` / `restore --image-path <目录>` | 必填的子命令选项，目录是 Android 路径，CLI 不解释也不改写；`checkpoint --leave-running` 保存后保持原运行/暂停状态；`restore --bundle` 与 run 相同 |
 | `statefile [--list \| --get <键>] [--key <密钥>] <Mac 镜像文件>` | 本机读取 checkpoint 镜像头，参见[检查镜像](../runtime/checkpoint.md#检查镜像) |
 | 参数写法 | `--device SERIAL` / `--device=SERIAL` 等价；Go 风格的 `-device` 也可用。布尔选项可写 `--all=false` |
 | `exec` 的程序参数 | 容器 ID 后可用一个 `--` 分隔；其后的 argv 原样传递，程序自己的 `--device`、`--help` 和空参数不会被 CLI 消费 |
-| 帮助 | `--help` / `-h`、`help [命令]`、`<命令> --help` 在本机输出用法并退出 0。`help platforms` 沿用上游拼写查询设备 |
+| 帮助 | `--help` / `-h`、`help [命令]`、`<命令> --help` 在本机输出用法并退出 0。`help platforms` 与 `help syscalls` 沿用上游拼写查询设备 |
 | 参数错误 | 未知选项、错误位置、缺值或多余参数在本机报错并退出 2；运行或连接错误退出 1，guest 退出码沿原路径返回 |
 
 本项目只接受实际支持的选项。上游的 `--platform`、`--network`、`--root`、`--debug` 等没有对应的本地实现时会明确拒绝，不以忽略选项模拟支持；也不提供全局 `--bundle` 或 `-b` 别名。
@@ -140,6 +142,10 @@ Sentry 进程意外死亡由 Worker Binder 死亡监听转换为容器退出通�
 ### 指标
 
 `metric-metadata` 和 `export-metrics` 查询运行或暂停容器的 Sentry，输出经 [SharedByteStream](shared-byte-stream.md) 返回。导出格式的指标名前缀默认为 `runsc_`，过滤表达式匹配加前缀前的 Prometheus 指标名。`sandbox` 标签是容器 ID，累计计数器从 Sentry 进程启动时开始记账。
+
+### CPU 特征与 syscall 表
+
+`cpu-features` 和 `help syscalls` 可查询已创建、运行或暂停的容器。前者读取 gVisor 在 Android 宿主检测到的 CPU 特征，后者读取 Sentry 为执行架构注册的 syscall 表。表中的支持级别和说明来自 gVisor 的表项。当前表覆盖 `linux/arm64`，x64 程序经用户态兼容层使用这套内核 ABI。
 
 ### events
 

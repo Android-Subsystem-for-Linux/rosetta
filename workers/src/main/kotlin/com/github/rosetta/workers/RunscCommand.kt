@@ -5,8 +5,10 @@ import android.system.OsConstants
 import android.util.Log
 import com.github.rosetta.proto.hosted.ContainerStats
 import com.github.rosetta.proto.hosted.ProcessInfo
+import com.github.rosetta.proto.hosted.SyscallCompatibility
 import com.github.rosetta.workers.parcel.ContainerParams
 import com.github.rosetta.workers.parcel.ParcelProtobufMessage
+import com.github.rosetta.workers.parcel.SharedByteStream
 import com.github.rosetta.workers.runsc.RunscEdgeProto
 import com.google.protobuf.ByteString
 import kotlin.time.Duration.Companion.seconds
@@ -69,9 +71,26 @@ internal class RunscCommand(
 
         RunscEdgeProto.Start.CommandCase.EVENTS -> events(start.events)
 
-        RunscEdgeProto.Start.CommandCase.READ_FILE -> readFile(start.readFile)
+        RunscEdgeProto.Start.CommandCase.READ_FILE -> stream {
+            val request = start.readFile
+            container(request.containerId).readFile(request.path, request.offset, request.size)
+        }
 
         RunscEdgeProto.Start.CommandCase.DEBUG -> debug(start.debug)
+
+        RunscEdgeProto.Start.CommandCase.PROFILE -> stream {
+            val command = start.profile
+            container(command.containerId).profile(ParcelProtobufMessage(command.request))
+        }
+
+        RunscEdgeProto.Start.CommandCase.METRIC_METADATA -> stream {
+            container(start.metricMetadata.containerId).metricMetadata()
+        }
+
+        RunscEdgeProto.Start.CommandCase.EXPORT_METRICS -> stream {
+            val command = start.exportMetrics
+            container(command.containerId).exportMetrics(command.prefix, command.filter)
+        }
 
         RunscEdgeProto.Start.CommandCase.COMMAND_NOT_SET, null -> error("runsc: 缺少命令")
 
@@ -120,26 +139,9 @@ internal class RunscCommand(
 
             RunscEdgeProto.Start.CommandCase.FEATURES -> features()
 
-            RunscEdgeProto.Start.CommandCase.PROFILE -> {
-                session.stopInput()
-                val command = start.profile
-                session.relayOutput(
-                    container(command.containerId).profile(ParcelProtobufMessage(command.request)),
-                )
-            }
+            RunscEdgeProto.Start.CommandCase.CPU_FEATURES -> cpuFeatures(start.cpuFeatures)
 
-            RunscEdgeProto.Start.CommandCase.METRIC_METADATA -> {
-                session.stopInput()
-                session.relayOutput(container(start.metricMetadata.containerId).metricMetadata())
-            }
-
-            RunscEdgeProto.Start.CommandCase.EXPORT_METRICS -> {
-                session.stopInput()
-                val command = start.exportMetrics
-                session.relayOutput(
-                    container(command.containerId).exportMetrics(command.prefix, command.filter),
-                )
-            }
+            RunscEdgeProto.Start.CommandCase.SYSCALLS -> syscalls(start.syscalls)
 
             RunscEdgeProto.Start.CommandCase.UPDATE_PIDS_LIMIT -> {
                 val request = start.updatePidsLimit
@@ -237,6 +239,86 @@ internal class RunscCommand(
         stdout("$json\n")
     }
 
+    private suspend fun cpuFeatures(request: RunscEdgeProto.CpuFeaturesRequest) {
+        val features = container(request.containerId).cpuFeatures().protobuf()
+        val values = if (request.bitmask) {
+            features.bitmaskList.joinToString(",") {
+                "0x${it.toUInt().toString(16).padStart(8, '0')}"
+            }
+        } else {
+            features.namesList.joinToString(",")
+        }
+        stdout("$values\n")
+    }
+
+    private suspend fun syscalls(request: RunscEdgeProto.SyscallsRequest) {
+        val table = container(request.containerId)
+            .syscallCompatibility(request.os, request.arch).protobuf()
+        val text = when (request.format) {
+            RunscEdgeProto.SyscallsRequest.Format.TABLE -> {
+                val rows = buildList {
+                    add(listOf("NUM", "NAME", "SUPPORT", "NOTE"))
+                    for (entry in table.entriesList) {
+                        add(listOf(entry.number.toString(), entry.name, entry.support, entry.note))
+                        entry.urlsList.forEach { add(listOf("", "", "", "See: $it")) }
+                    }
+                }
+                "${table.os}/${table.arch}:\n\n${formatTable(rows)}"
+            }
+
+            RunscEdgeProto.SyscallsRequest.Format.CSV -> syscallCsv(table)
+
+            RunscEdgeProto.SyscallsRequest.Format.JSON -> syscallJson(table).toString()
+
+            else -> error("runsc help syscalls: 不支持的格式 ${request.formatValue}")
+        }
+        stdout("$text\n")
+    }
+
+    private fun syscallCsv(table: SyscallCompatibility): String {
+        val rows = buildList {
+            add(listOf("OS", "Arch", "Num", "Name", "Support", "Note"))
+            for (entry in table.entriesList) {
+                val note = buildString {
+                    append(entry.note)
+                    entry.urlsList.forEach { append("\nSee: $it") }
+                }
+                add(
+                    listOf(
+                        table.os,
+                        table.arch,
+                        entry.number.toString(),
+                        entry.name,
+                        entry.support,
+                        note,
+                    ),
+                )
+            }
+        }
+        return rows.joinToString("\n") { row ->
+            row.joinToString(",") { "\"${it.replace("\"", "\"\"")}\"" }
+        }
+    }
+
+    private fun syscallJson(table: SyscallCompatibility) = buildJsonObject {
+        putJsonObject(table.os) {
+            putJsonObject(table.arch) {
+                putJsonObject("syscalls") {
+                    for (entry in table.entriesList) {
+                        putJsonObject(entry.number.toString()) {
+                            put("name", entry.name)
+                            put("support", entry.support)
+                            if (entry.note.isNotEmpty()) put("note", entry.note)
+                            if (entry.urlsCount > 0) {
+                                put("urls", JsonArray(entry.urlsList.map(::JsonPrimitive)))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun events(request: RunscEdgeProto.Events): Int {
         require(request.intervalSeconds > 0) { "runsc events: 非法采集间隔 ${request.intervalSeconds} 秒" }
         session.stopInput()
@@ -283,8 +365,12 @@ internal class RunscCommand(
                         it.pgid.toString(), it.c.toString(), it.tty, it.stime, it.time, it.cmd,
                     )
                 }
+        return formatTable(rows)
+    }
+
+    private fun formatTable(rows: List<List<String>>): String {
         val widths = rows.first().indices.map { column ->
-            maxOf(PROCESS_COLUMN_WIDTH, rows.maxOf { it[column].length } + PROCESS_COLUMN_PADDING)
+            maxOf(TABLE_COLUMN_WIDTH, rows.maxOf { it[column].length } + TABLE_COLUMN_PADDING)
         }
         return rows.joinToString("\n") { row ->
             row.mapIndexed { column, cell ->
@@ -299,10 +385,9 @@ internal class RunscCommand(
         )
     }
 
-    private suspend fun readFile(request: RunscEdgeProto.ReadFile): Int {
+    private suspend fun stream(open: () -> SharedByteStream): Int {
         session.stopInput()
-        val target = container(request.containerId)
-        session.relayOutput(target.readFile(request.path, request.offset, request.size))
+        session.relayOutput(open())
         return 0
     }
 
@@ -396,8 +481,8 @@ internal class RunscCommand(
 
     companion object {
         private const val TAG = "RunscCommand"
-        private const val PROCESS_COLUMN_WIDTH = 10
-        private const val PROCESS_COLUMN_PADDING = 3
+        private const val TABLE_COLUMN_WIDTH = 10
+        private const val TABLE_COLUMN_PADDING = 3
 
         /** Missing stdio: the Sentry supplies pipes that read EOF and discard output. */
         private val DETACHED_STDIO = arrayOfNulls<ParcelFileDescriptor>(3)
