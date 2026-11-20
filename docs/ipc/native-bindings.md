@@ -54,6 +54,7 @@ flowchart TB
 | Sentry.Exec | request：`[]byte`，编码 ExecRequest；stdinFD/stdoutFD/stderrFD：各 int64 | *ExecSession，error | sentry Kotlin → Go |
 | Sentry.ExecutorUsage | 无 | `[]byte`，编码 ExecutorUsageSnapshot；error | sentry Kotlin → Go |
 | Sentry.Processes | 无 | `[]byte`，编码 ProcessList；error | sentry Kotlin → Go |
+| Sentry.MemoryUsage | full：bool | `[]byte`，编码 MemoryUsageSnapshot；error | sentry Kotlin → Go |
 
 `[]byte` 在 Kotlin 对应 ByteArray，不保证零拷贝。参数仅在同步调用期间借用，Go 如需跨调用保留必须复制。PB 解析/编码失败通过现有 error → 异常通路传播，不返回假成功或忽略编码错误。
 
@@ -65,6 +66,7 @@ flowchart TB
 | ProcessInfo | pid / ppid / pgid | int32 | guest PID / 父 PID / 进程组 ID |
 | ProcessInfo | c | int32 | gVisor 计算的进程 CPU 使用百分比 |
 | ProcessInfo | tty / stime / time / cmd | string | gVisor 的终端名、启动时间、CPU 时间和短命令名 |
+| MemoryUsageSnapshot | unknown / system / anonymous / page_cache / mapped / tmpfs / ramdiskfs / total | uint64 | [gVisor 内存用量](../runtime/memory.md#容器内存用量)，以字节计 |
 | ExecutorUsageSnapshot | executors | repeated ExecutorUsageEntry | 一次管理快照；空列表合法 |
 | ExecutorUsageEntry | worker_id | string | 既有 executor WorkerId |
 | ExecutorUsageEntry | phase | ExecutorPhase enum | ACTIVE、CLEANING、IDLE、RETIRING；UNSPECIFIED/未知值报错 |

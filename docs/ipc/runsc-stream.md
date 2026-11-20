@@ -32,6 +32,7 @@
 | restore | restore：`Restore` | container_id、spec_json、detach 与 run 相同；image_path：Protobuf string，Android 目录 |
 | state/delete/pause/resume/wait | 各自同名字段：`ContainerRef` | container_id：Protobuf string |
 | ps | ps：`Ps` | container_id：Protobuf string；format：Ps.Format，TABLE 或 JSON，未指定/未知枚举报错 |
+| usage | memory_usage：`MemoryUsageRequest` | container_id：Protobuf string；full：Protobuf bool |
 | list | list_containers：`ListContainers` | 无字段 |
 | help platforms | list_platforms：`ListPlatforms` | 无字段 |
 

@@ -38,3 +38,9 @@ flowchart LR
 gVisor 上游 pgalloc/memutil 的通用实现保留，包括回收、清零能力和上游自带的 DiskBackedFile 选项，本产品不选 DiskBackedFile。Android 的 statx/membarrier/I/O 兼容在 [hostcompat](../gvisor/hostcompat.md)，与内存文件无关。
 
 静态资源的只读 FD 及其回收遵循[资源目录与 guest 挂载](assets.md)。
+
+## 容器内存用量
+
+CLI 和 UI 都经 `ISupervisor.getContainer(id)` 取得 `IContainer`，再调用 `memoryUsage(full)`。Sentry 为运行或暂停中的容器调用 gVisor 的 `control.Usage.Collect`。返回的 `MemoryUsage.snapshot` 是独立值，调用方可直接读取字节数。例如 `snapshot.total` 是总用量。容器尚未启动或已经退出时，查询返回错误。
+
+默认查询读取 MemoryFile 已分配的字节数 `Unknown` 和 gVisor 记账的 `Mapped`。详细查询按 gVisor 类别拆分内存，沿用上游扫描限频。这个口径涵盖 gVisor 记账的内存，Android 进程 RSS 和 executor 的 JIT 容量另有各自的口径。

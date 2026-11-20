@@ -6,6 +6,7 @@ import android.os.ParcelFileDescriptor;
 import com.github.rosetta.workers.IContainerListener;
 import com.github.rosetta.workers.IExecSession;
 import com.github.rosetta.workers.parcel.ContainerInfo;
+import com.github.rosetta.workers.parcel.MemoryUsage;
 import com.github.rosetta.workers.parcel.ProcessList;
 
 interface IContainer {
@@ -33,6 +34,9 @@ interface IContainer {
 
     /* 运行或暂停容器内的 guest 进程快照,按 PID 排序。 */
     ProcessList processes();
+
+    /* 运行或暂停容器的内存用量,单位为字节。full 时按类别采集。 */
+    MemoryUsage memoryUsage(boolean full);
 
     /* 容器内起新进程;返回会话对象(exec 有自己的事件/信号生命周期)。 */
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);

@@ -418,6 +418,23 @@ func (s *Sentry) Processes() ([]byte, error) {
 	return proto.Marshal(snapshot)
 }
 
+// MemoryUsage returns the gVisor accounting snapshot encoded as MemoryUsageSnapshot.
+func (s *Sentry) MemoryUsage(full bool) ([]byte, error) {
+	runtime, err := s.current()
+	if err != nil {
+		return nil, err
+	}
+	usage, err := runtime.MemoryUsage(full)
+	if err != nil {
+		return nil, err
+	}
+	return proto.Marshal(&hostedpb.MemoryUsageSnapshot{
+		Unknown: usage.Unknown, System: usage.System, Anonymous: usage.Anonymous,
+		PageCache: usage.PageCache, Mapped: usage.Mapped, Tmpfs: usage.Tmpfs,
+		Ramdiskfs: usage.Ramdiskfs, Total: usage.Total,
+	})
+}
+
 // Exec 在容器内起新进程;退出经监听者通知(不阻塞调用方)。
 func (s *Sentry) Exec(encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecSession, error) {
 	stdio := []int{int(stdinFD), int(stdoutFD), int(stderrFD)}

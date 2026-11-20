@@ -258,6 +258,20 @@ func (r *Runtime) Processes() ([]*controlapi.Process, error) {
 	return processes, nil
 }
 
+func (r *Runtime) MemoryUsage(full bool) (controlapi.MemoryUsage, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var snapshot controlapi.MemoryUsage
+	if !r.started || r.exited || r.closed.Load() {
+		return snapshot, fmt.Errorf("boot: 容器 %q 未运行", r.ID)
+	}
+	usage := control.Usage{Kernel: r.Kernel}
+	if err := usage.Collect(&controlapi.MemoryUsageOpts{Full: full}, &snapshot); err != nil {
+		return snapshot, fmt.Errorf("boot: 采集容器 %q 的内存用量: %w", r.ID, err)
+	}
+	return snapshot, nil
+}
+
 func (r *Runtime) Signal(signo int32, all bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

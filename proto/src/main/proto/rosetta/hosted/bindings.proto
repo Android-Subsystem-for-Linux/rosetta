@@ -36,6 +36,18 @@ message ProcessInfo {
   string cmd = 9;
 }
 
+// All values are gVisor memory accounting counters in bytes.
+message MemoryUsageSnapshot {
+  uint64 unknown = 1;
+  uint64 system = 2;
+  uint64 anonymous = 3;
+  uint64 page_cache = 4;
+  uint64 mapped = 5;
+  uint64 tmpfs = 6;
+  uint64 ramdiskfs = 7;
+  uint64 total = 8;
+}
+
 message ExecutorUsageSnapshot {
   repeated ExecutorUsageEntry executors = 1;
 }

@@ -26,6 +26,7 @@ const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
   kill [--all] <容器 ID> [信号]
   state | delete | pause | resume | wait <容器 ID>
   ps [--format table|json] <容器 ID>
+  usage [--full] <容器 ID>
   list
   help platforms
   help [命令]
@@ -92,6 +93,8 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		return c.parseKill(args)
 	case "ps":
 		return c.parsePS(args)
+	case "usage":
+		return c.parseUsage(args)
 	case "start", "state", "delete", "pause", "resume", "wait", "list":
 		return c.parseControl(name, args)
 	default:
@@ -301,6 +304,22 @@ func (c *commandLine) parsePS(args []string) (*runscpb.Start, error) {
 		return nil, fmt.Errorf("runsc ps: 不支持的格式 %q", *format)
 	}
 	return &runscpb.Start{Command: &runscpb.Start_Ps{Ps: request}}, nil
+}
+
+func (c *commandLine) parseUsage(args []string) (*runscpb.Start, error) {
+	flags := flag.NewFlagSet("runsc usage", flag.ContinueOnError)
+	full := flags.Bool("full", false, "按类别采集详细的内存用量")
+	args, err := c.parseFlags(flags, args, "runsc [全局选项] usage [--full] <容器 ID>")
+	if err != nil {
+		return nil, err
+	}
+	id, err := c.containerID("usage", args)
+	if err != nil {
+		return nil, err
+	}
+	return &runscpb.Start{Command: &runscpb.Start_MemoryUsage{MemoryUsage: &runscpb.MemoryUsageRequest{
+		ContainerId: id, Full: *full,
+	}}}, nil
 }
 
 func (c *commandLine) parseControl(name string, args []string) (*runscpb.Start, error) {

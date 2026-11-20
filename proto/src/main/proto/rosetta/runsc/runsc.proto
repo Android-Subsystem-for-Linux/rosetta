@@ -25,6 +25,7 @@ message Start {
     Create create = 13;
     ContainerRef start_container = 14;
     ListPlatforms list_platforms = 15;
+    MemoryUsageRequest memory_usage = 16;
   }
 }
 
@@ -89,6 +90,11 @@ message Ps {
 message ListContainers {}
 
 message ListPlatforms {}
+
+message MemoryUsageRequest {
+  string container_id = 1;
+  bool full = 2;
+}
 
 message Exit {
   int32 code = 1;

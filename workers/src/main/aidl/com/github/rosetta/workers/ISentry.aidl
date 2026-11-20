@@ -2,6 +2,7 @@ package com.github.rosetta.workers;
 import android.os.ParcelFileDescriptor;
 import com.github.rosetta.workers.IExecSession;
 import com.github.rosetta.workers.ISentryHost;
+import com.github.rosetta.workers.parcel.MemoryUsage;
 import com.github.rosetta.workers.parcel.SentryState;
 import com.github.rosetta.workers.parcel.ProcessList;
 import com.github.rosetta.workers.parcel.SentryChildren;
@@ -20,5 +21,6 @@ interface ISentry {
     oneway void stop();
     SentryState state();
     ProcessList processes();
+    MemoryUsage memoryUsage(boolean full);
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);
 }

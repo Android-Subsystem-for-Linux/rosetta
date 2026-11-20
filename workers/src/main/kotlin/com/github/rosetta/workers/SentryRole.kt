@@ -10,9 +10,11 @@ import com.github.rosetta.proto.hosted.ContainerStatus
 import com.github.rosetta.proto.hosted.ExecRequest
 import com.github.rosetta.proto.hosted.ExecutorPhase
 import com.github.rosetta.proto.hosted.ExecutorUsageSnapshot
+import com.github.rosetta.proto.hosted.MemoryUsageSnapshot
 import com.github.rosetta.proto.hosted.ProcessList as ProcessSnapshot
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ExecutorUsage
+import com.github.rosetta.workers.parcel.MemoryUsage
 import com.github.rosetta.workers.parcel.ProcessList
 import com.github.rosetta.workers.parcel.RoleKey
 import com.github.rosetta.workers.parcel.SentryChildren
@@ -173,6 +175,9 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         }
         override fun processes(): ProcessList = fromBinder {
             ProcessList(ProcessSnapshot.parseFrom(requireNative().processes()))
+        }
+        override fun memoryUsage(full: Boolean): MemoryUsage = fromBinder {
+            MemoryUsage(MemoryUsageSnapshot.parseFrom(requireNative().memoryUsage(full)))
         }
 
         override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =

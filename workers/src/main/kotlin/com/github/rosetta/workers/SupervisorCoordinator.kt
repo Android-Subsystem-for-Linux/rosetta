@@ -11,6 +11,7 @@ import com.github.rosetta.workers.parcel.ExecutorBinding
 import com.github.rosetta.workers.parcel.ExecutorBootstrap
 import com.github.rosetta.workers.parcel.ExecutorReady
 import com.github.rosetta.workers.parcel.ExecutorUsage
+import com.github.rosetta.workers.parcel.MemoryUsage
 import com.github.rosetta.workers.parcel.ProcessList
 import com.github.rosetta.workers.parcel.ProcessState
 import com.github.rosetta.workers.parcel.WorkerId
@@ -466,6 +467,9 @@ class SupervisorCoordinator(
         }
         override fun processes(): ProcessList? = fromBinder {
             workers.call(liveOwner(), sentryFactory) { it.processes() }
+        }
+        override fun memoryUsage(full: Boolean): MemoryUsage = fromBinder {
+            workers.call(liveOwner(), sentryFactory) { it.memoryUsage(full) }
         }
         override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =
             withStdio(stdio) {

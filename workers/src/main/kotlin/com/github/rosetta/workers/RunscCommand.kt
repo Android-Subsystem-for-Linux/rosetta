@@ -15,6 +15,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /** Adapts the single gRPC command contract to the same public AIDL used by the UI. */
 internal class RunscCommand(
@@ -99,6 +101,8 @@ internal class RunscCommand(
 
             RunscEdgeProto.Start.CommandCase.PS -> processes(start.ps)
 
+            RunscEdgeProto.Start.CommandCase.MEMORY_USAGE -> memoryUsage(start.memoryUsage)
+
             RunscEdgeProto.Start.CommandCase.LIST_PLATFORMS ->
                 stdout(supervisor.listPlatforms().joinToString("") { "$it\n" })
 
@@ -146,6 +150,21 @@ internal class RunscCommand(
             else -> error("runsc ps: 不支持的格式 ${request.formatValue}")
         }
         stdout(text + "\n")
+    }
+
+    private suspend fun memoryUsage(request: RunscEdgeProto.MemoryUsageRequest) {
+        val usage = container(request.containerId).memoryUsage(request.full).snapshot
+        val json = buildJsonObject {
+            put("Unknown", usage.unknown)
+            put("System", usage.system)
+            put("Anonymous", usage.anonymous)
+            put("PageCache", usage.pageCache)
+            put("Mapped", usage.mapped)
+            put("Tmpfs", usage.tmpfs)
+            put("Ramdiskfs", usage.ramdiskfs)
+            put("Total", usage.total)
+        }
+        stdout("$json\n")
     }
 
     private fun processTable(processes: List<ProcessInfo>): String {
