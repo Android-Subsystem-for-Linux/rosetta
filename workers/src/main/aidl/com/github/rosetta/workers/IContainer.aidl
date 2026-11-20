@@ -56,6 +56,8 @@ interface IContainer {
     SharedByteStream readFile(String path, long offset, long size);
     SharedByteStream dumpStacks();
     SharedByteStream profile(in ParcelProtobufMessage<ProfileRequest> request);
+    SharedByteStream metricMetadata();
+    SharedByteStream exportMetrics(String prefix, String filter);
     /* Sentry 日志级别，0 为 warning、1 为 info、2 为 debug。 */
     void setLogLevel(int level);
 

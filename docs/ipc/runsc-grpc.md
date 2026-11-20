@@ -39,7 +39,7 @@ flowchart LR
 
 ## 命令与路径
 
-公开命令是上游 runsc 的子集：`spec / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / usage / events / read-control / write-control / update / read / debug / profile / list / features / help platforms`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
+公开命令是上游 runsc 的子集：`spec / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / usage / events / read-control / write-control / update / read / debug / profile / metric-metadata / export-metrics / list / features / help platforms`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
 参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。本项目增加 `--device` 选择 Android 设备：
 
@@ -83,6 +83,8 @@ runsc help run
 | `read [--offset <偏移>] [--size <字节数>] <ID> <guest 绝对路径>` | 调用 `IContainer.readFile()`，把运行或暂停容器中的文件原始字节写到 stdout。偏移从 0 开始，长度 0 表示读到 EOF |
 | `debug [--log-level warning\|info\|debug] [--stacks] [--ps] <ID>` | 至少指定一项。调整 Sentry 日志级别，或将 Go goroutine 栈与 guest 进程表写到 stdout。日志级别也可用 0、1、2 |
 | `profile <cpu\|heap\|goroutine\|block\|mutex\|trace> [选项] <ID>` | 调用 `IContainer.profile()`，采集目标容器 Sentry 的 Go 运行时数据 |
+| `metric-metadata <ID>` | 调用 `IContainer.metricMetadata()`，输出目标 Sentry 注册的 gVisor 指标定义，格式为文本 Protobuf |
+| `export-metrics [--exporter-prefix <前缀>] [--sandbox-metrics-filter <表达式>] <ID>` | 调用 `IContainer.exportMetrics()`，按 Prometheus 文本格式输出目标 Sentry 的当前指标 |
 | `features` | 调用 `ISupervisor.features()`，输出 OCI 能力 JSON。报告 OCI 版本范围、识别的挂载选项和启动时建立的 Linux 命名空间，查询无需创建容器 |
 | `help platforms` | 调用 `ISupervisor.listPlatforms()`，每行输出一个 Android 运行时支持的 Sentry 平台。当前仅有 `systrap`，查询无需创建容器 |
 | `checkpoint --image-path <目录>` / `restore --image-path <目录>` | 必填的子命令选项，目录是 Android 路径，CLI 不解释也不改写；`checkpoint --leave-running` 保存后保持原运行/暂停状态；`restore --bundle` 与 run 相同 |
@@ -130,6 +132,10 @@ Sentry 进程意外死亡由 Worker Binder 死亡监听转换为容器退出通�
 `profile` 在目标容器 Sentry 中采集 Go 运行时数据，运行与暂停状态均可查询。`cpu`、`block`、`mutex` 和 `trace` 的 `--duration` 默认 30 秒，`heap --delay` 默认立即采集，`goroutine` 立即输出栈。`cpu`、`heap`、`block` 和 `mutex` 输出供 `go tool pprof` 读取的数据；`trace` 输出供 `go tool trace` 读取的数据，包含 Sentry 的 guest 任务跟踪。采集范围是 Sentry 进程中的 Go 运行时，executor 侧执行时间由执行端工具测量。
 
 默认写 stdout；`--output` 指定 Mac 上的文件。UI 调用 `IContainer.profile()` 时传入 `ParcelProtobufMessage<ProfileRequest>`，并读取返回的 [SharedByteStream](shared-byte-stream.md)。关闭流或断开 CLI 会结束采集。同一 Sentry 中，同种定时采集一次只能进行一项。
+
+### 指标
+
+`metric-metadata` 和 `export-metrics` 查询运行或暂停容器的 Sentry，输出经 [SharedByteStream](shared-byte-stream.md) 返回。导出格式的指标名前缀默认为 `runsc_`，过滤表达式匹配加前缀前的 Prometheus 指标名。`sandbox` 标签是容器 ID，累计计数器从 Sentry 进程启动时开始记账。
 
 ### events
 

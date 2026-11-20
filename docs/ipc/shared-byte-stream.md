@@ -2,7 +2,7 @@
 
 [Binder](binder.md) · [runsc 输出转发](runsc-stream.md) · [内存文件](../runtime/memory.md)
 
-`SharedByteStream` 是框架的大块顺序输出接口。UI 与 runsc 接入层从容器 AIDL 得到同一种可关闭的 Parcelable。生产者包括 guest 文件读取、Sentry 栈输出和 Go 性能采集。
+`SharedByteStream` 是框架的大块顺序输出接口。UI 与 runsc 接入层从容器 AIDL 得到同一种可关闭的 Parcelable。生产者包括 guest 文件读取、Sentry 栈输出、Go 性能采集和指标导出。
 
 ```mermaid
 flowchart LR

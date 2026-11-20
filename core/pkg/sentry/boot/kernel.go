@@ -17,6 +17,7 @@ import (
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/cpuid"
 	"gvisor.dev/gvisor/pkg/memutil"
+	"gvisor.dev/gvisor/pkg/metric"
 	"gvisor.dev/gvisor/pkg/rand"
 	cgroup2fs "gvisor.dev/gvisor/pkg/sentry/fsimpl/cgroup2fs"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
@@ -50,6 +51,10 @@ func initProcessGlobals() error {
 		}
 		if err := usage.Init(); err != nil {
 			initGlobal.err = fmt.Errorf("boot: 内存记账: %w", err)
+			return
+		}
+		if err := metric.Initialize(); err != nil {
+			initGlobal.err = fmt.Errorf("boot: 指标注册: %w", err)
 		}
 	})
 	return initGlobal.err

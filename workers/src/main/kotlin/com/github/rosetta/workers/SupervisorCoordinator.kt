@@ -513,6 +513,13 @@ class SupervisorCoordinator(
         override fun profile(request: ParcelProtobufMessage<ProfileRequest>): SharedByteStream =
             fromBinder { workers.call(liveOwner(), sentryFactory) { it.profile(request) } }
 
+        override fun metricMetadata(): SharedByteStream =
+            fromBinder { workers.call(liveOwner(), sentryFactory) { it.metricMetadata() } }
+
+        override fun exportMetrics(prefix: String, filter: String): SharedByteStream = fromBinder {
+            workers.call(liveOwner(), sentryFactory) { it.exportMetrics(prefix, filter) }
+        }
+
         override fun setLogLevel(level: Int) = fromBinder {
             workers.call(liveOwner(), sentryFactory) { it.setLogLevel(level) }
         }

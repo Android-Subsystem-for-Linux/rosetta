@@ -128,6 +128,19 @@ internal class RunscCommand(
                 )
             }
 
+            RunscEdgeProto.Start.CommandCase.METRIC_METADATA -> {
+                session.stopInput()
+                session.relayOutput(container(start.metricMetadata.containerId).metricMetadata())
+            }
+
+            RunscEdgeProto.Start.CommandCase.EXPORT_METRICS -> {
+                session.stopInput()
+                val command = start.exportMetrics
+                session.relayOutput(
+                    container(command.containerId).exportMetrics(command.prefix, command.filter),
+                )
+            }
+
             RunscEdgeProto.Start.CommandCase.UPDATE_PIDS_LIMIT -> {
                 val request = start.updatePidsLimit
                 container(request.containerId).updatePidsLimit(request.limit)

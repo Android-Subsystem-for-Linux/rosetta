@@ -33,6 +33,8 @@ interface ISentry {
     SharedByteStream readFile(String path, long offset, long size);
     SharedByteStream dumpStacks();
     SharedByteStream profile(in ParcelProtobufMessage<ProfileRequest> request);
+    SharedByteStream metricMetadata();
+    SharedByteStream exportMetrics(String prefix, String filter);
     void setLogLevel(int level);
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);
 }

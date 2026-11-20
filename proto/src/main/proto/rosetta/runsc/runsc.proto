@@ -36,6 +36,8 @@ message Start {
     ReadFile read_file = 22;
     Debug debug = 23;
     Profile profile = 24;
+    ContainerRef metric_metadata = 25;
+    ExportMetrics export_metrics = 26;
   }
 }
 
@@ -148,6 +150,12 @@ message Debug {
 message Profile {
   string container_id = 1;
   rosetta.hosted.ProfileRequest request = 2;
+}
+
+message ExportMetrics {
+  string container_id = 1;
+  string prefix = 2;
+  string filter = 3;
 }
 
 message Exit {

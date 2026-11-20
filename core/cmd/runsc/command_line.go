@@ -36,6 +36,8 @@ const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
   read [--offset <偏移>] [--size <字节数>] <容器 ID> <guest 绝对路径>
   debug [--stacks] [--ps] [--log-level warning|info|debug] <容器 ID>
   profile <cpu|heap|goroutine|block|mutex|trace> [选项] <容器 ID>
+  metric-metadata <容器 ID>
+  export-metrics [--exporter-prefix <前缀>] [--sandbox-metrics-filter <正则表达式>] <容器 ID>
   features
   list
   help platforms
@@ -119,9 +121,11 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		return c.parseDebug(args)
 	case "profile":
 		return c.parseProfile(args)
+	case "export-metrics":
+		return c.parseMetricExport(args)
 	case "read-control", "write-control":
 		return c.parseCgroupControl(name, args)
-	case "start", "state", "delete", "pause", "resume", "wait", "list":
+	case "start", "state", "delete", "pause", "resume", "wait", "list", "metric-metadata":
 		return c.parseControl(name, args)
 	default:
 		return nil, fmt.Errorf("runsc: 未知子命令 %q", name)
@@ -459,6 +463,8 @@ func (c *commandLine) parseControl(name string, args []string) (*runscpb.Start, 
 		start.Command = &runscpb.Start_Resume{Resume: ref}
 	case "wait":
 		start.Command = &runscpb.Start_Wait{Wait: ref}
+	case "metric-metadata":
+		start.Command = &runscpb.Start_MetricMetadata{MetricMetadata: ref}
 	}
 	return start, nil
 }

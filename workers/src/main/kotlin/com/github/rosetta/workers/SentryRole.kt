@@ -222,6 +222,12 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun profile(request: ParcelProtobufMessage<ProfileRequest>): SharedByteStream =
             fromBinder { adoptStream(requireNative().profile(request.protobuf().toByteArray())) }
 
+        override fun metricMetadata(): SharedByteStream =
+            fromBinder { adoptStream(requireNative().metricMetadata()) }
+
+        override fun exportMetrics(prefix: String, filter: String): SharedByteStream =
+            fromBinder { adoptStream(requireNative().exportMetrics(prefix, filter)) }
+
         override fun setLogLevel(level: Int) = fromBinder {
             requireNative().setLogLevel(level.toLong())
         }
