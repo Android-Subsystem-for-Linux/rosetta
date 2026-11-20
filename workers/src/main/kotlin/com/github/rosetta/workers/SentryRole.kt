@@ -6,18 +6,16 @@ import android.os.Parcelable
 import android.util.Log
 import com.github.rosetta.gobind.bind.Bind
 import com.github.rosetta.gobind.sentry.Sentry_ as NativeSentry
-import com.github.rosetta.proto.hosted.ContainerStatsSnapshot
+import com.github.rosetta.proto.hosted.ContainerStats
 import com.github.rosetta.proto.hosted.ContainerStatus
 import com.github.rosetta.proto.hosted.ExecRequest
 import com.github.rosetta.proto.hosted.ExecutorPhase
 import com.github.rosetta.proto.hosted.ExecutorUsageSnapshot
-import com.github.rosetta.proto.hosted.MemoryUsageSnapshot
-import com.github.rosetta.proto.hosted.ProcessList as ProcessSnapshot
+import com.github.rosetta.proto.hosted.MemoryUsage
+import com.github.rosetta.proto.hosted.ProcessList
 import com.github.rosetta.workers.parcel.ContainerInfo
-import com.github.rosetta.workers.parcel.ContainerStats
 import com.github.rosetta.workers.parcel.ExecutorUsage
-import com.github.rosetta.workers.parcel.MemoryUsage
-import com.github.rosetta.workers.parcel.ProcessList
+import com.github.rosetta.workers.parcel.ParcelProtobuf
 import com.github.rosetta.workers.parcel.RoleKey
 import com.github.rosetta.workers.parcel.SentryChildren
 import com.github.rosetta.workers.parcel.SentryState
@@ -175,14 +173,14 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun state(): SentryState = fromBinder {
             native?.let(::stateOf) ?: SentryState(ContainerInfo.STATE_CREATING, 0, 0)
         }
-        override fun processes(): ProcessList = fromBinder {
-            ProcessList(ProcessSnapshot.parseFrom(requireNative().processes()))
+        override fun processes(): ParcelProtobuf<ProcessList> = fromBinder {
+            ParcelProtobuf(ProcessList.parseFrom(requireNative().processes()))
         }
-        override fun memoryUsage(full: Boolean): MemoryUsage = fromBinder {
-            MemoryUsage(MemoryUsageSnapshot.parseFrom(requireNative().memoryUsage(full)))
+        override fun memoryUsage(full: Boolean): ParcelProtobuf<MemoryUsage> = fromBinder {
+            ParcelProtobuf(MemoryUsage.parseFrom(requireNative().memoryUsage(full)))
         }
-        override fun stats(): ContainerStats = fromBinder {
-            ContainerStats(ContainerStatsSnapshot.parseFrom(requireNative().stats()))
+        override fun stats(): ParcelProtobuf<ContainerStats> = fromBinder {
+            ParcelProtobuf(ContainerStats.parseFrom(requireNative().stats()))
         }
         override fun readCgroupControl(
             controller: String,

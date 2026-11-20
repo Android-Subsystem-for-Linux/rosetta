@@ -4,16 +4,16 @@ import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
+import com.github.rosetta.proto.hosted.ContainerStats
+import com.github.rosetta.proto.hosted.ExecutorBootstrap
+import com.github.rosetta.proto.hosted.MemoryUsage
+import com.github.rosetta.proto.hosted.ProcessList
 import com.github.rosetta.workers.parcel.AssetFileResult
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ContainerParams
-import com.github.rosetta.workers.parcel.ContainerStats
 import com.github.rosetta.workers.parcel.ExecutorBinding
-import com.github.rosetta.workers.parcel.ExecutorBootstrap
-import com.github.rosetta.workers.parcel.ExecutorReady
 import com.github.rosetta.workers.parcel.ExecutorUsage
-import com.github.rosetta.workers.parcel.MemoryUsage
-import com.github.rosetta.workers.parcel.ProcessList
+import com.github.rosetta.workers.parcel.ParcelProtobuf
 import com.github.rosetta.workers.parcel.ProcessState
 import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerInfo
@@ -265,7 +265,7 @@ class SupervisorCoordinator(
         }
 
         suspend fun spawnExecutor(
-            resources: ExecutorBootstrap,
+            resources: ParcelProtobuf<ExecutorBootstrap>,
             memory: ParcelFileDescriptor,
             control: ParcelFileDescriptor,
             kill: ParcelFileDescriptor,
@@ -273,7 +273,7 @@ class SupervisorCoordinator(
             val launch = WorkerLaunch(
                 WorkerId(UUID.randomUUID().toString()),
                 executorFactory.key,
-                ExecutorRole.Arguments(owner, resources.configuration.maximumThreads - 1),
+                ExecutorRole.Arguments(owner, resources.protobuf.maximumThreads - 1),
             )
             reserveWithPressure {
                 transaction {
@@ -288,19 +288,19 @@ class SupervisorCoordinator(
                 val endpoint = executorFactory.asInterface(connection.roleEndpoint)
                 val ready = workers.call(launch.id, executorFactory) {
                     it.attach(resources, memory, control, kill)
-                }
+                }.protobuf
                 val capacity = transaction {
                     requireOwner()
-                    containerDao.initialCapacity(containerId, owner, ready.metadata.capacity)
+                    containerDao.initialCapacity(containerId, owner, ready.capacity)
                     val minimum = requireNotNull(containerDao.get(containerId)).logicalCapacity
-                    check(minimum > 0 && ready.metadata.capacity >= minimum)
+                    check(minimum > 0 && ready.capacity >= minimum)
                     minimum
                 }
                 workers.ready(launch.id)
                 val binding = ExecutorBinding(
                     workers.reference(launch.id),
                     endpoint,
-                    ExecutorReady(ready.metadata.toBuilder().setCapacity(capacity).build()),
+                    ParcelProtobuf(ready.toBuilder().setCapacity(capacity).build()),
                 )
                 attached = true
                 return binding
@@ -466,13 +466,13 @@ class SupervisorCoordinator(
             val record = row()
             ContainerInfo(record.id, record.status, record.exitCode, owner)
         }
-        override fun processes(): ProcessList? = fromBinder {
+        override fun processes(): ParcelProtobuf<ProcessList> = fromBinder {
             workers.call(liveOwner(), sentryFactory) { it.processes() }
         }
-        override fun memoryUsage(full: Boolean): MemoryUsage = fromBinder {
+        override fun memoryUsage(full: Boolean): ParcelProtobuf<MemoryUsage> = fromBinder {
             workers.call(liveOwner(), sentryFactory) { it.memoryUsage(full) }
         }
-        override fun stats(): ContainerStats = fromBinder {
+        override fun stats(): ParcelProtobuf<ContainerStats> = fromBinder {
             workers.call(liveOwner(), sentryFactory) { it.stats() }
         }
         override fun readCgroupControl(

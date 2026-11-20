@@ -1,12 +1,13 @@
 package com.github.rosetta.workers;
 import android.os.ParcelFileDescriptor;
+import com.github.rosetta.proto.hosted.ContainerStats;
+import com.github.rosetta.proto.hosted.MemoryUsage;
+import com.github.rosetta.proto.hosted.ProcessList;
 import com.github.rosetta.workers.IExecSession;
 import com.github.rosetta.workers.ISentryHost;
-import com.github.rosetta.workers.parcel.ContainerStats;
-import com.github.rosetta.workers.parcel.MemoryUsage;
-import com.github.rosetta.workers.parcel.SentryState;
-import com.github.rosetta.workers.parcel.ProcessList;
+import com.github.rosetta.workers.parcel.ParcelProtobuf;
 import com.github.rosetta.workers.parcel.SentryChildren;
+import com.github.rosetta.workers.parcel.SentryState;
 import com.github.rosetta.workers.parcel.WorkerId;
 interface ISentry {
     SentryState initialize(in ISentryHost host);
@@ -21,9 +22,9 @@ interface ISentry {
     void signal(int signo, boolean all);
     oneway void stop();
     SentryState state();
-    ProcessList processes();
-    MemoryUsage memoryUsage(boolean full);
-    ContainerStats stats();
+    ParcelProtobuf<ProcessList> processes();
+    ParcelProtobuf<MemoryUsage> memoryUsage(boolean full);
+    ParcelProtobuf<ContainerStats> stats();
     String readCgroupControl(String controller, String groupPath, String name);
     void writeCgroupControl(String controller, String groupPath, String name, String value);
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);

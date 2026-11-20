@@ -47,7 +47,7 @@ flowchart TB
 
 `ReadCgroupControl(controller, groupPath, name)` 返回字符串。`WriteCgroupControl(controller, groupPath, name, value)` 的附加参数也是字符串。两者经同步 gomobile 调用，Go 错误转换为异常。参数语义见 [cgroup 控制](../runtime/kernel-capabilities.md#cgroup-控制)。
 
-[Executor 引导消息](executor-bootstrap.md)由顶层 proto 同时生成 Go/JVM/Rust 类型；FFI 传 PB bytes，Binder 直接包装原 PB 对象，没有手写字段镜像。只有初始化使用 PB，原 systrap 与映射热路径不变。
+[Executor 引导消息](executor-bootstrap.md)由顶层 proto 同时生成 Go/JVM/Rust 类型。FFI 传 PB bytes，Binder 通过 [ParcelProtobuf](binder.md#消息传输)交付生成的消息对象。
 
 ## 批量方法
 
@@ -58,8 +58,8 @@ flowchart TB
 | Sentry.Exec | request：`[]byte`，编码 ExecRequest；stdinFD/stdoutFD/stderrFD：各 int64 | *ExecSession，error | sentry Kotlin → Go |
 | Sentry.ExecutorUsage | 无 | `[]byte`，编码 ExecutorUsageSnapshot；error | sentry Kotlin → Go |
 | Sentry.Processes | 无 | `[]byte`，编码 ProcessList；error | sentry Kotlin → Go |
-| Sentry.MemoryUsage | full：bool | `[]byte`，编码 MemoryUsageSnapshot；error | sentry Kotlin → Go |
-| Sentry.Stats | 无 | `[]byte`，编码 ContainerStatsSnapshot；error | sentry Kotlin → Go |
+| Sentry.MemoryUsage | full：bool | `[]byte`，编码 MemoryUsage；error | sentry Kotlin → Go |
+| Sentry.Stats | 无 | `[]byte`，编码 ContainerStats；error | sentry Kotlin → Go |
 
 `[]byte` 在 Kotlin 对应 ByteArray，不保证零拷贝。参数仅在同步调用期间借用，Go 如需跨调用保留必须复制。PB 解析/编码失败通过现有 error → 异常通路传播，不返回假成功或忽略编码错误。
 
@@ -71,9 +71,9 @@ flowchart TB
 | ProcessInfo | pid / ppid / pgid | int32 | guest PID / 父 PID / 进程组 ID |
 | ProcessInfo | c | int32 | gVisor 计算的进程 CPU 使用百分比 |
 | ProcessInfo | tty / stime / time / cmd | string | gVisor 的终端名、启动时间、CPU 时间和短命令名 |
-| MemoryUsageSnapshot | unknown / system / anonymous / page_cache / mapped / tmpfs / ramdiskfs / total | uint64 | [gVisor 内存用量](../runtime/memory.md#容器内存用量)，以字节计 |
-| ContainerStatsSnapshot | cpu_usage_nanos / memory_usage_bytes / pids_current | uint64 | [容器采样](runsc-grpc.md#events)的 CPU 纳秒、内存字节、任务数 |
-| ContainerStatsSnapshot | network_interfaces | repeated NetworkInterfaceStats | 初始 guest 网络命名空间的网卡名称与收发包、字节计数 |
+| MemoryUsage | unknown / system / anonymous / page_cache / mapped / tmpfs / ramdiskfs / total | uint64 | [gVisor 内存用量](../runtime/memory.md#容器内存用量)，以字节计 |
+| ContainerStats | cpu_usage_nanos / memory_usage_bytes / pids_current | uint64 | [容器采样](runsc-grpc.md#events)的 CPU 纳秒、内存字节、任务数 |
+| ContainerStats | network_interfaces | repeated NetworkInterfaceStats | 初始 guest 网络命名空间的网卡名称与收发包、字节计数 |
 | ExecutorUsageSnapshot | executors | repeated ExecutorUsageEntry | 一次管理快照；空列表合法 |
 | ExecutorUsageEntry | worker_id | string | 既有 executor WorkerId |
 | ExecutorUsageEntry | phase | ExecutorPhase enum | ACTIVE、CLEANING、IDLE、RETIRING；UNSPECIFIED/未知值报错 |
@@ -81,8 +81,6 @@ flowchart TB
 Exec 在 Go 中复制容器创建时的 OCI Process，仅替换 argv；默认配置与限制见 [exec 契约](runsc-grpc.md#命令与路径)。外层 `ISentry.exec(String[], PFD[])` 不变。使用快照只在角色边界转换，systrap 内部 map 与状态机不变，不增加借出/归还的 RPC 或 SQL。
 
 `Processes` 只接受运行或暂停中的容器，直接复用 gVisor `control.Processes`，不暂停 guest。枚举期间持有 Runtime 的控制锁，防止并发关闭释放 Kernel；得到独立快照后释放锁，再编码并交付。快照由调用方持有，不保存到 Room，没有 FD 或进程所有权转移；RPC 失败沿既有异常路径传播。
-
-ExecutorBootstrap/ExecutorReady 的生成 PB 对象还作为 Parcelable 的公开字段类型，因此 workers 以 api 暴露 proto 依赖；跨 Binder 的 FD 一律使用 ParcelFileDescriptor，不传原进程 FD 数字。
 
 ## JSON 保留边界
 

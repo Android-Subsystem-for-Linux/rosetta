@@ -3,12 +3,13 @@
 package com.github.rosetta.workers;
 
 import android.os.ParcelFileDescriptor;
+import com.github.rosetta.proto.hosted.ContainerStats;
+import com.github.rosetta.proto.hosted.MemoryUsage;
+import com.github.rosetta.proto.hosted.ProcessList;
 import com.github.rosetta.workers.IContainerListener;
 import com.github.rosetta.workers.IExecSession;
 import com.github.rosetta.workers.parcel.ContainerInfo;
-import com.github.rosetta.workers.parcel.ContainerStats;
-import com.github.rosetta.workers.parcel.MemoryUsage;
-import com.github.rosetta.workers.parcel.ProcessList;
+import com.github.rosetta.workers.parcel.ParcelProtobuf;
 
 interface IContainer {
     /* 启动容器 init;stdio 随调用(runsc run 的语义落点);转发 ISentry.start。
@@ -34,13 +35,13 @@ interface IContainer {
     ContainerInfo state();
 
     /* 运行或暂停容器内的 guest 进程快照,按 PID 排序。 */
-    ProcessList processes();
+    ParcelProtobuf<ProcessList> processes();
 
     /* 运行或暂停容器的内存用量,单位为字节。full 时按类别采集。 */
-    MemoryUsage memoryUsage(boolean full);
+    ParcelProtobuf<MemoryUsage> memoryUsage(boolean full);
 
     /* 运行或暂停容器的 CPU、内存、任务数和网卡快照。 */
-    ContainerStats stats();
+    ParcelProtobuf<ContainerStats> stats();
 
     /* 在容器内核的 cgroup 层级中访问控制文件。 */
     String readCgroupControl(String controller, String groupPath, String name);

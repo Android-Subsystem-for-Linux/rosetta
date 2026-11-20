@@ -37,7 +37,7 @@ message ProcessInfo {
 }
 
 // All values are gVisor memory accounting counters in bytes.
-message MemoryUsageSnapshot {
+message MemoryUsage {
   uint64 unknown = 1;
   uint64 system = 2;
   uint64 anonymous = 3;
@@ -48,7 +48,7 @@ message MemoryUsageSnapshot {
   uint64 total = 8;
 }
 
-message ContainerStatsSnapshot {
+message ContainerStats {
   uint64 cpu_usage_nanos = 1;
   uint64 memory_usage_bytes = 2;
   uint64 pids_current = 3;

@@ -28,7 +28,7 @@ func (s *Sentry) Processes() ([]byte, error) {
 	return proto.Marshal(snapshot)
 }
 
-// MemoryUsage returns the gVisor accounting snapshot encoded as MemoryUsageSnapshot.
+// MemoryUsage returns the gVisor accounting snapshot encoded as MemoryUsage.
 func (s *Sentry) MemoryUsage(full bool) ([]byte, error) {
 	runtime, err := s.current()
 	if err != nil {
@@ -38,14 +38,14 @@ func (s *Sentry) MemoryUsage(full bool) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return proto.Marshal(&hostedpb.MemoryUsageSnapshot{
+	return proto.Marshal(&hostedpb.MemoryUsage{
 		Unknown: usage.Unknown, System: usage.System, Anonymous: usage.Anonymous,
 		PageCache: usage.PageCache, Mapped: usage.Mapped, Tmpfs: usage.Tmpfs,
 		Ramdiskfs: usage.Ramdiskfs, Total: usage.Total,
 	})
 }
 
-// Stats returns one container sample encoded as ContainerStatsSnapshot.
+// Stats returns one container sample encoded as ContainerStats.
 func (s *Sentry) Stats() ([]byte, error) {
 	runtime, err := s.current()
 	if err != nil {
@@ -55,7 +55,7 @@ func (s *Sentry) Stats() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	snapshot := &hostedpb.ContainerStatsSnapshot{
+	snapshot := &hostedpb.ContainerStats{
 		CpuUsageNanos:    stats.CPU.Usage.Total,
 		MemoryUsageBytes: stats.Memory.Usage.Usage,
 		PidsCurrent:      stats.Pids.Current,

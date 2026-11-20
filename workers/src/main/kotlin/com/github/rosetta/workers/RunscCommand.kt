@@ -3,7 +3,7 @@ package com.github.rosetta.workers
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
-import com.github.rosetta.proto.hosted.ContainerStatsSnapshot
+import com.github.rosetta.proto.hosted.ContainerStats
 import com.github.rosetta.proto.hosted.ProcessInfo
 import com.github.rosetta.workers.parcel.ContainerParams
 import com.github.rosetta.workers.runsc.RunscEdgeProto
@@ -165,7 +165,7 @@ internal class RunscCommand(
     }
 
     private suspend fun processes(request: RunscEdgeProto.Ps) {
-        val processes = container(request.containerId).processes().snapshot.processesList
+        val processes = container(request.containerId).processes().protobuf.processesList
         val text = when (request.format) {
             RunscEdgeProto.Ps.Format.TABLE -> processTable(processes)
             RunscEdgeProto.Ps.Format.JSON -> Json.encodeToString(processes.map { it.pid })
@@ -175,7 +175,7 @@ internal class RunscCommand(
     }
 
     private suspend fun memoryUsage(request: RunscEdgeProto.MemoryUsageRequest) {
-        val usage = container(request.containerId).memoryUsage(request.full).snapshot
+        val usage = container(request.containerId).memoryUsage(request.full).protobuf
         val json = buildJsonObject {
             put("Unknown", usage.unknown)
             put("System", usage.system)
@@ -194,14 +194,14 @@ internal class RunscCommand(
         session.stopInput()
         val target = container(request.containerId)
         while (true) {
-            val sample = statsJson(request.containerId, target.stats().snapshot)
+            val sample = statsJson(request.containerId, target.stats().protobuf)
             stdout("$sample\n")
             if (request.stats) return 0
             delay(request.intervalSeconds.seconds)
         }
     }
 
-    private fun statsJson(id: String, stats: ContainerStatsSnapshot) = buildJsonObject {
+    private fun statsJson(id: String, stats: ContainerStats) = buildJsonObject {
         put("type", "stats")
         put("id", id)
         putJsonObject("data") {

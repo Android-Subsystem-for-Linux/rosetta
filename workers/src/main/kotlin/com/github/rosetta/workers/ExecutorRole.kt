@@ -3,10 +3,10 @@ package com.github.rosetta.workers
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Parcelable
-import com.github.rosetta.proto.hosted.ExecutorReady as ReadyMetadata
+import com.github.rosetta.proto.hosted.ExecutorBootstrap
+import com.github.rosetta.proto.hosted.ExecutorReady
 import com.github.rosetta.shim.Executor
-import com.github.rosetta.workers.parcel.ExecutorBootstrap
-import com.github.rosetta.workers.parcel.ExecutorReady
+import com.github.rosetta.workers.parcel.ParcelProtobuf
 import com.github.rosetta.workers.parcel.RoleKey
 import com.github.rosetta.workers.parcel.WorkerId
 import com.google.auto.service.AutoService
@@ -51,11 +51,11 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
 
     override val endpoint: IExecutor = object : IExecutor.Stub() {
         override fun attach(
-            config: ExecutorBootstrap,
+            config: ParcelProtobuf<ExecutorBootstrap>,
             memoryFile: ParcelFileDescriptor,
             control: ParcelFileDescriptor,
             kill: ParcelFileDescriptor,
-        ): ExecutorReady = memoryFile.use { memory ->
+        ): ParcelProtobuf<ExecutorReady> = memoryFile.use { memory ->
             control.use { socket ->
                 kill.use { termination ->
                     fromBinder {
@@ -65,11 +65,11 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
                         runCatching {
                             check(!closing.get()) { "Executor is stopping" }
                             check(
-                                config.configuration.maximumThreads == arguments.nativeThreads + 1,
+                                config.protobuf.maximumThreads == arguments.nativeThreads + 1,
                             )
                             val cache = RoomArtifactCache(context)
                             val native = Executor(
-                                config.configuration.toByteArray(),
+                                config.protobuf.toByteArray(),
                                 listOf(
                                     memory.detachFd(),
                                     socket.detachFd(),
@@ -80,7 +80,7 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
                             )
                             check(!closing.get()) { "Executor stopped during attach" }
                             ready.complete(native)
-                            ExecutorReady(ReadyMetadata.parseFrom(native.ready()))
+                            ParcelProtobuf(ExecutorReady.parseFrom(native.ready()))
                         }.onFailure { error ->
                             ready.completeExceptionally(error)
                         }.getOrThrow()

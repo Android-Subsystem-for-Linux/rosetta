@@ -10,7 +10,7 @@ import android.os.IBinder
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.test.platform.app.InstrumentationRegistry
-import com.github.rosetta.proto.hosted.ExecutorReady as ReadyMetadata
+import com.github.rosetta.proto.hosted.ExecutorReady
 import com.github.rosetta.workers.ComponentService
 import com.github.rosetta.workers.ExecutorRole
 import com.github.rosetta.workers.RoleFactoryRegistry
@@ -18,7 +18,7 @@ import com.github.rosetta.workers.SentryChildBindings
 import com.github.rosetta.workers.SupervisorDatabase
 import com.github.rosetta.workers.WorkerManager
 import com.github.rosetta.workers.parcel.ExecutorBinding
-import com.github.rosetta.workers.parcel.ExecutorReady
+import com.github.rosetta.workers.parcel.ParcelProtobuf
 import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerLaunch
 import java.io.File
@@ -69,7 +69,7 @@ class ComponentServiceTest {
             val value = ExecutorBinding(
                 reference,
                 factory.asInterface(connected.roleEndpoint),
-                ExecutorReady(ReadyMetadata.getDefaultInstance()),
+                ParcelProtobuf(ExecutorReady.getDefaultInstance()),
             )
             children.retainExecutor(value)
             val entered = CompletableDeferred<Unit>()

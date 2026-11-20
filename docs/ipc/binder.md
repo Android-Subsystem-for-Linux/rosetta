@@ -59,6 +59,10 @@ OCI root/bind 由 Sentry 内的 decorfs 直接固定和挂载，不经过 Binder
 
 Provider 维护共享绑定并在失效时按 SDK 规则重绑；FGS 由 Mac 按 gRPC 请求启动，见[启动握手](runsc-control.md)。RunscEdge 的 gRPC 方向与全部消息见[CLI 接入](runsc-grpc.md)。Kotlin ↔ Go 的直接参数、批量 PB 和 JSON 例外见[原生参数边界](native-bindings.md)；PB 的数字 FD 只在同进程 FFI 交接，跨 Binder 使用 ParcelFileDescriptor。
 
+## 消息传输
+
+AIDL 用 `ParcelProtobuf<T>` 传递生成的 Protobuf 消息。例如 `memoryUsage(full)` 返回 `ParcelProtobuf<MemoryUsage>`，Kotlin 调用方从 `.protobuf` 读取消息字段。消息的 AIDL 声明只用来解析类型参数。共用的 `CREATOR` 通过生成消息的 Serializable 支持读回实际消息类型，结构由 `proto/` 中的 schema 定义。
+
 ## 出生与连接
 
 | 类型 | 字段与完整含义 |
