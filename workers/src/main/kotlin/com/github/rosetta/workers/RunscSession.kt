@@ -1,10 +1,10 @@
 package com.github.rosetta.workers
 
+import android.os.Looper
+import android.os.MessageQueue.OnFileDescriptorEventListener
 import android.os.ParcelFileDescriptor
-import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
-import android.system.StructPollfd
 import android.util.Log
 import com.github.rosetta.workers.parcel.SharedByteStream
 import com.github.rosetta.workers.runsc.RunscEdgeGrpcKt
@@ -30,10 +30,10 @@ import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlin.time.Duration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
@@ -48,6 +48,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 /** One authenticated CLI stream and its command/stdio children. */
@@ -252,18 +253,23 @@ internal class RunscSession(
         }
     }
 
-    private suspend fun awaitSocketClose(fd: FileDescriptor): Unit =
-        suspendCancellableCoroutine { wait ->
-            // EOF can be a half-close. With no requested events, poll wakes
-            // on hangup or error even if the client leaves its write end open.
-            wait.invokeOnCancellation { runCatching { Os.shutdown(fd, OsConstants.SHUT_RDWR) } }
-            try {
-                Os.poll(arrayOf(StructPollfd().apply { this.fd = fd }), -1)
-                wait.resume(Unit)
-            } catch (error: ErrnoException) {
-                wait.resumeWithException(error)
+    private suspend fun awaitSocketClose(fd: FileDescriptor) = withContext(Dispatchers.Main) {
+        val queue = Looper.getMainLooper().queue
+        try {
+            suspendCancellableCoroutine<Unit> { wait ->
+                // A half-close leaves input readable at EOF. Wait for a hangup or error.
+                queue.addOnFileDescriptorEventListener(
+                    fd,
+                    OnFileDescriptorEventListener.EVENT_ERROR,
+                ) { _, _ ->
+                    wait.resume(Unit)
+                    0
+                }
             }
+        } finally {
+            queue.removeOnFileDescriptorEventListener(fd)
         }
+    }
 
     private suspend fun relayOutput(stderr: Boolean, read: suspend (ByteBuffer) -> Int) {
         val bytes = ByteBuffer.allocateDirect(OUTPUT_CHUNK_BYTES)
