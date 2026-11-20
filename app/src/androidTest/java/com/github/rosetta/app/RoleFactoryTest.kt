@@ -31,7 +31,9 @@ import org.junit.Test
 class RoleFactoryTest {
     @Test
     fun generatedNestedFactoriesAreDiscoveredWithoutNativeLoading() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
         val before = File("/proc/self/maps").readText()
+        val registry = RoleFactoryRegistry.getInstance(app)
         val factories = ServiceLoader.load(
             RoleFactory::class.java,
             RoleFactory::class.java.classLoader,
@@ -42,7 +44,10 @@ class RoleFactoryTest {
         )
         assertEquals(2, factories.size)
         assertTrue(factories.all { it.javaClass.enclosingClass != null })
-        assertEquals(factories.map { it.key }.toSet(), RoleFactoryRegistry.keys())
+        assertEquals(
+            factories.associate { it.key to it.javaClass },
+            registry.keys().associateWith { registry.get(it).javaClass },
+        )
         val after = File("/proc/self/maps").readText()
         for (name in listOf("libgojni.so", "libshim.so")) {
             assertEquals(before.contains(name), after.contains(name))
@@ -55,8 +60,9 @@ class RoleFactoryTest {
         val directory = File(app.cacheDir, "generic-role-" + UUID.randomUUID()).apply { mkdirs() }
         val context = DatabaseContext(app, directory)
         val database = SupervisorDatabase.open(context)
-        val manager = WorkerManager(context, database.workerStore(), this)
-        val factory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)
+        val store = database.workerStore(context)
+        val manager = WorkerManager(context, store, this)
+        val factory = RoleFactoryRegistry.getInstance(app).get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             factory.key,
@@ -77,7 +83,7 @@ class RoleFactoryTest {
             manager.stop(launch.id)
             manager.awaitDeath(launch.id)
             assertFalse(reference.binder.isBinderAlive)
-            assertNull(database.workerStore().get(launch.id))
+            assertNull(store.get(launch.id))
         } finally {
             manager.close()
             database.close()
@@ -90,9 +96,10 @@ class RoleFactoryTest {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(app.cacheDir, "adopt-role-" + UUID.randomUUID()).apply { mkdirs() }
         val database = SupervisorDatabase.open(DatabaseContext(app, directory))
-        val original = WorkerManager(app, database.workerStore(), this)
-        val replacement = WorkerManager(app, database.workerStore(), this)
-        val factory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)
+        val store = database.workerStore(app)
+        val original = WorkerManager(app, store, this)
+        val replacement = WorkerManager(app, store, this)
+        val factory = RoleFactoryRegistry.getInstance(app).get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             factory.key,
@@ -111,7 +118,7 @@ class RoleFactoryTest {
             replacement.stop(launch.id)
             replacement.awaitDeath(launch.id)
             assertFalse(reference.binder.isBinderAlive)
-            assertNull(database.workerStore().get(launch.id))
+            assertNull(store.get(launch.id))
         } finally {
             original.close()
             replacement.close()
@@ -126,8 +133,9 @@ class RoleFactoryTest {
         val directory = File(app.cacheDir, "lost-role-" + UUID.randomUUID()).apply { mkdirs() }
         val context = DatabaseContext(app, directory, loseBinding = true)
         val database = SupervisorDatabase.open(context)
-        val manager = WorkerManager(context, database.workerStore(), this)
-        val factory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)
+        val store = database.workerStore(context)
+        val manager = WorkerManager(context, store, this)
+        val factory = RoleFactoryRegistry.getInstance(app).get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             factory.key,
@@ -145,7 +153,7 @@ class RoleFactoryTest {
                 retired.await()
                 manager.awaitDeath(launch.id)
             }
-            assertNull(database.workerStore().get(launch.id))
+            assertNull(store.get(launch.id))
         } finally {
             manager.close()
             database.close()

@@ -48,7 +48,7 @@ class SupervisorCoordinator(
     parentScope: CoroutineScope,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : AutoCloseable {
-    private val store = database.workerStore()
+    private val store = database.workerStore(context)
     private val containerDao = database.containers()
     private val sentries = database.sentries()
     private val executors = database.executors()
@@ -56,8 +56,9 @@ class SupervisorCoordinator(
         parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext.job) + dispatcher,
     )
     private val containers = ConcurrentHashMap<String, ContainerBinder>()
-    private val sentryFactory = RoleFactoryRegistry.get(SentryRole.Factory::class.java)
-    private val executorFactory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)
+    private val factories = RoleFactoryRegistry.getInstance(context)
+    private val sentryFactory = factories.get(SentryRole.Factory::class.java)
+    private val executorFactory = factories.get(ExecutorRole.Factory::class.java)
 
     init {
         workers.onDeath = ::workerDied

@@ -54,7 +54,7 @@ open class WorkerService : ComponentService() {
         launch = requested
         frozenLaunch = requested
         roleResult = scope.async(start = CoroutineStart.LAZY) {
-            val factory = RoleFactoryRegistry.get(requested.role)
+            val factory = RoleFactoryRegistry.getInstance(this@WorkerService).get(requested.role)
             val environment = WorkerEnvironment(
                 this@WorkerService,
                 requested,

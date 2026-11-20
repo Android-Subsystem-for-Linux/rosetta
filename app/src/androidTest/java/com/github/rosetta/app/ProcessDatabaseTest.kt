@@ -57,7 +57,7 @@ class ProcessDatabaseTest {
             WorkerLaunch(executor, RoleKey("executor"), ExecutorRole.Arguments(owner, 2)),
         )
         try {
-            var store = database.workerStore()
+            var store = database.workerStore(context)
             database.transaction {
                 database.containers().insert(SupervisorDatabase.ContainerRow("test", "{}"))
                 births.forEach { store.reserve(it, listOf("worker0", "worker1", "worker2")) }
@@ -74,7 +74,7 @@ class ProcessDatabaseTest {
             store.ready(executor, executorComponent)
             database.close()
             database = SupervisorDatabase.open(context)
-            store = database.workerStore()
+            store = database.workerStore(context)
             assertEquals(births, store.all().map { it.launch })
             assertEquals(ProcessState.READY, store.get(executor)?.state)
             assertEquals("birth", store.get(executor)?.instanceToken)
@@ -126,7 +126,7 @@ class ProcessDatabaseTest {
             assertEquals(false, database.enterDeviceBoot(10))
             database.transaction {
                 database.containers().insert(SupervisorDatabase.ContainerRow("test", "{}"))
-                database.workerStore().reserve(
+                database.workerStore(context).reserve(
                     WorkerLaunch(owner, RoleKey("sentry"), SentryRole.Arguments("test", "{}")),
                     listOf("worker0"),
                 )

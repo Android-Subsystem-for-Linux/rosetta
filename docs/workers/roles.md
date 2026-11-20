@@ -2,9 +2,9 @@
 
 [文档目录](../README.md) · [管理链](management.md) · [生命周期](lifecycle.md) · [模块与 KSP](../architecture/modules.md#ksp-的职责) · [术语表](../guide/glossary.md)
 
-**ServiceLoader 加载 RoleFactory 接口的实现；Factory 缓存为只读目录，按需创建真正的 Role。Role 持有 Context、参数、协程作用域和业务资源。**
+**RoleFactoryRegistry 每进程加载一次 RoleFactory，并缓存为只读目录。Factory 按需创建持有 Context、参数、协程作用域和业务资源的 Role。**
 
-Role 是固定在一个 Worker 进程中的职责实现；Factory 负责创建它。ServiceLoader 根据构建时生成的 SPI 注册信息发现 Factory，KSP 另行生成可供 Android 启动的 Service 组件。
+Role 是固定在一个 Worker 进程中的职责实现，由 Factory 创建。注册表根据构建时生成的 SPI 注册信息发现 Factory。KSP 另行生成可供 Android 启动的 Service 组件。
 
 ```mermaid
 flowchart TB
@@ -13,7 +13,7 @@ flowchart TB
     GPU["后续GpuRole.Factory"] --> A
     A --> Gen["AutoService / KSP"]
     Gen --> SPI["META-INF/services/<RoleFactory全名>"]
-    SPI --> Loader["ServiceLoader：一次加载全部Factory"]
+    SPI --> Loader["ApkServiceLoader"]
     Loader --> Map["RoleFactoryRegistry<br/>RoleKey → Factory"]
 ```
 
@@ -27,7 +27,7 @@ Factory 的泛型参数保持类型安全；SPI 注解的类字面量本身会�
 |---|---|
 | RoleFactory<Arguments, Endpoint> | 声明 RoleKey、参数类型及 KSerializer，创建 Role，将业务 Binder 适配为专属 AIDL |
 | Role<Arguments, Endpoint> | 一个 Worker 的真实运行角色；持有参数/Context/作用域，提供 endpoint 与挂起生命周期 |
-| RoleFactoryRegistry | 显式 APK ClassLoader 枚举全部 Factory，建立按 RoleKey 和 Factory 类型查询的只读 map |
+| RoleFactoryRegistry | 从 APK 发现 Factory，用接口的 ClassLoader 加载，建立按 RoleKey 和 Factory 类型查询的只读 map |
 | WorkerEnvironment | 当前 Worker 的 Context、固定出生信息、父协程作用域、自终止动作 |
 | WorkerService / WorkerManager | 公共出生、绑定、认养与回收，按 Factory 创建一个固定 Role |
 
@@ -80,7 +80,7 @@ sequenceDiagram
     participant F as 选定Factory
     participant Role as 实际Role
     W->>R: 固定 WorkerLaunch.role 查 Factory
-    R->>R: 首次加载时 ServiceLoader 枚举全部 Factory<br/>发布只读 map
+    R->>R: 首次加载时读取 SPI 并构造 Factory<br/>发布只读 map
     R-->>W: 已缓存Factory
     W->>F: create(该角色参数, WorkerEnvironment)
     F-->>W: 新Role(Context/参数/作用域)
@@ -131,4 +131,4 @@ flowchart TB
 
 `@AutoService` 由 KSP 处理器（auto-service-ksp）生成标准 META-INF/services 元数据，不手写第二份 SPI 文件；它与 Room、普通 Service 组件生成同在 KSP 上，各自独立。release 只为 RoleFactory 提供者及其无参构造器保留混淆规则；普通 Role 由 Factory 直接构造，不需要 keep 规则。
 
-ServiceLoader 使用 API26 可用的 load/iterator 与显式 APK ClassLoader；一次单线程枚举后共享只读 map，不共享可变迭代器。guest 执行、stub 借还与原生缓存访问不做发现或反射创建。验收项见[测试](../development/testing.md#worker-与空闲-stub)。
+通用 `ApkServiceLoader` 接收 Context、服务类型和可选的 ClassLoader，返回服务实例。服务由应用 ClassLoader 加载且只有一个 APK 时，优先用 `AssetManager.openNonAsset(String)` 流式读取 APK 根目录的 SPI 配置，压缩条目由 AssetManager 解压。系统限制该接口、读取或解析失败时，使用同一 ClassLoader 交给系统 `ServiceLoader`。带 split 的安装或其他 ClassLoader 也走系统 `ServiceLoader`，以枚举完整的配置。快路径先解析全部构造器，再创建服务实例。角色注册表在进程内发布只读 map。验收项见[测试](../development/testing.md#worker-与空闲-stub)。

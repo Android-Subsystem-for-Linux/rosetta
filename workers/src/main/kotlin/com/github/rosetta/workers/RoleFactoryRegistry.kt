@@ -1,16 +1,15 @@
 package com.github.rosetta.workers
 
+import android.content.Context
 import com.github.rosetta.workers.parcel.RoleKey
-import java.util.ServiceLoader
 
-object RoleFactoryRegistry {
+class RoleFactoryRegistry private constructor(context: Context) {
     private val factories: Map<RoleKey, RoleFactory<*, *>> = buildMap {
-        ServiceLoader.load(RoleFactory::class.java, RoleFactory::class.java.classLoader)
-            .forEach { factory ->
-                check(put(factory.key, factory) == null) {
-                    "Duplicate RoleFactory: ${factory.key.value}"
-                }
+        ApkServiceLoader.load(context, RoleFactory::class.java).forEach { factory ->
+            check(put(factory.key, factory) == null) {
+                "Duplicate RoleFactory: ${factory.key.value}"
             }
+        }
     }
     private val byType: Map<Class<*>, RoleFactory<*, *>> =
         factories.values.associateBy { it.javaClass }
@@ -27,4 +26,12 @@ object RoleFactoryRegistry {
     )
 
     fun keys(): Set<RoleKey> = factories.keys
+
+    companion object {
+        private var instance: RoleFactoryRegistry? = null
+
+        @Synchronized
+        fun getInstance(context: Context): RoleFactoryRegistry =
+            instance ?: RoleFactoryRegistry(context).also { instance = it }
+    }
 }

@@ -53,6 +53,7 @@ class WorkerManager(
         }
     }
 
+    private val factories = RoleFactoryRegistry.getInstance(context)
     private val mutex = Mutex()
     private val connections = mutableMapOf<WorkerId, Connection>()
     private val components = (0 until WorkerServiceGroup.Count).map {
@@ -65,7 +66,7 @@ class WorkerManager(
 
     suspend fun reserve(launch: WorkerLaunch): String {
         check(!closed)
-        val factory = RoleFactoryRegistry.get(launch.role)
+        val factory = factories.get(launch.role)
         require(factory.argumentsType.isInstance(launch.arguments))
         return store.reserve(launch, components)
     }

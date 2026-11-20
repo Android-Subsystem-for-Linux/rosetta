@@ -53,9 +53,9 @@ class ComponentServiceTest {
         val directory = File(app.cacheDir, "executor-death-" + UUID.randomUUID()).apply { mkdirs() }
         val context = RecordingBindingContext(app, directory)
         val database = SupervisorDatabase.open(context)
-        val manager = WorkerManager(context, database.workerStore(), this)
+        val manager = WorkerManager(context, database.workerStore(context), this)
         val children = SentryChildBindings(context, this)
-        val factory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)
+        val factory = RoleFactoryRegistry.getInstance(app).get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             factory.key,
@@ -144,8 +144,8 @@ class ComponentServiceTest {
             service.onCreate()
             CoroutineScope(service.lifecycleScope.coroutineContext + Dispatchers.IO)
         }
-        val manager = WorkerManager(context, database.workerStore(), root)
-        val factory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)
+        val manager = WorkerManager(context, database.workerStore(context), root)
+        val factory = RoleFactoryRegistry.getInstance(app).get(ExecutorRole.Factory::class.java)
         val launch = WorkerLaunch(
             WorkerId(UUID.randomUUID().toString()),
             factory.key,
@@ -181,9 +181,9 @@ class ComponentServiceTest {
         val directory = File(app.cacheDir, "worker-stop-" + UUID.randomUUID()).apply { mkdirs() }
         val context = RecordingBindingContext(app, directory)
         val database = SupervisorDatabase.open(context)
-        val store = database.workerStore()
+        val store = database.workerStore(context)
         val manager = WorkerManager(context, store, this)
-        val factory = RoleFactoryRegistry.get(ExecutorRole.Factory::class.java)
+        val factory = RoleFactoryRegistry.getInstance(app).get(ExecutorRole.Factory::class.java)
         val births = mutableSetOf<String>()
         val components = mutableSetOf<String>()
         var active: WorkerId? = null

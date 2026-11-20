@@ -6,7 +6,10 @@ import com.github.rosetta.workers.parcel.WorkerDescription
 import com.github.rosetta.workers.parcel.WorkerId
 import com.github.rosetta.workers.parcel.WorkerLaunch
 
-class WorkerStore internal constructor(private val database: SupervisorDatabase) {
+class WorkerStore internal constructor(
+    private val database: SupervisorDatabase,
+    private val factories: RoleFactoryRegistry,
+) {
     data class Record(
         val launch: WorkerLaunch,
         val component: String?,
@@ -23,7 +26,7 @@ class WorkerStore internal constructor(private val database: SupervisorDatabase)
     private val dao = database.workers()
 
     suspend fun reserve(launch: WorkerLaunch, components: List<String>): String {
-        val snapshot = RoleFactoryRegistry.get(launch.role).encodeArguments(launch.arguments)
+        val snapshot = factories.get(launch.role).encodeArguments(launch.arguments)
         return database.transaction {
             val occupied = dao.all().mapNotNull { it.component }.toSet()
             val component = components.firstOrNull { it !in occupied }
@@ -59,7 +62,7 @@ class WorkerStore internal constructor(private val database: SupervisorDatabase)
         WorkerLaunch(
             row.id,
             row.role,
-            RoleFactoryRegistry.get(row.role).decodeArguments(row.argumentsJson),
+            factories.get(row.role).decodeArguments(row.argumentsJson),
         ),
         row.component,
         row.state,

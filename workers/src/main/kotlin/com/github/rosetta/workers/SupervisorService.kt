@@ -54,7 +54,7 @@ class SupervisorService : ComponentService() {
                 )
                 workers = WorkerManager(
                     this@SupervisorService,
-                    opened.workerStore(),
+                    opened.workerStore(applicationContext),
                     scope,
                 )
                 val manager = SupervisorCoordinator(applicationContext, workers, opened, scope)

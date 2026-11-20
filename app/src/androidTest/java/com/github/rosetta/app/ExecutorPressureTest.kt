@@ -285,7 +285,7 @@ class ExecutorPressureTest {
         }
         private val context = DatabaseContext(app, directory)
         val database = SupervisorDatabase.open(context)
-        private val store = database.workerStore()
+        private val store = database.workerStore(context)
         private val workers = WorkerManager(context, store, scope)
         val coordinator = SupervisorCoordinator(context, workers, database, scope)
         private val containers = mutableListOf<IContainer>()

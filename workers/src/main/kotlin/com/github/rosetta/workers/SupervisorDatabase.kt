@@ -277,7 +277,8 @@ abstract class SupervisorDatabase : RoomDatabase() {
     abstract fun executors(): ExecutorDao
     abstract fun supervisorState(): SupervisorStateDao
 
-    fun workerStore(): WorkerStore = WorkerStore(this)
+    fun workerStore(context: Context): WorkerStore =
+        WorkerStore(this, RoleFactoryRegistry.getInstance(context))
 
     /** Business relationships are not a requirement for a generic Role. */
     suspend fun retireWorker(id: WorkerId) = transaction {
