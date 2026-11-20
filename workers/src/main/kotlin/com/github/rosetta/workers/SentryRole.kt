@@ -6,6 +6,7 @@ import android.os.Parcelable
 import android.util.Log
 import com.github.rosetta.gobind.bind.Bind
 import com.github.rosetta.gobind.sentry.Sentry_ as NativeSentry
+import com.github.rosetta.proto.hosted.ContainerStatsSnapshot
 import com.github.rosetta.proto.hosted.ContainerStatus
 import com.github.rosetta.proto.hosted.ExecRequest
 import com.github.rosetta.proto.hosted.ExecutorPhase
@@ -13,6 +14,7 @@ import com.github.rosetta.proto.hosted.ExecutorUsageSnapshot
 import com.github.rosetta.proto.hosted.MemoryUsageSnapshot
 import com.github.rosetta.proto.hosted.ProcessList as ProcessSnapshot
 import com.github.rosetta.workers.parcel.ContainerInfo
+import com.github.rosetta.workers.parcel.ContainerStats
 import com.github.rosetta.workers.parcel.ExecutorUsage
 import com.github.rosetta.workers.parcel.MemoryUsage
 import com.github.rosetta.workers.parcel.ProcessList
@@ -178,6 +180,9 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         }
         override fun memoryUsage(full: Boolean): MemoryUsage = fromBinder {
             MemoryUsage(MemoryUsageSnapshot.parseFrom(requireNative().memoryUsage(full)))
+        }
+        override fun stats(): ContainerStats = fromBinder {
+            ContainerStats(ContainerStatsSnapshot.parseFrom(requireNative().stats()))
         }
         override fun readCgroupControl(
             controller: String,

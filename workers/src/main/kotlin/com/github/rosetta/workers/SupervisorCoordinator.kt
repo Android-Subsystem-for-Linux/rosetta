@@ -7,6 +7,7 @@ import android.util.Log
 import com.github.rosetta.workers.parcel.AssetFileResult
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ContainerParams
+import com.github.rosetta.workers.parcel.ContainerStats
 import com.github.rosetta.workers.parcel.ExecutorBinding
 import com.github.rosetta.workers.parcel.ExecutorBootstrap
 import com.github.rosetta.workers.parcel.ExecutorReady
@@ -470,6 +471,9 @@ class SupervisorCoordinator(
         }
         override fun memoryUsage(full: Boolean): MemoryUsage = fromBinder {
             workers.call(liveOwner(), sentryFactory) { it.memoryUsage(full) }
+        }
+        override fun stats(): ContainerStats = fromBinder {
+            workers.call(liveOwner(), sentryFactory) { it.stats() }
         }
         override fun readCgroupControl(
             controller: String,

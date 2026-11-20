@@ -26,6 +26,10 @@ func TestClosedRuntimeRejectsControlOperations(t *testing.T) {
 			_, err := runtime.MemoryUsage(true)
 			return err
 		},
+		"stats": func() error {
+			_, err := runtime.Stats()
+			return err
+		},
 		"exec_signal": func() error {
 			return (&ExecHandle{runtime: runtime, group: &kernel.ThreadGroup{}}).Signal(9)
 		},

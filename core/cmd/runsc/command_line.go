@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -27,6 +28,7 @@ const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
   state | delete | pause | resume | wait <容器 ID>
   ps [--format table|json] <容器 ID>
   usage [--full] <容器 ID>
+  events [--stats] [--interval <秒>] <容器 ID>
   read-control <容器 ID> <控制器> <cgroup 路径> <文件名>
   write-control <容器 ID> <控制器> <cgroup 路径> <文件名> <值>
   list
@@ -97,6 +99,8 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		return c.parsePS(args)
 	case "usage":
 		return c.parseUsage(args)
+	case "events":
+		return c.parseEvents(args)
 	case "read-control", "write-control":
 		return c.parseCgroupControl(name, args)
 	case "start", "state", "delete", "pause", "resume", "wait", "list":
@@ -323,6 +327,26 @@ func (c *commandLine) parseUsage(args []string) (*runscpb.Start, error) {
 	}
 	return &runscpb.Start{Command: &runscpb.Start_MemoryUsage{MemoryUsage: &runscpb.MemoryUsageRequest{
 		ContainerId: id, Full: *full,
+	}}}, nil
+}
+
+func (c *commandLine) parseEvents(args []string) (*runscpb.Start, error) {
+	flags := flag.NewFlagSet("runsc events", flag.ContinueOnError)
+	stats := flags.Bool("stats", false, "采集一次统计后退出")
+	interval := flags.Int("interval", 5, "持续输出时的采集间隔，单位秒")
+	args, err := c.parseFlags(flags, args, "runsc [全局选项] events [--stats] [--interval <秒>] <容器 ID>")
+	if err != nil {
+		return nil, err
+	}
+	id, err := c.containerID("events", args)
+	if err != nil {
+		return nil, err
+	}
+	if *interval <= 0 || *interval > math.MaxInt32 {
+		return nil, fmt.Errorf("runsc events: 非法采集间隔 %d 秒", *interval)
+	}
+	return &runscpb.Start{Command: &runscpb.Start_Events{Events: &runscpb.Events{
+		ContainerId: id, Stats: *stats, IntervalSeconds: int32(*interval),
 	}}}, nil
 }
 

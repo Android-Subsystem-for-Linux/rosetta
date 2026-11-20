@@ -48,6 +48,21 @@ message MemoryUsageSnapshot {
   uint64 total = 8;
 }
 
+message ContainerStatsSnapshot {
+  uint64 cpu_usage_nanos = 1;
+  uint64 memory_usage_bytes = 2;
+  uint64 pids_current = 3;
+  repeated NetworkInterfaceStats network_interfaces = 4;
+}
+
+message NetworkInterfaceStats {
+  string name = 1;
+  uint64 rx_bytes = 2;
+  uint64 rx_packets = 3;
+  uint64 tx_bytes = 4;
+  uint64 tx_packets = 5;
+}
+
 message ExecutorUsageSnapshot {
   repeated ExecutorUsageEntry executors = 1;
 }

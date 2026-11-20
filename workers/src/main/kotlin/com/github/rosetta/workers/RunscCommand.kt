@@ -3,20 +3,26 @@ package com.github.rosetta.workers
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
+import com.github.rosetta.proto.hosted.ContainerStatsSnapshot
 import com.github.rosetta.proto.hosted.ProcessInfo
 import com.github.rosetta.workers.parcel.ContainerParams
 import com.github.rosetta.workers.runsc.RunscEdgeProto
 import com.google.protobuf.ByteString
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 
 /** Adapts the single gRPC command contract to the same public AIDL used by the UI. */
 internal class RunscCommand(
@@ -57,6 +63,8 @@ internal class RunscCommand(
         RunscEdgeProto.Start.CommandCase.EXEC -> exec(start.exec)
 
         RunscEdgeProto.Start.CommandCase.WAIT -> waitForContainer(start.wait.containerId)
+
+        RunscEdgeProto.Start.CommandCase.EVENTS -> events(start.events)
 
         RunscEdgeProto.Start.CommandCase.COMMAND_NOT_SET, null -> error("runsc: 缺少命令")
 
@@ -179,6 +187,43 @@ internal class RunscCommand(
             put("Total", usage.total)
         }
         stdout("$json\n")
+    }
+
+    private suspend fun events(request: RunscEdgeProto.Events): Int {
+        require(request.intervalSeconds > 0) { "runsc events: 非法采集间隔 ${request.intervalSeconds} 秒" }
+        session.stopInput()
+        val target = container(request.containerId)
+        while (true) {
+            val sample = statsJson(request.containerId, target.stats().snapshot)
+            stdout("$sample\n")
+            if (request.stats) return 0
+            delay(request.intervalSeconds.seconds)
+        }
+    }
+
+    private fun statsJson(id: String, stats: ContainerStatsSnapshot) = buildJsonObject {
+        put("type", "stats")
+        put("id", id)
+        putJsonObject("data") {
+            putJsonObject("cpu") {
+                putJsonObject("usage") { put("total", stats.cpuUsageNanos) }
+            }
+            putJsonObject("memory") {
+                putJsonObject("usage") { put("usage", stats.memoryUsageBytes) }
+            }
+            putJsonObject("pids") { put("current", stats.pidsCurrent) }
+            putJsonArray("network_interfaces") {
+                for (nic in stats.networkInterfacesList) {
+                    addJsonObject {
+                        put("Name", nic.name)
+                        put("RxBytes", nic.rxBytes)
+                        put("RxPackets", nic.rxPackets)
+                        put("TxBytes", nic.txBytes)
+                        put("TxPackets", nic.txPackets)
+                    }
+                }
+            }
+        }
     }
 
     private fun processTable(processes: List<ProcessInfo>): String {

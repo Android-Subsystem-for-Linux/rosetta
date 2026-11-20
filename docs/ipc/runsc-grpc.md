@@ -39,7 +39,7 @@ flowchart LR
 
 ## 命令与路径
 
-公开命令是上游 runsc 的子集：`spec / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / usage / read-control / write-control / list / help platforms`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
+公开命令是上游 runsc 的子集：`spec / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / usage / events / read-control / write-control / list / help platforms`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
 参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。本项目增加 `--device` 选择 Android 设备：
 
@@ -55,6 +55,7 @@ runsc --device emulator-5554 kill --all demo TERM
 runsc --device emulator-5554 checkpoint --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
 runsc --device emulator-5554 restore --bundle ./bundle --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
 runsc --device emulator-5554 usage --full demo
+runsc --device emulator-5554 events --stats demo
 runsc --device emulator-5554 list
 runsc --device emulator-5554 help platforms
 runsc help run
@@ -75,6 +76,7 @@ runsc help run
 | `wait <ID>` | 等待 init 退出，stdout 输出 `{"id":"<ID>","exitStatus":N}`，CLI 成功退出码为 0；信号退出按 `128 + 信号编号` 表示 |
 | `ps [--format table\|json] <ID>` | 查询运行或暂停容器的 guest 进程，按 PID 排序；默认 table，json 按上游语义只输出 PID 数组 |
 | `usage [--full] <ID>` | 输出[容器内存用量](../runtime/memory.md#容器内存用量)的 JSON，字段名与上游一致。上游的 `--fd` 选项不适用于此接入 |
+| `events [--stats] [--interval <秒>] <ID>` | 立即输出一行统计 JSON，默认每 5 秒继续采样。`--stats` 只采一次 |
 | `read-control <ID> <控制器> <路径> <文件>` | 读取 [guest cgroup 控制文件](../runtime/kernel-capabilities.md#cgroup-控制)，将去掉首尾空白的结果输出到 stdout |
 | `write-control <ID> <控制器> <路径> <文件> <值>` | 将值写入同一类 guest cgroup 控制文件，成功时静默返回 |
 | `help platforms` | 调用 `ISupervisor.listPlatforms()`，每行输出一个 Android 运行时支持的 Sentry 平台。当前仅有 `systrap`，查询无需创建容器 |
@@ -111,6 +113,19 @@ Sentry 进程意外死亡由 Worker Binder 死亡监听转换为容器退出通�
 ### ps
 
 表格列为 `UID PID PPID PGID C TTY STIME TIME CMD`，含义与 gVisor `control.Processes` 相同；PID、父 PID 和进程组 ID 都属于 guest PID namespace，不是 Android Worker PID。查询不暂停容器，得到的是枚举时的进程快照；已创建但未运行、已退出或不存在的容器报错。
+
+### events
+
+每次采样通过 `IContainer.stats()` 返回结构化快照。UI 可直接读取 `ContainerStats.snapshot`。CLI 沿用上游 `type: "stats"` 的 JSON 数据路径。
+
+| 字段 | 口径 |
+|---|---|
+| `data.cpu.usage.total` | Sentry 记账的 guest CPU 累计纳秒 |
+| `data.memory.usage.usage` | 与默认 [usage](../runtime/memory.md#容器内存用量) 相同的字节数 |
+| `data.pids.current` | guest 当前任务数，包含线程 |
+| `data.network_interfaces` | 初始 guest 网络命名空间各网卡的名称、收发包数和字节数 |
+
+运行或暂停时可采样，采样间隔须为正整数秒。持续查询期间容器退出时，下一次采样报错并结束。CLI 断开即停止采样，容器继续由原调用方管理。
 
 ## 模块边界
 

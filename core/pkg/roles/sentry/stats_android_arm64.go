@@ -1,0 +1,71 @@
+//go:build android && arm64
+
+package sentry
+
+import (
+	hostedpb "github.com/LukeXeon/rosetta/core/api/rosetta/hosted"
+	"google.golang.org/protobuf/proto"
+)
+
+// Processes 返回按 guest PID 排序的进程快照,使用共享 Protobuf 契约跨越 gomobile。
+func (s *Sentry) Processes() ([]byte, error) {
+	runtime, err := s.current()
+	if err != nil {
+		return nil, err
+	}
+	processes, err := runtime.Processes()
+	if err != nil {
+		return nil, err
+	}
+	snapshot := &hostedpb.ProcessList{}
+	for _, process := range processes {
+		snapshot.Processes = append(snapshot.Processes, &hostedpb.ProcessInfo{
+			Uid: uint32(process.UID), Pid: int32(process.PID), Ppid: int32(process.PPID),
+			Pgid: int32(process.PGID), C: process.C, Tty: process.TTY,
+			Stime: process.STime, Time: process.Time, Cmd: process.Cmd,
+		})
+	}
+	return proto.Marshal(snapshot)
+}
+
+// MemoryUsage returns the gVisor accounting snapshot encoded as MemoryUsageSnapshot.
+func (s *Sentry) MemoryUsage(full bool) ([]byte, error) {
+	runtime, err := s.current()
+	if err != nil {
+		return nil, err
+	}
+	usage, err := runtime.MemoryUsage(full)
+	if err != nil {
+		return nil, err
+	}
+	return proto.Marshal(&hostedpb.MemoryUsageSnapshot{
+		Unknown: usage.Unknown, System: usage.System, Anonymous: usage.Anonymous,
+		PageCache: usage.PageCache, Mapped: usage.Mapped, Tmpfs: usage.Tmpfs,
+		Ramdiskfs: usage.Ramdiskfs, Total: usage.Total,
+	})
+}
+
+// Stats returns one container sample encoded as ContainerStatsSnapshot.
+func (s *Sentry) Stats() ([]byte, error) {
+	runtime, err := s.current()
+	if err != nil {
+		return nil, err
+	}
+	stats, err := runtime.Stats()
+	if err != nil {
+		return nil, err
+	}
+	snapshot := &hostedpb.ContainerStatsSnapshot{
+		CpuUsageNanos:    stats.CPU.Usage.Total,
+		MemoryUsageBytes: stats.Memory.Usage.Usage,
+		PidsCurrent:      stats.Pids.Current,
+	}
+	for _, nic := range stats.NetworkInterfaces {
+		snapshot.NetworkInterfaces = append(snapshot.NetworkInterfaces, &hostedpb.NetworkInterfaceStats{
+			Name:    nic.Name,
+			RxBytes: nic.RxBytes, RxPackets: nic.RxPackets,
+			TxBytes: nic.TxBytes, TxPackets: nic.TxPackets,
+		})
+	}
+	return proto.Marshal(snapshot)
+}

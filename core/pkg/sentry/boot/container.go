@@ -13,9 +13,11 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/control/controlapi"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/host"
 	"gvisor.dev/gvisor/pkg/sentry/fsimpl/user"
+	"gvisor.dev/gvisor/pkg/sentry/inet"
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/limits"
+	"gvisor.dev/gvisor/runsc/boot/sentryapi"
 	"gvisor.dev/gvisor/runsc/specutils"
 )
 
@@ -268,15 +270,49 @@ func (r *Runtime) Processes() ([]*controlapi.Process, error) {
 func (r *Runtime) MemoryUsage(full bool) (controlapi.MemoryUsage, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var snapshot controlapi.MemoryUsage
 	if err := r.requireRunningLocked(); err != nil {
-		return snapshot, err
+		return controlapi.MemoryUsage{}, err
 	}
+	return r.collectMemoryUsageLocked(full)
+}
+
+func (r *Runtime) collectMemoryUsageLocked(full bool) (controlapi.MemoryUsage, error) {
+	var snapshot controlapi.MemoryUsage
 	usage := control.Usage{Kernel: r.Kernel}
 	if err := usage.Collect(&controlapi.MemoryUsageOpts{Full: full}, &snapshot); err != nil {
 		return snapshot, fmt.Errorf("boot: 采集容器 %q 的内存用量: %w", r.ID, err)
 	}
 	return snapshot, nil
+}
+
+func (r *Runtime) Stats() (sentryapi.Stats, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.requireRunningLocked(); err != nil {
+		return sentryapi.Stats{}, err
+	}
+	memory, err := r.collectMemoryUsageLocked(false)
+	if err != nil {
+		return sentryapi.Stats{}, err
+	}
+	var stats sentryapi.Stats
+	stats.Memory.Usage.Usage = memory.Total
+	stats.CPU.Usage.Total = control.ContainerUsage(r.Kernel)[r.ID]
+	stats.Pids.Current = uint64(r.Kernel.RootPIDNamespace().NumTasksPerContainer(r.ID))
+	network := r.Kernel.RootNetworkNamespace().Stack()
+	for _, nic := range network.Interfaces() {
+		// StatDev holds the columns of /proc/net/dev: RX starts at 0, TX at 8.
+		var counters inet.StatDev
+		if err := network.Statistics(&counters, nic.Name); err != nil {
+			return sentryapi.Stats{}, fmt.Errorf("boot: 容器 %q 采集网卡 %q: %w", r.ID, nic.Name, err)
+		}
+		stats.NetworkInterfaces = append(stats.NetworkInterfaces, &sentryapi.NetworkInterface{
+			Name:    nic.Name,
+			RxBytes: counters[0], RxPackets: counters[1],
+			TxBytes: counters[8], TxPackets: counters[9],
+		})
+	}
+	return stats, nil
 }
 
 func (r *Runtime) Signal(signo int32, all bool) error {

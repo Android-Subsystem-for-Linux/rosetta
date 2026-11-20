@@ -28,6 +28,7 @@ message Start {
     MemoryUsageRequest memory_usage = 16;
     CgroupControlRef read_control = 17;
     CgroupControlWrite write_control = 18;
+    Events events = 19;
   }
 }
 
@@ -108,6 +109,12 @@ message CgroupControlRef {
 message CgroupControlWrite {
   CgroupControlRef file = 1;
   string value = 2;
+}
+
+message Events {
+  string container_id = 1;
+  bool stats = 2;
+  int32 interval_seconds = 3;
 }
 
 message Exit {

@@ -2,6 +2,7 @@ package com.github.rosetta.workers;
 import android.os.ParcelFileDescriptor;
 import com.github.rosetta.workers.IExecSession;
 import com.github.rosetta.workers.ISentryHost;
+import com.github.rosetta.workers.parcel.ContainerStats;
 import com.github.rosetta.workers.parcel.MemoryUsage;
 import com.github.rosetta.workers.parcel.SentryState;
 import com.github.rosetta.workers.parcel.ProcessList;
@@ -22,6 +23,7 @@ interface ISentry {
     SentryState state();
     ProcessList processes();
     MemoryUsage memoryUsage(boolean full);
+    ContainerStats stats();
     String readCgroupControl(String controller, String groupPath, String name);
     void writeCgroupControl(String controller, String groupPath, String name, String value);
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);
