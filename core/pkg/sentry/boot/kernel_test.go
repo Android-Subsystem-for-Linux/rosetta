@@ -3,9 +3,12 @@
 package boot
 
 import (
+	stdcontext "context"
 	"fmt"
+	"net"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/LukeXeon/rosetta/core/assets"
 
@@ -19,6 +22,10 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
+	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
 	"gvisor.dev/gvisor/pkg/usermem"
 )
 
@@ -89,6 +96,37 @@ func TestInitialNetworkInterfaces(t *testing.T) {
 	interfaces := child.Interfaces()
 	if len(interfaces) != 1 || interfaces[linux.LOOPBACK_IFINDEX].Name != "lo" {
 		t.Fatalf("new network namespace inherited interfaces: %v", interfaces)
+	}
+}
+
+func TestRestoredLoopbackAcceptsTCP(t *testing.T) {
+	config := networkConfig{loopbackUp: true}
+	network, err := config.newStack(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer network.Destroy()
+	// The netstack serializer omits the iptables object.
+	network.Stack.SetIPTables(nil)
+	network.ResetConfig()
+	if err := config.ConfigureNetwork(network); err != nil {
+		t.Fatal(err)
+	}
+	address := tcpip.FullAddress{Addr: header.IPv4Loopback}
+	listener, err := gonet.ListenTCP(network.Stack, address, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	address.Port = uint16(listener.Addr().(*net.TCPAddr).Port)
+	ctx, cancel := stdcontext.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client, err := gonet.DialContextTCP(ctx, network.Stack, address, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -58,6 +58,9 @@ func (c networkConfig) ConfigureNetwork(s inet.Stack) error {
 	if !ok {
 		return fmt.Errorf("boot: 恢复的网络栈类型 %T 不是 netstack", s)
 	}
+	// IPTables is outside the saved stack state. Restore the same Linux
+	// defaults as a new stack before any restored endpoint sends packets.
+	net.Stack.SetIPTables(netfilter.DefaultLinuxTables(net.Stack.Clock(), net.Stack.InsecureRNG()))
 	return c.configureLinks(net.Stack)
 }
 
