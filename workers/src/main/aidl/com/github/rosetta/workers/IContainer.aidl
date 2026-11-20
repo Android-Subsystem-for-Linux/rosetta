@@ -53,6 +53,9 @@ interface IContainer {
 
     /* 流归调用方持有，关闭流即可取消本次输出。 */
     SharedByteStream readFile(String path, long offset, long size);
+    SharedByteStream dumpStacks();
+    /* Sentry 日志级别，0 为 warning、1 为 info、2 为 debug。 */
+    void setLogLevel(int level);
 
     /* 容器内起新进程;返回会话对象(exec 有自己的事件/信号生命周期)。 */
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);

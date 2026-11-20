@@ -215,6 +215,13 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun readFile(path: String, offset: Long, size: Long): SharedByteStream =
             fromBinder { adoptStream(requireNative().readFile(path, offset, size)) }
 
+        override fun dumpStacks(): SharedByteStream =
+            fromBinder { adoptStream(requireNative().dumpStacks()) }
+
+        override fun setLogLevel(level: Int) = fromBinder {
+            requireNative().setLogLevel(level.toLong())
+        }
+
         override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =
             fromBinder {
                 val params = ExecRequest.newBuilder().addAllArgv(

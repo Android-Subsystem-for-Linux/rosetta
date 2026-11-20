@@ -2,7 +2,7 @@
 
 [Binder](binder.md) · [runsc 输出转发](runsc-stream.md) · [内存文件](../runtime/memory.md)
 
-`SharedByteStream` 是框架的大块顺序输出接口。UI 与 runsc 接入层从容器 AIDL 得到同一种可关闭的 Parcelable。当前的生产者是 guest 文件读取。
+`SharedByteStream` 是框架的大块顺序输出接口。UI 与 runsc 接入层从容器 AIDL 得到同一种可关闭的 Parcelable。当前的生产者是 guest 文件读取与 Sentry 栈输出。
 
 ```mermaid
 flowchart LR
@@ -33,4 +33,4 @@ Sentry 把 Go Reader 的字节直接填入共享映射。当前每流 8 个 16 K
 
 生产者等待最后的槽归还后关闭控制端。消费者读到成功终态时 `read()` 返回 `-1`，生产者错误或终态前断连会抛出异常。CLI 先发送已读取的字节，再发送错误和退出码。
 
-消费者关掉控制 FD 时，Sentry 取消本次生产。文件读取占用 guest VFS 引用期间不持有运行时控制锁，等待空槽和等待 guest VFS 都能响应取消。checkpoint 和容器关闭先结束正在读取的 guest 文件，再保存或释放内核。
+消费者关掉控制 FD 时，Sentry 取消本次生产。文件读取占用 guest VFS 引用期间不持有运行时控制锁，等待空槽和等待 guest VFS 都能响应取消。checkpoint 和容器关闭先结束正在读取的 guest 文件，再保存或释放内核。栈输出的生命周期由 Sentry 进程持有。

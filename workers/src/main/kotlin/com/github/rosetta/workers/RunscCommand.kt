@@ -70,6 +70,8 @@ internal class RunscCommand(
 
         RunscEdgeProto.Start.CommandCase.READ_FILE -> readFile(start.readFile)
 
+        RunscEdgeProto.Start.CommandCase.DEBUG -> debug(start.debug)
+
         RunscEdgeProto.Start.CommandCase.COMMAND_NOT_SET, null -> error("runsc: 缺少命令")
 
         else -> {
@@ -279,6 +281,15 @@ internal class RunscCommand(
         session.stopInput()
         val target = container(request.containerId)
         session.relayOutput(target.readFile(request.path, request.offset, request.size))
+        return 0
+    }
+
+    private suspend fun debug(request: RunscEdgeProto.Debug): Int {
+        session.stopInput()
+        val target = container(request.containerId)
+        if (request.hasLogLevel()) target.setLogLevel(request.logLevel)
+        if (request.stacks) session.relayOutput(target.dumpStacks())
+        if (request.ps) stdout(processTable(target.processes().protobuf().processesList) + "\n")
         return 0
     }
 

@@ -506,6 +506,13 @@ class SupervisorCoordinator(
                 workers.call(liveOwner(), sentryFactory) { it.readFile(path, offset, size) }
             }
 
+        override fun dumpStacks(): SharedByteStream =
+            fromBinder { workers.call(liveOwner(), sentryFactory) { it.dumpStacks() } }
+
+        override fun setLogLevel(level: Int) = fromBinder {
+            workers.call(liveOwner(), sentryFactory) { it.setLogLevel(level) }
+        }
+
         override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =
             withStdio(stdio) {
                 fromBinder {

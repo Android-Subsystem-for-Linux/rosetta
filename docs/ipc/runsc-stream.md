@@ -37,6 +37,7 @@
 | write-control | write_control：`CgroupControlWrite` | file：`CgroupControlRef`；value：Protobuf string |
 | update | update_pids_limit：`UpdatePidsLimit` | container_id：Protobuf string；limit：正 int64 |
 | read | read_file：`ReadFile` | container_id、path：Protobuf string；offset、size：非负 int64 |
+| debug | debug：`Debug` | container_id：Protobuf string；stacks、ps：bool；log_level：可选 int32 |
 | events | events：`Events` | container_id：Protobuf string；stats：Protobuf bool，单次采样；interval_seconds：正 int32 |
 | list | list_containers：`ListContainers` | 无字段 |
 | features | features：`FeaturesRequest` | 无字段 |
@@ -69,7 +70,7 @@ Provider 没有 Service lifecycleScope。其接入对象显式持有进程生命
 | 分离启动/恢复的 stdio | 命令层不建立 FD，以三路 null 调用 start/restore；Sentry 自建管道，见[命令与路径](runsc-grpc.md#命令与路径) |
 | exec 会话 | 完成即释放；取消/断连时只终止本次未完成 exec，不删除容器 |
 | wait 订阅 | 忽略 stdin，不建立 stdio FD；完成或取消时解除退出监听，不发送信号或删除目标容器 |
-| read | 将 [SharedByteStream](shared-byte-stream.md) 的字节转为 stdout 帧。CLI 取消时关闭流 |
+| read、debug 栈 | 将 [SharedByteStream](shared-byte-stream.md) 的字节转为 stdout 帧。CLI 取消时关闭流 |
 | 查询/信号操作 | 不取得目标容器的生命周期 |
 
 Binder 调用在 IO 上执行，Mutex 只保护短时会话状态，不包 RPC 或等待。进入挂起领域后不嵌套 runBlocking。取消不代表远端操作未执行；存活接入对象记录已取得的资源并在 finally 清理，不自动重放业务操作。

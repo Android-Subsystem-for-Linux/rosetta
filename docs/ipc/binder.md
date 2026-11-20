@@ -65,7 +65,7 @@ AIDL 用 `ParcelProtobufMessage<T>` 传递生成的 Protobuf 消息。例如 `me
 
 ## 容器输出流
 
-`IContainer.readFile(path, offset, size)` 通过 AIDL 交付 `SharedByteStream`，由调用方读取和关闭。协议和 FD 所有权见 [共享内存字节流](shared-byte-stream.md)。
+`IContainer.readFile(path, offset, size)` 和 `dumpStacks()` 通过 AIDL 交付 `SharedByteStream`，由调用方读取和关闭。协议和 FD 所有权见 [共享内存字节流](shared-byte-stream.md)。
 
 ## 出生与连接
 

@@ -34,6 +34,7 @@ const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
   write-control <容器 ID> <控制器> <cgroup 路径> <文件名> <值>
   update --pids-limit <上限> <容器 ID>
   read [--offset <偏移>] [--size <字节数>] <容器 ID> <guest 绝对路径>
+  debug [--stacks] [--ps] [--log-level warning|info|debug] <容器 ID>
   features
   list
   help platforms
@@ -111,6 +112,8 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		return c.parseUpdate(args)
 	case "read":
 		return c.parseRead(args)
+	case "debug":
+		return c.parseDebug(args)
 	case "read-control", "write-control":
 		return c.parseCgroupControl(name, args)
 	case "start", "state", "delete", "pause", "resume", "wait", "list":
@@ -471,6 +474,41 @@ func (c *commandLine) parseRead(args []string) (*runscpb.Start, error) {
 	}
 	request := &runscpb.ReadFile{ContainerId: args[0], Path: args[1], Offset: *offset, Size: *size}
 	return &runscpb.Start{Command: &runscpb.Start_ReadFile{ReadFile: request}}, nil
+}
+
+func (c *commandLine) parseDebug(args []string) (*runscpb.Start, error) {
+	flags := flag.NewFlagSet("runsc debug", flag.ContinueOnError)
+	request := &runscpb.Debug{}
+	flags.BoolVar(&request.Stacks, "stacks", false, "输出 Sentry 的 Go goroutine 栈")
+	flags.BoolVar(&request.Ps, "ps", false, "输出 guest 进程表")
+	flags.Func("log-level", "设置 Sentry 日志级别，warning (0)、info (1) 或 debug (2)", func(value string) error {
+		var level int32
+		switch strings.ToLower(value) {
+		case "warning", "0":
+			level = 0
+		case "info", "1":
+			level = 1
+		case "debug", "2":
+			level = 2
+		default:
+			return fmt.Errorf("不支持的日志级别 %q", value)
+		}
+		request.LogLevel = &level
+		return nil
+	})
+	args, err := c.parseFlags(flags, args, "runsc [全局选项] debug [--stacks] [--ps] [--log-level warning|info|debug] <容器 ID>")
+	if err != nil {
+		return nil, err
+	}
+	id, err := c.containerID("debug", args)
+	if err != nil {
+		return nil, err
+	}
+	if !request.Stacks && !request.Ps && request.LogLevel == nil {
+		return nil, errors.New("runsc debug: 请指定 --stacks、--ps 或 --log-level")
+	}
+	request.ContainerId = id
+	return &runscpb.Start{Command: &runscpb.Start_Debug{Debug: request}}, nil
 }
 
 func (c *commandLine) parseSignal(value string) (int32, error) {

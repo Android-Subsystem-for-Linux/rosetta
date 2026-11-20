@@ -3,9 +3,12 @@
 package sentry
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 
 	"github.com/LukeXeon/rosetta/core/pkg/hosted/bytestream"
+	"gvisor.dev/gvisor/pkg/log"
 )
 
 // StreamDescriptors transfers both reader FDs to the Kotlin role.
@@ -34,4 +37,19 @@ func (s *Sentry) ReadFile(name string, offset, size int64) (*StreamDescriptors, 
 	return s.startStream(func(ctx context.Context, output *bytestream.Writer) error {
 		return runtime.ReadFile(ctx, name, offset, size, output.CopyFrom)
 	})
+}
+
+// DumpStacks returns the Go goroutine stacks of this Sentry.
+func (s *Sentry) DumpStacks() (*StreamDescriptors, error) {
+	return s.startStream(func(ctx context.Context, output *bytestream.Writer) error {
+		return output.CopyFrom(ctx, bytes.NewReader(log.Stacks(true)))
+	})
+}
+
+func (s *Sentry) SetLogLevel(level int64) error {
+	if level < int64(log.Warning) || level > int64(log.Debug) {
+		return fmt.Errorf("sentry: 无效的日志级别 %d", level)
+	}
+	log.SetLevel(log.Level(level))
+	return nil
 }

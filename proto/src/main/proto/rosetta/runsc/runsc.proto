@@ -32,6 +32,7 @@ message Start {
     FeaturesRequest features = 20;
     UpdatePidsLimit update_pids_limit = 21;
     ReadFile read_file = 22;
+    Debug debug = 23;
   }
 }
 
@@ -132,6 +133,13 @@ message ReadFile {
   string path = 2;
   int64 offset = 3;
   int64 size = 4;
+}
+
+message Debug {
+  string container_id = 1;
+  bool stacks = 2;
+  bool ps = 3;
+  optional int32 log_level = 4;
 }
 
 message Exit {

@@ -30,5 +30,7 @@ interface ISentry {
     void writeCgroupControl(String controller, String groupPath, String name, String value);
     void updatePidsLimit(long limit);
     SharedByteStream readFile(String path, long offset, long size);
+    SharedByteStream dumpStacks();
+    void setLogLevel(int level);
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);
 }
