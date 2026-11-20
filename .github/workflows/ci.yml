@@ -40,7 +40,8 @@ jobs:
           ndk=$(sed -n 's/^ndkVersion=//p' gradle.properties)
           sdk=$(sed -n 's/^androidCompileSdk=//p' gradle.properties)
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" "platforms;android-$sdk"
+          # Android 17 的 SDK 包名包含次版本号。
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" "platforms;android-${sdk}.0"
       - name: 安装 xta64 构建工具
         run: |
           sudo apt-get update
