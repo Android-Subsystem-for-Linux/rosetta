@@ -20,7 +20,7 @@ flowchart LR
 |---|---|
 | 图标 | `@drawable/mascot_splash`，无独立图标底板的 `Theme.SplashScreen` |
 | Android 12+（API 31+） | 原生 AnimatedVectorDrawable（动画矢量），单次 1000 ms |
-| API 26–30 | AndroidX 兼容启动窗口显示静态图标。系统按屏幕密度选择眨眼比耶的 PNG 肖像 |
+| API 26–30 | AndroidX 兼容启动窗口显示静态图标。系统按屏幕密度选择 PNG，画面取自 AVD 的眨眼比耶姿态 |
 | 构图 | 288 × 288 dp 画布，系统安全圆直径 192 dp。人物圆在 1024 × 1024 视口内的圆心为 (512, 512)，半径为 338，实际直径约 190.1 dp |
 | 浅色／深色 | 人物圆外的窗口背景统一为浅粉色 `#FAD2E8`。状态栏使用深色图标。API 27+ 导航栏同为浅粉色并使用深色按钮，API 26 为浅色按钮保留深色导航栏 |
 | 结束 | 首页可绘制后随首帧移除；不等待图标动画、容器或服务，静态图不额外停留 |
@@ -29,16 +29,16 @@ flowchart LR
 
 ## 发布素材与 LFS
 
-静态肖像以角色设定中的[肖像](../角色设定/肖像.png)和[三视图](../角色设定/三视图.png)为参考单独绘制。画面中左侧眼睛闭合，右侧保留金色钥匙瞳，V 字手势位于左颊旁。透明背景透出启动主题的浅粉色。
+静态肖像取自 AVD 在 570 ms 的画面。此时手臂回弹已结束，左眼闭合，右眼的金色钥匙瞳带有高光。静帧保留动画的构图、轮廓和渐变，并沿同一个圆裁切。人物外的透明区域透出启动主题的浅粉色。
 
 | 仓库资源 | 用途 | 大小（未编译） |
 |---|---|---|
-| `app/src/main/artwork/mascot_splash_still.png` | 静态肖像原画，用于构建期采样 | 约 2.27 MiB |
+| `app/src/main/artwork/mascot_splash_still.png` | 2048 × 2048 像素的透明静帧，用于构建期采样 | 约 1.25 MiB |
 | `app/src/main/res/drawable-v31/mascot_splash_vector.xml` | API 31+ 动画矢量，6,008 条绘制路径 | 约 1.21 MiB |
 | `app/src/main/res/drawable-anydpi-v31/mascot_splash.xml`、`app/src/main/res/animator-v31/`、`app/src/main/res/interpolator-v31/` | 动画入口、109 个目标、106 份 animator 和袖口共用的回弹曲线 | 合计约 96.5 KiB |
 | `app/src/main/res/color/mascot_splash_gradient_*.xml` | 164 份动画渐变定义 | 合计约 62.2 KiB |
 
-Gradle 将静态原画居中排入安全圆，为头饰和双发髻留白，再用预乘透明度逐级缩小，生成 ldpi 至 xxxhdpi 六种标准密度的 PNG。288 dp 的完整画布保留透明边距，六个密度资源在通用 debug APK 中合计约 1.91 MiB。API 31+ 通过同名的 `anydpi-v31` 资源优先选择动画。
+Gradle 按完整画布用预乘透明度逐级缩小静帧，生成 ldpi 至 xxxhdpi 六种标准密度的 PNG。缩放保留 288 dp 画布的透明边距，六档资源在通用 debug APK 中合计约 1.44 MiB。API 31+ 通过同名的 `anydpi-v31` 资源优先选择动画。
 
 ### 动画图层
 
@@ -58,17 +58,11 @@ Gradle 将静态原画居中排入安全圆，为头饰和双发髻留白，再�
 
 金色钥匙发夹下方的亮面和阴影沿发束延伸到左眼上方，随左侧刘海一起摆动。头顶与刘海相接的高光用同一粉色衔接，深色底层收在高光内侧。
 
-静态原画和动画矢量底图通过 [Git LFS 规则](../../.gitattributes)保存，动画入口、animator 和渐变使用普通 Git 文本。
+静帧和动画矢量底图通过 Git LFS 保存，动画入口、animator 和渐变使用普通 Git 文本。[Git LFS 规则](../../.gitattributes)
 
 Git LFS 的安装与拉取见[构建环境](building.md#环境)，CI checkout 同样拉取 LFS 内容。
 
 [App 的 Lint 特许](../../app/lint.xml)仅覆盖动画矢量底图的 `VectorPath` 长路径提示与 `VectorRaster` 普通图标尺寸建议，分别用于保留绘画轮廓和官方 288 dp 画布。
-
-## 低版本静态窗口的成本
-
-| 设备与输入 | 独立测量方法 | 当前绝对成本 |
-|---|---|---|
-| HONOR YAL-AL10，Android 10，源码基点 `7f5062f`，静态原画 SHA-256 前缀 `f4cdceabd618`，debug APK | 每轮新建进程，从实际启动主题读取 AndroidX 的 `windowBackground`，在已预热的 1080 × 2340 硬件表面绘制首帧并读回，取 4 轮中位数 | 加载窗口背景 16.6 ms，从加载开始到首帧读回 60.2 ms |
 
 ## 原生动画的绘制成本
 

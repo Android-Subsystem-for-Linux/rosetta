@@ -1,10 +1,5 @@
 import com.android.build.api.artifact.SingleArtifact
-import java.awt.AlphaComposite
-import java.awt.Color
-import java.awt.Graphics2D
 import java.awt.RenderingHints
-import java.awt.geom.AffineTransform
-import java.awt.geom.Ellipse2D
 import java.awt.image.BufferedImage
 import javax.imageio.ImageIO
 
@@ -99,7 +94,7 @@ abstract class GenerateSplashPortraits : DefaultTask() {
 
     @TaskAction
     fun generate() {
-        var level = compose(ImageIO.read(portrait.get().asFile))
+        var level = ImageIO.read(portrait.get().asFile)
         val sizes = listOf(
             "xxxhdpi" to 1152,
             "xxhdpi" to 864,
@@ -116,31 +111,7 @@ abstract class GenerateSplashPortraits : DefaultTask() {
         }
     }
 
-    private fun compose(source: BufferedImage): BufferedImage {
-        val size = 2048
-        val diameter = size * 676.0 / 1024
-        val margin = (size - diameter) / 2
-        // 给头饰和两侧发髻留白，让胸前衣料越过圆底，由同一圆弧收边。
-        val side = diameter * 0.92
-        val placement = AffineTransform.getTranslateInstance(
-            (size - side) / 2,
-            margin + diameter * 0.09,
-        )
-        placement.scale(side / source.width, side / source.width)
-        val art = draw(size) { drawImage(source, placement, null) }
-        return draw(size) {
-            setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-            color = Color.WHITE
-            fill(Ellipse2D.Double(margin, margin, diameter, diameter))
-            composite = AlphaComposite.SrcIn
-            drawImage(art, 0, 0, null)
-        }
-    }
-
-    private fun resize(source: BufferedImage, size: Int): BufferedImage =
-        draw(size) { drawImage(source, 0, 0, size, size, null) }
-
-    private fun draw(size: Int, paint: Graphics2D.() -> Unit): BufferedImage {
+    private fun resize(source: BufferedImage, size: Int): BufferedImage {
         val image = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB_PRE)
         val graphics = image.createGraphics()
         try {
@@ -148,7 +119,7 @@ abstract class GenerateSplashPortraits : DefaultTask() {
                 RenderingHints.KEY_INTERPOLATION,
                 RenderingHints.VALUE_INTERPOLATION_BICUBIC,
             )
-            graphics.paint()
+            graphics.drawImage(source, 0, 0, size, size, null)
         } finally {
             graphics.dispose()
         }
