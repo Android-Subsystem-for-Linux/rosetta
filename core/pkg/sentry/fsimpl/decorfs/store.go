@@ -208,6 +208,14 @@ func (s *store) get(id fileID, name string, size uint64) (string, error) {
 	return "", unix.ENODATA
 }
 
+func (s *store) has(id fileID, name string) (bool, error) {
+	_, err := s.get(id, name, 0)
+	if err == unix.ENODATA {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func (s *store) set(id fileID, name, value string, flags uint32) error {
 	if flags&^uint32(unix.XATTR_CREATE|unix.XATTR_REPLACE) != 0 || flags == uint32(unix.XATTR_CREATE|unix.XATTR_REPLACE) {
 		return unix.EINVAL
@@ -303,21 +311,13 @@ func decodeObject(object string) []byte {
 }
 
 // syncBucket runs under the bucket lease, which binds the mapping and the
-// acknowledged writes to the same table throughout msync.
+// acknowledged writes of every process to the same table throughout msync.
 func (s *store) syncBucket(index uint8) error {
 	table := s.tables[index]
 	if err := table.attach(); err != nil {
 		return err
 	}
-	m := table.current()
-	if m == nil {
-		return nil
-	}
-	if err := unix.Msync(m.data, unix.MS_SYNC); err != nil {
-		return err
-	}
-	s.state.markSynced(index, s.state.seq(index))
-	return nil
+	return table.sync()
 }
 
 func encodeAttributes(attrs []attribute) []byte {

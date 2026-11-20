@@ -33,7 +33,7 @@ func newTestTable(t *testing.T, index uint8) (*bucketTable, *stateFile) {
 func testID(value uint64) fileID { return fileID{dev: 300, ino: value} }
 
 func TestTablePutAndSlot(t *testing.T) {
-	table, state := newTestTable(t, 7)
+	table, _ := newTestTable(t, 7)
 	id := testID(11)
 	if _, found, err := table.slot(id); err != nil || found {
 		t.Fatalf("empty slot: found=%v err=%v", found, err)
@@ -44,9 +44,6 @@ func TestTablePutAndSlot(t *testing.T) {
 	slot, found, err := table.slot(id)
 	if err != nil || !found || slot.uid != 1000 || !slot.has(metaFlagUID) {
 		t.Fatalf("slot after put: %+v found=%v err=%v", slot, found, err)
-	}
-	if state.seq(7) == 0 {
-		t.Fatal("slot write did not advance the bucket sequence")
 	}
 	if err := table.put(id, metaSlot{gid: 2000, flags: metaFlagGID}, nil, false); err != nil {
 		t.Fatalf("second put: %v", err)

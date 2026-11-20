@@ -292,7 +292,7 @@ func (op *operation) parent(b *hostState, n operationName, files ...*hostFile) (
 			return b.newFile(fd, false)
 		}
 	}
-	f, err := b.openRecoveryPath(n.Path)
+	f, err := b.openRecoveryPath(n.Path, false)
 	if err != nil {
 		return nil, err
 	}
@@ -361,8 +361,18 @@ func (op *operation) alias(parent *hostFile, name string, create bool) error {
 	return parent.tryAccessLocked(unix.S_IWUSR|unix.S_IXUSR, func() error { return unix.Symlinkat(parent.fs.body(op.row()), parent.FD(), name) })
 }
 
+// openBody pins the backing object. The private tree lies under the canonical
+// data directory and needs no locator walk.
+func (op *operation) openBody(b *hostState) (*hostFile, error) {
+	fd, err := unix.Open(b.body(op.row()), unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return b.newFile(fd, false)
+}
+
 func (op *operation) checkBody(b *hostState) error {
-	body, err := b.openRecoveryPath(b.body(op.row()))
+	body, err := op.openBody(b)
 	if err != nil {
 		return err
 	}
@@ -476,7 +486,7 @@ func (op *operation) recoverDAC(b *hostState, files ...*hostFile) error {
 		if op.Path == "" {
 			return errUnlocated
 		}
-		f, err := b.openRecoveryPath(op.Path)
+		f, err := b.openRecoveryPath(op.Path, false)
 		if err != nil {
 			if err == unix.ENOENT {
 				return errUnlocated
@@ -593,7 +603,7 @@ func (op *operation) recoverRemove(b *hostState, parent *hostFile) error {
 }
 
 func (op *operation) recoverConvert(b *hostState, source, target *hostFile) error {
-	body, err := b.openRecoveryPath(b.body(op.row()))
+	body, err := op.openBody(b)
 	if err == unix.ENOENT {
 		// Nothing moved: the source name must still denote the original inode.
 		id, exists, nameErr := op.nameAt(source, op.Source.Name)

@@ -211,7 +211,7 @@ func connectSocket(file *hostFile, policy config.HostUDS, sockType linux.SockTyp
 	if err != nil {
 		return -1, err
 	}
-	err = file.access(false, unix.S_IWUSR, func() error {
+	err = file.access(unix.S_IWUSR, func() error {
 		return unix.Connect(fd, &unix.SockaddrUnix{Name: file.fs.procPath(file.FD())})
 	})
 	if err != nil {

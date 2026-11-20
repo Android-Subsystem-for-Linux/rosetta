@@ -12,16 +12,16 @@ import (
 
 func (f *hostFile) sourceName() (*nameRef, error) {
 	for {
-		unlock, err := f.fs.lockFiles(false, f)
-		if err != nil {
-			return nil, err
-		}
-		_, converted, err := f.fs.store.findLink(f.id)
+		var converted bool
 		var path string
-		if err == nil && !converted {
-			path, err = os.Readlink(f.fs.procPath(f.FD()))
-		}
-		unlock()
+		err := f.fs.observe(func() error {
+			var err error
+			_, converted, err = f.fs.store.findLink(f.id)
+			if err == nil && !converted {
+				path, err = os.Readlink(f.fs.procPath(f.FD()))
+			}
+			return err
+		}, f)
 		if err != nil || converted {
 			// Another link may have completed conversion after the native
 			// attempt. Retry the normal counted-link branch, not the private
@@ -44,7 +44,7 @@ func (f *hostFile) sourceName() (*nameRef, error) {
 		}
 		name := filepath.Base(path)
 		var stat unix.Statx_t
-		err = parent.access(false, unix.S_IXUSR, func() error {
+		err = parent.access(unix.S_IXUSR, func() error {
 			return hostcompat.Statx(parent.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &stat)
 		})
 		if err == nil && f.id != (fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}) {

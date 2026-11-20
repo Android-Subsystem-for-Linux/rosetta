@@ -6,9 +6,9 @@
 
 ```mermaid
 flowchart LR
-    P["stat / open / rename"] --> L["名称重验证 / inode 租约"]
+    P["stat / open / rename"] --> L["名称重验证 / 桶观察或租约"]
     L --> A["真实 statx + 共享属性"]
-    W["已有 FD 的写入"] --> C["在 inode 桶排他租约内检查文件能力"]
+    W["已有 FD 的写入"] --> C["观察文件能力，存在时取 inode 桶排他租约清除"]
     C --> H["宿主定位写入"]
     M["名字和属性修改"] --> T["桶租约 / 决定记录 / 共享槽"]
 ```

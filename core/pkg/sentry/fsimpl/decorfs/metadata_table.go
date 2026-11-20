@@ -343,7 +343,6 @@ func (t *bucketTable) put(id fileID, slot metaSlot, blob []byte, remove bool) er
 		if used := m.used(); used > 0 {
 			m.setUsed(used - 1)
 		}
-		t.state.bumpSeq(t.index)
 		return nil
 	}
 	if err := t.ensure(len(blob)); err != nil {
@@ -377,7 +376,6 @@ func (t *bucketTable) put(id fileID, slot metaSlot, blob []byte, remove bool) er
 	if !exists {
 		m.setUsed(m.used() + 1)
 	}
-	t.state.bumpSeq(t.index)
 	return nil
 }
 

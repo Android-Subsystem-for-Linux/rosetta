@@ -14,8 +14,8 @@ import (
 // The state page is the only cross-process coordination file that is never
 // replaced, so every mapping stays valid for the life of a process. It carries
 // what a reader must answer before touching a bucket table: whether the table
-// exists, how many decisions are pending in it, and whether it was rewritten
-// since this process last mapped it.
+// exists, how many decisions are pending in it, whether it was rewritten since
+// this process last mapped it, and whether a writer holds the bucket.
 const (
 	statePageSize = 4096
 	stateMagic    = 0x31534641 // "AFS1"
@@ -23,11 +23,10 @@ const (
 
 	stateOffMagic      = 0
 	stateOffVersion    = 4
-	stateOffCreated    = 8   // [4]uint64, one bit per bucket
-	stateOffPending    = 72  // [256]uint16
-	stateOffGeneration = 584 // [256]uint32
-	stateOffSeq        = 1608
-	stateOffSynced     = 2632
+	stateOffCreated    = 8    // [4]uint64, one bit per bucket
+	stateOffPending    = 72   // [256]uint16
+	stateOffGeneration = 584  // [256]uint32
+	stateOffLease      = 1608 // [256]uint32
 )
 
 type stateFile struct {
@@ -100,6 +99,11 @@ func (s *stateFile) store32(offset int, value uint32) {
 	atomic.StoreUint32((*uint32)(unsafe.Pointer(&s.page[offset])), value)
 }
 
+func (s *stateFile) add32(offset int, delta uint32) uint32 {
+	// SAFETY: same mapping and alignment argument as load32.
+	return atomic.AddUint32((*uint32)(unsafe.Pointer(&s.page[offset])), delta)
+}
+
 func (s *stateFile) compare32(offset int, old, next uint32) bool {
 	// SAFETY: same mapping and alignment argument as load32.
 	return atomic.CompareAndSwapUint32((*uint32)(unsafe.Pointer(&s.page[offset])), old, next)
@@ -164,18 +168,36 @@ func (s *stateFile) bumpGeneration(bucket uint8) {
 	s.store32(stateOffGeneration+int(bucket)*4, s.generation(bucket)+1)
 }
 
-func (s *stateFile) seq(bucket uint8) uint32 {
-	return s.load32(stateOffSeq + int(bucket)*4)
+// The lease sequence works like gVisor's sync.SeqCount across processes: it is
+// odd while a writer holds the bucket exclusively, so an observation that sees
+// the same even value before and after read a state no writer touched. The
+// writer side uses atomic read-modify-writes, which order its protected
+// accesses inside the odd interval; the reader fences its loads before the
+// final comparison. A writer that dies leaves the value odd until the next
+// lease holder settles it.
+func (s *stateFile) lease(bucket uint8) uint32 {
+	return s.load32(stateOffLease + int(bucket)*4)
 }
 
-func (s *stateFile) bumpSeq(bucket uint8) {
-	s.store32(stateOffSeq+int(bucket)*4, s.seq(bucket)+1)
+// enterWrite runs under the bucket's exclusive lease.
+func (s *stateFile) enterWrite(bucket uint8) {
+	offset := stateOffLease + int(bucket)*4
+	if s.add32(offset, 1)&1 == 0 {
+		s.add32(offset, 1) // The previous writer died inside: stay odd, but change the value.
+	}
 }
 
-func (s *stateFile) synced(bucket uint8) uint32 {
-	return s.load32(stateOffSynced + int(bucket)*4)
+// leaveWrite runs under the bucket's exclusive lease.
+func (s *stateFile) leaveWrite(bucket uint8) {
+	s.add32(stateOffLease+int(bucket)*4, 1)
 }
 
-func (s *stateFile) markSynced(bucket uint8, value uint32) {
-	s.store32(stateOffSynced+int(bucket)*4, value)
+// settle completes the sequence of a writer that died. The caller holds a
+// shared lease on the bucket, or the exclusive name barrier that drains every
+// writer: an odd value then cannot belong to a live writer.
+func (s *stateFile) settle(bucket uint8) {
+	offset := stateOffLease + int(bucket)*4
+	if value := s.load32(offset); value&1 != 0 {
+		s.compare32(offset, value, value+1)
+	}
 }

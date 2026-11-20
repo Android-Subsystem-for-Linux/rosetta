@@ -47,6 +47,44 @@ func TestLiveCreateSurvivesPeerRecovery(t *testing.T) {
 	}
 }
 
+func TestObservationOverlappingPeerWriterRunsUnderLease(t *testing.T) {
+	data, path := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(path, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var reader, writer fixture
+	reader.open(t, data, path)
+	writer.open(t, data, path)
+	observed, written := reader.lookup("file"), writer.lookup("file")
+	runs := 0
+	var value string
+	err := reader.fs.observe(func() error {
+		runs++
+		var err error
+		value, err = reader.fs.store.get(observed.id, "user.key", 0)
+		if runs == 1 {
+			// The peer commits while this run is in flight.
+			if err := written.SetXattr("user.key", "peer", 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return err
+	}, observed)
+	if err != nil || runs != 2 || value != "peer" {
+		t.Fatalf("observation: value=%q runs=%d err=%v, want the peer's value from a second run", value, runs, err)
+	}
+	// A writer that dies inside leaves the sequence odd; the shared lease of
+	// the next observation settles it.
+	bucket := observed.id.bucket()
+	writer.fs.store.state.enterWrite(bucket)
+	if err := reader.fs.observe(func() error { return nil }, observed); err != nil {
+		t.Fatal(err)
+	}
+	if lease := reader.fs.store.state.lease(bucket); lease&1 != 0 {
+		t.Fatalf("lease %d still odd after a shared lease", lease)
+	}
+}
+
 func TestRecoveryWaitsForAncestorMetadataReaders(t *testing.T) {
 	data, path := t.TempDir(), t.TempDir()
 	directory := filepath.Join(path, "restricted")
@@ -85,7 +123,7 @@ func TestRecoveryWaitsForAncestorMetadataReaders(t *testing.T) {
 			return
 		}
 		defer recovery.fs.namespace.unlock(true)
-		file, err := recovery.fs.openRecoveryPath(filepath.Join(directory, "file"))
+		file, err := recovery.fs.openRecoveryPath(filepath.Join(directory, "file"), true)
 		if file != nil {
 			file.Close()
 		}

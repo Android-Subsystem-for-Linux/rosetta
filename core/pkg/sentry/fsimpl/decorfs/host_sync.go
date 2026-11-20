@@ -8,27 +8,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Close holds the lifetime lock. Other Sentries can still write or replace
-// tables, so each dirty bucket is flushed under its normal shared lease.
+// flush persists the tables this process wrote. Close holds the lifetime lock,
+// which keeps this process's leases out; peers may hold the buckets meanwhile,
+// so flush syncs the mappings without a lease and never waits for them.
 func (fs *hostState) flush() error {
-	if err := fs.namespace.lock(false); err != nil {
-		return err
-	}
-	defer fs.namespace.unlock(false)
-	state := fs.store.state
 	var failure error
-	for i := range fs.buckets {
-		index := uint8(i)
-		if state.seq(index) == state.synced(index) {
-			continue
+	for _, table := range fs.store.tables {
+		if table.dirty.Load() {
+			failure = errors.Join(failure, table.sync())
 		}
-		b := &fs.buckets[i]
-		if err := b.lock(false); err != nil {
-			failure = errors.Join(failure, err)
-			continue
-		}
-		failure = errors.Join(failure, fs.store.syncBucket(index))
-		b.unlock(false)
 	}
 	return failure
 }
@@ -45,7 +33,7 @@ func (f *hostFile) Sync(fd int, dataOnly bool) error {
 			_ = unix.Close(opened)
 		}
 	}()
-	if err := f.access(false, unix.S_IRUSR, func() error {
+	if err := f.access(unix.S_IRUSR, func() error {
 		if actual < 0 || actual == f.FD() {
 			var err error
 			opened, err = f.openLocked(flags)

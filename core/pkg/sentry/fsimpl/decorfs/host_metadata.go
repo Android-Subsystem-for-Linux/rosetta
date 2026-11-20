@@ -21,12 +21,13 @@ func (f *hostFile) GetXattr(name string, size uint64) (string, error) {
 	if !f.supportedXattr(name) {
 		return "", unix.EOPNOTSUPP
 	}
-	unlock, err := f.fs.lockFiles(false, f)
-	if err != nil {
-		return "", err
-	}
-	defer unlock()
-	return f.fs.store.get(f.id, name, size)
+	var value string
+	err := f.fs.observe(func() error {
+		var err error
+		value, err = f.fs.store.get(f.id, name, size)
+		return err
+	}, f)
+	return value, err
 }
 
 func (f *hostFile) manageable() error {
@@ -59,13 +60,12 @@ func (f *hostFile) SetXattr(name, value string, flags uint32) error {
 }
 
 func (f *hostFile) ListXattr(size uint64) ([]string, error) {
-	unlock, err := f.fs.lockFiles(false, f)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	names, err := f.fs.store.list(f.id)
-	if err != nil {
+	var names []string
+	if err := f.fs.observe(func() error {
+		var err error
+		names, err = f.fs.store.list(f.id)
+		return err
+	}, f); err != nil {
 		return nil, err
 	}
 	sort.Strings(names)
@@ -94,9 +94,18 @@ func (f *hostFile) RemoveXattr(name string) error {
 	return f.fs.store.remove(f.id, name, false)
 }
 
-// DropCapability clears the capability xattr from a data-path entry point that
-// holds no lease.
+// DropCapability clears the capability xattr before a data write that holds no
+// lease. Almost no file carries one, so an observation decides whether the
+// exclusive lease is needed at all.
 func (f *hostFile) DropCapability() error {
+	var present bool
+	if err := f.fs.observe(func() error {
+		var err error
+		present, err = f.fs.store.has(f.id, linux.XATTR_SECURITY_CAPABILITY)
+		return err
+	}, f); err != nil || !present {
+		return err
+	}
 	unlock, err := f.fs.lockFiles(true, f)
 	if err != nil {
 		return err

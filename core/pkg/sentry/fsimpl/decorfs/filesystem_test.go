@@ -187,10 +187,8 @@ func TestFsyncAfterPeerRewritesAttributes(t *testing.T) {
 	if err := reader.Sync(reader.FD(), false); err != nil {
 		t.Fatal(err)
 	}
-	m := table.current()
-	if m.generation != table.state.generation(table.index) || table.state.synced(table.index) != table.state.seq(table.index) {
-		t.Fatalf("fsync acknowledged %d of %d writes using generation %d, current %d",
-			table.state.synced(table.index), table.state.seq(table.index), m.generation, table.state.generation(table.index))
+	if m := table.current(); m.generation != table.state.generation(table.index) {
+		t.Fatalf("fsync synced generation %d, current %d", m.generation, table.state.generation(table.index))
 	}
 }
 

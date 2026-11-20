@@ -113,6 +113,9 @@ func (fs *hostState) open(dataDir string) (*hostState, error) {
 		return nil, err
 	}
 	fs.store = s
+	for i := range fs.buckets {
+		fs.buckets[i].table = s.tables[i]
+	}
 	var parent unix.Statx_t
 	if err := hostcompat.Statx(unix.AT_FDCWD, filepath.Dir(fs.linkRoot), unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &parent); err != nil {
 		_ = fs.store.close()
@@ -190,7 +193,7 @@ func (fs *hostState) ResolveMount(path string, readonly bool) (*hostFile, error)
 		}
 		managed, managedBucket = true, index
 	}
-	file, err := fs.openRecoveryPath(resolved)
+	file, err := fs.openRecoveryPath(resolved, true)
 	if err != nil {
 		return nil, err
 	}
@@ -261,8 +264,8 @@ func (fs *hostState) recover() error {
 	return fs.recoverLocked(nil)
 }
 
-// The namespace lease drains live readers and writers before recovery.
-// Locator traversal may temporarily adjust ancestor modes outside the buckets.
+// recoverLocked runs under the exclusive name barrier, which drains every
+// writer, so each recorded decision belongs to an operation that ended.
 func (fs *hostState) recoverLocked(ids []fileID, files ...*hostFile) error {
 	pending, err := fs.pendingRecords(ids...)
 	if err != nil {
@@ -312,6 +315,7 @@ func (fs *hostState) pendingRecords(ids ...fileID) ([]pendingDecision, error) {
 	}
 	for _, index := range buckets {
 		table := fs.store.tables[index]
+		fs.store.state.settle(index)
 		if err := table.attach(); err != nil {
 			return nil, err
 		}
@@ -338,6 +342,7 @@ func (fs *hostState) pendingRecords(ids ...fileID) ([]pendingDecision, error) {
 				}
 				seen[bucket] = struct{}{}
 				other := fs.store.tables[bucket]
+				fs.store.state.settle(bucket)
 				if err := other.attach(); err != nil {
 					return nil, err
 				}
@@ -353,9 +358,13 @@ func (fs *hostState) pendingRecords(ids ...fileID) ([]pendingDecision, error) {
 	return result, nil
 }
 
-// Recovery walks canonical native locators with temporary access handled by
-// the same journal. It does not register roots or scan for inode numbers.
-func (fs *hostState) openRecoveryPath(path string) (*hostFile, error) {
+// openRecoveryPath walks a canonical native locator under the exclusive name
+// barrier. It does not register roots or scan for inode numbers. Search
+// permission an ancestor lacks is added under that ancestor's exclusive lease,
+// so observations never see the temporary mode. A caller that already holds
+// participant buckets passes wait=false: it must not wait for another bucket,
+// and a busy ancestor leaves the decision to a later access.
+func (fs *hostState) openRecoveryPath(path string, wait bool) (*hostFile, error) {
 	if !filepath.IsAbs(path) {
 		return nil, unix.EINVAL
 	}
@@ -372,11 +381,15 @@ func (fs *hostState) openRecoveryPath(path string) (*hostFile, error) {
 			continue
 		}
 		next := -1
-		err = current.tryAccessLocked(unix.S_IXUSR, func() error {
+		open := func() error {
 			var err error
 			next, err = unix.Openat(current.FD(), part, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 			return err
-		})
+		}
+		err = open()
+		if err == unix.EACCES || err == unix.EPERM {
+			err = fs.searchAncestor(current, wait, err, open)
+		}
 		current.Close()
 		if err != nil {
 			if next >= 0 {
@@ -390,6 +403,27 @@ func (fs *hostState) openRecoveryPath(path string) (*hostFile, error) {
 		}
 	}
 	return current, nil
+}
+
+// searchAncestor retries a denied step of openRecoveryPath with temporary
+// search permission on dir. Under the exclusive name barrier, a bucket this
+// process holds exclusively can only be one of the recovery's participants.
+func (fs *hostState) searchAncestor(dir *hostFile, wait bool, denied error, open func() error) error {
+	b := &fs.buckets[dir.id.bucket()]
+	if !b.table.exclusive.Load() {
+		if wait {
+			if err := b.lock(true); err != nil {
+				return err
+			}
+		} else if locked, err := b.tryLock(); !locked {
+			if err != nil {
+				return err
+			}
+			return errUnlocated
+		}
+		defer b.unlock(true)
+	}
+	return dir.retryAccessLocked(unix.S_IXUSR, denied, open)
 }
 
 // lockNames observes entries, then takes the participating buckets exclusively
@@ -409,7 +443,7 @@ func (fs *hostState) lockNames(moveDirs bool, extra []*hostFile, names ...*nameR
 	for {
 		files := append([]*hostFile(nil), extra...)
 		for _, n := range names {
-			err := n.parent.access(false, unix.S_IXUSR, func() error {
+			err := n.parent.access(unix.S_IXUSR, func() error {
 				var err error
 				n.file, n.entry, err = n.parent.lookupEntryLocked(n.name, nil)
 				return err

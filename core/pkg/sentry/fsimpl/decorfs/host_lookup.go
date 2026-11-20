@@ -84,16 +84,20 @@ func (f *hostFile) lookupLocked(name string, stat *unix.Statx_t) (*hostFile, err
 	return child, err
 }
 
-// Lookup pins the entry under its parent's name lease. It does not expose
-// mutable child attributes: Stat/Open and the other inode operations coordinate
-// that inode before using them. A managed alias stays counted while its parent
-// is locked, so another name operation cannot retire its backing entry.
+// Lookup pins the entry in an observation of its parent's bucket. It does not
+// expose mutable child attributes: Stat/Open and the other inode operations
+// coordinate that inode before using them. A managed alias stays counted while
+// no writer holds its parent, so a name operation cannot retire its backing
+// entry unseen.
 func (f *hostFile) Lookup(name string) (*hostFile, error) {
 	if !f.validName(name) {
 		return nil, unix.EINVAL
 	}
 	var child *hostFile
-	err := f.access(false, unix.S_IXUSR, func() error {
+	err := f.observeAccess(unix.S_IXUSR, func() error {
+		if child != nil {
+			child.Close()
+		}
 		var err error
 		child, err = f.lookupLocked(name, nil)
 		return err
@@ -108,35 +112,35 @@ func (f *hostFile) Lookup(name string) (*hostFile, error) {
 }
 
 // revalidateChild borrows the cached inode's pinned identity. A matching
-// ordinary name needs one statx under the parent and child leases. Replacement
-// identities are only used to invalidate the VFS cache, never to return attrs.
+// ordinary name needs one statx in an observation of the parent and child
+// buckets. Replacement identities are only used to invalidate the VFS cache,
+// never to return attrs.
 func (f *hostFile) revalidateChild(name string, cached *hostFile, stat *unix.Statx_t) error {
 	if f.hidden(name) {
 		return unix.ENOENT
 	}
 	if cached != nil {
-		unlock, err := f.fs.lockFiles(false, f, cached)
-		if err != nil {
-			return err
-		}
-		if cached.alias || cached.fileType == unix.S_IFLNK {
-			err = f.statResolvedChildLocked(name, stat)
-		} else {
-			err = hostcompat.Statx(f.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS|unix.STATX_BTIME, stat)
-			if err == nil && uint32(stat.Mode)&unix.S_IFMT == unix.S_IFLNK {
+		err := f.fs.observe(func() error {
+			var err error
+			if cached.alias || cached.fileType == unix.S_IFLNK {
 				err = f.statResolvedChildLocked(name, stat)
+			} else {
+				err = hostcompat.Statx(f.FD(), name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS|unix.STATX_BTIME, stat)
+				if err == nil && uint32(stat.Mode)&unix.S_IFMT == unix.S_IFLNK {
+					err = f.statResolvedChildLocked(name, stat)
+				}
 			}
-		}
-		if err == nil && cached.id == (fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}) {
-			err = cached.applyStatAttributes(stat)
-		}
-		unlock()
+			if err == nil && cached.id == (fileID{unix.Mkdev(stat.Dev_major, stat.Dev_minor), stat.Ino}) {
+				err = cached.applyStatAttributes(stat)
+			}
+			return err
+		}, f, cached)
 		if err != unix.EACCES && err != unix.EPERM {
 			return err
 		}
 	}
-	// An unpinned child needs its own lease after lookup. Permission adjustment
-	// also keeps its existing exclusive lease and journal after releasing SH.
+	// An unpinned child is stat'ed in its own observation after lookup, and a
+	// denied search goes through Lookup's temporary permissions.
 	file, err := f.Lookup(name)
 	if err != nil {
 		return err

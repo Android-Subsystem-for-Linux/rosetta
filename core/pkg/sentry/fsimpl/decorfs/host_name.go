@@ -15,13 +15,13 @@ type hostDirent struct {
 	Type uint8
 }
 
-// ReadDir borrows a readable FD whose offset the caller serializes. It enumerates
-// under the directory's name lease. Ordinary entries take
+// ReadDir borrows a readable FD whose offset the caller serializes. It
+// enumerates in an observation of the directory's bucket. Ordinary entries take
 // their identity and type from one host statx; only symlinks may be l2s
 // aliases and go through the full lookup.
 func (f *hostFile) ReadDir(fd int) ([]hostDirent, error) {
 	var entries []hostDirent
-	err := f.access(false, unix.S_IXUSR, func() error {
+	err := f.observeAccess(unix.S_IXUSR, func() error {
 		if _, err := unix.Seek(fd, 0, unix.SEEK_SET); err != nil {
 			return err
 		}

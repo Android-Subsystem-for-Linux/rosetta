@@ -97,19 +97,17 @@ func (f *hostFile) rawStat(fd int, stat *unix.Statx_t) error {
 }
 
 func (f *hostFile) Stat(fd int, stat *unix.Statx_t) error {
-	unlock, err := f.fs.lockFiles(false, f)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	if err := f.rawStat(fd, stat); err != nil {
-		return err
-	}
-	return f.applyStatAttributes(stat)
+	return f.fs.observe(func() error {
+		if err := f.rawStat(fd, stat); err != nil {
+			return err
+		}
+		return f.applyStatAttributes(stat)
+	}, f)
 }
 
-// applyStatAttributes requires the inode's bucket lease and a host stat for
-// that same pinned inode, so temporary modes and unrelated owners cannot leak.
+// applyStatAttributes runs in an observation or lease of the inode's bucket
+// together with a host stat of that same pinned inode, so temporary modes and
+// unrelated owners cannot leak.
 func (f *hostFile) applyStatAttributes(stat *unix.Statx_t) error {
 	if stat.Uid == f.fs.hostUID {
 		stat.Uid = 0
@@ -140,13 +138,19 @@ func (f *hostFile) applyStatAttributes(stat *unix.Statx_t) error {
 	return nil
 }
 
-func (f *hostFile) access(write bool, permissions uint32, operation func() error) error {
-	unlock, err := f.fs.lockFiles(write, f)
-	if err != nil {
-		return err
-	}
-	err = operation()
-	unlock()
+// access runs a host operation that reads no decorfs state. If the host
+// denies it, the operation runs again with the missing owner permissions
+// added under the inode's exclusive lease.
+func (f *hostFile) access(permissions uint32, operation func() error) error {
+	return f.widen(permissions, operation, operation())
+}
+
+// observeAccess is access for an observation of decorfs state; see observe.
+func (f *hostFile) observeAccess(permissions uint32, observation func() error) error {
+	return f.widen(permissions, observation, f.fs.observe(observation, f))
+}
+
+func (f *hostFile) widen(permissions uint32, operation func() error, err error) error {
 	if (err != unix.EACCES && err != unix.EPERM) || f.readonly || permissions == 0 {
 		return err
 	}
@@ -235,7 +239,7 @@ func (f *hostFile) Open(flags uint32) (int, error) {
 		}
 	}
 	fd := -1
-	err := f.access(flags&unix.O_TRUNC != 0, permissions, func() error {
+	err := f.access(permissions, func() error {
 		var err error
 		fd, err = f.openLocked(flags)
 		return err
