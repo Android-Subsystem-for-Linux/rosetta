@@ -27,5 +27,6 @@ interface ISentry {
     ParcelProtobuf<ContainerStats> stats();
     String readCgroupControl(String controller, String groupPath, String name);
     void writeCgroupControl(String controller, String groupPath, String name, String value);
+    void updatePidsLimit(long limit);
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);
 }

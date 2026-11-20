@@ -199,6 +199,10 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
             requireNative().writeCgroupControl(controller, groupPath, name, value)
         }
 
+        override fun updatePidsLimit(limit: Long) = fromBinder {
+            requireNative().updatePidsLimit(limit)
+        }
+
         override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =
             fromBinder {
                 val params = ExecRequest.newBuilder().addAllArgv(

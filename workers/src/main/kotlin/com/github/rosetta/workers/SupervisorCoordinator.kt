@@ -496,6 +496,10 @@ class SupervisorCoordinator(
             }
         }
 
+        override fun updatePidsLimit(limit: Long) = fromBinder {
+            workers.call(liveOwner(), sentryFactory) { it.updatePidsLimit(limit) }
+        }
+
         override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =
             withStdio(stdio) {
                 fromBinder {

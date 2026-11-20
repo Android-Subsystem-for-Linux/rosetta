@@ -413,6 +413,14 @@ func (s *Sentry) WriteCgroupControl(controller, groupPath, name, value string) e
 	return runtime.WriteCgroupControl(controller, groupPath, name, value)
 }
 
+func (s *Sentry) UpdatePidsLimit(limit int64) error {
+	runtime, err := s.current()
+	if err != nil {
+		return err
+	}
+	return runtime.UpdatePidsLimit(limit)
+}
+
 // Exec 在容器内起新进程;退出经监听者通知(不阻塞调用方)。
 func (s *Sentry) Exec(encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecSession, error) {
 	stdio := []int{int(stdinFD), int(stdoutFD), int(stderrFD)}

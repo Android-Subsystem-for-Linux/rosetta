@@ -31,6 +31,7 @@ const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
   events [--stats] [--interval <秒>] <容器 ID>
   read-control <容器 ID> <控制器> <cgroup 路径> <文件名>
   write-control <容器 ID> <控制器> <cgroup 路径> <文件名> <值>
+  update --pids-limit <上限> <容器 ID>
   features
   list
   help platforms
@@ -104,6 +105,8 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		return c.parseEvents(args)
 	case "features":
 		return c.parseFeatures(args)
+	case "update":
+		return c.parseUpdate(args)
 	case "read-control", "write-control":
 		return c.parseCgroupControl(name, args)
 	case "start", "state", "delete", "pause", "resume", "wait", "list":
@@ -389,6 +392,25 @@ func (c *commandLine) parseFeatures(args []string) (*runscpb.Start, error) {
 		return nil, fmt.Errorf("runsc features: 不接受位置参数，收到 %q", args)
 	}
 	return &runscpb.Start{Command: &runscpb.Start_Features{Features: &runscpb.FeaturesRequest{}}}, nil
+}
+
+func (c *commandLine) parseUpdate(args []string) (*runscpb.Start, error) {
+	flags := flag.NewFlagSet("runsc update", flag.ContinueOnError)
+	limit := flags.Int64("pids-limit", 0, "guest cgroup v2 子组的进程与线程总数上限（正整数）")
+	args, err := c.parseFlags(flags, args, "runsc [全局选项] update --pids-limit <上限> <容器 ID>")
+	if err != nil {
+		return nil, err
+	}
+	id, err := c.containerID("update", args)
+	if err != nil {
+		return nil, err
+	}
+	if *limit <= 0 {
+		return nil, fmt.Errorf("runsc update: --pids-limit 须为正整数，收到 %d", *limit)
+	}
+	return &runscpb.Start{Command: &runscpb.Start_UpdatePidsLimit{UpdatePidsLimit: &runscpb.UpdatePidsLimit{
+		ContainerId: id, Limit: *limit,
+	}}}, nil
 }
 
 func (c *commandLine) parseControl(name string, args []string) (*runscpb.Start, error) {

@@ -47,6 +47,9 @@ interface IContainer {
     String readCgroupControl(String controller, String groupPath, String name);
     void writeCgroupControl(String controller, String groupPath, String name, String value);
 
+    /* 更新 guest init 所在 cgroup v2 子组的进程与线程总数上限。 */
+    void updatePidsLimit(long limit);
+
     /* 容器内起新进程;返回会话对象(exec 有自己的事件/信号生命周期)。 */
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);
 

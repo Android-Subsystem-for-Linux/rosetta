@@ -18,6 +18,9 @@ func TestClosedRuntimeRejectsControlOperations(t *testing.T) {
 		"pause":  runtime.Pause,
 		"resume": runtime.Resume,
 		"signal": func() error { return runtime.Signal(9, true) },
+		"pids_limit": func() error {
+			return runtime.UpdatePidsLimit(32)
+		},
 		"processes": func() error {
 			_, err := runtime.Processes()
 			return err

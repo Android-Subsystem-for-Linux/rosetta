@@ -5,6 +5,7 @@ package boot
 import (
 	"fmt"
 	"math"
+	"strconv"
 
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/binfmt"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/ntsync"
@@ -162,6 +163,26 @@ func (r *Runtime) WriteCgroupControl(controller, groupPath, name, value string) 
 	}
 	if err := results.Results[0].AsError(); err != nil {
 		return fmt.Errorf("boot: 写入容器 %q 的 cgroup %q %q %q: %w", r.ID, controller, groupPath, name, err)
+	}
+	return nil
+}
+
+// UpdatePidsLimit applies a limit to the guest init's cgroup v2 node.
+func (r *Runtime) UpdatePidsLimit(limit int64) error {
+	if limit <= 0 {
+		return fmt.Errorf("boot: 容器 %q 的 pids 限额 %d 须为正整数", r.ID, limit)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.requireRunningLocked(); err != nil {
+		return err
+	}
+	group := r.initTG.Leader().Cgroup2()
+	if group == nil || group.Path() == "/" {
+		return fmt.Errorf("boot: 容器 %q 的 init 须位于启用 pids 控制器的 guest cgroup v2 子组", r.ID)
+	}
+	if err := group.WriteControl(r.Kernel.SupervisorContext(), "pids.max", strconv.FormatInt(limit, 10)); err != nil {
+		return fmt.Errorf("boot: 容器 %q 的 cgroup v2 %q 写入 pids.max=%d: %w", r.ID, group.Path(), limit, err)
 	}
 	return nil
 }

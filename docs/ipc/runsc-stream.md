@@ -35,6 +35,7 @@
 | usage | memory_usage：`MemoryUsageRequest` | container_id：Protobuf string；full：Protobuf bool |
 | read-control | read_control：`CgroupControlRef` | container_id、controller、path、name 均为 Protobuf string |
 | write-control | write_control：`CgroupControlWrite` | file：`CgroupControlRef`；value：Protobuf string |
+| update | update_pids_limit：`UpdatePidsLimit` | container_id：Protobuf string；limit：正 int64 |
 | events | events：`Events` | container_id：Protobuf string；stats：Protobuf bool，单次采样；interval_seconds：正 int32 |
 | list | list_containers：`ListContainers` | 无字段 |
 | features | features：`FeaturesRequest` | 无字段 |

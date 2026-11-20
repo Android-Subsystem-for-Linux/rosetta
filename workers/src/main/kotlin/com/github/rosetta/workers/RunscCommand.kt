@@ -115,6 +115,11 @@ internal class RunscCommand(
 
             RunscEdgeProto.Start.CommandCase.FEATURES -> features()
 
+            RunscEdgeProto.Start.CommandCase.UPDATE_PIDS_LIMIT -> {
+                val request = start.updatePidsLimit
+                container(request.containerId).updatePidsLimit(request.limit)
+            }
+
             RunscEdgeProto.Start.CommandCase.READ_CONTROL -> {
                 val file = start.readControl
                 val target = container(file.containerId)
