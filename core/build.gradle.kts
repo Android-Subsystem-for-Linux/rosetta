@@ -275,6 +275,8 @@ androidComponents {
             aarFile.set(layout.buildDirectory.file("gomobile/$name/core.aar"))
             sourcesJar.set(layout.buildDirectory.file("gomobile/$name/core-sources.jar"))
             workingDir(layout.projectDirectory)
+            // gomobile 生成 Android 绑定时沿用调用环境的 GOARCH。
+            environment("GOARCH", "arm64")
             environment("CGO_ENABLED", "1")
             environment("CGO_LDFLAGS", "-llog -lm -ldl")
             environment("GOFLAGS", "-buildvcs=false")
