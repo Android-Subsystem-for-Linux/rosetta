@@ -2,9 +2,7 @@
 
 [文档目录](../README.md) · [systrap 副本](systrap.md) · [hostcompat](hostcompat.md) · [术语表](../guide/glossary.md)
 
-`third_party/gvisor` 是 gVisor 的分支，本子模块工作分支为 `appfs-rosetta`。分支以 gVisor `go` 分支上某个 release 的合并点为基，上面只放无法在树外实现的接入点。
-
-升级同时涉及子模块补丁和树外 systrap 副本，需要分别核对。
+**`third_party/gvisor` 是 gVisor 的分支，工作分支为 `appfs-rosetta`。它以 gVisor `go` 分支上某个 release 的合并点为基，上面只放无法在树外实现的接入点。** 文件系统实现全部在树外的 [decorfs](../storage/decorfs/implementation.md)；systrap 平台不在这个分支里修改，它的副本在主仓 `core/`，见 [systrap 副本](systrap.md)。升级同时涉及子模块补丁和 systrap 副本，需要分别核对。
 
 ```mermaid
 flowchart LR
@@ -21,31 +19,29 @@ flowchart LR
 | 上游 release | `release-20261109.0`（master `a0e6be6f`） |
 | go 分支合并点 | `c36d70fce` |
 | 补丁系列 | 7 个提交，见下表 |
-| 上游测试件 | 与基线同一 release,见 [上游测试接入](../development/upstream-tests.md) |
+| 上游测试件 | 与基线同一 release，见[上游测试接入](../development/upstream-tests.md) |
 
 ## 补丁系列
 
-按依赖顺序排列，每个提交只做一件事:
+按依赖顺序排列，每个提交只做一件事：
 
 | 提交 | 内容 | 为什么在树内 |
 |---|---|---|
-| `hostcompat: add Android/Linux host syscall compatibility package` | 新包 `pkg/hostcompat`:statx、preadv2/pwritev2、membarrier、mmap_min_addr 的 Android 许可与回退 | 例外:宿主兼容放在树内,树外 decorfs 与必要树内调用点共用,见 [hostcompat](hostcompat.md) |
-| `sentry: route Android-sensitive host calls through hostcompat` | host VFS、向量 I/O、内存屏障与 mmap_min_addr 调用只替换包前缀 | 保留独立宿主兼容职责；decorfs 自己的调用位于树外 |
-| `cpuid: read host auxv and cpuinfo on Android` | Android 上也读取 auxv 与 cpuinfo,guest 才能看到 HWCAP | 上游以 `GOOS != linux` 早退 |
+| `hostcompat: add Android/Linux host syscall compatibility package` | 新包 `pkg/hostcompat`：statx、preadv2/pwritev2、membarrier、mmap_min_addr 的 Android 许可与回退 | 例外：宿主兼容放在树内，树外 decorfs 与必要的树内调用点共用，见 [hostcompat](hostcompat.md) |
+| `sentry: route Android-sensitive host calls through hostcompat` | host VFS、向量 I/O、内存屏障与 mmap_min_addr 调用只替换包前缀 | 保留独立的宿主兼容职责；decorfs 自己的调用位于树外 |
+| `cpuid: read host auxv and cpuinfo on Android` | Android 上也读取 auxv 与 cpuinfo，guest 才能看到 HWCAP | 上游以 `GOOS != linux` 早退 |
 | `mm: only advertise [vsyscall] in maps and smaps on amd64` | arm64 不输出 `[vsyscall]` | 与 Linux 行为对齐 |
 | `loader: add a kernel-scoped binary format handler` | Kernel 级的二进制格式处理器接缝 | 具体的 binfmt 实现在树外 |
 | `procfs: add the /proc/sys/fs/binfmt_misc mountpoint` | 挂载点 | 同上 |
 | `procfs: report the binfmt_misc mountpoint as permanently empty` | 让 VFS 识别 binfmt_misc 挂载下方的 procfs 目录永久为空 | 该目录由 procfs 在树内创建，子用户命名空间挂载 proc 时依赖底层目录的可见性语义 |
 
-文件系统实现全部留在[树外 decorfs](../storage/filesystem/implementation.md)。`pkg/sentry/fsimpl/gofer` 相对上游零定制，不删除上游包，也不作为产品回退；`hostcompat` 保留独立宿主兼容职责。撤销或收窄已有变更时重做原主题提交，不追加反向补丁。
-
-上游 Gofer/LISAFS 的消息、布局、编解码与协商保持原样，产品不经过该通道。systrap 平台不在这个分支里修改，它的副本在主仓 `core/`,见 [systrap 副本](systrap.md)。
+`pkg/sentry/fsimpl/gofer` 相对上游零定制，不删除，也不作为产品回退。上游 Gofer/LISAFS 的消息、布局、编解码与协商保持原样，产品不经过该通道。
 
 ## 升级到新的 release
 
 1. 在子模块里找到 `go` 分支上首个包含目标 release 的合并点。
-2. 以它为基新建分支,按上表顺序逐个 cherry-pick 补丁,解决冲突时保持每个提交的主题不变。
-3. 在主仓同步 systrap 副本:
+2. 以它为基新建分支，按上表顺序逐个 cherry-pick 补丁，解决冲突时保持每个提交的主题不变。
+3. 在主仓同步 systrap 副本：
 
    ```sh
    ./gradlew systrapSync --args='merge <旧合并点> <新合并点>'
@@ -54,12 +50,12 @@ flowchart LR
 
 4. 在 `tools/stateify` 里运行 `go get gvisor.dev/gvisor@<新 release 的 master 提交>`，让树外包的保存代码由同一 release 的 `go_stateify` 生成（构建时由 `:core:generateStateify` 产生）。
 5. 更新 `tools/device/upstream_policy.go` 里的 release、commit 和 Bazel 版本，用 `./gradlew device --args='upstream-build'` 重新构建测试件。
-6. 编译 `core`(`GOOS=android GOARCH=arm64`,默认与 `rosetta_mobile_assets` 两种标签),跑完整 baseline，用 `upstream-compare` 与上一轮逐 target/shard/body 对照。
+6. 编译 `core`（`GOOS=android GOARCH=arm64`，默认与 `rosetta_mobile_assets` 两种标签），跑完整 baseline，用 `upstream-compare` 与上一轮逐 target/shard/body 对照。
 7. 子模块指针、systrap 副本、生成器版本与测试件版本放在同一个主仓提交里；旧分支在子模块里保留为 `backup/*`。
 
 ## 规则
 
-- 新补丁先确认无法在树外实现。能用接口、钩子或树外包解决的,不改树内代码。
-- 一个提交一个主题,提交说明用英文、遵循上游风格。撤销或收窄已有补丁时重做该主题提交，不追加反向补丁；不自动推送改写后的历史。
+- 新补丁先确认无法在树外实现。能用接口、钩子或树外包解决的，不改树内代码。
+- 一个提交一个主题，提交说明用英文、遵循上游风格。撤销或收窄已有补丁时重做该主题提交，不追加反向补丁；不自动推送改写后的历史。
 - 不在补丁里顺带格式化或重构上游代码。
 - 不修改 systrap，也不为产品接入修改上游 Gofer/LISAFS。

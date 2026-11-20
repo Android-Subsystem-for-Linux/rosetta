@@ -1,6 +1,6 @@
 # shim 的 Hosted 执行
 
-[shim 概览](overview.md) · [代码生成](codegen.md) · [x64 前端](x64.md) · [精确恢复](recovery.md) · [运行时](hosted.md) · [xta64](xta64.md) · [分层成本](../results/shim.md) · [术语表](../guide/glossary.md)
+[shim 概览](overview.md) · [代码生成](codegen.md) · [取码与缓存](cache.md) · [代码一致性](coherence.md) · [systrap 副本](../gvisor/systrap.md) · [术语表](../guide/glossary.md)
 
 Hosted 是 shim 在 executor 进程中承接 gVisor systrap 的方式：经既定引导、共享消息页与控制连接，让 Go Sentry 把 A64 Context 交给 Rust 执行线程；执行线程取码、编译或复用产物、跨产物原生衔接，再把 syscall、故障和中断交回 Sentry。本页说明对象所有权、暂停、映射编辑与关闭；代码缓存和一致性分别见页末专题。
 

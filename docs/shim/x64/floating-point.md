@@ -1,6 +1,6 @@
 # x64：浮点运算与处理器状态
 
-[x64 概览](../x64.md) · [术语表](../../guide/glossary.md)
+[x64 前端](overview.md) · [术语表](../../guide/glossary.md)
 
 默认浮点快速路径优先使用 A64 原生指令，部分异常标志和 NaN 行为与 x86 不同。需要这些语义的程序可关闭对应快速选项；这不表示所有 x87、SSE 或 AVX 指令已经实现。
 
@@ -46,7 +46,7 @@ UCOMIS/COMIS 之后紧随的 ADC/SBB 用一条 CSET 从 FCMP 的 NZCV 取 CF（L
 | `BOX64_DYNAREC_FASTNAN` | 0 / 1（默认） | 关闭 / 开启上表的算术与比较快速路径 |
 | `BOX64_DYNAREC_FASTROUND` | 0 / 1（默认）/ 2 | 精确处理 / 开启转换与舍入快速路径 / 只让整数转浮点走快速路径 |
 
-xta64 取得执行映像时把 Box64 已解析的这两个设置作为 `nan_mode`/`round_mode` 交给 [/dev/shim](../execution-device.md)，越界值使 ioctl 以 `EINVAL` 失败。这里使用 Box64 的同名配置，不调用它的 dynarec。
+xta64 取得执行映像时把 Box64 已解析的这两个设置作为 `nan_mode`/`round_mode` 交给 [/dev/shim](../../x64/execution-device.md)，越界值使 ioctl 以 `EINVAL` 失败。这里使用 Box64 的同名配置，不调用它的 dynarec。
 
 配置在一个地址空间内不变，x64 产物按它编译；executor 复用给配置不同的地址空间时撤销全部 x64 产物。持久缓存只按 attach 时的编译条件（Box64 默认值）分组，非默认选项下的 x64 产物只在进程内复用。Box64 rcfile 按库设置的选项（dynarec 的 `BOX64DRENV`）不区分，整个进程使用主程序的设置。
 

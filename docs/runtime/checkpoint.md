@@ -58,7 +58,7 @@ runsc --device "$DEVICE_SERIAL" restore --bundle ./bundle --image-path /data/use
 | 网络栈 | socket 端点随内核保存；lo 与 `dev.rosetta.network.extra-nics` 网卡按 restore bundle 的配置重建 |
 | binfmt_misc 注册表、ntsync 对象 | 随内核保存；binfmt 处理器在启动内核前重新接入 |
 | `/dev/shim` 执行映像 | 保存配置字节；保存前撤销指向宿主 memfd 的映射，恢复时用同一配置重建 memfd |
-| executor 进程、DBT 翻译结果 | 不保存；恢复的地址空间按需启动新 executor，`cache.db` 的持久缓存照常复用。x64 的 A64 库调用按 [bridge 返回契约](../shim/xta64.md#bridge-直接调用)重建公开状态页的映射 |
+| executor 进程、DBT 翻译结果 | 不保存；恢复的地址空间按需启动新 executor，`cache.db` 的持久缓存照常复用。x64 的 A64 库调用按 [bridge 返回契约](../x64/xta64.md#bridge-直接调用)重建公开状态页的映射 |
 
 ## 契约与限制
 

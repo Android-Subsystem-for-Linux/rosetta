@@ -12,7 +12,7 @@ flowchart LR
     A --> P["涉及热路径时复测性能"]
 ```
 
-命令中的设备序列号和 CPU 掩码必须显式指定；不要同时跑两组设备实验。baseline、target、shard 的含义见[术语表](../guide/glossary.md)。
+命令中的设备序列号和 CPU 掩码必须显式指定；设备实验串行执行，不同时运行 baseline 或其他 CPU 压力程序。baseline、target、shard 的含义见[术语表](../guide/glossary.md)。
 
 ## 设备规则
 
@@ -20,7 +20,6 @@ flowchart LR
 - 安装后执行一次 dexopt（`cmd package compile -m speed -f com.github.rosetta.app`），原因见[构建](building.md#常用命令)。
 - 版本升级按空数据部署。需要保留设备安装状态的定点实验，应单独记录清数据与安装方式，不能把它当作升级兼容验证。
 - 测试入口先正常打开已安装 App 的主界面并保持前台。部分真机 ROM 在 instrumentation 结束或覆盖安装后会拒绝 shell 从后台启动前台服务，或使后台执行线程停滞且不消耗 CPU；打开主界面后恢复，根因未定位。不修改电源或后台策略；停滞或超时的原记录不改写为通过。
-- 设备实验串行执行，不同时运行 baseline 或其他 CPU 压力程序。
 - 模拟器只证明正确性；性能结论在真机得出，条件见[测量方法](performance.md#条件)。
 - 设备存储不足时 Android 可能回收应用缓存；阈值取决于系统。运行前检查 `/data` 余量，长期输入放在持久文件目录。
 

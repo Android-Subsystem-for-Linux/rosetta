@@ -1,8 +1,10 @@
 # x86_64 程序与 Box64 兼容层
 
-[文档目录](../README.md) · [运行资源](../runtime/assets.md) · [Box64 官方测试](../development/x64-validation.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [xta64 与跨 ISA 调用](xta64.md) · [/dev/shim 执行接口](execution-device.md) · [Box64 官方测试](../development/x64-validation.md) · [术语表](../guide/glossary.md)
 
-容器里的 x86_64 ELF 由 `/sys/kernel/xta64/loader` 启动。`loader` 由 Box64 的 `mainobj` 兼容层加本项目的 Rust 执行入口 crate `xta64` 构成，经 [/dev/shim](../shim/execution-device.md) 进入 x64：Box64 负责 ELF、A64 库 wrapping、Linux ABI、回调、信号和线程，shim 直接译码 x64 并生成 A64；不使用 Box64 的解释器或 dynarec。原版 Box64 成品保留作完整功能与性能对照。
+**容器里的 x86_64 ELF 由 `/sys/kernel/xta64/loader` 启动。`loader` 由 Box64 的 `mainobj` 兼容层加本项目的 Rust crate `xta64` 构成，经 [/dev/shim](execution-device.md) 进入 x64：Box64 负责 ELF、A64 库 wrapping、Linux ABI、回调、信号和线程，shim 直接译码 x64 并生成 A64，不使用 Box64 的解释器或 dynarec。**
+
+本专题有三页：本页说明兼容层的构成、资源与失败归属；[xta64](xta64.md) 说明执行循环、跨 ISA 切换与直接调用；[/dev/shim](execution-device.md) 是普通 A64 程序进入 x64 的接口契约。指令翻译见 [x64 前端](../shim/x64/overview.md)。
 
 ```mermaid
 flowchart LR
@@ -15,11 +17,11 @@ flowchart LR
     E <-->|"systrap"| K["Sentry"]
 ```
 
-原版 Box64 成品只作只读功能与性能对照。shim 的 [x64 前端](../shim/overview.md#x86_64-前端)直接译码 x86_64；xta64 复用 Box64 的兼容层，但不把它的执行引擎作为回退。
+原版 Box64 成品只作只读的功能与性能对照，不是 shim 的执行回退。
 
 ## 资源与固定版本
 
-xta64 的兼容层由 `third_party/box64` 固定到上游正式版 [v0.4.4](https://github.com/ptitSeb/box64/releases/tag/v0.4.4) 的提交 `2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a` 构建，A64 glibc 与 libgcc 使用固定 Debian arm64 包。上游同时提供原版测试件、参考输出与 CTest 声明，用于核对兼容行为；原版 Box64 成品不作为 shim 的执行回退。
+xta64 的兼容层由 `third_party/box64` 固定到上游正式版 [v0.4.4](https://github.com/ptitSeb/box64/releases/tag/v0.4.4) 的提交 `2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a` 构建，A64 glibc 与 libgcc 使用固定 Debian arm64 包。上游同时提供原版测试件、参考输出与 CTest 声明，用于核对兼容行为。
 
 ```mermaid
 flowchart TB
@@ -53,9 +55,9 @@ Box64 包装 x64 `execve` 时会直接以空环境重启 A64 `loader`，因此�
 | 范围 | 当前边界 |
 |---|---|
 | x64 `clone3` | 固定 Box64 的分派返回 ENOSYS（功能未实现），不能用 A64 的 clone3 结果代替 |
-| 信号与向量状态 | 尚未获得通过的完整 YMM 信号现场探针，见[验收缺口](../results/acceptance.md#覆盖缺口) |
+| 信号与向量状态 | 尚未获得通过的完整 YMM 信号现场探针，见[验收缺口](../results/acceptance.md#覆盖边界) |
 | 系统调用、库符号与 ELF 特殊形态 | 以固定兼容层实际支持为准；通过官方测试不代表完整 Linux ABI |
-| 指令与内存语义 | 完整 AVX/AVX2、x86 普通访存顺序等限制见[shim x64](../shim/x64.md) |
+| 指令与内存语义 | 完整 AVX/AVX2、x86 普通访存顺序等限制见 [x64 前端](../shim/x64/overview.md) |
 
 ABI 是程序与库或内核之间的二进制调用约定，包括参数、寄存器、结构布局和返回值。当前源码可从[系统调用分派](../../third_party/box64/src/emu/x64syscall.c)、[库包装表](../../third_party/box64/src/wrapped/wrappedlibc_private.h)和[信号处理](../../third_party/box64/src/libtools/signals.c)核对。
 

@@ -21,13 +21,13 @@
 
 原版 ELF 不一定已登记为上游基线目标。找不到对应 `syscall_test` 声明时，报告缺失来源并停止该目标的正式验收，不能擅自套用 medium 或 600 秒；保留原测试与覆盖，独立运行的结果明确标为补充诊断。
 
-本 release 的 259 个 ELF 中，254 个有声明；`memfd_test`、`sigaltstack_test`、`socket_bind_to_device_test`、`socket_bind_to_device_sequence_test`、`socket_bind_to_device_distribution_test`没有独立声明。这 5 项仍完整运行，必须显式设置`-supplemental-timeout`作为补充诊断的操作预算，报告中不记作上游时限验收；不得为它们编造上游默认值。
+本 release 的 259 个 ELF 中，254 个有声明；`memfd_test`、`sigaltstack_test`、`socket_bind_to_device_test`、`socket_bind_to_device_sequence_test`、`socket_bind_to_device_distribution_test` 没有独立声明。这 5 项仍完整运行，必须显式设置 `-supplemental-timeout` 作为补充诊断的操作预算，报告中不记作上游时限验收；不得为它们编造上游默认值。
 
-`tools/device` 的 upstream 命令直接解析固定提交的原始 BUILD、宏默认值与分片常量（Starlark 语法树），并从 Linux 测试件的`cc_binary`声明推导完整 ELF 清单。`upstream-build`用该 release 指定的 Bazel 构建测试件，再逐项核对 systrap/directfs 规则与原测试件清单；不修改第三方源码。当前声明目标包含 60、300、900、3600 秒预算，显式 eternal 声明优先于 medium 大小。全部 42 个多分片目标恢复原 4/8 分片，未分片目标为一次执行。
+`tools/device` 的 upstream 命令直接解析固定提交的原始 BUILD、宏默认值与分片常量（Starlark 语法树），并从 Linux 测试件的 `cc_binary` 声明推导完整 ELF 清单。`upstream-build` 用该 release 指定的 Bazel 构建测试件，再逐项核对 systrap/directfs 规则与原测试件清单；不修改第三方源码。当前声明目标包含 60、300、900、3600 秒预算，显式 eternal 声明优先于 medium 大小。全部 42 个多分片目标恢复原 4/8 分片，未分片目标为一次执行。
 
 运行前的发现阶段冻结完整原始 GTest 索引；禁用子项仍占据索引位置，选取上游分片后才排除不执行的 body。每次正式分片从获得执行许可开始计时，并在该预算内重新枚举、核对清单、创建与执行容器、收集输出及回收。隔离目标的同一分片内按原 Go 运行器顺序执行子项；最多两个分片并发，排队不消耗预算。
 
-`freeze.json`冻结源码指纹和每目标策略，`logs/<target>/plan.json`冻结原枚举及各分片清单，每个分片结果保留实际开始时间、截止时间、预算和覆盖。`upstream-compare`核对两轮证据、完整原 ELF 清单、安装身份及历史通过集合，要求两轮原 ELF 与 rootfs 输入指纹一致，并通过强制的`-reference-run`逐 target、shard、GTest body 检查零回退；body 通过集合为`completed-failed`，参考中已通过但本轮未计划执行的覆盖也判失败。
+`freeze.json` 冻结源码指纹和每目标策略，`logs/<target>/plan.json` 冻结原枚举及各分片清单，每个分片结果保留实际开始时间、截止时间、预算和覆盖。`upstream-compare` 核对两轮证据、完整原 ELF 清单、安装身份及历史通过集合，要求两轮原 ELF 与 rootfs 输入指纹一致，并通过强制的 `-reference-run` 逐 target、shard、GTest body 检查零回退；body 通过集合为 `completed-failed`，参考中已通过但本轮未计划执行的覆盖也判失败。
 
 设备全量并发时未通过的目标，可以在同一设备、同一安装产物上单跑整个目标。单跑完成原定的全部分片和子项，并在各自原时限内通过，即计入该轮的验收通过集合。将单跑报告存到全量结果的 `single-runs/<目标名>/`。比较器核对目标 ELF、rootfs 输入、参与执行的 APK、runsc 和分片清单，分别输出原始通过数与验收通过数。参考轮也读取它自己的单跑记录。
 
@@ -87,7 +87,7 @@ flowchart TB
 | 其余上游目标 | 继续由 Mac CLI 执行；全部分片数来自固定 release 配置 |
 | Mac CLI | API26/API36 原产品集成测试；增加连续命令验证，单独报告启动成本 |
 
-验收按[上游超时口径](upstream-tests.md#超时口径)为每次目标/分片执行设置时限；同 shard 内包含每个 Kernel 的创建、运行、输出和删除，不为单个子项重新计时。预算由 Mac 运行器解析上游后随测试输入传入，Android 不另设默认时限。每个分片获得许可时开始计时，同分片内顺序创建和运行隔离子项。
+验收按[上游超时口径](#超时口径)为每次目标/分片执行设置时限；同 shard 内包含每个 Kernel 的创建、运行、输出和删除，不为单个子项重新计时。预算由 Mac 运行器解析上游后随测试输入传入，Android 不另设默认时限。每个分片获得许可时开始计时，同分片内顺序创建和运行隔离子项。
 
 ### 实现边界
 
@@ -162,7 +162,7 @@ flowchart TB
 |---|---|
 | `tools/device/upstream*.go` | 解析上游策略、布置 rootfs、枚举子项、隔离与分片、时限与结果冻结、结果汇总与比较 |
 | `tests/upstream/Dockerfile` | `upstream-build` 构建测试件所用的 Linux 镜像 |
-| `app/src/androidTest/.../UpstreamHostFixtureTest.kt` | App 域里的外部夹具(PTY、UDS、connector、FIFO) |
+| `app/src/androidTest/.../UpstreamHostFixtureTest.kt` | App 域里的外部夹具（PTY、UDS、connector、FIFO） |
 | [内核装配](../runtime/kernel-capabilities.md) | root mount、虚拟 cgroup/NIC 与 connect 的扩展接缝 |
 
 48 TiB `MAP_FIXED` 不支持、实验 io_uring/nftables 关闭、TTY 不降级，这些目标保留真实失败。

@@ -1,6 +1,8 @@
 # Binder 方法与数据类型
 
-[文档目录](../README.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [Kotlin ↔ Go](native-bindings.md) · [Executor 引导](executor-bootstrap.md) · [术语表](../guide/glossary.md)
+
+**AIDL 只承载低频的管理与引导：容器管理、Worker 出生与连接、executor 引导。** guest 执行走原 systrap 共享内存，中断走[信号 pipe](executor-signals.md)，映射 FD 走 [D-Bus](executor-control.md)，持久缓存由执行端自己读写，都不经过 Binder。
 
 ## 接口与调用方向
 
@@ -53,7 +55,7 @@ executor 的 Sentry 绑定同时承担共享页回收前的死亡确认，管理
 
 executor 只获得执行引导 FD、原 systrap 和 native D-Bus，不接收 ISupervisor、ISentryHost 或注册 Binder。WorkerService 向管理端提供自身 IWorker，不等于向 executor 交付其他 Worker 的管理能力。
 
-OCI root/bind 由 Sentry 内 decorfs 直接固定和挂载，不经过 Binder、挂载批次或独立文件进程。AIDL 只负责低频管理/引导；执行使用原 systrap，信号使用绑定原身份的 pipe，映射 FD 交付使用 native D-Bus。持久缓存由执行端自己读写，不经过 Binder 或 Go。
+OCI root/bind 由 Sentry 内的 decorfs 直接固定和挂载，不经过 Binder、挂载批次或独立文件进程。
 
 Provider 维护共享绑定并在失效时按 SDK 规则重绑；FGS 由 Mac 按 gRPC 请求启动，见[启动握手](runsc-control.md)。RunscEdge 的 gRPC 方向与全部消息见[CLI 接入](runsc-grpc.md)。Kotlin ↔ Go 的直接参数、批量 PB 和 JSON 例外见[原生参数边界](native-bindings.md)；PB 的数字 FD 只在同进程 FFI 交接，跨 Binder 使用 ParcelFileDescriptor。
 

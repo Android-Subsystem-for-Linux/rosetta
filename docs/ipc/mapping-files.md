@@ -20,7 +20,7 @@ flowchart TB
 
 | 名称 | 含义 |
 |---|---|
-| FileKey | Sentry 内的 `(memmap.File 对象, DataFD 数字)`(代码中的 `files.fileKey`)；持有 Go 对象引用防止对象身份被复用，**不保证源 FD 仍打开**，不跨进程传指针 |
+| FileKey | Sentry 内的 `(memmap.File 对象, DataFD 数字)`（代码中的 `files.fileKey`）；持有 Go 对象引用防止对象身份被复用，**不保证源 FD 仍打开**，不跨进程传指针 |
 | source_fd | 原 DataFD 数字，保留原 mmap 参数；不能单独作为永久身份 |
 | descriptor_id | 一份已交付 FD 引用的单调编号；不复用，不代表每次宿主 open/dup3 的版本 |
 | access_mode | 对固定后的 FD 冷路径调用一次 F_GETFL 得到的访问模式，仅在 Sentry 内使用 |
@@ -139,6 +139,6 @@ Sentry 管理身份、使用量和确认状态；实际 FD 只由 executor 的 O
 
 ## 边界
 
-映射只有这一条交付路径:没有逐 mmap 的单次 FD 交付、待用槽、逐映射 fstat,也不按 inode 合并实际 FD。DBT 的别名判断使用独立的底层内容身份，同一文件不同权限的引用之间仍保留代码失效关联。
+映射只有这一条交付路径：没有逐 mmap 的单次 FD 交付、待用槽、逐映射 fstat，也不按 inode 合并实际 FD。DBT 的别名判断使用独立的底层内容身份，同一文件不同权限的引用之间仍保留代码失效关联。
 
 实现只在 hosted 接入与执行端里；gVisor 公共接口、decorfs 与 systrap ABI 不因此改变（[systrap 规则](../gvisor/systrap.md#规则)）。

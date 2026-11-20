@@ -2,13 +2,15 @@
 
 [文档目录](../README.md) · [代码生成](codegen.md) · [Hosted 执行](hosted.md) · [分层成本](../results/shim.md) · [术语表](../guide/glossary.md)
 
-`shim/` 是用 Rust 独立实现的执行端：解码 guest 指令，经同一个 A64 后端生成满足地址窗口、虚拟 TLS 和 syscall 虚拟化契约的机器码，在 executor 的原生线程上执行，并按上游 systrap 协议把 syscall、故障和中断交回 Sentry。它是产品唯一的执行端，见[总体架构](../architecture/overview.md#执行端)。
+`shim/` 是用 Rust 独立实现的执行端：解码 guest 指令，经同一个 A64 后端生成满足地址窗口、虚拟 TLS 和 syscall 虚拟化契约的机器码，在 executor 的原生线程上执行，并按上游 systrap 协议把 syscall、故障和中断交回 Sentry。它是产品唯一的执行端，见[总体架构](../architecture/overview.md#指令怎样执行)。
 
 | 问题 | 去哪里看 |
 |---|---|
 | 能运行什么、验收到什么程度 | 原版 arm64 Linux 程序，以及经 xta64 运行的 x86_64 程序；结果见[验收结果](../results/acceptance.md)，不支持的指令与机制见下文[能力边界](#能力边界) |
 | 多快 | [分层成本](../results/shim.md)：普通程序、系统调用与端到端，分别与原生和原版 Box64 对照 |
-| x86_64 怎样执行 | x64 前端直接译码并生成 A64；xta64 由 Box64 兼容层加 `/dev/shim` 执行入口构成，见下文 |
+| 生成的代码长什么样 | [代码生成](codegen.md) · [故障与中断恢复](recovery.md) · [跳转表与代码一致性](coherence.md) |
+| 怎样在 executor 里运行 | [Hosted 执行](hosted.md) · [取码与缓存](cache.md) |
+| x86_64 怎样执行 | [x64 前端](x64/overview.md)直接译码并生成 A64；装载与库兼容见 [Box64 兼容层](../x64/box64.md) |
 
 ```mermaid
 flowchart TB
@@ -40,11 +42,11 @@ Artifact 是一次编译的产物：机器码、来源字节、逐原生 PC 的�
 
 ## x86_64 前端
 
-x64 前端直接译码 x86_64，并与 A64 前端共用后端、运行时和恢复机制。具体指令按[五个专题](x64.md)组织，不在概览重复列举。
+x64 前端直接译码 x86_64，并与 A64 前端共用后端、运行时和恢复机制。具体指令按[五个专题](x64/overview.md)组织，不在概览重复列举。
 
 ## xta64 与 ISA 切换
 
-xta64 是 A64 Linux guest 中的兼容层。它复用 Box64 的装载、动态链接、库包装、回调、信号与线程实现；Box64 的解释器和 dynarec 不进入产品 loader。
+xta64 是 A64 Linux guest 中的兼容层。它复用 Box64 的装载、动态链接、库包装、回调、信号与线程实现；Box64 的解释器和 dynarec 不进入产品 loader，`xta64/src/run.rs` 只负责经执行入口运行 x64 并把事件交回兼容层，不维护第二套装载器或符号表。
 
 ```mermaid
 flowchart LR
@@ -55,7 +57,7 @@ flowchart LR
     B --> K["系统调用交给 Sentry"]
 ```
 
-包装（wrapping）是把 x64 库调用转换为 A64 库调用；执行入口是 xta64 经 [/dev/shim](execution-device.md) 取得的普通函数，负责切换指令集和寄存器现场。兼容层的职责与库搜索见 [Box64](../x64/box64.md)，状态、事件与回调见 [xta64 跨 ISA 调用](xta64.md)。
+包装（wrapping）是把 x64 库调用转换为 A64 库调用；执行入口是 xta64 经 [/dev/shim](../x64/execution-device.md) 取得的普通函数，负责切换指令集和寄存器现场。兼容层的职责与库搜索见 [Box64](../x64/box64.md)，状态、事件与回调见 [xta64 跨 ISA 调用](../x64/xta64.md)。
 
 ## 能力边界
 
@@ -65,7 +67,7 @@ flowchart LR
 | A64 访存 | 整数单寄存器、成对、SIMD 单/成对与 structure/lane（LD1–LD4/ST1–ST4、LDnR）、literal、预取、独占、有序、LSE 原子。LDNP/STNP、STGP、SVE/SME、LDTR/STTR、CASP 未实现，明确报错 |
 | A64 控制流 | 区域、调用区域、跨产物跳转表衔接。跨冷边界的独占进展未解决 |
 | A64 系统指令 | 显式白名单，见[系统指令](codegen.md#系统指令) |
-| x64 前端 | 已支持指令与语义差异见[x64 概览](x64.md)；完整 AVX/AVX2、全部 Linux 信号与线程语义尚未验收 |
+| x64 前端 | 已支持指令与语义差异见 [x64 前端](x64/overview.md)；完整 AVX/AVX2、全部 Linux 信号与线程语义尚未验收 |
 | 代码缓存 | 进程内 Arena 满额整体回收；SQLite 后台复用兼容产物。普通绝对数据地址的重定位和多块组合缓存未实现，见[取码与缓存](cache.md) |
 | 线程与进程 | Hosted Create/Start/停止、fork、clone/clone3、pthread、vfork、execve 已有验证；线程迁移、全部 clone 选项、信号/生命周期完整语义与非局部跳转未验收 |
 | 产品 | workers 使用 shim；[验收结果](../results/acceptance.md)与[性能结果](../results/shim.md)分别标注产品 APK 或独立 Hosted 路径 |
@@ -84,5 +86,3 @@ flowchart LR
 | `foldhash` | 编译期恢复布局去重的散列 |
 
 测试与诊断工具见 [shim/tools](../../shim/tools/README.md)。
-
-xta64 的 ELF 解析、动态重定位、A64 库 wrapping 与 Linux ABI 由 Box64 的成熟实现提供；`xta64/src/run.rs` 只负责经执行入口运行 x64 并把事件交回兼容层，不维护第二套装载器或符号表。

@@ -62,19 +62,19 @@ PB 仅在实例引导和就绪交接时使用，不进入 mmap、sysmsg 或执�
 
 | 文件 | 职责 |
 |---|---|
-| `proto/src/main/proto/rosetta/hosted/executor.proto` | 唯一 schema;Go 生成物在 `core/api/rosetta/hosted`,JVM 由 `:proto` 生成,Rust 由执行端的 `build.rs` 经 prost-build 生成到 Cargo OUT_DIR |
+| `proto/src/main/proto/rosetta/hosted/executor.proto` | 唯一 schema；Go 生成物在 `core/api/rosetta/hosted`，JVM 由 `:proto` 生成，Rust 由执行端的 `build.rs` 经 prost-build 生成到 Cargo OUT_DIR |
 | `core/pkg/sentry/platform/systrap/stubhost_arm64.go` | 构造 `ExecutorBootstrap` |
-| `core/pkg/hosted/host/host.go` | 经 `SentryHostProxy.SpawnAddressSpace` 交付,解析 `ExecutorReady` 并核对容量 |
-| `workers/.../SentryHostBinderAdapter.kt`、`SupervisorCoordinator.kt`、`ExecutorRole.kt` | 只包装/转交原 PB 对象;容量承诺由 Supervisor 用生成 builder 设置 |
-| `workers/.../parcel/ExecutorBootstrap.kt`、`ExecutorReady.kt` | 包装生成消息的 Parcelable,不重复声明字段 |
-| `shim/src/bootstrap.rs` | 布局校验;UniFFI 边界编解码,内部使用生成类型 |
+| `core/pkg/hosted/host/host.go` | 经 `SentryHostProxy.SpawnAddressSpace` 交付，解析 `ExecutorReady` 并核对容量 |
+| `workers/.../SentryHostBinderAdapter.kt`、`SupervisorCoordinator.kt`、`ExecutorRole.kt` | 只包装或转交原 PB 对象；容量承诺由 Supervisor 用生成 builder 设置 |
+| `workers/.../parcel/ExecutorBootstrap.kt`、`ExecutorReady.kt` | 包装生成消息的 Parcelable，不重复声明字段 |
+| `shim/src/bootstrap.rs` | 布局校验；UniFFI 边界编解码，内部使用生成类型 |
 
 ## 同类结构的取舍
 
 | 结构 | 处理 |
 |---|---|
-| 引导配置与就绪结果 | 各只有一份生成类型 ExecutorBootstrap / ExecutorReady;Parcelable 只做包装 |
-| ExecutorUsage / ExecRequest | 使用单源 PB；OCI root/bind 不再定义挂载批次消息 |
+| 引导配置与就绪结果 | 各只有一份生成类型 ExecutorBootstrap / ExecutorReady；Parcelable 只做包装 |
+| ExecutorUsage / ExecRequest | 使用单源 PB；OCI root/bind 没有挂载批次消息 |
 | StateSnapshot / SentryState / ContainerInfo | 分别是 Go 内核运行状态、Binder 管理状态和持久化展示状态；现有代码执行状态语义转换，并非相同消息的镜像，不混为一份 |
 | systrap 共享结构与 FilesUpdated 参数 | 保持原协议与类型化参数，不改为 PB 字节容器 |
 | WorkerLaunch 与角色参数 | Kotlin 管理模型；数据库继续 JSON，不因本次引导消息调整持久化 |

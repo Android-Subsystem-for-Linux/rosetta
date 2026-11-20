@@ -80,33 +80,40 @@ runsc help run
 
 本项目只接受实际支持的选项。上游的 `--platform`、`--network`、`--root`、`--debug` 等没有对应的本地实现时会明确拒绝，不以忽略选项模拟支持；也不提供全局 `--bundle` 或 `-b` 别名。
 
-`spec` 用 OCI 类型生成起始配置：UID/GID 为 0、terminal 为 false、rootfs 只读，挂载 `/proc`、`/dev`、`/dev/pts` 与可写的 `/tmp`。PATH 包含标准 bin/sbin 目录，其他配置可直接编辑 JSON。rootfs 和程序由调用方事先提供；Android 路径不会在 Mac 上查询或改写。`spec` 参数错误退出 2，文件创建/写入错误退出 1，成功静默退出 0。
+bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路径仍按原契约解释，宿主文件路径指向 Android，CLI 不猜测或自动改写成本机路径。信号名和数值采用 **Linux ABI**，不使用 Darwin 的信号编号。CLI、runner 与被测产物同次发布，没有设备版 CLI。
 
-`start`、`run --detach` 与 `restore --detach` 的 stdin 立即 EOF，stdout/stderr 丢弃，不建立后台 Mac 转发进程。这些命令不向 Sentry 交付 stdio，由 Sentry 自建管道：stdin 写端立即关闭，输出读端由 Sentry 进程内的 goroutine 读出丢弃，生命周期与容器相同，Supervisor 更替不影响。前台的 CLI 转发同样交付管道，因此 checkpoint/restore 切换模式时宿主 FD 类型不变。需要日志时由 guest 程序按普通文件路径重定向。与本机上游 runsc 可继承宿主 FD 的分离模式不同，这些分离命令不保留 Mac stdio；不提供 TTY/console-socket，terminal 配置产生的宿主错误原样返回。前台 `run`、`restore` 和 `exec` 仍使用当前 CLI 的字节流。
+### spec
+
+`spec` 用 OCI 类型生成起始配置：UID/GID 为 0、terminal 为 false、rootfs 只读，挂载 `/proc`、`/dev`、`/dev/pts` 与可写的 `/tmp`。PATH 包含标准 bin/sbin 目录，其他配置可直接编辑 JSON。rootfs 和程序由调用方事先提供，见 [rootfs](../runtime/rootfs.md)；Android 路径不会在 Mac 上查询或改写。参数错误退出 2，文件创建或写入错误退出 1，成功静默退出 0。
+
+### 分离模式
+
+`start`、`run --detach` 与 `restore --detach` 的 stdin 立即 EOF，stdout/stderr 丢弃，不建立后台 Mac 转发进程。这些命令不向 Sentry 交付 stdio，由 Sentry 自建管道：stdin 写端立即关闭，输出读端由 Sentry 进程内的 goroutine 读出丢弃，生命周期与容器相同，Supervisor 更替不影响。前台的 CLI 转发同样交付管道，所以 checkpoint/restore 切换模式时宿主 FD 类型不变。需要日志时由 guest 程序按普通文件路径重定向。与本机上游 runsc 可继承宿主 FD 的分离模式不同，这些命令不保留 Mac stdio；不提供 TTY/console-socket，terminal 配置产生的宿主错误原样返回。
 
 分离容器运行期间可以由后续 CLI 执行 `exec/ps/pause/resume/kill/wait`。init 退出后保留 stopped 状态和退出码供 `state/wait` 查询，直到显式 `delete`。`start` 失败保留原有容器记录，重复 create/start 报错且不删除原容器。CLI 断开不能撤销已经完成的 create/start；未收到成功回执时应查询 `state/list`，不重放已发送的业务请求。
 
-`exec` 从容器创建时的 OCI `process` 继承环境变量、工作目录、UID/GID、附加组、capabilities 和 umask，仅使用命令行提供的新 argv。默认值来自保存的配置，不读取 init 进程后来修改的环境或工作目录。未设置 HOME 时沿用 gVisor 的 exec 用户 HOME 补全；不会额外插入 PATH。当前不支持用 `--env`、`--cwd`、`--user` 等选项覆盖这些配置。
+### exec
 
-`wait` 复用容器退出通知，不创建或持有目标容器。已退出且管理记录仍存在的容器立即返回已保存的退出码；并发等待者各自获得结果。取消只解除本次订阅，容器继续运行。前台 `run` / `restore` 正常结束会自动删除容器，因此它们的独立 `wait` 应在记录删除前接入；不存在或已删除的 ID 报错。`wait --pid`、`--rootpid`、`--checkpoint` 等上游选项尚未实现，会明确拒绝。
+`exec` 从容器创建时的 OCI `process` 继承环境变量、工作目录、UID/GID、附加组、capabilities 和 umask，只使用命令行提供的新 argv。默认值来自保存的配置，不读取 init 进程后来修改的环境或工作目录。未设置 HOME 时沿用 gVisor 的 exec 用户 HOME 补全，不额外插入 PATH。不支持用 `--env`、`--cwd`、`--user` 等选项覆盖这些配置。
 
-Sentry 进程意外死亡由已有 Worker Binder 死亡监听转换为容器退出通知，`wait` 返回保存的退出码（运行中死亡为 137）。Supervisor 进程死亡会同时中断同进程 Provider 的 gRPC 连接，CLI 报错退出；业务 Start 已发送，不重连重放等待操作。
+### wait 与进程死亡
 
-`ps` 的表格列为 `UID PID PPID PGID C TTY STIME TIME CMD`，含义与当前 gVisor `control.Processes` 相同；PID、父 PID 和进程组 ID 均属于 guest PID namespace，不是 Android Worker PID。查询不暂停容器，是枚举时的进程快照；已创建但未运行、已退出或不存在的容器报错。
+`wait` 复用容器退出通知，不创建或持有目标容器。已退出且管理记录仍存在的容器立即返回已保存的退出码；并发等待者各自获得结果。取消只解除本次订阅，容器继续运行。前台 `run` / `restore` 正常结束会自动删除容器，它们的独立 `wait` 要在记录删除前接入；不存在或已删除的 ID 报错。`wait --pid`、`--rootpid`、`--checkpoint` 等上游选项没有实现，会明确拒绝。
 
-bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路径仍按原契约解释，宿主文件路径指向 Android，CLI 不猜测或自动改写成本机路径。信号名和数值采用 **Linux ABI**，不使用 Darwin 的信号编号。CLI、runner 与被测产物同次发布，没有设备版 CLI。
+Sentry 进程意外死亡由 Worker Binder 死亡监听转换为容器退出通知，`wait` 返回保存的退出码（运行中死亡为 137）。Supervisor 进程死亡会同时中断同进程 Provider 的 gRPC 连接，CLI 报错退出；业务 Start 已发送，不重连重放等待操作。
+
+### ps
+
+表格列为 `UID PID PPID PGID C TTY STIME TIME CMD`，含义与 gVisor `control.Processes` 相同；PID、父 PID 和进程组 ID 都属于 guest PID namespace，不是 Android Worker PID。查询不暂停容器，得到的是枚举时的进程快照；已创建但未运行、已退出或不存在的容器报错。
 
 ## 模块边界
 
 | 模块 | 职责 |
 |---|---|
-| `workers` 接入层 | Provider/manifest、会话/命令/stdio 类型；使用 workers 现有 grpc-okhttp 依赖；每个 Kotlin 文件一个同名类型 |
+| `workers` 接入层 | Provider/manifest、会话/命令/stdio 类型；使用 workers 现有 grpc-okhttp 依赖 |
 | `workers` 管理层 | 通用管理 AIDL；Supervisor 不解释 CLI 引导参数，接入与管理职责分开 |
 | `proto` / `core/api` | 统一定义 Attach RPC、三个启动协商消息、业务命令和 stdio；Provider 引导直接使用 Bundle 键值 |
 | `core/cmd/runsc` | 本机 CLI、启动请求的宿主动作、业务 Start 提交界限与专用隧道所有权 |
 | 既有测试工具 | upstream runner、a64bench 调用本机 CLI，OCI 文件留本机；普通测试 ELF 与 rootfs 交付到设备 |
-| 质量与文档 | `qualityCheck` 同时检查宿主 CLI（`goLint`、`goTest`）与 Android 框架；接口、模块与验收说明保持一致 |
 
-rootfs 和普通程序由调用方按[标准输入契约](../runtime/rootfs.md)提供。命令验证使用同次构建的 CLI 与 APK，入口见[Mac runsc 测试](../development/testing.md#mac-runsc)。
-
-验证结果见[验收结果](../results/acceptance.md#设备与框架测试)。
+测试入口见 [Mac runsc 测试](../development/testing.md#mac-runsc)，结果见[验收结果](../results/acceptance.md)。

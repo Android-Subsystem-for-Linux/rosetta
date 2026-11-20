@@ -17,7 +17,7 @@ flowchart TB
     Rust --> Shim["shim"]
 ```
 
-`:proto` 是普通 Android library 模块，只承载生成协议与运行依赖；compileSdk/minSdk 沿用 gradle.properties。schema 使用默认 src/main/proto，产物使用默认 proto/build；Protobuf 插件负责标准生成源码与任务接入，不手工注册 IDE 目录。Buf 的输入根同为 src/main/proto，构建副本不在输入范围内。Go 输出 core/api 并随源码提交，普通 Go 编译可直接消费。生成代码不手改。
+`:proto` 是普通 Android library 模块，只承载生成协议与运行依赖；compileSdk/minSdk 沿用 gradle.properties。schema 使用默认 src/main/proto，产物使用默认 proto/build；Protobuf 插件负责标准生成源码与任务接入，不手工注册 IDE 目录。Buf 的输入根同为 src/main/proto，构建副本不在输入范围内。Go 输出到 core/api，由 `:core:generateGoProto` 生成，不随源码提交；直接用 `go build` 前先运行一次 `:core:generateGoSources`，见[生成物](building.md#生成物)。生成代码不手改。
 
 `:core` 通过普通 Gradle 任务构建锁定的 Go 工具、执行 Buf，再按变体调用上游 gomobile；工具二进制位于 core/build/go-tools，产物位于 core/build/gomobile/<variant>，均由 clean 清理。Go 缓存、GOPATH 和临时目录继承调用环境及 Go 默认配置。Java、JNI 和 consumer ProGuard 从生产任务的 Provider 获取输入，Java/JNI 使用 AGP 公开生成源码 API 接入。发布参数见[发布构建](building.md#发布构建)。
 
@@ -30,7 +30,7 @@ flowchart TB
 | schema | 消费端 / 职责 |
 |---|---|
 | runsc/runsc.proto | Go / JVM；RunscEdge 与 CLI 的 gRPC 双向流 |
-| hosted/bindings.proto | Go / JVM；Exec、挂载批次、ExecutorUsage |
+| hosted/bindings.proto | Go / JVM；Exec 参数、进程列表、ExecutorUsage、资源目录与容器状态，见 [Kotlin ↔ Go](../ipc/native-bindings.md#批量方法) |
 | hosted/executor.proto | Go / JVM / Rust；[引导配置与就绪结果](../ipc/executor-bootstrap.md) |
 
 Rust 仅生成 executor.proto：执行端的 build.rs 调用 prost-build，以 protoc-bin-vendored 提供当前主机编译器，输出 Cargo OUT_DIR。运行时使用 prost，不将 protoc 或生成工具放进 APK。Rust 纯宿主译码构建不依赖 Android 引导消息。Gradle、CMake、KSP 与产物目录保持现有接入，不额外扫描生成目录或手工登记 IDE 源码。

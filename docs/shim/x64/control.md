@@ -1,6 +1,6 @@
 # x64：控制流、调用与标志
 
-[x64 概览](../x64.md) · [术语表](../../guide/glossary.md)
+[x64 前端](overview.md) · [术语表](../../guide/glossary.md)
 
 直接分支可以留在同一份翻译产物中，跨产物跳转通过入口表衔接。CALL 和 RET 使用真实 guest 栈；条件分支只计算需要的标志。PC 是指令地址，RSP 是 x64 栈指针，RFLAGS 是状态标志寄存器。
 

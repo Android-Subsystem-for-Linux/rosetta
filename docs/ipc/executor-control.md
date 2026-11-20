@@ -14,8 +14,8 @@ flowchart LR
 
 | 方向 | 对象路径 | 接口 / 方法 |
 |---|---|---|
-| Sentry → 执行端| `/com/github/rosetta/Executor` | `com.github.rosetta.MappingControl.FilesUpdated` |
-| 执行端→ Sentry | `/com/github/rosetta/Sentry` | `com.github.rosetta.SentryControl.ResourcePressureChanged` |
+| Sentry → 执行端 | `/com/github/rosetta/Executor` | `com.github.rosetta.MappingControl.FilesUpdated` |
+| 执行端 → Sentry | `/com/github/rosetta/Sentry` | `com.github.rosetta.SentryControl.ResourcePressureChanged` |
 
 两端复用原 Unix socketpair、EXTERNAL 认证与 UNIX_FD 协商，不依赖总线 daemon。接口生命周期与原控制连接一致，同一 Sentry 内借出/归还不重新 attach。资源压力反馈不会自行删除 Sentry 仍认为存在的 FD 关联。
 

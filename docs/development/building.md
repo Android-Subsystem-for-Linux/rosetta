@@ -27,7 +27,7 @@ cargo.bin=/Users/<user>/.cargo/bin/cargo
 
 缺省时构建按 PATH、登录 shell 依次自动发现。从 Finder 启动的 IDE 与它拉起的 daemon 继承 launchd 的最小 PATH，看不到 Homebrew 与 rustup 的目录，这时声明是唯一可靠来源。
 
-获取源码时带上子模块:
+获取源码时带上子模块：
 
 ```sh
 git clone --recursive <仓库地址>
@@ -37,23 +37,23 @@ git lfs install
 git lfs pull
 ```
 
-子模块统一放在 `third_party/`：`gvisor` 是 gVisor 分支，`corrosion` 是 CMake 的 Cargo 集成，`box64` 同时提供原版对照和新 xta64 的兼容层源码；新 xta64 只复用其 `mainobj`，不构建解释器或 dynarec，原版 Box64 仍不参与新 shim 的运行时。
+子模块统一放在 `third_party/`：`gvisor` 是 gVisor 分支，`corrosion` 是 CMake 的 Cargo 集成，`box64` 同时提供原版对照和 xta64 的兼容层源码。xta64 只复用 Box64 的 `mainobj`，不构建解释器或 dynarec；原版 Box64 不参与 shim 的运行时。
 
 ## 常用命令
 
 ```sh
 ./gradlew :app:assembleDebug                 # 调试 APK
-./gradlew :app:assembleRelease               # 发布 APK(未签名)
-./gradlew qualityCheck --warning-mode fail   # 全部格式、静态检查与宿主测试，见[质量检查](quality.md)
+./gradlew :app:assembleRelease               # 发布 APK（未签名）
+./gradlew qualityCheck --warning-mode fail   # 全部格式、静态检查与宿主测试
 ./gradlew :shim:check --warning-mode fail    # 只跑 shim 的宿主 cargo test
 ./gradlew qualityFormat                      # 自动格式化
-./gradlew device --args='COMMAND [flags]'    # 设备测试与诊断，见[测试](testing.md#测试层次)
+./gradlew device --args='COMMAND [flags]'    # 设备测试与诊断
 
-# runsc CLI(在 Mac 运行，经 adb 连接指定设备)，输出 core/build/bin/runsc
+# runsc CLI（在 Mac 运行，经 adb 连接指定设备），输出 core/build/bin/runsc
 ./gradlew :core:buildRunsc
 ```
 
-安装与设备准备见[运行指南](../guide/running.md#1-构建与安装)。`cmd package compile -m speed -f` 是请求 Android 提前编译应用字节码（dexopt）；实际编译状态受 ROM 与 debuggable 属性影响，测量时应记录状态，不假定每次请求都有同样效果。
+质量检查的范围见[质量检查](quality.md)，设备测试见[测试](testing.md#测试层次)，安装与设备准备见[运行指南](../guide/running.md#1-构建与安装)。`cmd package compile -m speed -f` 是请求 Android 提前编译应用字节码（dexopt）；实际编译状态受 ROM 与 debuggable 属性影响，测量时应记录状态，不假定每次请求都有同样效果。
 
 ## 构建链
 
@@ -82,24 +82,24 @@ flowchart TB
 
 | 部分 | 位置 | 说明 |
 |---|---|---|
-| Go 工具 | `tools/protogen`、`tools/golangci` | 独立 Go 模块固定 buf、protoc 插件与 golangci-lint 版本,不污染 `core/go.mod`;编译到 `core/build/go-tools` |
-| gomobile | `:core` 的 `bind<Variant>Gomobile` | 每个变体生成一份 AAR 与源码 Jar;Java、JNI 与 consumer ProGuard 由 AGP 公开 API 接入 |
+| Go 工具 | `tools/protogen`、`tools/golangci` | 独立 Go 模块固定 buf、protoc 插件与 golangci-lint 版本，不污染 `core/go.mod`；编译到 `core/build/go-tools` |
+| gomobile | `:core` 的 `bind<Variant>Gomobile` | 每个变体生成一份 AAR 与源码 Jar；Java、JNI 与 consumer ProGuard 由 AGP 公开 API 接入 |
 | Rust workspace | 根 `Cargo.toml`、`Cargo.lock` | 主 workspace：`shim`、`shim/abi`、shim 的生成工具、`xta64` 与 `xta64/tools/xta64-build`；`tests/bench/a64bench` 是独立客体基准，保留自己的锁与 profile。Cargo target 在仓库根 `target/`；`xta64` profile 使用 `panic = "abort"`，其余沿用 release |
 | Rust（shim） | `shim/Cargo.toml`、`shim/build.gradle.kts`、`shim/CMakeLists.txt` | CMake/Corrosion 构建 `libshim.so` 进入 workers。`build.rs` 运行 `shim/tools/hosted-abi`，从 Go systrap 副本的类型信息生成共享布局常量；`check` 运行宿主 `cargo test` |
 | xta64 | `xta64/build.rs`、`xta64/build_script/`、`xta64/cmake/`、`xta64/tools/xta64-build` | `build.rs` 复制只读 Box64 源码、驱动其 CMakeLists 构建 `mainobj`，bindgen 从真实头文件与翻译单元生成 Rust 绑定，cbindgen 生成 Rust 导出签名头并在 Box64 的编译单元里核对；Rust 构建驱动把 Rust 静态库与 `mainobj` 按 Box64 的链接设置链接成 `loader`（Box64 的 C `main` 为进程入口；`xta64_floating_test` 只链接 Rust 转换函数）。`:core:buildXta64Payload` 生成 loader 和校验过 SHA-256 的 Debian glibc 运行库，`:core:stageRuntimeAssets` 将它们放入 `core/assets/files/uncompressed/xta64/`，随 APK 发布，binfmt 的 x64 入口指向它 |
 | UniFFI | `shim/CMakeLists.txt` | 复用 Corrosion 选定的 Cargo 与 rustc，在宿主上从同一个 `libshim.so` 读取元数据生成 Kotlin 绑定 |
 | KSP | `annotations/`、`ksp/` | 生成普通 Service 子类、进程名、索引与 manifest 片段 |
-| Protobuf | `proto/` | 单一 schema 源,见 [Protobuf 生成](protobuf.md) |
+| Protobuf | `proto/` | 单一 schema 源，见 [Protobuf 生成](protobuf.md) |
 | assets | `core/assets/files` | 构建生成的运行资源（xta64，见 [Box64](../x64/box64.md#资源与固定版本)）；APK 打包同一目录，非 mobile 程序以 `go:embed` 读取 |
 
 ## 发布构建
 
 | 产物 | Debug | Release |
 |---|---|---|
-| `libgojni.so`(gomobile) | 保留调试信息 | Go linker `-s -w` |
-| `libshim.so` | Cargo dev profile(`opt-level = 2`) | Cargo release:`lto = true`、`codegen-units = 1`、`strip = "debuginfo"`;保留符号表,UniFFI 运行时要读 |
+| `libgojni.so`（gomobile） | 保留调试信息 | Go linker `-s -w` |
+| `libshim.so` | Cargo dev profile（`opt-level = 2`） | Cargo release：`lto = true`、`codegen-units = 1`、`strip = "debuginfo"`；保留符号表，UniFFI 运行时要读 |
 
-两种变体都按 arm64、API 26、`rosetta_mobile_assets` 标签和 16 KiB ELF 对齐构建。CMake/Corrosion 按 Android 变体选择 Cargo profile;AGP 的 RelWithDebInfo 名称不影响 Rust 的 release 配置。
+两种变体都按 arm64、API 26、`rosetta_mobile_assets` 标签和 16 KiB ELF 对齐构建。CMake/Corrosion 按 Android 变体选择 Cargo profile；AGP 的 RelWithDebInfo 名称不影响 Rust 的 release 配置。
 
 debuggable 会影响 Android 运行时和 Worker 出生成本。报告性能时必须注明 APK 变体和实际 dexopt 状态；当前已测范围见[性能结果](../results/shim.md#覆盖缺口)。16 KiB ELF 对齐不表示支持 16 KiB 宿主页，运行页大小限制见[运行指南](../guide/running.md#需要什么)。
 

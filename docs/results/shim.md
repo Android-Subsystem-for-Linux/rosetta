@@ -44,7 +44,7 @@ flowchart LR
 | 普通寄存器 PUSH | 2 条：递减 x4，再 STR 到 `[X27, X4]`；CALL 另加返回地址常数。规则见[压栈与普通 store 的提交](../shim/x64/control.md#压栈与普通-store-的提交)。Box64 的连续 PUSH2/STP 不能直接代替两次独立的 guest 故障提交 |
 | 条件读取 | 紧邻 CMP/TEST 且 NZCV 来源已知时走直接条件分支；之后标志已死时比较不写延迟记录，见[条件读取](../shim/x64/control.md#条件读取与标志来源)。任意入口需要按延迟记录求值，静态分派树包含未执行的分支 |
 
-静态指令数与动态耗时不是同一指标；分析还须说明是否覆盖所有 ISA、产物和恢复点。当前文件操作的全进程 CPU 采样见[文件操作成本](filesystem.md#成本在哪里)。
+静态指令数与动态耗时不是同一指标；分析还须说明是否覆盖所有 ISA、产物和恢复点。
 
 ## 系统调用往返
 
@@ -57,7 +57,7 @@ flowchart LR
 | 原版 Box64 | 0.168 µs |
 | shim x64（xta64） | 2.13 µs |
 
-shim x64 比 shim A64 多约 0.40 µs：每次 SYSCALL 都从 enter 返回 xta64，经 Box64 的 `EmuX64Syscall` 发出 A64 系统调用，再调用 enter 回到 x64（见 [xta64 的执行循环](../shim/xta64.md#xta64-的执行循环)）。其中 x87/MMX 状态的导入导出约 20 ns（以去掉转换的构建对照测得），其余未逐项归因。
+shim x64 比 shim A64 多约 0.40 µs：每次 SYSCALL 都从 enter 返回 xta64，经 Box64 的 `EmuX64Syscall` 发出 A64 系统调用，再调用 enter 回到 x64（见 [xta64 的执行循环](../x64/xta64.md#xta64-的执行循环)）。其中 x87/MMX 状态的导入导出约 20 ns（以去掉转换的构建对照测得），其余未逐项归因。
 
 ## 库调用
 
@@ -65,7 +65,7 @@ shim x64 比 shim A64 多约 0.40 µs：每次 SYSCALL 都从 enter 返回 xta64
 
 | 调用 | A64 原生 | 原版 Box64 | shim x64 | 说明 |
 |---|---:|---:|---:|---|
-| `strlen` | 4.7 ns | 12.8 ns | 41 ns | 只有整数参数的 wrapper，经[直接调用](../shim/execution-device.md#直接调用-a64-函数)进入 A64 库 |
+| `strlen` | 4.7 ns | 12.8 ns | 41 ns | 只有整数参数的 wrapper，经[直接调用](../x64/execution-device.md#直接调用-a64-函数)进入 A64 库 |
 | `sin` | 22.1 ns | 29.5 ns | 48.7 ns | 浮点参数与返回值直接在 V0 |
 | `snprintf` | 92.9 ns | 131 ns | 620 ns | 可变参数，由 Box64 的 wrapper 处理 |
 | `malloc` + `free` | 9.1 ns | 29.6 ns | 89 ns | |

@@ -1,6 +1,6 @@
 # Supervisor 管理链与身份
 
-[文档目录](../README.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [角色与 Factory](roles.md) · [生命周期](lifecycle.md) · [术语表](../guide/glossary.md)
 
 **Supervisor 是唯一 FGS，使用纯 Kotlin、协程和 Room 管理所有 Worker。workers 的 RunscEdgeProvider 位于同一 `:supervisor` 进程，只通过公开 AIDL 接入。**
 

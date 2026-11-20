@@ -1,8 +1,8 @@
 # xta64 与跨 ISA 调用
 
-[shim 概览](overview.md) · [/dev/shim 执行接口](execution-device.md) · [代码生成](codegen.md) · [x64 前端](x64.md) · [精确恢复](recovery.md) · [运行时](hosted.md) · [分层成本](../results/shim.md) · [术语表](../guide/glossary.md)
+[Box64 兼容层](box64.md) · [/dev/shim 执行接口](execution-device.md) · [shim 概览](../shim/overview.md) · [x64 前端](../shim/x64/overview.md) · [精确恢复](../shim/recovery.md) · [分层成本](../results/shim.md) · [术语表](../guide/glossary.md)
 
-x64 程序经 xta64 运行：Box64 的装载器、动态链接、wrapping、ABI、回调、信号与线程实现保持原样，所有 x64 与 A64 指令都由 shim 执行。xta64 是一个普通的 A64 程序，通过 [/dev/shim 执行接口](execution-device.md) 进入 x64。本页说明 xta64 怎样使用这个接口，以及 shim 怎样在同一原生调用内完成切换和直接调用。构成与能力边界见 [shim 概览](overview.md#xta64-与-isa-切换)。
+**x64 程序经 xta64 运行：Box64 的装载器、动态链接、wrapping、ABI、回调、信号与线程实现保持原样，所有 x64 与 A64 指令都由 shim 执行。** xta64 是一个普通的 A64 程序，通过 [/dev/shim 执行接口](execution-device.md)进入 x64。本页说明 xta64 怎样使用这个接口，以及 shim 怎样在同一原生调用内完成切换和直接调用。兼容层的资源与装载见 [Box64 兼容层](box64.md)。
 
 ## xta64 的执行循环
 
@@ -93,14 +93,14 @@ sequenceDiagram
 |---|---|
 | 登记 | xta64 在 INT3 慢路径首次遇到 bridge 时，按 Box64 ARM64 的 `isSimpleWrapper` 清单判断 wrapper，可直接调用的登记“INT3 地址 → 目标函数 → bridge 的 RET”。清单两千多项按地址排序后二分查找：不能登记的 bridge 每次调用都经过这里。xta64 不构建 dynarec，Box64 CMake 不定义 `ARM64`，清单由 `xta64/build.rs` 按 wrapper.c 的实际编译命令加 `-DARM64` 预处理得到。调用日志打开时不登记，与 Box64 相同；卸载库的 `FreeBridge` 先清空缓存 |
 | 调用 | 记录（544 字节，`ExecutionBridgeRecord`）放在调用方 SP 之下，保存 SysV 被调用方保存的 GPR（RBX、RSP、RBP、R12–R15）、RFLAGS、FPCR 与 FS/GS。SysV 的 XMM/YMM 全部由调用方保存，记录不保存向量寄存器。与 `call_n` 相同把 RSP/RBP/RIP 写回公开寄存器，回调经 `RunFunctionWithEmu` 使用它们。Frame.flags 换回调用方的 PSTATE，硬件 NZCV 不改写：AAPCS64 在函数入口不约定它的值 |
-| 浮点环境 | 目标函数在调用方（enter 时）的 FPCR 下运行，返回时恢复 x64 的 FPCR；两者相同时不写寄存器。FPSR 与 `call_n` 相同两侧共用，不保存也不切换：x64 不读取它（STMXCSR 取 MXCSR，[精确路径](x64/floating-point.md)先清累计位），A64 函数看到的累计位可能来自 x64 的快速路径，返回后的累计位留给 x64。读写 FPSR 都要等在途浮点指令完成，原来每次往返两读写四次，是 SQLite speedtest1 中 bridge 耗时的约一半 |
+| 浮点环境 | 目标函数在调用方（enter 时）的 FPCR 下运行，返回时恢复 x64 的 FPCR；两者相同时不写寄存器。FPSR 与 `call_n` 相同两侧共用，不保存也不切换：x64 不读取它（STMXCSR 取 MXCSR，[精确路径](../shim/x64/floating-point.md)先清累计位），A64 函数看到的累计位可能来自 x64 的快速路径，返回后的累计位留给 x64。读写 FPSR 都要等在途浮点指令完成，原来每次往返两读写四次，是 SQLite speedtest1 中 bridge 耗时的约一半 |
 | A64 期间 | A64 x19–x22 按 AAPCS64 由被调用方保持，正是 x64 的延迟标志记录。外层调用（`Frame.execution` 与 x87/MXCSR）留在 Frame，A64 Frame 的 `execution.state.registers` 非零即表示它仍在；只有它即将丢失时才存入记录：Context 交回 Sentry（Sentry 只保留 A64 架构现场）之前，或嵌套回调的 enter 之前（`Gate::park`） |
 | 返回 | 从记录恢复 x64，RAX/RDX 取 x0/x1，RCX、RSI、RDI、R8–R11 与 `call_n` 相同保持 A64 返回时的值。续点是 bridge 的 RET，返回点在提交前读出 x64 栈顶的返回地址，提交时弹出它并直接查找调用方的入口，不再经过续点的产物；返回地址不低于 2^47 时停在续点，由那里的 RET 照常执行（非 canonical 时报告 #GP），读取故障按回退处理；外层调用已离开 Frame 时，先触及三段公开状态的首尾页并写回原字节，确认能写回状态后才从记录搬回 |
 | 出口 | 单字节 INT3 只把自己的地址留在 X23，映像返回点只写 Frame.pc，都不写出口类型，经 Frame.bridge 跳到调用段或其后固定偏移（`Frame::BRIDGE_RETURN`）的返回段，不按 Frame.isa 分派；命中时两段也不写 Frame.pc 与出口类型，只有离场的路径按原出口写出。带前缀的 INT3 直接交给 gate |
-| 编译期折叠 | 只有一条 INT3 的产物在编译时按汇编的探测顺序读缓存槽，[折叠](coherence.md#折叠的-guest-数据)为产物常数：已登记时三条 LDR（literal）把 INT3 地址、A64 目标与续点放进 X23/X25/X26，从调用段的固定偏移 `Frame::BRIDGE_DIRECT` 进入，跳过探测（10 条指令）；没有条目时仍从调用段起点查缓存。探测过的槽所在页去写，登记、清除条目的写入使 INT3 按缓存的当前内容重编：首次调用时 bridge 尚未登记，登记后的下一次调用即是折叠的产物。PLT 的 `JMP [RIP+disp]` 同样按 GOT 中的值折叠为常数出口。speedtest1（真机 c0，release，`simpleperf stat` 用户态）每次往返少约 14 条指令，总指令数 −1.8% |
+| 编译期折叠 | 只有一条 INT3 的产物在编译时按汇编的探测顺序读缓存槽，[折叠](../shim/coherence.md#折叠的-guest-数据)为产物常数：已登记时三条 LDR（literal）把 INT3 地址、A64 目标与续点放进 X23/X25/X26，从调用段的固定偏移 `Frame::BRIDGE_DIRECT` 进入，跳过探测（10 条指令）；没有条目时仍从调用段起点查缓存。探测过的槽所在页去写，登记、清除条目的写入使 INT3 按缓存的当前内容重编：首次调用时 bridge 尚未登记，登记后的下一次调用即是折叠的产物。PLT 的 `JMP [RIP+disp]` 同样按 GOT 中的值折叠为常数出口。speedtest1（真机 c0，release，`simpleperf stat` 用户态）每次往返少约 14 条指令，总指令数 −1.8% |
 | 回退 | 提交前任何条件不满足（缓存未命中）或 guarded 段内的 SEGV/BUS，都按原 INT3 出口交给 gate；DIT 托管的入场在入场时把 Frame.bridge 换成布局相同（三个入口都在同样的偏移）、只走 gate/Rust 的入口，往返本身不再比较离场入口；返回点有暂存 IC 行、记录不可读或公开状态页不可写时回 Rust。`Gate::bridge_return` 在改变 ISA 前定位缺页，保留 A64 返回点和寄存器，由现有 Sentry 缺页路径建立映射后重试；代码写保护仍由执行端解除 |
 | 控制通知 | 提交到跳入目标之间只置 pending；跳转前的检查窗口内到达时以 Fallthrough 离场，现场已在新 ISA 的寄存器中 |
-| 入口查找 | A64 目标与 x64 返回地址的入口与生成码的动态出口一样，先查执行线程的[查找缓存](coherence.md#原生分派与发布同步)，不中再查表并写回。两次查表落在很大的稀疏叶上，缓存把常用目标集中在少数页内 |
+| 入口查找 | A64 目标与 x64 返回地址的入口与生成码的动态出口一样，先查执行线程的[查找缓存](../shim/coherence.md#原生分派与发布同步)，不中再查表并写回。两次查表落在很大的稀疏叶上，缓存把常用目标集中在少数页内 |
 
 longjmp 越过直接调用时，记录随 A64 栈帧一起被丢弃；guest 改写自己栈上的记录只影响自身。
 

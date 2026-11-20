@@ -2,9 +2,7 @@
 
 [文档目录](../README.md) · [上游测试接入](upstream-tests.md) · [测试](testing.md) · [验收结果](../results/acceptance.md) · [术语表](../guide/glossary.md)
 
-一组改动完成后，用同一份安装产物验证 ARM64 gVisor baseline、相关定点功能和分层性能。涉及 x64 时另验证 Box64 官方测试集；普通 ARM64 优化不自动排入 x64 测试。开发过程中使用编译、单元测试和定点测试。本页只定义要验证什么；结果见[验收结果](../results/acceptance.md)。
-
-同一产物贯穿各项验证，单项成绩不能替代完整验收。
+**一组改动完成后，用同一份安装产物验证 ARM64 gVisor baseline、相关定点功能和分层性能；涉及 x64 时另验证 Box64 官方测试集。** 普通 ARM64 优化不自动排入 x64 测试；开发过程中使用编译、单元测试和定点测试。本页只定义要验证什么，结果见[验收结果](../results/acceptance.md)。同一产物贯穿各项验证，单项成绩不能替代完整验收。
 
 ```mermaid
 flowchart TB
@@ -22,8 +20,8 @@ flowchart TB
 | 项目 | 要求 |
 |---|---|
 | 输入 | 固定 release 的全部原版 arm64 ELF（数量见 [tests/upstream](../../tests/upstream/README.md)），不修改 ELF、子项或循环次数 |
-| 设备 | API 36、4 KiB 页;arm64/API 26 另做兼容验证 |
-| 参数 | Jobs2；超时、分片与隔离按固定上游 release 声明，覆盖全部子项与分片；[时限规则](upstream-tests.md#超时口径) |
+| 设备 | API 36、4 KiB 页；arm64/API 26 另做兼容验证 |
+| 参数 | Jobs2；超时、分片与隔离按固定上游 release 声明，覆盖全部子项与分片；见[时限规则](upstream-tests.md#超时口径) |
 | 结果 | 以全量及同产物完整单跑的验收集合与上一轮逐 target、shard、GTest body 比较，所有原通过项零回退且没有覆盖缺口；参考目标/shard 已失败也保护其中的原通过 body。`./gradlew device --args='upstream-compare …'` 强制要求 `-reference-run`，并按 `tests/upstream/reference/pass-sets.json` 检查历史目标集合；历史下限为 229 项通过 |
 | 绑定 | `freeze.json` 记录 APK、测试 APK、runsc、ELF 指纹、dexopt 状态与设备环境 |
 
@@ -31,49 +29,50 @@ flowchart TB
 
 ## x64 验收
 
-x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 binfmt、APK assets API、Sentry 与执行端执行。测试输入、参数、所需库、环境变量及参考输出以固定上游提交为准；退出成功且 stdout 按上游规则匹配参考输出才通过。具体范围与当前状态见[Box64 测试](x64-validation.md)。
+x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 binfmt、APK assets API、Sentry 与执行端执行。测试输入、参数、所需库、环境变量及参考输出以固定上游提交为准；退出成功且 stdout 按上游规则匹配参考输出才通过。范围与运行方法见 [Box64 官方测试](x64-validation.md)，失败归属见 [Box64](../x64/box64.md#失败归属)。
 
-**gVisor 的 syscall 测试不作为 x64 验收标准，不纳入默认验收或自动队列。** 保留 `upstream -arch x86_64` 的主动诊断能力，已有结果仅作诊断资料；不要求继续复验这些失败或达到 ARM64 的通过率、通过集合及 229 项下限。每份新产物仍须满足 ARM64 零回退约束。诊断入口见[x86_64](upstream-tests.md#x86_64-诊断)。
-
-失败归属规则见 [Box64](../x64/box64.md#失败归属)。原生 DBT 探针和性能报告独立记录，不折算为 Box64 测试通过。
+**gVisor 的 syscall 测试不作为 x64 验收标准，不纳入默认验收或自动队列。** 保留 `upstream -arch x86_64` 的主动诊断能力，已有结果只作诊断资料，不要求达到 ARM64 的通过率、通过集合或 229 项下限，入口见 [x86_64 诊断](upstream-tests.md#x86_64-诊断)。每份新产物仍须满足 ARM64 零回退。原生 DBT 探针和性能报告独立记录，不折算为 Box64 测试通过。
 
 ## 定点验证清单
 
-改动涉及哪个领域，就覆盖对应的检查:
+改动涉及哪个领域，就覆盖对应的检查：
 
 | 领域 | 必须覆盖 |
 |---|---|
-| Worker / KSP | 512 组件池、ID/Launch/Manager/Service 的完整链路;所有角色使用普通应用 UID;merged manifest 没有 isolated 字段;不同角色争抢同一槽位时原子互斥 |
-| 角色 | 一个进程一个固定角色;重复绑定返回原引用;不同 launch 被拒绝;Supervisor 不加载 Go/Rust;新角色只加 Role 与 Factory 即可被发现、启动、停止、恢复 |
-| 生命周期 | 并发启动、初始化失败、取消、晚到回调与超时;Binder 确认死亡后才释放组件;Supervisor 更替后的认养;失去 sentry 时级联回收；停止期间保持重要绑定，原 Binder 死亡后解绑，无 AMS 替代进程 |
-| 空闲 stub | 只在本 sentry 复用,不设额外空闲数量上限;超过四个实例的并发峰值仍全部保留并按原 Worker ID/Binder 复用;借出与归还不写 Room、不调 Binder |
+| Worker / KSP | 512 组件池、ID/Launch/Manager/Service 的完整链路；所有角色使用普通应用 UID；merged manifest 没有 isolated 字段；不同角色争抢同一槽位时原子互斥 |
+| 角色 | 一个进程一个固定角色；重复绑定返回原引用；不同 launch 被拒绝；Supervisor 不加载 Go/Rust；新角色只加 Role 与 Factory 即可被发现、启动、停止、恢复 |
+| 生命周期 | 并发启动、初始化失败、取消、晚到回调与超时；Binder 确认死亡后才释放组件；Supervisor 更替后的认养；失去 sentry 时级联回收；停止期间保持重要绑定，原 Binder 死亡后解绑，无 AMS 替代进程 |
+| 空闲 stub | 只在本 sentry 复用，不设额外空闲数量上限；超过四个实例的并发峰值仍全部保留并按原 Worker ID/Binder 复用；借出与归还不写 Room、不调 Binder |
 | Mac runsc / Provider | API26/API36 shell 冷启动、共享绑定、gRPC 协商 FGS、死绑定重绑、迟到回调、初始化失败；正常启动一次 content read、业务 Start 首次发送前后断线边界，接入后只用 gRPC；非法引导/Start、token、专用 reverse 回收、并发 CLI；空参数/EOF、二进制 stdio、背压、退出排空、断连取消 |
-| 原生参数 | 集合与引导消息使用同源 Protobuf;FD 缺项、重复或部分交接失败时全部回收 |
-| 协程 / Room | `lifecycleScope` 为根;WorkerManager 共用父 Job;锁内没有 Binder、I/O 或等待 |
-| memfd | 跨 Worker 共享映射的写回、扩缩、futex、fork 与回收;创建失败直接报错 |
-| 执行端信号 | API26/API36 的 Binder FD 交接;目标线程自绑定、进程强杀绑定;写满合并后恢复、并发关闭、PID/TID 复用、绑定线程退出后强杀;见[信号端点契约](../ipc/executor-signals.md) |
+| 原生参数 | 集合与引导消息使用同源 Protobuf；FD 缺项、重复或部分交接失败时全部回收 |
+| 协程 / Room | `lifecycleScope` 为根；WorkerManager 共用父 Job；锁内没有 Binder、I/O 或等待 |
+| memfd | 跨 Worker 共享映射的写回、扩缩、futex、fork 与回收；创建失败直接报错 |
+| 执行端信号 | API26/API36 的 Binder FD 交接；目标线程自绑定、进程强杀绑定；写满合并后恢复、并发关闭、PID/TID 复用、绑定线程退出后强杀；见[信号端点契约](../ipc/executor-signals.md) |
 | executor 最终退役 | 先撤销原实例的终止端点，再等原 Binder 死亡，最后回收共享分配；真实重要绑定、关闭/压力、失败引导、空闲复用及管理停止回归见[退役契约](../workers/executor-pool.md#最终退役) |
-| seccomp | 选定策略安装成功后才发布 TID;复用不叠加;ART/Binder 与辅助线程不安装;实际规则与拒绝行为记录在报告里 |
+| seccomp | 选定策略安装成功后才发布 TID；复用不叠加；ART/Binder 与辅助线程不安装；实际规则与拒绝行为记录在报告里 |
 | DBT 缓存 | APK 验证跨 executor 和容器复用、`code_cache` 清理后持久包可读。原生定点验证源码和编译条件匹配、重定位与坏包拒绝。Room 验证分批装载、同 key 替换和共享用量、配额淘汰及失败回滚。进程退出后只复用已提交的完整包 |
 | 映射 FD | 同数字 RO→RW、同 inode 不同权限、DBT 别名、失败的 mmap、`MAP_FIXED` 与部分 unmap、闲置淘汰后重新交付 |
-| DBT / systrap | 完整 GPR/Q/NZCV/FPCR/TLS 与故障 PC;ART/Go/信号共存;独占语义、W^X、I-cache、自修改代码、迁移、中断与回收;共享 ABI 与映射顺序保持上游 |
-| 宿主兼容 | statx/membarrier/零 flags I/O 回退在 API 26 与 36 的实际路径;TTY 保留真实错误 |
-| 宿主文件系统 | [完整 decorfs 验收](#宿主文件系统验收)：原生 VFS、共享属性、真实权限、固定桶与 inode/FD 生命周期 |
+| DBT / systrap | 完整 GPR/Q/NZCV/FPCR/TLS 与故障 PC；ART/Go/信号共存；独占语义、W^X、I-cache、自修改代码、迁移、中断与回收；共享 ABI 与映射顺序保持上游 |
+| 宿主兼容 | statx/membarrier/零 flags I/O 回退在 API 26 与 36 的实际路径；TTY 保留真实错误 |
+| 宿主文件系统 | [完整 decorfs 验收](#宿主文件系统验收) |
 | 资源 | APK assets API 与同源 embed 分别验证。Sentry 可枚举完整资源目录，容器中 `/sys/kernel/xta64` 与源子目录共享 inode，资源保持只读。见[运行资源挂载](../runtime/assets.md#运行资源挂载) |
 
 独立的原生测试不能代替真实的 AMS/OCI 链路。
 
 ## 宿主文件系统验收
 
+decorfs 的协议见[并发协调](../storage/decorfs/concurrency.md)与[操作恢复](../storage/decorfs/recovery.md)。
+
 | 领域 | 必须覆盖 |
 |---|---|
 | 桶与 FD | 编号 000～255、独立进程哈希一致、同桶碰撞与同桶去重；每实例 256 个按需桶 FD 加 1 个名称屏障 FD，Close 释放 |
 | 内核/本地锁 | API26/API36 目录指定 flags；真实多进程 SH/EX、第一读者退出仍持锁、最后读者及 SIGKILL 释放；同一 FD 本地读者不提前解锁 |
-| 只读观察 | 与另一实例的写者重叠时在 SH 下重做并读到其提交；写者死在 EX 内留下的奇数序号由下一次共享租约补齐 |
+| 只读观察 | 与另一实例的写者重叠时在 SH 下重读并读到其提交；写者死在 EX 内留下的奇数序号由下一次共享租约补齐 |
 | 加锁顺序 | 多父目录、多 inode、编号逆序的调用均按排序取得；发现新身份不持锁补拿，变化时释放重查 |
 | 首次转换 | 与普通 unlink/rename、另一次 link、临时权限调整竞争；不存在计数行也协调 |
 | 共享身份 | 不同容器、不同挂载路径、hardlink/bind/固定 FD 指向同 inode 时同桶同对象；没有根归属 |
 | 路径重验 | 共享属性更新、名称及祖先替换、普通名称转为 l2s、用户符号链接、受限父目录与临时子 inode 权限；重验前恢复未完成操作，不复用替换对象的旧属性 |
+| 临时权限 | API26/API36 上的 O_PATH、目录、已删除的 FD、l2s 移动、撤回失败与并发 |
 | 数据句柄 | 追加写对齐 Gofer 的单 inode 协调语义，PWrite 不移动 guest 描述偏移，F_SETFL 切换追加；失败写入不扩大观察到的文件大小；FIFO/socket 的连续传输不使用定位 I/O |
 | 属性表发布 | 跨实例扩容保留已有槽，换代中断后按当前路径重开，显式同步与清理作用于当前代；另一实例后置设置的文件能力可被写入者清除 |
 | 原语义 | 原生/模拟链接混用、rename 覆盖与 exchange、最后模拟名字删除、原 FD/mmap 及真实硬链接继续生存 |
@@ -83,11 +82,13 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 | 原功能 | 原 FD 所有权、readonly、真实宿主错误、私有目录保护、所有权/xattr/capability、普通数据路径 |
 | 性能 | 真机记录名字吞吐、锁等待、初始化时间、FD 数及采样条件；256 是指定固定值，不预先宣称最优 |
 
-数据路径的约束见[共享属性](../storage/metadata/concurrency.md#租约与序号)；还要覆盖真实宿主 bind 与 App 域夹具。
+还要覆盖真实宿主 bind 与 App 域夹具。宿主属性定点测试显式配置操作所需的 guest capabilities；UID 0 不等于已经拥有 CAP_CHOWN，测试夹具授予必要能力，不借验证修改产品默认权限。
+
+decorfs 原生 socket 测试在 App UID 的 run-as 调试环境及 App 数据目录执行；shell_data_file 的 SELinux 策略可能拒绝创建 sock_file，不能据此判断产品能力。原生调试域验证不替代真实 Worker/App 域测试；宿主 UDS 还须经原版 ELF 与 App 夹具验证。
 
 ## 性能
 
-按[测量方法](performance.md)分层报告；另报告首次 Worker 出生、空闲 stub 命中、退出回收各自的耗时，以及线程数、PSS 与 FD。seccomp 的成本用开/关对照测量，覆盖热计算、futex、迁移与冷翻译；零 syscall 的热循环不能证明过滤成本为零。
+按[测量方法](performance.md)分层报告；另报告首次 Worker 出生、空闲 stub 命中、退出回收各自的耗时，以及线程数、PSS 与 FD。seccomp 的成本用开/关对照测量，覆盖热计算、futex、迁移与冷翻译；零 syscall 的热循环测不出过滤成本。
 
 ## 限制
 
@@ -96,7 +97,3 @@ x64 验收使用与当前成品对应的 **Box64 官方测试集**，经现有 b
 | 已知未定位问题 | 现象 |
 |---|---|
 | TCP 端点复用 | `socket_inet_loopback_isolated_test` 的 `TCPLinger2TimeoutAfterClose/ListenV4MappedAny_ConnectV4Any` 曾在独立复核中失败：关闭旧客户端、等待 6 秒、重绑原端口后，第二次 connect 返回 `ECONNREFUSED`（[原测试](https://github.com/google/gvisor/blob/97e8e896904cb364319cd9758241d3f0bd27a6f4/test/syscalls/linux/socket_inet_loopback_isolated.cc#L242)）。完整 baseline 未复现，根因未定位 |
-
-宿主属性定点测试显式配置操作所需的 guest capabilities；UID 0 不等于已经拥有 CAP_CHOWN。测试夹具授予必要能力，不借验证修改产品默认权限。
-
-decorfs 原生 socket 测试在 App UID 的 run-as 调试环境及 App 数据目录执行；shell_data_file 的 SELinux 策略可能拒绝创建 sock_file，不能据此判断产品能力。原生调试域验证不替代真实 Worker/App 域测试；宿主 UDS 还须经原版 ELF 与 App 夹具验证。

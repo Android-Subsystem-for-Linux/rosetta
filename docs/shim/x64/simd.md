@@ -1,6 +1,6 @@
 # x64：SIMD 向量数据路径
 
-[x64 概览](../x64.md) · [术语表](../../guide/glossary.md)
+[x64 前端](overview.md) · [术语表](../../guide/glossary.md)
 
 SIMD 是一条指令处理多个数据元素的方式，元素称为 lane。shim 将已支持的 x64 向量操作映射到 A64 NEON；256 位操作分成两个 128 位半部。下面的实现清单不等于完整 AVX/AVX2 支持。
 

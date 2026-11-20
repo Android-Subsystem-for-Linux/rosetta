@@ -10,7 +10,7 @@
 | `device --args='shim [-release \| -binary PATH] [-emission=false] [-env NAME=VALUE]... [-- TEST_ARGS]'` | 构建库测试或复用指定的冻结二进制，在设备上执行。默认捕获全部发射物：原始文件保存为报告里的 `emission.tar.gz`，每个不同的机器码块用 NDK LLVM 在临时目录反汇编检查一次。`-emission=false` 只跳过捕获与反汇编，仍执行全部测试及产物结构断言，用于完整 correctness 回归。测试参数放在 `--` 之后原样传给测试二进制 |
 | `device --args='hosted -rootfs DIR [-remote-dir PATH] [-timeout D] [-checkpoint D] [-emission] [-env NAME=VALUE]... -- PROG ARGS'` | Go Sentry/decorfs 与 shim Executor 运行调用方提供的普通 rootfs 程序，见 [hosted-tests](hosted-tests/README.md)。`-remote-dir` 复用指定的设备目录并保留 Sentry 数据，调用方负责最终回收 |
 | `device --args='queue'`、`'syscall'`、`'control'` | 与未修改的 Go contextQueue、syscall 线程、控制驱动真实互通，见 [queue-tests](queue-tests/README.md)、[syscall-tests](syscall-tests/README.md) |
-| `device --args='execution'` | 静态 A64 客户端 `shim/tests/guest/execution_device.c` 经 Go Sentry 与 Hosted 执行端调用[执行映像入口](../../docs/shim/execution-device.md)：ioctl 校验、enter、直接调用中的系统调用与嵌套回调、fork 继承、关闭 FD 后的映射生命期，以及换成普通字节后入口身份失效 |
+| `device --args='execution'` | 静态 A64 客户端 `shim/tests/guest/execution_device.c` 经 Go Sentry 与 Hosted 执行端调用[执行映像入口](../../docs/x64/execution-device.md)：ioctl 校验、enter、直接调用中的系统调用与嵌套回调、fork 继承、关闭 FD 后的映射生命期，以及换成普通字节后入口身份失效 |
 
 下文的 `device --args=...` 都是 `./gradlew device --args=...` 的简写。
 

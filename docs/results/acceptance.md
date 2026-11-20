@@ -1,6 +1,6 @@
 # 验收结果
 
-[文档目录](../README.md) · [验收契约](../development/validation.md) · [Box64 官方测试](../development/x64-validation.md) · [文件系统性能](filesystem.md)
+[文档目录](../README.md) · [验收契约](../development/validation.md) · [Box64 官方测试](../development/x64-validation.md) · [文件系统性能](filesystem.md) · [术语表](../guide/glossary.md)
 
 **`9c7e988c` 的 debug APK 在 API 36 ARM64 模拟器上通过 255/259 个基线目标。** 全量通过 254 项，五个未通过目标以同一安装产物分别完整复验，`sigstop_test` 单跑通过。与 Redmi 参考轮相比，目标、分片和测试体三层零回退。API 36 模拟器上的 Box64 官方测试在 `5a489d7d` 通过 34/34 项。
 
@@ -110,7 +110,7 @@ Box64 v0.4.4 的原版 CTest 清单 34 项全部通过，所有 guest 均 exit 0
 | 提交发布 | 旧写者延迟发布不掩盖后续事务；提交与发布之间中断不会把恢复记录隐藏为“空” |
 | 数据与目录句柄 | 失败写入不扩大缓存大小，重复清理不关闭复用 FD，独立目录描述保持各自快照和偏移 |
 
-追加写按 Gofer Shared 的单 inode 协调范围验证，不把跨 Sentry 或宿主外部写者的原子追加列为通过项。其他使用边界见[宿主文件系统](../storage/filesystem/architecture.md)。
+追加写按 Gofer Shared 的单 inode 协调范围验证，不把跨 Sentry 或宿主外部写者的原子追加列为通过项。其他使用边界见 [decorfs](../storage/decorfs/overview.md#需要知道的限制)。
 
 ## 覆盖边界
 

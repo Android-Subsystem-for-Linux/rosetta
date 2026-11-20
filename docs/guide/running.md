@@ -28,9 +28,9 @@ DEVICE_SERIAL=<设备序列号>
 adb -s "$DEVICE_SERIAL" shell getconf PAGE_SIZE
 ```
 
-`DEVICE_SERIAL` 是本页示例的 shell 变量；每次 runsc 调用都显式传入 `--device`，无需修改环境变量。设备选择规则见[CLI 参数](../ipc/runsc-grpc.md#命令与路径)。
+最后一条需要返回 `4096`，当前不支持 16 KiB 页设备。页大小不是 APK 的 ELF 文件对齐要求，两者不要混淆。
 
-最后一条需要返回 `4096`。当前不支持 16 KiB 页设备。页大小不是 APK 的 ELF 文件对齐要求，两者不要混淆。
+`DEVICE_SERIAL` 是本页示例的 shell 变量；每次 runsc 调用都显式传入 `--device`，不需要修改环境变量。设备选择规则见 [CLI 参数](../ipc/runsc-grpc.md#命令与路径)。
 
 ## 1. 构建与安装
 
@@ -63,7 +63,7 @@ adb -s "$DEVICE_SERIAL" shell rm /data/local/tmp/rosetta-rootfs.tar
 
 `run-as` 使文件由调试 App 的身份写入。完整的设备端命令要放在同一个引号内，避免 `&&` 后面的部分换成其他身份执行。release 包不能使用 `run-as`，其文件由调用方 App 准备。
 
-框架不会自动安装或修补 rootfs 中的软件。文件属性如何呈现为 Linux 的 UID/GID，见[文件权限](../storage/metadata/overview.md)。
+框架不会自动安装或修补 rootfs 中的软件。文件属性如何呈现为 Linux 的 UID/GID，见[文件权限](../storage/decorfs/ownership.md)。
 
 ## 3. 写 OCI bundle
 
@@ -139,4 +139,4 @@ flowchart LR
 | 应用自带、未被包装的 x64 库 | 放进 rootfs；必要时在 `process.env` 设置 guest 路径形式的 `BOX64_LD_LIBRARY_PATH` |
 | 浮点选项 | 在 `process.env` 中设置；含义与限制见[x64 浮点](../shim/x64/floating-point.md) |
 
-不要把“支持 x64 入口”理解为所有 x64 软件都兼容。先看[指令范围](../shim/x64.md)与[兼容边界](../x64/box64.md)，失败时按[排查流程](troubleshooting.md)收集信息。
+不要把“支持 x64 入口”理解为所有 x64 软件都兼容。先看[指令范围](../shim/x64/overview.md)与[兼容边界](../x64/box64.md)，失败时按[排查流程](troubleshooting.md)收集信息。

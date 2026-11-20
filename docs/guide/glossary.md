@@ -51,9 +51,10 @@ flowchart LR
 | DAC | 按所有者和权限位决定访问是否允许的机制 |
 | l2s | link2symlink：内部用软链接组织名字，对 guest 呈现硬链接语义 |
 | SH / EX、flock | 共享锁 / 排他锁，以及使用 FD 的文件锁调用；多个读者可共享，写者排他 |
+| 桶 / 名称屏障 / 租约序号 | decorfs 按真实 dev/ino 把 inode 分到 256 个桶，每个桶目录的 `flock` 协调该桶的写者；名称屏障是协调恢复与目录改名的全局锁；租约序号让读者不取锁就能发现写者，见[并发协调](../storage/decorfs/concurrency.md) |
 | memfd / tmpfs | 内核管理的匿名内存文件 / 内存文件系统；它们不是普通磁盘文件的副本目录 |
 | COW | 写时复制：共享页面只在需要独立写入时复制 |
-| WAL | SQLite 先写日志再合并数据库的工作方式；decorfs 已不使用，仅其余两个数据库仍在用 |
+| WAL | SQLite 先写日志再合并数据库的工作方式；`supervisor.db` 与 `cache.db` 使用它 |
 | PSS / RSS | 按共享比例分摊的物理内存 / 进程映射中的驻留内存；多个进程的 RSS 不能直接相加 |
 
 ## 翻译与验证

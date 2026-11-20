@@ -1,6 +1,6 @@
 # 取码、编译产物与缓存
 
-[运行时](hosted.md) · [跳转与代码一致性](coherence.md) · [术语表](../guide/glossary.md)
+[shim 概览](overview.md) · [Hosted 执行](hosted.md) · [代码一致性](coherence.md) · [术语表](../guide/glossary.md)
 
 持久缓存命中可以省掉编译，但不能省掉本进程的代码发布和来源核对。已准入的进程内产物直接执行，直到[失效事件](coherence.md#源码一致性)撤销其入口。Artifact 是不可变的翻译产物，Arena 是存放可执行机器码的内存区；持久缓存只保存可重用的 Artifact，不保存活线程或映射。
 
@@ -34,7 +34,7 @@ flowchart TB
 | 缺边 | 独占活动路径可发布已知子图并记录缺边；缺边变为可读时撤销并重建。普通区域不登记缺边 |
 | Arena | 每实例 64 MiB 双映射代码区，追加发布。满额时取得写许可、排空执行者，清空索引、entries 与已撤销产物，把分配点退回常驻取码探针之后，再按需重新编译（与 QEMU 的 tb_flush 相同）；这是代码区的整体回收方式。单个产物超过整个代码区才报错 |
 
-磁盘包命中后，executor 在本进程 Arena 发布产物，并逐段核对实际来源。持久缓存由 executor 进程内的 Kotlin Room 管理，供同一 App 的容器共享，见[数据库](../storage/database.md#cachedb-的所有权)。
+磁盘包命中后，executor 在本进程 Arena 发布产物，并逐段核对实际来源。持久缓存由 executor 进程内的 Kotlin Room 管理，供同一 App 的容器共享，见[数据库](../storage/database.md#cachedb翻译缓存)。
 
 | 持久层契约 | 当前实现 |
 |---|---|

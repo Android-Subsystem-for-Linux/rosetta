@@ -1,5 +1,7 @@
 # 资源目录与 guest 挂载
 
+[文档目录](../README.md) · [rootfs](rootfs.md) · [映射文件](../ipc/mapping-files.md) · [术语表](../guide/glossary.md)
+
 Sentry 在自己的挂载命名空间中，把 APK 的整个 `assets/uncompressed/` 只读挂到应用的 `<dataDir>/files/assets/uncompressed/`。下文用 `<filesDir>` 表示 `<dataDir>/files`。容器启动时，Sentry 按源路径查找已有的 `xta64/` 目录，把它只读挂到容器的 `/sys/kernel/xta64/`。用户程序和依赖由调用方放入 [rootfs](rootfs.md)。
 
 ```mermaid

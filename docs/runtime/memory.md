@@ -35,6 +35,6 @@ flowchart LR
 
 仅重启界面或 Supervisor 不保证释放存活 Worker 的引用。动态内存没有宿主临时目录、命名创建/unlink 或残留扫描。
 
-gVisor 上游 pgalloc/memutil 的通用实现保留，包括上游自带 DiskBackedFile 选项；本产品不选它。不能误删上游回收/清零能力或独立的 Android 兼容。
+gVisor 上游 pgalloc/memutil 的通用实现保留，包括回收、清零能力和上游自带的 DiskBackedFile 选项，本产品不选 DiskBackedFile。Android 的 statx/membarrier/I/O 兼容在 [hostcompat](../gvisor/hostcompat.md)，与内存文件无关。
 
 静态资源的只读 FD 及其回收遵循[资源目录与 guest 挂载](assets.md)。

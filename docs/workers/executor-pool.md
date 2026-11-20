@@ -1,6 +1,6 @@
-# stub 与 executor 复用
+# 空闲 executor 复用
 
-[文档目录](../README.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [生命周期](lifecycle.md) · [systrap 副本](../gvisor/systrap.md) · [术语表](../guide/glossary.md)
 
 **stub 是 systrap 的原 subprocess 承载空间，在 Android 中由一个 Worker/executor 承载；不是第三类进程或新角色。**
 

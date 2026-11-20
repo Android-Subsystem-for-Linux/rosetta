@@ -1,6 +1,6 @@
 # 故障与中断恢复
 
-[shim 概览](overview.md) · [代码生成](codegen.md) · [术语表](../guide/glossary.md)
+[shim 概览](overview.md) · [代码生成](codegen.md) · [Hosted 执行](hosted.md) · [术语表](../guide/glossary.md)
 
 一条 guest 指令可能展开成多条 A64 指令。发生故障或控制通知时，shim 根据实际原生 PC 重建 guest 寄存器、逻辑 PC 和已提交的副作用。普通指令通常恢复到执行前或完成后；REP、状态保存和掩码写入允许部分进度，规则见下文。
 

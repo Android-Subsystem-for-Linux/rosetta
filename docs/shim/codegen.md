@@ -1,8 +1,8 @@
 # 代码生成：寄存器、访存与控制流
 
-[shim 概览](overview.md) · [代码生成](codegen.md) · [x64 前端](x64.md) · [精确恢复](recovery.md) · [运行时](hosted.md) · [xta64](xta64.md) · [分层成本](../results/shim.md)
+[shim 概览](overview.md) · [x64 前端](x64/overview.md) · [精确恢复](recovery.md) · [Hosted 执行](hosted.md) · [分层成本](../results/shim.md) · [术语表](../guide/glossary.md)
 
-shim 的 A64 与 x64 前端共用一个 A64 后端。本页回答后端生成的代码长什么样：guest 寄存器放在哪里、guest 地址如何平移、TPIDR 与 SVC 如何虚拟化、跨产物的控制流如何衔接。x64 指令的具体展开见 [x64 前端](x64.md)，故障与通知时的现场重建见[精确恢复](recovery.md)。
+shim 的 A64 与 x64 前端共用一个 A64 后端。本页回答后端生成的代码长什么样：guest 寄存器放在哪里、guest 地址如何平移、TPIDR 与 SVC 如何虚拟化、跨产物的控制流如何衔接。x64 指令的具体展开见 [x64 前端](x64/overview.md)，故障与通知时的现场重建见[精确恢复](recovery.md)。
 
 | 虚拟化 | 做法 |
 |---|---|

@@ -15,7 +15,7 @@ Rosetta 在 Android 应用内运行 Linux 程序。第一次使用从运行指�
 ```mermaid
 flowchart TB
     Start["使用指南：运行、排错、术语"] --> Design["架构：谁负责什么"]
-    Design --> Contract["专题：生命周期、接口、存储、执行"]
+    Design --> Contract["专题：进程、接口、文件、执行"]
     Design --> Dev["开发：构建与验证方法"]
     Dev --> Results["结果：已测数据与覆盖缺口"]
 ```
@@ -43,14 +43,13 @@ flowchart TB
 | 跨语言与 Binder | [Binder 接口](ipc/binder.md) · [Kotlin ↔ Go](ipc/native-bindings.md) · [Executor 引导](ipc/executor-bootstrap.md) |
 | Sentry ↔ executor | [执行端信号](ipc/executor-signals.md) · [执行端 D-Bus 控制](ipc/executor-control.md) · [映射 FD 协议](ipc/mapping-files.md) · [闲置 FD 缓存](ipc/mapping-cache.md) |
 
-## 文件与数据库
+## 文件与数据
 
 | 主题 | 文档 |
 |---|---|
-| 数据归属 | [三个数据库](storage/database.md) |
-| decorfs 文件系统 | [使用与能力](storage/filesystem/architecture.md) · [原生实现](storage/filesystem/implementation.md) · [中断后的恢复](storage/filesystem/recovery.md) |
-| 文件属性 | [所有权与权限](storage/metadata/overview.md) · [表结构](storage/metadata/storage.md) · [共享属性一致性](storage/metadata/concurrency.md) · [临时权限调整](storage/metadata/dac.md) |
-| 硬链接模拟 | [link2symlink 原理](storage/hardlinks/architecture.md) · [加锁规则](storage/hardlinks/locking.md) · [生命周期](storage/hardlinks/lifecycle.md) |
+| 数据归属 | [应用数据目录里保存什么](storage/database.md) |
+| decorfs 的行为 | [使用与能力](storage/decorfs/overview.md) · [所有权与权限](storage/decorfs/ownership.md) · [临时权限适配](storage/decorfs/dac.md) · [硬链接模拟](storage/decorfs/hardlinks.md) |
+| decorfs 的内部 | [存储布局](storage/decorfs/layout.md) · [并发协调](storage/decorfs/concurrency.md) · [操作恢复](storage/decorfs/recovery.md) · [原生 VFS 实现](storage/decorfs/implementation.md) |
 
 ## 指令执行与兼容
 
@@ -58,9 +57,9 @@ flowchart TB
 |---|---|
 | shim 入门 | [执行端概览](shim/overview.md) · [代码生成](shim/codegen.md) · [故障与中断恢复](shim/recovery.md) |
 | shim 运行时 | [Hosted 执行](shim/hosted.md) · [取码与缓存](shim/cache.md) · [跳转表与代码一致性](shim/coherence.md) |
-| x64 指令 | [前端概览](shim/x64.md) · [内存与原子](shim/x64/memory.md) · [浮点](shim/x64/floating-point.md) · [整数](shim/x64/integer.md) · [向量](shim/x64/simd.md) · [控制流](shim/x64/control.md) |
-| x64 程序与库 | [Box64 兼容层](x64/box64.md) · [/dev/shim 执行接口](shim/execution-device.md) · [xta64 跨 ISA 调用](shim/xta64.md) |
-| gVisor 接入 | [分支与升级](gvisor/fork.md) · [systrap 接缝](gvisor/systrap.md) · [Android 宿主兼容](gvisor/hostcompat.md) |
+| x64 指令 | [前端概览](shim/x64/overview.md) · [内存与原子](shim/x64/memory.md) · [浮点](shim/x64/floating-point.md) · [整数](shim/x64/integer.md) · [向量](shim/x64/simd.md) · [控制流](shim/x64/control.md) |
+| x64 程序与库 | [Box64 兼容层](x64/box64.md) · [xta64 跨 ISA 调用](x64/xta64.md) · [/dev/shim 执行接口](x64/execution-device.md) |
+| gVisor 接入 | [分支与升级](gvisor/fork.md) · [systrap 副本](gvisor/systrap.md) · [Android 宿主兼容](gvisor/hostcompat.md) |
 
 ## 开发、验收与结果
 

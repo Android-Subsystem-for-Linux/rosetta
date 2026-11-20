@@ -31,7 +31,7 @@ flowchart LR
     DecorFS --> Host["按真实 App 身份 connect / bind / accept<br/>保留真实宿主 errno"]
 ```
 
-在[宿主文件系统](../storage/filesystem/architecture.md)中，guest DAC 仍在 Sentry 判断；decorfs 使用真实 App 身份直接执行宿主 socket 操作。guest UID/GID 用于虚拟属性，不传给真实宿主身份切换。HostUDS=all 使用宿主 endpoint；禁用或创建受限时使用 synthetic endpoint，listener 与已接受连接沿各自 FD 生命周期存活。
+在[宿主文件系统](../storage/decorfs/overview.md)中，guest DAC 仍在 Sentry 判断；decorfs 使用真实 App 身份直接执行宿主 socket 操作。guest UID/GID 用于虚拟属性，不传给真实宿主身份切换。HostUDS=all 使用宿主 endpoint；禁用或创建受限时使用 synthetic endpoint，listener 与已接受连接沿各自 FD 生命周期存活。
 
 ## 虚拟 cgroup v1
 

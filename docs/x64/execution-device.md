@@ -1,6 +1,6 @@
 # `/dev/shim` 执行接口
 
-[shim 概览](overview.md) · [xta64 与跨 ISA 调用](xta64.md) · [代码生成](codegen.md) · [术语表](../guide/glossary.md)
+[Box64 兼容层](box64.md) · [xta64 与跨 ISA 调用](xta64.md) · [shim 概览](../shim/overview.md) · [代码生成](../shim/codegen.md) · [术语表](../guide/glossary.md)
 
 普通 A64 Linux 程序用 `open`、`ioctl` 和 `mmap` 从 `/dev/shim` 取得一个可直接调用的函数，用它执行 x64 代码。xta64 就是这样的普通程序；shim 不识别它的私有结构、程序名或某段特殊指令。
 
@@ -38,7 +38,7 @@ C 类型和常量由 [`shim/abi/execution.rs`](../../shim/abi/execution.rs) 生�
 |---|---|
 | `isa` | `EXECUTION_ISA_X64` |
 | `nan_mode` | 0 精确、1 原生（A64 NaN 规则） |
-| `round_mode` | 0 精确、1 原生、2 只有整数转浮点用原生规则；原生规则的边界行为见[浮点契约](x64/floating-point.md) |
+| `round_mode` | 0 精确、1 原生、2 只有整数转浮点用原生规则；原生规则的边界行为见[浮点契约](../shim/x64/floating-point.md) |
 | `bridge_cache` | 0，或调用方提供的 `ExecutionBridgeCache` 的地址，见[直接调用](#直接调用-a64-函数) |
 
 一个地址空间只有一组编译条件：映射第二个配置不同的映像会以 `EINVAL` 失败；exec 之后的新地址空间可以使用另一配置。入口身份来自映射本身：把映像的字节复制到普通内存只得到 UDF，执行时收到 `SIGILL`。

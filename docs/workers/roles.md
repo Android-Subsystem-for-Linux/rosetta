@@ -1,6 +1,6 @@
 # RoleFactory 与固定角色
 
-[文档目录](../README.md) · [术语表](../guide/glossary.md)
+[文档目录](../README.md) · [管理链](management.md) · [生命周期](lifecycle.md) · [模块与 KSP](../architecture/modules.md#ksp-的职责) · [术语表](../guide/glossary.md)
 
 **ServiceLoader 加载 RoleFactory 接口的实现；Factory 缓存为只读目录，按需创建真正的 Role。Role 持有 Context、参数、协程作用域和业务资源。**
 
@@ -115,7 +115,7 @@ RoleKey 由 Factory 声明，稳定且不依赖混淆类名。重复 Key 或加�
 
 ## 存储与自动接入
 
-Supervisor 通过 WorkerStore 保存公共出生记录，用 Factory 的 KSerializer 编解码不可变参数。Parcelable 仅用于 IPC；JSON、schema 与 BOOT_COUNT 见[数据库](../storage/database.md#worker-出生记录)。Role 自己的业务存储按功能设计。
+Supervisor 通过 WorkerStore 保存公共出生记录，用 Factory 的 KSerializer 编解码不可变参数。Parcelable 仅用于 IPC；JSON、schema 与 BOOT_COUNT 见[数据库](../storage/database.md#supervisordb事务与-worker-出生记录)。Role 自己的业务存储按功能设计。
 
 ```mermaid
 flowchart TB
