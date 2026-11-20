@@ -149,7 +149,7 @@
 
 ### workers 与 app（Kotlin）
 
-- `workers` 负责 Android Service 进程。原生交互优先 Android SDK 公开 API；没有合适的公开接口时使用已授权的 JNA，不访问隐藏 API。
+- `workers` 负责 Android Service 进程。原生交互优先使用满足功能要求的 Android SDK 公开 API。功能需要隐藏 API 时，优先使用相应的隐藏 API。需要直接调用原生接口时，使用已授权的 JNA。替换既有接入以实际问题或功能需求为依据。
 - compileSdk 与 targetSdk 为 37，minSdk 26，三者在 `gradle.properties` 集中声明，通过 `providers.gradleProperty` 读取。
 - SupervisorService 与 WorkerService 继承 ComponentService，以 `lifecycleScope` 为生命周期根；WorkerManager 直接使用父 Scope 的 Job，不另建管理器 Job。确需独立关闭的子作用域必须显式挂到父 Job；同步 Binder/gomobile 桥接不剥离父 Job。
 - 每个 `.kt` 文件只有一个同名顶层类型。
