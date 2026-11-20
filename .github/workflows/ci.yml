@@ -35,17 +35,19 @@ jobs:
             core/go.sum
             tools/golangci/go.sum
             tools/protogen/go.sum
-      - name: 安装 Android NDK 与 SDK 平台
+      - name: 安装 Android SDK 平台、NDK 与 CMake
         run: |
           ndk=$(sed -n 's/^ndkVersion=//p' gradle.properties)
           sdk=$(sed -n 's/^androidCompileSdk=//p' gradle.properties)
+          cmake=$(sed -n 's/^cmakeVersion=//p' gradle.properties)
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           # Android 17 的 SDK 包名包含次版本号。
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" "platforms;android-${sdk}.0"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;$ndk" "platforms;android-${sdk}.0" "cmake;$cmake"
       - name: 安装 xta64 构建工具
         run: |
           sudo apt-get update
-          sudo apt-get install -y libclang-dev ninja-build patchelf
+          sudo apt-get install -y libclang-dev patchelf
           curl -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
           echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  /tmp/zig.tar.xz" | sha256sum -c -
           sudo tar -C /opt -xf /tmp/zig.tar.xz
