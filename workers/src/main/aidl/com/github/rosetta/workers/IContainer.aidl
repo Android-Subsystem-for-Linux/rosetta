@@ -62,6 +62,8 @@ interface IContainer {
     SharedByteStream exportMetrics(String prefix, String filter);
     ParcelProtobufMessage<CpuFeatures> cpuFeatures();
     ParcelProtobufMessage<SyscallCompatibility> syscallCompatibility(String os, String arch);
+    /* 双向连接到 guest 127.0.0.1。调用方关闭 socket FD，可用 shutdown(SHUT_WR) 半关闭。 */
+    ParcelFileDescriptor connectLoopbackTcp(int port);
     /* Sentry 日志级别，0 为 warning、1 为 info、2 为 debug。 */
     void setLogLevel(int level);
 

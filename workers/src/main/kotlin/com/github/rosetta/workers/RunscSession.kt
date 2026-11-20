@@ -1,5 +1,10 @@
 package com.github.rosetta.workers
 
+import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import android.util.Log
 import com.github.rosetta.workers.parcel.SharedByteStream
 import com.github.rosetta.workers.runsc.RunscEdgeGrpcKt
@@ -17,10 +22,15 @@ import io.grpc.Metadata
 import io.grpc.MethodDescriptor
 import io.grpc.Status
 import io.grpc.okhttp.OkHttpChannelBuilder
+import java.io.FileDescriptor
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.nio.Buffer
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.time.Duration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -35,6 +45,7 @@ import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
@@ -198,12 +209,61 @@ internal class RunscSession(
         stdio?.closeInput()
     }
 
+    suspend fun relayInput(channel: FileChannel, end: () -> Unit = { channel.close() }) {
+        var ended = false
+        for (frame in input) {
+            if (frame.kindCase == RunscEdgeProto.DownFrame.KindCase.STDIN_EOF) {
+                if (!ended) {
+                    end()
+                    ended = true
+                }
+                continue
+            }
+            check(!ended) { "stdin EOF 后收到数据" }
+            val bytes = frame.stdin.asReadOnlyByteBuffer()
+            runInterruptible { while (bytes.hasRemaining()) channel.write(bytes) }
+        }
+    }
+
     suspend fun relayOutput(channel: FileChannel, stderr: Boolean) =
         relayOutput(stderr) { runInterruptible { channel.read(it) } }
 
     suspend fun relayOutput(stream: SharedByteStream) {
         stream.use { relayOutput(false) { destination -> it.read(destination) } }
     }
+
+    suspend fun relaySocket(socket: ParcelFileDescriptor) = socket.use {
+        val fd = it.fileDescriptor
+        FileInputStream(fd).use { source ->
+            FileOutputStream(fd).use { sink ->
+                coroutineScope {
+                    val sender = launch {
+                        relayInput(sink.channel) { Os.shutdown(fd, OsConstants.SHUT_WR) }
+                    }
+                    try {
+                        relayOutput(source.channel, false)
+                        output.send(RunscEdgeProto.UpFrame.newBuilder().setStdoutEof(true).build())
+                        awaitSocketClose(fd)
+                    } finally {
+                        sender.cancel()
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun awaitSocketClose(fd: FileDescriptor): Unit =
+        suspendCancellableCoroutine { wait ->
+            // EOF can be a half-close. With no requested events, poll wakes
+            // on hangup or error even if the client leaves its write end open.
+            wait.invokeOnCancellation { runCatching { Os.shutdown(fd, OsConstants.SHUT_RDWR) } }
+            try {
+                Os.poll(arrayOf(StructPollfd().apply { this.fd = fd }), -1)
+                wait.resume(Unit)
+            } catch (error: ErrnoException) {
+                wait.resumeWithException(error)
+            }
+        }
 
     private suspend fun relayOutput(stderr: Boolean, read: suspend (ByteBuffer) -> Int) {
         val bytes = ByteBuffer.allocateDirect(OUTPUT_CHUNK_BYTES)

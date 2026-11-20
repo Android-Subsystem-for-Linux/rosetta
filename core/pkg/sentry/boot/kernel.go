@@ -78,7 +78,7 @@ type Runtime struct {
 	exited       bool
 	exitCode     int32
 	rootMount    *vfs.MountNamespace
-	fileReads    fileReads
+	kernelIO     kernelIO
 	blockProfile sync.Mutex
 	mutexProfile sync.Mutex
 	fdTable      *kernel.FDTable
@@ -282,7 +282,7 @@ func (r *Runtime) Close() {
 		// 控制调用访问释放中的 Kernel,但不持 r.mu 等待 task 退出,
 		// 让 Runtime.Wait 可以及时收取终态。
 		r.mu.Lock()
-		r.fileReads.stop()
+		r.kernelIO.stop()
 		started := r.started
 		if started {
 			r.Kernel.Kill(linux.WaitStatusTerminationSignal(linux.SIGKILL))

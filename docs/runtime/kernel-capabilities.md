@@ -66,6 +66,8 @@ OCI `type: cgroup`、`destination: /sys/fs/cgroup` 提供 v1 视图；现有 cgr
 
 初始网络命名空间的 `lo` 已启用。guest 创建的新网络命名空间只有一个尚未启用的 `lo`，应用通过 Netlink 设置 `IFF_UP` 时，由 netstack 配置 `127.0.0.1/8`、`::1/128` 和路由。回环网卡的 MTU 使用网络层字节数。恢复非初始网络命名空间时沿用上游策略，重建已启用、带默认地址的 `lo`。
 
+宿主转发通过 [容器 TCP AIDL](../ipc/binder.md#容器-tcp-连接) 调用 Sentry，由 Sentry 用 netstack 在初始 guest 网络命名空间连接 IPv4 回环端口。Unix socket 与 guest TCP 各方向的 EOF 独立传递。转发的 TCP 端点在 checkpoint 或内核关闭前回收。
+
 ## 容器内的虚拟 PTY
 
 Sentry 挂载 OCI 声明的 `devpts` 时，默认将主端设备 `pts/ptmx` 的权限设为 `0666`，普通 guest 用户可通过 `/dev/ptmx` 分配终端。调用方可用 `ptmxmode=` 指定其他权限。

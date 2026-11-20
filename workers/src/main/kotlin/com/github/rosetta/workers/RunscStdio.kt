@@ -1,9 +1,7 @@
 package com.github.rosetta.workers
 
 import android.os.ParcelFileDescriptor
-import com.github.rosetta.workers.runsc.RunscEdgeProto
 import java.io.IOException
-import java.nio.channels.FileChannel
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
@@ -12,7 +10,6 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Owns exactly the local pipe references, including immediate post-Binder handoff closure. */
@@ -37,7 +34,7 @@ internal class RunscStdio(private val session: RunscSession, scope: CoroutineSco
         session.register(this)
         inputPump = scope.launch {
             try {
-                relayInput(ends.input.channel)
+                session.relayInput(ends.input.channel)
             } catch (error: IOException) {
                 currentCoroutineContext().ensureActive()
                 if (!inputClosing.get()) throw error
@@ -115,22 +112,6 @@ internal class RunscStdio(private val session: RunscSession, scope: CoroutineSco
         } catch (error: IOException) {
             pipes.forEach { runCatching { it.close() } }
             throw error
-        }
-    }
-
-    private suspend fun relayInput(pipe: FileChannel) {
-        var stdinClosed = false
-        for (frame in session.input) {
-            if (frame.kindCase == RunscEdgeProto.DownFrame.KindCase.STDIN_EOF) {
-                if (!stdinClosed) {
-                    pipe.close()
-                    stdinClosed = true
-                }
-                continue
-            }
-            check(!stdinClosed) { "stdin EOF 后收到数据" }
-            val bytes = frame.stdin.asReadOnlyByteBuffer()
-            runInterruptible { while (bytes.hasRemaining()) pipe.write(bytes) }
         }
     }
 

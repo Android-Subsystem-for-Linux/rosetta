@@ -67,6 +67,12 @@ internal class RunscCommand(
 
         RunscEdgeProto.Start.CommandCase.EXEC -> exec(start.exec)
 
+        RunscEdgeProto.Start.CommandCase.PORT_FORWARD -> {
+            val request = start.portForward
+            session.relaySocket(container(request.containerId).connectLoopbackTcp(request.port))
+            0
+        }
+
         RunscEdgeProto.Start.CommandCase.WAIT -> waitForContainer(start.wait.containerId)
 
         RunscEdgeProto.Start.CommandCase.EVENTS -> events(start.events)

@@ -64,7 +64,7 @@ runsc statefile --get rosetta.logical-capacity ./checkpoint.img
 | 共享属性映射 `filesystem/`、l2s 目录 | 不进镜像；恢复的 sentry 重新映射同一 dataDir 下的 `state` 与各桶表，属性按重开后的真实 dev/ino 查找 |
 | init 的 stdio | 保存为可替换的宿主 FD；前台是 CLI 转发的管道，分离模式是 Sentry 自建的管道，跨模式恢复时 FD 类型不变。规则见 [CLI 命令](../ipc/runsc-grpc.md#命令与路径) |
 | exec 会话 | 原调用方已不存在；恢复后由 SIGKILL 终止 |
-| 网络栈 | socket 端点随内核保存；lo 与 `dev.rosetta.network.extra-nics` 网卡按 restore bundle 的配置重建 |
+| 网络栈 | guest socket 端点随内核保存，网卡按 restore bundle 的配置重建。保存前会结束 [宿主 TCP 转发](../ipc/runsc-grpc.md#port-forward) 并回收外部端点。恢复后可以重新建立转发连接 |
 | binfmt_misc 注册表、ntsync 对象 | 随内核保存；binfmt 处理器在启动内核前重新接入 |
 | `/dev/shim` 执行映像 | 保存配置字节；保存前撤销指向宿主 memfd 的映射，恢复时用同一配置重建 memfd |
 | executor 进程、DBT 翻译结果 | 不保存；恢复的地址空间按需启动新 executor，`cache.db` 的持久缓存照常复用。x64 的 A64 库调用按 [bridge 返回契约](../x64/xta64.md#bridge-直接调用)重建公开状态页的映射 |

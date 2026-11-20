@@ -8,7 +8,6 @@ import (
 	"io"
 	"path"
 	"strings"
-	"sync"
 
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
@@ -18,35 +17,6 @@ import (
 	"gvisor.dev/gvisor/pkg/usermem"
 	"gvisor.dev/gvisor/pkg/waiter"
 )
-
-// fileReads holds the reads using this kernel outside the control lock.
-// Registration and stopping both run under Runtime.mu.
-type fileReads struct {
-	context stdcontext.Context
-	cancel  stdcontext.CancelFunc
-	active  sync.WaitGroup
-}
-
-func (f *fileReads) stop() {
-	if f.cancel != nil {
-		f.cancel()
-		f.active.Wait()
-		f.cancel = nil
-	}
-}
-
-func (r *Runtime) beginFileRead() (stdcontext.Context, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if err := r.requireRunningLocked(); err != nil {
-		return nil, err
-	}
-	if r.fileReads.cancel == nil {
-		r.fileReads.context, r.fileReads.cancel = stdcontext.WithCancel(stdcontext.Background())
-	}
-	r.fileReads.active.Add(1)
-	return r.fileReads.context, nil
-}
 
 type fileReadContext struct {
 	context.Context
@@ -97,15 +67,11 @@ func (r *Runtime) ReadFile(caller stdcontext.Context, name string, offset, size 
 	if !path.IsAbs(name) || strings.ContainsRune(name, 0) || offset < 0 || size < 0 {
 		return fmt.Errorf("boot: 无效的读取范围，路径 %q，偏移 %d，长度 %d", name, offset, size)
 	}
-	lifetime, err := r.beginFileRead()
+	request, finish, err := r.beginKernelIO(caller)
 	if err != nil {
 		return err
 	}
-	defer r.fileReads.active.Done()
-	request, cancel := stdcontext.WithCancel(caller)
-	defer cancel()
-	stopLifetime := stdcontext.AfterFunc(lifetime, cancel)
-	defer stopLifetime()
+	defer finish()
 	ctx := &fileReadContext{Context: r.Kernel.SupervisorContext(), request: request}
 	if err := r.readFile(ctx, name, offset, size, consume); err != nil {
 		return fmt.Errorf("boot: 读取容器 %q 的 %q: %w", r.ID, name, err)

@@ -89,6 +89,72 @@ func sendExit(t *testing.T, stream runscpb.RunscEdge_AttachClient, code int32) {
 	}
 }
 
+func TestAttachRelaysSocketHalfClose(t *testing.T) {
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	peer, err := net.DialTCP("tcp4", nil, listener.Addr().(*net.TCPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = peer.Close() }()
+	socket, err := listener.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = socket.Close() }()
+	if err := peer.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	session, client, _, _ := startEdge(t, nil, []string{"runsc", "port-forward", "container", "8080"})
+	session.stdin, session.stdout, session.closeOutput = socket, socket, socket.CloseWrite
+	stream, err := client.Attach(edgeContext(t, session.token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, frame := range []*runscpb.UpFrame{
+		{Kind: &runscpb.UpFrame_SupervisorConnected{SupervisorConnected: &runscpb.SupervisorConnected{}}},
+		{Kind: &runscpb.UpFrame_Stdout{Stdout: []byte("response")}},
+		{Kind: &runscpb.UpFrame_StdoutEof{StdoutEof: true}},
+	} {
+		if err := stream.Send(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if start, err := stream.Recv(); err != nil || start.GetStart().GetPortForward().GetPort() != 8080 {
+		t.Fatalf("port-forward Start = %v, err = %v", start, err)
+	}
+	if data, err := io.ReadAll(peer); err != nil || string(data) != "response" {
+		t.Fatalf("response before EOF = %q, err = %v", data, err)
+	}
+	if _, err := io.WriteString(peer, "request after EOF"); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	var input []byte
+	for {
+		frame, err := stream.Recv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if frame.GetStdinEof() {
+			break
+		}
+		input = append(input, frame.GetStdin()...)
+	}
+	if string(input) != "request after EOF" {
+		t.Fatalf("forwarded request = %q", input)
+	}
+	sendExit(t, stream, 0)
+	if code := finishEdge(t, session); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+}
+
 func TestAttachAuthenticatesBeforeClaimAndStart(t *testing.T) {
 	session, client, _, _ := startEdge(t, nil, []string{"runsc", "state", "container"})
 	for _, tokens := range [][]string{nil, {"wrong"}, {session.token, session.token}} {

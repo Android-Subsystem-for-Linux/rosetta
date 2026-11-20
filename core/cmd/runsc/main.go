@@ -36,6 +36,8 @@ type edge struct {
 	stdin           io.Reader
 	stdout          io.Writer
 	stderr          io.Writer
+	closeOutput     func() error
+	abortInput      context.CancelFunc
 	mu              sync.Mutex
 	active          bool
 	committed       bool
@@ -47,43 +49,50 @@ type edge struct {
 	finished        chan int
 }
 
-func (e *edge) Attach(stream runscpb.RunscEdge_AttachServer) (err error) {
-	md, _ := metadata.FromIncomingContext(stream.Context())
+func (e *edge) claim(ctx context.Context) error {
+	md, _ := metadata.FromIncomingContext(ctx)
 	tokens := md.Get(tokenMetadata)
 	if len(tokens) != 1 || subtle.ConstantTimeCompare([]byte(tokens[0]), []byte(e.token)) != 1 {
 		return status.Error(codes.Unauthenticated, "runsc 接入令牌校验失败")
 	}
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	if e.committed || e.terminal {
-		e.mu.Unlock()
 		return status.Error(codes.AlreadyExists, "runsc 接入会话已提交或结束")
 	}
 	if e.active {
-		e.mu.Unlock()
 		return status.Error(codes.Aborted, "runsc 启动流仍被占用")
 	}
 	e.active = true
+	return nil
+}
+
+func (e *edge) release(code int, terminal bool, err error) {
+	e.mu.Lock()
+	e.active = false
+	terminal = terminal || e.committed
+	e.terminal = terminal
 	e.mu.Unlock()
-	code, terminal := 1, false
-	defer func() {
-		e.mu.Lock()
-		e.active = false
-		terminal = terminal || e.committed
-		e.terminal = terminal
-		e.mu.Unlock()
-		if terminal {
-			if err != nil {
-				_, _ = fmt.Fprintf(e.stderr, "runsc 接入流中断: %v\n", err)
-			}
-			e.finished <- code
-		} else {
-			select {
-			case e.retry <- struct{}{}:
-			default:
-			}
+	if terminal {
+		if err != nil {
+			_, _ = fmt.Fprintf(e.stderr, "runsc 接入流中断: %v\n", err)
 		}
-	}()
-	started, failed, startRejected := false, false, false
+		e.finished <- code
+		return
+	}
+	select {
+	case e.retry <- struct{}{}:
+	default:
+	}
+}
+
+func (e *edge) Attach(stream runscpb.RunscEdge_AttachServer) (err error) {
+	if err := e.claim(stream.Context()); err != nil {
+		return err
+	}
+	code, terminal := 1, false
+	defer func() { e.release(code, terminal, err) }()
+	started, failed, startRejected, stdoutClosed := false, false, false, false
 	for {
 		frame, recvErr := stream.Recv()
 		if recvErr != nil {
@@ -125,10 +134,18 @@ func (e *edge) Attach(stream runscpb.RunscEdge_AttachServer) (err error) {
 			}
 			go e.sendInput(stream)
 		case *runscpb.UpFrame_Stdout:
-			if !started {
-				return status.Error(codes.InvalidArgument, "runsc 启动期间收到 stdout")
+			if !started || stdoutClosed {
+				return status.Error(codes.InvalidArgument, "runsc stdout 阶段非法")
 			}
 			if err := e.writeOutput(e.stdout, payload.Stdout); err != nil {
+				return err
+			}
+		case *runscpb.UpFrame_StdoutEof:
+			if !started || stdoutClosed || e.closeOutput == nil || !payload.StdoutEof {
+				return status.Error(codes.InvalidArgument, "runsc stdout_eof 阶段非法")
+			}
+			stdoutClosed = true
+			if err := e.closeOutput(); err != nil {
 				return err
 			}
 		case *runscpb.UpFrame_Stderr:
@@ -147,7 +164,7 @@ func (e *edge) Attach(stream runscpb.RunscEdge_AttachServer) (err error) {
 			}
 			failed = true
 		case *runscpb.UpFrame_Exit:
-			if (!started || failed) && payload.Exit.Code == 0 {
+			if (!started || failed || (e.closeOutput != nil && !stdoutClosed)) && payload.Exit.Code == 0 {
 				return status.Error(codes.InvalidArgument, "runsc 启动失败或错误之后收到成功退出码")
 			}
 			code = int(payload.Exit.Code)
@@ -171,6 +188,10 @@ func (e *edge) sendInput(stream runscpb.RunscEdge_AttachServer) {
 			}
 		}
 		if err != nil {
+			if e.abortInput != nil && !errors.Is(err, io.EOF) {
+				e.abortInput()
+				return
+			}
 			_ = stream.Send(&runscpb.DownFrame{Kind: &runscpb.DownFrame_StdinEof{StdinEof: true}})
 			return
 		}
@@ -227,46 +248,54 @@ func run() (code int) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if command.forward != nil {
+		return command.forward.run(ctx, command.device, start)
+	}
+	session := &edge{start: start, stdin: os.Stdin, stdout: output, stderr: os.Stderr}
+	return session.run(ctx, command.device)
+}
+
+func (e *edge) run(ctx context.Context, serial string) int {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "runsc 监听失败: %v\n", err)
+		_, _ = fmt.Fprintf(e.stderr, "runsc 监听失败: %v\n", err)
 		return 1
 	}
 	defer func() { _ = listener.Close() }()
 	tok, err := token()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "runsc 令牌失败: %v\n", err)
+		_, _ = fmt.Fprintf(e.stderr, "runsc 令牌失败: %v\n", err)
 		return 1
 	}
 	server := grpc.NewServer()
 	defer server.Stop()
-	session := &edge{
-		start: start, token: tok, stdin: os.Stdin, stdout: output, stderr: os.Stderr,
-		ready: make(chan struct{}), finished: make(chan int, 1),
-		accepted: make(chan struct{}), retry: make(chan struct{}, 1),
-	}
-	bridge := adbBridge{serial: command.device}
-	session.startSupervisor = bridge.startSupervisor
-	runscpb.RegisterRunscEdgeServer(server, session)
+	e.token = tok
+	e.ready = make(chan struct{})
+	e.finished = make(chan int, 1)
+	e.accepted = make(chan struct{})
+	e.retry = make(chan struct{}, 1)
+	bridge := adbBridge{serial: serial}
+	e.startSupervisor = bridge.startSupervisor
+	runscpb.RegisterRunscEdgeServer(server, e)
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- server.Serve(listener) }()
 	bootstrap, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	if err := bridge.open(bootstrap, listener.Addr().(*net.TCPAddr).Port); err != nil {
-		fmt.Fprintf(os.Stderr, "runsc adb 接入失败: %v\n", err)
+		_, _ = fmt.Fprintf(e.stderr, "runsc adb 接入失败: %v\n", err)
 		return 1
 	}
 	defer func() {
 		if err := bridge.close(); err != nil {
-			fmt.Fprintf(os.Stderr, "runsc 隧道释放失败: %v\n", err)
+			_, _ = fmt.Fprintf(e.stderr, "runsc 隧道释放失败: %v\n", err)
 		}
 	}()
 	if err := bridge.attach(bootstrap, tok); err != nil {
-		fmt.Fprintf(os.Stderr, "runsc 引导失败: %v\n", err)
+		_, _ = fmt.Fprintf(e.stderr, "runsc 引导失败: %v\n", err)
 		return 1
 	}
-	close(session.accepted)
-	return session.wait(ctx, bootstrap, cancel, &bridge, server, serveErrors)
+	close(e.accepted)
+	return e.wait(ctx, bootstrap, cancel, &bridge, server, serveErrors)
 }
 
 func (e *edge) wait(ctx, bootstrap context.Context, cancel context.CancelFunc, bridge *adbBridge, server *grpc.Server, serveErrors <-chan error) int {
@@ -288,7 +317,7 @@ bootstrapLoop:
 				break bootstrapLoop
 			case <-bootstrap.Done():
 				timer.Stop()
-				fmt.Fprintf(os.Stderr, "runsc 回拨未接入: %v\n", bootstrap.Err())
+				_, _ = fmt.Fprintf(e.stderr, "runsc 回拨未接入: %v\n", bootstrap.Err())
 				return 1
 			case <-timer.C:
 			}
@@ -299,14 +328,14 @@ bootstrapLoop:
 					break bootstrapLoop
 				default:
 				}
-				fmt.Fprintf(os.Stderr, "runsc 重新接入失败: %v\n", err)
+				_, _ = fmt.Fprintf(e.stderr, "runsc 重新接入失败: %v\n", err)
 				return 1
 			}
 		case <-bootstrap.Done():
-			fmt.Fprintf(os.Stderr, "runsc 回拨未接入: %v\n", bootstrap.Err())
+			_, _ = fmt.Fprintf(e.stderr, "runsc 回拨未接入: %v\n", bootstrap.Err())
 			return 1
 		case err := <-serveErrors:
-			fmt.Fprintf(os.Stderr, "runsc 服务终止: %v\n", err)
+			_, _ = fmt.Fprintf(e.stderr, "runsc 服务终止: %v\n", err)
 			return 1
 		}
 	}
@@ -317,7 +346,7 @@ bootstrapLoop:
 	case <-ctx.Done():
 		return 1
 	case err := <-serveErrors:
-		fmt.Fprintf(os.Stderr, "runsc 服务终止: %v\n", err)
+		_, _ = fmt.Fprintf(e.stderr, "runsc 服务终止: %v\n", err)
 		return 1
 	}
 }

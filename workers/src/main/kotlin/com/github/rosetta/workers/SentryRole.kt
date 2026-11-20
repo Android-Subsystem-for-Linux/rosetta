@@ -247,6 +247,10 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
             requireNative().setLogLevel(level.toLong())
         }
 
+        override fun connectLoopbackTcp(port: Int): ParcelFileDescriptor = fromBinder {
+            ParcelFileDescriptor.adoptFd(requireNative().connectLoopbackTCP(port.toLong()).toInt())
+        }
+
         override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =
             fromBinder {
                 val params = ExecRequest.newBuilder().addAllArgv(

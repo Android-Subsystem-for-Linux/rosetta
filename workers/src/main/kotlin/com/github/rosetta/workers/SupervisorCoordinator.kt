@@ -537,6 +537,10 @@ class SupervisorCoordinator(
             workers.call(liveOwner(), sentryFactory) { it.setLogLevel(level) }
         }
 
+        override fun connectLoopbackTcp(port: Int): ParcelFileDescriptor = fromBinder {
+            workers.call(liveOwner(), sentryFactory) { it.connectLoopbackTcp(port) }
+        }
+
         override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =
             withStdio(stdio) {
                 fromBinder {

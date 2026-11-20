@@ -69,6 +69,10 @@ AIDL 用 `ParcelProtobufMessage<T>` 传递生成的 Protobuf 消息。例如 `me
 
 `IContainer.readFile()`、`dumpStacks()`、`profile()`、`metricMetadata()` 和 `exportMetrics()` 通过 AIDL 交付 `SharedByteStream`，由调用方读取和关闭。协议和 FD 所有权见 [共享内存字节流](shared-byte-stream.md)。
 
+## 容器 TCP 连接
+
+`IContainer.connectLoopbackTcp(port)` 返回一个双向 Unix 流 socket 的 `ParcelFileDescriptor`。Sentry 持有另一端并连接 guest 回环 TCP，Supervisor 转交接收的 FD。调用方使用 `shutdown(SHUT_WR)` 发送 EOF，可继续读取响应。关闭 FD 会回收转发。netstack 与保存边界见 [虚拟网卡](../runtime/kernel-capabilities.md#虚拟网卡)。
+
 ## 出生与连接
 
 | 类型 | 字段与完整含义 |

@@ -35,7 +35,7 @@ func (a *adbBridge) execute(ctx context.Context, arguments ...string) ([]byte, e
 	return output, nil
 }
 
-func (a *adbBridge) open(ctx context.Context, hostPort int) error {
+func (a *adbBridge) resolve(ctx context.Context) error {
 	serial, err := a.execute(ctx, "get-serialno")
 	if err != nil {
 		return err
@@ -44,7 +44,15 @@ func (a *adbBridge) open(ctx context.Context, hostPort int) error {
 	if a.serial == "" || a.serial == "unknown" || strings.ContainsAny(a.serial, "\r\n") {
 		return fmt.Errorf("adb 未选择唯一在线设备: %q", a.serial)
 	}
+	return nil
+}
+
+func (a *adbBridge) open(ctx context.Context, hostPort int) error {
+	if err := a.resolve(ctx); err != nil {
+		return err
+	}
 	port := hostPort
+	var err error
 	for attempt := 0; attempt < 3; attempt++ {
 		_, err = a.execute(ctx, "reverse", "--no-rebind", "tcp:"+strconv.Itoa(port), "tcp:"+strconv.Itoa(hostPort))
 		if err == nil {

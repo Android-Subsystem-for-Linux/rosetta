@@ -39,6 +39,7 @@ interface ISentry {
     SharedByteStream exportMetrics(String prefix, String filter);
     ParcelProtobufMessage<CpuFeatures> cpuFeatures();
     ParcelProtobufMessage<SyscallCompatibility> syscallCompatibility(String os, String arch);
+    ParcelFileDescriptor connectLoopbackTcp(int port);
     void setLogLevel(int level);
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);
 }

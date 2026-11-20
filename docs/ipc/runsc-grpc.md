@@ -39,7 +39,7 @@ flowchart LR
 
 ## 命令与路径
 
-公开命令是上游 runsc 的子集：`spec / do / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / statefile / wait / ps / usage / events / read-control / write-control / update / read / debug / profile / metric-metadata / export-metrics / list / features / cpu-features / flags / help platforms / help syscalls`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
+公开命令是上游 runsc 的子集：`spec / do / run / create / start / exec / port-forward / kill / state / delete / pause / resume / checkpoint / restore / statefile / wait / ps / usage / events / read-control / write-control / update / read / debug / profile / metric-metadata / export-metrics / list / features / cpu-features / flags / help platforms / help syscalls`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
 参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。本项目增加 `--device` 选择 Android 设备：
 
@@ -72,6 +72,7 @@ runsc help run
 | 设备固定 | 第一次 `get-serialno` 解析后固定实际序列号；reverse、attach、FGS 启动、重试和隧道清理全部使用同一设备 |
 | `run --bundle <目录>` | 子命令选项，放在容器 ID 前；默认当前 Mac 目录，读取其中的 `config.json` |
 | `create --bundle <目录> <ID>` | 读取同一 bundle 格式，创建容器但不执行 init；成功返回后记录与 Sentry 由 Supervisor 持有 |
+| `port-forward [--stream <Mac Unix socket>] <ID> [本机端口:]guest端口` | 通过 [TCP 转发](#port-forward) 访问容器回环端口 |
 | `start <ID>` | 启动已创建容器并返回 0；不等待 init，也不自动删除容器 |
 | `run --detach` | 合并 create 和 start，启动成功返回 0；启动失败删除本次创建的容器 |
 | `restore --detach` | 从镜像恢复成功即返回 0，保留容器；stdio 和生命周期与 `run --detach` 相同 |
@@ -116,6 +117,14 @@ bundle 的 `config.json` 由 Mac 读取；OCI 中 rootfs、bind 源和 guest 路
 ### exec
 
 `exec` 从容器创建时的 OCI `process` 继承环境变量、工作目录、UID/GID、附加组、capabilities 和 umask，只使用命令行提供的新 argv。默认值来自保存的配置，不读取 init 进程后来修改的环境或工作目录。未设置 HOME 时沿用 gVisor 的 exec 用户 HOME 补全，不额外插入 PATH。不支持用 `--env`、`--cwd`、`--user` 等选项覆盖这些配置。
+
+### port-forward
+
+`runsc port-forward <ID> 8080:80` 在 Mac 的 `127.0.0.1:8080` 监听，将每条 TCP 连接转发到该容器初始网络命名空间的 `127.0.0.1:80`。省略本机端口时使用相同的端口号，本机端口为 0 时由系统分配并打印监听地址。`runsc port-forward --stream /tmp/client.sock <ID> 80` 连接 Mac 上已有的 Unix socket，转发单条连接。
+
+Mac 在启动时固定 adb 设备。每条连接各用一个 gRPC 会话，数据和半关闭按原顺序传递。一端关闭写方向后，对端仍可发送数据。双方完成传输、连接出错或 CLI 结束时释放本次会话，容器 init 退出时关闭监听和活动连接。运行或暂停中的容器均可建立连接，暂停中的 guest 程序在恢复后继续处理数据。
+
+UI 经 `ISupervisor.getContainer()` 取得 `IContainer` 后调用 `connectLoopbackTcp(port)`，直接读写返回的 socket FD。连接拒绝或 5 秒内未完成连接时，调用返回错误。checkpoint 会结束已有连接，容器继续运行时，Mac 监听端可接收新连接。连接边界见 [Binder](binder.md#容器-tcp-连接) 和 [checkpoint](../runtime/checkpoint.md)。
 
 ### wait 与进程死亡
 

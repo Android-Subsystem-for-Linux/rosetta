@@ -25,6 +25,7 @@ runsc --version
   create [--bundle <目录>] <容器 ID>
   start <容器 ID>
   exec <容器 ID> [--] <命令> [参数...]
+  port-forward [--stream <Mac Unix socket>] <容器 ID> [本机端口:]guest 端口
   checkpoint --image-path <Android 目录> [--leave-running] <容器 ID>
   restore [--bundle <目录>] --image-path <Android 目录> [--detach] <容器 ID>
   statefile [--list | --get <键>] [--key <密钥>] <Mac 镜像文件>
@@ -57,11 +58,13 @@ type commandLine struct {
 	output     io.Writer
 	stdoutPath string
 	local      func() error
+	forward    *portForward
 }
 
 func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 	c.local = nil
 	c.stdoutPath = ""
+	c.forward = nil
 	flags := flag.NewFlagSet("runsc", flag.ContinueOnError)
 	flags.Func("device", "adb 设备`序列号`；优先于 ANDROID_SERIAL，缺省由 adb 选择", func(value string) error {
 		if value == "" {
@@ -127,6 +130,8 @@ func (c *commandLine) parseCommand(name string, args []string, global *flag.Flag
 		return c.parseRestore(args)
 	case "exec":
 		return c.parseExec(args)
+	case "port-forward":
+		return c.parsePortForward(args)
 	case "kill":
 		return c.parseKill(args)
 	case "ps":

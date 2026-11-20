@@ -14,6 +14,7 @@
 | DownFrame | stdin | Protobuf `bytes`，oneof | 原始输入分块 |
 | DownFrame | stdin_eof | Protobuf `bool`，oneof | 必须为 true；关闭输入，继续接收输出 |
 | UpFrame | stdout / stderr | Protobuf `bytes`，oneof | 各自的原始输出分块 |
+| UpFrame | stdout_eof | Protobuf `bool`，oneof | TCP 转发中必须为 true。Mac 关闭连接写端，继续发送客户端的输入 |
 | UpFrame | error | `EdgeError`，oneof | message 为 Protobuf string，可读错误；随后必须非零退出 |
 | UpFrame | exit | `Exit`，oneof | code 为 Protobuf int32；有界排空后发送一次 |
 
@@ -27,6 +28,7 @@
 | create | create：`Create` | container_id、spec_json 与 run 相同 |
 | start | start_container：`ContainerRef` | container_id：Protobuf string |
 | exec | exec：`Exec` | container_id：Protobuf string；argv：repeated string，保留空格和空参数 |
+| port-forward | `port_forward`（`PortForward`） | `container_id` 和 guest TCP `port`。监听地址及 `--stream` 路径留在 Mac |
 | kill | kill：`Kill` | container_id：Protobuf string；signal：Protobuf int32，Linux 编号；all：Protobuf bool |
 | checkpoint | checkpoint：`Checkpoint` | container_id：Protobuf string；image_path：Protobuf string，Android 目录；leave_running：Protobuf bool |
 | restore | restore：`Restore` | container_id、spec_json、detach 与 run 相同；image_path：Protobuf string，Android 目录 |
@@ -76,6 +78,7 @@ Provider 没有 Service lifecycleScope。其接入对象显式持有进程生命
 | exec 会话 | 完成即释放；取消/断连时只终止本次未完成 exec，不删除容器 |
 | wait 订阅 | 忽略 stdin，不建立 stdio FD；完成或取消时解除退出监听，不发送信号或删除目标容器 |
 | read、debug 栈、profile、metric-metadata、export-metrics | 将 [SharedByteStream](shared-byte-stream.md) 的字节转为 stdout 帧。CLI 取消时关闭流 |
+| port-forward socket | 会话持有容器 AIDL 交付的双向 FD。`stdin_eof` 关闭 Android socket 写端，`stdout_eof` 关闭 Mac socket 写端。会话完成或取消时关闭 FD |
 | 查询/信号操作 | 不取得目标容器的生命周期 |
 
 Binder 调用在 IO 上执行，Mutex 只保护短时会话状态，不包 RPC 或等待。进入挂起领域后不嵌套 runBlocking。取消不代表远端操作未执行；存活接入对象记录已取得的资源并在 finally 清理，不自动重放业务操作。

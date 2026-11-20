@@ -40,6 +40,7 @@ message Start {
     ExportMetrics export_metrics = 26;
     CpuFeaturesRequest cpu_features = 27;
     SyscallsRequest syscalls = 28;
+    PortForward port_forward = 29;
   }
 }
 
@@ -178,6 +179,11 @@ message SyscallsRequest {
   Format format = 4;
 }
 
+message PortForward {
+  string container_id = 1;
+  uint32 port = 2;
+}
+
 message Exit {
   int32 code = 1;
 }
@@ -223,6 +229,7 @@ message UpFrame {
     bytes stderr = 4;
     Exit exit = 5;
     EdgeError error = 6;
+    bool stdout_eof = 7;
   }
 }
 
