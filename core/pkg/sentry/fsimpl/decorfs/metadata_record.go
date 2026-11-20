@@ -238,15 +238,8 @@ func (t *bucketTable) clearRecordByID(id uint64) error {
 	if m == nil {
 		return nil
 	}
-	index, ok := m.indexOfRecord(id)
-	if !ok {
-		return nil
-	}
-	dst := m.recordAt(index)
-	binary.LittleEndian.PutUint32(dst[recordOffCRC:], 0)
-	clear(dst[:recordOffCRC])
-	if pending := t.state.pending(t.index); pending > 0 {
-		t.state.setPending(t.index, pending-1)
+	if index, ok := m.indexOfRecord(id); ok {
+		t.retireRecord(m, index)
 	}
 	return nil
 }
@@ -260,21 +253,27 @@ func (t *bucketTable) clearRecordCopies(id uint64, keep int) error {
 		return nil
 	}
 	for index := 0; index < metaRecordMax; index++ {
-		if index == keep {
-			continue
-		}
-		record, ok := m.readRecord(index)
-		if !ok || record.id != id {
-			continue
-		}
-		dst := m.recordAt(index)
-		binary.LittleEndian.PutUint32(dst[recordOffCRC:], 0)
-		clear(dst[:recordOffCRC])
-		if pending := t.state.pending(t.index); pending > 0 {
-			t.state.setPending(t.index, pending-1)
+		if record, ok := m.readRecord(index); ok && index != keep && record.id == id {
+			t.retireRecord(m, index)
 		}
 	}
 	return nil
+}
+
+// retireRecord clears one record slot and counts its arena strings as waste, so
+// the next rewrite sizes the table by what is still live.
+func (t *bucketTable) retireRecord(m *tableMapping, index int) {
+	dst := m.recordAt(index)
+	binary.LittleEndian.PutUint32(dst[recordOffCRC:], 0)
+	var strings uint64
+	for _, offset := range [...]int{recordOffPath, recordOffSrcPath, recordOffName, recordOffSrcName} {
+		strings += uint64(binary.LittleEndian.Uint32(dst[offset+4:]))
+	}
+	m.setWaste(m.waste() + strings)
+	clear(dst[:recordOffCRC])
+	if pending := t.state.pending(t.index); pending > 0 {
+		t.state.setPending(t.index, pending-1)
+	}
 }
 
 func (m *tableMapping) indexOfRecord(id uint64) (int, bool) {
@@ -291,12 +290,7 @@ func (t *bucketTable) recordByID(id uint64) (int, bool) {
 	if m == nil {
 		return 0, false
 	}
-	for index := 0; index < metaRecordMax; index++ {
-		if record, ok := m.readRecord(index); ok && record.id == id {
-			return index, true
-		}
-	}
-	return 0, false
+	return m.indexOfRecord(id)
 }
 
 // recount rebuilds the pending counter from the records that actually exist. It

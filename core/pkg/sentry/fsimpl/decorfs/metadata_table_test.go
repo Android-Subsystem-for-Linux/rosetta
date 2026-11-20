@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -293,6 +294,25 @@ func TestRecordTornClearLeavesInvalid(t *testing.T) {
 	table.recount()
 	if pending := table.state.pending(7); pending != 0 {
 		t.Fatalf("pending=%d, want 0", pending)
+	}
+}
+
+func TestRetiredRecordsDoNotGrowTable(t *testing.T) {
+	table, _ := newTestTable(t, 7)
+	record := testRecord(1)
+	record.path = "/" + strings.Repeat("p", 4095)
+	// Each cycle fills the headroom with retired locators, forcing rewrites.
+	for id := range uint64(4 * arenaHeadroom / len(record.path)) {
+		record.id = id + 1
+		if _, err := table.allocRecord(record); err != nil {
+			t.Fatal(err)
+		}
+		if err := table.clearRecordByID(record.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if size, limit := int64(len(table.current().data)), tableSize(metaMinSlots, 2*arenaHeadroom); size > limit {
+		t.Fatalf("table grew to %d bytes holding no live record, limit %d", size, limit)
 	}
 }
 
