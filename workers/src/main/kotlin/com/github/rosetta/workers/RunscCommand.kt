@@ -99,6 +99,9 @@ internal class RunscCommand(
 
             RunscEdgeProto.Start.CommandCase.PS -> processes(start.ps)
 
+            RunscEdgeProto.Start.CommandCase.LIST_PLATFORMS ->
+                stdout(supervisor.listPlatforms().joinToString("") { "$it\n" })
+
             RunscEdgeProto.Start.CommandCase.LIST_CONTAINERS -> stdout(
                 supervisor.listContainers().joinToString("\n") {
                     "${it.containerId} ${it.state} ${it.exitCode}"

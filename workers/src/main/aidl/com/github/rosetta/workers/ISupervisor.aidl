@@ -8,6 +8,7 @@ interface ISupervisor {
     IContainer createContainer(in ContainerParams params);
     IContainer getContainer(String containerId);
     List<ContainerInfo> listContainers();
+    List<String> listPlatforms();
     List<WorkerInfo> listWorkers();
     void stopWorker(in WorkerId id);
 }

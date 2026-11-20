@@ -109,6 +109,10 @@ class SupervisorService : ComponentService() {
             requireCoordinator().listContainers().toMutableList()
         }
 
+        override fun listPlatforms(): MutableList<String> = fromBinder {
+            mutableListOf("systrap")
+        }
+
         override fun listWorkers(): MutableList<WorkerInfo> = fromBinder {
             requireCoordinator().listWorkers().toMutableList()
         }

@@ -39,7 +39,7 @@ flowchart LR
 
 ## 命令与路径
 
-公开命令是上游 runsc 的子集：`spec / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / list`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
+公开命令是上游 runsc 的子集：`spec / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / list / help platforms`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
 参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。本项目增加 `--device` 选择 Android 设备：
 
@@ -55,6 +55,7 @@ runsc --device emulator-5554 kill --all demo TERM
 runsc --device emulator-5554 checkpoint --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
 runsc --device emulator-5554 restore --bundle ./bundle --image-path /data/user/0/com.github.rosetta.app/files/checkpoints/demo demo
 runsc --device emulator-5554 list
+runsc --device emulator-5554 help platforms
 runsc help run
 ```
 
@@ -72,10 +73,11 @@ runsc help run
 | `kill --all` | 向容器内全部进程发送信号，默认 false；信号默认 TERM |
 | `wait <ID>` | 等待 init 退出，stdout 输出 `{"id":"<ID>","exitStatus":N}`，CLI 成功退出码为 0；信号退出按 `128 + 信号编号` 表示 |
 | `ps [--format table\|json] <ID>` | 查询运行或暂停容器的 guest 进程，按 PID 排序；默认 table，json 按上游语义只输出 PID 数组 |
+| `help platforms` | 调用 `ISupervisor.listPlatforms()`，每行输出一个 Android 运行时支持的 Sentry 平台。当前仅有 `systrap`，查询无需创建容器 |
 | `checkpoint --image-path <目录>` / `restore --image-path <目录>` | 必填的子命令选项，目录是 Android 路径，CLI 不解释也不改写；`checkpoint --leave-running` 保存后保持原运行/暂停状态；`restore --bundle` 与 run 相同 |
 | 参数写法 | `--device SERIAL` / `--device=SERIAL` 等价；Go 风格的 `-device` 也可用。布尔选项可写 `--all=false` |
 | `exec` 的程序参数 | 容器 ID 后可用一个 `--` 分隔；其后的 argv 原样传递，程序自己的 `--device`、`--help` 和空参数不会被 CLI 消费 |
-| 帮助 | `--help` / `-h`、`help [命令]`、`<命令> --help` 输出到 stdout，退出 0，不连接设备 |
+| 帮助 | `--help` / `-h`、`help [命令]`、`<命令> --help` 在本机输出用法并退出 0。`help platforms` 沿用上游拼写查询设备 |
 | 参数错误 | 未知选项、错误位置、缺值或多余参数在本机报错并退出 2；运行或连接错误退出 1，guest 退出码沿原路径返回 |
 
 本项目只接受实际支持的选项。上游的 `--platform`、`--network`、`--root`、`--debug` 等没有对应的本地实现时会明确拒绝，不以忽略选项模拟支持；也不提供全局 `--bundle` 或 `-b` 别名。

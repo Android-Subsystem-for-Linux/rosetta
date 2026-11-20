@@ -24,6 +24,7 @@ message Start {
     Ps ps = 12;
     Create create = 13;
     ContainerRef start_container = 14;
+    ListPlatforms list_platforms = 15;
   }
 }
 
@@ -86,6 +87,8 @@ message Ps {
 }
 
 message ListContainers {}
+
+message ListPlatforms {}
 
 message Exit {
   int32 code = 1;

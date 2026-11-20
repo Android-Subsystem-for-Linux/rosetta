@@ -232,6 +232,7 @@ class RunscEdgeBindingTest {
         override fun createContainer(params: ContainerParams): IContainer =
             error("Unexpected create")
         override fun getContainer(containerId: String): IContainer? = error("Unexpected get")
+        override fun listPlatforms(): MutableList<String> = error("Unexpected listPlatforms")
         override fun listWorkers(): MutableList<WorkerInfo> = error("Unexpected listWorkers")
         override fun stopWorker(id: WorkerId): Unit = error("Unexpected stopWorker")
     }

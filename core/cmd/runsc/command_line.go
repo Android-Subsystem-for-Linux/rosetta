@@ -27,6 +27,7 @@ const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
   state | delete | pause | resume | wait <容器 ID>
   ps [--format table|json] <容器 ID>
   list
+  help platforms
   help [命令]
 
 全局选项必须放在子命令前，子命令选项必须放在容器 ID 前。
@@ -57,6 +58,9 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 	}
 	name, args := args[0], args[1:]
 	if name == "help" {
+		if len(args) > 0 && args[0] == "platforms" {
+			return c.parsePlatforms(args[1:])
+		}
 		if len(args) > 1 {
 			return nil, fmt.Errorf("runsc help: 至多指定一个命令，收到 %q", args)
 		}
@@ -93,6 +97,18 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 	default:
 		return nil, fmt.Errorf("runsc: 未知子命令 %q", name)
 	}
+}
+
+func (c *commandLine) parsePlatforms(args []string) (*runscpb.Start, error) {
+	flags := flag.NewFlagSet("runsc help platforms", flag.ContinueOnError)
+	args, err := c.parseFlags(flags, args, "runsc [全局选项] help platforms\n列出 Android 运行时支持的 Sentry 平台。")
+	if err != nil {
+		return nil, err
+	}
+	if len(args) != 0 {
+		return nil, fmt.Errorf("runsc help platforms: 不接受位置参数，收到 %q", args)
+	}
+	return &runscpb.Start{Command: &runscpb.Start_ListPlatforms{ListPlatforms: &runscpb.ListPlatforms{}}}, nil
 }
 
 func (c *commandLine) parseFlags(flags *flag.FlagSet, args []string, usage string) ([]string, error) {
