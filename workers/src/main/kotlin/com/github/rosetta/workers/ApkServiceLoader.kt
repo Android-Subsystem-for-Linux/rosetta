@@ -1,11 +1,8 @@
 package com.github.rosetta.workers
 
-import android.annotation.SuppressLint
 import android.content.Context
-import android.content.res.AssetManager
 import android.util.Log
 import java.io.IOException
-import java.io.InputStream
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Modifier
 import java.util.ServiceConfigurationError
@@ -29,7 +26,7 @@ object ApkServiceLoader {
 
         val path = "META-INF/services/${service.name}"
         val constructors = try {
-            openNonAsset(context.assets, path).bufferedReader().useLines { lines ->
+            IOUtils.openNonAsset(context, path).bufferedReader().useLines { lines ->
                 lines.map { it.substringBefore('#').trim { character -> character <= ' ' } }
                     .filter { it.isNotEmpty() }
                     .distinct()
@@ -49,7 +46,7 @@ object ApkServiceLoader {
 
                 is ReflectiveOperationException, is IOException, is SecurityException,
                 is ClassCastException,
-                -> error
+                    -> error
 
                 else -> throw error
             }
@@ -70,9 +67,5 @@ object ApkServiceLoader {
         }
     }
 
-    // Android can hide this streaming API at runtime. Discovery then uses ServiceLoader.
-    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
-    private fun openNonAsset(assets: AssetManager, path: String): InputStream =
-        AssetManager::class.java.getMethod("openNonAsset", String::class.java)
-            .invoke(assets, path) as InputStream
+
 }

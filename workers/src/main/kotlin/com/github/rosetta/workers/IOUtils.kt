@@ -2,6 +2,7 @@ package com.github.rosetta.workers
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.AssetManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
@@ -10,11 +11,11 @@ import android.os.ProxyFileDescriptorCallback
 import android.os.storage.StorageManager
 import android.util.Log
 import java.io.FileNotFoundException
+import java.io.InputStream
 
+@SuppressLint("PrivateApi", "DiscouragedPrivateApi")
 object IOUtils {
     private const val TAG = "IOUtils"
-
-    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
     val workerHandler = runCatching {
         Class.forName("android.app.QueuedWork")
             .getDeclaredMethod("getHandler")
@@ -44,4 +45,9 @@ object IOUtils {
             workerHandler,
         )
     }
+
+    // Android can hide this streaming API at runtime. Discovery then uses ServiceLoader.
+    fun openNonAsset(context: Context, path: String): InputStream =
+        AssetManager::class.java.getMethod("openNonAsset", String::class.java)
+            .invoke(context.assets, path) as InputStream
 }
