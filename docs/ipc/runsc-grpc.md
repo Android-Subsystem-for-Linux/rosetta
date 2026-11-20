@@ -116,7 +116,7 @@ Sentry 进程意外死亡由 Worker Binder 死亡监听转换为容器退出通�
 
 ### events
 
-每次采样通过 `IContainer.stats().protobuf` 取得 `ContainerStats`。CLI 沿用上游 `type: "stats"` 的 JSON 数据路径。
+每次采样通过 `IContainer.stats().protobuf()` 取得 `ContainerStats`。CLI 沿用上游 `type: "stats"` 的 JSON 数据路径。
 
 | 字段 | 口径 |
 |---|---|

@@ -165,7 +165,7 @@ internal class RunscCommand(
     }
 
     private suspend fun processes(request: RunscEdgeProto.Ps) {
-        val processes = container(request.containerId).processes().protobuf.processesList
+        val processes = container(request.containerId).processes().protobuf().processesList
         val text = when (request.format) {
             RunscEdgeProto.Ps.Format.TABLE -> processTable(processes)
             RunscEdgeProto.Ps.Format.JSON -> Json.encodeToString(processes.map { it.pid })
@@ -175,7 +175,7 @@ internal class RunscCommand(
     }
 
     private suspend fun memoryUsage(request: RunscEdgeProto.MemoryUsageRequest) {
-        val usage = container(request.containerId).memoryUsage(request.full).protobuf
+        val usage = container(request.containerId).memoryUsage(request.full).protobuf()
         val json = buildJsonObject {
             put("Unknown", usage.unknown)
             put("System", usage.system)
@@ -194,7 +194,7 @@ internal class RunscCommand(
         session.stopInput()
         val target = container(request.containerId)
         while (true) {
-            val sample = statsJson(request.containerId, target.stats().protobuf)
+            val sample = statsJson(request.containerId, target.stats().protobuf())
             stdout("$sample\n")
             if (request.stats) return 0
             delay(request.intervalSeconds.seconds)

@@ -65,11 +65,11 @@ class ExecutorRole(arguments: Arguments, environment: WorkerEnvironment) :
                         runCatching {
                             check(!closing.get()) { "Executor is stopping" }
                             check(
-                                config.protobuf.maximumThreads == arguments.nativeThreads + 1,
+                                config.protobuf().maximumThreads == arguments.nativeThreads + 1,
                             )
                             val cache = RoomArtifactCache(context)
                             val native = Executor(
-                                config.protobuf.toByteArray(),
+                                config.protobuf().toByteArray(),
                                 listOf(
                                     memory.detachFd(),
                                     socket.detachFd(),

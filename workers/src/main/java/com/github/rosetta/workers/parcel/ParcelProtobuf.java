@@ -8,10 +8,10 @@ import com.google.protobuf.GeneratedMessage;
 
 import java.util.Objects;
 
-public final class ParcelProtobuf<T extends GeneratedMessage> implements Parcelable {
+public record ParcelProtobuf<T extends GeneratedMessage>(@NonNull T protobuf) implements Parcelable {
     // The Java AIDL proxy uses one erased creator for every ParcelProtobuf<T>.
     @SuppressWarnings("rawtypes")
-    public static final Parcelable.Creator<ParcelProtobuf> CREATOR = new Parcelable.Creator<>() {
+    public static final Creator<ParcelProtobuf> CREATOR = new Creator<>() {
         @Override
         @SuppressWarnings("deprecation") // The typed overload starts at API 33.
         public ParcelProtobuf<GeneratedMessage> createFromParcel(Parcel source) {
@@ -24,15 +24,8 @@ public final class ParcelProtobuf<T extends GeneratedMessage> implements Parcela
         }
     };
 
-    private final T protobuf;
-
-    public ParcelProtobuf(@NonNull T protobuf) {
-        this.protobuf = Objects.requireNonNull(protobuf);
-    }
-
-    @NonNull
-    public T getProtobuf() {
-        return protobuf;
+    public ParcelProtobuf {
+        Objects.requireNonNull(protobuf);
     }
 
     @Override

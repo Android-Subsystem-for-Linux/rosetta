@@ -103,7 +103,7 @@ class SentryHostBinderAdapter(
             children.awaitExecutorDeath(info)
         }
 
-        override fun ready(): ByteArray = info.ready.protobuf.toByteArray()
+        override fun ready(): ByteArray = info.ready.protobuf().toByteArray()
         override fun createThread(sysmsgID: Long, interruptFD: Long): Long =
             ParcelFileDescriptor.fromFd(interruptFD.toInt()).use { interrupt ->
                 info.service.createThread(sysmsgID, interrupt).toLong()

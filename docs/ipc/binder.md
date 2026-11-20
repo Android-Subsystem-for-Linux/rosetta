@@ -61,7 +61,7 @@ Provider 维护共享绑定并在失效时按 SDK 规则重绑；FGS 由 Mac 按
 
 ## 消息传输
 
-AIDL 用 `ParcelProtobuf<T>` 传递生成的 Protobuf 消息。例如 `memoryUsage(full)` 返回 `ParcelProtobuf<MemoryUsage>`，Kotlin 调用方从 `.protobuf` 读取消息字段。消息的 AIDL 声明只用来解析类型参数。共用的 `CREATOR` 通过生成消息的 Serializable 支持读回实际消息类型，结构由 `proto/` 中的 schema 定义。
+AIDL 用 `ParcelProtobuf<T>` 传递生成的 Protobuf 消息。例如 `memoryUsage(full)` 返回 `ParcelProtobuf<MemoryUsage>`，调用方通过 record 生成的 `protobuf()` 读取消息字段。消息的 AIDL 声明只用来解析类型参数。共用的 `CREATOR` 通过生成消息的 Serializable 支持读回实际消息类型，结构由 `proto/` 中的 schema 定义。
 
 ## 出生与连接
 

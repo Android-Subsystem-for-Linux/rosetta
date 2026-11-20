@@ -273,7 +273,7 @@ class SupervisorCoordinator(
             val launch = WorkerLaunch(
                 WorkerId(UUID.randomUUID().toString()),
                 executorFactory.key,
-                ExecutorRole.Arguments(owner, resources.protobuf.maximumThreads - 1),
+                ExecutorRole.Arguments(owner, resources.protobuf().maximumThreads - 1),
             )
             reserveWithPressure {
                 transaction {
@@ -288,7 +288,7 @@ class SupervisorCoordinator(
                 val endpoint = executorFactory.asInterface(connection.roleEndpoint)
                 val ready = workers.call(launch.id, executorFactory) {
                     it.attach(resources, memory, control, kill)
-                }.protobuf
+                }.protobuf()
                 val capacity = transaction {
                     requireOwner()
                     containerDao.initialCapacity(containerId, owner, ready.capacity)
