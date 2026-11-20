@@ -13,7 +13,6 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.ProxyFileDescriptorCallback
-import android.os.storage.StorageManager
 import android.util.Log
 import com.github.rosetta.workers.runsc.RunscEdgeProto
 import io.grpc.Status
@@ -174,10 +173,7 @@ class RunscEdgeProvider : ContentProvider() {
         } catch (error: Exception) {
             RunscEdgeProto.AttachResult.newBuilder().setError(errorText(error)).build()
         }
-        val storage = requireNotNull(application.getSystemService(StorageManager::class.java)) {
-            "StorageManager 不可用"
-        }
-        return ProxyFileDescriptors.openReadOnly(storage, BytesCallback(result.toByteArray()))
+        return IOUtils.openReadOnlyProxyFd(application, BytesCallback(result.toByteArray()))
     }
 
     private fun errorText(error: Exception): String {

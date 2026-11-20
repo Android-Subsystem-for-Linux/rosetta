@@ -1,6 +1,7 @@
 package com.github.rosetta.workers
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
@@ -8,13 +9,13 @@ import android.os.Process
 import android.os.ProxyFileDescriptorCallback
 import android.os.storage.StorageManager
 import android.util.Log
+import java.io.FileNotFoundException
 
-/** The Supervisor's CLI reply files and packaged assets share a process-lifetime looper. */
-internal object ProxyFileDescriptors {
-    private const val TAG = "ProxyFileDescriptors"
+object IOUtils {
+    private const val TAG = "IOUtils"
 
     @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
-    private val handler = runCatching {
+    val workerHandler = runCatching {
         Class.forName("android.app.QueuedWork")
             .getDeclaredMethod("getHandler")
             .apply {
@@ -31,12 +32,16 @@ internal object ProxyFileDescriptors {
         ).apply { start() }.looper
     }.let { Handler(it) }
 
-    fun openReadOnly(
-        storage: StorageManager,
+    fun openReadOnlyProxyFd(
+        context: Context,
         callback: ProxyFileDescriptorCallback,
-    ): ParcelFileDescriptor = storage.openProxyFileDescriptor(
-        ParcelFileDescriptor.MODE_READ_ONLY,
-        callback,
-        handler,
-    )
+    ): ParcelFileDescriptor {
+        val storage = context.getSystemService(StorageManager::class.java)
+            ?: throw FileNotFoundException("StorageManager 不可用")
+        return storage.openProxyFileDescriptor(
+            ParcelFileDescriptor.MODE_READ_ONLY,
+            callback,
+            workerHandler,
+        )
+    }
 }

@@ -87,7 +87,7 @@ Binder 调用在 IO 上执行，Mutex 只保护短时会话状态，不包 RPC �
 
 前台 stdio 使用 16KiB 分块、有界队列和挂起背压。公开 SDK AutoCloseInputStream/AutoCloseOutputStream 持有 FD，经 FileChannel 在 `runInterruptible` 中读写，使取消能中断并关闭通道。
 
-TCP 转发发送 `stdout_eof` 后，通过 Android `MessageQueue` 的 FD 事件等待 socket 挂断。会话取消时先注销监听，再关闭 FD。
+TCP 转发发送 `stdout_eof` 后，通过 [Supervisor 处理代理 FD 回调的线程](runsc-control.md#content-入口)接收 Android `MessageQueue` 的挂断事件。会话取消时先注销监听，再关闭 FD。
 
 命令退出后，stdout/stderr 各最多排空 2 秒；超时关闭读端，避免后代持写端时永久等待。已入队输出先于 Exit 发送。没有任何 stdin 数据时 EOF 仍关闭写端。阻塞输入不能阻止发现连接死亡：会话独立观察专用 channel 的状态，失败时结束管道子任务。
 

@@ -1,6 +1,5 @@
 package com.github.rosetta.workers
 
-import android.os.Looper
 import android.os.MessageQueue.OnFileDescriptorEventListener
 import android.os.ParcelFileDescriptor
 import android.system.Os
@@ -33,7 +32,6 @@ import kotlin.coroutines.resume
 import kotlin.time.Duration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
@@ -48,7 +46,6 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 /** One authenticated CLI stream and its command/stdio children. */
@@ -253,8 +250,8 @@ internal class RunscSession(
         }
     }
 
-    private suspend fun awaitSocketClose(fd: FileDescriptor) = withContext(Dispatchers.Main) {
-        val queue = Looper.getMainLooper().queue
+    private suspend fun awaitSocketClose(fd: FileDescriptor) {
+        val queue = IOUtils.workerHandler.looper.queue
         try {
             suspendCancellableCoroutine<Unit> { wait ->
                 // A half-close leaves input readable at EOF. Wait for a hangup or error.

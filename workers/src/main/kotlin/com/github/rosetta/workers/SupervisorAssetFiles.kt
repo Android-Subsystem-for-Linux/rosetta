@@ -5,7 +5,6 @@ import android.content.res.AssetFileDescriptor
 import android.os.ParcelFileDescriptor
 import android.os.ProxyFileDescriptorCallback
 import android.os.RemoteException
-import android.os.storage.StorageManager
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
@@ -41,15 +40,13 @@ internal object SupervisorAssetFiles {
     }
 
     private fun create(context: Context, name: String): ParcelFileDescriptor {
-        val storage = context.getSystemService(StorageManager::class.java)
-            ?: throw ErrnoException("StorageManager", OsConstants.ENODEV)
         val asset = try {
             context.assets.openFd("uncompressed/$name")
         } catch (error: FileNotFoundException) {
             throw ErrnoException("openFd $name", OsConstants.ENOENT, error)
         }
         try {
-            return ProxyFileDescriptors.openReadOnly(storage, AssetCallback(asset))
+            return IOUtils.openReadOnlyProxyFd(context, AssetCallback(asset))
         } catch (error: IOException) {
             asset.close()
             // StorageManager reports an unavailable AppFuse bridge as a plain IOException.
