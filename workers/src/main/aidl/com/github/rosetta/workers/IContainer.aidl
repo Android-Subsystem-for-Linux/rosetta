@@ -6,6 +6,7 @@ import android.os.ParcelFileDescriptor;
 import com.github.rosetta.proto.hosted.ContainerStats;
 import com.github.rosetta.proto.hosted.MemoryUsage;
 import com.github.rosetta.proto.hosted.ProcessList;
+import com.github.rosetta.proto.hosted.ProfileRequest;
 import com.github.rosetta.workers.IContainerListener;
 import com.github.rosetta.workers.IExecSession;
 import com.github.rosetta.workers.parcel.ContainerInfo;
@@ -54,6 +55,7 @@ interface IContainer {
     /* 流归调用方持有，关闭流即可取消本次输出。 */
     SharedByteStream readFile(String path, long offset, long size);
     SharedByteStream dumpStacks();
+    SharedByteStream profile(in ParcelProtobufMessage<ProfileRequest> request);
     /* Sentry 日志级别，0 为 warning、1 为 info、2 为 debug。 */
     void setLogLevel(int level);
 

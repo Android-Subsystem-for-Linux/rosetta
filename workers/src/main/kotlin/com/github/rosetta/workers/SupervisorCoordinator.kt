@@ -8,6 +8,7 @@ import com.github.rosetta.proto.hosted.ContainerStats
 import com.github.rosetta.proto.hosted.ExecutorBootstrap
 import com.github.rosetta.proto.hosted.MemoryUsage
 import com.github.rosetta.proto.hosted.ProcessList
+import com.github.rosetta.proto.hosted.ProfileRequest
 import com.github.rosetta.workers.parcel.AssetFileResult
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ContainerParams
@@ -508,6 +509,9 @@ class SupervisorCoordinator(
 
         override fun dumpStacks(): SharedByteStream =
             fromBinder { workers.call(liveOwner(), sentryFactory) { it.dumpStacks() } }
+
+        override fun profile(request: ParcelProtobufMessage<ProfileRequest>): SharedByteStream =
+            fromBinder { workers.call(liveOwner(), sentryFactory) { it.profile(request) } }
 
         override fun setLogLevel(level: Int) = fromBinder {
             workers.call(liveOwner(), sentryFactory) { it.setLogLevel(level) }

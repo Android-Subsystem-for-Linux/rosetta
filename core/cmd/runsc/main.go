@@ -193,7 +193,7 @@ func token() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
-func run() int {
+func run() (code int) {
 	command := commandLine{output: os.Stdout}
 	start, err := command.parse(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
@@ -209,6 +209,21 @@ func run() int {
 			return 1
 		}
 		return 0
+	}
+	var output io.Writer = os.Stdout
+	if command.stdoutPath != "" {
+		file, err := os.Create(command.stdoutPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "runsc: %v\n", err)
+			return 1
+		}
+		defer func() {
+			if err := file.Close(); err != nil && code == 0 {
+				fmt.Fprintf(os.Stderr, "runsc: %v\n", err)
+				code = 1
+			}
+		}()
+		output = file
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -226,7 +241,7 @@ func run() int {
 	server := grpc.NewServer()
 	defer server.Stop()
 	session := &edge{
-		start: start, token: tok, stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
+		start: start, token: tok, stdin: os.Stdin, stdout: output, stderr: os.Stderr,
 		ready: make(chan struct{}), finished: make(chan int, 1),
 		accepted: make(chan struct{}), retry: make(chan struct{}, 1),
 	}

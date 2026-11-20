@@ -3,6 +3,7 @@ import android.os.ParcelFileDescriptor;
 import com.github.rosetta.proto.hosted.ContainerStats;
 import com.github.rosetta.proto.hosted.MemoryUsage;
 import com.github.rosetta.proto.hosted.ProcessList;
+import com.github.rosetta.proto.hosted.ProfileRequest;
 import com.github.rosetta.workers.IExecSession;
 import com.github.rosetta.workers.ISentryHost;
 import com.github.rosetta.workers.parcel.ParcelProtobufMessage;
@@ -31,6 +32,7 @@ interface ISentry {
     void updatePidsLimit(long limit);
     SharedByteStream readFile(String path, long offset, long size);
     SharedByteStream dumpStacks();
+    SharedByteStream profile(in ParcelProtobufMessage<ProfileRequest> request);
     void setLogLevel(int level);
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);
 }

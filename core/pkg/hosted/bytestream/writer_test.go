@@ -69,8 +69,8 @@ func TestSharedByteStreamCloseReleasesBackpressure(t *testing.T) {
 	owner, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	result := make(chan error, 1)
-	descriptors, err := Start(owner, func(ctx context.Context, writer *Writer) error {
-		err := writer.CopyFrom(ctx, bytes.NewReader(make([]byte, Capacity+1)))
+	descriptors, err := Start(owner, func(_ context.Context, writer *Writer) error {
+		_, err := writer.Write(make([]byte, Capacity+1))
 		result <- err
 		return err
 	})

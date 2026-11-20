@@ -6,6 +6,7 @@ import android.util.Log
 import com.github.rosetta.proto.hosted.ContainerStats
 import com.github.rosetta.proto.hosted.ProcessInfo
 import com.github.rosetta.workers.parcel.ContainerParams
+import com.github.rosetta.workers.parcel.ParcelProtobufMessage
 import com.github.rosetta.workers.runsc.RunscEdgeProto
 import com.google.protobuf.ByteString
 import kotlin.time.Duration.Companion.seconds
@@ -118,6 +119,14 @@ internal class RunscCommand(
             RunscEdgeProto.Start.CommandCase.MEMORY_USAGE -> memoryUsage(start.memoryUsage)
 
             RunscEdgeProto.Start.CommandCase.FEATURES -> features()
+
+            RunscEdgeProto.Start.CommandCase.PROFILE -> {
+                session.stopInput()
+                val command = start.profile
+                session.relayOutput(
+                    container(command.containerId).profile(ParcelProtobufMessage(command.request)),
+                )
+            }
 
             RunscEdgeProto.Start.CommandCase.UPDATE_PIDS_LIMIT -> {
                 val request = start.updatePidsLimit

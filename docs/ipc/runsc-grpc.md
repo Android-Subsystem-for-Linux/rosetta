@@ -39,7 +39,7 @@ flowchart LR
 
 ## 命令与路径
 
-公开命令是上游 runsc 的子集：`spec / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / usage / events / read-control / write-control / update / read / debug / list / features / help platforms`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
+公开命令是上游 runsc 的子集：`spec / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / usage / events / read-control / write-control / update / read / debug / profile / list / features / help platforms`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
 参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。本项目增加 `--device` 选择 Android 设备：
 
@@ -82,6 +82,7 @@ runsc help run
 | `update --pids-limit <上限> <ID>` | 调用 `IContainer.updatePidsLimit(limit)`，更新 [guest cgroup v2 子组的任务数上限](../runtime/kernel-capabilities.md#cgroup-控制) |
 | `read [--offset <偏移>] [--size <字节数>] <ID> <guest 绝对路径>` | 调用 `IContainer.readFile()`，把运行或暂停容器中的文件原始字节写到 stdout。偏移从 0 开始，长度 0 表示读到 EOF |
 | `debug [--log-level warning\|info\|debug] [--stacks] [--ps] <ID>` | 至少指定一项。调整 Sentry 日志级别，或将 Go goroutine 栈与 guest 进程表写到 stdout。日志级别也可用 0、1、2 |
+| `profile <cpu\|heap\|goroutine\|block\|mutex\|trace> [选项] <ID>` | 调用 `IContainer.profile()`，采集目标容器 Sentry 的 Go 运行时数据 |
 | `features` | 调用 `ISupervisor.features()`，输出 OCI 能力 JSON。报告 OCI 版本范围、识别的挂载选项和启动时建立的 Linux 命名空间，查询无需创建容器 |
 | `help platforms` | 调用 `ISupervisor.listPlatforms()`，每行输出一个 Android 运行时支持的 Sentry 平台。当前仅有 `systrap`，查询无需创建容器 |
 | `checkpoint --image-path <目录>` / `restore --image-path <目录>` | 必填的子命令选项，目录是 Android 路径，CLI 不解释也不改写；`checkpoint --leave-running` 保存后保持原运行/暂停状态；`restore --bundle` 与 run 相同 |
@@ -123,6 +124,12 @@ Sentry 进程意外死亡由 Worker Binder 死亡监听转换为容器退出通�
 `read` 在 guest init 的挂载命名空间内按路径打开一次文件，遇到符号链接仍从该命名空间解析。特殊文件按非阻塞方式打开和读取。容器关闭或 checkpoint 会中止仍在进行的读取，避免文件传输拖住内核释放或保存。
 
 `debug --log-level` 调用 `IContainer.setLogLevel()`，改变当前 Sentry 进程的日志级别。Go 日志继续写入 Android 的 `Sentry` 标签。`--stacks` 通过 `IContainer.dumpStacks()` 获取 Go goroutine 栈，`--ps` 复用 `IContainer.processes()`。文件和栈都经 [SharedByteStream](shared-byte-stream.md) 交付。
+
+### profile
+
+`profile` 在目标容器 Sentry 中采集 Go 运行时数据，运行与暂停状态均可查询。`cpu`、`block`、`mutex` 和 `trace` 的 `--duration` 默认 30 秒，`heap --delay` 默认立即采集，`goroutine` 立即输出栈。`cpu`、`heap`、`block` 和 `mutex` 输出供 `go tool pprof` 读取的数据；`trace` 输出供 `go tool trace` 读取的数据，包含 Sentry 的 guest 任务跟踪。采集范围是 Sentry 进程中的 Go 运行时，executor 侧执行时间由执行端工具测量。
+
+默认写 stdout；`--output` 指定 Mac 上的文件。UI 调用 `IContainer.profile()` 时传入 `ParcelProtobufMessage<ProfileRequest>`，并读取返回的 [SharedByteStream](shared-byte-stream.md)。关闭流或断开 CLI 会结束采集。同一 Sentry 中，同种定时采集一次只能进行一项。
 
 ### events
 

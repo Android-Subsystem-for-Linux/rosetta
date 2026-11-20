@@ -74,6 +74,8 @@ type Runtime struct {
 	exitCode     int32
 	rootMount    *vfs.MountNamespace
 	fileReads    fileReads
+	blockProfile sync.Mutex
+	mutexProfile sync.Mutex
 	fdTable      *kernel.FDTable
 	limits       *limits.LimitSet
 	mountOptions []decorfs.MountOptions

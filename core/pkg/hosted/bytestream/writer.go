@@ -32,6 +32,7 @@ type Reader struct {
 
 // Writer owns the mapping and the producer side of the control socket.
 type Writer struct {
+	ctx      context.Context
 	data     []byte
 	control  net.Conn
 	consumed chan struct{}
@@ -81,6 +82,7 @@ func (w *Writer) run(owner context.Context, produce func(context.Context, *Write
 	defer func() { _ = w.control.Close() }()
 	ctx, cancel := context.WithCancel(owner)
 	defer cancel()
+	w.ctx = ctx
 	stop := context.AfterFunc(ctx, func() { _ = w.control.Close() })
 	defer stop()
 	go w.receiveConsumed(cancel)
@@ -135,26 +137,59 @@ func (w *Writer) send(frame *hostedpb.StreamControl) error {
 	return err
 }
 
+func (w *Writer) nextSlot(ctx context.Context) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if w.pending == slotCount {
+		if err := w.waitConsumed(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return w.data[w.next : w.next+SlotBytes], nil
+}
+
+func (w *Writer) publish(n int) error {
+	if err := w.send(&hostedpb.StreamControl{
+		Kind: &hostedpb.StreamControl_ReadyBytes{ReadyBytes: uint32(n)},
+	}); err != nil {
+		return err
+	}
+	w.next = (w.next + SlotBytes) % Capacity
+	w.pending++
+	return nil
+}
+
+// Write publishes bytes from producers that accept an io.Writer.
+func (w *Writer) Write(data []byte) (int, error) {
+	written := 0
+	for written < len(data) {
+		slot, err := w.nextSlot(w.ctx)
+		if err != nil {
+			return written, err
+		}
+		n := copy(slot, data[written:])
+		if err := w.publish(n); err != nil {
+			return written, err
+		}
+		written += n
+	}
+	return written, nil
+}
+
 // CopyFrom fills the shared slots directly. VFS reads use requestCtx, which
 // can end before the stream so a canceled source still reports its error.
 func (w *Writer) CopyFrom(requestCtx context.Context, source io.Reader) error {
-	for requestCtx.Err() == nil {
-		if w.pending == slotCount {
-			if err := w.waitConsumed(requestCtx); err != nil {
-				return err
-			}
+	for {
+		slot, err := w.nextSlot(requestCtx)
+		if err != nil {
+			return err
 		}
-		slot := w.data[w.next : w.next+SlotBytes]
 		n, readErr := source.Read(slot)
 		if n > 0 {
-			err := w.send(&hostedpb.StreamControl{
-				Kind: &hostedpb.StreamControl_ReadyBytes{ReadyBytes: uint32(n)},
-			})
-			if err != nil {
+			if err := w.publish(n); err != nil {
 				return err
 			}
-			w.next = (w.next + SlotBytes) % Capacity
-			w.pending++
 		}
 		if errors.Is(readErr, io.EOF) {
 			return nil
@@ -166,5 +201,4 @@ func (w *Writer) CopyFrom(requestCtx context.Context, source io.Reader) error {
 			return io.ErrNoProgress
 		}
 	}
-	return requestCtx.Err()
 }

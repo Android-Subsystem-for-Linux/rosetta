@@ -35,6 +35,7 @@ const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
   update --pids-limit <上限> <容器 ID>
   read [--offset <偏移>] [--size <字节数>] <容器 ID> <guest 绝对路径>
   debug [--stacks] [--ps] [--log-level warning|info|debug] <容器 ID>
+  profile <cpu|heap|goroutine|block|mutex|trace> [选项] <容器 ID>
   features
   list
   help platforms
@@ -44,13 +45,15 @@ const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
 使用 runsc <命令> --help 查看命令帮助。`
 
 type commandLine struct {
-	device string
-	output io.Writer
-	local  func() error
+	device     string
+	output     io.Writer
+	stdoutPath string
+	local      func() error
 }
 
 func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 	c.local = nil
+	c.stdoutPath = ""
 	flags := flag.NewFlagSet("runsc", flag.ContinueOnError)
 	flags.Func("device", "adb 设备`序列号`；优先于 ANDROID_SERIAL，缺省由 adb 选择", func(value string) error {
 		if value == "" {
@@ -114,6 +117,8 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		return c.parseRead(args)
 	case "debug":
 		return c.parseDebug(args)
+	case "profile":
+		return c.parseProfile(args)
 	case "read-control", "write-control":
 		return c.parseCgroupControl(name, args)
 	case "start", "state", "delete", "pause", "resume", "wait", "list":

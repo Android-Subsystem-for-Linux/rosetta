@@ -70,6 +70,21 @@ message Features {
   repeated string linux_namespaces = 4;
 }
 
+message ProfileRequest {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    CPU = 1;
+    HEAP = 2;
+    GOROUTINE = 3;
+    BLOCK = 4;
+    MUTEX = 5;
+    TRACE = 6;
+  }
+  Kind kind = 1;
+  // Collection time for timed profiles, or delay before taking a heap snapshot.
+  int64 duration_nanos = 2;
+}
+
 message ExecutorUsageSnapshot {
   repeated ExecutorUsageEntry executors = 1;
 }

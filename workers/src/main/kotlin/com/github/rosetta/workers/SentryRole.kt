@@ -14,6 +14,7 @@ import com.github.rosetta.proto.hosted.ExecutorPhase
 import com.github.rosetta.proto.hosted.ExecutorUsageSnapshot
 import com.github.rosetta.proto.hosted.MemoryUsage
 import com.github.rosetta.proto.hosted.ProcessList
+import com.github.rosetta.proto.hosted.ProfileRequest
 import com.github.rosetta.workers.parcel.ContainerInfo
 import com.github.rosetta.workers.parcel.ExecutorUsage
 import com.github.rosetta.workers.parcel.ParcelProtobufMessage
@@ -217,6 +218,9 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
 
         override fun dumpStacks(): SharedByteStream =
             fromBinder { adoptStream(requireNative().dumpStacks()) }
+
+        override fun profile(request: ParcelProtobufMessage<ProfileRequest>): SharedByteStream =
+            fromBinder { adoptStream(requireNative().profile(request.protobuf().toByteArray())) }
 
         override fun setLogLevel(level: Int) = fromBinder {
             requireNative().setLogLevel(level.toLong())

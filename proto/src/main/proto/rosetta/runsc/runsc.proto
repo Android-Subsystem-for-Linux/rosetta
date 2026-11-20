@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package rosetta.runsc;
 
+import "rosetta/hosted/bindings.proto";
+
 option go_package = "github.com/LukeXeon/rosetta/core/api/rosetta/runsc;runscpb";
 option java_package = "com.github.rosetta.workers.runsc";
 option java_outer_classname = "RunscEdgeProto";
@@ -33,6 +35,7 @@ message Start {
     UpdatePidsLimit update_pids_limit = 21;
     ReadFile read_file = 22;
     Debug debug = 23;
+    Profile profile = 24;
   }
 }
 
@@ -140,6 +143,11 @@ message Debug {
   bool stacks = 2;
   bool ps = 3;
   optional int32 log_level = 4;
+}
+
+message Profile {
+  string container_id = 1;
+  rosetta.hosted.ProfileRequest request = 2;
 }
 
 message Exit {
