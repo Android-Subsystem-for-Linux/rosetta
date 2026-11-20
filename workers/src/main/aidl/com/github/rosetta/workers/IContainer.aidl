@@ -38,6 +38,10 @@ interface IContainer {
     /* 运行或暂停容器的内存用量,单位为字节。full 时按类别采集。 */
     MemoryUsage memoryUsage(boolean full);
 
+    /* 在容器内核的 cgroup 层级中访问控制文件。 */
+    String readCgroupControl(String controller, String groupPath, String name);
+    void writeCgroupControl(String controller, String groupPath, String name, String value);
+
     /* 容器内起新进程;返回会话对象(exec 有自己的事件/信号生命周期)。 */
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);
 

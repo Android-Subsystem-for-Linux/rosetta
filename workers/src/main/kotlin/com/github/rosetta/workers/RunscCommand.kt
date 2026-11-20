@@ -103,6 +103,20 @@ internal class RunscCommand(
 
             RunscEdgeProto.Start.CommandCase.MEMORY_USAGE -> memoryUsage(start.memoryUsage)
 
+            RunscEdgeProto.Start.CommandCase.READ_CONTROL -> {
+                val file = start.readControl
+                val target = container(file.containerId)
+                val value = target.readCgroupControl(file.controller, file.path, file.name)
+                stdout("$value\n")
+            }
+
+            RunscEdgeProto.Start.CommandCase.WRITE_CONTROL -> {
+                val command = start.writeControl
+                val file = command.file
+                val target = container(file.containerId)
+                target.writeCgroupControl(file.controller, file.path, file.name, command.value)
+            }
+
             RunscEdgeProto.Start.CommandCase.LIST_PLATFORMS ->
                 stdout(supervisor.listPlatforms().joinToString("") { "$it\n" })
 

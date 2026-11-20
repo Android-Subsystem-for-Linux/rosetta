@@ -39,7 +39,7 @@ flowchart LR
 
 ## 命令与路径
 
-公开命令是上游 runsc 的子集：`spec / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / usage / list / help platforms`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
+公开命令是上游 runsc 的子集：`spec / run / create / start / exec / kill / state / delete / pause / resume / checkpoint / restore / wait / ps / usage / read-control / write-control / list / help platforms`。checkpoint 与 restore 的语义和限制见 [checkpoint 与 restore](../runtime/checkpoint.md)。就绪检查是接入内部逻辑，不提供 `runsc status`；Worker 列表经框架的 `ISupervisor.listWorkers()` 查询。
 
 参数按上游 runsc 的全局选项与子命令选项分层，使用 Go 标准 `flag` 解析。本项目增加 `--device` 选择 Android 设备：
 
@@ -75,6 +75,8 @@ runsc help run
 | `wait <ID>` | 等待 init 退出，stdout 输出 `{"id":"<ID>","exitStatus":N}`，CLI 成功退出码为 0；信号退出按 `128 + 信号编号` 表示 |
 | `ps [--format table\|json] <ID>` | 查询运行或暂停容器的 guest 进程，按 PID 排序；默认 table，json 按上游语义只输出 PID 数组 |
 | `usage [--full] <ID>` | 输出[容器内存用量](../runtime/memory.md#容器内存用量)的 JSON，字段名与上游一致。上游的 `--fd` 选项不适用于此接入 |
+| `read-control <ID> <控制器> <路径> <文件>` | 读取 [guest cgroup 控制文件](../runtime/kernel-capabilities.md#cgroup-控制)，将去掉首尾空白的结果输出到 stdout |
+| `write-control <ID> <控制器> <路径> <文件> <值>` | 将值写入同一类 guest cgroup 控制文件，成功时静默返回 |
 | `help platforms` | 调用 `ISupervisor.listPlatforms()`，每行输出一个 Android 运行时支持的 Sentry 平台。当前仅有 `systrap`，查询无需创建容器 |
 | `checkpoint --image-path <目录>` / `restore --image-path <目录>` | 必填的子命令选项，目录是 Android 路径，CLI 不解释也不改写；`checkpoint --leave-running` 保存后保持原运行/暂停状态；`restore --bundle` 与 run 相同 |
 | 参数写法 | `--device SERIAL` / `--device=SERIAL` 等价；Go 风格的 `-device` 也可用。布尔选项可写 `--all=false` |

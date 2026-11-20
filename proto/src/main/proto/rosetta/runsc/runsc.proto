@@ -26,6 +26,8 @@ message Start {
     ContainerRef start_container = 14;
     ListPlatforms list_platforms = 15;
     MemoryUsageRequest memory_usage = 16;
+    CgroupControlRef read_control = 17;
+    CgroupControlWrite write_control = 18;
   }
 }
 
@@ -94,6 +96,18 @@ message ListPlatforms {}
 message MemoryUsageRequest {
   string container_id = 1;
   bool full = 2;
+}
+
+message CgroupControlRef {
+  string container_id = 1;
+  string controller = 2;
+  string path = 3;
+  string name = 4;
+}
+
+message CgroupControlWrite {
+  CgroupControlRef file = 1;
+  string value = 2;
 }
 
 message Exit {

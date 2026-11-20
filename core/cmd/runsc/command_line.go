@@ -27,6 +27,8 @@ const commandUsage = `runsc [--device <序列号>] <命令> [选项] [参数]
   state | delete | pause | resume | wait <容器 ID>
   ps [--format table|json] <容器 ID>
   usage [--full] <容器 ID>
+  read-control <容器 ID> <控制器> <cgroup 路径> <文件名>
+  write-control <容器 ID> <控制器> <cgroup 路径> <文件名> <值>
   list
   help platforms
   help [命令]
@@ -95,6 +97,8 @@ func (c *commandLine) parse(args []string) (*runscpb.Start, error) {
 		return c.parsePS(args)
 	case "usage":
 		return c.parseUsage(args)
+	case "read-control", "write-control":
+		return c.parseCgroupControl(name, args)
 	case "start", "state", "delete", "pause", "resume", "wait", "list":
 		return c.parseControl(name, args)
 	default:
@@ -319,6 +323,32 @@ func (c *commandLine) parseUsage(args []string) (*runscpb.Start, error) {
 	}
 	return &runscpb.Start{Command: &runscpb.Start_MemoryUsage{MemoryUsage: &runscpb.MemoryUsageRequest{
 		ContainerId: id, Full: *full,
+	}}}, nil
+}
+
+func (c *commandLine) parseCgroupControl(name string, args []string) (*runscpb.Start, error) {
+	usage := "runsc [全局选项] " + name + " <容器 ID> <控制器> <cgroup 路径> <文件名>"
+	count := 4
+	if name == "write-control" {
+		usage += " <值>"
+		count++
+	}
+	flags := flag.NewFlagSet("runsc "+name, flag.ContinueOnError)
+	args, err := c.parseFlags(flags, args, usage)
+	if err != nil {
+		return nil, err
+	}
+	if len(args) != count || args[0] == "" {
+		return nil, fmt.Errorf("runsc %s: 需要 %d 个位置参数和非空容器 ID，收到 %q", name, count, args)
+	}
+	ref := &runscpb.CgroupControlRef{
+		ContainerId: args[0], Controller: args[1], Path: args[2], Name: args[3],
+	}
+	if name == "read-control" {
+		return &runscpb.Start{Command: &runscpb.Start_ReadControl{ReadControl: ref}}, nil
+	}
+	return &runscpb.Start{Command: &runscpb.Start_WriteControl{WriteControl: &runscpb.CgroupControlWrite{
+		File: ref, Value: args[4],
 	}}}, nil
 }
 

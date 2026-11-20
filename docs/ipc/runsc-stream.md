@@ -33,6 +33,8 @@
 | state/delete/pause/resume/wait | 各自同名字段：`ContainerRef` | container_id：Protobuf string |
 | ps | ps：`Ps` | container_id：Protobuf string；format：Ps.Format，TABLE 或 JSON，未指定/未知枚举报错 |
 | usage | memory_usage：`MemoryUsageRequest` | container_id：Protobuf string；full：Protobuf bool |
+| read-control | read_control：`CgroupControlRef` | container_id、controller、path、name 均为 Protobuf string |
+| write-control | write_control：`CgroupControlWrite` | file：`CgroupControlRef`；value：Protobuf string |
 | list | list_containers：`ListContainers` | 无字段 |
 | help platforms | list_platforms：`ListPlatforms` | 无字段 |
 

@@ -43,6 +43,10 @@ flowchart TB
 
 一次 State 生成独立快照；status/exitCode 在同一锁内取得，容量沿用现有宿主查询。Kotlin 的固定数量读取只读此快照，不重新读取实时状态；随后构造现有 SentryState，AIDL 不变。
 
+### Sentry cgroup 控制
+
+`ReadCgroupControl(controller, groupPath, name)` 返回字符串。`WriteCgroupControl(controller, groupPath, name, value)` 的附加参数也是字符串。两者经同步 gomobile 调用，Go 错误转换为异常。参数语义见 [cgroup 控制](../runtime/kernel-capabilities.md#cgroup-控制)。
+
 [Executor 引导消息](executor-bootstrap.md)由顶层 proto 同时生成 Go/JVM/Rust 类型；FFI 传 PB bytes，Binder 直接包装原 PB 对象，没有手写字段镜像。只有初始化使用 PB，原 systrap 与映射热路径不变。
 
 ## 批量方法

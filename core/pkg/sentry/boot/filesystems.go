@@ -11,6 +11,8 @@ import (
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/extensions/shim"
 	"github.com/LukeXeon/rosetta/core/pkg/sentry/fsimpl/decorfs"
 	"gvisor.dev/gvisor/pkg/abi/linux"
+	"gvisor.dev/gvisor/pkg/sentry/control"
+	"gvisor.dev/gvisor/pkg/sentry/control/controlapi"
 	"gvisor.dev/gvisor/pkg/sentry/devices/memdev"
 	"gvisor.dev/gvisor/pkg/sentry/devices/ttydev"
 	"gvisor.dev/gvisor/pkg/sentry/devices/tundev"
@@ -121,6 +123,45 @@ func (r *Runtime) initCgroups() error {
 			return err
 		}
 		r.Kernel.AddCgroupMount(string(ctrl), &kernel.CgroupMount{Fs: fs, Root: root, Mount: mount})
+	}
+	return nil
+}
+
+func (r *Runtime) ReadCgroupControl(controller, groupPath, name string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.requireRunningLocked(); err != nil {
+		return "", err
+	}
+	cgroups := control.Cgroups{Kernel: r.Kernel}
+	file := controlapi.CgroupControlFile{Controller: controller, Path: groupPath, Name: name}
+	request := &controlapi.CgroupsReadArgs{Args: []controlapi.CgroupsReadArg{{File: file}}}
+	var results controlapi.CgroupsResults
+	if err := cgroups.ReadControlFiles(request, &results); err != nil {
+		return "", err
+	}
+	value, err := results.Results[0].Unpack()
+	if err != nil {
+		return "", fmt.Errorf("boot: 读取容器 %q 的 cgroup %q %q %q: %w", r.ID, controller, groupPath, name, err)
+	}
+	return value, nil
+}
+
+func (r *Runtime) WriteCgroupControl(controller, groupPath, name, value string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.requireRunningLocked(); err != nil {
+		return err
+	}
+	cgroups := control.Cgroups{Kernel: r.Kernel}
+	file := controlapi.CgroupControlFile{Controller: controller, Path: groupPath, Name: name}
+	request := &controlapi.CgroupsWriteArgs{Args: []controlapi.CgroupsWriteArg{{File: file, Value: value}}}
+	var results controlapi.CgroupsResults
+	if err := cgroups.WriteControlFiles(request, &results); err != nil {
+		return err
+	}
+	if err := results.Results[0].AsError(); err != nil {
+		return fmt.Errorf("boot: 写入容器 %q 的 cgroup %q %q %q: %w", r.ID, controller, groupPath, name, err)
 	}
 	return nil
 }

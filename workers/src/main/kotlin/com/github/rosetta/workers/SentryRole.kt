@@ -179,6 +179,22 @@ class SentryRole(arguments: Arguments, environment: WorkerEnvironment) :
         override fun memoryUsage(full: Boolean): MemoryUsage = fromBinder {
             MemoryUsage(MemoryUsageSnapshot.parseFrom(requireNative().memoryUsage(full)))
         }
+        override fun readCgroupControl(
+            controller: String,
+            groupPath: String,
+            name: String,
+        ): String = fromBinder {
+            requireNative().readCgroupControl(controller, groupPath, name)
+        }
+
+        override fun writeCgroupControl(
+            controller: String,
+            groupPath: String,
+            name: String,
+            value: String,
+        ) = fromBinder {
+            requireNative().writeCgroupControl(controller, groupPath, name, value)
+        }
 
         override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =
             fromBinder {

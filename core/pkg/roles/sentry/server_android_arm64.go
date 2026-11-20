@@ -435,6 +435,22 @@ func (s *Sentry) MemoryUsage(full bool) ([]byte, error) {
 	})
 }
 
+func (s *Sentry) ReadCgroupControl(controller, groupPath, name string) (string, error) {
+	runtime, err := s.current()
+	if err != nil {
+		return "", err
+	}
+	return runtime.ReadCgroupControl(controller, groupPath, name)
+}
+
+func (s *Sentry) WriteCgroupControl(controller, groupPath, name, value string) error {
+	runtime, err := s.current()
+	if err != nil {
+		return err
+	}
+	return runtime.WriteCgroupControl(controller, groupPath, name, value)
+}
+
 // Exec 在容器内起新进程;退出经监听者通知(不阻塞调用方)。
 func (s *Sentry) Exec(encoded []byte, stdinFD, stdoutFD, stderrFD int64) (*ExecSession, error) {
 	stdio := []int{int(stdinFD), int(stdoutFD), int(stderrFD)}

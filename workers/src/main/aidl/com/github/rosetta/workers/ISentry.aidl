@@ -22,5 +22,7 @@ interface ISentry {
     SentryState state();
     ProcessList processes();
     MemoryUsage memoryUsage(boolean full);
+    String readCgroupControl(String controller, String groupPath, String name);
+    void writeCgroupControl(String controller, String groupPath, String name, String value);
     IExecSession exec(in String[] argv, in ParcelFileDescriptor[] stdio);
 }

@@ -471,6 +471,27 @@ class SupervisorCoordinator(
         override fun memoryUsage(full: Boolean): MemoryUsage = fromBinder {
             workers.call(liveOwner(), sentryFactory) { it.memoryUsage(full) }
         }
+        override fun readCgroupControl(
+            controller: String,
+            groupPath: String,
+            name: String,
+        ): String = fromBinder {
+            workers.call(liveOwner(), sentryFactory) {
+                it.readCgroupControl(controller, groupPath, name)
+            }
+        }
+
+        override fun writeCgroupControl(
+            controller: String,
+            groupPath: String,
+            name: String,
+            value: String,
+        ) = fromBinder {
+            workers.call(liveOwner(), sentryFactory) {
+                it.writeCgroupControl(controller, groupPath, name, value)
+            }
+        }
+
         override fun exec(argv: Array<String>, stdio: Array<ParcelFileDescriptor?>): IExecSession =
             withStdio(stdio) {
                 fromBinder {

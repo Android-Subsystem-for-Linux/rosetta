@@ -245,11 +245,18 @@ func (r *Runtime) Wait() (int32, error) {
 	return code, nil
 }
 
+func (r *Runtime) requireRunningLocked() error {
+	if !r.started || r.exited || r.closed.Load() {
+		return fmt.Errorf("boot: 容器 %q 未运行", r.ID)
+	}
+	return nil
+}
+
 func (r *Runtime) Processes() ([]*controlapi.Process, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.started || r.exited || r.closed.Load() {
-		return nil, fmt.Errorf("boot: 容器 %q 未运行", r.ID)
+	if err := r.requireRunningLocked(); err != nil {
+		return nil, err
 	}
 	var processes []*controlapi.Process
 	if err := control.Processes(r.Kernel, r.ID, &processes); err != nil {
@@ -262,8 +269,8 @@ func (r *Runtime) MemoryUsage(full bool) (controlapi.MemoryUsage, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var snapshot controlapi.MemoryUsage
-	if !r.started || r.exited || r.closed.Load() {
-		return snapshot, fmt.Errorf("boot: 容器 %q 未运行", r.ID)
+	if err := r.requireRunningLocked(); err != nil {
+		return snapshot, err
 	}
 	usage := control.Usage{Kernel: r.Kernel}
 	if err := usage.Collect(&controlapi.MemoryUsageOpts{Full: full}, &snapshot); err != nil {
